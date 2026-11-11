@@ -1,0 +1,13 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "5.8",
+	"Category": "",
+	"Description": "CommonwealthEngine (working name): clean-room engine that loads the user's own FO4 data. See SPEC.md.",
+	"Modules": [
+		{
+			"Name": "CommonwealthEngine",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	]
+}
