@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+#include "CEWorld/CECoordinates.h"
+#include "CEData/RenderRecords.h"
+
+namespace
+{
+	void Mul(const double A[3][3], const double B[3][3], double Out[3][3])
+	{
+		for (int32 i = 0; i < 3; ++i)
+			for (int32 j = 0; j < 3; ++j)
+				Out[i][j] = A[i][0] * B[0][j] + A[i][1] * B[1][j] + A[i][2] * B[2][j];
+	}
+}
+
+void CEWorld::GameRotationMatrix(const FVector3f& R, double OutM[3][3])
+{
+	const double cx = FMath::Cos(-double(R.X)), sx = FMath::Sin(-double(R.X));
+	const double cy = FMath::Cos(-double(R.Y)), sy = FMath::Sin(-double(R.Y));
+	const double cz = FMath::Cos(-double(R.Z)), sz = FMath::Sin(-double(R.Z));
+	const double Rx[3][3] = { { 1, 0, 0 }, { 0, cx, -sx }, { 0, sx, cx } };
+	const double Ry[3][3] = { { cy, 0, sy }, { 0, 1, 0 }, { -sy, 0, cy } };
+	const double Rz[3][3] = { { cz, -sz, 0 }, { sz, cz, 0 }, { 0, 0, 1 } };
+	double XY[3][3];
+	Mul(Rx, Ry, XY);
+	Mul(XY, Rz, OutM);
+}
+
+FQuat CEWorld::ToUnrealRotation(const FVector3f& RadiansXYZ)
+{
+	double G[3][3];
+	GameRotationMatrix(RadiansXYZ, G);
+	// Mirror Y on both sides: U = S G S, S = diag(1, -1, 1).
+	const double S[3] = { 1, -1, 1 };
+	double U[3][3];
+	for (int32 i = 0; i < 3; ++i)
+		for (int32 j = 0; j < 3; ++j)
+			U[i][j] = S[i] * G[i][j] * S[j];
+	// FMatrix is row-vector: row i is the image of basis vector i (column i of U).
+	const FMatrix M(
+		FPlane(U[0][0], U[1][0], U[2][0], 0),
+		FPlane(U[0][1], U[1][1], U[2][1], 0),
+		FPlane(U[0][2], U[1][2], U[2][2], 0),
+		FPlane(0, 0, 0, 1));
+	return FQuat(M).GetNormalized();
+}
+
+FTransform CEWorld::ToUnrealTransform(const FPlacement& Placement)
+{
+	return FTransform(ToUnrealRotation(Placement.Rotation), ToUnrealPosition(Placement.Position), FVector(Placement.Scale));
+}

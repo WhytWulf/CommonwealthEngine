@@ -1,0 +1,530 @@
+// SPDX-License-Identifier: MIT
+#include "CEData/NifFile.h"
+#include "CEData/DataPath.h"
+
+namespace
+{
+	/** Bounds-checked little-endian reader over a byte span. */
+	class FNifReader
+	{
+	public:
+		FNifReader(TConstArrayView64<uint8> InBytes, int64 InPos = 0, int64 InEnd = -1)
+			: Bytes(InBytes), Pos(InPos), End(InEnd < 0 ? InBytes.Num() : InEnd) {}
+
+		bool Ok() const { return !bError; }
+		int64 Tell() const { return Pos; }
+		void Seek(int64 P) { Pos = P; }
+		void Skip(int64 N) { if (N < 0 || Pos + N > End) bError = true; else Pos += N; }
+
+		template <typename T> T Get()
+		{
+			T V{};
+			if (Pos + int64(sizeof(T)) > End) { bError = true; return V; }
+			FMemory::Memcpy(&V, Bytes.GetData() + Pos, sizeof(T));
+			Pos += sizeof(T);
+			return V;
+		}
+
+		const uint8* Peek(int64 N)
+		{
+			if (N < 0 || Pos + N > End) { bError = true; return nullptr; }
+			return Bytes.GetData() + Pos;
+		}
+
+		FString Line()
+		{
+			const int64 Start = Pos;
+			while (Pos < End && Bytes[Pos] != '\n') ++Pos;
+			if (Pos >= End) { bError = true; return FString(); }
+			FString S = Ansi(Start, Pos - Start);
+			++Pos;
+			return S;
+		}
+
+		/** u8 length, then chars (null terminated). */
+		FString ShortString() { const uint8 N = Get<uint8>(); return Chars(N); }
+		/** u32 length, then chars. */
+		FString SizedString() { const uint32 N = Get<uint32>(); return N > 4096 ? (bError = true, FString()) : Chars(N); }
+
+	private:
+		FString Chars(int64 N)
+		{
+			if (Pos + N > End) { bError = true; return FString(); }
+			int64 Len = 0;
+			while (Len < N && Bytes[Pos + Len] != 0) ++Len;
+			FString S = Ansi(Pos, Len);
+			Pos += N;
+			return S;
+		}
+		FString Ansi(int64 At, int64 Len) const
+		{
+			return FString::ConstructFromPtrSize(reinterpret_cast<const ANSICHAR*>(Bytes.GetData() + At), int32(Len));
+		}
+
+		TConstArrayView64<uint8> Bytes;
+		int64 Pos = 0;
+		int64 End = 0;
+		bool bError = false;
+	};
+
+	/** Rotation (row-major as stored, applied to column vectors), translation, uniform scale. */
+	struct FNifXform
+	{
+		float M[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+		FVector3f T = FVector3f::ZeroVector;
+		float S = 1.f;
+
+		FVector3f Rotate(const FVector3f& V) const
+		{
+			return FVector3f(
+				M[0][0] * V.X + M[0][1] * V.Y + M[0][2] * V.Z,
+				M[1][0] * V.X + M[1][1] * V.Y + M[1][2] * V.Z,
+				M[2][0] * V.X + M[2][1] * V.Y + M[2][2] * V.Z);
+		}
+		FVector3f Apply(const FVector3f& V) const { return T + Rotate(V) * S; }
+
+		/** this ∘ Local: first Local, then this. */
+		FNifXform Compose(const FNifXform& Local) const
+		{
+			FNifXform Out;
+			for (int32 i = 0; i < 3; ++i)
+				for (int32 j = 0; j < 3; ++j)
+					Out.M[i][j] = M[i][0] * Local.M[0][j] + M[i][1] * Local.M[1][j] + M[i][2] * Local.M[2][j];
+			Out.T = Apply(Local.T);
+			Out.S = S * Local.S;
+			return Out;
+		}
+	};
+
+	struct FBlock
+	{
+		FString Type;
+		int64 Offset = 0;
+		int64 Size = 0;
+	};
+
+	// Vertex attribute flags (vertex descriptor bits 44+).
+	constexpr uint32 VA_Vertex = 0x1;
+	constexpr uint32 VA_UV = 0x2;
+	constexpr uint32 VA_Normal = 0x8;
+	constexpr uint32 VA_Colors = 0x20;
+	constexpr uint32 VA_FullPrecision = 0x400;
+
+	// NiAVObject flags.
+	constexpr uint32 AV_Hidden = 0x1;
+
+	// BSLightingShaderProperty flags 2.
+	constexpr uint32 SLSF2_DoubleSided = 0x10;
+	constexpr uint32 SLSF2_VertexColors = 0x20;
+
+	float HalfToFloat(uint16 H)
+	{
+		return FFloat16(*reinterpret_cast<const FFloat16*>(&H)).GetFloat();
+	}
+
+	float ByteToUnit(uint8 B) { return float(B) / 255.f * 2.f - 1.f; }
+
+	class FNifParser
+	{
+	public:
+		FNifParser(TConstArrayView64<uint8> InBytes, FNifMesh& InOut) : Bytes(InBytes), Out(InOut) {}
+
+		bool Parse(FString& OutError)
+		{
+			FNifReader R(Bytes);
+			const FString Header = R.Line();
+			if (!R.Ok() || !Header.StartsWith(TEXT("Gamebryo File Format")))
+			{
+				OutError = TEXT("not a NIF file");
+				return false;
+			}
+			const uint32 Version = R.Get<uint32>();
+			R.Get<uint8>(); // endian
+			const uint32 UserVersion = R.Get<uint32>();
+			const uint32 NumBlocks = R.Get<uint32>();
+			BsVersion = R.Get<uint32>();
+			if (Version != 0x14020007 || UserVersion != 12 || BsVersion < 130 || BsVersion > 139)
+			{
+				OutError = FString::Printf(TEXT("unsupported NIF version %08X/%u/%u (Fallout 4 meshes are 20.2.0.7/12/130)"), Version, UserVersion, BsVersion);
+				return false;
+			}
+			R.ShortString(); // author
+			if (BsVersion > 130) R.Get<uint32>();
+			if (BsVersion < 131) R.ShortString(); // process script
+			R.ShortString(); // export script
+			R.ShortString(); // max filepath (BS >= 103)
+
+			const uint16 NumTypes = R.Get<uint16>();
+			TArray<FString> Types;
+			for (uint16 i = 0; i < NumTypes && R.Ok(); ++i) Types.Add(R.SizedString());
+			if (!R.Ok() || NumBlocks > 1'000'000)
+			{
+				OutError = TEXT("corrupt NIF header");
+				return false;
+			}
+			Blocks.SetNum(NumBlocks);
+			for (FBlock& B : Blocks)
+			{
+				const uint16 TypeIndex = R.Get<uint16>() & 0x7FFF;
+				B.Type = Types.IsValidIndex(TypeIndex) ? Types[TypeIndex] : FString();
+			}
+			for (FBlock& B : Blocks) B.Size = R.Get<uint32>();
+			const uint32 NumStrings = R.Get<uint32>();
+			R.Get<uint32>(); // max length
+			if (NumStrings > 1'000'000) { OutError = TEXT("corrupt NIF string table"); return false; }
+			for (uint32 i = 0; i < NumStrings && R.Ok(); ++i) Strings.Add(R.SizedString());
+			const uint32 NumGroups = R.Get<uint32>();
+			R.Skip(int64(NumGroups) * 4);
+			int64 At = R.Tell();
+			for (FBlock& B : Blocks)
+			{
+				B.Offset = At;
+				At += B.Size;
+			}
+			if (!R.Ok() || At > Bytes.Num())
+			{
+				OutError = TEXT("NIF blocks run past the end of the file");
+				return false;
+			}
+
+			// Footer: roots.
+			FNifReader Footer(Bytes, At);
+			const uint32 NumRoots = Footer.Get<uint32>();
+			TArray<int32> Roots;
+			for (uint32 i = 0; i < NumRoots && Footer.Ok() && i < 64; ++i) Roots.Add(Footer.Get<int32>());
+			if (!Footer.Ok() || Roots.Num() == 0) Roots = { 0 };
+
+			Visited.SetNumZeroed(Blocks.Num());
+			for (const int32 Root : Roots)
+			{
+				Walk(Root, FNifXform());
+			}
+			return true;
+		}
+
+	private:
+		FString GetString(int32 Index) const { return Strings.IsValidIndex(Index) ? Strings[Index] : FString(); }
+
+		/** NiObjectNET: name, extra data refs, controller. Returns the name. */
+		FString ReadObjectNet(FNifReader& R) const
+		{
+			const FString Name = GetString(R.Get<int32>());
+			const uint32 NumExtra = R.Get<uint32>();
+			R.Skip(int64(NumExtra) * 4);
+			R.Get<int32>(); // controller
+			return Name;
+		}
+
+		/** NiAVObject after NiObjectNET: flags, transform, collision. */
+		static FNifXform ReadAvObject(FNifReader& R, uint32& OutFlags)
+		{
+			FNifXform X;
+			OutFlags = R.Get<uint32>();
+			X.T.X = R.Get<float>(); X.T.Y = R.Get<float>(); X.T.Z = R.Get<float>();
+			for (int32 i = 0; i < 3; ++i)
+				for (int32 j = 0; j < 3; ++j)
+					X.M[i][j] = R.Get<float>();
+			X.S = R.Get<float>();
+			R.Get<int32>(); // collision
+			return X;
+		}
+
+		static bool IsNodeType(const FString& T)
+		{
+			return T.EndsWith(TEXT("Node")) || T == TEXT("BSDamageStage") || T == TEXT("BSBlastNode");
+		}
+
+		static bool IsShapeType(const FString& T)
+		{
+			return T == TEXT("BSTriShape") || T == TEXT("BSMeshLODTriShape") || T == TEXT("BSSubIndexTriShape") || T == TEXT("BSDynamicTriShape");
+		}
+
+		void Walk(int32 Index, const FNifXform& Parent)
+		{
+			if (!Blocks.IsValidIndex(Index) || Visited[Index])
+			{
+				return;
+			}
+			Visited[Index] = true;
+			const FBlock& B = Blocks[Index];
+			FNifReader R(Bytes, B.Offset, B.Offset + B.Size);
+
+			if (IsNodeType(B.Type))
+			{
+				const FString Name = ReadObjectNet(R);
+				uint32 Flags = 0;
+				const FNifXform World = Parent.Compose(ReadAvObject(R, Flags));
+				if (!R.Ok() || (Flags & AV_Hidden) || Name.StartsWith(TEXT("EditorMarker"), ESearchCase::IgnoreCase))
+				{
+					return;
+				}
+				const uint32 NumChildren = R.Get<uint32>();
+				TArray<int32> Children;
+				for (uint32 i = 0; i < NumChildren && R.Ok() && i < 100000; ++i) Children.Add(R.Get<int32>());
+				// Switch and LOD nodes show one child at a time: take the first.
+				if ((B.Type == TEXT("NiSwitchNode") || B.Type == TEXT("NiLODNode")) && Children.Num() > 1)
+				{
+					Children.SetNum(1);
+				}
+				for (const int32 Child : Children)
+				{
+					Walk(Child, World);
+				}
+			}
+			else if (IsShapeType(B.Type))
+			{
+				ReadShape(B, R, Parent);
+			}
+			else
+			{
+				Out.SkippedBlocks.FindOrAdd(B.Type)++;
+			}
+		}
+
+		void ReadShape(const FBlock& B, FNifReader& R, const FNifXform& Parent)
+		{
+			FNifShape Shape;
+			Shape.Name = ReadObjectNet(R);
+			uint32 Flags = 0;
+			const FNifXform World = Parent.Compose(ReadAvObject(R, Flags));
+			R.Skip(16);                                 // bounding sphere
+			const int32 SkinRef = R.Get<int32>();
+			const int32 ShaderRef = R.Get<int32>();
+			const int32 AlphaRef = R.Get<int32>();
+			const uint64 Desc = R.Get<uint64>();
+			const uint32 NumTris = R.Get<uint32>();
+			const uint16 NumVerts = R.Get<uint16>();
+			const uint32 DataSize = R.Get<uint32>();
+			(void)SkinRef;
+			if (!R.Ok() || (Flags & AV_Hidden))
+			{
+				return;
+			}
+
+			const uint32 Attributes = uint32(Desc >> 44);
+			const int32 Stride = int32(Desc & 0xF) * 4;
+			const int32 UVOffset = int32((Desc >> 8) & 0xF) * 4;
+			const int32 NormalOffset = int32((Desc >> 16) & 0xF) * 4;
+			const int32 ColorOffset = int32((Desc >> 24) & 0xF) * 4;
+			const bool bFull = (Attributes & VA_FullPrecision) != 0;
+			const bool bDynamic = B.Type == TEXT("BSDynamicTriShape");
+
+			if (DataSize == 0 || Stride == 0 || !(Attributes & VA_Vertex) && !bDynamic)
+			{
+				Out.SkippedBlocks.FindOrAdd(B.Type + TEXT(" (no vertex data)"))++;
+				return;
+			}
+			if (int64(DataSize) != int64(Stride) * NumVerts + 6 * int64(NumTris))
+			{
+				Out.SkippedBlocks.FindOrAdd(B.Type + TEXT(" (size mismatch)"))++;
+				return;
+			}
+
+			const uint8* Verts = R.Peek(int64(Stride) * NumVerts);
+			R.Skip(int64(Stride) * NumVerts);
+			const uint8* Tris = R.Peek(int64(NumTris) * 6);
+			R.Skip(int64(NumTris) * 6);
+			if (!Verts || !Tris)
+			{
+				return;
+			}
+
+			// Distant-LOD shapes keep their LOD0 triangles first; the rest are only for LOD generation.
+			uint32 DrawTris = NumTris;
+			if (B.Type == TEXT("BSMeshLODTriShape") && B.Size >= 12)
+			{
+				FNifReader Tail(Bytes, B.Offset + B.Size - 12, B.Offset + B.Size);
+				DrawTris = FMath::Min(DrawTris, Tail.Get<uint32>());
+			}
+			if (DrawTris == 0)
+			{
+				return;
+			}
+
+			Shape.Positions.SetNumUninitialized(NumVerts);
+			Shape.Normals.SetNumUninitialized(NumVerts);
+			Shape.UVs.SetNumZeroed(NumVerts);
+			if (Attributes & VA_Colors) Shape.Colors.SetNumUninitialized(NumVerts);
+			for (int32 i = 0; i < NumVerts; ++i)
+			{
+				const uint8* V = Verts + int64(i) * Stride;
+				FVector3f P;
+				if (bFull)
+				{
+					FMemory::Memcpy(&P, V, 12);
+				}
+				else
+				{
+					uint16 H[3];
+					FMemory::Memcpy(H, V, 6);
+					P = FVector3f(HalfToFloat(H[0]), HalfToFloat(H[1]), HalfToFloat(H[2]));
+				}
+				Shape.Positions[i] = World.Apply(P);
+
+				FVector3f N(0, 0, 1);
+				if ((Attributes & VA_Normal) && NormalOffset + 3 <= Stride)
+				{
+					N = FVector3f(ByteToUnit(V[NormalOffset]), ByteToUnit(V[NormalOffset + 1]), ByteToUnit(V[NormalOffset + 2]));
+				}
+				Shape.Normals[i] = World.Rotate(N).GetSafeNormal(UE_SMALL_NUMBER, FVector3f(0, 0, 1));
+
+				if ((Attributes & VA_UV) && UVOffset + 4 <= Stride)
+				{
+					uint16 H[2];
+					FMemory::Memcpy(H, V + UVOffset, 4);
+					Shape.UVs[i] = FVector2f(HalfToFloat(H[0]), HalfToFloat(H[1]));
+				}
+				if ((Attributes & VA_Colors) && ColorOffset + 4 <= Stride)
+				{
+					Shape.Colors[i] = FColor(V[ColorOffset], V[ColorOffset + 1], V[ColorOffset + 2], V[ColorOffset + 3]);
+				}
+			}
+
+			// BSDynamicTriShape: full-precision positions follow the triangles.
+			if (bDynamic)
+			{
+				const uint32 DynamicSize = R.Get<uint32>();
+				if (R.Ok() && DynamicSize == uint32(NumVerts) * 16)
+				{
+					for (int32 i = 0; i < NumVerts; ++i)
+					{
+						FVector3f P;
+						P.X = R.Get<float>(); P.Y = R.Get<float>(); P.Z = R.Get<float>(); R.Get<float>();
+						Shape.Positions[i] = World.Apply(P);
+					}
+				}
+			}
+
+			Shape.Indices.Reserve(DrawTris * 3);
+			for (uint32 t = 0; t < DrawTris; ++t)
+			{
+				uint16 Idx[3];
+				FMemory::Memcpy(Idx, Tris + int64(t) * 6, 6);
+				if (Idx[0] >= NumVerts || Idx[1] >= NumVerts || Idx[2] >= NumVerts)
+				{
+					Out.SkippedBlocks.FindOrAdd(B.Type + TEXT(" (bad index)"))++;
+					return;
+				}
+				Shape.Indices.Append({ Idx[0], Idx[1], Idx[2] });
+			}
+
+			ReadShader(ShaderRef, Shape.Shader);
+			ReadAlpha(AlphaRef, Shape.Shader);
+			if (Shape.Shader.bEffect)
+			{
+				++Out.NumEffectShapes;
+			}
+			Out.Shapes.Add(MoveTemp(Shape));
+		}
+
+		void ReadShader(int32 Index, FNifShader& Shader) const
+		{
+			if (!Blocks.IsValidIndex(Index))
+			{
+				return;
+			}
+			const FBlock& B = Blocks[Index];
+			FNifReader R(Bytes, B.Offset, B.Offset + B.Size);
+			if (B.Type == TEXT("BSEffectShaderProperty"))
+			{
+				Shader.bEffect = true;
+				Shader.MaterialPath = CEData::MaterialDataPath(ReadObjectNet(R));
+				return;
+			}
+			if (B.Type != TEXT("BSLightingShaderProperty"))
+			{
+				return;
+			}
+			R.Get<uint32>(); // shader type
+			const FString Name = ReadObjectNet(R);
+			R.Get<uint32>(); // flags 1
+			const uint32 Flags2 = R.Get<uint32>();
+			Shader.UVOffset.X = R.Get<float>(); Shader.UVOffset.Y = R.Get<float>();
+			Shader.UVScale.X = R.Get<float>(); Shader.UVScale.Y = R.Get<float>();
+			const int32 TextureSet = R.Get<int32>();
+			if (!R.Ok())
+			{
+				return;
+			}
+			Shader.bTwoSided = (Flags2 & SLSF2_DoubleSided) != 0;
+			Shader.bVertexColors = (Flags2 & SLSF2_VertexColors) != 0;
+			if (Name.EndsWith(TEXT(".bgsm"), ESearchCase::IgnoreCase))
+			{
+				Shader.MaterialPath = CEData::MaterialDataPath(Name);
+			}
+			if (Blocks.IsValidIndex(TextureSet) && Blocks[TextureSet].Type == TEXT("BSShaderTextureSet"))
+			{
+				const FBlock& T = Blocks[TextureSet];
+				FNifReader TR(Bytes, T.Offset, T.Offset + T.Size);
+				const uint32 Num = TR.Get<uint32>();
+				for (uint32 i = 0; i < Num && i < 16 && TR.Ok(); ++i)
+				{
+					const FString Path = TR.SizedString();
+					if (TR.Ok()) Shader.Textures.Add(CEData::TextureDataPath(Path));
+				}
+			}
+		}
+
+		void ReadAlpha(int32 Index, FNifShader& Shader) const
+		{
+			if (!Blocks.IsValidIndex(Index) || Blocks[Index].Type != TEXT("NiAlphaProperty"))
+			{
+				return;
+			}
+			const FBlock& B = Blocks[Index];
+			FNifReader R(Bytes, B.Offset, B.Offset + B.Size);
+			ReadObjectNet(R);
+			const uint16 Flags = R.Get<uint16>();
+			const uint8 Threshold = R.Get<uint8>();
+			if (R.Ok())
+			{
+				Shader.bAlphaBlend = (Flags & 0x1) != 0;
+				Shader.bAlphaTest = (Flags & 0x200) != 0;
+				Shader.AlphaThreshold = Threshold;
+			}
+		}
+
+		TConstArrayView64<uint8> Bytes;
+		FNifMesh& Out;
+		uint32 BsVersion = 0;
+		TArray<FBlock> Blocks;
+		TArray<FString> Strings;
+		TArray<bool> Visited;
+	};
+}
+
+bool CEData::ReadNif(TConstArrayView64<uint8> Bytes, FNifMesh& Out, FString& OutError)
+{
+	Out = FNifMesh();
+	return FNifParser(Bytes, Out).Parse(OutError);
+}
+
+FString CEData::MaterialDataPath(const FString& Path)
+{
+	if (Path.IsEmpty())
+	{
+		return FString();
+	}
+	const FString Normalized = NormalizeDataPath(Path);
+	if (Normalized.StartsWith(TEXT("materials/")))
+	{
+		return Normalized;
+	}
+	const int32 At = Normalized.Find(TEXT("/materials/"));
+	return At != INDEX_NONE ? Normalized.RightChop(At + 1) : TEXT("materials/") + Normalized;
+}
+
+FString CEData::TextureDataPath(const FString& Path)
+{
+	if (Path.TrimStartAndEnd().IsEmpty())
+	{
+		return FString();
+	}
+	const FString Normalized = NormalizeDataPath(Path);
+	if (Normalized.StartsWith(TEXT("textures/")))
+	{
+		return Normalized;
+	}
+	const int32 At = Normalized.Find(TEXT("/textures/"));
+	return At != INDEX_NONE ? Normalized.RightChop(At + 1) : TEXT("textures/") + Normalized;
+}

@@ -1,0 +1,22 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1",
+	"FriendlyName": "CommonwealthEngine World",
+	"Description": "Turns decoded game data into Unreal meshes, materials, textures and lights.",
+	"Category": "CommonwealthEngine",
+	"CanContainContent": true,
+	"Modules": [
+		{
+			"Name": "CEWorld",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "CEData",
+			"Enabled": true
+		}
+	]
+}

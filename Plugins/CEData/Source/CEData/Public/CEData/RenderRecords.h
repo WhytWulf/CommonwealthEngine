@@ -100,6 +100,12 @@ namespace CEData
 
 	/** Data path of a MODL value: "Meshes\\Foo.nif" or "Foo.nif" -> "meshes/foo.nif". */
 	CEDATA_API FString MeshDataPath(const FString& Model);
+
+	/**
+	 * Engine-defined marker objects (Fallout4.esm forms below 0x800, e.g.
+	 * COCMarkerHeading) and editor-only marker meshes ("meshes/marker*").
+	 */
+	CEDATA_API bool IsMarker(const FBaseObject& Base);
 }
 
 /** Everything to draw one cell, flattened. */
@@ -125,8 +131,18 @@ struct CEDATA_API FCellRenderList
 		FLightInfo Light;
 	};
 
+	/** Editor/engine markers (COC, heading, x-markers): not drawn, but useful for placement. */
+	struct FMarker
+	{
+		FFormKey Reference;
+		FFormKey Base;
+		FString BaseEditorId;
+		FPlacement Placement;
+	};
+
 	FCellInfo Cell;
 	TArray<FItem> Items;
+	TArray<FMarker> Markers;
 
 	int32 NumReferences = 0;
 	int32 NumDeleted = 0;

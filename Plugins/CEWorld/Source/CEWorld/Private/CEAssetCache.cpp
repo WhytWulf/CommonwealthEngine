@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: MIT
+#include "CEWorld/CEAssetCache.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEData/DdsFile.h"
+#include "CEData/MaterialFile.h"
+#include "CEData/NifFile.h"
+
+#include "Async/ParallelFor.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "MeshDescription.h"
+#include "StaticMeshAttributes.h"
+#include "StaticMeshOperations.h"
+#include "TextureResource.h"
+#include "HAL/IConsoleManager.h"
+
+namespace
+{
+	/** What a NIF shape needs from the material system, resolved from the BGSM or the NIF itself. */
+	struct FSurface
+	{
+		FString Diffuse;
+		FString Normal;
+		FString SmoothSpec;
+		bool bTwoSided = false;
+		bool bAlphaTest = false;
+		bool bAlphaBlend = false;
+		float AlphaThreshold = 0.5f;
+		FVector2f UVOffset = FVector2f::ZeroVector;
+		FVector2f UVScale = FVector2f::UnitVector;
+
+		FString Key() const
+		{
+			return FString::Printf(TEXT("%s|%s|%s|%d%d%d|%.3f|%g,%g,%g,%g"), *Diffuse, *Normal, *SmoothSpec,
+				bTwoSided, bAlphaTest, bAlphaBlend, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y);
+		}
+	};
+
+	enum class ETextureRole : uint8 { Color, Normal, Linear };
+
+	TAutoConsoleVariable<bool> CVarLogSurfaces(TEXT("ce.LogSurfaces"), false,
+		TEXT("Log every mesh shape's material file, textures and blend flags as meshes load."));
+	TAutoConsoleVariable<bool> CVarNoNormalMaps(TEXT("ce.NoNormalMaps"), false,
+		TEXT("Debug: don't apply normal maps (applies to materials created after it is set)."));
+
+	struct FParsedMesh
+	{
+		FString Path;
+		bool bOk = false;
+		FString Error;
+		FNifMesh Nif;
+	};
+
+	EPixelFormat ToPixelFormat(EDdsFormat Format)
+	{
+		switch (Format)
+		{
+		case EDdsFormat::BC1: return PF_DXT1;
+		case EDdsFormat::BC2: return PF_DXT3;
+		case EDdsFormat::BC3: return PF_DXT5;
+		case EDdsFormat::BC4: return PF_BC4;
+		case EDdsFormat::BC5: return PF_BC5;
+		case EDdsFormat::BC6H: return PF_BC6H;
+		case EDdsFormat::BC7: return PF_BC7;
+		case EDdsFormat::RGBA8: return PF_R8G8B8A8;
+		case EDdsFormat::BGRA8: return PF_B8G8R8A8;
+		default: return PF_Unknown;
+		}
+	}
+
+	UTexture2D* CreateTexture(UObject* Outer, const FDdsImage& Image, ETextureRole Role, int32 MaxSize, int64& OutBytes)
+	{
+		const EPixelFormat Format = ToPixelFormat(Image.Format);
+		if (Format == PF_Unknown)
+		{
+			return nullptr;
+		}
+		const int32 BlockX = GPixelFormats[Format].BlockSizeX;
+		const int32 BlockY = GPixelFormats[Format].BlockSizeY;
+
+		// Keep mips that fit the size limit and are whole blocks.
+		TArray<const FDdsImage::FMip*> Mips;
+		for (const FDdsImage::FMip& Mip : Image.Mips)
+		{
+			if (Mip.Width > MaxSize || Mip.Height > MaxSize)
+			{
+				continue;
+			}
+			if (Mip.Width % BlockX != 0 || Mip.Height % BlockY != 0)
+			{
+				break;
+			}
+			Mips.Add(&Mip);
+		}
+		if (Mips.Num() == 0)
+		{
+			return nullptr;
+		}
+
+		UTexture2D* Texture = NewObject<UTexture2D>(Outer, NAME_None, RF_Transient);
+		FTexturePlatformData* Platform = new FTexturePlatformData();
+		Platform->SizeX = Mips[0]->Width;
+		Platform->SizeY = Mips[0]->Height;
+		Platform->SetNumSlices(1);
+		Platform->PixelFormat = Format;
+		for (const FDdsImage::FMip* Src : Mips)
+		{
+			FTexture2DMipMap* Mip = new FTexture2DMipMap(Src->Width, Src->Height, 1);
+			Platform->Mips.Add(Mip);
+			Mip->BulkData.Lock(LOCK_READ_WRITE);
+			void* Dest = Mip->BulkData.Realloc(Src->Size);
+			FMemory::Memcpy(Dest, Image.Data.GetData() + Src->Offset, Src->Size);
+			Mip->BulkData.Unlock();
+			OutBytes += Src->Size;
+		}
+		Texture->SetPlatformData(Platform);
+		Texture->bNotOfflineProcessed = true;
+		Texture->NeverStream = true;
+		Texture->SRGB = Role == ETextureRole::Color;
+		Texture->CompressionSettings = Role == ETextureRole::Normal ? TC_Normalmap : (Role == ETextureRole::Linear ? TC_Masks : TC_Default);
+		Texture->LODGroup = TEXTUREGROUP_World;
+		Texture->UpdateResource();
+		return Texture;
+	}
+
+	FSurface ResolveSurface(const FNifShader& Shader, const FMaterialFile* Material)
+	{
+		FSurface S;
+		if (Material)
+		{
+			S.Diffuse = Material->Diffuse;
+			S.Normal = Material->Normal;
+			S.SmoothSpec = Material->SmoothSpec;
+			S.bTwoSided = Material->bTwoSided;
+			S.bAlphaTest = Material->bAlphaTest;
+			S.bAlphaBlend = Material->AlphaBlendMode != 0;
+			S.AlphaThreshold = Material->AlphaTestRef / 255.f;
+			S.UVOffset = Material->UVOffset;
+			S.UVScale = Material->UVScale;
+		}
+		else
+		{
+			S.Diffuse = Shader.Textures.IsValidIndex(0) ? Shader.Textures[0] : FString();
+			S.Normal = Shader.Textures.IsValidIndex(1) ? Shader.Textures[1] : FString();
+			S.SmoothSpec = Shader.Textures.IsValidIndex(2) ? Shader.Textures[2] : FString();
+			S.bTwoSided = Shader.bTwoSided;
+			S.bAlphaTest = Shader.bAlphaTest;
+			S.bAlphaBlend = Shader.bAlphaBlend;
+			S.AlphaThreshold = Shader.AlphaThreshold / 255.f;
+			S.UVOffset = Shader.UVOffset;
+			S.UVScale = Shader.UVScale;
+		}
+		return S;
+	}
+}
+
+void UCEAssetCache::Initialize(TSharedRef<const FCEGameData> InGameData)
+{
+	GameData = InGameData;
+}
+
+void UCEAssetCache::SetAmbient(const FLinearColor& Ambient)
+{
+	CurrentAmbient = Ambient;
+	for (const TPair<FString, TObjectPtr<UMaterialInstanceDynamic>>& Pair : Materials)
+	{
+		Pair.Value->SetVectorParameterValue(TEXT("Ambient"), Ambient);
+	}
+}
+
+UStaticMesh* UCEAssetCache::FindMesh(const FString& MeshPath) const
+{
+	const TObjectPtr<UStaticMesh>* Found = Meshes.Find(MeshPath);
+	return Found ? Found->Get() : nullptr;
+}
+
+UTexture2D* UCEAssetCache::FindTexture(const FString& Path) const
+{
+	const TObjectPtr<UTexture2D>* Found = Textures.Find(Path);
+	return Found ? Found->Get() : nullptr;
+}
+
+UMaterialInterface* UCEAssetCache::GetBaseMaterial(EVariant Variant)
+{
+	if (BaseMaterials.Num() == 0)
+	{
+		static const TCHAR* Names[] = { TEXT("M_CE_Opaque"), TEXT("M_CE_OpaqueTwoSided"), TEXT("M_CE_Masked"), TEXT("M_CE_MaskedTwoSided"), TEXT("M_CE_Translucent") };
+		for (const TCHAR* Name : Names)
+		{
+			UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *FString::Printf(TEXT("/CEWorld/Materials/%s.%s"), Name, Name));
+			if (!Material)
+			{
+				UE_LOG(LogCEWorld, Error, TEXT("Base material %s missing - run Scripts\\CreateMaterials.ps1. Using the default material."), Name);
+				Material = UMaterial::GetDefaultMaterial(MD_Surface);
+			}
+			BaseMaterials.Add(Material);
+		}
+	}
+	return BaseMaterials[int32(Variant)];
+}
+
+void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadStats& Stats)
+{
+	check(IsInGameThread());
+	check(GameData.IsValid());
+	const FDataVfs& Vfs = GameData->GetVfs();
+
+	TArray<FParsedMesh> Parsed;
+	for (const FString& Path : TSet<FString>(MeshPaths))
+	{
+		if (!Meshes.Contains(Path) && !FailedMeshes.Contains(Path))
+		{
+			Parsed.AddDefaulted_GetRef().Path = Path;
+		}
+	}
+	Stats.MeshesRequested += Parsed.Num();
+	double Start = FPlatformTime::Seconds();
+
+	// 1. Meshes.
+	ParallelFor(Parsed.Num(), [&](int32 i)
+	{
+		FParsedMesh& M = Parsed[i];
+		TArray64<uint8> Bytes;
+		if (Vfs.ReadFile(M.Path, Bytes, M.Error))
+		{
+			M.bOk = CEData::ReadNif(Bytes, M.Nif, M.Error);
+		}
+	});
+
+	// 2. Material files.
+	TMap<FString, TSharedPtr<FMaterialFile>> MaterialFiles;
+	for (const FParsedMesh& M : Parsed)
+	{
+		for (const FNifShape& Shape : M.Nif.Shapes)
+		{
+			if (!Shape.Shader.bEffect && !Shape.Shader.MaterialPath.IsEmpty())
+			{
+				MaterialFiles.Add(Shape.Shader.MaterialPath);
+			}
+		}
+	}
+	{
+		TArray<FString> Paths;
+		MaterialFiles.GetKeys(Paths);
+		TArray<TSharedPtr<FMaterialFile>> Results;
+		Results.SetNum(Paths.Num());
+		ParallelFor(Paths.Num(), [&](int32 i)
+		{
+			TArray64<uint8> Bytes;
+			FString Error;
+			TSharedPtr<FMaterialFile> File = MakeShared<FMaterialFile>();
+			if (Vfs.ReadFile(Paths[i], Bytes, Error) && CEData::ReadMaterialFile(Bytes, *File, Error))
+			{
+				Results[i] = File;
+			}
+		});
+		for (int32 i = 0; i < Paths.Num(); ++i)
+		{
+			MaterialFiles[Paths[i]] = Results[i];
+			Stats.MaterialFilesMissing += Results[i] ? 0 : 1;
+		}
+	}
+
+	// 3. Surfaces and their textures.
+	TMap<FString, ETextureRole> TextureRoles;
+	auto WantTexture = [&](const FString& Path, ETextureRole Role)
+	{
+		if (!Path.IsEmpty() && !Textures.Contains(Path) && !FailedTextures.Contains(Path))
+		{
+			TextureRoles.Add(Path, Role);
+		}
+	};
+	TArray<TArray<FSurface>> Surfaces;
+	Surfaces.SetNum(Parsed.Num());
+	for (int32 m = 0; m < Parsed.Num(); ++m)
+	{
+		for (const FNifShape& Shape : Parsed[m].Nif.Shapes)
+		{
+			const TSharedPtr<FMaterialFile>* File = MaterialFiles.Find(Shape.Shader.MaterialPath);
+			const FSurface Surface = ResolveSurface(Shape.Shader, File && File->IsValid() ? File->Get() : nullptr);
+			Surfaces[m].Add(Surface);
+			if (!Shape.Shader.bEffect)
+			{
+				WantTexture(Surface.Diffuse, ETextureRole::Color);
+				WantTexture(Surface.Normal, ETextureRole::Normal);
+				WantTexture(Surface.SmoothSpec, ETextureRole::Linear);
+			}
+		}
+	}
+	TArray<FString> TexturePaths;
+	TextureRoles.GetKeys(TexturePaths);
+	TArray<FDdsImage> Images;
+	TArray<FString> ImageErrors;
+	Images.SetNum(TexturePaths.Num());
+	ImageErrors.SetNum(TexturePaths.Num());
+	TArray<uint8> Missing;
+	Missing.SetNumZeroed(TexturePaths.Num());
+	ParallelFor(TexturePaths.Num(), [&](int32 i)
+	{
+		TArray64<uint8> Bytes;
+		if (!Vfs.ReadFile(TexturePaths[i], Bytes, ImageErrors[i]))
+		{
+			Missing[i] = 1;
+			return;
+		}
+		CEData::ReadDds(MoveTemp(Bytes), Images[i], ImageErrors[i]);
+	});
+	Stats.ParseSeconds += FPlatformTime::Seconds() - Start;
+	Start = FPlatformTime::Seconds();
+
+	// 4. Unreal objects (game thread).
+	for (int32 i = 0; i < TexturePaths.Num(); ++i)
+	{
+		UTexture2D* Texture = Images[i].Mips.Num() > 0 ? CreateTexture(this, Images[i], TextureRoles[TexturePaths[i]], MaxTextureSize, Stats.TextureBytes) : nullptr;
+		if (Texture)
+		{
+			Textures.Add(TexturePaths[i], Texture);
+			++Stats.Textures;
+		}
+		else
+		{
+			FailedTextures.Add(TexturePaths[i]);
+			if (Missing[i])
+			{
+				++Stats.TexturesMissing;
+			}
+			else
+			{
+				++Stats.TexturesFailed;
+				if (Stats.Errors.Num() < 20) Stats.Errors.Add(FString::Printf(TEXT("%s: %s"), *TexturePaths[i], *ImageErrors[i]));
+			}
+		}
+	}
+
+	auto GetMaterial = [&](const FSurface& Surface) -> UMaterialInterface*
+	{
+		const FString Key = Surface.Key();
+		if (const TObjectPtr<UMaterialInstanceDynamic>* Found = Materials.Find(Key))
+		{
+			return *Found;
+		}
+		const EVariant Variant = Surface.bAlphaTest
+			? (Surface.bTwoSided ? EVariant::MaskedTwoSided : EVariant::Masked)
+			: Surface.bAlphaBlend ? EVariant::Translucent
+			: (Surface.bTwoSided ? EVariant::OpaqueTwoSided : EVariant::Opaque);
+		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GetBaseMaterial(Variant), this);
+		if (UTexture2D* T = FindTexture(Surface.Diffuse)) Mid->SetTextureParameterValue(TEXT("Diffuse"), T);
+		if (UTexture2D* T = CVarNoNormalMaps.GetValueOnGameThread() ? nullptr : FindTexture(Surface.Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), T);
+		if (UTexture2D* T = FindTexture(Surface.SmoothSpec)) Mid->SetTextureParameterValue(TEXT("SmoothSpec"), T);
+		Mid->SetVectorParameterValue(TEXT("UVTransform"), FLinearColor(Surface.UVOffset.X, Surface.UVOffset.Y, Surface.UVScale.X, Surface.UVScale.Y));
+		Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold);
+		Mid->SetVectorParameterValue(TEXT("Ambient"), CurrentAmbient);
+		Materials.Add(Key, Mid);
+		++Stats.Materials;
+		return Mid;
+	};
+
+	for (int32 m = 0; m < Parsed.Num(); ++m)
+	{
+		FParsedMesh& M = Parsed[m];
+		if (!M.bOk)
+		{
+			FailedMeshes.Add(M.Path);
+			++Stats.MeshesFailed;
+			if (Stats.Errors.Num() < 20) Stats.Errors.Add(FString::Printf(TEXT("%s: %s"), *M.Path, *M.Error));
+			continue;
+		}
+
+		FMeshDescription Description;
+		FStaticMeshAttributes Attributes(Description);
+		Attributes.Register();
+		TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+		TVertexInstanceAttributesRef<FVector3f> Normals = Attributes.GetVertexInstanceNormals();
+		TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+		TVertexInstanceAttributesRef<FVector4f> Colors = Attributes.GetVertexInstanceColors();
+		TPolygonGroupAttributesRef<FName> SlotNames = Attributes.GetPolygonGroupMaterialSlotNames();
+
+		TArray<FStaticMaterial> StaticMaterials;
+		for (int32 s = 0; s < M.Nif.Shapes.Num(); ++s)
+		{
+			const FNifShape& Shape = M.Nif.Shapes[s];
+			if (Shape.Shader.bEffect)
+			{
+				++Stats.EffectShapesSkipped;
+				continue;
+			}
+			++Stats.Shapes;
+			if (CVarLogSurfaces.GetValueOnGameThread())
+			{
+				const FSurface& Sf = Surfaces[m][s];
+				UE_LOG(LogCEWorld, Log, TEXT("Surface %s [%s] mat=%s diffuse=%s test=%d blend=%d two=%d vc=%d colors=%d"),
+					*M.Path, *Shape.Name, *Shape.Shader.MaterialPath, *Sf.Diffuse, Sf.bAlphaTest, Sf.bAlphaBlend, Sf.bTwoSided,
+					Shape.Shader.bVertexColors, Shape.Colors.Num() > 0);
+			}
+			const FName Slot(*FString::Printf(TEXT("S%d"), s));
+			const FPolygonGroupID Group = Description.CreatePolygonGroup();
+			SlotNames[Group] = Slot;
+			StaticMaterials.Add(FStaticMaterial(GetMaterial(Surfaces[m][s]), Slot, Slot));
+
+			const bool bColors = Shape.Shader.bVertexColors && Shape.Colors.Num() == Shape.Positions.Num();
+			TArray<FVertexInstanceID> Instances;
+			Instances.Reserve(Shape.Positions.Num());
+			for (int32 v = 0; v < Shape.Positions.Num(); ++v)
+			{
+				const FVertexID Vertex = Description.CreateVertex();
+				Positions[Vertex] = FVector3f(CEWorld::ToUnrealPosition(Shape.Positions[v]));
+				const FVertexInstanceID Instance = Description.CreateVertexInstance(Vertex);
+				Normals[Instance] = CEWorld::ToUnrealDirection(Shape.Normals[v]);
+				UVs.Set(Instance, 0, Shape.UVs[v]);
+				Colors[Instance] = bColors ? FVector4f(FLinearColor(Shape.Colors[v])) : FVector4f(1, 1, 1, 1);
+				Instances.Add(Instance);
+			}
+			// Mirroring Y flips handedness, so reverse the winding.
+			for (int32 t = 0; t + 2 < Shape.Indices.Num(); t += 3)
+			{
+				const FVertexInstanceID Tri[3] = { Instances[Shape.Indices[t]], Instances[Shape.Indices[t + 2]], Instances[Shape.Indices[t + 1]] };
+				if (Tri[0] != Tri[1] && Tri[1] != Tri[2] && Tri[0] != Tri[2])
+				{
+					Description.CreateTriangle(Group, Tri);
+				}
+			}
+		}
+		if (Description.Triangles().Num() == 0)
+		{
+			FailedMeshes.Add(M.Path);
+			continue; // e.g. effect-only meshes
+		}
+		FStaticMeshOperations::ComputeMikktTangents(Description, true);
+
+		UStaticMesh* Mesh = NewObject<UStaticMesh>(this, NAME_None, RF_Transient);
+		Mesh->GetStaticMaterials() = MoveTemp(StaticMaterials);
+		UStaticMesh::FBuildMeshDescriptionsParams Params;
+		Params.bFastBuild = true;
+		Params.bCommitMeshDescription = false;
+		Params.bMarkPackageDirty = false;
+		Params.bBuildSimpleCollision = false;
+		if (!Mesh->BuildFromMeshDescriptions({ &Description }, Params))
+		{
+			FailedMeshes.Add(M.Path);
+			++Stats.MeshesFailed;
+			continue;
+		}
+		Meshes.Add(M.Path, Mesh);
+		++Stats.MeshesBuilt;
+	}
+	Stats.BuildSeconds += FPlatformTime::Seconds() - Start;
+}

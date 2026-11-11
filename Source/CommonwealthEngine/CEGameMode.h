@@ -8,6 +8,7 @@
 #include "CEGameMode.generated.h"
 
 class ACEPlayerController;
+class ACECellActor;
 
 /**
  * Exists only on the server (the host's process). Owns the authoritative
@@ -26,6 +27,7 @@ public:
 	virtual ~ACEGameMode() override;
 
 	virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;
+	virtual void StartPlay() override;
 	virtual void Logout(AController* Exiting) override;
 	virtual void Tick(float DeltaSeconds) override;
 
@@ -38,6 +40,8 @@ private:
 	uint32 GetOrCreateConnection(ACEPlayerController* Controller);
 	ACEPlayerController* FindController(uint32 Connection) const;
 	void TickNetTest();
+	void LoadStartCell(const FString& CellName);
+	void TickScreenshot();
 
 	TUniquePtr<CESim::FSimServer> Server;
 	TMap<TWeakObjectPtr<ACEPlayerController>, uint32> Connections;
@@ -51,4 +55,14 @@ private:
 	FString NetTest;
 	double NetTestStart = 0;
 	bool bNetTestSawRemoteJoin = false;
+
+	UPROPERTY(Transient)
+	TObjectPtr<ACECellActor> CellActor;
+
+	/** -CEShot=<file>: screenshot after the cell settles, then quit. */
+	FString ShotPath;
+	double ShotTime = 0;
+	int32 ShotIndex = 0;
+	bool bShotPending = false;
+	FRotator ShotBaseRotation = FRotator::ZeroRotator;
 };

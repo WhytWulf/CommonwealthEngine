@@ -5,6 +5,17 @@
 #include "CommonwealthEngine.h"
 
 #include "CESim/SimClient.h"
+#include "CEWorld/CECellActor.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "EngineUtils.h"
+#include "Engine/Light.h"
+#include "Engine/SkyLight.h"
+#include "Engine/ExponentialHeightFog.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "UnrealClient.h"
+#include "ShaderCompiler.h"
 #include "CESim/SimServer.h"
 #include "GameFramework/GameSession.h"
 #include "Misc/CommandLine.h"
@@ -48,6 +59,121 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 	NetTestStart = FPlatformTime::Seconds();
 	UE_LOG(LogCommonwealth, Log, TEXT("Session server started (%d shared mods)%s"), CENet::SharedModsFromCommandLine().Num(),
 		NetTest.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(", net test '%s'"), *NetTest));
+}
+
+void ACEGameMode::StartPlay()
+{
+	Super::StartPlay();
+
+	FString CellName;
+	if (FParse::Value(FCommandLine::Get(), TEXT("CECell="), CellName))
+	{
+		LoadStartCell(CellName);
+	}
+}
+
+void ACEGameMode::LoadStartCell(const FString& CellName)
+{
+	UCEWorldSubsystem* Subsystem = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = Subsystem->GetGameData(Error);
+	if (!Data)
+	{
+		UE_LOG(LogCommonwealth, Error, TEXT("Cannot load cell '%s': %s"), *CellName, *Error);
+		return;
+	}
+
+	// "Plugin.esm:01ABCD" or an editor ID.
+	FFormKey Cell;
+	FString Plugin, Id;
+	if (CellName.Split(TEXT(":"), &Plugin, &Id))
+	{
+		Cell = FFormKey(FName(*Plugin), FParse::HexNumber(*Id) & 0xFFFFFF);
+	}
+	else
+	{
+		Cell = Data->GetDatabase().FindCellByEditorId(CellName);
+	}
+	if (Cell.IsNull())
+	{
+		UE_LOG(LogCommonwealth, Error, TEXT("No cell '%s'"), *CellName);
+		return;
+	}
+
+	// The startup map's own lighting and fog don't belong in an interior.
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		if (It->IsA<ALight>() || It->IsA<ASkyLight>() || It->IsA<AExponentialHeightFog>())
+		{
+			It->Destroy();
+		}
+	}
+
+	CellActor = GetWorld()->SpawnActor<ACECellActor>();
+	if (!CellActor->LoadCell(Cell, Error))
+	{
+		UE_LOG(LogCommonwealth, Error, TEXT("Cell '%s' failed: %s"), *CellName, *Error);
+		return;
+	}
+
+	FVector Location;
+	FRotator Rotation;
+	if (CellActor->GetEntryPoint(Location, Rotation))
+	{
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+		{
+			if (APlayerController* Controller = It->Get())
+			{
+				if (APawn* Pawn = Controller->GetPawn())
+				{
+					Pawn->SetActorLocation(Location, false, nullptr, ETeleportType::TeleportPhysics);
+				}
+				Controller->SetControlRotation(Rotation);
+			}
+		}
+	}
+
+	if (FParse::Value(FCommandLine::Get(), TEXT("CEShot="), ShotPath))
+	{
+		ShotTime = FPlatformTime::Seconds() + 10.0;
+		ShotBaseRotation = Rotation;
+	}
+}
+
+void ACEGameMode::TickScreenshot()
+{
+	if (ShotPath.IsEmpty() || FPlatformTime::Seconds() < ShotTime)
+	{
+		return;
+	}
+	// Wait for first-run shader compilation so materials aren't placeholders.
+	if (GShaderCompilingManager && GShaderCompilingManager->IsCompiling())
+	{
+		ShotTime = FPlatformTime::Seconds() + 5.0;
+		UE_LOG(LogCommonwealth, Log, TEXT("Screenshot waiting for %d shader jobs"), GShaderCompilingManager->GetNumRemainingJobs());
+		return;
+	}
+	// Four views from the entry point (ahead, right, behind, left), then quit.
+	if (bShotPending)
+	{
+		bShotPending = false;
+		if (++ShotIndex >= 4)
+		{
+			FPlatformMisc::RequestExit(false, TEXT("CEShot"));
+			return;
+		}
+		if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
+		{
+			Controller->SetControlRotation(ShotBaseRotation + FRotator(0, 90.f * ShotIndex, 0));
+		}
+		ShotTime = FPlatformTime::Seconds() + 3.0; // let Lumen settle on the new view
+		return;
+	}
+	const FString Path = FPaths::GetPath(ShotPath) / FString::Printf(TEXT("%s_%d.png"), *FPaths::GetBaseFilename(ShotPath), ShotIndex);
+	FScreenshotRequest::RequestScreenshot(Path, false, false);
+	UE_LOG(LogCommonwealth, Log, TEXT("Screenshot requested: %s"), *Path);
+	bShotPending = true;
+	ShotTime = FPlatformTime::Seconds() + 2.0;
 }
 
 uint32 ACEGameMode::GetOrCreateConnection(ACEPlayerController* Controller)
@@ -105,6 +231,7 @@ void ACEGameMode::Logout(AController* Exiting)
 void ACEGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	TickScreenshot();
 	if (!Server)
 	{
 		return;

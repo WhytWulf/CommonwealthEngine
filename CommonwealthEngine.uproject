@@ -22,6 +22,17 @@
 		{
 			"Name": "CESim",
 			"Enabled": true
+		},
+		{
+			"Name": "CEWorld",
+			"Enabled": true
+		},
+		{
+			"Name": "PythonScriptPlugin",
+			"Enabled": true,
+			"TargetAllowList": [
+				"Editor"
+			]
 		}
 	]
 }

@@ -58,6 +58,16 @@ FString CEData::MeshDataPath(const FString& Model)
 	return Normalized.StartsWith(TEXT("meshes/")) ? Normalized : TEXT("meshes/") + Normalized;
 }
 
+bool CEData::IsMarker(const FBaseObject& Base)
+{
+	static const FName Fallout4(TEXT("Fallout4.esm"));
+	if (Base.Form.Plugin == Fallout4 && Base.Form.LocalId < 0x800)
+	{
+		return true;
+	}
+	return !Base.Model.IsEmpty() && MeshDataPath(Base.Model).StartsWith(TEXT("meshes/marker"));
+}
+
 bool CEData::DecodeCell(const FRecordData& R, FCellInfo& Out)
 {
 	if (R.Type != MakeTag("CELL"))
@@ -230,6 +240,11 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 		if (!Base)
 		{
 			++Out.NumMissingBase;
+			continue;
+		}
+		if (IsMarker(*Base))
+		{
+			Out.Markers.Add({ Ref.Form, Base->Form, Base->EditorId, Ref.Placement });
 			continue;
 		}
 
