@@ -1,0 +1,9 @@
+; Copy to TestData/testdata.ini (git-ignored) and point it at YOUR setup.
+; Real-data tests are skipped when this file is missing.
+[Mo2]
+; Mod Organizer 2 instance folder (the one containing ModOrganizer.ini)
+Instance=C:\Modding\MyFallout4Instance
+; Profile name; leave empty to use the instance's selected profile
+Profile=
+; true = scan every record header of every plugin in the load order (read-only)
+ScanAll=false

@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "CoreMinimal.h"
+
+/**
+ * Reads a Mod Organizer 2 instance (portable or global) so tools and tests can
+ * see the same Data folder the game would see under MO2, without launching
+ * through MO2. In normal play MO2's virtual file system does this for us.
+ *
+ * Priority (highest first): overwrite, enabled mods from the top of
+ * modlist.txt down, then the game's own Data folder.
+ */
+struct CEDATA_API FMo2Instance
+{
+	FString InstanceDir;
+	FString ProfileName;
+	FString ProfileDir;
+	FString GameDir;
+	FString ModsDir;
+	FString OverwriteDir;
+	/** Enabled mod folder names, highest priority first. */
+	TArray<FString> EnabledMods;
+
+	/**
+	 * Loads an instance. ProfileOverride may be empty to use the instance's
+	 * selected profile. Paths come from ModOrganizer.ini (base_directory,
+	 * mod_directory, overwrite_directory, profiles_directory, gamePath).
+	 */
+	static bool Load(const FString& InstanceDir, const FString& ProfileOverride, FMo2Instance& Out, FString& OutError);
+
+	FString GameDataDir() const;
+
+	/** Active plugins from the profile's plugins.txt, in order. */
+	TArray<FString> ReadActivePlugins() const;
+
+	/** Creation Club plugins listed in the game's Fallout4.ccc (present or not). */
+	TArray<FString> ReadCccPlugins() const;
+
+	/**
+	 * Winning full path for every file directly in the Data root (plugins,
+	 * archives), keyed by lower-case file name.
+	 */
+	TMap<FString, FString> BuildDataRootIndex() const;
+
+	/** MO2 writes paths in ini files as @ByteArray(...) with doubled backslashes. */
+	static FString UnwrapIniValue(const FString& Value);
+};
