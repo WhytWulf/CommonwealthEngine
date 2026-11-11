@@ -1,0 +1,18 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1",
+	"FriendlyName": "CommonwealthEngine Data",
+	"Description": "Reads the user's own FO4 data: BA2 archives and the virtual data folder (loose files override archives).",
+	"Category": "CommonwealthEngine",
+	"CreatedBy": "CommonwealthEngine contributors",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "CEData",
+			"Type": "Runtime",
+			"LoadingPhase": "PreDefault"
+		}
+	]
+}
