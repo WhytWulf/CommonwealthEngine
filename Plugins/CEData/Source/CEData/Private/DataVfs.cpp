@@ -36,8 +36,18 @@ bool FDataVfs::MountArchive(const FString& ArchivePath, FString& OutError)
 	return true;
 }
 
+void FDataVfs::SetLooseIndex(TMap<FString, FString> NormalizedToFullPath)
+{
+	LooseIndex = MoveTemp(NormalizedToFullPath);
+}
+
 FString FDataVfs::LoosePathFor(const FString& NormalizedPath) const
 {
+	if (LooseIndex.Num() > 0)
+	{
+		const FString* Found = LooseIndex.Find(NormalizedPath);
+		return Found ? *Found : FString();
+	}
 	return LooseRoot.IsEmpty() ? FString() : FPaths::Combine(LooseRoot, NormalizedPath);
 }
 
@@ -46,7 +56,7 @@ bool FDataVfs::Locate(FStringView Path, FLocation& OutLocation) const
 	const FString Normalized = CEData::NormalizeDataPath(Path);
 
 	const FString Loose = LoosePathFor(Normalized);
-	if (!Loose.IsEmpty() && IFileManager::Get().FileExists(*Loose))
+	if (!Loose.IsEmpty() && (LooseIndex.Num() > 0 || IFileManager::Get().FileExists(*Loose)))
 	{
 		OutLocation.bLoose = true;
 		OutLocation.Source = Loose;
@@ -73,7 +83,7 @@ bool FDataVfs::ReadFile(FStringView Path, TArray64<uint8>& OutData, FString& Out
 	const FString Normalized = CEData::NormalizeDataPath(Path);
 
 	const FString Loose = LoosePathFor(Normalized);
-	if (!Loose.IsEmpty() && IFileManager::Get().FileExists(*Loose))
+	if (!Loose.IsEmpty() && (LooseIndex.Num() > 0 || IFileManager::Get().FileExists(*Loose)))
 	{
 		if (!FFileHelper::LoadFileToArray(OutData, *Loose))
 		{

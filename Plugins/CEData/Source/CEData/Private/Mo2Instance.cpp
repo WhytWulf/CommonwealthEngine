@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEData/Mo2Instance.h"
 #include "CEData/LoadOrder.h"
+#include "CEData/DataPath.h"
 
 #include "HAL/FileManager.h"
 #include "Misc/ConfigCacheIni.h"
@@ -130,6 +131,37 @@ TArray<FString> FMo2Instance::ReadCccPlugins() const
 	FString Content;
 	FFileHelper::LoadFileToString(Content, *FPaths::Combine(GameDir, TEXT("Fallout4.ccc")));
 	return FLoadOrder::ParseCccFile(Content);
+}
+
+TMap<FString, FString> FMo2Instance::BuildDataIndex() const
+{
+	TArray<FString> Dirs;
+	Dirs.Add(GameDataDir());
+	for (int32 i = EnabledMods.Num() - 1; i >= 0; --i)
+	{
+		Dirs.Add(FPaths::Combine(ModsDir, EnabledMods[i]));
+	}
+	Dirs.Add(OverwriteDir);
+
+	TMap<FString, FString> Index;
+	for (const FString& Dir : Dirs)
+	{
+		const FString Prefix = Dir + TEXT("/");
+		IFileManager::Get().IterateDirectoryRecursively(*Dir, [&](const TCHAR* Path, bool bIsDirectory)
+		{
+			if (!bIsDirectory)
+			{
+				FString Full(Path);
+				FPaths::NormalizeFilename(Full);
+				if (Full.StartsWith(Prefix, ESearchCase::IgnoreCase))
+				{
+					Index.Add(CEData::NormalizeDataPath(Full.RightChop(Prefix.Len())), Full);
+				}
+			}
+			return true;
+		});
+	}
+	return Index;
 }
 
 TMap<FString, FString> FMo2Instance::BuildDataRootIndex() const

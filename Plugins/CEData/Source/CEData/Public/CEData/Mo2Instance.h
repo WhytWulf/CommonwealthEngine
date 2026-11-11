@@ -43,6 +43,13 @@ struct CEDATA_API FMo2Instance
 	 */
 	TMap<FString, FString> BuildDataRootIndex() const;
 
+	/**
+	 * Winning full path for every file anywhere under Data (all folders), keyed
+	 * by normalised data path ("meshes/foo.nif"). Walks every enabled mod, so
+	 * it can take a while on large setups.
+	 */
+	TMap<FString, FString> BuildDataIndex() const;
+
 	/** MO2 writes paths in ini files as @ByteArray(...) with doubled backslashes. */
 	static FString UnwrapIniValue(const FString& Value);
 };

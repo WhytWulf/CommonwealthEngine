@@ -18,6 +18,11 @@ struct CEDATA_API FPluginRecordInfo
 	uint32 DataSize = 0;
 	/** True if the plugin creates this form; false if it overrides another plugin's form. */
 	bool bNewForm = false;
+	/**
+	 * For records inside a cell's children groups (placed references, actors,
+	 * navmeshes...): the cell they belong to. Null otherwise.
+	 */
+	FFormKey Cell;
 
 	bool IsDeleted() const { return (Flags & 0x20) != 0; }
 	bool IsCompressed() const { return (Flags & 0x40000) != 0; }

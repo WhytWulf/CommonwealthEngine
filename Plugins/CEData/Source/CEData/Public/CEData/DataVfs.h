@@ -37,6 +37,13 @@ public:
 	/** Sets the folder searched for loose files. Empty = no loose files. */
 	void SetLooseRoot(const FString& DataFolder);
 
+	/**
+	 * Alternative to a loose root: an explicit map of normalised data path ->
+	 * full file path (e.g. merged from MO2 mod folders). Takes precedence over
+	 * the loose root.
+	 */
+	void SetLooseIndex(TMap<FString, FString> NormalizedToFullPath);
+
 	/** Mounts an archive above all previously mounted ones. */
 	bool MountArchive(const FString& ArchivePath, FString& OutError);
 
@@ -61,6 +68,7 @@ private:
 	FString LoosePathFor(const FString& NormalizedPath) const;
 
 	FString LooseRoot;
+	TMap<FString, FString> LooseIndex;
 	TArray<TUniquePtr<FBa2Archive>> Archives;
 	/** Winning archive entry per normalised path. */
 	TMap<FString, FArchiveRef> Index;

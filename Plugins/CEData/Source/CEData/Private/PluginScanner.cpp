@@ -23,9 +23,22 @@ bool CEData::ScanPlugin(const FString& FilePath, const FPluginHeader& Header, FP
 	constexpr uint32 GroupTag = MakeTag("GRUP");
 	constexpr uint32 HeaderTag = MakeTag("TES4");
 
+	// Open groups: end offset and, for cell-children groups, the owning cell.
+	struct FOpenGroup
+	{
+		int64 End = 0;
+		FFormKey Cell;
+	};
+	TArray<FOpenGroup> Groups;
+
 	int64 Pos = 0;
 	while (Pos + 24 <= FileSize)
 	{
+		while (Groups.Num() > 0 && Pos >= Groups.Last().End)
+		{
+			Groups.Pop(EAllowShrinking::No);
+		}
+
 		Ar->Seek(Pos);
 		uint32 Type = 0, Size = 0, Flags = 0, FormId = 0;
 		*Ar << Type << Size << Flags << FormId;
@@ -43,6 +56,21 @@ bool CEData::ScanPlugin(const FString& FilePath, const FPluginHeader& Header, FP
 				OutError = FString::Printf(TEXT("'%s': corrupt group at offset %lld"), *Header.FileName, Pos);
 				return false;
 			}
+			// For groups the third and fourth fields are the label and group type.
+			const uint32 Label = Flags;
+			const int32 GroupType = int32(FormId);
+			FOpenGroup Group;
+			Group.End = Pos + Size;
+			// 6 = cell children, 8 = persistent children, 9 = temporary children; label is the cell.
+			if (GroupType == 6 || GroupType == 8 || GroupType == 9)
+			{
+				Group.Cell = ResolveFileFormId(Label, Self, Masters);
+			}
+			else if (Groups.Num() > 0)
+			{
+				Group.Cell = Groups.Last().Cell;
+			}
+			Groups.Add(Group);
 			++Out.NumGroups;
 			Pos += 24;
 			continue;
@@ -63,6 +91,7 @@ bool CEData::ScanPlugin(const FString& FilePath, const FPluginHeader& Header, FP
 			Info.Offset = Pos;
 			Info.DataSize = Size;
 			Info.bNewForm = Info.Form.Plugin == Self;
+			Info.Cell = Groups.Num() > 0 ? Groups.Last().Cell : FFormKey();
 
 			++Out.NumRecords;
 			Out.RecordsByType.FindOrAdd(Type)++;

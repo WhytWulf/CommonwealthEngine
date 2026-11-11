@@ -1,0 +1,450 @@
+// SPDX-License-Identifier: MIT
+#include "CoreMinimal.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "CEData/DataVfs.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/LoadOrder.h"
+#include "CEData/Mo2Instance.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/PluginScanner.h"
+#include "CEData/RecordData.h"
+#include "CEData/RenderRecords.h"
+#include "PluginBuilder.h"
+
+#include "HAL/FileManager.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+
+using namespace CEDataTest;
+
+namespace RenderRecordTests
+{
+	constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
+
+	FString MakeDir()
+	{
+		const FString Dir = FPaths::Combine(FPaths::AutomationTransientDir(), TEXT("CEData"), TEXT("Render"));
+		IFileManager::Get().DeleteDirectory(*Dir, false, true);
+		IFileManager::Get().MakeDirectory(*Dir, true);
+		return Dir;
+	}
+
+	FTestField Placement(const char* InTag, float X, float Y, float Z, float RX, float RY, float RZ)
+	{
+		return FFieldWriter(InTag).Add(X).Add(Y).Add(Z).Add(RX).Add(RY).Add(RZ);
+	}
+
+	FTestField Xcll()
+	{
+		FFieldWriter W("XCLL");
+		W.Color(10, 20, 30).Color(40, 50, 60).Color(70, 80, 90)
+			.Add(100.f).Add(5000.f).Add(int32(45)).Add(int32(90)).Add(0.5f).Add(0.f).Add(2.f) // to offset 40
+			.Zeros(32)                                                                       // directional ambient etc.
+			.Color(1, 2, 3).Add(0.75f).Add(1000.f).Add(2000.f)                                // offsets 72-87
+			.Add(uint32(0));                                                                 // inherit flags (88)
+		return W;
+	}
+
+	/** Writes the two-plugin scenario used by the tests below. */
+	void WriteScenario(const FString& Dir)
+	{
+		// Base.esm: base objects, an interior cell (compressed) and its references.
+		FPluginBuilder Base({}, 0x1);
+		Base.BeginGroup(Tag("STAT"), 0);
+		Base.Record("STAT", 0x000800, { Str("EDID", TEXT("Chair")), Str("MODL", TEXT("Furniture\\Chair.nif")) });
+		Base.Record("STAT", 0x000801, { Str("EDID", TEXT("Lamp")), Str("MODL", TEXT("Meshes\\Props\\Lamp.NIF")) });
+		Base.Record("STAT", 0x000804, { Str("EDID", TEXT("Marker")) });
+		Base.EndGroup();
+		Base.BeginGroup(Tag("LIGH"), 0);
+		Base.Record("LIGH", 0x000802, { Str("EDID", TEXT("WarmLight")),
+			FFieldWriter("DATA").Add(int32(-1)).Add(uint32(512)).Color(255, 200, 100).Add(uint32(0)).Add(1.5f).Add(90.f).Add(5.f).Zeros(36),
+			FFieldWriter("FNAM").Add(0.8f) });
+		Base.EndGroup();
+		Base.BeginGroup(Tag("SCOL"), 0);
+		Base.Record("SCOL", 0x000803, { Str("EDID", TEXT("Pile")), Str("MODL", TEXT("SCOL\\Base.esm\\CM00000803.NIF")),
+			Form("ONAM", 0x000800), FFieldWriter("DATA").Add(1.f).Add(2.f).Add(3.f).Add(0.f).Add(0.f).Add(0.f).Add(1.f)
+				.Add(4.f).Add(5.f).Add(6.f).Add(0.f).Add(0.f).Add(3.14f).Add(0.5f),
+			Form("ONAM", 0x000801), FFieldWriter("DATA").Add(7.f).Add(8.f).Add(9.f).Add(0.f).Add(0.f).Add(0.f).Add(2.f) });
+		Base.EndGroup();
+
+		Base.BeginGroup(Tag("CELL"), 0);
+		Base.BeginGroup(0, 2);  // block
+		Base.BeginGroup(0, 3);  // sub-block
+		Base.Record("CELL", 0x000900, { Str("EDID", TEXT("TestInterior")), FFieldWriter("DATA").Add(uint16(0x1)), Xcll(), Form("LTMP", 0x000950) }, 0, true);
+		Base.BeginGroup(0x000900, 6);
+		Base.BeginGroup(0x000900, 9);
+		Base.Record("REFR", 0x000A00, { Form("NAME", 0x000800), Placement("DATA", 10, 20, 30, 0, 0, 1.5f), FFieldWriter("XSCL").Add(2.f) });
+		Base.Record("REFR", 0x000A01, { Form("NAME", 0x000802), Placement("DATA", 0, 0, 100, 0, 0, 0) });
+		Base.Record("REFR", 0x000A02, { Form("NAME", 0x000803), Placement("DATA", 50, 50, 0, 0, 0, 0) });
+		Base.Record("REFR", 0x000A03, { Form("NAME", 0x000804), Placement("DATA", 0, 0, 0, 0, 0, 0) });
+		Base.Record("REFR", 0x000A04, { Form("NAME", 0x000FFF), Placement("DATA", 0, 0, 0, 0, 0, 0) });
+		Base.Record("REFR", 0x000A05, { Form("NAME", 0x000800), Placement("DATA", 0, 0, 0, 0, 0, 0) }, 0x800);
+		Base.Record("ACHR", 0x000A06, { Form("NAME", 0x000800), Placement("DATA", 0, 0, 0, 0, 0, 0) });
+		Base.Record("REFR", 0x000A07, { Form("NAME", 0x000802), Placement("DATA", 5, 5, 200, 0, 0, 0), FFieldWriter("XRDS").Add(300.f) });
+		Base.EndGroup();
+		Base.EndGroup();
+		Base.EndGroup();
+		Base.EndGroup();
+		Base.EndGroup();
+		verify(Base.Save(FPaths::Combine(Dir, TEXT("Base.esm"))));
+
+		// Patch.esp: moves one reference, deletes another, adds a new one, changes a mesh.
+		FPluginBuilder Patch({ TEXT("Base.esm") });
+		Patch.BeginGroup(Tag("STAT"), 0);
+		Patch.Record("STAT", 0x00000800, { Str("EDID", TEXT("Chair")), Str("MODL", TEXT("Furniture\\ChairNew.nif")) });
+		Patch.EndGroup();
+		Patch.BeginGroup(Tag("CELL"), 0);
+		Patch.BeginGroup(0, 2);
+		Patch.BeginGroup(0, 3);
+		Patch.Record("CELL", 0x00000900, { Str("EDID", TEXT("TestInterior")), FFieldWriter("DATA").Add(uint16(0x1)), Xcll() });
+		Patch.BeginGroup(0x00000900, 6);
+		Patch.BeginGroup(0x00000900, 9);
+		Patch.Record("REFR", 0x00000A00, { Form("NAME", 0x00000800), Placement("DATA", 100, 20, 30, 0, 0, 1.5f), FFieldWriter("XSCL").Add(2.f) });
+		Patch.Record("REFR", 0x00000A01, {}, 0x20);
+		Patch.Record("REFR", 0x01000800, { Form("NAME", 0x00000801), Placement("DATA", 1, 2, 3, 0, 0, 0) });
+		Patch.EndGroup();
+		Patch.EndGroup();
+		Patch.EndGroup();
+		Patch.EndGroup();
+		Patch.EndGroup();
+		verify(Patch.Save(FPaths::Combine(Dir, TEXT("Patch.esp"))));
+	}
+
+	FLoadOrder BuildOrder(const FString& Dir)
+	{
+		return FLoadOrder::Build({ TEXT("Base.esm") }, { TEXT("Patch.esp") }, [&](const FString& Name, FPluginHeader& Out, FString& Err)
+		{
+			return FPluginHeader::ReadFromFile(FPaths::Combine(Dir, Name), Out, Err);
+		});
+	}
+
+	const FCellRenderList::FItem* FindItem(const FCellRenderList& List, uint32 RefLocal, const TCHAR* Plugin = TEXT("Base.esm"))
+	{
+		return List.Items.FindByPredicate([&](const FCellRenderList::FItem& I) { return I.Reference == FFormKey(Plugin, RefLocal); });
+	}
+}
+
+using namespace RenderRecordTests;
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERenderDecodeTest, "CommonwealthEngine.Data.Records.DecodeCell", RenderRecordTests::Flags)
+bool FCERenderDecodeTest::RunTest(const FString&)
+{
+	const FString Dir = MakeDir();
+	WriteScenario(Dir);
+	const FLoadOrder Order = BuildOrder(Dir);
+	TestEqual(TEXT("both plugins load"), Order.Num(), 2);
+
+	FFormDatabase Db;
+	FString Error;
+	if (!TestTrue(FString::Printf(TEXT("build database: %s"), *Error), Db.Build(Order, [&](const FString& Name) { return FPaths::Combine(Dir, Name); }, Error)))
+	{
+		return false;
+	}
+
+	const FFormKey Cell(TEXT("Base.esm"), 0x900);
+	TestEqual(TEXT("cell found by editor id"), Db.FindCellByEditorId(TEXT("testinterior")), Cell);
+	TestEqual(TEXT("references in cell (incl. patch's new one)"), Db.GetCellReferences(Cell).Num(), 9);
+	TestEqual(TEXT("patch wins for moved ref"), Db.Find(FFormKey(TEXT("Base.esm"), 0xA00))->Plugin, 1);
+
+	// The base plugin's cell record is compressed; read it directly from Base.esm's copy via the patch-free path.
+	FRecordData Record;
+	TestTrue(TEXT("read cell"), Db.Read(Cell, Record, Error));
+	FCellInfo Info;
+	TestTrue(TEXT("decode cell"), CEData::DecodeCell(Record, Info));
+	TestTrue(TEXT("interior"), Info.bInterior);
+	TestEqual(TEXT("editor id"), Info.EditorId, FString(TEXT("TestInterior")));
+	TestTrue(TEXT("has lighting"), Info.bHasLighting);
+	TestEqual(TEXT("ambient"), Info.Lighting.Ambient, FColor(10, 20, 30));
+	TestEqual(TEXT("directional"), Info.Lighting.Directional, FColor(40, 50, 60));
+	TestEqual(TEXT("fog near"), Info.Lighting.FogNear, 100.f);
+	TestEqual(TEXT("fog far"), Info.Lighting.FogFar, 5000.f);
+	TestEqual(TEXT("fog power"), Info.Lighting.FogPower, 2.f);
+	TestEqual(TEXT("fog far color"), Info.Lighting.FogFarColor, FColor(1, 2, 3));
+	TestEqual(TEXT("light fade end"), Info.Lighting.LightFadeEnd, 2000.f);
+
+	// Compressed record round trip: Base.esm's own CELL record.
+	TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*FPaths::Combine(Dir, TEXT("Base.esm"))));
+	FPluginHeader Header;
+	FPluginHeader::Read(*Reader, TEXT("Base.esm"), Header, Error);
+	int64 CellOffset = -1;
+	FPluginScanResult Scan;
+	CEData::ScanPlugin(FPaths::Combine(Dir, TEXT("Base.esm")), Header, Scan, Error, [&](const FPluginRecordInfo& R)
+	{
+		if (R.Type == CEData::MakeTag("CELL")) CellOffset = R.Offset;
+	});
+	FRecordData Compressed;
+	TestTrue(TEXT("read compressed record"), FRecordData::ReadAt(*Reader, CellOffset, TEXT("Base.esm"), {}, Compressed, Error));
+	TestEqual(TEXT("compressed record keeps its LTMP"), Compressed.GetFormKey(CEData::MakeTag("LTMP")), FFormKey(TEXT("Base.esm"), 0x950));
+
+	// A record compressed down to zero bytes (seen in real mods) reads as empty, not as an error.
+	{
+		FPluginBuilder Empty({});
+		Empty.Record("CELL", 0x000901, {}, 0, true);
+		const FString EmptyPath = FPaths::Combine(Dir, TEXT("Empty.esp"));
+		Empty.Save(EmptyPath);
+		TUniquePtr<FArchive> EmptyReader(IFileManager::Get().CreateFileReader(*EmptyPath));
+		FPluginHeader EmptyHeader;
+		FPluginHeader::Read(*EmptyReader, TEXT("Empty.esp"), EmptyHeader, Error);
+		FRecordData EmptyRecord;
+		TestTrue(FString::Printf(TEXT("zero-size compressed record: %s"), *Error),
+			FRecordData::ReadAt(*EmptyReader, EmptyReader->Tell(), TEXT("Empty.esp"), {}, EmptyRecord, Error));
+		TestEqual(TEXT("no fields"), EmptyRecord.Fields.Num(), 0);
+	}
+
+	// Light and static collection decoding.
+	FBaseObject Light;
+	TestTrue(TEXT("read light"), Db.Read(FFormKey(TEXT("Base.esm"), 0x802), Record, Error) && CEData::DecodeBaseObject(Record, Light));
+	TestTrue(TEXT("is light"), Light.bIsLight);
+	TestEqual(TEXT("radius"), Light.Light.Radius, 512u);
+	TestEqual(TEXT("color"), Light.Light.Color, FColor(255, 200, 100));
+	TestEqual(TEXT("falloff"), Light.Light.FalloffExponent, 1.5f);
+	TestEqual(TEXT("fade"), Light.Light.Fade, 0.8f);
+
+	FBaseObject Collection;
+	TestTrue(TEXT("read scol"), Db.Read(FFormKey(TEXT("Base.esm"), 0x803), Record, Error) && CEData::DecodeBaseObject(Record, Collection));
+	if (TestEqual(TEXT("two parts"), Collection.Parts.Num(), 2))
+	{
+		TestEqual(TEXT("part 1 placements"), Collection.Parts[0].Placements.Num(), 2);
+		TestEqual(TEXT("part 2 placements"), Collection.Parts[1].Placements.Num(), 1);
+		TestEqual(TEXT("part 1 second scale"), Collection.Parts[0].Placements[1].Scale, 0.5f);
+		TestEqual(TEXT("part 2 base"), Collection.Parts[1].Base, FFormKey(TEXT("Base.esm"), 0x801));
+	}
+	TestEqual(TEXT("mesh path"), CEData::MeshDataPath(TEXT("Meshes\\Props\\Lamp.NIF")), FString(TEXT("meshes/props/lamp.nif")));
+	TestEqual(TEXT("mesh path without prefix"), CEData::MeshDataPath(TEXT("Furniture\\Chair.nif")), FString(TEXT("meshes/furniture/chair.nif")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERenderListTest, "CommonwealthEngine.Data.Records.CellRenderList", RenderRecordTests::Flags)
+bool FCERenderListTest::RunTest(const FString&)
+{
+	const FString Dir = MakeDir();
+	WriteScenario(Dir);
+	const FLoadOrder Order = BuildOrder(Dir);
+	FFormDatabase Db;
+	FString Error;
+	Db.Build(Order, [&](const FString& Name) { return FPaths::Combine(Dir, Name); }, Error);
+	const FFormKey Cell(TEXT("Base.esm"), 0x900);
+
+	// Combined collection mesh available.
+	FCellRenderList List;
+	TestTrue(FString::Printf(TEXT("build: %s"), *Error), CEData::BuildCellRenderList(Db, Cell, List, Error));
+	TestEqual(TEXT("references"), List.NumReferences, 9);
+	TestEqual(TEXT("deleted"), List.NumDeleted, 1);
+	TestEqual(TEXT("disabled"), List.NumInitiallyDisabled, 1);
+	TestEqual(TEXT("actors skipped"), List.NumActors, 1);
+	TestEqual(TEXT("missing base"), List.NumMissingBase, 1);
+	TestEqual(TEXT("no mesh"), List.NumNoMesh, 1);
+	TestEqual(TEXT("items"), List.Items.Num(), 4);
+	TestEqual(TEXT("collection combined"), List.NumCollectionsCombined, 1);
+
+	if (const FCellRenderList::FItem* Chair = FindItem(List, 0xA00))
+	{
+		TestEqual(TEXT("override position wins"), Chair->Placement.Position, FVector3f(100, 20, 30));
+		TestEqual(TEXT("scale"), Chair->Placement.Scale, 2.f);
+		TestEqual(TEXT("rotation"), Chair->Placement.Rotation.Z, 1.5f);
+		TestEqual(TEXT("overridden base mesh"), Chair->MeshPath, FString(TEXT("meshes/furniture/chairnew.nif")));
+	}
+	else
+	{
+		AddError(TEXT("chair item missing"));
+	}
+
+	const FCellRenderList::FItem* NewRef = FindItem(List, 0x800, TEXT("Patch.esp"));
+	TestTrue(TEXT("patch's new reference is drawn"), NewRef && NewRef->MeshPath == TEXT("meshes/props/lamp.nif"));
+
+	const FCellRenderList::FItem* LightItem = FindItem(List, 0xA07);
+	TestTrue(TEXT("light with radius override"), LightItem && LightItem->bIsLight && LightItem->Light.Radius == 300);
+	TestNull(TEXT("deleted light is gone"), FindItem(List, 0xA01));
+
+	// Combined collection mesh not available: parts are expanded.
+	FCellRenderList Expanded;
+	CEData::BuildCellRenderList(Db, Cell, Expanded, Error, [](const FString& Path) { return !Path.Contains(TEXT("scol/")); });
+	TestEqual(TEXT("expanded items"), Expanded.Items.Num(), 6);
+	TestEqual(TEXT("collection expanded"), Expanded.NumCollectionsExpanded, 1);
+	int32 PartItems = 0;
+	for (const FCellRenderList::FItem& Item : Expanded.Items)
+	{
+		if (Item.bHasLocal)
+		{
+			++PartItems;
+			TestEqual(TEXT("part keeps the collection's placement"), Item.Placement.Position, FVector3f(50, 50, 0));
+		}
+	}
+	TestEqual(TEXT("three part placements"), PartItems, 3);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEArchiveListTest, "CommonwealthEngine.Data.Records.ArchiveLoadList", RenderRecordTests::Flags)
+bool FCEArchiveListTest::RunTest(const FString&)
+{
+	const FString Ini1 = TEXT("[Archive]\nsResourceStartUpArchiveList=Fallout4 - Startup.ba2, Fallout4 - Shaders.ba2\nSResourceArchiveList=Fallout4 - Meshes.ba2, Fallout4 - Misc.ba2\n[Display]\nfoo=bar\n");
+	const FString Ini2 = TEXT("[ARCHIVE]\nsresourcearchivelist = Fallout4 - Meshes.ba2, Extra.ba2\nsResourceIndexFileList=Fallout4 - Textures1.ba2\n");
+
+	const FLoadOrder Order = FLoadOrder::Build({ TEXT("Fallout4.esm") }, { TEXT("MyMod.esp") }, [](const FString& Name, FPluginHeader& Out, FString&)
+	{
+		Out = FPluginHeader();
+		Out.FileName = Name;
+		return true;
+	});
+	const TSet<FString> Present = { TEXT("fallout4 - startup.ba2"), TEXT("fallout4 - shaders.ba2"), TEXT("fallout4 - textures1.ba2"),
+		TEXT("fallout4 - meshes.ba2"), TEXT("extra.ba2"), TEXT("fallout4 - misc.ba2"), TEXT("mymod - main.ba2"), TEXT("mymod - textures.ba2") };
+
+	const TArray<FString> List = CEData::GetArchiveLoadList({ Ini1, Ini2 }, Order, [&](const FString& Name) { return Present.Contains(Name.ToLower()); });
+	TestEqual(TEXT("order"), List, TArray<FString>({
+		TEXT("Fallout4 - Startup.ba2"), TEXT("Fallout4 - Shaders.ba2"), TEXT("Fallout4 - Textures1.ba2"),
+		TEXT("Fallout4 - Meshes.ba2"), TEXT("Extra.ba2"),          // later ini overrides the list (Misc dropped)
+		TEXT("MyMod - Main.ba2"), TEXT("MyMod - Textures.ba2") })); // Fallout4.esm's own archives don't exist by that name
+	return true;
+}
+
+/**
+ * Real data (configured in TestData/testdata.ini, see docs/testdata.ini.example):
+ * builds the form database for the whole load order, mounts the archives the
+ * game would mount, and builds render lists for every interior cell, checking
+ * that mesh paths resolve. Optional "Cells=EditorId1,EditorId2" prints detail.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERenderRealTest, "CommonwealthEngine.Data.Records.RealData", RenderRecordTests::Flags)
+bool FCERenderRealTest::RunTest(const FString&)
+{
+	const FString IniPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("TestData"), TEXT("testdata.ini"));
+	FString InstanceDir, Profile, CellsSetting;
+	if (IFileManager::Get().FileExists(*IniPath))
+	{
+		FConfigFile Ini;
+		Ini.Read(IniPath);
+		Ini.GetString(TEXT("Mo2"), TEXT("Instance"), InstanceDir);
+		Ini.GetString(TEXT("Mo2"), TEXT("Profile"), Profile);
+		Ini.GetString(TEXT("Mo2"), TEXT("Cells"), CellsSetting);
+	}
+	if (InstanceDir.IsEmpty())
+	{
+		AddInfo(TEXT("No [Mo2] Instance in TestData/testdata.ini - skipped"));
+		return true;
+	}
+
+	FMo2Instance Mo2;
+	FString Error;
+	if (!TestTrue(FString::Printf(TEXT("MO2: %s"), *Error), FMo2Instance::Load(InstanceDir, Profile, Mo2, Error)))
+	{
+		return false;
+	}
+
+	double Start = FPlatformTime::Seconds();
+	const TMap<FString, FString> DataRoot = Mo2.BuildDataRootIndex();
+	TArray<FString> Implicit = FLoadOrder::BaseGamePlugins();
+	Implicit.Append(Mo2.ReadCccPlugins());
+	const FLoadOrder Order = FLoadOrder::Build(Implicit, Mo2.ReadActivePlugins(), [&](const FString& Name, FPluginHeader& Out, FString& Err)
+	{
+		const FString* Path = DataRoot.Find(Name.ToLower());
+		return Path ? FPluginHeader::ReadFromFile(*Path, Out, Err) : (Err = TEXT("not found"), false);
+	});
+
+	FFormDatabase Db;
+	if (!TestTrue(FString::Printf(TEXT("database: %s"), *Error), Db.Build(Order, [&](const FString& Name) { return DataRoot.FindRef(Name.ToLower()); }, Error)))
+	{
+		return false;
+	}
+	AddInfo(FString::Printf(TEXT("Form database: %d plugins, %d forms, %d cells, built in %.1fs"),
+		Db.NumPlugins(), Db.NumForms(), Db.GetCells().Num(), FPlatformTime::Seconds() - Start));
+
+	// Mount what the game would mount.
+	Start = FPlatformTime::Seconds();
+	TArray<FString> IniContents;
+	for (const TCHAR* Name : { TEXT("Fallout4.ini"), TEXT("Fallout4Custom.ini") })
+	{
+		FString Content;
+		if (FFileHelper::LoadFileToString(Content, *FPaths::Combine(Mo2.ProfileDir, Name)))
+		{
+			IniContents.Add(Content);
+		}
+	}
+	const TArray<FString> Archives = CEData::GetArchiveLoadList(IniContents, Order, [&](const FString& Name) { return DataRoot.Contains(Name.ToLower()); });
+	FDataVfs Vfs;
+	int32 MountFailures = 0;
+	for (const FString& Archive : Archives)
+	{
+		if (!Vfs.MountArchive(DataRoot[Archive.ToLower()], Error))
+		{
+			if (MountFailures++ < 5) AddError(Error);
+		}
+	}
+	const double MountTime = FPlatformTime::Seconds() - Start;
+	Start = FPlatformTime::Seconds();
+	Vfs.SetLooseIndex(Mo2.BuildDataIndex());
+	AddInfo(FString::Printf(TEXT("Mounted %d archives in %.1fs (%d failed); loose-file index built in %.1fs"),
+		Vfs.NumArchives(), MountTime, MountFailures, FPlatformTime::Seconds() - Start));
+
+	// Every interior cell.
+	Start = FPlatformTime::Seconds();
+	int32 Interiors = 0, Items = 0, MeshItems = 0, Resolved = 0, Lights = 0, DecodeErrors = 0, Combined = 0, Expanded = 0;
+	TMap<FString, int32> Unresolved;
+	auto Exists = [&](const FString& Path) { return Vfs.Exists(Path); };
+	for (const FFormKey& Cell : Db.GetCells())
+	{
+		FCellRenderList List;
+		if (!CEData::BuildCellRenderList(Db, Cell, List, Error, Exists))
+		{
+			const FFormDatabase::FLocation* Where = Db.Find(Cell);
+			AddInfo(FString::Printf(TEXT("  cell %s (winning record in plugin #%d) failed: %s"), *Cell.ToString(), Where ? Where->Plugin : -1, *Error));
+			++DecodeErrors;
+			continue;
+		}
+		if (!List.Cell.bInterior)
+		{
+			continue;
+		}
+		++Interiors;
+		DecodeErrors += List.NumDecodeErrors;
+		for (const FString& E : List.Errors)
+		{
+			AddInfo(FString::Printf(TEXT("  decode error in %s: %s"), *List.Cell.EditorId, *E));
+		}
+		Combined += List.NumCollectionsCombined;
+		Expanded += List.NumCollectionsExpanded;
+		for (const FCellRenderList::FItem& Item : List.Items)
+		{
+			++Items;
+			Lights += Item.bIsLight ? 1 : 0;
+			if (!Item.MeshPath.IsEmpty())
+			{
+				++MeshItems;
+				if (Vfs.Exists(Item.MeshPath)) ++Resolved;
+				else Unresolved.FindOrAdd(Item.MeshPath)++;
+			}
+		}
+	}
+	AddInfo(FString::Printf(TEXT("Interior cells: %d, items %d (%d lights), meshes resolved %d/%d (%.2f%%), %d distinct missing meshes, collections %d combined/%d expanded, %d decode errors, %.1fs"),
+		Interiors, Items, Lights, Resolved, MeshItems, MeshItems ? 100.0 * Resolved / MeshItems : 0.0, Unresolved.Num(), Combined, Expanded, DecodeErrors,
+		FPlatformTime::Seconds() - Start));
+	Unresolved.ValueSort(TGreater<int32>());
+	int32 Shown = 0;
+	for (const TPair<FString, int32>& Pair : Unresolved)
+	{
+		if (Shown++ >= 10) break;
+		AddInfo(FString::Printf(TEXT("  missing mesh (%d uses): %s"), Pair.Value, *Pair.Key));
+	}
+	TestTrue(TEXT("at least 95% of interior meshes resolve"), MeshItems > 0 && Resolved >= MeshItems * 0.95);
+
+	// Detail for named cells.
+	TArray<FString> Named;
+	CellsSetting.ParseIntoArray(Named, TEXT(","));
+	for (const FString& Name : Named)
+	{
+		const FFormKey Cell = Db.FindCellByEditorId(Name.TrimStartAndEnd());
+		FCellRenderList List;
+		if (!TestFalse(FString::Printf(TEXT("cell '%s' found"), *Name), Cell.IsNull()) || !CEData::BuildCellRenderList(Db, Cell, List, Error, Exists))
+		{
+			continue;
+		}
+		AddInfo(FString::Printf(TEXT("%s (%s): %d refs -> %d items, %d deleted, %d disabled, %d actors, %d no mesh, %d missing base; ambient %s, fog %.0f-%.0f"),
+			*List.Cell.EditorId, *Cell.ToString(), List.NumReferences, List.Items.Num(), List.NumDeleted, List.NumInitiallyDisabled, List.NumActors,
+			List.NumNoMesh, List.NumMissingBase, *List.Cell.Lighting.Ambient.ToString(), List.Cell.Lighting.FogNear, List.Cell.Lighting.FogFar));
+	}
+	return true;
+}
+
+#endif
