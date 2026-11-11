@@ -7,7 +7,21 @@
 		{
 			"Name": "CommonwealthEngine",
 			"Type": "Runtime",
-			"LoadingPhase": "Default"
+			"LoadingPhase": "Default",
+			"AdditionalDependencies": [
+				"Engine",
+				"CoreUObject"
+			]
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "CEData",
+			"Enabled": true
+		},
+		{
+			"Name": "CESim",
+			"Enabled": true
 		}
 	]
 }

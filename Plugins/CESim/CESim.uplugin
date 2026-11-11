@@ -1,0 +1,21 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1",
+	"FriendlyName": "CommonwealthEngine Simulation",
+	"Description": "Authoritative world state, client mirror and the session protocol. Transport-agnostic: produces and consumes byte messages.",
+	"Category": "CommonwealthEngine",
+	"CreatedBy": "CommonwealthEngine contributors",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "CESim",
+			"Type": "Runtime",
+			"LoadingPhase": "PreDefault"
+		}
+	],
+	"Plugins": [
+		{ "Name": "CEData", "Enabled": true }
+	]
+}

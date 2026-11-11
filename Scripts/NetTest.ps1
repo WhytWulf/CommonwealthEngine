@@ -1,0 +1,47 @@
+# Two-process network smoke test: a headless listen server (with the host's own
+# player) and a headless remote client on localhost.
+# Usage: powershell -ExecutionPolicy Bypass -File Scripts\NetTest.ps1 [-Scenario basic|reject]
+param([ValidateSet('basic', 'reject')][string]$Scenario = 'basic', [int]$Port = 17777)
+$ErrorActionPreference = 'Stop'
+$Engine = 'C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
+$Project = (Join-Path $PSScriptRoot '..\CommonwealthEngine.uproject' | Resolve-Path).Path
+$LogDir = Join-Path (Split-Path $Project) 'Saved\NetTest'
+New-Item -ItemType Directory -Force $LogDir | Out-Null
+$ServerLog = Join-Path $LogDir "server-$Scenario.log"
+$ClientLog = Join-Path $LogDir "client-$Scenario.log"
+Remove-Item $ServerLog, $ClientLog -ErrorAction SilentlyContinue
+
+$Common = @('-game', '-nullrhi', '-nosound', '-unattended', '-nopause', '-nosplash')
+if ($Scenario -eq 'basic') {
+    $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
+    $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client', '-CEPlayerName=Friend', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ClientLog`""
+    $ClientMarker = 'CE_NETTEST_CLIENT_PASS'
+    $ServerMarker = 'CE_NETTEST_SERVER_PASS'
+} else {
+    $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server_reject', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
+    $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client_reject', '-CEPlayerName=Outdated', '-CESharedMods=Shared.esm:41') + $Common + "-abslog=`"$ClientLog`""
+    $ClientMarker = 'CE_NETTEST_REJECT_PASS'
+    $ServerMarker = 'CE_NETTEST_SERVER_PASS'
+}
+
+$Server = Start-Process -FilePath $Engine -ArgumentList $ServerArgs -PassThru -WindowStyle Hidden
+# Give the listen server time to start before the client connects.
+$Deadline = (Get-Date).AddSeconds(120)
+while (-not ((Test-Path $ServerLog) -and (Select-String -Path $ServerLog -Pattern 'Session server started' -Quiet))) {
+    if ((Get-Date) -gt $Deadline -or $Server.HasExited) { break }
+    Start-Sleep -Milliseconds 500
+}
+Start-Sleep -Seconds 3
+$Client = Start-Process -FilePath $Engine -ArgumentList $ClientArgs -PassThru -WindowStyle Hidden
+
+$null = $Client.WaitForExit(150000)
+$null = $Server.WaitForExit(30000)
+foreach ($P in @($Client, $Server)) { if (-not $P.HasExited) { Stop-Process -Id $P.Id -Force } }
+
+$ClientOk = (Test-Path $ClientLog) -and (Select-String -Path $ClientLog -Pattern $ClientMarker -Quiet)
+$ServerOk = (Test-Path $ServerLog) -and (Select-String -Path $ServerLog -Pattern $ServerMarker -Quiet)
+Write-Host "--- server ($ServerLog)"
+if (Test-Path $ServerLog) { Select-String -Path $ServerLog -Pattern 'CE_NETTEST|LogCESim|LogCommonwealth|LogNet: (Error|Warning)|Listen' | Select-Object -Last 15 | ForEach-Object { $_.Line } }
+Write-Host "--- client ($ClientLog)"
+if (Test-Path $ClientLog) { Select-String -Path $ClientLog -Pattern 'CE_NETTEST|LogCESim|LogCommonwealth|LogNet: (Error|Warning)|Browse' | Select-Object -Last 15 | ForEach-Object { $_.Line } }
+if ($ClientOk -and $ServerOk) { Write-Host "NETTEST $Scenario PASSED"; exit 0 } else { Write-Host "NETTEST $Scenario FAILED (client=$ClientOk server=$ServerOk)"; exit 1 }

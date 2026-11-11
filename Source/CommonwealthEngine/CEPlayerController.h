@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/PlayerController.h"
+#include "CESim/Protocol.h"
+#include "CESim/SimClient.h"
+#include "CEPlayerController.generated.h"
+
+
+/**
+ * Carries session messages between a player's FSimClient and the server's
+ * FSimServer as framed byte arrays over reliable, ordered RPCs.
+ *
+ * For the host's own player on a listen server these RPCs run locally (no
+ * network), so the host uses exactly the same code path as remote players.
+ */
+UCLASS()
+class COMMONWEALTHENGINE_API ACEPlayerController : public APlayerController
+{
+	GENERATED_BODY()
+
+public:
+	ACEPlayerController();
+	virtual ~ACEPlayerController() override;
+
+	/** Client -> server. */
+	UFUNCTION(Server, Reliable)
+	void ServerReceiveFrame(const TArray<uint8>& Frame);
+
+	/** Server -> client. */
+	UFUNCTION(Client, Reliable)
+	void ClientReceiveFrame(const TArray<uint8>& Frame);
+
+	/** Server side: frames and sends a whole message to this player. */
+	void SendMessageToClient(const TArray<uint8>& Message);
+
+	CESim::FSimClient* GetSimClient() const { return SimClient.Get(); }
+
+	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
+
+private:
+	void TickNetTest();
+	void FinishNetTest(const TCHAR* Which, bool bPass, const FString& Detail);
+
+	TUniquePtr<CESim::FSimClient> SimClient;
+	CESim::FFrameAssembler Assembler;
+
+	// Scripted network test (-CENetTest=...), see Scripts/NetTest.ps1
+	FString NetTest;
+	int32 NetTestStep = 0;
+	double NetTestStart = 0;
+	bool bNetTestDenied = false;
+	int64 NetTestDeniedCurrent = 0;
+};

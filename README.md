@@ -9,6 +9,7 @@ A clean-room, not-for-profit community engine built on Unreal Engine 5.8.4 that 
 ## Building and testing
 - Build: `powershell -ExecutionPolicy Bypass -File Scripts\Build.ps1`
 - Tests: `powershell -ExecutionPolicy Bypass -File Scripts\RunTests.ps1`
+- Network smoke test (listen server + remote client, both headless on localhost): `powershell -ExecutionPolicy Bypass -File Scripts\NetTest.ps1 -Scenario basic` (or `-Scenario reject`)
 
 ## Test data
 Real-data tests use `TestData/` (git-ignored); they are skipped when it's empty. Never commit game data.

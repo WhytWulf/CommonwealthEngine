@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: MIT
+#include "CEPlayerController.h"
+#include "CEGameMode.h"
+#include "CENetConfig.h"
+#include "CommonwealthEngine.h"
+
+#include "CESim/SimClient.h"
+#include "Engine/World.h"
+
+ACEPlayerController::ACEPlayerController()
+{
+	PrimaryActorTick.bCanEverTick = true;
+}
+
+ACEPlayerController::~ACEPlayerController() = default;
+
+void ACEPlayerController::BeginPlay()
+{
+	Super::BeginPlay();
+	if (!IsLocalController())
+	{
+		return;
+	}
+
+	FParse::Value(FCommandLine::Get(), TEXT("CENetTest="), NetTest);
+	NetTestStart = FPlatformTime::Seconds();
+
+	const FString Name = CENet::PlayerNameFromCommandLine(HasAuthority() ? TEXT("Host") : TEXT("Player"));
+	SimClient = MakeUnique<CESim::FSimClient>(Name, CENet::SharedModsFromCommandLine(),
+		[this](TArray<uint8>&& Message)
+		{
+			for (const TArray<uint8>& Frame : CESim::SplitFrames(Message))
+			{
+				ServerReceiveFrame(Frame);
+			}
+		});
+	SimClient->OnDenied = [this](const CESim::FSetDenied& Denied)
+	{
+		bNetTestDenied = true;
+		NetTestDeniedCurrent = Denied.Current;
+	};
+	SimClient->OnStateChanged = [this, Name](CESim::FSimClient::EState State)
+	{
+		if (State == CESim::FSimClient::EState::Joined)
+		{
+			UE_LOG(LogCommonwealth, Log, TEXT("'%s' joined the session as player %u"), *Name, SimClient->GetPlayerId());
+		}
+		else
+		{
+			const CESim::FReject& Reject = SimClient->GetRejection();
+			UE_LOG(LogCommonwealth, Warning, TEXT("'%s' was rejected: %s (missing: %s; extra: %s)"), *Name,
+				*Reject.Reason, *FString::Join(Reject.MissingMods, TEXT(", ")), *FString::Join(Reject.ExtraMods, TEXT(", ")));
+			// The server closes the connection right after this message, so react now, not on the next tick.
+			if (NetTest == TEXT("client_reject"))
+			{
+				FinishNetTest(TEXT("REJECT"), Reject.MissingMods.Num() > 0 || Reject.ExtraMods.Num() > 0,
+					FString::Printf(TEXT("rejected: %s"), *Reject.Reason));
+			}
+		}
+	};
+	SimClient->Start();
+}
+
+void ACEPlayerController::ServerReceiveFrame_Implementation(const TArray<uint8>& Frame)
+{
+	if (ACEGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<ACEGameMode>() : nullptr)
+	{
+		GameMode->ReceiveFrame(this, Frame);
+	}
+}
+
+void ACEPlayerController::ClientReceiveFrame_Implementation(const TArray<uint8>& Frame)
+{
+	TArray<uint8> Message;
+	if (SimClient && Assembler.Add(Frame, Message))
+	{
+		SimClient->OnMessage(Message);
+	}
+}
+
+void ACEPlayerController::SendMessageToClient(const TArray<uint8>& Message)
+{
+	for (const TArray<uint8>& Frame : CESim::SplitFrames(Message))
+	{
+		ClientReceiveFrame(Frame);
+	}
+}
+
+void ACEPlayerController::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (SimClient && !NetTest.IsEmpty())
+	{
+		TickNetTest();
+	}
+}
+
+void ACEPlayerController::TickNetTest()
+{
+	using EState = CESim::FSimClient::EState;
+	const CESim::FFieldKey Key = CENet::TestQuestStage();
+
+	auto Finish = [this](const TCHAR* Which, bool bPass, const FString& Detail) { FinishNetTest(Which, bPass, Detail); };
+
+	if (FPlatformTime::Seconds() - NetTestStart > 90.0)
+	{
+		Finish(TEXT("CLIENT"), false, FString::Printf(TEXT("timed out at step %d"), NetTestStep));
+		return;
+	}
+
+	if (HasAuthority())
+	{
+		// Host's own player: set the starting quest stage once joined, through the
+		// same message path a remote player uses.
+		if (NetTestStep == 0 && SimClient->GetState() == EState::Joined)
+		{
+			SimClient->RequestSet(Key, 10);
+			NetTestStep = 1;
+		}
+		return;
+	}
+
+	if (NetTest == TEXT("client_reject"))
+	{
+		return; // handled when the Reject message arrives
+	}
+
+	// Remote player, scenario "client".
+	switch (NetTestStep)
+	{
+	case 0:
+		// Snapshot must contain the host's stage 10, credited to player 1.
+		if (SimClient->GetState() == EState::Joined && SimClient->GetValue(Key).Get(-1) == 10)
+		{
+			if (SimClient->GetPlayerId() != 2 || SimClient->GetLastChangedBy(Key) != 1)
+			{
+				Finish(TEXT("CLIENT"), false, TEXT("unexpected player ids in snapshot"));
+				return;
+			}
+			SimClient->RequestSet(Key, 20, 10);
+			NetTestStep = 1;
+		}
+		break;
+	case 1:
+		if (SimClient->GetValue(Key).Get(-1) == 20)
+		{
+			if (SimClient->GetLastChangedBy(Key) != SimClient->GetPlayerId())
+			{
+				Finish(TEXT("CLIENT"), false, TEXT("change not credited to this player"));
+				return;
+			}
+			// A stale request (still expecting 10) must be denied: first come, first served.
+			SimClient->RequestSet(Key, 30, 10);
+			NetTestStep = 2;
+		}
+		break;
+	case 2:
+		if (bNetTestDenied)
+		{
+			Finish(TEXT("CLIENT"), NetTestDeniedCurrent == 20 && SimClient->GetValue(Key).Get(-1) == 20,
+				FString::Printf(TEXT("stale request denied, current value %lld"), NetTestDeniedCurrent));
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+void ACEPlayerController::FinishNetTest(const TCHAR* Which, bool bPass, const FString& Detail)
+{
+	UE_LOG(LogCommonwealth, Display, TEXT("CE_NETTEST_%s_%s %s"), Which, bPass ? TEXT("PASS") : TEXT("FAIL"), *Detail);
+	NetTest.Reset();
+	if (!HasAuthority())
+	{
+		FPlatformMisc::RequestExitWithStatus(false, bPass ? 0 : 1);
+	}
+}

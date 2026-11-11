@@ -18,9 +18,9 @@ using namespace CEDataTest;
 
 namespace
 {
-	constexpr EAutomationTestFlags TestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
+	constexpr EAutomationTestFlags LoadOrderTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
 
-	FString TempDir(const TCHAR* Name)
+	FString LoadOrderTempDir(const TCHAR* Name)
 	{
 		const FString Dir = FPaths::Combine(FPaths::AutomationTransientDir(), TEXT("CEData"), Name);
 		IFileManager::Get().DeleteDirectory(*Dir, false, true);
@@ -70,7 +70,7 @@ namespace
 	}
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEPluginsTxtTest, "CommonwealthEngine.Data.LoadOrder.ParsePluginsTxt", TestFlags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEPluginsTxtTest, "CommonwealthEngine.Data.LoadOrder.ParsePluginsTxt", LoadOrderTestFlags)
 bool FCEPluginsTxtTest::RunTest(const FString&)
 {
 	const FString Content = TEXT("# comment\r\n*First.esm\r\nInactive.esp\r\n\r\n  *Second.esp  \r\n*\r\n*Third.esl");
@@ -84,7 +84,7 @@ bool FCEPluginsTxtTest::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCELoadOrderRulesTest, "CommonwealthEngine.Data.LoadOrder.Rules", TestFlags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCELoadOrderRulesTest, "CommonwealthEngine.Data.LoadOrder.Rules", LoadOrderTestFlags)
 bool FCELoadOrderRulesTest::RunTest(const FString&)
 {
 	FFakePlugins Fake;
@@ -146,7 +146,7 @@ bool FCELoadOrderRulesTest::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCELoadOrderLimitsTest, "CommonwealthEngine.Data.LoadOrder.Limits", TestFlags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCELoadOrderLimitsTest, "CommonwealthEngine.Data.LoadOrder.Limits", LoadOrderTestFlags)
 bool FCELoadOrderLimitsTest::RunTest(const FString&)
 {
 	FFakePlugins Fake;
@@ -167,7 +167,7 @@ bool FCELoadOrderLimitsTest::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEFormIdTest, "CommonwealthEngine.Data.LoadOrder.FormIds", TestFlags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEFormIdTest, "CommonwealthEngine.Data.LoadOrder.FormIds", LoadOrderTestFlags)
 bool FCEFormIdTest::RunTest(const FString&)
 {
 	const FName Self(TEXT("MyMod.esp"));
@@ -200,10 +200,10 @@ bool FCEFormIdTest::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEPluginFileTest, "CommonwealthEngine.Data.Plugin.HeaderAndScan", TestFlags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEPluginFileTest, "CommonwealthEngine.Data.Plugin.HeaderAndScan", LoadOrderTestFlags)
 bool FCEPluginFileTest::RunTest(const FString&)
 {
-	const FString Dir = TempDir(TEXT("Plugins"));
+	const FString Dir = LoadOrderTempDir(TEXT("Plugins"));
 
 	FTestPlugin Plugin;
 	Plugin.FileName = TEXT("MyMod.esp");
@@ -282,7 +282,7 @@ bool FCEPluginFileTest::RunTest(const FString&)
  * Any user can point it at their own setup. Skipped when the file is absent.
  * Plugin files copied into TestData/ are always fully scanned.
  */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERealLoadOrderTest, "CommonwealthEngine.Data.LoadOrder.RealData", TestFlags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERealLoadOrderTest, "CommonwealthEngine.Data.LoadOrder.RealData", LoadOrderTestFlags)
 bool FCERealLoadOrderTest::RunTest(const FString&)
 {
 	const FString TestDataDir = FPaths::Combine(FPaths::ProjectDir(), TEXT("TestData"));
