@@ -18,6 +18,7 @@ namespace CEWorld
 	inline constexpr double UnitsToCm = 100.0 / 70.0;
 
 	inline FVector ToUnrealPosition(const FVector3f& P) { return FVector(P.X, -P.Y, P.Z) * UnitsToCm; }
+	inline FVector3f ToGamePosition(const FVector& P) { return FVector3f(float(P.X), float(-P.Y), float(P.Z)) / float(UnitsToCm); }
 	inline FVector3f ToUnrealDirection(const FVector3f& D) { return FVector3f(D.X, -D.Y, D.Z); }
 
 	/**

@@ -38,7 +38,7 @@ public:
 	/** Builds the cell's contents. Blocks while meshes and textures load. */
 	bool LoadCell(const FFormKey& Cell, FString& OutError);
 
-	/** Where a player entering the cell starts: the COC marker, else the middle of the geometry. */
+	/** Where a player entering the cell stands (feet): the COC marker, else the middle of the geometry. */
 	bool GetEntryPoint(FVector& OutLocation, FRotator& OutRotation) const;
 
 	const FCEAssetLoadStats& GetLoadStats() const { return LoadStats; }

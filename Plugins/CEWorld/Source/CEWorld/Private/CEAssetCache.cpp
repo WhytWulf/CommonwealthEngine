@@ -17,6 +17,7 @@
 #include "StaticMeshOperations.h"
 #include "TextureResource.h"
 #include "HAL/IConsoleManager.h"
+#include "PhysicsEngine/BodySetup.h"
 
 namespace
 {
@@ -91,6 +92,8 @@ namespace
 		TEXT("How far (cm) decal surfaces are lifted off the surface they sit on. Applies to newly loaded materials."));
 	TAutoConsoleVariable<bool> CVarNoNormalMaps(TEXT("ce.NoNormalMaps"), false,
 		TEXT("Debug: don't apply normal maps (applies to materials created after it is set)."));
+	TAutoConsoleVariable<bool> CVarCollision(TEXT("ce.Collision"), true,
+		TEXT("Give level meshes collision, cooked from their solid surfaces (not effects, decals or see-through surfaces). Applies to meshes built after it changes."));
 	TAutoConsoleVariable<bool> CVarRefraction(TEXT("ce.Refraction"), true,
 		TEXT("Draw refraction surfaces (water streams and drips, heat shimmer). Applies to newly loaded meshes."));
 	TAutoConsoleVariable<float> CVarRefractionScale(TEXT("ce.RefractionScale"), 1.f,
@@ -579,6 +582,7 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		TPolygonGroupAttributesRef<FName> SlotNames = Attributes.GetPolygonGroupMaterialSlotNames();
 
 		TArray<FStaticMaterial> StaticMaterials;
+		TArray<bool> SlotCollides; // parallel to StaticMaterials
 		for (int32 s = 0; s < M.Nif.Shapes.Num(); ++s)
 		{
 			const FNifShape& Shape = M.Nif.Shapes[s];
@@ -628,6 +632,10 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 			const FPolygonGroupID Group = Description.CreatePolygonGroup();
 			SlotNames[Group] = Slot;
 			StaticMaterials.Add(FStaticMaterial(GetMaterial(Surfaces[m][s]), Slot, Slot));
+			{
+				const FSurface& Sf = Surfaces[m][s];
+				SlotCollides.Add(!Sf.bEffect && !Sf.bDecal && !Sf.bRefraction && !Sf.bAlphaBlend);
+			}
 
 			const bool bColors = Shape.Shader.bVertexColors && Shape.Colors.Num() == Shape.Positions.Num();
 			TArray<FVertexInstanceID> Instances;
@@ -674,14 +682,57 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		Params.bCommitMeshDescription = false;
 		Params.bMarkPackageDirty = false;
 		Params.bBuildSimpleCollision = false;
+		// Collision is cooked from the render triangles, which needs them kept in CPU memory.
+		const bool bCollision = CVarCollision.GetValueOnGameThread() && SlotCollides.Contains(true);
+		Params.bAllowCpuAccess = bCollision;
+		Mesh->bAllowCPUAccess = bCollision;
 		if (!Mesh->BuildFromMeshDescriptions({ &Description }, Params))
 		{
 			FailedMeshes.Add(M.Path);
 			++Stats.MeshesFailed;
 			continue;
 		}
+		if (bCollision)
+		{
+			BuildCollision(*Mesh, SlotCollides, Stats);
+		}
 		Meshes.Add(M.Path, Mesh);
 		++Stats.MeshesBuilt;
 	}
 	Stats.BuildSeconds += FPlatformTime::Seconds() - Start;
+}
+
+void UCEAssetCache::BuildCollision(UStaticMesh& Mesh, const TArray<bool>& SlotCollides, FCEAssetLoadStats& Stats)
+{
+	const double Start = FPlatformTime::Seconds();
+	FStaticMeshLODResources& LOD = Mesh.GetRenderData()->LODResources[0];
+	bool bAny = false;
+	for (int32 i = 0; i < LOD.Sections.Num(); ++i)
+	{
+		FStaticMeshSection& Section = LOD.Sections[i];
+		Section.bEnableCollision = SlotCollides.IsValidIndex(Section.MaterialIndex) && SlotCollides[Section.MaterialIndex];
+#if WITH_EDITORONLY_DATA
+		// Editor builds read the per-section flag from the section info map.
+		FMeshSectionInfo Info = Mesh.GetSectionInfoMap().Get(0, i);
+		Info.bEnableCollision = Section.bEnableCollision;
+		Mesh.GetSectionInfoMap().Set(0, i, Info);
+#endif
+		bAny |= Section.bEnableCollision;
+	}
+	UBodySetup* Body = Mesh.GetBodySetup();
+	if (bAny && Body)
+	{
+		// The mesh's own triangles as collision; both sides, since many level pieces are single-sided shells.
+		Body->CollisionTraceFlag = CTF_UseComplexAsSimple;
+		Body->bDoubleSidedGeometry = true;
+		Body->CreatePhysicsMeshes();
+		++Stats.CollisionMeshes;
+	}
+	Stats.CollisionSeconds += FPlatformTime::Seconds() - Start;
+}
+
+bool UCEAssetCache::HasCollision(const UStaticMesh* Mesh)
+{
+	const UBodySetup* Body = Mesh ? Mesh->GetBodySetup() : nullptr;
+	return Body && Body->CollisionTraceFlag == CTF_UseComplexAsSimple;
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "CECharacter.h"
 #include "CEGameMode.h"
 #include "CENetConfig.h"
 #include "CommonwealthEngine.h"
@@ -59,6 +60,20 @@ void ACEPlayerController::BeginPlay()
 		}
 	};
 	SimClient->Start();
+}
+
+void ACEPlayerController::tcl()
+{
+	ServerToggleNoClip();
+}
+
+void ACEPlayerController::ServerToggleNoClip_Implementation()
+{
+	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn()))
+	{
+		Body->SetNoClip(!Body->IsNoClip());
+		UE_LOG(LogCommonwealth, Log, TEXT("No-clip %s"), Body->IsNoClip() ? TEXT("on") : TEXT("off"));
+	}
 }
 
 void ACEPlayerController::ServerReceiveFrame_Implementation(const TArray<uint8>& Frame)

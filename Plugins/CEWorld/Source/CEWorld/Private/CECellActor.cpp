@@ -11,6 +11,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
+#include "Engine/CollisionProfile.h"
 #include "Engine/TextureCube.h"
 #include "Components/PostProcessComponent.h"
 #include "Components/PointLightComponent.h"
@@ -375,7 +376,14 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 						Component->SetMaterial(Slot, UMaterial::GetDefaultMaterial(MD_Surface));
 					}
 				}
-				Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				if (UCEAssetCache::HasCollision(Mesh) && DebugMeshes != 2)
+				{
+					Component->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+				}
+				else
+				{
+					Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				}
 				Component->SetupAttachment(RootComponent);
 				MeshComponents.Add(Component);
 				MeshComponentRooms.Add(Rooms);
@@ -450,16 +458,17 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 		if (Marker.BaseEditorId.Equals(TEXT("COCMarkerHeading"), ESearchCase::IgnoreCase))
 		{
 			bHasEntry = true;
-			EntryLocation = CEWorld::ToUnrealPosition(Marker.Placement.Position) + FVector(0, 0, 120);
+			EntryLocation = CEWorld::ToUnrealPosition(Marker.Placement.Position); // on the floor
 			EntryRotation = CEWorld::ToUnrealRotation(Marker.Placement.Rotation).Rotator();
 			EntryRotation.Pitch = EntryRotation.Roll = 0;
 			break;
 		}
 	}
 
-	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows); %d items skipped for non-finite or zero-scale placement; %d non-finite vertices; %d decal shapes, %d refraction shapes (%d skipped), %d shapes hidden at rest; %d glowing materials; %d rooms, %d portals"),
+	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows); %d items skipped for non-finite or zero-scale placement; %d non-finite vertices; %d decal shapes, %d refraction shapes (%d skipped), %d shapes hidden at rest; %d glowing materials; %d rooms, %d portals; %d meshes with collision (%.2f s)"),
 		Lights.Num(), NumSpotLights, NumShadowLights, NumBadTransforms, LoadStats.NonFiniteVertices, LoadStats.DecalShapes, LoadStats.RefractionShapes,
-		LoadStats.RefractionShapesSkipped, LoadStats.HiddenShapes, LoadStats.EmissiveMaterials, CullRooms.Num(), CullPortals.Num());
+		LoadStats.RefractionShapesSkipped, LoadStats.HiddenShapes, LoadStats.EmissiveMaterials, CullRooms.Num(), CullPortals.Num(),
+		LoadStats.CollisionMeshes, LoadStats.CollisionSeconds);
 	UE_LOG(LogCEWorld, Log, TEXT("Cell %s (%s): %d refs -> %d items, %d markers; %d meshes built (%d failed), %d shapes (%d effect), %d effect shapes skipped, ")
 		TEXT("%d materials (%d material files missing), %d textures (%d missing, %d failed, %.0f MB); %d instances in %d components, %d lights. ")
 		TEXT("List %.2fs, parse %.2fs, build %.2fs, place %.2fs"),

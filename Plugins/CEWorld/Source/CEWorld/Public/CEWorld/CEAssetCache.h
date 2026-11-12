@@ -32,6 +32,9 @@ struct CEWORLD_API FCEAssetLoadStats
 	int32 Materials = 0;
 	/** Materials that glow (light fixtures, screens, signs). */
 	int32 EmissiveMaterials = 0;
+	/** Meshes given collision (cooked from their solid surfaces). */
+	int32 CollisionMeshes = 0;
+	double CollisionSeconds = 0;
 	int32 MaterialFilesMissing = 0;
 	int32 Textures = 0;
 	int32 TexturesMissing = 0;
@@ -62,11 +65,15 @@ public:
 
 	/** Null if the mesh failed to load or was never requested. */
 	UStaticMesh* FindMesh(const FString& MeshPath) const;
+	/** Whether a mesh built here has collision (see ce.Collision). */
+	static bool HasCollision(const UStaticMesh* Mesh);
 
 	/** Largest texture dimension uploaded; bigger textures drop their top mips. */
 	int32 MaxTextureSize = 2048;
 
 private:
+	/** Cooks collision from the sections whose slots collide (the render triangles). */
+	void BuildCollision(UStaticMesh& Mesh, const TArray<bool>& SlotCollides, FCEAssetLoadStats& Stats);
 	enum class EVariant : uint8 { Opaque, OpaqueTwoSided, Masked, MaskedTwoSided, Translucent, Effect, EffectTwoSided, EffectAdditive, EffectAdditiveTwoSided, Refraction, RefractionTwoSided, Num };
 
 	UMaterialInterface* GetBaseMaterial(EVariant Variant);

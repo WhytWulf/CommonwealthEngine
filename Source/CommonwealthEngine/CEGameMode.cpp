@@ -14,6 +14,8 @@
 #include "Engine/SkyLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "GameFramework/Pawn.h"
+#include "CECharacter.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "UnrealClient.h"
 #include "ShaderCompiler.h"
@@ -46,6 +48,7 @@ public:
 ACEGameMode::ACEGameMode()
 {
 	PlayerControllerClass = ACEPlayerController::StaticClass();
+	DefaultPawnClass = ACECharacter::StaticClass();
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.bTickEvenWhenPaused = true;
 }
@@ -141,6 +144,7 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 	FVector Location;
 	FRotator Rotation;
 	bool bHaveView = CellActor->GetEntryPoint(Location, Rotation);
+	bool bEyes = false; // Location is the eyes (-CEView), not the feet
 	// -CEView=X,Y,Z,Yaw[,Pitch]: start somewhere else (game units; Unreal yaw and pitch in degrees), for debugging and screenshots.
 	FString View;
 	if (FParse::Value(FCommandLine::Get(), TEXT("CEView="), View, false))
@@ -152,6 +156,7 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 			Location = CEWorld::ToUnrealPosition(FVector3f(FCString::Atof(*Parts[0]), FCString::Atof(*Parts[1]), FCString::Atof(*Parts[2])));
 			Rotation = FRotator(Parts.Num() > 4 ? FCString::Atof(*Parts[4]) : 0.f, Parts.Num() > 3 ? FCString::Atof(*Parts[3]) : 0.f, 0);
 			bHaveView = true;
+			bEyes = true;
 		}
 	}
 	if (bHaveView)
@@ -160,7 +165,23 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 		{
 			if (APlayerController* Controller = It->Get())
 			{
-				if (APawn* Pawn = Controller->GetPawn())
+				if (ACECharacter* Character = Cast<ACECharacter>(Controller->GetPawn()))
+				{
+					// Screenshot and -CEView runs keep a free camera exactly where it was put; otherwise walk.
+					FString Unused;
+					// -CEWalk keeps a screenshot run on foot (to check collision).
+					const bool bFree = !FParse::Param(FCommandLine::Get(), TEXT("CEWalk")) && (bEyes || FParse::Value(FCommandLine::Get(), TEXT("CEShot="), Unused));
+					Character->SetNoClip(bFree);
+					if (bEyes)
+					{
+						Character->PlaceEyesAt(Location);
+					}
+					else
+					{
+						Character->PlaceFeetAt(Location);
+					}
+				}
+				else if (APawn* Pawn = Controller->GetPawn())
 				{
 					Pawn->SetActorLocation(Location, false, nullptr, ETeleportType::TeleportPhysics);
 				}
@@ -222,6 +243,31 @@ void ACEGameMode::TickScreenshot()
 	UE_LOG(LogCommonwealth, Log, TEXT("Screenshot requested: %s (frame %.1f ms, GPU %.1f ms over %d frames; exposure %.2f, average luminance %.4f)"), *Path,
 		ShotFrames ? 1000.0 * ShotFrameSeconds / ShotFrames : 0.0, ShotFrames ? ShotGpuMs / ShotFrames : 0.0, ShotFrames,
 		ExposureProbe ? ExposureProbe->Exposure : 0.f, ExposureProbe ? ExposureProbe->Luminance : 0.f);
+	if (const APlayerController* Controller = GetWorld()->GetFirstPlayerController())
+	{
+		if (const ACECharacter* Body = Cast<ACECharacter>(Controller->GetPawn()))
+		{
+			const FVector Feet = Body->GetActorLocation() - FVector(0, 0, Body->GetSimpleCollisionHalfHeight());
+			UE_LOG(LogCommonwealth, Log, TEXT("Player feet at %s (game units %s), %s"), *Feet.ToString(),
+				*FVector(CEWorld::ToGamePosition(Feet)).ToString(), Body->IsNoClip() ? TEXT("no-clip") : *Body->GetCharacterMovement()->GetMovementName());
+			if (FParse::Param(FCommandLine::Get(), TEXT("CEWalk")))
+			{
+				// Collision check: sweep the player's capsule out in eight directions and report what stops it.
+				FString Hits;
+				const FCollisionShape Capsule = FCollisionShape::MakeCapsule(Body->GetSimpleCollisionRadius(), Body->GetSimpleCollisionHalfHeight());
+				FCollisionQueryParams Params(SCENE_QUERY_STAT(CEWalkProbe), false, Body);
+				const FVector Start = Body->GetActorLocation() + FVector(0, 0, 10);
+				for (int32 d = 0; d < 8; ++d)
+				{
+					const FVector Dir = FRotator(0, d * 45.f, 0).Vector();
+					FHitResult Hit;
+					const bool bHit = GetWorld()->SweepSingleByChannel(Hit, Start, Start + Dir * 2000.f, FQuat::Identity, ECC_Pawn, Capsule, Params);
+					Hits += FString::Printf(TEXT(" %d:%s"), d * 45, bHit ? *FString::Printf(TEXT("%.0f"), Hit.Distance) : TEXT("open"));
+				}
+				UE_LOG(LogCommonwealth, Log, TEXT("Walk probe (cm to first block, by yaw):%s"), *Hits);
+			}
+		}
+	}
 	ShotFrameSeconds = ShotGpuMs = 0;
 	ShotFrames = 0;
 	bShotPending = true;

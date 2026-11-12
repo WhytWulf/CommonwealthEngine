@@ -37,6 +37,13 @@ public:
 
 	CESim::FSimClient* GetSimClient() const { return SimClient.Get(); }
 
+	/** The game's toggle-collision console command: fly through walls and back. */
+	UFUNCTION(Exec)
+	void tcl();
+
+	UFUNCTION(Server, Reliable)
+	void ServerToggleNoClip();
+
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 
