@@ -404,10 +404,11 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 				Colors[Instance] = bColors ? FVector4f(FLinearColor(Shape.Colors[v])) : FVector4f(1, 1, 1, 1);
 				Instances.Add(Instance);
 			}
-			// Mirroring Y flips handedness, so reverse the winding.
 			for (int32 t = 0; t + 2 < Shape.Indices.Num(); t += 3)
 			{
-				const FVertexInstanceID Tri[3] = { Instances[Shape.Indices[t]], Instances[Shape.Indices[t + 2]], Instances[Shape.Indices[t + 1]] };
+				int32 Corner[3];
+				CEWorld::ToUnrealTriangle(t, Corner);
+				const FVertexInstanceID Tri[3] = { Instances[Shape.Indices[Corner[0]]], Instances[Shape.Indices[Corner[1]]], Instances[Shape.Indices[Corner[2]]] };
 				if (Tri[0] != Tri[1] && Tri[1] != Tri[2] && Tri[0] != Tri[2])
 				{
 					Description.CreateTriangle(Group, Tri);

@@ -49,6 +49,26 @@ bool FCECoordinateTest::RunTest(const FString&)
 		TestEqual(FString::Printf(TEXT("face %d"), Face), CEWorld::ToUnrealDirection(FaceDirs[Face]), FaceDirs[CEWorld::ToUnrealFace(Face)]);
 	}
 
+	// Triangle facing: a game triangle whose CCW normal is +Z (and a random one) must, after conversion,
+	// have Unreal's front-face normal ((p2-p0) x (p1-p0), see StaticMeshOperations.cpp) along the converted normal.
+	{
+		FRandomStream Tris(99);
+		for (int32 i = 0; i < 50; ++i)
+		{
+			const FVector3f G[3] = { FVector3f(Tris.VRand() * 100.0), FVector3f(Tris.VRand() * 100.0), FVector3f(Tris.VRand() * 100.0) };
+			const FVector3f GameNormal = FVector3f::CrossProduct(G[1] - G[0], G[2] - G[0]); // FVector cross is the standard formula
+			int32 C[3];
+			CEWorld::ToUnrealTriangle(0, C);
+			const FVector P0 = CEWorld::ToUnrealPosition(G[C[0]]), P1 = CEWorld::ToUnrealPosition(G[C[1]]), P2 = CEWorld::ToUnrealPosition(G[C[2]]);
+			const FVector UnrealFront = FVector::CrossProduct(P2 - P0, P1 - P0);
+			if (FVector::DotProduct(UnrealFront, FVector(CEWorld::ToUnrealDirection(GameNormal))) <= 0)
+			{
+				AddError(FString::Printf(TEXT("triangle %d faces backwards after conversion"), i));
+				break;
+			}
+		}
+	}
+
 	// The Unreal transform of a placement must agree with the game transform followed by the conversion.
 	FRandomStream Random(1234);
 	for (int32 i = 0; i < 200; ++i)

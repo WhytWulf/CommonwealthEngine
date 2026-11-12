@@ -21,6 +21,16 @@ namespace CEWorld
 	inline FVector3f ToUnrealDirection(const FVector3f& D) { return FVector3f(D.X, -D.Y, D.Z); }
 
 	/**
+	 * Index-buffer positions of a game triangle starting at First, in the order
+	 * Unreal needs. The game's front face is counter-clockwise in its
+	 * right-handed space ((v1-v0) x (v2-v0) is the outward normal, checked
+	 * against the stored normals of real meshes). Unreal's front face normal is
+	 * (p2-p0) x (p1-p0) in its left-handed space (StaticMeshOperations.cpp).
+	 * Mirroring Y already turns one into the other, so the order is kept.
+	 */
+	inline void ToUnrealTriangle(int32 First, int32 OutCorners[3]) { OutCorners[0] = First; OutCorners[1] = First + 1; OutCorners[2] = First + 2; }
+
+	/**
 	 * Axis-face index (X+, X-, Y+, Y-, Z+, Z-) in Unreal space for a face in
 	 * game space, e.g. directional ambient colours. Mirroring Y swaps Y+ and Y-.
 	 */

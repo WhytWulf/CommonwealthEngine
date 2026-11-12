@@ -15,12 +15,13 @@ A clean-room, not-for-profit community engine built on Unreal Engine 5.8.4 that 
 Loads a cell from your own game data (through your Mod Organizer 2 setup) and drops you in at its entry marker; fly with WASD + mouse.
 
 ```
-"C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" CommonwealthEngine.uproject -game -windowed -ResX=1600 -ResY=900 ^
-  -CEMo2="D:\Path\To\MO2 Instance" -CEMo2Profile="Profile Name" -CECell=DmndValentines01
+"C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "C:\Projects\CommonwealthEngine\CommonwealthEngine.uproject" -game -windowed -ResX=1600 -ResY=900 -CECell=DmndValentines01
 ```
 
+- Give the full path to the `.uproject` (a bare file name only works from the project folder; otherwise Unreal says "failed to open descriptor file").
+- Add `-CEMo2="D:\Your\MO2 Instance" -CEMo2Profile="Your Profile"` to choose a Mod Organizer 2 setup; without them `TestData/testdata.ini` is used.
+
 - `-CECell=` takes an editor ID (`Vault111Cryo`) or `Plugin.esm:FormID` (`Fallout4.esm:001E47`).
-- Without `-CEMo2`, the instance and profile from `TestData/testdata.ini` are used.
 - `-CEShot=C:\path\shot.png` saves four views from the entry point (`shot_0.png` to `shot_3.png`), logs frame/GPU time and the settled exposure, and quits.
 - Lighting follows the cell's data: its lighting template (inherited ambient, fog, light fade distances), directional ambient (a colour per facing direction), per-light fade adjustments, and the image space's eye adaptation range, bloom and colour grading.
 - Console variables (applied when a cell loads; set them on the command line with `-ini:Engine:[ConsoleVariables]:ce.Lighting=1`):
