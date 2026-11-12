@@ -100,6 +100,10 @@ bool FCECoordinateTest::RunTest(const FString&)
 			break;
 		}
 	}
+	// Headings: 0 faces north (game +Y = Unreal -Y), 90 degrees east (+X), -90 west (-X).
+	TestEqual(TEXT("heading 0 faces north"), CEWorld::ToUnrealYaw(0.f), -90.0, 1e-4);
+	TestEqual(TEXT("heading 90 faces east"), CEWorld::ToUnrealYaw(UE_HALF_PI), 0.0, 1e-4);
+	TestEqual(TEXT("heading -90 faces west"), FMath::Abs(CEWorld::ToUnrealYaw(-UE_HALF_PI)), 180.0, 1e-4);
 	return true;
 }
 

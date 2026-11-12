@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "CEData/FormKey.h"
+#include "CEData/RenderRecords.h"
 #include "CEWorld/CEAssetCache.h"
 #include "CECellActor.generated.h"
 
@@ -38,11 +39,22 @@ public:
 	/** Builds the cell's contents. Blocks while meshes and textures load. */
 	bool LoadCell(const FFormKey& Cell, FString& OutError);
 
+	/** What activating something did. */
+	struct FActivation
+	{
+		/** For logging; empty if nothing was in reach. */
+		FString Description;
+		/** A load door: the caller moves the player to TeleportDoor's cell, at Arrival (game placement). */
+		bool bTeleport = false;
+		FFormKey TeleportDoor;
+		FPlacement Arrival;
+	};
+
 	/**
 	 * Uses whatever is in front of the viewer (the game's Activate): a door or lid within Reach (cm) along
-	 * Direction opens or closes. Server side. Returns what happened, for logging ("" if nothing).
+	 * Direction opens or closes; a load door asks to travel. Server side.
 	 */
-	FString ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore);
+	FActivation ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore);
 
 	/** Where a player entering the cell stands (feet): the COC marker, else the middle of the geometry. */
 	bool GetEntryPoint(FVector& OutLocation, FRotator& OutRotation) const;
@@ -126,6 +138,20 @@ private:
 		bool bReverse = false;
 	};
 	TArray<FAnimatedInstance> Animated;
+
+	/** Doors, for activation: drawn ones by their mesh bounds, invisible load doors by a door-sized box. */
+	struct FDoorTarget
+	{
+		FFormKey Reference;
+		FBox Box;
+		int32 AnimatedIndex = INDEX_NONE;
+		bool bHasTeleport = false;
+		FFormKey TeleportDoor;
+		FPlacement TeleportPlacement;
+	};
+	TArray<FDoorTarget> Doors;
+	/** Starts or reverses the open/close animation. */
+	void ToggleAnimated(FAnimatedInstance& Instance);
 	void PoseAnimated(FAnimatedInstance& Instance) const;
 	void TickAnimated(float DeltaSeconds);
 	TArray<uint64> LightRooms;

@@ -47,11 +47,8 @@ void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 {
 	Super::SetupPlayerInputComponent(PlayerInput);
 	// Fixed bindings for now (no rebinding UI yet): WASD move, mouse look, E activate, Space jump, Shift sprint;
-	// in no-clip Space/E rise and C/Q sink. One axis binding drives each direction (they run every
-	// frame); the keys themselves are read in the handlers.
-	PlayerInput->BindAxisKey(EKeys::W, this, &ACECharacter::MoveForward);
-	PlayerInput->BindAxisKey(EKeys::D, this, &ACECharacter::MoveRight);
-	PlayerInput->BindAxisKey(EKeys::E, this, &ACECharacter::MoveUp);
+	// in no-clip Space/E rise and C/Q sink. Movement keys are read every frame in Tick (keyboard keys
+	// can't be axis bindings).
 	PlayerInput->BindAxisKey(EKeys::MouseX, this, &ACECharacter::Turn);
 	PlayerInput->BindAxisKey(EKeys::MouseY, this, &ACECharacter::LookUp);
 	PlayerInput->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ACECharacter::JumpOrRise);
@@ -59,6 +56,17 @@ void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 	PlayerInput->BindKey(EKeys::E, IE_Pressed, this, &ACECharacter::Activate);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Pressed, this, &ACECharacter::SprintPressed);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Released, this, &ACECharacter::SprintReleased);
+}
+
+void ACECharacter::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (Controller && IsLocallyControlled())
+	{
+		MoveForward(0.f);
+		MoveRight(0.f);
+		MoveUp(0.f);
+	}
 }
 
 float ACECharacter::KeyAxis(const FKey& Positive, const FKey& Negative) const

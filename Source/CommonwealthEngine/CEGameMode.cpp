@@ -6,6 +6,9 @@
 
 #include "CESim/SimClient.h"
 #include "CEWorld/CECellActor.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/RecordData.h"
+#include "CEData/RenderRecords.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldSubsystem.h"
@@ -125,17 +128,7 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 		return;
 	}
 
-	// The startup map's own lighting and fog don't belong in an interior.
-	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
-	{
-		if (It->IsA<ALight>() || It->IsA<ASkyLight>() || It->IsA<AExponentialHeightFog>())
-		{
-			It->Destroy();
-		}
-	}
-
-	CellActor = GetWorld()->SpawnActor<ACECellActor>();
-	if (!CellActor->LoadCell(Cell, Error))
+	if (!SwitchToCell(Cell, Error))
 	{
 		UE_LOG(LogCommonwealth, Error, TEXT("Cell '%s' failed: %s"), *CellName, *Error);
 		return;
@@ -161,33 +154,11 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 	}
 	if (bHaveView)
 	{
-		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
-		{
-			if (APlayerController* Controller = It->Get())
-			{
-				if (ACECharacter* Character = Cast<ACECharacter>(Controller->GetPawn()))
-				{
-					// Screenshot and -CEView runs keep a free camera exactly where it was put; otherwise walk.
-					FString Unused;
-					// -CEWalk keeps a screenshot run on foot (to check collision).
-					const bool bFree = !FParse::Param(FCommandLine::Get(), TEXT("CEWalk")) && (bEyes || FParse::Value(FCommandLine::Get(), TEXT("CEShot="), Unused));
-					Character->SetNoClip(bFree);
-					if (bEyes)
-					{
-						Character->PlaceEyesAt(Location);
-					}
-					else
-					{
-						Character->PlaceFeetAt(Location);
-					}
-				}
-				else if (APawn* Pawn = Controller->GetPawn())
-				{
-					Pawn->SetActorLocation(Location, false, nullptr, ETeleportType::TeleportPhysics);
-				}
-				Controller->SetControlRotation(Rotation);
-			}
-		}
+		// Screenshot and -CEView runs keep a free camera exactly where it was put; otherwise walk.
+		// -CEWalk keeps a screenshot run on foot (to check collision).
+		FString Unused;
+		const bool bFree = !FParse::Param(FCommandLine::Get(), TEXT("CEWalk")) && (bEyes || FParse::Value(FCommandLine::Get(), TEXT("CEShot="), Unused));
+		PlacePlayers(Location, Rotation, bEyes, bFree);
 	}
 
 	// -CEActivate: use what the start view looks at (as pressing E would), e.g. to screenshot a door opening.
@@ -200,8 +171,12 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 		{
 			First->GetPlayerViewPoint(Eyes, Unused);
 		}
-		const FString What = CellActor->ActivateAlong(Eyes, Rotation.Vector(), 180.f * 1.4286f, First ? First->GetPawn() : nullptr);
-		UE_LOG(LogCommonwealth, Log, TEXT("Activate at start: %s"), What.IsEmpty() ? TEXT("nothing in reach") : *What);
+		UE_LOG(LogCommonwealth, Log, TEXT("Activate at start"));
+		Activate(First, Eyes, Rotation.Vector());
+		if (First)
+		{
+			Rotation = First->GetControlRotation(); // a load door turns the player to face into the new cell
+		}
 	}
 
 	if (FParse::Value(FCommandLine::Get(), TEXT("CEShot="), ShotPath))
@@ -209,6 +184,127 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 		ShotTime = FPlatformTime::Seconds() + 10.0;
 		ShotBaseRotation = Rotation;
 		ExposureProbe = FSceneViewExtensions::NewExtension<FCEExposureProbe>();
+	}
+}
+
+bool ACEGameMode::SwitchToCell(const FFormKey& Cell, FString& OutError)
+{
+	// The startup map's own lighting and fog don't belong in an interior.
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		if (It->IsA<ALight>() || It->IsA<ASkyLight>() || It->IsA<AExponentialHeightFog>())
+		{
+			It->Destroy();
+		}
+	}
+	if (CellActor)
+	{
+		CellActor->Destroy();
+		CellActor = nullptr;
+	}
+	ACECellActor* NewCell = GetWorld()->SpawnActor<ACECellActor>();
+	if (!NewCell->LoadCell(Cell, OutError))
+	{
+		NewCell->Destroy();
+		return false;
+	}
+	CellActor = NewCell;
+	return true;
+}
+
+void ACEGameMode::PlacePlayers(const FVector& Location, const FRotator& Rotation, bool bEyes, bool bFree)
+{
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		APlayerController* Controller = It->Get();
+		if (!Controller)
+		{
+			continue;
+		}
+		if (ACECharacter* Character = Cast<ACECharacter>(Controller->GetPawn()))
+		{
+			Character->SetNoClip(bFree);
+			Character->GetCharacterMovement()->StopMovementImmediately();
+			if (bEyes)
+			{
+				Character->PlaceEyesAt(Location);
+			}
+			else
+			{
+				Character->PlaceFeetAt(Location);
+			}
+		}
+		else if (APawn* Pawn = Controller->GetPawn())
+		{
+			Pawn->SetActorLocation(Location, false, nullptr, ETeleportType::TeleportPhysics);
+		}
+		Controller->SetControlRotation(Rotation);
+		Controller->ClientSetRotation(Rotation);
+	}
+}
+
+bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlacement& Arrival, FString& OutError)
+{
+	UCEWorldSubsystem* Subsystem = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	const TSharedPtr<const FCEGameData> Data = Subsystem->GetGameData(OutError);
+	if (!Data)
+	{
+		return false;
+	}
+	const FFormDatabase& Database = Data->GetDatabase();
+	const FFormKey Cell = Database.GetReferenceCell(DestinationDoor);
+	FRecordData Record;
+	FCellInfo Info;
+	if (Cell.IsNull() || !Database.Read(Cell, Record, OutError) || !CEData::DecodeCell(Record, Info))
+	{
+		OutError = FString::Printf(TEXT("no cell for door %s %s"), *DestinationDoor.ToString(), *OutError);
+		return false;
+	}
+	if (!Info.bInterior)
+	{
+		OutError = FString::Printf(TEXT("%s (%s) is an exterior; exteriors don't load yet"), *Info.EditorId, *Cell.ToString());
+		return false;
+	}
+	const double Start = FPlatformTime::Seconds();
+	if (!SwitchToCell(Cell, OutError))
+	{
+		return false;
+	}
+	const FRotator Facing(0, CEWorld::ToUnrealYaw(Arrival.Rotation.Z), 0);
+	// Keep each player's no-clip state as it was.
+	bool bFree = false;
+	if (APlayerController* First = GetWorld()->GetFirstPlayerController())
+	{
+		const ACECharacter* Character = Cast<ACECharacter>(First->GetPawn());
+		bFree = Character && Character->IsNoClip();
+	}
+	PlacePlayers(CEWorld::ToUnrealPosition(Arrival.Position), Facing, false, bFree);
+	UE_LOG(LogCommonwealth, Log, TEXT("Travelled to %s (%s) in %.2f s"), *Info.EditorId, *Cell.ToString(), FPlatformTime::Seconds() - Start);
+	return true;
+}
+
+void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const FVector& Direction)
+{
+	if (!CellActor)
+	{
+		return;
+	}
+	// The game's activation reach: about 180 units.
+	constexpr float Reach = 180.f * 1.4286f;
+	const ACECellActor::FActivation Result = CellActor->ActivateAlong(Start, Direction, Reach, Who ? Who->GetPawn() : nullptr);
+	if (Result.Description.IsEmpty())
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("Activate: nothing in reach"));
+		return;
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("Activate: %s"), *Result.Description);
+	if (Result.bTeleport)
+	{
+		FString Error;
+		if (!TravelThroughDoor(Result.TeleportDoor, Result.Arrival, Error))
+		{
+			UE_LOG(LogCommonwealth, Warning, TEXT("Load door: %s"), *Error);
+		}
 	}
 }
 

@@ -5,6 +5,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "CESim/Protocol.h"
 #include "CESim/SimServer.h"
+#include "CEData/RenderRecords.h"
 #include "CEGameMode.generated.h"
 
 class ACEPlayerController;
@@ -34,6 +35,9 @@ public:
 	virtual void Logout(AController* Exiting) override;
 	virtual void Tick(float DeltaSeconds) override;
 
+	/** Server: activate along a player's view (E). Load doors move everyone to the destination cell. */
+	void Activate(APlayerController* Who, const FVector& Start, const FVector& Direction);
+
 	/** Called by ACEPlayerController::ServerReceiveFrame. */
 	void ReceiveFrame(ACEPlayerController* From, const TArray<uint8>& Frame);
 
@@ -44,6 +48,12 @@ private:
 	ACEPlayerController* FindController(uint32 Connection) const;
 	void TickNetTest();
 	void LoadStartCell(const FString& CellName);
+	/** Replaces the loaded cell (null CellActor on failure). */
+	bool SwitchToCell(const FFormKey& Cell, FString& OutError);
+	/** Load door travel: XTEL's destination door's cell, arriving at Arrival. Only interiors load so far. */
+	bool TravelThroughDoor(const FFormKey& DestinationDoor, const FPlacement& Arrival, FString& OutError);
+	/** Teleports every player: feet at Floor (or eyes at Floor when bEyes), facing Rotation. */
+	void PlacePlayers(const FVector& Location, const FRotator& Rotation, bool bEyes, bool bFree);
 	void TickScreenshot();
 
 	TUniquePtr<CESim::FSimServer> Server;

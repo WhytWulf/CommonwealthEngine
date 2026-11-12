@@ -75,6 +75,9 @@ namespace RenderRecordTests
 			FFieldWriter("DATA").Add(int32(-1)).Add(uint32(512)).Color(255, 200, 100).Add(uint32(0)).Add(1.5f).Add(90.f).Add(5.f).Zeros(36),
 			FFieldWriter("FNAM").Add(0.8f) });
 		Base.EndGroup();
+		Base.BeginGroup(Tag("DOOR"), 0);
+		Base.Record("DOOR", 0x000805, { Str("EDID", TEXT("VaultDoor")), Str("MODL", TEXT("Doors\\VaultDoor.nif")) });
+		Base.EndGroup();
 		Base.BeginGroup(Tag("LGTM"), 0);
 		Base.Record("LGTM", 0x000950, LightingTemplate());
 		Base.EndGroup();
@@ -106,6 +109,9 @@ namespace RenderRecordTests
 		Base.Record("ACHR", 0x000A06, { Form("NAME", 0x000800), Placement("DATA", 0, 0, 0, 0, 0, 0) });
 		Base.Record("REFR", 0x000A07, { Form("NAME", 0x000802), Placement("DATA", 5, 5, 200, 0, 0, 0), FFieldWriter("XRDS").Add(-212.f),
 			FFieldWriter("XLIG").Add(10.f).Add(-0.3f).Add(0.f).Add(1.f).Add(0.f).Add(0.f) });
+		// A load door that starts open: XTEL leads to reference 0xA00, arriving at (1, 2, 3) facing heading 1.5.
+		Base.Record("REFR", 0x000A08, { Form("NAME", 0x000805), Placement("DATA", 300, 0, 0, 0, 0, 0), FFieldWriter("ONAM"),
+			FFieldWriter("XTEL").Add(uint32(0x000A00)).Add(1.f).Add(2.f).Add(3.f).Add(0.f).Add(0.f).Add(1.5f).Add(uint32(0)).Add(uint32(0)) });
 		Base.EndGroup();
 		Base.EndGroup();
 		Base.EndGroup();
@@ -169,7 +175,7 @@ bool FCERenderDecodeTest::RunTest(const FString&)
 
 	const FFormKey Cell(TEXT("Base.esm"), 0x900);
 	TestEqual(TEXT("cell found by editor id"), Db.FindCellByEditorId(TEXT("testinterior")), Cell);
-	TestEqual(TEXT("references in cell (incl. patch's new one)"), Db.GetCellReferences(Cell).Num(), 9);
+	TestEqual(TEXT("references in cell (incl. patch's new one)"), Db.GetCellReferences(Cell).Num(), 10);
 	TestEqual(TEXT("patch wins for moved ref"), Db.Find(FFormKey(TEXT("Base.esm"), 0xA00))->Plugin, 1);
 
 	// The base plugin's cell record is compressed; read it directly from Base.esm's copy via the patch-free path.
@@ -273,13 +279,13 @@ bool FCERenderListTest::RunTest(const FString&)
 	// Combined collection mesh available.
 	FCellRenderList List;
 	TestTrue(FString::Printf(TEXT("build: %s"), *Error), CEData::BuildCellRenderList(Db, Cell, List, Error));
-	TestEqual(TEXT("references"), List.NumReferences, 9);
+	TestEqual(TEXT("references"), List.NumReferences, 10);
 	TestEqual(TEXT("deleted"), List.NumDeleted, 1);
 	TestEqual(TEXT("disabled"), List.NumInitiallyDisabled, 1);
 	TestEqual(TEXT("actors skipped"), List.NumActors, 1);
 	TestEqual(TEXT("missing base"), List.NumMissingBase, 1);
 	TestEqual(TEXT("no mesh"), List.NumNoMesh, 1);
-	TestEqual(TEXT("items"), List.Items.Num(), 4);
+	TestEqual(TEXT("items"), List.Items.Num(), 5);
 	TestEqual(TEXT("collection combined"), List.NumCollectionsCombined, 1);
 
 	if (const FCellRenderList::FItem* Chair = FindItem(List, 0xA00))
@@ -296,6 +302,19 @@ bool FCERenderListTest::RunTest(const FString&)
 
 	const FCellRenderList::FItem* NewRef = FindItem(List, 0x800, TEXT("Patch.esp"));
 	TestTrue(TEXT("patch's new reference is drawn"), NewRef && NewRef->MeshPath == TEXT("meshes/props/lamp.nif"));
+
+	if (TestEqual(TEXT("one door"), List.Doors.Num(), 1))
+	{
+		const FCellRenderList::FDoor& Door = List.Doors[0];
+		TestEqual(TEXT("door reference"), Door.Reference, FFormKey(TEXT("Base.esm"), 0xA08));
+		TestEqual(TEXT("door mesh"), Door.MeshPath, FString(TEXT("meshes/doors/vaultdoor.nif")));
+		TestTrue(TEXT("ONAM: open by default"), Door.bOpenByDefault);
+		TestTrue(TEXT("XTEL: load door"), Door.bHasTeleport);
+		TestEqual(TEXT("XTEL destination door"), Door.TeleportDoor, FFormKey(TEXT("Base.esm"), 0xA00));
+		TestEqual(TEXT("XTEL arrival"), Door.TeleportPlacement.Position, FVector3f(1, 2, 3));
+		TestEqual(TEXT("XTEL heading"), Door.TeleportPlacement.Rotation.Z, 1.5f);
+		TestEqual(TEXT("destination door's cell"), Db.GetReferenceCell(Door.TeleportDoor), Cell);
+	}
 
 	const FCellRenderList::FItem* LightItem = FindItem(List, 0xA07);
 	TestTrue(TEXT("light radius = base 512 + XRDS offset -212"), LightItem && LightItem->bIsLight && LightItem->Light.Radius == 300);
@@ -318,7 +337,7 @@ bool FCERenderListTest::RunTest(const FString&)
 	// Combined collection mesh not available: parts are expanded.
 	FCellRenderList Expanded;
 	CEData::BuildCellRenderList(Db, Cell, Expanded, Error, [](const FString& Path) { return !Path.Contains(TEXT("scol/")); });
-	TestEqual(TEXT("expanded items"), Expanded.Items.Num(), 6);
+	TestEqual(TEXT("expanded items"), Expanded.Items.Num(), 7);
 	TestEqual(TEXT("collection expanded"), Expanded.NumCollectionsExpanded, 1);
 	int32 PartItems = 0;
 	for (const FCellRenderList::FItem& Item : Expanded.Items)
@@ -509,6 +528,15 @@ bool FCERenderRealTest::RunTest(const FString&)
 			// Counted from the record data with an independent script.
 			TestEqual(TEXT("Vault111Cryo rooms"), List.Rooms.Num(), 21);
 			TestEqual(TEXT("Vault111Cryo portals"), List.Portals.Num(), 18);
+			// Doors: 39 door references, one (an unused load door) initially disabled.
+			TestEqual(TEXT("Vault111Cryo doors"), List.Doors.Num(), 38);
+			const FCellRenderList::FDoor* Load = List.Doors.FindByPredicate([](const FCellRenderList::FDoor& D) { return D.Reference.LocalId == 0x248AAD; });
+			if (TestNotNull(TEXT("vault exit load door 248AAD"), Load))
+			{
+				TestTrue(TEXT("load door has XTEL"), Load->bHasTeleport);
+				TestEqual(TEXT("load door destination"), Load->TeleportDoor.LocalId, 0x248AAEu);
+				TestEqual(TEXT("arrival (outside, game units)"), Load->TeleportPlacement.Position.X, -89163.72f, 0.1f);
+			}
 		}
 	}
 	return true;

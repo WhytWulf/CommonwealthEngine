@@ -43,6 +43,16 @@ namespace CEWorld
 	/** Game placement (position, rotation, uniform scale) as an Unreal transform for meshes converted with ToUnrealPosition. */
 	CEWORLD_API FTransform ToUnrealTransform(const FPlacement& Placement);
 
+	/**
+	 * The way a placed actor or marker faces, as an Unreal yaw (degrees). The game's heading is the Z
+	 * rotation: 0 faces north (+Y), turning clockwise (90 faces east, +X).
+	 */
+	inline double ToUnrealYaw(float HeadingRadians)
+	{
+		const FVector Forward(FMath::Sin(HeadingRadians), -FMath::Cos(HeadingRadians), 0.0); // game (sin, cos), Y mirrored
+		return FMath::RadiansToDegrees(FMath::Atan2(Forward.Y, Forward.X));
+	}
+
 	/** A NIF-space transform (FNifTransform) for meshes converted with ToUnrealPosition: mirrored in Y. */
 	inline FTransform ToUnrealTransform(const FQuat4f& Rotation, const FVector3f& Translation, float Scale)
 	{

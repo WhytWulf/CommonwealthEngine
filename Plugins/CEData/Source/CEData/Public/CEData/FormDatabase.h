@@ -53,6 +53,13 @@ public:
 	/** All CELL forms. */
 	const TArray<FFormKey>& GetCells() const { return Cells; }
 
+	/** The cell a placed reference is in (null if unknown). */
+	FFormKey GetReferenceCell(const FFormKey& Reference) const
+	{
+		const FFormKey* Found = ReferenceCell.Find(Reference);
+		return Found ? *Found : FFormKey();
+	}
+
 	/** Finds a cell by editor ID (case-insensitive). Reads cell records on first use. */
 	FFormKey FindCellByEditorId(const FString& EditorId) const;
 

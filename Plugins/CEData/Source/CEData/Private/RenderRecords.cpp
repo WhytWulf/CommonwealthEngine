@@ -246,6 +246,14 @@ bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 			Out.LinkedRooms.Add(R.ResolveFormId(Raw));
 		}
 	}
+	Out.bOpenByDefault = R.Has(MakeTag("ONAM"));
+	// XTEL: destination door, position (3 floats), rotation (3 floats, radians), flags.
+	const TConstArrayView<uint8> Teleport = R.Get(MakeTag("XTEL"));
+	if (Teleport.Num() >= 28)
+	{
+		Out.TeleportDoor = R.GetFormKey(MakeTag("XTEL"), 0);
+		Out.bHasTeleport = !Out.TeleportDoor.IsNull() && ReadPlacement(Teleport, 4, Out.TeleportPlacement, false);
+	}
 	// Deleted references may have no data at all; that's still a valid decode.
 	return Out.bDeleted || !Out.Base.IsNull();
 }
@@ -404,6 +412,17 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 		{
 			++Out.NumMissingBase;
 			continue;
+		}
+		if (Base->Type == MakeTag("DOOR"))
+		{
+			FCellRenderList::FDoor& Door = Out.Doors.AddDefaulted_GetRef();
+			Door.Reference = Ref.Form;
+			Door.MeshPath = Base->Model.IsEmpty() ? FString() : MeshDataPath(Base->Model);
+			Door.Placement = Ref.Placement;
+			Door.bOpenByDefault = Ref.bOpenByDefault;
+			Door.bHasTeleport = Ref.bHasTeleport;
+			Door.TeleportDoor = Ref.TeleportDoor;
+			Door.TeleportPlacement = Ref.TeleportPlacement;
 		}
 		if (IsMarker(*Base))
 		{

@@ -171,7 +171,7 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 			Faces[CEWorld::ToUnrealFace(Face)] = CellColor(L.bHasDirectionalAmbient ? L.DirectionalAmbient[Face] : L.Ambient) * Scale;
 		}
 		constexpr int32 Size = 4;
-		AmbientCube = UTextureCube::CreateTransient(Size, Size, PF_FloatRGBA, MakeUniqueObjectName(this, UTextureCube::StaticClass(), TEXT("CellAmbient")));
+		AmbientCube = UTextureCube::CreateTransient(Size, Size, PF_FloatRGBA, MakeUniqueObjectName(GetTransientPackage(), UTextureCube::StaticClass(), TEXT("CellAmbient")));
 		FTexture2DMipMap& Mip = AmbientCube->GetPlatformData()->Mips[0];
 		FFloat16Color* Texels = static_cast<FFloat16Color*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
 		for (int32 Face = 0; Face < FCellLighting::NumFaces; ++Face)
@@ -344,6 +344,8 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 	}
 	TMap<TPair<UStaticMesh*, uint64>, UInstancedStaticMeshComponent*> ByMesh;
 	Animated.Reset();
+	Doors.Reset();
+	TMap<FFormKey, int32> AnimatedByReference;
 	int32 NumShadowLights = 0, NumSpotLights = 0, NumBadTransforms = 0;
 	for (const FCellRenderList::FItem& Item : List.Items)
 	{
@@ -426,6 +428,7 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 				}
 				Instance.Parts.Add(Component);
 			}
+			AnimatedByReference.Add(Item.Reference, Animated.Num() - 1);
 			PoseAnimated(Instance);
 		}
 
@@ -489,14 +492,60 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 		Light->RegisterComponent();
 	}
 
+	for (const FCellRenderList::FDoor& Door : List.Doors)
+	{
+		FDoorTarget& Target = Doors.AddDefaulted_GetRef();
+		Target.Reference = Door.Reference;
+		Target.bHasTeleport = Door.bHasTeleport;
+		Target.TeleportDoor = Door.TeleportDoor;
+		Target.TeleportPlacement = Door.TeleportPlacement;
+		const FTransform World = CEWorld::ToUnrealTransform(Door.Placement);
+		FBox Local(ForceInit);
+		if (UStaticMesh* Mesh = Door.MeshPath.IsEmpty() ? nullptr : Cache->FindMesh(Door.MeshPath))
+		{
+			Local += Mesh->GetBounds().GetBox();
+		}
+		if (const int32* Index = AnimatedByReference.Find(Door.Reference))
+		{
+			Target.AnimatedIndex = *Index;
+			const FCEAnimatedModel& Model = *Animated[*Index].Model;
+			for (int32 p = 0; p < Model.PartMeshes.Num(); ++p)
+			{
+				if (UStaticMesh* PartMesh = Model.PartMeshes[p])
+				{
+					// Parts are built in their own frames: place them at rest (closed).
+					const FNifTransform Rest = Model.PartToMesh(p, nullptr, 0.f);
+					Local += PartMesh->GetBounds().GetBox().TransformBy(CEWorld::ToUnrealTransform(Rest.Rotation, Rest.Translation, Rest.Scale));
+				}
+			}
+			if (Door.bOpenByDefault)
+			{
+				FAnimatedInstance& Instance = Animated[*Index];
+				if (const FNifSequence* Open = Instance.Model->FindSequence(TEXT("Open")))
+				{
+					Instance.bOpen = true;
+					Instance.Pose = Open;
+					Instance.Time = Open->StopTime;
+					PoseAnimated(Instance);
+				}
+			}
+		}
+		if (!Local.IsValid)
+		{
+			// Invisible load doors: a door-sized box (game units: 128 wide, 192 tall) standing on the reference.
+			const double U = CEWorld::UnitsToCm;
+			Local = FBox(FVector(-64 * U, -64 * U, 0), FVector(64 * U, 64 * U, 192 * U));
+		}
+		Target.Box = Local.TransformBy(World);
+	}
+
 	for (const FCellRenderList::FMarker& Marker : List.Markers)
 	{
 		if (Marker.BaseEditorId.Equals(TEXT("COCMarkerHeading"), ESearchCase::IgnoreCase))
 		{
 			bHasEntry = true;
 			EntryLocation = CEWorld::ToUnrealPosition(Marker.Placement.Position); // on the floor
-			EntryRotation = CEWorld::ToUnrealRotation(Marker.Placement.Rotation).Rotator();
-			EntryRotation.Pitch = EntryRotation.Roll = 0;
+			EntryRotation = FRotator(0, CEWorld::ToUnrealYaw(Marker.Placement.Rotation.Z), 0);
 			break;
 		}
 	}
@@ -711,62 +760,141 @@ void ACECellActor::TickAnimated(float DeltaSeconds)
 	}
 }
 
-FString ACECellActor::ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore)
+void ACECellActor::ToggleAnimated(FAnimatedInstance& Instance)
 {
-	FHitResult Hit;
-	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEActivate), true, Ignore);
-	if (!GetWorld()->LineTraceSingleByChannel(Hit, Start, Start + Direction.GetSafeNormal() * Reach, ECC_Visibility, Params))
-	{
-		return FString();
-	}
-	// The part that was hit, else (a door's static frame is batched with others) the nearest instance to the hit.
-	int32 Best = INDEX_NONE;
-	double BestDistance = 250.0 * 250.0;
-	for (int32 i = 0; i < Animated.Num(); ++i)
-	{
-		if (Animated[i].Parts.Contains(Cast<UStaticMeshComponent>(Hit.GetComponent())))
-		{
-			Best = i;
-			break;
-		}
-		const double Distance = FVector::DistSquared(Animated[i].World.GetLocation(), Hit.ImpactPoint);
-		if (Distance < BestDistance)
-		{
-			BestDistance = Distance;
-			Best = i;
-		}
-	}
-	if (Best == INDEX_NONE)
-	{
-		return FString();
-	}
-	FAnimatedInstance& Instance = Animated[Best];
 	const FNifSequence* Open = Instance.Model->FindSequence(TEXT("Open"));
 	const FNifSequence* Close = Instance.Model->FindSequence(TEXT("Close"));
+	const float Elapsed = Instance.Pose ? (Instance.bReverse ? Instance.Pose->StopTime - Instance.Time : Instance.Time - Instance.Pose->StartTime) : 0.f;
+	const bool bWasPlaying = Instance.bPlaying;
 	Instance.bOpen = !Instance.bOpen;
 	Instance.bPlaying = true;
 	Instance.bReverse = false;
 	if (Instance.bOpen && Open)
 	{
 		Instance.Pose = Open;
-		Instance.Time = Open->StartTime;
+		// Reopening while still closing: carry on from the matching point rather than snapping shut.
+		Instance.Time = bWasPlaying ? FMath::Max(Open->StartTime, Open->StopTime - Elapsed) : Open->StartTime;
 	}
 	else if (!Instance.bOpen && Close)
 	{
 		Instance.Pose = Close;
-		Instance.Time = Close->StartTime;
+		Instance.Time = bWasPlaying ? FMath::Max(Close->StartTime, Close->StopTime - Elapsed) : Close->StartTime;
 	}
 	else if (!Instance.bOpen && Open)
 	{
 		Instance.Pose = Open; // no Close: play Open backwards
 		Instance.bReverse = true;
-		Instance.Time = Open->StopTime;
+		Instance.Time = bWasPlaying ? FMath::Min(Open->StopTime, Open->StartTime + Elapsed) : Open->StopTime;
 	}
 	else
 	{
 		Instance.bPlaying = false;
 	}
-	return FString::Printf(TEXT("%s %s"), Instance.bOpen ? TEXT("opening") : TEXT("closing"), *Instance.Reference.ToString());
+}
+
+namespace
+{
+	/** Distance along a ray to where it enters Box, if it does within MaxDistance (0 if it starts inside). */
+	bool RayEntersBox(const FBox& Box, const FVector& Start, const FVector& Direction, double MaxDistance, double& OutDistance)
+	{
+		double Near = 0.0, Far = MaxDistance;
+		for (int32 Axis = 0; Axis < 3; ++Axis)
+		{
+			const double D = Direction[Axis], O = Start[Axis];
+			if (FMath::Abs(D) < 1e-9)
+			{
+				if (O < Box.Min[Axis] || O > Box.Max[Axis])
+				{
+					return false;
+				}
+				continue;
+			}
+			double T0 = (Box.Min[Axis] - O) / D, T1 = (Box.Max[Axis] - O) / D;
+			if (T0 > T1) Swap(T0, T1);
+			Near = FMath::Max(Near, T0);
+			Far = FMath::Min(Far, T1);
+			if (Near > Far)
+			{
+				return false;
+			}
+		}
+		OutDistance = Near;
+		return true;
+	}
+}
+
+ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, const FVector& InDirection, float Reach, const AActor* Ignore)
+{
+	FActivation Result;
+	const FVector Direction = InDirection.GetSafeNormal();
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEActivate), true, Ignore);
+	const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Start, Start + Direction * Reach, ECC_Visibility, Params);
+	// Things behind what the ray hits are out of reach, give or take a door's thickness (invisible load
+	// doors sit in or just behind the opening they lead through).
+	const double Limit = bHit ? FMath::Min<double>(Reach, Hit.Distance + 40.0) : Reach;
+
+	// A moving part that was hit directly.
+	int32 AnimatedHit = INDEX_NONE;
+	if (bHit)
+	{
+		for (int32 i = 0; i < Animated.Num(); ++i)
+		{
+			if (Animated[i].Parts.Contains(Cast<UStaticMeshComponent>(Hit.GetComponent())))
+			{
+				AnimatedHit = i;
+				break;
+			}
+		}
+	}
+	// Otherwise the nearest door whose box the ray enters in reach.
+	const FDoorTarget* Door = nullptr;
+	double DoorDistance = Limit;
+	for (const FDoorTarget& Target : Doors)
+	{
+		double Distance = 0.0;
+		if (AnimatedHit != INDEX_NONE ? Target.AnimatedIndex == AnimatedHit
+			: RayEntersBox(Target.Box, Start, Direction, Limit, Distance) && Distance <= DoorDistance)
+		{
+			Door = &Target;
+			DoorDistance = Distance;
+			if (AnimatedHit != INDEX_NONE)
+			{
+				break;
+			}
+		}
+	}
+	if (Door && Door->bHasTeleport)
+	{
+		Result.bTeleport = true;
+		Result.TeleportDoor = Door->TeleportDoor;
+		Result.Arrival = Door->TeleportPlacement;
+		Result.Description = FString::Printf(TEXT("load door %s to %s"), *Door->Reference.ToString(), *Door->TeleportDoor.ToString());
+		return Result;
+	}
+	int32 Index = Door ? Door->AnimatedIndex : AnimatedHit;
+	if (Index == INDEX_NONE && bHit)
+	{
+		// Not a door: a lid or other animated object near the hit (its static base is batched with others).
+		double Best = 150.0 * 150.0;
+		for (int32 i = 0; i < Animated.Num(); ++i)
+		{
+			const double Distance = FVector::DistSquared(Animated[i].World.GetLocation(), Hit.ImpactPoint);
+			if (Distance < Best)
+			{
+				Best = Distance;
+				Index = i;
+			}
+		}
+	}
+	if (Index == INDEX_NONE)
+	{
+		return Result;
+	}
+	FAnimatedInstance& Instance = Animated[Index];
+	ToggleAnimated(Instance);
+	Result.Description = FString::Printf(TEXT("%s %s"), Instance.bOpen ? TEXT("opening") : TEXT("closing"), *Instance.Reference.ToString());
+	return Result;
 }
 
 void ACECellActor::Tick(float DeltaSeconds)

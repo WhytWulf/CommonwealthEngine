@@ -137,6 +137,12 @@ struct CEDATA_API FPlacedReference
 	FFormKey PortalDestination;
 	/** XLRM (room markers): rooms open to this one without a portal; they're seen together. */
 	TArray<FFormKey> LinkedRooms;
+	/** ONAM (doors): starts open. */
+	bool bOpenByDefault = false;
+	/** XTEL (load doors): the door on the other side and where a traveller arrives (position, rotation; no scale). */
+	bool bHasTeleport = false;
+	FFormKey TeleportDoor;
+	FPlacement TeleportPlacement;
 };
 
 /** A part of a static collection (SCOL): one base object placed many times. */
@@ -242,6 +248,19 @@ struct CEDATA_API FCellRenderList
 	FImageSpace ImageSpace;
 	TArray<FItem> Items;
 	TArray<FMarker> Markers;
+
+	/** Every door reference (drawn or not: load doors are often invisible markers). */
+	struct FDoor
+	{
+		FFormKey Reference;
+		FString MeshPath;
+		FPlacement Placement;
+		bool bOpenByDefault = false;
+		bool bHasTeleport = false;
+		FFormKey TeleportDoor;
+		FPlacement TeleportPlacement;
+	};
+	TArray<FDoor> Doors;
 	TArray<FRoom> Rooms;
 	TArray<FPortal> Portals;
 

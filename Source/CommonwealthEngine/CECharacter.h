@@ -24,6 +24,7 @@ public:
 	ACECharacter();
 
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInput) override;
+	virtual void Tick(float DeltaSeconds) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	/** Server: switch no-clip on or off (replicates to the owning client). */
