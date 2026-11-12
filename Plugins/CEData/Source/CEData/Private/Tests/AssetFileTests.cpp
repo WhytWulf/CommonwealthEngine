@@ -234,6 +234,73 @@ bool FCENifTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCENifDoorTest, "CommonwealthEngine.Data.Assets.NifDoor", AssetFileTests::AssetTestFlags)
+bool FCENifDoorTest::RunTest(const FString&)
+{
+	using CEDataTest::FNifWriter;
+	// A door: "Slab" under node "Door" (at z = 10) slides up 100 and turns 90 degrees about X in "Open";
+	// "Frame" stays put.
+	FNifWriter W;
+	FNifWriter::FXform DoorX;
+	DoorX.T = FVector3f(0, 0, 10);
+	W.Node(TEXT("Root"), FNifWriter::FXform(), { 1, 4 });                // 0
+	W.Node(TEXT("Door"), DoorX, { 2 });                                  // 1
+	FNifWriter::FShape Slab;                                              // 2
+	Slab.Name = TEXT("Slab");
+	Slab.Positions = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
+	Slab.Indices = { 0, 1, 2 };
+	Slab.Shader = 3;
+	Slab.bFullPrecision = true;
+	W.Shape(Slab);
+	W.LightingShader(FString(), -1);                                      // 3
+	FNifWriter::FShape Frame = Slab;                                      // 4
+	Frame.Name = TEXT("Frame");
+	Frame.X.T = FVector3f(5, 0, 0);
+	W.Shape(Frame);
+	W.TransformData({ { 0.f, 0.f }, { 1.f, UE_HALF_PI } }, { { 0.f, FVector3f(0, 0, 10) }, { 1.f, FVector3f(0, 0, 110) } }); // 5
+	W.TransformInterpolator(5);                                           // 6
+	W.ControllerSequence({ { 6, -1 } }, 2, 1.f, TEXT("Open"), { TEXT("Door") }, 1.f); // 7
+
+	const TArray<uint8> Bytes = W.Build();
+	FNifMesh Mesh;
+	FString Error;
+	if (!TestTrue(FString::Printf(TEXT("parse: %s"), *Error), CEData::ReadNif(TConstArrayView64<uint8>(Bytes.GetData(), Bytes.Num()), Mesh, Error))
+		|| !TestEqual(TEXT("shapes"), Mesh.Shapes.Num(), 2) || !TestEqual(TEXT("one moving part"), Mesh.Parts.Num(), 1)
+		|| !TestEqual(TEXT("one sequence"), Mesh.Sequences.Num(), 1))
+	{
+		return false;
+	}
+	const FNifShape* SlabShape = Mesh.Shapes.FindByPredicate([](const FNifShape& S) { return S.Name == TEXT("Slab"); });
+	const FNifShape* FrameShape = Mesh.Shapes.FindByPredicate([](const FNifShape& S) { return S.Name == TEXT("Frame"); });
+	if (!TestNotNull(TEXT("slab"), SlabShape) || !TestNotNull(TEXT("frame"), FrameShape))
+	{
+		return false;
+	}
+	TestEqual(TEXT("slab is in the part"), SlabShape->Part, 0);
+	TestEqual(TEXT("frame is static"), FrameShape->Part, INDEX_NONE);
+	TestTrue(TEXT("frame baked in mesh space"), FrameShape->Positions[0].Equals(FVector3f(5, 0, 0), 1e-4f));
+	TestTrue(TEXT("slab stored in the part's frame"), SlabShape->Positions[1].Equals(FVector3f(1, 0, 0), 1e-4f));
+	TestEqual(TEXT("part node"), Mesh.Parts[0].Node, FString(TEXT("Door")));
+
+	const FNifSequence* Open = Mesh.FindSequence(TEXT("open"));
+	if (!TestNotNull(TEXT("Open sequence"), Open))
+	{
+		return false;
+	}
+	TestEqual(TEXT("open stop time"), Open->StopTime, 1.f);
+	TestEqual(TEXT("clamp cycle"), Open->Cycle, 2u);
+	// Rest: the node's own transform (z = 10).
+	const FVector3f RestY = Mesh.PartToMesh(0, nullptr, 0.f).Apply(FVector3f(0, 1, 0));
+	TestTrue(FString::Printf(TEXT("rest pose %s"), *RestY.ToString()), RestY.Equals(FVector3f(0, 1, 10), 1e-4f));
+	// Halfway: z = 60, turned 45 degrees about X.
+	const FVector3f HalfY = Mesh.PartToMesh(0, Open, 0.5f).Apply(FVector3f(0, 1, 0));
+	TestTrue(FString::Printf(TEXT("halfway %s"), *HalfY.ToString()), HalfY.Equals(FVector3f(0, UE_INV_SQRT_2, 60 + UE_INV_SQRT_2), 1e-3f));
+	// Open: z = 110, +Y turned onto +Z (right-handed rotation about X, as the stored matrices are).
+	const FVector3f OpenY = Mesh.PartToMesh(0, Open, 1.f).Apply(FVector3f(0, 1, 0));
+	TestTrue(FString::Printf(TEXT("open %s"), *OpenY.ToString()), OpenY.Equals(FVector3f(0, 0, 111), 1e-3f));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEMaterialFileTest, "CommonwealthEngine.Data.Assets.MaterialFile", AssetFileTests::AssetTestFlags)
 bool FCEMaterialFileTest::RunTest(const FString&)
 {

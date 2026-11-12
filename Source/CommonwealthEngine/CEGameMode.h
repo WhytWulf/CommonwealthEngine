@@ -23,6 +23,9 @@ class COMMONWEALTHENGINE_API ACEGameMode : public AGameModeBase
 	GENERATED_BODY()
 
 public:
+	/** The loaded cell (server). */
+	ACECellActor* GetCellActor() const { return CellActor; }
+
 	ACEGameMode();
 	virtual ~ACEGameMode() override;
 

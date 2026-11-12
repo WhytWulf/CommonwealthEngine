@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CEData/NifFile.h"
 #include "UObject/Object.h"
 #include "CEAssetCache.generated.h"
 
@@ -52,6 +53,24 @@ struct CEWORLD_API FCEAssetLoadStats
  * surfaces (BSEffectShaderProperty / .bgem) use unlit base materials whose
  * brightness is relative to the current exposure.
  */
+/** Moving parts of a mesh (FNifMesh::Parts) with a mesh per part (null where a part has nothing drawable). */
+struct FCEAnimatedModel
+{
+	TArray<FNifPart> Parts;
+	TArray<FNifSequence> Sequences;
+	TArray<UStaticMesh*> PartMeshes;
+
+	const FNifSequence* FindSequence(const FString& Name) const
+	{
+		return Sequences.FindByPredicate([&](const FNifSequence& S) { return S.Name.Equals(Name, ESearchCase::IgnoreCase); });
+	}
+	/** Same evaluation as FNifMesh::PartToMesh. */
+	FNifTransform PartToMesh(int32 Part, const FNifSequence* Sequence, float Time) const
+	{
+		return FNifMesh::PartToMesh(Parts, Part, Sequence, Time);
+	}
+};
+
 UCLASS()
 class CEWORLD_API UCEAssetCache : public UObject
 {
@@ -65,6 +84,8 @@ public:
 
 	/** Null if the mesh failed to load or was never requested. */
 	UStaticMesh* FindMesh(const FString& MeshPath) const;
+	/** The moving parts of a mesh with Open/Close animations (doors, container lids); null for static meshes. */
+	const FCEAnimatedModel* FindAnimated(const FString& MeshPath) const;
 	/** Whether a mesh built here has collision (see ce.Collision). */
 	static bool HasCollision(const UStaticMesh* Mesh);
 
@@ -92,6 +113,11 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UMaterialInterface>> BaseMaterials;
+
+	/** Keeps the part meshes in Animated alive. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMesh>> PartMeshes;
+	TMap<FString, FCEAnimatedModel> Animated;
 
 	TSet<FString> FailedMeshes;
 	TSet<FString> FailedTextures;

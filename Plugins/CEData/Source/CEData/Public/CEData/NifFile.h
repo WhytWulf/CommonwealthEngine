@@ -87,9 +87,66 @@ struct CEDATA_API FNifShader
 	FVector2f UVScale = FVector2f::UnitVector;
 };
 
+/** A rigid transform in NIF space: v' = Translation + Rotation(v) * Scale. */
+struct CEDATA_API FNifTransform
+{
+	FQuat4f Rotation = FQuat4f::Identity;
+	FVector3f Translation = FVector3f::ZeroVector;
+	float Scale = 1.f;
+
+	FVector3f Apply(const FVector3f& V) const { return Translation + Rotation.RotateVector(V) * Scale; }
+	/** this after Inner: first Inner, then this. */
+	FNifTransform Then(const FNifTransform& Inner) const
+	{
+		FNifTransform Out;
+		Out.Translation = Apply(Inner.Translation);
+		Out.Rotation = Rotation * Inner.Rotation;
+		Out.Scale = Scale * Inner.Scale;
+		return Out;
+	}
+};
+
+/**
+ * A node an Open/Close animation moves (a door slab, a handle, a container lid). Its shapes are
+ * stored in the node's own frame; the node's frame relative to mesh space is
+ * PartToMesh(Parent) * ParentFrame * Local(t), where Local is Rest unless a track overrides it.
+ */
+struct CEDATA_API FNifPart
+{
+	FString Node;
+	/** Enclosing moving part, or INDEX_NONE for mesh space. */
+	int32 Parent = INDEX_NONE;
+	/** From the node's parent's frame to the enclosing part's frame (or mesh space). */
+	FNifTransform ParentFrame;
+	/** The node's own local transform as stored (its rest pose). */
+	FNifTransform Rest;
+};
+
+/** Keyframes for one node in a sequence. Channels without keys keep the node's rest value. */
+struct CEDATA_API FNifTrack
+{
+	int32 Part = INDEX_NONE;
+	TArray<TPair<float, FQuat4f>> Rotations;
+	TArray<TPair<float, FVector3f>> Translations;
+	TArray<TPair<float, float>> Scales;
+};
+
+/** A named NiControllerSequence of transform tracks ("Open", "Close", ...). */
+struct CEDATA_API FNifSequence
+{
+	FString Name;
+	float StartTime = 0.f;
+	float StopTime = 0.f;
+	/** 0 loop, 1 reverse, 2 clamp (play once). */
+	uint32 Cycle = 0;
+	TArray<FNifTrack> Tracks;
+};
+
 struct CEDATA_API FNifShape
 {
 	FString Name;
+	/** Moving part this shape belongs to (positions in that part's frame), or INDEX_NONE (mesh space). */
+	int32 Part = INDEX_NONE;
 	TArray<FVector3f> Positions;
 	TArray<FVector3f> Normals;
 	TArray<FVector2f> UVs;
@@ -102,6 +159,18 @@ struct CEDATA_API FNifShape
 struct CEDATA_API FNifMesh
 {
 	TArray<FNifShape> Shapes;
+	/** Nodes moved by Open/Close sequences; empty for static meshes. */
+	TArray<FNifPart> Parts;
+	/** Sequences with tracks on Parts. */
+	TArray<FNifSequence> Sequences;
+
+	const FNifSequence* FindSequence(const FString& Name) const
+	{
+		return Sequences.FindByPredicate([&](const FNifSequence& S) { return S.Name.Equals(Name, ESearchCase::IgnoreCase); });
+	}
+	/** A part's frame in mesh space at Time in Sequence (null = rest pose). */
+	FNifTransform PartToMesh(int32 Part, const FNifSequence* Sequence, float Time) const;
+	static FNifTransform PartToMesh(TConstArrayView<FNifPart> Parts, int32 Part, const FNifSequence* Sequence, float Time);
 	/** Block types seen but not drawn (for diagnostics), with counts. */
 	TMap<FString, int32> SkippedBlocks;
 	int32 NumEffectShapes = 0;

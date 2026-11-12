@@ -194,11 +194,13 @@ namespace
 			for (uint32 i = 0; i < NumRoots && Footer.Ok() && i < 64; ++i) Roots.Add(Footer.Get<int32>());
 			if (!Footer.Ok() || Roots.Num() == 0) Roots = { 0 };
 
+			ReadTransformSequences();
 			Visited.SetNumZeroed(Blocks.Num());
 			for (const int32 Root : Roots)
 			{
-				Walk(Root, FNifXform());
+				Walk(Root, FNifXform(), INDEX_NONE);
 			}
+			ResolveTracks();
 			return true;
 		}
 
@@ -451,6 +453,207 @@ namespace
 			return true;
 		}
 
+		static FNifTransform ToTransform(const FNifXform& X)
+		{
+			// FNifXform applies its matrix to column vectors; Unreal matrices act on row vectors (transpose).
+			FMatrix44f M = FMatrix44f::Identity;
+			for (int32 i = 0; i < 3; ++i)
+				for (int32 j = 0; j < 3; ++j)
+					M.M[j][i] = X.M[i][j];
+			FNifTransform T;
+			T.Rotation = FQuat4f(M.GetMatrixWithoutScale());
+			T.Rotation.Normalize();
+			T.Translation = X.T;
+			T.Scale = X.S;
+			return T;
+		}
+
+		int32 AddPart(const FString& Name, int32 Parent, const FNifXform& ParentFrame, const FNifXform& Local)
+		{
+			FNifPart P;
+			P.Node = Name;
+			P.Parent = Parent;
+			P.ParentFrame = ToTransform(ParentFrame);
+			P.Rest = ToTransform(Local);
+			PartByName.Add(Name, Out.Parts.Num());
+			return Out.Parts.Add(MoveTemp(P));
+		}
+
+		/** Key group (nif.xml KeyGroup): count, interpolation, keys of time + N floats (+ tangents / TBC). */
+		template <int32 N, typename FAdd>
+		static void ReadKeyGroup(FNifReader& R, FAdd&& Add)
+		{
+			const uint32 Num = R.Get<uint32>();
+			if (Num == 0 || Num > 100000 || !R.Ok())
+			{
+				return;
+			}
+			const uint32 Interpolation = R.Get<uint32>();
+			// Quadratic keys add forward and backward tangents; TBC adds three parameters.
+			const int32 Extra = Interpolation == 2 ? 2 * N : Interpolation == 3 ? 3 : 0;
+			for (uint32 k = 0; k < Num && R.Ok(); ++k)
+			{
+				float V[4] = {};
+				const float Time = R.Get<float>();
+				for (int32 c = 0; c < N; ++c) V[c] = R.Get<float>();
+				R.Skip(int64(Extra) * 4);
+				Add(Time, V);
+			}
+		}
+
+		/** NiTransformData (NiKeyframeData): rotation keys (quaternion, or XYZ Euler groups), translations, scales. */
+		bool ReadTransformData(int32 DataIndex, FNifTrack& Track) const
+		{
+			if (!Blocks.IsValidIndex(DataIndex) || (Blocks[DataIndex].Type != TEXT("NiTransformData") && Blocks[DataIndex].Type != TEXT("NiKeyframeData")))
+			{
+				return false;
+			}
+			const FBlock& D = Blocks[DataIndex];
+			FNifReader R(Bytes, D.Offset, D.Offset + D.Size);
+			const uint32 NumRotations = R.Get<uint32>();
+			if (NumRotations > 0 && NumRotations < 100000)
+			{
+				const uint32 Type = R.Get<uint32>();
+				if (Type != 4)
+				{
+					for (uint32 k = 0; k < NumRotations && R.Ok(); ++k)
+					{
+						const float Time = R.Get<float>();
+						const float W = R.Get<float>(), X = R.Get<float>(), Y = R.Get<float>(), Z = R.Get<float>();
+						if (Type == 3) R.Skip(12);
+						Track.Rotations.Add({ Time, FQuat4f(X, Y, Z, W).GetNormalized() });
+					}
+				}
+				else
+				{
+					// Euler angles (radians) per axis, each with its own keys; combined as Rz * Ry * Rx
+					// (matches the stored rest matrices: an X-only key of +pi/2 is the rest matrix's +90 degrees about X).
+					TArray<TPair<float, float>> Axis[3];
+					for (int32 a = 0; a < 3; ++a)
+					{
+						ReadKeyGroup<1>(R, [&](float Time, const float* V) { Axis[a].Add({ Time, V[0] }); });
+					}
+					TArray<float> Times;
+					for (const auto& Keys : Axis) for (const auto& K : Keys) Times.AddUnique(K.Key);
+					Times.Sort();
+					auto Sample = [](const TArray<TPair<float, float>>& Keys, float Time)
+					{
+						if (Keys.Num() == 0) return 0.f;
+						if (Time <= Keys[0].Key) return Keys[0].Value;
+						for (int32 k = 1; k < Keys.Num(); ++k)
+						{
+							if (Time <= Keys[k].Key)
+							{
+								const float Span = Keys[k].Key - Keys[k - 1].Key;
+								return FMath::Lerp(Keys[k - 1].Value, Keys[k].Value, Span > 0 ? (Time - Keys[k - 1].Key) / Span : 1.f);
+							}
+						}
+						return Keys.Last().Value;
+					};
+					const bool bAny = Axis[0].Num() || Axis[1].Num() || Axis[2].Num();
+					for (const float Time : Times)
+					{
+						if (!bAny) break;
+						const FQuat4f Qx(FVector3f(1, 0, 0), Sample(Axis[0], Time));
+						const FQuat4f Qy(FVector3f(0, 1, 0), Sample(Axis[1], Time));
+						const FQuat4f Qz(FVector3f(0, 0, 1), Sample(Axis[2], Time));
+						Track.Rotations.Add({ Time, (Qz * Qy * Qx).GetNormalized() });
+					}
+				}
+			}
+			ReadKeyGroup<3>(R, [&](float Time, const float* V) { Track.Translations.Add({ Time, FVector3f(V[0], V[1], V[2]) }); });
+			ReadKeyGroup<1>(R, [&](float Time, const float* V) { Track.Scales.Add({ Time, V[0] }); });
+			return R.Ok();
+		}
+
+		/**
+		 * Transform tracks of the Open/Close NiControllerSequences (doors, container lids). Their target
+		 * nodes become parts. Sequence layout (Fallout 4): name, controlled block count, array grow-by,
+		 * controlled blocks (interpolator, controller, priority byte, five string indices: node first),
+		 * weight, text keys, cycle type, frequency, start time, stop time.
+		 */
+		void ReadTransformSequences()
+		{
+			for (const FBlock& B : Blocks)
+			{
+				if (B.Type != TEXT("NiControllerSequence"))
+				{
+					continue;
+				}
+				FNifReader R(Bytes, B.Offset, B.Offset + B.Size);
+				FNifSequence Sequence;
+				Sequence.Name = GetString(R.Get<int32>());
+				if (!Sequence.Name.Equals(TEXT("Open"), ESearchCase::IgnoreCase) && !Sequence.Name.Equals(TEXT("Close"), ESearchCase::IgnoreCase))
+				{
+					continue;
+				}
+				const uint32 NumBlocks = R.Get<uint32>();
+				R.Get<uint32>(); // array grow-by
+				if (!R.Ok() || NumBlocks > 4096)
+				{
+					continue;
+				}
+				TArray<TPair<FString, FNifTrack>> Tracks;
+				for (uint32 i = 0; i < NumBlocks && R.Ok(); ++i)
+				{
+					const int32 Interpolator = R.Get<int32>();
+					R.Get<int32>();    // controller
+					R.Get<uint8>();    // priority
+					const FString Node = GetString(R.Get<int32>());
+					R.Skip(4 * 4);     // property type, controller type, controller id, interpolator id
+					if (!Blocks.IsValidIndex(Interpolator) || Blocks[Interpolator].Type != TEXT("NiTransformInterpolator") || Node.IsEmpty())
+					{
+						continue;
+					}
+					const FBlock& I = Blocks[Interpolator];
+					FNifReader IR(Bytes, I.Offset, I.Offset + I.Size);
+					IR.Skip(12 + 16 + 4); // pose (translation, rotation, scale; FLT_MAX where unset): rest values are used instead
+					const int32 Data = IR.Get<int32>();
+					FNifTrack Track;
+					if (IR.Ok() && ReadTransformData(Data, Track) && (Track.Rotations.Num() || Track.Translations.Num() || Track.Scales.Num()))
+					{
+						Tracks.Add({ Node, MoveTemp(Track) });
+					}
+				}
+				R.Get<float>();  // weight
+				R.Get<int32>();  // text keys
+				Sequence.Cycle = R.Get<uint32>();
+				R.Get<float>();  // frequency
+				Sequence.StartTime = R.Get<float>();
+				Sequence.StopTime = R.Get<float>();
+				if (!R.Ok() || Tracks.Num() == 0)
+				{
+					continue;
+				}
+				for (const auto& Pair : Tracks)
+				{
+					AnimatedNodes.Add(Pair.Key);
+				}
+				PendingSequences.Add({ MoveTemp(Sequence), MoveTemp(Tracks) });
+			}
+		}
+
+		/** After the walk: point tracks at parts; drop tracks whose node wasn't drawn. */
+		void ResolveTracks()
+		{
+			for (auto& Pending : PendingSequences)
+			{
+				FNifSequence& Sequence = Pending.Key;
+				for (auto& Pair : Pending.Value)
+				{
+					if (const int32* Part = PartByName.Find(Pair.Key))
+					{
+						Pair.Value.Part = *Part;
+						Sequence.Tracks.Add(MoveTemp(Pair.Value));
+					}
+				}
+				if (Sequence.Tracks.Num() > 0)
+				{
+					Out.Sequences.Add(MoveTemp(Sequence));
+				}
+			}
+		}
+
 		/** NiAVObject after NiObjectNET: flags, transform, collision. */
 		static FNifXform ReadAvObject(FNifReader& R, uint32& OutFlags)
 		{
@@ -475,7 +678,8 @@ namespace
 			return T == TEXT("BSTriShape") || T == TEXT("BSMeshLODTriShape") || T == TEXT("BSSubIndexTriShape") || T == TEXT("BSDynamicTriShape");
 		}
 
-		void Walk(int32 Index, const FNifXform& Parent)
+		/** Parent: the parent's frame relative to the enclosing part's frame (or mesh space when Part is INDEX_NONE). */
+		void Walk(int32 Index, const FNifXform& Parent, int32 Part)
 		{
 			if (!Blocks.IsValidIndex(Index) || Visited[Index])
 			{
@@ -489,10 +693,17 @@ namespace
 			{
 				const FString Name = ReadObjectNet(R);
 				uint32 Flags = 0;
-				const FNifXform World = Parent.Compose(ReadAvObject(R, Flags));
+				const FNifXform Local = ReadAvObject(R, Flags);
+				FNifXform World = Parent.Compose(Local);
 				if (!R.Ok() || (Flags & AV_Hidden) || Name.StartsWith(TEXT("EditorMarker"), ESearchCase::IgnoreCase))
 				{
 					return;
+				}
+				// A node an Open/Close sequence moves starts a part: its subtree is stored in its own frame.
+				if (AnimatedNodes.Contains(Name))
+				{
+					Part = AddPart(Name, Part, Parent, Local);
+					World = FNifXform();
 				}
 				const uint32 NumChildren = R.Get<uint32>();
 				TArray<int32> Children;
@@ -504,12 +715,12 @@ namespace
 				}
 				for (const int32 Child : Children)
 				{
-					Walk(Child, World);
+					Walk(Child, World, Part);
 				}
 			}
 			else if (IsShapeType(B.Type))
 			{
-				ReadShape(B, R, Parent);
+				ReadShape(B, R, Parent, Part);
 			}
 			else
 			{
@@ -517,12 +728,19 @@ namespace
 			}
 		}
 
-		void ReadShape(const FBlock& B, FNifReader& R, const FNifXform& Parent)
+		void ReadShape(const FBlock& B, FNifReader& R, const FNifXform& Parent, int32 Part)
 		{
 			FNifShape Shape;
 			Shape.Name = ReadObjectNet(R);
 			uint32 Flags = 0;
-			const FNifXform World = Parent.Compose(ReadAvObject(R, Flags));
+			const FNifXform Local = ReadAvObject(R, Flags);
+			FNifXform World = Parent.Compose(Local);
+			if (AnimatedNodes.Contains(Shape.Name))
+			{
+				Part = AddPart(Shape.Name, Part, Parent, Local);
+				World = FNifXform();
+			}
+			Shape.Part = Part;
 			R.Skip(16);                                 // bounding sphere
 			const int32 SkinRef = R.Get<int32>();
 			const int32 ShaderRef = R.Get<int32>();
@@ -778,7 +996,51 @@ namespace
 		TArray<FBlock> Blocks;
 		TArray<FString> Strings;
 		TArray<bool> Visited;
+		TSet<FString> AnimatedNodes;
+		TMap<FString, int32> PartByName;
+		TArray<TPair<FNifSequence, TArray<TPair<FString, FNifTrack>>>> PendingSequences;
 	};
+
+	template <typename T, typename FLerp>
+	T SampleKeys(const TArray<TPair<float, T>>& Keys, float Time, const T& Default, FLerp&& Lerp)
+	{
+		if (Keys.Num() == 0) return Default;
+		if (Time <= Keys[0].Key) return Keys[0].Value;
+		for (int32 k = 1; k < Keys.Num(); ++k)
+		{
+			if (Time <= Keys[k].Key)
+			{
+				const float Span = Keys[k].Key - Keys[k - 1].Key;
+				return Lerp(Keys[k - 1].Value, Keys[k].Value, Span > 0 ? (Time - Keys[k - 1].Key) / Span : 1.f);
+			}
+		}
+		return Keys.Last().Value;
+	}
+}
+
+FNifTransform FNifMesh::PartToMesh(int32 Part, const FNifSequence* Sequence, float Time) const
+{
+	return PartToMesh(Parts, Part, Sequence, Time);
+}
+
+FNifTransform FNifMesh::PartToMesh(TConstArrayView<FNifPart> Parts, int32 Part, const FNifSequence* Sequence, float Time)
+{
+	if (!Parts.IsValidIndex(Part))
+	{
+		return FNifTransform();
+	}
+	const FNifPart& P = Parts[Part];
+	FNifTransform Local = P.Rest;
+	if (Sequence)
+	{
+		if (const FNifTrack* Track = Sequence->Tracks.FindByPredicate([&](const FNifTrack& T) { return T.Part == Part; }))
+		{
+			Local.Rotation = SampleKeys(Track->Rotations, Time, Local.Rotation, [](const FQuat4f& A, const FQuat4f& B, float t) { return FQuat4f::Slerp(A, B, t); });
+			Local.Translation = SampleKeys(Track->Translations, Time, Local.Translation, [](const FVector3f& A, const FVector3f& B, float t) { return FMath::Lerp(A, B, t); });
+			Local.Scale = SampleKeys(Track->Scales, Time, Local.Scale, [](float A, float B, float t) { return FMath::Lerp(A, B, t); });
+		}
+	}
+	return PartToMesh(Parts, P.Parent, Sequence, Time).Then(P.ParentFrame).Then(Local);
 }
 
 bool CEData::ReadNif(TConstArrayView64<uint8> Bytes, FNifMesh& Out, FString& OutError)

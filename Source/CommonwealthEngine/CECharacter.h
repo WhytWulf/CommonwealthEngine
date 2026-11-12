@@ -54,5 +54,7 @@ private:
 	void SprintReleased() { SetSprint(false); }
 	void SetSprint(bool bOn);
 	void JumpOrRise();
+	/** E: the game's Activate. */
+	void Activate();
 	void StopJumping2() { StopJumping(); }
 };

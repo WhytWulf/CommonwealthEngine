@@ -38,6 +38,12 @@ public:
 	/** Builds the cell's contents. Blocks while meshes and textures load. */
 	bool LoadCell(const FFormKey& Cell, FString& OutError);
 
+	/**
+	 * Uses whatever is in front of the viewer (the game's Activate): a door or lid within Reach (cm) along
+	 * Direction opens or closes. Server side. Returns what happened, for logging ("" if nothing).
+	 */
+	FString ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore);
+
 	/** Where a player entering the cell stands (feet): the COC marker, else the middle of the geometry. */
 	bool GetEntryPoint(FVector& OutLocation, FRotator& OutRotation) const;
 
@@ -68,7 +74,7 @@ private:
 	TObjectPtr<UTextureCube> AmbientCube;
 
 	UPROPERTY(Transient)
-	TArray<TObjectPtr<UInstancedStaticMeshComponent>> MeshComponents;
+	TArray<TObjectPtr<UStaticMeshComponent>> MeshComponents;
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<ULocalLightComponent>> Lights;
@@ -104,6 +110,24 @@ private:
 	TArray<FCullRoom> CullRooms;
 	TArray<FCullPortal> CullPortals;
 	TArray<uint64> MeshComponentRooms;
+
+	/** A placed object with moving parts (door, container lid) and its animation state. */
+	struct FAnimatedInstance
+	{
+		const struct FCEAnimatedModel* Model = nullptr;
+		FFormKey Reference;
+		FTransform World;
+		TArray<UStaticMeshComponent*> Parts; // parallel to Model->Parts (null where nothing is drawn)
+		bool bOpen = false;
+		/** Sequence and time the parts are posed at (null = rest pose, i.e. closed). */
+		const struct FNifSequence* Pose = nullptr;
+		float Time = 0.f;
+		bool bPlaying = false;
+		bool bReverse = false;
+	};
+	TArray<FAnimatedInstance> Animated;
+	void PoseAnimated(FAnimatedInstance& Instance) const;
+	void TickAnimated(float DeltaSeconds);
 	TArray<uint64> LightRooms;
 	uint64 AppliedVisibleRooms = 0;
 	bool bVisibilityApplied = false;

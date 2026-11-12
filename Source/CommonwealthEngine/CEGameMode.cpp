@@ -190,6 +190,20 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 		}
 	}
 
+	// -CEActivate: use what the start view looks at (as pressing E would), e.g. to screenshot a door opening.
+	if (bHaveView && FParse::Param(FCommandLine::Get(), TEXT("CEActivate")))
+	{
+		APlayerController* First = GetWorld()->GetFirstPlayerController();
+		FVector Eyes = Location;
+		FRotator Unused;
+		if (First && First->GetPawn())
+		{
+			First->GetPlayerViewPoint(Eyes, Unused);
+		}
+		const FString What = CellActor->ActivateAlong(Eyes, Rotation.Vector(), 180.f * 1.4286f, First ? First->GetPawn() : nullptr);
+		UE_LOG(LogCommonwealth, Log, TEXT("Activate at start: %s"), What.IsEmpty() ? TEXT("nothing in reach") : *What);
+	}
+
 	if (FParse::Value(FCommandLine::Get(), TEXT("CEShot="), ShotPath))
 	{
 		ShotTime = FPlatformTime::Seconds() + 10.0;

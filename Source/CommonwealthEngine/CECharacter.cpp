@@ -7,6 +7,7 @@
 #include "InputCoreTypes.h"
 #include "Net/UnrealNetwork.h"
 #include "GameFramework/PlayerController.h"
+#include "CEPlayerController.h"
 
 namespace
 {
@@ -45,7 +46,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 {
 	Super::SetupPlayerInputComponent(PlayerInput);
-	// Fixed bindings for now (no rebinding UI yet): WASD move, mouse look, Space jump, Shift sprint;
+	// Fixed bindings for now (no rebinding UI yet): WASD move, mouse look, E activate, Space jump, Shift sprint;
 	// in no-clip Space/E rise and C/Q sink. One axis binding drives each direction (they run every
 	// frame); the keys themselves are read in the handlers.
 	PlayerInput->BindAxisKey(EKeys::W, this, &ACECharacter::MoveForward);
@@ -55,6 +56,7 @@ void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 	PlayerInput->BindAxisKey(EKeys::MouseY, this, &ACECharacter::LookUp);
 	PlayerInput->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ACECharacter::JumpOrRise);
 	PlayerInput->BindKey(EKeys::SpaceBar, IE_Released, this, &ACECharacter::StopJumping2);
+	PlayerInput->BindKey(EKeys::E, IE_Pressed, this, &ACECharacter::Activate);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Pressed, this, &ACECharacter::SprintPressed);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Released, this, &ACECharacter::SprintReleased);
 }
@@ -103,6 +105,17 @@ void ACECharacter::MoveUp(float)
 	if (Amount != 0.f)
 	{
 		AddMovementInput(FVector::UpVector, Amount);
+	}
+}
+
+void ACECharacter::Activate()
+{
+	if (ACEPlayerController* PC = Cast<ACEPlayerController>(Controller))
+	{
+		FVector Eyes;
+		FRotator View;
+		PC->GetPlayerViewPoint(Eyes, View);
+		PC->ServerActivate(Eyes, View.Vector());
 	}
 }
 

@@ -43,6 +43,13 @@ namespace CEWorld
 	/** Game placement (position, rotation, uniform scale) as an Unreal transform for meshes converted with ToUnrealPosition. */
 	CEWORLD_API FTransform ToUnrealTransform(const FPlacement& Placement);
 
+	/** A NIF-space transform (FNifTransform) for meshes converted with ToUnrealPosition: mirrored in Y. */
+	inline FTransform ToUnrealTransform(const FQuat4f& Rotation, const FVector3f& Translation, float Scale)
+	{
+		// Mirroring Y reverses rotations about X and Z and keeps those about Y.
+		return FTransform(FQuat(-Rotation.X, Rotation.Y, -Rotation.Z, Rotation.W), ToUnrealPosition(Translation), FVector(Scale));
+	}
+
 	/** The game-space rotation matrix itself (row r, column c), for tests and tools. */
 	CEWORLD_API void GameRotationMatrix(const FVector3f& RadiansXYZ, double OutM[3][3]);
 }

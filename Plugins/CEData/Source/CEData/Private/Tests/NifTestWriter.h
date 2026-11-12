@@ -164,21 +164,54 @@ namespace CEDataTest
 			return AddBlock(TEXT("NiFloatInterpolator"), MoveTemp(B));
 		}
 
-		/** NiControllerSequence with (interpolator, controller) controlled blocks. */
-		int32 ControllerSequence(const TArray<TPair<int32, int32>>& Controlled, uint32 Cycle, float Frequency)
+		/** NiControllerSequence with (interpolator, controller) controlled blocks, optionally named and with target node names. */
+		int32 ControllerSequence(const TArray<TPair<int32, int32>>& Controlled, uint32 Cycle, float Frequency,
+			const FString& Name = FString(), const TArray<FString>& Nodes = {}, float Stop = 4.f)
 		{
 			TArray<uint8> B;
-			Put<int32>(B, -1); // name
+			Put<int32>(B, Name.IsEmpty() ? -1 : AddString(Name));
 			Put<uint32>(B, Controlled.Num());
 			Put<uint32>(B, 1);
-			for (const TPair<int32, int32>& C : Controlled)
+			for (int32 c = 0; c < Controlled.Num(); ++c)
 			{
-				Put<int32>(B, C.Key); Put<int32>(B, C.Value); Put<uint8>(B, 0);
-				for (int32 i = 0; i < 5; ++i) Put<int32>(B, -1);
+				Put<int32>(B, Controlled[c].Key); Put<int32>(B, Controlled[c].Value); Put<uint8>(B, 0);
+				Put<int32>(B, Nodes.IsValidIndex(c) ? AddString(Nodes[c]) : -1);
+				for (int32 i = 0; i < 4; ++i) Put<int32>(B, -1);
 			}
 			Put<float>(B, 1.f); Put<int32>(B, -1); Put<uint32>(B, Cycle); Put<float>(B, Frequency);
-			Put<float>(B, 0.f); Put<float>(B, 4.f); Put<int32>(B, -1); Put<int32>(B, -1); Put<uint16>(B, 0);
+			Put<float>(B, 0.f); Put<float>(B, Stop); Put<int32>(B, -1); Put<int32>(B, -1); Put<uint16>(B, 0);
 			return AddBlock(TEXT("NiControllerSequence"), MoveTemp(B));
+		}
+
+		/** NiTransformInterpolator with an unset pose (FLT_MAX), driven by Data. */
+		int32 TransformInterpolator(int32 Data)
+		{
+			TArray<uint8> B;
+			for (int32 i = 0; i < 8; ++i) Put<float>(B, FLT_MAX);
+			Put<int32>(B, Data);
+			return AddBlock(TEXT("NiTransformInterpolator"), MoveTemp(B));
+		}
+
+		/** NiTransformData: X-axis Euler rotation keys (time, radians) and translation keys, all linear. */
+		int32 TransformData(const TArray<FVector2f>& XRotation, const TArray<TPair<float, FVector3f>>& Translations)
+		{
+			TArray<uint8> B;
+			Put<uint32>(B, XRotation.Num() ? 1 : 0);
+			if (XRotation.Num())
+			{
+				Put<uint32>(B, 4); // XYZ rotation: three float key groups
+				Put<uint32>(B, XRotation.Num()); Put<uint32>(B, 1);
+				for (const FVector2f& K : XRotation) { Put<float>(B, K.X); Put<float>(B, K.Y); }
+				Put<uint32>(B, 0); Put<uint32>(B, 0);
+			}
+			Put<uint32>(B, Translations.Num());
+			if (Translations.Num())
+			{
+				Put<uint32>(B, 1);
+				for (const auto& K : Translations) { Put<float>(B, K.Key); Put<float>(B, K.Value.X); Put<float>(B, K.Value.Y); Put<float>(B, K.Value.Z); }
+			}
+			Put<uint32>(B, 0); // scales
+			return AddBlock(TEXT("NiTransformData"), MoveTemp(B));
 		}
 
 		/** Linear keys (time, value). */

@@ -44,6 +44,10 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerToggleNoClip();
 
+	/** The game's Activate (E): use the door or lid in front of the player. Start and direction are the player's view. */
+	UFUNCTION(Server, Reliable)
+	void ServerActivate(FVector_NetQuantize Start, FVector_NetQuantizeNormal Direction);
+
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 

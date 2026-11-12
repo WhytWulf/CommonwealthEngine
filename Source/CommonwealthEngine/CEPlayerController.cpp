@@ -2,6 +2,7 @@
 #include "CEPlayerController.h"
 #include "CECharacter.h"
 #include "CEGameMode.h"
+#include "CEWorld/CECellActor.h"
 #include "CENetConfig.h"
 #include "CommonwealthEngine.h"
 
@@ -73,6 +74,24 @@ void ACEPlayerController::ServerToggleNoClip_Implementation()
 	{
 		Body->SetNoClip(!Body->IsNoClip());
 		UE_LOG(LogCommonwealth, Log, TEXT("No-clip %s"), Body->IsNoClip() ? TEXT("on") : TEXT("off"));
+	}
+}
+
+void ACEPlayerController::ServerActivate_Implementation(FVector_NetQuantize Start, FVector_NetQuantizeNormal Direction)
+{
+	// The game's activation reach: about 180 units.
+	constexpr float Reach = 180.f * 1.4286f;
+	ACEGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<ACEGameMode>() : nullptr;
+	ACECellActor* Cell = GameMode ? GameMode->GetCellActor() : nullptr;
+	// Don't trust a client's start point far from its own body.
+	if (!Cell || !GetPawn() || FVector::Dist(Start, GetPawn()->GetActorLocation()) > 300.f)
+	{
+		return;
+	}
+	const FString What = Cell->ActivateAlong(Start, Direction, Reach, GetPawn());
+	if (!What.IsEmpty())
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("Activate: %s"), *What);
 	}
 }
 

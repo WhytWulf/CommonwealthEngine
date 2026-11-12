@@ -343,6 +343,7 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 		}
 	}
 	TMap<TPair<UStaticMesh*, uint64>, UInstancedStaticMeshComponent*> ByMesh;
+	Animated.Reset();
 	int32 NumShadowLights = 0, NumSpotLights = 0, NumBadTransforms = 0;
 	for (const FCellRenderList::FItem& Item : List.Items)
 	{
@@ -391,6 +392,41 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 			Component->AddInstance(World, /*bWorldSpace*/ true);
 			++InstanceCount;
 			Bounds += InstanceBox;
+		}
+
+		// Moving parts (doors, lids): one component per part per reference, posed by PoseAnimated.
+		if (const FCEAnimatedModel* Model = Item.MeshPath.IsEmpty() || IsSkippedForDebugging(Item.MeshPath) ? nullptr : Cache->FindAnimated(Item.MeshPath))
+		{
+			FAnimatedInstance& Instance = Animated.AddDefaulted_GetRef();
+			Instance.Model = Model;
+			Instance.Reference = Item.Reference;
+			Instance.World = World;
+			for (int32 p = 0; p < Model->Parts.Num(); ++p)
+			{
+				UStaticMesh* PartMesh = Model->PartMeshes[p];
+				UStaticMeshComponent* Component = nullptr;
+				if (PartMesh)
+				{
+					Component = NewObject<UStaticMeshComponent>(this);
+					Component->SetMobility(EComponentMobility::Movable);
+					Component->SetStaticMesh(PartMesh);
+					if (UCEAssetCache::HasCollision(PartMesh))
+					{
+						Component->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+					}
+					else
+					{
+						Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+					}
+					Component->SetupAttachment(RootComponent);
+					const FBox PartBox = PartMesh->GetBounds().GetBox().TransformBy(World);
+					MeshComponents.Add(Component);
+					MeshComponentRooms.Add(RoomMask(PartBox));
+					Bounds += PartBox;
+				}
+				Instance.Parts.Add(Component);
+			}
+			PoseAnimated(Instance);
 		}
 
 		const int32 MaxLights = CVarDebugMaxLights.GetValueOnGameThread();
@@ -444,7 +480,7 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 			LightRooms.Add(RoomMask(FBox(LightTransform.GetLocation() - Reach, LightTransform.GetLocation() + Reach)));
 		}
 	}
-	for (UInstancedStaticMeshComponent* Component : MeshComponents)
+	for (UStaticMeshComponent* Component : MeshComponents)
 	{
 		Component->RegisterComponent();
 	}
@@ -635,9 +671,108 @@ void ACECellActor::ApplyRoomVisibility(uint64 Visible)
 	bVisibilityApplied = true;
 }
 
+void ACECellActor::PoseAnimated(FAnimatedInstance& Instance) const
+{
+	for (int32 p = 0; p < Instance.Parts.Num(); ++p)
+	{
+		if (UStaticMeshComponent* Component = Instance.Parts[p])
+		{
+			const FNifTransform Part = Instance.Model->PartToMesh(p, Instance.Pose, Instance.Time);
+			Component->SetWorldTransform(CEWorld::ToUnrealTransform(Part.Rotation, Part.Translation, Part.Scale) * Instance.World,
+				false, nullptr, ETeleportType::None);
+		}
+	}
+}
+
+void ACECellActor::TickAnimated(float DeltaSeconds)
+{
+	for (FAnimatedInstance& Instance : Animated)
+	{
+		if (!Instance.bPlaying || !Instance.Pose)
+		{
+			continue;
+		}
+		const FNifSequence& Sequence = *Instance.Pose;
+		Instance.Time += Instance.bReverse ? -DeltaSeconds : DeltaSeconds;
+		const bool bDone = Instance.bReverse ? Instance.Time <= Sequence.StartTime : Instance.Time >= Sequence.StopTime;
+		Instance.Time = FMath::Clamp(Instance.Time, Sequence.StartTime, Sequence.StopTime);
+		if (bDone)
+		{
+			Instance.bPlaying = false;
+			if (!Instance.bOpen)
+			{
+				// Closed: back to the rest pose (the mesh as authored).
+				Instance.Pose = nullptr;
+				Instance.Time = 0.f;
+			}
+			// Open: hold the last frame of Open.
+		}
+		PoseAnimated(Instance);
+	}
+}
+
+FString ACECellActor::ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore)
+{
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEActivate), true, Ignore);
+	if (!GetWorld()->LineTraceSingleByChannel(Hit, Start, Start + Direction.GetSafeNormal() * Reach, ECC_Visibility, Params))
+	{
+		return FString();
+	}
+	// The part that was hit, else (a door's static frame is batched with others) the nearest instance to the hit.
+	int32 Best = INDEX_NONE;
+	double BestDistance = 250.0 * 250.0;
+	for (int32 i = 0; i < Animated.Num(); ++i)
+	{
+		if (Animated[i].Parts.Contains(Cast<UStaticMeshComponent>(Hit.GetComponent())))
+		{
+			Best = i;
+			break;
+		}
+		const double Distance = FVector::DistSquared(Animated[i].World.GetLocation(), Hit.ImpactPoint);
+		if (Distance < BestDistance)
+		{
+			BestDistance = Distance;
+			Best = i;
+		}
+	}
+	if (Best == INDEX_NONE)
+	{
+		return FString();
+	}
+	FAnimatedInstance& Instance = Animated[Best];
+	const FNifSequence* Open = Instance.Model->FindSequence(TEXT("Open"));
+	const FNifSequence* Close = Instance.Model->FindSequence(TEXT("Close"));
+	Instance.bOpen = !Instance.bOpen;
+	Instance.bPlaying = true;
+	Instance.bReverse = false;
+	if (Instance.bOpen && Open)
+	{
+		Instance.Pose = Open;
+		Instance.Time = Open->StartTime;
+	}
+	else if (!Instance.bOpen && Close)
+	{
+		Instance.Pose = Close;
+		Instance.Time = Close->StartTime;
+	}
+	else if (!Instance.bOpen && Open)
+	{
+		Instance.Pose = Open; // no Close: play Open backwards
+		Instance.bReverse = true;
+		Instance.Time = Open->StopTime;
+	}
+	else
+	{
+		Instance.bPlaying = false;
+	}
+	return FString::Printf(TEXT("%s %s"), Instance.bOpen ? TEXT("opening") : TEXT("closing"), *Instance.Reference.ToString());
+}
+
 void ACECellActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	TickAnimated(DeltaSeconds);
 	if (CullRooms.Num() == 0)
 	{
 		return;
