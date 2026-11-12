@@ -115,12 +115,13 @@ namespace CEDataTest
 			float ColorScale = 1.f;
 			uint8 ClampMode = 3;
 			uint8 LightingInfluence = 0;
+			int32 Controller = -1;
 		};
 
 		int32 EffectShader(const FEffect& E)
 		{
 			TArray<uint8> B;
-			ObjectNet(B, E.Material);
+			ObjectNet(B, E.Material, E.Controller);
 			Put<uint32>(B, E.Flags1);
 			Put<uint32>(B, E.Flags2);
 			Put<float>(B, 0.f); Put<float>(B, 0.f); Put<float>(B, 1.f); Put<float>(B, 1.f);
@@ -134,6 +135,54 @@ namespace CEDataTest
 			Sized(B, FString()); Sized(B, FString()); Sized(B, FString());
 			Put<float>(B, 1.f);
 			return AddBlock(TEXT("BSEffectShaderProperty"), MoveTemp(B));
+		}
+
+		/** Shader float controller (NiTimeController header, interpolator, controlled variable). Flags 0x8 = active, cycle loop. */
+		int32 FloatController(const TCHAR* Type, int32 Next, int32 Interpolator, uint32 Variable, float Frequency = 1.f, uint16 Flags = 0x8)
+		{
+			TArray<uint8> B;
+			Put<int32>(B, Next);
+			Put<uint16>(B, Flags);
+			Put<float>(B, Frequency); Put<float>(B, 0.f); Put<float>(B, 0.f); Put<float>(B, 10.f);
+			Put<int32>(B, 0); // target
+			Put<int32>(B, Interpolator);
+			Put<uint32>(B, Variable);
+			return AddBlock(Type, MoveTemp(B));
+		}
+
+		int32 FloatInterpolator(int32 Data)
+		{
+			TArray<uint8> B;
+			Put<float>(B, 0.f);
+			Put<int32>(B, Data);
+			return AddBlock(TEXT("NiFloatInterpolator"), MoveTemp(B));
+		}
+
+		/** NiControllerSequence with (interpolator, controller) controlled blocks. */
+		int32 ControllerSequence(const TArray<TPair<int32, int32>>& Controlled, uint32 Cycle, float Frequency)
+		{
+			TArray<uint8> B;
+			Put<int32>(B, -1); // name
+			Put<uint32>(B, Controlled.Num());
+			Put<uint32>(B, 1);
+			for (const TPair<int32, int32>& C : Controlled)
+			{
+				Put<int32>(B, C.Key); Put<int32>(B, C.Value); Put<uint8>(B, 0);
+				for (int32 i = 0; i < 5; ++i) Put<int32>(B, -1);
+			}
+			Put<float>(B, 1.f); Put<int32>(B, -1); Put<uint32>(B, Cycle); Put<float>(B, Frequency);
+			Put<float>(B, 0.f); Put<float>(B, 4.f); Put<int32>(B, -1); Put<int32>(B, -1); Put<uint16>(B, 0);
+			return AddBlock(TEXT("NiControllerSequence"), MoveTemp(B));
+		}
+
+		/** Linear keys (time, value). */
+		int32 FloatData(const TArray<FVector2f>& Keys)
+		{
+			TArray<uint8> B;
+			Put<uint32>(B, Keys.Num());
+			Put<uint32>(B, 1);
+			for (const FVector2f& K : Keys) { Put<float>(B, K.X); Put<float>(B, K.Y); }
+			return AddBlock(TEXT("NiFloatData"), MoveTemp(B));
 		}
 
 		int32 TextureSet(const TArray<FString>& Paths)
@@ -205,11 +254,11 @@ namespace CEDataTest
 			B.Append(reinterpret_cast<const uint8*>(TCHAR_TO_ANSI(*S)), S.Len());
 		}
 
-		void ObjectNet(TArray<uint8>& B, const FString& Name)
+		void ObjectNet(TArray<uint8>& B, const FString& Name, int32 Controller = -1)
 		{
 			Put<int32>(B, Name.IsEmpty() ? -1 : AddString(Name));
 			Put<uint32>(B, 0);  // extra data
-			Put<int32>(B, -1);  // controller
+			Put<int32>(B, Controller);
 		}
 
 		static void AvObject(TArray<uint8>& B, const FXform& X, uint32 Flags)

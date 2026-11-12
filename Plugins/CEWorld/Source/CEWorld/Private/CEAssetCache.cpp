@@ -48,11 +48,13 @@ namespace
 		bool bClampV = false;
 		FVector2f UVOffset = FVector2f::ZeroVector;
 		FVector2f UVScale = FVector2f::UnitVector;
+		/** UV units per second (animated offset in the NIF). */
+		FVector2f UVScroll = FVector2f::ZeroVector;
 
 		FString Key() const
 		{
-			FString K = FString::Printf(TEXT("%s|%s|%s|%d%d%d%d|%.3f|%g,%g,%g,%g"), *Diffuse, *Normal, *SmoothSpec,
-				bTwoSided, bAlphaTest, bAlphaBlend, bDecal, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y);
+			FString K = FString::Printf(TEXT("%s|%s|%s|%d%d%d%d|%.3f|%g,%g,%g,%g|%g,%g"), *Diffuse, *Normal, *SmoothSpec,
+				bTwoSided, bAlphaTest, bAlphaBlend, bDecal, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y, UVScroll.X, UVScroll.Y);
 			if (bEffect)
 			{
 				K += FString::Printf(TEXT("|fx%d%d%d%d|%s|%s|%s|%g"), bAdditive, bPaletteColor, bPaletteAlpha, bFalloff, *Palette,
@@ -207,6 +209,7 @@ namespace
 		}
 		// Destination factor "one": light added on top (glows, light cones).
 		S.bAdditive = S.bAlphaBlend && Destination == 0;
+		S.UVScroll = Shader.UVScroll;
 		return S;
 	}
 
@@ -241,6 +244,7 @@ namespace
 			S.UVOffset = Shader.UVOffset;
 			S.UVScale = Shader.UVScale;
 		}
+		S.UVScroll = Shader.UVScroll;
 		return S;
 	}
 }
@@ -472,6 +476,7 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		if (UTexture2D* T = CVarNoNormalMaps.GetValueOnGameThread() ? nullptr : FindTexture(Surface.Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), T);
 		if (UTexture2D* T = FindTexture(Surface.SmoothSpec)) Mid->SetTextureParameterValue(TEXT("SmoothSpec"), T);
 		Mid->SetVectorParameterValue(TEXT("UVTransform"), FLinearColor(Surface.UVOffset.X, Surface.UVOffset.Y, Surface.UVScale.X, Surface.UVScale.Y));
+		Mid->SetVectorParameterValue(TEXT("UVScroll"), FLinearColor(Surface.UVScroll.X, Surface.UVScroll.Y, 0, 0));
 		Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold);
 		// Decals lie on the surface they mark; lift them a little along the normal so they don't flicker against it.
 		Mid->SetScalarParameterValue(TEXT("DecalOffset"), Surface.bDecal ? CVarDecalOffset.GetValueOnGameThread() : 0.f);
@@ -543,9 +548,9 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 						Sf.bPaletteColor, Sf.bPaletteAlpha, Sf.bFalloff, *Sf.Falloff.ToString(), *Sf.Color.ToString(), Sf.SoftDepth,
 						Sf.LightingInfluence, Sf.bClampU, Sf.bClampV)
 					: FString();
-				UE_LOG(LogCEWorld, Log, TEXT("Surface %s [%s] mat=%s diffuse=%s test=%d blend=%d two=%d vc=%d colors=%d f1=%08x f2=%08x%s"),
+				UE_LOG(LogCEWorld, Log, TEXT("Surface %s [%s] mat=%s diffuse=%s test=%d blend=%d two=%d vc=%d colors=%d f1=%08x f2=%08x scroll=%g,%g ctl=[%s]%s"),
 					*M.Path, *Shape.Name, *Shape.Shader.MaterialPath, *Sf.Diffuse, Sf.bAlphaTest, Sf.bAlphaBlend, Sf.bTwoSided,
-					Shape.Shader.bVertexColors, Shape.Colors.Num() > 0, Shape.Shader.Flags1, Shape.Shader.Flags2, *Effect);
+					Shape.Shader.bVertexColors, Shape.Colors.Num() > 0, Shape.Shader.Flags1, Shape.Shader.Flags2, Sf.UVScroll.X, Sf.UVScroll.Y, *Shape.Shader.ControllerSummary, *Effect);
 			}
 			const FName Slot(*FString::Printf(TEXT("S%d"), s));
 			const FPolygonGroupID Group = Description.CreatePolygonGroup();

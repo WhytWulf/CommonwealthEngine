@@ -134,8 +134,19 @@ bool FCENifTest::RunTest(const FString&)
 		Fx.ColorScale = 3.f;
 		Fx.ClampMode = 0;
 		Fx.LightingInfluence = 51;
+		Fx.Controller = 4;
 		E.EffectShader(Fx);
 		E.AlphaProperty(0x0001 | (6 << 1) | (0 << 5), 0);                   // 3
+		// V offset scrolls 2 units in 4 s at frequency 1.5 -> 0.75/s; an alpha controller is counted but not applied.
+		E.FloatController(TEXT("BSEffectShaderPropertyFloatController"), 7, 5, 8, 1.5f);   // 4
+		E.FloatInterpolator(6);                                             // 5
+		E.FloatData({ { 0.f, 0.f }, { 2.f, 1.f }, { 4.f, 2.f } });         // 6
+		E.FloatController(TEXT("BSEffectShaderPropertyFloatController"), 11, 5, 5);       // 7: alpha
+		// U offset through a blend interpolator: the keys come from a looping sequence at frequency 2 -> 1.0/s.
+		E.Opaque(TEXT("NiBlendFloatInterpolator"), 12);                    // 8
+		E.ControllerSequence({ { 10, 11 } }, 0, 2.f);                       // 9
+		E.FloatInterpolator(6);                                             // 10
+		E.FloatController(TEXT("BSEffectShaderPropertyFloatController"), -1, 8, 6);       // 11
 		const TArray<uint8> EBytes = E.Build();
 		FNifMesh EMesh;
 		if (TestTrue(FString::Printf(TEXT("effect parse: %s"), *Error), CEData::ReadNif(TConstArrayView64<uint8>(EBytes.GetData(), EBytes.Num()), EMesh, Error))
@@ -154,6 +165,10 @@ bool FCENifTest::RunTest(const FString&)
 			TestEqual(TEXT("soft depth"), S.EffectSoftDepth, 100.f);
 			TestEqual(TEXT("clamp mode"), int32(S.EffectClampMode), 0);
 			TestEqual(TEXT("lighting influence"), S.EffectLightingInfluence, 0.2f);
+			TestEqual(TEXT("controllers"), S.NumControllers, 3);
+			TestEqual(TEXT("scroll controllers"), S.NumScrollControllers, 2);
+			TestEqual(TEXT("V scroll rate"), S.UVScroll.Y, 0.75f);
+			TestEqual(TEXT("U scroll rate from the sequence"), S.UVScroll.X, 1.f);
 			TestTrue(TEXT("palette colour flag"), (S.Flags1 & FNifShader::Flags1PaletteColor) != 0);
 			TestTrue(TEXT("effect two-sided"), S.bTwoSided);
 			TestTrue(TEXT("effect vertex colours"), S.bVertexColors);
@@ -413,10 +428,12 @@ bool FCEAssetRealTest::RunTest(const FString&)
 	TArray<TArray<FString>> Materials, EffectMaterials;
 	Materials.SetNum(Meshes.Num());
 	EffectMaterials.SetNum(Meshes.Num());
-	TArray<int32> ShapeCounts, EffectShapes, InexactEffects;
+	TArray<int32> ShapeCounts, EffectShapes, InexactEffects, Controlled, Scrolling;
 	ShapeCounts.SetNumZeroed(Meshes.Num());
 	EffectShapes.SetNumZeroed(Meshes.Num());
 	InexactEffects.SetNumZeroed(Meshes.Num());
+	Controlled.SetNumZeroed(Meshes.Num());
+	Scrolling.SetNumZeroed(Meshes.Num());
 	ParallelFor(Meshes.Num(), [&](int32 i)
 	{
 		TArray64<uint8> Bytes;
@@ -430,6 +447,8 @@ bool FCEAssetRealTest::RunTest(const FString&)
 		for (const FNifShape& Shape : Mesh.Shapes)
 		{
 			EffectShapes[i] += Shape.Shader.bEffect ? 1 : 0;
+			Controlled[i] += Shape.Shader.NumControllers > 0 ? 1 : 0;
+			Scrolling[i] += Shape.Shader.NumScrollControllers > 0 ? 1 : 0;
 			InexactEffects[i] += Shape.Shader.bEffect && !Shape.Shader.bEffectBlockExact ? 1 : 0;
 			if (!Shape.Shader.MaterialPath.IsEmpty()) (Shape.Shader.bEffect ? EffectMaterials[i] : Materials[i]).AddUnique(Shape.Shader.MaterialPath);
 		}
@@ -452,14 +471,17 @@ bool FCEAssetRealTest::RunTest(const FString&)
 		Meshes.Num(), bScanAll ? TEXT("all used by interiors") : TEXT("every 10th used by interiors"), Failed, Empty, Shapes, FPlatformTime::Seconds() - Start));
 	TestTrue(TEXT("at most 0.5% of meshes fail to parse"), Failed * 200 <= Meshes.Num());
 	{
-		int32 NumEffects = 0, NumInexact = 0;
+		int32 NumEffects = 0, NumInexact = 0, NumControlled = 0, NumScrolling = 0;
 		for (int32 i = 0; i < Meshes.Num(); ++i)
 		{
 			NumEffects += EffectShapes[i];
 			NumInexact += InexactEffects[i];
+			NumControlled += Controlled[i];
+			NumScrolling += Scrolling[i];
 			if (InexactEffects[i] && NumInexact <= 5) AddInfo(FString::Printf(TEXT("  effect shader block not read exactly: %s"), *Meshes[i]));
 		}
-		AddInfo(FString::Printf(TEXT("Effect shapes: %d, %d with effect shader blocks not read exactly"), NumEffects, NumInexact));
+		AddInfo(FString::Printf(TEXT("Effect shapes: %d, %d with effect shader blocks not read exactly; shapes with animated shaders: %d, of which scrolling: %d"),
+			NumEffects, NumInexact, NumControlled, NumScrolling));
 		TestEqual(TEXT("effect shader blocks read exactly"), NumInexact, 0);
 	}
 

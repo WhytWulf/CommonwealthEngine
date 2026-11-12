@@ -61,6 +61,13 @@ struct CEDATA_API FNifShader
 	float EffectSoftDepth = 0.f;
 	/** The effect block was read to its last byte (layout check). */
 	bool bEffectBlockExact = false;
+	/** Looping UV offset animation, in UV units per second (0 = still). */
+	FVector2f UVScroll = FVector2f::ZeroVector;
+	/** Controllers on the shader property, and how many became UVScroll. */
+	int32 NumControllers = 0;
+	int32 NumScrollControllers = 0;
+	/** Debugging: "Type:variable:cycle" for each controller. */
+	FString ControllerSummary;
 	FVector2f UVOffset = FVector2f::ZeroVector;
 	FVector2f UVScale = FVector2f::UnitVector;
 };

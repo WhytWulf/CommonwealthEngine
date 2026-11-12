@@ -103,7 +103,7 @@ def custom(m, x, y, code, inputs, output=unreal.CustomMaterialOutputType.CMOT_FL
 
 
 def uv_chain(m):
-    """UV = TexCoord0 * scale + offset (UVTransform = offset.xy, scale.zw)."""
+    """UV = TexCoord0 * scale + offset + time * scroll (UVTransform = offset.xy, scale.zw; UVScroll.xy)."""
     uv = expr(m, unreal.MaterialExpressionTextureCoordinate, -1400, 0)
     xform = expr(m, unreal.MaterialExpressionVectorParameter, -1400, 200, parameter_name='UVTransform',
                  default_value=unreal.LinearColor(0, 0, 1, 1))
@@ -115,9 +115,20 @@ def uv_chain(m):
     scaled = expr(m, unreal.MaterialExpressionMultiply, -1000, 0)
     link(uv, '', scaled, 'A')
     link(scale, '', scaled, 'B')
-    final_uv = expr(m, unreal.MaterialExpressionAdd, -850, 0)
-    link(scaled, '', final_uv, 'A')
-    link(offset, '', final_uv, 'B')
+    shifted = expr(m, unreal.MaterialExpressionAdd, -850, 0)
+    link(scaled, '', shifted, 'A')
+    link(offset, '', shifted, 'B')
+    # Animated offset (scrolling mist, screens, water): + time * UVScroll.xy.
+    scroll = expr(m, unreal.MaterialExpressionVectorParameter, -1200, 450, parameter_name='UVScroll',
+                  default_value=unreal.LinearColor(0, 0, 0, 0))
+    scroll_xy = expr(m, unreal.MaterialExpressionComponentMask, -1000, 450, r=True, g=True, b=False, a=False)
+    link(scroll, '', scroll_xy, '')
+    moved = expr(m, unreal.MaterialExpressionMultiply, -850, 450)
+    link(scroll_xy, '', moved, 'A')
+    link(expr(m, unreal.MaterialExpressionTime, -1000, 550), '', moved, 'B')
+    final_uv = expr(m, unreal.MaterialExpressionAdd, -700, 100)
+    link(shifted, '', final_uv, 'A')
+    link(moved, '', final_uv, 'B')
     return final_uv
 
 

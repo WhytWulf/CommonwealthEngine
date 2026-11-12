@@ -206,13 +206,153 @@ namespace
 		FString GetString(int32 Index) const { return Strings.IsValidIndex(Index) ? Strings[Index] : FString(); }
 
 		/** NiObjectNET: name, extra data refs, controller. Returns the name. */
-		FString ReadObjectNet(FNifReader& R) const
+		FString ReadObjectNet(FNifReader& R, int32* OutController = nullptr) const
 		{
 			const FString Name = GetString(R.Get<int32>());
 			const uint32 NumExtra = R.Get<uint32>();
 			R.Skip(int64(NumExtra) * 4);
-			R.Get<int32>(); // controller
+			const int32 Controller = R.Get<int32>();
+			if (OutController) *OutController = Controller;
 			return Name;
+		}
+
+		/**
+		 * Shader property controllers (nif.xml, Fallout 4): looping U/V offset animations become a
+		 * constant scroll rate. Other animated values (alpha, colour, falloff) are counted, not applied.
+		 */
+		void ReadShaderControllers(int32 Index, bool bEffect, FNifShader& Shader) const
+		{
+			// Controlled-variable codes for UV offset: effect shader 6 = U, 8 = V; lighting shader 20 = U, 22 = V.
+			const uint32 UOffset = bEffect ? 6 : 20;
+			const uint32 VOffset = bEffect ? 8 : 22;
+			const TCHAR* FloatController = bEffect ? TEXT("BSEffectShaderPropertyFloatController") : TEXT("BSLightingShaderPropertyFloatController");
+			for (int32 Guard = 0; Blocks.IsValidIndex(Index) && Guard < 16; ++Guard)
+			{
+				const FBlock& B = Blocks[Index];
+				FNifReader R(Bytes, B.Offset, B.Offset + B.Size);
+				const int32 Next = R.Get<int32>();
+				const uint16 Flags = R.Get<uint16>();
+				const float Frequency = R.Get<float>();
+				R.Get<float>(); // phase
+				R.Get<float>(); // start time
+				R.Get<float>(); // stop time
+				R.Get<int32>(); // target
+				if (!R.Ok())
+				{
+					return;
+				}
+				++Shader.NumControllers;
+				Shader.ControllerSummary += FString::Printf(TEXT("%s:%d "), *B.Type, (Flags >> 1) & 3);
+				if (B.Type == FloatController)
+				{
+					const int32 Interpolator = R.Get<int32>();
+					const uint32 Variable = R.Get<uint32>();
+					Shader.ControllerSummary += FString::Printf(TEXT("var%u interp=%s "), Variable,
+						Blocks.IsValidIndex(Interpolator) ? *Blocks[Interpolator].Type : TEXT("none"));
+					const bool bLoop = ((Flags >> 1) & 3) == 0;
+					float Rate = 0.f;
+					// Keys either hang off the controller's own interpolator, or (blend interpolator) come from a
+					// looping controller sequence on the root that targets this controller.
+					float SequenceFrequency = 1.f;
+					const bool bRate = Blocks.IsValidIndex(Interpolator) && Blocks[Interpolator].Type == TEXT("NiBlendFloatInterpolator")
+						? ReadSequenceRate(Index, Rate, SequenceFrequency)
+						: bLoop && ReadFloatRate(Interpolator, Rate);
+					if (R.Ok() && (Variable == UOffset || Variable == VOffset) && bRate)
+					{
+						(Variable == UOffset ? Shader.UVScroll.X : Shader.UVScroll.Y) = Rate * Frequency * SequenceFrequency;
+						++Shader.NumScrollControllers;
+					}
+				}
+				Index = Next;
+			}
+		}
+
+		/**
+		 * Rate of the looping NiControllerSequence block that drives ControllerIndex, if any.
+		 * Sequence layout (Fallout 4): name, controlled block count, array grow-by, controlled blocks
+		 * (interpolator, controller, priority byte, five string indices), weight, text keys, cycle type, frequency.
+		 */
+		bool ReadSequenceRate(int32 ControllerIndex, float& OutRate, float& OutFrequency) const
+		{
+			for (const FBlock& B : Blocks)
+			{
+				if (B.Type != TEXT("NiControllerSequence"))
+				{
+					continue;
+				}
+				FNifReader R(Bytes, B.Offset, B.Offset + B.Size);
+				R.Get<int32>(); // name
+				const uint32 NumBlocks = R.Get<uint32>();
+				R.Get<uint32>(); // array grow-by
+				if (!R.Ok() || NumBlocks > 4096)
+				{
+					continue;
+				}
+				int32 Interpolator = -1;
+				for (uint32 i = 0; i < NumBlocks && R.Ok(); ++i)
+				{
+					const int32 Interp = R.Get<int32>();
+					const int32 Controller = R.Get<int32>();
+					R.Skip(1 + 5 * 4);
+					if (Controller == ControllerIndex && Interpolator < 0)
+					{
+						Interpolator = Interp;
+					}
+				}
+				R.Get<float>();  // weight
+				R.Get<int32>();  // text keys
+				const uint32 Cycle = R.Get<uint32>();
+				const float Frequency = R.Get<float>();
+				if (R.Ok() && Interpolator >= 0 && Cycle == 0 && ReadFloatRate(Interpolator, OutRate))
+				{
+					OutFrequency = Frequency;
+					return true;
+				}
+			}
+			return false;
+		}
+
+		/** Average rate of change (per second) of a NiFloatInterpolator's keys; false if it has fewer than two. */
+		bool ReadFloatRate(int32 InterpolatorIndex, float& OutRate) const
+		{
+			if (!Blocks.IsValidIndex(InterpolatorIndex) || Blocks[InterpolatorIndex].Type != TEXT("NiFloatInterpolator"))
+			{
+				return false;
+			}
+			const FBlock& I = Blocks[InterpolatorIndex];
+			FNifReader IR(Bytes, I.Offset, I.Offset + I.Size);
+			IR.Get<float>(); // pose value
+			const int32 DataIndex = IR.Get<int32>();
+			if (!IR.Ok() || !Blocks.IsValidIndex(DataIndex) || Blocks[DataIndex].Type != TEXT("NiFloatData"))
+			{
+				return false;
+			}
+			const FBlock& D = Blocks[DataIndex];
+			FNifReader R(Bytes, D.Offset, D.Offset + D.Size);
+			const uint32 NumKeys = R.Get<uint32>();
+			if (NumKeys < 2 || NumKeys > 100000)
+			{
+				return false;
+			}
+			const uint32 Interpolation = R.Get<uint32>();
+			// Extra floats per key: quadratic = 2 tangents, TBC = 3 parameters; linear and constant none.
+			const int32 Extra = Interpolation == 2 ? 2 : Interpolation == 3 ? 3 : 0;
+			float FirstTime = 0, FirstValue = 0, LastTime = 0, LastValue = 0;
+			for (uint32 k = 0; k < NumKeys && R.Ok(); ++k)
+			{
+				const float Time = R.Get<float>();
+				const float Value = R.Get<float>();
+				R.Skip(Extra * 4);
+				if (k == 0) { FirstTime = Time; FirstValue = Value; }
+				LastTime = Time;
+				LastValue = Value;
+			}
+			if (!R.Ok() || LastTime - FirstTime <= 1e-4f)
+			{
+				return false;
+			}
+			OutRate = (LastValue - FirstValue) / (LastTime - FirstTime);
+			return true;
 		}
 
 		/** NiAVObject after NiObjectNET: flags, transform, collision. */
@@ -429,7 +569,9 @@ namespace
 			{
 				// Fallout 4 layout (nif.xml, BSVER 130).
 				Shader.bEffect = true;
-				const FString Name = ReadObjectNet(R);
+				int32 Controller = -1;
+				const FString Name = ReadObjectNet(R, &Controller);
+				ReadShaderControllers(Controller, true, Shader);
 				if (Name.EndsWith(TEXT(".bgem"), ESearchCase::IgnoreCase))
 				{
 					Shader.MaterialPath = CEData::MaterialDataPath(Name);
@@ -466,7 +608,9 @@ namespace
 				return;
 			}
 			R.Get<uint32>(); // shader type
-			const FString Name = ReadObjectNet(R);
+			int32 Controller = -1;
+			const FString Name = ReadObjectNet(R, &Controller);
+			ReadShaderControllers(Controller, false, Shader);
 			const uint32 Flags1 = R.Get<uint32>();
 			const uint32 Flags2 = R.Get<uint32>();
 			Shader.UVOffset.X = R.Get<float>(); Shader.UVOffset.Y = R.Get<float>();
