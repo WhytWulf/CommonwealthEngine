@@ -43,7 +43,7 @@ namespace CEDataTest
 			int32 Alpha = -1;
 			bool bFullPrecision = false;
 			uint32 Flags = 0x0E;
-			/** For BSMeshLODTriShape: LOD0 triangle count. */
+			/** For BSMeshLODTriShape: the first LOD group's triangle count (the rest go in the second). */
 			int32 Lod0 = -1;
 		};
 

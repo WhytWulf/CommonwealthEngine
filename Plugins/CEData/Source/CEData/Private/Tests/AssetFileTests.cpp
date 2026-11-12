@@ -62,7 +62,7 @@ bool FCENifTest::RunTest(const FString&)
 	Lod.Name = TEXT("L1_Lod");
 	Lod.Positions = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 1, 1, 0 } };
 	Lod.Indices = { 0, 1, 2, 1, 3, 2 };
-	Lod.Lod0 = 1;
+	Lod.Lod0 = 0; // as in most game meshes: first group empty
 	Lod.bFullPrecision = true;
 	Lod.Shader = 4;
 	W.Shape(Lod);
@@ -221,7 +221,7 @@ bool FCENifTest::RunTest(const FString&)
 	}
 
 	const FNifShape& L = Mesh.Shapes[1];
-	TestEqual(TEXT("LOD shape keeps only LOD0 triangles"), L.Indices.Num(), 3);
+	TestEqual(TEXT("LOD shape draws every LOD group's triangles"), L.Indices.Num(), 6);
 	TestTrue(TEXT("full precision position"), Near(L.Positions[3], FVector3f(10 - 2, 2, 0)));
 
 	// Garbage and wrong versions are rejected, not crashed on.

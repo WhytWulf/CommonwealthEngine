@@ -783,13 +783,10 @@ namespace
 				return;
 			}
 
-			// Distant-LOD shapes keep their LOD0 triangles first; the rest are only for LOD generation.
-			uint32 DrawTris = NumTris;
-			if (B.Type == TEXT("BSMeshLODTriShape") && B.Size >= 12)
-			{
-				FNifReader Tail(Bytes, B.Offset + B.Size - 12, B.Offset + B.Size);
-				DrawTris = FMath::Min(DrawTris, Tail.Get<uint32>());
-			}
+			// BSMeshLODTriShape's three trailing sizes split the triangles into groups for distant LOD; they
+			// always add up to NumTris (all 12,587 such shapes in Fallout4 - Meshes.ba2), and up close every
+			// group is drawn. The first size is often 0, so it can't be read as "the triangles to draw".
+			const uint32 DrawTris = NumTris;
 			if (DrawTris == 0)
 			{
 				return;
