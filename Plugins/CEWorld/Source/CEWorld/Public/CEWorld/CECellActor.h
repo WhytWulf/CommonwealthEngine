@@ -83,6 +83,8 @@ private:
 		FTransform ToWorld;
 		FVector Extents;
 		double Volume = 0;
+		/** Rooms open to this one without a portal. */
+		TArray<int32> Linked;
 	};
 	struct FCullPortal
 	{

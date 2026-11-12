@@ -124,8 +124,8 @@ struct CEDATA_API FPlacedReference
 	FPlacement Placement;
 	bool bInitiallyDisabled = false;
 	bool bDeleted = false;
-	/** XRDS: light radius override, 0 = none. */
-	float RadiusOverride = 0.f;
+	/** XRDS: light radius offset added to the base light's radius (often negative; like XLIG's offsets). */
+	float RadiusOffset = 0.f;
 	/** XLIG: per-reference light adjustments, added to the base light's values. */
 	float LightFadeOffset = 0.f;
 	float LightFovOffset = 0.f;
@@ -135,6 +135,8 @@ struct CEDATA_API FPlacedReference
 	/** XPOD (portal markers): the two rooms the portal joins. */
 	FFormKey PortalOrigin;
 	FFormKey PortalDestination;
+	/** XLRM (room markers): rooms open to this one without a portal; they're seen together. */
+	TArray<FFormKey> LinkedRooms;
 };
 
 /** A part of a static collection (SCOL): one base object placed many times. */
@@ -219,6 +221,8 @@ struct CEDATA_API FCellRenderList
 		FFormKey Reference;
 		FPlacement Placement;
 		FVector3f Extents = FVector3f::ZeroVector;
+		/** Indices into Rooms of rooms open to this one without a portal (seen together). */
+		TArray<int32> LinkedRooms;
 	};
 	struct FPortal
 	{

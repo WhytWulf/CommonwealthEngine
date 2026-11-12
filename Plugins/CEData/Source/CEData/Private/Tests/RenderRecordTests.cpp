@@ -104,7 +104,7 @@ namespace RenderRecordTests
 		Base.Record("REFR", 0x000A04, { Form("NAME", 0x000FFF), Placement("DATA", 0, 0, 0, 0, 0, 0) });
 		Base.Record("REFR", 0x000A05, { Form("NAME", 0x000800), Placement("DATA", 0, 0, 0, 0, 0, 0) }, 0x800);
 		Base.Record("ACHR", 0x000A06, { Form("NAME", 0x000800), Placement("DATA", 0, 0, 0, 0, 0, 0) });
-		Base.Record("REFR", 0x000A07, { Form("NAME", 0x000802), Placement("DATA", 5, 5, 200, 0, 0, 0), FFieldWriter("XRDS").Add(300.f),
+		Base.Record("REFR", 0x000A07, { Form("NAME", 0x000802), Placement("DATA", 5, 5, 200, 0, 0, 0), FFieldWriter("XRDS").Add(-212.f),
 			FFieldWriter("XLIG").Add(10.f).Add(-0.3f).Add(0.f).Add(1.f).Add(0.f).Add(0.f) });
 		Base.EndGroup();
 		Base.EndGroup();
@@ -298,7 +298,7 @@ bool FCERenderListTest::RunTest(const FString&)
 	TestTrue(TEXT("patch's new reference is drawn"), NewRef && NewRef->MeshPath == TEXT("meshes/props/lamp.nif"));
 
 	const FCellRenderList::FItem* LightItem = FindItem(List, 0xA07);
-	TestTrue(TEXT("light with radius override"), LightItem && LightItem->bIsLight && LightItem->Light.Radius == 300);
+	TestTrue(TEXT("light radius = base 512 + XRDS offset -212"), LightItem && LightItem->bIsLight && LightItem->Light.Radius == 300);
 	if (LightItem)
 	{
 		TestEqual(TEXT("XLIG fade offset"), LightItem->Light.Fade, 0.5f, 1e-5f);

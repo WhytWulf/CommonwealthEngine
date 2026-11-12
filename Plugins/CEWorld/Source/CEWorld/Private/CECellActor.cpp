@@ -84,6 +84,7 @@ namespace
 	constexpr uint32 LightShadowHemi = 0x800;
 	constexpr uint32 LightShadowOmni = 0x1000;
 	constexpr uint32 LightNonShadowSpot = 0x4000;
+	constexpr uint32 LightNonSpecular = 0x8000;
 }
 
 ACECellActor::ACECellActor()
@@ -319,6 +320,7 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 			R.ToWorld.SetScale3D(FVector::OneVector);
 			R.Extents = FVector(Room.Extents) * Placement.Scale * CEWorld::UnitsToCm;
 			R.Volume = R.Extents.X * R.Extents.Y * R.Extents.Z;
+			R.Linked = Room.LinkedRooms;
 		}
 		for (const FCellRenderList::FPortal& Portal : List.Portals)
 		{
@@ -415,6 +417,8 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 			const bool bShadows = CVarAllShadows.GetValueOnGameThread() != 0
 				|| (Item.Light.Flags & (LightShadowSpot | LightShadowHemi | LightShadowOmni)) != 0;
 			Light->SetCastShadows(bShadows);
+			// Fill lights flagged non-specular light surfaces without highlights.
+			Light->SetSpecularScale((Item.Light.Flags & LightNonSpecular) ? 0.f : 1.f);
 			NumShadowLights += bShadows ? 1 : 0;
 			NumSpotLights += bSpot ? 1 : 0;
 			// Spot lights shine along the reference's forward (+Y in game space).
@@ -543,6 +547,14 @@ uint64 ACECellActor::ComputeVisibleRooms(const FVector& Location, const FMatrix&
 		if (Depth > 24)
 		{
 			return;
+		}
+		// Linked rooms are open to this one: seen through the same screen area.
+		for (const int32 Other : CullRooms[Room].Linked)
+		{
+			if (!(Path & (uint64(1) << Other)))
+			{
+				Visit(Other, Rect, Path | (uint64(1) << Other), Depth + 1);
+			}
 		}
 		for (const FCullPortal& Portal : CullPortals)
 		{

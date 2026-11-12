@@ -221,7 +221,7 @@ bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 	Out.Base = R.GetFormKey(MakeTag("NAME"));
 	ReadPlacement(R.Get(MakeTag("DATA")), 0, Out.Placement, false);
 	R.Read(MakeTag("XSCL"), 0, Out.Placement.Scale);
-	R.Read(MakeTag("XRDS"), 0, Out.RadiusOverride);
+	R.Read(MakeTag("XRDS"), 0, Out.RadiusOffset);
 	// XLIG: FOV offset, fade offset, end distance cap, shadow depth bias, near clip, volumetric intensity.
 	R.Read(MakeTag("XLIG"), 0, Out.LightFovOffset);
 	R.Read(MakeTag("XLIG"), 4, Out.LightFadeOffset);
@@ -232,6 +232,20 @@ bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 	R.Read(MakeTag("XPRM"), 28, Out.PrimitiveType);
 	Out.PortalOrigin = R.GetFormKey(MakeTag("XPOD"), 0);
 	Out.PortalDestination = R.GetFormKey(MakeTag("XPOD"), 4);
+	for (int32 i = 0; ; ++i)
+	{
+		const TConstArrayView<uint8> Linked = R.Get(MakeTag("XLRM"), i);
+		if (Linked.Num() < 4)
+		{
+			break;
+		}
+		for (int32 At = 0; At + 4 <= Linked.Num(); At += 4)
+		{
+			uint32 Raw = 0;
+			FMemory::Memcpy(&Raw, Linked.GetData() + At, 4);
+			Out.LinkedRooms.Add(R.ResolveFormId(Raw));
+		}
+	}
 	// Deleted references may have no data at all; that's still a valid decode.
 	return Out.bDeleted || !Out.Base.IsNull();
 }
@@ -365,6 +379,7 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 	constexpr uint32 PortalMarkerId = 0x20;
 	TArray<FCellRenderList::FPortal> PendingPortals;
 	TArray<TPair<FFormKey, FFormKey>> PortalRooms;
+	TArray<TArray<FFormKey>> RoomLinks;
 
 	for (const FFormKey& RefKey : Database.GetCellReferences(Cell))
 	{
@@ -396,6 +411,7 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			if (Base->Form.Plugin == Fallout4 && Base->Form.LocalId == RoomMarkerId && Ref.PrimitiveType == 1)
 			{
 				Out.Rooms.Add({ Ref.Form, Ref.Placement, Ref.PrimitiveExtents });
+				RoomLinks.Add(Ref.LinkedRooms);
 			}
 			else if (Base->Form.Plugin == Fallout4 && Base->Form.LocalId == PortalMarkerId && !Ref.PortalOrigin.IsNull())
 			{
@@ -420,10 +436,8 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			Item.Light = Object.Light;
 			if (Object.bIsLight)
 			{
-				if (Ref.RadiusOverride > 0.f)
-				{
-					Item.Light.Radius = uint32(Ref.RadiusOverride);
-				}
+				// Small floor so an offset can't remove a light entirely.
+				Item.Light.Radius = uint32(FMath::Max(8.f, float(Item.Light.Radius) + Ref.RadiusOffset));
 				Item.Light.Fade = FMath::Max(0.f, Item.Light.Fade + Ref.LightFadeOffset);
 				Item.Light.FieldOfView = FMath::Max(0.f, Item.Light.FieldOfView + Ref.LightFovOffset);
 			}
@@ -463,6 +477,20 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 		else
 		{
 			++Out.NumNoMesh;
+		}
+	}
+	// Linked rooms by reference -> index, both ways.
+	auto RoomIndex = [&](const FFormKey& Key) { return Out.Rooms.IndexOfByPredicate([&](const FCellRenderList::FRoom& Room) { return Room.Reference == Key; }); };
+	for (int32 r = 0; r < Out.Rooms.Num(); ++r)
+	{
+		for (const FFormKey& Key : RoomLinks[r])
+		{
+			const int32 Other = RoomIndex(Key);
+			if (Other != INDEX_NONE && Other != r)
+			{
+				Out.Rooms[r].LinkedRooms.AddUnique(Other);
+				Out.Rooms[Other].LinkedRooms.AddUnique(r);
+			}
 		}
 	}
 	// Portals join rooms by reference; keep those whose rooms are both in this cell.
