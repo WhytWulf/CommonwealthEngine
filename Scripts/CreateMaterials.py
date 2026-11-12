@@ -9,6 +9,7 @@
 #   SmoothSpec (texture, masks)   R = specular, G = smoothness
 #   UVTransform (vector)          xy = UV offset, zw = UV scale
 #   AlphaThreshold (scalar)       masked variants: alpha test reference (0-1)
+#   DecalOffset (scalar)          cm to push the surface along its normal (decals; 0 otherwise)
 #
 # Cell ambient is a sky light set up by ACECellActor, not part of these materials.
 #
@@ -145,6 +146,14 @@ def make(name, blend, two_sided):
     link(spec, 'G', rough, '')
     MEL.connect_material_property(rough, '', unreal.MaterialProperty.MP_ROUGHNESS)
     MEL.connect_material_property(spec, 'R', unreal.MaterialProperty.MP_SPECULAR)
+
+    # World position offset = vertex normal * DecalOffset.
+    decal = expr(m, unreal.MaterialExpressionScalarParameter, -600, 600, parameter_name='DecalOffset', default_value=0.0)
+    vnormal = expr(m, unreal.MaterialExpressionVertexNormalWS, -600, 700)
+    lift = expr(m, unreal.MaterialExpressionMultiply, -300, 650)
+    link(vnormal, '', lift, 'A')
+    link(decal, '', lift, 'B')
+    MEL.connect_material_property(lift, '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
 
     if blend == unreal.BlendMode.BLEND_MASKED:
         # Opacity mask = alpha - threshold + 0.5, clipped at 0.5.

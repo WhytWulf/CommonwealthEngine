@@ -66,7 +66,7 @@ bool FCENifTest::RunTest(const FString&)
 	Lod.bFullPrecision = true;
 	Lod.Shader = 4;
 	W.Shape(Lod);
-	W.LightingShader(TEXT("C:\\Projects\\Fallout4\\Build\\PC\\Data\\Materials\\Test\\Wall.BGSM"), TexSet, 0x31); // 4
+	W.LightingShader(TEXT("C:\\Projects\\Fallout4\\Build\\PC\\Data\\Materials\\Test\\Wall.BGSM"), TexSet, 0x31, 0x8C400201); // 4 (decal)
 	W.TextureSet({ TEXT("Textures\\Test\\Wall_d.dds"), TEXT("test\\wall_n.dds"), TEXT("") });                    // 5
 	W.AlphaProperty(0x12EC, 0x60);                                    // 6
 	FNifWriter::FShape Hidden = Quad;                                 // 7: hidden flag
@@ -106,6 +106,8 @@ bool FCENifTest::RunTest(const FString&)
 	TestEqual(TEXT("material path from absolute build path"), Q.Shader.MaterialPath, FString(TEXT("materials/test/wall.bgsm")));
 	TestEqual(TEXT("texture set"), Q.Shader.Textures, TArray<FString>({ TEXT("textures/test/wall_d.dds"), TEXT("textures/test/wall_n.dds"), FString() }));
 	TestTrue(TEXT("two-sided flag"), Q.Shader.bTwoSided);
+	TestTrue(TEXT("decal flag"), Q.Shader.IsDecal());
+	TestFalse(TEXT("not refraction"), Q.Shader.IsRefraction());
 	TestTrue(TEXT("vertex-colour flag"), Q.Shader.bVertexColors);
 	TestTrue(TEXT("alpha test"), Q.Shader.bAlphaTest);
 	TestFalse(TEXT("no alpha blend"), Q.Shader.bAlphaBlend);
@@ -138,7 +140,7 @@ bool FCEMaterialFileTest::RunTest(const FString&)
 	Put<uint8>(B, 1); Put<uint8>(B, 1); Put<uint8>(B, 0); Put<uint8>(B, 0); // z write, z test, ssr, wet ssr
 	Put<uint8>(B, 0);    // decal
 	Put<uint8>(B, 1);    // two sided
-	Put<uint8>(B, 0); Put<uint8>(B, 0); Put<uint8>(B, 0); Put<uint8>(B, 0); // decal no fade, non-occluder, refraction, falloff
+	Put<uint8>(B, 0); Put<uint8>(B, 0); Put<uint8>(B, 1); Put<uint8>(B, 0); // decal no fade, non-occluder, refraction, falloff
 	Put<float>(B, 0.f);  // refraction power
 	Put<uint8>(B, 1); Put<float>(B, 1.f); // env mapping, mask scale
 	Put<uint8>(B, 0);    // grayscale to palette
@@ -158,6 +160,7 @@ bool FCEMaterialFileTest::RunTest(const FString&)
 	TestTrue(TEXT("alpha test"), M.bAlphaTest);
 	TestEqual(TEXT("alpha ref"), int32(M.AlphaTestRef), 100);
 	TestTrue(TEXT("two sided"), M.bTwoSided);
+	TestTrue(TEXT("refraction"), M.bRefraction);
 	TestEqual(TEXT("diffuse"), M.Diffuse, FString(TEXT("textures/architecture/wall_d.dds")));
 	TestEqual(TEXT("normal"), M.Normal, FString(TEXT("textures/architecture/wall_n.dds")));
 	TestEqual(TEXT("smooth/spec"), M.SmoothSpec, FString(TEXT("textures/architecture/wall_s.dds")));

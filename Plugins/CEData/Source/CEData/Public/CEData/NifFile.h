@@ -18,6 +18,17 @@ struct CEDATA_API FNifShader
 	TArray<FString> Textures;
 	/** BSEffectShaderProperty (glow cards, FX) rather than a lit surface. */
 	bool bEffect = false;
+	/** Flags 1 bits (nif.xml Fallout4ShaderPropertyFlags1; checked against real decal and refraction meshes). */
+	static constexpr uint32 Flags1Refraction = 0x00008000;
+	static constexpr uint32 Flags1Decal = 0x04000000;
+	static constexpr uint32 Flags1DynamicDecal = 0x08000000;
+
+	bool IsDecal() const { return (Flags1 & (Flags1Decal | Flags1DynamicDecal)) != 0; }
+	bool IsRefraction() const { return (Flags1 & Flags1Refraction) != 0; }
+
+	/** BSLightingShaderProperty shader flags 1 and 2 as stored. */
+	uint32 Flags1 = 0;
+	uint32 Flags2 = 0;
 	bool bTwoSided = false;
 	bool bVertexColors = false;
 	bool bAlphaBlend = false;

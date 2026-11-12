@@ -90,12 +90,12 @@ namespace CEDataTest
 			return AddBlock(TEXT("BSTriShape"), MoveTemp(B));
 		}
 
-		int32 LightingShader(const FString& MaterialName, int32 TextureSet, uint32 Flags2 = 0x1)
+		int32 LightingShader(const FString& MaterialName, int32 TextureSet, uint32 Flags2 = 0x1, uint32 Flags1 = 0x80400000)
 		{
 			TArray<uint8> B;
 			Put<uint32>(B, 0); // shader type
 			ObjectNet(B, MaterialName);
-			Put<uint32>(B, 0x80400000);
+			Put<uint32>(B, Flags1);
 			Put<uint32>(B, Flags2);
 			Put<float>(B, 0.f); Put<float>(B, 0.f); Put<float>(B, 1.f); Put<float>(B, 1.f);
 			Put<int32>(B, TextureSet);

@@ -67,7 +67,7 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 	Out.bTwoSided = R.Bool();
 	R.Bool(); // decal no fade
 	R.Bool(); // non-occluder
-	R.Bool(); // refraction
+	Out.bRefraction = R.Bool();
 	R.Bool(); // refraction falloff
 	R.Get<float>(); // refraction power
 	if (V < 10)

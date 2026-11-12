@@ -23,6 +23,8 @@ struct CEDATA_API FMaterialFile
 	uint8 AlphaTestRef = 128;
 	bool bTwoSided = false;
 	bool bDecal = false;
+	/** Screen refraction (water, glass distortion): bends what's behind rather than drawing a colour. */
+	bool bRefraction = false;
 
 	/** Normalised texture paths ("textures/..."); empty if unset. */
 	FString Diffuse;

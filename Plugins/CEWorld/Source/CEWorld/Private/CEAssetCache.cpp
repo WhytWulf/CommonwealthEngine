@@ -29,14 +29,16 @@ namespace
 		bool bTwoSided = false;
 		bool bAlphaTest = false;
 		bool bAlphaBlend = false;
+		bool bDecal = false;
+		bool bRefraction = false;
 		float AlphaThreshold = 0.5f;
 		FVector2f UVOffset = FVector2f::ZeroVector;
 		FVector2f UVScale = FVector2f::UnitVector;
 
 		FString Key() const
 		{
-			return FString::Printf(TEXT("%s|%s|%s|%d%d%d|%.3f|%g,%g,%g,%g"), *Diffuse, *Normal, *SmoothSpec,
-				bTwoSided, bAlphaTest, bAlphaBlend, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y);
+			return FString::Printf(TEXT("%s|%s|%s|%d%d%d%d|%.3f|%g,%g,%g,%g"), *Diffuse, *Normal, *SmoothSpec,
+				bTwoSided, bAlphaTest, bAlphaBlend, bDecal, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y);
 		}
 	};
 
@@ -44,6 +46,8 @@ namespace
 
 	TAutoConsoleVariable<bool> CVarLogSurfaces(TEXT("ce.LogSurfaces"), false,
 		TEXT("Log every mesh shape's material file, textures and blend flags as meshes load."));
+	TAutoConsoleVariable<float> CVarDecalOffset(TEXT("ce.DecalOffset"), 0.15f,
+		TEXT("How far (cm) decal surfaces are lifted off the surface they sit on. Applies to newly loaded materials."));
 	TAutoConsoleVariable<bool> CVarNoNormalMaps(TEXT("ce.NoNormalMaps"), false,
 		TEXT("Debug: don't apply normal maps (applies to materials created after it is set)."));
 
@@ -138,6 +142,8 @@ namespace
 			S.bTwoSided = Material->bTwoSided;
 			S.bAlphaTest = Material->bAlphaTest;
 			S.bAlphaBlend = Material->AlphaBlendMode != 0;
+			S.bDecal = Material->bDecal || Shader.IsDecal();
+			S.bRefraction = Material->bRefraction || Shader.IsRefraction();
 			S.AlphaThreshold = Material->AlphaTestRef / 255.f;
 			S.UVOffset = Material->UVOffset;
 			S.UVScale = Material->UVScale;
@@ -150,6 +156,8 @@ namespace
 			S.bTwoSided = Shader.bTwoSided;
 			S.bAlphaTest = Shader.bAlphaTest;
 			S.bAlphaBlend = Shader.bAlphaBlend;
+			S.bDecal = Shader.IsDecal();
+			S.bRefraction = Shader.IsRefraction();
 			S.AlphaThreshold = Shader.AlphaThreshold / 255.f;
 			S.UVOffset = Shader.UVOffset;
 			S.UVScale = Shader.UVScale;
@@ -334,7 +342,9 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		{
 			return *Found;
 		}
-		const EVariant Variant = Surface.bAlphaTest
+		// Blended decals draw blended (soft edges) even when they also alpha-test.
+		const EVariant Variant = Surface.bDecal && Surface.bAlphaBlend ? EVariant::Translucent
+			: Surface.bAlphaTest
 			? (Surface.bTwoSided ? EVariant::MaskedTwoSided : EVariant::Masked)
 			: Surface.bAlphaBlend ? EVariant::Translucent
 			: (Surface.bTwoSided ? EVariant::OpaqueTwoSided : EVariant::Opaque);
@@ -344,6 +354,8 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		if (UTexture2D* T = FindTexture(Surface.SmoothSpec)) Mid->SetTextureParameterValue(TEXT("SmoothSpec"), T);
 		Mid->SetVectorParameterValue(TEXT("UVTransform"), FLinearColor(Surface.UVOffset.X, Surface.UVOffset.Y, Surface.UVScale.X, Surface.UVScale.Y));
 		Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold);
+		// Decals lie on the surface they mark; lift them a little along the normal so they don't flicker against it.
+		Mid->SetScalarParameterValue(TEXT("DecalOffset"), Surface.bDecal ? CVarDecalOffset.GetValueOnGameThread() : 0.f);
 		Materials.Add(Key, Mid);
 		++Stats.Materials;
 		return Mid;
@@ -378,13 +390,19 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 				++Stats.EffectShapesSkipped;
 				continue;
 			}
+			if (Surfaces[m][s].bRefraction)
+			{
+				++Stats.RefractionShapesSkipped;
+				continue;
+			}
+			Stats.DecalShapes += Surfaces[m][s].bDecal ? 1 : 0;
 			++Stats.Shapes;
 			if (CVarLogSurfaces.GetValueOnGameThread())
 			{
 				const FSurface& Sf = Surfaces[m][s];
-				UE_LOG(LogCEWorld, Log, TEXT("Surface %s [%s] mat=%s diffuse=%s test=%d blend=%d two=%d vc=%d colors=%d"),
+				UE_LOG(LogCEWorld, Log, TEXT("Surface %s [%s] mat=%s diffuse=%s test=%d blend=%d two=%d vc=%d colors=%d f1=%08x f2=%08x"),
 					*M.Path, *Shape.Name, *Shape.Shader.MaterialPath, *Sf.Diffuse, Sf.bAlphaTest, Sf.bAlphaBlend, Sf.bTwoSided,
-					Shape.Shader.bVertexColors, Shape.Colors.Num() > 0);
+					Shape.Shader.bVertexColors, Shape.Colors.Num() > 0, Shape.Shader.Flags1, Shape.Shader.Flags2);
 			}
 			const FName Slot(*FString::Printf(TEXT("S%d"), s));
 			const FPolygonGroupID Group = Description.CreatePolygonGroup();

@@ -437,7 +437,7 @@ namespace
 			}
 			R.Get<uint32>(); // shader type
 			const FString Name = ReadObjectNet(R);
-			R.Get<uint32>(); // flags 1
+			const uint32 Flags1 = R.Get<uint32>();
 			const uint32 Flags2 = R.Get<uint32>();
 			Shader.UVOffset.X = R.Get<float>(); Shader.UVOffset.Y = R.Get<float>();
 			Shader.UVScale.X = R.Get<float>(); Shader.UVScale.Y = R.Get<float>();
@@ -446,6 +446,8 @@ namespace
 			{
 				return;
 			}
+			Shader.Flags1 = Flags1;
+			Shader.Flags2 = Flags2;
 			Shader.bTwoSided = (Flags2 & SLSF2_DoubleSided) != 0;
 			Shader.bVertexColors = (Flags2 & SLSF2_VertexColors) != 0;
 			if (Name.EndsWith(TEXT(".bgsm"), ESearchCase::IgnoreCase))

@@ -19,6 +19,9 @@ struct CEWORLD_API FCEAssetLoadStats
 	int32 MeshesFailed = 0;
 	int32 Shapes = 0;
 	int32 EffectShapesSkipped = 0;
+	/** Refraction-only surfaces (water drips, glass distortion), not drawn yet. */
+	int32 RefractionShapesSkipped = 0;
+	int32 DecalShapes = 0;
 	/** Vertex positions that weren't finite (moved to the origin). */
 	int32 NonFiniteVertices = 0;
 	int32 Materials = 0;
