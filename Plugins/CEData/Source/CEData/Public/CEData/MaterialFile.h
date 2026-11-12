@@ -33,6 +33,16 @@ struct CEDATA_API FMaterialFile
 	FString Normal;
 	FString SmoothSpec;
 	FString Glow;
+
+	/** Light the surface gives off itself: colour times multiplier, times the glow map when bGlowMap (Fallout 4 versions). */
+	bool bEmitEnabled = false;
+	FLinearColor EmittanceColor = FLinearColor::White;
+	float EmittanceMult = 1.f;
+	bool bGlowMap = false;
+	/** Brightness driven by the scene (e.g. windows lit by the sky); kept for reference. */
+	bool bExternalEmittance = false;
+	/** Bytes left after the fields this reader knows (Fallout 4 versions; 0 for a fully understood file). */
+	int64 UnreadBytes = 0;
 };
 
 /**

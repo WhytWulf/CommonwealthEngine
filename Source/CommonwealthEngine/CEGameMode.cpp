@@ -6,6 +6,7 @@
 
 #include "CESim/SimClient.h"
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "EngineUtils.h"
@@ -139,7 +140,21 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 
 	FVector Location;
 	FRotator Rotation;
-	if (CellActor->GetEntryPoint(Location, Rotation))
+	bool bHaveView = CellActor->GetEntryPoint(Location, Rotation);
+	// -CEView=X,Y,Z,Yaw[,Pitch]: start somewhere else (game units; Unreal yaw and pitch in degrees), for debugging and screenshots.
+	FString View;
+	if (FParse::Value(FCommandLine::Get(), TEXT("CEView="), View, false))
+	{
+		TArray<FString> Parts;
+		View.ParseIntoArray(Parts, TEXT(","));
+		if (Parts.Num() >= 3)
+		{
+			Location = CEWorld::ToUnrealPosition(FVector3f(FCString::Atof(*Parts[0]), FCString::Atof(*Parts[1]), FCString::Atof(*Parts[2])));
+			Rotation = FRotator(Parts.Num() > 4 ? FCString::Atof(*Parts[4]) : 0.f, Parts.Num() > 3 ? FCString::Atof(*Parts[3]) : 0.f, 0);
+			bHaveView = true;
+		}
+	}
+	if (bHaveView)
 	{
 		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
 		{

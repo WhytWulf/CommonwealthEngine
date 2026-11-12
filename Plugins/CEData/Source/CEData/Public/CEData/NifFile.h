@@ -14,7 +14,7 @@ struct CEDATA_API FNifShader
 {
 	/** Normalised material file path ("materials/..."), empty if none. */
 	FString MaterialPath;
-	/** Normalised texture paths from an embedded texture set (diffuse, normal, smooth/spec, ...). */
+	/** Normalised texture paths from an embedded texture set: 0 diffuse, 1 normal, 2 glow, 7 smoothness/specular (others may be empty). */
 	TArray<FString> Textures;
 	/** BSEffectShaderProperty (glow cards, FX) rather than a lit surface. */
 	bool bEffect = false;
@@ -28,6 +28,9 @@ struct CEDATA_API FNifShader
 	static constexpr uint32 Flags1Falloff = 0x00000040;
 	static constexpr uint32 Flags1SoftEffect = 0x40000000;
 	static constexpr uint32 Flags2EffectLighting = 0x40000000;
+	/** Lighting shader: the surface gives off its emissive colour; with Flags2GlowMap, times the glow map (texture slot 2). */
+	static constexpr uint32 Flags1OwnEmit = 0x00400000;
+	static constexpr uint32 Flags2GlowMap = 0x00000040;
 
 	bool IsDecal() const { return (Flags1 & (Flags1Decal | Flags1DynamicDecal)) != 0; }
 	bool IsRefraction() const { return (Flags1 & Flags1Refraction) != 0; }
@@ -61,6 +64,9 @@ struct CEDATA_API FNifShader
 	float EffectSoftDepth = 0.f;
 	/** The effect block was read to its last byte (layout check). */
 	bool bEffectBlockExact = false;
+	/** Lighting shader emissive colour and multiplier (used with Flags1OwnEmit). */
+	FLinearColor EmissiveColor = FLinearColor::Black;
+	float EmissiveMultiple = 1.f;
 	/** Lighting shader alpha and refraction strength (fraction of the screen at full normal-map tilt). */
 	float Alpha = 1.f;
 	float RefractionStrength = 0.f;

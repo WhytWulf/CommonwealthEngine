@@ -225,6 +225,13 @@ bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 	// XLIG: FOV offset, fade offset, end distance cap, shadow depth bias, near clip, volumetric intensity.
 	R.Read(MakeTag("XLIG"), 0, Out.LightFovOffset);
 	R.Read(MakeTag("XLIG"), 4, Out.LightFadeOffset);
+	// XPRM: half-extents (3 floats), colour (3 floats), unknown float, shape type.
+	R.Read(MakeTag("XPRM"), 0, Out.PrimitiveExtents.X);
+	R.Read(MakeTag("XPRM"), 4, Out.PrimitiveExtents.Y);
+	R.Read(MakeTag("XPRM"), 8, Out.PrimitiveExtents.Z);
+	R.Read(MakeTag("XPRM"), 28, Out.PrimitiveType);
+	Out.PortalOrigin = R.GetFormKey(MakeTag("XPOD"), 0);
+	Out.PortalDestination = R.GetFormKey(MakeTag("XPOD"), 4);
 	// Deleted references may have no data at all; that's still a valid decode.
 	return Out.bDeleted || !Out.Base.IsNull();
 }
@@ -352,6 +359,13 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 		return Base;
 	};
 
+	// RoomMarker and PortalMarker (Fallout4.esm engine objects).
+	static const FName Fallout4(TEXT("Fallout4.esm"));
+	constexpr uint32 RoomMarkerId = 0x1F;
+	constexpr uint32 PortalMarkerId = 0x20;
+	TArray<FCellRenderList::FPortal> PendingPortals;
+	TArray<TPair<FFormKey, FFormKey>> PortalRooms;
+
 	for (const FFormKey& RefKey : Database.GetCellReferences(Cell))
 	{
 		++Out.NumReferences;
@@ -379,6 +393,18 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 		if (IsMarker(*Base))
 		{
 			Out.Markers.Add({ Ref.Form, Base->Form, Base->EditorId, Ref.Placement });
+			if (Base->Form.Plugin == Fallout4 && Base->Form.LocalId == RoomMarkerId && Ref.PrimitiveType == 1)
+			{
+				Out.Rooms.Add({ Ref.Form, Ref.Placement, Ref.PrimitiveExtents });
+			}
+			else if (Base->Form.Plugin == Fallout4 && Base->Form.LocalId == PortalMarkerId && !Ref.PortalOrigin.IsNull())
+			{
+				FCellRenderList::FPortal& Portal = PendingPortals.AddDefaulted_GetRef();
+				Portal.Reference = Ref.Form;
+				Portal.Placement = Ref.Placement;
+				Portal.Extents = Ref.PrimitiveExtents;
+				PortalRooms.Add({ Ref.PortalOrigin, Ref.PortalDestination });
+			}
 			continue;
 		}
 
@@ -437,6 +463,17 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 		else
 		{
 			++Out.NumNoMesh;
+		}
+	}
+	// Portals join rooms by reference; keep those whose rooms are both in this cell.
+	for (int32 i = 0; i < PendingPortals.Num(); ++i)
+	{
+		FCellRenderList::FPortal& Portal = PendingPortals[i];
+		Portal.RoomA = Out.Rooms.IndexOfByPredicate([&](const FCellRenderList::FRoom& Room) { return Room.Reference == PortalRooms[i].Key; });
+		Portal.RoomB = Out.Rooms.IndexOfByPredicate([&](const FCellRenderList::FRoom& Room) { return Room.Reference == PortalRooms[i].Value; });
+		if (Portal.RoomA != INDEX_NONE && Portal.RoomB != INDEX_NONE)
+		{
+			Out.Portals.Add(Portal);
 		}
 	}
 	return true;

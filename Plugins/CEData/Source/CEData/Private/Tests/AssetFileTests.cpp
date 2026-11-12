@@ -257,6 +257,25 @@ bool FCEMaterialFileTest::RunTest(const FString&)
 	PutString(B, "");
 	PutString(B, "Shared\\Cubemaps\\x.dds");
 	PutString(B, "Architecture\\Wall_g.dds");
+	PutString(B, ""); PutString(B, ""); PutString(B, ""); // inner layer, wrinkles, displacement
+	Put<uint8>(B, 0);                                   // editor alpha ref
+	Put<uint8>(B, 0); Put<float>(B, 2.f); Put<float>(B, 0.f); // rim lighting, rim power, back light power
+	Put<uint8>(B, 0); Put<float>(B, 0.3f);              // subsurface, rolloff
+	Put<uint8>(B, 1); Put<float>(B, 1.f); Put<float>(B, 1.f); Put<float>(B, 1.f); // specular, colour
+	Put<float>(B, 1.f); Put<float>(B, 1.f); Put<float>(B, 5.f); // spec mult, smoothness, fresnel power
+	for (int32 i = 0; i < 6; ++i) Put<float>(B, 0.f);   // wetness
+	PutString(B, "");                                   // root material
+	Put<uint8>(B, 0);                                   // anisotropic
+	Put<uint8>(B, 1); Put<float>(B, 1.f); Put<float>(B, 0.5f); Put<float>(B, 0.25f); // emit, colour
+	Put<float>(B, 2.5f);                                // emittance multiplier
+	Put<uint8>(B, 0); Put<uint8>(B, 0); Put<uint8>(B, 0); // model-space normals, external emittance, back lighting
+	for (int32 i = 0; i < 5; ++i) Put<uint8>(B, 1);     // receive shadows ... assume shadowmask
+	Put<uint8>(B, 1);                                   // glow map
+	Put<uint8>(B, 0); Put<uint8>(B, 0); Put<uint8>(B, 0); // env window, eye, hair
+	Put<float>(B, 0.f); Put<float>(B, 0.f); Put<float>(B, 0.f); // hair tint
+	for (int32 i = 0; i < 4; ++i) Put<uint8>(B, 0);     // tree, facegen, skin tint, tessellate
+	for (int32 i = 0; i < 6; ++i) Put<float>(B, 1.f);   // displacement/tessellation, grayscale-to-palette scale
+	Put<uint8>(B, 0);                                   // skew specular alpha
 
 	FMaterialFile M;
 	FString Error;
@@ -269,6 +288,11 @@ bool FCEMaterialFileTest::RunTest(const FString&)
 	TestTrue(TEXT("two sided"), M.bTwoSided);
 	TestTrue(TEXT("refraction"), M.bRefraction);
 	TestEqual(TEXT("refraction power"), M.RefractionPower, 0.3f);
+	TestTrue(TEXT("emit enabled"), M.bEmitEnabled);
+	TestEqual(TEXT("emittance colour"), M.EmittanceColor, FLinearColor(1.f, 0.5f, 0.25f));
+	TestEqual(TEXT("emittance multiplier"), M.EmittanceMult, 2.5f);
+	TestTrue(TEXT("glow map"), M.bGlowMap);
+	TestEqual(TEXT("read to the end"), M.UnreadBytes, int64(0));
 	TestEqual(TEXT("diffuse"), M.Diffuse, FString(TEXT("textures/architecture/wall_d.dds")));
 	TestEqual(TEXT("normal"), M.Normal, FString(TEXT("textures/architecture/wall_n.dds")));
 	TestEqual(TEXT("smooth/spec"), M.SmoothSpec, FString(TEXT("textures/architecture/wall_s.dds")));
@@ -554,6 +578,10 @@ bool FCEAssetRealTest::RunTest(const FString&)
 	MatErrors.SetNum(MaterialPaths.Num());
 	TArray<FString> Diffuse;
 	Diffuse.SetNum(MaterialPaths.Num());
+	TArray<int64> MatUnread;
+	MatUnread.SetNumZeroed(MaterialPaths.Num());
+	TArray<bool> MatEmit;
+	MatEmit.SetNumZeroed(MaterialPaths.Num());
 	ParallelFor(MaterialPaths.Num(), [&](int32 i)
 	{
 		TArray64<uint8> Bytes;
@@ -564,14 +592,18 @@ bool FCEAssetRealTest::RunTest(const FString&)
 			return;
 		}
 		Diffuse[i] = File.Diffuse;
+		MatUnread[i] = File.Version <= 2 ? File.UnreadBytes : 0;
+		MatEmit[i] = File.bEmitEnabled;
 	});
-	int32 MatMissing = 0, MatFailed = 0;
+	int32 MatMissing = 0, MatFailed = 0, MatInexact = 0, MatEmitting = 0;
 	TSet<FString> Textures;
 	for (int32 i = 0; i < MaterialPaths.Num(); ++i)
 	{
 		if (MatErrors[i].IsEmpty())
 		{
 			if (!Diffuse[i].IsEmpty()) Textures.Add(Diffuse[i]);
+			MatEmitting += MatEmit[i] ? 1 : 0;
+			if (MatUnread[i] != 0 && MatInexact++ < 5) AddInfo(FString::Printf(TEXT("  material has %lld unread bytes: %s"), MatUnread[i], *MaterialPaths[i]));
 		}
 		else if (!Vfs.Exists(MaterialPaths[i]))
 		{
@@ -582,7 +614,8 @@ bool FCEAssetRealTest::RunTest(const FString&)
 			AddInfo(FString::Printf(TEXT("  material failed: %s: %s"), *MaterialPaths[i], *MatErrors[i]));
 		}
 	}
-	AddInfo(FString::Printf(TEXT("Materials: %d referenced, %d missing, %d failed to parse"), MaterialPaths.Num(), MatMissing, MatFailed));
+	AddInfo(FString::Printf(TEXT("Materials: %d referenced, %d missing, %d failed to parse, %d not read to the end; %d emit light"), MaterialPaths.Num(), MatMissing, MatFailed, MatInexact, MatEmitting));
+	TestEqual(TEXT("Fallout 4 material files read to the last byte"), MatInexact, 0);
 	TestTrue(TEXT("at most 1% of present material files fail to parse"), MatFailed * 100 <= MaterialPaths.Num());
 
 	// Effect materials: Fallout 4's own (version <= 2) must be read to the last byte.

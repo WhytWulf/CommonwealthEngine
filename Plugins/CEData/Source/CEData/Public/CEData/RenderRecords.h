@@ -129,6 +129,12 @@ struct CEDATA_API FPlacedReference
 	/** XLIG: per-reference light adjustments, added to the base light's values. */
 	float LightFadeOffset = 0.f;
 	float LightFovOffset = 0.f;
+	/** XPRM primitive (room, portal and occlusion markers): half-extents in game units and shape (1 box, 2 sphere, 3 portal box, 4 plane). */
+	FVector3f PrimitiveExtents = FVector3f::ZeroVector;
+	uint32 PrimitiveType = 0;
+	/** XPOD (portal markers): the two rooms the portal joins. */
+	FFormKey PortalOrigin;
+	FFormKey PortalDestination;
 };
 
 /** A part of a static collection (SCOL): one base object placed many times. */
@@ -204,6 +210,27 @@ struct CEDATA_API FCellRenderList
 		FPlacement Placement;
 	};
 
+	/**
+	 * Room bounds (an oriented box) and the portals joining rooms. The game
+	 * draws only the rooms visible from the camera's room through portals.
+	 */
+	struct FRoom
+	{
+		FFormKey Reference;
+		FPlacement Placement;
+		FVector3f Extents = FVector3f::ZeroVector;
+	};
+	struct FPortal
+	{
+		FFormKey Reference;
+		FPlacement Placement;
+		/** Half width (X) and half height (Z) of the opening; Y is its (thin) depth. */
+		FVector3f Extents = FVector3f::ZeroVector;
+		/** Indices into Rooms. */
+		int32 RoomA = INDEX_NONE;
+		int32 RoomB = INDEX_NONE;
+	};
+
 	FCellInfo Cell;
 	/** The cell's lighting after applying its lighting template. */
 	FCellLighting Lighting;
@@ -211,6 +238,8 @@ struct CEDATA_API FCellRenderList
 	FImageSpace ImageSpace;
 	TArray<FItem> Items;
 	TArray<FMarker> Markers;
+	TArray<FRoom> Rooms;
+	TArray<FPortal> Portals;
 
 	int32 NumReferences = 0;
 	int32 NumDeleted = 0;

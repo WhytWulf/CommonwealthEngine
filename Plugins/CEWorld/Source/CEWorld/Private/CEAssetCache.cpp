@@ -26,6 +26,9 @@ namespace
 		FString Diffuse;
 		FString Normal;
 		FString SmoothSpec;
+		/** Emissive: colour times multiplier (black = none), times the glow map when there is one. */
+		FString Glow;
+		FLinearColor Emissive = FLinearColor::Black;
 		bool bTwoSided = false;
 		bool bAlphaTest = false;
 		bool bAlphaBlend = false;
@@ -57,7 +60,7 @@ namespace
 
 		FString Key() const
 		{
-			FString K = FString::Printf(TEXT("%s|%s|%s|%d%d%d%d|%.3f|%g,%g,%g,%g|%g,%g"), *Diffuse, *Normal, *SmoothSpec,
+			FString K = FString::Printf(TEXT("%s|%s|%s|%s|%s|%d%d%d%d|%.3f|%g,%g,%g,%g|%g,%g"), *Diffuse, *Normal, *SmoothSpec, *Glow, *Emissive.ToString(),
 				bTwoSided, bAlphaTest, bAlphaBlend, bDecal, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y, UVScroll.X, UVScroll.Y);
 			if (bRefraction)
 			{
@@ -82,6 +85,8 @@ namespace
 		TEXT("Multiplier on effect surface brightness (1 = as authored, relative to the current exposure). Applies to newly loaded materials."));
 	TAutoConsoleVariable<int32> CVarDebugEffects(TEXT("ce.Debug.Effects"), 0,
 		TEXT("Debugging effect surfaces: 1 = ignore palettes, 2 = ignore vertex colours, 4 = show palette colour, 8 = show vertex colour."));
+	TAutoConsoleVariable<float> CVarEmissiveBrightness(TEXT("ce.EmissiveBrightness"), 1.f,
+		TEXT("Multiplier on glowing surfaces (light fixtures, screens, signs): 1 = as authored, relative to the current exposure. Applies to newly loaded materials."));
 	TAutoConsoleVariable<float> CVarDecalOffset(TEXT("ce.DecalOffset"), 0.15f,
 		TEXT("How far (cm) decal surfaces are lifted off the surface they sit on. Applies to newly loaded materials."));
 	TAutoConsoleVariable<bool> CVarNoNormalMaps(TEXT("ce.NoNormalMaps"), false,
@@ -238,6 +243,12 @@ namespace
 			S.Diffuse = Material->Diffuse;
 			S.Normal = Material->Normal;
 			S.SmoothSpec = Material->SmoothSpec;
+			if (Material->bEmitEnabled && Material->EmittanceMult > 0.f)
+			{
+				S.Emissive = Material->EmittanceColor * Material->EmittanceMult;
+				S.Emissive.A = 1.f;
+				S.Glow = Material->bGlowMap ? Material->Glow : FString();
+			}
 			S.bTwoSided = Material->bTwoSided;
 			S.bAlphaTest = Material->bAlphaTest;
 			S.bAlphaBlend = Material->AlphaBlendMode != 0;
@@ -252,7 +263,13 @@ namespace
 		{
 			S.Diffuse = Shader.Textures.IsValidIndex(0) ? Shader.Textures[0] : FString();
 			S.Normal = Shader.Textures.IsValidIndex(1) ? Shader.Textures[1] : FString();
-			S.SmoothSpec = Shader.Textures.IsValidIndex(2) ? Shader.Textures[2] : FString();
+			S.SmoothSpec = Shader.Textures.IsValidIndex(7) ? Shader.Textures[7] : FString();
+			if ((Shader.Flags1 & FNifShader::Flags1OwnEmit) && Shader.EmissiveMultiple > 0.f)
+			{
+				S.Emissive = Shader.EmissiveColor * Shader.EmissiveMultiple;
+				S.Emissive.A = 1.f;
+				S.Glow = (Shader.Flags2 & FNifShader::Flags2GlowMap) && Shader.Textures.IsValidIndex(2) ? Shader.Textures[2] : FString();
+			}
 			S.bTwoSided = Shader.bTwoSided;
 			S.bAlphaTest = Shader.bAlphaTest;
 			S.bAlphaBlend = Shader.bAlphaBlend;
@@ -437,6 +454,7 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 			WantTexture(Surface.Diffuse, ETextureRole::Color);
 			WantTexture(Surface.Normal, ETextureRole::Normal);
 			WantTexture(Surface.SmoothSpec, ETextureRole::Linear);
+			WantTexture(Surface.Glow, ETextureRole::Color);
 		}
 	}
 	TArray<FString> TexturePaths;
@@ -505,6 +523,13 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		if (UTexture2D* T = FindTexture(Surface.Diffuse)) Mid->SetTextureParameterValue(TEXT("Diffuse"), T);
 		if (UTexture2D* T = CVarNoNormalMaps.GetValueOnGameThread() ? nullptr : FindTexture(Surface.Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), T);
 		if (UTexture2D* T = FindTexture(Surface.SmoothSpec)) Mid->SetTextureParameterValue(TEXT("SmoothSpec"), T);
+		if (UTexture2D* T = FindTexture(Surface.Glow)) Mid->SetTextureParameterValue(TEXT("Glow"), T);
+		if (!Surface.bEffect && !Surface.bRefraction)
+		{
+			const FLinearColor E = FMath::Max3(Surface.Emissive.R, Surface.Emissive.G, Surface.Emissive.B) > 0.f ? Surface.Emissive * CVarEmissiveBrightness.GetValueOnGameThread() : FLinearColor::Black;
+			Mid->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(E.R, E.G, E.B, 1.f));
+			Stats.EmissiveMaterials += FMath::Max3(Surface.Emissive.R, Surface.Emissive.G, Surface.Emissive.B) > 0.f ? 1 : 0;
+		}
 		Mid->SetVectorParameterValue(TEXT("UVTransform"), FLinearColor(Surface.UVOffset.X, Surface.UVOffset.Y, Surface.UVScale.X, Surface.UVScale.Y));
 		Mid->SetVectorParameterValue(TEXT("UVScroll"), FLinearColor(Surface.UVScroll.X, Surface.UVScroll.Y, 0, 0));
 		Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold);
@@ -595,8 +620,8 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 						Sf.bPaletteColor, Sf.bPaletteAlpha, Sf.bFalloff, *Sf.Falloff.ToString(), *Sf.Color.ToString(), Sf.SoftDepth,
 						Sf.LightingInfluence, Sf.bClampU, Sf.bClampV)
 					: FString();
-				UE_LOG(LogCEWorld, Log, TEXT("Surface %s [%s] mat=%s diffuse=%s test=%d blend=%d two=%d vc=%d colors=%d f1=%08x f2=%08x scroll=%g,%g ctl=[%s]%s"),
-					*M.Path, *Shape.Name, *Shape.Shader.MaterialPath, *Sf.Diffuse, Sf.bAlphaTest, Sf.bAlphaBlend, Sf.bTwoSided,
+				UE_LOG(LogCEWorld, Log, TEXT("Surface %s [%s] mat=%s glow=%s emissive=%s diffuse=%s test=%d blend=%d two=%d vc=%d colors=%d f1=%08x f2=%08x scroll=%g,%g ctl=[%s]%s"),
+					*M.Path, *Shape.Name, *Shape.Shader.MaterialPath, *Sf.Glow, *Sf.Emissive.ToString(), *Sf.Diffuse, Sf.bAlphaTest, Sf.bAlphaBlend, Sf.bTwoSided,
 					Shape.Shader.bVertexColors, Shape.Colors.Num() > 0, Shape.Shader.Flags1, Shape.Shader.Flags2, Sf.UVScroll.X, Sf.UVScroll.Y, *Shape.Shader.ControllerSummary, *Effect);
 			}
 			const FName Slot(*FString::Printf(TEXT("S%d"), s));

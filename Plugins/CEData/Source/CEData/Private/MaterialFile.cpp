@@ -98,6 +98,47 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 	{
 		R.String(); // environment
 		Out.Glow = TextureDataPath(R.String());
+		R.String(); // inner layer
+		R.String(); // wrinkles
+		R.String(); // displacement
+		// The rest is read for Fallout 4 versions only (later games reorder it).
+		auto Color3 = [&R]() { FLinearColor C(0, 0, 0, 1); C.R = R.Get<float>(); C.G = R.Get<float>(); C.B = R.Get<float>(); return C; };
+		R.Bool();       // editor alpha ref
+		R.Bool();       // rim lighting
+		R.Get<float>(); // rim power
+		R.Get<float>(); // back light power
+		R.Bool();       // subsurface lighting
+		R.Get<float>(); // subsurface rolloff
+		R.Bool();       // specular enabled
+		Color3();       // specular colour
+		R.Get<float>(); // specular multiplier
+		R.Get<float>(); // smoothness
+		R.Get<float>(); // fresnel power
+		for (int32 i = 0; i < 6; ++i) R.Get<float>(); // wetness: spec scale, spec power, min var, env map scale, fresnel, metalness
+		R.String();     // root material
+		R.Bool();       // anisotropic lighting
+		Out.bEmitEnabled = R.Bool();
+		if (Out.bEmitEnabled)
+		{
+			Out.EmittanceColor = Color3();
+		}
+		Out.EmittanceMult = R.Get<float>();
+		R.Bool();       // model-space normals
+		Out.bExternalEmittance = R.Bool();
+		R.Bool();       // back lighting
+		R.Bool(); R.Bool(); R.Bool(); R.Bool(); R.Bool(); // receive shadows, hide secret, cast shadows, dissolve fade, assume shadowmask
+		Out.bGlowMap = R.Bool();
+		R.Bool(); R.Bool(); // environment mapping window, eye
+		R.Bool();       // hair
+		Color3();       // hair tint
+		R.Bool(); R.Bool(); R.Bool(); R.Bool(); // tree, facegen, skin tint, tessellate
+		for (int32 i = 0; i < 5; ++i) R.Get<float>(); // displacement bias and scale, tessellation PN scale, base factor, fade distance
+		R.Get<float>(); // grayscale-to-palette scale
+		if (V >= 1)
+		{
+			R.Bool();   // skew specular alpha
+		}
+		Out.UnreadBytes = R.Remaining();
 	}
 	if (!R.Ok())
 	{

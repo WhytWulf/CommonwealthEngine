@@ -498,6 +498,18 @@ bool FCERenderRealTest::RunTest(const FString&)
 		AddInfo(FString::Printf(TEXT("%s (%s): %d refs -> %d items, %d deleted, %d disabled, %d actors, %d no mesh, %d missing base; ambient %s, fog %.0f-%.0f"),
 			*List.Cell.EditorId, *Cell.ToString(), List.NumReferences, List.Items.Num(), List.NumDeleted, List.NumInitiallyDisabled, List.NumActors,
 			List.NumNoMesh, List.NumMissingBase, *List.Cell.Lighting.Ambient.ToString(), List.Cell.Lighting.FogNear, List.Cell.Lighting.FogFar));
+		AddInfo(FString::Printf(TEXT("  %d rooms, %d portals"), List.Rooms.Num(), List.Portals.Num()));
+		for (const FCellRenderList::FPortal& Portal : List.Portals)
+		{
+			TestTrue(TEXT("portal joins two different rooms"), Portal.RoomA != Portal.RoomB);
+			TestTrue(TEXT("portal opening has a size"), Portal.Extents.X > 0.f && Portal.Extents.Z > 0.f);
+		}
+		if (List.Cell.EditorId == TEXT("Vault111Cryo"))
+		{
+			// Counted from the record data with an independent script.
+			TestEqual(TEXT("Vault111Cryo rooms"), List.Rooms.Num(), 21);
+			TestEqual(TEXT("Vault111Cryo portals"), List.Portals.Num(), 18);
+		}
 	}
 	return true;
 }

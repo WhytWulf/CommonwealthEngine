@@ -30,6 +30,8 @@ struct CEWORLD_API FCEAssetLoadStats
 	/** Vertex positions that weren't finite (moved to the origin). */
 	int32 NonFiniteVertices = 0;
 	int32 Materials = 0;
+	/** Materials that glow (light fixtures, screens, signs). */
+	int32 EmissiveMaterials = 0;
 	int32 MaterialFilesMissing = 0;
 	int32 Textures = 0;
 	int32 TexturesMissing = 0;

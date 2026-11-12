@@ -10,6 +10,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
 #include "Engine/TextureCube.h"
 #include "Components/PostProcessComponent.h"
 #include "Components/PointLightComponent.h"
@@ -18,6 +19,9 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
+#include "Camera/PlayerCameraManager.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
 
 namespace
 {
@@ -59,6 +63,12 @@ namespace
 		TEXT("Debugging: create at most this many of the cell's lights (-1 = all)."));
 	TAutoConsoleVariable<int32> CVarFog(TEXT("ce.Fog"), 1,
 		TEXT("Draw the cell's distance fog."));
+	TAutoConsoleVariable<float> CVarVolumetricFog(TEXT("ce.VolumetricFog"), 1.f,
+		TEXT("Haze the cell's lights scatter in (halos around lamps, shafts through gaps): 0 = off, 1 = default density, higher = thicker. Applies on cell load."));
+	TAutoConsoleVariable<int32> CVarRoomCulling(TEXT("ce.RoomCulling"), 1,
+		TEXT("Draw only the rooms visible from the camera's room through portals, as the game does (hides the rest of the level through gaps in walls)."));
+	TAutoConsoleVariable<int32> CVarDebugRooms(TEXT("ce.Debug.Rooms"), 0,
+		TEXT("Debugging: log the camera's room and the visible rooms when they change."));
 	TAutoConsoleVariable<int32> CVarLightFade(TEXT("ce.LightFade"), 1,
 		TEXT("Fade lights out with distance as the cell's light fade distances say (fewer lights to draw)."));
 
@@ -78,7 +88,8 @@ namespace
 
 ACECellActor::ACECellActor()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.TickGroup = TG_PostUpdateWork;
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 	RootComponent->SetMobility(EComponentMobility::Static);
 	PostProcess = CreateDefaultSubobject<UPostProcessComponent>(TEXT("PostProcess"));
@@ -90,6 +101,11 @@ ACECellActor::ACECellActor()
 	Ambient->SourceType = SLS_SpecifiedCubemap;
 	Ambient->bLowerHemisphereIsBlack = false;
 	Ambient->bRealTimeCapture = false;
+	// The ambient is a stand-in for the game's flat ambient; it shouldn't light the haze (that would be a uniform grey veil).
+	Ambient->VolumetricScatteringIntensity = 0.f;
+	Haze = CreateDefaultSubobject<UExponentialHeightFogComponent>(TEXT("Haze"));
+	Haze->SetupAttachment(RootComponent);
+	Haze->SetVisibility(false);
 	FPostProcessSettings& Settings = PostProcess->Settings;
 	Settings.bOverride_AutoExposureMethod = true;
 	Settings.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
@@ -209,6 +225,27 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 	S.BloomIntensity = Space.BloomScale;
 	S.BloomThreshold = Space.BloomThreshold;
 
+	// Volumetric haze: no colour of its own (inscattering black), only what local lights scatter in it.
+	const float HazeDensity = CVarVolumetricFog.GetValueOnGameThread();
+	if (HazeDensity > 0.f)
+	{
+		Haze->SetFogDensity(0.15f * HazeDensity);
+		Haze->SetFogHeightFalloff(0.001f);
+		Haze->SetFogInscatteringColor(FLinearColor::Black);
+		Haze->SetDirectionalInscatteringColor(FLinearColor::Black);
+		Haze->SetVolumetricFog(true);
+		Haze->SetVolumetricFogScatteringDistribution(0.5f);
+		Haze->SetVolumetricFogAlbedo(FColor::White);
+		Haze->SetVolumetricFogExtinctionScale(1.f);
+		Haze->SetVolumetricFogDistance(12000.f);
+		Haze->SetWorldLocation(Bounds.IsValid ? Bounds.GetCenter() : FVector::ZeroVector);
+		Haze->SetVisibility(true);
+	}
+	else
+	{
+		Haze->SetVisibility(false);
+	}
+
 	// Distance fog: amount = FogMax * ((depth - near) / (far - near)) ^ FogPower, colour from near to far.
 	S.WeightedBlendables.Array.Reset();
 	Fog = nullptr;
@@ -271,7 +308,38 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 	const float FadeRange = float(FMath::Max(0.f, List.Lighting.LightFadeEnd - List.Lighting.LightFadeBegin) * CEWorld::UnitsToCm);
 
 	Start = FPlatformTime::Seconds();
-	TMap<UStaticMesh*, UInstancedStaticMeshComponent*> ByMesh;
+	// Rooms and portals in Unreal space (at most 64 rooms are culled; with more, everything is drawn).
+	if (List.Rooms.Num() <= 64)
+	{
+		for (const FCellRenderList::FRoom& Room : List.Rooms)
+		{
+			FCullRoom& R = CullRooms.AddDefaulted_GetRef();
+			FPlacement Placement = Room.Placement;
+			R.ToWorld = CEWorld::ToUnrealTransform(Placement);
+			R.ToWorld.SetScale3D(FVector::OneVector);
+			R.Extents = FVector(Room.Extents) * Placement.Scale * CEWorld::UnitsToCm;
+			R.Volume = R.Extents.X * R.Extents.Y * R.Extents.Z;
+		}
+		for (const FCellRenderList::FPortal& Portal : List.Portals)
+		{
+			FCullPortal& P = CullPortals.AddDefaulted_GetRef();
+			const FTransform T = CEWorld::ToUnrealTransform(Portal.Placement);
+			const FVector E = FVector(Portal.Extents) * CEWorld::UnitsToCm; // scale already in T
+			const FVector X = T.TransformVector(FVector(E.X, 0, 0));
+			const FVector Z = T.TransformVector(FVector(0, 0, E.Z));
+			P.Center = T.GetLocation();
+			P.Corners[0] = P.Center - X - Z;
+			P.Corners[1] = P.Center + X - Z;
+			P.Corners[2] = P.Center + X + Z;
+			P.Corners[3] = P.Center - X + Z;
+			P.Normal = FVector::CrossProduct(X, Z).GetSafeNormal();
+			P.HalfWidth = X.Size();
+			P.HalfHeight = Z.Size();
+			P.RoomA = Portal.RoomA;
+			P.RoomB = Portal.RoomB;
+		}
+	}
+	TMap<TPair<UStaticMesh*, uint64>, UInstancedStaticMeshComponent*> ByMesh;
 	int32 NumShadowLights = 0, NumSpotLights = 0, NumBadTransforms = 0;
 	for (const FCellRenderList::FItem& Item : List.Items)
 	{
@@ -288,7 +356,9 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 		}
 		if (UStaticMesh* Mesh = Item.MeshPath.IsEmpty() || IsSkippedForDebugging(Item.MeshPath) ? nullptr : Cache->FindMesh(Item.MeshPath))
 		{
-			UInstancedStaticMeshComponent*& Component = ByMesh.FindOrAdd(Mesh);
+			const FBox InstanceBox = Mesh->GetBounds().GetBox().TransformBy(World);
+			const uint64 Rooms = RoomMask(InstanceBox);
+			UInstancedStaticMeshComponent*& Component = ByMesh.FindOrAdd({ Mesh, Rooms });
 			if (!Component)
 			{
 				Component = NewObject<UInstancedStaticMeshComponent>(this);
@@ -306,10 +376,11 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 				Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 				Component->SetupAttachment(RootComponent);
 				MeshComponents.Add(Component);
+				MeshComponentRooms.Add(Rooms);
 			}
 			Component->AddInstance(World, /*bWorldSpace*/ true);
 			++InstanceCount;
-			Bounds += Mesh->GetBounds().GetBox().TransformBy(World);
+			Bounds += InstanceBox;
 		}
 
 		const int32 MaxLights = CVarDebugMaxLights.GetValueOnGameThread();
@@ -357,6 +428,8 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 			Light->SetupAttachment(RootComponent);
 			Light->SetWorldTransform(LightTransform);
 			Lights.Add(Light);
+			const FVector Reach(Item.Light.Radius * CEWorld::UnitsToCm);
+			LightRooms.Add(RoomMask(FBox(LightTransform.GetLocation() - Reach, LightTransform.GetLocation() + Reach)));
 		}
 	}
 	for (UInstancedStaticMeshComponent* Component : MeshComponents)
@@ -380,9 +453,9 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 		}
 	}
 
-	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows); %d items skipped for non-finite or zero-scale placement; %d non-finite vertices; %d decal shapes, %d refraction shapes (%d skipped), %d shapes hidden at rest"),
+	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows); %d items skipped for non-finite or zero-scale placement; %d non-finite vertices; %d decal shapes, %d refraction shapes (%d skipped), %d shapes hidden at rest; %d glowing materials; %d rooms, %d portals"),
 		Lights.Num(), NumSpotLights, NumShadowLights, NumBadTransforms, LoadStats.NonFiniteVertices, LoadStats.DecalShapes, LoadStats.RefractionShapes,
-		LoadStats.RefractionShapesSkipped, LoadStats.HiddenShapes);
+		LoadStats.RefractionShapesSkipped, LoadStats.HiddenShapes, LoadStats.EmissiveMaterials, CullRooms.Num(), CullPortals.Num());
 	UE_LOG(LogCEWorld, Log, TEXT("Cell %s (%s): %d refs -> %d items, %d markers; %d meshes built (%d failed), %d shapes (%d effect), %d effect shapes skipped, ")
 		TEXT("%d materials (%d material files missing), %d textures (%d missing, %d failed, %.0f MB); %d instances in %d components, %d lights. ")
 		TEXT("List %.2fs, parse %.2fs, build %.2fs, place %.2fs"),
@@ -413,4 +486,162 @@ bool ACECellActor::GetEntryPoint(FVector& OutLocation, FRotator& OutRotation) co
 		return true;
 	}
 	return false;
+}
+
+uint64 ACECellActor::RoomMask(const FBox& WorldBox) const
+{
+	uint64 Mask = 0;
+	FVector Corners[8];
+	WorldBox.GetVertices(Corners);
+	for (int32 r = 0; r < CullRooms.Num(); ++r)
+	{
+		const FCullRoom& Room = CullRooms[r];
+		FBox Local(ForceInit);
+		for (const FVector& C : Corners)
+		{
+			Local += Room.ToWorld.InverseTransformPosition(C);
+		}
+		// A little slack so pieces sitting exactly on a room's boundary count as touching it.
+		const FBox RoomBox(-Room.Extents - FVector(5.0), Room.Extents + FVector(5.0));
+		if (Local.Intersect(RoomBox))
+		{
+			Mask |= uint64(1) << r;
+		}
+	}
+	return Mask;
+}
+
+int32 ACECellActor::FindCameraRoom(const FVector& Location) const
+{
+	int32 Best = INDEX_NONE;
+	for (int32 r = 0; r < CullRooms.Num(); ++r)
+	{
+		const FCullRoom& Room = CullRooms[r];
+		const FVector L = Room.ToWorld.InverseTransformPosition(Location);
+		if (FMath::Abs(L.X) <= Room.Extents.X && FMath::Abs(L.Y) <= Room.Extents.Y && FMath::Abs(L.Z) <= Room.Extents.Z
+			&& (Best == INDEX_NONE || Room.Volume < CullRooms[Best].Volume))
+		{
+			Best = r;
+		}
+	}
+	return Best;
+}
+
+uint64 ACECellActor::ComputeVisibleRooms(const FVector& Location, const FMatrix& ViewProjection) const
+{
+	const int32 Start = FindCameraRoom(Location);
+	if (Start == INDEX_NONE)
+	{
+		return ~uint64(0);
+	}
+	struct FRect { double MinX, MinY, MaxX, MaxY; };
+	uint64 Visible = 0;
+	// Depth-first through portals, narrowing the screen rectangle to each portal's projection.
+	TFunction<void(int32, FRect, uint64, int32)> Visit = [&](int32 Room, FRect Rect, uint64 Path, int32 Depth)
+	{
+		Visible |= uint64(1) << Room;
+		if (Depth > 24)
+		{
+			return;
+		}
+		for (const FCullPortal& Portal : CullPortals)
+		{
+			const int32 Other = Portal.RoomA == Room ? Portal.RoomB : Portal.RoomB == Room ? Portal.RoomA : INDEX_NONE;
+			if (Other == INDEX_NONE || (Path & (uint64(1) << Other)))
+			{
+				continue;
+			}
+			FRect P = { 1e9, 1e9, -1e9, -1e9 };
+			int32 Behind = 0;
+			for (const FVector& C : Portal.Corners)
+			{
+				const FVector4 Clip = ViewProjection.TransformFVector4(FVector4(C, 1.0));
+				if (Clip.W <= 1.0)
+				{
+					++Behind;
+					continue;
+				}
+				P.MinX = FMath::Min(P.MinX, Clip.X / Clip.W); P.MaxX = FMath::Max(P.MaxX, Clip.X / Clip.W);
+				P.MinY = FMath::Min(P.MinY, Clip.Y / Clip.W); P.MaxY = FMath::Max(P.MaxY, Clip.Y / Clip.W);
+			}
+			if (Behind == 4)
+			{
+				continue;
+			}
+			FRect Next = Rect;
+			if (Behind == 0)
+			{
+				// Small margin for aspect-ratio and rounding differences.
+				Next = { FMath::Max(Rect.MinX, P.MinX - 0.02), FMath::Max(Rect.MinY, P.MinY - 0.02),
+					FMath::Min(Rect.MaxX, P.MaxX + 0.02), FMath::Min(Rect.MaxY, P.MaxY + 0.02) };
+				if (Next.MinX >= Next.MaxX || Next.MinY >= Next.MaxY)
+				{
+					continue;
+				}
+			}
+			Visit(Other, Next, Path | (uint64(1) << Other), Depth + 1);
+		}
+	};
+	Visit(Start, { -1, -1, 1, 1 }, uint64(1) << Start, 0);
+	return Visible;
+}
+
+void ACECellActor::ApplyRoomVisibility(uint64 Visible)
+{
+	if (bVisibilityApplied && Visible == AppliedVisibleRooms)
+	{
+		return;
+	}
+	for (int32 i = 0; i < MeshComponents.Num(); ++i)
+	{
+		const uint64 Rooms = MeshComponentRooms[i];
+		const bool bVisible = Rooms == 0 || (Rooms & Visible) != 0;
+		if (MeshComponents[i]->IsVisible() != bVisible)
+		{
+			MeshComponents[i]->SetVisibility(bVisible);
+		}
+	}
+	for (int32 i = 0; i < Lights.Num(); ++i)
+	{
+		const uint64 Rooms = LightRooms[i];
+		const bool bVisible = Rooms == 0 || (Rooms & Visible) != 0;
+		if (Lights[i]->IsVisible() != bVisible)
+		{
+			Lights[i]->SetVisibility(bVisible);
+		}
+	}
+	AppliedVisibleRooms = Visible;
+	bVisibilityApplied = true;
+}
+
+void ACECellActor::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (CullRooms.Num() == 0)
+	{
+		return;
+	}
+	APlayerController* Controller = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	if (!CVarRoomCulling.GetValueOnGameThread() || !Controller || !Controller->PlayerCameraManager)
+	{
+		ApplyRoomVisibility(~uint64(0));
+		return;
+	}
+	FMinimalViewInfo View = Controller->PlayerCameraManager->GetCameraCacheView();
+	int32 SizeX = 0, SizeY = 0;
+	Controller->GetViewportSize(SizeX, SizeY);
+	if (SizeX > 0 && SizeY > 0)
+	{
+		View.AspectRatio = float(SizeX) / float(SizeY);
+	}
+	FMatrix ViewMatrix, ProjectionMatrix, ViewProjection;
+	UGameplayStatics::GetViewProjectionMatrix(View, ViewMatrix, ProjectionMatrix, ViewProjection);
+	const uint64 Visible = ComputeVisibleRooms(View.Location, ViewProjection);
+	const int32 CameraRoom = FindCameraRoom(View.Location);
+	if (CVarDebugRooms.GetValueOnGameThread() && (CameraRoom != LastCameraRoom || Visible != AppliedVisibleRooms))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Rooms: camera in %d, visible mask %llx"), CameraRoom, Visible);
+	}
+	LastCameraRoom = CameraRoom;
+	ApplyRoomVisibility(Visible);
 }

@@ -163,6 +163,22 @@ def make(name, blend, two_sided):
     MEL.connect_material_property(rough, '', unreal.MaterialProperty.MP_ROUGHNESS)
     MEL.connect_material_property(spec, 'R', unreal.MaterialProperty.MP_SPECULAR)
 
+    # Emissive (light fixtures, screens, signs) = glow map * Emissive colour (colour times multiplier; black = none),
+    # relative to the current exposure like effect surfaces, so a lamp looks as bright as in the game at any exposure.
+    glow = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, 900, parameter_name='Glow',
+                texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+    link(final_uv, '', glow, 'UVs')
+    emissive = expr(m, unreal.MaterialExpressionVectorParameter, -600, 1150, parameter_name='Emissive',
+                    default_value=unreal.LinearColor(0, 0, 0, 1))
+    lit = expr(m, unreal.MaterialExpressionMultiply, -400, 1000)
+    link(glow, 'RGB', lit, 'A')
+    link(emissive, '', lit, 'B')
+    exposure = expr(m, unreal.MaterialExpressionEyeAdaptation, -400, 1150)
+    relative = expr(m, unreal.MaterialExpressionDivide, -250, 1000)
+    link(lit, '', relative, 'A')
+    link(exposure, '', relative, 'B')
+    MEL.connect_material_property(relative, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+
     # World position offset = vertex normal * DecalOffset.
     decal = expr(m, unreal.MaterialExpressionScalarParameter, -600, 600, parameter_name='DecalOffset', default_value=0.0)
     vnormal = expr(m, unreal.MaterialExpressionVertexNormalWS, -600, 700)

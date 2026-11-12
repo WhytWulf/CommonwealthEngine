@@ -11,6 +11,7 @@ class UInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class UPostProcessComponent;
 class USkyLightComponent;
+class UExponentialHeightFogComponent;
 class UTextureCube;
 class ULocalLightComponent;
 struct FCellRenderList;
@@ -44,6 +45,8 @@ public:
 	int32 NumInstances() const { return InstanceCount; }
 	int32 NumLights() const { return Lights.Num(); }
 
+	virtual void Tick(float DeltaSeconds) override;
+
 private:
 	/** Cell ambient (sky light), exposure, grading and fog. */
 	void ApplyCellLook(const FCellRenderList& List);
@@ -57,6 +60,10 @@ private:
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USkyLightComponent> Ambient;
 
+	/** Volumetric fog: a faint haze the cell's lights scatter in (halos, light shafts). Adds no colour of its own. */
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UExponentialHeightFogComponent> Haze;
+
 	UPROPERTY(Transient)
 	TObjectPtr<UTextureCube> AmbientCube;
 
@@ -65,6 +72,40 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<ULocalLightComponent>> Lights;
+
+	/**
+	 * Room and portal visibility, as the game does it: only rooms seen from the
+	 * camera's room through portals are drawn. Meshes and lights are grouped by
+	 * the set of rooms they touch (a bit mask; 0 = outside every room, always drawn).
+	 */
+	struct FCullRoom
+	{
+		FTransform ToWorld;
+		FVector Extents;
+		double Volume = 0;
+	};
+	struct FCullPortal
+	{
+		FVector Corners[4];
+		FVector Center;
+		FVector Normal;
+		double HalfWidth = 0, HalfHeight = 0;
+		int32 RoomA = INDEX_NONE;
+		int32 RoomB = INDEX_NONE;
+	};
+	uint64 RoomMask(const FBox& WorldBox) const;
+	int32 FindCameraRoom(const FVector& Location) const;
+	/** Rooms visible from the camera, as a mask; all bits when the camera is outside every room. */
+	uint64 ComputeVisibleRooms(const FVector& Location, const FMatrix& ViewProjection) const;
+	void ApplyRoomVisibility(uint64 Visible);
+
+	TArray<FCullRoom> CullRooms;
+	TArray<FCullPortal> CullPortals;
+	TArray<uint64> MeshComponentRooms;
+	TArray<uint64> LightRooms;
+	uint64 AppliedVisibleRooms = 0;
+	bool bVisibilityApplied = false;
+	int32 LastCameraRoom = -2;
 
 	FCEAssetLoadStats LoadStats;
 	int32 InstanceCount = 0;

@@ -716,8 +716,9 @@ namespace
 			{
 				return;
 			}
-			R.Skip(3 * 4);  // emissive colour
-			R.Get<float>(); // emissive multiple
+			FLinearColor Emissive(0, 0, 0, 1);
+			Emissive.R = R.Get<float>(); Emissive.G = R.Get<float>(); Emissive.B = R.Get<float>();
+			const float EmissiveMultiple = R.Get<float>();
 			R.Get<int32>(); // wet material (string index)
 			R.Get<uint32>(); // texture clamp mode
 			const float Alpha = R.Get<float>();
@@ -726,6 +727,8 @@ namespace
 			{
 				Shader.Alpha = Alpha;
 				Shader.RefractionStrength = Refraction;
+				Shader.EmissiveColor = Emissive;
+				Shader.EmissiveMultiple = EmissiveMultiple;
 			}
 			Shader.Flags1 = Flags1;
 			Shader.Flags2 = Flags2;
