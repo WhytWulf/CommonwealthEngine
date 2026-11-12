@@ -397,7 +397,14 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 			for (int32 v = 0; v < Shape.Positions.Num(); ++v)
 			{
 				const FVertexID Vertex = Description.CreateVertex();
-				Positions[Vertex] = FVector3f(CEWorld::ToUnrealPosition(Shape.Positions[v]));
+				FVector3f Position(CEWorld::ToUnrealPosition(Shape.Positions[v]));
+				if (Position.ContainsNaN())
+				{
+					// Non-finite vertices give ray tracing structures invalid bounds.
+					Position = FVector3f::ZeroVector;
+					++Stats.NonFiniteVertices;
+				}
+				Positions[Vertex] = Position;
 				const FVertexInstanceID Instance = Description.CreateVertexInstance(Vertex);
 				Normals[Instance] = CEWorld::ToUnrealDirection(Shape.Normals[v]);
 				UVs.Set(Instance, 0, Shape.UVs[v]);

@@ -19,6 +19,8 @@ struct CEWORLD_API FCEAssetLoadStats
 	int32 MeshesFailed = 0;
 	int32 Shapes = 0;
 	int32 EffectShapesSkipped = 0;
+	/** Vertex positions that weren't finite (moved to the origin). */
+	int32 NonFiniteVertices = 0;
 	int32 Materials = 0;
 	int32 MaterialFilesMissing = 0;
 	int32 Textures = 0;

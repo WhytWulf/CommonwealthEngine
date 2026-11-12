@@ -7,6 +7,7 @@
 #include "CEData/RenderRecords.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/SkyLightComponent.h"
 #include "Engine/TextureCube.h"
@@ -21,7 +22,7 @@
 namespace
 {
 	TAutoConsoleVariable<int32> CVarLighting(TEXT("ce.Lighting"), 0,
-		TEXT("0 = game-style lighting (cell ambient, no dynamic GI, screen-space AO); 1 = Lumen global illumination (experimental: currently crashes the GPU). Applies on cell load."));
+		TEXT("0 = game-style lighting (cell ambient, no dynamic GI, screen-space AO); 1 = Lumen global illumination (hardware-traced GI, software-traced reflections; several times the GPU cost). Applies on cell load."));
 	TAutoConsoleVariable<float> CVarExposureBias(TEXT("ce.ExposureBias"), 0.f,
 		TEXT("Exposure compensation (EV) on top of the cell's image space."));
 	TAutoConsoleVariable<int32> CVarAutoExposure(TEXT("ce.AutoExposure"), 1,
@@ -38,6 +39,10 @@ namespace
 		TEXT("Screen-space ambient occlusion strength on the cell ambient (game-style lighting)."));
 	TAutoConsoleVariable<int32> CVarAllShadows(TEXT("ce.AllLightsCastShadows"), 0,
 		TEXT("1 = every light casts shadows, not just the ones the game flags (more shadows, more GPU time)."));
+	TAutoConsoleVariable<int32> CVarDebugMeshes(TEXT("ce.Debug.Meshes"), 0,
+		TEXT("Debugging: 0 = normal; 1 = cell meshes with the engine default material; 2 = an engine cube with the default material in place of every mesh."));
+	TAutoConsoleVariable<int32> CVarDebugMaxLights(TEXT("ce.Debug.MaxLights"), -1,
+		TEXT("Debugging: create at most this many of the cell's lights (-1 = all)."));
 	TAutoConsoleVariable<int32> CVarFog(TEXT("ce.Fog"), 1,
 		TEXT("Draw the cell's distance fog."));
 	TAutoConsoleVariable<int32> CVarLightFade(TEXT("ce.LightFade"), 1,
@@ -108,10 +113,18 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 	S.AmbientOcclusionIntensity = bLumen ? 0.f : FMath::Clamp(CVarAmbientOcclusion.GetValueOnGameThread(), 0.f, 1.f);
 	if (bLumen)
 	{
-		// Runtime-built meshes have no Lumen surface-cache cards, so light ray hits directly (console/command line can still override).
+		// Set by code, so the console or command line can still override either.
+		// Runtime-built meshes have no Lumen surface-cache cards, so light ray hits directly.
 		if (IConsoleVariable* HitLighting = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.HardwareRayTracing.LightingMode")))
 		{
 			HitLighting->Set(1, ECVF_SetByCode);
+		}
+		// Hardware-traced Lumen reflections hang the GPU (device removed after the 2 s timeout) on an RTX 5070
+		// Laptop with UE 5.8.4 even with engine cubes, the default material and no lights, so trace reflections
+		// in software; hardware-traced GI is fine.
+		if (IConsoleVariable* HardwareReflections = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.Reflections.HardwareRayTracing")))
+		{
+			HardwareReflections->Set(0, ECVF_SetByCode);
 		}
 	}
 
@@ -245,7 +258,7 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 
 	Start = FPlatformTime::Seconds();
 	TMap<UStaticMesh*, UInstancedStaticMeshComponent*> ByMesh;
-	int32 NumShadowLights = 0, NumSpotLights = 0;
+	int32 NumShadowLights = 0, NumSpotLights = 0, NumBadTransforms = 0;
 	for (const FCellRenderList::FItem& Item : List.Items)
 	{
 		FTransform World = CEWorld::ToUnrealTransform(Item.Placement);
@@ -254,6 +267,11 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 			World = CEWorld::ToUnrealTransform(Item.Local) * World;
 		}
 
+		if (World.ContainsNaN() || World.GetScale3D().GetMin() <= UE_KINDA_SMALL_NUMBER)
+		{
+			++NumBadTransforms;
+			continue;
+		}
 		if (UStaticMesh* Mesh = Item.MeshPath.IsEmpty() ? nullptr : Cache->FindMesh(Item.MeshPath))
 		{
 			UInstancedStaticMeshComponent*& Component = ByMesh.FindOrAdd(Mesh);
@@ -261,7 +279,16 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 			{
 				Component = NewObject<UInstancedStaticMeshComponent>(this);
 				Component->SetMobility(EComponentMobility::Static);
-				Component->SetStaticMesh(Mesh);
+				const int32 DebugMeshes = CVarDebugMeshes.GetValueOnGameThread();
+				static UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+				Component->SetStaticMesh(DebugMeshes == 2 && Cube ? Cube : Mesh);
+				if (DebugMeshes != 0)
+				{
+					for (int32 Slot = 0; Slot < Component->GetNumMaterials(); ++Slot)
+					{
+						Component->SetMaterial(Slot, UMaterial::GetDefaultMaterial(MD_Surface));
+					}
+				}
 				Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 				Component->SetupAttachment(RootComponent);
 				MeshComponents.Add(Component);
@@ -271,7 +298,9 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 			Bounds += Mesh->GetBounds().GetBox().TransformBy(World);
 		}
 
-		if (Item.bIsLight && !(Item.Light.Flags & (LightNegative | LightOffByDefault)) && Item.Light.Radius > 0)
+		const int32 MaxLights = CVarDebugMaxLights.GetValueOnGameThread();
+		if (Item.bIsLight && !(Item.Light.Flags & (LightNegative | LightOffByDefault)) && Item.Light.Radius > 0
+			&& (MaxLights < 0 || Lights.Num() < MaxLights))
 		{
 			const bool bSpot = (Item.Light.Flags & (LightShadowSpot | LightNonShadowSpot)) != 0;
 			ULocalLightComponent* Light = nullptr;
@@ -337,7 +366,8 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 		}
 	}
 
-	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows)"), Lights.Num(), NumSpotLights, NumShadowLights);
+	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows); %d items skipped for non-finite or zero-scale placement; %d non-finite vertices"),
+		Lights.Num(), NumSpotLights, NumShadowLights, NumBadTransforms, LoadStats.NonFiniteVertices);
 	UE_LOG(LogCEWorld, Log, TEXT("Cell %s (%s): %d refs -> %d items, %d markers; %d meshes built (%d failed), %d shapes, %d effect shapes skipped, ")
 		TEXT("%d materials (%d .bgsm missing), %d textures (%d missing, %d failed, %.0f MB); %d instances in %d components, %d lights. ")
 		TEXT("List %.2fs, parse %.2fs, build %.2fs, place %.2fs"),
