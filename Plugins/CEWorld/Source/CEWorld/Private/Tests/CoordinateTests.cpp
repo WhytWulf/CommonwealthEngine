@@ -14,7 +14,7 @@
 
 namespace CoordinateTests
 {
-	constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
+	constexpr EAutomationTestFlags CoordinateTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
 
 	FVector3f GameApply(const FPlacement& P, const FVector3f& V, bool bAlternative = false)
 	{
@@ -31,7 +31,7 @@ namespace CoordinateTests
 
 using namespace CoordinateTests;
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCECoordinateTest, "CommonwealthEngine.World.Coordinates", CoordinateTests::Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCECoordinateTest, "CommonwealthEngine.World.Coordinates", CoordinateTests::CoordinateTestFlags)
 bool FCECoordinateTest::RunTest(const FString&)
 {
 	// Positive Z rotation turns clockwise seen from above: east becomes south.
@@ -110,7 +110,7 @@ bool FCECoordinateTest::RunTest(const FString&)
  * every collection (some baked meshes leave out part geometry), so the test
  * compares how often each convention matches.
  */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScolConventionTest, "CommonwealthEngine.World.StaticCollectionConvention", CoordinateTests::Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScolConventionTest, "CommonwealthEngine.World.StaticCollectionConvention", CoordinateTests::CoordinateTestFlags)
 bool FCEScolConventionTest::RunTest(const FString&)
 {
 	const FCEGameData::FSource Source = FCEGameData::FSource::FromCommandLineOrTestData();

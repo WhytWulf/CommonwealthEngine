@@ -10,13 +10,16 @@
 class UInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class UPostProcessComponent;
+class USkyLightComponent;
+class UTextureCube;
 class ULocalLightComponent;
 struct FCellRenderList;
 
 /**
  * One loaded interior cell: instanced meshes and lights built from the cell's
- * render list, plus the cell's look: directional ambient, fog and the image
- * space's eye adaptation and colour grading.
+ * render list, plus the cell's look: directional ambient (a sky light whose
+ * cubemap holds the six face colours, so screen-space AO darkens it), fog and
+ * the image space's eye adaptation and colour grading.
  *
  * Lighting mode (ce.Lighting): 0 = game-style (the cell's ambient light, no
  * dynamic GI, screen-space AO and reflections), 1 = Lumen (global
@@ -42,7 +45,7 @@ public:
 	int32 NumLights() const { return Lights.Num(); }
 
 private:
-	/** Cell ambient (material parameter collection), exposure, grading and fog. */
+	/** Cell ambient (sky light), exposure, grading and fog. */
 	void ApplyCellLook(const FCellRenderList& List);
 
 	UPROPERTY(VisibleAnywhere)
@@ -50,6 +53,12 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> Fog;
+
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<USkyLightComponent> Ambient;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextureCube> AmbientCube;
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UInstancedStaticMeshComponent>> MeshComponents;

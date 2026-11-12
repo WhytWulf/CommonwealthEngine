@@ -8,8 +8,8 @@
 
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "Materials/MaterialParameterCollection.h"
-#include "Materials/MaterialParameterCollectionInstance.h"
+#include "Components/SkyLightComponent.h"
+#include "Engine/TextureCube.h"
 #include "Components/PostProcessComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SpotLightComponent.h"
@@ -32,8 +32,12 @@ namespace
 		TEXT("Multiplier on the cell's directional ambient light."));
 	TAutoConsoleVariable<float> CVarLumenAmbientScale(TEXT("ce.LumenAmbientScale"), 0.25f,
 		TEXT("With ce.Lighting 1: how much of the cell's ambient to keep alongside Lumen's bounced light."));
-	TAutoConsoleVariable<int32> CVarAmbientSRGB(TEXT("ce.AmbientSRGB"), 0,
-		TEXT("How to read the cell's ambient and fog colour bytes: 0 = plain 0-1 values, 1 = sRGB (decoded to linear like light colours)."));
+	TAutoConsoleVariable<int32> CVarAmbientSRGB(TEXT("ce.AmbientSRGB"), 1,
+		TEXT("How to read the cell's ambient and fog colour bytes: 1 = sRGB, decoded to linear like light colours; 0 = plain 0-1 values (brighter, flatter)."));
+	TAutoConsoleVariable<float> CVarAmbientOcclusion(TEXT("ce.AmbientOcclusion"), 1.f,
+		TEXT("Screen-space ambient occlusion strength on the cell ambient (game-style lighting)."));
+	TAutoConsoleVariable<int32> CVarAllShadows(TEXT("ce.AllLightsCastShadows"), 0,
+		TEXT("1 = every light casts shadows, not just the ones the game flags (more shadows, more GPU time)."));
 	TAutoConsoleVariable<int32> CVarFog(TEXT("ce.Fog"), 1,
 		TEXT("Draw the cell's distance fog."));
 	TAutoConsoleVariable<int32> CVarLightFade(TEXT("ce.LightFade"), 1,
@@ -43,8 +47,6 @@ namespace
 	{
 		return CVarAmbientSRGB.GetValueOnGameThread() ? FLinearColor::FromSRGBColor(C) : FLinearColor(C.R / 255.f, C.G / 255.f, C.B / 255.f);
 	}
-
-	const TCHAR* FaceNames[] = { TEXT("AmbientXP"), TEXT("AmbientXN"), TEXT("AmbientYP"), TEXT("AmbientYN"), TEXT("AmbientZP"), TEXT("AmbientZN") };
 
 	// LIGH DATA flags.
 	constexpr uint32 LightNegative = 0x4;
@@ -63,6 +65,12 @@ ACECellActor::ACECellActor()
 	PostProcess = CreateDefaultSubobject<UPostProcessComponent>(TEXT("PostProcess"));
 	PostProcess->SetupAttachment(RootComponent);
 	PostProcess->bUnbound = true;
+	Ambient = CreateDefaultSubobject<USkyLightComponent>(TEXT("Ambient"));
+	Ambient->SetupAttachment(RootComponent);
+	Ambient->SetMobility(EComponentMobility::Movable);
+	Ambient->SourceType = SLS_SpecifiedCubemap;
+	Ambient->bLowerHemisphereIsBlack = false;
+	Ambient->bRealTimeCapture = false;
 	FPostProcessSettings& Settings = PostProcess->Settings;
 	Settings.bOverride_AutoExposureMethod = true;
 	Settings.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
@@ -97,7 +105,7 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 	FPostProcessSettings& S = PostProcess->Settings;
 	S.DynamicGlobalIlluminationMethod = bLumen ? EDynamicGlobalIlluminationMethod::Lumen : EDynamicGlobalIlluminationMethod::None;
 	S.ReflectionMethod = bLumen ? EReflectionMethod::Lumen : EReflectionMethod::ScreenSpace;
-	S.AmbientOcclusionIntensity = bLumen ? 0.f : 0.6f;
+	S.AmbientOcclusionIntensity = bLumen ? 0.f : FMath::Clamp(CVarAmbientOcclusion.GetValueOnGameThread(), 0.f, 1.f);
 	if (bLumen)
 	{
 		// Runtime-built meshes have no Lumen surface-cache cards, so light ray hits directly (console/command line can still override).
@@ -107,20 +115,34 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 		}
 	}
 
-	// Directional ambient: six face colours, mirrored into Unreal axes.
-	if (UMaterialParameterCollection* Collection = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/CEWorld/Materials/MPC_CE_Lighting.MPC_CE_Lighting")))
+	// Directional ambient: a sky light whose cubemap faces (+X, -X, +Y, -Y, +Z, -Z in Unreal axes) are the six
+	// face colours, so a surface facing a direction is lit mostly by that face's colour. Being sky light rather
+	// than emissive, screen-space AO darkens it in corners and crevices, as the game's AO does.
 	{
-		UMaterialParameterCollectionInstance* Instance = GetWorld()->GetParameterCollectionInstance(Collection);
 		const float Scale = CVarAmbientScale.GetValueOnGameThread() * (bLumen ? CVarLumenAmbientScale.GetValueOnGameThread() : 1.f);
+		FLinearColor Faces[FCellLighting::NumFaces];
 		for (int32 Face = 0; Face < FCellLighting::NumFaces; ++Face)
 		{
-			const FColor Color = L.bHasDirectionalAmbient ? L.DirectionalAmbient[Face] : L.Ambient;
-			Instance->SetVectorParameterValue(FaceNames[CEWorld::ToUnrealFace(Face)], CellColor(Color) * Scale);
+			Faces[CEWorld::ToUnrealFace(Face)] = CellColor(L.bHasDirectionalAmbient ? L.DirectionalAmbient[Face] : L.Ambient) * Scale;
 		}
-	}
-	else
-	{
-		UE_LOG(LogCEWorld, Error, TEXT("MPC_CE_Lighting missing - run Scripts\\CreateMaterials.ps1. Cells will have no ambient light."));
+		constexpr int32 Size = 4;
+		AmbientCube = UTextureCube::CreateTransient(Size, Size, PF_FloatRGBA, MakeUniqueObjectName(this, UTextureCube::StaticClass(), TEXT("CellAmbient")));
+		FTexture2DMipMap& Mip = AmbientCube->GetPlatformData()->Mips[0];
+		FFloat16Color* Texels = static_cast<FFloat16Color*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
+		for (int32 Face = 0; Face < FCellLighting::NumFaces; ++Face)
+		{
+			for (int32 i = 0; i < Size * Size; ++i)
+			{
+				Texels[Face * Size * Size + i] = FFloat16Color(Faces[Face]);
+			}
+		}
+		Mip.BulkData.Unlock();
+		AmbientCube->SRGB = false;
+		AmbientCube->UpdateResource();
+		Ambient->CubemapResolution = 16;
+		Ambient->SetCubemap(AmbientCube);
+		Ambient->SetIntensity(1.f);
+		Ambient->RecaptureSky();
 	}
 
 	// Eye adaptation: the game aims the average luminance at the image space's middle grey, keeping the
@@ -223,6 +245,7 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 
 	Start = FPlatformTime::Seconds();
 	TMap<UStaticMesh*, UInstancedStaticMeshComponent*> ByMesh;
+	int32 NumShadowLights = 0, NumSpotLights = 0;
 	for (const FCellRenderList::FItem& Item : List.Items)
 	{
 		FTransform World = CEWorld::ToUnrealTransform(Item.Placement);
@@ -275,7 +298,11 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 				Light->MaxDrawDistance = FadeEnd;
 				Light->MaxDistanceFadeRange = FadeRange;
 			}
-			Light->SetCastShadows((Item.Light.Flags & (LightShadowSpot | LightShadowHemi | LightShadowOmni)) != 0);
+			const bool bShadows = CVarAllShadows.GetValueOnGameThread() != 0
+				|| (Item.Light.Flags & (LightShadowSpot | LightShadowHemi | LightShadowOmni)) != 0;
+			Light->SetCastShadows(bShadows);
+			NumShadowLights += bShadows ? 1 : 0;
+			NumSpotLights += bSpot ? 1 : 0;
 			// Spot lights shine along the reference's forward (+Y in game space).
 			FTransform LightTransform = World;
 			if (bSpot)
@@ -310,6 +337,7 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 		}
 	}
 
+	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows)"), Lights.Num(), NumSpotLights, NumShadowLights);
 	UE_LOG(LogCEWorld, Log, TEXT("Cell %s (%s): %d refs -> %d items, %d markers; %d meshes built (%d failed), %d shapes, %d effect shapes skipped, ")
 		TEXT("%d materials (%d .bgsm missing), %d textures (%d missing, %d failed, %.0f MB); %d instances in %d components, %d lights. ")
 		TEXT("List %.2fs, parse %.2fs, build %.2fs, place %.2fs"),

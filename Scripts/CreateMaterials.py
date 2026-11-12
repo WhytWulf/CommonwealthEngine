@@ -10,9 +10,7 @@
 #   UVTransform (vector)          xy = UV offset, zw = UV scale
 #   AlphaThreshold (scalar)       masked variants: alpha test reference (0-1)
 #
-# Cell ambient comes from the MPC_CE_Lighting collection (AmbientXP, AmbientXN,
-# AmbientYP, AmbientYN, AmbientZP, AmbientZN: linear colours for surfaces facing
-# each Unreal axis). Emissive = base colour * ambient cube(pixel normal).
+# Cell ambient is a sky light set up by ACECellActor, not part of these materials.
 #
 # M_CE_Fog is the post-process distance fog (FogNear/FogFar in cm, FogPower,
 # FogMax, FogNearColor, FogFarColor).
@@ -78,9 +76,6 @@ def link(a, a_out, b, b_in):
         raise RuntimeError('connect %s.%s -> %s.%s failed' % (a.get_name(), a_out, b.get_name(), b_in))
 
 
-FACES = ['AmbientXP', 'AmbientXN', 'AmbientYP', 'AmbientYN', 'AmbientZP', 'AmbientZN']
-
-
 def fresh(name, cls, factory):
     path = '%s/%s' % (FOLDER, name)
     if unreal.load_asset(path) or EAL.does_asset_exist(path):
@@ -95,32 +90,6 @@ def save(asset):
     unreal.log('CreateMaterials: saved ' + path)
 
 
-def make_collection():
-    path = FOLDER + '/MPC_CE_Lighting'
-    c = unreal.load_asset(path)
-    if not c:
-        c = unreal.AssetToolsHelpers.get_asset_tools().create_asset('MPC_CE_Lighting', FOLDER, unreal.MaterialParameterCollection,
-                                                                    unreal.MaterialParameterCollectionFactoryNew())
-    existing = [str(p.get_editor_property('parameter_name')) for p in c.get_editor_property('vector_parameters')]
-    if existing != FACES:  # keep parameter ids stable once created
-        params = []
-        for name in FACES:
-            v = unreal.CollectionVectorParameter()
-            v.set_editor_property('parameter_name', name)
-            v.set_editor_property('default_value', unreal.LinearColor(0.02, 0.02, 0.02, 0))
-            params.append(v)
-        c.set_editor_property('vector_parameters', params)
-    save(c)
-    return c
-
-
-COLLECTION = make_collection()
-
-AMBIENT_CUBE = """float3 n = normalize(N);
-float3 w = n * n;
-return w.x * (n.x >= 0 ? XP.rgb : XN.rgb) + w.y * (n.y >= 0 ? YP.rgb : YN.rgb) + w.z * (n.z >= 0 ? ZP.rgb : ZN.rgb);"""
-
-
 def custom(m, x, y, code, inputs, output=unreal.CustomMaterialOutputType.CMOT_FLOAT3):
     node = expr(m, unreal.MaterialExpressionCustom, x, y, code=code, output_type=output)
     ins = []
@@ -130,17 +99,6 @@ def custom(m, x, y, code, inputs, output=unreal.CustomMaterialOutputType.CMOT_FL
         ins.append(ci)
     node.set_editor_property('inputs', ins)
     return node
-
-
-def ambient_cube(m, x, y):
-    cube = custom(m, x, y, AMBIENT_CUBE, ['N', 'XP', 'XN', 'YP', 'YN', 'ZP', 'ZN'])
-    normal = expr(m, unreal.MaterialExpressionPixelNormalWS, x - 300, y)
-    link(normal, '', cube, 'N')
-    for i, face in enumerate(FACES):
-        p = expr(m, unreal.MaterialExpressionCollectionParameter, x - 300, y + 100 + 80 * i, collection=COLLECTION)
-        p.set_editor_property('parameter_name', face)
-        link(p, '', cube, ['XP', 'XN', 'YP', 'YN', 'ZP', 'ZN'][i])
-    return cube
 
 
 def make(name, blend, two_sided):
@@ -182,11 +140,6 @@ def make(name, blend, two_sided):
     link(diffuse, 'RGB', base, 'A')
     link(vcolor, '', base, 'B')
     MEL.connect_material_property(base, '', unreal.MaterialProperty.MP_BASE_COLOR)
-    ambient = ambient_cube(m, -400, -1100)
-    emissive = expr(m, unreal.MaterialExpressionMultiply, -150, -800)
-    link(base, '', emissive, 'A')
-    link(ambient, '', emissive, 'B')
-    MEL.connect_material_property(emissive, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     MEL.connect_material_property(normal, 'RGB', unreal.MaterialProperty.MP_NORMAL)
     rough = expr(m, unreal.MaterialExpressionOneMinus, -300, 350)
     link(spec, 'G', rough, '')
