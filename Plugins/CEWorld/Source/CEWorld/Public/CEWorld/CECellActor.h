@@ -48,6 +48,9 @@ public:
 		bool bTeleport = false;
 		FFormKey TeleportDoor;
 		FPlacement Arrival;
+		/** An object that started opening or closing (for replication). */
+		FFormKey Toggled;
+		bool bNowOpen = false;
 	};
 
 	/**
@@ -55,6 +58,15 @@ public:
 	 * Direction opens or closes; a load door asks to travel. Server side.
 	 */
 	FActivation ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore);
+
+	/** Opens or closes a door or lid by reference (animated, or jumping straight to the end pose). False if it has no moving parts. */
+	bool SetDoorOpen(const FFormKey& Reference, bool bOpen, bool bAnimate);
+	/** Whether a door or lid is open (or opening); unset for objects without moving parts. */
+	TOptional<bool> IsDoorOpen(const FFormKey& Reference) const;
+	const FFormKey& GetCell() const { return LoadedCell; }
+
+	/** Removes the startup map's own lights and fog, which don't belong in a cell. */
+	static void ClearStartupLighting(UWorld* World);
 
 	/** Where a player entering the cell stands (feet): the COC marker, else the middle of the geometry. */
 	bool GetEntryPoint(FVector& OutLocation, FRotator& OutRotation) const;
@@ -138,6 +150,7 @@ private:
 		bool bReverse = false;
 	};
 	TArray<FAnimatedInstance> Animated;
+	FFormKey LoadedCell;
 
 	/** Doors, for activation: drawn ones by their mesh bounds, invisible load doors by a door-sized box. */
 	struct FDoorTarget

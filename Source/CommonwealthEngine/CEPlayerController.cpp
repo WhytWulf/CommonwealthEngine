@@ -3,6 +3,7 @@
 #include "CECharacter.h"
 #include "CEGameMode.h"
 #include "CEWorld/CECellActor.h"
+#include "CEGameState.h"
 #include "CENetConfig.h"
 #include "CommonwealthEngine.h"
 
@@ -149,6 +150,18 @@ void ACEPlayerController::TickNetTest()
 	if (NetTest == TEXT("client_reject"))
 	{
 		return; // handled when the Reject message arrives
+	}
+	if (NetTest == TEXT("client_door"))
+	{
+		// The host's cell loads here and the vault door the host opens opens here too.
+		const ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
+		const ACECellActor* Cell = State ? State->GetClientCell() : nullptr;
+		if (Cell && Cell->IsDoorOpen(FFormKey(TEXT("Fallout4.esm"), 0x001977)).Get(false))
+		{
+			Finish(TEXT("CLIENT"), Cell->GetCell() == FFormKey(TEXT("Fallout4.esm"), 0x0016D8),
+				FString::Printf(TEXT("loaded the host's cell %s and saw door 001977 open"), *Cell->GetCell().ToString()));
+		}
+		return;
 	}
 
 	// Remote player, scenario "client".

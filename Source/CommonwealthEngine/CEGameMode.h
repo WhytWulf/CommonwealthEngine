@@ -35,6 +35,9 @@ public:
 	virtual void Logout(AController* Exiting) override;
 	virtual void Tick(float DeltaSeconds) override;
 
+	/** Server: opens or closes a door or lid in the loaded cell, for everyone. */
+	bool SetDoorOpen(const FFormKey& Door, bool bOpen);
+
 	/** Server: activate along a player's view (E). Load doors move everyone to the destination cell. */
 	void Activate(APlayerController* Who, const FVector& Start, const FVector& Direction);
 
@@ -68,6 +71,7 @@ private:
 	FString NetTest;
 	double NetTestStart = 0;
 	bool bNetTestSawRemoteJoin = false;
+	double NetTestDoorTime = 0;
 
 	UPROPERTY(Transient)
 	TObjectPtr<ACECellActor> CellActor;

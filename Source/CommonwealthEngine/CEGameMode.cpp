@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameMode.h"
 #include "CEPlayerController.h"
+#include "CEGameState.h"
 #include "CENetConfig.h"
 #include "CommonwealthEngine.h"
 
@@ -51,6 +52,7 @@ public:
 ACEGameMode::ACEGameMode()
 {
 	PlayerControllerClass = ACEPlayerController::StaticClass();
+	GameStateClass = ACEGameState::StaticClass();
 	DefaultPawnClass = ACECharacter::StaticClass();
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.bTickEvenWhenPaused = true;
@@ -189,14 +191,7 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 
 bool ACEGameMode::SwitchToCell(const FFormKey& Cell, FString& OutError)
 {
-	// The startup map's own lighting and fog don't belong in an interior.
-	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
-	{
-		if (It->IsA<ALight>() || It->IsA<ASkyLight>() || It->IsA<AExponentialHeightFog>())
-		{
-			It->Destroy();
-		}
-	}
+	ACECellActor::ClearStartupLighting(GetWorld());
 	if (CellActor)
 	{
 		CellActor->Destroy();
@@ -209,6 +204,23 @@ bool ACEGameMode::SwitchToCell(const FFormKey& Cell, FString& OutError)
 		return false;
 	}
 	CellActor = NewCell;
+	if (ACEGameState* State = GetGameState<ACEGameState>())
+	{
+		State->SetCell(Cell); // clients load it too
+	}
+	return true;
+}
+
+bool ACEGameMode::SetDoorOpen(const FFormKey& Door, bool bOpen)
+{
+	if (!CellActor || !CellActor->SetDoorOpen(Door, bOpen, true))
+	{
+		return false;
+	}
+	if (ACEGameState* State = GetGameState<ACEGameState>())
+	{
+		State->SetDoor(Door, bOpen);
+	}
 	return true;
 }
 
@@ -298,6 +310,13 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		return;
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("Activate: %s"), *Result.Description);
+	if (!Result.Toggled.IsNull())
+	{
+		if (ACEGameState* State = GetGameState<ACEGameState>())
+		{
+			State->SetDoor(Result.Toggled, Result.bNowOpen);
+		}
+	}
 	if (Result.bTeleport)
 	{
 		FString Error;
@@ -500,6 +519,31 @@ void ACEGameMode::TickNetTest()
 			&& HostMirror->GetValue(Key).Get(-1) == 20 && HostMirror->GetLastChangedBy(Key) == 2)
 		{
 			Finish(true, TEXT("host mirror shows stage 20 by player 2 after the remote client left"));
+		}
+	}
+	else if (NetTest == TEXT("server_door"))
+	{
+		// Once the remote player has joined, open the first vault door (Vault111Cryo 001977); pass when
+		// that player has seen it open (they leave) and the door is still open here.
+		const FFormKey Door(TEXT("Fallout4.esm"), 0x001977);
+		if (!bNetTestSawRemoteJoin && Server->NumJoined() >= 2)
+		{
+			bNetTestSawRemoteJoin = true;
+			NetTestDoorTime = FPlatformTime::Seconds() + 1.0;
+		}
+		if (NetTestDoorTime > 0 && FPlatformTime::Seconds() > NetTestDoorTime)
+		{
+			NetTestDoorTime = 0;
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: opening %s"), *Door.ToString());
+			if (!SetDoorOpen(Door, true))
+			{
+				Finish(false, TEXT("no door to open (is -CECell=Vault111Cryo set?)"));
+				return;
+			}
+		}
+		if (bNetTestSawRemoteJoin && NetTestDoorTime == 0 && Server->NumJoined() == 1)
+		{
+			Finish(CellActor && CellActor->IsDoorOpen(Door).Get(false), TEXT("remote player joined and left; door open on the host"));
 		}
 	}
 	else if (NetTest == TEXT("server_reject"))

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CECoordinates.h"
+#include "Engine/ExponentialHeightFog.h"
+#include "Engine/SkyLight.h"
+#include "Engine/Light.h"
+#include "EngineUtils.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
@@ -286,6 +290,7 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 		return false;
 	}
 
+	LoadedCell = Cell;
 	double Start = FPlatformTime::Seconds();
 	const FDataVfs& Vfs = Data->GetVfs();
 	FCellRenderList List;
@@ -893,8 +898,51 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 	}
 	FAnimatedInstance& Instance = Animated[Index];
 	ToggleAnimated(Instance);
+	Result.Toggled = Instance.Reference;
+	Result.bNowOpen = Instance.bOpen;
 	Result.Description = FString::Printf(TEXT("%s %s"), Instance.bOpen ? TEXT("opening") : TEXT("closing"), *Instance.Reference.ToString());
 	return Result;
+}
+
+bool ACECellActor::SetDoorOpen(const FFormKey& Reference, bool bOpen, bool bAnimate)
+{
+	FAnimatedInstance* Instance = Animated.FindByPredicate([&](const FAnimatedInstance& A) { return A.Reference == Reference; });
+	if (!Instance)
+	{
+		return false;
+	}
+	if (Instance->bOpen != bOpen)
+	{
+		ToggleAnimated(*Instance);
+	}
+	if (!bAnimate && Instance->bPlaying)
+	{
+		// Jump to the end: open holds Open's last frame, closed is the rest pose.
+		const FNifSequence* Open = Instance->Model->FindSequence(TEXT("Open"));
+		Instance->bPlaying = false;
+		Instance->bReverse = false;
+		Instance->Pose = bOpen ? Open : nullptr;
+		Instance->Time = bOpen && Open ? Open->StopTime : 0.f;
+		PoseAnimated(*Instance);
+	}
+	return true;
+}
+
+TOptional<bool> ACECellActor::IsDoorOpen(const FFormKey& Reference) const
+{
+	const FAnimatedInstance* Instance = Animated.FindByPredicate([&](const FAnimatedInstance& A) { return A.Reference == Reference; });
+	return Instance ? TOptional<bool>(Instance->bOpen) : TOptional<bool>();
+}
+
+void ACECellActor::ClearStartupLighting(UWorld* World)
+{
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		if (It->IsA<ALight>() || It->IsA<ASkyLight>() || It->IsA<AExponentialHeightFog>())
+		{
+			It->Destroy();
+		}
+	}
 }
 
 void ACECellActor::Tick(float DeltaSeconds)
