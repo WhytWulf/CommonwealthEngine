@@ -23,6 +23,12 @@ struct CEDATA_API FNifShader
 	static constexpr uint32 Flags1Decal = 0x04000000;
 	static constexpr uint32 Flags1DynamicDecal = 0x08000000;
 
+	static constexpr uint32 Flags1PaletteColor = 0x00000010;
+	static constexpr uint32 Flags1PaletteAlpha = 0x00000020;
+	static constexpr uint32 Flags1Falloff = 0x00000040;
+	static constexpr uint32 Flags1SoftEffect = 0x40000000;
+	static constexpr uint32 Flags2EffectLighting = 0x40000000;
+
 	bool IsDecal() const { return (Flags1 & (Flags1Decal | Flags1DynamicDecal)) != 0; }
 	bool IsRefraction() const { return (Flags1 & Flags1Refraction) != 0; }
 
@@ -34,6 +40,27 @@ struct CEDATA_API FNifShader
 	bool bAlphaBlend = false;
 	bool bAlphaTest = false;
 	uint8 AlphaThreshold = 128;
+	/** NiAlphaProperty blend factors (6 = source alpha, 7 = inverse source alpha, 0 = one). */
+	uint8 SourceBlend = 6;
+	uint8 DestinationBlend = 7;
+
+	/** Inline BSEffectShaderProperty parameters (used when there is no .bgem). */
+	FString EffectTexture;
+	FString EffectPalette;
+	FLinearColor EffectColor = FLinearColor::White;
+	float EffectColorScale = 1.f;
+	float FalloffStartAngle = 1.f;
+	float FalloffStopAngle = 1.f;
+	float FalloffStartOpacity = 1.f;
+	float FalloffStopOpacity = 1.f;
+	/** 0-1: how much scene lighting affects the effect (used when Flags2EffectLighting is set). */
+	float EffectLightingInfluence = 0.f;
+	/** Texture addressing: 0 clamp U and V, 1 clamp U wrap V, 2 wrap U clamp V, 3 wrap both. */
+	uint8 EffectClampMode = 3;
+	/** Soft effects fade out over this depth (game units) where they meet geometry behind them. */
+	float EffectSoftDepth = 0.f;
+	/** The effect block was read to its last byte (layout check). */
+	bool bEffectBlockExact = false;
 	FVector2f UVOffset = FVector2f::ZeroVector;
 	FVector2f UVScale = FVector2f::UnitVector;
 };

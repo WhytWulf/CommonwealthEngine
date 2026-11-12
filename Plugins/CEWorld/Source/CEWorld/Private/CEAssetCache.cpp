@@ -32,13 +32,33 @@ namespace
 		bool bDecal = false;
 		bool bRefraction = false;
 		float AlphaThreshold = 0.5f;
+
+		// Effect (unlit) surfaces.
+		bool bEffect = false;
+		bool bAdditive = false;
+		bool bPaletteColor = false;
+		bool bPaletteAlpha = false;
+		bool bFalloff = false;
+		FString Palette;
+		FLinearColor Color = FLinearColor::White; // base colour times its scale; alpha = material alpha
+		FVector4f Falloff = FVector4f(1, 1, 1, 1); // start angle, stop angle, start opacity, stop opacity
+		float SoftDepth = 0.f; // game units; 0 = hard edges
+		float LightingInfluence = 0.f; // 0 = unlit glow, 1 = fully lit by the scene
+		bool bClampU = false;
+		bool bClampV = false;
 		FVector2f UVOffset = FVector2f::ZeroVector;
 		FVector2f UVScale = FVector2f::UnitVector;
 
 		FString Key() const
 		{
-			return FString::Printf(TEXT("%s|%s|%s|%d%d%d%d|%.3f|%g,%g,%g,%g"), *Diffuse, *Normal, *SmoothSpec,
+			FString K = FString::Printf(TEXT("%s|%s|%s|%d%d%d%d|%.3f|%g,%g,%g,%g"), *Diffuse, *Normal, *SmoothSpec,
 				bTwoSided, bAlphaTest, bAlphaBlend, bDecal, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y);
+			if (bEffect)
+			{
+				K += FString::Printf(TEXT("|fx%d%d%d%d|%s|%s|%s|%g"), bAdditive, bPaletteColor, bPaletteAlpha, bFalloff, *Palette,
+					*Color.ToString(), *Falloff.ToString(), SoftDepth) + FString::Printf(TEXT("|%g|%d%d"), LightingInfluence, bClampU, bClampV);
+			}
+			return K;
 		}
 	};
 
@@ -46,6 +66,12 @@ namespace
 
 	TAutoConsoleVariable<bool> CVarLogSurfaces(TEXT("ce.LogSurfaces"), false,
 		TEXT("Log every mesh shape's material file, textures and blend flags as meshes load."));
+	TAutoConsoleVariable<bool> CVarEffects(TEXT("ce.Effects"), true,
+		TEXT("Draw effect surfaces (glow cards, light cones, FX). Applies to newly loaded meshes."));
+	TAutoConsoleVariable<float> CVarEffectBrightness(TEXT("ce.EffectBrightness"), 1.f,
+		TEXT("Multiplier on effect surface brightness (1 = as authored, relative to the current exposure). Applies to newly loaded materials."));
+	TAutoConsoleVariable<int32> CVarDebugEffects(TEXT("ce.Debug.Effects"), 0,
+		TEXT("Debugging effect surfaces: 1 = ignore palettes, 2 = ignore vertex colours, 4 = show palette colour, 8 = show vertex colour."));
 	TAutoConsoleVariable<float> CVarDecalOffset(TEXT("ce.DecalOffset"), 0.15f,
 		TEXT("How far (cm) decal surfaces are lifted off the surface they sit on. Applies to newly loaded materials."));
 	TAutoConsoleVariable<bool> CVarNoNormalMaps(TEXT("ce.NoNormalMaps"), false,
@@ -131,6 +157,59 @@ namespace
 		return Texture;
 	}
 
+	/** Effect surface from its .bgem if there is one, else from the NIF's inline parameters. */
+	FSurface ResolveEffect(const FNifShader& Shader, const FEffectMaterialFile* Material)
+	{
+		FSurface S;
+		S.bEffect = true;
+		uint8 Destination;
+		if (Material)
+		{
+			S.Diffuse = Material->BaseTexture;
+			S.Palette = Material->GrayscaleTexture;
+			S.bTwoSided = Material->bTwoSided;
+			S.bAlphaBlend = Material->AlphaBlendMode != 0;
+			S.bRefraction = Material->bRefraction;
+			S.bPaletteColor = !Material->GrayscaleTexture.IsEmpty() && !Material->bGrayscaleToPaletteAlpha;
+			S.bPaletteAlpha = !Material->GrayscaleTexture.IsEmpty() && Material->bGrayscaleToPaletteAlpha;
+			S.bFalloff = Material->bFalloff;
+			S.Color = Material->BaseColor * Material->BaseColorScale;
+			S.Color.A = Material->Alpha;
+			S.Falloff = FVector4f(Material->FalloffStartAngle, Material->FalloffStopAngle, Material->FalloffStartOpacity, Material->FalloffStopOpacity);
+			S.SoftDepth = Material->bSoft ? Material->SoftDepth : 0.f;
+			S.LightingInfluence = Material->bEffectLighting ? FMath::Clamp(Material->LightingInfluence, 0.f, 1.f) : 0.f;
+			S.bClampU = !Material->bTileU;
+			S.bClampV = !Material->bTileV;
+			S.UVOffset = Material->UVOffset;
+			S.UVScale = Material->UVScale;
+			Destination = uint8(Material->DestinationBlend);
+		}
+		else
+		{
+			S.Diffuse = Shader.EffectTexture;
+			S.Palette = Shader.EffectPalette;
+			S.bTwoSided = Shader.bTwoSided;
+			S.bAlphaBlend = Shader.bAlphaBlend;
+			S.bRefraction = Shader.IsRefraction();
+			S.bPaletteColor = !S.Palette.IsEmpty() && (Shader.Flags1 & FNifShader::Flags1PaletteColor);
+			S.bPaletteAlpha = !S.Palette.IsEmpty() && (Shader.Flags1 & FNifShader::Flags1PaletteAlpha);
+			S.bFalloff = (Shader.Flags1 & FNifShader::Flags1Falloff) != 0;
+			S.Color = Shader.EffectColor * Shader.EffectColorScale;
+			S.Color.A = Shader.EffectColor.A;
+			S.Falloff = FVector4f(Shader.FalloffStartAngle, Shader.FalloffStopAngle, Shader.FalloffStartOpacity, Shader.FalloffStopOpacity);
+			S.SoftDepth = (Shader.Flags1 & FNifShader::Flags1SoftEffect) ? Shader.EffectSoftDepth : 0.f;
+			S.LightingInfluence = (Shader.Flags2 & FNifShader::Flags2EffectLighting) ? Shader.EffectLightingInfluence : 0.f;
+			S.bClampU = Shader.EffectClampMode == 0 || Shader.EffectClampMode == 1;
+			S.bClampV = Shader.EffectClampMode == 0 || Shader.EffectClampMode == 2;
+			S.UVOffset = Shader.UVOffset;
+			S.UVScale = Shader.UVScale;
+			Destination = Shader.DestinationBlend;
+		}
+		// Destination factor "one": light added on top (glows, light cones).
+		S.bAdditive = S.bAlphaBlend && Destination == 0;
+		return S;
+	}
+
 	FSurface ResolveSurface(const FNifShader& Shader, const FMaterialFile* Material)
 	{
 		FSurface S;
@@ -187,7 +266,9 @@ UMaterialInterface* UCEAssetCache::GetBaseMaterial(EVariant Variant)
 {
 	if (BaseMaterials.Num() == 0)
 	{
-		static const TCHAR* Names[] = { TEXT("M_CE_Opaque"), TEXT("M_CE_OpaqueTwoSided"), TEXT("M_CE_Masked"), TEXT("M_CE_MaskedTwoSided"), TEXT("M_CE_Translucent") };
+		static const TCHAR* Names[] = { TEXT("M_CE_Opaque"), TEXT("M_CE_OpaqueTwoSided"), TEXT("M_CE_Masked"), TEXT("M_CE_MaskedTwoSided"), TEXT("M_CE_Translucent"),
+			TEXT("M_CE_Effect"), TEXT("M_CE_EffectTwoSided"), TEXT("M_CE_EffectAdditive"), TEXT("M_CE_EffectAdditiveTwoSided") };
+		static_assert(UE_ARRAY_COUNT(Names) == int32(EVariant::Num));
 		for (const TCHAR* Name : Names)
 		{
 			UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *FString::Printf(TEXT("/CEWorld/Materials/%s.%s"), Name, Name));
@@ -232,14 +313,43 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 
 	// 2. Material files.
 	TMap<FString, TSharedPtr<FMaterialFile>> MaterialFiles;
+	TMap<FString, TSharedPtr<FEffectMaterialFile>> EffectFiles;
 	for (const FParsedMesh& M : Parsed)
 	{
 		for (const FNifShape& Shape : M.Nif.Shapes)
 		{
-			if (!Shape.Shader.bEffect && !Shape.Shader.MaterialPath.IsEmpty())
+			if (!Shape.Shader.MaterialPath.IsEmpty())
 			{
-				MaterialFiles.Add(Shape.Shader.MaterialPath);
+				if (Shape.Shader.bEffect)
+				{
+					EffectFiles.Add(Shape.Shader.MaterialPath);
+				}
+				else
+				{
+					MaterialFiles.Add(Shape.Shader.MaterialPath);
+				}
 			}
+		}
+	}
+	{
+		TArray<FString> Paths;
+		EffectFiles.GetKeys(Paths);
+		TArray<TSharedPtr<FEffectMaterialFile>> Results;
+		Results.SetNum(Paths.Num());
+		ParallelFor(Paths.Num(), [&](int32 i)
+		{
+			TArray64<uint8> Bytes;
+			FString Error;
+			TSharedPtr<FEffectMaterialFile> File = MakeShared<FEffectMaterialFile>();
+			if (Vfs.ReadFile(Paths[i], Bytes, Error) && CEData::ReadEffectMaterialFile(Bytes, *File, Error))
+			{
+				Results[i] = File;
+			}
+		});
+		for (int32 i = 0; i < Paths.Num(); ++i)
+		{
+			EffectFiles[Paths[i]] = Results[i];
+			Stats.MaterialFilesMissing += Results[i] ? 0 : 1;
 		}
 	}
 	{
@@ -279,15 +389,21 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 	{
 		for (const FNifShape& Shape : Parsed[m].Nif.Shapes)
 		{
+			if (Shape.Shader.bEffect)
+			{
+				const TSharedPtr<FEffectMaterialFile>* File = EffectFiles.Find(Shape.Shader.MaterialPath);
+				const FSurface Surface = ResolveEffect(Shape.Shader, File && File->IsValid() ? File->Get() : nullptr);
+				Surfaces[m].Add(Surface);
+				WantTexture(Surface.Diffuse, ETextureRole::Color);
+				WantTexture(Surface.Palette, ETextureRole::Color);
+				continue;
+			}
 			const TSharedPtr<FMaterialFile>* File = MaterialFiles.Find(Shape.Shader.MaterialPath);
 			const FSurface Surface = ResolveSurface(Shape.Shader, File && File->IsValid() ? File->Get() : nullptr);
 			Surfaces[m].Add(Surface);
-			if (!Shape.Shader.bEffect)
-			{
-				WantTexture(Surface.Diffuse, ETextureRole::Color);
-				WantTexture(Surface.Normal, ETextureRole::Normal);
-				WantTexture(Surface.SmoothSpec, ETextureRole::Linear);
-			}
+			WantTexture(Surface.Diffuse, ETextureRole::Color);
+			WantTexture(Surface.Normal, ETextureRole::Normal);
+			WantTexture(Surface.SmoothSpec, ETextureRole::Linear);
 		}
 	}
 	TArray<FString> TexturePaths;
@@ -343,7 +459,10 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 			return *Found;
 		}
 		// Blended decals draw blended (soft edges) even when they also alpha-test.
-		const EVariant Variant = Surface.bDecal && Surface.bAlphaBlend ? EVariant::Translucent
+		const EVariant Variant = Surface.bEffect
+			? (Surface.bAdditive ? (Surface.bTwoSided ? EVariant::EffectAdditiveTwoSided : EVariant::EffectAdditive)
+				: (Surface.bTwoSided ? EVariant::EffectTwoSided : EVariant::Effect))
+			: Surface.bDecal && Surface.bAlphaBlend ? EVariant::Translucent
 			: Surface.bAlphaTest
 			? (Surface.bTwoSided ? EVariant::MaskedTwoSided : EVariant::Masked)
 			: Surface.bAlphaBlend ? EVariant::Translucent
@@ -356,6 +475,20 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold);
 		// Decals lie on the surface they mark; lift them a little along the normal so they don't flicker against it.
 		Mid->SetScalarParameterValue(TEXT("DecalOffset"), Surface.bDecal ? CVarDecalOffset.GetValueOnGameThread() : 0.f);
+		if (Surface.bEffect)
+		{
+			if (UTexture2D* T = FindTexture(Surface.Palette)) Mid->SetTextureParameterValue(TEXT("Palette"), T);
+			Mid->SetVectorParameterValue(TEXT("EffectColor"), Surface.Color);
+			Mid->SetScalarParameterValue(TEXT("LightingInfluence"), Surface.LightingInfluence);
+			Mid->SetVectorParameterValue(TEXT("UVClamp"), FLinearColor(Surface.bClampU, Surface.bClampV, 0, 0));
+			Mid->SetScalarParameterValue(TEXT("SoftDepth"), float(Surface.SoftDepth * CEWorld::UnitsToCm));
+			Mid->SetVectorParameterValue(TEXT("Falloff"), FLinearColor(Surface.Falloff.X, Surface.Falloff.Y, Surface.Falloff.Z, Surface.Falloff.W));
+			Mid->SetVectorParameterValue(TEXT("EffectFlags"), FLinearColor(Surface.bPaletteColor, Surface.bPaletteAlpha, Surface.bFalloff,
+				CVarEffectBrightness.GetValueOnGameThread()));
+			const int32 Debug = CVarDebugEffects.GetValueOnGameThread();
+			Mid->SetVectorParameterValue(TEXT("EffectDebug"), FLinearColor((Debug & 1) ? 1.f : 0.f, (Debug & 2) ? 1.f : 0.f, 0.f,
+				(Debug & 8) ? 2.f : (Debug & 4) ? 1.f : 0.f));
+		}
 		Materials.Add(Key, Mid);
 		++Stats.Materials;
 		return Mid;
@@ -385,8 +518,12 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		for (int32 s = 0; s < M.Nif.Shapes.Num(); ++s)
 		{
 			const FNifShape& Shape = M.Nif.Shapes[s];
-			if (Shape.Shader.bEffect)
+			if (Shape.Shader.bEffect && (!CVarEffects.GetValueOnGameThread() || Surfaces[m][s].Diffuse.IsEmpty()))
 			{
+				if (CVarLogSurfaces.GetValueOnGameThread())
+				{
+					UE_LOG(LogCEWorld, Log, TEXT("Effect skipped %s [%s] mat=%s (no base texture) f1=%08x"), *M.Path, *Shape.Name, *Shape.Shader.MaterialPath, Shape.Shader.Flags1);
+				}
 				++Stats.EffectShapesSkipped;
 				continue;
 			}
@@ -396,13 +533,19 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 				continue;
 			}
 			Stats.DecalShapes += Surfaces[m][s].bDecal ? 1 : 0;
+			Stats.EffectShapes += Shape.Shader.bEffect ? 1 : 0;
 			++Stats.Shapes;
 			if (CVarLogSurfaces.GetValueOnGameThread())
 			{
 				const FSurface& Sf = Surfaces[m][s];
-				UE_LOG(LogCEWorld, Log, TEXT("Surface %s [%s] mat=%s diffuse=%s test=%d blend=%d two=%d vc=%d colors=%d f1=%08x f2=%08x"),
+				const FString Effect = Sf.bEffect
+					? FString::Printf(TEXT(" EFFECT add=%d palette=%s pc=%d pa=%d falloff=%d %s color=%s soft=%g lit=%g clamp=%d%d"), Sf.bAdditive, *Sf.Palette,
+						Sf.bPaletteColor, Sf.bPaletteAlpha, Sf.bFalloff, *Sf.Falloff.ToString(), *Sf.Color.ToString(), Sf.SoftDepth,
+						Sf.LightingInfluence, Sf.bClampU, Sf.bClampV)
+					: FString();
+				UE_LOG(LogCEWorld, Log, TEXT("Surface %s [%s] mat=%s diffuse=%s test=%d blend=%d two=%d vc=%d colors=%d f1=%08x f2=%08x%s"),
 					*M.Path, *Shape.Name, *Shape.Shader.MaterialPath, *Sf.Diffuse, Sf.bAlphaTest, Sf.bAlphaBlend, Sf.bTwoSided,
-					Shape.Shader.bVertexColors, Shape.Colors.Num() > 0, Shape.Shader.Flags1, Shape.Shader.Flags2);
+					Shape.Shader.bVertexColors, Shape.Colors.Num() > 0, Shape.Shader.Flags1, Shape.Shader.Flags2, *Effect);
 			}
 			const FName Slot(*FString::Printf(TEXT("S%d"), s));
 			const FPolygonGroupID Group = Description.CreatePolygonGroup();

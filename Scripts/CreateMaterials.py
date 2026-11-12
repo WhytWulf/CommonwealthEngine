@@ -102,16 +102,8 @@ def custom(m, x, y, code, inputs, output=unreal.CustomMaterialOutputType.CMOT_FL
     return node
 
 
-def make(name, blend, two_sided):
-    m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
-    m.set_editor_property('blend_mode', blend)
-    m.set_editor_property('two_sided', two_sided)
-    m.set_editor_property('used_with_instanced_static_meshes', True)
-    m.set_editor_property('used_with_static_lighting', False)
-    if blend == unreal.BlendMode.BLEND_TRANSLUCENT:
-        m.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
-
-    # UV = TexCoord0 * scale + offset
+def uv_chain(m):
+    """UV = TexCoord0 * scale + offset (UVTransform = offset.xy, scale.zw)."""
     uv = expr(m, unreal.MaterialExpressionTextureCoordinate, -1400, 0)
     xform = expr(m, unreal.MaterialExpressionVectorParameter, -1400, 200, parameter_name='UVTransform',
                  default_value=unreal.LinearColor(0, 0, 1, 1))
@@ -126,6 +118,19 @@ def make(name, blend, two_sided):
     final_uv = expr(m, unreal.MaterialExpressionAdd, -850, 0)
     link(scaled, '', final_uv, 'A')
     link(offset, '', final_uv, 'B')
+    return final_uv
+
+
+def make(name, blend, two_sided):
+    m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('blend_mode', blend)
+    m.set_editor_property('two_sided', two_sided)
+    m.set_editor_property('used_with_instanced_static_meshes', True)
+    m.set_editor_property('used_with_static_lighting', False)
+    if blend == unreal.BlendMode.BLEND_TRANSLUCENT:
+        m.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
+
+    final_uv = uv_chain(m)
 
     diffuse = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, -300, parameter_name='Diffuse',
                    texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
@@ -183,6 +188,130 @@ float3 c = lerp(NearColor.rgb, FarColor.rgb, t);
 return lerp(Scene.rgb, c, f);"""
 
 
+# Effect surfaces: glow plus, per surface, a share lit by the scene (lighting influence); colour from the base texture or its palette remap, times base colour and vertex
+# colour; opacity optionally faded by view angle (falloff angles are cosines, start = facing).
+EFFECT = """float3 c = lerp(Tex.rgb, Pal.rgb, Flags.x * (1 - Dbg.x));
+// A palette alpha already includes the fade (it's the lookup's U); otherwise fade here.
+float a = Flags.y * (1 - Dbg.x) > 0.5 ? Pal.a : Tex.a * Color.a * VC.a;
+c *= Color.rgb * lerp(VC.rgb, 1, Dbg.y) * Flags.w;
+if (Dbg.w > 0.5) return float4(Dbg.w > 1.5 ? VC.rgb : Pal.rgb, 1);
+if (Flags.z > 0.5)
+{
+    float ndv = abs(dot(normalize(N), normalize(V)));
+    float range = Fall.x - Fall.y;
+    float t = abs(range) > 1e-4 ? saturate((ndv - Fall.y) / range) : 1.0;
+    a *= lerp(Fall.w, Fall.z, t);
+}
+// Soft effects fade out where they meet the geometry behind them.
+if (Soft > 0) a *= saturate((SceneZ - PixelZ) / Soft);
+return float4(c, saturate(a));"""
+
+
+def make_effect(name, additive, two_sided):
+    m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_ADDITIVE if additive else unreal.BlendMode.BLEND_TRANSLUCENT)
+    # Lit, so the lighting-influence share responds to the room (cheap per-vertex volume lighting).
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+    m.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_NON_DIRECTIONAL)
+    m.set_editor_property('two_sided', two_sided)
+    m.set_editor_property('used_with_instanced_static_meshes', True)
+    m.set_editor_property('used_with_static_lighting', False)
+    # Clamped texture addressing (effect cards): keep UVs inside the texture on clamped axes.
+    uv_raw = uv_chain(m)
+    final_uv = custom(m, -700, 0, 'return lerp(UV, clamp(UV, 0.002, 0.998), Clamp.xy);', ['UV', 'Clamp'],
+                      output=unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+    link(uv_raw, '', final_uv, 'UV')
+    link(expr(m, unreal.MaterialExpressionVectorParameter, -900, 300, parameter_name='UVClamp',
+              default_value=unreal.LinearColor(0, 0, 0, 0)), '', final_uv, 'Clamp')
+    tex = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, -300, parameter_name='Diffuse',
+               texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+    link(final_uv, '', tex, 'UVs')
+    color = expr(m, unreal.MaterialExpressionVectorParameter, 0, 300, parameter_name='EffectColor',
+                 default_value=unreal.LinearColor(1, 1, 1, 1))
+    vcolor = expr(m, unreal.MaterialExpressionVertexColor, -150, 200)
+    # Palette (greyscale-to-palette) lookup, 2D: V = the base texture's grey value, U = the fade amount
+    # (material alpha x vertex alpha). Read off the game's gradient textures: colour and alpha rise down the
+    # rows, and fade gradients run from transparent in the first column to opaque in the last.
+    fade = expr(m, unreal.MaterialExpressionMultiply, -400, 50)
+    link(color, 'A', fade, 'A')
+    link(vcolor, 'A', fade, 'B')
+    red = expr(m, unreal.MaterialExpressionComponentMask, -400, -100, r=True, g=False, b=False, a=False)
+    link(tex, 'RGB', red, '')
+    pal_uv = expr(m, unreal.MaterialExpressionAppendVector, -250, -50)
+    link(fade, '', pal_uv, 'A')
+    link(red, '', pal_uv, 'B')
+    pal = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -100, 0, parameter_name='Palette',
+               texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+    link(pal_uv, '', pal, 'UVs')
+    tex4 = expr(m, unreal.MaterialExpressionAppendVector, -250, -350)
+    link(tex, 'RGB', tex4, 'A')
+    link(tex, 'A', tex4, 'B')
+    pal4 = expr(m, unreal.MaterialExpressionAppendVector, 50, 0)
+    link(pal, 'RGB', pal4, 'A')
+    link(pal, 'A', pal4, 'B')
+
+    node = custom(m, 300, -200, EFFECT, ['Tex', 'Pal', 'VC', 'Color', 'Fall', 'Flags', 'N', 'V', 'Dbg', 'Soft', 'SceneZ', 'PixelZ'],
+                  output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    link(tex4, '', node, 'Tex')
+    link(pal4, '', node, 'Pal')
+    # Vector outputs default to RGB (float3); the HLSL needs float4s.
+    vc_rgb = expr(m, unreal.MaterialExpressionComponentMask, 0, 150, r=True, g=True, b=True, a=False)
+    link(vcolor, '', vc_rgb, '')
+    vc4 = expr(m, unreal.MaterialExpressionAppendVector, 150, 200)
+    link(vc_rgb, '', vc4, 'A')
+    link(vcolor, 'A', vc4, 'B')
+    link(vc4, '', node, 'VC')
+    link(color, 'RGBA', node, 'Color')
+    link(expr(m, unreal.MaterialExpressionVectorParameter, 0, 450, parameter_name='Falloff',
+              default_value=unreal.LinearColor(1, 1, 1, 1)), 'RGBA', node, 'Fall')
+    link(expr(m, unreal.MaterialExpressionVectorParameter, 0, 600, parameter_name='EffectFlags',
+              default_value=unreal.LinearColor(0, 0, 0, 1)), 'RGBA', node, 'Flags')
+    link(expr(m, unreal.MaterialExpressionVertexNormalWS, 0, 750), '', node, 'N')
+    link(expr(m, unreal.MaterialExpressionCameraVectorWS, 0, 850), '', node, 'V')
+    # Debugging (ce.Debug.Effects): x = no palette, y = no vertex colour, w = 1 show palette / 2 show vertex colour.
+    link(expr(m, unreal.MaterialExpressionVectorParameter, 0, 950, parameter_name='EffectDebug',
+              default_value=unreal.LinearColor(0, 0, 0, 0)), 'RGBA', node, 'Dbg')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, 0, 1050, parameter_name='SoftDepth', default_value=0.0), '', node, 'Soft')
+    link(expr(m, unreal.MaterialExpressionSceneDepth, 0, 1150), '', node, 'SceneZ')
+    link(expr(m, unreal.MaterialExpressionPixelDepth, 0, 1250), '', node, 'PixelZ')
+
+    rgb = expr(m, unreal.MaterialExpressionComponentMask, 600, -200, r=True, g=True, b=True, a=False)
+    alpha = expr(m, unreal.MaterialExpressionComponentMask, 600, 0, r=False, g=False, b=False, a=True)
+    link(node, '', rgb, '')
+    link(node, '', alpha, '')
+    light = rgb
+    if additive:
+        light = expr(m, unreal.MaterialExpressionMultiply, 750, -200)
+        link(rgb, '', light, 'A')
+        link(alpha, '', light, 'B')
+    else:
+        MEL.connect_material_property(alpha, '', unreal.MaterialProperty.MP_OPACITY)
+    # Split by lighting influence: the lit share becomes base colour (lit like any surface), the rest glows.
+    influence = expr(m, unreal.MaterialExpressionScalarParameter, 750, 150, parameter_name='LightingInfluence', default_value=0.0)
+    lit = expr(m, unreal.MaterialExpressionMultiply, 900, -50)
+    link(light, '', lit, 'A')
+    link(influence, '', lit, 'B')
+    MEL.connect_material_property(lit, '', unreal.MaterialProperty.MP_BASE_COLOR)
+    unlit_share = expr(m, unreal.MaterialExpressionOneMinus, 900, 150)
+    link(influence, '', unlit_share, '')
+    glow = expr(m, unreal.MaterialExpressionMultiply, 1050, -200)
+    link(light, '', glow, 'A')
+    link(unlit_share, '', glow, 'B')
+    # The glow is authored for display brightness: undo the current exposure so it looks the same in dark and bright cells.
+    exposure = expr(m, unreal.MaterialExpressionEyeAdaptation, 1050, 0)
+    inverse = expr(m, unreal.MaterialExpressionDivide, 1200, -200)
+    link(glow, '', inverse, 'A')
+    link(exposure, '', inverse, 'B')
+    MEL.connect_material_property(inverse, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    # Matte: no highlights on mist and glow cards.
+    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, 1050, 300, r=0.0), '', unreal.MaterialProperty.MP_SPECULAR)
+    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, 1050, 400, r=1.0), '', unreal.MaterialProperty.MP_ROUGHNESS)
+
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 def make_fog():
     m = fresh('M_CE_Fog', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('material_domain', unreal.MaterialDomain.MD_POST_PROCESS)
@@ -212,5 +341,9 @@ make('M_CE_OpaqueTwoSided', B.BLEND_OPAQUE, True)
 make('M_CE_Masked', B.BLEND_MASKED, False)
 make('M_CE_MaskedTwoSided', B.BLEND_MASKED, True)
 make('M_CE_Translucent', B.BLEND_TRANSLUCENT, False)
+make_effect('M_CE_Effect', False, False)
+make_effect('M_CE_EffectTwoSided', False, True)
+make_effect('M_CE_EffectAdditive', True, False)
+make_effect('M_CE_EffectAdditiveTwoSided', True, True)
 make_fog()
 unreal.log('CreateMaterials: done')

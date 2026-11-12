@@ -33,7 +33,54 @@ struct CEDATA_API FMaterialFile
 	FString Glow;
 };
 
+/**
+ * Effect material file (.bgem): unlit, usually blended surfaces such as glow
+ * cards, screens, light cones and FX. Layout per public community
+ * documentation; checked against the user's real files (see the RealData test).
+ */
+struct CEDATA_API FEffectMaterialFile
+{
+	uint32 Version = 0;
+	bool bTileU = true;
+	bool bTileV = true;
+	FVector2f UVOffset = FVector2f::ZeroVector;
+	FVector2f UVScale = FVector2f::UnitVector;
+	float Alpha = 1.f;
+	uint8 AlphaBlendMode = 0;
+	/** D3D-style blend factors (as stored). */
+	uint32 SourceBlend = 0;
+	uint32 DestinationBlend = 0;
+	bool bAlphaTest = false;
+	uint8 AlphaTestRef = 128;
+	bool bZWrite = false;
+	bool bTwoSided = false;
+	bool bDecal = false;
+	bool bRefraction = false;
+
+	FString BaseTexture;
+	FString GrayscaleTexture;
+	FString NormalTexture;
+
+	bool bEffectLighting = false;
+	bool bFalloff = false;
+	bool bFalloffColor = false;
+	bool bGrayscaleToPaletteAlpha = false;
+	bool bSoft = false;
+	FLinearColor BaseColor = FLinearColor::White;
+	float BaseColorScale = 1.f;
+	float FalloffStartAngle = 1.f;
+	float FalloffStopAngle = 1.f;
+	float FalloffStartOpacity = 1.f;
+	float FalloffStopOpacity = 1.f;
+	float LightingInfluence = 0.f;
+	float SoftDepth = 100.f;
+
+	/** Bytes left after the fields this reader knows (0 for a fully understood file). */
+	int64 UnreadBytes = 0;
+};
+
 namespace CEData
 {
 	CEDATA_API bool ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out, FString& OutError);
+	CEDATA_API bool ReadEffectMaterialFile(TConstArrayView64<uint8> Bytes, FEffectMaterialFile& Out, FString& OutError);
 }

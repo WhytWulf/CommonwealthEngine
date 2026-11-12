@@ -41,6 +41,20 @@ namespace
 		TEXT("1 = every light casts shadows, not just the ones the game flags (more shadows, more GPU time)."));
 	TAutoConsoleVariable<int32> CVarDebugMeshes(TEXT("ce.Debug.Meshes"), 0,
 		TEXT("Debugging: 0 = normal; 1 = cell meshes with the engine default material; 2 = an engine cube with the default material in place of every mesh."));
+	TAutoConsoleVariable<FString> CVarDebugSkipMeshes(TEXT("ce.Debug.SkipMeshes"), TEXT(""),
+		TEXT("Debugging: comma-separated substrings; meshes whose path contains any of them aren't placed."));
+	bool IsSkippedForDebugging(const FString& MeshPath)
+	{
+		const FString List = CVarDebugSkipMeshes.GetValueOnGameThread();
+		if (List.IsEmpty())
+		{
+			return false;
+		}
+		TArray<FString> Parts;
+		List.ParseIntoArray(Parts, TEXT(","));
+		return Parts.ContainsByPredicate([&](const FString& P) { return MeshPath.Contains(P.TrimStartAndEnd()); });
+	}
+
 	TAutoConsoleVariable<int32> CVarDebugMaxLights(TEXT("ce.Debug.MaxLights"), -1,
 		TEXT("Debugging: create at most this many of the cell's lights (-1 = all)."));
 	TAutoConsoleVariable<int32> CVarFog(TEXT("ce.Fog"), 1,
@@ -245,7 +259,7 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 	TArray<FString> MeshPaths;
 	for (const FCellRenderList::FItem& Item : List.Items)
 	{
-		if (!Item.MeshPath.IsEmpty()) MeshPaths.Add(Item.MeshPath);
+		if (!Item.MeshPath.IsEmpty() && !IsSkippedForDebugging(Item.MeshPath)) MeshPaths.Add(Item.MeshPath);
 	}
 	UCEAssetCache* Cache = Subsystem->GetAssetCache();
 	ApplyCellLook(List);
@@ -272,7 +286,7 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 			++NumBadTransforms;
 			continue;
 		}
-		if (UStaticMesh* Mesh = Item.MeshPath.IsEmpty() ? nullptr : Cache->FindMesh(Item.MeshPath))
+		if (UStaticMesh* Mesh = Item.MeshPath.IsEmpty() || IsSkippedForDebugging(Item.MeshPath) ? nullptr : Cache->FindMesh(Item.MeshPath))
 		{
 			UInstancedStaticMeshComponent*& Component = ByMesh.FindOrAdd(Mesh);
 			if (!Component)
@@ -368,11 +382,11 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 
 	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows); %d items skipped for non-finite or zero-scale placement; %d non-finite vertices; %d decal shapes, %d refraction shapes skipped"),
 		Lights.Num(), NumSpotLights, NumShadowLights, NumBadTransforms, LoadStats.NonFiniteVertices, LoadStats.DecalShapes, LoadStats.RefractionShapesSkipped);
-	UE_LOG(LogCEWorld, Log, TEXT("Cell %s (%s): %d refs -> %d items, %d markers; %d meshes built (%d failed), %d shapes, %d effect shapes skipped, ")
-		TEXT("%d materials (%d .bgsm missing), %d textures (%d missing, %d failed, %.0f MB); %d instances in %d components, %d lights. ")
+	UE_LOG(LogCEWorld, Log, TEXT("Cell %s (%s): %d refs -> %d items, %d markers; %d meshes built (%d failed), %d shapes (%d effect), %d effect shapes skipped, ")
+		TEXT("%d materials (%d material files missing), %d textures (%d missing, %d failed, %.0f MB); %d instances in %d components, %d lights. ")
 		TEXT("List %.2fs, parse %.2fs, build %.2fs, place %.2fs"),
 		*List.Cell.EditorId, *Cell.ToString(), List.NumReferences, List.Items.Num(), List.Markers.Num(),
-		LoadStats.MeshesBuilt, LoadStats.MeshesFailed, LoadStats.Shapes, LoadStats.EffectShapesSkipped,
+		LoadStats.MeshesBuilt, LoadStats.MeshesFailed, LoadStats.Shapes, LoadStats.EffectShapes, LoadStats.EffectShapesSkipped,
 		LoadStats.Materials, LoadStats.MaterialFilesMissing, LoadStats.Textures, LoadStats.TexturesMissing, LoadStats.TexturesFailed,
 		LoadStats.TextureBytes / (1024.0 * 1024.0), InstanceCount, MeshComponents.Num(), Lights.Num(),
 		ListTime, LoadStats.ParseSeconds, LoadStats.BuildSeconds, FPlatformTime::Seconds() - Start);

@@ -427,8 +427,38 @@ namespace
 			FNifReader R(Bytes, B.Offset, B.Offset + B.Size);
 			if (B.Type == TEXT("BSEffectShaderProperty"))
 			{
+				// Fallout 4 layout (nif.xml, BSVER 130).
 				Shader.bEffect = true;
-				Shader.MaterialPath = CEData::MaterialDataPath(ReadObjectNet(R));
+				const FString Name = ReadObjectNet(R);
+				if (Name.EndsWith(TEXT(".bgem"), ESearchCase::IgnoreCase))
+				{
+					Shader.MaterialPath = CEData::MaterialDataPath(Name);
+				}
+				Shader.Flags1 = R.Get<uint32>();
+				Shader.Flags2 = R.Get<uint32>();
+				Shader.UVOffset.X = R.Get<float>(); Shader.UVOffset.Y = R.Get<float>();
+				Shader.UVScale.X = R.Get<float>(); Shader.UVScale.Y = R.Get<float>();
+				Shader.EffectTexture = CEData::TextureDataPath(R.SizedString());
+				Shader.EffectClampMode = R.Get<uint8>();
+				Shader.EffectLightingInfluence = R.Get<uint8>() / 255.f;
+				R.Get<uint8>(); // environment map min LOD
+				R.Get<uint8>(); // unknown
+				Shader.FalloffStartAngle = R.Get<float>();
+				Shader.FalloffStopAngle = R.Get<float>();
+				Shader.FalloffStartOpacity = R.Get<float>();
+				Shader.FalloffStopOpacity = R.Get<float>();
+				Shader.EffectColor.R = R.Get<float>(); Shader.EffectColor.G = R.Get<float>();
+				Shader.EffectColor.B = R.Get<float>(); Shader.EffectColor.A = R.Get<float>();
+				Shader.EffectColorScale = R.Get<float>();
+				Shader.EffectSoftDepth = R.Get<float>();
+				Shader.EffectPalette = CEData::TextureDataPath(R.SizedString());
+				R.SizedString(); // environment map
+				R.SizedString(); // normal map
+				R.SizedString(); // environment mask
+				R.Get<float>();  // environment map scale
+				Shader.bEffectBlockExact = R.Ok() && R.Tell() == B.Offset + B.Size;
+				Shader.bTwoSided = (Shader.Flags2 & SLSF2_DoubleSided) != 0;
+				Shader.bVertexColors = (Shader.Flags2 & SLSF2_VertexColors) != 0;
 				return;
 			}
 			if (B.Type != TEXT("BSLightingShaderProperty"))
@@ -481,6 +511,8 @@ namespace
 			if (R.Ok())
 			{
 				Shader.bAlphaBlend = (Flags & 0x1) != 0;
+				Shader.SourceBlend = uint8((Flags >> 1) & 0xF);
+				Shader.DestinationBlend = uint8((Flags >> 5) & 0xF);
 				Shader.bAlphaTest = (Flags & 0x200) != 0;
 				Shader.AlphaThreshold = Threshold;
 			}

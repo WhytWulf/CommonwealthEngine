@@ -103,6 +103,39 @@ namespace CEDataTest
 			return AddBlock(TEXT("BSLightingShaderProperty"), MoveTemp(B));
 		}
 
+		struct FEffect
+		{
+			FString Material;
+			uint32 Flags1 = 0x80000000;
+			uint32 Flags2 = 0x20;
+			FString Texture;
+			FString Palette;
+			float Falloff[4] = { 1, 1, 1, 1 };
+			FLinearColor Color = FLinearColor::White;
+			float ColorScale = 1.f;
+			uint8 ClampMode = 3;
+			uint8 LightingInfluence = 0;
+		};
+
+		int32 EffectShader(const FEffect& E)
+		{
+			TArray<uint8> B;
+			ObjectNet(B, E.Material);
+			Put<uint32>(B, E.Flags1);
+			Put<uint32>(B, E.Flags2);
+			Put<float>(B, 0.f); Put<float>(B, 0.f); Put<float>(B, 1.f); Put<float>(B, 1.f);
+			Sized(B, E.Texture);
+			Put<uint8>(B, E.ClampMode); Put<uint8>(B, E.LightingInfluence); Put<uint8>(B, 0); Put<uint8>(B, 0);
+			for (float F : E.Falloff) Put<float>(B, F);
+			Put<float>(B, E.Color.R); Put<float>(B, E.Color.G); Put<float>(B, E.Color.B); Put<float>(B, E.Color.A);
+			Put<float>(B, E.ColorScale);
+			Put<float>(B, 100.f); // soft depth
+			Sized(B, E.Palette);
+			Sized(B, FString()); Sized(B, FString()); Sized(B, FString());
+			Put<float>(B, 1.f);
+			return AddBlock(TEXT("BSEffectShaderProperty"), MoveTemp(B));
+		}
+
 		int32 TextureSet(const TArray<FString>& Paths)
 		{
 			TArray<uint8> B;
@@ -165,6 +198,12 @@ namespace CEDataTest
 		};
 
 		template <typename T> static void Put(TArray<uint8>& B, T V) { const int32 At = B.AddUninitialized(sizeof(T)); FMemory::Memcpy(B.GetData() + At, &V, sizeof(T)); }
+
+		static void Sized(TArray<uint8>& B, const FString& S)
+		{
+			Put<uint32>(B, S.Len());
+			B.Append(reinterpret_cast<const uint8*>(TCHAR_TO_ANSI(*S)), S.Len());
+		}
 
 		void ObjectNet(TArray<uint8>& B, const FString& Name)
 		{

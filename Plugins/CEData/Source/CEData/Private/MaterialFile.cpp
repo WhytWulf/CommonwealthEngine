@@ -19,6 +19,7 @@ namespace
 			return V;
 		}
 		bool Bool() { return Get<uint8>() != 0; }
+		int64 Remaining() const { return Bytes.Num() - Pos; }
 		FString String()
 		{
 			const uint32 N = Get<uint32>();
@@ -103,5 +104,95 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 		OutError = FString::Printf(TEXT("truncated BGSM (version %u)"), V);
 		return false;
 	}
+	return true;
+}
+
+bool CEData::ReadEffectMaterialFile(TConstArrayView64<uint8> Bytes, FEffectMaterialFile& Out, FString& OutError)
+{
+	Out = FEffectMaterialFile();
+	FMatReader R(Bytes);
+	if (R.Get<uint32>() != 0x4D454742) // "BGEM"
+	{
+		OutError = TEXT("not a BGEM file");
+		return false;
+	}
+	// Header shared with BGSM.
+	const uint32 V = Out.Version = R.Get<uint32>();
+	const uint32 TileFlags = R.Get<uint32>();
+	Out.bTileU = (TileFlags & 0x2) != 0;
+	Out.bTileV = (TileFlags & 0x1) != 0;
+	Out.UVOffset.X = R.Get<float>(); Out.UVOffset.Y = R.Get<float>();
+	Out.UVScale.X = R.Get<float>(); Out.UVScale.Y = R.Get<float>();
+	Out.Alpha = R.Get<float>();
+	Out.AlphaBlendMode = R.Get<uint8>();
+	Out.SourceBlend = R.Get<uint32>();
+	Out.DestinationBlend = R.Get<uint32>();
+	Out.AlphaTestRef = R.Get<uint8>();
+	Out.bAlphaTest = R.Bool();
+	Out.bZWrite = R.Bool();
+	R.Bool(); // z test
+	R.Bool(); // screen-space reflections
+	R.Bool(); // wetness SSR
+	Out.bDecal = R.Bool();
+	Out.bTwoSided = R.Bool();
+	R.Bool(); // decal no fade
+	R.Bool(); // non-occluder
+	Out.bRefraction = R.Bool();
+	R.Bool(); // refraction falloff
+	R.Get<float>(); // refraction power
+	if (V < 10)
+	{
+		R.Bool();       // environment mapping
+		R.Get<float>(); // environment mask scale
+	}
+	else
+	{
+		R.Bool(); // depth bias
+	}
+	R.Bool(); // grayscale to palette colour
+	if (V >= 6)
+	{
+		R.Get<uint8>(); // mask writes
+	}
+
+	// Effect part.
+	Out.BaseTexture = TextureDataPath(R.String());
+	Out.GrayscaleTexture = TextureDataPath(R.String());
+	R.String(); // environment map
+	Out.NormalTexture = TextureDataPath(R.String());
+	R.String(); // environment mask
+	if (V >= 11)
+	{
+		R.String(); // specular
+		R.String(); // lighting
+		R.String(); // glow
+	}
+	if (V >= 10)
+	{
+		R.Bool();       // environment mapping
+		R.Get<float>(); // environment mask scale
+	}
+	R.Bool(); // blood
+	Out.bEffectLighting = R.Bool();
+	Out.bFalloff = R.Bool();
+	Out.bFalloffColor = R.Bool();
+	Out.bGrayscaleToPaletteAlpha = R.Bool();
+	Out.bSoft = R.Bool();
+	Out.BaseColor.R = R.Get<float>(); Out.BaseColor.G = R.Get<float>(); Out.BaseColor.B = R.Get<float>();
+	Out.BaseColorScale = R.Get<float>();
+	Out.FalloffStartAngle = R.Get<float>();
+	Out.FalloffStopAngle = R.Get<float>();
+	Out.FalloffStartOpacity = R.Get<float>();
+	Out.FalloffStopOpacity = R.Get<float>();
+	Out.LightingInfluence = R.Get<float>();
+	R.Get<uint8>(); // environment map min LOD
+	Out.SoftDepth = R.Get<float>();
+	if (!R.Ok())
+	{
+		OutError = FString::Printf(TEXT("truncated BGEM (version %u)"), V);
+		return false;
+	}
+	// Later versions (other games) append more; what's read so far is still valid.
+	Out.UnreadBytes = R.Remaining();
 	return true;
 }

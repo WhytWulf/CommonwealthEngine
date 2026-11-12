@@ -113,6 +113,56 @@ bool FCENifTest::RunTest(const FString&)
 	TestFalse(TEXT("no alpha blend"), Q.Shader.bAlphaBlend);
 	TestEqual(TEXT("alpha threshold"), int32(Q.Shader.AlphaThreshold), 0x60);
 
+	// Effect shader with inline parameters and additive blending (source alpha, one).
+	{
+		FNifWriter E;
+		E.Node(TEXT("Root"), FNifWriter::FXform(), { 1 });                  // 0
+		FNifWriter::FShape Card;                                            // 1
+		Card.Name = TEXT("Glow");
+		Card.Positions = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
+		Card.Indices = { 0, 1, 2 };
+		Card.Shader = 2;
+		Card.Alpha = 3;
+		E.Shape(Card);
+		FNifWriter::FEffect Fx;                                             // 2
+		Fx.Flags1 = 0x80000050; // palette colour, falloff
+		Fx.Flags2 = 0x30;       // two-sided, vertex colours
+		Fx.Texture = TEXT("Effects\\Glow01.dds");
+		Fx.Palette = TEXT("Effects\\Gradients\\Blue.dds");
+		Fx.Falloff[0] = 0.9f; Fx.Falloff[1] = 0.2f; Fx.Falloff[2] = 1.f; Fx.Falloff[3] = 0.f;
+		Fx.Color = FLinearColor(0.5f, 0.75f, 1.f, 1.f);
+		Fx.ColorScale = 3.f;
+		Fx.ClampMode = 0;
+		Fx.LightingInfluence = 51;
+		E.EffectShader(Fx);
+		E.AlphaProperty(0x0001 | (6 << 1) | (0 << 5), 0);                   // 3
+		const TArray<uint8> EBytes = E.Build();
+		FNifMesh EMesh;
+		if (TestTrue(FString::Printf(TEXT("effect parse: %s"), *Error), CEData::ReadNif(TConstArrayView64<uint8>(EBytes.GetData(), EBytes.Num()), EMesh, Error))
+			&& TestEqual(TEXT("effect shape kept"), EMesh.Shapes.Num(), 1))
+		{
+			const FNifShader& S = EMesh.Shapes[0].Shader;
+			TestTrue(TEXT("effect"), S.bEffect);
+			TestTrue(TEXT("effect block read exactly"), S.bEffectBlockExact);
+			TestTrue(TEXT("no material file"), S.MaterialPath.IsEmpty());
+			TestEqual(TEXT("effect texture"), S.EffectTexture, FString(TEXT("textures/effects/glow01.dds")));
+			TestEqual(TEXT("effect palette"), S.EffectPalette, FString(TEXT("textures/effects/gradients/blue.dds")));
+			TestEqual(TEXT("effect colour"), S.EffectColor, Fx.Color);
+			TestEqual(TEXT("effect colour scale"), S.EffectColorScale, 3.f);
+			TestEqual(TEXT("falloff stop angle"), S.FalloffStopAngle, 0.2f);
+			TestEqual(TEXT("falloff stop opacity"), S.FalloffStopOpacity, 0.f);
+			TestEqual(TEXT("soft depth"), S.EffectSoftDepth, 100.f);
+			TestEqual(TEXT("clamp mode"), int32(S.EffectClampMode), 0);
+			TestEqual(TEXT("lighting influence"), S.EffectLightingInfluence, 0.2f);
+			TestTrue(TEXT("palette colour flag"), (S.Flags1 & FNifShader::Flags1PaletteColor) != 0);
+			TestTrue(TEXT("effect two-sided"), S.bTwoSided);
+			TestTrue(TEXT("effect vertex colours"), S.bVertexColors);
+			TestTrue(TEXT("blended"), S.bAlphaBlend);
+			TestEqual(TEXT("source blend"), int32(S.SourceBlend), 6);
+			TestEqual(TEXT("destination blend (one: additive)"), int32(S.DestinationBlend), 0);
+		}
+	}
+
 	const FNifShape& L = Mesh.Shapes[1];
 	TestEqual(TEXT("LOD shape keeps only LOD0 triangles"), L.Indices.Num(), 3);
 	TestTrue(TEXT("full precision position"), Near(L.Positions[3], FVector3f(10 - 2, 2, 0)));
@@ -165,6 +215,53 @@ bool FCEMaterialFileTest::RunTest(const FString&)
 	TestEqual(TEXT("normal"), M.Normal, FString(TEXT("textures/architecture/wall_n.dds")));
 	TestEqual(TEXT("smooth/spec"), M.SmoothSpec, FString(TEXT("textures/architecture/wall_s.dds")));
 	TestEqual(TEXT("glow"), M.Glow, FString(TEXT("textures/architecture/wall_g.dds")));
+
+	// Effect material (BGEM, version 2): shared header, then the effect part.
+	{
+		TArray64<uint8> E;
+		Put<uint32>(E, 0x4D454742); Put<uint32>(E, 2); Put<uint32>(E, 2); // tile U only
+		Put<float>(E, 0.f); Put<float>(E, 0.f); Put<float>(E, 1.f); Put<float>(E, 1.f);
+		Put<float>(E, 0.75f);
+		Put<uint8>(E, 1); Put<uint32>(E, 6); Put<uint32>(E, 0); // blend on, src alpha, dest one (additive)
+		Put<uint8>(E, 128); Put<uint8>(E, 0);
+		Put<uint8>(E, 0); Put<uint8>(E, 1); Put<uint8>(E, 0); Put<uint8>(E, 0); // z write off, z test
+		Put<uint8>(E, 0); Put<uint8>(E, 1); // decal, two sided
+		Put<uint8>(E, 0); Put<uint8>(E, 0); Put<uint8>(E, 0); Put<uint8>(E, 0);
+		Put<float>(E, 0.f);
+		Put<uint8>(E, 0); Put<float>(E, 1.f);
+		Put<uint8>(E, 0);
+		PutString(E, "Effects\\Glow_d.dds");
+		PutString(E, "Effects\\Gradient.dds");
+		PutString(E, "");
+		PutString(E, "");
+		PutString(E, "");
+		Put<uint8>(E, 0); Put<uint8>(E, 0); Put<uint8>(E, 1); Put<uint8>(E, 0); Put<uint8>(E, 1); Put<uint8>(E, 0); // blood, lighting, falloff, falloff colour, palette alpha, soft
+		Put<float>(E, 1.f); Put<float>(E, 0.5f); Put<float>(E, 0.25f); Put<float>(E, 4.f); // base colour, scale
+		Put<float>(E, 0.9f); Put<float>(E, 0.1f); Put<float>(E, 1.f); Put<float>(E, 0.f); // falloff
+		Put<float>(E, 0.3f); Put<uint8>(E, 0); Put<float>(E, 50.f); // lighting influence, env min LOD, soft depth
+
+		FEffectMaterialFile Fx;
+		TestTrue(FString::Printf(TEXT("effect parse: %s"), *Error), CEData::ReadEffectMaterialFile(E, Fx, Error));
+		TestEqual(TEXT("effect alpha"), Fx.Alpha, 0.75f);
+		TestTrue(TEXT("effect tiles U"), Fx.bTileU);
+		TestFalse(TEXT("effect clamps V"), Fx.bTileV);
+		TestEqual(TEXT("effect blend"), Fx.DestinationBlend, 0u);
+		TestFalse(TEXT("effect z write"), Fx.bZWrite);
+		TestTrue(TEXT("effect two sided"), Fx.bTwoSided);
+		TestEqual(TEXT("effect base"), Fx.BaseTexture, FString(TEXT("textures/effects/glow_d.dds")));
+		TestEqual(TEXT("effect gradient"), Fx.GrayscaleTexture, FString(TEXT("textures/effects/gradient.dds")));
+		TestTrue(TEXT("effect falloff"), Fx.bFalloff);
+		TestTrue(TEXT("effect palette alpha"), Fx.bGrayscaleToPaletteAlpha);
+		TestEqual(TEXT("effect colour"), Fx.BaseColor, FLinearColor(1.f, 0.5f, 0.25f));
+		TestEqual(TEXT("effect colour scale"), Fx.BaseColorScale, 4.f);
+		TestEqual(TEXT("effect falloff stop opacity"), Fx.FalloffStopOpacity, 0.f);
+		TestEqual(TEXT("effect soft depth"), Fx.SoftDepth, 50.f);
+		TestEqual(TEXT("effect fully read"), Fx.UnreadBytes, int64(0));
+		FEffectMaterialFile Ignored;
+		TArray64<uint8> Short(E.GetData(), E.Num() - 3);
+		TestFalse(TEXT("truncated effect rejected"), CEData::ReadEffectMaterialFile(Short, Ignored, Error));
+		TestFalse(TEXT("BGSM is not an effect"), CEData::ReadEffectMaterialFile(B, Ignored, Error));
+	}
 
 	TArray64<uint8> Effect;
 	Put<uint32>(Effect, 0x4D454742);
@@ -313,10 +410,13 @@ bool FCEAssetRealTest::RunTest(const FString&)
 	const double Start = FPlatformTime::Seconds();
 	TArray<FString> Errors;
 	Errors.SetNum(Meshes.Num());
-	TArray<TArray<FString>> Materials;
+	TArray<TArray<FString>> Materials, EffectMaterials;
 	Materials.SetNum(Meshes.Num());
-	TArray<int32> ShapeCounts;
+	EffectMaterials.SetNum(Meshes.Num());
+	TArray<int32> ShapeCounts, EffectShapes, InexactEffects;
 	ShapeCounts.SetNumZeroed(Meshes.Num());
+	EffectShapes.SetNumZeroed(Meshes.Num());
+	InexactEffects.SetNumZeroed(Meshes.Num());
 	ParallelFor(Meshes.Num(), [&](int32 i)
 	{
 		TArray64<uint8> Bytes;
@@ -329,11 +429,13 @@ bool FCEAssetRealTest::RunTest(const FString&)
 		ShapeCounts[i] = Mesh.Shapes.Num();
 		for (const FNifShape& Shape : Mesh.Shapes)
 		{
-			if (!Shape.Shader.bEffect && !Shape.Shader.MaterialPath.IsEmpty()) Materials[i].AddUnique(Shape.Shader.MaterialPath);
+			EffectShapes[i] += Shape.Shader.bEffect ? 1 : 0;
+			InexactEffects[i] += Shape.Shader.bEffect && !Shape.Shader.bEffectBlockExact ? 1 : 0;
+			if (!Shape.Shader.MaterialPath.IsEmpty()) (Shape.Shader.bEffect ? EffectMaterials[i] : Materials[i]).AddUnique(Shape.Shader.MaterialPath);
 		}
 	});
 	int32 Failed = 0, Empty = 0, Shapes = 0;
-	TSet<FString> MaterialSet;
+	TSet<FString> MaterialSet, EffectSet;
 	for (int32 i = 0; i < Meshes.Num(); ++i)
 	{
 		if (!Errors[i].IsEmpty())
@@ -344,10 +446,22 @@ bool FCEAssetRealTest::RunTest(const FString&)
 		Shapes += ShapeCounts[i];
 		Empty += ShapeCounts[i] == 0 ? 1 : 0;
 		MaterialSet.Append(Materials[i]);
+		EffectSet.Append(EffectMaterials[i]);
 	}
 	AddInfo(FString::Printf(TEXT("Meshes: %d parsed (%s), %d failed, %d with no drawable shapes, %d shapes, %.1fs"),
 		Meshes.Num(), bScanAll ? TEXT("all used by interiors") : TEXT("every 10th used by interiors"), Failed, Empty, Shapes, FPlatformTime::Seconds() - Start));
 	TestTrue(TEXT("at most 0.5% of meshes fail to parse"), Failed * 200 <= Meshes.Num());
+	{
+		int32 NumEffects = 0, NumInexact = 0;
+		for (int32 i = 0; i < Meshes.Num(); ++i)
+		{
+			NumEffects += EffectShapes[i];
+			NumInexact += InexactEffects[i];
+			if (InexactEffects[i] && NumInexact <= 5) AddInfo(FString::Printf(TEXT("  effect shader block not read exactly: %s"), *Meshes[i]));
+		}
+		AddInfo(FString::Printf(TEXT("Effect shapes: %d, %d with effect shader blocks not read exactly"), NumEffects, NumInexact));
+		TestEqual(TEXT("effect shader blocks read exactly"), NumInexact, 0);
+	}
 
 	TArray<FString> MaterialPaths = MaterialSet.Array();
 	TArray<FString> MatErrors;
@@ -384,6 +498,47 @@ bool FCEAssetRealTest::RunTest(const FString&)
 	}
 	AddInfo(FString::Printf(TEXT("Materials: %d referenced, %d missing, %d failed to parse"), MaterialPaths.Num(), MatMissing, MatFailed));
 	TestTrue(TEXT("at most 1% of present material files fail to parse"), MatFailed * 100 <= MaterialPaths.Num());
+
+	// Effect materials: Fallout 4's own (version <= 2) must be read to the last byte.
+	{
+		TArray<FString> Paths = EffectSet.Array();
+		TArray<FString> Errs;
+		Errs.SetNum(Paths.Num());
+		TArray<int64> Unread;
+		Unread.SetNumZeroed(Paths.Num());
+		TArray<uint32> Versions;
+		Versions.SetNumZeroed(Paths.Num());
+		ParallelFor(Paths.Num(), [&](int32 i)
+		{
+			TArray64<uint8> Bytes;
+			FEffectMaterialFile File;
+			if (!Vfs.ReadFile(Paths[i], Bytes, Errs[i]))
+			{
+				Errs[i] = TEXT("missing");
+				return;
+			}
+			if (!CEData::ReadEffectMaterialFile(Bytes, File, Errs[i]) && Errs[i].IsEmpty()) Errs[i] = TEXT("?");
+			Unread[i] = File.UnreadBytes;
+			Versions[i] = File.Version;
+		});
+		int32 Missing = 0, Bad = 0, Leftover = 0;
+		for (int32 i = 0; i < Paths.Num(); ++i)
+		{
+			if (Errs[i] == TEXT("missing")) { ++Missing; continue; }
+			if (!Errs[i].IsEmpty())
+			{
+				if (Bad++ < 10) AddInfo(FString::Printf(TEXT("  effect material failed: %s: %s"), *Paths[i], *Errs[i]));
+				continue;
+			}
+			if (Versions[i] <= 2 && Unread[i] != 0 && Leftover++ < 10)
+			{
+				AddInfo(FString::Printf(TEXT("  effect material v%u has %lld unread bytes: %s"), Versions[i], Unread[i], *Paths[i]));
+			}
+		}
+		AddInfo(FString::Printf(TEXT("Effect materials: %d referenced, %d missing, %d failed, %d with unread bytes"), Paths.Num(), Missing, Bad, Leftover));
+		TestTrue(TEXT("effect materials parse"), Bad * 100 <= Paths.Num());
+		TestEqual(TEXT("Fallout 4 effect materials read exactly"), Leftover, 0);
+	}
 
 	TArray<FString> TexturePaths = Textures.Array();
 	TexturePaths.Sort();
