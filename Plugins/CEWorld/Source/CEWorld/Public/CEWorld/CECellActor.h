@@ -8,10 +8,21 @@
 #include "CECellActor.generated.h"
 
 class UInstancedStaticMeshComponent;
+class UMaterialInstanceDynamic;
 class UPostProcessComponent;
 class ULocalLightComponent;
+struct FCellRenderList;
 
-/** One loaded interior cell: instanced meshes and lights built from the cell's render list. */
+/**
+ * One loaded interior cell: instanced meshes and lights built from the cell's
+ * render list, plus the cell's look: directional ambient, fog and the image
+ * space's eye adaptation and colour grading.
+ *
+ * Lighting mode (ce.Lighting): 0 = game-style (the cell's ambient light, no
+ * dynamic GI, screen-space AO and reflections), 1 = Lumen (global
+ * illumination from the lights; the cell ambient is scaled by
+ * ce.LumenAmbientScale so it isn't counted twice).
+ */
 UCLASS()
 class CEWORLD_API ACECellActor : public AActor
 {
@@ -31,9 +42,14 @@ public:
 	int32 NumLights() const { return Lights.Num(); }
 
 private:
-	/** Interiors use fixed exposure (ce.ExposureBias) so dark rooms aren't auto-brightened into glare. */
+	/** Cell ambient (material parameter collection), exposure, grading and fog. */
+	void ApplyCellLook(const FCellRenderList& List);
+
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UPostProcessComponent> PostProcess;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> Fog;
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UInstancedStaticMeshComponent>> MeshComponents;

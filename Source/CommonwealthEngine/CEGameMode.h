@@ -65,4 +65,10 @@ private:
 	int32 ShotIndex = 0;
 	bool bShotPending = false;
 	FRotator ShotBaseRotation = FRotator::ZeroRotator;
+	/** Reads the settled eye-adaptation exposure for the screenshot log. */
+	TSharedPtr<class FCEExposureProbe, ESPMode::ThreadSafe> ExposureProbe;
+	/** Frame timing over the settle period before each screenshot. */
+	double ShotFrameSeconds = 0;
+	double ShotGpuMs = 0;
+	int32 ShotFrames = 0;
 };

@@ -7,6 +7,9 @@
 #include "CEData/RenderRecords.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
 #include "Components/PostProcessComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SpotLightComponent.h"
@@ -17,12 +20,31 @@
 
 namespace
 {
+	TAutoConsoleVariable<int32> CVarLighting(TEXT("ce.Lighting"), 0,
+		TEXT("0 = game-style lighting (cell ambient, no dynamic GI, screen-space AO); 1 = Lumen global illumination (experimental: currently crashes the GPU). Applies on cell load."));
 	TAutoConsoleVariable<float> CVarExposureBias(TEXT("ce.ExposureBias"), 0.f,
-		TEXT("Manual exposure bias (EV) for interior cells."));
-	TAutoConsoleVariable<float> CVarLightIntensity(TEXT("ce.LightIntensity"), 3.f,
-		TEXT("Unreal light intensity for a game light with fade 1.0."));
+		TEXT("Exposure compensation (EV) on top of the cell's image space."));
+	TAutoConsoleVariable<int32> CVarAutoExposure(TEXT("ce.AutoExposure"), 1,
+		TEXT("1 = eye adaptation within the image space's exposure range (as the game does); 0 = fixed exposure 1.0."));
+	TAutoConsoleVariable<float> CVarLightIntensity(TEXT("ce.LightIntensity"), 1.f,
+		TEXT("Multiplier on light brightness. 1 = Unreal intensity equal to the game's fade value, which keeps eye adaptation inside the image spaces' exposure ranges (pi, undoing Unreal's Lambert 1/pi, overexposed Vault 111)."));
 	TAutoConsoleVariable<float> CVarAmbientScale(TEXT("ce.AmbientScale"), 1.f,
-		TEXT("Multiplier on the cell's ambient colour (added to surfaces as emissive)."));
+		TEXT("Multiplier on the cell's directional ambient light."));
+	TAutoConsoleVariable<float> CVarLumenAmbientScale(TEXT("ce.LumenAmbientScale"), 0.25f,
+		TEXT("With ce.Lighting 1: how much of the cell's ambient to keep alongside Lumen's bounced light."));
+	TAutoConsoleVariable<int32> CVarAmbientSRGB(TEXT("ce.AmbientSRGB"), 0,
+		TEXT("How to read the cell's ambient and fog colour bytes: 0 = plain 0-1 values, 1 = sRGB (decoded to linear like light colours)."));
+	TAutoConsoleVariable<int32> CVarFog(TEXT("ce.Fog"), 1,
+		TEXT("Draw the cell's distance fog."));
+	TAutoConsoleVariable<int32> CVarLightFade(TEXT("ce.LightFade"), 1,
+		TEXT("Fade lights out with distance as the cell's light fade distances say (fewer lights to draw)."));
+
+	FLinearColor CellColor(const FColor& C)
+	{
+		return CVarAmbientSRGB.GetValueOnGameThread() ? FLinearColor::FromSRGBColor(C) : FLinearColor(C.R / 255.f, C.G / 255.f, C.B / 255.f);
+	}
+
+	const TCHAR* FaceNames[] = { TEXT("AmbientXP"), TEXT("AmbientXN"), TEXT("AmbientYP"), TEXT("AmbientYN"), TEXT("AmbientZP"), TEXT("AmbientZN") };
 
 	// LIGH DATA flags.
 	constexpr uint32 LightNegative = 0x4;
@@ -43,10 +65,123 @@ ACECellActor::ACECellActor()
 	PostProcess->bUnbound = true;
 	FPostProcessSettings& Settings = PostProcess->Settings;
 	Settings.bOverride_AutoExposureMethod = true;
-	Settings.AutoExposureMethod = AEM_Manual;
 	Settings.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
 	Settings.AutoExposureApplyPhysicalCameraExposure = false;
 	Settings.bOverride_AutoExposureBias = true;
+	Settings.bOverride_AutoExposureMinBrightness = true;
+	Settings.bOverride_AutoExposureMaxBrightness = true;
+	Settings.bOverride_AutoExposureSpeedUp = true;
+	Settings.bOverride_AutoExposureSpeedDown = true;
+	Settings.bOverride_HistogramLogMin = true;
+	Settings.bOverride_HistogramLogMax = true;
+	// The game has no local exposure; keep contrast as authored.
+	Settings.bOverride_LocalExposureHighlightContrastScale = true;
+	Settings.LocalExposureHighlightContrastScale = 1.f;
+	Settings.bOverride_LocalExposureShadowContrastScale = true;
+	Settings.LocalExposureShadowContrastScale = 1.f;
+	Settings.bOverride_DynamicGlobalIlluminationMethod = true;
+	Settings.bOverride_ReflectionMethod = true;
+	Settings.bOverride_AmbientOcclusionIntensity = true;
+	Settings.bOverride_ColorSaturation = true;
+	Settings.bOverride_ColorContrast = true;
+	Settings.bOverride_ColorGain = true;
+	Settings.bOverride_SceneColorTint = true;
+	Settings.bOverride_BloomIntensity = true;
+	Settings.bOverride_BloomThreshold = true;
+}
+
+void ACECellActor::ApplyCellLook(const FCellRenderList& List)
+{
+	const FCellLighting& L = List.Lighting;
+	const bool bLumen = CVarLighting.GetValueOnGameThread() == 1;
+	FPostProcessSettings& S = PostProcess->Settings;
+	S.DynamicGlobalIlluminationMethod = bLumen ? EDynamicGlobalIlluminationMethod::Lumen : EDynamicGlobalIlluminationMethod::None;
+	S.ReflectionMethod = bLumen ? EReflectionMethod::Lumen : EReflectionMethod::ScreenSpace;
+	S.AmbientOcclusionIntensity = bLumen ? 0.f : 0.6f;
+	if (bLumen)
+	{
+		// Runtime-built meshes have no Lumen surface-cache cards, so light ray hits directly (console/command line can still override).
+		if (IConsoleVariable* HitLighting = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.HardwareRayTracing.LightingMode")))
+		{
+			HitLighting->Set(1, ECVF_SetByCode);
+		}
+	}
+
+	// Directional ambient: six face colours, mirrored into Unreal axes.
+	if (UMaterialParameterCollection* Collection = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/CEWorld/Materials/MPC_CE_Lighting.MPC_CE_Lighting")))
+	{
+		UMaterialParameterCollectionInstance* Instance = GetWorld()->GetParameterCollectionInstance(Collection);
+		const float Scale = CVarAmbientScale.GetValueOnGameThread() * (bLumen ? CVarLumenAmbientScale.GetValueOnGameThread() : 1.f);
+		for (int32 Face = 0; Face < FCellLighting::NumFaces; ++Face)
+		{
+			const FColor Color = L.bHasDirectionalAmbient ? L.DirectionalAmbient[Face] : L.Ambient;
+			Instance->SetVectorParameterValue(FaceNames[CEWorld::ToUnrealFace(Face)], CellColor(Color) * Scale);
+		}
+	}
+	else
+	{
+		UE_LOG(LogCEWorld, Error, TEXT("MPC_CE_Lighting missing - run Scripts\\CreateMaterials.ps1. Cells will have no ambient light."));
+	}
+
+	// Eye adaptation: the game aims the average luminance at the image space's middle grey, keeping the
+	// exposure multiplier within [ExposureMin, ExposureMax]. Unreal aims at 0.18 and clamps the scene's
+	// white point (average / 0.18), so the clamp is the reciprocal of the exposure range.
+	const FImageSpace Space = List.bHasImageSpace ? List.ImageSpace : FImageSpace();
+	const bool bAuto = CVarAutoExposure.GetValueOnGameThread() != 0;
+	S.AutoExposureMethod = bAuto ? AEM_Histogram : AEM_Manual;
+	S.AutoExposureBias = CVarExposureBias.GetValueOnGameThread()
+		+ (bAuto ? FMath::Log2(FMath::Max(Space.MiddleGray, 0.01f) / 0.18f) : 0.f);
+	const float ExposureMin = FMath::Max(Space.ExposureMin, 0.01f);
+	const float ExposureMax = FMath::Max(Space.ExposureMax, ExposureMin);
+	float WhiteMin = 1.f / ExposureMax, WhiteMax = 1.f / ExposureMin;
+	float LogMin = -12.f, LogMax = 4.f;
+	static const IConsoleVariable* Extended = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DefaultFeature.AutoExposure.ExtendDefaultLuminanceRange"));
+	if (Extended && Extended->GetInt() != 0)
+	{
+		// Settings are EV100 relative to the sensor's saturation luminance (see PostProcessEyeAdaptation.cpp).
+		static const IConsoleVariable* Lens = IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.LensAttenuation"));
+		const float LuminanceMax = 0.78f / FMath::Max(Lens ? Lens->GetFloat() : 0.78f, 0.01f);
+		WhiteMin = FMath::Log2(WhiteMin / LuminanceMax);
+		WhiteMax = FMath::Log2(WhiteMax / LuminanceMax);
+		LogMin -= FMath::Log2(LuminanceMax);
+		LogMax -= FMath::Log2(LuminanceMax);
+	}
+	S.AutoExposureMinBrightness = WhiteMin;
+	S.AutoExposureMaxBrightness = WhiteMax;
+	S.HistogramLogMin = LogMin;
+	S.HistogramLogMax = LogMax;
+	S.AutoExposureSpeedUp = S.AutoExposureSpeedDown = FMath::Clamp(Space.EyeAdaptSpeed, 0.5f, 20.f);
+
+	// Grading and bloom.
+	S.ColorSaturation = FVector4(1, 1, 1, Space.Saturation);
+	S.ColorContrast = FVector4(1, 1, 1, Space.Contrast);
+	S.ColorGain = FVector4(Space.Brightness, Space.Brightness, Space.Brightness, 1);
+	S.SceneColorTint = FMath::Lerp(FLinearColor::White, Space.Tint, FMath::Clamp(Space.TintAmount, 0.f, 1.f));
+	S.BloomIntensity = Space.BloomScale;
+	S.BloomThreshold = Space.BloomThreshold;
+
+	// Distance fog: amount = FogMax * ((depth - near) / (far - near)) ^ FogPower, colour from near to far.
+	S.WeightedBlendables.Array.Reset();
+	Fog = nullptr;
+	if (CVarFog.GetValueOnGameThread() && L.FogMax > 0.f && L.FogFar > L.FogNear)
+	{
+		if (UMaterialInterface* FogMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Fog.M_CE_Fog")))
+		{
+			Fog = UMaterialInstanceDynamic::Create(FogMaterial, this);
+			Fog->SetScalarParameterValue(TEXT("FogNear"), float(L.FogNear * CEWorld::UnitsToCm));
+			Fog->SetScalarParameterValue(TEXT("FogFar"), float(L.FogFar * CEWorld::UnitsToCm));
+			Fog->SetScalarParameterValue(TEXT("FogPower"), FMath::Max(L.FogPower, 0.01f));
+			Fog->SetScalarParameterValue(TEXT("FogMax"), FMath::Clamp(L.FogMax, 0.f, 1.f));
+			Fog->SetVectorParameterValue(TEXT("FogNearColor"), CellColor(L.FogNearColor));
+			Fog->SetVectorParameterValue(TEXT("FogFarColor"), CellColor(L.FogFarColor));
+			S.WeightedBlendables.Array.Add(FWeightedBlendable(1.f, Fog));
+		}
+	}
+
+	UE_LOG(LogCEWorld, Log, TEXT("Cell look: %s lighting, image space %s (exposure %.2f-%.2f, middle grey %.2f), ambient Z+ %s Z- %s, fog %s (%.0f-%.0f, max %.2f), light fade %.0f-%.0f"),
+		bLumen ? TEXT("Lumen") : TEXT("game-style"), List.bHasImageSpace ? *Space.EditorId : TEXT("(default)"), Space.ExposureMin, Space.ExposureMax, Space.MiddleGray,
+		*L.DirectionalAmbient[FCellLighting::ZPos].ToString(), *L.DirectionalAmbient[FCellLighting::ZNeg].ToString(),
+		Fog ? TEXT("on") : TEXT("off"), L.FogNear, L.FogFar, L.FogMax, L.LightFadeBegin, L.LightFadeEnd);
 }
 
 bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
@@ -78,11 +213,13 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 		if (!Item.MeshPath.IsEmpty()) MeshPaths.Add(Item.MeshPath);
 	}
 	UCEAssetCache* Cache = Subsystem->GetAssetCache();
-	// The game lights in roughly gamma space; treat the ambient bytes as plain 0-1 values.
-	const FColor Ambient = List.Cell.Lighting.Ambient;
-	Cache->SetAmbient(FLinearColor(Ambient.R / 255.f, Ambient.G / 255.f, Ambient.B / 255.f) * CVarAmbientScale.GetValueOnGameThread());
-	PostProcess->Settings.AutoExposureBias = CVarExposureBias.GetValueOnGameThread();
+	ApplyCellLook(List);
 	Cache->LoadMeshes(MeshPaths, LoadStats);
+
+	// Lights fade out between the cell's light fade distances from the camera.
+	const bool bLightFade = CVarLightFade.GetValueOnGameThread() && List.Lighting.LightFadeEnd > 0.f;
+	const float FadeEnd = float(List.Lighting.LightFadeEnd * CEWorld::UnitsToCm);
+	const float FadeRange = float(FMath::Max(0.f, List.Lighting.LightFadeEnd - List.Lighting.LightFadeBegin) * CEWorld::UnitsToCm);
 
 	Start = FPlatformTime::Seconds();
 	TMap<UStaticMesh*, UInstancedStaticMeshComponent*> ByMesh;
@@ -133,6 +270,11 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 			Light->SetAttenuationRadius(float(Item.Light.Radius * CEWorld::UnitsToCm));
 			Light->SetLightColor(FLinearColor(FColor(Item.Light.Color.R, Item.Light.Color.G, Item.Light.Color.B)));
 			Light->SetIntensity(FMath::Max(0.f, Item.Light.Fade) * CVarLightIntensity.GetValueOnGameThread());
+			if (bLightFade)
+			{
+				Light->MaxDrawDistance = FadeEnd;
+				Light->MaxDistanceFadeRange = FadeRange;
+			}
 			Light->SetCastShadows((Item.Light.Flags & (LightShadowSpot | LightShadowHemi | LightShadowOmni)) != 0);
 			// Spot lights shine along the reference's forward (+Y in game space).
 			FTransform LightTransform = World;

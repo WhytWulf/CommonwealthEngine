@@ -163,15 +163,6 @@ void UCEAssetCache::Initialize(TSharedRef<const FCEGameData> InGameData)
 	GameData = InGameData;
 }
 
-void UCEAssetCache::SetAmbient(const FLinearColor& Ambient)
-{
-	CurrentAmbient = Ambient;
-	for (const TPair<FString, TObjectPtr<UMaterialInstanceDynamic>>& Pair : Materials)
-	{
-		Pair.Value->SetVectorParameterValue(TEXT("Ambient"), Ambient);
-	}
-}
-
 UStaticMesh* UCEAssetCache::FindMesh(const FString& MeshPath) const
 {
 	const TObjectPtr<UStaticMesh>* Found = Meshes.Find(MeshPath);
@@ -353,7 +344,6 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		if (UTexture2D* T = FindTexture(Surface.SmoothSpec)) Mid->SetTextureParameterValue(TEXT("SmoothSpec"), T);
 		Mid->SetVectorParameterValue(TEXT("UVTransform"), FLinearColor(Surface.UVOffset.X, Surface.UVOffset.Y, Surface.UVScale.X, Surface.UVScale.Y));
 		Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold);
-		Mid->SetVectorParameterValue(TEXT("Ambient"), CurrentAmbient);
 		Materials.Add(Key, Mid);
 		++Stats.Materials;
 		return Mid;

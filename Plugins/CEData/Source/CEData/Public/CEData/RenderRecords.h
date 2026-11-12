@@ -23,9 +23,38 @@ struct CEDATA_API FPlacement
 	float Scale = 1.f;
 };
 
+/**
+ * Interior lighting from a cell's XCLL or a lighting template (LGTM).
+ * Colours are stored sRGB bytes; distances in game units.
+ */
 struct CEDATA_API FCellLighting
 {
+	/** XCLL inherit flags: a set bit takes that group of values from the lighting template. */
+	enum EInherit : uint32
+	{
+		InheritAmbient = 0x1,             // ambient and directional ambient colours
+		InheritDirectional = 0x2,
+		InheritFogColor = 0x4,            // near and far fog colours
+		InheritFogNear = 0x8,
+		InheritFogFar = 0x10,
+		InheritDirectionalRotation = 0x20,
+		InheritDirectionalFade = 0x40,
+		InheritClipDistance = 0x80,
+		InheritFogPower = 0x100,
+		InheritFogMax = 0x200,
+		InheritLightFadeDistances = 0x400,
+		InheritAll = 0x7FF,
+	};
+
+	/** Directional ambient faces, in game axes. */
+	enum EFace : int32 { XPos, XNeg, YPos, YNeg, ZPos, ZNeg, NumFaces };
+
 	FColor Ambient = FColor::Black;
+	/** Ambient colour for surfaces facing each axis direction (the cube the game actually lights with). */
+	FColor DirectionalAmbient[NumFaces] = { FColor::Black, FColor::Black, FColor::Black, FColor::Black, FColor::Black, FColor::Black };
+	bool bHasDirectionalAmbient = false;
+	FColor Specular = FColor::Black;
+	float FresnelPower = 1.f;
 	FColor Directional = FColor::Black;
 	FColor FogNearColor = FColor::Black;
 	FColor FogFarColor = FColor::Black;
@@ -33,11 +62,36 @@ struct CEDATA_API FCellLighting
 	float FogFar = 0.f;
 	float FogPower = 1.f;
 	float FogMax = 1.f;
+	float ClipDistance = 0.f;
 	int32 DirectionalRotationXY = 0;
 	int32 DirectionalRotationZ = 0;
 	float DirectionalFade = 1.f;
 	float LightFadeBegin = 0.f;
 	float LightFadeEnd = 0.f;
+	/** XCLL only (EInherit bits). */
+	uint32 InheritFlags = 0;
+};
+
+/** Image space (IMGS): eye adaptation, bloom and colour grading for a cell. */
+struct CEDATA_API FImageSpace
+{
+	FFormKey Form;
+	FString EditorId;
+	float EyeAdaptSpeed = 10.f;
+	float BloomThreshold = 0.5f;
+	float BloomScale = 0.2f;
+	/** Exposure multiplier range the eye adaptation stays within. */
+	float ExposureMin = 0.5f;
+	float ExposureMax = 15.f;
+	float SunlightScale = 1.f;
+	float SkyScale = 1.f;
+	/** Average scene luminance the eye adaptation aims for. */
+	float MiddleGray = 0.18f;
+	float Saturation = 1.f;
+	float Brightness = 1.f;
+	float Contrast = 1.f;
+	float TintAmount = 0.f;
+	FLinearColor Tint = FLinearColor::White;
 };
 
 struct CEDATA_API FCellInfo
@@ -48,6 +102,7 @@ struct CEDATA_API FCellInfo
 	bool bHasLighting = false;
 	FCellLighting Lighting;
 	FFormKey LightingTemplate;
+	FFormKey ImageSpace;
 };
 
 struct CEDATA_API FLightInfo
@@ -71,6 +126,9 @@ struct CEDATA_API FPlacedReference
 	bool bDeleted = false;
 	/** XRDS: light radius override, 0 = none. */
 	float RadiusOverride = 0.f;
+	/** XLIG: per-reference light adjustments, added to the base light's values. */
+	float LightFadeOffset = 0.f;
+	float LightFovOffset = 0.f;
 };
 
 /** A part of a static collection (SCOL): one base object placed many times. */
@@ -97,6 +155,12 @@ namespace CEData
 	CEDATA_API bool DecodeCell(const FRecordData& Record, FCellInfo& Out);
 	CEDATA_API bool DecodeReference(const FRecordData& Record, FPlacedReference& Out);
 	CEDATA_API bool DecodeBaseObject(const FRecordData& Record, FBaseObject& Out);
+	/** LGTM: same values as a cell's XCLL (no inherit flags). */
+	CEDATA_API bool DecodeLightingTemplate(const FRecordData& Record, FCellLighting& Out);
+	CEDATA_API bool DecodeImageSpace(const FRecordData& Record, FImageSpace& Out);
+
+	/** The cell's lighting with every group whose inherit flag is set taken from the template. */
+	CEDATA_API FCellLighting ResolveLighting(const FCellLighting& Cell, const FCellLighting& Template);
 
 	/** Data path of a MODL value: "Meshes\\Foo.nif" or "Foo.nif" -> "meshes/foo.nif". */
 	CEDATA_API FString MeshDataPath(const FString& Model);
@@ -141,6 +205,10 @@ struct CEDATA_API FCellRenderList
 	};
 
 	FCellInfo Cell;
+	/** The cell's lighting after applying its lighting template. */
+	FCellLighting Lighting;
+	bool bHasImageSpace = false;
+	FImageSpace ImageSpace;
 	TArray<FItem> Items;
 	TArray<FMarker> Markers;
 

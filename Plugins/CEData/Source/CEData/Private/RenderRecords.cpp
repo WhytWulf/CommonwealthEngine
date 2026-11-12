@@ -36,6 +36,44 @@ namespace
 		return FColor(C[0], C[1], C[2], 255);
 	}
 
+	/** Values XCLL and LGTM DATA share: offsets 0-40 and 72-88. */
+	void ReadLightingBlock(const FRecordData& R, uint32 Tag, FCellLighting& L)
+	{
+		L.Ambient = ReadColor(R, Tag, 0);
+		L.Directional = ReadColor(R, Tag, 4);
+		L.FogNearColor = ReadColor(R, Tag, 8);
+		R.Read(Tag, 12, L.FogNear);
+		R.Read(Tag, 16, L.FogFar);
+		R.Read(Tag, 20, L.DirectionalRotationXY);
+		R.Read(Tag, 24, L.DirectionalRotationZ);
+		R.Read(Tag, 28, L.DirectionalFade);
+		R.Read(Tag, 32, L.ClipDistance);
+		R.Read(Tag, 36, L.FogPower);
+		if (R.Get(Tag).Num() >= 88)
+		{
+			L.FogFarColor = ReadColor(R, Tag, 72);
+			R.Read(Tag, 76, L.FogMax);
+			R.Read(Tag, 80, L.LightFadeBegin);
+			R.Read(Tag, 84, L.LightFadeEnd);
+		}
+	}
+
+	/** Six face colours (X+, X-, Y+, Y-, Z+, Z-), specular colour and fresnel power: 32 bytes. */
+	void ReadDirectionalAmbient(const FRecordData& R, uint32 Tag, int32 Offset, FCellLighting& L)
+	{
+		if (R.Get(Tag).Num() < Offset + 32)
+		{
+			return;
+		}
+		L.bHasDirectionalAmbient = true;
+		for (int32 i = 0; i < FCellLighting::NumFaces; ++i)
+		{
+			L.DirectionalAmbient[i] = ReadColor(R, Tag, Offset + 4 * i);
+		}
+		L.Specular = ReadColor(R, Tag, Offset + 24);
+		R.Read(Tag, Offset + 28, L.FresnelPower);
+	}
+
 	bool ReadPlacement(TConstArrayView<uint8> Bytes, int32 Offset, FPlacement& Out, bool bWithScale)
 	{
 		const int32 Need = bWithScale ? 28 : 24;
@@ -84,31 +122,93 @@ bool CEData::DecodeCell(const FRecordData& R, FCellInfo& Out)
 		Out.bInterior = (Flags & 0x1) != 0;
 	}
 
-	// XCLL: the first 40 bytes and the fog-far / fade block are well documented.
 	constexpr uint32 XCLL = MakeTag("XCLL");
 	if (R.Get(XCLL).Num() >= 40)
 	{
-		FCellLighting& L = Out.Lighting;
 		Out.bHasLighting = true;
-		L.Ambient = ReadColor(R, XCLL, 0);
-		L.Directional = ReadColor(R, XCLL, 4);
-		L.FogNearColor = ReadColor(R, XCLL, 8);
-		R.Read(XCLL, 12, L.FogNear);
-		R.Read(XCLL, 16, L.FogFar);
-		R.Read(XCLL, 20, L.DirectionalRotationXY);
-		R.Read(XCLL, 24, L.DirectionalRotationZ);
-		R.Read(XCLL, 28, L.DirectionalFade);
-		R.Read(XCLL, 36, L.FogPower);
-		if (R.Get(XCLL).Num() >= 88)
-		{
-			L.FogFarColor = ReadColor(R, XCLL, 72);
-			R.Read(XCLL, 76, L.FogMax);
-			R.Read(XCLL, 80, L.LightFadeBegin);
-			R.Read(XCLL, 84, L.LightFadeEnd);
-		}
+		ReadLightingBlock(R, XCLL, Out.Lighting);
+		// Directional ambient sits inline in XCLL (LGTM keeps it in DALC).
+		ReadDirectionalAmbient(R, XCLL, 40, Out.Lighting);
+		R.Read(XCLL, 88, Out.Lighting.InheritFlags);
 	}
 	Out.LightingTemplate = R.GetFormKey(MakeTag("LTMP"));
+	Out.ImageSpace = R.GetFormKey(MakeTag("XCIM"));
 	return true;
+}
+
+bool CEData::DecodeLightingTemplate(const FRecordData& R, FCellLighting& Out)
+{
+	Out = FCellLighting();
+	if (R.Type != MakeTag("LGTM") || R.Get(MakeTag("DATA")).Num() < 40)
+	{
+		return false;
+	}
+	ReadLightingBlock(R, MakeTag("DATA"), Out);
+	ReadDirectionalAmbient(R, MakeTag("DALC"), 0, Out);
+	return true;
+}
+
+bool CEData::DecodeImageSpace(const FRecordData& R, FImageSpace& Out)
+{
+	Out = FImageSpace();
+	if (R.Type != MakeTag("IMGS"))
+	{
+		return false;
+	}
+	Out.Form = R.Form;
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	// HNAM: eye adapt speed, (tonemapping), bloom threshold, bloom scale, exposure max, exposure min, sunlight scale, sky scale, middle grey.
+	constexpr uint32 HNAM = MakeTag("HNAM");
+	if (R.Get(HNAM).Num() >= 36)
+	{
+		R.Read(HNAM, 0, Out.EyeAdaptSpeed);
+		R.Read(HNAM, 8, Out.BloomThreshold);
+		R.Read(HNAM, 12, Out.BloomScale);
+		R.Read(HNAM, 16, Out.ExposureMax);
+		R.Read(HNAM, 20, Out.ExposureMin);
+		R.Read(HNAM, 24, Out.SunlightScale);
+		R.Read(HNAM, 28, Out.SkyScale);
+		R.Read(HNAM, 32, Out.MiddleGray);
+	}
+	// CNAM: saturation, brightness, contrast. TNAM: tint amount, then RGB as floats.
+	R.Read(MakeTag("CNAM"), 0, Out.Saturation);
+	R.Read(MakeTag("CNAM"), 4, Out.Brightness);
+	R.Read(MakeTag("CNAM"), 8, Out.Contrast);
+	constexpr uint32 TNAM = MakeTag("TNAM");
+	if (R.Get(TNAM).Num() >= 16)
+	{
+		R.Read(TNAM, 0, Out.TintAmount);
+		R.Read(TNAM, 4, Out.Tint.R);
+		R.Read(TNAM, 8, Out.Tint.G);
+		R.Read(TNAM, 12, Out.Tint.B);
+	}
+	return true;
+}
+
+FCellLighting CEData::ResolveLighting(const FCellLighting& Cell, const FCellLighting& Template)
+{
+	using L = FCellLighting;
+	FCellLighting Out = Cell;
+	const uint32 F = Cell.InheritFlags;
+	if (F & L::InheritAmbient)
+	{
+		Out.Ambient = Template.Ambient;
+		for (int32 i = 0; i < L::NumFaces; ++i) Out.DirectionalAmbient[i] = Template.DirectionalAmbient[i];
+		Out.bHasDirectionalAmbient = Template.bHasDirectionalAmbient;
+		Out.Specular = Template.Specular;
+		Out.FresnelPower = Template.FresnelPower;
+	}
+	if (F & L::InheritDirectional) Out.Directional = Template.Directional;
+	if (F & L::InheritFogColor) { Out.FogNearColor = Template.FogNearColor; Out.FogFarColor = Template.FogFarColor; }
+	if (F & L::InheritFogNear) Out.FogNear = Template.FogNear;
+	if (F & L::InheritFogFar) Out.FogFar = Template.FogFar;
+	if (F & L::InheritDirectionalRotation) { Out.DirectionalRotationXY = Template.DirectionalRotationXY; Out.DirectionalRotationZ = Template.DirectionalRotationZ; }
+	if (F & L::InheritDirectionalFade) Out.DirectionalFade = Template.DirectionalFade;
+	if (F & L::InheritClipDistance) Out.ClipDistance = Template.ClipDistance;
+	if (F & L::InheritFogPower) Out.FogPower = Template.FogPower;
+	if (F & L::InheritFogMax) Out.FogMax = Template.FogMax;
+	if (F & L::InheritLightFadeDistances) { Out.LightFadeBegin = Template.LightFadeBegin; Out.LightFadeEnd = Template.LightFadeEnd; }
+	return Out;
 }
 
 bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
@@ -122,6 +222,9 @@ bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 	ReadPlacement(R.Get(MakeTag("DATA")), 0, Out.Placement, false);
 	R.Read(MakeTag("XSCL"), 0, Out.Placement.Scale);
 	R.Read(MakeTag("XRDS"), 0, Out.RadiusOverride);
+	// XLIG: FOV offset, fade offset, end distance cap, shadow depth bias, near clip, volumetric intensity.
+	R.Read(MakeTag("XLIG"), 0, Out.LightFovOffset);
+	R.Read(MakeTag("XLIG"), 4, Out.LightFadeOffset);
 	// Deleted references may have no data at all; that's still a valid decode.
 	return Out.bDeleted || !Out.Base.IsNull();
 }
@@ -199,6 +302,37 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 		return false;
 	}
 
+	// Lighting: a cell without XCLL takes everything from its template.
+	Out.Lighting = Out.Cell.Lighting;
+	if (!Out.Cell.bHasLighting)
+	{
+		Out.Lighting.InheritFlags = FCellLighting::InheritAll;
+	}
+	if (!Out.Cell.LightingTemplate.IsNull())
+	{
+		FRecordData TemplateRecord;
+		FCellLighting Template;
+		FString Error;
+		if (Database.Read(Out.Cell.LightingTemplate, TemplateRecord, Error) && DecodeLightingTemplate(TemplateRecord, Template))
+		{
+			Out.Lighting = ResolveLighting(Out.Lighting, Template);
+		}
+		else
+		{
+			Out.Errors.Add(FString::Printf(TEXT("lighting template %s: %s"), *Out.Cell.LightingTemplate.ToString(), Error.IsEmpty() ? TEXT("not an LGTM record") : *Error));
+		}
+	}
+	if (!Out.Cell.ImageSpace.IsNull())
+	{
+		FRecordData ImageSpaceRecord;
+		FString Error;
+		Out.bHasImageSpace = Database.Read(Out.Cell.ImageSpace, ImageSpaceRecord, Error) && DecodeImageSpace(ImageSpaceRecord, Out.ImageSpace);
+		if (!Out.bHasImageSpace)
+		{
+			Out.Errors.Add(FString::Printf(TEXT("image space %s: %s"), *Out.Cell.ImageSpace.ToString(), Error.IsEmpty() ? TEXT("not an IMGS record") : *Error));
+		}
+	}
+
 	TMap<FFormKey, TSharedPtr<FBaseObject>> BaseCache;
 	auto GetBase = [&](const FFormKey& Key) -> TSharedPtr<FBaseObject>
 	{
@@ -258,9 +392,14 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			Item.Placement = Ref.Placement;
 			Item.bIsLight = Object.bIsLight;
 			Item.Light = Object.Light;
-			if (Object.bIsLight && Ref.RadiusOverride > 0.f)
+			if (Object.bIsLight)
 			{
-				Item.Light.Radius = uint32(Ref.RadiusOverride);
+				if (Ref.RadiusOverride > 0.f)
+				{
+					Item.Light.Radius = uint32(Ref.RadiusOverride);
+				}
+				Item.Light.Fade = FMath::Max(0.f, Item.Light.Fade + Ref.LightFadeOffset);
+				Item.Light.FieldOfView = FMath::Max(0.f, Item.Light.FieldOfView + Ref.LightFovOffset);
 			}
 			return Item;
 		};

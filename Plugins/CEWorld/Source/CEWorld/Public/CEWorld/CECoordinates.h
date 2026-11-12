@@ -20,6 +20,12 @@ namespace CEWorld
 	inline FVector ToUnrealPosition(const FVector3f& P) { return FVector(P.X, -P.Y, P.Z) * UnitsToCm; }
 	inline FVector3f ToUnrealDirection(const FVector3f& D) { return FVector3f(D.X, -D.Y, D.Z); }
 
+	/**
+	 * Axis-face index (X+, X-, Y+, Y-, Z+, Z-) in Unreal space for a face in
+	 * game space, e.g. directional ambient colours. Mirroring Y swaps Y+ and Y-.
+	 */
+	inline constexpr int32 ToUnrealFace(int32 GameFace) { return GameFace == 2 ? 3 : GameFace == 3 ? 2 : GameFace; }
+
 	/** Game reference rotation (radians) as an Unreal rotation. */
 	CEWORLD_API FQuat ToUnrealRotation(const FVector3f& RadiansXYZ);
 

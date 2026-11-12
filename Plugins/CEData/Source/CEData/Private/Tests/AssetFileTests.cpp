@@ -23,7 +23,7 @@
 
 namespace AssetFileTests
 {
-	constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
+	constexpr EAutomationTestFlags AssetTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
 
 	template <typename T> void Put(TArray64<uint8>& B, T V) { const int64 At = B.AddUninitialized(sizeof(T)); FMemory::Memcpy(B.GetData() + At, &V, sizeof(T)); }
 	void PutString(TArray64<uint8>& B, const char* S) { const uint32 N = uint32(FCStringAnsi::Strlen(S)) + 1; Put(B, N); B.Append(reinterpret_cast<const uint8*>(S), N); }
@@ -33,7 +33,7 @@ namespace AssetFileTests
 
 using namespace AssetFileTests;
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCENifTest, "CommonwealthEngine.Data.Assets.Nif", AssetFileTests::Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCENifTest, "CommonwealthEngine.Data.Assets.Nif", AssetFileTests::AssetTestFlags)
 bool FCENifTest::RunTest(const FString&)
 {
 	using CEDataTest::FNifWriter;
@@ -125,7 +125,7 @@ bool FCENifTest::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEMaterialFileTest, "CommonwealthEngine.Data.Assets.MaterialFile", AssetFileTests::Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEMaterialFileTest, "CommonwealthEngine.Data.Assets.MaterialFile", AssetFileTests::AssetTestFlags)
 bool FCEMaterialFileTest::RunTest(const FString&)
 {
 	TArray64<uint8> B;
@@ -171,7 +171,7 @@ bool FCEMaterialFileTest::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEDdsTest, "CommonwealthEngine.Data.Assets.Dds", AssetFileTests::Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEDdsTest, "CommonwealthEngine.Data.Assets.Dds", AssetFileTests::AssetTestFlags)
 bool FCEDdsTest::RunTest(const FString&)
 {
 	auto Header = [](uint32 W, uint32 H, uint32 Mips, uint32 PfFlags, uint32 FourCC, uint32 Bits, uint32 RMask)
@@ -237,7 +237,7 @@ bool FCEDdsTest::RunTest(const FString&)
  * the configured MO2 setup (every 10th mesh unless ScanAll=true), plus the
  * diffuse textures of a sample of materials.
  */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEAssetRealTest, "CommonwealthEngine.Data.Assets.RealData", AssetFileTests::Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEAssetRealTest, "CommonwealthEngine.Data.Assets.RealData", AssetFileTests::AssetTestFlags)
 bool FCEAssetRealTest::RunTest(const FString&)
 {
 	const FString IniPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("TestData"), TEXT("testdata.ini"));

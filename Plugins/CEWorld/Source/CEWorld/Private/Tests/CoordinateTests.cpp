@@ -42,6 +42,13 @@ bool FCECoordinateTest::RunTest(const FString&)
 	TestEqual(TEXT("70 units = 1 m"), CEWorld::ToUnrealPosition(FVector3f(70, 0, 0)).X, 100.0, 1e-6);
 	TestEqual(TEXT("Y mirrored"), CEWorld::ToUnrealPosition(FVector3f(0, 70, 0)).Y, -100.0, 1e-6);
 
+	// Axis faces (X+, X-, Y+, Y-, Z+, Z-): the Unreal face is the one the converted direction points along.
+	const FVector3f FaceDirs[6] = { {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1} };
+	for (int32 Face = 0; Face < 6; ++Face)
+	{
+		TestEqual(FString::Printf(TEXT("face %d"), Face), CEWorld::ToUnrealDirection(FaceDirs[Face]), FaceDirs[CEWorld::ToUnrealFace(Face)]);
+	}
+
 	// The Unreal transform of a placement must agree with the game transform followed by the conversion.
 	FRandomStream Random(1234);
 	for (int32 i = 0; i < 200; ++i)

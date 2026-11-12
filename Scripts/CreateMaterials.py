@@ -9,7 +9,13 @@
 #   SmoothSpec (texture, masks)   R = specular, G = smoothness
 #   UVTransform (vector)          xy = UV offset, zw = UV scale
 #   AlphaThreshold (scalar)       masked variants: alpha test reference (0-1)
-#   Ambient (vector)              cell ambient light; emissive = base colour * ambient
+#
+# Cell ambient comes from the MPC_CE_Lighting collection (AmbientXP, AmbientXN,
+# AmbientYP, AmbientYN, AmbientZP, AmbientZN: linear colours for surfaces facing
+# each Unreal axis). Emissive = base colour * ambient cube(pixel normal).
+#
+# M_CE_Fog is the post-process distance fog (FogNear/FogFar in cm, FogPower,
+# FogMax, FogNearColor, FogFarColor).
 import unreal
 
 MEL = unreal.MaterialEditingLibrary
@@ -72,11 +78,73 @@ def link(a, a_out, b, b_in):
         raise RuntimeError('connect %s.%s -> %s.%s failed' % (a.get_name(), a_out, b.get_name(), b_in))
 
 
-def make(name, blend, two_sided):
+FACES = ['AmbientXP', 'AmbientXN', 'AmbientYP', 'AmbientYN', 'AmbientZP', 'AmbientZN']
+
+
+def fresh(name, cls, factory):
     path = '%s/%s' % (FOLDER, name)
     if unreal.load_asset(path) or EAL.does_asset_exist(path):
         EAL.delete_asset(path)
-    m = unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, FOLDER, unreal.Material, unreal.MaterialFactoryNew())
+    return unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, FOLDER, cls, factory)
+
+
+def save(asset):
+    path = asset.get_path_name().split('.')[0]
+    if not EAL.save_asset(path, only_if_is_dirty=False):
+        raise RuntimeError('save failed: ' + path)
+    unreal.log('CreateMaterials: saved ' + path)
+
+
+def make_collection():
+    path = FOLDER + '/MPC_CE_Lighting'
+    c = unreal.load_asset(path)
+    if not c:
+        c = unreal.AssetToolsHelpers.get_asset_tools().create_asset('MPC_CE_Lighting', FOLDER, unreal.MaterialParameterCollection,
+                                                                    unreal.MaterialParameterCollectionFactoryNew())
+    existing = [str(p.get_editor_property('parameter_name')) for p in c.get_editor_property('vector_parameters')]
+    if existing != FACES:  # keep parameter ids stable once created
+        params = []
+        for name in FACES:
+            v = unreal.CollectionVectorParameter()
+            v.set_editor_property('parameter_name', name)
+            v.set_editor_property('default_value', unreal.LinearColor(0.02, 0.02, 0.02, 0))
+            params.append(v)
+        c.set_editor_property('vector_parameters', params)
+    save(c)
+    return c
+
+
+COLLECTION = make_collection()
+
+AMBIENT_CUBE = """float3 n = normalize(N);
+float3 w = n * n;
+return w.x * (n.x >= 0 ? XP.rgb : XN.rgb) + w.y * (n.y >= 0 ? YP.rgb : YN.rgb) + w.z * (n.z >= 0 ? ZP.rgb : ZN.rgb);"""
+
+
+def custom(m, x, y, code, inputs, output=unreal.CustomMaterialOutputType.CMOT_FLOAT3):
+    node = expr(m, unreal.MaterialExpressionCustom, x, y, code=code, output_type=output)
+    ins = []
+    for name in inputs:
+        ci = unreal.CustomInput()
+        ci.set_editor_property('input_name', name)
+        ins.append(ci)
+    node.set_editor_property('inputs', ins)
+    return node
+
+
+def ambient_cube(m, x, y):
+    cube = custom(m, x, y, AMBIENT_CUBE, ['N', 'XP', 'XN', 'YP', 'YN', 'ZP', 'ZN'])
+    normal = expr(m, unreal.MaterialExpressionPixelNormalWS, x - 300, y)
+    link(normal, '', cube, 'N')
+    for i, face in enumerate(FACES):
+        p = expr(m, unreal.MaterialExpressionCollectionParameter, x - 300, y + 100 + 80 * i, collection=COLLECTION)
+        p.set_editor_property('parameter_name', face)
+        link(p, '', cube, ['XP', 'XN', 'YP', 'YN', 'ZP', 'ZN'][i])
+    return cube
+
+
+def make(name, blend, two_sided):
+    m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('blend_mode', blend)
     m.set_editor_property('two_sided', two_sided)
     m.set_editor_property('used_with_instanced_static_meshes', True)
@@ -114,8 +182,7 @@ def make(name, blend, two_sided):
     link(diffuse, 'RGB', base, 'A')
     link(vcolor, '', base, 'B')
     MEL.connect_material_property(base, '', unreal.MaterialProperty.MP_BASE_COLOR)
-    ambient = expr(m, unreal.MaterialExpressionVectorParameter, -600, -800, parameter_name='Ambient',
-                   default_value=unreal.LinearColor(0, 0, 0, 0))
+    ambient = ambient_cube(m, -400, -1100)
     emissive = expr(m, unreal.MaterialExpressionMultiply, -150, -800)
     link(base, '', emissive, 'A')
     link(ambient, '', emissive, 'B')
@@ -143,9 +210,38 @@ def make(name, blend, two_sided):
 
     MEL.layout_material_expressions(m)
     MEL.recompile_material(m)
-    if not EAL.save_asset(path, only_if_is_dirty=False):
-        raise RuntimeError('save failed: ' + path)
-    unreal.log('CreateMaterials: saved ' + path)
+    save(m)
+
+
+FOG = """float d = SceneDepth;
+if (d > 1e7) return Scene.rgb; // nothing drawn here (void outside the cell)
+float t = saturate((d - Near) / max(Far - Near, 1.0));
+float f = pow(t, Power) * MaxAmount;
+float3 c = lerp(NearColor.rgb, FarColor.rgb, t);
+return lerp(Scene.rgb, c, f);"""
+
+
+def make_fog():
+    m = fresh('M_CE_Fog', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('material_domain', unreal.MaterialDomain.MD_POST_PROCESS)
+    m.set_editor_property('blendable_location', unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_DOF)
+    node = custom(m, -300, 0, FOG, ['Scene', 'SceneDepth', 'Near', 'Far', 'Power', 'MaxAmount', 'NearColor', 'FarColor'])
+    scene = expr(m, unreal.MaterialExpressionSceneTexture, -700, -200,
+                 scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
+    depth = expr(m, unreal.MaterialExpressionSceneDepth, -700, -50)
+    link(scene, 'Color', node, 'Scene')
+    link(depth, '', node, 'SceneDepth')
+    scalars = [('FogNear', 'Near', 0.0), ('FogFar', 'Far', 10000.0), ('FogPower', 'Power', 1.0), ('FogMax', 'MaxAmount', 0.0)]
+    for i, (param, pin, default) in enumerate(scalars):
+        p = expr(m, unreal.MaterialExpressionScalarParameter, -700, 50 + 80 * i, parameter_name=param, default_value=default)
+        link(p, '', node, pin)
+    for i, (param, pin) in enumerate([('FogNearColor', 'NearColor'), ('FogFarColor', 'FarColor')]):
+        p = expr(m, unreal.MaterialExpressionVectorParameter, -700, 400 + 150 * i, parameter_name=param,
+                 default_value=unreal.LinearColor(0, 0, 0, 1))
+        link(p, '', node, pin)
+    MEL.connect_material_property(node, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.recompile_material(m)
+    save(m)
 
 
 B = unreal.BlendMode
@@ -154,4 +250,5 @@ make('M_CE_OpaqueTwoSided', B.BLEND_OPAQUE, True)
 make('M_CE_Masked', B.BLEND_MASKED, False)
 make('M_CE_MaskedTwoSided', B.BLEND_MASKED, True)
 make('M_CE_Translucent', B.BLEND_TRANSLUCENT, False)
+make_fog()
 unreal.log('CreateMaterials: done')

@@ -23,7 +23,7 @@ using namespace CEDataTest;
 
 namespace RenderRecordTests
 {
-	constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
+	constexpr EAutomationTestFlags RenderTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
 
 	FString MakeDir()
 	{
@@ -38,15 +38,26 @@ namespace RenderRecordTests
 		return FFieldWriter(InTag).Add(X).Add(Y).Add(Z).Add(RX).Add(RY).Add(RZ);
 	}
 
-	FTestField Xcll()
+	FTestField Xcll(uint32 InheritFlags = 0)
 	{
 		FFieldWriter W("XCLL");
 		W.Color(10, 20, 30).Color(40, 50, 60).Color(70, 80, 90)
 			.Add(100.f).Add(5000.f).Add(int32(45)).Add(int32(90)).Add(0.5f).Add(0.f).Add(2.f) // to offset 40
-			.Zeros(32)                                                                       // directional ambient etc.
+			.Color(1, 1, 1).Color(2, 2, 2).Color(3, 3, 3).Color(4, 4, 4).Color(5, 5, 5).Color(6, 6, 6) // directional ambient
+			.Color(7, 7, 7).Add(1.f)                                                         // specular, fresnel power
 			.Color(1, 2, 3).Add(0.75f).Add(1000.f).Add(2000.f)                                // offsets 72-87
-			.Add(uint32(0));                                                                 // inherit flags (88)
+			.Add(InheritFlags);                                                              // inherit flags (88)
 		return W;
+	}
+
+	/** Lighting template: same block as XCLL without the inline directional ambient, which is in DALC. */
+	TArray<FTestField> LightingTemplate()
+	{
+		return { Str("EDID", TEXT("TestTemplate")),
+			FFieldWriter("DATA").Color(11, 12, 13).Color(0, 0, 0).Color(21, 22, 23)
+				.Add(300.f).Add(6000.f).Add(int32(0)).Add(int32(90)).Add(1.f).Add(9000.f).Add(1.5f)
+				.Zeros(32).Color(31, 32, 33).Add(0.6f).Add(2500.f).Add(3000.f).Zeros(48),
+			FFieldWriter("DALC").Color(51, 0, 0).Color(52, 0, 0).Color(0, 53, 0).Color(0, 54, 0).Color(0, 0, 55).Color(0, 0, 56).Color(0, 0, 0).Add(1.f) };
 	}
 
 	/** Writes the two-plugin scenario used by the tests below. */
@@ -63,6 +74,15 @@ namespace RenderRecordTests
 		Base.Record("LIGH", 0x000802, { Str("EDID", TEXT("WarmLight")),
 			FFieldWriter("DATA").Add(int32(-1)).Add(uint32(512)).Color(255, 200, 100).Add(uint32(0)).Add(1.5f).Add(90.f).Add(5.f).Zeros(36),
 			FFieldWriter("FNAM").Add(0.8f) });
+		Base.EndGroup();
+		Base.BeginGroup(Tag("LGTM"), 0);
+		Base.Record("LGTM", 0x000950, LightingTemplate());
+		Base.EndGroup();
+		Base.BeginGroup(Tag("IMGS"), 0);
+		Base.Record("IMGS", 0x000960, { Str("EDID", TEXT("TestImageSpace")),
+			FFieldWriter("HNAM").Add(2.f).Add(0.02f).Add(0.33f).Add(0.1f).Add(10.f).Add(1.f).Add(1.f).Add(1.f).Add(0.18f),
+			FFieldWriter("CNAM").Add(1.2f).Add(0.9f).Add(1.1f),
+			FFieldWriter("TNAM").Add(0.25f).Add(0.2f).Add(0.4f).Add(0.8f) });
 		Base.EndGroup();
 		Base.BeginGroup(Tag("SCOL"), 0);
 		Base.Record("SCOL", 0x000803, { Str("EDID", TEXT("Pile")), Str("MODL", TEXT("SCOL\\Base.esm\\CM00000803.NIF")),
@@ -84,7 +104,8 @@ namespace RenderRecordTests
 		Base.Record("REFR", 0x000A04, { Form("NAME", 0x000FFF), Placement("DATA", 0, 0, 0, 0, 0, 0) });
 		Base.Record("REFR", 0x000A05, { Form("NAME", 0x000800), Placement("DATA", 0, 0, 0, 0, 0, 0) }, 0x800);
 		Base.Record("ACHR", 0x000A06, { Form("NAME", 0x000800), Placement("DATA", 0, 0, 0, 0, 0, 0) });
-		Base.Record("REFR", 0x000A07, { Form("NAME", 0x000802), Placement("DATA", 5, 5, 200, 0, 0, 0), FFieldWriter("XRDS").Add(300.f) });
+		Base.Record("REFR", 0x000A07, { Form("NAME", 0x000802), Placement("DATA", 5, 5, 200, 0, 0, 0), FFieldWriter("XRDS").Add(300.f),
+			FFieldWriter("XLIG").Add(10.f).Add(-0.3f).Add(0.f).Add(1.f).Add(0.f).Add(0.f) });
 		Base.EndGroup();
 		Base.EndGroup();
 		Base.EndGroup();
@@ -100,7 +121,8 @@ namespace RenderRecordTests
 		Patch.BeginGroup(Tag("CELL"), 0);
 		Patch.BeginGroup(0, 2);
 		Patch.BeginGroup(0, 3);
-		Patch.Record("CELL", 0x00000900, { Str("EDID", TEXT("TestInterior")), FFieldWriter("DATA").Add(uint16(0x1)), Xcll() });
+		Patch.Record("CELL", 0x00000900, { Str("EDID", TEXT("TestInterior")), FFieldWriter("DATA").Add(uint16(0x1)),
+			Xcll(FCellLighting::InheritAmbient | FCellLighting::InheritLightFadeDistances), Form("LTMP", 0x000950), Form("XCIM", 0x000960) });
 		Patch.BeginGroup(0x00000900, 6);
 		Patch.BeginGroup(0x00000900, 9);
 		Patch.Record("REFR", 0x00000A00, { Form("NAME", 0x00000800), Placement("DATA", 100, 20, 30, 0, 0, 1.5f), FFieldWriter("XSCL").Add(2.f) });
@@ -130,7 +152,7 @@ namespace RenderRecordTests
 
 using namespace RenderRecordTests;
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERenderDecodeTest, "CommonwealthEngine.Data.Records.DecodeCell", RenderRecordTests::Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERenderDecodeTest, "CommonwealthEngine.Data.Records.DecodeCell", RenderRecordTests::RenderTestFlags)
 bool FCERenderDecodeTest::RunTest(const FString&)
 {
 	const FString Dir = MakeDir();
@@ -165,6 +187,25 @@ bool FCERenderDecodeTest::RunTest(const FString&)
 	TestEqual(TEXT("fog power"), Info.Lighting.FogPower, 2.f);
 	TestEqual(TEXT("fog far color"), Info.Lighting.FogFarColor, FColor(1, 2, 3));
 	TestEqual(TEXT("light fade end"), Info.Lighting.LightFadeEnd, 2000.f);
+	TestTrue(TEXT("directional ambient"), Info.Lighting.bHasDirectionalAmbient);
+	TestEqual(TEXT("directional ambient Z-"), Info.Lighting.DirectionalAmbient[FCellLighting::ZNeg], FColor(6, 6, 6));
+	TestEqual(TEXT("inherit flags"), Info.Lighting.InheritFlags, uint32(FCellLighting::InheritAmbient | FCellLighting::InheritLightFadeDistances));
+	TestEqual(TEXT("image space"), Info.ImageSpace, FFormKey(TEXT("Base.esm"), 0x960));
+
+	FCellLighting Template;
+	TestTrue(TEXT("decode lighting template"), Db.Read(FFormKey(TEXT("Base.esm"), 0x950), Record, Error) && CEData::DecodeLightingTemplate(Record, Template));
+	TestEqual(TEXT("template ambient"), Template.Ambient, FColor(11, 12, 13));
+	TestEqual(TEXT("template fog far"), Template.FogFar, 6000.f);
+	TestEqual(TEXT("template DALC Y-"), Template.DirectionalAmbient[FCellLighting::YNeg], FColor(0, 54, 0));
+	TestEqual(TEXT("template light fade begin"), Template.LightFadeBegin, 2500.f);
+
+	FImageSpace ImageSpace;
+	TestTrue(TEXT("decode image space"), Db.Read(FFormKey(TEXT("Base.esm"), 0x960), Record, Error) && CEData::DecodeImageSpace(Record, ImageSpace));
+	TestEqual(TEXT("exposure max"), ImageSpace.ExposureMax, 10.f);
+	TestEqual(TEXT("exposure min"), ImageSpace.ExposureMin, 1.f);
+	TestEqual(TEXT("middle grey"), ImageSpace.MiddleGray, 0.18f);
+	TestEqual(TEXT("saturation"), ImageSpace.Saturation, 1.2f);
+	TestEqual(TEXT("tint"), ImageSpace.Tint.B, 0.8f);
 
 	// Compressed record round trip: Base.esm's own CELL record.
 	TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*FPaths::Combine(Dir, TEXT("Base.esm"))));
@@ -218,7 +259,7 @@ bool FCERenderDecodeTest::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERenderListTest, "CommonwealthEngine.Data.Records.CellRenderList", RenderRecordTests::Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERenderListTest, "CommonwealthEngine.Data.Records.CellRenderList", RenderRecordTests::RenderTestFlags)
 bool FCERenderListTest::RunTest(const FString&)
 {
 	const FString Dir = MakeDir();
@@ -258,6 +299,20 @@ bool FCERenderListTest::RunTest(const FString&)
 
 	const FCellRenderList::FItem* LightItem = FindItem(List, 0xA07);
 	TestTrue(TEXT("light with radius override"), LightItem && LightItem->bIsLight && LightItem->Light.Radius == 300);
+	if (LightItem)
+	{
+		TestEqual(TEXT("XLIG fade offset"), LightItem->Light.Fade, 0.5f, 1e-5f);
+		TestEqual(TEXT("XLIG FOV offset"), LightItem->Light.FieldOfView, 100.f);
+	}
+
+	// Lighting: inherited groups come from the template, the rest from the cell.
+	TestEqual(TEXT("ambient inherited"), List.Lighting.Ambient, FColor(11, 12, 13));
+	TestEqual(TEXT("directional ambient inherited"), List.Lighting.DirectionalAmbient[FCellLighting::XPos], FColor(51, 0, 0));
+	TestEqual(TEXT("light fade inherited"), List.Lighting.LightFadeEnd, 3000.f);
+	TestEqual(TEXT("fog near kept"), List.Lighting.FogNear, 100.f);
+	TestEqual(TEXT("fog colour kept"), List.Lighting.FogFarColor, FColor(1, 2, 3));
+	TestEqual(TEXT("directional kept"), List.Lighting.Directional, FColor(40, 50, 60));
+	TestTrue(TEXT("image space found"), List.bHasImageSpace && List.ImageSpace.EditorId == TEXT("TestImageSpace"));
 	TestNull(TEXT("deleted light is gone"), FindItem(List, 0xA01));
 
 	// Combined collection mesh not available: parts are expanded.
@@ -278,7 +333,7 @@ bool FCERenderListTest::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEArchiveListTest, "CommonwealthEngine.Data.Records.ArchiveLoadList", RenderRecordTests::Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEArchiveListTest, "CommonwealthEngine.Data.Records.ArchiveLoadList", RenderRecordTests::RenderTestFlags)
 bool FCEArchiveListTest::RunTest(const FString&)
 {
 	const FString Ini1 = TEXT("[Archive]\nsResourceStartUpArchiveList=Fallout4 - Startup.ba2, Fallout4 - Shaders.ba2\nSResourceArchiveList=Fallout4 - Meshes.ba2, Fallout4 - Misc.ba2\n[Display]\nfoo=bar\n");
@@ -307,7 +362,7 @@ bool FCEArchiveListTest::RunTest(const FString&)
  * game would mount, and builds render lists for every interior cell, checking
  * that mesh paths resolve. Optional "Cells=EditorId1,EditorId2" prints detail.
  */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERenderRealTest, "CommonwealthEngine.Data.Records.RealData", RenderRecordTests::Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERenderRealTest, "CommonwealthEngine.Data.Records.RealData", RenderRecordTests::RenderTestFlags)
 bool FCERenderRealTest::RunTest(const FString&)
 {
 	const FString IniPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("TestData"), TEXT("testdata.ini"));

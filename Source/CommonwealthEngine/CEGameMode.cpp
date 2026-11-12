@@ -20,6 +20,27 @@
 #include "GameFramework/GameSession.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/App.h"
+#include "DynamicRHI.h"
+#include "SceneView.h"
+#include "SceneViewExtension.h"
+
+/** Screenshot diagnostics: the exposure eye adaptation settled at, and the average luminance it measured. */
+class FCEExposureProbe : public FSceneViewExtensionBase
+{
+public:
+	explicit FCEExposureProbe(const FAutoRegister& Register) : FSceneViewExtensionBase(Register) {}
+	virtual void SetupView(FSceneViewFamily&, FSceneView& View) override
+	{
+		if (View.State)
+		{
+			Exposure = View.State->GetLastEyeAdaptationExposure();
+			Luminance = View.State->GetLastAverageSceneLuminance();
+		}
+	}
+	float Exposure = 0.f;
+	float Luminance = 0.f;
+};
 
 ACEGameMode::ACEGameMode()
 {
@@ -137,13 +158,25 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 	{
 		ShotTime = FPlatformTime::Seconds() + 10.0;
 		ShotBaseRotation = Rotation;
+		ExposureProbe = FSceneViewExtensions::NewExtension<FCEExposureProbe>();
 	}
 }
 
 void ACEGameMode::TickScreenshot()
 {
-	if (ShotPath.IsEmpty() || FPlatformTime::Seconds() < ShotTime)
+	if (ShotPath.IsEmpty())
 	{
+		return;
+	}
+	if (FPlatformTime::Seconds() < ShotTime)
+	{
+		// Time frames during the settle period (after the first view, to skip loading hitches).
+		if (ShotIndex > 0 || bShotPending)
+		{
+			ShotFrameSeconds += FApp::GetDeltaTime();
+			ShotGpuMs += FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles());
+			++ShotFrames;
+		}
 		return;
 	}
 	// Wait for first-run shader compilation so materials aren't placeholders.
@@ -171,7 +204,11 @@ void ACEGameMode::TickScreenshot()
 	}
 	const FString Path = FPaths::GetPath(ShotPath) / FString::Printf(TEXT("%s_%d.png"), *FPaths::GetBaseFilename(ShotPath), ShotIndex);
 	FScreenshotRequest::RequestScreenshot(Path, false, false);
-	UE_LOG(LogCommonwealth, Log, TEXT("Screenshot requested: %s"), *Path);
+	UE_LOG(LogCommonwealth, Log, TEXT("Screenshot requested: %s (frame %.1f ms, GPU %.1f ms over %d frames; exposure %.2f, average luminance %.4f)"), *Path,
+		ShotFrames ? 1000.0 * ShotFrameSeconds / ShotFrames : 0.0, ShotFrames ? ShotGpuMs / ShotFrames : 0.0, ShotFrames,
+		ExposureProbe ? ExposureProbe->Exposure : 0.f, ExposureProbe ? ExposureProbe->Luminance : 0.f);
+	ShotFrameSeconds = ShotGpuMs = 0;
+	ShotFrames = 0;
 	bShotPending = true;
 	ShotTime = FPlatformTime::Seconds() + 2.0;
 }
