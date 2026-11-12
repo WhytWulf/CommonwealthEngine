@@ -267,8 +267,11 @@ def make_effect(name, additive, two_sided):
     pal_uv = expr(m, unreal.MaterialExpressionAppendVector, -250, -50)
     link(fade, '', pal_uv, 'A')
     link(red, '', pal_uv, 'B')
+    # Clamped: a wrapping sampler blends the opaque last column into U = 0 (fully faded), drawing bright
+    # outlines along quad edges whose vertex alpha is 0.
     pal = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -100, 0, parameter_name='Palette',
-               texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+               texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR,
+               sampler_source=unreal.SamplerSourceMode.SSM_CLAMP_WORLD_GROUP_SETTINGS)
     link(pal_uv, '', pal, 'UVs')
     tex4 = expr(m, unreal.MaterialExpressionAppendVector, -250, -350)
     link(tex, 'RGB', tex4, 'A')
@@ -333,6 +336,15 @@ def make_effect(name, additive, two_sided):
     # Matte: no highlights on mist and glow cards.
     MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, 1050, 300, r=0.0), '', unreal.MaterialProperty.MP_SPECULAR)
     MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, 1050, 400, r=1.0), '', unreal.MaterialProperty.MP_ROUGHNESS)
+    # Effect shells are often authored exactly on top of an opaque surface (the generators' glowing caps). Opaque and
+    # translucent passes compute depth slightly differently, so coincident shells flicker; pull them a little toward
+    # the camera (EffectDepthBias cm) so they always win.
+    to_cam = custom(m, 1050, 500, 'return normalize(Cam - Pos) * Bias;', ['Cam', 'Pos', 'Bias'],
+                    output=unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    link(expr(m, unreal.MaterialExpressionCameraPositionWS, 900, 500), '', to_cam, 'Cam')
+    link(expr(m, unreal.MaterialExpressionWorldPosition, 900, 600), '', to_cam, 'Pos')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, 900, 700, parameter_name='EffectDepthBias', default_value=1.0), '', to_cam, 'Bias')
+    MEL.connect_material_property(to_cam, '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
 
     MEL.layout_material_expressions(m)
     MEL.recompile_material(m)
