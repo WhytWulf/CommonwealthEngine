@@ -90,16 +90,22 @@ namespace CEDataTest
 			return AddBlock(TEXT("BSTriShape"), MoveTemp(B));
 		}
 
-		int32 LightingShader(const FString& MaterialName, int32 TextureSet, uint32 Flags2 = 0x1, uint32 Flags1 = 0x80400000)
+		int32 LightingShader(const FString& MaterialName, int32 TextureSet, uint32 Flags2 = 0x1, uint32 Flags1 = 0x80400000, float Refraction = 0.f, int32 Controller = -1)
 		{
 			TArray<uint8> B;
 			Put<uint32>(B, 0); // shader type
-			ObjectNet(B, MaterialName);
+			ObjectNet(B, MaterialName, Controller);
 			Put<uint32>(B, Flags1);
 			Put<uint32>(B, Flags2);
 			Put<float>(B, 0.f); Put<float>(B, 0.f); Put<float>(B, 1.f); Put<float>(B, 1.f);
 			Put<int32>(B, TextureSet);
-			for (int32 i = 0; i < 20; ++i) Put<float>(B, 0.f); // rest of the property (unused here)
+			Put<float>(B, 0.f); Put<float>(B, 0.f); Put<float>(B, 0.f); // emissive colour
+			Put<float>(B, 1.f);   // emissive multiple
+			Put<int32>(B, -1);    // wet material
+			Put<uint32>(B, 3);    // clamp mode
+			Put<float>(B, 1.f);   // alpha
+			Put<float>(B, Refraction);
+			for (int32 i = 0; i < 16; ++i) Put<float>(B, 0.f); // rest of the property (unused here)
 			return AddBlock(TEXT("BSLightingShaderProperty"), MoveTemp(B));
 		}
 

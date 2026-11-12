@@ -169,12 +169,54 @@ bool FCENifTest::RunTest(const FString&)
 			TestEqual(TEXT("scroll controllers"), S.NumScrollControllers, 2);
 			TestEqual(TEXT("V scroll rate"), S.UVScroll.Y, 0.75f);
 			TestEqual(TEXT("U scroll rate from the sequence"), S.UVScroll.X, 1.f);
+			TestFalse(TEXT("changing alpha isn't held"), S.HeldAlpha.IsSet());
 			TestTrue(TEXT("palette colour flag"), (S.Flags1 & FNifShader::Flags1PaletteColor) != 0);
 			TestTrue(TEXT("effect two-sided"), S.bTwoSided);
 			TestTrue(TEXT("effect vertex colours"), S.bVertexColors);
 			TestTrue(TEXT("blended"), S.bAlphaBlend);
 			TestEqual(TEXT("source blend"), int32(S.SourceBlend), 6);
 			TestEqual(TEXT("destination blend (one: additive)"), int32(S.DestinationBlend), 0);
+		}
+	}
+
+	// Refraction (lighting shader): static strength, and values held by the resting animation.
+	{
+		FNifWriter E;
+		E.Node(TEXT("Root"), FNifWriter::FXform(), { 1 });                  // 0
+		FNifWriter::FShape Stream;                                          // 1
+		Stream.Name = TEXT("RefractStream");
+		Stream.Positions = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
+		Stream.Indices = { 0, 1, 2 };
+		Stream.Shader = 2;
+		E.Shape(Stream);
+		E.LightingShader(FString(), -1, 0x1, 0x80408000, 0.05f, 3);        // 2: refraction flag, strength 0.05
+		// Refraction strength through a blend interpolator: a one-shot start pose holds 0.9, the looping
+		// sequence (what the object settles into) holds 0.25.
+		E.FloatController(TEXT("BSLightingShaderPropertyFloatController"), 4, 5, 0);      // 3
+		E.FloatController(TEXT("BSLightingShaderPropertyFloatController"), -1, 12, 12);   // 4: alpha, held at 0
+		E.Opaque(TEXT("NiBlendFloatInterpolator"), 12);                    // 5
+		E.ControllerSequence({ { 7, 3 } }, 2, 1.f);                         // 6
+		E.FloatInterpolator(8);                                             // 7
+		E.FloatData({ { 0.f, 0.9f }, { 1.f, 0.9f } });                     // 8
+		E.ControllerSequence({ { 10, 3 } }, 0, 1.f);                        // 9
+		E.FloatInterpolator(11);                                            // 10
+		E.FloatData({ { 0.f, 0.25f }, { 2.f, 0.25f } });                   // 11
+		E.FloatInterpolator(13);                                            // 12
+		E.FloatData({ { 0.f, 0.f }, { 1.f, 0.f } });                       // 13
+		const TArray<uint8> RBytes = E.Build();
+		FNifMesh RMesh;
+		if (TestTrue(FString::Printf(TEXT("refraction parse: %s"), *Error), CEData::ReadNif(TConstArrayView64<uint8>(RBytes.GetData(), RBytes.Num()), RMesh, Error))
+			&& TestEqual(TEXT("refraction shape kept"), RMesh.Shapes.Num(), 1))
+		{
+			const FNifShader& S = RMesh.Shapes[0].Shader;
+			TestTrue(TEXT("refraction flag"), S.IsRefraction());
+			TestEqual(TEXT("lighting alpha"), S.Alpha, 1.f);
+			TestEqual(TEXT("static refraction strength"), S.RefractionStrength, 0.05f);
+			TestTrue(TEXT("refraction held"), S.HeldRefraction.IsSet());
+			TestEqual(TEXT("held refraction comes from the looping sequence"), S.HeldRefraction.Get(-1.f), 0.25f);
+			TestEqual(TEXT("held alpha"), S.HeldAlpha.Get(-1.f), 0.f);
+			TestEqual(TEXT("controllers"), S.NumControllers, 2);
+			TestEqual(TEXT("no scroll"), S.NumScrollControllers, 0);
 		}
 	}
 
@@ -206,7 +248,7 @@ bool FCEMaterialFileTest::RunTest(const FString&)
 	Put<uint8>(B, 0);    // decal
 	Put<uint8>(B, 1);    // two sided
 	Put<uint8>(B, 0); Put<uint8>(B, 0); Put<uint8>(B, 1); Put<uint8>(B, 0); // decal no fade, non-occluder, refraction, falloff
-	Put<float>(B, 0.f);  // refraction power
+	Put<float>(B, 0.3f); // refraction power
 	Put<uint8>(B, 1); Put<float>(B, 1.f); // env mapping, mask scale
 	Put<uint8>(B, 0);    // grayscale to palette
 	PutString(B, "Architecture\\Wall_d.dds");
@@ -226,6 +268,7 @@ bool FCEMaterialFileTest::RunTest(const FString&)
 	TestEqual(TEXT("alpha ref"), int32(M.AlphaTestRef), 100);
 	TestTrue(TEXT("two sided"), M.bTwoSided);
 	TestTrue(TEXT("refraction"), M.bRefraction);
+	TestEqual(TEXT("refraction power"), M.RefractionPower, 0.3f);
 	TestEqual(TEXT("diffuse"), M.Diffuse, FString(TEXT("textures/architecture/wall_d.dds")));
 	TestEqual(TEXT("normal"), M.Normal, FString(TEXT("textures/architecture/wall_n.dds")));
 	TestEqual(TEXT("smooth/spec"), M.SmoothSpec, FString(TEXT("textures/architecture/wall_s.dds")));
@@ -434,6 +477,11 @@ bool FCEAssetRealTest::RunTest(const FString&)
 	InexactEffects.SetNumZeroed(Meshes.Num());
 	Controlled.SetNumZeroed(Meshes.Num());
 	Scrolling.SetNumZeroed(Meshes.Num());
+	// Per mesh: lighting shapes, of which with an alpha outside 0-1 (layout check), refraction shapes, shapes with held values.
+	TArray<FIntVector4> LightingStats;
+	LightingStats.SetNumZeroed(Meshes.Num());
+	TArray<FString> OddAlpha;
+	OddAlpha.SetNum(Meshes.Num());
 	ParallelFor(Meshes.Num(), [&](int32 i)
 	{
 		TArray64<uint8> Bytes;
@@ -450,6 +498,15 @@ bool FCEAssetRealTest::RunTest(const FString&)
 			Controlled[i] += Shape.Shader.NumControllers > 0 ? 1 : 0;
 			Scrolling[i] += Shape.Shader.NumScrollControllers > 0 ? 1 : 0;
 			InexactEffects[i] += Shape.Shader.bEffect && !Shape.Shader.bEffectBlockExact ? 1 : 0;
+			if (!Shape.Shader.bEffect)
+			{
+				LightingStats[i].X += 1;
+				const bool bOddAlpha = !(Shape.Shader.Alpha >= 0.f && Shape.Shader.Alpha <= 1.f);
+				LightingStats[i].Y += bOddAlpha ? 1 : 0;
+				if (bOddAlpha && LightingStats[i].Y == 1) OddAlpha[i] = FString::Printf(TEXT("%s [%s] alpha=%g refraction=%g"), *Meshes[i], *Shape.Name, Shape.Shader.Alpha, Shape.Shader.RefractionStrength);
+				LightingStats[i].Z += Shape.Shader.IsRefraction() ? 1 : 0;
+			}
+			LightingStats[i].W += Shape.Shader.HeldAlpha.IsSet() || Shape.Shader.HeldRefraction.IsSet() ? 1 : 0;
 			if (!Shape.Shader.MaterialPath.IsEmpty()) (Shape.Shader.bEffect ? EffectMaterials[i] : Materials[i]).AddUnique(Shape.Shader.MaterialPath);
 		}
 	});
@@ -483,6 +540,13 @@ bool FCEAssetRealTest::RunTest(const FString&)
 		AddInfo(FString::Printf(TEXT("Effect shapes: %d, %d with effect shader blocks not read exactly; shapes with animated shaders: %d, of which scrolling: %d"),
 			NumEffects, NumInexact, NumControlled, NumScrolling));
 		TestEqual(TEXT("effect shader blocks read exactly"), NumInexact, 0);
+		FIntVector4 L(0);
+		for (const FIntVector4& M : LightingStats) L += M;
+		AddInfo(FString::Printf(TEXT("Lighting shapes: %d, %d with alpha outside 0-1; refraction shapes: %d; shapes with values held by their resting animation: %d"),
+			L.X, L.Y, L.Z, L.W));
+		int32 Shown = 0;
+		for (const FString& Odd : OddAlpha) if (!Odd.IsEmpty() && Shown++ < 5) AddInfo(TEXT("  odd lighting alpha: ") + Odd);
+		TestTrue(TEXT("lighting shader alpha read from the right place"), L.Y * 100 <= L.X);
 	}
 
 	TArray<FString> MaterialPaths = MaterialSet.Array();

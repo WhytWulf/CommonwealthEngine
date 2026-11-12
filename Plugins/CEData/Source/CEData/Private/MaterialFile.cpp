@@ -70,7 +70,7 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 	R.Bool(); // non-occluder
 	Out.bRefraction = R.Bool();
 	R.Bool(); // refraction falloff
-	R.Get<float>(); // refraction power
+	Out.RefractionPower = R.Get<float>();
 	if (V < 10)
 	{
 		R.Bool();       // environment mapping
@@ -139,7 +139,7 @@ bool CEData::ReadEffectMaterialFile(TConstArrayView64<uint8> Bytes, FEffectMater
 	R.Bool(); // non-occluder
 	Out.bRefraction = R.Bool();
 	R.Bool(); // refraction falloff
-	R.Get<float>(); // refraction power
+	Out.RefractionPower = R.Get<float>();
 	if (V < 10)
 	{
 		R.Bool();       // environment mapping

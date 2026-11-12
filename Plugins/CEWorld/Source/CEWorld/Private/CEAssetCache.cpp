@@ -31,6 +31,10 @@ namespace
 		bool bAlphaBlend = false;
 		bool bDecal = false;
 		bool bRefraction = false;
+		/** Fraction of the screen the scene behind shifts at full normal-map tilt. */
+		float RefractionStrength = 0.f;
+		/** The resting animation holds this surface fully transparent. */
+		bool bHidden = false;
 		float AlphaThreshold = 0.5f;
 
 		// Effect (unlit) surfaces.
@@ -55,6 +59,10 @@ namespace
 		{
 			FString K = FString::Printf(TEXT("%s|%s|%s|%d%d%d%d|%.3f|%g,%g,%g,%g|%g,%g"), *Diffuse, *Normal, *SmoothSpec,
 				bTwoSided, bAlphaTest, bAlphaBlend, bDecal, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y, UVScroll.X, UVScroll.Y);
+			if (bRefraction)
+			{
+				K += FString::Printf(TEXT("|refr%g"), RefractionStrength);
+			}
 			if (bEffect)
 			{
 				K += FString::Printf(TEXT("|fx%d%d%d%d|%s|%s|%s|%g"), bAdditive, bPaletteColor, bPaletteAlpha, bFalloff, *Palette,
@@ -78,6 +86,10 @@ namespace
 		TEXT("How far (cm) decal surfaces are lifted off the surface they sit on. Applies to newly loaded materials."));
 	TAutoConsoleVariable<bool> CVarNoNormalMaps(TEXT("ce.NoNormalMaps"), false,
 		TEXT("Debug: don't apply normal maps (applies to materials created after it is set)."));
+	TAutoConsoleVariable<bool> CVarRefraction(TEXT("ce.Refraction"), true,
+		TEXT("Draw refraction surfaces (water streams and drips, heat shimmer). Applies to newly loaded meshes."));
+	TAutoConsoleVariable<float> CVarRefractionScale(TEXT("ce.RefractionScale"), 1.f,
+		TEXT("Multiplier on refraction strength. Applies to newly loaded materials."));
 
 	struct FParsedMesh
 	{
@@ -210,6 +222,11 @@ namespace
 		// Destination factor "one": light added on top (glows, light cones).
 		S.bAdditive = S.bAlphaBlend && Destination == 0;
 		S.UVScroll = Shader.UVScroll;
+		if (Shader.HeldAlpha.IsSet())
+		{
+			S.Color.A = Shader.HeldAlpha.GetValue();
+			S.bHidden = S.bAlphaBlend && S.Color.A <= 0.f;
+		}
 		return S;
 	}
 
@@ -226,6 +243,7 @@ namespace
 			S.bAlphaBlend = Material->AlphaBlendMode != 0;
 			S.bDecal = Material->bDecal || Shader.IsDecal();
 			S.bRefraction = Material->bRefraction || Shader.IsRefraction();
+			S.RefractionStrength = Material->bRefraction ? Material->RefractionPower : Shader.RefractionStrength;
 			S.AlphaThreshold = Material->AlphaTestRef / 255.f;
 			S.UVOffset = Material->UVOffset;
 			S.UVScale = Material->UVScale;
@@ -240,11 +258,21 @@ namespace
 			S.bAlphaBlend = Shader.bAlphaBlend;
 			S.bDecal = Shader.IsDecal();
 			S.bRefraction = Shader.IsRefraction();
+			S.RefractionStrength = Shader.RefractionStrength;
 			S.AlphaThreshold = Shader.AlphaThreshold / 255.f;
 			S.UVOffset = Shader.UVOffset;
 			S.UVScale = Shader.UVScale;
 		}
 		S.UVScroll = Shader.UVScroll;
+		if (Shader.HeldRefraction.IsSet())
+		{
+			S.RefractionStrength = Shader.HeldRefraction.GetValue();
+		}
+		S.bHidden = Shader.HeldAlpha.IsSet() && Shader.HeldAlpha.GetValue() <= 0.f && S.bAlphaBlend;
+		if (S.bRefraction && S.Diffuse == S.Normal)
+		{
+			S.Diffuse.Reset(); // refraction-only: slot 0 holds the normal map
+		}
 		return S;
 	}
 }
@@ -271,7 +299,8 @@ UMaterialInterface* UCEAssetCache::GetBaseMaterial(EVariant Variant)
 	if (BaseMaterials.Num() == 0)
 	{
 		static const TCHAR* Names[] = { TEXT("M_CE_Opaque"), TEXT("M_CE_OpaqueTwoSided"), TEXT("M_CE_Masked"), TEXT("M_CE_MaskedTwoSided"), TEXT("M_CE_Translucent"),
-			TEXT("M_CE_Effect"), TEXT("M_CE_EffectTwoSided"), TEXT("M_CE_EffectAdditive"), TEXT("M_CE_EffectAdditiveTwoSided") };
+			TEXT("M_CE_Effect"), TEXT("M_CE_EffectTwoSided"), TEXT("M_CE_EffectAdditive"), TEXT("M_CE_EffectAdditiveTwoSided"),
+			TEXT("M_CE_Refraction"), TEXT("M_CE_RefractionTwoSided") };
 		static_assert(UE_ARRAY_COUNT(Names) == int32(EVariant::Num));
 		for (const TCHAR* Name : Names)
 		{
@@ -463,7 +492,8 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 			return *Found;
 		}
 		// Blended decals draw blended (soft edges) even when they also alpha-test.
-		const EVariant Variant = Surface.bEffect
+		const EVariant Variant = Surface.bRefraction ? (Surface.bTwoSided ? EVariant::RefractionTwoSided : EVariant::Refraction)
+			: Surface.bEffect
 			? (Surface.bAdditive ? (Surface.bTwoSided ? EVariant::EffectAdditiveTwoSided : EVariant::EffectAdditive)
 				: (Surface.bTwoSided ? EVariant::EffectTwoSided : EVariant::Effect))
 			: Surface.bDecal && Surface.bAlphaBlend ? EVariant::Translucent
@@ -480,6 +510,10 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold);
 		// Decals lie on the surface they mark; lift them a little along the normal so they don't flicker against it.
 		Mid->SetScalarParameterValue(TEXT("DecalOffset"), Surface.bDecal ? CVarDecalOffset.GetValueOnGameThread() : 0.f);
+		if (Surface.bRefraction)
+		{
+			Mid->SetScalarParameterValue(TEXT("RefractionStrength"), Surface.RefractionStrength * CVarRefractionScale.GetValueOnGameThread());
+		}
 		if (Surface.bEffect)
 		{
 			if (UTexture2D* T = FindTexture(Surface.Palette)) Mid->SetTextureParameterValue(TEXT("Palette"), T);
@@ -532,11 +566,24 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 				++Stats.EffectShapesSkipped;
 				continue;
 			}
-			if (Surfaces[m][s].bRefraction)
+			if (Surfaces[m][s].bHidden)
 			{
+				++Stats.HiddenShapes;
+				continue;
+			}
+			// Effect refraction (BGEM) isn't drawn yet; lighting refraction that bends nothing at rest is invisible.
+			if (Surfaces[m][s].bRefraction && (Surfaces[m][s].bEffect || Surfaces[m][s].RefractionStrength <= 0.f || !CVarRefraction.GetValueOnGameThread()))
+			{
+				if (CVarLogSurfaces.GetValueOnGameThread())
+				{
+					const FSurface& Sf = Surfaces[m][s];
+					UE_LOG(LogCEWorld, Log, TEXT("Refraction skipped %s [%s] mat=%s normal=%s effect=%d strength=%g ctl=[%s]"), *M.Path, *Shape.Name,
+						*Shape.Shader.MaterialPath, *Sf.Normal, Sf.bEffect, Sf.RefractionStrength, *Shape.Shader.ControllerSummary);
+				}
 				++Stats.RefractionShapesSkipped;
 				continue;
 			}
+			Stats.RefractionShapes += Surfaces[m][s].bRefraction ? 1 : 0;
 			Stats.DecalShapes += Surfaces[m][s].bDecal ? 1 : 0;
 			Stats.EffectShapes += Shape.Shader.bEffect ? 1 : 0;
 			++Stats.Shapes;

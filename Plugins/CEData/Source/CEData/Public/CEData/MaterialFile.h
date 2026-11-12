@@ -25,6 +25,8 @@ struct CEDATA_API FMaterialFile
 	bool bDecal = false;
 	/** Screen refraction (water, glass distortion): bends what's behind rather than drawing a colour. */
 	bool bRefraction = false;
+	/** How far refraction bends what's behind (fraction of the screen at full normal-map tilt). */
+	float RefractionPower = 0.f;
 
 	/** Normalised texture paths ("textures/..."); empty if unset. */
 	FString Diffuse;
@@ -56,6 +58,7 @@ struct CEDATA_API FEffectMaterialFile
 	bool bTwoSided = false;
 	bool bDecal = false;
 	bool bRefraction = false;
+	float RefractionPower = 0.f;
 
 	FString BaseTexture;
 	FString GrayscaleTexture;

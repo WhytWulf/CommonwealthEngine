@@ -222,9 +222,12 @@ namespace
 		 */
 		void ReadShaderControllers(int32 Index, bool bEffect, FNifShader& Shader) const
 		{
-			// Controlled-variable codes for UV offset: effect shader 6 = U, 8 = V; lighting shader 20 = U, 22 = V.
+			// Controlled-variable codes. Effect shader: 5 alpha, 6 U offset, 8 V offset.
+			// Lighting shader: 0 refraction strength, 12 alpha, 20 U offset, 22 V offset.
 			const uint32 UOffset = bEffect ? 6 : 20;
 			const uint32 VOffset = bEffect ? 8 : 22;
+			const uint32 AlphaVariable = bEffect ? 5 : 12;
+			const uint32 RefractionVariable = bEffect ? MAX_uint32 : 0;
 			const TCHAR* FloatController = bEffect ? TEXT("BSEffectShaderPropertyFloatController") : TEXT("BSLightingShaderPropertyFloatController");
 			for (int32 Guard = 0; Blocks.IsValidIndex(Index) && Guard < 16; ++Guard)
 			{
@@ -247,20 +250,36 @@ namespace
 				{
 					const int32 Interpolator = R.Get<int32>();
 					const uint32 Variable = R.Get<uint32>();
+					if (!R.Ok())
+					{
+						return;
+					}
 					Shader.ControllerSummary += FString::Printf(TEXT("var%u interp=%s "), Variable,
 						Blocks.IsValidIndex(Interpolator) ? *Blocks[Interpolator].Type : TEXT("none"));
-					const bool bLoop = ((Flags >> 1) & 3) == 0;
-					float Rate = 0.f;
-					// Keys either hang off the controller's own interpolator, or (blend interpolator) come from a
-					// looping controller sequence on the root that targets this controller.
-					float SequenceFrequency = 1.f;
-					const bool bRate = Blocks.IsValidIndex(Interpolator) && Blocks[Interpolator].Type == TEXT("NiBlendFloatInterpolator")
-						? ReadSequenceRate(Index, Rate, SequenceFrequency)
-						: bLoop && ReadFloatRate(Interpolator, Rate);
-					if (R.Ok() && (Variable == UOffset || Variable == VOffset) && bRate)
+					// Keys either hang off the controller's own interpolator, or (blend interpolator) come from
+					// controller sequences on the root that target this controller.
+					const bool bBlend = Blocks.IsValidIndex(Interpolator) && Blocks[Interpolator].Type == TEXT("NiBlendFloatInterpolator");
+					if (Variable == UOffset || Variable == VOffset)
 					{
-						(Variable == UOffset ? Shader.UVScroll.X : Shader.UVScroll.Y) = Rate * Frequency * SequenceFrequency;
-						++Shader.NumScrollControllers;
+						const bool bLoop = ((Flags >> 1) & 3) == 0;
+						float Rate = 0.f;
+						float SequenceFrequency = 1.f;
+						const bool bRate = bBlend ? ReadSequenceRate(Index, Rate, SequenceFrequency) : bLoop && ReadFloatRate(Interpolator, Rate);
+						if (bRate)
+						{
+							(Variable == UOffset ? Shader.UVScroll.X : Shader.UVScroll.Y) = Rate * Frequency * SequenceFrequency;
+							++Shader.NumScrollControllers;
+						}
+					}
+					else if (Variable == AlphaVariable || Variable == RefractionVariable)
+					{
+						// A value held constant in the resting animation replaces the static one.
+						FFloatKeys Keys;
+						const int32 Source = bBlend ? FindRestingInterpolator(Index) : Interpolator;
+						if (ReadFloatKeys(Source, Keys) && Keys.Max - Keys.Min <= 1e-4f)
+						{
+							(Variable == AlphaVariable ? Shader.HeldAlpha : Shader.HeldRefraction) = Keys.First;
+						}
 					}
 				}
 				Index = Next;
@@ -268,14 +287,15 @@ namespace
 		}
 
 		/**
-		 * Rate of the looping NiControllerSequence block that drives ControllerIndex, if any.
+		 * Interpolator of the first NiControllerSequence (from block StartBlock on) that drives ControllerIndex; -1 if none.
 		 * Sequence layout (Fallout 4): name, controlled block count, array grow-by, controlled blocks
 		 * (interpolator, controller, priority byte, five string indices), weight, text keys, cycle type, frequency.
 		 */
-		bool ReadSequenceRate(int32 ControllerIndex, float& OutRate, float& OutFrequency) const
+		int32 FindSequenceInterpolator(int32 ControllerIndex, int32 StartBlock, uint32& OutCycle, float& OutFrequency, int32* OutSequence = nullptr) const
 		{
-			for (const FBlock& B : Blocks)
+			for (int32 b = FMath::Max(StartBlock, 0); b < Blocks.Num(); ++b)
 			{
+				const FBlock& B = Blocks[b];
 				if (B.Type != TEXT("NiControllerSequence"))
 				{
 					continue;
@@ -301,19 +321,73 @@ namespace
 				}
 				R.Get<float>();  // weight
 				R.Get<int32>();  // text keys
-				const uint32 Cycle = R.Get<uint32>();
-				const float Frequency = R.Get<float>();
-				if (R.Ok() && Interpolator >= 0 && Cycle == 0 && ReadFloatRate(Interpolator, OutRate))
+				OutCycle = R.Get<uint32>();
+				OutFrequency = R.Get<float>();
+				if (R.Ok() && Interpolator >= 0)
 				{
-					OutFrequency = Frequency;
+					if (OutSequence) *OutSequence = b;
+					return Interpolator;
+				}
+			}
+			return -1;
+		}
+
+		/**
+		 * Interpolator driving ControllerIndex in the animation an object settles into: the first looping
+		 * sequence (one-shot sequences are usually start poses or transitions), else the first sequence.
+		 */
+		int32 FindRestingInterpolator(int32 ControllerIndex) const
+		{
+			int32 First = -1;
+			int32 Sequence = -1;
+			for (int32 Start = 0; Start < Blocks.Num(); Start = Sequence + 1)
+			{
+				uint32 Cycle = 0;
+				float Frequency = 1.f;
+				const int32 Interpolator = FindSequenceInterpolator(ControllerIndex, Start, Cycle, Frequency, &Sequence);
+				if (Interpolator < 0)
+				{
+					break;
+				}
+				if (Cycle == 0)
+				{
+					return Interpolator;
+				}
+				First = First < 0 ? Interpolator : First;
+			}
+			return First;
+		}
+
+		/** Rate of the first looping NiControllerSequence that drives ControllerIndex with changing keys. */
+		bool ReadSequenceRate(int32 ControllerIndex, float& OutRate, float& OutFrequency) const
+		{
+			int32 Sequence = -1;
+			for (int32 Start = 0; Start < Blocks.Num(); Start = Sequence + 1)
+			{
+				uint32 Cycle = 0;
+				const int32 Interpolator = FindSequenceInterpolator(ControllerIndex, Start, Cycle, OutFrequency, &Sequence);
+				if (Interpolator < 0)
+				{
+					return false;
+				}
+				if (Cycle == 0 && ReadFloatRate(Interpolator, OutRate))
+				{
 					return true;
 				}
 			}
 			return false;
 		}
 
-		/** Average rate of change (per second) of a NiFloatInterpolator's keys; false if it has fewer than two. */
-		bool ReadFloatRate(int32 InterpolatorIndex, float& OutRate) const
+		struct FFloatKeys
+		{
+			float FirstTime = 0, First = 0, LastTime = 0, Last = 0, Min = 0, Max = 0;
+		};
+
+		/**
+		 * Keys of a NiFloatInterpolator. One without key data holds its pose value (all fields set to it).
+		 * False if there is neither.
+		 */
+		bool ReadFloatKeys(int32 InterpolatorIndex, FFloatKeys& OutKeys) const
 		{
 			if (!Blocks.IsValidIndex(InterpolatorIndex) || Blocks[InterpolatorIndex].Type != TEXT("NiFloatInterpolator"))
 			{
@@ -321,37 +395,59 @@ namespace
 			}
 			const FBlock& I = Blocks[InterpolatorIndex];
 			FNifReader IR(Bytes, I.Offset, I.Offset + I.Size);
-			IR.Get<float>(); // pose value
+			const float Pose = IR.Get<float>();
 			const int32 DataIndex = IR.Get<int32>();
-			if (!IR.Ok() || !Blocks.IsValidIndex(DataIndex) || Blocks[DataIndex].Type != TEXT("NiFloatData"))
+			if (!IR.Ok())
 			{
 				return false;
+			}
+			if (!Blocks.IsValidIndex(DataIndex) || Blocks[DataIndex].Type != TEXT("NiFloatData"))
+			{
+				// -FLT_MAX marks "no pose value".
+				if (Pose <= -3.0e38f || !FMath::IsFinite(Pose))
+				{
+					return false;
+				}
+				OutKeys.First = OutKeys.Last = OutKeys.Min = OutKeys.Max = Pose;
+				return true;
 			}
 			const FBlock& D = Blocks[DataIndex];
 			FNifReader R(Bytes, D.Offset, D.Offset + D.Size);
 			const uint32 NumKeys = R.Get<uint32>();
-			if (NumKeys < 2 || NumKeys > 100000)
+			if (NumKeys < 1 || NumKeys > 100000)
 			{
 				return false;
 			}
 			const uint32 Interpolation = R.Get<uint32>();
 			// Extra floats per key: quadratic = 2 tangents, TBC = 3 parameters; linear and constant none.
 			const int32 Extra = Interpolation == 2 ? 2 : Interpolation == 3 ? 3 : 0;
-			float FirstTime = 0, FirstValue = 0, LastTime = 0, LastValue = 0;
 			for (uint32 k = 0; k < NumKeys && R.Ok(); ++k)
 			{
 				const float Time = R.Get<float>();
 				const float Value = R.Get<float>();
 				R.Skip(Extra * 4);
-				if (k == 0) { FirstTime = Time; FirstValue = Value; }
-				LastTime = Time;
-				LastValue = Value;
+				if (k == 0)
+				{
+					OutKeys.FirstTime = Time;
+					OutKeys.First = OutKeys.Min = OutKeys.Max = Value;
+				}
+				OutKeys.LastTime = Time;
+				OutKeys.Last = Value;
+				OutKeys.Min = FMath::Min(OutKeys.Min, Value);
+				OutKeys.Max = FMath::Max(OutKeys.Max, Value);
 			}
-			if (!R.Ok() || LastTime - FirstTime <= 1e-4f)
+			return R.Ok();
+		}
+
+		/** Average rate of change (per second) of a NiFloatInterpolator's keys; false if it has fewer than two. */
+		bool ReadFloatRate(int32 InterpolatorIndex, float& OutRate) const
+		{
+			FFloatKeys Keys;
+			if (!ReadFloatKeys(InterpolatorIndex, Keys) || Keys.LastTime - Keys.FirstTime <= 1e-4f)
 			{
 				return false;
 			}
-			OutRate = (LastValue - FirstValue) / (LastTime - FirstTime);
+			OutRate = (Keys.Last - Keys.First) / (Keys.LastTime - Keys.FirstTime);
 			return true;
 		}
 
@@ -619,6 +715,17 @@ namespace
 			if (!R.Ok())
 			{
 				return;
+			}
+			R.Skip(3 * 4);  // emissive colour
+			R.Get<float>(); // emissive multiple
+			R.Get<int32>(); // wet material (string index)
+			R.Get<uint32>(); // texture clamp mode
+			const float Alpha = R.Get<float>();
+			const float Refraction = R.Get<float>();
+			if (R.Ok())
+			{
+				Shader.Alpha = Alpha;
+				Shader.RefractionStrength = Refraction;
 			}
 			Shader.Flags1 = Flags1;
 			Shader.Flags2 = Flags2;

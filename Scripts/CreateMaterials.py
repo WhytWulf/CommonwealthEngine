@@ -323,6 +323,43 @@ def make_effect(name, additive, two_sided):
     save(m)
 
 
+# Refraction surfaces (water streams, drips, heat shimmer): no colour of their own; they show the scene behind,
+# shifted by the normal map's tilt times RefractionStrength (a fraction of the screen), faded by vertex alpha.
+def make_refraction(name, two_sided):
+    m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_TRANSLUCENT)
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property('two_sided', two_sided)
+    m.set_editor_property('used_with_instanced_static_meshes', True)
+    m.set_editor_property('used_with_static_lighting', False)
+
+    final_uv = uv_chain(m)
+    normal = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, 0, parameter_name='Normal',
+                  texture=NORMAL, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+    link(final_uv, '', normal, 'UVs')
+    tilt = expr(m, unreal.MaterialExpressionComponentMask, -400, 0, r=True, g=True, b=False, a=False)
+    link(normal, 'RGB', tilt, '')
+    strength = expr(m, unreal.MaterialExpressionScalarParameter, -600, 250, parameter_name='RefractionStrength', default_value=0.0)
+    vcolor = expr(m, unreal.MaterialExpressionVertexColor, -600, 400)
+    fade = expr(m, unreal.MaterialExpressionMultiply, -400, 300)
+    link(strength, '', fade, 'A')
+    link(vcolor, 'A', fade, 'B')
+    offset = expr(m, unreal.MaterialExpressionMultiply, -250, 100)
+    link(tilt, '', offset, 'A')
+    link(fade, '', offset, 'B')
+    # The input is an offset (fraction of the screen), not coordinates (the default).
+    scene = expr(m, unreal.MaterialExpressionSceneColor, -100, 100,
+                 input_mode=unreal.MaterialSceneAttributeInputMode.OFFSET_FRACTION)
+    link(offset, '', scene, '')
+    MEL.connect_material_property(scene, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    one = expr(m, unreal.MaterialExpressionConstant, -100, 300, r=1.0)
+    MEL.connect_material_property(one, '', unreal.MaterialProperty.MP_OPACITY)
+
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 def make_fog():
     m = fresh('M_CE_Fog', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('material_domain', unreal.MaterialDomain.MD_POST_PROCESS)
@@ -356,5 +393,7 @@ make_effect('M_CE_Effect', False, False)
 make_effect('M_CE_EffectTwoSided', False, True)
 make_effect('M_CE_EffectAdditive', True, False)
 make_effect('M_CE_EffectAdditiveTwoSided', True, True)
+make_refraction('M_CE_Refraction', False)
+make_refraction('M_CE_RefractionTwoSided', True)
 make_fog()
 unreal.log('CreateMaterials: done')

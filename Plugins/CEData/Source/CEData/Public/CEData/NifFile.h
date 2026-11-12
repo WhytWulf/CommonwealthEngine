@@ -61,6 +61,15 @@ struct CEDATA_API FNifShader
 	float EffectSoftDepth = 0.f;
 	/** The effect block was read to its last byte (layout check). */
 	bool bEffectBlockExact = false;
+	/** Lighting shader alpha and refraction strength (fraction of the screen at full normal-map tilt). */
+	float Alpha = 1.f;
+	float RefractionStrength = 0.f;
+	/**
+	 * Values a controller holds constant in the mesh's first animation (its resting state), e.g. a sink's
+	 * water stream switched off. Unset when nothing holds the value or it varies over time.
+	 */
+	TOptional<float> HeldAlpha;
+	TOptional<float> HeldRefraction;
 	/** Looping UV offset animation, in UV units per second (0 = still). */
 	FVector2f UVScroll = FVector2f::ZeroVector;
 	/** Controllers on the shader property, and how many became UVScroll. */

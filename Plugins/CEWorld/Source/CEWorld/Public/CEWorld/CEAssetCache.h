@@ -21,8 +21,11 @@ struct CEWORLD_API FCEAssetLoadStats
 	/** Unlit effect surfaces drawn (glow cards, light cones, screens, FX). */
 	int32 EffectShapes = 0;
 	int32 EffectShapesSkipped = 0;
-	/** Refraction-only surfaces (water drips, glass distortion), not drawn yet. */
+	/** Refraction surfaces (water streams and drips, heat shimmer): drawn, and skipped (at rest they bend nothing, or effect refraction). */
+	int32 RefractionShapes = 0;
 	int32 RefractionShapesSkipped = 0;
+	/** Shapes hidden because their resting animation holds them fully transparent (e.g. a sink's water switched off). */
+	int32 HiddenShapes = 0;
 	int32 DecalShapes = 0;
 	/** Vertex positions that weren't finite (moved to the origin). */
 	int32 NonFiniteVertices = 0;
@@ -62,7 +65,7 @@ public:
 	int32 MaxTextureSize = 2048;
 
 private:
-	enum class EVariant : uint8 { Opaque, OpaqueTwoSided, Masked, MaskedTwoSided, Translucent, Effect, EffectTwoSided, EffectAdditive, EffectAdditiveTwoSided, Num };
+	enum class EVariant : uint8 { Opaque, OpaqueTwoSided, Masked, MaskedTwoSided, Translucent, Effect, EffectTwoSided, EffectAdditive, EffectAdditiveTwoSided, Refraction, RefractionTwoSided, Num };
 
 	UMaterialInterface* GetBaseMaterial(EVariant Variant);
 	UTexture2D* FindTexture(const FString& Path) const;
