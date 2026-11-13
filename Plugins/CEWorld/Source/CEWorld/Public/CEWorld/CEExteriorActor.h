@@ -154,6 +154,16 @@ private:
 	/** Wind for trees and plants (MPC_CE_Wind), from the weather. */
 	UPROPERTY(Transient)
 	TObjectPtr<class UMaterialParameterCollection> WindCollection;
+	/** Weather on surfaces and water (MPC_CE_Weather): wetness, snow cover, rain, the roof capture, splashes. */
+	UPROPERTY(Transient)
+	TObjectPtr<class UMaterialParameterCollection> WeatherCollection;
+	float SurfaceWet = 0.f;
+	float SurfaceSnow = 0.f;
+	void ApplySurfaceWeather(float Rain, float Snow, const FLinearColor& OcclusionInfo, bool bOcclusion, const FVector& Camera);
+public:
+	/** Rings on the water from something entering or moving through it (world position at the surface). */
+	static void AddSplash(UWorld* World, const FVector& Location);
+private:
 	void ApplyWind(const FVector& Camera, const FWeather& Current, const FWeather* Previous, float Blend);
 	void SetWind(const FVector2D& Direction, float Strength, const FVector& Camera);
 	FClimate Climate;

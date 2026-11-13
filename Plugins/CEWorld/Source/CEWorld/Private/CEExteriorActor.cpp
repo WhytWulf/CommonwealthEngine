@@ -75,6 +75,13 @@ static TAutoConsoleVariable<bool> CVarPrecipOcclusionDebug(TEXT("ce.Precip.Occlu
 static TAutoConsoleVariable<float> CVarPrecipOcclusionSize(TEXT("ce.Precip.OcclusionSize"), 4000.f, TEXT("Width of the roof capture, cm."));
 static TAutoConsoleVariable<int32> CVarPrecipOcclusionResolution(TEXT("ce.Precip.OcclusionResolution"), 512, TEXT("Roof capture resolution."));
 static TAutoConsoleVariable<float> CVarPrecipRainWidth(TEXT("ce.Precip.RainWidth"), 3.f, TEXT("Rain streak width scale."));
+static TAutoConsoleVariable<bool> CVarSurfaceWeather(TEXT("ce.Weather.Surfaces"), true, TEXT("Rain wets and snow settles on surfaces open to the sky."));
+static TAutoConsoleVariable<float> CVarWetSeconds(TEXT("ce.Weather.WetSeconds"), 40.f, TEXT("Seconds of full rain to soak surfaces."));
+static TAutoConsoleVariable<float> CVarDrySeconds(TEXT("ce.Weather.DrySeconds"), 300.f, TEXT("Seconds for soaked surfaces to dry."));
+static TAutoConsoleVariable<float> CVarSnowSeconds(TEXT("ce.Weather.SnowSeconds"), 180.f, TEXT("Seconds of full snow to cover the ground."));
+static TAutoConsoleVariable<float> CVarMeltSeconds(TEXT("ce.Weather.MeltSeconds"), 600.f, TEXT("Seconds for full snow cover to melt."));
+static TAutoConsoleVariable<float> CVarWetOverride(TEXT("ce.Weather.Wetness"), -1.f, TEXT("Fixed surface wetness 0..1 (-1 = from the weather)."));
+static TAutoConsoleVariable<float> CVarSnowOverride(TEXT("ce.Weather.SnowCover"), -1.f, TEXT("Fixed snow cover 0..1 (-1 = from the weather)."));
 static TAutoConsoleVariable<float> CVarPrecipFlake(TEXT("ce.Precip.FlakeScale"), 3.f, TEXT("Snow and ash particle size scale."));
 static TAutoConsoleVariable<float> CVarPrecipWind(TEXT("ce.Precip.Wind"), 150.f, TEXT("Sideways drift at full weather wind, game units per second."));
 static TAutoConsoleVariable<bool> CVarLightning(TEXT("ce.Lightning"), true, TEXT("Lightning flashes in thunder weathers."));
@@ -458,6 +465,12 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
 {
 	SetWind(FVector2D(1, 0), 0.f, FVector::ZeroVector); // still air indoors
+	SurfaceWet = SurfaceSnow = 0.f;
+	if (UMaterialParameterCollectionInstance* Instance = WeatherCollection ? GetWorld()->GetParameterCollectionInstance(WeatherCollection) : nullptr)
+	{
+		Instance->SetVectorParameterValue(TEXT("Surface"), FLinearColor::Transparent); // dry indoors
+		Instance->SetVectorParameterValue(TEXT("SkyCapture"), FLinearColor::Transparent);
+	}
 	for (const TPair<FIntPoint, TObjectPtr<ACECellActor>>& Pair : Cells)
 	{
 		if (Pair.Value)
@@ -1073,10 +1086,15 @@ bool ACEExteriorActor::UpdatePrecipitationOcclusion(const FVector& Camera, FLine
 	const double Height = 5000.0; // capture from this far above the camera
 	if (!PrecipitationCapture)
 	{
-		PrecipitationDepth = NewObject<UTextureRenderTarget2D>(this);
+		// The shared asset: every surface material reads it too (where rain wets and snow settles).
+		PrecipitationDepth = LoadObject<UTextureRenderTarget2D>(nullptr, TEXT("/CEWorld/Materials/RT_CE_SkyDepth.RT_CE_SkyDepth"));
+		if (!PrecipitationDepth)
+		{
+			PrecipitationDepth = NewObject<UTextureRenderTarget2D>(this);
+		}
 		PrecipitationDepth->RenderTargetFormat = RTF_R32f;
 		PrecipitationDepth->ClearColor = FLinearColor(1e6f, 0, 0, 0);
-		PrecipitationDepth->InitAutoFormat(Resolution, Resolution);
+		PrecipitationDepth->ResizeTarget(Resolution, Resolution);
 		PrecipitationDepth->UpdateResourceImmediate(true);
 		USceneCaptureComponent2D* Capture = NewObject<USceneCaptureComponent2D>(this);
 		Capture->ProjectionType = ECameraProjectionMode::Orthographic;
@@ -1188,7 +1206,24 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 	bool bShown[2] = { false, false };
 	FLinearColor OcclusionInfo(0, 0, 1, 0);
 	const bool bAny = (Slot[0] != INDEX_NONE && Amounts[0] > 0.001f) || (Slot[1] != INDEX_NONE && Amounts[1] > 0.001f);
-	const bool bOcclusion = bAny && UpdatePrecipitationOcclusion(Camera, OcclusionInfo);
+	// The roof capture also tells surfaces where they're sheltered, so it keeps going while they're wet or snowy.
+	const bool bOcclusion = (bAny || SurfaceWet > 0.005f || SurfaceSnow > 0.005f) && UpdatePrecipitationOcclusion(Camera, OcclusionInfo);
+	{
+		float Rain = 0.f, Snow = 0.f;
+		for (int32 w = 0; w < 2; ++w)
+		{
+			const FPrecipitationType* Type = Slot[w] == INDEX_NONE ? nullptr : GetPrecipitation(Forms[w]);
+			if (Type && Amounts[w] > 0.001f)
+			{
+				// Snow weathers' particles are snow; ash (also drawn as flakes) neither wets nor settles white.
+				const bool bSnowType = Type->Data.Type == FPrecipitation::EType::Snow;
+				const bool bAsh = Type->Data.EditorId.Contains(TEXT("Ash"));
+				if (bSnowType && !bAsh) Snow = FMath::Max(Snow, Amounts[w]);
+				if (!bSnowType) Rain = FMath::Max(Rain, Amounts[w]);
+			}
+		}
+		ApplySurfaceWeather(Rain, Snow, OcclusionInfo, bOcclusion, Camera);
+	}
 	for (int32 w = 0; w < 2; ++w)
 	{
 		const int32 l = Slot[w];
@@ -1274,6 +1309,55 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 		{
 			PrecipitationShown[l] = FFormKey();
 		}
+	}
+}
+
+void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, const FLinearColor& OcclusionInfo, bool bOcclusion, const FVector& Camera)
+{
+	// Our model (the game keeps no wetness state we know of): soak while it rains, dry after; snow builds while it
+	// snows and melts after (rain melts it faster).
+	const float Dt = GetWorld()->GetDeltaSeconds();
+	SurfaceWet = FMath::Clamp(SurfaceWet + (Rain > 0.f ? Rain * Dt / FMath::Max(1.f, CVarWetSeconds.GetValueOnGameThread())
+		: -Dt / FMath::Max(1.f, CVarDrySeconds.GetValueOnGameThread())), 0.f, 1.f);
+	SurfaceSnow = FMath::Clamp(SurfaceSnow + (Snow > 0.f ? Snow * Dt / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread())
+		: -Dt * (1.f + 3.f * Rain) / FMath::Max(1.f, CVarMeltSeconds.GetValueOnGameThread())), 0.f, 1.f);
+	if (!WeatherCollection)
+	{
+		WeatherCollection = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/CEWorld/Materials/MPC_CE_Weather.MPC_CE_Weather"));
+	}
+	UMaterialParameterCollectionInstance* Instance = WeatherCollection ? GetWorld()->GetParameterCollectionInstance(WeatherCollection) : nullptr;
+	if (!Instance)
+	{
+		return;
+	}
+	const bool bOn = CVarSurfaceWeather.GetValueOnGameThread();
+	const float WetOverride = CVarWetOverride.GetValueOnGameThread(), SnowOverride = CVarSnowOverride.GetValueOnGameThread();
+	const float Wet = bOn ? (WetOverride >= 0.f ? WetOverride : SurfaceWet) : 0.f;
+	const float Cover = bOn ? (SnowOverride >= 0.f ? SnowOverride : SurfaceSnow) : 0.f;
+	Instance->SetVectorParameterValue(TEXT("Surface"), FLinearColor(Wet, Cover, bOn ? Rain : 0.f, 0));
+	// The capture in absolute world space (OcclusionInfo is camera-relative: centre offset xy, width, top height).
+	Instance->SetVectorParameterValue(TEXT("SkyCapture"), bOcclusion
+		? FLinearColor(Camera.X + OcclusionInfo.R, Camera.Y + OcclusionInfo.G, OcclusionInfo.B, Camera.Z + OcclusionInfo.A)
+		: FLinearColor(0, 0, 0, 0));
+}
+
+void ACEExteriorActor::AddSplash(UWorld* World, const FVector& Location)
+{
+	static TWeakObjectPtr<UMaterialParameterCollection> Collection;
+	static int32 Next = 0;
+	if (!World)
+	{
+		return;
+	}
+	if (!Collection.IsValid())
+	{
+		Collection = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/CEWorld/Materials/MPC_CE_Weather.MPC_CE_Weather"));
+	}
+	if (UMaterialParameterCollectionInstance* Instance = Collection.IsValid() ? World->GetParameterCollectionInstance(Collection.Get()) : nullptr)
+	{
+		static const FName Names[4] = { TEXT("Splash0"), TEXT("Splash1"), TEXT("Splash2"), TEXT("Splash3") };
+		Instance->SetVectorParameterValue(Names[Next], FLinearColor(Location.X, Location.Y, Location.Z, World->GetTimeSeconds()));
+		Next = (Next + 1) % 4;
 	}
 }
 

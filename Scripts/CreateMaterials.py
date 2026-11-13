@@ -186,6 +186,82 @@ def wind_collection():
 WIND_MPC = None
 
 
+def weather_collection():
+    """MPC_CE_Weather: Surface = (wetness, snow cover, rain, unused) 0..1; SkyCapture = the top-down roof depth
+    capture round the camera (centre x, y, width, capture height; cm, absolute; width 0 = none); Splash0-3 = recent
+    splashes on water (x, y, surface z, start time in world seconds)."""
+    mpc = unreal.load_asset('%s/MPC_CE_Weather' % FOLDER) or unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+        'MPC_CE_Weather', FOLDER, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
+    params = []
+    for name in ('Surface', 'SkyCapture', 'Splash0', 'Splash1', 'Splash2', 'Splash3'):
+        v = unreal.CollectionVectorParameter()
+        v.set_editor_property('parameter_name', name)
+        v.set_editor_property('default_value', unreal.LinearColor(0, 0, 0, -100))
+        params.append(v)
+    mpc.set_editor_property('vector_parameters', params)
+    save(mpc)
+    return mpc
+
+
+def sky_depth_target():
+    """RT_CE_SkyDepth: the roof capture's render target (scene depth from above), shared by every surface material."""
+    rt = unreal.load_asset('%s/RT_CE_SkyDepth' % FOLDER) or unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+        'RT_CE_SkyDepth', FOLDER, unreal.TextureRenderTarget2D, unreal.TextureRenderTargetFactoryNew())
+    rt.set_editor_property('render_target_format', unreal.TextureRenderTargetFormat.RTF_R32F)
+    rt.set_editor_property('size_x', 512)
+    rt.set_editor_property('size_y', 512)
+    rt.set_editor_property('clear_color', unreal.LinearColor(1e6, 0, 0, 0))
+    save(rt)
+    return rt
+
+
+WEATHER_MPC = None
+SKY_DEPTH = None
+
+# Weather on surfaces: wet (darker, glossier; flat ground most) while it rains and drying after, snow settling on
+# up-facing surfaces while it snows and melting after; only where the sky reaches (the roof capture: below the
+# highest surface there = sheltered; outside the capture everything counts as open). Returns (base colour, roughness).
+SURFACE_WEATHER = """float up = saturate(N.z);
+float open = 1.0;
+if (Cap.z > 0.0)
+{
+    float2 uv = float2((P.y - Cap.y) / Cap.z + 0.5, -(P.x - Cap.x) / Cap.z + 0.5);
+    if (all(uv > 0.0) && all(uv < 1.0))
+    {
+        float top = Cap.w - Texture2DSampleLevel(Sky, SkySampler, uv, 0).r;
+        open = saturate((P.z - top + 60.0) / 40.0);
+    }
+}
+float wet = S.x * open * lerp(0.4, 1.0, up);
+float3 c = Base * lerp(1.0, 0.55, wet);
+float r = lerp(Rough, Rough * 0.35, wet * up);
+float n = frac(sin(dot(floor(P.xy / 23.0), float2(12.9898, 78.233))) * 43758.5453);
+float snow = saturate(S.y * 1.4 - 0.4 + (n - 0.5) * 0.3) * open * smoothstep(0.55, 0.85, up);
+c = lerp(c, float3(0.82, 0.84, 0.88), snow);
+r = lerp(r, 0.65, snow);
+return float4(c, r);"""
+
+
+def add_surface_weather(m, base, rough, out_base=True):
+    """Feeds Base and Rough through SURFACE_WEATHER; connects the results to base colour and roughness."""
+    node = custom(m, 0, -200, SURFACE_WEATHER, ['Base', 'Rough', 'N', 'P', 'S', 'Cap', 'Sky'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    link(base, '', node, 'Base')
+    link(rough, '', node, 'Rough')
+    link(expr(m, unreal.MaterialExpressionVertexNormalWS, -300, -150), '', node, 'N')
+    link(expr(m, unreal.MaterialExpressionWorldPosition, -300, -100), '', node, 'P')
+    for pin, name in (('S', 'Surface'), ('Cap', 'SkyCapture')):
+        c = expr(m, unreal.MaterialExpressionCollectionParameter, -300, -50 if pin == 'S' else 0, collection=WEATHER_MPC)
+        c.set_editor_property('parameter_name', name)
+        link(c, '', node, pin)
+    link(expr(m, unreal.MaterialExpressionTextureObject, -300, 50, texture=SKY_DEPTH), '', node, 'Sky')
+    rgb = expr(m, unreal.MaterialExpressionComponentMask, 200, -250, r=True, g=True, b=True, a=False)
+    alpha = expr(m, unreal.MaterialExpressionComponentMask, 200, -150, r=False, g=False, b=False, a=True)
+    link(node, '', rgb, '')
+    link(node, '', alpha, '')
+    MEL.connect_material_property(rgb, '', unreal.MaterialProperty.MP_BASE_COLOR)
+    MEL.connect_material_property(alpha, '', unreal.MaterialProperty.MP_ROUGHNESS)
+
+
 def add_wind(m, base):
     """Wind WPO on top of Base (the existing world position offset)."""
     node = custom(m, -300, 900, WIND, ['Base', 'W', 'P', 'O', 'N', 'Wind', 'Cam', 'Time'])
@@ -241,11 +317,10 @@ def make(name, blend, two_sided, lod=False, wind=False):
     base = expr(m, unreal.MaterialExpressionMultiply, -300, -350)
     link(diffuse, 'RGB', base, 'A')
     link(vcolor, '', base, 'B')
-    MEL.connect_material_property(base, '', unreal.MaterialProperty.MP_BASE_COLOR)
     MEL.connect_material_property(normal, 'RGB', unreal.MaterialProperty.MP_NORMAL)
     rough = expr(m, unreal.MaterialExpressionOneMinus, -300, 350)
     link(spec, 'G', rough, '')
-    MEL.connect_material_property(rough, '', unreal.MaterialProperty.MP_ROUGHNESS)
+    add_surface_weather(m, base, rough)
     MEL.connect_material_property(spec, 'R', unreal.MaterialProperty.MP_SPECULAR)
 
     # Emissive (light fixtures, screens, signs) = glow map * Emissive colour (colour times multiplier; black = none),
@@ -631,9 +706,8 @@ def make_landscape():
     base = expr(m, unreal.MaterialExpressionMultiply, -100, -300)
     link(color, '', base, 'A')
     link(tint, '', base, 'B')
-    MEL.connect_material_property(base, '', unreal.MaterialProperty.MP_BASE_COLOR)
     MEL.connect_material_property(normal, '', unreal.MaterialProperty.MP_NORMAL)
-    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -100, 600, r=0.9), '', unreal.MaterialProperty.MP_ROUGHNESS)
+    add_surface_weather(m, base, expr(m, unreal.MaterialExpressionConstant, -100, 600, r=0.9))
     MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -100, 700, r=0.3), '', unreal.MaterialProperty.MP_SPECULAR)
     MEL.layout_material_expressions(m)
     MEL.recompile_material(m)
@@ -682,6 +756,36 @@ float h = 0;
     h += a * sin(f) / max(amp, 0.01);
 }
 float2 d = N1.xy + N2.xy; // normal-map samples arrive unpacked (-1..1)
+// Rain: rings from drops landing on a 50 cm grid, each cell at its own time, two offset layers; as strong as the rain.
+float2 rip = 0;
+[unroll] for (int layer = 0; layer < 2; ++layer)
+{
+    float2 q = P.xy / 50.0 + layer * 0.37;
+    float2 cell = floor(q);
+    float rh = frac(sin(dot(cell, float2(127.1, 311.7))) * 43758.5453);
+    float2 rc = cell + 0.25 + 0.5 * frac(rh * float2(13.7, 7.3));
+    float age = frac(Time * 0.9 + rh);
+    float2 v = q - rc;
+    float r = length(v);
+    float front = age * 0.6;
+    float ring = sin((r - front) * 40.0) * saturate(1.0 - abs(r - front) * 8.0) * (1.0 - age);
+    rip += v / max(r, 1e-3) * ring;
+}
+d += rip * Rain.z * 0.6;
+// Splashes: rings spreading from where something entered or moved through the water (up to four at once).
+float4 sp[4] = { Sp0, Sp1, Sp2, Sp3 };
+[unroll] for (int i2 = 0; i2 < 4; ++i2)
+{
+    float age = Time - sp[i2].w;
+    if (age > 0.0 && age < 2.5)
+    {
+        float2 v = P.xy - sp[i2].xy;
+        float r = length(v);
+        float front = age * 90.0;
+        float ring = sin((r - front) * 0.25) * saturate(1.0 - abs(r - front) / 60.0) * (1.0 - age / 2.5);
+        d += v / max(r, 1e-3) * ring * 0.8;
+    }
+}
 n = normalize(float3(n.xy + d * Strength, n.z));
 float breakup = saturate(0.5 + 0.9 * (N1.x * N2.y + N1.y - N2.x * 0.5));
 float shore = saturate(1.0 - Depth / max(FoamDepth, 1.0));
@@ -809,8 +913,13 @@ def make_water(name='M_CE_Water', lod=False):
         for pin_name, node in (('Depth', depth), ('Wind', wind), ('Amp', amp), ('Time', time)):
             link(node, '', wpo, pin_name)
         MEL.connect_material_property(wpo, '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
-        pix = custom(m, -300, 0, WAVES_PIXEL, ['P', 'Depth', 'Wind', 'Amp', 'Time', 'N1', 'N2', 'Strength', 'FoamDepth', 'Foam'],
+        pix = custom(m, -300, 0, WAVES_PIXEL, ['P', 'Depth', 'Wind', 'Amp', 'Time', 'N1', 'N2', 'Strength', 'FoamDepth', 'Foam',
+                                               'Rain', 'Sp0', 'Sp1', 'Sp2', 'Sp3'],
                      output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+        for pin, name in (('Rain', 'Surface'), ('Sp0', 'Splash0'), ('Sp1', 'Splash1'), ('Sp2', 'Splash2'), ('Sp3', 'Splash3')):
+            c = expr(m, unreal.MaterialExpressionCollectionParameter, -700, 1700, collection=WEATHER_MPC)
+            c.set_editor_property('parameter_name', name)
+            link(c, '', pix, pin)
         link(world, '', pix, 'P')
         for pin_name, node in (('Depth', depth), ('Wind', wind), ('Amp', amp), ('Time', time), ('Strength', strength)):
             link(node, '', pix, pin_name)
@@ -964,6 +1073,8 @@ def make_precip():
 
 
 WIND_MPC = wind_collection()
+WEATHER_MPC = weather_collection()
+SKY_DEPTH = sky_depth_target()
 make('M_CE_Opaque', B.BLEND_OPAQUE, False)
 make('M_CE_OpaqueWind', B.BLEND_OPAQUE, False, wind=True)
 make('M_CE_OpaqueTwoSidedWind', B.BLEND_OPAQUE, True, wind=True)

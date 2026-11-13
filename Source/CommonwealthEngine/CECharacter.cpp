@@ -199,6 +199,18 @@ void ACECharacter::UpdateWater()
 	const double Feet = GetActorLocation().Z - Capsule->GetScaledCapsuleHalfHeight();
 	const float Height = 2.f * Capsule->GetScaledCapsuleHalfHeight();
 	Move->WaterImmersion = Surface.IsSet() ? FMath::Clamp(float((Surface.GetValue() - Feet) / Height), 0.f, 1.f) : 0.f;
+	if (Surface.IsSet() && Move->WaterImmersion > 0.f && Move->WaterImmersion < 0.9f)
+	{
+		const double Now = GetWorld()->GetTimeSeconds();
+		const FVector At(GetActorLocation().X, GetActorLocation().Y, Surface.GetValue());
+		const bool bEntered = LastImmersion <= 0.f && GetVelocity().Z < -200.f;
+		if (bEntered || (GetVelocity().Size2D() > 80.f && Now >= NextSplash))
+		{
+			ACEExteriorActor::AddSplash(GetWorld(), At);
+			NextSplash = Now + 0.45;
+		}
+	}
+	LastImmersion = Move->WaterImmersion;
 	// Into the water volume once deep enough to swim, out of it when the body is mostly clear (hysteresis, so floating
 	// at the surface doesn't flicker between swimming and falling).
 	const bool bWasIn = Capsule->GetPhysicsVolume() == WaterVolume && WaterVolume;

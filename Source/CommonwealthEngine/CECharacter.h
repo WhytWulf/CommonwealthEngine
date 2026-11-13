@@ -63,6 +63,9 @@ private:
 	void ApplyNoClip();
 	/** Enters or leaves the water volume from the water surface at the character's position. */
 	void UpdateWater();
+	/** Splash rings: entering the water, and wading or swimming at the surface. */
+	float LastImmersion = 0.f;
+	double NextSplash = 0.0;
 
 	UPROPERTY(Transient)
 	TObjectPtr<class APhysicsVolume> WaterVolume;
