@@ -1232,7 +1232,8 @@ void ACEExteriorActor::ApplyWind(const FVector& Camera, const FWeather& Current,
 	Direction = Direction.GetSafeNormal();
 	if (Direction.IsNearlyZero()) Direction = FVector2D(1, 0);
 	const float Override = CVarWindOverride.GetValueOnGameThread();
-	const float Strength = FMath::Max(CVarWindMin.GetValueOnGameThread(), (Override >= 0.f ? Override : Speed) * CVarWindStrength.GetValueOnGameThread());
+	// Capped: past about one and a half times full wind the bend model stops looking like bending.
+	const float Strength = FMath::Clamp((Override >= 0.f ? Override : Speed) * CVarWindStrength.GetValueOnGameThread(), CVarWindMin.GetValueOnGameThread(), 1.5f);
 	SetWind(Direction, Strength, Camera);
 }
 

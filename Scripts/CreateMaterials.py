@@ -151,14 +151,18 @@ return Texture2DSampleLevel(Mask, MaskSampler, t, 0).r > 0.5 ? 0 : 1;"""
 WIND = r"""
 float2 dir = Wind.xy; float s = Wind.z;
 float2 wp = P.xy + Cam.xy;
+// Gust and sway phases from the object's origin, so a whole tree bends together (per-vertex phases shear trunks).
+float2 op = O.xy + Cam.xy;
 const float k = 6.2831853 / 204800.0;
-float ph1 = (wp.x * 97.0 + wp.y * 61.0) * k;
-float ph2 = (wp.x * 23.0 - wp.y * 41.0) * k;
+float ph1 = (op.x * 97.0 + op.y * 61.0) * k;
+float ph2 = (op.x * 23.0 - op.y * 41.0) * k;
 float gust = pow(saturate(sin(ph1 + Time * 1.2) * 0.5 + 0.5), 3.0);
 float lean = s * (0.5 + 0.5 * gust) + s * 0.12 * sin(Time * 1.7 + ph2 * 9.0);
 float side = s * 0.15 * sin(Time * 1.3 + ph2 * 13.0);
 float3 off = float3(dir * lean + float2(-dir.y, dir.x) * side, 0.0) * W.x;
-off.z = -0.15 * length(off.xy);
+// Bend, not shear: tips drop as they swing out (keeps the trunk's length roughly).
+float swing = length(off.xy);
+off.z = -swing * swing / max(2.0 * (W.x * 4.0 + 50.0), 1.0);
 off += N * (W.y * (0.25 + s) * sin(Time * 9.0 + wp.x * 0.031 + wp.y * 0.047 + W.x * 0.7));
 return Base + off;
 """
@@ -184,7 +188,13 @@ WIND_MPC = None
 
 def add_wind(m, base):
     """Wind WPO on top of Base (the existing world position offset)."""
-    node = custom(m, -300, 900, WIND, ['Base', 'W', 'P', 'N', 'Wind', 'Cam', 'Time'])
+    node = custom(m, -300, 900, WIND, ['Base', 'W', 'P', 'O', 'N', 'Wind', 'Cam', 'Time'])
+    # The object's (instance's) origin in camera-relative (translated world) space.
+    origin = expr(m, unreal.MaterialExpressionTransformPosition, -600, 1050,
+                  transform_source_type=unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_LOCAL,
+                  transform_type=unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_TRANSLATED_WORLD)
+    link(expr(m, unreal.MaterialExpressionConstant3Vector, -800, 1050, constant=unreal.LinearColor(0, 0, 0, 1)), '', origin, '')
+    link(origin, '', node, 'O')
     link(base, '', node, 'Base')
     link(expr(m, unreal.MaterialExpressionTextureCoordinate, -600, 900, coordinate_index=1), '', node, 'W')
     link(expr(m, unreal.MaterialExpressionWorldPosition, -600, 1000,
