@@ -670,6 +670,9 @@ def make_water(name='M_CE_Water', lod=False):
     m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER)
     m.set_editor_property('blend_mode', B.BLEND_MASKED if lod else B.BLEND_OPAQUE)
+    # Placed water (ponds, creeks) is drawn by the cells' instanced components; without this flag the game
+    # silently falls back to the default material.
+    m.set_editor_property('used_with_instanced_static_meshes', True)
     if lod:
         # Distant LOD water: hidden in loaded cells (they draw their own), like the other LOD materials.
         keep = custom(m, -300, -900, LOD_KEEP, ['W', 'Info', 'Mask'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
@@ -713,8 +716,11 @@ def make_water(name='M_CE_Water', lod=False):
     else:
         # Waves, shore and crest foam (cell water: a grid with the depth in TexCoord1.x).
         m.set_editor_property('tangent_space_normal', False)
-        depth = expr(m, unreal.MaterialExpressionComponentMask, -1000, 1300, r=True, g=False, b=False, a=False)
-        link(expr(m, unreal.MaterialExpressionTextureCoordinate, -1200, 1300, coordinate_index=1), '', depth, '')
+        # Placed water meshes have no depth channel: FixedDepth (>= 0) stands in for it.
+        depth = custom(m, -1000, 1300, 'return FixedDepth >= 0 ? FixedDepth : UV.x;', ['UV', 'FixedDepth'],
+                       output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+        link(expr(m, unreal.MaterialExpressionTextureCoordinate, -1200, 1300, coordinate_index=1), '', depth, 'UV')
+        link(expr(m, unreal.MaterialExpressionScalarParameter, -1200, 1350, parameter_name='FixedDepth', default_value=-1.0), '', depth, 'FixedDepth')
         wind = expr(m, unreal.MaterialExpressionCollectionParameter, -1200, 1400, collection=WIND_MPC)
         wind.set_editor_property('parameter_name', 'Wind')
         amp = expr(m, unreal.MaterialExpressionScalarParameter, -1200, 1500, parameter_name='WaveHeight', default_value=12.0)

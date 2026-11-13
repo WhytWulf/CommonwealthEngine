@@ -121,7 +121,9 @@ struct CEDATA_API FWaterType
 	FColor ReflectionColor = FColor(84, 78, 56);
 	/** Normal maps of the three noise layers (NAM2-4), normalised data paths. */
 	FString NoiseTextures[3];
-	/** NAM0: the first noise layer's scroll direction and speed. */
+	/** NAM0 "linear velocity" (xEdit): which way and how fast the water flows, game axes. River types point along
+	 * their course (ExtCreekSanctuaryWater south, ExtRiverCharlesUpper north); placed pieces with a current (REFR XWCU)
+	 * repeat the same vector. Drives the surface noise scroll. */
 	FVector2f Scroll = FVector2f::ZeroVector;
 };
 
@@ -208,6 +210,8 @@ struct CEDATA_API FBaseObject
 	TArray<FStaticCollectionPart> Parts;
 	bool bIsSpline = false;
 	FSplineType Spline;
+	/** Activators that are water (ponds, rivers, puddles): ACTI WNAM, the water type (WATR) their surface uses. */
+	FFormKey WaterType;
 };
 
 namespace CEData
@@ -254,6 +258,8 @@ struct CEDATA_API FCellRenderList
 		FPlacement Local;
 		bool bIsLight = false;
 		FLightInfo Light;
+		/** The base's water type, for meshes with a water surface (see FBaseObject::WaterType). */
+		FFormKey WaterType;
 	};
 
 	/** Editor/engine markers (COC, heading, x-markers): not drawn, but useful for placement. */

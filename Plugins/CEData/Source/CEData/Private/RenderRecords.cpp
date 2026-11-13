@@ -396,6 +396,10 @@ bool CEData::DecodeBaseObject(const FRecordData& R, FBaseObject& Out)
 		Out.Model.Reset();
 	}
 
+	if (R.Type == MakeTag("ACTI"))
+	{
+		Out.WaterType = R.GetFormKey(MakeTag("WNAM"));
+	}
 	if (R.Type == MakeTag("BNDS"))
 	{
 		// DNAM: tiles (float), slices (u16), tiles relative to length (u16), colour (3 floats), wind sensibility, wind flexibility.
@@ -652,6 +656,7 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			Item.Placement = Ref.Placement;
 			Item.bIsLight = Object.bIsLight;
 			Item.Light = Object.Light;
+			Item.WaterType = Object.WaterType;
 			if (Object.bIsLight)
 			{
 				// Small floor so an offset can't remove a light entirely.

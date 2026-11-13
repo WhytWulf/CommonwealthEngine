@@ -208,6 +208,42 @@ bool FCECellWaterTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEWaterActivatorTest, "CommonwealthEngine.Data.Records.WaterActivator", RenderRecordTests::RenderTestFlags)
+bool FCEWaterActivatorTest::RunTest(const FString&)
+{
+	// Placed water (Water1024ExtCreekSanctuary and the like) is an ACTI whose WNAM names the water type.
+	auto MakeActivator = [](TOptional<uint32> Water)
+	{
+		FRecordData R;
+		R.Type = CEData::MakeTag("ACTI");
+		R.Plugin = TEXT("Base.esm");
+		auto Add = [&R](uint32 Tag, const void* Bytes, int32 Size)
+		{
+			FRecordData::FField F;
+			F.Tag = Tag;
+			F.Offset = R.Data.Num();
+			F.Size = Size;
+			R.Data.Append(static_cast<const uint8*>(Bytes), Size);
+			R.Fields.Add(F);
+		};
+		const char Model[] = "Water\\Water1024.nif";
+		Add(CEData::MakeTag("MODL"), Model, sizeof(Model));
+		if (Water.IsSet())
+		{
+			const uint32 Id = Water.GetValue();
+			Add(CEData::MakeTag("WNAM"), &Id, 4);
+		}
+		return R;
+	};
+	FBaseObject Object;
+	TestTrue(TEXT("decode"), CEData::DecodeBaseObject(MakeActivator(0x34519), Object));
+	TestTrue(TEXT("water type"), Object.WaterType == FFormKey(TEXT("Base.esm"), 0x34519));
+	TestEqual(TEXT("model"), Object.Model, FString(TEXT("Water\\Water1024.nif")));
+	CEData::DecodeBaseObject(MakeActivator(TOptional<uint32>()), Object);
+	TestTrue(TEXT("no WNAM: not water"), Object.WaterType.IsNull());
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERenderDecodeTest, "CommonwealthEngine.Data.Records.DecodeCell", RenderRecordTests::RenderTestFlags)
 bool FCERenderDecodeTest::RunTest(const FString&)
 {

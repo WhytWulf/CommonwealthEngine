@@ -18,6 +18,8 @@ struct CEDATA_API FNifShader
 	TArray<FString> Textures;
 	/** BSEffectShaderProperty (glow cards, FX) rather than a lit surface. */
 	bool bEffect = false;
+	/** BSWaterShaderProperty: a placed water surface, drawn with the placing object's water type (ACTI WNAM). */
+	bool bWater = false;
 	/** Flags 1 bits (nif.xml Fallout4ShaderPropertyFlags1; checked against real decal and refraction meshes). */
 	static constexpr uint32 Flags1Refraction = 0x00008000;
 	static constexpr uint32 Flags1Decal = 0x04000000;

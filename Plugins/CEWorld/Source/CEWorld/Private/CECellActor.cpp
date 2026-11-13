@@ -278,6 +278,8 @@ struct FCECellPrep
 	bool bHasWater = false;
 	float WaterHeight = 0.f;
 	FWaterType Water;
+	/** Water types of placed water objects (ponds, creeks, puddles), by type form. */
+	TMap<FFormKey, FWaterType> PlacedWater;
 	TSharedPtr<FCEPreparedAssets> Assets;
 };
 
@@ -343,6 +345,25 @@ TSharedRef<FCECellPrep> ACECellActor::PrepareCell(const TSharedRef<const FCEGame
 			{
 				LandNormal.Add(Prep->Water.NoiseTextures[0]);
 			}
+		}
+	}
+	// Placed water: each object's own water type (colours, noise, and which way it flows).
+	for (const FCellRenderList::FItem& Item : Prep->List.Items)
+	{
+		if (Item.WaterType.IsNull() || Prep->PlacedWater.Contains(Item.WaterType))
+		{
+			continue;
+		}
+		FWaterType& Type = Prep->PlacedWater.Add(Item.WaterType);
+		FRecordData WaterRecord;
+		FString WaterError;
+		if (Data->GetDatabase().Read(Item.WaterType, WaterRecord, WaterError))
+		{
+			CEData::DecodeWaterType(WaterRecord, Type);
+		}
+		if (!Type.NoiseTextures[0].IsEmpty())
+		{
+			LandNormal.AddUnique(Type.NoiseTextures[0]);
 		}
 	}
 	for (const FCellRenderList::FSpline& Spline : Prep->List.Splines)
@@ -503,11 +524,12 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			P.RoomB = Portal.RoomB;
 		}
 	}
-	TMap<TPair<UStaticMesh*, uint64>, UInstancedStaticMeshComponent*> ByMesh;
+	// Batched by mesh, rooms, and water type (placed water meshes are shared by many types).
+	TMap<TTuple<UStaticMesh*, uint64, FFormKey>, UInstancedStaticMeshComponent*> ByMesh;
 	Animated.Reset();
 	Doors.Reset();
 	TMap<FFormKey, int32> AnimatedByReference;
-	int32 NumShadowLights = 0, NumSpotLights = 0, NumBadTransforms = 0;
+	int32 NumShadowLights = 0, NumSpotLights = 0, NumBadTransforms = 0, NumWaterSurfaces = 0;
 	PlacedItems = List.Items;
 	ComponentItems.Reset();
 	for (const FCellRenderList::FItem& Item : List.Items)
@@ -528,7 +550,8 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		{
 			const FBox InstanceBox = Mesh->GetBounds().GetBox().TransformBy(World);
 			const uint64 Rooms = RoomMask(InstanceBox);
-			UInstancedStaticMeshComponent*& Component = ByMesh.FindOrAdd({ Mesh, Rooms });
+			const FWaterType* PlacedWater = Prep.PlacedWater.Find(Item.WaterType);
+			UInstancedStaticMeshComponent*& Component = ByMesh.FindOrAdd({ Mesh, Rooms, PlacedWater ? Item.WaterType : FFormKey() });
 			if (!Component)
 			{
 				Component = NewObject<UInstancedStaticMeshComponent>(this);
@@ -542,6 +565,18 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 					for (int32 Slot = 0; Slot < Component->GetNumMaterials(); ++Slot)
 					{
 						Component->SetMaterial(Slot, UMaterial::GetDefaultMaterial(MD_Surface));
+					}
+				}
+				else if (PlacedWater)
+				{
+					const TArray<FStaticMaterial>& Slots = Mesh->GetStaticMaterials();
+					for (int32 Slot = 0; Slot < Slots.Num(); ++Slot)
+					{
+						if (UCEAssetCache::IsWaterSlot(Slots[Slot].MaterialSlotName))
+						{
+							Component->SetMaterial(Slot, Cache->GetWaterMaterial(*PlacedWater, false, true));
+							++NumWaterSurfaces;
+						}
 					}
 				}
 				if (UCEAssetCache::HasCollision(Mesh) && DebugMeshes != 2)
@@ -766,10 +801,10 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		}
 	}
 
-	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows); %d items skipped for non-finite or zero-scale placement; %d non-finite vertices; %d decal shapes, %d refraction shapes (%d skipped), %d shapes hidden at rest; %d glowing materials; %d rooms, %d portals; %d meshes with collision (%.2f s); %d swaying in the wind"),
+	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows); %d items skipped for non-finite or zero-scale placement; %d non-finite vertices; %d decal shapes, %d refraction shapes (%d skipped), %d shapes hidden at rest; %d glowing materials; %d rooms, %d portals; %d meshes with collision (%.2f s); %d swaying in the wind; %d placed water surfaces (%d water types)"),
 		Lights.Num(), NumSpotLights, NumShadowLights, NumBadTransforms, LoadStats.NonFiniteVertices, LoadStats.DecalShapes, LoadStats.RefractionShapes,
 		LoadStats.RefractionShapesSkipped, LoadStats.HiddenShapes, LoadStats.EmissiveMaterials, CullRooms.Num(), CullPortals.Num(),
-		LoadStats.CollisionMeshes, LoadStats.CollisionSeconds, LoadStats.WindMeshes);
+		LoadStats.CollisionMeshes, LoadStats.CollisionSeconds, LoadStats.WindMeshes, NumWaterSurfaces, Prep.PlacedWater.Num());
 	UE_LOG(LogCEWorld, Log, TEXT("Cell %s (%s): %d refs (%d hidden by enable parent) -> %d items, %d markers; %d meshes built (%d failed), %d shapes (%d effect), %d effect shapes skipped, ")
 		TEXT("%d materials (%d material files missing), %d textures (%d missing, %d failed, %.0f MB); %d instances in %d components, %d lights. ")
 		TEXT("List %.2fs, parse %.2fs, build %.2fs, place %.2fs"),

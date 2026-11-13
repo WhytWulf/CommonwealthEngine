@@ -61,6 +61,8 @@ namespace
 		bool bLod = false;
 		/** The water surface of a distant LOD chunk: drawn with the worldspace's water material. */
 		bool bLodWater = false;
+		/** A placed water surface (BSWaterShaderProperty): the placing object's water type, set per component. */
+		bool bWater = false;
 		/** Sways in the wind (trees, plants, foliage): a wind material reading the sway baked into TexCoord1. */
 		bool bWind = false;
 		/** Leaf flutter on top of the sway (alpha-tested foliage). */
@@ -75,6 +77,7 @@ namespace
 			FString K = FString::Printf(TEXT("%s|%s|%s|%s|%s|%d%d%d%d|%.3f|%g,%g,%g,%g|%g,%g"), *Diffuse, *Normal, *SmoothSpec, *Glow, *Emissive.ToString(),
 				bTwoSided, bAlphaTest, bAlphaBlend, bDecal, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y, UVScroll.X, UVScroll.Y)
 				+ FString::Printf(TEXT("|clamp%d%d%s%s"), bClampU, bClampV, bLod ? TEXT("|lod") : TEXT(""), bLodWater ? TEXT("|water") : TEXT(""))
+				+ (bWater ? TEXT("|placedwater") : TEXT(""))
 				+ (bWind ? TEXT("|wind") : TEXT(""));
 			if (bRefraction)
 			{
@@ -477,6 +480,12 @@ static bool IsWindMeshPath(const FString& Path)
 }
 
 /** A mesh's static shapes (Part = INDEX_NONE) or one moving part as a mesh description; any thread. */
+/** A shape's material slot: S<shape>, or W<shape> for placed water (see UCEAssetCache::IsWaterSlot). */
+static FName SlotName(const FSurface& Surface, int32 Shape)
+{
+	return FName(*FString::Printf(TEXT("%s%d"), Surface.bWater ? TEXT("W") : TEXT("S"), Shape));
+}
+
 static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces, int32 Part, FPreparedGroup& Out)
 {
 	Out.Part = Part;
@@ -582,13 +591,13 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 				*M.Path, *Shape.Name, *Shape.Shader.MaterialPath, *Sf.Glow, *Sf.Emissive.ToString(), *Sf.Diffuse, Sf.bAlphaTest, Sf.bAlphaBlend, Sf.bTwoSided,
 				Shape.Shader.bVertexColors, Shape.Colors.Num() > 0, Shape.Shader.Flags1, Shape.Shader.Flags2, Sf.UVScroll.X, Sf.UVScroll.Y, *Shape.Shader.ControllerSummary, *Effect);
 		}
-		const FName Slot(*FString::Printf(TEXT("S%d"), s));
+		const FName Slot = SlotName(Surfaces[s], s);
 		const FPolygonGroupID Group = Description.CreatePolygonGroup();
 		SlotNames[Group] = Slot;
 		Out.Shapes.Add(s);
 		{
 			const FSurface& Sf = Surfaces[s];
-			const bool bSolid = !Sf.bEffect && !Sf.bDecal && !Sf.bRefraction && !Sf.bAlphaBlend;
+			const bool bSolid = !Sf.bEffect && !Sf.bDecal && !Sf.bRefraction && !Sf.bAlphaBlend && !Sf.bWater;
 			const bool bFoliage = Sf.bAlphaTest && (IsFoliagePath(Shape.Shader.MaterialPath) || IsFoliagePath(Sf.Diffuse));
 			Out.SlotCollides.Add(bSolid && !(bFoliage && CVarFoliageNotSolid.GetValueOnAnyThread()));
 			Out.SlotFoliage.Add(bSolid && bFoliage);
@@ -758,6 +767,13 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 				WantTexture(Surface.Palette, ETextureRole::Color);
 				continue;
 			}
+			if (Shape.Shader.bWater)
+			{
+				FSurface Surface;
+				Surface.bWater = true;
+				Surfaces[m].Add(Surface);
+				continue;
+			}
 			const TSharedPtr<FMaterialFile>* File = MaterialFiles.Find(Shape.Shader.MaterialPath);
 			const FSurface Surface = ResolveSurface(Shape.Shader, File && File->IsValid() ? File->Get() : nullptr);
 			Surfaces[m].Add(Surface);
@@ -909,6 +925,11 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		{
 			return GetWaterMaterial(LodWater, true);
 		}
+		if (Surface.bWater)
+		{
+			// Until the cell sets the placing object's own type.
+			return GetWaterMaterial(LodWater, false, true);
+		}
 		const FString Key = Surface.Key();
 		if (const TObjectPtr<UMaterialInstanceDynamic>* Found = Materials.Find(Key))
 		{
@@ -1021,7 +1042,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			TArray<FStaticMaterial> StaticMaterials;
 			for (const int32 s : G.Shapes)
 			{
-				const FName Slot(*FString::Printf(TEXT("S%d"), s));
+				const FName Slot = SlotName(P.Surfaces[m][s], s);
 				StaticMaterials.Add(FStaticMaterial(GetMaterial(P.Surfaces[m][s]), Slot, Slot));
 			}
 			if (Description.Triangles().Num() == 0)
@@ -1142,9 +1163,18 @@ UMaterialInterface* UCEAssetCache::GetSplineMaterial(const FString& Diffuse, con
 	return SplineMaterials.Add(Key, Mid);
 }
 
-UMaterialInterface* UCEAssetCache::GetWaterMaterial(const FWaterType& Type, bool bLod)
+bool UCEAssetCache::IsWaterSlot(FName Slot)
 {
-	const FString Key = Type.EditorId + TEXT("|") + Type.NoiseTextures[0] + (bLod ? TEXT("|lod") : TEXT(""));
+	const FString Name = Slot.ToString();
+	return Name.Len() > 1 && Name[0] == TEXT('W') && FChar::IsDigit(Name[1]);
+}
+
+static TAutoConsoleVariable<float> CVarWaterPlacedDepth(TEXT("ce.Water.PlacedDepth"), 1000.f,
+	TEXT("Depth (cm) placed water meshes (ponds, creeks) are treated as having: they carry no depth, so no shore foam. Tuned by eye."));
+
+UMaterialInterface* UCEAssetCache::GetWaterMaterial(const FWaterType& Type, bool bLod, bool bPlaced)
+{
+	const FString Key = Type.EditorId + TEXT("|") + Type.NoiseTextures[0] + (bLod ? TEXT("|lod") : TEXT("")) + (bPlaced ? TEXT("|placed") : TEXT(""));
 	if (const TObjectPtr<UMaterialInterface>* Found = WaterMaterials.Find(Key))
 	{
 		return *Found;
@@ -1167,6 +1197,13 @@ UMaterialInterface* UCEAssetCache::GetWaterMaterial(const FWaterType& Type, bool
 	if (UTexture2D* Noise = FindTexture(Type.NoiseTextures[0]))
 	{
 		Material->SetTextureParameterValue(TEXT("Noise"), Noise);
+	}
+	if (bPlaced && !bLod)
+	{
+		// No depth channel and often small or indoors: flat (the flow still shows in the scrolling noise).
+		Material->SetScalarParameterValue(TEXT("FixedDepth"), CVarWaterPlacedDepth.GetValueOnGameThread());
+		Material->SetScalarParameterValue(TEXT("WaveHeight"), 0.f);
+		Material->SetScalarParameterValue(TEXT("Foam"), 0.f);
 	}
 	if (bLod && LodMask)
 	{

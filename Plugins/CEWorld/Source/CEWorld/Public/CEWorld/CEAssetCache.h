@@ -120,8 +120,16 @@ public:
 	void SetLodMask(UTexture2D* Mask, const FLinearColor& Info) { LodMask = Mask; LodMaskInfo = Info; }
 	/** The water type distant LOD chunks' water is drawn with (its noise texture must be loaded with them). */
 	void SetLodWater(const FWaterType& Type) { LodWater = Type; }
-	/** The surface material for a water type (M_CE_Water with its colours and noise texture), cached by type. */
-	UMaterialInterface* GetWaterMaterial(const FWaterType& Type, bool bLod = false);
+	/**
+	 * The surface material for a water type (M_CE_Water with its colours, noise texture and flow), cached by type.
+	 * bPlaced: for placed water meshes (ponds, creeks, puddles), which have no depth channel: flat, no shore foam.
+	 */
+	UMaterialInterface* GetWaterMaterial(const FWaterType& Type, bool bLod = false, bool bPlaced = false);
+	/**
+	 * Placed water meshes' water surfaces (BSWaterShaderProperty) get material slots named W<shape>; the placing
+	 * object's water type decides their material (see GetWaterMaterial), so set it per component.
+	 */
+	static bool IsWaterSlot(FName Slot);
 	/** Opaque two-sided material for bendable splines (wires, ropes): texture set diffuse and normal, tinted by vertex colour. */
 	UMaterialInterface* GetSplineMaterial(const FString& Diffuse, const FString& Normal);
 

@@ -976,6 +976,11 @@ namespace
 				Shader.bVertexColors = (Shader.Flags2 & SLSF2_VertexColors) != 0;
 				return;
 			}
+			if (B.Type == TEXT("BSWaterShaderProperty"))
+			{
+				Shader.bWater = true;
+				return;
+			}
 			if (B.Type != TEXT("BSLightingShaderProperty"))
 			{
 				return;
