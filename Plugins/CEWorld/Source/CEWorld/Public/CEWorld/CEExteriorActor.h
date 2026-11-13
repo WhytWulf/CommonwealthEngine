@@ -138,6 +138,11 @@ private:
 	FImageSpace WeatherImageSpace(const FWeather& Weather);
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> FogMaterial;
+	/** Sky textures (cloud layers) asked for, and their loads in flight. */
+	TSet<FString> SkyTexturesRequested;
+	TArray<FLodLoad> SkyLoads;
+	/** Starts loading a weather's cloud textures in the background (once). */
+	void RequestSkyTextures(const FWeather& Weather);
 	float SkyHour = 10.f;
 	FFormKey SkyWeather;
 	FFormKey SkyPrevious;

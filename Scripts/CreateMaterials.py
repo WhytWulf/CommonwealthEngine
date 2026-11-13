@@ -518,6 +518,15 @@ c += SunGlare * (pow(saturate(d), 64) * 0.6 + pow(saturate(d), 8) * 0.15) * abov
 float3 p = floor(v * 400);
 float h = frac(sin(dot(p, float3(12.9898, 78.233, 45.164))) * 43758.5453);
 c += Stars * step(0.9985, h) * Night * saturate(up * 8) * 3;
+// Cloud layers (the weather's four strongest right now): texture x layer colour, alpha x layer alpha, projected
+// onto a flat sky overhead and fading out towards the horizon.
+float fade = saturate(up * 5);
+float2 base = v.xy / max(up + 0.25, 0.05) * CloudScale;
+float4 t;
+t = Texture2DSample(C0, C0Sampler, base + Time * S01.xy); c = lerp(c, t.rgb * K0.rgb, saturate(t.a * K0.a * fade));
+t = Texture2DSample(C1, C1Sampler, base + Time * S01.zw); c = lerp(c, t.rgb * K1.rgb, saturate(t.a * K1.a * fade));
+t = Texture2DSample(C2, C2Sampler, base + Time * S23.xy); c = lerp(c, t.rgb * K2.rgb, saturate(t.a * K2.a * fade));
+t = Texture2DSample(C3, C3Sampler, base + Time * S23.zw); c = lerp(c, t.rgb * K3.rgb, saturate(t.a * K3.a * fade));
 return c;"""
 
 
@@ -526,7 +535,8 @@ def make_sky():
     m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
     m.set_editor_property('two_sided', True)
     m.set_editor_property('is_sky', True)
-    code = custom(m, -300, 0, SKY, ['V', 'Upper', 'Lower', 'Horizon', 'SunDir', 'SunColor', 'SunGlare', 'Stars', 'Night'])
+    code = custom(m, -300, 0, SKY, ['V', 'Upper', 'Lower', 'Horizon', 'SunDir', 'SunColor', 'SunGlare', 'Stars', 'Night',
+                                    'C0', 'C1', 'C2', 'C3', 'K0', 'K1', 'K2', 'K3', 'S01', 'S23', 'Time', 'CloudScale'])
     link(expr(m, unreal.MaterialExpressionCameraVectorWS, -700, -200), '', code, 'V')
     params = [('SkyUpper', 'Upper', (0.1, 0.2, 0.45)), ('SkyLower', 'Lower', (0.1, 0.1, 0.1)), ('Horizon', 'Horizon', (0.3, 0.35, 0.4)),
               ('SunDir', 'SunDir', (0, 0, 1)), ('SunColor', 'SunColor', (1, 0.9, 0.7)), ('SunGlare', 'SunGlare', (0.5, 0.4, 0.3)),
@@ -535,6 +545,15 @@ def make_sky():
         link(expr(m, unreal.MaterialExpressionVectorParameter, -700, -100 + 100 * i, parameter_name=param,
                   default_value=unreal.LinearColor(value[0], value[1], value[2], 1)), '', code, pin)
     link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 600, parameter_name='Night', default_value=0.0), '', code, 'Night')
+    for i in range(4):
+        link(expr(m, unreal.MaterialExpressionTextureObjectParameter, -1000, 700 + 120 * i, parameter_name='Cloud%d' % i, texture=MASKS), '', code, 'C%d' % i)
+        link(expr(m, unreal.MaterialExpressionVectorParameter, -700, 700 + 120 * i, parameter_name='CloudColor%d' % i,
+                  default_value=unreal.LinearColor(1, 1, 1, 0)), 'RGBA', code, 'K%d' % i)
+    for i, name in enumerate(('CloudSpeed01', 'CloudSpeed23')):
+        link(expr(m, unreal.MaterialExpressionVectorParameter, -700, 1200 + 120 * i, parameter_name=name,
+                  default_value=unreal.LinearColor(0, 0, 0, 0)), 'RGBA', code, 'S%s' % name[-2:])
+    link(expr(m, unreal.MaterialExpressionTime, -700, 1450), '', code, 'Time')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 1550, parameter_name='CloudScale', default_value=0.3), '', code, 'CloudScale')
     MEL.connect_material_property(code, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     MEL.layout_material_expressions(m)
     MEL.recompile_material(m)

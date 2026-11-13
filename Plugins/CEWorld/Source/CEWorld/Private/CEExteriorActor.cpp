@@ -52,6 +52,8 @@ static TAutoConsoleVariable<float> CVarSunLux(TEXT("ce.Sky.SunIntensity"), PI,
 	TEXT("which the weathers' image-space exposure ranges assume."));
 static TAutoConsoleVariable<float> CVarSkyBrightness(TEXT("ce.Sky.Brightness"), 1.f, TEXT("Sky dome brightness: weather sky colours times this."));
 static TAutoConsoleVariable<float> CVarSkyAmbient(TEXT("ce.Sky.AmbientScale"), 1.f, TEXT("Outdoor directional ambient (weather DALC colours) times this."));
+static TAutoConsoleVariable<float> CVarCloudScale(TEXT("ce.Sky.CloudScale"), 0.3f, TEXT("Cloud texture repeats across the sky overhead (smaller = bigger clouds)."));
+static TAutoConsoleVariable<float> CVarCloudSpeed(TEXT("ce.Sky.CloudSpeed"), 1.f, TEXT("Cloud drift: the weather's layer speeds times this."));
 static TAutoConsoleVariable<float> CVarFogDensity(TEXT("ce.Sky.FogDensity"), 1.f, TEXT("Outdoor fog density scale: 1 = the weather's own fog distances, 2 = fog twice as thick, 0 = none."));
 static TAutoConsoleVariable<float> CVarFogBrightness(TEXT("ce.Sky.FogBrightness"), 1.f, TEXT("Outdoor fog colours (the weather's near and far fog colours) times this; keep near ce.Sky.Brightness so the horizon meets the sky."));
 
@@ -427,6 +429,14 @@ void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
 		}
 	}
 	LodLoads.Reset();
+	for (FLodLoad& Load : SkyLoads)
+	{
+		if (Load.Task.IsValid())
+		{
+			Load.Task.Wait();
+		}
+	}
+	SkyLoads.Reset();
 	Super::EndPlay(Reason);
 }
 
@@ -761,6 +771,28 @@ FImageSpace ACEExteriorActor::WeatherImageSpace(const FWeather& Weather)
 	return Out;
 }
 
+void ACEExteriorActor::RequestSkyTextures(const FWeather& Weather)
+{
+	TArray<FString> Paths;
+	for (const FWeather::FCloudLayer& Layer : Weather.Clouds)
+	{
+		if (Layer.bEnabled && !SkyTexturesRequested.Contains(Layer.Texture))
+		{
+			SkyTexturesRequested.Add(Layer.Texture);
+			Paths.Add(Layer.Texture);
+		}
+	}
+	if (Paths.Num() > 0)
+	{
+		const UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache();
+		FLodLoad& Load = SkyLoads.AddDefaulted_GetRef();
+		Load.Task = Async(EAsyncExecution::ThreadPool, [Cache, Paths]() -> TSharedPtr<FCEPreparedAssets>
+		{
+			return Cache->PrepareAssets({}, Paths, {});
+		});
+	}
+}
+
 FFormKey ACEExteriorActor::PickWeather(float Random) const
 {
 	const int32 Index = CEData::PickWeather(Climate, Random);
@@ -810,10 +842,14 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	{
 		return; // no weather data: the constructor's fixed sun and haze stay
 	}
-	FWeatherSample Sample = CEData::SampleWeather(*Current, Climate, SkyHour);
-	if (Previous && Previous != Current && SkyBlend < 1.f)
+	const bool bFading = Previous && Previous != Current && SkyBlend < 1.f;
+	const FWeatherSample CurrentSample = CEData::SampleWeather(*Current, Climate, SkyHour);
+	const FWeatherSample PreviousSample = bFading ? CEData::SampleWeather(*Previous, Climate, SkyHour) : CurrentSample;
+	const FWeatherSample Sample = bFading ? FWeatherSample::Lerp(PreviousSample, CurrentSample, SkyBlend) : CurrentSample;
+	RequestSkyTextures(*Current);
+	if (bFading)
 	{
-		Sample = FWeatherSample::Lerp(CEData::SampleWeather(*Previous, Climate, SkyHour), Sample, SkyBlend);
+		RequestSkyTextures(*Previous);
 	}
 	auto Color = [&](EWeatherColor C) { return Sample.Colors[int32(C)]; };
 
@@ -855,6 +891,73 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 		SkyMaterial->SetVectorParameterValue(TEXT("StarColor"), Color(EWeatherColor::Stars) * Bright);
 		SkyMaterial->SetVectorParameterValue(TEXT("SunDir"), FLinearColor(FVector(CEWorld::ToUnrealDirection(SunGame))));
 		SkyMaterial->SetScalarParameterValue(TEXT("Night"), Sample.Night);
+
+		// Cloud layers: the four strongest right now across both weathers while they fade (each layer keeps
+		// its own texture), drawn in layer order.
+		struct FSlot { int32 Order; UTexture2D* Texture; FLinearColor Color; FVector2f Speed; };
+		TArray<FSlot> Slots;
+		UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache();
+		auto Gather = [&](const FWeather& W, const FWeatherSample& S, float Weight, int32 OrderBase)
+		{
+			for (int32 l = 0; l < FWeather::NumCloudLayers; ++l)
+			{
+				const float Alpha = S.CloudAlphas[l] * Weight;
+				UTexture2D* Texture = W.Clouds[l].bEnabled && Alpha > 0.01f ? Cache->FindTexture(W.Clouds[l].Texture) : nullptr;
+				if (Texture)
+				{
+					const FLinearColor C = S.CloudColors[l] * Bright;
+					Slots.Add({ OrderBase + l, Texture, FLinearColor(C.R, C.G, C.B, Alpha), W.Clouds[l].Speed });
+				}
+			}
+		};
+		Gather(*Current, CurrentSample, bFading ? SkyBlend : 1.f, 100);
+		if (bFading)
+		{
+			Gather(*Previous, PreviousSample, 1.f - SkyBlend, 0);
+		}
+		Slots.Sort([](const FSlot& A, const FSlot& B) { return A.Color.A > B.Color.A; });
+		Slots.SetNum(FMath::Min(Slots.Num(), 4));
+		Slots.Sort([](const FSlot& A, const FSlot& B) { return A.Order < B.Order; });
+		const float Speed = CVarCloudSpeed.GetValueOnGameThread();
+		FVector2f Speeds[4] = {};
+		for (int32 i = 0; i < 4; ++i)
+		{
+			const bool bUsed = Slots.IsValidIndex(i);
+			SkyMaterial->SetVectorParameterValue(*FString::Printf(TEXT("CloudColor%d"), i), bUsed ? Slots[i].Color : FLinearColor(0, 0, 0, 0));
+			if (bUsed)
+			{
+				SkyMaterial->SetTextureParameterValue(*FString::Printf(TEXT("Cloud%d"), i), Slots[i].Texture);
+				Speeds[i] = FVector2f(Slots[i].Speed.X, -Slots[i].Speed.Y) * Speed; // game north is Unreal -Y
+			}
+		}
+		SkyMaterial->SetVectorParameterValue(TEXT("CloudSpeed01"), FLinearColor(Speeds[0].X, Speeds[0].Y, Speeds[1].X, Speeds[1].Y));
+		SkyMaterial->SetVectorParameterValue(TEXT("CloudSpeed23"), FLinearColor(Speeds[2].X, Speeds[2].Y, Speeds[3].X, Speeds[3].Y));
+		SkyMaterial->SetScalarParameterValue(TEXT("CloudScale"), CVarCloudScale.GetValueOnGameThread());
+	}
+
+	// Finish sky texture loads (a little each frame).
+	{
+		UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache();
+		const double Deadline = FPlatformTime::Seconds() + 0.002;
+		for (int32 i = 0; i < SkyLoads.Num(); )
+		{
+			FLodLoad& Load = SkyLoads[i];
+			if (!Load.Prepared)
+			{
+				if (!Load.Task.IsReady())
+				{
+					++i;
+					continue;
+				}
+				Load.Prepared = Load.Task.Get();
+			}
+			FCEAssetLoadStats Stats;
+			if (!Cache->CommitAssets(*Load.Prepared, Stats, Deadline))
+			{
+				break;
+			}
+			SkyLoads.RemoveAt(i);
+		}
 	}
 
 	// Distance fog, the game's formula (as indoors): amount = max * ((depth - near) / (far - near)) ^ power,
