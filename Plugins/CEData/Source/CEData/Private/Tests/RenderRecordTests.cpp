@@ -680,6 +680,31 @@ bool FCEWeatherTimeTest::RunTest(const FString&)
 	TestTrue(TEXT("end: all snow"), Old == 0.f && New == 1.f);
 	CEData::PrecipitationAmounts(nullptr, FWeather(), 0.5f, Old, New);
 	TestTrue(TEXT("clear: none"), Old == 0.f && New == 0.f);
+
+	// Lightning: only thunder weathers; flashes are deterministic, short and come about as often as the frequency says.
+	FWeather Storm;
+	Storm.Flags = FWeather::Thunder | FWeather::Rainy;
+	Storm.LightningFrequency = 115; // 1.5 s x 2^2 = 6 s
+	Storm.LightningColor = FColor(250, 250, 255);
+	TestEqual(TEXT("no lightning without the thunder flag"), CEData::LightningInterval(Rainy), 0.f);
+	const float Interval = CEData::LightningInterval(Storm);
+	TestTrue(TEXT("interval from frequency"), FMath::IsNearlyEqual(Interval, 6.f, 0.01f));
+	int32 Flashes = 0;
+	bool bWasLit = false;
+	float LitSeconds = 0.f;
+	FVector3f Dir;
+	for (double t = 0.0; t < 600.0; t += 0.02)
+	{
+		const bool bLit = CEData::LightningFlash(t, Interval, Dir) > 0.2f;
+		Flashes += bLit && !bWasLit ? 1 : 0;
+		LitSeconds += bLit ? 0.02f : 0.f;
+		bWasLit = bLit;
+	}
+	FVector3f Dir2;
+	TestEqual(TEXT("flashes repeat exactly"), CEData::LightningFlash(123.456, Interval, Dir), CEData::LightningFlash(123.456, Interval, Dir2));
+	AddInfo(FString::Printf(TEXT("Lightning every %.1f s: %d flashes in 10 minutes, lit %.1f s"), Interval, Flashes, LitSeconds));
+	TestTrue(TEXT("flash count near 600 / interval"), Flashes > 50 && Flashes < 200);
+	TestTrue(TEXT("mostly dark"), LitSeconds < 60.f);
 	return true;
 }
 

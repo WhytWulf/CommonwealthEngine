@@ -48,7 +48,8 @@ struct CEDATA_API FWeather
 	static constexpr int32 NumColors = int32(EWeatherColor::Num);
 	static constexpr int32 NumCloudLayers = 32;
 
-	enum EFlags : uint8 { Pleasant = 0x1, Cloudy = 0x2, Rainy = 0x4, Snow = 0x8 };
+	/** Thunder: set on every storm weather in the vanilla and NAC data and on no calm one (our reading; not documented). */
+	enum EFlags : uint8 { Pleasant = 0x1, Cloudy = 0x2, Rainy = 0x4, Snow = 0x8, Thunder = 0x10 };
 
 	struct FFog
 	{
@@ -85,6 +86,12 @@ struct CEDATA_API FWeather
 	/** Wind direction in degrees (0 = north, clockwise) and its random range. */
 	float WindDirection = 0.f;
 	float WindDirectionRange = 0.f;
+	/** DATA: lightning fade points in a transition (as for precipitation), frequency byte (255 = rarest, 15 = most often;
+	 * UESP), colour. */
+	float LightningFadeIn = 1.f;
+	float LightningFadeOut = 1.f;
+	uint8 LightningFrequency = 255;
+	FColor LightningColor = FColor::Black;
 	/** MNAM: shader particle geometry (SPGD) for rain, snow, ash; null = none. */
 	FFormKey Precipitation;
 	FCloudLayer Clouds[NumCloudLayers];
@@ -141,6 +148,17 @@ namespace CEData
 	 * Current: the new one fades in from its fade-in point to the end, the old one fades out up to its fade-out point.
 	 */
 	CEDATA_API void PrecipitationAmounts(const FWeather* Previous, const FWeather& Current, float Blend, float& OutPrevious, float& OutCurrent);
+	/** The same for lightning (weathers with the Thunder flag, a frequency below 255 and a lightning colour). */
+	CEDATA_API void LightningAmounts(const FWeather* Previous, const FWeather& Current, float Blend, float& OutPrevious, float& OutCurrent);
+
+	/** Mean seconds between flashes for a weather's frequency byte (our curve: 15 -> 1.5 s, doubling every 50); 0 = none. */
+	CEDATA_API float LightningInterval(const FWeather& Weather, float Scale = 1.f);
+	/**
+	 * Flash brightness (0..1) at Time seconds for flashes every Interval seconds on average. Deterministic from the
+	 * time, so every player sees the same flashes from the shared clock. OutDirection: from the flash towards the
+	 * ground point (game axes), coming from high in the sky.
+	 */
+	CEDATA_API float LightningFlash(double Time, float Interval, FVector3f& OutDirection);
 
 	/**
 	 * The two time-of-day slots around Hour (0..24) and how far between them (0 = A, 1 = B).

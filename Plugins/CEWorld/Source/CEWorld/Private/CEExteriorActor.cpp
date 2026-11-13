@@ -35,6 +35,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Camera/PlayerCameraManager.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/GameStateBase.h"
 
 static TAutoConsoleVariable<int32> CVarExteriorRadius(TEXT("ce.Exterior.Radius"), 2,
 	TEXT("Exterior cells loaded each way around the viewer (2 = 5 x 5 cells, about 290 m across)."));
@@ -74,6 +75,12 @@ static TAutoConsoleVariable<int32> CVarPrecipOcclusionResolution(TEXT("ce.Precip
 static TAutoConsoleVariable<float> CVarPrecipRainWidth(TEXT("ce.Precip.RainWidth"), 3.f, TEXT("Rain streak width scale."));
 static TAutoConsoleVariable<float> CVarPrecipFlake(TEXT("ce.Precip.FlakeScale"), 3.f, TEXT("Snow and ash particle size scale."));
 static TAutoConsoleVariable<float> CVarPrecipWind(TEXT("ce.Precip.Wind"), 150.f, TEXT("Sideways drift at full weather wind, game units per second."));
+static TAutoConsoleVariable<bool> CVarLightning(TEXT("ce.Lightning"), true, TEXT("Lightning flashes in thunder weathers."));
+static TAutoConsoleVariable<float> CVarLightningIntensity(TEXT("ce.Lightning.Intensity"), 6.f, TEXT("Flash light intensity at its peak (the sun is pi x its colour)."));
+static TAutoConsoleVariable<float> CVarLightningSky(TEXT("ce.Lightning.SkyFlash"), 3.f, TEXT("How much brighter the sky and clouds get at a flash's peak."));
+static TAutoConsoleVariable<float> CVarLightningForce(TEXT("ce.Lightning.Force"), -1.f,
+	TEXT("Testing: hold a flash at this brightness (0..1) in any weather, from the north-west; -1 = off."));
+static TAutoConsoleVariable<float> CVarLightningInterval(TEXT("ce.Lightning.IntervalScale"), 1.f, TEXT("Scales the time between flashes."));
 static TAutoConsoleVariable<float> CVarCloudSpeed(TEXT("ce.Sky.CloudSpeed"), 1.f, TEXT("Cloud drift: the weather's layer speeds times this."));
 static TAutoConsoleVariable<float> CVarFogDensity(TEXT("ce.Sky.FogDensity"), 1.f, TEXT("Outdoor fog density scale: 1 = the weather's own fog distances, 2 = fog twice as thick, 0 = none."));
 static TAutoConsoleVariable<float> CVarFogBrightness(TEXT("ce.Sky.FogBrightness"), 1.f, TEXT("Outdoor fog colours (the weather's near and far fog colours) times this; keep near ce.Sky.Brightness so the horizon meets the sky."));
@@ -100,6 +107,13 @@ ACEExteriorActor::ACEExteriorActor()
 	Sun->SetRelativeRotation(FRotator(-40.f, 135.f, 0.f));
 	Sun->SetCastShadows(true);
 	Sun->DynamicShadowDistanceMovableLight = 30000.f;
+	Lightning = CreateDefaultSubobject<UDirectionalLightComponent>(TEXT("Lightning"));
+	Lightning->SetupAttachment(RootComponent);
+	Lightning->SetMobility(EComponentMobility::Movable);
+	Lightning->SetIntensity(0.f);
+	Lightning->SetCastShadows(false);
+	Lightning->SetAtmosphereSunLight(false);
+	Lightning->SetVisibility(false);
 	SkyLight = CreateDefaultSubobject<USkyLightComponent>(TEXT("SkyLight"));
 	SkyLight->SetupAttachment(RootComponent);
 	SkyLight->SetMobility(EComponentMobility::Movable);
@@ -1080,7 +1094,7 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 	}
 
 	const float DeltaSeconds = GetWorld()->GetDeltaSeconds();
-	const FLinearColor Light = (Sample.Colors[int32(EWeatherColor::Ambient)] + Sample.Colors[int32(EWeatherColor::Sunlight)] * 0.5f)
+	const FLinearColor Light = (Sample.Colors[int32(EWeatherColor::Ambient)] + Sample.Colors[int32(EWeatherColor::Sunlight)] * 0.5f + LightningNow * 0.5f)
 		* CVarPrecipBrightness.GetValueOnGameThread();
 	UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache();
 	bool bShown[2] = { false, false };
@@ -1175,6 +1189,11 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 	}
 }
 
+static bool HasLightningColor(const FWeather& W)
+{
+	return (W.LightningColor.R | W.LightningColor.G | W.LightningColor.B) != 0;
+}
+
 void ACEExteriorActor::ApplySky(const FVector& Camera)
 {
 	const FWeather* Current = GetWeather(SkyWeather);
@@ -1206,6 +1225,48 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	Sun->SetLightColor(SunPeak > 0.f ? Sunlight / SunPeak : FLinearColor::White, false);
 	Sun->SetIntensity(CVarSunLux.GetValueOnGameThread() * SunPeak * HorizonFade);
 
+	// Lightning: from the shared clock (server time), so everyone sees the same flashes.
+	float Flash = 0.f;
+	if (CVarLightning.GetValueOnGameThread())
+	{
+		float PreviousAmount, CurrentAmount;
+		CEData::LightningAmounts(bFading ? Previous : nullptr, *Current, SkyBlend, PreviousAmount, CurrentAmount);
+		const AGameStateBase* State = GetWorld()->GetGameState();
+		const double Now = State ? State->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
+		const float Scale = CVarLightningInterval.GetValueOnGameThread();
+		FVector3f DirectionGame;
+		const FWeather* Source = Current;
+		if (CurrentAmount > 0.f)
+		{
+			Flash = CurrentAmount * CEData::LightningFlash(Now, CEData::LightningInterval(*Current, Scale), DirectionGame);
+		}
+		if (PreviousAmount > 0.f)
+		{
+			FVector3f PreviousDirection;
+			const float PreviousFlash = PreviousAmount * CEData::LightningFlash(Now + 0.5, CEData::LightningInterval(*Previous, Scale), PreviousDirection);
+			if (PreviousFlash > Flash)
+			{
+				Flash = PreviousFlash;
+				DirectionGame = PreviousDirection;
+				Source = Previous;
+			}
+		}
+		if (CVarLightningForce.GetValueOnGameThread() >= 0.f)
+		{
+			Flash = FMath::Min(CVarLightningForce.GetValueOnGameThread(), 1.f);
+			DirectionGame = -FVector3f(-0.5f, 0.5f, 0.7f).GetSafeNormal();
+			if (!HasLightningColor(*Source)) Source = nullptr;
+		}
+		if (Flash > 0.001f)
+		{
+			Lightning->SetWorldRotation(FVector(CEWorld::ToUnrealDirection(DirectionGame)).Rotation());
+			Lightning->SetLightColor(Source ? FLinearColor(Source->LightningColor) : FLinearColor(0.9f, 0.92f, 1.f), false);
+			Lightning->SetIntensity(Flash * CVarLightningIntensity.GetValueOnGameThread());
+		}
+	}
+	Lightning->SetVisibility(Flash > 0.001f);
+	LightningNow = Flash > 0.001f ? Lightning->GetLightColor() * (Flash * CVarLightningIntensity.GetValueOnGameThread() / UE_PI) : FLinearColor::Black;
+
 	// Sky dome, centred on the camera.
 	SkyDome->SetWorldLocation(Camera);
 	if (!SkyMaterial && SkyDome->GetStaticMesh())
@@ -1223,7 +1284,7 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	}
 	if (SkyMaterial)
 	{
-		const float Bright = CVarSkyBrightness.GetValueOnGameThread();
+		const float Bright = CVarSkyBrightness.GetValueOnGameThread() * (1.f + Flash * CVarLightningSky.GetValueOnGameThread());
 		SkyMaterial->SetVectorParameterValue(TEXT("SkyUpper"), Color(EWeatherColor::SkyUpper) * Bright);
 		SkyMaterial->SetVectorParameterValue(TEXT("SkyLower"), Color(EWeatherColor::SkyLower) * Bright);
 		SkyMaterial->SetVectorParameterValue(TEXT("Horizon"), Color(EWeatherColor::Horizon) * Bright);

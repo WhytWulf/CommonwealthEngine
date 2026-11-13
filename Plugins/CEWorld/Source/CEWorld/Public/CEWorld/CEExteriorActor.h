@@ -131,6 +131,11 @@ private:
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UDirectionalLightComponent> Sun;
+	/** Lightning flashes: a second, shadowless directional light pulsed from the shared clock. */
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UDirectionalLightComponent> Lightning;
+	/** The flash's light this frame (colour x intensity on the sun's scale / pi), for lighting rain. */
+	FLinearColor LightningNow = FLinearColor::Black;
 	FClimate Climate;
 	TMap<FFormKey, TOptional<FWeather>> Weathers;
 	TMap<FFormKey, TOptional<FImageSpace>> ImageSpaces;

@@ -110,25 +110,100 @@ bool CEData::DecodePrecipitation(const FRecordData& R, FPrecipitation& Out)
 	return true;
 }
 
+namespace
+{
+	/** A weather effect during a transition: the new one fades in from Start to the end, the old one out until End. */
+	void TransitionAmounts(bool bPrevious, float End, bool bCurrent, float Start, bool bFading, float Blend, float& OutPrevious, float& OutCurrent)
+	{
+		Blend = FMath::Clamp(Blend, 0.f, 1.f);
+		OutCurrent = bCurrent ? 1.f : 0.f;
+		OutPrevious = 0.f;
+		if (!bFading || Blend >= 1.f)
+		{
+			return;
+		}
+		if (bCurrent)
+		{
+			Start = FMath::Min(Start, 0.99f);
+			OutCurrent = FMath::Clamp((Blend - Start) / (1.f - Start), 0.f, 1.f);
+		}
+		if (bPrevious)
+		{
+			OutPrevious = FMath::Clamp(1.f - Blend / FMath::Max(End, 0.01f), 0.f, 1.f);
+		}
+	}
+
+	bool HasLightning(const FWeather& W)
+	{
+		return (W.Flags & FWeather::Thunder) && W.LightningFrequency < 255 && (W.LightningColor.R | W.LightningColor.G | W.LightningColor.B) != 0;
+	}
+
+	uint32 Hash(uint64 X)
+	{
+		X ^= X >> 33; X *= 0xff51afd7ed558ccdull; X ^= X >> 33; X *= 0xc4ceb9fe1a85ec53ull; X ^= X >> 33;
+		return uint32(X);
+	}
+}
+
 void CEData::PrecipitationAmounts(const FWeather* Previous, const FWeather& Current, float Blend, float& OutPrevious, float& OutCurrent)
 {
-	Blend = FMath::Clamp(Blend, 0.f, 1.f);
-	OutCurrent = Current.Precipitation.IsNull() ? 0.f : 1.f;
-	OutPrevious = 0.f;
-	if (!Previous || Previous == &Current || Blend >= 1.f)
+	const bool bFading = Previous && Previous != &Current;
+	TransitionAmounts(bFading && !Previous->Precipitation.IsNull(), bFading ? Previous->PrecipitationFadeOut : 1.f,
+		!Current.Precipitation.IsNull(), Current.PrecipitationFadeIn, bFading, Blend, OutPrevious, OutCurrent);
+}
+
+void CEData::LightningAmounts(const FWeather* Previous, const FWeather& Current, float Blend, float& OutPrevious, float& OutCurrent)
+{
+	const bool bFading = Previous && Previous != &Current;
+	TransitionAmounts(bFading && HasLightning(*Previous), bFading ? Previous->LightningFadeOut : 1.f,
+		HasLightning(Current), Current.LightningFadeIn, bFading, Blend, OutPrevious, OutCurrent);
+}
+
+float CEData::LightningInterval(const FWeather& Weather, float Scale)
+{
+	if (!HasLightning(Weather))
 	{
-		return;
+		return 0.f;
 	}
-	if (!Current.Precipitation.IsNull())
+	const float Frequency = FMath::Max(15.f, float(Weather.LightningFrequency));
+	return 1.5f * FMath::Pow(2.f, (Frequency - 15.f) / 50.f) * FMath::Max(Scale, 0.01f);
+}
+
+float CEData::LightningFlash(double Time, float Interval, FVector3f& OutDirection)
+{
+	OutDirection = FVector3f(0, 0, -1);
+	if (Interval <= 0.f)
 	{
-		const float Start = FMath::Min(Current.PrecipitationFadeIn, 0.99f);
-		OutCurrent = FMath::Clamp((Blend - Start) / (1.f - Start), 0.f, 1.f);
+		return 0.f;
 	}
-	if (!Previous->Precipitation.IsNull())
+	// One chance of a flash per slot of Interval seconds, at a hashed moment in it (look one slot back too, so a
+	// flash late in a slot isn't cut off). Each flash: a few quick strokes, each decaying fast.
+	const int64 Slot = int64(FMath::FloorToDouble(Time / Interval));
+	float Brightness = 0.f;
+	for (int64 s = Slot - 1; s <= Slot; ++s)
 	{
-		const float End = FMath::Max(Previous->PrecipitationFadeOut, 0.01f);
-		OutPrevious = FMath::Clamp(1.f - Blend / End, 0.f, 1.f);
+		const uint32 H = Hash(uint64(s) * 0x9E3779B97F4A7C15ull + 0x1234567ull);
+		if ((H & 0xFF) < 40) continue; // some slots stay dark, so flashes aren't evenly spaced
+		const double Start = (double(s) + ((H >> 8) & 0xFFFF) / 65536.0 * 0.85) * Interval;
+		const double T = Time - Start;
+		if (T < 0.0 || T > 1.0) continue;
+		static const float Strokes[3][2] = { { 0.f, 1.f }, { 0.09f, 0.55f }, { 0.22f, 0.8f } };
+		const int32 NumStrokes = 1 + int32((H >> 24) % 3);
+		float B = 0.f;
+		for (int32 k = 0; k < NumStrokes; ++k)
+		{
+			const double Dt = T - Strokes[k][0];
+			if (Dt >= 0.0) B = FMath::Max(B, Strokes[k][1] * float(FMath::Exp(-Dt * 14.0)));
+		}
+		if (B > Brightness)
+		{
+			Brightness = B;
+			const float Yaw = float((H >> 4) % 3600) * (UE_PI / 1800.f);
+			const float Elevation = FMath::DegreesToRadians(35.f + float((H >> 12) % 40));
+			OutDirection = -FVector3f(FMath::Cos(Elevation) * FMath::Sin(Yaw), FMath::Cos(Elevation) * FMath::Cos(Yaw), FMath::Sin(Elevation));
+		}
 	}
+	return FMath::Clamp(Brightness, 0.f, 1.f);
 }
 
 bool CEData::DecodeWeather(const FRecordData& R, FWeather& Out)
@@ -180,6 +255,13 @@ bool CEData::DecodeWeather(const FRecordData& R, FWeather& Out)
 		Out.Flags = Data[11];
 		Out.PrecipitationFadeIn = Data[6] / 255.f;
 		Out.PrecipitationFadeOut = Data[7] / 255.f;
+		Out.LightningFadeIn = Data[8] / 255.f;
+		Out.LightningFadeOut = Data[9] / 255.f;
+		Out.LightningFrequency = Data[10];
+	}
+	if (Data.Num() >= 15)
+	{
+		Out.LightningColor = FColor(Data[12], Data[13], Data[14]);
 	}
 	if (Data.Num() >= 18)
 	{
