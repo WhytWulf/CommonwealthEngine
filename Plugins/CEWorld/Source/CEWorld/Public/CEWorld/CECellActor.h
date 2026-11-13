@@ -80,6 +80,8 @@ public:
 		/** An object that started opening or closing (for replication). */
 		FFormKey Toggled;
 		bool bNowOpen = false;
+		/** What was activated (door, lid, scripted object), for OnActivate; null if nothing. */
+		FFormKey Reference;
 	};
 
 	/**
@@ -88,6 +90,8 @@ public:
 	 */
 	FActivation ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore);
 
+	/** The reference a trace hit, if it's one of this cell's objects. */
+	FFormKey ReferenceAt(const FHitResult& Hit) const;
 	/** What a trace hit, if it's one of this cell's objects: reference, base, plugin, mesh, collision (the inspect command). */
 	FString Describe(const FHitResult& Hit) const;
 
@@ -188,6 +192,8 @@ private:
 		const FExteriorOptions* Exterior);
 	/** Places a prepared cell whose assets are committed (game thread). */
 	bool FinishCell(FCECellPrep& Prep, FString& OutError);
+	/** Tells the script system the cell is ready (always true, for chaining after FinishCell). */
+	bool NotifyScripts();
 	TSharedPtr<FCECellPrep> Pending;
 	TFuture<TSharedPtr<FCECellPrep>> PendingTask;
 

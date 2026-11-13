@@ -18,7 +18,7 @@
 namespace ScriptDataTests
 {
 	constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
-	constexpr uint32 Tag(const char (&S)[5]) { return uint32(S[0]) | uint32(S[1]) << 8 | uint32(S[2]) << 16 | uint32(S[3]) << 24; }
+	constexpr uint32 SdTag(const char (&S)[5]) { return uint32(S[0]) | uint32(S[1]) << 8 | uint32(S[2]) << 16 | uint32(S[3]) << 24; }
 
 	struct FBytes
 	{
@@ -35,7 +35,7 @@ namespace ScriptDataTests
 		R.Plugin = TEXT("Test.esp");
 		R.Masters = { TEXT("Fallout4.esm") };
 		R.Data = Vmad;
-		R.Fields.Add({ Tag("VMAD"), 0, Vmad.Num() });
+		R.Fields.Add({ SdTag("VMAD"), 0, Vmad.Num() });
 		return R;
 	}
 }
@@ -55,7 +55,7 @@ bool FCEScriptDataTest::RunTest(const FString&)
 		.Str("Label").Add(uint8(2)).Add(uint8(1)).Str("Hello");
 	FScriptData Data;
 	FString Error;
-	if (!TestTrue(TEXT("decodes"), CEData::DecodeScripts(MakeRecord(Tag("REFR"), V.B), Data, &Error))) { AddError(Error); return false; }
+	if (!TestTrue(TEXT("decodes"), CEData::DecodeScripts(MakeRecord(SdTag("REFR"), V.B), Data, &Error))) { AddError(Error); return false; }
 	if (!TestEqual(TEXT("one script"), Data.Scripts.Num(), 1)) return false;
 	const FScriptAttachment& S = Data.Scripts[0];
 	TestEqual(TEXT("name"), S.ScriptName, FString(TEXT("DefaultActivateSelf")));
@@ -77,7 +77,7 @@ bool FCEScriptDataTest::RunTest(const FString&)
 	Q.Add(int8(3)).Add(uint16(1)).Str("Fragments:Quests:QF_MQ101").Add(uint8(0)).Add(uint16(0));
 	Q.Add(uint32(10)).Add(uint32(0)).Add(uint8(1)).Str("Fragments:Quests:QF_MQ101").Str("Fragment_Stage_0010_Item_00");
 	Q.Add(uint16(1)).Object(0x00012345, 4).Add(int16(6)).Add(int16(2)).Add(uint16(1)).Str("MQ101PlayerScript").Add(uint8(0)).Add(uint16(0));
-	if (!TestTrue(TEXT("quest decodes"), CEData::DecodeScripts(MakeRecord(Tag("QUST"), Q.B), Data, &Error))) { AddError(Error); return false; }
+	if (!TestTrue(TEXT("quest decodes"), CEData::DecodeScripts(MakeRecord(SdTag("QUST"), Q.B), Data, &Error))) { AddError(Error); return false; }
 	TestEqual(TEXT("fragment script"), Data.FragmentScript.ScriptName, FString(TEXT("Fragments:Quests:QF_MQ101")));
 	TestTrue(TEXT("stage fragment"), Data.Fragments.Num() == 1 && Data.Fragments[0].Stage == 10 && Data.Fragments[0].Function == TEXT("Fragment_Stage_0010_Item_00"));
 	TestTrue(TEXT("alias 4 script"), Data.AliasScripts.Contains(4) && Data.AliasScripts[4].Num() == 1 && Data.AliasScripts[4][0].ScriptName == TEXT("MQ101PlayerScript"));
@@ -85,7 +85,7 @@ bool FCEScriptDataTest::RunTest(const FString&)
 	// Truncated data is rejected.
 	TArray<uint8> Cut = V.B;
 	Cut.SetNum(Cut.Num() - 3);
-	TestFalse(TEXT("truncated VMAD fails"), CEData::DecodeScripts(MakeRecord(Tag("REFR"), Cut), Data));
+	TestFalse(TEXT("truncated VMAD fails"), CEData::DecodeScripts(MakeRecord(SdTag("REFR"), Cut), Data));
 	return true;
 }
 
@@ -121,8 +121,8 @@ bool FCEScriptDataRealTest::RunTest(const FString&)
 	if (!TestTrue(TEXT("database"), Db.Build(Order, [&](const FString& Name) { return DataRoot.FindRef(Name.ToLower()); }, Error))) return false;
 
 	// Every record of the types that carry scripts, across the whole load order.
-	const TSet<uint32> Types = { Tag("QUST"), Tag("INFO"), Tag("SCEN"), Tag("PACK"), Tag("PERK"), Tag("TERM"), Tag("REFR"), Tag("ACHR"),
-		Tag("ACTI"), Tag("DOOR"), Tag("CONT"), Tag("NPC_"), Tag("FURN"), Tag("MGEF"), Tag("WEAP"), Tag("ARMO"), Tag("MISC"), Tag("BOOK") };
+	const TSet<uint32> Types = { SdTag("QUST"), SdTag("INFO"), SdTag("SCEN"), SdTag("PACK"), SdTag("PERK"), SdTag("TERM"), SdTag("REFR"), SdTag("ACHR"),
+		SdTag("ACTI"), SdTag("DOOR"), SdTag("CONT"), SdTag("NPC_"), SdTag("FURN"), SdTag("MGEF"), SdTag("WEAP"), SdTag("ARMO"), SdTag("MISC"), SdTag("BOOK") };
 	const double Start = FPlatformTime::Seconds();
 	int32 WithScripts = 0, Failed = 0, Read = 0;
 	TMap<FString, int32> FailedByPlugin;
@@ -131,7 +131,7 @@ bool FCEScriptDataRealTest::RunTest(const FString&)
 		if (Loc.bDeleted || !Types.Contains(Loc.Type)) return;
 		FRecordData Record;
 		FString Why;
-		if (!Db.Read(Form, Record, Why) || !Record.Has(Tag("VMAD"))) return;
+		if (!Db.Read(Form, Record, Why) || !Record.Has(SdTag("VMAD"))) return;
 		++Read;
 		FScriptData Data;
 		if (CEData::DecodeScripts(Record, Data, &Why)) { WithScripts += Data.IsEmpty() ? 0 : 1; return; }

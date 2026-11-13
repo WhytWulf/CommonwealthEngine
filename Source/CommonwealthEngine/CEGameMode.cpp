@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameMode.h"
+#include "CEWorld/CEScriptSubsystem.h"
 #include "CEPlayerController.h"
 #include "CEGameState.h"
 #include "CENetConfig.h"
@@ -403,6 +404,14 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		return;
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("Activate: %s"), *Result.Description);
+	if (!Result.Reference.IsNull())
+	{
+		// Every player is the player to scripts for now (multiplayer: the activating player's reference, see SPEC).
+		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+		{
+			Scripts->OnActivated(Result.Reference, UCEScriptSubsystem::PlayerReference());
+		}
+	}
 	if (!Result.Toggled.IsNull())
 	{
 		if (ACEGameState* State = GetGameState<ACEGameState>())

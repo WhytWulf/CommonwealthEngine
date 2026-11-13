@@ -17,6 +17,10 @@
 		{
 			"Name": "CEData",
 			"Enabled": true
+		},
+		{
+			"Name": "CEScript",
+			"Enabled": true
 		}
 	]
 }

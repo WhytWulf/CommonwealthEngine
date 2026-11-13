@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CEScriptSubsystem.h"
 #include "Async/Async.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEData/RecordData.h"
@@ -402,7 +403,7 @@ bool ACECellActor::LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Ex
 		return false;
 	}
 	Subsystem->GetAssetCache()->CommitAssets(*Prep->Assets, LoadStats, DBL_MAX);
-	return FinishCell(*Prep, OutError);
+	return FinishCell(*Prep, OutError) && NotifyScripts();
 }
 
 void ACECellActor::BeginLoadExteriorCell(const FFormKey& Cell, const FExteriorOptions& Options)
@@ -454,11 +455,25 @@ ACECellActor::ELoadProgress ACECellActor::ContinueLoad(double Deadline, FString&
 	}
 	const TSharedPtr<FCECellPrep> Prep = MoveTemp(Pending);
 	Pending.Reset();
-	return FinishCell(*Prep, OutError) ? ELoadProgress::Done : ELoadProgress::Failed;
+	return FinishCell(*Prep, OutError) && NotifyScripts() ? ELoadProgress::Done : ELoadProgress::Failed;
+}
+
+bool ACECellActor::NotifyScripts()
+{
+	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
+	{
+		// Scripts run on the server only.
+		if (GetNetMode() != NM_Client) Scripts->OnCellLoaded(this);
+	}
+	return true;
 }
 
 void ACECellActor::EndPlay(const EEndPlayReason::Type Reason)
 {
+	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
+	{
+		Scripts->OnCellUnloaded(this);
+	}
 	if (PendingTask.IsValid())
 	{
 		PendingTask.Wait();
@@ -1127,8 +1142,17 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 			}
 		}
 	}
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (Door && Scripts && Scripts->IsActivationBlocked(Door->Reference))
+	{
+		// Scripts took over this door (BlockActivation): only OnActivate runs.
+		Result.Reference = Door->Reference;
+		Result.Description = FString::Printf(TEXT("%s (activation blocked by script)"), *Door->Reference.ToString());
+		return Result;
+	}
 	if (Door && Door->bHasTeleport)
 	{
+		Result.Reference = Door->Reference;
 		Result.bTeleport = true;
 		Result.TeleportDoor = Door->TeleportDoor;
 		Result.Arrival = Door->TeleportPlacement;
@@ -1150,11 +1174,19 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 			}
 		}
 	}
-	if (Index == INDEX_NONE)
+	if (Index == INDEX_NONE || (Scripts && Scripts->IsActivationBlocked(Animated[Index].Reference)))
 	{
+		// Nothing moves: a scripted object that was hit (button, switch, terminal...) still counts as activated.
+		const FFormKey Hit_ = Index != INDEX_NONE ? Animated[Index].Reference : bHit ? ReferenceAt(Hit) : FFormKey();
+		if (!Hit_.IsNull() && Scripts && Scripts->HasScripts(Hit_))
+		{
+			Result.Reference = Hit_;
+			Result.Description = FString::Printf(TEXT("scripted %s"), *Hit_.ToString());
+		}
 		return Result;
 	}
 	FAnimatedInstance& Instance = Animated[Index];
+	Result.Reference = Instance.Reference;
 	ToggleAnimated(Instance);
 	Result.Toggled = Instance.Reference;
 	Result.bNowOpen = Instance.bOpen;
@@ -1234,6 +1266,14 @@ void ACECellActor::Tick(float DeltaSeconds)
 	}
 	LastCameraRoom = CameraRoom;
 	ApplyRoomVisibility(Visible);
+}
+
+FFormKey ACECellActor::ReferenceAt(const FHitResult& Hit) const
+{
+	const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
+	const int32 Instance = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent()) ? Hit.Item : 0;
+	if (!Items || !Items->IsValidIndex(Instance) || !PlacedItems.IsValidIndex((*Items)[Instance])) return FFormKey();
+	return PlacedItems[(*Items)[Instance]].Reference;
 }
 
 FString ACECellActor::Describe(const FHitResult& Hit) const

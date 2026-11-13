@@ -4,7 +4,7 @@
 
 namespace
 {
-	constexpr uint32 Tag(const char (&S)[5]) { return uint32(S[0]) | uint32(S[1]) << 8 | uint32(S[2]) << 16 | uint32(S[3]) << 24; }
+	constexpr uint32 VmadTag(const char (&S)[5]) { return uint32(S[0]) | uint32(S[1]) << 8 | uint32(S[2]) << 16 | uint32(S[3]) << 24; }
 
 	struct FReader
 	{
@@ -110,7 +110,7 @@ namespace
 bool CEData::DecodeScripts(const FRecordData& Record, FScriptData& Out, FString* OutError)
 {
 	Out = FScriptData();
-	const TConstArrayView<uint8> Data = Record.Get(Tag("VMAD"));
+	const TConstArrayView<uint8> Data = Record.Get(VmadTag("VMAD"));
 	if (Data.IsEmpty()) return true;
 	FReader R{ Record, Data };
 	R.Read<int16>(); // version
@@ -120,7 +120,7 @@ bool CEData::DecodeScripts(const FRecordData& Record, FScriptData& Out, FString*
 	if (!R.bFailed && R.Pos < Data.Num())
 	{
 		R.Read<int8>(); // extra bind data version
-		if (Type == Tag("QUST"))
+		if (Type == VmadTag("QUST"))
 		{
 			const uint16 Count = R.Read<uint16>();
 			Out.FragmentScript.ScriptName = R.Str();
@@ -144,12 +144,12 @@ bool CEData::DecodeScripts(const FRecordData& Record, FScriptData& Out, FString*
 				R.ObjectFormat = Saved;
 			}
 		}
-		else if (Type == Tag("INFO") || Type == Tag("PACK") || Type == Tag("SCEN"))
+		else if (Type == VmadTag("INFO") || Type == VmadTag("PACK") || Type == VmadTag("SCEN"))
 		{
 			const uint8 Flags = R.Read<uint8>();
 			R.Script(Out.FragmentScript);
-			R.FlaggedFragments(Out, Flags, Type == Tag("PACK") ? 3 : 2);
-			if (Type == Tag("SCEN"))
+			R.FlaggedFragments(Out, Flags, Type == VmadTag("PACK") ? 3 : 2);
+			if (Type == VmadTag("SCEN"))
 			{
 				const uint16 N = R.Read<uint16>();
 				for (uint16 i = 0; i < N && !R.bFailed; ++i)
@@ -161,7 +161,7 @@ bool CEData::DecodeScripts(const FRecordData& Record, FScriptData& Out, FString*
 				}
 			}
 		}
-		else if (Type == Tag("PERK") || Type == Tag("TERM"))
+		else if (Type == VmadTag("PERK") || Type == VmadTag("TERM"))
 		{
 			R.Script(Out.FragmentScript);
 			const uint16 N = R.Read<uint16>();

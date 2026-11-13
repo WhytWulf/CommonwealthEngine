@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: MIT
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CECellActor.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "CEData/DataVfs.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/RecordData.h"
+#include "CEData/ScriptData.h"
+#include "CEScript/ScriptVM.h"
+#include "EngineUtils.h"
+#include "HAL/IConsoleManager.h"
+
+using namespace CEScript;
+
+static TAutoConsoleVariable<bool> CVarScripts(TEXT("ce.Scripts"), true, TEXT("Run the game's Papyrus scripts."));
+static TAutoConsoleVariable<int32> CVarScriptBudget(TEXT("ce.Scripts.Budget"), 50000, TEXT("Papyrus instructions per frame at most."));
+static TAutoConsoleVariable<bool> CVarScriptLog(TEXT("ce.Scripts.Log"), true, TEXT("Log script traces and errors."));
+
+namespace
+{
+	constexpr uint32 ScTag(const char (&S)[5]) { return uint32(S[0]) | uint32(S[1]) << 8 | uint32(S[2]) << 16 | uint32(S[3]) << 24; }
+
+	const TMap<uint32, FName>& NativeClasses()
+	{
+		// The script class each record type is (its Papyrus native type).
+		static const TMap<uint32, FName> Map = {
+			{ ScTag("REFR"), TEXT("ObjectReference") }, { ScTag("ACHR"), TEXT("Actor") }, { ScTag("QUST"), TEXT("Quest") },
+			{ ScTag("GLOB"), TEXT("GlobalVariable") }, { ScTag("KYWD"), TEXT("Keyword") }, { ScTag("FACT"), TEXT("Faction") },
+			{ ScTag("MESG"), TEXT("Message") }, { ScTag("CELL"), TEXT("Cell") }, { ScTag("ACTI"), TEXT("Activator") },
+			{ ScTag("DOOR"), TEXT("Door") }, { ScTag("CONT"), TEXT("Container") }, { ScTag("MISC"), TEXT("MiscObject") },
+			{ ScTag("WEAP"), TEXT("Weapon") }, { ScTag("ARMO"), TEXT("Armor") }, { ScTag("NPC_"), TEXT("ActorBase") },
+			{ ScTag("FLST"), TEXT("FormList") }, { ScTag("SNDR"), TEXT("Sound") }, { ScTag("LCTN"), TEXT("Location") },
+			{ ScTag("WRLD"), TEXT("WorldSpace") }, { ScTag("SPEL"), TEXT("Spell") }, { ScTag("MGEF"), TEXT("MagicEffect") },
+			{ ScTag("PERK"), TEXT("Perk") }, { ScTag("ALCH"), TEXT("Potion") }, { ScTag("BOOK"), TEXT("Book") },
+			{ ScTag("KEYM"), TEXT("Key") }, { ScTag("AMMO"), TEXT("Ammo") }, { ScTag("IDLE"), TEXT("Idle") },
+			{ ScTag("SCEN"), TEXT("Scene") }, { ScTag("TERM"), TEXT("Terminal") }, { ScTag("FURN"), TEXT("Furniture") },
+			{ ScTag("LIGH"), TEXT("Light") }, { ScTag("STAT"), TEXT("Static") }, { ScTag("OTFT"), TEXT("Outfit") },
+			{ ScTag("LVLI"), TEXT("LeveledItem") }, { ScTag("LVLN"), TEXT("LeveledActor") }, { ScTag("EXPL"), TEXT("Explosion") },
+			{ ScTag("HAZD"), TEXT("Hazard") }, { ScTag("PROJ"), TEXT("Projectile") }, { ScTag("ECZN"), TEXT("EncounterZone") },
+			{ ScTag("WTHR"), TEXT("Weather") }, { ScTag("IMAD"), TEXT("ImageSpaceModifier") }, { ScTag("RACE"), TEXT("Race") },
+			{ ScTag("AVIF"), TEXT("ActorValue") }, { ScTag("CMPO"), TEXT("Component") }, { ScTag("OMOD"), TEXT("ObjectMod") },
+			{ ScTag("HDPT"), TEXT("HeadPart") }, { ScTag("EFSH"), TEXT("EffectShader") }, { ScTag("ENCH"), TEXT("Enchantment") },
+			{ ScTag("INGR"), TEXT("Ingredient") }, { ScTag("CLAS"), TEXT("Class") }, { ScTag("SCRL"), TEXT("Scroll") },
+			{ ScTag("MUSC"), TEXT("MusicType") }, { ScTag("SOUN"), TEXT("Sound") }, { ScTag("TACT"), TEXT("TalkingActivator") },
+		};
+		return Map;
+	}
+}
+
+UCEScriptSubsystem::UCEScriptSubsystem() = default;
+UCEScriptSubsystem::~UCEScriptSubsystem() = default;
+
+FFormKey UCEScriptSubsystem::PlayerReference() { return FFormKey(TEXT("Fallout4.esm"), 0x14); }
+
+bool UCEScriptSubsystem::EnsureVM()
+{
+	if (VM) return true;
+	if (!CVarScripts.GetValueOnGameThread()) return false;
+	UCEWorldSubsystem* World = GetWorld() && GetWorld()->GetGameInstance() ? GetWorld()->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return false;
+	VM = MakeUnique<FScriptVM>();
+	TWeakPtr<const FCEGameData> WeakData = Data;
+	VM->SetLoader([WeakData](FName Name, TArray64<uint8>& Out)
+	{
+		const TSharedPtr<const FCEGameData> D = WeakData.Pin();
+		FString Path = TEXT("scripts/") + Name.ToString().Replace(TEXT(":"), TEXT("/")).ToLower() + TEXT(".pex");
+		FString Why;
+		return D && D->GetVfs().ReadFile(Path, Out, Why);
+	});
+	VM->OnLog = [](const FString& Message)
+	{
+		if (CVarScriptLog.GetValueOnGameThread())
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Papyrus: %s"), *Message);
+		}
+	};
+	VM->RegisterCoreNatives();
+	RegisterGameNatives();
+	return true;
+}
+
+FName UCEScriptSubsystem::NativeClassOf(const FFormKey& Form) const
+{
+	UCEWorldSubsystem* World = GetWorld()->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	const FFormDatabase::FLocation* Where = Data ? Data->GetDatabase().Find(Form) : nullptr;
+	if (Form == PlayerReference()) return TEXT("Actor");
+	if (const FName* Class = Where ? NativeClasses().Find(Where->Type) : nullptr) return *Class;
+	return TEXT("Form");
+}
+
+TSharedRef<FScriptGameObject> UCEScriptSubsystem::GetObject(const FFormKey& Form)
+{
+	if (TSharedPtr<FScriptGameObject>* Found = Objects.Find(Form)) return Found->ToSharedRef();
+	TSharedRef<FScriptGameObject> Obj = MakeShared<FScriptGameObject>();
+	Obj->HostId = uint64(Objects.Num() + 1);
+	Obj->NativeClass = NativeClassOf(Form);
+	Objects.Add(Form, Obj);
+	ObjectForms.Add(Obj->HostId, Form);
+	return Obj;
+}
+
+FFormKey UCEScriptSubsystem::FormOf(const TSharedPtr<FScriptInstance>& Instance) const
+{
+	const TSharedPtr<FScriptGameObject> Owner = Instance ? Instance->Owner.Pin() : nullptr;
+	const FFormKey* Form = Owner ? ObjectForms.Find(Owner->HostId) : nullptr;
+	return Form ? *Form : FFormKey();
+}
+
+FScriptValue UCEScriptSubsystem::ToValue(const FScriptPropertyValue& V, FName Type)
+{
+	using EType = FScriptPropertyValue::EType;
+	switch (V.Type)
+	{
+	case EType::Object:
+		// Quest aliases (Alias >= 0) need the quest system; until then they are None.
+		if (V.Form.IsNull() || V.Alias >= 0) return FScriptValue();
+		return FScriptValue::MakeObject(VM->InstanceAs(GetObject(V.Form), Type.IsNone() ? FName(TEXT("Form")) : Type));
+	case EType::String: return FScriptValue::MakeString(V.String);
+	case EType::Int: return FScriptValue::MakeInt(V.Int);
+	case EType::Float: return FScriptValue::MakeFloat(V.Float);
+	case EType::Bool: return FScriptValue::MakeBool(V.Bool);
+	default: break;
+	}
+	if (FScriptPropertyValue::IsArray(V.Type) && V.Type != EType::VariableArray && V.Type != EType::StructArray)
+	{
+		TSharedPtr<CEScript::FScriptArray> Array = MakeShared<CEScript::FScriptArray>();
+		const FString TypeString = Type.ToString();
+		Array->ElementType = TypeString.EndsWith(TEXT("[]")) ? FName(*TypeString.LeftChop(2)) : NAME_None;
+		for (const FScriptPropertyValue& E : V.Elements) Array->Items.Add(ToValue(E, Array->ElementType));
+		return FScriptValue::MakeArray(Array);
+	}
+	return FScriptValue(); // structs and Var values: not yet
+}
+
+void UCEScriptSubsystem::BindReference(const FFormKey& Reference)
+{
+	if (Bound.Contains(Reference)) return;
+	UCEWorldSubsystem* World = GetWorld()->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	FRecordData Ref;
+	if (!Data->GetDatabase().Read(Reference, Ref, Error)) return;
+	Bound.Add(Reference);
+	// The base object's scripts, then the reference's: a reference entry with the same name changes that script's
+	// properties (or removes it); others are added.
+	FScriptData BaseScripts, RefScripts;
+	const FFormKey Base = Ref.GetFormKey(ScTag("NAME"));
+	FRecordData BaseRecord;
+	if (!Base.IsNull() && Data->GetDatabase().Read(Base, BaseRecord, Error)) CEData::DecodeScripts(BaseRecord, BaseScripts);
+	CEData::DecodeScripts(Ref, RefScripts);
+	TArray<FScriptAttachment> Scripts = BaseScripts.Scripts;
+	for (const FScriptAttachment& R : RefScripts.Scripts)
+	{
+		FScriptAttachment* Existing = Scripts.FindByPredicate([&](const FScriptAttachment& S) { return S.ScriptName.Equals(R.ScriptName, ESearchCase::IgnoreCase); });
+		if (!Existing) { Scripts.Add(R); continue; }
+		for (const FScriptProperty& P : R.Properties)
+		{
+			FScriptProperty* Same = Existing->Properties.FindByPredicate([&](const FScriptProperty& Q) { return Q.Name.Equals(P.Name, ESearchCase::IgnoreCase); });
+			if (Same) *Same = P; else Existing->Properties.Add(P);
+		}
+		Existing->Flags = R.Flags;
+	}
+	if (Scripts.IsEmpty()) return;
+	const TSharedRef<FScriptGameObject> Obj = GetObject(Reference);
+	for (const FScriptAttachment& S : Scripts)
+	{
+		if (S.IsRemoved()) continue;
+		const TSharedPtr<FScriptInstance> Instance = VM->Attach(Obj, FName(*S.ScriptName));
+		if (!Instance) continue;
+		for (const FScriptProperty& P : S.Properties)
+		{
+			if (P.Flags == 3) continue; // removed: the script's default
+			const FName Name(*P.Name);
+			FName Type = NAME_None;
+			for (const FScriptClass* C = Instance->Class; C && Type.IsNone(); C = C->Parent)
+			{
+				if (const FScriptClass::FProperty* Prop = C->Properties.Find(Name)) Type = Prop->Pex->Type;
+			}
+			VM->SetPropertyInitial(Instance, Name, ToValue(P.Value, Type));
+		}
+	}
+}
+
+void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
+{
+	if (!Cell || !EnsureVM()) return;
+	UCEWorldSubsystem* World = GetWorld()->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	const double Start = FPlatformTime::Seconds();
+	TArray<FFormKey>& Scripted = CellScripted.FindOrAdd(Cell);
+	Scripted.Reset();
+	for (const FFormKey& Ref : Data->GetDatabase().GetCellReferences(Cell->GetCell()))
+	{
+		BindReference(Ref);
+		if (const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Ref); Obj && (*Obj)->Scripts.Num())
+		{
+			Scripted.Add(Ref);
+			VM->SendEvent(Obj->ToSharedRef(), TEXT("OnLoad"));
+			VM->SendEvent(Obj->ToSharedRef(), TEXT("OnCellLoad"));
+		}
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: cell %s has %d scripted references (bound in %.1f ms)"), *Cell->GetCell().ToString(), Scripted.Num(),
+		(FPlatformTime::Seconds() - Start) * 1000.0);
+}
+
+void UCEScriptSubsystem::OnCellUnloaded(ACECellActor* Cell)
+{
+	TArray<FFormKey> Scripted;
+	if (!VM || !CellScripted.RemoveAndCopyValue(Cell, Scripted)) return;
+	for (const FFormKey& Ref : Scripted)
+	{
+		if (const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Ref)) VM->SendEvent(Obj->ToSharedRef(), TEXT("OnUnload"));
+	}
+}
+
+bool UCEScriptSubsystem::HasScripts(const FFormKey& Reference) const
+{
+	const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Reference);
+	return Obj && (*Obj)->Scripts.Num() > 0;
+}
+
+void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& ActivatedBy)
+{
+	if (!EnsureVM()) return;
+	const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Reference);
+	if (!Obj || (*Obj)->Scripts.IsEmpty()) return;
+	const TSharedPtr<FScriptInstance> By = VM->InstanceAs(GetObject(ActivatedBy), TEXT("ObjectReference"));
+	VM->SendEvent(Obj->ToSharedRef(), TEXT("OnActivate"), { FScriptValue::MakeObject(By) });
+}
+
+ACECellActor* UCEScriptSubsystem::FindCellActor(const FFormKey& Reference) const
+{
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		if (It->IsDoorOpen(Reference).IsSet()) return *It;
+	}
+	return nullptr;
+}
+
+bool UCEScriptSubsystem::DefaultActivate(const FFormKey& Reference)
+{
+	ACECellActor* Cell = FindCellActor(Reference);
+	if (!Cell) return false;
+	const TOptional<bool> Open = Cell->IsDoorOpen(Reference);
+	return Cell->SetDoorOpen(Reference, !Open.Get(false), true);
+}
+
+void UCEScriptSubsystem::Flush()
+{
+	if (VM) VM->RunUntilIdle(1000000);
+}
+
+void UCEScriptSubsystem::Tick(float DeltaTime)
+{
+	if (!VM || !CVarScripts.GetValueOnGameThread()) return;
+	Clock += DeltaTime;
+	// Game time runs at the game's default timescale (20) until the world clock drives it.
+	VM->SetGameHours(VM->GetGameHours() + DeltaTime * 20.0 / 3600.0);
+	VM->Tick(Clock, FMath::Max(1000, CVarScriptBudget.GetValueOnGameThread()));
+}
+
+void UCEScriptSubsystem::RegisterGameNatives()
+{
+	FScriptVM& V = *VM;
+	using SV = FScriptValue;
+	const FName Game(TEXT("Game")), Form(TEXT("Form")), Ref(TEXT("ObjectReference"));
+	auto Self = [this](const FNativeCall& C) { return FormOf(C.Self); };
+
+	V.RegisterNative(Game, TEXT("GetPlayer"), [this](FNativeCall& C) { C.Result = SV::MakeObject(VM->InstanceAs(GetObject(PlayerReference()), TEXT("Actor"))); });
+	V.RegisterNative(Form, TEXT("GetFormID"), [Self](FNativeCall& C) { C.Result = SV::MakeInt(int32(Self(C).LocalId)); /* Fallout4.esm forms (load index 0) match the game; other plugins need their load index */ });
+
+	// Activation and doors.
+	V.RegisterNative(Ref, TEXT("Activate"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C);
+		const bool bDefaultOnly = C.Args.Num() > 1 && C.Args[1].AsBool();
+		if (!Blocked.Contains(Me)) DefaultActivate(Me);
+		if (!bDefaultOnly) OnActivated(Me, FormOf(C.Args.Num() ? C.Args[0].Object : nullptr));
+		C.Result = SV::MakeBool(true);
+	});
+	V.RegisterNative(Ref, TEXT("BlockActivation"), [this, Self](FNativeCall& C)
+	{
+		if (C.Args.Num() == 0 || C.Args[0].AsBool()) Blocked.Add(Self(C)); else Blocked.Remove(Self(C));
+	});
+	V.RegisterNative(Ref, TEXT("IsActivationBlocked"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(Blocked.Contains(Self(C))); });
+	V.RegisterNative(Ref, TEXT("SetOpen"), [this, Self](FNativeCall& C)
+	{
+		if (ACECellActor* Cell = FindCellActor(Self(C))) Cell->SetDoorOpen(Self(C), C.Args.Num() == 0 || C.Args[0].AsBool(), true);
+	});
+	// 0 none, 1 open, 2 opening, 3 closed, 4 closing (we report the end state).
+	V.RegisterNative(Ref, TEXT("GetOpenState"), [this, Self](FNativeCall& C)
+	{
+		const ACECellActor* Cell = FindCellActor(Self(C));
+		const TOptional<bool> Open = Cell ? Cell->IsDoorOpen(Self(C)) : TOptional<bool>();
+		C.Result = SV::MakeInt(!Open.IsSet() ? 0 : Open.GetValue() ? 1 : 3);
+	});
+	V.RegisterNative(Ref, TEXT("Is3DLoaded"), [this, Self](FNativeCall& C)
+	{
+		bool bLoaded = false;
+		for (const TPair<TObjectKey<ACECellActor>, TArray<FFormKey>>& P : CellScripted) bLoaded |= P.Value.Contains(Self(C));
+		C.Result = SV::MakeBool(bLoaded);
+	});
+	// Enable / disable: tracked (scripts read it back); hiding the object isn't wired to the renderer yet.
+	V.RegisterNative(Ref, TEXT("Enable"), [this, Self](FNativeCall& C) { Disabled.Remove(Self(C)); });
+	V.RegisterNative(Ref, TEXT("Disable"), [this, Self](FNativeCall& C) { Disabled.Add(Self(C)); });
+	V.RegisterNative(Ref, TEXT("IsDisabled"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(Disabled.Contains(Self(C))); });
+	V.RegisterNative(Ref, TEXT("IsEnabled"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(!Disabled.Contains(Self(C))); });
+
+	// From the reference's record.
+	auto ReadRef = [this](const FFormKey& Form, FRecordData& Out)
+	{
+		UCEWorldSubsystem* World = GetWorld()->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+		return Data && Data->GetDatabase().Read(Form, Out, Error);
+	};
+	V.RegisterNative(Ref, TEXT("GetBaseObject"), [this, Self, ReadRef](FNativeCall& C)
+	{
+		FRecordData R;
+		const FFormKey Base = ReadRef(Self(C), R) ? R.GetFormKey(ScTag("NAME")) : FFormKey();
+		C.Result = Base.IsNull() ? SV() : SV::MakeObject(VM->InstanceAs(GetObject(Base), TEXT("Form")));
+	});
+	for (int32 Axis = 0; Axis < 3; ++Axis)
+	{
+		static const TCHAR* Names[3] = { TEXT("GetPositionX"), TEXT("GetPositionY"), TEXT("GetPositionZ") };
+		V.RegisterNative(Ref, Names[Axis], [Self, ReadRef, Axis](FNativeCall& C)
+		{
+			FRecordData R;
+			float Value = 0.f;
+			if (ReadRef(Self(C), R)) R.Read(ScTag("DATA"), Axis * 4, Value);
+			C.Result = SV::MakeFloat(Value);
+		});
+	}
+	// Linked references (LNKR: keyword, reference pairs); no keyword = the unkeyworded link.
+	V.RegisterNative(Ref, TEXT("GetLinkedRef"), [this, Self, ReadRef](FNativeCall& C)
+	{
+		FRecordData R;
+		C.Result = SV();
+		if (!ReadRef(Self(C), R)) return;
+		const FFormKey Keyword = C.Args.Num() ? FormOf(C.Args[0].Object) : FFormKey();
+		for (int32 i = 0; i < R.Count(ScTag("LNKR")); ++i)
+		{
+			const TConstArrayView<uint8> B = R.Get(ScTag("LNKR"), i);
+			if (B.Num() < 8) continue;
+			uint32 K = 0, Target = 0;
+			FMemory::Memcpy(&K, B.GetData(), 4);
+			FMemory::Memcpy(&Target, B.GetData() + 4, 4);
+			const FFormKey LinkKeyword = K ? R.ResolveFormId(K) : FFormKey();
+			if (LinkKeyword == Keyword && Target)
+			{
+				C.Result = SV::MakeObject(VM->InstanceAs(GetObject(R.ResolveFormId(Target)), TEXT("ObjectReference")));
+				return;
+			}
+		}
+	});
+}
