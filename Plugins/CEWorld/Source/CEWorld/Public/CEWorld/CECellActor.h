@@ -158,6 +158,11 @@ public:
 	const FWaterType& GetWaterType() const { return WaterType; }
 	/** Whether the cell's water covers this world XY (not a dry quad). */
 	bool HasWaterAt(const FVector& Location) const;
+	/** World Z (cm) of the water surface over this XY, if the cell's water covers it (waves not included). */
+	TOptional<double> WaterSurfaceAt(const FVector& Location) const
+	{
+		return WaterHeightCm.IsSet() && HasWaterAt(Location) ? WaterHeightCm : TOptional<double>();
+	}
 private:
 	/** Bendable splines (power lines, wires), all of the cell's in one mesh. */
 	UPROPERTY(Transient)

@@ -531,15 +531,17 @@ float3 view = exp(-Sigma * d);
 float3 c = Scene.rgb * exp(-Sigma * pointDepth * 0.5);
 float m = dot(Sigma, 1.0 / 3.0);
 float grey = dot(c, float3(0.3, 0.59, 0.11));
-c = lerp(c, grey.xxx, (1.0 - exp(-m * d)) * 0.7);
+// Washed out with distance, and a little everywhere below the surface (scattered light), more the deeper.
+c = lerp(c, grey.xxx, saturate(0.25 + (1.0 - exp(-m * (d + pointDepth))) * 0.65));
 float3 fog = Fog * exp(-Sigma * camDepth * 0.5);
 return c * view + fog * (1.0 - view);"""
 
 
 def make_underwater():
+    # Before bloom: after see-through surfaces are composited, so mist and effects are fogged too.
     m = fresh('M_CE_Underwater', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('material_domain', unreal.MaterialDomain.MD_POST_PROCESS)
-    m.set_editor_property('blendable_location', unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_DOF)
+    m.set_editor_property('blendable_location', unreal.BlendableLocation.BL_SCENE_COLOR_BEFORE_BLOOM)
     node = custom(m, -300, 0, UNDERWATER, ['Scene', 'Rel', 'CamDepth', 'Sigma', 'Fog'])
     link(expr(m, unreal.MaterialExpressionSceneTexture, -700, -200, scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0), 'Color', node, 'Scene')
     link(expr(m, unreal.MaterialExpressionWorldPosition, -700, -50,

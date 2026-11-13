@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "InputCoreTypes.h"
 #include "CECharacter.generated.h"
 
@@ -15,13 +16,27 @@
  * Sizes are the game's: about 128 units (1.83 m) tall, eyes about 120 units (1.71 m) up.
  * Movement is server-authoritative (Unreal character movement with client prediction).
  */
+/**
+ * Character movement that swims in the game's water: Unreal swims only inside a water physics volume, so the
+ * character moves itself into one while its body is below the water surface and reports how deep it is.
+ */
+UCLASS()
+class COMMONWEALTHENGINE_API UCECharacterMovement : public UCharacterMovementComponent
+{
+	GENERATED_BODY()
+public:
+	/** 0 (dry) .. 1 (fully under): the capsule's fraction below the water surface, set by the character each tick. */
+	float WaterImmersion = 0.f;
+	virtual float ImmersionDepth() const override { return WaterImmersion; }
+};
+
 UCLASS()
 class COMMONWEALTHENGINE_API ACECharacter : public ACharacter
 {
 	GENERATED_BODY()
 
 public:
-	ACECharacter();
+	ACECharacter(const FObjectInitializer& ObjectInitializer);
 
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInput) override;
 	virtual void Tick(float DeltaSeconds) override;
@@ -30,6 +45,9 @@ public:
 	/** Server: switch no-clip on or off (replicates to the owning client). */
 	void SetNoClip(bool bOn);
 	bool IsNoClip() const { return bNoClip; }
+
+	/** Water surface Z (cm) over the character's position, if it stands in loaded cell water. */
+	TOptional<double> WaterSurface() const;
 
 	/** Teleports so the feet stand at Floor. */
 	void PlaceFeetAt(const FVector& Floor);
@@ -43,6 +61,12 @@ private:
 	UFUNCTION()
 	void OnRep_NoClip() { ApplyNoClip(); }
 	void ApplyNoClip();
+	/** Enters or leaves the water volume from the water surface at the character's position. */
+	void UpdateWater();
+
+	UPROPERTY(Transient)
+	TObjectPtr<class APhysicsVolume> WaterVolume;
+	TWeakObjectPtr<class ACEExteriorActor> Exterior;
 
 	/** +1 / -1 / 0 from two keys held on the controlling player's keyboard. */
 	float KeyAxis(const FKey& Positive, const FKey& Negative) const;

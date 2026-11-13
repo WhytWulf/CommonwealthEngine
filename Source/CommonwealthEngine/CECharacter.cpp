@@ -8,6 +8,10 @@
 #include "Net/UnrealNetwork.h"
 #include "GameFramework/PlayerController.h"
 #include "CEPlayerController.h"
+#include "CEWorld/CECellActor.h"
+#include "CEWorld/CEExteriorActor.h"
+#include "EngineUtils.h"
+#include "GameFramework/PhysicsVolume.h"
 
 namespace
 {
@@ -19,9 +23,16 @@ namespace
 	constexpr float SprintSpeed = 680.f;
 	constexpr float FlySpeed = 900.f;
 	constexpr float FlySprintSpeed = 2400.f;
+	// Swimming: slower than walking; buoyant enough to float with the eyes just above the surface.
+	constexpr float SwimSpeed = 260.f;
+	constexpr float SwimSprintSpeed = 400.f;
+	constexpr float Buoyancy = 1.3f; // floats at ~77% under: eyes ~30 cm above the water
+	// Swim once this much of the body is under (wading below that).
+	constexpr float SwimImmersion = 0.62f;
 }
 
-ACECharacter::ACECharacter()
+ACECharacter::ACECharacter(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer.SetDefaultSubobjectClass<UCECharacterMovement>(ACharacter::CharacterMovementComponentName))
 {
 	GetCapsuleComponent()->InitCapsuleSize(CapsuleRadius, CapsuleHalfHeight);
 	BaseEyeHeight = EyesAboveFeet - CapsuleHalfHeight;
@@ -35,6 +46,10 @@ ACECharacter::ACECharacter()
 	Move->SetWalkableFloorAngle(50.f);
 	Move->JumpZVelocity = 480.f;
 	Move->AirControl = 0.3f;
+	Move->MaxSwimSpeed = SwimSpeed;
+	Move->Buoyancy = Buoyancy;
+	Move->GetNavAgentPropertiesRef().bCanSwim = true;
+	Move->BrakingDecelerationSwimming = 150.f; // low, or it cancels the buoyancy when no key is held
 }
 
 void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -61,6 +76,7 @@ void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 void ACECharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	UpdateWater();
 	if (Controller && IsLocallyControlled())
 	{
 		MoveForward(0.f);
@@ -87,9 +103,9 @@ void ACECharacter::MoveForward(float)
 		return;
 	}
 	FRotator Rotation = Controller->GetControlRotation();
-	if (!bNoClip)
+	if (!bNoClip && !GetCharacterMovement()->IsSwimming())
 	{
-		Rotation.Pitch = 0.f; // walk along the floor; fly where you look
+		Rotation.Pitch = 0.f; // walk along the floor; fly and swim where you look
 	}
 	AddMovementInput(Rotation.Vector(), Amount);
 }
@@ -105,7 +121,7 @@ void ACECharacter::MoveRight(float)
 
 void ACECharacter::MoveUp(float)
 {
-	if (!bNoClip)
+	if (!bNoClip && !GetCharacterMovement()->IsSwimming())
 	{
 		return;
 	}
@@ -140,6 +156,64 @@ void ACECharacter::SetSprint(bool bOn)
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	Move->MaxWalkSpeed = bOn ? SprintSpeed : WalkSpeed;
 	Move->MaxFlySpeed = bOn ? FlySprintSpeed : FlySpeed;
+	Move->MaxSwimSpeed = bOn ? SwimSprintSpeed : SwimSpeed;
+}
+
+TOptional<double> ACECharacter::WaterSurface() const
+{
+	ACEExteriorActor* World = Exterior.Get();
+	if (!World)
+	{
+		return {};
+	}
+	const ACECellActor* Cell = World->FindCellAt(GetActorLocation());
+	return Cell ? Cell->WaterSurfaceAt(GetActorLocation()) : TOptional<double>();
+}
+
+void ACECharacter::UpdateWater()
+{
+	UCECharacterMovement* Move = Cast<UCECharacterMovement>(GetCharacterMovement());
+	UCapsuleComponent* Capsule = GetCapsuleComponent();
+	if (!Move || !Capsule || !GetWorld())
+	{
+		return;
+	}
+	if (!Exterior.IsValid())
+	{
+		for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It)
+		{
+			Exterior = *It;
+			break;
+		}
+	}
+	const TOptional<double> Surface = bNoClip ? TOptional<double>() : WaterSurface();
+	const double Feet = GetActorLocation().Z - Capsule->GetScaledCapsuleHalfHeight();
+	const float Height = 2.f * Capsule->GetScaledCapsuleHalfHeight();
+	Move->WaterImmersion = Surface.IsSet() ? FMath::Clamp(float((Surface.GetValue() - Feet) / Height), 0.f, 1.f) : 0.f;
+	// Into the water volume once deep enough to swim, out of it when the body is mostly clear (hysteresis, so floating
+	// at the surface doesn't flicker between swimming and falling).
+	const bool bWasIn = Capsule->GetPhysicsVolume() == WaterVolume && WaterVolume;
+	const bool bIn = bWasIn ? Move->WaterImmersion > 0.3f : Move->WaterImmersion > SwimImmersion;
+	if (bIn == bWasIn)
+	{
+		return;
+	}
+	if (bIn && !WaterVolume)
+	{
+		FActorSpawnParameters Params;
+		Params.ObjectFlags |= RF_Transient;
+		WaterVolume = GetWorld()->SpawnActor<APhysicsVolume>(Params);
+		if (WaterVolume)
+		{
+			WaterVolume->bWaterVolume = true;
+			WaterVolume->FluidFriction = 0.3f;
+			WaterVolume->TerminalVelocity = 400.f;
+			WaterVolume->SetReplicates(false);
+		}
+	}
+	// The movement component follows overlapping volumes by default; we decide instead.
+	Capsule->SetShouldUpdatePhysicsVolume(false);
+	Capsule->SetPhysicsVolume(bIn && WaterVolume ? WaterVolume.Get() : GetWorld()->GetDefaultPhysicsVolume(), true);
 }
 
 void ACECharacter::SetNoClip(bool bOn)

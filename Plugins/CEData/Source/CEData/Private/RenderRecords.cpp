@@ -819,10 +819,10 @@ float CEData::WaterExtinctionPerMeter(const FWaterType& Type, float Clarity)
 FVector3f CEData::WaterChannelWeights(const FWaterType& Type)
 {
 	const FLinearColor C = FLinearColor::FromSRGBColor(Type.UnderwaterColor);
-	const FVector3f Natural(1.1f, 0.8f, 1.6f); // blue first (dissolved organics), then red
+	const FVector3f Natural(1.05f, 0.85f, 1.4f); // blue first (dissolved organics), then red
 	FVector3f W(-FMath::Loge(FMath::Max(C.R, 0.005f)), -FMath::Loge(FMath::Max(C.G, 0.005f)), -FMath::Loge(FMath::Max(C.B, 0.005f)));
 	W = W / FMath::Max((W.X + W.Y + W.Z) / 3.f, 1e-3f);
 	// Exaggerate the type's own bias a little, then the natural one.
-	W = FVector3f(FMath::Pow(W.X, 2.f), FMath::Pow(W.Y, 2.f), FMath::Pow(W.Z, 2.f)) * Natural;
+	W = FVector3f(FMath::Pow(W.X, 1.5f), FMath::Pow(W.Y, 1.5f), FMath::Pow(W.Z, 1.5f)) * Natural;
 	return W / FMath::Max((W.X + W.Y + W.Z) / 3.f, 1e-3f);
 }
