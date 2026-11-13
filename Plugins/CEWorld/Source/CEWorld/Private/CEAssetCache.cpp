@@ -94,6 +94,8 @@ namespace
 	TAutoConsoleVariable<bool> CVarLogSurfaces(TEXT("ce.LogSurfaces"), false,
 		TEXT("Log every mesh shape's material file, textures and blend flags as meshes load."));
 	TAutoConsoleVariable<bool> CVarWind(TEXT("ce.Wind"), true, TEXT("Trees and plants sway in the wind. Applies to newly loaded meshes."));
+	TAutoConsoleVariable<float> CVarWindDeadStiffness(TEXT("ce.Wind.DeadTrees"), 0.3f,
+		TEXT("Sway of dead and burnt trees relative to living ones. Applies to newly loaded meshes."));
 	TAutoConsoleVariable<float> CVarWindFlutter(TEXT("ce.Wind.Flutter"), 2.5f, TEXT("Leaf flutter, cm at full wind. Applies to newly loaded meshes."));
 	TAutoConsoleVariable<bool> CVarFoliageNotSolid(TEXT("ce.FoliageNotSolid"), true,
 		TEXT("Alpha-tested grass, plant, vine and leaf shapes inside otherwise solid meshes get no collision (the game's Havok shapes leave them out)."));
@@ -435,6 +437,27 @@ static bool IsFoliagePath(const FString& Path)
 		|| P.Contains(TEXT("grass")) || P.Contains(TEXT("vine")) || P.Contains(TEXT("leaves")) || P.Contains(TEXT("ivy"));
 }
 
+/** Leaves, needles, grass, vines: what flutters (dead branches are alpha-tested too, but stay stiff). */
+static bool IsLeafPath(const FString& Path)
+{
+	FString P = Path.ToLower();
+	P.ReplaceCharInline(TEXT('\\'), TEXT('/'));
+	static const TCHAR* Words[] = { TEXT("leaf"), TEXT("leaves"), TEXT("needle"), TEXT("grass"), TEXT("vine"), TEXT("ivy"), TEXT("fern"),
+		TEXT("foliage"), TEXT("canopy"), TEXT("frond"), TEXT("bush"), TEXT("shrub"), TEXT("hedge"), TEXT("weed"), TEXT("flower") };
+	for (const TCHAR* Word : Words)
+	{
+		if (P.Contains(Word)) return true;
+	}
+	return false;
+}
+
+/** Dead or burnt trees: they sway a little but their bare branches are stiff. */
+static bool IsDeadTreePath(const FString& Path)
+{
+	const FString Name = FPaths::GetBaseFilename(Path);
+	return Name.Contains(TEXT("dead")) || Name.Contains(TEXT("burnt")) || Name.Contains(TEXT("blasted")) || Name.Contains(TEXT("dry")) || Name.Contains(TEXT("snag"));
+}
+
 /** Trees and plants by mesh path; dead wood lying about doesn't sway. */
 static bool IsWindMeshPath(const FString& Path)
 {
@@ -470,6 +493,7 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 	// mesh's base; short plants bend further for their size than tall trees), y = leaf flutter in cm.
 	bool bAnyWind = false;
 	float MinZ = FLT_MAX, MaxZ = -FLT_MAX;
+	FBox3f Bounds(ForceInit);
 	for (int32 s = 0; s < M.Nif.Shapes.Num(); ++s)
 	{
 		if (M.Nif.Shapes[s].Part != Part || !Surfaces.IsValidIndex(s) || !Surfaces[s].bWind) continue;
@@ -482,13 +506,26 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 			if (Shape.Part != Part) continue;
 			for (const FVector3f& P : Shape.Positions)
 			{
-				const float Z = CEWorld::ToUnrealPosition(P).Z;
-				if (FMath::IsFinite(Z)) { MinZ = FMath::Min(MinZ, Z); MaxZ = FMath::Max(MaxZ, Z); }
+				const FVector3f U(CEWorld::ToUnrealPosition(P));
+				if (!U.ContainsNaN()) { MinZ = FMath::Min(MinZ, U.Z); MaxZ = FMath::Max(MaxZ, U.Z); Bounds += U; }
 			}
 		}
 	}
 	const float Height = MaxZ > MinZ ? MaxZ - MinZ : 0.f;
-	const float Reach = Height > 1.f ? Height * FMath::Clamp(0.25f * FMath::Pow(100.f / Height, 0.6f), 0.02f, 0.25f) : 0.f;
+	float Reach = Height > 1.f ? Height * FMath::Clamp(0.25f * FMath::Pow(100.f / Height, 0.6f), 0.02f, 0.25f) : 0.f;
+	if (M.bWindMesh && M.Path.Contains(TEXT("landscape/trees/")))
+	{
+		// A tree wider than it is tall is lying down (fallen, whatever its name): it doesn't sway.
+		const FVector3f Size = Bounds.IsValid ? Bounds.GetSize() : FVector3f::ZeroVector;
+		if (Height < 0.6f * FMath::Max(Size.X, Size.Y))
+		{
+			Reach = 0.f;
+		}
+		else if (IsDeadTreePath(M.Path))
+		{
+			Reach *= CVarWindDeadStiffness.GetValueOnAnyThread();
+		}
+	}
 	const float Flutter = CVarWindFlutter.GetValueOnAnyThread();
 	if (bAnyWind)
 	{
@@ -751,7 +788,7 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 			{
 				continue;
 			}
-			Sf.bFlutter = Sf.bAlphaTest && (IsFoliagePath(Shape.Shader.MaterialPath) || IsFoliagePath(Sf.Diffuse));
+			Sf.bFlutter = Sf.bAlphaTest && !IsDeadTreePath(M.Path) && (IsLeafPath(Shape.Shader.MaterialPath) || IsLeafPath(Sf.Diffuse));
 			Sf.bWind = M.bWindMesh || Sf.bFlutter;
 		}
 	}
