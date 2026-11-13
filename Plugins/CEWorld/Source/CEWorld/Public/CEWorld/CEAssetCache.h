@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "CEData/NifFile.h"
 #include "CEData/FormKey.h"
+#include "CEData/RenderRecords.h"
 #include "UObject/Object.h"
 #include "CEAssetCache.generated.h"
 
@@ -110,8 +111,15 @@ public:
 	UTexture2D* FindTexture(const FString& Path) const;
 	/** Base material for exterior terrain (M_CE_Landscape). */
 	UMaterialInterface* GetLandscapeMaterial();
+	/**
+	 * The texture distant-LOD materials hide loaded cells with (one texel per cell, non-zero = loaded) and where
+	 * it sits: (first cell X, first cell Y, texels across, cell size in cm). Set before LOD meshes are built.
+	 */
+	void SetLodMask(UTexture2D* Mask, const FLinearColor& Info) { LodMask = Mask; LodMaskInfo = Info; }
+	/** The water type distant LOD chunks' water is drawn with (its noise texture must be loaded with them). */
+	void SetLodWater(const FWaterType& Type) { LodWater = Type; }
 	/** The surface material for a water type (M_CE_Water with its colours and noise texture), cached by type. */
-	UMaterialInterface* GetWaterMaterial(const struct FWaterType& Type);
+	UMaterialInterface* GetWaterMaterial(const FWaterType& Type, bool bLod = false);
 
 	/**
 	 * An exterior cell's terrain as a mesh in the cell's own space (origin at the cell's south-west
@@ -138,7 +146,8 @@ private:
 	void BuildCollision(UStaticMesh& Mesh, const TArray<bool>& SlotCollides, FCEAssetLoadStats& Stats, bool bAsync = false);
 	int32 CookingCount = 0;
 	TMap<FString, FString> CollisionNotes;
-	enum class EVariant : uint8 { Opaque, OpaqueTwoSided, Masked, MaskedTwoSided, Translucent, Effect, EffectTwoSided, EffectAdditive, EffectAdditiveTwoSided, Refraction, RefractionTwoSided, Num };
+	enum class EVariant : uint8 { Opaque, OpaqueTwoSided, Masked, MaskedTwoSided, Translucent, Effect, EffectTwoSided, EffectAdditive, EffectAdditiveTwoSided, Refraction, RefractionTwoSided,
+		LodOpaque, LodMasked, LodMaskedTwoSided, Num };
 
 	UMaterialInterface* GetBaseMaterial(EVariant Variant);
 	/** Paths cached, or tried and failed (meshes and textures): PrepareAssets skips them. Read from any thread. */
@@ -149,6 +158,10 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> LandscapeMaterial;
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> LodMask;
+	FLinearColor LodMaskInfo = FLinearColor(0, 0, 1, 1);
+	FWaterType LodWater;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UMaterialInterface>> WaterMaterials;
 

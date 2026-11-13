@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEExteriorActor.h"
+#include "TextureResource.h"
+#include "StaticMeshResources.h"
+#include "Engine/StaticMesh.h"
+#include "CEWorld/CEAssetCache.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/Texture2D.h"
+#include "Async/Async.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
@@ -27,6 +34,20 @@ static TAutoConsoleVariable<float> CVarDebugAutoFly(TEXT("ce.Debug.AutoFly"), 0.
 	TEXT("Diagnostics: moves the player straight ahead to exercise cell streaming: flies at this speed (game units per second) in no-clip, walks otherwise."));
 static TAutoConsoleVariable<float> CVarHitchLog(TEXT("ce.Exterior.HitchLogMs"), 50.f,
 	TEXT("Logs outdoor frames longer than this (milliseconds), with how many cells were loading; 0 = off."));
+static TAutoConsoleVariable<bool> CVarLod(TEXT("ce.Lod"), true, TEXT("Draw the worldspace's distant LOD (terrain and objects) beyond the loaded cells."));
+static TAutoConsoleVariable<FString> CVarLodRadii(TEXT("ce.Lod.Radii"), TEXT("16,48,128"),
+	TEXT("How far (cells) the 4-, 8- and 16-cell LOD chunks reach; 32-cell chunks cover the rest. Not in the game data; picked to match the game's look."));
+static TAutoConsoleVariable<bool> CVarLodObjects(TEXT("ce.Lod.Objects"), true, TEXT("Draw distant object LOD (.bto) as well as terrain."));
+static TAutoConsoleVariable<int32> CVarLodObjectMinLevel(TEXT("ce.Lod.ObjectMinLevel"), 8,
+	TEXT("Finest object LOD level drawn (4 or 8). Level-4 object chunks are very dense (about 190k triangles each with the usual LOD packs), ")
+	TEXT("so by default the nearest ring draws the level-8 objects instead."));
+
+namespace
+{
+	constexpr int32 LodMaskSize = 256; // cells across the mask: the Commonwealth spans about -64..64
+	constexpr int32 LodMaskOrigin = -LodMaskSize / 2;
+}
+
 static TAutoConsoleVariable<int32> CVarExteriorMaxLoading(TEXT("ce.Exterior.MaxLoading"), 3,
 	TEXT("Exterior cells read and parsed in the background at once."));
 
@@ -93,8 +114,30 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 	WorldForm = World;
 	// DNAM: default land height, default water height.
 	Record.Read(CEData::MakeTag("DNAM"), 0, DefaultLandHeight);
+	WorldName = Record.GetString(CEData::MakeTag("EDID")).ToLower();
+	// The mask LOD materials hide loaded cells with; it has to exist before any LOD mesh gets its materials.
+	LodMask = UTexture2D::CreateTransient(LodMaskSize, LodMaskSize, PF_G8);
+	LodMask->Filter = TF_Nearest;
+	LodMask->SRGB = false;
+	LodMask->AddressX = LodMask->AddressY = TA_Clamp;
+	LodMaskData.SetNumZeroed(LodMaskSize * LodMaskSize);
+	LodMask->UpdateResource();
+	bLodMaskDirty = true;
+	GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache()->SetLodMask(LodMask,
+		FLinearColor(LodMaskOrigin, LodMaskOrigin, LodMaskSize, float(FFormDatabase::CellSize * CEWorld::UnitsToCm)));
 	Record.Read(CEData::MakeTag("DNAM"), 4, DefaultWaterHeight);
 	DefaultWaterType = Record.GetFormKey(CEData::MakeTag("NAM2"));
+	{
+		FWaterType Water;
+		FRecordData WaterRecord;
+		FString WaterError;
+		if (!DefaultWaterType.IsNull() && Data->GetDatabase().Read(DefaultWaterType, WaterRecord, WaterError))
+		{
+			CEData::DecodeWaterType(WaterRecord, Water);
+		}
+		LodWaterNoise = Water.NoiseTextures[0];
+		GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache()->SetLodWater(Water);
+	}
 	const double Start = FPlatformTime::Seconds();
 	const FIntPoint Grid = GridAt(Center);
 	// The first batch loads completely (in parallel) before play starts, so there's ground to stand on.
@@ -107,6 +150,36 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 		{
 			FPlatformProcess::Sleep(0.002f); // waiting on worker threads
 		}
+	}
+	// And the distant LOD, so the horizon is there from the start.
+	if (CVarLod.GetValueOnGameThread())
+	{
+		const double LodStart = FPlatformTime::Seconds();
+		UpdateLod(Grid);
+		while (LodLoads.Num() > 0)
+		{
+			const int32 Before = LodLoads.Num();
+			ContinueLod(DBL_MAX);
+			if (LodLoads.Num() == Before)
+			{
+				FPlatformProcess::Sleep(0.002f);
+			}
+		}
+		FlushLodMask();
+		int64 Tris[2][4] = {};
+		for (int32 k = 0; k < 2; ++k)
+		{
+			for (const auto& Pair : k ? LodObjects : LodTerrain)
+			{
+				const UStaticMesh* Mesh = Pair.Value ? Pair.Value->GetStaticMesh() : nullptr;
+				if (Mesh && Mesh->GetRenderData() && Mesh->GetRenderData()->LODResources.Num())
+				{
+					Tris[k][FMath::FloorLog2(Pair.Key.X) - 2] += Mesh->GetRenderData()->LODResources[0].GetNumTriangles();
+				}
+			}
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Distant LOD: %d terrain and %d object chunks in %.2f s; triangles by level (4/8/16/32): terrain %lld/%lld/%lld/%lld, objects %lld/%lld/%lld/%lld"),
+			LodTerrain.Num(), LodObjects.Num(), FPlatformTime::Seconds() - LodStart, Tris[0][0], Tris[0][1], Tris[0][2], Tris[0][3], Tris[1][0], Tris[1][1], Tris[1][2], Tris[1][3]);
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Exterior %s (%s): %d cells around (%d, %d) in %.2f s"), *Record.GetString(CEData::MakeTag("EDID")),
 		*World.ToString(), Cells.Num(), Grid.X, Grid.Y, FPlatformTime::Seconds() - Start);
@@ -161,6 +234,7 @@ void ACEExteriorActor::ContinueLoads(const FIntPoint& Center, double Deadline)
 			continue;
 		}
 		Cells.Add(Grid, Actor);
+		SetCellLoaded(Grid, true);
 		const FCEAssetLoadStats& Stats = Actor->GetLoadStats();
 		if (Stats.LandLayersMissingTexture > 0 || Stats.LandLayersDropped > 0)
 		{
@@ -184,6 +258,10 @@ void ACEExteriorActor::UpdateCells(const FIntPoint& Center, int32 MaxStarts)
 				if (It->Value)
 				{
 					It->Value->Destroy();
+				}
+				if (Map == &Cells)
+				{
+					SetCellLoaded(It->Key, false);
 				}
 				It.RemoveCurrent();
 			}
@@ -259,6 +337,13 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 	ContinueLoads(Center, T1 + CVarExteriorFrameBudget.GetValueOnGameThread() / 1000.0);
 	LastUnloadMs = (T1 - T0) * 1000.0;
 	LastLoadMs = (FPlatformTime::Seconds() - T1) * 1000.0;
+	if (CVarLod.GetValueOnGameThread())
+	{
+		UpdateLod(Center);
+		// LOD gets what's left of the frame budget (at least a little, so it's never starved).
+		ContinueLod(FMath::Max(T1 + CVarExteriorFrameBudget.GetValueOnGameThread() / 1000.0, FPlatformTime::Seconds() + 0.001));
+	}
+	FlushLodMask();
 }
 
 void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
@@ -279,6 +364,14 @@ void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
 		}
 	}
 	Loading.Reset();
+	for (FLodLoad& Load : LodLoads)
+	{
+		if (Load.Task.IsValid())
+		{
+			Load.Task.Wait();
+		}
+	}
+	LodLoads.Reset();
 	Super::EndPlay(Reason);
 }
 
@@ -313,4 +406,230 @@ ACECellActor::FActivation ACEExteriorActor::ActivateAlong(const FVector& Start, 
 		}
 	}
 	return ACECellActor::FActivation();
+}
+
+FIntVector ACEExteriorActor::LodObjectChunk(const FIntVector& Chunk) const
+{
+	const int32 MinLevel = CVarLodObjectMinLevel.GetValueOnGameThread() >= 8 ? 8 : 4;
+	if (Chunk.X >= MinLevel)
+	{
+		return Chunk;
+	}
+	// The finer rings are made of whole MinLevel blocks: the block's corner chunk carries the block's objects.
+	const FIntVector Parent(MinLevel, FMath::FloorToInt(double(Chunk.Y) / MinLevel) * MinLevel, FMath::FloorToInt(double(Chunk.Z) / MinLevel) * MinLevel);
+	return Parent.Y == Chunk.Y && Parent.Z == Chunk.Z ? Parent : FIntVector(0, 0, 0);
+}
+
+FString ACEExteriorActor::LodPath(const FIntVector& Chunk, bool bObjects) const
+{
+	return FString::Printf(TEXT("meshes/terrain/%s/%s%s.%d.%d.%d.%s"), *WorldName, bObjects ? TEXT("objects/") : TEXT(""), *WorldName,
+		Chunk.X, Chunk.Y, Chunk.Z, bObjects ? TEXT("bto") : TEXT("btr"));
+}
+
+void ACEExteriorActor::UpdateLod(const FIntPoint& Center)
+{
+	if (Center == LodCenter)
+	{
+		return;
+	}
+	LodCenter = Center;
+	UCEWorldSubsystem* Subsystem = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = Subsystem->GetGameData(Error);
+	if (!Data)
+	{
+		return;
+	}
+	TArray<FString> RadiusText;
+	CVarLodRadii.GetValueOnGameThread().ParseIntoArray(RadiusText, TEXT(","));
+	const int32 Radius[3] = { RadiusText.IsValidIndex(0) ? FCString::Atoi(*RadiusText[0]) : 16, RadiusText.IsValidIndex(1) ? FCString::Atoi(*RadiusText[1]) : 48,
+		RadiusText.IsValidIndex(2) ? FCString::Atoi(*RadiusText[2]) : 128 };
+	auto Floor = [](int32 V, int32 Size) { return int32(FMath::FloorToInt(double(V) / Size)) * Size; };
+
+	// Each level covers whole chunks of the next level up, so the rings fit together without overlap:
+	// level L draws its chunks inside its region minus the region of level L/2.
+	TSet<FIntPoint> Inner; // the previous level's region, as blocks the size of this level's chunks
+	LodWanted.Reset();
+	const int32 Levels[4] = { 4, 8, 16, 32 };
+	for (int32 l = 0; l < 4; ++l)
+	{
+		const int32 L = Levels[l];
+		const int32 Block = L * 2;
+		TSet<FIntPoint> Region; // blocks of 2L (for the top level: everything, as L-sized chunks)
+		const int32 Reach = l < 3 ? Radius[l] : LodMaskSize / 2;
+		const int32 Step = l < 3 ? Block : L;
+		for (int32 Y = Floor(Center.Y - Reach, Step); Y <= Center.Y + Reach; Y += Step)
+		{
+			for (int32 X = Floor(Center.X - Reach, Step); X <= Center.X + Reach; X += Step)
+			{
+				Region.Add(FIntPoint(X, Y));
+			}
+		}
+		for (const FIntPoint& B : Region)
+		{
+			for (int32 Y = B.Y; Y < B.Y + Step; Y += L)
+			{
+				for (int32 X = B.X; X < B.X + Step; X += L)
+				{
+					if (!Inner.Contains(FIntPoint(X, Y)) && Data->GetVfs().Exists(LodPath(FIntVector(L, X, Y), false)))
+					{
+						LodWanted.Add(FIntVector(L, X, Y));
+					}
+				}
+			}
+		}
+		// The next level's chunks are 2L: express this region in those terms.
+		Inner.Reset();
+		for (const FIntPoint& B : Region)
+		{
+			Inner.Add(FIntPoint(Floor(B.X, Block), Floor(B.Y, Block)));
+		}
+	}
+
+	{
+		int32 PerLevel[4] = {};
+		for (const FIntVector& Chunk : LodWanted) PerLevel[FMath::FloorLog2(Chunk.X) - 2] += 1;
+		UE_LOG(LogCEWorld, Verbose, TEXT("LOD around (%d, %d): %d / %d / %d / %d chunks of 4 / 8 / 16 / 32 cells"), Center.X, Center.Y,
+			PerLevel[0], PerLevel[1], PerLevel[2], PerLevel[3]);
+	}
+	// Start loads for what's missing, nearest first (bounded, so a long jump doesn't queue everything at once).
+	TArray<FIntVector> Missing;
+	for (const FIntVector& Chunk : LodWanted)
+	{
+		if (!LodTerrain.Contains(Chunk) && !LodLoads.ContainsByPredicate([&](const FLodLoad& Load) { return Load.Chunk == Chunk; }))
+		{
+			Missing.Add(Chunk);
+		}
+	}
+	Missing.Sort([&](const FIntVector& A, const FIntVector& B)
+	{
+		return FVector2D(A.Y + A.X / 2.0 - Center.X, A.Z + A.X / 2.0 - Center.Y).SizeSquared() < FVector2D(B.Y + B.X / 2.0 - Center.X, B.Z + B.X / 2.0 - Center.Y).SizeSquared();
+	});
+	const UCEAssetCache* Cache = Subsystem->GetAssetCache();
+	const bool bObjects = CVarLodObjects.GetValueOnGameThread();
+	for (const FIntVector& Chunk : Missing)
+	{
+		TArray<FString> Paths = { LodPath(Chunk, false) };
+		const FIntVector ObjectChunk = LodObjectChunk(Chunk);
+		const FString Objects = ObjectChunk.X ? LodPath(ObjectChunk, true) : FString();
+		if (bObjects && ObjectChunk.X && Data->GetVfs().Exists(Objects))
+		{
+			Paths.Add(Objects);
+		}
+		FLodLoad& Load = LodLoads.AddDefaulted_GetRef();
+		Load.Chunk = Chunk;
+		TArray<FString> Normals;
+		if (!LodWaterNoise.IsEmpty())
+		{
+			Normals.Add(LodWaterNoise);
+		}
+		Load.Task = Async(EAsyncExecution::ThreadPool, [Cache, Paths, Normals]() -> TSharedPtr<FCEPreparedAssets>
+		{
+			return Cache->PrepareAssets(Paths, {}, Normals);
+		});
+	}
+}
+
+void ACEExteriorActor::ContinueLod(double Deadline)
+{
+	UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache();
+	for (int32 i = 0; i < LodLoads.Num() && FPlatformTime::Seconds() < Deadline; )
+	{
+		FLodLoad& Load = LodLoads[i];
+		if (!Load.Prepared)
+		{
+			if (!Load.Task.IsReady())
+			{
+				++i;
+				continue;
+			}
+			Load.Prepared = Load.Task.Get();
+		}
+		FCEAssetLoadStats Stats;
+		if (!Cache->CommitAssets(*Load.Prepared, Stats, Deadline))
+		{
+			break;
+		}
+		const FIntVector Chunk = Load.Chunk;
+		if (Stats.TexturesMissing + Stats.TexturesFailed + Stats.MeshesFailed > 0)
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("LOD chunk %d.%d.%d: %d textures missing, %d failed, %d meshes failed%s%s"), Chunk.X, Chunk.Y, Chunk.Z,
+				Stats.TexturesMissing, Stats.TexturesFailed, Stats.MeshesFailed, Stats.Errors.Num() ? TEXT(": ") : TEXT(""),
+				Stats.Errors.Num() ? *Stats.Errors[0] : TEXT(""));
+		}
+		LodLoads.RemoveAt(i);
+		if (!LodWanted.Contains(Chunk))
+		{
+			continue;
+		}
+		auto Place = [&](const FString& Path, const FVector& Location) -> UStaticMeshComponent*
+		{
+			UStaticMesh* Mesh = Cache->FindMesh(Path);
+			if (!Mesh)
+			{
+				return nullptr;
+			}
+			UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
+			Component->SetStaticMesh(Mesh);
+			Component->SetMobility(EComponentMobility::Static);
+			Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Component->SetCastShadow(false);
+			Component->SetupAttachment(RootComponent);
+			Component->SetWorldLocation(Location);
+			Component->RegisterComponent();
+			return Component;
+		};
+		// Terrain chunks are relative to their south-west corner; object chunks are in world space.
+		LodTerrain.Add(Chunk, Place(LodPath(Chunk, false), CEWorld::ToUnrealPosition(FVector3f(Chunk.Y * FFormDatabase::CellSize, Chunk.Z * FFormDatabase::CellSize, 0.f))));
+		const FIntVector ObjectChunk = LodObjectChunk(Chunk);
+		if (UStaticMeshComponent* Objects = ObjectChunk.X ? Place(LodPath(ObjectChunk, true), FVector::ZeroVector) : nullptr)
+		{
+			LodObjects.Add(Chunk, Objects);
+		}
+	}
+	// Swap out the old rings only once the new ones are all in, so nothing goes missing in between.
+	if (LodLoads.Num() == 0)
+	{
+		for (TMap<FIntVector, TObjectPtr<UStaticMeshComponent>>* Map : { &LodTerrain, &LodObjects })
+		{
+			for (auto It = Map->CreateIterator(); It; ++It)
+			{
+				if (!LodWanted.Contains(It->Key))
+				{
+					if (It->Value)
+					{
+						It->Value->DestroyComponent();
+					}
+					It.RemoveCurrent();
+				}
+			}
+		}
+	}
+}
+
+void ACEExteriorActor::SetCellLoaded(const FIntPoint& Grid, bool bLoaded)
+{
+	const FIntPoint T = Grid - FIntPoint(LodMaskOrigin, LodMaskOrigin);
+	if (T.X >= 0 && T.Y >= 0 && T.X < LodMaskSize && T.Y < LodMaskSize && LodMaskData.Num() > 0)
+	{
+		LodMaskData[T.Y * LodMaskSize + T.X] = bLoaded ? 255 : 0;
+		bLodMaskDirty = true;
+	}
+}
+
+void ACEExteriorActor::FlushLodMask()
+{
+	if (!bLodMaskDirty || !LodMask || !LodMask->GetResource())
+	{
+		return;
+	}
+	bLodMaskDirty = false;
+	uint8* Copy = static_cast<uint8*>(FMemory::Malloc(LodMaskData.Num()));
+	FMemory::Memcpy(Copy, LodMaskData.GetData(), LodMaskData.Num());
+	FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, LodMaskSize, LodMaskSize);
+	LodMask->UpdateTextureRegions(0, 1, Region, LodMaskSize, 1, Copy, [](uint8* Data, const FUpdateTextureRegion2D* Regions)
+	{
+		FMemory::Free(Data);
+		delete Regions;
+	});
 }

@@ -30,6 +30,8 @@ struct CEDATA_API FNifShader
 	static constexpr uint32 Flags2EffectLighting = 0x40000000;
 	/** Lighting shader: the surface gives off its emissive colour; with Flags2GlowMap, times the glow map (texture slot 2). */
 	static constexpr uint32 Flags1OwnEmit = 0x00400000;
+	/** Lighting shader: the normal map holds model-space normals (distant terrain LOD "_msn" maps), not tangent-space ones. */
+	static constexpr uint32 Flags1ModelSpaceNormals = 0x00001000;
 	static constexpr uint32 Flags2GlowMap = 0x00000040;
 
 	bool IsDecal() const { return (Flags1 & (Flags1Decal | Flags1DynamicDecal)) != 0; }

@@ -56,6 +56,10 @@ namespace
 		float LightingInfluence = 0.f; // 0 = unlit glow, 1 = fully lit by the scene
 		bool bClampU = false;
 		bool bClampV = false;
+		/** Distant LOD (meshes/terrain/...): hidden in loaded cells. */
+		bool bLod = false;
+		/** The water surface of a distant LOD chunk: drawn with the worldspace's water material. */
+		bool bLodWater = false;
 		FVector2f UVOffset = FVector2f::ZeroVector;
 		FVector2f UVScale = FVector2f::UnitVector;
 		/** UV units per second (animated offset in the NIF). */
@@ -65,7 +69,7 @@ namespace
 		{
 			FString K = FString::Printf(TEXT("%s|%s|%s|%s|%s|%d%d%d%d|%.3f|%g,%g,%g,%g|%g,%g"), *Diffuse, *Normal, *SmoothSpec, *Glow, *Emissive.ToString(),
 				bTwoSided, bAlphaTest, bAlphaBlend, bDecal, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y, UVScroll.X, UVScroll.Y)
-				+ FString::Printf(TEXT("|clamp%d%d"), bClampU, bClampV);
+				+ FString::Printf(TEXT("|clamp%d%d%s%s"), bClampU, bClampV, bLod ? TEXT("|lod") : TEXT(""), bLodWater ? TEXT("|water") : TEXT(""));
 			if (bRefraction)
 			{
 				K += FString::Printf(TEXT("|refr%g"), RefractionStrength);
@@ -303,6 +307,12 @@ namespace
 		{
 			S.Diffuse = Shader.Textures.IsValidIndex(0) ? Shader.Textures[0] : FString();
 			S.Normal = Shader.Textures.IsValidIndex(1) ? Shader.Textures[1] : FString();
+			// Model-space normal maps would light the surface as if it faced sideways in a tangent-space material:
+			// use the vertex normals instead until there's a model-space material.
+			if (Shader.Flags1 & FNifShader::Flags1ModelSpaceNormals)
+			{
+				S.Normal.Reset();
+			}
 			S.SmoothSpec = Shader.Textures.IsValidIndex(7) ? Shader.Textures[7] : FString();
 			if ((Shader.Flags1 & FNifShader::Flags1OwnEmit) && Shader.EmissiveMultiple > 0.f)
 			{
@@ -389,7 +399,7 @@ UMaterialInterface* UCEAssetCache::GetBaseMaterial(EVariant Variant)
 	{
 		static const TCHAR* Names[] = { TEXT("M_CE_Opaque"), TEXT("M_CE_OpaqueTwoSided"), TEXT("M_CE_Masked"), TEXT("M_CE_MaskedTwoSided"), TEXT("M_CE_Translucent"),
 			TEXT("M_CE_Effect"), TEXT("M_CE_EffectTwoSided"), TEXT("M_CE_EffectAdditive"), TEXT("M_CE_EffectAdditiveTwoSided"),
-			TEXT("M_CE_Refraction"), TEXT("M_CE_RefractionTwoSided") };
+			TEXT("M_CE_Refraction"), TEXT("M_CE_RefractionTwoSided"), TEXT("M_CE_LodOpaque"), TEXT("M_CE_LodMasked"), TEXT("M_CE_LodMaskedTwoSided") };
 		static_assert(UE_ARRAY_COUNT(Names) == int32(EVariant::Num));
 		for (const TCHAR* Name : Names)
 		{
@@ -433,7 +443,7 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 		{
 			continue;
 		}
-		if (Shape.Shader.bEffect && (!CVarEffects.GetValueOnAnyThread() || Surfaces[s].Diffuse.IsEmpty()))
+		if (Shape.Shader.bEffect && !Surfaces[s].bLodWater && (!CVarEffects.GetValueOnAnyThread() || Surfaces[s].Diffuse.IsEmpty()))
 		{
 			if (CVarLogSurfaces.GetValueOnAnyThread())
 			{
@@ -657,6 +667,23 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 	for (const FString& Path : ColorTextures) WantTexture(Path, ETextureRole::Color);
 	for (const FString& Path : NormalTextures) WantTexture(Path, ETextureRole::Normal);
 
+	for (int32 i = 0; i < Parsed.Num(); ++i)
+	{
+		if (Parsed[i].Path.StartsWith(TEXT("meshes/terrain/")))
+		{
+			for (FSurface& Surface : P->Surfaces[i])
+			{
+				Surface.bLod = true;
+				// A chunk's only effect shape is its water.
+				if (Surface.bEffect)
+				{
+					Surface.bLodWater = true;
+					Surface.bEffect = Surface.bRefraction = false;
+				}
+			}
+		}
+	}
+
 	// 4. Mesh descriptions (the static shapes, then each moving part), with tangents.
 	ParallelFor(Parsed.Num(), [&](int32 i)
 	{
@@ -752,6 +779,10 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 	TArray<FParsedMesh>& Parsed = P.Meshes;
 	auto GetMaterial = [&](const FSurface& Surface) -> UMaterialInterface*
 	{
+		if (Surface.bLodWater)
+		{
+			return GetWaterMaterial(LodWater, true);
+		}
 		const FString Key = Surface.Key();
 		if (const TObjectPtr<UMaterialInstanceDynamic>* Found = Materials.Find(Key))
 		{
@@ -763,6 +794,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			? (Surface.bAdditive ? (Surface.bTwoSided ? EVariant::EffectAdditiveTwoSided : EVariant::EffectAdditive)
 				: (Surface.bTwoSided ? EVariant::EffectTwoSided : EVariant::Effect))
 			: Surface.bDecal && Surface.bAlphaBlend ? EVariant::Translucent
+			: Surface.bLod ? (Surface.bAlphaTest ? (Surface.bTwoSided ? EVariant::LodMaskedTwoSided : EVariant::LodMasked) : EVariant::LodOpaque)
 			: Surface.bAlphaTest
 			? (Surface.bTwoSided ? EVariant::MaskedTwoSided : EVariant::Masked)
 			: Surface.bAlphaBlend ? EVariant::Translucent
@@ -781,6 +813,11 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		Mid->SetVectorParameterValue(TEXT("UVTransform"), FLinearColor(Surface.UVOffset.X, Surface.UVOffset.Y, Surface.UVScale.X, Surface.UVScale.Y));
 		Mid->SetVectorParameterValue(TEXT("UVScroll"), FLinearColor(Surface.UVScroll.X, Surface.UVScroll.Y, 0, 0));
 		Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold);
+		if (Surface.bLod && LodMask)
+		{
+			Mid->SetTextureParameterValue(TEXT("LoadedCells"), LodMask);
+			Mid->SetVectorParameterValue(TEXT("MaskInfo"), LodMaskInfo);
+		}
 		// Clamped texture axes (the material's tile flags): UVs past the edge repeat the edge texels.
 		Mid->SetVectorParameterValue(TEXT("UVClamp"), FLinearColor(Surface.bClampU, Surface.bClampV, 0, 0));
 		// Decals lie on the surface they mark; lift them a little along the normal so they don't flicker against it.
@@ -963,14 +1000,14 @@ static TAutoConsoleVariable<float> CVarWaterScatter(TEXT("ce.Water.Scatter"), 2.
 static TAutoConsoleVariable<float> CVarWaterAbsorb(TEXT("ce.Water.Absorb"), 0.3f,
 	TEXT("How fast light fades with depth, from the water type's deep colour. Tuned by eye."));
 
-UMaterialInterface* UCEAssetCache::GetWaterMaterial(const FWaterType& Type)
+UMaterialInterface* UCEAssetCache::GetWaterMaterial(const FWaterType& Type, bool bLod)
 {
-	const FString Key = Type.EditorId + TEXT("|") + Type.NoiseTextures[0];
+	const FString Key = Type.EditorId + TEXT("|") + Type.NoiseTextures[0] + (bLod ? TEXT("|lod") : TEXT(""));
 	if (const TObjectPtr<UMaterialInterface>* Found = WaterMaterials.Find(Key))
 	{
 		return *Found;
 	}
-	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Water.M_CE_Water"));
+	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, bLod ? TEXT("/CEWorld/Materials/M_CE_LodWater.M_CE_LodWater") : TEXT("/CEWorld/Materials/M_CE_Water.M_CE_Water"));
 	if (!Base)
 	{
 		UE_LOG(LogCEWorld, Error, TEXT("Base material M_CE_Water missing - run Scripts\\CreateMaterials.ps1. Using the default material."));
@@ -988,6 +1025,11 @@ UMaterialInterface* UCEAssetCache::GetWaterMaterial(const FWaterType& Type)
 	if (UTexture2D* Noise = FindTexture(Type.NoiseTextures[0]))
 	{
 		Material->SetTextureParameterValue(TEXT("Noise"), Noise);
+	}
+	if (bLod && LodMask)
+	{
+		Material->SetTextureParameterValue(TEXT("LoadedCells"), LodMask);
+		Material->SetVectorParameterValue(TEXT("MaskInfo"), LodMaskInfo);
 	}
 	return WaterMaterials.Add(Key, Material);
 }

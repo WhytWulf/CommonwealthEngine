@@ -136,8 +136,19 @@ def uv_chain(m):
     return final_uv
 
 
-def make(name, blend, two_sided):
+# Distant LOD (terrain and object chunks): hidden in cells that are loaded for real. LoadedCells has one texel per
+# exterior cell (non-zero = loaded); MaskInfo = (first cell X, first cell Y, texels across, cell size in cm).
+LOD_KEEP = """float2 game = float2(W.x, -W.y) / Info.w;
+float2 t = (floor(game) - Info.xy + 0.5) / Info.z;
+if (any(t < 0) || any(t > 1)) return 1;
+return Texture2DSampleLevel(Mask, MaskSampler, t, 0).r > 0.5 ? 0 : 1;"""
+
+
+def make(name, blend, two_sided, lod=False):
     m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
+    base_blend = blend
+    if lod:
+        blend = unreal.BlendMode.BLEND_MASKED
     m.set_editor_property('blend_mode', blend)
     m.set_editor_property('two_sided', two_sided)
     m.set_editor_property('used_with_instanced_static_meshes', True)
@@ -198,14 +209,30 @@ def make(name, blend, two_sided):
     MEL.connect_material_property(lift, '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
 
     if blend == unreal.BlendMode.BLEND_MASKED:
-        # Opacity mask = alpha - threshold + 0.5, clipped at 0.5.
-        threshold = expr(m, unreal.MaterialExpressionScalarParameter, -600, -650, parameter_name='AlphaThreshold', default_value=0.5)
-        sub = expr(m, unreal.MaterialExpressionSubtract, -300, -650)
-        link(diffuse, 'A', sub, 'A')
-        link(threshold, '', sub, 'B')
-        add = expr(m, unreal.MaterialExpressionAdd, -150, -650, const_b=0.5)
-        link(sub, '', add, 'A')
-        MEL.connect_material_property(add, '', unreal.MaterialProperty.MP_OPACITY_MASK)
+        mask = None
+        if base_blend == unreal.BlendMode.BLEND_MASKED:
+            # Opacity mask = alpha - threshold + 0.5, clipped at 0.5.
+            threshold = expr(m, unreal.MaterialExpressionScalarParameter, -600, -650, parameter_name='AlphaThreshold', default_value=0.5)
+            sub = expr(m, unreal.MaterialExpressionSubtract, -300, -650)
+            link(diffuse, 'A', sub, 'A')
+            link(threshold, '', sub, 'B')
+            mask = expr(m, unreal.MaterialExpressionAdd, -150, -650, const_b=0.5)
+            link(sub, '', mask, 'A')
+        if lod:
+            keep = custom(m, -300, -900, LOD_KEEP, ['W', 'Info', 'Mask'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+            link(expr(m, unreal.MaterialExpressionWorldPosition, -600, -1000), '', keep, 'W')
+            link(expr(m, unreal.MaterialExpressionVectorParameter, -600, -900, parameter_name='MaskInfo',
+                      default_value=unreal.LinearColor(0, 0, 1, 1)), 'RGBA', keep, 'Info')
+            link(expr(m, unreal.MaterialExpressionTextureObjectParameter, -600, -800, parameter_name='LoadedCells',
+                      texture=MASKS), '', keep, 'Mask')
+            if mask is None:
+                mask = keep
+            else:
+                both = expr(m, unreal.MaterialExpressionMultiply, 0, -700)
+                link(mask, '', both, 'A')
+                link(keep, '', both, 'B')
+                mask = both
+        MEL.connect_material_property(mask, '', unreal.MaterialProperty.MP_OPACITY_MASK)
     elif blend == unreal.BlendMode.BLEND_TRANSLUCENT:
         opacity = expr(m, unreal.MaterialExpressionMultiply, -300, -650)
         link(diffuse, 'A', opacity, 'A')
@@ -480,10 +507,19 @@ return normalize(float3(d * Strength, 1));"""
 WATER_ABSORB = """return -log(max(Deep, 0.02)) * Scale;"""
 
 
-def make_water():
-    m = fresh('M_CE_Water', unreal.Material, unreal.MaterialFactoryNew())
+def make_water(name='M_CE_Water', lod=False):
+    m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER)
-    m.set_editor_property('blend_mode', B.BLEND_OPAQUE)
+    m.set_editor_property('blend_mode', B.BLEND_MASKED if lod else B.BLEND_OPAQUE)
+    if lod:
+        # Distant LOD water: hidden in loaded cells (they draw their own), like the other LOD materials.
+        keep = custom(m, -300, -900, LOD_KEEP, ['W', 'Info', 'Mask'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+        link(expr(m, unreal.MaterialExpressionWorldPosition, -600, -1000), '', keep, 'W')
+        link(expr(m, unreal.MaterialExpressionVectorParameter, -600, -900, parameter_name='MaskInfo',
+                  default_value=unreal.LinearColor(0, 0, 1, 1)), 'RGBA', keep, 'Info')
+        link(expr(m, unreal.MaterialExpressionTextureObjectParameter, -600, -800, parameter_name='LoadedCells',
+                  texture=MASKS), '', keep, 'Mask')
+        MEL.connect_material_property(keep, '', unreal.MaterialProperty.MP_OPACITY_MASK)
     world = expr(m, unreal.MaterialExpressionWorldPosition, -1600, 0)
     mask = expr(m, unreal.MaterialExpressionComponentMask, -1400, 0, r=True, g=True, b=False, a=False)
     link(world, '', mask, '')
@@ -538,6 +574,9 @@ make('M_CE_OpaqueTwoSided', B.BLEND_OPAQUE, True)
 make('M_CE_Masked', B.BLEND_MASKED, False)
 make('M_CE_MaskedTwoSided', B.BLEND_MASKED, True)
 make('M_CE_Translucent', B.BLEND_TRANSLUCENT, False)
+make('M_CE_LodOpaque', B.BLEND_OPAQUE, False, lod=True)
+make('M_CE_LodMasked', B.BLEND_MASKED, False, lod=True)
+make('M_CE_LodMaskedTwoSided', B.BLEND_MASKED, True, lod=True)
 make_effect('M_CE_Effect', False, False)
 make_effect('M_CE_EffectTwoSided', False, True)
 make_effect('M_CE_EffectAdditive', True, False)
@@ -547,4 +586,5 @@ make_refraction('M_CE_RefractionTwoSided', True)
 make_fog()
 make_landscape()
 make_water()
+make_water('M_CE_LodWater', lod=True)
 unreal.log('CreateMaterials: done')
