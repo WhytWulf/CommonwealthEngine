@@ -129,6 +129,19 @@ private:
 	TArray<uint8> LodMaskData;
 	bool bLodMaskDirty = false;
 
+	/** Water surface heights of the loaded cells round the camera (one texel per cell) for the sun's light function. */
+	static constexpr int32 WaterMapSize = 16;
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> WaterMap;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> SunWaterMaterial;
+	FIntPoint WaterMapOrigin = FIntPoint(MAX_int32, MAX_int32);
+	bool bWaterMapDirty = true;
+	/** The worldspace's water type (NAM2). */
+	FWaterType DefaultWater;
+	/** Rebuilds the water map round the camera when cells changed or the camera moved on, and feeds the sun. */
+	void UpdateSunWater(const FVector& Camera);
+
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UDirectionalLightComponent> Sun;
 	/** Lightning flashes: a second, shadowless directional light pulsed from the shared clock. */

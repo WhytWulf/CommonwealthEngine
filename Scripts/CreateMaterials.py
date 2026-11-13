@@ -557,6 +557,39 @@ def make_underwater():
     save(m)
 
 
+# Sun light function: direct sunlight under water fades with depth below the surface (so deep shadows fade too, leaving
+# the ambient), with faint caustics in the shallows. Map: one texel per cell round the camera holding its water surface
+# height (cm; very low = no water); Info = (first cell x, first cell y (game axes), cell size cm, texels across).
+SUN_WATER = """float2 g = float2(P.x, -P.y) / Info.z - Info.xy;
+float2 t = floor(g);
+float h = -1e7;
+if (all(t >= 0) && all(t < Info.w)) h = Map.Load(int3(t, 0)).r;
+float depth = h - P.z;
+if (depth <= 0.0) return 1.0;
+float m = depth * 0.01;
+// The direct (unscattered) beam, which casts the hard shadows, fades about twice as fast as the view does.
+float light = exp(-2.0 * Sigma * m);
+float2 q = P.xy * 0.004;
+float c = sin(q.x * 1.7 + Time * 0.9 + sin(q.y * 2.3 + Time * 0.7)) * sin(q.y * 1.9 - Time * 0.8 + sin(q.x * 1.3 - Time * 0.6));
+float caustic = 1.0 + Caustics * (pow(abs(c), 3.0) * 3.0 - 0.4) * exp(-m * 0.6);
+return light * max(caustic, 0.0);"""
+
+
+def make_sun_water():
+    m = fresh('M_CE_SunWater', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('material_domain', unreal.MaterialDomain.MD_LIGHT_FUNCTION)
+    node = custom(m, -300, 0, SUN_WATER, ['P', 'Map', 'Info', 'Sigma', 'Caustics', 'Time'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    link(expr(m, unreal.MaterialExpressionWorldPosition, -700, -200), '', node, 'P')
+    link(expr(m, unreal.MaterialExpressionTextureObjectParameter, -700, -100, parameter_name='WaterMap', texture=WHITE), '', node, 'Map')
+    link(expr(m, unreal.MaterialExpressionVectorParameter, -700, 0, parameter_name='MapInfo', default_value=unreal.LinearColor(0, 0, 5851, 0)), 'RGBA', node, 'Info')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 150, parameter_name='Sigma', default_value=0.15), '', node, 'Sigma')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 230, parameter_name='Caustics', default_value=0.35), '', node, 'Caustics')
+    link(expr(m, unreal.MaterialExpressionTime, -700, 310), '', node, 'Time')
+    MEL.connect_material_property(node, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.recompile_material(m)
+    save(m)
+
+
 B = unreal.BlendMode
 LANDSCAPE_LAYERS = 7
 # Layers are weighted by their opacity and the base fills what's left; normalised where layers add up past 1.
@@ -948,6 +981,7 @@ make_refraction('M_CE_Refraction', False)
 make_refraction('M_CE_RefractionTwoSided', True)
 make_fog()
 make_underwater()
+make_sun_water()
 make_landscape()
 make_water()
 make_water('M_CE_LodWater', lod=True)

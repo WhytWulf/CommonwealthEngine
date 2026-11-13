@@ -88,6 +88,9 @@ static TAutoConsoleVariable<float> CVarWindMin(TEXT("ce.Wind.Min"), 0.08f, TEXT(
 static TAutoConsoleVariable<float> CVarWindOverride(TEXT("ce.Wind.Override"), -1.f, TEXT("Testing: use this wind speed (0..1) instead of the weather's; -1 = off."));
 static TAutoConsoleVariable<float> CVarCloudSpeed(TEXT("ce.Sky.CloudSpeed"), 1.f, TEXT("Cloud drift: the weather's layer speeds times this."));
 static TAutoConsoleVariable<float> CVarFogDensity(TEXT("ce.Sky.FogDensity"), 1.f, TEXT("Outdoor fog density scale: 1 = the weather's own fog distances, 2 = fog twice as thick, 0 = none."));
+static TAutoConsoleVariable<bool> CVarSunUnderwater(TEXT("ce.Water.SunFade"), true,
+	TEXT("Direct sunlight fades with depth under water (and its shadows with it), through a light function on the sun."));
+static TAutoConsoleVariable<float> CVarCaustics(TEXT("ce.Water.Caustics"), 0.35f, TEXT("Strength of the sunlight caustics in shallow water. Tuned by eye."));
 static TAutoConsoleVariable<bool> CVarUnderwater(TEXT("ce.Water.Underwater"), true, TEXT("Underwater fog while the camera is below cell water."));
 static TAutoConsoleVariable<float> CVarUnderwaterBrightness(TEXT("ce.Water.UnderwaterBrightness"), 0.05f,
 	TEXT("Brightness of the water's own colour under the surface, against the outdoor far fog. Tuned by eye."));
@@ -238,6 +241,7 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 		}
 		LodWaterNoise = Water.NoiseTextures[0];
 		GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache()->SetLodWater(Water);
+		DefaultWater = Water;
 	}
 	const double Start = FPlatformTime::Seconds();
 	const FIntPoint Grid = GridAt(Center);
@@ -413,6 +417,7 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 		return;
 	}
 	ApplySky(Controller->PlayerCameraManager->GetCameraLocation());
+	UpdateSunWater(Controller->PlayerCameraManager->GetCameraLocation());
 	const float HitchMs = CVarHitchLog.GetValueOnGameThread();
 	if (HitchMs > 0.f && DeltaSeconds * 1000.f > HitchMs && GetWorld()->GetTimeSeconds() > 2.0)
 	{
@@ -727,7 +732,79 @@ void ACEExteriorActor::SetCellLoaded(const FIntPoint& Grid, bool bLoaded)
 	{
 		LodMaskData[T.Y * LodMaskSize + T.X] = bLoaded ? 255 : 0;
 		bLodMaskDirty = true;
+	}	bWaterMapDirty = true;
+}
+
+void ACEExteriorActor::UpdateSunWater(const FVector& Camera)
+{
+	if (!CVarSunUnderwater.GetValueOnGameThread())
+	{
+		if (Sun->LightFunctionMaterial)
+		{
+			Sun->SetLightFunctionMaterial(nullptr);
+		}
+		return;
 	}
+	if (!SunWaterMaterial)
+	{
+		UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_SunWater.M_CE_SunWater"));
+		if (!Base)
+		{
+			return;
+		}
+		SunWaterMaterial = UMaterialInstanceDynamic::Create(Base, this);
+		WaterMap = UTexture2D::CreateTransient(WaterMapSize, WaterMapSize, PF_R32_FLOAT);
+		WaterMap->Filter = TF_Nearest;
+		WaterMap->SRGB = false;
+		WaterMap->AddressX = WaterMap->AddressY = TA_Clamp;
+		WaterMap->UpdateResource();
+		SunWaterMaterial->SetTextureParameterValue(TEXT("WaterMap"), WaterMap);
+	}
+	if (Sun->LightFunctionMaterial != SunWaterMaterial)
+	{
+		Sun->SetLightFunctionMaterial(SunWaterMaterial);
+		Sun->LightFunctionFadeDistance = 1e7f; // the default fades it out (to half brightness) in the distance
+		Sun->DisabledBrightness = 1.f;
+		Sun->MarkRenderStateDirty();
+	}
+	const FIntPoint Origin = GridAt(Camera) - FIntPoint(WaterMapSize / 2, WaterMapSize / 2);
+	if (Origin != WaterMapOrigin)
+	{
+		WaterMapOrigin = Origin;
+		bWaterMapDirty = true;
+	}
+	// How fast sunlight fades: the water type at the camera's cell, else the worldspace's.
+	const ACECellActor* Here = FindCellAt(Camera);
+	const FWaterType& Type = Here && Here->GetWaterHeight().IsSet() ? Here->GetWaterType() : DefaultWater;
+	SunWaterMaterial->SetScalarParameterValue(TEXT("Sigma"), CEData::WaterExtinctionPerMeter(Type));
+	SunWaterMaterial->SetScalarParameterValue(TEXT("Caustics"), CVarCaustics.GetValueOnGameThread());
+	if (!bWaterMapDirty || !WaterMap->GetResource())
+	{
+		return;
+	}
+	bWaterMapDirty = false;
+	// In the game a cell's water plane covers the whole cell: anything below its height there is under water.
+	float* Heights = static_cast<float*>(FMemory::Malloc(WaterMapSize * WaterMapSize * sizeof(float)));
+	for (int32 i = 0; i < WaterMapSize * WaterMapSize; ++i)
+	{
+		Heights[i] = -1e7f;
+	}
+	for (const TPair<FIntPoint, TObjectPtr<ACECellActor>>& Pair : Cells)
+	{
+		const FIntPoint T = Pair.Key - Origin;
+		if (Pair.Value && Pair.Value->GetWaterHeight().IsSet() && T.X >= 0 && T.Y >= 0 && T.X < WaterMapSize && T.Y < WaterMapSize)
+		{
+			Heights[T.Y * WaterMapSize + T.X] = float(Pair.Value->GetWaterHeight().GetValue());
+		}
+	}
+	FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, WaterMapSize, WaterMapSize);
+	WaterMap->UpdateTextureRegions(0, 1, Region, WaterMapSize * sizeof(float), sizeof(float), reinterpret_cast<uint8*>(Heights),
+		[](uint8* Data, const FUpdateTextureRegion2D* Regions)
+		{
+			FMemory::Free(Data);
+			delete Regions;
+		});
+	SunWaterMaterial->SetVectorParameterValue(TEXT("MapInfo"), FLinearColor(Origin.X, Origin.Y, float(FFormDatabase::CellSize * CEWorld::UnitsToCm), WaterMapSize));
 }
 
 void ACEExteriorActor::FlushLodMask()
