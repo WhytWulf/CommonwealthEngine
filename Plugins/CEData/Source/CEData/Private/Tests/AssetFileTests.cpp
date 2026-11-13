@@ -48,7 +48,12 @@ bool FCENifTest::RunTest(const FString&)
 	FMemory::Memcpy(ChildX.M, Rz, sizeof(Rz));
 	ChildX.S = 2.f;
 
-	W.Node(TEXT("Root"), RootX, { 1, 7, 8 });                       // 0
+	// The root's own transform is ignored: the game replaces it with the reference's placement.
+	FNifWriter::FXform IgnoredRootX;
+	IgnoredRootX.T = FVector3f(1000, 0, 0);
+	FMemory::Memcpy(IgnoredRootX.M, Rz, sizeof(Rz));
+	IgnoredRootX.S = 3.f;
+	W.Node(TEXT("Root"), IgnoredRootX, { 1, 7, 8 });                // 0
 	W.Node(TEXT("Child"), ChildX, { 2, 3 });                        // 1
 	FNifWriter::FShape Quad;                                         // 2
 	Quad.Name = TEXT("Quad");
@@ -80,7 +85,7 @@ bool FCENifTest::RunTest(const FString&)
 	Marker.Name = TEXT("MarkerShape");
 	Marker.Flags = 0x0E;
 	W.Shape(Marker);
-	W.Opaque(TEXT("bhkNPCollisionObject"), 12);                      // 10: unreferenced, ignored
+	W.Opaque(TEXT("bhkNPCollisionObject"), 12);                      // 10: not drawn; marks the mesh as solid
 
 	const TArray<uint8> Bytes = W.Build();
 	FNifMesh Mesh;
@@ -94,9 +99,11 @@ bool FCENifTest::RunTest(const FString&)
 		return false;
 	}
 
+	TestTrue(TEXT("Havok collision object present"), Mesh.bHasCollision);
+
 	const FNifShape& Q = Mesh.Shapes[0];
 	TestEqual(TEXT("name"), Q.Name, FString(TEXT("Quad")));
-	// Child: v' = (10,0,0) + 2 * Rz * v. Rz maps X->Y, Y->-X.
+	// Child: v' = (10,0,0) + 2 * Rz * v. Rz maps X->Y, Y->-X. (The root's transform doesn't apply.)
 	TestTrue(TEXT("vertex 0 transformed"), Near(Q.Positions[0], FVector3f(10, 2, 0)));
 	TestTrue(TEXT("vertex 1 transformed"), Near(Q.Positions[1], FVector3f(8, 0, 0)));
 	TestTrue(TEXT("vertex 2 transformed"), Near(Q.Positions[2], FVector3f(10, 0, 2)));
@@ -152,6 +159,7 @@ bool FCENifTest::RunTest(const FString&)
 		if (TestTrue(FString::Printf(TEXT("effect parse: %s"), *Error), CEData::ReadNif(TConstArrayView64<uint8>(EBytes.GetData(), EBytes.Num()), EMesh, Error))
 			&& TestEqual(TEXT("effect shape kept"), EMesh.Shapes.Num(), 1))
 		{
+			TestFalse(TEXT("no collision object: not solid"), EMesh.bHasCollision);
 			const FNifShader& S = EMesh.Shapes[0].Shader;
 			TestTrue(TEXT("effect"), S.bEffect);
 			TestTrue(TEXT("effect block read exactly"), S.bEffectBlockExact);

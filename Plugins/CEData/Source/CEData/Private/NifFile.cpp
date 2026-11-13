@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "CEData/NifFile.h"
+#include "HAL/IConsoleManager.h"
 #include "CEData/DataPath.h"
+
+static TAutoConsoleVariable<int32> CVarDebugMeshLodGroup(TEXT("ce.Debug.MeshLodGroup"), -1,
+	TEXT("Diagnostics: draw only one of a BSMeshLODTriShape's three triangle groups (0-2), 3 none; -1 draws all."));
 
 namespace
 {
@@ -194,11 +198,22 @@ namespace
 			for (uint32 i = 0; i < NumRoots && Footer.Ok() && i < 64; ++i) Roots.Add(Footer.Get<int32>());
 			if (!Footer.Ok() || Roots.Num() == 0) Roots = { 0 };
 
+			for (const FBlock& Block : Blocks)
+			{
+				// bhkNPCollisionObject (Fallout 4), bhkCollisionObject / bhkBlendCollisionObject / bhkSPCollisionObject.
+				if (Block.Type.StartsWith(TEXT("bhk")) && Block.Type.EndsWith(TEXT("CollisionObject")))
+				{
+					Out.bHasCollision = true;
+					break;
+				}
+			}
 			ReadTransformSequences();
 			Visited.SetNumZeroed(Blocks.Num());
 			for (const int32 Root : Roots)
 			{
-				Walk(Root, FNifXform(), INDEX_NONE);
+				// The game replaces a placed object's root transform with the reference's placement, so a
+				// root's own transform never shows (DinerIntCounter01.nif's root is turned 90 degrees).
+				Walk(Root, FNifXform(), INDEX_NONE, true);
 			}
 			ResolveTracks();
 			return true;
@@ -679,7 +694,7 @@ namespace
 		}
 
 		/** Parent: the parent's frame relative to the enclosing part's frame (or mesh space when Part is INDEX_NONE). */
-		void Walk(int32 Index, const FNifXform& Parent, int32 Part)
+		void Walk(int32 Index, const FNifXform& Parent, int32 Part, bool bRoot = false)
 		{
 			if (!Blocks.IsValidIndex(Index) || Visited[Index])
 			{
@@ -693,7 +708,7 @@ namespace
 			{
 				const FString Name = ReadObjectNet(R);
 				uint32 Flags = 0;
-				const FNifXform Local = ReadAvObject(R, Flags);
+				const FNifXform Local = bRoot ? (ReadAvObject(R, Flags), FNifXform()) : ReadAvObject(R, Flags);
 				FNifXform World = Parent.Compose(Local);
 				if (!R.Ok() || (Flags & AV_Hidden) || Name.StartsWith(TEXT("EditorMarker"), ESearchCase::IgnoreCase))
 				{
@@ -720,7 +735,7 @@ namespace
 			}
 			else if (IsShapeType(B.Type))
 			{
-				ReadShape(B, R, Parent, Part);
+				ReadShape(B, R, Parent, Part, bRoot);
 			}
 			else
 			{
@@ -728,12 +743,12 @@ namespace
 			}
 		}
 
-		void ReadShape(const FBlock& B, FNifReader& R, const FNifXform& Parent, int32 Part)
+		void ReadShape(const FBlock& B, FNifReader& R, const FNifXform& Parent, int32 Part, bool bRoot = false)
 		{
 			FNifShape Shape;
 			Shape.Name = ReadObjectNet(R);
 			uint32 Flags = 0;
-			const FNifXform Local = ReadAvObject(R, Flags);
+			const FNifXform Local = bRoot ? (ReadAvObject(R, Flags), FNifXform()) : ReadAvObject(R, Flags);
 			FNifXform World = Parent.Compose(Local);
 			if (AnimatedNodes.Contains(Shape.Name))
 			{
@@ -786,7 +801,22 @@ namespace
 			// BSMeshLODTriShape's three trailing sizes split the triangles into groups for distant LOD; they
 			// always add up to NumTris (all 12,587 such shapes in Fallout4 - Meshes.ba2), and up close every
 			// group is drawn. The first size is often 0, so it can't be read as "the triangles to draw".
-			const uint32 DrawTris = NumTris;
+			uint32 FirstTri = 0;
+			uint32 DrawTris = NumTris;
+			if (const int32 Group = CVarDebugMeshLodGroup.GetValueOnAnyThread(); Group >= 0 && B.Type == TEXT("BSMeshLODTriShape") && B.Size >= 12)
+			{
+				uint32 Sizes[3];
+				FMemory::Memcpy(Sizes, Bytes.GetData() + B.Offset + B.Size - 12, 12);
+				if (Group >= 3)
+				{
+					DrawTris = 0; // 3: hide these shapes altogether
+				}
+				else if (Sizes[0] + Sizes[1] + Sizes[2] == NumTris)
+				{
+					for (int32 g = 0; g < Group; ++g) FirstTri += Sizes[g];
+					DrawTris = Sizes[Group];
+				}
+			}
 			if (DrawTris == 0)
 			{
 				return;
@@ -850,7 +880,7 @@ namespace
 			for (uint32 t = 0; t < DrawTris; ++t)
 			{
 				uint16 Idx[3];
-				FMemory::Memcpy(Idx, Tris + int64(t) * 6, 6);
+				FMemory::Memcpy(Idx, Tris + int64(FirstTri + t) * 6, 6);
 				if (Idx[0] >= NumVerts || Idx[1] >= NumVerts || Idx[2] >= NumVerts)
 				{
 					Out.SkippedBlocks.FindOrAdd(B.Type + TEXT(" (bad index)"))++;

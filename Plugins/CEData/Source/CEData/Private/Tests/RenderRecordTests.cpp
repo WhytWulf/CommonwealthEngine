@@ -113,6 +113,15 @@ namespace RenderRecordTests
 		// A load door that starts open: XTEL leads to reference 0xA00, arriving at (1, 2, 3) facing heading 1.5.
 		Base.Record("REFR", 0x000A08, { Form("NAME", 0x000805), Placement("DATA", 300, 0, 0, 0, 0, 0), FFieldWriter("ONAM"),
 			FFieldWriter("XTEL").Add(uint32(0x000A00)).Add(1.f).Add(2.f).Add(3.f).Add(0.f).Add(0.f).Add(1.5f).Add(uint32(0)).Add(uint32(0)) });
+		// Enable parents (XESP: parent, flags with bit 0 = opposite). 0xA05 is initially disabled.
+		Base.Record("REFR", 0x000A09, { Form("NAME", 0x000800), Placement("DATA", 0, 0, 0, 0, 0, 0),
+			FFieldWriter("XESP").Add(uint32(0x000A05)).Add(uint32(0)) });   // follows a disabled parent: hidden
+		Base.Record("REFR", 0x000A0A, { Form("NAME", 0x000800), Placement("DATA", 0, 0, 0, 0, 0, 0),
+			FFieldWriter("XESP").Add(uint32(0x000A05)).Add(uint32(1)) });   // opposite of a disabled parent: shown
+		Base.Record("REFR", 0x000A0B, { Form("NAME", 0x000800), Placement("DATA", 0, 0, 0, 0, 0, 0),
+			FFieldWriter("XESP").Add(uint32(0x000A0A)).Add(uint32(1)) });   // opposite of an enabled one (through a chain): hidden
+		Base.Record("REFR", 0x000A0C, { Form("NAME", 0x000800), Placement("DATA", 0, 0, 0, 0, 0, 0),
+			FFieldWriter("XESP").Add(uint32(0x000A00)).Add(uint32(0)) });   // follows an enabled parent: shown
 		Base.EndGroup();
 		Base.EndGroup();
 		Base.EndGroup();
@@ -176,7 +185,7 @@ bool FCERenderDecodeTest::RunTest(const FString&)
 
 	const FFormKey Cell(TEXT("Base.esm"), 0x900);
 	TestEqual(TEXT("cell found by editor id"), Db.FindCellByEditorId(TEXT("testinterior")), Cell);
-	TestEqual(TEXT("references in cell (incl. patch's new one)"), Db.GetCellReferences(Cell).Num(), 10);
+	TestEqual(TEXT("references in cell (incl. patch's new one)"), Db.GetCellReferences(Cell).Num(), 14);
 	TestEqual(TEXT("patch wins for moved ref"), Db.Find(FFormKey(TEXT("Base.esm"), 0xA00))->Plugin, 1);
 
 	// The base plugin's cell record is compressed; read it directly from Base.esm's copy via the patch-free path.
@@ -280,13 +289,20 @@ bool FCERenderListTest::RunTest(const FString&)
 	// Combined collection mesh available.
 	FCellRenderList List;
 	TestTrue(FString::Printf(TEXT("build: %s"), *Error), CEData::BuildCellRenderList(Db, Cell, List, Error));
-	TestEqual(TEXT("references"), List.NumReferences, 10);
+	TestEqual(TEXT("references"), List.NumReferences, 14);
+	TestEqual(TEXT("hidden by enable parent"), List.NumDisabledByParent, 2);
+	TestNotNull(TEXT("opposite of a disabled parent is shown"), FindItem(List, 0xA0A));
+	TestNotNull(TEXT("child of an enabled parent is shown"), FindItem(List, 0xA0C));
+	TestNull(TEXT("child of a disabled parent is hidden"), FindItem(List, 0xA09));
+	TestNull(TEXT("opposite of an enabled parent is hidden"), FindItem(List, 0xA0B));
+	TestTrue(TEXT("IsReferenceInitiallyEnabled"), CEData::IsReferenceInitiallyEnabled(Db, FFormKey(TEXT("Base.esm"), 0xA0A))
+		&& !CEData::IsReferenceInitiallyEnabled(Db, FFormKey(TEXT("Base.esm"), 0xA0B)) && !CEData::IsReferenceInitiallyEnabled(Db, FFormKey(TEXT("Base.esm"), 0xA05)));
 	TestEqual(TEXT("deleted"), List.NumDeleted, 1);
 	TestEqual(TEXT("disabled"), List.NumInitiallyDisabled, 1);
 	TestEqual(TEXT("actors skipped"), List.NumActors, 1);
 	TestEqual(TEXT("missing base"), List.NumMissingBase, 1);
 	TestEqual(TEXT("no mesh"), List.NumNoMesh, 1);
-	TestEqual(TEXT("items"), List.Items.Num(), 5);
+	TestEqual(TEXT("items"), List.Items.Num(), 7);
 	TestEqual(TEXT("collection combined"), List.NumCollectionsCombined, 1);
 
 	if (const FCellRenderList::FItem* Chair = FindItem(List, 0xA00))
@@ -338,7 +354,7 @@ bool FCERenderListTest::RunTest(const FString&)
 	// Combined collection mesh not available: parts are expanded.
 	FCellRenderList Expanded;
 	CEData::BuildCellRenderList(Db, Cell, Expanded, Error, [](const FString& Path) { return !Path.Contains(TEXT("scol/")); });
-	TestEqual(TEXT("expanded items"), Expanded.Items.Num(), 7);
+	TestEqual(TEXT("expanded items"), Expanded.Items.Num(), 9);
 	TestEqual(TEXT("collection expanded"), Expanded.NumCollectionsExpanded, 1);
 	int32 PartItems = 0;
 	for (const FCellRenderList::FItem& Item : Expanded.Items)

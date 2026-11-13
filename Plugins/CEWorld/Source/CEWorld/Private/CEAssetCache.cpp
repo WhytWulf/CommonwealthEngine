@@ -63,7 +63,8 @@ namespace
 		FString Key() const
 		{
 			FString K = FString::Printf(TEXT("%s|%s|%s|%s|%s|%d%d%d%d|%.3f|%g,%g,%g,%g|%g,%g"), *Diffuse, *Normal, *SmoothSpec, *Glow, *Emissive.ToString(),
-				bTwoSided, bAlphaTest, bAlphaBlend, bDecal, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y, UVScroll.X, UVScroll.Y);
+				bTwoSided, bAlphaTest, bAlphaBlend, bDecal, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y, UVScroll.X, UVScroll.Y)
+				+ FString::Printf(TEXT("|clamp%d%d"), bClampU, bClampV);
 			if (bRefraction)
 			{
 				K += FString::Printf(TEXT("|refr%g"), RefractionStrength);
@@ -71,7 +72,7 @@ namespace
 			if (bEffect)
 			{
 				K += FString::Printf(TEXT("|fx%d%d%d%d|%s|%s|%s|%g"), bAdditive, bPaletteColor, bPaletteAlpha, bFalloff, *Palette,
-					*Color.ToString(), *Falloff.ToString(), SoftDepth) + FString::Printf(TEXT("|%g|%d%d"), LightingInfluence, bClampU, bClampV);
+					*Color.ToString(), *Falloff.ToString(), SoftDepth) + FString::Printf(TEXT("|%g"), LightingInfluence);
 			}
 			return K;
 		}
@@ -93,6 +94,8 @@ namespace
 		TEXT("How far (cm) decal surfaces are lifted off the surface they sit on. Applies to newly loaded materials."));
 	TAutoConsoleVariable<bool> CVarNoNormalMaps(TEXT("ce.NoNormalMaps"), false,
 		TEXT("Debug: don't apply normal maps (applies to materials created after it is set)."));
+	TAutoConsoleVariable<bool> CVarCollisionNeedsHavok(TEXT("ce.CollisionNeedsHavok"), true,
+		TEXT("Only meshes with a Havok collision object in their NIF are solid, as in the game (plants and grass aren't). 0 = everything solid."));
 	TAutoConsoleVariable<bool> CVarCollision(TEXT("ce.Collision"), true,
 		TEXT("Give level meshes collision, cooked from their solid surfaces (not effects, decals or see-through surfaces). Applies to meshes built after it changes."));
 	TAutoConsoleVariable<bool> CVarRefraction(TEXT("ce.Refraction"), true,
@@ -255,6 +258,9 @@ namespace
 			}
 			S.bTwoSided = Material->bTwoSided;
 			S.bAlphaTest = Material->bAlphaTest;
+			// Tile flags 0 = clamped: grass cards' UVs run past the texture, whose edges are transparent.
+			S.bClampU = !Material->bTileU;
+			S.bClampV = !Material->bTileV;
 			S.bAlphaBlend = Material->AlphaBlendMode != 0;
 			S.bDecal = Material->bDecal || Shader.IsDecal();
 			S.bRefraction = Material->bRefraction || Shader.IsRefraction();
@@ -505,6 +511,8 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		Mid->SetVectorParameterValue(TEXT("UVTransform"), FLinearColor(Surface.UVOffset.X, Surface.UVOffset.Y, Surface.UVScale.X, Surface.UVScale.Y));
 		Mid->SetVectorParameterValue(TEXT("UVScroll"), FLinearColor(Surface.UVScroll.X, Surface.UVScroll.Y, 0, 0));
 		Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold);
+		// Clamped texture axes (the material's tile flags): UVs past the edge repeat the edge texels.
+		Mid->SetVectorParameterValue(TEXT("UVClamp"), FLinearColor(Surface.bClampU, Surface.bClampV, 0, 0));
 		// Decals lie on the surface they mark; lift them a little along the normal so they don't flicker against it.
 		Mid->SetScalarParameterValue(TEXT("DecalOffset"), Surface.bDecal ? CVarDecalOffset.GetValueOnGameThread() : 0.f);
 		if (Surface.bRefraction)
@@ -516,7 +524,6 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 			if (UTexture2D* T = FindTexture(Surface.Palette)) Mid->SetTextureParameterValue(TEXT("Palette"), T);
 			Mid->SetVectorParameterValue(TEXT("EffectColor"), Surface.Color);
 			Mid->SetScalarParameterValue(TEXT("LightingInfluence"), Surface.LightingInfluence);
-			Mid->SetVectorParameterValue(TEXT("UVClamp"), FLinearColor(Surface.bClampU, Surface.bClampV, 0, 0));
 			Mid->SetScalarParameterValue(TEXT("SoftDepth"), float(Surface.SoftDepth * CEWorld::UnitsToCm));
 			Mid->SetVectorParameterValue(TEXT("Falloff"), FLinearColor(Surface.Falloff.X, Surface.Falloff.Y, Surface.Falloff.Z, Surface.Falloff.W));
 			Mid->SetVectorParameterValue(TEXT("EffectFlags"), FLinearColor(Surface.bPaletteColor, Surface.bPaletteAlpha, Surface.bFalloff,
@@ -658,7 +665,8 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 			Params.bMarkPackageDirty = false;
 			Params.bBuildSimpleCollision = false;
 			// Collision is cooked from the render triangles, which needs them kept in CPU memory.
-			const bool bCollision = CVarCollision.GetValueOnGameThread() && SlotCollides.Contains(true);
+			const bool bCollision = CVarCollision.GetValueOnGameThread() && SlotCollides.Contains(true)
+				&& (M.Nif.bHasCollision || !CVarCollisionNeedsHavok.GetValueOnGameThread());
 			Params.bAllowCpuAccess = bCollision;
 			Mesh->bAllowCPUAccess = bCollision;
 			if (!Mesh->BuildFromMeshDescriptions({ &Description }, Params))

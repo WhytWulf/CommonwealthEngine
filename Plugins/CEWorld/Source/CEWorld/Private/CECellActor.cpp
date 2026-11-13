@@ -607,10 +607,10 @@ bool ACECellActor::LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Ex
 		Lights.Num(), NumSpotLights, NumShadowLights, NumBadTransforms, LoadStats.NonFiniteVertices, LoadStats.DecalShapes, LoadStats.RefractionShapes,
 		LoadStats.RefractionShapesSkipped, LoadStats.HiddenShapes, LoadStats.EmissiveMaterials, CullRooms.Num(), CullPortals.Num(),
 		LoadStats.CollisionMeshes, LoadStats.CollisionSeconds);
-	UE_LOG(LogCEWorld, Log, TEXT("Cell %s (%s): %d refs -> %d items, %d markers; %d meshes built (%d failed), %d shapes (%d effect), %d effect shapes skipped, ")
+	UE_LOG(LogCEWorld, Log, TEXT("Cell %s (%s): %d refs (%d hidden by enable parent) -> %d items, %d markers; %d meshes built (%d failed), %d shapes (%d effect), %d effect shapes skipped, ")
 		TEXT("%d materials (%d material files missing), %d textures (%d missing, %d failed, %.0f MB); %d instances in %d components, %d lights. ")
 		TEXT("List %.2fs, parse %.2fs, build %.2fs, place %.2fs"),
-		*List.Cell.EditorId, *Cell.ToString(), List.NumReferences, List.Items.Num(), List.Markers.Num(),
+		*List.Cell.EditorId, *Cell.ToString(), List.NumReferences, List.NumDisabledByParent, List.Items.Num(), List.Markers.Num(),
 		LoadStats.MeshesBuilt, LoadStats.MeshesFailed, LoadStats.Shapes, LoadStats.EffectShapes, LoadStats.EffectShapesSkipped,
 		LoadStats.Materials, LoadStats.MaterialFilesMissing, LoadStats.Textures, LoadStats.TexturesMissing, LoadStats.TexturesFailed,
 		LoadStats.TextureBytes / (1024.0 * 1024.0), InstanceCount, MeshComponents.Num(), Lights.Num(),

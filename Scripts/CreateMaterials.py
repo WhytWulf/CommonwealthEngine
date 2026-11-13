@@ -145,7 +145,13 @@ def make(name, blend, two_sided):
     if blend == unreal.BlendMode.BLEND_TRANSLUCENT:
         m.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
 
-    final_uv = uv_chain(m)
+    # Clamped texture axes (the material's tile flags): keep UVs inside the texture, as a clamping sampler would.
+    uv_raw = uv_chain(m)
+    final_uv = custom(m, -750, 0, 'return lerp(UV, clamp(UV, 0.0005, 0.9995), Clamp.xy);', ['UV', 'Clamp'],
+                      output=unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+    link(uv_raw, '', final_uv, 'UV')
+    link(expr(m, unreal.MaterialExpressionVectorParameter, -950, 300, parameter_name='UVClamp',
+              default_value=unreal.LinearColor(0, 0, 0, 0)), '', final_uv, 'Clamp')
 
     diffuse = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, -300, parameter_name='Diffuse',
                    texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)

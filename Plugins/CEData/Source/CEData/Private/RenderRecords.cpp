@@ -7,6 +7,10 @@
 #include "CEData/RecordData.h"
 
 #include "Misc/Paths.h"
+#include "HAL/IConsoleManager.h"
+
+static TAutoConsoleVariable<bool> CVarDumpReferences(TEXT("ce.DumpReferences"), false,
+	TEXT("Logs every placed reference of each cell built: winning plugin, base, placement and flags (diagnostics)."));
 
 using CEData::MakeTag;
 
@@ -211,6 +215,50 @@ FCellLighting CEData::ResolveLighting(const FCellLighting& Cell, const FCellLigh
 	return Out;
 }
 
+bool CEData::IsReferenceInitiallyEnabled(const FFormDatabase& Database, const FFormKey& Reference, TMap<FFormKey, bool>* Cache)
+{
+	static const FFormKey Player(FName(TEXT("Fallout4.esm")), 0x14);
+	TMap<FFormKey, bool> LocalCache;
+	TMap<FFormKey, bool>& Known = Cache ? *Cache : LocalCache;
+	// Walk up the chain, then resolve back down. Loops (bad data) count as enabled.
+	TArray<TPair<FFormKey, bool>> Chain; // reference, opposite-to-its-parent
+	FFormKey At = Reference;
+	bool bResult = true;
+	for (int32 Depth = 0; ; ++Depth)
+	{
+		if (At == Player) { bResult = true; break; }
+		if (const bool* Found = Known.Find(At)) { bResult = *Found; break; }
+		FRecordData Record;
+		FString Error;
+		FPlacedReference Ref;
+		if (Depth > 32 || !Database.Read(At, Record, Error) || !DecodeReference(Record, Ref))
+		{
+			bResult = true; // unknown parents don't hide anything
+			break;
+		}
+		if (Ref.bDeleted || Ref.bInitiallyDisabled)
+		{
+			Known.Add(At, false);
+			bResult = false;
+			break;
+		}
+		if (Ref.EnableParent.IsNull())
+		{
+			Known.Add(At, true);
+			bResult = true;
+			break;
+		}
+		Chain.Add({ At, Ref.bEnableParentOpposite });
+		At = Ref.EnableParent;
+	}
+	for (int32 i = Chain.Num() - 1; i >= 0; --i)
+	{
+		bResult = Chain[i].Value ? !bResult : bResult;
+		Known.Add(Chain[i].Key, bResult);
+	}
+	return bResult;
+}
+
 bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 {
 	Out = FPlacedReference();
@@ -219,6 +267,11 @@ bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 	Out.bDeleted = R.IsDeleted();
 	Out.bInitiallyDisabled = R.IsInitiallyDisabled();
 	Out.Base = R.GetFormKey(MakeTag("NAME"));
+	// XESP: parent, flags (bit 0 = opposite state).
+	Out.EnableParent = R.GetFormKey(MakeTag("XESP"), 0);
+	uint32 EnableFlags = 0;
+	R.Read(MakeTag("XESP"), 4, EnableFlags);
+	Out.bEnableParentOpposite = (EnableFlags & 1) != 0;
 	ReadPlacement(R.Get(MakeTag("DATA")), 0, Out.Placement, false);
 	R.Read(MakeTag("XSCL"), 0, Out.Placement.Scale);
 	R.Read(MakeTag("XRDS"), 0, Out.RadiusOffset);
@@ -389,6 +442,7 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 	TArray<TPair<FFormKey, FFormKey>> PortalRooms;
 	TArray<TArray<FFormKey>> RoomLinks;
 
+	TMap<FFormKey, bool> EnableCache;
 	TArray<FFormKey> References(Database.GetCellReferences(Cell));
 	References.Append(ExtraReferences.GetData(), ExtraReferences.Num());
 	for (const FFormKey& RefKey : References)
@@ -405,8 +459,27 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			}
 			continue;
 		}
+		if (CVarDumpReferences.GetValueOnAnyThread())
+		{
+			const FFormDatabase::FLocation* Where = Database.Find(RefKey);
+			const TSharedPtr<FBaseObject> DumpBase = Ref.Base.IsNull() ? nullptr : GetBase(Ref.Base);
+			const FPlacement& P = Ref.Placement;
+			FString TypeName = TEXT("????");
+			if (DumpBase)
+			{
+				for (int32 c = 0; c < 4; ++c) TypeName[c] = TCHAR((DumpBase->Type >> (8 * c)) & 0xFF);
+			}
+			UE_LOG(LogCEData, Log, TEXT("REF %s [%s] base %s %s '%s' pos (%.1f %.1f %.1f) rot (%.3f %.3f %.3f) scale %.2f%s%s parent %s%s model %s"),
+				*RefKey.ToString(), Where ? *Database.GetPluginName(Where->Plugin).ToString() : TEXT("?"), *Ref.Base.ToString(),
+				*TypeName,
+				DumpBase ? *DumpBase->EditorId : TEXT(""), P.Position.X, P.Position.Y, P.Position.Z, P.Rotation.X, P.Rotation.Y, P.Rotation.Z, P.Scale,
+				Ref.bDeleted ? TEXT(" DELETED") : TEXT(""), Ref.bInitiallyDisabled ? TEXT(" DISABLED") : TEXT(""),
+				*RefRecord.GetFormKey(MakeTag("XESP")).ToString(),
+				(!Ref.EnableParent.IsNull() && !IsReferenceInitiallyEnabled(Database, RefKey, &EnableCache)) ? TEXT(" HIDDEN-BY-PARENT") : TEXT(""), DumpBase ? *DumpBase->Model : TEXT(""));
+		}
 		if (Ref.bDeleted) { ++Out.NumDeleted; continue; }
 		if (Ref.bInitiallyDisabled) { ++Out.NumInitiallyDisabled; continue; }
+		if (!Ref.EnableParent.IsNull() && !IsReferenceInitiallyEnabled(Database, RefKey, &EnableCache)) { ++Out.NumDisabledByParent; continue; }
 		if (Ref.Type == MakeTag("ACHR")) { ++Out.NumActors; continue; }
 
 		const TSharedPtr<FBaseObject> Base = GetBase(Ref.Base);

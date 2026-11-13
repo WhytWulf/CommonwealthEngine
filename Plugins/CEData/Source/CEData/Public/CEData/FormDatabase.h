@@ -40,6 +40,8 @@ public:
 	int32 NumForms() const { return Locations.Num(); }
 	int32 NumPlugins() const { return Plugins.Num(); }
 	const FLocation* Find(const FFormKey& Form) const { return Locations.Find(Form); }
+	/** File name of a plugin by its index in the load order (FLocation::Plugin). */
+	FName GetPluginName(int32 Index) const { return Plugins.IsValidIndex(Index) ? Plugins[Index]->Name : NAME_None; }
 
 	/** Reads the winning record of a form. */
 	bool Read(const FFormKey& Form, FRecordData& Out, FString& OutError) const;

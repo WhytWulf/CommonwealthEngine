@@ -174,6 +174,8 @@ struct CEDATA_API FNifMesh
 	/** Block types seen but not drawn (for diagnostics), with counts. */
 	TMap<FString, int32> SkippedBlocks;
 	int32 NumEffectShapes = 0;
+	/** Has a Havok collision object: only those meshes are solid in the game (grass and most plants aren't). */
+	bool bHasCollision = false;
 };
 
 namespace CEData

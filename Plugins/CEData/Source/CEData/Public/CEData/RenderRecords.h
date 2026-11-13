@@ -124,6 +124,10 @@ struct CEDATA_API FPlacedReference
 	FPlacement Placement;
 	bool bInitiallyDisabled = false;
 	bool bDeleted = false;
+	/** XESP: enabled while this reference is (or, if opposite, while it isn't). Mods hide vanilla objects with
+	 * the player as an opposite parent. */
+	FFormKey EnableParent;
+	bool bEnableParentOpposite = false;
 	/** XRDS: light radius offset added to the base light's radius (often negative; like XLIG's offsets). */
 	float RadiusOffset = 0.f;
 	/** XLIG: per-reference light adjustments, added to the base light's values. */
@@ -267,6 +271,8 @@ struct CEDATA_API FCellRenderList
 	int32 NumReferences = 0;
 	int32 NumDeleted = 0;
 	int32 NumInitiallyDisabled = 0;
+	/** Hidden because of their enable parent (XESP), typically mods removing vanilla objects. */
+	int32 NumDisabledByParent = 0;
 	int32 NumMissingBase = 0;
 	int32 NumNoMesh = 0;
 	int32 NumActors = 0;
@@ -286,6 +292,13 @@ namespace CEData
 	 * ExtraReferences are included as if they were in the cell (an exterior cell's share of its
 	 * worldspace's persistent references).
 	 */
+	/**
+	 * Whether a reference starts enabled: not initially disabled, and its enable parent chain (XESP) agrees.
+	 * The player (Fallout4.esm:000014) counts as enabled. Scripts that enable or disable things later aren't
+	 * run. Cache (optional) remembers results across calls.
+	 */
+	CEDATA_API bool IsReferenceInitiallyEnabled(const FFormDatabase& Database, const FFormKey& Reference, TMap<FFormKey, bool>* Cache = nullptr);
+
 	CEDATA_API bool BuildCellRenderList(const FFormDatabase& Database, const FFormKey& Cell, FCellRenderList& Out, FString& OutError,
 		TFunction<bool(const FString& MeshPath)> MeshExists = nullptr, TConstArrayView<FFormKey> ExtraReferences = {});
 
