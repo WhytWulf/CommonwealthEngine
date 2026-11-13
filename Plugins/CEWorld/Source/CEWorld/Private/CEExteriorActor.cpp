@@ -4,6 +4,10 @@
 #include "StaticMeshResources.h"
 #include "Engine/StaticMesh.h"
 #include "StaticMeshAttributes.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "CEData/MaterialFile.h"
 #include "CEData/DataVfs.h"
 #include "CEWorld/CEAssetCache.h"
@@ -62,6 +66,11 @@ static TAutoConsoleVariable<float> CVarPrecipOpacity(TEXT("ce.Precip.Opacity"), 
 static TAutoConsoleVariable<float> CVarPrecipBrightness(TEXT("ce.Precip.Brightness"), 1.f, TEXT("Precipitation brightness (lit by ambient + half the sunlight)."));
 static TAutoConsoleVariable<float> CVarPrecipStreak(TEXT("ce.Precip.Streak"), 0.06f,
 	TEXT("Rain streak length: size Y x fall speed x this many seconds (the game's size meaning isn't documented)."));
+static TAutoConsoleVariable<bool> CVarPrecipOcclusion(TEXT("ce.Precip.Occlusion"), true,
+	TEXT("Hide rain and snow under roofs (a top-down depth capture round the camera)."));
+static TAutoConsoleVariable<bool> CVarPrecipOcclusionDebug(TEXT("ce.Precip.OcclusionDebug"), false, TEXT("Log the roof capture's depth range after each capture (slow)."));
+static TAutoConsoleVariable<float> CVarPrecipOcclusionSize(TEXT("ce.Precip.OcclusionSize"), 4000.f, TEXT("Width of the roof capture, cm."));
+static TAutoConsoleVariable<int32> CVarPrecipOcclusionResolution(TEXT("ce.Precip.OcclusionResolution"), 512, TEXT("Roof capture resolution."));
 static TAutoConsoleVariable<float> CVarPrecipRainWidth(TEXT("ce.Precip.RainWidth"), 3.f, TEXT("Rain streak width scale."));
 static TAutoConsoleVariable<float> CVarPrecipFlake(TEXT("ce.Precip.FlakeScale"), 3.f, TEXT("Snow and ash particle size scale."));
 static TAutoConsoleVariable<float> CVarPrecipWind(TEXT("ce.Precip.Wind"), 150.f, TEXT("Sideways drift at full weather wind, game units per second."));
@@ -951,6 +960,85 @@ UStaticMesh* ACEExteriorActor::BuildPrecipitationMesh()
 	return Mesh;
 }
 
+bool ACEExteriorActor::UpdatePrecipitationOcclusion(const FVector& Camera, FLinearColor& OutInfo)
+{
+	if (!CVarPrecipOcclusion.GetValueOnGameThread())
+	{
+		return false;
+	}
+	const double Size = FMath::Max(500.f, CVarPrecipOcclusionSize.GetValueOnGameThread());
+	const int32 Resolution = FMath::Clamp(CVarPrecipOcclusionResolution.GetValueOnGameThread(), 64, 2048);
+	const double Height = 5000.0; // capture from this far above the camera
+	if (!PrecipitationCapture)
+	{
+		PrecipitationDepth = NewObject<UTextureRenderTarget2D>(this);
+		PrecipitationDepth->RenderTargetFormat = RTF_R32f;
+		PrecipitationDepth->ClearColor = FLinearColor(1e6f, 0, 0, 0);
+		PrecipitationDepth->InitAutoFormat(Resolution, Resolution);
+		PrecipitationDepth->UpdateResourceImmediate(true);
+		USceneCaptureComponent2D* Capture = NewObject<USceneCaptureComponent2D>(this);
+		Capture->ProjectionType = ECameraProjectionMode::Orthographic;
+		Capture->OrthoWidth = Size;
+		Capture->CaptureSource = SCS_SceneDepth;
+		Capture->TextureTarget = PrecipitationDepth;
+		Capture->bCaptureEveryFrame = false;
+		Capture->bCaptureOnMovement = false;
+		Capture->bAlwaysPersistRenderingState = false;
+		Capture->MaxViewDistanceOverride = Height * 4.0;
+		// Depth only: skip what doesn't change it.
+		Capture->ShowFlags.SetLighting(false);
+		Capture->ShowFlags.SetPostProcessing(false);
+		Capture->ShowFlags.SetFog(false);
+		Capture->ShowFlags.SetAtmosphere(false);
+		Capture->ShowFlags.SetTranslucency(false);
+		Capture->ShowFlags.SetParticles(false);
+		Capture->ShowFlags.SetDynamicShadows(false);
+		Capture->ShowFlags.SetAmbientOcclusion(false);
+		Capture->ShowFlags.SetGlobalIllumination(false);
+		Capture->ShowFlags.SetReflectionEnvironment(false);
+		Capture->ShowFlags.SetScreenSpaceReflections(false);
+		Capture->ShowFlags.SetDecals(false);
+		Capture->SetAbsolute(true, true, true);
+		Capture->SetWorldRotation(FRotator(-90.0, 0.0, 0.0));
+		Capture->RegisterComponent();
+		Capture->HiddenComponents.Add(SkyDome);
+		PrecipitationCapture = Capture;
+	}
+	// Re-capture after moving a little (snapped to whole texels so edges don't crawl) or every second (cells stream in).
+	const double Texel = Size / Resolution;
+	const FVector Snapped(FMath::GridSnap(Camera.X, Texel), FMath::GridSnap(Camera.Y, Texel), Camera.Z);
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (FVector::Dist2D(Snapped, PrecipitationCaptureAt) > Size * 0.1 || FMath::Abs(Camera.Z - PrecipitationCaptureAt.Z) > 1000.0
+		|| Now - PrecipitationCaptureTime > 1.0)
+	{
+		PrecipitationCaptureAt = Snapped;
+		PrecipitationCaptureTime = Now;
+		PrecipitationCapture->OrthoWidth = Size;
+		PrecipitationCapture->SetWorldLocation(FVector(Snapped.X, Snapped.Y, Camera.Z + Height));
+		PrecipitationCapture->CaptureScene();
+		if (CVarPrecipOcclusionDebug.GetValueOnGameThread())
+		{
+			TArray<FLinearColor> Pixels;
+			if (FRenderTarget* Target = PrecipitationDepth->GameThread_GetRenderTargetResource(); Target && Target->ReadLinearColorPixels(Pixels) && Pixels.Num() > 0)
+			{
+				float Min = FLT_MAX, Max = -FLT_MAX;
+				for (const FLinearColor& P : Pixels) { Min = FMath::Min(Min, P.R); Max = FMath::Max(Max, P.R); }
+				// Greyscale PGM next to the screenshots: white = high (near the capture), image as sampled (u right, v down).
+				TArray<uint8> Pgm;
+				const FString Header = FString::Printf(TEXT("P5 %d %d 255\n"), Resolution, Resolution);
+				Pgm.Append((const uint8*)TCHAR_TO_ANSI(*Header), Header.Len());
+				for (const FLinearColor& P : Pixels) Pgm.Add(uint8(FMath::Clamp(255.f - (P.R - Min) / FMath::Max(Max - Min, 1.f) * 255.f, 0.f, 255.f)));
+				FFileHelper::SaveArrayToFile(Pgm, *FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Shots"), TEXT("roofcapture.pgm")));
+				UE_LOG(LogCEWorld, Log, TEXT("Roof capture at %s: depth min %.1f max %.1f centre %.1f (camera %.0f below the capture)"), *PrecipitationCaptureAt.ToString(),
+					Min, Max, Pixels[Pixels.Num() / 2 + Resolution / 2].R, Height);
+			}
+		}
+	}
+	// Relative to the camera: the material works in camera-relative space.
+	OutInfo = FLinearColor(PrecipitationCaptureAt.X - Camera.X, PrecipitationCaptureAt.Y - Camera.Y, Size, PrecipitationCaptureAt.Z + Height - Camera.Z);
+	return true;
+}
+
 void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather& Current, const FWeather* Previous, const FWeatherSample& Sample)
 {
 	float Amounts[2];
@@ -996,6 +1084,9 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 		* CVarPrecipBrightness.GetValueOnGameThread();
 	UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache();
 	bool bShown[2] = { false, false };
+	FLinearColor OcclusionInfo(0, 0, 1, 0);
+	const bool bAny = (Slot[0] != INDEX_NONE && Amounts[0] > 0.001f) || (Slot[1] != INDEX_NONE && Amounts[1] > 0.001f);
+	const bool bOcclusion = bAny && UpdatePrecipitationOcclusion(Camera, OcclusionInfo);
 	for (int32 w = 0; w < 2; ++w)
 	{
 		const int32 l = Slot[w];
@@ -1061,6 +1152,12 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 		M->SetVectorParameterValue(TEXT("SubUV"), FLinearColor(P.SubTexturesX, P.SubTexturesY, 0, 0));
 		M->SetVectorParameterValue(TEXT("Light"), Light);
 		M->SetScalarParameterValue(TEXT("Alpha"), Amounts[w] * CVarPrecipOpacity.GetValueOnGameThread());
+		M->SetScalarParameterValue(TEXT("OcclusionOn"), bOcclusion ? 1.f : 0.f);
+		if (bOcclusion)
+		{
+			M->SetTextureParameterValue(TEXT("Occlusion"), PrecipitationDepth);
+			M->SetVectorParameterValue(TEXT("OcclusionInfo"), OcclusionInfo);
+		}
 		PrecipitationLayers[l]->SetWorldLocation(Camera);
 		PrecipitationLayers[l]->SetVisibility(true);
 		bShown[l] = true;

@@ -163,6 +163,15 @@ private:
 	FFormKey PrecipitationShown[2];
 	FVector PrecipitationPhase[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	UStaticMesh* BuildPrecipitationMesh();
+	/** Top-down depth round the camera: precipitation below the highest surface (roofs, bridges) is hidden. */
+	UPROPERTY(Transient)
+	TObjectPtr<class USceneCaptureComponent2D> PrecipitationCapture;
+	UPROPERTY(Transient)
+	TObjectPtr<class UTextureRenderTarget2D> PrecipitationDepth;
+	FVector PrecipitationCaptureAt = FVector(1e30);
+	double PrecipitationCaptureTime = -1.0;
+	/** Updates the capture if needed; false if occlusion is off. Out = centre x, y relative to the camera, width, capture height relative to the camera. */
+	bool UpdatePrecipitationOcclusion(const FVector& Camera, FLinearColor& OutInfo);
 	void UpdatePrecipitation(const FVector& Camera, const FWeather& Current, const FWeather* Previous, const FWeatherSample& Sample);
 	float SkyHour = 10.f;
 	FFormKey SkyWeather;

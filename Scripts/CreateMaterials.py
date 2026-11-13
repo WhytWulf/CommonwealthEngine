@@ -637,6 +637,14 @@ float3 axis = Snow > 0.5 ? float3(0, 0, 1) : normalize(Fall);
 float3 across = normalize(cross(axis, toCam));
 axis = Snow > 0.5 ? cross(toCam, across) : axis;
 float keep = S2.y < Count ? 1.0 : 0.0;
+// Under a roof: a top-down depth capture round the camera (OccInfo = its centre xy and height relative to the camera,
+// and its width; cm).
+float2 ouv = float2((rel.y - OccInfo.y) / OccInfo.z + 0.5, -(rel.x - OccInfo.x) / OccInfo.z + 0.5);
+if (OccOn > 0.5 && all(ouv > 0.0) && all(ouv < 1.0))
+{
+    float depth = Texture2DSampleLevel(Occ, OccSampler, ouv, 0).r;
+    if (rel.z < OccInfo.w - depth - 30.0) keep = 0.0;
+}
 float3 pos = rel + (across * c.x * Size.x - axis * c.y * Size.y) * keep;
 return pos - Orig;
 """
@@ -665,7 +673,7 @@ def make_precip():
     s2 = expr(m, unreal.MaterialExpressionTextureCoordinate, -1200, 100, coordinate_index=2)
     corner = expr(m, unreal.MaterialExpressionTextureCoordinate, -1200, 200, coordinate_index=0)
     wpo = custom(m, -400, 400, PRECIP_WPO, ['S1', 'S2', 'Corner', 'Phase', 'Cam', 'Box', 'Swirl', 'Time', 'Fall', 'Snow',
-                                           'Count', 'Size', 'Orig'])
+                                           'Count', 'Size', 'Orig', 'Occ', 'OccInfo', 'OccOn'])
     link(s1, '', wpo, 'S1'); link(s2, '', wpo, 'S2'); link(corner, '', wpo, 'Corner')
     link(vec('Phase', -900, 300), 'RGB', wpo, 'Phase')
     link(expr(m, unreal.MaterialExpressionCameraPositionWS, -900, 400), '', wpo, 'Cam')
@@ -682,6 +690,9 @@ def make_precip():
     link(size_rg, '', wpo, 'Size')
     link(expr(m, unreal.MaterialExpressionWorldPosition, -900, 1400,
               world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE_NO_OFFSETS), '', wpo, 'Orig')
+    link(expr(m, unreal.MaterialExpressionTextureObjectParameter, -900, 1500, parameter_name='Occlusion', texture=WHITE), '', wpo, 'Occ')
+    link(vec('OcclusionInfo', -900, 1600, (0, 0, 1, 0)), 'RGBA', wpo, 'OccInfo')
+    link(scal('OcclusionOn', -900, 1700, 0.0), '', wpo, 'OccOn')
     MEL.connect_material_property(wpo, '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
 
     pix = custom(m, -400, -300, PRECIP_PIXEL, ['S1', 'Corner', 'Sub', 'Tex', 'Light', 'Alpha', 'Rel', 'Box'],
