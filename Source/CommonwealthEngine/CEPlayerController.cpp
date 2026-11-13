@@ -135,6 +135,51 @@ void ACEPlayerController::BeginPlay()
 	SimClient->Start();
 }
 
+void ACEPlayerController::gamehour(float Hour) { ServerSkyCommand(TEXT("gamehour"), FString::SanitizeFloat(Hour)); }
+void ACEPlayerController::timescale(float Scale) { ServerSkyCommand(TEXT("timescale"), FString::SanitizeFloat(Scale)); }
+void ACEPlayerController::fw(const FString& Weather) { ServerSkyCommand(TEXT("fw"), Weather); }
+void ACEPlayerController::sw(const FString& Weather) { ServerSkyCommand(TEXT("sw"), Weather); }
+void ACEPlayerController::weather() { ServerSkyCommand(TEXT("weather"), FString()); }
+
+void ACEPlayerController::ServerSkyCommand_Implementation(const FString& Command, const FString& Argument)
+{
+	ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
+	if (!State)
+	{
+		return;
+	}
+	FString Message;
+	if (Command == TEXT("gamehour"))
+	{
+		State->SetGameHour(FCString::Atof(*Argument));
+		Message = State->DescribeSky();
+	}
+	else if (Command == TEXT("timescale"))
+	{
+		State->SetTimeScale(FCString::Atof(*Argument));
+		Message = State->DescribeSky();
+	}
+	else if (Command == TEXT("fw") || Command == TEXT("sw"))
+	{
+		State->ForceWeather(Argument.TrimStartAndEnd(), Command == TEXT("sw"), Message);
+	}
+	else
+	{
+		Message = State->DescribeSky();
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("%s %s: %s"), *Command, *Argument, *Message);
+	ClientShowMessage(Message);
+}
+
+void ACEPlayerController::ClientShowMessage_Implementation(const FString& Text)
+{
+	ClientMessage(Text);
+	if (GEngine)
+	{
+		GEngine->AddOnScreenDebugMessage(-1, 6.f, FColor::White, Text);
+	}
+}
+
 void ACEPlayerController::tcl()
 {
 	ServerToggleNoClip();

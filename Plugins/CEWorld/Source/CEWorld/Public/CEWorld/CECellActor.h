@@ -99,6 +99,8 @@ public:
 
 	/** Removes the startup map's own lights and fog, which don't belong in a cell. */
 	static void ClearStartupLighting(UWorld* World);
+	/** Eye adaptation, grading and bloom from a game image space (IMGS), indoors and out. */
+	static void ApplyImageSpace(struct FPostProcessSettings& Settings, const FImageSpace& Space);
 
 	/** Where a player entering the cell stands (feet): the COC marker, else the middle of the geometry. */
 	bool GetEntryPoint(FVector& OutLocation, FRotator& OutRotation) const;

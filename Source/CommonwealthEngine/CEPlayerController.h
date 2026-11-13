@@ -45,6 +45,23 @@ public:
 	UFUNCTION(Exec)
 	void inspect();
 
+	/** Time and weather, as the game's console has them: `gamehour 21`, `timescale 20`, `fw <weather>` (fade), `sw <weather>` (at once), `weather` (what it is now). */
+	UFUNCTION(Exec)
+	void gamehour(float Hour);
+	UFUNCTION(Exec)
+	void timescale(float Scale);
+	UFUNCTION(Exec)
+	void fw(const FString& Weather);
+	UFUNCTION(Exec)
+	void sw(const FString& Weather);
+	UFUNCTION(Exec)
+	void weather();
+	/** Server: runs a sky command (see above) and tells this player the result. */
+	UFUNCTION(Server, Reliable)
+	void ServerSkyCommand(const FString& Command, const FString& Argument);
+	UFUNCTION(Client, Reliable)
+	void ClientShowMessage(const FString& Text);
+
 	UFUNCTION(Server, Reliable)
 	void ServerToggleNoClip();
 

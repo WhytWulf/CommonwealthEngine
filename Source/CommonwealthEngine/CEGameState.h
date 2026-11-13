@@ -38,7 +38,38 @@ struct FCENetDoor
 };
 
 /**
- * World state every player sees: the loaded cell and the doors toggled in it.
+ * The game clock and weather, as the host runs them. Clients work out the current hour from the server's
+ * world time, so only changes (a new weather, a set hour) travel.
+ */
+USTRUCT()
+struct FCENetSky
+{
+	GENERATED_BODY()
+
+	/** Game hour at SyncTime; keeps counting past 24 (whole days). */
+	UPROPERTY()
+	float Hour = 10.f;
+	/** Server world time (seconds) Hour was taken at. */
+	UPROPERTY()
+	float SyncTime = 0.f;
+	/** Game seconds per real second (the game's default is 20). */
+	UPROPERTY()
+	float TimeScale = 20.f;
+	UPROPERTY()
+	FCENetForm Weather;
+	/** The weather fading out while Weather fades in. */
+	UPROPERTY()
+	FCENetForm PreviousWeather;
+	/** Server world time Weather started fading in. */
+	UPROPERTY()
+	float WeatherStart = 0.f;
+	/** Game hour Weather came, to time the next change. */
+	UPROPERTY()
+	float WeatherHour = 0.f;
+};
+
+/**
+ * World state every player sees: the loaded cell and the doors toggled in it, the time and the weather.
  *
  * The host loads cells (ACEGameMode); remote players load the same cell from their own game data
  * when Cell replicates, and play door animations as Doors changes.
@@ -49,6 +80,7 @@ class COMMONWEALTHENGINE_API ACEGameState : public AGameStateBase
 	GENERATED_BODY()
 
 public:
+	ACEGameState();
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	/** Server: a new cell (forgets the old cell's doors). */
@@ -57,6 +89,20 @@ public:
 	void SetExterior(const FFormKey& World);
 	/** Server: a door or lid changed. */
 	void SetDoor(const FFormKey& Door, bool bOpen);
+
+	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
+
+	/** Current game hour (keeps counting past 24). */
+	float GetGameHour() const;
+	/** Server: jumps the clock to an hour of the current day (0..24), or the next day's if bNextDay. */
+	void SetGameHour(float Hour);
+	/** Server: game seconds per real second. */
+	void SetTimeScale(float Scale);
+	/** Server: changes the weather (editor ID or "Plugin.esm:ID"), fading over the transition time unless bInstant. */
+	bool ForceWeather(const FString& Name, bool bInstant, FString& OutMessage);
+	/** "10:32, weather CommonwealthClear (fading in 40%), timescale 20". */
+	FString DescribeSky() const;
 
 	/** Remote players: the cell loaded here from replication (null on the host, which has its own). */
 	ACECellActor* GetClientCell() const { return ClientCell; }
@@ -86,4 +132,12 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<ACECellActor> ClientCell;
+
+	UPROPERTY(Replicated)
+	FCENetSky Sky;
+	FRandomStream WeatherRandom;
+	/** -CEWeather=, applied once the exterior is up. */
+	FString PendingWeather;
+	class ACEExteriorActor* FindExterior() const;
+	void ChangeWeather(const FFormKey& Weather, bool bInstant);
 };

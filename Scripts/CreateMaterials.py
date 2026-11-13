@@ -507,6 +507,40 @@ return normalize(float3(d * Strength, 1));"""
 WATER_ABSORB = """return -log(max(Deep, 0.02)) * Scale;"""
 
 
+# Sky dome: the weather's upper / horizon / lower colours by view height, a sun disc with glare, and stars at night.
+SKY = """float3 v = -normalize(V);
+float up = v.z;
+float3 c = up >= 0 ? lerp(Horizon, Upper, pow(saturate(up), 0.5)) : lerp(Horizon, Lower, saturate(-up * 6));
+float d = dot(v, normalize(SunDir));
+float above = saturate(SunDir.z * 20 + 1);
+c += SunColor * smoothstep(0.99985, 0.99992, d) * 8 * above;
+c += SunGlare * (pow(saturate(d), 64) * 0.6 + pow(saturate(d), 8) * 0.15) * above;
+float3 p = floor(v * 400);
+float h = frac(sin(dot(p, float3(12.9898, 78.233, 45.164))) * 43758.5453);
+c += Stars * step(0.9985, h) * Night * saturate(up * 8) * 3;
+return c;"""
+
+
+def make_sky():
+    m = fresh('M_CE_Sky', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property('two_sided', True)
+    m.set_editor_property('is_sky', True)
+    code = custom(m, -300, 0, SKY, ['V', 'Upper', 'Lower', 'Horizon', 'SunDir', 'SunColor', 'SunGlare', 'Stars', 'Night'])
+    link(expr(m, unreal.MaterialExpressionCameraVectorWS, -700, -200), '', code, 'V')
+    params = [('SkyUpper', 'Upper', (0.1, 0.2, 0.45)), ('SkyLower', 'Lower', (0.1, 0.1, 0.1)), ('Horizon', 'Horizon', (0.3, 0.35, 0.4)),
+              ('SunDir', 'SunDir', (0, 0, 1)), ('SunColor', 'SunColor', (1, 0.9, 0.7)), ('SunGlare', 'SunGlare', (0.5, 0.4, 0.3)),
+              ('StarColor', 'Stars', (0.5, 0.5, 0.5))]
+    for i, (param, pin, value) in enumerate(params):
+        link(expr(m, unreal.MaterialExpressionVectorParameter, -700, -100 + 100 * i, parameter_name=param,
+                  default_value=unreal.LinearColor(value[0], value[1], value[2], 1)), '', code, pin)
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 600, parameter_name='Night', default_value=0.0), '', code, 'Night')
+    MEL.connect_material_property(code, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 def make_water(name='M_CE_Water', lod=False):
     m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER)
@@ -587,4 +621,5 @@ make_fog()
 make_landscape()
 make_water()
 make_water('M_CE_LodWater', lod=True)
+make_sky()
 unreal.log('CreateMaterials: done')

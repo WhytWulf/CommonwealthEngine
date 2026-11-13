@@ -199,42 +199,8 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 		Ambient->RecaptureSky();
 	}
 
-	// Eye adaptation: the game aims the average luminance at the image space's middle grey, keeping the
-	// exposure multiplier within [ExposureMin, ExposureMax]. Unreal aims at 0.18 and clamps the scene's
-	// white point (average / 0.18), so the clamp is the reciprocal of the exposure range.
 	const FImageSpace Space = List.bHasImageSpace ? List.ImageSpace : FImageSpace();
-	const bool bAuto = CVarAutoExposure.GetValueOnGameThread() != 0;
-	S.AutoExposureMethod = bAuto ? AEM_Histogram : AEM_Manual;
-	S.AutoExposureBias = CVarExposureBias.GetValueOnGameThread()
-		+ (bAuto ? FMath::Log2(FMath::Max(Space.MiddleGray, 0.01f) / 0.18f) : 0.f);
-	const float ExposureMin = FMath::Max(Space.ExposureMin, 0.01f);
-	const float ExposureMax = FMath::Max(Space.ExposureMax, ExposureMin);
-	float WhiteMin = 1.f / ExposureMax, WhiteMax = 1.f / ExposureMin;
-	float LogMin = -12.f, LogMax = 4.f;
-	static const IConsoleVariable* Extended = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DefaultFeature.AutoExposure.ExtendDefaultLuminanceRange"));
-	if (Extended && Extended->GetInt() != 0)
-	{
-		// Settings are EV100 relative to the sensor's saturation luminance (see PostProcessEyeAdaptation.cpp).
-		static const IConsoleVariable* Lens = IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.LensAttenuation"));
-		const float LuminanceMax = 0.78f / FMath::Max(Lens ? Lens->GetFloat() : 0.78f, 0.01f);
-		WhiteMin = FMath::Log2(WhiteMin / LuminanceMax);
-		WhiteMax = FMath::Log2(WhiteMax / LuminanceMax);
-		LogMin -= FMath::Log2(LuminanceMax);
-		LogMax -= FMath::Log2(LuminanceMax);
-	}
-	S.AutoExposureMinBrightness = WhiteMin;
-	S.AutoExposureMaxBrightness = WhiteMax;
-	S.HistogramLogMin = LogMin;
-	S.HistogramLogMax = LogMax;
-	S.AutoExposureSpeedUp = S.AutoExposureSpeedDown = FMath::Clamp(Space.EyeAdaptSpeed, 0.5f, 20.f);
-
-	// Grading and bloom.
-	S.ColorSaturation = FVector4(1, 1, 1, Space.Saturation);
-	S.ColorContrast = FVector4(1, 1, 1, Space.Contrast);
-	S.ColorGain = FVector4(Space.Brightness, Space.Brightness, Space.Brightness, 1);
-	S.SceneColorTint = FMath::Lerp(FLinearColor::White, Space.Tint, FMath::Clamp(Space.TintAmount, 0.f, 1.f));
-	S.BloomIntensity = Space.BloomScale;
-	S.BloomThreshold = Space.BloomThreshold;
+	ApplyImageSpace(S, Space);
 
 	// Volumetric haze: no colour of its own (inscattering black), only what local lights scatter in it.
 	const float HazeDensity = CVarVolumetricFog.GetValueOnGameThread();
@@ -1225,4 +1191,48 @@ FString ACECellActor::Describe(const FHitResult& Hit) const
 	return FString::Printf(TEXT("ref %s (last changed by %s) in cell %s, base %s %s (from %s), mesh %s, collision %s"), *Item.Reference.ToString(), *RefPlugin,
 		*LoadedCell.ToString(), *Type, *Item.Base.ToString(), *BasePlugin, *Item.MeshPath,
 		Subsystem ? *Subsystem->GetAssetCache()->DescribeCollision(Item.MeshPath) : TEXT("?"));
+}
+
+void ACECellActor::ApplyImageSpace(FPostProcessSettings& S, const FImageSpace& Space)
+{
+	S.bOverride_AutoExposureMethod = S.bOverride_AutoExposureBias = S.bOverride_AutoExposureMinBrightness = S.bOverride_AutoExposureMaxBrightness = true;
+	S.bOverride_AutoExposureSpeedUp = S.bOverride_AutoExposureSpeedDown = S.bOverride_HistogramLogMin = S.bOverride_HistogramLogMax = true;
+	S.bOverride_ColorSaturation = S.bOverride_ColorContrast = S.bOverride_ColorGain = S.bOverride_SceneColorTint = true;
+	S.bOverride_BloomIntensity = S.bOverride_BloomThreshold = true;
+	// Eye adaptation: the game aims the average luminance at the image space's middle grey, keeping the
+	// exposure multiplier within [ExposureMin, ExposureMax]. Unreal aims at 0.18 and clamps the scene's
+	// white point (average / 0.18), so the clamp is the reciprocal of the exposure range.
+	const bool bAuto = CVarAutoExposure.GetValueOnGameThread() != 0;
+	S.AutoExposureMethod = bAuto ? AEM_Histogram : AEM_Manual;
+	S.AutoExposureBias = CVarExposureBias.GetValueOnGameThread()
+		+ (bAuto ? FMath::Log2(FMath::Max(Space.MiddleGray, 0.01f) / 0.18f) : 0.f);
+	const float ExposureMin = FMath::Max(Space.ExposureMin, 0.01f);
+	const float ExposureMax = FMath::Max(Space.ExposureMax, ExposureMin);
+	float WhiteMin = 1.f / ExposureMax, WhiteMax = 1.f / ExposureMin;
+	float LogMin = -12.f, LogMax = 4.f;
+	static const IConsoleVariable* Extended = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DefaultFeature.AutoExposure.ExtendDefaultLuminanceRange"));
+	if (Extended && Extended->GetInt() != 0)
+	{
+		// Settings are EV100 relative to the sensor's saturation luminance (see PostProcessEyeAdaptation.cpp).
+		static const IConsoleVariable* Lens = IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.LensAttenuation"));
+		const float LuminanceMax = 0.78f / FMath::Max(Lens ? Lens->GetFloat() : 0.78f, 0.01f);
+		WhiteMin = FMath::Log2(WhiteMin / LuminanceMax);
+		WhiteMax = FMath::Log2(WhiteMax / LuminanceMax);
+		LogMin -= FMath::Log2(LuminanceMax);
+		LogMax -= FMath::Log2(LuminanceMax);
+	}
+	S.AutoExposureMinBrightness = WhiteMin;
+	S.AutoExposureMaxBrightness = WhiteMax;
+	S.HistogramLogMin = LogMin;
+	S.HistogramLogMax = LogMax;
+	S.AutoExposureSpeedUp = S.AutoExposureSpeedDown = FMath::Clamp(Space.EyeAdaptSpeed, 0.5f, 20.f);
+
+	// Grading and bloom.
+	S.ColorSaturation = FVector4(1, 1, 1, Space.Saturation);
+	S.ColorContrast = FVector4(1, 1, 1, Space.Contrast);
+	S.ColorGain = FVector4(Space.Brightness, Space.Brightness, Space.Brightness, 1);
+	S.SceneColorTint = FMath::Lerp(FLinearColor::White, Space.Tint, FMath::Clamp(Space.TintAmount, 0.f, 1.f));
+	S.BloomIntensity = Space.BloomScale;
+	S.BloomThreshold = Space.BloomThreshold;
+
 }

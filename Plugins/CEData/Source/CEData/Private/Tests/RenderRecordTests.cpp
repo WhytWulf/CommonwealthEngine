@@ -12,6 +12,7 @@
 #include "CEData/PluginScanner.h"
 #include "CEData/RecordData.h"
 #include "CEData/RenderRecords.h"
+#include "CEData/Weather.h"
 #include "PluginBuilder.h"
 
 #include "HAL/FileManager.h"
@@ -467,6 +468,30 @@ bool FCERenderRealTest::RunTest(const FString&)
 		}
 	}
 
+	// Weather: the Commonwealth's climate and its clear weather (whatever mods override, the structure holds).
+	{
+		FRecordData WorldRecord, ClimateRecord, WeatherRecord;
+		FClimate Climate;
+		FWeather Weather;
+		const FFormKey Commonwealth = Db.FindWorldByEditorId(TEXT("Commonwealth"));
+		if (TestTrue(TEXT("read Commonwealth"), Db.Read(Commonwealth, WorldRecord, Error))
+			&& TestTrue(TEXT("climate"), Db.Read(WorldRecord.GetFormKey(CEData::MakeTag("CNAM")), ClimateRecord, Error) && CEData::DecodeClimate(ClimateRecord, Climate))
+			&& TestTrue(TEXT("climate has weathers"), Climate.Weathers.Num() > 0)
+			&& TestTrue(TEXT("weather"), Db.Read(Climate.Weathers[0].Weather, WeatherRecord, Error) && CEData::DecodeWeather(WeatherRecord, Weather)))
+		{
+			TestTrue(TEXT("sunrise before sunset"), Climate.SunriseBegin < Climate.SunriseEnd && Climate.SunriseEnd <= Climate.SunsetBegin && Climate.SunsetBegin < Climate.SunsetEnd);
+			const FWeatherSample Noon = CEData::SampleWeather(Weather, Climate, 12.f);
+			const FWeatherSample Midnight = CEData::SampleWeather(Weather, Climate, 0.f);
+			TestTrue(TEXT("sky brighter at noon than at midnight"), Noon.Colors[int32(EWeatherColor::SkyUpper)].GetLuminance() > Midnight.Colors[int32(EWeatherColor::SkyUpper)].GetLuminance());
+			TestTrue(TEXT("day fog reaches further than zero"), Weather.DayFog.Far > Weather.DayFog.Near);
+			int32 Layers = 0;
+			for (const FWeather::FCloudLayer& Layer : Weather.Clouds) Layers += Layer.bEnabled ? 1 : 0;
+			AddInfo(FString::Printf(TEXT("Climate %s: %d weathers, sun %.1f-%.1f / %.1f-%.1f; %s: %d cloud layers, fog %.0f-%.0f"), *Climate.EditorId,
+				Climate.Weathers.Num(), Climate.SunriseBegin, Climate.SunriseEnd, Climate.SunsetBegin, Climate.SunsetEnd, *Weather.EditorId, Layers,
+				Weather.DayFog.Near, Weather.DayFog.Far));
+		}
+	}
+
 	// Mount what the game would mount.
 	Start = FPlatformTime::Seconds();
 	TArray<FString> IniContents;
@@ -581,6 +606,47 @@ bool FCERenderRealTest::RunTest(const FString&)
 			}
 		}
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEWeatherTimeTest, "CommonwealthEngine.Data.Records.WeatherTime", RenderRecordTests::RenderTestFlags)
+bool FCEWeatherTimeTest::RunTest(const FString&)
+{
+	FClimate Climate; // sunrise 5-9, sunset 17-21 (the Commonwealth's)
+	Climate.SunriseBegin = 5.f;
+	Climate.SunriseEnd = 9.f;
+	Climate.SunsetBegin = 17.f;
+	Climate.SunsetEnd = 21.f;
+	EWeatherTime A, B;
+	float T;
+	CEData::WeatherTimeBlend(Climate, 2.f, A, B, T);
+	TestTrue(TEXT("2:00 is night"), A == EWeatherTime::Night && B == EWeatherTime::Night);
+	CEData::WeatherTimeBlend(Climate, 7.f, A, B, T);
+	TestTrue(TEXT("7:00 is sunrise"), A == EWeatherTime::Sunrise && T == 0.f);
+	CEData::WeatherTimeBlend(Climate, 13.f, A, B, T);
+	TestTrue(TEXT("13:00 is day"), A == EWeatherTime::Day && B == EWeatherTime::Day);
+	CEData::WeatherTimeBlend(Climate, 18.5f, A, B, T);
+	TestTrue(TEXT("18:30 between early sunset and sunset"), A == EWeatherTime::EarlySunset && B == EWeatherTime::Sunset && FMath::IsNearlyEqual(T, 0.5f));
+	CEData::WeatherTimeBlend(Climate, 24.f + 13.f, A, B, T);
+	TestTrue(TEXT("hours wrap"), A == EWeatherTime::Day);
+
+	// The sun: east at sunrise, high and to the south at noon, west at sunset, below the horizon at midnight.
+	const FVector3f Rise = CEData::SunDirection(Climate, 7.f, 30.f);
+	const FVector3f Noon = CEData::SunDirection(Climate, 13.f, 30.f);
+	const FVector3f Set = CEData::SunDirection(Climate, 19.f, 30.f);
+	const FVector3f Midnight = CEData::SunDirection(Climate, 1.f, 30.f);
+	TestTrue(TEXT("rises in the east"), Rise.X > 0.99f && FMath::Abs(Rise.Z) < 0.01f);
+	TestTrue(TEXT("noon: high, southward"), Noon.Z > 0.85f && Noon.Y < -0.4f);
+	TestTrue(TEXT("sets in the west"), Set.X < -0.99f);
+	TestTrue(TEXT("below at midnight"), Midnight.Z < -0.85f);
+
+	Climate.Weathers.SetNum(3);
+	Climate.Weathers[0].Chance = 10;
+	Climate.Weathers[1].Chance = 0;
+	Climate.Weathers[2].Chance = 30;
+	TestEqual(TEXT("low roll: first"), CEData::PickWeather(Climate, 0.f), 0);
+	TestEqual(TEXT("roll past first: skips zero chance"), CEData::PickWeather(Climate, 0.3f), 2);
+	TestEqual(TEXT("top roll: last"), CEData::PickWeather(Climate, 0.9999f), 2);
 	return true;
 }
 

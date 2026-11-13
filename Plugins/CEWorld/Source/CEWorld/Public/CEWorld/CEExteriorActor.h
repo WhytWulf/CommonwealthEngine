@@ -6,11 +6,14 @@
 #include "CEData/FormKey.h"
 #include "CEWorld/CECellActor.h"
 #include "Async/Future.h"
+#include "CEData/Weather.h"
 #include "CEExteriorActor.generated.h"
 
 struct FCEPreparedAssets;
 class UStaticMeshComponent;
 class UTexture2D;
+class UTextureCube;
+class UMaterialInstanceDynamic;
 
 class UDirectionalLightComponent;
 class USkyAtmosphereComponent;
@@ -23,7 +26,11 @@ class UPostProcessComponent;
  * ACECellActor with its terrain and references, plus the sky, sun, fog and exposure they share.
  *
  * Cells stream in as the viewer moves (ce.Exterior.Radius cells each way) and out once they're
- * more than a cell beyond that. Weather and time of day are fixed for now.
+ * more than a cell beyond that.
+ *
+ * Sky: the worldspace's climate sets the sun's path and which weathers come up; the current weather's
+ * colours (sky dome, sunlight, fog, directional ambient) blend between its eight time-of-day slots.
+ * Whoever owns the clock (the game state) calls SetSky every frame.
  *
  * Beyond the loaded cells, the worldspace's distant LOD: pre-built terrain (.btr) and object (.bto)
  * chunks of 4, 8, 16 and 32 cells, in nested rings around the viewer. LOD materials hide themselves in
@@ -47,6 +54,16 @@ public:
 	ACECellActor* FindCellAt(const FVector& Location) const;
 	int32 NumLoadedCells() const { return Cells.Num(); }
 
+	/** Time of day (hours; any value, wraps at 24) and weather, Previous fading into Weather as Blend goes 0 -> 1. */
+	void SetSky(float Hour, const FFormKey& Weather, const FFormKey& Previous, float Blend);
+	/** A weather from the worldspace's climate, by chance (Random in [0, 1)); null if it has none. */
+	FFormKey PickWeather(float Random) const;
+	/** A weather by editor ID (the climate's, case-insensitive) or form key text ("Fallout4.esm:02B52A"); null if none. */
+	FFormKey FindWeather(const FString& Name);
+	const FClimate& GetClimate() const { return Climate; }
+	/** Editor ID of a weather (empty if it isn't one). */
+	FString GetWeatherName(const FFormKey& Weather);
+
 	/** Grid square (game units / 4096) of an Unreal-space position. */
 	static FIntPoint GridAt(const FVector& Location);
 
@@ -67,6 +84,10 @@ private:
 	void ContinueLod(double Deadline);
 	void SetCellLoaded(const FIntPoint& Grid, bool bLoaded);
 	void FlushLodMask();
+	/** Weather record, read and decoded on first use (null if it isn't a weather). */
+	const FWeather* GetWeather(const FFormKey& Weather);
+	/** Sun, sky dome, fog and ambient from the current time and weather. */
+	void ApplySky(const FVector& Camera);
 	FString LodPath(const FIntVector& Chunk, bool bObjects) const;
 	/** The object chunk drawn with a terrain chunk (a coarser one for the finest levels), or X = 0 for none. */
 	FIntVector LodObjectChunk(const FIntVector& Chunk) const;
@@ -110,8 +131,25 @@ private:
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UDirectionalLightComponent> Sun;
+	FClimate Climate;
+	TMap<FFormKey, TOptional<FWeather>> Weathers;
+	TMap<FFormKey, TOptional<FImageSpace>> ImageSpaces;
+	/** The weather's image space at the current hour (blended between its time slots). */
+	FImageSpace WeatherImageSpace(const FWeather& Weather);
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> FogMaterial;
+	float SkyHour = 10.f;
+	FFormKey SkyWeather;
+	FFormKey SkyPrevious;
+	float SkyBlend = 1.f;
+	double LastAmbientTime = -1.0;
+	FLinearColor LastAmbient[6];
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<USkyAtmosphereComponent> Atmosphere;
+	TObjectPtr<UStaticMeshComponent> SkyDome;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> SkyMaterial;
+	UPROPERTY(Transient)
+	TObjectPtr<UTextureCube> AmbientCube;
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USkyLightComponent> SkyLight;
 	UPROPERTY(VisibleAnywhere)

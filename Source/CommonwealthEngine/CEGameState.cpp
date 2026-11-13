@@ -7,6 +7,153 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
+#include "EngineUtils.h"
+#include "Misc/CommandLine.h"
+#include "HAL/IConsoleManager.h"
+
+static TAutoConsoleVariable<float> CVarWeatherChangeHours(TEXT("ce.Weather.ChangeHours"), 4.f,
+	TEXT("Game hours between weather changes (a new pick from the climate's list, by chance); 0 = never. The game's own timing isn't documented."));
+static TAutoConsoleVariable<float> CVarWeatherTransition(TEXT("ce.Weather.TransitionSeconds"), 30.f,
+	TEXT("Real seconds one weather takes to fade into the next."));
+
+ACEGameState::ACEGameState()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	WeatherRandom.GenerateNewSeed();
+}
+
+void ACEGameState::BeginPlay()
+{
+	Super::BeginPlay();
+	if (HasAuthority())
+	{
+		float Value;
+		if (FParse::Value(FCommandLine::Get(), TEXT("CEHour="), Value))
+		{
+			Sky.Hour = Value;
+		}
+		if (FParse::Value(FCommandLine::Get(), TEXT("CETimeScale="), Value))
+		{
+			Sky.TimeScale = FMath::Max(Value, 0.f);
+		}
+		FParse::Value(FCommandLine::Get(), TEXT("CEWeather="), PendingWeather);
+		Sky.SyncTime = GetServerWorldTimeSeconds();
+	}
+}
+
+float ACEGameState::GetGameHour() const
+{
+	return Sky.Hour + (float(GetServerWorldTimeSeconds()) - Sky.SyncTime) * Sky.TimeScale / 3600.f;
+}
+
+void ACEGameState::SetGameHour(float Hour)
+{
+	const float Now = GetGameHour();
+	const float Day = FMath::FloorToFloat(Now / 24.f) * 24.f;
+	Sky.Hour = Day + FMath::Fmod(FMath::Max(Hour, 0.f), 24.f);
+	Sky.SyncTime = GetServerWorldTimeSeconds();
+	Sky.WeatherHour = FMath::Min(Sky.WeatherHour, Sky.Hour);
+}
+
+void ACEGameState::SetTimeScale(float Scale)
+{
+	Sky.Hour = GetGameHour();
+	Sky.SyncTime = GetServerWorldTimeSeconds();
+	Sky.TimeScale = FMath::Max(Scale, 0.f);
+}
+
+ACEExteriorActor* ACEGameState::FindExterior() const
+{
+	if (!HasAuthority())
+	{
+		return ClientExterior;
+	}
+	for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It)
+	{
+		if (!It->GetWorldSpace().IsNull())
+		{
+			return *It;
+		}
+	}
+	return nullptr;
+}
+
+void ACEGameState::ChangeWeather(const FFormKey& Weather, bool bInstant)
+{
+	const FFormKey Current = Sky.Weather.ToFormKey();
+	Sky.PreviousWeather = bInstant || Current.IsNull() ? FCENetForm(Weather) : Sky.Weather;
+	Sky.Weather = FCENetForm(Weather);
+	Sky.WeatherStart = GetServerWorldTimeSeconds();
+	Sky.WeatherHour = GetGameHour();
+	if (ACEExteriorActor* Outside = FindExterior())
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("Weather: %s (%s)%s"), *Outside->GetWeatherName(Weather), *Weather.ToString(), bInstant ? TEXT("") : TEXT(", fading in"));
+	}
+}
+
+bool ACEGameState::ForceWeather(const FString& Name, bool bInstant, FString& OutMessage)
+{
+	ACEExteriorActor* Outside = FindExterior();
+	const FFormKey Weather = Outside ? Outside->FindWeather(Name) : FFormKey();
+	if (Weather.IsNull())
+	{
+		OutMessage = Outside ? FString::Printf(TEXT("No weather '%s' (use an editor ID from this climate or Plugin.esm:ID)"), *Name) : TEXT("Not outside");
+		return false;
+	}
+	ChangeWeather(Weather, bInstant);
+	OutMessage = DescribeSky();
+	return true;
+}
+
+FString ACEGameState::DescribeSky() const
+{
+	const float Hour = FMath::Fmod(GetGameHour(), 24.f);
+	ACEExteriorActor* Outside = FindExterior();
+	const FString Weather = Outside ? Outside->GetWeatherName(Sky.Weather.ToFormKey()) : FString();
+	const float Blend = CVarWeatherTransition.GetValueOnGameThread() > 0.f
+		? FMath::Clamp((float(GetServerWorldTimeSeconds()) - Sky.WeatherStart) / CVarWeatherTransition.GetValueOnGameThread(), 0.f, 1.f) : 1.f;
+	return FString::Printf(TEXT("%02d:%02d, weather %s%s, timescale %g"), int32(Hour), int32(FMath::Fmod(Hour, 1.f) * 60.f),
+		Weather.IsEmpty() ? TEXT("none") : *Weather, Blend < 1.f ? *FString::Printf(TEXT(" (fading in, %.0f%%)"), Blend * 100.f) : TEXT(""), Sky.TimeScale);
+}
+
+void ACEGameState::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	ACEExteriorActor* Outside = FindExterior();
+	if (!Outside)
+	{
+		return;
+	}
+	const float Hour = GetGameHour();
+	if (HasAuthority())
+	{
+		if (!PendingWeather.IsEmpty())
+		{
+			FString Message;
+			if (!ForceWeather(PendingWeather, true, Message))
+			{
+				UE_LOG(LogCommonwealth, Warning, TEXT("-CEWeather: %s"), *Message);
+			}
+			PendingWeather.Reset();
+		}
+		const float ChangeHours = CVarWeatherChangeHours.GetValueOnGameThread();
+		if (Sky.Weather.ToFormKey().IsNull() || (ChangeHours > 0.f && Hour - Sky.WeatherHour >= ChangeHours))
+		{
+			const FFormKey Next = Outside->PickWeather(WeatherRandom.FRand());
+			if (!Next.IsNull() && Next != Sky.Weather.ToFormKey())
+			{
+				ChangeWeather(Next, Sky.Weather.ToFormKey().IsNull());
+			}
+			else
+			{
+				Sky.WeatherHour = Hour; // same weather again: stays another spell
+			}
+		}
+	}
+	const float Transition = CVarWeatherTransition.GetValueOnGameThread();
+	const float Blend = Transition > 0.f ? (float(GetServerWorldTimeSeconds()) - Sky.WeatherStart) / Transition : 1.f;
+	Outside->SetSky(Hour, Sky.Weather.ToFormKey(), Sky.PreviousWeather.ToFormKey(), Blend);
+}
 
 void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
@@ -14,6 +161,7 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, Cell);
 	DOREPLIFETIME(ACEGameState, Doors);
 	DOREPLIFETIME(ACEGameState, Exterior);
+	DOREPLIFETIME(ACEGameState, Sky);
 }
 
 void ACEGameState::SetCell(const FFormKey& InCell)

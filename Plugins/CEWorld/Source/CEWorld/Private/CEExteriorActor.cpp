@@ -18,7 +18,10 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/PostProcessComponent.h"
-#include "Components/SkyAtmosphereComponent.h"
+#include "Engine/TextureCube.h"
+#include "UObject/ConstructorHelpers.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "EngineUtils.h"
 #include "Components/SkyLightComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -42,6 +45,16 @@ static TAutoConsoleVariable<int32> CVarLodObjectMinLevel(TEXT("ce.Lod.ObjectMinL
 	TEXT("Finest object LOD level drawn (4 or 8). Level-4 object chunks are very dense (about 190k triangles each with the usual LOD packs), ")
 	TEXT("so by default the nearest ring draws the level-8 objects instead."));
 
+static TAutoConsoleVariable<float> CVarSunTilt(TEXT("ce.Sky.SunTilt"), 30.f,
+	TEXT("Degrees the sun's midday position leans south of straight up (not in the game data; Boston's latitude would be about 42)."));
+static TAutoConsoleVariable<float> CVarSunLux(TEXT("ce.Sky.SunIntensity"), PI,
+	TEXT("Sun (and moon) intensity for a full-white weather sunlight colour (lux). Pi matches the game's scale (it doesn't divide by pi, Unreal does), ")
+	TEXT("which the weathers' image-space exposure ranges assume."));
+static TAutoConsoleVariable<float> CVarSkyBrightness(TEXT("ce.Sky.Brightness"), 1.f, TEXT("Sky dome brightness: weather sky colours times this."));
+static TAutoConsoleVariable<float> CVarSkyAmbient(TEXT("ce.Sky.AmbientScale"), 1.f, TEXT("Outdoor directional ambient (weather DALC colours) times this."));
+static TAutoConsoleVariable<float> CVarFogDensity(TEXT("ce.Sky.FogDensity"), 1.f, TEXT("Outdoor fog density scale: 1 = the weather's own fog distances, 2 = fog twice as thick, 0 = none."));
+static TAutoConsoleVariable<float> CVarFogBrightness(TEXT("ce.Sky.FogBrightness"), 1.f, TEXT("Outdoor fog colours (the weather's near and far fog colours) times this; keep near ce.Sky.Brightness so the horizon meets the sky."));
+
 namespace
 {
 	constexpr int32 LodMaskSize = 256; // cells across the mask: the Commonwealth spans about -64..64
@@ -56,27 +69,40 @@ ACEExteriorActor::ACEExteriorActor()
 	PrimaryActorTick.bCanEverTick = true;
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 
-	// A clear late-morning sky until weather and time of day are read from the game.
+	// Sun (or moon at night), sky, fog and ambient all follow the time of day and weather (ApplySky).
 	Sun = CreateDefaultSubobject<UDirectionalLightComponent>(TEXT("Sun"));
 	Sun->SetupAttachment(RootComponent);
 	Sun->SetMobility(EComponentMobility::Movable);
 	Sun->SetIntensity(8.f);
-	Sun->SetAtmosphereSunLight(true);
 	Sun->SetRelativeRotation(FRotator(-40.f, 135.f, 0.f));
 	Sun->SetCastShadows(true);
 	Sun->DynamicShadowDistanceMovableLight = 30000.f;
-	Atmosphere = CreateDefaultSubobject<USkyAtmosphereComponent>(TEXT("Atmosphere"));
-	Atmosphere->SetupAttachment(RootComponent);
 	SkyLight = CreateDefaultSubobject<USkyLightComponent>(TEXT("SkyLight"));
 	SkyLight->SetupAttachment(RootComponent);
 	SkyLight->SetMobility(EComponentMobility::Movable);
-	SkyLight->bRealTimeCapture = true;
+	SkyLight->SourceType = SLS_SpecifiedCubemap;
+	SkyLight->CubemapResolution = 16;
 	Fog = CreateDefaultSubobject<UExponentialHeightFogComponent>(TEXT("Fog"));
 	Fog->SetupAttachment(RootComponent);
-	// Light haze. Height fog thins with altitude above the actor (Unreal z = 0), and the Commonwealth's
-	// ground sits thousands of units up, so keep the falloff gentle.
 	Fog->SetFogDensity(0.002f);
-	Fog->SetFogHeightFalloff(0.01f);
+	Fog->SetFogHeightFalloff(0.002f);
+	// The sky: a sphere around the camera, coloured by the weather (M_CE_Sky).
+	SkyDome = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("SkyDome"));
+	SkyDome->SetupAttachment(RootComponent);
+	SkyDome->SetMobility(EComponentMobility::Movable);
+	SkyDome->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SkyDome->SetCastShadow(false);
+	SkyDome->bAffectDistanceFieldLighting = false;
+	SkyDome->SetAbsolute(true, true, true);
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	if (Sphere.Succeeded())
+	{
+		SkyDome->SetStaticMesh(Sphere.Object);
+	}
+	// 50 cm sphere -> 150 km: beyond the farthest LOD, and past the depth the fog material treats as "nothing drawn",
+	// so the sky keeps the weather's own colours.
+	SkyDome->SetWorldScale3D(FVector(300000.0));
+	Fog->SetVisibility(false); // distance fog is the game's formula, in M_CE_Fog (ApplySky)
 	PostProcess = CreateDefaultSubobject<UPostProcessComponent>(TEXT("PostProcess"));
 	PostProcess->SetupAttachment(RootComponent);
 	PostProcess->bUnbound = true;
@@ -127,6 +153,34 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 		FLinearColor(LodMaskOrigin, LodMaskOrigin, LodMaskSize, float(FFormDatabase::CellSize * CEWorld::UnitsToCm)));
 	Record.Read(CEData::MakeTag("DNAM"), 4, DefaultWaterHeight);
 	DefaultWaterType = Record.GetFormKey(CEData::MakeTag("NAM2"));
+	// CNAM: the climate (sun times, weathers).
+	{
+		FRecordData ClimateRecord;
+		FString ClimateError;
+		const FFormKey ClimateForm = Record.GetFormKey(CEData::MakeTag("CNAM"));
+		if (ClimateForm.IsNull() || !Data->GetDatabase().Read(ClimateForm, ClimateRecord, ClimateError) || !CEData::DecodeClimate(ClimateRecord, Climate))
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Worldspace %s: no climate (%s); default sun times, no weather"), *WorldName, *ClimateError);
+		}
+		FString List;
+		for (FClimate::FEntry& Entry : Climate.Weathers)
+		{
+			FRecordData GlobalRecord;
+			float Chance;
+			if (!Entry.Global.IsNull() && Data->GetDatabase().Read(Entry.Global, GlobalRecord, ClimateError) && CEData::DecodeGlobal(GlobalRecord, Chance))
+			{
+				Entry.Chance = FMath::RoundToInt32(Chance);
+			}
+			const FWeather* Weather = GetWeather(Entry.Weather);
+			List += FString::Printf(TEXT("%s%s %d%%"), List.IsEmpty() ? TEXT("") : TEXT(", "), Weather ? *Weather->EditorId : *Entry.Weather.ToString(), Entry.Chance);
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Climate %s: sunrise %.1f-%.1f, sunset %.1f-%.1f; weathers: %s"), *Climate.EditorId,
+			Climate.SunriseBegin, Climate.SunriseEnd, Climate.SunsetBegin, Climate.SunsetEnd, *List);
+		if (Climate.Weathers.Num() > 0)
+		{
+			SkyWeather = SkyPrevious = Climate.Weathers[0].Weather;
+		}
+	}
 	{
 		FWaterType Water;
 		FRecordData WaterRecord;
@@ -311,6 +365,7 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 	{
 		return;
 	}
+	ApplySky(Controller->PlayerCameraManager->GetCameraLocation());
 	const float HitchMs = CVarHitchLog.GetValueOnGameThread();
 	if (HitchMs > 0.f && DeltaSeconds * 1000.f > HitchMs && GetWorld()->GetTimeSeconds() > 2.0)
 	{
@@ -632,4 +687,255 @@ void ACEExteriorActor::FlushLodMask()
 		FMemory::Free(Data);
 		delete Regions;
 	});
+}
+
+const FWeather* ACEExteriorActor::GetWeather(const FFormKey& Form)
+{
+	if (Form.IsNull())
+	{
+		return nullptr;
+	}
+	if (const TOptional<FWeather>* Found = Weathers.Find(Form))
+	{
+		return Found->GetPtrOrNull();
+	}
+	TOptional<FWeather>& Entry = Weathers.Add(Form);
+	FString Error;
+	UCEWorldSubsystem* Subsystem = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	const TSharedPtr<const FCEGameData> Data = Subsystem->GetGameData(Error);
+	FRecordData Record;
+	FWeather Weather;
+	if (Data && Data->GetDatabase().Read(Form, Record, Error) && CEData::DecodeWeather(Record, Weather))
+	{
+		Entry = MoveTemp(Weather);
+	}
+	return Entry.GetPtrOrNull();
+}
+
+FImageSpace ACEExteriorActor::WeatherImageSpace(const FWeather& Weather)
+{
+	auto Get = [&](EWeatherTime Time) -> FImageSpace
+	{
+		const FFormKey Form = Weather.ImageSpaces[int32(Time)];
+		if (Form.IsNull())
+		{
+			return FImageSpace();
+		}
+		TOptional<FImageSpace>* Found = ImageSpaces.Find(Form);
+		if (!Found)
+		{
+			Found = &ImageSpaces.Add(Form);
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+			FRecordData Record;
+			FImageSpace Space;
+			if (Data && Data->GetDatabase().Read(Form, Record, Error) && CEData::DecodeImageSpace(Record, Space))
+			{
+				*Found = Space;
+				UE_LOG(LogCEWorld, Log, TEXT("Weather image space %s: exposure %.2f-%.2f, middle grey %.2f, adapt %.1f, brightness %.2f, contrast %.2f, saturation %.2f, bloom %.2f/%.2f, tint %.2f %s"),
+					*Space.EditorId, Space.ExposureMin, Space.ExposureMax, Space.MiddleGray, Space.EyeAdaptSpeed, Space.Brightness, Space.Contrast, Space.Saturation,
+					Space.BloomScale, Space.BloomThreshold, Space.TintAmount, *Space.Tint.ToString());
+			}
+		}
+		return Found->IsSet() ? Found->GetValue() : FImageSpace();
+	};
+	EWeatherTime A, B;
+	float T;
+	CEData::WeatherTimeBlend(Climate, SkyHour, A, B, T);
+	FImageSpace Out = Get(A);
+	if (T > 0.f && B != A)
+	{
+		const FImageSpace To = Get(B);
+		Out.EyeAdaptSpeed = FMath::Lerp(Out.EyeAdaptSpeed, To.EyeAdaptSpeed, T);
+		Out.ExposureMin = FMath::Lerp(Out.ExposureMin, To.ExposureMin, T);
+		Out.ExposureMax = FMath::Lerp(Out.ExposureMax, To.ExposureMax, T);
+		Out.MiddleGray = FMath::Lerp(Out.MiddleGray, To.MiddleGray, T);
+		Out.Saturation = FMath::Lerp(Out.Saturation, To.Saturation, T);
+		Out.Brightness = FMath::Lerp(Out.Brightness, To.Brightness, T);
+		Out.Contrast = FMath::Lerp(Out.Contrast, To.Contrast, T);
+		Out.TintAmount = FMath::Lerp(Out.TintAmount, To.TintAmount, T);
+		Out.Tint = FMath::Lerp(Out.Tint, To.Tint, T);
+		Out.BloomScale = FMath::Lerp(Out.BloomScale, To.BloomScale, T);
+		Out.BloomThreshold = FMath::Lerp(Out.BloomThreshold, To.BloomThreshold, T);
+	}
+	return Out;
+}
+
+FFormKey ACEExteriorActor::PickWeather(float Random) const
+{
+	const int32 Index = CEData::PickWeather(Climate, Random);
+	return Climate.Weathers.IsValidIndex(Index) ? Climate.Weathers[Index].Weather : FFormKey();
+}
+
+FString ACEExteriorActor::GetWeatherName(const FFormKey& Form)
+{
+	const FWeather* Weather = GetWeather(Form);
+	return Weather ? Weather->EditorId : FString();
+}
+
+FFormKey ACEExteriorActor::FindWeather(const FString& Name)
+{
+	for (const FClimate::FEntry& Entry : Climate.Weathers)
+	{
+		if (GetWeatherName(Entry.Weather).Equals(Name, ESearchCase::IgnoreCase))
+		{
+			return Entry.Weather;
+		}
+	}
+	FString Plugin, Id;
+	if (Name.Split(TEXT(":"), &Plugin, &Id))
+	{
+		const FFormKey Form(FName(*Plugin), uint32(FCString::Strtoui64(*Id, nullptr, 16)) & 0xFFFFFF);
+		if (GetWeather(Form))
+		{
+			return Form;
+		}
+	}
+	return FFormKey();
+}
+
+void ACEExteriorActor::SetSky(float Hour, const FFormKey& Weather, const FFormKey& Previous, float Blend)
+{
+	SkyHour = Hour;
+	SkyWeather = Weather;
+	SkyPrevious = Previous.IsNull() ? Weather : Previous;
+	SkyBlend = FMath::Clamp(Blend, 0.f, 1.f);
+}
+
+void ACEExteriorActor::ApplySky(const FVector& Camera)
+{
+	const FWeather* Current = GetWeather(SkyWeather);
+	const FWeather* Previous = GetWeather(SkyPrevious);
+	if (!Current)
+	{
+		return; // no weather data: the constructor's fixed sun and haze stay
+	}
+	FWeatherSample Sample = CEData::SampleWeather(*Current, Climate, SkyHour);
+	if (Previous && Previous != Current && SkyBlend < 1.f)
+	{
+		Sample = FWeatherSample::Lerp(CEData::SampleWeather(*Previous, Climate, SkyHour), Sample, SkyBlend);
+	}
+	auto Color = [&](EWeatherColor C) { return Sample.Colors[int32(C)]; };
+
+	// Sun by day; by night the same light comes from the opposite side of the sky (the moon), coloured by the
+	// weather's sunlight colour for the night. It fades out right at the horizon so the swap isn't seen.
+	const FVector3f SunGame = CEData::SunDirection(Climate, SkyHour, CVarSunTilt.GetValueOnGameThread());
+	const FVector3f LightGame = SunGame.Z >= 0.f ? SunGame : -SunGame;
+	const FVector LightDir = FVector(CEWorld::ToUnrealDirection(LightGame));
+	Sun->SetWorldRotation((-LightDir).Rotation());
+	const FLinearColor Sunlight = Color(EWeatherColor::Sunlight);
+	const float SunPeak = FMath::Max3(Sunlight.R, Sunlight.G, Sunlight.B);
+	const float HorizonFade = FMath::SmoothStep(0.f, 0.04f, FMath::Abs(LightGame.Z));
+	Sun->SetLightColor(SunPeak > 0.f ? Sunlight / SunPeak : FLinearColor::White, false);
+	Sun->SetIntensity(CVarSunLux.GetValueOnGameThread() * SunPeak * HorizonFade);
+
+	// Sky dome, centred on the camera.
+	SkyDome->SetWorldLocation(Camera);
+	if (!SkyMaterial && SkyDome->GetStaticMesh())
+	{
+		if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Sky.M_CE_Sky")))
+		{
+			SkyMaterial = UMaterialInstanceDynamic::Create(Base, this);
+			SkyDome->SetMaterial(0, SkyMaterial);
+		}
+		else
+		{
+			UE_LOG(LogCEWorld, Error, TEXT("Base material M_CE_Sky missing - run Scripts\\CreateMaterials.ps1"));
+			SkyDome->SetVisibility(false);
+		}
+	}
+	if (SkyMaterial)
+	{
+		const float Bright = CVarSkyBrightness.GetValueOnGameThread();
+		SkyMaterial->SetVectorParameterValue(TEXT("SkyUpper"), Color(EWeatherColor::SkyUpper) * Bright);
+		SkyMaterial->SetVectorParameterValue(TEXT("SkyLower"), Color(EWeatherColor::SkyLower) * Bright);
+		SkyMaterial->SetVectorParameterValue(TEXT("Horizon"), Color(EWeatherColor::Horizon) * Bright);
+		SkyMaterial->SetVectorParameterValue(TEXT("SunColor"), Color(EWeatherColor::Sun) * Bright);
+		SkyMaterial->SetVectorParameterValue(TEXT("SunGlare"), Color(EWeatherColor::SunGlare) * Bright);
+		SkyMaterial->SetVectorParameterValue(TEXT("StarColor"), Color(EWeatherColor::Stars) * Bright);
+		SkyMaterial->SetVectorParameterValue(TEXT("SunDir"), FLinearColor(FVector(CEWorld::ToUnrealDirection(SunGame))));
+		SkyMaterial->SetScalarParameterValue(TEXT("Night"), Sample.Night);
+	}
+
+	// Distance fog, the game's formula (as indoors): amount = max * ((depth - near) / (far - near)) ^ power,
+	// colour from the weather's near fog colour to its far one.
+	FPostProcessSettings& Post = PostProcess->Settings;
+	if (!FogMaterial)
+	{
+		if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Fog.M_CE_Fog")))
+		{
+			FogMaterial = UMaterialInstanceDynamic::Create(Base, this);
+			Post.WeightedBlendables.Array.Add(FWeightedBlendable(1.f, FogMaterial));
+		}
+	}
+	if (FogMaterial)
+	{
+		const float FogScale = CVarFogDensity.GetValueOnGameThread();
+		const float FogBright = CVarFogBrightness.GetValueOnGameThread();
+		const float Near = Sample.Fog.Near * CEWorld::UnitsToCm;
+		FogMaterial->SetScalarParameterValue(TEXT("FogNear"), Near);
+		FogMaterial->SetScalarParameterValue(TEXT("FogFar"), FMath::Max(Near + 100.f, float(Sample.Fog.Far * CEWorld::UnitsToCm) / FMath::Max(FogScale, 0.01f)));
+		FogMaterial->SetScalarParameterValue(TEXT("FogPower"), FMath::Max(Sample.Fog.Power, 0.01f));
+		FogMaterial->SetScalarParameterValue(TEXT("FogMax"), FogScale > 0.f ? FMath::Clamp(Sample.Fog.Max, 0.f, 1.f) : 0.f);
+		FogMaterial->SetVectorParameterValue(TEXT("FogNearColor"), Color(EWeatherColor::FogNear) * FogBright);
+		FogMaterial->SetVectorParameterValue(TEXT("FogFarColor"), Color(EWeatherColor::FogFar) * FogBright);
+	}
+
+	// Eye adaptation and grading: the weather's image spaces for this time of day.
+	{
+		FImageSpace Space = WeatherImageSpace(*Current);
+		if (Previous && Previous != Current && SkyBlend < 1.f)
+		{
+			const FImageSpace From = WeatherImageSpace(*Previous);
+			const float T = SkyBlend;
+			Space.EyeAdaptSpeed = FMath::Lerp(From.EyeAdaptSpeed, Space.EyeAdaptSpeed, T);
+			Space.ExposureMin = FMath::Lerp(From.ExposureMin, Space.ExposureMin, T);
+			Space.ExposureMax = FMath::Lerp(From.ExposureMax, Space.ExposureMax, T);
+			Space.MiddleGray = FMath::Lerp(From.MiddleGray, Space.MiddleGray, T);
+			Space.Saturation = FMath::Lerp(From.Saturation, Space.Saturation, T);
+			Space.Brightness = FMath::Lerp(From.Brightness, Space.Brightness, T);
+			Space.Contrast = FMath::Lerp(From.Contrast, Space.Contrast, T);
+			Space.TintAmount = FMath::Lerp(From.TintAmount, Space.TintAmount, T);
+			Space.Tint = FMath::Lerp(From.Tint, Space.Tint, T);
+			Space.BloomScale = FMath::Lerp(From.BloomScale, Space.BloomScale, T);
+			Space.BloomThreshold = FMath::Lerp(From.BloomThreshold, Space.BloomThreshold, T);
+		}
+		ACECellActor::ApplyImageSpace(Post, Space);
+	}
+
+	// Directional ambient: a 6-face cubemap of the weather's DALC colours (as indoors), rebuilt when it changes.
+	const float AmbientScale = CVarSkyAmbient.GetValueOnGameThread();
+	FLinearColor Faces[6];
+	bool bChanged = !AmbientCube;
+	for (int32 Face = 0; Face < 6; ++Face)
+	{
+		Faces[CEWorld::ToUnrealFace(Face)] = Sample.DirectionalAmbient[Face] * AmbientScale;
+	}
+	for (int32 Face = 0; Face < 6 && !bChanged; ++Face)
+	{
+		bChanged = !Faces[Face].Equals(LastAmbient[Face], 0.002f);
+	}
+	const double Now = FPlatformTime::Seconds();
+	if (bChanged && Now - LastAmbientTime > 0.5)
+	{
+		LastAmbientTime = Now;
+		FMemory::Memcpy(LastAmbient, Faces, sizeof(Faces));
+		constexpr int32 Size = 4;
+		AmbientCube = UTextureCube::CreateTransient(Size, Size, PF_FloatRGBA, MakeUniqueObjectName(GetTransientPackage(), UTextureCube::StaticClass(), TEXT("SkyAmbient")));
+		FTexture2DMipMap& Mip = AmbientCube->GetPlatformData()->Mips[0];
+		FFloat16Color* Texels = static_cast<FFloat16Color*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
+		for (int32 Face = 0; Face < 6; ++Face)
+		{
+			for (int32 i = 0; i < Size * Size; ++i)
+			{
+				Texels[Face * Size * Size + i] = FFloat16Color(Faces[Face]);
+			}
+		}
+		Mip.BulkData.Unlock();
+		AmbientCube->SRGB = false;
+		AmbientCube->UpdateResource();
+		SkyLight->SetCubemap(AmbientCube);
+		SkyLight->SetIntensity(1.f);
+		SkyLight->RecaptureSky();
+	}
 }
