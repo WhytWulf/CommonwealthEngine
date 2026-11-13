@@ -119,6 +119,19 @@ struct CEDATA_API FWaterType
 	FColor ShallowColor = FColor(57, 54, 34);
 	FColor DeepColor = FColor(47, 48, 41);
 	FColor ReflectionColor = FColor(84, 78, 56);
+	/**
+	 * DNAM fog: how deep (game units) the water's fog reaches; we read it as the distance the bottom fades out over
+	 * (ocean 3007, Sanctuary's creek 471, murky and marsh water 250-300, troughs 18-36). Our reading, not documented.
+	 */
+	float FogDepth = 8192.f;
+	/** Opacity at the surface and at full fog depth (0 = clear). Most types are clear at the surface (0) and opaque deep (1). */
+	float ShallowAlpha = 0.f;
+	float DeepAlpha = 1.f;
+	/** Fog seen from below the surface: colour, strength and the game's near and far distances (game units; near is often negative). */
+	FColor UnderwaterColor = FColor(84, 78, 56);
+	float UnderwaterFogAmount = 1.f;
+	float UnderwaterFogNear = 0.f;
+	float UnderwaterFogFar = 1000.f;
 	/** Normal maps of the three noise layers (NAM2-4), normalised data paths. */
 	FString NoiseTextures[3];
 	/** NAM0 "linear velocity" (xEdit): which way and how fast the water flows, game axes. River types point along
@@ -222,6 +235,13 @@ namespace CEData
 	/** LGTM: same values as a cell's XCLL (no inherit flags). */
 	CEDATA_API bool DecodeLightingTemplate(const FRecordData& Record, FCellLighting& Out);
 	CEDATA_API bool DecodeWaterType(const FRecordData& Record, FWaterType& Out);
+	/**
+	 * Light lost per metre through a water type (single-layer water extinction): 95% of the view of the bottom
+	 * is gone at the type's fog depth, times Clarity.
+	 */
+	CEDATA_API float WaterExtinctionPerMeter(const FWaterType& Type, float Clarity = 1.f);
+	/** How much the underwater fog hides something Distance game units away (0..1): the game's near/far fog, times its amount. */
+	CEDATA_API float UnderwaterFog(const FWaterType& Type, float Distance);
 	CEDATA_API bool DecodeImageSpace(const FRecordData& Record, FImageSpace& Out);
 
 	/** The cell's lighting with every group whose inherit flag is set taken from the template. */

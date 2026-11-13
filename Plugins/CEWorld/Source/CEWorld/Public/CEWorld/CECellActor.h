@@ -151,8 +151,11 @@ private:
 	/** Water depth at each land point (game units) and the cell's south-west corner (game units), for HasWaterAt. */
 	TArray<float> WaterDepths;
 	FVector2f WaterOrigin = FVector2f::ZeroVector;
+	FWaterType WaterType;
 public:
 	const TOptional<double>& GetWaterHeight() const { return WaterHeightCm; }
+	/** The cell water's type (colours, fog, flow); meaningful when GetWaterHeight is set. */
+	const FWaterType& GetWaterType() const { return WaterType; }
 	/** Whether the cell's water covers this world XY (not a dry quad). */
 	bool HasWaterAt(const FVector& Location) const;
 private:

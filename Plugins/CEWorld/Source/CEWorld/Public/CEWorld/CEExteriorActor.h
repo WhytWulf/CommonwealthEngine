@@ -148,6 +148,10 @@ private:
 	FImageSpace WeatherImageSpace(const FWeather& Weather);
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> FogMaterial;
+	/** The underwater fog (M_CE_Underwater), weighted 1 while the camera is below a cell's water surface. */
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> UnderwaterMaterial;
+	bool bUnderwater = false;
 	/** Sky textures (cloud layers) asked for, and their loads in flight. */
 	TSet<FString> SkyTexturesRequested;
 	TArray<FLodLoad> SkyLoads;

@@ -718,6 +718,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Water->RegisterComponent();
 			WaterHeightCm = Water->GetComponentLocation().Z;
 			WaterDepths = Depths;
+			WaterType = Prep.Water;
 			WaterOrigin = FVector2f(Grid.X * FFormDatabase::CellSize, Grid.Y * FFormDatabase::CellSize);
 		}
 	}

@@ -512,6 +512,27 @@ def make_fog():
     save(m)
 
 
+# Underwater: the water type's underwater fog (the game's near/far formula, times its amount) over the scene, while
+# the camera is below a water surface.
+UNDERWATER = """float f = saturate((SceneDepth - Near) / max(Far - Near, 1.0)) * Amount;
+return lerp(Scene.rgb, Color, f);"""
+
+
+def make_underwater():
+    m = fresh('M_CE_Underwater', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('material_domain', unreal.MaterialDomain.MD_POST_PROCESS)
+    m.set_editor_property('blendable_location', unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_DOF)
+    node = custom(m, -300, 0, UNDERWATER, ['Scene', 'SceneDepth', 'Near', 'Far', 'Amount', 'Color'])
+    link(expr(m, unreal.MaterialExpressionSceneTexture, -700, -200, scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0), 'Color', node, 'Scene')
+    link(expr(m, unreal.MaterialExpressionSceneDepth, -700, -50), '', node, 'SceneDepth')
+    for i, (param, default) in enumerate([('Near', 0.0), ('Far', 1500.0), ('Amount', 1.0)]):
+        link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 50 + 80 * i, parameter_name=param, default_value=default), '', node, param)
+    link(expr(m, unreal.MaterialExpressionVectorParameter, -700, 350, parameter_name='Color', default_value=unreal.LinearColor(0.05, 0.06, 0.05, 1)), '', node, 'Color')
+    MEL.connect_material_property(node, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.recompile_material(m)
+    save(m)
+
+
 B = unreal.BlendMode
 LANDSCAPE_LAYERS = 7
 # Layers are weighted by their opacity and the base fills what's left; normalised where layers add up past 1.
@@ -568,7 +589,8 @@ WATER_UV = """float2 uv = WorldXY * TileScale;
 return float4(uv + Time * Scroll, uv * 0.37 + Time * float2(-Scroll.y, Scroll.x) * 0.6);"""
 WATER_NORMAL = """float2 d = N1.xy + N2.xy; // normal-map samples arrive unpacked (-1..1)
 return normalize(float3(d * Strength, 1));"""
-WATER_ABSORB = """return -log(max(Deep, 0.02)) * Scale;"""
+# Single-layer water optics: albedo (rgb) from the deep colour, total extinction per metre (w).
+WATER_OPTICS = """return float4(saturate(Deep * Scatter), Extinction);"""
 
 # Waves: four Gerstner waves in fixed world directions (so a weather change doesn't swing them round), height from the
 # wind strength (MPC Wind.z) and calmed towards the shore by the water depth baked into TexCoord1.x (cm). Absolute
@@ -756,14 +778,20 @@ def make_water(name='M_CE_Water', lod=False):
         MEL.connect_material_property(rough, '', unreal.MaterialProperty.MP_ROUGHNESS)
         MEL.connect_material_property(foam, '', unreal.MaterialProperty.MP_OPACITY)
     out = expr(m, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, 0, 600)
-    shallow = expr(m, unreal.MaterialExpressionVectorParameter, -700, 600, parameter_name='ShallowColor', default_value=unreal.LinearColor(0.04, 0.035, 0.016, 1))
-    scatter = expr(m, unreal.MaterialExpressionMultiply, -400, 600)
-    link(shallow, '', scatter, 'A')
-    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 750, parameter_name='ScatterScale', default_value=0.5), '', scatter, 'B')
+    # Optics from the water type: Extinction (per metre, from its fog depth: the bottom fades out over it), the deep
+    # colour as the water's own colour (albedo, so dark types stay dark), and SurfaceOpacity (its shallow alpha) clouding
+    # even shallow water.
     deep = expr(m, unreal.MaterialExpressionVectorParameter, -700, 850, parameter_name='DeepColor', default_value=unreal.LinearColor(0.028, 0.03, 0.022, 1))
-    absorb = custom(m, -400, 850, WATER_ABSORB, ['Deep', 'Scale'])
-    link(deep, '', absorb, 'Deep')
-    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 1000, parameter_name='AbsorbScale', default_value=0.3), '', absorb, 'Scale')
+    optics = custom(m, -400, 700, WATER_OPTICS, ['Deep', 'Scatter', 'Extinction'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    link(deep, '', optics, 'Deep')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 750, parameter_name='ScatterScale', default_value=2.0), '', optics, 'Scatter')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 1000, parameter_name='Extinction', default_value=0.5), '', optics, 'Extinction')
+    scatter = custom(m, -150, 650, 'return O.w * O.rgb;', ['O'])
+    absorb = custom(m, -150, 750, 'return O.w * (1.0 - O.rgb);', ['O'])
+    link(optics, '', scatter, 'O')
+    link(optics, '', absorb, 'O')
+    behind = custom(m, -150, 850, 'return 1.0 - saturate(A);', ['A'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -400, 900, parameter_name='SurfaceOpacity', default_value=0.0), '', behind, 'A')
     pins = MEL.get_material_expression_input_names(out) if hasattr(MEL, 'get_material_expression_input_names') else []
     unreal.log('CreateMaterials: water output pins %s' % (pins,))
     def pin(*names):
@@ -773,6 +801,7 @@ def make_water(name='M_CE_Water', lod=False):
         return names[0]
     link(scatter, '', out, pin('Scattering Coefficients', 'ScatteringCoefficients'))
     link(absorb, '', out, pin('Absorption Coefficients', 'AbsorptionCoefficients'))
+    link(behind, '', out, pin('ColorScaleBehindWater', 'Color Scale Behind Water'))
     MEL.layout_material_expressions(m)
     MEL.recompile_material(m)
     save(m)
@@ -894,6 +923,7 @@ make_effect('M_CE_EffectAdditiveTwoSided', True, True)
 make_refraction('M_CE_Refraction', False)
 make_refraction('M_CE_RefractionTwoSided', True)
 make_fog()
+make_underwater()
 make_landscape()
 make_water()
 make_water('M_CE_LodWater', lod=True)

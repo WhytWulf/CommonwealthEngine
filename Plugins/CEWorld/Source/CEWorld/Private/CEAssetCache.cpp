@@ -1146,8 +1146,8 @@ static TAutoConsoleVariable<float> CVarWaterScrollScale(TEXT("ce.Water.ScrollSca
 
 static TAutoConsoleVariable<float> CVarWaterScatter(TEXT("ce.Water.Scatter"), 2.f,
 	TEXT("How strongly water scatters its shallow colour back (murkiness). Tuned by eye against the game."));
-static TAutoConsoleVariable<float> CVarWaterAbsorb(TEXT("ce.Water.Absorb"), 0.3f,
-	TEXT("How fast light fades with depth, from the water type's deep colour. Tuned by eye."));
+static TAutoConsoleVariable<float> CVarWaterClarity(TEXT("ce.Water.Clarity"), 1.f,
+	TEXT("Scales how far you see into water: 1 = the bottom fades out over the water type's fog depth. Applies to newly made water materials."));
 
 UMaterialInterface* UCEAssetCache::GetSplineMaterial(const FString& Diffuse, const FString& Normal)
 {
@@ -1186,13 +1186,14 @@ UMaterialInterface* UCEAssetCache::GetWaterMaterial(const FWaterType& Type, bool
 		return WaterMaterials.Add(Key, UMaterial::GetDefaultMaterial(MD_Surface));
 	}
 	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Base, this);
-	Material->SetVectorParameterValue(TEXT("ShallowColor"), FLinearColor::FromSRGBColor(Type.ShallowColor));
 	Material->SetVectorParameterValue(TEXT("DeepColor"), FLinearColor::FromSRGBColor(Type.DeepColor));
 	const float Scroll = CVarWaterScrollScale.GetValueOnGameThread();
 	// Game X east, Y north; Unreal world Y is south.
 	Material->SetVectorParameterValue(TEXT("Scroll"), FLinearColor(Type.Scroll.X * Scroll, -Type.Scroll.Y * Scroll, 0, 0));
 	Material->SetScalarParameterValue(TEXT("ScatterScale"), CVarWaterScatter.GetValueOnGameThread());
-	Material->SetScalarParameterValue(TEXT("AbsorbScale"), CVarWaterAbsorb.GetValueOnGameThread());
+	// The bottom fades out over the type's fog depth; its shallow alpha clouds even shallow water.
+	Material->SetScalarParameterValue(TEXT("Extinction"), CEData::WaterExtinctionPerMeter(Type, CVarWaterClarity.GetValueOnGameThread()));
+	Material->SetScalarParameterValue(TEXT("SurfaceOpacity"), Type.ShallowAlpha);
 	Material->SetScalarParameterValue(TEXT("TileScale"), 1.f / FMath::Max(1.f, CVarWaterTileCm.GetValueOnGameThread()));
 	if (UTexture2D* Noise = FindTexture(Type.NoiseTextures[0]))
 	{

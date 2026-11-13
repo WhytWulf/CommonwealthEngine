@@ -170,10 +170,19 @@ bool CEData::DecodeWaterType(const FRecordData& R, FWaterType& Out)
 			C = FColor(Rgb[0], Rgb[1], Rgb[2]);
 		}
 	};
-	// DNAM: fog near plane (float), then shallow and deep colour (RGBA bytes); reflection colour at 36.
+	// DNAM (xEdit): fog depth, shallow and deep colour (RGBA bytes), colour ranges, shallow and deep alpha, alpha
+	// ranges, underwater colour, fog amount, near, far; physical properties; reflection colour at 96.
+	constexpr uint32 DNAM = MakeTag("DNAM");
+	R.Read(DNAM, 0, Out.FogDepth);
 	Color(4, Out.ShallowColor);
 	Color(8, Out.DeepColor);
-	Color(36, Out.ReflectionColor);
+	R.Read(DNAM, 20, Out.ShallowAlpha);
+	R.Read(DNAM, 24, Out.DeepAlpha);
+	Color(36, Out.UnderwaterColor);
+	R.Read(DNAM, 40, Out.UnderwaterFogAmount);
+	R.Read(DNAM, 44, Out.UnderwaterFogNear);
+	R.Read(DNAM, 48, Out.UnderwaterFogFar);
+	Color(96, Out.ReflectionColor);
 	const uint32 Noise[3] = { MakeTag("NAM2"), MakeTag("NAM3"), MakeTag("NAM4") };
 	for (int32 i = 0; i < 3; ++i)
 	{
@@ -793,4 +802,17 @@ TArray<FString> CEData::GetArchiveLoadList(TConstArrayView<FString> IniContents,
 		Add(Base + TEXT(" - Textures.ba2"));
 	}
 	return Result;
+}
+
+float CEData::WaterExtinctionPerMeter(const FWaterType& Type, float Clarity)
+{
+	// exp(-3) ~ 5% left. Game units are 1.428 cm.
+	const float Meters = FMath::Max(Type.FogDepth, 1.f) * 0.01428f * FMath::Max(Clarity, 0.01f);
+	return 3.f / Meters;
+}
+
+float CEData::UnderwaterFog(const FWaterType& Type, float Distance)
+{
+	const float Range = FMath::Max(Type.UnderwaterFogFar - Type.UnderwaterFogNear, 1.f);
+	return FMath::Clamp((Distance - Type.UnderwaterFogNear) / Range, 0.f, 1.f) * FMath::Clamp(Type.UnderwaterFogAmount, 0.f, 1.f);
 }

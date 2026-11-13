@@ -244,6 +244,55 @@ bool FCEWaterActivatorTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEWaterTypeTest, "CommonwealthEngine.Data.Records.WaterType", RenderRecordTests::RenderTestFlags)
+bool FCEWaterTypeTest::RunTest(const FString&)
+{
+	// DNAM laid out as xEdit's FO4 Visual Data (values from ExtCreekSanctuaryWater).
+	TArray<uint8> Dnam;
+	Dnam.SetNumZeroed(100);
+	auto F = [&Dnam](int32 Offset, float V) { FMemory::Memcpy(Dnam.GetData() + Offset, &V, 4); };
+	auto C = [&Dnam](int32 Offset, uint8 R, uint8 G, uint8 B) { Dnam[Offset] = R; Dnam[Offset + 1] = G; Dnam[Offset + 2] = B; };
+	F(0, 471.f);
+	C(4, 57, 54, 34);
+	C(8, 47, 48, 41);
+	F(20, 0.f);
+	F(24, 1.f);
+	C(36, 84, 78, 56);
+	F(40, 1.f);
+	F(44, -6000.f);
+	F(48, 1600.f);
+	C(96, 10, 20, 30);
+	FRecordData R;
+	R.Type = CEData::MakeTag("WATR");
+	FRecordData::FField Field;
+	Field.Tag = CEData::MakeTag("DNAM");
+	Field.Size = Dnam.Num();
+	R.Fields.Add(Field);
+	R.Data = Dnam;
+	FWaterType Type;
+	TestTrue(TEXT("decode"), CEData::DecodeWaterType(R, Type));
+	TestEqual(TEXT("fog depth"), Type.FogDepth, 471.f);
+	TestTrue(TEXT("deep colour"), Type.DeepColor == FColor(47, 48, 41));
+	TestEqual(TEXT("deep alpha"), Type.DeepAlpha, 1.f);
+	TestTrue(TEXT("underwater colour"), Type.UnderwaterColor == FColor(84, 78, 56));
+	TestEqual(TEXT("underwater near"), Type.UnderwaterFogNear, -6000.f);
+	TestEqual(TEXT("underwater far"), Type.UnderwaterFogFar, 1600.f);
+	TestTrue(TEXT("reflection colour"), Type.ReflectionColor == FColor(10, 20, 30));
+
+	// Clarity: 95% of the bottom gone at the fog depth.
+	const float Meters = 471.f * 0.01428f;
+	TestEqual(TEXT("5% left at fog depth"), FMath::Exp(-CEData::WaterExtinctionPerMeter(Type) * Meters), 0.0498f, 0.001f);
+	FWaterType Murky = Type;
+	Murky.FogDepth = 290.f;
+	TestTrue(TEXT("murkier water hides the bottom sooner"), CEData::WaterExtinctionPerMeter(Murky) > CEData::WaterExtinctionPerMeter(Type));
+
+	// Underwater fog: the game's near/far (near behind the eye already tints what's close).
+	TestEqual(TEXT("fog at the eye"), CEData::UnderwaterFog(Type, 0.f), 6000.f / 7600.f, 0.001f);
+	TestEqual(TEXT("fog at far"), CEData::UnderwaterFog(Type, 1600.f), 1.f);
+	TestEqual(TEXT("fog past far"), CEData::UnderwaterFog(Type, 5000.f), 1.f);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERenderDecodeTest, "CommonwealthEngine.Data.Records.DecodeCell", RenderRecordTests::RenderTestFlags)
 bool FCERenderDecodeTest::RunTest(const FString&)
 {
