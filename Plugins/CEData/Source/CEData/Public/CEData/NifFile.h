@@ -176,6 +176,12 @@ struct CEDATA_API FNifMesh
 	int32 NumEffectShapes = 0;
 	/** Has a Havok collision object: only those meshes are solid in the game (grass and most plants aren't). */
 	bool bHasCollision = false;
+	/** Collision layers of the Havok bodies found (Fallout 4 layer numbers, e.g. 1 static, 15 non-collidable). */
+	TArray<uint8> CollisionLayers;
+	/** Whether a walking character bumps into this mesh: it has collision, on at least one layer that blocks characters. */
+	bool BlocksCharacters() const;
+	/** Layers characters pass through: water, trigger, non-collidable, cloud trap, portal, small debris, acoustic space, projectile zone, gas trap, shell casing. */
+	static bool IsLayerPassable(uint8 Layer);
 };
 
 namespace CEData

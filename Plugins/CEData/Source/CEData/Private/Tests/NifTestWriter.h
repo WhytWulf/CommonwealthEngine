@@ -245,6 +245,29 @@ namespace CEDataTest
 			return AddBlock(TEXT("NiAlphaProperty"), MoveTemp(B));
 		}
 
+		/** A bhkPhysicsSystem whose Havok data holds one body description per collision filter (layer in the low 7 bits). */
+		int32 PhysicsSystem(const TArray<uint32>& Filters)
+		{
+			TArray<uint8> Havok;
+			Havok.AddZeroed(16); // stand-in for the packfile header
+			for (const uint32 Filter : Filters)
+			{
+				Put<uint32>(Havok, 0);           // shape pointer (low half)
+				Put<uint32>(Havok, 0);           // shape pointer (high half)
+				Put<uint32>(Havok, 0x7FFFFFFF);  // reserved body id: invalid
+				Put<uint32>(Havok, 0x7FFFFFFF);  // motion id
+				Put<uint8>(Havok, 0xFF);         // quality
+				Put<uint8>(Havok, 0);            // padding
+				Put<uint16>(Havok, 0);           // material
+				Put<uint32>(Havok, Filter);      // collision filter info
+				Havok.AddZeroed(8);
+			}
+			TArray<uint8> B;
+			Put<uint32>(B, uint32(Havok.Num()));
+			B.Append(Havok);
+			return AddBlock(TEXT("bhkPhysicsSystem"), MoveTemp(B));
+		}
+
 		int32 Opaque(const TCHAR* Type, int32 Size)
 		{
 			TArray<uint8> B;

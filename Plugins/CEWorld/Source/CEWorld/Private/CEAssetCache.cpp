@@ -82,6 +82,10 @@ namespace
 
 	TAutoConsoleVariable<bool> CVarLogSurfaces(TEXT("ce.LogSurfaces"), false,
 		TEXT("Log every mesh shape's material file, textures and blend flags as meshes load."));
+	TAutoConsoleVariable<bool> CVarFoliageNotSolid(TEXT("ce.FoliageNotSolid"), true,
+		TEXT("Alpha-tested grass, plant, vine and leaf shapes inside otherwise solid meshes get no collision (the game's Havok shapes leave them out)."));
+	TAutoConsoleVariable<bool> CVarLogCollision(TEXT("ce.LogCollision"), false,
+		TEXT("Logs each mesh's Havok collision layers and whether it's solid to the player."));
 	TAutoConsoleVariable<bool> CVarEffects(TEXT("ce.Effects"), true,
 		TEXT("Draw effect surfaces (glow cards, light cones, FX). Applies to newly loaded meshes."));
 	TAutoConsoleVariable<float> CVarEffectBrightness(TEXT("ce.EffectBrightness"), 1.f,
@@ -95,7 +99,7 @@ namespace
 	TAutoConsoleVariable<bool> CVarNoNormalMaps(TEXT("ce.NoNormalMaps"), false,
 		TEXT("Debug: don't apply normal maps (applies to materials created after it is set)."));
 	TAutoConsoleVariable<bool> CVarCollisionNeedsHavok(TEXT("ce.CollisionNeedsHavok"), true,
-		TEXT("Only meshes with a Havok collision object in their NIF are solid, as in the game (plants and grass aren't). 0 = everything solid."));
+		TEXT("Only meshes with Havok collision on a layer that blocks characters are solid, as in the game (grass and plants aren't). 0 = everything solid."));
 	TAutoConsoleVariable<bool> CVarCollision(TEXT("ce.Collision"), true,
 		TEXT("Give level meshes collision, cooked from their solid surfaces (not effects, decals or see-through surfaces). Applies to meshes built after it changes."));
 	TAutoConsoleVariable<bool> CVarRefraction(TEXT("ce.Refraction"), true,
@@ -111,6 +115,8 @@ namespace
 		/** The NIF shape behind each material slot, and whether the slot is solid. */
 		TArray<int32> Shapes;
 		TArray<bool> SlotCollides;
+		/** Alpha-tested foliage slots (not solid unless the mesh is nothing else). */
+		TArray<bool> SlotFoliage;
 		/** Shape counters only. */
 		FCEAssetLoadStats Counts;
 	};
@@ -398,6 +404,15 @@ UMaterialInterface* UCEAssetCache::GetBaseMaterial(EVariant Variant)
 	return BaseMaterials[int32(Variant)];
 }
 
+/** Grass, plants, vines and tree foliage, by material or texture path. */
+static bool IsFoliagePath(const FString& Path)
+{
+	FString P = Path.ToLower();
+	P.ReplaceCharInline(TEXT('\\'), TEXT('/'));
+	return P.Contains(TEXT("landscape/grass")) || P.Contains(TEXT("landscape/plants")) || P.Contains(TEXT("landscape/trees"))
+		|| P.Contains(TEXT("grass")) || P.Contains(TEXT("vine")) || P.Contains(TEXT("leaves")) || P.Contains(TEXT("ivy"));
+}
+
 /** A mesh's static shapes (Part = INDEX_NONE) or one moving part as a mesh description; any thread. */
 static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces, int32 Part, FPreparedGroup& Out)
 {
@@ -465,7 +480,10 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 		Out.Shapes.Add(s);
 		{
 			const FSurface& Sf = Surfaces[s];
-			Out.SlotCollides.Add(!Sf.bEffect && !Sf.bDecal && !Sf.bRefraction && !Sf.bAlphaBlend);
+			const bool bSolid = !Sf.bEffect && !Sf.bDecal && !Sf.bRefraction && !Sf.bAlphaBlend;
+			const bool bFoliage = Sf.bAlphaTest && (IsFoliagePath(Shape.Shader.MaterialPath) || IsFoliagePath(Sf.Diffuse));
+			Out.SlotCollides.Add(bSolid && !(bFoliage && CVarFoliageNotSolid.GetValueOnAnyThread()));
+			Out.SlotFoliage.Add(bSolid && bFoliage);
 		}
 
 		const bool bColors = Shape.Shader.bVertexColors && Shape.Colors.Num() == Shape.Positions.Num();
@@ -498,6 +516,12 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 				Description.CreateTriangle(Group, Tri);
 			}
 		}
+	}
+	// Foliage in a solid mesh (grass on a mound, vines on a wall, a tree's leaves) is drawn but not
+	// part of the game's Havok shape. A mesh that's all foliage (a hedge) keeps it all.
+	if (!Out.SlotCollides.Contains(true))
+	{
+		for (int32 i = 0; i < Out.SlotCollides.Num(); ++i) Out.SlotCollides[i] = Out.SlotFoliage[i];
 	}
 	if (Description.Triangles().Num() > 0)
 	{
@@ -848,7 +872,20 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			Params.bBuildSimpleCollision = false;
 			// Collision is cooked from the render triangles, which needs them kept in CPU memory.
 			const bool bCollision = CVarCollision.GetValueOnGameThread() && SlotCollides.Contains(true)
-				&& (M.Nif.bHasCollision || !CVarCollisionNeedsHavok.GetValueOnGameThread());
+				&& (M.Nif.BlocksCharacters() || !CVarCollisionNeedsHavok.GetValueOnGameThread());
+			if (G.Part == INDEX_NONE)
+			{
+				FString Layers;
+				for (const uint8 Layer : M.Nif.CollisionLayers) Layers += FString::Printf(TEXT("%d "), Layer);
+				int32 Foliage = 0;
+				for (int32 i = 0; i < G.SlotFoliage.Num(); ++i) Foliage += G.SlotFoliage[i] && !SlotCollides[i] ? 1 : 0;
+				const FString Note = FString::Printf(TEXT("havok=%d layers=[%s] solid=%d (%d foliage shapes not solid)"), M.Nif.bHasCollision, *Layers.TrimEnd(), bCollision, Foliage);
+				CollisionNotes.Add(M.Path, Note);
+				if (CVarLogCollision.GetValueOnGameThread())
+				{
+					UE_LOG(LogCEWorld, Log, TEXT("Collision %s: %s"), *M.Path, *Note);
+				}
+			}
 			Params.bAllowCpuAccess = bCollision;
 			Mesh->bAllowCPUAccess = bCollision;
 			if (!Mesh->BuildFromMeshDescriptions({ &Description }, Params))

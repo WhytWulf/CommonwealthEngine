@@ -204,7 +204,10 @@ namespace
 				if (Block.Type.StartsWith(TEXT("bhk")) && Block.Type.EndsWith(TEXT("CollisionObject")))
 				{
 					Out.bHasCollision = true;
-					break;
+				}
+				if (Block.Type == TEXT("bhkPhysicsSystem"))
+				{
+					ReadCollisionLayers(Block);
 				}
 			}
 			ReadTransformSequences();
@@ -587,6 +590,35 @@ namespace
 		 * controlled blocks (interpolator, controller, priority byte, five string indices: node first),
 		 * weight, text keys, cycle type, frequency, start time, stop time.
 		 */
+		/**
+		 * Collision layers of the bodies in a bhkPhysicsSystem's Havok (hknp) data. The data is a Havok
+		 * packfile; rather than read the whole format, this finds each body description by its fixed
+		 * start: reserved body id (always "invalid", 0x7FFFFFFF), motion id, quality (uint8), padding,
+		 * material (uint16), then the collision filter info, whose low 7 bits are the layer.
+		 * A stray match can only add a layer, which errs towards solid.
+		 */
+		void ReadCollisionLayers(const FBlock& Block)
+		{
+			const int64 Start = Block.Offset + 4; // uint32 byte count
+			const int64 End = Block.Offset + Block.Size;
+			for (int64 At = Start; At + 16 <= End; At += 4)
+			{
+				uint32 Reserved, Filter;
+				FMemory::Memcpy(&Reserved, Bytes.GetData() + At, 4);
+				if (Reserved != 0x7FFFFFFFu || Bytes[At + 9] != 0)
+				{
+					continue;
+				}
+				FMemory::Memcpy(&Filter, Bytes.GetData() + At + 12, 4);
+				// Layer 0 ("unidentified") turns up in every file from another structure of the same
+				// shape; real bodies always have a layer.
+				if ((Filter & 0x7F) != 0)
+				{
+					Out.CollisionLayers.AddUnique(uint8(Filter & 0x7F));
+				}
+			}
+		}
+
 		void ReadTransformSequences()
 		{
 			for (const FBlock& B : Blocks)
@@ -1104,4 +1136,35 @@ FString CEData::TextureDataPath(const FString& Path)
 	}
 	const int32 At = Normalized.Find(TEXT("/textures/"));
 	return At != INDEX_NONE ? Normalized.RightChop(At + 1) : TEXT("textures/") + Normalized;
+}
+
+bool FNifMesh::IsLayerPassable(uint8 Layer)
+{
+	switch (Layer)
+	{
+	case 11: case 12: case 15: case 16: case 18: case 19: case 21: case 23: case 24: case 25:
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool FNifMesh::BlocksCharacters() const
+{
+	if (!bHasCollision)
+	{
+		return false;
+	}
+	if (CollisionLayers.Num() == 0)
+	{
+		return true; // unread Havok data: assume solid
+	}
+	for (const uint8 Layer : CollisionLayers)
+	{
+		if (!IsLayerPassable(Layer))
+		{
+			return true;
+		}
+	}
+	return false;
 }

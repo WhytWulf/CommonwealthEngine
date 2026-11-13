@@ -100,6 +100,34 @@ bool FCENifTest::RunTest(const FString&)
 	}
 
 	TestTrue(TEXT("Havok collision object present"), Mesh.bHasCollision);
+	TestTrue(TEXT("Havok data not read: assume solid"), Mesh.BlocksCharacters());
+
+	// Collision layers decide whether characters bump into a mesh (plants are on the non-collidable layer).
+	{
+		auto WithLayers = [&](const TArray<uint32>& Filters)
+		{
+			FNifWriter L;
+			L.Node(TEXT("Plant"), FNifWriter::FXform(), { 1 });
+			FNifWriter::FShape Leaf = Quad;
+			Leaf.Name = TEXT("Leaf");
+			Leaf.Shader = -1;
+			Leaf.Alpha = -1;
+			L.Shape(Leaf);
+			L.Opaque(TEXT("bhkNPCollisionObject"), 12);
+			L.PhysicsSystem(Filters);
+			FNifMesh Out;
+			FString LayerError;
+			const TArray<uint8> LayerBytes = L.Build();
+			TestTrue(TEXT("layer test mesh reads"), CEData::ReadNif(TConstArrayView64<uint8>(LayerBytes.GetData(), LayerBytes.Num()), Out, LayerError));
+			return Out;
+		};
+		const FNifMesh Plant = WithLayers({ 15 });
+		TestEqual(TEXT("plant layer read"), Plant.CollisionLayers, TArray<uint8>({ 15 }));
+		TestFalse(TEXT("non-collidable plant: walk through"), Plant.BlocksCharacters());
+		TestTrue(TEXT("static layer: solid"), WithLayers({ 0x00010001 }).BlocksCharacters());
+		TestTrue(TEXT("any blocking body makes it solid"), WithLayers({ 15, 1 }).BlocksCharacters());
+		TestTrue(TEXT("layer 0 matches are ignored (unread: solid)"), WithLayers({ 0 }).BlocksCharacters());
+	}
 
 	const FNifShape& Q = Mesh.Shapes[0];
 	TestEqual(TEXT("name"), Q.Name, FString(TEXT("Quad")));

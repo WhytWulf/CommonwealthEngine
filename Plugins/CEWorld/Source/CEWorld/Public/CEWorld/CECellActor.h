@@ -85,6 +85,9 @@ public:
 	 */
 	FActivation ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore);
 
+	/** What a trace hit, if it's one of this cell's objects: reference, base, plugin, mesh, collision (the inspect command). */
+	FString Describe(const FHitResult& Hit) const;
+
 	/** Opens or closes a door or lid by reference (animated, or jumping straight to the end pose). False if it has no moving parts. */
 	bool SetDoorOpen(const FFormKey& Reference, bool bOpen, bool bAnimate);
 	/** Whether a door or lid is open (or opening); unset for objects without moving parts. */
@@ -125,6 +128,9 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> MeshComponents;
+	/** For Describe: the placed items, and which item each component instance came from. */
+	TArray<FCellRenderList::FItem> PlacedItems;
+	TMap<TObjectKey<UPrimitiveComponent>, TArray<int32>> ComponentItems;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMeshComponent> Landscape;

@@ -41,6 +41,10 @@ public:
 	UFUNCTION(Exec)
 	void tcl();
 
+	/** Names the object under the crosshair (reference, base, plugin, mesh, collision), like clicking it in the game's console. */
+	UFUNCTION(Exec)
+	void inspect();
+
 	UFUNCTION(Server, Reliable)
 	void ServerToggleNoClip();
 

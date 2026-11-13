@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "EngineUtils.h"
+#include "Engine/Engine.h"
 #include "CECharacter.h"
 #include "CEGameMode.h"
 #include "CEWorld/CECellActor.h"
@@ -212,5 +214,34 @@ void ACEPlayerController::FinishNetTest(const TCHAR* Which, bool bPass, const FS
 	if (!HasAuthority())
 	{
 		FPlatformMisc::RequestExitWithStatus(false, bPass ? 0 : 1);
+	}
+}
+
+void ACEPlayerController::inspect()
+{
+	FVector Eyes;
+	FRotator View;
+	GetPlayerViewPoint(Eyes, View);
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEInspect), true, GetPawn());
+	FString Text = TEXT("inspect: nothing solid within 50 m");
+	if (GetWorld()->LineTraceSingleByChannel(Hit, Eyes, Eyes + View.Vector() * 5000.0, ECC_Visibility, Params))
+	{
+		Text = FString::Printf(TEXT("inspect: %s at %.0f cm"), Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("?"), Hit.Distance);
+		for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+		{
+			const FString About = It->Describe(Hit);
+			if (!About.IsEmpty())
+			{
+				Text = FString::Printf(TEXT("inspect: %s (%.0f cm away)"), *About, Hit.Distance);
+				break;
+			}
+		}
+	}
+	UE_LOG(LogTemp, Log, TEXT("%s"), *Text);
+	ClientMessage(Text);
+	if (GEngine)
+	{
+		GEngine->AddOnScreenDebugMessage(-1, 15.f, FColor::Yellow, Text);
 	}
 }

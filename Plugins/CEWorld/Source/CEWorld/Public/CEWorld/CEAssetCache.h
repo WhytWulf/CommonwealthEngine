@@ -120,6 +120,8 @@ public:
 
 	/** Null if the mesh failed to load or was never requested. */
 	UStaticMesh* FindMesh(const FString& MeshPath) const;
+	/** How a built mesh's collision was decided (Havok layers, solid or not), for the inspect command. */
+	FString DescribeCollision(const FString& MeshPath) const { const FString* Found = CollisionNotes.Find(MeshPath); return Found ? *Found : FString(TEXT("not built")); }
 	/** The moving parts of a mesh with Open/Close animations (doors, container lids); null for static meshes. */
 	const FCEAnimatedModel* FindAnimated(const FString& MeshPath) const;
 	/** Whether a mesh built here has collision (see ce.Collision). */
@@ -133,6 +135,7 @@ private:
 	/** bAsync cooks on a worker thread (CookingCount counts the cooks in flight). */
 	void BuildCollision(UStaticMesh& Mesh, const TArray<bool>& SlotCollides, FCEAssetLoadStats& Stats, bool bAsync = false);
 	int32 CookingCount = 0;
+	TMap<FString, FString> CollisionNotes;
 	enum class EVariant : uint8 { Opaque, OpaqueTwoSided, Masked, MaskedTwoSided, Translucent, Effect, EffectTwoSided, EffectAdditive, EffectAdditiveTwoSided, Refraction, RefractionTwoSided, Num };
 
 	UMaterialInterface* GetBaseMaterial(EVariant Variant);

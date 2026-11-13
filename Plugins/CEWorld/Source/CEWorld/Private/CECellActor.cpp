@@ -509,8 +509,11 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	Doors.Reset();
 	TMap<FFormKey, int32> AnimatedByReference;
 	int32 NumShadowLights = 0, NumSpotLights = 0, NumBadTransforms = 0;
+	PlacedItems = List.Items;
+	ComponentItems.Reset();
 	for (const FCellRenderList::FItem& Item : List.Items)
 	{
+		const int32 ItemIndex = int32(&Item - List.Items.GetData());
 		FTransform World = CEWorld::ToUnrealTransform(Item.Placement);
 		if (Item.bHasLocal)
 		{
@@ -554,6 +557,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 				MeshComponentRooms.Add(Rooms);
 			}
 			Component->AddInstance(World, /*bWorldSpace*/ true);
+			ComponentItems.FindOrAdd(Component).Add(ItemIndex);
 			++InstanceCount;
 			Bounds += InstanceBox;
 		}
@@ -586,6 +590,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 					const FBox PartBox = PartMesh->GetBounds().GetBox().TransformBy(World);
 					MeshComponents.Add(Component);
 					MeshComponentRooms.Add(RoomMask(PartBox));
+					ComponentItems.FindOrAdd(Component).Add(ItemIndex);
 					Bounds += PartBox;
 				}
 				Instance.Parts.Add(Component);
@@ -1149,4 +1154,32 @@ void ACECellActor::Tick(float DeltaSeconds)
 	}
 	LastCameraRoom = CameraRoom;
 	ApplyRoomVisibility(Visible);
+}
+
+FString ACECellActor::Describe(const FHitResult& Hit) const
+{
+	const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
+	if (!Items)
+	{
+		return Hit.GetComponent() == Landscape ? FString::Printf(TEXT("terrain of cell %s"), *LoadedCell.ToString()) : FString();
+	}
+	const int32 Instance = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent()) ? Hit.Item : 0;
+	if (!Items->IsValidIndex(Instance) || !PlacedItems.IsValidIndex((*Items)[Instance]))
+	{
+		return FString();
+	}
+	const FCellRenderList::FItem& Item = PlacedItems[(*Items)[Instance]];
+	FString RefPlugin = TEXT("?"), BasePlugin = TEXT("?");
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	if (const TSharedPtr<const FCEGameData> Data = Subsystem ? Subsystem->GetGameData(Error) : nullptr)
+	{
+		if (const FFormDatabase::FLocation* Where = Data->GetDatabase().Find(Item.Reference)) RefPlugin = Data->GetDatabase().GetPluginName(Where->Plugin).ToString();
+		if (const FFormDatabase::FLocation* Where = Data->GetDatabase().Find(Item.Base)) BasePlugin = Data->GetDatabase().GetPluginName(Where->Plugin).ToString();
+	}
+	FString Type = TEXT("????");
+	for (int32 c = 0; c < 4; ++c) Type[c] = TCHAR((Item.BaseType >> (8 * c)) & 0xFF);
+	return FString::Printf(TEXT("ref %s (last changed by %s) in cell %s, base %s %s (from %s), mesh %s, collision %s"), *Item.Reference.ToString(), *RefPlugin,
+		*LoadedCell.ToString(), *Type, *Item.Base.ToString(), *BasePlugin, *Item.MeshPath,
+		Subsystem ? *Subsystem->GetAssetCache()->DescribeCollision(Item.MeshPath) : TEXT("?"));
 }
