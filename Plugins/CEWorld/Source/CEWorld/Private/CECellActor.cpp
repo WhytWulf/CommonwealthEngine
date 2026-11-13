@@ -769,10 +769,10 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		}
 	}
 
-	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows); %d items skipped for non-finite or zero-scale placement; %d non-finite vertices; %d decal shapes, %d refraction shapes (%d skipped), %d shapes hidden at rest; %d glowing materials; %d rooms, %d portals; %d meshes with collision (%.2f s)"),
+	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows); %d items skipped for non-finite or zero-scale placement; %d non-finite vertices; %d decal shapes, %d refraction shapes (%d skipped), %d shapes hidden at rest; %d glowing materials; %d rooms, %d portals; %d meshes with collision (%.2f s); %d swaying in the wind"),
 		Lights.Num(), NumSpotLights, NumShadowLights, NumBadTransforms, LoadStats.NonFiniteVertices, LoadStats.DecalShapes, LoadStats.RefractionShapes,
 		LoadStats.RefractionShapesSkipped, LoadStats.HiddenShapes, LoadStats.EmissiveMaterials, CullRooms.Num(), CullPortals.Num(),
-		LoadStats.CollisionMeshes, LoadStats.CollisionSeconds);
+		LoadStats.CollisionMeshes, LoadStats.CollisionSeconds, LoadStats.WindMeshes);
 	UE_LOG(LogCEWorld, Log, TEXT("Cell %s (%s): %d refs (%d hidden by enable parent) -> %d items, %d markers; %d meshes built (%d failed), %d shapes (%d effect), %d effect shapes skipped, ")
 		TEXT("%d materials (%d material files missing), %d textures (%d missing, %d failed, %.0f MB); %d instances in %d components, %d lights. ")
 		TEXT("List %.2fs, parse %.2fs, build %.2fs, place %.2fs"),

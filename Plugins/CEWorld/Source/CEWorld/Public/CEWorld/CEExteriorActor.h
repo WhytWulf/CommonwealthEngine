@@ -136,6 +136,11 @@ private:
 	TObjectPtr<UDirectionalLightComponent> Lightning;
 	/** The flash's light this frame (colour x intensity on the sun's scale / pi), for lighting rain. */
 	FLinearColor LightningNow = FLinearColor::Black;
+	/** Wind for trees and plants (MPC_CE_Wind), from the weather. */
+	UPROPERTY(Transient)
+	TObjectPtr<class UMaterialParameterCollection> WindCollection;
+	void ApplyWind(const FVector& Camera, const FWeather& Current, const FWeather* Previous, float Blend);
+	void SetWind(const FVector2D& Direction, float Strength, const FVector& Camera);
 	FClimate Climate;
 	TMap<FFormKey, TOptional<FWeather>> Weathers;
 	TMap<FFormKey, TOptional<FImageSpace>> ImageSpaces;

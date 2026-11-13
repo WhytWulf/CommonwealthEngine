@@ -37,6 +37,8 @@ struct CEWORLD_API FCEAssetLoadStats
 	/** Shapes hidden because their resting animation holds them fully transparent (e.g. a sink's water switched off). */
 	int32 HiddenShapes = 0;
 	int32 DecalShapes = 0;
+	/** Meshes (or parts) with wind sway or flutter baked in. */
+	int32 WindMeshes = 0;
 	/** Vertex positions that weren't finite (moved to the origin). */
 	int32 NonFiniteVertices = 0;
 	int32 Materials = 0;
@@ -149,7 +151,7 @@ private:
 	int32 CookingCount = 0;
 	TMap<FString, FString> CollisionNotes;
 	enum class EVariant : uint8 { Opaque, OpaqueTwoSided, Masked, MaskedTwoSided, Translucent, Effect, EffectTwoSided, EffectAdditive, EffectAdditiveTwoSided, Refraction, RefractionTwoSided,
-		LodOpaque, LodMasked, LodMaskedTwoSided, Num };
+		LodOpaque, LodMasked, LodMaskedTwoSided, OpaqueWind, OpaqueTwoSidedWind, MaskedWind, MaskedTwoSidedWind, Num };
 
 	UMaterialInterface* GetBaseMaterial(EVariant Variant);
 	/** Paths cached, or tried and failed (meshes and textures): PrepareAssets skips them. Read from any thread. */

@@ -36,6 +36,8 @@
 #include "Camera/PlayerCameraManager.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/GameStateBase.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
 
 static TAutoConsoleVariable<int32> CVarExteriorRadius(TEXT("ce.Exterior.Radius"), 2,
 	TEXT("Exterior cells loaded each way around the viewer (2 = 5 x 5 cells, about 290 m across)."));
@@ -81,6 +83,9 @@ static TAutoConsoleVariable<float> CVarLightningSky(TEXT("ce.Lightning.SkyFlash"
 static TAutoConsoleVariable<float> CVarLightningForce(TEXT("ce.Lightning.Force"), -1.f,
 	TEXT("Testing: hold a flash at this brightness (0..1) in any weather, from the north-west; -1 = off."));
 static TAutoConsoleVariable<float> CVarLightningInterval(TEXT("ce.Lightning.IntervalScale"), 1.f, TEXT("Scales the time between flashes."));
+static TAutoConsoleVariable<float> CVarWindStrength(TEXT("ce.Wind.Strength"), 1.f, TEXT("Tree and plant sway: the weather's wind speed (0..1) times this."));
+static TAutoConsoleVariable<float> CVarWindMin(TEXT("ce.Wind.Min"), 0.08f, TEXT("Least sway outdoors, so plants never stand perfectly still."));
+static TAutoConsoleVariable<float> CVarWindOverride(TEXT("ce.Wind.Override"), -1.f, TEXT("Testing: use this wind speed (0..1) instead of the weather's; -1 = off."));
 static TAutoConsoleVariable<float> CVarCloudSpeed(TEXT("ce.Sky.CloudSpeed"), 1.f, TEXT("Cloud drift: the weather's layer speeds times this."));
 static TAutoConsoleVariable<float> CVarFogDensity(TEXT("ce.Sky.FogDensity"), 1.f, TEXT("Outdoor fog density scale: 1 = the weather's own fog distances, 2 = fog twice as thick, 0 = none."));
 static TAutoConsoleVariable<float> CVarFogBrightness(TEXT("ce.Sky.FogBrightness"), 1.f, TEXT("Outdoor fog colours (the weather's near and far fog colours) times this; keep near ce.Sky.Brightness so the horizon meets the sky."));
@@ -442,6 +447,7 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 
 void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
 {
+	SetWind(FVector2D(1, 0), 0.f, FVector::ZeroVector); // still air indoors
 	for (const TPair<FIntPoint, TObjectPtr<ACECellActor>>& Pair : Cells)
 	{
 		if (Pair.Value)
@@ -1194,6 +1200,42 @@ static bool HasLightningColor(const FWeather& W)
 	return (W.LightningColor.R | W.LightningColor.G | W.LightningColor.B) != 0;
 }
 
+void ACEExteriorActor::SetWind(const FVector2D& Direction, float Strength, const FVector& Camera)
+{
+	if (!WindCollection)
+	{
+		WindCollection = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/CEWorld/Materials/MPC_CE_Wind.MPC_CE_Wind"));
+	}
+	UMaterialParameterCollectionInstance* Instance = WindCollection && GetWorld() ? GetWorld()->GetParameterCollectionInstance(WindCollection) : nullptr;
+	if (!Instance)
+	{
+		return;
+	}
+	Instance->SetVectorParameterValue(TEXT("Wind"), FLinearColor(Direction.X, Direction.Y, Strength, 0));
+	// The camera's position modulo the gust pattern's period (whole wave numbers in the material), kept small for precision.
+	constexpr double Period = 204800.0;
+	Instance->SetVectorParameterValue(TEXT("WindCamera"), FLinearColor(FMath::Fmod(Camera.X, Period), FMath::Fmod(Camera.Y, Period), 0, 0));
+}
+
+void ACEExteriorActor::ApplyWind(const FVector& Camera, const FWeather& Current, const FWeather* Previous, float Blend)
+{
+	// Our model: strength = the weather's wind speed (0..1) x ce.Wind.Strength, never quite still; direction from the
+	// weather (game heading, 0 north, clockwise; north is Unreal -Y), both blended through a weather change.
+	auto Vector = [](const FWeather& W) { const double A = FMath::DegreesToRadians(W.WindDirection); return FVector2D(FMath::Sin(A), -FMath::Cos(A)); };
+	FVector2D Direction = Vector(Current);
+	float Speed = Current.WindSpeed;
+	if (Previous && Blend < 1.f)
+	{
+		Direction = FMath::Lerp(Vector(*Previous), Direction, Blend);
+		Speed = FMath::Lerp(Previous->WindSpeed, Speed, Blend);
+	}
+	Direction = Direction.GetSafeNormal();
+	if (Direction.IsNearlyZero()) Direction = FVector2D(1, 0);
+	const float Override = CVarWindOverride.GetValueOnGameThread();
+	const float Strength = FMath::Max(CVarWindMin.GetValueOnGameThread(), (Override >= 0.f ? Override : Speed) * CVarWindStrength.GetValueOnGameThread());
+	SetWind(Direction, Strength, Camera);
+}
+
 void ACEExteriorActor::ApplySky(const FVector& Camera)
 {
 	const FWeather* Current = GetWeather(SkyWeather);
@@ -1338,6 +1380,7 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	}
 
 	UpdatePrecipitation(Camera, *Current, bFading ? Previous : nullptr, Sample);
+	ApplyWind(Camera, *Current, bFading ? Previous : nullptr, SkyBlend);
 
 	// Finish sky texture loads (a little each frame).
 	{

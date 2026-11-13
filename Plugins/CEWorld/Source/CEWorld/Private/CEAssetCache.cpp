@@ -11,6 +11,7 @@
 
 #include "Async/ParallelFor.h"
 #include "Engine/StaticMesh.h"
+#include "Misc/Paths.h"
 #include "Engine/Texture2D.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -60,6 +61,10 @@ namespace
 		bool bLod = false;
 		/** The water surface of a distant LOD chunk: drawn with the worldspace's water material. */
 		bool bLodWater = false;
+		/** Sways in the wind (trees, plants, foliage): a wind material reading the sway baked into TexCoord1. */
+		bool bWind = false;
+		/** Leaf flutter on top of the sway (alpha-tested foliage). */
+		bool bFlutter = false;
 		FVector2f UVOffset = FVector2f::ZeroVector;
 		FVector2f UVScale = FVector2f::UnitVector;
 		/** UV units per second (animated offset in the NIF). */
@@ -69,7 +74,8 @@ namespace
 		{
 			FString K = FString::Printf(TEXT("%s|%s|%s|%s|%s|%d%d%d%d|%.3f|%g,%g,%g,%g|%g,%g"), *Diffuse, *Normal, *SmoothSpec, *Glow, *Emissive.ToString(),
 				bTwoSided, bAlphaTest, bAlphaBlend, bDecal, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y, UVScroll.X, UVScroll.Y)
-				+ FString::Printf(TEXT("|clamp%d%d%s%s"), bClampU, bClampV, bLod ? TEXT("|lod") : TEXT(""), bLodWater ? TEXT("|water") : TEXT(""));
+				+ FString::Printf(TEXT("|clamp%d%d%s%s"), bClampU, bClampV, bLod ? TEXT("|lod") : TEXT(""), bLodWater ? TEXT("|water") : TEXT(""))
+				+ (bWind ? TEXT("|wind") : TEXT(""));
 			if (bRefraction)
 			{
 				K += FString::Printf(TEXT("|refr%g"), RefractionStrength);
@@ -87,6 +93,8 @@ namespace
 
 	TAutoConsoleVariable<bool> CVarLogSurfaces(TEXT("ce.LogSurfaces"), false,
 		TEXT("Log every mesh shape's material file, textures and blend flags as meshes load."));
+	TAutoConsoleVariable<bool> CVarWind(TEXT("ce.Wind"), true, TEXT("Trees and plants sway in the wind. Applies to newly loaded meshes."));
+	TAutoConsoleVariable<float> CVarWindFlutter(TEXT("ce.Wind.Flutter"), 2.5f, TEXT("Leaf flutter, cm at full wind. Applies to newly loaded meshes."));
 	TAutoConsoleVariable<bool> CVarFoliageNotSolid(TEXT("ce.FoliageNotSolid"), true,
 		TEXT("Alpha-tested grass, plant, vine and leaf shapes inside otherwise solid meshes get no collision (the game's Havok shapes leave them out)."));
 	TAutoConsoleVariable<bool> CVarLogCollision(TEXT("ce.LogCollision"), false,
@@ -134,6 +142,8 @@ namespace
 		FNifMesh Nif;
 		/** [0] the static shapes, then one per moving part. */
 		TArray<FPreparedGroup> Groups;
+		/** A tree or plant: the whole mesh sways from its base. */
+		bool bWindMesh = false;
 	};
 
 	struct FPreparedTexture
@@ -399,7 +409,8 @@ UMaterialInterface* UCEAssetCache::GetBaseMaterial(EVariant Variant)
 	{
 		static const TCHAR* Names[] = { TEXT("M_CE_Opaque"), TEXT("M_CE_OpaqueTwoSided"), TEXT("M_CE_Masked"), TEXT("M_CE_MaskedTwoSided"), TEXT("M_CE_Translucent"),
 			TEXT("M_CE_Effect"), TEXT("M_CE_EffectTwoSided"), TEXT("M_CE_EffectAdditive"), TEXT("M_CE_EffectAdditiveTwoSided"),
-			TEXT("M_CE_Refraction"), TEXT("M_CE_RefractionTwoSided"), TEXT("M_CE_LodOpaque"), TEXT("M_CE_LodMasked"), TEXT("M_CE_LodMaskedTwoSided") };
+			TEXT("M_CE_Refraction"), TEXT("M_CE_RefractionTwoSided"), TEXT("M_CE_LodOpaque"), TEXT("M_CE_LodMasked"), TEXT("M_CE_LodMaskedTwoSided"),
+			TEXT("M_CE_OpaqueWind"), TEXT("M_CE_OpaqueTwoSidedWind"), TEXT("M_CE_MaskedWind"), TEXT("M_CE_MaskedTwoSidedWind") };
 		static_assert(UE_ARRAY_COUNT(Names) == int32(EVariant::Num));
 		for (const TCHAR* Name : Names)
 		{
@@ -424,6 +435,24 @@ static bool IsFoliagePath(const FString& Path)
 		|| P.Contains(TEXT("grass")) || P.Contains(TEXT("vine")) || P.Contains(TEXT("leaves")) || P.Contains(TEXT("ivy"));
 }
 
+/** Trees and plants by mesh path; dead wood lying about doesn't sway. */
+static bool IsWindMeshPath(const FString& Path)
+{
+	const bool bPlant = Path.Contains(TEXT("landscape/trees/")) || Path.Contains(TEXT("landscape/plants/")) || Path.Contains(TEXT("landscape/grass/"))
+		|| Path.Contains(TEXT("/foliage/")) || Path.Contains(TEXT("/shrubs/")) || Path.Contains(TEXT("/bushes/"));
+	static const TCHAR* Dead[] = { TEXT("stump"), TEXT("fallen"), TEXT("log"), TEXT("branchpile"), TEXT("debris"), TEXT("rock"), TEXT("root"), TEXT("lod") };
+	if (!bPlant)
+	{
+		return false;
+	}
+	const FString Name = FPaths::GetBaseFilename(Path);
+	for (const TCHAR* Word : Dead)
+	{
+		if (Name.Contains(Word)) return false;
+	}
+	return true;
+}
+
 /** A mesh's static shapes (Part = INDEX_NONE) or one moving part as a mesh description; any thread. */
 static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces, int32 Part, FPreparedGroup& Out)
 {
@@ -436,6 +465,37 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 	TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
 	TVertexInstanceAttributesRef<FVector4f> Colors = Attributes.GetVertexInstanceColors();
 	TPolygonGroupAttributesRef<FName> SlotNames = Attributes.GetPolygonGroupMaterialSlotNames();
+
+	// Wind sway, baked into TexCoord1: x = sway in cm at full wind (rising with the square of the height above the
+	// mesh's base; short plants bend further for their size than tall trees), y = leaf flutter in cm.
+	bool bAnyWind = false;
+	float MinZ = FLT_MAX, MaxZ = -FLT_MAX;
+	for (int32 s = 0; s < M.Nif.Shapes.Num(); ++s)
+	{
+		if (M.Nif.Shapes[s].Part != Part || !Surfaces.IsValidIndex(s) || !Surfaces[s].bWind) continue;
+		bAnyWind = true;
+	}
+	if (bAnyWind && M.bWindMesh)
+	{
+		for (const FNifShape& Shape : M.Nif.Shapes)
+		{
+			if (Shape.Part != Part) continue;
+			for (const FVector3f& P : Shape.Positions)
+			{
+				const float Z = CEWorld::ToUnrealPosition(P).Z;
+				if (FMath::IsFinite(Z)) { MinZ = FMath::Min(MinZ, Z); MaxZ = FMath::Max(MaxZ, Z); }
+			}
+		}
+	}
+	const float Height = MaxZ > MinZ ? MaxZ - MinZ : 0.f;
+	const float Reach = Height > 1.f ? Height * FMath::Clamp(0.25f * FMath::Pow(100.f / Height, 0.6f), 0.02f, 0.25f) : 0.f;
+	const float Flutter = CVarWindFlutter.GetValueOnAnyThread();
+	if (bAnyWind)
+	{
+		UVs.SetNumChannels(2);
+		++Out.Counts.WindMeshes;
+	}
+
 	for (int32 s = 0; s < M.Nif.Shapes.Num(); ++s)
 	{
 		const FNifShape& Shape = M.Nif.Shapes[s];
@@ -514,6 +574,12 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 			const FVertexInstanceID Instance = Description.CreateVertexInstance(Vertex);
 			Normals[Instance] = CEWorld::ToUnrealDirection(Shape.Normals[v]);
 			UVs.Set(Instance, 0, Shape.UVs[v]);
+			if (bAnyWind)
+			{
+				const FSurface& Sf = Surfaces[s];
+				const float Up = Height > 0.f ? FMath::Clamp((Position.Z - MinZ) / Height, 0.f, 1.f) : 1.f;
+				UVs.Set(Instance, 1, Sf.bWind ? FVector2f(M.bWindMesh ? Reach * Up * Up : 0.f, Sf.bFlutter ? Flutter * (M.bWindMesh ? Up : 1.f) : 0.f) : FVector2f::ZeroVector);
+			}
 			Colors[Instance] = bColors ? FVector4f(FLinearColor(Shape.Colors[v])) : FVector4f(1, 1, 1, 1);
 			Instances.Add(Instance);
 		}
@@ -667,6 +733,29 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 	for (const FString& Path : ColorTextures) WantTexture(Path, ETextureRole::Color);
 	for (const FString& Path : NormalTextures) WantTexture(Path, ETextureRole::Normal);
 
+	// Wind: trees and plants sway from their base; foliage elsewhere (vines, hedges on buildings) only flutters.
+	for (int32 i = 0; i < Parsed.Num(); ++i)
+	{
+		FParsedMesh& M = Parsed[i];
+		if (!M.bOk || !CVarWind.GetValueOnAnyThread() || M.Path.StartsWith(TEXT("meshes/terrain/")))
+		{
+			continue;
+		}
+		M.bWindMesh = IsWindMeshPath(M.Path);
+		TArray<FSurface>& MeshSurfaces = P->Surfaces[i];
+		for (int32 s = 0; s < MeshSurfaces.Num() && s < M.Nif.Shapes.Num(); ++s)
+		{
+			FSurface& Sf = MeshSurfaces[s];
+			const FNifShape& Shape = M.Nif.Shapes[s];
+			if (Sf.bEffect || Sf.bDecal || Sf.bRefraction || Sf.bAlphaBlend || Shape.Part != INDEX_NONE)
+			{
+				continue;
+			}
+			Sf.bFlutter = Sf.bAlphaTest && (IsFoliagePath(Shape.Shader.MaterialPath) || IsFoliagePath(Sf.Diffuse));
+			Sf.bWind = M.bWindMesh || Sf.bFlutter;
+		}
+	}
+
 	for (int32 i = 0; i < Parsed.Num(); ++i)
 	{
 		if (Parsed[i].Path.StartsWith(TEXT("meshes/terrain/")))
@@ -796,8 +885,9 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			: Surface.bDecal && Surface.bAlphaBlend ? EVariant::Translucent
 			: Surface.bLod ? (Surface.bAlphaTest ? (Surface.bTwoSided ? EVariant::LodMaskedTwoSided : EVariant::LodMasked) : EVariant::LodOpaque)
 			: Surface.bAlphaTest
-			? (Surface.bTwoSided ? EVariant::MaskedTwoSided : EVariant::Masked)
+			? (Surface.bWind ? (Surface.bTwoSided ? EVariant::MaskedTwoSidedWind : EVariant::MaskedWind) : (Surface.bTwoSided ? EVariant::MaskedTwoSided : EVariant::Masked))
 			: Surface.bAlphaBlend ? EVariant::Translucent
+			: Surface.bWind ? (Surface.bTwoSided ? EVariant::OpaqueTwoSidedWind : EVariant::OpaqueWind)
 			: (Surface.bTwoSided ? EVariant::OpaqueTwoSided : EVariant::Opaque);
 		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GetBaseMaterial(Variant), this);
 		if (UTexture2D* T = FindTexture(Surface.Diffuse)) Mid->SetTextureParameterValue(TEXT("Diffuse"), T);
@@ -881,6 +971,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		auto BuildGroup = [&](FPreparedGroup& G) -> UStaticMesh*
 		{
 			Stats.EffectShapesSkipped += G.Counts.EffectShapesSkipped;
+			Stats.WindMeshes += G.Counts.WindMeshes;
 			Stats.HiddenShapes += G.Counts.HiddenShapes;
 			Stats.RefractionShapesSkipped += G.Counts.RefractionShapesSkipped;
 			Stats.RefractionShapes += G.Counts.RefractionShapes;

@@ -144,7 +144,61 @@ if (any(t < 0) || any(t > 1)) return 1;
 return Texture2DSampleLevel(Mask, MaskSampler, t, 0).r > 0.5 ? 0 : 1;"""
 
 
-def make(name, blend, two_sided, lod=False):
+# Wind on trees and plants (our model: the game's tree animation data isn't documented). TexCoord1 holds the
+# vertex's sway (x, cm at full wind, baked from its height above the mesh base) and leaf flutter (y, cm). The
+# weather drives MPC_CE_Wind: Wind = (direction xy, strength, unused), WindCamera = camera xy mod 204800 cm, so
+# gusts can roll across the world in camera-relative space (all wave numbers are whole multiples of the period).
+WIND = r"""
+float2 dir = Wind.xy; float s = Wind.z;
+float2 wp = P.xy + Cam.xy;
+const float k = 6.2831853 / 204800.0;
+float ph1 = (wp.x * 97.0 + wp.y * 61.0) * k;
+float ph2 = (wp.x * 23.0 - wp.y * 41.0) * k;
+float gust = pow(saturate(sin(ph1 + Time * 1.2) * 0.5 + 0.5), 3.0);
+float lean = s * (0.5 + 0.5 * gust) + s * 0.12 * sin(Time * 1.7 + ph2 * 9.0);
+float side = s * 0.15 * sin(Time * 1.3 + ph2 * 13.0);
+float3 off = float3(dir * lean + float2(-dir.y, dir.x) * side, 0.0) * W.x;
+off.z = -0.15 * length(off.xy);
+off += N * (W.y * (0.25 + s) * sin(Time * 9.0 + wp.x * 0.031 + wp.y * 0.047 + W.x * 0.7));
+return Base + off;
+"""
+
+
+def wind_collection():
+    # Reused if present: the wind materials reference it, so it can't be deleted and recreated.
+    mpc = unreal.load_asset('%s/MPC_CE_Wind' % FOLDER) or unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+        'MPC_CE_Wind', FOLDER, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
+    params = []
+    for name in ('Wind', 'WindCamera'):
+        v = unreal.CollectionVectorParameter()
+        v.set_editor_property('parameter_name', name)
+        v.set_editor_property('default_value', unreal.LinearColor(1, 0, 0, 0))
+        params.append(v)
+    mpc.set_editor_property('vector_parameters', params)
+    save(mpc)
+    return mpc
+
+
+WIND_MPC = None
+
+
+def add_wind(m, base):
+    """Wind WPO on top of Base (the existing world position offset)."""
+    node = custom(m, -300, 900, WIND, ['Base', 'W', 'P', 'N', 'Wind', 'Cam', 'Time'])
+    link(base, '', node, 'Base')
+    link(expr(m, unreal.MaterialExpressionTextureCoordinate, -600, 900, coordinate_index=1), '', node, 'W')
+    link(expr(m, unreal.MaterialExpressionWorldPosition, -600, 1000,
+              world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE_NO_OFFSETS), '', node, 'P')
+    link(expr(m, unreal.MaterialExpressionVertexNormalWS, -600, 1100), '', node, 'N')
+    for i, name in enumerate(('Wind', 'WindCamera')):
+        c = expr(m, unreal.MaterialExpressionCollectionParameter, -600, 1200 + 100 * i, collection=WIND_MPC)
+        c.set_editor_property('parameter_name', name)
+        link(c, '', node, 'Wind' if name == 'Wind' else 'Cam')
+    link(expr(m, unreal.MaterialExpressionTime, -600, 1400), '', node, 'Time')
+    return node
+
+
+def make(name, blend, two_sided, lod=False, wind=False):
     m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
     base_blend = blend
     if lod:
@@ -206,7 +260,7 @@ def make(name, blend, two_sided, lod=False):
     lift = expr(m, unreal.MaterialExpressionMultiply, -300, 650)
     link(vnormal, '', lift, 'A')
     link(decal, '', lift, 'B')
-    MEL.connect_material_property(lift, '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    MEL.connect_material_property(add_wind(m, lift) if wind else lift, '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
 
     if blend == unreal.BlendMode.BLEND_MASKED:
         mask = None
@@ -718,7 +772,12 @@ def make_precip():
     save(m)
 
 
+WIND_MPC = wind_collection()
 make('M_CE_Opaque', B.BLEND_OPAQUE, False)
+make('M_CE_OpaqueWind', B.BLEND_OPAQUE, False, wind=True)
+make('M_CE_OpaqueTwoSidedWind', B.BLEND_OPAQUE, True, wind=True)
+make('M_CE_MaskedWind', B.BLEND_MASKED, False, wind=True)
+make('M_CE_MaskedTwoSidedWind', B.BLEND_MASKED, True, wind=True)
 make('M_CE_OpaqueTwoSided', B.BLEND_OPAQUE, True)
 make('M_CE_Masked', B.BLEND_MASKED, False)
 make('M_CE_MaskedTwoSided', B.BLEND_MASKED, True)
