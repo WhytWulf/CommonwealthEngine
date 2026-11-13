@@ -99,6 +99,7 @@ namespace
 	TAutoConsoleVariable<bool> CVarWind(TEXT("ce.Wind"), true, TEXT("Trees and plants sway in the wind. Applies to newly loaded meshes."));
 	TAutoConsoleVariable<float> CVarWindDeadStiffness(TEXT("ce.Wind.DeadTrees"), 0.3f,
 		TEXT("Sway of dead and burnt trees relative to living ones. Applies to newly loaded meshes."));
+	TAutoConsoleVariable<float> CVarWindFlatRatio(TEXT("ce.Wind.FlatRatio"), 0.15f, TEXT("Meshes less tall than this times their width lie on the ground and get no wind. Applies to newly loaded meshes."));
 	TAutoConsoleVariable<float> CVarWindFlutter(TEXT("ce.Wind.Flutter"), 2.5f, TEXT("Leaf flutter, cm at full wind. Applies to newly loaded meshes."));
 	TAutoConsoleVariable<bool> CVarFoliageNotSolid(TEXT("ce.FoliageNotSolid"), true,
 		TEXT("Alpha-tested grass, plant, vine and leaf shapes inside otherwise solid meshes get no collision (the game's Havok shapes leave them out)."));
@@ -795,6 +796,30 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 			continue;
 		}
 		M.bWindMesh = IsWindMeshPath(M.Path);
+		// Lying on the ground (leaf piles, litter, fallen branches): no sway and no flutter, whatever the texture.
+		// By name, and by shape: much wider than it is tall.
+		bool bGround = false;
+		{
+			const FString Name = FPaths::GetBaseFilename(M.Path);
+			static const TCHAR* Ground[] = { TEXT("pile"), TEXT("litter"), TEXT("debris"), TEXT("groundcover"), TEXT("forestfloor"), TEXT("fallen"), TEXT("decal") };
+			for (const TCHAR* Word : Ground)
+			{
+				bGround |= Name.Contains(Word);
+			}
+			FBox3f Box(ForceInit);
+			for (const FNifShape& Shape : M.Nif.Shapes)
+			{
+				if (Shape.Part != INDEX_NONE) continue;
+				for (const FVector3f& Pos : Shape.Positions) if (!Pos.ContainsNaN()) Box += Pos;
+			}
+			const FVector3f Size = Box.IsValid ? Box.GetSize() : FVector3f::ZeroVector;
+			bGround |= Box.IsValid && Size.Z < CVarWindFlatRatio.GetValueOnAnyThread() * FMath::Max(Size.X, Size.Y);
+		}
+		if (bGround)
+		{
+			M.bWindMesh = false;
+			continue;
+		}
 		TArray<FSurface>& MeshSurfaces = P->Surfaces[i];
 		for (int32 s = 0; s < MeshSurfaces.Num() && s < M.Nif.Shapes.Num(); ++s)
 		{
