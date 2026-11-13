@@ -906,6 +906,9 @@ def make_precip():
     m = fresh('M_CE_Precip', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
     m.set_editor_property('blend_mode', B.BLEND_TRANSLUCENT)
+    # After motion blur: outside the temporal anti-aliasing history, which smeared the flakes and streaks behind the
+    # view when running or turning (they carry no motion vectors), so precipitation seemed not to keep up.
+    m.set_editor_property('translucency_pass', unreal.MaterialTranslucencyPass.MTP_AFTER_MOTION_BLUR)
     m.set_editor_property('two_sided', True)
     def vec(name, x, y, value=(0, 0, 0, 0)):
         return expr(m, unreal.MaterialExpressionVectorParameter, x, y, parameter_name=name, default_value=unreal.LinearColor(*value))

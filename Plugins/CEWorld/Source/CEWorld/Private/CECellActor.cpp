@@ -112,7 +112,11 @@ ACECellActor::ACECellActor()
 	PostProcess = CreateDefaultSubobject<UPostProcessComponent>(TEXT("PostProcess"));
 	PostProcess->SetupAttachment(RootComponent);
 	PostProcess->bUnbound = true;
+	// Off until an interior turns them on (ApplyCellLook): a streaming exterior cell's actor exists for a while before
+	// its cell loads, and an unbound interior exposure and a second sky light flashed the whole view each time.
+	PostProcess->bEnabled = false;
 	Ambient = CreateDefaultSubobject<USkyLightComponent>(TEXT("Ambient"));
+	Ambient->SetVisibility(false);
 	Ambient->SetupAttachment(RootComponent);
 	Ambient->SetMobility(EComponentMobility::Movable);
 	Ambient->SourceType = SLS_SpecifiedCubemap;
@@ -154,6 +158,8 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 {
 	const FCellLighting& L = List.Lighting;
 	const bool bLumen = CVarLighting.GetValueOnGameThread() == 1;
+	PostProcess->bEnabled = true;
+	Ambient->SetVisibility(true);
 	FPostProcessSettings& S = PostProcess->Settings;
 	S.DynamicGlobalIlluminationMethod = bLumen ? EDynamicGlobalIlluminationMethod::Lumen : EDynamicGlobalIlluminationMethod::None;
 	S.ReflectionMethod = bLumen ? EReflectionMethod::Lumen : EReflectionMethod::ScreenSpace;
