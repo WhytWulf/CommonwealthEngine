@@ -40,6 +40,11 @@ public:
 	int32 NumForms() const { return Locations.Num(); }
 	int32 NumPlugins() const { return Plugins.Num(); }
 	const FLocation* Find(const FFormKey& Form) const { return Locations.Find(Form); }
+	/** Every winning form, in no particular order. */
+	void ForEachForm(TFunctionRef<void(const FFormKey&, const FLocation&)> Visit) const
+	{
+		for (const TPair<FFormKey, FLocation>& Pair : Locations) Visit(Pair.Key, Pair.Value);
+	}
 	/** File name of a plugin by its index in the load order (FLocation::Plugin). */
 	FName GetPluginName(int32 Index) const { return Plugins.IsValidIndex(Index) ? Plugins[Index]->Name : NAME_None; }
 
