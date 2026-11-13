@@ -167,6 +167,26 @@ struct CEDATA_API FPlacedReference
 	bool bHasTeleport = false;
 	FFormKey TeleportDoor;
 	FPlacement TeleportPlacement;
+	/** XBSD (bendable splines: wires, ropes): the reference sits halfway along; the ends are at +/- HalfExtents (game units, rotated with the reference). */
+	bool bHasSpline = false;
+	float SplineSlack = 0.f;
+	float SplineThickness = 1.f;
+	FVector3f SplineHalfExtents = FVector3f::ZeroVector;
+	bool bSplineDetachedEnd = false;
+};
+
+/** Bendable spline type (BNDS): how its wires look and sway. */
+struct CEDATA_API FSplineType
+{
+	float Tiles = 1.f;
+	/** Tiles counts per 100 units of length rather than per wire. */
+	bool bTilesPerLength = false;
+	int32 Slices = 4;
+	FLinearColor Color = FLinearColor::White;
+	float WindSensibility = 0.f;
+	float WindFlexibility = 0.f;
+	/** TNAM texture set (TXST). */
+	FFormKey TextureSet;
 };
 
 /** A part of a static collection (SCOL): one base object placed many times. */
@@ -186,6 +206,8 @@ struct CEDATA_API FBaseObject
 	bool bIsLight = false;
 	FLightInfo Light;
 	TArray<FStaticCollectionPart> Parts;
+	bool bIsSpline = false;
+	FSplineType Spline;
 };
 
 namespace CEData
@@ -286,6 +308,23 @@ struct CEDATA_API FCellRenderList
 		FPlacement TeleportPlacement;
 	};
 	TArray<FDoor> Doors;
+
+	/** Bendable splines (power lines, wires, ropes): drawn as sagging tubes between their two ends. */
+	struct FSpline
+	{
+		FFormKey Reference;
+		FFormKey Base;
+		/** Ends, game units. */
+		FVector3f Start = FVector3f::ZeroVector;
+		FVector3f End = FVector3f::ZeroVector;
+		float Slack = 0.f;
+		float Thickness = 1.f;
+		FSplineType Type;
+		/** From the texture set: normalised data paths (empty = none). */
+		FString Diffuse;
+		FString Normal;
+	};
+	TArray<FSpline> Splines;
 	TArray<FRoom> Rooms;
 	TArray<FPortal> Portals;
 

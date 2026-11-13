@@ -14,6 +14,9 @@
 #include "Engine/Engine.h"
 #include "CECharacter.h"
 #include "CEGameMode.h"
+#include "CEWorld/CECoordinates.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "CEWorld/CECellActor.h"
 #include "CEGameState.h"
 #include "CENetConfig.h"
@@ -140,6 +143,37 @@ void ACEPlayerController::timescale(float Scale) { ServerSkyCommand(TEXT("timesc
 void ACEPlayerController::fw(const FString& Weather) { ServerSkyCommand(TEXT("fw"), Weather); }
 void ACEPlayerController::sw(const FString& Weather) { ServerSkyCommand(TEXT("sw"), Weather); }
 void ACEPlayerController::weather() { ServerSkyCommand(TEXT("weather"), FString()); }
+void ACEPlayerController::pos()
+{
+	const APawn* Body = GetPawn();
+	const FVector Where = Body ? Body->GetActorLocation() : FVector::ZeroVector;
+	const FVector3f Game = CEWorld::ToGamePosition(Where);
+	const ACharacter* Walker = Cast<ACharacter>(Body);
+	const FString Text = FString::Printf(TEXT("pos: game %.0f, %.0f, %.0f (Unreal %s)%s"), Game.X, Game.Y, Game.Z, *Where.ToCompactString(),
+		Walker ? *FString::Printf(TEXT(", movement mode %d, collision %d"), int32(Walker->GetCharacterMovement()->MovementMode.GetValue()), Walker->GetActorEnableCollision()) : TEXT(""));
+	FString Below;
+	for (const ECollisionChannel Channel : { ECC_Visibility, ECC_Pawn })
+	{
+		FCollisionQueryParams Params(TEXT("pos"), true, Body);
+		TArray<FHitResult> Hits;
+		GetWorld()->LineTraceMultiByChannel(Hits, Where + FVector(0, 0, 500), Where - FVector(0, 0, 20000), Channel, Params);
+		Below += Channel == ECC_Pawn ? TEXT("; pawn-blocking below:") : TEXT("; visible below:");
+		for (const FHitResult& Hit : Hits)
+		{
+			Below += FString::Printf(TEXT(" %s.%s@%.0f"), Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("?"), Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("?"), Hit.ImpactPoint.Z);
+		}
+		FHitResult Single;
+		if (GetWorld()->LineTraceSingleByChannel(Single, Where + FVector(0, 0, 500), Where - FVector(0, 0, 20000), Channel, Params))
+		{
+			Below += FString::Printf(TEXT(" [first block %s.%s@%.0f]"), Single.GetActor() ? *Single.GetActor()->GetName() : TEXT("?"), Single.GetComponent() ? *Single.GetComponent()->GetName() : TEXT("?"), Single.ImpactPoint.Z);
+		}
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("%s%s"), *Text, *Below);
+	ClientMessage(Text);
+}
+
+void ACEPlayerController::coc(const FString& Cell) { ServerSkyCommand(TEXT("coc"), Cell); }
+void ACEPlayerController::cow(const FString& World, int32 X, int32 Y) { ServerSkyCommand(TEXT("cow"), FString::Printf(TEXT("%s %d %d"), *World, X, Y)); }
 
 void ACEPlayerController::ServerSkyCommand_Implementation(const FString& Command, const FString& Argument)
 {
@@ -149,7 +183,16 @@ void ACEPlayerController::ServerSkyCommand_Implementation(const FString& Command
 		return;
 	}
 	FString Message;
-	if (Command == TEXT("gamehour"))
+	ACEGameMode* GameMode = GetWorld()->GetAuthGameMode<ACEGameMode>();
+	if (Command == TEXT("coc") || Command == TEXT("cow"))
+	{
+		TArray<FString> Parts;
+		Argument.ParseIntoArrayWS(Parts);
+		Message = !GameMode ? TEXT("No game mode")
+			: Command == TEXT("coc") ? (Parts.Num() >= 1 ? GameMode->CenterOnCell(Parts[0]) : TEXT("coc <cell>"))
+			: Parts.Num() >= 3 ? GameMode->CenterOnWorld(Parts[0], FCString::Atoi(*Parts[1]), FCString::Atoi(*Parts[2])) : TEXT("cow <worldspace> <x> <y>");
+	}
+	else if (Command == TEXT("gamehour"))
 	{
 		State->SetGameHour(FCString::Atof(*Argument));
 		Message = State->DescribeSky();

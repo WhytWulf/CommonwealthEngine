@@ -387,7 +387,9 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 			Pawn->SetActorLocation(Pawn->GetActorLocation() + Ahead * Fly * CEWorld::UnitsToCm * FMath::Min(DeltaSeconds, 0.1f));
 		}
 	}
-	const FIntPoint Center = GridAt(Controller->PlayerCameraManager->GetCameraLocation());
+	// Stream around the player's body: the camera only catches up a frame after a teleport (load door, coc), and
+	// streaming around where it was (often indoors, near the origin) unloaded every cell at the destination.
+	const FIntPoint Center = GridAt(Controller->GetPawn() ? Controller->GetPawn()->GetActorLocation() : Controller->PlayerCameraManager->GetCameraLocation());
 	double T0 = FPlatformTime::Seconds();
 	UpdateCells(Center, FMath::Max(0, CVarExteriorMaxLoading.GetValueOnGameThread() - Loading.Num()));
 	const double T1 = FPlatformTime::Seconds();

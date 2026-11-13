@@ -46,6 +46,11 @@ public:
 
 	CESim::FSimServer* GetSimServer() const { return Server.Get(); }
 
+	/** The game's `coc <cell>`: everyone to an interior cell (editor ID or Plugin.esm:ID). Returns what happened. */
+	FString CenterOnCell(const FString& CellName);
+	/** The game's `cow <worldspace> <x> <y>`: everyone outside, on the ground in the middle of grid square (X, Y). */
+	FString CenterOnWorld(const FString& WorldName, int32 X, int32 Y);
+
 private:
 	uint32 GetOrCreateConnection(ACEPlayerController* Controller);
 	ACEPlayerController* FindController(uint32 Connection) const;
@@ -62,6 +67,10 @@ private:
 	/** Teleports every player: feet at Floor (or eyes at Floor when bEyes), facing Rotation. */
 	void PlacePlayers(const FVector& Location, const FRotator& Rotation, bool bEyes, bool bFree);
 	void TickScreenshot();
+	/** -CERun="5:coc Vault111Cryo|12:obj gc|14:cow Commonwealth -20 21": console commands at set times (seconds), for tests. */
+	void TickScript();
+	TArray<TPair<double, FString>> Script;
+	bool bScriptParsed = false;
 
 	TUniquePtr<CESim::FSimServer> Server;
 	TMap<TWeakObjectPtr<ACEPlayerController>, uint32> Connections;

@@ -347,6 +347,19 @@ bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 		}
 	}
 	Out.bOpenByDefault = R.Has(MakeTag("ONAM"));
+	// XBSD: slack, thickness, half extents (3 floats), detached end (byte).
+	if (R.Has(MakeTag("XBSD")))
+	{
+		Out.bHasSpline = true;
+		R.Read(MakeTag("XBSD"), 0, Out.SplineSlack);
+		R.Read(MakeTag("XBSD"), 4, Out.SplineThickness);
+		R.Read(MakeTag("XBSD"), 8, Out.SplineHalfExtents.X);
+		R.Read(MakeTag("XBSD"), 12, Out.SplineHalfExtents.Y);
+		R.Read(MakeTag("XBSD"), 16, Out.SplineHalfExtents.Z);
+		uint8 Detached = 0;
+		R.Read(MakeTag("XBSD"), 20, Detached);
+		Out.bSplineDetachedEnd = Detached != 0;
+	}
 	// XTEL: destination door, position (3 floats), rotation (3 floats, radians), flags.
 	const TConstArrayView<uint8> Teleport = R.Get(MakeTag("XTEL"));
 	if (Teleport.Num() >= 28)
@@ -382,6 +395,24 @@ bool CEData::DecodeBaseObject(const FRecordData& R, FBaseObject& Out)
 		Out.Model.Reset();
 	}
 
+	if (R.Type == MakeTag("BNDS"))
+	{
+		// DNAM: tiles (float), slices (u16), tiles relative to length (u16), colour (3 floats), wind sensibility, wind flexibility.
+		constexpr uint32 DNAM = MakeTag("DNAM");
+		Out.bIsSpline = true;
+		uint16 Slices = 4, PerLength = 0;
+		R.Read(DNAM, 0, Out.Spline.Tiles);
+		R.Read(DNAM, 4, Slices);
+		R.Read(DNAM, 6, PerLength);
+		R.Read(DNAM, 8, Out.Spline.Color.R);
+		R.Read(DNAM, 12, Out.Spline.Color.G);
+		R.Read(DNAM, 16, Out.Spline.Color.B);
+		R.Read(DNAM, 20, Out.Spline.WindSensibility);
+		R.Read(DNAM, 24, Out.Spline.WindFlexibility);
+		Out.Spline.Slices = FMath::Clamp(int32(Slices), 3, 16);
+		Out.Spline.bTilesPerLength = PerLength != 0;
+		Out.Spline.TextureSet = R.GetFormKey(MakeTag("TNAM"));
+	}
 	if (R.Type == MakeTag("LIGH"))
 	{
 		constexpr uint32 DATA = MakeTag("DATA");
@@ -545,6 +576,51 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			Door.bHasTeleport = Ref.bHasTeleport;
 			Door.TeleportDoor = Ref.TeleportDoor;
 			Door.TeleportPlacement = Ref.TeleportPlacement;
+		}
+		if (Base->bIsSpline)
+		{
+			if (!Ref.bHasSpline)
+			{
+				++Out.NumNoMesh;
+				continue;
+			}
+			FCellRenderList::FSpline& Spline = Out.Splines.AddDefaulted_GetRef();
+			Spline.Reference = Ref.Form;
+			Spline.Base = Base->Form;
+			Spline.Slack = Ref.SplineSlack;
+			Spline.Thickness = Ref.SplineThickness;
+			Spline.Type = Base->Spline;
+			// Ends at +/- the half extents, turned with the reference (game rotation convention, as for placed objects).
+			const FPlacement& P = Ref.Placement;
+			FVector3f H = Ref.SplineHalfExtents;
+			if (!P.Rotation.IsNearlyZero())
+			{
+				// The game's rotation (as CEWorld::GameRotationMatrix): v' = Rx(-x) Ry(-y) Rz(-z) v.
+				const double Cx = FMath::Cos(-double(P.Rotation.X)), Sx = FMath::Sin(-double(P.Rotation.X));
+				const double Cy = FMath::Cos(-double(P.Rotation.Y)), Sy = FMath::Sin(-double(P.Rotation.Y));
+				const double Cz = FMath::Cos(-double(P.Rotation.Z)), Sz = FMath::Sin(-double(P.Rotation.Z));
+				FVector3d V(H);
+				V = FVector3d(Cz * V.X - Sz * V.Y, Sz * V.X + Cz * V.Y, V.Z);
+				V = FVector3d(Cy * V.X + Sy * V.Z, V.Y, -Sy * V.X + Cy * V.Z);
+				V = FVector3d(V.X, Cx * V.Y - Sx * V.Z, Sx * V.Y + Cx * V.Z);
+				H = FVector3f(V);
+			}
+			Spline.Start = P.Position - H;
+			Spline.End = P.Position + H;
+			// Texture set: TX00 diffuse, TX01 normal.
+			if (!Base->Spline.TextureSet.IsNull())
+			{
+				FRecordData Set;
+				FString SetError;
+				if (Database.Read(Base->Spline.TextureSet, Set, SetError))
+				{
+					const FString Diffuse = Set.GetString(MakeTag("TX00"));
+					const FString Normal = Set.GetString(MakeTag("TX01"));
+					Spline.Diffuse = Diffuse.IsEmpty() ? FString() : NormalizeDataPath(TEXT("textures/") + Diffuse);
+					Spline.Normal = Normal.IsEmpty() ? FString() : NormalizeDataPath(TEXT("textures/") + Normal);
+				}
+			}
+			continue;
 		}
 		if (IsMarker(*Base))
 		{

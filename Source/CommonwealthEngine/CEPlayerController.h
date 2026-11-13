@@ -56,6 +56,14 @@ public:
 	void sw(const FString& Weather);
 	UFUNCTION(Exec)
 	void weather();
+	/** The game's travel commands: `coc <cell>` (interior; an exterior cell's editor ID goes outside), `cow <worldspace> <x> <y>`. */
+	UFUNCTION(Exec)
+	void coc(const FString& Cell);
+	/** Where the player is (game units, and Unreal cm), like the game's getpos. */
+	UFUNCTION(Exec)
+	void pos();
+	UFUNCTION(Exec)
+	void cow(const FString& World, int32 X, int32 Y);
 	/** Server: runs a sky command (see above) and tells this player the result. */
 	UFUNCTION(Server, Reliable)
 	void ServerSkyCommand(const FString& Command, const FString& Argument);

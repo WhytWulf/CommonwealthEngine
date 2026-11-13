@@ -120,6 +120,8 @@ public:
 	void SetLodWater(const FWaterType& Type) { LodWater = Type; }
 	/** The surface material for a water type (M_CE_Water with its colours and noise texture), cached by type. */
 	UMaterialInterface* GetWaterMaterial(const FWaterType& Type, bool bLod = false);
+	/** Opaque two-sided material for bendable splines (wires, ropes): texture set diffuse and normal, tinted by vertex colour. */
+	UMaterialInterface* GetSplineMaterial(const FString& Diffuse, const FString& Normal);
 
 	/**
 	 * An exterior cell's terrain as a mesh in the cell's own space (origin at the cell's south-west
@@ -164,6 +166,8 @@ private:
 	FWaterType LodWater;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UMaterialInterface>> WaterMaterials;
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<UMaterialInterface>> SplineMaterials;
 
 	TSharedPtr<const FCEGameData> GameData;
 

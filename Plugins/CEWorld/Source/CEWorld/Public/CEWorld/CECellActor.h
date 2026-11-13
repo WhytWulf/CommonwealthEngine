@@ -102,6 +102,11 @@ public:
 	/** Eye adaptation, grading and bloom from a game image space (IMGS), indoors and out. */
 	static void ApplyImageSpace(struct FPostProcessSettings& Settings, const FImageSpace& Space);
 
+private:
+	/** One mesh of sagging tubes for a cell's bendable splines. */
+	UStaticMesh* BuildSplineMesh(const TArray<FCellRenderList::FSpline>& Splines, UCEAssetCache& Cache, FCEAssetLoadStats& Stats);
+public:
+
 	/** Where a player entering the cell stands (feet): the COC marker, else the middle of the geometry. */
 	bool GetEntryPoint(FVector& OutLocation, FRotator& OutRotation) const;
 
@@ -141,6 +146,9 @@ private:
 	TObjectPtr<UStaticMeshComponent> Landscape;
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMeshComponent> Water;
+	/** Bendable splines (power lines, wires), all of the cell's in one mesh. */
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> Wires;
 
 	bool LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Exterior, FString& OutError);
 	/** Everything about a cell that needs no Unreal objects: safe on any thread. */

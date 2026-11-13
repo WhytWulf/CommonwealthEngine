@@ -420,6 +420,92 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 	}
 }
 
+FString ACEGameMode::CenterOnCell(const FString& CellName)
+{
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+	if (!Data)
+	{
+		return Error;
+	}
+	FString Plugin, Id;
+	const FFormKey Cell = CellName.Split(TEXT(":"), &Plugin, &Id) ? FFormKey(FName(*Plugin), FParse::HexNumber(*Id) & 0xFFFFFF)
+		: Data->GetDatabase().FindCellByEditorId(CellName);
+	if (Cell.IsNull())
+	{
+		return FString::Printf(TEXT("No cell '%s'"), *CellName);
+	}
+	const FFormKey World = Data->GetDatabase().GetCellWorld(Cell);
+	if (!World.IsNull())
+	{
+		FIntPoint Grid;
+		return Data->GetDatabase().GetCellGrid(Cell, Grid) ? CenterOnWorld(World.ToString(), Grid.X, Grid.Y) : TEXT("Exterior cell without a grid square");
+	}
+	if (!SwitchToCell(Cell, Error))
+	{
+		return FString::Printf(TEXT("Cell '%s' failed: %s"), *CellName, *Error);
+	}
+	FVector Location = FVector::ZeroVector;
+	FRotator Rotation = FRotator::ZeroRotator;
+	CellActor->GetEntryPoint(Location, Rotation);
+	PlacePlayers(Location, Rotation, false, false);
+	return FString::Printf(TEXT("Moved to %s"), *Cell.ToString());
+}
+
+FString ACEGameMode::CenterOnWorld(const FString& WorldName, int32 X, int32 Y)
+{
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+	if (!Data)
+	{
+		return Error;
+	}
+	FString Plugin, Id;
+	const FFormKey World = WorldName.Split(TEXT(":"), &Plugin, &Id) ? FFormKey(FName(*Plugin), FParse::HexNumber(*Id) & 0xFFFFFF)
+		: Data->GetDatabase().FindWorldByEditorId(WorldName);
+	if (World.IsNull())
+	{
+		return FString::Printf(TEXT("No worldspace '%s'"), *WorldName);
+	}
+	const FVector Center = CEWorld::ToUnrealPosition(FVector3f((X + 0.5f) * FFormDatabase::CellSize, (Y + 0.5f) * FFormDatabase::CellSize, 0.f));
+	if (!SwitchToExterior(World, Center, Error))
+	{
+		return FString::Printf(TEXT("Worldspace '%s' failed: %s"), *WorldName, *Error);
+	}
+	const FVector Ground = GroundBelow(Center);
+	PlacePlayers(Ground, FRotator::ZeroRotator, false, false);
+	return FString::Printf(TEXT("Moved to %s (%d, %d), ground at %s"), *World.ToString(), X, Y, *Ground.ToCompactString());
+}
+
+void ACEGameMode::TickScript()
+{
+	if (!bScriptParsed)
+	{
+		bScriptParsed = true;
+		FString Text;
+		if (FParse::Value(FCommandLine::Get(), TEXT("CERun="), Text, false))
+		{
+			TArray<FString> Steps;
+			Text.ParseIntoArray(Steps, TEXT("|"));
+			for (const FString& Step : Steps)
+			{
+				FString At, Command;
+				if (Step.Split(TEXT(":"), &At, &Command))
+				{
+					Script.Emplace(FCString::Atod(*At), Command);
+				}
+			}
+		}
+	}
+	APlayerController* Controller = GetWorld()->GetFirstPlayerController();
+	while (Script.Num() > 0 && Controller && GetWorld()->GetTimeSeconds() >= Script[0].Key)
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("Script: %s"), *Script[0].Value);
+		Controller->ConsoleCommand(Script[0].Value);
+		Script.RemoveAt(0);
+	}
+}
+
 void ACEGameMode::TickScreenshot()
 {
 	if (ShotPath.IsEmpty())
@@ -562,6 +648,7 @@ void ACEGameMode::Tick(float DeltaSeconds)
 		FPlatformMisc::RequestExit(false, TEXT("CEQuitAfter"));
 	}
 	TickScreenshot();
+	TickScript();
 	if (!Server)
 	{
 		return;

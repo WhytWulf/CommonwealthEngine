@@ -1000,6 +1000,20 @@ static TAutoConsoleVariable<float> CVarWaterScatter(TEXT("ce.Water.Scatter"), 2.
 static TAutoConsoleVariable<float> CVarWaterAbsorb(TEXT("ce.Water.Absorb"), 0.3f,
 	TEXT("How fast light fades with depth, from the water type's deep colour. Tuned by eye."));
 
+UMaterialInterface* UCEAssetCache::GetSplineMaterial(const FString& Diffuse, const FString& Normal)
+{
+	const FString Key = Diffuse + TEXT("|") + Normal;
+	if (const TObjectPtr<UMaterialInterface>* Found = SplineMaterials.Find(Key))
+	{
+		return *Found;
+	}
+	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GetBaseMaterial(EVariant::OpaqueTwoSided), this);
+	if (UTexture2D* T = FindTexture(Diffuse)) Mid->SetTextureParameterValue(TEXT("Diffuse"), T);
+	if (UTexture2D* T = FindTexture(Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), T);
+	Mid->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(0, 0, 0, 1));
+	return SplineMaterials.Add(Key, Mid);
+}
+
 UMaterialInterface* UCEAssetCache::GetWaterMaterial(const FWaterType& Type, bool bLod)
 {
 	const FString Key = Type.EditorId + TEXT("|") + Type.NoiseTextures[0] + (bLod ? TEXT("|lod") : TEXT(""));

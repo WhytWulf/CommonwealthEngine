@@ -26,6 +26,8 @@
 #include "Components/SpotLightComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/StaticMesh.h"
+#include "StaticMeshAttributes.h"
+#include "StaticMeshOperations.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 #include "Camera/PlayerCameraManager.h"
@@ -43,6 +45,10 @@ namespace
 		TEXT("1 = eye adaptation within the image space's exposure range (as the game does); 0 = fixed exposure 1.0."));
 	TAutoConsoleVariable<float> CVarLightIntensity(TEXT("ce.LightIntensity"), 1.f,
 		TEXT("Multiplier on light brightness. 1 = Unreal intensity equal to the game's fade value, which keeps eye adaptation inside the image spaces' exposure ranges (pi, undoing Unreal's Lambert 1/pi, overexposed Vault 111)."));
+	TAutoConsoleVariable<bool> CVarSplines(TEXT("ce.Splines"), true, TEXT("Draw bendable splines (power lines, wires, ropes)."));
+	TAutoConsoleVariable<float> CVarSplineSag(TEXT("ce.Splines.Sag"), 1.f,
+		TEXT("Wire sag: the lowest point hangs slack x span x this below the straight line (the game's curve isn't documented)."));
+	TAutoConsoleVariable<float> CVarSplineThickness(TEXT("ce.Splines.Thickness"), 1.f, TEXT("Wire thickness scale (1 = the reference's thickness as the diameter)."));
 	TAutoConsoleVariable<float> CVarAmbientScale(TEXT("ce.AmbientScale"), 1.f,
 		TEXT("Multiplier on the cell's directional ambient light."));
 	TAutoConsoleVariable<float> CVarLumenAmbientScale(TEXT("ce.LumenAmbientScale"), 0.25f,
@@ -339,6 +345,11 @@ TSharedRef<FCECellPrep> ACECellActor::PrepareCell(const TSharedRef<const FCEGame
 			}
 		}
 	}
+	for (const FCellRenderList::FSpline& Spline : Prep->List.Splines)
+	{
+		if (!Spline.Diffuse.IsEmpty()) LandColor.AddUnique(Spline.Diffuse);
+		if (!Spline.Normal.IsEmpty()) LandNormal.AddUnique(Spline.Normal);
+	}
 	Prep->Assets = Cache.PrepareAssets(MeshPaths, LandColor, LandNormal);
 	Prep->bOk = true;
 	return Prep;
@@ -523,7 +534,8 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 				Component = NewObject<UInstancedStaticMeshComponent>(this);
 				Component->SetMobility(EComponentMobility::Static);
 				const int32 DebugMeshes = CVarDebugMeshes.GetValueOnGameThread();
-				static UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+				// Not a static: nothing would keep the mesh from garbage collection between uses (crashed on re-entering the exterior).
+				UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 				Component->SetStaticMesh(DebugMeshes == 2 && Cube ? Cube : Mesh);
 				if (DebugMeshes != 0)
 				{
@@ -657,7 +669,9 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	// Water: one plane over the cell at the water height; the terrain hides it where the ground is higher.
 	if (Prep.bExterior && Prep.bHasGrid && Prep.bHasWater)
 	{
-		static UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
+		// Not a static: once no water plane used it (e.g. while indoors) it was garbage collected, and the next
+		// exterior load called into the freed mesh ("pure virtual function being called").
+		UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
 		if (Plane)
 		{
 			const double Half = FFormDatabase::CellSize * 0.5;
@@ -673,6 +687,19 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			const double Scale = FFormDatabase::CellSize * CEWorld::UnitsToCm / 100.0;
 			Water->SetWorldScale3D(FVector(Scale, Scale, 1.0));
 			Water->RegisterComponent();
+		}
+	}
+	// Wires.
+	if (CVarSplines.GetValueOnGameThread() && Prep.List.Splines.Num() > 0)
+	{
+		if (UStaticMesh* WireMesh = BuildSplineMesh(Prep.List.Splines, *Cache, LoadStats))
+		{
+			Wires = NewObject<UStaticMeshComponent>(this);
+			Wires->SetStaticMesh(WireMesh);
+			Wires->SetMobility(EComponentMobility::Static);
+			Wires->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Wires->SetupAttachment(RootComponent);
+			Wires->RegisterComponent();
 		}
 	}
 	for (UStaticMeshComponent* Component : MeshComponents)
@@ -1191,6 +1218,102 @@ FString ACECellActor::Describe(const FHitResult& Hit) const
 	return FString::Printf(TEXT("ref %s (last changed by %s) in cell %s, base %s %s (from %s), mesh %s, collision %s"), *Item.Reference.ToString(), *RefPlugin,
 		*LoadedCell.ToString(), *Type, *Item.Base.ToString(), *BasePlugin, *Item.MeshPath,
 		Subsystem ? *Subsystem->GetAssetCache()->DescribeCollision(Item.MeshPath) : TEXT("?"));
+}
+
+UStaticMesh* ACECellActor::BuildSplineMesh(const TArray<FCellRenderList::FSpline>& Splines, UCEAssetCache& Cache, FCEAssetLoadStats& Stats)
+{
+	FMeshDescription Description;
+	FStaticMeshAttributes Attributes(Description);
+	Attributes.Register();
+	TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+	TVertexInstanceAttributesRef<FVector3f> Normals = Attributes.GetVertexInstanceNormals();
+	TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+	TVertexInstanceAttributesRef<FVector4f> Colors = Attributes.GetVertexInstanceColors();
+	TPolygonGroupAttributesRef<FName> SlotNames = Attributes.GetPolygonGroupMaterialSlotNames();
+	UVs.SetNumChannels(1);
+
+	TMap<FString, FPolygonGroupID> Groups;
+	TArray<FStaticMaterial> StaticMaterials;
+	const float SagScale = CVarSplineSag.GetValueOnGameThread();
+	const float ThicknessScale = CVarSplineThickness.GetValueOnGameThread();
+	for (const FCellRenderList::FSpline& Spline : Splines)
+	{
+		const FString Key = Spline.Diffuse + TEXT("|") + Spline.Normal;
+		FPolygonGroupID* Group = Groups.Find(Key);
+		if (!Group)
+		{
+			const FName Slot(*FString::Printf(TEXT("Wire%d"), Groups.Num()));
+			Group = &Groups.Add(Key, Description.CreatePolygonGroup());
+			SlotNames[*Group] = Slot;
+			StaticMaterials.Emplace(Cache.GetSplineMaterial(Spline.Diffuse, Spline.Normal), Slot);
+		}
+		// A parabola between the ends, its lowest point Slack x span below the straight line (the game's exact
+		// curve isn't documented).
+		const FVector A = CEWorld::ToUnrealPosition(Spline.Start);
+		const FVector B = CEWorld::ToUnrealPosition(Spline.End);
+		const double Span = FVector::Dist(A, B);
+		if (Span < 1.0)
+		{
+			continue;
+		}
+		const double Sag = Spline.Slack * Span * SagScale;
+		const double Radius = FMath::Max(0.3, Spline.Thickness * 0.5 * CEWorld::UnitsToCm * ThicknessScale);
+		const int32 Segments = FMath::Clamp(int32(Span / 150.0), 4, 32);
+		const int32 Sides = Spline.Type.Slices;
+		const double Tiles = Spline.Type.bTilesPerLength ? Spline.Type.Tiles * Span / (100.0 * CEWorld::UnitsToCm) : Spline.Type.Tiles;
+		const FVector4f Color(Spline.Type.Color.R, Spline.Type.Color.G, Spline.Type.Color.B, 1.f);
+		auto Point = [&](double T) { return FMath::Lerp(A, B, T) - FVector(0, 0, 4.0 * Sag * T * (1.0 - T)); };
+
+		TArray<FVertexInstanceID> Ring, PreviousRing;
+		for (int32 i = 0; i <= Segments; ++i)
+		{
+			const double T = double(i) / Segments;
+			const FVector P = Point(T);
+			const FVector Tangent = (Point(FMath::Min(T + 0.01, 1.0)) - Point(FMath::Max(T - 0.01, 0.0))).GetSafeNormal();
+			const FVector Side = FMath::Abs(Tangent.Z) > 0.99 ? FVector::ForwardVector : FVector::CrossProduct(Tangent, FVector::UpVector).GetSafeNormal();
+			const FVector Up = FVector::CrossProduct(Side, Tangent);
+			Ring.Reset();
+			for (int32 k = 0; k <= Sides; ++k)
+			{
+				const double Angle = 2.0 * PI * k / Sides;
+				const FVector Normal = Side * FMath::Cos(Angle) + Up * FMath::Sin(Angle);
+				const FVertexID Vertex = Description.CreateVertex();
+				Positions[Vertex] = FVector3f(P + Normal * Radius);
+				const FVertexInstanceID Instance = Description.CreateVertexInstance(Vertex);
+				Normals[Instance] = FVector3f(Normal);
+				UVs.Set(Instance, 0, FVector2f(float(k) / Sides, float(T * Tiles)));
+				Colors[Instance] = Color;
+				Ring.Add(Instance);
+			}
+			if (i > 0)
+			{
+				for (int32 k = 0; k < Sides; ++k)
+				{
+					Description.CreatePolygon(*Group, { PreviousRing[k], Ring[k], Ring[k + 1] });
+					Description.CreatePolygon(*Group, { PreviousRing[k], Ring[k + 1], PreviousRing[k + 1] });
+				}
+			}
+			PreviousRing = Ring;
+		}
+	}
+	if (Description.Polygons().Num() == 0)
+	{
+		return nullptr;
+	}
+	FStaticMeshOperations::ComputeMikktTangents(Description, true);
+	UStaticMesh* Mesh = NewObject<UStaticMesh>(this, NAME_None, RF_Transient);
+	Mesh->GetStaticMaterials() = MoveTemp(StaticMaterials);
+	UStaticMesh::FBuildMeshDescriptionsParams Params;
+	Params.bFastBuild = true;
+	Params.bCommitMeshDescription = false;
+	Params.bMarkPackageDirty = false;
+	Params.bBuildSimpleCollision = false;
+	if (!Mesh->BuildFromMeshDescriptions({ &Description }, Params))
+	{
+		++Stats.MeshesFailed;
+		return nullptr;
+	}
+	return Mesh;
 }
 
 void ACECellActor::ApplyImageSpace(FPostProcessSettings& S, const FImageSpace& Space)
