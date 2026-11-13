@@ -23,6 +23,10 @@ struct CEDATA_API FPluginRecordInfo
 	 * navmeshes...): the cell they belong to. Null otherwise.
 	 */
 	FFormKey Cell;
+	/** For records inside a worldspace's children (exterior cells, their references, LAND): the worldspace. */
+	FFormKey World;
+	/** Type of the innermost group holding the record (1 = worldspace children, 5 = exterior sub-block, 9 = temporary children...). -1 at top level. */
+	int32 GroupType = -1;
 
 	bool IsDeleted() const { return (Flags & 0x20) != 0; }
 	bool IsCompressed() const { return (Flags & 0x40000) != 0; }

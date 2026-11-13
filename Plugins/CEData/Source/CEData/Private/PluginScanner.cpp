@@ -28,6 +28,8 @@ bool CEData::ScanPlugin(const FString& FilePath, const FPluginHeader& Header, FP
 	{
 		int64 End = 0;
 		FFormKey Cell;
+		FFormKey World;
+		int32 Type = -1;
 	};
 	TArray<FOpenGroup> Groups;
 
@@ -61,6 +63,9 @@ bool CEData::ScanPlugin(const FString& FilePath, const FPluginHeader& Header, FP
 			const int32 GroupType = int32(FormId);
 			FOpenGroup Group;
 			Group.End = Pos + Size;
+			Group.Type = GroupType;
+			// 1 = worldspace children; label is the worldspace.
+			Group.World = GroupType == 1 ? ResolveFileFormId(Label, Self, Masters) : Groups.Num() > 0 ? Groups.Last().World : FFormKey();
 			// 6 = cell children, 8 = persistent children, 9 = temporary children; label is the cell.
 			if (GroupType == 6 || GroupType == 8 || GroupType == 9)
 			{
@@ -92,6 +97,8 @@ bool CEData::ScanPlugin(const FString& FilePath, const FPluginHeader& Header, FP
 			Info.DataSize = Size;
 			Info.bNewForm = Info.Form.Plugin == Self;
 			Info.Cell = Groups.Num() > 0 ? Groups.Last().Cell : FFormKey();
+			Info.World = Groups.Num() > 0 ? Groups.Last().World : FFormKey();
+			Info.GroupType = Groups.Num() > 0 ? Groups.Last().Type : -1;
 
 			++Out.NumRecords;
 			Out.RecordsByType.FindOrAdd(Type)++;

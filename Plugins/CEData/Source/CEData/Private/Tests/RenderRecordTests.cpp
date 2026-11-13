@@ -5,6 +5,7 @@
 
 #include "CEData/DataVfs.h"
 #include "CEData/FormDatabase.h"
+#include "CEData/LandRecords.h"
 #include "CEData/LoadOrder.h"
 #include "CEData/Mo2Instance.h"
 #include "CEData/PluginHeader.h"
@@ -424,6 +425,31 @@ bool FCERenderRealTest::RunTest(const FString&)
 	}
 	AddInfo(FString::Printf(TEXT("Form database: %d plugins, %d forms, %d cells, built in %.1fs"),
 		Db.NumPlugins(), Db.NumForms(), Db.GetCells().Num(), FPlatformTime::Seconds() - Start));
+
+	// Exterior: the Commonwealth's grid and terrain at the Vault 111 exit (-22, 22). Neighbouring cells'
+	// terrain must meet exactly along their shared edge.
+	{
+		const double GridStart = FPlatformTime::Seconds();
+		const FFormKey Commonwealth = Db.FindWorldByEditorId(TEXT("Commonwealth"));
+		const FFormKey Here = Db.FindExteriorCell(Commonwealth, FIntPoint(-22, 22));
+		const FFormKey East = Db.FindExteriorCell(Commonwealth, FIntPoint(-21, 22));
+		AddInfo(FString::Printf(TEXT("Commonwealth %s: grid built in %.2fs, %d persistent references at (-22, 22)"), *Commonwealth.ToString(),
+			FPlatformTime::Seconds() - GridStart, Db.GetPersistentReferences(Commonwealth, FIntPoint(-22, 22)).Num()));
+		FRecordData HereRecord, EastRecord;
+		FLandData HereLand, EastLand;
+		if (TestFalse(TEXT("Commonwealth found"), Commonwealth.IsNull()) && TestFalse(TEXT("cell (-22, 22)"), Here.IsNull())
+			&& TestTrue(TEXT("LAND (-22, 22)"), Db.Read(Db.GetCellLand(Here), HereRecord, Error) && CEData::DecodeLand(HereRecord, HereLand))
+			&& TestTrue(TEXT("LAND (-21, 22)"), Db.Read(Db.GetCellLand(East), EastRecord, Error) && CEData::DecodeLand(EastRecord, EastLand))
+			&& TestEqual(TEXT("heights"), HereLand.Heights.Num(), FLandData::Size * FLandData::Size))
+		{
+			int32 Mismatches = 0;
+			for (int32 Row = 0; Row < FLandData::Size; ++Row)
+			{
+				Mismatches += HereLand.Heights[Row * FLandData::Size + FLandData::Size - 1] != EastLand.Heights[Row * FLandData::Size] ? 1 : 0;
+			}
+			TestEqual(TEXT("terrain meets along the shared edge"), Mismatches, 0);
+		}
+	}
 
 	// Mount what the game would mount.
 	Start = FPlatformTime::Seconds();

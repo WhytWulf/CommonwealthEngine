@@ -38,6 +38,11 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 	Cells.Reset();
 	CellEditorIds.Reset();
 	bCellEditorIdsBuilt = false;
+	CellWorld.Reset();
+	WorldPersistentCell.Reset();
+	CellLand.Reset();
+	Worlds.Reset();
+	WorldGrids.Reset();
 
 	for (const FLoadOrder::FEntry& Entry : LoadOrder.GetEntries())
 	{
@@ -52,9 +57,30 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 		{
 			// Later plugins overwrite earlier ones: the last record wins.
 			Locations.Add(Info.Form, FLocation{ PluginIndex, Info.Offset, Info.Type, Info.IsDeleted() });
-			if (Info.Type == CEData::MakeTag("CELL") && Info.bNewForm)
+			if (Info.Type == CEData::MakeTag("CELL"))
 			{
-				Cells.Add(Info.Form);
+				if (Info.bNewForm)
+				{
+					Cells.Add(Info.Form);
+				}
+				if (!Info.World.IsNull())
+				{
+					CellWorld.Add(Info.Form, Info.World);
+					// The worldspace-wide persistent cell sits directly in the worldspace's children group;
+					// grid cells are in block / sub-block groups.
+					if (Info.GroupType == 1)
+					{
+						WorldPersistentCell.Add(Info.World, Info.Form);
+					}
+				}
+			}
+			else if (Info.Type == CEData::MakeTag("WRLD") && Info.bNewForm)
+			{
+				Worlds.Add(Info.Form);
+			}
+			else if (Info.Type == CEData::MakeTag("LAND") && !Info.Cell.IsNull())
+			{
+				CellLand.Add(Info.Cell, Info.Form);
 			}
 			else if (IsPlacedType(Info.Type) && !Info.Cell.IsNull())
 			{
@@ -125,4 +151,92 @@ FFormKey FFormDatabase::FindCellByEditorId(const FString& EditorId) const
 	}
 	const FFormKey* Found = CellEditorIds.Find(EditorId.ToLower());
 	return Found ? *Found : FFormKey();
+}
+
+FFormKey FFormDatabase::FindWorldByEditorId(const FString& EditorId) const
+{
+	for (const FFormKey& World : Worlds)
+	{
+		FRecordData Record;
+		FString Error;
+		if (Read(World, Record, Error) && Record.GetString(CEData::MakeTag("EDID")).Equals(EditorId, ESearchCase::IgnoreCase))
+		{
+			return World;
+		}
+	}
+	return FFormKey();
+}
+
+FFormKey FFormDatabase::GetCellWorld(const FFormKey& Cell) const
+{
+	const FFormKey* Found = CellWorld.Find(Cell);
+	return Found ? *Found : FFormKey();
+}
+
+bool FFormDatabase::GetCellGrid(const FFormKey& Cell, FIntPoint& OutGrid) const
+{
+	const FFormKey World = GetCellWorld(Cell);
+	if (World.IsNull())
+	{
+		return false;
+	}
+	const FIntPoint* Found = GetWorldGrid(World).CellGrid.Find(Cell);
+	if (Found)
+	{
+		OutGrid = *Found;
+	}
+	return Found != nullptr;
+}
+
+FFormKey FFormDatabase::FindExteriorCell(const FFormKey& World, const FIntPoint& Grid) const
+{
+	const FFormKey* Found = GetWorldGrid(World).Cells.Find(Grid);
+	return Found ? *Found : FFormKey();
+}
+
+TArray<FFormKey> FFormDatabase::GetPersistentReferences(const FFormKey& World, const FIntPoint& Grid) const
+{
+	const TArray<FFormKey>* Found = GetWorldGrid(World).Persistent.Find(Grid);
+	return Found ? *Found : TArray<FFormKey>();
+}
+
+const FFormDatabase::FWorldGrid& FFormDatabase::GetWorldGrid(const FFormKey& World) const
+{
+	FScopeLock Lock(&WorldGridLock);
+	if (const TUniquePtr<FWorldGrid>* Existing = WorldGrids.Find(World))
+	{
+		return **Existing;
+	}
+	TUniquePtr<FWorldGrid>& Grid = WorldGrids.Add(World, MakeUnique<FWorldGrid>());
+	const FFormKey* Persistent = WorldPersistentCell.Find(World);
+	for (const TPair<FFormKey, FFormKey>& Pair : CellWorld)
+	{
+		if (Pair.Value != World || (Persistent && Pair.Key == *Persistent))
+		{
+			continue;
+		}
+		FRecordData Record;
+		FString Error;
+		int32 X = 0, Y = 0;
+		if (Read(Pair.Key, Record, Error) && Record.Read(CEData::MakeTag("XCLC"), 0, X) && Record.Read(CEData::MakeTag("XCLC"), 4, Y))
+		{
+			Grid->Cells.Add(FIntPoint(X, Y), Pair.Key);
+			Grid->CellGrid.Add(Pair.Key, FIntPoint(X, Y));
+		}
+	}
+	if (Persistent)
+	{
+		for (const FFormKey& Ref : GetCellReferences(*Persistent))
+		{
+			FRecordData Record;
+			FString Error;
+			float X = 0.f, Y = 0.f;
+			if (Read(Ref, Record, Error) && Record.Read(CEData::MakeTag("DATA"), 0, X) && Record.Read(CEData::MakeTag("DATA"), 4, Y))
+			{
+				const FIntPoint Square(FMath::FloorToInt32(X / CellSize), FMath::FloorToInt32(Y / CellSize));
+				Grid->Persistent.FindOrAdd(Square).Add(Ref);
+			}
+		}
+	}
+	return *Grid;
 }

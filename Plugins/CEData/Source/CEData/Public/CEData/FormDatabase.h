@@ -63,6 +63,28 @@ public:
 	/** Finds a cell by editor ID (case-insensitive). Reads cell records on first use. */
 	FFormKey FindCellByEditorId(const FString& EditorId) const;
 
+	// Exteriors. A worldspace's cells sit on a grid of 4096-unit squares (XCLC); its persistent references
+	// all live in one worldspace-wide cell and are sorted into grid squares here by position.
+
+	/** Finds a worldspace by editor ID (case-insensitive). */
+	FFormKey FindWorldByEditorId(const FString& EditorId) const;
+	/** The worldspace an exterior cell belongs to (null for interiors). */
+	FFormKey GetCellWorld(const FFormKey& Cell) const;
+	/** An exterior cell's grid square. Reads the worldspace's cells on first use. */
+	bool GetCellGrid(const FFormKey& Cell, FIntPoint& OutGrid) const;
+	/** The exterior cell at a grid square (null if the worldspace has none there). */
+	FFormKey FindExteriorCell(const FFormKey& World, const FIntPoint& Grid) const;
+	/** Persistent references of a worldspace whose position falls in a grid square. */
+	TArray<FFormKey> GetPersistentReferences(const FFormKey& World, const FIntPoint& Grid) const;
+	/** An exterior cell's LAND (terrain) record, null if none. */
+	FFormKey GetCellLand(const FFormKey& Cell) const
+	{
+		const FFormKey* Found = CellLand.Find(Cell);
+		return Found ? *Found : FFormKey();
+	}
+	/** Grid square size in game units. */
+	static constexpr float CellSize = 4096.f;
+
 private:
 	struct FPluginFile
 	{
@@ -78,6 +100,22 @@ private:
 	TMap<FFormKey, FFormKey> ReferenceCell;
 	TMap<FFormKey, TArray<FFormKey>> CellReferences;
 	TArray<FFormKey> Cells;
+
+	TMap<FFormKey, FFormKey> CellWorld;
+	TMap<FFormKey, FFormKey> WorldPersistentCell;
+	TMap<FFormKey, FFormKey> CellLand;
+	TArray<FFormKey> Worlds;
+
+	struct FWorldGrid
+	{
+		TMap<FIntPoint, FFormKey> Cells;
+		TMap<FFormKey, FIntPoint> CellGrid;
+		TMap<FIntPoint, TArray<FFormKey>> Persistent;
+	};
+	/** Built per worldspace on first use (reads its cell and persistent reference records). */
+	const FWorldGrid& GetWorldGrid(const FFormKey& World) const;
+	mutable FCriticalSection WorldGridLock;
+	mutable TMap<FFormKey, TUniquePtr<FWorldGrid>> WorldGrids;
 
 	mutable FCriticalSection EditorIdLock;
 	mutable TMap<FString, FFormKey> CellEditorIds;
