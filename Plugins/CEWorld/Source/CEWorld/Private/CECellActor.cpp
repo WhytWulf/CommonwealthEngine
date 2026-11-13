@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
+#include "Async/Async.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEData/RecordData.h"
 #include "CEData/FormDatabase.h"
@@ -57,7 +58,7 @@ namespace
 		TEXT("Debugging: comma-separated substrings; meshes whose path contains any of them aren't placed."));
 	bool IsSkippedForDebugging(const FString& MeshPath)
 	{
-		const FString List = CVarDebugSkipMeshes.GetValueOnGameThread();
+		const FString List = CVarDebugSkipMeshes.GetValueOnAnyThread();
 		if (List.IsEmpty())
 		{
 			return false;
@@ -289,6 +290,72 @@ bool ACECellActor::LoadExteriorCell(const FFormKey& Cell, const FExteriorOptions
 	return LoadCellImpl(Cell, &Options, OutError);
 }
 
+struct FCECellPrep
+{
+	FFormKey Cell;
+	bool bOk = false;
+	FString Error;
+	FCellRenderList List;
+	double ListTime = 0;
+	bool bExterior = false;
+	bool bHasGrid = false;
+	FIntPoint Grid = FIntPoint::ZeroValue;
+	float DefaultLandHeight = 0.f;
+	FLandData Land;
+	TSharedPtr<FCEPreparedAssets> Assets;
+};
+
+TSharedRef<FCECellPrep> ACECellActor::PrepareCell(const TSharedRef<const FCEGameData>& Data, const UCEAssetCache& Cache, const FFormKey& Cell,
+	const FExteriorOptions* Exterior)
+{
+	TSharedRef<FCECellPrep> Prep = MakeShared<FCECellPrep>();
+	Prep->Cell = Cell;
+	const double Start = FPlatformTime::Seconds();
+	const FDataVfs& Vfs = Data->GetVfs();
+	if (!CEData::BuildCellRenderList(Data->GetDatabase(), Cell, Prep->List, Prep->Error, [&](const FString& Path) { return Vfs.Exists(Path); },
+		Exterior ? TConstArrayView<FFormKey>(Exterior->PersistentReferences) : TConstArrayView<FFormKey>()))
+	{
+		return Prep;
+	}
+	Prep->ListTime = FPlatformTime::Seconds() - Start;
+
+	TArray<FString> MeshPaths;
+	for (const FCellRenderList::FItem& Item : Prep->List.Items)
+	{
+		if (!Item.MeshPath.IsEmpty() && !IsSkippedForDebugging(Item.MeshPath)) MeshPaths.Add(Item.MeshPath);
+	}
+	TArray<FString> LandColor, LandNormal;
+	if (Exterior)
+	{
+		Prep->bExterior = true;
+		Prep->DefaultLandHeight = Exterior->DefaultLandHeight;
+		Prep->bHasGrid = Data->GetDatabase().GetCellGrid(Cell, Prep->Grid);
+		FRecordData LandRecord;
+		FString LandError;
+		const FFormKey LandForm = Data->GetDatabase().GetCellLand(Cell);
+		if (!LandForm.IsNull() && Data->GetDatabase().Read(LandForm, LandRecord, LandError))
+		{
+			CEData::DecodeLand(LandRecord, Prep->Land);
+		}
+		// Read the terrain's textures now too (BuildLandscape then finds them cached).
+		TSet<FFormKey> LandTextures;
+		for (const FLandData::FQuadrant& Quadrant : Prep->Land.Quadrants)
+		{
+			LandTextures.Add(Quadrant.Base);
+			for (const FLandData::FLayer& Layer : Quadrant.Layers) LandTextures.Add(Layer.Texture);
+		}
+		for (const FFormKey& Texture : LandTextures)
+		{
+			const TPair<FString, FString> Paths = Cache.ReadLandTexturePaths(Texture);
+			LandColor.Add(Paths.Key);
+			LandNormal.Add(Paths.Value);
+		}
+	}
+	Prep->Assets = Cache.PrepareAssets(MeshPaths, LandColor, LandNormal);
+	Prep->bOk = true;
+	return Prep;
+}
+
 bool ACECellActor::LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Exterior, FString& OutError)
 {
 	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
@@ -302,25 +369,92 @@ bool ACECellActor::LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Ex
 	{
 		return false;
 	}
+	const TSharedRef<FCECellPrep> Prep = PrepareCell(Data.ToSharedRef(), *Subsystem->GetAssetCache(), Cell, Exterior);
+	if (!Prep->bOk)
+	{
+		OutError = Prep->Error;
+		return false;
+	}
+	Subsystem->GetAssetCache()->CommitAssets(*Prep->Assets, LoadStats, DBL_MAX);
+	return FinishCell(*Prep, OutError);
+}
 
+void ACECellActor::BeginLoadExteriorCell(const FFormKey& Cell, const FExteriorOptions& Options)
+{
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = Subsystem ? Subsystem->GetGameData(Error) : nullptr;
 	LoadedCell = Cell;
-	double Start = FPlatformTime::Seconds();
-	const FDataVfs& Vfs = Data->GetVfs();
-	FCellRenderList List;
-	if (!CEData::BuildCellRenderList(Data->GetDatabase(), Cell, List, OutError, [&](const FString& Path) { return Vfs.Exists(Path); },
-		Exterior ? TConstArrayView<FFormKey>(Exterior->PersistentReferences) : TConstArrayView<FFormKey>()))
+	if (!Data)
+	{
+		TSharedRef<FCECellPrep> Failed = MakeShared<FCECellPrep>();
+		Failed->Error = Error;
+		Pending = Failed;
+		return;
+	}
+	// The cache lives as long as the world subsystem; EndPlay waits for the task.
+	const UCEAssetCache* Cache = Subsystem->GetAssetCache();
+	PendingTask = Async(EAsyncExecution::ThreadPool, [Data = Data.ToSharedRef(), Cache, Cell, Options]() -> TSharedPtr<FCECellPrep>
+	{
+		return PrepareCell(Data, *Cache, Cell, &Options);
+	});
+}
+
+ACECellActor::ELoadProgress ACECellActor::ContinueLoad(double Deadline, FString& OutError)
+{
+	if (!Pending)
+	{
+		if (!PendingTask.IsValid())
+		{
+			return ELoadProgress::Done;
+		}
+		if (!PendingTask.IsReady())
+		{
+			return ELoadProgress::Loading;
+		}
+		Pending = PendingTask.Get();
+		PendingTask = TFuture<TSharedPtr<FCECellPrep>>();
+	}
+	if (!Pending->bOk)
+	{
+		OutError = Pending->Error;
+		Pending.Reset();
+		return ELoadProgress::Failed;
+	}
+	UCEWorldSubsystem* Subsystem = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	if (!Subsystem->GetAssetCache()->CommitAssets(*Pending->Assets, LoadStats, Deadline))
+	{
+		return ELoadProgress::Loading;
+	}
+	const TSharedPtr<FCECellPrep> Prep = MoveTemp(Pending);
+	Pending.Reset();
+	return FinishCell(*Prep, OutError) ? ELoadProgress::Done : ELoadProgress::Failed;
+}
+
+void ACECellActor::EndPlay(const EEndPlayReason::Type Reason)
+{
+	if (PendingTask.IsValid())
+	{
+		PendingTask.Wait();
+	}
+	Super::EndPlay(Reason);
+}
+
+bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
+{
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	const TSharedPtr<const FCEGameData> Data = Subsystem ? Subsystem->GetGameData(OutError) : nullptr;
+	if (!Data)
 	{
 		return false;
 	}
-	const double ListTime = FPlatformTime::Seconds() - Start;
-
-	TArray<FString> MeshPaths;
-	for (const FCellRenderList::FItem& Item : List.Items)
-	{
-		if (!Item.MeshPath.IsEmpty() && !IsSkippedForDebugging(Item.MeshPath)) MeshPaths.Add(Item.MeshPath);
-	}
+	const FFormKey Cell = Prep.Cell;
+	LoadedCell = Cell;
+	const FCellRenderList& List = Prep.List;
+	const double ListTime = Prep.ListTime;
+	double Start = FPlatformTime::Seconds();
 	UCEAssetCache* Cache = Subsystem->GetAssetCache();
-	if (Exterior)
+	if (Prep.bExterior)
 	{
 		// The sky, sun, fog and exposure come from the exterior as a whole.
 		PostProcess->bEnabled = false;
@@ -331,7 +465,6 @@ bool ACECellActor::LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Ex
 	{
 		ApplyCellLook(List);
 	}
-	Cache->LoadMeshes(MeshPaths, LoadStats);
 
 	// Lights fade out between the cell's light fade distances from the camera.
 	const bool bLightFade = CVarLightFade.GetValueOnGameThread() && List.Lighting.LightFadeEnd > 0.f;
@@ -513,18 +646,10 @@ bool ACECellActor::LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Ex
 		}
 	}
 	// Exterior terrain, placed at the cell's south-west corner.
-	FIntPoint Grid;
-	if (Exterior && Data->GetDatabase().GetCellGrid(Cell, Grid))
+	const FIntPoint Grid = Prep.Grid;
+	if (Prep.bExterior && Prep.bHasGrid)
 	{
-		FLandData Land;
-		FRecordData LandRecord;
-		FString LandError;
-		const FFormKey LandForm = Data->GetDatabase().GetCellLand(Cell);
-		if (!LandForm.IsNull() && Data->GetDatabase().Read(LandForm, LandRecord, LandError))
-		{
-			CEData::DecodeLand(LandRecord, Land);
-		}
-		if (UStaticMesh* LandMesh = Cache->BuildLandscape(Land, Exterior->DefaultLandHeight, LoadStats))
+		if (UStaticMesh* LandMesh = Cache->BuildLandscape(Prep.Land, Prep.DefaultLandHeight, LoadStats))
 		{
 			Landscape = NewObject<UStaticMeshComponent>(this);
 			Landscape->SetStaticMesh(LandMesh);

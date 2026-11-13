@@ -12,6 +12,8 @@ class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UStaticMesh;
 class UTexture2D;
+/** Files read and parsed for a load, waiting to become Unreal objects (UCEAssetCache::CommitAssets). */
+struct FCEPreparedAssets;
 
 /** Counters from a load, for logs and tests. */
 struct CEWORLD_API FCEAssetLoadStats
@@ -88,6 +90,20 @@ public:
 	/** Loads every mesh not already cached. Heavy parsing runs in parallel; object creation on the calling (game) thread. */
 	void LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadStats& OutStats);
 
+	/**
+	 * The first half of a load, safe on any thread: reads and parses the meshes, their materials and textures
+	 * (and the extra textures) that aren't cached yet. CommitAssets turns the result into Unreal objects.
+	 */
+	TSharedRef<FCEPreparedAssets> PrepareAssets(const TArray<FString>& MeshPaths, const TArray<FString>& ColorTextures,
+		const TArray<FString>& NormalTextures) const;
+	/**
+	 * Game thread: creates the textures, materials and meshes of a prepared load, stopping once
+	 * FPlatformTime::Seconds() passes Deadline. Returns true when everything is done; call again to continue.
+	 */
+	bool CommitAssets(FCEPreparedAssets& Prepared, FCEAssetLoadStats& OutStats, double Deadline);
+	/** A land texture's (LTEX) diffuse and normal paths, uncached; safe on any thread. Null = the default ground. */
+	TPair<FString, FString> ReadLandTexturePaths(const FFormKey& LandTexture) const;
+
 	/** Loads textures not already cached (colour = sRGB, normal = normal maps). */
 	void LoadTextures(const TArray<FString>& ColorTextures, const TArray<FString>& NormalTextures, FCEAssetLoadStats& OutStats);
 	/** Null if the texture failed to load or was never requested. */
@@ -114,12 +130,17 @@ public:
 
 private:
 	/** Cooks collision from the sections whose slots collide (the render triangles). */
-	void BuildCollision(UStaticMesh& Mesh, const TArray<bool>& SlotCollides, FCEAssetLoadStats& Stats);
+	/** bAsync cooks on a worker thread (CookingCount counts the cooks in flight). */
+	void BuildCollision(UStaticMesh& Mesh, const TArray<bool>& SlotCollides, FCEAssetLoadStats& Stats, bool bAsync = false);
+	int32 CookingCount = 0;
 	enum class EVariant : uint8 { Opaque, OpaqueTwoSided, Masked, MaskedTwoSided, Translucent, Effect, EffectTwoSided, EffectAdditive, EffectAdditiveTwoSided, Refraction, RefractionTwoSided, Num };
 
 	UMaterialInterface* GetBaseMaterial(EVariant Variant);
-	/** Reads, decodes and uploads textures; Roles values are ETextureRole. */
-	void LoadTextureFiles(const TMap<FString, uint8>& Roles, FCEAssetLoadStats& Stats);
+	/** Paths cached, or tried and failed (meshes and textures): PrepareAssets skips them. Read from any thread. */
+	bool IsKnown(const FString& Path) const;
+	void MarkKnown(const FString& Path);
+	mutable FRWLock KnownLock;
+	TSet<FString> Known;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> LandscapeMaterial;

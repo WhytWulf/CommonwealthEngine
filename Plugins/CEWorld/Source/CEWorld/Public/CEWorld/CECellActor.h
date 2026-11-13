@@ -6,6 +6,7 @@
 #include "CEData/FormKey.h"
 #include "CEData/RenderRecords.h"
 #include "CEWorld/CEAssetCache.h"
+#include "Async/Future.h"
 #include "CECellActor.generated.h"
 
 class UInstancedStaticMeshComponent;
@@ -16,6 +17,9 @@ class UExponentialHeightFogComponent;
 class UTextureCube;
 class ULocalLightComponent;
 struct FCellRenderList;
+class FCEGameData;
+/** A cell read and parsed off the game thread, waiting to be placed (see ACECellActor::BeginLoadExteriorCell). */
+struct FCECellPrep;
 
 /**
  * One loaded interior cell: instanced meshes and lights built from the cell's
@@ -49,6 +53,17 @@ public:
 	};
 	/** Loads an exterior grid cell: its references, persistent references and terrain; no interior lighting. */
 	bool LoadExteriorCell(const FFormKey& Cell, const FExteriorOptions& Options, FString& OutError);
+
+	/**
+	 * Loads an exterior cell without stalling the game: reading and parsing run on a worker thread, then
+	 * ContinueLoad creates the Unreal objects a slice at a time. Call ContinueLoad every frame until it
+	 * stops returning Loading.
+	 */
+	void BeginLoadExteriorCell(const FFormKey& Cell, const FExteriorOptions& Options);
+	enum class ELoadProgress : uint8 { Loading, Done, Failed };
+	/** Works on the load until FPlatformTime::Seconds() passes Deadline (game thread). */
+	ELoadProgress ContinueLoad(double Deadline, FString& OutError);
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 	/** What activating something did. */
 	struct FActivation
@@ -115,6 +130,13 @@ private:
 	TObjectPtr<UStaticMeshComponent> Landscape;
 
 	bool LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Exterior, FString& OutError);
+	/** Everything about a cell that needs no Unreal objects: safe on any thread. */
+	static TSharedRef<FCECellPrep> PrepareCell(const TSharedRef<const FCEGameData>& Data, const UCEAssetCache& Cache, const FFormKey& Cell,
+		const FExteriorOptions* Exterior);
+	/** Places a prepared cell whose assets are committed (game thread). */
+	bool FinishCell(FCECellPrep& Prep, FString& OutError);
+	TSharedPtr<FCECellPrep> Pending;
+	TFuture<TSharedPtr<FCECellPrep>> PendingTask;
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<ULocalLightComponent>> Lights;

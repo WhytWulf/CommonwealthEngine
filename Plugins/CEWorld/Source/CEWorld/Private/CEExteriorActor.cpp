@@ -17,9 +17,18 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Camera/PlayerCameraManager.h"
+#include "GameFramework/Pawn.h"
 
 static TAutoConsoleVariable<int32> CVarExteriorRadius(TEXT("ce.Exterior.Radius"), 2,
 	TEXT("Exterior cells loaded each way around the viewer (2 = 5 x 5 cells, about 290 m across)."));
+static TAutoConsoleVariable<float> CVarExteriorFrameBudget(TEXT("ce.Exterior.FrameBudgetMs"), 4.f,
+	TEXT("Game-thread time per frame for turning streamed-in cells into meshes and placing them (milliseconds). Reading and parsing happen on worker threads."));
+static TAutoConsoleVariable<float> CVarDebugAutoFly(TEXT("ce.Debug.AutoFly"), 0.f,
+	TEXT("Diagnostics: moves the player straight ahead to exercise cell streaming: flies at this speed (game units per second) in no-clip, walks otherwise."));
+static TAutoConsoleVariable<float> CVarHitchLog(TEXT("ce.Exterior.HitchLogMs"), 50.f,
+	TEXT("Logs outdoor frames longer than this (milliseconds), with how many cells were loading; 0 = off."));
+static TAutoConsoleVariable<int32> CVarExteriorMaxLoading(TEXT("ce.Exterior.MaxLoading"), 3,
+	TEXT("Exterior cells read and parsed in the background at once."));
 
 ACEExteriorActor::ACEExteriorActor()
 {
@@ -86,13 +95,23 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 	Record.Read(CEData::MakeTag("DNAM"), 0, DefaultLandHeight);
 	const double Start = FPlatformTime::Seconds();
 	const FIntPoint Grid = GridAt(Center);
+	// The first batch loads completely (in parallel) before play starts, so there's ground to stand on.
 	UpdateCells(Grid, MAX_int32);
+	while (Loading.Num() > 0)
+	{
+		const int32 Before = Loading.Num();
+		ContinueLoads(Grid, DBL_MAX);
+		if (Loading.Num() == Before)
+		{
+			FPlatformProcess::Sleep(0.002f); // waiting on worker threads
+		}
+	}
 	UE_LOG(LogCEWorld, Log, TEXT("Exterior %s (%s): %d cells around (%d, %d) in %.2f s"), *Record.GetString(CEData::MakeTag("EDID")),
 		*World.ToString(), Cells.Num(), Grid.X, Grid.Y, FPlatformTime::Seconds() - Start);
 	return true;
 }
 
-bool ACEExteriorActor::LoadGridCell(const FIntPoint& Grid)
+bool ACEExteriorActor::StartGridCell(const FIntPoint& Grid)
 {
 	UCEWorldSubsystem* Subsystem = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
 	FString Error;
@@ -106,57 +125,94 @@ bool ACEExteriorActor::LoadGridCell(const FIntPoint& Grid)
 	Options.PersistentReferences = Data->GetDatabase().GetPersistentReferences(WorldForm, Grid);
 	Options.DefaultLandHeight = DefaultLandHeight;
 	ACECellActor* Actor = GetWorld()->SpawnActor<ACECellActor>();
-	if (!Actor->LoadExteriorCell(Cell, Options, Error))
-	{
-		UE_LOG(LogCEWorld, Warning, TEXT("Exterior cell (%d, %d) %s: %s"), Grid.X, Grid.Y, *Cell.ToString(), *Error);
-		Actor->Destroy();
-		return false;
-	}
-	Cells.Add(Grid, Actor);
-	const FCEAssetLoadStats& Stats = Actor->GetLoadStats();
-	if (Stats.LandLayersMissingTexture > 0 || Stats.LandLayersDropped > 0)
-	{
-		UE_LOG(LogCEWorld, Log, TEXT("Exterior cell (%d, %d): %d terrain layers, %d without a texture, %d dropped (over six)"),
-			Grid.X, Grid.Y, Stats.LandLayers, Stats.LandLayersMissingTexture, Stats.LandLayersDropped);
-	}
+	Actor->BeginLoadExteriorCell(Cell, Options);
+	Loading.Add(Grid, Actor);
 	return true;
 }
 
-void ACEExteriorActor::UpdateCells(const FIntPoint& Center, int32 MaxLoads)
+void ACEExteriorActor::ContinueLoads(const FIntPoint& Center, double Deadline)
+{
+	TArray<FIntPoint> Order;
+	Loading.GetKeys(Order);
+	Order.Sort([&](const FIntPoint& A, const FIntPoint& B) { return (A - Center).SizeSquared() < (B - Center).SizeSquared(); });
+	for (const FIntPoint& Grid : Order)
+	{
+		if (FPlatformTime::Seconds() > Deadline)
+		{
+			break;
+		}
+		ACECellActor* Actor = Loading[Grid];
+		FString Error;
+		const ACECellActor::ELoadProgress Progress = Actor ? Actor->ContinueLoad(Deadline, Error) : ACECellActor::ELoadProgress::Failed;
+		if (Progress == ACECellActor::ELoadProgress::Loading)
+		{
+			continue;
+		}
+		Loading.Remove(Grid);
+		if (Progress == ACECellActor::ELoadProgress::Failed)
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Exterior cell (%d, %d): %s"), Grid.X, Grid.Y, *Error);
+			if (Actor) Actor->Destroy();
+			Empty.Add(Grid);
+			continue;
+		}
+		Cells.Add(Grid, Actor);
+		const FCEAssetLoadStats& Stats = Actor->GetLoadStats();
+		if (Stats.LandLayersMissingTexture > 0 || Stats.LandLayersDropped > 0)
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Exterior cell (%d, %d): %d terrain layers, %d without a texture, %d dropped (over six)"),
+				Grid.X, Grid.Y, Stats.LandLayers, Stats.LandLayersMissingTexture, Stats.LandLayersDropped);
+		}
+	}
+}
+
+void ACEExteriorActor::UpdateCells(const FIntPoint& Center, int32 MaxStarts)
 {
 	const int32 Radius = FMath::Clamp(CVarExteriorRadius.GetValueOnGameThread(), 0, 8);
 	// Unload cells more than a cell beyond the radius (the extra cell avoids reloading at a boundary).
-	for (auto It = Cells.CreateIterator(); It; ++It)
+	auto Far = [&](const FIntPoint& Grid) { const FIntPoint D = Grid - Center; return FMath::Max(FMath::Abs(D.X), FMath::Abs(D.Y)) > Radius + 1; };
+	for (TMap<FIntPoint, TObjectPtr<ACECellActor>>* Map : { &Cells, &Loading })
 	{
-		const FIntPoint D = It->Key - Center;
-		if (FMath::Max(FMath::Abs(D.X), FMath::Abs(D.Y)) > Radius + 1)
+		for (auto It = Map->CreateIterator(); It; ++It)
 		{
-			if (It->Value)
+			if (Far(It->Key))
 			{
-				It->Value->Destroy();
+				if (It->Value)
+				{
+					It->Value->Destroy();
+				}
+				It.RemoveCurrent();
 			}
-			It.RemoveCurrent();
 		}
 	}
-	// Load missing cells, nearest first.
+	// Start missing cells, nearest first.
 	TArray<FIntPoint> Missing;
 	for (int32 Y = -Radius; Y <= Radius; ++Y)
 	{
 		for (int32 X = -Radius; X <= Radius; ++X)
 		{
 			const FIntPoint Grid = Center + FIntPoint(X, Y);
-			if (!Cells.Contains(Grid) && !Empty.Contains(Grid))
+			if (!Cells.Contains(Grid) && !Loading.Contains(Grid) && !Empty.Contains(Grid))
 			{
 				Missing.Add(Grid);
 			}
 		}
 	}
 	Missing.Sort([&](const FIntPoint& A, const FIntPoint& B) { return (A - Center).SizeSquared() < (B - Center).SizeSquared(); });
-	for (int32 i = 0; i < Missing.Num() && i < MaxLoads; ++i)
+	int32 Started = 0;
+	for (const FIntPoint& Grid : Missing)
 	{
-		if (!LoadGridCell(Missing[i]))
+		if (Started >= MaxStarts)
 		{
-			Empty.Add(Missing[i]);
+			break;
+		}
+		if (StartGridCell(Grid))
+		{
+			++Started;
+		}
+		else
+		{
+			Empty.Add(Grid);
 		}
 	}
 }
@@ -173,8 +229,32 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 	{
 		return;
 	}
-	// One new cell per frame keeps the hitches short while walking.
-	UpdateCells(GridAt(Controller->PlayerCameraManager->GetCameraLocation()), 1);
+	const float HitchMs = CVarHitchLog.GetValueOnGameThread();
+	if (HitchMs > 0.f && DeltaSeconds * 1000.f > HitchMs && GetWorld()->GetTimeSeconds() > 2.0)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Hitch: %.0f ms frame (%d cells loading, %d loaded; last frame's streaming: unload %.1f ms, load %.1f ms)"),
+			DeltaSeconds * 1000.f, Loading.Num(), Cells.Num(), LastUnloadMs, LastLoadMs);
+	}
+	if (const float Fly = CVarDebugAutoFly.GetValueOnGameThread(); Fly > 0.f && Controller->GetPawn())
+	{
+		APawn* Pawn = Controller->GetPawn();
+		const FVector Ahead = FRotator(0, Controller->GetControlRotation().Yaw, 0).Vector();
+		if (Pawn->GetActorEnableCollision())
+		{
+			Pawn->AddMovementInput(Ahead, 1.f); // on foot: walk, so streamed-in collision gets exercised
+		}
+		else
+		{
+			Pawn->SetActorLocation(Pawn->GetActorLocation() + Ahead * Fly * CEWorld::UnitsToCm * FMath::Min(DeltaSeconds, 0.1f));
+		}
+	}
+	const FIntPoint Center = GridAt(Controller->PlayerCameraManager->GetCameraLocation());
+	double T0 = FPlatformTime::Seconds();
+	UpdateCells(Center, FMath::Max(0, CVarExteriorMaxLoading.GetValueOnGameThread() - Loading.Num()));
+	const double T1 = FPlatformTime::Seconds();
+	ContinueLoads(Center, T1 + CVarExteriorFrameBudget.GetValueOnGameThread() / 1000.0);
+	LastUnloadMs = (T1 - T0) * 1000.0;
+	LastLoadMs = (FPlatformTime::Seconds() - T1) * 1000.0;
 }
 
 void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
@@ -187,6 +267,14 @@ void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
 		}
 	}
 	Cells.Reset();
+	for (const TPair<FIntPoint, TObjectPtr<ACECellActor>>& Pair : Loading)
+	{
+		if (Pair.Value)
+		{
+			Pair.Value->Destroy();
+		}
+	}
+	Loading.Reset();
 	Super::EndPlay(Reason);
 }
 

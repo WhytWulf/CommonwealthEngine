@@ -45,16 +45,23 @@ public:
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
-	/** Loads up to MaxLoads missing cells nearest Center and unloads far ones. */
-	void UpdateCells(const FIntPoint& Center, int32 MaxLoads);
-	bool LoadGridCell(const FIntPoint& Grid);
+	/** Unloads far cells and starts loading missing ones nearest Center (at most MaxStarts more in flight). */
+	void UpdateCells(const FIntPoint& Center, int32 MaxStarts);
+	/** Starts a grid square's background load; false if the worldspace has no cell there. */
+	bool StartGridCell(const FIntPoint& Grid);
+	/** Works on loading cells, nearest Center first, until Deadline. */
+	void ContinueLoads(const FIntPoint& Center, double Deadline);
 
 	FFormKey WorldForm;
 	float DefaultLandHeight = 0.f;
 	FIntPoint LastCenter = FIntPoint(MAX_int32, MAX_int32);
+	double LastUnloadMs = 0, LastLoadMs = 0;
 
 	UPROPERTY(Transient)
 	TMap<FIntPoint, TObjectPtr<ACECellActor>> Cells;
+	/** Cells still loading (not yet placed). */
+	UPROPERTY(Transient)
+	TMap<FIntPoint, TObjectPtr<ACECellActor>> Loading;
 	/** Grid squares with no cell, or whose cell failed to load: not retried. */
 	TSet<FIntPoint> Empty;
 

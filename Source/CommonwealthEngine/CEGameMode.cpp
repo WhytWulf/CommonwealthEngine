@@ -551,6 +551,16 @@ void ACEGameMode::Logout(AController* Exiting)
 void ACEGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	// -CEQuitAfter=<seconds>: timed runs for diagnostics (e.g. streaming with ce.Debug.AutoFly).
+	static const double QuitAfter = [] { double Seconds = 0; FParse::Value(FCommandLine::Get(), TEXT("CEQuitAfter="), Seconds); return Seconds; }();
+	if (QuitAfter > 0 && GetWorld()->GetTimeSeconds() > QuitAfter)
+	{
+		if (const APlayerController* Controller = GetWorld()->GetFirstPlayerController(); Controller && Controller->GetPawn())
+		{
+			UE_LOG(LogCommonwealth, Log, TEXT("Quit: pawn at %s"), *Controller->GetPawn()->GetActorLocation().ToString());
+		}
+		FPlatformMisc::RequestExit(false, TEXT("CEQuitAfter"));
+	}
 	TickScreenshot();
 	if (!Server)
 	{

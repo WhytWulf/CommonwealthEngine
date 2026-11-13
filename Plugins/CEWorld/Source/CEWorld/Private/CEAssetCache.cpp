@@ -103,12 +103,35 @@ namespace
 	TAutoConsoleVariable<float> CVarRefractionScale(TEXT("ce.RefractionScale"), 1.f,
 		TEXT("Multiplier on refraction strength. Applies to newly loaded materials."));
 
+	/** A mesh description for one group of a NIF's shapes, built off the game thread. */
+	struct FPreparedGroup
+	{
+		int32 Part = INDEX_NONE;
+		FMeshDescription Description;
+		/** The NIF shape behind each material slot, and whether the slot is solid. */
+		TArray<int32> Shapes;
+		TArray<bool> SlotCollides;
+		/** Shape counters only. */
+		FCEAssetLoadStats Counts;
+	};
+
 	struct FParsedMesh
 	{
 		FString Path;
 		bool bOk = false;
 		FString Error;
 		FNifMesh Nif;
+		/** [0] the static shapes, then one per moving part. */
+		TArray<FPreparedGroup> Groups;
+	};
+
+	struct FPreparedTexture
+	{
+		FString Path;
+		ETextureRole Role = ETextureRole::Color;
+		FDdsImage Image;
+		FString Error;
+		bool bMissing = false;
 	};
 
 	EPixelFormat ToPixelFormat(EDdsFormat Format)
@@ -304,6 +327,33 @@ namespace
 	}
 }
 
+/** Parsed files waiting to become Unreal objects; see UCEAssetCache::PrepareAssets. */
+struct FCEPreparedAssets
+{
+	TArray<FParsedMesh> Meshes;
+	TArray<TArray<FSurface>> Surfaces;
+	TArray<FPreparedTexture> Textures;
+	int32 MeshesRequested = 0;
+	int32 MaterialFilesMissing = 0;
+	double ParseSeconds = 0;
+	// Commit progress.
+	int32 NextTexture = 0;
+	int32 NextMesh = 0;
+	bool bCounted = false;
+};
+
+bool UCEAssetCache::IsKnown(const FString& Path) const
+{
+	FReadScopeLock Lock(KnownLock);
+	return Known.Contains(Path);
+}
+
+void UCEAssetCache::MarkKnown(const FString& Path)
+{
+	FWriteScopeLock Lock(KnownLock);
+	Known.Add(Path);
+}
+
 void UCEAssetCache::Initialize(TSharedRef<const FCEGameData> InGameData)
 {
 	GameData = InGameData;
@@ -348,22 +398,129 @@ UMaterialInterface* UCEAssetCache::GetBaseMaterial(EVariant Variant)
 	return BaseMaterials[int32(Variant)];
 }
 
-void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadStats& Stats)
+/** A mesh's static shapes (Part = INDEX_NONE) or one moving part as a mesh description; any thread. */
+static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces, int32 Part, FPreparedGroup& Out)
 {
-	check(IsInGameThread());
+	Out.Part = Part;
+	FMeshDescription& Description = Out.Description;
+	FStaticMeshAttributes Attributes(Description);
+	Attributes.Register();
+	TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+	TVertexInstanceAttributesRef<FVector3f> Normals = Attributes.GetVertexInstanceNormals();
+	TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+	TVertexInstanceAttributesRef<FVector4f> Colors = Attributes.GetVertexInstanceColors();
+	TPolygonGroupAttributesRef<FName> SlotNames = Attributes.GetPolygonGroupMaterialSlotNames();
+	for (int32 s = 0; s < M.Nif.Shapes.Num(); ++s)
+	{
+		const FNifShape& Shape = M.Nif.Shapes[s];
+		if (Shape.Part != Part)
+		{
+			continue;
+		}
+		if (Shape.Shader.bEffect && (!CVarEffects.GetValueOnAnyThread() || Surfaces[s].Diffuse.IsEmpty()))
+		{
+			if (CVarLogSurfaces.GetValueOnAnyThread())
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Effect skipped %s [%s] mat=%s (no base texture) f1=%08x"), *M.Path, *Shape.Name, *Shape.Shader.MaterialPath, Shape.Shader.Flags1);
+			}
+			++Out.Counts.EffectShapesSkipped;
+			continue;
+		}
+		if (Surfaces[s].bHidden)
+		{
+			++Out.Counts.HiddenShapes;
+			continue;
+		}
+		// Effect refraction (BGEM) isn't drawn yet; lighting refraction that bends nothing at rest is invisible.
+		if (Surfaces[s].bRefraction && (Surfaces[s].bEffect || Surfaces[s].RefractionStrength <= 0.f || !CVarRefraction.GetValueOnAnyThread()))
+		{
+			if (CVarLogSurfaces.GetValueOnAnyThread())
+			{
+				const FSurface& Sf = Surfaces[s];
+				UE_LOG(LogCEWorld, Log, TEXT("Refraction skipped %s [%s] mat=%s normal=%s effect=%d strength=%g ctl=[%s]"), *M.Path, *Shape.Name,
+					*Shape.Shader.MaterialPath, *Sf.Normal, Sf.bEffect, Sf.RefractionStrength, *Shape.Shader.ControllerSummary);
+			}
+			++Out.Counts.RefractionShapesSkipped;
+			continue;
+		}
+		Out.Counts.RefractionShapes += Surfaces[s].bRefraction ? 1 : 0;
+		Out.Counts.DecalShapes += Surfaces[s].bDecal ? 1 : 0;
+		Out.Counts.EffectShapes += Shape.Shader.bEffect ? 1 : 0;
+		++Out.Counts.Shapes;
+		if (CVarLogSurfaces.GetValueOnAnyThread())
+		{
+			const FSurface& Sf = Surfaces[s];
+			const FString Effect = Sf.bEffect
+				? FString::Printf(TEXT(" EFFECT add=%d palette=%s pc=%d pa=%d falloff=%d %s color=%s soft=%g lit=%g clamp=%d%d"), Sf.bAdditive, *Sf.Palette,
+					Sf.bPaletteColor, Sf.bPaletteAlpha, Sf.bFalloff, *Sf.Falloff.ToString(), *Sf.Color.ToString(), Sf.SoftDepth,
+					Sf.LightingInfluence, Sf.bClampU, Sf.bClampV)
+				: FString();
+			UE_LOG(LogCEWorld, Log, TEXT("Surface %s [%s] mat=%s glow=%s emissive=%s diffuse=%s test=%d blend=%d two=%d vc=%d colors=%d f1=%08x f2=%08x scroll=%g,%g ctl=[%s]%s"),
+				*M.Path, *Shape.Name, *Shape.Shader.MaterialPath, *Sf.Glow, *Sf.Emissive.ToString(), *Sf.Diffuse, Sf.bAlphaTest, Sf.bAlphaBlend, Sf.bTwoSided,
+				Shape.Shader.bVertexColors, Shape.Colors.Num() > 0, Shape.Shader.Flags1, Shape.Shader.Flags2, Sf.UVScroll.X, Sf.UVScroll.Y, *Shape.Shader.ControllerSummary, *Effect);
+		}
+		const FName Slot(*FString::Printf(TEXT("S%d"), s));
+		const FPolygonGroupID Group = Description.CreatePolygonGroup();
+		SlotNames[Group] = Slot;
+		Out.Shapes.Add(s);
+		{
+			const FSurface& Sf = Surfaces[s];
+			Out.SlotCollides.Add(!Sf.bEffect && !Sf.bDecal && !Sf.bRefraction && !Sf.bAlphaBlend);
+		}
+
+		const bool bColors = Shape.Shader.bVertexColors && Shape.Colors.Num() == Shape.Positions.Num();
+		TArray<FVertexInstanceID> Instances;
+		Instances.Reserve(Shape.Positions.Num());
+		for (int32 v = 0; v < Shape.Positions.Num(); ++v)
+		{
+			const FVertexID Vertex = Description.CreateVertex();
+			FVector3f Position(CEWorld::ToUnrealPosition(Shape.Positions[v]));
+			if (Position.ContainsNaN())
+			{
+				// Non-finite vertices give ray tracing structures invalid bounds.
+				Position = FVector3f::ZeroVector;
+				++Out.Counts.NonFiniteVertices;
+			}
+			Positions[Vertex] = Position;
+			const FVertexInstanceID Instance = Description.CreateVertexInstance(Vertex);
+			Normals[Instance] = CEWorld::ToUnrealDirection(Shape.Normals[v]);
+			UVs.Set(Instance, 0, Shape.UVs[v]);
+			Colors[Instance] = bColors ? FVector4f(FLinearColor(Shape.Colors[v])) : FVector4f(1, 1, 1, 1);
+			Instances.Add(Instance);
+		}
+		for (int32 t = 0; t + 2 < Shape.Indices.Num(); t += 3)
+		{
+			int32 Corner[3];
+			CEWorld::ToUnrealTriangle(t, Corner);
+			const FVertexInstanceID Tri[3] = { Instances[Shape.Indices[Corner[0]]], Instances[Shape.Indices[Corner[1]]], Instances[Shape.Indices[Corner[2]]] };
+			if (Tri[0] != Tri[1] && Tri[1] != Tri[2] && Tri[0] != Tri[2])
+			{
+				Description.CreateTriangle(Group, Tri);
+			}
+		}
+	}
+	if (Description.Triangles().Num() > 0)
+	{
+		FStaticMeshOperations::ComputeMikktTangents(Description, true);
+	}
+}
+
+TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>& MeshPaths, const TArray<FString>& ColorTextures,
+	const TArray<FString>& NormalTextures) const
+{
 	check(GameData.IsValid());
 	const FDataVfs& Vfs = GameData->GetVfs();
-
-	TArray<FParsedMesh> Parsed;
+	TSharedRef<FCEPreparedAssets> P = MakeShared<FCEPreparedAssets>();
+	TArray<FParsedMesh>& Parsed = P->Meshes;
 	for (const FString& Path : TSet<FString>(MeshPaths))
 	{
-		if (!Meshes.Contains(Path) && !FailedMeshes.Contains(Path))
+		if (!IsKnown(Path))
 		{
 			Parsed.AddDefaulted_GetRef().Path = Path;
 		}
 	}
-	Stats.MeshesRequested += Parsed.Num();
-	double Start = FPlatformTime::Seconds();
+	P->MeshesRequested = Parsed.Num();
+	const double Start = FPlatformTime::Seconds();
 
 	// 1. Meshes.
 	ParallelFor(Parsed.Num(), [&](int32 i)
@@ -414,7 +571,7 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		for (int32 i = 0; i < Paths.Num(); ++i)
 		{
 			EffectFiles[Paths[i]] = Results[i];
-			Stats.MaterialFilesMissing += Results[i] ? 0 : 1;
+			P->MaterialFilesMissing += Results[i] ? 0 : 1;
 		}
 	}
 	{
@@ -435,7 +592,7 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		for (int32 i = 0; i < Paths.Num(); ++i)
 		{
 			MaterialFiles[Paths[i]] = Results[i];
-			Stats.MaterialFilesMissing += Results[i] ? 0 : 1;
+			P->MaterialFilesMissing += Results[i] ? 0 : 1;
 		}
 	}
 
@@ -443,12 +600,12 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 	TMap<FString, ETextureRole> TextureRoles;
 	auto WantTexture = [&](const FString& Path, ETextureRole Role)
 	{
-		if (!Path.IsEmpty() && !Textures.Contains(Path) && !FailedTextures.Contains(Path))
+		if (!Path.IsEmpty() && !IsKnown(Path))
 		{
 			TextureRoles.Add(Path, Role);
 		}
 	};
-	TArray<TArray<FSurface>> Surfaces;
+	TArray<TArray<FSurface>>& Surfaces = P->Surfaces;
 	Surfaces.SetNum(Parsed.Num());
 	for (int32 m = 0; m < Parsed.Num(); ++m)
 	{
@@ -472,14 +629,102 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 			WantTexture(Surface.Glow, ETextureRole::Color);
 		}
 	}
+	for (const FString& Path : ColorTextures) WantTexture(Path, ETextureRole::Color);
+	for (const FString& Path : NormalTextures) WantTexture(Path, ETextureRole::Normal);
+
+	// 4. Mesh descriptions (the static shapes, then each moving part), with tangents.
+	ParallelFor(Parsed.Num(), [&](int32 i)
 	{
-		TMap<FString, uint8> Roles;
-		for (const TPair<FString, ETextureRole>& Pair : TextureRoles) Roles.Add(Pair.Key, uint8(Pair.Value));
-		Stats.ParseSeconds += FPlatformTime::Seconds() - Start;
-		LoadTextureFiles(Roles, Stats);
-		Start = FPlatformTime::Seconds();
+		FParsedMesh& M = Parsed[i];
+		if (!M.bOk)
+		{
+			return;
+		}
+		M.Groups.SetNum(1 + M.Nif.Parts.Num());
+		for (int32 g = 0; g < M.Groups.Num(); ++g)
+		{
+			PrepareGroup(M, P->Surfaces[i], g - 1, M.Groups[g]);
+		}
+	});
+
+	// 5. Textures: read and decode.
+	for (const TPair<FString, ETextureRole>& Pair : TextureRoles)
+	{
+		FPreparedTexture& T = P->Textures.AddDefaulted_GetRef();
+		T.Path = Pair.Key;
+		T.Role = Pair.Value;
+	}
+	ParallelFor(P->Textures.Num(), [&](int32 i)
+	{
+		FPreparedTexture& T = P->Textures[i];
+		TArray64<uint8> Bytes;
+		if (!Vfs.ReadFile(T.Path, Bytes, T.Error))
+		{
+			T.bMissing = true;
+			return;
+		}
+		CEData::ReadDds(MoveTemp(Bytes), T.Image, T.Error);
+	});
+	P->ParseSeconds = FPlatformTime::Seconds() - Start;
+	return P;
+}
+
+void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadStats& Stats)
+{
+	check(IsInGameThread());
+	const TSharedRef<FCEPreparedAssets> Prepared = PrepareAssets(MeshPaths, {}, {});
+	CommitAssets(*Prepared, Stats, DBL_MAX);
+}
+
+bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats, double Deadline)
+{
+	check(IsInGameThread());
+	if (!P.bCounted)
+	{
+		P.bCounted = true;
+		Stats.MeshesRequested += P.MeshesRequested;
+		Stats.MaterialFilesMissing += P.MaterialFilesMissing;
+		Stats.ParseSeconds += P.ParseSeconds;
+	}
+	const double Start = FPlatformTime::Seconds();
+	ON_SCOPE_EXIT { Stats.BuildSeconds += FPlatformTime::Seconds() - Start; };
+
+	// Textures first: materials need them.
+	for (; P.NextTexture < P.Textures.Num(); ++P.NextTexture)
+	{
+		if (FPlatformTime::Seconds() > Deadline)
+		{
+			return false;
+		}
+		FPreparedTexture& T = P.Textures[P.NextTexture];
+		MarkKnown(T.Path);
+		if (Textures.Contains(T.Path) || FailedTextures.Contains(T.Path))
+		{
+			continue;
+		}
+		UTexture2D* Texture = T.Image.Mips.Num() > 0 ? CreateTexture(this, T.Image, T.Role, MaxTextureSize, Stats.TextureBytes) : nullptr;
+		T.Image = FDdsImage(); // free the file bytes
+		if (Texture)
+		{
+			Textures.Add(T.Path, Texture);
+			++Stats.Textures;
+		}
+		else
+		{
+			FailedTextures.Add(T.Path);
+			if (T.bMissing)
+			{
+				++Stats.TexturesMissing;
+			}
+			else
+			{
+				++Stats.TexturesFailed;
+				if (Stats.Errors.Num() < 20) Stats.Errors.Add(FString::Printf(TEXT("%s: %s"), *T.Path, *T.Error));
+			}
+		}
 	}
 
+	TArray<FParsedMesh>& Parsed = P.Meshes;
 	auto GetMaterial = [&](const FSurface& Surface) -> UMaterialInterface*
 	{
 		const FString Key = Surface.Key();
@@ -537,9 +782,31 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		return Mid;
 	};
 
-	for (int32 m = 0; m < Parsed.Num(); ++m)
+	for (; P.NextMesh < Parsed.Num(); ++P.NextMesh)
 	{
+		if (FPlatformTime::Seconds() > Deadline)
+		{
+			return false;
+		}
+		const int32 m = P.NextMesh;
+		const double MeshStart = FPlatformTime::Seconds();
+		const double CollisionBefore = Stats.CollisionSeconds;
+		ON_SCOPE_EXIT
+		{
+			const double Ms = (FPlatformTime::Seconds() - MeshStart) * 1000.0;
+			if (Ms > 20.0)
+			{
+				UE_LOG(LogCEWorld, Verbose, TEXT("Slow mesh build: %s %.0f ms (collision %.0f ms), %d shapes"), *Parsed[m].Path, Ms,
+					(Stats.CollisionSeconds - CollisionBefore) * 1000.0, Parsed[m].Nif.Shapes.Num());
+			}
+		};
+
 		FParsedMesh& M = Parsed[m];
+		MarkKnown(M.Path);
+		if (Meshes.Contains(M.Path) || FailedMeshes.Contains(M.Path) || Animated.Contains(M.Path))
+		{
+			continue; // another load got here first
+		}
 		if (!M.bOk)
 		{
 			FailedMeshes.Add(M.Path);
@@ -549,113 +816,28 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		}
 
 		// One mesh for the static shapes, one per moving part (doors, lids); see FNifMesh::Parts.
-		auto BuildGroup = [&](int32 Part) -> UStaticMesh*
+		auto BuildGroup = [&](FPreparedGroup& G) -> UStaticMesh*
 		{
-			FMeshDescription Description;
-			FStaticMeshAttributes Attributes(Description);
-			Attributes.Register();
-			TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
-			TVertexInstanceAttributesRef<FVector3f> Normals = Attributes.GetVertexInstanceNormals();
-			TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
-			TVertexInstanceAttributesRef<FVector4f> Colors = Attributes.GetVertexInstanceColors();
-			TPolygonGroupAttributesRef<FName> SlotNames = Attributes.GetPolygonGroupMaterialSlotNames();
-
+			Stats.EffectShapesSkipped += G.Counts.EffectShapesSkipped;
+			Stats.HiddenShapes += G.Counts.HiddenShapes;
+			Stats.RefractionShapesSkipped += G.Counts.RefractionShapesSkipped;
+			Stats.RefractionShapes += G.Counts.RefractionShapes;
+			Stats.DecalShapes += G.Counts.DecalShapes;
+			Stats.EffectShapes += G.Counts.EffectShapes;
+			Stats.Shapes += G.Counts.Shapes;
+			Stats.NonFiniteVertices += G.Counts.NonFiniteVertices;
+			FMeshDescription& Description = G.Description;
+			const TArray<bool>& SlotCollides = G.SlotCollides;
 			TArray<FStaticMaterial> StaticMaterials;
-			TArray<bool> SlotCollides; // parallel to StaticMaterials
-			for (int32 s = 0; s < M.Nif.Shapes.Num(); ++s)
+			for (const int32 s : G.Shapes)
 			{
-				const FNifShape& Shape = M.Nif.Shapes[s];
-				if (Shape.Part != Part)
-				{
-					continue;
-				}
-				if (Shape.Shader.bEffect && (!CVarEffects.GetValueOnGameThread() || Surfaces[m][s].Diffuse.IsEmpty()))
-				{
-					if (CVarLogSurfaces.GetValueOnGameThread())
-					{
-						UE_LOG(LogCEWorld, Log, TEXT("Effect skipped %s [%s] mat=%s (no base texture) f1=%08x"), *M.Path, *Shape.Name, *Shape.Shader.MaterialPath, Shape.Shader.Flags1);
-					}
-					++Stats.EffectShapesSkipped;
-					continue;
-				}
-				if (Surfaces[m][s].bHidden)
-				{
-					++Stats.HiddenShapes;
-					continue;
-				}
-				// Effect refraction (BGEM) isn't drawn yet; lighting refraction that bends nothing at rest is invisible.
-				if (Surfaces[m][s].bRefraction && (Surfaces[m][s].bEffect || Surfaces[m][s].RefractionStrength <= 0.f || !CVarRefraction.GetValueOnGameThread()))
-				{
-					if (CVarLogSurfaces.GetValueOnGameThread())
-					{
-						const FSurface& Sf = Surfaces[m][s];
-						UE_LOG(LogCEWorld, Log, TEXT("Refraction skipped %s [%s] mat=%s normal=%s effect=%d strength=%g ctl=[%s]"), *M.Path, *Shape.Name,
-							*Shape.Shader.MaterialPath, *Sf.Normal, Sf.bEffect, Sf.RefractionStrength, *Shape.Shader.ControllerSummary);
-					}
-					++Stats.RefractionShapesSkipped;
-					continue;
-				}
-				Stats.RefractionShapes += Surfaces[m][s].bRefraction ? 1 : 0;
-				Stats.DecalShapes += Surfaces[m][s].bDecal ? 1 : 0;
-				Stats.EffectShapes += Shape.Shader.bEffect ? 1 : 0;
-				++Stats.Shapes;
-				if (CVarLogSurfaces.GetValueOnGameThread())
-				{
-					const FSurface& Sf = Surfaces[m][s];
-					const FString Effect = Sf.bEffect
-						? FString::Printf(TEXT(" EFFECT add=%d palette=%s pc=%d pa=%d falloff=%d %s color=%s soft=%g lit=%g clamp=%d%d"), Sf.bAdditive, *Sf.Palette,
-							Sf.bPaletteColor, Sf.bPaletteAlpha, Sf.bFalloff, *Sf.Falloff.ToString(), *Sf.Color.ToString(), Sf.SoftDepth,
-							Sf.LightingInfluence, Sf.bClampU, Sf.bClampV)
-						: FString();
-					UE_LOG(LogCEWorld, Log, TEXT("Surface %s [%s] mat=%s glow=%s emissive=%s diffuse=%s test=%d blend=%d two=%d vc=%d colors=%d f1=%08x f2=%08x scroll=%g,%g ctl=[%s]%s"),
-						*M.Path, *Shape.Name, *Shape.Shader.MaterialPath, *Sf.Glow, *Sf.Emissive.ToString(), *Sf.Diffuse, Sf.bAlphaTest, Sf.bAlphaBlend, Sf.bTwoSided,
-						Shape.Shader.bVertexColors, Shape.Colors.Num() > 0, Shape.Shader.Flags1, Shape.Shader.Flags2, Sf.UVScroll.X, Sf.UVScroll.Y, *Shape.Shader.ControllerSummary, *Effect);
-				}
 				const FName Slot(*FString::Printf(TEXT("S%d"), s));
-				const FPolygonGroupID Group = Description.CreatePolygonGroup();
-				SlotNames[Group] = Slot;
-				StaticMaterials.Add(FStaticMaterial(GetMaterial(Surfaces[m][s]), Slot, Slot));
-				{
-					const FSurface& Sf = Surfaces[m][s];
-					SlotCollides.Add(!Sf.bEffect && !Sf.bDecal && !Sf.bRefraction && !Sf.bAlphaBlend);
-				}
-
-				const bool bColors = Shape.Shader.bVertexColors && Shape.Colors.Num() == Shape.Positions.Num();
-				TArray<FVertexInstanceID> Instances;
-				Instances.Reserve(Shape.Positions.Num());
-				for (int32 v = 0; v < Shape.Positions.Num(); ++v)
-				{
-					const FVertexID Vertex = Description.CreateVertex();
-					FVector3f Position(CEWorld::ToUnrealPosition(Shape.Positions[v]));
-					if (Position.ContainsNaN())
-					{
-						// Non-finite vertices give ray tracing structures invalid bounds.
-						Position = FVector3f::ZeroVector;
-						++Stats.NonFiniteVertices;
-					}
-					Positions[Vertex] = Position;
-					const FVertexInstanceID Instance = Description.CreateVertexInstance(Vertex);
-					Normals[Instance] = CEWorld::ToUnrealDirection(Shape.Normals[v]);
-					UVs.Set(Instance, 0, Shape.UVs[v]);
-					Colors[Instance] = bColors ? FVector4f(FLinearColor(Shape.Colors[v])) : FVector4f(1, 1, 1, 1);
-					Instances.Add(Instance);
-				}
-				for (int32 t = 0; t + 2 < Shape.Indices.Num(); t += 3)
-				{
-					int32 Corner[3];
-					CEWorld::ToUnrealTriangle(t, Corner);
-					const FVertexInstanceID Tri[3] = { Instances[Shape.Indices[Corner[0]]], Instances[Shape.Indices[Corner[1]]], Instances[Shape.Indices[Corner[2]]] };
-					if (Tri[0] != Tri[1] && Tri[1] != Tri[2] && Tri[0] != Tri[2])
-					{
-						Description.CreateTriangle(Group, Tri);
-					}
-				}
+				StaticMaterials.Add(FStaticMaterial(GetMaterial(P.Surfaces[m][s]), Slot, Slot));
 			}
 			if (Description.Triangles().Num() == 0)
 			{
 				return nullptr; // e.g. effect-only meshes
 			}
-			FStaticMeshOperations::ComputeMikktTangents(Description, true);
 
 			UStaticMesh* Mesh = NewObject<UStaticMesh>(this, NAME_None, RF_Transient);
 			Mesh->GetStaticMaterials() = MoveTemp(StaticMaterials);
@@ -676,11 +858,11 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 			}
 			if (bCollision)
 			{
-				BuildCollision(*Mesh, SlotCollides, Stats);
+				BuildCollision(*Mesh, SlotCollides, Stats, Deadline < DBL_MAX);
 			}
 			return Mesh;
 		};
-		UStaticMesh* const Static = BuildGroup(INDEX_NONE);
+		UStaticMesh* const Static = M.Groups.Num() > 0 ? BuildGroup(M.Groups[0]) : nullptr;
 		if (M.Nif.Parts.Num() > 0)
 		{
 			FCEAnimatedModel Model;
@@ -688,7 +870,7 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 			Model.Sequences = M.Nif.Sequences;
 			for (int32 Part = 0; Part < M.Nif.Parts.Num(); ++Part)
 			{
-				UStaticMesh* PartMesh = BuildGroup(Part);
+				UStaticMesh* PartMesh = M.Groups.IsValidIndex(Part + 1) ? BuildGroup(M.Groups[Part + 1]) : nullptr;
 				Model.PartMeshes.Add(PartMesh);
 				if (PartMesh)
 				{
@@ -707,78 +889,16 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 			Meshes.Add(M.Path, Static);
 		}
 		++Stats.MeshesBuilt;
-	}
-	Stats.BuildSeconds += FPlatformTime::Seconds() - Start;
-}
-
-void UCEAssetCache::LoadTextureFiles(const TMap<FString, uint8>& Roles, FCEAssetLoadStats& Stats)
-{
-	const FDataVfs& Vfs = GameData->GetVfs();
-	double Start = FPlatformTime::Seconds();
-	TArray<FString> TexturePaths;
-	Roles.GetKeys(TexturePaths);
-	TArray<FDdsImage> Images;
-	TArray<FString> ImageErrors;
-	Images.SetNum(TexturePaths.Num());
-	ImageErrors.SetNum(TexturePaths.Num());
-	TArray<uint8> Missing;
-	Missing.SetNumZeroed(TexturePaths.Num());
-	ParallelFor(TexturePaths.Num(), [&](int32 i)
-	{
-		TArray64<uint8> Bytes;
-		if (!Vfs.ReadFile(TexturePaths[i], Bytes, ImageErrors[i]))
-		{
-			Missing[i] = 1;
-			return;
 		}
-		CEData::ReadDds(MoveTemp(Bytes), Images[i], ImageErrors[i]);
-	});
-	Stats.ParseSeconds += FPlatformTime::Seconds() - Start;
-	Start = FPlatformTime::Seconds();
-
-	// 4. Unreal objects (game thread).
-	for (int32 i = 0; i < TexturePaths.Num(); ++i)
-	{
-		UTexture2D* Texture = Images[i].Mips.Num() > 0 ? CreateTexture(this, Images[i], ETextureRole(Roles[TexturePaths[i]]), MaxTextureSize, Stats.TextureBytes) : nullptr;
-		if (Texture)
-		{
-			Textures.Add(TexturePaths[i], Texture);
-			++Stats.Textures;
-		}
-		else
-		{
-			FailedTextures.Add(TexturePaths[i]);
-			if (Missing[i])
-			{
-				++Stats.TexturesMissing;
-			}
-			else
-			{
-				++Stats.TexturesFailed;
-				if (Stats.Errors.Num() < 20) Stats.Errors.Add(FString::Printf(TEXT("%s: %s"), *TexturePaths[i], *ImageErrors[i]));
-			}
-		}
-	}
-
-	Stats.BuildSeconds += FPlatformTime::Seconds() - Start;
+	// Placing before the collision is cooked would leave the cell's objects without it.
+	return CookingCount == 0;
 }
 
 void UCEAssetCache::LoadTextures(const TArray<FString>& ColorTextures, const TArray<FString>& NormalTextures, FCEAssetLoadStats& Stats)
 {
 	check(IsInGameThread());
-	TMap<FString, uint8> Roles;
-	for (const FString& Path : ColorTextures)
-	{
-		if (!Path.IsEmpty() && !Textures.Contains(Path) && !FailedTextures.Contains(Path)) Roles.Add(Path, uint8(ETextureRole::Color));
-	}
-	for (const FString& Path : NormalTextures)
-	{
-		if (!Path.IsEmpty() && !Textures.Contains(Path) && !FailedTextures.Contains(Path)) Roles.Add(Path, uint8(ETextureRole::Normal));
-	}
-	if (Roles.Num() > 0)
-	{
-		LoadTextureFiles(Roles, Stats);
-	}
+	const TSharedRef<FCEPreparedAssets> Prepared = PrepareAssets({}, ColorTextures, NormalTextures);
+	CommitAssets(*Prepared, Stats, DBL_MAX);
 }
 
 UMaterialInterface* UCEAssetCache::GetLandscapeMaterial()
@@ -808,12 +928,17 @@ const TPair<FString, FString>& UCEAssetCache::ResolveLandTexture(const FFormKey&
 	{
 		return *Found;
 	}
+	return LandTextures.Add(LandTexture, ReadLandTexturePaths(LandTexture));
+}
+
+TPair<FString, FString> UCEAssetCache::ReadLandTexturePaths(const FFormKey& LandTexture) const
+{
 	TPair<FString, FString> Paths;
 	FLandTexture Texture;
 	FString Error;
 	if (LandTexture.IsNull())
 	{
-		Texture.Material = CVarLandDefaultMaterial.GetValueOnGameThread().ToLower();
+		Texture.Material = CVarLandDefaultMaterial.GetValueOnAnyThread().ToLower();
 		Texture.Diffuse.Reset();
 	}
 	if (LandTexture.IsNull() || CEData::ReadLandTexture(GameData->GetDatabase(), LandTexture, Texture, Error))
@@ -830,7 +955,7 @@ const TPair<FString, FString>& UCEAssetCache::ResolveLandTexture(const FFormKey&
 			}
 		}
 	}
-	return LandTextures.Add(LandTexture, Paths);
+	return Paths;
 }
 
 UStaticMesh* UCEAssetCache::BuildLandscape(const FLandData& Land, float DefaultHeight, FCEAssetLoadStats& Stats)
@@ -994,10 +1119,11 @@ UStaticMesh* UCEAssetCache::BuildLandscape(const FLandData& Land, float DefaultH
 	}
 	// Not cached: the cell's component keeps it alive while the cell is loaded.
 	Stats.BuildSeconds += FPlatformTime::Seconds() - Start;
+	UE_LOG(LogCEWorld, Verbose, TEXT("Landscape build: %.0f ms"), (FPlatformTime::Seconds() - Start) * 1000.0);
 	return Mesh;
 }
 
-void UCEAssetCache::BuildCollision(UStaticMesh& Mesh, const TArray<bool>& SlotCollides, FCEAssetLoadStats& Stats)
+void UCEAssetCache::BuildCollision(UStaticMesh& Mesh, const TArray<bool>& SlotCollides, FCEAssetLoadStats& Stats, bool bAsync)
 {
 	const double Start = FPlatformTime::Seconds();
 	FStaticMeshLODResources& LOD = Mesh.GetRenderData()->LODResources[0];
@@ -1020,7 +1146,15 @@ void UCEAssetCache::BuildCollision(UStaticMesh& Mesh, const TArray<bool>& SlotCo
 		// The mesh's own triangles as collision; both sides, since many level pieces are single-sided shells.
 		Body->CollisionTraceFlag = CTF_UseComplexAsSimple;
 		Body->bDoubleSidedGeometry = true;
-		Body->CreatePhysicsMeshes();
+		if (bAsync)
+		{
+			++CookingCount;
+			Body->CreatePhysicsMeshesAsync(FOnAsyncPhysicsCookFinished::CreateWeakLambda(this, [this](bool) { --CookingCount; }));
+		}
+		else
+		{
+			Body->CreatePhysicsMeshes();
+		}
 		++Stats.CollisionMeshes;
 	}
 	Stats.CollisionSeconds += FPlatformTime::Seconds() - Start;
