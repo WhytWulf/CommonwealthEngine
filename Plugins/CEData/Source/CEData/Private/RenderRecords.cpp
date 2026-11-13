@@ -804,15 +804,25 @@ TArray<FString> CEData::GetArchiveLoadList(TConstArrayView<FString> IniContents,
 	return Result;
 }
 
-float CEData::WaterExtinctionPerMeter(const FWaterType& Type, float Clarity)
+float CEData::WaterVisibilityMeters(const FWaterType& Type, float Clarity)
 {
-	// exp(-3) ~ 5% left. Game units are 1.428 cm.
-	const float Meters = FMath::Max(Type.FogDepth, 1.f) * 0.01428f * FMath::Max(Clarity, 0.01f);
-	return 3.f / Meters;
+	// 3007 units (the ocean) -> 20 m. Game units are 1.428 cm.
+	constexpr float Scale = 20.f / (3007.f * 0.01428f);
+	return FMath::Clamp(FMath::Max(Type.FogDepth, 1.f) * 0.01428f * Scale * FMath::Max(Clarity, 0.01f), 0.5f, 40.f);
 }
 
-float CEData::UnderwaterFog(const FWaterType& Type, float Distance)
+float CEData::WaterExtinctionPerMeter(const FWaterType& Type, float Clarity)
 {
-	const float Range = FMath::Max(Type.UnderwaterFogFar - Type.UnderwaterFogNear, 1.f);
-	return FMath::Clamp((Distance - Type.UnderwaterFogNear) / Range, 0.f, 1.f) * FMath::Clamp(Type.UnderwaterFogAmount, 0.f, 1.f);
+	return 3.f / WaterVisibilityMeters(Type, Clarity); // exp(-3) ~ 5% left
+}
+
+FVector3f CEData::WaterChannelWeights(const FWaterType& Type)
+{
+	const FLinearColor C = FLinearColor::FromSRGBColor(Type.UnderwaterColor);
+	const FVector3f Natural(1.1f, 0.8f, 1.6f); // blue first (dissolved organics), then red
+	FVector3f W(-FMath::Loge(FMath::Max(C.R, 0.005f)), -FMath::Loge(FMath::Max(C.G, 0.005f)), -FMath::Loge(FMath::Max(C.B, 0.005f)));
+	W = W / FMath::Max((W.X + W.Y + W.Z) / 3.f, 1e-3f);
+	// Exaggerate the type's own bias a little, then the natural one.
+	W = FVector3f(FMath::Pow(W.X, 2.f), FMath::Pow(W.Y, 2.f), FMath::Pow(W.Z, 2.f)) * Natural;
+	return W / FMath::Max((W.X + W.Y + W.Z) / 3.f, 1e-3f);
 }

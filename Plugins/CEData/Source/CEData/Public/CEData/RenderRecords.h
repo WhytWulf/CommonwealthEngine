@@ -236,12 +236,17 @@ namespace CEData
 	CEDATA_API bool DecodeLightingTemplate(const FRecordData& Record, FCellLighting& Out);
 	CEDATA_API bool DecodeWaterType(const FRecordData& Record, FWaterType& Out);
 	/**
-	 * Light lost per metre through a water type (single-layer water extinction): 95% of the view of the bottom
-	 * is gone at the type's fog depth, times Clarity.
+	 * How far you see through a water type (metres): its fog depth scaled so the Commonwealth's ocean (3007 units)
+	 * comes out at 20 m, times Clarity, within 0.5..40 m (our choice; lake ~9 m, Sanctuary's creek ~3 m, murky ~2 m).
 	 */
+	CEDATA_API float WaterVisibilityMeters(const FWaterType& Type, float Clarity = 1.f);
+	/** Light lost per metre (single-layer water extinction): 95% gone over the visibility distance. */
 	CEDATA_API float WaterExtinctionPerMeter(const FWaterType& Type, float Clarity = 1.f);
-	/** How much the underwater fog hides something Distance game units away (0..1): the game's near/far fog, times its amount. */
-	CEDATA_API float UnderwaterFog(const FWaterType& Type, float Distance);
+	/**
+	 * Per-channel extinction weights (mean 1) for light through the water: red and blue go faster than green, as in
+	 * natural coastal water, biased by the type's underwater colour (the channels it lacks fade first). Our model.
+	 */
+	CEDATA_API FVector3f WaterChannelWeights(const FWaterType& Type);
 	CEDATA_API bool DecodeImageSpace(const FRecordData& Record, FImageSpace& Out);
 
 	/** The cell's lighting with every group whose inherit flag is set taken from the template. */

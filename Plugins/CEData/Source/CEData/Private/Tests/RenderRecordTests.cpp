@@ -279,17 +279,21 @@ bool FCEWaterTypeTest::RunTest(const FString&)
 	TestEqual(TEXT("underwater far"), Type.UnderwaterFogFar, 1600.f);
 	TestTrue(TEXT("reflection colour"), Type.ReflectionColor == FColor(10, 20, 30));
 
-	// Clarity: 95% of the bottom gone at the fog depth.
-	const float Meters = 471.f * 0.01428f;
-	TestEqual(TEXT("5% left at fog depth"), FMath::Exp(-CEData::WaterExtinctionPerMeter(Type) * Meters), 0.0498f, 0.001f);
-	FWaterType Murky = Type;
-	Murky.FogDepth = 290.f;
-	TestTrue(TEXT("murkier water hides the bottom sooner"), CEData::WaterExtinctionPerMeter(Murky) > CEData::WaterExtinctionPerMeter(Type));
+	// Visibility: the ocean's fog depth comes out at 20 m; murkier types see less, nothing past 40 m.
+	FWaterType Ocean = Type;
+	Ocean.FogDepth = 3007.f;
+	TestEqual(TEXT("ocean 20 m"), CEData::WaterVisibilityMeters(Ocean), 20.f, 0.01f);
+	TestTrue(TEXT("creek murkier than the ocean"), CEData::WaterVisibilityMeters(Type) < 5.f);
+	FWaterType Clear = Type;
+	Clear.FogDepth = 8192.f;
+	TestEqual(TEXT("capped at 40 m"), CEData::WaterVisibilityMeters(Clear), 40.f);
+	TestEqual(TEXT("5% left at the visibility distance"), FMath::Exp(-CEData::WaterExtinctionPerMeter(Ocean) * 20.f), 0.0498f, 0.001f);
 
-	// Underwater fog: the game's near/far (near behind the eye already tints what's close).
-	TestEqual(TEXT("fog at the eye"), CEData::UnderwaterFog(Type, 0.f), 6000.f / 7600.f, 0.001f);
-	TestEqual(TEXT("fog at far"), CEData::UnderwaterFog(Type, 1600.f), 1.f);
-	TestEqual(TEXT("fog past far"), CEData::UnderwaterFog(Type, 5000.f), 1.f);
+	// Channels: green lasts longest; a brown-yellow type (low blue) loses blue fastest.
+	const FVector3f W = CEData::WaterChannelWeights(Type);
+	TestTrue(TEXT("green lasts longest"), W.Y < W.X && W.Y < W.Z);
+	TestTrue(TEXT("brown water loses blue first"), W.Z > W.X);
+	TestEqual(TEXT("weights average 1"), (W.X + W.Y + W.Z) / 3.f, 1.f, 0.001f);
 	return true;
 }
 

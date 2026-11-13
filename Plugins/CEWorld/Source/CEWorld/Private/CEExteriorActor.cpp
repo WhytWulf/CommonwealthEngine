@@ -89,8 +89,10 @@ static TAutoConsoleVariable<float> CVarWindOverride(TEXT("ce.Wind.Override"), -1
 static TAutoConsoleVariable<float> CVarCloudSpeed(TEXT("ce.Sky.CloudSpeed"), 1.f, TEXT("Cloud drift: the weather's layer speeds times this."));
 static TAutoConsoleVariable<float> CVarFogDensity(TEXT("ce.Sky.FogDensity"), 1.f, TEXT("Outdoor fog density scale: 1 = the weather's own fog distances, 2 = fog twice as thick, 0 = none."));
 static TAutoConsoleVariable<bool> CVarUnderwater(TEXT("ce.Water.Underwater"), true, TEXT("Underwater fog while the camera is below cell water."));
-static TAutoConsoleVariable<float> CVarUnderwaterBrightness(TEXT("ce.Water.UnderwaterBrightness"), 0.15f,
-	TEXT("Underwater fog brightness against the outdoor far fog (the game gives only its colour). Tuned by eye."));
+static TAutoConsoleVariable<float> CVarUnderwaterBrightness(TEXT("ce.Water.UnderwaterBrightness"), 0.05f,
+	TEXT("Brightness of the water's own colour under the surface, against the outdoor far fog. Tuned by eye."));
+static TAutoConsoleVariable<float> CVarWaterClarityUnder(TEXT("ce.Water.UnderwaterClarity"), 1.f,
+	TEXT("Scales how far you see under water (1 = the type's visibility: ocean 20 m, clearest 40 m)."));
 static TAutoConsoleVariable<float> CVarFogBrightness(TEXT("ce.Sky.FogBrightness"), 1.f, TEXT("Outdoor fog colours (the weather's near and far fog colours) times this; keep near ce.Sky.Brightness so the horizon meets the sky."));
 
 namespace
@@ -1465,13 +1467,18 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 		if (bUnderwater && UnderwaterMaterial)
 		{
 			const FWaterType& Type = Cell->GetWaterType();
-			const FLinearColor Tint = FLinearColor::FromSRGBColor(Type.UnderwaterColor);
+			const FVector3f Weights = CEData::WaterChannelWeights(Type);
+			const FVector3f Sigma = Weights * CEData::WaterExtinctionPerMeter(Type, CVarWaterClarityUnder.GetValueOnGameThread());
+			// The water's own colour: the type's underwater colour, greener where green lasts longer, as bright as the
+			// outdoor far fog (so it follows the time of day and the weather) times ce.Water.UnderwaterBrightness.
+			const FLinearColor Base = FLinearColor::FromSRGBColor(Type.UnderwaterColor);
+			FLinearColor Tint(Base.R / Weights.X, Base.G / Weights.Y, Base.B / Weights.Z);
+			Tint /= FMath::Max(Tint.GetLuminance(), 1e-4f);
+			Tint = FMath::Lerp(Tint, FLinearColor(1, 1, 1, 1), 0.35f); // murky, not vivid
 			const FLinearColor Far = Color(EWeatherColor::FogFar) * CVarFogBrightness.GetValueOnGameThread();
-			const float Scale = Far.GetLuminance() / FMath::Max(Tint.GetLuminance(), 1e-4f) * CVarUnderwaterBrightness.GetValueOnGameThread();
-			UnderwaterMaterial->SetVectorParameterValue(TEXT("Color"), Tint * Scale);
-			UnderwaterMaterial->SetScalarParameterValue(TEXT("Near"), Type.UnderwaterFogNear * CEWorld::UnitsToCm);
-			UnderwaterMaterial->SetScalarParameterValue(TEXT("Far"), Type.UnderwaterFogFar * CEWorld::UnitsToCm);
-			UnderwaterMaterial->SetScalarParameterValue(TEXT("Amount"), FMath::Clamp(Type.UnderwaterFogAmount, 0.f, 1.f));
+			UnderwaterMaterial->SetVectorParameterValue(TEXT("Fog"), Tint * (Far.GetLuminance() * CVarUnderwaterBrightness.GetValueOnGameThread()));
+			UnderwaterMaterial->SetVectorParameterValue(TEXT("Sigma"), FLinearColor(Sigma.X, Sigma.Y, Sigma.Z, 0));
+			UnderwaterMaterial->SetScalarParameterValue(TEXT("CamDepth"), float(Cell->GetWaterHeight().GetValue() - Camera.Z));
 			if (FogMaterial)
 			{
 				FogMaterial->SetScalarParameterValue(TEXT("FogMax"), 0.f);

@@ -512,22 +512,44 @@ def make_fog():
     save(m)
 
 
-# Underwater: the water type's underwater fog (the game's near/far formula, times its amount) over the scene, while
-# the camera is below a water surface.
-UNDERWATER = """float f = saturate((SceneDepth - Near) / max(Far - Near, 1.0)) * Amount;
-return lerp(Scene.rgb, Color, f);"""
+# Underwater, while the camera is below a water surface (all distances in metres): light along the view fades per
+# channel (Sigma: the type's extinction times its channel weights, red and blue faster than green), sunlight reaching
+# each point is dimmed by its depth below the surface, colours wash out with distance, and the water's own lit colour
+# (Fog, dimmer the deeper the camera) fills in what's lost. Rel: camera-relative position (cm); CamDepth: camera depth
+# below the surface (cm).
+UNDERWATER = """float camDepth = max(CamDepth, 0.0) * 0.01;
+// Only the part of the view ray below the surface is in water (things above it are seen through the surface).
+float up = Rel.z * 0.01;
+float len = length(Rel) * 0.01;
+float d = len * (up > camDepth ? camDepth / max(up, 1e-3) : 1.0);
+// Snell's window: only rays within ~48.6 degrees of straight up leave the water; flatter ones reflect off the
+// underside of the surface, so they see more water instead.
+float window = smoothstep(0.58, 0.78, up / max(len, 1e-3));
+d = up > camDepth ? lerp(1000.0, d, window) : d;
+float pointDepth = max(CamDepth - Rel.z, 0.0) * 0.01;
+float3 view = exp(-Sigma * d);
+float3 c = Scene.rgb * exp(-Sigma * pointDepth * 0.5);
+float m = dot(Sigma, 1.0 / 3.0);
+float grey = dot(c, float3(0.3, 0.59, 0.11));
+c = lerp(c, grey.xxx, (1.0 - exp(-m * d)) * 0.7);
+float3 fog = Fog * exp(-Sigma * camDepth * 0.5);
+return c * view + fog * (1.0 - view);"""
 
 
 def make_underwater():
     m = fresh('M_CE_Underwater', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('material_domain', unreal.MaterialDomain.MD_POST_PROCESS)
     m.set_editor_property('blendable_location', unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_DOF)
-    node = custom(m, -300, 0, UNDERWATER, ['Scene', 'SceneDepth', 'Near', 'Far', 'Amount', 'Color'])
+    node = custom(m, -300, 0, UNDERWATER, ['Scene', 'Rel', 'CamDepth', 'Sigma', 'Fog'])
     link(expr(m, unreal.MaterialExpressionSceneTexture, -700, -200, scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0), 'Color', node, 'Scene')
-    link(expr(m, unreal.MaterialExpressionSceneDepth, -700, -50), '', node, 'SceneDepth')
-    for i, (param, default) in enumerate([('Near', 0.0), ('Far', 1500.0), ('Amount', 1.0)]):
-        link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 50 + 80 * i, parameter_name=param, default_value=default), '', node, param)
-    link(expr(m, unreal.MaterialExpressionVectorParameter, -700, 350, parameter_name='Color', default_value=unreal.LinearColor(0.05, 0.06, 0.05, 1)), '', node, 'Color')
+    link(expr(m, unreal.MaterialExpressionWorldPosition, -700, -50,
+              world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE), '', node, 'Rel')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 50, parameter_name='CamDepth', default_value=100.0), '', node, 'CamDepth')
+    for i, (param, value) in enumerate([('Sigma', (0.18, 0.12, 0.19, 0)), ('Fog', (0.01, 0.015, 0.008, 1))]):
+        v = expr(m, unreal.MaterialExpressionVectorParameter, -700, 150 + 150 * i, parameter_name=param, default_value=unreal.LinearColor(*value))
+        rgb = expr(m, unreal.MaterialExpressionComponentMask, -500, 150 + 150 * i, r=True, g=True, b=True, a=False)
+        link(v, '', rgb, '')
+        link(rgb, '', node, param)
     MEL.connect_material_property(node, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     MEL.recompile_material(m)
     save(m)
