@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
 #include "EngineUtils.h"
+#include "Engine/GameViewportClient.h"
+#include "GameFramework/InputSettings.h"
+#include "Engine/Console.h"
+#include "Framework/Application/IInputProcessor.h"
+#include "Framework/Application/SlateApplication.h"
+#if PLATFORM_WINDOWS
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <Windows.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#endif
 #include "Engine/Engine.h"
 #include "CECharacter.h"
 #include "CEGameMode.h"
@@ -17,7 +27,61 @@ ACEPlayerController::ACEPlayerController()
 	PrimaryActorTick.bCanEverTick = true;
 }
 
+namespace
+{
+	/**
+	 * The game opens its console with the key left of 1 whatever the keyboard layout. Unreal binds the
+	 * console to the character that key types (Tilde), which fails where it's a dead key: on the NZ
+	 * Aotearoa layout it adds a macron to the next letter, and Unreal never sees a Tilde. Unreal also
+	 * ignores the key with Shift held, i.e. typing "~". This watches for the key by its physical position
+	 * (scan code 0x29) instead and handles it before Unreal does.
+	 */
+	class FConsoleKeyProcessor : public IInputProcessor
+	{
+	public:
+		virtual void Tick(const float, FSlateApplication&, TSharedRef<ICursor>) override {}
+
+		virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
+		{
+#if PLATFORM_WINDOWS
+			if (Event.IsRepeat() || MapVirtualKeyW(Event.GetKeyCode(), MAPVK_VK_TO_VSC) != 0x29)
+			{
+				return false;
+			}
+			UConsole* Console = GEngine && GEngine->GameViewport ? GEngine->GameViewport->ViewportConsole.Get() : nullptr;
+			if (!Console)
+			{
+				return false;
+			}
+			// Drop the pending dead key, or the first letter typed would come out with a macron.
+			BYTE State[256] = {};
+			WCHAR Chars[8];
+			ToUnicode(VK_SPACE, MapVirtualKeyW(VK_SPACE, MAPVK_VK_TO_VSC), State, Chars, 8, 0);
+			// Toggle like the game: open (typing) if closed, otherwise close; Shift (typing "~") counts too,
+			// where Unreal's own handling ignores the key with a modifier held.
+			Console->FakeGotoState(Console->ConsoleActive() ? NAME_None : FName(TEXT("Typing")));
+			UE_LOG(LogTemp, Verbose, TEXT("Console key: console now %s"), Console->ConsoleActive() ? TEXT("open") : TEXT("closed"));
+			return true;
+#else
+			return false;
+#endif
+		}
+
+		virtual const TCHAR* GetDebugName() const override { return TEXT("CEConsoleKey"); }
+	};
+}
+
 ACEPlayerController::~ACEPlayerController() = default;
+
+void ACEPlayerController::EndPlay(const EEndPlayReason::Type Reason)
+{
+	if (ConsoleKey && FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().UnregisterInputPreProcessor(ConsoleKey);
+	}
+	ConsoleKey.Reset();
+	Super::EndPlay(Reason);
+}
 
 void ACEPlayerController::BeginPlay()
 {
@@ -29,6 +93,11 @@ void ACEPlayerController::BeginPlay()
 
 	FParse::Value(FCommandLine::Get(), TEXT("CENetTest="), NetTest);
 	NetTestStart = FPlatformTime::Seconds();
+	if (FSlateApplication::IsInitialized())
+	{
+		ConsoleKey = MakeShared<FConsoleKeyProcessor>();
+		FSlateApplication::Get().RegisterInputPreProcessor(ConsoleKey);
+	}
 
 	const FString Name = CENet::PlayerNameFromCommandLine(HasAuthority() ? TEXT("Host") : TEXT("Player"));
 	SimClient = MakeUnique<CESim::FSimClient>(Name, CENet::SharedModsFromCommandLine(),
