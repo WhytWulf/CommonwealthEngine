@@ -666,27 +666,24 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Bounds += Landscape->Bounds.GetBox();
 		}
 	}
-	// Water: one plane over the cell at the water height; the terrain hides it where the ground is higher.
+	// Water: the land grid at the water height, with the depth at each point (waves calm and foam gathers towards
+	// the shore); dry quads are left out and the terrain hides the rest where the ground is higher.
 	if (Prep.bExterior && Prep.bHasGrid && Prep.bHasWater)
 	{
-		// Not a static: once no water plane used it (e.g. while indoors) it was garbage collected, and the next
-		// exterior load called into the freed mesh ("pure virtual function being called").
-		UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
-		if (Plane)
+		const TArray<float> Depths = CEData::WaterDepths(Prep.Land, Prep.WaterHeight, Prep.DefaultLandHeight);
+		if (UStaticMesh* Surface = Cache->BuildWaterSurface(Depths, Cache->GetWaterMaterial(Prep.Water), LoadStats))
 		{
-			const double Half = FFormDatabase::CellSize * 0.5;
 			Water = NewObject<UStaticMeshComponent>(this);
-			Water->SetStaticMesh(Plane);
+			Water->SetStaticMesh(Surface);
 			Water->SetMobility(EComponentMobility::Static);
 			Water->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			Water->SetCastShadow(false);
-			Water->SetMaterial(0, Cache->GetWaterMaterial(Prep.Water));
 			Water->SetupAttachment(RootComponent);
-			Water->SetWorldLocation(CEWorld::ToUnrealPosition(FVector3f(Grid.X * FFormDatabase::CellSize + Half, Grid.Y * FFormDatabase::CellSize + Half, Prep.WaterHeight)));
-			// The plane mesh is 100 cm square.
-			const double Scale = FFormDatabase::CellSize * CEWorld::UnitsToCm / 100.0;
-			Water->SetWorldScale3D(FVector(Scale, Scale, 1.0));
+			Water->SetWorldLocation(CEWorld::ToUnrealPosition(FVector3f(Grid.X * FFormDatabase::CellSize, Grid.Y * FFormDatabase::CellSize, Prep.WaterHeight)));
 			Water->RegisterComponent();
+			WaterHeightCm = Water->GetComponentLocation().Z;
+			WaterDepths = Depths;
+			WaterOrigin = FVector2f(Grid.X * FFormDatabase::CellSize, Grid.Y * FFormDatabase::CellSize);
 		}
 	}
 	// Wires.
@@ -1358,4 +1355,25 @@ void ACECellActor::ApplyImageSpace(FPostProcessSettings& S, const FImageSpace& S
 	S.BloomIntensity = Space.BloomScale;
 	S.BloomThreshold = Space.BloomThreshold;
 
+}
+
+bool ACECellActor::HasWaterAt(const FVector& Location) const
+{
+	constexpr int32 N = FLandData::Size;
+	if (!WaterHeightCm.IsSet() || WaterDepths.Num() != N * N)
+	{
+		return false;
+	}
+	const FVector3f Game = CEWorld::ToGamePosition(Location);
+	const float X = (Game.X - WaterOrigin.X) / FLandData::Spacing;
+	const float Y = (Game.Y - WaterOrigin.Y) / FLandData::Spacing;
+	if (X < 0.f || Y < 0.f || X > N - 1 || Y > N - 1)
+	{
+		return false;
+	}
+	const int32 C = FMath::Min(int32(X), N - 2), R = FMath::Min(int32(Y), N - 2);
+	const float U = X - C, V = Y - R;
+	const float Depth = FMath::Lerp(FMath::Lerp(WaterDepths[R * N + C], WaterDepths[R * N + C + 1], U),
+		FMath::Lerp(WaterDepths[(R + 1) * N + C], WaterDepths[(R + 1) * N + C + 1], U), V);
+	return Depth > 0.f;
 }

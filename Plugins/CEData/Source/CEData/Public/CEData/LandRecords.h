@@ -56,6 +56,13 @@ struct CEDATA_API FLandTexture
 namespace CEData
 {
 	CEDATA_API bool DecodeLand(const FRecordData& Record, FLandData& Out);
+	/**
+	 * Water depth over each land point (FLandData::Size squared, game units): WaterHeight minus the ground, negative
+	 * where the ground is above the water. Land without heights is flat at DefaultHeight.
+	 */
+	CEDATA_API TArray<float> WaterDepths(const FLandData& Land, float WaterHeight, float DefaultHeight);
+	/** Whether the grid quad with south-west corner (Row, Column) has water: any corner deeper than -Margin. */
+	CEDATA_API bool IsWaterQuadWet(const TArray<float>& Depths, int32 Row, int32 Column, float Margin);
 	/** Reads an LTEX and its TXST. */
 	CEDATA_API bool ReadLandTexture(const FFormDatabase& Database, const FFormKey& LandTexture, FLandTexture& Out, FString& OutError);
 }

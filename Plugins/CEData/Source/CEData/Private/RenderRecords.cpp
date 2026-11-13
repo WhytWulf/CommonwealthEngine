@@ -142,10 +142,10 @@ bool CEData::DecodeCell(const FRecordData& R, FCellInfo& Out)
 	{
 		Out.bHasWater = true;
 		float Height = 0.f;
-		if (R.Read(MakeTag("XCLW"), 0, Height))
+		// XCLW of FLT_MAX means the worldspace's default height (xEdit shows it as "Default"); the harbour and
+		// river cells all use it.
+		if (R.Read(MakeTag("XCLW"), 0, Height) && Height < 1e30f)
 		{
-			// FLT_MAX: this cell has no water even though the flag is set.
-			Out.bHasWater = Height < 1e30f;
 			Out.bHasWaterHeight = true;
 			Out.WaterHeight = Height;
 		}

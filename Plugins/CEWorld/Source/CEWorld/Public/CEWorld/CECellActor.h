@@ -146,6 +146,16 @@ private:
 	TObjectPtr<UStaticMeshComponent> Landscape;
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMeshComponent> Water;
+	/** World Z of the water surface (cm), when the cell has water. */
+	TOptional<double> WaterHeightCm;
+	/** Water depth at each land point (game units) and the cell's south-west corner (game units), for HasWaterAt. */
+	TArray<float> WaterDepths;
+	FVector2f WaterOrigin = FVector2f::ZeroVector;
+public:
+	const TOptional<double>& GetWaterHeight() const { return WaterHeightCm; }
+	/** Whether the cell's water covers this world XY (not a dry quad). */
+	bool HasWaterAt(const FVector& Location) const;
+private:
 	/** Bendable splines (power lines, wires), all of the cell's in one mesh. */
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMeshComponent> Wires;

@@ -570,6 +570,48 @@ WATER_NORMAL = """float2 d = N1.xy + N2.xy; // normal-map samples arrive unpacke
 return normalize(float3(d * Strength, 1));"""
 WATER_ABSORB = """return -log(max(Deep, 0.02)) * Scale;"""
 
+# Waves: four Gerstner waves in fixed world directions (so a weather change doesn't swing them round), height from the
+# wind strength (MPC Wind.z) and calmed towards the shore by the water depth baked into TexCoord1.x (cm). Absolute
+# world position, so every cell (and every player) sees the same sea. Deep-water speed: c = sqrt(g / k).
+WAVES_COMMON = """
+const float2 D[4] = { float2(0.8, 0.6), float2(0.31, 0.95), float2(0.96, -0.28), float2(-0.45, 0.89) };
+const float L[4] = { 2300.0, 1150.0, 730.0, 470.0 };
+const float A[4] = { 1.0, 0.55, 0.32, 0.18 };
+float amp = Amp * (0.25 + Wind.z) * saturate(Depth / 500.0);
+"""
+WAVES_WPO = WAVES_COMMON + """float3 off = 0;
+[unroll] for (int i = 0; i < 4; ++i)
+{
+    float k = 6.2831853 / L[i];
+    float f = k * (dot(D[i], P.xy) - sqrt(980.0 / k) * Time);
+    float a = A[i] * amp;
+    float q = 0.5 / (k * max(a, 0.01) * 4.0);
+    off.xy += min(q, 1.0) * a * D[i] * cos(f);
+    off.z += a * sin(f);
+}
+return off;"""
+# Pixel: wave normal (world space) with the water type's two scrolling noise normals on top, and foam: along the
+# shore (shallow depth) and on wave crests in strong wind, broken up by the noise. Returns (normal, foam).
+WAVES_PIXEL = WAVES_COMMON + """float3 n = float3(0, 0, 1);
+float h = 0;
+[unroll] for (int i = 0; i < 4; ++i)
+{
+    float k = 6.2831853 / L[i];
+    float f = k * (dot(D[i], P.xy) - sqrt(980.0 / k) * Time);
+    float a = A[i] * amp;
+    n.xy -= D[i] * (k * a) * cos(f);
+    h += a * sin(f) / max(amp, 0.01);
+}
+float2 d = N1.xy + N2.xy; // normal-map samples arrive unpacked (-1..1)
+n = normalize(float3(n.xy + d * Strength, n.z));
+float breakup = saturate(0.5 + 0.9 * (N1.x * N2.y + N1.y - N2.x * 0.5));
+float shore = saturate(1.0 - Depth / max(FoamDepth, 1.0));
+shore *= shore * step(-30.0, Depth);
+// Crests: only the highest peaks in strong wind, torn into streaks by the noise (else they read as round blobs).
+float crest = saturate((h - 1.4) * 1.5) * saturate(Wind.z * 1.5 - 0.8) * breakup * breakup;
+float foam = saturate(shore * (breakup * 1.3 - 0.25) + crest) * Foam;
+return float4(n, foam);"""
+
 
 # Sky dome: the weather's upper / horizon / lower colours by view height, a sun disc with glare, and stars at night.
 SKY = """float3 v = -normalize(V);
@@ -652,17 +694,61 @@ def make_water(name='M_CE_Water', lod=False):
     uv2 = expr(m, unreal.MaterialExpressionComponentMask, -900, 100, r=False, g=False, b=True, a=True)
     link(uvs, '', uv1, '')
     link(uvs, '', uv2, '')
-    normal = custom(m, -300, 0, WATER_NORMAL, ['N1', 'N2', 'Strength'])
+    samples = []
     for i, uv in enumerate((uv1, uv2)):
         # Sampled as linear colour: the game's water maps are plain RGB normal maps.
         t = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -700, -200 + 300 * i, parameter_name='Noise',
                  texture=NORMAL, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
         link(uv, '', t, 'UVs')
-        link(t, 'RGB', normal, 'N%d' % (i + 1))
-    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 400, parameter_name='NormalStrength', default_value=0.35), '', normal, 'Strength')
-    MEL.connect_material_property(normal, '', unreal.MaterialProperty.MP_NORMAL)
-    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -300, 300, r=0.04), '', unreal.MaterialProperty.MP_ROUGHNESS)
-    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant3Vector, -300, 400, constant=unreal.LinearColor(0, 0, 0, 1)), '', unreal.MaterialProperty.MP_BASE_COLOR)
+        samples.append(t)
+    strength = expr(m, unreal.MaterialExpressionScalarParameter, -700, 400, parameter_name='NormalStrength', default_value=0.35)
+    if lod:
+        normal = custom(m, -300, 0, WATER_NORMAL, ['N1', 'N2', 'Strength'])
+        for i, t in enumerate(samples):
+            link(t, 'RGB', normal, 'N%d' % (i + 1))
+        link(strength, '', normal, 'Strength')
+        MEL.connect_material_property(normal, '', unreal.MaterialProperty.MP_NORMAL)
+        MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -300, 300, r=0.04), '', unreal.MaterialProperty.MP_ROUGHNESS)
+        MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant3Vector, -300, 400, constant=unreal.LinearColor(0, 0, 0, 1)), '', unreal.MaterialProperty.MP_BASE_COLOR)
+    else:
+        # Waves, shore and crest foam (cell water: a grid with the depth in TexCoord1.x).
+        m.set_editor_property('tangent_space_normal', False)
+        depth = expr(m, unreal.MaterialExpressionComponentMask, -1000, 1300, r=True, g=False, b=False, a=False)
+        link(expr(m, unreal.MaterialExpressionTextureCoordinate, -1200, 1300, coordinate_index=1), '', depth, '')
+        wind = expr(m, unreal.MaterialExpressionCollectionParameter, -1200, 1400, collection=WIND_MPC)
+        wind.set_editor_property('parameter_name', 'Wind')
+        amp = expr(m, unreal.MaterialExpressionScalarParameter, -1200, 1500, parameter_name='WaveHeight', default_value=12.0)
+        time = expr(m, unreal.MaterialExpressionTime, -1200, 1600)
+        wpo = custom(m, -500, 1300, WAVES_WPO, ['P', 'Depth', 'Wind', 'Amp', 'Time'])
+        link(expr(m, unreal.MaterialExpressionWorldPosition, -1200, 1200), '', wpo, 'P')
+        for pin_name, node in (('Depth', depth), ('Wind', wind), ('Amp', amp), ('Time', time)):
+            link(node, '', wpo, pin_name)
+        MEL.connect_material_property(wpo, '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+        pix = custom(m, -300, 0, WAVES_PIXEL, ['P', 'Depth', 'Wind', 'Amp', 'Time', 'N1', 'N2', 'Strength', 'FoamDepth', 'Foam'],
+                     output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+        link(world, '', pix, 'P')
+        for pin_name, node in (('Depth', depth), ('Wind', wind), ('Amp', amp), ('Time', time), ('Strength', strength)):
+            link(node, '', pix, pin_name)
+        for i, t in enumerate(samples):
+            link(t, 'RGB', pix, 'N%d' % (i + 1))
+        link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 500, parameter_name='FoamDepth', default_value=80.0), '', pix, 'FoamDepth')
+        link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 550, parameter_name='Foam', default_value=1.0), '', pix, 'Foam')
+        n = expr(m, unreal.MaterialExpressionComponentMask, 0, -100, r=True, g=True, b=True, a=False)
+        foam = expr(m, unreal.MaterialExpressionComponentMask, 0, 100, r=False, g=False, b=False, a=True)
+        link(pix, '', n, '')
+        link(pix, '', foam, '')
+        MEL.connect_material_property(n, '', unreal.MaterialProperty.MP_NORMAL)
+        # Foam: an opaque, rough, white layer over the water (single-layer water blends to it by Opacity).
+        color = expr(m, unreal.MaterialExpressionMultiply, 200, 200)
+        link(foam, '', color, 'A')
+        link(expr(m, unreal.MaterialExpressionConstant3Vector, 0, 250, constant=unreal.LinearColor(0.75, 0.75, 0.72, 1)), '', color, 'B')
+        MEL.connect_material_property(color, '', unreal.MaterialProperty.MP_BASE_COLOR)
+        rough = expr(m, unreal.MaterialExpressionLinearInterpolate, 200, 350)
+        link(expr(m, unreal.MaterialExpressionConstant, 0, 350, r=0.04), '', rough, 'A')
+        link(expr(m, unreal.MaterialExpressionConstant, 0, 400, r=0.7), '', rough, 'B')
+        link(foam, '', rough, 'Alpha')
+        MEL.connect_material_property(rough, '', unreal.MaterialProperty.MP_ROUGHNESS)
+        MEL.connect_material_property(foam, '', unreal.MaterialProperty.MP_OPACITY)
     out = expr(m, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, 0, 600)
     shallow = expr(m, unreal.MaterialExpressionVectorParameter, -700, 600, parameter_name='ShallowColor', default_value=unreal.LinearColor(0.04, 0.035, 0.016, 1))
     scatter = expr(m, unreal.MaterialExpressionMultiply, -400, 600)

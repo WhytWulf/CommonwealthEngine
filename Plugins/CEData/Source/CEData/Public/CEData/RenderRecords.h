@@ -103,7 +103,7 @@ struct CEDATA_API FCellInfo
 	FCellLighting Lighting;
 	FFormKey LightingTemplate;
 	FFormKey ImageSpace;
-	/** Exterior water: DATA flag 0x2 and an XCLW height (FLT_MAX there means none). */
+	/** Exterior water: DATA flag 0x2, at the XCLW height (FLT_MAX or none = the worldspace's default). */
 	bool bHasWater = false;
 	/** False: use the worldspace's default water height. */
 	bool bHasWaterHeight = false;

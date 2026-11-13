@@ -140,4 +140,37 @@ bool FCELandTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEWaterDepthTest, "CommonwealthEngine.Data.Records.WaterDepth", LandRecordTests::LandTestFlags)
+bool FCEWaterDepthTest::RunTest(const FString&)
+{
+	constexpr int32 N = FLandData::Size;
+	FLandData Land;
+	Land.Heights.Init(-100.f, N * N);
+	Land.Heights[5] = 40.f;      // a bump above the water
+	Land.Heights[N * N - 1] = 0.f; // right at the surface
+
+	const TArray<float> Depths = CEData::WaterDepths(Land, 20.f, 0.f);
+	if (!TestEqual(TEXT("one depth per land point"), Depths.Num(), N * N))
+	{
+		return false;
+	}
+	TestEqual(TEXT("depth = water height - ground"), Depths[0], 120.f);
+	TestEqual(TEXT("ground above the water is negative"), Depths[5], -20.f);
+	TestEqual(TEXT("ground at the surface"), Depths[N * N - 1], 20.f);
+
+	FLandData Flat; // no heights: the worldspace's default land height everywhere
+	const TArray<float> FlatDepths = CEData::WaterDepths(Flat, 20.f, -500.f);
+	TestEqual(TEXT("flat cell has every point"), FlatDepths.Num(), N * N);
+	TestEqual(TEXT("flat cell depth"), FlatDepths[N * 7 + 3], 520.f);
+
+	// Quads to draw: skip only those whose four corners are all well above the water.
+	TestTrue(TEXT("quad touching water is drawn"), CEData::IsWaterQuadWet(Depths, 0, 0, 16.f));
+	TArray<float> Dry;
+	Dry.Init(-200.f, N * N);
+	Dry[N + 1] = -10.f;
+	TestFalse(TEXT("dry quad is skipped"), CEData::IsWaterQuadWet(Dry, 5, 5, 16.f));
+	TestTrue(TEXT("a corner within the margin keeps the quad"), CEData::IsWaterQuadWet(Dry, 0, 0, 16.f));
+	return true;
+}
+
 #endif

@@ -131,6 +131,12 @@ public:
 	 * default to DefaultHeight (game units) when the record has none. Collision as for other meshes.
 	 */
 	UStaticMesh* BuildLandscape(const struct FLandData& Land, float DefaultHeight, FCEAssetLoadStats& OutStats);
+	/**
+	 * An exterior cell's water surface: the land grid (33 x 33 points, south-west corner at the origin, height 0),
+	 * leaving out quads that are dry ground, with each point's water depth in cm in TexCoord1.x (waves and foam).
+	 * Null when the whole cell is dry.
+	 */
+	UStaticMesh* BuildWaterSurface(const TArray<float>& Depths, UMaterialInterface* Material, FCEAssetLoadStats& OutStats);
 
 	/** Null if the mesh failed to load or was never requested. */
 	UStaticMesh* FindMesh(const FString& MeshPath) const;

@@ -1384,6 +1384,84 @@ UStaticMesh* UCEAssetCache::BuildLandscape(const FLandData& Land, float DefaultH
 	return Mesh;
 }
 
+static TAutoConsoleVariable<bool> CVarWaterPlain(TEXT("ce.Water.Plain"), false,
+	TEXT("Debug: draw cell water grids with the engine's default material (shows where the water mesh is)."));
+
+UStaticMesh* UCEAssetCache::BuildWaterSurface(const TArray<float>& Depths, UMaterialInterface* Material, FCEAssetLoadStats& Stats)
+{
+	constexpr int32 N = FLandData::Size;
+	if (Depths.Num() != N * N)
+	{
+		return nullptr;
+	}
+	// Quads whose corners are all this far above the water (game units) are dry land: no water there.
+	constexpr float DryMargin = 48.f;
+	FMeshDescription Description;
+	FStaticMeshAttributes Attributes(Description);
+	Attributes.Register();
+	TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+	TVertexInstanceAttributesRef<FVector3f> Normals = Attributes.GetVertexInstanceNormals();
+	TVertexInstanceAttributesRef<FVector3f> Tangents = Attributes.GetVertexInstanceTangents();
+	TVertexInstanceAttributesRef<float> Signs = Attributes.GetVertexInstanceBinormalSigns();
+	TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+	UVs.SetNumChannels(2);
+	const FPolygonGroupID Group = Description.CreatePolygonGroup();
+	Attributes.GetPolygonGroupMaterialSlotNames()[Group] = TEXT("Water");
+
+	TArray<FVertexInstanceID> Instances;
+	Instances.Init(INDEX_NONE, N * N);
+	auto Instance = [&](int32 Row, int32 Col)
+	{
+		FVertexInstanceID& Id = Instances[Row * N + Col];
+		if (Id == INDEX_NONE)
+		{
+			const FVertexID Vertex = Description.CreateVertex();
+			Positions[Vertex] = FVector3f(CEWorld::ToUnrealPosition(FVector3f(Col * FLandData::Spacing, Row * FLandData::Spacing, 0.f)));
+			Id = Description.CreateVertexInstance(Vertex);
+			Normals[Id] = FVector3f(0, 0, 1);
+			Tangents[Id] = FVector3f(1, 0, 0);
+			Signs[Id] = 1.f;
+			UVs.Set(Id, 0, FVector2f(float(Col), float(Row)) / float(N - 1));
+			UVs.Set(Id, 1, FVector2f(Depths[Row * N + Col] * CEWorld::UnitsToCm, 0.f));
+		}
+		return Id;
+	};
+	int32 Quads = 0;
+	for (int32 r = 0; r + 1 < N; ++r)
+	{
+		for (int32 c = 0; c + 1 < N; ++c)
+		{
+			if (!CEData::IsWaterQuadWet(Depths, r, c, DryMargin))
+			{
+				continue;
+			}
+			const FVertexInstanceID A = Instance(r, c), B = Instance(r, c + 1), C = Instance(r + 1, c), D = Instance(r + 1, c + 1);
+			// Counter-clockwise seen from above in game space, as the terrain.
+			Description.CreateTriangle(Group, { A, B, D });
+			Description.CreateTriangle(Group, { A, D, C });
+			++Quads;
+		}
+	}
+	if (Quads == 0)
+	{
+		return nullptr;
+	}
+	if (CVarWaterPlain.GetValueOnGameThread()) Material = UMaterial::GetDefaultMaterial(MD_Surface);
+	UStaticMesh* Mesh = NewObject<UStaticMesh>(this, NAME_None, RF_Transient);
+	Mesh->GetStaticMaterials().Add(FStaticMaterial(Material, TEXT("Water"), TEXT("Water")));
+	UStaticMesh::FBuildMeshDescriptionsParams Params;
+	Params.bFastBuild = true;
+	Params.bCommitMeshDescription = false;
+	Params.bMarkPackageDirty = false;
+	Params.bBuildSimpleCollision = false;
+	if (!Mesh->BuildFromMeshDescriptions({ &Description }, Params))
+	{
+		++Stats.MeshesFailed;
+		return nullptr;
+	}
+	return Mesh;
+}
+
 void UCEAssetCache::BuildCollision(UStaticMesh& Mesh, const TArray<bool>& SlotCollides, FCEAssetLoadStats& Stats, bool bAsync)
 {
 	const double Start = FPlatformTime::Seconds();

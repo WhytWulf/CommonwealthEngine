@@ -136,3 +136,27 @@ bool CEData::ReadLandTexture(const FFormDatabase& Database, const FFormKey& Land
 	}
 	return true;
 }
+
+TArray<float> CEData::WaterDepths(const FLandData& Land, float WaterHeight, float DefaultHeight)
+{
+	constexpr int32 Count = FLandData::Size * FLandData::Size;
+	TArray<float> Out;
+	Out.SetNumUninitialized(Count);
+	const bool bHeights = Land.Heights.Num() == Count;
+	for (int32 i = 0; i < Count; ++i)
+	{
+		Out[i] = WaterHeight - (bHeights ? Land.Heights[i] : DefaultHeight);
+	}
+	return Out;
+}
+
+bool CEData::IsWaterQuadWet(const TArray<float>& Depths, int32 Row, int32 Column, float Margin)
+{
+	constexpr int32 N = FLandData::Size;
+	if (Depths.Num() != N * N || Row < 0 || Column < 0 || Row >= N - 1 || Column >= N - 1)
+	{
+		return false;
+	}
+	const int32 i = Row * N + Column;
+	return FMath::Max(FMath::Max(Depths[i], Depths[i + 1]), FMath::Max(Depths[i + N], Depths[i + N + 1])) > -Margin;
+}

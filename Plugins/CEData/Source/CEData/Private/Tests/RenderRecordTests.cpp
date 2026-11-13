@@ -169,6 +169,45 @@ namespace RenderRecordTests
 
 using namespace RenderRecordTests;
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCECellWaterTest, "CommonwealthEngine.Data.Records.CellWater", RenderRecordTests::RenderTestFlags)
+bool FCECellWaterTest::RunTest(const FString&)
+{
+	// An exterior CELL with only DATA (flags) and XCLW (water height).
+	auto MakeCell = [](uint16 Flags, TOptional<float> Height)
+	{
+		FRecordData R;
+		R.Type = CEData::MakeTag("CELL");
+		auto Add = [&R](uint32 Tag, const void* Bytes, int32 Size)
+		{
+			FRecordData::FField F;
+			F.Tag = Tag;
+			F.Offset = R.Data.Num();
+			F.Size = Size;
+			R.Data.Append(static_cast<const uint8*>(Bytes), Size);
+			R.Fields.Add(F);
+		};
+		Add(CEData::MakeTag("DATA"), &Flags, 2);
+		if (Height.IsSet())
+		{
+			const float H = Height.GetValue();
+			Add(CEData::MakeTag("XCLW"), &H, 4);
+		}
+		return R;
+	};
+	FCellInfo Info;
+	TestTrue(TEXT("decode"), CEData::DecodeCell(MakeCell(0x2, FLT_MAX), Info));
+	TestTrue(TEXT("FLT_MAX height: still water"), Info.bHasWater);
+	TestFalse(TEXT("FLT_MAX height: the worldspace's default"), Info.bHasWaterHeight);
+	CEData::DecodeCell(MakeCell(0x2, -512.f), Info);
+	TestTrue(TEXT("own height: water"), Info.bHasWater && Info.bHasWaterHeight);
+	TestEqual(TEXT("own height"), Info.WaterHeight, -512.f);
+	CEData::DecodeCell(MakeCell(0x2, TOptional<float>()), Info);
+	TestTrue(TEXT("no XCLW: water at the default height"), Info.bHasWater && !Info.bHasWaterHeight);
+	CEData::DecodeCell(MakeCell(0x0, 100.f), Info);
+	TestFalse(TEXT("no flag: no water"), Info.bHasWater);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCERenderDecodeTest, "CommonwealthEngine.Data.Records.DecodeCell", RenderRecordTests::RenderTestFlags)
 bool FCERenderDecodeTest::RunTest(const FString&)
 {
