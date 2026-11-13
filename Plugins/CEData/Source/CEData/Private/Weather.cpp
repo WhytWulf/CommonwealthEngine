@@ -73,6 +73,64 @@ bool CEData::DecodeGlobal(const FRecordData& R, float& Out)
 	return R.Type == MakeTag("GLOB") && R.Read(MakeTag("FLTV"), 0, Out);
 }
 
+bool CEData::DecodePrecipitation(const FRecordData& R, FPrecipitation& Out)
+{
+	Out = FPrecipitation();
+	if (R.Type != MakeTag("SPGD"))
+	{
+		return false;
+	}
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	// DATA: twelve 8-byte entries, each a value then 4 unused bytes: gravity velocity, rotation velocity, size X,
+	// size Y, centre offset min, centre offset max, initial rotation range, subtextures X (int), subtextures Y (int),
+	// type (int: 0 rain, 1 snow), box size (int), density.
+	constexpr uint32 DATA = MakeTag("DATA");
+	if (R.Get(DATA).Num() < 96)
+	{
+		return false;
+	}
+	uint32 SubX = 1, SubY = 1, Type = 0, Box = 1000;
+	R.Read(DATA, 0, Out.Gravity);
+	R.Read(DATA, 8, Out.RotationVelocity);
+	R.Read(DATA, 16, Out.SizeX);
+	R.Read(DATA, 24, Out.SizeY);
+	R.Read(DATA, 32, Out.SwirlMin);
+	R.Read(DATA, 40, Out.SwirlMax);
+	R.Read(DATA, 56, SubX);
+	R.Read(DATA, 64, SubY);
+	R.Read(DATA, 72, Type);
+	R.Read(DATA, 80, Box);
+	R.Read(DATA, 88, Out.Density);
+	Out.SubTexturesX = FMath::Clamp(int32(SubX), 1, 16);
+	Out.SubTexturesY = FMath::Clamp(int32(SubY), 1, 16);
+	Out.Type = Type == 1 ? FPrecipitation::EType::Snow : FPrecipitation::EType::Rain;
+	Out.BoxSize = FMath::Clamp(float(Box), 50.f, 10000.f);
+	const FString Material = R.GetString(MakeTag("MNAM"));
+	Out.Material = Material.IsEmpty() ? FString() : NormalizeDataPath(TEXT("materials/") + Material);
+	return true;
+}
+
+void CEData::PrecipitationAmounts(const FWeather* Previous, const FWeather& Current, float Blend, float& OutPrevious, float& OutCurrent)
+{
+	Blend = FMath::Clamp(Blend, 0.f, 1.f);
+	OutCurrent = Current.Precipitation.IsNull() ? 0.f : 1.f;
+	OutPrevious = 0.f;
+	if (!Previous || Previous == &Current || Blend >= 1.f)
+	{
+		return;
+	}
+	if (!Current.Precipitation.IsNull())
+	{
+		const float Start = FMath::Min(Current.PrecipitationFadeIn, 0.99f);
+		OutCurrent = FMath::Clamp((Blend - Start) / (1.f - Start), 0.f, 1.f);
+	}
+	if (!Previous->Precipitation.IsNull())
+	{
+		const float End = FMath::Max(Previous->PrecipitationFadeOut, 0.01f);
+		OutPrevious = FMath::Clamp(1.f - Blend / End, 0.f, 1.f);
+	}
+}
+
 bool CEData::DecodeWeather(const FRecordData& R, FWeather& Out)
 {
 	Out = FWeather();
@@ -120,7 +178,15 @@ bool CEData::DecodeWeather(const FRecordData& R, FWeather& Out)
 		Out.WindSpeed = Data[0] / 255.f;
 		Out.TransitionDelta = Data[3];
 		Out.Flags = Data[11];
+		Out.PrecipitationFadeIn = Data[6] / 255.f;
+		Out.PrecipitationFadeOut = Data[7] / 255.f;
 	}
+	if (Data.Num() >= 18)
+	{
+		Out.WindDirection = Data[16] * 360.f / 256.f;
+		Out.WindDirectionRange = Data[17] * 180.f / 256.f;
+	}
+	Out.Precipitation = R.GetFormKey(MakeTag("MNAM"));
 
 	// Cloud layers: textures 00TX..O0TX ('0' + layer), NAM1 = disabled-layer bits, PNAM colours,
 	// JNAM alphas (both layer-major, eight times each), QNAM / RNAM speeds.

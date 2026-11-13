@@ -492,6 +492,21 @@ bool FCERenderRealTest::RunTest(const FString&)
 		}
 	}
 
+	// Precipitation: vanilla rain (ActualRain, Fallout4.esm 1CCE1F).
+	{
+		FRecordData Record;
+		FPrecipitation Rain;
+		if (TestTrue(TEXT("read ActualRain"), Db.Read(FFormKey(TEXT("Fallout4.esm"), 0x1CCE1F), Record, Error) && CEData::DecodePrecipitation(Record, Rain)))
+		{
+			TestEqual(TEXT("rain falls 750 units/s"), Rain.Gravity, 750.f);
+			TestTrue(TEXT("rain type"), Rain.Type == FPrecipitation::EType::Rain);
+			TestEqual(TEXT("rain atlas 8 x 2"), Rain.SubTexturesX * 10 + Rain.SubTexturesY, 82);
+			TestEqual(TEXT("rain box"), Rain.BoxSize, 1200.f);
+			TestEqual(TEXT("rain density"), Rain.Density, 7.f);
+			TestEqual(TEXT("rain material"), Rain.Material, FString(TEXT("materials/effects/fxweatherraindrops.bgem")));
+		}
+	}
+
 	// Mount what the game would mount.
 	Start = FPlatformTime::Seconds();
 	TArray<FString> IniContents;
@@ -647,6 +662,24 @@ bool FCEWeatherTimeTest::RunTest(const FString&)
 	TestEqual(TEXT("low roll: first"), CEData::PickWeather(Climate, 0.f), 0);
 	TestEqual(TEXT("roll past first: skips zero chance"), CEData::PickWeather(Climate, 0.3f), 2);
 	TestEqual(TEXT("top roll: last"), CEData::PickWeather(Climate, 0.9999f), 2);
+
+	// Precipitation during a transition from rain (stops at 0.5) to snow (starts at 0.5).
+	FWeather Rainy, Snowy;
+	Rainy.Precipitation = FFormKey(TEXT("Base.esm"), 1);
+	Rainy.PrecipitationFadeOut = 0.5f;
+	Snowy.Precipitation = FFormKey(TEXT("Base.esm"), 2);
+	Snowy.PrecipitationFadeIn = 0.5f;
+	float Old, New;
+	CEData::PrecipitationAmounts(&Rainy, Snowy, 0.f, Old, New);
+	TestTrue(TEXT("start: all rain"), Old == 1.f && New == 0.f);
+	CEData::PrecipitationAmounts(&Rainy, Snowy, 0.25f, Old, New);
+	TestTrue(TEXT("quarter: rain half gone, no snow yet"), FMath::IsNearlyEqual(Old, 0.5f) && New == 0.f);
+	CEData::PrecipitationAmounts(&Rainy, Snowy, 0.75f, Old, New);
+	TestTrue(TEXT("three quarters: snow half in"), Old == 0.f && FMath::IsNearlyEqual(New, 0.5f));
+	CEData::PrecipitationAmounts(&Rainy, Snowy, 1.f, Old, New);
+	TestTrue(TEXT("end: all snow"), Old == 0.f && New == 1.f);
+	CEData::PrecipitationAmounts(nullptr, FWeather(), 0.5f, Old, New);
+	TestTrue(TEXT("clear: none"), Old == 0.f && New == 0.f);
 	return true;
 }
 

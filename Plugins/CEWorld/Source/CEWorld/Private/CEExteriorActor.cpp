@@ -3,6 +3,9 @@
 #include "TextureResource.h"
 #include "StaticMeshResources.h"
 #include "Engine/StaticMesh.h"
+#include "StaticMeshAttributes.h"
+#include "CEData/MaterialFile.h"
+#include "CEData/DataVfs.h"
 #include "CEWorld/CEAssetCache.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Texture2D.h"
@@ -53,6 +56,15 @@ static TAutoConsoleVariable<float> CVarSunLux(TEXT("ce.Sky.SunIntensity"), PI,
 static TAutoConsoleVariable<float> CVarSkyBrightness(TEXT("ce.Sky.Brightness"), 1.f, TEXT("Sky dome brightness: weather sky colours times this."));
 static TAutoConsoleVariable<float> CVarSkyAmbient(TEXT("ce.Sky.AmbientScale"), 1.f, TEXT("Outdoor directional ambient (weather DALC colours) times this."));
 static TAutoConsoleVariable<float> CVarCloudScale(TEXT("ce.Sky.CloudScale"), 0.3f, TEXT("Cloud texture repeats across the sky overhead (smaller = bigger clouds)."));
+static TAutoConsoleVariable<bool> CVarPrecipitation(TEXT("ce.Precip"), true, TEXT("Draw rain and snow."));
+static TAutoConsoleVariable<float> CVarPrecipCount(TEXT("ce.Precip.Count"), 1500.f, TEXT("Particles per unit of the precipitation's density."));
+static TAutoConsoleVariable<float> CVarPrecipOpacity(TEXT("ce.Precip.Opacity"), 1.f, TEXT("Precipitation opacity scale."));
+static TAutoConsoleVariable<float> CVarPrecipBrightness(TEXT("ce.Precip.Brightness"), 1.f, TEXT("Precipitation brightness (lit by ambient + half the sunlight)."));
+static TAutoConsoleVariable<float> CVarPrecipStreak(TEXT("ce.Precip.Streak"), 0.06f,
+	TEXT("Rain streak length: size Y x fall speed x this many seconds (the game's size meaning isn't documented)."));
+static TAutoConsoleVariable<float> CVarPrecipRainWidth(TEXT("ce.Precip.RainWidth"), 3.f, TEXT("Rain streak width scale."));
+static TAutoConsoleVariable<float> CVarPrecipFlake(TEXT("ce.Precip.FlakeScale"), 3.f, TEXT("Snow and ash particle size scale."));
+static TAutoConsoleVariable<float> CVarPrecipWind(TEXT("ce.Precip.Wind"), 150.f, TEXT("Sideways drift at full weather wind, game units per second."));
 static TAutoConsoleVariable<float> CVarCloudSpeed(TEXT("ce.Sky.CloudSpeed"), 1.f, TEXT("Cloud drift: the weather's layer speeds times this."));
 static TAutoConsoleVariable<float> CVarFogDensity(TEXT("ce.Sky.FogDensity"), 1.f, TEXT("Outdoor fog density scale: 1 = the weather's own fog distances, 2 = fog twice as thick, 0 = none."));
 static TAutoConsoleVariable<float> CVarFogBrightness(TEXT("ce.Sky.FogBrightness"), 1.f, TEXT("Outdoor fog colours (the weather's near and far fog colours) times this; keep near ce.Sky.Brightness so the horizon meets the sky."));
@@ -778,10 +790,23 @@ void ACEExteriorActor::RequestSkyTextures(const FWeather& Weather)
 	TArray<FString> Paths;
 	for (const FWeather::FCloudLayer& Layer : Weather.Clouds)
 	{
-		if (Layer.bEnabled && !SkyTexturesRequested.Contains(Layer.Texture))
+		if (Layer.bEnabled)
 		{
-			SkyTexturesRequested.Add(Layer.Texture);
 			Paths.Add(Layer.Texture);
+		}
+	}
+	RequestTextures(Paths);
+}
+
+void ACEExteriorActor::RequestTextures(const TArray<FString>& Requested)
+{
+	TArray<FString> Paths;
+	for (const FString& Path : Requested)
+	{
+		if (!Path.IsEmpty() && !SkyTexturesRequested.Contains(Path))
+		{
+			SkyTexturesRequested.Add(Path);
+			Paths.Add(Path);
 		}
 	}
 	if (Paths.Num() > 0)
@@ -834,6 +859,223 @@ void ACEExteriorActor::SetSky(float Hour, const FFormKey& Weather, const FFormKe
 	SkyWeather = Weather;
 	SkyPrevious = Previous.IsNull() ? Weather : Previous;
 	SkyBlend = FMath::Clamp(Blend, 0.f, 1.f);
+}
+
+const ACEExteriorActor::FPrecipitationType* ACEExteriorActor::GetPrecipitation(const FFormKey& Form)
+{
+	if (Form.IsNull())
+	{
+		return nullptr;
+	}
+	if (const TOptional<FPrecipitationType>* Found = Precipitations.Find(Form))
+	{
+		return Found->GetPtrOrNull();
+	}
+	TOptional<FPrecipitationType>& Entry = Precipitations.Add(Form);
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+	FRecordData Record;
+	FPrecipitationType Type;
+	if (!Data || !Data->GetDatabase().Read(Form, Record, Error) || !CEData::DecodePrecipitation(Record, Type.Data))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Precipitation %s: %s"), *Form.ToString(), Error.IsEmpty() ? TEXT("not shader particle geometry") : *Error);
+		return nullptr;
+	}
+	// The particle texture comes from the effect material (.bgem).
+	TArray64<uint8> Bytes;
+	FEffectMaterialFile Material;
+	if (Data->GetVfs().ReadFile(Type.Data.Material, Bytes, Error) && CEData::ReadEffectMaterialFile(Bytes, Material, Error))
+	{
+		Type.Texture = Material.BaseTexture;
+		RequestTextures({ Type.Texture });
+	}
+	else
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Precipitation %s: material %s: %s"), *Type.Data.EditorId, *Type.Data.Material, *Error);
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Precipitation %s: %s, falls %.0f, box %.0f, density %.1f, texture %s"), *Type.Data.EditorId,
+		Type.Data.Type == FPrecipitation::EType::Snow ? TEXT("snow") : TEXT("rain"), Type.Data.Gravity, Type.Data.BoxSize, Type.Data.Density, *Type.Texture);
+	Entry = MoveTemp(Type);
+	return Entry.GetPtrOrNull();
+}
+
+UStaticMesh* ACEExteriorActor::BuildPrecipitationMesh()
+{
+	// Every quad is one particle: tiny real quads (degenerate ones may be dropped by the build), the material moves
+	// and sizes them. TexCoord0 = corner, TexCoord1 = seed xy, TexCoord2 = (seed z, index / count).
+	FMeshDescription Description;
+	FStaticMeshAttributes Attributes(Description);
+	Attributes.Register();
+	TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+	TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+	TVertexInstanceAttributesRef<FVector3f> Normals = Attributes.GetVertexInstanceNormals();
+	UVs.SetNumChannels(3);
+	const FPolygonGroupID Group = Description.CreatePolygonGroup();
+	Attributes.GetPolygonGroupMaterialSlotNames()[Group] = TEXT("Precipitation");
+	Description.ReserveNewVertices(MaxPrecipitation * 4);
+	Description.ReserveNewVertexInstances(MaxPrecipitation * 4);
+	Description.ReserveNewPolygons(MaxPrecipitation * 2);
+	FRandomStream Random(0x5EED);
+	static const FVector2f Corners[4] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+	for (int32 i = 0; i < MaxPrecipitation; ++i)
+	{
+		const FVector2f Seed(Random.GetFraction(), Random.GetFraction());
+		const FVector2f Seed2(Random.GetFraction(), (i + 0.5f) / MaxPrecipitation);
+		FVertexInstanceID Quad[4];
+		for (int32 c = 0; c < 4; ++c)
+		{
+			const FVertexID Vertex = Description.CreateVertex();
+			Positions[Vertex] = FVector3f(Corners[c].X - 0.5f, 0.f, Corners[c].Y - 0.5f);
+			Quad[c] = Description.CreateVertexInstance(Vertex);
+			UVs.Set(Quad[c], 0, Corners[c]);
+			UVs.Set(Quad[c], 1, Seed);
+			UVs.Set(Quad[c], 2, Seed2);
+			Normals[Quad[c]] = FVector3f(0, -1, 0);
+		}
+		Description.CreateTriangle(Group, { Quad[0], Quad[1], Quad[2] });
+		Description.CreateTriangle(Group, { Quad[0], Quad[2], Quad[3] });
+	}
+	UStaticMesh* Mesh = NewObject<UStaticMesh>(this, NAME_None, RF_Transient);
+	Mesh->GetStaticMaterials().Emplace(nullptr, TEXT("Precipitation"));
+	UStaticMesh::FBuildMeshDescriptionsParams Params;
+	Params.bFastBuild = true;
+	Params.bCommitMeshDescription = false;
+	Params.bMarkPackageDirty = false;
+	Params.bBuildSimpleCollision = false;
+	if (!Mesh->BuildFromMeshDescriptions({ &Description }, Params))
+	{
+		return nullptr;
+	}
+	// The particles are moved anywhere within the box round the camera.
+	Mesh->SetExtendedBounds(FBoxSphereBounds(FVector::ZeroVector, FVector(10000.0), 17321.0));
+	return Mesh;
+}
+
+void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather& Current, const FWeather* Previous, const FWeatherSample& Sample)
+{
+	float Amounts[2];
+	CEData::PrecipitationAmounts(Previous, Current, SkyBlend, Amounts[1], Amounts[0]);
+	const FFormKey Forms[2] = { Current.Precipitation, Previous ? Previous->Precipitation : FFormKey() };
+	const float Winds[2] = { Current.WindSpeed, Previous ? Previous->WindSpeed : 0.f };
+	const float WindDirs[2] = { Current.WindDirection, Previous ? Previous->WindDirection : 0.f };
+	if (!CVarPrecipitation.GetValueOnGameThread())
+	{
+		Amounts[0] = Amounts[1] = 0.f;
+	}
+
+	// Each layer keeps showing the same precipitation while it can (its particles don't jump).
+	int32 Slot[2] = { INDEX_NONE, INDEX_NONE };
+	for (int32 w = 0; w < 2; ++w)
+	{
+		if (Amounts[w] <= 0.001f || Forms[w].IsNull() || (w == 1 && Forms[1] == Forms[0]))
+		{
+			continue;
+		}
+		for (int32 l = 0; l < 2; ++l)
+		{
+			if (PrecipitationShown[l] == Forms[w]) Slot[w] = l;
+		}
+	}
+	for (int32 w = 0; w < 2; ++w)
+	{
+		if (Slot[w] == INDEX_NONE && Amounts[w] > 0.001f && !Forms[w].IsNull() && !(w == 1 && Forms[1] == Forms[0]))
+		{
+			const int32 Taken = Slot[1 - w];
+			Slot[w] = Taken == 0 ? 1 : 0;
+			PrecipitationShown[Slot[w]] = Forms[w];
+			PrecipitationPhase[Slot[w]] = FVector::ZeroVector;
+		}
+	}
+	if (Forms[1] == Forms[0])
+	{
+		Amounts[0] = FMath::Max(Amounts[0], Amounts[1]);
+	}
+
+	const float DeltaSeconds = GetWorld()->GetDeltaSeconds();
+	const FLinearColor Light = (Sample.Colors[int32(EWeatherColor::Ambient)] + Sample.Colors[int32(EWeatherColor::Sunlight)] * 0.5f)
+		* CVarPrecipBrightness.GetValueOnGameThread();
+	UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache();
+	bool bShown[2] = { false, false };
+	for (int32 w = 0; w < 2; ++w)
+	{
+		const int32 l = Slot[w];
+		const FPrecipitationType* Type = l == INDEX_NONE ? nullptr : GetPrecipitation(Forms[w]);
+		UTexture2D* Texture = Type ? Cache->FindTexture(Type->Texture) : nullptr;
+		if (!Texture)
+		{
+			continue;
+		}
+		if (!PrecipitationMesh)
+		{
+			PrecipitationMesh = BuildPrecipitationMesh();
+			if (!PrecipitationMesh)
+			{
+				return;
+			}
+		}
+		if (!PrecipitationLayers[l])
+		{
+			UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Precip.M_CE_Precip"));
+			if (!Base)
+			{
+				UE_LOG(LogCEWorld, Error, TEXT("Base material M_CE_Precip missing - run Scripts\\CreateMaterials.ps1"));
+				CVarPrecipitation->Set(false);
+				return;
+			}
+			UStaticMeshComponent* Layer = NewObject<UStaticMeshComponent>(this);
+			Layer->SetMobility(EComponentMobility::Movable);
+			Layer->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Layer->SetCastShadow(false);
+			Layer->bAffectDistanceFieldLighting = false;
+			Layer->SetStaticMesh(PrecipitationMesh);
+			PrecipitationMaterials[l] = UMaterialInstanceDynamic::Create(Base, this);
+			Layer->SetMaterial(0, PrecipitationMaterials[l]);
+			Layer->SetAbsolute(true, true, true);
+			Layer->RegisterComponent();
+			PrecipitationLayers[l] = Layer;
+		}
+		const FPrecipitation& P = Type->Data;
+		const bool bSnow = P.Type == FPrecipitation::EType::Snow;
+		const double Box = P.BoxSize * CEWorld::UnitsToCm;
+		// Drift with the wind (game heading, 0 north, clockwise; game north is Unreal -Y).
+		const double WindDir = FMath::DegreesToRadians(WindDirs[w]);
+		const double Wind = Winds[w] * CVarPrecipWind.GetValueOnGameThread() * CEWorld::UnitsToCm;
+		const FVector Fall(FMath::Sin(WindDir) * Wind, -FMath::Cos(WindDir) * Wind, -P.Gravity * CEWorld::UnitsToCm);
+		FVector& Phase = PrecipitationPhase[l];
+		Phase += Fall * DeltaSeconds / Box;
+		Phase = FVector(FMath::Frac(Phase.X), FMath::Frac(Phase.Y), FMath::Frac(Phase.Z));
+		const FVector2f Size = bSnow
+			? FVector2f(P.SizeX, P.SizeY) * CEWorld::UnitsToCm * CVarPrecipFlake.GetValueOnGameThread()
+			: FVector2f(P.SizeX * CEWorld::UnitsToCm * CVarPrecipRainWidth.GetValueOnGameThread(), P.SizeY * P.Gravity * CVarPrecipStreak.GetValueOnGameThread() * CEWorld::UnitsToCm);
+
+		UMaterialInstanceDynamic* M = PrecipitationMaterials[l];
+		M->SetTextureParameterValue(TEXT("Texture"), Texture);
+		M->SetVectorParameterValue(TEXT("Phase"), FLinearColor(Phase.X, Phase.Y, Phase.Z, 0));
+		M->SetScalarParameterValue(TEXT("Box"), Box);
+		M->SetVectorParameterValue(TEXT("Fall"), FLinearColor(Fall.X, Fall.Y, Fall.Z, 0));
+		M->SetScalarParameterValue(TEXT("Snow"), bSnow ? 1.f : 0.f);
+		M->SetVectorParameterValue(TEXT("Swirl"), FLinearColor(P.SwirlMin * CEWorld::UnitsToCm, P.SwirlMax * CEWorld::UnitsToCm,
+			FMath::DegreesToRadians(P.RotationVelocity), 0));
+		M->SetScalarParameterValue(TEXT("Count"), FMath::Clamp(P.Density * CVarPrecipCount.GetValueOnGameThread() / MaxPrecipitation, 0.f, 1.f));
+		M->SetVectorParameterValue(TEXT("Size"), FLinearColor(Size.X, Size.Y, 0, 0));
+		M->SetVectorParameterValue(TEXT("SubUV"), FLinearColor(P.SubTexturesX, P.SubTexturesY, 0, 0));
+		M->SetVectorParameterValue(TEXT("Light"), Light);
+		M->SetScalarParameterValue(TEXT("Alpha"), Amounts[w] * CVarPrecipOpacity.GetValueOnGameThread());
+		PrecipitationLayers[l]->SetWorldLocation(Camera);
+		PrecipitationLayers[l]->SetVisibility(true);
+		bShown[l] = true;
+	}
+	for (int32 l = 0; l < 2; ++l)
+	{
+		if (!bShown[l] && PrecipitationLayers[l])
+		{
+			PrecipitationLayers[l]->SetVisibility(false);
+		}
+		if (Slot[0] != l && Slot[1] != l)
+		{
+			PrecipitationShown[l] = FFormKey();
+		}
+	}
 }
 
 void ACEExteriorActor::ApplySky(const FVector& Camera)
@@ -936,6 +1178,8 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 		SkyMaterial->SetVectorParameterValue(TEXT("CloudSpeed23"), FLinearColor(Speeds[2].X, Speeds[2].Y, Speeds[3].X, Speeds[3].Y));
 		SkyMaterial->SetScalarParameterValue(TEXT("CloudScale"), CVarCloudScale.GetValueOnGameThread());
 	}
+
+	UpdatePrecipitation(Camera, *Current, bFading ? Previous : nullptr, Sample);
 
 	// Finish sky texture loads (a little each frame).
 	{

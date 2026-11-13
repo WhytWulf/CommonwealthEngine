@@ -79,8 +79,40 @@ struct CEDATA_API FWeather
 	/** DATA: wind speed 0..1, transition speed byte. */
 	float WindSpeed = 0.f;
 	uint8 TransitionDelta = 0;
+	/** Where in a transition this weather's precipitation starts (fading in) and the previous one's stops, 0..1. */
+	float PrecipitationFadeIn = 1.f;
+	float PrecipitationFadeOut = 1.f;
+	/** Wind direction in degrees (0 = north, clockwise) and its random range. */
+	float WindDirection = 0.f;
+	float WindDirectionRange = 0.f;
+	/** MNAM: shader particle geometry (SPGD) for rain, snow, ash; null = none. */
+	FFormKey Precipitation;
 	FCloudLayer Clouds[NumCloudLayers];
 	FFormKey ImageSpaces[NumTimes];
+};
+
+/** Shader particle geometry (SPGD): precipitation drawn in a box that follows the camera. Game units. */
+struct CEDATA_API FPrecipitation
+{
+	enum class EType : uint8 { Rain = 0, Snow = 1 };
+	FString EditorId;
+	/** Fall speed, units per second. */
+	float Gravity = 0.f;
+	/** Swirl speed (snow, ash), radians per second, and its radius range. */
+	float RotationVelocity = 0.f;
+	float SwirlMin = 0.f;
+	float SwirlMax = 0.f;
+	float SizeX = 1.f;
+	float SizeY = 1.f;
+	/** Texture atlas grid. */
+	int32 SubTexturesX = 1;
+	int32 SubTexturesY = 1;
+	EType Type = EType::Rain;
+	/** Edge of the box round the camera. */
+	float BoxSize = 1000.f;
+	float Density = 1.f;
+	/** MNAM: effect material (.bgem), normalised data path. */
+	FString Material;
 };
 
 /** A weather's values at one moment: linear colours, blended between its time-of-day slots. */
@@ -103,6 +135,12 @@ namespace CEData
 	CEDATA_API bool DecodeWeather(const FRecordData& Record, FWeather& Out);
 	/** A global variable's value (GLOB FLTV). */
 	CEDATA_API bool DecodeGlobal(const FRecordData& Record, float& Out);
+	CEDATA_API bool DecodePrecipitation(const FRecordData& Record, FPrecipitation& Out);
+	/**
+	 * How much of each weather's precipitation shows Blend (0..1) of the way through a transition from Previous to
+	 * Current: the new one fades in from its fade-in point to the end, the old one fades out up to its fade-out point.
+	 */
+	CEDATA_API void PrecipitationAmounts(const FWeather* Previous, const FWeather& Current, float Blend, float& OutPrevious, float& OutCurrent);
 
 	/**
 	 * The two time-of-day slots around Hour (0..24) and how far between them (0 = A, 1 = B).

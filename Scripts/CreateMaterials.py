@@ -622,6 +622,91 @@ def make_water(name='M_CE_Water', lod=False):
     save(m)
 
 
+# Precipitation (rain, snow, ash): every quad of a fixed mesh is one particle. Its seed (TexCoord1.xy, TexCoord2.x)
+# places it in a box that wraps round the camera; Phase (box fractions, advanced on the CPU by fall velocity x time)
+# moves them all. Rain streaks stretch along the fall direction and turn to face the camera; snow faces it fully.
+PRECIP_WPO = r"""
+float3 seed = float3(S1.x, S1.y, S2.x);
+float3 rel = (frac(seed + Phase - Cam / Box) - 0.5) * Box;
+float h = frac(sin(dot(seed, float3(12.9898, 78.233, 37.719))) * 43758.5453);
+float ang = Swirl.z * Time + h * 6.2831853;
+rel.xy += float2(cos(ang), sin(ang)) * lerp(Swirl.x, Swirl.y, frac(h * 7.31));
+float2 c = Corner - 0.5;
+float3 toCam = normalize(-rel + float3(0.001, 0.002, 0.003));
+float3 axis = Snow > 0.5 ? float3(0, 0, 1) : normalize(Fall);
+float3 across = normalize(cross(axis, toCam));
+axis = Snow > 0.5 ? cross(toCam, across) : axis;
+float keep = S2.y < Count ? 1.0 : 0.0;
+float3 pos = rel + (across * c.x * Size.x - axis * c.y * Size.y) * keep;
+return pos - Orig;
+"""
+
+PRECIP_PIXEL = r"""
+float n = Sub.x * Sub.y;
+float idx = floor(frac(S1.x * 13.17 + S1.y * 7.31) * n);
+float2 cell = float2(fmod(idx, Sub.x), floor(idx / Sub.x));
+float4 t = Texture2DSample(Tex, TexSampler, (Corner + cell) / Sub);
+float d = length(Rel);
+float fade = saturate((d - 20.0) / 60.0) * saturate((0.5 * Box - d) / (0.15 * Box));
+return float4(t.rgb * Light, t.a * Alpha * fade);
+"""
+
+
+def make_precip():
+    m = fresh('M_CE_Precip', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property('blend_mode', B.BLEND_TRANSLUCENT)
+    m.set_editor_property('two_sided', True)
+    def vec(name, x, y, value=(0, 0, 0, 0)):
+        return expr(m, unreal.MaterialExpressionVectorParameter, x, y, parameter_name=name, default_value=unreal.LinearColor(*value))
+    def scal(name, x, y, value=0.0):
+        return expr(m, unreal.MaterialExpressionScalarParameter, x, y, parameter_name=name, default_value=value)
+    s1 = expr(m, unreal.MaterialExpressionTextureCoordinate, -1200, 0, coordinate_index=1)
+    s2 = expr(m, unreal.MaterialExpressionTextureCoordinate, -1200, 100, coordinate_index=2)
+    corner = expr(m, unreal.MaterialExpressionTextureCoordinate, -1200, 200, coordinate_index=0)
+    wpo = custom(m, -400, 400, PRECIP_WPO, ['S1', 'S2', 'Corner', 'Phase', 'Cam', 'Box', 'Swirl', 'Time', 'Fall', 'Snow',
+                                           'Count', 'Size', 'Orig'])
+    link(s1, '', wpo, 'S1'); link(s2, '', wpo, 'S2'); link(corner, '', wpo, 'Corner')
+    link(vec('Phase', -900, 300), 'RGB', wpo, 'Phase')
+    link(expr(m, unreal.MaterialExpressionCameraPositionWS, -900, 400), '', wpo, 'Cam')
+    box = scal('Box', -900, 500, 1700.0)
+    link(box, '', wpo, 'Box')
+    link(vec('Swirl', -900, 600), 'RGB', wpo, 'Swirl')
+    link(expr(m, unreal.MaterialExpressionTime, -900, 700), '', wpo, 'Time')
+    link(vec('Fall', -900, 800, (0, 0, -1, 0)), 'RGB', wpo, 'Fall')
+    link(scal('Snow', -900, 900), '', wpo, 'Snow')
+    link(scal('Count', -900, 1200, 0.0), '', wpo, 'Count')
+    size = vec('Size', -900, 1300, (2, 30, 0, 0))
+    size_rg = expr(m, unreal.MaterialExpressionComponentMask, -700, 1300, r=True, g=True, b=False, a=False)
+    link(size, '', size_rg, '')
+    link(size_rg, '', wpo, 'Size')
+    link(expr(m, unreal.MaterialExpressionWorldPosition, -900, 1400,
+              world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE_NO_OFFSETS), '', wpo, 'Orig')
+    MEL.connect_material_property(wpo, '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+
+    pix = custom(m, -400, -300, PRECIP_PIXEL, ['S1', 'Corner', 'Sub', 'Tex', 'Light', 'Alpha', 'Rel', 'Box'],
+                 output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    link(s1, '', pix, 'S1'); link(corner, '', pix, 'Corner')
+    sub = vec('SubUV', -900, -500, (1, 1, 0, 0))
+    sub_rg = expr(m, unreal.MaterialExpressionComponentMask, -700, -500, r=True, g=True, b=False, a=False)
+    link(sub, '', sub_rg, '')
+    link(sub_rg, '', pix, 'Sub')
+    link(expr(m, unreal.MaterialExpressionTextureObjectParameter, -900, -400, parameter_name='Texture', texture=WHITE), '', pix, 'Tex')
+    link(vec('Light', -900, -300, (1, 1, 1, 1)), 'RGB', pix, 'Light')
+    link(scal('Alpha', -900, -200, 1.0), '', pix, 'Alpha')
+    link(expr(m, unreal.MaterialExpressionWorldPosition, -900, -100,
+              world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE), '', pix, 'Rel')
+    link(box, '', pix, 'Box')
+    rgb = expr(m, unreal.MaterialExpressionComponentMask, -150, -350, r=True, g=True, b=True, a=False)
+    alpha = expr(m, unreal.MaterialExpressionComponentMask, -150, -250, r=False, g=False, b=False, a=True)
+    link(pix, '', rgb, ''); link(pix, '', alpha, '')
+    MEL.connect_material_property(rgb, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.connect_material_property(alpha, '', unreal.MaterialProperty.MP_OPACITY)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 make('M_CE_Opaque', B.BLEND_OPAQUE, False)
 make('M_CE_OpaqueTwoSided', B.BLEND_OPAQUE, True)
 make('M_CE_Masked', B.BLEND_MASKED, False)
@@ -641,4 +726,5 @@ make_landscape()
 make_water()
 make_water('M_CE_LodWater', lod=True)
 make_sky()
+make_precip()
 unreal.log('CreateMaterials: done')

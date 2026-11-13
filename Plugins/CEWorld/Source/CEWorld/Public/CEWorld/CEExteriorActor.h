@@ -143,6 +143,27 @@ private:
 	TArray<FLodLoad> SkyLoads;
 	/** Starts loading a weather's cloud textures in the background (once). */
 	void RequestSkyTextures(const FWeather& Weather);
+	void RequestTextures(const TArray<FString>& Paths);
+
+	/** Precipitation: two layers so one weather's rain can fade out while the next one's snow fades in. */
+	static constexpr int32 MaxPrecipitation = 32768;
+	struct FPrecipitationType
+	{
+		FPrecipitation Data;
+		FString Texture;
+	};
+	TMap<FFormKey, TOptional<FPrecipitationType>> Precipitations;
+	const FPrecipitationType* GetPrecipitation(const FFormKey& Form);
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> PrecipitationMesh;
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> PrecipitationLayers[2];
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> PrecipitationMaterials[2];
+	FFormKey PrecipitationShown[2];
+	FVector PrecipitationPhase[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	UStaticMesh* BuildPrecipitationMesh();
+	void UpdatePrecipitation(const FVector& Camera, const FWeather& Current, const FWeather* Previous, const FWeatherSample& Sample);
 	float SkyHour = 10.f;
 	FFormKey SkyWeather;
 	FFormKey SkyPrevious;

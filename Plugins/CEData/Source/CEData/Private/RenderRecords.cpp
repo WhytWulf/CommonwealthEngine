@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEData/RenderRecords.h"
 #include "CEData/DataPath.h"
+#include "CEData/NifFile.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/LoadOrder.h"
 #include "CEData/PluginHeader.h"
@@ -616,8 +617,8 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 				{
 					const FString Diffuse = Set.GetString(MakeTag("TX00"));
 					const FString Normal = Set.GetString(MakeTag("TX01"));
-					Spline.Diffuse = Diffuse.IsEmpty() ? FString() : NormalizeDataPath(TEXT("textures/") + Diffuse);
-					Spline.Normal = Normal.IsEmpty() ? FString() : NormalizeDataPath(TEXT("textures/") + Normal);
+					Spline.Diffuse = TextureDataPath(Diffuse);
+					Spline.Normal = TextureDataPath(Normal);
 				}
 			}
 			continue;
