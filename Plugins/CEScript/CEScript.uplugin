@@ -1,0 +1,21 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1",
+	"FriendlyName": "CommonwealthEngine Script",
+	"Description": "Papyrus: reads compiled scripts (PEX) and runs them in the engine's own virtual machine.",
+	"Category": "CommonwealthEngine",
+	"CreatedBy": "CommonwealthEngine contributors",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "CEScript",
+			"Type": "Runtime",
+			"LoadingPhase": "PreDefault"
+		}
+	],
+	"Plugins": [
+		{ "Name": "CEData", "Enabled": true }
+	]
+}

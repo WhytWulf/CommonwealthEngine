@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CEScript/PexFile.h"
+
+/**
+ * The Papyrus virtual machine: runs compiled scripts (PEX) on cooperative stacks.
+ *
+ * Model (ours, following the language's documented behaviour):
+ * - A game object (a form or placed reference, identified by the host) can have several scripts attached; each is an
+ *   instance with its own variables and current state. Objects without a script of a type are given a bare instance
+ *   of the native class when a script needs one (Game.GetPlayer() returns an Actor whether or not scripts are attached).
+ * - Every call runs on a stack. Stacks run one at a time, each up to a slice of instructions, so a script can't freeze
+ *   the game; latent natives (Utility.Wait) suspend their stack until the host resumes it.
+ * - Native functions come from a registry keyed by (class, function); the world layer registers the game's natives.
+ */
+namespace CEScript
+{
+	class FScriptVM;
+	struct FScriptClass;
+	struct FScriptInstance;
+	struct FScriptGameObject;
+	struct FScriptArray;
+	struct FScriptStruct;
+	struct FScriptStructDef;
+
+	/** A Papyrus value. Objects, arrays and structs are references (copies share them), as in Papyrus. */
+	struct CESCRIPT_API FScriptValue
+	{
+		enum class EType : uint8 { None, Int, Float, Bool, String, Object, Array, Struct };
+		EType Type = EType::None;
+		int32 Int = 0;
+		float Float = 0.f;
+		bool Bool = false;
+		FString String;
+		TSharedPtr<FScriptInstance> Object;
+		TSharedPtr<FScriptArray> Array;
+		TSharedPtr<FScriptStruct> Struct;
+
+		static FScriptValue MakeInt(int32 V) { FScriptValue R; R.Type = EType::Int; R.Int = V; return R; }
+		static FScriptValue MakeFloat(float V) { FScriptValue R; R.Type = EType::Float; R.Float = V; return R; }
+		static FScriptValue MakeBool(bool V) { FScriptValue R; R.Type = EType::Bool; R.Bool = V; return R; }
+		static FScriptValue MakeString(FString V) { FScriptValue R; R.Type = EType::String; R.String = MoveTemp(V); return R; }
+		static FScriptValue MakeObject(TSharedPtr<FScriptInstance> V) { FScriptValue R; if (V) { R.Type = EType::Object; R.Object = MoveTemp(V); } return R; }
+		static FScriptValue MakeArray(TSharedPtr<FScriptArray> V) { FScriptValue R; if (V) { R.Type = EType::Array; R.Array = MoveTemp(V); } return R; }
+
+		bool IsNone() const { return Type == EType::None; }
+		/** Papyrus conversions (cast rules). */
+		bool AsBool() const;
+		int32 AsInt() const;
+		float AsFloat() const;
+		FString AsString() const;
+	};
+
+	struct CESCRIPT_API FScriptArray
+	{
+		/** Element type name (Int, Float, ObjectReference, MyScript#MyStruct, Var...). */
+		FName ElementType;
+		TArray<FScriptValue> Items;
+	};
+
+	struct FScriptStructDef
+	{
+		FName Name; // Script#Struct
+		const FScriptClass* Owner = nullptr;
+		const FPexStruct* Pex = nullptr;
+		TMap<FName, int32> MemberIndex;
+	};
+
+	struct CESCRIPT_API FScriptStruct
+	{
+		const FScriptStructDef* Def = nullptr;
+		TArray<FScriptValue> Members;
+	};
+
+	/** A game object scripts can be attached to. The host decides what HostId means (a reference, a base form...). */
+	struct CESCRIPT_API FScriptGameObject : public TSharedFromThis<FScriptGameObject>
+	{
+		uint64 HostId = 0;
+		/** The native class the object is (Actor, ObjectReference, Quest, Form...). */
+		FName NativeClass;
+		TArray<TSharedPtr<FScriptInstance>> Scripts;
+	};
+
+	/** A script (or bare native class) attached to a game object. */
+	struct CESCRIPT_API FScriptInstance : public TSharedFromThis<FScriptInstance>
+	{
+		const FScriptClass* Class = nullptr;
+		TWeakPtr<FScriptGameObject> Owner;
+		/** Variables of the whole class chain, each class's from its VariableBase. */
+		TArray<FScriptValue> Variables;
+		FName State;
+	};
+
+	/** A function ready to run: the PEX function plus its pre-resolved operands. */
+	struct FScriptFunction
+	{
+		struct FOperand
+		{
+			enum class EKind : uint8 { Literal, Local, Variable, Self, NoneVar, Name, State };
+			EKind Kind = EKind::Literal;
+			int32 Index = 0;
+			FName Name;
+			FScriptValue Value;
+		};
+		const FPexFunction* Pex = nullptr;
+		const FScriptClass* Class = nullptr;
+		FName State;
+		/** Locals: parameters first, then the function's locals. */
+		TArray<FName> LocalTypes;
+		TArray<TArray<FOperand>> Operands;
+		bool IsNative() const { return Pex->IsNative(); }
+		bool IsGlobal() const { return Pex->IsGlobal(); }
+	};
+
+	struct CESCRIPT_API FScriptClass
+	{
+		FScriptClass() = default;
+		FScriptClass(const FScriptClass&) = delete;
+		FScriptClass& operator=(const FScriptClass&) = delete;
+		FName Name;
+		const FScriptClass* Parent = nullptr;
+		TSharedPtr<FPexFile> File;
+		const FPexObject* Pex = nullptr;
+		/** First variable of this class in an instance's variables; the chain's total after it. */
+		int32 VariableBase = 0;
+		int32 NumVariables = 0;
+		TMap<FName, int32> VariableIndex; // absolute
+		TMap<FName, FName> VariableType;
+		struct FProperty { const FPexProperty* Pex = nullptr; TUniquePtr<FScriptFunction> Getter, Setter; int32 AutoVariable = INDEX_NONE; };
+		TMap<FName, FProperty> Properties;
+		/** state -> function name -> function. The None state holds the defaults. */
+		TMap<FName, TMap<FName, TUniquePtr<FScriptFunction>>> Functions;
+		TMap<FName, TUniquePtr<FScriptStructDef>> Structs;
+
+		bool IsA(FName ClassName) const;
+		/** A function as called on an instance in State: the state's version, else the default, else the parent's. */
+		const FScriptFunction* FindFunction(FName Function, FName State) const;
+		const FProperty* FindProperty(FName Property) const;
+	};
+
+	/** What a native call sees and returns. */
+	struct CESCRIPT_API FNativeCall
+	{
+		FScriptVM& VM;
+		/** The object the method was called on (None for global functions). */
+		TSharedPtr<FScriptInstance> Self;
+		TArrayView<FScriptValue> Args;
+		FScriptValue Result;
+		/** Set to suspend the calling stack: wake after this many seconds (0 = next tick). */
+		TOptional<double> WaitSeconds;
+		/** Or after this many game hours. */
+		TOptional<double> WaitGameHours;
+		/** Set to suspend until the host calls FScriptVM::Resume with this stack id. */
+		bool bPending = false;
+		uint64 StackId = 0;
+		FNativeCall(FScriptVM& InVM) : VM(InVM) {}
+	};
+	using FNativeFunction = TFunction<void(FNativeCall&)>;
+
+	class CESCRIPT_API FScriptVM
+	{
+	public:
+		FScriptVM(const FScriptVM&) = delete;
+		FScriptVM& operator=(const FScriptVM&) = delete;
+		/** Reads a compiled script by name (namespaced names use ':'); false if there is none. */
+		using FLoader = TFunction<bool(FName ScriptName, TArray64<uint8>& OutData)>;
+
+		FScriptVM();
+		~FScriptVM();
+
+		void SetLoader(FLoader InLoader) { Loader = MoveTemp(InLoader); }
+		/** Called for script errors and Debug.Trace (as Papyrus logs them). */
+		TFunction<void(const FString&)> OnLog;
+
+		void RegisterNative(FName Class, FName Function, FNativeFunction Native);
+		/** The core natives (ScriptObject, Debug, Utility, Math): no game state involved. */
+		void RegisterCoreNatives();
+
+		/** A class by name, loaded and linked with its parents on first use; null (logged) if missing or broken. */
+		const FScriptClass* GetClass(FName Name);
+
+		/** Attaches a script to an object (its variables at their defaults, in its auto state); OnInit is queued. */
+		TSharedPtr<FScriptInstance> Attach(const TSharedRef<FScriptGameObject>& Object, FName ScriptName);
+		/** The object's instance of a type: an attached script that is one, else a bare native instance if the object's
+		 * native class is one; null if the object can't be that type. */
+		TSharedPtr<FScriptInstance> CastTo(const TSharedPtr<FScriptInstance>& From, FName Type);
+		TSharedPtr<FScriptInstance> InstanceAs(const TSharedRef<FScriptGameObject>& Object, FName Type);
+
+		/** Sets a property (as the editor's VMAD values do: auto properties set their variable, without the setter). */
+		bool SetPropertyInitial(const TSharedPtr<FScriptInstance>& Instance, FName Property, FScriptValue Value);
+
+		/** Queues an event on every script of an object that handles it. Returns how many handle it. */
+		int32 SendEvent(const TSharedRef<FScriptGameObject>& Object, FName Event, TArray<FScriptValue> Args = {});
+		/** Queues a call on one instance (method) or a global function (Self null, Class given). Returns the stack id. */
+		uint64 Call(const TSharedPtr<FScriptInstance>& Self, FName Function, TArray<FScriptValue> Args = {}, FName GlobalClass = NAME_None,
+			TFunction<void(const FScriptValue&)> OnDone = nullptr);
+
+		/** Runs queued and woken stacks for up to MaxInstructions; Time is the game clock in seconds (for waits). */
+		int32 Tick(double Time, int32 MaxInstructions = 100000);
+		/** Resumes a stack a native left pending, with the native's result. */
+		void Resume(uint64 StackId, FScriptValue Result);
+		/** Runs until nothing is runnable (tests); waits are skipped by advancing the clock. */
+		void RunUntilIdle(int32 MaxInstructions = 10000000);
+
+		int32 NumStacks() const { return Stacks.Num(); }
+		double GetTime() const { return Now; }
+		/** The game clock in hours since the game began (game-time timers and waits); the host sets it each tick. */
+		void SetGameHours(double Hours) { GameHours = Hours; }
+		double GetGameHours() const { return GameHours; }
+
+		/**
+		 * Delivers an event to its remote listeners (RegisterForRemoteEvent): they get "::remote_<Class>_<Event>"(sender,
+		 * args...) where Class is a class of the sender's. SendEvent does this too.
+		 */
+		int32 SendRemoteEvent(const TSharedRef<FScriptGameObject>& Object, FName Event, const TArray<FScriptValue>& Args);
+		void Log(const FString& Message);
+		FString Describe(const FScriptValue& Value) const;
+
+	private:
+		friend struct FCoreNatives;
+		struct FFrame;
+		struct FStack;
+		FLoader Loader;
+		TMap<FName, TUniquePtr<FScriptClass>> Classes;
+		TSet<FName> Missing;
+		TMap<FName, TMap<FName, FNativeFunction>> Natives;
+		TArray<TUniquePtr<FStack>> Stacks;
+		uint64 NextStackId = 1;
+		double Now = 0.0;
+		double GameHours = 0.0;
+		struct FTimer { TWeakPtr<FScriptInstance> Instance; int32 Id = 0; double At = 0.0; bool bGameTime = false; };
+		TArray<FTimer> Timers;
+		struct FRegistration { TWeakPtr<FScriptGameObject> Source; FName Event; TWeakPtr<FScriptInstance> Listener; };
+		TArray<FRegistration> RemoteEvents;
+		TArray<FRegistration> CustomEvents;
+		void FireTimers();
+		bool DeliverRemote(const TSharedPtr<FScriptInstance>& Listener, const TSharedRef<FScriptGameObject>& Source, FName Event, const TArray<FScriptValue>& Args, const TSharedPtr<FScriptInstance>& SenderAs);
+
+		FScriptClass* LoadClass(FName Name, int32 Depth);
+		void Prepare(FScriptFunction& F);
+		uint64 StartStack(const TSharedPtr<FScriptInstance>& Self, const FScriptFunction& F, TArray<FScriptValue> Args, TFunction<void(const FScriptValue&)> OnDone);
+		void PushFrame(FStack& S, const TSharedPtr<FScriptInstance>& Self, const FScriptFunction& F, TArray<FScriptValue>& Args);
+		/** Runs a stack until it finishes, suspends or uses up Budget. */
+		void Run(FStack& S, int32& Budget);
+		bool Invoke(FStack& S, const TSharedPtr<FScriptInstance>& Self, const FScriptFunction* F, const FScriptClass* NativeClass, FName Name, TArray<FScriptValue>& Args);
+		void Return(FStack& S, FScriptValue Value);
+		FScriptValue Read(FFrame& Fr, const FScriptFunction::FOperand& Op) const;
+		void Write(FFrame& Fr, const FScriptFunction::FOperand& Op, FScriptValue Value);
+		FName TypeOf(const FFrame& Fr, const FScriptFunction::FOperand& Op) const;
+		FScriptValue CastValue(const FScriptValue& V, FName Type);
+		bool Equal(const FScriptValue& A, const FScriptValue& B) const;
+		FScriptValue Default(FName Type, const FPexValue& V, const FPexFile& File);
+		void Error(const FStack& S, const FString& Message);
+	};
+}
