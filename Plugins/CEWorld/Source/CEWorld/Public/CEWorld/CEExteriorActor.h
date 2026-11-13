@@ -56,6 +56,8 @@ private:
 	float DefaultLandHeight = 0.f;
 	FIntPoint LastCenter = FIntPoint(MAX_int32, MAX_int32);
 	double LastUnloadMs = 0, LastLoadMs = 0;
+	float DefaultWaterHeight = 0.f;
+	FFormKey DefaultWaterType;
 
 	UPROPERTY(Transient)
 	TMap<FIntPoint, TObjectPtr<ACECellActor>> Cells;

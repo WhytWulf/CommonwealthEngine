@@ -110,6 +110,8 @@ public:
 	UTexture2D* FindTexture(const FString& Path) const;
 	/** Base material for exterior terrain (M_CE_Landscape). */
 	UMaterialInterface* GetLandscapeMaterial();
+	/** The surface material for a water type (M_CE_Water with its colours and noise texture), cached by type. */
+	UMaterialInterface* GetWaterMaterial(const struct FWaterType& Type);
 
 	/**
 	 * An exterior cell's terrain as a mesh in the cell's own space (origin at the cell's south-west
@@ -147,6 +149,8 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> LandscapeMaterial;
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<UMaterialInterface>> WaterMaterials;
 
 	TSharedPtr<const FCEGameData> GameData;
 

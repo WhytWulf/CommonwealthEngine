@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEAssetCache.h"
+#include "CEData/RenderRecords.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
@@ -950,6 +951,45 @@ UMaterialInterface* UCEAssetCache::GetLandscapeMaterial()
 		}
 	}
 	return LandscapeMaterial;
+}
+
+static TAutoConsoleVariable<float> CVarWaterTileCm(TEXT("ce.Water.TileCm"), 1500.f,
+	TEXT("Size of one repeat of a water surface's noise texture (cm). Not in the game data; tuned by eye."));
+static TAutoConsoleVariable<float> CVarWaterScrollScale(TEXT("ce.Water.ScrollScale"), 0.02f,
+	TEXT("Water noise scroll speed: the water type's NAM0 direction times this, in texture repeats per second. Tuned by eye."));
+
+static TAutoConsoleVariable<float> CVarWaterScatter(TEXT("ce.Water.Scatter"), 2.f,
+	TEXT("How strongly water scatters its shallow colour back (murkiness). Tuned by eye against the game."));
+static TAutoConsoleVariable<float> CVarWaterAbsorb(TEXT("ce.Water.Absorb"), 0.3f,
+	TEXT("How fast light fades with depth, from the water type's deep colour. Tuned by eye."));
+
+UMaterialInterface* UCEAssetCache::GetWaterMaterial(const FWaterType& Type)
+{
+	const FString Key = Type.EditorId + TEXT("|") + Type.NoiseTextures[0];
+	if (const TObjectPtr<UMaterialInterface>* Found = WaterMaterials.Find(Key))
+	{
+		return *Found;
+	}
+	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Water.M_CE_Water"));
+	if (!Base)
+	{
+		UE_LOG(LogCEWorld, Error, TEXT("Base material M_CE_Water missing - run Scripts\\CreateMaterials.ps1. Using the default material."));
+		return WaterMaterials.Add(Key, UMaterial::GetDefaultMaterial(MD_Surface));
+	}
+	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Base, this);
+	Material->SetVectorParameterValue(TEXT("ShallowColor"), FLinearColor::FromSRGBColor(Type.ShallowColor));
+	Material->SetVectorParameterValue(TEXT("DeepColor"), FLinearColor::FromSRGBColor(Type.DeepColor));
+	const float Scroll = CVarWaterScrollScale.GetValueOnGameThread();
+	// Game X east, Y north; Unreal world Y is south.
+	Material->SetVectorParameterValue(TEXT("Scroll"), FLinearColor(Type.Scroll.X * Scroll, -Type.Scroll.Y * Scroll, 0, 0));
+	Material->SetScalarParameterValue(TEXT("ScatterScale"), CVarWaterScatter.GetValueOnGameThread());
+	Material->SetScalarParameterValue(TEXT("AbsorbScale"), CVarWaterAbsorb.GetValueOnGameThread());
+	Material->SetScalarParameterValue(TEXT("TileScale"), 1.f / FMath::Max(1.f, CVarWaterTileCm.GetValueOnGameThread()));
+	if (UTexture2D* Noise = FindTexture(Type.NoiseTextures[0]))
+	{
+		Material->SetTextureParameterValue(TEXT("Noise"), Noise);
+	}
+	return WaterMaterials.Add(Key, Material);
 }
 
 static TAutoConsoleVariable<float> CVarLandTexturesPerCell(TEXT("ce.Landscape.TexturesPerCell"), 12.f,

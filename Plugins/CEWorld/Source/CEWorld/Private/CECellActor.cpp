@@ -34,6 +34,7 @@
 
 namespace
 {
+	TAutoConsoleVariable<bool> CVarWater(TEXT("ce.Water"), true, TEXT("Draw exterior water surfaces."));
 	TAutoConsoleVariable<int32> CVarLighting(TEXT("ce.Lighting"), 0,
 		TEXT("0 = game-style lighting (cell ambient, no dynamic GI, screen-space AO); 1 = Lumen global illumination (hardware-traced GI, software-traced reflections; several times the GPU cost). Applies on cell load."));
 	TAutoConsoleVariable<float> CVarExposureBias(TEXT("ce.ExposureBias"), 0.f,
@@ -302,6 +303,9 @@ struct FCECellPrep
 	FIntPoint Grid = FIntPoint::ZeroValue;
 	float DefaultLandHeight = 0.f;
 	FLandData Land;
+	bool bHasWater = false;
+	float WaterHeight = 0.f;
+	FWaterType Water;
 	TSharedPtr<FCEPreparedAssets> Assets;
 };
 
@@ -349,6 +353,24 @@ TSharedRef<FCECellPrep> ACECellActor::PrepareCell(const TSharedRef<const FCEGame
 			const TPair<FString, FString> Paths = Cache.ReadLandTexturePaths(Texture);
 			LandColor.Add(Paths.Key);
 			LandNormal.Add(Paths.Value);
+		}
+		// Water: the cell's own height and type, or the worldspace's.
+		const FCellInfo& Info = Prep->List.Cell;
+		if (Info.bHasWater && CVarWater.GetValueOnAnyThread())
+		{
+			Prep->bHasWater = true;
+			Prep->WaterHeight = Info.bHasWaterHeight ? Info.WaterHeight : Exterior->DefaultWaterHeight;
+			const FFormKey Type = Info.WaterType.IsNull() ? Exterior->DefaultWaterType : Info.WaterType;
+			FRecordData WaterRecord;
+			FString WaterError;
+			if (!Type.IsNull() && Data->GetDatabase().Read(Type, WaterRecord, WaterError))
+			{
+				CEData::DecodeWaterType(WaterRecord, Prep->Water);
+			}
+			if (!Prep->Water.NoiseTextures[0].IsEmpty())
+			{
+				LandNormal.Add(Prep->Water.NoiseTextures[0]);
+			}
 		}
 	}
 	Prep->Assets = Cache.PrepareAssets(MeshPaths, LandColor, LandNormal);
@@ -664,6 +686,27 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Landscape->SetWorldLocation(CEWorld::ToUnrealPosition(FVector3f(Grid.X * FFormDatabase::CellSize, Grid.Y * FFormDatabase::CellSize, 0.f)));
 			Landscape->RegisterComponent();
 			Bounds += Landscape->Bounds.GetBox();
+		}
+	}
+	// Water: one plane over the cell at the water height; the terrain hides it where the ground is higher.
+	if (Prep.bExterior && Prep.bHasGrid && Prep.bHasWater)
+	{
+		static UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
+		if (Plane)
+		{
+			const double Half = FFormDatabase::CellSize * 0.5;
+			Water = NewObject<UStaticMeshComponent>(this);
+			Water->SetStaticMesh(Plane);
+			Water->SetMobility(EComponentMobility::Static);
+			Water->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Water->SetCastShadow(false);
+			Water->SetMaterial(0, Cache->GetWaterMaterial(Prep.Water));
+			Water->SetupAttachment(RootComponent);
+			Water->SetWorldLocation(CEWorld::ToUnrealPosition(FVector3f(Grid.X * FFormDatabase::CellSize + Half, Grid.Y * FFormDatabase::CellSize + Half, Prep.WaterHeight)));
+			// The plane mesh is 100 cm square.
+			const double Scale = FFormDatabase::CellSize * CEWorld::UnitsToCm / 100.0;
+			Water->SetWorldScale3D(FVector(Scale, Scale, 1.0));
+			Water->RegisterComponent();
 		}
 	}
 	for (UStaticMeshComponent* Component : MeshComponents)

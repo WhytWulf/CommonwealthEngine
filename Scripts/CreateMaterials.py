@@ -471,6 +471,68 @@ def make_landscape():
     save(m)
 
 
+# Water surface: Unreal's single-layer water (depth absorption and refraction of what's under it), lit by the sun
+# and sky. Two layers of the water type's noise normal map, in world space so cells join up, scroll along Scroll.
+WATER_UV = """float2 uv = WorldXY * TileScale;
+return float4(uv + Time * Scroll, uv * 0.37 + Time * float2(-Scroll.y, Scroll.x) * 0.6);"""
+WATER_NORMAL = """float2 d = N1.xy + N2.xy; // normal-map samples arrive unpacked (-1..1)
+return normalize(float3(d * Strength, 1));"""
+WATER_ABSORB = """return -log(max(Deep, 0.02)) * Scale;"""
+
+
+def make_water():
+    m = fresh('M_CE_Water', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER)
+    m.set_editor_property('blend_mode', B.BLEND_OPAQUE)
+    world = expr(m, unreal.MaterialExpressionWorldPosition, -1600, 0)
+    mask = expr(m, unreal.MaterialExpressionComponentMask, -1400, 0, r=True, g=True, b=False, a=False)
+    link(world, '', mask, '')
+    uvs = custom(m, -1100, 0, WATER_UV, ['WorldXY', 'TileScale', 'Time', 'Scroll'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    link(mask, '', uvs, 'WorldXY')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -1400, 150, parameter_name='TileScale', default_value=1.0 / 1500.0), '', uvs, 'TileScale')
+    link(expr(m, unreal.MaterialExpressionTime, -1400, 250), '', uvs, 'Time')
+    scroll = expr(m, unreal.MaterialExpressionVectorParameter, -1400, 350, parameter_name='Scroll', default_value=unreal.LinearColor(0.01, 0.02, 0, 0))
+    scroll_rg = expr(m, unreal.MaterialExpressionComponentMask, -1200, 350, r=True, g=True, b=False, a=False)
+    link(scroll, '', scroll_rg, '')
+    link(scroll_rg, '', uvs, 'Scroll')
+    uv1 = expr(m, unreal.MaterialExpressionComponentMask, -900, -100, r=True, g=True, b=False, a=False)
+    uv2 = expr(m, unreal.MaterialExpressionComponentMask, -900, 100, r=False, g=False, b=True, a=True)
+    link(uvs, '', uv1, '')
+    link(uvs, '', uv2, '')
+    normal = custom(m, -300, 0, WATER_NORMAL, ['N1', 'N2', 'Strength'])
+    for i, uv in enumerate((uv1, uv2)):
+        # Sampled as linear colour: the game's water maps are plain RGB normal maps.
+        t = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -700, -200 + 300 * i, parameter_name='Noise',
+                 texture=NORMAL, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+        link(uv, '', t, 'UVs')
+        link(t, 'RGB', normal, 'N%d' % (i + 1))
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 400, parameter_name='NormalStrength', default_value=0.35), '', normal, 'Strength')
+    MEL.connect_material_property(normal, '', unreal.MaterialProperty.MP_NORMAL)
+    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -300, 300, r=0.04), '', unreal.MaterialProperty.MP_ROUGHNESS)
+    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant3Vector, -300, 400, constant=unreal.LinearColor(0, 0, 0, 1)), '', unreal.MaterialProperty.MP_BASE_COLOR)
+    out = expr(m, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, 0, 600)
+    shallow = expr(m, unreal.MaterialExpressionVectorParameter, -700, 600, parameter_name='ShallowColor', default_value=unreal.LinearColor(0.04, 0.035, 0.016, 1))
+    scatter = expr(m, unreal.MaterialExpressionMultiply, -400, 600)
+    link(shallow, '', scatter, 'A')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 750, parameter_name='ScatterScale', default_value=0.5), '', scatter, 'B')
+    deep = expr(m, unreal.MaterialExpressionVectorParameter, -700, 850, parameter_name='DeepColor', default_value=unreal.LinearColor(0.028, 0.03, 0.022, 1))
+    absorb = custom(m, -400, 850, WATER_ABSORB, ['Deep', 'Scale'])
+    link(deep, '', absorb, 'Deep')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 1000, parameter_name='AbsorbScale', default_value=0.3), '', absorb, 'Scale')
+    pins = MEL.get_material_expression_input_names(out) if hasattr(MEL, 'get_material_expression_input_names') else []
+    unreal.log('CreateMaterials: water output pins %s' % (pins,))
+    def pin(*names):
+        for n in names:
+            if not pins or n in pins:
+                return n
+        return names[0]
+    link(scatter, '', out, pin('Scattering Coefficients', 'ScatteringCoefficients'))
+    link(absorb, '', out, pin('Absorption Coefficients', 'AbsorptionCoefficients'))
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 make('M_CE_Opaque', B.BLEND_OPAQUE, False)
 make('M_CE_OpaqueTwoSided', B.BLEND_OPAQUE, True)
 make('M_CE_Masked', B.BLEND_MASKED, False)
@@ -484,4 +546,5 @@ make_refraction('M_CE_Refraction', False)
 make_refraction('M_CE_RefractionTwoSided', True)
 make_fog()
 make_landscape()
+make_water()
 unreal.log('CreateMaterials: done')

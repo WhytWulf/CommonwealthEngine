@@ -137,6 +137,53 @@ bool CEData::DecodeCell(const FRecordData& R, FCellInfo& Out)
 	}
 	Out.LightingTemplate = R.GetFormKey(MakeTag("LTMP"));
 	Out.ImageSpace = R.GetFormKey(MakeTag("XCIM"));
+	if (!Out.bInterior && (Flags & 0x2))
+	{
+		Out.bHasWater = true;
+		float Height = 0.f;
+		if (R.Read(MakeTag("XCLW"), 0, Height))
+		{
+			// FLT_MAX: this cell has no water even though the flag is set.
+			Out.bHasWater = Height < 1e30f;
+			Out.bHasWaterHeight = true;
+			Out.WaterHeight = Height;
+		}
+		Out.WaterType = R.GetFormKey(MakeTag("XCWT"));
+	}
+	return true;
+}
+
+bool CEData::DecodeWaterType(const FRecordData& R, FWaterType& Out)
+{
+	Out = FWaterType();
+	if (R.Type != MakeTag("WATR"))
+	{
+		return false;
+	}
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	auto Color = [&](int32 Offset, FColor& C)
+	{
+		uint8 Rgb[3];
+		if (R.Read(MakeTag("DNAM"), Offset, Rgb[0]) && R.Read(MakeTag("DNAM"), Offset + 1, Rgb[1]) && R.Read(MakeTag("DNAM"), Offset + 2, Rgb[2]))
+		{
+			C = FColor(Rgb[0], Rgb[1], Rgb[2]);
+		}
+	};
+	// DNAM: fog near plane (float), then shallow and deep colour (RGBA bytes); reflection colour at 36.
+	Color(4, Out.ShallowColor);
+	Color(8, Out.DeepColor);
+	Color(36, Out.ReflectionColor);
+	const uint32 Noise[3] = { MakeTag("NAM2"), MakeTag("NAM3"), MakeTag("NAM4") };
+	for (int32 i = 0; i < 3; ++i)
+	{
+		FString Path = R.GetString(Noise[i]);
+		if (!Path.IsEmpty())
+		{
+			Out.NoiseTextures[i] = NormalizeDataPath(Path); // stored as "data\\textures\\..."
+		}
+	}
+	R.Read(MakeTag("NAM0"), 0, Out.Scroll.X);
+	R.Read(MakeTag("NAM0"), 4, Out.Scroll.Y);
 	return true;
 }
 

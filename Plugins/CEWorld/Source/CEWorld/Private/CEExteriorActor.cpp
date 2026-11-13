@@ -93,6 +93,8 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 	WorldForm = World;
 	// DNAM: default land height, default water height.
 	Record.Read(CEData::MakeTag("DNAM"), 0, DefaultLandHeight);
+	Record.Read(CEData::MakeTag("DNAM"), 4, DefaultWaterHeight);
+	DefaultWaterType = Record.GetFormKey(CEData::MakeTag("NAM2"));
 	const double Start = FPlatformTime::Seconds();
 	const FIntPoint Grid = GridAt(Center);
 	// The first batch loads completely (in parallel) before play starts, so there's ground to stand on.
@@ -124,6 +126,8 @@ bool ACEExteriorActor::StartGridCell(const FIntPoint& Grid)
 	ACECellActor::FExteriorOptions Options;
 	Options.PersistentReferences = Data->GetDatabase().GetPersistentReferences(WorldForm, Grid);
 	Options.DefaultLandHeight = DefaultLandHeight;
+	Options.DefaultWaterHeight = DefaultWaterHeight;
+	Options.DefaultWaterType = DefaultWaterType;
 	ACECellActor* Actor = GetWorld()->SpawnActor<ACECellActor>();
 	Actor->BeginLoadExteriorCell(Cell, Options);
 	Loading.Add(Grid, Actor);

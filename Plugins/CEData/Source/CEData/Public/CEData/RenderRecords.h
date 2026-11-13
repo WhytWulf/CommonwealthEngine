@@ -103,6 +103,26 @@ struct CEDATA_API FCellInfo
 	FCellLighting Lighting;
 	FFormKey LightingTemplate;
 	FFormKey ImageSpace;
+	/** Exterior water: DATA flag 0x2 and an XCLW height (FLT_MAX there means none). */
+	bool bHasWater = false;
+	/** False: use the worldspace's default water height. */
+	bool bHasWaterHeight = false;
+	float WaterHeight = 0.f;
+	/** XCWT; null: the worldspace's water. */
+	FFormKey WaterType;
+};
+
+/** A water type (WATR) as far as drawing its surface needs. */
+struct CEDATA_API FWaterType
+{
+	FString EditorId;
+	FColor ShallowColor = FColor(57, 54, 34);
+	FColor DeepColor = FColor(47, 48, 41);
+	FColor ReflectionColor = FColor(84, 78, 56);
+	/** Normal maps of the three noise layers (NAM2-4), normalised data paths. */
+	FString NoiseTextures[3];
+	/** NAM0: the first noise layer's scroll direction and speed. */
+	FVector2f Scroll = FVector2f::ZeroVector;
 };
 
 struct CEDATA_API FLightInfo
@@ -175,6 +195,7 @@ namespace CEData
 	CEDATA_API bool DecodeBaseObject(const FRecordData& Record, FBaseObject& Out);
 	/** LGTM: same values as a cell's XCLL (no inherit flags). */
 	CEDATA_API bool DecodeLightingTemplate(const FRecordData& Record, FCellLighting& Out);
+	CEDATA_API bool DecodeWaterType(const FRecordData& Record, FWaterType& Out);
 	CEDATA_API bool DecodeImageSpace(const FRecordData& Record, FImageSpace& Out);
 
 	/** The cell's lighting with every group whose inherit flag is set taken from the template. */

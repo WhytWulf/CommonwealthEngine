@@ -48,6 +48,9 @@ public:
 	{
 		/** The worldspace's persistent references that fall in this cell's square. */
 		TArray<FFormKey> PersistentReferences;
+		/** The worldspace's water (WRLD DNAM / NAM2), for cells that don't set their own. */
+		float DefaultWaterHeight = 0.f;
+		FFormKey DefaultWaterType;
 		/** Terrain height where the cell has no heights (game units). */
 		float DefaultLandHeight = 0.f;
 	};
@@ -134,6 +137,8 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMeshComponent> Landscape;
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> Water;
 
 	bool LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Exterior, FString& OutError);
 	/** Everything about a cell that needs no Unreal objects: safe on any thread. */
