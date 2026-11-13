@@ -152,12 +152,26 @@ private:
 	TArray<float> WaterDepths;
 	FVector2f WaterOrigin = FVector2f::ZeroVector;
 	FWaterType WaterType;
+	/** Placed water surfaces: the instance transform, the mesh's local bounds (flat surface at its top), the type. */
+	struct FPlacedWaterSurface
+	{
+		FTransform Transform;
+		FBox LocalBox;
+		FWaterType Type;
+	};
+	TArray<FPlacedWaterSurface> PlacedWaterSurfaces;
 public:
 	const TOptional<double>& GetWaterHeight() const { return WaterHeightCm; }
 	/** The cell water's type (colours, fog, flow); meaningful when GetWaterHeight is set. */
 	const FWaterType& GetWaterType() const { return WaterType; }
 	/** Whether the cell's water covers this world XY (not a dry quad). */
 	bool HasWaterAt(const FVector& Location) const;
+	/**
+	 * The water at a position: the cell's own water or one of its placed water objects (ponds, creeks, indoor pools)
+	 * whose surface covers this XY and lies above the position (within MaxDepth cm). Surface Z in cm; Type is that
+	 * water's type. Waves not included.
+	 */
+	bool FindWaterAt(const FVector& Location, double& OutSurface, const FWaterType*& OutType, double MaxDepth = 3000.0) const;
 	/** World Z (cm) of the water surface over this XY, if the cell's water covers it (waves not included). */
 	TOptional<double> WaterSurfaceAt(const FVector& Location) const
 	{

@@ -161,13 +161,22 @@ void ACECharacter::SetSprint(bool bOn)
 
 TOptional<double> ACECharacter::WaterSurface() const
 {
-	ACEExteriorActor* World = Exterior.Get();
-	if (!World)
+	// Asked at the feet: water whose surface is above them (cell water, or a placed pond, creek or indoor pool).
+	const FVector Feet = GetActorLocation() - FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight() - 1.0);
+	double Surface = 0.0;
+	const FWaterType* Type = nullptr;
+	if (const ACEExteriorActor* World = Exterior.Get())
 	{
-		return {};
+		return World->FindWaterAt(Feet, Surface, Type) ? TOptional<double>(Surface) : TOptional<double>();
 	}
-	const ACECellActor* Cell = World->FindCellAt(GetActorLocation());
-	return Cell ? Cell->WaterSurfaceAt(GetActorLocation()) : TOptional<double>();
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		if (It->FindWaterAt(Feet, Surface, Type))
+		{
+			return Surface;
+		}
+	}
+	return {};
 }
 
 void ACECharacter::UpdateWater()

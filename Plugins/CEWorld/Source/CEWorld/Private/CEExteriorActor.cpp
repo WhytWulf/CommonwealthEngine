@@ -1518,11 +1518,11 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	// replaces the air's. The game gives only its colour; its brightness follows the outdoor far fog (so it darkens
 	// at night and in storms), times ce.Water.UnderwaterBrightness.
 	{
-		const TObjectPtr<ACECellActor>* Here = Cells.Find(GridAt(Camera));
-		const ACECellActor* Cell = Here ? Here->Get() : nullptr;
+		double Surface = 0.0;
+		const FWaterType* UnderType = nullptr;
+		const bool bInWater = FindWaterAt(Camera, Surface, UnderType);
 		const bool bWasUnderwater = bUnderwater;
-		bUnderwater = Cell && Cell->GetWaterHeight().IsSet() && Camera.Z < Cell->GetWaterHeight().GetValue() && Cell->HasWaterAt(Camera)
-			&& CVarUnderwater.GetValueOnGameThread();
+		bUnderwater = bInWater && UnderType && CVarUnderwater.GetValueOnGameThread();
 		if (bUnderwater && !UnderwaterMaterial)
 		{
 			if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Underwater.M_CE_Underwater")))
@@ -1543,7 +1543,7 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 		}
 		if (bUnderwater && UnderwaterMaterial)
 		{
-			const FWaterType& Type = Cell->GetWaterType();
+			const FWaterType& Type = *UnderType;
 			const FVector3f Weights = CEData::WaterChannelWeights(Type);
 			const FVector3f Sigma = Weights * CEData::WaterExtinctionPerMeter(Type, CVarWaterClarityUnder.GetValueOnGameThread());
 			// The water's own colour: the type's underwater colour, greener where green lasts longer, as bright as the
@@ -1555,7 +1555,7 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 			const FLinearColor Far = Color(EWeatherColor::FogFar) * CVarFogBrightness.GetValueOnGameThread();
 			UnderwaterMaterial->SetVectorParameterValue(TEXT("Fog"), Tint * (Far.GetLuminance() * CVarUnderwaterBrightness.GetValueOnGameThread()));
 			UnderwaterMaterial->SetVectorParameterValue(TEXT("Sigma"), FLinearColor(Sigma.X, Sigma.Y, Sigma.Z, 0));
-			UnderwaterMaterial->SetScalarParameterValue(TEXT("CamDepth"), float(Cell->GetWaterHeight().GetValue() - Camera.Z));
+			UnderwaterMaterial->SetScalarParameterValue(TEXT("CamDepth"), float(Surface - Camera.Z));
 			if (FogMaterial)
 			{
 				FogMaterial->SetScalarParameterValue(TEXT("FogMax"), 0.f);
@@ -1624,4 +1624,26 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 		SkyLight->SetIntensity(1.f);
 		SkyLight->RecaptureSky();
 	}
+}
+
+bool ACEExteriorActor::FindWaterAt(const FVector& Location, double& OutSurface, const FWaterType*& OutType) const
+{
+	const FIntPoint Center = GridAt(Location);
+	bool bFound = false;
+	for (int32 dy = -1; dy <= 1; ++dy)
+	{
+		for (int32 dx = -1; dx <= 1; ++dx)
+		{
+			const TObjectPtr<ACECellActor>* Cell = Cells.Find(Center + FIntPoint(dx, dy));
+			double Surface = 0.0;
+			const FWaterType* Type = nullptr;
+			if (Cell && *Cell && (*Cell)->FindWaterAt(Location, Surface, Type) && (!bFound || Surface > OutSurface))
+			{
+				OutSurface = Surface;
+				OutType = Type;
+				bFound = true;
+			}
+		}
+	}
+	return bFound;
 }

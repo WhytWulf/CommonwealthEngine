@@ -537,6 +537,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	TMap<FFormKey, int32> AnimatedByReference;
 	int32 NumShadowLights = 0, NumSpotLights = 0, NumBadTransforms = 0, NumWaterSurfaces = 0;
 	PlacedItems = List.Items;
+	PlacedWaterSurfaces.Reset();
 	ComponentItems.Reset();
 	for (const FCellRenderList::FItem& Item : List.Items)
 	{
@@ -598,6 +599,10 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 				MeshComponentRooms.Add(Rooms);
 			}
 			Component->AddInstance(World, /*bWorldSpace*/ true);
+			if (PlacedWater)
+			{
+				PlacedWaterSurfaces.Add({ World, Mesh->GetBounds().GetBox(), *PlacedWater });
+			}
 			ComponentItems.FindOrAdd(Component).Add(ItemIndex);
 			++InstanceCount;
 			Bounds += InstanceBox;
@@ -1418,4 +1423,32 @@ bool ACECellActor::HasWaterAt(const FVector& Location) const
 	const float Depth = FMath::Lerp(FMath::Lerp(WaterDepths[R * N + C], WaterDepths[R * N + C + 1], U),
 		FMath::Lerp(WaterDepths[(R + 1) * N + C], WaterDepths[(R + 1) * N + C + 1], U), V);
 	return Depth > 0.f;
+}
+
+bool ACECellActor::FindWaterAt(const FVector& Location, double& OutSurface, const FWaterType*& OutType, double MaxDepth) const
+{
+	bool bFound = false;
+	if (const TOptional<double> Cell = WaterSurfaceAt(Location); Cell.IsSet() && Location.Z < Cell.GetValue())
+	{
+		OutSurface = Cell.GetValue();
+		OutType = &WaterType;
+		bFound = true;
+	}
+	for (const FPlacedWaterSurface& W : PlacedWaterSurfaces)
+	{
+		const FVector Local = W.Transform.InverseTransformPosition(Location);
+		if (Local.X < W.LocalBox.Min.X || Local.X > W.LocalBox.Max.X || Local.Y < W.LocalBox.Min.Y || Local.Y > W.LocalBox.Max.Y)
+		{
+			continue;
+		}
+		const double Surface = W.Transform.TransformPosition(FVector(Local.X, Local.Y, W.LocalBox.Max.Z)).Z;
+		// The highest surface above the position wins (a pond over a cell's lower sea level).
+		if (Location.Z < Surface && Surface - Location.Z < MaxDepth && (!bFound || Surface > OutSurface))
+		{
+			OutSurface = Surface;
+			OutType = &W.Type;
+			bFound = true;
+		}
+	}
+	return bFound;
 }

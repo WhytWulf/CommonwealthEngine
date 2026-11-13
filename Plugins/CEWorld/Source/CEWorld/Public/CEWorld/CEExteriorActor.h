@@ -52,6 +52,8 @@ public:
 	ACECellActor::FActivation ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore);
 	/** The loaded cell containing a position (Unreal space), or null. */
 	ACECellActor* FindCellAt(const FVector& Location) const;
+	/** Water at a position from the loaded cells (its own and the neighbours', for placed water crossing a border). */
+	bool FindWaterAt(const FVector& Location, double& OutSurface, const FWaterType*& OutType) const;
 	int32 NumLoadedCells() const { return Cells.Num(); }
 
 	/** Time of day (hours; any value, wraps at 24) and weather, Previous fading into Weather as Blend goes 0 -> 1. */
