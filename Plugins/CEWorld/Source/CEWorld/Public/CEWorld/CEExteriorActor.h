@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "CEData/FormKey.h"
+#include "CEWorld/CECellActor.h"
+#include "CEExteriorActor.generated.h"
+
+class UDirectionalLightComponent;
+class USkyAtmosphereComponent;
+class USkyLightComponent;
+class UExponentialHeightFogComponent;
+class UPostProcessComponent;
+
+/**
+ * An exterior worldspace (the Commonwealth...): the grid cells around the viewer, each an
+ * ACECellActor with its terrain and references, plus the sky, sun, fog and exposure they share.
+ *
+ * Cells stream in as the viewer moves (ce.Exterior.Radius cells each way) and out once they're
+ * more than a cell beyond that. Weather and time of day are fixed for now.
+ */
+UCLASS()
+class CEWORLD_API ACEExteriorActor : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	ACEExteriorActor();
+
+	/** Starts the worldspace around Center (Unreal space): loads the cells around it now. */
+	bool LoadWorld(const FFormKey& World, const FVector& Center, FString& OutError);
+	const FFormKey& GetWorldSpace() const { return WorldForm; }
+
+	/** Activation across the loaded cells (see ACECellActor::ActivateAlong). */
+	ACECellActor::FActivation ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore);
+	/** The loaded cell containing a position (Unreal space), or null. */
+	ACECellActor* FindCellAt(const FVector& Location) const;
+	int32 NumLoadedCells() const { return Cells.Num(); }
+
+	/** Grid square (game units / 4096) of an Unreal-space position. */
+	static FIntPoint GridAt(const FVector& Location);
+
+	virtual void Tick(float DeltaSeconds) override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+
+private:
+	/** Loads up to MaxLoads missing cells nearest Center and unloads far ones. */
+	void UpdateCells(const FIntPoint& Center, int32 MaxLoads);
+	bool LoadGridCell(const FIntPoint& Grid);
+
+	FFormKey WorldForm;
+	float DefaultLandHeight = 0.f;
+	FIntPoint LastCenter = FIntPoint(MAX_int32, MAX_int32);
+
+	UPROPERTY(Transient)
+	TMap<FIntPoint, TObjectPtr<ACECellActor>> Cells;
+	/** Grid squares with no cell, or whose cell failed to load: not retried. */
+	TSet<FIntPoint> Empty;
+
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UDirectionalLightComponent> Sun;
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<USkyAtmosphereComponent> Atmosphere;
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<USkyLightComponent> SkyLight;
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UExponentialHeightFogComponent> Fog;
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UPostProcessComponent> PostProcess;
+};

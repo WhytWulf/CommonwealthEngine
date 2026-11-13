@@ -321,7 +321,7 @@ bool CEData::DecodeBaseObject(const FRecordData& R, FBaseObject& Out)
 }
 
 bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& Cell, FCellRenderList& Out, FString& OutError,
-	TFunction<bool(const FString& MeshPath)> MeshExists)
+	TFunction<bool(const FString& MeshPath)> MeshExists, TConstArrayView<FFormKey> ExtraReferences)
 {
 	Out = FCellRenderList();
 	FRecordData Record;
@@ -389,7 +389,9 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 	TArray<TPair<FFormKey, FFormKey>> PortalRooms;
 	TArray<TArray<FFormKey>> RoomLinks;
 
-	for (const FFormKey& RefKey : Database.GetCellReferences(Cell))
+	TArray<FFormKey> References(Database.GetCellReferences(Cell));
+	References.Append(ExtraReferences.GetData(), ExtraReferences.Num());
+	for (const FFormKey& RefKey : References)
 	{
 		++Out.NumReferences;
 		FRecordData RefRecord;

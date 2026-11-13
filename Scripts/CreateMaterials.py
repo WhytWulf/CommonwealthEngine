@@ -15,6 +15,10 @@
 #
 # M_CE_Fog is the post-process distance fog (FogNear/FogFar in cm, FogPower,
 # FogMax, FogNearColor, FogFarColor).
+#
+# M_CE_Landscape is exterior terrain: Diffuse0-6 / Normal0-6 are a quadrant's base texture (0) and up to six
+# painted layers, weighted by TexCoord1.xy, TexCoord2.xy, TexCoord3.xy (the base fills the rest); vertex colour is the
+# terrain tint (VCLR); TileScale = texture repeats per unit of TexCoord0.
 import unreal
 
 MEL = unreal.MaterialEditingLibrary
@@ -412,6 +416,55 @@ def make_fog():
 
 
 B = unreal.BlendMode
+LANDSCAPE_LAYERS = 7
+# Layers are weighted by their opacity and the base fills what's left; normalised where layers add up past 1.
+BLEND = """float w[6] = { W1.x, W1.y, W2.x, W2.y, W3.x, W3.y };
+float3 v[7] = { L0, L1, L2, L3, L4, L5, L6 };
+float total = 0;
+for (int i = 0; i < 6; ++i) total += w[i];
+float3 c = v[0] * max(0, 1 - total);
+for (int j = 0; j < 6; ++j) c += v[j + 1] * w[j];
+return c / max(total, 1);"""
+
+
+def make_landscape():
+    m = fresh('M_CE_Landscape', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('used_with_static_lighting', False)
+    uv = expr(m, unreal.MaterialExpressionTextureCoordinate, -1600, 0)
+    tile = expr(m, unreal.MaterialExpressionScalarParameter, -1600, 150, parameter_name='TileScale', default_value=1.0)
+    tiled = expr(m, unreal.MaterialExpressionMultiply, -1400, 0)
+    link(uv, '', tiled, 'A')
+    link(tile, '', tiled, 'B')
+    weights = [expr(m, unreal.MaterialExpressionTextureCoordinate, -1000, -900 + 120 * i, coordinate_index=i + 1) for i in range(3)]
+    color = custom(m, -300, -300, BLEND, ['L%d' % i for i in range(LANDSCAPE_LAYERS)] + ['W1', 'W2', 'W3'])
+    normal = custom(m, -300, 300, BLEND, ['L%d' % i for i in range(LANDSCAPE_LAYERS)] + ['W1', 'W2', 'W3'])
+    for i in range(LANDSCAPE_LAYERS):
+        d = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -800, -600 + 160 * i, parameter_name='Diffuse%d' % i,
+                 texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR,
+                 sampler_source=unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS)
+        n = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -800, 600 + 160 * i, parameter_name='Normal%d' % i,
+                 texture=NORMAL, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL,
+                 sampler_source=unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS)
+        link(tiled, '', d, 'UVs')
+        link(tiled, '', n, 'UVs')
+        link(d, 'RGB', color, 'L%d' % i)
+        link(n, 'RGB', normal, 'L%d' % i)
+    for i, w in enumerate(weights):
+        link(w, '', color, 'W%d' % (i + 1))
+        link(w, '', normal, 'W%d' % (i + 1))
+    tint = expr(m, unreal.MaterialExpressionVertexColor, -300, -600)
+    base = expr(m, unreal.MaterialExpressionMultiply, -100, -300)
+    link(color, '', base, 'A')
+    link(tint, '', base, 'B')
+    MEL.connect_material_property(base, '', unreal.MaterialProperty.MP_BASE_COLOR)
+    MEL.connect_material_property(normal, '', unreal.MaterialProperty.MP_NORMAL)
+    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -100, 600, r=0.9), '', unreal.MaterialProperty.MP_ROUGHNESS)
+    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -100, 700, r=0.3), '', unreal.MaterialProperty.MP_SPECULAR)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 make('M_CE_Opaque', B.BLEND_OPAQUE, False)
 make('M_CE_OpaqueTwoSided', B.BLEND_OPAQUE, True)
 make('M_CE_Masked', B.BLEND_MASKED, False)
@@ -424,4 +477,5 @@ make_effect('M_CE_EffectAdditiveTwoSided', True, True)
 make_refraction('M_CE_Refraction', False)
 make_refraction('M_CE_RefractionTwoSided', True)
 make_fog()
+make_landscape()
 unreal.log('CreateMaterials: done')

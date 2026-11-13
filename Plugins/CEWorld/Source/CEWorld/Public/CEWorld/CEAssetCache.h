@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "CEData/NifFile.h"
+#include "CEData/FormKey.h"
 #include "UObject/Object.h"
 #include "CEAssetCache.generated.h"
 
@@ -18,6 +19,11 @@ struct CEWORLD_API FCEAssetLoadStats
 	int32 MeshesRequested = 0;
 	int32 MeshesBuilt = 0;
 	int32 MeshesFailed = 0;
+	/** Terrain layers beyond the six a quadrant can blend (least coverage dropped). */
+	int32 LandLayersDropped = 0;
+	/** Terrain layers drawn, and those whose diffuse texture couldn't be found or loaded. */
+	int32 LandLayers = 0;
+	int32 LandLayersMissingTexture = 0;
 	int32 Shapes = 0;
 	/** Unlit effect surfaces drawn (glow cards, light cones, screens, FX). */
 	int32 EffectShapes = 0;
@@ -82,6 +88,20 @@ public:
 	/** Loads every mesh not already cached. Heavy parsing runs in parallel; object creation on the calling (game) thread. */
 	void LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadStats& OutStats);
 
+	/** Loads textures not already cached (colour = sRGB, normal = normal maps). */
+	void LoadTextures(const TArray<FString>& ColorTextures, const TArray<FString>& NormalTextures, FCEAssetLoadStats& OutStats);
+	/** Null if the texture failed to load or was never requested. */
+	UTexture2D* FindTexture(const FString& Path) const;
+	/** Base material for exterior terrain (M_CE_Landscape). */
+	UMaterialInterface* GetLandscapeMaterial();
+
+	/**
+	 * An exterior cell's terrain as a mesh in the cell's own space (origin at the cell's south-west
+	 * corner, converted like other meshes), one section per quadrant with its texture layers. Heights
+	 * default to DefaultHeight (game units) when the record has none. Collision as for other meshes.
+	 */
+	UStaticMesh* BuildLandscape(const struct FLandData& Land, float DefaultHeight, FCEAssetLoadStats& OutStats);
+
 	/** Null if the mesh failed to load or was never requested. */
 	UStaticMesh* FindMesh(const FString& MeshPath) const;
 	/** The moving parts of a mesh with Open/Close animations (doors, container lids); null for static meshes. */
@@ -98,7 +118,11 @@ private:
 	enum class EVariant : uint8 { Opaque, OpaqueTwoSided, Masked, MaskedTwoSided, Translucent, Effect, EffectTwoSided, EffectAdditive, EffectAdditiveTwoSided, Refraction, RefractionTwoSided, Num };
 
 	UMaterialInterface* GetBaseMaterial(EVariant Variant);
-	UTexture2D* FindTexture(const FString& Path) const;
+	/** Reads, decodes and uploads textures; Roles values are ETextureRole. */
+	void LoadTextureFiles(const TMap<FString, uint8>& Roles, FCEAssetLoadStats& Stats);
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> LandscapeMaterial;
 
 	TSharedPtr<const FCEGameData> GameData;
 
@@ -120,5 +144,8 @@ private:
 	TMap<FString, FCEAnimatedModel> Animated;
 
 	TSet<FString> FailedMeshes;
+	/** Land textures (LTEX) resolved to texture paths: diffuse, normal. */
+	TMap<FFormKey, TPair<FString, FString>> LandTextures;
+	const TPair<FString, FString>& ResolveLandTexture(const FFormKey& LandTexture);
 	TSet<FString> FailedTextures;
 };

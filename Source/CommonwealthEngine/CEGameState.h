@@ -53,6 +53,8 @@ public:
 
 	/** Server: a new cell (forgets the old cell's doors). */
 	void SetCell(const FFormKey& Cell);
+	/** Server: everyone is outside in a worldspace; each player streams the cells around themselves. */
+	void SetExterior(const FFormKey& World);
 	/** Server: a door or lid changed. */
 	void SetDoor(const FFormKey& Door, bool bOpen);
 
@@ -65,6 +67,15 @@ private:
 
 	UPROPERTY(ReplicatedUsing = OnRep_Doors)
 	TArray<FCENetDoor> Doors;
+
+	UPROPERTY(ReplicatedUsing = OnRep_Exterior)
+	FCENetForm Exterior;
+
+	UFUNCTION()
+	void OnRep_Exterior();
+
+	UPROPERTY(Transient)
+	TObjectPtr<class ACEExteriorActor> ClientExterior;
 
 	UFUNCTION()
 	void OnRep_Cell();

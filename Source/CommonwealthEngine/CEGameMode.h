@@ -53,6 +53,10 @@ private:
 	void LoadStartCell(const FString& CellName);
 	/** Replaces the loaded cell (null CellActor on failure). */
 	bool SwitchToCell(const FFormKey& Cell, FString& OutError);
+	/** Replaces the loaded cell with a worldspace's exterior around Center (Unreal space). */
+	bool SwitchToExterior(const FFormKey& World, const FVector& Center, FString& OutError);
+	/** The first surface straight below a point (or the point itself if there's none). */
+	FVector GroundBelow(const FVector& Location) const;
 	/** Load door travel: XTEL's destination door's cell, arriving at Arrival. Only interiors load so far. */
 	bool TravelThroughDoor(const FFormKey& DestinationDoor, const FPlacement& Arrival, FString& OutError);
 	/** Teleports every player: feet at Floor (or eyes at Floor when bEyes), facing Rotation. */
@@ -75,6 +79,9 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<ACECellActor> CellActor;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class ACEExteriorActor> Exterior;
 
 	/** -CEShot=<file>: screenshot after the cell settles, then quit. */
 	FString ShotPath;

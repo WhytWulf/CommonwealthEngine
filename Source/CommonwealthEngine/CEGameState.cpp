@@ -3,6 +3,9 @@
 
 #include "CommonwealthEngine.h"
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CEExteriorActor.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
 
 void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -10,12 +13,55 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACEGameState, Cell);
 	DOREPLIFETIME(ACEGameState, Doors);
+	DOREPLIFETIME(ACEGameState, Exterior);
 }
 
 void ACEGameState::SetCell(const FFormKey& InCell)
 {
 	Cell = FCENetForm(InCell);
+	Exterior = FCENetForm();
 	Doors.Reset();
+}
+
+void ACEGameState::SetExterior(const FFormKey& World)
+{
+	Cell = FCENetForm();
+	Exterior = FCENetForm(World);
+	Doors.Reset();
+}
+
+void ACEGameState::OnRep_Exterior()
+{
+	if (HasAuthority())
+	{
+		return;
+	}
+	if (ClientExterior)
+	{
+		ClientExterior->Destroy();
+		ClientExterior = nullptr;
+	}
+	const FFormKey World = Exterior.ToFormKey();
+	if (World.IsNull())
+	{
+		return;
+	}
+	ACECellActor::ClearStartupLighting(GetWorld());
+	// Around this player's own view (streaming follows it from here).
+	FVector Center = FVector::ZeroVector;
+	if (const APlayerController* Controller = GetWorld()->GetFirstPlayerController(); Controller && Controller->GetPawn())
+	{
+		Center = Controller->GetPawn()->GetActorLocation();
+	}
+	ACEExteriorActor* NewExterior = GetWorld()->SpawnActor<ACEExteriorActor>();
+	FString Error;
+	if (!NewExterior->LoadWorld(World, Center, Error))
+	{
+		UE_LOG(LogCommonwealth, Error, TEXT("Cannot load the host's worldspace %s: %s"), *World.ToString(), *Error);
+		NewExterior->Destroy();
+		return;
+	}
+	ClientExterior = NewExterior;
 }
 
 void ACEGameState::SetDoor(const FFormKey& Door, bool bOpen)

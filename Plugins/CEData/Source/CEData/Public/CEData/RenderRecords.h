@@ -283,9 +283,11 @@ namespace CEData
 	 * Builds the render list for a cell. Actors (ACHR) are counted but skipped
 	 * for now. Static collections use their combined mesh when MeshExists says
 	 * it is available (or when no MeshExists is given), otherwise their parts.
+	 * ExtraReferences are included as if they were in the cell (an exterior cell's share of its
+	 * worldspace's persistent references).
 	 */
 	CEDATA_API bool BuildCellRenderList(const FFormDatabase& Database, const FFormKey& Cell, FCellRenderList& Out, FString& OutError,
-		TFunction<bool(const FString& MeshPath)> MeshExists = nullptr);
+		TFunction<bool(const FString& MeshPath)> MeshExists = nullptr, TConstArrayView<FFormKey> ExtraReferences = {});
 
 	/**
 	 * Archives the game mounts, in order: the ini lists (startup, texture index,

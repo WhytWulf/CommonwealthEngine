@@ -7,6 +7,7 @@
 
 #include "CESim/SimClient.h"
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CEExteriorActor.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/RecordData.h"
 #include "CEData/RenderRecords.h"
@@ -96,7 +97,7 @@ void ACEGameMode::StartPlay()
 	Super::StartPlay();
 
 	FString CellName;
-	if (FParse::Value(FCommandLine::Get(), TEXT("CECell="), CellName))
+	if (FParse::Value(FCommandLine::Get(), TEXT("CECell="), CellName) || FParse::Value(FCommandLine::Get(), TEXT("CEWorldSpace="), CellName))
 	{
 		LoadStartCell(CellName);
 	}
@@ -113,32 +114,83 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 		return;
 	}
 
+	// -CEWorldSpace=Commonwealth: start outside, at -CEView or the middle of -CEGrid=X,Y (default 0,0).
+	FString WorldName;
+	const bool bExterior = FParse::Value(FCommandLine::Get(), TEXT("CEWorldSpace="), WorldName);
+
 	// "Plugin.esm:01ABCD" or an editor ID.
 	FFormKey Cell;
 	FString Plugin, Id;
-	if (CellName.Split(TEXT(":"), &Plugin, &Id))
+	if (bExterior)
 	{
-		Cell = FFormKey(FName(*Plugin), FParse::HexNumber(*Id) & 0xFFFFFF);
+		const FFormKey World = Data->GetDatabase().FindWorldByEditorId(WorldName);
+		FIntPoint Grid(0, 0);
+		FString GridText, ViewText;
+		if (FParse::Value(FCommandLine::Get(), TEXT("CEGrid="), GridText, false))
+		{
+			FString X, Y;
+			GridText.Split(TEXT(","), &X, &Y);
+			Grid = FIntPoint(FCString::Atoi(*X), FCString::Atoi(*Y));
+		}
+		FVector Center = CEWorld::ToUnrealPosition(FVector3f((Grid.X + 0.5f) * FFormDatabase::CellSize, (Grid.Y + 0.5f) * FFormDatabase::CellSize, 0.f));
+		if (FParse::Value(FCommandLine::Get(), TEXT("CEView="), ViewText, false))
+		{
+			TArray<FString> P;
+			ViewText.ParseIntoArray(P, TEXT(","));
+			if (P.Num() >= 2)
+			{
+				Center = CEWorld::ToUnrealPosition(FVector3f(FCString::Atof(*P[0]), FCString::Atof(*P[1]), 0.f));
+			}
+		}
+		if (World.IsNull() || !SwitchToExterior(World, Center, Error))
+		{
+			UE_LOG(LogCommonwealth, Error, TEXT("Worldspace '%s' failed: %s"), *WorldName, World.IsNull() ? TEXT("not found") : *Error);
+			return;
+		}
 	}
 	else
 	{
-		Cell = Data->GetDatabase().FindCellByEditorId(CellName);
-	}
-	if (Cell.IsNull())
-	{
-		UE_LOG(LogCommonwealth, Error, TEXT("No cell '%s'"), *CellName);
-		return;
+		if (CellName.Split(TEXT(":"), &Plugin, &Id))
+		{
+			Cell = FFormKey(FName(*Plugin), FParse::HexNumber(*Id) & 0xFFFFFF);
+		}
+		else
+		{
+			Cell = Data->GetDatabase().FindCellByEditorId(CellName);
+		}
+		if (Cell.IsNull())
+		{
+			UE_LOG(LogCommonwealth, Error, TEXT("No cell '%s'"), *CellName);
+			return;
+		}
+		if (!SwitchToCell(Cell, Error))
+		{
+			UE_LOG(LogCommonwealth, Error, TEXT("Cell '%s' failed: %s"), *CellName, *Error);
+			return;
+		}
 	}
 
-	if (!SwitchToCell(Cell, Error))
+	FVector Location = FVector::ZeroVector;
+	FRotator Rotation = FRotator::ZeroRotator;
+	bool bHaveView = false;
+	if (CellActor)
 	{
-		UE_LOG(LogCommonwealth, Error, TEXT("Cell '%s' failed: %s"), *CellName, *Error);
-		return;
+		bHaveView = CellActor->GetEntryPoint(Location, Rotation);
 	}
-
-	FVector Location;
-	FRotator Rotation;
-	bool bHaveView = CellActor->GetEntryPoint(Location, Rotation);
+	else if (Exterior)
+	{
+		// Outside without a view: stand on the ground in the middle of the start square.
+		FString GridText;
+		FIntPoint Grid(0, 0);
+		if (FParse::Value(FCommandLine::Get(), TEXT("CEGrid="), GridText, false))
+		{
+			FString X, Y;
+			GridText.Split(TEXT(","), &X, &Y);
+			Grid = FIntPoint(FCString::Atoi(*X), FCString::Atoi(*Y));
+		}
+		Location = GroundBelow(CEWorld::ToUnrealPosition(FVector3f((Grid.X + 0.5f) * FFormDatabase::CellSize, (Grid.Y + 0.5f) * FFormDatabase::CellSize, 0.f)));
+		bHaveView = true;
+	}
 	bool bEyes = false; // Location is the eyes (-CEView), not the feet
 	// -CEView=X,Y,Z,Yaw[,Pitch]: start somewhere else (game units; Unreal yaw and pitch in degrees), for debugging and screenshots.
 	FString View;
@@ -197,6 +249,11 @@ bool ACEGameMode::SwitchToCell(const FFormKey& Cell, FString& OutError)
 		CellActor->Destroy();
 		CellActor = nullptr;
 	}
+	if (Exterior)
+	{
+		Exterior->Destroy();
+		Exterior = nullptr;
+	}
 	ACECellActor* NewCell = GetWorld()->SpawnActor<ACECellActor>();
 	if (!NewCell->LoadCell(Cell, OutError))
 	{
@@ -209,6 +266,45 @@ bool ACEGameMode::SwitchToCell(const FFormKey& Cell, FString& OutError)
 		State->SetCell(Cell); // clients load it too
 	}
 	return true;
+}
+
+bool ACEGameMode::SwitchToExterior(const FFormKey& World, const FVector& Center, FString& OutError)
+{
+	ACECellActor::ClearStartupLighting(GetWorld());
+	if (CellActor)
+	{
+		CellActor->Destroy();
+		CellActor = nullptr;
+	}
+	if (Exterior)
+	{
+		Exterior->Destroy();
+		Exterior = nullptr;
+	}
+	ACEExteriorActor* NewExterior = GetWorld()->SpawnActor<ACEExteriorActor>();
+	if (!NewExterior->LoadWorld(World, Center, OutError))
+	{
+		NewExterior->Destroy();
+		return false;
+	}
+	Exterior = NewExterior;
+	if (ACEGameState* State = GetGameState<ACEGameState>())
+	{
+		State->SetExterior(World); // clients load the exterior around themselves
+	}
+	return true;
+}
+
+FVector ACEGameMode::GroundBelow(const FVector& Location) const
+{
+	// Terrain tops out well under 100,000 units.
+	const FVector Top(Location.X, Location.Y, 150000.0);
+	FHitResult Hit;
+	if (GetWorld()->LineTraceSingleByChannel(Hit, Top, FVector(Location.X, Location.Y, -150000.0), ECC_Visibility))
+	{
+		return Hit.ImpactPoint;
+	}
+	return Location;
 }
 
 bool ACEGameMode::SetDoorOpen(const FFormKey& Door, bool bOpen)
@@ -272,13 +368,9 @@ bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlac
 		OutError = FString::Printf(TEXT("no cell for door %s %s"), *DestinationDoor.ToString(), *OutError);
 		return false;
 	}
-	if (!Info.bInterior)
-	{
-		OutError = FString::Printf(TEXT("%s (%s) is an exterior; exteriors don't load yet"), *Info.EditorId, *Cell.ToString());
-		return false;
-	}
 	const double Start = FPlatformTime::Seconds();
-	if (!SwitchToCell(Cell, OutError))
+	if (Info.bInterior ? !SwitchToCell(Cell, OutError)
+		: !SwitchToExterior(Database.GetCellWorld(Cell), CEWorld::ToUnrealPosition(Arrival.Position), OutError))
 	{
 		return false;
 	}
@@ -297,13 +389,14 @@ bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlac
 
 void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const FVector& Direction)
 {
-	if (!CellActor)
+	if (!CellActor && !Exterior)
 	{
 		return;
 	}
 	// The game's activation reach: about 180 units.
 	constexpr float Reach = 180.f * 1.4286f;
-	const ACECellActor::FActivation Result = CellActor->ActivateAlong(Start, Direction, Reach, Who ? Who->GetPawn() : nullptr);
+	const ACECellActor::FActivation Result = CellActor ? CellActor->ActivateAlong(Start, Direction, Reach, Who ? Who->GetPawn() : nullptr)
+		: Exterior->ActivateAlong(Start, Direction, Reach, Who ? Who->GetPawn() : nullptr);
 	if (Result.Description.IsEmpty())
 	{
 		UE_LOG(LogCommonwealth, Log, TEXT("Activate: nothing in reach"));

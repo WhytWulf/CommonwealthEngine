@@ -39,6 +39,17 @@ public:
 	/** Builds the cell's contents. Blocks while meshes and textures load. */
 	bool LoadCell(const FFormKey& Cell, FString& OutError);
 
+	/** How an exterior grid cell loads (see ACEExteriorActor, which supplies the sky and light). */
+	struct FExteriorOptions
+	{
+		/** The worldspace's persistent references that fall in this cell's square. */
+		TArray<FFormKey> PersistentReferences;
+		/** Terrain height where the cell has no heights (game units). */
+		float DefaultLandHeight = 0.f;
+	};
+	/** Loads an exterior grid cell: its references, persistent references and terrain; no interior lighting. */
+	bool LoadExteriorCell(const FFormKey& Cell, const FExteriorOptions& Options, FString& OutError);
+
 	/** What activating something did. */
 	struct FActivation
 	{
@@ -99,6 +110,11 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> MeshComponents;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> Landscape;
+
+	bool LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Exterior, FString& OutError);
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<ULocalLightComponent>> Lights;

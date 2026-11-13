@@ -6,6 +6,7 @@
 #include "CEData/DdsFile.h"
 #include "CEData/MaterialFile.h"
 #include "CEData/NifFile.h"
+#include "CEData/LandRecords.h"
 
 #include "Async/ParallelFor.h"
 #include "Engine/StaticMesh.h"
@@ -465,49 +466,12 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 			WantTexture(Surface.Glow, ETextureRole::Color);
 		}
 	}
-	TArray<FString> TexturePaths;
-	TextureRoles.GetKeys(TexturePaths);
-	TArray<FDdsImage> Images;
-	TArray<FString> ImageErrors;
-	Images.SetNum(TexturePaths.Num());
-	ImageErrors.SetNum(TexturePaths.Num());
-	TArray<uint8> Missing;
-	Missing.SetNumZeroed(TexturePaths.Num());
-	ParallelFor(TexturePaths.Num(), [&](int32 i)
 	{
-		TArray64<uint8> Bytes;
-		if (!Vfs.ReadFile(TexturePaths[i], Bytes, ImageErrors[i]))
-		{
-			Missing[i] = 1;
-			return;
-		}
-		CEData::ReadDds(MoveTemp(Bytes), Images[i], ImageErrors[i]);
-	});
-	Stats.ParseSeconds += FPlatformTime::Seconds() - Start;
-	Start = FPlatformTime::Seconds();
-
-	// 4. Unreal objects (game thread).
-	for (int32 i = 0; i < TexturePaths.Num(); ++i)
-	{
-		UTexture2D* Texture = Images[i].Mips.Num() > 0 ? CreateTexture(this, Images[i], TextureRoles[TexturePaths[i]], MaxTextureSize, Stats.TextureBytes) : nullptr;
-		if (Texture)
-		{
-			Textures.Add(TexturePaths[i], Texture);
-			++Stats.Textures;
-		}
-		else
-		{
-			FailedTextures.Add(TexturePaths[i]);
-			if (Missing[i])
-			{
-				++Stats.TexturesMissing;
-			}
-			else
-			{
-				++Stats.TexturesFailed;
-				if (Stats.Errors.Num() < 20) Stats.Errors.Add(FString::Printf(TEXT("%s: %s"), *TexturePaths[i], *ImageErrors[i]));
-			}
-		}
+		TMap<FString, uint8> Roles;
+		for (const TPair<FString, ETextureRole>& Pair : TextureRoles) Roles.Add(Pair.Key, uint8(Pair.Value));
+		Stats.ParseSeconds += FPlatformTime::Seconds() - Start;
+		LoadTextureFiles(Roles, Stats);
+		Start = FPlatformTime::Seconds();
 	}
 
 	auto GetMaterial = [&](const FSurface& Surface) -> UMaterialInterface*
@@ -737,6 +701,292 @@ void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadSta
 		++Stats.MeshesBuilt;
 	}
 	Stats.BuildSeconds += FPlatformTime::Seconds() - Start;
+}
+
+void UCEAssetCache::LoadTextureFiles(const TMap<FString, uint8>& Roles, FCEAssetLoadStats& Stats)
+{
+	const FDataVfs& Vfs = GameData->GetVfs();
+	double Start = FPlatformTime::Seconds();
+	TArray<FString> TexturePaths;
+	Roles.GetKeys(TexturePaths);
+	TArray<FDdsImage> Images;
+	TArray<FString> ImageErrors;
+	Images.SetNum(TexturePaths.Num());
+	ImageErrors.SetNum(TexturePaths.Num());
+	TArray<uint8> Missing;
+	Missing.SetNumZeroed(TexturePaths.Num());
+	ParallelFor(TexturePaths.Num(), [&](int32 i)
+	{
+		TArray64<uint8> Bytes;
+		if (!Vfs.ReadFile(TexturePaths[i], Bytes, ImageErrors[i]))
+		{
+			Missing[i] = 1;
+			return;
+		}
+		CEData::ReadDds(MoveTemp(Bytes), Images[i], ImageErrors[i]);
+	});
+	Stats.ParseSeconds += FPlatformTime::Seconds() - Start;
+	Start = FPlatformTime::Seconds();
+
+	// 4. Unreal objects (game thread).
+	for (int32 i = 0; i < TexturePaths.Num(); ++i)
+	{
+		UTexture2D* Texture = Images[i].Mips.Num() > 0 ? CreateTexture(this, Images[i], ETextureRole(Roles[TexturePaths[i]]), MaxTextureSize, Stats.TextureBytes) : nullptr;
+		if (Texture)
+		{
+			Textures.Add(TexturePaths[i], Texture);
+			++Stats.Textures;
+		}
+		else
+		{
+			FailedTextures.Add(TexturePaths[i]);
+			if (Missing[i])
+			{
+				++Stats.TexturesMissing;
+			}
+			else
+			{
+				++Stats.TexturesFailed;
+				if (Stats.Errors.Num() < 20) Stats.Errors.Add(FString::Printf(TEXT("%s: %s"), *TexturePaths[i], *ImageErrors[i]));
+			}
+		}
+	}
+
+	Stats.BuildSeconds += FPlatformTime::Seconds() - Start;
+}
+
+void UCEAssetCache::LoadTextures(const TArray<FString>& ColorTextures, const TArray<FString>& NormalTextures, FCEAssetLoadStats& Stats)
+{
+	check(IsInGameThread());
+	TMap<FString, uint8> Roles;
+	for (const FString& Path : ColorTextures)
+	{
+		if (!Path.IsEmpty() && !Textures.Contains(Path) && !FailedTextures.Contains(Path)) Roles.Add(Path, uint8(ETextureRole::Color));
+	}
+	for (const FString& Path : NormalTextures)
+	{
+		if (!Path.IsEmpty() && !Textures.Contains(Path) && !FailedTextures.Contains(Path)) Roles.Add(Path, uint8(ETextureRole::Normal));
+	}
+	if (Roles.Num() > 0)
+	{
+		LoadTextureFiles(Roles, Stats);
+	}
+}
+
+UMaterialInterface* UCEAssetCache::GetLandscapeMaterial()
+{
+	if (!LandscapeMaterial)
+	{
+		LandscapeMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Landscape.M_CE_Landscape"));
+		if (!LandscapeMaterial)
+		{
+			UE_LOG(LogCEWorld, Error, TEXT("Base material M_CE_Landscape missing - run Scripts\\CreateMaterials.ps1. Using the default material."));
+			LandscapeMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
+		}
+	}
+	return LandscapeMaterial;
+}
+
+static TAutoConsoleVariable<float> CVarLandTexturesPerCell(TEXT("ce.Landscape.TexturesPerCell"), 12.f,
+	TEXT("How many times terrain textures repeat across an exterior cell (4096 units). Applies to cells loaded afterwards."));
+
+static TAutoConsoleVariable<FString> CVarLandDefaultMaterial(TEXT("ce.Landscape.DefaultMaterial"),
+	TEXT("materials/landscape/ground/commonwealthdefault01.bgsm"),
+	TEXT("Terrain quadrants with no base texture (no BTXT) are painted with this material's textures. The game's rule isn't in its data; this is the Commonwealth's default ground (used by its LCWDefault01 land textures), an assumption."));
+
+const TPair<FString, FString>& UCEAssetCache::ResolveLandTexture(const FFormKey& LandTexture)
+{
+	if (const TPair<FString, FString>* Found = LandTextures.Find(LandTexture))
+	{
+		return *Found;
+	}
+	TPair<FString, FString> Paths;
+	FLandTexture Texture;
+	FString Error;
+	if (LandTexture.IsNull())
+	{
+		Texture.Material = CVarLandDefaultMaterial.GetValueOnGameThread().ToLower();
+		Texture.Diffuse.Reset();
+	}
+	if (LandTexture.IsNull() || CEData::ReadLandTexture(GameData->GetDatabase(), LandTexture, Texture, Error))
+	{
+		Paths = { Texture.Diffuse, Texture.Normal };
+		if (Paths.Key.IsEmpty() && !Texture.Material.IsEmpty())
+		{
+			// Texture sets that name a material: use its textures.
+			TArray64<uint8> Bytes;
+			FMaterialFile File;
+			if (GameData->GetVfs().ReadFile(Texture.Material, Bytes, Error) && CEData::ReadMaterialFile(Bytes, File, Error))
+			{
+				Paths = { File.Diffuse, File.Normal };
+			}
+		}
+	}
+	return LandTextures.Add(LandTexture, Paths);
+}
+
+UStaticMesh* UCEAssetCache::BuildLandscape(const FLandData& Land, float DefaultHeight, FCEAssetLoadStats& Stats)
+{
+	check(IsInGameThread());
+	constexpr int32 N = FLandData::Size;
+	constexpr int32 Q = FLandData::QuadrantSize;
+	constexpr int32 MaxLayers = 6; // M_CE_Landscape: base + six painted layers
+	const double Start = FPlatformTime::Seconds();
+
+	// Per quadrant: the base and the (at most six) layers that cover the most ground, in painting order.
+	struct FQuadrantLayers
+	{
+		TArray<FFormKey> Textures; // [0] = base
+		TArray<const TArray<float>*> Weights; // per layer after the base
+	};
+	FQuadrantLayers Quadrants[4];
+	TArray<FString> Diffuse, Normal;
+	for (int32 q = 0; q < 4; ++q)
+	{
+		const FLandData::FQuadrant& Source = Land.Quadrants[q];
+		TArray<int32> Keep;
+		for (int32 l = 0; l < Source.Layers.Num(); ++l) Keep.Add(l);
+		if (Keep.Num() > MaxLayers)
+		{
+			auto Coverage = [&](int32 l) { float Sum = 0.f; for (float W : Source.Layers[l].Weights) Sum += W; return Sum; };
+			Keep.Sort([&](int32 A, int32 B) { return Coverage(A) > Coverage(B); });
+			Stats.LandLayersDropped += Keep.Num() - MaxLayers;
+			Keep.SetNum(MaxLayers);
+			Keep.Sort();
+		}
+		Quadrants[q].Textures.Add(Source.Base);
+		for (int32 l : Keep)
+		{
+			Quadrants[q].Textures.Add(Source.Layers[l].Texture);
+			Quadrants[q].Weights.Add(&Source.Layers[l].Weights);
+		}
+		for (const FFormKey& Texture : Quadrants[q].Textures)
+		{
+			const TPair<FString, FString>& Paths = ResolveLandTexture(Texture);
+			Diffuse.Add(Paths.Key);
+			Normal.Add(Paths.Value);
+		}
+	}
+	LoadTextures(Diffuse, Normal, Stats);
+
+	FMeshDescription Description;
+	FStaticMeshAttributes Attributes(Description);
+	Attributes.Register();
+	TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+	TVertexInstanceAttributesRef<FVector3f> Normals = Attributes.GetVertexInstanceNormals();
+	TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+	TVertexInstanceAttributesRef<FVector4f> Colors = Attributes.GetVertexInstanceColors();
+	TPolygonGroupAttributesRef<FName> SlotNames = Attributes.GetPolygonGroupMaterialSlotNames();
+	UVs.SetNumChannels(4);
+
+	const bool bHeights = Land.Heights.Num() == N * N;
+	auto Height = [&](int32 Row, int32 Col)
+	{
+		Row = FMath::Clamp(Row, 0, N - 1);
+		Col = FMath::Clamp(Col, 0, N - 1);
+		return bHeights ? Land.Heights[Row * N + Col] : DefaultHeight;
+	};
+	const float Repeats = FMath::Max(0.01f, CVarLandTexturesPerCell.GetValueOnGameThread());
+	TArray<FStaticMaterial> StaticMaterials;
+	for (int32 q = 0; q < 4; ++q)
+	{
+		const FQuadrantLayers& Layers = Quadrants[q];
+		// Material per distinct layer set.
+		FString Key = TEXT("land");
+		for (const FFormKey& Texture : Layers.Textures) Key += TEXT("|") + Texture.ToString();
+		UMaterialInterface* Material = nullptr;
+		if (const TObjectPtr<UMaterialInstanceDynamic>* Found = Materials.Find(Key))
+		{
+			Material = *Found;
+		}
+		else
+		{
+			UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GetLandscapeMaterial(), this);
+			for (int32 l = 0; l < Layers.Textures.Num(); ++l)
+			{
+				const TPair<FString, FString>& Paths = ResolveLandTexture(Layers.Textures[l]);
+				++Stats.LandLayers;
+				if (!FindTexture(Paths.Key))
+				{
+					++Stats.LandLayersMissingTexture;
+					UE_LOG(LogCEWorld, Verbose, TEXT("Land texture %s: no diffuse ('%s')"), *Layers.Textures[l].ToString(), *Paths.Key);
+				}
+				if (UTexture2D* T = FindTexture(Paths.Key)) Mid->SetTextureParameterValue(*FString::Printf(TEXT("Diffuse%d"), l), T);
+				if (UTexture2D* T = FindTexture(Paths.Value)) Mid->SetTextureParameterValue(*FString::Printf(TEXT("Normal%d"), l), T);
+			}
+			Mid->SetScalarParameterValue(TEXT("TileScale"), 1.f);
+			Materials.Add(Key, Mid);
+			Material = Mid;
+		}
+		const FName Slot(*FString::Printf(TEXT("Q%d"), q));
+		const FPolygonGroupID Group = Description.CreatePolygonGroup();
+		SlotNames[Group] = Slot;
+		StaticMaterials.Add(FStaticMaterial(Material, Slot, Slot));
+
+		// The quadrant's 17 x 17 points (its own vertices, since neighbouring quadrants blend other layers).
+		const int32 Row0 = q >= 2 ? Q - 1 : 0;
+		const int32 Col0 = (q & 1) ? Q - 1 : 0;
+		TArray<FVertexInstanceID> Instances;
+		Instances.Reserve(Q * Q);
+		for (int32 r = 0; r < Q; ++r)
+		{
+			for (int32 c = 0; c < Q; ++c)
+			{
+				const int32 Row = Row0 + r, Col = Col0 + c;
+				const FVertexID Vertex = Description.CreateVertex();
+				Positions[Vertex] = FVector3f(CEWorld::ToUnrealPosition(FVector3f(Col * FLandData::Spacing, Row * FLandData::Spacing, Height(Row, Col))));
+				const FVertexInstanceID Instance = Description.CreateVertexInstance(Vertex);
+				// Normal from the height slope (central differences).
+				const FVector3f GameNormal = FVector3f(
+					(Height(Row, Col - 1) - Height(Row, Col + 1)) / (2.f * FLandData::Spacing),
+					(Height(Row - 1, Col) - Height(Row + 1, Col)) / (2.f * FLandData::Spacing), 1.f).GetSafeNormal();
+				Normals[Instance] = CEWorld::ToUnrealDirection(GameNormal);
+				UVs.Set(Instance, 0, FVector2f(float(Col), float(-Row)) * (Repeats / float(N - 1)));
+				float W[MaxLayers] = {};
+				for (int32 l = 0; l < Layers.Weights.Num(); ++l) W[l] = (*Layers.Weights[l])[r * Q + c];
+				UVs.Set(Instance, 1, FVector2f(W[0], W[1]));
+				UVs.Set(Instance, 2, FVector2f(W[2], W[3]));
+				UVs.Set(Instance, 3, FVector2f(W[4], W[5]));
+				Colors[Instance] = Land.Colors.Num() == N * N ? FVector4f(FLinearColor(Land.Colors[Row * N + Col])) : FVector4f(1, 1, 1, 1);
+				Instances.Add(Instance);
+			}
+		}
+		for (int32 r = 0; r + 1 < Q; ++r)
+		{
+			for (int32 c = 0; c + 1 < Q; ++c)
+			{
+				// Counter-clockwise seen from above in game space, as the game's own meshes.
+				const FVertexInstanceID A = Instances[r * Q + c], B = Instances[r * Q + c + 1];
+				const FVertexInstanceID C = Instances[(r + 1) * Q + c], D = Instances[(r + 1) * Q + c + 1];
+				Description.CreateTriangle(Group, { A, B, D });
+				Description.CreateTriangle(Group, { A, D, C });
+			}
+		}
+	}
+	FStaticMeshOperations::ComputeMikktTangents(Description, true);
+
+	UStaticMesh* Mesh = NewObject<UStaticMesh>(this, NAME_None, RF_Transient);
+	Mesh->GetStaticMaterials() = MoveTemp(StaticMaterials);
+	UStaticMesh::FBuildMeshDescriptionsParams Params;
+	Params.bFastBuild = true;
+	Params.bCommitMeshDescription = false;
+	Params.bMarkPackageDirty = false;
+	Params.bBuildSimpleCollision = false;
+	const bool bCollision = CVarCollision.GetValueOnGameThread() != 0;
+	Params.bAllowCpuAccess = bCollision;
+	Mesh->bAllowCPUAccess = bCollision;
+	if (!Mesh->BuildFromMeshDescriptions({ &Description }, Params))
+	{
+		++Stats.MeshesFailed;
+		return nullptr;
+	}
+	if (bCollision)
+	{
+		BuildCollision(*Mesh, { true, true, true, true }, Stats);
+	}
+	// Not cached: the cell's component keeps it alive while the cell is loaded.
+	Stats.BuildSeconds += FPlatformTime::Seconds() - Start;
+	return Mesh;
 }
 
 void UCEAssetCache::BuildCollision(UStaticMesh& Mesh, const TArray<bool>& SlotCollides, FCEAssetLoadStats& Stats)

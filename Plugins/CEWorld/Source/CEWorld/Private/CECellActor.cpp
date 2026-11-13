@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CECoordinates.h"
+#include "CEData/RecordData.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/LandRecords.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/SkyLight.h"
 #include "Engine/Light.h"
@@ -278,6 +281,16 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 
 bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 {
+	return LoadCellImpl(Cell, nullptr, OutError);
+}
+
+bool ACECellActor::LoadExteriorCell(const FFormKey& Cell, const FExteriorOptions& Options, FString& OutError)
+{
+	return LoadCellImpl(Cell, &Options, OutError);
+}
+
+bool ACECellActor::LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Exterior, FString& OutError)
+{
 	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	if (!Subsystem)
 	{
@@ -294,7 +307,8 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 	double Start = FPlatformTime::Seconds();
 	const FDataVfs& Vfs = Data->GetVfs();
 	FCellRenderList List;
-	if (!CEData::BuildCellRenderList(Data->GetDatabase(), Cell, List, OutError, [&](const FString& Path) { return Vfs.Exists(Path); }))
+	if (!CEData::BuildCellRenderList(Data->GetDatabase(), Cell, List, OutError, [&](const FString& Path) { return Vfs.Exists(Path); },
+		Exterior ? TConstArrayView<FFormKey>(Exterior->PersistentReferences) : TConstArrayView<FFormKey>()))
 	{
 		return false;
 	}
@@ -306,7 +320,17 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 		if (!Item.MeshPath.IsEmpty() && !IsSkippedForDebugging(Item.MeshPath)) MeshPaths.Add(Item.MeshPath);
 	}
 	UCEAssetCache* Cache = Subsystem->GetAssetCache();
-	ApplyCellLook(List);
+	if (Exterior)
+	{
+		// The sky, sun, fog and exposure come from the exterior as a whole.
+		PostProcess->bEnabled = false;
+		Ambient->SetVisibility(false);
+		Haze->SetVisibility(false);
+	}
+	else
+	{
+		ApplyCellLook(List);
+	}
 	Cache->LoadMeshes(MeshPaths, LoadStats);
 
 	// Lights fade out between the cell's light fade distances from the camera.
@@ -486,6 +510,30 @@ bool ACECellActor::LoadCell(const FFormKey& Cell, FString& OutError)
 			Lights.Add(Light);
 			const FVector Reach(Item.Light.Radius * CEWorld::UnitsToCm);
 			LightRooms.Add(RoomMask(FBox(LightTransform.GetLocation() - Reach, LightTransform.GetLocation() + Reach)));
+		}
+	}
+	// Exterior terrain, placed at the cell's south-west corner.
+	FIntPoint Grid;
+	if (Exterior && Data->GetDatabase().GetCellGrid(Cell, Grid))
+	{
+		FLandData Land;
+		FRecordData LandRecord;
+		FString LandError;
+		const FFormKey LandForm = Data->GetDatabase().GetCellLand(Cell);
+		if (!LandForm.IsNull() && Data->GetDatabase().Read(LandForm, LandRecord, LandError))
+		{
+			CEData::DecodeLand(LandRecord, Land);
+		}
+		if (UStaticMesh* LandMesh = Cache->BuildLandscape(Land, Exterior->DefaultLandHeight, LoadStats))
+		{
+			Landscape = NewObject<UStaticMeshComponent>(this);
+			Landscape->SetStaticMesh(LandMesh);
+			Landscape->SetMobility(EComponentMobility::Static);
+			Landscape->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+			Landscape->SetupAttachment(RootComponent);
+			Landscape->SetWorldLocation(CEWorld::ToUnrealPosition(FVector3f(Grid.X * FFormDatabase::CellSize, Grid.Y * FFormDatabase::CellSize, 0.f)));
+			Landscape->RegisterComponent();
+			Bounds += Landscape->Bounds.GetBox();
 		}
 	}
 	for (UStaticMeshComponent* Component : MeshComponents)
