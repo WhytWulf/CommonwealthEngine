@@ -195,12 +195,14 @@ private:
 	const FPrecipitationType* GetPrecipitation(const FFormKey& Form);
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMesh> PrecipitationMesh;
+	/** Per layer, nested boxes (cascades) of 1x, 3x and 9x the game's box, so precipitation shows into the distance. */
+	static constexpr int32 PrecipCascades = 3;
 	UPROPERTY(Transient)
-	TObjectPtr<UStaticMeshComponent> PrecipitationLayers[2];
+	TObjectPtr<UStaticMeshComponent> PrecipitationLayers[2 * PrecipCascades];
 	UPROPERTY(Transient)
-	TObjectPtr<UMaterialInstanceDynamic> PrecipitationMaterials[2];
+	TObjectPtr<UMaterialInstanceDynamic> PrecipitationMaterials[2 * PrecipCascades];
 	FFormKey PrecipitationShown[2];
-	FVector PrecipitationPhase[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	FVector PrecipitationPhase[2 * PrecipCascades];
 	UStaticMesh* BuildPrecipitationMesh();
 	/** Top-down depth round the camera: precipitation below the highest surface (roofs, bridges) is hidden. */
 	UPROPERTY(Transient)

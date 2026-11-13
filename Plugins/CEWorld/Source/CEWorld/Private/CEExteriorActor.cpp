@@ -72,8 +72,8 @@ static TAutoConsoleVariable<float> CVarPrecipStreak(TEXT("ce.Precip.Streak"), 0.
 static TAutoConsoleVariable<bool> CVarPrecipOcclusion(TEXT("ce.Precip.Occlusion"), true,
 	TEXT("Hide rain and snow under roofs (a top-down depth capture round the camera)."));
 static TAutoConsoleVariable<bool> CVarPrecipOcclusionDebug(TEXT("ce.Precip.OcclusionDebug"), false, TEXT("Log the roof capture's depth range after each capture (slow)."));
-static TAutoConsoleVariable<float> CVarPrecipOcclusionSize(TEXT("ce.Precip.OcclusionSize"), 4000.f, TEXT("Width of the roof capture, cm."));
-static TAutoConsoleVariable<int32> CVarPrecipOcclusionResolution(TEXT("ce.Precip.OcclusionResolution"), 512, TEXT("Roof capture resolution."));
+static TAutoConsoleVariable<float> CVarPrecipOcclusionSize(TEXT("ce.Precip.OcclusionSize"), 10000.f, TEXT("Width of the roof capture, cm."));
+static TAutoConsoleVariable<int32> CVarPrecipOcclusionResolution(TEXT("ce.Precip.OcclusionResolution"), 1024, TEXT("Roof capture resolution."));
 static TAutoConsoleVariable<float> CVarPrecipRainWidth(TEXT("ce.Precip.RainWidth"), 3.f, TEXT("Rain streak width scale."));
 static TAutoConsoleVariable<bool> CVarSurfaceWeather(TEXT("ce.Weather.Surfaces"), true, TEXT("Rain wets and snow settles on surfaces open to the sky."));
 static TAutoConsoleVariable<float> CVarWetSeconds(TEXT("ce.Weather.WetSeconds"), 40.f, TEXT("Seconds of full rain to soak surfaces."));
@@ -82,6 +82,7 @@ static TAutoConsoleVariable<float> CVarSnowSeconds(TEXT("ce.Weather.SnowSeconds"
 static TAutoConsoleVariable<float> CVarMeltSeconds(TEXT("ce.Weather.MeltSeconds"), 600.f, TEXT("Seconds for full snow cover to melt."));
 static TAutoConsoleVariable<float> CVarWetOverride(TEXT("ce.Weather.Wetness"), -1.f, TEXT("Fixed surface wetness 0..1 (-1 = from the weather)."));
 static TAutoConsoleVariable<float> CVarSnowOverride(TEXT("ce.Weather.SnowCover"), -1.f, TEXT("Fixed snow cover 0..1 (-1 = from the weather)."));
+static TAutoConsoleVariable<bool> CVarPrecipFar(TEXT("ce.Precip.Far"), true, TEXT("Draw precipitation into the distance (boxes 3x and 9x the game's)."));
 static TAutoConsoleVariable<float> CVarPrecipFlake(TEXT("ce.Precip.FlakeScale"), 3.f, TEXT("Snow and ash particle size scale."));
 static TAutoConsoleVariable<float> CVarPrecipWind(TEXT("ce.Precip.Wind"), 150.f, TEXT("Sideways drift at full weather wind, game units per second."));
 static TAutoConsoleVariable<bool> CVarLightning(TEXT("ce.Lightning"), true, TEXT("Lightning flashes in thunder weathers."));
@@ -1191,7 +1192,7 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 			const int32 Taken = Slot[1 - w];
 			Slot[w] = Taken == 0 ? 1 : 0;
 			PrecipitationShown[Slot[w]] = Forms[w];
-			PrecipitationPhase[Slot[w]] = FVector::ZeroVector;
+			for (int32 c = 0; c < PrecipCascades; ++c) PrecipitationPhase[Slot[w] * PrecipCascades + c] = FVector::ZeroVector;
 		}
 	}
 	if (Forms[1] == Forms[0])
@@ -1241,8 +1242,10 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 				return;
 			}
 		}
-		if (!PrecipitationLayers[l])
+		for (int32 c = 0; c < PrecipCascades; ++c)
 		{
+			const int32 k = l * PrecipCascades + c;
+			if (PrecipitationLayers[k]) continue;
 			UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Precip.M_CE_Precip"));
 			if (!Base)
 			{
@@ -1256,11 +1259,11 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 			Layer->SetCastShadow(false);
 			Layer->bAffectDistanceFieldLighting = false;
 			Layer->SetStaticMesh(PrecipitationMesh);
-			PrecipitationMaterials[l] = UMaterialInstanceDynamic::Create(Base, this);
-			Layer->SetMaterial(0, PrecipitationMaterials[l]);
+			PrecipitationMaterials[k] = UMaterialInstanceDynamic::Create(Base, this);
+			Layer->SetMaterial(0, PrecipitationMaterials[k]);
 			Layer->SetAbsolute(true, true, true);
 			Layer->RegisterComponent();
-			PrecipitationLayers[l] = Layer;
+			PrecipitationLayers[k] = Layer;
 		}
 		const FPrecipitation& P = Type->Data;
 		const bool bSnow = P.Type == FPrecipitation::EType::Snow;
@@ -1269,41 +1272,53 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 		const double WindDir = FMath::DegreesToRadians(WindDirs[w]);
 		const double Wind = Winds[w] * CVarPrecipWind.GetValueOnGameThread() * CEWorld::UnitsToCm;
 		const FVector Fall(FMath::Sin(WindDir) * Wind, -FMath::Cos(WindDir) * Wind, -P.Gravity * CEWorld::UnitsToCm);
-		FVector& Phase = PrecipitationPhase[l];
-		Phase += Fall * DeltaSeconds / Box;
-		Phase = FVector(FMath::Frac(Phase.X), FMath::Frac(Phase.Y), FMath::Frac(Phase.Z));
 		const FVector2f Size = bSnow
 			? FVector2f(P.SizeX, P.SizeY) * CEWorld::UnitsToCm * CVarPrecipFlake.GetValueOnGameThread()
 			: FVector2f(P.SizeX * CEWorld::UnitsToCm * CVarPrecipRainWidth.GetValueOnGameThread(), P.SizeY * P.Gravity * CVarPrecipStreak.GetValueOnGameThread() * CEWorld::UnitsToCm);
 
-		UMaterialInstanceDynamic* M = PrecipitationMaterials[l];
-		M->SetTextureParameterValue(TEXT("Texture"), Texture);
-		M->SetVectorParameterValue(TEXT("Phase"), FLinearColor(Phase.X, Phase.Y, Phase.Z, 0));
-		M->SetScalarParameterValue(TEXT("Box"), Box);
-		M->SetVectorParameterValue(TEXT("Fall"), FLinearColor(Fall.X, Fall.Y, Fall.Z, 0));
-		M->SetScalarParameterValue(TEXT("Snow"), bSnow ? 1.f : 0.f);
-		M->SetVectorParameterValue(TEXT("Swirl"), FLinearColor(P.SwirlMin * CEWorld::UnitsToCm, P.SwirlMax * CEWorld::UnitsToCm,
-			FMath::DegreesToRadians(P.RotationVelocity), 0));
-		M->SetScalarParameterValue(TEXT("Count"), FMath::Clamp(P.Density * CVarPrecipCount.GetValueOnGameThread() / MaxPrecipitation, 0.f, 1.f));
-		M->SetVectorParameterValue(TEXT("Size"), FLinearColor(Size.X, Size.Y, 0, 0));
-		M->SetVectorParameterValue(TEXT("SubUV"), FLinearColor(P.SubTexturesX, P.SubTexturesY, 0, 0));
-		M->SetVectorParameterValue(TEXT("Light"), Light);
-		M->SetScalarParameterValue(TEXT("Alpha"), Amounts[w] * CVarPrecipOpacity.GetValueOnGameThread());
-		M->SetScalarParameterValue(TEXT("OcclusionOn"), bOcclusion ? 1.f : 0.f);
-		if (bOcclusion)
+		// Each cascade is the same box scaled up: as many particles in a bigger box, so its shell adds about as many on
+		// screen as the near one does; flakes grow with the square root of the scale so distant ones still read.
+		float Scale = 1.f;
+		for (int32 c = 0; c < PrecipCascades; ++c, Scale *= 3.f)
 		{
-			M->SetTextureParameterValue(TEXT("Occlusion"), PrecipitationDepth);
-			M->SetVectorParameterValue(TEXT("OcclusionInfo"), OcclusionInfo);
+			const int32 k = l * PrecipCascades + c;
+			UMaterialInstanceDynamic* M = PrecipitationMaterials[k];
+			const float SizeScale = FMath::Sqrt(Scale);
+			M->SetTextureParameterValue(TEXT("Texture"), Texture);
+			FVector& Phase = PrecipitationPhase[k];
+			Phase += Fall * DeltaSeconds / (Box * Scale);
+			Phase = FVector(FMath::Frac(Phase.X), FMath::Frac(Phase.Y), FMath::Frac(Phase.Z));
+			M->SetVectorParameterValue(TEXT("Phase"), FLinearColor(Phase.X, Phase.Y, Phase.Z, 0));
+			M->SetScalarParameterValue(TEXT("Box"), Box * Scale);
+			M->SetScalarParameterValue(TEXT("Inner"), c == 0 ? 0.f : Box * Scale / 3.f);
+			M->SetVectorParameterValue(TEXT("Fall"), FLinearColor(Fall.X, Fall.Y, Fall.Z, 0));
+			M->SetScalarParameterValue(TEXT("Snow"), bSnow ? 1.f : 0.f);
+			M->SetVectorParameterValue(TEXT("Swirl"), FLinearColor(P.SwirlMin * CEWorld::UnitsToCm, P.SwirlMax * CEWorld::UnitsToCm,
+				FMath::DegreesToRadians(P.RotationVelocity), 0));
+			M->SetScalarParameterValue(TEXT("Count"), FMath::Clamp(P.Density * CVarPrecipCount.GetValueOnGameThread() / MaxPrecipitation, 0.f, 1.f));
+			M->SetVectorParameterValue(TEXT("Size"), FLinearColor(Size.X * SizeScale, Size.Y * (bSnow ? SizeScale : 1.f), 0, 0));
+			M->SetVectorParameterValue(TEXT("SubUV"), FLinearColor(P.SubTexturesX, P.SubTexturesY, 0, 0));
+			M->SetVectorParameterValue(TEXT("Light"), Light);
+			M->SetScalarParameterValue(TEXT("Alpha"), Amounts[w] * CVarPrecipOpacity.GetValueOnGameThread() * (c == 0 ? 1.f : 0.8f));
+			M->SetScalarParameterValue(TEXT("OcclusionOn"), bOcclusion ? 1.f : 0.f);
+			if (bOcclusion)
+			{
+				M->SetTextureParameterValue(TEXT("Occlusion"), PrecipitationDepth);
+				M->SetVectorParameterValue(TEXT("OcclusionInfo"), OcclusionInfo);
+			}
+			PrecipitationLayers[k]->SetWorldLocation(Camera);
+			PrecipitationLayers[k]->SetVisibility(c == 0 || CVarPrecipFar.GetValueOnGameThread());
 		}
-		PrecipitationLayers[l]->SetWorldLocation(Camera);
-		PrecipitationLayers[l]->SetVisibility(true);
 		bShown[l] = true;
 	}
 	for (int32 l = 0; l < 2; ++l)
 	{
-		if (!bShown[l] && PrecipitationLayers[l])
+		for (int32 c = 0; c < PrecipCascades; ++c)
 		{
-			PrecipitationLayers[l]->SetVisibility(false);
+			if (!bShown[l] && PrecipitationLayers[l * PrecipCascades + c])
+			{
+				PrecipitationLayers[l * PrecipCascades + c]->SetVisibility(false);
+			}
 		}
 		if (Slot[0] != l && Slot[1] != l)
 		{

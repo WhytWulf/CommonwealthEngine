@@ -235,7 +235,22 @@ if (Cap.z > 0.0)
 float wet = S.x * open * lerp(0.4, 1.0, up);
 float3 c = Base * lerp(1.0, 0.55, wet);
 float r = lerp(Rough, Rough * 0.35, wet * up);
-float n = frac(sin(dot(floor(P.xy / 23.0), float2(12.9898, 78.233))) * 43758.5453);
+// Smooth value noise (two octaves) breaks up the edge of the cover; hashed grid cells read as squares.
+float n = 0;
+float amp = 0.65;
+float2 q = P.xy / 180.0;
+[unroll] for (int o = 0; o < 2; ++o)
+{
+    float2 i = floor(q), f = frac(q);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = frac(sin(dot(i, float2(12.9898, 78.233))) * 43758.5453);
+    float b = frac(sin(dot(i + float2(1, 0), float2(12.9898, 78.233))) * 43758.5453);
+    float c2 = frac(sin(dot(i + float2(0, 1), float2(12.9898, 78.233))) * 43758.5453);
+    float d = frac(sin(dot(i + float2(1, 1), float2(12.9898, 78.233))) * 43758.5453);
+    n += amp * lerp(lerp(a, b, f.x), lerp(c2, d, f.x), f.y);
+    amp = 0.35;
+    q = P.xy / 45.0 + 17.3;
+}
 float snow = saturate(S.y * 1.4 - 0.4 + (n - 0.5) * 0.3) * open * smoothstep(0.55, 0.85, up);
 c = lerp(c, float3(0.82, 0.84, 0.88), snow);
 r = lerp(r, 0.65, snow);
@@ -988,6 +1003,8 @@ float3 axis = Snow > 0.5 ? float3(0, 0, 1) : normalize(Fall);
 float3 across = normalize(cross(axis, toCam));
 axis = Snow > 0.5 ? cross(toCam, across) : axis;
 float keep = S2.y < Count ? 1.0 : 0.0;
+// Outer cascades (Inner = the next smaller box) leave the inside to it.
+if (Inner > 0.0 && length(rel) < 0.3 * Inner) keep = 0.0;
 // Under a roof: a top-down depth capture round the camera (OccInfo = its centre xy and height relative to the camera,
 // and its width; cm).
 float2 ouv = float2((rel.y - OccInfo.y) / OccInfo.z + 0.5, -(rel.x - OccInfo.x) / OccInfo.z + 0.5);
@@ -1006,7 +1023,8 @@ float idx = floor(frac(S1.x * 13.17 + S1.y * 7.31) * n);
 float2 cell = float2(fmod(idx, Sub.x), floor(idx / Sub.x));
 float4 t = Texture2DSample(Tex, TexSampler, (Corner + cell) / Sub);
 float d = length(Rel);
-float fade = saturate((d - 20.0) / 60.0) * saturate((0.5 * Box - d) / (0.15 * Box));
+float near = Inner > 0.0 ? saturate((d - 0.35 * Inner) / (0.15 * Inner)) : saturate((d - 20.0) / 60.0);
+float fade = near * saturate((0.5 * Box - d) / (0.15 * Box));
 return float4(t.rgb * Light, t.a * Alpha * fade);
 """
 
@@ -1027,7 +1045,7 @@ def make_precip():
     s2 = expr(m, unreal.MaterialExpressionTextureCoordinate, -1200, 100, coordinate_index=2)
     corner = expr(m, unreal.MaterialExpressionTextureCoordinate, -1200, 200, coordinate_index=0)
     wpo = custom(m, -400, 400, PRECIP_WPO, ['S1', 'S2', 'Corner', 'Phase', 'Cam', 'Box', 'Swirl', 'Time', 'Fall', 'Snow',
-                                           'Count', 'Size', 'Orig', 'Occ', 'OccInfo', 'OccOn'])
+                                           'Count', 'Size', 'Orig', 'Occ', 'OccInfo', 'OccOn', 'Inner'])
     link(s1, '', wpo, 'S1'); link(s2, '', wpo, 'S2'); link(corner, '', wpo, 'Corner')
     link(vec('Phase', -900, 300), 'RGB', wpo, 'Phase')
     link(expr(m, unreal.MaterialExpressionCameraPositionWS, -900, 400), '', wpo, 'Cam')
@@ -1038,6 +1056,8 @@ def make_precip():
     link(vec('Fall', -900, 800, (0, 0, -1, 0)), 'RGB', wpo, 'Fall')
     link(scal('Snow', -900, 900), '', wpo, 'Snow')
     link(scal('Count', -900, 1200, 0.0), '', wpo, 'Count')
+    inner = scal('Inner', -900, 1100, 0.0)
+    link(inner, '', wpo, 'Inner')
     size = vec('Size', -900, 1300, (2, 30, 0, 0))
     size_rg = expr(m, unreal.MaterialExpressionComponentMask, -700, 1300, r=True, g=True, b=False, a=False)
     link(size, '', size_rg, '')
@@ -1049,9 +1069,10 @@ def make_precip():
     link(scal('OcclusionOn', -900, 1700, 0.0), '', wpo, 'OccOn')
     MEL.connect_material_property(wpo, '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
 
-    pix = custom(m, -400, -300, PRECIP_PIXEL, ['S1', 'Corner', 'Sub', 'Tex', 'Light', 'Alpha', 'Rel', 'Box'],
+    pix = custom(m, -400, -300, PRECIP_PIXEL, ['S1', 'Corner', 'Sub', 'Tex', 'Light', 'Alpha', 'Rel', 'Box', 'Inner'],
                  output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
     link(s1, '', pix, 'S1'); link(corner, '', pix, 'Corner')
+    link(inner, '', pix, 'Inner')
     sub = vec('SubUV', -900, -500, (1, 1, 0, 0))
     sub_rg = expr(m, unreal.MaterialExpressionComponentMask, -700, -500, r=True, g=True, b=False, a=False)
     link(sub, '', sub_rg, '')

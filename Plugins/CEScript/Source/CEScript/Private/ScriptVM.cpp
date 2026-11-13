@@ -293,12 +293,12 @@ namespace CEScript
 		for (int32 i = 0; i < P.Code.Num(); ++i)
 		{
 			const FPexInstruction& I = P.Code[i];
-			TArray<FOperand>& Ops = F.Operands[i];
-			Ops.SetNum(I.Args.Num());
+			TArray<FOperand>& Args = F.Operands[i];
+			Args.SetNum(I.Args.Num());
 			for (int32 a = 0; a < I.Args.Num(); ++a)
 			{
 				const FPexValue& V = I.Args[a];
-				FOperand& O = Ops[a];
+				FOperand& O = Args[a];
 				switch (V.Type)
 				{
 				case EPexValueType::Identifier:
