@@ -24,6 +24,23 @@ struct CEDATA_API FActorModels
 	}
 };
 
+/**
+ * One of a race's behaviour subgraphs (RACE Subgraph Data): which behaviour file the root graph swaps in, and where its
+ * clips are looked up, when the actor (and its target, e.g. the furniture) has the keywords.
+ */
+struct CEDATA_API FRaceSubgraph
+{
+	enum class ERole : uint8 { MT = 0, Weapon = 1, Furniture = 2, Idle = 3, Pipboy = 4 };
+	TArray<FFormKey> ActorKeywords;
+	TArray<FFormKey> TargetKeywords;
+	/** Behaviour file, relative to the actor's folder ("Actors\\Character\\Behaviors\\...hkx" as stored). */
+	FString BehaviorGraph;
+	/** Animation folders searched for the graph's clips, most specific first (as stored). */
+	TArray<FString> AnimationPaths;
+	ERole Role = ERole::MT;
+	bool bFirstPerson = false;
+};
+
 struct CEDATA_API FRaceInfo
 {
 	FString EditorId;
@@ -31,6 +48,11 @@ struct CEDATA_API FRaceInfo
 	FFormKey Skin;
 	/** Skeleton models (ANAM after the male / female markers). */
 	FString MaleSkeleton, FemaleSkeleton;
+	/** Behaviour projects (the models after the NAM3 marker), as stored ("Actors\\Character\\RaiderProject.hkx"). */
+	FString MaleBehaviorGraph, FemaleBehaviorGraph;
+	/** Race whose subgraphs this race uses (SRAC), and one whose subgraphs it adds to its own (SADD). */
+	FFormKey SubgraphTemplateRace, SubgraphAdditiveRace;
+	TArray<FRaceSubgraph> Subgraphs;
 };
 
 struct CEDATA_API FArmorInfo

@@ -47,6 +47,34 @@ bool FCEActorRecordTest::RunTest(const FString&)
 		TestEqual(TEXT("female skeleton after FNAM"), Race.FemaleSkeleton, FString(TEXT("meshes/actors/character/characterassets/femaleskeleton.nif")));
 	}
 	{
+		// Behaviour projects after NAM3 (the same sex markers again), then subgraphs closed by their flags.
+		FRaceInfo Race;
+		TestTrue(TEXT("race with subgraphs decodes"), CEData::DecodeRace(FRecordBuilder("RACE").Str("EDID", "HumanRace")
+			.Empty("MNAM").Str("ANAM", "Actors\\Character\\CharacterAssets\\skeleton.nif")
+			.Empty("FNAM").Str("ANAM", "Actors\\Character\\CharacterAssets\\FemaleSkeleton.nif")
+			.Empty("NAM3").Empty("MNAM").Str("MODL", "Actors\\Character\\RaiderProject.hkx")
+			.Empty("FNAM").Str("MODL", "Actors\\Character\\RaiderProject.hkx")
+			.Value("SRAC", uint32(0x13746))
+			.Str("SGNM", "Actors\\Character\\Behaviors\\MTBehavior.hkx").Str("SAPT", "Actors\\Character\\Animations\\MT\\Neutral")
+			.Str("SAPT", "Actors\\Character\\Animations").Value("SRAF", uint32(0))
+			.Value("SAKD", uint32(0x1234)).Str("SGNM", "Actors\\Character\\_1stPerson\\Behaviors\\GunBehavior.hkx")
+			.Value("STKD", uint32(0x5678)).Value("SRAF", uint32(1 | (1 << 16))).Done(), Race));
+		TestEqual(TEXT("skeleton still from the first markers"), Race.MaleSkeleton, FString(TEXT("meshes/actors/character/characterassets/skeleton.nif")));
+		TestEqual(TEXT("male behaviour project"), Race.MaleBehaviorGraph, FString(TEXT("Actors\\Character\\RaiderProject.hkx")));
+		TestEqual(TEXT("female behaviour project"), Race.FemaleBehaviorGraph, FString(TEXT("Actors\\Character\\RaiderProject.hkx")));
+		TestEqual(TEXT("subgraph template race"), Race.SubgraphTemplateRace, Human);
+		if (TestEqual(TEXT("two subgraphs"), Race.Subgraphs.Num(), 2))
+		{
+			TestEqual(TEXT("first graph"), Race.Subgraphs[0].BehaviorGraph, FString(TEXT("Actors\\Character\\Behaviors\\MTBehavior.hkx")));
+			TestEqual(TEXT("first paths"), Race.Subgraphs[0].AnimationPaths.Num(), 2);
+			TestEqual(TEXT("first role"), Race.Subgraphs[0].Role, FRaceSubgraph::ERole::MT);
+			TestEqual(TEXT("second actor keywords"), Race.Subgraphs[1].ActorKeywords.Num(), 1);
+			TestEqual(TEXT("second target keywords"), Race.Subgraphs[1].TargetKeywords.Num(), 1);
+			TestEqual(TEXT("second role"), Race.Subgraphs[1].Role, FRaceSubgraph::ERole::Weapon);
+			TestTrue(TEXT("second is first person"), Race.Subgraphs[1].bFirstPerson);
+		}
+	}
+	{
 		FArmorInfo Armor;
 		TestTrue(TEXT("armour decodes"), CEData::DecodeArmor(FRecordBuilder("ARMO").Str("EDID", "SkinNaked").Value("BOD2", uint32(0x38))
 			.Value("INDX", uint16(0)).Value("MODL", uint32(0xD6C)).Value("INDX", uint16(0)).Value("MODL", uint32(0xD67)).Done(), Armor));

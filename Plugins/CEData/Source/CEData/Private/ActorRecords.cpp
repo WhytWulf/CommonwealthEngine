@@ -49,17 +49,43 @@ bool CEData::DecodeRace(const FRecordData& R, FRaceInfo& Out)
 	Out = FRaceInfo();
 	Out.EditorId = R.GetString(MakeTag("EDID"));
 	Out.Skin = R.GetFormKey(MakeTag("WNAM"));
-	// MNAM / FNAM are empty markers: the ANAM (skeleton) after each belongs to that sex.
+	Out.SubgraphTemplateRace = R.GetFormKey(MakeTag("SRAC"));
+	Out.SubgraphAdditiveRace = R.GetFormKey(MakeTag("SADD"));
+	// MNAM / FNAM are empty markers: the ANAM (skeleton) after each belongs to that sex, and after the NAM3 marker the
+	// MODL after each is that sex's behaviour project.
 	int32 Sex = -1;
+	bool bBehaviorGraphs = false;
+	// Subgraph data: SAKD* SGNM SAPT* STKD* SRAF, the flags closing each entry.
+	FRaceSubgraph* Subgraph = nullptr;
+	auto Current = [&]() -> FRaceSubgraph& { if (!Subgraph) Subgraph = &Out.Subgraphs.AddDefaulted_GetRef(); return *Subgraph; };
+	auto Form = [&](TConstArrayView<uint8> Bytes) { return R.ResolveFormId(FirstWord(Bytes)); };
 	ForEachField(R, [&](uint32 Tag, TConstArrayView<uint8> Bytes)
 	{
 		if (Tag == MakeTag("MNAM") && Bytes.Num() == 0) Sex = 0;
 		else if (Tag == MakeTag("FNAM") && Bytes.Num() == 0) Sex = 1;
-		else if (Tag == MakeTag("ANAM") && Sex >= 0)
+		else if (Tag == MakeTag("NAM3") && Bytes.Num() == 0) { bBehaviorGraphs = true; Sex = -1; }
+		else if (Tag == MakeTag("ANAM") && Sex >= 0 && !bBehaviorGraphs)
 		{
 			const FString Path = StringOf(Bytes);
 			FString& Target = Sex == 0 ? Out.MaleSkeleton : Out.FemaleSkeleton;
 			if (Target.IsEmpty() && !Path.IsEmpty()) Target = CEData::MeshDataPath(Path);
+		}
+		else if (Tag == MakeTag("MODL") && Sex >= 0 && bBehaviorGraphs)
+		{
+			FString& Target = Sex == 0 ? Out.MaleBehaviorGraph : Out.FemaleBehaviorGraph;
+			if (Target.IsEmpty()) Target = StringOf(Bytes);
+		}
+		else if (Tag == MakeTag("SAKD")) Current().ActorKeywords.Add(Form(Bytes));
+		else if (Tag == MakeTag("SGNM")) Current().BehaviorGraph = StringOf(Bytes);
+		else if (Tag == MakeTag("SAPT")) Current().AnimationPaths.Add(StringOf(Bytes));
+		else if (Tag == MakeTag("STKD")) Current().TargetKeywords.Add(Form(Bytes));
+		else if (Tag == MakeTag("SRAF"))
+		{
+			FRaceSubgraph& S = Current();
+			const uint32 Flags = FirstWord(Bytes);
+			S.Role = FRaceSubgraph::ERole(FMath::Min<uint32>(Flags & 0xFFFF, 4));
+			S.bFirstPerson = (Flags >> 16) == 1;
+			Subgraph = nullptr;
 		}
 	});
 	return true;
