@@ -12,6 +12,16 @@
 #include "CEWorld/CEExteriorActor.h"
 #include "EngineUtils.h"
 #include "GameFramework/PhysicsVolume.h"
+#include "Engine/OverlapResult.h"
+#include "HAL/IConsoleManager.h"
+
+namespace
+{
+	TAutoConsoleVariable<float> CVarPushForce(TEXT("ce.Physics.PushForce"), 300.f,
+		TEXT("Most force (newtons) a walking character puts on a body it walks into; 0 = none."));
+	TAutoConsoleVariable<float> CVarPushShare(TEXT("ce.Physics.PushShare"), 0.6f,
+		TEXT("How much of the character's speed a pushed body is brought up to (before the force limit)."));
+}
 
 namespace
 {
@@ -77,11 +87,74 @@ void ACECharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	UpdateWater();
+	PushBodies(DeltaSeconds);
 	if (Controller && IsLocallyControlled())
 	{
 		MoveForward(0.f);
 		MoveRight(0.f);
 		MoveUp(0.f);
+	}
+}
+
+void ACECharacter::PushBodies(float DeltaSeconds)
+{
+	const float MaxForce = CVarPushForce.GetValueOnGameThread() * 100.f; // kg cm / s^2
+	if (bNoClip || !HasAuthority() || MaxForce <= 0.f || DeltaSeconds <= 0.f)
+	{
+		return; // physics runs on the server
+	}
+	FVector Velocity = GetVelocity();
+	Velocity.Z = 0.0;
+	const double Speed = Velocity.Size();
+	if (Speed < 10.0)
+	{
+		return;
+	}
+	const FVector Heading = Velocity / Speed;
+	const UCapsuleComponent* Capsule = GetCapsuleComponent();
+	const FVector Center = Capsule->GetComponentLocation();
+	FCollisionObjectQueryParams Types;
+	Types.AddObjectTypesToQuery(ECC_PhysicsBody);
+	Types.AddObjectTypesToQuery(ECC_Destructible);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEPushBodies), false, this);
+	TArray<FOverlapResult> Overlaps;
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius() + 4.f, Capsule->GetScaledCapsuleHalfHeight());
+	if (!GetWorld()->OverlapMultiByObjectType(Overlaps, Center, Capsule->GetComponentQuat(), Types, Shape, Params))
+	{
+		return;
+	}
+	const float Share = CVarPushShare.GetValueOnGameThread();
+	for (const FOverlapResult& O : Overlaps)
+	{
+		UPrimitiveComponent* Body = O.GetComponent();
+		if (!Body || !Body->IsSimulatingPhysics())
+		{
+			continue;
+		}
+		FVector Contact;
+		if (Body->GetClosestPointOnCollision(Center, Contact) < 0.f)
+		{
+			Contact = Body->GetComponentLocation();
+		}
+		FVector Away = Contact - Center;
+		Away.Z = 0.0;
+		Away = Away.GetSafeNormal(UE_SMALL_NUMBER, Heading);
+		if (FVector::DotProduct(Away, Heading) <= 0.2)
+		{
+			continue; // beside or behind: walking past, not into it
+		}
+		// Shove along the walking direction, leaning out to the side the body is on.
+		const FVector Direction = (Heading + Away).GetSafeNormal();
+		const double Wanted = Speed * Share * FVector::DotProduct(Direction, Heading);
+		const double Has = FVector::DotProduct(Body->GetPhysicsLinearVelocity(), Direction);
+		if (Has >= Wanted)
+		{
+			continue;
+		}
+		const double Mass = Body->GetMass();
+		const double Impulse = FMath::Min((Wanted - Has) * Mass, double(MaxForce) * DeltaSeconds);
+		Body->AddImpulseAtLocation(Direction * Impulse, Contact);
+		UE_LOG(LogTemp, Verbose, TEXT("push %s: %.0f kg, %.0f -> %.0f cm/s"), *Body->GetName(), Mass, Has, Wanted);
 	}
 }
 

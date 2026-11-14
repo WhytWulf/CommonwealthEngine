@@ -61,6 +61,11 @@ private:
 	UFUNCTION()
 	void OnRep_NoClip() { ApplyNoClip(); }
 	void ApplyNoClip();
+	/**
+	 * Nudges what the character walks into among the bodies it passes through (clutter, corpses, props), as the game's
+	 * character controller does: towards the walking speed, up to a force limit (heavy things barely move).
+	 */
+	void PushBodies(float DeltaSeconds);
 	/** Enters or leaves the water volume from the water surface at the character's position. */
 	void UpdateWater();
 	/** Splash rings: entering the water, and wading or swimming at the surface. */
