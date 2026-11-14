@@ -199,6 +199,28 @@ bool FCEBehaviorRuntimeTest::RunTest(const FString&)
 		TestEqual(TEXT("mostly right"), WeightOf(Pose, TEXT("Right")), 0.8f, 0.01f);
 		TestEqual(TEXT("a little back"), WeightOf(Pose, TEXT("Back")), 0.2f, 0.01f);
 	}
+	{
+		// The root graph's synced blend of the body with the camera pitch pose (a user-controlled clip): the pose has
+		// no playing length, so the body plays at its own rate.
+		TSharedPtr<FHavokBehaviorGraph> G = MakeShared<FHavokBehaviorGraph>();
+		FHkbNode Blend;
+		Blend.Type = EHkbNodeType::Blender;
+		Blend.BlenderFlags = 1;
+		Blend.Children.AddDefaulted_GetRef().Generator = 1;
+		Blend.Children.AddDefaulted_GetRef().Generator = 2;
+		G->Nodes.Add(Blend);
+		G->Nodes.Add(Clip(TEXT("Walk")));
+		G->Nodes.Add(Clip(TEXT("Idle"), 2)); // 2 s long, user controlled
+		G->Root = 0;
+		FCEBehaviorRuntime Runtime;
+		FString Error;
+		TestTrue(TEXT("starts"), Runtime.Init(TEXT("meshes/actors/test/root.hkx"), TEXT("meshes/actors/test/"),
+			Hooks({ { TEXT("meshes/actors/test/root.hkx"), G } }), Error));
+		Runtime.Update(0.25f);
+		FCEBehaviorPose Pose;
+		Runtime.BuildPose(Pose);
+		TestEqual(TEXT("walk plays in real time beside a user-controlled clip"), TimeOf(Pose, TEXT("Walk")), 0.25f, 0.001f);
+	}
 	return true;
 }
 

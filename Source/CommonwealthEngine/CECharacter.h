@@ -99,6 +99,15 @@ private:
 	int32 Gait = 0;
 	/** Weapon graphs' gait: walk (0) or run (1). */
 	int32 WeaponGait = 0;
+	/** The stance's subgraph and the movement-type one used in water (weapon graphs have no swimming), with the
+	 *  animation folders of each; the clip loader looks in ActiveFolders. */
+	FString StanceSubgraph, SwimSubgraph;
+	TArray<FString> StanceFolders, SwimFolders;
+	TSharedPtr<TArray<FString>> ActiveFolders;
+	/** Movement-type graphs only walk forwards: the body turns toward the way it travels (degrees, + right), and going
+	 *  backwards faces forward with the clips played in reverse. */
+	float BodyYaw = 0.f;
+	bool bBodyReversed = false;
 	void BuildBehavior();
 	void UpdateBehavior(class UCEAnimInstance& Anim, float DeltaSeconds);
 

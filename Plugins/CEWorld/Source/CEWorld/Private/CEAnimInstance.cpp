@@ -110,14 +110,19 @@ void FCEAnimInstanceProxy::MapBehavior(const FBoneContainer& Bones)
 	}
 }
 
-void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& Bones, const TArray<FTransform>& Ref, TArray<FTransform>& Out, int32 Depth)
+void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& Bones, const TArray<FTransform>& Ref, TArray<FTransform>& Out,
+	TArray<bool>& Animated, int32 Depth)
 {
 	Out = Ref;
+	const int32 NumBones = Ref.Num();
+	Animated.Init(false, NumBones);
 	if (!Behavior->Nodes.IsValidIndex(Index) || Depth > 64) return;
 	const FCEBehaviorPose::FNode& N = Behavior->Nodes[Index];
-	const int32 NumBones = Ref.Num();
 	switch (N.Kind)
 	{
+	case FCEBehaviorPose::EKind::RefPose:
+		Animated.Init(true, NumBones);
+		return;
 	case FCEBehaviorPose::EKind::Clip:
 	{
 		if (!N.Clip || N.Clip->NumFrames == 0) return;
@@ -135,7 +140,12 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 				if (Compact.IsValid() && Compact.GetInt() < NumBones) (*Map)[Compact.GetInt()] = Track;
 			}
 		}
-		for (int32 b = 0; b < NumBones; ++b) if ((*Map)[b] != INDEX_NONE) Out[b] = N.Clip->Sample((*Map)[b], N.Time);
+		for (int32 b = 0; b < NumBones; ++b)
+		{
+			if ((*Map)[b] == INDEX_NONE) continue;
+			Out[b] = N.Clip->Sample((*Map)[b], N.Time);
+			Animated[b] = true;
+		}
 		return;
 	}
 	case FCEBehaviorPose::EKind::Blend:
@@ -149,17 +159,20 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 			return In.Weight * (W.IsValidIndex(Havok) ? W[Havok] : 0.f);
 		};
 		TArray<FTransform> Input;
+		TArray<bool> InputAnimated;
 		if (N.Kind == FCEBehaviorPose::EKind::Layers)
 		{
 			for (int32 i = 0; i < N.NumInputs; ++i)
 			{
 				const FCEBehaviorPose::FInput& In = Behavior->Inputs[N.FirstInput + i];
-				EvaluateBehavior(In.Node, Bones, Ref, i == 0 ? Out : Input, Depth + 1);
+				EvaluateBehavior(In.Node, Bones, Ref, i == 0 ? Out : Input, i == 0 ? Animated : InputAnimated, Depth + 1);
 				if (i == 0) continue;
 				for (int32 b = 0; b < NumBones; ++b)
 				{
-					const float Alpha = FMath::Clamp(BoneWeight(In, b), 0.f, 1.f);
-					if (Alpha > 0.f) Out[b].BlendWith(Input[b], Alpha);
+					const float Alpha = InputAnimated[b] ? FMath::Clamp(BoneWeight(In, b), 0.f, 1.f) : 0.f;
+					if (Alpha <= 0.f) continue;
+					Out[b].BlendWith(Input[b], Alpha);
+					Animated[b] = true;
 				}
 			}
 			return;
@@ -177,11 +190,11 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 		for (int32 i = 0; i < N.NumInputs; ++i)
 		{
 			const FCEBehaviorPose::FInput& In = Behavior->Inputs[N.FirstInput + i];
-			EvaluateBehavior(In.Node, Bones, Ref, Input, Depth + 1);
+			EvaluateBehavior(In.Node, Bones, Ref, Input, InputAnimated, Depth + 1);
 			if (i == 0) { First.SetNum(NumBones); for (int32 b = 0; b < NumBones; ++b) First[b] = Input[b].GetRotation(); }
 			for (int32 b = 0; b < NumBones; ++b)
 			{
-				const float W = BoneWeight(In, b);
+				const float W = InputAnimated[b] ? BoneWeight(In, b) : 0.f;
 				if (W <= 0.f) continue;
 				FQuat Q = Input[b].GetRotation();
 				if ((Q | First[b]) < 0.0) Q = -Q;
@@ -194,6 +207,7 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 		for (int32 b = 0; b < NumBones; ++b)
 		{
 			if (Total[b] <= KINDA_SMALL_NUMBER) continue; // no input moves it: rest pose
+			Animated[b] = true;
 			const FVector4 R = Rotation[b] / Total[b];
 			FQuat Q(R.X, R.Y, R.Z, R.W);
 			Q.Normalize();
@@ -214,9 +228,10 @@ bool FCEAnimInstanceProxy::Evaluate(FPoseContext& Output)
 		const FBoneContainer& Bones = Output.Pose.GetBoneContainer();
 		MapBehavior(Bones);
 		TArray<FTransform> Ref, Pose;
+		TArray<bool> Animated;
 		Ref.SetNum(Output.Pose.GetNumBones());
 		for (const FCompactPoseBoneIndex Index : Output.Pose.ForEachBoneIndex()) Ref[Index.GetInt()] = Output.Pose[Index];
-		EvaluateBehavior(Behavior->Root, Bones, Ref, Pose, 0);
+		EvaluateBehavior(Behavior->Root, Bones, Ref, Pose, Animated, 0);
 		for (const FCompactPoseBoneIndex Index : Output.Pose.ForEachBoneIndex()) Output.Pose[Index] = Pose[Index.GetInt()];
 		return true;
 	}

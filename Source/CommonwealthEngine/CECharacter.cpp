@@ -38,8 +38,8 @@ namespace
 	TAutoConsoleVariable<bool> CVarAnimate(TEXT("ce.Player.Animate"), true, TEXT("Animate characters' bodies (off: the rest pose)."));
 	TAutoConsoleVariable<bool> CVarBehavior(TEXT("ce.Anim.Behavior"), true,
 		TEXT("Run the game's behaviour graphs on bodies (off: a simple clip picker by speed and direction). Takes effect when the body is rebuilt."));
-	TAutoConsoleVariable<int32> CVarPlayerStance(TEXT("ce.Anim.PlayerStance"), 1,
-		TEXT("Players' behaviour: 0 relaxed movement type (forward locomotion), 1 unarmed weapon stance (8-way). Takes effect when the body is rebuilt."));
+	TAutoConsoleVariable<int32> CVarPlayerStance(TEXT("ce.Anim.PlayerStance"), 0,
+		TEXT("Players' behaviour: 0 relaxed movement type (weapon holstered; the body turns toward travel), 1 unarmed weapon stance (fists up, 8-way). Takes effect when the body is rebuilt."));
 	TAutoConsoleVariable<bool> CVarBehaviorLog(TEXT("ce.Anim.Log"), false, TEXT("Log the behaviour graph's active states and the events it raises."));
 	TAutoConsoleVariable<bool> CVarHeadCamera(TEXT("ce.Camera.FollowHead"), true,
 		TEXT("First person: the camera goes where the body's head goes (leaning, crouching), smoothed; its rotation stays yours."));
@@ -287,6 +287,19 @@ void ACECharacter::BuildBehavior()
 	}
 	const TSharedPtr<const FHavokCharacter> Character = Cache->GetBehaviorCharacter(Setup.Project);
 	if (!Character) return;
+	// In water: the movement-type subgraph (it has the swim states; weapon graphs don't).
+	FCEActorBehavior Swim = Setup;
+	if (bWeapon)
+	{
+		FString SwimError;
+		if (!CEWorld::ResolveBehavior(*Data, Appearance, { TEXT("AnimArchetypePlayer") }, {}, FRaceSubgraph::ERole::MT, false, Swim, SwimError)) Swim = Setup;
+	}
+	StanceSubgraph = Setup.Subgraph;
+	StanceFolders = Setup.AnimationFolders;
+	SwimSubgraph = Swim.Subgraph;
+	SwimFolders = Swim.AnimationFolders;
+	ActiveFolders = MakeShared<TArray<FString>>(StanceFolders);
+	const TSharedPtr<TArray<FString>> Folders = ActiveFolders;
 	TWeakObjectPtr<UCEAssetCache> WeakCache(Cache);
 	const FString Skeleton = BodySkeleton;
 	const TSharedPtr<const FCEGameData> GameData = Data;
@@ -295,11 +308,12 @@ void ACECharacter::BuildBehavior()
 	{
 		return WeakCache.IsValid() ? WeakCache->GetBehaviorGraph(Path) : nullptr;
 	};
-	Hooks.LoadClip = [WeakCache, GameData, Skeleton, Setup](const FString& Name) -> TSharedPtr<const FCEAnimClip>
+	// Clips load when their graph first plays them, so they resolve through the folders of the subgraph playing then.
+	Hooks.LoadClip = [WeakCache, GameData, Skeleton, Project = Setup.ProjectFolder, Folders](const FString& Name) -> TSharedPtr<const FCEAnimClip>
 	{
 		if (!WeakCache.IsValid()) return nullptr;
 		const FDataVfs& Vfs = GameData->GetVfs();
-		const FString Path = CEWorld::ResolveClip(Name, Setup.ProjectFolder, Setup.AnimationFolders, [&Vfs](const FString& P) { return Vfs.Exists(P); });
+		const FString Path = CEWorld::ResolveClip(Name, Project, *Folders, [&Vfs](const FString& P) { return Vfs.Exists(P); });
 		if (Path.IsEmpty())
 		{
 			UE_LOG(LogCEWorld, Verbose, TEXT("Behaviour clip %s: not found"), *Name);
@@ -330,6 +344,8 @@ void ACECharacter::BuildBehavior()
 	bBehaviorMoving = bBehaviorSprinting = bBehaviorFalling = bBehaviorSwimming = false;
 	BehaviorYaw = float(GetActorRotation().Yaw);
 	Gait = WeaponGait = 0;
+	BodyYaw = 0.f;
+	bBodyReversed = false;
 	UE_LOG(LogCEWorld, Log, TEXT("Behaviour: %s -> %s, subgraph %s (%d animation folders); walk / jog / run %.0f / %.0f / %.0f units/s"), *Setup.Project,
 		*Character->BehaviorFilename, *Setup.Subgraph, Setup.AnimationFolders.Num(), GaitSpeeds[0], GaitSpeeds[1], GaitSpeeds[2]);
 }
@@ -354,9 +370,28 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	BehaviorYaw = Yaw;
 	BehaviorTurn = FMath::FInterpTo(BehaviorTurn, FMath::Clamp(TurnRate, -360.f, 360.f), DeltaSeconds, 6.f);
 
+	// Movement-type graphs (relaxed, swimming) have forward clips only: the body turns toward where it's going, and
+	// going backwards it faces forward and plays them in reverse. Standing, it faces the way the player does.
+	const bool bTurnToTravel = Move->IsSwimming() || StanceSubgraph == SwimSubgraph;
+	float Rate = 1.f;
+	{
+		float Target = 0.f;
+		if (bTurnToTravel && Speed > 15.f)
+		{
+			const float Travel = BehaviorDirection > 0.5f ? (BehaviorDirection - 1.f) * 360.f : BehaviorDirection * 360.f; // -180..180, + right
+			bBodyReversed = FMath::Abs(Travel) > (bBodyReversed ? 105.f : 125.f); // strafing (90) never reverses
+			Target = bBodyReversed ? FRotator::NormalizeAxis(Travel + 180.f) : Travel;
+		}
+		else if (Speed <= 15.f) bBodyReversed = false;
+		if (!bTurnToTravel) bBodyReversed = false;
+		BodyYaw = FRotator::NormalizeAxis(BodyYaw + FRotator::NormalizeAxis(Target - BodyYaw) * float(1.0 - FMath::Exp(-DeltaSeconds * 10.0)));
+		if (bBodyReversed) Rate = -1.f;
+	}
+	GetMesh()->SetRelativeRotation(FRotator(0.0, 90.0 + BodyYaw, 0.0));
+
 	B.SetFloat(TEXT("Speed"), Speed);
 	B.SetFloat(TEXT("SpeedSmoothed"), Speed);
-	B.SetFloat(TEXT("Direction"), BehaviorDirection);
+	B.SetFloat(TEXT("Direction"), bTurnToTravel ? 0.f : BehaviorDirection);
 	B.SetFloat(TEXT("TurnDeltaSmoothed"), BehaviorTurn);
 
 	// Events on changes of state, as the game's movement sends them.
@@ -364,7 +399,14 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	const bool bFalling = Move->IsFalling() && !bNoClip;
 	const bool bMoving = Speed > (bBehaviorMoving ? 5.f : 15.f);
 	const bool bSprinting = bMoving && Speed > (bBehaviorSprinting ? 380.f : 420.f);
-	if (bSwimming != bBehaviorSwimming) B.SendEvent(bSwimming ? TEXT("g_SwimStart") : TEXT("SwimStop"));
+	B.SetInt(TEXT("iSyncIdleLocomotion"), bMoving ? 1 : 0);
+	if (bSwimming != bBehaviorSwimming)
+	{
+		// Into the water: the movement-type graph's swim state (weapon holstered); out: back to the stance's graph.
+		*ActiveFolders = bSwimming ? SwimFolders : StanceFolders;
+		B.SetSwapGraph(bSwimming ? SwimSubgraph : StanceSubgraph);
+		B.SendEvent(bSwimming ? TEXT("g_SwimStart_MT") : TEXT("SwimStop"));
+	}
 	if (bFalling != bBehaviorFalling)
 	{
 		if (bFalling) B.SendEvent(Velocity.Z > 100.0 ? (bMoving ? TEXT("jumpStartFromRun") : TEXT("jumpStart")) : TEXT("jumpFall"));
@@ -384,7 +426,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	}
 	B.SetInt(TEXT("iSyncLocomotionSpeed"), Gait);
 	static const TCHAR* GaitRates[3] = { TEXT("WalkSpeedMult"), TEXT("JogSpeedMult"), TEXT("RunSpeedMult") };
-	for (int32 g = 0; g < 3; ++g) B.SetFloat(GaitRates[g], bMoving ? FMath::Clamp(Speed / GaitSpeeds[g], 0.5f, 2.f) : 1.f);
+	for (int32 g = 0; g < 3; ++g) B.SetFloat(GaitRates[g], Rate * (bMoving ? FMath::Clamp(Speed / GaitSpeeds[g], 0.5f, 2.f) : 1.f));
 	// Weapon graphs: walk and run only (their locomotion's events and variables).
 	const float WalkRun = 0.5f * (GaitSpeeds[0] + GaitSpeeds[2]);
 	const int32 NewWeaponGait = Speed > WalkRun * (WeaponGait ? 0.9f : 1.f) ? 1 : 0;

@@ -57,7 +57,9 @@ private:
 	const void* BehaviorMappedFor = nullptr;
 	int32 BehaviorMappedBones = 0;
 	void MapBehavior(const FBoneContainer& Bones);
-	void EvaluateBehavior(int32 Node, const FBoneContainer& Bones, const TArray<FTransform>& Ref, TArray<FTransform>& Out, int32 Depth);
+	/** A behaviour pose node into Out; Animated says which bones it sets (a clip only the bones it has tracks for, as in
+	 *  Havok: in blends and layers, bones an input doesn't animate don't count, rather than counting as the rest pose). */
+	void EvaluateBehavior(int32 Node, const FBoneContainer& Bones, const TArray<FTransform>& Ref, TArray<FTransform>& Out, TArray<bool>& Animated, int32 Depth);
 	float BlendTime = 0.f;
 	float BlendLeft = 0.f;
 	float PlayRate = 1.f;

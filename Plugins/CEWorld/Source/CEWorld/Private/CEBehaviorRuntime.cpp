@@ -180,6 +180,8 @@ float FCEBehaviorRuntime::Duration(FRef R)
 			S.Clip = Hooks.LoadClip ? Hooks.LoadClip(N.Animation) : nullptr;
 			S.bClipLoaded = true;
 		}
+		// User-controlled clips (time set by a variable, e.g. the camera pitch offset) don't play, so don't sync.
+		if (N.Mode == 2) return 0.f;
 		const float Length = S.Clip ? FMath::Max(0.f, S.Clip->Duration - N.CropStart - N.CropEnd) : 0.f;
 		const float Speed = FMath::Abs(Bound(R, N.Bindings, TEXT("playbackSpeed"), N.PlaybackSpeed));
 		return Speed > KINDA_SMALL_NUMBER ? Length / Speed : 0.f;
@@ -192,7 +194,10 @@ float FCEBehaviorRuntime::Duration(FRef R)
 		for (int32 i = 0; i < W.Num(); ++i)
 		{
 			if (W[i] <= 0.f || N.Children[i].Generator == INDEX_NONE) continue;
-			Sum += W[i] * Duration({ R.Graph, N.Children[i].Generator });
+			// Children without a length of their own (posed by a variable) don't count towards the blend's.
+			const float Own = Duration({ R.Graph, N.Children[i].Generator });
+			if (Own <= 0.f) continue;
+			Sum += W[i] * Own;
 			Total += W[i];
 		}
 		return Total > 0.f ? Sum / Total : 0.f;
@@ -671,7 +676,8 @@ void FCEBehaviorRuntime::Describe(FRef R, FString& Out) const
 	}
 	else if (N.Type == EHkbNodeType::Clip)
 	{
-		Out += FString::Printf(TEXT(" [%s %.2f]"), *FPaths::GetBaseFilename(N.Animation), S.Time);
+		Out += FString::Printf(TEXT(" [%s %.2f/%.2f x%.2f]"), *FPaths::GetBaseFilename(N.Animation), S.Time, S.Clip ? S.Clip->Duration : 0.f,
+			Bound(R, N.Bindings, TEXT("playbackSpeed"), N.PlaybackSpeed));
 		return;
 	}
 	TArray<FRef> Children;
