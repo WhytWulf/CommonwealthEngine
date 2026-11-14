@@ -112,6 +112,7 @@ namespace
 	constexpr uint32 VA_UV = 0x2;
 	constexpr uint32 VA_Normal = 0x8;
 	constexpr uint32 VA_Colors = 0x20;
+	constexpr uint32 VA_Skinned = 0x40;
 	constexpr uint32 VA_FullPrecision = 0x400;
 
 	// NiAVObject flags.
@@ -212,6 +213,11 @@ namespace
 			}
 			ReadTransformSequences();
 			Visited.SetNumZeroed(Blocks.Num());
+			NodeWorld.SetNum(Blocks.Num());
+			for (const int32 Root : Roots)
+			{
+				ComputeNodeWorlds(Root, FNifXform(), true);
+			}
 			for (const int32 Root : Roots)
 			{
 				// The game replaces a placed object's root transform with the reference's placement, so a
@@ -725,6 +731,71 @@ namespace
 			return T == TEXT("BSTriShape") || T == TEXT("BSMeshLODTriShape") || T == TEXT("BSSubIndexTriShape") || T == TEXT("BSDynamicTriShape");
 		}
 
+		/** Every node's frame in mesh space as the file poses it (the root's own transform dropped, as in Walk), for skinning. */
+		void ComputeNodeWorlds(int32 Index, const FNifXform& Parent, bool bRoot = false, int32 Depth = 0)
+		{
+			if (!Blocks.IsValidIndex(Index) || !IsNodeType(Blocks[Index].Type) || Depth > 256 || NodeWorld[Index].IsSet())
+			{
+				return;
+			}
+			FNifReader R(Bytes, Blocks[Index].Offset, Blocks[Index].Offset + Blocks[Index].Size);
+			ReadObjectNet(R);
+			uint32 Flags = 0;
+			const FNifXform Local = ReadAvObject(R, Flags);
+			const FNifXform World = bRoot ? FNifXform() : Parent.Compose(Local);
+			NodeWorld[Index] = World;
+			const uint32 NumChildren = R.Get<uint32>();
+			for (uint32 i = 0; i < NumChildren && R.Ok() && i < 100000; ++i)
+			{
+				ComputeNodeWorlds(R.Get<int32>(), World, false, Depth + 1);
+			}
+		}
+
+		/**
+		 * A skinned shape's bones: for each, skin space -> mesh space (the bone's posed frame after its skin-to-bone
+		 * transform from BSSkin::BoneData). Empty if the shape isn't skinned or the data doesn't add up.
+		 */
+		TArray<FNifXform> ReadSkin(int32 SkinRef) const
+		{
+			TArray<FNifXform> Bones;
+			if (!Blocks.IsValidIndex(SkinRef) || Blocks[SkinRef].Type != TEXT("BSSkin::Instance"))
+			{
+				return Bones;
+			}
+			FNifReader R(Bytes, Blocks[SkinRef].Offset, Blocks[SkinRef].Offset + Blocks[SkinRef].Size);
+			R.Get<int32>(); // skeleton root
+			const int32 DataRef = R.Get<int32>();
+			const uint32 NumBones = R.Get<uint32>();
+			TArray<int32> BoneRefs;
+			for (uint32 i = 0; i < NumBones && R.Ok() && i < 1024; ++i) BoneRefs.Add(R.Get<int32>());
+			if (!R.Ok() || !Blocks.IsValidIndex(DataRef) || Blocks[DataRef].Type != TEXT("BSSkin::BoneData"))
+			{
+				return Bones;
+			}
+			FNifReader D(Bytes, Blocks[DataRef].Offset, Blocks[DataRef].Offset + Blocks[DataRef].Size);
+			if (D.Get<uint32>() != uint32(BoneRefs.Num()))
+			{
+				return Bones;
+			}
+			for (const int32 Bone : BoneRefs)
+			{
+				D.Skip(16); // bounding sphere
+				FNifXform SkinToBone;
+				for (int32 i = 0; i < 3; ++i)
+					for (int32 j = 0; j < 3; ++j)
+						SkinToBone.M[i][j] = D.Get<float>();
+				SkinToBone.T.X = D.Get<float>(); SkinToBone.T.Y = D.Get<float>(); SkinToBone.T.Z = D.Get<float>();
+				SkinToBone.S = D.Get<float>();
+				if (!D.Ok() || !NodeWorld.IsValidIndex(Bone) || !NodeWorld[Bone].IsSet())
+				{
+					Bones.Reset();
+					return Bones;
+				}
+				Bones.Add(NodeWorld[Bone]->Compose(SkinToBone));
+			}
+			return Bones;
+		}
+
 		/** Parent: the parent's frame relative to the enclosing part's frame (or mesh space when Part is INDEX_NONE). */
 		void Walk(int32 Index, const FNifXform& Parent, int32 Part, bool bRoot = false)
 		{
@@ -796,7 +867,6 @@ namespace
 			const uint32 NumTris = R.Get<uint32>();
 			const uint16 NumVerts = R.Get<uint16>();
 			const uint32 DataSize = R.Get<uint32>();
-			(void)SkinRef;
 			if (!R.Ok() || (Flags & AV_Hidden))
 			{
 				return;
@@ -807,6 +877,11 @@ namespace
 			const int32 UVOffset = int32((Desc >> 8) & 0xF) * 4;
 			const int32 NormalOffset = int32((Desc >> 16) & 0xF) * 4;
 			const int32 ColorOffset = int32((Desc >> 24) & 0xF) * 4;
+			const int32 SkinOffset = int32((Desc >> 28) & 0xF) * 4;
+			// Skinned (outside moving parts): posed by its bones as the file has them, the way the game draws it at
+			// rest. The raw vertices are in the modelling pose, which can differ (Vault 111's gear door walkway).
+			const TArray<FNifXform> SkinBones = (Attributes & VA_Skinned) && Part == INDEX_NONE && SkinOffset + 12 <= Stride
+				? ReadSkin(SkinRef) : TArray<FNifXform>();
 			const bool bFull = (Attributes & VA_FullPrecision) != 0;
 			const bool bDynamic = B.Type == TEXT("BSDynamicTriShape");
 
@@ -872,14 +947,41 @@ namespace
 					FMemory::Memcpy(H, V, 6);
 					P = FVector3f(HalfToFloat(H[0]), HalfToFloat(H[1]), HalfToFloat(H[2]));
 				}
-				Shape.Positions[i] = World.Apply(P);
-
 				FVector3f N(0, 0, 1);
 				if ((Attributes & VA_Normal) && NormalOffset + 3 <= Stride)
 				{
 					N = FVector3f(ByteToUnit(V[NormalOffset]), ByteToUnit(V[NormalOffset + 1]), ByteToUnit(V[NormalOffset + 2]));
 				}
-				Shape.Normals[i] = World.Rotate(N).GetSafeNormal(UE_SMALL_NUMBER, FVector3f(0, 0, 1));
+				bool bSkinned = false;
+				if (SkinBones.Num() > 0)
+				{
+					uint16 W[4];
+					FMemory::Memcpy(W, V + SkinOffset, 8);
+					const uint8* Index = V + SkinOffset + 8;
+					FVector3f SP = FVector3f::ZeroVector, SN = FVector3f::ZeroVector;
+					float Total = 0.f;
+					for (int32 k = 0; k < 4; ++k)
+					{
+						const float Weight = HalfToFloat(W[k]);
+						if (Weight > 0.f && Index[k] < SkinBones.Num())
+						{
+							SP += SkinBones[Index[k]].Apply(P) * Weight;
+							SN += SkinBones[Index[k]].Rotate(N) * Weight;
+							Total += Weight;
+						}
+					}
+					if (Total > 0.f)
+					{
+						Shape.Positions[i] = SP / Total;
+						Shape.Normals[i] = SN.GetSafeNormal(UE_SMALL_NUMBER, FVector3f(0, 0, 1));
+						bSkinned = true;
+					}
+				}
+				if (!bSkinned)
+				{
+					Shape.Positions[i] = World.Apply(P);
+					Shape.Normals[i] = World.Rotate(N).GetSafeNormal(UE_SMALL_NUMBER, FVector3f(0, 0, 1));
+				}
 
 				if ((Attributes & VA_UV) && UVOffset + 4 <= Stride)
 				{
@@ -1060,6 +1162,7 @@ namespace
 		TArray<FBlock> Blocks;
 		TArray<FString> Strings;
 		TArray<bool> Visited;
+		TArray<TOptional<FNifXform>> NodeWorld;
 		TSet<FString> AnimatedNodes;
 		TMap<FString, int32> PartByName;
 		TArray<TPair<FNifSequence, TArray<TPair<FString, FNifTrack>>>> PendingSequences;
