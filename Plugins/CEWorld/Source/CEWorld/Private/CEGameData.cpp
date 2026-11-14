@@ -32,8 +32,9 @@ FCEGameData::FSource FCEGameData::FSource::FromCommandLineOrTestData()
 	return Source;
 }
 
-TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutError)
+TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutError, TFunction<void(const FString&)> OnStatus)
 {
+	auto Status = [&OnStatus](const FString& S) { if (OnStatus) OnStatus(S); };
 	if (!Source.IsSet())
 	{
 		OutError = TEXT("No game data configured (use -CEMo2=\"<MO2 instance folder>\" or TestData/testdata.ini)");
@@ -41,6 +42,7 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 	}
 
 	double Start = FPlatformTime::Seconds();
+	Status(TEXT("Reading the mod list"));
 	FMo2Instance Mo2;
 	if (!FMo2Instance::Load(Source.Mo2Instance, Source.Mo2Profile, Mo2, OutError))
 	{
@@ -49,6 +51,7 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 	TSharedRef<FCEGameData> Data = MakeShared<FCEGameData>();
 	const TMap<FString, FString> DataRoot = Mo2.BuildDataRootIndex();
 
+	Status(TEXT("Reading the load order"));
 	TArray<FString> Implicit = FLoadOrder::BaseGamePlugins();
 	Implicit.Append(Mo2.ReadCccPlugins());
 	Data->LoadOrder = FLoadOrder::Build(Implicit, Mo2.ReadActivePlugins(), [&](const FString& Name, FPluginHeader& Out, FString& Err)
@@ -61,6 +64,7 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 		}
 		return FPluginHeader::ReadFromFile(*Path, Out, Err);
 	});
+	Status(FString::Printf(TEXT("Indexing records in %d plugins"), Data->LoadOrder.Num()));
 	if (!Data->Database.Build(Data->LoadOrder, [&](const FString& Name) { return DataRoot.FindRef(Name.ToLower()); }, OutError))
 	{
 		return nullptr;
@@ -78,6 +82,7 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 		}
 	}
 	int32 Failed = 0;
+	Status(TEXT("Opening archives"));
 	for (const FString& Archive : CEData::GetArchiveLoadList(IniContents, Data->LoadOrder, [&](const FString& Name) { return DataRoot.Contains(Name.ToLower()); }))
 	{
 		FString Error;

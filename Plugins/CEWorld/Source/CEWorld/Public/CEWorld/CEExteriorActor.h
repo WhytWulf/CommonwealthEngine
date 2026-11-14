@@ -44,8 +44,15 @@ class CEWORLD_API ACEExteriorActor : public AActor
 public:
 	ACEExteriorActor();
 
-	/** Starts the worldspace around Center (Unreal space): loads the cells around it now. */
-	bool LoadWorld(const FFormKey& World, const FVector& Center, FString& OutError);
+	/**
+	 * Starts the worldspace around Center (Unreal space). Blocking: loads the cells and distant LOD round it before
+	 * returning. Otherwise they stream in over the next frames round Center (not the player, who may not be there
+	 * yet) until ReleaseFocus; IsLoadedAround and IsLodReady tell when it's there.
+	 */
+	bool LoadWorld(const FFormKey& World, const FVector& Center, FString& OutError, bool bBlocking = true);
+	void ReleaseFocus() { Focus.Reset(); }
+	const TOptional<FVector>& GetFocus() const { return Focus; }
+	bool IsLodReady() const { return LodLoads.Num() == 0; }
 	const FFormKey& GetWorldSpace() const { return WorldForm; }
 
 	/** Activation across the loaded cells (see ACECellActor::ActivateAlong). */
@@ -55,6 +62,9 @@ public:
 	/** Water at a position from the loaded cells (its own and the neighbours', for placed water crossing a border). */
 	bool FindWaterAt(const FVector& Location, double& OutSurface, const FWaterType*& OutType) const;
 	int32 NumLoadedCells() const { return Cells.Num(); }
+	int32 NumLoadingCells() const { return Loading.Num(); }
+	/** Whether the cell at Location and its neighbours have finished loading (or have nothing to load). */
+	bool IsLoadedAround(const FVector& Location) const;
 
 	/** Time of day (hours; any value, wraps at 24) and weather, Previous fading into Weather as Blend goes 0 -> 1. */
 	void SetSky(float Hour, const FFormKey& Weather, const FFormKey& Previous, float Blend);
@@ -124,6 +134,7 @@ private:
 		TSharedPtr<FCEPreparedAssets> Prepared;
 	};
 	TArray<FLodLoad> LodLoads;
+	TOptional<FVector> Focus;
 	TSet<FIntVector> LodWanted;
 	FIntPoint LodCenter = FIntPoint(MAX_int32, MAX_int32);
 	UPROPERTY(Transient)

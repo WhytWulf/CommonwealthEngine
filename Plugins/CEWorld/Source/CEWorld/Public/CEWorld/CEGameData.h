@@ -28,7 +28,8 @@ public:
 		bool IsSet() const { return !Mo2Instance.IsEmpty(); }
 	};
 
-	static TSharedPtr<FCEGameData> Load(const FSource& Source, FString& OutError);
+	/** Any thread. OnStatus (optional) hears each stage as it starts, from the loading thread. */
+	static TSharedPtr<FCEGameData> Load(const FSource& Source, FString& OutError, TFunction<void(const FString&)> OnStatus = nullptr);
 
 	const FLoadOrder& GetLoadOrder() const { return LoadOrder; }
 	const FFormDatabase& GetDatabase() const { return Database; }

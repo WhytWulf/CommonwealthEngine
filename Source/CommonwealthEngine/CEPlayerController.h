@@ -5,6 +5,7 @@
 #include "GameFramework/PlayerController.h"
 #include "CESim/Protocol.h"
 #include "CESim/SimClient.h"
+#include "CELoadingScreen.h"
 #include "CEPlayerController.generated.h"
 
 
@@ -85,6 +86,7 @@ private:
 	void FinishNetTest(const TCHAR* Which, bool bPass, const FString& Detail);
 
 	TUniquePtr<CESim::FSimClient> SimClient;
+	TUniquePtr<class FCELoadingScreen> LoadingScreen;
 	/** Opens the console from the key left of 1 on any keyboard layout (see CEPlayerController.cpp). */
 	TSharedPtr<class IInputProcessor> ConsoleKey;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;

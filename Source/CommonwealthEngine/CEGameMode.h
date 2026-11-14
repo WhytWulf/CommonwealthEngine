@@ -59,7 +59,7 @@ private:
 	/** Replaces the loaded cell (null CellActor on failure). */
 	bool SwitchToCell(const FFormKey& Cell, FString& OutError);
 	/** Replaces the loaded cell with a worldspace's exterior around Center (Unreal space). */
-	bool SwitchToExterior(const FFormKey& World, const FVector& Center, FString& OutError);
+	bool SwitchToExterior(const FFormKey& World, const FVector& Center, FString& OutError, bool bBlocking = true);
 	/** The first surface straight below a point (or the point itself if there's none). */
 	FVector GroundBelow(const FVector& Location) const;
 	/** Load door travel: XTEL's destination door's cell, arriving at Arrival. Only interiors load so far. */
@@ -69,6 +69,17 @@ private:
 	void TickScreenshot();
 	/** -CERun="5:coc Vault111Cryo|12:obj gc|14:cow Commonwealth -20 21": console commands at set times (seconds), for tests. */
 	void TickScript();
+	/** Startup and door travel wait a frame or two so the loading screen is drawn before the (blocking) load. */
+	void TickPendingLoads();
+	FString PendingStartCell;
+	/** Outside, the start waits for the area round StartCenter to stream in before placing the players. */
+	TOptional<FVector> StartCenter;
+	void FinishStartCell();
+	/** A load door into an exterior: the players are held (no gravity) at the arrival until the area is in. */
+	struct FPendingArrival { FVector Location; FRotator Facing; bool bFree = false; FString Name; double Start = 0; };
+	TOptional<FPendingArrival> PendingArrival;
+	struct FPendingTravel { FFormKey Door; FPlacement Arrival; int32 Frames = 0; };
+	TOptional<FPendingTravel> PendingTravel;
 	TArray<TPair<double, FString>> Script;
 	bool bScriptParsed = false;
 

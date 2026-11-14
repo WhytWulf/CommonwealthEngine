@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "CELoadingScreen.h"
 #include "EngineUtils.h"
 #include "Engine/GameViewportClient.h"
 #include "GameFramework/InputSettings.h"
@@ -275,6 +276,17 @@ void ACEPlayerController::SendMessageToClient(const TArray<uint8>& Message)
 void ACEPlayerController::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (IsLocalController())
+	{
+		if (!LoadingScreen)
+		{
+			LoadingScreen = MakeUnique<FCELoadingScreen>();
+		}
+		FVector Eyes;
+		FRotator Unused;
+		GetPlayerViewPoint(Eyes, Unused);
+		LoadingScreen->Tick(GetWorld(), GetPawn() ? GetPawn()->GetActorLocation() : Eyes, DeltaSeconds);
+	}
 	if (SimClient && !NetTest.IsEmpty())
 	{
 		TickNetTest();

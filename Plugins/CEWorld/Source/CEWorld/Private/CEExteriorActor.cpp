@@ -181,7 +181,7 @@ FIntPoint ACEExteriorActor::GridAt(const FVector& Location)
 	return FIntPoint(FMath::FloorToInt32(Game.X / FFormDatabase::CellSize), FMath::FloorToInt32(Game.Y / FFormDatabase::CellSize));
 }
 
-bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, FString& OutError)
+bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, FString& OutError, bool bBlocking)
 {
 	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	const TSharedPtr<const FCEGameData> Data = Subsystem ? Subsystem->GetGameData(OutError) : nullptr;
@@ -253,6 +253,14 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 	}
 	const double Start = FPlatformTime::Seconds();
 	const FIntPoint Grid = GridAt(Center);
+	if (!bBlocking)
+	{
+		// Streams from Tick, round Center until the caller has put the player there.
+		Focus = Center;
+		UpdateCells(Grid, FMath::Max(1, CVarExteriorMaxLoading.GetValueOnGameThread()));
+		UE_LOG(LogCEWorld, Log, TEXT("Exterior %s (%s): streaming in around (%d, %d)"), *Record.GetString(CEData::MakeTag("EDID")), *World.ToString(), Grid.X, Grid.Y);
+		return true;
+	}
 	// The first batch loads completely (in parallel) before play starts, so there's ground to stand on.
 	UpdateCells(Grid, MAX_int32);
 	while (Loading.Num() > 0)
@@ -296,6 +304,26 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Exterior %s (%s): %d cells around (%d, %d) in %.2f s"), *Record.GetString(CEData::MakeTag("EDID")),
 		*World.ToString(), Cells.Num(), Grid.X, Grid.Y, FPlatformTime::Seconds() - Start);
+	return true;
+}
+
+bool ACEExteriorActor::IsLoadedAround(const FVector& Location) const
+{
+	const FIntPoint Center = GridAt(Location);
+	if (!Cells.Contains(Center) && !Empty.Contains(Center))
+	{
+		return false;
+	}
+	for (int32 Y = -1; Y <= 1; ++Y)
+	{
+		for (int32 X = -1; X <= 1; ++X)
+		{
+			if (Loading.Contains(Center + FIntPoint(X, Y)))
+			{
+				return false;
+			}
+		}
+	}
 	return true;
 }
 
@@ -427,7 +455,7 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 	ApplySky(Controller->PlayerCameraManager->GetCameraLocation());
 	UpdateSunWater(Controller->PlayerCameraManager->GetCameraLocation());
 	const float HitchMs = CVarHitchLog.GetValueOnGameThread();
-	if (HitchMs > 0.f && DeltaSeconds * 1000.f > HitchMs && GetWorld()->GetTimeSeconds() > 2.0)
+	if (HitchMs > 0.f && !Focus && DeltaSeconds * 1000.f > HitchMs && GetWorld()->GetTimeSeconds() > 2.0)
 	{
 		UE_LOG(LogCEWorld, Log, TEXT("Hitch: %.0f ms frame (%d cells loading, %d loaded; last frame's streaming: unload %.1f ms, load %.1f ms)"),
 			DeltaSeconds * 1000.f, Loading.Num(), Cells.Num(), LastUnloadMs, LastLoadMs);
@@ -447,18 +475,21 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 	}
 	// Stream around the player's body: the camera only catches up a frame after a teleport (load door, coc), and
 	// streaming around where it was (often indoors, near the origin) unloaded every cell at the destination.
-	const FIntPoint Center = GridAt(Controller->GetPawn() ? Controller->GetPawn()->GetActorLocation() : Controller->PlayerCameraManager->GetCameraLocation());
+	const FIntPoint Center = GridAt(Focus ? *Focus : Controller->GetPawn() ? Controller->GetPawn()->GetActorLocation() : Controller->PlayerCameraManager->GetCameraLocation());
 	double T0 = FPlatformTime::Seconds();
-	UpdateCells(Center, FMath::Max(0, CVarExteriorMaxLoading.GetValueOnGameThread() - Loading.Num()));
+	// Behind the loading screen (Focus set) streaming gets most of the frame: the spinner only needs ~20 fps.
+	const int32 MaxLoading = Focus ? 16 : CVarExteriorMaxLoading.GetValueOnGameThread();
+	const double Budget = Focus ? 0.05 : CVarExteriorFrameBudget.GetValueOnGameThread() / 1000.0;
+	UpdateCells(Center, FMath::Max(0, MaxLoading - Loading.Num()));
 	const double T1 = FPlatformTime::Seconds();
-	ContinueLoads(Center, T1 + CVarExteriorFrameBudget.GetValueOnGameThread() / 1000.0);
+	ContinueLoads(Center, T1 + Budget);
 	LastUnloadMs = (T1 - T0) * 1000.0;
 	LastLoadMs = (FPlatformTime::Seconds() - T1) * 1000.0;
 	if (CVarLod.GetValueOnGameThread())
 	{
 		UpdateLod(Center);
 		// LOD gets what's left of the frame budget (at least a little, so it's never starved).
-		ContinueLod(FMath::Max(T1 + CVarExteriorFrameBudget.GetValueOnGameThread() / 1000.0, FPlatformTime::Seconds() + 0.001));
+		ContinueLod(FMath::Max(T1 + Budget, FPlatformTime::Seconds() + (Focus ? 0.01 : 0.001)));
 	}
 	FlushLodMask();
 }

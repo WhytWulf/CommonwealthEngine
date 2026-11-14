@@ -17,7 +17,7 @@
 
 namespace ScriptDataTests
 {
-	constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
+	constexpr EAutomationTestFlags SdFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
 	constexpr uint32 SdTag(const char (&S)[5]) { return uint32(S[0]) | uint32(S[1]) << 8 | uint32(S[2]) << 16 | uint32(S[3]) << 24; }
 
 	struct FBytes
@@ -41,7 +41,7 @@ namespace ScriptDataTests
 }
 using namespace ScriptDataTests;
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScriptDataTest, "CommonwealthEngine.Data.Records.ScriptAttachments", ScriptDataTests::Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScriptDataTest, "CommonwealthEngine.Data.Records.ScriptAttachments", ScriptDataTests::SdFlags)
 bool FCEScriptDataTest::RunTest(const FString&)
 {
 	// A reference with DefaultActivateSelf: PlayerOnly = true, a form array, and a struct property.
@@ -89,7 +89,7 @@ bool FCEScriptDataTest::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScriptDataRealTest, "CommonwealthEngine.Data.Records.ScriptAttachmentsReal", ScriptDataTests::Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScriptDataRealTest, "CommonwealthEngine.Data.Records.ScriptAttachmentsReal", ScriptDataTests::SdFlags)
 bool FCEScriptDataRealTest::RunTest(const FString&)
 {
 	const FString IniPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("TestData"), TEXT("testdata.ini"));

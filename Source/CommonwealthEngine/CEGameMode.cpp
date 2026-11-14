@@ -100,7 +100,55 @@ void ACEGameMode::StartPlay()
 	FString CellName;
 	if (FParse::Value(FCommandLine::Get(), TEXT("CECell="), CellName) || FParse::Value(FCommandLine::Get(), TEXT("CEWorldSpace="), CellName))
 	{
-		LoadStartCell(CellName);
+		// The game data loads in the background; the start cell when it's in (TickPendingLoads), with the loading screen up.
+		GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->BeginLoadGameData();
+		PendingStartCell = CellName;
+	}
+}
+
+void ACEGameMode::TickPendingLoads()
+{
+	UCEWorldSubsystem* Subsystem = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	if (!PendingStartCell.IsEmpty() && Subsystem->IsGameDataReady())
+	{
+		const FString Cell = MoveTemp(PendingStartCell);
+		PendingStartCell.Reset();
+		LoadStartCell(Cell);
+	}
+	if (StartCenter && (!Exterior || (Exterior->IsLoadedAround(*StartCenter) && Exterior->IsLodReady())))
+	{
+		StartCenter.Reset();
+		if (Exterior)
+		{
+			FinishStartCell();
+			Exterior->ReleaseFocus();
+		}
+	}
+	if (PendingArrival && (!Exterior || (Exterior->IsLoadedAround(PendingArrival->Location) && Exterior->IsLodReady())))
+	{
+		const FPendingArrival Arrival = *PendingArrival;
+		PendingArrival.Reset();
+		if (Exterior)
+		{
+			PlacePlayers(Arrival.Location, Arrival.Facing, false, Arrival.bFree);
+			Exterior->ReleaseFocus();
+			UE_LOG(LogCommonwealth, Log, TEXT("Travelled to %s in %.2f s"), *Arrival.Name, FPlatformTime::Seconds() - Arrival.Start);
+		}
+	}
+	if (PendingTravel && ++PendingTravel->Frames > 2)
+	{
+		const FPendingTravel Travel = *PendingTravel;
+		PendingTravel.Reset();
+		FString Error;
+		if (!TravelThroughDoor(Travel.Door, Travel.Arrival, Error))
+		{
+			UE_LOG(LogCommonwealth, Warning, TEXT("Load door: %s"), *Error);
+		}
+		Subsystem->SetBusy(FString());
+		if (const APlayerController* First = GetWorld()->GetFirstPlayerController(); First && !ShotPath.IsEmpty())
+		{
+			ShotBaseRotation = First->GetControlRotation(); // the door turned the player to face into the new cell
+		}
 	}
 }
 
@@ -143,11 +191,13 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 				Center = CEWorld::ToUnrealPosition(FVector3f(FCString::Atof(*P[0]), FCString::Atof(*P[1]), 0.f));
 			}
 		}
-		if (World.IsNull() || !SwitchToExterior(World, Center, Error))
+		if (World.IsNull() || !SwitchToExterior(World, Center, Error, false))
 		{
 			UE_LOG(LogCommonwealth, Error, TEXT("Worldspace '%s' failed: %s"), *WorldName, World.IsNull() ? TEXT("not found") : *Error);
 			return;
 		}
+		StartCenter = Center; // FinishStartCell once it's in (TickPendingLoads)
+		return;
 	}
 	else
 	{
@@ -170,7 +220,11 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 			return;
 		}
 	}
+	FinishStartCell();
+}
 
+void ACEGameMode::FinishStartCell()
+{
 	FVector Location = FVector::ZeroVector;
 	FRotator Rotation = FRotator::ZeroRotator;
 	bool bHaveView = false;
@@ -224,7 +278,8 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 		FRotator Unused;
 		if (First && First->GetPawn())
 		{
-			First->GetPlayerViewPoint(Eyes, Unused);
+			// The pawn's eyes: the camera's view point is last frame's until it updates (from before the player was placed).
+			First->GetPawn()->GetActorEyesViewPoint(Eyes, Unused);
 		}
 		UE_LOG(LogCommonwealth, Log, TEXT("Activate at start"));
 		Activate(First, Eyes, Rotation.Vector());
@@ -236,7 +291,9 @@ void ACEGameMode::LoadStartCell(const FString& CellName)
 
 	if (FParse::Value(FCommandLine::Get(), TEXT("CEShot="), ShotPath))
 	{
-		ShotTime = FPlatformTime::Seconds() + 10.0;
+		double Delay = 10.0; // -CEShotDelay=<seconds>: e.g. a short one to capture the loading screen
+		FParse::Value(FCommandLine::Get(), TEXT("CEShotDelay="), Delay);
+		ShotTime = FPlatformTime::Seconds() + Delay;
 		ShotBaseRotation = Rotation;
 		ExposureProbe = FSceneViewExtensions::NewExtension<FCEExposureProbe>();
 	}
@@ -269,7 +326,7 @@ bool ACEGameMode::SwitchToCell(const FFormKey& Cell, FString& OutError)
 	return true;
 }
 
-bool ACEGameMode::SwitchToExterior(const FFormKey& World, const FVector& Center, FString& OutError)
+bool ACEGameMode::SwitchToExterior(const FFormKey& World, const FVector& Center, FString& OutError, bool bBlocking)
 {
 	ACECellActor::ClearStartupLighting(GetWorld());
 	if (CellActor)
@@ -283,7 +340,7 @@ bool ACEGameMode::SwitchToExterior(const FFormKey& World, const FVector& Center,
 		Exterior = nullptr;
 	}
 	ACEExteriorActor* NewExterior = GetWorld()->SpawnActor<ACEExteriorActor>();
-	if (!NewExterior->LoadWorld(World, Center, OutError))
+	if (!NewExterior->LoadWorld(World, Center, OutError, bBlocking))
 	{
 		NewExterior->Destroy();
 		return false;
@@ -354,6 +411,7 @@ void ACEGameMode::PlacePlayers(const FVector& Location, const FRotator& Rotation
 
 bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlacement& Arrival, FString& OutError)
 {
+	PendingArrival.Reset();
 	UCEWorldSubsystem* Subsystem = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
 	const TSharedPtr<const FCEGameData> Data = Subsystem->GetGameData(OutError);
 	if (!Data)
@@ -371,7 +429,7 @@ bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlac
 	}
 	const double Start = FPlatformTime::Seconds();
 	if (Info.bInterior ? !SwitchToCell(Cell, OutError)
-		: !SwitchToExterior(Database.GetCellWorld(Cell), CEWorld::ToUnrealPosition(Arrival.Position), OutError))
+		: !SwitchToExterior(Database.GetCellWorld(Cell), CEWorld::ToUnrealPosition(Arrival.Position), OutError, false))
 	{
 		return false;
 	}
@@ -382,6 +440,13 @@ bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlac
 	{
 		const ACECharacter* Character = Cast<ACECharacter>(First->GetPawn());
 		bFree = Character && Character->IsNoClip();
+	}
+	if (!Info.bInterior)
+	{
+		// Outside streams in behind the loading screen; hold the players there meanwhile (TickPendingLoads).
+		PlacePlayers(CEWorld::ToUnrealPosition(Arrival.Position), Facing, false, true);
+		PendingArrival = FPendingArrival{ CEWorld::ToUnrealPosition(Arrival.Position), Facing, bFree, Info.EditorId.IsEmpty() ? Cell.ToString() : Info.EditorId, Start };
+		return true;
 	}
 	PlacePlayers(CEWorld::ToUnrealPosition(Arrival.Position), Facing, false, bFree);
 	UE_LOG(LogCommonwealth, Log, TEXT("Travelled to %s (%s) in %.2f s"), *Info.EditorId, *Cell.ToString(), FPlatformTime::Seconds() - Start);
@@ -421,11 +486,8 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 	}
 	if (Result.bTeleport)
 	{
-		FString Error;
-		if (!TravelThroughDoor(Result.TeleportDoor, Result.Arrival, Error))
-		{
-			UE_LOG(LogCommonwealth, Warning, TEXT("Load door: %s"), *Error);
-		}
+		PendingTravel = FPendingTravel{ Result.TeleportDoor, Result.Arrival };
+		GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->SetBusy(TEXT("Travelling"));
 	}
 }
 
@@ -556,7 +618,7 @@ void ACEGameMode::TickScreenshot()
 		return;
 	}
 	const FString Path = FPaths::GetPath(ShotPath) / FString::Printf(TEXT("%s_%d.png"), *FPaths::GetBaseFilename(ShotPath), ShotIndex);
-	FScreenshotRequest::RequestScreenshot(Path, false, false);
+	FScreenshotRequest::RequestScreenshot(Path, FParse::Param(FCommandLine::Get(), TEXT("CEShotUI")), false); // -CEShotUI: include the UI (loading screen, HUD)
 	UE_LOG(LogCommonwealth, Log, TEXT("Screenshot requested: %s (frame %.1f ms, GPU %.1f ms over %d frames; exposure %.2f, average luminance %.4f)"), *Path,
 		ShotFrames ? 1000.0 * ShotFrameSeconds / ShotFrames : 0.0, ShotFrames ? ShotGpuMs / ShotFrames : 0.0, ShotFrames,
 		ExposureProbe ? ExposureProbe->Exposure : 0.f, ExposureProbe ? ExposureProbe->Luminance : 0.f);
@@ -656,6 +718,7 @@ void ACEGameMode::Tick(float DeltaSeconds)
 		}
 		FPlatformMisc::RequestExit(false, TEXT("CEQuitAfter"));
 	}
+	TickPendingLoads();
 	TickScreenshot();
 	TickScript();
 	if (!Server)
