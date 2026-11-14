@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MIT
+#include "CoreMinimal.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "CEData/ActorRecords.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RecordData.h"
+#include "Misc/AutomationTest.h"
+
+namespace ActorRecordTests
+{
+	/** A record of Type from (tag, bytes) fields, read as if from Test.esm with no masters. */
+	struct FRecordBuilder
+	{
+		FRecordData R;
+		explicit FRecordBuilder(const char (&Type)[5]) { R.Type = CEData::MakeTag(Type); R.Plugin = FName(TEXT("Test.esm")); }
+		FRecordBuilder& Field(const char (&Tag)[5], TConstArrayView<uint8> Bytes)
+		{
+			const uint32 T = CEData::MakeTag(Tag);
+			R.Data.Append(reinterpret_cast<const uint8*>(&T), 4);
+			const uint16 Size = uint16(Bytes.Num());
+			R.Data.Append(reinterpret_cast<const uint8*>(&Size), 2);
+			R.Data.Append(Bytes.GetData(), Bytes.Num());
+			return *this;
+		}
+		FRecordBuilder& Str(const char (&Tag)[5], const char* Text) { return Field(Tag, TConstArrayView<uint8>(reinterpret_cast<const uint8*>(Text), FCStringAnsi::Strlen(Text) + 1)); }
+		template <typename T> FRecordBuilder& Value(const char (&Tag)[5], const T& V) { return Field(Tag, TConstArrayView<uint8>(reinterpret_cast<const uint8*>(&V), sizeof(T))); }
+		FRecordBuilder& Empty(const char (&Tag)[5]) { return Field(Tag, TConstArrayView<uint8>()); }
+		const FRecordData& Done() { FString Error; R.ParseFields(Error); return R; }
+	};
+}
+using ActorRecordTests::FRecordBuilder;
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEActorRecordTest, "CommonwealthEngine.Data.Records.Actors",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FCEActorRecordTest::RunTest(const FString&)
+{
+	const FFormKey Human = FRecordBuilder("RACE").Done().ResolveFormId(0x13746);
+	{
+		FRaceInfo Race;
+		TestTrue(TEXT("race decodes"), CEData::DecodeRace(FRecordBuilder("RACE").Str("EDID", "HumanRace").Value("WNAM", uint32(0xD64))
+			.Empty("MNAM").Str("ANAM", "Actors\\Character\\CharacterAssets\\skeleton.nif")
+			.Empty("FNAM").Str("ANAM", "Actors\\Character\\CharacterAssets\\FemaleSkeleton.nif").Done(), Race));
+		TestEqual(TEXT("skin armour"), Race.Skin.ToString(), FRecordBuilder("RACE").Done().ResolveFormId(0xD64).ToString());
+		TestEqual(TEXT("male skeleton after MNAM"), Race.MaleSkeleton, FString(TEXT("meshes/actors/character/characterassets/skeleton.nif")));
+		TestEqual(TEXT("female skeleton after FNAM"), Race.FemaleSkeleton, FString(TEXT("meshes/actors/character/characterassets/femaleskeleton.nif")));
+	}
+	{
+		FArmorInfo Armor;
+		TestTrue(TEXT("armour decodes"), CEData::DecodeArmor(FRecordBuilder("ARMO").Str("EDID", "SkinNaked").Value("BOD2", uint32(0x38))
+			.Value("INDX", uint16(0)).Value("MODL", uint32(0xD6C)).Value("INDX", uint16(0)).Value("MODL", uint32(0xD67)).Done(), Armor));
+		TestEqual(TEXT("slots"), Armor.Slots, uint32(0x38));
+		TestEqual(TEXT("two addons"), Armor.Addons.Num(), 2);
+	}
+	{
+		FArmorAddonInfo Addon;
+		TestTrue(TEXT("addon decodes"), CEData::DecodeArmorAddon(FRecordBuilder("ARMA").Str("EDID", "NakedTorso").Value("RNAM", uint32(0x13746))
+			.Str("MOD2", "Actors\\Character\\CharacterAssets\\MaleBody.nif").Str("MOD3", "Actors\\Character\\CharacterAssets\\FemaleBody.nif")
+			.Value("MODL", uint32(0xE8D09)).Done(), Addon));
+		TestEqual(TEXT("male model"), Addon.Models.For(false), FString(TEXT("meshes/actors/character/characterassets/malebody.nif")));
+		TestEqual(TEXT("female model"), Addon.Models.For(true), FString(TEXT("meshes/actors/character/characterassets/femalebody.nif")));
+		TestEqual(TEXT("first person falls back to the other sex's when missing, else empty"), Addon.Models.For(false, true), FString());
+		TestTrue(TEXT("fits its race"), Addon.FitsRace(Human));
+		TestEqual(TEXT("additional race"), Addon.AdditionalRaces.Num(), 1);
+	}
+	{
+		FHeadPartInfo Part;
+		TestTrue(TEXT("head part decodes"), CEData::DecodeHeadPart(FRecordBuilder("HDPT").Str("EDID", "HairMale01").Str("MODL", "Actors\\Character\\CharacterAssets\\Hair\\Male\\Hair01.nif")
+			.Value("DATA", uint8(0x03)).Value("PNAM", uint32(3)).Value("HNAM", uint32(0x441CF)).Done(), Part));
+		TestTrue(TEXT("hair"), Part.Type == EHeadPartType::Hair);
+		TestEqual(TEXT("flags"), int32(Part.Flags), 3);
+		TestEqual(TEXT("its hairline"), Part.ExtraParts.Num(), 1);
+	}
+	{
+		FNpcInfo Npc;
+		const uint8 Acbs[20] = { 0x25 };
+		TestTrue(TEXT("npc decodes"), CEData::DecodeNpc(FRecordBuilder("NPC_").Str("EDID", "Player").Field("ACBS", Acbs).Value("RNAM", uint32(0x13746))
+			.Value("PNAM", uint32(0x1EEBB)).Value("PNAM", uint32(0x1EEBC)).Value("DOFT", uint32(0x1F0DF))
+			.Value("MWGT", FVector3f(0.2f, 0.5f, 0.3f)).Done(), Npc));
+		TestTrue(TEXT("female flag"), Npc.bFemale);
+		TestTrue(TEXT("race"), Npc.Race == Human);
+		TestEqual(TEXT("head parts"), Npc.HeadParts.Num(), 2);
+		TestTrue(TEXT("weights"), Npc.Weights.Equals(FVector3f(0.2f, 0.5f, 0.3f)));
+		TestTrue(TEXT("no own skin"), Npc.Skin.IsNull());
+	}
+	return true;
+}
+
+#endif
