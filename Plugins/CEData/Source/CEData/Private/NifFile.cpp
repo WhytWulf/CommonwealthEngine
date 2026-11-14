@@ -3,7 +3,8 @@
 #include "HAL/IConsoleManager.h"
 #include "CEData/DataPath.h"
 
-static TAutoConsoleVariable<bool> CVarSplitSkinned(TEXT("ce.Nif.SplitSkinned"), true, TEXT("Cut skinned shapes on animated bones into rigid pieces that follow them (else drawn still, as posed in the file)."));
+static TAutoConsoleVariable<bool> CVarSplitSkinned(TEXT("ce.Nif.SplitSkinned"), false, TEXT("Cut skinned shapes on animated bones into rigid pieces that follow them (else they keep per-vertex part weights and bend)."));
+static TAutoConsoleVariable<bool> CVarSkinMoving(TEXT("ce.Nif.SkinMoving"), true, TEXT("Skinned shapes on animated bones follow them (else drawn still, as posed in the file)."));
 static TAutoConsoleVariable<int32> CVarDebugMeshLodGroup(TEXT("ce.Debug.MeshLodGroup"), -1,
 	TEXT("Diagnostics: draw only one of a BSMeshLODTriShape's three triangle groups (0-2), 3 none; -1 draws all."));
 
@@ -1065,14 +1066,22 @@ namespace
 			const TArray<FNifXform> SkinBones = (Attributes & VA_Skinned) && Part == INDEX_NONE && SkinOffset + 12 <= Stride
 				? ReadSkin(SkinRef, &BoneNodes) : TArray<FNifXform>();
 			// On bones that animate: read once every moving part exists, then split into rigid pieces (SplitSkinned).
-			const bool bSplit = CVarSplitSkinned.GetValueOnAnyThread() && SkinBones.Num() > 0 && BoneNodes.ContainsByPredicate([this](int32 Node) { return NodeMoves(Node); });
-			if (bSplit && !bSplitPass)
+			const bool bMovingSkin = CVarSkinMoving.GetValueOnAnyThread() && SkinBones.Num() > 0 && BoneNodes.ContainsByPredicate([this](int32 Node) { return NodeMoves(Node); });
+			const bool bSplit = bMovingSkin && CVarSplitSkinned.GetValueOnAnyThread();
+			if (bMovingSkin && !bSplitPass)
 			{
 				DeferredSkinned.Add({ int32(&B - Blocks.GetData()), Parent, Part, bRoot });
 				return;
 			}
 			TArray<uint8> Dominant;
 			if (bSplit) Dominant.SetNumZeroed(NumVerts);
+			// Part of each skin bone (the moving part its node is in, or mesh space).
+			TArray<int32> BonePart;
+			if (bMovingSkin && !bSplit)
+			{
+				Shape.Skin.SetNum(NumVerts);
+				for (const int32 Node : BoneNodes) BonePart.Add(PartOfNode(Node));
+			}
 			const bool bFull = (Attributes & VA_FullPrecision) != 0;
 			const bool bDynamic = B.Type == TEXT("BSDynamicTriShape");
 
@@ -1160,10 +1169,29 @@ namespace
 							SP += SkinBones[Index[k]].Apply(P) * Weight;
 							SN += SkinBones[Index[k]].Rotate(N) * Weight;
 							Total += Weight;
+							if (Shape.Skin.Num())
+							{
+								// Bones in one part add up.
+								FNifSkinWeights& S = Shape.Skin[i];
+								const int32 Part = BonePart.IsValidIndex(Index[k]) ? BonePart[Index[k]] : INDEX_NONE;
+								for (int32 j = 0; j < 4; ++j)
+								{
+									if (S.Weights[j] == 0.f || S.Parts[j] == Part)
+									{
+										S.Parts[j] = int16(Part);
+										S.Weights[j] += Weight;
+										break;
+									}
+								}
+							}
 						}
 					}
 					if (Total > 0.f)
 					{
+						if (Shape.Skin.Num())
+						{
+							for (float& Share : Shape.Skin[i].Weights) Share /= Total;
+						}
 						Shape.Positions[i] = SP / Total;
 						Shape.Normals[i] = SN.GetSafeNormal(UE_SMALL_NUMBER, FVector3f(0, 0, 1));
 						bSkinned = true;

@@ -129,4 +129,59 @@ bool FCEHavokHingeTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEHavokSkinTest, "CommonwealthEngine.Data.Assets.SkinOnPhysicsBones", HavokPhysicsTests::HavokTestFlags)
+bool FCEHavokSkinTest::RunTest(const FString&)
+{
+	using CEDataTest::FHavokWriter;
+	using CEDataTest::FNifWriter;
+	// The flap again, now drawn by a cloth skinned to the root and to the flap's node (twice: two bones in one part).
+	const TArray<uint8> Packfile = FHavokWriter::Build(FHavokWriter::FHinge());
+	FNifWriter W;
+	FNifWriter::FXform FlapX;
+	FlapX.T = FVector3f(HavokMetre, 0.f, 0.f);
+	W.Node(TEXT("Root"), FNifWriter::FXform(), { 1, 2 });                 // 0
+	W.Node(TEXT("Flap"), FlapX, {});                                      // 1
+	FNifWriter::FShape Cloth;                                             // 2
+	Cloth.Name = TEXT("Cloth");
+	Cloth.Positions = { { 0, 0, 0 }, { 0, -10, 0 }, { 0, -10, 10 } };
+	Cloth.Indices = { 0, 1, 2 };
+	Cloth.Shader = 3;
+	Cloth.bFullPrecision = true;
+	Cloth.Skin = 4;
+	Cloth.Weights = { { { 0, 1.f } }, { { 1, 1.f } }, { { 0, 0.5f }, { 1, 0.25f }, { 2, 0.25f } } };
+	W.Shape(Cloth);
+	W.LightingShader(FString(), -1);                                      // 3
+	W.SkinInstance(5, { 0, 1, 1 });                                       // 4
+	W.SkinBoneData(3);                                                    // 5
+	W.PhysicsData(Packfile);                                              // 6
+	W.CollisionObject(1, 6, 1);                                           // 7
+	W.CollisionObject(0, 6, 0);                                           // 8
+	const TArray<uint8> Bytes = W.Build();
+	FNifMesh Mesh;
+	FString Error;
+	if (!TestTrue(FString::Printf(TEXT("parse: %s"), *Error), CEData::ReadNif(TConstArrayView64<uint8>(Bytes.GetData(), Bytes.Num()), Mesh, Error))
+		|| !TestEqual(TEXT("one moving part (the flap)"), Mesh.Parts.Num(), 1) || !TestEqual(TEXT("one shape, not cut up"), Mesh.Shapes.Num(), 1))
+	{
+		return false;
+	}
+	const FNifShape& Shape = Mesh.Shapes[0];
+	TestEqual(TEXT("in mesh space"), Shape.Part, int32(INDEX_NONE));
+	if (!TestEqual(TEXT("weights per vertex"), Shape.Skin.Num(), 3))
+	{
+		return false;
+	}
+	TestTrue(TEXT("posed at rest: on the flap's bone, moved with it"), Shape.Positions[1].Equals(FVector3f(HavokMetre, -10.f, 0.f), 0.01f));
+	TestEqual(TEXT("vertex 0: root only (mesh space)"), int32(Shape.Skin[0].Parts[0]), int32(INDEX_NONE));
+	TestEqual(TEXT("vertex 0: all its weight"), Shape.Skin[0].Weights[0], 1.f, 1e-3f);
+	TestEqual(TEXT("vertex 1: the flap"), int32(Shape.Skin[1].Parts[0]), 0);
+	// Two bones in the flap's part add up: half mesh space, half flap.
+	const FNifSkinWeights& Mixed = Shape.Skin[2];
+	TestEqual(TEXT("vertex 2: mesh space first"), int32(Mixed.Parts[0]), int32(INDEX_NONE));
+	TestEqual(TEXT("vertex 2: half"), Mixed.Weights[0], 0.5f, 1e-3f);
+	TestEqual(TEXT("vertex 2: then the flap"), int32(Mixed.Parts[1]), 0);
+	TestEqual(TEXT("vertex 2: the flap's two bones together"), Mixed.Weights[1], 0.5f, 1e-3f);
+	TestEqual(TEXT("vertex 2: nothing else"), Mixed.Weights[2], 0.f);
+	return true;
+}
+
 #endif

@@ -3,6 +3,7 @@
 #include "CEWorld/CEScriptSubsystem.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
 #include "Engine/OverlapResult.h"
+#include "ProceduralMeshComponent.h"
 #include "Async/Async.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEData/RecordData.h"
@@ -724,6 +725,12 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 					{
 						Component->SetupAttachment(RootComponent);
 					}
+					if (Model->HiddenParts.IsValidIndex(p) && Model->HiddenParts[p])
+					{
+						// Only carries a physics body; what it moves is drawn by the skin.
+						Component->SetHiddenInGame(true);
+						Component->SetCastShadow(false);
+					}
 					const FBox PartBox = PartMesh->GetBounds().GetBox().TransformBy(World);
 					MeshComponents.Add(Component);
 					MeshComponentRooms.Add(RoomMask(PartBox));
@@ -731,6 +738,37 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 					Bounds += PartBox;
 				}
 				Instance.Parts.Add(Component);
+			}
+			if (Model->Skinned.Num() > 0)
+			{
+				UProceduralMeshComponent* Skin = NewObject<UProceduralMeshComponent>(this);
+				Skin->SetMobility(EComponentMobility::Movable);
+				Skin->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				Skin->bUseAsyncCooking = true;
+				Skin->SetupAttachment(RootComponent);
+				Skin->SetWorldTransform(World);
+				for (int32 s = 0; s < Model->Skinned.Num(); ++s)
+				{
+					const FCESkinnedSection& Section = Model->Skinned[s];
+					TArray<FVector> Positions, Normals;
+					TArray<FVector2D> UVs;
+					TArray<FProcMeshTangent> Tangents;
+					for (int32 v = 0; v < Section.Positions.Num(); ++v)
+					{
+						Positions.Add(FVector(Section.Positions[v]));
+						Normals.Add(FVector(Section.Normals[v]));
+						UVs.Add(FVector2D(Section.UVs[v]));
+						Tangents.Add(FProcMeshTangent(FVector(FVector3f(Section.Tangents[v])), Section.Tangents[v].W < 0.f));
+					}
+					Skin->CreateMeshSection(s, Positions, Section.Triangles, Normals, UVs, Section.Colors, Tangents, false);
+					Skin->SetMaterial(s, Section.Material);
+				}
+				for (int32 p = 0; p < Model->Parts.Num(); ++p)
+				{
+					const FNifTransform Rest = Model->PartToMesh(p, nullptr, 0.f);
+					Instance.SkinRestInverse.Add(FMatrix44f(CEWorld::ToUnrealTransform(Rest.Rotation, Rest.Translation, Rest.Scale).ToMatrixWithScale().Inverse()));
+				}
+				Instance.Skin = Skin;
 			}
 			AnimatedByReference.Add(Item.Reference, Animated.Num() - 1);
 			PoseAnimated(Instance);
@@ -855,7 +893,9 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	}
 	for (FAnimatedInstance& Instance : Animated)
 	{
+		if (Instance.Skin) Instance.Skin->RegisterComponent();
 		if (Instance.bPhysics) StartPhysics(Instance);
+		UpdateSkin(Instance);
 	}
 	for (ULocalLightComponent* Light : Lights)
 	{
@@ -1340,6 +1380,82 @@ void ACECellActor::StartPhysics(FAnimatedInstance& Instance)
 	PoseAnimated(Instance);
 }
 
+void ACECellActor::UpdateSkin(FAnimatedInstance& Instance) const
+{
+	if (!Instance.Skin || !Instance.Skin->IsRegistered())
+	{
+		return;
+	}
+	const FCEAnimatedModel& Model = *Instance.Model;
+	// Each part's motion from its rest place, in mesh space (Unreal axes).
+	const int32 NumParts = Model.Parts.Num();
+	TArray<FMatrix44f, TInlineAllocator<64>> Matrices;
+	Matrices.SetNum(NumParts);
+	bool bChanged = Instance.SkinMatrices.Num() != NumParts;
+	for (int32 p = 0; p < NumParts; ++p)
+	{
+		FTransform Current;
+		if (const UStaticMeshComponent* Part = Instance.Parts.IsValidIndex(p) ? Instance.Parts[p] : nullptr)
+		{
+			Current = Part->GetComponentTransform().GetRelativeTransform(Instance.World);
+		}
+		else
+		{
+			const FNifTransform T = Instance.PartToMesh(p, Instance.Pose, Instance.Time);
+			Current = CEWorld::ToUnrealTransform(T.Rotation, T.Translation, T.Scale);
+		}
+		Matrices[p] = Instance.SkinRestInverse[p] * FMatrix44f(Current.ToMatrixWithScale());
+		bChanged = bChanged || !Matrices[p].Equals(Instance.SkinMatrices[p], 1e-4f);
+	}
+	if (!bChanged)
+	{
+		return;
+	}
+	Instance.SkinMatrices = Matrices;
+	TArray<FVector> Positions, Normals;
+	TArray<FProcMeshTangent> Tangents;
+	for (int32 s = 0; s < Model.Skinned.Num(); ++s)
+	{
+		const FCESkinnedSection& Section = Model.Skinned[s];
+		const int32 Num = Section.Positions.Num();
+		Positions.SetNumUninitialized(Num, EAllowShrinking::No);
+		Normals.SetNumUninitialized(Num, EAllowShrinking::No);
+		Tangents.SetNumUninitialized(Num, EAllowShrinking::No);
+		for (int32 v = 0; v < Num; ++v)
+		{
+			const FNifSkinWeights& W = Section.Skin[v];
+			const FVector3f& P = Section.Positions[v];
+			const FVector3f& N = Section.Normals[v];
+			const FVector3f T(Section.Tangents[v]);
+			FVector3f SP = FVector3f::ZeroVector, SN = FVector3f::ZeroVector, ST = FVector3f::ZeroVector;
+			float Total = 0.f;
+			for (int32 k = 0; k < 4; ++k)
+			{
+				const float Weight = W.Weights[k];
+				if (Weight <= 0.f) continue;
+				Total += Weight;
+				if (!Matrices.IsValidIndex(W.Parts[k]))
+				{
+					SP += P * Weight; SN += N * Weight; ST += T * Weight; // mesh space: stays
+					continue;
+				}
+				const FMatrix44f& M = Matrices[W.Parts[k]];
+				SP += M.TransformPosition(P) * Weight;
+				SN += M.TransformVector(N) * Weight;
+				ST += M.TransformVector(T) * Weight;
+			}
+			if (Total <= 0.f)
+			{
+				SP = P; SN = N; ST = T; Total = 1.f;
+			}
+			Positions[v] = FVector(SP / Total);
+			Normals[v] = FVector(SN.GetSafeNormal(UE_SMALL_NUMBER, N));
+			Tangents[v] = FProcMeshTangent(FVector(ST.GetSafeNormal(UE_SMALL_NUMBER, T)), Section.Tangents[v].W < 0.f);
+		}
+		Instance.Skin->UpdateMeshSection(s, Positions, Normals, TArray<FVector2D>(), TArray<FColor>(), Tangents);
+	}
+}
+
 void ACECellActor::PoseAnimated(FAnimatedInstance& Instance) const
 {
 	for (int32 p = 0; p < Instance.Parts.Num(); ++p)
@@ -1671,6 +1787,10 @@ void ACECellActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	TickAnimated(DeltaSeconds);
+	for (FAnimatedInstance& Instance : Animated)
+	{
+		UpdateSkin(Instance);
+	}
 	if (CullRooms.Num() == 0)
 	{
 		return;

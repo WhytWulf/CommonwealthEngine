@@ -149,6 +149,13 @@ struct CEDATA_API FNifSequence
 	TArray<FNifTrack> Tracks;
 };
 
+/** How a skinned vertex follows the moving parts: up to four parts (INDEX_NONE = mesh space) and weights summing to 1. */
+struct CEDATA_API FNifSkinWeights
+{
+	int16 Parts[4] = { INDEX_NONE, INDEX_NONE, INDEX_NONE, INDEX_NONE };
+	float Weights[4] = { 0.f, 0.f, 0.f, 0.f };
+};
+
 struct CEDATA_API FNifShape
 {
 	FString Name;
@@ -161,13 +168,18 @@ struct CEDATA_API FNifShape
 	TArray<FColor> Colors;
 	TArray<uint32> Indices;
 	FNifShader Shader;
+	/**
+	 * Skinned on moving bones: one entry per vertex. Positions and normals are in mesh space at the parts' rest pose
+	 * (Part is INDEX_NONE); a vertex moves with the weighted blend of its parts' motion from that rest.
+	 */
+	TArray<FNifSkinWeights> Skin;
 };
 
 struct CEDATA_API FNifMesh
 {
 	TArray<FNifShape> Shapes;
-	/** Nodes moved by animation sequences or by jointed Havok bodies (see Physics); empty for static meshes. Skinned shapes on moving bones are split into
-	 * rigid pieces, one per part (each triangle follows its first vertex's strongest bone). */
+	/** Nodes moved by animation sequences or by jointed Havok bodies (see Physics); empty for static meshes. Skinned shapes on moving bones
+	 * carry per-vertex part weights (FNifShape::Skin); with ce.Nif.SplitSkinned they're cut into rigid pieces instead, one per part. */
 	TArray<FNifPart> Parts;
 	/** Sequences with tracks on Parts. */
 	TArray<FNifSequence> Sequences;

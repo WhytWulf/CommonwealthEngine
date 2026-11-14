@@ -45,6 +45,9 @@ namespace CEDataTest
 			uint32 Flags = 0x0E;
 			/** For BSMeshLODTriShape: the first LOD group's triangle count (the rest go in the second). */
 			int32 Lod0 = -1;
+			/** Skinned: a BSSkin::Instance block, and per vertex up to four (bone index, weight). */
+			int32 Skin = -1;
+			TArray<TArray<TPair<uint8, float>>> Weights;
 		};
 
 		int32 Shape(const FShape& S)
@@ -53,14 +56,17 @@ namespace CEDataTest
 			ObjectNet(B, S.Name);
 			AvObject(B, S.X, S.Flags);
 			for (int32 i = 0; i < 4; ++i) Put<float>(B, 0.f); // bounds
-			Put<int32>(B, -1);      // skin
+			Put<int32>(B, S.Skin);
 			Put<int32>(B, S.Shader);
 			Put<int32>(B, S.Alpha);
-			// Vertex: position (half: 8 bytes incl. w, full: 16), UV (4), normal + bitangent Y (4).
+			// Vertex: position (half: 8 bytes incl. w, full: 16), UV (4), normal + bitangent Y (4), then when skinned
+			// four half weights and four bone indices (12).
+			const bool bSkin = S.Skin >= 0;
 			const uint32 PosBytes = S.bFullPrecision ? 16 : 8;
-			const uint32 Stride = PosBytes + 8;
-			const uint64 Attributes = 0x1 | 0x2 | 0x8 | (S.bFullPrecision ? 0x400 : 0);
-			const uint64 Desc = uint64(Stride / 4) | (uint64(PosBytes / 4) << 8) | (uint64((PosBytes + 4) / 4) << 16) | (Attributes << 44);
+			const uint32 Stride = PosBytes + 8 + (bSkin ? 12 : 0);
+			const uint64 Attributes = 0x1 | 0x2 | 0x8 | (bSkin ? 0x40 : 0) | (S.bFullPrecision ? 0x400 : 0);
+			const uint64 Desc = uint64(Stride / 4) | (uint64(PosBytes / 4) << 8) | (uint64((PosBytes + 4) / 4) << 16)
+				| (bSkin ? uint64((PosBytes + 8) / 4) << 28 : 0) | (Attributes << 44);
 			Put<uint64>(B, Desc);
 			const uint32 NumTris = S.Indices.Num() / 3;
 			Put<uint32>(B, NumTris);
@@ -80,6 +86,13 @@ namespace CEDataTest
 				const FVector2f UV = S.UVs.IsValidIndex(v) ? S.UVs[v] : FVector2f::ZeroVector;
 				Put<FFloat16>(B, FFloat16(UV.X)); Put<FFloat16>(B, FFloat16(UV.Y));
 				Put<uint8>(B, 128); Put<uint8>(B, 128); Put<uint8>(B, 255); Put<uint8>(B, 128); // normal +Z
+				if (bSkin)
+				{
+					const TArray<TPair<uint8, float>> None;
+					const TArray<TPair<uint8, float>>& W = S.Weights.IsValidIndex(v) ? S.Weights[v] : None;
+					for (int32 k = 0; k < 4; ++k) Put<FFloat16>(B, FFloat16(W.IsValidIndex(k) ? W[k].Value : 0.f));
+					for (int32 k = 0; k < 4; ++k) Put<uint8>(B, W.IsValidIndex(k) ? W[k].Key : 0);
+				}
 			}
 			for (uint16 I : S.Indices) Put<uint16>(B, I);
 			if (S.Lod0 >= 0)
@@ -88,6 +101,34 @@ namespace CEDataTest
 				return AddBlock(TEXT("BSMeshLODTriShape"), MoveTemp(B));
 			}
 			return AddBlock(TEXT("BSTriShape"), MoveTemp(B));
+		}
+
+		/** BSSkin::Instance: its bones (node indices) and BSSkin::BoneData block. */
+		int32 SkinInstance(int32 Data, const TArray<int32>& Bones)
+		{
+			TArray<uint8> B;
+			Put<int32>(B, -1); // skeleton root
+			Put<int32>(B, Data);
+			Put<uint32>(B, Bones.Num());
+			for (const int32 Bone : Bones) Put<int32>(B, Bone);
+			return AddBlock(TEXT("BSSkin::Instance"), MoveTemp(B));
+		}
+
+		/** BSSkin::BoneData with identity skin-to-bone transforms (skin space = each bone's frame). */
+		int32 SkinBoneData(int32 NumBones)
+		{
+			TArray<uint8> B;
+			Put<uint32>(B, NumBones);
+			for (int32 b = 0; b < NumBones; ++b)
+			{
+				for (int32 i = 0; i < 4; ++i) Put<float>(B, 0.f); // bounding sphere
+				for (int32 i = 0; i < 3; ++i)
+					for (int32 j = 0; j < 3; ++j)
+						Put<float>(B, i == j ? 1.f : 0.f);
+				Put<float>(B, 0.f); Put<float>(B, 0.f); Put<float>(B, 0.f);
+				Put<float>(B, 1.f);
+			}
+			return AddBlock(TEXT("BSSkin::BoneData"), MoveTemp(B));
 		}
 
 		int32 LightingShader(const FString& MaterialName, int32 TextureSet, uint32 Flags2 = 0x1, uint32 Flags1 = 0x80400000, float Refraction = 0.f, int32 Controller = -1)

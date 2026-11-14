@@ -130,6 +130,11 @@ namespace
 	struct FPreparedGroup
 	{
 		int32 Part = INDEX_NONE;
+		/** The skinned shapes (FNifShape::Skin), and their weights per vertex (vertex ids are 0, 1, 2... in order). */
+		bool bSkinned = false;
+		TArray<FNifSkinWeights> Skin;
+		/** Nothing drawn: one triangle of the part's physics body so it can carry that body. */
+		bool bPlaceholder = false;
 		FMeshDescription Description;
 		/** The NIF shape behind each material slot, and whether the slot is solid. */
 		TArray<int32> Shapes;
@@ -146,7 +151,7 @@ namespace
 		bool bOk = false;
 		FString Error;
 		FNifMesh Nif;
-		/** [0] the static shapes, then one per moving part. */
+		/** [0] the static shapes, then one per moving part, then the skinned shapes. */
 		TArray<FPreparedGroup> Groups;
 		/** A tree or plant: the whole mesh sways from its base. */
 		bool bWindMesh = false;
@@ -488,9 +493,11 @@ static FName SlotName(const FSurface& Surface, int32 Shape)
 	return FName(*FString::Printf(TEXT("%s%d"), Surface.bWater ? TEXT("W") : TEXT("S"), Shape));
 }
 
-static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces, int32 Part, FPreparedGroup& Out)
+static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces, int32 Part, FPreparedGroup& Out, bool bSkinnedGroup = false)
 {
 	Out.Part = Part;
+	Out.bSkinned = bSkinnedGroup;
+	auto InGroup = [&](const FNifShape& Shape) { return Shape.Part == Part && (Shape.Skin.Num() > 0) == bSkinnedGroup; };
 	FMeshDescription& Description = Out.Description;
 	FStaticMeshAttributes Attributes(Description);
 	Attributes.Register();
@@ -507,14 +514,14 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 	FBox3f Bounds(ForceInit);
 	for (int32 s = 0; s < M.Nif.Shapes.Num(); ++s)
 	{
-		if (M.Nif.Shapes[s].Part != Part || !Surfaces.IsValidIndex(s) || !Surfaces[s].bWind) continue;
+		if (!InGroup(M.Nif.Shapes[s]) || !Surfaces.IsValidIndex(s) || !Surfaces[s].bWind) continue;
 		bAnyWind = true;
 	}
 	if (bAnyWind && M.bWindMesh)
 	{
 		for (const FNifShape& Shape : M.Nif.Shapes)
 		{
-			if (Shape.Part != Part) continue;
+			if (!InGroup(Shape)) continue;
 			for (const FVector3f& P : Shape.Positions)
 			{
 				const FVector3f U(CEWorld::ToUnrealPosition(P));
@@ -547,7 +554,7 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 	for (int32 s = 0; s < M.Nif.Shapes.Num(); ++s)
 	{
 		const FNifShape& Shape = M.Nif.Shapes[s];
-		if (Shape.Part != Part)
+		if (!InGroup(Shape))
 		{
 			continue;
 		}
@@ -630,6 +637,7 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 			}
 			Colors[Instance] = bColors ? FVector4f(FLinearColor(Shape.Colors[v])) : FVector4f(1, 1, 1, 1);
 			Instances.Add(Instance);
+			if (bSkinnedGroup) Out.Skin.Add(Shape.Skin[v]);
 		}
 		for (int32 t = 0; t + 2 < Shape.Indices.Num(); t += 3)
 		{
@@ -647,6 +655,39 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 	if (!Out.SlotCollides.Contains(true))
 	{
 		for (int32 i = 0; i < Out.SlotCollides.Num(); ++i) Out.SlotCollides[i] = Out.SlotFoliage[i];
+	}
+	// A physics part with nothing drawn of its own (its triangles are all skinned): one triangle of its body, so it
+	// has a mesh to carry the body (the component isn't drawn).
+	if (Part != INDEX_NONE && !bSkinnedGroup && Description.Triangles().Num() == 0)
+	{
+		const FHavokBody* Body = M.Nif.Physics.Bodies.FindByPredicate([Part](const FHavokBody& B) { return B.bDynamic && B.Part == Part && B.Convexes.Num() > 0; });
+		TArray<FVector3f> Points;
+		if (Body) for (const FHavokConvex& C : Body->Convexes) Points.Append(C.Vertices);
+		for (int32 a = 0; a < Points.Num() && !Out.bPlaceholder; ++a)
+		{
+			for (int32 b = a + 1; b < Points.Num() && !Out.bPlaceholder; ++b)
+			{
+				for (int32 c = b + 1; c < Points.Num() && !Out.bPlaceholder; ++c)
+				{
+					if (((Points[b] - Points[a]) ^ (Points[c] - Points[a])).SizeSquared() < 1.f) continue;
+					const FPolygonGroupID Group = Description.CreatePolygonGroup();
+					SlotNames[Group] = FName(TEXT("Body"));
+					FVertexInstanceID Tri[3];
+					const FVector3f Corners[3] = { Points[a], Points[c], Points[b] };
+					for (int32 k = 0; k < 3; ++k)
+					{
+						const FVertexID Vertex = Description.CreateVertex();
+						Positions[Vertex] = FVector3f(CEWorld::ToUnrealPosition(Corners[k]));
+						Tri[k] = Description.CreateVertexInstance(Vertex);
+						Normals[Tri[k]] = FVector3f::UpVector;
+						UVs.Set(Tri[k], 0, FVector2f::ZeroVector);
+						Colors[Tri[k]] = FVector4f(1, 1, 1, 1);
+					}
+					Description.CreateTriangle(Group, Tri);
+					Out.bPlaceholder = true;
+				}
+			}
+		}
 	}
 	if (Description.Triangles().Num() > 0)
 	{
@@ -865,6 +906,10 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 		{
 			PrepareGroup(M, P->Surfaces[i], g - 1, M.Groups[g]);
 		}
+		if (M.Nif.Parts.Num() > 0 && M.Nif.Shapes.ContainsByPredicate([](const FNifShape& S) { return S.Skin.Num() > 0; }))
+		{
+			PrepareGroup(M, P->Surfaces[i], INDEX_NONE, M.Groups.AddDefaulted_GetRef(), true);
+		}
 	});
 
 	// 5. Textures: read and decode.
@@ -1071,6 +1116,10 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 				const FName Slot = SlotName(P.Surfaces[m][s], s);
 				StaticMaterials.Add(FStaticMaterial(GetMaterial(P.Surfaces[m][s]), Slot, Slot));
 			}
+			if (G.bPlaceholder)
+			{
+				StaticMaterials.Add(FStaticMaterial(nullptr, FName(TEXT("Body")), FName(TEXT("Body"))));
+			}
 			if (Description.Triangles().Num() == 0)
 			{
 				return nullptr; // e.g. effect-only meshes
@@ -1129,10 +1178,56 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			for (int32 Part = 0; Part < M.Nif.Parts.Num(); ++Part)
 			{
 				UStaticMesh* PartMesh = M.Groups.IsValidIndex(Part + 1) ? BuildGroup(M.Groups[Part + 1]) : nullptr;
+				Model.HiddenParts.Add(M.Groups.IsValidIndex(Part + 1) && M.Groups[Part + 1].bPlaceholder);
 				Model.PartMeshes.Add(PartMesh);
 				if (PartMesh)
 				{
 					PartMeshes.Add(PartMesh);
+				}
+			}
+			// Skinned shapes: one section per material slot, vertices as the description has them (with tangents).
+			if (M.Groups.Num() > M.Nif.Parts.Num() + 1 && M.Groups.Last().bSkinned)
+			{
+				FPreparedGroup& G = M.Groups.Last();
+				Stats.Shapes += G.Counts.Shapes;
+				const FMeshDescription& D = G.Description;
+				FStaticMeshConstAttributes A(D);
+				const TVertexAttributesConstRef<FVector3f> Positions = A.GetVertexPositions();
+				const TVertexInstanceAttributesConstRef<FVector3f> Normals = A.GetVertexInstanceNormals();
+				const TVertexInstanceAttributesConstRef<FVector3f> Tangents = A.GetVertexInstanceTangents();
+				const TVertexInstanceAttributesConstRef<float> Signs = A.GetVertexInstanceBinormalSigns();
+				const TVertexInstanceAttributesConstRef<FVector2f> UVs = A.GetVertexInstanceUVs();
+				const TVertexInstanceAttributesConstRef<FVector4f> Colors = A.GetVertexInstanceColors();
+				int32 Slot = 0;
+				for (const FPolygonGroupID Group : D.PolygonGroups().GetElementIDs())
+				{
+					const int32 s = G.Shapes.IsValidIndex(Slot) ? G.Shapes[Slot] : INDEX_NONE;
+					++Slot;
+					if (s == INDEX_NONE) continue;
+					FCESkinnedSection& Section = Model.Skinned.AddDefaulted_GetRef();
+					Section.Material = GetMaterial(P.Surfaces[m][s]);
+					if (Section.Material) SkinnedMaterials.AddUnique(Section.Material);
+					TMap<FVertexInstanceID, int32> Local;
+					for (const FTriangleID Triangle : D.GetPolygonGroupTriangles(Group))
+					{
+						for (const FVertexInstanceID Instance : D.GetTriangleVertexInstances(Triangle))
+						{
+							int32* Found = Local.Find(Instance);
+							if (!Found)
+							{
+								const FVertexID Vertex = D.GetVertexInstanceVertex(Instance);
+								Found = &Local.Add(Instance, Section.Positions.Num());
+								Section.Positions.Add(Positions[Vertex]);
+								Section.Normals.Add(Normals[Instance]);
+								Section.Tangents.Add(FVector4f(Tangents[Instance], Signs[Instance]));
+								Section.UVs.Add(UVs.Get(Instance, 0));
+								Section.Colors.Add(FLinearColor(Colors[Instance]).ToFColor(false));
+								Section.Skin.Add(G.Skin.IsValidIndex(Vertex.GetValue()) ? G.Skin[Vertex.GetValue()] : FNifSkinWeights());
+							}
+							Section.Triangles.Add(*Found);
+						}
+					}
+					if (Section.Triangles.Num() == 0) Model.Skinned.Pop();
 				}
 			}
 			Animated.Add(M.Path, MoveTemp(ModelPtr));

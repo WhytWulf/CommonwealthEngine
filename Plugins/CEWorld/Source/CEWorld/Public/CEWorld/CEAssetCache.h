@@ -64,10 +64,30 @@ struct CEWORLD_API FCEAssetLoadStats
  * surfaces (BSEffectShaderProperty / .bgem) use unlit base materials whose
  * brightness is relative to the current exposure.
  */
+/**
+ * Triangles skinned to moving parts (one material), deformed on the CPU: Unreal space (cm, mesh frame) at the parts'
+ * rest pose, with each vertex's part weights (FNifShape::Skin).
+ */
+struct FCESkinnedSection
+{
+	UMaterialInterface* Material = nullptr;
+	TArray<FVector3f> Positions;
+	TArray<FVector3f> Normals;
+	/** Tangent X, and in W the sign of the bitangent. */
+	TArray<FVector4f> Tangents;
+	TArray<FVector2f> UVs;
+	TArray<FColor> Colors;
+	TArray<int32> Triangles;
+	TArray<FNifSkinWeights> Skin;
+};
+
 /** Moving parts of a mesh (FNifMesh::Parts) with a mesh per part (null where a part has nothing drawable). */
 struct FCEAnimatedModel
 {
 	TArray<FNifPart> Parts;
+	/** Parts whose mesh only carries a physics body (all they move is skin): not drawn. */
+	TArray<bool> HiddenParts;
+	TArray<FCESkinnedSection> Skinned;
 	TArray<FNifSequence> Sequences;
 	TArray<UStaticMesh*> PartMeshes;
 	/** Havok bodies and joints; shapes and frames are in part frames (see FNifMesh::Physics). */
@@ -213,6 +233,9 @@ private:
 	/** Keeps the part meshes in Animated alive. */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMesh>> PartMeshes;
+	/** And the skinned sections' materials. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMaterialInterface>> SkinnedMaterials;
 	/** Held by pointer: cell actors keep pointers to models and their sequences, and the map moves its elements as it grows. */
 	TMap<FString, TUniquePtr<FCEAnimatedModel>> Animated;
 

@@ -262,6 +262,11 @@ private:
 		TArray<class UPhysicsConstraintComponent*> Joints;
 		/** The model's parts with this reference's saved ragdoll pose (XRGD) as their rest; empty = the model's own. */
 		TArray<struct FNifPart> PosedParts;
+		/** The model's skinned shapes (FCEAnimatedModel::Skinned), bent by the parts on the CPU. */
+		class UProceduralMeshComponent* Skin = nullptr;
+		/** Per part: from its rest frame back to mesh space (where the skin's vertices are), and the last skinning matrix. */
+		TArray<FMatrix44f> SkinRestInverse;
+		TArray<FMatrix44f> SkinMatrices;
 		/** A part's frame in mesh space: the model's, or this reference's posed one. */
 		struct FNifTransform PartToMesh(int32 Part, const struct FNifSequence* Sequence, float At) const;
 	};
@@ -286,6 +291,8 @@ private:
 	/** Starts or reverses the open/close animation. */
 	void ToggleAnimated(FAnimatedInstance& Instance);
 	void PoseAnimated(FAnimatedInstance& Instance) const;
+	/** Bends the skin to the parts' current places (nothing to do while they're still). */
+	void UpdateSkin(FAnimatedInstance& Instance) const;
 	/** Once the parts are registered: a physics joint per Havok constraint; parts left without one stop simulating. */
 	void StartPhysics(FAnimatedInstance& Instance);
 	void TickAnimated(float DeltaSeconds);
