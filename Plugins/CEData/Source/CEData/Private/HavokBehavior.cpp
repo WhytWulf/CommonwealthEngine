@@ -17,9 +17,11 @@ namespace
 	// hkbBehaviorGraph.
 	constexpr int32 GraphRoot = 192, GraphData = 200;
 	// hkbBehaviorGraphData / hkbBehaviorGraphStringData / hkbVariableValueSet.
+	// hkbVariableInfo: role (int16), role flags (int16), type (int8), 6 bytes.
+	constexpr int32 VariableInfoSize = 6;
 	constexpr int32 DataVariableInfos = 32, DataInitialValues = 96, DataStrings = 104;
 	constexpr int32 StringsEvents = 16, StringsVariables = 48, StringsCharacterProperties = 64;
-	constexpr int32 ValueSetWords = 16;
+	constexpr int32 ValueSetWords = 16, ValueSetVariants = 48;
 	// hkbStateMachine.
 	constexpr int32 MachineStartState = 168, MachineSelfTransitionMode = 199, MachineStates = 208, MachineWildcards = 224;
 	// hkbStateMachineStateInfo.
@@ -59,7 +61,7 @@ namespace
 	constexpr int32 ConditionText = 16;
 	// hkbCharacterData / hkbCharacterStringData.
 	constexpr int32 CharacterStrings = 176, CharacterPropertyNames = 80, CharacterName = 160, CharacterRig = 168;
-	constexpr int32 CharacterBehavior = 184;
+	constexpr int32 CharacterBehavior = 184, CharacterPropertyInfos = 112, CharacterPropertyValues = 144;
 	// hkbProjectData / hkbProjectStringData.
 	constexpr int32 ProjectStrings = 32, ProjectCharacters = 48;
 
@@ -357,7 +359,7 @@ bool CEData::ReadHavokBehavior(TConstArrayView<uint8> Packfile, FHavokBehaviorGr
 	Out.CharacterProperties = R.Strings(Strings + StringsCharacterProperties);
 	int32 NumInfos = 0;
 	const int32 Infos = P.ArrayData(Data + DataVariableInfos, NumInfos, 1 << 16);
-	for (int32 i = 0; i < Out.Variables.Num(); ++i) Out.VariableTypes.Add(Infos != INDEX_NONE && i < NumInfos ? P.Get<uint8>(Infos + i * 8 + 4) : 4);
+	for (int32 i = 0; i < Out.Variables.Num(); ++i) Out.VariableTypes.Add(Infos != INDEX_NONE && i < NumInfos ? P.Get<uint8>(Infos + i * VariableInfoSize + 4) : 4);
 	const int32 Values = P.Pointer(Data + DataInitialValues);
 	int32 NumWords = 0;
 	const int32 Words = Values != INDEX_NONE ? P.ArrayData(Values + ValueSetWords, NumWords, 1 << 16) : INDEX_NONE;
@@ -418,6 +420,23 @@ bool CEData::ReadHavokCharacter(TConstArrayView<uint8> Packfile, FHavokCharacter
 	int32 Num = 0;
 	const int32 At = P.ArrayData(Strings + CharacterPropertyNames, Num);
 	for (int32 i = 0; At != INDEX_NONE && i < Num; ++i) Out.CharacterProperties.Add(P.String(At + i * 8));
+	// Pointer-typed properties' values index the value set's variants; the bone weight ones are hkbBoneWeightArrays.
+	int32 NumInfos = 0, NumWords = 0, NumVariants = 0;
+	const int32 Infos = P.ArrayData(Characters[0] + CharacterPropertyInfos, NumInfos);
+	const int32 Values = P.Pointer(Characters[0] + CharacterPropertyValues);
+	const int32 Words = Values != INDEX_NONE ? P.ArrayData(Values + ValueSetWords, NumWords) : INDEX_NONE;
+	const int32 Variants = Values != INDEX_NONE ? P.ArrayData(Values + ValueSetVariants, NumVariants) : INDEX_NONE;
+	for (int32 i = 0; Infos != INDEX_NONE && Words != INDEX_NONE && Variants != INDEX_NONE && i < Out.CharacterProperties.Num() && i < NumInfos && i < NumWords; ++i)
+	{
+		if (P.Get<uint8>(Infos + i * VariableInfoSize + 4) != 5) continue;
+		const int32 Variant = P.Get<int32>(Words + i * 4);
+		const int32 Array = Variant >= 0 && Variant < NumVariants ? P.Pointer(Variants + Variant * 8) : INDEX_NONE;
+		if (Array == INDEX_NONE || P.Class(Array) != TEXT("hkbBoneWeightArray")) continue;
+		int32 NumWeights = 0;
+		const int32 Weights = P.ArrayData(Array + BoneWeightsArray, NumWeights, 1024);
+		TArray<float>& Weighted = Out.PropertyBoneWeights.Add(Out.CharacterProperties[i]);
+		for (int32 b = 0; Weights != INDEX_NONE && b < NumWeights; ++b) Weighted.Add(P.Get<float>(Weights + b * 4));
+	}
 	return true;
 }
 

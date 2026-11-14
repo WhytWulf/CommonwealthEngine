@@ -327,6 +327,13 @@ bool FCEHavokBehaviorRealTest::RunTest(const FString&)
 		TestEqual(TEXT("character's root behaviour"), Character.BehaviorFilename, FString(TEXT("Behaviors\\RaiderRootBehavior.hkx")));
 		TestEqual(TEXT("character's rig"), Character.RigName, FString(TEXT("CharacterAssets\\skeleton.HKT")));
 		TestTrue(TEXT("character properties"), Character.CharacterProperties.Contains(TEXT("UpperBodyOnly")));
+		const TArray<float>* Upper = Character.PropertyBoneWeights.Find(TEXT("UpperBodyOnly"));
+		if (TestNotNull(TEXT("upper body bone weights"), Upper))
+		{
+			float Sum = 0.f;
+			for (const float W : *Upper) Sum += W;
+			TestTrue(FString::Printf(TEXT("upper body weights some bones (%d bones, sum %.1f)"), Upper->Num(), Sum), Upper->Num() > 40 && Sum > 5.f && Sum < Upper->Num());
+		}
 	}
 	FHavokBehaviorGraph Root;
 	if (TestTrue(TEXT("root behaviour read"), Read(*Archive, TEXT("meshes/actors/character/behaviors/raiderrootbehavior.hkx"), Bytes))
@@ -337,6 +344,8 @@ bool FCEHavokBehaviorRealTest::RunTest(const FString&)
 		TestEqual(TEXT("first event"), Root.Events[0], FString(TEXT("moveStart")));
 		TestEqual(TEXT("first variable"), Root.Variables[0], FString(TEXT("fSpeedWalk")));
 		TestEqual(TEXT("fSpeedWalk is a float"), Root.VariableTypes[0], uint8(4));
+		const int32 State = Root.Variables.IndexOfByKey(TEXT("iState"));
+		if (TestTrue(TEXT("iState variable"), State != INDEX_NONE)) TestEqual(TEXT("iState is an int32"), Root.VariableTypes[State], uint8(3));
 		const FHkbNode& Top = Root.Nodes[Root.Root];
 		TestEqual(TEXT("root is a state machine"), Top.Type, EHkbNodeType::StateMachine);
 		TestEqual(TEXT("root name"), Top.Name, FString(TEXT("RootBehavior")));

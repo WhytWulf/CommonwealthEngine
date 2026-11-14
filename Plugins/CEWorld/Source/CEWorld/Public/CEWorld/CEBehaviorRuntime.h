@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CEData/HavokBehavior.h"
+
+struct FCEAnimClip;
+
+/**
+ * What a behaviour graph puts on the skeleton this frame: a small tree of clips (at a time), blends and layers. Node 0..N
+ * in Nodes, each node's inputs a contiguous run of Inputs. Bone weights are per bone of the behaviour's skeleton
+ * (HavokBones), empty for "every bone fully".
+ */
+struct CEWORLD_API FCEBehaviorPose
+{
+	enum class EKind : uint8
+	{
+		RefPose,
+		Clip,
+		/** Inputs blended by weight, per bone (bone weights scale each input's weight on that bone; normalised). */
+		Blend,
+		/** The first input, then each further input laid over it by weight times its bone weights. */
+		Layers,
+	};
+	struct FNode
+	{
+		EKind Kind = EKind::RefPose;
+		TSharedPtr<const FCEAnimClip> Clip;
+		float Time = 0.f;
+		int32 FirstInput = 0;
+		int32 NumInputs = 0;
+	};
+	struct FInput
+	{
+		int32 Node = INDEX_NONE;
+		float Weight = 1.f;
+		/** Index into BoneWeights, or INDEX_NONE for all bones. */
+		int32 BoneWeights = INDEX_NONE;
+	};
+	TArray<FNode> Nodes;
+	TArray<FInput> Inputs;
+	TArray<TArray<float>> BoneWeights;
+	int32 Root = INDEX_NONE;
+
+	/** Clips in the pose with their overall weight (for tests and debugging). */
+	TArray<TPair<FString, float>> Leaves() const;
+};
+
+/**
+ * Runs the game's behaviour graphs for one actor: state machines that change state on events, blenders driven by
+ * variables (speed, direction, turn), selectors, layers, references to further behaviour files, and the root graph's
+ * swap generator running the subgraph the actor's race picks (by role and keywords). The game side sets variables and
+ * sends events; clips' triggers (footsteps, sounds, "next clip") are sent back into the graph and reported out.
+ */
+class CEWORLD_API FCEBehaviorRuntime
+{
+public:
+	struct FHooks
+	{
+		/** A behaviour file by data path ("meshes/actors/character/behaviors/mtbehavior.hkx"); null if missing. */
+		TFunction<TSharedPtr<const FHavokBehaviorGraph>(const FString& DataPath)> LoadGraph;
+		/** A clip as a graph names it ("Animations\\\\MT\\\\Neutral\\\\WalkForward.hkt"); the owner resolves folders. Null if missing. */
+		TFunction<TSharedPtr<const FCEAnimClip>(const FString& ClipName)> LoadClip;
+	};
+
+	/** Starts the root behaviour (data path); ProjectFolder is the folder its relative paths start in ("meshes/actors/character/"). */
+	bool Init(const FString& RootGraph, const FString& ProjectFolder, FHooks InHooks, FString& OutError);
+	bool IsValid() const { return Graphs.Num() > 0; }
+	/** The character's bone weight properties (FHavokCharacter::PropertyBoneWeights), for children bound to them. */
+	void SetCharacterBoneWeights(TMap<FString, TArray<float>> Weights) { CharacterBoneWeights = MoveTemp(Weights); }
+	/** The behaviour the root's swap generator runs (data path; empty for none). Restarts it when it changes. */
+	void SetSwapGraph(const FString& DataPath);
+
+	void SetFloat(FName Variable, float Value) { Values.Add(Variable, Value); }
+	void SetInt(FName Variable, int32 Value) { Values.Add(Variable, double(Value)); }
+	void SetBool(FName Variable, bool bValue) { Values.Add(Variable, bValue ? 1.0 : 0.0); }
+	double Get(FName Variable) const { const double* V = Values.Find(Variable); return V ? *V : 0.0; }
+
+	/** Queues an event for the next Update. */
+	void SendEvent(FName Event) { Queue.Add(Event); }
+	/** Handles queued events (and the ones they cause), then advances time. */
+	void Update(float DeltaSeconds);
+	void BuildPose(FCEBehaviorPose& Out) const;
+	/** Events the graph raised since the last call (clip triggers, state notifications), in order. */
+	TArray<FName> TakeEmitted() { return MoveTemp(Emitted); }
+	/** Active state path, e.g. "RootBehavior/RaiderRoot > MTRoot_SM/Locomotion > ...", for logs. */
+	FString DescribeActive() const;
+
+private:
+	struct FNodeState
+	{
+		bool bActive = false;
+		// Clips.
+		float Time = 0.f;
+		TSharedPtr<const FCEAnimClip> Clip;
+		bool bClipLoaded = false;
+		// State machines: index in the node's States, and the state being blended out.
+		int32 State = INDEX_NONE;
+		int32 FromState = INDEX_NONE;
+		float BlendTime = 0.f, BlendLeft = 0.f;
+		// Selectors.
+		int32 Selected = INDEX_NONE;
+		// Layers: current weight and target (on/off).
+		TArray<float> LayerWeight;
+		TArray<bool> LayerOn;
+		// A cyclic blend's parameter for its blender.
+		bool bParameterOverride = false;
+		float Parameter = 0.f;
+		// Behaviour references and the swap generator: the graph they run.
+		int32 Graph = INDEX_NONE;
+	};
+	struct FGraph
+	{
+		TSharedPtr<const FHavokBehaviorGraph> Data;
+		TArray<FNodeState> States;
+		TArray<FName> Events;
+		TArray<FName> Variables;
+		TMap<FName, int32> EventIndex;
+	};
+	struct FRef { int32 Graph; int32 Node; };
+
+	FHooks Hooks;
+	FString Project;
+	TArray<FGraph> Graphs;
+	TMap<FString, int32> GraphByReference;
+	int32 SwapGraph = INDEX_NONE;
+	FString SwapPath;
+	TMap<FName, double> Values;
+	TMap<FString, TArray<float>> CharacterBoneWeights;
+	/** A child's bone weights: its own, or the character property it's bound to. */
+	const TArray<float>* ChildBoneWeights(FRef R, const FHkbChild& Child) const;
+	TArray<FName> Queue;
+	TArray<FName> Emitted;
+
+	int32 AddGraph(const FString& DataPath);
+	const FHkbNode& Node(FRef R) const { return Graphs[R.Graph].Data->Nodes[R.Node]; }
+	FNodeState& State(FRef R) { return Graphs[R.Graph].States[R.Node]; }
+	const FNodeState& State(FRef R) const { return Graphs[R.Graph].States[R.Node]; }
+	float Bound(FRef R, const TArray<FHkbBinding>& Bindings, const TCHAR* Member, float Default) const;
+	bool Condition(const FString& Text) const;
+	FName EventName(int32 Graph, int32 Event) const;
+	void Raise(int32 Graph, int32 Event);
+	float Duration(FRef R);
+	void ChildWeights(FRef R, TArray<float>& Out) const;
+
+	void Activate(FRef R);
+	void Deactivate(FRef R);
+	/** Children a node runs now (generators). */
+	void Active(FRef R, TArray<FRef>& Out) const;
+	bool HandleEvent(FRef R, FName Event);
+	void Advance(FRef R, float DeltaSeconds);
+	int32 Build(FRef R, FCEBehaviorPose& Out) const;
+	void Describe(FRef R, FString& Out) const;
+};

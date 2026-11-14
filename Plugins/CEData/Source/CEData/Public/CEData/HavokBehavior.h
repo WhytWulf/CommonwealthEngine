@@ -170,6 +170,8 @@ struct CEDATA_API FHavokCharacter
 	FString RigName;
 	FString BehaviorFilename;
 	TArray<FString> CharacterProperties;
+	/** Bone weight properties (e.g. "UpperBodyOnly"): a weight per skeleton bone (bones past the end: 0), which graphs bind layers and blends to. */
+	TMap<FString, TArray<float>> PropertyBoneWeights;
 };
 
 namespace CEData

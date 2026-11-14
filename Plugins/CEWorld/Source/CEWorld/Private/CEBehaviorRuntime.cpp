@@ -1,0 +1,688 @@
+// SPDX-License-Identifier: MIT
+#include "CEWorld/CEBehaviorRuntime.h"
+#include "CEWorld/CEAnimInstance.h"
+
+namespace
+{
+	// hkbStateMachineTransitionInfo flags.
+	constexpr int16 TransitionDisabled = 32, TransitionAllowSelfFromAny = 512, TransitionToNestedValid = 8192;
+	// hkbBlenderGenerator flags.
+	constexpr int16 BlendSync = 1, BlendParametric = 16, BlendCyclic = 32;
+	constexpr int32 MaxDepth = 64;
+	constexpr int32 MaxEventsPerUpdate = 256;
+
+	FString NormalisePath(FString Path)
+	{
+		Path.ReplaceInline(TEXT("\\"), TEXT("/"));
+		Path.ToLowerInline();
+		FPaths::CollapseRelativeDirectories(Path);
+		return Path;
+	}
+}
+
+TArray<TPair<FString, float>> FCEBehaviorPose::Leaves() const
+{
+	TArray<TPair<FString, float>> Out;
+	TFunction<void(int32, float)> Visit = [&](int32 Index, float Weight)
+	{
+		if (!Nodes.IsValidIndex(Index) || Weight <= 0.f) return;
+		const FNode& N = Nodes[Index];
+		if (N.Kind == EKind::Clip)
+		{
+			Out.Emplace(N.Clip ? N.Clip->Path : FString(TEXT("(missing)")), Weight);
+			return;
+		}
+		float Total = 0.f;
+		for (int32 i = 0; i < N.NumInputs; ++i) Total += Inputs[N.FirstInput + i].Weight;
+		for (int32 i = 0; i < N.NumInputs; ++i)
+		{
+			const FInput& In = Inputs[N.FirstInput + i];
+			Visit(In.Node, N.Kind == EKind::Blend && Total > 0.f ? Weight * In.Weight / Total : Weight * In.Weight);
+		}
+	};
+	Visit(Root, 1.f);
+	return Out;
+}
+
+bool FCEBehaviorRuntime::Init(const FString& RootGraph, const FString& ProjectFolder, FHooks InHooks, FString& OutError)
+{
+	Hooks = MoveTemp(InHooks);
+	Project = NormalisePath(ProjectFolder);
+	if (!Project.EndsWith(TEXT("/"))) Project += TEXT("/");
+	Graphs.Reset();
+	GraphByReference.Reset();
+	SwapGraph = INDEX_NONE;
+	SwapPath.Reset();
+	Queue.Reset();
+	Emitted.Reset();
+	if (AddGraph(NormalisePath(RootGraph)) != 0)
+	{
+		OutError = FString::Printf(TEXT("root behaviour %s not found"), *RootGraph);
+		Graphs.Reset();
+		return false;
+	}
+	Activate({ 0, Graphs[0].Data->Root });
+	return true;
+}
+
+int32 FCEBehaviorRuntime::AddGraph(const FString& DataPath)
+{
+	if (const int32* Found = GraphByReference.Find(DataPath)) return *Found;
+	const TSharedPtr<const FHavokBehaviorGraph> Data = Hooks.LoadGraph ? Hooks.LoadGraph(DataPath) : nullptr;
+	if (!Data || !Data->Nodes.IsValidIndex(Data->Root)) return INDEX_NONE;
+	const int32 Index = Graphs.AddDefaulted();
+	FGraph& G = Graphs[Index];
+	G.Data = Data;
+	G.States.SetNum(Data->Nodes.Num());
+	for (int32 i = 0; i < Data->Events.Num(); ++i)
+	{
+		G.Events.Add(FName(*Data->Events[i]));
+		G.EventIndex.Add(G.Events.Last(), i);
+	}
+	for (int32 i = 0; i < Data->Variables.Num(); ++i)
+	{
+		const FName Name(*Data->Variables[i]);
+		G.Variables.Add(Name);
+		if (!Values.Contains(Name))
+		{
+			const bool bFloat = Data->VariableTypes.IsValidIndex(i) && Data->VariableTypes[i] == 4;
+			Values.Add(Name, bFloat ? double(Data->InitialFloat(i)) : double(Data->VariableInitialValues.IsValidIndex(i) ? Data->VariableInitialValues[i] : 0));
+		}
+	}
+	GraphByReference.Add(DataPath, Index);
+	return Index;
+}
+
+void FCEBehaviorRuntime::SetSwapGraph(const FString& DataPath)
+{
+	const FString Path = DataPath.IsEmpty() ? FString() : NormalisePath(DataPath);
+	if (Path == SwapPath) return;
+	SwapPath = Path;
+	SwapGraph = Path.IsEmpty() ? INDEX_NONE : AddGraph(Path);
+	if (SwapGraph != INDEX_NONE) Activate({ SwapGraph, Graphs[SwapGraph].Data->Root });
+}
+
+float FCEBehaviorRuntime::Bound(FRef R, const TArray<FHkbBinding>& Bindings, const TCHAR* Member, float Default) const
+{
+	for (const FHkbBinding& B : Bindings)
+	{
+		if (B.bCharacterProperty || B.MemberPath != Member || !Graphs[R.Graph].Variables.IsValidIndex(B.Variable)) continue;
+		if (const double* V = Values.Find(Graphs[R.Graph].Variables[B.Variable])) return float(*V);
+	}
+	return Default;
+}
+
+bool FCEBehaviorRuntime::Condition(const FString& Text) const
+{
+	FString T = Text.TrimStartAndEnd();
+	if (T.IsEmpty()) return true;
+	auto Value = [&](FString S)
+	{
+		S = S.TrimStartAndEnd();
+		if (S.Equals(TEXT("true"), ESearchCase::IgnoreCase)) return 1.0;
+		if (S.Equals(TEXT("false"), ESearchCase::IgnoreCase)) return 0.0;
+		if (S.IsNumeric()) return FCString::Atod(*S);
+		return Get(FName(*S));
+	};
+	for (const TCHAR* Op : { TEXT("=="), TEXT("!="), TEXT(">="), TEXT("<="), TEXT(">"), TEXT("<") })
+	{
+		FString Left, Right;
+		if (!T.Split(Op, &Left, &Right)) continue;
+		const double A = Value(Left), B = Value(Right);
+		const FString O(Op);
+		if (O == TEXT("==")) return FMath::IsNearlyEqual(A, B);
+		if (O == TEXT("!=")) return !FMath::IsNearlyEqual(A, B);
+		if (O == TEXT(">=")) return A >= B;
+		if (O == TEXT("<=")) return A <= B;
+		if (O == TEXT(">")) return A > B;
+		return A < B;
+	}
+	if (T.StartsWith(TEXT("!"))) return Value(T.Mid(1)) == 0.0;
+	// Anything more elaborate (several clauses): don't block the transition.
+	if (T.Contains(TEXT(" "))) return true;
+	return Value(T) != 0.0;
+}
+
+const TArray<float>* FCEBehaviorRuntime::ChildBoneWeights(FRef R, const FHkbChild& Child) const
+{
+	for (const FHkbBinding& B : Child.Bindings)
+	{
+		if (!B.bCharacterProperty || B.MemberPath != TEXT("boneWeights")) continue;
+		const TArray<FString>& Properties = Graphs[R.Graph].Data->CharacterProperties;
+		if (const TArray<float>* W = Properties.IsValidIndex(B.Variable) ? CharacterBoneWeights.Find(Properties[B.Variable]) : nullptr) return W;
+	}
+	return &Child.BoneWeights;
+}
+
+FName FCEBehaviorRuntime::EventName(int32 Graph, int32 Event) const
+{
+	return Graphs[Graph].Events.IsValidIndex(Event) ? Graphs[Graph].Events[Event] : NAME_None;
+}
+
+void FCEBehaviorRuntime::Raise(int32 Graph, int32 Event)
+{
+	const FName Name = EventName(Graph, Event);
+	if (Name.IsNone()) return;
+	Queue.Add(Name);
+	Emitted.Add(Name);
+}
+
+float FCEBehaviorRuntime::Duration(FRef R)
+{
+	const FHkbNode& N = Node(R);
+	FNodeState& S = State(R);
+	switch (N.Type)
+	{
+	case EHkbNodeType::Clip:
+	{
+		if (!S.bClipLoaded)
+		{
+			S.Clip = Hooks.LoadClip ? Hooks.LoadClip(N.Animation) : nullptr;
+			S.bClipLoaded = true;
+		}
+		const float Length = S.Clip ? FMath::Max(0.f, S.Clip->Duration - N.CropStart - N.CropEnd) : 0.f;
+		const float Speed = FMath::Abs(Bound(R, N.Bindings, TEXT("playbackSpeed"), N.PlaybackSpeed));
+		return Speed > KINDA_SMALL_NUMBER ? Length / Speed : 0.f;
+	}
+	case EHkbNodeType::Blender:
+	{
+		TArray<float> W;
+		ChildWeights(R, W);
+		float Total = 0.f, Sum = 0.f;
+		for (int32 i = 0; i < W.Num(); ++i)
+		{
+			if (W[i] <= 0.f || N.Children[i].Generator == INDEX_NONE) continue;
+			Sum += W[i] * Duration({ R.Graph, N.Children[i].Generator });
+			Total += W[i];
+		}
+		return Total > 0.f ? Sum / Total : 0.f;
+	}
+	default:
+	{
+		TArray<FRef> Children;
+		Active(R, Children);
+		return Children.Num() ? Duration(Children[0]) : 0.f;
+	}
+	}
+}
+
+void FCEBehaviorRuntime::ChildWeights(FRef R, TArray<float>& Out) const
+{
+	const FHkbNode& N = Node(R);
+	const FNodeState& S = State(R);
+	Out.Init(0.f, N.Children.Num());
+	if (N.Children.Num() == 0) return;
+	if (!(N.BlenderFlags & BlendParametric))
+	{
+		for (int32 i = 0; i < N.Children.Num(); ++i) Out[i] = FMath::Max(0.f, Bound(R, N.Children[i].Bindings, TEXT("weight"), N.Children[i].Weight));
+		return;
+	}
+	// Parametric: each child's weight is its position on the blend parameter's axis; the two around the parameter mix.
+	float P = S.bParameterOverride ? S.Parameter : Bound(R, N.Bindings, TEXT("blendParameter"), N.BlendParameter);
+	TArray<int32> Order;
+	for (int32 i = 0; i < N.Children.Num(); ++i) Order.Add(i);
+	Order.Sort([&](int32 A, int32 B) { return N.Children[A].Weight < N.Children[B].Weight; });
+	auto Pos = [&](int32 k) { return N.Children[Order[k]].Weight; };
+	const int32 Last = Order.Num() - 1;
+	if (N.BlenderFlags & BlendCyclic)
+	{
+		const float Min = N.MinCyclicBlendParameter, Range = N.MaxCyclicBlendParameter - N.MinCyclicBlendParameter;
+		if (Range > KINDA_SMALL_NUMBER)
+		{
+			P = Min + FMath::Fmod(FMath::Fmod(P - Min, Range) + Range, Range);
+			// Between the last child and the first one round the cycle.
+			if (P >= Pos(Last) || P < Pos(0))
+			{
+				const float From = Pos(Last), To = Pos(0) + Range;
+				const float Q = P < Pos(0) ? P + Range : P;
+				const float A = To - From > KINDA_SMALL_NUMBER ? (Q - From) / (To - From) : 0.f;
+				Out[Order[Last]] += 1.f - A;
+				Out[Order[0]] += A;
+				return;
+			}
+		}
+	}
+	if (P <= Pos(0)) { Out[Order[0]] = 1.f; return; }
+	if (P >= Pos(Last)) { Out[Order[Last]] = 1.f; return; }
+	for (int32 k = 0; k < Last; ++k)
+	{
+		if (P >= Pos(k) && P <= Pos(k + 1))
+		{
+			const float Span = Pos(k + 1) - Pos(k);
+			const float A = Span > KINDA_SMALL_NUMBER ? (P - Pos(k)) / Span : 0.f;
+			Out[Order[k]] += 1.f - A;
+			Out[Order[k + 1]] += A;
+			return;
+		}
+	}
+}
+
+void FCEBehaviorRuntime::Active(FRef R, TArray<FRef>& Out) const
+{
+	const FHkbNode& N = Node(R);
+	const FNodeState& S = State(R);
+	auto Add = [&](int32 Generator) { if (Generator != INDEX_NONE) Out.Add({ R.Graph, Generator }); };
+	switch (N.Type)
+	{
+	case EHkbNodeType::StateMachine:
+		if (N.States.IsValidIndex(S.State)) Add(N.States[S.State].Generator);
+		if (N.States.IsValidIndex(S.FromState) && S.FromState != S.State) Add(N.States[S.FromState].Generator);
+		break;
+	case EHkbNodeType::Blender:
+	{
+		TArray<float> W;
+		ChildWeights(R, W);
+		for (int32 i = 0; i < N.Children.Num(); ++i) if (W[i] > 0.f) Add(N.Children[i].Generator);
+		break;
+	}
+	case EHkbNodeType::Selector:
+		if (N.Children.IsValidIndex(S.Selected)) Add(N.Children[S.Selected].Generator);
+		break;
+	case EHkbNodeType::Layers:
+		for (int32 i = 0; i < N.Children.Num(); ++i) if (S.LayerWeight.IsValidIndex(i) && (S.LayerWeight[i] > 0.f || S.LayerOn[i])) Add(N.Children[i].Generator);
+		break;
+	case EHkbNodeType::BoneSwitch:
+		Add(N.Child);
+		for (const FHkbChild& C : N.Children) Add(C.Generator);
+		break;
+	case EHkbNodeType::BehaviorReference:
+		if (Graphs.IsValidIndex(S.Graph)) Out.Add({ S.Graph, Graphs[S.Graph].Data->Root });
+		break;
+	case EHkbNodeType::Passthrough:
+		if (N.Child == INDEX_NONE && N.Class == TEXT("BSBehaviorGraphSwapGenerator"))
+		{
+			if (Graphs.IsValidIndex(SwapGraph)) Out.Add({ SwapGraph, Graphs[SwapGraph].Data->Root });
+		}
+		else Add(N.Child);
+		break;
+	case EHkbNodeType::ModifierGenerator:
+	case EHkbNodeType::CyclicBlend:
+		Add(N.Child);
+		break;
+	default:
+		break;
+	}
+}
+
+void FCEBehaviorRuntime::Activate(FRef R)
+{
+	static thread_local int32 Depth = 0;
+	if (Depth > MaxDepth) return;
+	TGuardValue<int32> Guard(Depth, Depth + 1);
+	const FHkbNode& N = Node(R);
+	FNodeState& S = State(R);
+	S.bActive = true;
+	switch (N.Type)
+	{
+	case EHkbNodeType::Clip:
+		Duration(R); // loads the clip
+		S.Time = N.StartTime;
+		return;
+	case EHkbNodeType::StateMachine:
+	{
+		const int32 Start = FMath::RoundToInt(Bound(R, N.Bindings, TEXT("startStateId"), float(N.StartState)));
+		S.State = N.States.IndexOfByPredicate([&](const FHkbState& St) { return St.Id == Start; });
+		if (S.State == INDEX_NONE && N.States.Num()) S.State = 0;
+		S.FromState = INDEX_NONE;
+		S.BlendLeft = 0.f;
+		if (N.States.IsValidIndex(S.State))
+		{
+			for (const int32 E : N.States[S.State].EnterEvents) Raise(R.Graph, E);
+			if (N.States[S.State].Generator != INDEX_NONE) Activate({ R.Graph, N.States[S.State].Generator });
+		}
+		return;
+	}
+	case EHkbNodeType::Selector:
+		S.Selected = FMath::RoundToInt(Bound(R, N.Bindings, TEXT("selectedGeneratorIndex"), float(N.SelectedIndex)));
+		break;
+	case EHkbNodeType::Layers:
+		S.LayerWeight.SetNum(N.Children.Num());
+		S.LayerOn.SetNum(N.Children.Num());
+		for (int32 i = 0; i < N.Children.Num(); ++i)
+		{
+			S.LayerOn[i] = N.Children[i].bOnByDefault || N.Children[i].OnEvent == INDEX_NONE;
+			S.LayerWeight[i] = S.LayerOn[i] ? 1.f : 0.f;
+		}
+		break;
+	case EHkbNodeType::BehaviorReference:
+		if (S.Graph == INDEX_NONE) S.Graph = AddGraph(NormalisePath(Project + N.BehaviorName));
+		break;
+	default:
+		break;
+	}
+	TArray<FRef> Children;
+	Active(R, Children);
+	for (const FRef C : Children) Activate(C);
+}
+
+void FCEBehaviorRuntime::Deactivate(FRef R)
+{
+	static thread_local int32 Depth = 0;
+	if (Depth > MaxDepth) return;
+	TGuardValue<int32> Guard(Depth, Depth + 1);
+	TArray<FRef> Children;
+	Active(R, Children);
+	State(R).bActive = false;
+	for (const FRef C : Children) Deactivate(C);
+}
+
+bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
+{
+	static thread_local int32 Depth = 0;
+	if (Depth > MaxDepth) return false;
+	TGuardValue<int32> Guard(Depth, Depth + 1);
+	const FHkbNode& N = Node(R);
+	FNodeState& S = State(R);
+	if (N.Type == EHkbNodeType::StateMachine && N.States.IsValidIndex(S.State))
+	{
+		auto Matches = [&](const FHkbTransition& T, bool bWildcard)
+		{
+			if (T.Flags & TransitionDisabled || EventName(R.Graph, T.Event) != Event || !Condition(T.Condition)) return false;
+			if (bWildcard && T.ToState == N.States[S.State].Id && !(T.Flags & TransitionAllowSelfFromAny)) return false;
+			return N.States.ContainsByPredicate([&](const FHkbState& St) { return St.Id == T.ToState; });
+		};
+		const FHkbTransition* Fire = N.States[S.State].Transitions.FindByPredicate([&](const FHkbTransition& T) { return Matches(T, false); });
+		if (!Fire) Fire = N.WildcardTransitions.FindByPredicate([&](const FHkbTransition& T) { return Matches(T, true); });
+		if (Fire)
+		{
+			const FHkbTransition T = *Fire;
+			const int32 To = N.States.IndexOfByPredicate([&](const FHkbState& St) { return St.Id == T.ToState; });
+			const int32 Old = S.State;
+			for (const int32 E : N.States[Old].ExitEvents) Raise(R.Graph, E);
+			const int32 OldGenerator = N.States[Old].Generator, NewGenerator = N.States[To].Generator;
+			if (S.FromState != INDEX_NONE && S.FromState != To && N.States[S.FromState].Generator != NewGenerator)
+			{
+				Deactivate({ R.Graph, N.States[S.FromState].Generator });
+			}
+			const bool bBlend = T.BlendDuration > 0.f && OldGenerator != NewGenerator && OldGenerator != INDEX_NONE;
+			S.FromState = bBlend ? Old : INDEX_NONE;
+			S.BlendTime = S.BlendLeft = bBlend ? T.BlendDuration : 0.f;
+			if (!bBlend && OldGenerator != NewGenerator && OldGenerator != INDEX_NONE) Deactivate({ R.Graph, OldGenerator });
+			S.State = To;
+			if (NewGenerator != INDEX_NONE)
+			{
+				Activate({ R.Graph, NewGenerator });
+				const FHkbNode& Target = Node({ R.Graph, NewGenerator });
+				if (T.Flags & TransitionToNestedValid && Target.Type == EHkbNodeType::StateMachine)
+				{
+					FNodeState& Nested = State({ R.Graph, NewGenerator });
+					const int32 NestedIndex = Target.States.IndexOfByPredicate([&](const FHkbState& St) { return St.Id == T.ToNestedState; });
+					if (NestedIndex != INDEX_NONE && NestedIndex != Nested.State)
+					{
+						Nested.State = NestedIndex;
+						if (Target.States[NestedIndex].Generator != INDEX_NONE) Activate({ R.Graph, Target.States[NestedIndex].Generator });
+					}
+				}
+			}
+			for (const int32 E : N.States[To].EnterEvents) Raise(R.Graph, E);
+			return true;
+		}
+		// Not ours: the current state's generator may want it.
+		const int32 Generator = N.States[S.State].Generator;
+		return Generator != INDEX_NONE && HandleEvent({ R.Graph, Generator }, Event);
+	}
+	if (N.Type == EHkbNodeType::Layers)
+	{
+		for (int32 i = 0; i < N.Children.Num() && i < S.LayerOn.Num(); ++i)
+		{
+			const FName On = EventName(R.Graph, N.Children[i].OnEvent), Off = EventName(R.Graph, N.Children[i].OffEvent);
+			if (!On.IsNone() && On == Event && !S.LayerOn[i])
+			{
+				S.LayerOn[i] = true;
+				if (S.LayerWeight[i] <= 0.f && N.Children[i].Generator != INDEX_NONE) Activate({ R.Graph, N.Children[i].Generator });
+			}
+			if (!Off.IsNone() && Off == Event) S.LayerOn[i] = false;
+		}
+	}
+	TArray<FRef> Children;
+	Active(R, Children);
+	if (N.Type == EHkbNodeType::StateMachine) return false;
+	bool bHandled = false;
+	for (const FRef C : Children) bHandled |= HandleEvent(C, Event);
+	return bHandled;
+}
+
+void FCEBehaviorRuntime::Advance(FRef R, float Dt)
+{
+	static thread_local int32 Depth = 0;
+	if (Depth > MaxDepth) return;
+	TGuardValue<int32> Guard(Depth, Depth + 1);
+	const FHkbNode& N = Node(R);
+	FNodeState& S = State(R);
+	switch (N.Type)
+	{
+	case EHkbNodeType::Clip:
+	{
+		Duration(R);
+		const float Length = S.Clip ? FMath::Max(0.f, S.Clip->Duration - N.CropStart - N.CropEnd) : 0.f;
+		if (Length <= 0.f) return;
+		if (N.Mode == 2)
+		{
+			S.Time = FMath::Clamp(Bound(R, N.Bindings, TEXT("userControlledTimeFraction"), 0.f), 0.f, 1.f) * Length;
+			return;
+		}
+		const float Speed = Bound(R, N.Bindings, TEXT("playbackSpeed"), N.PlaybackSpeed);
+		const float Before = S.Time;
+		float After = Before + Dt * Speed;
+		const bool bLoop = N.Mode == 1 || N.Mode == 3;
+		bool bWrapped = false;
+		if (bLoop)
+		{
+			if (After >= Length) { After = FMath::Fmod(After, Length); bWrapped = true; }
+			if (After < 0.f) After += Length;
+		}
+		else After = FMath::Clamp(After, 0.f, Length);
+		for (const FHkbClipTrigger& T : N.Triggers)
+		{
+			const float At = T.bRelativeToEnd ? Length + T.LocalTime : T.LocalTime;
+			const bool bHit = bWrapped ? (At > Before || At <= After) : (At > Before && At <= After) || (Before == 0.f && At == 0.f && Dt > 0.f);
+			if (bHit) Raise(R.Graph, T.Event);
+		}
+		S.Time = After;
+		return;
+	}
+	case EHkbNodeType::StateMachine:
+		if (N.States.IsValidIndex(S.State) && N.States[S.State].Generator != INDEX_NONE) Advance({ R.Graph, N.States[S.State].Generator }, Dt);
+		if (N.States.IsValidIndex(S.FromState))
+		{
+			if (N.States[S.FromState].Generator != INDEX_NONE) Advance({ R.Graph, N.States[S.FromState].Generator }, Dt);
+			S.BlendLeft -= Dt;
+			if (S.BlendLeft <= 0.f)
+			{
+				if (N.States[S.FromState].Generator != INDEX_NONE) Deactivate({ R.Graph, N.States[S.FromState].Generator });
+				S.FromState = INDEX_NONE;
+			}
+		}
+		return;
+	case EHkbNodeType::Blender:
+	{
+		TArray<float> W;
+		ChildWeights(R, W);
+		// Children that start mattering start from the beginning.
+		for (int32 i = 0; i < N.Children.Num(); ++i)
+		{
+			const FRef C{ R.Graph, N.Children[i].Generator };
+			if (W[i] > 0.f && C.Node != INDEX_NONE && !State(C).bActive) Activate(C);
+		}
+		float Synced = 0.f;
+		if (N.BlenderFlags & BlendSync) Synced = Duration(R);
+		for (int32 i = 0; i < N.Children.Num(); ++i)
+		{
+			if (W[i] <= 0.f || N.Children[i].Generator == INDEX_NONE) continue;
+			const FRef C{ R.Graph, N.Children[i].Generator };
+			// Synced children keep the same phase: each runs at its length over the blend's weighted length.
+			const float Own = Synced > 0.f ? Duration(C) : 0.f;
+			Advance(C, Synced > 0.f && Own > 0.f ? Dt * Own / Synced : Dt);
+		}
+		return;
+	}
+	case EHkbNodeType::Selector:
+	{
+		const int32 Want = FMath::RoundToInt(Bound(R, N.Bindings, TEXT("selectedGeneratorIndex"), float(S.Selected)));
+		if (Want != S.Selected && N.Children.IsValidIndex(Want))
+		{
+			S.Selected = Want;
+			if (N.Children[Want].Generator != INDEX_NONE) Activate({ R.Graph, N.Children[Want].Generator });
+		}
+		break;
+	}
+	case EHkbNodeType::CyclicBlend:
+		if (N.Child != INDEX_NONE)
+		{
+			FNodeState& Blender = State({ R.Graph, N.Child });
+			Blender.bParameterOverride = true;
+			Blender.Parameter = Bound(R, N.Bindings, TEXT("fBlendParameter"), N.BlendParameter);
+		}
+		break;
+	case EHkbNodeType::Layers:
+		for (int32 i = 0; i < S.LayerWeight.Num(); ++i)
+		{
+			const float Fade = S.LayerOn[i] ? N.Children[i].FadeIn : N.Children[i].FadeOut;
+			const float Target = S.LayerOn[i] ? 1.f : 0.f;
+			S.LayerWeight[i] = Fade > 0.f ? FMath::FInterpConstantTo(S.LayerWeight[i], Target, Dt, 1.f / Fade) : Target;
+		}
+		break;
+	default:
+		break;
+	}
+	TArray<FRef> Children;
+	Active(R, Children);
+	for (const FRef C : Children) Advance(C, Dt);
+}
+
+void FCEBehaviorRuntime::Update(float DeltaSeconds)
+{
+	if (Graphs.Num() == 0) return;
+	const FRef Root{ 0, Graphs[0].Data->Root };
+	for (int32 Handled = 0; Queue.Num() && Handled < MaxEventsPerUpdate; ++Handled)
+	{
+		const FName Event = Queue[0];
+		Queue.RemoveAt(0);
+		HandleEvent(Root, Event);
+	}
+	if (Queue.Num() >= MaxEventsPerUpdate) Queue.Reset(); // a loop of events raising events
+	Advance(Root, DeltaSeconds);
+}
+
+int32 FCEBehaviorRuntime::Build(FRef R, FCEBehaviorPose& Out) const
+{
+	static thread_local int32 Depth = 0;
+	auto RefPose = [&] { Out.Nodes.AddDefaulted(); return Out.Nodes.Num() - 1; };
+	if (Depth > MaxDepth) return RefPose();
+	TGuardValue<int32> Guard(Depth, Depth + 1);
+	const FHkbNode& N = Node(R);
+	const FNodeState& S = State(R);
+	using EKind = FCEBehaviorPose::EKind;
+	auto Combine = [&](EKind Kind, const TArray<TTuple<FRef, float, const TArray<float>*>>& Parts)
+	{
+		if (Parts.Num() == 1 && Kind == EKind::Blend) return Build(Parts[0].Get<0>(), Out);
+		TArray<FCEBehaviorPose::FInput> Inputs;
+		for (const TTuple<FRef, float, const TArray<float>*>& P : Parts)
+		{
+			FCEBehaviorPose::FInput& In = Inputs.AddDefaulted_GetRef();
+			In.Node = Build(P.Get<0>(), Out);
+			In.Weight = P.Get<1>();
+			if (P.Get<2>() && P.Get<2>()->Num()) In.BoneWeights = Out.BoneWeights.Add(*P.Get<2>());
+		}
+		FCEBehaviorPose::FNode& Node = Out.Nodes.AddDefaulted_GetRef();
+		Node.Kind = Kind;
+		Node.FirstInput = Out.Inputs.Num();
+		Node.NumInputs = Inputs.Num();
+		Out.Inputs.Append(Inputs);
+		return Out.Nodes.Num() - 1;
+	};
+	switch (N.Type)
+	{
+	case EHkbNodeType::Clip:
+	{
+		if (!S.Clip) return RefPose();
+		FCEBehaviorPose::FNode& Node = Out.Nodes.AddDefaulted_GetRef();
+		Node.Kind = EKind::Clip;
+		Node.Clip = S.Clip;
+		Node.Time = S.Time + N.CropStart;
+		return Out.Nodes.Num() - 1;
+	}
+	case EHkbNodeType::StateMachine:
+	{
+		if (!N.States.IsValidIndex(S.State) || N.States[S.State].Generator == INDEX_NONE) return RefPose();
+		const FRef Current{ R.Graph, N.States[S.State].Generator };
+		if (!N.States.IsValidIndex(S.FromState) || N.States[S.FromState].Generator == INDEX_NONE || S.BlendTime <= 0.f) return Build(Current, Out);
+		const float Old = FMath::Clamp(S.BlendLeft / S.BlendTime, 0.f, 1.f);
+		return Combine(EKind::Blend, { { Current, 1.f - Old, nullptr }, { FRef{ R.Graph, N.States[S.FromState].Generator }, Old, nullptr } });
+	}
+	case EHkbNodeType::Blender:
+	{
+		TArray<float> W;
+		ChildWeights(R, W);
+		TArray<TTuple<FRef, float, const TArray<float>*>> Parts;
+		for (int32 i = 0; i < N.Children.Num(); ++i)
+		{
+			if (W[i] > 0.f && N.Children[i].Generator != INDEX_NONE) Parts.Emplace(FRef{ R.Graph, N.Children[i].Generator }, W[i], ChildBoneWeights(R, N.Children[i]));
+		}
+		return Parts.Num() ? Combine(EKind::Blend, Parts) : RefPose();
+	}
+	case EHkbNodeType::Layers:
+	{
+		TArray<TTuple<FRef, float, const TArray<float>*>> Parts;
+		for (int32 i = 0; i < N.Children.Num(); ++i)
+		{
+			const float Weight = S.LayerWeight.IsValidIndex(i) ? S.LayerWeight[i] : 0.f;
+			if (Weight > 0.f && N.Children[i].Generator != INDEX_NONE) Parts.Emplace(FRef{ R.Graph, N.Children[i].Generator }, Weight, ChildBoneWeights(R, N.Children[i]));
+		}
+		return Parts.Num() ? Combine(EKind::Layers, Parts) : RefPose();
+	}
+	case EHkbNodeType::BoneSwitch:
+	{
+		TArray<TTuple<FRef, float, const TArray<float>*>> Parts;
+		if (N.Child != INDEX_NONE) Parts.Emplace(FRef{ R.Graph, N.Child }, 1.f, nullptr);
+		for (const FHkbChild& C : N.Children) if (C.Generator != INDEX_NONE) Parts.Emplace(FRef{ R.Graph, C.Generator }, 1.f, ChildBoneWeights(R, C));
+		return Parts.Num() ? Combine(EKind::Layers, Parts) : RefPose();
+	}
+	case EHkbNodeType::ReferencePose:
+	case EHkbNodeType::Unsupported:
+	case EHkbNodeType::Modifier:
+		return RefPose();
+	default:
+	{
+		TArray<FRef> Children;
+		Active(R, Children);
+		return Children.Num() ? Build(Children[0], Out) : RefPose();
+	}
+	}
+}
+
+void FCEBehaviorRuntime::BuildPose(FCEBehaviorPose& Out) const
+{
+	Out = FCEBehaviorPose();
+	if (Graphs.Num() == 0) return;
+	Out.Root = Build({ 0, Graphs[0].Data->Root }, Out);
+}
+
+void FCEBehaviorRuntime::Describe(FRef R, FString& Out) const
+{
+	static thread_local int32 Depth = 0;
+	if (Depth > MaxDepth) return;
+	TGuardValue<int32> Guard(Depth, Depth + 1);
+	const FHkbNode& N = Node(R);
+	const FNodeState& S = State(R);
+	if (N.Type == EHkbNodeType::StateMachine && N.States.IsValidIndex(S.State))
+	{
+		Out += FString::Printf(TEXT("%s%s/%s"), Out.IsEmpty() ? TEXT("") : TEXT(" > "), *N.Name, *N.States[S.State].Name);
+	}
+	else if (N.Type == EHkbNodeType::Clip)
+	{
+		Out += FString::Printf(TEXT(" [%s %.2f]"), *FPaths::GetBaseFilename(N.Animation), S.Time);
+		return;
+	}
+	TArray<FRef> Children;
+	Active(R, Children);
+	if (N.Type == EHkbNodeType::StateMachine && Children.Num() > 1) Children.SetNum(1); // not the state blending out
+	for (const FRef C : Children) Describe(C, Out);
+}
+
+FString FCEBehaviorRuntime::DescribeActive() const
+{
+	FString Out;
+	if (Graphs.Num()) Describe({ 0, Graphs[0].Data->Root }, Out);
+	return Out;
+}
