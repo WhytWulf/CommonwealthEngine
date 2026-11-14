@@ -88,6 +88,19 @@ private:
 	int32 MoveSector = 0;
 	/** The skeleton the body was built on (its animations' skeleton). */
 	FString BodySkeleton;
+	/** The game's behaviour graphs running the body (null: the simple clip picker). */
+	TSharedPtr<class FCEBehaviorRuntime> Behavior;
+	TSharedPtr<const TArray<FName>> BehaviorBones;
+	/** What the behaviour was last told, to send events on changes. */
+	bool bBehaviorMoving = false, bBehaviorSprinting = false, bBehaviorFalling = false, bBehaviorSwimming = false;
+	float BehaviorYaw = 0.f, BehaviorTurn = 0.f, BehaviorDirection = 0.f, BehaviorLogTime = 0.f;
+	/** Walk, jog and run: how fast the actor's forward clips travel (game units / s), and which one it's in. */
+	float GaitSpeeds[3] = { 80.f, 200.f, 370.f };
+	int32 Gait = 0;
+	/** Weapon graphs' gait: walk (0) or run (1). */
+	int32 WeaponGait = 0;
+	void BuildBehavior();
+	void UpdateBehavior(class UCEAnimInstance& Anim, float DeltaSeconds);
 
 	UFUNCTION()
 	void OnRep_NoClip() { ApplyNoClip(); }

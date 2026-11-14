@@ -19,6 +19,11 @@
 #include "CEWorld/CEWorldLog.h"
 #include "Engine/GameInstance.h"
 #include "CEWorld/CEAnimInstance.h"
+#include "CEWorld/CEActorBehavior.h"
+#include "CEWorld/CEBehaviorRuntime.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEData/HavokBehavior.h"
+#include "CEData/DataVfs.h"
 #include "Engine/OverlapResult.h"
 #include "HAL/IConsoleManager.h"
 
@@ -31,6 +36,11 @@ namespace
 		TEXT("Show your own head in first person (normally hidden from you, though it still casts its shadow)."));
 	TAutoConsoleVariable<bool> CVarPhysicsLogCamera(TEXT("ce.Camera.Log"), false, TEXT("Log the first-person camera's head tracking every frame."));
 	TAutoConsoleVariable<bool> CVarAnimate(TEXT("ce.Player.Animate"), true, TEXT("Animate characters' bodies (off: the rest pose)."));
+	TAutoConsoleVariable<bool> CVarBehavior(TEXT("ce.Anim.Behavior"), true,
+		TEXT("Run the game's behaviour graphs on bodies (off: a simple clip picker by speed and direction). Takes effect when the body is rebuilt."));
+	TAutoConsoleVariable<int32> CVarPlayerStance(TEXT("ce.Anim.PlayerStance"), 1,
+		TEXT("Players' behaviour: 0 relaxed movement type (forward locomotion), 1 unarmed weapon stance (8-way). Takes effect when the body is rebuilt."));
+	TAutoConsoleVariable<bool> CVarBehaviorLog(TEXT("ce.Anim.Log"), false, TEXT("Log the behaviour graph's active states and the events it raises."));
 	TAutoConsoleVariable<bool> CVarHeadCamera(TEXT("ce.Camera.FollowHead"), true,
 		TEXT("First person: the camera goes where the body's head goes (leaning, crouching), smoothed; its rotation stays yours."));
 	TAutoConsoleVariable<float> CVarHeadForward(TEXT("ce.Camera.EyeForward"), 12.f, TEXT("First person: cm in front of the head bone the camera sits (ahead of the face, so the body's inside isn't seen)."));
@@ -242,11 +252,174 @@ void ACECharacter::UpdateAnimation()
 			TEXT("wpnrunbackpedalrelaxed"), TEXT("wpnrunbackpedalleftrelaxed"), TEXT("wpnrunleftrelaxed"), TEXT("wpnrunforwardleftrelaxed") };
 		Name = (bRun ? Run : Walk)[MoveSector];
 	}
+	if (Behavior)
+	{
+		UpdateBehavior(*Anim, GetWorld()->GetDeltaSeconds());
+		return;
+	}
 	const TSharedPtr<const FCEAnimClip> Clip = Cache->GetAnimation(Root + Name + TEXT(".hkx"), BodySkeleton);
 	if (Clip && Clip != Anim->GetClip()) Anim->Play(Clip);
 	// Feet keep pace with the ground: travelling clips play at the rate that matches the character's speed.
 	const float Rate = Clip && Clip->Speed > 1.f && Speed > 15.f ? FMath::Clamp(Speed / Clip->Speed, 0.5f, 2.f) : 1.f;
 	Anim->SetPlayRate(Rate);
+}
+
+void ACECharacter::BuildBehavior()
+{
+	Behavior.Reset();
+	BehaviorBones.Reset();
+	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(GetMesh()->GetAnimInstance())) Anim->SetBehaviorPose(nullptr, nullptr);
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (!Data || !Cache || BodySkeleton.IsEmpty() || !CVarBehavior.GetValueOnGameThread()) return;
+
+	// Players: the player archetype, relaxed (movement type) or unarmed (the weapon role with fists' keywords).
+	FCEActorBehavior Setup;
+	const bool bWeapon = CVarPlayerStance.GetValueOnGameThread() == 1;
+	const TArray<FString> Target = bWeapon ? TArray<FString>{ TEXT("AnimsUnarmed"), TEXT("WeaponTypeUnarmed") } : TArray<FString>();
+	if (!CEWorld::ResolveBehavior(*Data, Appearance, { TEXT("AnimArchetypePlayer") }, Target, bWeapon ? FRaceSubgraph::ERole::Weapon : FRaceSubgraph::ERole::MT,
+		false, Setup, Error))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Behaviour: %s; using the simple clip picker"), *Error);
+		return;
+	}
+	const TSharedPtr<const FHavokCharacter> Character = Cache->GetBehaviorCharacter(Setup.Project);
+	if (!Character) return;
+	TWeakObjectPtr<UCEAssetCache> WeakCache(Cache);
+	const FString Skeleton = BodySkeleton;
+	const TSharedPtr<const FCEGameData> GameData = Data;
+	FCEBehaviorRuntime::FHooks Hooks;
+	Hooks.LoadGraph = [WeakCache](const FString& Path) -> TSharedPtr<const FHavokBehaviorGraph>
+	{
+		return WeakCache.IsValid() ? WeakCache->GetBehaviorGraph(Path) : nullptr;
+	};
+	Hooks.LoadClip = [WeakCache, GameData, Skeleton, Setup](const FString& Name) -> TSharedPtr<const FCEAnimClip>
+	{
+		if (!WeakCache.IsValid()) return nullptr;
+		const FDataVfs& Vfs = GameData->GetVfs();
+		const FString Path = CEWorld::ResolveClip(Name, Setup.ProjectFolder, Setup.AnimationFolders, [&Vfs](const FString& P) { return Vfs.Exists(P); });
+		if (Path.IsEmpty())
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Behaviour clip %s: not found"), *Name);
+			return nullptr;
+		}
+		return WeakCache->GetAnimation(Path, Skeleton);
+	};
+	// How fast the walk, jog and run clips travel: gaits change half way between them, and play at the actor's speed.
+	const TCHAR* GaitClips[3] = { TEXT("Animations\\WalkForward.hkt"), TEXT("Animations\\JogForward.hkt"), TEXT("Animations\\RunForward.hkt") };
+	for (int32 g = 0; g < 3; ++g)
+	{
+		const TSharedPtr<const FCEAnimClip> Clip = Hooks.LoadClip(GaitClips[g]);
+		if (Clip && Clip->Speed > 1.f) GaitSpeeds[g] = float(Clip->Speed / CEWorld::UnitsToCm);
+	}
+	TSharedPtr<FCEBehaviorRuntime> Runtime = MakeShared<FCEBehaviorRuntime>();
+	Runtime->SetCharacterBoneWeights(Character->PropertyBoneWeights);
+	if (!Runtime->Init(Character->BehaviorFilename, Setup.ProjectFolder, MoveTemp(Hooks), Error))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Behaviour: %s; using the simple clip picker"), *Error);
+		return;
+	}
+	Runtime->SetBool(TEXT("IsPlayer"), true);
+	Runtime->SetInt(TEXT("iIsPlayer"), 1);
+	Runtime->SetBool(TEXT("IsNPC"), false);
+	Runtime->SetSwapGraph(Setup.Subgraph);
+	Behavior = Runtime;
+	BehaviorBones = Cache->GetAnimationBones(BodySkeleton);
+	bBehaviorMoving = bBehaviorSprinting = bBehaviorFalling = bBehaviorSwimming = false;
+	BehaviorYaw = float(GetActorRotation().Yaw);
+	Gait = WeaponGait = 0;
+	UE_LOG(LogCEWorld, Log, TEXT("Behaviour: %s -> %s, subgraph %s (%d animation folders); walk / jog / run %.0f / %.0f / %.0f units/s"), *Setup.Project,
+		*Character->BehaviorFilename, *Setup.Subgraph, Setup.AnimationFolders.Num(), GaitSpeeds[0], GaitSpeeds[1], GaitSpeeds[2]);
+}
+
+void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
+{
+	FCEBehaviorRuntime& B = *Behavior;
+	const UCharacterMovementComponent* Move = GetCharacterMovement();
+	const FVector Velocity = GetVelocity();
+	const float Speed = float(Velocity.Size2D() / CEWorld::UnitsToCm); // game units / s
+
+	// Direction of travel relative to facing, a fraction of a turn clockwise (0 ahead, 0.25 right); kept while still.
+	const FRotator Facing(0.0, GetActorRotation().Yaw, 0.0);
+	if (Speed > 5.f)
+	{
+		const double Angle = FMath::RadiansToDegrees(FMath::Atan2(Velocity | FRotationMatrix(Facing).GetUnitAxis(EAxis::Y), Velocity | Facing.Vector()));
+		BehaviorDirection = float(FMath::Fmod(Angle / 360.0 + 1.0, 1.0));
+	}
+	// Turning: degrees a second, positive to the left (the game's sense), smoothed for the leaning blends.
+	const float Yaw = float(GetActorRotation().Yaw);
+	const float TurnRate = DeltaSeconds > 0.f ? -FMath::FindDeltaAngleDegrees(BehaviorYaw, Yaw) / DeltaSeconds : 0.f;
+	BehaviorYaw = Yaw;
+	BehaviorTurn = FMath::FInterpTo(BehaviorTurn, FMath::Clamp(TurnRate, -360.f, 360.f), DeltaSeconds, 6.f);
+
+	B.SetFloat(TEXT("Speed"), Speed);
+	B.SetFloat(TEXT("SpeedSmoothed"), Speed);
+	B.SetFloat(TEXT("Direction"), BehaviorDirection);
+	B.SetFloat(TEXT("TurnDeltaSmoothed"), BehaviorTurn);
+
+	// Events on changes of state, as the game's movement sends them.
+	const bool bSwimming = Move->IsSwimming();
+	const bool bFalling = Move->IsFalling() && !bNoClip;
+	const bool bMoving = Speed > (bBehaviorMoving ? 5.f : 15.f);
+	const bool bSprinting = bMoving && Speed > (bBehaviorSprinting ? 380.f : 420.f);
+	if (bSwimming != bBehaviorSwimming) B.SendEvent(bSwimming ? TEXT("g_SwimStart") : TEXT("SwimStop"));
+	if (bFalling != bBehaviorFalling)
+	{
+		if (bFalling) B.SendEvent(Velocity.Z > 100.0 ? (bMoving ? TEXT("jumpStartFromRun") : TEXT("jumpStart")) : TEXT("jumpFall"));
+		else B.SendEvent(bMoving ? TEXT("jumpLandToRun") : TEXT("jumpLand"));
+	}
+	if (bMoving != bBehaviorMoving && !bFalling) B.SendEvent(bMoving ? TEXT("moveStart") : TEXT("moveStop"));
+	if (bSprinting != bBehaviorSprinting) B.SendEvent(bSprinting ? TEXT("sprintStart") : TEXT("sprintStop"));
+	// Gait: up a step past the midpoint to the next one's speed, down a step 10% below it.
+	int32 NewGait = Gait;
+	while (NewGait < 2 && Speed > 0.5f * (GaitSpeeds[NewGait] + GaitSpeeds[NewGait + 1])) ++NewGait;
+	while (NewGait > 0 && Speed < 0.45f * (GaitSpeeds[NewGait - 1] + GaitSpeeds[NewGait])) --NewGait;
+	if (bMoving && NewGait != Gait)
+	{
+		static const TCHAR* GaitEvents[3] = { TEXT("Walk"), TEXT("Jog"), TEXT("Run") };
+		B.SendEvent(GaitEvents[NewGait]);
+		Gait = NewGait;
+	}
+	B.SetInt(TEXT("iSyncLocomotionSpeed"), Gait);
+	static const TCHAR* GaitRates[3] = { TEXT("WalkSpeedMult"), TEXT("JogSpeedMult"), TEXT("RunSpeedMult") };
+	for (int32 g = 0; g < 3; ++g) B.SetFloat(GaitRates[g], bMoving ? FMath::Clamp(Speed / GaitSpeeds[g], 0.5f, 2.f) : 1.f);
+	// Weapon graphs: walk and run only (their locomotion's events and variables).
+	const float WalkRun = 0.5f * (GaitSpeeds[0] + GaitSpeeds[2]);
+	const int32 NewWeaponGait = Speed > WalkRun * (WeaponGait ? 0.9f : 1.f) ? 1 : 0;
+	if (bMoving && NewWeaponGait != WeaponGait)
+	{
+		B.SendEvent(NewWeaponGait ? TEXT("runStart") : TEXT("walkStart"));
+		WeaponGait = NewWeaponGait;
+	}
+	B.SetInt(TEXT("iLocomotionSpeedState"), WeaponGait);
+	B.SetFloat(TEXT("fLocomotionWalkPlaybackSpeed"), bMoving ? FMath::Clamp(Speed / GaitSpeeds[0], 0.5f, 2.f) : 1.f);
+	B.SetFloat(TEXT("fLocomotionRunPlaybackSpeed"), bMoving ? FMath::Clamp(Speed / GaitSpeeds[2], 0.5f, 2.f) : 1.f);
+	B.SetBool(TEXT("bInJumpState"), bFalling);
+	B.SetBool(TEXT("IsSprinting"), bSprinting);
+	bBehaviorSwimming = bSwimming;
+	bBehaviorFalling = bFalling;
+	if (!bFalling) bBehaviorMoving = bMoving;
+	bBehaviorSprinting = bSprinting;
+
+	B.Update(DeltaSeconds);
+	TSharedRef<FCEBehaviorPose> Pose = MakeShared<FCEBehaviorPose>();
+	B.BuildPose(*Pose);
+	Anim.SetBehaviorPose(Pose, BehaviorBones);
+
+	const TArray<FName> Raised = B.TakeEmitted();
+	BehaviorLogTime += DeltaSeconds;
+	if (CVarBehaviorLog.GetValueOnGameThread() && (BehaviorLogTime > 0.5f || Raised.Num()))
+	{
+		BehaviorLogTime = 0.f;
+		FString Leaves;
+		for (const TPair<FString, float>& L : Pose->Leaves()) Leaves += FString::Printf(TEXT(" %s=%.2f"), *FPaths::GetBaseFilename(L.Key), L.Value);
+		FString Events;
+		for (const FName& E : Raised) Events += TEXT(" ") + E.ToString();
+		UE_LOG(LogCEWorld, Log, TEXT("Behaviour: speed %.0f dir %.2f turn %.0f | %s |%s | raised:%s"), Speed, BehaviorDirection, BehaviorTurn,
+			*B.DescribeActive(), *Leaves, *Events);
+	}
 }
 
 void ACECharacter::BuildBody()
@@ -307,6 +480,7 @@ void ACECharacter::BuildBody()
 	};
 	for (const FString& Path : Look.Body) Add(Path, false);
 	for (const FString& Path : Look.Head) Add(Path, true);
+	BuildBehavior();
 	UE_LOG(LogCEWorld, Log, TEXT("Body: %s %s, %d models on %s"), *Appearance.Race.ToKey().ToString(), Appearance.bFemale ? TEXT("female") : TEXT("male"),
 		BodyParts.Num(), *Look.Skeleton);
 }

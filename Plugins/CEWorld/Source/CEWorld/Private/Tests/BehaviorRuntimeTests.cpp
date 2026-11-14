@@ -5,6 +5,7 @@
 
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CEWorld/CEAnimInstance.h"
+#include "CEWorld/CEActorBehavior.h"
 #include "Misc/AutomationTest.h"
 
 namespace BehaviorRuntimeTests
@@ -198,6 +199,33 @@ bool FCEBehaviorRuntimeTest::RunTest(const FString&)
 		TestEqual(TEXT("mostly right"), WeightOf(Pose, TEXT("Right")), 0.8f, 0.01f);
 		TestEqual(TEXT("a little back"), WeightOf(Pose, TEXT("Back")), 0.2f, 0.01f);
 	}
+	return true;
+}
+
+/** Clips by file name through the subgraph's folders, most specific first; else as written from the project folder. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEResolveClipTest, "CommonwealthEngine.World.ResolveClip",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FCEResolveClipTest::RunTest(const FString&)
+{
+	const TSet<FString> Files = {
+		TEXT("meshes/actors/character/animations/mt/player/walkforward.hkx"),
+		TEXT("meshes/actors/character/animations/mt/neutral/walkforward.hkx"),
+		TEXT("meshes/actors/character/animations/mt/neutral/jogforward.hkx"),
+		TEXT("meshes/actors/character/animations/1hm/idle.hkx"),
+		TEXT("meshes/actors/powerarmor/animations/1hm/sprintpaintrain.hkx"),
+	};
+	auto Exists = [&](const FString& Path) { return Files.Contains(Path); };
+	const TArray<FString> Folders = { TEXT("meshes/actors/character/animations/mt/player/"), TEXT("meshes/actors/character/animations/mt/neutral/") };
+	const FString Project = TEXT("meshes/actors/character/");
+	TestEqual(TEXT("the player's own walk"), CEWorld::ResolveClip(TEXT("Animations\\1HM\\WalkForward.hkt"), Project, Folders, Exists),
+		FString(TEXT("meshes/actors/character/animations/mt/player/walkforward.hkx")));
+	TestEqual(TEXT("the next folder's jog"), CEWorld::ResolveClip(TEXT("Animations\\MT\\Neutral\\JogForward.hkt"), Project, Folders, Exists),
+		FString(TEXT("meshes/actors/character/animations/mt/neutral/jogforward.hkx")));
+	TestEqual(TEXT("as written when no folder has it"), CEWorld::ResolveClip(TEXT("Animations\\1HM\\Idle.hkt"), Project, Folders, Exists),
+		FString(TEXT("meshes/actors/character/animations/1hm/idle.hkx")));
+	TestEqual(TEXT("up a folder"), CEWorld::ResolveClip(TEXT("..\\PowerArmor\\Animations\\1HM\\SprintPainTrain.HKT"), Project, Folders, Exists),
+		FString(TEXT("meshes/actors/powerarmor/animations/1hm/sprintpaintrain.hkx")));
+	TestEqual(TEXT("missing"), CEWorld::ResolveClip(TEXT("Animations\\Nothing.hkt"), Project, Folders, Exists), FString());
 	return true;
 }
 

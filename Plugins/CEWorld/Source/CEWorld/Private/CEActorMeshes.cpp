@@ -7,6 +7,7 @@
 #include "CEWorld/CEAnimInstance.h"
 #include "CEWorld/CEGameData.h"
 #include "CEData/HavokAnimation.h"
+#include "CEData/HavokBehavior.h"
 #include "CEData/DataVfs.h"
 #include "Misc/Paths.h"
 #include "Animation/Skeleton.h"
@@ -198,18 +199,7 @@ TSharedPtr<const FCEAnimClip> UCEAssetCache::GetAnimation(const FString& Animati
 	FString Error;
 
 	// The skeleton's bone names, from the skeleton.hkx next to skeleton.nif.
-	const FString HkxPath = FPaths::ChangeExtension(SkeletonPath, TEXT("hkx"));
-	TSharedPtr<const FHavokSkeleton>& Skeleton = AnimationSkeletons.FindOrAdd(HkxPath);
-	if (!Skeleton)
-	{
-		TArray64<uint8> Bytes;
-		TSharedRef<FHavokSkeleton> Read = MakeShared<FHavokSkeleton>();
-		if (!Vfs.ReadFile(HkxPath, Bytes, Error) || !CEData::ReadHavokSkeleton(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), *Read, Error))
-		{
-			UE_LOG(LogCEWorld, Warning, TEXT("Animation skeleton %s: %s"), *HkxPath, *Error);
-		}
-		Skeleton = Read;
-	}
+	const FHavokSkeleton* Skeleton = &AnimationSkeleton(SkeletonPath);
 
 	TArray64<uint8> Bytes;
 	FHavokAnimation Anim;
@@ -243,8 +233,91 @@ TSharedPtr<const FCEAnimClip> UCEAssetCache::GetAnimation(const FString& Animati
 		const FVector4f Travel = Anim.RootMotion.Last() - Anim.RootMotion[0];
 		Clip->Speed = float(FVector2D(Travel.X, Travel.Y).Size() * CEWorld::UnitsToCm / Anim.Duration);
 	}
-	UE_LOG(LogCEWorld, Log, TEXT("Animation %s: %d tracks, %d frames, %.2f s, %.0f cm/s (decoded in %.1f ms)"), *AnimationPath, Anim.NumTracks, Anim.NumFrames,
+	UE_LOG(LogCEWorld, Verbose, TEXT("Animation %s: %d tracks, %d frames, %.2f s, %.0f cm/s (decoded in %.1f ms)"), *AnimationPath, Anim.NumTracks, Anim.NumFrames,
 		Anim.Duration, Clip->Speed, (FPlatformTime::Seconds() - Start) * 1000.0);
 	Slot = Clip;
+	return Slot;
+}
+
+const FHavokSkeleton& UCEAssetCache::AnimationSkeleton(const FString& SkeletonPath)
+{
+	const FString HkxPath = FPaths::ChangeExtension(SkeletonPath, TEXT("hkx"));
+	TSharedPtr<const FHavokSkeleton>& Skeleton = AnimationSkeletons.FindOrAdd(HkxPath);
+	if (!Skeleton)
+	{
+		TArray64<uint8> Bytes;
+		FString Error;
+		TSharedRef<FHavokSkeleton> Read = MakeShared<FHavokSkeleton>();
+		if (!GameData->GetVfs().ReadFile(HkxPath, Bytes, Error)
+			|| !CEData::ReadHavokSkeleton(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), *Read, Error))
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Animation skeleton %s: %s"), *HkxPath, *Error);
+		}
+		Skeleton = Read;
+	}
+	return *Skeleton;
+}
+
+TSharedPtr<const TArray<FName>> UCEAssetCache::GetAnimationBones(const FString& SkeletonPath)
+{
+	check(IsInGameThread());
+	TSharedPtr<const TArray<FName>>& Bones = AnimationBones.FindOrAdd(SkeletonPath);
+	if (!Bones)
+	{
+		TSharedRef<TArray<FName>> Names = MakeShared<TArray<FName>>();
+		for (const FString& Bone : AnimationSkeleton(SkeletonPath).Bones) Names->Add(FName(*Bone));
+		Bones = Names;
+	}
+	return Bones;
+}
+
+TSharedPtr<const FHavokBehaviorGraph> UCEAssetCache::GetBehaviorGraph(const FString& DataPath)
+{
+	check(IsInGameThread());
+	if (const TSharedPtr<const FHavokBehaviorGraph>* Found = BehaviorGraphs.Find(DataPath)) return *Found;
+	TSharedPtr<const FHavokBehaviorGraph>& Slot = BehaviorGraphs.Add(DataPath);
+	TArray64<uint8> Bytes;
+	FString Error;
+	TSharedRef<FHavokBehaviorGraph> Graph = MakeShared<FHavokBehaviorGraph>();
+	if (!GameData->GetVfs().ReadFile(DataPath, Bytes, Error)
+		|| !CEData::ReadHavokBehavior(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), *Graph, Error))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Behaviour %s: %s"), *DataPath, *Error);
+		return nullptr;
+	}
+	for (const FString& Warning : Graph->Warnings) UE_LOG(LogCEWorld, Log, TEXT("Behaviour %s: %s"), *DataPath, *Warning);
+	UE_LOG(LogCEWorld, Log, TEXT("Behaviour %s: %d nodes, %d events, %d variables"), *DataPath, Graph->Nodes.Num(), Graph->Events.Num(), Graph->Variables.Num());
+	Slot = Graph;
+	return Slot;
+}
+
+TSharedPtr<const FHavokCharacter> UCEAssetCache::GetBehaviorCharacter(const FString& ProjectPath)
+{
+	check(IsInGameThread());
+	if (const TSharedPtr<const FHavokCharacter>* Found = BehaviorCharacters.Find(ProjectPath)) return *Found;
+	TSharedPtr<const FHavokCharacter>& Slot = BehaviorCharacters.Add(ProjectPath);
+	const FDataVfs& Vfs = GameData->GetVfs();
+	TArray64<uint8> Bytes;
+	FString Error;
+	TArray<FString> Characters;
+	TSharedRef<FHavokCharacter> Character = MakeShared<FHavokCharacter>();
+	const FString Folder = FPaths::GetPath(ProjectPath) + TEXT("/");
+	auto Path = [&](const FString& Relative)
+	{
+		FString P = (Folder + Relative).Replace(TEXT("\\"), TEXT("/")).ToLower();
+		FPaths::CollapseRelativeDirectories(P);
+		return P;
+	};
+	if (!Vfs.ReadFile(ProjectPath, Bytes, Error) || !CEData::ReadHavokProject(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), Characters, Error)
+		|| (Characters.IsEmpty() && (Error = TEXT("project has no character"), true))
+		|| !Vfs.ReadFile(Path(Characters[0]), Bytes, Error)
+		|| !CEData::ReadHavokCharacter(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), *Character, Error))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Behaviour project %s: %s"), *ProjectPath, *Error);
+		return nullptr;
+	}
+	// Paths relative to the project's folder, as data paths.
+	Character->BehaviorFilename = Path(Character->BehaviorFilename);
+	Slot = Character;
 	return Slot;
 }

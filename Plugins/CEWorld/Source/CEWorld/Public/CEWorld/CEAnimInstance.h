@@ -6,6 +6,8 @@
 #include "Animation/AnimInstanceProxy.h"
 #include "CEAnimInstance.generated.h"
 
+struct FCEBehaviorPose;
+
 /** An animation ready to play on our skeletal meshes: each track's bone-local transform per frame, in Unreal space. */
 struct CEWORLD_API FCEAnimClip
 {
@@ -46,6 +48,16 @@ private:
 	};
 	FPlaying Current;
 	FPlaying Previous;
+	// Behaviour graph poses (when set, they replace the single clip).
+	TSharedPtr<const FCEBehaviorPose> Behavior;
+	TSharedPtr<const TArray<FName>> BehaviorBones;
+	/** Per clip: compact bone -> track; compact bone -> behaviour skeleton bone (for bone weights). */
+	TMap<const FCEAnimClip*, TArray<int32>> ClipMaps;
+	TArray<int32> CompactToBehaviorBone;
+	const void* BehaviorMappedFor = nullptr;
+	int32 BehaviorMappedBones = 0;
+	void MapBehavior(const FBoneContainer& Bones);
+	void EvaluateBehavior(int32 Node, const FBoneContainer& Bones, const TArray<FTransform>& Ref, TArray<FTransform>& Out, int32 Depth);
 	float BlendTime = 0.f;
 	float BlendLeft = 0.f;
 	float PlayRate = 1.f;
@@ -68,6 +80,11 @@ public:
 	const TSharedPtr<const FCEAnimClip>& GetClip() const { return Requested; }
 	/** Speeds the clip up or down (1 = as authored); the clip being faded out keeps pace. */
 	void SetPlayRate(float Rate) { PlayRate = Rate; }
+	/**
+	 * Poses the body from a behaviour graph's pose tree instead of Play()'s clip (null to go back to clips). Bones names
+	 * the behaviour skeleton's bones, which the pose's bone weights index.
+	 */
+	void SetBehaviorPose(TSharedPtr<const FCEBehaviorPose> Pose, TSharedPtr<const TArray<FName>> Bones) { BehaviorPose = MoveTemp(Pose); BehaviorBones = MoveTemp(Bones); }
 
 protected:
 	virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override { return new FCEAnimInstanceProxy(this); }
@@ -80,4 +97,6 @@ private:
 	/** Bumped by each Play, so the proxy notices a replay of the same clip. */
 	uint32 Request = 0;
 	float PlayRate = 1.f;
+	TSharedPtr<const FCEBehaviorPose> BehaviorPose;
+	TSharedPtr<const TArray<FName>> BehaviorBones;
 };

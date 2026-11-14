@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: MIT
+#include "CEWorld/CEActorBehavior.h"
+#include "CEWorld/CEAppearance.h"
+#include "CEWorld/CEGameData.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/RecordData.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RenderRecords.h"
+#include "Algo/AllOf.h"
+
+namespace
+{
+	FString DataFolder(const FString& Path)
+	{
+		FString Out = CEData::MeshDataPath(Path);
+		if (!Out.EndsWith(TEXT("/"))) Out += TEXT("/");
+		return Out;
+	}
+
+	FString Normalise(FString Path)
+	{
+		Path.ReplaceInline(TEXT("\\"), TEXT("/"));
+		Path.ToLowerInline();
+		FPaths::CollapseRelativeDirectories(Path);
+		return Path;
+	}
+}
+
+bool CEWorld::ResolveBehavior(const FCEGameData& Data, const FCEAppearance& Appearance, const TArray<FString>& ActorKeywords,
+	const TArray<FString>& TargetKeywords, FRaceSubgraph::ERole Role, bool bFirstPerson, FCEActorBehavior& Out, FString& OutError)
+{
+	Out = FCEActorBehavior();
+	const FFormDatabase& Db = Data.GetDatabase();
+	auto ReadRace = [&](const FFormKey& Key, FRaceInfo& Race)
+	{
+		FRecordData Record;
+		FString Error;
+		return !Key.IsNull() && Db.Read(Key, Record, Error) && CEData::DecodeRace(Record, Race);
+	};
+	FRaceInfo Race;
+	if (!ReadRace(Appearance.Race.ToKey(), Race))
+	{
+		OutError = TEXT("race can't be read");
+		return false;
+	}
+	const FString& Project = Appearance.bFemale && !Race.FemaleBehaviorGraph.IsEmpty() ? Race.FemaleBehaviorGraph : Race.MaleBehaviorGraph;
+	if (Project.IsEmpty())
+	{
+		OutError = FString::Printf(TEXT("race %s has no behaviour project"), *Race.EditorId);
+		return false;
+	}
+	Out.Project = CEData::MeshDataPath(Project);
+	Out.ProjectFolder = FPaths::GetPath(Out.Project) + TEXT("/");
+
+	TArray<FRaceSubgraph> Subgraphs;
+	FRaceInfo Template;
+	Subgraphs = !Race.SubgraphTemplateRace.IsNull() && ReadRace(Race.SubgraphTemplateRace, Template) ? Template.Subgraphs : Race.Subgraphs;
+	FRaceInfo Additive;
+	if (!Race.SubgraphAdditiveRace.IsNull() && ReadRace(Race.SubgraphAdditiveRace, Additive)) Subgraphs.Append(Additive.Subgraphs);
+
+	TMap<FFormKey, FString> KeywordNames;
+	auto KeywordName = [&](const FFormKey& Key) -> const FString&
+	{
+		if (const FString* Found = KeywordNames.Find(Key)) return *Found;
+		FRecordData Record;
+		FString Error;
+		return KeywordNames.Add(Key, Db.Read(Key, Record, Error) ? Record.GetString(CEData::MakeTag("EDID")) : FString());
+	};
+	auto Has = [&](const TArray<FFormKey>& Needed, const TArray<FString>& Own)
+	{
+		return Algo::AllOf(Needed, [&](const FFormKey& K)
+		{
+			const FString& Name = KeywordName(K);
+			return Own.ContainsByPredicate([&](const FString& Keyword) { return Keyword.Equals(Name, ESearchCase::IgnoreCase); });
+		});
+	};
+	const FRaceSubgraph* Best = nullptr;
+	for (const FRaceSubgraph& S : Subgraphs)
+	{
+		if (S.Role != Role || S.bFirstPerson != bFirstPerson || S.BehaviorGraph.IsEmpty()) continue;
+		if (!Has(S.ActorKeywords, ActorKeywords) || !Has(S.TargetKeywords, TargetKeywords)) continue;
+		const int32 Score = S.ActorKeywords.Num() + S.TargetKeywords.Num();
+		if (!Best || Score > Best->ActorKeywords.Num() + Best->TargetKeywords.Num()) Best = &S;
+	}
+	if (!Best)
+	{
+		OutError = FString::Printf(TEXT("race %s has no subgraph for role %d (%s person)"), *Race.EditorId, int32(Role), bFirstPerson ? TEXT("1st") : TEXT("3rd"));
+		return false;
+	}
+	Out.Subgraph = CEData::MeshDataPath(Best->BehaviorGraph);
+	for (const FString& Folder : Best->AnimationPaths) Out.AnimationFolders.Add(DataFolder(Folder));
+	return true;
+}
+
+FString CEWorld::ResolveClip(const FString& ClipName, const FString& ProjectFolder, const TArray<FString>& Folders, TFunctionRef<bool(const FString&)> Exists)
+{
+	const FString File = FPaths::GetBaseFilename(Normalise(ClipName)) + TEXT(".hkx");
+	for (const FString& Folder : Folders)
+	{
+		const FString Candidate = Folder + File;
+		if (Exists(Candidate)) return Candidate;
+	}
+	FString Folder = Normalise(ProjectFolder);
+	if (!Folder.IsEmpty() && !Folder.EndsWith(TEXT("/"))) Folder += TEXT("/");
+	const FString Literal = Normalise(FPaths::ChangeExtension(Folder + ClipName, TEXT("hkx")));
+	return Exists(Literal) ? Literal : FString();
+}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEAnimInstance.h"
+#include "CEWorld/CEBehaviorRuntime.h"
 #include "Animation/AnimNodeBase.h"
 #include "BonePose.h"
 
@@ -34,6 +35,12 @@ void FCEAnimInstanceProxy::PreUpdate(UAnimInstance* InAnimInstance, float DeltaS
 	FAnimInstanceProxy::PreUpdate(InAnimInstance, DeltaSeconds);
 	const UCEAnimInstance* Instance = CastChecked<UCEAnimInstance>(InAnimInstance);
 	PlayRate = Instance->PlayRate;
+	Behavior = Instance->BehaviorPose;
+	if (BehaviorBones != Instance->BehaviorBones)
+	{
+		BehaviorBones = Instance->BehaviorBones;
+		BehaviorMappedFor = nullptr;
+	}
 	if (Instance->Request != SeenRequest)
 	{
 		SeenRequest = Instance->Request;
@@ -87,8 +94,132 @@ bool FCEAnimInstanceProxy::Pose(FPlaying& Playing, FPoseContext& Output)
 	return true;
 }
 
+void FCEAnimInstanceProxy::MapBehavior(const FBoneContainer& Bones)
+{
+	const FReferenceSkeleton& RefSkeleton = Bones.GetReferenceSkeleton();
+	const int32 NumBones = Bones.GetCompactPoseNumBones();
+	if (BehaviorMappedFor == &RefSkeleton && BehaviorMappedBones == NumBones) return;
+	BehaviorMappedFor = &RefSkeleton;
+	BehaviorMappedBones = NumBones;
+	ClipMaps.Reset();
+	CompactToBehaviorBone.Init(INDEX_NONE, NumBones);
+	for (int32 i = 0; i < NumBones && BehaviorBones; ++i)
+	{
+		const int32 Mesh = Bones.MakeMeshPoseIndex(FCompactPoseBoneIndex(i)).GetInt();
+		CompactToBehaviorBone[i] = BehaviorBones->IndexOfByKey(RefSkeleton.GetBoneName(Mesh));
+	}
+}
+
+void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& Bones, const TArray<FTransform>& Ref, TArray<FTransform>& Out, int32 Depth)
+{
+	Out = Ref;
+	if (!Behavior->Nodes.IsValidIndex(Index) || Depth > 64) return;
+	const FCEBehaviorPose::FNode& N = Behavior->Nodes[Index];
+	const int32 NumBones = Ref.Num();
+	switch (N.Kind)
+	{
+	case FCEBehaviorPose::EKind::Clip:
+	{
+		if (!N.Clip || N.Clip->NumFrames == 0) return;
+		TArray<int32>* Map = ClipMaps.Find(N.Clip.Get());
+		if (!Map)
+		{
+			Map = &ClipMaps.Add(N.Clip.Get());
+			Map->Init(INDEX_NONE, NumBones);
+			const FReferenceSkeleton& RefSkeleton = Bones.GetReferenceSkeleton();
+			for (int32 Track = 0; Track < N.Clip->TrackBones.Num(); ++Track)
+			{
+				const int32 Mesh = RefSkeleton.FindBoneIndex(N.Clip->TrackBones[Track]);
+				if (Mesh == INDEX_NONE) continue;
+				const FCompactPoseBoneIndex Compact = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
+				if (Compact.IsValid() && Compact.GetInt() < NumBones) (*Map)[Compact.GetInt()] = Track;
+			}
+		}
+		for (int32 b = 0; b < NumBones; ++b) if ((*Map)[b] != INDEX_NONE) Out[b] = N.Clip->Sample((*Map)[b], N.Time);
+		return;
+	}
+	case FCEBehaviorPose::EKind::Blend:
+	case FCEBehaviorPose::EKind::Layers:
+	{
+		auto BoneWeight = [&](const FCEBehaviorPose::FInput& In, int32 Bone)
+		{
+			if (In.BoneWeights == INDEX_NONE) return In.Weight;
+			const TArray<float>& W = Behavior->BoneWeights[In.BoneWeights];
+			const int32 Havok = CompactToBehaviorBone.IsValidIndex(Bone) ? CompactToBehaviorBone[Bone] : INDEX_NONE;
+			return In.Weight * (W.IsValidIndex(Havok) ? W[Havok] : 0.f);
+		};
+		TArray<FTransform> Input;
+		if (N.Kind == FCEBehaviorPose::EKind::Layers)
+		{
+			for (int32 i = 0; i < N.NumInputs; ++i)
+			{
+				const FCEBehaviorPose::FInput& In = Behavior->Inputs[N.FirstInput + i];
+				EvaluateBehavior(In.Node, Bones, Ref, i == 0 ? Out : Input, Depth + 1);
+				if (i == 0) continue;
+				for (int32 b = 0; b < NumBones; ++b)
+				{
+					const float Alpha = FMath::Clamp(BoneWeight(In, b), 0.f, 1.f);
+					if (Alpha > 0.f) Out[b].BlendWith(Input[b], Alpha);
+				}
+			}
+			return;
+		}
+		// Blend: every input weighs in on every bone by weight times its bone weight; per bone, normalised.
+		TArray<FVector> Translation;
+		TArray<FVector4> Rotation;
+		TArray<FVector> Scale;
+		TArray<float> Total;
+		Translation.Init(FVector::ZeroVector, NumBones);
+		Rotation.Init(FVector4(0, 0, 0, 0), NumBones);
+		Scale.Init(FVector::ZeroVector, NumBones);
+		Total.Init(0.f, NumBones);
+		TArray<FQuat> First;
+		for (int32 i = 0; i < N.NumInputs; ++i)
+		{
+			const FCEBehaviorPose::FInput& In = Behavior->Inputs[N.FirstInput + i];
+			EvaluateBehavior(In.Node, Bones, Ref, Input, Depth + 1);
+			if (i == 0) { First.SetNum(NumBones); for (int32 b = 0; b < NumBones; ++b) First[b] = Input[b].GetRotation(); }
+			for (int32 b = 0; b < NumBones; ++b)
+			{
+				const float W = BoneWeight(In, b);
+				if (W <= 0.f) continue;
+				FQuat Q = Input[b].GetRotation();
+				if ((Q | First[b]) < 0.0) Q = -Q;
+				Translation[b] += Input[b].GetTranslation() * W;
+				Rotation[b] += FVector4(Q.X, Q.Y, Q.Z, Q.W) * W;
+				Scale[b] += Input[b].GetScale3D() * W;
+				Total[b] += W;
+			}
+		}
+		for (int32 b = 0; b < NumBones; ++b)
+		{
+			if (Total[b] <= KINDA_SMALL_NUMBER) continue; // no input moves it: rest pose
+			const FVector4 R = Rotation[b] / Total[b];
+			FQuat Q(R.X, R.Y, R.Z, R.W);
+			Q.Normalize();
+			Out[b] = FTransform(Q, Translation[b] / Total[b], Scale[b] / Total[b]);
+		}
+		return;
+	}
+	default:
+		return;
+	}
+}
+
 bool FCEAnimInstanceProxy::Evaluate(FPoseContext& Output)
 {
+	if (Behavior.IsValid() && Behavior->Nodes.IsValidIndex(Behavior->Root))
+	{
+		Output.ResetToRefPose();
+		const FBoneContainer& Bones = Output.Pose.GetBoneContainer();
+		MapBehavior(Bones);
+		TArray<FTransform> Ref, Pose;
+		Ref.SetNum(Output.Pose.GetNumBones());
+		for (const FCompactPoseBoneIndex Index : Output.Pose.ForEachBoneIndex()) Ref[Index.GetInt()] = Output.Pose[Index];
+		EvaluateBehavior(Behavior->Root, Bones, Ref, Pose, 0);
+		for (const FCompactPoseBoneIndex Index : Output.Pose.ForEachBoneIndex()) Output.Pose[Index] = Pose[Index.GetInt()];
+		return true;
+	}
 	if (!Pose(Current, Output)) return true; // rest pose
 	if (Previous.Clip.IsValid() && BlendTime > 0.f && BlendLeft > 0.f)
 	{

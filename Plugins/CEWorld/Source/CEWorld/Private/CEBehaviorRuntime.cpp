@@ -8,7 +8,7 @@ namespace
 	constexpr int16 TransitionDisabled = 32, TransitionAllowSelfFromAny = 512, TransitionToNestedValid = 8192;
 	// hkbBlenderGenerator flags.
 	constexpr int16 BlendSync = 1, BlendParametric = 16, BlendCyclic = 32;
-	constexpr int32 MaxDepth = 64;
+	constexpr int32 MaxGraphDepth = 64;
 	constexpr int32 MaxEventsPerUpdate = 256;
 
 	FString NormalisePath(FString Path)
@@ -307,7 +307,7 @@ void FCEBehaviorRuntime::Active(FRef R, TArray<FRef>& Out) const
 void FCEBehaviorRuntime::Activate(FRef R)
 {
 	static thread_local int32 Depth = 0;
-	if (Depth > MaxDepth) return;
+	if (Depth > MaxGraphDepth) return;
 	TGuardValue<int32> Guard(Depth, Depth + 1);
 	const FHkbNode& N = Node(R);
 	FNodeState& S = State(R);
@@ -358,7 +358,7 @@ void FCEBehaviorRuntime::Activate(FRef R)
 void FCEBehaviorRuntime::Deactivate(FRef R)
 {
 	static thread_local int32 Depth = 0;
-	if (Depth > MaxDepth) return;
+	if (Depth > MaxGraphDepth) return;
 	TGuardValue<int32> Guard(Depth, Depth + 1);
 	TArray<FRef> Children;
 	Active(R, Children);
@@ -369,7 +369,7 @@ void FCEBehaviorRuntime::Deactivate(FRef R)
 bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
 {
 	static thread_local int32 Depth = 0;
-	if (Depth > MaxDepth) return false;
+	if (Depth > MaxGraphDepth) return false;
 	TGuardValue<int32> Guard(Depth, Depth + 1);
 	const FHkbNode& N = Node(R);
 	FNodeState& S = State(R);
@@ -445,7 +445,7 @@ bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
 void FCEBehaviorRuntime::Advance(FRef R, float Dt)
 {
 	static thread_local int32 Depth = 0;
-	if (Depth > MaxDepth) return;
+	if (Depth > MaxGraphDepth) return;
 	TGuardValue<int32> Guard(Depth, Depth + 1);
 	const FHkbNode& N = Node(R);
 	FNodeState& S = State(R);
@@ -568,7 +568,7 @@ int32 FCEBehaviorRuntime::Build(FRef R, FCEBehaviorPose& Out) const
 {
 	static thread_local int32 Depth = 0;
 	auto RefPose = [&] { Out.Nodes.AddDefaulted(); return Out.Nodes.Num() - 1; };
-	if (Depth > MaxDepth) return RefPose();
+	if (Depth > MaxGraphDepth) return RefPose();
 	TGuardValue<int32> Guard(Depth, Depth + 1);
 	const FHkbNode& N = Node(R);
 	const FNodeState& S = State(R);
@@ -661,7 +661,7 @@ void FCEBehaviorRuntime::BuildPose(FCEBehaviorPose& Out) const
 void FCEBehaviorRuntime::Describe(FRef R, FString& Out) const
 {
 	static thread_local int32 Depth = 0;
-	if (Depth > MaxDepth) return;
+	if (Depth > MaxGraphDepth) return;
 	TGuardValue<int32> Guard(Depth, Depth + 1);
 	const FHkbNode& N = Node(R);
 	const FNodeState& S = State(R);

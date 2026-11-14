@@ -16,6 +16,8 @@ class USkeletalMesh;
 class USkeleton;
 struct FCEAnimClip;
 struct FHavokSkeleton;
+struct FHavokBehaviorGraph;
+struct FHavokCharacter;
 class UTexture2D;
 /** Files read and parsed for a load, waiting to become Unreal objects (UCEAssetCache::CommitAssets). */
 struct FCEPreparedAssets;
@@ -240,6 +242,12 @@ public:
 	 * the bones the animation's tracks move). Read and decoded on first use, then kept. Null (logged once) on failure.
 	 */
 	TSharedPtr<const FCEAnimClip> GetAnimation(const FString& AnimationPath, const FString& SkeletonPath);
+	/** The bone names of the animation skeleton beside a skeleton.nif (what behaviour bone weights index). */
+	TSharedPtr<const TArray<FName>> GetAnimationBones(const FString& SkeletonPath);
+	/** A behaviour graph file (data path), read on first use. Null (logged once) on failure. */
+	TSharedPtr<const FHavokBehaviorGraph> GetBehaviorGraph(const FString& DataPath);
+	/** A behaviour project's character (project data path): its root behaviour and bone weight properties. */
+	TSharedPtr<const FHavokCharacter> GetBehaviorCharacter(const FString& ProjectPath);
 	/** Whether a mesh built here has collision (see ce.Collision). */
 	static bool HasCollision(const UStaticMesh* Mesh);
 	/** Whether a mesh has simple (convex) collision, which physics can simulate: parts moved by Havok bodies. */
@@ -314,6 +322,10 @@ private:
 	TArray<TObjectPtr<UMaterialInterface>> ActorMaterials;
 	TMap<FString, TSharedPtr<const FCEAnimClip>> Animations;
 	TMap<FString, TSharedPtr<const FHavokSkeleton>> AnimationSkeletons;
+	TMap<FString, TSharedPtr<const TArray<FName>>> AnimationBones;
+	TMap<FString, TSharedPtr<const FHavokBehaviorGraph>> BehaviorGraphs;
+	TMap<FString, TSharedPtr<const FHavokCharacter>> BehaviorCharacters;
+	const FHavokSkeleton& AnimationSkeleton(const FString& SkeletonPath);
 	/** Land textures (LTEX) resolved to texture paths: diffuse, normal. */
 	TMap<FFormKey, TPair<FString, FString>> LandTextures;
 	const TPair<FString, FString>& ResolveLandTexture(const FFormKey& LandTexture);
