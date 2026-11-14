@@ -658,6 +658,18 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			}
 			AnimatedByReference.Add(Item.Reference, Animated.Num() - 1);
 			PoseAnimated(Instance);
+			static IConsoleVariable* LogParts = IConsoleManager::Get().RegisterConsoleVariable(TEXT("ce.Debug.LogAnimatedParts"), false,
+				TEXT("Log each animated object's parts (rest position in the mesh, drawn bounds) as cells load."));
+			if (LogParts->GetBool())
+			{
+				for (int32 p = 0; p < Model->Parts.Num(); ++p)
+				{
+					const FNifTransform Rest = Model->PartToMesh(p, nullptr, 0.f);
+					UE_LOG(LogCEWorld, Log, TEXT("Animated %s part %d %s (parent %d): rest at %s rot %s, mesh %s"), *Item.Reference.ToString(), p, *Model->Parts[p].Node,
+						Model->Parts[p].Parent, *Rest.Translation.ToString(), *Rest.Rotation.Euler().ToString(),
+						Instance.Parts[p] ? *Instance.Parts[p]->Bounds.Origin.ToString() : TEXT("none"));
+				}
+			}
 		}
 
 		const int32 MaxLights = CVarDebugMaxLights.GetValueOnGameThread();
@@ -1004,15 +1016,61 @@ void ACECellActor::PoseAnimated(FAnimatedInstance& Instance) const
 	{
 		if (UStaticMeshComponent* Component = Instance.Parts[p])
 		{
-			const FNifTransform Part = Instance.Model->PartToMesh(p, Instance.Pose, Instance.Time);
+			FNifTransform Part = Instance.Model->PartToMesh(p, Instance.Pose, Instance.Time);
+			if (Part.Rotation.ContainsNaN() || Part.Translation.ContainsNaN() || !FMath::IsFinite(Part.Scale) || Part.Rotation.SizeSquared() < 0.25f)
+			{
+				UE_LOG(LogCEWorld, Warning, TEXT("Animated %s: part %d (%s) has a bad pose in %s at %.2f s (rot %s, pos %s, scale %g); left at rest"),
+					*Instance.Reference.ToString(), p, *Instance.Model->Parts[p].Node, Instance.Pose ? *Instance.Pose->Name : TEXT("rest"), Instance.Time,
+					*Part.Rotation.ToString(), *Part.Translation.ToString(), Part.Scale);
+				Part = Instance.Model->PartToMesh(p, nullptr, 0.f);
+			}
+			Part.Rotation.Normalize();
 			Component->SetWorldTransform(CEWorld::ToUnrealTransform(Part.Rotation, Part.Translation, Part.Scale) * Instance.World,
 				false, nullptr, ETeleportType::None);
 		}
 	}
 }
 
+bool ACECellActor::HasAnimated(const FFormKey& Reference) const
+{
+	return Animated.ContainsByPredicate([&](const FAnimatedInstance& A) { return A.Reference == Reference; });
+}
+
+TArray<FString> ACECellActor::GetAnimationNames(const FFormKey& Reference) const
+{
+	TArray<FString> Names;
+	if (const FAnimatedInstance* Instance = Animated.FindByPredicate([&](const FAnimatedInstance& A) { return A.Reference == Reference; }))
+	{
+		for (const FNifSequence& S : Instance->Model->Sequences)
+		{
+			Names.Add(FString::Printf(TEXT("%s (%.1f s)"), *S.Name, S.StopTime - S.StartTime));
+		}
+	}
+	return Names;
+}
+
+bool ACECellActor::PlayAnimation(const FFormKey& Reference, const FString& Name)
+{
+	FAnimatedInstance* Instance = Animated.FindByPredicate([&](const FAnimatedInstance& A) { return A.Reference == Reference; });
+	const FNifSequence* Sequence = Instance ? Instance->Model->FindSequence(Name) : nullptr;
+	if (!Sequence)
+	{
+		return false;
+	}
+	Instance->Pose = Sequence;
+	Instance->Time = Sequence->StartTime;
+	Instance->bPlaying = true;
+	Instance->bReverse = false;
+	Instance->bScripted = true;
+	if (Name.Equals(TEXT("Open"), ESearchCase::IgnoreCase)) Instance->bOpen = true;
+	if (Name.Equals(TEXT("Close"), ESearchCase::IgnoreCase)) Instance->bOpen = false;
+	PoseAnimated(*Instance);
+	return true;
+}
+
 void ACECellActor::TickAnimated(float DeltaSeconds)
 {
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 	for (FAnimatedInstance& Instance : Animated)
 	{
 		if (!Instance.bPlaying || !Instance.Pose)
@@ -1020,7 +1078,37 @@ void ACECellActor::TickAnimated(float DeltaSeconds)
 			continue;
 		}
 		const FNifSequence& Sequence = *Instance.Pose;
+		const float Before = Instance.Time;
 		Instance.Time += Instance.bReverse ? -DeltaSeconds : DeltaSeconds;
+		// Text keys passed this frame are animation events (scripts wait on them: "opened", "done"...).
+		if (Scripts && !Instance.bReverse)
+		{
+			for (const TPair<float, FString>& Key : Sequence.TextKeys)
+			{
+				if (Key.Key > Before && Key.Key <= Instance.Time)
+				{
+					Scripts->OnAnimationEvent(Instance.Reference, Key.Value);
+				}
+			}
+		}
+		if (Instance.bScripted)
+		{
+			if (Instance.Time >= Sequence.StopTime)
+			{
+				if (Sequence.Cycle == 0 && Sequence.StopTime > Sequence.StartTime)
+				{
+					Instance.Time = Sequence.StartTime + FMath::Fmod(Instance.Time - Sequence.StartTime, Sequence.StopTime - Sequence.StartTime);
+				}
+				else
+				{
+					Instance.Time = Sequence.StopTime;
+					Instance.bPlaying = false;
+					if (Scripts) Scripts->OnAnimationFinished(Instance.Reference, Sequence.Name);
+				}
+			}
+			PoseAnimated(Instance);
+			continue;
+		}
 		const bool bDone = Instance.bReverse ? Instance.Time <= Sequence.StartTime : Instance.Time >= Sequence.StopTime;
 		Instance.Time = FMath::Clamp(Instance.Time, Sequence.StartTime, Sequence.StopTime);
 		if (bDone)
@@ -1044,6 +1132,7 @@ void ACECellActor::ToggleAnimated(FAnimatedInstance& Instance)
 	const FNifSequence* Close = Instance.Model->FindSequence(TEXT("Close"));
 	const float Elapsed = Instance.Pose ? (Instance.bReverse ? Instance.Pose->StopTime - Instance.Time : Instance.Time - Instance.Pose->StartTime) : 0.f;
 	const bool bWasPlaying = Instance.bPlaying;
+	Instance.bScripted = false;
 	Instance.bOpen = !Instance.bOpen;
 	Instance.bPlaying = true;
 	Instance.bReverse = false;
@@ -1124,6 +1213,11 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 				break;
 			}
 		}
+		// Objects whose animations only scripts play (no Open sequence: walkways, machinery) aren't opened by E.
+		if (AnimatedHit != INDEX_NONE && !Animated[AnimatedHit].Model->FindSequence(TEXT("Open")))
+		{
+			AnimatedHit = INDEX_NONE;
+		}
 	}
 	// Otherwise the nearest door whose box the ray enters in reach.
 	const FDoorTarget* Door = nullptr;
@@ -1166,6 +1260,10 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 		double Best = 150.0 * 150.0;
 		for (int32 i = 0; i < Animated.Num(); ++i)
 		{
+			if (!Animated[i].Model->FindSequence(TEXT("Open")))
+			{
+				continue;
+			}
 			const double Distance = FVector::DistSquared(Animated[i].World.GetLocation(), Hit.ImpactPoint);
 			if (Distance < Best)
 			{

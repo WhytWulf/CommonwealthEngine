@@ -99,6 +99,16 @@ public:
 	bool SetDoorOpen(const FFormKey& Reference, bool bOpen, bool bAnimate);
 	/** Whether a door or lid is open (or opening); unset for objects without moving parts. */
 	TOptional<bool> IsDoorOpen(const FFormKey& Reference) const;
+	/** Whether this cell has the reference as an animated object (moving parts). */
+	bool HasAnimated(const FFormKey& Reference) const;
+	/**
+	 * Plays one of the reference's NIF sequences by name (a script's PlayAnimation / PlayGamebryoAnimation): from the
+	 * start, then holds the last frame (or loops, for looping sequences). Its text keys and its end are reported to
+	 * the script system as animation events. False if the reference or the sequence isn't here.
+	 */
+	bool PlayAnimation(const FFormKey& Reference, const FString& Sequence);
+	/** The reference's animation sequences with their lengths, e.g. "Stage2 (43.3 s)"; empty if it has none here. */
+	TArray<FString> GetAnimationNames(const FFormKey& Reference) const;
 	const FFormKey& GetCell() const { return LoadedCell; }
 
 	/** Removes the startup map's own lights and fog, which don't belong in a cell. */
@@ -245,6 +255,8 @@ private:
 		float Time = 0.f;
 		bool bPlaying = false;
 		bool bReverse = false;
+		/** Played by a script: holds its last frame (or loops) rather than the door logic's rest pose. */
+		bool bScripted = false;
 	};
 	TArray<FAnimatedInstance> Animated;
 	FFormKey LoadedCell;

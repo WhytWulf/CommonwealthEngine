@@ -46,6 +46,15 @@ public:
 	UFUNCTION(Exec)
 	void inspect();
 
+	/**
+	 * The game's PlayGamebryoAnimation (pga): `pga <animation> [reference]` plays a NIF animation on the object under
+	 * the crosshair (or the reference given, "Fallout4.esm:0330C3"); `pga` alone lists the object's animations.
+	 */
+	UFUNCTION(Exec)
+	void pga(const FString& Animation, const FString& Reference);
+	UFUNCTION(Server, Reliable)
+	void ServerPlayAnimation(const FString& Animation, const FString& Reference);
+
 	/** Time and weather, as the game's console has them: `gamehour 21`, `timescale 20`, `fw <weather>` (fade), `sw <weather>` (at once), `weather` (what it is now). */
 	UFUNCTION(Exec)
 	void gamehour(float Hour);

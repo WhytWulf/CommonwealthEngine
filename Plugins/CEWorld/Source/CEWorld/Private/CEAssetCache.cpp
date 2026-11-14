@@ -400,7 +400,8 @@ UStaticMesh* UCEAssetCache::FindMesh(const FString& MeshPath) const
 
 const FCEAnimatedModel* UCEAssetCache::FindAnimated(const FString& MeshPath) const
 {
-	return Animated.Find(MeshPath);
+	const TUniquePtr<FCEAnimatedModel>* Found = Animated.Find(MeshPath);
+	return Found ? Found->Get() : nullptr;
 }
 
 UTexture2D* UCEAssetCache::FindTexture(const FString& Path) const
@@ -1114,7 +1115,8 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		UStaticMesh* const Static = M.Groups.Num() > 0 ? BuildGroup(M.Groups[0]) : nullptr;
 		if (M.Nif.Parts.Num() > 0)
 		{
-			FCEAnimatedModel Model;
+			TUniquePtr<FCEAnimatedModel> ModelPtr = MakeUnique<FCEAnimatedModel>();
+			FCEAnimatedModel& Model = *ModelPtr;
 			Model.Parts = M.Nif.Parts;
 			Model.Sequences = M.Nif.Sequences;
 			for (int32 Part = 0; Part < M.Nif.Parts.Num(); ++Part)
@@ -1126,7 +1128,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 					PartMeshes.Add(PartMesh);
 				}
 			}
-			Animated.Add(M.Path, MoveTemp(Model));
+			Animated.Add(M.Path, MoveTemp(ModelPtr));
 		}
 		if (!Static && !Animated.Contains(M.Path))
 		{

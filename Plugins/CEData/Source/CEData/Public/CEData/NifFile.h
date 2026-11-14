@@ -111,7 +111,7 @@ struct CEDATA_API FNifTransform
 };
 
 /**
- * A node an Open/Close animation moves (a door slab, a handle, a container lid). Its shapes are
+ * A node an animation sequence moves (a door slab, a handle, a lid, a walkway bone). Its shapes are
  * stored in the node's own frame; the node's frame relative to mesh space is
  * PartToMesh(Parent) * ParentFrame * Local(t), where Local is Rest unless a track overrides it.
  */
@@ -135,10 +135,12 @@ struct CEDATA_API FNifTrack
 	TArray<TPair<float, float>> Scales;
 };
 
-/** A named NiControllerSequence of transform tracks ("Open", "Close", ...). */
+/** A named NiControllerSequence of transform tracks ("Open", "Close", "Stage2", "Play01"...). */
 struct CEDATA_API FNifSequence
 {
 	FString Name;
+	/** Text keys (NiTextKeyExtraData): time and name ("start", "end", sound and animation events such as "opened"). */
+	TArray<TPair<float, FString>> TextKeys;
 	float StartTime = 0.f;
 	float StopTime = 0.f;
 	/** 0 loop, 1 reverse, 2 clamp (play once). */
@@ -163,7 +165,8 @@ struct CEDATA_API FNifShape
 struct CEDATA_API FNifMesh
 {
 	TArray<FNifShape> Shapes;
-	/** Nodes moved by Open/Close sequences; empty for static meshes. */
+	/** Nodes moved by animation sequences; empty for static meshes. Skinned shapes on moving bones are split into
+	 * rigid pieces, one per part (each triangle follows its first vertex's strongest bone). */
 	TArray<FNifPart> Parts;
 	/** Sequences with tracks on Parts. */
 	TArray<FNifSequence> Sequences;

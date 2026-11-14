@@ -19,6 +19,7 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CEScriptSubsystem.h"
 #include "CEGameState.h"
 #include "CENetConfig.h"
 #include "CommonwealthEngine.h"
@@ -384,6 +385,64 @@ void ACEPlayerController::FinishNetTest(const TCHAR* Which, bool bPass, const FS
 	{
 		FPlatformMisc::RequestExitWithStatus(false, bPass ? 0 : 1);
 	}
+}
+
+void ACEPlayerController::pga(const FString& Animation, const FString& Reference)
+{
+	FString Target = Reference;
+	if (Target.IsEmpty())
+	{
+		// The object under the crosshair.
+		FVector Eyes;
+		FRotator View;
+		GetPlayerViewPoint(Eyes, View);
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEPga), true, GetPawn());
+		if (GetWorld()->LineTraceSingleByChannel(Hit, Eyes, Eyes + View.Vector() * 5000.0, ECC_Visibility, Params))
+		{
+			for (TActorIterator<ACECellActor> It(GetWorld()); It && Target.IsEmpty(); ++It)
+			{
+				const FFormKey Found = It->ReferenceAt(Hit);
+				if (!Found.IsNull()) Target = Found.ToString();
+			}
+		}
+	}
+	if (Target.IsEmpty())
+	{
+		ClientMessage(TEXT("pga: no object under the crosshair"));
+		return;
+	}
+	ServerPlayAnimation(Animation, Target);
+}
+
+void ACEPlayerController::ServerPlayAnimation_Implementation(const FString& Animation, const FString& Reference)
+{
+	FString Plugin, Id;
+	if (!Reference.Split(TEXT(":"), &Plugin, &Id))
+	{
+		ClientShowMessage(TEXT("pga: reference should look like Fallout4.esm:0330C3"));
+		return;
+	}
+	const FFormKey Ref(FName(*Plugin), FParse::HexNumber(*Id));
+	TArray<FString> Names;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		Names.Append(It->GetAnimationNames(Ref));
+	}
+	FString Text;
+	if (Animation.IsEmpty() || Names.IsEmpty())
+	{
+		Text = Names.IsEmpty() ? FString::Printf(TEXT("pga: %s has no animations"), *Ref.ToString())
+			: FString::Printf(TEXT("pga: %s animations: %s"), *Ref.ToString(), *FString::Join(Names, TEXT(", ")));
+	}
+	else
+	{
+		UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		const bool bOk = Scripts && Scripts->PlayAnimationOn(Ref, Animation);
+		Text = FString::Printf(TEXT("pga: %s %s on %s"), bOk ? TEXT("playing") : TEXT("no animation"), *Animation, *Ref.ToString());
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("%s"), *Text);
+	ClientShowMessage(Text);
 }
 
 void ACEPlayerController::inspect()

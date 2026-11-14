@@ -3,6 +3,7 @@
 #include "HAL/IConsoleManager.h"
 #include "CEData/DataPath.h"
 
+static TAutoConsoleVariable<bool> CVarSplitSkinned(TEXT("ce.Nif.SplitSkinned"), true, TEXT("Cut skinned shapes on animated bones into rigid pieces that follow them (else drawn still, as posed in the file)."));
 static TAutoConsoleVariable<int32> CVarDebugMeshLodGroup(TEXT("ce.Debug.MeshLodGroup"), -1,
 	TEXT("Diagnostics: draw only one of a BSMeshLODTriShape's three triangle groups (0-2), 3 none; -1 draws all."));
 
@@ -223,6 +224,12 @@ namespace
 				// The game replaces a placed object's root transform with the reference's placement, so a
 				// root's own transform never shows (DinerIntCounter01.nif's root is turned 90 degrees).
 				Walk(Root, FNifXform(), INDEX_NONE, true);
+			}
+			bSplitPass = true;
+			for (const FDeferredShape& D : DeferredSkinned)
+			{
+				FNifReader ShapeReader(Bytes, Blocks[D.Block].Offset, Blocks[D.Block].Offset + Blocks[D.Block].Size);
+				ReadShape(Blocks[D.Block], ShapeReader, D.Parent, D.Part, D.bRoot);
 			}
 			ResolveTracks();
 			return true;
@@ -545,7 +552,8 @@ namespace
 						const float Time = R.Get<float>();
 						const float W = R.Get<float>(), X = R.Get<float>(), Y = R.Get<float>(), Z = R.Get<float>();
 						if (Type == 3) R.Skip(12);
-						Track.Rotations.Add({ Time, FQuat4f(X, Y, Z, W).GetNormalized() });
+						const FQuat4f Q(X, Y, Z, W);
+						if (!Q.ContainsNaN() && Q.SizeSquared() > 0.25f) Track.Rotations.Add({ Time, Q.GetNormalized() });
 					}
 				}
 				else
@@ -625,6 +633,23 @@ namespace
 			}
 		}
 
+		void ReadTextKeys(int32 Index, TArray<TPair<float, FString>>& OutKeys) const
+		{
+			if (!Blocks.IsValidIndex(Index) || Blocks[Index].Type != TEXT("NiTextKeyExtraData"))
+			{
+				return;
+			}
+			FNifReader R(Bytes, Blocks[Index].Offset, Blocks[Index].Offset + Blocks[Index].Size);
+			R.Get<int32>(); // name
+			const uint32 Num = R.Get<uint32>();
+			for (uint32 k = 0; k < Num && k < 4096 && R.Ok(); ++k)
+			{
+				const float Time = R.Get<float>();
+				const FString Text = GetString(R.Get<int32>());
+				if (R.Ok()) OutKeys.Add({ Time, Text });
+			}
+		}
+
 		void ReadTransformSequences()
 		{
 			for (const FBlock& B : Blocks)
@@ -636,10 +661,6 @@ namespace
 				FNifReader R(Bytes, B.Offset, B.Offset + B.Size);
 				FNifSequence Sequence;
 				Sequence.Name = GetString(R.Get<int32>());
-				if (!Sequence.Name.Equals(TEXT("Open"), ESearchCase::IgnoreCase) && !Sequence.Name.Equals(TEXT("Close"), ESearchCase::IgnoreCase))
-				{
-					continue;
-				}
 				const uint32 NumBlocks = R.Get<uint32>();
 				R.Get<uint32>(); // array grow-by
 				if (!R.Ok() || NumBlocks > 4096)
@@ -660,16 +681,37 @@ namespace
 					}
 					const FBlock& I = Blocks[Interpolator];
 					FNifReader IR(Bytes, I.Offset, I.Offset + I.Size);
-					IR.Skip(12 + 16 + 4); // pose (translation, rotation, scale; FLT_MAX where unset): rest values are used instead
+					// Pose (translation, rotation w x y z, scale; +-FLT_MAX where unset): the value when there are no keys.
+					FVector3f PoseT;
+					PoseT.X = IR.Get<float>(); PoseT.Y = IR.Get<float>(); PoseT.Z = IR.Get<float>();
+					const float W = IR.Get<float>(), X = IR.Get<float>(), Y = IR.Get<float>(), Z = IR.Get<float>();
+					const float PoseS = IR.Get<float>();
 					const int32 Data = IR.Get<int32>();
 					FNifTrack Track;
-					if (IR.Ok() && ReadTransformData(Data, Track) && (Track.Rotations.Num() || Track.Translations.Num() || Track.Scales.Num()))
+					if (!IR.Ok())
+					{
+						continue;
+					}
+					if (Data >= 0)
+					{
+						ReadTransformData(Data, Track);
+					}
+					else
+					{
+						// A held pose (Vault 111's walkway in Stage1 / Stage3): one key each.
+						constexpr float Unset = 3.0e38f;
+						if (FMath::Abs(PoseT.X) < Unset) Track.Translations.Add({ 0.f, PoseT });
+						const FQuat4f Q(X, Y, Z, W);
+						if (FMath::Abs(W) < Unset && !Q.ContainsNaN() && Q.SizeSquared() > 0.25f) Track.Rotations.Add({ 0.f, Q.GetNormalized() });
+						if (FMath::Abs(PoseS) < Unset) Track.Scales.Add({ 0.f, PoseS });
+					}
+					if (Track.Rotations.Num() || Track.Translations.Num() || Track.Scales.Num())
 					{
 						Tracks.Add({ Node, MoveTemp(Track) });
 					}
 				}
 				R.Get<float>();  // weight
-				R.Get<int32>();  // text keys
+				ReadTextKeys(R.Get<int32>(), Sequence.TextKeys);
 				Sequence.Cycle = R.Get<uint32>();
 				R.Get<float>();  // frequency
 				Sequence.StartTime = R.Get<float>();
@@ -739,15 +781,19 @@ namespace
 				return;
 			}
 			FNifReader R(Bytes, Blocks[Index].Offset, Blocks[Index].Offset + Blocks[Index].Size);
-			ReadObjectNet(R);
+			const FString Name = ReadObjectNet(R);
 			uint32 Flags = 0;
 			const FNifXform Local = ReadAvObject(R, Flags);
 			const FNifXform World = bRoot ? FNifXform() : Parent.Compose(Local);
 			NodeWorld[Index] = World;
+			NodeIndexByName.FindOrAdd(Name, Index);
+			NodeNames.FindOrAdd(Index, Name);
 			const uint32 NumChildren = R.Get<uint32>();
 			for (uint32 i = 0; i < NumChildren && R.Ok() && i < 100000; ++i)
 			{
-				ComputeNodeWorlds(R.Get<int32>(), World, false, Depth + 1);
+				const int32 Child = R.Get<int32>();
+				if (Blocks.IsValidIndex(Child) && IsNodeType(Blocks[Child].Type) && !NodeWorld[Child].IsSet()) NodeParent.Add(Child, Index);
+				ComputeNodeWorlds(Child, World, false, Depth + 1);
 			}
 		}
 
@@ -755,7 +801,7 @@ namespace
 		 * A skinned shape's bones: for each, skin space -> mesh space (the bone's posed frame after its skin-to-bone
 		 * transform from BSSkin::BoneData). Empty if the shape isn't skinned or the data doesn't add up.
 		 */
-		TArray<FNifXform> ReadSkin(int32 SkinRef) const
+		TArray<FNifXform> ReadSkin(int32 SkinRef, TArray<int32>* OutBoneNodes = nullptr) const
 		{
 			TArray<FNifXform> Bones;
 			if (!Blocks.IsValidIndex(SkinRef) || Blocks[SkinRef].Type != TEXT("BSSkin::Instance"))
@@ -793,7 +839,45 @@ namespace
 				}
 				Bones.Add(NodeWorld[Bone]->Compose(SkinToBone));
 			}
+			if (OutBoneNodes) *OutBoneNodes = BoneRefs;
 			return Bones;
+		}
+
+		/** The moving part a node is in (itself or its nearest moving ancestor), or INDEX_NONE. */
+		int32 PartOfNode(int32 Node) const
+		{
+			for (int32 Depth = 0; Node != INDEX_NONE && Depth < 256; ++Depth)
+			{
+				const FString* Name = NodeNames.Find(Node);
+				if (const int32* Part = Name ? PartByName.Find(*Name) : nullptr) return *Part;
+				const int32* Parent = NodeParent.Find(Node);
+				Node = Parent ? *Parent : INDEX_NONE;
+			}
+			return INDEX_NONE;
+		}
+
+		/** Whether a node or any of its ancestors is moved by a sequence. */
+		bool NodeMoves(int32 Node) const
+		{
+			for (int32 Depth = 0; Node != INDEX_NONE && Depth < 256; ++Depth)
+			{
+				const FString* Name = NodeNames.Find(Node);
+				if (Name && AnimatedNodes.Contains(*Name)) return true;
+				const int32* Parent = NodeParent.Find(Node);
+				Node = Parent ? *Parent : INDEX_NONE;
+			}
+			return false;
+		}
+
+		static FNifXform Inverse(const FNifXform& X)
+		{
+			FNifXform Out;
+			for (int32 i = 0; i < 3; ++i)
+				for (int32 j = 0; j < 3; ++j)
+					Out.M[i][j] = X.M[j][i];
+			Out.S = X.S != 0.f ? 1.f / X.S : 1.f;
+			Out.T = -Out.Rotate(X.T) * Out.S;
+			return Out;
 		}
 
 		/** Parent: the parent's frame relative to the enclosing part's frame (or mesh space when Part is INDEX_NONE). */
@@ -880,8 +964,18 @@ namespace
 			const int32 SkinOffset = int32((Desc >> 28) & 0xF) * 4;
 			// Skinned (outside moving parts): posed by its bones as the file has them, the way the game draws it at
 			// rest. The raw vertices are in the modelling pose, which can differ (Vault 111's gear door walkway).
+			TArray<int32> BoneNodes;
 			const TArray<FNifXform> SkinBones = (Attributes & VA_Skinned) && Part == INDEX_NONE && SkinOffset + 12 <= Stride
-				? ReadSkin(SkinRef) : TArray<FNifXform>();
+				? ReadSkin(SkinRef, &BoneNodes) : TArray<FNifXform>();
+			// On bones that animate: read once every moving part exists, then split into rigid pieces (SplitSkinned).
+			const bool bSplit = CVarSplitSkinned.GetValueOnAnyThread() && SkinBones.Num() > 0 && BoneNodes.ContainsByPredicate([this](int32 Node) { return NodeMoves(Node); });
+			if (bSplit && !bSplitPass)
+			{
+				DeferredSkinned.Add({ int32(&B - Blocks.GetData()), Parent, Part, bRoot });
+				return;
+			}
+			TArray<uint8> Dominant;
+			if (bSplit) Dominant.SetNumZeroed(NumVerts);
 			const bool bFull = (Attributes & VA_FullPrecision) != 0;
 			const bool bDynamic = B.Type == TEXT("BSDynamicTriShape");
 
@@ -959,12 +1053,13 @@ namespace
 					FMemory::Memcpy(W, V + SkinOffset, 8);
 					const uint8* Index = V + SkinOffset + 8;
 					FVector3f SP = FVector3f::ZeroVector, SN = FVector3f::ZeroVector;
-					float Total = 0.f;
+					float Total = 0.f, Strongest = 0.f;
 					for (int32 k = 0; k < 4; ++k)
 					{
 						const float Weight = HalfToFloat(W[k]);
 						if (Weight > 0.f && Index[k] < SkinBones.Num())
 						{
+							if (Weight > Strongest && Dominant.Num()) { Strongest = Weight; Dominant[i] = Index[k]; }
 							SP += SkinBones[Index[k]].Apply(P) * Weight;
 							SN += SkinBones[Index[k]].Rotate(N) * Weight;
 							Total += Weight;
@@ -1029,7 +1124,67 @@ namespace
 			{
 				++Out.NumEffectShapes;
 			}
+			if (bSplit)
+			{
+				SplitSkinned(Shape, Dominant, BoneNodes);
+				return;
+			}
 			Out.Shapes.Add(MoveTemp(Shape));
+		}
+
+		/** A posed skinned shape (mesh space) cut into one shape per moving part its triangles follow, in that part's frame. */
+		void SplitSkinned(const FNifShape& Shape, const TArray<uint8>& Dominant, const TArray<int32>& BoneNodes)
+		{
+			TMap<int32, int32> PieceOfPart;
+			TArray<FNifShape> Pieces;
+			TArray<TMap<uint32, uint32>> Remap;
+			TArray<FNifXform> ToPart;
+			for (int32 t = 0; t + 2 < Shape.Indices.Num(); t += 3)
+			{
+				const uint8 Bone = Dominant.IsValidIndex(int32(Shape.Indices[t])) ? Dominant[Shape.Indices[t]] : 0;
+				const int32 Part = BoneNodes.IsValidIndex(Bone) ? PartOfNode(BoneNodes[Bone]) : INDEX_NONE;
+				int32 Piece = INDEX_NONE;
+				if (const int32* Found = PieceOfPart.Find(Part))
+				{
+					Piece = *Found;
+				}
+				else
+				{
+					FNifShape& New = Pieces.AddDefaulted_GetRef();
+					New.Name = Shape.Name;
+					New.Part = Part;
+					New.Shader = Shape.Shader;
+					Remap.AddDefaulted();
+					const int32* Node = Part != INDEX_NONE ? NodeIndexByName.Find(Out.Parts[Part].Node) : nullptr;
+					ToPart.Add(Node && NodeWorld[*Node].IsSet() ? Inverse(*NodeWorld[*Node]) : FNifXform());
+					Piece = Pieces.Num() - 1;
+					PieceOfPart.Add(Part, Piece);
+				}
+				FNifShape& Target = Pieces[Piece];
+				for (int32 c = 0; c < 3; ++c)
+				{
+					const uint32 V = Shape.Indices[t + c];
+					uint32 Mapped;
+					if (const uint32* Found = Remap[Piece].Find(V))
+					{
+						Mapped = *Found;
+					}
+					else
+					{
+						Mapped = Target.Positions.Num();
+						Remap[Piece].Add(V, Mapped);
+						Target.Positions.Add(ToPart[Piece].Apply(Shape.Positions[V]));
+						Target.Normals.Add(ToPart[Piece].Rotate(Shape.Normals[V]).GetSafeNormal(UE_SMALL_NUMBER, FVector3f(0, 0, 1)));
+						Target.UVs.Add(Shape.UVs[V]);
+						if (Shape.Colors.Num()) Target.Colors.Add(Shape.Colors[V]);
+					}
+					Target.Indices.Add(Mapped);
+				}
+			}
+			for (FNifShape& Piece : Pieces)
+			{
+				Out.Shapes.Add(MoveTemp(Piece));
+			}
 		}
 
 		void ReadShader(int32 Index, FNifShader& Shader) const
@@ -1163,6 +1318,12 @@ namespace
 		TArray<FString> Strings;
 		TArray<bool> Visited;
 		TArray<TOptional<FNifXform>> NodeWorld;
+		TMap<int32, int32> NodeParent;
+		TMap<int32, FString> NodeNames;
+		TMap<FString, int32> NodeIndexByName;
+		struct FDeferredShape { int32 Block; FNifXform Parent; int32 Part; bool bRoot; };
+		TArray<FDeferredShape> DeferredSkinned;
+		bool bSplitPass = false;
 		TSet<FString> AnimatedNodes;
 		TMap<FString, int32> PartByName;
 		TArray<TPair<FNifSequence, TArray<TPair<FString, FNifTrack>>>> PendingSequences;

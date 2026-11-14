@@ -39,6 +39,13 @@ public:
 	/** Activated by someone (the player's reference): sends OnActivate(akActionRef). */
 	void OnActivated(const FFormKey& Reference, const FFormKey& ActivatedBy);
 
+	/** A reference's animation passed a text key / finished a sequence (from the cell's animated objects). */
+	void OnAnimationEvent(const FFormKey& Reference, const FString& Event);
+	void OnAnimationFinished(const FFormKey& Reference, const FString& Sequence);
+
+	/** Plays a named animation on a reference, wherever its cell is; false if it has no such sequence. */
+	bool PlayAnimationOn(const FFormKey& Reference, const FString& Name);
+
 	/** The player's reference (PlayerRef). */
 	static FFormKey PlayerReference();
 	/** For tests and the console: runs scripts until idle. */
@@ -65,5 +72,12 @@ private:
 	TMap<TObjectKey<ACECellActor>, TArray<FFormKey>> CellScripted;
 	TSet<FFormKey> Blocked;
 	TSet<FFormKey> Disabled;
+	/** RegisterForAnimationEvent: (source, event in lower case) -> scripts to send OnAnimationEvent to. */
+	TMap<TPair<FFormKey, FString>, TArray<TWeakPtr<CEScript::FScriptInstance>>> AnimationListeners;
+	/** PlayAnimationAndWait: resumed by the event, or when the sequence ends without it. */
+	struct FAnimationWait { FFormKey Reference; FString Event; uint64 StackId = 0; };
+	TArray<FAnimationWait> AnimationWaits;
+	TMap<TPair<FFormKey, FName>, CEScript::FScriptValue> AnimationVariables;
+
 	double Clock = 0.0;
 };

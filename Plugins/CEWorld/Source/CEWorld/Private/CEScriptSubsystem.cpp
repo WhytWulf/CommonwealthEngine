@@ -16,6 +16,7 @@ using namespace CEScript;
 
 static TAutoConsoleVariable<bool> CVarScripts(TEXT("ce.Scripts"), true, TEXT("Run the game's Papyrus scripts."));
 static TAutoConsoleVariable<int32> CVarScriptBudget(TEXT("ce.Scripts.Budget"), 50000, TEXT("Papyrus instructions per frame at most."));
+static TAutoConsoleVariable<bool> CVarScriptLogBind(TEXT("ce.Scripts.LogBind"), false, TEXT("Log each reference's scripts as they are attached."));
 static TAutoConsoleVariable<bool> CVarScriptLog(TEXT("ce.Scripts.Log"), true, TEXT("Log script traces and errors."));
 
 namespace
@@ -168,6 +169,12 @@ void UCEScriptSubsystem::BindReference(const FFormKey& Reference)
 		Existing->Flags = R.Flags;
 	}
 	if (Scripts.IsEmpty()) return;
+	if (CVarScriptLogBind.GetValueOnGameThread())
+	{
+		FString List;
+		for (const FScriptAttachment& S : Scripts) List += (List.IsEmpty() ? TEXT("") : TEXT(", ")) + S.ScriptName + (S.IsRemoved() ? TEXT(" (removed)") : TEXT(""));
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts on %s (base %s): %s"), *Reference.ToString(), *Base.ToString(), *List);
+	}
 	const TSharedRef<FScriptGameObject> Obj = GetObject(Reference);
 	for (const FScriptAttachment& S : Scripts)
 	{
@@ -235,6 +242,62 @@ void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& 
 	if (!Obj || (*Obj)->Scripts.IsEmpty()) return;
 	const TSharedPtr<FScriptInstance> By = VM->InstanceAs(GetObject(ActivatedBy), TEXT("ObjectReference"));
 	VM->SendEvent(Obj->ToSharedRef(), TEXT("OnActivate"), { FScriptValue::MakeObject(By) });
+}
+
+void UCEScriptSubsystem::OnAnimationEvent(const FFormKey& Reference, const FString& Event)
+{
+	if (!VM) return;
+	const FString Lower = Event.ToLower();
+	for (int32 i = AnimationWaits.Num() - 1; i >= 0; --i)
+	{
+		if (AnimationWaits[i].Reference == Reference && AnimationWaits[i].Event == Lower)
+		{
+			const uint64 Stack = AnimationWaits[i].StackId;
+			AnimationWaits.RemoveAt(i);
+			VM->Resume(Stack, FScriptValue::MakeBool(true));
+		}
+	}
+	if (TArray<TWeakPtr<FScriptInstance>>* Listeners = AnimationListeners.Find({ Reference, Lower }))
+	{
+		const TSharedPtr<FScriptInstance> Source = VM->InstanceAs(GetObject(Reference), TEXT("ObjectReference"));
+		for (const TWeakPtr<FScriptInstance>& Weak : *Listeners)
+		{
+			if (const TSharedPtr<FScriptInstance> Listener = Weak.Pin())
+			{
+				VM->Call(Listener, TEXT("OnAnimationEvent"), { FScriptValue::MakeObject(Source), FScriptValue::MakeString(Event) });
+			}
+		}
+	}
+}
+
+void UCEScriptSubsystem::OnAnimationFinished(const FFormKey& Reference, const FString& Sequence)
+{
+	if (!VM) return;
+	// Waits whose event never came (the NIF has no such text key): the animation is over, carry on.
+	for (int32 i = AnimationWaits.Num() - 1; i >= 0; --i)
+	{
+		if (AnimationWaits[i].Reference == Reference)
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: %s finished %s without event '%s'"), *Reference.ToString(), *Sequence, *AnimationWaits[i].Event);
+			const uint64 Stack = AnimationWaits[i].StackId;
+			AnimationWaits.RemoveAt(i);
+			VM->Resume(Stack, FScriptValue::MakeBool(true));
+		}
+	}
+}
+
+bool UCEScriptSubsystem::PlayAnimationOn(const FFormKey& Reference, const FString& Name)
+{
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		if (It->HasAnimated(Reference))
+		{
+			if (It->PlayAnimation(Reference, Name)) return true;
+			UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s has no animation '%s'"), *Reference.ToString(), *Name);
+			return false;
+		}
+	}
+	return false;
 }
 
 ACECellActor* UCEScriptSubsystem::FindCellActor(const FFormKey& Reference) const
@@ -314,6 +377,54 @@ void UCEScriptSubsystem::RegisterGameNatives()
 	V.RegisterNative(Ref, TEXT("Disable"), [this, Self](FNativeCall& C) { Disabled.Add(Self(C)); });
 	V.RegisterNative(Ref, TEXT("IsDisabled"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(Disabled.Contains(Self(C))); });
 	V.RegisterNative(Ref, TEXT("IsEnabled"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(!Disabled.Contains(Self(C))); });
+
+	// Animation (NIF sequences by name; behaviour graph events with the same name as a sequence).
+	V.RegisterNative(Ref, TEXT("PlayAnimation"), [this, Self](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(C.Args.Num() && PlayAnimationOn(Self(C), C.Args[0].AsString()));
+	});
+	V.RegisterNative(Ref, TEXT("PlayGamebryoAnimation"), [this, Self](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(C.Args.Num() && PlayAnimationOn(Self(C), C.Args[0].AsString()));
+	});
+	V.RegisterNative(Ref, TEXT("PlayAnimationAndWait"), [this, Self](FNativeCall& C)
+	{
+		if (C.Args.Num() < 2 || !PlayAnimationOn(Self(C), C.Args[0].AsString()))
+		{
+			C.Result = SV::MakeBool(false);
+			return;
+		}
+		AnimationWaits.Add({ Self(C), C.Args[1].AsString().ToLower(), C.StackId });
+		C.bPending = true;
+	});
+	V.RegisterNative(TEXT("ScriptObject"), TEXT("RegisterForAnimationEvent"), [this](FNativeCall& C)
+	{
+		if (C.Args.Num() < 2 || !C.Args[0].Object) { C.Result = SV::MakeBool(false); return; }
+		AnimationListeners.FindOrAdd({ FormOf(C.Args[0].Object), C.Args[1].AsString().ToLower() }).AddUnique(C.Self);
+		C.Result = SV::MakeBool(true);
+	});
+	V.RegisterNative(TEXT("ScriptObject"), TEXT("UnregisterForAnimationEvent"), [this](FNativeCall& C)
+	{
+		if (C.Args.Num() < 2 || !C.Args[0].Object) return;
+		if (TArray<TWeakPtr<FScriptInstance>>* L = AnimationListeners.Find({ FormOf(C.Args[0].Object), C.Args[1].AsString().ToLower() }))
+		{
+			L->RemoveAll([&](const TWeakPtr<FScriptInstance>& W) { return W.Pin() == C.Self; });
+		}
+	});
+	// Behaviour graph variables: kept for scripts to read back; nothing drives a graph from them yet.
+	for (const TCHAR* Type : { TEXT("Float"), TEXT("Int"), TEXT("Bool") })
+	{
+		V.RegisterNative(Ref, FName(FString(TEXT("SetAnimationVariable")) + Type), [this, Self](FNativeCall& C)
+		{
+			if (C.Args.Num() >= 2) AnimationVariables.Add({ Self(C), FName(*C.Args[0].AsString()) }, C.Args[1]);
+		});
+		V.RegisterNative(Ref, FName(FString(TEXT("GetAnimationVariable")) + Type), [this, Self](FNativeCall& C)
+		{
+			const SV* Found = C.Args.Num() ? AnimationVariables.Find({ Self(C), FName(*C.Args[0].AsString()) }) : nullptr;
+			C.Result = Found ? *Found : SV();
+		});
+	}
+	V.RegisterNative(Ref, TEXT("WaitFor3DLoad"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
 
 	// From the reference's record.
 	auto ReadRef = [this](const FFormKey& Form, FRecordData& Out)

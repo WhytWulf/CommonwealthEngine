@@ -202,7 +202,8 @@ private:
 	/** Keeps the part meshes in Animated alive. */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMesh>> PartMeshes;
-	TMap<FString, FCEAnimatedModel> Animated;
+	/** Held by pointer: cell actors keep pointers to models and their sequences, and the map moves its elements as it grows. */
+	TMap<FString, TUniquePtr<FCEAnimatedModel>> Animated;
 
 	TSet<FString> FailedMeshes;
 	/** Land textures (LTEX) resolved to texture paths: diffuse, normal. */
