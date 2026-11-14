@@ -274,9 +274,10 @@ void ACEPlayerController::SendMessageToClient(const TArray<uint8>& Message)
 	}
 }
 
-void ACEPlayerController::walk(float Seconds)
+void ACEPlayerController::walk(float Seconds, float Direction)
 {
 	AutoWalkUntil = GetWorld()->GetTimeSeconds() + Seconds;
+	AutoWalkDirection = Direction;
 }
 
 void ACEPlayerController::Tick(float DeltaSeconds)
@@ -284,7 +285,7 @@ void ACEPlayerController::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	if (APawn* Walker = GetPawn(); Walker && GetWorld()->GetTimeSeconds() < AutoWalkUntil)
 	{
-		Walker->AddMovementInput(FRotator(0.0, GetControlRotation().Yaw, 0.0).Vector());
+		Walker->AddMovementInput(FRotator(0.0, GetControlRotation().Yaw + AutoWalkDirection, 0.0).Vector());
 	}
 	if (IsLocalController())
 	{

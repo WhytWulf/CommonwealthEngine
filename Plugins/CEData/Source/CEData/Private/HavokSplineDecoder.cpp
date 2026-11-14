@@ -67,7 +67,7 @@ namespace
 	};
 
 	/** Reads a block's track data (offsets from the start of the data array, which alignment is measured from). */
-	struct FReader
+	struct FSplineReader
 	{
 		const uint8* Data = nullptr;
 		int32 Size = 0;
@@ -215,7 +215,7 @@ bool CEData::Havok::DecodeSpline(const FPackfile& P, int32 Anim, FHavokAnimation
 	Out.FrameDuration = FrameDuration > 0.f ? FrameDuration : (NumFrames > 1 ? Out.Duration / float(NumFrames - 1) : 1.f / 30.f);
 	Out.Frames.SetNum(NumFrames * NumTracks);
 
-	FReader R;
+	FSplineReader R;
 	R.Data = P.Bytes.GetData() + P.DataStart + Data;
 	R.Size = DataSize;
 	TArray<FCurve> Curves;

@@ -84,6 +84,8 @@ private:
 	/** First-person camera: the head's position in the actor's frame, smoothed (see CalcCamera). */
 	FVector SmoothedHead = FVector::ZeroVector;
 	bool bHeadTracked = false;
+	/** Which of 8 directions (0 forward, 2 right, 4 back, 6 left) the body's walk/run clip is for. */
+	int32 MoveSector = 0;
 	/** The skeleton the body was built on (its animations' skeleton). */
 	FString BodySkeleton;
 

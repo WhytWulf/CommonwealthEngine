@@ -214,17 +214,35 @@ void ACECharacter::UpdateAnimation()
 	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
 	if (!Anim || !Cache || BodySkeleton.IsEmpty() || !CVarAnimate.GetValueOnGameThread()) return;
 
-	// Until the game's behaviour graphs are read: the movement-type clips by speed.
-	static const FString Dir = TEXT("meshes/actors/character/animations/mt/neutral/");
+	// Until the game's behaviour graphs are read: clips by speed and by direction of travel relative to facing.
+	// Forward uses the movement-type set (mt/neutral); the other seven directions the unarmed "relaxed" set.
+	static const FString Root = TEXT("meshes/actors/character/animations/");
 	const UCharacterMovementComponent* Move = GetCharacterMovement();
-	const float Speed = float(GetVelocity().Size2D());
-	const TCHAR* Name = TEXT("posea_idle1");
-	if (Move->IsSwimming()) Name = Speed > 30.f ? TEXT("swimforward") : TEXT("swimidle");
-	else if (Move->IsFalling() && !bNoClip) Name = TEXT("jumpinplacefall");
-	else if (Speed > 520.f) Name = TEXT("sprintforward");
-	else if (Speed > 260.f) Name = TEXT("jogforward");
-	else if (Speed > 15.f) Name = TEXT("walkforward");
-	const TSharedPtr<const FCEAnimClip> Clip = Cache->GetAnimation(Dir + Name + TEXT(".hkx"), BodySkeleton);
+	const FVector Velocity = GetVelocity();
+	const float Speed = float(Velocity.Size2D());
+	if (Speed > 15.f)
+	{
+		const FRotator Facing(0.0, GetActorRotation().Yaw, 0.0);
+		const double Angle = FMath::RadiansToDegrees(FMath::Atan2(Velocity | FRotationMatrix(Facing).GetUnitAxis(EAxis::Y),
+			Velocity | Facing.Vector())); // 0 forward, +90 right
+		// Keep the current direction until 10 degrees past its sector's edge.
+		const double FromCurrent = FMath::Abs(FMath::FindDeltaAngleDegrees(MoveSector * 45.0, Angle));
+		if (FromCurrent > 22.5 + 10.0) MoveSector = (FMath::RoundToInt(Angle / 45.0) % 8 + 8) % 8;
+	}
+	FString Name = TEXT("mt/neutral/posea_idle1");
+	const bool bRun = Speed > 260.f;
+	if (Move->IsSwimming()) Name = Speed > 30.f ? TEXT("mt/neutral/swimforward") : TEXT("mt/neutral/swimidle");
+	else if (Move->IsFalling() && !bNoClip) Name = TEXT("mt/neutral/jumpinplacefall");
+	else if (Speed > 15.f && MoveSector == 0) Name = Speed > 520.f ? TEXT("mt/neutral/sprintforward") : bRun ? TEXT("mt/neutral/jogforward") : TEXT("mt/neutral/walkforward");
+	else if (Speed > 15.f)
+	{
+		static const TCHAR* Walk[8] = { nullptr, TEXT("wpnwalkforwardrightrelaxed"), TEXT("wpnwalkrightrelaxed"), TEXT("wpnwalkbackwardrightrelaxed"),
+			TEXT("wpnwalkbackwardrelaxed"), TEXT("wpnwalkbackwardleftrelaxed"), TEXT("wpnwalkleftrelaxed"), TEXT("wpnwalkforwardleftrelaxed") };
+		static const TCHAR* Run[8] = { nullptr, TEXT("wpnrunforwardrightrelaxed"), TEXT("wpnrunrightrelaxed"), TEXT("wpnrunbackpedalrightrelaxed"),
+			TEXT("wpnrunbackpedalrelaxed"), TEXT("wpnrunbackpedalleftrelaxed"), TEXT("wpnrunleftrelaxed"), TEXT("wpnrunforwardleftrelaxed") };
+		Name = (bRun ? Run : Walk)[MoveSector];
+	}
+	const TSharedPtr<const FCEAnimClip> Clip = Cache->GetAnimation(Root + Name + TEXT(".hkx"), BodySkeleton);
 	if (Clip && Clip != Anim->GetClip()) Anim->Play(Clip);
 	// Feet keep pace with the ground: travelling clips play at the rate that matches the character's speed.
 	const float Rate = Clip && Clip->Speed > 1.f && Speed > 15.f ? FMath::Clamp(Speed / Clip->Speed, 0.5f, 2.f) : 1.f;

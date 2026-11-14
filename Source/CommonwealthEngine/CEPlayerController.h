@@ -52,10 +52,12 @@ public:
 	 */
 	UFUNCTION(Exec)
 	void pga(const FString& Animation, const FString& Reference);
-	/** Walks straight ahead (the way the camera faces) for Seconds; for testing without key presses. */
+	/** Walks for Seconds, Direction degrees from the way the camera faces (90 right, 180 back); for testing without key presses. */
 	UFUNCTION(Exec)
-	void walk(float Seconds = 2.f);
+	void walk(float Seconds = 2.f, float Direction = 0.f);
 	double AutoWalkUntil = 0.0;
+	/** Degrees from facing the test walk goes (0 forward, 90 right, 180 back). */
+	float AutoWalkDirection = 0.f;
 	/** Shoves the physics object under the crosshair (a hinged gate, a swing) away at Speed cm/s; for testing joints. */
 	UFUNCTION(Exec)
 	void poke(float Speed = 300.f);
