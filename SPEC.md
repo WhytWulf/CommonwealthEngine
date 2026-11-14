@@ -224,6 +224,19 @@ The engine is written from a specification built mainly from **public community 
 107. As a player, I want to permanently discard a missing mod's held-back data from the panel, after a confirmation, so that I can finish removing a mod I won't use again.
 108. As a player, I want the Missing Mods panel to show a mod's held-back items in my inventory as greyed-out entries, so that I know they're kept, not lost.
 
+### Front end: menus, character creation, loading
+109. As a player, I want a main menu with Continue, New Game, Load, Multiplayer, Settings and Quit, so that I start the game the way I expect instead of on a test cell.
+110. As a player, I want Continue to load my most recent save, so that getting back into the game is one click.
+111. As a player, I want New Game to start the game's own opening (or a mod's alternate start, if my load order replaces it), so that the engine plays my modlist's intended beginning.
+112. As a player, I want character creation (sex, preset, face sliders and morphs, head parts, hair, colours, body shape) built from my load order's races, presets and head parts, so that face and body mods show up as options.
+113. As a player, I want to reopen character creation later (as the game's mirror and surgeon do), so that I can change my look.
+114. As a player, I want a Multiplayer screen to host (with a name, password and player limit), join by address, or join a friend from a list, so that starting a session is easy.
+115. As a joining player, I want to pick or create a character before entering a host's world, so that I arrive as the character I want.
+116. As a player, I want Settings for display, graphics (upscaler, frame generation, ReShade-style effects), audio, controls (rebinding) and gameplay (difficulty, HUD), applied without restarting where possible, so that I can tune the game in place.
+117. As a player, I want a pause menu with the same Settings, Save, Load and Quit to main menu, so that I can change things mid-game.
+118. As a player, I want a loading screen with progress and what is loading, instead of a black screen, whenever the game data, a new game or save, or a cell or exterior area loads, so that I know it hasn't hung.
+119. As a player, I want loading screens to show my load order's loading screen art and tips (the game's LSCR records) when available, so that loading screen mods work.
+
 ## Implementation Decisions
 
 ### Architecture
