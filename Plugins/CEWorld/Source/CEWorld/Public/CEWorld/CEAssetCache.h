@@ -70,6 +70,13 @@ struct FCEAnimatedModel
 	TArray<FNifPart> Parts;
 	TArray<FNifSequence> Sequences;
 	TArray<UStaticMesh*> PartMeshes;
+	/** Havok bodies and joints; shapes and frames are in part frames (see FNifMesh::Physics). */
+	FHavokPhysics Physics;
+	/** The dynamic body that moves a part, if any. */
+	const FHavokBody* FindBody(int32 Part) const
+	{
+		return Physics.Bodies.FindByPredicate([Part](const FHavokBody& B) { return B.bDynamic && B.Part == Part; });
+	}
 
 	const FNifSequence* FindSequence(const FString& Name) const
 	{
@@ -154,6 +161,8 @@ public:
 	const FCEAnimatedModel* FindAnimated(const FString& MeshPath) const;
 	/** Whether a mesh built here has collision (see ce.Collision). */
 	static bool HasCollision(const UStaticMesh* Mesh);
+	/** Whether a mesh has simple (convex) collision, which physics can simulate: parts moved by Havok bodies. */
+	static bool HasSimpleCollision(const UStaticMesh* Mesh);
 
 	/** Largest texture dimension uploaded; bigger textures drop their top mips. */
 	int32 MaxTextureSize = 2048;
@@ -161,6 +170,8 @@ public:
 private:
 	/** Cooks collision from the sections whose slots collide (the render triangles). */
 	/** bAsync cooks on a worker thread (CookingCount counts the cooks in flight). */
+	/** Simple collision from a Havok body's convex pieces (in the part's frame): spheres, capsules and hulls. */
+	static void BuildBodyCollision(UStaticMesh& Mesh, const FHavokBody& Body);
 	void BuildCollision(UStaticMesh& Mesh, const TArray<bool>& SlotCollides, FCEAssetLoadStats& Stats, bool bAsync = false);
 	int32 CookingCount = 0;
 	TMap<FString, FString> CollisionNotes;

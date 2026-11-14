@@ -1106,7 +1106,13 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 				++Stats.MeshesFailed;
 				return nullptr;
 			}
-			if (bCollision)
+			const FHavokBody* PhysicsBody = G.Part == INDEX_NONE ? nullptr : M.Nif.Physics.Bodies.FindByPredicate(
+				[&G](const FHavokBody& B) { return B.bDynamic && B.Part == G.Part && B.Convexes.Num() > 0; });
+			if (PhysicsBody)
+			{
+				BuildBodyCollision(*Mesh, *PhysicsBody);
+			}
+			else if (bCollision)
 			{
 				BuildCollision(*Mesh, SlotCollides, Stats, Deadline < DBL_MAX);
 			}
@@ -1119,6 +1125,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			FCEAnimatedModel& Model = *ModelPtr;
 			Model.Parts = M.Nif.Parts;
 			Model.Sequences = M.Nif.Sequences;
+			Model.Physics = M.Nif.Physics;
 			for (int32 Part = 0; Part < M.Nif.Parts.Num(); ++Part)
 			{
 				UStaticMesh* PartMesh = M.Groups.IsValidIndex(Part + 1) ? BuildGroup(M.Groups[Part + 1]) : nullptr;
@@ -1562,6 +1569,55 @@ void UCEAssetCache::BuildCollision(UStaticMesh& Mesh, const TArray<bool>& SlotCo
 		++Stats.CollisionMeshes;
 	}
 	Stats.CollisionSeconds += FPlatformTime::Seconds() - Start;
+}
+
+void UCEAssetCache::BuildBodyCollision(UStaticMesh& Mesh, const FHavokBody& Body)
+{
+	if (!Mesh.GetBodySetup())
+	{
+		Mesh.CreateBodySetup();
+	}
+	UBodySetup* Setup = Mesh.GetBodySetup();
+	Setup->AggGeom.EmptyElements();
+	for (const FHavokConvex& Convex : Body.Convexes)
+	{
+		const double Radius = Convex.Radius * CEWorld::UnitsToCm;
+		if (Convex.Vertices.Num() == 1 || (Convex.Vertices.Num() == 2 && Radius > 0.5))
+		{
+			const FVector A = CEWorld::ToUnrealPosition(Convex.Vertices[0]);
+			const FVector B = CEWorld::ToUnrealPosition(Convex.Vertices.Last());
+			if (Convex.Vertices.Num() == 1)
+			{
+				Setup->AggGeom.SphereElems.Add(FKSphereElem(FMath::Max(Radius, 1.0)));
+				Setup->AggGeom.SphereElems.Last().Center = A;
+			}
+			else
+			{
+				FKSphylElem Capsule(Radius, (B - A).Size());
+				Capsule.Center = (A + B) * 0.5;
+				Capsule.Rotation = FRotationMatrix::MakeFromZ((B - A).GetSafeNormal()).Rotator();
+				Setup->AggGeom.SphylElems.Add(Capsule);
+			}
+			continue;
+		}
+		FKConvexElem Hull;
+		for (const FVector3f& V : Convex.Vertices)
+		{
+			Hull.VertexData.Add(CEWorld::ToUnrealPosition(V));
+		}
+		Hull.UpdateElemBox();
+		Setup->AggGeom.ConvexElems.Add(MoveTemp(Hull));
+	}
+	// Traces hit the same simple shapes.
+	Setup->CollisionTraceFlag = CTF_UseSimpleAsComplex;
+	Setup->InvalidatePhysicsData();
+	Setup->CreatePhysicsMeshes();
+}
+
+bool UCEAssetCache::HasSimpleCollision(const UStaticMesh* Mesh)
+{
+	const UBodySetup* Body = Mesh ? Mesh->GetBodySetup() : nullptr;
+	return Body && Body->AggGeom.GetElementCount() > 0;
 }
 
 bool UCEAssetCache::HasCollision(const UStaticMesh* Mesh)

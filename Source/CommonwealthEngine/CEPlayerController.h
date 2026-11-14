@@ -52,6 +52,10 @@ public:
 	 */
 	UFUNCTION(Exec)
 	void pga(const FString& Animation, const FString& Reference);
+	/** Shoves the physics object under the crosshair (a hinged gate, a swing) away at Speed cm/s; for testing joints. */
+	UFUNCTION(Exec)
+	void poke(float Speed = 300.f);
+
 	UFUNCTION(Server, Reliable)
 	void ServerPlayAnimation(const FString& Animation, const FString& Reference);
 

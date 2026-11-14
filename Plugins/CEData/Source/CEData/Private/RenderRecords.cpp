@@ -377,6 +377,14 @@ bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 		Out.TeleportDoor = R.GetFormKey(MakeTag("XTEL"), 0);
 		Out.bHasTeleport = !Out.TeleportDoor.IsNull() && ReadPlacement(Teleport, 4, Out.TeleportPlacement, false);
 	}
+	// XRGD: 28 bytes per body: bone id byte, 3 unknown bytes, position, rotation.
+	const TConstArrayView<uint8> Ragdoll = R.Get(MakeTag("XRGD"));
+	for (int32 At = 0; At + 28 <= Ragdoll.Num() && Out.RagdollPose.Num() < 256; At += 28)
+	{
+		FPlacement Bone;
+		if (!ReadPlacement(Ragdoll, At + 4, Bone, false)) break;
+		Out.RagdollPose.Add(Bone);
+	}
 	// Deleted references may have no data at all; that's still a valid decode.
 	return Out.bDeleted || !Out.Base.IsNull();
 }
@@ -663,6 +671,7 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			Item.BaseType = Object.Type;
 			Item.MeshPath = Object.Model.IsEmpty() ? FString() : MeshDataPath(Object.Model);
 			Item.Placement = Ref.Placement;
+			Item.RagdollPose = Ref.RagdollPose;
 			Item.bIsLight = Object.bIsLight;
 			Item.Light = Object.Light;
 			Item.WaterType = Object.WaterType;

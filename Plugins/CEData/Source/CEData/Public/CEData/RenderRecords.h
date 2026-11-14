@@ -188,6 +188,11 @@ struct CEDATA_API FPlacedReference
 	float SplineThickness = 1.f;
 	FVector3f SplineHalfExtents = FVector3f::ZeroVector;
 	bool bSplineDetachedEnd = false;
+	/**
+	 * XRGD (placed skeletons, corpses): a saved ragdoll pose, one entry per Havok body of the mesh in body order:
+	 * that body's node transform relative to its parent node (the first relative to the reference), radians.
+	 */
+	TArray<FPlacement> RagdollPose;
 };
 
 /** Bendable spline type (BNDS): how its wires look and sway. */
@@ -285,6 +290,8 @@ struct CEDATA_API FCellRenderList
 		FLightInfo Light;
 		/** The base's water type, for meshes with a water surface (see FBaseObject::WaterType). */
 		FFormKey WaterType;
+		/** See FPlacedReference::RagdollPose. */
+		TArray<FPlacement> RagdollPose;
 	};
 
 	/** Editor/engine markers (COC, heading, x-markers): not drawn, but useful for placement. */

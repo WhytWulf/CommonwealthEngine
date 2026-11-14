@@ -257,6 +257,13 @@ private:
 		bool bReverse = false;
 		/** Played by a script: holds its last frame (or loops) rather than the door logic's rest pose. */
 		bool bScripted = false;
+		/** Some parts are Havok bodies simulated by physics (gates, flaps, swings); StartPhysics joins them up. */
+		bool bPhysics = false;
+		TArray<class UPhysicsConstraintComponent*> Joints;
+		/** The model's parts with this reference's saved ragdoll pose (XRGD) as their rest; empty = the model's own. */
+		TArray<struct FNifPart> PosedParts;
+		/** A part's frame in mesh space: the model's, or this reference's posed one. */
+		struct FNifTransform PartToMesh(int32 Part, const struct FNifSequence* Sequence, float At) const;
 	};
 	TArray<FAnimatedInstance> Animated;
 	FFormKey LoadedCell;
@@ -275,6 +282,8 @@ private:
 	/** Starts or reverses the open/close animation. */
 	void ToggleAnimated(FAnimatedInstance& Instance);
 	void PoseAnimated(FAnimatedInstance& Instance) const;
+	/** Once the parts are registered: a physics joint per Havok constraint; parts left without one stop simulating. */
+	void StartPhysics(FAnimatedInstance& Instance);
 	void TickAnimated(float DeltaSeconds);
 	TArray<uint64> LightRooms;
 	uint64 AppliedVisibleRooms = 0;

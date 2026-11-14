@@ -207,9 +207,20 @@ namespace
 				{
 					Out.bHasCollision = true;
 				}
+				if (Block.Type == TEXT("bhkNPCollisionObject"))
+				{
+					// Target node, flags, physics system, body id.
+					FNifReader C(Bytes, Block.Offset, Block.Offset + Block.Size);
+					const int32 Target = C.Get<int32>();
+					C.Get<uint16>();
+					C.Get<int32>();
+					const uint32 Body = C.Get<uint32>();
+					if (C.Ok()) BodyTargets.Add({ Body, Target });
+				}
 				if (Block.Type == TEXT("bhkPhysicsSystem"))
 				{
 					ReadCollisionLayers(Block);
+					ReadPhysics(Block);
 				}
 			}
 			ReadTransformSequences();
@@ -219,6 +230,7 @@ namespace
 			{
 				ComputeNodeWorlds(Root, FNifXform(), true);
 			}
+			MarkPhysicsParts();
 			for (const int32 Root : Roots)
 			{
 				// The game replaces a placed object's root transform with the reference's placement, so a
@@ -232,6 +244,7 @@ namespace
 				ReadShape(Blocks[D.Block], ShapeReader, D.Parent, D.Part, D.bRoot);
 			}
 			ResolveTracks();
+			ResolvePhysics();
 			return true;
 		}
 
@@ -630,6 +643,82 @@ namespace
 				{
 					Out.CollisionLayers.AddUnique(uint8(Filter & 0x7F));
 				}
+			}
+		}
+
+		/** The first bhkPhysicsSystem's bodies and constraints (byte count, then a Havok packfile). */
+		void ReadPhysics(const FBlock& Block)
+		{
+			if (Out.Physics.Bodies.Num() > 0 || Block.Size < 4)
+			{
+				return;
+			}
+			uint32 Size = 0;
+			FMemory::Memcpy(&Size, Bytes.GetData() + Block.Offset, 4);
+			FString Error;
+			FHavokPhysics Physics;
+			if (Size <= Block.Size - 4 && CEData::ReadHavokPhysics(TConstArrayView<uint8>(Bytes.GetData() + Block.Offset + 4, int32(Size)), Physics, Error))
+			{
+				Out.Physics = MoveTemp(Physics);
+			}
+		}
+
+		/** Names the node each body moves; dynamic bodies held by a constraint (hinged gates, swings) become moving parts. */
+		void MarkPhysicsParts()
+		{
+			for (const TPair<uint32, int32>& Pair : BodyTargets)
+			{
+				const FString* Name = NodeNames.Find(Pair.Value);
+				if (Out.Physics.Bodies.IsValidIndex(int32(Pair.Key)) && Name)
+				{
+					Out.Physics.Bodies[Pair.Key].Node = *Name;
+				}
+			}
+			for (const FHavokConstraint& C : Out.Physics.Constraints)
+			{
+				if (C.Type == EHavokConstraint::Unsupported) continue;
+				for (const int32 Body : { C.BodyA, C.BodyB })
+				{
+					const FHavokBody& B = Out.Physics.Bodies[Body];
+					if (B.bDynamic && !B.Node.IsEmpty()) AnimatedNodes.Add(B.Node);
+				}
+			}
+		}
+
+		/** After the walk: each body's part, and its shapes and constraint frames in that part's frame (mesh space without one). */
+		void ResolvePhysics()
+		{
+			auto InverseOf = [](const FNifTransform& T)
+			{
+				FNifTransform I;
+				I.Rotation = T.Rotation.Inverse();
+				I.Scale = T.Scale != 0.f ? 1.f / T.Scale : 1.f;
+				I.Translation = -I.Rotation.RotateVector(T.Translation) * I.Scale;
+				return I;
+			};
+			TArray<FNifTransform> ToFrame;
+			for (FHavokBody& Body : Out.Physics.Bodies)
+			{
+				const int32* Part = Body.Node.IsEmpty() ? nullptr : PartByName.Find(Body.Node);
+				Body.Part = Part ? *Part : INDEX_NONE;
+				FNifTransform BodyToMesh;
+				BodyToMesh.Rotation = Body.Rotation;
+				BodyToMesh.Translation = Body.Position;
+				const FNifTransform T = Part ? InverseOf(Out.PartToMesh(*Part, nullptr, 0.f)).Then(BodyToMesh) : BodyToMesh;
+				for (FHavokConvex& Convex : Body.Convexes)
+				{
+					for (FVector3f& V : Convex.Vertices) V = T.Apply(V);
+					Convex.Radius *= T.Scale;
+				}
+				ToFrame.Add(T);
+			}
+			for (FHavokConstraint& C : Out.Physics.Constraints)
+			{
+				if (C.BodyA == INDEX_NONE) continue;
+				const FNifTransform& A = ToFrame[C.BodyA];
+				const FNifTransform& B = ToFrame[C.BodyB];
+				C.PivotA = A.Apply(C.PivotA); C.AxisA = A.Rotation.RotateVector(C.AxisA); C.PerpA = A.Rotation.RotateVector(C.PerpA);
+				C.PivotB = B.Apply(C.PivotB); C.AxisB = B.Rotation.RotateVector(C.AxisB); C.PerpB = B.Rotation.RotateVector(C.PerpB);
 			}
 		}
 
@@ -1325,6 +1414,8 @@ namespace
 		TArray<FDeferredShape> DeferredSkinned;
 		bool bSplitPass = false;
 		TSet<FString> AnimatedNodes;
+		/** bhkNPCollisionObject body ids and their target nodes. */
+		TArray<TPair<uint32, int32>> BodyTargets;
 		TMap<FString, int32> PartByName;
 		TArray<TPair<FNifSequence, TArray<TPair<FString, FNifTrack>>>> PendingSequences;
 	};

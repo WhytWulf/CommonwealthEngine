@@ -415,6 +415,40 @@ void ACEPlayerController::pga(const FString& Animation, const FString& Reference
 	ServerPlayAnimation(Animation, Target);
 }
 
+void ACEPlayerController::poke(float Speed)
+{
+	FVector Eyes;
+	FRotator View;
+	GetPlayerViewPoint(Eyes, View);
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEPoke), true, GetPawn());
+	// Physics bodies first (a thin gate bar is easy to miss), with a little slack round the line.
+	const FVector End = Eyes + View.Vector() * 5000.0;
+	UPrimitiveComponent* Component = GetWorld()->SweepSingleByObjectType(Hit, Eyes, End, FQuat::Identity, FCollisionObjectQueryParams(ECC_PhysicsBody),
+		FCollisionShape::MakeSphere(10.f), Params) ? Hit.GetComponent() : nullptr;
+	if (!Component && GetWorld()->LineTraceSingleByChannel(Hit, Eyes, End, ECC_Visibility, Params))
+	{
+		Component = Hit.GetComponent();
+	}
+	if (!Component || !Component->IsSimulatingPhysics())
+	{
+		ClientMessage(TEXT("poke: no physics object under the crosshair"));
+		UE_LOG(LogCommonwealth, Log, TEXT("poke: nothing simulated under the crosshair (hit %s)"), Component ? *Component->GetName() : TEXT("nothing"));
+		return;
+	}
+	Component->WakeAllRigidBodies();
+	Component->AddImpulseAtLocation(View.Vector() * Speed * Component->GetMass(), Hit.ImpactPoint);
+	UE_LOG(LogCommonwealth, Log, TEXT("poke: %s (%.1f kg) at %s, turned %s"), *Component->GetName(), Component->GetMass(), *Hit.ImpactPoint.ToString(),
+		*Component->GetComponentRotation().ToString());
+	// Where it got to, for checking joints from the log.
+	FTimerHandle Later;
+	GetWorldTimerManager().SetTimer(Later, FTimerDelegate::CreateWeakLambda(Component, [Component]()
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("poke: %s 2 s later: turned %s at %s, spinning %s deg/s"), *Component->GetName(), *Component->GetComponentRotation().ToString(),
+			*Component->GetComponentLocation().ToString(), *Component->GetPhysicsAngularVelocityInDegrees().ToString());
+	}), 2.f, false);
+}
+
 void ACEPlayerController::ServerPlayAnimation_Implementation(const FString& Animation, const FString& Reference)
 {
 	FString Plugin, Id;

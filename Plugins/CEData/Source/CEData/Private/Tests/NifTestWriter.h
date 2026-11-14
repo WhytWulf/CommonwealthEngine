@@ -268,6 +268,26 @@ namespace CEDataTest
 			return AddBlock(TEXT("bhkPhysicsSystem"), MoveTemp(B));
 		}
 
+		/** A bhkPhysicsSystem holding a Havok packfile as is. */
+		int32 PhysicsData(const TArray<uint8>& Packfile)
+		{
+			TArray<uint8> B;
+			Put<uint32>(B, uint32(Packfile.Num()));
+			B.Append(Packfile);
+			return AddBlock(TEXT("bhkPhysicsSystem"), MoveTemp(B));
+		}
+
+		/** bhkNPCollisionObject: the node a body of a physics system moves. */
+		int32 CollisionObject(int32 Target, int32 System, uint32 Body)
+		{
+			TArray<uint8> B;
+			Put<int32>(B, Target);
+			Put<uint16>(B, 0x80);
+			Put<int32>(B, System);
+			Put<uint32>(B, Body);
+			return AddBlock(TEXT("bhkNPCollisionObject"), MoveTemp(B));
+		}
+
 		int32 Opaque(const TCHAR* Type, int32 Size)
 		{
 			TArray<uint8> B;

@@ -121,8 +121,11 @@ namespace RenderRecordTests
 			FFieldWriter("XESP").Add(uint32(0x000A05)).Add(uint32(1)) });   // opposite of a disabled parent: shown
 		Base.Record("REFR", 0x000A0B, { Form("NAME", 0x000800), Placement("DATA", 0, 0, 0, 0, 0, 0),
 			FFieldWriter("XESP").Add(uint32(0x000A0A)).Add(uint32(1)) });   // opposite of an enabled one (through a chain): hidden
+		// Also posed like a skeleton: XRGD, 28 bytes per body (bone id + 3 bytes, position, rotation).
 		Base.Record("REFR", 0x000A0C, { Form("NAME", 0x000800), Placement("DATA", 0, 0, 0, 0, 0, 0),
-			FFieldWriter("XESP").Add(uint32(0x000A00)).Add(uint32(0)) });   // follows an enabled parent: shown
+			FFieldWriter("XESP").Add(uint32(0x000A00)).Add(uint32(0)),   // follows an enabled parent: shown
+			FFieldWriter("XRGD").Add(uint32(0)).Add(0.f).Add(0.f).Add(0.f).Add(-1.37f).Add(-1.22f).Add(1.84f)
+				.Add(uint32(0x4D120700)).Add(-6.96f).Add(1.87f).Add(-13.39f).Add(2.52f).Add(0.22f).Add(1.9f) });
 		Base.EndGroup();
 		Base.EndGroup();
 		Base.EndGroup();
@@ -461,6 +464,15 @@ bool FCERenderListTest::RunTest(const FString&)
 		TestEqual(TEXT("XTEL heading"), Door.TeleportPlacement.Rotation.Z, 1.5f);
 		TestEqual(TEXT("destination door's cell"), Db.GetReferenceCell(Door.TeleportDoor), Cell);
 	}
+
+	const FCellRenderList::FItem* Posed = FindItem(List, 0xA0C);
+	if (TestTrue(TEXT("posed reference drawn"), Posed != nullptr) && TestEqual(TEXT("XRGD: a pose per body"), Posed->RagdollPose.Num(), 2))
+	{
+		TestEqual(TEXT("XRGD second body position"), Posed->RagdollPose[1].Position, FVector3f(-6.96f, 1.87f, -13.39f));
+		TestEqual(TEXT("XRGD second body rotation"), Posed->RagdollPose[1].Rotation, FVector3f(2.52f, 0.22f, 1.9f));
+		TestEqual(TEXT("XRGD first body rotation"), Posed->RagdollPose[0].Rotation.X, -1.37f);
+	}
+	TestEqual(TEXT("no pose without XRGD"), FindItem(List, 0xA07) ? FindItem(List, 0xA07)->RagdollPose.Num() : -1, 0);
 
 	const FCellRenderList::FItem* LightItem = FindItem(List, 0xA07);
 	TestTrue(TEXT("light radius = base 512 + XRDS offset -212"), LightItem && LightItem->bIsLight && LightItem->Light.Radius == 300);

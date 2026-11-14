@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CEData/HavokPhysics.h"
 
 /**
  * Reader for Fallout 4 NIF meshes (Gamebryo 20.2.0.7, Bethesda stream 130),
@@ -165,7 +166,7 @@ struct CEDATA_API FNifShape
 struct CEDATA_API FNifMesh
 {
 	TArray<FNifShape> Shapes;
-	/** Nodes moved by animation sequences; empty for static meshes. Skinned shapes on moving bones are split into
+	/** Nodes moved by animation sequences or by jointed Havok bodies (see Physics); empty for static meshes. Skinned shapes on moving bones are split into
 	 * rigid pieces, one per part (each triangle follows its first vertex's strongest bone). */
 	TArray<FNifPart> Parts;
 	/** Sequences with tracks on Parts. */
@@ -185,6 +186,8 @@ struct CEDATA_API FNifMesh
 	bool bHasCollision = false;
 	/** Collision layers of the Havok bodies found (Fallout 4 layer numbers, e.g. 1 static, 15 non-collidable). */
 	TArray<uint8> CollisionLayers;
+	/** Havok bodies and constraints. Dynamic bodies held by a supported constraint move parts of their own (Parts). */
+	FHavokPhysics Physics;
 	/** Whether a walking character bumps into this mesh: it has collision, on at least one layer that blocks characters. */
 	bool BlocksCharacters() const;
 	/** Layers characters pass through: water, trigger, non-collidable, cloud trap, portal, small debris, acoustic space, projectile zone, gas trap, shell casing. */

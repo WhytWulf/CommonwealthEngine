@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "PhysicsEngine/PhysicsConstraintComponent.h"
 #include "Async/Async.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEData/RecordData.h"
@@ -38,6 +39,15 @@
 namespace
 {
 	TAutoConsoleVariable<bool> CVarWater(TEXT("ce.Water"), true, TEXT("Draw exterior water surfaces."));
+	TAutoConsoleVariable<bool> CVarPhysicsParts(TEXT("ce.Physics.Joints"), true,
+		TEXT("Parts held by Havok constraints (hinged gates and flaps, swings, hanging chains) move under physics. Applies to cells loaded after the change."));
+	TAutoConsoleVariable<float> CVarPhysicsAngularDamping(TEXT("ce.Physics.MinAngularDamping"), 0.5f,
+		TEXT("Least angular damping for jointed parts (Havok's own is lower, and its hinge friction isn't modelled)."));
+	TAutoConsoleVariable<int32> CVarHingeSign(TEXT("ce.Physics.HingeSign"), 1,
+		TEXT("Which way an off-centre hinge range is turned (1 or -1); for checking the limits."));
+	TAutoConsoleVariable<bool> CVarRagdollPose(TEXT("ce.Physics.RagdollPose"), true,
+		TEXT("Placed skeletons and corpses take the pose saved on the reference (XRGD) instead of the mesh's own."));
+	TAutoConsoleVariable<bool> CVarLogPhysics(TEXT("ce.Physics.Log"), false, TEXT("Log each physics joint as cells load."));
 	TAutoConsoleVariable<int32> CVarLighting(TEXT("ce.Lighting"), 0,
 		TEXT("0 = game-style lighting (cell ambient, no dynamic GI, screen-space AO); 1 = Lumen global illumination (hardware-traced GI, software-traced reflections; several times the GPU cost). Applies on cell load."));
 	TAutoConsoleVariable<float> CVarExposureBias(TEXT("ce.ExposureBias"), 0.f,
@@ -630,6 +640,26 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Instance.Model = Model;
 			Instance.Reference = Item.Reference;
 			Instance.World = World;
+			// A placed skeleton or corpse lies as the reference's saved ragdoll pose says: entry i is body i's node,
+			// relative to its parent node (the first relative to the reference).
+			if (Item.RagdollPose.Num() > 0 && CVarRagdollPose.GetValueOnGameThread())
+			{
+				Instance.PosedParts = Model->Parts;
+				for (int32 b = 0; b < Item.RagdollPose.Num() && b < Model->Physics.Bodies.Num(); ++b)
+				{
+					const int32 Part = Model->Physics.Bodies[b].Part;
+					if (!Instance.PosedParts.IsValidIndex(Part)) continue;
+					double G[3][3];
+					CEWorld::GameRotationMatrix(Item.RagdollPose[b].Rotation, G);
+					FMatrix44f M = FMatrix44f::Identity;
+					for (int32 i = 0; i < 3; ++i)
+						for (int32 j = 0; j < 3; ++j)
+							M.M[j][i] = float(G[i][j]); // column vectors -> Unreal's row vectors
+					FNifTransform& Rest = Instance.PosedParts[Part].Rest;
+					Rest.Rotation = FQuat4f(M).GetNormalized();
+					Rest.Translation = Item.RagdollPose[b].Position;
+				}
+			}
 			for (int32 p = 0; p < Model->Parts.Num(); ++p)
 			{
 				UStaticMesh* PartMesh = Model->PartMeshes[p];
@@ -639,7 +669,20 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 					Component = NewObject<UStaticMeshComponent>(this);
 					Component->SetMobility(EComponentMobility::Movable);
 					Component->SetStaticMesh(PartMesh);
-					if (UCEAssetCache::HasCollision(PartMesh))
+					const FHavokBody* Body = CVarPhysicsParts.GetValueOnGameThread() ? Model->FindBody(p) : nullptr;
+					if (Body && UCEAssetCache::HasSimpleCollision(PartMesh))
+					{
+						// Simulated from where PoseAnimated puts it; not attached, physics owns its transform.
+						Component->SetCollisionProfileName(UCollisionProfile::PhysicsActor_ProfileName);
+						Component->BodyInstance.bSimulatePhysics = true;
+						// Asleep until something touches it, as in the game: a corpse keeps its saved pose, a gate hangs still.
+						Component->BodyInstance.bStartAwake = false;
+						Component->BodyInstance.SetMassOverride(FMath::Max(Body->Mass, 1.f));
+						Component->BodyInstance.LinearDamping = Body->LinearDamping;
+						Component->BodyInstance.AngularDamping = FMath::Max(Body->AngularDamping, CVarPhysicsAngularDamping.GetValueOnGameThread());
+						Instance.bPhysics = true;
+					}
+					else if (UCEAssetCache::HasCollision(PartMesh) || UCEAssetCache::HasSimpleCollision(PartMesh))
 					{
 						Component->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
 					}
@@ -647,7 +690,10 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 					{
 						Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 					}
-					Component->SetupAttachment(RootComponent);
+					if (!Component->BodyInstance.bSimulatePhysics)
+					{
+						Component->SetupAttachment(RootComponent);
+					}
 					const FBox PartBox = PartMesh->GetBounds().GetBox().TransformBy(World);
 					MeshComponents.Add(Component);
 					MeshComponentRooms.Add(RoomMask(PartBox));
@@ -776,6 +822,10 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	for (UStaticMeshComponent* Component : MeshComponents)
 	{
 		Component->RegisterComponent();
+	}
+	for (FAnimatedInstance& Instance : Animated)
+	{
+		if (Instance.bPhysics) StartPhysics(Instance);
 	}
 	for (ULocalLightComponent* Light : Lights)
 	{
@@ -1010,19 +1060,152 @@ void ACECellActor::ApplyRoomVisibility(uint64 Visible)
 	bVisibilityApplied = true;
 }
 
+FNifTransform ACECellActor::FAnimatedInstance::PartToMesh(int32 Part, const FNifSequence* Sequence, float At) const
+{
+	return PosedParts.Num() > 0 ? FNifMesh::PartToMesh(PosedParts, Part, Sequence, At) : Model->PartToMesh(Part, Sequence, At);
+}
+
+void ACECellActor::StartPhysics(FAnimatedInstance& Instance)
+{
+	const FCEAnimatedModel& Model = *Instance.Model;
+	const FHavokPhysics& Physics = Model.Physics;
+	auto Simulated = [&](int32 Body) -> UStaticMeshComponent*
+	{
+		const FHavokBody& B = Physics.Bodies[Body];
+		UStaticMeshComponent* C = B.bDynamic && Instance.Parts.IsValidIndex(B.Part) ? Instance.Parts[B.Part] : nullptr;
+		return C && C->IsSimulatingPhysics() ? C : nullptr;
+	};
+	// A body's frame (its part's rest frame, or mesh space) in the world; points go through ToUnrealPosition first.
+	auto FrameToWorld = [&](int32 Body)
+	{
+		const int32 Part = Physics.Bodies[Body].Part;
+		const FNifTransform F = Part != INDEX_NONE ? Model.PartToMesh(Part, nullptr, 0.f) : FNifTransform();
+		return CEWorld::ToUnrealTransform(F.Rotation, F.Translation, F.Scale) * Instance.World;
+	};
+	auto SignedAngle = [](FVector From, FVector To, const FVector& Axis)
+	{
+		From = FVector::VectorPlaneProject(From, Axis).GetSafeNormal();
+		To = FVector::VectorPlaneProject(To, Axis).GetSafeNormal();
+		return FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(From, To), Axis), FVector::DotProduct(From, To));
+	};
+	const float Sign = CVarHingeSign.GetValueOnGameThread() < 0 ? -1.f : 1.f;
+	TSet<UStaticMeshComponent*> Joined;
+	for (const FHavokConstraint& C : Physics.Constraints)
+	{
+		if (C.Type == EHavokConstraint::Unsupported || C.BodyA == INDEX_NONE)
+		{
+			continue;
+		}
+		UStaticMeshComponent* A = Simulated(C.BodyA);
+		UStaticMeshComponent* B = Simulated(C.BodyB);
+		if (!A && !B)
+		{
+			continue;
+		}
+		// Unreal's first body is the moving one; with only B simulated, swap sides (the angle range turns round).
+		const bool bSwap = A == nullptr;
+		const int32 BodyA = bSwap ? C.BodyB : C.BodyA;
+		const int32 BodyB = bSwap ? C.BodyA : C.BodyB;
+		const FTransform ToWorldA = FrameToWorld(BodyA);
+		const FTransform ToWorldB = FrameToWorld(BodyB);
+		auto Direction = [](const FTransform& T, const FVector3f& V) { return T.TransformVectorNoScale(CEWorld::ToUnrealPosition(V)).GetSafeNormal(); };
+		const FVector Pivot = ToWorldA.TransformPosition(CEWorld::ToUnrealPosition(bSwap ? C.PivotB : C.PivotA));
+		const FVector Axis = Direction(ToWorldA, bSwap ? C.AxisB : C.AxisA);
+		const FVector PerpA = Direction(ToWorldA, bSwap ? C.PerpB : C.PerpA);
+		const FVector PerpB = Direction(ToWorldB, bSwap ? C.PerpA : C.PerpB);
+		// Havok's range is A's angle from B, right-handed in game axes; the Y mirror into Unreal turns it round.
+		float Min = bSwap ? -C.MaxAngle : C.MinAngle;
+		float Max = bSwap ? -C.MinAngle : C.MaxAngle;
+		const float Rest = SignedAngle(PerpB, PerpA, Axis);
+		const float Low = -Max - Rest, High = -Min - Rest;
+		const float Center = (Low + High) * 0.5f, Half = (High - Low) * 0.5f;
+
+		UPhysicsConstraintComponent* Joint = NewObject<UPhysicsConstraintComponent>(this);
+		const FTransform JointWorld(FRotationMatrix::MakeFromXY(Axis, PerpA).ToQuat(), Pivot);
+		Joint->SetWorldTransform(JointWorld);
+		FConstraintInstance& J = Joint->ConstraintInstance;
+		J.SetDisableCollision(true);
+		J.SetLinearXLimit(LCM_Locked, 0.f);
+		J.SetLinearYLimit(LCM_Locked, 0.f);
+		J.SetLinearZLimit(LCM_Locked, 0.f);
+		const bool bHinge = C.Type == EHavokConstraint::Hinge || C.Type == EHavokConstraint::LimitedHinge;
+		const bool bTwistLimited = C.bLimited && Half < UE_PI * 0.99f && C.Type != EHavokConstraint::BallAndSocket;
+		J.SetAngularTwistLimit(bTwistLimited ? ACM_Limited : ACM_Free, FMath::RadiansToDegrees(Half));
+		if (bHinge)
+		{
+			J.SetAngularSwing1Limit(ACM_Locked, 0.f);
+			J.SetAngularSwing2Limit(ACM_Locked, 0.f);
+		}
+		else if (C.Type == EHavokConstraint::Ragdoll && C.bLimited)
+		{
+			const float Swing = FMath::RadiansToDegrees(FMath::Min(C.ConeAngle, FMath::Max(FMath::Abs(C.PlaneMin), FMath::Abs(C.PlaneMax))));
+			J.SetAngularSwing1Limit(ACM_Limited, Swing);
+			J.SetAngularSwing2Limit(ACM_Limited, Swing);
+		}
+		else
+		{
+			J.SetAngularSwing1Limit(ACM_Free, 0.f);
+			J.SetAngularSwing2Limit(ACM_Free, 0.f);
+		}
+		Joint->SetupAttachment(RootComponent);
+		Joint->RegisterComponent();
+		UStaticMeshComponent* First = bSwap ? B : A;
+		UStaticMeshComponent* Second = bSwap ? A : B;
+		// The joint in each body's frame at the mesh's rest pose (angle zero there), whatever pose the bodies start in
+		// (a ragdoll pose): SetConstrainedComponents takes them from the bodies' current places, so they're set again
+		// after; SetRefFrame updates the live joint. The second frame is turned so the allowed range is centred on zero
+		// (Unreal's limits are symmetric). Body frames are unscaled.
+		auto Unscaled = [](FTransform T) { T.SetScale3D(FVector::OneVector); return T; };
+		const FTransform Frame1 = JointWorld.GetRelativeTransform(Unscaled(ToWorldA));
+		FTransform Frame2 = Second ? JointWorld.GetRelativeTransform(Unscaled(ToWorldB)) : JointWorld;
+		if (bTwistLimited && FMath::Abs(Center) > 1e-3f)
+		{
+			Frame2.SetRotation(Frame2.GetRotation() * FQuat(FVector::XAxisVector, Sign * Center));
+		}
+		Joint->SetConstrainedComponents(First, NAME_None, Second, NAME_None);
+		J.SetRefFrame(EConstraintFrame::Frame1, Frame1);
+		J.SetRefFrame(EConstraintFrame::Frame2, Frame2);
+		Instance.Joints.Add(Joint);
+		Joined.Add(First);
+		if (Second) Joined.Add(Second);
+		if (CVarLogPhysics.GetValueOnGameThread())
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Physics %s: %s %s body %d (%s, %.1f kg) to %s; range %.0f..%.0f deg (rest %.0f), twist %s %.0f"),
+				*Instance.Reference.ToString(), *C.Class, bSwap ? TEXT("swapped") : TEXT(""), BodyA, *Physics.Bodies[BodyA].Node, Physics.Bodies[BodyA].Mass,
+				Second ? *Physics.Bodies[BodyB].Node : TEXT("world"), FMath::RadiansToDegrees(Min), FMath::RadiansToDegrees(Max), FMath::RadiansToDegrees(Rest),
+				bTwistLimited ? TEXT("limited") : TEXT("free"), FMath::RadiansToDegrees(Half));
+		}
+	}
+	// A simulated part no joint holds would fall away: keep it where the mesh puts it.
+	for (int32 p = 0; p < Instance.Parts.Num(); ++p)
+	{
+		UStaticMeshComponent* Part = Instance.Parts[p];
+		if (Part && Part->IsSimulatingPhysics() && !Joined.Contains(Part))
+		{
+			Part->SetSimulatePhysics(false);
+			Part->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		}
+	}
+	PoseAnimated(Instance);
+}
+
 void ACECellActor::PoseAnimated(FAnimatedInstance& Instance) const
 {
 	for (int32 p = 0; p < Instance.Parts.Num(); ++p)
 	{
 		if (UStaticMeshComponent* Component = Instance.Parts[p])
 		{
-			FNifTransform Part = Instance.Model->PartToMesh(p, Instance.Pose, Instance.Time);
+			if (Component->IsSimulatingPhysics())
+			{
+				continue; // physics moves it
+			}
+			FNifTransform Part = Instance.PartToMesh(p, Instance.Pose, Instance.Time);
 			if (Part.Rotation.ContainsNaN() || Part.Translation.ContainsNaN() || !FMath::IsFinite(Part.Scale) || Part.Rotation.SizeSquared() < 0.25f)
 			{
 				UE_LOG(LogCEWorld, Warning, TEXT("Animated %s: part %d (%s) has a bad pose in %s at %.2f s (rot %s, pos %s, scale %g); left at rest"),
 					*Instance.Reference.ToString(), p, *Instance.Model->Parts[p].Node, Instance.Pose ? *Instance.Pose->Name : TEXT("rest"), Instance.Time,
 					*Part.Rotation.ToString(), *Part.Translation.ToString(), Part.Scale);
-				Part = Instance.Model->PartToMesh(p, nullptr, 0.f);
+				Part = Instance.PartToMesh(p, nullptr, 0.f);
 			}
 			Part.Rotation.Normalize();
 			Component->SetWorldTransform(CEWorld::ToUnrealTransform(Part.Rotation, Part.Translation, Part.Scale) * Instance.World,
