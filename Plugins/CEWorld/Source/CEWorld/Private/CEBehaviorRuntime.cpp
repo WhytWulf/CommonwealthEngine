@@ -325,7 +325,10 @@ void FCEBehaviorRuntime::Activate(FRef R)
 		return;
 	case EHkbNodeType::StateMachine:
 	{
-		const int32 Start = FMath::RoundToInt(Bound(R, N.Bindings, TEXT("startStateId"), float(N.StartState)));
+		// Starts in its start state, or the state a bound currentStateId variable names (e.g. the melee graph's
+		// iMeleeState: ready or relaxed).
+		int32 Start = FMath::RoundToInt(Bound(R, N.Bindings, TEXT("startStateId"), float(N.StartState)));
+		Start = FMath::RoundToInt(Bound(R, N.Bindings, TEXT("currentStateId"), float(Start)));
 		S.State = N.States.IndexOfByPredicate([&](const FHkbState& St) { return St.Id == Start; });
 		if (S.State == INDEX_NONE && N.States.Num()) S.State = 0;
 		S.FromState = INDEX_NONE;

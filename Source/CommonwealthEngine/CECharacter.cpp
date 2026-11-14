@@ -38,8 +38,8 @@ namespace
 	TAutoConsoleVariable<bool> CVarAnimate(TEXT("ce.Player.Animate"), true, TEXT("Animate characters' bodies (off: the rest pose)."));
 	TAutoConsoleVariable<bool> CVarBehavior(TEXT("ce.Anim.Behavior"), true,
 		TEXT("Run the game's behaviour graphs on bodies (off: a simple clip picker by speed and direction). Takes effect when the body is rebuilt."));
-	TAutoConsoleVariable<int32> CVarPlayerStance(TEXT("ce.Anim.PlayerStance"), 0,
-		TEXT("Players' behaviour: 0 relaxed movement type (weapon holstered; the body turns toward travel), 1 unarmed weapon stance (fists up, 8-way). Takes effect when the body is rebuilt."));
+	TAutoConsoleVariable<int32> CVarPlayerStance(TEXT("ce.Anim.PlayerStance"), 2,
+		TEXT("Players' behaviour: 0 holstered (movement type; the body turns toward travel), 1 fists up (8-way), 2 fists lowered (relaxed; 8-way sidesteps). Takes effect when the body is rebuilt."));
 	TAutoConsoleVariable<bool> CVarBehaviorLog(TEXT("ce.Anim.Log"), false, TEXT("Log the behaviour graph's active states and the events it raises."));
 	TAutoConsoleVariable<bool> CVarHeadCamera(TEXT("ce.Camera.FollowHead"), true,
 		TEXT("First person: the camera goes where the body's head goes (leaning, crouching), smoothed; its rotation stays yours."));
@@ -145,7 +145,9 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		// Position only: the head's place in the actor's (yaw-only) frame, low-pass filtered so the gait's bob and
 		// sway don't reach the view; the view's rotation is the player's alone. Leans and crouches still carry it.
 		const FTransform Frame(FRotator(0.0, GetActorRotation().Yaw, 0.0), GetActorLocation());
-		const FVector Head = Frame.InverseTransformPosition(GetMesh()->GetBoneLocation(HeadBone));
+		// The head through the mesh's own space, not the world: the pose can be a frame older than the actor's
+		// position, and a world-space bone would then lag behind by speed x frame time (into the neck when moving).
+		const FVector Head = GetMesh()->GetRelativeTransform().TransformPosition(GetMesh()->GetSocketTransform(HeadBone, RTS_Component).GetLocation());
 		if (!bHeadTracked || DeltaTime <= 0.f)
 		{
 			SmoothedHead = Head;
@@ -160,11 +162,26 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 			SmoothedHead.Z += (Head.Z - SmoothedHead.Z) * Up;
 		}
 		const double Down = FMath::Clamp(-OutResult.Rotation.Pitch / 90.0, 0.0, 1.0);
-		const FVector Eye = SmoothedHead + FVector(CVarHeadForward.GetValueOnGameThread() + CVarLookDownPush.GetValueOnGameThread() * Down, 0.0,
-			CVarHeadUp.GetValueOnGameThread());
+		// In front of the face, the way the body faces (it turns toward its travel in some stances; about this point).
+		const FVector Eye = SmoothedHead + FRotator(0.0, BodyYaw, 0.0).RotateVector(FVector(CVarHeadForward.GetValueOnGameThread()
+			+ CVarLookDownPush.GetValueOnGameThread() * Down, 0.0, CVarHeadUp.GetValueOnGameThread()));
 		OutResult.Location = Frame.TransformPosition(Eye);
-		UE_CLOG(CVarPhysicsLogCamera.GetValueOnGameThread(), LogTemp, Log, TEXT("camera: head %s smoothed %s eye %s (capsule eye %.1f)"),
-			*Head.ToCompactString(), *SmoothedHead.ToCompactString(), *Eye.ToCompactString(), BaseEyeHeight);
+		if (CVarPhysicsLogCamera.GetValueOnGameThread())
+		{
+			auto At = [&](const TCHAR* Bone) { return GetMesh()->GetBoneIndex(Bone) != INDEX_NONE ? Frame.InverseTransformPosition(GetMesh()->GetBoneLocation(Bone)) : FVector::ZeroVector; };
+			// Bones near the eye (what might be seen from inside).
+			FString Near;
+			const FVector EyeWorld = Frame.TransformPosition(Eye);
+			for (int32 b = 0; b < GetMesh()->GetNumBones(); ++b)
+			{
+				const FName Bone = GetMesh()->GetBoneName(b);
+				const double D = FVector::Dist(GetMesh()->GetBoneLocation(Bone), EyeWorld);
+				if (D < 15.0) Near += FString::Printf(TEXT(" %s=%.0f"), *Bone.ToString(), D);
+			}
+			if (!Near.IsEmpty()) UE_LOG(LogTemp, Log, TEXT("camera near (t %.2f):%s"), GetWorld()->GetTimeSeconds(), *Near);
+			UE_LOG(LogTemp, Log, TEXT("camera: head %s smoothed %s eye %s neck %s chest %s pitch %.0f body yaw %.0f actor yaw %.0f"), *Head.ToCompactString(), *SmoothedHead.ToCompactString(),
+				*Eye.ToCompactString(), *At(TEXT("Neck")).ToCompactString(), *At(TEXT("Chest")).ToCompactString(), OutResult.Rotation.Pitch, BodyYaw, GetActorRotation().Yaw);
+		}
 	}
 	if (Distance > 0.f)
 	{
@@ -277,7 +294,9 @@ void ACECharacter::BuildBehavior()
 
 	// Players: the player archetype, relaxed (movement type) or unarmed (the weapon role with fists' keywords).
 	FCEActorBehavior Setup;
-	const bool bWeapon = CVarPlayerStance.GetValueOnGameThread() == 1;
+	const int32 Stance = CVarPlayerStance.GetValueOnGameThread();
+	const bool bWeapon = Stance == 1 || Stance == 2;
+	bRelaxedFists = Stance == 2;
 	const TArray<FString> Target = bWeapon ? TArray<FString>{ TEXT("AnimsUnarmed"), TEXT("WeaponTypeUnarmed") } : TArray<FString>();
 	if (!CEWorld::ResolveBehavior(*Data, Appearance, { TEXT("AnimArchetypePlayer") }, Target, bWeapon ? FRaceSubgraph::ERole::Weapon : FRaceSubgraph::ERole::MT,
 		false, Setup, Error))
@@ -339,6 +358,11 @@ void ACECharacter::BuildBehavior()
 	Runtime->SetInt(TEXT("iIsPlayer"), 1);
 	Runtime->SetBool(TEXT("IsNPC"), false);
 	Runtime->SetSwapGraph(Setup.Subgraph);
+	if (bRelaxedFists)
+	{
+		Runtime->SetInt(TEXT("iMeleeState"), 1); // the relaxed state, whenever the melee graph starts
+		Runtime->SendEvent(TEXT("g_archetypeRelaxedStateStartInstant"));
+	}
 	Behavior = Runtime;
 	BehaviorBones = Cache->GetAnimationBones(BodySkeleton);
 	bBehaviorMoving = bBehaviorSprinting = bBehaviorFalling = bBehaviorSwimming = false;
@@ -387,7 +411,15 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		BodyYaw = FRotator::NormalizeAxis(BodyYaw + FRotator::NormalizeAxis(Target - BodyYaw) * float(1.0 - FMath::Exp(-DeltaSeconds * 10.0)));
 		if (bBodyReversed) Rate = -1.f;
 	}
-	GetMesh()->SetRelativeRotation(FRotator(0.0, 90.0 + BodyYaw, 0.0));
+	// Seen from inside (first person), the body turns about the eye, so no part of it comes nearer the camera than when
+	// it faces forward; seen from outside, about its feet.
+	FVector MeshAt = GetMesh()->GetRelativeLocation();
+	if (IsLocallyControlled() && CVarThirdPerson.GetValueOnGameThread() <= 0.f)
+	{
+		const FVector Pivot(CVarHeadForward.GetValueOnGameThread(), 0.0, MeshAt.Z);
+		MeshAt = Pivot + FRotator(0.0, BodyYaw, 0.0).RotateVector(MeshAt - Pivot);
+	}
+	GetMesh()->SetRelativeLocationAndRotation(MeshAt, FRotator(0.0, 90.0 + BodyYaw, 0.0));
 
 	B.SetFloat(TEXT("Speed"), Speed);
 	B.SetFloat(TEXT("SpeedSmoothed"), Speed);
@@ -406,6 +438,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		*ActiveFolders = bSwimming ? SwimFolders : StanceFolders;
 		B.SetSwapGraph(bSwimming ? SwimSubgraph : StanceSubgraph);
 		B.SendEvent(bSwimming ? TEXT("g_SwimStart_MT") : TEXT("SwimStop"));
+		if (!bSwimming && bRelaxedFists) B.SendEvent(TEXT("g_archetypeRelaxedStateStartInstant"));
 	}
 	if (bFalling != bBehaviorFalling)
 	{

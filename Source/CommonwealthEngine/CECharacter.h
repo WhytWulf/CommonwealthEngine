@@ -108,6 +108,8 @@ private:
 	 *  backwards faces forward with the clips played in reverse. */
 	float BodyYaw = 0.f;
 	bool bBodyReversed = false;
+	/** Unarmed with the fists lowered (the weapon graph's relaxed state): sent to the graph whenever it (re)starts. */
+	bool bRelaxedFists = false;
 	void BuildBehavior();
 	void UpdateBehavior(class UCEAnimInstance& Anim, float DeltaSeconds);
 
