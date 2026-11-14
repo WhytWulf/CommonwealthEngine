@@ -81,6 +81,9 @@ private:
 	void BuildBody();
 	/** Picks the body's animation from how the character moves (idle, walk, jog, sprint, swim, fall). */
 	void UpdateAnimation();
+	/** First-person camera: the head's position in the actor's frame, smoothed (see CalcCamera). */
+	FVector SmoothedHead = FVector::ZeroVector;
+	bool bHeadTracked = false;
 	/** The skeleton the body was built on (its animations' skeleton). */
 	FString BodySkeleton;
 

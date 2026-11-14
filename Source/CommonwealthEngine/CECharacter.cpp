@@ -29,8 +29,19 @@ namespace
 	TAutoConsoleVariable<bool> CVarDrawBody(TEXT("ce.Player.Body"), true, TEXT("Draw characters' bodies (from their appearance)."));
 	TAutoConsoleVariable<bool> CVarSeeOwnHead(TEXT("ce.Player.SeeOwnHead"), false,
 		TEXT("Show your own head in first person (normally hidden from you, though it still casts its shadow)."));
+	TAutoConsoleVariable<bool> CVarPhysicsLogCamera(TEXT("ce.Camera.Log"), false, TEXT("Log the first-person camera's head tracking every frame."));
 	TAutoConsoleVariable<bool> CVarAnimate(TEXT("ce.Player.Animate"), true, TEXT("Animate characters' bodies (off: the rest pose)."));
-	TAutoConsoleVariable<float> CVarFirstPersonBack(TEXT("ce.Player.FirstPersonBodyBack"), 22.f,
+	TAutoConsoleVariable<bool> CVarHeadCamera(TEXT("ce.Camera.FollowHead"), true,
+		TEXT("First person: the camera goes where the body's head goes (leaning, crouching), smoothed; its rotation stays yours."));
+	TAutoConsoleVariable<float> CVarHeadForward(TEXT("ce.Camera.EyeForward"), 12.f, TEXT("First person: cm in front of the head bone the camera sits (ahead of the face, so the body's inside isn't seen)."));
+	TAutoConsoleVariable<float> CVarHeadUp(TEXT("ce.Camera.EyeUp"), 0.f, TEXT("First person: cm above the head bone the camera sits (the bone is at eye height)."));
+	TAutoConsoleVariable<float> CVarLookDownPush(TEXT("ce.Camera.LookDownPush"), 14.f,
+		TEXT("First person: extra cm forward when looking straight down (scaled by how far down), to look at the chest from outside."));
+	TAutoConsoleVariable<float> CVarHeadSmooth(TEXT("ce.Camera.HeadSmooth"), 0.2f,
+		TEXT("First person: seconds the camera takes to follow the head sideways/forwards (filters stride sway)."));
+	TAutoConsoleVariable<float> CVarHeadSmoothUp(TEXT("ce.Camera.HeadSmoothUp"), 1.0f,
+		TEXT("First person: seconds the camera takes to follow the head up/down (filters the walking bob)."));
+	TAutoConsoleVariable<float> CVarFirstPersonBack(TEXT("ce.Player.FirstPersonBodyBack"), 0.f,
 		TEXT("In first person your own body is drawn this many cm behind where it stands, so the eyes are in front of the neck."));
 	TAutoConsoleVariable<float> CVarThirdPerson(TEXT("ce.Debug.ThirdPerson"), 0.f,
 		TEXT("Camera this many cm behind the character (0 = first person), turned by ce.Debug.ThirdPersonYaw degrees round it."));
@@ -118,6 +129,33 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 {
 	Super::CalcCamera(DeltaTime, OutResult);
 	const float Distance = CVarThirdPerson.GetValueOnGameThread();
+	static const FName HeadBone(TEXT("Head"));
+	if (Distance <= 0.f && CVarHeadCamera.GetValueOnGameThread() && GetMesh()->GetSkeletalMeshAsset() && GetMesh()->GetBoneIndex(HeadBone) != INDEX_NONE)
+	{
+		// Position only: the head's place in the actor's (yaw-only) frame, low-pass filtered so the gait's bob and
+		// sway don't reach the view; the view's rotation is the player's alone. Leans and crouches still carry it.
+		const FTransform Frame(FRotator(0.0, GetActorRotation().Yaw, 0.0), GetActorLocation());
+		const FVector Head = Frame.InverseTransformPosition(GetMesh()->GetBoneLocation(HeadBone));
+		if (!bHeadTracked || DeltaTime <= 0.f)
+		{
+			SmoothedHead = Head;
+			bHeadTracked = true;
+		}
+		else
+		{
+			const double Across = 1.0 - FMath::Exp(-DeltaTime / FMath::Max(0.01f, CVarHeadSmooth.GetValueOnGameThread()));
+			const double Up = 1.0 - FMath::Exp(-DeltaTime / FMath::Max(0.01f, CVarHeadSmoothUp.GetValueOnGameThread()));
+			SmoothedHead.X += (Head.X - SmoothedHead.X) * Across;
+			SmoothedHead.Y += (Head.Y - SmoothedHead.Y) * Across;
+			SmoothedHead.Z += (Head.Z - SmoothedHead.Z) * Up;
+		}
+		const double Down = FMath::Clamp(-OutResult.Rotation.Pitch / 90.0, 0.0, 1.0);
+		const FVector Eye = SmoothedHead + FVector(CVarHeadForward.GetValueOnGameThread() + CVarLookDownPush.GetValueOnGameThread() * Down, 0.0,
+			CVarHeadUp.GetValueOnGameThread());
+		OutResult.Location = Frame.TransformPosition(Eye);
+		UE_CLOG(CVarPhysicsLogCamera.GetValueOnGameThread(), LogTemp, Log, TEXT("camera: head %s smoothed %s eye %s (capsule eye %.1f)"),
+			*Head.ToCompactString(), *SmoothedHead.ToCompactString(), *Eye.ToCompactString(), BaseEyeHeight);
+	}
 	if (Distance > 0.f)
 	{
 		// Looks at the chest from Distance away, level, at an angle round the character.
