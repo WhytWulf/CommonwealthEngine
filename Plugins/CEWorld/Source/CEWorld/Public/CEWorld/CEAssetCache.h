@@ -12,6 +12,8 @@ class FCEGameData;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UStaticMesh;
+class USkeletalMesh;
+class USkeleton;
 class UTexture2D;
 /** Files read and parsed for a load, waiting to become Unreal objects (UCEAssetCache::CommitAssets). */
 struct FCEPreparedAssets;
@@ -79,6 +81,39 @@ struct FCESkinnedSection
 	TArray<FColor> Colors;
 	TArray<int32> Triangles;
 	TArray<FNifSkinWeights> Skin;
+};
+
+/** A vertex's bones (indices into FCEActorModel::Bones) and weights summing to 1. */
+struct FCEBoneWeights
+{
+	uint16 Bones[4] = { 0, 0, 0, 0 };
+	float Weights[4] = { 0.f, 0.f, 0.f, 0.f };
+};
+
+/** Triangles of an actor model with one material, in Unreal space (cm, mesh frame) as the model's bones pose them. */
+struct FCEActorSection
+{
+	UMaterialInterface* Material = nullptr;
+	/** The NIF shape it came from ("BaseMaleHead", "MaleEyes"...). */
+	FString Shape;
+	TArray<FVector3f> Positions;
+	TArray<FVector3f> Normals;
+	/** Tangent X, and in W the sign of the bitangent. */
+	TArray<FVector4f> Tangents;
+	TArray<FVector2f> UVs;
+	TArray<FColor> Colors;
+	TArray<int32> Triangles;
+	TArray<FCEBoneWeights> Weights;
+};
+
+/** A skinned model (body, head part, clothes) or a skeleton, kept for building skeletal meshes (LoadActorModels). */
+struct FCEActorModel
+{
+	/** Every node in the file (a skeleton's bones; the bone nodes a model carries), parents first. */
+	TArray<FNifNode> Nodes;
+	/** Bone names the sections' weights index. */
+	TArray<FString> Bones;
+	TArray<FCEActorSection> Sections;
 };
 
 /** Moving parts of a mesh (FNifMesh::Parts) with a mesh per part (null where a part has nothing drawable). */
@@ -186,6 +221,18 @@ public:
 	const FHavokBody* FindFreeBody(const FString& MeshPath) const { return FreeBodies.Find(MeshPath); }
 	/** A mesh's single unjointed dynamic body on a clutter-like layer (clutter, weapon, props, debris, shell casing), if it has one. */
 	static const FHavokBody* FreeBodyOf(const FNifMesh& Mesh);
+	/**
+	 * Loads models for drawing actors (bodies, head parts, clothes) and skeletons: their skinned shapes are kept with
+	 * bone weights, and their node trees. Already-loaded paths are loaded again if they weren't loaded this way.
+	 */
+	void LoadActorModels(const TArray<FString>& Paths, FCEAssetLoadStats& OutStats);
+	const FCEActorModel* FindActorModel(const FString& Path) const { const TUniquePtr<FCEActorModel>* Found = ActorModels.Find(Path); return Found ? Found->Get() : nullptr; }
+	/**
+	 * A model as a skeletal mesh on a skeleton (both loaded with LoadActorModels): the skeleton's bones plus any the
+	 * model adds, in the skeleton's rest pose. Meshes on one skeleton share a USkeleton, so they can follow one pose.
+	 * Null if either isn't loaded or the model has nothing to draw.
+	 */
+	USkeletalMesh* GetSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath);
 	/** Whether a mesh built here has collision (see ce.Collision). */
 	static bool HasCollision(const UStaticMesh* Mesh);
 	/** Whether a mesh has simple (convex) collision, which physics can simulate: parts moved by Havok bodies. */
@@ -248,6 +295,16 @@ private:
 
 	TSet<FString> FailedMeshes;
 	TMap<FString, FHavokBody> FreeBodies;
+	/** Paths LoadActorModels is loading, and what it kept. */
+	TSet<FString> ActorRequests;
+	TMap<FString, TUniquePtr<FCEActorModel>> ActorModels;
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<USkeletalMesh>> SkeletalMeshes;
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<USkeleton>> Skeletons;
+	/** Keeps the actor sections' materials. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMaterialInterface>> ActorMaterials;
 	/** Land textures (LTEX) resolved to texture paths: diffuse, normal. */
 	TMap<FFormKey, TPair<FString, FString>> LandTextures;
 	const TPair<FString, FString>& ResolveLandTexture(const FFormKey& LandTexture);

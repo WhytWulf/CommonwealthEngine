@@ -135,6 +135,9 @@ namespace
 		TArray<FNifSkinWeights> Skin;
 		/** Nothing drawn: one triangle of the part's physics body so it can carry that body. */
 		bool bPlaceholder = false;
+		/** Mesh-space group with skinned shapes (FNifShape::Bones): their bones, and each vertex's weights by vertex id. */
+		TArray<FString> BoneNames;
+		TArray<FCEBoneWeights> BoneWeights;
 		FMeshDescription Description;
 		/** The NIF shape behind each material slot, and whether the slot is solid. */
 		TArray<int32> Shapes;
@@ -509,6 +512,7 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 
 	// Wind sway, baked into TexCoord1: x = sway in cm at full wind (rising with the square of the height above the
 	// mesh's base; short plants bend further for their size than tall trees), y = leaf flutter in cm.
+	const bool bBoneWeights = Part == INDEX_NONE && !bSkinnedGroup && M.Nif.Shapes.ContainsByPredicate([](const FNifShape& S) { return S.Part == INDEX_NONE && S.Bones.Num() > 0; });
 	bool bAnyWind = false;
 	float MinZ = FLT_MAX, MaxZ = -FLT_MAX;
 	FBox3f Bounds(ForceInit);
@@ -613,6 +617,9 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 		}
 
 		const bool bColors = Shape.Shader.bVertexColors && Shape.Colors.Num() == Shape.Positions.Num();
+		// This shape's bones in the group's list (only mesh-space groups of meshes with skinned shapes keep weights).
+		TArray<uint16> ShapeBones;
+		for (const FString& Bone : Shape.Bones) ShapeBones.Add(uint16(Out.BoneNames.AddUnique(Bone)));
 		TArray<FVertexInstanceID> Instances;
 		Instances.Reserve(Shape.Positions.Num());
 		for (int32 v = 0; v < Shape.Positions.Num(); ++v)
@@ -638,6 +645,19 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 			Colors[Instance] = bColors ? FVector4f(FLinearColor(Shape.Colors[v])) : FVector4f(1, 1, 1, 1);
 			Instances.Add(Instance);
 			if (bSkinnedGroup) Out.Skin.Add(Shape.Skin[v]);
+			if (bBoneWeights)
+			{
+				FCEBoneWeights& W = Out.BoneWeights.AddDefaulted_GetRef();
+				if (Shape.BoneWeights.IsValidIndex(v))
+				{
+					for (int32 k = 0; k < 4; ++k)
+					{
+						const FNifBoneWeights& From = Shape.BoneWeights[v];
+						W.Bones[k] = ShapeBones.IsValidIndex(From.Bones[k]) ? ShapeBones[From.Bones[k]] : 0;
+						W.Weights[k] = From.Weights[k];
+					}
+				}
+			}
 		}
 		for (int32 t = 0; t + 2 < Shape.Indices.Num(); t += 3)
 		{
@@ -934,6 +954,23 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 	return P;
 }
 
+void UCEAssetCache::LoadActorModels(const TArray<FString>& Paths, FCEAssetLoadStats& Stats)
+{
+	check(IsInGameThread());
+	TArray<FString> Missing;
+	for (const FString& Path : Paths)
+	{
+		if (Path.IsEmpty() || ActorModels.Contains(Path)) continue;
+		ActorRequests.Add(Path);
+		Missing.Add(Path);
+		FWriteScopeLock Lock(KnownLock);
+		Known.Remove(Path); // read again, keeping what actors need
+	}
+	if (Missing.Num() == 0) return;
+	LoadMeshes(Missing, Stats);
+	for (const FString& Path : Missing) ActorRequests.Remove(Path);
+}
+
 void UCEAssetCache::LoadMeshes(const TArray<FString>& MeshPaths, FCEAssetLoadStats& Stats)
 {
 	check(IsInGameThread());
@@ -1084,6 +1121,58 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 
 		FParsedMesh& M = Parsed[m];
 		MarkKnown(M.Path);
+		if (M.bOk && ActorRequests.Contains(M.Path) && !ActorModels.Contains(M.Path))
+		{
+			// An actor model or skeleton: nodes, and the mesh-space shapes with their bone weights.
+			TUniquePtr<FCEActorModel> Actor = MakeUnique<FCEActorModel>();
+			Actor->Nodes = M.Nif.Nodes;
+			if (M.Groups.Num() > 0)
+			{
+				const FPreparedGroup& G = M.Groups[0];
+				Actor->Bones = G.BoneNames;
+				const FMeshDescription& D = G.Description;
+				FStaticMeshConstAttributes A(D);
+				const TVertexAttributesConstRef<FVector3f> Positions = A.GetVertexPositions();
+				const TVertexInstanceAttributesConstRef<FVector3f> Normals = A.GetVertexInstanceNormals();
+				const TVertexInstanceAttributesConstRef<FVector3f> Tangents = A.GetVertexInstanceTangents();
+				const TVertexInstanceAttributesConstRef<float> Signs = A.GetVertexInstanceBinormalSigns();
+				const TVertexInstanceAttributesConstRef<FVector2f> UVs = A.GetVertexInstanceUVs();
+				const TVertexInstanceAttributesConstRef<FVector4f> Colors = A.GetVertexInstanceColors();
+				int32 Slot = 0;
+				for (const FPolygonGroupID Group : D.PolygonGroups().GetElementIDs())
+				{
+					const int32 s = G.Shapes.IsValidIndex(Slot) ? G.Shapes[Slot] : INDEX_NONE;
+					++Slot;
+					if (s == INDEX_NONE) continue;
+					FCEActorSection& Section = Actor->Sections.AddDefaulted_GetRef();
+					Section.Material = GetMaterial(P.Surfaces[m][s]);
+					Section.Shape = M.Nif.Shapes[s].Name;
+					if (Section.Material) ActorMaterials.AddUnique(Section.Material);
+					TMap<FVertexInstanceID, int32> Local;
+					for (const FTriangleID Triangle : D.GetPolygonGroupTriangles(Group))
+					{
+						for (const FVertexInstanceID Instance : D.GetTriangleVertexInstances(Triangle))
+						{
+							int32* Found = Local.Find(Instance);
+							if (!Found)
+							{
+								const FVertexID Vertex = D.GetVertexInstanceVertex(Instance);
+								Found = &Local.Add(Instance, Section.Positions.Num());
+								Section.Positions.Add(Positions[Vertex]);
+								Section.Normals.Add(Normals[Instance]);
+								Section.Tangents.Add(FVector4f(Tangents[Instance], Signs[Instance]));
+								Section.UVs.Add(UVs.Get(Instance, 0));
+								Section.Colors.Add(FLinearColor(Colors[Instance]).ToFColor(false));
+								Section.Weights.Add(G.BoneWeights.IsValidIndex(Vertex.GetValue()) ? G.BoneWeights[Vertex.GetValue()] : FCEBoneWeights());
+							}
+							Section.Triangles.Add(*Found);
+						}
+					}
+					if (Section.Triangles.Num() == 0) Actor->Sections.Pop();
+				}
+			}
+			ActorModels.Add(M.Path, MoveTemp(Actor));
+		}
 		if (Meshes.Contains(M.Path) || FailedMeshes.Contains(M.Path) || Animated.Contains(M.Path))
 		{
 			continue; // another load got here first

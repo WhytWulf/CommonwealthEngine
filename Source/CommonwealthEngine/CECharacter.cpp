@@ -12,6 +12,12 @@
 #include "CEWorld/CEExteriorActor.h"
 #include "EngineUtils.h"
 #include "GameFramework/PhysicsVolume.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "CEWorld/CEAssetCache.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CEWorldLog.h"
+#include "Engine/GameInstance.h"
 #include "Engine/OverlapResult.h"
 #include "HAL/IConsoleManager.h"
 
@@ -19,6 +25,14 @@ namespace
 {
 	TAutoConsoleVariable<float> CVarPushForce(TEXT("ce.Physics.PushForce"), 300.f,
 		TEXT("Most force (newtons) a walking character puts on a body it walks into; 0 = none."));
+	TAutoConsoleVariable<bool> CVarDrawBody(TEXT("ce.Player.Body"), true, TEXT("Draw characters' bodies (from their appearance)."));
+	TAutoConsoleVariable<bool> CVarSeeOwnHead(TEXT("ce.Player.SeeOwnHead"), false,
+		TEXT("Show your own head in first person (normally hidden from you, though it still casts its shadow)."));
+	TAutoConsoleVariable<float> CVarFirstPersonBack(TEXT("ce.Player.FirstPersonBodyBack"), 22.f,
+		TEXT("In first person your own body is drawn this many cm behind where it stands, so the eyes are in front of the neck."));
+	TAutoConsoleVariable<float> CVarThirdPerson(TEXT("ce.Debug.ThirdPerson"), 0.f,
+		TEXT("Camera this many cm behind the character (0 = first person), turned by ce.Debug.ThirdPersonYaw degrees round it."));
+	TAutoConsoleVariable<float> CVarThirdPersonYaw(TEXT("ce.Debug.ThirdPersonYaw"), 180.f, TEXT("Where the debug third-person camera sits round the character (0 = in front, looking at its face; 180 = behind it)."));
 	TAutoConsoleVariable<float> CVarPushShare(TEXT("ce.Physics.PushShare"), 0.6f,
 		TEXT("How much of the character's speed a pushed body is brought up to (before the force limit)."));
 }
@@ -66,6 +80,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACECharacter, bNoClip);
+	DOREPLIFETIME(ACECharacter, Appearance);
 }
 
 void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
@@ -88,12 +103,127 @@ void ACECharacter::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	UpdateWater();
 	PushBodies(DeltaSeconds);
+	UpdateBody();
 	if (Controller && IsLocallyControlled())
 	{
 		MoveForward(0.f);
 		MoveRight(0.f);
 		MoveUp(0.f);
 	}
+}
+
+void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
+{
+	Super::CalcCamera(DeltaTime, OutResult);
+	const float Distance = CVarThirdPerson.GetValueOnGameThread();
+	if (Distance > 0.f)
+	{
+		// Looks at the chest from Distance away, level, at an angle round the character.
+		const FVector Chest = GetActorLocation() + FVector(0.0, 0.0, 30.0);
+		const FRotator Around(0.0, GetActorRotation().Yaw + CVarThirdPersonYaw.GetValueOnGameThread(), 0.0);
+		OutResult.Location = Chest + Around.Vector() * Distance;
+		OutResult.Rotation = (Chest - OutResult.Location).Rotation();
+	}
+}
+
+void ACECharacter::SetAppearance(const FCEAppearance& NewAppearance)
+{
+	if (!HasAuthority() || NewAppearance == Appearance) return;
+	Appearance = NewAppearance;
+	bBodyDirty = true;
+}
+
+void ACECharacter::ServerSetAppearance_Implementation(const FCEAppearance& NewAppearance)
+{
+	// Character creation's result: any race and parts the host's data has (ResolveLook skips what it can't read).
+	if (NewAppearance.IsSet() && NewAppearance.HeadParts.Num() <= 64)
+	{
+		SetAppearance(NewAppearance);
+	}
+}
+
+void ACECharacter::UpdateBody()
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	if (!World || !World->IsGameDataReady()) return;
+	if (HasAuthority() && !Appearance.IsSet())
+	{
+		// Until character creation exists: the Player record's look.
+		FString Error;
+		if (const TSharedPtr<const FCEGameData> Data = World->GetGameData(Error))
+		{
+			SetAppearance(CEWorld::AppearanceOf(*Data, FFormKey(FName(TEXT("Fallout4.esm")), 0x7)));
+		}
+	}
+	if (bBodyDirty)
+	{
+		bBodyDirty = false;
+		BuildBody();
+	}
+	// Only the viewer's own body moves back, and only seen from inside it; everyone else sees it where it stands.
+	const bool bOwnView = IsLocallyControlled() && CVarThirdPerson.GetValueOnGameThread() <= 0.f;
+	const double Back = bOwnView ? CVarFirstPersonBack.GetValueOnGameThread() : 0.0;
+	GetMesh()->SetRelativeLocation(FVector(-Back, 0.0, -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()));
+}
+
+void ACECharacter::BuildBody()
+{
+	for (USkeletalMeshComponent* Part : BodyParts)
+	{
+		if (Part && Part != GetMesh()) Part->DestroyComponent();
+	}
+	BodyParts.Reset();
+	GetMesh()->SetSkeletalMesh(nullptr);
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (!Data || !Cache || !Appearance.IsSet() || !CVarDrawBody.GetValueOnGameThread()) return;
+	FCEActorLook Look;
+	if (!CEWorld::ResolveLook(*Data, Appearance, Look, Error))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Body: %s"), *Error);
+		return;
+	}
+	TArray<FString> Paths = Look.Body;
+	Paths.Append(Look.Head);
+	Paths.Add(Look.Skeleton);
+	FCEAssetLoadStats Stats;
+	Cache->LoadActorModels(Paths, Stats);
+
+	// The body leads the pose; hands and head parts follow it. Feet on the capsule's floor, facing forward (the
+	// game's actors face +Y, which is Unreal's -Y: a quarter turn).
+	USkeletalMeshComponent* Leader = GetMesh();
+	Leader->SetRelativeLocationAndRotation(FVector(0.0, 0.0, -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()), FRotator(0.0, 90.0, 0.0));
+	Leader->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	const bool bHideHead = !CVarSeeOwnHead.GetValueOnGameThread();
+	auto Add = [&](const FString& Path, bool bHead)
+	{
+		USkeletalMesh* Mesh = Cache->GetSkeletalMesh(Path, Look.Skeleton);
+		if (!Mesh) return;
+		USkeletalMeshComponent* Part = nullptr;
+		if (!Leader->GetSkeletalMeshAsset())
+		{
+			Part = Leader;
+		}
+		else
+		{
+			Part = NewObject<USkeletalMeshComponent>(this);
+			Part->SetupAttachment(Leader);
+			Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Part->RegisterComponent();
+			Part->SetLeaderPoseComponent(Leader);
+		}
+		Part->SetSkeletalMeshAsset(Mesh);
+		// Your own head isn't in your way in first person, but its shadow is still yours.
+		Part->SetOwnerNoSee(bHead && bHideHead);
+		Part->bCastHiddenShadow = bHead;
+		BodyParts.Add(Part);
+	};
+	for (const FString& Path : Look.Body) Add(Path, false);
+	for (const FString& Path : Look.Head) Add(Path, true);
+	UE_LOG(LogCEWorld, Log, TEXT("Body: %s %s, %d models on %s"), *Appearance.Race.ToKey().ToString(), Appearance.bFemale ? TEXT("female") : TEXT("male"),
+		BodyParts.Num(), *Look.Skeleton);
 }
 
 void ACECharacter::PushBodies(float DeltaSeconds)

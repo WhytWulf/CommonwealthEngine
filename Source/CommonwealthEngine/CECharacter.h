@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "CEWorld/CEAppearance.h"
 #include "InputCoreTypes.h"
 #include "CECharacter.generated.h"
 
@@ -40,6 +41,7 @@ public:
 
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInput) override;
 	virtual void Tick(float DeltaSeconds) override;
+	virtual void CalcCamera(float DeltaTime, struct FMinimalViewInfo& OutResult) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	/** Server: switch no-clip on or off (replicates to the owning client). */
@@ -49,6 +51,13 @@ public:
 	/** Water surface Z (cm) over the character's position, if it stands in loaded cell water. */
 	TOptional<double> WaterSurface() const;
 
+	/** Server: how this character looks (replicates; every machine builds the body from it). */
+	void SetAppearance(const FCEAppearance& NewAppearance);
+	const FCEAppearance& GetAppearance() const { return Appearance; }
+	/** The owning player's choice (character creation): the server checks it and applies it. */
+	UFUNCTION(Server, Reliable)
+	void ServerSetAppearance(const FCEAppearance& NewAppearance);
+
 	/** Teleports so the feet stand at Floor. */
 	void PlaceFeetAt(const FVector& Floor);
 	/** Teleports so the eyes are at Eyes. */
@@ -57,6 +66,19 @@ public:
 private:
 	UPROPERTY(ReplicatedUsing = OnRep_NoClip)
 	bool bNoClip = false;
+
+	UPROPERTY(ReplicatedUsing = OnRep_Appearance)
+	FCEAppearance Appearance;
+	UFUNCTION()
+	void OnRep_Appearance() { bBodyDirty = true; }
+	/** The appearance changed and the body hasn't been rebuilt yet (waits for the game data). */
+	bool bBodyDirty = false;
+	/** Body (the character's own mesh, which leads the pose) and the parts following it (hands, head parts). */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class USkeletalMeshComponent>> BodyParts;
+	/** Server: gives a character without one the default look; everyone: builds the body when it changed. */
+	void UpdateBody();
+	void BuildBody();
 
 	UFUNCTION()
 	void OnRep_NoClip() { ApplyNoClip(); }

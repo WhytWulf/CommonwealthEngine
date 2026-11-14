@@ -307,6 +307,7 @@ def make(name, blend, two_sided, lod=False, wind=False):
     m.set_editor_property('blend_mode', blend)
     m.set_editor_property('two_sided', two_sided)
     m.set_editor_property('used_with_instanced_static_meshes', True)
+    m.set_editor_property('used_with_skeletal_mesh', True)  # actors' bodies and clothes
     m.set_editor_property('used_with_static_lighting', False)
     if blend == unreal.BlendMode.BLEND_TRANSLUCENT:
         m.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
@@ -433,6 +434,7 @@ def make_effect(name, additive, two_sided):
     m.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_NON_DIRECTIONAL)
     m.set_editor_property('two_sided', two_sided)
     m.set_editor_property('used_with_instanced_static_meshes', True)
+    m.set_editor_property('used_with_skeletal_mesh', True)  # actors' bodies and clothes
     m.set_editor_property('used_with_static_lighting', False)
     # Clamped texture addressing (effect cards): keep UVs inside the texture on clamped axes.
     uv_raw = uv_chain(m)
@@ -550,6 +552,7 @@ def make_refraction(name, two_sided):
     m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
     m.set_editor_property('two_sided', two_sided)
     m.set_editor_property('used_with_instanced_static_meshes', True)
+    m.set_editor_property('used_with_skeletal_mesh', True)  # actors' bodies and clothes
     m.set_editor_property('used_with_static_lighting', False)
 
     final_uv = uv_chain(m)

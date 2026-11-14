@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: MIT
+// Skeletal meshes for actors, built at runtime from the game's skinned models and skeletons: the render data is
+// filled in directly (no editor build step), so it works the same in a packaged game.
+#include "CEWorld/CEAssetCache.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEWorldLog.h"
+#include "Animation/Skeleton.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/SkinnedAssetCommon.h"
+#include "ReferenceSkeleton.h"
+#include "Rendering/SkeletalMeshLODRenderData.h"
+#include "Rendering/SkeletalMeshRenderData.h"
+
+namespace
+{
+	/** A NIF transform as an Unreal one (mirrored in Y like positions; composes the same way as the NIF's). */
+	FTransform ToUnreal(const FNifTransform& T)
+	{
+		return CEWorld::ToUnrealTransform(T.Rotation, T.Translation, T.Scale);
+	}
+
+	/**
+	 * The skeleton's bones, then any bone the model adds (its own nodes not in the skeleton, under their nearest
+	 * ancestor that is in it). Rest pose: the skeleton's local transforms; added bones keep the model's.
+	 */
+	void BuildRefSkeleton(const FCEActorModel& Skeleton, const FCEActorModel& Model, FReferenceSkeleton& Out)
+	{
+		FReferenceSkeletonModifier Modifier(Out, nullptr);
+		TMap<FString, int32> Index;
+		for (const FNifNode& Node : Skeleton.Nodes)
+		{
+			const int32 Parent = Skeleton.Nodes.IsValidIndex(Node.Parent) ? Index.FindRef(Skeleton.Nodes[Node.Parent].Name, INDEX_NONE) : INDEX_NONE;
+			if (Index.Contains(Node.Name) || (Parent == INDEX_NONE && Index.Num() > 0)) continue; // duplicate name, second root
+			const FName Name(*Node.Name);
+			Modifier.Add(FMeshBoneInfo(Name, Node.Name, Parent), ToUnreal(Node.Local));
+			Index.Add(Node.Name, Out.GetRawBoneNum() - 1);
+		}
+		for (const FNifNode& Node : Model.Nodes)
+		{
+			if (Index.Contains(Node.Name) || !Model.Bones.Contains(Node.Name)) continue;
+			// Nearest ancestor the skeleton has, and this node's transform relative to it (in the model's pose).
+			int32 Up = Node.Parent;
+			while (Model.Nodes.IsValidIndex(Up) && !Index.Contains(Model.Nodes[Up].Name)) Up = Model.Nodes[Up].Parent;
+			const int32 Parent = Model.Nodes.IsValidIndex(Up) ? Index[Model.Nodes[Up].Name] : 0;
+			const FTransform ParentWorld = Model.Nodes.IsValidIndex(Up) ? ToUnreal(Model.Nodes[Up].World) : FTransform::Identity;
+			Modifier.Add(FMeshBoneInfo(FName(*Node.Name), Node.Name, Parent), ToUnreal(Node.World).GetRelativeTransform(ParentWorld));
+			Index.Add(Node.Name, Out.GetRawBoneNum() - 1);
+		}
+	}
+}
+
+USkeletalMesh* UCEAssetCache::GetSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath)
+{
+	check(IsInGameThread());
+	const FString Key = ModelPath + TEXT("|") + SkeletonPath;
+	if (const TObjectPtr<USkeletalMesh>* Found = SkeletalMeshes.Find(Key))
+	{
+		return *Found;
+	}
+	const FCEActorModel* Model = FindActorModel(ModelPath);
+	const FCEActorModel* SkeletonModel = FindActorModel(SkeletonPath);
+	if (!Model || !SkeletonModel || Model->Sections.Num() == 0 || SkeletonModel->Nodes.Num() == 0)
+	{
+		return nullptr;
+	}
+
+	USkeletalMesh* Mesh = NewObject<USkeletalMesh>(this, NAME_None, RF_Transient);
+	FReferenceSkeleton RefSkeleton;
+	BuildRefSkeleton(*SkeletonModel, *Model, RefSkeleton);
+	Mesh->SetRefSkeleton(RefSkeleton);
+	const int32 NumBones = RefSkeleton.GetRawBoneNum();
+
+	TObjectPtr<USkeleton>& Skeleton = Skeletons.FindOrAdd(SkeletonPath);
+	if (!Skeleton)
+	{
+		Skeleton = NewObject<USkeleton>(this, NAME_None, RF_Transient);
+	}
+	Skeleton->MergeAllBonesToBoneTree(Mesh, false);
+	Mesh->SetSkeleton(Skeleton);
+	Mesh->CalculateInvRefMatrices();
+
+	// Model bone -> ref skeleton index (bones the skeleton lacks and nothing placed fall back to the root).
+	TArray<FBoneIndexType> BoneOf;
+	for (const FString& Bone : Model->Bones)
+	{
+		const int32 Found = RefSkeleton.FindRawBoneIndex(FName(*Bone));
+		BoneOf.Add(FBoneIndexType(Found == INDEX_NONE ? 0 : Found));
+	}
+
+	Mesh->AllocateResourceForRendering();
+	FSkeletalMeshRenderData* RenderData = Mesh->GetResourceForRendering();
+	FSkeletalMeshLODRenderData* Lod = new FSkeletalMeshLODRenderData();
+	RenderData->LODRenderData.Add(Lod);
+
+	int32 NumVertices = 0;
+	for (const FCEActorSection& S : Model->Sections) NumVertices += S.Positions.Num();
+	Lod->StaticVertexBuffers.PositionVertexBuffer.Init(NumVertices);
+	Lod->StaticVertexBuffers.StaticMeshVertexBuffer.Init(NumVertices, 1);
+	TArray<FColor> Colors;
+	TArray<FSkinWeightInfo> Weights;
+	Weights.SetNumZeroed(NumVertices);
+	TArray<uint32> Indices;
+	TArray<FSkeletalMaterial> SlotMaterials;
+	FBox3f Bounds(ForceInit);
+	TArray<FBoneIndexType> AllBones;
+	for (int32 b = 0; b < NumBones; ++b) AllBones.Add(FBoneIndexType(b));
+
+	int32 Base = 0;
+	for (int32 s = 0; s < Model->Sections.Num(); ++s)
+	{
+		const FCEActorSection& S = Model->Sections[s];
+		FSkelMeshRenderSection& Section = Lod->RenderSections.AddDefaulted_GetRef();
+		Section.MaterialIndex = uint16(s);
+		Section.BaseIndex = uint32(Indices.Num());
+		Section.NumTriangles = uint32(S.Triangles.Num() / 3);
+		Section.BaseVertexIndex = uint32(Base);
+		Section.NumVertices = uint32(S.Positions.Num());
+		Section.MaxBoneInfluences = 4;
+		// Section-local bone indices are ref skeleton indices (one map holding every bone; the skeletons have ~130).
+		Section.BoneMap = AllBones;
+		Section.DuplicatedVerticesBuffer.Init(S.Positions.Num(), TMap<int32, TArray<int32>>());
+		for (int32 v = 0; v < S.Positions.Num(); ++v)
+		{
+			const int32 V = Base + v;
+			Lod->StaticVertexBuffers.PositionVertexBuffer.VertexPosition(V) = S.Positions[v];
+			Bounds += S.Positions[v];
+			const FVector3f Z = S.Normals[v];
+			const FVector3f X(S.Tangents[v]);
+			const FVector3f Y = FVector3f::CrossProduct(Z, X) * (S.Tangents[v].W < 0.f ? -1.f : 1.f);
+			Lod->StaticVertexBuffers.StaticMeshVertexBuffer.SetVertexTangents(V, X, Y, Z);
+			Lod->StaticVertexBuffers.StaticMeshVertexBuffer.SetVertexUV(V, 0, S.UVs[v]);
+			Colors.Add(S.Colors[v]);
+			// Weights as 16-bit fractions summing to exactly 65535.
+			const FCEBoneWeights& W = S.Weights[v];
+			FSkinWeightInfo& Info = Weights[V];
+			int32 Left = 65535, Strongest = 0;
+			for (int32 k = 0; k < 4; ++k)
+			{
+				Info.InfluenceBones[k] = BoneOf.IsValidIndex(W.Bones[k]) ? BoneOf[W.Bones[k]] : 0;
+				Info.InfluenceWeights[k] = uint16(FMath::Clamp(FMath::RoundToInt(W.Weights[k] * 65535.f), 0, 65535));
+				Left -= Info.InfluenceWeights[k];
+				if (W.Weights[k] > W.Weights[Strongest]) Strongest = k;
+			}
+			if (W.Weights[Strongest] <= 0.f)
+			{
+				Info.InfluenceBones[0] = 0; // unskinned shape in a skinned model: on the root
+				Info.InfluenceWeights[0] = 65535;
+			}
+			else
+			{
+				Info.InfluenceWeights[Strongest] = uint16(FMath::Clamp(int32(Info.InfluenceWeights[Strongest]) + Left, 0, 65535));
+			}
+		}
+		for (const int32 T : S.Triangles) Indices.Add(uint32(Base + T));
+		Base += S.Positions.Num();
+		SlotMaterials.Add(FSkeletalMaterial(S.Material, FName(*FString::Printf(TEXT("%s_%d"), *S.Shape, s))));
+	}
+	Lod->StaticVertexBuffers.ColorVertexBuffer.InitFromColorArray(Colors);
+	Lod->SkinWeightVertexBuffer.SetMaxBoneInfluences(4);
+	Lod->SkinWeightVertexBuffer.SetUse16BitBoneIndex(NumBones > 255);
+	Lod->SkinWeightVertexBuffer = Weights;
+	Lod->MultiSizeIndexContainer.RebuildIndexBuffer(sizeof(uint32), Indices);
+	Lod->ActiveBoneIndices = AllBones;
+	Lod->RequiredBones = AllBones;
+
+	Mesh->ResetLODInfo();
+	FSkeletalMeshLODInfo& Info = Mesh->AddLODInfo();
+	Info.ScreenSize = 1.f;
+	Info.LODHysteresis = 0.f;
+	Info.bAllowCPUAccess = false;
+	for (int32 s = 0; s < SlotMaterials.Num(); ++s) Info.LODMaterialMap.Add(s);
+	Mesh->SetMaterials(SlotMaterials);
+	Mesh->SetHasVertexColors(true);
+	const FBox Box(Bounds);
+	Mesh->SetImportedBounds(FBoxSphereBounds(Box.ExpandBy(10.0)));
+	Mesh->InitResources();
+
+	SkeletalMeshes.Add(Key, Mesh);
+	UE_LOG(LogCEWorld, Log, TEXT("Skeletal mesh %s on %s: %d bones, %d sections, %d vertices"), *ModelPath, *SkeletonPath, NumBones, Model->Sections.Num(), NumVertices);
+	return Mesh;
+}
