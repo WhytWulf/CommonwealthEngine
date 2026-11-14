@@ -56,6 +56,59 @@ namespace
 	}
 	TAutoConsoleVariable<int32> CVarDebugNoStatics(TEXT("ce.Debug.PhysicsNoWorld"), 0, TEXT("Walk-through physics parts: 1 ignore the world, 2 no gravity, 3 both (for checking joints)."));
 	TAutoConsoleVariable<bool> CVarDebugFreeAngles(TEXT("ce.Debug.PhysicsFreeAngles"), false, TEXT("Joints keep their pivots but turn freely (for checking limits)."));
+	/**
+	 * A component simulated as a Havok body: asleep until something touches it, as in the game (a corpse keeps its
+	 * saved pose, a gate hangs still, a bottle stays on its shelf). Clutter, props and body parts don't stop a walking
+	 * character in the game: characters pass through them rather than standing on them. bSystem: one of several bodies
+	 * of a Havok system, which don't collide with each other.
+	 */
+	void ConfigureBody(UStaticMeshComponent& Component, const FHavokBody& Body, bool bSystem)
+	{
+		Component.SetCollisionProfileName(UCollisionProfile::PhysicsActor_ProfileName);
+		if (IsLayerWalkThrough(Body.Layer))
+		{
+			Component.SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+			Component.SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+		}
+		if (bSystem)
+		{
+			// Unreal only skips directly jointed pairs: these get an object type of their own that ignores itself.
+			Component.SetCollisionObjectType(ECC_Destructible);
+			Component.SetCollisionResponseToChannel(ECC_Destructible, ECR_Ignore);
+		}
+		const int32 DebugWorld = CVarDebugNoStatics.GetValueOnGameThread();
+		if (DebugWorld == 1 || DebugWorld == 3)
+		{
+			Component.SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Ignore);
+			Component.SetCollisionResponseToChannel(ECC_WorldDynamic, ECR_Ignore);
+		}
+		if (DebugWorld >= 2)
+		{
+			Component.SetEnableGravity(false);
+		}
+		Component.BodyInstance.bSimulatePhysics = true;
+		Component.BodyInstance.bStartAwake = false;
+		Component.BodyInstance.SetMassOverride(FMath::Max(Body.Mass, bSystem ? 1.f : 0.1f));
+		Component.BodyInstance.LinearDamping = Body.LinearDamping;
+		Component.BodyInstance.AngularDamping = FMath::Max(Body.AngularDamping, CVarPhysicsAngularDamping.GetValueOnGameThread());
+	}
+
+	constexpr uint32 Signature(const char (&S)[5])
+	{
+		return uint32(uint8(S[0])) | uint32(uint8(S[1])) << 8 | uint32(uint8(S[2])) << 16 | uint32(uint8(S[3])) << 24;
+	}
+
+	/** Base types the game lets Havok move (items, movable statics); statics hold still whatever their mesh says. */
+	bool IsHavokable(uint32 BaseType)
+	{
+		for (const uint32 Type : { Signature("MISC"), Signature("WEAP"), Signature("ARMO"), Signature("AMMO"), Signature("ALCH"), Signature("BOOK"),
+			Signature("KEYM"), Signature("NOTE"), Signature("INGR"), Signature("MSTT") })
+		{
+			if (BaseType == Type) return true;
+		}
+		return false;
+	}
+	TAutoConsoleVariable<bool> CVarFreeBodies(TEXT("ce.Physics.Clutter"), true, TEXT("Items and movable statics with a free Havok body (clutter, weapons, debris) are simulated, asleep until disturbed."));
 	TAutoConsoleVariable<bool> CVarLogPhysics(TEXT("ce.Physics.Log"), false, TEXT("Log each physics joint as cells load."));
 	TAutoConsoleVariable<int32> CVarLighting(TEXT("ce.Lighting"), 0,
 		TEXT("0 = game-style lighting (cell ambient, no dynamic GI, screen-space AO); 1 = Lumen global illumination (hardware-traced GI, software-traced reflections; several times the GPU cost). Applies on cell load."));
@@ -587,7 +640,26 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			++NumBadTransforms;
 			continue;
 		}
-		if (UStaticMesh* Mesh = Item.MeshPath.IsEmpty() || IsSkippedForDebugging(Item.MeshPath) ? nullptr : Cache->FindMesh(Item.MeshPath))
+		UStaticMesh* const ItemMesh = Item.MeshPath.IsEmpty() || IsSkippedForDebugging(Item.MeshPath) ? nullptr : Cache->FindMesh(Item.MeshPath);
+		const FHavokBody* FreeBody = ItemMesh && CVarFreeBodies.GetValueOnGameThread() && IsHavokable(Item.BaseType) && UCEAssetCache::HasSimpleCollision(ItemMesh)
+			? Cache->FindFreeBody(Item.MeshPath) : nullptr;
+		if (FreeBody)
+		{
+			// Loose clutter: a simulated body of its own, not attached (physics owns its transform).
+			UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
+			Component->SetMobility(EComponentMobility::Movable);
+			Component->SetStaticMesh(ItemMesh);
+			Component->SetWorldTransform(World);
+			ConfigureBody(*Component, *FreeBody, false);
+			const FBox Box = ItemMesh->GetBounds().GetBox().TransformBy(World);
+			MeshComponents.Add(Component);
+			MeshComponentRooms.Add(RoomMask(Box));
+			ComponentItems.FindOrAdd(Component).Add(ItemIndex);
+			FreeComponents.Add({ Component, Item.MeshPath });
+			++InstanceCount;
+			Bounds += Box;
+		}
+		else if (UStaticMesh* Mesh = ItemMesh)
 		{
 			const FBox InstanceBox = Mesh->GetBounds().GetBox().TransformBy(World);
 			const uint64 Rooms = RoomMask(InstanceBox);
@@ -682,35 +754,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 					if (Body && UCEAssetCache::HasSimpleCollision(PartMesh))
 					{
 						// Simulated from where PoseAnimated puts it; not attached, physics owns its transform.
-						Component->SetCollisionProfileName(UCollisionProfile::PhysicsActor_ProfileName);
-						// Clutter, props and body parts don't stop a walking character in the game (corpses, swing seats,
-						// chains): characters walk through them rather than standing on them.
-						if (IsLayerWalkThrough(Body->Layer))
-						{
-							Component->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
-							Component->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
-							// Bodies of one Havok system don't collide with each other (an arm lying across a corpse's
-							// chest would push the whole body away). Unreal only skips directly jointed pairs, so these
-							// parts get an object type of their own that ignores itself.
-							Component->SetCollisionObjectType(ECC_Destructible);
-							Component->SetCollisionResponseToChannel(ECC_Destructible, ECR_Ignore);
-							const int32 DebugWorld = CVarDebugNoStatics.GetValueOnGameThread();
-							if (DebugWorld == 1 || DebugWorld == 3)
-							{
-								Component->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Ignore);
-								Component->SetCollisionResponseToChannel(ECC_WorldDynamic, ECR_Ignore);
-							}
-							if (DebugWorld >= 2)
-							{
-								Component->SetEnableGravity(false);
-							}
-						}
-						Component->BodyInstance.bSimulatePhysics = true;
-						// Asleep until something touches it, as in the game: a corpse keeps its saved pose, a gate hangs still.
-						Component->BodyInstance.bStartAwake = false;
-						Component->BodyInstance.SetMassOverride(FMath::Max(Body->Mass, 1.f));
-						Component->BodyInstance.LinearDamping = Body->LinearDamping;
-						Component->BodyInstance.AngularDamping = FMath::Max(Body->AngularDamping, CVarPhysicsAngularDamping.GetValueOnGameThread());
+						ConfigureBody(*Component, *Body, IsLayerWalkThrough(Body->Layer));
 						Instance.bPhysics = true;
 					}
 					else if (UCEAssetCache::HasCollision(PartMesh) || UCEAssetCache::HasSimpleCollision(PartMesh))
@@ -891,6 +935,50 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	{
 		Component->RegisterComponent();
 	}
+	int32 NumLifted = 0;
+	for (const TPair<UStaticMeshComponent*, FString>& Free : FreeComponents)
+	{
+		const FHavokBody* Body = Cache->FindFreeBody(Free.Value);
+		if (!Body) continue;
+		const double Lift = LiftClear({ TPair<UStaticMeshComponent*, const FHavokBody*>(Free.Key, Body) }, {});
+		if (Lift > 0.0)
+		{
+			Free.Key->AddWorldOffset(FVector(0, 0, Lift), false, nullptr, ETeleportType::TeleportPhysics);
+			Free.Key->PutRigidBodyToSleep(); // a teleport wakes it
+			++NumLifted;
+		}
+	}
+	if (FreeComponents.Num() > 0)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Physics: %d loose clutter bodies (%d lifted clear of the floor)"), FreeComponents.Num(), NumLifted);
+	}
+	if (CVarLogPhysics.GetValueOnGameThread() && FreeComponents.Num() > 0)
+	{
+		// Anything that moved on its own a few seconds in (they should all still be asleep where they were placed).
+		TArray<TPair<TWeakObjectPtr<UStaticMeshComponent>, FVector>> Placed;
+		for (const TPair<UStaticMeshComponent*, FString>& Free : FreeComponents) Placed.Add({ Free.Key, Free.Key->GetComponentLocation() });
+		FTimerHandle Check;
+		GetWorldTimerManager().SetTimer(Check, FTimerDelegate::CreateWeakLambda(this, [this, Placed]()
+		{
+			int32 Moved = 0, Awake = 0;
+			for (const TPair<TWeakObjectPtr<UStaticMeshComponent>, FVector>& S : Placed)
+			{
+				const UStaticMeshComponent* C = S.Key.Get();
+				if (!C) continue;
+				Awake += C->RigidBodyIsAwake() ? 1 : 0;
+				const double D = FVector::Dist(C->GetComponentLocation(), S.Value);
+				if (D > 1.0)
+				{
+					++Moved;
+					const TArray<int32>* Items = ComponentItems.Find(C);
+					UE_LOG(LogCEWorld, Log, TEXT("Physics: clutter %s (%s) moved %.0f cm on its own"), *C->GetStaticMesh()->GetName(),
+						Items && Items->Num() && PlacedItems.IsValidIndex((*Items)[0]) ? *PlacedItems[(*Items)[0]].Reference.ToString() : TEXT("?"), D);
+				}
+			}
+			UE_LOG(LogCEWorld, Log, TEXT("Physics: after 8 s, %d of %d clutter bodies moved, %d awake"), Moved, Placed.Num(), Awake);
+		}), 8.f, false);
+	}
+	FreeComponents.Reset();
 	for (FAnimatedInstance& Instance : Animated)
 	{
 		if (Instance.Skin) Instance.Skin->RegisterComponent();
@@ -1169,6 +1257,47 @@ TArray<FString> ACECellActor::DescribeJoints(const UPrimitiveComponent* Part) co
 	return Out;
 }
 
+double ACECellActor::LiftClear(TConstArrayView<TPair<UStaticMeshComponent*, const FHavokBody*>> Bodies, TConstArrayView<UStaticMeshComponent*> Ignore) const
+{
+	// Placed bodies can sink a little into the floor (this engine's floor collision isn't Havok's); waking would throw
+	// them out of it hard (a ragdoll curls up, a bottle hops). How far up clears every body's underside: each body's
+	// lowest points probed from just above (not its top, which could be under a shelf), and never more than a few cm.
+	constexpr double ProbeAbove = 12.0, MaxLift = 12.0, Underside = 3.0; // cm
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEPhysicsLift));
+	for (const UStaticMeshComponent* Other : Ignore) if (Other) Params.AddIgnoredComponent(Other);
+	for (const TPair<UStaticMeshComponent*, const FHavokBody*>& B : Bodies) Params.AddIgnoredComponent(B.Key);
+	const FCollisionObjectQueryParams Statics(ECC_WorldStatic);
+	double Lift = 0.0;
+	TArray<FVector, TInlineAllocator<64>> Points;
+	for (const TPair<UStaticMeshComponent*, const FHavokBody*>& B : Bodies)
+	{
+		const FTransform& T = B.Key->GetComponentTransform();
+		const double Radius = (B.Value->Convexes.Num() ? B.Value->Convexes[0].Radius : 0.f) * CEWorld::UnitsToCm * T.GetMaximumAxisScale();
+		Points.Reset();
+		double Lowest = DBL_MAX;
+		for (const FHavokConvex& Convex : B.Value->Convexes)
+		{
+			for (const FVector3f& V : Convex.Vertices)
+			{
+				const FVector P = T.TransformPosition(CEWorld::ToUnrealPosition(V)) - FVector(0, 0, Convex.Radius * CEWorld::UnitsToCm * T.GetMaximumAxisScale());
+				Points.Add(P);
+				Lowest = FMath::Min(Lowest, P.Z);
+			}
+		}
+		for (const FVector& P : Points)
+		{
+			if (P.Z > Lowest + Underside) continue;
+			FHitResult Hit;
+			if (GetWorld()->LineTraceSingleByObjectType(Hit, P + FVector(0, 0, ProbeAbove), P, Statics, Params) && !Hit.bStartPenetrating)
+			{
+				Lift = FMath::Max(Lift, Hit.ImpactPoint.Z - P.Z);
+			}
+		}
+		(void)Radius;
+	}
+	return Lift > 0.05 ? FMath::Min(Lift, MaxLift) + 0.2 : 0.0;
+}
+
 void ACECellActor::StartPhysics(FAnimatedInstance& Instance)
 {
 	const FCEAnimatedModel& Model = *Instance.Model;
@@ -1192,40 +1321,22 @@ void ACECellActor::StartPhysics(FAnimatedInstance& Instance)
 		To = FVector::VectorPlaneProject(To, Axis).GetSafeNormal();
 		return FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(From, To), Axis), FVector::DotProduct(From, To));
 	};
-	// A saved pose can sink its bodies a little into the floor (this engine's floor collision isn't Havok's); waking
-	// would throw them out of it hard enough to fling the whole ragdoll. Lift the simulated parts clear first: just
-	// enough for every shape's lowest points, and never more than a few centimetres.
 	{
-		constexpr double ProbeAbove = 12.0, MaxLift = 12.0; // cm
-		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEPhysicsLift));
-		for (const UStaticMeshComponent* Other : Instance.Parts) if (Other) Params.AddIgnoredComponent(Other);
-		const FCollisionObjectQueryParams Statics(ECC_WorldStatic);
-		double Lift = 0.0;
+		TArray<TPair<UStaticMeshComponent*, const FHavokBody*>> Bodies;
 		for (int32 b = 0; b < Physics.Bodies.Num(); ++b)
 		{
-			const UStaticMeshComponent* Part = Simulated(b);
-			if (!Part) continue;
-			const FTransform& T = Part->GetComponentTransform();
-			for (const FHavokConvex& Convex : Physics.Bodies[b].Convexes)
-			{
-				const double Radius = Convex.Radius * CEWorld::UnitsToCm * T.GetMaximumAxisScale();
-				for (const FVector3f& V : Convex.Vertices)
-				{
-					const FVector P = T.TransformPosition(CEWorld::ToUnrealPosition(V));
-					FHitResult Hit;
-					if (GetWorld()->LineTraceSingleByObjectType(Hit, P + FVector(0, 0, ProbeAbove), P - FVector(0, 0, Radius), Statics, Params) && !Hit.bStartPenetrating)
-					{
-						Lift = FMath::Max(Lift, Hit.ImpactPoint.Z - (P.Z - Radius));
-					}
-				}
-			}
+			if (UStaticMeshComponent* Part = Simulated(b)) Bodies.Add({ Part, &Physics.Bodies[b] });
 		}
-		Lift = FMath::Min(Lift, MaxLift);
-		if (Lift > 0.05)
+		const double Lift = LiftClear(Bodies, Instance.Parts);
+		if (Lift > 0.0)
 		{
 			for (UStaticMeshComponent* Part : Instance.Parts)
 			{
-				if (Part && Part->IsSimulatingPhysics()) Part->AddWorldOffset(FVector(0, 0, Lift + 0.2), false, nullptr, ETeleportType::TeleportPhysics);
+				if (Part && Part->IsSimulatingPhysics())
+				{
+					Part->AddWorldOffset(FVector(0, 0, Lift), false, nullptr, ETeleportType::TeleportPhysics);
+					Part->PutRigidBodyToSleep(); // a teleport wakes it
+				}
 			}
 			if (CVarLogPhysics.GetValueOnGameThread())
 			{

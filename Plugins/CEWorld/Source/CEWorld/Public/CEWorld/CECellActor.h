@@ -293,6 +293,10 @@ private:
 	void PoseAnimated(FAnimatedInstance& Instance) const;
 	/** Bends the skin to the parts' current places (nothing to do while they're still). */
 	void UpdateSkin(FAnimatedInstance& Instance) const;
+	/** Loose clutter bodies made by the last build (lifted clear of the floor once registered), with their mesh paths. */
+	TArray<TPair<UStaticMeshComponent*, FString>> FreeComponents;
+	/** How far up (cm) the bodies must go so none starts in the floor (0 if they're clear). */
+	double LiftClear(TConstArrayView<TPair<UStaticMeshComponent*, const struct FHavokBody*>> Bodies, TConstArrayView<UStaticMeshComponent*> Ignore) const;
 	/** Once the parts are registered: a physics joint per Havok constraint; parts left without one stop simulating. */
 	void StartPhysics(FAnimatedInstance& Instance);
 	void TickAnimated(float DeltaSeconds);

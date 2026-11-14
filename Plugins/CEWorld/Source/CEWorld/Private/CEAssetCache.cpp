@@ -1157,9 +1157,16 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			}
 			const FHavokBody* PhysicsBody = G.Part == INDEX_NONE ? nullptr : M.Nif.Physics.Bodies.FindByPredicate(
 				[&G](const FHavokBody& B) { return B.bDynamic && B.Part == G.Part && B.Convexes.Num() > 0; });
+			const FHavokBody* FreeBody = G.Part == INDEX_NONE && M.Nif.Parts.Num() == 0 && CVarCollision.GetValueOnGameThread() ? FreeBodyOf(M.Nif) : nullptr;
 			if (PhysicsBody)
 			{
 				BuildBodyCollision(*Mesh, *PhysicsBody);
+			}
+			else if (FreeBody)
+			{
+				// Collides as the game's Havok shape does, wherever it's placed (and can be simulated: see FindFreeBody).
+				BuildBodyCollision(*Mesh, *FreeBody);
+				FreeBodies.Add(M.Path, *FreeBody);
 			}
 			else if (bCollision)
 			{
@@ -1707,6 +1714,17 @@ void UCEAssetCache::BuildBodyCollision(UStaticMesh& Mesh, const FHavokBody& Body
 	Setup->CollisionTraceFlag = CTF_UseSimpleAsComplex;
 	Setup->InvalidatePhysicsData();
 	Setup->CreatePhysicsMeshes();
+}
+
+const FHavokBody* UCEAssetCache::FreeBodyOf(const FNifMesh& Mesh)
+{
+	if (Mesh.Physics.Bodies.Num() != 1 || Mesh.Physics.Constraints.Num() > 0)
+	{
+		return nullptr;
+	}
+	const FHavokBody& Body = Mesh.Physics.Bodies[0];
+	const bool bClutterLayer = Body.Layer == 4 || Body.Layer == 5 || Body.Layer == 10 || Body.Layer == 19 || Body.Layer == 20 || Body.Layer == 25 || Body.Layer == 29;
+	return Body.bDynamic && Body.Part == INDEX_NONE && Body.Convexes.Num() > 0 && bClutterLayer ? &Body : nullptr;
 }
 
 bool UCEAssetCache::HasSimpleCollision(const UStaticMesh* Mesh)

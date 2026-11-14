@@ -179,6 +179,13 @@ public:
 	FString DescribeCollision(const FString& MeshPath) const { const FString* Found = CollisionNotes.Find(MeshPath); return Found ? *Found : FString(TEXT("not built")); }
 	/** The moving parts of a mesh with Open/Close animations (doors, container lids); null for static meshes. */
 	const FCEAnimatedModel* FindAnimated(const FString& MeshPath) const;
+	/**
+	 * The one Havok body that moves a whole mesh on its own (clutter, a dropped weapon), in mesh space; its mesh's
+	 * collision is that body's shape. Null for meshes without one (see FreeBodyOf).
+	 */
+	const FHavokBody* FindFreeBody(const FString& MeshPath) const { return FreeBodies.Find(MeshPath); }
+	/** A mesh's single unjointed dynamic body on a clutter-like layer (clutter, weapon, props, debris, shell casing), if it has one. */
+	static const FHavokBody* FreeBodyOf(const FNifMesh& Mesh);
 	/** Whether a mesh built here has collision (see ce.Collision). */
 	static bool HasCollision(const UStaticMesh* Mesh);
 	/** Whether a mesh has simple (convex) collision, which physics can simulate: parts moved by Havok bodies. */
@@ -240,6 +247,7 @@ private:
 	TMap<FString, TUniquePtr<FCEAnimatedModel>> Animated;
 
 	TSet<FString> FailedMeshes;
+	TMap<FString, FHavokBody> FreeBodies;
 	/** Land textures (LTEX) resolved to texture paths: diffuse, normal. */
 	TMap<FFormKey, TPair<FString, FString>> LandTextures;
 	const TPair<FString, FString>& ResolveLandTexture(const FFormKey& LandTexture);
