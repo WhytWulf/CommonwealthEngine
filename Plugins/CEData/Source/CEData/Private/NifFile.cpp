@@ -685,26 +685,34 @@ namespace
 			}
 		}
 
-		/** After the walk: each body's part, and its shapes and constraint frames in that part's frame (mesh space without one). */
+		/**
+		 * After the walk: each body's part, and its shapes and constraint frames in that part's frame (mesh space without
+		 * one). A body's shapes and joint frames are in its node's frame: the vanilla skeletons' joints meet exactly there,
+		 * while the body info's position is elsewhere along the bone (a centre of mass, it seems). Only bodies without a
+		 * node use that position.
+		 */
 		void ResolvePhysics()
 		{
-			auto InverseOf = [](const FNifTransform& T)
-			{
-				FNifTransform I;
-				I.Rotation = T.Rotation.Inverse();
-				I.Scale = T.Scale != 0.f ? 1.f / T.Scale : 1.f;
-				I.Translation = -I.Rotation.RotateVector(T.Translation) * I.Scale;
-				return I;
-			};
 			TArray<FNifTransform> ToFrame;
 			for (FHavokBody& Body : Out.Physics.Bodies)
 			{
+				const int32 BodyIndex = int32(&Body - Out.Physics.Bodies.GetData());
 				const int32* Part = Body.Node.IsEmpty() ? nullptr : PartByName.Find(Body.Node);
 				Body.Part = Part ? *Part : INDEX_NONE;
-				FNifTransform BodyToMesh;
-				BodyToMesh.Rotation = Body.Rotation;
-				BodyToMesh.Translation = Body.Position;
-				const FNifTransform T = Part ? InverseOf(Out.PartToMesh(*Part, nullptr, 0.f)).Then(BodyToMesh) : BodyToMesh;
+				const TPair<uint32, int32>* Target = BodyTargets.FindByPredicate([BodyIndex](const TPair<uint32, int32>& P) { return int32(P.Key) == BodyIndex; });
+				FNifTransform T; // a part's frame is its node's
+				if (!Part)
+				{
+					if (Target && NodeWorld.IsValidIndex(Target->Value) && NodeWorld[Target->Value].IsSet())
+					{
+						T = ToTransform(*NodeWorld[Target->Value]);
+					}
+					else
+					{
+						T.Rotation = Body.Rotation;
+						T.Translation = Body.Position;
+					}
+				}
 				for (FHavokConvex& Convex : Body.Convexes)
 				{
 					for (FVector3f& V : Convex.Vertices) V = T.Apply(V);

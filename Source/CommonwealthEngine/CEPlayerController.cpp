@@ -436,16 +436,33 @@ void ACEPlayerController::poke(float Speed)
 		UE_LOG(LogCommonwealth, Log, TEXT("poke: nothing simulated under the crosshair (hit %s)"), Component ? *Component->GetName() : TEXT("nothing"));
 		return;
 	}
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		for (const FString& Line : It->DescribeJoints(Component)) UE_LOG(LogCommonwealth, Log, TEXT("poke: before, joint %s"), *Line);
+	}
 	Component->WakeAllRigidBodies();
 	Component->AddImpulseAtLocation(View.Vector() * Speed * Component->GetMass(), Hit.ImpactPoint);
 	UE_LOG(LogCommonwealth, Log, TEXT("poke: %s (%.1f kg) at %s, turned %s"), *Component->GetName(), Component->GetMass(), *Hit.ImpactPoint.ToString(),
 		*Component->GetComponentRotation().ToString());
 	// Where it got to, for checking joints from the log.
+	for (const float Early : { 0.1f, 0.25f, 0.5f, 1.f })
+	{
+		FTimerHandle Sample;
+		GetWorldTimerManager().SetTimer(Sample, FTimerDelegate::CreateWeakLambda(Component, [Component, Early]()
+		{
+			UE_LOG(LogCommonwealth, Log, TEXT("poke: %s %.2f s later: at %s, moving %.0f cm/s, spinning %.0f deg/s"), *Component->GetName(), Early,
+				*Component->GetComponentLocation().ToString(), Component->GetPhysicsLinearVelocity().Size(), Component->GetPhysicsAngularVelocityInDegrees().Size());
+		}), Early, false);
+	}
 	FTimerHandle Later;
 	GetWorldTimerManager().SetTimer(Later, FTimerDelegate::CreateWeakLambda(Component, [Component]()
 	{
 		UE_LOG(LogCommonwealth, Log, TEXT("poke: %s 2 s later: turned %s at %s, spinning %s deg/s"), *Component->GetName(), *Component->GetComponentRotation().ToString(),
 			*Component->GetComponentLocation().ToString(), *Component->GetPhysicsAngularVelocityInDegrees().ToString());
+		for (TActorIterator<ACECellActor> It(Component->GetWorld()); It; ++It)
+		{
+			for (const FString& Line : It->DescribeJoints(Component)) UE_LOG(LogCommonwealth, Log, TEXT("poke: joint %s"), *Line);
+		}
 	}), 2.f, false);
 }
 

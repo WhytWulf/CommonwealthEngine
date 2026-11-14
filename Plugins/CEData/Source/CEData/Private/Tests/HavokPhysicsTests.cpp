@@ -12,18 +12,19 @@
 namespace HavokPhysicsTests
 {
 	constexpr EAutomationTestFlags HavokTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
-	constexpr float M = CEData::HavokToGame;
+	constexpr float HavokMetre = CEData::HavokToGame;
 }
 
-using namespace HavokPhysicsTests;
+using HavokPhysicsTests::HavokMetre;
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEHavokHingeTest, "CommonwealthEngine.Data.Assets.HavokHinge", HavokPhysicsTests::HavokTestFlags)
 bool FCEHavokHingeTest::RunTest(const FString&)
 {
 	using CEDataTest::FHavokWriter;
 	using CEDataTest::FNifWriter;
-	// A flap: node "Flap" one metre along X carries a shape; Havok body 1 (10 kg, half a metre above the node) swings
-	// on a limited hinge about Z against static body 0.
+	// A flap: node "Flap" one metre along X carries a shape; Havok body 1 (10 kg) swings on a limited hinge about Z
+	// against static body 0. Its body info's position is half a metre above the node, as the vanilla skeletons' limbs
+	// have it (their centre of mass): shapes and joint frames are in the node's frame all the same.
 	FHavokWriter::FHinge Hinge;
 	Hinge.BodyPosition = FVector3f(1.f, 0.f, 0.5f);
 	const TArray<uint8> Packfile = FHavokWriter::Build(Hinge);
@@ -45,12 +46,12 @@ bool FCEHavokHingeTest::RunTest(const FString&)
 			TestEqual(TEXT("linear damping"), Flap.LinearDamping, 0.1f, 1e-5f);
 			TestEqual(TEXT("angular damping"), Flap.AngularDamping, 0.05f, 1e-5f);
 			TestEqual(TEXT("layer = low 7 bits of the filter"), int32(Flap.Layer), 0x37);
-			TestTrue(TEXT("position in game units"), Flap.Position.Equals(FVector3f(M, 0.f, 0.5f * M), 0.01f));
+			TestTrue(TEXT("position in game units"), Flap.Position.Equals(FVector3f(HavokMetre, 0.f, 0.5f * HavokMetre), 0.01f));
 			if (TestEqual(TEXT("one convex piece"), Flap.Convexes.Num(), 1))
 			{
 				TestEqual(TEXT("its vertices"), Flap.Convexes[0].Vertices.Num(), 4);
-				TestTrue(TEXT("vertex in game units, body frame"), Flap.Convexes[0].Vertices[1].Equals(FVector3f(0.f, -M, 0.f), 0.01f));
-				TestEqual(TEXT("convex radius"), Flap.Convexes[0].Radius, 0.01f * M, 1e-3f);
+				TestTrue(TEXT("vertex in game units, body frame"), Flap.Convexes[0].Vertices[1].Equals(FVector3f(0.f, -HavokMetre, 0.f), 0.01f));
+				TestEqual(TEXT("convex radius"), Flap.Convexes[0].Radius, 0.01f * HavokMetre, 1e-3f);
 			}
 		}
 		if (TestEqual(TEXT("one constraint"), Physics.Constraints.Num(), 1))
@@ -65,14 +66,14 @@ bool FCEHavokHingeTest::RunTest(const FString&)
 			TestEqual(TEXT("friction torque"), C.MaxFrictionTorque, 0.25f, 1e-5f);
 			TestTrue(TEXT("axis"), C.AxisA.Equals(FVector3f(0, 0, 1), 1e-4f));
 			TestTrue(TEXT("reference axis"), C.PerpA.Equals(FVector3f(1, 0, 0), 1e-4f));
-			TestTrue(TEXT("pivot in A, game units"), C.PivotA.Equals(FVector3f(0, 0, 0.5f * M), 0.01f));
+			TestTrue(TEXT("pivot in A, game units"), C.PivotA.Equals(FVector3f(0, 0, 0.5f * HavokMetre), 0.01f));
 		}
 	}
 
 	// In a NIF: the body's node becomes a moving part, and shapes and frames are re-expressed in the part's frame.
 	FNifWriter W;
 	FNifWriter::FXform FlapX;
-	FlapX.T = FVector3f(M, 0.f, 0.f);
+	FlapX.T = FVector3f(HavokMetre, 0.f, 0.f);
 	W.Node(TEXT("Root"), FNifWriter::FXform(), { 1 });                    // 0
 	W.Node(TEXT("Flap"), FlapX, { 2 });                                   // 1
 	FNifWriter::FShape Board;                                             // 2
@@ -103,16 +104,15 @@ bool FCEHavokHingeTest::RunTest(const FString&)
 	TestEqual(TEXT("body 1's part"), Flap.Part, 0);
 	TestEqual(TEXT("static body 0 has no part"), Mesh.Physics.Bodies[0].Part, int32(INDEX_NONE));
 	TestTrue(TEXT("the shape is in the part"), Mesh.Shapes.Num() == 1 && Mesh.Shapes[0].Part == 0);
-	// The body sits half a metre above its node: part-frame vertices and pivot are raised by that much.
 	if (Flap.Convexes.Num() == 1)
 	{
-		TestTrue(TEXT("vertex in the part frame"), Flap.Convexes[0].Vertices[1].Equals(FVector3f(0.f, -M, 0.5f * M), 0.01f));
+		TestTrue(TEXT("vertex in the node's (part's) frame"), Flap.Convexes[0].Vertices[1].Equals(FVector3f(0.f, -HavokMetre, 0.f), 0.01f));
 	}
 	if (Mesh.Physics.Constraints.Num() == 1)
 	{
 		const FHavokConstraint& C = Mesh.Physics.Constraints[0];
-		TestTrue(TEXT("pivot A in the part frame"), C.PivotA.Equals(FVector3f(0.f, 0.f, M), 0.01f));
-		TestTrue(TEXT("pivot B in mesh space (static body at the origin)"), C.PivotB.Equals(FVector3f(M, 0.f, 0.5f * M), 0.01f));
+		TestTrue(TEXT("pivot A in the part frame"), C.PivotA.Equals(FVector3f(0.f, 0.f, 0.5f * HavokMetre), 0.01f));
+		TestTrue(TEXT("pivot B in mesh space (static body on the root node)"), C.PivotB.Equals(FVector3f(HavokMetre, 0.f, 0.5f * HavokMetre), 0.01f));
 		TestTrue(TEXT("axis in the part frame"), C.AxisA.Equals(FVector3f(0, 0, 1), 1e-4f));
 	}
 

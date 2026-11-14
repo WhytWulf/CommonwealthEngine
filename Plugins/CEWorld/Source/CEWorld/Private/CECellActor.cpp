@@ -2,6 +2,7 @@
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
+#include "Engine/OverlapResult.h"
 #include "Async/Async.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEData/RecordData.h"
@@ -47,6 +48,13 @@ namespace
 		TEXT("Which way an off-centre hinge range is turned (1 or -1); for checking the limits."));
 	TAutoConsoleVariable<bool> CVarRagdollPose(TEXT("ce.Physics.RagdollPose"), true,
 		TEXT("Placed skeletons and corpses take the pose saved on the reference (XRGD) instead of the mesh's own."));
+	/** Havok layers the character controller passes through: clutter, weapon, biped, props, debris, dead biped, biped without controller. */
+	bool IsLayerWalkThrough(uint8 Layer)
+	{
+		return Layer == 4 || Layer == 5 || Layer == 8 || Layer == 10 || Layer == 19 || Layer == 20 || Layer == 32 || Layer == 33;
+	}
+	TAutoConsoleVariable<int32> CVarDebugNoStatics(TEXT("ce.Debug.PhysicsNoWorld"), 0, TEXT("Walk-through physics parts: 1 ignore the world, 2 no gravity, 3 both (for checking joints)."));
+	TAutoConsoleVariable<bool> CVarDebugFreeAngles(TEXT("ce.Debug.PhysicsFreeAngles"), false, TEXT("Joints keep their pivots but turn freely (for checking limits)."));
 	TAutoConsoleVariable<bool> CVarLogPhysics(TEXT("ce.Physics.Log"), false, TEXT("Log each physics joint as cells load."));
 	TAutoConsoleVariable<int32> CVarLighting(TEXT("ce.Lighting"), 0,
 		TEXT("0 = game-style lighting (cell ambient, no dynamic GI, screen-space AO); 1 = Lumen global illumination (hardware-traced GI, software-traced reflections; several times the GPU cost). Applies on cell load."));
@@ -674,6 +682,28 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 					{
 						// Simulated from where PoseAnimated puts it; not attached, physics owns its transform.
 						Component->SetCollisionProfileName(UCollisionProfile::PhysicsActor_ProfileName);
+						// Clutter, props and body parts don't stop a walking character in the game (corpses, swing seats,
+						// chains): characters walk through them rather than standing on them.
+						if (IsLayerWalkThrough(Body->Layer))
+						{
+							Component->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+							Component->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+							// Bodies of one Havok system don't collide with each other (an arm lying across a corpse's
+							// chest would push the whole body away). Unreal only skips directly jointed pairs, so these
+							// parts get an object type of their own that ignores itself.
+							Component->SetCollisionObjectType(ECC_Destructible);
+							Component->SetCollisionResponseToChannel(ECC_Destructible, ECR_Ignore);
+							const int32 DebugWorld = CVarDebugNoStatics.GetValueOnGameThread();
+							if (DebugWorld == 1 || DebugWorld == 3)
+							{
+								Component->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Ignore);
+								Component->SetCollisionResponseToChannel(ECC_WorldDynamic, ECR_Ignore);
+							}
+							if (DebugWorld >= 2)
+							{
+								Component->SetEnableGravity(false);
+							}
+						}
 						Component->BodyInstance.bSimulatePhysics = true;
 						// Asleep until something touches it, as in the game: a corpse keeps its saved pose, a gate hangs still.
 						Component->BodyInstance.bStartAwake = false;
@@ -1065,6 +1095,40 @@ FNifTransform ACECellActor::FAnimatedInstance::PartToMesh(int32 Part, const FNif
 	return PosedParts.Num() > 0 ? FNifMesh::PartToMesh(PosedParts, Part, Sequence, At) : Model->PartToMesh(Part, Sequence, At);
 }
 
+TArray<FString> ACECellActor::DescribeJoints(const UPrimitiveComponent* Part) const
+{
+	TArray<FString> Out;
+	for (const FAnimatedInstance& Instance : Animated)
+	{
+		if (!Instance.Parts.Contains(Part)) continue;
+		auto NameOf = [&Instance](const UPrimitiveComponent* C)
+		{
+			const int32 p = Instance.Parts.IndexOfByKey(C);
+			return p != INDEX_NONE ? Instance.Model->Parts[p].Node : FString(TEXT("?"));
+		};
+		for (const UPhysicsConstraintComponent* Joint : Instance.Joints)
+		{
+			const FConstraintInstance& J = Joint->ConstraintInstance;
+			const FConstraintProfileProperties& P = J.ProfileInstance;
+			auto Limit = [](EAngularConstraintMotion Motion, float Degrees) { return Motion == ACM_Free ? FString(TEXT("free")) : Motion == ACM_Locked ? FString(TEXT("locked")) : FString::Printf(TEXT("%.0f"), Degrees); };
+			// How far apart the two sides' pivots are now (0 when the joint holds).
+			auto PivotOf = [&J](const UPrimitiveComponent* C, EConstraintFrame::Type Frame)
+			{
+				FTransform T = C ? C->GetComponentTransform() : FTransform::Identity;
+				T.SetScale3D(FVector::OneVector);
+				return T.TransformPosition(J.GetRefFrame(Frame).GetLocation());
+			};
+			const double Gap = FVector::Dist(PivotOf(Joint->OverrideComponent1.Get(), EConstraintFrame::Frame1), PivotOf(Joint->OverrideComponent2.Get(), EConstraintFrame::Frame2));
+			Out.Add(FString::Printf(TEXT("%s: gap %.1f cm, twist %.0f (limit %s), swing1 %.0f (%s), swing2 %.0f (%s)"),
+				*NameOf(Joint->OverrideComponent1.Get()), Gap,
+				FMath::RadiansToDegrees(J.GetCurrentTwist()), *Limit(P.TwistLimit.TwistMotion, P.TwistLimit.TwistLimitDegrees),
+				FMath::RadiansToDegrees(J.GetCurrentSwing1()), *Limit(P.ConeLimit.Swing1Motion, P.ConeLimit.Swing1LimitDegrees),
+				FMath::RadiansToDegrees(J.GetCurrentSwing2()), *Limit(P.ConeLimit.Swing2Motion, P.ConeLimit.Swing2LimitDegrees)));
+		}
+	}
+	return Out;
+}
+
 void ACECellActor::StartPhysics(FAnimatedInstance& Instance)
 {
 	const FCEAnimatedModel& Model = *Instance.Model;
@@ -1088,6 +1152,47 @@ void ACECellActor::StartPhysics(FAnimatedInstance& Instance)
 		To = FVector::VectorPlaneProject(To, Axis).GetSafeNormal();
 		return FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(From, To), Axis), FVector::DotProduct(From, To));
 	};
+	// A saved pose can sink its bodies a little into the floor (this engine's floor collision isn't Havok's); waking
+	// would throw them out of it hard enough to fling the whole ragdoll. Lift the simulated parts clear first: just
+	// enough for every shape's lowest points, and never more than a few centimetres.
+	{
+		constexpr double ProbeAbove = 12.0, MaxLift = 12.0; // cm
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEPhysicsLift));
+		for (const UStaticMeshComponent* Other : Instance.Parts) if (Other) Params.AddIgnoredComponent(Other);
+		const FCollisionObjectQueryParams Statics(ECC_WorldStatic);
+		double Lift = 0.0;
+		for (int32 b = 0; b < Physics.Bodies.Num(); ++b)
+		{
+			const UStaticMeshComponent* Part = Simulated(b);
+			if (!Part) continue;
+			const FTransform& T = Part->GetComponentTransform();
+			for (const FHavokConvex& Convex : Physics.Bodies[b].Convexes)
+			{
+				const double Radius = Convex.Radius * CEWorld::UnitsToCm * T.GetMaximumAxisScale();
+				for (const FVector3f& V : Convex.Vertices)
+				{
+					const FVector P = T.TransformPosition(CEWorld::ToUnrealPosition(V));
+					FHitResult Hit;
+					if (GetWorld()->LineTraceSingleByObjectType(Hit, P + FVector(0, 0, ProbeAbove), P - FVector(0, 0, Radius), Statics, Params) && !Hit.bStartPenetrating)
+					{
+						Lift = FMath::Max(Lift, Hit.ImpactPoint.Z - (P.Z - Radius));
+					}
+				}
+			}
+		}
+		Lift = FMath::Min(Lift, MaxLift);
+		if (Lift > 0.05)
+		{
+			for (UStaticMeshComponent* Part : Instance.Parts)
+			{
+				if (Part && Part->IsSimulatingPhysics()) Part->AddWorldOffset(FVector(0, 0, Lift + 0.2), false, nullptr, ETeleportType::TeleportPhysics);
+			}
+			if (CVarLogPhysics.GetValueOnGameThread())
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Physics %s: lifted %.1f cm clear of the floor"), *Instance.Reference.ToString(), Lift);
+			}
+		}
+	}
 	const float Sign = CVarHingeSign.GetValueOnGameThread() < 0 ? -1.f : 1.f;
 	TSet<UStaticMeshComponent*> Joined;
 	for (const FHavokConstraint& C : Physics.Constraints)
@@ -1108,26 +1213,33 @@ void ACECellActor::StartPhysics(FAnimatedInstance& Instance)
 		const int32 BodyB = bSwap ? C.BodyA : C.BodyB;
 		const FTransform ToWorldA = FrameToWorld(BodyA);
 		const FTransform ToWorldB = FrameToWorld(BodyB);
-		auto Direction = [](const FTransform& T, const FVector3f& V) { return T.TransformVectorNoScale(CEWorld::ToUnrealPosition(V)).GetSafeNormal(); };
-		const FVector Pivot = ToWorldA.TransformPosition(CEWorld::ToUnrealPosition(bSwap ? C.PivotB : C.PivotA));
-		const FVector Axis = Direction(ToWorldA, bSwap ? C.AxisB : C.AxisA);
-		const FVector PerpA = Direction(ToWorldA, bSwap ? C.PerpB : C.PerpA);
-		const FVector PerpB = Direction(ToWorldB, bSwap ? C.PerpA : C.PerpB);
+		// Each side's joint frame as Havok gives it (pivot, main axis as X, reference axis as Y), in the world at the
+		// mesh's rest pose. Limits are measured between the two frames, as in Havok.
+		auto JointFrame = [](const FTransform& T, const FVector3f& Pivot, const FVector3f& Axis, const FVector3f& Perp)
+		{
+			const FVector X = T.TransformVectorNoScale(CEWorld::ToUnrealPosition(Axis)).GetSafeNormal();
+			const FVector Y = T.TransformVectorNoScale(CEWorld::ToUnrealPosition(Perp)).GetSafeNormal();
+			return FTransform(FRotationMatrix::MakeFromXY(X, Y).ToQuat(), T.TransformPosition(CEWorld::ToUnrealPosition(Pivot)));
+		};
+		const FTransform WorldA = bSwap ? JointFrame(ToWorldA, C.PivotB, C.AxisB, C.PerpB) : JointFrame(ToWorldA, C.PivotA, C.AxisA, C.PerpA);
+		const FTransform WorldB = bSwap ? JointFrame(ToWorldB, C.PivotA, C.AxisA, C.PerpA) : JointFrame(ToWorldB, C.PivotB, C.AxisB, C.PerpB);
 		// Havok's range is A's angle from B, right-handed in game axes; the Y mirror into Unreal turns it round.
-		float Min = bSwap ? -C.MaxAngle : C.MinAngle;
-		float Max = bSwap ? -C.MinAngle : C.MaxAngle;
-		const float Rest = SignedAngle(PerpB, PerpA, Axis);
-		const float Low = -Max - Rest, High = -Min - Rest;
+		const float Min = bSwap ? -C.MaxAngle : C.MinAngle;
+		const float Max = bSwap ? -C.MinAngle : C.MaxAngle;
+		const float Rest = SignedAngle(WorldB.GetUnitAxis(EAxis::Y), WorldA.GetUnitAxis(EAxis::Y), WorldA.GetUnitAxis(EAxis::X));
+		const float Low = -Max, High = -Min;
 		const float Center = (Low + High) * 0.5f, Half = (High - Low) * 0.5f;
 
 		UPhysicsConstraintComponent* Joint = NewObject<UPhysicsConstraintComponent>(this);
-		const FTransform JointWorld(FRotationMatrix::MakeFromXY(Axis, PerpA).ToQuat(), Pivot);
-		Joint->SetWorldTransform(JointWorld);
+		Joint->SetWorldTransform(WorldA);
 		FConstraintInstance& J = Joint->ConstraintInstance;
 		J.SetDisableCollision(true);
 		J.SetLinearXLimit(LCM_Locked, 0.f);
 		J.SetLinearYLimit(LCM_Locked, 0.f);
 		J.SetLinearZLimit(LCM_Locked, 0.f);
+		// Unreal's angular limits are soft springs by default; Havok's are hard stops.
+		J.ProfileInstance.TwistLimit.bSoftConstraint = false;
+		J.ProfileInstance.ConeLimit.bSoftConstraint = false;
 		const bool bHinge = C.Type == EHavokConstraint::Hinge || C.Type == EHavokConstraint::LimitedHinge;
 		const bool bTwistLimited = C.bLimited && Half < UE_PI * 0.99f && C.Type != EHavokConstraint::BallAndSocket;
 		J.SetAngularTwistLimit(bTwistLimited ? ACM_Limited : ACM_Free, FMath::RadiansToDegrees(Half));
@@ -1138,12 +1250,21 @@ void ACECellActor::StartPhysics(FAnimatedInstance& Instance)
 		}
 		else if (C.Type == EHavokConstraint::Ragdoll && C.bLimited)
 		{
-			const float Swing = FMath::RadiansToDegrees(FMath::Min(C.ConeAngle, FMath::Max(FMath::Abs(C.PlaneMin), FMath::Abs(C.PlaneMax))));
-			J.SetAngularSwing1Limit(ACM_Limited, Swing);
-			J.SetAngularSwing2Limit(ACM_Limited, Swing);
+			// The cone bounds the twist axis's swing every way; the plane limits (towards the reference axis, which
+			// swing 1 turns X towards) narrow it in that direction. Unreal's are symmetric: take the larger side.
+			const float Cone = FMath::Clamp(C.ConeAngle, 0.f, UE_PI);
+			const float Planes = FMath::Max(FMath::Abs(C.PlaneMin), FMath::Abs(C.PlaneMax));
+			J.SetAngularSwing1Limit(ACM_Limited, FMath::RadiansToDegrees(FMath::Min(Cone, Planes)));
+			J.SetAngularSwing2Limit(ACM_Limited, FMath::RadiansToDegrees(Cone));
 		}
 		else
 		{
+			J.SetAngularSwing1Limit(ACM_Free, 0.f);
+			J.SetAngularSwing2Limit(ACM_Free, 0.f);
+		}
+		if (CVarDebugFreeAngles.GetValueOnGameThread())
+		{
+			J.SetAngularTwistLimit(ACM_Free, 0.f);
 			J.SetAngularSwing1Limit(ACM_Free, 0.f);
 			J.SetAngularSwing2Limit(ACM_Free, 0.f);
 		}
@@ -1151,13 +1272,12 @@ void ACECellActor::StartPhysics(FAnimatedInstance& Instance)
 		Joint->RegisterComponent();
 		UStaticMeshComponent* First = bSwap ? B : A;
 		UStaticMeshComponent* Second = bSwap ? A : B;
-		// The joint in each body's frame at the mesh's rest pose (angle zero there), whatever pose the bodies start in
-		// (a ragdoll pose): SetConstrainedComponents takes them from the bodies' current places, so they're set again
-		// after; SetRefFrame updates the live joint. The second frame is turned so the allowed range is centred on zero
-		// (Unreal's limits are symmetric). Body frames are unscaled.
+		// Frames in each body's (unscaled) frame at the rest pose, whatever pose the bodies start in (a ragdoll pose):
+		// SetConstrainedComponents takes them from the joint's place, so they're set again after (SetRefFrame updates
+		// the live joint). The second is turned so the allowed range is centred on zero (Unreal's limits are symmetric).
 		auto Unscaled = [](FTransform T) { T.SetScale3D(FVector::OneVector); return T; };
-		const FTransform Frame1 = JointWorld.GetRelativeTransform(Unscaled(ToWorldA));
-		FTransform Frame2 = Second ? JointWorld.GetRelativeTransform(Unscaled(ToWorldB)) : JointWorld;
+		const FTransform Frame1 = WorldA.GetRelativeTransform(Unscaled(ToWorldA));
+		FTransform Frame2 = Second ? WorldB.GetRelativeTransform(Unscaled(ToWorldB)) : WorldB;
 		if (bTwistLimited && FMath::Abs(Center) > 1e-3f)
 		{
 			Frame2.SetRotation(Frame2.GetRotation() * FQuat(FVector::XAxisVector, Sign * Center));
@@ -1174,6 +1294,37 @@ void ACECellActor::StartPhysics(FAnimatedInstance& Instance)
 				*Instance.Reference.ToString(), *C.Class, bSwap ? TEXT("swapped") : TEXT(""), BodyA, *Physics.Bodies[BodyA].Node, Physics.Bodies[BodyA].Mass,
 				Second ? *Physics.Bodies[BodyB].Node : TEXT("world"), FMath::RadiansToDegrees(Min), FMath::RadiansToDegrees(Max), FMath::RadiansToDegrees(Rest),
 				bTwistLimited ? TEXT("limited") : TEXT("free"), FMath::RadiansToDegrees(Half));
+		}
+	}
+	if (CVarLogPhysics.GetValueOnGameThread())
+	{
+		{
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(CEPhysicsFloor));
+			for (const UStaticMeshComponent* Other : Instance.Parts) if (Other) Params.AddIgnoredComponent(Other);
+			FHitResult Hit;
+			const FVector At = Instance.World.GetLocation();
+			if (GetWorld()->LineTraceSingleByChannel(Hit, At + FVector(0, 0, 300), At - FVector(0, 0, 300), ECC_WorldStatic, Params))
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Physics %s: floor %.1f game units below the reference (%s)"), *Instance.Reference.ToString(),
+					(At.Z - Hit.ImpactPoint.Z) / CEWorld::UnitsToCm, Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("?"));
+			}
+		}
+		// What each simulated part starts inside of (the solver pushes such overlaps apart when it wakes).
+		for (int32 p = 0; p < Instance.Parts.Num(); ++p)
+		{
+			UStaticMeshComponent* Part = Instance.Parts[p];
+			if (!Part || !Part->IsSimulatingPhysics()) continue;
+			TArray<FOverlapResult> Overlaps;
+			FComponentQueryParams Params(SCENE_QUERY_STAT(CEPhysicsStart));
+			for (const UStaticMeshComponent* Other : Instance.Parts) if (Other) Params.AddIgnoredComponent(Other);
+			Part->ComponentOverlapMulti(Overlaps, GetWorld(), Part->GetComponentLocation(), Part->GetComponentQuat(), ECC_PhysicsBody, Params);
+			for (const FOverlapResult& O : Overlaps)
+			{
+				const UPrimitiveComponent* C = O.GetComponent();
+				const UStaticMeshComponent* SM = Cast<UStaticMeshComponent>(C);
+				UE_LOG(LogCEWorld, Log, TEXT("Physics %s: part %s starts inside %s (%s)"), *Instance.Reference.ToString(), *Instance.Model->Parts[p].Node,
+					C ? *C->GetName() : TEXT("?"), SM && SM->GetStaticMesh() ? *SM->GetStaticMesh()->GetName() : TEXT(""));
+			}
 		}
 	}
 	// A simulated part no joint holds would fall away: keep it where the mesh puts it.

@@ -279,6 +279,10 @@ private:
 		FPlacement TeleportPlacement;
 	};
 	TArray<FDoorTarget> Doors;
+public:
+	/** For checking joints: each joint of the object a physics part belongs to, its current angles and its limits (degrees). */
+	TArray<FString> DescribeJoints(const UPrimitiveComponent* Part) const;
+private:
 	/** Starts or reverses the open/close animation. */
 	void ToggleAnimated(FAnimatedInstance& Instance);
 	void PoseAnimated(FAnimatedInstance& Instance) const;
