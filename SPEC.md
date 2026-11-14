@@ -40,7 +40,7 @@ The engine is written from a specification built mainly from **public community 
   - The GPL requires that the whole linked program can be released under the GPL, and Unreal's code can't be.
   - Epic's EULA also forbids combining Unreal with licences that would require that.
   - So GPL code (such as an existing HKX decoder) lives in **separate programs** that the engine runs as a separate process, exchanging data through files or pipes. A separate program doesn't count as part of the Unreal binary.
-- **Decided (ADR 0002):** all project code linked into the Unreal executable is **MIT**. Standalone tools that reuse GPL code (e.g. the HKX converter) are **GPL-3.0** and carry their own LICENSE file.
+- **Decided (ADR 0002):** all project code linked into the Unreal executable is **MIT**. Standalone tools that reuse GPL code (none so far; HKX is decoded by our own MIT code) are **GPL-3.0** and carry their own LICENSE file.
 - **Bethesda data is never distributed.** Users supply their own installation.
 - **Clean-room discipline matters more for a public project:**
   - keep the paper trail described in "Clean-Room Rules"
@@ -279,16 +279,10 @@ The engine is written from a specification built mainly from **public community 
 
 The design takes its ideas from OAR (Open Animation Replacer) and OStim/OSA (Skyrim), and adds compatibility with FO4's AAF and NAF packs. It uses only public format and behaviour documentation for those frameworks; none of their code.
 
-**1. HKX decoding (highest risk)**
-- Decode FO4 HKX skeletons and animations (Havok 2014 format, spline-compressed tracks) into Unreal animation data.
-- Done by a **separate GPL converter process** that may reuse existing GPL decoders such as HavokLib. It is not linked into the Unreal executable (see "Licensing").
-- **Intermediate format: glTF 2.0 (binary .glb)**, an open standard that carries skeletons and animations. The engine imports it at runtime; check whether Unreal 5.8.4's Interchange glTF importer works in packaged builds, otherwise use the MIT-licensed glTFRuntime plugin.
-- **One-time setup step** (first launch):
-  - builds the race skeletons
-  - batch-converts every HKX animation in the load order to .glb in a local cache that is never distributed
-  - target: well under an hour for a load order of hundreds of plugins, with progress shown; the setup runs in parallel across CPU cores
-- After setup, conversion is **incremental**: only animations from added or updated mods are converted, and any missing animation is converted on demand at runtime.
-- Converted animations are loaded into a RAM cache, the same way as other assets.
+**1. HKX decoding**
+- Decode FO4 HKX skeletons and animations (Havok 2014 packfiles, spline-compressed tracks) into Unreal animation data.
+- **Decided (ADR 0002 update, 2026-11-15):** an MIT decoder of our own inside the engine (CEData), written from public format descriptions; no GPL converter process and no glTF cache. Animations are decoded on first use (a few milliseconds each) and kept in a RAM cache like other assets.
+- Status: every spline-compressed clip in the game's animation archive decodes (13,514). Lossless-compressed clips (856, mostly first-person and additive) are still to do.
 
 **2. Skeletons**
 - FO4 has a small fixed set of race skeletons (human, super mutant, deathclaw, dog and others).

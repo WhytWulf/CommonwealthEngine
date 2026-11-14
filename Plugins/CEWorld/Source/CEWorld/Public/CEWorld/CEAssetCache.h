@@ -14,6 +14,8 @@ class UMaterialInterface;
 class UStaticMesh;
 class USkeletalMesh;
 class USkeleton;
+struct FCEAnimClip;
+struct FHavokSkeleton;
 class UTexture2D;
 /** Files read and parsed for a load, waiting to become Unreal objects (UCEAssetCache::CommitAssets). */
 struct FCEPreparedAssets;
@@ -233,6 +235,11 @@ public:
 	 * Null if either isn't loaded or the model has nothing to draw.
 	 */
 	USkeletalMesh* GetSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath);
+	/**
+	 * An animation (HKX data path) for actors on a skeleton (the skeleton.nif path; its skeleton.hkx beside it names
+	 * the bones the animation's tracks move). Read and decoded on first use, then kept. Null (logged once) on failure.
+	 */
+	TSharedPtr<const FCEAnimClip> GetAnimation(const FString& AnimationPath, const FString& SkeletonPath);
 	/** Whether a mesh built here has collision (see ce.Collision). */
 	static bool HasCollision(const UStaticMesh* Mesh);
 	/** Whether a mesh has simple (convex) collision, which physics can simulate: parts moved by Havok bodies. */
@@ -305,6 +312,8 @@ private:
 	/** Keeps the actor sections' materials. */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UMaterialInterface>> ActorMaterials;
+	TMap<FString, TSharedPtr<const FCEAnimClip>> Animations;
+	TMap<FString, TSharedPtr<const FHavokSkeleton>> AnimationSkeletons;
 	/** Land textures (LTEX) resolved to texture paths: diffuse, normal. */
 	TMap<FFormKey, TPair<FString, FString>> LandTextures;
 	const TPair<FString, FString>& ResolveLandTexture(const FFormKey& LandTexture);

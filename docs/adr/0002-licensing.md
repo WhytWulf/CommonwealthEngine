@@ -18,3 +18,6 @@ This is a not-for-profit community project that will be distributed. The engine 
 ## Consequences
 - GPL code must never be copied into engine modules. A reviewer checks this for new dependencies.
 - Unreal engine source changes, if any, follow Epic's rules: they are shared only with other Unreal licensees, separately from the MIT project code.
+
+## Update 2026-11-15: HKX animations decoded in the engine
+The user chose an **MIT decoder of our own** for HKX skeletons and spline-compressed animations, written from public format descriptions and the files themselves, instead of a GPL converter built on HavokLib. It lives in CEData next to the Havok physics reader, so no separate converter process or glTF cache is needed for animations. No GPL or LGPL decoder source is read while writing it.

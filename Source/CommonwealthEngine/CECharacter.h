@@ -79,6 +79,10 @@ private:
 	/** Server: gives a character without one the default look; everyone: builds the body when it changed. */
 	void UpdateBody();
 	void BuildBody();
+	/** Picks the body's animation from how the character moves (idle, walk, jog, sprint, swim, fall). */
+	void UpdateAnimation();
+	/** The skeleton the body was built on (its animations' skeleton). */
+	FString BodySkeleton;
 
 	UFUNCTION()
 	void OnRep_NoClip() { ApplyNoClip(); }

@@ -18,6 +18,7 @@
 #include "CEWorld/CEWorldSubsystem.h"
 #include "CEWorld/CEWorldLog.h"
 #include "Engine/GameInstance.h"
+#include "CEWorld/CEAnimInstance.h"
 #include "Engine/OverlapResult.h"
 #include "HAL/IConsoleManager.h"
 
@@ -28,6 +29,7 @@ namespace
 	TAutoConsoleVariable<bool> CVarDrawBody(TEXT("ce.Player.Body"), true, TEXT("Draw characters' bodies (from their appearance)."));
 	TAutoConsoleVariable<bool> CVarSeeOwnHead(TEXT("ce.Player.SeeOwnHead"), false,
 		TEXT("Show your own head in first person (normally hidden from you, though it still casts its shadow)."));
+	TAutoConsoleVariable<bool> CVarAnimate(TEXT("ce.Player.Animate"), true, TEXT("Animate characters' bodies (off: the rest pose)."));
 	TAutoConsoleVariable<float> CVarFirstPersonBack(TEXT("ce.Player.FirstPersonBodyBack"), 22.f,
 		TEXT("In first person your own body is drawn this many cm behind where it stands, so the eyes are in front of the neck."));
 	TAutoConsoleVariable<float> CVarThirdPerson(TEXT("ce.Debug.ThirdPerson"), 0.f,
@@ -164,6 +166,31 @@ void ACECharacter::UpdateBody()
 	const bool bOwnView = IsLocallyControlled() && CVarThirdPerson.GetValueOnGameThread() <= 0.f;
 	const double Back = bOwnView ? CVarFirstPersonBack.GetValueOnGameThread() : 0.0;
 	GetMesh()->SetRelativeLocation(FVector(-Back, 0.0, -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()));
+	UpdateAnimation();
+}
+
+void ACECharacter::UpdateAnimation()
+{
+	UCEAnimInstance* Anim = Cast<UCEAnimInstance>(GetMesh()->GetAnimInstance());
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (!Anim || !Cache || BodySkeleton.IsEmpty() || !CVarAnimate.GetValueOnGameThread()) return;
+
+	// Until the game's behaviour graphs are read: the movement-type clips by speed.
+	static const FString Dir = TEXT("meshes/actors/character/animations/mt/neutral/");
+	const UCharacterMovementComponent* Move = GetCharacterMovement();
+	const float Speed = float(GetVelocity().Size2D());
+	const TCHAR* Name = TEXT("posea_idle1");
+	if (Move->IsSwimming()) Name = Speed > 30.f ? TEXT("swimforward") : TEXT("swimidle");
+	else if (Move->IsFalling() && !bNoClip) Name = TEXT("jumpinplacefall");
+	else if (Speed > 520.f) Name = TEXT("sprintforward");
+	else if (Speed > 260.f) Name = TEXT("jogforward");
+	else if (Speed > 15.f) Name = TEXT("walkforward");
+	const TSharedPtr<const FCEAnimClip> Clip = Cache->GetAnimation(Dir + Name + TEXT(".hkx"), BodySkeleton);
+	if (Clip && Clip != Anim->GetClip()) Anim->Play(Clip);
+	// Feet keep pace with the ground: travelling clips play at the rate that matches the character's speed.
+	const float Rate = Clip && Clip->Speed > 1.f && Speed > 15.f ? FMath::Clamp(Speed / Clip->Speed, 0.5f, 2.f) : 1.f;
+	Anim->SetPlayRate(Rate);
 }
 
 void ACECharacter::BuildBody()
@@ -185,6 +212,7 @@ void ACECharacter::BuildBody()
 		UE_LOG(LogCEWorld, Warning, TEXT("Body: %s"), *Error);
 		return;
 	}
+	BodySkeleton = Look.Skeleton;
 	TArray<FString> Paths = Look.Body;
 	Paths.Append(Look.Head);
 	Paths.Add(Look.Skeleton);
@@ -205,6 +233,7 @@ void ACECharacter::BuildBody()
 		if (!Leader->GetSkeletalMeshAsset())
 		{
 			Part = Leader;
+			Leader->SetAnimInstanceClass(UCEAnimInstance::StaticClass());
 		}
 		else
 		{

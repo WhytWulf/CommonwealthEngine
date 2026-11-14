@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: MIT
+#include "CoreMinimal.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "CEData/Ba2Archive.h"
+#include "CEData/HavokAnimation.h"
+#include "CEData/Mo2Instance.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/Paths.h"
+#include "Async/ParallelFor.h"
+#include <atomic>
+
+namespace HavokAnimationTests
+{
+	constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
+
+	/** The game's own animation archive, from the MO2 setup in TestData/testdata.ini (null when not configured). */
+	TUniquePtr<FBa2Archive> OpenAnimations(FAutomationTestBase& Test)
+	{
+		const FString IniPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("TestData"), TEXT("testdata.ini"));
+		FString InstanceDir, Profile;
+		if (IFileManager::Get().FileExists(*IniPath))
+		{
+			FConfigFile Ini;
+			Ini.Read(IniPath);
+			Ini.GetString(TEXT("Mo2"), TEXT("Instance"), InstanceDir);
+			Ini.GetString(TEXT("Mo2"), TEXT("Profile"), Profile);
+		}
+		FMo2Instance Mo2;
+		FString Error;
+		if (InstanceDir.IsEmpty() || !FMo2Instance::Load(InstanceDir, Profile, Mo2, Error))
+		{
+			Test.AddWarning(TEXT("No [Mo2] Instance in TestData/testdata.ini - skipped"));
+			return nullptr;
+		}
+		const TMap<FString, FString> DataRoot = Mo2.BuildDataRootIndex();
+		const FString* Path = DataRoot.Find(TEXT("fallout4 - animations.ba2"));
+		TUniquePtr<FBa2Archive> Archive = Path ? FBa2Archive::Open(*Path, Error) : nullptr;
+		if (!Archive) Test.AddWarning(FString::Printf(TEXT("Fallout4 - Animations.ba2 not found (%s) - skipped"), *Error));
+		return Archive;
+	}
+
+	bool Read(const FBa2Archive& Archive, const TCHAR* Path, TArray64<uint8>& Out)
+	{
+		FString Error;
+		const int32 Index = Archive.Find(Path);
+		return Index != INDEX_NONE && Archive.ReadFile(Index, Out, Error);
+	}
+
+	TConstArrayView<uint8> View(const TArray64<uint8>& Bytes) { return TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())); }
+}
+
+/**
+ * Real data: the human skeleton and two walking clips decode to poses on that skeleton, and every animation in the
+ * game's archive decodes.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEHavokAnimationRealTest, "CommonwealthEngine.Data.Assets.HavokAnimation", HavokAnimationTests::Flags)
+bool FCEHavokAnimationRealTest::RunTest(const FString&)
+{
+	using namespace HavokAnimationTests;
+	const TUniquePtr<FBa2Archive> Archive = OpenAnimations(*this);
+	if (!Archive) return true;
+
+	TArray64<uint8> Bytes;
+	FString Error;
+	FHavokSkeleton Skeleton;
+	if (!TestTrue(TEXT("human skeleton.hkx read"), Read(*Archive, TEXT("meshes/actors/character/characterassets/skeleton.hkx"), Bytes))
+		|| !TestTrue(FString::Printf(TEXT("skeleton decodes: %s"), *Error), CEData::ReadHavokSkeleton(View(Bytes), Skeleton, Error)))
+	{
+		return false;
+	}
+	TestEqual(TEXT("95 bones"), Skeleton.Bones.Num(), 95);
+	const int32 Thigh = Skeleton.Bones.IndexOfByKey(TEXT("LLeg_Thigh"));
+	const int32 Calf = Skeleton.Bones.IndexOfByKey(TEXT("LLeg_Calf"));
+	if (!TestTrue(TEXT("leg bones"), Thigh != INDEX_NONE && Calf != INDEX_NONE)) return false;
+	TestEqual(TEXT("calf's parent is the thigh"), Skeleton.Parents[Calf], Thigh);
+	TestEqual(TEXT("calf 31.6 units down the thigh"), Skeleton.ReferencePose[Calf].GetTranslation().X, 31.595f, 0.01f);
+
+	// Starting to walk: begins in the rest pose's proportions.
+	FHavokAnimation Start;
+	if (TestTrue(TEXT("stand_to_walk read"), Read(*Archive, TEXT("meshes/actors/character/animations/stand_to_walk.hkx"), Bytes))
+		&& TestTrue(FString::Printf(TEXT("stand_to_walk decodes: %s"), *Error), CEData::ReadHavokAnimation(View(Bytes), Start, Error)))
+	{
+		TestEqual(TEXT("frames cover the duration"), Start.FrameDuration * float(Start.NumFrames - 1), Start.Duration, 0.01f);
+		const int32 Track = Start.TrackToBone.IndexOfByKey(Calf);
+		if (TestTrue(TEXT("a track moves the calf"), Track != INDEX_NONE))
+		{
+			TestTrue(TEXT("calf translation as the skeleton's"), Start.Pose(0, Track).GetTranslation().Equals(Skeleton.ReferencePose[Calf].GetTranslation(), 0.05f));
+		}
+	}
+
+	// A walk cycle loops: first and last frames hold the same pose.
+	FHavokAnimation Walk;
+	if (TestTrue(TEXT("walkforward read"), Read(*Archive, TEXT("meshes/actors/character/animations/mt/neutral/walkforward.hkx"), Bytes))
+		&& TestTrue(FString::Printf(TEXT("walkforward decodes: %s"), *Error), CEData::ReadHavokAnimation(View(Bytes), Walk, Error)))
+	{
+		TestEqual(TEXT("38 frames"), Walk.NumFrames, 38);
+		TestEqual(TEXT("one root motion sample a frame"), Walk.RootMotion.Num(), Walk.NumFrames);
+		const int32 Track = Walk.TrackToBone.IndexOfByKey(Calf);
+		if (Track != INDEX_NONE)
+		{
+			TestTrue(TEXT("walking keeps the skeleton's leg lengths"), Walk.Pose(0, Track).GetTranslation().Equals(Skeleton.ReferencePose[Calf].GetTranslation(), 0.05f));
+		}
+		float Worst = 0.f;
+		for (int32 t = 0; t < Walk.NumTracks; ++t)
+		{
+			Worst = FMath::Max(Worst, Walk.Pose(0, t).GetRotation().AngularDistance(Walk.Pose(Walk.NumFrames - 1, t).GetRotation()));
+		}
+		TestTrue(FString::Printf(TEXT("loops (worst track %.4f rad apart)"), Worst), Worst < 0.02f);
+		float Swing = 0.f;
+		for (int32 f = 0; Track != INDEX_NONE && f < Walk.NumFrames; ++f)
+		{
+			Swing = FMath::Max(Swing, Walk.Pose(f, Track).GetRotation().AngularDistance(Walk.Pose(0, Track).GetRotation()));
+		}
+		TestTrue(FString::Printf(TEXT("the knee bends while walking (%.2f rad)"), Swing), Swing > 0.3f);
+	}
+
+	// Every animation in the archive (behaviour graphs and skeletons have no binding and are passed over).
+	TArray<int32> Entries;
+	for (int32 i = 0; i < Archive->Num(); ++i)
+	{
+		if (Archive->GetEntry(i).Path.EndsWith(TEXT(".hkx"))) Entries.Add(i);
+	}
+	TArray<FString> Failures;
+	Failures.SetNum(Entries.Num());
+	// Lossless-compressed clips (first-person and additive ones) aren't decoded yet: counted, not failed.
+	std::atomic<int32> NumLossless = 0;
+	TArray<uint8> IsAnimation;
+	IsAnimation.SetNumZeroed(Entries.Num());
+	const double Begin = FPlatformTime::Seconds();
+	ParallelFor(Entries.Num(), [&](int32 i)
+	{
+		TArray64<uint8> File;
+		FString E;
+		FHavokAnimation Anim;
+		if (!Archive->ReadFile(Entries[i], File, E)) { Failures[i] = E; return; }
+		if (CEData::ReadHavokAnimation(View(File), Anim, E)) { IsAnimation[i] = 1; return; }
+		if (E.Contains(TEXT("hkaLosslessCompressedAnimation"))) ++NumLossless;
+		else if (E != TEXT("no hkaAnimationBinding")) Failures[i] = E;
+	});
+	int32 NumAnimations = 0, NumFailed = 0;
+	for (int32 i = 0; i < Entries.Num(); ++i)
+	{
+		NumAnimations += IsAnimation[i];
+		if (!Failures[i].IsEmpty() && ++NumFailed <= 10) AddError(FString::Printf(TEXT("%s: %s"), *Archive->GetEntry(Entries[i]).Path, *Failures[i]));
+	}
+	AddInfo(FString::Printf(TEXT("%d animations decoded, %d lossless-compressed skipped, %d failed, of %d .hkx files, in %.1f s"), NumAnimations,
+		NumLossless.load(), NumFailed, Entries.Num(),
+		FPlatformTime::Seconds() - Begin));
+	TestTrue(TEXT("thousands of animations"), NumAnimations > 10000);
+	return NumFailed == 0;
+}
+
+#endif

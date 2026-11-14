@@ -4,6 +4,11 @@
 #include "CEWorld/CEAssetCache.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEWorldLog.h"
+#include "CEWorld/CEAnimInstance.h"
+#include "CEWorld/CEGameData.h"
+#include "CEData/HavokAnimation.h"
+#include "CEData/DataVfs.h"
+#include "Misc/Paths.h"
 #include "Animation/Skeleton.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
@@ -178,4 +183,68 @@ USkeletalMesh* UCEAssetCache::GetSkeletalMesh(const FString& ModelPath, const FS
 	SkeletalMeshes.Add(Key, Mesh);
 	UE_LOG(LogCEWorld, Log, TEXT("Skeletal mesh %s on %s: %d bones, %d sections, %d vertices"), *ModelPath, *SkeletonPath, NumBones, Model->Sections.Num(), NumVertices);
 	return Mesh;
+}
+
+TSharedPtr<const FCEAnimClip> UCEAssetCache::GetAnimation(const FString& AnimationPath, const FString& SkeletonPath)
+{
+	check(IsInGameThread());
+	const FString Key = AnimationPath + TEXT("|") + SkeletonPath;
+	if (const TSharedPtr<const FCEAnimClip>* Found = Animations.Find(Key))
+	{
+		return *Found;
+	}
+	TSharedPtr<const FCEAnimClip>& Slot = Animations.Add(Key);
+	const FDataVfs& Vfs = GameData->GetVfs();
+	FString Error;
+
+	// The skeleton's bone names, from the skeleton.hkx next to skeleton.nif.
+	const FString HkxPath = FPaths::ChangeExtension(SkeletonPath, TEXT("hkx"));
+	TSharedPtr<const FHavokSkeleton>& Skeleton = AnimationSkeletons.FindOrAdd(HkxPath);
+	if (!Skeleton)
+	{
+		TArray64<uint8> Bytes;
+		TSharedRef<FHavokSkeleton> Read = MakeShared<FHavokSkeleton>();
+		if (!Vfs.ReadFile(HkxPath, Bytes, Error) || !CEData::ReadHavokSkeleton(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), *Read, Error))
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Animation skeleton %s: %s"), *HkxPath, *Error);
+		}
+		Skeleton = Read;
+	}
+
+	TArray64<uint8> Bytes;
+	FHavokAnimation Anim;
+	const double Start = FPlatformTime::Seconds();
+	if (!Vfs.ReadFile(AnimationPath, Bytes, Error) || !CEData::ReadHavokAnimation(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), Anim, Error))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Animation %s: %s"), *AnimationPath, *Error);
+		return nullptr;
+	}
+	TSharedRef<FCEAnimClip> Clip = MakeShared<FCEAnimClip>();
+	Clip->Path = AnimationPath;
+	Clip->Duration = Anim.Duration;
+	Clip->FrameDuration = Anim.FrameDuration;
+	Clip->NumFrames = Anim.NumFrames;
+	for (int32 t = 0; t < Anim.NumTracks; ++t)
+	{
+		const int32 Bone = Anim.TrackToBone[t];
+		Clip->TrackBones.Add(Skeleton->Bones.IsValidIndex(Bone) ? FName(*Skeleton->Bones[Bone]) : NAME_None);
+	}
+	Clip->Frames.Reserve(Anim.Frames.Num());
+	for (const FTransform3f& T : Anim.Frames)
+	{
+		// Bone-local, game space -> Unreal space the way the reference skeleton was built (CEWorld::ToUnrealTransform).
+		const FVector3f S = T.GetScale3D();
+		FTransform U = CEWorld::ToUnrealTransform(T.GetRotation(), T.GetTranslation(), 1.f);
+		U.SetScale3D(FVector(S));
+		Clip->Frames.Add(U);
+	}
+	if (Anim.RootMotion.Num() >= 2 && Anim.Duration > 0.f)
+	{
+		const FVector4f Travel = Anim.RootMotion.Last() - Anim.RootMotion[0];
+		Clip->Speed = float(FVector2D(Travel.X, Travel.Y).Size() * CEWorld::UnitsToCm / Anim.Duration);
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Animation %s: %d tracks, %d frames, %.2f s, %.0f cm/s (decoded in %.1f ms)"), *AnimationPath, Anim.NumTracks, Anim.NumFrames,
+		Anim.Duration, Clip->Speed, (FPlatformTime::Seconds() - Start) * 1000.0);
+	Slot = Clip;
+	return Slot;
 }
