@@ -39,10 +39,25 @@ struct CEDATA_API FHavokAnimation
 	const FTransform3f& Pose(int32 Frame, int32 Track) const { return Frames[Frame * NumTracks + Track]; }
 };
 
+/** What a Havok file is, for surveys and error messages. */
+struct CEDATA_API FHavokFileInfo
+{
+	/** "packfile", "tagfile" (2010-2014 tagged binary), "tag0" (2015+ tagged), or "unknown". */
+	FString Format;
+	/** e.g. "hk_2014.1.0-r1" (packfiles). */
+	FString Version;
+	/** Pointer size (packfiles). */
+	int32 PointerSize = 0;
+	/** Class of each object, in file order (packfiles). */
+	TArray<FString> Classes;
+};
+
 namespace CEData
 {
+	/** Reads a Havok file's header and object classes without decoding anything. */
+	CEDATA_API bool DescribeHavokFile(TConstArrayView<uint8> Bytes, FHavokFileInfo& Out);
 	/** The first hkaSkeleton in a packfile (an actor's skeleton.hkx). */
 	CEDATA_API bool ReadHavokSkeleton(TConstArrayView<uint8> Packfile, FHavokSkeleton& Out, FString& OutError);
-	/** The first animation in a packfile and its binding, decoded to poses. Spline-compressed and interleaved animations. */
+	/** The first animation in a packfile and its binding, decoded to poses. Spline-compressed, lossless-compressed and interleaved animations. */
 	CEDATA_API bool ReadHavokAnimation(TConstArrayView<uint8> Packfile, FHavokAnimation& Out, FString& OutError);
 }

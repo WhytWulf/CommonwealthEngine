@@ -205,6 +205,13 @@ bool CEData::Havok::DecodeSpline(const FPackfile& P, int32 Anim, FHavokAnimation
 	int32 NumOffsets = 0, DataSize = 0;
 	const int32 Offsets = P.ArrayData(Anim + BlockOffsetsAt, NumOffsets, 1 << 16);
 	const int32 Data = P.ArrayData(Anim + DataAt, DataSize, 1 << 28);
+	// Some modded clips claim one more track than their mask table holds (the extra track has no data): trust the table.
+	if (MaskSize >= 4 && MaskSize < 4 * NumTracks)
+	{
+		Out.NumTracks = MaskSize / 4;
+		Out.TrackToBone.SetNum(Out.NumTracks);
+		return DecodeSpline(P, Anim, Out, OutError);
+	}
 	if (NumFrames <= 0 || NumFrames > 1 << 20 || NumBlocks <= 0 || NumOffsets < NumBlocks || MaxFrames < 2 || MaxFrames > 256
 		|| MaskSize < 4 * NumTracks || Data == INDEX_NONE || Offsets == INDEX_NONE || int64(Data) + DataSize > P.DataSize)
 	{
@@ -262,6 +269,90 @@ bool CEData::Havok::DecodeSpline(const FPackfile& P, int32 Anim, FHavokAnimation
 				Out.Frames[(First + Local) * NumTracks + t] = FTransform3f(Rotation, FVector3f(T.X, T.Y, T.Z), FVector3f(S.X, S.Y, S.Z));
 			}
 		}
+	}
+	return true;
+}
+
+// hkaLosslessCompressedAnimation (Havok 2014): every channel's values stored exactly. Layout worked out from the game's
+// and mods' files (no public description): after hkaAnimation, three channels (translation, rotation, scale) of three
+// arrays each - animated values (frame by frame: every animated value of frame 0, then frame 1...), constant values,
+// and per track an entry per component - then float tracks and the frame count. An entry is (index << 2) | kind:
+// kind 0 the identity, 1 the constant at index, 2 the animated value at index. Translation and scale entries are four
+// uint16 (x, y, z, unused) indexing floats; rotation entries one uint16 indexing quaternions.
+bool CEData::Havok::DecodeLossless(const FPackfile& P, int32 Anim, FHavokAnimation& Out, FString& OutError)
+{
+	constexpr int32 TAnimated = 56, TConstant = 72, TEntries = 88, RAnimated = 104, RConstant = 120, REntries = 136;
+	constexpr int32 SAnimated = 152, SConstant = 168, SEntries = 184, LosslessFramesAt = 216;
+	const int32 NumTracks = Out.NumTracks;
+	const int32 NumFrames = P.Get<int32>(Anim + LosslessFramesAt);
+	if (NumFrames <= 0 || NumFrames > 1 << 20)
+	{
+		OutError = FString::Printf(TEXT("lossless frame count out of range (%d)"), NumFrames);
+		return false;
+	}
+	struct FArray { int32 At = INDEX_NONE; int32 Num = 0; };
+	auto Array = [&](int32 Field) { FArray A; A.At = P.ArrayData(Anim + Field, A.Num, 1 << 28); if (A.At == INDEX_NONE) A.Num = 0; return A; };
+	const FArray TA = Array(TAnimated), TC = Array(TConstant), TE = Array(TEntries);
+	const FArray RA = Array(RAnimated), RC = Array(RConstant), RE = Array(REntries);
+	const FArray SA = Array(SAnimated), SC = Array(SConstant), SE = Array(SEntries);
+	for (const FArray* E : { &TE, &RE, &SE })
+	{
+		if (E->Num < NumTracks)
+		{
+			OutError = FString::Printf(TEXT("lossless: %d track entries for %d tracks"), E->Num, NumTracks);
+			return false;
+		}
+	}
+	// Animated values per frame: the animated array's size over the frame count (some files keep spare values a frame,
+	// so counting the entries that say "animated" isn't enough).
+	const int32 TPerFrame = TA.Num / NumFrames, RPerFrame = RA.Num / NumFrames, SPerFrame = SA.Num / NumFrames;
+	bool bBad = false;
+	auto Scalar = [&](uint16 Entry, const FArray& Animated, const FArray& Constant, int32 PerFrame, int32 Frame, float Identity)
+	{
+		const int32 Index = Entry >> 2;
+		switch (Entry & 3)
+		{
+		case 0: return Identity;
+		case 1: if (Index < Constant.Num) return P.Get<float>(Constant.At + Index * 4); break;
+		case 2: if (Index < PerFrame) return P.Get<float>(Animated.At + (Frame * PerFrame + Index) * 4); break;
+		}
+		bBad = true;
+		return Identity;
+	};
+	auto Quat = [&](uint16 Entry, int32 Frame)
+	{
+		const int32 Index = Entry >> 2;
+		int32 At = INDEX_NONE;
+		switch (Entry & 3)
+		{
+		case 0: return FQuat4f::Identity;
+		case 1: if (Index < RC.Num) At = RC.At + Index * 16; break;
+		case 2: if (Index < RPerFrame) At = RA.At + (Frame * RPerFrame + Index) * 16; break;
+		}
+		if (At == INDEX_NONE) { bBad = true; return FQuat4f::Identity; }
+		const FQuat4f Q(P.Get<float>(At), P.Get<float>(At + 4), P.Get<float>(At + 8), P.Get<float>(At + 12));
+		return Q.SizeSquared() > 1e-8f ? Q.GetNormalized() : FQuat4f::Identity;
+	};
+	Out.NumFrames = NumFrames;
+	Out.FrameDuration = NumFrames > 1 ? Out.Duration / float(NumFrames - 1) : 1.f / 30.f;
+	Out.Frames.SetNum(NumFrames * NumTracks);
+	for (int32 f = 0; f < NumFrames; ++f)
+	{
+		for (int32 t = 0; t < NumTracks; ++t)
+		{
+			FVector3f T, S;
+			for (int32 c = 0; c < 3; ++c)
+			{
+				T[c] = Scalar(P.Get<uint16>(TE.At + t * 8 + c * 2), TA, TC, TPerFrame, f, 0.f);
+				S[c] = Scalar(P.Get<uint16>(SE.At + t * 8 + c * 2), SA, SC, SPerFrame, f, 1.f);
+			}
+			Out.Frames[f * NumTracks + t] = FTransform3f(Quat(P.Get<uint16>(RE.At + t * 2), f), T, S);
+		}
+	}
+	if (bBad)
+	{
+		OutError = TEXT("lossless: a track entry points past its values");
+		return false;
 	}
 	return true;
 }

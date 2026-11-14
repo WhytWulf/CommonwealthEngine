@@ -72,6 +72,19 @@ bool FDataVfs::Locate(FStringView Path, FLocation& OutLocation) const
 	return false;
 }
 
+TArray<FString> FDataVfs::FindPaths(FStringView Prefix, FStringView Suffix) const
+{
+	const FString P = CEData::NormalizeDataPath(Prefix);
+	const FString S = FString(Suffix).ToLower();
+	TSet<FString> Found;
+	auto Consider = [&](const FString& Path) { if ((P.IsEmpty() || Path.StartsWith(P)) && (S.IsEmpty() || Path.EndsWith(S))) Found.Add(Path); };
+	for (const TPair<FString, FArchiveRef>& Entry : Index) Consider(Entry.Key);
+	for (const TPair<FString, FString>& Entry : LooseIndex) Consider(Entry.Key);
+	TArray<FString> Out = Found.Array();
+	Out.Sort();
+	return Out;
+}
+
 bool FDataVfs::Exists(FStringView Path) const
 {
 	FLocation Ignored;

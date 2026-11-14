@@ -6,6 +6,12 @@
 #include "CEData/Ba2Archive.h"
 #include "CEData/HavokAnimation.h"
 #include "CEData/Mo2Instance.h"
+#include "CEData/DataVfs.h"
+#include "CEData/LoadOrder.h"
+#include "CEData/RenderRecords.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/Ba2Archive.h"
+#include "Misc/FileHelper.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Paths.h"
@@ -117,6 +123,25 @@ bool FCEHavokAnimationRealTest::RunTest(const FString&)
 		TestTrue(FString::Printf(TEXT("the knee bends while walking (%.2f rad)"), Swing), Swing > 0.3f);
 	}
 
+	// Lossless-compressed (first person): constant components as the skeleton's, animated ones moving.
+	FHavokAnimation Lossless;
+	if (TestTrue(TEXT("lossless clip read"), Read(*Archive, TEXT("meshes/actors/character/_1stperson/animations/44pistol/wpnidlereadyd.hkx"), Bytes))
+		&& TestTrue(FString::Printf(TEXT("lossless clip decodes: %s"), *Error), CEData::ReadHavokAnimation(View(Bytes), Lossless, Error)))
+	{
+		TestEqual(TEXT("71 frames"), Lossless.NumFrames, 71);
+		const int32 Track = Lossless.TrackToBone.IndexOfByKey(Calf);
+		if (TestTrue(TEXT("a track moves the calf"), Track != INDEX_NONE))
+		{
+			TestTrue(TEXT("lossless: calf keeps the skeleton's length"), Lossless.Pose(0, Track).GetTranslation().Equals(Skeleton.ReferencePose[Calf].GetTranslation(), 0.05f));
+		}
+		float Moved = 0.f;
+		for (int32 t = 0; t < Lossless.NumTracks; ++t)
+		{
+			Moved = FMath::Max(Moved, Lossless.Pose(0, t).GetRotation().AngularDistance(Lossless.Pose(Lossless.NumFrames / 2, t).GetRotation()));
+		}
+		TestTrue(FString::Printf(TEXT("lossless: something moves (%.3f rad)"), Moved), Moved > 0.01f);
+	}
+
 	// Every animation in the archive (behaviour graphs and skeletons have no binding and are passed over).
 	TArray<int32> Entries;
 	for (int32 i = 0; i < Archive->Num(); ++i)
@@ -125,8 +150,6 @@ bool FCEHavokAnimationRealTest::RunTest(const FString&)
 	}
 	TArray<FString> Failures;
 	Failures.SetNum(Entries.Num());
-	// Lossless-compressed clips (first-person and additive ones) aren't decoded yet: counted, not failed.
-	std::atomic<int32> NumLossless = 0;
 	TArray<uint8> IsAnimation;
 	IsAnimation.SetNumZeroed(Entries.Num());
 	const double Begin = FPlatformTime::Seconds();
@@ -137,8 +160,7 @@ bool FCEHavokAnimationRealTest::RunTest(const FString&)
 		FHavokAnimation Anim;
 		if (!Archive->ReadFile(Entries[i], File, E)) { Failures[i] = E; return; }
 		if (CEData::ReadHavokAnimation(View(File), Anim, E)) { IsAnimation[i] = 1; return; }
-		if (E.Contains(TEXT("hkaLosslessCompressedAnimation"))) ++NumLossless;
-		else if (E != TEXT("no hkaAnimationBinding")) Failures[i] = E;
+		if (E != TEXT("no hkaAnimationBinding")) Failures[i] = E;
 	});
 	int32 NumAnimations = 0, NumFailed = 0;
 	for (int32 i = 0; i < Entries.Num(); ++i)
@@ -146,11 +168,107 @@ bool FCEHavokAnimationRealTest::RunTest(const FString&)
 		NumAnimations += IsAnimation[i];
 		if (!Failures[i].IsEmpty() && ++NumFailed <= 10) AddError(FString::Printf(TEXT("%s: %s"), *Archive->GetEntry(Entries[i]).Path, *Failures[i]));
 	}
-	AddInfo(FString::Printf(TEXT("%d animations decoded, %d lossless-compressed skipped, %d failed, of %d .hkx files, in %.1f s"), NumAnimations,
-		NumLossless.load(), NumFailed, Entries.Num(),
+	AddInfo(FString::Printf(TEXT("%d animations decoded, %d failed, of %d .hkx files, in %.1f s"), NumAnimations, NumFailed, Entries.Num(),
 		FPlatformTime::Seconds() - Begin));
 	TestTrue(TEXT("thousands of animations"), NumAnimations > 10000);
 	return NumFailed == 0;
+}
+
+/**
+ * Real data survey (writes Saved/HavokSurvey.txt; fails if any animation doesn't decode): every .hkx the configured modlist provides, by
+ * format and version, what it holds, and whether its animation decodes.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEHavokSurveyTest, "CommonwealthEngine.Data.Assets.HavokSurvey", HavokAnimationTests::Flags)
+bool FCEHavokSurveyTest::RunTest(const FString&)
+{
+	const FString IniPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("TestData"), TEXT("testdata.ini"));
+	FString InstanceDir, Profile;
+	if (IFileManager::Get().FileExists(*IniPath))
+	{
+		FConfigFile Ini;
+		Ini.Read(IniPath);
+		Ini.GetString(TEXT("Mo2"), TEXT("Instance"), InstanceDir);
+		Ini.GetString(TEXT("Mo2"), TEXT("Profile"), Profile);
+	}
+	FMo2Instance Mo2;
+	FString Error;
+	if (InstanceDir.IsEmpty() || !FMo2Instance::Load(InstanceDir, Profile, Mo2, Error))
+	{
+		AddWarning(TEXT("No [Mo2] Instance in TestData/testdata.ini - skipped"));
+		return true;
+	}
+	const TMap<FString, FString> DataRoot = Mo2.BuildDataRootIndex();
+	TArray<FString> Implicit = FLoadOrder::BaseGamePlugins();
+	Implicit.Append(Mo2.ReadCccPlugins());
+	const FLoadOrder Order = FLoadOrder::Build(Implicit, Mo2.ReadActivePlugins(), [&](const FString& Name, FPluginHeader& Out, FString& Err)
+	{
+		const FString* Path = DataRoot.Find(Name.ToLower());
+		return Path ? FPluginHeader::ReadFromFile(*Path, Out, Err) : (Err = TEXT("not found"), false);
+	});
+	TArray<FString> IniContents;
+	for (const TCHAR* Name : { TEXT("Fallout4.ini"), TEXT("Fallout4Custom.ini") })
+	{
+		FString Content;
+		if (FFileHelper::LoadFileToString(Content, *FPaths::Combine(Mo2.ProfileDir, Name))) IniContents.Add(Content);
+	}
+	FDataVfs Vfs;
+	for (const FString& Archive : CEData::GetArchiveLoadList(IniContents, Order, [&](const FString& Name) { return DataRoot.Contains(Name.ToLower()); }))
+	{
+		Vfs.MountArchive(DataRoot[Archive.ToLower()], Error);
+	}
+	Vfs.SetLooseIndex(Mo2.BuildDataIndex());
+
+	const TArray<FString> Paths = Vfs.FindPaths(TEXT(""), TEXT(".hkx"));
+	AddInfo(FString::Printf(TEXT("%d archives mounted, %d plugins, %d data roots"), Vfs.NumArchives(), Order.Num(), DataRoot.Num()));
+	struct FResult { FString Kind; FString Detail; };
+	TArray<FResult> Results;
+	Results.SetNum(Paths.Num());
+	const double Begin = FPlatformTime::Seconds();
+	ParallelFor(Paths.Num(), [&](int32 i)
+	{
+		TArray64<uint8> Bytes;
+		FString E;
+		FResult& R = Results[i];
+		if (!Vfs.ReadFile(Paths[i], Bytes, E)) { R.Kind = TEXT("unreadable"); R.Detail = E; return; }
+		const TConstArrayView<uint8> View(Bytes.GetData(), int32(Bytes.Num()));
+		FHavokFileInfo Info;
+		CEData::DescribeHavokFile(View, Info);
+		const FString Head = FString::Printf(TEXT("%s %s %d"), *Info.Format, *Info.Version, Info.PointerSize);
+		if (Info.Format != TEXT("packfile")) { R.Kind = Head; return; }
+		if (Info.Classes.Contains(TEXT("hkaAnimationBinding")))
+		{
+			FHavokAnimation Anim;
+			R.Kind = Head + (CEData::ReadHavokAnimation(View, Anim, E) ? TEXT(" animation ok") : TEXT(" animation FAILED"));
+			R.Detail = E;
+		}
+		else if (Info.Classes.Contains(TEXT("hkbBehaviorGraph"))) R.Kind = Head + TEXT(" behavior graph");
+		else if (Info.Classes.Contains(TEXT("hkbProjectData"))) R.Kind = Head + TEXT(" project");
+		else if (Info.Classes.Contains(TEXT("hkbCharacterData"))) R.Kind = Head + TEXT(" character");
+		else if (Info.Classes.Contains(TEXT("hkaSkeleton"))) R.Kind = Head + TEXT(" skeleton");
+		else R.Kind = Head + TEXT(" other: ") + FString::Join(TSet<FString>(Info.Classes).Array(), TEXT(","));
+	});
+	TMap<FString, int32> Kinds, Errors;
+	FString Report;
+	for (int32 i = 0; i < Paths.Num(); ++i)
+	{
+		Kinds.FindOrAdd(Results[i].Kind.Left(120))++;
+		if (Results[i].Kind.Contains(TEXT("FAILED")) || Results[i].Kind.StartsWith(TEXT("unreadable")) || !Results[i].Kind.StartsWith(TEXT("packfile")))
+		{
+			Errors.FindOrAdd(Results[i].Kind + TEXT(" | ") + Results[i].Detail)++;
+			Report += FString::Printf(TEXT("%s\t%s\t%s\n"), *Paths[i], *Results[i].Kind, *Results[i].Detail);
+		}
+	}
+	FString Summary = FString::Printf(TEXT("%d .hkx files surveyed in %.1f s\n"), Paths.Num(), FPlatformTime::Seconds() - Begin);
+	Kinds.ValueSort(TGreater<int32>());
+	for (const TPair<FString, int32>& K : Kinds) Summary += FString::Printf(TEXT("%7d  %s\n"), K.Value, *K.Key);
+	Summary += TEXT("\nProblems by kind:\n");
+	Errors.ValueSort(TGreater<int32>());
+	for (const TPair<FString, int32>& K : Errors) Summary += FString::Printf(TEXT("%7d  %s\n"), K.Value, *K.Key);
+	FFileHelper::SaveStringToFile(Summary + TEXT("\nFiles:\n") + Report, *FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("HavokSurvey.txt")));
+	AddInfo(Summary);
+	int32 Failed = 0;
+	for (const FResult& R : Results) Failed += R.Kind.Contains(TEXT("animation FAILED")) ? 1 : 0;
+	return TestEqual(TEXT("animations that fail to decode (see Saved/HavokSurvey.txt)"), Failed, 0);
 }
 
 #endif

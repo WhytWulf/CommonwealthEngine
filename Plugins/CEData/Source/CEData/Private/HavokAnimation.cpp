@@ -36,6 +36,44 @@ namespace
 	}
 }
 
+bool CEData::DescribeHavokFile(TConstArrayView<uint8> Bytes, FHavokFileInfo& Out)
+{
+	Out = FHavokFileInfo();
+	auto U32 = [&](int32 At) { uint32 V = 0; if (At + 4 <= Bytes.Num()) FMemory::Memcpy(&V, Bytes.GetData() + At, 4); return V; };
+	if (U32(0) == 0x57E0E057u && U32(4) == 0x10C0C010u)
+	{
+		Out.Format = TEXT("packfile");
+		Out.PointerSize = Bytes.Num() > 16 ? Bytes[16] : 0;
+		if (Bytes.Num() >= 56)
+		{
+			const char* V = reinterpret_cast<const char*>(Bytes.GetData() + 40);
+			Out.Version = FString(FCStringAnsi::Strnlen(V, 16), V);
+		}
+		FPackfile P;
+		FString Error;
+		if (Open(Bytes, P, Error))
+		{
+			TArray<int32> Objects;
+			P.Classes.GetKeys(Objects);
+			Objects.Sort();
+			for (const int32 O : Objects) Out.Classes.Add(P.Classes[O]);
+		}
+		return true;
+	}
+	if ((U32(0) == 0xCAB00D1Eu && U32(4) == 0xD011FACEu) || (U32(0) == 0xD011FACEu))
+	{
+		Out.Format = TEXT("tagfile");
+		return true;
+	}
+	if (Bytes.Num() >= 8 && FMemory::Memcmp(Bytes.GetData() + 4, "TAG0", 4) == 0)
+	{
+		Out.Format = TEXT("tag0");
+		return true;
+	}
+	Out.Format = TEXT("unknown");
+	return false;
+}
+
 bool CEData::ReadHavokSkeleton(TConstArrayView<uint8> Packfile, FHavokSkeleton& Out, FString& OutError)
 {
 	Out = FHavokSkeleton();
@@ -108,6 +146,10 @@ bool CEData::ReadHavokAnimation(TConstArrayView<uint8> Packfile, FHavokAnimation
 	if (Type == SplineCompressed || Class == TEXT("hkaSplineCompressedAnimation"))
 	{
 		if (!CEData::Havok::DecodeSpline(P, Anim, Out, OutError)) return false;
+	}
+	else if (Class == TEXT("hkaLosslessCompressedAnimation"))
+	{
+		if (!CEData::Havok::DecodeLossless(P, Anim, Out, OutError)) return false;
 	}
 	else if (Type == Interleaved || Class == TEXT("hkaInterleavedUncompressedAnimation"))
 	{

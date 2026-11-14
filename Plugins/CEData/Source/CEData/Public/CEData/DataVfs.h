@@ -50,6 +50,11 @@ public:
 	int32 NumArchives() const { return Archives.Num(); }
 
 	bool Exists(FStringView Path) const;
+	/**
+	 * Every path the VFS can read (archives and the loose index; not a loose root's folder tree) that starts with
+	 * Prefix and ends with Suffix (normalised spelling, e.g. "meshes/actors/", ".hkx"), sorted.
+	 */
+	TArray<FString> FindPaths(FStringView Prefix, FStringView Suffix) const;
 	bool Locate(FStringView Path, FLocation& OutLocation) const;
 
 	/**
