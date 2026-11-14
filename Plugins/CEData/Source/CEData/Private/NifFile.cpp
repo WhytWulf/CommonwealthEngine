@@ -872,7 +872,7 @@ namespace
 		}
 
 		/** Every node's frame in mesh space as the file poses it (the root's own transform dropped, as in Walk), for skinning. */
-		void ComputeNodeWorlds(int32 Index, const FNifXform& Parent, bool bRoot = false, int32 Depth = 0)
+		void ComputeNodeWorlds(int32 Index, const FNifXform& Parent, bool bRoot = false, int32 Depth = 0, int32 ParentNode = INDEX_NONE)
 		{
 			if (!Blocks.IsValidIndex(Index) || !IsNodeType(Blocks[Index].Type) || Depth > 256 || NodeWorld[Index].IsSet())
 			{
@@ -886,12 +886,18 @@ namespace
 			NodeWorld[Index] = World;
 			NodeIndexByName.FindOrAdd(Name, Index);
 			NodeNames.FindOrAdd(Index, Name);
+			const int32 Node = Out.Nodes.Num();
+			FNifNode& Added = Out.Nodes.AddDefaulted_GetRef();
+			Added.Name = Name;
+			Added.Parent = ParentNode;
+			Added.Local = bRoot ? FNifTransform() : ToTransform(Local);
+			Added.World = ToTransform(World);
 			const uint32 NumChildren = R.Get<uint32>();
 			for (uint32 i = 0; i < NumChildren && R.Ok() && i < 100000; ++i)
 			{
 				const int32 Child = R.Get<int32>();
 				if (Blocks.IsValidIndex(Child) && IsNodeType(Blocks[Child].Type) && !NodeWorld[Child].IsSet()) NodeParent.Add(Child, Index);
-				ComputeNodeWorlds(Child, World, false, Depth + 1);
+				ComputeNodeWorlds(Child, World, false, Depth + 1, Node);
 			}
 		}
 
@@ -1082,6 +1088,15 @@ namespace
 				Shape.Skin.SetNum(NumVerts);
 				for (const int32 Node : BoneNodes) BonePart.Add(PartOfNode(Node));
 			}
+			if (SkinBones.Num() > 0 && !bSplit && SkinBones.Num() <= 256)
+			{
+				for (const int32 Node : BoneNodes)
+				{
+					const FString* Name = NodeNames.Find(Node);
+					Shape.Bones.Add(Name ? *Name : FString());
+				}
+				Shape.BoneWeights.SetNum(NumVerts);
+			}
 			const bool bFull = (Attributes & VA_FullPrecision) != 0;
 			const bool bDynamic = B.Type == TEXT("BSDynamicTriShape");
 
@@ -1168,6 +1183,12 @@ namespace
 							if (Weight > Strongest && Dominant.Num()) { Strongest = Weight; Dominant[i] = Index[k]; }
 							SP += SkinBones[Index[k]].Apply(P) * Weight;
 							SN += SkinBones[Index[k]].Rotate(N) * Weight;
+							if (Shape.BoneWeights.Num())
+							{
+								FNifBoneWeights& BW = Shape.BoneWeights[i];
+								BW.Bones[k] = Index[k];
+								BW.Weights[k] = Weight;
+							}
 							Total += Weight;
 							if (Shape.Skin.Num())
 							{
@@ -1191,6 +1212,10 @@ namespace
 						if (Shape.Skin.Num())
 						{
 							for (float& Share : Shape.Skin[i].Weights) Share /= Total;
+						}
+						if (Shape.BoneWeights.Num())
+						{
+							for (float& Share : Shape.BoneWeights[i].Weights) Share /= Total;
 						}
 						Shape.Positions[i] = SP / Total;
 						Shape.Normals[i] = SN.GetSafeNormal(UE_SMALL_NUMBER, FVector3f(0, 0, 1));

@@ -149,6 +149,25 @@ struct CEDATA_API FNifSequence
 	TArray<FNifTrack> Tracks;
 };
 
+/** A scene-graph node (NiNode and kin), for skeletons and the bone nodes skinned meshes carry. */
+struct CEDATA_API FNifNode
+{
+	FString Name;
+	/** Index in FNifMesh::Nodes, or INDEX_NONE for the root. */
+	int32 Parent = INDEX_NONE;
+	/** Relative to the parent (the root's own transform is ignored, as everywhere else). */
+	FNifTransform Local;
+	/** In mesh space. */
+	FNifTransform World;
+};
+
+/** A skinned vertex's bones (indices into FNifShape::Bones) and weights, summing to 1 (unused slots weigh 0). */
+struct CEDATA_API FNifBoneWeights
+{
+	uint8 Bones[4] = { 0, 0, 0, 0 };
+	float Weights[4] = { 0.f, 0.f, 0.f, 0.f };
+};
+
 /** How a skinned vertex follows the moving parts: up to four parts (INDEX_NONE = mesh space) and weights summing to 1. */
 struct CEDATA_API FNifSkinWeights
 {
@@ -173,11 +192,20 @@ struct CEDATA_API FNifShape
 	 * (Part is INDEX_NONE); a vertex moves with the weighted blend of its parts' motion from that rest.
 	 */
 	TArray<FNifSkinWeights> Skin;
+	/**
+	 * Any skinned shape (outside moving parts): its bones' node names and each vertex's bone weights. Positions and
+	 * normals are posed by the bones as the file places them (see FNifMesh::Nodes), so a skeleton in that pose draws
+	 * them as stored.
+	 */
+	TArray<FString> Bones;
+	TArray<FNifBoneWeights> BoneWeights;
 };
 
 struct CEDATA_API FNifMesh
 {
 	TArray<FNifShape> Shapes;
+	/** Every node, parents before children (a skeleton's bones; the bone nodes a skinned mesh carries). */
+	TArray<FNifNode> Nodes;
 	/** Nodes moved by animation sequences or by jointed Havok bodies (see Physics); empty for static meshes. Skinned shapes on moving bones
 	 * carry per-vertex part weights (FNifShape::Skin); with ce.Nif.SplitSkinned they're cut into rigid pieces instead, one per part. */
 	TArray<FNifPart> Parts;
