@@ -5,6 +5,7 @@
 
 #include "CEData/Ba2Archive.h"
 #include "CEData/HavokAnimation.h"
+#include "CEData/HavokBehavior.h"
 #include "CEData/Mo2Instance.h"
 #include "CEData/DataVfs.h"
 #include "CEData/LoadOrder.h"
@@ -175,7 +176,7 @@ bool FCEHavokAnimationRealTest::RunTest(const FString&)
 }
 
 /**
- * Real data survey (writes Saved/HavokSurvey.txt; fails if any animation doesn't decode): every .hkx the configured modlist provides, by
+ * Real data survey (writes Saved/HavokSurvey.txt; fails if any animation or behaviour file doesn't read): every .hkx the configured modlist provides, by
  * format and version, what it holds, and whether its animation decodes.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEHavokSurveyTest, "CommonwealthEngine.Data.Assets.HavokSurvey", HavokAnimationTests::Flags)
@@ -219,8 +220,7 @@ bool FCEHavokSurveyTest::RunTest(const FString&)
 	Vfs.SetLooseIndex(Mo2.BuildDataIndex());
 
 	const TArray<FString> Paths = Vfs.FindPaths(TEXT(""), TEXT(".hkx"));
-	AddInfo(FString::Printf(TEXT("%d archives mounted, %d plugins, %d data roots"), Vfs.NumArchives(), Order.Num(), DataRoot.Num()));
-	struct FResult { FString Kind; FString Detail; };
+	struct FResult { FString Kind; FString Detail; TArray<FString> Classes; TArray<FString> NodeClasses; };
 	TArray<FResult> Results;
 	Results.SetNum(Paths.Num());
 	const double Begin = FPlatformTime::Seconds();
@@ -241,9 +241,26 @@ bool FCEHavokSurveyTest::RunTest(const FString&)
 			R.Kind = Head + (CEData::ReadHavokAnimation(View, Anim, E) ? TEXT(" animation ok") : TEXT(" animation FAILED"));
 			R.Detail = E;
 		}
-		else if (Info.Classes.Contains(TEXT("hkbBehaviorGraph"))) R.Kind = Head + TEXT(" behavior graph");
-		else if (Info.Classes.Contains(TEXT("hkbProjectData"))) R.Kind = Head + TEXT(" project");
-		else if (Info.Classes.Contains(TEXT("hkbCharacterData"))) R.Kind = Head + TEXT(" character");
+		else if (Info.Classes.Contains(TEXT("hkbBehaviorGraph")))
+		{
+			FHavokBehaviorGraph Graph;
+			R.Kind = Head + (CEData::ReadHavokBehavior(View, Graph, E) ? TEXT(" behavior graph ok") : TEXT(" behavior graph FAILED"));
+			R.Detail = E;
+			R.Classes = Info.Classes;
+			for (const FHkbNode& N : Graph.Nodes) if (N.Type == EHkbNodeType::Unsupported) R.NodeClasses.Add(N.Class);
+		}
+		else if (Info.Classes.Contains(TEXT("hkbProjectData")))
+		{
+			TArray<FString> Characters;
+			R.Kind = Head + (CEData::ReadHavokProject(View, Characters, E) ? TEXT(" project ok") : TEXT(" project FAILED"));
+			R.Detail = E;
+		}
+		else if (Info.Classes.Contains(TEXT("hkbCharacterData")))
+		{
+			FHavokCharacter Character;
+			R.Kind = Head + (CEData::ReadHavokCharacter(View, Character, E) ? TEXT(" character ok") : TEXT(" character FAILED"));
+			R.Detail = E;
+		}
 		else if (Info.Classes.Contains(TEXT("hkaSkeleton"))) R.Kind = Head + TEXT(" skeleton");
 		else R.Kind = Head + TEXT(" other: ") + FString::Join(TSet<FString>(Info.Classes).Array(), TEXT(","));
 	});
@@ -264,11 +281,110 @@ bool FCEHavokSurveyTest::RunTest(const FString&)
 	Summary += TEXT("\nProblems by kind:\n");
 	Errors.ValueSort(TGreater<int32>());
 	for (const TPair<FString, int32>& K : Errors) Summary += FString::Printf(TEXT("%7d  %s\n"), K.Value, *K.Key);
+	// Behaviour graph classes: how many graphs use each, and how many objects in all.
+	TMap<FString, int32> GraphsUsing, Objects;
+	for (const FResult& R : Results)
+	{
+		for (const FString& C : TSet<FString>(R.Classes)) GraphsUsing.FindOrAdd(C)++;
+		for (const FString& C : R.Classes) Objects.FindOrAdd(C)++;
+	}
+	GraphsUsing.ValueSort(TGreater<int32>());
+	Summary += TEXT("\nBehaviour graph classes (graphs using, objects):\n");
+	for (const TPair<FString, int32>& C : GraphsUsing) Summary += FString::Printf(TEXT("%7d %8d  %s\n"), C.Value, Objects[C.Key], *C.Key);
+	TMap<FString, int32> Unsupported;
+	for (const FResult& R : Results) for (const FString& C : R.NodeClasses) Unsupported.FindOrAdd(C)++;
+	Unsupported.ValueSort(TGreater<int32>());
+	Summary += TEXT("\nGenerators reached but not understood (nodes):\n");
+	for (const TPair<FString, int32>& C : Unsupported) Summary += FString::Printf(TEXT("%8d  %s\n"), C.Value, *C.Key);
 	FFileHelper::SaveStringToFile(Summary + TEXT("\nFiles:\n") + Report, *FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("HavokSurvey.txt")));
 	AddInfo(Summary);
 	int32 Failed = 0;
-	for (const FResult& R : Results) Failed += R.Kind.Contains(TEXT("animation FAILED")) ? 1 : 0;
-	return TestEqual(TEXT("animations that fail to decode (see Saved/HavokSurvey.txt)"), Failed, 0);
+	for (const FResult& R : Results) Failed += R.Kind.Contains(TEXT("FAILED")) ? 1 : 0;
+	return TestEqual(TEXT("animations, behaviour graphs, projects and characters that fail to read (see Saved/HavokSurvey.txt)"), Failed, 0);
+}
+
+/** Real data: the human project, character and root behaviour read with the structure the game's files have. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEHavokBehaviorRealTest, "CommonwealthEngine.Data.Assets.HavokBehavior", HavokAnimationTests::Flags)
+bool FCEHavokBehaviorRealTest::RunTest(const FString&)
+{
+	using namespace HavokAnimationTests;
+	const TUniquePtr<FBa2Archive> Archive = OpenAnimations(*this);
+	if (!Archive) return true;
+	TArray64<uint8> Bytes;
+	FString Error;
+	auto View = [&] { return TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())); };
+
+	TArray<FString> Characters;
+	if (TestTrue(TEXT("project read"), Read(*Archive, TEXT("meshes/actors/character/raiderproject.hkx"), Bytes))
+		&& TestTrue(FString::Printf(TEXT("project parses: %s"), *Error), CEData::ReadHavokProject(View(), Characters, Error)))
+	{
+		TestEqual(TEXT("project's character"), Characters, TArray<FString>{ TEXT("Characters\\RaiderCharacter.hkx") });
+	}
+	FHavokCharacter Character;
+	if (TestTrue(TEXT("character read"), Read(*Archive, TEXT("meshes/actors/character/characters/raidercharacter.hkx"), Bytes))
+		&& TestTrue(FString::Printf(TEXT("character parses: %s"), *Error), CEData::ReadHavokCharacter(View(), Character, Error)))
+	{
+		TestEqual(TEXT("character's root behaviour"), Character.BehaviorFilename, FString(TEXT("Behaviors\\RaiderRootBehavior.hkx")));
+		TestEqual(TEXT("character's rig"), Character.RigName, FString(TEXT("CharacterAssets\\skeleton.HKT")));
+		TestTrue(TEXT("character properties"), Character.CharacterProperties.Contains(TEXT("UpperBodyOnly")));
+	}
+	FHavokBehaviorGraph Root;
+	if (TestTrue(TEXT("root behaviour read"), Read(*Archive, TEXT("meshes/actors/character/behaviors/raiderrootbehavior.hkx"), Bytes))
+		&& TestTrue(FString::Printf(TEXT("root behaviour parses: %s"), *Error), CEData::ReadHavokBehavior(View(), Root, Error)))
+	{
+		TestEqual(TEXT("events"), Root.Events.Num(), 1058);
+		TestEqual(TEXT("variables"), Root.Variables.Num(), 299);
+		TestEqual(TEXT("first event"), Root.Events[0], FString(TEXT("moveStart")));
+		TestEqual(TEXT("first variable"), Root.Variables[0], FString(TEXT("fSpeedWalk")));
+		TestEqual(TEXT("fSpeedWalk is a float"), Root.VariableTypes[0], uint8(4));
+		const FHkbNode& Top = Root.Nodes[Root.Root];
+		TestEqual(TEXT("root is a state machine"), Top.Type, EHkbNodeType::StateMachine);
+		TestEqual(TEXT("root name"), Top.Name, FString(TEXT("RootBehavior")));
+		TestEqual(TEXT("root states"), Top.States.Num(), 4);
+		if (Top.States.Num() > 0) TestEqual(TEXT("first state"), Top.States[0].Name, FString(TEXT("RaiderRoot")));
+		int32 Clips = 0, Swaps = 0, Machines = 0;
+		bool bTransitionBlend = false;
+		for (const FHkbNode& N : Root.Nodes)
+		{
+			Clips += N.Type == EHkbNodeType::Clip;
+			Swaps += N.Class == TEXT("BSBehaviorGraphSwapGenerator");
+			Machines += N.Type == EHkbNodeType::StateMachine;
+			for (const FHkbState& S : N.States) for (const FHkbTransition& T : S.Transitions) bTransitionBlend |= T.BlendDuration > 0.f;
+			for (const FHkbTransition& T : N.WildcardTransitions) bTransitionBlend |= T.BlendDuration > 0.f;
+		}
+		AddInfo(FString::Printf(TEXT("root behaviour: %d nodes, %d machines, %d clips"), Root.Nodes.Num(), Machines, Clips));
+		TestEqual(TEXT("the root swaps in the actor's subgraphs (one swap generator)"), Swaps, 1);
+		TestEqual(TEXT("vanilla root behaviour has no warnings"), Root.Warnings.Num(), 0);
+		TestTrue(TEXT("has state machines"), Machines > 1);
+		TestTrue(TEXT("some transitions blend"), bTransitionBlend);
+	}
+	FHavokBehaviorGraph Mt;
+	if (TestTrue(TEXT("mt behaviour read"), Read(*Archive, TEXT("meshes/actors/character/behaviors/mtbehavior.hkx"), Bytes))
+		&& TestTrue(FString::Printf(TEXT("mt behaviour parses: %s"), *Error), CEData::ReadHavokBehavior(View(), Mt, Error)))
+	{
+		const FHkbNode* Clip = Mt.Nodes.FindByPredicate([](const FHkbNode& N) { return N.Name == TEXT("LegsHeal"); });
+		if (TestNotNull(TEXT("LegsHeal clip"), Clip))
+		{
+			TestEqual(TEXT("clip animation"), Clip->Animation, FString(TEXT("Animations\\EssentialDownExit.hkt")));
+			TestEqual(TEXT("clip speed"), Clip->PlaybackSpeed, 1.f);
+			TestEqual(TEXT("one trigger"), Clip->Triggers.Num(), 1);
+			if (Clip->Triggers.Num() == 1)
+			{
+				TestTrue(TEXT("trigger relative to end"), Clip->Triggers[0].bRelativeToEnd);
+				TestEqual(TEXT("trigger event"), Clip->Triggers[0].Event, 24);
+			}
+		}
+		int32 Looping = 0, Bound = 0;
+		for (const FHkbNode& N : Mt.Nodes)
+		{
+			Looping += N.Type == EHkbNodeType::Clip && N.Mode == 1;
+			for (const FHkbBinding& B : N.Bindings) Bound += B.MemberPath == TEXT("blendParameter");
+		}
+		TestTrue(TEXT("looping clips"), Looping > 0);
+		TestTrue(TEXT("references other behaviour files"), Mt.Nodes.ContainsByPredicate([](const FHkbNode& N) { return N.Type == EHkbNodeType::BehaviorReference && !N.BehaviorName.IsEmpty(); }));
+		TestTrue(TEXT("blend parameters bound to variables"), Bound > 0);
+	}
+	return true;
 }
 
 #endif
