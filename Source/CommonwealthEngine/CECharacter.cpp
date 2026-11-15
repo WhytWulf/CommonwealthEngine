@@ -38,6 +38,8 @@ namespace
 	TAutoConsoleVariable<bool> CVarSeeOwnHead(TEXT("ce.Player.SeeOwnHead"), false,
 		TEXT("Show your own head in first person (normally hidden from you, though it still casts its shadow)."));
 	TAutoConsoleVariable<bool> CVarPhysicsLogCamera(TEXT("ce.Camera.Log"), false, TEXT("Log the first-person camera's head tracking every frame."));
+	TAutoConsoleVariable<float> CVarFurnitureLookLimit(TEXT("ce.Furniture.LookLimit"), 110.f,
+		TEXT("Using furniture, how far (degrees) the view turns either side of the way the body faces."));
 	TAutoConsoleVariable<bool> CVarAnimate(TEXT("ce.Player.Animate"), true, TEXT("Animate characters' bodies (off: the rest pose)."));
 	TAutoConsoleVariable<bool> CVarBehavior(TEXT("ce.Anim.Behavior"), true,
 		TEXT("Run the game's behaviour graphs on bodies (off: a simple clip picker by speed and direction). Takes effect when the body is rebuilt."));
@@ -135,6 +137,18 @@ void ACECharacter::Tick(float DeltaSeconds)
 	UpdateWater();
 	PushBodies(DeltaSeconds);
 	UpdateBody();
+	if (Controller && IsLocallyControlled() && FurnitureState != EFurnitureState::None)
+	{
+		// Sitting or lying, the head turns so far and no further (the view would end up inside the body).
+		FRotator View = Controller->GetControlRotation();
+		const double Off = FRotator::NormalizeAxis(View.Yaw - GetActorRotation().Yaw);
+		const double Limit = CVarFurnitureLookLimit.GetValueOnGameThread();
+		if (FMath::Abs(Off) > Limit)
+		{
+			View.Yaw = GetActorRotation().Yaw + FMath::Clamp(Off, -Limit, Limit);
+			Controller->SetControlRotation(View);
+		}
+	}
 	if (Controller && IsLocallyControlled())
 	{
 		MoveForward(0.f);
@@ -454,6 +468,13 @@ void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Referenc
 		// Marker heading: clockwise from the object's +Y (game), so facing (sin, cos); in Unreal (Y mirrored) that's yaw heading - 90.
 		FTransform Marker = FTransform(FRotator(0.0, FMath::RadiansToDegrees(double(M.Heading)) - 90.0, 0.0), CEWorld::ToUnrealPosition(M.Offset)) * Reference;
 		Marker.SetScale3D(FVector::OneVector);
+		// Someone else is on this one.
+		bool bTaken = false;
+		for (TActorIterator<ACECharacter> It(GetWorld()); It && !bTaken; ++It)
+		{
+			bTaken = *It != this && !It->FurnitureBase.ToKey().IsNull() && FVector::DistSquared(It->FurnitureMarker.GetLocation(), Marker.GetLocation()) < 20.0 * 20.0;
+		}
+		if (bTaken) continue;
 		if (Best == INDEX_NONE || FVector::DistSquared(Marker.GetLocation(), Feet) < FVector::DistSquared(BestMarker.GetLocation(), Feet))
 		{
 			Best = i;
@@ -462,7 +483,7 @@ void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Referenc
 	}
 	if (Best == INDEX_NONE)
 	{
-		UE_LOG(LogCEWorld, Warning, TEXT("Furniture %s (%s): no marker in use"), *Furniture.EditorId, *Base.ToString());
+		UE_LOG(LogCEWorld, Log, TEXT("Furniture %s (%s): no free marker"), *Furniture.EditorId, *Base.ToString());
 		return;
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Furniture %s: marker %d of %d (type %d) at %s yaw %.0f"), *Furniture.EditorId, Best, Furniture.Markers.Num(),

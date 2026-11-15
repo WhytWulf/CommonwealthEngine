@@ -1822,7 +1822,19 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 		// the piece whose seat (a little above its origin) passes nearest the line of sight, within reach, counts.
 		int32 Best = INDEX_NONE;
 		double BestMiss = 60.0;
-		for (int32 i = 0; i < PlacedItems.Num(); ++i)
+		// Looked straight at (beds and benches are big, their origins far from where the eye lands).
+		if (bHit)
+		{
+			const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
+			const int32 Instance = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent()) ? Hit.Item : 0;
+			const int32 HitItem = Items && Items->IsValidIndex(Instance) ? (*Items)[Instance] : INDEX_NONE;
+			if (PlacedItems.IsValidIndex(HitItem) && PlacedItems[HitItem].BaseType == CEData::MakeTag("FURN") && !PlacedItems[HitItem].bHasLocal)
+			{
+				Best = HitItem;
+				BestMiss = 0.0;
+			}
+		}
+		for (int32 i = 0; i < PlacedItems.Num() && BestMiss > 0.0; ++i)
 		{
 			const FCellRenderList::FItem& Item = PlacedItems[i];
 			if (Item.BaseType != CEData::MakeTag("FURN") || Item.bHasLocal) continue;
