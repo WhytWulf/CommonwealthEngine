@@ -46,6 +46,9 @@ public:
 
 	CESim::FSimServer* GetSimServer() const { return Server.Get(); }
 
+	/** The main menu's New: loads the start cell (with the loading screen up) and places the players there. */
+	void NewGame(const FString& CellName);
+
 	/** The game's `coc <cell>`: everyone to an interior cell (editor ID or Plugin.esm:ID). Returns what happened. */
 	FString CenterOnCell(const FString& CellName);
 	/** The game's `cow <worldspace> <x> <y>`: everyone outside, on the ground in the middle of grid square (X, Y). */
@@ -76,6 +79,8 @@ private:
 	/** Startup and door travel wait a frame or two so the loading screen is drawn before the (blocking) load. */
 	void TickPendingLoads();
 	FString PendingStartCell;
+	/** Started at the main menu: no cell yet, so the players float (nothing to stand on) until New loads one. */
+	bool bFrontEnd = false;
 	/** Outside, the start waits for the area round StartCenter to stream in before placing the players. */
 	TOptional<FVector> StartCenter;
 	void FinishStartCell();

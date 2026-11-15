@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "CECharacter.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Engine/Texture2D.h"
+#include "Components/PointLightComponent.h"
 
 #include "Components/CapsuleComponent.h"
 #include "Components/InputComponent.h"
@@ -41,6 +44,7 @@ namespace
 	TAutoConsoleVariable<float> CVarPushForce(TEXT("ce.Physics.PushForce"), 300.f,
 		TEXT("Most force (newtons) a walking character puts on a body it walks into; 0 = none."));
 	TAutoConsoleVariable<bool> CVarDrawBody(TEXT("ce.Player.Body"), true, TEXT("Draw characters' bodies (from their appearance)."));
+	TAutoConsoleVariable<float> CVarPortraitLight(TEXT("ce.CharGen.Light"), 6.f, TEXT("Character creation: the light on the character (candelas; 0 none)."));
 	TAutoConsoleVariable<bool> CVarSeeOwnHead(TEXT("ce.Player.SeeOwnHead"), false,
 		TEXT("Show your own head in first person (normally hidden from you, though it still casts its shadow)."));
 	TAutoConsoleVariable<bool> CVarPhysicsLogCamera(TEXT("ce.Camera.Log"), false, TEXT("Log the first-person camera's head tracking every frame."));
@@ -242,6 +246,28 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 				*Eye.ToCompactString(), *At(TEXT("Neck")).ToCompactString(), *At(TEXT("Chest")).ToCompactString(), OutResult.Rotation.Pitch, BodyYaw, GetActorRotation().Yaw);
 		}
 	}
+	if (bPortrait && GetMesh()->GetSkeletalMeshAsset())
+	{
+		// Character creation: in front of the character, the way its body faces, on the face or the whole body.
+		const float Want = bPortraitFace ? 1.f : 0.f;
+		PortraitBlend = DeltaTime > 0.f ? FMath::FInterpTo(PortraitBlend, Want, DeltaTime, 6.f) : Want;
+		const FVector Feet = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+		const FVector Face = GetMesh()->GetBoneIndex(HeadBone) != INDEX_NONE ? GetMesh()->GetBoneLocation(HeadBone) + FVector(0.0, 0.0, 3.0)
+			: GetActorLocation() + FVector(0.0, 0.0, 70.0);
+		const FVector Whole = FMath::Lerp(Feet, Face, 0.52);
+		const FVector Target = FMath::Lerp(Whole, Face, double(PortraitBlend));
+		const double Away = FMath::Lerp(300.0, 62.0, double(PortraitBlend));
+		const FRotator Around(0.0, GetActorRotation().Yaw + BodyYaw + PortraitYaw, 0.0);
+		OutResult.Location = Target + Around.Vector() * Away + FVector(0.0, 0.0, FMath::Lerp(10.0, 2.0, double(PortraitBlend)));
+		OutResult.Rotation = (Target - OutResult.Location).Rotation();
+		OutResult.FOV = 40.f;
+		if (PortraitLight)
+		{
+			// A soft key light beside and above the camera.
+			PortraitLight->SetWorldLocation(Target + FRotator(0.0, Around.Yaw + 35.0, 0.0).Vector() * (Away + 60.0) + FVector(0.0, 0.0, 50.0));
+		}
+		return;
+	}
 	if (Distance > 0.f)
 	{
 		// Looks at the chest from Distance away, level, at an angle round the character.
@@ -301,6 +327,37 @@ void ACECharacter::ResolveActorKeywords()
 		}
 	}
 	if (Appearance.bFemale) ActorKeywords.Add(TEXT("Female"));
+}
+
+void ACECharacter::SetPortrait(bool bOn, bool bFace, float Yaw)
+{
+	const bool bWas = bPortrait;
+	bPortrait = bOn;
+	bPortraitFace = bFace;
+	PortraitYaw = Yaw;
+	if (bOn && !bWas) PortraitBlend = bFace ? 1.f : 0.f;
+	// The own head: shown while looking at it (head parts are the ones that cast a hidden shadow).
+	const bool bHideHead = !CVarSeeOwnHead.GetValueOnGameThread();
+	for (USkeletalMeshComponent* Part : BodyParts)
+	{
+		if (Part && Part->bCastHiddenShadow) Part->SetOwnerNoSee(bHideHead && !bOn);
+	}
+	if (bOn && !PortraitLight && CVarPortraitLight.GetValueOnGameThread() > 0.f)
+	{
+		PortraitLight = NewObject<UPointLightComponent>(this);
+		PortraitLight->SetIntensityUnits(ELightUnits::Candelas);
+		PortraitLight->SetIntensity(CVarPortraitLight.GetValueOnGameThread());
+		PortraitLight->SetAttenuationRadius(800.f);
+		PortraitLight->SetSourceRadius(40.f);
+		PortraitLight->SetCastShadows(false);
+		PortraitLight->SetLightColor(FLinearColor(1.f, 0.95f, 0.88f));
+		PortraitLight->RegisterComponent();
+	}
+	if (!bOn && PortraitLight)
+	{
+		PortraitLight->DestroyComponent();
+		PortraitLight = nullptr;
+	}
 }
 
 void ACECharacter::SetAppearance(const FCEAppearance& NewAppearance)
@@ -1106,10 +1163,10 @@ void ACECharacter::BuildBody()
 	Leader->SetRelativeLocationAndRotation(FVector(0.0, 0.0, -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()), FRotator(0.0, 90.0, 0.0));
 	Leader->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	const bool bHideHead = !CVarSeeOwnHead.GetValueOnGameThread();
-	auto Add = [&](const FString& Path, bool bHead)
+	auto Add = [&](const FString& Path, bool bHead) -> USkeletalMeshComponent*
 	{
 		USkeletalMesh* Mesh = Cache->GetSkeletalMesh(Path, Look.Skeleton);
-		if (!Mesh) return;
+		if (!Mesh) return nullptr;
 		USkeletalMeshComponent* Part = nullptr;
 		if (!Leader->GetSkeletalMeshAsset())
 		{
@@ -1126,12 +1183,41 @@ void ACECharacter::BuildBody()
 		}
 		Part->SetSkeletalMeshAsset(Mesh);
 		// Your own head isn't in your way in first person, but its shadow is still yours.
-		Part->SetOwnerNoSee(bHead && bHideHead);
+		Part->SetOwnerNoSee(bHead && bHideHead && !bPortrait);
 		Part->bCastHiddenShadow = bHead;
 		BodyParts.Add(Part);
+		return Part;
 	};
 	for (const FString& Path : Look.Body) Add(Path, false);
-	for (const FString& Path : Look.Head) Add(Path, true);
+	TArray<USkeletalMeshComponent*> HairParts;
+	for (int32 i = 0; i < Look.Head.Num(); ++i)
+	{
+		USkeletalMeshComponent* Part = Add(Look.Head[i], true);
+		if (Part && Look.HeadIsHair.IsValidIndex(i) && Look.HeadIsHair[i]) HairParts.Add(Part);
+	}
+	// Hair colour: hair, beards and brows look their colour up in the hair gradient.
+	if (!Look.HairLut.IsEmpty() && HairParts.Num())
+	{
+		Cache->LoadTextures({ Look.HairLut }, {}, Stats);
+		if (UTexture2D* Lut = Cache->FindTexture(Look.HairLut))
+		{
+			for (USkeletalMeshComponent* Part : HairParts)
+			{
+				for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
+				{
+					if (UMaterialInstanceDynamic* Mid = Part->CreateDynamicMaterialInstance(Slot))
+					{
+						Mid->SetVectorParameterValue(TEXT("HairRemap"), FLinearColor(1.f, Look.HairRow, 0.f, 0.f));
+						Mid->SetTextureParameterValue(TEXT("HairLUT"), Lut);
+					}
+				}
+			}
+		}
+		else
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Body: hair colour gradient %s missing"), *Look.HairLut);
+		}
+	}
 	BuildBehavior();
 	UE_LOG(LogCEWorld, Log, TEXT("Body: %s %s, %d worn, %d models on %s"), *Appearance.Race.ToKey().ToString(), Appearance.bFemale ? TEXT("female") : TEXT("male"),
 		Appearance.Worn.Num(), BodyParts.Num(), *Look.Skeleton);

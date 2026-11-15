@@ -64,6 +64,7 @@ FCEAppearance CEWorld::AppearanceOf(const FCEGameData& Data, const FFormKey& Bas
 		Out.bFemale = Info.bFemale;
 		for (const FFormKey& Part : Info.HeadParts) Out.HeadParts.Add(Part);
 		Out.Weights = Info.Weights;
+		if (!Info.HairColor.IsNull()) Out.HairColor = FCEFormRef(Info.HairColor);
 	}
 	// The default outfit: the inventory template's (leveled items pick one entry, by the same seed).
 	FNpcInfo Dresser;
@@ -139,16 +140,30 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	const bool bHairHidden = (Covered & ((1u << 0) | (1u << 16))) != 0;
 
 	// Head parts and the parts they bring, skipping those made for the other sex.
-	TFunction<void(const FFormKey&, int32)> AddPart = [&](const FFormKey& Key, int32 Depth)
+	// Hair, beards and brows (and what they bring along: hairlines) take the hair colour.
+	TFunction<void(const FFormKey&, int32, bool)> AddPart = [&](const FFormKey& Key, int32 Depth, bool bParentHair)
 	{
 		FHeadPartInfo Part;
 		if (Depth > 4 || !ReadAs(Data, Key, Part, &CEData::DecodeHeadPart)) return;
 		const uint8 SexFlags = Part.Flags & 0x6;
 		if (SexFlags != 0 && !(SexFlags & (Appearance.bFemale ? 0x4 : 0x2))) return;
 		if (bHairHidden && Part.Type == EHeadPartType::Hair) return;
-		if (!Part.Model.IsEmpty()) Out.Head.AddUnique(Part.Model);
-		for (const FFormKey& Extra : Part.ExtraParts) AddPart(Extra, Depth + 1);
+		const bool bHair = bParentHair || Part.Type == EHeadPartType::Hair || Part.Type == EHeadPartType::FacialHair || Part.Type == EHeadPartType::Eyebrows;
+		if (!Part.Model.IsEmpty() && !Out.Head.Contains(Part.Model))
+		{
+			Out.Head.Add(Part.Model);
+			Out.HeadIsHair.Add(bHair);
+		}
+		for (const FFormKey& Extra : Part.ExtraParts) AddPart(Extra, Depth + 1, bHair);
 	};
-	for (const FCEFormRef& Part : Appearance.HeadParts) AddPart(Part.ToKey(), 0);
+	for (const FCEFormRef& Part : Appearance.HeadParts) AddPart(Part.ToKey(), 0, false);
+	// The hair colour: a row of the hair gradient (the extended one for colours that say so).
+	FColorInfo Color;
+	if (!Appearance.HairColor.IsNull() && ReadAs(Data, Appearance.HairColor.ToKey(), Color, &CEData::DecodeColor) && Color.IsRemap())
+	{
+		Out.HairRow = Color.RemapIndex;
+		Out.HairLut = (Color.Flags & 0x4) && Data.GetVfs().Exists(TEXT("textures/actors/character/hair/luts/extrahaircolors.dds"))
+			? TEXT("textures/actors/character/hair/luts/extrahaircolors.dds") : TEXT("textures/actors/character/hair/haircolor_lgrad_d.dds");
+	}
 	return true;
 }

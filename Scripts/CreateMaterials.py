@@ -299,6 +299,11 @@ def add_wind(m, base):
     return node
 
 
+HAIR_UV = """float g = clamp(dot(D, float3(0.3333, 0.3333, 0.3334)), 0.01, 0.99);
+return float2(g, Remap.y);"""
+HAIR = """return (Remap.x < 0.5 ? D : L) * VC.rgb;"""
+
+
 def make(name, blend, two_sided, lod=False, wind=False):
     m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
     base_blend = blend
@@ -330,9 +335,22 @@ def make(name, blend, two_sided, lod=False, wind=False):
         link(final_uv, '', t, 'UVs')
 
     vcolor = expr(m, unreal.MaterialExpressionVertexColor, -600, -500)
-    base = expr(m, unreal.MaterialExpressionMultiply, -300, -350)
-    link(diffuse, 'RGB', base, 'A')
-    link(vcolor, '', base, 'B')
+    # Hair colour: the game's hair textures are grey, coloured through a gradient lookup (HairLUT): across by the
+    # texture's brightness, down by the colour's remap index. HairRemap = (on, row); off for everything else.
+    # The lookup is an ordinary colour sample (so it's decoded from sRGB like every other colour texture).
+    remap = expr(m, unreal.MaterialExpressionVectorParameter, -900, -1300, parameter_name='HairRemap',
+                 default_value=unreal.LinearColor(0, 0, 0, 0))
+    lut_uv = custom(m, -750, -1200, HAIR_UV, ['D', 'Remap'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+    link(diffuse, 'RGB', lut_uv, 'D')
+    link(remap, '', lut_uv, 'Remap')
+    lut = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, -1200, parameter_name='HairLUT',
+               texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+    link(lut_uv, '', lut, 'UVs')
+    base = custom(m, -300, -350, HAIR, ['D', 'VC', 'Remap', 'L'])
+    link(diffuse, 'RGB', base, 'D')
+    link(vcolor, '', base, 'VC')
+    link(remap, '', base, 'Remap')
+    link(lut, 'RGB', base, 'L')
     MEL.connect_material_property(normal, 'RGB', unreal.MaterialProperty.MP_NORMAL)
     rough = expr(m, unreal.MaterialExpressionOneMinus, -300, 350)
     link(spec, 'G', rough, '')

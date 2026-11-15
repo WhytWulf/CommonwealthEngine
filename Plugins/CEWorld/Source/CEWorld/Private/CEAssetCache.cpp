@@ -198,11 +198,14 @@ namespace
 		const int32 BlockX = GPixelFormats[Format].BlockSizeX;
 		const int32 BlockY = GPixelFormats[Format].BlockSizeY;
 
-		// Keep mips that fit the size limit and are whole blocks.
+		// Keep mips that fit the size limit and are whole blocks. A texture over the limit without smaller mips (some
+		// mods ship 4K textures with no mip chain) keeps its full size rather than being dropped.
+		bool bAnyFits = false;
+		for (const FDdsImage::FMip& Mip : Image.Mips) bAnyFits |= Mip.Width <= MaxSize && Mip.Height <= MaxSize;
 		TArray<const FDdsImage::FMip*> Mips;
 		for (const FDdsImage::FMip& Mip : Image.Mips)
 		{
-			if (Mip.Width > MaxSize || Mip.Height > MaxSize)
+			if (bAnyFits && (Mip.Width > MaxSize || Mip.Height > MaxSize))
 			{
 				continue;
 			}

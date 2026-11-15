@@ -6,6 +6,7 @@
 #include "CESim/Protocol.h"
 #include "CESim/SimClient.h"
 #include "CELoadingScreen.h"
+#include "CEFrontEnd.h"
 #include "CEPlayerController.generated.h"
 
 
@@ -113,6 +114,18 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerActivate(FVector_NetQuantize Start, FVector_NetQuantizeNormal Direction);
 
+	/** The main menu's New: the server loads the new game's start cell (ce.NewGameCell); character creation follows. Also a console command. */
+	UFUNCTION(Exec)
+	void NewGame();
+	UFUNCTION(Server, Reliable)
+	void ServerNewGame();
+	/** The game's ShowRaceMenu: character creation, on the player as they are. */
+	UFUNCTION(Exec)
+	void showracemenu();
+	/** Esc: the pause menu, or back out of the open one. */
+	void ToggleMenu();
+	class FCEFrontEnd* GetFrontEnd() const { return FrontEnd.Get(); }
+
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 
@@ -122,6 +135,11 @@ private:
 
 	TUniquePtr<CESim::FSimClient> SimClient;
 	TUniquePtr<class FCELoadingScreen> LoadingScreen;
+	TUniquePtr<class FCEFrontEnd> FrontEnd;
+	/** After New (or joining a game): open character creation once the area has loaded and the body is built. */
+	bool bCharGenWhenReady = false;
+	double CharGenRequested = 0.0;
+	TSharedPtr<class IInputProcessor> MenuKey;
 	/** Opens the console from the key left of 1 on any keyboard layout (see CEPlayerController.cpp). */
 	TSharedPtr<class IInputProcessor> ConsoleKey;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;

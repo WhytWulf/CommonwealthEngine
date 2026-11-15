@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CEWorld/CECharGen.h"
+
+class SWidget;
+class SVerticalBox;
+class ACEPlayerController;
+class ACECharacter;
+class UGameViewportClient;
+
+/**
+ * The front end, local to each player: the main menu (shown on a start without -CECell), character creation (after
+ * New Game, or `showracemenu`) and the pause menu (Esc). Slate, drawn over the view; character creation turns the
+ * camera onto the player (ACECharacter::SetPortrait) and sends each change to the server as the new appearance, so
+ * everyone sees it as it's made.
+ */
+class FCEFrontEnd
+{
+public:
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause };
+
+	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
+	~FCEFrontEnd();
+
+	void Show(EScreen Screen);
+	void Hide() { Show(EScreen::None); }
+	EScreen GetScreen() const { return Screen; }
+	void Tick(float DeltaSeconds);
+
+private:
+	TSharedRef<SWidget> BuildMainMenu();
+	TSharedRef<SWidget> BuildPause();
+	TSharedRef<SWidget> BuildCharGen();
+	/** Rebuilds the character creation rows (after the race or sex changed what's offered). */
+	void RefreshCharGenRows();
+	void SetInputForMenu(bool bMenu);
+
+	ACECharacter* GetBody() const;
+	TSharedPtr<const class FCEGameData> GetData() const;
+	/** Reads what's offered for the working appearance's race and sex (cached until either changes). */
+	void UpdateOptions();
+	/** Sends the working appearance to the server. */
+	void Apply();
+	void ApplyPreset(int32 Index);
+
+	TWeakObjectPtr<ACEPlayerController> Owner;
+	TWeakObjectPtr<UGameViewportClient> Viewport;
+	TSharedPtr<SWidget> Widget;
+	EScreen Screen = EScreen::None;
+
+	// Character creation.
+	TSharedPtr<SVerticalBox> Rows;
+	FCEAppearance Working;
+	FCECharGenOptions Options;
+	FFormKey OptionsRace;
+	bool bOptionsFemale = false;
+	bool bOptionsValid = false;
+	int32 PresetIndex = -1;
+	bool bFace = true;
+	float Yaw = 0.f;
+	float Turning = 0.f;
+};

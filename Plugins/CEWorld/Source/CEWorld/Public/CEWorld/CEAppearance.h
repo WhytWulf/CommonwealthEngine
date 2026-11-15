@@ -48,11 +48,15 @@ struct CEWORLD_API FCEAppearance
 	/** Worn armour and clothes (ARMO): they replace the skin wherever their slots cover it. */
 	UPROPERTY()
 	TArray<FCEFormRef> Worn;
+	/** Hair colour (CLFM; null: the hair's own). */
+	UPROPERTY()
+	FCEFormRef HairColor;
 
 	bool IsSet() const { return !Race.IsNull(); }
 	friend bool operator==(const FCEAppearance& A, const FCEAppearance& B)
 	{
-		return A.Race == B.Race && A.bFemale == B.bFemale && A.HeadParts == B.HeadParts && A.Weights.Equals(B.Weights) && A.Worn == B.Worn;
+		return A.Race == B.Race && A.bFemale == B.bFemale && A.HeadParts == B.HeadParts && A.Weights.Equals(B.Weights) && A.Worn == B.Worn
+			&& A.HairColor == B.HairColor;
 	}
 };
 
@@ -62,6 +66,11 @@ struct CEWORLD_API FCEActorLook
 	FString Skeleton;
 	TArray<FString> Body;
 	TArray<FString> Head;
+	/** Parallel to Head: takes the hair colour (hair, beards, brows and their extra parts). */
+	TArray<bool> HeadIsHair;
+	/** Hair colour: the gradient texture and its row (0-1); no texture for the hair's own colour. */
+	FString HairLut;
+	float HairRow = 0.f;
 };
 
 namespace CEWorld

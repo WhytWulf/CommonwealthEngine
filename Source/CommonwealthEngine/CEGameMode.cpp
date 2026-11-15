@@ -104,6 +104,24 @@ void ACEGameMode::StartPlay()
 		GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->BeginLoadGameData();
 		PendingStartCell = CellName;
 	}
+	else
+	{
+		// The main menu: the game data loads behind it, ready for New.
+		GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->BeginLoadGameData();
+		bFrontEnd = true;
+	}
+}
+
+void ACEGameMode::NewGame(const FString& CellName)
+{
+	UE_LOG(LogCommonwealth, Log, TEXT("New game in %s"), *CellName);
+	if (!CellActor && !Exterior)
+	{
+		PendingStartCell = CellName; // TickPendingLoads, once the data is in
+		return;
+	}
+	const FString Result = CenterOnCell(CellName);
+	UE_LOG(LogCommonwealth, Log, TEXT("New game: %s"), *Result);
 }
 
 void ACEGameMode::TickPendingLoads()
@@ -718,6 +736,14 @@ void ACEGameMode::Logout(AController* Exiting)
 void ACEGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (bFrontEnd && !CellActor && !Exterior)
+	{
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+		{
+			ACECharacter* Body = It->Get() ? Cast<ACECharacter>(It->Get()->GetPawn()) : nullptr;
+			if (Body && !Body->IsNoClip()) Body->SetNoClip(true);
+		}
+	}
 	// -CEQuitAfter=<seconds>: timed runs for diagnostics (e.g. streaming with ce.Debug.AutoFly).
 	static const double QuitAfter = [] { double Seconds = 0; FParse::Value(FCommandLine::Get(), TEXT("CEQuitAfter="), Seconds); return Seconds; }();
 	if (QuitAfter > 0 && GetWorld()->GetTimeSeconds() > QuitAfter)

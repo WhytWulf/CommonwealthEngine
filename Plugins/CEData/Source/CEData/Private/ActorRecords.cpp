@@ -51,6 +51,22 @@ bool CEData::DecodeRace(const FRecordData& R, FRaceInfo& Out)
 	Out.Skin = R.GetFormKey(MakeTag("WNAM"));
 	Out.SubgraphTemplateRace = R.GetFormKey(MakeTag("SRAC"));
 	Out.SubgraphAdditiveRace = R.GetFormKey(MakeTag("SADD"));
+	R.Read(MakeTag("DATA"), 32, Out.Flags);
+	R.Read(MakeTag("DATA"), 8, Out.DefaultWeights[0]);
+	R.Read(MakeTag("DATA"), 20, Out.DefaultWeights[1]);
+	auto Forms = [&R](const char (&Tag)[5], TArray<FFormKey>& List)
+	{
+		const uint32 T = MakeTag(Tag);
+		for (int32 i = 0; i < R.Count(T); ++i)
+		{
+			uint32 Id = 0;
+			if (R.Read(T, 0, Id, i) && Id != 0) List.Add(R.ResolveFormId(Id));
+		}
+	};
+	Forms("RPRM", Out.Presets[0]);
+	Forms("RPRF", Out.Presets[1]);
+	Forms("AHCM", Out.HairColors[0]);
+	Forms("AHCF", Out.HairColors[1]);
 	// MNAM / FNAM are empty markers: the ANAM (skeleton) after each belongs to that sex, and after the NAM3 marker the
 	// MODL after each is that sex's behaviour project.
 	int32 Sex = -1;
@@ -196,6 +212,36 @@ bool CEData::DecodeHeadPart(const FRecordData& R, FHeadPartInfo& Out)
 		uint32 Id = 0;
 		if (R.Read(MakeTag("HNAM"), 0, Id, i) && Id != 0) Out.ExtraParts.Add(R.ResolveFormId(Id));
 	}
+	Out.ValidRaces = R.GetFormKey(MakeTag("RNAM"));
+	return true;
+}
+
+bool CEData::DecodeColor(const FRecordData& R, FColorInfo& Out)
+{
+	if (R.Type != MakeTag("CLFM")) return false;
+	Out = FColorInfo();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	R.Read(MakeTag("FNAM"), 0, Out.Flags);
+	uint8 Rgba[4] = { 255, 255, 255, 255 };
+	const TConstArrayView<uint8> C = R.Get(MakeTag("CNAM"));
+	if (C.Num() >= 4)
+	{
+		FMemory::Memcpy(Rgba, C.GetData(), 4);
+		FMemory::Memcpy(&Out.RemapIndex, C.GetData(), 4);
+	}
+	Out.Color = FColor(Rgba[0], Rgba[1], Rgba[2], 255);
+	return true;
+}
+
+bool CEData::DecodeFormList(const FRecordData& R, TArray<FFormKey>& Out)
+{
+	if (R.Type != MakeTag("FLST")) return false;
+	Out.Reset();
+	for (int32 i = 0; i < R.Count(MakeTag("LNAM")); ++i)
+	{
+		uint32 Id = 0;
+		if (R.Read(MakeTag("LNAM"), 0, Id, i) && Id != 0) Out.Add(R.ResolveFormId(Id));
+	}
 	return true;
 }
 
@@ -239,6 +285,7 @@ bool CEData::DecodeNpc(const FRecordData& R, FNpcInfo& Out)
 		if (R.Read(MakeTag("PKID"), 0, Id, i) && Id != 0) Out.Packages.Add(R.ResolveFormId(Id));
 	}
 	Out.DefaultPackageList = R.GetFormKey(MakeTag("DPLT"));
+	Out.HairColor = R.GetFormKey(MakeTag("HCLF"));
 	return true;
 }
 

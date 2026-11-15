@@ -54,6 +54,25 @@ struct CEDATA_API FRaceInfo
 	/** Race whose subgraphs this race uses (SRAC), and one whose subgraphs it adds to its own (SADD). */
 	FFormKey SubgraphTemplateRace, SubgraphAdditiveRace;
 	TArray<FRaceSubgraph> Subgraphs;
+	/** DATA flags: 0x1 playable (offered in character creation). */
+	uint32 Flags = 0;
+	bool IsPlayable() const { return (Flags & 0x1) != 0; }
+	/** Character creation, by sex (0 male, 1 female): preset faces (RPRM/RPRF, NPC_s) and hair colours (AHCM/AHCF, CLFM). */
+	TArray<FFormKey> Presets[2];
+	TArray<FFormKey> HairColors[2];
+	/** Default body shape by sex (thin, muscular, fat). */
+	FVector3f DefaultWeights[2] = { FVector3f(1.f / 3.f), FVector3f(1.f / 3.f) };
+};
+
+/** A colour form (CLFM): a colour, or for hair a position in the hair colour lookup (Remapping). */
+struct CEDATA_API FColorInfo
+{
+	FString EditorId;
+	FColor Color = FColor::White;
+	float RemapIndex = 0.f;
+	/** FNAM: 0x1 playable, 0x2 remapping index (RemapIndex is meaningful, not Color), 0x4 extended lookup. */
+	uint32 Flags = 0;
+	bool IsRemap() const { return (Flags & 0x2) != 0; }
 };
 
 struct CEDATA_API FArmorInfo
@@ -88,6 +107,11 @@ struct CEDATA_API FHeadPartInfo
 	uint8 Flags = 0;
 	/** Parts that come along with this one (HNAM): a hair's hairline, eyes' lashes. */
 	TArray<FFormKey> ExtraParts;
+	/** The races it's for (RNAM: a form list of RACE). */
+	FFormKey ValidRaces;
+	bool IsPlayable() const { return (Flags & 0x1) != 0; }
+	bool IsExtraPart() const { return (Flags & 0x8) != 0; }
+	bool ForSex(bool bFemale) const { return (Flags & (bFemale ? 0x4 : 0x2)) != 0; }
 };
 
 struct CEDATA_API FNpcInfo
@@ -103,6 +127,8 @@ struct CEDATA_API FNpcInfo
 	FVector3f Weights = FVector3f(1.f / 3.f, 1.f / 3.f, 1.f / 3.f);
 	/** Keywords (KWDA): animation archetypes and the like. */
 	TArray<FFormKey> Keywords;
+	/** Hair colour (HCLF, a CLFM). */
+	FFormKey HairColor;
 	/**
 	 * Templates: which parts come from a template (ACBS flags: 0x1 traits (race, sex, face, body), 0x40 model/animation,
 	 * 0x1000 keywords...), the default template (TPLT, an NPC_ or LVLN) and per-part ones (TPTA, indexed by flag bit).
@@ -219,6 +245,9 @@ namespace CEData
 	CEDATA_API bool DecodeArmor(const FRecordData& Record, FArmorInfo& Out);
 	CEDATA_API bool DecodeArmorAddon(const FRecordData& Record, FArmorAddonInfo& Out);
 	CEDATA_API bool DecodeHeadPart(const FRecordData& Record, FHeadPartInfo& Out);
+	CEDATA_API bool DecodeColor(const FRecordData& Record, FColorInfo& Out);
+	/** A form list (FLST): its entries (LNAM) in order. */
+	CEDATA_API bool DecodeFormList(const FRecordData& Record, TArray<FFormKey>& Out);
 	CEDATA_API bool DecodeNpc(const FRecordData& Record, FNpcInfo& Out);
 	CEDATA_API bool DecodeLeveledList(const FRecordData& Record, FLeveledList& Out);
 	CEDATA_API bool DecodeIdleMarker(const FRecordData& Record, FIdleMarkerInfo& Out);

@@ -37,7 +37,18 @@ public:
 	/** The idle trees (every IDLE read and ordered), built on first use. */
 	const class FCEIdleTree& GetIdleTree() const;
 
+	/**
+	 * A record's text field (FULL, DESC...): inline in a plain plugin, or looked up in a localized plugin's string
+	 * tables (read on first use; -CELanguage=, default en). Empty if there's none.
+	 */
+	FString GetText(const struct FRecordData& Record, uint32 Tag) const;
+	/** A form's display name (FULL), falling back to its editor id. */
+	FString GetDisplayName(const FFormKey& Form) const;
+
 private:
+	mutable FCriticalSection StringsLock;
+	/** Per plugin: its tables' strings (all three files merged; their ids don't overlap). */
+	mutable TMap<FName, TSharedPtr<TMap<uint32, FString>>> Strings;
 	mutable FCriticalSection IdleTreeLock;
 	mutable TSharedPtr<class FCEIdleTree> IdleTree;
 	FLoadOrder LoadOrder;

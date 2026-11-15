@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: MIT
+#include "CEWorld/CECharGen.h"
+#include "CEWorld/CEGameData.h"
+#include "CEData/ActorRecords.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RecordData.h"
+
+namespace
+{
+	void SortByName(TArray<FCECharGenOption>& Options)
+	{
+		Options.Sort([](const FCECharGenOption& A, const FCECharGenOption& B) { return A.Name < B.Name; });
+	}
+}
+
+FCECharGenOptions CEWorld::CharGenOptions(const FCEGameData& Data, const FFormKey& Race, bool bFemale)
+{
+	FCECharGenOptions Out;
+	const FFormDatabase& Db = Data.GetDatabase();
+	TArray<FFormKey> RaceForms, HeadPartForms;
+	Db.ForEachForm([&](const FFormKey& Form, const FFormDatabase::FLocation& Loc)
+	{
+		if (Loc.bDeleted) return;
+		if (Loc.Type == CEData::MakeTag("RACE")) RaceForms.Add(Form);
+		else if (Loc.Type == CEData::MakeTag("HDPT")) HeadPartForms.Add(Form);
+	});
+	FRecordData Record;
+	FString Error;
+	for (const FFormKey& Form : RaceForms)
+	{
+		FRaceInfo Info;
+		// Playable and with presets for this sex: races character creation was made for (many creature and
+		// variant races are flagged playable for other reasons).
+		if (Db.Read(Form, Record, Error) && CEData::DecodeRace(Record, Info) && Info.IsPlayable() && Info.Presets[bFemale ? 1 : 0].Num() > 0)
+		{
+			Out.Races.Add({ Form, Data.GetDisplayName(Form) });
+		}
+	}
+	// Races of the same name (a mod's copy of the game's): say whose.
+	for (FCECharGenOption& R : Out.Races)
+	{
+		if (Out.Races.FilterByPredicate([&](const FCECharGenOption& O) { return O.Name == R.Name; }).Num() > 1 && R.Form.Plugin != FName(TEXT("Fallout4.esm")))
+		{
+			R.Name += FString::Printf(TEXT(" (%s)"), *R.Form.Plugin.ToString());
+		}
+	}
+	SortByName(Out.Races);
+
+	FRaceInfo RaceInfo;
+	if (!Db.Read(Race, Record, Error) || !CEData::DecodeRace(Record, RaceInfo)) return Out;
+	const int32 Sex = bFemale ? 1 : 0;
+	for (const FFormKey& Preset : RaceInfo.Presets[Sex]) Out.Presets.Add({ Preset, Data.GetDisplayName(Preset) });
+	for (const FFormKey& Color : RaceInfo.HairColors[Sex]) Out.HairColors.Add({ Color, Data.GetDisplayName(Color) });
+
+	// Head parts: playable, a main part (extras come along with theirs), for this sex, and this race in their list.
+	TMap<FFormKey, bool> ListHasRace;
+	for (const FFormKey& Form : HeadPartForms)
+	{
+		FHeadPartInfo Part;
+		if (!Db.Read(Form, Record, Error) || !CEData::DecodeHeadPart(Record, Part)) continue;
+		if (!Part.IsPlayable() || Part.IsExtraPart() || !Part.ForSex(bFemale)) continue;
+		if (!Part.ValidRaces.IsNull())
+		{
+			bool* Known = ListHasRace.Find(Part.ValidRaces);
+			if (!Known)
+			{
+				TArray<FFormKey> Races;
+				FRecordData ListRecord;
+				const bool bHas = Db.Read(Part.ValidRaces, ListRecord, Error) && CEData::DecodeFormList(ListRecord, Races) && Races.Contains(Race);
+				Known = &ListHasRace.Add(Part.ValidRaces, bHas);
+			}
+			if (!*Known) continue;
+		}
+		const FString Name = Data.GetText(Record, CEData::MakeTag("FULL"));
+		Out.HeadParts[uint8(Part.Type)].Add({ Form, Name.IsEmpty() ? Part.EditorId : Name });
+	}
+	for (TArray<FCECharGenOption>& Parts : Out.HeadParts) SortByName(Parts);
+	return Out;
+}
+
+uint8 CEWorld::HeadPartType(const FCEGameData& Data, const FFormKey& Part)
+{
+	FRecordData Record;
+	FString Error;
+	FHeadPartInfo Info;
+	return Data.GetDatabase().Read(Part, Record, Error) && CEData::DecodeHeadPart(Record, Info) ? uint8(Info.Type) : 0xFF;
+}
+
+void CEWorld::SetHeadPart(const FCEGameData& Data, FCEAppearance& Appearance, uint8 Type, const FFormKey& Part)
+{
+	Appearance.HeadParts.RemoveAll([&](const FCEFormRef& Ref) { return HeadPartType(Data, Ref.ToKey()) == Type; });
+	if (!Part.IsNull()) Appearance.HeadParts.Add(FCEFormRef(Part));
+}
+
+FCEAppearance CEWorld::ApplyPreset(const FCEGameData& Data, const FCEAppearance& Current, const FFormKey& Preset)
+{
+	FCEAppearance Out = AppearanceOf(Data, Preset);
+	Out.Race = Current.Race;
+	Out.bFemale = Current.bFemale;
+	Out.Worn = Current.Worn;
+	FRecordData Record;
+	FString Error;
+	if (Data.GetDatabase().Read(Preset, Record, Error))
+	{
+		// The preset's hair colour (HCLF).
+		uint32 Id = 0;
+		if (Record.Read(CEData::MakeTag("HCLF"), 0, Id) && Id) Out.HairColor = FCEFormRef(Record.ResolveFormId(Id));
+	}
+	return Out;
+}

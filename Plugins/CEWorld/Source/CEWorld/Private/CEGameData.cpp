@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEGameData.h"
+#include "CEData/StringTable.h"
+#include "CEData/RecordData.h"
+#include "CEData/PluginHeader.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEIdleTree.h"
 #include "CEData/Mo2Instance.h"
@@ -112,4 +115,51 @@ const FCEIdleTree& FCEGameData::GetIdleTree() const
 		IdleTree = Tree;
 	}
 	return *IdleTree;
+}
+
+FString FCEGameData::GetText(const FRecordData& Record, uint32 Tag) const
+{
+	const TConstArrayView<uint8> Field = Record.Get(Tag);
+	if (Field.IsEmpty()) return FString();
+	const FLoadOrder::FEntry* Plugin = LoadOrder.Find(Record.Plugin);
+	if (!Plugin || !Plugin->Header.IsLocalized() || Field.Num() != 4) return Record.GetString(Tag);
+	uint32 Id = 0;
+	FMemory::Memcpy(&Id, Field.GetData(), 4);
+	if (Id == 0) return FString();
+	TSharedPtr<TMap<uint32, FString>> Table;
+	{
+		FScopeLock Lock(&StringsLock);
+		if (const TSharedPtr<TMap<uint32, FString>>* Found = Strings.Find(Record.Plugin))
+		{
+			Table = *Found;
+		}
+		else
+		{
+			Table = MakeShared<TMap<uint32, FString>>();
+			FString Language = TEXT("en");
+			FParse::Value(FCommandLine::Get(), TEXT("CELanguage="), Language);
+			const TArray<FString> Paths = CEData::StringTablePaths(Record.Plugin.ToString(), Language);
+			for (int32 i = 0; i < Paths.Num(); ++i)
+			{
+				TArray64<uint8> Bytes;
+				FString Error;
+				if (!Vfs.ReadFile(Paths[i], Bytes, Error)) continue;
+				if (!CEData::ParseStringTable(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), i > 0, *Table, Error))
+				{
+					UE_LOG(LogCEWorld, Warning, TEXT("Strings %s: %s"), *Paths[i], *Error);
+				}
+			}
+			Strings.Add(Record.Plugin, Table);
+		}
+	}
+	return Table->FindRef(Id);
+}
+
+FString FCEGameData::GetDisplayName(const FFormKey& Form) const
+{
+	FRecordData Record;
+	FString Error;
+	if (Form.IsNull() || !Database.Read(Form, Record, Error)) return FString();
+	const FString Name = GetText(Record, CEData::MakeTag("FULL"));
+	return Name.IsEmpty() ? Record.GetString(CEData::MakeTag("EDID")) : Name;
 }

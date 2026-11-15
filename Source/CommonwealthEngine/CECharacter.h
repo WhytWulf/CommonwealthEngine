@@ -59,6 +59,15 @@ public:
 	/** The owning player's choice (character creation): the server checks it and applies it. */
 	UFUNCTION(Server, Reliable)
 	void ServerSetAppearance(const FCEAppearance& NewAppearance);
+	/** True once the body for the current appearance is built (on this machine). */
+	bool HasBody() const { return !bBodyDirty && BodyParts.Num() > 0; }
+
+	/**
+	 * Character creation's view (this machine only): the camera faces the character, on its face or whole body,
+	 * turned Yaw degrees round it, with its own head shown and a light on it.
+	 */
+	void SetPortrait(bool bOn, bool bFace = true, float Yaw = 0.f);
+	bool IsPortrait() const { return bPortrait; }
 
 	/**
 	 * Server: plays an idle (IDLE editor ID) on this character, as the game's PlayIdle: its event goes to the behaviour
@@ -274,6 +283,13 @@ private:
 	/** First-person camera: the head's position in the actor's frame, smoothed (see CalcCamera). */
 	FVector SmoothedHead = FVector::ZeroVector;
 	bool bHeadTracked = false;
+	bool bPortrait = false;
+	bool bPortraitFace = true;
+	float PortraitYaw = 0.f;
+	/** Smoothed: the camera glides between face and body. */
+	float PortraitBlend = 1.f;
+	UPROPERTY(Transient)
+	TObjectPtr<class UPointLightComponent> PortraitLight;
 	/** Which of 8 directions (0 forward, 2 right, 4 back, 6 left) the body's walk/run clip is for. */
 	int32 MoveSector = 0;
 	/** The skeleton the body was built on (its animations' skeleton). */

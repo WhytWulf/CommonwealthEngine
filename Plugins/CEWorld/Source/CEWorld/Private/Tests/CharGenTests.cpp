@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: MIT
+#include "CoreMinimal.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "CEWorld/CECharGen.h"
+#include "CEWorld/CEGameData.h"
+#include "Misc/AutomationTest.h"
+
+/** Character creation's choices from the real load order: races, presets, head parts, hair colours, localized names. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCECharGenRealTest, "CommonwealthEngine.World.CharGenReal",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FCECharGenRealTest::RunTest(const FString&)
+{
+	const FCEGameData::FSource Source = FCEGameData::FSource::FromCommandLineOrTestData();
+	if (!Source.IsSet())
+	{
+		AddInfo(TEXT("No game data configured - skipped"));
+		return true;
+	}
+	FString Error;
+	const TSharedPtr<FCEGameData> Data = FCEGameData::Load(Source, Error);
+	if (!TestTrue(Error, Data.IsValid())) return false;
+	const FFormKey Human(FName(TEXT("Fallout4.esm")), 0x013746);
+	TestEqual(TEXT("a localized name"), Data->GetDisplayName(Human), FString(TEXT("Human")));
+	for (const bool bFemale : { false, true })
+	{
+		const FCECharGenOptions Options = CEWorld::CharGenOptions(*Data, Human, bFemale);
+		FString Races;
+		for (const FCECharGenOption& R : Options.Races) Races += R.Name + TEXT(", ");
+		AddInfo(FString::Printf(TEXT("%s: races %s; %d presets, %d hair, %d facial hair, %d eyes, %d brows, %d scars, %d hair colours"),
+			bFemale ? TEXT("female") : TEXT("male"), *Races, Options.Presets.Num(), Options.HeadParts[3].Num(), Options.HeadParts[4].Num(),
+			Options.HeadParts[2].Num(), Options.HeadParts[6].Num(), Options.HeadParts[5].Num(), Options.HairColors.Num()));
+		TestTrue(TEXT("Human is playable"), Options.Races.ContainsByPredicate([&](const FCECharGenOption& O) { return O.Form == Human; }));
+		TestTrue(TEXT("presets"), Options.Presets.Num() >= 10);
+		TestTrue(TEXT("hairstyles"), Options.HeadParts[3].Num() >= 20);
+		TestTrue(TEXT("eyes"), Options.HeadParts[2].Num() >= 2);
+		TestEqual(TEXT("hair colours"), Options.HairColors.Num(), 32);
+		TestFalse(TEXT("hair colours have names"), Options.HairColors.ContainsByPredicate([](const FCECharGenOption& O) { return O.Name.IsEmpty(); }));
+		if (bFemale) TestEqual(TEXT("no beards for women"), Options.HeadParts[4].Num(), 0);
+		else TestTrue(TEXT("beards"), Options.HeadParts[4].Num() > 5);
+		if (Options.Presets.Num())
+		{
+			FCEAppearance Start;
+			Start.Race = FCEFormRef(Human);
+			Start.bFemale = bFemale;
+			const FCEAppearance Preset = CEWorld::ApplyPreset(*Data, Start, Options.Presets[0].Form);
+			TestTrue(TEXT("a preset has a face"), Preset.HeadParts.Num() > 0);
+			TestEqual(TEXT("keeps the sex"), Preset.bFemale, bFemale);
+			if (Options.HeadParts[3].Num())
+			{
+				FCEAppearance Changed = Preset;
+				CEWorld::SetHeadPart(*Data, Changed, 3, Options.HeadParts[3].Last().Form);
+				const int32 Hairs = Changed.HeadParts.FilterByPredicate([&](const FCEFormRef& P) { return CEWorld::HeadPartType(*Data, P.ToKey()) == 3; }).Num();
+				TestEqual(TEXT("one hairstyle at a time"), Hairs, 1);
+				TestTrue(TEXT("the new one"), Changed.HeadParts.Contains(FCEFormRef(Options.HeadParts[3].Last().Form)));
+			}
+		}
+	}
+	return true;
+}
+
+#endif

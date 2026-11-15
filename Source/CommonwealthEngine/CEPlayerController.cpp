@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
 #include "CELoadingScreen.h"
+#include "CEFrontEnd.h"
+#include "CEWorld/CEExteriorActor.h"
 #include "EngineUtils.h"
 #include "Engine/GameViewportClient.h"
 #include "GameFramework/InputSettings.h"
@@ -74,17 +76,42 @@ namespace
 
 		virtual const TCHAR* GetDebugName() const override { return TEXT("CEConsoleKey"); }
 	};
+
+	/** Esc opens and closes the menus, whatever has keyboard focus (the menus themselves take it). */
+	class FMenuKeyProcessor : public IInputProcessor
+	{
+	public:
+		explicit FMenuKeyProcessor(ACEPlayerController* InOwner) : Owner(InOwner) {}
+		virtual void Tick(const float, FSlateApplication&, TSharedRef<ICursor>) override {}
+		virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
+		{
+			if (Event.GetKey() != EKeys::Escape || Event.IsRepeat() || !Owner.IsValid()) return false;
+			const UConsole* Console = GEngine && GEngine->GameViewport ? GEngine->GameViewport->ViewportConsole.Get() : nullptr;
+			if (Console && Console->ConsoleActive()) return false;
+			Owner->ToggleMenu();
+			return true;
+		}
+		virtual const TCHAR* GetDebugName() const override { return TEXT("CEMenuKey"); }
+	private:
+		TWeakObjectPtr<ACEPlayerController> Owner;
+	};
+
+	TAutoConsoleVariable<FString> CVarNewGameCell(TEXT("ce.NewGameCell"), TEXT("Vault111Cryo"),
+		TEXT("Where New starts: a cell's editor ID (or Plugin.esm:ID); exterior cells go outside."));
 }
 
 ACEPlayerController::~ACEPlayerController() = default;
 
 void ACEPlayerController::EndPlay(const EEndPlayReason::Type Reason)
 {
-	if (ConsoleKey && FSlateApplication::IsInitialized())
+	if (FSlateApplication::IsInitialized())
 	{
-		FSlateApplication::Get().UnregisterInputPreProcessor(ConsoleKey);
+		if (ConsoleKey) FSlateApplication::Get().UnregisterInputPreProcessor(ConsoleKey);
+		if (MenuKey) FSlateApplication::Get().UnregisterInputPreProcessor(MenuKey);
 	}
 	ConsoleKey.Reset();
+	MenuKey.Reset();
+	FrontEnd.Reset();
 	Super::EndPlay(Reason);
 }
 
@@ -102,6 +129,22 @@ void ACEPlayerController::BeginPlay()
 	{
 		ConsoleKey = MakeShared<FConsoleKeyProcessor>();
 		FSlateApplication::Get().RegisterInputPreProcessor(ConsoleKey);
+		MenuKey = MakeShared<FMenuKeyProcessor>(this);
+		FSlateApplication::Get().RegisterInputPreProcessor(MenuKey);
+	}
+	FrontEnd = MakeUnique<FCEFrontEnd>(this);
+	// Started without a cell: the main menu (the game data loads behind it). A player joining someone's game makes
+	// their character once they're in. Scripted runs (tests) skip both.
+	const bool bScripted = !NetTest.IsEmpty() || FParse::Param(FCommandLine::Get(), TEXT("CENoMenu"));
+	const bool bStartCell = FCommandLine::Get() && (FCString::Stristr(FCommandLine::Get(), TEXT("-CECell=")) || FCString::Stristr(FCommandLine::Get(), TEXT("-CEWorldSpace=")));
+	if (!bScripted && GetNetMode() == NM_Client)
+	{
+		bCharGenWhenReady = true;
+		CharGenRequested = FPlatformTime::Seconds();
+	}
+	else if (!bScripted && !bStartCell)
+	{
+		FrontEnd->Show(FCEFrontEnd::EScreen::MainMenu);
 	}
 
 	const FString Name = CENet::PlayerNameFromCommandLine(HasAuthority() ? TEXT("Host") : TEXT("Player"));
@@ -138,6 +181,38 @@ void ACEPlayerController::BeginPlay()
 		}
 	};
 	SimClient->Start();
+}
+
+void ACEPlayerController::NewGame()
+{
+	if (FrontEnd) FrontEnd->Hide();
+	bCharGenWhenReady = true;
+	CharGenRequested = FPlatformTime::Seconds();
+	ServerNewGame();
+}
+
+void ACEPlayerController::ServerNewGame_Implementation()
+{
+	if (ACEGameMode* GameMode = GetWorld()->GetAuthGameMode<ACEGameMode>())
+	{
+		GameMode->NewGame(CVarNewGameCell.GetValueOnGameThread());
+	}
+}
+
+void ACEPlayerController::showracemenu()
+{
+	if (FrontEnd) FrontEnd->Show(FCEFrontEnd::EScreen::CharGen);
+}
+
+void ACEPlayerController::ToggleMenu()
+{
+	if (!FrontEnd) return;
+	switch (FrontEnd->GetScreen())
+	{
+	case FCEFrontEnd::EScreen::None: FrontEnd->Show(FCEFrontEnd::EScreen::Pause); break;
+	case FCEFrontEnd::EScreen::MainMenu: break; // nowhere to go back to
+	default: FrontEnd->Hide(); break;
+	}
 }
 
 void ACEPlayerController::gamehour(float Hour) { ServerSkyCommand(TEXT("gamehour"), FString::SanitizeFloat(Hour)); }
@@ -337,6 +412,20 @@ void ACEPlayerController::Tick(float DeltaSeconds)
 		FRotator Unused;
 		GetPlayerViewPoint(Eyes, Unused);
 		LoadingScreen->Tick(GetWorld(), GetPawn() ? GetPawn()->GetActorLocation() : Eyes, DeltaSeconds);
+		if (FrontEnd)
+		{
+			// Character creation after New / joining: once a cell is in, the loading screen gone and the body built.
+			const ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+			bool bArea = false;
+			for (TActorIterator<ACECellActor> It(GetWorld()); It && !bArea; ++It) bArea = true;
+			for (TActorIterator<ACEExteriorActor> It(GetWorld()); It && !bArea; ++It) bArea = true;
+			if (bCharGenWhenReady && bArea && Body && Body->HasBody() && !LoadingScreen->IsVisible() && FPlatformTime::Seconds() - CharGenRequested > 1.0)
+			{
+				bCharGenWhenReady = false;
+				FrontEnd->Show(FCEFrontEnd::EScreen::CharGen);
+			}
+			FrontEnd->Tick(DeltaSeconds);
+		}
 	}
 	if (SimClient && !NetTest.IsEmpty())
 	{
