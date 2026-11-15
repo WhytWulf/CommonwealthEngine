@@ -103,6 +103,8 @@ namespace
 	TAutoConsoleVariable<float> CVarWindFlutter(TEXT("ce.Wind.Flutter"), 2.5f, TEXT("Leaf flutter, cm at full wind. Applies to newly loaded meshes."));
 	TAutoConsoleVariable<bool> CVarFoliageNotSolid(TEXT("ce.FoliageNotSolid"), true,
 		TEXT("Alpha-tested grass, plant, vine and leaf shapes inside otherwise solid meshes get no collision (the game's Havok shapes leave them out)."));
+	TAutoConsoleVariable<bool> CVarHavokStatic(TEXT("ce.Collision.HavokStatic"), true,
+		TEXT("Static meshes whose Havok shapes are all convex pieces collide as those (as in the game) rather than as their drawn triangles."));
 	TAutoConsoleVariable<bool> CVarLogCollision(TEXT("ce.LogCollision"), false,
 		TEXT("Logs each mesh's Havok collision layers and whether it's solid to the player."));
 	TAutoConsoleVariable<bool> CVarEffects(TEXT("ce.Effects"), true,
@@ -1248,9 +1250,29 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			const FHavokBody* PhysicsBody = G.Part == INDEX_NONE ? nullptr : M.Nif.Physics.Bodies.FindByPredicate(
 				[&G](const FHavokBody& B) { return B.bDynamic && B.Part == G.Part && B.Convexes.Num() > 0; });
 			const FHavokBody* FreeBody = G.Part == INDEX_NONE && M.Nif.Parts.Num() == 0 && CVarCollision.GetValueOnGameThread() ? FreeBodyOf(M.Nif) : nullptr;
+			// A static mesh whose Havok is all convex pieces: those, as the game collides (and built its navmeshes round),
+			// not the drawn triangles (leaves, overhangs, decorative detail).
+			FHavokBody StaticShape;
+			bool bStaticShape = false;
+			if (G.Part == INDEX_NONE && M.Nif.Parts.Num() == 0 && !FreeBody && bCollision && CVarHavokStatic.GetValueOnGameThread() && M.Nif.Physics.Bodies.Num() > 0)
+			{
+				bStaticShape = true;
+				for (const FHavokBody& B : M.Nif.Physics.Bodies)
+				{
+					if (B.bDynamic || !B.bShapeComplete || B.Part != INDEX_NONE) { bStaticShape = false; break; }
+					if (!FNifMesh::IsLayerPassable(B.Layer)) StaticShape.Convexes.Append(B.Convexes);
+				}
+				bStaticShape &= StaticShape.Convexes.Num() > 0;
+			}
 			if (PhysicsBody)
 			{
 				BuildBodyCollision(*Mesh, *PhysicsBody);
+			}
+			else if (bStaticShape)
+			{
+				BuildBodyCollision(*Mesh, StaticShape);
+				++Stats.HavokShapeMeshes;
+				if (CVarLogCollision.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Collision %s: Havok convex shape (%d pieces)"), *M.Path, StaticShape.Convexes.Num());
 			}
 			else if (FreeBody)
 			{

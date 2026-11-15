@@ -5,7 +5,7 @@
 
 namespace
 {
-	struct FReader
+	struct FNavReader
 	{
 		TConstArrayView<uint8> Data;
 		int32 At = 0;
@@ -34,7 +34,7 @@ bool CEData::DecodeNavmesh(const FRecordData& R, FNavmesh& Out, FString* OutErro
 	if (R.Type != MakeTag("NAVM")) return Fail(TEXT("not a NAVM"));
 	Out = FNavmesh();
 	Out.Form = R.Form;
-	FReader In{ R.Get(MakeTag("NVNM")) };
+	FNavReader In{ R.Get(MakeTag("NVNM")) };
 	if (In.Data.IsEmpty()) return Fail(TEXT("no NVNM"));
 	const uint32 Version = In.Get<uint32>();
 	if (Version != 15) return Fail(TEXT("not version 15"));

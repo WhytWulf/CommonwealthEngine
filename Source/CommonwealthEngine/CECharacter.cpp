@@ -1434,7 +1434,17 @@ bool ACECharacter::FindNavPath(const FVector& FromFeet, const FVector& ToFeet, T
 	return false;
 }
 
-bool ACECharacter::HandleDoorsAhead(const FVector& Feet, double Now)
+void ACECharacter::IgnoreDoorParts(const TArray<UPrimitiveComponent*>& Parts, bool bIgnore)
+{
+	for (UPrimitiveComponent* Part : Parts)
+	{
+		GetCapsuleComponent()->IgnoreComponentWhenMoving(Part, bIgnore);
+		if (bIgnore) DoorPartsIgnored.AddUnique(Part);
+		else DoorPartsIgnored.Remove(Part);
+	}
+}
+
+bool ACECharacter::HandleDoorsAhead(const FVector& Feet, double Now, bool bAhead)
 {
 	const double Radius = GetCapsuleComponent()->GetScaledCapsuleRadius();
 	const FVector Chest = Feet + FVector(0.0, 0.0, 100.0);
@@ -1453,13 +1463,14 @@ bool ACECharacter::HandleDoorsAhead(const FVector& Feet, double Now)
 				for (TActorIterator<APawn> P(GetWorld()); P && !bOccupied; ++P) bOccupied = D.Value.ExpandBy(120.0).IsInside(P->GetActorLocation());
 			}
 			if (!bOccupied) It->SetDoorOpen(SandboxOpenedDoors[i], false, true);
+			IgnoreDoorParts(It->GetAnimatedComponents(SandboxOpenedDoors[i]), false);
 			SandboxOpenedDoors.RemoveAt(i);
 		}
-		// Ahead: the route's next 2.5 m crossing a closed door.
-		for (const TPair<FFormKey, FBox>& Door : It->FindDoorsNear(Feet, 250.0))
+		// Ahead: the route's next 2.5 m crossing a door.
+		if (bAhead) for (const TPair<FFormKey, FBox>& Door : It->FindDoorsNear(Feet, 250.0))
 		{
 			const TOptional<bool> Open = It->IsDoorOpen(Door.Key);
-			if (!Open.IsSet() || *Open) continue;
+			if (!Open.IsSet() || SandboxOpenedDoors.Contains(Door.Key)) continue;
 			const FBox Box = Door.Value.ExpandBy(Radius);
 			FVector From = Chest;
 			double Left = 250.0;
@@ -1474,10 +1485,12 @@ bool ACECharacter::HandleDoorsAhead(const FVector& Feet, double Now)
 				From = To;
 			}
 			if (!bCrosses) continue;
-			if (It->SetDoorOpen(Door.Key, true, true))
+			// Through it (opening it if it's shut), passing its leaf wherever it swings.
+			if (*Open || It->SetDoorOpen(Door.Key, true, true))
 			{
 				SandboxOpenedDoors.AddUnique(Door.Key);
-				SandboxDoorWaitUntil = Now + 0.8;
+				IgnoreDoorParts(It->GetAnimatedComponents(Door.Key), true);
+				if (!*Open) SandboxDoorWaitUntil = Now + 0.8;
 				if (CVarSandboxLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: opens door %s"), *ActorReference.ToKey().ToString(), *Door.Key.ToString());
 			}
 		}
@@ -1549,6 +1562,30 @@ bool ACECharacter::PickSandboxTarget()
 	return false;
 }
 
+bool ACECharacter::RequestStepAside(const FVector& Walker, const FVector& Direction)
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (!IsNpc() || Sandbox != ESandbox::Waiting || IsUsingFurniture() || Now < StepAsideUntil || GetCharacterMovement()->IsFalling()) return false;
+	const FVector Dir = Direction.GetSafeNormal2D();
+	FVector Side(-Dir.Y, Dir.X, 0.0);
+	if (((GetActorLocation() - Walker) | Side) < 0.0) Side = -Side; // the side of their line it's already on
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEStepAside), false, this);
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(GetCapsuleComponent()->GetScaledCapsuleRadius(), GetCapsuleComponent()->GetScaledCapsuleHalfHeight() - 25.f);
+	const FVector Body = GetActorLocation() + FVector(0.0, 0.0, 20.0);
+	// Off their line, a little ahead of them; failing that the other side; failing that on ahead of them.
+	for (const FVector& Way : { Side * 90.0 + Dir * 30.0, -Side * 90.0 + Dir * 30.0, Dir * 160.0 })
+	{
+		FHitResult Hit;
+		if (GetWorld()->SweepSingleByChannel(Hit, Body, Body + Way, FQuat::Identity, ECC_Pawn, Shape, Params)) continue;
+		StepAsideTo = GetActorLocation() + Way;
+		StepAsideUntil = Now + 4.0;
+		SandboxUntil = FMath::Max(SandboxUntil, Now + 6.0);
+		if (CVarSandboxLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: steps aside"), *ActorReference.ToKey().ToString());
+		return true;
+	}
+	return false;
+}
+
 void ACECharacter::TickSandbox(float DeltaSeconds)
 {
 	const double Now = GetWorld()->GetTimeSeconds();
@@ -1567,9 +1604,21 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 		SandboxTarget = FFormKey();
 		SandboxUntil = Now + SandboxRandom.FRandRange(MinWait, MaxWait);
 	};
+	if (Sandbox != ESandbox::Walking && SandboxOpenedDoors.Num())
+	{
+		HandleDoorsAhead(GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight()), Now, false);
+	}
 	switch (Sandbox)
 	{
 	case ESandbox::Waiting:
+		if (Now < StepAsideUntil)
+		{
+			FVector ToGo = StepAsideTo - GetActorLocation();
+			ToGo.Z = 0.0;
+			if (ToGo.Size() > 15.0) AddMovementInput(ToGo.GetSafeNormal(), 0.28f);
+			else StepAsideUntil = FMath::Min(StepAsideUntil, Now + 1.5); // there: hold a moment while they pass
+			return;
+		}
 		if (!CVarSandbox.GetValueOnGameThread() || Now < SandboxUntil || !Behavior || GetCharacterMovement()->IsFalling()) return;
 		if (!PickSandboxTarget())
 		{
@@ -1594,6 +1643,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			const float HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
 			const FVector Next = SandboxPath[SandboxPathIndex + 1] + FVector(0.0, 0.0, HalfHeight + 20.0);
 			FCollisionQueryParams Params(SCENE_QUERY_STAT(CESandboxShortcut), false, this);
+				for (const TWeakObjectPtr<UPrimitiveComponent>& Part : DoorPartsIgnored) if (Part.IsValid()) Params.AddIgnoredComponent(Part.Get());
 			FCollisionObjectQueryParams Objects;
 			Objects.AddObjectTypesToQuery(ECC_WorldStatic);
 			Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
@@ -1675,6 +1725,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 				// ahead; if something solid is there, the smallest turn either side that's clear. Other people: avoidance.
 				const double Look = FMath::Min(80.0, (bLastLeg ? Distance : FVector::Dist2D(Feet, Corner)) + 20.0);
 				FCollisionQueryParams Params(SCENE_QUERY_STAT(CESandboxSteer), false, this);
+				for (const TWeakObjectPtr<UPrimitiveComponent>& Part : DoorPartsIgnored) if (Part.IsValid()) Params.AddIgnoredComponent(Part.Get());
 				FCollisionObjectQueryParams Objects;
 				Objects.AddObjectTypesToQuery(ECC_WorldStatic);
 				Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
@@ -1682,13 +1733,20 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 				const FCollisionShape Shape = FCollisionShape::MakeCapsule(GetCapsuleComponent()->GetScaledCapsuleRadius() * 0.9f,
 					GetCapsuleComponent()->GetScaledCapsuleHalfHeight() - 25.f);
 				const FVector Body = GetActorLocation() + FVector(0.0, 0.0, 20.0);
+				FHitResult Hit;
 				auto Clear = [&](const FVector& D)
 				{
-					FHitResult Hit;
 					return !GetWorld()->SweepSingleByObjectType(Hit, Body, Body + D * Look, FQuat::Identity, Objects, Shape, Params);
 				};
 				if (!Clear(Dir))
 				{
+					// Someone standing in the way: ask them to make room (and keep trying to get round meanwhile).
+					ACECharacter* Other = Cast<ACECharacter>(Hit.GetActor());
+					if (Other && Now - StepAsideAskedAt > 1.5 && Other->RequestStepAside(GetActorLocation(), Dir))
+					{
+						StepAsideAskedAt = Now;
+						SandboxProgressTime = Now;
+					}
 					for (const float Angle : { 20.f, -20.f, 40.f, -40.f, 60.f, -60.f, 80.f, -80.f, 110.f, -110.f, 145.f, -145.f, 180.f })
 					{
 						const FVector Try = Dir.RotateAngleAxis(SandboxSteerSide * Angle, FVector::UpVector);

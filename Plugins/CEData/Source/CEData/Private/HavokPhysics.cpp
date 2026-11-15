@@ -14,11 +14,12 @@ namespace
 		OutPivot = P.Vector(Offset + 48) * CEData::HavokToGame;
 	}
 
-	void ReadShape(const FPackfile& P, int32 Shape, const FTransform3f& Frame, TArray<FHavokConvex>& Out, int32 Depth = 0)
+	void ReadShape(const FPackfile& P, int32 Shape, const FTransform3f& Frame, TArray<FHavokConvex>& Out, bool& bComplete, int32 Depth = 0)
 	{
 		const FString& Class = P.Class(Shape);
 		if (Shape == INDEX_NONE || Depth > 4)
 		{
+			bComplete = false;
 			return;
 		}
 		if (Class == TEXT("hknpDynamicCompoundShape") || Class == TEXT("hknpStaticCompoundShape"))
@@ -38,14 +39,16 @@ namespace
 				const FVector3f Scale = P.Vector(I + 64);
 				FTransform3f Local(FQuat4f(M.GetMatrixWithoutScale()).GetNormalized(), P.Vector(I + 48) * CEData::HavokToGame,
 					Scale.IsNearlyZero() ? FVector3f::OneVector : Scale);
-				ReadShape(P, P.Pointer(I + 80), Local * Frame, Out, Depth + 1);
+				ReadShape(P, P.Pointer(I + 80), Local * Frame, Out, bComplete, Depth + 1);
 			}
 			return;
 		}
 		if (!Class.StartsWith(TEXT("hknp")) || !(Class.Contains(TEXT("Convex")) || Class == TEXT("hknpSphereShape") || Class == TEXT("hknpCapsuleShape")))
 		{
+			bComplete = false; // a compressed mesh, height field, ...: not read
 			return;
 		}
+		if (Class.Contains(TEXT("Scaled"))) bComplete = false; // a wrapper read as a convex: not trusted
 		// hknpShape: ... convex radius at 0x14. hknpConvexShape: vertices as a relative array at 0x30 (count, offset
 		// from the array itself); each vertex is a vector whose w lane holds its index.
 		FHavokConvex Convex;
@@ -181,7 +184,7 @@ bool CEData::ReadHavokPhysics(TConstArrayView<uint8> Packfile, FHavokPhysics& Ou
 				Body.AngularDamping = P.Get<float>(Properties + Props * 64 + 0x1c);
 			}
 		}
-		ReadShape(P, P.Pointer(I), FTransform3f::Identity, Body.Convexes);
+		ReadShape(P, P.Pointer(I), FTransform3f::Identity, Body.Convexes, Body.bShapeComplete);
 	}
 	for (int32 c = 0; c < NumConstraints && Constraints != INDEX_NONE; ++c)
 	{

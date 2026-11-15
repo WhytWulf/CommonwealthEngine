@@ -52,6 +52,8 @@ struct CEWORLD_API FCEAssetLoadStats
 	int32 EmissiveMaterials = 0;
 	/** Meshes given collision (cooked from their solid surfaces). */
 	int32 CollisionMeshes = 0;
+	/** Static meshes colliding as their Havok convex shapes. */
+	int32 HavokShapeMeshes = 0;
 	double CollisionSeconds = 0;
 	int32 MaterialFilesMissing = 0;
 	int32 Textures = 0;

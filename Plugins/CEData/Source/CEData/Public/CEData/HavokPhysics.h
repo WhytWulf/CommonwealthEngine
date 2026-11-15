@@ -29,6 +29,8 @@ struct CEDATA_API FHavokBody
 	FQuat4f Rotation = FQuat4f::Identity;
 	/** Shape pieces in the body's frame; ReadNif re-expresses them in the body's part frame (see Part). */
 	TArray<FHavokConvex> Convexes;
+	/** Every shape in the body was read (only convex pieces, spheres, capsules and compounds of them): Convexes is all of it. */
+	bool bShapeComplete = true;
 	/** Filled in by ReadNif: the node the body moves (via its bhkNPCollisionObject) and that node's moving part. */
 	FString Node;
 	int32 Part = INDEX_NONE;

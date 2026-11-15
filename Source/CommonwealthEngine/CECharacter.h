@@ -119,11 +119,18 @@ private:
 	/** A route over the loaded cells' navmeshes (feet to feet); false if none have one that connects them. */
 	bool FindNavPath(const FVector& FromFeet, const FVector& ToFeet, TArray<FVector>& OutPath) const;
 	/** Opens closed doors the route ahead goes through (true while one is still swinging open: wait); closes ones left behind. */
-	bool HandleDoorsAhead(const FVector& Feet, double Now);
+	bool HandleDoorsAhead(const FVector& Feet, double Now, bool bAhead = true);
 	/** Doors it opened, to close once well past them. */
 	TArray<FFormKey> SandboxOpenedDoors;
 	double SandboxDoorWaitUntil = 0.0;
+	/** The moving pieces of doors it's walking through: its capsule and steering pass them (as the game's actors do). */
+	TArray<TWeakObjectPtr<UPrimitiveComponent>> DoorPartsIgnored;
+	void IgnoreDoorParts(const TArray<UPrimitiveComponent*>& Parts, bool bIgnore);
 	double SandboxShortcutCheck = 0.0;
+	/** Stepping aside for someone: where to, until when; and when it last asked someone else to. */
+	FVector StepAsideTo = FVector::ZeroVector;
+	double StepAsideUntil = 0.0;
+	double StepAsideAskedAt = -10.0;
 	/** Which way it tries first when steering round something (set per character, so two don't mirror each other). */
 	float SandboxSteerSide = 1.f;
 	/** Targets it couldn't reach, and when it may try them again. */
@@ -136,6 +143,11 @@ private:
 public:
 	/** The reference this NPC is using or heading for (others leave it be); null if none. */
 	const FFormKey& GetSandboxTarget() const { return SandboxTarget; }
+	/**
+	 * Someone walking (Walker, heading Direction) is blocked by this NPC: if it's only standing about, it steps off
+	 * their line (to the side it's already on) and lets them by. False if it's busy (walking, seated, the player).
+	 */
+	bool RequestStepAside(const FVector& Walker, const FVector& Direction);
 private:
 
 	/** NPCs: the actor base (NPC_ or LVLN) and placed reference; null for players. */
