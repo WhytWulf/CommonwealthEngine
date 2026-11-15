@@ -101,6 +101,38 @@ struct CEDATA_API FNpcInfo
 	FFormKey DefaultOutfit;
 	/** Body shape (MWGT): thin, muscular, fat (they add up to 1). */
 	FVector3f Weights = FVector3f(1.f / 3.f, 1.f / 3.f, 1.f / 3.f);
+	/** Keywords (KWDA): animation archetypes and the like. */
+	TArray<FFormKey> Keywords;
+	/**
+	 * Templates: which parts come from a template (ACBS flags: 0x1 traits (race, sex, face, body), 0x40 model/animation,
+	 * 0x1000 keywords...), the default template (TPLT, an NPC_ or LVLN) and per-part ones (TPTA, indexed by flag bit).
+	 */
+	uint16 TemplateFlags = 0;
+	FFormKey DefaultTemplate;
+	TArray<FFormKey> TemplateActors;
+
+	enum : uint16 { UseTraits = 0x1, UseModelAnimation = 0x40, UseInventory = 0x100, UseKeywords = 0x1000 };
+	/** The template for a part (one of the Use flags): its own entry in TPTA, else the default template; null if not templated. */
+	FFormKey TemplateFor(uint16 Flag) const
+	{
+		if (!(TemplateFlags & Flag)) return FFormKey();
+		const int32 Bit = FMath::CountTrailingZeros(uint32(Flag));
+		return TemplateActors.IsValidIndex(Bit) && !TemplateActors[Bit].IsNull() ? TemplateActors[Bit] : DefaultTemplate;
+	}
+};
+
+/** A leveled list (LVLN, LVLI): its entries' forms with their levels, in order. */
+struct CEDATA_API FLeveledList
+{
+	struct FEntry
+	{
+		uint16 Level = 1;
+		FFormKey Form;
+		uint16 Count = 1;
+	};
+	TArray<FEntry> Entries;
+	/** LVLF: 0x1 all levels, 0x2 each, 0x4 use all. */
+	uint8 Flags = 0;
 };
 
 /**
@@ -169,4 +201,7 @@ namespace CEData
 	CEDATA_API bool DecodeArmorAddon(const FRecordData& Record, FArmorAddonInfo& Out);
 	CEDATA_API bool DecodeHeadPart(const FRecordData& Record, FHeadPartInfo& Out);
 	CEDATA_API bool DecodeNpc(const FRecordData& Record, FNpcInfo& Out);
+	CEDATA_API bool DecodeLeveledList(const FRecordData& Record, FLeveledList& Out);
+	/** An outfit (OTFT): its items (INAM: armour or leveled item lists). */
+	CEDATA_API bool DecodeOutfit(const FRecordData& Record, TArray<FFormKey>& OutItems);
 }

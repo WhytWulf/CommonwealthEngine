@@ -52,6 +52,10 @@ public:
 	FString CenterOnWorld(const FString& WorldName, int32 X, int32 Y);
 
 private:
+	/** Server: characters for the loaded cells' placed actors (spawned as cells load, removed as they unload). */
+	void TickActors();
+	TMap<FFormKey, TWeakObjectPtr<class ACECharacter>> PlacedCharacters;
+	double NextActorSync = 0.0;
 	uint32 GetOrCreateConnection(ACEPlayerController* Controller);
 	ACEPlayerController* FindController(uint32 Connection) const;
 	void TickNetTest();

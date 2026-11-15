@@ -118,6 +118,8 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, IdleEditorId);
 	DOREPLIFETIME(ACECharacter, IdleSerial);
 	DOREPLIFETIME(ACECharacter, FurnitureBase);
+	DOREPLIFETIME(ACECharacter, ActorBase);
+	DOREPLIFETIME(ACECharacter, ActorReference);
 	DOREPLIFETIME(ACECharacter, FurnitureMarker);
 	DOREPLIFETIME(ACECharacter, FurnitureSerial);
 }
@@ -221,6 +223,53 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 	}
 }
 
+void ACECharacter::InitAsNpc(const FFormKey& Base, const FFormKey& Reference)
+{
+	if (!HasAuthority()) return;
+	ActorBase = FCEFormRef(Base);
+	ActorReference = FCEFormRef(Reference);
+	// No controller drives it yet (AI packages: later), but it still falls and stands on floors.
+	GetCharacterMovement()->bRunPhysicsWithNoController = true;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	if (const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr)
+	{
+		SetAppearance(CEWorld::AppearanceOf(*Data, Base, GetTypeHash(Reference)));
+		FRecordData Record;
+		FNpcInfo Npc;
+		if (Data->GetDatabase().Read(Base, Record, Error) && CEData::DecodeNpc(Record, Npc))
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("NPC %s: templates 0x%x (default %s), outfit %s, %d worn"), *Npc.EditorId, Npc.TemplateFlags,
+				*Npc.DefaultTemplate.ToString(), *Npc.DefaultOutfit.ToString(), Appearance.Worn.Num());
+		}
+	}
+}
+
+void ACECharacter::ResolveActorKeywords()
+{
+	ActorKeywords.Reset();
+	KeywordNpc = FFormKey();
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!IsNpc())
+	{
+		ActorKeywords.Add(TEXT("AnimArchetypePlayer"));
+		KeywordNpc = FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
+	}
+	else if (Data)
+	{
+		KeywordNpc = CEWorld::ResolveNpc(*Data, ActorBase.ToKey(), FNpcInfo::UseKeywords, GetTypeHash(ActorReference.ToKey()));
+		FRecordData Record;
+		FNpcInfo Npc;
+		if (Data->GetDatabase().Read(KeywordNpc, Record, Error) && CEData::DecodeNpc(Record, Npc))
+		{
+			for (const FFormKey& K : Npc.Keywords) ActorKeywords.Add(EditorIdOf(K));
+		}
+	}
+	if (Appearance.bFemale) ActorKeywords.Add(TEXT("Female"));
+}
+
 void ACECharacter::SetAppearance(const FCEAppearance& NewAppearance)
 {
 	if (!HasAuthority() || NewAppearance == Appearance) return;
@@ -241,7 +290,7 @@ void ACECharacter::UpdateBody()
 {
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	if (!World || !World->IsGameDataReady()) return;
-	if (HasAuthority() && !Appearance.IsSet())
+	if (HasAuthority() && !Appearance.IsSet() && !IsNpc())
 	{
 		// Until character creation exists: the Player record's look.
 		FString Error;
@@ -322,11 +371,13 @@ void ACECharacter::BuildBehavior()
 
 	// Players: the player archetype, relaxed (movement type) or unarmed (the weapon role with fists' keywords).
 	FCEActorBehavior Setup;
-	const int32 Stance = CVarPlayerStance.GetValueOnGameThread();
+	ResolveActorKeywords();
+	// NPCs stand relaxed (holstered) until AI gives them weapons and moods.
+	const int32 Stance = IsNpc() ? 0 : CVarPlayerStance.GetValueOnGameThread();
 	const bool bWeapon = Stance == 1 || Stance == 2;
 	bRelaxedFists = Stance == 2;
 	const TArray<FString> Target = bWeapon ? TArray<FString>{ TEXT("AnimsUnarmed"), TEXT("WeaponTypeUnarmed") } : TArray<FString>();
-	if (!CEWorld::ResolveBehavior(*Data, Appearance, { TEXT("AnimArchetypePlayer") }, Target, bWeapon ? FRaceSubgraph::ERole::Weapon : FRaceSubgraph::ERole::MT,
+	if (!CEWorld::ResolveBehavior(*Data, Appearance, ActorKeywords, Target, bWeapon ? FRaceSubgraph::ERole::Weapon : FRaceSubgraph::ERole::MT,
 		false, Setup, Error))
 	{
 		UE_LOG(LogCEWorld, Warning, TEXT("Behaviour: %s; using the simple clip picker"), *Error);
@@ -339,7 +390,7 @@ void ACECharacter::BuildBehavior()
 	if (bWeapon)
 	{
 		FString SwimError;
-		if (!CEWorld::ResolveBehavior(*Data, Appearance, { TEXT("AnimArchetypePlayer") }, {}, FRaceSubgraph::ERole::MT, false, Swim, SwimError)) Swim = Setup;
+		if (!CEWorld::ResolveBehavior(*Data, Appearance, ActorKeywords, {}, FRaceSubgraph::ERole::MT, false, Swim, SwimError)) Swim = Setup;
 	}
 	StanceSubgraph = Setup.Subgraph;
 	StanceFolders = Setup.AnimationFolders;
@@ -382,9 +433,9 @@ void ACECharacter::BuildBehavior()
 		UE_LOG(LogCEWorld, Warning, TEXT("Behaviour: %s; using the simple clip picker"), *Error);
 		return;
 	}
-	Runtime->SetBool(TEXT("IsPlayer"), true);
-	Runtime->SetInt(TEXT("iIsPlayer"), 1);
-	Runtime->SetBool(TEXT("IsNPC"), false);
+	Runtime->SetBool(TEXT("IsPlayer"), !IsNpc());
+	Runtime->SetInt(TEXT("iIsPlayer"), IsNpc() ? 0 : 1);
+	Runtime->SetBool(TEXT("IsNPC"), IsNpc());
 	Runtime->SetSwapGraph(Setup.Subgraph);
 	if (bRelaxedFists)
 	{
@@ -563,8 +614,7 @@ void ACECharacter::StartFurniture()
 		FRecordData Keyword;
 		if (Data->GetDatabase().Read(Key, Keyword, Error)) Keywords.Add(Keyword.GetString(CEData::MakeTag("EDID")));
 	}
-	TArray<FString> Actor = { TEXT("AnimArchetypePlayer") };
-	if (Appearance.bFemale) Actor.Add(TEXT("Female"));
+	const TArray<FString>& Actor = ActorKeywords;
 	FCEActorBehavior Setup;
 	if (!CEWorld::ResolveBehavior(*Data, Appearance, Actor, Keywords, FRaceSubgraph::ERole::Furniture, false, Setup, Error))
 	{
@@ -804,14 +854,10 @@ float ACECharacter::ConditionValue(const FCondition& C)
 	switch (EConditionFunction(C.Function))
 	{
 	case EConditionFunction::GetRandomPercent: return ConditionRandom.FRandRange(0.f, 100.f);
-	case EConditionFunction::GetIsID: return C.Param1Form == FFormKey(FName(TEXT("Fallout4.esm")), 0x7) ? 1.f : 0.f; // the player's base
+	case EConditionFunction::GetIsID:
+		return C.Param1Form == (IsNpc() ? ActorBase.ToKey() : FFormKey(FName(TEXT("Fallout4.esm")), 0x7)) || C.Param1Form == KeywordNpc ? 1.f : 0.f;
 	case EConditionFunction::GetIsRace: return C.Param1Form == Appearance.Race.ToKey() ? 1.f : 0.f;
-	case EConditionFunction::HasKeyword:
-	{
-		TArray<FString> Own = { TEXT("AnimArchetypePlayer") };
-		if (Appearance.bFemale) Own.Add(TEXT("Female"));
-		return HasName(Own);
-	}
+	case EConditionFunction::HasKeyword: return HasName(ActorKeywords);
 	case EConditionFunction::CurrentFurnitureHasKeyword: return HasName(FurnitureKeywords);
 	case EConditionFunction::IsFurnitureEntryType:
 	case EConditionFunction::IsFurnitureExitType: return (C.Param1 & FurnitureEntryType) ? 1.f : 0.f;
@@ -819,7 +865,7 @@ float ACECharacter::ConditionValue(const FCondition& C)
 		// 0 not sitting, 2 sitting down, 3 sitting, 4 getting up.
 		return FurnitureState == EFurnitureState::Entering ? 2.f : FurnitureState == EFurnitureState::Seated ? 3.f : FurnitureState == EFurnitureState::Exiting ? 4.f : 0.f;
 	case EConditionFunction::IsSwimming: return GetCharacterMovement()->IsSwimming() ? 1.f : 0.f;
-	case EConditionFunction::IsWeaponMagicOut: return !bBehaviorSwimming && FurnitureState == EFurnitureState::None && CVarPlayerStance.GetValueOnGameThread() != 0 ? 1.f : 0.f; // fists out (raised or lowered)
+	case EConditionFunction::IsWeaponMagicOut: return !IsNpc() && !bBehaviorSwimming && FurnitureState == EFurnitureState::None && CVarPlayerStance.GetValueOnGameThread() != 0 ? 1.f : 0.f; // fists out (raised or lowered)
 	case EConditionFunction::GetValue:
 	{
 		// Actor values aren't modelled yet: a healthy, unhurt body (limb conditions, health, action points full).
@@ -1053,8 +1099,8 @@ void ACECharacter::BuildBody()
 	for (const FString& Path : Look.Body) Add(Path, false);
 	for (const FString& Path : Look.Head) Add(Path, true);
 	BuildBehavior();
-	UE_LOG(LogCEWorld, Log, TEXT("Body: %s %s, %d models on %s"), *Appearance.Race.ToKey().ToString(), Appearance.bFemale ? TEXT("female") : TEXT("male"),
-		BodyParts.Num(), *Look.Skeleton);
+	UE_LOG(LogCEWorld, Log, TEXT("Body: %s %s, %d worn, %d models on %s"), *Appearance.Race.ToKey().ToString(), Appearance.bFemale ? TEXT("female") : TEXT("male"),
+		Appearance.Worn.Num(), BodyParts.Num(), *Look.Skeleton);
 }
 
 void ACECharacter::PushBodies(float DeltaSeconds)

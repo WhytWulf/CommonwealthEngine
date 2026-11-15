@@ -158,6 +158,41 @@ bool FCEActorRecordTest::RunTest(const FString&)
 		TestTrue(TEXT("weights"), Npc.Weights.Equals(FVector3f(0.2f, 0.5f, 0.3f)));
 		TestTrue(TEXT("no own skin"), Npc.Skin.IsNull());
 	}
+	{
+		// A templated raider: traits from its TPTA entry, the rest from the default template (a leveled list).
+		FNpcInfo Npc;
+		uint8 Acbs[20] = {};
+		const uint16 Flags = FNpcInfo::UseTraits | FNpcInfo::UseKeywords;
+		FMemory::Memcpy(Acbs + 14, &Flags, 2);
+		uint32 Tpta[13] = {};
+		Tpta[0] = 0x11111;
+		TestTrue(TEXT("templated npc decodes"), CEData::DecodeNpc(FRecordBuilder("NPC_").Str("EDID", "EncRaider01").Field("ACBS", Acbs)
+			.Value("TPLT", uint32(0x22222)).Field("TPTA", TConstArrayView<uint8>(reinterpret_cast<const uint8*>(Tpta), sizeof(Tpta)))
+			.Value("KWDA", uint32(0x33333)).Done(), Npc));
+		TestEqual(TEXT("traits from its own template"), Npc.TemplateFor(FNpcInfo::UseTraits).LocalId, 0x11111u);
+		TestEqual(TEXT("keywords from the default template"), Npc.TemplateFor(FNpcInfo::UseKeywords).LocalId, 0x22222u);
+		TestTrue(TEXT("model not templated"), Npc.TemplateFor(FNpcInfo::UseModelAnimation).IsNull());
+		TestEqual(TEXT("keyword"), Npc.Keywords.Num(), 1);
+
+		TArray<FFormKey> Outfit;
+		const uint32 Items[2] = { 0x66666, 0x77777 };
+		TestTrue(TEXT("outfit decodes"), CEData::DecodeOutfit(FRecordBuilder("OTFT").Str("EDID", "RaiderOutfit")
+			.Field("INAM", TConstArrayView<uint8>(reinterpret_cast<const uint8*>(Items), sizeof(Items))).Done(), Outfit));
+		TestEqual(TEXT("outfit items"), Outfit.Num(), 2);
+
+		FLeveledList List;
+		const uint8 Entry1[12] = { 1, 0, 0, 0, 0x44, 0x44, 0x04, 0, 1, 0, 0, 0 };
+		const uint8 Entry2[12] = { 10, 0, 0, 0, 0x55, 0x55, 0x05, 0, 2, 0, 0, 0 };
+		TestTrue(TEXT("leveled list decodes"), CEData::DecodeLeveledList(FRecordBuilder("LVLN").Str("EDID", "LCharRaider")
+			.Value("LVLF", uint8(1)).Field("LVLO", Entry1).Field("LVLO", Entry2).Done(), List));
+		TestEqual(TEXT("entries"), List.Entries.Num(), 2);
+		if (List.Entries.Num() == 2)
+		{
+			TestEqual(TEXT("first form"), List.Entries[0].Form.LocalId, 0x44444u);
+			TestEqual(TEXT("second level"), int32(List.Entries[1].Level), 10);
+			TestEqual(TEXT("second count"), int32(List.Entries[1].Count), 2);
+		}
+	}
 	return true;
 }
 

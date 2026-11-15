@@ -217,5 +217,55 @@ bool CEData::DecodeNpc(const FRecordData& R, FNpcInfo& Out)
 	}
 	FVector3f W;
 	if (R.Read(MakeTag("MWGT"), 0, W)) Out.Weights = W;
+	R.Read(MakeTag("ACBS"), 14, Out.TemplateFlags);
+	Out.DefaultTemplate = R.GetFormKey(MakeTag("TPLT"));
+	const TConstArrayView<uint8> Templates = R.Get(MakeTag("TPTA"));
+	for (int32 At = 0; At + 4 <= Templates.Num(); At += 4)
+	{
+		uint32 Id = 0;
+		FMemory::Memcpy(&Id, Templates.GetData() + At, 4);
+		Out.TemplateActors.Add(Id ? R.ResolveFormId(Id) : FFormKey());
+	}
+	const TConstArrayView<uint8> Keywords = R.Get(MakeTag("KWDA"));
+	for (int32 At = 0; At + 4 <= Keywords.Num(); At += 4)
+	{
+		uint32 Id = 0;
+		FMemory::Memcpy(&Id, Keywords.GetData() + At, 4);
+		if (Id) Out.Keywords.Add(R.ResolveFormId(Id));
+	}
+	return true;
+}
+
+bool CEData::DecodeOutfit(const FRecordData& R, TArray<FFormKey>& OutItems)
+{
+	if (R.Type != MakeTag("OTFT")) return false;
+	OutItems.Reset();
+	const TConstArrayView<uint8> Items = R.Get(MakeTag("INAM"));
+	for (int32 At = 0; At + 4 <= Items.Num(); At += 4)
+	{
+		uint32 Id = 0;
+		FMemory::Memcpy(&Id, Items.GetData() + At, 4);
+		if (Id) OutItems.Add(R.ResolveFormId(Id));
+	}
+	return true;
+}
+
+bool CEData::DecodeLeveledList(const FRecordData& R, FLeveledList& Out)
+{
+	if (R.Type != MakeTag("LVLN") && R.Type != MakeTag("LVLI")) return false;
+	Out = FLeveledList();
+	R.Read(MakeTag("LVLF"), 0, Out.Flags);
+	// LVLO: level (u16), 2 unused, form, count (u16), chance none, unused.
+	for (int32 i = 0; i < R.Count(MakeTag("LVLO")); ++i)
+	{
+		FLeveledList::FEntry Entry;
+		uint32 Id = 0;
+		R.Read(MakeTag("LVLO"), 0, Entry.Level, i);
+		R.Read(MakeTag("LVLO"), 4, Id, i);
+		R.Read(MakeTag("LVLO"), 8, Entry.Count, i);
+		if (!Id) continue;
+		Entry.Form = R.ResolveFormId(Id);
+		Out.Entries.Add(Entry);
+	}
 	return true;
 }

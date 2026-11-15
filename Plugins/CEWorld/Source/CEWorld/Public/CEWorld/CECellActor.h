@@ -157,6 +157,11 @@ private:
 	TArray<TObjectPtr<UStaticMeshComponent>> MeshComponents;
 	/** For Describe: the placed items, and which item each component instance came from. */
 	TArray<FCellRenderList::FItem> PlacedItems;
+	TArray<FCellRenderList::FActor> PlacedActors;
+public:
+	/** The cell's placed actors (enabled ones), for the game to spawn characters for. */
+	const TArray<FCellRenderList::FActor>& GetPlacedActors() const { return PlacedActors; }
+private:
 	TMap<TObjectKey<UPrimitiveComponent>, TArray<int32>> ComponentItems;
 
 	UPROPERTY(Transient)

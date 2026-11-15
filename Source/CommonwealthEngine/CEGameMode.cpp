@@ -729,6 +729,7 @@ void ACEGameMode::Tick(float DeltaSeconds)
 		FPlatformMisc::RequestExit(false, TEXT("CEQuitAfter"));
 	}
 	TickPendingLoads();
+	TickActors();
 	TickScreenshot();
 	TickScript();
 	if (!Server)
@@ -755,6 +756,71 @@ void ACEGameMode::Tick(float DeltaSeconds)
 	{
 		TickNetTest();
 	}
+}
+
+void ACEGameMode::TickActors()
+{
+	static TAutoConsoleVariable<int32> CVarActors(TEXT("ce.World.Actors"), 64,
+		TEXT("Placed actors (NPCs) to spawn from the loaded cells, nearest the players first (0: none)."));
+	const double Now = FPlatformTime::Seconds();
+	if (Now < NextActorSync) return;
+	NextActorSync = Now + 0.5;
+	UCEWorldSubsystem* WorldData = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	if (!WorldData || !WorldData->IsGameDataReady()) return;
+
+	// What the loaded cells place, nearest a player first, up to the limit.
+	struct FWanted { const FCellRenderList::FActor* Actor; double Distance; };
+	TArray<FWanted> Wanted;
+	TArray<FVector> Players;
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		if (const APawn* Pawn = It->Get() ? It->Get()->GetPawn() : nullptr) Players.Add(Pawn->GetActorLocation());
+	}
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		for (const FCellRenderList::FActor& Actor : It->GetPlacedActors())
+		{
+			const FVector At = CEWorld::ToUnrealPosition(Actor.Placement.Position);
+			double Nearest = Players.IsEmpty() ? 0.0 : TNumericLimits<double>::Max();
+			for (const FVector& P : Players) Nearest = FMath::Min(Nearest, FVector::DistSquared(P, At));
+			Wanted.Add({ &Actor, Nearest });
+		}
+	}
+	Wanted.Sort([](const FWanted& A, const FWanted& B) { return A.Distance < B.Distance; });
+	Wanted.SetNum(FMath::Min(Wanted.Num(), FMath::Max(0, CVarActors.GetValueOnGameThread())));
+
+	TSet<FFormKey> Keep;
+	int32 Spawned = 0;
+	for (const FWanted& W : Wanted)
+	{
+		const FCellRenderList::FActor& Actor = *W.Actor;
+		Keep.Add(Actor.Reference);
+		if (const TWeakObjectPtr<ACECharacter>* Have = PlacedCharacters.Find(Actor.Reference); Have && Have->IsValid()) continue;
+		if (Spawned >= 8) continue; // a few a tick: each builds a body and a behaviour
+		// Feet at the placement, facing its heading (the game's actors face +Y: a quarter turn from the transform).
+		const FTransform Place = CEWorld::ToUnrealTransform(Actor.Placement);
+		const FRotator Facing(0.0, Place.Rotator().Yaw - 90.0, 0.0);
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Params.bDeferConstruction = true;
+		ACECharacter* Character = GetWorld()->SpawnActor<ACECharacter>(DefaultPawnClass ? *DefaultPawnClass : ACECharacter::StaticClass(),
+			Place.GetLocation(), Facing, Params);
+		if (!Character) continue;
+		Character->InitAsNpc(Actor.Base, Actor.Reference);
+		Character->FinishSpawning(FTransform(Facing, Place.GetLocation()));
+		Character->PlaceFeetAt(Place.GetLocation());
+		PlacedCharacters.Add(Actor.Reference, Character);
+		UE_LOG(LogCommonwealth, Verbose, TEXT("Actor %s (base %s) at game (%.0f %.0f %.0f)"), *Actor.Reference.ToString(), *Actor.Base.ToString(),
+			Actor.Placement.Position.X, Actor.Placement.Position.Y, Actor.Placement.Position.Z);
+		++Spawned;
+	}
+	for (auto It = PlacedCharacters.CreateIterator(); It; ++It)
+	{
+		if (Keep.Contains(It->Key) && It->Value.IsValid()) continue;
+		if (ACECharacter* Gone = It->Value.Get()) Gone->Destroy();
+		It.RemoveCurrent();
+	}
+	if (Spawned) UE_LOG(LogCommonwealth, Log, TEXT("Actors: %d spawned, %d placed in all"), Spawned, PlacedCharacters.Num());
 }
 
 void ACEGameMode::TickNetTest()

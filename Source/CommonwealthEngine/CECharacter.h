@@ -78,6 +78,14 @@ public:
 	void LeaveFurniture();
 	bool IsUsingFurniture() const { return !FurnitureBase.ToKey().IsNull() || FurnitureState != EFurnitureState::None; }
 
+	/**
+	 * Makes this a placed actor (ACHR) rather than a player: Base is its NPC_ or leveled list, Reference the placed
+	 * reference (its leveled pick and look are seeded from it). Server, before the first tick.
+	 */
+	void InitAsNpc(const FFormKey& Base, const FFormKey& Reference);
+	bool IsNpc() const { return !ActorBase.ToKey().IsNull(); }
+	const FFormKey GetActorReference() const { return ActorReference.ToKey(); }
+
 	/** Teleports so the feet stand at Floor. */
 	void PlaceFeetAt(const FVector& Floor);
 	/** Teleports so the eyes are at Eyes. */
@@ -86,6 +94,16 @@ public:
 private:
 	UPROPERTY(ReplicatedUsing = OnRep_NoClip)
 	bool bNoClip = false;
+
+	/** NPCs: the actor base (NPC_ or LVLN) and placed reference; null for players. */
+	UPROPERTY(Replicated)
+	FCEFormRef ActorBase;
+	UPROPERTY(Replicated)
+	FCEFormRef ActorReference;
+	/** The NPC_ giving this actor's keywords (templates and leveled lists followed), and their editor IDs. */
+	FFormKey KeywordNpc;
+	TArray<FString> ActorKeywords;
+	void ResolveActorKeywords();
 
 	/** The idle playing (editor ID; empty for none) and a count that restarts it when the same one plays again. */
 	/** Furniture in use (null when none), the marker the feet go to (Unreal world, facing X), and a count of uses. */

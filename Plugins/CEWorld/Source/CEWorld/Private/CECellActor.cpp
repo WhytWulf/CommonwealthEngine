@@ -625,6 +625,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	TMap<FFormKey, int32> AnimatedByReference;
 	int32 NumShadowLights = 0, NumSpotLights = 0, NumBadTransforms = 0, NumWaterSurfaces = 0;
 	PlacedItems = List.Items;
+	PlacedActors = List.Actors;
 	PlacedWaterSurfaces.Reset();
 	ComponentItems.Reset();
 	for (const FCellRenderList::FItem& Item : List.Items)

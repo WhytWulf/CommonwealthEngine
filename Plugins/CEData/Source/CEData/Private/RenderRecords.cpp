@@ -580,7 +580,12 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 		if (Ref.bDeleted) { ++Out.NumDeleted; continue; }
 		if (Ref.bInitiallyDisabled) { ++Out.NumInitiallyDisabled; continue; }
 		if (!Ref.EnableParent.IsNull() && !IsReferenceInitiallyEnabled(Database, RefKey, &EnableCache)) { ++Out.NumDisabledByParent; continue; }
-		if (Ref.Type == MakeTag("ACHR")) { ++Out.NumActors; continue; }
+		if (Ref.Type == MakeTag("ACHR"))
+		{
+			++Out.NumActors;
+			Out.Actors.Add({ Ref.Form, Ref.Base, Ref.Placement });
+			continue;
+		}
 
 		const TSharedPtr<FBaseObject> Base = GetBase(Ref.Base);
 		if (!Base)

@@ -45,11 +45,14 @@ struct CEWORLD_API FCEAppearance
 	/** Body shape: thin, muscular, fat (adding up to 1). */
 	UPROPERTY()
 	FVector3f Weights = FVector3f(1.f / 3.f, 1.f / 3.f, 1.f / 3.f);
+	/** Worn armour and clothes (ARMO): they replace the skin wherever their slots cover it. */
+	UPROPERTY()
+	TArray<FCEFormRef> Worn;
 
 	bool IsSet() const { return !Race.IsNull(); }
 	friend bool operator==(const FCEAppearance& A, const FCEAppearance& B)
 	{
-		return A.Race == B.Race && A.bFemale == B.bFemale && A.HeadParts == B.HeadParts && A.Weights.Equals(B.Weights);
+		return A.Race == B.Race && A.bFemale == B.bFemale && A.HeadParts == B.HeadParts && A.Weights.Equals(B.Weights) && A.Worn == B.Worn;
 	}
 };
 
@@ -63,8 +66,18 @@ struct CEWORLD_API FCEActorLook
 
 namespace CEWorld
 {
-	/** An NPC record's own look (the player's default before character creation is the Player NPC_). */
-	CEWORLD_API FCEAppearance AppearanceOf(const FCEGameData& Data, const FFormKey& Npc);
+	/**
+	 * The NPC_ that gives an actor base (an NPC_ or a leveled list of them, LVLN) one of its parts (FNpcInfo::Use*
+	 * flag; 0 for the base itself): leveled lists pick an entry (by Seed, at level 1), templates are followed. Null if
+	 * nothing resolves.
+	 */
+	CEWORLD_API FFormKey ResolveNpc(const FCEGameData& Data, const FFormKey& Base, uint16 Part, uint32 Seed);
+	/**
+	 * An actor base's look (the player's default before character creation is the Player NPC_): race, sex, face and
+	 * body from its traits template if it uses one; it wears its default outfit (from its inventory template). Seed picks from leveled lists, so a placed actor looks the same
+	 * every time.
+	 */
+	CEWORLD_API FCEAppearance AppearanceOf(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed = 0);
 	/** The models an appearance draws. False (and OutError) if its race can't be read. */
 	CEWORLD_API bool ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearance, FCEActorLook& Out, FString& OutError);
 }

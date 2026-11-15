@@ -4,6 +4,7 @@
 #include "CEData/ActorRecords.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/RecordData.h"
+#include "CEData/PluginHeader.h"
 
 namespace
 {
@@ -16,16 +17,79 @@ namespace
 	}
 }
 
-FCEAppearance CEWorld::AppearanceOf(const FCEGameData& Data, const FFormKey& Npc)
+FFormKey CEWorld::ResolveNpc(const FCEGameData& Data, const FFormKey& Base, uint16 Part, uint32 Seed)
+{
+	FFormKey At = Base;
+	for (int32 Depth = 0; Depth < 16 && !At.IsNull(); ++Depth)
+	{
+		FRecordData Record;
+		FString Error;
+		if (!Data.GetDatabase().Read(At, Record, Error)) return FFormKey();
+		if (Record.Type == CEData::MakeTag("LVLN"))
+		{
+			// The game picks by the player's level: entries up to it (the highest such, or any of them for "all levels").
+			FLeveledList List;
+			if (!CEData::DecodeLeveledList(Record, List) || List.Entries.IsEmpty()) return FFormKey();
+			constexpr uint16 Level = 1;
+			uint16 Lowest = MAX_uint16, Highest = 0;
+			for (const FLeveledList::FEntry& E : List.Entries) Lowest = FMath::Min(Lowest, E.Level);
+			const uint16 Cap = FMath::Max(Level, Lowest);
+			for (const FLeveledList::FEntry& E : List.Entries) if (E.Level <= Cap) Highest = FMath::Max(Highest, E.Level);
+			TArray<FFormKey> Choices;
+			for (const FLeveledList::FEntry& E : List.Entries)
+			{
+				if (E.Level <= Cap && ((List.Flags & 0x1) || E.Level == Highest)) Choices.Add(E.Form);
+			}
+			At = Choices[int32(Seed % uint32(Choices.Num()))];
+			Seed = Seed * 1103515245u + 12345u;
+			continue;
+		}
+		FNpcInfo Npc;
+		if (!CEData::DecodeNpc(Record, Npc)) return FFormKey();
+		const FFormKey Template = Part ? Npc.TemplateFor(Part) : FFormKey();
+		if (Template.IsNull()) return At;
+		At = Template;
+	}
+	return FFormKey();
+}
+
+FCEAppearance CEWorld::AppearanceOf(const FCEGameData& Data, const FFormKey& Base, uint32 Seed)
 {
 	FCEAppearance Out;
 	FNpcInfo Info;
+	const FFormKey Npc = ResolveNpc(Data, Base, FNpcInfo::UseTraits, Seed);
 	if (ReadAs(Data, Npc, Info, &CEData::DecodeNpc))
 	{
 		Out.Race = Info.Race;
 		Out.bFemale = Info.bFemale;
 		for (const FFormKey& Part : Info.HeadParts) Out.HeadParts.Add(Part);
 		Out.Weights = Info.Weights;
+	}
+	// The default outfit: the inventory template's (leveled items pick one entry, by the same seed).
+	FNpcInfo Dresser;
+	if (ReadAs(Data, ResolveNpc(Data, Base, FNpcInfo::UseInventory, Seed), Dresser, &CEData::DecodeNpc) && !Dresser.DefaultOutfit.IsNull())
+	{
+		FRecordData Record;
+		FString Error;
+		TArray<FFormKey> Items;
+		if (Data.GetDatabase().Read(Dresser.DefaultOutfit, Record, Error) && CEData::DecodeOutfit(Record, Items))
+		{
+			uint32 Pick = Seed ^ 0x9E3779B9u;
+			for (FFormKey Item : Items)
+			{
+				for (int32 Depth = 0; Depth < 8 && !Item.IsNull(); ++Depth)
+				{
+					FRecordData ItemRecord;
+					if (!Data.GetDatabase().Read(Item, ItemRecord, Error)) { Item = FFormKey(); break; }
+					if (ItemRecord.Type == CEData::MakeTag("ARMO")) break;
+					FLeveledList List;
+					if (!CEData::DecodeLeveledList(ItemRecord, List) || List.Entries.IsEmpty()) { Item = FFormKey(); break; }
+					Item = List.Entries[int32(Pick % uint32(List.Entries.Num()))].Form;
+					Pick = Pick * 1103515245u + 12345u;
+				}
+				if (!Item.IsNull()) Out.Worn.Add(Item);
+			}
+		}
 	}
 	return Out;
 }
@@ -42,20 +106,37 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	}
 	Out.Skeleton = Appearance.bFemale && !RaceInfo.FemaleSkeleton.IsEmpty() ? RaceInfo.FemaleSkeleton : RaceInfo.MaleSkeleton;
 
-	// The naked body: the race's skin armour, each addon that fits the race.
+	// Worn armour first: each piece's first addon fitting the race, and the slots it takes.
+	uint32 Covered = 0;
+	for (const FCEFormRef& WornRef : Appearance.Worn)
+	{
+		FArmorInfo Armor;
+		if (!ReadAs(Data, WornRef.ToKey(), Armor, &CEData::DecodeArmor) || (Armor.Slots & Covered)) continue;
+		for (const FFormKey& AddonKey : Armor.Addons)
+		{
+			FArmorAddonInfo Addon;
+			if (!ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) || !Addon.FitsRace(Race)) continue;
+			const FString& Model = Addon.Models.For(Appearance.bFemale);
+			if (!Model.IsEmpty()) Out.Body.AddUnique(Model);
+		}
+		Covered |= Armor.Slots;
+	}
+	// Then the naked body where nothing covers it: the race's skin armour, each addon that fits the race.
 	FArmorInfo Skin;
 	if (ReadAs(Data, RaceInfo.Skin, Skin, &CEData::DecodeArmor))
 	{
 		for (const FFormKey& AddonKey : Skin.Addons)
 		{
 			FArmorAddonInfo Addon;
-			if (ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) && Addon.FitsRace(Race))
+			if (ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) && Addon.FitsRace(Race) && !(Addon.Slots & Covered))
 			{
 				const FString& Model = Addon.Models.For(Appearance.bFemale);
 				if (!Model.IsEmpty()) Out.Body.AddUnique(Model);
 			}
 		}
 	}
+	// Hats hide hair (slot 30 hair top, 46 headband).
+	const bool bHairHidden = (Covered & ((1u << 0) | (1u << 16))) != 0;
 
 	// Head parts and the parts they bring, skipping those made for the other sex.
 	TFunction<void(const FFormKey&, int32)> AddPart = [&](const FFormKey& Key, int32 Depth)
@@ -64,6 +145,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		if (Depth > 4 || !ReadAs(Data, Key, Part, &CEData::DecodeHeadPart)) return;
 		const uint8 SexFlags = Part.Flags & 0x6;
 		if (SexFlags != 0 && !(SexFlags & (Appearance.bFemale ? 0x4 : 0x2))) return;
+		if (bHairHidden && Part.Type == EHeadPartType::Hair) return;
 		if (!Part.Model.IsEmpty()) Out.Head.AddUnique(Part.Model);
 		for (const FFormKey& Extra : Part.ExtraParts) AddPart(Extra, Depth + 1);
 	};

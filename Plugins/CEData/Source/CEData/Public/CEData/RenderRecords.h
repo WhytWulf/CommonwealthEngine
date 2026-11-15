@@ -334,6 +334,15 @@ struct CEDATA_API FCellRenderList
 	TArray<FItem> Items;
 	TArray<FMarker> Markers;
 
+	/** Placed actors (ACHR): who (an NPC_ or a leveled list of them) and where; the world spawns characters for them. */
+	struct FActor
+	{
+		FFormKey Reference;
+		FFormKey Base;
+		FPlacement Placement;
+	};
+	TArray<FActor> Actors;
+
 	/** Every door reference (drawn or not: load doors are often invisible markers). */
 	struct FDoor
 	{
