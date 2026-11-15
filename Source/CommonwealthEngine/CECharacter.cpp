@@ -1150,10 +1150,11 @@ void ACECharacter::BuildBody()
 		UE_LOG(LogCEWorld, Warning, TEXT("Body: %s"), *Error);
 		return;
 	}
-	BodySkeleton = Look.Skeleton;
+	BodySkeleton = Look.AnimationSkeleton.IsEmpty() ? Look.Skeleton : Look.AnimationSkeleton;
 	TArray<FString> Paths = Look.Body;
 	Paths.Append(Look.Head);
 	Paths.Add(Look.Skeleton);
+	if (!Look.AnimationSkeleton.IsEmpty()) Paths.AddUnique(Look.AnimationSkeleton);
 	FCEAssetLoadStats Stats;
 	Cache->LoadActorModels(Paths, Stats);
 
@@ -1191,7 +1192,13 @@ void ACECharacter::BuildBody()
 		return Part;
 	};
 	for (const FString& Path : Look.Body) Add(Path, false);
-	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance())) Anim->SetBoneScales(Look.BoneScales);
+	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance()))
+	{
+		TArray<TPair<FName, FTransform3f>> Offsets;
+		for (const TPair<FName, FVector3f>& Scale : Look.BoneScales) Offsets.Emplace(Scale.Key, FTransform3f(FQuat4f::Identity, FVector3f::ZeroVector, Scale.Value));
+		Offsets.Append(Look.FaceBones);
+		Anim->SetBoneOffsets(MoveTemp(Offsets));
+	}
 	TArray<USkeletalMeshComponent*> HairParts;
 	for (int32 i = 0; i < Look.Head.Num(); ++i)
 	{

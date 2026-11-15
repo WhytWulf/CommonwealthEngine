@@ -131,6 +131,9 @@ public:
 	/** Sets face slider Index (from 0) to Value (-1 to 1). */
 	UFUNCTION(Exec)
 	void faceslider(int32 Index, float Value);
+	/** Sculpts a face region, named without spaces or dashes ("NoseTip") or by id: position, rotation (-1..1), scale. */
+	UFUNCTION(Exec)
+	void facesculpt(const FString& Region, float X, float Y, float Z, float RotX = 0.f, float RotY = 0.f, float RotZ = 0.f, float Scale = 0.f);
 	/** Esc: the pause menu, or back out of the open one. */
 	void ToggleMenu();
 	class FCEFrontEnd* GetFrontEnd() const { return FrontEnd.Get(); }

@@ -443,8 +443,40 @@ void FCEFrontEnd::RefreshCharGenRows()
 			[](int32 i) { return FString::Printf(TEXT("%+.1f"), (i - 10) / 10.f); },
 			[this, Key](int32 i) { Working.SetMorph(Key, (i - 10) / 10.f); PresetIndex = -1; Apply(); }));
 	}
+	// Sculpt: pick a region, then its settings (only the ones that move something), each -1..1.
+	if (Options.SculptRegions.Num())
+	{
+		SculptIndex = FMath::Clamp(SculptIndex, 0, Options.SculptRegions.Num() - 1);
+		AddRow(ChoiceRow(TEXT("Sculpt"), [this] { return Options.SculptRegions.Num(); }, [this] { return SculptIndex; },
+			[this](int32 i) { return Options.SculptRegions[i].Name; },
+			[this](int32 i) { SculptIndex = i; RefreshCharGenRows(); }));
+		const FCECharGenSculptRegion Region = Options.SculptRegions[SculptIndex];
+		static const TCHAR* AxisNames[] = { TEXT("  Move X"), TEXT("  Move Y"), TEXT("  Move Z"), TEXT("  Turn X"), TEXT("  Turn Y"), TEXT("  Turn Z"), TEXT("  Size") };
+		for (int32 Axis = 0; Axis < 7; ++Axis)
+		{
+			if (!Region.bAxis[Axis]) continue;
+			const uint32 Id = Region.Id;
+			auto Get = [this, Id, Axis]
+			{
+				const FCEFaceRegion R = Working.GetFaceRegion(Id);
+				return Axis < 3 ? R.Position[Axis] : Axis < 6 ? R.Rotation[Axis - 3] : R.Scale;
+			};
+			AddRow(ChoiceRow(AxisNames[Axis], [] { return 21; },
+				[Get] { return FMath::Clamp(FMath::RoundToInt(Get() * 10.f) + 10, 0, 20); },
+				[](int32 i) { return FString::Printf(TEXT("%+.1f"), (i - 10) / 10.f); },
+				[this, Id, Axis](int32 i)
+				{
+					FCEFaceRegion R = Working.GetFaceRegion(Id);
+					const float V = (i - 10) / 10.f;
+					if (Axis < 3) R.Position[Axis] = V; else if (Axis < 6) R.Rotation[Axis - 3] = V; else R.Scale = V;
+					Working.SetFaceRegion(R);
+					PresetIndex = -1;
+					Apply();
+				}));
+		}
+	}
 	Rows->AddSlot().AutoHeight().Padding(0.f, 14.f, 0.f, 0.f)
 	[
-		Label(TEXT("Face sculpting and skin tone come next."), 11, Dim)
+		Label(TEXT("Skin tone comes next."), 11, Dim)
 	];
 }

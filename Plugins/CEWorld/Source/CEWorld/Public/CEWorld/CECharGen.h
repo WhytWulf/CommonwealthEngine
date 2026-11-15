@@ -29,6 +29,14 @@ struct CEWORLD_API FCECharGenSlider
 	FString Name;
 };
 
+/** A face sculpt region: its id, name, and which of its seven settings (position xyz, rotation xyz, scale) do anything. */
+struct CEWORLD_API FCECharGenSculptRegion
+{
+	uint32 Id = 0;
+	FString Name;
+	bool bAxis[7] = {};
+};
+
 /**
  * What character creation offers, read from the load order (so races, presets, hairstyles and the like that mods add
  * are offered alongside the game's): playable races; for the chosen race and sex its presets, the playable head parts
@@ -44,6 +52,8 @@ struct CEWORLD_API FCECharGenOptions
 	/** The race's face presets for the sex (one at most per group is set), and its sliders. */
 	TArray<FCECharGenFaceGroup> FaceGroups;
 	TArray<FCECharGenSlider> FaceSliders;
+	/** The race's face sculpt regions for the sex (empty if it has no regions file). */
+	TArray<FCECharGenSculptRegion> SculptRegions;
 };
 
 namespace CEWorld

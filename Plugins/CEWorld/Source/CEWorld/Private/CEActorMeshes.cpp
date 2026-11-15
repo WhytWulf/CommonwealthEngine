@@ -219,8 +219,16 @@ USkeletalMesh* UCEAssetCache::BuildSkeletalMesh(const FCEActorModel& ModelRef, c
 		Section.BaseVertexIndex = uint32(Base);
 		Section.NumVertices = uint32(S.Positions.Num());
 		Section.MaxBoneInfluences = 4;
-		// Section-local bone indices are ref skeleton indices (one map holding every bone; the skeletons have ~130).
-		Section.BoneMap = AllBones;
+		// The section's bone map holds just the bones its vertices use (face-bone skeletons have over 256 bones, more
+		// than one map can index with bytes); weights index into it.
+		TMap<FBoneIndexType, uint16> LocalBone;
+		auto Local = [&](FBoneIndexType Bone) -> uint16
+		{
+			if (const uint16* Found = LocalBone.Find(Bone)) return *Found;
+			const uint16 Index = uint16(Section.BoneMap.Add(Bone));
+			LocalBone.Add(Bone, Index);
+			return Index;
+		};
 		Section.DuplicatedVerticesBuffer.Init(S.Positions.Num(), TMap<int32, TArray<int32>>());
 		for (int32 v = 0; v < S.Positions.Num(); ++v)
 		{
@@ -239,14 +247,14 @@ USkeletalMesh* UCEAssetCache::BuildSkeletalMesh(const FCEActorModel& ModelRef, c
 			int32 Left = 65535, Strongest = 0;
 			for (int32 k = 0; k < 4; ++k)
 			{
-				Info.InfluenceBones[k] = BoneOf.IsValidIndex(W.Bones[k]) ? BoneOf[W.Bones[k]] : 0;
+				Info.InfluenceBones[k] = W.Weights[k] > 0.f ? Local(BoneOf.IsValidIndex(W.Bones[k]) ? BoneOf[W.Bones[k]] : 0) : 0;
 				Info.InfluenceWeights[k] = uint16(FMath::Clamp(FMath::RoundToInt(W.Weights[k] * 65535.f), 0, 65535));
 				Left -= Info.InfluenceWeights[k];
 				if (W.Weights[k] > W.Weights[Strongest]) Strongest = k;
 			}
 			if (W.Weights[Strongest] <= 0.f)
 			{
-				Info.InfluenceBones[0] = 0; // unskinned shape in a skinned model: on the root
+				Info.InfluenceBones[0] = Local(0); // unskinned shape in a skinned model: on the root
 				Info.InfluenceWeights[0] = 65535;
 			}
 			else
@@ -260,7 +268,11 @@ USkeletalMesh* UCEAssetCache::BuildSkeletalMesh(const FCEActorModel& ModelRef, c
 	}
 	Lod->StaticVertexBuffers.ColorVertexBuffer.InitFromColorArray(Colors);
 	Lod->SkinWeightVertexBuffer.SetMaxBoneInfluences(4);
-	Lod->SkinWeightVertexBuffer.SetUse16BitBoneIndex(NumBones > 255);
+	int32 LargestMap = 0;
+	for (const FSkelMeshRenderSection& Section : Lod->RenderSections) LargestMap = FMath::Max(LargestMap, Section.BoneMap.Num());
+	Lod->SkinWeightVertexBuffer.SetUse16BitBoneIndex(LargestMap > 256);
+	// Weights are 16-bit fractions (the buffer otherwise keeps 8 bits, which garbles blended weights).
+	Lod->SkinWeightVertexBuffer.SetUse16BitBoneWeight(true);
 	Lod->SkinWeightVertexBuffer = Weights;
 	Lod->MultiSizeIndexContainer.RebuildIndexBuffer(sizeof(uint32), Indices);
 	Lod->ActiveBoneIndices = AllBones;

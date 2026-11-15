@@ -42,6 +42,8 @@ public:
 	 * tables (read on first use; -CELanguage=, default en). Empty if there's none.
 	 */
 	FString GetText(const struct FRecordData& Record, uint32 Tag) const;
+	/** A race's face sculpt regions for a sex (its regions file, read on first use); null if it has none. */
+	TSharedPtr<const TArray<struct FFaceRegion>> GetFaceRegions(const FString& RaceEditorId, bool bFemale) const;
 	/** A string id in a localized plugin's string tables (empty if it has none). */
 	FString GetLocalizedString(FName Plugin, uint32 Id) const;
 	/** A form's display name (FULL), falling back to its editor id. */
@@ -51,6 +53,8 @@ private:
 	mutable FCriticalSection StringsLock;
 	/** Per plugin: its tables' strings (all three files merged; their ids don't overlap). */
 	mutable TMap<FName, TSharedPtr<TMap<uint32, FString>>> Strings;
+	mutable FCriticalSection FaceRegionsLock;
+	mutable TMap<FString, TSharedPtr<const TArray<struct FFaceRegion>>> FaceRegionFiles;
 	mutable FCriticalSection IdleTreeLock;
 	mutable TSharedPtr<class FCEIdleTree> IdleTree;
 	FLoadOrder LoadOrder;

@@ -39,6 +39,28 @@ struct CEWORLD_API FCEMorphValue
 	friend bool operator==(const FCEMorphValue& A, const FCEMorphValue& B) { return A.Key == B.Key && FMath::IsNearlyEqual(A.Value, B.Value); }
 };
 
+/** A face sculpt region setting (see FFaceRegionValue): position and rotation per axis, and scale, each -1..1. */
+USTRUCT()
+struct CEWORLD_API FCEFaceRegion
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	uint32 Id = 0;
+	UPROPERTY()
+	FVector3f Position = FVector3f::ZeroVector;
+	UPROPERTY()
+	FVector3f Rotation = FVector3f::ZeroVector;
+	UPROPERTY()
+	float Scale = 0.f;
+
+	bool IsZero() const { return Position.IsNearlyZero() && Rotation.IsNearlyZero() && FMath::IsNearlyZero(Scale); }
+	friend bool operator==(const FCEFaceRegion& A, const FCEFaceRegion& B)
+	{
+		return A.Id == B.Id && A.Position.Equals(B.Position) && A.Rotation.Equals(B.Rotation) && FMath::IsNearlyEqual(A.Scale, B.Scale);
+	}
+};
+
 /**
  * How a character looks: chosen in character creation (later the barber and surgeon), owned by its player,
  * replicated to everyone. Small on purpose: each machine builds the meshes from its own copy of the game data.
@@ -69,6 +91,25 @@ struct CEWORLD_API FCEAppearance
 	UPROPERTY()
 	TArray<FCEMorphValue> Morphs;
 
+	/** Face sculpt: the regions that are set (see FFaceRegion). */
+	UPROPERTY()
+	TArray<FCEFaceRegion> FaceRegions;
+
+	/** A region's setting (zero if unset). */
+	FCEFaceRegion GetFaceRegion(uint32 Id) const
+	{
+		const FCEFaceRegion* R = FaceRegions.FindByPredicate([Id](const FCEFaceRegion& V) { return V.Id == Id; });
+		FCEFaceRegion Out;
+		Out.Id = Id;
+		return R ? *R : Out;
+	}
+	/** Sets a region (all zero removes it). */
+	void SetFaceRegion(const FCEFaceRegion& Value)
+	{
+		FaceRegions.RemoveAll([&](const FCEFaceRegion& V) { return V.Id == Value.Id; });
+		if (!Value.IsZero()) FaceRegions.Add(Value);
+	}
+
 	/** The value of a morph key (0 if unset). */
 	float GetMorph(uint32 Key) const { const FCEMorphValue* M = Morphs.FindByPredicate([Key](const FCEMorphValue& V) { return V.Key == Key; }); return M ? M->Value : 0.f; }
 	/** Sets a morph key (0 removes it). */
@@ -82,7 +123,7 @@ struct CEWORLD_API FCEAppearance
 	friend bool operator==(const FCEAppearance& A, const FCEAppearance& B)
 	{
 		return A.Race == B.Race && A.bFemale == B.bFemale && A.HeadParts == B.HeadParts && A.Weights.Equals(B.Weights) && A.Worn == B.Worn
-			&& A.HairColor == B.HairColor && A.Morphs == B.Morphs;
+			&& A.HairColor == B.HairColor && A.Morphs == B.Morphs && A.FaceRegions == B.FaceRegions;
 	}
 };
 
@@ -101,6 +142,14 @@ struct CEWORLD_API FCEActorLook
 	TArray<FString> HeadMorphFiles;
 	/** Face shape: morph names and weights, applied from each head part's morph file (the ones it has). */
 	TArray<TPair<FString, float>> FaceMorphs;
+	/**
+	 * Face sculpt: per face bone, an offset on top of the animated pose (Unreal units: translation in cm, rotation,
+	 * scale added to 1). Needs the face-bones skeleton and head parts (the "_faceBones.nif" variants), which the look
+	 * uses when the race has a regions file and they exist.
+	 */
+	TArray<TPair<FName, FTransform3f>> FaceBones;
+	/** The race's own skeleton, which animations and behaviours are made for (Skeleton may be its face-bones variant). */
+	FString AnimationSkeleton;
 	/** Body shape: scale per bone (the race's "_skin" bones), applied on top of the animated pose. */
 	TArray<TPair<FName, FVector3f>> BoneScales;
 };

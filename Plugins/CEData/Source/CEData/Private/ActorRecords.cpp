@@ -345,6 +345,25 @@ bool CEData::DecodeNpc(const FRecordData& R, FNpcInfo& Out)
 		}
 		R.Read(MakeTag("FMIN"), 0, Out.MorphIntensity);
 	}
+	{
+		uint32 Region = 0;
+		bool bHaveRegion = false;
+		ForEachField(R, [&](uint32 Tag, TConstArrayView<uint8> Bytes)
+		{
+			if (Tag == MakeTag("FMRI")) { Region = FirstWord(Bytes); bHaveRegion = true; }
+			else if (Tag == MakeTag("FMRS") && bHaveRegion && Bytes.Num() >= 28)
+			{
+				float F[7];
+				FMemory::Memcpy(F, Bytes.GetData(), sizeof(F));
+				FFaceRegionValue& V = Out.FaceRegions.AddDefaulted_GetRef();
+				V.Id = Region;
+				V.Position = FVector3f(F[0], F[1], F[2]);
+				V.Rotation = FVector3f(F[3], F[4], F[5]);
+				V.Scale = F[6];
+				bHaveRegion = false;
+			}
+		});
+	}
 	return true;
 }
 

@@ -280,6 +280,32 @@ void ACEPlayerController::faceslider(int32 Index, float Value)
 	Body->ServerSetAppearance(Look);
 }
 
+void ACEPlayerController::facesculpt(const FString& Region, float X, float Y, float Z, float RotX, float RotY, float RotZ, float Scale)
+{
+	ACECharacter* Body = nullptr;
+	FCECharGenOptions Options;
+	if (!FaceOptions(this, Body, Options)) return;
+	auto Squash = [](FString S) { return S.Replace(TEXT(" "), TEXT("")).Replace(TEXT("-"), TEXT("")); };
+	const FCECharGenSculptRegion* Found = Options.SculptRegions.FindByPredicate([&](const FCECharGenSculptRegion& R)
+	{
+		return Squash(R.Name).Equals(Squash(Region), ESearchCase::IgnoreCase) || FString::Printf(TEXT("%u"), R.Id) == Region;
+	});
+	if (!Found)
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("facesculpt: no region %s (%d regions)"), *Region, Options.SculptRegions.Num());
+		return;
+	}
+	FCEAppearance Look = Body->GetAppearance();
+	FCEFaceRegion R;
+	R.Id = Found->Id;
+	R.Position = FVector3f(X, Y, Z);
+	R.Rotation = FVector3f(RotX, RotY, RotZ);
+	R.Scale = Scale;
+	Look.SetFaceRegion(R);
+	UE_LOG(LogCommonwealth, Log, TEXT("facesculpt %s"), *Found->Name);
+	Body->ServerSetAppearance(Look);
+}
+
 void ACEPlayerController::ToggleMenu()
 {
 	if (!FrontEnd) return;

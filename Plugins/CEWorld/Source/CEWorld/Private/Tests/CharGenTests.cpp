@@ -91,6 +91,30 @@ bool FCECharGenRealTest::RunTest(const FString&)
 				for (const TPair<FString, float>& M : Look.FaceMorphs) Morphs += FString::Printf(TEXT("%s=%.2f "), *M.Key, M.Value);
 				AddInfo(FString::Printf(TEXT("face morphs %s"), *Morphs));
 				TestTrue(TEXT("preset and slider morphs"), Look.FaceMorphs.Num() >= 2);
+				// Sculpt: the race's regions; a set region switches to the face-bones skeleton and moves its bones.
+				AddInfo(FString::Printf(TEXT("%d sculpt regions"), Options.SculptRegions.Num()));
+				TestTrue(TEXT("sculpt regions"), Options.SculptRegions.Num() >= 30);
+				const FCECharGenSculptRegion* Tip = Options.SculptRegions.FindByPredicate([](const FCECharGenSculptRegion& R) { return R.Name == TEXT("Nose - Tip"); });
+				if (TestNotNull(TEXT("nose tip region"), Tip))
+				{
+					FCEFaceRegion Region;
+					Region.Id = Tip->Id;
+					Region.Position = FVector3f(1.f, 0.f, 0.f);
+					Region.Scale = 1.f;
+					FCEAppearance Sculpted = Face;
+					Sculpted.FaceRegions.Reset();
+					Sculpted.SetFaceRegion(Region);
+					FCEActorLook SculptLook;
+					TestTrue(TEXT("sculpted look"), CEWorld::ResolveLook(*Data, Sculpted, SculptLook, E));
+					AddInfo(FString::Printf(TEXT("sculpt skeleton %s, %d face bones, head %s"), *SculptLook.Skeleton, SculptLook.FaceBones.Num(),
+						SculptLook.Head.Num() ? *SculptLook.Head[0] : TEXT("-")));
+					TestTrue(TEXT("face-bones skeleton"), SculptLook.Skeleton.Contains(TEXT("facebones")));
+					TestTrue(TEXT("a face-bones head part"), SculptLook.Head.ContainsByPredicate([](const FString& H) { return H.Contains(TEXT("_facebones")); }));
+					TestTrue(TEXT("nose bone moved"), SculptLook.FaceBones.ContainsByPredicate([](const TPair<FName, FTransform3f>& B)
+					{
+						return B.Key == TEXT("bone_C_Nose") && !B.Value.GetTranslation().IsNearlyZero() && !B.Value.GetScale3D().Equals(FVector3f(1.f));
+					}));
+				}
 				TestTrue(TEXT("a head part has chargen morphs"), Look.HeadMorphFiles.ContainsByPredicate([](const FString& F) { return F.EndsWith(TEXT(".tri")); }));
 			}
 			if (Options.HeadParts[3].Num())

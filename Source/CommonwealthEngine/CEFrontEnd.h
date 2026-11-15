@@ -58,6 +58,8 @@ private:
 	bool bOptionsFemale = false;
 	bool bOptionsValid = false;
 	int32 PresetIndex = -1;
+	/** The face sculpt region the sculpt rows edit. */
+	int32 SculptIndex = 0;
 	bool bFace = true;
 	float Yaw = 0.f;
 	float Turning = 0.f;

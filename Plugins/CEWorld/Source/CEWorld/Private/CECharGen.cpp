@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECharGen.h"
+#include "CEData/FaceBoneRegions.h"
 #include "CEWorld/CEGameData.h"
 #include "CEData/ActorRecords.h"
 #include "CEData/FormDatabase.h"
@@ -64,6 +65,25 @@ FCECharGenOptions CEWorld::CharGenOptions(const FCEGameData& Data, const FFormKe
 			G.Names.Add(Name);
 		}
 		if (G.Keys.IsEmpty()) Out.FaceGroups.Pop();
+	}
+	if (const TSharedPtr<const TArray<FFaceRegion>> Regions = Data.GetFaceRegions(RaceInfo.EditorId, bFemale))
+	{
+		for (const FFaceRegion& Region : *Regions)
+		{
+			FCECharGenSculptRegion& R = Out.SculptRegions.AddDefaulted_GetRef();
+			R.Id = Region.Id;
+			R.Name = Region.Name.Replace(TEXT("  "), TEXT(" "));
+			for (const FFaceRegionBone& B : Region.Bones)
+			{
+				for (int32 a = 0; a < 3; ++a)
+				{
+					R.bAxis[a] |= B.MinPosition[a] != 0.f || B.MaxPosition[a] != 0.f;
+					R.bAxis[3 + a] |= B.MinRotation[a] != 0.f || B.MaxRotation[a] != 0.f;
+					R.bAxis[6] |= B.MinScale[a] != 0.f || B.MaxScale[a] != 0.f;
+				}
+			}
+		}
+		Out.SculptRegions.Sort([](const FCECharGenSculptRegion& A, const FCECharGenSculptRegion& B) { return A.Name < B.Name; });
 	}
 	// Sliders by their morphs ("EyesHoodThin" / "EyesHoodFat" -> "Eyes Hood Thin / Fat"); repeats get a number.
 	auto Words = [](const FString& In)

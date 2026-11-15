@@ -6,6 +6,9 @@
 #include "CEData/RecordData.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RenderRecords.h"
+#include "Misc/Paths.h"
+#include "CEData/DataVfs.h"
+#include "CEWorld/CECoordinates.h"
 
 namespace
 {
@@ -67,6 +70,15 @@ FCEAppearance CEWorld::AppearanceOf(const FCEGameData& Data, const FFormKey& Bas
 		Out.Weights = Info.Weights;
 		if (!Info.HairColor.IsNull()) Out.HairColor = FCEFormRef(Info.HairColor);
 		for (const TPair<uint32, float>& M : Info.Morphs) Out.SetMorph(M.Key, M.Value * Info.MorphIntensity);
+		for (const FFaceRegionValue& V : Info.FaceRegions)
+		{
+			FCEFaceRegion R;
+			R.Id = V.Id;
+			R.Position = V.Position;
+			R.Rotation = V.Rotation;
+			R.Scale = V.Scale;
+			Out.SetFaceRegion(R);
+		}
 	}
 	// The default outfit: the inventory template's (leveled items pick one entry, by the same seed).
 	FNpcInfo Dresser;
@@ -108,6 +120,43 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		return false;
 	}
 	Out.Skeleton = Appearance.bFemale && !RaceInfo.FemaleSkeleton.IsEmpty() ? RaceInfo.FemaleSkeleton : RaceInfo.MaleSkeleton;
+	Out.AnimationSkeleton = Out.Skeleton;
+	// Face sculpt: the race's regions move face bones, which the "_faceBones" skeleton and head parts have.
+	bool bFaceBones = false;
+	if (Appearance.FaceRegions.Num())
+	{
+		const TSharedPtr<const TArray<FFaceRegion>> Regions = Data.GetFaceRegions(RaceInfo.EditorId, Appearance.bFemale);
+		const FString Base = FPaths::GetPath(Out.Skeleton) / FPaths::GetBaseFilename(Out.Skeleton);
+		FString FaceSkeleton = Base + (Appearance.bFemale ? TEXT("_female_facebones.nif") : TEXT("_facebones.nif"));
+		if (!Data.GetVfs().Exists(FaceSkeleton)) FaceSkeleton = Base + TEXT("_facebones.nif");
+		if (Regions && Data.GetVfs().Exists(FaceSkeleton))
+		{
+			bFaceBones = true;
+			Out.Skeleton = FaceSkeleton;
+			TArray<FFaceRegionValue> Values;
+			for (const FCEFaceRegion& R : Appearance.FaceRegions)
+			{
+				FFaceRegionValue& V = Values.AddDefaulted_GetRef();
+				V.Id = R.Id;
+				V.Position = R.Position;
+				V.Rotation = R.Rotation;
+				V.Scale = R.Scale;
+			}
+			for (const FFaceBoneOffset& O : CEData::FaceBoneOffsets(*Regions, Values))
+			{
+				const FQuat4f Rotation(CEWorld::ToUnrealRotation(FMath::DegreesToRadians(O.RotationDegrees)));
+				const FVector3f Translation = CEWorld::ToUnrealDirection(O.Translation) * float(CEWorld::UnitsToCm);
+				Out.FaceBones.Emplace(O.Bone, FTransform3f(Rotation, Translation, FVector3f(1.f) + O.Scale));
+			}
+		}
+	}
+	// A head part's face-bones variant, when sculpting and it has one.
+	auto FaceBonesModel = [&](const FString& Model)
+	{
+		if (!bFaceBones || Model.IsEmpty()) return Model;
+		const FString Variant = FPaths::GetPath(Model) / FPaths::GetBaseFilename(Model) + TEXT("_facebones.nif");
+		return Data.GetVfs().Exists(Variant) ? Variant : Model;
+	};
 	// Body shape: the race's bone scales for the weights (normalised: they're a point in the thin-muscular-large triangle).
 	{
 		FVector3f W = Appearance.Weights.ComponentMax(FVector3f::ZeroVector);
@@ -161,9 +210,10 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		if (SexFlags != 0 && !(SexFlags & (Appearance.bFemale ? 0x4 : 0x2))) return;
 		if (bHairHidden && Part.Type == EHeadPartType::Hair) return;
 		const bool bHair = bParentHair || Part.Type == EHeadPartType::Hair || Part.Type == EHeadPartType::FacialHair || Part.Type == EHeadPartType::Eyebrows;
-		if (!Part.Model.IsEmpty() && !Out.Head.Contains(Part.Model))
+		const FString Model = FaceBonesModel(Part.Model);
+		if (!Model.IsEmpty() && !Out.Head.Contains(Model))
 		{
-			Out.Head.Add(Part.Model);
+			Out.Head.Add(Model);
 			Out.HeadIsHair.Add(bHair);
 			Out.HeadMorphFiles.Add(Part.ChargenMorphs.IsEmpty() ? FString() : CEData::MeshDataPath(Part.ChargenMorphs));
 		}

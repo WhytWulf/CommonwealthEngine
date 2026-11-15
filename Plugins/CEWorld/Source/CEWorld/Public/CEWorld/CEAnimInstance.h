@@ -76,9 +76,9 @@ private:
 	void Map(FPlaying& Playing, const FReferenceSkeleton& RefSkeleton);
 	bool Pose(FPlaying& Playing, FPoseContext& Output);
 	bool EvaluateAnimation(FPoseContext& Output);
-	/** Body shape (see UCEAnimInstance::SetBoneScales), mapped to compact bones for the skeleton it was built for. */
-	TSharedPtr<const TArray<TPair<FName, FVector3f>>> BoneScales;
-	TArray<TPair<int32, FVector>> CompactBoneScales;
+	/** Body shape and face sculpt (see UCEAnimInstance::SetBoneOffsets), mapped to compact bones for the skeleton it was built for. */
+	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;
+	TArray<TPair<int32, FTransform>> CompactBoneScales;
 	const void* ScalesMappedFor = nullptr;
 	int32 ScalesMappedBones = 0;
 	const void* ScalesMappedList = nullptr;
@@ -103,8 +103,11 @@ public:
 	 * the behaviour skeleton's bones, which the pose's bone weights index.
 	 */
 	void SetBehaviorPose(TSharedPtr<const FCEBehaviorPose> Pose, TSharedPtr<const TArray<FName>> Bones) { BehaviorPose = MoveTemp(Pose); BehaviorBones = MoveTemp(Bones); }
-	/** Body shape: these bones' local scales are multiplied by these factors after animating (empty: none). */
-	void SetBoneScales(TArray<TPair<FName, FVector3f>> Scales) { BoneScales = MakeShared<const TArray<TPair<FName, FVector3f>>>(MoveTemp(Scales)); }
+	/**
+	 * Body shape and face sculpt, applied to these bones' local transforms after animating: translation added (parent
+	 * space), rotation applied on top, scale multiplied. A bone listed twice gets both. Empty: none.
+	 */
+	void SetBoneOffsets(TArray<TPair<FName, FTransform3f>> Offsets) { BoneScales = MakeShared<const TArray<TPair<FName, FTransform3f>>>(MoveTemp(Offsets)); }
 
 protected:
 	virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override { return new FCEAnimInstanceProxy(this); }
@@ -119,5 +122,5 @@ private:
 	float PlayRate = 1.f;
 	TSharedPtr<const FCEBehaviorPose> BehaviorPose;
 	TSharedPtr<const TArray<FName>> BehaviorBones;
-	TSharedPtr<const TArray<TPair<FName, FVector3f>>> BoneScales;
+	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;
 };

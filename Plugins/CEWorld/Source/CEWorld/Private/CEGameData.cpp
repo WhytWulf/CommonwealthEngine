@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEGameData.h"
+#include "CEData/FaceBoneRegions.h"
+#include "Misc/FileHelper.h"
 #include "CEData/StringTable.h"
 #include "CEData/RecordData.h"
 #include "CEData/PluginHeader.h"
@@ -158,6 +160,27 @@ FString FCEGameData::GetLocalizedString(FName PluginName, uint32 Id) const
 		}
 	}
 	return Table->FindRef(Id);
+}
+
+TSharedPtr<const TArray<FFaceRegion>> FCEGameData::GetFaceRegions(const FString& RaceEditorId, bool bFemale) const
+{
+	const FString Path = CEData::FaceRegionsPath(RaceEditorId, bFemale);
+	FScopeLock Lock(&FaceRegionsLock);
+	if (const TSharedPtr<const TArray<FFaceRegion>>* Found = FaceRegionFiles.Find(Path)) return *Found;
+	TSharedPtr<const TArray<FFaceRegion>>& Slot = FaceRegionFiles.Add(Path);
+	TArray64<uint8> Bytes;
+	FString Error;
+	if (!Vfs.Exists(Path) || !Vfs.ReadFile(Path, Bytes, Error)) return nullptr;
+	FString Json;
+	FFileHelper::BufferToString(Json, Bytes.GetData(), int32(Bytes.Num()));
+	TSharedPtr<TArray<FFaceRegion>> Regions = MakeShared<TArray<FFaceRegion>>();
+	if (!CEData::ParseFaceRegions(Json, *Regions, Error))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Face regions %s: %s"), *Path, *Error);
+		return nullptr;
+	}
+	Slot = Regions;
+	return Slot;
 }
 
 FString FCEGameData::GetDisplayName(const FFormKey& Form) const

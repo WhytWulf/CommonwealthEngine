@@ -246,18 +246,22 @@ bool FCEAnimInstanceProxy::Evaluate(FPoseContext& Output)
 			ScalesMappedList = BoneScales.Get();
 			CompactBoneScales.Reset();
 			const FReferenceSkeleton& Ref = Bones.GetReferenceSkeleton();
-			for (const TPair<FName, FVector3f>& Scale : *BoneScales)
+			for (const TPair<FName, FTransform3f>& Offset : *BoneScales)
 			{
-				const int32 Mesh = Ref.FindBoneIndex(Scale.Key);
+				// Face regions name the bones "bone_C_Nose"; skeletons have them as "skin_bone_C_Nose".
+				int32 Mesh = Ref.FindBoneIndex(Offset.Key);
+				if (Mesh == INDEX_NONE) Mesh = Ref.FindBoneIndex(FName(*(TEXT("skin_") + Offset.Key.ToString())));
 				if (Mesh == INDEX_NONE) continue;
 				const FCompactPoseBoneIndex Compact = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
-				if (Compact.IsValid()) CompactBoneScales.Emplace(Compact.GetInt(), FVector(Scale.Value));
+				if (Compact.IsValid()) CompactBoneScales.Emplace(Compact.GetInt(), FTransform(Offset.Value));
 			}
 		}
-		for (const TPair<int32, FVector>& Scale : CompactBoneScales)
+		for (const TPair<int32, FTransform>& Offset : CompactBoneScales)
 		{
-			FTransform& T = Output.Pose[FCompactPoseBoneIndex(Scale.Key)];
-			T.SetScale3D(T.GetScale3D() * Scale.Value);
+			FTransform& T = Output.Pose[FCompactPoseBoneIndex(Offset.Key)];
+			T.SetTranslation(T.GetTranslation() + Offset.Value.GetTranslation());
+			T.SetRotation((Offset.Value.GetRotation() * T.GetRotation()).GetNormalized());
+			T.SetScale3D(T.GetScale3D() * Offset.Value.GetScale3D());
 		}
 	}
 	return bResult;

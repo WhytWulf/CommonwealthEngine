@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "CEData/FormKey.h"
 #include "CEData/Conditions.h"
+#include "CEData/FaceBoneRegions.h"
 
 struct FRecordData;
 
@@ -178,6 +179,8 @@ struct CEDATA_API FNpcInfo
 	/** Face morphs: race preset / slider ids (MSDK) and their values (MSDV), and the overall intensity (FMIN). */
 	TArray<TPair<uint32, float>> Morphs;
 	float MorphIntensity = 1.f;
+	/** Face sculpt: region settings (FMRI + FMRS). */
+	TArray<FFaceRegionValue> FaceRegions;
 	/**
 	 * Templates: which parts come from a template (ACBS flags: 0x1 traits (race, sex, face, body), 0x40 model/animation,
 	 * 0x1000 keywords...), the default template (TPLT, an NPC_ or LVLN) and per-part ones (TPTA, indexed by flag bit).
