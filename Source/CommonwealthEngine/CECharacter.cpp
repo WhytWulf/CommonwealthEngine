@@ -1403,10 +1403,15 @@ bool ACECharacter::SandboxApproach(const FFormKey& Base, uint32 Type, const FTra
 		for (const TCHAR* W : Words) if (Name.Contains(W)) return true;
 		return false;
 	};
-	if (IsAny(Furniture.EditorId, { TEXT("Bed"), TEXT("Sleep"), TEXT("Broom"), TEXT("Bartender"), TEXT("Workbench"), TEXT("Terminal") })) return false;
+	bool bBed = IsAny(Furniture.EditorId, { TEXT("Bed"), TEXT("Sleep") });
+	for (const FFormKey& Keyword : Furniture.Keywords) bBed |= IsAny(EditorIdOf(Keyword), { TEXT("Bed"), TEXT("Sleep") });
+	// Beds only when a package says to sleep (and then only beds).
+	if (bBed && !bAllowBeds) return false;
+	if (!bBed && bAllowBeds && Activity == EActivity::UseTarget) return false; // to sleep, a bed
+	if (IsAny(Furniture.EditorId, { TEXT("Broom"), TEXT("Bartender"), TEXT("Workbench"), TEXT("Terminal") })) return false;
 	for (const FFormKey& Keyword : Furniture.Keywords)
 	{
-		if (IsAny(EditorIdOf(Keyword), { TEXT("Bed"), TEXT("Sleep"), TEXT("Workbench"), TEXT("Crafting") })) return false;
+		if (IsAny(EditorIdOf(Keyword), { TEXT("Workbench"), TEXT("Crafting") })) return false;
 	}
 	for (int32 i = 0; i < Furniture.Markers.Num(); ++i)
 	{
@@ -1498,19 +1503,49 @@ bool ACECharacter::HandleDoorsAhead(const FVector& Feet, double Now, bool bAhead
 	return Now < SandboxDoorWaitUntil;
 }
 
+bool ACECharacter::PlanRoute(const FVector& Feet, TArray<FVector>& OutPath)
+{
+	// A route over the navmesh; where a cell has none, a clear straight walk (the capsule swept to the spot).
+	const double HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	const FVector From = GetActorLocation();
+	OutPath.Reset();
+	if (!FindNavPath(From - FVector(0.0, 0.0, HalfHeight), Feet, OutPath))
+	{
+		bool bHasNav = false;
+		for (TActorIterator<ACECellActor> It(GetWorld()); It && !bHasNav; ++It) bHasNav = It->GetNavigation() && It->GetNavigation()->NumTriangles() > 0;
+		const FVector To = Feet + FVector(0.0, 0.0, HalfHeight + 10.0);
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CESandboxPath), false, this);
+		const FCollisionShape Shape = FCollisionShape::MakeCapsule(GetCapsuleComponent()->GetScaledCapsuleRadius() * 0.8f, HalfHeight - 20.0);
+		FHitResult Hit;
+		if (bHasNav || (GetWorld()->SweepSingleByChannel(Hit, From + FVector(0.0, 0.0, 10.0), To, FQuat::Identity, ECC_Pawn, Shape, Params)
+			&& FVector::Dist2D(Hit.Location, To) > 30.0)) return false;
+		OutPath = { Feet };
+	}
+	// The navmesh's end point is on its surface; the spot itself is where the seat wants the feet.
+	OutPath.Last() = Feet;
+	return true;
+}
+
 bool ACECharacter::PickSandboxTarget()
 {
-	const double Radius = CVarSandboxRadius.GetValueOnGameThread();
+	// Within the activity's area (the package's location), or anywhere loaded for named targets.
+	const bool bNamed = ActivityTargets.Num() > 0 || !ActivityTargetBase.IsNull();
 	TArray<ACECellActor::FUsable> Candidates;
-	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) Candidates.Append(It->FindUsables(SandboxHome, Radius));
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) Candidates.Append(It->FindUsables(bNamed ? GetActorLocation() : ActivityCentre, bNamed ? 1e7 : ActivityRadius));
+	Candidates.RemoveAll([&](const ACECellActor::FUsable& U)
+	{
+		if (ActivityTargets.Num() && !ActivityTargets.Contains(U.Reference)) return true;
+		if (!ActivityTargetBase.IsNull() && U.Base != ActivityTargetBase) return true;
+		if (U.BaseType == CEData::MakeTag("FURN") && !bAllowSitting && !bAllowBeds) return true;
+		if (U.BaseType == CEData::MakeTag("IDLM") && !bAllowIdleMarkers) return true;
+		return false;
+	});
 	// Not what someone else is using or heading for.
 	TSet<FFormKey> Taken;
 	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
 	{
 		if (*It != this && !It->GetSandboxTarget().IsNull()) Taken.Add(It->GetSandboxTarget());
 	}
-	const double HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
-	const FVector From = GetActorLocation();
 	const double Now = GetWorld()->GetTimeSeconds();
 	const int32 Found = Candidates.Num();
 	int32 NumTaken = 0, NumNoSpot = 0, NumBlocked = 0, NumUnreachable = 0;
@@ -1532,23 +1567,8 @@ bool ACECharacter::PickSandboxTarget()
 		FVector Feet;
 		float Yaw = 0.f;
 		if (!SandboxApproach(Usable.Base, Usable.BaseType, Usable.Transform, Feet, Yaw)) { ++NumNoSpot; continue; }
-		// A route over the navmesh; where a cell has none, a clear straight walk (the capsule swept to the spot).
 		TArray<FVector> Path;
-		const FVector FromFeet = From - FVector(0.0, 0.0, HalfHeight);
-		if (!FindNavPath(FromFeet, Feet, Path))
-		{
-			bool bHasNav = false;
-			for (TActorIterator<ACECellActor> It(GetWorld()); It && !bHasNav; ++It) bHasNav = It->GetNavigation() && It->GetNavigation()->NumTriangles() > 0;
-			const FVector To = Feet + FVector(0.0, 0.0, HalfHeight + 10.0);
-			FCollisionQueryParams Params(SCENE_QUERY_STAT(CESandboxPath), false, this);
-			const FCollisionShape Shape = FCollisionShape::MakeCapsule(GetCapsuleComponent()->GetScaledCapsuleRadius() * 0.8f, HalfHeight - 20.0);
-			FHitResult Hit;
-			if (bHasNav || (GetWorld()->SweepSingleByChannel(Hit, From + FVector(0.0, 0.0, 10.0), To, FQuat::Identity, ECC_Pawn, Shape, Params)
-				&& FVector::Dist2D(Hit.Location, To) > 30.0)) { ++NumBlocked; continue; }
-			Path = { Feet };
-		}
-		// The navmesh's end point is on its surface; the spot itself is where the seat wants the feet.
-		Path.Last() = Feet;
+		if (!PlanRoute(Feet, Path)) { ++NumBlocked; continue; }
 		SandboxPath = MoveTemp(Path);
 		SandboxPathIndex = 0;
 		SandboxTarget = Usable.Reference;
@@ -1597,6 +1617,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 		SandboxSteerSide = (GetTypeHash(ActorReference.ToKey()) & 1) ? 1.f : -1.f;
 		SandboxUntil = Now + SandboxRandom.FRandRange(3.f, 15.f);
 	}
+	TickPackages(Now);
 	const bool bLog = CVarSandboxLog.GetValueOnGameThread();
 	auto Done = [&](float MinWait, float MaxWait)
 	{
@@ -1620,13 +1641,38 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			return;
 		}
 		if (!CVarSandbox.GetValueOnGameThread() || Now < SandboxUntil || !Behavior || GetCharacterMovement()->IsFalling()) return;
-		if (!PickSandboxTarget())
+		if (Activity == EActivity::Wait) return;
+		if (Activity == EActivity::Travel)
+		{
+			// To the package's place: a route there, then on with the package when it arrives.
+			TArray<FVector> Path;
+			if (!PlanRoute(ActivityCentre, Path))
+			{
+				if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: no route for travel"), *ActorReference.ToKey().ToString());
+				Done(5.f, 10.f);
+				return;
+			}
+			SandboxPath = MoveTemp(Path);
+			SandboxPathIndex = 0;
+			SandboxTarget = FFormKey();
+			SandboxBase = FFormKey();
+			SandboxType = 0;
+			SandboxStand = ActivityCentre;
+			SandboxStandYaw = float(GetActorRotation().Yaw);
+		}
+		else if (!PickSandboxTarget())
 		{
 			Done(10.f, 25.f);
 			return;
 		}
 		Sandbox = ESandbox::Walking;
-		SandboxUntil = Now + 25.0; // gives up if it can't get there
+		{
+			// Gives up if it can't get there: time enough to walk the route (at about 1 m/s) and then some.
+			double Length = 0.0;
+			FVector From = GetActorLocation();
+			for (const FVector& P : SandboxPath) { Length += FVector::Dist2D(From, P); From = P; }
+			SandboxUntil = Now + FMath::Max(25.0, Length / 100.0 * 1.5 + 10.0);
+		}
 		SandboxBestDistance = TNumericLimits<double>::Max();
 		SandboxProgressTime = Now;
 		if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: walking to %s (%s)"), *ActorReference.ToKey().ToString(), *SandboxTarget.ToString(), *EditorIdOf(SandboxBase));
@@ -1670,7 +1716,8 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 		ToGo.Z = 0.0;
 		const double Distance = bLastLeg ? ToGo.Size() : FVector::Dist2D(Feet, SandboxStand);
 		// Close enough when the seat itself is what stops it (the furniture puts it on the marker).
-		const bool bThere = bLastLeg && (Distance <= 20.0 || (Distance < 120.0 && Now - SandboxProgressTime > 1.0));
+		const bool bTravel = SandboxType == 0;
+		const bool bThere = bLastLeg && (Distance <= (bTravel ? FMath::Clamp(ActivityRadius * 0.5, 60.0, 150.0) : 20.0) || (Distance < 120.0 && Now - SandboxProgressTime > 1.0));
 		if (!bThere)
 		{
 			if (HandleDoorsAhead(Feet, Now))
@@ -1759,6 +1806,14 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			AddMovementInput(Dir, bLastLeg && Distance < 60.0 ? 0.18f : 0.28f);
 			return;
 		}
+		if (bTravel)
+		{
+			// Arrived: on with the package.
+			if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: arrived"), *ActorReference.ToKey().ToString());
+			Done(0.5f, 1.f);
+			CompleteProcedure();
+			return;
+		}
 		// There: face the way the seat or marker wants, then use it.
 		const float Facing = float(GetActorRotation().Yaw);
 		if (FMath::Abs(FRotator::NormalizeAxis(SandboxStandYaw - Facing)) > 5.f)
@@ -1770,7 +1825,8 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 		if (SandboxType == CEData::MakeTag("FURN"))
 		{
 			UseFurniture(SandboxBase, SandboxTransform);
-			SandboxUntil = Now + SandboxRandom.FRandRange(20.f, 60.f);
+			// A package's sit or sleep holds it there until the package changes; sandboxing, a while.
+			SandboxUntil = bActivityStays ? Now + 1e9 : Now + SandboxRandom.FRandRange(20.f, 60.f);
 		}
 		else
 		{

@@ -111,7 +111,12 @@ struct CEDATA_API FNpcInfo
 	FFormKey DefaultTemplate;
 	TArray<FFormKey> TemplateActors;
 
-	enum : uint16 { UseTraits = 0x1, UseModelAnimation = 0x40, UseInventory = 0x100, UseKeywords = 0x1000 };
+	/** AI packages (PKID), in priority order: the first whose schedule and conditions hold runs. */
+	TArray<FFormKey> Packages;
+	/** DPLT: a form list of packages to fall back on when none of Packages applies. */
+	FFormKey DefaultPackageList;
+
+	enum : uint16 { UseTraits = 0x1, UseAIPackages = 0x20, UseModelAnimation = 0x40, UseInventory = 0x100, UseDefaultPackageList = 0x400, UseKeywords = 0x1000 };
 	/** The template for a part (one of the Use flags): its own entry in TPTA, else the default template; null if not templated. */
 	FFormKey TemplateFor(uint16 Flag) const
 	{

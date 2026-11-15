@@ -64,6 +64,8 @@ namespace CEData
 {
 	/** A record's conditions (CTDA each, followed by its optional CIS1 / CIS2), in order. */
 	CEDATA_API void DecodeConditions(const FRecordData& Record, TArray<FCondition>& Out);
+	/** The conditions among fields [FirstField, EndField) only (records with several condition lists: packages, quests). */
+	CEDATA_API void DecodeConditions(const FRecordData& Record, int32 FirstField, int32 EndField, TArray<FCondition>& Out);
 
 	/**
 	 * Whether conditions hold, as the game combines them: OR binds tighter than AND (A or B, and C). Value gives a

@@ -233,6 +233,12 @@ bool CEData::DecodeNpc(const FRecordData& R, FNpcInfo& Out)
 		FMemory::Memcpy(&Id, Keywords.GetData() + At, 4);
 		if (Id) Out.Keywords.Add(R.ResolveFormId(Id));
 	}
+	for (int32 i = 0; i < R.Count(MakeTag("PKID")); ++i)
+	{
+		uint32 Id = 0;
+		if (R.Read(MakeTag("PKID"), 0, Id, i) && Id != 0) Out.Packages.Add(R.ResolveFormId(Id));
+	}
+	Out.DefaultPackageList = R.GetFormKey(MakeTag("DPLT"));
 	return true;
 }
 

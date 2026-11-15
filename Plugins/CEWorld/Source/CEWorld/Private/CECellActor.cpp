@@ -2249,6 +2249,30 @@ bool ACECellActor::FindWaterAt(const FVector& Location, double& OutSurface, cons
 	return bFound;
 }
 
+bool ACECellActor::FindReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase, uint32* OutType) const
+{
+	auto Found = [&](const FFormKey& Base, uint32 Type, const FPlacement& Placement)
+	{
+		OutTransform = CEWorld::ToUnrealTransform(Placement);
+		if (OutBase) *OutBase = Base;
+		if (OutType) *OutType = Type;
+		return true;
+	};
+	for (const FCellRenderList::FItem& Item : PlacedItems)
+	{
+		if (Item.Reference == Reference && !Item.bHasLocal) return Found(Item.Base, Item.BaseType, Item.Placement);
+	}
+	for (const FCellRenderList::FMarker& Marker : PlacedMarkers)
+	{
+		if (Marker.Reference == Reference) return Found(Marker.Base, Marker.BaseType, Marker.Placement);
+	}
+	for (const FCellRenderList::FActor& Actor : PlacedActors)
+	{
+		if (Actor.Reference == Reference) return Found(Actor.Base, CEData::MakeTag("NPC_"), Actor.Placement);
+	}
+	return false;
+}
+
 TArray<ACECellActor::FUsable> ACECellActor::FindUsables(const FVector& Near, double Radius) const
 {
 	TArray<FUsable> Out;

@@ -6,6 +6,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEIdleTree.h"
+#include "CEWorld/CEPackageRunner.h"
 #include "InputCoreTypes.h"
 #include "CECharacter.generated.h"
 
@@ -135,7 +136,41 @@ private:
 	float SandboxSteerSide = 1.f;
 	/** Targets it couldn't reach, and when it may try them again. */
 	TMap<FFormKey, double> SandboxUnreachable;
+
+	/**
+	 * AI packages (server; CECharacterAI.cpp): the NPC's own (or its template's) in priority order, each resolved
+	 * against its template. The first whose schedule and conditions hold runs; its current procedure sets the activity
+	 * the sandbox machinery carries out (where, what it may use, what to walk to). None: the default, sandbox round home.
+	 */
+	TArray<FPackageInfo> AiPackages;
+	bool bPackagesLoaded = false;
+	int32 ActivePackage = INDEX_NONE;
+	FCEPackageRunner PackageRunner;
+	double PackageCheckAt = 0.0;
+	/** The procedure (tree node) the activity was set up for; -2 for none yet. */
+	int32 SetUpProcedure = -2;
+	FVector PackageStartLocation = FVector::ZeroVector;
+	enum class EActivity : uint8 { Sandbox, Travel, UseTarget, Wait };
+	EActivity Activity = EActivity::Sandbox;
+	FVector ActivityCentre = FVector::ZeroVector;
+	double ActivityRadius = 0.0;
+	bool bAllowSitting = true, bAllowIdleMarkers = true, bAllowBeds = false;
+	/** UseTarget: these references, or any of this base; and whether it stays there (sitting, sleeping) rather than moving on. */
+	TArray<FFormKey> ActivityTargets;
+	FFormKey ActivityTargetBase;
+	bool bActivityStays = false;
+	void LoadPackages();
+	void TickPackages(double Now);
+	void SetUpActivity();
+	/** The current procedure is done (arrived, ...): on to the package's next. */
+	void CompleteProcedure();
+	bool ConditionsHold(TConstArrayView<FCondition> Conditions);
+	bool ResolveLocation(const FPackageLocation& Location, FVector& OutCentre, double& OutRadius) const;
+	bool FindPlacedReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase = nullptr, uint32* OutType = nullptr) const;
+	FString DescribeActivity() const;
 	void TickSandbox(float DeltaSeconds);
+	/** A walking route to a spot (feet): over the navmesh, or straight where there's none. False if there's no way. */
+	bool PlanRoute(const FVector& Feet, TArray<FVector>& OutPath);
 	/** Picks something to use near home; false if nothing free is in reach. */
 	bool PickSandboxTarget();
 	/** Where to stand (feet) to start using it, and which way to face. */

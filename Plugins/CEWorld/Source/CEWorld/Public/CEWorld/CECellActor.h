@@ -180,6 +180,8 @@ public:
 	const class FCENavGraph* GetNavigation() const { return Navigation.Get(); }
 	/** The cell's placed actors (enabled ones), for the game to spawn characters for. */
 	const TArray<FCellRenderList::FActor>& GetPlacedActors() const { return PlacedActors; }
+	/** Where a reference of this cell is placed (objects, markers, actors), with its base and the base's type. */
+	bool FindReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase = nullptr, uint32* OutType = nullptr) const;
 private:
 	TMap<TObjectKey<UPrimitiveComponent>, TArray<int32>> ComponentItems;
 

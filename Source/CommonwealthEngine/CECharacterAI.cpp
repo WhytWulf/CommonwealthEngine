@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: MIT
+// NPCs' AI packages: which one applies (the data's schedule and conditions, in the NPC's own priority order), and what
+// its current procedure has the NPC do, carried out by the sandbox machinery in CECharacter.cpp.
+#include "CECharacter.h"
+#include "CEGameState.h"
+#include "Components/CapsuleComponent.h"
+#include "EngineUtils.h"
+#include "Engine/GameInstance.h"
+#include "HAL/IConsoleManager.h"
+#include "CEWorld/CECellActor.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEData/ActorRecords.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/Packages.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RecordData.h"
+#include "CEData/Weather.h"
+
+namespace
+{
+	TAutoConsoleVariable<bool> CVarPackages(TEXT("ce.AI.Packages"), true, TEXT("NPCs follow their AI packages (else they just sandbox round home)."));
+	TAutoConsoleVariable<float> CVarPackageHour(TEXT("ce.AI.Hour"), -1.f, TEXT("Game hour packages see (-1: the game's clock)."));
+
+	bool AILog()
+	{
+		static const IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.AI.Log"));
+		return Var && Var->GetBool();
+	}
+	double DefaultRadius()
+	{
+		static const IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.AI.SandboxRadius"));
+		return Var ? Var->GetFloat() : 1000.0;
+	}
+}
+
+void ACECharacter::LoadPackages()
+{
+	bPackagesLoaded = true;
+	AiPackages.Reset();
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	// The packages come from a template when the NPC says so (and that may be a leveled list: the same pick as its looks).
+	const FFormKey Npc = CEWorld::ResolveNpc(*Data, ActorBase.ToKey(), FNpcInfo::UseAIPackages, GetTypeHash(ActorReference.ToKey()));
+	FRecordData Record;
+	FNpcInfo Info;
+	if (!Data->GetDatabase().Read(Npc, Record, Error) || !CEData::DecodeNpc(Record, Info)) return;
+	for (const FFormKey& Package : Info.Packages)
+	{
+		FPackageInfo P;
+		FString Why;
+		if (CEData::ResolvePackage(Data->GetDatabase(), Package, P, &Why)) AiPackages.Add(MoveTemp(P));
+		else if (AILog()) UE_LOG(LogCEWorld, Warning, TEXT("AI %s: package %s: %s"), *ActorReference.ToKey().ToString(), *Package.ToString(), *Why);
+	}
+	if (AILog())
+	{
+		FString Names;
+		for (const FPackageInfo& P : AiPackages) Names += P.EditorId + TEXT(" ");
+		UE_LOG(LogCEWorld, Log, TEXT("AI %s (%s): %d packages: %s"), *ActorReference.ToKey().ToString(), *EditorIdOf(ActorBase.ToKey()), AiPackages.Num(), *Names);
+	}
+}
+
+bool ACECharacter::ConditionsHold(TConstArrayView<FCondition> Conditions)
+{
+	if (Conditions.IsEmpty()) return true;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	return CEData::EvaluateConditions(Conditions, [&](const FCondition& C) { return ConditionValue(C); }, [&](const FFormKey& Global)
+	{
+		FRecordData Record;
+		FString ReadError;
+		float Value = 0.f;
+		return Data && Data->GetDatabase().Read(Global, Record, ReadError) && CEData::DecodeGlobal(Record, Value) ? Value : 0.f;
+	});
+}
+
+bool ACECharacter::FindPlacedReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase, uint32* OutType) const
+{
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		if (It->FindReference(Reference, OutTransform, OutBase, OutType)) return true;
+	}
+	return false;
+}
+
+bool ACECharacter::ResolveLocation(const FPackageLocation& L, FVector& OutCentre, double& OutRadius) const
+{
+	OutRadius = L.Radius > 0 ? L.Radius * CEWorld::UnitsToCm : DefaultRadius();
+	OutCentre = SandboxHome;
+	switch (L.Type)
+	{
+	case FPackageLocation::Reference:
+	{
+		FTransform Where;
+		if (!FindPlacedReference(L.Form, Where)) return false; // somewhere not loaded (another cell): not here, not yet
+		OutCentre = Where.GetLocation();
+		if (L.Radius <= 0) OutRadius = 200.0;
+		return true;
+	}
+	case FPackageLocation::Cell:
+		// The whole cell, if it's one that's loaded.
+		for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+		{
+			if (It->GetCell() == L.Form)
+			{
+				if (L.Radius <= 0) OutRadius = 5000.0;
+				return true;
+			}
+		}
+		return false;
+	case FPackageLocation::NearPackageStart:
+		OutCentre = PackageStartLocation;
+		return true;
+	case FPackageLocation::NearSelf:
+		OutCentre = GetActorLocation();
+		return true;
+	case FPackageLocation::EditorLocationCell:
+		// The cell it was placed in (it was spawned with it loaded): all of it.
+		if (L.Radius <= 0) OutRadius = 5000.0;
+		return true;
+	case FPackageLocation::RefAlias:
+	case FPackageLocation::LocationAlias:
+	case FPackageLocation::RefCollectionAlias:
+		return false; // quest aliases: no quest system yet
+	default:
+		return true; // near where it was placed (editor location, linked reference, object or keyword nearby)
+	}
+}
+
+void ACECharacter::TickPackages(double Now)
+{
+	if (!bPackagesLoaded) LoadPackages();
+	if (Now >= PackageCheckAt)
+	{
+		PackageCheckAt = Now + 5.0;
+		float Hour = CVarPackageHour.GetValueOnGameThread();
+		if (Hour < 0.f)
+		{
+			const ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
+			Hour = State ? State->GetGameHour() : 12.f;
+		}
+		int32 Chosen = INDEX_NONE;
+		if (CVarPackages.GetValueOnGameThread())
+		{
+			for (int32 i = 0; i < AiPackages.Num() && Chosen == INDEX_NONE; ++i)
+			{
+				const FPackageInfo& P = AiPackages[i];
+				if (!P.IsScheduled(Hour) || !ConditionsHold(P.Conditions)) continue;
+				// Where it happens has to be somewhere loaded (packages elsewhere wait for travel between cells).
+				const FPackageInput* Location = P.FindInput(TEXT("Location"));
+				FVector Centre;
+				double Radius;
+				if (Location && Location->Location.Type != FPackageLocation::None && !ResolveLocation(Location->Location, Centre, Radius)) continue;
+				Chosen = i;
+			}
+		}
+		if (Chosen != ActivePackage)
+		{
+			ActivePackage = Chosen;
+			PackageStartLocation = GetActorLocation();
+			if (Chosen != INDEX_NONE) PackageRunner.Start(AiPackages[Chosen], [this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+			else PackageRunner.Reset();
+			SetUpProcedure = -2;
+			if (AILog())
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("AI %s: package %s (hour %.1f)"), *ActorReference.ToKey().ToString(),
+					Chosen != INDEX_NONE ? *AiPackages[Chosen].EditorId : TEXT("(none: sandbox round home)"), Hour);
+			}
+		}
+	}
+	if (SetUpProcedure != (ActivePackage == INDEX_NONE ? -1 : PackageRunner.GetCurrent())) SetUpActivity();
+}
+
+void ACECharacter::CompleteProcedure()
+{
+	if (ActivePackage == INDEX_NONE) return;
+	PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+	SetUpActivity();
+}
+
+void ACECharacter::SetUpActivity()
+{
+	const EActivity Was = Activity;
+	const TArray<FFormKey> WasTargets = ActivityTargets;
+	const FFormKey WasBase = ActivityTargetBase;
+	// Procedures that are done as soon as they start (doors, head tracking): straight on to the next. Bounded.
+	for (int32 Guard = 0; Guard < 16; ++Guard)
+	{
+		Activity = EActivity::Sandbox;
+		ActivityCentre = SandboxHome;
+		ActivityRadius = DefaultRadius();
+		bAllowSitting = bAllowIdleMarkers = true;
+		bAllowBeds = false;
+		ActivityTargets.Reset();
+		ActivityTargetBase = FFormKey();
+		bActivityStays = false;
+		if (ActivePackage == INDEX_NONE)
+		{
+			SetUpProcedure = -1;
+			break;
+		}
+		SetUpProcedure = PackageRunner.GetCurrent();
+		const FPackageInfo& P = AiPackages[ActivePackage];
+		const FPackageBranch* B = PackageRunner.GetCurrentProcedure();
+		if (!B)
+		{
+			// Done: stay put until the package changes.
+			Activity = EActivity::Wait;
+			break;
+		}
+		// The procedure's inputs: where (a location), what (a target), and flags by name.
+		const FPackageLocation* Location = nullptr;
+		const FPackageTarget* Target = nullptr;
+		for (const int32 Index : B->Inputs)
+		{
+			const FPackageInput* In = P.FindInput(Index);
+			if (!In) continue;
+			if (!Location && In->Location.Type != FPackageLocation::None) Location = &In->Location;
+			if (!Target && In->Target.Type != FPackageTarget::None) Target = &In->Target;
+		}
+		if (Location) ResolveLocation(*Location, ActivityCentre, ActivityRadius);
+		auto Flag = [&](const TCHAR* Name, bool bDefault)
+		{
+			const FPackageInput* In = P.FindInput(Name);
+			return In ? In->Integer != 0 : bDefault;
+		};
+		const FString& Name = B->Procedure;
+		if (Name == TEXT("UnlockDoors") || Name == TEXT("LockDoors") || Name == TEXT("Headtrack") || Name == TEXT("KeepAnEyeOn"))
+		{
+			PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+			continue;
+		}
+		if (Name == TEXT("Sandbox"))
+		{
+			Activity = EActivity::Sandbox;
+			bAllowSitting = Flag(TEXT("Allow Sitting"), true);
+			bAllowIdleMarkers = Flag(TEXT("Allow Idle Markers"), true);
+			bAllowBeds = Flag(TEXT("Allow Sleeping"), false) && Flag(TEXT("Allow Special Furniture"), false);
+		}
+		else if (Name == TEXT("Travel"))
+		{
+			if (!Location || FVector::Dist2D(GetActorLocation(), ActivityCentre) <= FMath::Max(ActivityRadius, 150.0))
+			{
+				// Already there (or nowhere to go).
+				PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+				continue;
+			}
+			Activity = EActivity::Travel;
+		}
+		else if (Name == TEXT("Sit") || Name == TEXT("Sleep") || Name == TEXT("UseIdleMarker"))
+		{
+			Activity = EActivity::UseTarget;
+			bActivityStays = Name != TEXT("UseIdleMarker");
+			bAllowBeds = Name == TEXT("Sleep");
+			bAllowSitting = Name != TEXT("UseIdleMarker");
+			bAllowIdleMarkers = Name == TEXT("UseIdleMarker");
+			if (Target && Target->Type == FPackageTarget::Reference && !Target->Form.IsNull()) ActivityTargets.Add(Target->Form);
+			else if (Target && Target->Type == FPackageTarget::ObjectId && !Target->Form.IsNull()) ActivityTargetBase = Target->Form;
+			else if (Location && Location->Type == FPackageLocation::Reference) ActivityTargets.Add(Location->Form);
+			// Otherwise: any free one of the kind within the location.
+		}
+		else
+		{
+			// Not modelled yet (patrol, follow, guard, eat, weapons...): stand where it is.
+			Activity = EActivity::Wait;
+		}
+		break;
+	}
+	const bool bChanged = Was != Activity || WasTargets != ActivityTargets || WasBase != ActivityTargetBase || Activity == EActivity::Travel;
+	if (bChanged)
+	{
+		// Drop what it was doing for the new activity (a seat it may keep if it's still what it's for).
+		if (Sandbox == ESandbox::Walking) { Sandbox = ESandbox::Waiting; SandboxTarget = FFormKey(); }
+		if (Sandbox == ESandbox::Using && !(Activity == EActivity::Sandbox && Was == EActivity::Sandbox))
+		{
+			if (SandboxType == CEData::MakeTag("FURN")) { if (FurnitureState == EFurnitureState::Seated) LeaveFurniture(); }
+			else { PlayIdle(FString()); Sandbox = ESandbox::Waiting; SandboxTarget = FFormKey(); }
+		}
+		if (Sandbox == ESandbox::Waiting) SandboxUntil = FMath::Min(SandboxUntil, GetWorld()->GetTimeSeconds() + 1.0);
+	}
+	if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: %s"), *ActorReference.ToKey().ToString(), *DescribeActivity());
+}
+
+FString ACECharacter::DescribeActivity() const
+{
+	const FPackageBranch* B = ActivePackage != INDEX_NONE ? PackageRunner.GetCurrentProcedure() : nullptr;
+	const TCHAR* Names[] = { TEXT("sandbox"), TEXT("travel"), TEXT("use target"), TEXT("wait") };
+	return FString::Printf(TEXT("%s%s%s: %s round (%.0f %.0f) within %.0f cm%s%s"),
+		ActivePackage != INDEX_NONE ? *AiPackages[ActivePackage].EditorId : TEXT("default"), B ? TEXT(" / ") : TEXT(""), B ? *B->Procedure : TEXT(""),
+		Names[int32(Activity)], ActivityCentre.X / CEWorld::UnitsToCm, -ActivityCentre.Y / CEWorld::UnitsToCm, ActivityRadius,
+		ActivityTargets.Num() ? *FString::Printf(TEXT(", target %s"), *ActivityTargets[0].ToString()) : TEXT(""),
+		ActivityTargetBase.IsNull() ? TEXT("") : *FString::Printf(TEXT(", any %s"), *ActivityTargetBase.ToString()));
+}

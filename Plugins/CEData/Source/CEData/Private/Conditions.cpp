@@ -19,6 +19,11 @@ bool FCondition::Test(float FunctionValue, float Against) const
 
 void CEData::DecodeConditions(const FRecordData& R, TArray<FCondition>& Out)
 {
+	DecodeConditions(R, 0, R.Fields.Num(), Out);
+}
+
+void CEData::DecodeConditions(const FRecordData& R, int32 FirstField, int32 EndField, TArray<FCondition>& Out)
+{
 	Out.Reset();
 	const uint32 Ctda = MakeTag("CTDA"), Cis1 = MakeTag("CIS1"), Cis2 = MakeTag("CIS2");
 	auto String = [&R](const FRecordData::FField& F)
@@ -28,8 +33,9 @@ void CEData::DecodeConditions(const FRecordData& R, TArray<FCondition>& Out)
 		while (Length < F.Size && Text[Length]) ++Length;
 		return FString(Length, Text);
 	};
-	for (const FRecordData::FField& F : R.Fields)
+	for (int32 Index = FMath::Max(FirstField, 0); Index < FMath::Min(EndField, R.Fields.Num()); ++Index)
 	{
+		const FRecordData::FField& F = R.Fields[Index];
 		if (F.Tag == Ctda && F.Size >= 32)
 		{
 			const uint8* B = R.Data.GetData() + F.Offset;
