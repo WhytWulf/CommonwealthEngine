@@ -26,6 +26,9 @@
 #include "CEData/DataVfs.h"
 #include "Engine/OverlapResult.h"
 #include "HAL/IConsoleManager.h"
+#include "CEData/ActorRecords.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/RecordData.h"
 
 namespace
 {
@@ -104,6 +107,8 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACECharacter, bNoClip);
 	DOREPLIFETIME(ACECharacter, Appearance);
+	DOREPLIFETIME(ACECharacter, IdleEditorId);
+	DOREPLIFETIME(ACECharacter, IdleSerial);
 }
 
 void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
@@ -374,6 +379,65 @@ void ACECharacter::BuildBehavior()
 		*Character->BehaviorFilename, *Setup.Subgraph, Setup.AnimationFolders.Num(), GaitSpeeds[0], GaitSpeeds[1], GaitSpeeds[2]);
 }
 
+void ACECharacter::PlayIdle(const FString& EditorId)
+{
+	if (!HasAuthority()) return;
+	IdleEditorId = EditorId;
+	++IdleSerial;
+	bIdleDirty = true; // the server's own copy; clients get it through OnRep_Idle
+}
+
+void ACECharacter::StartIdle()
+{
+	if (!Behavior) return;
+	if (IdleEditorId.IsEmpty())
+	{
+		if (bIdleActive) EndIdle(true);
+		return;
+	}
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (!Data || !Cache) return;
+	const FFormKey Form = Data->GetDatabase().FindByEditorId(CEData::MakeTag("IDLE"), IdleEditorId);
+	FRecordData Record;
+	FIdleInfo Idle;
+	if (Form.IsNull() || !Data->GetDatabase().Read(Form, Record, Error) || !CEData::DecodeIdle(Record, Idle))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Idle %s: no such idle"), *IdleEditorId);
+		return;
+	}
+	if (Idle.Event.IsEmpty())
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Idle %s: no event (a group of idles picked by conditions; not supported yet)"), *IdleEditorId);
+		return;
+	}
+	TSharedPtr<const FCEAnimClip> Clip = Idle.AnimationFile.IsEmpty() ? nullptr : Cache->GetAnimation(Idle.AnimationFile, BodySkeleton);
+	if (!Idle.AnimationFile.IsEmpty() && !Clip) UE_LOG(LogCEWorld, Warning, TEXT("Idle %s: animation %s didn't load"), *IdleEditorId, *Idle.AnimationFile);
+	Behavior->SetDynamicAnimation(Clip);
+	Behavior->SendEvent(*Idle.Event);
+	// Looping idles (dyn_ActivationLoop and the like) play until stopped; the rest end after one play of their clip.
+	bIdleActive = true;
+	bIdleOneShot = Clip.IsValid() && !Idle.Event.Contains(TEXT("Loop")) && Idle.LoopMax == 0;
+	bIdleClipSeen = false;
+	IdleClipTime = 0.f;
+	IdleWait = 0.f;
+	UE_LOG(LogCEWorld, Log, TEXT("Idle %s: event %s, animation %s (%.2f s, %s)"), *IdleEditorId, *Idle.Event, *Idle.AnimationFile,
+		Clip ? Clip->Duration : 0.f, bIdleOneShot ? TEXT("once") : TEXT("until stopped"));
+}
+
+void ACECharacter::EndIdle(bool bSendStop)
+{
+	bIdleActive = false;
+	if (Behavior)
+	{
+		if (bSendStop) Behavior->SendEvent(TEXT("idleStop"));
+		Behavior->SetDynamicAnimation(nullptr);
+	}
+	if (HasAuthority() && !IdleEditorId.IsEmpty()) IdleEditorId.Reset(); // everyone's copy ends too
+}
+
 void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 {
 	FCEBehaviorRuntime& B = *Behavior;
@@ -477,6 +541,28 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	bBehaviorFalling = bFalling;
 	if (!bFalling) bBehaviorMoving = bMoving;
 	bBehaviorSprinting = bSprinting;
+
+	// Idles: start the replicated one; end one-shot ones after a play of their clip, and any when the player moves.
+	if (bIdleDirty)
+	{
+		bIdleDirty = false;
+		StartIdle();
+	}
+	if (bIdleActive)
+	{
+		TSharedPtr<const FCEAnimClip> Playing;
+		float Time = 0.f;
+		IdleWait += DeltaSeconds;
+		if (B.GetPlayingDynamicClip(Playing, Time))
+		{
+			const bool bWrapped = bIdleClipSeen && Time + 0.001f < IdleClipTime;
+			bIdleClipSeen = true;
+			IdleClipTime = Time;
+			if (bIdleOneShot && (bWrapped || Time >= Playing->Duration - 0.001f)) EndIdle(true);
+		}
+		else if (bIdleClipSeen || (bIdleOneShot && IdleWait > 1.f)) EndIdle(false); // the graph left it (or never went)
+		if (bIdleActive && bMoving) EndIdle(true); // every machine sees it move, so all end it
+	}
 
 	B.Update(DeltaSeconds);
 	TSharedRef<FCEBehaviorPose> Pose = MakeShared<FCEBehaviorPose>();

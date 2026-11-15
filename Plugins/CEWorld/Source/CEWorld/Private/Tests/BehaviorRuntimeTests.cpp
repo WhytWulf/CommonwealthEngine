@@ -221,6 +221,39 @@ bool FCEBehaviorRuntimeTest::RunTest(const FString&)
 		Runtime.BuildPose(Pose);
 		TestEqual(TEXT("walk plays in real time beside a user-controlled clip"), TimeOf(Pose, TEXT("Walk")), 0.25f, 0.001f);
 	}
+	{
+		// Idles: a dynamic animation generator's clip plays the animation the idle names, and the animation's own
+		// annotations come out as events.
+		TSharedPtr<FHavokBehaviorGraph> G = MakeShared<FHavokBehaviorGraph>();
+		FHkbNode Tagging;
+		Tagging.Type = EHkbNodeType::Passthrough;
+		Tagging.Class = TEXT("DynamicAnimationTaggingGenerator");
+		Tagging.Child = 1;
+		G->Nodes.Add(Tagging);
+		G->Nodes.Add(Clip(TEXT("Idle")));
+		G->Root = 0;
+		TSharedPtr<FCEAnimClip> Pointing = MakeShared<FCEAnimClip>();
+		Pointing->Path = TEXT("Pointing");
+		Pointing->Duration = 2.f;
+		Pointing->NumFrames = 2;
+		Pointing->FrameDuration = 2.f;
+		Pointing->Annotations.Emplace(1.5f, FName(TEXT("idleStop")));
+		FCEBehaviorRuntime Runtime;
+		FString Error;
+		Runtime.SetDynamicAnimation(Pointing);
+		TestTrue(TEXT("starts"), Runtime.Init(TEXT("meshes/actors/test/root.hkx"), TEXT("meshes/actors/test/"),
+			Hooks({ { TEXT("meshes/actors/test/root.hkx"), G } }), Error));
+		Runtime.Update(1.f);
+		FCEBehaviorPose Pose;
+		Runtime.BuildPose(Pose);
+		TestEqual(TEXT("the idle's animation plays, not the placeholder"), WeightOf(Pose, TEXT("Pointing")), 1.f);
+		TestFalse(TEXT("no annotation yet"), Runtime.TakeEmitted().Contains(FName(TEXT("idleStop"))));
+		TSharedPtr<const FCEAnimClip> Playing;
+		float Time = 0.f;
+		TestTrue(TEXT("reported as the playing dynamic clip"), Runtime.GetPlayingDynamicClip(Playing, Time) && Playing == Pointing && FMath::IsNearlyEqual(Time, 1.f));
+		Runtime.Update(1.f);
+		TestTrue(TEXT("its annotation is raised as it plays past"), Runtime.TakeEmitted().Contains(FName(TEXT("idleStop"))));
+	}
 	return true;
 }
 

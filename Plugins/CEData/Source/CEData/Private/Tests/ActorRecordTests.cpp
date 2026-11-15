@@ -101,6 +101,24 @@ bool FCEActorRecordTest::RunTest(const FString&)
 		TestEqual(TEXT("its hairline"), Part.ExtraParts.Num(), 1);
 	}
 	{
+		// IDLE: IdlePointing as Fallout4.esm has it (a dynamic idle), with a parent and previous sibling.
+		FIdleInfo Idle;
+		const uint8 Data[6] = { 0, 2, 0x01, 0x74, 0x10, 0x00 };
+		const uint32 Related[2] = { 0x1234, 0x5678 };
+		TestTrue(TEXT("idle decodes"), CEData::DecodeIdle(FRecordBuilder("IDLE").Str("EDID", "IdlePointing").Field("CTDA", TConstArrayView<uint8>(Data, 6))
+			.Str("DNAM", "actors\\Character\\Behaviors\\RaiderRootBehavior.hkx").Str("ENAM", "dyn_Activation")
+			.Field("ANAM", TConstArrayView<uint8>(reinterpret_cast<const uint8*>(Related), 8)).Field("DATA", Data)
+			.Str("GNAM", "Actors\\Character\\Animations\\Pointing01.hkx").Done(), Idle));
+		TestEqual(TEXT("event"), Idle.Event, FString(TEXT("dyn_Activation")));
+		TestEqual(TEXT("animation as a data path"), Idle.AnimationFile, FString(TEXT("meshes/actors/character/animations/pointing01.hkx")));
+		TestEqual(TEXT("parent"), Idle.Parent.LocalId, 0x1234u);
+		TestEqual(TEXT("previous sibling"), Idle.PreviousSibling.LocalId, 0x5678u);
+		TestEqual(TEXT("looping max"), int32(Idle.LoopMax), 2);
+		TestEqual(TEXT("flags"), int32(Idle.Flags), 1);
+		TestEqual(TEXT("replay delay"), int32(Idle.ReplayDelay), 16);
+		TestEqual(TEXT("conditions"), Idle.NumConditions, 1);
+	}
+	{
 		FNpcInfo Npc;
 		const uint8 Acbs[20] = { 0x25 };
 		TestTrue(TEXT("npc decodes"), CEData::DecodeNpc(FRecordBuilder("NPC_").Str("EDID", "Player").Field("ACBS", Acbs).Value("RNAM", uint32(0x13746))

@@ -102,8 +102,31 @@ struct CEDATA_API FNpcInfo
 	FVector3f Weights = FVector3f(1.f / 3.f, 1.f / 3.f, 1.f / 3.f);
 };
 
+/**
+ * An idle (IDLE): what an actor's behaviour graph is told to do (Event), and for dynamic idles the animation file the
+ * graph's dynamic-animation clips play. Idles form a tree (Parent, PreviousSibling) whose conditions pick one; packages,
+ * furniture and scripts (PlayIdle) name them, and animation frameworks' plugins add their scenes as idles.
+ */
+struct CEDATA_API FIdleInfo
+{
+	FString EditorId;
+	/** The behaviour file it's for (DNAM), as written ("Actors\Character\Behaviors\RaiderRootBehavior.hkx"). */
+	FString BehaviorGraph;
+	/** Event sent to the graph (ENAM), e.g. "dyn_Activation", "dyn_ActivationLoop", "IdleChairSitting". */
+	FString Event;
+	/** Animation played by dynamic animation generators (GNAM), a data path ("meshes/actors/..."); empty if none. */
+	FString AnimationFile;
+	FFormKey Parent;
+	FFormKey PreviousSibling;
+	/** DATA: looping min / max, flags (0x1 parent, 0x2 sequence, 0x4 no attacking, 0x8 blocking), replay delay. */
+	uint8 LoopMin = 0, LoopMax = 0, Flags = 0;
+	uint16 ReplayDelay = 0;
+	int32 NumConditions = 0;
+};
+
 namespace CEData
 {
+	CEDATA_API bool DecodeIdle(const FRecordData& Record, FIdleInfo& Out);
 	CEDATA_API bool DecodeRace(const FRecordData& Record, FRaceInfo& Out);
 	CEDATA_API bool DecodeArmor(const FRecordData& Record, FArmorInfo& Out);
 	CEDATA_API bool DecodeArmorAddon(const FRecordData& Record, FArmorAddonInfo& Out);

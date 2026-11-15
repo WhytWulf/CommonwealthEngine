@@ -73,6 +73,10 @@ public:
 	// Exteriors. A worldspace's cells sit on a grid of 4096-unit squares (XCLC); its persistent references
 	// all live in one worldspace-wide cell and are sorted into grid squares here by position.
 
+	/** The winning form of a record type (e.g. MakeTag("IDLE")) with an editor ID (case-insensitive); null if none.
+	 *  Indexes that type's editor IDs on first use. */
+	FFormKey FindByEditorId(uint32 Type, const FString& EditorId) const;
+
 	/** Finds a worldspace by editor ID (case-insensitive). */
 	FFormKey FindWorldByEditorId(const FString& EditorId) const;
 	/** The worldspace an exterior cell belongs to (null for interiors). */
@@ -127,4 +131,5 @@ private:
 	mutable FCriticalSection EditorIdLock;
 	mutable TMap<FString, FFormKey> CellEditorIds;
 	mutable bool bCellEditorIdsBuilt = false;
+	mutable TMap<uint32, TMap<FString, FFormKey>> TypeEditorIds;
 };

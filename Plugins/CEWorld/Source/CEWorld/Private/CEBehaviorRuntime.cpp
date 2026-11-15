@@ -89,6 +89,14 @@ int32 FCEBehaviorRuntime::AddGraph(const FString& DataPath)
 			Values.Add(Name, bFloat ? double(Data->InitialFloat(i)) : double(Data->VariableInitialValues.IsValidIndex(i) ? Data->VariableInitialValues[i] : 0));
 		}
 	}
+	G.DynamicClips.Init(false, Data->Nodes.Num());
+	for (const FHkbNode& N : Data->Nodes)
+	{
+		if (N.Class == TEXT("DynamicAnimationTaggingGenerator") && Data->Nodes.IsValidIndex(N.Child) && Data->Nodes[N.Child].Type == EHkbNodeType::Clip)
+		{
+			G.DynamicClips[N.Child] = true;
+		}
+	}
 	GraphByReference.Add(DataPath, Index);
 	return Index;
 }
@@ -177,7 +185,8 @@ float FCEBehaviorRuntime::Duration(FRef R)
 	{
 		if (!S.bClipLoaded)
 		{
-			S.Clip = Hooks.LoadClip ? Hooks.LoadClip(N.Animation) : nullptr;
+			const bool bDynamic = Graphs[R.Graph].DynamicClips[R.Node] && DynamicAnimation.IsValid();
+			S.Clip = bDynamic ? DynamicAnimation : Hooks.LoadClip ? Hooks.LoadClip(N.Animation) : nullptr;
 			S.bClipLoaded = true;
 		}
 		// User-controlled clips (time set by a variable, e.g. the camera pitch offset) don't play, so don't sync.
@@ -320,6 +329,7 @@ void FCEBehaviorRuntime::Activate(FRef R)
 	switch (N.Type)
 	{
 	case EHkbNodeType::Clip:
+		if (Graphs[R.Graph].DynamicClips[R.Node]) S.bClipLoaded = false; // the dynamic animation set now
 		Duration(R); // loads the clip
 		S.Time = N.StartTime;
 		return;
@@ -486,6 +496,16 @@ void FCEBehaviorRuntime::Advance(FRef R, float Dt)
 			const bool bHit = bWrapped ? (At > Before || At <= After) : (At > Before && At <= After) || (Before == 0.f && At == 0.f && Dt > 0.f);
 			if (bHit) Raise(R.Graph, T.Event);
 		}
+		// The animation's own annotations, raised by name (footsteps, "idleStop", sounds...).
+		if (S.Clip && Dt * Speed > 0.f)
+		{
+			for (const TPair<float, FName>& A : S.Clip->Annotations)
+			{
+				const float At = A.Key - N.CropStart;
+				const bool bHit = bWrapped ? (At > Before || At <= After) : (At > Before && At <= After) || (Before == 0.f && At <= 0.f);
+				if (bHit) RaiseName(A.Value);
+			}
+		}
 		S.Time = After;
 		return;
 	}
@@ -556,6 +576,24 @@ void FCEBehaviorRuntime::Advance(FRef R, float Dt)
 	TArray<FRef> Children;
 	Active(R, Children);
 	for (const FRef C : Children) Advance(C, Dt);
+}
+
+bool FCEBehaviorRuntime::GetPlayingDynamicClip(TSharedPtr<const FCEAnimClip>& OutClip, float& OutTime) const
+{
+	for (const FGraph& G : Graphs)
+	{
+		for (TConstSetBitIterator<> It(G.DynamicClips); It; ++It)
+		{
+			const FNodeState& S = G.States[It.GetIndex()];
+			if (S.bActive && S.Clip && S.Clip == DynamicAnimation)
+			{
+				OutClip = S.Clip;
+				OutTime = S.Time;
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 void FCEBehaviorRuntime::Update(float DeltaSeconds)
@@ -679,7 +717,7 @@ void FCEBehaviorRuntime::Describe(FRef R, FString& Out) const
 	}
 	else if (N.Type == EHkbNodeType::Clip)
 	{
-		Out += FString::Printf(TEXT(" [%s %.2f/%.2f x%.2f]"), *FPaths::GetBaseFilename(N.Animation), S.Time, S.Clip ? S.Clip->Duration : 0.f,
+		Out += FString::Printf(TEXT(" [%s %.2f/%.2f x%.2f]"), *FPaths::GetBaseFilename(S.Clip ? S.Clip->Path : N.Animation), S.Time, S.Clip ? S.Clip->Duration : 0.f,
 			Bound(R, N.Bindings, TEXT("playbackSpeed"), N.PlaybackSpeed));
 		return;
 	}

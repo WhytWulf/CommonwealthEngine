@@ -35,6 +35,8 @@ struct CEDATA_API FHavokAnimation
 	TArray<FTransform3f> Frames;
 	/** Root motion (hkaDefaultAnimatedReferenceFrame): position (game units) and heading (radians, in W) over Duration, evenly sampled. */
 	TArray<FVector4f> RootMotion;
+	/** Annotations (time in seconds, text): the events the game raises as a clip plays past them ("FootLeft", ...). */
+	TArray<TPair<float, FString>> Annotations;
 
 	const FTransform3f& Pose(int32 Frame, int32 Track) const { return Frames[Frame * NumTracks + Track]; }
 };

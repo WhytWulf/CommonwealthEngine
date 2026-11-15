@@ -230,6 +230,21 @@ void ACEPlayerController::tcl()
 	ServerToggleNoClip();
 }
 
+void ACEPlayerController::playidle(const FString& Idle)
+{
+	ServerPlayIdle(Idle);
+}
+
+void ACEPlayerController::stopidle()
+{
+	ServerPlayIdle(FString());
+}
+
+void ACEPlayerController::ServerPlayIdle_Implementation(const FString& Idle)
+{
+	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->PlayIdle(Idle);
+}
+
 void ACEPlayerController::ServerToggleNoClip_Implementation()
 {
 	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn()))

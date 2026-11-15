@@ -93,6 +93,14 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerToggleNoClip();
 
+	/** The game's PlayIdle on the player: `playidle <IDLE editor ID>` (e.g. IdleOutroPlayerWalk); `stopidle` ends it. */
+	UFUNCTION(Exec)
+	void playidle(const FString& Idle);
+	UFUNCTION(Exec)
+	void stopidle();
+	UFUNCTION(Server, Reliable)
+	void ServerPlayIdle(const FString& Idle);
+
 	/** The game's Activate (E): use the door or lid in front of the player. Start and direction are the player's view. */
 	UFUNCTION(Server, Reliable)
 	void ServerActivate(FVector_NetQuantize Start, FVector_NetQuantizeNormal Direction);

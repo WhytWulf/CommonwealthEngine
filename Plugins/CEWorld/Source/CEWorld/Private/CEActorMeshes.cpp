@@ -233,6 +233,7 @@ TSharedPtr<const FCEAnimClip> UCEAssetCache::GetAnimation(const FString& Animati
 		const FVector4f Travel = Anim.RootMotion.Last() - Anim.RootMotion[0];
 		Clip->Speed = float(FVector2D(Travel.X, Travel.Y).Size() * CEWorld::UnitsToCm / Anim.Duration);
 	}
+	for (const TPair<float, FString>& A : Anim.Annotations) Clip->Annotations.Emplace(A.Key, FName(*A.Value));
 	UE_LOG(LogCEWorld, Verbose, TEXT("Animation %s: %d tracks, %d frames, %.2f s, %.0f cm/s (decoded in %.1f ms)"), *AnimationPath, Anim.NumTracks, Anim.NumFrames,
 		Anim.Duration, Clip->Speed, (FPlatformTime::Seconds() - Start) * 1000.0);
 	Slot = Clip;

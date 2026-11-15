@@ -14,7 +14,8 @@ namespace
 	constexpr int32 SkeletonName = 16, SkeletonParents = 24, SkeletonBones = 40, SkeletonPose = 56;
 	constexpr int32 BoneSize = 16, QsTransformSize = 48;
 	// hkaAnimation.
-	constexpr int32 AnimType = 16, AnimDuration = 20, AnimTracks = 24, AnimFloatTracks = 28, AnimMotion = 32;
+	constexpr int32 AnimType = 16, AnimDuration = 20, AnimTracks = 24, AnimFloatTracks = 28, AnimMotion = 32, AnimAnnotations = 40;
+	constexpr int32 AnnotationTrackSize = 24, AnnotationSize = 16;
 	enum EAnimType { Interleaved = 1, SplineCompressed = 3 };
 	// hkaInterleavedUncompressedAnimation: its transforms (track-major per frame), then floats.
 	constexpr int32 InterleavedTransforms = 56;
@@ -169,6 +170,21 @@ bool CEData::ReadHavokAnimation(TConstArrayView<uint8> Packfile, FHavokAnimation
 		OutError = FString::Printf(TEXT("unsupported animation %s (type %d)"), *Class, Type);
 		return false;
 	}
+
+	// Annotations (hkaAnimation::annotationTracks: name, then (time, text) entries), every track's, by time.
+	int32 NumAnnotationTracks = 0;
+	const int32 AnnotationTracks = P.ArrayData(Anim + AnimAnnotations, NumAnnotationTracks, 4096);
+	for (int32 t = 0; AnnotationTracks != INDEX_NONE && t < NumAnnotationTracks; ++t)
+	{
+		int32 Count = 0;
+		const int32 Entries = P.ArrayData(AnnotationTracks + t * AnnotationTrackSize + 8, Count, 1 << 16);
+		for (int32 i = 0; Entries != INDEX_NONE && i < Count; ++i)
+		{
+			const FString Text = P.String(Entries + i * AnnotationSize + 8);
+			if (!Text.IsEmpty()) Out.Annotations.Emplace(P.Get<float>(Entries + i * AnnotationSize), Text);
+		}
+	}
+	Out.Annotations.StableSort([](const TPair<float, FString>& A, const TPair<float, FString>& B) { return A.Key < B.Key; });
 
 	// Root motion, if any.
 	const int32 Motion = P.Pointer(Anim + AnimMotion);

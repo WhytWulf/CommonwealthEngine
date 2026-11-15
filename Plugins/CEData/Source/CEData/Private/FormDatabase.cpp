@@ -153,6 +153,27 @@ FFormKey FFormDatabase::FindCellByEditorId(const FString& EditorId) const
 	return Found ? *Found : FFormKey();
 }
 
+FFormKey FFormDatabase::FindByEditorId(uint32 Type, const FString& EditorId) const
+{
+	FScopeLock Lock(&EditorIdLock);
+	TMap<FString, FFormKey>* Ids = TypeEditorIds.Find(Type);
+	if (!Ids)
+	{
+		Ids = &TypeEditorIds.Add(Type);
+		for (const TPair<FFormKey, FLocation>& Pair : Locations)
+		{
+			if (Pair.Value.Type != Type || Pair.Value.bDeleted) continue;
+			FRecordData Record;
+			FString Error;
+			if (!Read(Pair.Key, Record, Error)) continue;
+			const FString Id = Record.GetString(CEData::MakeTag("EDID"));
+			if (!Id.IsEmpty()) Ids->Add(Id.ToLower(), Pair.Key);
+		}
+	}
+	const FFormKey* Found = Ids->Find(EditorId.ToLower());
+	return Found ? *Found : FFormKey();
+}
+
 FFormKey FFormDatabase::FindWorldByEditorId(const FString& EditorId) const
 {
 	for (const FFormKey& World : Worlds)

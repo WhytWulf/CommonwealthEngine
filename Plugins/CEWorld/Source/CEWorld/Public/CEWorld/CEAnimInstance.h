@@ -21,6 +21,8 @@ struct CEWORLD_API FCEAnimClip
 	TArray<FTransform> Frames;
 	/** How fast the clip itself travels (root motion, cm/s; 0 = in place). */
 	float Speed = 0.f;
+	/** Events the clip raises as it plays past them (seconds, name), by time. */
+	TArray<TPair<float, FName>> Annotations;
 
 	/** Track poses at Time (seconds, wrapped when looping), interpolated between frames. */
 	FTransform Sample(int32 Track, float Time) const;

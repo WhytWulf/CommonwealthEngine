@@ -58,6 +58,13 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerSetAppearance(const FCEAppearance& NewAppearance);
 
+	/**
+	 * Server: plays an idle (IDLE editor ID) on this character, as the game's PlayIdle: its event goes to the behaviour
+	 * graph and its animation file to the graph's dynamic animation clips. Replicates; empty stops the current one.
+	 */
+	void PlayIdle(const FString& EditorId);
+	const FString& GetIdle() const { return IdleEditorId; }
+
 	/** Teleports so the feet stand at Floor. */
 	void PlaceFeetAt(const FVector& Floor);
 	/** Teleports so the eyes are at Eyes. */
@@ -66,6 +73,21 @@ public:
 private:
 	UPROPERTY(ReplicatedUsing = OnRep_NoClip)
 	bool bNoClip = false;
+
+	/** The idle playing (editor ID; empty for none) and a count that restarts it when the same one plays again. */
+	UPROPERTY(ReplicatedUsing = OnRep_Idle)
+	FString IdleEditorId;
+	UPROPERTY(ReplicatedUsing = OnRep_Idle)
+	uint8 IdleSerial = 0;
+	UFUNCTION()
+	void OnRep_Idle() { bIdleDirty = true; }
+	bool bIdleDirty = false;
+	/** Local: an idle is under way; one-shot ones end after one play of their clip (idleStop). */
+	bool bIdleActive = false, bIdleOneShot = false, bIdleClipSeen = false;
+	float IdleClipTime = 0.f, IdleWait = 0.f;
+	/** Sends the replicated idle to the local behaviour graph (or stops it). */
+	void StartIdle();
+	void EndIdle(bool bSendStop);
 
 	UPROPERTY(ReplicatedUsing = OnRep_Appearance)
 	FCEAppearance Appearance;

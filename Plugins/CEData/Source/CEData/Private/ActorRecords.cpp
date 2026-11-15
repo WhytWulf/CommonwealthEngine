@@ -125,6 +125,25 @@ bool CEData::DecodeArmorAddon(const FRecordData& R, FArmorAddonInfo& Out)
 	return true;
 }
 
+bool CEData::DecodeIdle(const FRecordData& R, FIdleInfo& Out)
+{
+	if (R.Type != MakeTag("IDLE")) return false;
+	Out = FIdleInfo();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	Out.BehaviorGraph = R.GetString(MakeTag("DNAM"));
+	Out.Event = R.GetString(MakeTag("ENAM"));
+	Out.AnimationFile = ModelPath(R, MakeTag("GNAM"));
+	uint32 Parent = 0, Previous = 0;
+	if (R.Read(MakeTag("ANAM"), 0, Parent) && Parent) Out.Parent = R.ResolveFormId(Parent);
+	if (R.Read(MakeTag("ANAM"), 4, Previous) && Previous) Out.PreviousSibling = R.ResolveFormId(Previous);
+	R.Read(MakeTag("DATA"), 0, Out.LoopMin);
+	R.Read(MakeTag("DATA"), 1, Out.LoopMax);
+	R.Read(MakeTag("DATA"), 2, Out.Flags);
+	R.Read(MakeTag("DATA"), 4, Out.ReplayDelay);
+	Out.NumConditions = R.Count(MakeTag("CTDA"));
+	return true;
+}
+
 bool CEData::DecodeHeadPart(const FRecordData& R, FHeadPartInfo& Out)
 {
 	if (R.Type != MakeTag("HDPT")) return false;

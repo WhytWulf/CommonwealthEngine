@@ -76,6 +76,14 @@ public:
 	void SetBool(FName Variable, bool bValue) { Values.Add(Variable, bValue ? 1.0 : 0.0); }
 	double Get(FName Variable) const { const double* V = Values.Find(Variable); return V ? *V : 0.0; }
 
+	/**
+	 * The animation dynamic animation generators play (DynamicAnimationTaggingGenerator: the clip an idle record names,
+	 * in place of the graph's placeholder clip); null for the placeholder. Taken when such a clip next starts.
+	 */
+	void SetDynamicAnimation(TSharedPtr<const FCEAnimClip> Clip) { DynamicAnimation = MoveTemp(Clip); }
+	/** Is a dynamic animation generator's clip playing (an idle under way)? Its clip, length and time if so. */
+	bool GetPlayingDynamicClip(TSharedPtr<const FCEAnimClip>& OutClip, float& OutTime) const;
+
 	/** Queues an event for the next Update. */
 	void SendEvent(FName Event) { Queue.Add(Event); }
 	/** Handles queued events (and the ones they cause), then advances time. */
@@ -116,6 +124,8 @@ private:
 		TArray<FName> Events;
 		TArray<FName> Variables;
 		TMap<FName, int32> EventIndex;
+		/** Clip nodes under a DynamicAnimationTaggingGenerator. */
+		TBitArray<> DynamicClips;
 	};
 	struct FRef { int32 Graph; int32 Node; };
 
@@ -130,6 +140,8 @@ private:
 	/** A child's bone weights: its own, or the character property it's bound to. */
 	const TArray<float>* ChildBoneWeights(FRef R, const FHkbChild& Child) const;
 	TArray<FName> Queue;
+	TSharedPtr<const FCEAnimClip> DynamicAnimation;
+	void RaiseName(FName Event) { Queue.Add(Event); Emitted.Add(Event); }
 	TArray<FName> Emitted;
 
 	int32 AddGraph(const FString& DataPath);
