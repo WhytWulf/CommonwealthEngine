@@ -124,8 +124,40 @@ struct CEDATA_API FIdleInfo
 	int32 NumConditions = 0;
 };
 
+/** Where an actor sits, lies or leans on a piece of furniture (FURN SNAM, with FNPR's type), in the object's space. */
+struct CEDATA_API FFurnitureMarker
+{
+	/** The actor's root (feet) there, game units, and the way it faces (radians about Z; 0 faces +Y). */
+	FVector3f Offset = FVector3f::ZeroVector;
+	float Heading = 0.f;
+	/** Marker keyword (picks animations, e.g. a chair side), null if none. */
+	FFormKey Keyword;
+	/** Entry directions: 0x1 front, 0x2 rear, 0x4 right, 0x8 left, 0x10 other. */
+	uint8 EntryTypes = 0;
+	/** FNPR: 1 sit, 2 lay, 4 lean; 0 if unknown. */
+	uint16 Type = 0;
+};
+
+/** A furniture base object (FURN): chair, bed, workbench, terminal... */
+struct CEDATA_API FFurnitureInfo
+{
+	FString EditorId;
+	FString Model;
+	/** KWDA: pick the race's furniture subgraph (as target keywords) and say what the furniture allows. */
+	TArray<FFormKey> Keywords;
+	/** MNAM: bit i, marker i is in use; high bits are flags. */
+	uint32 ActiveMarkers = 0;
+	TArray<FFurnitureMarker> Markers;
+	/** WBDT bench type: 0 none, 2 weapons, 5 chemistry/cooking, 7 armour, 8 power armour, 9 robot. */
+	uint8 BenchType = 0;
+
+	/** Markers in use (MNAM's bits; all if it names none). */
+	bool IsMarkerActive(int32 Index) const { return (ActiveMarkers & 0xFFFFFF) == 0 || (Index < 24 && (ActiveMarkers & (1u << Index)) != 0); }
+};
+
 namespace CEData
 {
+	CEDATA_API bool DecodeFurniture(const FRecordData& Record, FFurnitureInfo& Out);
 	CEDATA_API bool DecodeIdle(const FRecordData& Record, FIdleInfo& Out);
 	CEDATA_API bool DecodeRace(const FRecordData& Record, FRaceInfo& Out);
 	CEDATA_API bool DecodeArmor(const FRecordData& Record, FArmorInfo& Out);

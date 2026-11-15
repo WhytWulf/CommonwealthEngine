@@ -7,6 +7,7 @@
 #include "Async/Async.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEData/RecordData.h"
+#include "CEData/PluginHeader.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/LandRecords.h"
 #include "Engine/ExponentialHeightFog.h"
@@ -1815,6 +1816,36 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 		return Result;
 	}
 	int32 Index = Door ? Door->AnimatedIndex : AnimatedHit;
+	if (Index == INDEX_NONE)
+	{
+		// Furniture: the user sits on it (and its scripts hear about it). Chairs are thin and often barely collide, so
+		// the piece whose seat (a little above its origin) passes nearest the line of sight, within reach, counts.
+		int32 Best = INDEX_NONE;
+		double BestMiss = 60.0;
+		for (int32 i = 0; i < PlacedItems.Num(); ++i)
+		{
+			const FCellRenderList::FItem& Item = PlacedItems[i];
+			if (Item.BaseType != CEData::MakeTag("FURN") || Item.bHasLocal) continue;
+			const FVector Seat = CEWorld::ToUnrealPosition(Item.Placement.Position) + FVector(0.0, 0.0, 40.0);
+			const double Along = (Seat - Start) | Direction;
+			if (Along < 0.0 || Along > Limit + 60.0) continue;
+			const double Miss = FVector::Dist(Start + Direction * Along, Seat);
+			if (Miss < BestMiss)
+			{
+				BestMiss = Miss;
+				Best = i;
+			}
+		}
+		if (Best != INDEX_NONE && !(Scripts && Scripts->IsActivationBlocked(PlacedItems[Best].Reference)))
+		{
+			const FCellRenderList::FItem& Item = PlacedItems[Best];
+			Result.Reference = Item.Reference;
+			Result.FurnitureBase = Item.Base;
+			Result.FurnitureTransform = CEWorld::ToUnrealTransform(Item.Placement);
+			Result.Description = FString::Printf(TEXT("furniture %s (base %s)"), *Item.Reference.ToString(), *Item.Base.ToString());
+			return Result;
+		}
+	}
 	if (Index == INDEX_NONE && bHit)
 	{
 		// Not a door: a lid or other animated object near the hit (its static base is batched with others).

@@ -82,6 +82,9 @@ public:
 		bool bNowOpen = false;
 		/** What was activated (door, lid, scripted object), for OnActivate; null if nothing. */
 		FFormKey Reference;
+		/** Furniture (FURN base) to sit on, and the placed object's transform (Unreal world); null base if not furniture. */
+		FFormKey FurnitureBase;
+		FTransform FurnitureTransform;
 	};
 
 	/**

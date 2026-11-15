@@ -109,6 +109,9 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, Appearance);
 	DOREPLIFETIME(ACECharacter, IdleEditorId);
 	DOREPLIFETIME(ACECharacter, IdleSerial);
+	DOREPLIFETIME(ACECharacter, FurnitureBase);
+	DOREPLIFETIME(ACECharacter, FurnitureMarker);
+	DOREPLIFETIME(ACECharacter, FurnitureSerial);
 }
 
 void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
@@ -427,6 +430,206 @@ void ACECharacter::StartIdle()
 		Clip ? Clip->Duration : 0.f, bIdleOneShot ? TEXT("once") : TEXT("until stopped"));
 }
 
+void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Reference)
+{
+	if (!HasAuthority() || IsUsingFurniture() || bNoClip) return;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	FRecordData Record;
+	FFurnitureInfo Furniture;
+	if (!Data || !Data->GetDatabase().Read(Base, Record, Error) || !CEData::DecodeFurniture(Record, Furniture))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Furniture %s can't be read"), *Base.ToString());
+		return;
+	}
+	// The free marker nearest the feet (one user at a time per piece for now).
+	const FVector Feet = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	int32 Best = INDEX_NONE;
+	FTransform BestMarker;
+	for (int32 i = 0; i < Furniture.Markers.Num(); ++i)
+	{
+		if (!Furniture.IsMarkerActive(i)) continue;
+		const FFurnitureMarker& M = Furniture.Markers[i];
+		// Marker heading: clockwise from the object's +Y (game), so facing (sin, cos); in Unreal (Y mirrored) that's yaw heading - 90.
+		FTransform Marker = FTransform(FRotator(0.0, FMath::RadiansToDegrees(double(M.Heading)) - 90.0, 0.0), CEWorld::ToUnrealPosition(M.Offset)) * Reference;
+		Marker.SetScale3D(FVector::OneVector);
+		if (Best == INDEX_NONE || FVector::DistSquared(Marker.GetLocation(), Feet) < FVector::DistSquared(BestMarker.GetLocation(), Feet))
+		{
+			Best = i;
+			BestMarker = Marker;
+		}
+	}
+	if (Best == INDEX_NONE)
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Furniture %s (%s): no marker in use"), *Furniture.EditorId, *Base.ToString());
+		return;
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Furniture %s: marker %d of %d (type %d) at %s yaw %.0f"), *Furniture.EditorId, Best, Furniture.Markers.Num(),
+		int32(Furniture.Markers[Best].Type), *BestMarker.GetLocation().ToCompactString(), BestMarker.Rotator().Yaw);
+	if (!IdleEditorId.IsEmpty()) IdleEditorId.Reset();
+	FurnitureBase = FCEFormRef(Base);
+	FurnitureMarker = BestMarker;
+	++FurnitureSerial;
+	bFurnitureDirty = true; // the server's own copy; clients get it through OnRep_Furniture
+}
+
+void ACECharacter::LeaveFurniture()
+{
+	if (!HasAuthority() || FurnitureBase.ToKey().IsNull()) return;
+	FurnitureBase = FCEFormRef();
+	++FurnitureSerial;
+	bFurnitureDirty = true;
+}
+
+void ACECharacter::ServerLeaveFurniture_Implementation()
+{
+	LeaveFurniture();
+}
+
+void ACECharacter::StartFurniture()
+{
+	if (!Behavior) return;
+	FCEBehaviorRuntime& B = *Behavior;
+	if (FurnitureBase.ToKey().IsNull())
+	{
+		// Getting up: the furniture graph's exit (from sitting; an unfinished sit finishes first).
+		if (FurnitureState == EFurnitureState::Entering) B.SendEvent(TEXT("sitStop"));
+		if (FurnitureState == EFurnitureState::Entering || FurnitureState == EFurnitureState::Seated)
+		{
+			B.SendEvent(TEXT("standStart"));
+			FurnitureState = EFurnitureState::Exiting;
+			FurnitureTime = 0.f;
+			bFurnitureAnchored = false;
+		}
+		return;
+	}
+	if (FurnitureState != EFurnitureState::None) return;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	FRecordData Record;
+	FFurnitureInfo Furniture;
+	if (!Data || !Data->GetDatabase().Read(FurnitureBase.ToKey(), Record, Error) || !CEData::DecodeFurniture(Record, Furniture)) return;
+	// The race's furniture subgraph for this furniture's keywords (chairs, beds, workbenches...).
+	TArray<FString> Keywords;
+	for (const FFormKey& Key : Furniture.Keywords)
+	{
+		FRecordData Keyword;
+		if (Data->GetDatabase().Read(Key, Keyword, Error)) Keywords.Add(Keyword.GetString(CEData::MakeTag("EDID")));
+	}
+	TArray<FString> Actor = { TEXT("AnimArchetypePlayer") };
+	if (Appearance.bFemale) Actor.Add(TEXT("Female"));
+	FCEActorBehavior Setup;
+	if (!CEWorld::ResolveBehavior(*Data, Appearance, Actor, Keywords, FRaceSubgraph::ERole::Furniture, false, Setup, Error))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Furniture %s: %s"), *Furniture.EditorId, *Error);
+		return;
+	}
+	if (bIdleActive) EndIdle(true);
+	FurnitureSubgraph = Setup.Subgraph;
+	FurnitureFolders = Setup.AnimationFolders;
+	*ActiveFolders = FurnitureFolders;
+	B.SetSwapGraph(FurnitureSubgraph);
+	B.SendEvent(TEXT("sitStartFromStand"));
+	// The animation places the body from here on: no walking, no capsule in the furniture's way, the view free.
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	Move->StopMovementImmediately();
+	Move->DisableMovement();
+	SetActorEnableCollision(false);
+	bUseControllerRotationYaw = false;
+	FurnitureState = EFurnitureState::Entering;
+	FurnitureTime = 0.f;
+	bFurnitureAnchored = false;
+	bFurnitureLeaveSent = false;
+	UE_LOG(LogCEWorld, Log, TEXT("Furniture %s: subgraph %s (%d animation folders; keywords %s)"), *Furniture.EditorId, *Setup.Subgraph,
+		Setup.AnimationFolders.Num(), *FString::Join(Keywords, TEXT(", ")));
+}
+
+void ACECharacter::SetFeetTransform(const FTransform& Feet)
+{
+	SetActorLocationAndRotation(Feet.GetLocation() + FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight()),
+		FRotator(0.0, Feet.Rotator().Yaw, 0.0), false, nullptr, ETeleportType::TeleportPhysics);
+}
+
+void ACECharacter::UpdateFurniture(const FCEBehaviorPose& Pose, float DeltaSeconds)
+{
+	if (FurnitureState == EFurnitureState::None) return;
+	FurnitureTime += DeltaSeconds;
+	if (FurnitureState == EFurnitureState::Seated)
+	{
+		SetFeetTransform(FurnitureMarker);
+		return;
+	}
+	// The enter or exit clip playing, which carries the body (its root motion) between standing and the marker.
+	const bool bEntering = FurnitureState == EFurnitureState::Entering;
+	const FCEAnimClip* Clip = nullptr;
+	float Time = 0.f;
+	for (const FCEBehaviorPose::FNode& Node : Pose.Nodes)
+	{
+		if (Node.Kind != FCEBehaviorPose::EKind::Clip || !Node.Clip || Node.Clip->RootMotion.Num() < 2) continue;
+		const FString Name = FPaths::GetBaseFilename(Node.Clip->Path);
+		if (Name.Contains(bEntering ? TEXT("Enter") : TEXT("Exit")))
+		{
+			Clip = Node.Clip.Get();
+			Time = Node.Time;
+			break;
+		}
+	}
+	const FTransform Feet(FRotator(0.0, GetActorRotation().Yaw, 0.0),
+		GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
+	if (Clip)
+	{
+		if (!bFurnitureAnchored)
+		{
+			// Entering ends on the marker: start where the clip's whole motion, undone, leads back from it. Exiting starts here.
+			FurnitureAnchor = bEntering ? Clip->SampleRoot(Clip->Duration).Inverse() * FurnitureMarker : Feet;
+			FurnitureEase = Feet.GetLocation() - FurnitureAnchor.GetLocation();
+			FurnitureEase.Z = 0.0;
+			bFurnitureAnchored = true;
+		}
+		FurnitureEase *= FMath::Exp(-DeltaSeconds * 8.f);
+		FTransform Now = Clip->SampleRoot(Time) * FurnitureAnchor;
+		Now.AddToTranslation(FurnitureEase);
+		SetFeetTransform(Now);
+		if (Time < Clip->Duration - 0.02f) return;
+	}
+	else if (FurnitureTime < 3.f)
+	{
+		return; // its clip hasn't started (or loaded) yet
+	}
+	if (bEntering)
+	{
+		SetFeetTransform(FurnitureMarker);
+		Behavior->SendEvent(TEXT("sitStop"));
+		FurnitureState = EFurnitureState::Seated;
+	}
+	else EndFurniture();
+}
+
+void ACECharacter::EndFurniture()
+{
+	FurnitureState = EFurnitureState::None;
+	bFurnitureAnchored = false;
+	if (Behavior)
+	{
+		const bool bSwimming = GetCharacterMovement()->IsSwimming();
+		*ActiveFolders = bSwimming ? SwimFolders : StanceFolders;
+		Behavior->SetSwapGraph(bSwimming ? SwimSubgraph : StanceSubgraph);
+		if (bRelaxedFists) Behavior->SendEvent(TEXT("g_archetypeRelaxedStateStartInstant"));
+	}
+	SetActorEnableCollision(true);
+	GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+	bUseControllerRotationYaw = true;
+	// Stood up facing away from the furniture: the view turns with the body, so the player isn't left looking back at it.
+	if (Controller && IsLocallyControlled())
+	{
+		FRotator View = Controller->GetControlRotation();
+		View.Yaw = GetActorRotation().Yaw;
+		Controller->SetControlRotation(View);
+	}
+}
+
 void ACECharacter::EndIdle(bool bSendStop)
 {
 	bIdleActive = false;
@@ -542,6 +745,11 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	if (!bFalling) bBehaviorMoving = bMoving;
 	bBehaviorSprinting = bSprinting;
 
+	if (bFurnitureDirty)
+	{
+		bFurnitureDirty = false;
+		StartFurniture();
+	}
 	// Idles: start the replicated one; end one-shot ones after a play of their clip, and any when the player moves.
 	if (bIdleDirty)
 	{
@@ -568,6 +776,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	TSharedRef<FCEBehaviorPose> Pose = MakeShared<FCEBehaviorPose>();
 	B.BuildPose(*Pose);
 	Anim.SetBehaviorPose(Pose, BehaviorBones);
+	UpdateFurniture(*Pose, DeltaSeconds);
 
 	const TArray<FName> Raised = B.TakeEmitted();
 	BehaviorLogTime += DeltaSeconds;
@@ -723,6 +932,13 @@ void ACECharacter::MoveForward(float)
 	const float Amount = KeyAxis(EKeys::W, EKeys::S);
 	if (Amount == 0.f)
 	{
+		return;
+	}
+	if (FurnitureState == EFurnitureState::Seated)
+	{
+		// Moving gets up, as in the game.
+		if (!bFurnitureLeaveSent) ServerLeaveFurniture();
+		bFurnitureLeaveSent = true;
 		return;
 	}
 	FRotator Rotation = Controller->GetControlRotation();

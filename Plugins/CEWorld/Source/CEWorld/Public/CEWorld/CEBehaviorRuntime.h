@@ -68,7 +68,10 @@ public:
 	bool IsValid() const { return Graphs.Num() > 0; }
 	/** The character's bone weight properties (FHavokCharacter::PropertyBoneWeights), for children bound to them. */
 	void SetCharacterBoneWeights(TMap<FString, TArray<float>> Weights) { CharacterBoneWeights = MoveTemp(Weights); }
-	/** The behaviour the root's swap generator runs (data path; empty for none). Restarts it when it changes. */
+	/**
+	 * The behaviour the root's swap generator runs (data path; empty for none). Restarts it when it changes, and every
+	 * clip is loaded again (through LoadClip) when next played: callers change the folders clips resolve through first.
+	 */
 	void SetSwapGraph(const FString& DataPath);
 
 	void SetFloat(FName Variable, float Value) { Values.Add(Variable, Value); }

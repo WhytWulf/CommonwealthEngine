@@ -98,6 +98,9 @@ public:
 	void playidle(const FString& Idle);
 	UFUNCTION(Exec)
 	void stopidle();
+	/** Uses what the view looks at, as E does (doors, furniture; again to get up). */
+	UFUNCTION(Exec)
+	void activate();
 	UFUNCTION(Server, Reliable)
 	void ServerPlayIdle(const FString& Idle);
 

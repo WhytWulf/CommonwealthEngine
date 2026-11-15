@@ -106,6 +106,12 @@ void FCEBehaviorRuntime::SetSwapGraph(const FString& DataPath)
 	const FString Path = DataPath.IsEmpty() ? FString() : NormalisePath(DataPath);
 	if (Path == SwapPath) return;
 	SwapPath = Path;
+	// Clip names resolve through the swapped-in subgraph's animation folders, which change with it: graphs both share
+	// (DialogueBehavior's idles, standing or seated) look their clips up again when next played.
+	for (FGraph& G : Graphs)
+	{
+		for (FNodeState& St : G.States) St.bClipLoaded = false;
+	}
 	SwapGraph = Path.IsEmpty() ? INDEX_NONE : AddGraph(Path);
 	if (SwapGraph != INDEX_NONE) Activate({ SwapGraph, Graphs[SwapGraph].Data->Root });
 }

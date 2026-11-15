@@ -23,9 +23,16 @@ struct CEWORLD_API FCEAnimClip
 	float Speed = 0.f;
 	/** Events the clip raises as it plays past them (seconds, name), by time. */
 	TArray<TPair<float, FName>> Annotations;
+	/**
+	 * Root motion: where the clip carries the actor, in the actor's space at the clip's start (cm, X forward, and yaw in
+	 * degrees in W), sampled evenly over Duration. Empty if the clip has none.
+	 */
+	TArray<FVector4f> RootMotion;
 
 	/** Track poses at Time (seconds, wrapped when looping), interpolated between frames. */
 	FTransform Sample(int32 Track, float Time) const;
+	/** The root motion at Time (clamped), relative to the clip's start; identity if none. */
+	FTransform SampleRoot(float Time) const;
 };
 
 /** Runs on animation worker threads: plays the current clip, crossfading from the last one. */

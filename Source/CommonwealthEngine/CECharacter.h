@@ -65,6 +65,16 @@ public:
 	void PlayIdle(const FString& EditorId);
 	const FString& GetIdle() const { return IdleEditorId; }
 
+	/**
+	 * Server: sits (lies, leans) on a piece of furniture (FURN Base) placed at Reference (Unreal world transform of the
+	 * object), at its free marker nearest the character. Replicates; everyone plays the furniture's graph and moves the
+	 * body into place by the animation's own motion.
+	 */
+	void UseFurniture(const FFormKey& Base, const FTransform& Reference);
+	/** Server: gets up from the furniture in use. */
+	void LeaveFurniture();
+	bool IsUsingFurniture() const { return !FurnitureBase.ToKey().IsNull() || FurnitureState != EFurnitureState::None; }
+
 	/** Teleports so the feet stand at Floor. */
 	void PlaceFeetAt(const FVector& Floor);
 	/** Teleports so the eyes are at Eyes. */
@@ -75,6 +85,33 @@ private:
 	bool bNoClip = false;
 
 	/** The idle playing (editor ID; empty for none) and a count that restarts it when the same one plays again. */
+	/** Furniture in use (null when none), the marker the feet go to (Unreal world, facing X), and a count of uses. */
+	UPROPERTY(ReplicatedUsing = OnRep_Furniture)
+	FCEFormRef FurnitureBase;
+	UPROPERTY(ReplicatedUsing = OnRep_Furniture)
+	FTransform FurnitureMarker;
+	UPROPERTY(ReplicatedUsing = OnRep_Furniture)
+	uint8 FurnitureSerial = 0;
+	UFUNCTION()
+	void OnRep_Furniture() { bFurnitureDirty = true; }
+	bool bFurnitureDirty = false;
+	enum class EFurnitureState : uint8 { None, Entering, Seated, Exiting };
+	EFurnitureState FurnitureState = EFurnitureState::None;
+	/** Where the playing enter / exit clip's motion starts from (feet, world), and the body's offset easing to it. */
+	FTransform FurnitureAnchor;
+	FVector FurnitureEase = FVector::ZeroVector;
+	float FurnitureTime = 0.f;
+	bool bFurnitureAnchored = false, bFurnitureLeaveSent = false;
+	UFUNCTION(Server, Reliable)
+	void ServerLeaveFurniture();
+	FString FurnitureSubgraph;
+	TArray<FString> FurnitureFolders;
+	void StartFurniture();
+	void UpdateFurniture(const struct FCEBehaviorPose& Pose, float DeltaSeconds);
+	void EndFurniture();
+	/** The feet (capsule bottom) placed at Feet, facing its X. */
+	void SetFeetTransform(const FTransform& Feet);
+
 	UPROPERTY(ReplicatedUsing = OnRep_Idle)
 	FString IdleEditorId;
 	UPROPERTY(ReplicatedUsing = OnRep_Idle)

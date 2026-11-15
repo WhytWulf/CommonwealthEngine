@@ -240,6 +240,21 @@ void ACEPlayerController::stopidle()
 	ServerPlayIdle(FString());
 }
 
+void ACEPlayerController::activate()
+{
+	// From the body's eyes along the aim (not a debug third-person camera's position).
+	FVector Eyes;
+	FRotator View;
+	GetPlayerViewPoint(Eyes, View);
+	if (GetPawn())
+	{
+		FRotator Unused;
+		GetPawn()->GetActorEyesViewPoint(Eyes, Unused);
+		View = GetControlRotation();
+	}
+	ServerActivate(Eyes, View.Vector());
+}
+
 void ACEPlayerController::ServerPlayIdle_Implementation(const FString& Idle)
 {
 	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->PlayIdle(Idle);

@@ -232,6 +232,14 @@ TSharedPtr<const FCEAnimClip> UCEAssetCache::GetAnimation(const FString& Animati
 	{
 		const FVector4f Travel = Anim.RootMotion.Last() - Anim.RootMotion[0];
 		Clip->Speed = float(FVector2D(Travel.X, Travel.Y).Size() * CEWorld::UnitsToCm / Anim.Duration);
+		// Game space (Y forward, heading in radians) -> the actor's Unreal space (X forward, yaw in degrees), so a clip's
+		// motion applies straight onto an actor transform.
+		Clip->RootMotion.Reserve(Anim.RootMotion.Num());
+		for (const FVector4f& M : Anim.RootMotion)
+		{
+			Clip->RootMotion.Emplace(float(M.Y * CEWorld::UnitsToCm), float(M.X * CEWorld::UnitsToCm), float(M.Z * CEWorld::UnitsToCm),
+				-FMath::RadiansToDegrees(M.W));
+		}
 	}
 	for (const TPair<float, FString>& A : Anim.Annotations) Clip->Annotations.Emplace(A.Key, FName(*A.Value));
 	UE_LOG(LogCEWorld, Verbose, TEXT("Animation %s: %d tracks, %d frames, %.2f s, %.0f cm/s (decoded in %.1f ms)"), *AnimationPath, Anim.NumTracks, Anim.NumFrames,

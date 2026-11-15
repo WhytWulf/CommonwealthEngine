@@ -144,6 +144,42 @@ bool CEData::DecodeIdle(const FRecordData& R, FIdleInfo& Out)
 	return true;
 }
 
+bool CEData::DecodeFurniture(const FRecordData& R, FFurnitureInfo& Out)
+{
+	if (R.Type != MakeTag("FURN")) return false;
+	Out = FFurnitureInfo();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	Out.Model = ModelPath(R, MakeTag("MODL"));
+	const TConstArrayView<uint8> Keywords = R.Get(MakeTag("KWDA"));
+	for (int32 At = 0; At + 4 <= Keywords.Num(); At += 4)
+	{
+		uint32 Id = 0;
+		FMemory::Memcpy(&Id, Keywords.GetData() + At, 4);
+		if (Id) Out.Keywords.Add(R.ResolveFormId(Id));
+	}
+	R.Read(MakeTag("MNAM"), 0, Out.ActiveMarkers);
+	R.Read(MakeTag("WBDT"), 0, Out.BenchType);
+	// SNAM: 24 bytes a marker (offset, heading, keyword, entry types, 3 unused).
+	const TConstArrayView<uint8> Params = R.Get(MakeTag("SNAM"));
+	for (int32 At = 0; At + 24 <= Params.Num(); At += 24)
+	{
+		FFurnitureMarker& M = Out.Markers.AddDefaulted_GetRef();
+		FMemory::Memcpy(&M.Offset, Params.GetData() + At, 12);
+		FMemory::Memcpy(&M.Heading, Params.GetData() + At + 12, 4);
+		uint32 Keyword = 0;
+		FMemory::Memcpy(&Keyword, Params.GetData() + At + 16, 4);
+		if (Keyword) M.Keyword = R.ResolveFormId(Keyword);
+		M.EntryTypes = Params[At + 20];
+	}
+	// FNPR, one a marker: type (u16) and entry points (u16).
+	for (int32 i = 0; i < R.Count(MakeTag("FNPR")); ++i)
+	{
+		uint16 Type = 0;
+		if (R.Read(MakeTag("FNPR"), 0, Type, i) && Out.Markers.IsValidIndex(i)) Out.Markers[i].Type = Type;
+	}
+	return true;
+}
+
 bool CEData::DecodeHeadPart(const FRecordData& R, FHeadPartInfo& Out)
 {
 	if (R.Type != MakeTag("HDPT")) return false;

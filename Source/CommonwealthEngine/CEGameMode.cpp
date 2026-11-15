@@ -459,6 +459,12 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 	{
 		return;
 	}
+	// Using furniture, E gets up.
+	if (ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr; User && User->IsUsingFurniture())
+	{
+		User->LeaveFurniture();
+		return;
+	}
 	// The game's activation reach: about 180 units.
 	constexpr float Reach = 180.f * 1.4286f;
 	const ACECellActor::FActivation Result = CellActor ? CellActor->ActivateAlong(Start, Direction, Reach, Who ? Who->GetPawn() : nullptr)
@@ -476,6 +482,10 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		{
 			Scripts->OnActivated(Result.Reference, UCEScriptSubsystem::PlayerReference());
 		}
+	}
+	if (!Result.FurnitureBase.IsNull())
+	{
+		if (ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr) User->UseFurniture(Result.FurnitureBase, Result.FurnitureTransform);
 	}
 	if (!Result.Toggled.IsNull())
 	{

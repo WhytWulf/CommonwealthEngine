@@ -119,6 +119,34 @@ bool FCEActorRecordTest::RunTest(const FString&)
 		TestEqual(TEXT("conditions"), Idle.NumConditions, 1);
 	}
 	{
+		// FURN: a chair as Fallout4.esm has it (RailroadChairWithWriting): one sit marker 5 units in, entered from all but the rear.
+		FFurnitureInfo Furn;
+		const uint32 Keywords[2] = { 0x30BB2, 0x139F9E };
+		uint8 Snam[24] = {};
+		const float Offset[4] = { 0.f, 5.f, 0.f, 1.5f };
+		FMemory::Memcpy(Snam, Offset, 16);
+		Snam[20] = 0xFD;
+		const uint16 Fnpr[2] = { 1, 13 };
+		TestTrue(TEXT("furniture decodes"), CEData::DecodeFurniture(FRecordBuilder("FURN").Str("EDID", "RailroadChairWithWriting")
+			.Str("MODL", "SetDressing\\FederalistFurniture\\FederalistChairOffice01.nif")
+			.Field("KWDA", TConstArrayView<uint8>(reinterpret_cast<const uint8*>(Keywords), 8)).Value("MNAM", uint32(0x40000001))
+			.Value("WBDT", uint8(0)).Field("FNPR", TConstArrayView<uint8>(reinterpret_cast<const uint8*>(Fnpr), 4)).Field("SNAM", Snam).Done(), Furn));
+		TestEqual(TEXT("model as a data path"), Furn.Model, FString(TEXT("meshes/setdressing/federalistfurniture/federalistchairoffice01.nif")));
+		TestEqual(TEXT("keywords"), Furn.Keywords.Num(), 2);
+		TestEqual(TEXT("second keyword"), Furn.Keywords.Num() > 1 ? Furn.Keywords[1].LocalId : 0u, 0x139F9Eu);
+		TestEqual(TEXT("one marker"), Furn.Markers.Num(), 1);
+		if (Furn.Markers.Num() == 1)
+		{
+			TestTrue(TEXT("marker offset"), Furn.Markers[0].Offset.Equals(FVector3f(0.f, 5.f, 0.f)));
+			TestEqual(TEXT("marker heading"), Furn.Markers[0].Heading, 1.5f);
+			TestEqual(TEXT("entry types"), int32(Furn.Markers[0].EntryTypes), 0xFD);
+			TestEqual(TEXT("sit marker"), int32(Furn.Markers[0].Type), 1);
+			TestTrue(TEXT("no marker keyword"), Furn.Markers[0].Keyword.IsNull());
+		}
+		TestTrue(TEXT("marker 0 in use"), Furn.IsMarkerActive(0));
+		TestFalse(TEXT("marker 1 not in use"), Furn.IsMarkerActive(1));
+	}
+	{
 		FNpcInfo Npc;
 		const uint8 Acbs[20] = { 0x25 };
 		TestTrue(TEXT("npc decodes"), CEData::DecodeNpc(FRecordBuilder("NPC_").Str("EDID", "Player").Field("ACBS", Acbs).Value("RNAM", uint32(0x13746))

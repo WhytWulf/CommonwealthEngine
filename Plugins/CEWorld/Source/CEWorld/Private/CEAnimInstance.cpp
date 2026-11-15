@@ -22,6 +22,17 @@ FTransform FCEAnimClip::Sample(int32 Track, float Time) const
 	return Out;
 }
 
+FTransform FCEAnimClip::SampleRoot(float Time) const
+{
+	if (RootMotion.Num() < 2 || Duration <= 0.f) return FTransform::Identity;
+	const float At = FMath::Clamp(Time / Duration, 0.f, 1.f) * float(RootMotion.Num() - 1);
+	const int32 A = FMath::Min(int32(At), RootMotion.Num() - 1);
+	const int32 B = FMath::Min(A + 1, RootMotion.Num() - 1);
+	const FVector4f V = FMath::Lerp(RootMotion[A], RootMotion[B], At - float(A));
+	const FVector4f& First = RootMotion[0];
+	return FTransform(FRotator(0.0, double(V.W - First.W), 0.0), FVector(V.X - First.X, V.Y - First.Y, V.Z - First.Z));
+}
+
 void UCEAnimInstance::Play(const TSharedPtr<const FCEAnimClip>& Clip, bool bLoop, float BlendSeconds)
 {
 	Requested = Clip;
