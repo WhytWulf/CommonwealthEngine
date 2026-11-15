@@ -113,6 +113,19 @@ private:
 	FRandomStream SandboxRandom;
 	/** Walking: the nearest it has got, and when it last got nearer (stuck on something: give up). */
 	double SandboxBestDistance = 0.0, SandboxProgressTime = 0.0;
+	/** The route there (navmesh corners, then the spot); PathIndex the corner it's heading for. */
+	TArray<FVector> SandboxPath;
+	int32 SandboxPathIndex = 0;
+	/** A route over the loaded cells' navmeshes (feet to feet); false if none have one that connects them. */
+	bool FindNavPath(const FVector& FromFeet, const FVector& ToFeet, TArray<FVector>& OutPath) const;
+	/** Opens closed doors the route ahead goes through (true while one is still swinging open: wait); closes ones left behind. */
+	bool HandleDoorsAhead(const FVector& Feet, double Now);
+	/** Doors it opened, to close once well past them. */
+	TArray<FFormKey> SandboxOpenedDoors;
+	double SandboxDoorWaitUntil = 0.0;
+	double SandboxShortcutCheck = 0.0;
+	/** Which way it tries first when steering round something (set per character, so two don't mirror each other). */
+	float SandboxSteerSide = 1.f;
 	/** Targets it couldn't reach, and when it may try them again. */
 	TMap<FFormKey, double> SandboxUnreachable;
 	void TickSandbox(float DeltaSeconds);

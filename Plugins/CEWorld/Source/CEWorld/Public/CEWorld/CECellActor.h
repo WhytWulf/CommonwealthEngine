@@ -102,6 +102,8 @@ public:
 	bool SetDoorOpen(const FFormKey& Reference, bool bOpen, bool bAnimate);
 	/** Whether a door or lid is open (or opening); unset for objects without moving parts. */
 	TOptional<bool> IsDoorOpen(const FFormKey& Reference) const;
+	/** Doors that swing (not load doors) whose bounds come within Radius of Point: reference and bounds. */
+	TArray<TPair<FFormKey, FBox>> FindDoorsNear(const FVector& Point, double Radius) const;
 	/** Whether this cell has the reference as an animated object (moving parts). */
 	bool HasAnimated(const FFormKey& Reference) const;
 	/**
@@ -159,6 +161,7 @@ private:
 	TArray<FCellRenderList::FItem> PlacedItems;
 	TArray<FCellRenderList::FActor> PlacedActors;
 	TArray<FCellRenderList::FMarker> PlacedMarkers;
+	TSharedPtr<class FCENavGraph> Navigation;
 public:
 	/** Something an actor can use where it stands: furniture (FURN, visible or a sit/lean marker) or an idle marker (IDLM). */
 	struct FUsable
@@ -171,6 +174,8 @@ public:
 	};
 	/** The cell's usable objects within Radius (cm) of Near; furniture whose scripts block activation is left out. */
 	TArray<FUsable> FindUsables(const FVector& Near, double Radius) const;
+	/** Where actors can walk in this cell (its navmeshes); null or empty if it has none. */
+	const class FCENavGraph* GetNavigation() const { return Navigation.Get(); }
 	/** The cell's placed actors (enabled ones), for the game to spawn characters for. */
 	const TArray<FCellRenderList::FActor>& GetPlacedActors() const { return PlacedActors; }
 private:

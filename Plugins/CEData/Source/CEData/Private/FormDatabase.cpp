@@ -34,7 +34,9 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 	Plugins.Reset();
 	Locations.Reset();
 	ReferenceCell.Reset();
+	NavmeshCell.Reset();
 	CellReferences.Reset();
+	CellNavmeshes.Reset();
 	Cells.Reset();
 	CellEditorIds.Reset();
 	bCellEditorIdsBuilt = false;
@@ -86,6 +88,10 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 			{
 				ReferenceCell.Add(Info.Form, Info.Cell);
 			}
+			else if (Info.Type == CEData::MakeTag("NAVM") && !Info.Cell.IsNull())
+			{
+				NavmeshCell.Add(Info.Form, Info.Cell);
+			}
 		});
 		if (!bOk)
 		{
@@ -93,6 +99,10 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 		}
 	}
 
+	for (const TPair<FFormKey, FFormKey>& Pair : NavmeshCell)
+	{
+		CellNavmeshes.FindOrAdd(Pair.Value).Add(Pair.Key);
+	}
 	CellReferences.Reserve(Cells.Num());
 	for (const TPair<FFormKey, FFormKey>& Pair : ReferenceCell)
 	{
@@ -121,6 +131,12 @@ bool FFormDatabase::Read(const FFormKey& Form, FRecordData& Out, FString& OutErr
 		}
 	}
 	return FRecordData::ReadAt(*File.Reader, Location->Offset, File.Name, File.Masters, Out, OutError);
+}
+
+TConstArrayView<FFormKey> FFormDatabase::GetCellNavmeshes(const FFormKey& Cell) const
+{
+	const TArray<FFormKey>* Meshes = CellNavmeshes.Find(Cell);
+	return Meshes ? TConstArrayView<FFormKey>(*Meshes) : TConstArrayView<FFormKey>();
 }
 
 TConstArrayView<FFormKey> FFormDatabase::GetCellReferences(const FFormKey& Cell) const

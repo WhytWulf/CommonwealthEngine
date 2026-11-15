@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CENavigation.h"
+#include "CEData/Navmesh.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
 #include "Engine/OverlapResult.h"
 #include "ProceduralMeshComponent.h"
@@ -350,6 +352,9 @@ struct FCECellPrep
 	FString Error;
 	FCellRenderList List;
 	double ListTime = 0;
+	/** The cell's navmeshes (NAVM), linked and indexed. */
+	TSharedPtr<FCENavGraph> Navigation;
+	int32 NavmeshesFailed = 0;
 	bool bExterior = false;
 	bool bHasGrid = false;
 	FIntPoint Grid = FIntPoint::ZeroValue;
@@ -376,6 +381,21 @@ TSharedRef<FCECellPrep> ACECellActor::PrepareCell(const TSharedRef<const FCEGame
 		return Prep;
 	}
 	Prep->ListTime = FPlatformTime::Seconds() - Start;
+
+	// Where actors walk: the cell's own navmeshes, as the data (and mods) left them.
+	Prep->Navigation = MakeShared<FCENavGraph>();
+	for (const FFormKey& Navmesh : Data->GetDatabase().GetCellNavmeshes(Cell))
+	{
+		FRecordData Record;
+		FString NavError;
+		FNavmesh Mesh;
+		if (Data->GetDatabase().Read(Navmesh, Record, NavError) && !(Record.Flags & 0x800) && CEData::DecodeNavmesh(Record, Mesh, &NavError))
+		{
+			Prep->Navigation->Add(Mesh);
+		}
+		else if (!(Record.Flags & 0x800)) ++Prep->NavmeshesFailed;
+	}
+	Prep->Navigation->Build();
 
 	TArray<FString> MeshPaths;
 	for (const FCellRenderList::FItem& Item : Prep->List.Items)
@@ -624,6 +644,12 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	Doors.Reset();
 	TMap<FFormKey, int32> AnimatedByReference;
 	int32 NumShadowLights = 0, NumSpotLights = 0, NumBadTransforms = 0, NumWaterSurfaces = 0;
+	Navigation = Prep.Navigation;
+	if (Navigation && Navigation->NumNavmeshes())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Navigation: %d navmeshes, %d triangles%s"), Navigation->NumNavmeshes(), Navigation->NumTriangles(),
+			Prep.NavmeshesFailed ? *FString::Printf(TEXT(" (%d unreadable)"), Prep.NavmeshesFailed) : TEXT(""));
+	}
 	PlacedItems = List.Items;
 	PlacedActors = List.Actors;
 	PlacedMarkers = List.Markers;
@@ -1982,6 +2008,17 @@ FFormKey ACECellActor::ReferenceAt(const FHitResult& Hit) const
 	const int32 Instance = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent()) ? Hit.Item : 0;
 	if (!Items || !Items->IsValidIndex(Instance) || !PlacedItems.IsValidIndex((*Items)[Instance])) return FFormKey();
 	return PlacedItems[(*Items)[Instance]].Reference;
+}
+
+TArray<TPair<FFormKey, FBox>> ACECellActor::FindDoorsNear(const FVector& Point, double Radius) const
+{
+	TArray<TPair<FFormKey, FBox>> Out;
+	for (const FDoorTarget& Door : Doors)
+	{
+		if (Door.bHasTeleport || Door.AnimatedIndex == INDEX_NONE) continue;
+		if (Door.Box.ComputeSquaredDistanceToPoint(Point) <= Radius * Radius) Out.Emplace(Door.Reference, Door.Box);
+	}
+	return Out;
 }
 
 FString ACECellActor::Describe(const FHitResult& Hit) const

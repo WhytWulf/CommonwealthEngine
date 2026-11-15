@@ -30,6 +30,8 @@
 #include "CEData/FormDatabase.h"
 #include "CEData/RecordData.h"
 #include "CEData/Conditions.h"
+#include "CEWorld/CENavigation.h"
+#include "DrawDebugHelpers.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/Weather.h"
 #include "CEWorld/CEIdleTree.h"
@@ -65,6 +67,7 @@ namespace
 	TAutoConsoleVariable<bool> CVarSandbox(TEXT("ce.AI.Sandbox"), true,
 		TEXT("NPCs (until AI packages run): now and then walk to a free seat or idle marker near where they were placed, use it a while, then get up."));
 	TAutoConsoleVariable<float> CVarSandboxRadius(TEXT("ce.AI.SandboxRadius"), 1000.f, TEXT("cm from home an NPC looks for something to use."));
+	TAutoConsoleVariable<bool> CVarDrawPaths(TEXT("ce.AI.DrawPaths"), false, TEXT("Draw NPCs' walking routes."));
 	TAutoConsoleVariable<bool> CVarSandboxLog(TEXT("ce.AI.Log"), false, TEXT("Log NPCs' sandbox choices."));
 	TAutoConsoleVariable<float> CVarHeadMaxLag(TEXT("ce.Camera.HeadMaxLag"), 4.f,
 		TEXT("First person: the most cm the smoothed camera may trail the head (sitting down, leaning), so it never ends up behind the face."));
@@ -256,6 +259,10 @@ void ACECharacter::InitAsNpc(const FFormKey& Base, const FFormKey& Reference)
 	ActorReference = FCEFormRef(Reference);
 	// No controller drives it yet (AI packages: later), but it still falls and stands on floors.
 	GetCharacterMovement()->bRunPhysicsWithNoController = true;
+	// Steer round each other (reciprocal velocity obstacles) rather than walk into one another.
+	GetCharacterMovement()->bUseRVOAvoidance = true;
+	GetCharacterMovement()->AvoidanceConsiderationRadius = 300.f;
+	GetCharacterMovement()->AvoidanceWeight = 0.5f;
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	FString Error;
 	if (const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr)
@@ -1416,6 +1423,68 @@ bool ACECharacter::SandboxApproach(const FFormKey& Base, uint32 Type, const FTra
 	return false;
 }
 
+bool ACECharacter::FindNavPath(const FVector& FromFeet, const FVector& ToFeet, TArray<FVector>& OutPath) const
+{
+	const double Radius = GetCapsuleComponent()->GetScaledCapsuleRadius() + 5.0;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		const FCENavGraph* Nav = It->GetNavigation();
+		if (Nav && Nav->NumTriangles() && Nav->FindPath(FromFeet, ToFeet, Radius, OutPath)) return true;
+	}
+	return false;
+}
+
+bool ACECharacter::HandleDoorsAhead(const FVector& Feet, double Now)
+{
+	const double Radius = GetCapsuleComponent()->GetScaledCapsuleRadius();
+	const FVector Chest = Feet + FVector(0.0, 0.0, 100.0);
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		// Behind it: close what it opened once it's well clear and nobody's in the doorway.
+		for (int32 i = SandboxOpenedDoors.Num() - 1; i >= 0; --i)
+		{
+			if (!It->IsDoorOpen(SandboxOpenedDoors[i]).IsSet()) continue;
+			const TArray<TPair<FFormKey, FBox>> Near = It->FindDoorsNear(Feet, 250.0);
+			if (Near.ContainsByPredicate([&](const TPair<FFormKey, FBox>& D) { return D.Key == SandboxOpenedDoors[i]; })) continue;
+			bool bOccupied = false;
+			for (const TPair<FFormKey, FBox>& D : It->FindDoorsNear(Feet, 1e6))
+			{
+				if (D.Key != SandboxOpenedDoors[i]) continue;
+				for (TActorIterator<APawn> P(GetWorld()); P && !bOccupied; ++P) bOccupied = D.Value.ExpandBy(120.0).IsInside(P->GetActorLocation());
+			}
+			if (!bOccupied) It->SetDoorOpen(SandboxOpenedDoors[i], false, true);
+			SandboxOpenedDoors.RemoveAt(i);
+		}
+		// Ahead: the route's next 2.5 m crossing a closed door.
+		for (const TPair<FFormKey, FBox>& Door : It->FindDoorsNear(Feet, 250.0))
+		{
+			const TOptional<bool> Open = It->IsDoorOpen(Door.Key);
+			if (!Open.IsSet() || *Open) continue;
+			const FBox Box = Door.Value.ExpandBy(Radius);
+			FVector From = Chest;
+			double Left = 250.0;
+			bool bCrosses = false;
+			for (int32 i = SandboxPathIndex; i < SandboxPath.Num() && Left > 0.0 && !bCrosses; ++i)
+			{
+				FVector To = SandboxPath[i] + FVector(0.0, 0.0, 100.0);
+				const double Length = FVector::Dist(From, To);
+				if (Length > Left) To = From + (To - From) * (Left / Length);
+				bCrosses = FMath::LineBoxIntersection(Box, From, To, To - From);
+				Left -= Length;
+				From = To;
+			}
+			if (!bCrosses) continue;
+			if (It->SetDoorOpen(Door.Key, true, true))
+			{
+				SandboxOpenedDoors.AddUnique(Door.Key);
+				SandboxDoorWaitUntil = Now + 0.8;
+				if (CVarSandboxLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: opens door %s"), *ActorReference.ToKey().ToString(), *Door.Key.ToString());
+			}
+		}
+	}
+	return Now < SandboxDoorWaitUntil;
+}
+
 bool ACECharacter::PickSandboxTarget()
 {
 	const double Radius = CVarSandboxRadius.GetValueOnGameThread();
@@ -1450,13 +1519,25 @@ bool ACECharacter::PickSandboxTarget()
 		FVector Feet;
 		float Yaw = 0.f;
 		if (!SandboxApproach(Usable.Base, Usable.BaseType, Usable.Transform, Feet, Yaw)) { ++NumNoSpot; continue; }
-		// A clear straight walk there (no navigation yet): the capsule, a little raised, swept to the spot.
-		const FVector To = Feet + FVector(0.0, 0.0, HalfHeight + 10.0);
-		FCollisionQueryParams Params(SCENE_QUERY_STAT(CESandboxPath), false, this);
-		const FCollisionShape Shape = FCollisionShape::MakeCapsule(GetCapsuleComponent()->GetScaledCapsuleRadius() * 0.8f, HalfHeight - 20.0);
-		FHitResult Hit;
-		if (GetWorld()->SweepSingleByChannel(Hit, From + FVector(0.0, 0.0, 10.0), To, FQuat::Identity, ECC_Pawn, Shape, Params)
-			&& FVector::Dist2D(Hit.Location, To) > 30.0) { ++NumBlocked; continue; }
+		// A route over the navmesh; where a cell has none, a clear straight walk (the capsule swept to the spot).
+		TArray<FVector> Path;
+		const FVector FromFeet = From - FVector(0.0, 0.0, HalfHeight);
+		if (!FindNavPath(FromFeet, Feet, Path))
+		{
+			bool bHasNav = false;
+			for (TActorIterator<ACECellActor> It(GetWorld()); It && !bHasNav; ++It) bHasNav = It->GetNavigation() && It->GetNavigation()->NumTriangles() > 0;
+			const FVector To = Feet + FVector(0.0, 0.0, HalfHeight + 10.0);
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(CESandboxPath), false, this);
+			const FCollisionShape Shape = FCollisionShape::MakeCapsule(GetCapsuleComponent()->GetScaledCapsuleRadius() * 0.8f, HalfHeight - 20.0);
+			FHitResult Hit;
+			if (bHasNav || (GetWorld()->SweepSingleByChannel(Hit, From + FVector(0.0, 0.0, 10.0), To, FQuat::Identity, ECC_Pawn, Shape, Params)
+				&& FVector::Dist2D(Hit.Location, To) > 30.0)) { ++NumBlocked; continue; }
+			Path = { Feet };
+		}
+		// The navmesh's end point is on its surface; the spot itself is where the seat wants the feet.
+		Path.Last() = Feet;
+		SandboxPath = MoveTemp(Path);
+		SandboxPathIndex = 0;
 		SandboxTarget = Usable.Reference;
 		SandboxBase = Usable.Base;
 		SandboxType = Usable.BaseType;
@@ -1476,6 +1557,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 		bSandboxHomeSet = true;
 		SandboxHome = GetActorLocation();
 		SandboxRandom.Initialize(int32(GetTypeHash(ActorReference.ToKey())));
+		SandboxSteerSide = (GetTypeHash(ActorReference.ToKey()) & 1) ? 1.f : -1.f;
 		SandboxUntil = Now + SandboxRandom.FRandRange(3.f, 15.f);
 	}
 	const bool bLog = CVarSandboxLog.GetValueOnGameThread();
@@ -1503,11 +1585,49 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 	case ESandbox::Walking:
 	{
 		const FVector Feet = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
-		FVector ToGo = SandboxStand - Feet;
-		ToGo.Z = 0.0;
-		const double Distance = ToGo.Size();
-		if (Distance > 20.0)
+		// Corner by corner: on to the next once near one (starting the turn a little early, as people cut corners).
+		while (SandboxPathIndex + 1 < SandboxPath.Num() && FVector::Dist2D(Feet, SandboxPath[SandboxPathIndex]) < 45.0) ++SandboxPathIndex;
+		// And past a corner once the one after it is in clear view (a corner the navmesh put inside clutter it runs under).
+		if (SandboxPathIndex + 1 < SandboxPath.Num() && Now >= SandboxShortcutCheck)
 		{
+			SandboxShortcutCheck = Now + 0.25;
+			const float HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+			const FVector Next = SandboxPath[SandboxPathIndex + 1] + FVector(0.0, 0.0, HalfHeight + 20.0);
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(CESandboxShortcut), false, this);
+			FCollisionObjectQueryParams Objects;
+			Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+			Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+			FHitResult Hit;
+			const FCollisionShape Shape = FCollisionShape::MakeCapsule(GetCapsuleComponent()->GetScaledCapsuleRadius(), HalfHeight - 25.f);
+			if (FMath::Abs(Next.Z - (Feet.Z + HalfHeight + 20.0)) < 60.0
+				&& !GetWorld()->SweepSingleByObjectType(Hit, GetActorLocation() + FVector(0.0, 0.0, 20.0), Next, FQuat::Identity, Objects, Shape, Params))
+			{
+				++SandboxPathIndex;
+			}
+		}
+		if (CVarDrawPaths.GetValueOnGameThread())
+		{
+			FVector From = Feet;
+			for (int32 i = SandboxPathIndex; i < SandboxPath.Num(); ++i)
+			{
+				DrawDebugLine(GetWorld(), From + FVector(0, 0, 5), SandboxPath[i] + FVector(0, 0, 5), FColor::Cyan, false, -1.f, 0, 2.f);
+				From = SandboxPath[i];
+			}
+		}
+		const FVector Corner = SandboxPath.IsValidIndex(SandboxPathIndex) ? SandboxPath[SandboxPathIndex] : SandboxStand;
+		const bool bLastLeg = SandboxPathIndex + 1 >= SandboxPath.Num();
+		FVector ToGo = (bLastLeg ? SandboxStand : Corner) - Feet;
+		ToGo.Z = 0.0;
+		const double Distance = bLastLeg ? ToGo.Size() : FVector::Dist2D(Feet, SandboxStand);
+		// Close enough when the seat itself is what stops it (the furniture puts it on the marker).
+		const bool bThere = bLastLeg && (Distance <= 20.0 || (Distance < 120.0 && Now - SandboxProgressTime > 1.0));
+		if (!bThere)
+		{
+			if (HandleDoorsAhead(Feet, Now))
+			{
+				SandboxProgressTime = Now;
+				return;
+			}
 			if (Distance < SandboxBestDistance - 5.0)
 			{
 				SandboxBestDistance = Distance;
@@ -1515,16 +1635,70 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			}
 			if (Now > SandboxUntil || Now - SandboxProgressTime > 3.0)
 			{
-				if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: couldn't reach %s"), *ActorReference.ToKey().ToString(), *SandboxTarget.ToString());
+				if (bLog)
+				{
+					// What's in the way: a short sweep ahead.
+					FHitResult Hit;
+					FCollisionQueryParams Params(SCENE_QUERY_STAT(CESandboxStuck), false, this);
+					const FVector Ahead = ToGo.GetSafeNormal();
+					const bool bHit = GetWorld()->SweepSingleByChannel(Hit, GetActorLocation(), GetActorLocation() + Ahead * 60.0, FQuat::Identity, ECC_Pawn,
+						GetCapsuleComponent()->GetCollisionShape(), Params);
+					FString What = bHit ? (Hit.GetActor() ? Hit.GetActor()->GetName() : FString(TEXT("?"))) : FString(TEXT("nothing"));
+					if (bHit)
+					{
+						for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) if (*It == Hit.GetActor()) What = It->Describe(Hit).Left(400);
+					}
+					{
+						FString Route;
+						for (const FVector& P : SandboxPath) Route += FString::Printf(TEXT(" (%.0f %.0f)"), P.X / CEWorld::UnitsToCm, -P.Y / CEWorld::UnitsToCm);
+						bool bOverNav = false;
+						for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+						{
+							if (It->GetNavigation() && bHit) bOverNav |= It->GetNavigation()->FindTriangle(Hit.ImpactPoint, 300.0, 0.0) != INDEX_NONE;
+						}
+						UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: at (%.0f %.0f), route (game units)%s; hit (%.0f %.0f) %s the navmesh"), *ActorReference.ToKey().ToString(),
+							Feet.X / CEWorld::UnitsToCm, -Feet.Y / CEWorld::UnitsToCm, *Route, Hit.ImpactPoint.X / CEWorld::UnitsToCm, -Hit.ImpactPoint.Y / CEWorld::UnitsToCm,
+							bOverNav ? TEXT("over") : TEXT("off"));
+					}
+					UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: couldn't reach %s (corner %d of %d, %.0f cm to it, %.0f to the spot; blocked by %s at %.0f cm up)"),
+						*ActorReference.ToKey().ToString(), *SandboxTarget.ToString(), SandboxPathIndex + 1, SandboxPath.Num(), FVector::Dist2D(Feet, Corner), Distance,
+						*What, bHit ? Hit.ImpactPoint.Z - Feet.Z : 0.0);
+				}
 				SandboxUnreachable.Add(SandboxTarget, Now + 180.0);
 				Done(10.f, 20.f);
 				return;
 			}
 			// Walk (the game's walk is about 82 units/s; the movement's top speed is the run), turning toward the spot.
-			const FVector Dir = ToGo / Distance;
+			FVector Dir = ToGo.GetSafeNormal();
+			{
+				// Steer round what the navmesh doesn't know about (clutter it runs under, a corner clipped): the body swept
+				// ahead; if something solid is there, the smallest turn either side that's clear. Other people: avoidance.
+				const double Look = FMath::Min(80.0, (bLastLeg ? Distance : FVector::Dist2D(Feet, Corner)) + 20.0);
+				FCollisionQueryParams Params(SCENE_QUERY_STAT(CESandboxSteer), false, this);
+				FCollisionObjectQueryParams Objects;
+				Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+				Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+				Objects.AddObjectTypesToQuery(ECC_Pawn); // people standing about (moving ones avoid each other)
+				const FCollisionShape Shape = FCollisionShape::MakeCapsule(GetCapsuleComponent()->GetScaledCapsuleRadius() * 0.9f,
+					GetCapsuleComponent()->GetScaledCapsuleHalfHeight() - 25.f);
+				const FVector Body = GetActorLocation() + FVector(0.0, 0.0, 20.0);
+				auto Clear = [&](const FVector& D)
+				{
+					FHitResult Hit;
+					return !GetWorld()->SweepSingleByObjectType(Hit, Body, Body + D * Look, FQuat::Identity, Objects, Shape, Params);
+				};
+				if (!Clear(Dir))
+				{
+					for (const float Angle : { 20.f, -20.f, 40.f, -40.f, 60.f, -60.f, 80.f, -80.f, 110.f, -110.f, 145.f, -145.f, 180.f })
+					{
+						const FVector Try = Dir.RotateAngleAxis(SandboxSteerSide * Angle, FVector::UpVector);
+						if (Clear(Try)) { Dir = Try; break; }
+					}
+				}
+			}
 			const float Yaw = float(Dir.Rotation().Yaw);
 			SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), Yaw, 360.f * DeltaSeconds), 0.0));
-			AddMovementInput(Dir, Distance < 60.0 ? 0.18f : 0.28f);
+			AddMovementInput(Dir, bLastLeg && Distance < 60.0 ? 0.18f : 0.28f);
 			return;
 		}
 		// There: face the way the seat or marker wants, then use it.

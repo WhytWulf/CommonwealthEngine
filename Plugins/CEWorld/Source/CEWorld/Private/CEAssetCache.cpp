@@ -447,7 +447,8 @@ static bool IsFoliagePath(const FString& Path)
 	FString P = Path.ToLower();
 	P.ReplaceCharInline(TEXT('\\'), TEXT('/'));
 	return P.Contains(TEXT("landscape/grass")) || P.Contains(TEXT("landscape/plants")) || P.Contains(TEXT("landscape/trees"))
-		|| P.Contains(TEXT("grass")) || P.Contains(TEXT("vine")) || P.Contains(TEXT("leaves")) || P.Contains(TEXT("ivy"));
+		|| P.Contains(TEXT("grass")) || P.Contains(TEXT("vine")) || P.Contains(TEXT("leaves")) || P.Contains(TEXT("ivy"))
+		|| P.Contains(TEXT("branch")) || P.Contains(TEXT("pottedplant"));
 }
 
 /** Leaves, needles, grass, vines: what flutters (dead branches are alpha-tested too, but stay stiff). */

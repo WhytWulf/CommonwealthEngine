@@ -56,6 +56,8 @@ public:
 	 * in this cell's children. Includes deleted ones; callers filter.
 	 */
 	TConstArrayView<FFormKey> GetCellReferences(const FFormKey& Cell) const;
+	/** Navmeshes (NAVM) whose winning record sits in this cell's children. */
+	TConstArrayView<FFormKey> GetCellNavmeshes(const FFormKey& Cell) const;
 
 	/** All CELL forms. */
 	const TArray<FFormKey>& GetCells() const { return Cells; }
@@ -112,7 +114,9 @@ private:
 	TArray<TUniquePtr<FPluginFile>> Plugins;
 	TMap<FFormKey, FLocation> Locations;
 	TMap<FFormKey, FFormKey> ReferenceCell;
+	TMap<FFormKey, FFormKey> NavmeshCell;
 	TMap<FFormKey, TArray<FFormKey>> CellReferences;
+	TMap<FFormKey, TArray<FFormKey>> CellNavmeshes;
 	TArray<FFormKey> Cells;
 
 	TMap<FFormKey, FFormKey> CellWorld;
