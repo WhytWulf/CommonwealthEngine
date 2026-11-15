@@ -110,6 +110,9 @@ struct FCEActorSection
 	TArray<FColor> Colors;
 	TArray<int32> Triangles;
 	TArray<FCEBoneWeights> Weights;
+	/** Per vertex, its index in the NIF shape (what .tri morphs index), and the shape's vertex count. */
+	TArray<int32> SourceVertex;
+	int32 ShapeVertices = 0;
 };
 
 /** A skinned model (body, head part, clothes) or a skeleton, kept for building skeletal meshes (LoadActorModels). */
@@ -240,6 +243,15 @@ public:
 	 */
 	USkeletalMesh* GetSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath);
 	/**
+	 * The same with face morphs applied from a .tri file (data path) by name and weight (character creation's face
+	 * shape). Morphed meshes are cached by their settings; a few dozen are kept. Morphs the file lacks are skipped;
+	 * without a usable file it's the plain mesh.
+	 */
+	USkeletalMesh* GetMorphedSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath, const FString& MorphFile,
+		TConstArrayView<TPair<FString, float>> Morphs);
+	/** A .tri morph file (data path), read on first use; null (logged once) if it can't be read. */
+	TSharedPtr<const struct FTriMorphs> GetTriMorphs(const FString& DataPath);
+	/**
 	 * An animation (HKX data path) for actors on a skeleton (the skeleton.nif path; its skeleton.hkx beside it names
 	 * the bones the animation's tracks move). Read and decoded on first use, then kept. Null (logged once) on failure.
 	 */
@@ -317,6 +329,12 @@ private:
 	TMap<FString, TUniquePtr<FCEActorModel>> ActorModels;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<USkeletalMesh>> SkeletalMeshes;
+	/** Face-morphed meshes, oldest first (trimmed: chargen makes one per slider step). */
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<USkeletalMesh>> MorphedMeshes;
+	TMap<FString, TSharedPtr<const struct FTriMorphs>> TriFiles;
+	/** Builds a skeletal mesh from a model (GetSkeletalMesh's work). */
+	USkeletalMesh* BuildSkeletalMesh(const FCEActorModel& Model, const FCEActorModel& SkeletonModel, const FString& SkeletonPath);
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<USkeleton>> Skeletons;
 	/** Keeps the actor sections' materials. */

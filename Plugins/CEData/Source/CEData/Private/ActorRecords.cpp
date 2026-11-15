@@ -75,8 +75,47 @@ bool CEData::DecodeRace(const FRecordData& R, FRaceInfo& Out)
 	FRaceSubgraph* Subgraph = nullptr;
 	auto Current = [&]() -> FRaceSubgraph& { if (!Subgraph) Subgraph = &Out.Subgraphs.AddDefaulted_GetRef(); return *Subgraph; };
 	auto Form = [&](TConstArrayView<uint8> Bytes) { return R.ResolveFormId(FirstWord(Bytes)); };
+	// Bone data: BSMP <sex> then BSMB name / BSMS (thin, muscular, fat vec3s) pairs; BMMP <sex> starts range data, whose
+	// BSMB / BSMS pairs mean something else.
+	int32 ScaleSex = -1;
+	FName ScaleBone;
+	// Head data: an empty NAM0 then MNAM / FNAM says whose; morph groups (MPGN, then MPPI MPPN MPPM MPPT MPPF per
+	// preset) belong to it. Sliders (MSID MSM0 MSM1) are shared.
+	Out.SourcePlugin = R.Plugin;
+	bool bHeadData = false;
+	int32 HeadSex = -1;
 	ForEachField(R, [&](uint32 Tag, TConstArrayView<uint8> Bytes)
 	{
+		if (Tag == MakeTag("NAM0") && Bytes.Num() == 0) { bHeadData = true; HeadSex = -1; return; }
+		if (bHeadData && Tag == MakeTag("MNAM") && Bytes.Num() == 0) { HeadSex = 0; return; }
+		if (bHeadData && Tag == MakeTag("FNAM") && Bytes.Num() == 0) { HeadSex = 1; return; }
+		if (Tag == MakeTag("MPGN") && HeadSex >= 0) { Out.MorphGroups[HeadSex].AddDefaulted_GetRef().Name = StringOf(Bytes); return; }
+		FRaceMorphGroup* Group = HeadSex >= 0 && Out.MorphGroups[HeadSex].Num() ? &Out.MorphGroups[HeadSex].Last() : nullptr;
+		if (Tag == MakeTag("MPPI") && Group) { Group->Presets.AddDefaulted_GetRef().Id = FirstWord(Bytes); return; }
+		FRaceMorphPreset* Preset = Group && Group->Presets.Num() ? &Group->Presets.Last() : nullptr;
+		if (Tag == MakeTag("MPPN") && Preset) { Preset->NameId = FirstWord(Bytes); Preset->NameText = Bytes.Num() > 4 ? StringOf(Bytes) : FString(); return; }
+		if (Tag == MakeTag("MPPM") && Preset) { Preset->Morph = StringOf(Bytes); return; }
+		if (Tag == MakeTag("MPPT") && Preset) { Preset->Texture = R.ResolveFormId(FirstWord(Bytes)); return; }
+		if (Tag == MakeTag("MPPF") && Preset) { Preset->Flags = Bytes.Num() ? Bytes[0] : 0; return; }
+		if (Tag == MakeTag("MSID")) { Out.MorphSliders.AddDefaulted_GetRef().Id = FirstWord(Bytes); return; }
+		if (Tag == MakeTag("MSM0") && Out.MorphSliders.Num()) { Out.MorphSliders.Last().Minus = StringOf(Bytes); return; }
+		if (Tag == MakeTag("MSM1") && Out.MorphSliders.Num()) { Out.MorphSliders.Last().Plus = StringOf(Bytes); return; }
+		if (Tag == MakeTag("BSMP")) { ScaleSex = FMath::Clamp<int32>(FirstWord(Bytes), 0, 1); return; }
+		if (Tag == MakeTag("BMMP")) { ScaleSex = -1; return; }
+		if (Tag == MakeTag("BSMB")) { ScaleBone = FName(*StringOf(Bytes)); return; }
+		if (Tag == MakeTag("BSMS"))
+		{
+			if (ScaleSex >= 0 && !ScaleBone.IsNone() && Bytes.Num() >= 36)
+			{
+				FRaceBoneScale& S = Out.BoneScales[ScaleSex].AddDefaulted_GetRef();
+				S.Bone = ScaleBone;
+				FMemory::Memcpy(&S.Thin, Bytes.GetData(), 12);
+				FMemory::Memcpy(&S.Muscular, Bytes.GetData() + 12, 12);
+				FMemory::Memcpy(&S.Fat, Bytes.GetData() + 24, 12);
+			}
+			ScaleBone = NAME_None;
+			return;
+		}
 		if (Tag == MakeTag("MNAM") && Bytes.Num() == 0) Sex = 0;
 		else if (Tag == MakeTag("FNAM") && Bytes.Num() == 0) Sex = 1;
 		else if (Tag == MakeTag("NAM3") && Bytes.Num() == 0) { bBehaviorGraphs = true; Sex = -1; }
@@ -213,6 +252,13 @@ bool CEData::DecodeHeadPart(const FRecordData& R, FHeadPartInfo& Out)
 		if (R.Read(MakeTag("HNAM"), 0, Id, i) && Id != 0) Out.ExtraParts.Add(R.ResolveFormId(Id));
 	}
 	Out.ValidRaces = R.GetFormKey(MakeTag("RNAM"));
+	// NAM0 (part type) then NAM1 (file): type 2 is the character creation morphs.
+	uint32 PartType = ~0u;
+	ForEachField(R, [&](uint32 Tag, TConstArrayView<uint8> Bytes)
+	{
+		if (Tag == MakeTag("NAM0")) PartType = FirstWord(Bytes);
+		else if (Tag == MakeTag("NAM1") && PartType == 2) Out.ChargenMorphs = StringOf(Bytes);
+	});
 	return true;
 }
 
@@ -286,6 +332,19 @@ bool CEData::DecodeNpc(const FRecordData& R, FNpcInfo& Out)
 	}
 	Out.DefaultPackageList = R.GetFormKey(MakeTag("DPLT"));
 	Out.HairColor = R.GetFormKey(MakeTag("HCLF"));
+	{
+		const TConstArrayView<uint8> Keys = R.Get(MakeTag("MSDK"));
+		const TConstArrayView<uint8> Values = R.Get(MakeTag("MSDV"));
+		for (int32 i = 0; i + 4 <= Keys.Num() && i + 4 <= Values.Num(); i += 4)
+		{
+			uint32 Key = 0;
+			float Value = 0.f;
+			FMemory::Memcpy(&Key, Keys.GetData() + i, 4);
+			FMemory::Memcpy(&Value, Values.GetData() + i, 4);
+			Out.Morphs.Emplace(Key, Value);
+		}
+		R.Read(MakeTag("FMIN"), 0, Out.MorphIntensity);
+	}
 	return true;
 }
 

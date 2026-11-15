@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEFrontEnd.h"
+#include "HAL/IConsoleManager.h"
 #include "CECharacter.h"
 #include "CEPlayerController.h"
 #include "CommonwealthEngine.h"
@@ -20,6 +21,7 @@
 
 namespace
 {
+	TAutoConsoleVariable<bool> CVarCharGenBody(TEXT("ce.CharGen.Body"), false, TEXT("Character creation opens on the whole body rather than the face."));
 	const FLinearColor Ink(0.86f, 0.93f, 0.80f);
 	const FLinearColor Dim(0.45f, 0.52f, 0.42f);
 
@@ -287,6 +289,7 @@ void FCEFrontEnd::ApplyPreset(int32 Index)
 TSharedRef<SWidget> FCEFrontEnd::BuildCharGen()
 {
 	if (ACECharacter* Body = GetBody()) Working = Body->GetAppearance();
+	bFace = !CVarCharGenBody.GetValueOnGameThread();
 	bOptionsValid = false;
 	PresetIndex = -1;
 	UpdateOptions();
@@ -395,8 +398,53 @@ void FCEFrontEnd::RefreshCharGenRows()
 			[this](int32 i) { return Options.HairColors[i].Name; },
 			[this](int32 i) { Working.HairColor = FCEFormRef(Options.HairColors[i].Form); Apply(); }));
 	}
+	// Body shape: a point in the thin / muscular / large triangle (the three are normalised when applied).
+	for (int32 Axis = 0; Axis < 3; ++Axis)
+	{
+		static const TCHAR* Names[] = { TEXT("Thin"), TEXT("Muscular"), TEXT("Large") };
+		AddRow(ChoiceRow(Names[Axis], [] { return 11; },
+			[this, Axis]
+			{
+				const float Sum = FMath::Max(Working.Weights.X + Working.Weights.Y + Working.Weights.Z, 1e-4f);
+				return FMath::RoundToInt(Working.Weights[Axis] / Sum * 10.f);
+			},
+			[](int32 i) { return FString::Printf(TEXT("%d%%"), i * 10); },
+			[this, Axis](int32 i)
+			{
+				// Set this one; the other two share what's left in their current proportion.
+				const float Want = i / 10.f;
+				const int32 A = (Axis + 1) % 3, B = (Axis + 2) % 3;
+				const float Rest = Working.Weights[A] + Working.Weights[B];
+				Working.Weights[Axis] = Want;
+				Working.Weights[A] = Rest > 1e-4f ? Working.Weights[A] / Rest * (1.f - Want) : (1.f - Want) * 0.5f;
+				Working.Weights[B] = Rest > 1e-4f ? Working.Weights[B] / Rest * (1.f - Want) : (1.f - Want) * 0.5f;
+				Apply();
+			}));
+	}
+	// Face: a preset per feature group, then the sliders (-1 to 1).
+	for (int32 g = 0; g < Options.FaceGroups.Num(); ++g)
+	{
+		AddRow(ChoiceRow(Options.FaceGroups[g].Name, [this, g] { return Options.FaceGroups.IsValidIndex(g) ? Options.FaceGroups[g].Keys.Num() + 1 : 0; },
+			[this, g] { return Options.FaceGroups.IsValidIndex(g) ? CEWorld::GetFacePreset(Options.FaceGroups[g], Working) + 1 : 0; },
+			[this, g](int32 i) { return i == 0 ? FString(TEXT("Default")) : Options.FaceGroups[g].Names[i - 1]; },
+			[this, g](int32 i)
+			{
+				if (!Options.FaceGroups.IsValidIndex(g)) return;
+				CEWorld::SetFacePreset(Options.FaceGroups[g], Working, i - 1);
+				PresetIndex = -1;
+				Apply();
+			}));
+	}
+	for (const FCECharGenSlider& Slider : Options.FaceSliders)
+	{
+		const uint32 Key = Slider.Key;
+		AddRow(ChoiceRow(Slider.Name, [] { return 21; },
+			[this, Key] { return FMath::Clamp(FMath::RoundToInt(Working.GetMorph(Key) * 10.f) + 10, 0, 20); },
+			[](int32 i) { return FString::Printf(TEXT("%+.1f"), (i - 10) / 10.f); },
+			[this, Key](int32 i) { Working.SetMorph(Key, (i - 10) / 10.f); PresetIndex = -1; Apply(); }));
+	}
 	Rows->AddSlot().AutoHeight().Padding(0.f, 14.f, 0.f, 0.f)
 	[
-		Label(TEXT("Face sculpting, skin tone and body shape come next."), 11, Dim)
+		Label(TEXT("Face sculpting and skin tone come next."), 11, Dim)
 	];
 }

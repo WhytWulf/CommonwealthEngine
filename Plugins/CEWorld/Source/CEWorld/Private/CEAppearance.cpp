@@ -5,6 +5,7 @@
 #include "CEData/FormDatabase.h"
 #include "CEData/RecordData.h"
 #include "CEData/PluginHeader.h"
+#include "CEData/RenderRecords.h"
 
 namespace
 {
@@ -65,6 +66,7 @@ FCEAppearance CEWorld::AppearanceOf(const FCEGameData& Data, const FFormKey& Bas
 		for (const FFormKey& Part : Info.HeadParts) Out.HeadParts.Add(Part);
 		Out.Weights = Info.Weights;
 		if (!Info.HairColor.IsNull()) Out.HairColor = FCEFormRef(Info.HairColor);
+		for (const TPair<uint32, float>& M : Info.Morphs) Out.SetMorph(M.Key, M.Value * Info.MorphIntensity);
 	}
 	// The default outfit: the inventory template's (leveled items pick one entry, by the same seed).
 	FNpcInfo Dresser;
@@ -106,6 +108,16 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		return false;
 	}
 	Out.Skeleton = Appearance.bFemale && !RaceInfo.FemaleSkeleton.IsEmpty() ? RaceInfo.FemaleSkeleton : RaceInfo.MaleSkeleton;
+	// Body shape: the race's bone scales for the weights (normalised: they're a point in the thin-muscular-large triangle).
+	{
+		FVector3f W = Appearance.Weights.ComponentMax(FVector3f::ZeroVector);
+		const float Sum = W.X + W.Y + W.Z;
+		W = Sum > 1e-4f ? W / Sum : FVector3f(1.f / 3.f);
+		for (const FRaceBoneScale& Scale : RaceInfo.BoneScales[Appearance.bFemale ? 1 : 0])
+		{
+			Out.BoneScales.Emplace(Scale.Bone, Scale.For(W));
+		}
+	}
 
 	// Worn armour first: each piece's first addon fitting the race, and the slots it takes.
 	uint32 Covered = 0;
@@ -153,10 +165,35 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		{
 			Out.Head.Add(Part.Model);
 			Out.HeadIsHair.Add(bHair);
+			Out.HeadMorphFiles.Add(Part.ChargenMorphs.IsEmpty() ? FString() : CEData::MeshDataPath(Part.ChargenMorphs));
 		}
 		for (const FFormKey& Extra : Part.ExtraParts) AddPart(Extra, Depth + 1, bHair);
 	};
 	for (const FCEFormRef& Part : Appearance.HeadParts) AddPart(Part.ToKey(), 0, false);
+	// Face shape: each set preset applies its morph; a slider applies its minus or plus morph by how far it's set.
+	for (const FCEMorphValue& M : Appearance.Morphs)
+	{
+		bool bFound = false;
+		for (const FRaceMorphGroup& Group : RaceInfo.MorphGroups[Appearance.bFemale ? 1 : 0])
+		{
+			for (const FRaceMorphPreset& Preset : Group.Presets)
+			{
+				if (Preset.Id != M.Key) continue;
+				if (!Preset.Morph.IsEmpty()) Out.FaceMorphs.Emplace(Preset.Morph, M.Value);
+				bFound = true;
+				break;
+			}
+			if (bFound) break;
+		}
+		if (bFound) continue;
+		for (const FRaceMorphSlider& Slider : RaceInfo.MorphSliders)
+		{
+			if (Slider.Id != M.Key) continue;
+			const FString& Morph = M.Value < 0.f ? Slider.Minus : Slider.Plus;
+			if (!Morph.IsEmpty()) Out.FaceMorphs.Emplace(Morph, FMath::Abs(M.Value));
+			break;
+		}
+	}
 	// The hair colour: a row of the hair gradient (the extended one for colours that say so).
 	FColorInfo Color;
 	if (!Appearance.HairColor.IsNull() && ReadAs(Data, Appearance.HairColor.ToKey(), Color, &CEData::DecodeColor) && Color.IsRemap())

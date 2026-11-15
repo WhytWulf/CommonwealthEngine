@@ -42,6 +42,8 @@ public:
 	 * tables (read on first use; -CELanguage=, default en). Empty if there's none.
 	 */
 	FString GetText(const struct FRecordData& Record, uint32 Tag) const;
+	/** A string id in a localized plugin's string tables (empty if it has none). */
+	FString GetLocalizedString(FName Plugin, uint32 Id) const;
 	/** A form's display name (FULL), falling back to its editor id. */
 	FString GetDisplayName(const FFormKey& Form) const;
 

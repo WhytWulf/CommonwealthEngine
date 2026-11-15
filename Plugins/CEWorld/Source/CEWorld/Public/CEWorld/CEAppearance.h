@@ -25,6 +25,20 @@ struct CEWORLD_API FCEFormRef
 	friend bool operator==(const FCEFormRef& A, const FCEFormRef& B) { return A.Plugin == B.Plugin && A.LocalId == B.LocalId; }
 };
 
+/** A face morph setting: a race morph preset or slider id (as NPC_ MSDK) and its value (MSDV). */
+USTRUCT()
+struct CEWORLD_API FCEMorphValue
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	uint32 Key = 0;
+	UPROPERTY()
+	float Value = 0.f;
+
+	friend bool operator==(const FCEMorphValue& A, const FCEMorphValue& B) { return A.Key == B.Key && FMath::IsNearlyEqual(A.Value, B.Value); }
+};
+
 /**
  * How a character looks: chosen in character creation (later the barber and surgeon), owned by its player,
  * replicated to everyone. Small on purpose: each machine builds the meshes from its own copy of the game data.
@@ -51,12 +65,24 @@ struct CEWORLD_API FCEAppearance
 	/** Hair colour (CLFM; null: the hair's own). */
 	UPROPERTY()
 	FCEFormRef HairColor;
+	/** Face shape: the race's morph presets and sliders that are set (see FRaceInfo::MorphGroups / MorphSliders). */
+	UPROPERTY()
+	TArray<FCEMorphValue> Morphs;
+
+	/** The value of a morph key (0 if unset). */
+	float GetMorph(uint32 Key) const { const FCEMorphValue* M = Morphs.FindByPredicate([Key](const FCEMorphValue& V) { return V.Key == Key; }); return M ? M->Value : 0.f; }
+	/** Sets a morph key (0 removes it). */
+	void SetMorph(uint32 Key, float Value)
+	{
+		Morphs.RemoveAll([Key](const FCEMorphValue& V) { return V.Key == Key; });
+		if (!FMath::IsNearlyZero(Value)) Morphs.Add({ Key, Value });
+	}
 
 	bool IsSet() const { return !Race.IsNull(); }
 	friend bool operator==(const FCEAppearance& A, const FCEAppearance& B)
 	{
 		return A.Race == B.Race && A.bFemale == B.bFemale && A.HeadParts == B.HeadParts && A.Weights.Equals(B.Weights) && A.Worn == B.Worn
-			&& A.HairColor == B.HairColor;
+			&& A.HairColor == B.HairColor && A.Morphs == B.Morphs;
 	}
 };
 
@@ -71,6 +97,12 @@ struct CEWORLD_API FCEActorLook
 	/** Hair colour: the gradient texture and its row (0-1); no texture for the hair's own colour. */
 	FString HairLut;
 	float HairRow = 0.f;
+	/** Parallel to Head: the part's character creation morph file (.tri, data path), or empty. */
+	TArray<FString> HeadMorphFiles;
+	/** Face shape: morph names and weights, applied from each head part's morph file (the ones it has). */
+	TArray<TPair<FString, float>> FaceMorphs;
+	/** Body shape: scale per bone (the race's "_skin" bones), applied on top of the animated pose. */
+	TArray<TPair<FName, FVector3f>> BoneScales;
 };
 
 namespace CEWorld

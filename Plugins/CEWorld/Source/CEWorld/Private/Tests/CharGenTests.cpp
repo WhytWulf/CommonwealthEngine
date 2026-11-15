@@ -23,6 +23,26 @@ bool FCECharGenRealTest::RunTest(const FString&)
 	if (!TestTrue(Error, Data.IsValid())) return false;
 	const FFormKey Human(FName(TEXT("Fallout4.esm")), 0x013746);
 	TestEqual(TEXT("a localized name"), Data->GetDisplayName(Human), FString(TEXT("Human")));
+	// Body shape: the race's bone scales, different for thin and large.
+	{
+		FCEAppearance Thin;
+		Thin.Race = FCEFormRef(Human);
+		Thin.Weights = FVector3f(1.f, 0.f, 0.f);
+		FCEAppearance Large = Thin;
+		Large.Weights = FVector3f(0.f, 0.f, 2.f); // not normalised: ResolveLook normalises
+		FCEActorLook ThinLook, LargeLook;
+		FString E;
+		TestTrue(TEXT("thin look"), CEWorld::ResolveLook(*Data, Thin, ThinLook, E));
+		TestTrue(TEXT("large look"), CEWorld::ResolveLook(*Data, Large, LargeLook, E));
+		AddInfo(FString::Printf(TEXT("%d bone scales"), ThinLook.BoneScales.Num()));
+		TestTrue(TEXT("bone scales"), ThinLook.BoneScales.Num() > 20 && ThinLook.BoneScales.Num() == LargeLook.BoneScales.Num());
+		int32 Bigger = 0;
+		for (int32 i = 0; i < FMath::Min(ThinLook.BoneScales.Num(), LargeLook.BoneScales.Num()); ++i)
+		{
+			Bigger += LargeLook.BoneScales[i].Value.Y > ThinLook.BoneScales[i].Value.Y + 0.01f;
+		}
+		TestTrue(TEXT("large is bigger than thin for most bones"), Bigger > ThinLook.BoneScales.Num() / 2);
+	}
 	for (const bool bFemale : { false, true })
 	{
 		const FCECharGenOptions Options = CEWorld::CharGenOptions(*Data, Human, bFemale);
@@ -47,6 +67,32 @@ bool FCECharGenRealTest::RunTest(const FString&)
 			const FCEAppearance Preset = CEWorld::ApplyPreset(*Data, Start, Options.Presets[0].Form);
 			TestTrue(TEXT("a preset has a face"), Preset.HeadParts.Num() > 0);
 			TestEqual(TEXT("keeps the sex"), Preset.bFemale, bFemale);
+			// Face: the race's feature groups and sliders, and a set preset reaching the head's morphs.
+			FString Groups;
+			for (const FCECharGenFaceGroup& G : Options.FaceGroups) Groups += FString::Printf(TEXT("%s(%d: %s...) "), *G.Name, G.Keys.Num(), *G.Names[0]);
+			FString Sliders;
+			for (const FCECharGenSlider& S : Options.FaceSliders) Sliders += S.Name + TEXT(", ");
+			AddInfo(FString::Printf(TEXT("face groups %s; sliders %s"), *Groups, *Sliders));
+			TestTrue(TEXT("face groups"), Options.FaceGroups.Num() >= 7);
+			TestEqual(TEXT("face sliders"), Options.FaceSliders.Num(), 10);
+			const FCECharGenFaceGroup* Nose = Options.FaceGroups.FindByPredicate([](const FCECharGenFaceGroup& G) { return G.Name == TEXT("Nose"); });
+			if (TestNotNull(TEXT("nose group"), Nose))
+			{
+				FCEAppearance Face = Preset;
+				CEWorld::SetFacePreset(*Nose, Face, 1);
+				TestEqual(TEXT("preset picked"), CEWorld::GetFacePreset(*Nose, Face), 1);
+				CEWorld::SetFacePreset(*Nose, Face, 2);
+				TestEqual(TEXT("one per group"), CEWorld::GetFacePreset(*Nose, Face), 2);
+				Face.SetMorph(Options.FaceSliders[0].Key, -0.5f);
+				FCEActorLook Look;
+				FString E;
+				TestTrue(TEXT("face look"), CEWorld::ResolveLook(*Data, Face, Look, E));
+				FString Morphs;
+				for (const TPair<FString, float>& M : Look.FaceMorphs) Morphs += FString::Printf(TEXT("%s=%.2f "), *M.Key, M.Value);
+				AddInfo(FString::Printf(TEXT("face morphs %s"), *Morphs));
+				TestTrue(TEXT("preset and slider morphs"), Look.FaceMorphs.Num() >= 2);
+				TestTrue(TEXT("a head part has chargen morphs"), Look.HeadMorphFiles.ContainsByPredicate([](const FString& F) { return F.EndsWith(TEXT(".tri")); }));
+			}
 			if (Options.HeadParts[3].Num())
 			{
 				FCEAppearance Changed = Preset;

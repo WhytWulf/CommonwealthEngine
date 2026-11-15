@@ -75,6 +75,13 @@ private:
 	uint32 SeenRequest = 0;
 	void Map(FPlaying& Playing, const FReferenceSkeleton& RefSkeleton);
 	bool Pose(FPlaying& Playing, FPoseContext& Output);
+	bool EvaluateAnimation(FPoseContext& Output);
+	/** Body shape (see UCEAnimInstance::SetBoneScales), mapped to compact bones for the skeleton it was built for. */
+	TSharedPtr<const TArray<TPair<FName, FVector3f>>> BoneScales;
+	TArray<TPair<int32, FVector>> CompactBoneScales;
+	const void* ScalesMappedFor = nullptr;
+	int32 ScalesMappedBones = 0;
+	const void* ScalesMappedList = nullptr;
 };
 
 /**
@@ -96,6 +103,8 @@ public:
 	 * the behaviour skeleton's bones, which the pose's bone weights index.
 	 */
 	void SetBehaviorPose(TSharedPtr<const FCEBehaviorPose> Pose, TSharedPtr<const TArray<FName>> Bones) { BehaviorPose = MoveTemp(Pose); BehaviorBones = MoveTemp(Bones); }
+	/** Body shape: these bones' local scales are multiplied by these factors after animating (empty: none). */
+	void SetBoneScales(TArray<TPair<FName, FVector3f>> Scales) { BoneScales = MakeShared<const TArray<TPair<FName, FVector3f>>>(MoveTemp(Scales)); }
 
 protected:
 	virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override { return new FCEAnimInstanceProxy(this); }
@@ -110,4 +119,5 @@ private:
 	float PlayRate = 1.f;
 	TSharedPtr<const FCEBehaviorPose> BehaviorPose;
 	TSharedPtr<const TArray<FName>> BehaviorBones;
+	TSharedPtr<const TArray<TPair<FName, FVector3f>>> BoneScales;
 };

@@ -14,6 +14,21 @@ struct CEWORLD_API FCECharGenOption
 	FString Name;
 };
 
+/** A face feature group ("Nose", "Eyes"...): its presets, each a morph key (FCEAppearance::Morphs) and a name. */
+struct CEWORLD_API FCECharGenFaceGroup
+{
+	FString Name;
+	TArray<uint32> Keys;
+	TArray<FString> Names;
+};
+
+/** A two-way face slider: its morph key and a name. */
+struct CEWORLD_API FCECharGenSlider
+{
+	uint32 Key = 0;
+	FString Name;
+};
+
 /**
  * What character creation offers, read from the load order (so races, presets, hairstyles and the like that mods add
  * are offered alongside the game's): playable races; for the chosen race and sex its presets, the playable head parts
@@ -26,6 +41,9 @@ struct CEWORLD_API FCECharGenOptions
 	/** By EHeadPartType (hair, facial hair, eyes, eyebrows, scars, face...). */
 	TArray<FCECharGenOption> HeadParts[10];
 	TArray<FCECharGenOption> HairColors;
+	/** The race's face presets for the sex (one at most per group is set), and its sliders. */
+	TArray<FCECharGenFaceGroup> FaceGroups;
+	TArray<FCECharGenSlider> FaceSliders;
 };
 
 namespace CEWorld
@@ -35,6 +53,10 @@ namespace CEWorld
 	CEWORLD_API FCEAppearance ApplyPreset(const FCEGameData& Data, const FCEAppearance& Current, const FFormKey& Preset);
 	/** Swaps in a head part: replaces the current part of its kind (or adds it); a null Part removes that kind. */
 	CEWORLD_API void SetHeadPart(const FCEGameData& Data, FCEAppearance& Appearance, uint8 Type, const FFormKey& Part);
+	/** Picks a face group's preset (INDEX_NONE: none), clearing the group's others. */
+	CEWORLD_API void SetFacePreset(const FCECharGenFaceGroup& Group, FCEAppearance& Appearance, int32 Preset);
+	/** The face group's preset that's set, or INDEX_NONE. */
+	CEWORLD_API int32 GetFacePreset(const FCECharGenFaceGroup& Group, const FCEAppearance& Appearance);
 	/** The kind of a head part (EHeadPartType), or 0xFF if it can't be read. */
 	CEWORLD_API uint8 HeadPartType(const FCEGameData& Data, const FFormKey& Part);
 }

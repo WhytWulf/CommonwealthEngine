@@ -122,9 +122,22 @@ public:
 	/** The game's ShowRaceMenu: character creation, on the player as they are. */
 	UFUNCTION(Exec)
 	void showracemenu();
+	/** Sets the player's body shape (thin, muscular, large; normalised), as character creation's sliders do. */
+	UFUNCTION(Exec)
+	void bodyshape(float Thin, float Muscular, float Large);
+	/** Sets a face feature group's preset by group name and number (0: default), as character creation does. */
+	UFUNCTION(Exec)
+	void facepreset(const FString& Group, int32 Number);
+	/** Sets face slider Index (from 0) to Value (-1 to 1). */
+	UFUNCTION(Exec)
+	void faceslider(int32 Index, float Value);
 	/** Esc: the pause menu, or back out of the open one. */
 	void ToggleMenu();
 	class FCEFrontEnd* GetFrontEnd() const { return FrontEnd.Get(); }
+
+	/** Console lines for our settings ("ce.Something 1") go to the console variables directly: the engine's own "CE"
+	 *  command (custom events) would otherwise take them, since "ce." reads as that command. */
+	virtual FString ConsoleCommand(const FString& Command, bool bWriteToLog = true) override;
 
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;

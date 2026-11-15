@@ -125,11 +125,16 @@ FString FCEGameData::GetText(const FRecordData& Record, uint32 Tag) const
 	if (!Plugin || !Plugin->Header.IsLocalized() || Field.Num() != 4) return Record.GetString(Tag);
 	uint32 Id = 0;
 	FMemory::Memcpy(&Id, Field.GetData(), 4);
+	return GetLocalizedString(Record.Plugin, Id);
+}
+
+FString FCEGameData::GetLocalizedString(FName PluginName, uint32 Id) const
+{
 	if (Id == 0) return FString();
 	TSharedPtr<TMap<uint32, FString>> Table;
 	{
 		FScopeLock Lock(&StringsLock);
-		if (const TSharedPtr<TMap<uint32, FString>>* Found = Strings.Find(Record.Plugin))
+		if (const TSharedPtr<TMap<uint32, FString>>* Found = Strings.Find(PluginName))
 		{
 			Table = *Found;
 		}
@@ -138,7 +143,7 @@ FString FCEGameData::GetText(const FRecordData& Record, uint32 Tag) const
 			Table = MakeShared<TMap<uint32, FString>>();
 			FString Language = TEXT("en");
 			FParse::Value(FCommandLine::Get(), TEXT("CELanguage="), Language);
-			const TArray<FString> Paths = CEData::StringTablePaths(Record.Plugin.ToString(), Language);
+			const TArray<FString> Paths = CEData::StringTablePaths(PluginName.ToString(), Language);
 			for (int32 i = 0; i < Paths.Num(); ++i)
 			{
 				TArray64<uint8> Bytes;
@@ -149,7 +154,7 @@ FString FCEGameData::GetText(const FRecordData& Record, uint32 Tag) const
 					UE_LOG(LogCEWorld, Warning, TEXT("Strings %s: %s"), *Paths[i], *Error);
 				}
 			}
-			Strings.Add(Record.Plugin, Table);
+			Strings.Add(PluginName, Table);
 		}
 	}
 	return Table->FindRef(Id);

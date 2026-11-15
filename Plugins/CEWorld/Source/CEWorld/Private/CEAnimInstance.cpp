@@ -46,6 +46,7 @@ void FCEAnimInstanceProxy::PreUpdate(UAnimInstance* InAnimInstance, float DeltaS
 	FAnimInstanceProxy::PreUpdate(InAnimInstance, DeltaSeconds);
 	const UCEAnimInstance* Instance = CastChecked<UCEAnimInstance>(InAnimInstance);
 	PlayRate = Instance->PlayRate;
+	BoneScales = Instance->BoneScales;
 	Behavior = Instance->BehaviorPose;
 	if (BehaviorBones != Instance->BehaviorBones)
 	{
@@ -232,6 +233,37 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 }
 
 bool FCEAnimInstanceProxy::Evaluate(FPoseContext& Output)
+{
+	const bool bResult = EvaluateAnimation(Output);
+	if (BoneScales.IsValid() && BoneScales->Num())
+	{
+		const FBoneContainer& Bones = Output.Pose.GetBoneContainer();
+		const void* ScaleSkeleton = Bones.GetSkeletonAsset();
+		if (ScalesMappedFor != ScaleSkeleton || ScalesMappedBones != Output.Pose.GetNumBones() || ScalesMappedList != BoneScales.Get())
+		{
+			ScalesMappedFor = ScaleSkeleton;
+			ScalesMappedBones = Output.Pose.GetNumBones();
+			ScalesMappedList = BoneScales.Get();
+			CompactBoneScales.Reset();
+			const FReferenceSkeleton& Ref = Bones.GetReferenceSkeleton();
+			for (const TPair<FName, FVector3f>& Scale : *BoneScales)
+			{
+				const int32 Mesh = Ref.FindBoneIndex(Scale.Key);
+				if (Mesh == INDEX_NONE) continue;
+				const FCompactPoseBoneIndex Compact = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
+				if (Compact.IsValid()) CompactBoneScales.Emplace(Compact.GetInt(), FVector(Scale.Value));
+			}
+		}
+		for (const TPair<int32, FVector>& Scale : CompactBoneScales)
+		{
+			FTransform& T = Output.Pose[FCompactPoseBoneIndex(Scale.Key)];
+			T.SetScale3D(T.GetScale3D() * Scale.Value);
+		}
+	}
+	return bResult;
+}
+
+bool FCEAnimInstanceProxy::EvaluateAnimation(FPoseContext& Output)
 {
 	if (Behavior.IsValid() && Behavior->Nodes.IsValidIndex(Behavior->Root))
 	{

@@ -254,9 +254,9 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		const FVector Feet = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
 		const FVector Face = GetMesh()->GetBoneIndex(HeadBone) != INDEX_NONE ? GetMesh()->GetBoneLocation(HeadBone) + FVector(0.0, 0.0, 3.0)
 			: GetActorLocation() + FVector(0.0, 0.0, 70.0);
-		const FVector Whole = FMath::Lerp(Feet, Face, 0.52);
+		const FVector Whole = FMath::Lerp(Feet, Face, 0.55);
 		const FVector Target = FMath::Lerp(Whole, Face, double(PortraitBlend));
-		const double Away = FMath::Lerp(300.0, 62.0, double(PortraitBlend));
+		const double Away = FMath::Lerp(520.0, 62.0, double(PortraitBlend)); // FOV is horizontal: whole body needs room
 		const FRotator Around(0.0, GetActorRotation().Yaw + BodyYaw + PortraitYaw, 0.0);
 		OutResult.Location = Target + Around.Vector() * Away + FVector(0.0, 0.0, FMath::Lerp(10.0, 2.0, double(PortraitBlend)));
 		OutResult.Rotation = (Target - OutResult.Location).Rotation();
@@ -1163,9 +1163,11 @@ void ACECharacter::BuildBody()
 	Leader->SetRelativeLocationAndRotation(FVector(0.0, 0.0, -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()), FRotator(0.0, 90.0, 0.0));
 	Leader->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	const bool bHideHead = !CVarSeeOwnHead.GetValueOnGameThread();
-	auto Add = [&](const FString& Path, bool bHead) -> USkeletalMeshComponent*
+	auto Add = [&](const FString& Path, bool bHead, const FString& MorphFile = FString()) -> USkeletalMeshComponent*
 	{
-		USkeletalMesh* Mesh = Cache->GetSkeletalMesh(Path, Look.Skeleton);
+		USkeletalMesh* Mesh = MorphFile.IsEmpty() || Look.FaceMorphs.Num() == 0
+			? Cache->GetSkeletalMesh(Path, Look.Skeleton)
+			: Cache->GetMorphedSkeletalMesh(Path, Look.Skeleton, MorphFile, Look.FaceMorphs);
 		if (!Mesh) return nullptr;
 		USkeletalMeshComponent* Part = nullptr;
 		if (!Leader->GetSkeletalMeshAsset())
@@ -1189,10 +1191,11 @@ void ACECharacter::BuildBody()
 		return Part;
 	};
 	for (const FString& Path : Look.Body) Add(Path, false);
+	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance())) Anim->SetBoneScales(Look.BoneScales);
 	TArray<USkeletalMeshComponent*> HairParts;
 	for (int32 i = 0; i < Look.Head.Num(); ++i)
 	{
-		USkeletalMeshComponent* Part = Add(Look.Head[i], true);
+		USkeletalMeshComponent* Part = Add(Look.Head[i], true, Look.HeadMorphFiles.IsValidIndex(i) ? Look.HeadMorphFiles[i] : FString());
 		if (Part && Look.HeadIsHair.IsValidIndex(i) && Look.HeadIsHair[i]) HairParts.Add(Part);
 	}
 	// Hair colour: hair, beards and brows look their colour up in the hair gradient.

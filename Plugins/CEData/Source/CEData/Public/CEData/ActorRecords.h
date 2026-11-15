@@ -42,6 +42,43 @@ struct CEDATA_API FRaceSubgraph
 	bool bFirstPerson = false;
 };
 
+/** How a bone scales with body shape (RACE BSMB/BSMS): its scale at fully thin, muscular and large. */
+struct CEDATA_API FRaceBoneScale
+{
+	FName Bone;
+	FVector3f Thin = FVector3f::OneVector;
+	FVector3f Muscular = FVector3f::OneVector;
+	FVector3f Fat = FVector3f::OneVector;
+	/** The scale for a body shape (thin, muscular, large weights, summing to 1). */
+	FVector3f For(const FVector3f& Weights) const { return Thin * Weights.X + Muscular * Weights.Y + Fat * Weights.Z; }
+};
+
+/** A face preset in a race's morph group (MPPI/MPPN/MPPM/MPPT/MPPF): applies a named morph of the head's .tri. */
+struct CEDATA_API FRaceMorphPreset
+{
+	uint32 Id = 0;
+	/** Display name (a string id in a localized plugin; see FRaceMorphGroup). */
+	uint32 NameId = 0;
+	FString NameText;
+	FString Morph;
+	FFormKey Texture;
+	uint8 Flags = 0;
+};
+
+/** A character creation morph group ("Nose", "Eyes"...) for one sex (MPGN + presets). */
+struct CEDATA_API FRaceMorphGroup
+{
+	FString Name;
+	TArray<FRaceMorphPreset> Presets;
+};
+
+/** A two-way face slider (MSID/MSM0/MSM1): below zero applies Minus, above zero Plus. */
+struct CEDATA_API FRaceMorphSlider
+{
+	uint32 Id = 0;
+	FString Minus, Plus;
+};
+
 struct CEDATA_API FRaceInfo
 {
 	FString EditorId;
@@ -60,6 +97,13 @@ struct CEDATA_API FRaceInfo
 	/** Character creation, by sex (0 male, 1 female): preset faces (RPRM/RPRF, NPC_s) and hair colours (AHCM/AHCF, CLFM). */
 	TArray<FFormKey> Presets[2];
 	TArray<FFormKey> HairColors[2];
+	/** Face presets by sex, and the sliders (both sexes). NPC_ MSDK keys are preset or slider ids. */
+	TArray<FRaceMorphGroup> MorphGroups[2];
+	/** The plugin the record came from (whose string tables hold localized preset names). */
+	FName SourcePlugin;
+	TArray<FRaceMorphSlider> MorphSliders;
+	/** Body shape's bone scales by sex (BSMP sets; the BMMP range sets are for face sculpting, not read). */
+	TArray<FRaceBoneScale> BoneScales[2];
 	/** Default body shape by sex (thin, muscular, fat). */
 	FVector3f DefaultWeights[2] = { FVector3f(1.f / 3.f), FVector3f(1.f / 3.f) };
 };
@@ -109,6 +153,8 @@ struct CEDATA_API FHeadPartInfo
 	TArray<FFormKey> ExtraParts;
 	/** The races it's for (RNAM: a form list of RACE). */
 	FFormKey ValidRaces;
+	/** Its character creation morphs (the .tri after NAM0 = 2), as stored ("Actors\...\BaseMaleHeadCharGen.tri"). */
+	FString ChargenMorphs;
 	bool IsPlayable() const { return (Flags & 0x1) != 0; }
 	bool IsExtraPart() const { return (Flags & 0x8) != 0; }
 	bool ForSex(bool bFemale) const { return (Flags & (bFemale ? 0x4 : 0x2)) != 0; }
@@ -129,6 +175,9 @@ struct CEDATA_API FNpcInfo
 	TArray<FFormKey> Keywords;
 	/** Hair colour (HCLF, a CLFM). */
 	FFormKey HairColor;
+	/** Face morphs: race preset / slider ids (MSDK) and their values (MSDV), and the overall intensity (FMIN). */
+	TArray<TPair<uint32, float>> Morphs;
+	float MorphIntensity = 1.f;
 	/**
 	 * Templates: which parts come from a template (ACBS flags: 0x1 traits (race, sex, face, body), 0x40 model/animation,
 	 * 0x1000 keywords...), the default template (TPLT, an NPC_ or LVLN) and per-part ones (TPTA, indexed by flag bit).

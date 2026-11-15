@@ -52,6 +52,42 @@ FCECharGenOptions CEWorld::CharGenOptions(const FCEGameData& Data, const FFormKe
 	const int32 Sex = bFemale ? 1 : 0;
 	for (const FFormKey& Preset : RaceInfo.Presets[Sex]) Out.Presets.Add({ Preset, Data.GetDisplayName(Preset) });
 	for (const FFormKey& Color : RaceInfo.HairColors[Sex]) Out.HairColors.Add({ Color, Data.GetDisplayName(Color) });
+	for (const FRaceMorphGroup& Group : RaceInfo.MorphGroups[Sex])
+	{
+		FCECharGenFaceGroup& G = Out.FaceGroups.AddDefaulted_GetRef();
+		G.Name = Group.Name;
+		for (const FRaceMorphPreset& P : Group.Presets)
+		{
+			FString Name = !P.NameText.IsEmpty() ? P.NameText : Data.GetLocalizedString(RaceInfo.SourcePlugin, P.NameId);
+			if (Name.IsEmpty()) Name = FString::Printf(TEXT("%s %d"), *Group.Name, G.Keys.Num() + 1);
+			G.Keys.Add(P.Id);
+			G.Names.Add(Name);
+		}
+		if (G.Keys.IsEmpty()) Out.FaceGroups.Pop();
+	}
+	// Sliders by their morphs ("EyesHoodThin" / "EyesHoodFat" -> "Eyes Hood Thin / Fat"); repeats get a number.
+	auto Words = [](const FString& In)
+	{
+		FString W;
+		for (int32 i = 0; i < In.Len(); ++i)
+		{
+			if (i > 0 && FChar::IsUpper(In[i]) && !FChar::IsUpper(In[i - 1])) W.AppendChar(TEXT(' '));
+			W.AppendChar(In[i]);
+		}
+		return W;
+	};
+	TMap<FString, int32> Seen;
+	for (const FRaceMorphSlider& S : RaceInfo.MorphSliders)
+	{
+		const FString Minus = Words(S.Minus), Plus = Words(S.Plus);
+		int32 Common = 0;
+		while (Common < Minus.Len() && Common < Plus.Len() && Minus[Common] == Plus[Common]) ++Common;
+		while (Common > 0 && Minus[Common - 1] != TEXT(' ')) --Common;
+		FString Name = Common > 0 ? Minus + TEXT(" / ") + Plus.Mid(Common) : Minus + TEXT(" / ") + Plus;
+		const int32 Count = ++Seen.FindOrAdd(Name);
+		if (Count > 1) Name += FString::Printf(TEXT(" %d"), Count);
+		Out.FaceSliders.Add({ S.Id, Name });
+	}
 
 	// Head parts: playable, a main part (extras come along with theirs), for this sex, and this race in their list.
 	TMap<FFormKey, bool> ListHasRace;
@@ -108,4 +144,22 @@ FCEAppearance CEWorld::ApplyPreset(const FCEGameData& Data, const FCEAppearance&
 		if (Record.Read(CEData::MakeTag("HCLF"), 0, Id) && Id) Out.HairColor = FCEFormRef(Record.ResolveFormId(Id));
 	}
 	return Out;
+}
+
+void CEWorld::SetFacePreset(const FCECharGenFaceGroup& Group, FCEAppearance& Appearance, int32 Preset)
+{
+	for (const uint32 Key : Group.Keys) Appearance.SetMorph(Key, 0.f);
+	if (Group.Keys.IsValidIndex(Preset)) Appearance.SetMorph(Group.Keys[Preset], 1.f);
+}
+
+int32 CEWorld::GetFacePreset(const FCECharGenFaceGroup& Group, const FCEAppearance& Appearance)
+{
+	int32 Best = INDEX_NONE;
+	float BestValue = 0.f;
+	for (int32 i = 0; i < Group.Keys.Num(); ++i)
+	{
+		const float V = Appearance.GetMorph(Group.Keys[i]);
+		if (V > BestValue) { Best = i; BestValue = V; }
+	}
+	return Best;
 }

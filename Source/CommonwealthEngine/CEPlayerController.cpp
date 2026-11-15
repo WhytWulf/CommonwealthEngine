@@ -2,7 +2,11 @@
 #include "CEPlayerController.h"
 #include "CELoadingScreen.h"
 #include "CEFrontEnd.h"
+#include "HAL/IConsoleManager.h"
 #include "CEWorld/CEExteriorActor.h"
+#include "CEWorld/CECharGen.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldSubsystem.h"
 #include "EngineUtils.h"
 #include "Engine/GameViewportClient.h"
 #include "GameFramework/InputSettings.h"
@@ -202,6 +206,78 @@ void ACEPlayerController::ServerNewGame_Implementation()
 void ACEPlayerController::showracemenu()
 {
 	if (FrontEnd) FrontEnd->Show(FCEFrontEnd::EScreen::CharGen);
+}
+
+FString ACEPlayerController::ConsoleCommand(const FString& Command, bool bWriteToLog)
+{
+	const FString Line = Command.TrimStartAndEnd();
+	if (Line.StartsWith(TEXT("ce."), ESearchCase::IgnoreCase))
+	{
+		FString Name, Value;
+		if (!Line.Split(TEXT(" "), &Name, &Value)) Name = Line;
+		if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(*Name))
+		{
+			Value.TrimStartAndEndInline();
+			if (!Value.IsEmpty()) Var->Set(*Value, ECVF_SetByConsole);
+			const FString Text = FString::Printf(TEXT("%s = %s"), *Name, *Var->GetString());
+			UE_LOG(LogCommonwealth, Log, TEXT("%s"), *Text);
+			ClientMessage(Text);
+			return Text;
+		}
+	}
+	return Super::ConsoleCommand(Command, bWriteToLog);
+}
+
+void ACEPlayerController::bodyshape(float Thin, float Muscular, float Large)
+{
+	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn()))
+	{
+		FCEAppearance Look = Body->GetAppearance();
+		Look.Weights = FVector3f(Thin, Muscular, Large);
+		Body->ServerSetAppearance(Look);
+	}
+}
+
+namespace
+{
+	/** The player's appearance and what character creation offers for it (false if either isn't there yet). */
+	bool FaceOptions(ACEPlayerController* PC, ACECharacter*& OutBody, FCECharGenOptions& OutOptions)
+	{
+		OutBody = Cast<ACECharacter>(PC->GetPawn());
+		UCEWorldSubsystem* World = PC->GetGameInstance() ? PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+		if (!OutBody || !Data) return false;
+		OutOptions = CEWorld::CharGenOptions(*Data, OutBody->GetAppearance().Race.ToKey(), OutBody->GetAppearance().bFemale);
+		return true;
+	}
+}
+
+void ACEPlayerController::facepreset(const FString& Group, int32 Number)
+{
+	ACECharacter* Body = nullptr;
+	FCECharGenOptions Options;
+	if (!FaceOptions(this, Body, Options)) return;
+	const FCECharGenFaceGroup* Found = Options.FaceGroups.FindByPredicate([&](const FCECharGenFaceGroup& G) { return G.Name.Equals(Group, ESearchCase::IgnoreCase); });
+	if (!Found)
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("facepreset: no group %s"), *Group);
+		return;
+	}
+	FCEAppearance Look = Body->GetAppearance();
+	CEWorld::SetFacePreset(*Found, Look, Number - 1);
+	UE_LOG(LogCommonwealth, Log, TEXT("facepreset %s = %s"), *Found->Name, Found->Names.IsValidIndex(Number - 1) ? *Found->Names[Number - 1] : TEXT("Default"));
+	Body->ServerSetAppearance(Look);
+}
+
+void ACEPlayerController::faceslider(int32 Index, float Value)
+{
+	ACECharacter* Body = nullptr;
+	FCECharGenOptions Options;
+	if (!FaceOptions(this, Body, Options) || !Options.FaceSliders.IsValidIndex(Index)) return;
+	FCEAppearance Look = Body->GetAppearance();
+	Look.SetMorph(Options.FaceSliders[Index].Key, FMath::Clamp(Value, -1.f, 1.f));
+	Body->ServerSetAppearance(Look);
 }
 
 void ACEPlayerController::ToggleMenu()

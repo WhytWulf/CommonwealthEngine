@@ -143,6 +143,8 @@ namespace
 		FMeshDescription Description;
 		/** The NIF shape behind each material slot, and whether the slot is solid. */
 		TArray<int32> Shapes;
+		/** Parallel to Shapes: the description vertex id of the shape's first vertex. */
+		TArray<int32> FirstVertex;
 		TArray<bool> SlotCollides;
 		/** Alpha-tested foliage slots (not solid unless the mesh is nothing else). */
 		TArray<bool> SlotFoliage;
@@ -614,6 +616,7 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 		const FPolygonGroupID Group = Description.CreatePolygonGroup();
 		SlotNames[Group] = Slot;
 		Out.Shapes.Add(s);
+		Out.FirstVertex.Add(Description.Vertices().Num());
 		{
 			const FSurface& Sf = Surfaces[s];
 			const bool bSolid = !Sf.bEffect && !Sf.bDecal && !Sf.bRefraction && !Sf.bAlphaBlend && !Sf.bWater;
@@ -1148,9 +1151,11 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 				for (const FPolygonGroupID Group : D.PolygonGroups().GetElementIDs())
 				{
 					const int32 s = G.Shapes.IsValidIndex(Slot) ? G.Shapes[Slot] : INDEX_NONE;
+					const int32 First = G.FirstVertex.IsValidIndex(Slot) ? G.FirstVertex[Slot] : 0;
 					++Slot;
 					if (s == INDEX_NONE) continue;
 					FCEActorSection& Section = Actor->Sections.AddDefaulted_GetRef();
+					Section.ShapeVertices = M.Nif.Shapes[s].Positions.Num();
 					Section.Material = GetMaterial(P.Surfaces[m][s]);
 					Section.Shape = M.Nif.Shapes[s].Name;
 					if (Section.Material) ActorMaterials.AddUnique(Section.Material);
@@ -1170,6 +1175,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 								Section.UVs.Add(UVs.Get(Instance, 0));
 								Section.Colors.Add(FLinearColor(Colors[Instance]).ToFColor(false));
 								Section.Weights.Add(G.BoneWeights.IsValidIndex(Vertex.GetValue()) ? G.BoneWeights[Vertex.GetValue()] : FCEBoneWeights());
+								Section.SourceVertex.Add(Vertex.GetValue() - First);
 							}
 							Section.Triangles.Add(*Found);
 						}
