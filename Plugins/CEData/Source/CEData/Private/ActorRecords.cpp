@@ -236,6 +236,28 @@ bool CEData::DecodeNpc(const FRecordData& R, FNpcInfo& Out)
 	return true;
 }
 
+bool CEData::DecodeIdleMarker(const FRecordData& R, FIdleMarkerInfo& Out)
+{
+	if (R.Type != MakeTag("IDLM")) return false;
+	Out = FIdleMarkerInfo();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	R.Read(MakeTag("IDLF"), 0, Out.Flags);
+	R.Read(MakeTag("IDLT"), 0, Out.Timer);
+	auto Forms = [&](uint32 Tag, TArray<FFormKey>& Into)
+	{
+		const TConstArrayView<uint8> Data = R.Get(Tag);
+		for (int32 At = 0; At + 4 <= Data.Num(); At += 4)
+		{
+			uint32 Id = 0;
+			FMemory::Memcpy(&Id, Data.GetData() + At, 4);
+			if (Id) Into.Add(R.ResolveFormId(Id));
+		}
+	};
+	Forms(MakeTag("IDLA"), Out.Idles);
+	Forms(MakeTag("KWDA"), Out.Keywords);
+	return true;
+}
+
 bool CEData::DecodeOutfit(const FRecordData& R, TArray<FFormKey>& OutItems)
 {
 	if (R.Type != MakeTag("OTFT")) return false;

@@ -95,6 +95,36 @@ private:
 	UPROPERTY(ReplicatedUsing = OnRep_NoClip)
 	bool bNoClip = false;
 
+	/**
+	 * NPCs' sandbox, until AI packages run (server): now and then walk to a free seat or idle marker near home, use it
+	 * a while, then get up. ce.AI.Sandbox.
+	 */
+	enum class ESandbox : uint8 { Waiting, Walking, Using };
+	ESandbox Sandbox = ESandbox::Waiting;
+	double SandboxUntil = 0.0;
+	FVector SandboxHome = FVector::ZeroVector;
+	bool bSandboxHomeSet = false;
+	FFormKey SandboxTarget;
+	FFormKey SandboxBase;
+	uint32 SandboxType = 0;
+	FTransform SandboxTransform;
+	FVector SandboxStand = FVector::ZeroVector;
+	float SandboxStandYaw = 0.f;
+	FRandomStream SandboxRandom;
+	/** Walking: the nearest it has got, and when it last got nearer (stuck on something: give up). */
+	double SandboxBestDistance = 0.0, SandboxProgressTime = 0.0;
+	/** Targets it couldn't reach, and when it may try them again. */
+	TMap<FFormKey, double> SandboxUnreachable;
+	void TickSandbox(float DeltaSeconds);
+	/** Picks something to use near home; false if nothing free is in reach. */
+	bool PickSandboxTarget();
+	/** Where to stand (feet) to start using it, and which way to face. */
+	bool SandboxApproach(const FFormKey& Base, uint32 Type, const FTransform& Transform, FVector& OutFeet, float& OutYaw);
+public:
+	/** The reference this NPC is using or heading for (others leave it be); null if none. */
+	const FFormKey& GetSandboxTarget() const { return SandboxTarget; }
+private:
+
 	/** NPCs: the actor base (NPC_ or LVLN) and placed reference; null for players. */
 	UPROPERTY(Replicated)
 	FCEFormRef ActorBase;

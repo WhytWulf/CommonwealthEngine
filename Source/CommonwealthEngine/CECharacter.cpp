@@ -62,6 +62,10 @@ namespace
 		TEXT("First person: seconds the camera takes to follow the head sideways/forwards (filters stride sway)."));
 	TAutoConsoleVariable<float> CVarHeadSmoothUp(TEXT("ce.Camera.HeadSmoothUp"), 1.0f,
 		TEXT("First person: seconds the camera takes to follow the head up/down (filters the walking bob)."));
+	TAutoConsoleVariable<bool> CVarSandbox(TEXT("ce.AI.Sandbox"), true,
+		TEXT("NPCs (until AI packages run): now and then walk to a free seat or idle marker near where they were placed, use it a while, then get up."));
+	TAutoConsoleVariable<float> CVarSandboxRadius(TEXT("ce.AI.SandboxRadius"), 1000.f, TEXT("cm from home an NPC looks for something to use."));
+	TAutoConsoleVariable<bool> CVarSandboxLog(TEXT("ce.AI.Log"), false, TEXT("Log NPCs' sandbox choices."));
 	TAutoConsoleVariable<float> CVarHeadMaxLag(TEXT("ce.Camera.HeadMaxLag"), 4.f,
 		TEXT("First person: the most cm the smoothed camera may trail the head (sitting down, leaning), so it never ends up behind the face."));
 	TAutoConsoleVariable<float> CVarHeadSmoothFurniture(TEXT("ce.Camera.HeadSmoothFurniture"), 0.04f,
@@ -161,6 +165,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 			Controller->SetControlRotation(View);
 		}
 	}
+	if (HasAuthority() && IsNpc()) TickSandbox(DeltaSeconds);
 	if (Controller && IsLocallyControlled())
 	{
 		MoveForward(0.f);
@@ -1368,3 +1373,210 @@ void ACECharacter::PlaceEyesAt(const FVector& Eyes)
 {
 	SetActorLocation(Eyes - FVector(0, 0, BaseEyeHeight), false, nullptr, ETeleportType::TeleportPhysics);
 }
+
+bool ACECharacter::SandboxApproach(const FFormKey& Base, uint32 Type, const FTransform& Transform, FVector& OutFeet, float& OutYaw)
+{
+	if (Type == CEData::MakeTag("IDLM"))
+	{
+		// Stand on it, facing the way it does (placed things face +Y: a quarter turn from the transform).
+		OutFeet = Transform.GetLocation();
+		OutYaw = float(Transform.Rotator().Yaw - 90.0);
+		return true;
+	}
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	FRecordData Record;
+	FFurnitureInfo Furniture;
+	if (!Data || !Data->GetDatabase().Read(Base, Record, Error) || !CEData::DecodeFurniture(Record, Furniture)) return false;
+	// Somewhere to sit and pass the time: not beds (sleeping is for packages and the time of day) nor work stations
+	// (brooms, bars, workbenches: their own graphs and props), nor marker-less pieces (newspapers: NIF markers, later).
+	auto IsAny = [&](const FString& Name, std::initializer_list<const TCHAR*> Words)
+	{
+		for (const TCHAR* W : Words) if (Name.Contains(W)) return true;
+		return false;
+	};
+	if (IsAny(Furniture.EditorId, { TEXT("Bed"), TEXT("Sleep"), TEXT("Broom"), TEXT("Bartender"), TEXT("Workbench"), TEXT("Terminal") })) return false;
+	for (const FFormKey& Keyword : Furniture.Keywords)
+	{
+		if (IsAny(EditorIdOf(Keyword), { TEXT("Bed"), TEXT("Sleep"), TEXT("Workbench"), TEXT("Crafting") })) return false;
+	}
+	for (int32 i = 0; i < Furniture.Markers.Num(); ++i)
+	{
+		const FFurnitureMarker& M = Furniture.Markers[i];
+		// Entered from the front (a stand-up start; walk-in sides: later).
+		if (!Furniture.IsMarkerActive(i) || !(M.EntryTypes & 0x1)) continue;
+		FTransform Marker = FTransform(FRotator(0.0, FMath::RadiansToDegrees(double(M.Heading)) - 90.0, 0.0), CEWorld::ToUnrealPosition(M.Offset)) * Transform;
+		// Standing in front of the seat, facing away from it as the sit-down starts.
+		OutFeet = Marker.GetLocation() + Marker.GetRotation().GetForwardVector() * 45.0;
+		OutFeet.Z = Transform.GetLocation().Z;
+		OutYaw = float(Marker.Rotator().Yaw);
+		return true;
+	}
+	return false;
+}
+
+bool ACECharacter::PickSandboxTarget()
+{
+	const double Radius = CVarSandboxRadius.GetValueOnGameThread();
+	TArray<ACECellActor::FUsable> Candidates;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) Candidates.Append(It->FindUsables(SandboxHome, Radius));
+	// Not what someone else is using or heading for.
+	TSet<FFormKey> Taken;
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		if (*It != this && !It->GetSandboxTarget().IsNull()) Taken.Add(It->GetSandboxTarget());
+	}
+	const double HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	const FVector From = GetActorLocation();
+	const double Now = GetWorld()->GetTimeSeconds();
+	const int32 Found = Candidates.Num();
+	int32 NumTaken = 0, NumNoSpot = 0, NumBlocked = 0, NumUnreachable = 0;
+	ON_SCOPE_EXIT
+	{
+		if (CVarSandboxLog.GetValueOnGameThread() && SandboxTarget.IsNull())
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: nothing to use (%d near: %d taken, %d without a front seat or idles, %d blocked, %d unreachable before)"),
+				*ActorReference.ToKey().ToString(), Found, NumTaken, NumNoSpot, NumBlocked, NumUnreachable);
+		}
+	};
+	while (Candidates.Num())
+	{
+		const int32 Index = SandboxRandom.RandRange(0, Candidates.Num() - 1);
+		const ACECellActor::FUsable Usable = Candidates[Index];
+		Candidates.RemoveAtSwap(Index);
+		if (Taken.Contains(Usable.Reference)) { ++NumTaken; continue; }
+		if (const double* Until = SandboxUnreachable.Find(Usable.Reference); Until && Now < *Until) { ++NumUnreachable; continue; }
+		FVector Feet;
+		float Yaw = 0.f;
+		if (!SandboxApproach(Usable.Base, Usable.BaseType, Usable.Transform, Feet, Yaw)) { ++NumNoSpot; continue; }
+		// A clear straight walk there (no navigation yet): the capsule, a little raised, swept to the spot.
+		const FVector To = Feet + FVector(0.0, 0.0, HalfHeight + 10.0);
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CESandboxPath), false, this);
+		const FCollisionShape Shape = FCollisionShape::MakeCapsule(GetCapsuleComponent()->GetScaledCapsuleRadius() * 0.8f, HalfHeight - 20.0);
+		FHitResult Hit;
+		if (GetWorld()->SweepSingleByChannel(Hit, From + FVector(0.0, 0.0, 10.0), To, FQuat::Identity, ECC_Pawn, Shape, Params)
+			&& FVector::Dist2D(Hit.Location, To) > 30.0) { ++NumBlocked; continue; }
+		SandboxTarget = Usable.Reference;
+		SandboxBase = Usable.Base;
+		SandboxType = Usable.BaseType;
+		SandboxTransform = Usable.Transform;
+		SandboxStand = Feet;
+		SandboxStandYaw = Yaw;
+		return true;
+	}
+	return false;
+}
+
+void ACECharacter::TickSandbox(float DeltaSeconds)
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (!bSandboxHomeSet)
+	{
+		bSandboxHomeSet = true;
+		SandboxHome = GetActorLocation();
+		SandboxRandom.Initialize(int32(GetTypeHash(ActorReference.ToKey())));
+		SandboxUntil = Now + SandboxRandom.FRandRange(3.f, 15.f);
+	}
+	const bool bLog = CVarSandboxLog.GetValueOnGameThread();
+	auto Done = [&](float MinWait, float MaxWait)
+	{
+		Sandbox = ESandbox::Waiting;
+		SandboxTarget = FFormKey();
+		SandboxUntil = Now + SandboxRandom.FRandRange(MinWait, MaxWait);
+	};
+	switch (Sandbox)
+	{
+	case ESandbox::Waiting:
+		if (!CVarSandbox.GetValueOnGameThread() || Now < SandboxUntil || !Behavior || GetCharacterMovement()->IsFalling()) return;
+		if (!PickSandboxTarget())
+		{
+			Done(10.f, 25.f);
+			return;
+		}
+		Sandbox = ESandbox::Walking;
+		SandboxUntil = Now + 25.0; // gives up if it can't get there
+		SandboxBestDistance = TNumericLimits<double>::Max();
+		SandboxProgressTime = Now;
+		if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: walking to %s (%s)"), *ActorReference.ToKey().ToString(), *SandboxTarget.ToString(), *EditorIdOf(SandboxBase));
+		return;
+	case ESandbox::Walking:
+	{
+		const FVector Feet = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+		FVector ToGo = SandboxStand - Feet;
+		ToGo.Z = 0.0;
+		const double Distance = ToGo.Size();
+		if (Distance > 20.0)
+		{
+			if (Distance < SandboxBestDistance - 5.0)
+			{
+				SandboxBestDistance = Distance;
+				SandboxProgressTime = Now;
+			}
+			if (Now > SandboxUntil || Now - SandboxProgressTime > 3.0)
+			{
+				if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: couldn't reach %s"), *ActorReference.ToKey().ToString(), *SandboxTarget.ToString());
+				SandboxUnreachable.Add(SandboxTarget, Now + 180.0);
+				Done(10.f, 20.f);
+				return;
+			}
+			// Walk (the game's walk is about 82 units/s; the movement's top speed is the run), turning toward the spot.
+			const FVector Dir = ToGo / Distance;
+			const float Yaw = float(Dir.Rotation().Yaw);
+			SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), Yaw, 360.f * DeltaSeconds), 0.0));
+			AddMovementInput(Dir, Distance < 60.0 ? 0.18f : 0.28f);
+			return;
+		}
+		// There: face the way the seat or marker wants, then use it.
+		const float Facing = float(GetActorRotation().Yaw);
+		if (FMath::Abs(FRotator::NormalizeAxis(SandboxStandYaw - Facing)) > 5.f)
+		{
+			SetActorRotation(FRotator(0.0, FMath::FixedTurn(Facing, SandboxStandYaw, 270.f * DeltaSeconds), 0.0));
+			return;
+		}
+		Sandbox = ESandbox::Using;
+		if (SandboxType == CEData::MakeTag("FURN"))
+		{
+			UseFurniture(SandboxBase, SandboxTransform);
+			SandboxUntil = Now + SandboxRandom.FRandRange(20.f, 60.f);
+		}
+		else
+		{
+			UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+			FRecordData Record;
+			FIdleMarkerInfo Marker;
+			if (!Data || !Data->GetDatabase().Read(SandboxBase, Record, Error) || !CEData::DecodeIdleMarker(Record, Marker) || Marker.Idles.IsEmpty())
+			{
+				Done(5.f, 10.f);
+				return;
+			}
+			const FString Idle = EditorIdOf(Marker.Idles[SandboxRandom.RandRange(0, Marker.Idles.Num() - 1)]);
+			PlayIdle(Idle);
+			SandboxUntil = Now + (Marker.Timer > 0.f ? Marker.Timer : SandboxRandom.FRandRange(10.f, 25.f));
+			if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: idle marker %s plays %s"), *ActorReference.ToKey().ToString(), *Marker.EditorId, *Idle);
+		}
+		return;
+	}
+	case ESandbox::Using:
+		if (SandboxType == CEData::MakeTag("FURN"))
+		{
+			// Got up (or never got on: the seat was taken), or time to.
+			if (!IsUsingFurniture())
+			{
+				Done(15.f, 45.f);
+				return;
+			}
+			if (Now > SandboxUntil && FurnitureState == EFurnitureState::Seated) LeaveFurniture();
+			return;
+		}
+		if (Now > SandboxUntil)
+		{
+			PlayIdle(FString());
+			Done(15.f, 45.f);
+		}
+		return;
+	}
+}
+

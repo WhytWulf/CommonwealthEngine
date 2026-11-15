@@ -121,6 +121,20 @@ struct CEDATA_API FNpcInfo
 	}
 };
 
+/** An idle marker (IDLM): a spot where actors play idles (leaning, smoking, looking at a map...). */
+struct CEDATA_API FIdleMarkerInfo
+{
+	FString EditorId;
+	/** IDLF: 0x1 run in sequence, 0x4 do once, 0x10 ignored by sandbox. */
+	uint8 Flags = 0;
+	/** IDLT: seconds to stay (0: the idles' own length). */
+	float Timer = 0.f;
+	/** IDLA: the idles (IDLE) it plays. */
+	TArray<FFormKey> Idles;
+	TArray<FFormKey> Keywords;
+	bool IsIgnoredBySandbox() const { return (Flags & 0x10) != 0; }
+};
+
 /** A leveled list (LVLN, LVLI): its entries' forms with their levels, in order. */
 struct CEDATA_API FLeveledList
 {
@@ -202,6 +216,7 @@ namespace CEData
 	CEDATA_API bool DecodeHeadPart(const FRecordData& Record, FHeadPartInfo& Out);
 	CEDATA_API bool DecodeNpc(const FRecordData& Record, FNpcInfo& Out);
 	CEDATA_API bool DecodeLeveledList(const FRecordData& Record, FLeveledList& Out);
+	CEDATA_API bool DecodeIdleMarker(const FRecordData& Record, FIdleMarkerInfo& Out);
 	/** An outfit (OTFT): its items (INAM: armour or leveled item lists). */
 	CEDATA_API bool DecodeOutfit(const FRecordData& Record, TArray<FFormKey>& OutItems);
 }

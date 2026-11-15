@@ -301,6 +301,8 @@ struct CEDATA_API FCellRenderList
 		FFormKey Base;
 		FString BaseEditorId;
 		FPlacement Placement;
+		/** The base's record type (STAT, FURN for sit/lean markers, IDLM for idle markers...). */
+		uint32 BaseType = 0;
 	};
 
 	/**

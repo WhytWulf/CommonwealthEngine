@@ -104,6 +104,7 @@ FString CEData::MeshDataPath(const FString& Model)
 bool CEData::IsMarker(const FBaseObject& Base)
 {
 	static const FName Fallout4(TEXT("Fallout4.esm"));
+	if (Base.Type == MakeTag("IDLM")) return true; // idle markers: where actors play idles, never drawn
 	if (Base.Form.Plugin == Fallout4 && Base.Form.LocalId < 0x800)
 	{
 		return true;
@@ -651,7 +652,7 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 		}
 		if (IsMarker(*Base))
 		{
-			Out.Markers.Add({ Ref.Form, Base->Form, Base->EditorId, Ref.Placement });
+			Out.Markers.Add({ Ref.Form, Base->Form, Base->EditorId, Ref.Placement, Base->Type });
 			if (Base->Form.Plugin == Fallout4 && Base->Form.LocalId == RoomMarkerId && Ref.PrimitiveType == 1)
 			{
 				Out.Rooms.Add({ Ref.Form, Ref.Placement, Ref.PrimitiveExtents });

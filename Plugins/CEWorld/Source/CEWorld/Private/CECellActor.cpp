@@ -626,6 +626,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	int32 NumShadowLights = 0, NumSpotLights = 0, NumBadTransforms = 0, NumWaterSurfaces = 0;
 	PlacedItems = List.Items;
 	PlacedActors = List.Actors;
+	PlacedMarkers = List.Markers;
 	PlacedWaterSurfaces.Reset();
 	ComponentItems.Reset();
 	for (const FCellRenderList::FItem& Item : List.Items)
@@ -2199,3 +2200,24 @@ bool ACECellActor::FindWaterAt(const FVector& Location, double& OutSurface, cons
 	}
 	return bFound;
 }
+
+TArray<ACECellActor::FUsable> ACECellActor::FindUsables(const FVector& Near, double Radius) const
+{
+	TArray<FUsable> Out;
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	auto Consider = [&](const FFormKey& Reference, const FFormKey& Base, uint32 Type, const FPlacement& Placement)
+	{
+		if (Type != CEData::MakeTag("FURN") && Type != CEData::MakeTag("IDLM")) return;
+		const FTransform Transform = CEWorld::ToUnrealTransform(Placement);
+		if (FVector::DistSquared(Transform.GetLocation(), Near) > Radius * Radius) return;
+		if (Type == CEData::MakeTag("FURN") && Scripts && Scripts->IsActivationBlocked(Reference)) return;
+		Out.Add({ Reference, Base, Type, Transform });
+	};
+	for (const FCellRenderList::FItem& Item : PlacedItems)
+	{
+		if (!Item.bHasLocal) Consider(Item.Reference, Item.Base, Item.BaseType, Item.Placement);
+	}
+	for (const FCellRenderList::FMarker& Marker : PlacedMarkers) Consider(Marker.Reference, Marker.Base, Marker.BaseType, Marker.Placement);
+	return Out;
+}
+

@@ -158,7 +158,19 @@ private:
 	/** For Describe: the placed items, and which item each component instance came from. */
 	TArray<FCellRenderList::FItem> PlacedItems;
 	TArray<FCellRenderList::FActor> PlacedActors;
+	TArray<FCellRenderList::FMarker> PlacedMarkers;
 public:
+	/** Something an actor can use where it stands: furniture (FURN, visible or a sit/lean marker) or an idle marker (IDLM). */
+	struct FUsable
+	{
+		FFormKey Reference;
+		FFormKey Base;
+		uint32 BaseType = 0;
+		/** The placed object (Unreal world). */
+		FTransform Transform;
+	};
+	/** The cell's usable objects within Radius (cm) of Near; furniture whose scripts block activation is left out. */
+	TArray<FUsable> FindUsables(const FVector& Near, double Radius) const;
 	/** The cell's placed actors (enabled ones), for the game to spawn characters for. */
 	const TArray<FCellRenderList::FActor>& GetPlacedActors() const { return PlacedActors; }
 private:

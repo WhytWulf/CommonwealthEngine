@@ -174,6 +174,15 @@ bool FCEActorRecordTest::RunTest(const FString&)
 		TestTrue(TEXT("model not templated"), Npc.TemplateFor(FNpcInfo::UseModelAnimation).IsNull());
 		TestEqual(TEXT("keyword"), Npc.Keywords.Num(), 1);
 
+		FIdleMarkerInfo Marker;
+		const uint32 MarkerIdles[2] = { 0x88888, 0x99999 };
+		TestTrue(TEXT("idle marker decodes"), CEData::DecodeIdleMarker(FRecordBuilder("IDLM").Str("EDID", "IdleMarkerLean")
+			.Value("IDLF", uint8(0x10)).Value("IDLC", uint8(2)).Value("IDLT", 12.5f)
+			.Field("IDLA", TConstArrayView<uint8>(reinterpret_cast<const uint8*>(MarkerIdles), sizeof(MarkerIdles))).Done(), Marker));
+		TestEqual(TEXT("marker idles"), Marker.Idles.Num(), 2);
+		TestEqual(TEXT("marker timer"), Marker.Timer, 12.5f);
+		TestTrue(TEXT("ignored by sandbox"), Marker.IsIgnoredBySandbox());
+
 		TArray<FFormKey> Outfit;
 		const uint32 Items[2] = { 0x66666, 0x77777 };
 		TestTrue(TEXT("outfit decodes"), CEData::DecodeOutfit(FRecordBuilder("OTFT").Str("EDID", "RaiderOutfit")
