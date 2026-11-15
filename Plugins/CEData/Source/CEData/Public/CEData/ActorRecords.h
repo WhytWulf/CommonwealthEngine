@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "CEData/FormKey.h"
+#include "CEData/Conditions.h"
 
 struct FRecordData;
 
@@ -122,6 +123,10 @@ struct CEDATA_API FIdleInfo
 	uint8 LoopMin = 0, LoopMax = 0, Flags = 0;
 	uint16 ReplayDelay = 0;
 	int32 NumConditions = 0;
+	/** When this idle (or, for a parent, its subtree) may be picked. */
+	TArray<FCondition> Conditions;
+
+	bool IsParent() const { return (Flags & 0x1) != 0; }
 };
 
 /** Where an actor sits, lies or leans on a piece of furniture (FURN SNAM, with FNPR's type), in the object's space. */

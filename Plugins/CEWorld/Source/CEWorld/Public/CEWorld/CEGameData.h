@@ -34,8 +34,12 @@ public:
 	const FLoadOrder& GetLoadOrder() const { return LoadOrder; }
 	const FFormDatabase& GetDatabase() const { return Database; }
 	const FDataVfs& GetVfs() const { return Vfs; }
+	/** The idle trees (every IDLE read and ordered), built on first use. */
+	const class FCEIdleTree& GetIdleTree() const;
 
 private:
+	mutable FCriticalSection IdleTreeLock;
+	mutable TSharedPtr<class FCEIdleTree> IdleTree;
 	FLoadOrder LoadOrder;
 	FFormDatabase Database;
 	FDataVfs Vfs;

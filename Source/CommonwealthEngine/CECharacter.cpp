@@ -29,6 +29,10 @@
 #include "CEData/ActorRecords.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/RecordData.h"
+#include "CEData/Conditions.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/Weather.h"
+#include "CEWorld/CEIdleTree.h"
 
 namespace
 {
@@ -40,6 +44,8 @@ namespace
 	TAutoConsoleVariable<bool> CVarPhysicsLogCamera(TEXT("ce.Camera.Log"), false, TEXT("Log the first-person camera's head tracking every frame."));
 	TAutoConsoleVariable<float> CVarFurnitureLookLimit(TEXT("ce.Furniture.LookLimit"), 110.f,
 		TEXT("Using furniture, how far (degrees) the view turns either side of the way the body faces."));
+	TAutoConsoleVariable<bool> CVarLogIdlePicks(TEXT("ce.Anim.LogIdlePicks"), false,
+		TEXT("Log every idle considered when an action or idle group is picked from (graph, condition values)."));
 	TAutoConsoleVariable<bool> CVarAnimate(TEXT("ce.Player.Animate"), true, TEXT("Animate characters' bodies (off: the rest pose)."));
 	TAutoConsoleVariable<bool> CVarBehavior(TEXT("ce.Anim.Behavior"), true,
 		TEXT("Run the game's behaviour graphs on bodies (off: a simple clip picker by speed and direction). Takes effect when the body is rebuilt."));
@@ -425,12 +431,29 @@ void ACECharacter::StartIdle()
 		UE_LOG(LogCEWorld, Warning, TEXT("Idle %s: no such idle"), *IdleEditorId);
 		return;
 	}
+	ConditionRandom.Initialize(int32(IdleSerial) * 7919 + int32(GetTypeHash(IdleEditorId)));
+	if (Idle.Event.IsEmpty() && !Data->GetIdleTree().GetChildren(Form))
+	{
+		// No event of its own and no idles under it: it plays with its nearest parent's event.
+		for (const FIdleInfo* Up = Data->GetIdleTree().Find(Idle.Parent); Up && Idle.Event.IsEmpty(); Up = Data->GetIdleTree().Find(Up->Parent))
+		{
+			Idle.Event = Up->Event;
+		}
+	}
 	if (Idle.Event.IsEmpty())
 	{
-		UE_LOG(LogCEWorld, Warning, TEXT("Idle %s: no event (a group of idles picked by conditions; not supported yet)"), *IdleEditorId);
-		return;
+		// A group: the game picks one of its idles by their conditions.
+		FCEIdleTree::FPick Pick;
+		if (!PickIdle(Form, Pick, false))
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Idle %s: a group with no idle whose conditions hold"), *IdleEditorId);
+			return;
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Idle %s: picked %s"), *IdleEditorId, *Pick.Info->EditorId);
+		Idle = *Pick.Info;
+		Idle.Event = Pick.Event;
 	}
-	TSharedPtr<const FCEAnimClip> Clip = Idle.AnimationFile.IsEmpty() ? nullptr : Cache->GetAnimation(Idle.AnimationFile, BodySkeleton);
+	TSharedPtr<const FCEAnimClip> Clip = LoadIdleAnimation(Idle.AnimationFile);
 	if (!Idle.AnimationFile.IsEmpty() && !Clip) UE_LOG(LogCEWorld, Warning, TEXT("Idle %s: animation %s didn't load"), *IdleEditorId, *Idle.AnimationFile);
 	Behavior->SetDynamicAnimation(Clip);
 	Behavior->SendEvent(*Idle.Event);
@@ -518,7 +541,8 @@ void ACECharacter::StartFurniture()
 		if (FurnitureState == EFurnitureState::Entering) B.SendEvent(TEXT("sitStop"));
 		if (FurnitureState == EFurnitureState::Entering || FurnitureState == EFurnitureState::Seated)
 		{
-			B.SendEvent(TEXT("standStart"));
+			B.Update(0.f); // let an unfinished sit settle before the exit is picked
+			if (!PerformAction(TEXT("ActionInteractionExit"))) B.SendEvent(TEXT("standStart"));
 			FurnitureState = EFurnitureState::Exiting;
 			FurnitureTime = 0.f;
 			bFurnitureAnchored = false;
@@ -552,7 +576,10 @@ void ACECharacter::StartFurniture()
 	FurnitureFolders = Setup.AnimationFolders;
 	*ActiveFolders = FurnitureFolders;
 	B.SetSwapGraph(FurnitureSubgraph);
-	B.SendEvent(TEXT("sitStartFromStand"));
+	FurnitureKeywords = Keywords;
+	FurnitureEntryType = 0x10; // from standing (walk-in entries from the side or back: later)
+	ConditionRandom.Initialize(int32(FurnitureSerial));
+	if (!PerformAction(TEXT("ActionInteractionEnter"))) B.SendEvent(TEXT("sitStartFromStand"));
 	// The animation places the body from here on: no walking, no capsule in the furniture's way, the view free.
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	Move->StopMovementImmediately();
@@ -631,6 +658,7 @@ void ACECharacter::UpdateFurniture(const FCEBehaviorPose& Pose, float DeltaSecon
 void ACECharacter::EndFurniture()
 {
 	FurnitureState = EFurnitureState::None;
+	FurnitureKeywords.Reset();
 	bFurnitureAnchored = false;
 	if (Behavior)
 	{
@@ -648,6 +676,159 @@ void ACECharacter::EndFurniture()
 		FRotator View = Controller->GetControlRotation();
 		View.Yaw = GetActorRotation().Yaw;
 		Controller->SetControlRotation(View);
+	}
+}
+
+void ACECharacter::PlayAction(const FString& Action)
+{
+	if (!HasAuthority() || !Behavior) return;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	const FFormKey Key = Data->GetDatabase().FindByEditorId(CEData::MakeTag("AACT"), Action);
+	ConditionRandom.Initialize(int32(FPlatformTime::Cycles()));
+	FCEIdleTree::FPick Pick;
+	if (Key.IsNull() || !PickIdle(Key, Pick))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Action %s: no idle for the running graphs"), *Action);
+		return;
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Action %s: picked %s"), *Action, *Pick.Info->EditorId);
+	if (Pick.Info->EditorId.IsEmpty())
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Action %s: the picked idle %s has no editor ID to sync by"), *Action, *Pick.Idle.ToString());
+		return;
+	}
+	PlayIdle(Pick.Info->EditorId); // everyone plays the server's pick
+}
+
+bool ACECharacter::PerformAction(const FString& Action)
+{
+	if (!Behavior) return false;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return false;
+	const FFormKey Key = Data->GetDatabase().FindByEditorId(CEData::MakeTag("AACT"), Action);
+	FCEIdleTree::FPick Pick;
+	if (Key.IsNull() || !PickIdle(Key, Pick))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Action %s: no idle for the running graphs"), *Action);
+		return false;
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Action %s: %s (event %s)"), *Action, *Pick.Info->EditorId, *Pick.Event);
+	ApplyIdle(Pick);
+	return true;
+}
+
+bool ACECharacter::PickIdle(const FFormKey& Root, FCEIdleTree::FPick& Out, bool bFilterGraphs)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data || !Behavior) return false;
+	const FFormDatabase& Db = Data->GetDatabase();
+	return Data->GetIdleTree().Pick(Root, [&](const FIdleInfo& Idle)
+	{
+		// Idles are for one behaviour graph: only those for a graph this character runs.
+		const bool bLog = CVarLogIdlePicks.GetValueOnGameThread();
+		if (bFilterGraphs && !Idle.BehaviorGraph.IsEmpty() && !Behavior->IsGraphActive(Idle.BehaviorGraph))
+		{
+			if (bLog) UE_LOG(LogCEWorld, Log, TEXT("  idle %s: for graph %s"), *Idle.EditorId, *FPaths::GetCleanFilename(Idle.BehaviorGraph));
+			return false;
+		}
+		FString Values;
+		const bool bHolds = CEData::EvaluateConditions(Idle.Conditions, [&](const FCondition& C)
+		{
+			const float V = ConditionValue(C);
+			if (bLog) Values += FString::Printf(TEXT(" f%d(%s)=%g"), int32(C.Function), C.StringParam1.IsEmpty() ? *EditorIdOf(C.Param1Form) : *C.StringParam1, V);
+			return V;
+		},
+			[&](const FFormKey& Global)
+			{
+				FRecordData Record;
+				FString ReadError;
+				float Value = 0.f;
+				return Db.Read(Global, Record, ReadError) && CEData::DecodeGlobal(Record, Value) ? Value : 0.f;
+			});
+		if (bLog) UE_LOG(LogCEWorld, Log, TEXT("  idle %s: %s%s"), *Idle.EditorId, bHolds ? TEXT("holds") : TEXT("fails"), *Values);
+		return bHolds;
+	}, Out);
+}
+
+void ACECharacter::ApplyIdle(const FCEIdleTree::FPick& Pick)
+{
+	if (Pick.Info && !Pick.Info->AnimationFile.IsEmpty()) Behavior->SetDynamicAnimation(LoadIdleAnimation(Pick.Info->AnimationFile));
+	Behavior->SendEvent(*Pick.Event);
+}
+
+TSharedPtr<const FCEAnimClip> ACECharacter::LoadIdleAnimation(const FString& AnimationFile)
+{
+	if (AnimationFile.IsEmpty()) return nullptr;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (!Data || !Cache) return nullptr;
+	const FDataVfs& Vfs = Data->GetVfs();
+	const TArray<FString> Files = CEWorld::ResolveIdleAnimation(AnimationFile, ActiveFolders ? *ActiveFolders : TArray<FString>(),
+		[&Vfs](const FString& Prefix, const FString& Suffix) { return Vfs.FindPaths(Prefix, Suffix); },
+		[&Vfs](const FString& Path) { return Vfs.Exists(Path); });
+	if (Files.IsEmpty())
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Idle animation %s: no such file"), *AnimationFile);
+		return nullptr;
+	}
+	// One of the matches, the same on every machine (the stream is seeded from what replicates).
+	return Cache->GetAnimation(Files[ConditionRandom.RandRange(0, Files.Num() - 1)], BodySkeleton);
+}
+
+const FString& ACECharacter::EditorIdOf(const FFormKey& Form)
+{
+	if (const FString* Found = FormEditorIds.Find(Form)) return *Found;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	FRecordData Record;
+	FString Name;
+	if (Data && !Form.IsNull() && Data->GetDatabase().Read(Form, Record, Error)) Name = Record.GetString(CEData::MakeTag("EDID"));
+	return FormEditorIds.Add(Form, Name);
+}
+
+float ACECharacter::ConditionValue(const FCondition& C)
+{
+	// Only the subject (this character) is modelled; conditions on a target or other reference read 0.
+	if (C.RunOn != 0) return 0.f;
+	const auto HasName = [&](const TArray<FString>& Names) { return Names.ContainsByPredicate([&](const FString& N) { return N.Equals(EditorIdOf(C.Param1Form), ESearchCase::IgnoreCase); }) ? 1.f : 0.f; };
+	switch (EConditionFunction(C.Function))
+	{
+	case EConditionFunction::GetRandomPercent: return ConditionRandom.FRandRange(0.f, 100.f);
+	case EConditionFunction::GetIsID: return C.Param1Form == FFormKey(FName(TEXT("Fallout4.esm")), 0x7) ? 1.f : 0.f; // the player's base
+	case EConditionFunction::GetIsRace: return C.Param1Form == Appearance.Race.ToKey() ? 1.f : 0.f;
+	case EConditionFunction::HasKeyword:
+	{
+		TArray<FString> Own = { TEXT("AnimArchetypePlayer") };
+		if (Appearance.bFemale) Own.Add(TEXT("Female"));
+		return HasName(Own);
+	}
+	case EConditionFunction::CurrentFurnitureHasKeyword: return HasName(FurnitureKeywords);
+	case EConditionFunction::IsFurnitureEntryType:
+	case EConditionFunction::IsFurnitureExitType: return (C.Param1 & FurnitureEntryType) ? 1.f : 0.f;
+	case EConditionFunction::GetSitting:
+		// 0 not sitting, 2 sitting down, 3 sitting, 4 getting up.
+		return FurnitureState == EFurnitureState::Entering ? 2.f : FurnitureState == EFurnitureState::Seated ? 3.f : FurnitureState == EFurnitureState::Exiting ? 4.f : 0.f;
+	case EConditionFunction::IsSwimming: return GetCharacterMovement()->IsSwimming() ? 1.f : 0.f;
+	case EConditionFunction::IsWeaponMagicOut: return !bBehaviorSwimming && FurnitureState == EFurnitureState::None && CVarPlayerStance.GetValueOnGameThread() != 0 ? 1.f : 0.f; // fists out (raised or lowered)
+	case EConditionFunction::GetValue:
+	{
+		// Actor values aren't modelled yet: a healthy, unhurt body (limb conditions, health, action points full).
+		const FString& Value = EditorIdOf(C.Param1Form);
+		return Value.EndsWith(TEXT("Condition")) || Value == TEXT("Health") || Value == TEXT("ActionPoints") ? 100.f : 0.f;
+	}
+	case EConditionFunction::GetGraphVariableInt:
+	case EConditionFunction::GetGraphVariableFloat: return Behavior ? float(Behavior->Get(FName(*C.StringParam1))) : 0.f;
+	default: return 0.f;
 	}
 }
 

@@ -98,6 +98,11 @@ public:
 	void playidle(const FString& Idle);
 	UFUNCTION(Exec)
 	void stopidle();
+	/** Performs an action (AACT editor ID, e.g. ActionIdleFlavor): the idle its tree picks for the player plays. */
+	UFUNCTION(Exec)
+	void action(const FString& Action);
+	UFUNCTION(Server, Reliable)
+	void ServerAction(const FString& Action);
 	/** Uses what the view looks at, as E does (doors, furniture; again to get up). */
 	UFUNCTION(Exec)
 	void activate();

@@ -53,6 +53,7 @@ bool FCEBehaviorRuntime::Init(const FString& RootGraph, const FString& ProjectFo
 	GraphByReference.Reset();
 	SwapGraph = INDEX_NONE;
 	SwapPath.Reset();
+	RootPath = NormalisePath(RootGraph);
 	Queue.Reset();
 	Emitted.Reset();
 	if (AddGraph(NormalisePath(RootGraph)) != 0)
@@ -99,6 +100,12 @@ int32 FCEBehaviorRuntime::AddGraph(const FString& DataPath)
 	}
 	GraphByReference.Add(DataPath, Index);
 	return Index;
+}
+
+bool FCEBehaviorRuntime::IsGraphActive(const FString& AnyPath) const
+{
+	const FString Name = FPaths::GetCleanFilename(NormalisePath(AnyPath));
+	return !Name.IsEmpty() && (Name == FPaths::GetCleanFilename(RootPath) || Name == FPaths::GetCleanFilename(SwapPath));
 }
 
 void FCEBehaviorRuntime::SetSwapGraph(const FString& DataPath)

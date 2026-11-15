@@ -162,3 +162,69 @@ bool FCEActorRecordTest::RunTest(const FString&)
 }
 
 #endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+namespace ActorRecordTests
+{
+	/** A CTDA's 32 bytes: compare and flags, value, function, parameters, run on, reference, parameter 3. */
+	TArray<uint8> Ctda(uint8 Type, float Value, uint16 Function, uint32 Param1 = 0, uint32 Param2 = 0, uint32 RunOn = 0)
+	{
+		TArray<uint8> B;
+		B.SetNumZeroed(32);
+		B[0] = Type;
+		FMemory::Memcpy(B.GetData() + 4, &Value, 4);
+		FMemory::Memcpy(B.GetData() + 8, &Function, 2);
+		FMemory::Memcpy(B.GetData() + 12, &Param1, 4);
+		FMemory::Memcpy(B.GetData() + 16, &Param2, 4);
+		FMemory::Memcpy(B.GetData() + 20, &RunOn, 4);
+		const int32 Minus1 = -1;
+		FMemory::Memcpy(B.GetData() + 28, &Minus1, 4);
+		return B;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEConditionTest, "CommonwealthEngine.Data.Records.Conditions",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FCEConditionTest::RunTest(const FString&)
+{
+	using ActorRecordTests::Ctda;
+	// GetRandomPercent < 50 OR HasKeyword(0x30BB2) == 1, AND GetGraphVariableInt("iSyncIdleLocomotion") == 0 (named in CIS1).
+	const FRecordData R = FRecordBuilder("IDLE").Str("EDID", "Test")
+		.Field("CTDA", Ctda(0x80 | 0x01, 50.f, 77)).Field("CTDA", Ctda(0x00, 1.f, 560, 0x30BB2))
+		.Field("CTDA", Ctda(0x00, 0.f, 675)).Str("CIS1", "iSyncIdleLocomotion").Done();
+	TArray<FCondition> C;
+	CEData::DecodeConditions(R, C);
+	TestEqual(TEXT("three conditions"), C.Num(), 3);
+	if (C.Num() != 3) return false;
+	TestTrue(TEXT("less than"), C[0].Compare == FCondition::ECompare::Less);
+	TestTrue(TEXT("or"), C[0].IsOr());
+	TestTrue(TEXT("random percent"), C[0].Is(EConditionFunction::GetRandomPercent));
+	TestEqual(TEXT("value"), C[0].Value, 50.f);
+	TestEqual(TEXT("keyword parameter as a form"), C[1].Param1Form.LocalId, 0x30BB2u);
+	TestEqual(TEXT("string parameter"), C[2].StringParam1, FString(TEXT("iSyncIdleLocomotion")));
+	TestEqual(TEXT("parameter 3"), C[2].Param3, -1);
+
+	// Values: random, keyword, graph variable.
+	auto Eval = [&](float Random, float Keyword, float Graph)
+	{
+		return CEData::EvaluateConditions(C, [&](const FCondition& X)
+		{
+			return X.Is(EConditionFunction::GetRandomPercent) ? Random : X.Is(EConditionFunction::HasKeyword) ? Keyword : Graph;
+		}, [](const FFormKey&) { return 0.f; });
+	};
+	TestTrue(TEXT("random passes the OR group"), Eval(10.f, 0.f, 0.f));
+	TestTrue(TEXT("keyword passes the OR group"), Eval(90.f, 1.f, 0.f));
+	TestFalse(TEXT("neither of the OR group"), Eval(90.f, 0.f, 0.f));
+	TestFalse(TEXT("OR group holds but the AND fails"), Eval(10.f, 1.f, 1.f));
+	TestTrue(TEXT("no conditions hold"), CEData::EvaluateConditions({}, [](const FCondition&) { return 0.f; }, [](const FFormKey&) { return 0.f; }));
+
+	// Global comparison values.
+	const FRecordData G = FRecordBuilder("IDLE").Field("CTDA", Ctda(0x60 | 0x04, 0.f, 14)).Done();
+	TArray<FCondition> GC;
+	CEData::DecodeConditions(G, GC);
+	TestTrue(TEXT("compares with a global"), GC.Num() == 1 && GC[0].UsesGlobal());
+	TestTrue(TEXT(">= global"), CEData::EvaluateConditions(GC, [](const FCondition&) { return 5.f; }, [](const FFormKey&) { return 5.f; }));
+	TestFalse(TEXT("< global fails >="), CEData::EvaluateConditions(GC, [](const FCondition&) { return 4.f; }, [](const FFormKey&) { return 5.f; }));
+	return true;
+}
+#endif

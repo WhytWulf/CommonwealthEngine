@@ -174,6 +174,16 @@ FFormKey FFormDatabase::FindByEditorId(uint32 Type, const FString& EditorId) con
 	return Found ? *Found : FFormKey();
 }
 
+TArray<FFormKey> FFormDatabase::GetFormsOfType(uint32 Type) const
+{
+	TArray<FFormKey> Out;
+	for (const TPair<FFormKey, FLocation>& Pair : Locations)
+	{
+		if (Pair.Value.Type == Type && !Pair.Value.bDeleted) Out.Add(Pair.Key);
+	}
+	return Out;
+}
+
 FFormKey FFormDatabase::FindWorldByEditorId(const FString& EditorId) const
 {
 	for (const FFormKey& World : Worlds)

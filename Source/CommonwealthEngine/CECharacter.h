@@ -5,6 +5,7 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "CEWorld/CEAppearance.h"
+#include "CEWorld/CEIdleTree.h"
 #include "InputCoreTypes.h"
 #include "CECharacter.generated.h"
 
@@ -64,6 +65,8 @@ public:
 	 */
 	void PlayIdle(const FString& EditorId);
 	const FString& GetIdle() const { return IdleEditorId; }
+	/** Server: performs an action (AACT editor ID): picks the idle its tree gives and plays it (PlayIdle). */
+	void PlayAction(const FString& Action);
 
 	/**
 	 * Server: sits (lies, leans) on a piece of furniture (FURN Base) placed at Reference (Unreal world transform of the
@@ -106,6 +109,10 @@ private:
 	void ServerLeaveFurniture();
 	FString FurnitureSubgraph;
 	TArray<FString> FurnitureFolders;
+	/** How the furniture is entered and left, as IsFurnitureEntryType / ExitType test it: 0x10 from / to standing. */
+	uint8 FurnitureEntryType = 0x10;
+	/** The furniture's keywords (editor IDs), for CurrentFurnitureHasKeyword. */
+	TArray<FString> FurnitureKeywords;
 	void StartFurniture();
 	void UpdateFurniture(const struct FCEBehaviorPose& Pose, float DeltaSeconds);
 	void EndFurniture();
@@ -124,6 +131,22 @@ private:
 	float IdleClipTime = 0.f, IdleWait = 0.f;
 	/** Sends the replicated idle to the local behaviour graph (or stops it). */
 	void StartIdle();
+	/**
+	 * Performs an action (AACT editor ID, e.g. ActionInteractionEnter) as the game does: picks from its idle tree the
+	 * first idle for a running graph whose conditions hold, then sends its event (and sets its animation). False if none.
+	 */
+	bool PerformAction(const FString& Action);
+	bool PickIdle(const FFormKey& Root, FCEIdleTree::FPick& Out, bool bFilterGraphs = true);
+	void ApplyIdle(const FCEIdleTree::FPick& Pick);
+	/** An idle's animation (its $(subgraph) and wildcards resolved, one picked); null if it names none or none exist. */
+	TSharedPtr<const struct FCEAnimClip> LoadIdleAnimation(const FString& AnimationFile);
+	/** A condition function's value for this character (0 for functions not modelled yet). */
+	float ConditionValue(const struct FCondition& Condition);
+	/** Editor IDs of forms conditions name (keywords), cached. */
+	const FString& EditorIdOf(const FFormKey& Form);
+	TMap<FFormKey, FString> FormEditorIds;
+	/** GetRandomPercent's numbers: seeded from what replicates, so every machine picks the same idle. */
+	FRandomStream ConditionRandom;
 	void EndIdle(bool bSendStop);
 
 	UPROPERTY(ReplicatedUsing = OnRep_Appearance)

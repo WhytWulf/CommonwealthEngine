@@ -92,6 +92,44 @@ bool CEWorld::ResolveBehavior(const FCEGameData& Data, const FCEAppearance& Appe
 	return true;
 }
 
+TArray<FString> CEWorld::ResolveIdleAnimation(const FString& AnimationFile, const TArray<FString>& SubgraphFolders,
+	TFunctionRef<TArray<FString>(const FString& Prefix, const FString& Suffix)> Find, TFunctionRef<bool(const FString&)> Exists)
+{
+	const FString Path = Normalise(AnimationFile);
+	const FString Variable = TEXT("$(subgraph)/");
+	const int32 At = Path.Find(Variable);
+	TArray<FString> Candidates;
+	if (At == INDEX_NONE) Candidates.Add(Path);
+	else
+	{
+		const FString Rest = Path.Mid(At + Variable.Len());
+		for (const FString& Folder : SubgraphFolders) Candidates.Add(Normalise(Folder) + (Normalise(Folder).EndsWith(TEXT("/")) ? TEXT("") : TEXT("/")) + Rest);
+	}
+	for (const FString& Candidate : Candidates)
+	{
+		TArray<FString> Out;
+		const int32 Star = Candidate.Find(TEXT("*"));
+		if (Star == INDEX_NONE)
+		{
+			if (Exists(Candidate)) Out.Add(Candidate);
+		}
+		else
+		{
+			const int32 LastStar = Candidate.Find(TEXT("*"), ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+			for (const FString& Found : Find(Candidate.Left(Star), Candidate.Mid(LastStar + 1)))
+			{
+				if (Found.MatchesWildcard(Candidate)) Out.Add(Found);
+			}
+		}
+		if (Out.Num())
+		{
+			Out.Sort();
+			return Out;
+		}
+	}
+	return {};
+}
+
 FString CEWorld::ResolveClip(const FString& ClipName, const FString& ProjectFolder, const TArray<FString>& Folders, TFunctionRef<bool(const FString&)> Exists)
 {
 	const FString File = FPaths::GetBaseFilename(Normalise(ClipName)) + TEXT(".hkx");

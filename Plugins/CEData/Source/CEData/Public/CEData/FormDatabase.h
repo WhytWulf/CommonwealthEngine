@@ -77,6 +77,9 @@ public:
 	 *  Indexes that type's editor IDs on first use. */
 	FFormKey FindByEditorId(uint32 Type, const FString& EditorId) const;
 
+	/** Every winning, undeleted form of a record type (e.g. MakeTag("IDLE")), in no particular order. */
+	TArray<FFormKey> GetFormsOfType(uint32 Type) const;
+
 	/** Finds a worldspace by editor ID (case-insensitive). */
 	FFormKey FindWorldByEditorId(const FString& EditorId) const;
 	/** The worldspace an exterior cell belongs to (null for interiors). */

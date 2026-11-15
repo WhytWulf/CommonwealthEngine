@@ -284,4 +284,34 @@ bool FCEResolveClipTest::RunTest(const FString&)
 	return true;
 }
 
+/** Idle animation files: $(subgraph) through the subgraph's folders (first with a match), "*" any run of characters. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEResolveIdleAnimationTest, "CommonwealthEngine.World.ResolveIdleAnimation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FCEResolveIdleAnimationTest::RunTest(const FString&)
+{
+	const TArray<FString> Files = {
+		TEXT("meshes/actors/character/animations/1hm/posea_idledialogue1.hkx"),
+		TEXT("meshes/actors/character/animations/1hm/posea_idledialogue2.hkx"),
+		TEXT("meshes/actors/character/animations/1hm/posea_idleflavor1.hkx"),
+		TEXT("meshes/actors/character/animations/furniture/chair/neutral/posea_idledialogue1.hkx"),
+		TEXT("meshes/actors/character/animations/pointing01.hkx"),
+	};
+	auto Find = [&](const FString& Prefix, const FString& Suffix)
+	{
+		return Files.FilterByPredicate([&](const FString& F) { return F.StartsWith(Prefix) && F.EndsWith(Suffix); });
+	};
+	auto Exists = [&](const FString& Path) { return Files.Contains(Path); };
+	const TArray<FString> Melee = { TEXT("meshes/actors/character/animations/1hm/female/"), TEXT("meshes/actors/character/animations/1hm/") };
+	TestEqual(TEXT("wildcard through the subgraph's folders"),
+		CEWorld::ResolveIdleAnimation(TEXT("meshes/$(subgraph)/posea_idledialogue*.hkx"), Melee, Find, Exists),
+		TArray<FString>{ Files[0], Files[1] });
+	TestEqual(TEXT("the subgraph decides which"),
+		CEWorld::ResolveIdleAnimation(TEXT("meshes/$(subgraph)/posea_idledialogue*.hkx"), { TEXT("meshes/actors/character/animations/furniture/chair/neutral/") }, Find, Exists),
+		TArray<FString>{ Files[3] });
+	TestEqual(TEXT("a plain file"), CEWorld::ResolveIdleAnimation(TEXT("meshes/actors/character/animations/pointing01.hkx"), Melee, Find, Exists),
+		TArray<FString>{ Files[4] });
+	TestEqual(TEXT("nothing matches"), CEWorld::ResolveIdleAnimation(TEXT("meshes/$(subgraph)/posea_talk*.hkx"), Melee, Find, Exists).Num(), 0);
+	return true;
+}
+
 #endif

@@ -32,6 +32,14 @@ namespace CEWorld
 	 * The data path of a clip a behaviour graph names ("Animations\\\\1HM\\\\WalkForward.hkt"): the first folder holding a file
 	 * of that name (as .hkx), else the name as written, relative to the project folder. Empty if neither exists.
 	 */
+	/**
+	 * The files an idle's animation (FIdleInfo::AnimationFile, a data path) can be: "$(subgraph)" is each of the running
+	 * subgraph's animation folders in turn (the first with a match wins) and "*" any run of characters; the game plays
+	 * one of them. Find lists data paths by prefix and suffix (FDataVfs::FindPaths). Sorted; empty if none exist.
+	 */
+	CEWORLD_API TArray<FString> ResolveIdleAnimation(const FString& AnimationFile, const TArray<FString>& SubgraphFolders,
+		TFunctionRef<TArray<FString>(const FString& Prefix, const FString& Suffix)> Find, TFunctionRef<bool(const FString&)> Exists);
+
 	CEWORLD_API FString ResolveClip(const FString& ClipName, const FString& ProjectFolder, const TArray<FString>& Folders,
 		TFunctionRef<bool(const FString&)> Exists);
 }

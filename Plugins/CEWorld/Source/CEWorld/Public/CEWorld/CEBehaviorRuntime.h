@@ -73,6 +73,11 @@ public:
 	 * clip is loaded again (through LoadClip) when next played: callers change the folders clips resolve through first.
 	 */
 	void SetSwapGraph(const FString& DataPath);
+	/**
+	 * Is a behaviour file (as an IDLE record names it, any folder) the root or the swapped-in subgraph? Idles are for
+	 * one graph: the game only picks those for graphs the actor is running.
+	 */
+	bool IsGraphActive(const FString& AnyPath) const;
 
 	void SetFloat(FName Variable, float Value) { Values.Add(Variable, Value); }
 	void SetInt(FName Variable, int32 Value) { Values.Add(Variable, double(Value)); }
@@ -138,6 +143,7 @@ private:
 	TMap<FString, int32> GraphByReference;
 	int32 SwapGraph = INDEX_NONE;
 	FString SwapPath;
+	FString RootPath;
 	TMap<FName, double> Values;
 	TMap<FString, TArray<float>> CharacterBoneWeights;
 	/** A child's bone weights: its own, or the character property it's bound to. */

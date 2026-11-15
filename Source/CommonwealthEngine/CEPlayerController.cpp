@@ -240,6 +240,16 @@ void ACEPlayerController::stopidle()
 	ServerPlayIdle(FString());
 }
 
+void ACEPlayerController::action(const FString& Action)
+{
+	ServerAction(Action);
+}
+
+void ACEPlayerController::ServerAction_Implementation(const FString& Action)
+{
+	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->PlayAction(Action);
+}
+
 void ACEPlayerController::activate()
 {
 	// From the body's eyes along the aim (not a debug third-person camera's position).

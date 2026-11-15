@@ -141,6 +141,7 @@ bool CEData::DecodeIdle(const FRecordData& R, FIdleInfo& Out)
 	R.Read(MakeTag("DATA"), 2, Out.Flags);
 	R.Read(MakeTag("DATA"), 4, Out.ReplayDelay);
 	Out.NumConditions = R.Count(MakeTag("CTDA"));
+	CEData::DecodeConditions(R, Out.Conditions);
 	return true;
 }
 

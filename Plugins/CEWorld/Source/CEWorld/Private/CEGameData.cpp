@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
+#include "CEWorld/CEIdleTree.h"
 #include "CEData/Mo2Instance.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RenderRecords.h"
@@ -97,4 +98,18 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 	UE_LOG(LogCEWorld, Log, TEXT("Game data: %d plugins, %d forms (%.1fs); %d archives mounted, %d failed (%.1fs)"),
 		Data->LoadOrder.Num(), Data->Database.NumForms(), DbTime, Data->Vfs.NumArchives(), Failed, FPlatformTime::Seconds() - Start);
 	return Data;
+}
+
+const FCEIdleTree& FCEGameData::GetIdleTree() const
+{
+	FScopeLock Lock(&IdleTreeLock);
+	if (!IdleTree)
+	{
+		const double Start = FPlatformTime::Seconds();
+		TSharedPtr<FCEIdleTree> Tree = MakeShared<FCEIdleTree>();
+		Tree->Build(Database);
+		UE_LOG(LogCEWorld, Log, TEXT("Idle trees: %d idles read in %.0f ms"), Tree->Num(), (FPlatformTime::Seconds() - Start) * 1000.0);
+		IdleTree = Tree;
+	}
+	return *IdleTree;
 }
