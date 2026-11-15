@@ -51,7 +51,8 @@ bool FCEBehaviorRuntime::Init(const FString& RootGraph, const FString& ProjectFo
 	if (!Project.EndsWith(TEXT("/"))) Project += TEXT("/");
 	Graphs.Reset();
 	GraphByReference.Reset();
-	SwapGraph = INDEX_NONE;
+	SwapGraph = PreviousSwapGraph = INDEX_NONE;
+	SwapBlendLeft = 0.f;
 	SwapPath.Reset();
 	RootPath = NormalisePath(RootGraph);
 	Queue.Reset();
@@ -66,9 +67,12 @@ bool FCEBehaviorRuntime::Init(const FString& RootGraph, const FString& ProjectFo
 	return true;
 }
 
-int32 FCEBehaviorRuntime::AddGraph(const FString& DataPath)
+int32 FCEBehaviorRuntime::AddGraph(const FString& DataPath, const FString& Key)
 {
-	if (const int32* Found = GraphByReference.Find(DataPath)) return *Found;
+	if (const int32* Found = GraphByReference.Find(Key)) return *Found;
+	// References that cycle back would make instances without end: past a bound, share by file.
+	constexpr int32 MaxInstances = 256;
+	if (Graphs.Num() >= MaxInstances && Key != DataPath) return AddGraph(DataPath, DataPath);
 	const TSharedPtr<const FHavokBehaviorGraph> Data = Hooks.LoadGraph ? Hooks.LoadGraph(DataPath) : nullptr;
 	if (!Data || !Data->Nodes.IsValidIndex(Data->Root)) return INDEX_NONE;
 	const int32 Index = Graphs.AddDefaulted();
@@ -98,7 +102,7 @@ int32 FCEBehaviorRuntime::AddGraph(const FString& DataPath)
 			G.DynamicClips[N.Child] = true;
 		}
 	}
-	GraphByReference.Add(DataPath, Index);
+	GraphByReference.Add(Key, Index);
 	return Index;
 }
 
@@ -114,12 +118,22 @@ void FCEBehaviorRuntime::SetSwapGraph(const FString& DataPath)
 	if (Path == SwapPath) return;
 	SwapPath = Path;
 	// Clip names resolve through the swapped-in subgraph's animation folders, which change with it: graphs both share
-	// (DialogueBehavior's idles, standing or seated) look their clips up again when next played.
-	for (FGraph& G : Graphs)
+	// (DialogueBehavior's idles, standing or seated) look their clips up again when next started. Clips playing now
+	// keep theirs: the transition out of them must blend from the standing idle, not its seated namesake.
+	InvalidateClips();
+	// The old subgraph's pose fades out under the new one (the game cross-fades graph swaps).
+	const int32 Old = SwapGraph;
+	SwapGraph = Path.IsEmpty() ? INDEX_NONE : AddGraph(Path, Path + TEXT("#swap"));
+	if (Old != INDEX_NONE && Old != SwapGraph && SwapBlendDuration > 0.f)
 	{
-		for (FNodeState& St : G.States) St.bClipLoaded = false;
+		PreviousSwapGraph = Old;
+		SwapBlendTime = SwapBlendLeft = SwapBlendDuration;
 	}
-	SwapGraph = Path.IsEmpty() ? INDEX_NONE : AddGraph(Path);
+	else
+	{
+		PreviousSwapGraph = INDEX_NONE;
+		SwapBlendLeft = 0.f;
+	}
 	if (SwapGraph != INDEX_NONE) Activate({ SwapGraph, Graphs[SwapGraph].Data->Root });
 }
 
@@ -201,6 +215,7 @@ float FCEBehaviorRuntime::Duration(FRef R)
 			const bool bDynamic = Graphs[R.Graph].DynamicClips[R.Node] && DynamicAnimation.IsValid();
 			S.Clip = bDynamic ? DynamicAnimation : Hooks.LoadClip ? Hooks.LoadClip(N.Animation) : nullptr;
 			S.bClipLoaded = true;
+			S.ClipEpoch = FolderEpoch;
 		}
 		// User-controlled clips (time set by a variable, e.g. the camera pitch offset) don't play, so don't sync.
 		if (N.Mode == 2) return 0.f;
@@ -319,6 +334,7 @@ void FCEBehaviorRuntime::Active(FRef R, TArray<FRef>& Out) const
 		if (N.Child == INDEX_NONE && N.Class == TEXT("BSBehaviorGraphSwapGenerator"))
 		{
 			if (Graphs.IsValidIndex(SwapGraph)) Out.Add({ SwapGraph, Graphs[SwapGraph].Data->Root });
+			if (Graphs.IsValidIndex(PreviousSwapGraph) && SwapBlendLeft > 0.f) Out.Add({ PreviousSwapGraph, Graphs[PreviousSwapGraph].Data->Root });
 		}
 		else Add(N.Child);
 		break;
@@ -343,6 +359,7 @@ void FCEBehaviorRuntime::Activate(FRef R)
 	{
 	case EHkbNodeType::Clip:
 		if (Graphs[R.Graph].DynamicClips[R.Node]) S.bClipLoaded = false; // the dynamic animation set now
+		if (S.ClipEpoch != FolderEpoch) S.bClipLoaded = false; // the folders changed since it last looked
 		Duration(R); // loads the clip
 		S.Time = N.StartTime;
 		return;
@@ -354,6 +371,7 @@ void FCEBehaviorRuntime::Activate(FRef R)
 		Start = FMath::RoundToInt(Bound(R, N.Bindings, TEXT("currentStateId"), float(Start)));
 		S.State = N.States.IndexOfByPredicate([&](const FHkbState& St) { return St.Id == Start; });
 		if (S.State == INDEX_NONE && N.States.Num()) S.State = 0;
+		S.StateSince = PoseSerial;
 		S.FromState = INDEX_NONE;
 		S.BlendLeft = 0.f;
 		if (N.States.IsValidIndex(S.State))
@@ -376,7 +394,11 @@ void FCEBehaviorRuntime::Activate(FRef R)
 		}
 		break;
 	case EHkbNodeType::BehaviorReference:
-		if (S.Graph == INDEX_NONE) S.Graph = AddGraph(NormalisePath(Project + N.BehaviorName));
+		if (S.Graph == INDEX_NONE)
+		{
+			const FString Path = NormalisePath(Project + N.BehaviorName);
+			S.Graph = AddGraph(Path, FString::Printf(TEXT("%s#%d:%d"), *Path, R.Graph, R.Node));
+		}
 		break;
 	default:
 		break;
@@ -425,11 +447,15 @@ bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
 			{
 				Deactivate({ R.Graph, N.States[S.FromState].Generator });
 			}
-			const bool bBlend = T.BlendDuration > 0.f && OldGenerator != NewGenerator && OldGenerator != INDEX_NONE;
+			// No blend out of a state no pose has shown yet (entered this update, e.g. a graph's start state the
+			// event that activated it leaves at once): blending from it would flash a pose that was never there.
+			const bool bShown = S.StateSince != PoseSerial;
+			const bool bBlend = bShown && T.BlendDuration > 0.f && OldGenerator != NewGenerator && OldGenerator != INDEX_NONE;
 			S.FromState = bBlend ? Old : INDEX_NONE;
 			S.BlendTime = S.BlendLeft = bBlend ? T.BlendDuration : 0.f;
 			if (!bBlend && OldGenerator != NewGenerator && OldGenerator != INDEX_NONE) Deactivate({ R.Graph, OldGenerator });
 			S.State = To;
+			S.StateSince = PoseSerial;
 			if (NewGenerator != INDEX_NONE)
 			{
 				Activate({ R.Graph, NewGenerator });
@@ -621,6 +647,12 @@ void FCEBehaviorRuntime::Update(float DeltaSeconds)
 	}
 	if (Queue.Num() >= MaxEventsPerUpdate) Queue.Reset(); // a loop of events raising events
 	Advance(Root, DeltaSeconds);
+	if (SwapBlendLeft > 0.f)
+	{
+		SwapBlendLeft = FMath::Max(0.f, SwapBlendLeft - DeltaSeconds);
+		if (SwapBlendLeft <= 0.f) PreviousSwapGraph = INDEX_NONE;
+	}
+	++PoseSerial; // what's active now is what the next pose shows
 }
 
 int32 FCEBehaviorRuntime::Build(FRef R, FCEBehaviorPose& Out) const
@@ -697,6 +729,16 @@ int32 FCEBehaviorRuntime::Build(FRef R, FCEBehaviorPose& Out) const
 		for (const FHkbChild& C : N.Children) if (C.Generator != INDEX_NONE) Parts.Emplace(FRef{ R.Graph, C.Generator }, 1.f, ChildBoneWeights(R, C));
 		return Parts.Num() ? Combine(EKind::Layers, Parts) : RefPose();
 	}
+	case EHkbNodeType::Passthrough:
+		if (N.Child == INDEX_NONE && N.Class == TEXT("BSBehaviorGraphSwapGenerator"))
+		{
+			if (!Graphs.IsValidIndex(SwapGraph)) return RefPose();
+			const FRef Current{ SwapGraph, Graphs[SwapGraph].Data->Root };
+			if (!Graphs.IsValidIndex(PreviousSwapGraph) || SwapBlendLeft <= 0.f || SwapBlendTime <= 0.f) return Build(Current, Out);
+			const float Old = FMath::Clamp(SwapBlendLeft / SwapBlendTime, 0.f, 1.f);
+			return Combine(EKind::Blend, { { Current, 1.f - Old, nullptr }, { FRef{ PreviousSwapGraph, Graphs[PreviousSwapGraph].Data->Root }, Old, nullptr } });
+		}
+		return N.Child != INDEX_NONE ? Build({ R.Graph, N.Child }, Out) : RefPose();
 	case EHkbNodeType::ReferencePose:
 	case EHkbNodeType::Unsupported:
 	case EHkbNodeType::Modifier:

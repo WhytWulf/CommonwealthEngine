@@ -257,6 +257,115 @@ bool FCEBehaviorRuntimeTest::RunTest(const FString&)
 	return true;
 }
 
+/** Changing the animation folders (a subgraph swap) re-resolves clips as they start, never the ones still playing. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEBehaviorClipFoldersTest, "CommonwealthEngine.World.BehaviorClipFolders",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FCEBehaviorClipFoldersTest::RunTest(const FString&)
+{
+	using namespace BehaviorRuntimeTests;
+	TSharedRef<FString> Folder = MakeShared<FString>(TEXT("standing/"));
+	FCEBehaviorRuntime::FHooks H = Hooks({ { TEXT("meshes/actors/test/root.hkx"), Locomotion() } });
+	H.LoadClip = [Folder](const FString& Name) -> TSharedPtr<const FCEAnimClip> { return MakeClip(*(*Folder + Name), 2.f); };
+	FCEBehaviorRuntime Runtime;
+	FString Error;
+	if (!TestTrue(TEXT("starts"), Runtime.Init(TEXT("meshes/actors/test/root.hkx"), TEXT("meshes/actors/test/"), H, Error))) return false;
+	Runtime.Update(0.1f);
+
+	*Folder = TEXT("seated/");
+	Runtime.InvalidateClips();
+	Runtime.SetFloat(TEXT("Speed"), 80.f);
+	Runtime.SendEvent(TEXT("moveStart"));
+	Runtime.Update(0.1f);
+	FCEBehaviorPose Pose;
+	Runtime.BuildPose(Pose);
+	TestEqual(TEXT("the idle blending out is still the one that was showing"), WeightOf(Pose, TEXT("standing/Idle")), 0.5f, 0.01f);
+	TestEqual(TEXT("not its namesake in the new folders"), WeightOf(Pose, TEXT("seated/Idle")), 0.f);
+	TestEqual(TEXT("what starts now resolves through the new folders"), WeightOf(Pose, TEXT("seated/Walk")), 0.5f, 0.01f);
+
+	Runtime.SendEvent(TEXT("moveStop"));
+	Runtime.Update(0.f);
+	Runtime.BuildPose(Pose);
+	TestEqual(TEXT("the idle, started again, resolves anew"), WeightOf(Pose, TEXT("seated/Idle")), 1.f);
+	return true;
+}
+
+/**
+ * Swapping subgraphs cross-fades from the old one's pose; and a state machine its activating event leaves at once
+ * (its start state never shown) cuts to the new state rather than blending out of a pose nobody saw.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEBehaviorSwapBlendTest, "CommonwealthEngine.World.BehaviorSwapBlend",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FCEBehaviorSwapBlendTest::RunTest(const FString&)
+{
+	using namespace BehaviorRuntimeTests;
+	TSharedPtr<FHavokBehaviorGraph> Root = MakeShared<FHavokBehaviorGraph>();
+	FHkbNode Swap;
+	Swap.Type = EHkbNodeType::Passthrough;
+	Swap.Class = TEXT("BSBehaviorGraphSwapGenerator");
+	Root->Nodes.Add(Swap);
+	Root->Root = 0;
+	// The "stand" subgraph idles; the "sit" one starts seated and sitStart blends (0.5 s) into Enter.
+	TSharedPtr<FHavokBehaviorGraph> Stand = MakeShared<FHavokBehaviorGraph>();
+	Stand->Nodes.Add(Clip(TEXT("StandIdle")));
+	Stand->Root = 0;
+	TSharedPtr<FHavokBehaviorGraph> Sit = MakeShared<FHavokBehaviorGraph>();
+	Sit->Events = { TEXT("sitStart") };
+	FHkbNode Machine;
+	Machine.Type = EHkbNodeType::StateMachine;
+	Machine.Name = TEXT("Sit");
+	FHkbState& Seated = Machine.States.AddDefaulted_GetRef();
+	Seated.Id = 0;
+	Seated.Name = TEXT("Seated");
+	Seated.Generator = 1;
+	Seated.Transitions.Add(To(0, 1, 0.5f));
+	FHkbState& Enter = Machine.States.AddDefaulted_GetRef();
+	Enter.Id = 1;
+	Enter.Name = TEXT("Enter");
+	Enter.Generator = 2;
+	Sit->Nodes.Add(Machine);
+	Sit->Nodes.Add(Clip(TEXT("SeatedIdle")));
+	Sit->Nodes.Add(Clip(TEXT("Enter")));
+	Sit->Root = 0;
+
+	FCEBehaviorRuntime Runtime;
+	FString Error;
+	if (!TestTrue(TEXT("starts"), Runtime.Init(TEXT("meshes/actors/test/root.hkx"), TEXT("meshes/actors/test/"),
+		Hooks({ { TEXT("meshes/actors/test/root.hkx"), Root }, { TEXT("meshes/actors/test/stand.hkx"), Stand }, { TEXT("meshes/actors/test/sit.hkx"), Sit } }), Error))) return false;
+	Runtime.SwapBlendDuration = 0.2f;
+	Runtime.SetSwapGraph(TEXT("meshes/actors/test/stand.hkx"));
+	Runtime.Update(0.1f);
+	FCEBehaviorPose Pose;
+	Runtime.BuildPose(Pose);
+	TestEqual(TEXT("standing"), WeightOf(Pose, TEXT("StandIdle")), 1.f);
+
+	Runtime.SetSwapGraph(TEXT("meshes/actors/test/sit.hkx"));
+	Runtime.SendEvent(TEXT("sitStart"));
+	Runtime.Update(0.f);
+	Runtime.BuildPose(Pose);
+	TestEqual(TEXT("the swap starts from the old pose"), WeightOf(Pose, TEXT("StandIdle")), 1.f, 0.01f);
+	TestEqual(TEXT("the start state the event left at once never shows"), WeightOf(Pose, TEXT("SeatedIdle")), 0.f);
+
+	Runtime.Update(0.1f);
+	Runtime.BuildPose(Pose);
+	TestEqual(TEXT("half way through the swap: the old pose"), WeightOf(Pose, TEXT("StandIdle")), 0.5f, 0.01f);
+	TestEqual(TEXT("half way: the new state"), WeightOf(Pose, TEXT("Enter")), 0.5f, 0.01f);
+
+	Runtime.Update(0.15f);
+	Runtime.BuildPose(Pose);
+	TestEqual(TEXT("swap over"), WeightOf(Pose, TEXT("Enter")), 1.f, 0.01f);
+
+	// Once shown, leaving a state blends as the transition says.
+	Runtime.SetSwapGraph(TEXT("meshes/actors/test/stand.hkx"));
+	Runtime.Update(0.5f);
+	Runtime.SetSwapGraph(TEXT("meshes/actors/test/sit.hkx"));
+	Runtime.Update(0.5f);
+	Runtime.SendEvent(TEXT("sitStart"));
+	Runtime.Update(0.25f);
+	Runtime.BuildPose(Pose);
+	TestEqual(TEXT("a seen state blends out"), WeightOf(Pose, TEXT("SeatedIdle")), 0.5f, 0.01f);
+	return true;
+}
+
 /** Clips by file name through the subgraph's folders, most specific first; else as written from the project folder. */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEResolveClipTest, "CommonwealthEngine.World.ResolveClip",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)

@@ -51,7 +51,7 @@ namespace
 		TEXT("Run the game's behaviour graphs on bodies (off: a simple clip picker by speed and direction). Takes effect when the body is rebuilt."));
 	TAutoConsoleVariable<int32> CVarPlayerStance(TEXT("ce.Anim.PlayerStance"), 2,
 		TEXT("Players' behaviour: 0 holstered (movement type; the body turns toward travel), 1 fists up (8-way), 2 fists lowered (relaxed; 8-way sidesteps). Takes effect when the body is rebuilt."));
-	TAutoConsoleVariable<bool> CVarBehaviorLog(TEXT("ce.Anim.Log"), false, TEXT("Log the behaviour graph's active states and the events it raises."));
+	TAutoConsoleVariable<int32> CVarBehaviorLog(TEXT("ce.Anim.Log"), 0, TEXT("Log the player's behaviour graph: active states and the events it raises (1: twice a second and on events, 2: every frame, 3: every frame for NPCs too)."));
 	TAutoConsoleVariable<bool> CVarHeadCamera(TEXT("ce.Camera.FollowHead"), true,
 		TEXT("First person: the camera goes where the body's head goes (leaning, crouching), smoothed; its rotation stays yours."));
 	TAutoConsoleVariable<float> CVarHeadForward(TEXT("ce.Camera.EyeForward"), 12.f, TEXT("First person: cm in front of the head bone the camera sits (ahead of the face, so the body's inside isn't seen)."));
@@ -62,6 +62,10 @@ namespace
 		TEXT("First person: seconds the camera takes to follow the head sideways/forwards (filters stride sway)."));
 	TAutoConsoleVariable<float> CVarHeadSmoothUp(TEXT("ce.Camera.HeadSmoothUp"), 1.0f,
 		TEXT("First person: seconds the camera takes to follow the head up/down (filters the walking bob)."));
+	TAutoConsoleVariable<float> CVarHeadMaxLag(TEXT("ce.Camera.HeadMaxLag"), 4.f,
+		TEXT("First person: the most cm the smoothed camera may trail the head (sitting down, leaning), so it never ends up behind the face."));
+	TAutoConsoleVariable<float> CVarHeadSmoothFurniture(TEXT("ce.Camera.HeadSmoothFurniture"), 0.04f,
+		TEXT("First person: seconds the camera takes to follow the head while getting into, using or leaving furniture (no gait to filter)."));
 	TAutoConsoleVariable<float> CVarFirstPersonBack(TEXT("ce.Player.FirstPersonBodyBack"), 0.f,
 		TEXT("In first person your own body is drawn this many cm behind where it stands, so the eyes are in front of the neck."));
 	TAutoConsoleVariable<float> CVarThirdPerson(TEXT("ce.Debug.ThirdPerson"), 0.f,
@@ -185,11 +189,25 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		}
 		else
 		{
-			const double Across = 1.0 - FMath::Exp(-DeltaTime / FMath::Max(0.01f, CVarHeadSmooth.GetValueOnGameThread()));
-			const double Up = 1.0 - FMath::Exp(-DeltaTime / FMath::Max(0.01f, CVarHeadSmoothUp.GetValueOnGameThread()));
+			// Smoothing filters the gait's bob and sway; in furniture the clips move the head on purpose, so follow closely.
+			const bool bFurniture = FurnitureState != EFurnitureState::None;
+			const float Furniture = CVarHeadSmoothFurniture.GetValueOnGameThread();
+			const double Across = 1.0 - FMath::Exp(-DeltaTime / FMath::Max(0.005f, bFurniture ? Furniture : CVarHeadSmooth.GetValueOnGameThread()));
+			const double Up = 1.0 - FMath::Exp(-DeltaTime / FMath::Max(0.005f, bFurniture ? Furniture : CVarHeadSmoothUp.GetValueOnGameThread()));
 			SmoothedHead.X += (Head.X - SmoothedHead.X) * Across;
 			SmoothedHead.Y += (Head.Y - SmoothedHead.Y) * Across;
 			SmoothedHead.Z += (Head.Z - SmoothedHead.Z) * Up;
+			// Never far behind: a lagging camera ends up at the back of the head, looking into the neck and body.
+			const double MaxLag = FMath::Max(0.f, CVarHeadMaxLag.GetValueOnGameThread());
+			const FVector Lag = SmoothedHead - Head;
+			const FVector2D Flat(Lag.X, Lag.Y);
+			if (Flat.Size() > MaxLag)
+			{
+				const FVector2D Clamped = Flat.GetSafeNormal() * MaxLag;
+				SmoothedHead.X = Head.X + Clamped.X;
+				SmoothedHead.Y = Head.Y + Clamped.Y;
+			}
+			SmoothedHead.Z = Head.Z + FMath::Clamp(Lag.Z, -MaxLag, MaxLag);
 		}
 		const double Down = FMath::Clamp(-OutResult.Rotation.Pitch / 90.0, 0.0, 1.0);
 		// In front of the face, the way the body faces (it turns toward its travel in some stances; about this point).
@@ -209,6 +227,9 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 				if (D < 15.0) Near += FString::Printf(TEXT(" %s=%.0f"), *Bone.ToString(), D);
 			}
 			if (!Near.IsEmpty()) UE_LOG(LogTemp, Log, TEXT("camera near (t %.2f):%s"), GetWorld()->GetTimeSeconds(), *Near);
+			UE_LOG(LogTemp, Log, TEXT("camera world: actor %s head %s pelvis %s mesh rel %s furniture %d"), *GetActorLocation().ToCompactString(),
+				*GetMesh()->GetBoneLocation(HeadBone).ToCompactString(), *GetMesh()->GetBoneLocation(TEXT("Pelvis")).ToCompactString(),
+				*GetMesh()->GetRelativeLocation().ToCompactString(), int32(FurnitureState));
 			UE_LOG(LogTemp, Log, TEXT("camera: head %s smoothed %s eye %s neck %s chest %s pitch %.0f body yaw %.0f actor yaw %.0f"), *Head.ToCompactString(), *SmoothedHead.ToCompactString(),
 				*Eye.ToCompactString(), *At(TEXT("Neck")).ToCompactString(), *At(TEXT("Chest")).ToCompactString(), OutResult.Rotation.Pitch, BodyYaw, GetActorRotation().Yaw);
 		}
@@ -1028,7 +1049,8 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 
 	const TArray<FName> Raised = B.TakeEmitted();
 	BehaviorLogTime += DeltaSeconds;
-	if (CVarBehaviorLog.GetValueOnGameThread() && (BehaviorLogTime > 0.5f || Raised.Num()))
+	const int32 AnimLog = CVarBehaviorLog.GetValueOnGameThread();
+	if (AnimLog && (IsLocallyControlled() || AnimLog > 2) && (BehaviorLogTime > 0.5f || Raised.Num() || AnimLog > 1))
 	{
 		BehaviorLogTime = 0.f;
 		FString Leaves;

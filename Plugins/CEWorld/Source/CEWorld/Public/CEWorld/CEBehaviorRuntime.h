@@ -99,10 +99,18 @@ public:
 	void BuildPose(FCEBehaviorPose& Out) const;
 	/** Events the graph raised since the last call (clip triggers, state notifications), in order. */
 	TArray<FName> TakeEmitted() { return MoveTemp(Emitted); }
+	/**
+	 * The animation folders clip names resolve through changed (a subgraph swapped in): clips look their files up
+	 * again when they next start. Those already playing keep theirs, so a transition blends out of what was showing.
+	 */
+	void InvalidateClips() { ++FolderEpoch; }
+	/** Seconds a swapped-out subgraph's pose takes to fade under the new one (SetSwapGraph). */
+	float SwapBlendDuration = 0.25f;
 	/** Active state path, e.g. "RootBehavior/RaiderRoot > MTRoot_SM/Locomotion > ...", for logs. */
 	FString DescribeActive() const;
 
 private:
+	int32 FolderEpoch = 0;
 	struct FNodeState
 	{
 		bool bActive = false;
@@ -110,10 +118,14 @@ private:
 		float Time = 0.f;
 		TSharedPtr<const FCEAnimClip> Clip;
 		bool bClipLoaded = false;
+		/** FolderEpoch the clip was looked up in; a clip starting after the folders changed looks it up again. */
+		int32 ClipEpoch = 0;
 		// State machines: index in the node's States, and the state being blended out.
 		int32 State = INDEX_NONE;
 		int32 FromState = INDEX_NONE;
 		float BlendTime = 0.f, BlendLeft = 0.f;
+		/** PoseSerial when State was entered: equal to the current one, no pose has shown it, so nothing blends out of it. */
+		int32 StateSince = -1;
 		// Selectors.
 		int32 Selected = INDEX_NONE;
 		// Layers: current weight and target (on/off).
@@ -143,6 +155,11 @@ private:
 	TMap<FString, int32> GraphByReference;
 	int32 SwapGraph = INDEX_NONE;
 	FString SwapPath;
+	/** The subgraph swapped out, blending out (its last pose fading under the new one) for SwapBlendLeft seconds. */
+	int32 PreviousSwapGraph = INDEX_NONE;
+	float SwapBlendTime = 0.f, SwapBlendLeft = 0.f;
+	/** Counts updates; a state entered in the current one hasn't been shown in a pose yet (see FNodeState::StateSince). */
+	int32 PoseSerial = 0;
 	FString RootPath;
 	TMap<FName, double> Values;
 	TMap<FString, TArray<float>> CharacterBoneWeights;
@@ -153,7 +170,9 @@ private:
 	void RaiseName(FName Event) { Queue.Add(Event); Emitted.Add(Event); }
 	TArray<FName> Emitted;
 
-	int32 AddGraph(const FString& DataPath);
+	/** An instance of a behaviour file: one per Key (each reference site runs its own, as Havok's references do). */
+	int32 AddGraph(const FString& DataPath, const FString& Key);
+	int32 AddGraph(const FString& DataPath) { return AddGraph(DataPath, DataPath); }
 	const FHkbNode& Node(FRef R) const { return Graphs[R.Graph].Data->Nodes[R.Node]; }
 	FNodeState& State(FRef R) { return Graphs[R.Graph].States[R.Node]; }
 	const FNodeState& State(FRef R) const { return Graphs[R.Graph].States[R.Node]; }
