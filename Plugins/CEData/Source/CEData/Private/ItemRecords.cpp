@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: MIT
+// Item records' layouts as the game's data has them (field offsets cross-checked with xEdit's record definitions).
+#include "CEData/ItemRecords.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RecordData.h"
+#include "CEData/RenderRecords.h"
+
+using CEData::MakeTag;
+
+namespace
+{
+	FString ModelPath(const FRecordData& R, uint32 Tag)
+	{
+		const FString Path = R.GetString(Tag);
+		return Path.IsEmpty() ? FString() : CEData::MeshDataPath(Path);
+	}
+
+	void ReadForms(const FRecordData& R, uint32 Tag, TArray<FFormKey>& Out)
+	{
+		const TConstArrayView<uint8> Bytes = R.Get(Tag);
+		for (int32 At = 0; At + 4 <= Bytes.Num(); At += 4)
+		{
+			uint32 Id = 0;
+			FMemory::Memcpy(&Id, Bytes.GetData() + At, 4);
+			if (Id) Out.Add(R.ResolveFormId(Id));
+		}
+	}
+
+	/** Value (int32) then weight (float): DATA of MISC, KEYM, BOOK, AMMO, NOTE. */
+	void ValueWeight(const FRecordData& R, FItemRecordInfo& Out)
+	{
+		R.Read(MakeTag("DATA"), 0, Out.Value);
+		R.Read(MakeTag("DATA"), 4, Out.Weight);
+	}
+
+	/**
+	 * The object template's default combination (OBTS with its Default flag, else the first): its included mods.
+	 * OBTS: include count, property count (u32 each), level min/max (u8 + pad each), parent index (s16), default (u8),
+	 * keywords (u8 count + form ids), two u8, then includes of 7 bytes (mod, attach point, optional, don't use all).
+	 */
+	void DefaultMods(const FRecordData& R, TArray<FFormKey>& Out)
+	{
+		const uint32 Tag = MakeTag("OBTS");
+		int32 Chosen = INDEX_NONE;
+		for (int32 i = 0; i < R.Count(Tag); ++i)
+		{
+			uint8 bDefault = 0;
+			if (R.Read(Tag, 14, bDefault, i) && bDefault) { Chosen = i; break; }
+		}
+		if (Chosen == INDEX_NONE && R.Count(Tag) > 0) Chosen = 0;
+		if (Chosen == INDEX_NONE) return;
+		const TConstArrayView<uint8> B = R.Get(Tag, Chosen);
+		uint32 Includes = 0;
+		if (B.Num() < 18) return;
+		FMemory::Memcpy(&Includes, B.GetData(), 4);
+		const int32 Keywords = B[15];
+		int64 At = 16 + int64(Keywords) * 4 + 2;
+		for (uint32 i = 0; i < Includes && At + 7 <= B.Num(); ++i, At += 7)
+		{
+			uint32 Id = 0;
+			FMemory::Memcpy(&Id, B.GetData() + At, 4);
+			if (Id) Out.Add(R.ResolveFormId(Id));
+		}
+	}
+}
+
+bool CEData::IsItemType(uint32 Type)
+{
+	static const uint32 Types[] = { MakeTag("WEAP"), MakeTag("ARMO"), MakeTag("ALCH"), MakeTag("AMMO"), MakeTag("MISC"), MakeTag("NOTE"), MakeTag("KEYM"), MakeTag("BOOK") };
+	for (const uint32 T : Types) if (T == Type) return true;
+	return false;
+}
+
+bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
+{
+	if (!IsItemType(R.Type)) return false;
+	Out = FItemRecordInfo();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	Out.Model = ModelPath(R, MakeTag("MODL"));
+	Out.EquipType = R.GetFormKey(MakeTag("ETYP"));
+	ReadForms(R, MakeTag("KWDA"), Out.Keywords);
+	const bool bNonPlayableFlag = (R.Flags & 0x4) != 0;
+	if (R.Type == MakeTag("WEAP"))
+	{
+		Out.Kind = EItemKind::Weapon;
+		Out.bNonPlayable = bNonPlayableFlag;
+		Out.FirstPersonModel = ModelPath(R, MakeTag("MOD4"));
+		const uint32 D = MakeTag("DNAM");
+		Out.Ammo = R.GetFormKey(D, 0);
+		R.Read(D, 4, Out.Speed);
+		R.Read(D, 12, Out.Reach);
+		R.Read(D, 48, Out.WeaponFlags);
+		uint16 Capacity = 0;
+		if (R.Read(D, 52, Capacity)) Out.Capacity = Capacity;
+		uint8 Animation = 0;
+		if (R.Read(D, 54, Animation) && Animation <= uint8(EWeaponAnimation::Mine)) Out.Animation = EWeaponAnimation(Animation);
+		R.Read(D, 59, Out.Weight);
+		uint32 Value = 0;
+		if (R.Read(D, 63, Value)) Out.Value = int32(Value);
+		uint16 Damage = 0;
+		if (R.Read(D, 67, Damage)) Out.Damage = Damage;
+		if (Out.WeaponFlags & 0x100000) Out.bNonPlayable = true;
+		DefaultMods(R, Out.DefaultMods);
+	}
+	else if (R.Type == MakeTag("ARMO"))
+	{
+		Out.Kind = EItemKind::Apparel;
+		Out.bNonPlayable = bNonPlayableFlag;
+		Out.Model = ModelPath(R, MakeTag("MOD2"));
+		if (Out.Model.IsEmpty()) Out.Model = ModelPath(R, MakeTag("MOD4"));
+		R.Read(MakeTag("BOD2"), 0, Out.Slots);
+		R.Read(MakeTag("DATA"), 0, Out.Value);
+		R.Read(MakeTag("DATA"), 4, Out.Weight);
+		uint16 Rating = 0;
+		if (R.Read(MakeTag("FNAM"), 0, Rating)) Out.ArmorRating = Rating;
+	}
+	else if (R.Type == MakeTag("ALCH"))
+	{
+		Out.Kind = EItemKind::Aid;
+		R.Read(MakeTag("DATA"), 0, Out.Weight);
+		R.Read(MakeTag("ENIT"), 0, Out.Value);
+	}
+	else if (R.Type == MakeTag("AMMO"))
+	{
+		Out.Kind = EItemKind::Ammo;
+		Out.bNonPlayable = bNonPlayableFlag;
+		ValueWeight(R, Out);
+	}
+	else if (R.Type == MakeTag("MISC"))
+	{
+		// Things that break down into components are junk.
+		Out.Kind = R.Get(MakeTag("CVPA")).Num() > 0 ? EItemKind::Junk : EItemKind::Misc;
+		ValueWeight(R, Out);
+	}
+	else if (R.Type == MakeTag("NOTE"))
+	{
+		Out.Kind = EItemKind::Note;
+		ValueWeight(R, Out);
+	}
+	else if (R.Type == MakeTag("KEYM"))
+	{
+		Out.Kind = EItemKind::Key;
+		ValueWeight(R, Out);
+	}
+	else
+	{
+		Out.Kind = EItemKind::Book;
+		ValueWeight(R, Out);
+	}
+	return true;
+}
+
+bool CEData::DecodeObjectMod(const FRecordData& R, FObjectModInfo& Out)
+{
+	if (R.Type != MakeTag("OMOD")) return false;
+	Out = FObjectModInfo();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	Out.Model = ModelPath(R, MakeTag("MODL"));
+	Out.bCollection = (R.Flags & 0x40) != 0;
+	// DATA: include count, property count (u32), two bools, form type (u32), max rank, tier offset (u8), attach point,
+	// attach parent slots (u32 count + ids), items (u32 count + 8 bytes each), then includes of 7 bytes.
+	const TConstArrayView<uint8> B = R.Get(MakeTag("DATA"));
+	if (B.Num() < 24) return true;
+	auto U32 = [&](int64 At) { uint32 V = 0; if (At + 4 <= B.Num()) FMemory::Memcpy(&V, B.GetData() + At, 4); return V; };
+	const uint32 Includes = U32(0);
+	if (const uint32 Point = U32(16)) Out.AttachPoint = R.ResolveFormId(Point);
+	int64 At = 20;
+	At += 4 + int64(U32(At)) * 4;
+	At += 4 + int64(U32(At)) * 8;
+	for (uint32 i = 0; i < Includes && At + 7 <= B.Num(); ++i, At += 7)
+	{
+		if (const uint32 Id = U32(At)) Out.Includes.Add({ R.ResolveFormId(Id), B[At + 5] != 0 });
+	}
+	return true;
+}
+
+void CEData::DecodeInventory(const FRecordData& R, TArray<FInventoryEntry>& Out)
+{
+	const uint32 Tag = MakeTag("CNTO");
+	for (int32 i = 0; i < R.Count(Tag); ++i)
+	{
+		FInventoryEntry Entry;
+		uint32 Id = 0;
+		if (!R.Read(Tag, 0, Id, i) || !Id) continue;
+		Entry.Item = R.ResolveFormId(Id);
+		R.Read(Tag, 4, Entry.Count, i);
+		if (Entry.Count > 0) Out.Add(Entry);
+	}
+}

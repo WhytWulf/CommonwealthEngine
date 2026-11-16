@@ -144,6 +144,9 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, ActorReference);
 	DOREPLIFETIME(ACECharacter, FurnitureMarker);
 	DOREPLIFETIME(ACECharacter, FurnitureSerial);
+	DOREPLIFETIME_CONDITION(ACECharacter, Inventory, COND_OwnerOnly);
+	DOREPLIFETIME(ACECharacter, EquippedWeapon);
+	DOREPLIFETIME(ACECharacter, bWeaponDrawn);
 }
 
 void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
@@ -157,6 +160,7 @@ void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 	PlayerInput->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ACECharacter::JumpOrRise);
 	PlayerInput->BindKey(EKeys::SpaceBar, IE_Released, this, &ACECharacter::StopJumping2);
 	PlayerInput->BindKey(EKeys::E, IE_Pressed, this, &ACECharacter::Activate);
+	PlayerInput->BindKey(EKeys::R, IE_Pressed, this, &ACECharacter::ToggleWeapon);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Pressed, this, &ACECharacter::SprintPressed);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Released, this, &ACECharacter::SprintReleased);
 }
@@ -167,6 +171,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 	UpdateWater();
 	PushBodies(DeltaSeconds);
 	UpdateBody();
+	UpdateWeapon();
 	if (Controller && IsLocallyControlled() && FurnitureState != EFurnitureState::None)
 	{
 		// Sitting or lying, the head turns so far and no further (the view would end up inside the body).
@@ -313,6 +318,18 @@ void ACECharacter::InitAsNpc(const FFormKey& Base, const FFormKey& Reference)
 	if (const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr)
 	{
 		SetAppearance(CEWorld::AppearanceOf(*Data, Base, GetTypeHash(Reference)));
+		// What it carries: its inventory list, plus what it wears; its first weapon equipped (holstered).
+		for (const FCEInventoryItem& Item : CEWorld::StartingInventory(*Data, Base, GetTypeHash(Reference))) AddItem(Item.Item.ToKey(), Item.Count);
+		for (const FCEInventoryItem& Item : Inventory)
+		{
+			FItemRecordInfo Info;
+			if (CEWorld::ReadItem(*Data, Item.Item.ToKey(), Info) && Info.Kind == EItemKind::Weapon && !Info.bNonPlayable)
+			{
+				EquippedWeapon = Item.Item;
+				bWeaponDirty = true;
+				break;
+			}
+		}
 		FRecordData Record;
 		FNpcInfo Npc;
 		if (Data->GetDatabase().Read(Base, Record, Error) && CEData::DecodeNpc(Record, Npc))
@@ -384,6 +401,8 @@ void ACECharacter::SetAppearance(const FCEAppearance& NewAppearance)
 	if (!HasAuthority() || NewAppearance == Appearance) return;
 	Appearance = NewAppearance;
 	bBodyDirty = true;
+	CarryWorn();
+	++InventoryRevision;
 }
 
 void ACECharacter::ServerSetAppearance_Implementation(const FCEAppearance& NewAppearance)
@@ -481,13 +500,23 @@ void ACECharacter::BuildBehavior()
 	// Players: the player archetype, relaxed (movement type) or unarmed (the weapon role with fists' keywords).
 	FCEActorBehavior Setup;
 	ResolveActorKeywords();
-	// NPCs stand relaxed (holstered) until AI gives them weapons and moods.
-	const int32 Stance = IsNpc() ? 0 : CVarPlayerStance.GetValueOnGameThread();
-	const bool bWeapon = Stance == 1 || Stance == 2;
-	bRelaxedFists = Stance == 2;
-	const TArray<FString> Target = bWeapon ? TArray<FString>{ TEXT("AnimsUnarmed"), TEXT("WeaponTypeUnarmed") } : TArray<FString>();
-	if (!CEWorld::ResolveBehavior(*Data, Appearance, ActorKeywords, Target, bWeapon ? FRaceSubgraph::ERole::Weapon : FRaceSubgraph::ERole::MT,
-		false, Setup, Error))
+	// Holstered: the movement type. Drawn: the weapon role, with the equipped weapon's keywords (fists without one:
+	// raised, or lowered as ce.Anim.PlayerStance 2 says).
+	BehaviorWeapon = EquippedWeapon.ToKey();
+	bBehaviorDrawn = bWeaponDrawn;
+	const bool bWeapon = bWeaponDrawn;
+	const bool bFists = BehaviorWeapon.IsNull();
+	bRelaxedFists = bWeapon && bFists && !IsNpc() && CVarPlayerStance.GetValueOnGameThread() == 2;
+	const TArray<FString> Unarmed{ TEXT("AnimsUnarmed"), TEXT("WeaponTypeUnarmed") };
+	TArray<FString> Target = bWeapon ? (bFists ? Unarmed : WeaponKeywords()) : TArray<FString>();
+	bool bResolved = CEWorld::ResolveBehavior(*Data, Appearance, ActorKeywords, Target, bWeapon ? FRaceSubgraph::ERole::Weapon : FRaceSubgraph::ERole::MT,
+		false, Setup, Error);
+	if (!bResolved && bWeapon && !bFists)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Behaviour: no subgraph for weapon %s (%s); fists"), *BehaviorWeapon.ToString(), *FString::Join(Target, TEXT(",")));
+		bResolved = CEWorld::ResolveBehavior(*Data, Appearance, ActorKeywords, Unarmed, FRaceSubgraph::ERole::Weapon, false, Setup, Error);
+	}
+	if (!bResolved)
 	{
 		UE_LOG(LogCEWorld, Warning, TEXT("Behaviour: %s; using the simple clip picker"), *Error);
 		return;
@@ -974,7 +1003,7 @@ float ACECharacter::ConditionValue(const FCondition& C)
 		// 0 not sitting, 2 sitting down, 3 sitting, 4 getting up.
 		return FurnitureState == EFurnitureState::Entering ? 2.f : FurnitureState == EFurnitureState::Seated ? 3.f : FurnitureState == EFurnitureState::Exiting ? 4.f : 0.f;
 	case EConditionFunction::IsSwimming: return GetCharacterMovement()->IsSwimming() ? 1.f : 0.f;
-	case EConditionFunction::IsWeaponMagicOut: return !IsNpc() && !bBehaviorSwimming && FurnitureState == EFurnitureState::None && CVarPlayerStance.GetValueOnGameThread() != 0 ? 1.f : 0.f; // fists out (raised or lowered)
+	case EConditionFunction::IsWeaponMagicOut: return bWeaponDrawn && !bBehaviorSwimming && FurnitureState == EFurnitureState::None ? 1.f : 0.f;
 	case EConditionFunction::GetValue:
 	{
 		// Actor values aren't modelled yet: a healthy, unhurt body (limb conditions, health, action points full).
@@ -1313,7 +1342,9 @@ void ACECharacter::BuildBody()
 	}
 	ApplySkin(Look, *Cache, SkinParts);
 	BuildBehavior();
-	UE_LOG(LogCEWorld, Log, TEXT("Body: %s %s, %d worn, %d models on %s"), *Appearance.Race.ToKey().ToString(), Appearance.bFemale ? TEXT("female") : TEXT("male"),
+	BuiltWeapon = FFormKey();
+	bWeaponDirty = true; // the weapon goes back on the rebuilt body
+	UE_LOG(LogCEWorld, Log, TEXT("Body %s: %s %s, %d worn, %d models on %s"), *GetName(), *Appearance.Race.ToKey().ToString(), Appearance.bFemale ? TEXT("female") : TEXT("male"),
 		Appearance.Worn.Num(), BodyParts.Num(), *Look.Skeleton);
 }
 

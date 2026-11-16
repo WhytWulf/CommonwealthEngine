@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: MIT
+// The character's inventory, equipping, and the weapon in its hand.
+#include "CECharacter.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/GameInstance.h"
+#include "Engine/StaticMesh.h"
+#include "HAL/IConsoleManager.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/ItemRecords.h"
+#include "CEWorld/CEAssetCache.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWeaponModel.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEWorld/CEWorldSubsystem.h"
+
+namespace
+{
+	TAutoConsoleVariable<bool> CVarDrawWeapon(TEXT("ce.Weapon.Draw"), true, TEXT("Show the equipped weapon in the hand while it's drawn."));
+
+	TSharedPtr<const FCEGameData> GameDataOf(const AActor& Actor)
+	{
+		UCEWorldSubsystem* World = Actor.GetGameInstance() ? Actor.GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		return World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	}
+}
+
+void ACECharacter::AddItem(const FFormKey& Item, int32 Count)
+{
+	if (!HasAuthority() || Item.IsNull() || Count <= 0) return;
+	CEWorld::AddToInventory(Inventory, Item, Count);
+	++InventoryRevision;
+}
+
+int32 ACECharacter::RemoveItem(const FFormKey& Item, int32 Count)
+{
+	if (!HasAuthority()) return 0;
+	const int32 Taken = CEWorld::RemoveFromInventory(Inventory, Item, Count);
+	if (Taken && CEWorld::InventoryCount(Inventory, Item) == 0) UnequipItem(Item);
+	++InventoryRevision;
+	return Taken;
+}
+
+bool ACECharacter::IsEquipped(const FFormKey& Item) const
+{
+	return !Item.IsNull() && (EquippedWeapon.ToKey() == Item || Appearance.Worn.Contains(FCEFormRef(Item)));
+}
+
+bool ACECharacter::EquipItem(const FFormKey& Item, FString* OutError)
+{
+	auto Fail = [OutError](const FString& Why) { if (OutError) *OutError = Why; return false; };
+	if (!HasAuthority()) return Fail(TEXT("not the server"));
+	const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+	if (!Data) return Fail(TEXT("no game data"));
+	if (CEWorld::InventoryCount(Inventory, Item) <= 0) return Fail(FString::Printf(TEXT("%s isn't carried"), *Item.ToString()));
+	FItemRecordInfo Info;
+	if (!CEWorld::ReadItem(*Data, Item, Info)) return Fail(FString::Printf(TEXT("%s isn't an item"), *Item.ToString()));
+	if (!Info.IsEquippable() || Info.bNonPlayable) return Fail(FString::Printf(TEXT("%s can't be equipped"), *Item.ToString()));
+	if (Info.Kind == EItemKind::Weapon)
+	{
+		EquippedWeapon = FCEFormRef(Item);
+		bWeaponDrawn = true;
+		bWeaponDirty = true;
+		++InventoryRevision;
+		return true;
+	}
+	FCEAppearance Next = Appearance;
+	TMap<FFormKey, uint32> Slots;
+	CEWorld::WearApparel(Next.Worn, Item, [&](const FFormKey& Worn) -> uint32
+	{
+		if (const uint32* Found = Slots.Find(Worn)) return *Found;
+		FItemRecordInfo WornInfo;
+		const uint32 S = CEWorld::ReadItem(*Data, Worn, WornInfo) ? WornInfo.Slots : 0;
+		Slots.Add(Worn, S);
+		return S;
+	});
+	SetAppearance(Next);
+	return true;
+}
+
+void ACECharacter::UnequipItem(const FFormKey& Item)
+{
+	if (!HasAuthority() || Item.IsNull()) return;
+	if (EquippedWeapon.ToKey() == Item)
+	{
+		EquippedWeapon = FCEFormRef();
+		bWeaponDrawn = false;
+		bWeaponDirty = true;
+		++InventoryRevision;
+	}
+	if (Appearance.Worn.Contains(FCEFormRef(Item)))
+	{
+		FCEAppearance Next = Appearance;
+		Next.Worn.Remove(FCEFormRef(Item));
+		SetAppearance(Next);
+	}
+}
+
+void ACECharacter::SetWeaponDrawn(bool bDrawn)
+{
+	if (!HasAuthority() || bWeaponDrawn == bDrawn) return;
+	bWeaponDrawn = bDrawn;
+	bWeaponDirty = true;
+}
+
+void ACECharacter::ServerEquipItem_Implementation(FCEFormRef Item, bool bEquip)
+{
+	if (bEquip)
+	{
+		FString Error;
+		if (!EquipItem(Item.ToKey(), &Error)) UE_LOG(LogCEWorld, Log, TEXT("Equip refused: %s"), *Error);
+	}
+	else
+	{
+		UnequipItem(Item.ToKey());
+	}
+}
+
+void ACECharacter::ServerSetWeaponDrawn_Implementation(bool bDrawn)
+{
+	SetWeaponDrawn(bDrawn);
+}
+
+void ACECharacter::ServerDropItem_Implementation(FCEFormRef Item, int32 Count)
+{
+	// Dropped things don't appear in the world yet: they're just gone.
+	RemoveItem(Item.ToKey(), FMath::Clamp(Count, 1, 1000000));
+}
+
+void ACECharacter::ToggleWeapon()
+{
+	if (IsLocallyControlled() && FurnitureState == EFurnitureState::None) ServerSetWeaponDrawn(!bWeaponDrawn);
+}
+
+void ACECharacter::CarryWorn()
+{
+	if (!HasAuthority()) return;
+	for (const FCEFormRef& Worn : Appearance.Worn)
+	{
+		if (CEWorld::InventoryCount(Inventory, Worn.ToKey()) == 0) CEWorld::AddToInventory(Inventory, Worn.ToKey(), 1);
+	}
+}
+
+TArray<FString> ACECharacter::WeaponKeywords()
+{
+	TArray<FString> Out;
+	const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+	FItemRecordInfo Info;
+	if (!Data || !CEWorld::ReadItem(*Data, EquippedWeapon.ToKey(), Info)) return Out;
+	for (const FFormKey& Keyword : Info.Keywords)
+	{
+		const FString& Id = EditorIdOf(Keyword);
+		if (!Id.IsEmpty()) Out.Add(Id);
+	}
+	return Out;
+}
+
+void ACECharacter::UpdateWeapon()
+{
+	if (!bWeaponDirty || !HasBody()) return;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+	if (!Cache || !Data) return;
+	bWeaponDirty = false;
+	const FFormKey Weapon = EquippedWeapon.ToKey();
+	if (Weapon != BuiltWeapon)
+	{
+		for (UStaticMeshComponent* Part : WeaponParts) if (Part) Part->DestroyComponent();
+		WeaponParts.Reset();
+		BuiltWeapon = Weapon;
+		TArray<FCEWeaponPart> Parts;
+		FString Error;
+		if (!Weapon.IsNull() && CEWorld::AssembleWeapon(*Data, Weapon, Parts, Error))
+		{
+			TArray<FString> Paths;
+			for (const FCEWeaponPart& Part : Parts) Paths.AddUnique(Part.Model);
+			FCEAssetLoadStats Stats;
+			Cache->LoadMeshes(Paths, Stats);
+			// The game puts a weapon's root on the hand's WEAPON node.
+			const FName Socket = GetMesh()->DoesSocketExist(TEXT("WEAPON")) ? FName(TEXT("WEAPON")) : FName(TEXT("RArm_Hand"));
+			for (const FCEWeaponPart& Part : Parts)
+			{
+				UStaticMesh* PartMesh = Cache->FindMesh(Part.Model);
+				if (!PartMesh) continue;
+				UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
+				Component->SetStaticMesh(PartMesh);
+				Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				Component->SetupAttachment(GetMesh(), Socket);
+				Component->SetRelativeTransform(CEWorld::ToUnrealTransform(Part.Transform.Rotation, Part.Transform.Translation, Part.Transform.Scale));
+				Component->RegisterComponent();
+				WeaponParts.Add(Component);
+			}
+			UE_LOG(LogCEWorld, Log, TEXT("Weapon %s on %s: %d parts (%d drawn) on %s"), *Weapon.ToString(), *GetName(), Parts.Num(), WeaponParts.Num(), *Socket.ToString());
+		}
+		else if (!Weapon.IsNull())
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Weapon %s: %s"), *Weapon.ToString(), *Error);
+		}
+	}
+	const bool bShow = bWeaponDrawn && CVarDrawWeapon.GetValueOnGameThread();
+	for (UStaticMeshComponent* Part : WeaponParts) if (Part) Part->SetVisibility(bShow);
+	// The behaviour graph follows: the weapon's subgraph while drawn, the movement type while holstered.
+	if (Weapon != BehaviorWeapon || bWeaponDrawn != bBehaviorDrawn) BuildBehavior();
+}

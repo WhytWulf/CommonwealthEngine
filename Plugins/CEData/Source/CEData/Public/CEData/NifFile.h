@@ -201,6 +201,14 @@ struct CEDATA_API FNifShape
 	TArray<FNifBoneWeights> BoneWeights;
 };
 
+/** A named point where another model attaches (weapon parts: "P-Barrel" on a receiver takes a barrel's "C-Barrel"). */
+struct CEDATA_API FNifConnectPoint
+{
+	FString Name;
+	/** In mesh space. */
+	FNifTransform Transform;
+};
+
 struct CEDATA_API FNifMesh
 {
 	TArray<FNifShape> Shapes;
@@ -223,6 +231,9 @@ struct CEDATA_API FNifMesh
 	TMap<FString, int32> SkippedBlocks;
 	/** The body morph file (BodySlide .tri, "BODYTRI" extra data) as written, relative to Meshes; empty if none. */
 	FString BodyTri;
+	/** Points others attach to (BSConnectPoint::Parents, "P-..."), and the points this attaches by (::Children, "C-..."). */
+	TArray<FNifConnectPoint> ConnectParents;
+	TArray<FString> ConnectChildren;
 	int32 NumEffectShapes = 0;
 	/** Has a Havok collision object: only those meshes are solid in the game (grass and most plants aren't). */
 	bool bHasCollision = false;

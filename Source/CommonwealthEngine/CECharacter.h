@@ -6,6 +6,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEIdleTree.h"
+#include "CEWorld/CEInventory.h"
 #include "CEWorld/CEPackageRunner.h"
 #include "InputCoreTypes.h"
 #include "CECharacter.generated.h"
@@ -97,6 +98,34 @@ public:
 	const FFormKey GetActorReference() const { return ActorReference.ToKey(); }
 	/** The NPC_ (or leveled list) a placed actor was made from; null for players. */
 	const FFormKey GetActorBase() const { return ActorBase.ToKey(); }
+
+	/**
+	 * Inventory (CECharacterInventory.cpp). The server owns it; it replicates to the owning player only, while what
+	 * others see of it (worn apparel in the appearance, the equipped weapon and whether it's drawn) replicates to all.
+	 */
+	const TArray<FCEInventoryItem>& GetInventory() const { return Inventory; }
+	/** Bumped whenever the inventory or what's equipped changes on this machine (for UI to refresh). */
+	int32 GetInventoryRevision() const { return InventoryRevision; }
+	/** Server: adds Count of an item form. */
+	void AddItem(const FFormKey& Item, int32 Count = 1);
+	/** Server: takes up to Count away (unequipping it once none are left); returns how many. */
+	int32 RemoveItem(const FFormKey& Item, int32 Count = 1);
+	/** Server: equips a carried item (apparel goes on, replacing what shares its slots; a weapon is equipped and drawn). */
+	bool EquipItem(const FFormKey& Item, FString* OutError = nullptr);
+	/** Server: takes a worn item off, or unequips the weapon. */
+	void UnequipItem(const FFormKey& Item);
+	/** Server: draws or holsters the weapon (fists if none). */
+	void SetWeaponDrawn(bool bDrawn);
+	bool IsEquipped(const FFormKey& Item) const;
+	FFormKey GetEquippedWeapon() const { return EquippedWeapon.ToKey(); }
+	bool IsWeaponDrawn() const { return bWeaponDrawn; }
+	/** The owning player's requests. */
+	UFUNCTION(Server, Reliable)
+	void ServerEquipItem(FCEFormRef Item, bool bEquip);
+	UFUNCTION(Server, Reliable)
+	void ServerSetWeaponDrawn(bool bDrawn);
+	UFUNCTION(Server, Reliable)
+	void ServerDropItem(FCEFormRef Item, int32 Count);
 
 	/** Teleports so the feet stand at Floor. */
 	void PlaceFeetAt(const FVector& Floor);
@@ -268,6 +297,34 @@ private:
 	FRandomStream ConditionRandom;
 	void EndIdle(bool bSendStop);
 
+	UPROPERTY(ReplicatedUsing = OnRep_Inventory)
+	TArray<FCEInventoryItem> Inventory;
+	UPROPERTY(ReplicatedUsing = OnRep_Weapon)
+	FCEFormRef EquippedWeapon;
+	UPROPERTY(ReplicatedUsing = OnRep_Weapon)
+	bool bWeaponDrawn = false;
+	UFUNCTION()
+	void OnRep_Inventory() { ++InventoryRevision; }
+	UFUNCTION()
+	void OnRep_Weapon() { bWeaponDirty = true; ++InventoryRevision; }
+	int32 InventoryRevision = 0;
+	bool bWeaponDirty = false;
+	/** NPCs: their starting inventory has been given (server). */
+	bool bInventorySeeded = false;
+	/** The weapon's parts, on the hand's WEAPON bone. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UStaticMeshComponent>> WeaponParts;
+	FFormKey BuiltWeapon;
+	/** What the behaviour graph was set up for: the weapon (null: fists) and whether it was drawn. */
+	FFormKey BehaviorWeapon;
+	bool bBehaviorDrawn = false;
+	/** Builds the weapon's model when it changed, shows it while drawn, and switches the behaviour to match. */
+	void UpdateWeapon();
+	/** The equipped weapon's keywords' editor IDs (behaviour target keywords); empty for fists. */
+	TArray<FString> WeaponKeywords();
+	/** Server: every worn item is also carried. */
+	void CarryWorn();
+
 	UPROPERTY(ReplicatedUsing = OnRep_Appearance)
 	FCEAppearance Appearance;
 	UFUNCTION()
@@ -355,5 +412,7 @@ private:
 	void JumpOrRise();
 	/** E: the game's Activate. */
 	void Activate();
+	/** R: draw or holster the weapon. */
+	void ToggleWeapon();
 	void StopJumping2() { StopJumping(); }
 };

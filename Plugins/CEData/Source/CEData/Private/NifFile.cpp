@@ -231,6 +231,40 @@ namespace
 					const FString Value = GetString(E.Get<int32>());
 					if (E.Ok() && Name == TEXT("BODYTRI") && !Value.IsEmpty()) Out.BodyTri = Value;
 				}
+				if (Block.Type == TEXT("BSConnectPoint::Parents"))
+				{
+					// Name, count, then per point: the node it's on and its name (sized strings), rotation (w x y z),
+					// translation, scale; relative to that node (none: the root).
+					FNifReader E(Bytes, Block.Offset, Block.Offset + Block.Size);
+					E.Get<int32>();
+					const uint32 Count = E.Get<uint32>();
+					for (uint32 i = 0; i < Count && E.Ok() && i < 256; ++i)
+					{
+						FPendingConnect& P = PendingConnects.AddDefaulted_GetRef();
+						P.Node = E.SizedString();
+						P.Point.Name = E.SizedString();
+						const float W = E.Get<float>(), X = E.Get<float>(), Y = E.Get<float>(), Z = E.Get<float>();
+						P.Point.Transform.Rotation = FQuat4f(X, Y, Z, W).GetNormalized();
+						P.Point.Transform.Translation.X = E.Get<float>();
+						P.Point.Transform.Translation.Y = E.Get<float>();
+						P.Point.Transform.Translation.Z = E.Get<float>();
+						P.Point.Transform.Scale = E.Get<float>();
+					}
+					if (!E.Ok()) PendingConnects.Reset();
+				}
+				if (Block.Type == TEXT("BSConnectPoint::Children"))
+				{
+					// Name, skinned (byte), count, the point names (sized strings).
+					FNifReader E(Bytes, Block.Offset, Block.Offset + Block.Size);
+					E.Get<int32>();
+					E.Get<uint8>();
+					const uint32 Count = E.Get<uint32>();
+					for (uint32 i = 0; i < Count && E.Ok() && i < 256; ++i)
+					{
+						const FString Name = E.SizedString();
+						if (E.Ok()) Out.ConnectChildren.Add(Name);
+					}
+				}
 			}
 			ReadTransformSequences();
 			Visited.SetNumZeroed(Blocks.Num());
@@ -254,8 +288,17 @@ namespace
 			}
 			ResolveTracks();
 			ResolvePhysics();
+			for (const FPendingConnect& P : PendingConnects)
+			{
+				FNifConnectPoint Point = P.Point;
+				const FNifNode* On = P.Node.IsEmpty() ? nullptr : Out.Nodes.FindByPredicate([&](const FNifNode& N) { return N.Name == P.Node; });
+				if (On && On->Parent != INDEX_NONE) Point.Transform = On->World.Then(P.Point.Transform);
+				Out.ConnectParents.Add(MoveTemp(Point));
+			}
 			return true;
 		}
+		struct FPendingConnect { FString Node; FNifConnectPoint Point; };
+		TArray<FPendingConnect> PendingConnects;
 
 	private:
 		FString GetString(int32 Index) const { return Strings.IsValidIndex(Index) ? Strings[Index] : FString(); }

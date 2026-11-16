@@ -184,17 +184,24 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	case EScreen::CharGen: Widget = BuildCharGen(); break;
 	case EScreen::Multiplayer: Widget = BuildMultiplayer(); break;
 	case EScreen::Settings: Widget = BuildSettings(); break;
+	case EScreen::PipBoy: Widget = BuildPipBoy(); break;
 	default: break;
 	}
 	Viewport = View;
 	View->AddViewportWidgetContent(Widget.ToSharedRef(), 20);
 	SetInputForMenu(true);
-	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings") };
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy") };
 	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), Names[uint8(NewScreen)]);
 }
 
 void FCEFrontEnd::Tick(float DeltaSeconds)
 {
+	if (Screen == EScreen::PipBoy)
+	{
+		// The inventory replicates whenever the server changes it: show what's there now.
+		if (const ACECharacter* Body = GetBody(); Body && Body->GetInventoryRevision() != PipRevision) RefreshPipBoy();
+		return;
+	}
 	if (Screen != EScreen::CharGen) return;
 	ACECharacter* Body = GetBody();
 	if (!Body) return;

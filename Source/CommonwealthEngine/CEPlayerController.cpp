@@ -3,6 +3,7 @@
 #include "CESettings.h"
 #include "CEData/LooksMenuPresets.h"
 #include "CEData/LooksMenuOverlays.h"
+#include "CEData/FormDatabase.h"
 #include "CELoadingScreen.h"
 #include "CEFrontEnd.h"
 #include "HAL/IConsoleManager.h"
@@ -92,9 +93,19 @@ namespace
 		virtual void Tick(const float, FSlateApplication&, TSharedRef<ICursor>) override {}
 		virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
 		{
-			if (Event.GetKey() != EKeys::Escape || Event.IsRepeat() || !Owner.IsValid()) return false;
+			const bool bTab = Event.GetKey() == EKeys::Tab;
+			if ((Event.GetKey() != EKeys::Escape && !bTab) || Event.IsRepeat() || !Owner.IsValid()) return false;
 			const UConsole* Console = GEngine && GEngine->GameViewport ? GEngine->GameViewport->ViewportConsole.Get() : nullptr;
 			if (Console && Console->ConsoleActive()) return false;
+			// Tab: the Pip-Boy (only from play, or to close it; character creation's text boxes keep their Tab).
+			if (bTab)
+			{
+				const FCEFrontEnd* Menus = Owner->GetFrontEnd();
+				const FCEFrontEnd::EScreen Showing = Menus ? Menus->GetScreen() : FCEFrontEnd::EScreen::None;
+				if (Showing != FCEFrontEnd::EScreen::None && Showing != FCEFrontEnd::EScreen::PipBoy) return false;
+				Owner->TogglePipBoy();
+				return true;
+			}
 			Owner->ToggleMenu();
 			return true;
 		}
@@ -391,7 +402,7 @@ void ACEPlayerController::openmenu(const FString& Screen)
 	if (!FrontEnd) return;
 	using E = FCEFrontEnd::EScreen;
 	const E Which = Screen == TEXT("main") ? E::MainMenu : Screen == TEXT("pause") ? E::Pause : Screen == TEXT("multiplayer") ? E::Multiplayer
-		: Screen == TEXT("settings") ? E::Settings : Screen == TEXT("chargen") ? E::CharGen : E::None;
+		: Screen == TEXT("settings") ? E::Settings : Screen == TEXT("chargen") ? E::CharGen : Screen == TEXT("pipboy") ? E::PipBoy : E::None;
 	FrontEnd->Show(Which);
 }
 
@@ -498,6 +509,90 @@ void ACEPlayerController::looksmenupreset(const FString& Name)
 			CEWorld::HeadPartType(*Data, Part.ToKey()));
 	}
 	Body->ServerSetAppearance(Look);
+}
+
+namespace
+{
+	/** An item by editor ID (any item type) or "Plugin.esp|hexid"; null if neither finds one. */
+	FFormKey FindItem(const FCEGameData& Data, const FString& Name)
+	{
+		if (Name.Contains(TEXT("|"))) return CEData::ParseLooksForm(Name);
+		for (const char* Type : { "WEAP", "ARMO", "ALCH", "AMMO", "MISC", "NOTE", "KEYM", "BOOK" })
+		{
+			const uint32 Tag = uint32(uint8(Type[0])) | (uint32(uint8(Type[1])) << 8) | (uint32(uint8(Type[2])) << 16) | (uint32(uint8(Type[3])) << 24);
+			const FFormKey Found = Data.GetDatabase().FindByEditorId(Tag, Name);
+			if (!Found.IsNull()) return Found;
+		}
+		return FFormKey();
+	}
+}
+
+void ACEPlayerController::additem(const FString& Item, int32 Count)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	const FFormKey Form = Data ? FindItem(*Data, Item) : FFormKey();
+	if (Form.IsNull()) { UE_LOG(LogCommonwealth, Warning, TEXT("additem: no item %s"), *Item); return; }
+	ServerAddItem(FCEFormRef(Form), Count);
+}
+
+void ACEPlayerController::ServerAddItem_Implementation(FCEFormRef Item, int32 Count)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (!Body) return;
+	if (Count >= 0) Body->AddItem(Item.ToKey(), FMath::Min(Count, 100000));
+	else Body->RemoveItem(Item.ToKey(), -Count);
+}
+
+void ACEPlayerController::removeitem(const FString& Item, int32 Count)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	const FFormKey Form = Data ? FindItem(*Data, Item) : FFormKey();
+	if (!Form.IsNull()) ServerAddItem(FCEFormRef(Form), -FMath::Max(Count, 1));
+}
+
+void ACEPlayerController::equipitem(const FString& Item)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	const FFormKey Form = Data ? FindItem(*Data, Item) : FFormKey();
+	if (Body && !Form.IsNull()) Body->ServerEquipItem(FCEFormRef(Form), true);
+}
+
+void ACEPlayerController::unequipitem(const FString& Item)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	const FFormKey Form = Data ? FindItem(*Data, Item) : FFormKey();
+	if (Body && !Form.IsNull()) Body->ServerEquipItem(FCEFormRef(Form), false);
+}
+
+void ACEPlayerController::inv()
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	if (!Body || !Data) return;
+	for (const FCEInventoryItem& Item : Body->GetInventory())
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("inv: %s x%d %s%s"), *Data->GetDisplayName(Item.Item.ToKey()), Item.Count, *Item.Item.ToKey().ToString(),
+			Body->IsEquipped(Item.Item.ToKey()) ? TEXT(" (equipped)") : TEXT(""));
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("inv: %d entries; weapon %s %s"), Body->GetInventory().Num(), *Body->GetEquippedWeapon().ToString(),
+		Body->IsWeaponDrawn() ? TEXT("drawn") : TEXT("holstered"));
+}
+
+void ACEPlayerController::drawweapon(int32 bDrawn)
+{
+	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->ServerSetWeaponDrawn(bDrawn != 0);
 }
 
 void ACEPlayerController::headpart(int32 Type, const FString& Part)
@@ -761,6 +856,36 @@ void ACEPlayerController::Tick(float DeltaSeconds)
 	{
 		Walker->AddMovementInput(FRotator(0.0, GetControlRotation().Yaw + AutoWalkDirection, 0.0).Vector());
 	}
+	if (IsLocalController() && !HasAuthority())
+	{
+		// -CEClientRun="seconds:command|...": console commands a joined client runs (seconds after it got its body),
+		// for multiplayer tests (-CERun runs on the server).
+		static TArray<TPair<double, FString>> ClientScript;
+		static bool bClientScriptParsed = false;
+		if (!bClientScriptParsed)
+		{
+			bClientScriptParsed = true;
+			FString Text;
+			if (FParse::Value(FCommandLine::Get(), TEXT("CEClientRun="), Text, false))
+			{
+				TArray<FString> Steps;
+				Text.ParseIntoArray(Steps, TEXT("|"));
+				for (const FString& Step : Steps)
+				{
+					FString At, Command;
+					if (Step.Split(TEXT(":"), &At, &Command)) ClientScript.Emplace(FCString::Atod(*At), Command);
+				}
+			}
+		}
+		if (GetPawn() && ClientScriptStart < 0.0) ClientScriptStart = GetWorld()->GetTimeSeconds();
+		while (ClientScript.Num() && ClientScriptStart >= 0.0 && GetWorld()->GetTimeSeconds() - ClientScriptStart >= ClientScript[0].Key)
+		{
+			const FString Command = ClientScript[0].Value;
+			ClientScript.RemoveAt(0);
+			UE_LOG(LogCommonwealth, Log, TEXT("Client script: %s"), *Command);
+			ConsoleCommand(Command);
+		}
+	}
 	if (IsLocalController())
 	{
 		if (!LoadingScreen)
@@ -1021,4 +1146,11 @@ void ACEPlayerController::inspect()
 	{
 		GEngine->AddOnScreenDebugMessage(-1, 15.f, FColor::Yellow, Text);
 	}
+}
+
+void ACEPlayerController::TogglePipBoy()
+{
+	if (!FrontEnd) return;
+	if (FrontEnd->GetScreen() == FCEFrontEnd::EScreen::PipBoy) FrontEnd->Hide();
+	else if (FrontEnd->GetScreen() == FCEFrontEnd::EScreen::None && Cast<ACECharacter>(GetPawn())) FrontEnd->Show(FCEFrontEnd::EScreen::PipBoy);
 }

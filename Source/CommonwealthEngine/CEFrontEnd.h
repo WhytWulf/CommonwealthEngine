@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "CEWorld/CECharGen.h"
+#include "CEData/ItemRecords.h"
 
 class SWidget;
 class SVerticalBox;
@@ -19,7 +20,7 @@ class UGameViewportClient;
 class FCEFrontEnd
 {
 public:
-	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings };
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
 	~FCEFrontEnd();
@@ -43,6 +44,11 @@ private:
 	TSharedRef<SWidget> BuildCharGen();
 	TSharedRef<SWidget> BuildMultiplayer();
 	TSharedRef<SWidget> BuildSettings();
+	/** The Pip-Boy (CEPipBoy.cpp): STAT, INV (by category: equip, unequip, drop), DATA / MAP / RADIO to come. */
+	TSharedRef<SWidget> BuildPipBoy();
+	void RefreshPipBoy();
+	/** An item's record, decoded once. */
+	const FItemRecordInfo* ItemInfo(const FFormKey& Item);
 
 	/** Rebuilds the character creation rows (after the race or sex changed what's offered). */
 	void RefreshCharGenRows();
@@ -62,6 +68,16 @@ private:
 	EScreen Screen = EScreen::None;
 	/** Where the settings and multiplayer screens go back to. */
 	EScreen BackTo = EScreen::MainMenu;
+
+	// Pip-Boy.
+	enum class EPipTab : uint8 { Stat, Inv, Data, Map, Radio };
+	EPipTab PipTab = EPipTab::Inv;
+	/** INV's category (EItemKind, with notes, keys and books shown under Misc). */
+	EItemKind PipCategory = EItemKind::Weapon;
+	FFormKey PipSelected;
+	TSharedPtr<SVerticalBox> PipBody;
+	int32 PipRevision = -1;
+	TMap<FFormKey, FItemRecordInfo> ItemInfos;
 
 	// Character creation.
 	TSharedPtr<SVerticalBox> Rows;

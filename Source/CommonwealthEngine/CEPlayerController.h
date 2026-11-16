@@ -170,6 +170,27 @@ public:
 	/** Applies a LooksMenu preset by name (part of it will do; "_" for spaces). */
 	UFUNCTION(Exec)
 	void looksmenupreset(const FString& Name);
+	/**
+	 * Inventory commands, as the game's: an item by editor ID ("Stimpak", "10mm") or "Plugin.esp|hexid". additem and
+	 * removeitem change what the player carries (server); equipitem / unequipitem equip a carried item; inv lists it.
+	 */
+	UFUNCTION(Exec)
+	void additem(const FString& Item, int32 Count = 1);
+	UFUNCTION(Exec)
+	void removeitem(const FString& Item, int32 Count = 1);
+	UFUNCTION(Exec)
+	void equipitem(const FString& Item);
+	UFUNCTION(Exec)
+	void unequipitem(const FString& Item);
+	UFUNCTION(Exec)
+	void inv();
+	/** Draws (1) or holsters (0) the weapon, as R does. */
+	UFUNCTION(Exec)
+	void drawweapon(int32 bDrawn = 1);
+	UFUNCTION(Server, Reliable)
+	void ServerAddItem(FCEFormRef Item, int32 Count);
+	/** The Pip-Boy (Tab): opens or closes it. */
+	void TogglePipBoy();
 	/** Swaps the player's head part of a kind (HDPT type: 2 eyes, 3 hair...) for Part ("Plugin.esp|id"), or "none". */
 	UFUNCTION(Exec)
 	void headpart(int32 Type, const FString& Part);
@@ -192,6 +213,8 @@ public:
 
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
+	/** When this client's -CEClientRun script started (its pawn arrived); -1 before. */
+	double ClientScriptStart = -1.0;
 
 private:
 	void TickNetTest();
