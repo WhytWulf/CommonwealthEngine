@@ -273,6 +273,31 @@ FCellLighting CEData::ResolveLighting(const FCellLighting& Cell, const FCellLigh
 	return Out;
 }
 
+namespace
+{
+	FRWLock StartDisabledLock;
+	TSet<FFormKey> StartDisabled;
+}
+
+void CEData::SetStartDisabled(const TArray<FFormKey>& References)
+{
+	FWriteScopeLock Lock(StartDisabledLock);
+	StartDisabled = TSet<FFormKey>(References);
+}
+
+bool CEData::IsStartDisabled(const FFormKey& Reference)
+{
+	FReadScopeLock Lock(StartDisabledLock);
+	return StartDisabled.Contains(Reference);
+}
+
+FFormKey CEData::ParseFormKey(const FString& Text)
+{
+	FString Plugin, Id;
+	if (!Text.TrimStartAndEnd().Split(TEXT(":"), &Plugin, &Id, ESearchCase::IgnoreCase, ESearchDir::FromEnd) || Plugin.IsEmpty() || Id.IsEmpty()) return FFormKey();
+	return FFormKey(FName(*Plugin), uint32(FCString::Strtoui64(*Id, nullptr, 16)));
+}
+
 bool CEData::IsReferenceInitiallyEnabled(const FFormDatabase& Database, const FFormKey& Reference, TMap<FFormKey, bool>* Cache)
 {
 	static const FFormKey Player(FName(TEXT("Fallout4.esm")), 0x14);
@@ -285,6 +310,7 @@ bool CEData::IsReferenceInitiallyEnabled(const FFormDatabase& Database, const FF
 	for (int32 Depth = 0; ; ++Depth)
 	{
 		if (At == Player) { bResult = true; break; }
+		if (IsStartDisabled(At)) { Known.Add(At, false); bResult = false; break; }
 		if (const bool* Found = Known.Find(At)) { bResult = *Found; break; }
 		FRecordData Record;
 		FString Error;
@@ -357,6 +383,17 @@ bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 			Out.LinkedRooms.Add(R.ResolveFormId(Raw));
 		}
 	}
+	// XAPR: (parent form ID, delay) pairs.
+	{
+		const TConstArrayView<uint8> Parents = R.Get(MakeTag("XAPR"));
+		for (int32 At = 0; At + 8 <= Parents.Num(); At += 8)
+		{
+			uint32 Raw = 0;
+			FMemory::Memcpy(&Raw, Parents.GetData() + At, 4);
+			const FFormKey Parent = R.ResolveFormId(Raw);
+			if (!Parent.IsNull()) Out.ActivateParents.Add(Parent);
+		}
+	}
 	Out.bOpenByDefault = R.Has(MakeTag("ONAM"));
 	// XBSD: slack, thickness, half extents (3 floats), detached end (byte).
 	if (R.Has(MakeTag("XBSD")))
@@ -417,6 +454,10 @@ bool CEData::DecodeBaseObject(const FRecordData& R, FBaseObject& Out)
 	if (R.Type == MakeTag("ACTI"))
 	{
 		Out.WaterType = R.GetFormKey(MakeTag("WNAM"));
+	}
+	if (R.Type == MakeTag("DOOR"))
+	{
+		R.Read(MakeTag("FNAM"), 0, Out.DoorFlags);
 	}
 	if (R.Type == MakeTag("BNDS"))
 	{
@@ -604,6 +645,7 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			Door.bHasTeleport = Ref.bHasTeleport;
 			Door.TeleportDoor = Ref.TeleportDoor;
 			Door.TeleportPlacement = Ref.TeleportPlacement;
+			Door.bAutomatic = (Base->DoorFlags & 0x02) != 0;
 		}
 		if (Base->bIsSpline)
 		{
@@ -652,7 +694,7 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 		}
 		if (IsMarker(*Base))
 		{
-			Out.Markers.Add({ Ref.Form, Base->Form, Base->EditorId, Ref.Placement, Base->Type });
+			Out.Markers.Add({ Ref.Form, Base->Form, Base->EditorId, Ref.Placement, Base->Type, Ref.PrimitiveExtents, Ref.PrimitiveType });
 			if (Base->Form.Plugin == Fallout4 && Base->Form.LocalId == RoomMarkerId && Ref.PrimitiveType == 1)
 			{
 				Out.Rooms.Add({ Ref.Form, Ref.Placement, Ref.PrimitiveExtents });

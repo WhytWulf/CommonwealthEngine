@@ -11,6 +11,8 @@
 #include "CEData/RecordData.h"
 #include "CEData/PluginHeader.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "Components/SphereComponent.h"
+#include "Components/BoxComponent.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/LandRecords.h"
 #include "Engine/ExponentialHeightFog.h"
@@ -113,6 +115,7 @@ namespace
 		return false;
 	}
 	TAutoConsoleVariable<bool> CVarFreeBodies(TEXT("ce.Physics.Clutter"), true, TEXT("Items and movable statics with a free Havok body (clutter, weapons, debris) are simulated, asleep until disturbed."));
+	TAutoConsoleVariable<bool> CVarCollisionMarkers(TEXT("ce.Collision.Markers"), true, TEXT("Build the game's collision markers (invisible walls and floors)."));
 	TAutoConsoleVariable<bool> CVarLogPhysics(TEXT("ce.Physics.Log"), false, TEXT("Log each physics joint as cells load."));
 	TAutoConsoleVariable<int32> CVarLighting(TEXT("ce.Lighting"), 0,
 		TEXT("0 = game-style lighting (cell ambient, no dynamic GI, screen-space AO); 1 = Lumen global illumination (hardware-traced GI, software-traced reflections; several times the GPU cost). Applies on cell load."));
@@ -506,6 +509,7 @@ void ACECellActor::BeginLoadExteriorCell(const FFormKey& Cell, const FExteriorOp
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = Subsystem ? Subsystem->GetGameData(Error) : nullptr;
 	LoadedCell = Cell;
+	PersistentReferences = Options.PersistentReferences;
 	if (!Data)
 	{
 		TSharedRef<FCECellPrep> Failed = MakeShared<FCECellPrep>();
@@ -1015,6 +1019,30 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		}), 8.f, false);
 	}
 	FreeComponents.Reset();
+	// Objects the opening leaves posed differently from their default (DefaultGame.ini [CommonwealthEngine.WorldStart]).
+	{
+		TArray<FString> Starts;
+		GConfig->GetArray(TEXT("CommonwealthEngine.WorldStart"), TEXT("StartAnimation"), Starts, GGameIni);
+		for (const FString& Entry : Starts)
+		{
+			FString Reference, Sequence;
+			if (!Entry.Split(TEXT("="), &Reference, &Sequence)) continue;
+			for (FAnimatedInstance& Instance : Animated)
+			{
+				if (Instance.Reference.ToString().Equals(Reference, ESearchCase::IgnoreCase))
+				{
+					const FNifSequence* Found = Instance.Model->FindSequence(Sequence);
+					if (!Found) { UE_LOG(LogCEWorld, Warning, TEXT("World start: %s has no animation %s"), *Reference, *Sequence); break; }
+					Instance.Pose = Found;
+					Instance.Time = Found->StopTime;
+					Instance.bPlaying = false;
+					Instance.bScripted = true;
+					PoseAnimated(Instance);
+					UE_LOG(LogCEWorld, Log, TEXT("World start: %s posed as at the end of %s"), *Reference, *Sequence);
+				}
+			}
+		}
+	}
 	for (FAnimatedInstance& Instance : Animated)
 	{
 		if (Instance.Skin) Instance.Skin->RegisterComponent();
@@ -1033,6 +1061,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		Target.bHasTeleport = Door.bHasTeleport;
 		Target.TeleportDoor = Door.TeleportDoor;
 		Target.TeleportPlacement = Door.TeleportPlacement;
+		Target.bAutomatic = Door.bAutomatic && Door.bHasTeleport;
 		const FTransform World = CEWorld::ToUnrealTransform(Door.Placement);
 		FBox Local(ForceInit);
 		if (UStaticMesh* Mesh = Door.MeshPath.IsEmpty() ? nullptr : Cache->FindMesh(Door.MeshPath))
@@ -1071,7 +1100,63 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Local = FBox(FVector(-64 * U, -64 * U, 0), FVector(64 * U, 64 * U, 192 * U));
 		}
 		Target.Box = Local.TransformBy(World);
+		if (Target.bAutomatic && Local.IsValid)
+		{
+			// Walk (or ride) into it and through you go.
+			UBoxComponent* Volume = NewObject<UBoxComponent>(this);
+			Volume->SetBoxExtent(Local.GetExtent(), false);
+			Volume->SetMobility(EComponentMobility::Static);
+			Volume->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+			Volume->SetCollisionObjectType(ECC_WorldStatic);
+			Volume->SetCollisionResponseToAllChannels(ECR_Ignore);
+			Volume->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
+			Volume->SetGenerateOverlapEvents(true);
+			Volume->SetHiddenInGame(true);
+			Volume->SetupAttachment(RootComponent);
+			Volume->SetWorldTransform(FTransform(Local.GetCenter()) * World);
+			Volume->OnComponentBeginOverlap.AddDynamic(this, &ACECellActor::OnAutoDoorOverlap);
+			Volume->RegisterComponent();
+			AutoDoorVolumes.Add(Volume, Doors.Num() - 1);
+		}
 	}
+
+	// Collision markers: the game's invisible walls and floors (the lid over Vault 111's lift shaft, ledges you
+	// mustn't step off). Boxes and spheres that stop characters and loose objects, not the camera.
+	int32 NumCollisionMarkers = 0;
+	for (const FCellRenderList::FMarker& Marker : List.Markers)
+	{
+		if (!Marker.BaseEditorId.Equals(TEXT("CollisionMarker"), ESearchCase::IgnoreCase) || (Marker.PrimitiveType != 1 && Marker.PrimitiveType != 2)
+			|| Marker.PrimitiveExtents.GetMin() <= 0.f || !CVarCollisionMarkers.GetValueOnGameThread())
+		{
+			continue;
+		}
+		FTransform World = CEWorld::ToUnrealTransform(Marker.Placement);
+		if (World.ContainsNaN()) continue;
+		const FVector Extents = FVector(Marker.PrimitiveExtents) * CEWorld::UnitsToCm;
+		UShapeComponent* Shape = nullptr;
+		if (Marker.PrimitiveType == 1)
+		{
+			UBoxComponent* Box = NewObject<UBoxComponent>(this);
+			Box->SetBoxExtent(Extents, false);
+			Shape = Box;
+		}
+		else
+		{
+			USphereComponent* Sphere = NewObject<USphereComponent>(this);
+			Sphere->SetSphereRadius(Extents.X, false);
+			Shape = Sphere;
+		}
+		Shape->SetMobility(EComponentMobility::Static);
+		Shape->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		Shape->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+		Shape->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+		Shape->SetHiddenInGame(true);
+		Shape->SetupAttachment(RootComponent);
+		Shape->SetWorldTransform(World);
+		Shape->RegisterComponent();
+		++NumCollisionMarkers;
+	}
+	if (NumCollisionMarkers > 0) UE_LOG(LogCEWorld, Log, TEXT("Collision markers: %d"), NumCollisionMarkers);
 
 	for (const FCellRenderList::FMarker& Marker : List.Markers)
 	{
@@ -1814,6 +1899,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 
 	// A moving part that was hit directly.
 	int32 AnimatedHit = INDEX_NONE;
+	FFormKey ScriptedPartHit;
 	if (bHit)
 	{
 		for (int32 i = 0; i < Animated.Num(); ++i)
@@ -1824,9 +1910,11 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 				break;
 			}
 		}
-		// Objects whose animations only scripts play (no Open sequence: walkways, machinery) aren't opened by E.
+		// Objects whose animations only scripts play (no Open sequence: walkways, machinery, buttons) aren't opened by
+		// E, but are still what was activated (their scripts hear about it).
 		if (AnimatedHit != INDEX_NONE && !Animated[AnimatedHit].Model->FindSequence(TEXT("Open")))
 		{
+			ScriptedPartHit = Animated[AnimatedHit].Reference;
 			AnimatedHit = INDEX_NONE;
 		}
 	}
@@ -1928,11 +2016,22 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 	if (Index == INDEX_NONE || (Scripts && Scripts->IsActivationBlocked(Animated[Index].Reference)))
 	{
 		// Nothing moves: a scripted object that was hit (button, switch, terminal...) still counts as activated.
-		const FFormKey Hit_ = Index != INDEX_NONE ? Animated[Index].Reference : bHit ? ReferenceAt(Hit) : FFormKey();
+		const FFormKey Hit_ = Index != INDEX_NONE ? Animated[Index].Reference : !ScriptedPartHit.IsNull() ? ScriptedPartHit : bHit ? ReferenceAt(Hit) : FFormKey();
 		if (!Hit_.IsNull() && Scripts && Scripts->HasScripts(Hit_))
 		{
 			Result.Reference = Hit_;
 			Result.Description = FString::Printf(TEXT("scripted %s"), *Hit_.ToString());
+		}
+		else if (const FFormKey Near = Scripts ? NearestScriptedActivator(Start, Direction, Limit, *Scripts) : FFormKey(); !Near.IsNull())
+		{
+			// A button or switch half sunk into what the ray hit (Vault 111's lift button sits inside its control pod).
+			Result.Reference = Near;
+			Result.Description = FString::Printf(TEXT("scripted %s (behind what was hit)"), *Near.ToString());
+		}
+		else if (bHit)
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Activate: ray hit %s (%s, reference %s, scripts %d) at %.0f cm; nothing to use"), *GetNameSafe(Hit.GetComponent()),
+				*GetNameSafe(Hit.GetActor()), *Hit_.ToString(), Scripts && !Hit_.IsNull() ? int32(Scripts->HasScripts(Hit_)) : -1, Hit.Distance);
 		}
 		return Result;
 	}
@@ -1943,6 +2042,44 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 	Result.bNowOpen = Instance.bOpen;
 	Result.Description = FString::Printf(TEXT("%s %s"), Instance.bOpen ? TEXT("opening") : TEXT("closing"), *Instance.Reference.ToString());
 	return Result;
+}
+
+FFormKey ACECellActor::NearestScriptedActivator(const FVector& Start, const FVector& Direction, double Limit, const UCEScriptSubsystem& Scripts) const
+{
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr;
+	FFormKey Best;
+	double BestDistance = Limit;
+	auto Consider = [&](const FFormKey& Reference, const FBox& Box)
+	{
+		double Distance = 0.0;
+		if (Box.IsValid && RayEntersBox(Box, Start, Direction, BestDistance, Distance) && Distance <= BestDistance)
+		{
+			BestDistance = Distance;
+			Best = Reference;
+		}
+	};
+	for (const FCellRenderList::FItem& Item : PlacedItems)
+	{
+		if (Item.BaseType != CEData::MakeTag("ACTI") || Item.bHasLocal || Item.MeshPath.IsEmpty() || !Cache) continue;
+		if (!Scripts.HasScripts(Item.Reference) || Scripts.IsDisabled(Item.Reference)) continue;
+		if (FVector::DistSquared(CEWorld::ToUnrealPosition(Item.Placement.Position), Start) > FMath::Square(Limit + 500.0)) continue;
+		if (UStaticMesh* Mesh = Cache->FindMesh(Item.MeshPath))
+		{
+			Consider(Item.Reference, Mesh->GetBounds().GetBox().TransformBy(CEWorld::ToUnrealTransform(Item.Placement)));
+		}
+	}
+	for (const FAnimatedInstance& Instance : Animated)
+	{
+		if (!Scripts.HasScripts(Instance.Reference) || Scripts.IsDisabled(Instance.Reference)) continue;
+		FBox Box(ForceInit);
+		for (const UStaticMeshComponent* Part : Instance.Parts)
+		{
+			if (Part) Box += Part->Bounds.GetBox();
+		}
+		Consider(Instance.Reference, Box);
+	}
+	return Best;
 }
 
 bool ACECellActor::SetDoorOpen(const FFormKey& Reference, bool bOpen, bool bAnimate)
@@ -2428,4 +2565,73 @@ TArray<FString> ACECellActor::FindWalkThrough(const FVector& Near, double Radius
 			Size.X, Size.Y, Size.Z, bFree ? TEXT(", loose body") : TEXT(""), *Note, *Shape, *Comp));
 	}
 	return Out;
+}
+
+void ACECellActor::AddTriggerVolume(const FFormKey& Reference, const FPlacement& Placement, const FVector3f& Extents)
+{
+	const FTransform World = CEWorld::ToUnrealTransform(Placement);
+	if (World.ContainsNaN() || Extents.GetMin() <= 0.f) return;
+	UBoxComponent* Box = NewObject<UBoxComponent>(this);
+	Box->SetBoxExtent(FVector(Extents) * CEWorld::UnitsToCm, false);
+	Box->SetMobility(EComponentMobility::Static);
+	Box->SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
+	Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	Box->SetCollisionObjectType(ECC_WorldStatic);
+	Box->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Box->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
+	Box->SetGenerateOverlapEvents(true);
+	Box->SetHiddenInGame(true);
+	Box->SetupAttachment(RootComponent);
+	Box->SetWorldTransform(World);
+	Box->OnComponentBeginOverlap.AddDynamic(this, &ACECellActor::OnTriggerBeginOverlap);
+	Box->OnComponentEndOverlap.AddDynamic(this, &ACECellActor::OnTriggerEndOverlap);
+	Box->RegisterComponent();
+	TriggerReferences.Add(Box, Reference);
+}
+
+namespace
+{
+	/** The reference a character stands for in scripts: the player's for a player-controlled one (others: none yet). */
+	FFormKey TriggerActorReference(const AActor* Other)
+	{
+		const APawn* Pawn = Cast<APawn>(Other);
+		return Pawn && Pawn->IsPlayerControlled() ? UCEScriptSubsystem::PlayerReference() : FFormKey();
+	}
+}
+
+void ACECellActor::OnTriggerBeginOverlap(UPrimitiveComponent* Component, AActor* Other, UPrimitiveComponent*, int32, bool, const FHitResult&)
+{
+	const FFormKey* Reference = TriggerReferences.Find(Component);
+	const FFormKey Actor = TriggerActorReference(Other);
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (Reference && !Actor.IsNull() && Scripts && HasAuthority()) Scripts->OnTriggerEnter(*Reference, Actor);
+}
+
+void ACECellActor::OnTriggerEndOverlap(UPrimitiveComponent* Component, AActor* Other, UPrimitiveComponent*, int32)
+{
+	const FFormKey* Reference = TriggerReferences.Find(Component);
+	const FFormKey Actor = TriggerActorReference(Other);
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (Reference && !Actor.IsNull() && Scripts && HasAuthority()) Scripts->OnTriggerLeave(*Reference, Actor);
+}
+
+bool ACECellActor::GetDoorTeleport(const FFormKey& Door, FFormKey& OutTeleportDoor, FPlacement& OutArrival) const
+{
+	const FDoorTarget* Target = Doors.FindByPredicate([&](const FDoorTarget& T) { return T.Reference == Door; });
+	if (!Target || !Target->bHasTeleport) return false;
+	OutTeleportDoor = Target->TeleportDoor;
+	OutArrival = Target->TeleportPlacement;
+	return true;
+}
+
+void ACECellActor::OnAutoDoorOverlap(UPrimitiveComponent* Component, AActor* Other, UPrimitiveComponent*, int32, bool, const FHitResult&)
+{
+	const int32* Index = AutoDoorVolumes.Find(Component);
+	const APawn* Pawn = Cast<APawn>(Other);
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Index || !Doors.IsValidIndex(*Index) || !Pawn || !Pawn->IsPlayerControlled() || !Scripts || !Scripts->TravelThrough || !HasAuthority()) return;
+	const FDoorTarget& Door = Doors[*Index];
+	if (Scripts->IsDisabled(Door.Reference)) return;
+	UE_LOG(LogCEWorld, Log, TEXT("Automatic load door %s: through to %s"), *Door.Reference.ToString(), *Door.TeleportDoor.ToString());
+	Scripts->TravelThrough(Door.Reference, Door.TeleportDoor, Door.TeleportPlacement);
 }

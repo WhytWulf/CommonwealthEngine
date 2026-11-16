@@ -1294,9 +1294,24 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 				}
 				bStaticShape &= StaticShape.Convexes.Num() > 0;
 			}
+			// A moving part's keyframed Havok (a lift's floor, a hatch's leaves): moved by the animation, not simulated,
+			// but solid wherever the animation puts it.
+			FHavokBody KeyframedShape;
+			if (!PhysicsBody && G.Part != INDEX_NONE && CVarCollision.GetValueOnGameThread())
+			{
+				for (const FHavokBody& B : M.Nif.Physics.Bodies)
+				{
+					if (!B.bDynamic && B.Part == G.Part && B.bShapeComplete && !FNifMesh::IsLayerPassable(B.Layer)) KeyframedShape.Convexes.Append(B.Convexes);
+				}
+			}
 			if (PhysicsBody)
 			{
 				BuildBodyCollision(*Mesh, *PhysicsBody);
+			}
+			else if (KeyframedShape.Convexes.Num() > 0)
+			{
+				BuildBodyCollision(*Mesh, KeyframedShape);
+				if (CVarLogCollision.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Collision %s part %d: keyframed Havok (%d pieces)"), *M.Path, G.Part, KeyframedShape.Convexes.Num());
 			}
 			else if (bStaticShape)
 			{

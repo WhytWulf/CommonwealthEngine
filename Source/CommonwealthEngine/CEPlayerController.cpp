@@ -11,6 +11,7 @@
 #include "CEWorld/CEExteriorActor.h"
 #include "CEWorld/CECharGen.h"
 #include "CEWorld/CEGameData.h"
+#include "CEData/RenderRecords.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "EngineUtils.h"
 #include "Engine/GameViewportClient.h"
@@ -1118,6 +1119,27 @@ void ACEPlayerController::ServerPlayAnimation_Implementation(const FString& Anim
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("%s"), *Text);
 	ClientShowMessage(Text);
+}
+
+void ACEPlayerController::activateref(const FString& Reference)
+{
+	const FFormKey Key = CEData::ParseFormKey(Reference);
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (Key.IsNull() || !Scripts) { UE_LOG(LogTemp, Warning, TEXT("activateref: bad reference %s"), *Reference); return; }
+	UE_LOG(LogTemp, Log, TEXT("activateref: %s"), *Key.ToString());
+	Scripts->OnActivated(Key, UCEScriptSubsystem::PlayerReference());
+}
+
+void ACEPlayerController::setpos(float X, float Y, float Z, float Yaw, float Pitch)
+{
+	APawn* Me = GetPawn();
+	if (!Me) return;
+	const ACharacter* Body = Cast<ACharacter>(Me);
+	const double HalfHeight = Body && Body->GetCapsuleComponent() ? Body->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 0.0;
+	const FVector At = CEWorld::ToUnrealPosition(FVector3f(X, Y, Z)) + FVector(0, 0, HalfHeight + 2.0);
+	Me->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
+	if (Yaw > -999.f) SetControlRotation(FRotator(Pitch, Yaw, 0));
+	UE_LOG(LogTemp, Log, TEXT("setpos: %s"), *At.ToString());
 }
 
 void ACEPlayerController::probecollision(float Radius)

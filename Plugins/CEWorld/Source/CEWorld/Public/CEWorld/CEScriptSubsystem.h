@@ -36,8 +36,14 @@ public:
 	bool HasScripts(const FFormKey& Reference) const;
 	/** BlockActivation: the reference's default activation (doors opening, travel) is skipped; OnActivate still runs. */
 	bool IsActivationBlocked(const FFormKey& Reference) const { return Blocked.Contains(Reference); }
+	/** Disabled by a script (or from the start). */
+	bool IsDisabled(const FFormKey& Reference) const { return Disabled.Contains(Reference); }
 	/** Activated by someone (the player's reference): sends OnActivate(akActionRef). */
 	void OnActivated(const FFormKey& Reference, const FFormKey& ActivatedBy);
+
+	/** A character walked into / out of a trigger volume: sends OnTriggerEnter / OnTriggerLeave(akActionRef). */
+	void OnTriggerEnter(const FFormKey& Trigger, const FFormKey& Actor);
+	void OnTriggerLeave(const FFormKey& Trigger, const FFormKey& Actor);
 
 	/** A reference's animation passed a text key / finished a sequence (from the cell's animated objects). */
 	void OnAnimationEvent(const FFormKey& Reference, const FString& Event);
@@ -54,6 +60,8 @@ public:
 	TFunction<bool(const FFormKey& Reference, struct FCEAppearance& Out)> ReadAppearance;
 	TFunction<bool(const FFormKey& Reference, const struct FCEAppearance& Appearance)> WriteAppearance;
 	TFunction<FFormKey(const FFormKey& Reference)> ActorBaseOf;
+	/** Set by the game module: takes the players through a load door (to TeleportDoor's cell, at Arrival). */
+	TFunction<void(const FFormKey& Door, const FFormKey& TeleportDoor, const struct FPlacement& Arrival)> TravelThrough;
 
 	/**
 	 * The console's "cgf": calls the global function Class.Function with arguments from text, typed by the function's
@@ -88,6 +96,9 @@ private:
 	TSet<FFormKey> Bound;
 	TMap<TObjectKey<ACECellActor>, TArray<FFormKey>> CellScripted;
 	TSet<FFormKey> Blocked;
+	/** Activate parents (XAPR) the other way round: parent -> references it activates too. */
+	TMap<FFormKey, TArray<FFormKey>> ActivateChildren;
+	int32 ActivationDepth = 0;
 	TSet<FFormKey> Disabled;
 	/** RegisterForAnimationEvent: (source, event in lower case) -> scripts to send OnAnimationEvent to. */
 	TMap<TPair<FFormKey, FString>, TArray<TWeakPtr<CEScript::FScriptInstance>>> AnimationListeners;

@@ -785,7 +785,26 @@ namespace
 				Body.Part = Part ? *Part : INDEX_NONE;
 				const TPair<uint32, int32>* Target = BodyTargets.FindByPredicate([BodyIndex](const TPair<uint32, int32>& P) { return int32(P.Key) == BodyIndex; });
 				FNifTransform T; // a part's frame is its node's
-				if (!Part)
+				// A body on a node inside a moving part (a lift's floor under its platform bone): in that part, placed by
+				// the node's offset from the part's node.
+				int32 AncestorPart = INDEX_NONE, AncestorNode = INDEX_NONE;
+				if (!Part && Target && NodeWorld.IsValidIndex(Target->Value) && NodeWorld[Target->Value].IsSet())
+				{
+					int32 Node = Target->Value;
+					for (int32 Depth = 0; Node != INDEX_NONE && Depth < 256; ++Depth)
+					{
+						const FString* Name = NodeNames.Find(Node);
+						if (const int32* Found = Name ? PartByName.Find(*Name) : nullptr) { AncestorPart = *Found; AncestorNode = Node; break; }
+						const int32* Parent = NodeParent.Find(Node);
+						Node = Parent ? *Parent : INDEX_NONE;
+					}
+				}
+				if (AncestorPart != INDEX_NONE && NodeWorld.IsValidIndex(AncestorNode) && NodeWorld[AncestorNode].IsSet())
+				{
+					Body.Part = AncestorPart;
+					T = ToTransform(Inverse(*NodeWorld[AncestorNode]).Compose(*NodeWorld[Target->Value]));
+				}
+				else if (!Part)
 				{
 					if (Target && NodeWorld.IsValidIndex(Target->Value) && NodeWorld[Target->Value].IsSet())
 					{

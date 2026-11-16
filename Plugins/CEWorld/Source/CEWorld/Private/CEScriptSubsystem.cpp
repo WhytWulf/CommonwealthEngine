@@ -7,6 +7,7 @@
 #include "CEData/DataVfs.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/RecordData.h"
+#include "CEData/RenderRecords.h"
 #include "CEData/ScriptData.h"
 #include "CEScript/ScriptVM.h"
 #include "EngineUtils.h"
@@ -206,17 +207,38 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 	const double Start = FPlatformTime::Seconds();
 	TArray<FFormKey>& Scripted = CellScripted.FindOrAdd(Cell);
 	Scripted.Reset();
-	for (const FFormKey& Ref : Data->GetDatabase().GetCellReferences(Cell->GetCell()))
+	int32 NumTriggers = 0;
+	TArray<FFormKey> References(Data->GetDatabase().GetCellReferences(Cell->GetCell()));
+	References.Append(Cell->GetPersistentReferences());
+	for (const FFormKey& Ref : References)
 	{
 		BindReference(Ref);
+		if (CEData::IsStartDisabled(Ref)) Disabled.Add(Ref);
+		{
+			FRecordData Record;
+			FPlacedReference Placed;
+			if (Data->GetDatabase().Read(Ref, Record, Error) && CEData::DecodeReference(Record, Placed))
+			{
+				for (const FFormKey& Parent : Placed.ActivateParents) ActivateChildren.FindOrAdd(Parent).AddUnique(Ref);
+			}
+		}
 		if (const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Ref); Obj && (*Obj)->Scripts.Num())
 		{
 			Scripted.Add(Ref);
+			// A scripted box primitive is a trigger volume.
+			FRecordData Record;
+			FPlacedReference Placed;
+			if (Data->GetDatabase().Read(Ref, Record, Error) && CEData::DecodeReference(Record, Placed) && Placed.PrimitiveType == 1
+				&& !Placed.bDeleted && CEData::IsReferenceInitiallyEnabled(Data->GetDatabase(), Ref))
+			{
+				Cell->AddTriggerVolume(Ref, Placed.Placement, Placed.PrimitiveExtents);
+				++NumTriggers;
+			}
 			VM->SendEvent(Obj->ToSharedRef(), TEXT("OnLoad"));
 			VM->SendEvent(Obj->ToSharedRef(), TEXT("OnCellLoad"));
 		}
 	}
-	UE_LOG(LogCEWorld, Log, TEXT("Scripts: cell %s has %d scripted references (bound in %.1f ms)"), *Cell->GetCell().ToString(), Scripted.Num(),
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: cell %s has %d scripted references, %d trigger volumes (bound in %.1f ms)"), *Cell->GetCell().ToString(), Scripted.Num(), NumTriggers,
 		(FPlatformTime::Seconds() - Start) * 1000.0);
 }
 
@@ -239,10 +261,43 @@ bool UCEScriptSubsystem::HasScripts(const FFormKey& Reference) const
 void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& ActivatedBy)
 {
 	if (!EnsureVM()) return;
-	const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Reference);
+	if (const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Reference); Obj && (*Obj)->Scripts.Num() > 0)
+	{
+		const TSharedPtr<FScriptInstance> By = VM->InstanceAs(GetObject(ActivatedBy), TEXT("ObjectReference"));
+		VM->SendEvent(Obj->ToSharedRef(), TEXT("OnActivate"), { FScriptValue::MakeObject(By) });
+	}
+	// Activate parents: what this one works activates too (bounded: data can make loops).
+	if (const TArray<FFormKey>* Children = ActivateChildren.Find(Reference); Children && ActivationDepth < 8)
+	{
+		++ActivationDepth;
+		for (const FFormKey& Child : TArray<FFormKey>(*Children))
+		{
+			if (Disabled.Contains(Child)) continue;
+			UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s activates %s (activate parent)"), *Reference.ToString(), *Child.ToString());
+			if (!(Objects.Contains(Child) && HasScripts(Child) && IsActivationBlocked(Child))) DefaultActivate(Child);
+			OnActivated(Child, ActivatedBy);
+		}
+		--ActivationDepth;
+	}
+}
+
+void UCEScriptSubsystem::OnTriggerEnter(const FFormKey& Trigger, const FFormKey& Actor)
+{
+	if (!EnsureVM() || Disabled.Contains(Trigger)) return;
+	const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Trigger);
 	if (!Obj || (*Obj)->Scripts.IsEmpty()) return;
-	const TSharedPtr<FScriptInstance> By = VM->InstanceAs(GetObject(ActivatedBy), TEXT("ObjectReference"));
-	VM->SendEvent(Obj->ToSharedRef(), TEXT("OnActivate"), { FScriptValue::MakeObject(By) });
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s enters trigger %s"), *Actor.ToString(), *Trigger.ToString());
+	const TSharedPtr<FScriptInstance> By = VM->InstanceAs(GetObject(Actor), TEXT("ObjectReference"));
+	VM->SendEvent(Obj->ToSharedRef(), TEXT("OnTriggerEnter"), { FScriptValue::MakeObject(By) });
+}
+
+void UCEScriptSubsystem::OnTriggerLeave(const FFormKey& Trigger, const FFormKey& Actor)
+{
+	if (!VM || Disabled.Contains(Trigger)) return;
+	const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Trigger);
+	if (!Obj || (*Obj)->Scripts.IsEmpty()) return;
+	const TSharedPtr<FScriptInstance> By = VM->InstanceAs(GetObject(Actor), TEXT("ObjectReference"));
+	VM->SendEvent(Obj->ToSharedRef(), TEXT("OnTriggerLeave"), { FScriptValue::MakeObject(By) });
 }
 
 void UCEScriptSubsystem::OnAnimationEvent(const FFormKey& Reference, const FString& Event)
@@ -314,6 +369,13 @@ bool UCEScriptSubsystem::DefaultActivate(const FFormKey& Reference)
 {
 	ACECellActor* Cell = FindCellActor(Reference);
 	if (!Cell) return false;
+	FFormKey TeleportDoor;
+	FPlacement Arrival;
+	if (Cell->GetDoorTeleport(Reference, TeleportDoor, Arrival) && TravelThrough)
+	{
+		TravelThrough(Reference, TeleportDoor, Arrival);
+		return true;
+	}
 	const TOptional<bool> Open = Cell->IsDoorOpen(Reference);
 	return Cell->SetDoorOpen(Reference, !Open.Get(false), true);
 }
@@ -339,6 +401,45 @@ void UCEScriptSubsystem::RegisterGameNatives()
 	const FName Game(TEXT("Game")), Form(TEXT("Form")), Ref(TEXT("ObjectReference"));
 	auto Self = [this](const FNativeCall& C) { return FormOf(C.Self); };
 
+	// FadeOutGame(abFadingOut, abBlackFade, afSecsBeforeFade, afFadeDuration, abStayFaded): every player's view.
+	V.RegisterNative(Game, TEXT("FadeOutGame"), [this](FNativeCall& C)
+	{
+		const bool bOut = C.Args.Num() > 0 && C.Args[0].AsBool();
+		const float Delay = C.Args.Num() > 2 ? C.Args[2].AsFloat() : 0.f;
+		const float Duration = FMath::Max(0.01f, C.Args.Num() > 3 ? C.Args[3].AsFloat() : 1.f);
+		const bool bStay = C.Args.Num() > 4 && C.Args[4].AsBool();
+		auto Fade = [World = GetWorld(), bOut, Duration, bStay]()
+		{
+			if (!World) return;
+			for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+			{
+				APlayerCameraManager* Camera = It->IsValid() ? (*It)->PlayerCameraManager : nullptr;
+				if (!Camera) continue;
+				if (bOut) Camera->StartCameraFade(0.f, 1.f, Duration, FLinearColor::Black, false, true);
+				else Camera->StartCameraFade(1.f, 0.f, Duration, FLinearColor::Black, false, false);
+			}
+			if (bOut && !bStay)
+			{
+				FTimerHandle Back;
+				World->GetTimerManager().SetTimer(Back, FTimerDelegate::CreateWeakLambda(World, [World, Duration]()
+				{
+					for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+					{
+						if (APlayerCameraManager* Camera = It->IsValid() ? (*It)->PlayerCameraManager : nullptr) Camera->StartCameraFade(1.f, 0.f, Duration, FLinearColor::Black);
+					}
+				}), Duration, false);
+			}
+		};
+		if (Delay > 0.f && GetWorld())
+		{
+			FTimerHandle Wait;
+			GetWorld()->GetTimerManager().SetTimer(Wait, FTimerDelegate::CreateWeakLambda(this, Fade), Delay, false);
+		}
+		else
+		{
+			Fade();
+		}
+	});
 	V.RegisterNative(Game, TEXT("GetPlayer"), [this](FNativeCall& C) { C.Result = SV::MakeObject(VM->InstanceAs(GetObject(PlayerReference()), TEXT("Actor"))); });
 	V.RegisterNative(Form, TEXT("GetFormID"), [Self](FNativeCall& C) { C.Result = SV::MakeInt(int32(Self(C).LocalId)); /* Fallout4.esm forms (load index 0) match the game; other plugins need their load index */ });
 
@@ -459,9 +560,11 @@ void UCEScriptSubsystem::RegisterGameNatives()
 		C.Result = SV();
 		if (!ReadRef(Self(C), R)) return;
 		const FFormKey Keyword = C.Args.Num() ? FormOf(C.Args[0].Object) : FFormKey();
-		for (int32 i = 0; i < R.Count(ScTag("LNKR")); ++i)
+		// FO4 references keep them in XLKR (LNKR elsewhere).
+		const uint32 LinkTag = R.Count(ScTag("XLKR")) > 0 ? ScTag("XLKR") : ScTag("LNKR");
+		for (int32 i = 0; i < R.Count(LinkTag); ++i)
 		{
-			const TConstArrayView<uint8> B = R.Get(ScTag("LNKR"), i);
+			const TConstArrayView<uint8> B = R.Get(LinkTag, i);
 			if (B.Num() < 8) continue;
 			uint32 K = 0, Target = 0;
 			FMemory::Memcpy(&K, B.GetData(), 4);

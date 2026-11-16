@@ -89,6 +89,13 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			}
 			return nullptr;
 		};
+		Scripts->TravelThrough = [this](const FFormKey& Door, const FFormKey& TeleportDoor, const FPlacement& Arrival)
+		{
+			if (PendingTravel.IsSet()) return;
+			UE_LOG(LogCommonwealth, Log, TEXT("Travel through %s to %s"), *Door.ToString(), *TeleportDoor.ToString());
+			PendingTravel = FPendingTravel{ TeleportDoor, Arrival };
+			GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->SetBusy(TEXT("Travelling"));
+		};
 		Scripts->ReadAppearance = [Find](const FFormKey& Reference, FCEAppearance& Out)
 		{
 			ACECharacter* Body = Find(Reference);
@@ -201,6 +208,11 @@ void ACEGameMode::TickPendingLoads()
 	{
 		const FPendingTravel Travel = *PendingTravel;
 		PendingTravel.Reset();
+		// A script's fade (a lift ride down) ends with the journey: the loading screen takes over.
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+		{
+			if (APlayerCameraManager* Camera = It->IsValid() ? (*It)->PlayerCameraManager : nullptr) Camera->StopCameraFade();
+		}
 		FString Error;
 		if (!TravelThroughDoor(Travel.Door, Travel.Arrival, Error))
 		{

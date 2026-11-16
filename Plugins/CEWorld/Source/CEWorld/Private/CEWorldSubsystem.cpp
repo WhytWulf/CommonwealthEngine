@@ -3,6 +3,8 @@
 #include "Async/Async.h"
 #include "CEWorld/CEAssetCache.h"
 #include "CEWorld/CEGameData.h"
+#include "CEData/RenderRecords.h"
+#include "Misc/ConfigCacheIni.h"
 
 void UCEWorldSubsystem::BeginLoadGameData()
 {
@@ -11,6 +13,18 @@ void UCEWorldSubsystem::BeginLoadGameData()
 		return;
 	}
 	bTriedLoad = true;
+	{
+		// The world as the opening leaves it (the intro's quest scripts aren't played).
+		TArray<FString> Entries;
+		GConfig->GetArray(TEXT("CommonwealthEngine.WorldStart"), TEXT("StartDisabled"), Entries, GGameIni);
+		TArray<FFormKey> Disabled;
+		for (const FString& Entry : Entries)
+		{
+			const FFormKey Key = CEData::ParseFormKey(Entry);
+			if (!Key.IsNull()) Disabled.Add(Key);
+		}
+		CEData::SetStartDisabled(Disabled);
+	}
 	const FCEGameData::FSource Source = FCEGameData::FSource::FromCommandLineOrTestData();
 	LoadTask = Async(EAsyncExecution::Thread, [this, Source]()
 	{

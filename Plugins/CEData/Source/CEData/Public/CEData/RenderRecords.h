@@ -176,6 +176,8 @@ struct CEDATA_API FPlacedReference
 	FFormKey PortalDestination;
 	/** XLRM (room markers): rooms open to this one without a portal; they're seen together. */
 	TArray<FFormKey> LinkedRooms;
+	/** XAPR: activating any of these also activates this reference (a button working a lift, a lever a gate). */
+	TArray<FFormKey> ActivateParents;
 	/** ONAM (doors): starts open. */
 	bool bOpenByDefault = false;
 	/** XTEL (load doors): the door on the other side and where a traveller arrives (position, rotation; no scale). */
@@ -227,6 +229,8 @@ struct CEDATA_API FBaseObject
 	FLightInfo Light;
 	TArray<FStaticCollectionPart> Parts;
 	bool bIsSpline = false;
+	/** DOOR FNAM flags (0x02 automatic: a load door that takes you through when you walk into it). */
+	uint8 DoorFlags = 0;
 	FSplineType Spline;
 	/** Activators that are water (ponds, rivers, puddles): ACTI WNAM, the water type (WATR) their surface uses. */
 	FFormKey WaterType;
@@ -303,6 +307,9 @@ struct CEDATA_API FCellRenderList
 		FPlacement Placement;
 		/** The base's record type (STAT, FURN for sit/lean markers, IDLM for idle markers...). */
 		uint32 BaseType = 0;
+		/** The reference's primitive (XPRM), if any: half extents (game units) and shape (1 box, 2 sphere...). */
+		FVector3f PrimitiveExtents = FVector3f::ZeroVector;
+		uint32 PrimitiveType = 0;
 	};
 
 	/**
@@ -355,6 +362,8 @@ struct CEDATA_API FCellRenderList
 		bool bHasTeleport = false;
 		FFormKey TeleportDoor;
 		FPlacement TeleportPlacement;
+		/** Automatic: walking into it travels (the hidden load doors at the bottom of lifts and shafts). */
+		bool bAutomatic = false;
 	};
 	TArray<FDoor> Doors;
 
@@ -407,6 +416,14 @@ namespace CEData
 	 * run. Cache (optional) remembers results across calls.
 	 */
 	CEDATA_API bool IsReferenceInitiallyEnabled(const FFormDatabase& Database, const FFormKey& Reference, TMap<FFormKey, bool>* Cache = nullptr);
+	/**
+	 * References disabled from the start whatever the plugins say (the world as the opening leaves it: see
+	 * [CommonwealthEngine.WorldStart] in DefaultGame.ini). Their enable children follow them.
+	 */
+	CEDATA_API void SetStartDisabled(const TArray<FFormKey>& References);
+	CEDATA_API bool IsStartDisabled(const FFormKey& Reference);
+	/** "Fallout4.esm:0244EC" -> key (null if malformed). */
+	CEDATA_API FFormKey ParseFormKey(const FString& Text);
 
 	CEDATA_API bool BuildCellRenderList(const FFormDatabase& Database, const FFormKey& Cell, FCellRenderList& Out, FString& OutError,
 		TFunction<bool(const FString& MeshPath)> MeshExists = nullptr, TConstArrayView<FFormKey> ExtraReferences = {});

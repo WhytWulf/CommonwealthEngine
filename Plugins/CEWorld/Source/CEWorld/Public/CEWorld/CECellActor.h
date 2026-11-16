@@ -194,6 +194,24 @@ public:
 	 * sweep into passes through, each as "mesh (type ref): why".
 	 */
 	TArray<FString> FindWalkThrough(const FVector& Near, double Radius) const;
+
+	/**
+	 * A scripted trigger volume (a reference with a box primitive): characters walking in and out of it send its
+	 * scripts OnTriggerEnter / OnTriggerLeave. Placement in game units, half extents too.
+	 */
+	/** An exterior cell's share of its worldspace's persistent references (those placed in its square). */
+	TConstArrayView<FFormKey> GetPersistentReferences() const { return PersistentReferences; }
+
+	void AddTriggerVolume(const FFormKey& Reference, const struct FPlacement& Placement, const FVector3f& Extents);
+
+	UFUNCTION()
+	void OnTriggerBeginOverlap(UPrimitiveComponent* Component, AActor* Other, UPrimitiveComponent* OtherComponent, int32 BodyIndex, bool bFromSweep, const FHitResult& Sweep);
+	UFUNCTION()
+	void OnAutoDoorOverlap(UPrimitiveComponent* Component, AActor* Other, UPrimitiveComponent* OtherComponent, int32 BodyIndex, bool bFromSweep, const FHitResult& Sweep);
+	/** A load door's way through (false if it isn't one here): for scripts activating it. */
+	bool GetDoorTeleport(const FFormKey& Door, FFormKey& OutTeleportDoor, FPlacement& OutArrival) const;
+	UFUNCTION()
+	void OnTriggerEndOverlap(UPrimitiveComponent* Component, AActor* Other, UPrimitiveComponent* OtherComponent, int32 BodyIndex);
 	/** Where actors can walk in this cell (its navmeshes); null or empty if it has none. */
 	const class FCENavGraph* GetNavigation() const { return Navigation.Get(); }
 	/** The cell's placed actors (enabled ones), for the game to spawn characters for. */
@@ -202,6 +220,9 @@ public:
 	bool FindReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase = nullptr, uint32* OutType = nullptr) const;
 private:
 	TMap<TObjectKey<UPrimitiveComponent>, TArray<int32>> ComponentItems;
+	/** Trigger volumes and the references they stand for. */
+	TMap<TObjectKey<UPrimitiveComponent>, FFormKey> TriggerReferences;
+	TArray<FFormKey> PersistentReferences;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMeshComponent> Landscape;
@@ -329,12 +350,17 @@ private:
 		bool bHasTeleport = false;
 		FFormKey TeleportDoor;
 		FPlacement TeleportPlacement;
+		bool bAutomatic = false;
 	};
 	TArray<FDoorTarget> Doors;
+	/** Automatic load doors' walk-in volumes -> index in Doors. */
+	TMap<TObjectKey<UPrimitiveComponent>, int32> AutoDoorVolumes;
 public:
 	/** For checking joints: each joint of the object a physics part belongs to, its current angles and its limits (degrees). */
 	TArray<FString> DescribeJoints(const UPrimitiveComponent* Part) const;
 private:
+	/** The scripted activator (button, switch) nearest along the ray whose bounds it enters within Limit, if any. */
+	FFormKey NearestScriptedActivator(const FVector& Start, const FVector& Direction, double Limit, const class UCEScriptSubsystem& Scripts) const;
 	/** Starts or reverses the open/close animation. */
 	void ToggleAnimated(FAnimatedInstance& Instance);
 	void PoseAnimated(FAnimatedInstance& Instance) const;

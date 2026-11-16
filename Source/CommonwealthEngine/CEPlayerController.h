@@ -46,6 +46,12 @@ public:
 	/** Names the object under the crosshair (reference, base, plugin, mesh, collision), like clicking it in the game's console. */
 	UFUNCTION(Exec)
 	void inspect();
+	/** Activates a reference by form ("Fallout4.esm:06D13C") as you would by pressing E on it (scripts and activate children). */
+	UFUNCTION(Exec)
+	void activateref(const FString& Reference);
+	/** Moves you to a point in game units (feet at Z), like the game's SetPos; Yaw (degrees) turns you to face it if given. */
+	UFUNCTION(Exec)
+	void setpos(float X, float Y, float Z, float Yaw = -1000.f, float Pitch = 0.f);
 	/** Lists props near you a character walks through (debugging collision). */
 	UFUNCTION(Exec)
 	void probecollision(float Radius = 3000.f);
