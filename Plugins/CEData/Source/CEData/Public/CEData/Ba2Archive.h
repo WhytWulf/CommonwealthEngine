@@ -104,6 +104,8 @@ private:
 	FString FilePath;
 	EType Type = EType::General;
 	uint32 Version = 0;
+	/** Version 3 archives may compress with LZ4 (block) instead of zlib. */
+	bool bLz4 = false;
 	int64 FileSize = 0;
 	TArray<FEntry> Entries;
 	TMap<FString, int32> PathToIndex;

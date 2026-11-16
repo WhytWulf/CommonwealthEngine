@@ -53,10 +53,16 @@ bool CEData::ScanPlugin(const FString& FilePath, const FPluginHeader& Header, FP
 		if (Type == GroupTag)
 		{
 			// Group header is 24 bytes; its contents follow directly, so step into it.
-			if (Size < 24 || Pos + Size > FileSize)
+			if (Size < 24)
 			{
 				OutError = FString::Printf(TEXT("'%s': corrupt group at offset %lld"), *Header.FileName, Pos);
 				return false;
+			}
+			// A group running past the end (the file was cut short): its whole records still count; the one cut off
+			// reports the problem.
+			if (Pos + Size > FileSize)
+			{
+				Size = uint32(FileSize - Pos);
 			}
 			// For groups the third and fourth fields are the label and group type.
 			const uint32 Label = Flags;

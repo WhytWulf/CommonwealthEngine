@@ -69,6 +69,8 @@ public:
 		return Found ? *Found : FFormKey();
 	}
 
+	/** Plugins that couldn't be read in full (kept with the records read before the problem). */
+	const TArray<FString>& GetScanIssues() const { return ScanIssues; }
 	/** The topic (DIAL) a dialogue response (INFO) belongs to (null if unknown). */
 	FFormKey GetInfoTopic(const FFormKey& Info) const
 	{
@@ -122,6 +124,7 @@ private:
 	TMap<FFormKey, FFormKey> ReferenceCell;
 	TMap<FFormKey, FFormKey> NavmeshCell;
 	TMap<FFormKey, FFormKey> InfoTopic;
+	TArray<FString> ScanIssues;
 	TMap<FFormKey, TArray<FFormKey>> CellReferences;
 	TMap<FFormKey, TArray<FFormKey>> CellNavmeshes;
 	TArray<FFormKey> Cells;

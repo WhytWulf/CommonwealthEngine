@@ -46,7 +46,7 @@ bool FCEDataPathTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEDataGeneralArchiveTest, "CommonwealthEngine.Data.Ba2.General", TestFlags)
 bool FCEDataGeneralArchiveTest::RunTest(const FString&)
 {
-	for (uint32 Version : { 1u, 7u, 8u })
+	for (uint32 Version : { 1u, 2u, 3u, 7u, 8u })
 	{
 		const FString Path = FPaths::Combine(TempDir(TEXT("General")), TEXT("test.ba2"));
 		const TArray<FGeneralFile> Files = {
@@ -158,9 +158,9 @@ bool FCEDataBadArchiveTest::RunTest(const FString&)
 	BadMagic[0] = 'X';
 	ExpectFailure(TEXT("bad_magic"), BadMagic);
 
-	TArray<uint8> Starfield = Bytes;
-	FBa2Writer::Put<uint32>(Starfield.GetData() + 4, 2);
-	ExpectFailure(TEXT("starfield_version"), Starfield);
+	TArray<uint8> UnknownVersion = Bytes;
+	FBa2Writer::Put<uint32>(UnknownVersion.GetData() + 4, 99);
+	ExpectFailure(TEXT("unknown_version"), UnknownVersion);
 
 	TArray<uint8> HugeCount = Bytes;
 	FBa2Writer::Put<uint32>(HugeCount.GetData() + 12, 0x7FFFFFFF);

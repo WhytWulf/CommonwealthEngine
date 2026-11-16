@@ -63,7 +63,7 @@ namespace CEDataTest
 			for (int32 i = 0; i < Files.Num(); ++i)
 			{
 				TArray<uint8> Stored;
-				const uint32 Packed = Store(Files[i].Data, Files[i].bCompress, Stored);
+				const uint32 Packed = Store(Files[i].Data, Files[i].bCompress, Stored, Version);
 				const uint64 Offset = Out.Num();
 				Out.Append(Stored);
 
@@ -115,7 +115,7 @@ namespace CEDataTest
 				for (int32 c = 0; c < T.Chunks.Num(); ++c)
 				{
 					TArray<uint8> Stored;
-					const uint32 Packed = Store(T.Chunks[c].Data, T.Chunks[c].bCompress, Stored);
+					const uint32 Packed = Store(T.Chunks[c].Data, T.Chunks[c].bCompress, Stored, Version);
 					const uint64 Offset = Out.Num();
 					Out.Append(Stored);
 
@@ -148,6 +148,13 @@ namespace CEDataTest
 			Put<uint32>(Out.GetData() + 8, Type);
 			Put<uint32>(Out.GetData() + 12, uint32(Count));
 			// name table offset patched in FinishWithNames
+			// Versions 2 and 3: two more words; 3 then the compression method (3 = LZ4, used for v3 here).
+			if (Version == 2 || Version == 3) Out.AddZeroed(8);
+			if (Version == 3)
+			{
+				const int32 At = Out.AddZeroed(4);
+				Put<uint32>(Out.GetData() + At, 3);
+			}
 		}
 
 		template <typename FileT, typename GetPathT>
@@ -165,16 +172,17 @@ namespace CEDataTest
 		}
 
 		/** Returns the "packed size" field: 0 when stored uncompressed. */
-		static uint32 Store(const TArray<uint8>& Data, bool bCompress, TArray<uint8>& OutStored)
+		static uint32 Store(const TArray<uint8>& Data, bool bCompress, TArray<uint8>& OutStored, uint32 Version = 1)
 		{
 			if (!bCompress)
 			{
 				OutStored = Data;
 				return 0;
 			}
-			int32 Bound = FCompression::CompressMemoryBound(NAME_Zlib, Data.Num());
+			const FName Format = Version == 3 ? NAME_LZ4 : NAME_Zlib;
+			int32 Bound = FCompression::CompressMemoryBound(Format, Data.Num());
 			OutStored.SetNumUninitialized(Bound);
-			verify(FCompression::CompressMemory(NAME_Zlib, OutStored.GetData(), Bound, Data.GetData(), Data.Num()));
+			verify(FCompression::CompressMemory(Format, OutStored.GetData(), Bound, Data.GetData(), Data.Num()));
 			OutStored.SetNum(Bound);
 			return uint32(Bound);
 		}

@@ -15,8 +15,12 @@
 #include "CEData/LoadOrder.h"
 #include "CEData/RecordData.h"
 #include "Misc/FileHelper.h"
+#include "HAL/IConsoleManager.h"
 
 using namespace CEScript;
+
+static TAutoConsoleVariable<FString> CVarF4SEVersion(TEXT("ce.Scripts.F4SEVersion"), TEXT("0.6.23"),
+	TEXT("The F4SE version scripts are told (major.minor.beta[.release]). F4SE itself is never loaded."));
 using CEScriptDetail::Tag;
 
 namespace
@@ -277,13 +281,19 @@ void UCEScriptSubsystem::RegisterFormNatives()
 	V.RegisterNative(Message, TEXT("ClearHelpMessages"), [](FNativeCall&) {});
 
 	// ---------------------------------------------------------------- F4SE
-	// The version reported is F4SE's for the game version the data is from (1.10.163: F4SE 0.6.23), for scripts that
-	// check it before using F4SE functions; plugins report 0 (not installed) unless implemented here.
+	// The version reported (ce.Scripts.F4SEVersion) is only for scripts that check it before using F4SE functions:
+	// nothing here depends on a game executable's version, so a game update changes nothing for these natives.
 	const FName F4SE(TEXT("F4SE"));
-	V.RegisterNative(F4SE, TEXT("GetVersion"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
-	V.RegisterNative(F4SE, TEXT("GetVersionMinor"), [](FNativeCall& C) { C.Result = SV::MakeInt(6); });
-	V.RegisterNative(F4SE, TEXT("GetVersionBeta"), [](FNativeCall& C) { C.Result = SV::MakeInt(23); });
-	V.RegisterNative(F4SE, TEXT("GetVersionRelease"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
+	auto VersionPart = [](int32 Part)
+	{
+		TArray<FString> Parts;
+		CVarF4SEVersion.GetValueOnGameThread().ParseIntoArray(Parts, TEXT("."));
+		return Parts.IsValidIndex(Part) ? FCString::Atoi(*Parts[Part]) : 0;
+	};
+	V.RegisterNative(F4SE, TEXT("GetVersion"), [VersionPart](FNativeCall& C) { C.Result = SV::MakeInt(VersionPart(0)); });
+	V.RegisterNative(F4SE, TEXT("GetVersionMinor"), [VersionPart](FNativeCall& C) { C.Result = SV::MakeInt(VersionPart(1)); });
+	V.RegisterNative(F4SE, TEXT("GetVersionBeta"), [VersionPart](FNativeCall& C) { C.Result = SV::MakeInt(VersionPart(2)); });
+	V.RegisterNative(F4SE, TEXT("GetVersionRelease"), [VersionPart](FNativeCall& C) { C.Result = SV::MakeInt(VersionPart(3)); });
 	V.RegisterNative(F4SE, TEXT("GetPluginVersion"), [](FNativeCall& C)
 	{
 		const FString Name = C.Args.Num() ? C.Args[0].AsString().ToLower() : FString();

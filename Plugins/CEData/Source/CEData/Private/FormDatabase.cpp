@@ -36,6 +36,7 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 	ReferenceCell.Reset();
 	NavmeshCell.Reset();
 	CellReferences.Reset();
+	ScanIssues.Reset();
 	InfoTopic.Reset();
 	CellNavmeshes.Reset();
 	Cells.Reset();
@@ -100,7 +101,16 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 		});
 		if (!bOk)
 		{
-			return false;
+			// The game's own master can't be done without; any other plugin that can't be read in full (truncated by
+			// an interrupted download, damaged, from a format this reader doesn't know) keeps the records read before
+			// the problem, and the load order goes on - one bad file doesn't stop the game.
+			if (PluginIndex == 0)
+			{
+				return false;
+			}
+			UE_LOG(LogCEData, Warning, TEXT("Plugin %s read in part: %s"), *Entry.Header.FileName, *OutError);
+			ScanIssues.Add(FString::Printf(TEXT("%s: %s"), *Entry.Header.FileName, *OutError));
+			OutError.Reset();
 		}
 	}
 

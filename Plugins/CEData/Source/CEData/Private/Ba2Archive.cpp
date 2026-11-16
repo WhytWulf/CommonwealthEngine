@@ -18,8 +18,9 @@ namespace
 
 	bool IsSupportedVersion(uint32 Version)
 	{
-		// 1 = original FO4, 7/8 = FO4 next-gen update. 2/3 are Starfield (different header).
-		return Version == 1 || Version == 7 || Version == 8;
+		// 1 = original FO4, 7/8 = FO4 next-gen update; 2/3 = the newer layout Bethesda's later games use (two more
+		// header words; 3 adds the compression method). Taken so an update moving to it doesn't strand the archives.
+		return Version == 1 || Version == 2 || Version == 3 || Version == 7 || Version == 8;
 	}
 
 	bool InFile(uint64 Offset, uint64 Size, int64 FileSize)
@@ -124,11 +125,31 @@ TUniquePtr<FBa2Archive> FBa2Archive::Open(const FString& FilePath, FString& OutE
 
 	Archive->Version = Version;
 	Archive->Type = TypeTag == TypeGeneral ? EType::General : EType::Texture;
+	int64 HeaderSize = Ba2HeaderSize;
+	if (Version == 2 || Version == 3)
+	{
+		uint32 Unknown1 = 0, Unknown2 = 0;
+		*Reader << Unknown1 << Unknown2;
+		HeaderSize += 8;
+		if (Version == 3)
+		{
+			uint32 Method = 0;
+			*Reader << Method;
+			HeaderSize += 4;
+			// 0 zlib, 3 LZ4 (block).
+			if (Method != 0 && Method != 3)
+			{
+				OutError = FString::Printf(TEXT("'%s' uses unknown compression %u"), *FilePath, Method);
+				return nullptr;
+			}
+			Archive->bLz4 = Method == 3;
+		}
+	}
 
 	// Each general entry is 36 bytes and each texture entry at least 24, so a
 	// file count larger than the file allows means a corrupt header.
 	const int64 MinEntrySize = Archive->Type == EType::General ? 36 : 24;
-	if (int64(FileCount) > (Archive->FileSize - Ba2HeaderSize) / MinEntrySize)
+	if (int64(FileCount) > (Archive->FileSize - HeaderSize) / MinEntrySize)
 	{
 		OutError = FString::Printf(TEXT("'%s' claims %u files, more than the file can hold"), *FilePath, FileCount);
 		return nullptr;
@@ -261,7 +282,7 @@ bool FBa2Archive::ReadBlock(uint64 Offset, uint32 PackedSize, uint32 UnpackedSiz
 		}
 	}
 
-	if (!FCompression::UncompressMemory(NAME_Zlib, Dest, UnpackedSize, Packed.GetData(), PackedSize))
+	if (!FCompression::UncompressMemory(bLz4 ? NAME_LZ4 : NAME_Zlib, Dest, UnpackedSize, Packed.GetData(), PackedSize))
 	{
 		OutError = FString::Printf(TEXT("Decompression failed in '%s' at offset %llu"), *FilePath, Offset);
 		return false;

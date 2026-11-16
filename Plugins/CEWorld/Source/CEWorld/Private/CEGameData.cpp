@@ -81,18 +81,37 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 	const double DbTime = FPlatformTime::Seconds() - Start;
 
 	Start = FPlatformTime::Seconds();
+	// The game's defaults (rewritten by every game update) first, then the profile's settings over them.
 	TArray<FString> IniContents;
-	for (const TCHAR* Name : { TEXT("Fallout4.ini"), TEXT("Fallout4Custom.ini") })
+	for (const FString& Path : { FPaths::Combine(Mo2.GameDir, TEXT("Fallout4_Default.ini")), FPaths::Combine(Mo2.ProfileDir, TEXT("Fallout4.ini")),
+		FPaths::Combine(Mo2.ProfileDir, TEXT("Fallout4Custom.ini")) })
 	{
 		FString Content;
-		if (FFileHelper::LoadFileToString(Content, *FPaths::Combine(Mo2.ProfileDir, Name)))
+		if (FFileHelper::LoadFileToString(Content, *Path))
 		{
 			IniContents.Add(Content);
 		}
 	}
 	int32 Failed = 0;
 	Status(TEXT("Opening archives"));
-	for (const FString& Archive : CEData::GetArchiveLoadList(IniContents, Data->LoadOrder, [&](const FString& Name) { return DataRoot.Contains(Name.ToLower()); }))
+	TArray<FString> Archives = CEData::GetArchiveLoadList(IniContents, Data->LoadOrder, [&](const FString& Name) { return DataRoot.Contains(Name.ToLower()); });
+	// The base game's archives, even those the ini lists don't name (an update adding archives while the profile's ini
+	// still lists the old set): first, so everything listed still overrides them.
+	{
+		TArray<FString> Base;
+		for (const TPair<FString, FString>& File : DataRoot)
+		{
+			if (File.Key.StartsWith(TEXT("fallout4 - ")) && File.Key.EndsWith(TEXT(".ba2"))
+				&& !Archives.ContainsByPredicate([&](const FString& A) { return A.Equals(File.Key, ESearchCase::IgnoreCase); }))
+			{
+				Base.Add(FPaths::GetCleanFilename(File.Value));
+			}
+		}
+		Base.Sort();
+		if (Base.Num()) UE_LOG(LogCEWorld, Log, TEXT("Archives: %d base game archives not in the ini lists mounted too: %s"), Base.Num(), *FString::Join(Base, TEXT(", ")));
+		Archives.Insert(Base, 0);
+	}
+	for (const FString& Archive : Archives)
 	{
 		FString Error;
 		if (!Data->Vfs.MountArchive(DataRoot[Archive.ToLower()], Error))
@@ -103,6 +122,15 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 	}
 	Data->Vfs.SetLooseIndex(Mo2.BuildDataIndex());
 
+	// Everything left out or read in part, so a broken load order explains itself instead of failing.
+	for (const FLoadOrderIssue& Issue : Data->LoadOrder.GetIssues())
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Load order: %s left out: %s"), *Issue.Plugin, *Issue.Message);
+	}
+	for (const FString& Issue : Data->Database.GetScanIssues())
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Load order: read in part: %s"), *Issue);
+	}
 	UE_LOG(LogCEWorld, Log, TEXT("Game data: %d plugins, %d forms (%.1fs); %d archives mounted, %d failed (%.1fs)"),
 		Data->LoadOrder.Num(), Data->Database.NumForms(), DbTime, Data->Vfs.NumArchives(), Failed, FPlatformTime::Seconds() - Start);
 	return Data;
