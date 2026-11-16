@@ -3,6 +3,7 @@
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
 #include "CEData/RenderRecords.h"
+#include "CEData/NifFile.h"
 
 using CEData::MakeTag;
 
@@ -84,9 +85,12 @@ bool CEData::DecodeRace(const FRecordData& R, FRaceInfo& Out)
 	Out.SourcePlugin = R.Plugin;
 	bool bHeadData = false;
 	int32 HeadSex = -1;
+	FRaceTintGroup* TintGroup = nullptr;
+	FRaceTintOption* Tint = nullptr;
+	bool bTintName = false;
 	ForEachField(R, [&](uint32 Tag, TConstArrayView<uint8> Bytes)
 	{
-		if (Tag == MakeTag("NAM0") && Bytes.Num() == 0) { bHeadData = true; HeadSex = -1; return; }
+		if (Tag == MakeTag("NAM0") && Bytes.Num() == 0) { bHeadData = true; HeadSex = -1; TintGroup = nullptr; Tint = nullptr; return; }
 		if (bHeadData && Tag == MakeTag("MNAM") && Bytes.Num() == 0) { HeadSex = 0; return; }
 		if (bHeadData && Tag == MakeTag("FNAM") && Bytes.Num() == 0) { HeadSex = 1; return; }
 		if (Tag == MakeTag("MPGN") && HeadSex >= 0) { Out.MorphGroups[HeadSex].AddDefaulted_GetRef().Name = StringOf(Bytes); return; }
@@ -97,6 +101,47 @@ bool CEData::DecodeRace(const FRecordData& R, FRaceInfo& Out)
 		if (Tag == MakeTag("MPPM") && Preset) { Preset->Morph = StringOf(Bytes); return; }
 		if (Tag == MakeTag("MPPT") && Preset) { Preset->Texture = R.ResolveFormId(FirstWord(Bytes)); return; }
 		if (Tag == MakeTag("MPPF") && Preset) { Preset->Flags = Bytes.Num() ? Bytes[0] : 0; return; }
+		// Tint groups: TTGP opens a group, except straight after a TETI where it names the option; TTGE closes it.
+		if (HeadSex >= 0 && Tag == MakeTag("TTGP"))
+		{
+			if (bTintName && Tint) { Tint->NameId = FirstWord(Bytes); Tint->NameText = Bytes.Num() > 4 ? StringOf(Bytes) : FString(); bTintName = false; return; }
+			TintGroup = &Out.TintGroups[HeadSex].AddDefaulted_GetRef();
+			TintGroup->NameId = FirstWord(Bytes);
+			TintGroup->NameText = Bytes.Num() > 4 ? StringOf(Bytes) : FString();
+			Tint = nullptr;
+			return;
+		}
+		if (HeadSex >= 0 && Tag == MakeTag("TTGE")) { if (TintGroup) TintGroup->Category = FirstWord(Bytes); TintGroup = nullptr; Tint = nullptr; return; }
+		if (TintGroup && Tag == MakeTag("TETI") && Bytes.Num() >= 4)
+		{
+			Tint = &TintGroup->Options.AddDefaulted_GetRef();
+			Tint->Slot = uint16(Bytes[0] | (Bytes[1] << 8));
+			Tint->Index = uint16(Bytes[2] | (Bytes[3] << 8));
+			bTintName = true;
+			return;
+		}
+		if (Tint)
+		{
+			if (Tag == MakeTag("TTEF") && Bytes.Num() >= 2) { Tint->Flags = uint16(Bytes[0] | (Bytes[1] << 8)); return; }
+			if (Tag == MakeTag("TTET")) { const FString T = StringOf(Bytes); Tint->Textures.Add(T.IsEmpty() ? FString() : CEData::TextureDataPath(T)); return; }
+			if (Tag == MakeTag("TTEB")) { Tint->Blend = ETintBlend(FMath::Min<uint32>(FirstWord(Bytes), 4)); return; }
+			if (Tag == MakeTag("TTED") && Bytes.Num() >= 4) { FMemory::Memcpy(&Tint->Default, Bytes.GetData(), 4); return; }
+			if (Tag == MakeTag("TTEC"))
+			{
+				for (int32 At = 0; At + 14 <= Bytes.Num(); At += 14)
+				{
+					FRaceTintTemplate& T = Tint->Templates.AddDefaulted_GetRef();
+					uint32 Id = 0, Blend = 0;
+					FMemory::Memcpy(&Id, Bytes.GetData() + At, 4);
+					FMemory::Memcpy(&T.Alpha, Bytes.GetData() + At + 4, 4);
+					T.Index = uint16(Bytes[At + 8] | (Bytes[At + 9] << 8));
+					FMemory::Memcpy(&Blend, Bytes.GetData() + At + 10, 4);
+					T.Color = R.ResolveFormId(Id);
+					T.Blend = ETintBlend(FMath::Min<uint32>(Blend, 4));
+				}
+				return;
+			}
+		}
 		if (Tag == MakeTag("MSID")) { Out.MorphSliders.AddDefaulted_GetRef().Id = FirstWord(Bytes); return; }
 		if (Tag == MakeTag("MSM0") && Out.MorphSliders.Num()) { Out.MorphSliders.Last().Minus = StringOf(Bytes); return; }
 		if (Tag == MakeTag("MSM1") && Out.MorphSliders.Num()) { Out.MorphSliders.Last().Plus = StringOf(Bytes); return; }
@@ -350,7 +395,15 @@ bool CEData::DecodeNpc(const FRecordData& R, FNpcInfo& Out)
 		bool bHaveRegion = false;
 		ForEachField(R, [&](uint32 Tag, TConstArrayView<uint8> Bytes)
 		{
-			if (Tag == MakeTag("FMRI")) { Region = FirstWord(Bytes); bHaveRegion = true; }
+			if (Tag == MakeTag("TETI") && Bytes.Num() >= 4) { Out.Tints.AddDefaulted_GetRef().Index = uint16(Bytes[2] | (Bytes[3] << 8)); }
+			else if (Tag == MakeTag("TEND") && Out.Tints.Num() && Bytes.Num() >= 1)
+			{
+				FNpcInfo::FTint& T = Out.Tints.Last();
+				T.Value = Bytes[0] / 100.f;
+				if (Bytes.Num() >= 5) T.Color = FColor(Bytes[1], Bytes[2], Bytes[3], Bytes[4]);
+				if (Bytes.Num() >= 7) T.Template = int16(Bytes[5] | (Bytes[6] << 8));
+			}
+			else if (Tag == MakeTag("FMRI")) { Region = FirstWord(Bytes); bHaveRegion = true; }
 			else if (Tag == MakeTag("FMRS") && bHaveRegion && Bytes.Num() >= 28)
 			{
 				float F[7];

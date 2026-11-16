@@ -306,6 +306,98 @@ void ACEPlayerController::facesculpt(const FString& Region, float X, float Y, fl
 	Body->ServerSetAppearance(Look);
 }
 
+namespace
+{
+	FString Squashed(const FString& S) { return S.Replace(TEXT(" "), TEXT("")).Replace(TEXT("-"), TEXT("")); }
+}
+
+void ACEPlayerController::facetint(const FString& Group, const FString& Option, float Value, int32 Colour)
+{
+	ACECharacter* Body = nullptr;
+	FCECharGenOptions Options;
+	if (!FaceOptions(this, Body, Options)) return;
+	for (const FCECharGenTintGroup& G : Options.TintGroups)
+	{
+		if (Group != TEXT("*") && !Squashed(G.Name).Equals(Squashed(Group), ESearchCase::IgnoreCase)) continue;
+		for (const FCECharGenTintOption& O : G.Options)
+		{
+			if (!Squashed(O.Name).Equals(Squashed(Option), ESearchCase::IgnoreCase) && G.Options.Num() > 1 && Option != TEXT("*")) continue;
+			FCEAppearance Look = Body->GetAppearance();
+			CEWorld::SetTint(O, Look, Value, O.Colors.IsValidIndex(Colour - 1) ? O.Colors[Colour - 1].Template : int16(-1));
+			UE_LOG(LogCommonwealth, Log, TEXT("facetint %s / %s = %.2f colour %d"), *G.Name, *O.Name, Value, Colour);
+			Body->ServerSetAppearance(Look);
+			return;
+		}
+	}
+	UE_LOG(LogCommonwealth, Warning, TEXT("facetint: no option %s in %s (listtints shows them)"), *Option, *Group);
+}
+
+void ACEPlayerController::skinoverlay(const FString& Name, int32 bOn)
+{
+	ACECharacter* Body = nullptr;
+	FCECharGenOptions Options;
+	if (!FaceOptions(this, Body, Options)) return;
+	const FCECharGenOverlay* Found = Options.Overlays.FindByPredicate([&](const FCECharGenOverlay& O)
+	{
+		return Squashed(O.Name).Equals(Squashed(Name), ESearchCase::IgnoreCase) || O.Key.Equals(Name, ESearchCase::IgnoreCase)
+			|| O.Key.EndsWith(TEXT("|") + Name, ESearchCase::IgnoreCase);
+	});
+	if (!Found)
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("skinoverlay: no overlay %s (%d on offer)"), *Name, Options.Overlays.Num());
+		return;
+	}
+	FCEAppearance Look = Body->GetAppearance();
+	CEWorld::SetOverlay(Look, Found->Key, bOn != 0);
+	UE_LOG(LogCommonwealth, Log, TEXT("skinoverlay %s %s"), *Found->Key, bOn ? TEXT("on") : TEXT("off"));
+	Body->ServerSetAppearance(Look);
+}
+
+void ACEPlayerController::unequipall()
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (!Body) return;
+	FCEAppearance Look = Body->GetAppearance();
+	Look.Worn.Reset();
+	Body->ServerSetAppearance(Look);
+}
+
+void ACEPlayerController::sexchange()
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	if (!Body || !Data) return;
+	FCEAppearance Look = Body->GetAppearance();
+	Look.bFemale = !Look.bFemale;
+	const FCECharGenOptions Options = CEWorld::CharGenOptions(*Data, Look.Race.ToKey(), Look.bFemale);
+	if (Options.Presets.Num()) Look = CEWorld::ApplyPreset(*Data, Look, Options.Presets[0].Form);
+	UE_LOG(LogCommonwealth, Log, TEXT("sexchange: now %s"), Look.bFemale ? TEXT("female") : TEXT("male"));
+	Body->ServerSetAppearance(Look);
+}
+
+void ACEPlayerController::listtints(const FString& Filter)
+{
+	ACECharacter* Body = nullptr;
+	FCECharGenOptions Options;
+	if (!FaceOptions(this, Body, Options)) return;
+	for (const FCECharGenTintGroup& G : Options.TintGroups)
+	{
+		FString Line;
+		for (const FCECharGenTintOption& O : G.Options) Line += FString::Printf(TEXT(" [%s%s, %d colours]"), *O.Name, Body->GetAppearance().FindTint(O.Index) ? TEXT(" on") : TEXT(""), O.Colors.Num());
+		UE_LOG(LogCommonwealth, Log, TEXT("Tint group %s:%s"), *G.Name, *Line);
+	}
+	int32 Shown = 0;
+	for (const FCECharGenOverlay& O : Options.Overlays)
+	{
+		if (!Filter.IsEmpty() && !O.Name.Contains(Filter) && !O.Key.Contains(Filter)) continue;
+		if (++Shown > 40) break;
+		UE_LOG(LogCommonwealth, Log, TEXT("Overlay %s (%s)"), *O.Name, *O.Key);
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("%d tint groups, %d overlays on offer"), Options.TintGroups.Num(), Options.Overlays.Num());
+}
+
 void ACEPlayerController::ToggleMenu()
 {
 	if (!FrontEnd) return;

@@ -131,7 +131,10 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 		R.Bool(); R.Bool(); // environment mapping window, eye
 		R.Bool();       // hair
 		Color3();       // hair tint
-		R.Bool(); R.Bool(); R.Bool(); R.Bool(); // tree, facegen, skin tint, tessellate
+		R.Bool();       // tree
+		Out.bFaceGen = R.Bool();
+		Out.bSkinTint = R.Bool();
+		R.Bool();       // tessellate
 		for (int32 i = 0; i < 5; ++i) R.Get<float>(); // displacement bias and scale, tessellation PN scale, base factor, fade distance
 		R.Get<float>(); // grayscale-to-palette scale
 		if (V >= 1)

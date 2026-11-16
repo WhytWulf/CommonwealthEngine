@@ -134,6 +134,24 @@ public:
 	/** Sculpts a face region, named without spaces or dashes ("NoseTip") or by id: position, rotation (-1..1), scale. */
 	UFUNCTION(Exec)
 	void facesculpt(const FString& Region, float X, float Y, float Z, float RotX = 0.f, float RotY = 0.f, float RotZ = 0.f, float Scale = 0.f);
+	/**
+	 * Sets a face tint option, by its name or texture name without spaces ("Dirt3", "FaceTat02_d") within an optional
+	 * group ("SkinTone"; "*" = any): strength 0-1 (0 removes it) and colour number (from 1; 0 keeps the current one).
+	 */
+	UFUNCTION(Exec)
+	void facetint(const FString& Group, const FString& Option, float Value, int32 Colour = 0);
+	/** Wears (1) or takes off (0) a skin overlay, by name or key, spaces ignored (the first match). */
+	UFUNCTION(Exec)
+	void skinoverlay(const FString& Name, int32 bOn = 1);
+	/** Takes off everything the player wears. */
+	UFUNCTION(Exec)
+	void unequipall();
+	/** Switches the player's sex (the race's first preset for it), as character creation's Sex row does. */
+	UFUNCTION(Exec)
+	void sexchange();
+	/** Logs the tint groups and options on offer, and the first overlays matching Filter. */
+	UFUNCTION(Exec)
+	void listtints(const FString& Filter = TEXT(""));
 	/** Esc: the pause menu, or back out of the open one. */
 	void ToggleMenu();
 	class FCEFrontEnd* GetFrontEnd() const { return FrontEnd.Get(); }

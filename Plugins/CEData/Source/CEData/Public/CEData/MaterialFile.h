@@ -41,6 +41,10 @@ struct CEDATA_API FMaterialFile
 	bool bGlowMap = false;
 	/** Brightness driven by the scene (e.g. windows lit by the sky); kept for reference. */
 	bool bExternalEmittance = false;
+	/** Actor skin: a face that takes the actor's face tint (character creation's tint layers) in place of its diffuse... */
+	bool bFaceGen = false;
+	/** ...and skin that takes the actor's skin tone. */
+	bool bSkinTint = false;
 	/** Bytes left after the fields this reader knows (Fallout 4 versions; 0 for a fully understood file). */
 	int64 UnreadBytes = 0;
 };

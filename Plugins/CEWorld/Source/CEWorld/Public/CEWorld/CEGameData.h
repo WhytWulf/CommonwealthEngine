@@ -44,6 +44,13 @@ public:
 	FString GetText(const struct FRecordData& Record, uint32 Tag) const;
 	/** A race's face sculpt regions for a sex (its regions file, read on first use); null if it has none. */
 	TSharedPtr<const TArray<struct FFaceRegion>> GetFaceRegions(const FString& RaceEditorId, bool bFemale) const;
+	/**
+	 * Every LooksMenu skin overlay (tattoos and the like) whose plugin is loaded, names translated (read on first use,
+	 * F4SE/Plugins/F4EE/Overlays/<plugin>/overlays.json), in load order.
+	 */
+	const TArray<struct FLooksOverlay>& GetLooksOverlays() const;
+	/** An overlay by FLooksOverlay::Key (null if there's none). */
+	const struct FLooksOverlay* FindLooksOverlay(const FString& Key) const;
 	/** A string id in a localized plugin's string tables (empty if it has none). */
 	FString GetLocalizedString(FName Plugin, uint32 Id) const;
 	/** A form's display name (FULL), falling back to its editor id. */
@@ -55,6 +62,8 @@ private:
 	mutable TMap<FName, TSharedPtr<TMap<uint32, FString>>> Strings;
 	mutable FCriticalSection FaceRegionsLock;
 	mutable TMap<FString, TSharedPtr<const TArray<struct FFaceRegion>>> FaceRegionFiles;
+	mutable FCriticalSection OverlaysLock;
+	mutable TSharedPtr<TArray<struct FLooksOverlay>> Overlays;
 	mutable FCriticalSection IdleTreeLock;
 	mutable TSharedPtr<class FCEIdleTree> IdleTree;
 	FLoadOrder LoadOrder;

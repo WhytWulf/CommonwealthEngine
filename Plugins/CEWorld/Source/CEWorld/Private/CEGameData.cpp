@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEGameData.h"
 #include "CEData/FaceBoneRegions.h"
+#include "CEData/LooksMenuOverlays.h"
 #include "Misc/FileHelper.h"
 #include "CEData/StringTable.h"
 #include "CEData/RecordData.h"
@@ -181,6 +182,57 @@ TSharedPtr<const TArray<FFaceRegion>> FCEGameData::GetFaceRegions(const FString&
 	}
 	Slot = Regions;
 	return Slot;
+}
+
+const TArray<FLooksOverlay>& FCEGameData::GetLooksOverlays() const
+{
+	FScopeLock Lock(&OverlaysLock);
+	if (Overlays) return *Overlays;
+	Overlays = MakeShared<TArray<FLooksOverlay>>();
+	static const FString Root = TEXT("f4se/plugins/f4ee/overlays/");
+	TMap<FName, TArray<FLooksOverlay>> ByPlugin;
+	for (const FString& Path : Vfs.FindPaths(Root, TEXT("/overlays.json")))
+	{
+		const FString Plugin = Path.Mid(Root.Len(), Path.Len() - Root.Len() - FCString::Strlen(TEXT("/overlays.json")));
+		bool bLoaded = false;
+		FString PluginName;
+		for (int32 i = 0; i < LoadOrder.Num() && !bLoaded; ++i)
+		{
+			if (LoadOrder[i].Name == FName(*Plugin)) { bLoaded = true; PluginName = LoadOrder[i].Name.ToString(); }
+		}
+		if (!bLoaded) continue;
+		TArray64<uint8> Bytes;
+		FString Error, Json;
+		if (!Vfs.ReadFile(Path, Bytes, Error)) continue;
+		FFileHelper::BufferToString(Json, Bytes.GetData(), int32(Bytes.Num()));
+		TArray<FLooksOverlay> List;
+		if (!CEData::ParseLooksOverlays(Json, PluginName, List, Error))
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Overlays %s: %s"), *Path, *Error);
+			continue;
+		}
+		// "$key" names from the plugin's translation file.
+		TMap<FString, FString> Names;
+		const FString Translations = FString::Printf(TEXT("interface/translations/%s_en.txt"), *FPaths::GetBaseFilename(Plugin));
+		if (Vfs.Exists(Translations) && Vfs.ReadFile(Translations, Bytes, Error)) CEData::ParseTranslations(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), Names);
+		for (FLooksOverlay& O : List)
+		{
+			if (const FString* Name = Names.Find(O.Name)) O.Name = *Name;
+			else if (O.Name.StartsWith(TEXT("$"))) O.Name.RightChopInline(1);
+		}
+		ByPlugin.Add(FName(*PluginName), MoveTemp(List));
+	}
+	for (int32 i = 0; i < LoadOrder.Num(); ++i)
+	{
+		if (TArray<FLooksOverlay>* List = ByPlugin.Find(LoadOrder[i].Name)) Overlays->Append(MoveTemp(*List));
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("LooksMenu overlays: %d from %d plugins"), Overlays->Num(), ByPlugin.Num());
+	return *Overlays;
+}
+
+const FLooksOverlay* FCEGameData::FindLooksOverlay(const FString& Key) const
+{
+	return GetLooksOverlays().FindByPredicate([&Key](const FLooksOverlay& O) { return O.Key() == Key; });
 }
 
 FString FCEGameData::GetDisplayName(const FFormKey& Form) const

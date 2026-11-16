@@ -9,6 +9,7 @@
 #include "Misc/Paths.h"
 #include "CEData/DataVfs.h"
 #include "CEWorld/CECoordinates.h"
+#include "CEData/LooksMenuOverlays.h"
 
 namespace
 {
@@ -18,6 +19,84 @@ namespace
 		FRecordData Record;
 		FString Error;
 		return !Key.IsNull() && Data.GetDatabase().Read(Key, Record, Error) && Decode(Record, Out);
+	}
+}
+
+namespace
+{
+	FLinearColor StoredColor(const FColor& C) { return FLinearColor(C.R / 255.f, C.G / 255.f, C.B / 255.f, 1.f); }
+
+	/** The colour and blend a tint setting gives its option: its template colour, else its own colour. */
+	void TintColor(const FCEGameData& Data, const FRaceTintOption& Option, const FCETint& Tint, FLinearColor& OutColor, ETintBlend& OutBlend, float& OutAlpha)
+	{
+		OutColor = StoredColor(Tint.Color);
+		// Without its own blend (TTEB) an option blends as its colours do; skin tone and the skin region masks
+		// (forehead, eyes, nose, ears, cheeks, mouth, neck) tint the skin rather than paint over it (the "soft light"
+		// their colours use, drawn as M_CE_TintLayer does).
+		OutBlend = Option.Blend != ETintBlend::Default ? Option.Blend
+			: Option.Templates.Num() ? Option.Templates[0].Blend
+			: Option.Slot <= 6 || Option.Slot == 12 ? ETintBlend::SoftLight : ETintBlend::Default;
+		OutAlpha = 1.f;
+		if (const FRaceTintTemplate* T = Tint.Template >= 0 ? Option.FindTemplate(Tint.Template) : nullptr)
+		{
+			FColorInfo Color;
+			if (ReadAs(Data, T->Color, Color, &CEData::DecodeColor) && !Color.IsRemap()) OutColor = StoredColor(Color.Color);
+			if (T->Blend != ETintBlend::Default) OutBlend = T->Blend;
+			OutAlpha = T->Alpha;
+		}
+	}
+
+	/**
+	 * Face tint layers in the race's option order, the skin tone first; the skin tone also tints the rest of the skin.
+	 * Settings for options the race doesn't have (another race's, a mod that's gone) are skipped.
+	 */
+	void ResolveTints(const FCEGameData& Data, const FRaceInfo& Race, const FCEAppearance& Appearance, FCEActorLook& Out)
+	{
+		const TArray<FRaceTintGroup>& Groups = Race.TintGroups[Appearance.bFemale ? 1 : 0];
+		auto MakeLayer = [&](const FRaceTintOption& Option, const FCETint& Tint)
+		{
+			FCETintLayer Layer;
+			ETintBlend Blend;
+			float Alpha;
+			TintColor(Data, Option, Tint, Layer.Color, Blend, Alpha);
+			Layer.Texture = Option.Textures[0];
+			Layer.bDetail = Option.IsDetail();
+			Layer.Amount = FMath::Clamp(Tint.Value * Alpha, 0.f, 1.f);
+			Layer.Blend = uint8(Blend);
+			if (Layer.bDetail && Tint.Template < 0) Layer.Color = FLinearColor::White; // details carry their own colour
+			return Layer;
+		};
+		auto Usable = [&](const FRaceTintOption& Option) -> const FCETint*
+		{
+			const FCETint* Tint = Appearance.FindTint(Option.Index);
+			return Tint && Tint->Value > 0.f && Option.Textures.Num() && !Option.Textures[0].IsEmpty() ? Tint : nullptr;
+		};
+		// The skin tone first.
+		FLinearColor SkinColor = FLinearColor::White;
+		for (const FRaceTintGroup& Group : Groups)
+		{
+			for (const FRaceTintOption& Option : Group.Options)
+			{
+				const FCETint* Tint = Option.Slot == 12 ? Usable(Option) : nullptr;
+				if (!Tint || Out.FaceTint.Num()) continue;
+				const FCETintLayer Layer = MakeLayer(Option, *Tint);
+				SkinColor = Layer.Color;
+				Out.SkinTone = FLinearColor(Layer.Color.R, Layer.Color.G, Layer.Color.B, Layer.Amount);
+				Out.FaceTint.Add(Layer);
+			}
+		}
+		for (const FRaceTintGroup& Group : Groups)
+		{
+			for (const FRaceTintOption& Option : Group.Options)
+			{
+				const FCETint* Tint = Option.Slot != 12 ? Usable(Option) : nullptr;
+				if (!Tint) continue;
+				FCETintLayer Layer = MakeLayer(Option, *Tint);
+				// "Takes the skin tone": plain layers drawn in the skin's own colour (relative blends already follow it).
+				if ((Option.Flags & 0x4) && Layer.Blend == uint8(ETintBlend::Default)) Layer.Color *= SkinColor;
+				Out.FaceTint.Add(Layer);
+			}
+		}
 	}
 }
 
@@ -70,6 +149,15 @@ FCEAppearance CEWorld::AppearanceOf(const FCEGameData& Data, const FFormKey& Bas
 		Out.Weights = Info.Weights;
 		if (!Info.HairColor.IsNull()) Out.HairColor = FCEFormRef(Info.HairColor);
 		for (const TPair<uint32, float>& M : Info.Morphs) Out.SetMorph(M.Key, M.Value * Info.MorphIntensity);
+		for (const FNpcInfo::FTint& T : Info.Tints)
+		{
+			FCETint Tint;
+			Tint.Index = T.Index;
+			Tint.Value = T.Value;
+			Tint.Template = T.Template;
+			Tint.Color = T.Color;
+			Out.SetTint(Tint);
+		}
 		for (const FFaceRegionValue& V : Info.FaceRegions)
 		{
 			FCEFaceRegion R;
@@ -179,7 +267,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			FArmorAddonInfo Addon;
 			if (!ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) || !Addon.FitsRace(Race)) continue;
 			const FString& Model = Addon.Models.For(Appearance.bFemale);
-			if (!Model.IsEmpty()) Out.Body.AddUnique(Model);
+			if (!Model.IsEmpty() && !Out.Body.Contains(Model)) { Out.Body.Add(Model); Out.BodySlots.Add(Addon.Slots); }
 		}
 		Covered |= Armor.Slots;
 	}
@@ -193,7 +281,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			if (ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) && Addon.FitsRace(Race) && !(Addon.Slots & Covered))
 			{
 				const FString& Model = Addon.Models.For(Appearance.bFemale);
-				if (!Model.IsEmpty()) Out.Body.AddUnique(Model);
+				if (!Model.IsEmpty() && !Out.Body.Contains(Model)) { Out.Body.Add(Model); Out.BodySlots.Add(Addon.Slots); }
 			}
 		}
 	}
@@ -243,6 +331,14 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			if (!Morph.IsEmpty()) Out.FaceMorphs.Emplace(Morph, FMath::Abs(M.Value));
 			break;
 		}
+	}
+	ResolveTints(Data, RaceInfo, Appearance, Out);
+	// Skin overlays the machine has (a mod it lacks: skipped), for the sex.
+	for (const FString& Key : Appearance.Overlays)
+	{
+		const FLooksOverlay* Overlay = Data.FindLooksOverlay(Key);
+		if (!Overlay || !Overlay->Fits(Appearance.bFemale)) continue;
+		for (const FLooksOverlaySlot& Slot : Overlay->Slots) Out.Overlays.Add({ Slot.Material, Slot.Slot });
 	}
 	// The hair colour: a row of the hair gradient (the extended one for colours that say so).
 	FColorInfo Color;

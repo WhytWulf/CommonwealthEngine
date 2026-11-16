@@ -278,6 +278,8 @@ private:
 	/** Server: gives a character without one the default look; everyone: builds the body when it changed. */
 	void UpdateBody();
 	void BuildBody();
+	/** Face tint, skin tone and skin overlays onto the built parts (SkinParts: each with its biped slots, head parts bit 2). */
+	void ApplySkin(const struct FCEActorLook& Look, class UCEAssetCache& Cache, const TArray<TPair<USkeletalMeshComponent*, uint32>>& SkinParts);
 	/** Picks the body's animation from how the character moves (idle, walk, jog, sprint, swim, fall). */
 	void UpdateAnimation();
 	/** First-person camera: the head's position in the actor's frame, smoothed (see CalcCamera). */

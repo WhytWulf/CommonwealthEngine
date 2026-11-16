@@ -73,6 +73,53 @@ struct CEDATA_API FRaceMorphGroup
 	TArray<FRaceMorphPreset> Presets;
 };
 
+/** How a tint layer goes onto the face (TTEB / template colour blend operation). */
+enum class ETintBlend : uint8 { Default = 0, Multiply, Overlay, SoftLight, HardLight };
+
+/** A colour an option can take (TTEC entry): a CLFM, its strength, the index NPC_ TEND refers to, and its blend. */
+struct CEDATA_API FRaceTintTemplate
+{
+	FFormKey Color;
+	float Alpha = 1.f;
+	uint16 Index = 0;
+	ETintBlend Blend = ETintBlend::Default;
+};
+
+/**
+ * A face tint option (TETI and what follows): a mask or detail texture laid over the face. Slot is the kind (12 skin
+ * tone, 13 paint and lip colour, 20 dirt, 21 scars, 22 face details such as freckles and face tattoos, 23 brows...);
+ * Index is what NPC_ records and FCEAppearance refer to. Textures are data paths: a grey mask coloured by a template,
+ * or a "_d" detail texture with its own colour and alpha (then a "_n" normal and "_s" specular may follow).
+ */
+struct CEDATA_API FRaceTintOption
+{
+	uint16 Slot = 0;
+	uint16 Index = 0;
+	uint32 NameId = 0;
+	FString NameText;
+	/** TTEF: 0x1 on/off only, 0x2 offered in character creation, 0x4 takes the skin tone. */
+	uint16 Flags = 0;
+	TArray<FString> Textures;
+	ETintBlend Blend = ETintBlend::Default;
+	TArray<FRaceTintTemplate> Templates;
+	float Default = 0.f;
+
+	bool IsDetail() const { return Textures.Num() && Textures[0].EndsWith(TEXT("_d.dds")); }
+	const FRaceTintTemplate* FindTemplate(int32 TemplateIndex) const
+	{
+		return Templates.FindByPredicate([TemplateIndex](const FRaceTintTemplate& T) { return T.Index == TemplateIndex; });
+	}
+};
+
+/** A group of tint options in character creation ("Skin Tone", "Dirt", "Face Paint"...). */
+struct CEDATA_API FRaceTintGroup
+{
+	uint32 NameId = 0;
+	FString NameText;
+	uint32 Category = 0;
+	TArray<FRaceTintOption> Options;
+};
+
 /** A two-way face slider (MSID/MSM0/MSM1): below zero applies Minus, above zero Plus. */
 struct CEDATA_API FRaceMorphSlider
 {
@@ -103,6 +150,16 @@ struct CEDATA_API FRaceInfo
 	/** The plugin the record came from (whose string tables hold localized preset names). */
 	FName SourcePlugin;
 	TArray<FRaceMorphSlider> MorphSliders;
+	/** Face tint groups by sex (TTGP ... TTGE in the head data). */
+	TArray<FRaceTintGroup> TintGroups[2];
+	/** A tint option by its index (null if the race has none for that sex). */
+	const FRaceTintOption* FindTint(bool bFemale, uint16 Index) const
+	{
+		for (const FRaceTintGroup& G : TintGroups[bFemale ? 1 : 0])
+			for (const FRaceTintOption& O : G.Options)
+				if (O.Index == Index) return &O;
+		return nullptr;
+	}
 	/** Body shape's bone scales by sex (BSMP sets; the BMMP range sets are for face sculpting, not read). */
 	TArray<FRaceBoneScale> BoneScales[2];
 	/** Default body shape by sex (thin, muscular, fat). */
@@ -181,6 +238,15 @@ struct CEDATA_API FNpcInfo
 	float MorphIntensity = 1.f;
 	/** Face sculpt: region settings (FMRI + FMRS). */
 	TArray<FFaceRegionValue> FaceRegions;
+	/** Face tint layers (TETI + TEND): the race's option index, strength (0-1), colour and template colour index (-1 none). */
+	struct FTint
+	{
+		uint16 Index = 0;
+		float Value = 0.f;
+		FColor Color = FColor::White;
+		int16 Template = -1;
+	};
+	TArray<FTint> Tints;
 	/**
 	 * Templates: which parts come from a template (ACBS flags: 0x1 traits (race, sex, face, body), 0x40 model/animation,
 	 * 0x1000 keywords...), the default template (TPLT, an NPC_ or LVLN) and per-part ones (TPTA, indexed by flag bit).

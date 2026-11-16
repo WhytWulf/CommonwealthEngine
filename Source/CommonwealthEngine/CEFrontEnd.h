@@ -60,6 +60,13 @@ private:
 	int32 PresetIndex = -1;
 	/** The face sculpt region the sculpt rows edit. */
 	int32 SculptIndex = 0;
+	/** The tint group, and the option in it, the tint rows edit. */
+	int32 TintGroupIndex = 0;
+	int32 TintOptionIndex = 0;
+	/** The skin overlay the overlay rows show. */
+	int32 OverlayIndex = 0;
+	/** What was worn before the Clothes row took it off (to put back). */
+	TArray<FCEFormRef> TakenOff;
 	bool bFace = true;
 	float Yaw = 0.f;
 	float Turning = 0.f;

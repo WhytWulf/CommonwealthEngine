@@ -13,6 +13,9 @@
 #include "Engine/StaticMesh.h"
 #include "Misc/Paths.h"
 #include "Engine/Texture2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Kismet/KismetRenderingLibrary.h"
+#include "CEWorld/CEAppearance.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "MeshDescription.h"
@@ -57,6 +60,9 @@ namespace
 		float LightingInfluence = 0.f; // 0 = unlit glow, 1 = fully lit by the scene
 		bool bClampU = false;
 		bool bClampV = false;
+		/** Actor skin: takes the face tint / the skin tone (see UCEAssetCache::GetSkinFlags). */
+		bool bFaceGen = false;
+		bool bSkinTint = false;
 		/** Distant LOD (meshes/terrain/...): hidden in loaded cells. */
 		bool bLod = false;
 		/** The water surface of a distant LOD chunk: drawn with the worldspace's water material. */
@@ -78,7 +84,8 @@ namespace
 				bTwoSided, bAlphaTest, bAlphaBlend, bDecal, AlphaThreshold, UVOffset.X, UVOffset.Y, UVScale.X, UVScale.Y, UVScroll.X, UVScroll.Y)
 				+ FString::Printf(TEXT("|clamp%d%d%s%s"), bClampU, bClampV, bLod ? TEXT("|lod") : TEXT(""), bLodWater ? TEXT("|water") : TEXT(""))
 				+ (bWater ? TEXT("|placedwater") : TEXT(""))
-				+ (bWind ? TEXT("|wind") : TEXT(""));
+				+ (bWind ? TEXT("|wind") : TEXT(""))
+				+ (bFaceGen ? TEXT("|facegen") : TEXT("")) + (bSkinTint ? TEXT("|skin") : TEXT(""));
 			if (bRefraction)
 			{
 				K += FString::Printf(TEXT("|refr%g"), RefractionStrength);
@@ -333,6 +340,8 @@ namespace
 			S.AlphaThreshold = Material->AlphaTestRef / 255.f;
 			S.UVOffset = Material->UVOffset;
 			S.UVScale = Material->UVScale;
+			S.bFaceGen = Material->bFaceGen;
+			S.bSkinTint = Material->bSkinTint;
 		}
 		else
 		{
@@ -1105,6 +1114,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 				(Debug & 8) ? 2.f : (Debug & 4) ? 1.f : 0.f));
 		}
 		Materials.Add(Key, Mid);
+		if (Surface.bFaceGen || Surface.bSkinTint) SkinFlags.Add(Mid, uint8((Surface.bFaceGen ? 1 : 0) | (Surface.bSkinTint ? 2 : 0)));
 		++Stats.Materials;
 		return Mid;
 	};
@@ -1373,6 +1383,101 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		}
 	// Placing before the collision is cooked would leave the cell's objects without it.
 	return CookingCount == 0;
+}
+
+UMaterialInterface* UCEAssetCache::GetOverlayMaterial(const FString& MaterialPath)
+{
+	if (const TObjectPtr<UMaterialInterface>* Found = OverlayMaterials.Find(MaterialPath)) return *Found;
+	TObjectPtr<UMaterialInterface>& Slot = OverlayMaterials.Add(MaterialPath);
+	TArray64<uint8> Bytes;
+	FString Error;
+	FEffectMaterialFile File;
+	if (!GameData || !GameData->GetVfs().ReadFile(MaterialPath, Bytes, Error) || !CEData::ReadEffectMaterialFile(Bytes, File, Error) || File.BaseTexture.IsEmpty())
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Overlay material %s: %s"), *MaterialPath, Error.IsEmpty() ? TEXT("no texture") : *Error);
+		return nullptr;
+	}
+	FCEAssetLoadStats Stats;
+	LoadTextures({ File.BaseTexture }, File.NormalTexture.IsEmpty() ? TArray<FString>() : TArray<FString>{ File.NormalTexture }, Stats);
+	UTexture2D* Base = FindTexture(File.BaseTexture);
+	if (!Base)
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Overlay material %s: texture %s missing"), *MaterialPath, *File.BaseTexture);
+		return nullptr;
+	}
+	// Lit like the skin under it (its normal map, usually the body's), blended by the texture's alpha, lifted a little
+	// off the skin so it doesn't fight it for depth.
+	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GetBaseMaterial(EVariant::Translucent), this);
+	Mid->SetTextureParameterValue(TEXT("Diffuse"), Base);
+	if (UTexture2D* Normal = FindTexture(File.NormalTexture)) Mid->SetTextureParameterValue(TEXT("Normal"), Normal);
+	Mid->SetVectorParameterValue(TEXT("UVTransform"), FLinearColor(File.UVOffset.X, File.UVOffset.Y, File.UVScale.X, File.UVScale.Y));
+	Mid->SetVectorParameterValue(TEXT("UVClamp"), FLinearColor(!File.bTileU, !File.bTileV, 0, 0));
+	Mid->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(0, 0, 0, 1));
+	Mid->SetScalarParameterValue(TEXT("DecalOffset"), 0.03f);
+	Slot = Mid;
+	return Mid;
+}
+
+UTextureRenderTarget2D* UCEAssetCache::BakeFaceTint(UObject* WorldContext, UTexture* Face, TConstArrayView<FCETintLayer> Layers, int32 Size)
+{
+	if (!TintLayerMaterial)
+	{
+		TintLayerMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_TintLayer.M_CE_TintLayer"));
+		if (!TintLayerMaterial)
+		{
+			UE_LOG(LogCEWorld, Error, TEXT("Base material M_CE_TintLayer missing - run Scripts\\CreateMaterials.ps1. Faces drawn without tints."));
+			TintLayerMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
+		}
+	}
+	if (!Face || TintLayerMaterial == UMaterial::GetDefaultMaterial(MD_Surface)) return nullptr;
+	TArray<FString> Paths;
+	for (const FCETintLayer& L : Layers) Paths.AddUnique(L.Texture);
+	FCEAssetLoadStats Stats;
+	LoadTextures(Paths, {}, Stats);
+	TArray<TPair<const FCETintLayer*, UTexture2D*>> Draw;
+	for (const FCETintLayer& L : Layers)
+	{
+		if (UTexture2D* T = FindTexture(L.Texture); T && L.Amount > 0.f) Draw.Emplace(&L, T);
+		else if (!T) UE_LOG(LogCEWorld, Verbose, TEXT("Face tint: %s missing"), *L.Texture);
+	}
+	if (Draw.IsEmpty()) return nullptr;
+	auto MakeTarget = [this, Size]
+	{
+		UTextureRenderTarget2D* T = NewObject<UTextureRenderTarget2D>(this);
+		T->RenderTargetFormat = RTF_RGBA8_SRGB;
+		T->TargetGamma = 1.f; // the target encodes sRGB itself; the canvas mustn't add display gamma on top
+		T->bAutoGenerateMips = true;
+		T->ClearColor = FLinearColor::Black;
+		T->InitAutoFormat(Size, Size);
+		T->UpdateResourceImmediate(true);
+		return T;
+	};
+	UTextureRenderTarget2D* Out = MakeTarget();
+	UTextureRenderTarget2D* Scratch = nullptr;
+	if (Draw.Num() > 1)
+	{
+		TObjectPtr<UTextureRenderTarget2D>& S = TintScratch.FindOrAdd(Size);
+		if (!S) S = MakeTarget();
+		Scratch = S;
+	}
+	// Each layer reads the face so far and writes the other target; the last one writes Out.
+	UTexture* Source = Face;
+	for (int32 k = 0; k < Draw.Num(); ++k)
+	{
+		UTextureRenderTarget2D* Target = (Draw.Num() - 1 - k) % 2 == 0 ? Out : Scratch;
+		const FCETintLayer& L = *Draw[k].Key;
+		UTexture2D* Texture = Draw[k].Value;
+		const EPixelFormat Format = Texture->GetPixelFormat();
+		const bool bDecoded = Texture->SRGB && Format != PF_BC4 && Format != PF_BC5 && Format != PF_BC6H;
+		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(TintLayerMaterial, this);
+		Mid->SetTextureParameterValue(TEXT("Base"), Source);
+		Mid->SetTextureParameterValue(TEXT("Layer"), Texture);
+		Mid->SetVectorParameterValue(TEXT("LayerColor"), L.Color);
+		Mid->SetVectorParameterValue(TEXT("LayerInfo"), FLinearColor(L.Amount, float(L.Blend), L.bDetail ? 1.f : 0.f, bDecoded ? 1.f : 0.f));
+		UKismetRenderingLibrary::DrawMaterialToRenderTarget(WorldContext, Target, Mid);
+		Source = Target;
+	}
+	return Out;
 }
 
 void UCEAssetCache::LoadTextures(const TArray<FString>& ColorTextures, const TArray<FString>& NormalTextures, FCEAssetLoadStats& Stats)

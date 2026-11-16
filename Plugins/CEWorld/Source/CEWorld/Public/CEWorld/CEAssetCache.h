@@ -6,6 +6,7 @@
 #include "CEData/FormKey.h"
 #include "CEData/RenderRecords.h"
 #include "UObject/Object.h"
+#include "UObject/ObjectKey.h"
 #include "CEAssetCache.generated.h"
 
 class FCEGameData;
@@ -267,6 +268,20 @@ public:
 	/** Whether a mesh has simple (convex) collision, which physics can simulate: parts moved by Havok bodies. */
 	static bool HasSimpleCollision(const UStaticMesh* Mesh);
 
+	/** What a material made here for a NIF shape does with an actor's skin: 1 = takes the face tint (facegen), 2 = takes the skin tone. */
+	uint8 GetSkinFlags(const UMaterialInterface* Material) const { const uint8* F = SkinFlags.Find(Material); return F ? *F : 0; }
+	/**
+	 * A lit, blended material for a skin overlay (a LooksMenu overlay's .bgem, data path), its textures loaded; cached
+	 * (null, logged once, if it can't be read).
+	 */
+	UMaterialInterface* GetOverlayMaterial(const FString& MaterialPath);
+	/**
+	 * Draws face tint layers over a face texture into a new render target (Size square, sRGB, with mips): what a face
+	 * material takes as its diffuse. Layer textures are loaded here; layers whose texture is missing are skipped. Null
+	 * if the tint material is missing (run Scripts\CreateMaterials.ps1).
+	 */
+	class UTextureRenderTarget2D* BakeFaceTint(UObject* WorldContext, UTexture* Face, TConstArrayView<struct FCETintLayer> Layers, int32 Size);
+
 	/** Largest texture dimension uploaded; bigger textures drop their top mips. */
 	int32 MaxTextureSize = 2048;
 
@@ -298,6 +313,14 @@ private:
 	TMap<FString, TObjectPtr<UMaterialInterface>> WaterMaterials;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UMaterialInterface>> SplineMaterials;
+	TMap<TObjectKey<UMaterialInterface>, uint8> SkinFlags;
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<UMaterialInterface>> OverlayMaterials;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> TintLayerMaterial;
+	/** The in-between render target of face tint bakes, by size. */
+	UPROPERTY(Transient)
+	TMap<int32, TObjectPtr<class UTextureRenderTarget2D>> TintScratch;
 
 	TSharedPtr<const FCEGameData> GameData;
 

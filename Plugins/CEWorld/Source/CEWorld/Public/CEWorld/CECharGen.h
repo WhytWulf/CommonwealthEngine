@@ -37,6 +37,39 @@ struct CEWORLD_API FCECharGenSculptRegion
 	bool bAxis[7] = {};
 };
 
+/** A colour a tint option can take: its template index (FCETint::Template), name and colour (sRGB). */
+struct CEWORLD_API FCECharGenTintColor
+{
+	int16 Template = -1;
+	FString Name;
+	FLinearColor Color = FLinearColor::White;
+};
+
+/** A tint option in a group: its index (FCETint::Index), name, colours (none for details), and whether it's on/off only. */
+struct CEWORLD_API FCECharGenTintOption
+{
+	uint16 Index = 0;
+	FString Name;
+	TArray<FCECharGenTintColor> Colors;
+	bool bOnOff = false;
+	/** What a newly set option starts at. */
+	float Default = 1.f;
+};
+
+/** A tint group ("Skin Tone", "Makeup - Lips", "Dirt", "Face Tattoos"...). Several of its options can be set at once. */
+struct CEWORLD_API FCECharGenTintGroup
+{
+	FString Name;
+	TArray<FCECharGenTintOption> Options;
+};
+
+/** A skin overlay (FLooksOverlay) on offer: its key (FCEAppearance::Overlays) and name. */
+struct CEWORLD_API FCECharGenOverlay
+{
+	FString Key;
+	FString Name;
+};
+
 /**
  * What character creation offers, read from the load order (so races, presets, hairstyles and the like that mods add
  * are offered alongside the game's): playable races; for the chosen race and sex its presets, the playable head parts
@@ -54,6 +87,10 @@ struct CEWORLD_API FCECharGenOptions
 	TArray<FCECharGenSlider> FaceSliders;
 	/** The race's face sculpt regions for the sex (empty if it has no regions file). */
 	TArray<FCECharGenSculptRegion> SculptRegions;
+	/** The race's face tint groups for the sex (skin tone first). */
+	TArray<FCECharGenTintGroup> TintGroups;
+	/** Playable skin overlays for the sex from the loaded overlay mods, by name. */
+	TArray<FCECharGenOverlay> Overlays;
 };
 
 namespace CEWorld
@@ -67,6 +104,13 @@ namespace CEWorld
 	CEWORLD_API void SetFacePreset(const FCECharGenFaceGroup& Group, FCEAppearance& Appearance, int32 Preset);
 	/** The face group's preset that's set, or INDEX_NONE. */
 	CEWORLD_API int32 GetFacePreset(const FCECharGenFaceGroup& Group, const FCEAppearance& Appearance);
+	/**
+	 * Sets a tint option: a strength (0 removes it) and a colour (a template index from FCECharGenTintOption::Colors, or
+	 * -1 to keep the current one, else the option's first).
+	 */
+	CEWORLD_API void SetTint(const FCECharGenTintOption& Option, FCEAppearance& Appearance, float Value, int16 Template = -1);
+	/** Adds or removes a skin overlay. */
+	CEWORLD_API void SetOverlay(FCEAppearance& Appearance, const FString& Key, bool bOn);
 	/** The kind of a head part (EHeadPartType), or 0xFF if it can't be read. */
 	CEWORLD_API uint8 HeadPartType(const FCEGameData& Data, const FFormKey& Part);
 }

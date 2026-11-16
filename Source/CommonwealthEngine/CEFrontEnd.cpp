@@ -475,8 +475,94 @@ void FCEFrontEnd::RefreshCharGenRows()
 				}));
 		}
 	}
-	Rows->AddSlot().AutoHeight().Padding(0.f, 14.f, 0.f, 0.f)
-	[
-		Label(TEXT("Skin tone comes next."), 11, Dim)
-	];
+	// Tints: pick a group (skin tone, makeup, dirt, scars, face tattoos...), an option in it, then its strength and
+	// colour. Several options of a group can be on at once.
+	if (Options.TintGroups.Num())
+	{
+		TintGroupIndex = FMath::Clamp(TintGroupIndex, 0, Options.TintGroups.Num() - 1);
+		const FCECharGenTintGroup& Group = Options.TintGroups[TintGroupIndex];
+		TintOptionIndex = FMath::Clamp(TintOptionIndex, 0, Group.Options.Num() - 1);
+		AddRow(ChoiceRow(TEXT("Tint"), [this] { return Options.TintGroups.Num(); }, [this] { return TintGroupIndex; },
+			[this](int32 i) { return Options.TintGroups[i].Name; },
+			[this](int32 i)
+			{
+				TintGroupIndex = i;
+				// Start on an option that's set, if any.
+				const FCECharGenTintGroup& G = Options.TintGroups[i];
+				TintOptionIndex = FMath::Max(0, G.Options.IndexOfByPredicate([&](const FCECharGenTintOption& O) { return Working.FindTint(O.Index) != nullptr; }));
+				RefreshCharGenRows();
+			}));
+		const int32 g = TintGroupIndex;
+		auto Option = [this, g]() -> const FCECharGenTintOption* { return Options.TintGroups.IsValidIndex(g) && Options.TintGroups[g].Options.IsValidIndex(TintOptionIndex) ? &Options.TintGroups[g].Options[TintOptionIndex] : nullptr; };
+		if (Group.Options.Num() > 1)
+		{
+			AddRow(ChoiceRow(TEXT("  Option"), [this, g] { return Options.TintGroups.IsValidIndex(g) ? Options.TintGroups[g].Options.Num() : 0; }, [this] { return TintOptionIndex; },
+				[this, g](int32 i)
+				{
+					const FCECharGenTintOption& O = Options.TintGroups[g].Options[i];
+					return Working.FindTint(O.Index) ? O.Name + TEXT("  (on)") : O.Name;
+				},
+				[this](int32 i) { TintOptionIndex = i; RefreshCharGenRows(); }));
+		}
+		const FCECharGenTintOption* Current = Option();
+		if (Current && Current->bOnOff)
+		{
+			AddRow(ChoiceRow(TEXT("  Wear"), [] { return 2; }, [this, Option] { const FCECharGenTintOption* O = Option(); return O && Working.FindTint(O->Index) ? 1 : 0; },
+				[](int32 i) { return FString(i ? TEXT("On") : TEXT("Off")); },
+				[this, Option](int32 i) { if (const FCECharGenTintOption* O = Option()) { CEWorld::SetTint(*O, Working, i ? 1.f : 0.f); PresetIndex = -1; Apply(); } }));
+		}
+		else if (Current)
+		{
+			AddRow(ChoiceRow(TEXT("  Amount"), [] { return 11; },
+				[this, Option] { const FCECharGenTintOption* O = Option(); const FCETint* T = O ? Working.FindTint(O->Index) : nullptr; return T ? FMath::Clamp(FMath::RoundToInt(T->Value * 10.f), 0, 10) : 0; },
+				[](int32 i) { return i ? FString::Printf(TEXT("%d%%"), i * 10) : FString(TEXT("None")); },
+				[this, Option](int32 i) { if (const FCECharGenTintOption* O = Option()) { CEWorld::SetTint(*O, Working, i / 10.f); PresetIndex = -1; Apply(); } }));
+		}
+		if (Current && Current->Colors.Num())
+		{
+			AddRow(ChoiceRow(TEXT("  Colour"), [Option] { const FCECharGenTintOption* O = Option(); return O ? O->Colors.Num() : 0; },
+				[this, Option]
+				{
+					const FCECharGenTintOption* O = Option();
+					const FCETint* T = O ? Working.FindTint(O->Index) : nullptr;
+					return T ? O->Colors.IndexOfByPredicate([T](const FCECharGenTintColor& C) { return C.Template == T->Template; }) : 0;
+				},
+				[Option](int32 i) { const FCECharGenTintOption* O = Option(); return O ? O->Colors[i].Name : FString(); },
+				[this, Option](int32 i)
+				{
+					const FCECharGenTintOption* O = Option();
+					if (!O) return;
+					// Picking a colour turns the option on (at its default strength) if it was off.
+					const FCETint* T = Working.FindTint(O->Index);
+					CEWorld::SetTint(*O, Working, T ? T->Value : O->Default, O->Colors[i].Template);
+					PresetIndex = -1;
+					Apply();
+				}));
+		}
+	}
+	// Clothes off to see the skin (body tattoos), and back on.
+	AddRow(ChoiceRow(TEXT("Clothes"), [] { return 2; }, [this] { return Working.Worn.Num() || TakenOff.IsEmpty() ? 1 : 0; },
+		[](int32 i) { return FString(i ? TEXT("On") : TEXT("Off")); },
+		[this](int32 i)
+		{
+			if (i == 0 && Working.Worn.Num()) { TakenOff = Working.Worn; Working.Worn.Reset(); Apply(); }
+			else if (i == 1 && TakenOff.Num()) { Working.Worn = MoveTemp(TakenOff); TakenOff.Reset(); Apply(); }
+		}));
+	// Skin overlays (tattoos from LooksMenu overlay mods): pick one, wear it or not.
+	if (Options.Overlays.Num())
+	{
+		OverlayIndex = FMath::Clamp(OverlayIndex, 0, Options.Overlays.Num() - 1);
+		AddRow(ChoiceRow(TEXT("Tattoo"), [this] { return Options.Overlays.Num(); }, [this] { return OverlayIndex; },
+			[this](int32 i) { return Working.Overlays.Contains(Options.Overlays[i].Key) ? Options.Overlays[i].Name + TEXT("  (on)") : Options.Overlays[i].Name; },
+			[this](int32 i) { OverlayIndex = i; }));
+		AddRow(ChoiceRow(TEXT("  Wear"), [] { return 2; },
+			[this] { return Options.Overlays.IsValidIndex(OverlayIndex) && Working.Overlays.Contains(Options.Overlays[OverlayIndex].Key) ? 1 : 0; },
+			[](int32 i) { return FString(i ? TEXT("On") : TEXT("Off")); },
+			[this](int32 i)
+			{
+				if (!Options.Overlays.IsValidIndex(OverlayIndex)) return;
+				CEWorld::SetOverlay(Working, Options.Overlays[OverlayIndex].Key, i == 1);
+				Apply();
+			}));
+	}
 }

@@ -11,6 +11,11 @@
 #   AlphaThreshold (scalar)       masked variants: alpha test reference (0-1)
 #   DecalOffset (scalar)          cm to push the surface along its normal (decals; 0 otherwise)
 #
+#   HairRemap, HairLUT            hair colour (see make)
+#   SkinTint (vector)             skin tone: sRGB colour, A = strength (0 = none)
+#
+# M_CE_TintLayer draws one face tint layer into a render target (see TINT_LAYER).
+#
 # Cell ambient is a sky light set up by ACECellActor, not part of these materials.
 #
 # M_CE_Fog is the post-process distance fog (FogNear/FogFar in cm, FogPower,
@@ -301,7 +306,65 @@ def add_wind(m, base):
 
 HAIR_UV = """float g = clamp(dot(D, float3(0.3333, 0.3333, 0.3334)), 0.01, 0.99);
 return float2(g, Remap.y);"""
-HAIR = """return (Remap.x < 0.5 ? D : L) * VC.rgb;"""
+HAIR = """float3 c = (Remap.x < 0.5 ? D : L) * VC.rgb;
+// Skin tone (SkinTint: sRGB colour, A = strength): darkens the skin by the colour, in stored (gamma) values as the
+// face's tint layers do (see TINT_LAYER, blend 3).
+if (Skin.a > 0)
+{
+    float3 b = pow(saturate(c), 1.0 / 2.2);
+    c = pow(lerp(b, b * Skin.rgb, Skin.a), 2.2);
+}
+return c;"""
+
+# A face tint layer drawn over the face texture so far (Base) into a render target: Layer is a grey mask (R) coloured
+# by LayerColor, or a detail texture (Info.z = 1) with its own colour and alpha times LayerColor. Info = (amount, blend:
+# 0 default, 1 multiply, 2 overlay, 3 "soft light", 4 hard light, detail, layer decoded from sRGB). Blends work on
+# stored (gamma) values, as the game's textures and colours are. Blend 3 is what skin tones, lip colours, blush, scars
+# and freckles use; their colours (light pinks to dark browns, plain greys) only make sense darkening the face texture,
+# so it's drawn as a multiply (a true soft light lifts the face to white with them). Judged from how they look, not
+# from documentation.
+TINT_LAYER = """float3 b = pow(saturate(B.rgb), 1.0 / 2.2);
+float3 lr = Info.w > 0.5 ? pow(saturate(L.rgb), 1.0 / 2.2) : L.rgb;
+float3 c;
+float a;
+if (Info.z > 0.5) { c = lr * Col.rgb; a = L.a; }
+else { c = Col.rgb; a = lr.r; }
+a = saturate(a * Info.x);
+int op = (int)round(Info.y);
+float3 lo = 2 * b * c;
+float3 hi = 1 - 2 * (1 - b) * (1 - c);
+float3 r = c;
+if (op == 1) r = b * c;
+else if (op == 2) r = lerp(hi, lo, step(b, 0.5));
+else if (op == 3) r = b * c;
+else if (op == 4) r = lerp(hi, lo, step(c, 0.5));
+return pow(saturate(lerp(b, r, a)), 2.2);"""
+
+
+def make_tint_layer():
+    m = fresh('M_CE_TintLayer', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property('used_with_static_lighting', False)
+    uv = expr(m, unreal.MaterialExpressionTextureCoordinate, -900, 0, coordinate_index=0)
+    base = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, -200, parameter_name='Base',
+                texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+    layer = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, 100, parameter_name='Layer',
+                 texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+    link(uv, '', base, 'UVs')
+    link(uv, '', layer, 'UVs')
+    col = expr(m, unreal.MaterialExpressionVectorParameter, -600, 400, parameter_name='LayerColor',
+               default_value=unreal.LinearColor(1, 1, 1, 1))
+    info = expr(m, unreal.MaterialExpressionVectorParameter, -600, 550, parameter_name='LayerInfo',
+                default_value=unreal.LinearColor(0, 0, 0, 0))
+    out = custom(m, -300, 0, TINT_LAYER, ['B', 'L', 'Col', 'Info'])
+    link(base, 'RGBA', out, 'B')
+    link(layer, 'RGBA', out, 'L')
+    link(col, 'RGBA', out, 'Col')
+    link(info, 'RGBA', out, 'Info')
+    MEL.connect_material_property(out, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
 
 
 def make(name, blend, two_sided, lod=False, wind=False):
@@ -346,7 +409,9 @@ def make(name, blend, two_sided, lod=False, wind=False):
     lut = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, -1200, parameter_name='HairLUT',
                texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
     link(lut_uv, '', lut, 'UVs')
-    base = custom(m, -300, -350, HAIR, ['D', 'VC', 'Remap', 'L'])
+    base = custom(m, -300, -350, HAIR, ['D', 'VC', 'Remap', 'L', 'Skin'])
+    link(expr(m, unreal.MaterialExpressionVectorParameter, -600, -1400, parameter_name='SkinTint',
+              default_value=unreal.LinearColor(1, 1, 1, 0)), 'RGBA', base, 'Skin')
     link(diffuse, 'RGB', base, 'D')
     link(vcolor, '', base, 'VC')
     link(remap, '', base, 'Remap')
@@ -1143,4 +1208,5 @@ make_water()
 make_water('M_CE_LodWater', lod=True)
 make_sky()
 make_precip()
+make_tint_layer()
 unreal.log('CreateMaterials: done')

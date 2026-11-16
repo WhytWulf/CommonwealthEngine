@@ -38,6 +38,10 @@
 #include "CEData/PluginHeader.h"
 #include "CEData/Weather.h"
 #include "CEWorld/CEIdleTree.h"
+#include "CEWorld/CEAppearance.h"
+#include "Engine/SkeletalMesh.h"
+#include "Rendering/SkeletalMeshRenderData.h"
+#include "Engine/TextureRenderTarget2D.h"
 
 namespace
 {
@@ -45,6 +49,8 @@ namespace
 		TEXT("Most force (newtons) a walking character puts on a body it walks into; 0 = none."));
 	TAutoConsoleVariable<bool> CVarDrawBody(TEXT("ce.Player.Body"), true, TEXT("Draw characters' bodies (from their appearance)."));
 	TAutoConsoleVariable<float> CVarPortraitLight(TEXT("ce.CharGen.Light"), 6.f, TEXT("Character creation: the light on the character (candelas; 0 none)."));
+	TAutoConsoleVariable<int32> CVarFaceTintSize(TEXT("ce.FaceTintSize"), 2048,
+		TEXT("Size of the face texture tint layers are drawn into for your own character (others get half; never more than the face texture)."));
 	TAutoConsoleVariable<bool> CVarSeeOwnHead(TEXT("ce.Player.SeeOwnHead"), false,
 		TEXT("Show your own head in first person (normally hidden from you, though it still casts its shadow)."));
 	TAutoConsoleVariable<bool> CVarPhysicsLogCamera(TEXT("ce.Camera.Log"), false, TEXT("Log the first-person camera's head tracking every frame."));
@@ -1131,6 +1137,27 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	}
 }
 
+namespace
+{
+	/**
+	 * The part's own copy of a slot's material, to set this character's parameters on (hair colour, face tint, skin
+	 * tone). Not CreateDynamicMaterialInstance: the asset cache's materials are already dynamic instances, shared by
+	 * every model using them, and it would hand back the shared one.
+	 */
+	UMaterialInstanceDynamic* OwnMaterial(USkeletalMeshComponent* Part, int32 Slot)
+	{
+		UMaterialInterface* Current = Part->GetMaterial(Slot);
+		if (!Current) return nullptr;
+		UMaterialInstanceDynamic* Shared = Cast<UMaterialInstanceDynamic>(Current);
+		if (Shared && Shared->GetOuter() == Part) return Shared;
+		// A dynamic instance can't be another's parent: copy the shared one's settings onto a new one of its material.
+		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Shared ? Shared->Parent.Get() : Current, Part);
+		if (Shared) Mid->CopyParameterOverrides(Shared);
+		Part->SetMaterial(Slot, Mid);
+		return Mid;
+	}
+}
+
 void ACECharacter::BuildBody()
 {
 	for (USkeletalMeshComponent* Part : BodyParts)
@@ -1191,7 +1218,11 @@ void ACECharacter::BuildBody()
 		BodyParts.Add(Part);
 		return Part;
 	};
-	for (const FString& Path : Look.Body) Add(Path, false);
+	TArray<TPair<USkeletalMeshComponent*, uint32>> SkinParts; // part and its biped slots (bit 2 for head parts)
+	for (int32 i = 0; i < Look.Body.Num(); ++i)
+	{
+		if (USkeletalMeshComponent* Part = Add(Look.Body[i], false)) SkinParts.Emplace(Part, Look.BodySlots.IsValidIndex(i) ? Look.BodySlots[i] : 0u);
+	}
 	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance()))
 	{
 		TArray<TPair<FName, FTransform3f>> Offsets;
@@ -1204,6 +1235,7 @@ void ACECharacter::BuildBody()
 	{
 		USkeletalMeshComponent* Part = Add(Look.Head[i], true, Look.HeadMorphFiles.IsValidIndex(i) ? Look.HeadMorphFiles[i] : FString());
 		if (Part && Look.HeadIsHair.IsValidIndex(i) && Look.HeadIsHair[i]) HairParts.Add(Part);
+		else if (Part) SkinParts.Emplace(Part, 1u << 2);
 	}
 	// Hair colour: hair, beards and brows look their colour up in the hair gradient.
 	if (!Look.HairLut.IsEmpty() && HairParts.Num())
@@ -1215,7 +1247,7 @@ void ACECharacter::BuildBody()
 			{
 				for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
 				{
-					if (UMaterialInstanceDynamic* Mid = Part->CreateDynamicMaterialInstance(Slot))
+					if (UMaterialInstanceDynamic* Mid = OwnMaterial(Part, Slot))
 					{
 						Mid->SetVectorParameterValue(TEXT("HairRemap"), FLinearColor(1.f, Look.HairRow, 0.f, 0.f));
 						Mid->SetTextureParameterValue(TEXT("HairLUT"), Lut);
@@ -1228,9 +1260,93 @@ void ACECharacter::BuildBody()
 			UE_LOG(LogCEWorld, Warning, TEXT("Body: hair colour gradient %s missing"), *Look.HairLut);
 		}
 	}
+	ApplySkin(Look, *Cache, SkinParts);
 	BuildBehavior();
 	UE_LOG(LogCEWorld, Log, TEXT("Body: %s %s, %d worn, %d models on %s"), *Appearance.Race.ToKey().ToString(), Appearance.bFemale ? TEXT("female") : TEXT("male"),
 		Appearance.Worn.Num(), BodyParts.Num(), *Look.Skeleton);
+}
+
+void ACECharacter::ApplySkin(const FCEActorLook& Look, UCEAssetCache& Cache, const TArray<TPair<USkeletalMeshComponent*, uint32>>& SkinParts)
+{
+	// Faces (their "facegen" material) take the tint layers drawn over the face texture; the rest of the skin (the
+	// "skin tint" materials) the skin tone.
+	TMap<UTexture*, UTexture*> Tinted;
+	const int32 Wanted = IsLocallyControlled() ? CVarFaceTintSize.GetValueOnGameThread() : CVarFaceTintSize.GetValueOnGameThread() / 2;
+	for (const TPair<USkeletalMeshComponent*, uint32>& P : SkinParts)
+	{
+		USkeletalMeshComponent* Part = P.Key;
+		for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
+		{
+			UMaterialInterface* Material = Part->GetMaterial(Slot);
+			const uint8 Flags = Cache.GetSkinFlags(Material);
+			if ((Flags & 1) && Look.FaceTint.Num())
+			{
+				UTexture* Face = nullptr;
+				if (!Material->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("Diffuse")), Face) || !Face) continue;
+				UTexture*& Done = Tinted.FindOrAdd(Face);
+				if (!Done)
+				{
+					const int32 Size = FMath::Clamp(FMath::Min(Wanted, int32(Face->GetSurfaceWidth())), 256, 4096);
+					Done = Cache.BakeFaceTint(this, Face, Look.FaceTint, Size);
+				}
+				if (!Done) continue;
+				if (UMaterialInstanceDynamic* Mid = OwnMaterial(Part, Slot)) Mid->SetTextureParameterValue(TEXT("Diffuse"), Done);
+			}
+			else if ((Flags & 2) && Look.SkinTone.A > 0.f)
+			{
+				if (UMaterialInstanceDynamic* Mid = OwnMaterial(Part, Slot)) Mid->SetVectorParameterValue(TEXT("SkinTint"), Look.SkinTone);
+			}
+		}
+	}
+
+	// Overlays (tattoos...): a copy of each skin part in their slot, following its pose, drawing only its skin sections
+	// with the overlay's material. Head overlays lie on the face; others on the skin of the parts covering their slot.
+	USkeletalMeshComponent* Leader = GetMesh();
+	int32 Drawn = 0;
+	for (const FCEOverlayDraw& Overlay : Look.Overlays)
+	{
+		UMaterialInterface* Material = Cache.GetOverlayMaterial(Overlay.Material);
+		if (!Material) continue;
+		const bool bHead = Overlay.Slot <= 2;
+		for (const TPair<USkeletalMeshComponent*, uint32>& P : SkinParts)
+		{
+			if (!(P.Value & (1u << (bHead ? 2 : FMath::Clamp(Overlay.Slot, 0, 31))))) continue;
+			USkeletalMesh* PartMesh = P.Key->GetSkeletalMeshAsset();
+			const FSkeletalMeshRenderData* Render = PartMesh ? PartMesh->GetResourceForRendering() : nullptr;
+			if (!Render || Render->LODRenderData.IsEmpty()) continue;
+			const TArray<FSkelMeshRenderSection>& Sections = Render->LODRenderData[0].RenderSections;
+			// The mesh's own materials (the part's may be its dynamic copies by now).
+			auto IsSkin = [&](int32 Index)
+			{
+				const TArray<FSkeletalMaterial>& Materials = PartMesh->GetMaterials();
+				return Materials.IsValidIndex(Index) && (Cache.GetSkinFlags(Materials[Index].MaterialInterface) & (bHead ? 1 : 2)) != 0;
+			};
+			bool bAny = false;
+			for (const FSkelMeshRenderSection& Section : Sections) bAny |= IsSkin(Section.MaterialIndex);
+			if (!bAny) continue;
+			USkeletalMeshComponent* Layer = NewObject<USkeletalMeshComponent>(this);
+			Layer->SetupAttachment(Leader);
+			Layer->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Layer->SetCastShadow(false);
+			Layer->SetSkeletalMeshAsset(PartMesh);
+			Layer->RegisterComponent();
+			Layer->SetLeaderPoseComponent(Leader);
+			Layer->SetOwnerNoSee(P.Key->bOwnerNoSee);
+			for (int32 i = 0; i < Sections.Num(); ++i)
+			{
+				const bool bSkin = IsSkin(Sections[i].MaterialIndex);
+				if (bSkin) Layer->SetMaterial(Sections[i].MaterialIndex, Material);
+				Layer->ShowMaterialSection(Sections[i].MaterialIndex, i, bSkin, 0);
+			}
+			BodyParts.Add(Layer);
+			++Drawn;
+		}
+	}
+	if (Look.FaceTint.Num() || Look.Overlays.Num())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Body: %s skin with %d tint layers (%d faces), skin tone %s, %d of %d overlays drawn"), *GetName(), Look.FaceTint.Num(), Tinted.Num(),
+			*Look.SkinTone.ToString(), Drawn, Look.Overlays.Num());
+	}
 }
 
 void ACECharacter::PushBodies(float DeltaSeconds)

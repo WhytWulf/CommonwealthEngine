@@ -62,6 +62,30 @@ struct CEWORLD_API FCEFaceRegion
 };
 
 /**
+ * A face tint layer setting (as NPC_ TETI + TEND): the race's tint option index, its strength (0-1), and its colour, a
+ * template colour of the option (Template, its index) or an explicit one (Template -1).
+ */
+USTRUCT()
+struct CEWORLD_API FCETint
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	uint16 Index = 0;
+	UPROPERTY()
+	float Value = 0.f;
+	UPROPERTY()
+	int16 Template = -1;
+	UPROPERTY()
+	FColor Color = FColor::White;
+
+	friend bool operator==(const FCETint& A, const FCETint& B)
+	{
+		return A.Index == B.Index && FMath::IsNearlyEqual(A.Value, B.Value) && A.Template == B.Template && A.Color == B.Color;
+	}
+};
+
+/**
  * How a character looks: chosen in character creation (later the barber and surgeon), owned by its player,
  * replicated to everyone. Small on purpose: each machine builds the meshes from its own copy of the game data.
  * Forms a machine doesn't have (a mod it lacks) fall back to the race's defaults there.
@@ -95,6 +119,22 @@ struct CEWORLD_API FCEAppearance
 	UPROPERTY()
 	TArray<FCEFaceRegion> FaceRegions;
 
+	/** Face tint layers that are set (skin tone, makeup, dirt, scars, freckles, face tattoos...), see FRaceTintOption. */
+	UPROPERTY()
+	TArray<FCETint> Tints;
+	/** Skin overlays (LooksMenu format: body tattoos and the like), by FLooksOverlay::Key, in the order they're drawn. */
+	UPROPERTY()
+	TArray<FString> Overlays;
+
+	/** A tint layer's setting (null if unset). */
+	const FCETint* FindTint(uint16 Index) const { return Tints.FindByPredicate([Index](const FCETint& T) { return T.Index == Index; }); }
+	/** Sets a tint layer (a value of zero removes it). */
+	void SetTint(const FCETint& Tint)
+	{
+		Tints.RemoveAll([&](const FCETint& T) { return T.Index == Tint.Index; });
+		if (Tint.Value > 0.f) Tints.Add(Tint);
+	}
+
 	/** A region's setting (zero if unset). */
 	FCEFaceRegion GetFaceRegion(uint32 Id) const
 	{
@@ -123,8 +163,28 @@ struct CEWORLD_API FCEAppearance
 	friend bool operator==(const FCEAppearance& A, const FCEAppearance& B)
 	{
 		return A.Race == B.Race && A.bFemale == B.bFemale && A.HeadParts == B.HeadParts && A.Weights.Equals(B.Weights) && A.Worn == B.Worn
-			&& A.HairColor == B.HairColor && A.Morphs == B.Morphs && A.FaceRegions == B.FaceRegions;
+			&& A.HairColor == B.HairColor && A.Morphs == B.Morphs && A.FaceRegions == B.FaceRegions && A.Tints == B.Tints && A.Overlays == B.Overlays;
 	}
+};
+
+/**
+ * A face tint layer to draw onto the face texture: a grey mask coloured by Color, or a detail texture ("_d") with its
+ * own colour and alpha, times Color; blended by Amount with Blend (ETintBlend). Colours are as stored (sRGB, 0-1).
+ */
+struct CEWORLD_API FCETintLayer
+{
+	FString Texture;
+	bool bDetail = false;
+	FLinearColor Color = FLinearColor::White;
+	float Amount = 1.f;
+	uint8 Blend = 0;
+};
+
+/** A skin overlay to draw: its material (.bgem) and the biped slot (minus 30) whose skin it lies on. */
+struct CEWORLD_API FCEOverlayDraw
+{
+	FString Material;
+	int32 Slot = 3;
 };
 
 /** What an appearance draws: a skeleton, the body models (naked skin), and the head models. Mesh data paths. */
@@ -132,6 +192,14 @@ struct CEWORLD_API FCEActorLook
 {
 	FString Skeleton;
 	TArray<FString> Body;
+	/** Parallel to Body: the biped slots each covers (bit n = slot 30 + n). */
+	TArray<uint32> BodySlots;
+	/** Face tint layers, in drawing order, onto the head's face texture (its "facegen" material). Empty: the face as is. */
+	TArray<FCETintLayer> FaceTint;
+	/** Skin tone for the rest of the skin (materials with the skin tint flag): sRGB colour, A = strength (0: none). */
+	FLinearColor SkinTone = FLinearColor::Transparent;
+	/** Skin overlays, in drawing order. */
+	TArray<FCEOverlayDraw> Overlays;
 	TArray<FString> Head;
 	/** Parallel to Head: takes the hair colour (hair, beards, brows and their extra parts). */
 	TArray<bool> HeadIsHair;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECharGen.h"
 #include "CEData/FaceBoneRegions.h"
+#include "CEData/LooksMenuOverlays.h"
+#include "Misc/Paths.h"
 #include "CEWorld/CEGameData.h"
 #include "CEData/ActorRecords.h"
 #include "CEData/FormDatabase.h"
@@ -85,6 +87,44 @@ FCECharGenOptions CEWorld::CharGenOptions(const FCEGameData& Data, const FFormKe
 		}
 		Out.SculptRegions.Sort([](const FCECharGenSculptRegion& A, const FCECharGenSculptRegion& B) { return A.Name < B.Name; });
 	}
+	// Tint groups, skin tone first; names from the race's plugin (localized) or the option's texture.
+	for (const FRaceTintGroup& Group : RaceInfo.TintGroups[Sex])
+	{
+		FCECharGenTintGroup G;
+		G.Name = !Group.NameText.IsEmpty() ? Group.NameText : Data.GetLocalizedString(RaceInfo.SourcePlugin, Group.NameId);
+		bool bSkin = false;
+		for (const FRaceTintOption& O : Group.Options)
+		{
+			if (O.Textures.IsEmpty() || O.Textures[0].IsEmpty()) continue;
+			FCECharGenTintOption& Option = G.Options.AddDefaulted_GetRef();
+			Option.Index = O.Index;
+			Option.Name = !O.NameText.IsEmpty() ? O.NameText : Data.GetLocalizedString(RaceInfo.SourcePlugin, O.NameId);
+			if (Option.Name.IsEmpty()) Option.Name = FPaths::GetBaseFilename(O.Textures[0]);
+			Option.bOnOff = (O.Flags & 0x1) != 0;
+			Option.Default = O.Default > 0.f ? O.Default : 1.f;
+			bSkin |= O.Slot == 12;
+			for (const FRaceTintTemplate& T : O.Templates)
+			{
+				FColorInfo Color;
+				FCECharGenTintColor& C = Option.Colors.AddDefaulted_GetRef();
+				C.Template = int16(T.Index);
+				if (Db.Read(T.Color, Record, Error) && CEData::DecodeColor(Record, Color))
+				{
+					C.Color = FLinearColor(Color.Color.R / 255.f, Color.Color.G / 255.f, Color.Color.B / 255.f, 1.f);
+					C.Name = Data.GetDisplayName(T.Color);
+				}
+				if (C.Name.IsEmpty()) C.Name = FString::Printf(TEXT("Colour %d"), Option.Colors.Num());
+			}
+		}
+		if (G.Options.IsEmpty()) continue;
+		if (G.Name.IsEmpty()) G.Name = bSkin ? TEXT("Skin tone") : G.Options[0].Name;
+		if (bSkin) Out.TintGroups.Insert(MoveTemp(G), 0); else Out.TintGroups.Add(MoveTemp(G));
+	}
+	for (const FLooksOverlay& O : Data.GetLooksOverlays())
+	{
+		if (O.bPlayable && O.Fits(bFemale)) Out.Overlays.Add({ O.Key(), O.Name });
+	}
+	Out.Overlays.Sort([](const FCECharGenOverlay& A, const FCECharGenOverlay& B) { return A.Name < B.Name; });
 	// Sliders by their morphs ("EyesHoodThin" / "EyesHoodFat" -> "Eyes Hood Thin / Fat"); repeats get a number.
 	auto Words = [](const FString& In)
 	{
@@ -135,6 +175,27 @@ FCECharGenOptions CEWorld::CharGenOptions(const FCEGameData& Data, const FFormKe
 	return Out;
 }
 
+void CEWorld::SetTint(const FCECharGenTintOption& Option, FCEAppearance& Appearance, float Value, int16 Template)
+{
+	FCETint Tint;
+	Tint.Index = Option.Index;
+	if (const FCETint* Current = Appearance.FindTint(Option.Index)) Tint = *Current;
+	Tint.Value = FMath::Clamp(Value, 0.f, 1.f);
+	if (Template >= 0) Tint.Template = Template;
+	else if (Tint.Template < 0 && Option.Colors.Num()) Tint.Template = Option.Colors[0].Template;
+	if (const FCECharGenTintColor* C = Option.Colors.FindByPredicate([&](const FCECharGenTintColor& X) { return X.Template == Tint.Template; }))
+	{
+		Tint.Color = C->Color.ToFColor(false);
+	}
+	Appearance.SetTint(Tint);
+}
+
+void CEWorld::SetOverlay(FCEAppearance& Appearance, const FString& Key, bool bOn)
+{
+	Appearance.Overlays.Remove(Key);
+	if (bOn) Appearance.Overlays.Add(Key);
+}
+
 uint8 CEWorld::HeadPartType(const FCEGameData& Data, const FFormKey& Part)
 {
 	FRecordData Record;
@@ -155,6 +216,7 @@ FCEAppearance CEWorld::ApplyPreset(const FCEGameData& Data, const FCEAppearance&
 	Out.Race = Current.Race;
 	Out.bFemale = Current.bFemale;
 	Out.Worn = Current.Worn;
+	Out.Overlays = Current.Overlays; // tattoos aren't part of a face
 	FRecordData Record;
 	FString Error;
 	if (Data.GetDatabase().Read(Preset, Record, Error))
