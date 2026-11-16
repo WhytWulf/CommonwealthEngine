@@ -63,6 +63,7 @@ namespace
 		/** Actor skin: takes the face tint / the skin tone (see UCEAssetCache::GetSkinFlags). */
 		bool bFaceGen = false;
 		bool bSkinTint = false;
+		bool bHairTint = false;
 		/** Distant LOD (meshes/terrain/...): hidden in loaded cells. */
 		bool bLod = false;
 		/** The water surface of a distant LOD chunk: drawn with the worldspace's water material. */
@@ -85,7 +86,7 @@ namespace
 				+ FString::Printf(TEXT("|clamp%d%d%s%s"), bClampU, bClampV, bLod ? TEXT("|lod") : TEXT(""), bLodWater ? TEXT("|water") : TEXT(""))
 				+ (bWater ? TEXT("|placedwater") : TEXT(""))
 				+ (bWind ? TEXT("|wind") : TEXT(""))
-				+ (bFaceGen ? TEXT("|facegen") : TEXT("")) + (bSkinTint ? TEXT("|skin") : TEXT(""));
+				+ (bFaceGen ? TEXT("|facegen") : TEXT("")) + (bSkinTint ? TEXT("|skin") : TEXT("")) + (bHairTint ? TEXT("|hair") : TEXT(""));
 			if (bRefraction)
 			{
 				K += FString::Printf(TEXT("|refr%g"), RefractionStrength);
@@ -344,6 +345,8 @@ namespace
 			S.UVScale = Material->UVScale;
 			S.bFaceGen = Material->bFaceGen;
 			S.bSkinTint = Material->bSkinTint;
+			// Hair, or greyscale coloured by the hair colour gradient (beards and hairlines whatever their part type).
+			S.bHairTint = Material->bHair || (Material->bGrayscaleToPaletteColor && Material->GrayscaleTexture.Contains(TEXT("haircolor")));
 		}
 		else
 		{
@@ -1120,7 +1123,10 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 				(Debug & 8) ? 2.f : (Debug & 4) ? 1.f : 0.f));
 		}
 		Materials.Add(Key, Mid);
-		if (Surface.bFaceGen || Surface.bSkinTint) SkinFlags.Add(Mid, uint8((Surface.bFaceGen ? 1 : 0) | (Surface.bSkinTint ? 2 : 0)));
+		if (Surface.bFaceGen || Surface.bSkinTint || Surface.bHairTint)
+		{
+			SkinFlags.Add(Mid, uint8((Surface.bFaceGen ? 1 : 0) | (Surface.bSkinTint ? 2 : 0) | (Surface.bHairTint ? 4 : 0)));
+		}
 		++Stats.Materials;
 		return Mid;
 	};

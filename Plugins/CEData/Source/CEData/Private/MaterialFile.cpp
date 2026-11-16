@@ -80,7 +80,7 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 	{
 		R.Bool(); // depth bias
 	}
-	R.Bool(); // grayscale to palette colour
+	Out.bGrayscaleToPaletteColor = R.Bool();
 	if (V >= 6)
 	{
 		R.Get<uint8>(); // mask writes
@@ -89,7 +89,7 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 	Out.Diffuse = TextureDataPath(R.String());
 	Out.Normal = TextureDataPath(R.String());
 	Out.SmoothSpec = TextureDataPath(R.String());
-	R.String(); // greyscale
+	Out.GrayscaleTexture = TextureDataPath(R.String());
 	if (V > 2)
 	{
 		Out.Glow = TextureDataPath(R.String());
@@ -129,7 +129,7 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 		R.Bool(); R.Bool(); R.Bool(); R.Bool(); R.Bool(); // receive shadows, hide secret, cast shadows, dissolve fade, assume shadowmask
 		Out.bGlowMap = R.Bool();
 		R.Bool(); R.Bool(); // environment mapping window, eye
-		R.Bool();       // hair
+		Out.bHair = R.Bool();
 		Color3();       // hair tint
 		R.Bool();       // tree
 		Out.bFaceGen = R.Bool();

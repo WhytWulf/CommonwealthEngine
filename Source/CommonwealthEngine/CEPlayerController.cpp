@@ -1121,6 +1121,26 @@ void ACEPlayerController::ServerPlayAnimation_Implementation(const FString& Anim
 	ClientShowMessage(Text);
 }
 
+void ACEPlayerController::placeatme(const FString& Base, float Distance)
+{
+	const FFormKey Key = CEData::ParseFormKey(Base);
+	APawn* Me = GetPawn();
+	if (Key.IsNull() || !Me || !HasAuthority()) { UE_LOG(LogTemp, Warning, TEXT("placeatme: bad base %s"), *Base); return; }
+	const FRotator View(0.0, GetControlRotation().Yaw, 0.0);
+	const FVector At = Me->GetActorLocation() + View.Vector() * Distance;
+	const FRotator Facing(0.0, View.Yaw + 180.0, 0.0);
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Params.bDeferConstruction = true;
+	ACECharacter* Npc = GetWorld()->SpawnActor<ACECharacter>(ACECharacter::StaticClass(), At, Facing, Params);
+	if (!Npc) return;
+	Npc->InitAsNpc(Key, FFormKey());
+	Npc->FinishSpawning(FTransform(Facing, At));
+	FHitResult Floor;
+	if (GetWorld()->LineTraceSingleByChannel(Floor, At + FVector(0, 0, 100), At - FVector(0, 0, 400), ECC_WorldStatic)) Npc->PlaceFeetAt(Floor.ImpactPoint);
+	UE_LOG(LogTemp, Log, TEXT("placeatme: %s at %s"), *Key.ToString(), *At.ToString());
+}
+
 void ACEPlayerController::activateref(const FString& Reference)
 {
 	const FFormKey Key = CEData::ParseFormKey(Reference);

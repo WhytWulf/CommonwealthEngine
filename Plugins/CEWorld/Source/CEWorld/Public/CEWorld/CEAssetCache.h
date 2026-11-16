@@ -276,7 +276,8 @@ public:
 	/** Whether a mesh has simple (convex) collision, which physics can simulate: parts moved by Havok bodies. */
 	static bool HasSimpleCollision(const UStaticMesh* Mesh);
 
-	/** What a material made here for a NIF shape does with an actor's skin: 1 = takes the face tint (facegen), 2 = takes the skin tone. */
+	/** What a material made here for a NIF shape does with an actor's look: 1 = takes the face tint (facegen), 2 = takes the skin
+	 *  tone, 4 = takes the hair colour (hair, or greyscale through the hair gradient). */
 	uint8 GetSkinFlags(const UMaterialInterface* Material) const { const uint8* F = SkinFlags.Find(Material); return F ? *F : 0; }
 	/** A character's own copy of a skin material is skin too (call when one replaces From with To). */
 	void InheritSkinFlags(const UMaterialInterface* From, UMaterialInterface* To)

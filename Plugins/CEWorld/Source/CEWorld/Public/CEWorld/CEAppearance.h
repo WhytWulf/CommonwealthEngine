@@ -158,6 +158,13 @@ struct CEWORLD_API FCEAppearance
 	/** Hair colour (CLFM; null: the hair's own). */
 	UPROPERTY()
 	FCEFormRef HairColor;
+	/** The face's texture set (TXST; null: the face part's own). NPCs' FTST. */
+	UPROPERTY()
+	FCEFormRef FaceTextures;
+	/** The NPC whose face the game baked (FaceGen: its tints drawn into a face texture shipped with its plugin); null
+	 *  for players, whose tints are drawn live. */
+	UPROPERTY()
+	FCEFormRef FaceGen;
 	/** Face shape: the race's morph presets and sliders that are set (see FRaceInfo::MorphGroups / MorphSliders). */
 	UPROPERTY()
 	TArray<FCEMorphValue> Morphs;
@@ -244,7 +251,7 @@ struct CEWORLD_API FCEAppearance
 	friend bool operator==(const FCEAppearance& A, const FCEAppearance& B)
 	{
 		return A.Race == B.Race && A.bFemale == B.bFemale && A.HeadParts == B.HeadParts && A.Weights.Equals(B.Weights) && A.Worn == B.Worn
-			&& A.HairColor == B.HairColor && A.Morphs == B.Morphs && A.FaceRegions == B.FaceRegions && A.Tints == B.Tints && A.Overlays == B.Overlays
+			&& A.HairColor == B.HairColor && A.FaceTextures == B.FaceTextures && A.FaceGen == B.FaceGen && A.Morphs == B.Morphs && A.FaceRegions == B.FaceRegions && A.Tints == B.Tints && A.Overlays == B.Overlays
 			&& A.BodyMorphs == B.BodyMorphs && A.Skin == B.Skin;
 	}
 };
@@ -292,6 +299,8 @@ struct CEWORLD_API FCEActorLook
 	TArray<FCETextureSwap> BodySkinTextures;
 	/** Face tint layers, in drawing order, onto the head's face texture (its "facegen" material). Empty: the face as is. */
 	TArray<FCETintLayer> FaceTint;
+	/** The face texture is the NPC's baked one (FaceGen), tints included. */
+	bool bFaceBaked = false;
 	/** Skin tone for the rest of the skin (materials with the skin tint flag): sRGB colour, A = strength (0: none). */
 	FLinearColor SkinTone = FLinearColor::Transparent;
 	/** Skin overlays, in drawing order (lowest priority first). */

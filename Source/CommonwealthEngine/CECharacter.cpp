@@ -52,6 +52,11 @@ namespace
 	TAutoConsoleVariable<float> CVarPortraitLight(TEXT("ce.CharGen.Light"), 6.f, TEXT("Character creation: the light on the character (candelas; 0 none)."));
 	TAutoConsoleVariable<int32> CVarFaceTintSize(TEXT("ce.FaceTintSize"), 2048,
 		TEXT("Size of the face texture tint layers are drawn into for your own character (others get half; never more than the face texture)."));
+	TAutoConsoleVariable<int32> CVarFaceTints(TEXT("ce.Face.Tints"), -1,
+		TEXT("Debug: draw only this many face tint layers (-1 all, 0 none)."));
+	TAutoConsoleVariable<FString> CVarHideModel(TEXT("ce.Debug.HideModel"), TEXT(""),
+		TEXT("Debug: don't draw characters' models whose path contains this."));
+	TAutoConsoleVariable<float> CVarHairRow(TEXT("ce.Debug.HairRow"), -1.f, TEXT("Debug: every hair colour this gradient row (-1 off)."));
 	TAutoConsoleVariable<bool> CVarSeeOwnHead(TEXT("ce.Player.SeeOwnHead"), false,
 		TEXT("Show your own head in first person (normally hidden from you, though it still casts its shadow)."));
 	TAutoConsoleVariable<bool> CVarWaterCeiling(TEXT("ce.Water.CeilingCheck"), true,
@@ -1232,6 +1237,11 @@ void ACECharacter::BuildBody()
 	if (!Look.AnimationSkeleton.IsEmpty()) Paths.AddUnique(Look.AnimationSkeleton);
 	FCEAssetLoadStats Stats;
 	Cache->LoadActorModels(Paths, Stats);
+	for (int32 i = 0; i < Look.Head.Num(); ++i)
+	{
+		UE_LOG(LogCEWorld, Verbose, TEXT("Body: %s head model %s%s"), *GetName(), *Look.Head[i], Look.HeadIsHair.IsValidIndex(i) && Look.HeadIsHair[i] ? TEXT(" (hair)") : TEXT(""));
+	}
+	for (const FString& Path : Look.Body) UE_LOG(LogCEWorld, Verbose, TEXT("Body: %s body model %s"), *GetName(), *Path);
 
 	// The body leads the pose; hands and head parts follow it. Feet on the capsule's floor, facing forward (the
 	// game's actors face +Y, which is Unreal's -Y: a quarter turn).
@@ -1242,6 +1252,7 @@ void ACECharacter::BuildBody()
 	auto Add = [&](const FString& Path, bool bHead, const FString& MorphFile = FString()) -> USkeletalMeshComponent*
 	{
 		// Body sliders move the body and whatever's worn over it (models built with them have a body morph file).
+		if (const FString Hide = CVarHideModel.GetValueOnGameThread(); !Hide.IsEmpty() && Path.Contains(Hide)) return nullptr;
 		const TConstArrayView<TPair<FString, float>> BodyMorphs = bHead ? TConstArrayView<TPair<FString, float>>() : TConstArrayView<TPair<FString, float>>(Look.BodyMorphs);
 		USkeletalMesh* Mesh = (MorphFile.IsEmpty() || Look.FaceMorphs.Num() == 0) && BodyMorphs.Num() == 0
 			? Cache->GetSkeletalMesh(Path, Look.Skeleton)
@@ -1288,7 +1299,11 @@ void ACECharacter::BuildBody()
 	for (int32 i = 0; i < Look.Head.Num(); ++i)
 	{
 		USkeletalMeshComponent* Part = Add(Look.Head[i], true, Look.HeadMorphFiles.IsValidIndex(i) ? Look.HeadMorphFiles[i] : FString());
-		if (Part && Look.HeadIsHair.IsValidIndex(i) && Look.HeadIsHair[i]) HairParts.Add(Part);
+		// Hair by its part type, or by its material (beards and hairlines added as other part types are coloured
+		// through the hair gradient all the same).
+		bool bHairMaterial = false;
+		for (int32 Slot = 0; Part && Slot < Part->GetNumMaterials(); ++Slot) bHairMaterial |= (Cache->GetSkinFlags(Part->GetMaterial(Slot)) & 4) != 0;
+		if (Part && ((Look.HeadIsHair.IsValidIndex(i) && Look.HeadIsHair[i]) || bHairMaterial)) HairParts.Add(Part);
 		else if (Part) SkinParts.Emplace(Part, 1u << 2);
 		if (Part && Look.HeadTextures.IsValidIndex(i) && !Look.HeadTextures[i].IsEmpty()) Swaps.Emplace(Part, &Look.HeadTextures[i]);
 	}
@@ -1323,6 +1338,7 @@ void ACECharacter::BuildBody()
 		UE_LOG(LogCEWorld, Verbose, TEXT("Body: %s texture sets on %d skin materials"), *GetName(), Swapped);
 	}
 	// Hair colour: hair, beards and brows look their colour up in the hair gradient.
+	UE_LOG(LogCEWorld, Verbose, TEXT("Body: %s hair colour %s row %.3f in %s on %d parts"), *GetName(), *Appearance.HairColor.ToKey().ToString(), Look.HairRow, *Look.HairLut, HairParts.Num());
 	if (!Look.HairLut.IsEmpty() && HairParts.Num())
 	{
 		Cache->LoadTextures({ Look.HairLut }, {}, Stats);
@@ -1334,7 +1350,8 @@ void ACECharacter::BuildBody()
 				{
 					if (UMaterialInstanceDynamic* Mid = OwnMaterial(Part, Slot, *Cache))
 					{
-						Mid->SetVectorParameterValue(TEXT("HairRemap"), FLinearColor(1.f, Look.HairRow, 0.f, 0.f));
+						const float ForcedRow = CVarHairRow.GetValueOnGameThread();
+						Mid->SetVectorParameterValue(TEXT("HairRemap"), FLinearColor(1.f, ForcedRow >= 0.f ? ForcedRow : Look.HairRow, 0.f, 0.f));
 						Mid->SetTextureParameterValue(TEXT("HairLUT"), Lut);
 					}
 				}
@@ -1374,7 +1391,14 @@ void ACECharacter::ApplySkin(const FCEActorLook& Look, UCEAssetCache& Cache, con
 				if (!Done)
 				{
 					const int32 Size = FMath::Clamp(FMath::Min(Wanted, int32(Face->GetSurfaceWidth())), 256, 4096);
-					Done = Cache.BakeFaceTint(this, Face, Look.FaceTint, Size);
+					const int32 Limit = CVarFaceTints.GetValueOnGameThread();
+					TConstArrayView<FCETintLayer> TintLayers(Look.FaceTint);
+					if (Limit >= 0) TintLayers = TintLayers.Left(Limit);
+					for (const FCETintLayer& L : TintLayers)
+					{
+						UE_LOG(LogCEWorld, Verbose, TEXT("Body: %s tint %s colour %s amount %.2f blend %d%s"), *GetName(), *L.Texture, *L.Color.ToString(), L.Amount, L.Blend, L.bDetail ? TEXT(" detail") : TEXT(""));
+					}
+					Done = TintLayers.Num() ? Cache.BakeFaceTint(this, Face, TintLayers, Size) : Face;
 				}
 				if (!Done) continue;
 				if (UMaterialInstanceDynamic* Mid = OwnMaterial(Part, Slot, Cache)) Mid->SetTextureParameterValue(TEXT("Diffuse"), Done);

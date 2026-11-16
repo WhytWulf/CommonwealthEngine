@@ -45,6 +45,11 @@ struct CEDATA_API FMaterialFile
 	bool bFaceGen = false;
 	/** ...and skin that takes the actor's skin tone. */
 	bool bSkinTint = false;
+	/** Hair (the hair shader flag), or coloured through a greyscale palette (GrayscaleTexture, e.g. the hair colour
+	 *  gradient): beards and hairlines of any head part type take the hair colour this way. */
+	bool bHair = false;
+	bool bGrayscaleToPaletteColor = false;
+	FString GrayscaleTexture;
 	/** Bytes left after the fields this reader knows (Fallout 4 versions; 0 for a fully understood file). */
 	int64 UnreadBytes = 0;
 };

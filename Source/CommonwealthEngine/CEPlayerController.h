@@ -46,6 +46,9 @@ public:
 	/** Names the object under the crosshair (reference, base, plugin, mesh, collision), like clicking it in the game's console. */
 	UFUNCTION(Exec)
 	void inspect();
+	/** Spawns an NPC (base form "Fallout4.esm:019FD9") Distance cm in front of you, facing you (server). */
+	UFUNCTION(Exec)
+	void placeatme(const FString& Base, float Distance = 150.f);
 	/** Activates a reference by form ("Fallout4.esm:06D13C") as you would by pressing E on it (scripts and activate children). */
 	UFUNCTION(Exec)
 	void activateref(const FString& Reference);

@@ -396,6 +396,7 @@ bool CEData::DecodeNpc(const FRecordData& R, FNpcInfo& Out)
 	}
 	Out.DefaultPackageList = R.GetFormKey(MakeTag("DPLT"));
 	Out.HairColor = R.GetFormKey(MakeTag("HCLF"));
+	Out.FaceTextureSet = R.GetFormKey(MakeTag("FTST"));
 	{
 		const TConstArrayView<uint8> Keys = R.Get(MakeTag("MSDK"));
 		const TConstArrayView<uint8> Values = R.Get(MakeTag("MSDV"));

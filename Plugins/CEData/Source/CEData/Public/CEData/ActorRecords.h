@@ -250,6 +250,8 @@ struct CEDATA_API FNpcInfo
 	TArray<FFormKey> Keywords;
 	/** Hair colour (HCLF, a CLFM). */
 	FFormKey HairColor;
+	/** The face's own textures (FTST, a TXST): named characters' painted faces in place of the race's. */
+	FFormKey FaceTextureSet;
 	/** Face morphs: race preset / slider ids (MSDK) and their values (MSDV), and the overall intensity (FMIN). */
 	TArray<TPair<uint32, float>> Morphs;
 	float MorphIntensity = 1.f;

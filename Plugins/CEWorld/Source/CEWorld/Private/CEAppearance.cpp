@@ -166,6 +166,8 @@ FCEAppearance CEWorld::AppearanceOf(const FCEGameData& Data, const FFormKey& Bas
 		for (const FFormKey& Part : Info.HeadParts) Out.HeadParts.Add(Part);
 		Out.Weights = Info.Weights;
 		if (!Info.HairColor.IsNull()) Out.HairColor = FCEFormRef(Info.HairColor);
+		if (!Info.FaceTextureSet.IsNull()) Out.FaceTextures = FCEFormRef(Info.FaceTextureSet);
+		Out.FaceGen = FCEFormRef(Npc);
 		for (const TPair<uint32, float>& M : Info.Morphs) Out.SetMorph(M.Key, M.Value * Info.MorphIntensity);
 		for (const FNpcInfo::FTint& T : Info.Tints)
 		{
@@ -329,6 +331,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 
 	// Head parts and the parts they bring, skipping those made for the other sex.
 	// Hair, beards and brows (and what they bring along: hairlines) take the hair colour.
+	int32 FaceIndex = INDEX_NONE;
 	TFunction<void(const FFormKey&, int32, bool)> AddPart = [&](const FFormKey& Key, int32 Depth, bool bParentHair)
 	{
 		FHeadPartInfo Part;
@@ -353,7 +356,9 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			Out.HeadIsHair.Add(bHair);
 			const FFormKey FaceSet = Part.Type == EHeadPartType::Face && SkinOverride ? CEData::ParseLooksForm(SkinOverride->Face[Sex]) : FFormKey();
 			FCETextureSwap Swap = TextureSwapOf(Data, FaceSet);
+			if (Swap.IsEmpty() && Part.Type == EHeadPartType::Face && !Appearance.FaceTextures.IsNull()) Swap = TextureSwapOf(Data, Appearance.FaceTextures.ToKey());
 			if (Swap.IsEmpty()) Swap = TextureSwapOf(Data, Part.TextureSet);
+			if (Part.Type == EHeadPartType::Face) FaceIndex = Out.HeadTextures.Num();
 			Out.HeadTextures.Add(MoveTemp(Swap));
 			Out.HeadMorphFiles.Add(Part.ChargenMorphs.IsEmpty() ? FString() : CEData::MeshDataPath(Part.ChargenMorphs));
 		}
@@ -391,6 +396,20 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		if (Sum) Sum->Value += M.Value; else Out.BodyMorphs.Emplace(M.Name, M.Value);
 	}
 	ResolveTints(Data, RaceInfo, Appearance, Out);
+	// An NPC's baked face (the game draws these rather than its tint layers): the face texture with its tints in it.
+	if (!Appearance.FaceGen.IsNull() && Out.HeadTextures.IsValidIndex(FaceIndex))
+	{
+		const FString Folder = FString::Printf(TEXT("textures/actors/character/facecustomization/%s/%08x"),
+			*Appearance.FaceGen.Plugin.ToString().ToLower(), Appearance.FaceGen.LocalId & 0xFFFFFF);
+		if (Data.GetVfs().Exists(Folder + TEXT("_d.dds")))
+		{
+			FCETextureSwap& Face = Out.HeadTextures[FaceIndex];
+			Face.Diffuse = Folder + TEXT("_d.dds");
+			if (Data.GetVfs().Exists(Folder + TEXT("_s.dds"))) Face.SmoothSpec = Folder + TEXT("_s.dds");
+			Out.FaceTint.Reset(); // the skin tone stays, for the rest of the skin
+			Out.bFaceBaked = true;
+		}
+	}
 	// Skin overlays the machine has (a mod it lacks: skipped), for the sex.
 	// Lowest priority first, so higher ones draw over them; equal ones in the order they were put on.
 	TArray<const FCEOverlay*> Worn;
