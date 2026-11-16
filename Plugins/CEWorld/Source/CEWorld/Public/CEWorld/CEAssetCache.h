@@ -172,7 +172,7 @@ public:
 	 * (and the extra textures) that aren't cached yet. CommitAssets turns the result into Unreal objects.
 	 */
 	TSharedRef<FCEPreparedAssets> PrepareAssets(const TArray<FString>& MeshPaths, const TArray<FString>& ColorTextures,
-		const TArray<FString>& NormalTextures) const;
+		const TArray<FString>& NormalTextures, const TArray<FString>& LinearTextures = {}) const;
 	/**
 	 * Game thread: creates the textures, materials and meshes of a prepared load, stopping once
 	 * FPlatformTime::Seconds() passes Deadline. Returns true when everything is done; call again to continue.
@@ -181,8 +181,9 @@ public:
 	/** A land texture's (LTEX) diffuse and normal paths, uncached; safe on any thread. Null = the default ground. */
 	TPair<FString, FString> ReadLandTexturePaths(const FFormKey& LandTexture) const;
 
-	/** Loads textures not already cached (colour = sRGB, normal = normal maps). */
-	void LoadTextures(const TArray<FString>& ColorTextures, const TArray<FString>& NormalTextures, FCEAssetLoadStats& OutStats);
+	/** Loads textures not already cached (colour = sRGB, normal = normal maps, linear = data such as smoothness/specular). */
+	void LoadTextures(const TArray<FString>& ColorTextures, const TArray<FString>& NormalTextures, FCEAssetLoadStats& OutStats,
+		const TArray<FString>& LinearTextures = {});
 	/** Null if the texture failed to load or was never requested. */
 	UTexture2D* FindTexture(const FString& Path) const;
 	/** Base material for exterior terrain (M_CE_Landscape). */
@@ -275,6 +276,17 @@ public:
 
 	/** What a material made here for a NIF shape does with an actor's skin: 1 = takes the face tint (facegen), 2 = takes the skin tone. */
 	uint8 GetSkinFlags(const UMaterialInterface* Material) const { const uint8* F = SkinFlags.Find(Material); return F ? *F : 0; }
+	/** A character's own copy of a skin material is skin too (call when one replaces From with To). */
+	void InheritSkinFlags(const UMaterialInterface* From, UMaterialInterface* To)
+	{
+		const uint8 Flags = GetSkinFlags(From);
+		if (!Flags || !To) return;
+		if (SkinFlags.Num() > 4096)
+		{
+			for (auto It = SkinFlags.CreateIterator(); It; ++It) if (!It.Key().ResolveObjectPtr()) It.RemoveCurrent();
+		}
+		SkinFlags.Add(To, Flags);
+	}
 	/**
 	 * A lit, blended material for a skin overlay (a LooksMenu overlay's .bgem, data path), its textures loaded; cached
 	 * (null, logged once, if it can't be read).

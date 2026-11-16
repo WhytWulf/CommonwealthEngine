@@ -143,6 +143,9 @@ public:
 	/** Wears (1) or takes off (0) a skin overlay, by name or key, spaces ignored (the first match). */
 	UFUNCTION(Exec)
 	void skinoverlay(const FString& Name, int32 bOn = 1);
+	/** Sets the player's LooksMenu skin override by key or id ("none": the race's skin). */
+	UFUNCTION(Exec)
+	void skin(const FString& Id);
 	/** A worn skin overlay's settings: tint colour and opacity (A 0: its own colours), offset, size, layer. */
 	UFUNCTION(Exec)
 	void tattooset(const FString& Name, float R, float G, float B, float A, float OffsetU = 0.f, float OffsetV = 0.f, float Size = 1.f, int32 Layer = 0);

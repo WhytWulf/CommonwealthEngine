@@ -358,6 +358,45 @@ const FBodyGen& FCEGameData::GetBodyGen() const
 	return *BodyGen;
 }
 
+const TArray<FLooksSkin>& FCEGameData::GetLooksSkins() const
+{
+	FScopeLock Lock(&OverlaysLock);
+	if (LooksSkins) return *LooksSkins;
+	LooksSkins = MakeShared<TArray<FLooksSkin>>();
+	static const FString Root = TEXT("f4se/plugins/f4ee/skin/");
+	TMap<FName, TArray<FLooksSkin>> ByPlugin;
+	for (const FString& Path : Vfs.FindPaths(Root, TEXT("/skin.json")))
+	{
+		const FName Plugin = LoadedPlugin(Path.Mid(Root.Len(), Path.Len() - Root.Len() - FCString::Strlen(TEXT("/skin.json"))));
+		if (Plugin.IsNone()) continue;
+		TArray64<uint8> Bytes;
+		FString Error, Json;
+		if (!Vfs.ReadFile(Path, Bytes, Error)) continue;
+		FFileHelper::BufferToString(Json, Bytes.GetData(), int32(Bytes.Num()));
+		TArray<FLooksSkin> List;
+		if (!CEData::ParseLooksSkins(Json, Plugin.ToString(), List, Error))
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Skins %s: %s"), *Path, *Error);
+			continue;
+		}
+		for (FLooksSkin& S : List) S.Name = Translate(S.Name);
+		ByPlugin.Add(Plugin, MoveTemp(List));
+	}
+	for (int32 i = 0; i < LoadOrder.Num(); ++i)
+	{
+		if (TArray<FLooksSkin>* List = ByPlugin.Find(LoadOrder[i].Name)) LooksSkins->Append(MoveTemp(*List));
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("LooksMenu skins: %d from %d plugins"), LooksSkins->Num(), ByPlugin.Num());
+	return *LooksSkins;
+}
+
+const FLooksSkin* FCEGameData::FindLooksSkin(const FString& KeyOrId) const
+{
+	const TArray<FLooksSkin>& Skins = GetLooksSkins();
+	if (const FLooksSkin* Found = Skins.FindByPredicate([&](const FLooksSkin& S) { return S.Key() == KeyOrId; })) return Found;
+	return Skins.FindByPredicate([&](const FLooksSkin& S) { return S.Id.Equals(KeyOrId, ESearchCase::IgnoreCase); });
+}
+
 const FLooksOverlay* FCEGameData::FindLooksOverlay(const FString& Key) const
 {
 	return GetLooksOverlays().FindByPredicate([&Key](const FLooksOverlay& O) { return O.Key() == Key; });

@@ -194,7 +194,22 @@ struct CEDATA_API FArmorAddonInfo
 	/** Further races this addon fits. */
 	TArray<FFormKey> AdditionalRaces;
 	FActorModels Models;
+	/** Skin texture sets (TXST: NAM0 male, NAM1 female): on the models' skin, in place of their own textures. */
+	FFormKey SkinTexture[2];
 	bool FitsRace(const FFormKey& R) const { return Race == R || AdditionalRaces.Contains(R); }
+};
+
+/**
+ * A texture set (TXST): textures to use in place of a model's own. TX00 diffuse, TX01 normal, TX02 glow or skin
+ * detail, TX03 height, TX04 environment, TX05 environment mask, TX06 wrinkles, TX07 smoothness/specular; data paths,
+ * empty where it doesn't set one. Or a material file (MNAM) instead.
+ */
+struct CEDATA_API FTextureSetInfo
+{
+	FString EditorId;
+	FString Textures[8];
+	FString Material;
+	bool IsEmpty() const { for (const FString& T : Textures) if (!T.IsEmpty()) return false; return Material.IsEmpty(); }
 };
 
 /** Head part kinds (HDPT PNAM). */
@@ -213,6 +228,8 @@ struct CEDATA_API FHeadPartInfo
 	FFormKey ValidRaces;
 	/** Its character creation morphs (the .tri after NAM0 = 2), as stored ("Actors\...\BaseMaleHeadCharGen.tri"). */
 	FString ChargenMorphs;
+	/** TNAM: its texture set (TXST), in place of the model's own textures. */
+	FFormKey TextureSet;
 	bool IsPlayable() const { return (Flags & 0x1) != 0; }
 	bool IsExtraPart() const { return (Flags & 0x8) != 0; }
 	bool ForSex(bool bFemale) const { return (Flags & (bFemale ? 0x4 : 0x2)) != 0; }
@@ -363,6 +380,7 @@ namespace CEData
 	CEDATA_API bool DecodeArmor(const FRecordData& Record, FArmorInfo& Out);
 	CEDATA_API bool DecodeArmorAddon(const FRecordData& Record, FArmorAddonInfo& Out);
 	CEDATA_API bool DecodeHeadPart(const FRecordData& Record, FHeadPartInfo& Out);
+	CEDATA_API bool DecodeTextureSet(const FRecordData& Record, FTextureSetInfo& Out);
 	CEDATA_API bool DecodeColor(const FRecordData& Record, FColorInfo& Out);
 	/** A form list (FLST): its entries (LNAM) in order. */
 	CEDATA_API bool DecodeFormList(const FRecordData& Record, TArray<FFormKey>& Out);

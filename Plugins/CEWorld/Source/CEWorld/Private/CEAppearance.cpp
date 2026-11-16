@@ -11,6 +11,7 @@
 #include "CEWorld/CECoordinates.h"
 #include "CEData/LooksMenuOverlays.h"
 #include "CEData/LooksMenuBody.h"
+#include "CEData/LooksMenuPresets.h"
 #include "Algo/StableSort.h"
 
 namespace
@@ -21,6 +22,21 @@ namespace
 		FRecordData Record;
 		FString Error;
 		return !Key.IsNull() && Data.GetDatabase().Read(Key, Record, Error) && Decode(Record, Out);
+	}
+}
+
+namespace
+{
+	/** A texture set's diffuse, normal and smoothness/specular (empty if it can't be read). */
+	FCETextureSwap TextureSwapOf(const FCEGameData& Data, const FFormKey& Key)
+	{
+		FCETextureSwap Swap;
+		FTextureSetInfo Set;
+		if (!ReadAs(Data, Key, Set, &CEData::DecodeTextureSet)) return Swap;
+		Swap.Diffuse = Set.Textures[0];
+		Swap.Normal = Set.Textures[1];
+		Swap.SmoothSpec = Set.Textures[7];
+		return Swap;
 	}
 }
 
@@ -267,6 +283,17 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		}
 	}
 
+	// A LooksMenu skin override (one the machine has, made for the sex): another skin armour, head rear and face textures.
+	const FLooksSkin* SkinOverride = Appearance.Skin.IsEmpty() ? nullptr : Data.FindLooksSkin(Appearance.Skin);
+	if (SkinOverride && !SkinOverride->Fits(Appearance.bFemale)) SkinOverride = nullptr;
+	const int32 Sex = Appearance.bFemale ? 1 : 0;
+	auto AddBody = [&](const FString& Model, const FArmorAddonInfo& Addon)
+	{
+		Out.Body.Add(Model);
+		Out.BodySlots.Add(Addon.Slots);
+		Out.BodySkinTextures.Add(TextureSwapOf(Data, Addon.SkinTexture[Sex]));
+	};
+
 	// Worn armour first: each piece's first addon fitting the race, and the slots it takes.
 	uint32 Covered = 0;
 	for (const FCEFormRef& WornRef : Appearance.Worn)
@@ -278,13 +305,14 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			FArmorAddonInfo Addon;
 			if (!ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) || !Addon.FitsRace(Race)) continue;
 			const FString& Model = Addon.Models.For(Appearance.bFemale);
-			if (!Model.IsEmpty() && !Out.Body.Contains(Model)) { Out.Body.Add(Model); Out.BodySlots.Add(Addon.Slots); }
+			if (!Model.IsEmpty() && !Out.Body.Contains(Model)) AddBody(Model, Addon);
 		}
 		Covered |= Armor.Slots;
 	}
 	// Then the naked body where nothing covers it: the race's skin armour, each addon that fits the race.
 	FArmorInfo Skin;
-	if (ReadAs(Data, RaceInfo.Skin, Skin, &CEData::DecodeArmor))
+	const FFormKey OverrideSkin = SkinOverride ? CEData::ParseLooksForm(SkinOverride->Skin) : FFormKey();
+	if ((!OverrideSkin.IsNull() && ReadAs(Data, OverrideSkin, Skin, &CEData::DecodeArmor)) || ReadAs(Data, RaceInfo.Skin, Skin, &CEData::DecodeArmor))
 	{
 		for (const FFormKey& AddonKey : Skin.Addons)
 		{
@@ -292,7 +320,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			if (ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) && Addon.FitsRace(Race) && !(Addon.Slots & Covered))
 			{
 				const FString& Model = Addon.Models.For(Appearance.bFemale);
-				if (!Model.IsEmpty() && !Out.Body.Contains(Model)) { Out.Body.Add(Model); Out.BodySlots.Add(Addon.Slots); }
+				if (!Model.IsEmpty() && !Out.Body.Contains(Model)) AddBody(Model, Addon);
 			}
 		}
 	}
@@ -305,6 +333,13 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	{
 		FHeadPartInfo Part;
 		if (Depth > 4 || !ReadAs(Data, Key, Part, &CEData::DecodeHeadPart)) return;
+		// The skin override's rear of the head in place of this one.
+		if (Part.Type == EHeadPartType::HeadRear && SkinOverride)
+		{
+			const FFormKey Rear = CEData::ParseLooksForm(SkinOverride->HeadRear[Sex]);
+			FHeadPartInfo RearPart;
+			if (!Rear.IsNull() && Rear != Key && ReadAs(Data, Rear, RearPart, &CEData::DecodeHeadPart)) Part = MoveTemp(RearPart);
+		}
 		const uint8 SexFlags = Part.Flags & 0x6;
 		if (SexFlags != 0 && !(SexFlags & (Appearance.bFemale ? 0x4 : 0x2))) return;
 		if (bHairHidden && Part.Type == EHeadPartType::Hair) return;
@@ -316,6 +351,10 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		{
 			Out.Head.Add(Model);
 			Out.HeadIsHair.Add(bHair);
+			const FFormKey FaceSet = Part.Type == EHeadPartType::Face && SkinOverride ? CEData::ParseLooksForm(SkinOverride->Face[Sex]) : FFormKey();
+			FCETextureSwap Swap = TextureSwapOf(Data, FaceSet);
+			if (Swap.IsEmpty()) Swap = TextureSwapOf(Data, Part.TextureSet);
+			Out.HeadTextures.Add(MoveTemp(Swap));
 			Out.HeadMorphFiles.Add(Part.ChargenMorphs.IsEmpty() ? FString() : CEData::MeshDataPath(Part.ChargenMorphs));
 		}
 		for (const FFormKey& Extra : Part.ExtraParts) AddPart(Extra, Depth + 1, bHair);

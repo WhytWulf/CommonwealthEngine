@@ -217,6 +217,8 @@ bool CEData::DecodeArmorAddon(const FRecordData& R, FArmorAddonInfo& Out)
 	Out.Models.Female = ModelPath(R, MakeTag("MOD3"));
 	Out.Models.MaleFirstPerson = ModelPath(R, MakeTag("MOD4"));
 	Out.Models.FemaleFirstPerson = ModelPath(R, MakeTag("MOD5"));
+	Out.SkinTexture[0] = R.GetFormKey(MakeTag("NAM0"));
+	Out.SkinTexture[1] = R.GetFormKey(MakeTag("NAM1"));
 	for (int32 i = 0; i < R.Count(MakeTag("MODL")); ++i)
 	{
 		uint32 Id = 0;
@@ -297,6 +299,7 @@ bool CEData::DecodeHeadPart(const FRecordData& R, FHeadPartInfo& Out)
 		if (R.Read(MakeTag("HNAM"), 0, Id, i) && Id != 0) Out.ExtraParts.Add(R.ResolveFormId(Id));
 	}
 	Out.ValidRaces = R.GetFormKey(MakeTag("RNAM"));
+	Out.TextureSet = R.GetFormKey(MakeTag("TNAM"));
 	// NAM0 (part type) then NAM1 (file): type 2 is the character creation morphs.
 	uint32 PartType = ~0u;
 	ForEachField(R, [&](uint32 Tag, TConstArrayView<uint8> Bytes)
@@ -304,6 +307,22 @@ bool CEData::DecodeHeadPart(const FRecordData& R, FHeadPartInfo& Out)
 		if (Tag == MakeTag("NAM0")) PartType = FirstWord(Bytes);
 		else if (Tag == MakeTag("NAM1") && PartType == 2) Out.ChargenMorphs = StringOf(Bytes);
 	});
+	return true;
+}
+
+bool CEData::DecodeTextureSet(const FRecordData& R, FTextureSetInfo& Out)
+{
+	if (R.Type != MakeTag("TXST")) return false;
+	Out = FTextureSetInfo();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	static const uint32 Tags[8] = { MakeTag("TX00"), MakeTag("TX01"), MakeTag("TX02"), MakeTag("TX03"), MakeTag("TX04"), MakeTag("TX05"), MakeTag("TX06"), MakeTag("TX07") };
+	for (int32 i = 0; i < 8; ++i) Out.Textures[i] = TextureDataPath(R.GetString(Tags[i]));
+	const FString Material = R.GetString(MakeTag("MNAM"));
+	if (!Material.IsEmpty())
+	{
+		Out.Material = MaterialDataPath(Material);
+		if (!Out.Material.StartsWith(TEXT("materials/"))) Out.Material = TEXT("materials/") + Out.Material;
+	}
 	return true;
 }
 

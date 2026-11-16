@@ -169,6 +169,10 @@ struct CEWORLD_API FCEAppearance
 	const FCEOverlay* FindOverlay(const FString& Key) const { return Overlays.FindByPredicate([&](const FCEOverlay& O) { return O.Key == Key; }); }
 	FCEOverlay* FindOverlay(const FString& Key) { return Overlays.FindByPredicate([&](const FCEOverlay& O) { return O.Key == Key; }); }
 
+	/** A LooksMenu skin override (FLooksSkin::Key: "<plugin>|<id>"), or empty for the race's own skin. */
+	UPROPERTY()
+	FString Skin;
+
 	/** Body sliders that are set (LooksMenu body morphs; BodyGen picks them for NPCs). */
 	UPROPERTY()
 	TArray<FCEBodyMorph> BodyMorphs;
@@ -219,7 +223,7 @@ struct CEWORLD_API FCEAppearance
 	{
 		return A.Race == B.Race && A.bFemale == B.bFemale && A.HeadParts == B.HeadParts && A.Weights.Equals(B.Weights) && A.Worn == B.Worn
 			&& A.HairColor == B.HairColor && A.Morphs == B.Morphs && A.FaceRegions == B.FaceRegions && A.Tints == B.Tints && A.Overlays == B.Overlays
-			&& A.BodyMorphs == B.BodyMorphs;
+			&& A.BodyMorphs == B.BodyMorphs && A.Skin == B.Skin;
 	}
 };
 
@@ -246,6 +250,15 @@ struct CEWORLD_API FCEOverlayDraw
 	FVector2f Scale = FVector2f(1.f, 1.f);
 };
 
+/** Textures standing in for a model's own (from a texture set), data paths; empty keeps the model's. */
+struct CEWORLD_API FCETextureSwap
+{
+	FString Diffuse;
+	FString Normal;
+	FString SmoothSpec;
+	bool IsEmpty() const { return Diffuse.IsEmpty() && Normal.IsEmpty() && SmoothSpec.IsEmpty(); }
+};
+
 /** What an appearance draws: a skeleton, the body models (naked skin), and the head models. Mesh data paths. */
 struct CEWORLD_API FCEActorLook
 {
@@ -253,6 +266,8 @@ struct CEWORLD_API FCEActorLook
 	TArray<FString> Body;
 	/** Parallel to Body: the biped slots each covers (bit n = slot 30 + n). */
 	TArray<uint32> BodySlots;
+	/** Parallel to Body: the skin textures for its skin materials (the addon's skin texture set), or empty. */
+	TArray<FCETextureSwap> BodySkinTextures;
 	/** Face tint layers, in drawing order, onto the head's face texture (its "facegen" material). Empty: the face as is. */
 	TArray<FCETintLayer> FaceTint;
 	/** Skin tone for the rest of the skin (materials with the skin tint flag): sRGB colour, A = strength (0: none). */
@@ -262,6 +277,8 @@ struct CEWORLD_API FCEActorLook
 	TArray<FString> Head;
 	/** Parallel to Head: takes the hair colour (hair, beards, brows and their extra parts). */
 	TArray<bool> HeadIsHair;
+	/** Parallel to Head: the textures for its skin materials (the part's texture set; the face's from a skin override). */
+	TArray<FCETextureSwap> HeadTextures;
 	/** Hair colour: the gradient texture and its row (0-1); no texture for the hair's own colour. */
 	FString HairLut;
 	float HairRow = 0.f;

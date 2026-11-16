@@ -58,8 +58,38 @@ struct CEDATA_API FLooksPreset
 	FString Skin;
 };
 
+/**
+ * A skin override in LooksMenu's format (F4SE/Plugins/F4EE/Skin/<plugin>/skin.json, a list of these): a different skin
+ * armour (body and hand models and their skin textures), rear-of-head part and face texture set. Forms as
+ * "Plugin.esp|id" text, empty where it doesn't change one. Read here only as data.
+ */
+struct CEDATA_API FLooksSkin
+{
+	FString Id;
+	FString Name;
+	/** The plugin folder it came from. */
+	FString Plugin;
+	/** ARMO standing in for the race's skin. */
+	FString Skin;
+	/** TXST for the face, per sex (0 male, 1 female). */
+	FString Face[2];
+	/** HDPT standing in for the rear of the head, per sex. */
+	FString HeadRear[2];
+	/** 0 male, 1 female, 2 (or anything else) either. */
+	int32 Gender = 2;
+	int32 Sort = 0;
+
+	bool Fits(bool bFemale) const { return Gender != (bFemale ? 0 : 1); }
+	/** The id an appearance stores: "<plugin>|<id>". */
+	FString Key() const { return Plugin + TEXT("|") + Id; }
+};
+
 namespace CEData
 {
+	/** Reads a skin.json (the plugin is its folder's name). Mods write comments in it ("//"), which are skipped. */
+	CEDATA_API bool ParseLooksSkins(const FString& Json, const FString& Plugin, TArray<FLooksSkin>& Out, FString& OutError);
+	/** JSON with the comments ("//" to the line's end, "/* ... * /") and trailing commas some mods write taken out. */
+	CEDATA_API FString StripJsonComments(const FString& Json);
 	/** Reads a preset file. False and OutError if it isn't a JSON object. */
 	CEDATA_API bool ParseLooksPreset(const FString& Json, const FString& Name, FLooksPreset& Out, FString& OutError);
 	/** "Plugin.esp|1A2B" as a form key (null if it isn't one). */

@@ -361,6 +361,29 @@ void ACEPlayerController::skinoverlay(const FString& Name, int32 bOn)
 	Body->ServerSetAppearance(Look);
 }
 
+void ACEPlayerController::skin(const FString& Id)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	if (!Body || !Data) return;
+	FCEAppearance Look = Body->GetAppearance();
+	if (Id == TEXT("none")) Look.Skin.Reset();
+	else if (const FLooksSkin* Found = Data->FindLooksSkin(Id))
+	{
+		Look.Skin = Found->Key();
+		UE_LOG(LogCommonwealth, Log, TEXT("skin %s: skin %s, face %s, head rear %s"), *Look.Skin, *Found->Skin, *Found->Face[Look.bFemale ? 1 : 0], *Found->HeadRear[Look.bFemale ? 1 : 0]);
+	}
+	else
+	{
+		for (const FLooksSkin& S : Data->GetLooksSkins()) UE_LOG(LogCommonwealth, Log, TEXT("skin: %s (%s)"), *S.Key(), *S.Name);
+		UE_LOG(LogCommonwealth, Warning, TEXT("skin: no %s"), *Id);
+		return;
+	}
+	Body->ServerSetAppearance(Look);
+}
+
 void ACEPlayerController::tattooset(const FString& Name, float R, float G, float B, float A, float OffsetU, float OffsetV, float Size, int32 Layer)
 {
 	ACECharacter* Body = Cast<ACECharacter>(GetPawn());

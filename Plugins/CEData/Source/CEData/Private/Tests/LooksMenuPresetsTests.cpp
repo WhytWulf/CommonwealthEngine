@@ -57,4 +57,38 @@ bool FCELooksMenuPresetsTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCELooksMenuSkinsTest, "CommonwealthEngine.Data.LooksMenuSkins",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FCELooksMenuSkinsTest::RunTest(const FString&)
+{
+	// As mods write them: comments after the values, a URL-like "//" inside a string, a trailing comma.
+	const FString Json = TEXT(R"([
+	{
+		"id": "dirtyskin",				// Unique name of the entry
+		"name": "Dirty // Skin",		/* block */
+		"maleFace": null,
+		"femaleHeadRear": "Fallout4.esm|4D0E9",
+		"skin": "Fallout4.esm|ADA90",
+		"gender": 1,
+		"sort": 3,
+	},
+	{ "id": "numbered", "skin": 3 }
+])");
+	TArray<FLooksSkin> Skins;
+	FString Error;
+	if (!TestTrue(Error, CEData::ParseLooksSkins(Json, TEXT("RB_basicskins.esp"), Skins, Error))) return false;
+	if (!TestEqual(TEXT("entries"), Skins.Num(), 2)) return false;
+	TestEqual(TEXT("key"), Skins[0].Key(), FString(TEXT("RB_basicskins.esp|dirtyskin")));
+	TestEqual(TEXT("slashes in a string kept"), Skins[0].Name, FString(TEXT("Dirty // Skin")));
+	TestTrue(TEXT("null face"), Skins[0].Face[0].IsEmpty());
+	TestTrue(TEXT("head rear"), CEData::ParseLooksForm(Skins[0].HeadRear[1]) == FFormKey(FName(TEXT("Fallout4.esm")), 0x4D0E9));
+	TestTrue(TEXT("skin"), CEData::ParseLooksForm(Skins[0].Skin) == FFormKey(FName(TEXT("Fallout4.esm")), 0xADA90));
+	TestTrue(TEXT("female only"), Skins[0].Fits(true) && !Skins[0].Fits(false));
+	TestEqual(TEXT("sort"), Skins[0].Sort, 3);
+	TestTrue(TEXT("a number isn't a form"), CEData::ParseLooksForm(Skins[1].Skin).IsNull());
+	TestTrue(TEXT("both sexes by default"), Skins[1].Fits(true) && Skins[1].Fits(false));
+	return true;
+}
+
 #endif

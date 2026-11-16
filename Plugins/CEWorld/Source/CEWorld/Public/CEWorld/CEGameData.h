@@ -56,6 +56,13 @@ public:
 	 * translated, in load order; a morph offered twice keeps its first slider.
 	 */
 	const TArray<struct FLooksSlider>& GetBodySliders() const;
+	/**
+	 * Every LooksMenu skin override whose plugin is loaded (F4SE/Plugins/F4EE/Skin/<plugin>/skin.json), names
+	 * translated, in load order.
+	 */
+	const TArray<struct FLooksSkin>& GetLooksSkins() const;
+	/** A skin override by FLooksSkin::Key, or by its id alone (as presets name them); null if there's none. */
+	const struct FLooksSkin* FindLooksSkin(const FString& KeyOrId) const;
 	/** Every LooksMenu preset (F4SE/Plugins/F4EE/Presets/*.json), by name. */
 	const TArray<struct FLooksPreset>& GetLooksPresets() const;
 	/** BodyGen's templates and rules from loaded plugins' folders (F4SE/Plugins/F4EE/BodyGen/<plugin>/), in load order. */
@@ -80,6 +87,7 @@ private:
 	mutable TSharedPtr<TArray<struct FLooksSlider>> BodySliders;
 	mutable TSharedPtr<struct FBodyGen> BodyGen;
 	mutable TSharedPtr<TArray<struct FLooksPreset>> LooksPresets;
+	mutable TSharedPtr<TArray<struct FLooksSkin>> LooksSkins;
 	mutable TSharedPtr<TMap<FString, FString>> Translations;
 	/** The loaded plugin a LooksMenu folder is named for (its name as loaded), or None. */
 	FName LoadedPlugin(const FString& Folder) const;

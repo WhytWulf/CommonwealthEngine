@@ -584,6 +584,14 @@ void FCEFrontEnd::RefreshCharGenRows()
 			if (i == 0 && Working.Worn.Num()) { TakenOff = Working.Worn; Working.Worn.Reset(); Apply(); }
 			else if (i == 1 && TakenOff.Num()) { Working.Worn = MoveTemp(TakenOff); TakenOff.Reset(); Apply(); }
 		}));
+	// Skin overrides (LooksMenu skin.json: other body skin, head rear and face textures), or the race's own.
+	if (Options.Skins.Num())
+	{
+		AddRow(ChoiceRow(TEXT("Skin"), [this] { return Options.Skins.Num() + 1; },
+			[this] { return Options.Skins.IndexOfByPredicate([this](const TPair<FString, FString>& S) { return S.Key == Working.Skin; }) + 1; },
+			[this](int32 i) { return i == 0 ? FString(TEXT("Race default")) : Options.Skins[i - 1].Value; },
+			[this](int32 i) { Working.Skin = i == 0 ? FString() : Options.Skins[i - 1].Key; Apply(); }));
+	}
 	// Skin overlays (tattoos from LooksMenu overlay mods): pick one, wear it or not.
 	if (Options.Overlays.Num())
 	{

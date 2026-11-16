@@ -1144,7 +1144,7 @@ namespace
 	 * tone). Not CreateDynamicMaterialInstance: the asset cache's materials are already dynamic instances, shared by
 	 * every model using them, and it would hand back the shared one.
 	 */
-	UMaterialInstanceDynamic* OwnMaterial(USkeletalMeshComponent* Part, int32 Slot)
+	UMaterialInstanceDynamic* OwnMaterial(USkeletalMeshComponent* Part, int32 Slot, UCEAssetCache& Cache)
 	{
 		UMaterialInterface* Current = Part->GetMaterial(Slot);
 		if (!Current) return nullptr;
@@ -1153,6 +1153,7 @@ namespace
 		// A dynamic instance can't be another's parent: copy the shared one's settings onto a new one of its material.
 		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Shared ? Shared->Parent.Get() : Current, Part);
 		if (Shared) Mid->CopyParameterOverrides(Shared);
+		Cache.InheritSkinFlags(Current, Mid);
 		Part->SetMaterial(Slot, Mid);
 		return Mid;
 	}
@@ -1221,9 +1222,13 @@ void ACECharacter::BuildBody()
 		return Part;
 	};
 	TArray<TPair<USkeletalMeshComponent*, uint32>> SkinParts; // part and its biped slots (bit 2 for head parts)
+	TArray<TPair<USkeletalMeshComponent*, const FCETextureSwap*>> Swaps; // texture sets for parts' skin
 	for (int32 i = 0; i < Look.Body.Num(); ++i)
 	{
-		if (USkeletalMeshComponent* Part = Add(Look.Body[i], false)) SkinParts.Emplace(Part, Look.BodySlots.IsValidIndex(i) ? Look.BodySlots[i] : 0u);
+		USkeletalMeshComponent* Part = Add(Look.Body[i], false);
+		if (!Part) continue;
+		SkinParts.Emplace(Part, Look.BodySlots.IsValidIndex(i) ? Look.BodySlots[i] : 0u);
+		if (Look.BodySkinTextures.IsValidIndex(i) && !Look.BodySkinTextures[i].IsEmpty()) Swaps.Emplace(Part, &Look.BodySkinTextures[i]);
 	}
 	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance()))
 	{
@@ -1238,6 +1243,37 @@ void ACECharacter::BuildBody()
 		USkeletalMeshComponent* Part = Add(Look.Head[i], true, Look.HeadMorphFiles.IsValidIndex(i) ? Look.HeadMorphFiles[i] : FString());
 		if (Part && Look.HeadIsHair.IsValidIndex(i) && Look.HeadIsHair[i]) HairParts.Add(Part);
 		else if (Part) SkinParts.Emplace(Part, 1u << 2);
+		if (Part && Look.HeadTextures.IsValidIndex(i) && !Look.HeadTextures[i].IsEmpty()) Swaps.Emplace(Part, &Look.HeadTextures[i]);
+	}
+	// Texture sets (a skin armour's skin textures, a head part's own, a skin override's): on the skin materials, before
+	// the face tint is drawn over the diffuse.
+	if (Swaps.Num())
+	{
+		TArray<FString> Colors, Normals, Linear;
+		for (const TPair<USkeletalMeshComponent*, const FCETextureSwap*>& S : Swaps)
+		{
+			if (!S.Value->Diffuse.IsEmpty()) Colors.AddUnique(S.Value->Diffuse);
+			if (!S.Value->Normal.IsEmpty()) Normals.AddUnique(S.Value->Normal);
+			if (!S.Value->SmoothSpec.IsEmpty()) Linear.AddUnique(S.Value->SmoothSpec);
+		}
+		Cache->LoadTextures(Colors, Normals, Stats, Linear);
+		int32 Swapped = 0;
+		for (const TPair<USkeletalMeshComponent*, const FCETextureSwap*>& S : Swaps)
+		{
+			for (int32 Slot = 0; Slot < S.Key->GetNumMaterials(); ++Slot)
+			{
+				if (!(Cache->GetSkinFlags(S.Key->GetMaterial(Slot)) & 3)) continue;
+				UMaterialInstanceDynamic* Mid = OwnMaterial(S.Key, Slot, *Cache);
+				if (!Mid) continue;
+				if (UTexture2D* T = Cache->FindTexture(S.Value->Diffuse)) Mid->SetTextureParameterValue(TEXT("Diffuse"), T);
+				if (UTexture2D* T = Cache->FindTexture(S.Value->Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), T);
+				if (UTexture2D* T = Cache->FindTexture(S.Value->SmoothSpec)) Mid->SetTextureParameterValue(TEXT("SmoothSpec"), T);
+				UE_LOG(LogCEWorld, Verbose, TEXT("Body: texture set %s / %s / %s on %s slot %d (%s)"), *S.Value->Diffuse, *S.Value->Normal, *S.Value->SmoothSpec,
+					*GetNameSafe(S.Key->GetSkeletalMeshAsset()), Slot, *S.Key->GetMaterialSlotNames()[Slot].ToString());
+				++Swapped;
+			}
+		}
+		UE_LOG(LogCEWorld, Verbose, TEXT("Body: %s texture sets on %d skin materials"), *GetName(), Swapped);
 	}
 	// Hair colour: hair, beards and brows look their colour up in the hair gradient.
 	if (!Look.HairLut.IsEmpty() && HairParts.Num())
@@ -1249,7 +1285,7 @@ void ACECharacter::BuildBody()
 			{
 				for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
 				{
-					if (UMaterialInstanceDynamic* Mid = OwnMaterial(Part, Slot))
+					if (UMaterialInstanceDynamic* Mid = OwnMaterial(Part, Slot, *Cache))
 					{
 						Mid->SetVectorParameterValue(TEXT("HairRemap"), FLinearColor(1.f, Look.HairRow, 0.f, 0.f));
 						Mid->SetTextureParameterValue(TEXT("HairLUT"), Lut);
@@ -1292,11 +1328,11 @@ void ACECharacter::ApplySkin(const FCEActorLook& Look, UCEAssetCache& Cache, con
 					Done = Cache.BakeFaceTint(this, Face, Look.FaceTint, Size);
 				}
 				if (!Done) continue;
-				if (UMaterialInstanceDynamic* Mid = OwnMaterial(Part, Slot)) Mid->SetTextureParameterValue(TEXT("Diffuse"), Done);
+				if (UMaterialInstanceDynamic* Mid = OwnMaterial(Part, Slot, Cache)) Mid->SetTextureParameterValue(TEXT("Diffuse"), Done);
 			}
 			else if ((Flags & 2) && Look.SkinTone.A > 0.f)
 			{
-				if (UMaterialInstanceDynamic* Mid = OwnMaterial(Part, Slot)) Mid->SetVectorParameterValue(TEXT("SkinTint"), Look.SkinTone);
+				if (UMaterialInstanceDynamic* Mid = OwnMaterial(Part, Slot, Cache)) Mid->SetVectorParameterValue(TEXT("SkinTint"), Look.SkinTone);
 			}
 		}
 	}

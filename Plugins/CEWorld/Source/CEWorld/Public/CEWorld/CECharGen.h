@@ -103,6 +103,8 @@ struct CEWORLD_API FCECharGenOptions
 	TArray<FCECharGenTintGroup> TintGroups;
 	/** Playable skin overlays for the sex from the loaded overlay mods, by name. */
 	TArray<FCECharGenOverlay> Overlays;
+	/** LooksMenu skin overrides for the sex (skin.json): keys (FCEAppearance::Skin) and names, in their sort order. */
+	TArray<TPair<FString, FString>> Skins;
 	/** LooksMenu presets for the sex: their names, and their index in FCEGameData::GetLooksPresets. */
 	TArray<TPair<FString, int32>> LooksPresets;
 	/** Body sliders for the sex (LooksMenu sliders.json), by name. */

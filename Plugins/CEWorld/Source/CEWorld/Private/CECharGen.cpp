@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECharGen.h"
+#include "Algo/StableSort.h"
 #include "CEData/FaceBoneRegions.h"
 #include "CEData/LooksMenuOverlays.h"
 #include "CEData/LooksMenuBody.h"
@@ -127,6 +128,12 @@ FCECharGenOptions CEWorld::CharGenOptions(const FCEGameData& Data, const FFormKe
 		if (O.bPlayable && O.Fits(bFemale)) Out.Overlays.Add({ O.Key(), O.Name });
 	}
 	Out.Overlays.Sort([](const FCECharGenOverlay& A, const FCECharGenOverlay& B) { return A.Name < B.Name; });
+	{
+		TArray<const FLooksSkin*> Skins;
+		for (const FLooksSkin& S : Data.GetLooksSkins()) if (S.Fits(bFemale)) Skins.Add(&S);
+		Algo::StableSort(Skins, [](const FLooksSkin* A, const FLooksSkin* B) { return A->Sort != B->Sort ? A->Sort < B->Sort : A->Name < B->Name; });
+		for (const FLooksSkin* S : Skins) Out.Skins.Emplace(S->Key(), S->Name);
+	}
 	const TArray<FLooksPreset>& Looks = Data.GetLooksPresets();
 	for (int32 i = 0; i < Looks.Num(); ++i)
 	{
@@ -233,6 +240,7 @@ FCEAppearance CEWorld::ApplyPreset(const FCEGameData& Data, const FCEAppearance&
 	Out.Worn = Current.Worn;
 	Out.Overlays = Current.Overlays; // tattoos and the body's shape aren't part of a face
 	Out.BodyMorphs = Current.BodyMorphs;
+	Out.Skin = Current.Skin;
 	FRecordData Record;
 	FString Error;
 	if (Data.GetDatabase().Read(Preset, Record, Error))
@@ -285,6 +293,11 @@ FCEAppearance CEWorld::ApplyLooksPreset(const FCEGameData& Data, const FCEAppear
 	{
 		Out.BodyMorphs.Reset();
 		for (const TPair<FString, float>& M : Preset.BodyMorphs) Out.SetBodyMorph(M.Key, M.Value);
+	}
+	// Its skin override, if this machine has it (else the race's skin).
+	{
+		const FLooksSkin* Skin = Preset.Skin.IsEmpty() ? nullptr : Data.FindLooksSkin(Preset.Skin);
+		Out.Skin = Skin && Skin->Fits(Current.bFemale) ? Skin->Key() : FString();
 	}
 	if (Preset.bHasOverlays)
 	{

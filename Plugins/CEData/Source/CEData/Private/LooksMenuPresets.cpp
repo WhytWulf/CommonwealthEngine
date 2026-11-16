@@ -133,3 +133,77 @@ bool CEData::ParseLooksPreset(const FString& Json, const FString& Name, FLooksPr
 	Root->TryGetStringField(TEXT("Skin"), Out.Skin);
 	return true;
 }
+
+FString CEData::StripJsonComments(const FString& Json)
+{
+	FString Out;
+	Out.Reserve(Json.Len());
+	bool bString = false;
+	for (int32 i = 0; i < Json.Len(); ++i)
+	{
+		const TCHAR C = Json[i];
+		if (bString)
+		{
+			Out.AppendChar(C);
+			if (C == TEXT('\\') && i + 1 < Json.Len()) Out.AppendChar(Json[++i]);
+			else if (C == TEXT('"')) bString = false;
+			continue;
+		}
+		if (C == TEXT('"')) { bString = true; Out.AppendChar(C); continue; }
+		if (C == TEXT('/') && i + 1 < Json.Len() && Json[i + 1] == TEXT('/'))
+		{
+			while (i < Json.Len() && Json[i] != TEXT('\n')) ++i;
+			Out.AppendChar(TEXT('\n'));
+			continue;
+		}
+		if (C == TEXT('/') && i + 1 < Json.Len() && Json[i + 1] == TEXT('*'))
+		{
+			i += 2;
+			while (i + 1 < Json.Len() && !(Json[i] == TEXT('*') && Json[i + 1] == TEXT('/'))) ++i;
+			++i;
+			continue;
+		}
+		if (C == TEXT('}') || C == TEXT(']'))
+		{
+			// A trailing comma before the close.
+			int32 End = Out.Len();
+			while (End > 0 && FChar::IsWhitespace(Out[End - 1])) --End;
+			if (End > 0 && Out[End - 1] == TEXT(',')) Out.RemoveAt(End - 1, 1, EAllowShrinking::No);
+		}
+		Out.AppendChar(C);
+	}
+	return Out;
+}
+
+bool CEData::ParseLooksSkins(const FString& Json, const FString& Plugin, TArray<FLooksSkin>& Out, FString& OutError)
+{
+	TArray<TSharedPtr<FJsonValue>> Root;
+	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(StripJsonComments(Json));
+	if (!FJsonSerializer::Deserialize(Reader, Root))
+	{
+		OutError = FString::Printf(TEXT("not a JSON list: %s"), *Reader->GetErrorMessage());
+		return false;
+	}
+	for (const TSharedPtr<FJsonValue>& Value : Root)
+	{
+		const TSharedPtr<FJsonObject>* Object = nullptr;
+		if (!Value || !Value->TryGetObject(Object) || !Object) continue;
+		const FJsonObject& O = **Object;
+		FLooksSkin Skin;
+		Skin.Plugin = Plugin;
+		if (!O.TryGetStringField(TEXT("id"), Skin.Id) || Skin.Id.IsEmpty()) continue;
+		O.TryGetStringField(TEXT("name"), Skin.Name);
+		if (Skin.Name.IsEmpty()) Skin.Name = Skin.Id;
+		// Null or a number (some files) where a form is expected: no change.
+		O.TryGetStringField(TEXT("skin"), Skin.Skin);
+		O.TryGetStringField(TEXT("maleFace"), Skin.Face[0]);
+		O.TryGetStringField(TEXT("femaleFace"), Skin.Face[1]);
+		O.TryGetStringField(TEXT("maleHeadRear"), Skin.HeadRear[0]);
+		O.TryGetStringField(TEXT("femaleHeadRear"), Skin.HeadRear[1]);
+		double Number = 0;
+		if (O.TryGetNumberField(TEXT("gender"), Number)) Skin.Gender = int32(Number);
+		if (O.TryGetNumberField(TEXT("sort"), Number)) Skin.Sort = int32(Number);
+		Out.Add(MoveTemp(Skin));
+	}
+	return true;
+}

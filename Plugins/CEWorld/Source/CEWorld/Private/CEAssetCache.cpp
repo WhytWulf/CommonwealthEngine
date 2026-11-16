@@ -734,7 +734,7 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 }
 
 TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>& MeshPaths, const TArray<FString>& ColorTextures,
-	const TArray<FString>& NormalTextures) const
+	const TArray<FString>& NormalTextures, const TArray<FString>& LinearTextures) const
 {
 	check(GameData.IsValid());
 	const FDataVfs& Vfs = GameData->GetVfs();
@@ -866,6 +866,7 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 	}
 	for (const FString& Path : ColorTextures) WantTexture(Path, ETextureRole::Color);
 	for (const FString& Path : NormalTextures) WantTexture(Path, ETextureRole::Normal);
+	for (const FString& Path : LinearTextures) WantTexture(Path, ETextureRole::Linear);
 
 	// Wind: trees and plants sway from their base; foliage elsewhere (vines, hedges on buildings) only flutters.
 	for (int32 i = 0; i < Parsed.Num(); ++i)
@@ -1488,10 +1489,11 @@ UTextureRenderTarget2D* UCEAssetCache::BakeFaceTint(UObject* WorldContext, UText
 	return Out;
 }
 
-void UCEAssetCache::LoadTextures(const TArray<FString>& ColorTextures, const TArray<FString>& NormalTextures, FCEAssetLoadStats& Stats)
+void UCEAssetCache::LoadTextures(const TArray<FString>& ColorTextures, const TArray<FString>& NormalTextures, FCEAssetLoadStats& Stats,
+	const TArray<FString>& LinearTextures)
 {
 	check(IsInGameThread());
-	const TSharedRef<FCEPreparedAssets> Prepared = PrepareAssets({}, ColorTextures, NormalTextures);
+	const TSharedRef<FCEPreparedAssets> Prepared = PrepareAssets({}, ColorTextures, NormalTextures, LinearTextures);
 	CommitAssets(*Prepared, Stats, DBL_MAX);
 }
 
