@@ -1281,6 +1281,65 @@ def make_precip():
     MEL.recompile_material(m)
     save(m)
 
+FIRE_SPRITE = r"""
+// A soft, noisy blob (flame tongue, ember spark or smoke puff) from the particle's colour; each particle's own
+// noise (Rnd) so neighbours differ, scrolling up so flames lick and smoke churns.
+float2 c = UV * 2.0 - 1.0;
+float2 q = UV * 3.0 + float2(Rnd * 17.0, Rnd * 29.0) + float2(0.0, Time * Speed);
+float2 i = floor(q), f = frac(q);
+f = f * f * (3.0 - 2.0 * f);
+#define HASH(v) frac(sin(dot(v, float2(127.1, 311.7))) * 43758.5453)
+float n = lerp(lerp(HASH(i), HASH(i + float2(1, 0)), f.x), lerp(HASH(i + float2(0, 1)), HASH(i + float2(1, 1)), f.x), f.y);
+float2 q2 = q * 2.1 + 5.3;
+i = floor(q2); f = frac(q2); f = f * f * (3.0 - 2.0 * f);
+n = n * 0.65 + 0.35 * lerp(lerp(HASH(i), HASH(i + float2(1, 0)), f.x), lerp(HASH(i + float2(0, 1)), HASH(i + float2(1, 1)), f.x), f.y);
+#undef HASH
+// Flames taper upward (sprite v = 0 at the top); round for sparks and smoke.
+float2 s = c * float2(1.0 + Taper * (1.0 - UV.y), 1.0);
+float d = length(s + (n - 0.5) * Wobble);
+float a = saturate(1.0 - d);
+a = a * a * saturate(n * 1.6 - 0.15 + (1.0 - Wobble));
+return float4(Color, saturate(Alpha * a));
+"""
+
+
+def make_particle(name, additive):
+    """Niagara sprite materials for fire: additive flames and embers (HDR particle colour), translucent smoke."""
+    m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
+    # Flames give light (unlit, additive); smoke takes it (lit by the fires and the sky, cheaply per vertex).
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT if additive else unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+    m.set_editor_property('blend_mode', B.BLEND_ADDITIVE if additive else B.BLEND_TRANSLUCENT)
+    if not additive:
+        m.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_PER_VERTEX_NON_DIRECTIONAL)
+    m.set_editor_property('two_sided', True)
+    m.set_editor_property('used_with_niagara_sprites', True)
+    node = custom(m, -400, 0, FIRE_SPRITE, ['UV', 'Color', 'Alpha', 'Rnd', 'Time', 'Speed', 'Taper', 'Wobble'],
+                  output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    link(expr(m, unreal.MaterialExpressionTextureCoordinate, -900, -200), '', node, 'UV')
+    pc = expr(m, unreal.MaterialExpressionParticleColor, -900, -100)
+    link(pc, '', node, 'Color')
+    link(pc, 'A', node, 'Alpha')
+    link(expr(m, unreal.MaterialExpressionParticleRandom, -900, 0), '', node, 'Rnd')
+    link(expr(m, unreal.MaterialExpressionTime, -900, 100), '', node, 'Time')
+    link(expr(m, unreal.MaterialExpressionConstant, -900, 200, r=1.6 if additive else 0.35), '', node, 'Speed')
+    link(expr(m, unreal.MaterialExpressionConstant, -900, 300, r=0.9 if additive else 0.0), '', node, 'Taper')
+    link(expr(m, unreal.MaterialExpressionConstant, -900, 400, r=0.55 if additive else 0.8), '', node, 'Wobble')
+    rgb = expr(m, unreal.MaterialExpressionComponentMask, -150, -50, r=True, g=True, b=True, a=False)
+    alpha = expr(m, unreal.MaterialExpressionComponentMask, -150, 50, r=False, g=False, b=False, a=True)
+    link(node, '', rgb, ''); link(node, '', alpha, '')
+    if additive:
+        # Additive: the colour itself fades (opacity isn't used).
+        mul = expr(m, unreal.MaterialExpressionMultiply, 50, -50)
+        link(rgb, '', mul, 'A'); link(alpha, '', mul, 'B')
+        MEL.connect_material_property(mul, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    else:
+        MEL.connect_material_property(rgb, '', unreal.MaterialProperty.MP_BASE_COLOR)
+        MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, 50, 150, r=1.0), '', unreal.MaterialProperty.MP_ROUGHNESS)
+        MEL.connect_material_property(alpha, '', unreal.MaterialProperty.MP_OPACITY)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
 
 WIND_MPC = wind_collection()
 WEATHER_MPC = weather_collection()
@@ -1313,4 +1372,6 @@ make_sky()
 make_precip()
 make_tint_layer()
 make_overlay()
+make_particle('M_CE_Fire', True)
+make_particle('M_CE_Smoke', False)
 unreal.log('CreateMaterials: done')

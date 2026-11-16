@@ -2293,3 +2293,49 @@ TArray<ACECellActor::FUsable> ACECellActor::FindUsables(const FVector& Near, dou
 	return Out;
 }
 
+
+const TArray<ACECellActor::FFlammable>& ACECellActor::GetFlammables(const FString& Keywords)
+{
+	if (bFlammablesBuilt && FlammableKeywords == Keywords)
+	{
+		return Flammables;
+	}
+	bFlammablesBuilt = true;
+	FlammableKeywords = Keywords;
+	Flammables.Reset();
+	TArray<FString> Include, Exclude;
+	{
+		TArray<FString> Words;
+		Keywords.ParseIntoArray(Words, TEXT(","));
+		for (FString& Word : Words)
+		{
+			Word.TrimStartAndEndInline();
+			if (Word.StartsWith(TEXT("-"))) Exclude.Add(Word.Mid(1));
+			else if (!Word.IsEmpty()) Include.Add(Word);
+		}
+	}
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr;
+	if (!Cache || Include.IsEmpty())
+	{
+		return Flammables;
+	}
+	for (const FCellRenderList::FItem& Item : PlacedItems)
+	{
+		if (Item.MeshPath.IsEmpty()) continue;
+		const FString File = FPaths::GetBaseFilename(Item.MeshPath).ToLower();
+		const bool bMatch = Include.ContainsByPredicate([&](const FString& W) { return File.Contains(W); })
+			&& !Exclude.ContainsByPredicate([&](const FString& W) { return File.Contains(W); });
+		if (!bMatch) continue;
+		const UStaticMesh* Mesh = Cache->FindMesh(Item.MeshPath);
+		if (!Mesh) continue;
+		FTransform World = CEWorld::ToUnrealTransform(Item.Placement);
+		if (Item.bHasLocal)
+		{
+			World = CEWorld::ToUnrealTransform(Item.Local) * World;
+		}
+		if (World.ContainsNaN()) continue;
+		Flammables.Add({ Item.Reference, Mesh->GetBounds().GetBox().TransformBy(World) });
+	}
+	return Flammables;
+}

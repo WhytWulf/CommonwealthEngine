@@ -176,6 +176,19 @@ public:
 	};
 	/** The cell's usable objects within Radius (cm) of Near; furniture whose scripts block activation is left out. */
 	TArray<FUsable> FindUsables(const FVector& Near, double Radius) const;
+
+	/** A placed object fire can take hold on (a dead tree, stump, log, leaf pile, dead brush). */
+	struct FFlammable
+	{
+		FFormKey Reference;
+		/** The placed mesh's bounds (Unreal world). */
+		FBox Box;
+	};
+	/**
+	 * The cell's placed meshes whose model path holds one of Keywords (comma separated, lower case; a leading '-'
+	 * excludes). Worked out once per keyword list.
+	 */
+	const TArray<FFlammable>& GetFlammables(const FString& Keywords);
 	/** Where actors can walk in this cell (its navmeshes); null or empty if it has none. */
 	const class FCENavGraph* GetNavigation() const { return Navigation.Get(); }
 	/** The cell's placed actors (enabled ones), for the game to spawn characters for. */
@@ -340,4 +353,7 @@ private:
 	FVector EntryLocation = FVector::ZeroVector;
 	FRotator EntryRotation = FRotator::ZeroRotator;
 	FBox Bounds = FBox(ForceInit);
+	TArray<FFlammable> Flammables;
+	FString FlammableKeywords;
+	bool bFlammablesBuilt = false;
 };

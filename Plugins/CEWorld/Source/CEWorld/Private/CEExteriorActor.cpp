@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEExteriorActor.h"
+#include "CEWorld/CEWildfire.h"
 #include "TextureResource.h"
 #include "StaticMeshResources.h"
 #include "Engine/StaticMesh.h"
@@ -130,6 +131,8 @@ ACEExteriorActor::ACEExteriorActor()
 	Sun->SetRelativeRotation(FRotator(-40.f, 135.f, 0.f));
 	Sun->SetCastShadows(true);
 	Sun->DynamicShadowDistanceMovableLight = 30000.f;
+	Wildfire = CreateDefaultSubobject<UCEWildfireComponent>(TEXT("Wildfire"));
+	Wildfire->SetupAttachment(RootComponent);
 	Lightning = CreateDefaultSubobject<UDirectionalLightComponent>(TEXT("Lightning"));
 	Lightning->SetupAttachment(RootComponent);
 	Lightning->SetMobility(EComponentMobility::Movable);
@@ -1624,6 +1627,12 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 
 	UpdatePrecipitation(Camera, *Current, bFading ? Previous : nullptr, Sample);
 	ApplyWind(Camera, *Current, bFading ? Previous : nullptr, SkyBlend);
+	{
+		// Fire weather (as much as the current weather has faded in, and the last has yet to fade out).
+		float FireAmount = UCEWildfireComponent::IsFireWeather(Current->EditorId) ? (bFading ? SkyBlend : 1.f) : 0.f;
+		if (bFading && UCEWildfireComponent::IsFireWeather(Previous->EditorId)) FireAmount += 1.f - SkyBlend;
+		Wildfire->Update(Camera, FireAmount, WindNow, WindNowStrength, SkyHour, Cells, GetWorld()->GetDeltaSeconds());
+	}
 
 	// Finish sky texture loads (a little each frame).
 	{

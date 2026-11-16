@@ -160,6 +160,10 @@ private:
 	/** Lightning flashes: a second, shadowless directional light pulsed from the shared clock. */
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UDirectionalLightComponent> Lightning;
+
+	/** Fires and embers in fire weather (CEWildfire.h). */
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<class UCEWildfireComponent> Wildfire;
 	/** The flash's light this frame (colour x intensity on the sun's scale / pi), for lighting rain. */
 	FLinearColor LightningNow = FLinearColor::Black;
 	/** Wind for trees and plants (MPC_CE_Wind), from the weather. */
