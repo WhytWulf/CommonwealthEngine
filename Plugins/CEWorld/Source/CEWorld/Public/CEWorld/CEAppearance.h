@@ -71,8 +71,12 @@ struct CEWORLD_API FCEBodyMorph
 	FString Name;
 	UPROPERTY()
 	float Value = 0.f;
+	/** Who set it (a KYWD, as LooksMenu's BodyGen.SetMorph takes; null: character creation, LooksMenu itself). The
+	 * values a morph has under different keywords add up. */
+	UPROPERTY()
+	FCEFormRef Keyword;
 
-	friend bool operator==(const FCEBodyMorph& A, const FCEBodyMorph& B) { return A.Name == B.Name && FMath::IsNearlyEqual(A.Value, B.Value); }
+	friend bool operator==(const FCEBodyMorph& A, const FCEBodyMorph& B) { return A.Name == B.Name && A.Keyword == B.Keyword && FMath::IsNearlyEqual(A.Value, B.Value); }
 };
 
 /**
@@ -94,10 +98,13 @@ struct CEWORLD_API FCEOverlay
 	FVector2f Offset = FVector2f::ZeroVector;
 	UPROPERTY()
 	FVector2f Scale = FVector2f(1.f, 1.f);
+	/** Its id on the actor (scripts name overlays by it: Overlays.Add returns it); see FCEAppearance::AddOverlay. */
+	UPROPERTY()
+	int32 Uid = 0;
 
 	friend bool operator==(const FCEOverlay& A, const FCEOverlay& B)
 	{
-		return A.Key == B.Key && A.Priority == B.Priority && A.Tint.Equals(B.Tint) && A.Offset.Equals(B.Offset) && A.Scale.Equals(B.Scale);
+		return A.Key == B.Key && A.Uid == B.Uid && A.Priority == B.Priority && A.Tint.Equals(B.Tint) && A.Offset.Equals(B.Offset) && A.Scale.Equals(B.Scale);
 	}
 };
 
@@ -168,6 +175,16 @@ struct CEWORLD_API FCEAppearance
 
 	const FCEOverlay* FindOverlay(const FString& Key) const { return Overlays.FindByPredicate([&](const FCEOverlay& O) { return O.Key == Key; }); }
 	FCEOverlay* FindOverlay(const FString& Key) { return Overlays.FindByPredicate([&](const FCEOverlay& O) { return O.Key == Key; }); }
+	FCEOverlay* FindOverlayByUid(int32 Uid) { return Overlays.FindByPredicate([&](const FCEOverlay& O) { return O.Uid == Uid; }); }
+	/** Puts an overlay on with a new uid (one above the highest worn); returns the uid. */
+	int32 AddOverlay(FCEOverlay Overlay)
+	{
+		int32 Uid = 0;
+		for (const FCEOverlay& O : Overlays) Uid = FMath::Max(Uid, O.Uid);
+		Overlay.Uid = Uid + 1;
+		Overlays.Add(MoveTemp(Overlay));
+		return Uid + 1;
+	}
 
 	/** A LooksMenu skin override (FLooksSkin::Key: "<plugin>|<id>"), or empty for the race's own skin. */
 	UPROPERTY()
@@ -177,12 +194,17 @@ struct CEWORLD_API FCEAppearance
 	UPROPERTY()
 	TArray<FCEBodyMorph> BodyMorphs;
 
-	float GetBodyMorph(const FString& Name) const { const FCEBodyMorph* M = BodyMorphs.FindByPredicate([&](const FCEBodyMorph& V) { return V.Name == Name; }); return M ? M->Value : 0.f; }
-	/** Sets a body slider (0 removes it). */
-	void SetBodyMorph(const FString& Name, float Value)
+	/** A body slider's value under a keyword (null: character creation's own). */
+	float GetBodyMorph(const FString& Name, const FCEFormRef& Keyword = FCEFormRef()) const
 	{
-		BodyMorphs.RemoveAll([&](const FCEBodyMorph& V) { return V.Name == Name; });
-		if (!FMath::IsNearlyZero(Value)) BodyMorphs.Add({ Name, Value });
+		const FCEBodyMorph* M = BodyMorphs.FindByPredicate([&](const FCEBodyMorph& V) { return V.Name == Name && V.Keyword == Keyword; });
+		return M ? M->Value : 0.f;
+	}
+	/** Sets a body slider under a keyword (0 removes it). */
+	void SetBodyMorph(const FString& Name, float Value, const FCEFormRef& Keyword = FCEFormRef())
+	{
+		BodyMorphs.RemoveAll([&](const FCEBodyMorph& V) { return V.Name == Name && V.Keyword == Keyword; });
+		if (!FMath::IsNearlyZero(Value)) BodyMorphs.Add({ Name, Value, Keyword });
 	}
 
 	/** A tint layer's setting (null if unset). */

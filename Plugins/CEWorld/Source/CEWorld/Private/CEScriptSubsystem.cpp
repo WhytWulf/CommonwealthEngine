@@ -81,6 +81,7 @@ bool UCEScriptSubsystem::EnsureVM()
 	};
 	VM->RegisterCoreNatives();
 	RegisterGameNatives();
+	RegisterLooksMenuNatives();
 	return true;
 }
 

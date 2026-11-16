@@ -384,7 +384,12 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			break;
 		}
 	}
-	for (const FCEBodyMorph& M : Appearance.BodyMorphs) Out.BodyMorphs.Emplace(M.Name, M.Value);
+	// Body sliders: a morph's values under each keyword add up.
+	for (const FCEBodyMorph& M : Appearance.BodyMorphs)
+	{
+		TPair<FString, float>* Sum = Out.BodyMorphs.FindByPredicate([&](const TPair<FString, float>& P) { return P.Key.Equals(M.Name, ESearchCase::IgnoreCase); });
+		if (Sum) Sum->Value += M.Value; else Out.BodyMorphs.Emplace(M.Name, M.Value);
+	}
 	ResolveTints(Data, RaceInfo, Appearance, Out);
 	// Skin overlays the machine has (a mod it lacks: skipped), for the sex.
 	// Lowest priority first, so higher ones draw over them; equal ones in the order they were put on.

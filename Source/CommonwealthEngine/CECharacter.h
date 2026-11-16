@@ -95,6 +95,8 @@ public:
 	void InitAsNpc(const FFormKey& Base, const FFormKey& Reference);
 	bool IsNpc() const { return !ActorBase.ToKey().IsNull(); }
 	const FFormKey GetActorReference() const { return ActorReference.ToKey(); }
+	/** The NPC_ (or leveled list) a placed actor was made from; null for players. */
+	const FFormKey GetActorBase() const { return ActorBase.ToKey(); }
 
 	/** Teleports so the feet stand at Floor. */
 	void PlaceFeetAt(const FVector& Floor);

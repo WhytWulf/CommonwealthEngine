@@ -361,6 +361,14 @@ void ACEPlayerController::skinoverlay(const FString& Name, int32 bOn)
 	Body->ServerSetAppearance(Look);
 }
 
+void ACEPlayerController::cgf(const FString& Function, const FString& A1, const FString& A2, const FString& A3, const FString& A4, const FString& A5)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	TArray<FString> Args = { A1, A2, A3, A4, A5 };
+	while (Args.Num() && Args.Last().IsEmpty()) Args.Pop();
+	if (!Scripts || !Scripts->CallGlobalFromConsole(Function, Args)) UE_LOG(LogCommonwealth, Warning, TEXT("cgf: no global function %s"), *Function);
+}
+
 void ACEPlayerController::skin(const FString& Id)
 {
 	ACECharacter* Body = Cast<ACECharacter>(GetPawn());

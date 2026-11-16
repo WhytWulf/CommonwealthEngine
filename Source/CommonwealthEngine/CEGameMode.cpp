@@ -66,6 +66,50 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 {
 	Super::InitGame(MapName, Options, ErrorMessage);
 
+	// Scripts that change how actors look (LooksMenu's Overlays and BodyGen) reach the characters through these.
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+	{
+		TWeakObjectPtr<UWorld> WeakWorld = GetWorld();
+		auto Find = [WeakWorld](const FFormKey& Reference) -> ACECharacter*
+		{
+			UWorld* World = WeakWorld.Get();
+			if (!World) return nullptr;
+			// PlayerRef: the host's character (scripts run on the server).
+			if (Reference == UCEScriptSubsystem::PlayerReference())
+			{
+				for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+				{
+					if (ACECharacter* Body = It->IsValid() ? Cast<ACECharacter>((*It)->GetPawn()) : nullptr) return Body;
+				}
+				return nullptr;
+			}
+			for (TActorIterator<ACECharacter> It(World); It; ++It)
+			{
+				if (It->GetActorReference() == Reference) return *It;
+			}
+			return nullptr;
+		};
+		Scripts->ReadAppearance = [Find](const FFormKey& Reference, FCEAppearance& Out)
+		{
+			ACECharacter* Body = Find(Reference);
+			if (!Body || !Body->GetAppearance().IsSet()) return false;
+			Out = Body->GetAppearance();
+			return true;
+		};
+		Scripts->WriteAppearance = [Find](const FFormKey& Reference, const FCEAppearance& Appearance)
+		{
+			ACECharacter* Body = Find(Reference);
+			if (!Body) return false;
+			Body->SetAppearance(Appearance);
+			return true;
+		};
+		Scripts->ActorBaseOf = [Find](const FFormKey& Reference)
+		{
+			ACECharacter* Body = Find(Reference);
+			return Body ? Body->GetActorBase() : FFormKey();
+		};
+	}
+
 	CESim::FSimServer::FConfig Config;
 	Config.SharedMods = CENet::SharedModsFromCommandLine();
 

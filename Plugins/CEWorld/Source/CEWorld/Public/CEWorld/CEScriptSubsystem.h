@@ -46,6 +46,21 @@ public:
 	/** Plays a named animation on a reference, wherever its cell is; false if it has no such sequence. */
 	bool PlayAnimationOn(const FFormKey& Reference, const FString& Name);
 
+	/**
+	 * The game's characters, for natives that read or change how an actor looks (LooksMenu's Overlays and BodyGen
+	 * scripts); set by the game module, which owns them. Read: false if no character stands for the reference. Base:
+	 * the actor's NPC_ (null for players).
+	 */
+	TFunction<bool(const FFormKey& Reference, struct FCEAppearance& Out)> ReadAppearance;
+	TFunction<bool(const FFormKey& Reference, const struct FCEAppearance& Appearance)> WriteAppearance;
+	TFunction<FFormKey(const FFormKey& Reference)> ActorBaseOf;
+
+	/**
+	 * The console's "cgf": calls the global function Class.Function with arguments from text, typed by the function's
+	 * parameters ("player" or "Plugin.esp|id" for objects, "none"); logs the result. False if there's no such function.
+	 */
+	bool CallGlobalFromConsole(const FString& Function, const TArray<FString>& Args);
+
 	/** The player's reference (PlayerRef). */
 	static FFormKey PlayerReference();
 	/** For tests and the console: runs scripts until idle. */
@@ -59,6 +74,8 @@ private:
 	CEScript::FScriptValue ToValue(const FScriptPropertyValue& V, FName Type);
 	void BindReference(const FFormKey& Reference);
 	void RegisterGameNatives();
+	/** LooksMenu's natives (Overlays, BodyGen), on the characters' appearance; see CELooksMenuNatives.cpp. */
+	void RegisterLooksMenuNatives();
 	ACECellActor* FindCellActor(const FFormKey& Reference) const;
 	/** The default activation of a reference (doors open and close); false if it has none here. */
 	bool DefaultActivate(const FFormKey& Reference);

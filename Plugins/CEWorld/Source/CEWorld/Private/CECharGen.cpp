@@ -215,7 +215,12 @@ void CEWorld::SetOverlay(FCEAppearance& Appearance, const FString& Key, bool bOn
 {
 	if (bOn && Appearance.FindOverlay(Key)) return;
 	Appearance.Overlays.RemoveAll([&](const FCEOverlay& O) { return O.Key == Key; });
-	if (bOn) Appearance.Overlays.Add({ Key });
+	if (bOn)
+	{
+		FCEOverlay Overlay;
+		Overlay.Key = Key;
+		Appearance.AddOverlay(MoveTemp(Overlay));
+	}
 }
 
 uint8 CEWorld::HeadPartType(const FCEGameData& Data, const FFormKey& Part)
@@ -312,7 +317,7 @@ FCEAppearance CEWorld::ApplyLooksPreset(const FCEGameData& Data, const FCEAppear
 			Overlay.Tint = O.Tint;
 			Overlay.Offset = O.Offset;
 			Overlay.Scale = O.Scale;
-			Out.Overlays.Add(MoveTemp(Overlay));
+			Out.AddOverlay(MoveTemp(Overlay));
 		}
 	}
 	return Out;

@@ -921,28 +921,9 @@ namespace CEScript
 			}
 			case EPexOp::StructCreate:
 			{
-				const FString Type = TypeOf(Fr, O[0]).ToString();
-				FString Script, Struct;
-				const FScriptStructDef* Def = nullptr;
-				if (Type.Split(TEXT("#"), &Script, &Struct))
-				{
-					if (const FScriptClass* C = GetClass(FName(*Script)))
-					{
-						if (const TUniquePtr<FScriptStructDef>* D = C->Structs.Find(FName(*Struct))) Def = D->Get();
-					}
-				}
-				if (!Def)
-				{
-					Error(S, FString::Printf(TEXT("struct type %s not found"), *Type));
-					Write(Fr, O[0], FScriptValue());
-					break;
-				}
-				TSharedPtr<FScriptStruct> St = MakeShared<FScriptStruct>();
-				St->Def = Def;
-				for (const FPexVariable& M : Def->Pex->Members) St->Members.Add(Default(M.Type, M.Default, *Def->Owner->File));
-				FScriptValue V;
-				V.Type = EType::Struct;
-				V.Struct = St;
+				const FName Type = TypeOf(Fr, O[0]);
+				FScriptValue V = NewStruct(Type);
+				if (V.IsNone()) Error(S, FString::Printf(TEXT("struct type %s not found"), *Type.ToString()));
 				Write(Fr, O[0], V);
 				break;
 			}
@@ -1093,4 +1074,36 @@ namespace CEScript
 			}
 		}
 	}
+}
+
+namespace CEScript
+{
+FScriptValue FScriptVM::NewStruct(FName TypeName)
+{
+	const FString Type = TypeName.ToString();
+	FString Script, Struct;
+	const FScriptStructDef* Def = nullptr;
+	if (Type.Split(TEXT("#"), &Script, &Struct))
+	{
+		if (const FScriptClass* C = GetClass(FName(*Script)))
+		{
+			if (const TUniquePtr<FScriptStructDef>* D = C->Structs.Find(FName(*Struct))) Def = D->Get();
+		}
+	}
+	if (!Def) return FScriptValue();
+	TSharedPtr<FScriptStruct> St = MakeShared<FScriptStruct>();
+	St->Def = Def;
+	for (const FPexVariable& M : Def->Pex->Members) St->Members.Add(Default(M.Type, M.Default, *Def->Owner->File));
+	FScriptValue V;
+	V.Type = FScriptValue::EType::Struct;
+	V.Struct = St;
+	return V;
+}
+
+FScriptValue* FScriptVM::StructMember(const FScriptValue& Struct, FName Member)
+{
+	if (Struct.Type != FScriptValue::EType::Struct || !Struct.Struct || !Struct.Struct->Def) return nullptr;
+	const int32* Index = Struct.Struct->Def->MemberIndex.Find(Member);
+	return Index && Struct.Struct->Members.IsValidIndex(*Index) ? &Struct.Struct->Members[*Index] : nullptr;
+}
 }

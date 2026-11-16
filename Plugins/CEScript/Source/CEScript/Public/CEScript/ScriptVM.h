@@ -217,6 +217,11 @@ namespace CEScript
 		int32 SendRemoteEvent(const TSharedRef<FScriptGameObject>& Object, FName Event, const TArray<FScriptValue>& Args);
 		void Log(const FString& Message);
 		FString Describe(const FScriptValue& Value) const;
+		/** A new struct ("Script#Struct") with its members at their defaults, for natives to return; None if there's
+		 * no such struct. */
+		FScriptValue NewStruct(FName Type);
+		/** A struct value's member by name (null if it isn't a struct or has no such member). */
+		static FScriptValue* StructMember(const FScriptValue& Struct, FName Member);
 
 	private:
 		friend struct FCoreNatives;

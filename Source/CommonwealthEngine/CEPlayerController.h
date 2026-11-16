@@ -143,6 +143,9 @@ public:
 	/** Wears (1) or takes off (0) a skin overlay, by name or key, spaces ignored (the first match). */
 	UFUNCTION(Exec)
 	void skinoverlay(const FString& Name, int32 bOn = 1);
+	/** Calls a global Papyrus function, as the game's console does: cgf "Class.Function" args... (server). */
+	UFUNCTION(Exec)
+	void cgf(const FString& Function, const FString& A1 = TEXT(""), const FString& A2 = TEXT(""), const FString& A3 = TEXT(""), const FString& A4 = TEXT(""), const FString& A5 = TEXT(""));
 	/** Sets the player's LooksMenu skin override by key or id ("none": the race's skin). */
 	UFUNCTION(Exec)
 	void skin(const FString& Id);
