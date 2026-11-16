@@ -10,11 +10,11 @@
 
 namespace ItemRecordTests
 {
-	struct FRecordBuilder
+	struct FItemRecordBuilder
 	{
 		FRecordData R;
-		explicit FRecordBuilder(const char (&Type)[5]) { R.Type = CEData::MakeTag(Type); R.Plugin = FName(TEXT("Test.esm")); }
-		FRecordBuilder& Field(const char (&Tag)[5], TConstArrayView<uint8> Bytes)
+		explicit FItemRecordBuilder(const char (&Type)[5]) { R.Type = CEData::MakeTag(Type); R.Plugin = FName(TEXT("Test.esm")); }
+		FItemRecordBuilder& Field(const char (&Tag)[5], TConstArrayView<uint8> Bytes)
 		{
 			const uint32 T = CEData::MakeTag(Tag);
 			R.Data.Append(reinterpret_cast<const uint8*>(&T), 4);
@@ -23,8 +23,8 @@ namespace ItemRecordTests
 			R.Data.Append(Bytes.GetData(), Bytes.Num());
 			return *this;
 		}
-		FRecordBuilder& Str(const char (&Tag)[5], const char* Text) { return Field(Tag, TConstArrayView<uint8>(reinterpret_cast<const uint8*>(Text), FCStringAnsi::Strlen(Text) + 1)); }
-		template <typename T> FRecordBuilder& Value(const char (&Tag)[5], const T& V) { return Field(Tag, TConstArrayView<uint8>(reinterpret_cast<const uint8*>(&V), sizeof(T))); }
+		FItemRecordBuilder& Str(const char (&Tag)[5], const char* Text) { return Field(Tag, TConstArrayView<uint8>(reinterpret_cast<const uint8*>(Text), FCStringAnsi::Strlen(Text) + 1)); }
+		template <typename T> FItemRecordBuilder& Value(const char (&Tag)[5], const T& V) { return Field(Tag, TConstArrayView<uint8>(reinterpret_cast<const uint8*>(&V), sizeof(T))); }
 		const FRecordData& Done() { FString Error; R.ParseFields(Error); return R; }
 	};
 
@@ -36,7 +36,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEItemRecordTest, "CommonwealthEngine.Data.Rec
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 bool FCEItemRecordTest::RunTest(const FString&)
 {
-	const auto Key = [](uint32 Id) { return FRecordBuilder("WEAP").Done().ResolveFormId(Id); };
+	const auto Key = [](uint32 Id) { return FItemRecordBuilder("WEAP").Done().ResolveFormId(Id); };
 	{
 		// A pistol: DNAM with ammo, speed, flags (automatic), capacity, animation (gun), weight, value, damage.
 		TArray<uint8> D;
@@ -56,7 +56,7 @@ bool FCEItemRecordTest::RunTest(const FString&)
 		Put(Second, 0, uint32(1)); Put(Second, 12, int16(-1)); Put(Second, 14, uint8(1)); Put(Second, 15, uint8(1)); Put(Second, 16, uint32(0xAAAA));
 		Put(Second, 20, uint16(0)); Put(Second, 22, uint32(0x4321)); Put(Second, 26, uint8(0)); Put(Second, 28, uint8(1));
 		FItemRecordInfo Item;
-		TestTrue(TEXT("weapon decodes"), CEData::DecodeItem(FRecordBuilder("WEAP").Str("EDID", "Pistol").Str("MODL", "Weapons\\Pistol\\Pistol.nif")
+		TestTrue(TEXT("weapon decodes"), CEData::DecodeItem(FItemRecordBuilder("WEAP").Str("EDID", "Pistol").Str("MODL", "Weapons\\Pistol\\Pistol.nif")
 			.Value("KWDA", uint32(0x92A86)).Field("DNAM", D).Field("OBTS", First).Field("OBTS", Second).Done(), Item));
 		TestEqual(TEXT("kind"), int32(Item.Kind), int32(EItemKind::Weapon));
 		TestEqual(TEXT("model"), Item.Model, FString(TEXT("meshes/weapons/pistol/pistol.nif")));
@@ -76,7 +76,7 @@ bool FCEItemRecordTest::RunTest(const FString&)
 		Put(Data, 0, int32(20)); Put(Data, 4, 2.f); Put(Data, 8, uint32(100));
 		Put(F, 0, uint16(8));
 		FItemRecordInfo Item;
-		TestTrue(TEXT("apparel decodes"), CEData::DecodeItem(FRecordBuilder("ARMO").Str("MOD2", "Armor\\Hat.nif").Value("BOD2", uint32(0x1)).Field("DATA", Data).Field("FNAM", F).Done(), Item));
+		TestTrue(TEXT("apparel decodes"), CEData::DecodeItem(FItemRecordBuilder("ARMO").Str("MOD2", "Armor\\Hat.nif").Value("BOD2", uint32(0x1)).Field("DATA", Data).Field("FNAM", F).Done(), Item));
 		TestEqual(TEXT("apparel"), int32(Item.Kind), int32(EItemKind::Apparel));
 		TestEqual(TEXT("slots"), Item.Slots, uint32(1));
 		TestEqual(TEXT("rating"), Item.ArmorRating, 8);
@@ -87,8 +87,8 @@ bool FCEItemRecordTest::RunTest(const FString&)
 		Put(Data, 0, int32(5)); Put(Data, 4, 0.5f);
 		Put(Components, 0, uint32(0x106D99)); Put(Components, 4, uint32(2));
 		FItemRecordInfo Junk, Misc;
-		CEData::DecodeItem(FRecordBuilder("MISC").Field("DATA", Data).Field("CVPA", Components).Done(), Junk);
-		CEData::DecodeItem(FRecordBuilder("MISC").Field("DATA", Data).Done(), Misc);
+		CEData::DecodeItem(FItemRecordBuilder("MISC").Field("DATA", Data).Field("CVPA", Components).Done(), Junk);
+		CEData::DecodeItem(FItemRecordBuilder("MISC").Field("DATA", Data).Done(), Misc);
 		TestEqual(TEXT("components: junk"), int32(Junk.Kind), int32(EItemKind::Junk));
 		TestEqual(TEXT("no components: misc"), int32(Misc.Kind), int32(EItemKind::Misc));
 		TestEqual(TEXT("misc weight"), Misc.Weight, 0.5f);
@@ -98,7 +98,7 @@ bool FCEItemRecordTest::RunTest(const FString&)
 		Put(A, 0, uint32(0x1234)); Put(A, 4, int32(3));
 		Put(B, 0, uint32(0x5678)); Put(B, 4, int32(1));
 		TArray<FInventoryEntry> Items;
-		CEData::DecodeInventory(FRecordBuilder("NPC_").Value("COCT", uint32(2)).Field("CNTO", A).Field("CNTO", B).Done(), Items);
+		CEData::DecodeInventory(FItemRecordBuilder("NPC_").Value("COCT", uint32(2)).Field("CNTO", A).Field("CNTO", B).Done(), Items);
 		TestTrue(TEXT("inventory"), Items.Num() == 2 && Items[0].Item == Key(0x1234) && Items[0].Count == 3 && Items[1].Count == 1);
 	}
 	TestFalse(TEXT("not an item"), CEData::IsItemType(CEData::MakeTag("NPC_")));

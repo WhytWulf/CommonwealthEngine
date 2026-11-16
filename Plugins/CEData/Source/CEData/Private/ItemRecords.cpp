@@ -9,13 +9,13 @@ using CEData::MakeTag;
 
 namespace
 {
-	FString ModelPath(const FRecordData& R, uint32 Tag)
+	FString ItemModelPath(const FRecordData& R, uint32 Tag)
 	{
 		const FString Path = R.GetString(Tag);
 		return Path.IsEmpty() ? FString() : CEData::MeshDataPath(Path);
 	}
 
-	void ReadForms(const FRecordData& R, uint32 Tag, TArray<FFormKey>& Out)
+	void ReadItemForms(const FRecordData& R, uint32 Tag, TArray<FFormKey>& Out)
 	{
 		const TConstArrayView<uint8> Bytes = R.Get(Tag);
 		for (int32 At = 0; At + 4 <= Bytes.Num(); At += 4)
@@ -27,7 +27,7 @@ namespace
 	}
 
 	/** Value (int32) then weight (float): DATA of MISC, KEYM, BOOK, AMMO, NOTE. */
-	void ValueWeight(const FRecordData& R, FItemRecordInfo& Out)
+	void ItemValueWeight(const FRecordData& R, FItemRecordInfo& Out)
 	{
 		R.Read(MakeTag("DATA"), 0, Out.Value);
 		R.Read(MakeTag("DATA"), 4, Out.Weight);
@@ -38,7 +38,7 @@ namespace
 	 * OBTS: include count, property count (u32 each), level min/max (u8 + pad each), parent index (s16), default (u8),
 	 * keywords (u8 count + form ids), two u8, then includes of 7 bytes (mod, attach point, optional, don't use all).
 	 */
-	void DefaultMods(const FRecordData& R, TArray<FFormKey>& Out)
+	void ItemDefaultMods(const FRecordData& R, TArray<FFormKey>& Out)
 	{
 		const uint32 Tag = MakeTag("OBTS");
 		int32 Chosen = INDEX_NONE;
@@ -76,15 +76,15 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 	if (!IsItemType(R.Type)) return false;
 	Out = FItemRecordInfo();
 	Out.EditorId = R.GetString(MakeTag("EDID"));
-	Out.Model = ModelPath(R, MakeTag("MODL"));
+	Out.Model = ItemModelPath(R, MakeTag("MODL"));
 	Out.EquipType = R.GetFormKey(MakeTag("ETYP"));
-	ReadForms(R, MakeTag("KWDA"), Out.Keywords);
+	ReadItemForms(R, MakeTag("KWDA"), Out.Keywords);
 	const bool bNonPlayableFlag = (R.Flags & 0x4) != 0;
 	if (R.Type == MakeTag("WEAP"))
 	{
 		Out.Kind = EItemKind::Weapon;
 		Out.bNonPlayable = bNonPlayableFlag;
-		Out.FirstPersonModel = ModelPath(R, MakeTag("MOD4"));
+		Out.FirstPersonModel = ItemModelPath(R, MakeTag("MOD4"));
 		const uint32 D = MakeTag("DNAM");
 		Out.Ammo = R.GetFormKey(D, 0);
 		R.Read(D, 4, Out.Speed);
@@ -100,14 +100,14 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 		uint16 Damage = 0;
 		if (R.Read(D, 67, Damage)) Out.Damage = Damage;
 		if (Out.WeaponFlags & 0x100000) Out.bNonPlayable = true;
-		DefaultMods(R, Out.DefaultMods);
+		ItemDefaultMods(R, Out.DefaultMods);
 	}
 	else if (R.Type == MakeTag("ARMO"))
 	{
 		Out.Kind = EItemKind::Apparel;
 		Out.bNonPlayable = bNonPlayableFlag;
-		Out.Model = ModelPath(R, MakeTag("MOD2"));
-		if (Out.Model.IsEmpty()) Out.Model = ModelPath(R, MakeTag("MOD4"));
+		Out.Model = ItemModelPath(R, MakeTag("MOD2"));
+		if (Out.Model.IsEmpty()) Out.Model = ItemModelPath(R, MakeTag("MOD4"));
 		R.Read(MakeTag("BOD2"), 0, Out.Slots);
 		R.Read(MakeTag("DATA"), 0, Out.Value);
 		R.Read(MakeTag("DATA"), 4, Out.Weight);
@@ -124,28 +124,28 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 	{
 		Out.Kind = EItemKind::Ammo;
 		Out.bNonPlayable = bNonPlayableFlag;
-		ValueWeight(R, Out);
+		ItemValueWeight(R, Out);
 	}
 	else if (R.Type == MakeTag("MISC"))
 	{
 		// Things that break down into components are junk.
 		Out.Kind = R.Get(MakeTag("CVPA")).Num() > 0 ? EItemKind::Junk : EItemKind::Misc;
-		ValueWeight(R, Out);
+		ItemValueWeight(R, Out);
 	}
 	else if (R.Type == MakeTag("NOTE"))
 	{
 		Out.Kind = EItemKind::Note;
-		ValueWeight(R, Out);
+		ItemValueWeight(R, Out);
 	}
 	else if (R.Type == MakeTag("KEYM"))
 	{
 		Out.Kind = EItemKind::Key;
-		ValueWeight(R, Out);
+		ItemValueWeight(R, Out);
 	}
 	else
 	{
 		Out.Kind = EItemKind::Book;
-		ValueWeight(R, Out);
+		ItemValueWeight(R, Out);
 	}
 	return true;
 }
@@ -155,7 +155,7 @@ bool CEData::DecodeObjectMod(const FRecordData& R, FObjectModInfo& Out)
 	if (R.Type != MakeTag("OMOD")) return false;
 	Out = FObjectModInfo();
 	Out.EditorId = R.GetString(MakeTag("EDID"));
-	Out.Model = ModelPath(R, MakeTag("MODL"));
+	Out.Model = ItemModelPath(R, MakeTag("MODL"));
 	Out.bCollection = (R.Flags & 0x40) != 0;
 	// DATA: include count, property count (u32), two bools, form type (u32), max rank, tier offset (u8), attach point,
 	// attach parent slots (u32 count + ids), items (u32 count + 8 bytes each), then includes of 7 bytes.

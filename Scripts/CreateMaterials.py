@@ -192,13 +192,14 @@ WIND_MPC = None
 
 
 def weather_collection():
-    """MPC_CE_Weather: Surface = (wetness, snow cover, rain, unused) 0..1; SkyCapture = the top-down roof depth
+    """MPC_CE_Weather: Surface = (wetness, snow cover, rain, unused) 0..1; Drift = (direction the lying snow was blown,
+    xy unit, strength 0..1, unused); SkyCapture = the top-down roof depth
     capture round the camera (centre x, y, width, capture height; cm, absolute; width 0 = none); Splash0-3 = recent
     splashes on water (x, y, surface z, start time in world seconds)."""
     mpc = unreal.load_asset('%s/MPC_CE_Weather' % FOLDER) or unreal.AssetToolsHelpers.get_asset_tools().create_asset(
         'MPC_CE_Weather', FOLDER, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
     params = []
-    for name in ('Surface', 'SkyCapture', 'Splash0', 'Splash1', 'Splash2', 'Splash3'):
+    for name in ('Surface', 'SkyCapture', 'Splash0', 'Splash1', 'Splash2', 'Splash3', 'Drift'):
         v = unreal.CollectionVectorParameter()
         v.set_editor_property('parameter_name', name)
         v.set_editor_property('default_value', unreal.LinearColor(0, 0, 0, -100))
@@ -223,63 +224,118 @@ def sky_depth_target():
 WEATHER_MPC = None
 SKY_DEPTH = None
 
-# Weather on surfaces: wet (darker, glossier; flat ground most) while it rains and drying after, snow settling on
-# up-facing surfaces while it snows and melting after; only where the sky reaches (the roof capture: below the
-# highest surface there = sheltered; outside the capture everything counts as open). Returns (base colour, roughness).
-SURFACE_WEATHER = """float up = saturate(N.z);
+# Weather on surfaces (our model; the game keeps no such state that we know of). Shared by two custom nodes, one
+# returning (base colour, roughness), the other the tangent-space normal:
+# - Wet: darker and glossier while it rains, drying after (S.x); flat ground most.
+# - Running water (S.z, rain now): streaks flowing down steep faces and characters, in world space.
+# - Puddles where flat ground is soaked, with rain ripples on flat surfaces.
+# - Snow (S.y): settles on up-facing surfaces and, with the wind it fell in (Drift: direction the snow travelled,
+#   strength), on faces turned into that wind; smooths the surface under it.
+# Only where the sky reaches: the roof capture (below the highest surface there = sheltered), looked up a little out
+# from the face so a wall's own top doesn't shelter its side; outside the capture everything counts as open.
+SURFACE_WEATHER_COMMON = """struct FW
+{
+    float hash(float2 i) { return frac(sin(dot(i, float2(12.9898, 78.233))) * 43758.5453); }
+    float noise(float2 q)
+    {
+        float2 i = floor(q), f = frac(q);
+        f = f * f * (3.0 - 2.0 * f);
+        return lerp(lerp(hash(i), hash(i + float2(1, 0)), f.x), lerp(hash(i + float2(0, 1)), hash(i + float2(1, 1)), f.x), f.y);
+    }
+};
+FW w;
+float up = saturate(N.z);
+float flat = smoothstep(0.85, 0.97, N.z);
+float steep = saturate(1.0 - abs(N.z) * 1.15);
+float2 side2 = N.xy / max(length(N.xy), 1e-3);
 float open = 1.0;
 if (Cap.z > 0.0)
 {
-    float2 uv = float2((P.y - Cap.y) / Cap.z + 0.5, -(P.x - Cap.x) / Cap.z + 0.5);
+    float2 at = P.xy + N.xy * 40.0;
+    float2 uv = float2((at.y - Cap.y) / Cap.z + 0.5, -(at.x - Cap.x) / Cap.z + 0.5);
     if (all(uv > 0.0) && all(uv < 1.0))
     {
         float top = Cap.w - Texture2DSampleLevel(Sky, SkySampler, uv, 0).r;
         open = saturate((P.z - top + 60.0) / 40.0);
     }
 }
-float wet = S.x * open * lerp(0.4, 1.0, up);
-float3 c = Base * lerp(1.0, 0.55, wet);
-float r = lerp(Rough, Rough * 0.35, wet * up);
-// Smooth value noise (two octaves) breaks up the edge of the cover; hashed grid cells read as squares.
-float n = 0;
-float amp = 0.65;
-float2 q = P.xy / 180.0;
-[unroll] for (int o = 0; o < 2; ++o)
+// Snow: cover on tops, and on faces into the wind it fell in.
+float n = 0.65 * w.noise(P.xy / 180.0) + 0.35 * w.noise(P.xy / 45.0 + 17.3);
+float windward = saturate(dot(side2, -Drift.xy)) * saturate(length(N.xy) * 1.5) * Drift.z;
+float ns = w.noise(float2(dot(P.xy, float2(-side2.y, side2.x)), P.z) / 70.0);
+float reach = max(smoothstep(0.55, 0.85, up), smoothstep(0.25, 0.75, windward) * (0.55 + 0.45 * ns));
+float snow = saturate(S.y * 1.4 * reach - 0.4 + (n - 0.5) * 0.3) * open;
+// Foliage (leaf cards face up whatever the leaf does): clumps of snow, not white trees.
+snow *= lerp(1.0, 0.6 * smoothstep(0.45, 0.65, w.noise(P.xy / 22.0 + P.z / 31.0)), Fol);
+// Water: soaked surfaces, streaks running down steep faces, puddles and ripples on flat ground.
+float dry = 1.0 - snow;
+float wet = S.x * open * lerp(0.4, 1.0, up) * dry;
+float u = dot(P.xy, float2(-side2.y, side2.x)) / 4.0;
+float col = floor(u);
+float h = w.hash(float2(col, 3.7)), h2 = w.hash(float2(col, 9.1));
+float x = frac(u) - 0.5;
+float flow = frac(P.z / 90.0 + Time * (0.5 + h2 * 0.9) + h * 5.0);
+float streak = step(0.5, h) * (1.0 - smoothstep(0.08, 0.3, abs(x))) * (0.3 + 0.7 * smoothstep(0.6, 1.0, flow)) * S.z * steep * open * dry;
+float np = w.noise(P.xy / 650.0 + 5.1) * 0.7 + w.noise(P.xy / 160.0) * 0.3;
+float puddle = smoothstep(0.6, 0.66, np + (S.x - 1.0) * 0.6) * flat * open * dry;
+float2 ripple = 0;
+[unroll] for (int k = 0; k < 2; ++k)
 {
-    float2 i = floor(q), f = frac(q);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = frac(sin(dot(i, float2(12.9898, 78.233))) * 43758.5453);
-    float b = frac(sin(dot(i + float2(1, 0), float2(12.9898, 78.233))) * 43758.5453);
-    float c2 = frac(sin(dot(i + float2(0, 1), float2(12.9898, 78.233))) * 43758.5453);
-    float d = frac(sin(dot(i + float2(1, 1), float2(12.9898, 78.233))) * 43758.5453);
-    n += amp * lerp(lerp(a, b, f.x), lerp(c2, d, f.x), f.y);
-    amp = 0.35;
-    q = P.xy / 45.0 + 17.3;
+    float2 q = P.xy / 35.0 + k * 0.5;
+    float2 cell = floor(q);
+    float t = frac(Time * 0.8 + w.hash(cell + k * 13.0));
+    float2 d = (frac(q) - (0.3 + 0.4 * float2(w.hash(cell + 1.3), w.hash(cell + 2.9)))) * 35.0;
+    float dist = length(d);
+    float ring = exp(-pow(dist - t * 16.0, 2.0) / 6.0) * (1.0 - t);
+    ripple += d / max(dist, 1e-3) * ring;
 }
-float snow = saturate(S.y * 1.4 - 0.4 + (n - 0.5) * 0.3) * open * smoothstep(0.55, 0.85, up);
+ripple *= S.z * flat * open * dry * (0.35 + 0.65 * puddle);
+"""
+
+SURFACE_WEATHER_COLOR = SURFACE_WEATHER_COMMON + """float3 c = Base * lerp(1.0, 0.55, wet);
+float r = lerp(Rough, Rough * 0.35, wet * up);
+c *= lerp(1.0, 0.72, streak);
+r = lerp(r, 0.06, streak);
+c *= lerp(1.0, 0.75, puddle);
+r = lerp(r, 0.02, puddle);
 c = lerp(c, float3(0.82, 0.84, 0.88), snow);
 r = lerp(r, 0.65, snow);
 return float4(c, r);"""
 
+SURFACE_WEATHER_NORMAL = SURFACE_WEATHER_COMMON + """float3 t = TN;
+t = normalize(lerp(t, float3(0, 0, 1), saturate(snow * 0.85 + puddle * 0.9)));
+// World-space bumps (across a streak, out from a ripple's centre) into tangent space.
+float3 bump = float3(float2(-side2.y, side2.x) * x * 2.5 * streak + ripple * 0.9, 0);
+t = normalize(t + mul(Parameters.TangentToWorld, bump));
+return t;"""
 
-def add_surface_weather(m, base, rough, out_base=True):
-    """Feeds Base and Rough through SURFACE_WEATHER; connects the results to base colour and roughness."""
-    node = custom(m, 0, -200, SURFACE_WEATHER, ['Base', 'Rough', 'N', 'P', 'S', 'Cap', 'Sky'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
-    link(base, '', node, 'Base')
-    link(rough, '', node, 'Rough')
-    link(expr(m, unreal.MaterialExpressionVertexNormalWS, -300, -150), '', node, 'N')
-    link(expr(m, unreal.MaterialExpressionWorldPosition, -300, -100), '', node, 'P')
-    for pin, name in (('S', 'Surface'), ('Cap', 'SkyCapture')):
-        c = expr(m, unreal.MaterialExpressionCollectionParameter, -300, -50 if pin == 'S' else 0, collection=WEATHER_MPC)
-        c.set_editor_property('parameter_name', name)
-        link(c, '', node, pin)
-    link(expr(m, unreal.MaterialExpressionTextureObject, -300, 50, texture=SKY_DEPTH), '', node, 'Sky')
+
+def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False):
+    """Weather on a surface: Base, Rough and the tangent-space Normal through SURFACE_WEATHER_*; connects base colour,
+    roughness and normal. Foliage takes snow in clumps."""
+    pins = ['Base', 'Rough', 'TN', 'N', 'P', 'S', 'Cap', 'Sky', 'Drift', 'Time', 'Fol']
+    color = custom(m, 0, -200, SURFACE_WEATHER_COLOR, pins, output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    norm = custom(m, 0, 200, SURFACE_WEATHER_NORMAL, pins)
+    for node, y in ((color, -200), (norm, 200)):
+        link(base, '', node, 'Base')
+        link(rough, '', node, 'Rough')
+        link(normal, normal_out, node, 'TN')
+        link(expr(m, unreal.MaterialExpressionVertexNormalWS, -300, y + 50), '', node, 'N')
+        link(expr(m, unreal.MaterialExpressionWorldPosition, -300, y + 100), '', node, 'P')
+        for pin, name, dy in (('S', 'Surface', 150), ('Cap', 'SkyCapture', 200), ('Drift', 'Drift', 250)):
+            c = expr(m, unreal.MaterialExpressionCollectionParameter, -300, y + dy, collection=WEATHER_MPC)
+            c.set_editor_property('parameter_name', name)
+            link(c, '', node, pin)
+        link(expr(m, unreal.MaterialExpressionTextureObject, -300, y + 300, texture=SKY_DEPTH), '', node, 'Sky')
+        link(expr(m, unreal.MaterialExpressionTime, -300, y + 350), '', node, 'Time')
+        link(expr(m, unreal.MaterialExpressionConstant, -300, y + 400, r=1.0 if foliage else 0.0), '', node, 'Fol')
     rgb = expr(m, unreal.MaterialExpressionComponentMask, 200, -250, r=True, g=True, b=True, a=False)
     alpha = expr(m, unreal.MaterialExpressionComponentMask, 200, -150, r=False, g=False, b=False, a=True)
-    link(node, '', rgb, '')
-    link(node, '', alpha, '')
+    link(color, '', rgb, '')
+    link(color, '', alpha, '')
     MEL.connect_material_property(rgb, '', unreal.MaterialProperty.MP_BASE_COLOR)
     MEL.connect_material_property(alpha, '', unreal.MaterialProperty.MP_ROUGHNESS)
+    MEL.connect_material_property(norm, '', unreal.MaterialProperty.MP_NORMAL)
 
 
 def add_wind(m, base):
@@ -465,10 +521,9 @@ def make(name, blend, two_sided, lod=False, wind=False):
     link(vcolor, '', base, 'VC')
     link(remap, '', base, 'Remap')
     link(lut, 'RGB', base, 'L')
-    MEL.connect_material_property(normal, 'RGB', unreal.MaterialProperty.MP_NORMAL)
     rough = expr(m, unreal.MaterialExpressionOneMinus, -300, 350)
     link(spec, 'G', rough, '')
-    add_surface_weather(m, base, rough)
+    add_surface_weather(m, base, rough, normal, foliage=wind)
     MEL.connect_material_property(spec, 'R', unreal.MaterialProperty.MP_SPECULAR)
 
     # Emissive (light fixtures, screens, signs) = glow map * Emissive colour (colour times multiplier; black = none),
@@ -856,8 +911,7 @@ def make_landscape():
     base = expr(m, unreal.MaterialExpressionMultiply, -100, -300)
     link(color, '', base, 'A')
     link(tint, '', base, 'B')
-    MEL.connect_material_property(normal, '', unreal.MaterialProperty.MP_NORMAL)
-    add_surface_weather(m, base, expr(m, unreal.MaterialExpressionConstant, -100, 600, r=0.9))
+    add_surface_weather(m, base, expr(m, unreal.MaterialExpressionConstant, -100, 600, r=0.9), normal, '')
     MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -100, 700, r=0.3), '', unreal.MaterialProperty.MP_SPECULAR)
     MEL.layout_material_expressions(m)
     MEL.recompile_material(m)

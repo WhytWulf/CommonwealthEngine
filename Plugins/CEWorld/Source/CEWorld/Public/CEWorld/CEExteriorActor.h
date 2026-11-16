@@ -170,6 +170,11 @@ private:
 	TObjectPtr<class UMaterialParameterCollection> WeatherCollection;
 	float SurfaceWet = 0.f;
 	float SurfaceSnow = 0.f;
+	/** The wind now (direction it blows towards, Unreal xy; strength 0..1.5), and the wind the lying snow fell in. */
+	FVector2D WindNow = FVector2D(1, 0);
+	float WindNowStrength = 0.f;
+	FVector2D SnowDrift = FVector2D(1, 0);
+	float SnowDriftStrength = 0.f;
 	void ApplySurfaceWeather(float Rain, float Snow, const FLinearColor& OcclusionInfo, bool bOcclusion, const FVector& Camera);
 public:
 	/** Rings on the water from something entering or moving through it (world position at the surface). */

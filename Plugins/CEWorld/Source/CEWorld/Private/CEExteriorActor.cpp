@@ -79,6 +79,8 @@ static TAutoConsoleVariable<bool> CVarSurfaceWeather(TEXT("ce.Weather.Surfaces")
 static TAutoConsoleVariable<float> CVarWetSeconds(TEXT("ce.Weather.WetSeconds"), 40.f, TEXT("Seconds of full rain to soak surfaces."));
 static TAutoConsoleVariable<float> CVarDrySeconds(TEXT("ce.Weather.DrySeconds"), 300.f, TEXT("Seconds for soaked surfaces to dry."));
 static TAutoConsoleVariable<float> CVarSnowSeconds(TEXT("ce.Weather.SnowSeconds"), 180.f, TEXT("Seconds of full snow to cover the ground."));
+static TAutoConsoleVariable<float> CVarRainOverride(TEXT("ce.Weather.RainOverride"), -1.f, TEXT("Rain falling on surfaces (running water, ripples), 0..1; negative = the weather's."));
+static TAutoConsoleVariable<float> CVarSnowDrift(TEXT("ce.Weather.SnowDrift"), 1.f, TEXT("How much snow settles on faces turned into the wind it fell in (0: only on tops)."));
 static TAutoConsoleVariable<float> CVarMeltSeconds(TEXT("ce.Weather.MeltSeconds"), 600.f, TEXT("Seconds for full snow cover to melt."));
 static TAutoConsoleVariable<float> CVarWetOverride(TEXT("ce.Weather.Wetness"), -1.f, TEXT("Fixed surface wetness 0..1 (-1 = from the weather)."));
 static TAutoConsoleVariable<float> CVarSnowOverride(TEXT("ce.Weather.SnowCover"), -1.f, TEXT("Fixed snow cover 0..1 (-1 = from the weather)."));
@@ -1150,6 +1152,8 @@ bool ACEExteriorActor::UpdatePrecipitationOcclusion(const FVector& Camera, FLine
 		Capture->ShowFlags.SetReflectionEnvironment(false);
 		Capture->ShowFlags.SetScreenSpaceReflections(false);
 		Capture->ShowFlags.SetDecals(false);
+		// Characters don't roof themselves: their own heads would keep their bodies dry.
+		Capture->ShowFlags.SetSkeletalMeshes(false);
 		Capture->SetAbsolute(true, true, true);
 		Capture->SetWorldRotation(FRotator(-90.0, 0.0, 0.0));
 		Capture->RegisterComponent();
@@ -1247,9 +1251,9 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 			const FPrecipitationType* Type = Slot[w] == INDEX_NONE ? nullptr : GetPrecipitation(Forms[w]);
 			if (Type && Amounts[w] > 0.001f)
 			{
-				// Snow weathers' particles are snow; ash (also drawn as flakes) neither wets nor settles white.
+				// Snow weathers' particles are snow; ash (also drawn as flakes) and dust (drawn as rain) neither wet nor settle.
 				const bool bSnowType = Type->Data.Type == FPrecipitation::EType::Snow;
-				const bool bAsh = Type->Data.EditorId.Contains(TEXT("Ash"));
+				const bool bAsh = Type->Data.EditorId.Contains(TEXT("Ash")) || Type->Data.EditorId.Contains(TEXT("Dust"));
 				if (bSnowType && !bAsh) Snow = FMath::Max(Snow, Amounts[w]);
 				if (!bSnowType) Rain = FMath::Max(Rain, Amounts[w]);
 			}
@@ -1367,6 +1371,22 @@ void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, const FLinear
 		: -Dt / FMath::Max(1.f, CVarDrySeconds.GetValueOnGameThread())), 0.f, 1.f);
 	SurfaceSnow = FMath::Clamp(SurfaceSnow + (Snow > 0.f ? Snow * Dt / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread())
 		: -Dt * (1.f + 3.f * Rain) / FMath::Max(1.f, CVarMeltSeconds.GetValueOnGameThread())), 0.f, 1.f);
+	// The lying snow keeps the wind it fell in: while it snows, the drift turns toward the wind now (new snow over the
+	// old), as fast as the cover builds; it stays as it was once the snow stops. Forced cover takes the wind now.
+	const float WetOverride = CVarWetOverride.GetValueOnGameThread(), SnowOverride = CVarSnowOverride.GetValueOnGameThread();
+	const float Strength = FMath::Clamp(WindNowStrength, 0.f, 1.f);
+	if (SnowOverride >= 0.f)
+	{
+		SnowDrift = WindNow;
+		SnowDriftStrength = Strength;
+	}
+	else if (Snow > 0.f)
+	{
+		const float Rate = FMath::Clamp(Snow * Dt * 3.f / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread()), 0.f, 1.f);
+		SnowDrift = FMath::Lerp(SnowDrift, WindNow, Rate).GetSafeNormal();
+		if (SnowDrift.IsNearlyZero()) SnowDrift = WindNow;
+		SnowDriftStrength = FMath::Lerp(SnowDriftStrength, Strength, Rate);
+	}
 	if (!WeatherCollection)
 	{
 		WeatherCollection = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/CEWorld/Materials/MPC_CE_Weather.MPC_CE_Weather"));
@@ -1377,10 +1397,18 @@ void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, const FLinear
 		return;
 	}
 	const bool bOn = CVarSurfaceWeather.GetValueOnGameThread();
-	const float WetOverride = CVarWetOverride.GetValueOnGameThread(), SnowOverride = CVarSnowOverride.GetValueOnGameThread();
+	Instance->SetVectorParameterValue(TEXT("Drift"), FLinearColor(SnowDrift.X, SnowDrift.Y, bOn ? SnowDriftStrength * CVarSnowDrift.GetValueOnGameThread() : 0.f, 0));
 	const float Wet = bOn ? (WetOverride >= 0.f ? WetOverride : SurfaceWet) : 0.f;
 	const float Cover = bOn ? (SnowOverride >= 0.f ? SnowOverride : SurfaceSnow) : 0.f;
-	Instance->SetVectorParameterValue(TEXT("Surface"), FLinearColor(Wet, Cover, bOn ? Rain : 0.f, 0));
+	const float RainOverride = CVarRainOverride.GetValueOnGameThread();
+	static double NextLog = 0.0;
+	if (GetWorld()->GetTimeSeconds() >= NextLog)
+	{
+		NextLog = GetWorld()->GetTimeSeconds() + 10.0;
+		UE_LOG(LogCEWorld, Verbose, TEXT("Surface weather: wet %.2f, snow %.2f, rain %.2f; drift (%.2f, %.2f) x %.2f; roof capture %s"), Wet, Cover,
+			RainOverride >= 0.f ? RainOverride : Rain, SnowDrift.X, SnowDrift.Y, SnowDriftStrength, bOcclusion ? TEXT("on") : TEXT("off"));
+	}
+	Instance->SetVectorParameterValue(TEXT("Surface"), FLinearColor(Wet, Cover, bOn ? (RainOverride >= 0.f ? RainOverride : Rain) : 0.f, 0));
 	// The capture in absolute world space (OcclusionInfo is camera-relative: centre offset xy, width, top height).
 	Instance->SetVectorParameterValue(TEXT("SkyCapture"), bOcclusion
 		? FLinearColor(Camera.X + OcclusionInfo.R, Camera.Y + OcclusionInfo.G, OcclusionInfo.B, Camera.Z + OcclusionInfo.A)
@@ -1446,6 +1474,8 @@ void ACEExteriorActor::ApplyWind(const FVector& Camera, const FWeather& Current,
 	const float Override = CVarWindOverride.GetValueOnGameThread();
 	// Capped: past about one and a half times full wind the bend model stops looking like bending.
 	const float Strength = FMath::Clamp((Override >= 0.f ? Override : Speed) * CVarWindStrength.GetValueOnGameThread(), CVarWindMin.GetValueOnGameThread(), 1.5f);
+	WindNow = Direction;
+	WindNowStrength = Strength;
 	SetWind(Direction, Strength, Camera);
 }
 
