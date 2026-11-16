@@ -8,7 +8,13 @@
 #include "CEScriptSubsystem.generated.h"
 
 struct FScriptPropertyValue;
+struct FQuestRecord;
+struct FRecordData;
+struct FPlacement;
 class ACECellActor;
+class FCEGameData;
+class FCEQuests;
+struct FCEScriptState;
 
 /**
  * Runs the game's Papyrus scripts in the world (server side): attaches the scripts placed references and their base
@@ -60,6 +66,24 @@ public:
 	TFunction<bool(const FFormKey& Reference, struct FCEAppearance& Out)> ReadAppearance;
 	TFunction<bool(const FFormKey& Reference, const struct FCEAppearance& Appearance)> WriteAppearance;
 	TFunction<FFormKey(const FFormKey& Reference)> ActorBaseOf;
+	/**
+	 * Set by the game module for references it runs as characters (players, NPCs): their inventory (Count < 0
+	 * removes; returns false if Reference isn't one), how many of an item they carry (-1: not a character), where
+	 * they are and moving them (game units), and equipping. Other references keep their state here.
+	 */
+	TFunction<bool(const FFormKey& Reference, const FFormKey& Item, int32 Count)> ChangeCharacterInventory;
+	TFunction<int32(const FFormKey& Reference, const FFormKey& Item)> CountCharacterItem;
+	TFunction<bool(const FFormKey& Reference, FPlacement& Out)> LocateCharacter;
+	TFunction<bool(const FFormKey& Reference, const FPlacement& To)> MoveCharacter;
+	TFunction<bool(const FFormKey& Reference, const FFormKey& Item, bool bEquip)> EquipCharacterItem;
+	/** Text the player should see (Debug.Notification, Message.Show, objectives); set by the game module. */
+	TFunction<void(const FString& Text)> ShowNotification;
+
+	/** The quests' state (stages, objectives, aliases); null until scripts run. */
+	FCEQuests* GetQuests() const;
+	/** A quest's name / an objective's text, translated. */
+	FString GetQuestText(const FFormKey& Quest, int32 Objective = INDEX_NONE) const;
+
 	/** Set by the game module: takes the players through a load door (to TeleportDoor's cell, at Arrival). */
 	TFunction<void(const FFormKey& Door, const FFormKey& TeleportDoor, const struct FPlacement& Arrival)> TravelThrough;
 
@@ -68,6 +92,14 @@ public:
 	 * parameters ("player" or "Plugin.esp|id" for objects, "none"); logs the result. False if there's no such function.
 	 */
 	bool CallGlobalFromConsole(const FString& Function, const TArray<FString>& Args);
+
+	/**
+	 * Surveys every script in the load order: the natives they declare, how often each is called, which are
+	 * implemented. Writes the report to Path; returns its summary lines.
+	 */
+	FString SurveyNatives(const FString& Path);
+	/** Natives called this session without an implementation, with call counts, most first. */
+	FString DescribeMissingNatives() const;
 
 	/** The player's reference (PlayerRef). */
 	static FFormKey PlayerReference();
@@ -84,6 +116,37 @@ private:
 	void RegisterGameNatives();
 	/** LooksMenu's natives (Overlays, BodyGen), on the characters' appearance; see CELooksMenuNatives.cpp. */
 	void RegisterLooksMenuNatives();
+	/** Forms, globals, form lists, game settings, messages, F4SE and its plugins' natives (CEFormNatives.cpp). */
+	void RegisterFormNatives();
+	/** Quests, aliases, scenes (CEQuestNatives.cpp). */
+	void RegisterQuestNatives();
+	/** References and actors: values, keywords, inventory, factions, placement (CEReferenceNatives.cpp). */
+	void RegisterReferenceNatives();
+
+	// Shared by the native files.
+	TSharedPtr<const FCEGameData> GameData() const;
+	bool ReadRecord(const FFormKey& Form, FRecordData& Out) const;
+	uint32 FormType(const FFormKey& Form) const;
+	CEScript::FScriptValue FormValue(const FFormKey& Form, FName Type);
+	FFormKey ArgForm(const CEScript::FNativeCall& Call, int32 Index) const;
+	const FQuestRecord* QuestRecord(const FFormKey& Quest);
+	/** A quest alias's script object (ReferenceAlias, LocationAlias or RefCollectionAlias). */
+	TSharedRef<CEScript::FScriptGameObject> AliasObject(const FFormKey& Quest, int32 Alias);
+	/** The quest and alias id an alias instance stands for (null quest if it isn't one). */
+	TPair<FFormKey, int32> AliasOf(const TSharedPtr<CEScript::FScriptInstance>& Instance) const;
+	/** Attaches a non-reference form's scripts (quests: theirs, the fragment script, the aliases'). */
+	void BindForm(const FFormKey& Form);
+	/** Sends a reference's event to its scripts and to the scripts of the aliases holding it. */
+	void SendRefEvent(const FFormKey& Reference, FName Event, TArray<CEScript::FScriptValue> Args = {});
+	/** Starts the quests marked start game enabled (once, as a new game does). */
+	void StartGameQuests();
+	/** Where a reference is (game units): a character's live position, else its placement. */
+	bool LocateReference(const FFormKey& Reference, FPlacement& Out) const;
+	void SetEnabled(const FFormKey& Reference, bool bEnabled);
+	/** A new reference of Base where At is (PlaceAtMe, create-object aliases), with Base's scripts attached. */
+	FFormKey CreateReference(const FFormKey& Base, const FFormKey& At);
+	/** OnItemAdded / OnItemRemoved: only to scripts with an inventory event filter matching Item, as the game does. */
+	void SendInventoryEvent(const FFormKey& Reference, FName Event, const FFormKey& Item, TArray<CEScript::FScriptValue> Args);
 	ACECellActor* FindCellActor(const FFormKey& Reference) const;
 	/** The default activation of a reference (doors open and close); false if it has none here. */
 	bool DefaultActivate(const FFormKey& Reference);
@@ -108,4 +171,7 @@ private:
 	TMap<TPair<FFormKey, FName>, CEScript::FScriptValue> AnimationVariables;
 
 	double Clock = 0.0;
+	uint64 NextHostId = 1;
+	bool bGameQuestsStarted = false;
+	TSharedPtr<FCEScriptState> State; // (shared: the generated code destroys the subsystem where FCEScriptState is incomplete)
 };

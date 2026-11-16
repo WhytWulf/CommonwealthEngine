@@ -66,8 +66,9 @@ bool CEData::ScanPlugin(const FString& FilePath, const FPluginHeader& Header, FP
 			Group.Type = GroupType;
 			// 1 = worldspace children; label is the worldspace.
 			Group.World = GroupType == 1 ? ResolveFileFormId(Label, Self, Masters) : Groups.Num() > 0 ? Groups.Last().World : FFormKey();
-			// 6 = cell children, 8 = persistent children, 9 = temporary children; label is the cell.
-			if (GroupType == 6 || GroupType == 8 || GroupType == 9)
+			// 6 = cell children, 8 = persistent children, 9 = temporary children; label is the cell. 7 = topic children
+			// (dialogue responses); label is the topic (DIAL), kept in the same field.
+			if (GroupType == 6 || GroupType == 7 || GroupType == 8 || GroupType == 9)
 			{
 				Group.Cell = ResolveFileFormId(Label, Self, Masters);
 			}

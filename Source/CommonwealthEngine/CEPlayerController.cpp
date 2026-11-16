@@ -430,6 +430,25 @@ void ACEPlayerController::opentoothers()
 	if (FrontEnd) FrontEnd->OpenToOthers();
 }
 
+void ACEPlayerController::scriptsurvey()
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	const FString Summary = Scripts->SurveyNatives(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("ScriptNativeSurvey.txt")));
+	TArray<FString> Lines;
+	Summary.ParseIntoArrayLines(Lines);
+	for (const FString& Line : Lines) UE_LOG(LogCommonwealth, Log, TEXT("scriptsurvey: %s"), *Line);
+}
+
+void ACEPlayerController::scriptmissing()
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	TArray<FString> Lines;
+	Scripts->DescribeMissingNatives().ParseIntoArrayLines(Lines);
+	for (const FString& Line : Lines) UE_LOG(LogCommonwealth, Log, TEXT("scriptmissing: %s"), *Line);
+}
+
 void ACEPlayerController::cgf(const FString& Function, const FString& A1, const FString& A2, const FString& A3, const FString& A4, const FString& A5)
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();

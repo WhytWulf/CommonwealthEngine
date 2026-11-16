@@ -171,6 +171,12 @@ public:
 	/** Opens this game to others (as the pause menu's button does). */
 	UFUNCTION(Exec)
 	void opentoothers();
+	/** Surveys every script's natives (declared, called, implemented) into Saved/ScriptNativeSurvey.txt. */
+	UFUNCTION(Exec)
+	void scriptsurvey();
+	/** Logs natives scripts called this session that have no implementation yet. */
+	UFUNCTION(Exec)
+	void scriptmissing();
 	/** Calls a global Papyrus function, as the game's console does: cgf "Class.Function" args... (server). */
 	UFUNCTION(Exec)
 	void cgf(const FString& Function, const FString& A1 = TEXT(""), const FString& A2 = TEXT(""), const FString& A3 = TEXT(""), const FString& A4 = TEXT(""), const FString& A5 = TEXT(""));

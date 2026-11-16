@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEScriptState.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
@@ -9,6 +10,9 @@
 #include "CEData/RecordData.h"
 #include "CEData/RenderRecords.h"
 #include "CEData/ScriptData.h"
+#include "Async/ParallelFor.h"
+#include "Misc/FileHelper.h"
+#include "CEScript/ScriptSurvey.h"
 #include "CEScript/ScriptVM.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
@@ -46,6 +50,18 @@ namespace
 			{ ScTag("HDPT"), TEXT("HeadPart") }, { ScTag("EFSH"), TEXT("EffectShader") }, { ScTag("ENCH"), TEXT("Enchantment") },
 			{ ScTag("INGR"), TEXT("Ingredient") }, { ScTag("CLAS"), TEXT("Class") }, { ScTag("SCRL"), TEXT("Scroll") },
 			{ ScTag("MUSC"), TEXT("MusicType") }, { ScTag("SOUN"), TEXT("Sound") }, { ScTag("TACT"), TEXT("TalkingActivator") },
+			{ ScTag("INFO"), TEXT("TopicInfo") }, { ScTag("DIAL"), TEXT("Topic") }, { ScTag("PACK"), TEXT("Package") },
+			{ ScTag("LCRT"), TEXT("LocationRefType") }, { ScTag("IDLM"), TEXT("IdleMarker") }, { ScTag("NOTE"), TEXT("Holotape") },
+			{ ScTag("VTYP"), TEXT("VoiceType") }, { ScTag("CAMS"), TEXT("CameraShot") }, { ScTag("COBJ"), TEXT("ConstructibleObject") },
+			{ ScTag("ARTO"), TEXT("VisualEffect") }, { ScTag("MSTT"), TEXT("MovableStatic") }, { ScTag("FLOR"), TEXT("Flora") },
+			{ ScTag("LVSP"), TEXT("LeveledSpell") }, { ScTag("ASTP"), TEXT("AssociationType") }, { ScTag("SNCT"), TEXT("SoundCategory") },
+			{ ScTag("INNR"), TEXT("InstanceNamingRules") }, { ScTag("AACT"), TEXT("Action") }, { ScTag("EQUP"), TEXT("EquipSlot") },
+			{ ScTag("SPGD"), TEXT("ShaderParticleGeometry") }, { ScTag("WATR"), TEXT("WaterType") }, { ScTag("CPTH"), TEXT("CameraPath") },
+			{ ScTag("SMQN"), TEXT("Form") }, { ScTag("TXST"), TEXT("TextureSet") }, { ScTag("GRAS"), TEXT("Form") },
+			{ ScTag("SCOL"), TEXT("Static") }, { ScTag("BNDS"), TEXT("Form") }, { ScTag("DFOB"), TEXT("Form") },
+			{ ScTag("PGRE"), TEXT("ObjectReference") }, { ScTag("PMIS"), TEXT("ObjectReference") }, { ScTag("PARW"), TEXT("ObjectReference") },
+			{ ScTag("PBEA"), TEXT("ObjectReference") }, { ScTag("PFLA"), TEXT("ObjectReference") }, { ScTag("PCON"), TEXT("ObjectReference") },
+			{ ScTag("PBAR"), TEXT("ObjectReference") }, { ScTag("PHZD"), TEXT("ObjectReference") },
 		};
 		return Map;
 	}
@@ -81,8 +97,13 @@ bool UCEScriptSubsystem::EnsureVM()
 		}
 	};
 	VM->RegisterCoreNatives();
+	if (!State) State = MakeShared<FCEScriptState>();
+	State->Data = Data;
 	RegisterGameNatives();
 	RegisterLooksMenuNatives();
+	RegisterFormNatives();
+	RegisterQuestNatives();
+	RegisterReferenceNatives();
 	return true;
 }
 
@@ -93,6 +114,11 @@ FName UCEScriptSubsystem::NativeClassOf(const FFormKey& Form) const
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
 	const FFormDatabase::FLocation* Where = Data ? Data->GetDatabase().Find(Form) : nullptr;
 	if (Form == PlayerReference()) return TEXT("Actor");
+	if (const FFormKey* Base = State ? State->Created.Find(Form) : nullptr)
+	{
+		const FFormDatabase::FLocation* BaseWhere = Data ? Data->GetDatabase().Find(*Base) : nullptr;
+		return BaseWhere && (BaseWhere->Type == ScTag("NPC_") || BaseWhere->Type == ScTag("LVLN")) ? FName(TEXT("Actor")) : FName(TEXT("ObjectReference"));
+	}
 	if (const FName* Class = Where ? NativeClasses().Find(Where->Type) : nullptr) return *Class;
 	return TEXT("Form");
 }
@@ -101,7 +127,7 @@ TSharedRef<FScriptGameObject> UCEScriptSubsystem::GetObject(const FFormKey& Form
 {
 	if (TSharedPtr<FScriptGameObject>* Found = Objects.Find(Form)) return Found->ToSharedRef();
 	TSharedRef<FScriptGameObject> Obj = MakeShared<FScriptGameObject>();
-	Obj->HostId = uint64(Objects.Num() + 1);
+	Obj->HostId = NextHostId++;
 	Obj->NativeClass = NativeClassOf(Form);
 	Objects.Add(Form, Obj);
 	ObjectForms.Add(Obj->HostId, Form);
@@ -121,8 +147,15 @@ FScriptValue UCEScriptSubsystem::ToValue(const FScriptPropertyValue& V, FName Ty
 	switch (V.Type)
 	{
 	case EType::Object:
-		// Quest aliases (Alias >= 0) need the quest system; until then they are None.
-		if (V.Form.IsNull() || V.Alias >= 0) return FScriptValue();
+		if (V.Form.IsNull()) return FScriptValue();
+		// A quest alias (Form is the quest).
+		if (V.Alias >= 0 && State)
+		{
+			BindForm(V.Form);
+			return FScriptValue::MakeObject(VM->InstanceAs(AliasObject(V.Form, V.Alias), Type.IsNone() ? FName(TEXT("Alias")) : Type));
+		}
+		if (V.Alias >= 0) return FScriptValue();
+		if (FormType(V.Form) == ScTag("QUST")) BindForm(V.Form);
 		return FScriptValue::MakeObject(VM->InstanceAs(GetObject(V.Form), Type.IsNone() ? FName(TEXT("Form")) : Type));
 	case EType::String: return FScriptValue::MakeString(V.String);
 	case EType::Int: return FScriptValue::MakeInt(V.Int);
@@ -234,8 +267,8 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 				Cell->AddTriggerVolume(Ref, Placed.Placement, Placed.PrimitiveExtents);
 				++NumTriggers;
 			}
-			VM->SendEvent(Obj->ToSharedRef(), TEXT("OnLoad"));
-			VM->SendEvent(Obj->ToSharedRef(), TEXT("OnCellLoad"));
+			SendRefEvent(Ref, TEXT("OnLoad"));
+			SendRefEvent(Ref, TEXT("OnCellLoad"));
 		}
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: cell %s has %d scripted references, %d trigger volumes (bound in %.1f ms)"), *Cell->GetCell().ToString(), Scripted.Num(), NumTriggers,
@@ -248,7 +281,7 @@ void UCEScriptSubsystem::OnCellUnloaded(ACECellActor* Cell)
 	if (!VM || !CellScripted.RemoveAndCopyValue(Cell, Scripted)) return;
 	for (const FFormKey& Ref : Scripted)
 	{
-		if (const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Ref)) VM->SendEvent(Obj->ToSharedRef(), TEXT("OnUnload"));
+		SendRefEvent(Ref, TEXT("OnUnload"));
 	}
 }
 
@@ -261,11 +294,8 @@ bool UCEScriptSubsystem::HasScripts(const FFormKey& Reference) const
 void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& ActivatedBy)
 {
 	if (!EnsureVM()) return;
-	if (const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Reference); Obj && (*Obj)->Scripts.Num() > 0)
-	{
-		const TSharedPtr<FScriptInstance> By = VM->InstanceAs(GetObject(ActivatedBy), TEXT("ObjectReference"));
-		VM->SendEvent(Obj->ToSharedRef(), TEXT("OnActivate"), { FScriptValue::MakeObject(By) });
-	}
+	// Its scripts, its aliases' scripts and remote listeners.
+	SendRefEvent(Reference, TEXT("OnActivate"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(ActivatedBy), TEXT("ObjectReference"))) });
 	// Activate parents: what this one works activates too (bounded: data can make loops).
 	if (const TArray<FFormKey>* Children = ActivateChildren.Find(Reference); Children && ActivationDepth < 8)
 	{
@@ -284,20 +314,14 @@ void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& 
 void UCEScriptSubsystem::OnTriggerEnter(const FFormKey& Trigger, const FFormKey& Actor)
 {
 	if (!EnsureVM() || Disabled.Contains(Trigger)) return;
-	const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Trigger);
-	if (!Obj || (*Obj)->Scripts.IsEmpty()) return;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s enters trigger %s"), *Actor.ToString(), *Trigger.ToString());
-	const TSharedPtr<FScriptInstance> By = VM->InstanceAs(GetObject(Actor), TEXT("ObjectReference"));
-	VM->SendEvent(Obj->ToSharedRef(), TEXT("OnTriggerEnter"), { FScriptValue::MakeObject(By) });
+	SendRefEvent(Trigger, TEXT("OnTriggerEnter"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(Actor), TEXT("ObjectReference"))) });
 }
 
 void UCEScriptSubsystem::OnTriggerLeave(const FFormKey& Trigger, const FFormKey& Actor)
 {
 	if (!VM || Disabled.Contains(Trigger)) return;
-	const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Trigger);
-	if (!Obj || (*Obj)->Scripts.IsEmpty()) return;
-	const TSharedPtr<FScriptInstance> By = VM->InstanceAs(GetObject(Actor), TEXT("ObjectReference"));
-	VM->SendEvent(Obj->ToSharedRef(), TEXT("OnTriggerLeave"), { FScriptValue::MakeObject(By) });
+	SendRefEvent(Trigger, TEXT("OnTriggerLeave"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(Actor), TEXT("ObjectReference"))) });
 }
 
 void UCEScriptSubsystem::OnAnimationEvent(const FFormKey& Reference, const FString& Event)
@@ -391,6 +415,7 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 	Clock += DeltaTime;
 	// Game time runs at the game's default timescale (20) until the world clock drives it.
 	VM->SetGameHours(VM->GetGameHours() + DeltaTime * 20.0 / 3600.0);
+	if (!bGameQuestsStarted) StartGameQuests();
 	VM->Tick(Clock, FMath::Max(1000, CVarScriptBudget.GetValueOnGameThread()));
 }
 
@@ -577,4 +602,48 @@ void UCEScriptSubsystem::RegisterGameNatives()
 			}
 		}
 	});
+}
+
+FString UCEScriptSubsystem::SurveyNatives(const FString& Path)
+{
+	if (!EnsureVM()) return TEXT("scripts aren't running (no game data, or ce.Scripts 0)");
+	UCEWorldSubsystem* World = GetWorld()->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return Error;
+	const double Begin = FPlatformTime::Seconds();
+	const TArray<FString> Paths = Data->GetVfs().FindPaths(TEXT("scripts/"), TEXT(".pex"));
+	TArray<TUniquePtr<CEScript::FPexFile>> Files;
+	Files.SetNum(Paths.Num());
+	ParallelFor(Paths.Num(), [&](int32 i)
+	{
+		TArray64<uint8> Bytes;
+		FString E;
+		TUniquePtr<CEScript::FPexFile> File = MakeUnique<CEScript::FPexFile>();
+		if (Data->GetVfs().ReadFile(Paths[i], Bytes, E) && Bytes.Num() < MAX_int32
+			&& CEScript::ParsePex(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), *File, E))
+		{
+			Files[i] = MoveTemp(File);
+		}
+	});
+	TArray<const CEScript::FPexFile*> Parsed;
+	for (const TUniquePtr<CEScript::FPexFile>& F : Files) if (F) Parsed.Add(F.Get());
+	const CEScript::FScriptNativeSurvey Survey = CEScript::FScriptNativeSurvey::Build(Parsed,
+		[this](FName Class, FName Function) { return VM->HasNative(Class, Function); });
+	const FString Report = Survey.Report();
+	FFileHelper::SaveStringToFile(Report, *Path);
+	FString Summary;
+	Report.Split(TEXT("\n\n"), &Summary, nullptr);
+	return FString::Printf(TEXT("%s\n(%d of %d files parsed in %.1f s; report in %s)"), *Summary, Parsed.Num(), Paths.Num(),
+		FPlatformTime::Seconds() - Begin, *Path);
+}
+
+FString UCEScriptSubsystem::DescribeMissingNatives() const
+{
+	if (!VM) return TEXT("scripts aren't running");
+	TArray<TPair<FName, int32>> Missing = VM->GetMissingNatives().Array();
+	Missing.Sort([](const TPair<FName, int32>& A, const TPair<FName, int32>& B) { return A.Value > B.Value; });
+	FString Out = FString::Printf(TEXT("%d natives implemented; %d called without one:"), VM->NumNatives(), Missing.Num());
+	for (const TPair<FName, int32>& M : Missing) Out += FString::Printf(TEXT("\n%8d  %s"), M.Value, *M.Key.ToString());
+	return Out;
 }

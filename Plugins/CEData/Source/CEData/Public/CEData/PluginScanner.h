@@ -20,7 +20,8 @@ struct CEDATA_API FPluginRecordInfo
 	bool bNewForm = false;
 	/**
 	 * For records inside a cell's children groups (placed references, actors,
-	 * navmeshes...): the cell they belong to. Null otherwise.
+	 * navmeshes...): the cell they belong to. For dialogue responses (INFO, group type 7): their topic (DIAL).
+	 * Null otherwise.
 	 */
 	FFormKey Cell;
 	/** For records inside a worldspace's children (exterior cells, their references, LAND): the worldspace. */

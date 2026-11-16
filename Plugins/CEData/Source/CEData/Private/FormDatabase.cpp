@@ -36,6 +36,7 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 	ReferenceCell.Reset();
 	NavmeshCell.Reset();
 	CellReferences.Reset();
+	InfoTopic.Reset();
 	CellNavmeshes.Reset();
 	Cells.Reset();
 	CellEditorIds.Reset();
@@ -87,6 +88,10 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 			else if (IsPlacedType(Info.Type) && !Info.Cell.IsNull())
 			{
 				ReferenceCell.Add(Info.Form, Info.Cell);
+			}
+			else if (Info.Type == CEData::MakeTag("INFO") && Info.GroupType == 7 && !Info.Cell.IsNull())
+			{
+				InfoTopic.Add(Info.Form, Info.Cell);
 			}
 			else if (Info.Type == CEData::MakeTag("NAVM") && !Info.Cell.IsNull())
 			{

@@ -111,6 +111,22 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			Body->SetAppearance(Appearance);
 			return true;
 		};
+		Scripts->LocateCharacter = [Find](const FFormKey& Reference, FPlacement& Out)
+		{
+			ACECharacter* Body = Find(Reference);
+			if (!Body) return false;
+			Out.Position = CEWorld::ToGamePosition(Body->GetActorLocation());
+			// Game heading (Z) runs clockwise from north; Unreal yaw counter-clockwise from +X with Y mirrored.
+			Out.Rotation = FVector3f(0.f, 0.f, FMath::DegreesToRadians(90.f + float(Body->GetActorRotation().Yaw)));
+			return true;
+		};
+		Scripts->MoveCharacter = [Find](const FFormKey& Reference, const FPlacement& To)
+		{
+			ACECharacter* Body = Find(Reference);
+			if (!Body) return false;
+			Body->TeleportTo(CEWorld::ToUnrealPosition(To.Position), FRotator(0.0, CEWorld::ToUnrealYaw(To.Rotation.Z), 0.0));
+			return true;
+		};
 		Scripts->ActorBaseOf = [Find](const FFormKey& Reference)
 		{
 			ACECharacter* Body = Find(Reference);

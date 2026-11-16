@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: MIT
+// Helpers the native files share, quest and alias binding, and events that reach aliases.
+#include "CEScriptState.h"
+#include "CEWorld/CECellActor.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/LoadOrder.h"
+#include "CEData/RecordData.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "HAL/IConsoleManager.h"
+
+using namespace CEScript;
+
+static TAutoConsoleVariable<bool> CVarStartQuests(TEXT("ce.Scripts.StartQuests"), true,
+	TEXT("Start the quests marked start game enabled when scripts begin (as a new game does)."));
+
+namespace
+{
+	constexpr uint32 Tag(const char (&S)[5]) { return CEData::MakeTag(S); }
+}
+
+TSharedPtr<const FCEGameData> UCEScriptSubsystem::GameData() const
+{
+	if (State && State->Data) return State->Data;
+	UCEWorldSubsystem* World = GetWorld() && GetWorld()->GetGameInstance() ? GetWorld()->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (State) State->Data = Data;
+	return Data;
+}
+
+bool UCEScriptSubsystem::ReadRecord(const FFormKey& Form, FRecordData& Out) const
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	FString Error;
+	return Data && !Form.IsNull() && Data->GetDatabase().Read(Form, Out, Error);
+}
+
+uint32 UCEScriptSubsystem::FormType(const FFormKey& Form) const
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	const FFormDatabase::FLocation* Where = Data && !Form.IsNull() ? Data->GetDatabase().Find(Form) : nullptr;
+	return Where ? Where->Type : 0;
+}
+
+FScriptValue UCEScriptSubsystem::FormValue(const FFormKey& Form, FName Type)
+{
+	if (Form.IsNull() || !VM) return FScriptValue();
+	if (FormType(Form) == Tag("QUST")) BindForm(Form);
+	return FScriptValue::MakeObject(VM->InstanceAs(GetObject(Form), Type.IsNone() ? FName(TEXT("Form")) : Type));
+}
+
+FFormKey UCEScriptSubsystem::ArgForm(const FNativeCall& Call, int32 Index) const
+{
+	return Call.Args.IsValidIndex(Index) ? FormOf(Call.Args[Index].Object) : FFormKey();
+}
+
+FCEQuests* UCEScriptSubsystem::GetQuests() const { return State ? State->Quests.Get() : nullptr; }
+
+const FQuestRecord* UCEScriptSubsystem::QuestRecord(const FFormKey& Quest)
+{
+	if (!State || Quest.IsNull()) return nullptr;
+	if (const TSharedPtr<FQuestRecord>* Found = State->QuestRecords.Find(Quest)) return Found->Get();
+	TSharedPtr<FQuestRecord> Record;
+	FRecordData R;
+	if (FormType(Quest) == Tag("QUST") && ReadRecord(Quest, R))
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const FLoadOrder::FEntry* Plugin = Data ? Data->GetLoadOrder().Find(R.Plugin) : nullptr;
+		Record = MakeShared<FQuestRecord>();
+		if (!CEData::DecodeQuest(R, Plugin && Plugin->Header.IsLocalized(), *Record)) Record.Reset();
+		TSharedPtr<FScriptData> Scripts = MakeShared<FScriptData>();
+		CEData::DecodeScripts(R, *Scripts);
+		State->QuestScripts.Add(Quest, Scripts);
+	}
+	State->QuestRecords.Add(Quest, Record);
+	return Record.Get();
+}
+
+FString UCEScriptSubsystem::GetQuestText(const FFormKey& Quest, int32 Objective) const
+{
+	const TSharedPtr<FQuestRecord>* Record = State ? State->QuestRecords.Find(Quest) : nullptr;
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Record || !*Record || !Data) return FString();
+	const FRecordText* Text = &(*Record)->Name;
+	if (Objective != INDEX_NONE)
+	{
+		const FQuestRecord::FObjective* O = (*Record)->FindObjective(Objective);
+		if (!O) return FString();
+		Text = &O->Text;
+	}
+	return Text->Id ? Data->GetLocalizedString(Quest.Plugin, Text->Id) : Text->Inline;
+}
+
+TSharedRef<FScriptGameObject> UCEScriptSubsystem::AliasObject(const FFormKey& Quest, int32 Alias)
+{
+	const TPair<FFormKey, int32> Key(Quest, Alias);
+	if (const TSharedPtr<FScriptGameObject>* Found = State->AliasObjects.Find(Key)) return Found->ToSharedRef();
+	TSharedRef<FScriptGameObject> Obj = MakeShared<FScriptGameObject>();
+	Obj->HostId = NextHostId++;
+	Obj->NativeClass = TEXT("ReferenceAlias");
+	if (const FQuestRecord* Record = QuestRecord(Quest))
+	{
+		if (const FQuestRecord::FAlias* A = Record->FindAlias(Alias))
+		{
+			Obj->NativeClass = A->Kind == FQuestRecord::FAlias::EKind::Location ? FName(TEXT("LocationAlias"))
+				: A->Kind == FQuestRecord::FAlias::EKind::Collection ? FName(TEXT("RefCollectionAlias")) : FName(TEXT("ReferenceAlias"));
+		}
+	}
+	State->AliasObjects.Add(Key, Obj);
+	State->AliasOfHost.Add(Obj->HostId, Key);
+	return Obj;
+}
+
+TPair<FFormKey, int32> UCEScriptSubsystem::AliasOf(const TSharedPtr<FScriptInstance>& Instance) const
+{
+	const TSharedPtr<FScriptGameObject> Owner = Instance ? Instance->Owner.Pin() : nullptr;
+	const TPair<FFormKey, int32>* Found = Owner && State ? State->AliasOfHost.Find(Owner->HostId) : nullptr;
+	return Found ? *Found : TPair<FFormKey, int32>(FFormKey(), INDEX_NONE);
+}
+
+namespace
+{
+	/** Attaches scripts (without their property values: see BindForm). */
+	void AttachAll(FScriptVM& VM, const TSharedRef<FScriptGameObject>& Obj, const TArray<FScriptAttachment>& Scripts, FCEScriptState& State)
+	{
+		for (const FScriptAttachment& S : Scripts)
+		{
+			if (S.IsRemoved() || S.ScriptName.IsEmpty()) continue;
+			const FName Name(*S.ScriptName);
+			if (Obj->Scripts.ContainsByPredicate([Name](const TSharedPtr<FScriptInstance>& I) { return I->Class && I->Class->Name == Name; })) continue;
+			if (VM.Attach(Obj, Name)) State.PendingProperties.Add({ Obj, S });
+		}
+	}
+}
+
+void UCEScriptSubsystem::BindForm(const FFormKey& Form)
+{
+	if (!VM || !State || Form.IsNull()) return;
+	// Attach first, everywhere, then set properties: property values name other quests (often in cycles), which must
+	// have their scripts attached to be cast to them. So nested calls (from ToValue) only attach; the outermost call
+	// sets the properties queued meanwhile.
+	if (!State->BoundForms.Contains(Form))
+	{
+		State->BoundForms.Add(Form);
+		if (FormType(Form) == Tag("QUST"))
+		{
+			QuestRecord(Form);
+			const TSharedPtr<FScriptData> Scripts = State->QuestScripts.FindRef(Form); // (shared: the map may grow below)
+			if (Scripts)
+			{
+				TArray<FScriptAttachment> All = Scripts->Scripts;
+				if (!Scripts->FragmentScript.ScriptName.IsEmpty()) All.Add(Scripts->FragmentScript);
+				AttachAll(*VM, GetObject(Form), All, *State);
+				for (const TPair<int32, TArray<FScriptAttachment>>& Alias : Scripts->AliasScripts)
+				{
+					AttachAll(*VM, AliasObject(Form, Alias.Key), Alias.Value, *State);
+				}
+			}
+		}
+		else
+		{
+			// A created reference has its base's scripts.
+			const FFormKey* Base = State->Created.Find(Form);
+			FRecordData R;
+			FScriptData Scripts;
+			if (ReadRecord(Base ? *Base : Form, R) && CEData::DecodeScripts(R, Scripts))
+			{
+				if (!Scripts.FragmentScript.ScriptName.IsEmpty()) Scripts.Scripts.Add(Scripts.FragmentScript);
+				AttachAll(*VM, GetObject(Form), Scripts.Scripts, *State);
+			}
+		}
+	}
+	if (State->bSettingProperties) return;
+	State->bSettingProperties = true;
+	while (State->PendingProperties.Num())
+	{
+		const FCEScriptState::FPendingProperties Item = State->PendingProperties.Pop(EAllowShrinking::No);
+		const TSharedPtr<FScriptInstance> Instance = VM->InstanceAs(Item.Object.ToSharedRef(), FName(*Item.Script.ScriptName));
+		if (!Instance) continue;
+		for (const FScriptProperty& P : Item.Script.Properties)
+		{
+			if (P.Flags == 3) continue;
+			const FName PropName(*P.Name);
+			FName Type = NAME_None;
+			for (const FScriptClass* C = Instance->Class; C && Type.IsNone(); C = C->Parent)
+			{
+				if (const FScriptClass::FProperty* Prop = C->Properties.Find(PropName)) Type = Prop->Pex->Type;
+			}
+			VM->SetPropertyInitial(Instance, PropName, ToValue(P.Value, Type));
+		}
+	}
+	State->bSettingProperties = false;
+}
+
+void UCEScriptSubsystem::SendRefEvent(const FFormKey& Reference, FName Event, TArray<FScriptValue> Args)
+{
+	if (!VM) return;
+	if (const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Reference); Obj && (*Obj)->Scripts.Num())
+	{
+		VM->SendEvent(Obj->ToSharedRef(), Event, Args);
+	}
+	else if (Obj)
+	{
+		VM->SendRemoteEvent(Obj->ToSharedRef(), Event, Args);
+	}
+	if (!State || !State->Quests) return;
+	for (const TPair<FFormKey, int32>& Holder : State->Quests->AliasesHolding(Reference))
+	{
+		if (const TSharedPtr<FScriptGameObject>* Alias = State->AliasObjects.Find(Holder); Alias && (*Alias)->Scripts.Num())
+		{
+			VM->SendEvent(Alias->ToSharedRef(), Event, Args);
+		}
+	}
+}
+
+bool UCEScriptSubsystem::LocateReference(const FFormKey& Reference, FPlacement& Out) const
+{
+	if (LocateCharacter && LocateCharacter(Reference, Out)) return true;
+	if (State)
+	{
+		if (const FPlacement* Moved = State->Moved.Find(Reference))
+		{
+			Out = *Moved;
+			return true;
+		}
+	}
+	FRecordData R;
+	FPlacedReference Placed;
+	if (!ReadRecord(Reference, R) || !CEData::DecodeReference(R, Placed)) return false;
+	Out = Placed.Placement;
+	return true;
+}
+
+void UCEScriptSubsystem::SetEnabled(const FFormKey& Reference, bool bEnabled)
+{
+	if (bEnabled) Disabled.Remove(Reference);
+	else Disabled.Add(Reference);
+}
+
+FFormKey UCEScriptSubsystem::CreateReference(const FFormKey& Base, const FFormKey& At)
+{
+	if (!State || Base.IsNull()) return FFormKey();
+	const FFormKey Created(FName(TEXT("<runtime>")), State->NextCreated++);
+	State->Created.Add(Created, Base);
+	FPlacement Where;
+	if (!At.IsNull() && LocateReference(At, Where)) State->Moved.Add(Created, Where);
+	if (!At.IsNull()) State->CreatedAt.Add(Created, At);
+	BindForm(Created);
+	return Created;
+}
+
+void UCEScriptSubsystem::SendInventoryEvent(const FFormKey& Reference, FName Event, const FFormKey& Item, TArray<FScriptValue> Args)
+{
+	if (!VM || !State) return;
+	// Filters: the item itself, a form list holding it, or a keyword it has.
+	auto Matches = [this, &Item](const FFormKey& Filter)
+	{
+		if (Filter.IsNull() || Filter == Item) return true;
+		FRecordData R;
+		if (!ReadRecord(Filter, R)) return false;
+		if (R.Type == Tag("FLST"))
+		{
+			for (int32 i = 0; i < R.Count(Tag("LNAM")); ++i)
+			{
+				uint32 Id = 0;
+				if (R.Read(Tag("LNAM"), 0, Id, i) && R.ResolveFormId(Id) == Item) return true;
+			}
+			return false;
+		}
+		if (R.Type != Tag("KYWD")) return false;
+		FRecordData ItemRecord;
+		if (!ReadRecord(Item, ItemRecord)) return false;
+		const TConstArrayView<uint8> K = ItemRecord.Get(Tag("KWDA"));
+		for (int32 o = 0; o + 4 <= K.Num(); o += 4)
+		{
+			uint32 Id;
+			FMemory::Memcpy(&Id, K.GetData() + o, 4);
+			if (ItemRecord.ResolveFormId(Id) == Filter) return true;
+		}
+		return false;
+	};
+	auto Deliver = [&](const TSharedPtr<FScriptGameObject>& Obj)
+	{
+		if (!Obj) return;
+		for (const TSharedPtr<FScriptInstance>& Instance : TArray<TSharedPtr<FScriptInstance>>(Obj->Scripts))
+		{
+			const TArray<FFormKey>* Filters = State->InventoryFilters.Find({ Obj->HostId, Instance->Class->Name });
+			if (Filters && Filters->ContainsByPredicate(Matches)) VM->Call(Instance, Event, Args);
+		}
+	};
+	Deliver(Objects.FindRef(Reference));
+	if (State->Quests)
+	{
+		for (const TPair<FFormKey, int32>& Holder : State->Quests->AliasesHolding(Reference)) Deliver(State->AliasObjects.FindRef(Holder));
+	}
+}
+
+void UCEScriptSubsystem::StartGameQuests()
+{
+	if (bGameQuestsStarted || !VM || !State) return;
+	bGameQuestsStarted = true;
+	if (!CVarStartQuests.GetValueOnGameThread()) return;
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data) return;
+	const double Begin = FPlatformTime::Seconds();
+	TArray<FFormKey> Quests = Data->GetDatabase().GetFormsOfType(Tag("QUST"));
+	// Decoding is the cost: read the records in parallel, then keep the ones to start.
+	TArray<TSharedPtr<FQuestRecord>> Records;
+	TArray<TSharedPtr<FScriptData>> Scripts;
+	Records.SetNum(Quests.Num());
+	Scripts.SetNum(Quests.Num());
+	ParallelFor(Quests.Num(), [&](int32 i)
+	{
+		FRecordData R;
+		FString Error;
+		if (!Data->GetDatabase().Read(Quests[i], R, Error)) return;
+		const FLoadOrder::FEntry* Plugin = Data->GetLoadOrder().Find(R.Plugin);
+		TSharedPtr<FQuestRecord> Q = MakeShared<FQuestRecord>();
+		if (!CEData::DecodeQuest(R, Plugin && Plugin->Header.IsLocalized(), *Q)) return;
+		Records[i] = Q;
+		Scripts[i] = MakeShared<FScriptData>();
+		CEData::DecodeScripts(R, *Scripts[i]);
+	});
+	TArray<FFormKey> ToStart;
+	for (int32 i = 0; i < Quests.Num(); ++i)
+	{
+		if (!Records[i]) continue;
+		State->QuestRecords.Add(Quests[i], Records[i]);
+		State->QuestScripts.Add(Quests[i], Scripts[i]);
+		if (Records[i]->IsStartGameEnabled()) ToStart.Add(Quests[i]);
+	}
+	// Higher priority first, as the game orders them.
+	ToStart.Sort([&](const FFormKey& A, const FFormKey& B) { return State->QuestRecords[A]->Priority > State->QuestRecords[B]->Priority; });
+	for (const FFormKey& Quest : ToStart)
+	{
+		BindForm(Quest);
+		State->Quests->Start(Quest);
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %d quests, %d start game enabled, started in %.0f ms"), Quests.Num(), ToStart.Num(),
+		(FPlatformTime::Seconds() - Begin) * 1000.0);
+}

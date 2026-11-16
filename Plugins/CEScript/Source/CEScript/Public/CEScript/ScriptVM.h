@@ -111,6 +111,9 @@ namespace CEScript
 		TArray<FName> LocalTypes;
 		TArray<TArray<FOperand>> Operands;
 		bool IsNative() const { return Pex->IsNative(); }
+		/** Natives: the implementation, looked up once (again only if natives were registered since). */
+		mutable TSharedPtr<TFunction<void(struct FNativeCall&)>> Native;
+		mutable uint32 NativeGeneration = 0;
 		bool IsGlobal() const { return Pex->IsGlobal(); }
 	};
 
@@ -175,6 +178,11 @@ namespace CEScript
 		TFunction<void(const FString&)> OnLog;
 
 		void RegisterNative(FName Class, FName Function, FNativeFunction Native);
+		bool HasNative(FName Class, FName Function) const;
+		/** Natives scripts called that have no implementation ("Class.Function") and how many calls each got (they
+		 * return their type's default; each is logged once). */
+		const TMap<FName, int32>& GetMissingNatives() const { return MissingNatives; }
+		int32 NumNatives() const;
 		/** The core natives (ScriptObject, Debug, Utility, Math): no game state involved. */
 		void RegisterCoreNatives();
 
@@ -230,7 +238,11 @@ namespace CEScript
 		FLoader Loader;
 		TMap<FName, TUniquePtr<FScriptClass>> Classes;
 		TSet<FName> Missing;
-		TMap<FName, TMap<FName, FNativeFunction>> Natives;
+		TMap<FName, TMap<FName, TSharedPtr<FNativeFunction>>> Natives;
+		uint32 NativeGeneration = 1;
+		TMap<FName, int32> MissingNatives;
+		/** Errors logged so far, by hash of their text and place. */
+		TMap<uint32, int32> ErrorCounts;
 		TArray<TUniquePtr<FStack>> Stacks;
 		uint64 NextStackId = 1;
 		double Now = 0.0;

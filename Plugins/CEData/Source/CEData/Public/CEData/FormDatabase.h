@@ -69,6 +69,12 @@ public:
 		return Found ? *Found : FFormKey();
 	}
 
+	/** The topic (DIAL) a dialogue response (INFO) belongs to (null if unknown). */
+	FFormKey GetInfoTopic(const FFormKey& Info) const
+	{
+		const FFormKey* Found = InfoTopic.Find(Info);
+		return Found ? *Found : FFormKey();
+	}
 	/** Finds a cell by editor ID (case-insensitive). Reads cell records on first use. */
 	FFormKey FindCellByEditorId(const FString& EditorId) const;
 
@@ -115,6 +121,7 @@ private:
 	TMap<FFormKey, FLocation> Locations;
 	TMap<FFormKey, FFormKey> ReferenceCell;
 	TMap<FFormKey, FFormKey> NavmeshCell;
+	TMap<FFormKey, FFormKey> InfoTopic;
 	TMap<FFormKey, TArray<FFormKey>> CellReferences;
 	TMap<FFormKey, TArray<FFormKey>> CellNavmeshes;
 	TArray<FFormKey> Cells;

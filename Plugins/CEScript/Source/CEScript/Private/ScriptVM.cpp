@@ -188,12 +188,31 @@ namespace CEScript
 			const int32 Line = P.Lines.IsValidIndex(Fr.PC) ? P.Lines[Fr.PC] : -1;
 			Where += FString::Printf(TEXT("\n\t[%s].%s.%s() - line %d"), *Fr.F->Class->Name.ToString(), *Fr.F->State.ToString(), *P.Name.ToString(), Line);
 		}
-		Log(FString::Printf(TEXT("error: %s%s"), *Message, *Where));
+		// The same error at the same place (a script retrying in a loop) is logged a few times, then counted.
+		FString Text = FString::Printf(TEXT("error: %s%s"), *Message, *Where);
+		int32& Seen = ErrorCounts.FindOrAdd(GetTypeHash(Text));
+		++Seen;
+		if (Seen <= 3) Log(Text);
+		else if (FMath::IsPowerOfTwo(Seen)) Log(FString::Printf(TEXT("(repeated %d times) %s"), Seen, *Text));
 	}
 
 	void FScriptVM::RegisterNative(FName Class, FName Function, FNativeFunction Native)
 	{
-		Natives.FindOrAdd(Class).Add(Function, MoveTemp(Native));
+		Natives.FindOrAdd(Class).Add(Function, MakeShared<FNativeFunction>(MoveTemp(Native)));
+		++NativeGeneration;
+	}
+
+	bool FScriptVM::HasNative(FName Class, FName Function) const
+	{
+		const TMap<FName, TSharedPtr<FNativeFunction>>* ByClass = Natives.Find(Class);
+		return ByClass && ByClass->Contains(Function);
+	}
+
+	int32 FScriptVM::NumNatives() const
+	{
+		int32 N = 0;
+		for (const TPair<FName, TMap<FName, TSharedPtr<FNativeFunction>>>& C : Natives) N += C.Value.Num();
+		return N;
 	}
 
 	const FScriptClass* FScriptVM::GetClass(FName Name)
@@ -505,8 +524,9 @@ namespace CEScript
 			FNativeCall Call(*this);
 			Call.Self = Self;
 			Call.Args = Args;
-			const FNativeFunction* Native = Natives.Contains(F->Class->Name) ? Natives[F->Class->Name].Find(Function) : nullptr;
-			if (Native) (*Native)(Call);
+			const TMap<FName, TSharedPtr<FNativeFunction>>* ByClass = Natives.Find(F->Class->Name);
+			const TSharedPtr<FNativeFunction>* Native = ByClass ? ByClass->Find(Function) : nullptr;
+			if (Native) (**Native)(Call);
 			if (OnDone) OnDone(Call.Result);
 			return 0;
 		}
@@ -657,11 +677,21 @@ namespace CEScript
 		}
 		// Natives: arguments in their declared types.
 		for (int32 i = 0; i < Args.Num() && i < F->Pex->Params.Num(); ++i) Args[i] = CastValue(Args[i], F->Pex->Params[i].Type);
-		const FNativeFunction* Native = nullptr;
-		if (TMap<FName, FNativeFunction>* ByClass = Natives.Find(F->Class->Name)) Native = ByClass->Find(F->Pex->Name);
+		if (F->NativeGeneration != NativeGeneration)
+		{
+			F->NativeGeneration = NativeGeneration;
+			F->Native.Reset();
+			if (TMap<FName, TSharedPtr<FNativeFunction>>* ByClass = Natives.Find(F->Class->Name))
+			{
+				if (TSharedPtr<FNativeFunction>* Found = ByClass->Find(F->Pex->Name)) F->Native = *Found;
+			}
+		}
+		const FNativeFunction* Native = F->Native.Get();
 		if (!Native)
 		{
-			Error(S, FString::Printf(TEXT("native %s.%s isn't implemented"), *F->Class->Name.ToString(), *F->Pex->Name.ToString()));
+			// The type's default, as the game gives for a native it can't run; logged once per native.
+			int32& Count = MissingNatives.FindOrAdd(FName(*FString::Printf(TEXT("%s.%s"), *F->Class->Name.ToString(), *F->Pex->Name.ToString())));
+			if (Count++ == 0) Error(S, FString::Printf(TEXT("native %s.%s isn't implemented (returns its default; logged once)"), *F->Class->Name.ToString(), *F->Pex->Name.ToString()));
 			Write(Caller, *Dest, Default(F->Pex->ReturnType, FPexValue(), *F->Class->File));
 			return true;
 		}
