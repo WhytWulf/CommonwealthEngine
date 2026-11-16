@@ -401,6 +401,7 @@ void ACEExteriorActor::UpdateCells(const FIntPoint& Center, int32 MaxStarts)
 		{
 			if (Far(It->Key))
 			{
+				bUnloadedSinceTrim = true;
 				if (It->Value)
 				{
 					It->Value->Destroy();
@@ -411,6 +412,16 @@ void ACEExteriorActor::UpdateCells(const FIntPoint& Center, int32 MaxStarts)
 				}
 				It.RemoveCurrent();
 			}
+		}
+	}
+	// What the unloaded cells alone used can go (once nothing is loading: a cell being built holds what it asked for
+	// only by name until its components exist).
+	if (bUnloadedSinceTrim && Loading.IsEmpty())
+	{
+		if (UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache())
+		{
+			Cache->Trim(GetWorld());
+			bUnloadedSinceTrim = false;
 		}
 	}
 	// Start missing cells, nearest first.
@@ -515,6 +526,7 @@ void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
 			Pair.Value->Destroy();
 		}
 	}
+	bUnloadedSinceTrim |= Cells.Num() > 0;
 	Cells.Reset();
 	for (const TPair<FIntPoint, TObjectPtr<ACECellActor>>& Pair : Loading)
 	{

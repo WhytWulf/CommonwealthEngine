@@ -398,4 +398,20 @@ private:
 	TMap<FFormKey, TPair<FString, FString>> LandTextures;
 	const TPair<FString, FString>& ResolveLandTexture(const FFormKey& LandTexture);
 	TSet<FString> FailedTextures;
+
+public:
+	/**
+	 * Lets go of meshes, materials and textures nothing in World draws any more (and that haven't been asked for in
+	 * ce.Cache.Grace seconds, so a cell still being built keeps what was loaded for it); garbage collection frees them,
+	 * and they load again if wanted. Without it everything ever seen stays in video memory. Game thread.
+	 */
+	void Trim(UWorld* World, bool bForce = false);
+	/** Trees and plants (meshes that sway in the wind): not roofs, for where rain and snow reach. */
+	bool IsWindMesh(const UStaticMesh* Mesh) const { return WindMeshes.Contains(Mesh); }
+private:
+	TSet<TObjectKey<UStaticMesh>> WindMeshes;
+	/** When each cached object was last handed out (seconds, platform time). */
+	mutable TMap<TObjectKey<UObject>, double> LastUse;
+	void Touch(const UObject* Object) const { if (Object) LastUse.Add(Object, FPlatformTime::Seconds()); }
+	double LastTrim = 0.0;
 };

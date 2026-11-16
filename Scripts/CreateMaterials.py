@@ -562,7 +562,9 @@ def make(name, blend, two_sided, lod=False, wind=False):
     link(lut, 'RGB', base, 'L')
     rough = expr(m, unreal.MaterialExpressionOneMinus, -300, 350)
     link(spec, 'G', rough, '')
-    add_surface_weather(m, base, rough, normal, foliage=wind, spec=(spec, 'R'))
+    # Alpha-tested cards (leaves, brush, LOD trees) take snow in clumps like foliage: as flat cards they'd otherwise
+    # read as walls into the wind and go solid white.
+    add_surface_weather(m, base, rough, normal, foliage=wind or base_blend == unreal.BlendMode.BLEND_MASKED, spec=(spec, 'R'))
 
     # Emissive (light fixtures, screens, signs) = glow map * Emissive colour (colour times multiplier; black = none),
     # relative to the current exposure like effect surfaces, so a lamp looks as bright as in the game at any exposure.

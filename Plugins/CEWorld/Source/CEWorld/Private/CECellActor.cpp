@@ -707,6 +707,9 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 				// Not a static: nothing would keep the mesh from garbage collection between uses (crashed on re-entering the exterior).
 				UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 				Component->SetStaticMesh(DebugMeshes == 2 && Cube ? Cube : Mesh);
+				// Rain and snow get through trees and plants (the sky capture, top down, would take canopies for roofs and
+				// leave bare, blocky patches under every tree).
+				Component->bHiddenInSceneCapture = Cache->IsWindMesh(Mesh);
 				if (DebugMeshes != 0)
 				{
 					for (int32 Slot = 0; Slot < Component->GetNumMaterials(); ++Slot)

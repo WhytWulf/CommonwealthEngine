@@ -252,4 +252,6 @@ private:
 	TObjectPtr<UExponentialHeightFogComponent> Fog;
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UPostProcessComponent> PostProcess;
+	/** Cells were unloaded since the asset cache was last trimmed. */
+	bool bUnloadedSinceTrim = false;
 };

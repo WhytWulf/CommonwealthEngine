@@ -15,6 +15,7 @@
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CEAssetCache.h"
 #include "EngineUtils.h"
 #include "Engine/Light.h"
 #include "Engine/SkyLight.h"
@@ -829,6 +830,11 @@ void ACEGameMode::Tick(float DeltaSeconds)
 	TickActors();
 	TickScreenshot();
 	TickScript();
+	// Let go of what's no longer drawn (it throttles itself), when not mid-journey.
+	if (!PendingTravel && !PendingArrival && (CellActor || Exterior))
+	{
+		if (UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache()) Cache->Trim(GetWorld());
+	}
 	if (!Server)
 	{
 		return;

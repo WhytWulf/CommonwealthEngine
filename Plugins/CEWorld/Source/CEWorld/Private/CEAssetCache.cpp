@@ -24,6 +24,11 @@
 #include "TextureResource.h"
 #include "HAL/IConsoleManager.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "Components/PrimitiveComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/SkinnedMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "UObject/UObjectIterator.h"
 
 namespace
 {
@@ -424,6 +429,7 @@ void UCEAssetCache::Initialize(TSharedRef<const FCEGameData> InGameData)
 UStaticMesh* UCEAssetCache::FindMesh(const FString& MeshPath) const
 {
 	const TObjectPtr<UStaticMesh>* Found = Meshes.Find(MeshPath);
+	if (Found) Touch(Found->Get());
 	return Found ? Found->Get() : nullptr;
 }
 
@@ -436,6 +442,7 @@ const FCEAnimatedModel* UCEAssetCache::FindAnimated(const FString& MeshPath) con
 UTexture2D* UCEAssetCache::FindTexture(const FString& Path) const
 {
 	const TObjectPtr<UTexture2D>* Found = Textures.Find(Path);
+	if (Found) Touch(Found->Get());
 	return Found ? Found->Get() : nullptr;
 }
 
@@ -1031,11 +1038,15 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		{
 			continue;
 		}
-		UTexture2D* Texture = T.Image.Mips.Num() > 0 ? CreateTexture(this, T.Image, T.Role, MaxTextureSize, Stats.TextureBytes) : nullptr;
+		static IConsoleVariable* MaxSizeVar = IConsoleManager::Get().RegisterConsoleVariable(TEXT("ce.Texture.MaxSize"), MaxTextureSize,
+			TEXT("Largest texture side kept (smaller mips are used above it); lower it on cards with little video memory. Applies to textures loaded from then on."));
+		const int32 MaxSize = FMath::Clamp(MaxSizeVar ? MaxSizeVar->GetInt() : MaxTextureSize, 256, 8192);
+		UTexture2D* Texture = T.Image.Mips.Num() > 0 ? CreateTexture(this, T.Image, T.Role, MaxSize, Stats.TextureBytes) : nullptr;
 		T.Image = FDdsImage(); // free the file bytes
 		if (Texture)
 		{
 			Textures.Add(T.Path, Texture);
+			Touch(Texture);
 			++Stats.Textures;
 		}
 		else
@@ -1068,6 +1079,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		const FString Key = Surface.Key();
 		if (const TObjectPtr<UMaterialInstanceDynamic>* Found = Materials.Find(Key))
 		{
+			Touch(Found->Get());
 			return *Found;
 		}
 		// Blended decals draw blended (soft edges) even when they also alpha-test.
@@ -1123,6 +1135,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 				(Debug & 8) ? 2.f : (Debug & 4) ? 1.f : 0.f));
 		}
 		Materials.Add(Key, Mid);
+		Touch(Mid);
 		if (Surface.bFaceGen || Surface.bSkinTint || Surface.bHairTint)
 		{
 			SkinFlags.Add(Mid, uint8((Surface.bFaceGen ? 1 : 0) | (Surface.bSkinTint ? 2 : 0) | (Surface.bHairTint ? 4 : 0)));
@@ -1410,6 +1423,8 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		if (Static)
 		{
 			Meshes.Add(M.Path, Static);
+			Touch(Static);
+			if (M.bWindMesh) WindMeshes.Add(Static);
 		}
 		++Stats.MeshesBuilt;
 		}
@@ -2009,4 +2024,129 @@ bool UCEAssetCache::HasCollision(const UStaticMesh* Mesh)
 {
 	const UBodySetup* Body = Mesh ? Mesh->GetBodySetup() : nullptr;
 	return Body && Body->CollisionTraceFlag == CTF_UseComplexAsSimple;
+}
+
+namespace
+{
+	TAutoConsoleVariable<float> CVarCacheGrace(TEXT("ce.Cache.Grace"), 90.f,
+		TEXT("Cached meshes, materials and textures unused this long (seconds) and drawn by nothing are let go when cells unload."));
+	TAutoConsoleVariable<float> CVarCacheTrimInterval(TEXT("ce.Cache.TrimInterval"), 15.f,
+		TEXT("Least time between cache trims (seconds); 0 never trims."));
+}
+
+void UCEAssetCache::Trim(UWorld* World, bool bForce)
+{
+	const double Now = FPlatformTime::Seconds();
+	const float Interval = CVarCacheTrimInterval.GetValueOnGameThread();
+	if (!World || (!bForce && (Interval <= 0.f || Now - LastTrim < Interval))) return;
+	LastTrim = Now;
+	const double Start = Now;
+
+	// What's drawn now, and what the cache holds on to for other reasons.
+	TSet<const UObject*> InUse;
+	TArray<UMaterialInterface*> Used;
+	auto AddMaterial = [&](const UMaterialInterface* Material) { if (Material) InUse.Add(Material); };
+	for (TObjectIterator<UPrimitiveComponent> It; It; ++It)
+	{
+		UPrimitiveComponent* Component = *It;
+		if (!IsValid(Component) || Component->GetWorld() != World) continue;
+		Used.Reset();
+		Component->GetUsedMaterials(Used, false);
+		for (const UMaterialInterface* M : Used) AddMaterial(M);
+		if (const UStaticMeshComponent* Static = Cast<UStaticMeshComponent>(Component))
+		{
+			if (const UStaticMesh* Mesh = Static->GetStaticMesh())
+			{
+				InUse.Add(Mesh);
+				for (const FStaticMaterial& M : Mesh->GetStaticMaterials()) AddMaterial(M.MaterialInterface);
+			}
+		}
+		else if (const USkinnedMeshComponent* Skinned = Cast<USkinnedMeshComponent>(Component))
+		{
+			if (const USkinnedAsset* Asset = Skinned->GetSkinnedAsset()) InUse.Add(Asset);
+		}
+	}
+	for (const UStaticMesh* Mesh : PartMeshes)
+	{
+		if (!Mesh) continue;
+		InUse.Add(Mesh);
+		for (const FStaticMaterial& M : Mesh->GetStaticMaterials()) AddMaterial(M.MaterialInterface);
+	}
+	for (const UMaterialInterface* M : SkinnedMaterials) AddMaterial(M);
+	for (const UMaterialInterface* M : ActorMaterials) AddMaterial(M);
+	for (const UMaterialInterface* M : BaseMaterials) AddMaterial(M);
+	for (const TPair<FString, TObjectPtr<UMaterialInterface>>& P : WaterMaterials) AddMaterial(P.Value);
+	for (const TPair<FString, TObjectPtr<UMaterialInterface>>& P : SplineMaterials) AddMaterial(P.Value);
+	for (const TPair<FString, TObjectPtr<UMaterialInterface>>& P : OverlayMaterials) AddMaterial(P.Value);
+	for (const TPair<FString, TObjectPtr<USkeletalMesh>>& P : SkeletalMeshes)
+	{
+		if (P.Value) for (const FSkeletalMaterial& M : P.Value->GetMaterials()) AddMaterial(M.MaterialInterface);
+	}
+	for (const TPair<FString, TObjectPtr<USkeletalMesh>>& P : MorphedMeshes)
+	{
+		if (P.Value) for (const FSkeletalMaterial& M : P.Value->GetMaterials()) AddMaterial(M.MaterialInterface);
+	}
+
+	const double Grace = FMath::Max(0.f, CVarCacheGrace.GetValueOnGameThread());
+	auto Stale = [&](const UObject* Object)
+	{
+		if (!Object) return true;
+		if (InUse.Contains(Object)) return false;
+		const double* Used = LastUse.Find(Object);
+		return !Used || Now - *Used > Grace;
+	};
+	int32 DroppedMeshes = 0, DroppedMaterials = 0, DroppedTextures = 0;
+	for (auto It = Meshes.CreateIterator(); It; ++It)
+	{
+		if (!Stale(It->Value)) continue;
+		It.RemoveCurrent();
+		++DroppedMeshes;
+	}
+	for (auto It = Materials.CreateIterator(); It; ++It)
+	{
+		if (!Stale(It->Value)) continue;
+		It.RemoveCurrent();
+		++DroppedMaterials;
+	}
+	// Textures any kept or drawn material still uses stay.
+	TSet<const UTexture*> Needed;
+	auto AddTextures = [&](const UObject* Object)
+	{
+		const UMaterialInstance* Instance = Cast<UMaterialInstance>(Object);
+		for (int32 Depth = 0; Instance && Depth < 8; ++Depth)
+		{
+			for (const FTextureParameterValue& P : Instance->TextureParameterValues) if (P.ParameterValue) Needed.Add(P.ParameterValue);
+			Instance = Cast<UMaterialInstance>(Instance->Parent);
+		}
+	};
+	for (const UObject* Object : InUse) AddTextures(Object);
+	for (const TPair<FString, TObjectPtr<UMaterialInstanceDynamic>>& P : Materials) AddTextures(P.Value);
+	int64 DroppedBytes = 0, KeptBytes = 0;
+	for (auto It = Textures.CreateIterator(); It; ++It)
+	{
+		UTexture2D* Texture = It->Value;
+		if (Texture && (Needed.Contains(Texture) || !Stale(Texture)))
+		{
+			KeptBytes += Texture->CalcTextureMemorySizeEnum(TMC_ResidentMips);
+			continue;
+		}
+		if (Texture) DroppedBytes += Texture->CalcTextureMemorySizeEnum(TMC_ResidentMips);
+		It.RemoveCurrent();
+		++DroppedTextures;
+	}
+	for (auto It = LastUse.CreateIterator(); It; ++It)
+	{
+		if (!It.Key().ResolveObjectPtr()) It.RemoveCurrent();
+	}
+	for (auto It = WindMeshes.CreateIterator(); It; ++It)
+	{
+		if (!It->ResolveObjectPtr()) It.RemoveCurrent();
+	}
+	if (DroppedMeshes + DroppedMaterials + DroppedTextures > 0)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Cache trim: let go of %d meshes, %d materials, %d textures (%.0f MB); %d textures kept (%.0f MB) in %.1f ms"),
+			DroppedMeshes, DroppedMaterials, DroppedTextures, DroppedBytes / 1048576.0, Textures.Num(), KeptBytes / 1048576.0,
+			(FPlatformTime::Seconds() - Start) * 1000.0);
+		if (GEngine && DroppedBytes > 64ll * 1024 * 1024) GEngine->ForceGarbageCollection(true);
+	}
 }
