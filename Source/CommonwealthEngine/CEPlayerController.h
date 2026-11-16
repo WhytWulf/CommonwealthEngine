@@ -143,6 +143,18 @@ public:
 	/** Wears (1) or takes off (0) a skin overlay, by name or key, spaces ignored (the first match). */
 	UFUNCTION(Exec)
 	void skinoverlay(const FString& Name, int32 bOn = 1);
+	/** A worn skin overlay's settings: tint colour and opacity (A 0: its own colours), offset, size, layer. */
+	UFUNCTION(Exec)
+	void tattooset(const FString& Name, float R, float G, float B, float A, float OffsetU = 0.f, float OffsetV = 0.f, float Size = 1.f, int32 Layer = 0);
+	/** Sets a body slider (LooksMenu body morph; "_" for spaces in its name, as "Boobs_Big"). 0 removes it; "*" all. */
+	UFUNCTION(Exec)
+	void bodymorph(const FString& Name, float Value);
+	/** Applies a LooksMenu preset by name (part of it will do; "_" for spaces). */
+	UFUNCTION(Exec)
+	void looksmenupreset(const FString& Name);
+	/** Swaps the player's head part of a kind (HDPT type: 2 eyes, 3 hair...) for Part ("Plugin.esp|id"), or "none". */
+	UFUNCTION(Exec)
+	void headpart(int32 Type, const FString& Part);
 	/** Takes off everything the player wears. */
 	UFUNCTION(Exec)
 	void unequipall();

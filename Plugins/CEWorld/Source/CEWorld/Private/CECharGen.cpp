@@ -2,6 +2,8 @@
 #include "CEWorld/CECharGen.h"
 #include "CEData/FaceBoneRegions.h"
 #include "CEData/LooksMenuOverlays.h"
+#include "CEData/LooksMenuBody.h"
+#include "CEData/LooksMenuPresets.h"
 #include "Misc/Paths.h"
 #include "CEWorld/CEGameData.h"
 #include "CEData/ActorRecords.h"
@@ -125,6 +127,18 @@ FCECharGenOptions CEWorld::CharGenOptions(const FCEGameData& Data, const FFormKe
 		if (O.bPlayable && O.Fits(bFemale)) Out.Overlays.Add({ O.Key(), O.Name });
 	}
 	Out.Overlays.Sort([](const FCECharGenOverlay& A, const FCECharGenOverlay& B) { return A.Name < B.Name; });
+	const TArray<FLooksPreset>& Looks = Data.GetLooksPresets();
+	for (int32 i = 0; i < Looks.Num(); ++i)
+	{
+		if (Looks[i].Gender == (bFemale ? 1 : 0)) Out.LooksPresets.Emplace(Looks[i].Name, i);
+	}
+	for (const FLooksSlider& S : Data.GetBodySliders())
+	{
+		if (!S.Fits(bFemale)) continue;
+		// At most a couple of hundred steps across the range.
+		Out.BodySliders.Add({ S.Morph, S.Name, S.Minimum, S.Maximum, FMath::Max(S.Interval, (S.Maximum - S.Minimum) / 200.f) });
+	}
+	Out.BodySliders.Sort([](const FCECharGenBodySlider& A, const FCECharGenBodySlider& B) { return A.Name < B.Name; });
 	// Sliders by their morphs ("EyesHoodThin" / "EyesHoodFat" -> "Eyes Hood Thin / Fat"); repeats get a number.
 	auto Words = [](const FString& In)
 	{
@@ -192,8 +206,9 @@ void CEWorld::SetTint(const FCECharGenTintOption& Option, FCEAppearance& Appeara
 
 void CEWorld::SetOverlay(FCEAppearance& Appearance, const FString& Key, bool bOn)
 {
-	Appearance.Overlays.Remove(Key);
-	if (bOn) Appearance.Overlays.Add(Key);
+	if (bOn && Appearance.FindOverlay(Key)) return;
+	Appearance.Overlays.RemoveAll([&](const FCEOverlay& O) { return O.Key == Key; });
+	if (bOn) Appearance.Overlays.Add({ Key });
 }
 
 uint8 CEWorld::HeadPartType(const FCEGameData& Data, const FFormKey& Part)
@@ -216,7 +231,8 @@ FCEAppearance CEWorld::ApplyPreset(const FCEGameData& Data, const FCEAppearance&
 	Out.Race = Current.Race;
 	Out.bFemale = Current.bFemale;
 	Out.Worn = Current.Worn;
-	Out.Overlays = Current.Overlays; // tattoos aren't part of a face
+	Out.Overlays = Current.Overlays; // tattoos and the body's shape aren't part of a face
+	Out.BodyMorphs = Current.BodyMorphs;
 	FRecordData Record;
 	FString Error;
 	if (Data.GetDatabase().Read(Preset, Record, Error))
@@ -224,6 +240,67 @@ FCEAppearance CEWorld::ApplyPreset(const FCEGameData& Data, const FCEAppearance&
 		// The preset's hair colour (HCLF).
 		uint32 Id = 0;
 		if (Record.Read(CEData::MakeTag("HCLF"), 0, Id) && Id) Out.HairColor = FCEFormRef(Record.ResolveFormId(Id));
+	}
+	return Out;
+}
+
+FCEAppearance CEWorld::ApplyLooksPreset(const FCEGameData& Data, const FCEAppearance& Current, const FLooksPreset& Preset)
+{
+	FCEAppearance Out = Current;
+	auto Exists = [&Data](const FFormKey& Form)
+	{
+		FRecordData Record;
+		FString Error;
+		return !Form.IsNull() && Data.GetDatabase().Read(Form, Record, Error);
+	};
+	TArray<FCEFormRef> Parts;
+	for (const FFormKey& Part : Preset.HeadParts) if (Exists(Part)) Parts.Add(FCEFormRef(Part));
+	if (Parts.Num()) Out.HeadParts = MoveTemp(Parts);
+	if (Exists(Preset.HairColor)) Out.HairColor = FCEFormRef(Preset.HairColor);
+	Out.Morphs.Reset();
+	for (const TPair<uint32, float>& M : Preset.Morphs) Out.SetMorph(M.Key, M.Value);
+	Out.FaceRegions.Reset();
+	for (const TPair<uint32, TArray<float>>& R : Preset.Regions)
+	{
+		FCEFaceRegion Region;
+		Region.Id = R.Key;
+		Region.Position = FVector3f(R.Value[0], R.Value[1], R.Value[2]);
+		Region.Rotation = FVector3f(R.Value[3], R.Value[4], R.Value[5]);
+		Region.Scale = R.Value[6];
+		Out.SetFaceRegion(Region);
+	}
+	Out.Tints.Reset();
+	for (const FLooksPresetTint& T : Preset.Tints)
+	{
+		FCETint Tint;
+		Tint.Index = T.Index;
+		Tint.Value = FMath::Clamp(T.Percent / 100.f, 0.f, 1.f);
+		// The template colour where the race has it, else the colour the preset saved.
+		Tint.Template = T.Type == 1 ? int16(T.ColorId) : int16(-1);
+		Tint.Color = T.Type == 1 ? T.Color : FColor::White;
+		Out.SetTint(Tint);
+	}
+	if (Preset.bHasWeight) Out.Weights = Preset.Weight;
+	if (Preset.bHasBodyMorphs)
+	{
+		Out.BodyMorphs.Reset();
+		for (const TPair<FString, float>& M : Preset.BodyMorphs) Out.SetBodyMorph(M.Key, M.Value);
+	}
+	if (Preset.bHasOverlays)
+	{
+		Out.Overlays.Reset();
+		for (const FLooksPresetOverlay& O : Preset.Overlays)
+		{
+			const FLooksOverlay* Found = Data.GetLooksOverlays().FindByPredicate([&](const FLooksOverlay& L) { return L.Id == O.Template && L.Fits(Current.bFemale); });
+			if (!Found) continue;
+			FCEOverlay Overlay;
+			Overlay.Key = Found->Key();
+			Overlay.Priority = O.Priority;
+			Overlay.Tint = O.Tint;
+			Overlay.Offset = O.Offset;
+			Overlay.Scale = O.Scale;
+			Out.Overlays.Add(MoveTemp(Overlay));
+		}
 	}
 	return Out;
 }

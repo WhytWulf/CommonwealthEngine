@@ -223,6 +223,14 @@ namespace
 					ReadCollisionLayers(Block);
 					ReadPhysics(Block);
 				}
+				if (Block.Type == TEXT("NiStringExtraData"))
+				{
+					// Name, then the string. "BODYTRI" names the body morph file (BodySlide's, data path under Meshes).
+					FNifReader E(Bytes, Block.Offset, Block.Offset + Block.Size);
+					const FString Name = GetString(E.Get<int32>());
+					const FString Value = GetString(E.Get<int32>());
+					if (E.Ok() && Name == TEXT("BODYTRI") && !Value.IsEmpty()) Out.BodyTri = Value;
+				}
 			}
 			ReadTransformSequences();
 			Visited.SetNumZeroed(Blocks.Num());
@@ -1219,6 +1227,19 @@ namespace
 						}
 						Shape.Positions[i] = SP / Total;
 						Shape.Normals[i] = SN.GetSafeNormal(UE_SMALL_NUMBER, FVector3f(0, 0, 1));
+						bSkinned = true;
+					}
+					else if (!bSplit && !Shape.Skin.Num())
+					{
+						// No weight at all (a few in hair made for cloth simulation): its coordinates are still in skin
+						// space, so it goes with the first bone rather than staying at the mesh's origin.
+						Shape.Positions[i] = SkinBones[0].Apply(P);
+						Shape.Normals[i] = SkinBones[0].Rotate(N).GetSafeNormal(UE_SMALL_NUMBER, FVector3f(0, 0, 1));
+						if (Shape.BoneWeights.Num())
+						{
+							Shape.BoneWeights[i].Bones[0] = 0;
+							Shape.BoneWeights[i].Weights[0] = 1.f;
+						}
 						bSkinned = true;
 					}
 				}

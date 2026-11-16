@@ -54,4 +54,38 @@ bool FCETriFileTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEBodyTriFileTest, "CommonwealthEngine.Data.BodyTriFile",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FCEBodyTriFileTest::RunTest(const FString&)
+{
+	TArray<uint8> B;
+	auto Raw = [&B](const void* P, int32 N) { B.Append(static_cast<const uint8*>(P), N); };
+	auto U16 = [&](uint16 V) { Raw(&V, 2); };
+	auto Str = [&](const char* S) { const uint8 N = uint8(FCStringAnsi::Strlen(S)); Raw(&N, 1); Raw(S, N); };
+	Raw("PIRT", 4);
+	U16(1);
+	Str("Body");
+	U16(1);
+	Str("Boobs Big");
+	const float Scale = 0.5f;
+	Raw(&Scale, 4);
+	U16(2);
+	for (const int16 C : { int16(7), int16(2), int16(0), int16(-4), int16(9), int16(0), int16(0), int16(6) }) Raw(&C, 2);
+	U16(0); // no UV morphs
+	FBodyTriMorphs Tri;
+	FString Error;
+	if (!TestTrue(Error, CEData::ReadBodyTri(TArrayView64<const uint8>(B.GetData(), B.Num()), Tri, Error))) return false;
+	const FBodyTriMorph* Morph = Tri.Shapes.Contains(TEXT("body")) ? Tri.Shapes[TEXT("body")].Find(TEXT("boobs big")) : nullptr;
+	if (TestNotNull(TEXT("shape and morph, any case"), Morph))
+	{
+		TestEqual(TEXT("vertices"), Morph->Vertices, TArray<int32>({ 7, 9 }));
+		TestEqual(TEXT("first"), Morph->Offsets[0], FVector3f(1.f, 0.f, -2.f));
+		TestEqual(TEXT("second"), Morph->Offsets[1], FVector3f(0.f, 0.f, 3.f));
+	}
+	B.SetNum(B.Num() - 5);
+	TestFalse(TEXT("truncated"), CEData::ReadBodyTri(TArrayView64<const uint8>(B.GetData(), B.Num()), Tri, Error));
+	return true;
+}
+
 #endif

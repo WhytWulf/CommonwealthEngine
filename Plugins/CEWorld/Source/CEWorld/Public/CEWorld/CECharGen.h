@@ -14,6 +14,8 @@ struct CEWORLD_API FCECharGenOption
 	FString Name;
 };
 
+struct FLooksPreset;
+
 /** A face feature group ("Nose", "Eyes"...): its presets, each a morph key (FCEAppearance::Morphs) and a name. */
 struct CEWORLD_API FCECharGenFaceGroup
 {
@@ -70,6 +72,16 @@ struct CEWORLD_API FCECharGenOverlay
 	FString Name;
 };
 
+/** A body slider on offer (FLooksSlider): the morph it sets, its name, range and step. */
+struct CEWORLD_API FCECharGenBodySlider
+{
+	FString Morph;
+	FString Name;
+	float Minimum = 0.f;
+	float Maximum = 1.f;
+	float Step = 0.01f;
+};
+
 /**
  * What character creation offers, read from the load order (so races, presets, hairstyles and the like that mods add
  * are offered alongside the game's): playable races; for the chosen race and sex its presets, the playable head parts
@@ -91,6 +103,10 @@ struct CEWORLD_API FCECharGenOptions
 	TArray<FCECharGenTintGroup> TintGroups;
 	/** Playable skin overlays for the sex from the loaded overlay mods, by name. */
 	TArray<FCECharGenOverlay> Overlays;
+	/** LooksMenu presets for the sex: their names, and their index in FCEGameData::GetLooksPresets. */
+	TArray<TPair<FString, int32>> LooksPresets;
+	/** Body sliders for the sex (LooksMenu sliders.json), by name. */
+	TArray<FCECharGenBodySlider> BodySliders;
 };
 
 namespace CEWorld
@@ -98,6 +114,11 @@ namespace CEWorld
 	CEWORLD_API FCECharGenOptions CharGenOptions(const FCEGameData& Data, const FFormKey& Race, bool bFemale);
 	/** An appearance from a race's preset face (its head parts, body shape, hair colour), keeping what's worn. */
 	CEWORLD_API FCEAppearance ApplyPreset(const FCEGameData& Data, const FCEAppearance& Current, const FFormKey& Preset);
+	/**
+	 * A LooksMenu preset applied to an appearance (its race and sex kept): head parts, hair colour, face shape and
+	 * sculpt, tints, body shape and sliders, overlays. Forms and overlays from mods this machine lacks are skipped.
+	 */
+	CEWORLD_API FCEAppearance ApplyLooksPreset(const FCEGameData& Data, const FCEAppearance& Current, const FLooksPreset& Preset);
 	/** Swaps in a head part: replaces the current part of its kind (or adds it); a null Part removes that kind. */
 	CEWORLD_API void SetHeadPart(const FCEGameData& Data, FCEAppearance& Appearance, uint8 Type, const FFormKey& Part);
 	/** Picks a face group's preset (INDEX_NONE: none), clearing the group's others. */

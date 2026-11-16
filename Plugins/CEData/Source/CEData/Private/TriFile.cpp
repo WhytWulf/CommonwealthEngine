@@ -59,3 +59,60 @@ bool CEData::ReadTri(TConstArrayView64<uint8> Bytes, FTriMorphs& Out, FString& O
 	(void)StatMorphs; // stat morphs (vertex subsets) aren't used by the chargen files
 	return true;
 }
+
+bool CEData::ReadBodyTri(TConstArrayView64<uint8> Bytes, FBodyTriMorphs& Out, FString& OutError)
+{
+	Out = FBodyTriMorphs();
+	if (Bytes.Num() < 6 || FMemory::Memcmp(Bytes.GetData(), "PIRT", 4) != 0)
+	{
+		OutError = TEXT("not a PIRT file");
+		return false;
+	}
+	int64 At = 4;
+	bool bOk = true;
+	auto U8 = [&]() -> uint8 { if (At + 1 > Bytes.Num()) { bOk = false; return 0; } return Bytes[At++]; };
+	auto U16 = [&]() -> uint16 { if (At + 2 > Bytes.Num()) { bOk = false; return 0; } uint16 V; FMemory::Memcpy(&V, Bytes.GetData() + At, 2); At += 2; return V; };
+	auto Name = [&]() -> FString
+	{
+		const uint8 N = U8();
+		if (!bOk || At + N > Bytes.Num()) { bOk = false; return FString(); }
+		FString V(N, reinterpret_cast<const ANSICHAR*>(Bytes.GetData() + At));
+		At += N;
+		return V;
+	};
+	const uint16 NumShapes = U16();
+	for (uint16 sh = 0; sh < NumShapes && bOk; ++sh)
+	{
+		TMap<FString, FBodyTriMorph>& Shape = Out.Shapes.FindOrAdd(Name());
+		const uint16 NumMorphs = U16();
+		for (uint16 m = 0; m < NumMorphs && bOk; ++m)
+		{
+			const FString Morph = Name();
+			float Scale = 0.f;
+			if (At + 4 > Bytes.Num()) { bOk = false; break; }
+			FMemory::Memcpy(&Scale, Bytes.GetData() + At, 4);
+			At += 4;
+			const uint16 Count = U16();
+			if (!bOk || At + int64(Count) * 8 > Bytes.Num()) { bOk = false; break; }
+			FBodyTriMorph& Out1 = Shape.FindOrAdd(Morph);
+			Out1.Vertices.SetNum(Count);
+			Out1.Offsets.SetNum(Count);
+			for (int32 v = 0; v < Count; ++v)
+			{
+				uint16 Index;
+				int16 D[3];
+				FMemory::Memcpy(&Index, Bytes.GetData() + At, 2);
+				FMemory::Memcpy(D, Bytes.GetData() + At + 2, 6);
+				At += 8;
+				Out1.Vertices[v] = Index;
+				Out1.Offsets[v] = FVector3f(D[0], D[1], D[2]) * Scale;
+			}
+		}
+	}
+	if (!bOk)
+	{
+		OutError = FString::Printf(TEXT("runs past the end at %lld"), At);
+		return false;
+	}
+	return true;
+}

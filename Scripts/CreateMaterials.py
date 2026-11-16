@@ -367,6 +367,55 @@ def make_tint_layer():
     save(m)
 
 
+# Skin overlays (tattoos and the like, LooksMenu's): their texture over the skin, lit like it. UVTransform moves (xy) and
+# scales (zw) the texture; outside 0-1 there's nothing (a moved tattoo doesn't repeat). Tint multiplies the colour and,
+# in A, the opacity.
+OVERLAY_UV = "return UV * Xf.zw + Xf.xy;"
+OVERLAY_COLOR = "return D.rgb * Tint.rgb;"
+OVERLAY_OPACITY = """float inside = all(UV >= 0) && all(UV <= 1) ? 1 : 0;
+return D.a * Tint.a * inside;"""
+
+
+def make_overlay():
+    m = fresh('M_CE_Overlay', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_TRANSLUCENT)
+    m.set_editor_property('used_with_skeletal_mesh', True)
+    m.set_editor_property('used_with_static_lighting', False)
+    m.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
+    uv = custom(m, -900, 0, OVERLAY_UV, ['UV', 'Xf'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+    link(expr(m, unreal.MaterialExpressionTextureCoordinate, -1100, 0), '', uv, 'UV')
+    link(expr(m, unreal.MaterialExpressionVectorParameter, -1100, 150, parameter_name='UVTransform',
+              default_value=unreal.LinearColor(0, 0, 1, 1)), 'RGBA', uv, 'Xf')
+    diffuse = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, -300, parameter_name='Diffuse',
+                   texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+    normal = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, 0, parameter_name='Normal',
+                  texture=NORMAL, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+    link(uv, '', diffuse, 'UVs')
+    link(uv, '', normal, 'UVs')
+    tint = expr(m, unreal.MaterialExpressionVectorParameter, -600, 300, parameter_name='Tint',
+                default_value=unreal.LinearColor(1, 1, 1, 1))
+    color = custom(m, -300, -300, OVERLAY_COLOR, ['D', 'Tint'])
+    link(diffuse, 'RGBA', color, 'D')
+    link(tint, 'RGBA', color, 'Tint')
+    opacity = custom(m, -300, -100, OVERLAY_OPACITY, ['D', 'Tint', 'UV'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    link(diffuse, 'RGBA', opacity, 'D')
+    link(tint, 'RGBA', opacity, 'Tint')
+    link(uv, '', opacity, 'UV')
+    MEL.connect_material_property(color, '', unreal.MaterialProperty.MP_BASE_COLOR)
+    MEL.connect_material_property(opacity, '', unreal.MaterialProperty.MP_OPACITY)
+    MEL.connect_material_property(normal, 'RGB', unreal.MaterialProperty.MP_NORMAL)
+    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -300, 200, r=0.6), '', unreal.MaterialProperty.MP_ROUGHNESS)
+    # Lifted a little off the skin along the normal, so it doesn't fight it for depth.
+    decal = expr(m, unreal.MaterialExpressionScalarParameter, -600, 600, parameter_name='DecalOffset', default_value=0.03)
+    lift = expr(m, unreal.MaterialExpressionMultiply, -300, 650)
+    link(expr(m, unreal.MaterialExpressionVertexNormalWS, -600, 700), '', lift, 'A')
+    link(decal, '', lift, 'B')
+    MEL.connect_material_property(lift, '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 def make(name, blend, two_sided, lod=False, wind=False):
     m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
     base_blend = blend
@@ -1209,4 +1258,5 @@ make_water('M_CE_LodWater', lod=True)
 make_sky()
 make_precip()
 make_tint_layer()
+make_overlay()
 unreal.log('CreateMaterials: done')

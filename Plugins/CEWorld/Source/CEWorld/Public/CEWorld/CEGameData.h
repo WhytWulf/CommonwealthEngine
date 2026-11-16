@@ -51,6 +51,19 @@ public:
 	const TArray<struct FLooksOverlay>& GetLooksOverlays() const;
 	/** An overlay by FLooksOverlay::Key (null if there's none). */
 	const struct FLooksOverlay* FindLooksOverlay(const FString& Key) const;
+	/**
+	 * Every LooksMenu body slider whose plugin is loaded (F4SE/Plugins/F4EE/Sliders/<plugin>/sliders.json), names
+	 * translated, in load order; a morph offered twice keeps its first slider.
+	 */
+	const TArray<struct FLooksSlider>& GetBodySliders() const;
+	/** Every LooksMenu preset (F4SE/Plugins/F4EE/Presets/*.json), by name. */
+	const TArray<struct FLooksPreset>& GetLooksPresets() const;
+	/** BodyGen's templates and rules from loaded plugins' folders (F4SE/Plugins/F4EE/BodyGen/<plugin>/), in load order. */
+	const struct FBodyGen& GetBodyGen() const;
+	/** The interface translation files ("$key" to text), all merged as the game's interface sees them. */
+	const TMap<FString, FString>& GetTranslations() const;
+	/** "$key" text translated (as is if it isn't a key; without the '$' if no file has it). */
+	FString Translate(const FString& Text) const;
 	/** A string id in a localized plugin's string tables (empty if it has none). */
 	FString GetLocalizedString(FName Plugin, uint32 Id) const;
 	/** A form's display name (FULL), falling back to its editor id. */
@@ -64,6 +77,12 @@ private:
 	mutable TMap<FString, TSharedPtr<const TArray<struct FFaceRegion>>> FaceRegionFiles;
 	mutable FCriticalSection OverlaysLock;
 	mutable TSharedPtr<TArray<struct FLooksOverlay>> Overlays;
+	mutable TSharedPtr<TArray<struct FLooksSlider>> BodySliders;
+	mutable TSharedPtr<struct FBodyGen> BodyGen;
+	mutable TSharedPtr<TArray<struct FLooksPreset>> LooksPresets;
+	mutable TSharedPtr<TMap<FString, FString>> Translations;
+	/** The loaded plugin a LooksMenu folder is named for (its name as loaded), or None. */
+	FName LoadedPlugin(const FString& Folder) const;
 	mutable FCriticalSection IdleTreeLock;
 	mutable TSharedPtr<class FCEIdleTree> IdleTree;
 	FLoadOrder LoadOrder;

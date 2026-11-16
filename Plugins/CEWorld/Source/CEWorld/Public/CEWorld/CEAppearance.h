@@ -61,6 +61,46 @@ struct CEWORLD_API FCEFaceRegion
 	}
 };
 
+/** A body slider setting (LooksMenu body morph, by its name in the body's morph files: "Boobs Big", "Waist"...). */
+USTRUCT()
+struct CEWORLD_API FCEBodyMorph
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString Name;
+	UPROPERTY()
+	float Value = 0.f;
+
+	friend bool operator==(const FCEBodyMorph& A, const FCEBodyMorph& B) { return A.Name == B.Name && FMath::IsNearlyEqual(A.Value, B.Value); }
+};
+
+/**
+ * A skin overlay worn (a tattoo, LooksMenu format): which (FLooksOverlay::Key), drawn over overlays of lower priority,
+ * tinted by Tint (A = strength; 0 leaves its own colours), its texture moved by Offset and scaled by Scale.
+ */
+USTRUCT()
+struct CEWORLD_API FCEOverlay
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString Key;
+	UPROPERTY()
+	int32 Priority = 0;
+	UPROPERTY()
+	FLinearColor Tint = FLinearColor::Transparent;
+	UPROPERTY()
+	FVector2f Offset = FVector2f::ZeroVector;
+	UPROPERTY()
+	FVector2f Scale = FVector2f(1.f, 1.f);
+
+	friend bool operator==(const FCEOverlay& A, const FCEOverlay& B)
+	{
+		return A.Key == B.Key && A.Priority == B.Priority && A.Tint.Equals(B.Tint) && A.Offset.Equals(B.Offset) && A.Scale.Equals(B.Scale);
+	}
+};
+
 /**
  * A face tint layer setting (as NPC_ TETI + TEND): the race's tint option index, its strength (0-1), and its colour, a
  * template colour of the option (Template, its index) or an explicit one (Template -1).
@@ -122,9 +162,24 @@ struct CEWORLD_API FCEAppearance
 	/** Face tint layers that are set (skin tone, makeup, dirt, scars, freckles, face tattoos...), see FRaceTintOption. */
 	UPROPERTY()
 	TArray<FCETint> Tints;
-	/** Skin overlays (LooksMenu format: body tattoos and the like), by FLooksOverlay::Key, in the order they're drawn. */
+	/** Skin overlays (LooksMenu format: body tattoos and the like), in the order they were put on. */
 	UPROPERTY()
-	TArray<FString> Overlays;
+	TArray<FCEOverlay> Overlays;
+
+	const FCEOverlay* FindOverlay(const FString& Key) const { return Overlays.FindByPredicate([&](const FCEOverlay& O) { return O.Key == Key; }); }
+	FCEOverlay* FindOverlay(const FString& Key) { return Overlays.FindByPredicate([&](const FCEOverlay& O) { return O.Key == Key; }); }
+
+	/** Body sliders that are set (LooksMenu body morphs; BodyGen picks them for NPCs). */
+	UPROPERTY()
+	TArray<FCEBodyMorph> BodyMorphs;
+
+	float GetBodyMorph(const FString& Name) const { const FCEBodyMorph* M = BodyMorphs.FindByPredicate([&](const FCEBodyMorph& V) { return V.Name == Name; }); return M ? M->Value : 0.f; }
+	/** Sets a body slider (0 removes it). */
+	void SetBodyMorph(const FString& Name, float Value)
+	{
+		BodyMorphs.RemoveAll([&](const FCEBodyMorph& V) { return V.Name == Name; });
+		if (!FMath::IsNearlyZero(Value)) BodyMorphs.Add({ Name, Value });
+	}
 
 	/** A tint layer's setting (null if unset). */
 	const FCETint* FindTint(uint16 Index) const { return Tints.FindByPredicate([Index](const FCETint& T) { return T.Index == Index; }); }
@@ -163,7 +218,8 @@ struct CEWORLD_API FCEAppearance
 	friend bool operator==(const FCEAppearance& A, const FCEAppearance& B)
 	{
 		return A.Race == B.Race && A.bFemale == B.bFemale && A.HeadParts == B.HeadParts && A.Weights.Equals(B.Weights) && A.Worn == B.Worn
-			&& A.HairColor == B.HairColor && A.Morphs == B.Morphs && A.FaceRegions == B.FaceRegions && A.Tints == B.Tints && A.Overlays == B.Overlays;
+			&& A.HairColor == B.HairColor && A.Morphs == B.Morphs && A.FaceRegions == B.FaceRegions && A.Tints == B.Tints && A.Overlays == B.Overlays
+			&& A.BodyMorphs == B.BodyMorphs;
 	}
 };
 
@@ -180,11 +236,14 @@ struct CEWORLD_API FCETintLayer
 	uint8 Blend = 0;
 };
 
-/** A skin overlay to draw: its material (.bgem) and the biped slot (minus 30) whose skin it lies on. */
+/** A skin overlay to draw: its material (.bgem), the biped slot (minus 30) whose skin it lies on, and its settings. */
 struct CEWORLD_API FCEOverlayDraw
 {
 	FString Material;
 	int32 Slot = 3;
+	FLinearColor Tint = FLinearColor::Transparent;
+	FVector2f Offset = FVector2f::ZeroVector;
+	FVector2f Scale = FVector2f(1.f, 1.f);
 };
 
 /** What an appearance draws: a skeleton, the body models (naked skin), and the head models. Mesh data paths. */
@@ -198,7 +257,7 @@ struct CEWORLD_API FCEActorLook
 	TArray<FCETintLayer> FaceTint;
 	/** Skin tone for the rest of the skin (materials with the skin tint flag): sRGB colour, A = strength (0: none). */
 	FLinearColor SkinTone = FLinearColor::Transparent;
-	/** Skin overlays, in drawing order. */
+	/** Skin overlays, in drawing order (lowest priority first). */
 	TArray<FCEOverlayDraw> Overlays;
 	TArray<FString> Head;
 	/** Parallel to Head: takes the hair colour (hair, beards, brows and their extra parts). */
@@ -210,6 +269,8 @@ struct CEWORLD_API FCEActorLook
 	TArray<FString> HeadMorphFiles;
 	/** Face shape: morph names and weights, applied from each head part's morph file (the ones it has). */
 	TArray<TPair<FString, float>> FaceMorphs;
+	/** Body sliders: morph names and weights, applied to body and clothes models that have a body morph file. */
+	TArray<TPair<FString, float>> BodyMorphs;
 	/**
 	 * Face sculpt: per face bone, an offset on top of the animated pose (Unreal units: translation in cm, rotation,
 	 * scale added to 1). Needs the face-bones skeleton and head parts (the "_faceBones.nif" variants), which the look

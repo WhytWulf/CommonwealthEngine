@@ -221,6 +221,8 @@ struct CEDATA_API FNifMesh
 	static FNifTransform PartToMesh(TConstArrayView<FNifPart> Parts, int32 Part, const FNifSequence* Sequence, float Time);
 	/** Block types seen but not drawn (for diagnostics), with counts. */
 	TMap<FString, int32> SkippedBlocks;
+	/** The body morph file (BodySlide .tri, "BODYTRI" extra data) as written, relative to Meshes; empty if none. */
+	FString BodyTri;
 	int32 NumEffectShapes = 0;
 	/** Has a Havok collision object: only those meshes are solid in the game (grass and most plants aren't). */
 	bool bHasCollision = false;

@@ -1145,6 +1145,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			// An actor model or skeleton: nodes, and the mesh-space shapes with their bone weights.
 			TUniquePtr<FCEActorModel> Actor = MakeUnique<FCEActorModel>();
 			Actor->Nodes = M.Nif.Nodes;
+			if (!M.Nif.BodyTri.IsEmpty()) Actor->BodyTri = CEData::MeshDataPath(M.Nif.BodyTri);
 			if (M.Groups.Num() > 0)
 			{
 				const FPreparedGroup& G = M.Groups[0];
@@ -1406,14 +1407,21 @@ UMaterialInterface* UCEAssetCache::GetOverlayMaterial(const FString& MaterialPat
 		return nullptr;
 	}
 	// Lit like the skin under it (its normal map, usually the body's), blended by the texture's alpha, lifted a little
-	// off the skin so it doesn't fight it for depth.
-	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GetBaseMaterial(EVariant::Translucent), this);
+	// off the skin so it doesn't fight it for depth (M_CE_Overlay).
+	if (!OverlayBaseMaterial)
+	{
+		OverlayBaseMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Overlay.M_CE_Overlay"));
+		if (!OverlayBaseMaterial)
+		{
+			UE_LOG(LogCEWorld, Error, TEXT("Base material M_CE_Overlay missing - run Scripts\\CreateMaterials.ps1. Skin overlays not drawn."));
+			OverlayBaseMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
+		}
+	}
+	if (OverlayBaseMaterial == UMaterial::GetDefaultMaterial(MD_Surface)) return nullptr;
+	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(OverlayBaseMaterial, this);
 	Mid->SetTextureParameterValue(TEXT("Diffuse"), Base);
 	if (UTexture2D* Normal = FindTexture(File.NormalTexture)) Mid->SetTextureParameterValue(TEXT("Normal"), Normal);
 	Mid->SetVectorParameterValue(TEXT("UVTransform"), FLinearColor(File.UVOffset.X, File.UVOffset.Y, File.UVScale.X, File.UVScale.Y));
-	Mid->SetVectorParameterValue(TEXT("UVClamp"), FLinearColor(!File.bTileU, !File.bTileV, 0, 0));
-	Mid->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(0, 0, 0, 1));
-	Mid->SetScalarParameterValue(TEXT("DecalOffset"), 0.03f);
 	Slot = Mid;
 	return Mid;
 }

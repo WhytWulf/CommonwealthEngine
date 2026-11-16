@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "CEData/LooksMenuPresets.h"
+#include "CEData/LooksMenuOverlays.h"
 #include "CELoadingScreen.h"
 #include "CEFrontEnd.h"
 #include "HAL/IConsoleManager.h"
@@ -337,19 +339,94 @@ void ACEPlayerController::skinoverlay(const FString& Name, int32 bOn)
 	ACECharacter* Body = nullptr;
 	FCECharGenOptions Options;
 	if (!FaceOptions(this, Body, Options)) return;
-	const FCECharGenOverlay* Found = Options.Overlays.FindByPredicate([&](const FCECharGenOverlay& O)
+	// Any overlay that fits, not only the ones character creation offers (scripts and presets use the others).
+	UCEWorldSubsystem* World = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	FCEAppearance Look = Body->GetAppearance();
+	const FLooksOverlay* Found = Data->GetLooksOverlays().FindByPredicate([&](const FLooksOverlay& O)
 	{
-		return Squashed(O.Name).Equals(Squashed(Name), ESearchCase::IgnoreCase) || O.Key.Equals(Name, ESearchCase::IgnoreCase)
-			|| O.Key.EndsWith(TEXT("|") + Name, ESearchCase::IgnoreCase);
+		return O.Fits(Look.bFemale) && (Squashed(O.Name).Equals(Squashed(Name), ESearchCase::IgnoreCase) || O.Key().Equals(Name, ESearchCase::IgnoreCase)
+			|| O.Id.Equals(Name, ESearchCase::IgnoreCase));
 	});
 	if (!Found)
 	{
-		UE_LOG(LogCommonwealth, Warning, TEXT("skinoverlay: no overlay %s (%d on offer)"), *Name, Options.Overlays.Num());
+		UE_LOG(LogCommonwealth, Warning, TEXT("skinoverlay: no overlay %s"), *Name);
+		return;
+	}
+	CEWorld::SetOverlay(Look, Found->Key(), bOn != 0);
+	UE_LOG(LogCommonwealth, Log, TEXT("skinoverlay %s %s (%d slots: %s)"), *Found->Key(), bOn ? TEXT("on") : TEXT("off"), Found->Slots.Num(),
+		Found->Slots.Num() ? *FString::Printf(TEXT("%d %s"), Found->Slots[0].Slot, *Found->Slots[0].Material) : TEXT(""));
+	Body->ServerSetAppearance(Look);
+}
+
+void ACEPlayerController::tattooset(const FString& Name, float R, float G, float B, float A, float OffsetU, float OffsetV, float Size, int32 Layer)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (!Body) return;
+	FCEAppearance Look = Body->GetAppearance();
+	FCEOverlay* Found = Look.Overlays.FindByPredicate([&](const FCEOverlay& O) { return O.Key.EndsWith(TEXT("|") + Name, ESearchCase::IgnoreCase) || O.Key == Name; });
+	if (!Found)
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("tattooset: %s isn't worn"), *Name);
+		return;
+	}
+	Found->Tint = FLinearColor(R, G, B, A);
+	Found->Offset = FVector2f(OffsetU, OffsetV);
+	Found->Scale = FVector2f(Size, Size);
+	Found->Priority = Layer;
+	Body->ServerSetAppearance(Look);
+}
+
+void ACEPlayerController::bodymorph(const FString& Name, float Value)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (!Body) return;
+	FCEAppearance Look = Body->GetAppearance();
+	if (Name == TEXT("*")) Look.BodyMorphs.Reset();
+	else Look.SetBodyMorph(Name.Replace(TEXT("_"), TEXT(" ")), Value);
+	Body->ServerSetAppearance(Look);
+}
+
+void ACEPlayerController::looksmenupreset(const FString& Name)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	if (!Body || !Data) return;
+	const FString Wanted = Name.Replace(TEXT("_"), TEXT(" "));
+	const FLooksPreset* Found = Data->GetLooksPresets().FindByPredicate([&](const FLooksPreset& P) { return P.Name.Contains(Wanted); });
+	if (!Found)
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("looksmenupreset: none named like %s (%d presets)"), *Wanted, Data->GetLooksPresets().Num());
 		return;
 	}
 	FCEAppearance Look = Body->GetAppearance();
-	CEWorld::SetOverlay(Look, Found->Key, bOn != 0);
-	UE_LOG(LogCommonwealth, Log, TEXT("skinoverlay %s %s"), *Found->Key, bOn ? TEXT("on") : TEXT("off"));
+	if (Look.bFemale != (Found->Gender == 1)) UE_LOG(LogCommonwealth, Warning, TEXT("looksmenupreset: %s is for the other sex"), *Found->Name);
+	Look = CEWorld::ApplyLooksPreset(*Data, Look, *Found);
+	UE_LOG(LogCommonwealth, Log, TEXT("looksmenupreset %s: %d head parts, %d tints, %d body morphs, %d overlays"), *Found->Name, Look.HeadParts.Num(),
+		Look.Tints.Num(), Look.BodyMorphs.Num(), Look.Overlays.Num());
+	for (const FCEFormRef& Part : Look.HeadParts)
+	{
+		FRecordData Record;
+		const bool bRead = Data->GetDatabase().Read(Part.ToKey(), Record, Error);
+		UE_LOG(LogCommonwealth, Log, TEXT("  head part %s %s type %d"), *Part.ToKey().ToString(), bRead ? *Record.GetString(CEData::MakeTag("EDID")) : TEXT("?"),
+			CEWorld::HeadPartType(*Data, Part.ToKey()));
+	}
+	Body->ServerSetAppearance(Look);
+}
+
+void ACEPlayerController::headpart(int32 Type, const FString& Part)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	if (!Body || !Data) return;
+	FCEAppearance Look = Body->GetAppearance();
+	CEWorld::SetHeadPart(*Data, Look, uint8(Type), Part == TEXT("none") ? FFormKey() : CEData::ParseLooksForm(Part));
 	Body->ServerSetAppearance(Look);
 }
 
@@ -368,7 +445,11 @@ void ACEPlayerController::sexchange()
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
-	if (!Body || !Data) return;
+	if (!Body || !Data)
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("sexchange: %s"), Body ? TEXT("the game data isn't loaded yet") : TEXT("no body"));
+		return;
+	}
 	FCEAppearance Look = Body->GetAppearance();
 	Look.bFemale = !Look.bFemale;
 	const FCECharGenOptions Options = CEWorld::CharGenOptions(*Data, Look.Race.ToKey(), Look.bFemale);

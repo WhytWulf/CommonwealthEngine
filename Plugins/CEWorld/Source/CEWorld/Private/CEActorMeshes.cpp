@@ -42,14 +42,85 @@ namespace
 			Modifier.Add(FMeshBoneInfo(Name, Node.Name, Parent), ToUnreal(Node.Local));
 			Index.Add(Node.Name, Out.GetRawBoneNum() - 1);
 		}
+		// Bones the model adds with no ancestor the skeleton has (hair cloth bones, which the game's cloth simulation
+		// moves, sit straight under the file's root): they follow the skeleton bone they share the most vertex weight
+		// with (directly, or through other such bones), else the nearest one. Without that they'd hang off the root.
+		TMap<FString, FString> Adopted;
+		{
+			TMap<FString, TMap<FString, float>> Shared; // added bone -> other bone -> weight shared
+			for (const FCEActorSection& S : Model.Sections)
+			{
+				for (const FCEBoneWeights& W : S.Weights)
+				{
+					for (int32 a = 0; a < 4; ++a)
+					{
+						if (W.Weights[a] <= 0.f || !Model.Bones.IsValidIndex(W.Bones[a])) continue;
+						for (int32 b = 0; b < 4; ++b)
+						{
+							if (a == b || W.Weights[b] <= 0.f || !Model.Bones.IsValidIndex(W.Bones[b])) continue;
+							Shared.FindOrAdd(Model.Bones[W.Bones[a]]).FindOrAdd(Model.Bones[W.Bones[b]]) += W.Weights[a] * W.Weights[b];
+						}
+					}
+				}
+			}
+			auto IsFree = [&](const FNifNode& Node)
+			{
+				if (Index.Contains(Node.Name) || !Model.Bones.Contains(Node.Name)) return false;
+				int32 Up = Node.Parent;
+				while (Model.Nodes.IsValidIndex(Up) && !Index.Contains(Model.Nodes[Up].Name)) Up = Model.Nodes[Up].Parent;
+				return !Model.Nodes.IsValidIndex(Up);
+			};
+			TArray<const FNifNode*> Free;
+			for (const FNifNode& Node : Model.Nodes) if (IsFree(Node)) Free.Add(&Node);
+			// Settle the ones sharing weight with a skeleton bone first, then those sharing with settled ones.
+			for (int32 Pass = 0; Pass < 8 && Adopted.Num() < Free.Num(); ++Pass)
+			{
+				for (const FNifNode* Node : Free)
+				{
+					if (Adopted.Contains(Node->Name)) continue;
+					FString Best;
+					float BestWeight = 0.f;
+					if (const TMap<FString, float>* With = Shared.Find(Node->Name))
+					{
+						for (const TPair<FString, float>& P : *With)
+						{
+							const FString* Through = Adopted.Find(P.Key);
+							const FString Target = Index.Contains(P.Key) ? P.Key : Through ? *Through : FString();
+							if (!Target.IsEmpty() && P.Value > BestWeight) { Best = Target; BestWeight = P.Value; }
+						}
+					}
+					if (!Best.IsEmpty()) Adopted.Add(Node->Name, Best);
+				}
+			}
+			for (const FNifNode* Node : Free)
+			{
+				if (Adopted.Contains(Node->Name)) continue;
+				float BestDistance = TNumericLimits<float>::Max();
+				for (const FNifNode& Other : Model.Nodes)
+				{
+					if (!Index.Contains(Other.Name) || !Model.Bones.Contains(Other.Name)) continue;
+					const float Distance = FVector3f::DistSquared(Other.World.Translation, Node->World.Translation);
+					if (Distance < BestDistance) { BestDistance = Distance; Adopted.Add(Node->Name, Other.Name); }
+				}
+			}
+		}
+		auto WorldOf = [&](const FString& Name) -> const FNifNode*
+		{
+			return Model.Nodes.FindByPredicate([&](const FNifNode& N) { return N.Name == Name; });
+		};
 		for (const FNifNode& Node : Model.Nodes)
 		{
 			if (Index.Contains(Node.Name) || !Model.Bones.Contains(Node.Name)) continue;
 			// Nearest ancestor the skeleton has, and this node's transform relative to it (in the model's pose).
 			int32 Up = Node.Parent;
 			while (Model.Nodes.IsValidIndex(Up) && !Index.Contains(Model.Nodes[Up].Name)) Up = Model.Nodes[Up].Parent;
-			const int32 Parent = Model.Nodes.IsValidIndex(Up) ? Index[Model.Nodes[Up].Name] : 0;
-			const FTransform ParentWorld = Model.Nodes.IsValidIndex(Up) ? ToUnreal(Model.Nodes[Up].World) : FTransform::Identity;
+			const FNifNode* ParentNode = Model.Nodes.IsValidIndex(Up) ? &Model.Nodes[Up] : nullptr;
+			if (!ParentNode)
+			{
+				if (const FString* To = Adopted.Find(Node.Name)) ParentNode = WorldOf(*To);
+			}
+			const int32 Parent = ParentNode ? Index[ParentNode->Name] : 0;
+			const FTransform ParentWorld = ParentNode ? ToUnreal(ParentNode->World) : FTransform::Identity;
 			Modifier.Add(FMeshBoneInfo(FName(*Node.Name), Node.Name, Parent), ToUnreal(Node.World).GetRelativeTransform(ParentWorld));
 			Index.Add(Node.Name, Out.GetRawBoneNum() - 1);
 		}
@@ -93,14 +164,36 @@ TSharedPtr<const FTriMorphs> UCEAssetCache::GetTriMorphs(const FString& DataPath
 	return Slot;
 }
 
-USkeletalMesh* UCEAssetCache::GetMorphedSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath, const FString& MorphFile,
-	TConstArrayView<TPair<FString, float>> Morphs)
+TSharedPtr<const FBodyTriMorphs> UCEAssetCache::GetBodyTriMorphs(const FString& DataPath)
 {
 	check(IsInGameThread());
-	const TSharedPtr<const FTriMorphs> Tri = MorphFile.IsEmpty() || Morphs.Num() == 0 ? nullptr : GetTriMorphs(MorphFile);
+	if (const TSharedPtr<const FBodyTriMorphs>* Found = BodyTriFiles.Find(DataPath)) return *Found;
+	TSharedPtr<const FBodyTriMorphs>& Slot = BodyTriFiles.Add(DataPath);
+	TArray64<uint8> Bytes;
+	FString Error;
+	TSharedPtr<FBodyTriMorphs> Tri = MakeShared<FBodyTriMorphs>();
+	if (!GameData || !GameData->GetVfs().ReadFile(DataPath, Bytes, Error) || !CEData::ReadBodyTri(TConstArrayView64<uint8>(Bytes.GetData(), Bytes.Num()), *Tri, Error))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Body morphs %s: %s"), *DataPath, *Error);
+		return nullptr;
+	}
+	Slot = Tri;
+	return Slot;
+}
+
+USkeletalMesh* UCEAssetCache::GetMorphedSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath, const FString& MorphFile,
+	TConstArrayView<TPair<FString, float>> Morphs, TConstArrayView<TPair<FString, float>> BodyMorphs)
+{
+	check(IsInGameThread());
 	const FCEActorModel* Model = FindActorModel(ModelPath);
 	const FCEActorModel* SkeletonModel = FindActorModel(SkeletonPath);
-	// Only morphs the file has, at a weight that shows.
+	if (!Model || !SkeletonModel || Model->Sections.Num() == 0 || SkeletonModel->Nodes.Num() == 0)
+	{
+		return GetSkeletalMesh(ModelPath, SkeletonPath);
+	}
+	const TSharedPtr<const FTriMorphs> Tri = MorphFile.IsEmpty() || Morphs.Num() == 0 ? nullptr : GetTriMorphs(MorphFile);
+	const TSharedPtr<const FBodyTriMorphs> BodyTri = Model->BodyTri.IsEmpty() || BodyMorphs.Num() == 0 ? nullptr : GetBodyTriMorphs(Model->BodyTri);
+	// Only morphs the files have, at a weight that shows.
 	TArray<TPair<const TArray<FVector3f>*, float>> Apply;
 	FString Key = ModelPath + TEXT("|") + SkeletonPath;
 	if (Tri)
@@ -113,7 +206,28 @@ USkeletalMesh* UCEAssetCache::GetMorphedSkeletalMesh(const FString& ModelPath, c
 			Key += FString::Printf(TEXT("|%s=%.2f"), *M.Key, M.Value);
 		}
 	}
-	if (Apply.Num() == 0 || !Model || !SkeletonModel || Model->Sections.Num() == 0 || SkeletonModel->Nodes.Num() == 0)
+	// Body morphs, per shape (by its NIF name).
+	TArray<TArray<TPair<const FBodyTriMorph*, float>>> BodyApply;
+	BodyApply.SetNum(Model->Sections.Num());
+	int32 NumBody = 0;
+	if (BodyTri)
+	{
+		for (int32 i = 0; i < Model->Sections.Num(); ++i)
+		{
+			const TMap<FString, FBodyTriMorph>* Shape = BodyTri->Shapes.Find(Model->Sections[i].Shape);
+			if (!Shape) continue;
+			for (const TPair<FString, float>& M : BodyMorphs)
+			{
+				const FBodyTriMorph* Found = Shape->Find(M.Key);
+				if (Found && FMath::Abs(M.Value) >= 0.005f) { BodyApply[i].Emplace(Found, M.Value); ++NumBody; }
+			}
+		}
+		if (NumBody)
+		{
+			for (const TPair<FString, float>& M : BodyMorphs) Key += FString::Printf(TEXT("|b:%s=%.2f"), *M.Key, M.Value);
+		}
+	}
+	if (Apply.Num() == 0 && NumBody == 0)
 	{
 		return GetSkeletalMesh(ModelPath, SkeletonPath);
 	}
@@ -124,37 +238,51 @@ USkeletalMesh* UCEAssetCache::GetMorphedSkeletalMesh(const FString& ModelPath, c
 		MorphedMeshes.Add(Key, Mesh); // most recently used last
 		return Mesh;
 	}
-	// The morphs move the shape the file was made for (same vertex count): every vertex by its NIF vertex's offsets.
 	FCEActorModel Morphed = *Model;
 	int32 Moved = 0;
 	float Furthest = 0.f;
-	FString Shapes;
-	for (FCEActorSection& S : Morphed.Sections)
+	for (int32 i = 0; i < Morphed.Sections.Num(); ++i)
 	{
-		Shapes += FString::Printf(TEXT("%s:%d "), *S.Shape, S.ShapeVertices);
-		if (S.ShapeVertices != Tri->NumVertices || S.SourceVertex.Num() != S.Positions.Num()) continue;
+		FCEActorSection& S = Morphed.Sections[i];
+		if (S.SourceVertex.Num() != S.Positions.Num()) continue;
+		// Offsets per NIF vertex, game units.
+		TArray<FVector3f> Offsets;
+		Offsets.SetNumZeroed(S.ShapeVertices);
+		bool bAny = false;
+		// Face morphs move the shape the file was made for (same vertex count).
+		if (Tri && Apply.Num() && S.ShapeVertices == Tri->NumVertices)
+		{
+			bAny = true;
+			for (const TPair<const TArray<FVector3f>*, float>& A : Apply)
+			{
+				for (int32 v = 0; v < S.ShapeVertices && v < A.Key->Num(); ++v) Offsets[v] += (*A.Key)[v] * A.Value;
+			}
+		}
+		for (const TPair<const FBodyTriMorph*, float>& A : BodyApply[i])
+		{
+			bAny = true;
+			for (int32 k = 0; k < A.Key->Vertices.Num(); ++k)
+			{
+				if (Offsets.IsValidIndex(A.Key->Vertices[k])) Offsets[A.Key->Vertices[k]] += A.Key->Offsets[k] * A.Value;
+			}
+		}
+		if (!bAny) continue;
 		++Moved;
 		for (int32 v = 0; v < S.Positions.Num(); ++v)
 		{
-			FVector3f Offset = FVector3f::ZeroVector;
-			for (const TPair<const TArray<FVector3f>*, float>& A : Apply)
-			{
-				if (A.Key->IsValidIndex(S.SourceVertex[v])) Offset += (*A.Key)[S.SourceVertex[v]] * A.Value;
-			}
-			const FVector3f Cm = CEWorld::ToUnrealDirection(Offset) * float(CEWorld::UnitsToCm);
+			if (!Offsets.IsValidIndex(S.SourceVertex[v])) continue;
+			const FVector3f Cm = CEWorld::ToUnrealDirection(Offsets[S.SourceVertex[v]]) * float(CEWorld::UnitsToCm);
 			Furthest = FMath::Max(Furthest, Cm.Size());
 			S.Positions[v] += Cm;
 		}
 	}
-	UE_LOG(LogCEWorld, Verbose, TEXT("Face morphs on %s (%s, %d vertices; shapes %s): %d morphs, %d shapes moved, up to %.2f cm"), *ModelPath, *MorphFile,
-		Tri->NumVertices, *Shapes, Apply.Num(), Moved, Furthest);
+	UE_LOG(LogCEWorld, Verbose, TEXT("Morphs on %s: %d face, %d body, %d shapes moved, up to %.2f cm"), *ModelPath, Apply.Num(), NumBody, Moved, Furthest);
 	if (Moved == 0)
 	{
-		UE_LOG(LogCEWorld, Verbose, TEXT("Morphs %s: no shape of %s has %d vertices"), *MorphFile, *ModelPath, Tri->NumVertices);
 		return GetSkeletalMesh(ModelPath, SkeletonPath);
 	}
 	USkeletalMesh* Mesh = BuildSkeletalMesh(Morphed, *SkeletonModel, SkeletonPath);
-	while (MorphedMeshes.Num() >= 48)
+	while (MorphedMeshes.Num() >= 96)
 	{
 		auto It = MorphedMeshes.CreateIterator();
 		It.RemoveCurrent();

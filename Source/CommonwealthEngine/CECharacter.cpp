@@ -1193,9 +1193,11 @@ void ACECharacter::BuildBody()
 	const bool bHideHead = !CVarSeeOwnHead.GetValueOnGameThread();
 	auto Add = [&](const FString& Path, bool bHead, const FString& MorphFile = FString()) -> USkeletalMeshComponent*
 	{
-		USkeletalMesh* Mesh = MorphFile.IsEmpty() || Look.FaceMorphs.Num() == 0
+		// Body sliders move the body and whatever's worn over it (models built with them have a body morph file).
+		const TConstArrayView<TPair<FString, float>> BodyMorphs = bHead ? TConstArrayView<TPair<FString, float>>() : TConstArrayView<TPair<FString, float>>(Look.BodyMorphs);
+		USkeletalMesh* Mesh = (MorphFile.IsEmpty() || Look.FaceMorphs.Num() == 0) && BodyMorphs.Num() == 0
 			? Cache->GetSkeletalMesh(Path, Look.Skeleton)
-			: Cache->GetMorphedSkeletalMesh(Path, Look.Skeleton, MorphFile, Look.FaceMorphs);
+			: Cache->GetMorphedSkeletalMesh(Path, Look.Skeleton, MorphFile, Look.FaceMorphs, BodyMorphs);
 		if (!Mesh) return nullptr;
 		USkeletalMeshComponent* Part = nullptr;
 		if (!Leader->GetSkeletalMeshAsset())
@@ -1307,6 +1309,24 @@ void ACECharacter::ApplySkin(const FCEActorLook& Look, UCEAssetCache& Cache, con
 	{
 		UMaterialInterface* Material = Cache.GetOverlayMaterial(Overlay.Material);
 		if (!Material) continue;
+		// This character's settings for it, on its own copy.
+		const bool bTinted = Overlay.Tint.A > 0.f;
+		if (bTinted || !Overlay.Offset.IsNearlyZero() || !Overlay.Scale.Equals(FVector2f(1.f, 1.f)))
+		{
+			UMaterialInstanceDynamic* Shared = Cast<UMaterialInstanceDynamic>(Material);
+			UMaterialInstanceDynamic* Own = UMaterialInstanceDynamic::Create(Shared ? Shared->Parent.Get() : Material, this);
+			if (Shared) Own->CopyParameterOverrides(Shared);
+			if (bTinted) Own->SetVectorParameterValue(TEXT("Tint"), Overlay.Tint);
+			// Moved by Offset (in the skin's UVs), then scaled about the texture's centre:
+			// t = ((uv - Offset) * S0 + O0 - 0.5) / Scale + 0.5, with the material file's own S0, O0.
+			FLinearColor Xf(0, 0, 1, 1);
+			if (Shared) Shared->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("UVTransform")), Xf);
+			const FVector2f K(FMath::Max(Overlay.Scale.X, 0.01f), FMath::Max(Overlay.Scale.Y, 0.01f));
+			const FVector2f Scale(Xf.B / K.X, Xf.A / K.Y);
+			const FVector2f Offset((Xf.R - Overlay.Offset.X * Xf.B - 0.5f) / K.X + 0.5f, (Xf.G - Overlay.Offset.Y * Xf.A - 0.5f) / K.Y + 0.5f);
+			Own->SetVectorParameterValue(TEXT("UVTransform"), FLinearColor(Offset.X, Offset.Y, Scale.X, Scale.Y));
+			Material = Own;
+		}
 		const bool bHead = Overlay.Slot <= 2;
 		for (const TPair<USkeletalMeshComponent*, uint32>& P : SkinParts)
 		{

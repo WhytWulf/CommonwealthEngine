@@ -124,6 +124,8 @@ struct FCEActorModel
 	/** Bone names the sections' weights index. */
 	TArray<FString> Bones;
 	TArray<FCEActorSection> Sections;
+	/** Its body morph file (BodySlide .tri, data path), if it has one: what body sliders move it with. */
+	FString BodyTri;
 };
 
 /** Moving parts of a mesh (FNifMesh::Parts) with a mesh per part (null where a part has nothing drawable). */
@@ -245,11 +247,14 @@ public:
 	USkeletalMesh* GetSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath);
 	/**
 	 * The same with face morphs applied from a .tri file (data path) by name and weight (character creation's face
-	 * shape). Morphed meshes are cached by their settings; a few dozen are kept. Morphs the file lacks are skipped;
-	 * without a usable file it's the plain mesh.
+	 * shape), and body morphs (LooksMenu/BodyGen sliders) from the model's own body morph file (FCEActorModel::BodyTri),
+	 * which bodies and clothes built in BodySlide have. Morphed meshes are cached by their settings; a few dozen are
+	 * kept. Morphs a file lacks are skipped; with nothing to apply it's the plain mesh.
 	 */
 	USkeletalMesh* GetMorphedSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath, const FString& MorphFile,
-		TConstArrayView<TPair<FString, float>> Morphs);
+		TConstArrayView<TPair<FString, float>> Morphs, TConstArrayView<TPair<FString, float>> BodyMorphs = {});
+	/** A body morph file (data path), read on first use; null (logged once) if it can't be read. */
+	TSharedPtr<const struct FBodyTriMorphs> GetBodyTriMorphs(const FString& DataPath);
 	/** A .tri morph file (data path), read on first use; null (logged once) if it can't be read. */
 	TSharedPtr<const struct FTriMorphs> GetTriMorphs(const FString& DataPath);
 	/**
@@ -317,6 +322,8 @@ private:
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UMaterialInterface>> OverlayMaterials;
 	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> OverlayBaseMaterial;
+	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> TintLayerMaterial;
 	/** The in-between render target of face tint bakes, by size. */
 	UPROPERTY(Transient)
@@ -356,6 +363,7 @@ private:
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<USkeletalMesh>> MorphedMeshes;
 	TMap<FString, TSharedPtr<const struct FTriMorphs>> TriFiles;
+	TMap<FString, TSharedPtr<const struct FBodyTriMorphs>> BodyTriFiles;
 	/** Builds a skeletal mesh from a model (GetSkeletalMesh's work). */
 	USkeletalMesh* BuildSkeletalMesh(const FCEActorModel& Model, const FCEActorModel& SkeletonModel, const FString& SkeletonPath);
 	UPROPERTY(Transient)

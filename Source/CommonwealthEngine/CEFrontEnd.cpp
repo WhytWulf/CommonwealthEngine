@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEFrontEnd.h"
+#include "CEData/LooksMenuPresets.h"
 #include "HAL/IConsoleManager.h"
 #include "CECharacter.h"
 #include "CEPlayerController.h"
@@ -363,6 +364,22 @@ void FCEFrontEnd::RefreshCharGenRows()
 	AddRow(ChoiceRow(TEXT("Preset"), [this] { return Options.Presets.Num(); }, [this] { return PresetIndex; },
 		[this](int32 i) { return Options.Presets[i].Name.IsEmpty() ? FString::Printf(TEXT("Preset %d"), i + 1) : Options.Presets[i].Name; },
 		[this](int32 i) { ApplyPreset(i); }));
+	// LooksMenu presets (whole looks that preset mods share).
+	if (Options.LooksPresets.Num())
+	{
+		AddRow(ChoiceRow(TEXT("LooksMenu preset"), [this] { return Options.LooksPresets.Num(); }, [this] { return LooksPresetIndex; },
+			[this](int32 i) { return Options.LooksPresets[i].Key; },
+			[this](int32 i)
+			{
+				const TSharedPtr<const FCEGameData> Data = GetData();
+				if (!Data || !Options.LooksPresets.IsValidIndex(i)) return;
+				Working = CEWorld::ApplyLooksPreset(*Data, Working, Data->GetLooksPresets()[Options.LooksPresets[i].Value]);
+				LooksPresetIndex = i;
+				PresetIndex = -1;
+				Apply();
+				RefreshCharGenRows();
+			}));
+	}
 
 	// Head parts: hair, facial hair, eyes, brows, scars (the optional ones with a "none").
 	for (const uint8 Type : { uint8(3), uint8(4), uint8(6), uint8(2), uint8(5) })
@@ -540,6 +557,25 @@ void FCEFrontEnd::RefreshCharGenRows()
 				}));
 		}
 	}
+	// Body sliders (LooksMenu): pick one, then its value. Clothes built for them follow the body.
+	if (Options.BodySliders.Num())
+	{
+		BodySliderIndex = FMath::Clamp(BodySliderIndex, 0, Options.BodySliders.Num() - 1);
+		AddRow(ChoiceRow(TEXT("Body slider"), [this] { return Options.BodySliders.Num(); }, [this] { return BodySliderIndex; },
+			[this](int32 i)
+			{
+				const FCECharGenBodySlider& S = Options.BodySliders[i];
+				const float V = Working.GetBodyMorph(S.Morph);
+				return FMath::IsNearlyZero(V) ? S.Name : FString::Printf(TEXT("%s (%+.2f)"), *S.Name, V);
+			},
+			[this](int32 i) { BodySliderIndex = i; RefreshCharGenRows(); }));
+		const FCECharGenBodySlider S = Options.BodySliders[BodySliderIndex];
+		const int32 Steps = FMath::Max(1, FMath::RoundToInt((S.Maximum - S.Minimum) / S.Step));
+		AddRow(ChoiceRow(TEXT("  Value"), [Steps] { return Steps + 1; },
+			[this, S, Steps] { return FMath::Clamp(FMath::RoundToInt((Working.GetBodyMorph(S.Morph) - S.Minimum) / S.Step), 0, Steps); },
+			[S](int32 i) { return FString::Printf(TEXT("%+.2f"), S.Minimum + i * S.Step); },
+			[this, S](int32 i) { Working.SetBodyMorph(S.Morph, S.Minimum + i * S.Step); Apply(); }));
+	}
 	// Clothes off to see the skin (body tattoos), and back on.
 	AddRow(ChoiceRow(TEXT("Clothes"), [] { return 2; }, [this] { return Working.Worn.Num() || TakenOff.IsEmpty() ? 1 : 0; },
 		[](int32 i) { return FString(i ? TEXT("On") : TEXT("Off")); },
@@ -553,10 +589,10 @@ void FCEFrontEnd::RefreshCharGenRows()
 	{
 		OverlayIndex = FMath::Clamp(OverlayIndex, 0, Options.Overlays.Num() - 1);
 		AddRow(ChoiceRow(TEXT("Tattoo"), [this] { return Options.Overlays.Num(); }, [this] { return OverlayIndex; },
-			[this](int32 i) { return Working.Overlays.Contains(Options.Overlays[i].Key) ? Options.Overlays[i].Name + TEXT("  (on)") : Options.Overlays[i].Name; },
+			[this](int32 i) { return Working.FindOverlay(Options.Overlays[i].Key) ? Options.Overlays[i].Name + TEXT("  (on)") : Options.Overlays[i].Name; },
 			[this](int32 i) { OverlayIndex = i; }));
 		AddRow(ChoiceRow(TEXT("  Wear"), [] { return 2; },
-			[this] { return Options.Overlays.IsValidIndex(OverlayIndex) && Working.Overlays.Contains(Options.Overlays[OverlayIndex].Key) ? 1 : 0; },
+			[this] { return Options.Overlays.IsValidIndex(OverlayIndex) && Working.FindOverlay(Options.Overlays[OverlayIndex].Key) ? 1 : 0; },
 			[](int32 i) { return FString(i ? TEXT("On") : TEXT("Off")); },
 			[this](int32 i)
 			{
@@ -564,5 +600,62 @@ void FCEFrontEnd::RefreshCharGenRows()
 				CEWorld::SetOverlay(Working, Options.Overlays[OverlayIndex].Key, i == 1);
 				Apply();
 			}));
+		// The worn tattoo's look: tint colour, opacity, place, size and layer (higher draws over lower).
+		auto Edit = [this](TFunctionRef<void(FCEOverlay&)> Change)
+		{
+			FCEOverlay* O = Options.Overlays.IsValidIndex(OverlayIndex) ? Working.FindOverlay(Options.Overlays[OverlayIndex].Key) : nullptr;
+			if (!O) return;
+			Change(*O);
+			Apply();
+		};
+		auto Get = [this]() -> FCEOverlay
+		{
+			const FCEOverlay* O = Options.Overlays.IsValidIndex(OverlayIndex) ? Working.FindOverlay(Options.Overlays[OverlayIndex].Key) : nullptr;
+			return O ? *O : FCEOverlay();
+		};
+		struct FNamedColor { const TCHAR* Name; FLinearColor Color; };
+		static const FNamedColor Colors[] = {
+			{ TEXT("Own"), FLinearColor(1, 1, 1, 1) }, { TEXT("Black"), FLinearColor(0.02f, 0.02f, 0.02f) }, { TEXT("Grey"), FLinearColor(0.4f, 0.4f, 0.4f) },
+			{ TEXT("Red"), FLinearColor(0.8f, 0.05f, 0.05f) }, { TEXT("Orange"), FLinearColor(0.9f, 0.4f, 0.05f) }, { TEXT("Yellow"), FLinearColor(0.9f, 0.8f, 0.1f) },
+			{ TEXT("Green"), FLinearColor(0.1f, 0.6f, 0.15f) }, { TEXT("Blue"), FLinearColor(0.1f, 0.25f, 0.85f) }, { TEXT("Purple"), FLinearColor(0.5f, 0.1f, 0.7f) },
+			{ TEXT("Pink"), FLinearColor(0.95f, 0.4f, 0.65f) }, { TEXT("Brown"), FLinearColor(0.35f, 0.2f, 0.1f) } };
+		AddRow(ChoiceRow(TEXT("  Colour"), [] { return int32(UE_ARRAY_COUNT(Colors)); },
+			[Get]
+			{
+				const FCEOverlay O = Get();
+				for (int32 i = 1; i < int32(UE_ARRAY_COUNT(Colors)); ++i) if (O.Tint.A > 0.f && FLinearColor(O.Tint.R, O.Tint.G, O.Tint.B).Equals(Colors[i].Color, 0.01f)) return i;
+				return 0;
+			},
+			[](int32 i) { return FString(Colors[i].Name); },
+			[Edit, Get](int32 i)
+			{
+				const float Alpha = Get().Tint.A > 0.f ? Get().Tint.A : 1.f;
+				Edit([&](FCEOverlay& O) { O.Tint = FLinearColor(Colors[i].Color.R, Colors[i].Color.G, Colors[i].Color.B, Alpha); });
+			}));
+		AddRow(ChoiceRow(TEXT("  Opacity"), [] { return 11; },
+			[Get] { const FCEOverlay O = Get(); return O.Tint.A > 0.f ? FMath::Clamp(FMath::RoundToInt(O.Tint.A * 10.f), 0, 10) : 10; },
+			[](int32 i) { return FString::Printf(TEXT("%d%%"), i * 10); },
+			[Edit](int32 i)
+			{
+				Edit([&](FCEOverlay& O)
+				{
+					if (O.Tint.A <= 0.f) O.Tint = FLinearColor::White;
+					O.Tint.A = FMath::Max(i / 10.f, 0.01f);
+				});
+			}));
+		for (int32 Axis = 0; Axis < 2; ++Axis)
+		{
+			AddRow(ChoiceRow(Axis ? TEXT("  Move up/down") : TEXT("  Move across"), [] { return 41; },
+				[Get, Axis] { return FMath::Clamp(FMath::RoundToInt(Get().Offset[Axis] * 100.f) + 20, 0, 40); },
+				[](int32 i) { return FString::Printf(TEXT("%+.2f"), (i - 20) / 100.f); },
+				[Edit, Axis](int32 i) { Edit([&](FCEOverlay& O) { O.Offset[Axis] = (i - 20) / 100.f; }); }));
+		}
+		AddRow(ChoiceRow(TEXT("  Size"), [] { return 36; },
+			[Get] { return FMath::Clamp(FMath::RoundToInt(Get().Scale.X * 20.f) - 5, 0, 35); },
+			[](int32 i) { return FString::Printf(TEXT("%.2fx"), (i + 5) / 20.f); },
+			[Edit](int32 i) { Edit([&](FCEOverlay& O) { O.Scale = FVector2f((i + 5) / 20.f); }); }));
+		AddRow(ChoiceRow(TEXT("  Layer"), [] { return 11; }, [Get] { return FMath::Clamp(Get().Priority, 0, 10); },
+			[](int32 i) { return FString::FromInt(i); },
+			[Edit](int32 i) { Edit([&](FCEOverlay& O) { O.Priority = i; }); }));
 	}
 }

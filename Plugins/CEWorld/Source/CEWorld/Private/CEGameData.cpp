@@ -2,6 +2,8 @@
 #include "CEWorld/CEGameData.h"
 #include "CEData/FaceBoneRegions.h"
 #include "CEData/LooksMenuOverlays.h"
+#include "CEData/LooksMenuBody.h"
+#include "CEData/LooksMenuPresets.h"
 #include "Misc/FileHelper.h"
 #include "CEData/StringTable.h"
 #include "CEData/RecordData.h"
@@ -211,15 +213,7 @@ const TArray<FLooksOverlay>& FCEGameData::GetLooksOverlays() const
 			UE_LOG(LogCEWorld, Warning, TEXT("Overlays %s: %s"), *Path, *Error);
 			continue;
 		}
-		// "$key" names from the plugin's translation file.
-		TMap<FString, FString> Names;
-		const FString Translations = FString::Printf(TEXT("interface/translations/%s_en.txt"), *FPaths::GetBaseFilename(Plugin));
-		if (Vfs.Exists(Translations) && Vfs.ReadFile(Translations, Bytes, Error)) CEData::ParseTranslations(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), Names);
-		for (FLooksOverlay& O : List)
-		{
-			if (const FString* Name = Names.Find(O.Name)) O.Name = *Name;
-			else if (O.Name.StartsWith(TEXT("$"))) O.Name.RightChopInline(1);
-		}
+		for (FLooksOverlay& O : List) O.Name = Translate(O.Name);
 		ByPlugin.Add(FName(*PluginName), MoveTemp(List));
 	}
 	for (int32 i = 0; i < LoadOrder.Num(); ++i)
@@ -228,6 +222,140 @@ const TArray<FLooksOverlay>& FCEGameData::GetLooksOverlays() const
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("LooksMenu overlays: %d from %d plugins"), Overlays->Num(), ByPlugin.Num());
 	return *Overlays;
+}
+
+FName FCEGameData::LoadedPlugin(const FString& Folder) const
+{
+	const FName Name(*Folder);
+	for (const FLoadOrder::FEntry& Entry : LoadOrder.GetEntries()) if (Entry.Name == Name) return Entry.Name;
+	return NAME_None;
+}
+
+const TMap<FString, FString>& FCEGameData::GetTranslations() const
+{
+	FScopeLock Lock(&OverlaysLock);
+	if (Translations) return *Translations;
+	Translations = MakeShared<TMap<FString, FString>>();
+	FString Language = TEXT("en");
+	FParse::Value(FCommandLine::Get(), TEXT("CELanguage="), Language);
+	const FString Suffix = FString::Printf(TEXT("_%s.txt"), *Language.ToLower());
+	TArray<FString> Paths = Vfs.FindPaths(TEXT("interface/translations/"), Suffix);
+	Paths.Sort();
+	for (const FString& Path : Paths)
+	{
+		TArray64<uint8> Bytes;
+		FString Error;
+		if (Vfs.ReadFile(Path, Bytes, Error)) CEData::ParseTranslations(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), *Translations);
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Interface translations: %d strings from %d files"), Translations->Num(), Paths.Num());
+	return *Translations;
+}
+
+FString FCEGameData::Translate(const FString& Text) const
+{
+	if (!Text.StartsWith(TEXT("$"))) return Text;
+	const FString* Found = GetTranslations().Find(Text);
+	return Found ? *Found : Text.RightChop(1);
+}
+
+const TArray<FLooksSlider>& FCEGameData::GetBodySliders() const
+{
+	{
+		FScopeLock Lock(&OverlaysLock);
+		if (BodySliders) return *BodySliders;
+	}
+	GetTranslations();
+	FScopeLock Lock(&OverlaysLock);
+	if (BodySliders) return *BodySliders;
+	TSharedPtr<TArray<FLooksSlider>> Out = MakeShared<TArray<FLooksSlider>>();
+	static const FString Root = TEXT("f4se/plugins/f4ee/sliders/");
+	TMap<FName, TArray<FLooksSlider>> ByPlugin;
+	for (const FString& Path : Vfs.FindPaths(Root, TEXT("/sliders.json")))
+	{
+		const FName Plugin = LoadedPlugin(Path.Mid(Root.Len(), Path.Len() - Root.Len() - FCString::Strlen(TEXT("/sliders.json"))));
+		if (Plugin.IsNone()) continue;
+		TArray64<uint8> Bytes;
+		FString Error, Json;
+		if (!Vfs.ReadFile(Path, Bytes, Error)) continue;
+		FFileHelper::BufferToString(Json, Bytes.GetData(), int32(Bytes.Num()));
+		TArray<FLooksSlider> List;
+		if (!CEData::ParseLooksSliders(Json, Plugin.ToString(), List, Error))
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Sliders %s: %s"), *Path, *Error);
+			continue;
+		}
+		for (FLooksSlider& S : List)
+		{
+			const FString* Name = S.Name.StartsWith(TEXT("$")) ? Translations->Find(S.Name) : nullptr;
+			S.Name = Name ? *Name : S.Name.StartsWith(TEXT("$")) ? S.Name.RightChop(1) : S.Name;
+		}
+		ByPlugin.Add(Plugin, MoveTemp(List));
+	}
+	for (const FLoadOrder::FEntry& Entry : LoadOrder.GetEntries())
+	{
+		const TArray<FLooksSlider>* List = ByPlugin.Find(Entry.Name);
+		if (!List) continue;
+		for (const FLooksSlider& S : *List)
+		{
+			if (!Out->ContainsByPredicate([&](const FLooksSlider& O) { return O.Morph == S.Morph && O.Gender == S.Gender; })) Out->Add(S);
+		}
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("LooksMenu body sliders: %d from %d plugins"), Out->Num(), ByPlugin.Num());
+	BodySliders = Out;
+	return *BodySliders;
+}
+
+const TArray<FLooksPreset>& FCEGameData::GetLooksPresets() const
+{
+	FScopeLock Lock(&OverlaysLock);
+	if (LooksPresets) return *LooksPresets;
+	LooksPresets = MakeShared<TArray<FLooksPreset>>();
+	for (const FString& Path : Vfs.FindPaths(TEXT("f4se/plugins/f4ee/presets/"), TEXT(".json")))
+	{
+		TArray64<uint8> Bytes;
+		FString Error, Json;
+		if (!Vfs.ReadFile(Path, Bytes, Error)) continue;
+		FFileHelper::BufferToString(Json, Bytes.GetData(), int32(Bytes.Num()));
+		FLooksPreset Preset;
+		if (CEData::ParseLooksPreset(Json, FPaths::GetBaseFilename(Path), Preset, Error)) LooksPresets->Add(MoveTemp(Preset));
+		else UE_LOG(LogCEWorld, Warning, TEXT("Preset %s: %s"), *Path, *Error);
+	}
+	LooksPresets->Sort([](const FLooksPreset& A, const FLooksPreset& B) { return A.Name < B.Name; });
+	UE_LOG(LogCEWorld, Log, TEXT("LooksMenu presets: %d"), LooksPresets->Num());
+	return *LooksPresets;
+}
+
+const FBodyGen& FCEGameData::GetBodyGen() const
+{
+	FScopeLock Lock(&OverlaysLock);
+	if (BodyGen) return *BodyGen;
+	BodyGen = MakeShared<FBodyGen>();
+	static const FString Root = TEXT("f4se/plugins/f4ee/bodygen/");
+	TMap<FName, TPair<FString, FString>> ByPlugin; // templates, morphs
+	for (const FString& Path : Vfs.FindPaths(Root, TEXT(".ini")))
+	{
+		FString Rest = Path.RightChop(Root.Len());
+		FString Folder, File;
+		if (!Rest.Split(TEXT("/"), &Folder, &File) || File.Contains(TEXT("/"))) continue; // not in a Backup folder
+		const FName Plugin = LoadedPlugin(Folder);
+		if (Plugin.IsNone()) continue;
+		TArray64<uint8> Bytes;
+		FString Error, Text;
+		if (!Vfs.ReadFile(Path, Bytes, Error)) continue;
+		FFileHelper::BufferToString(Text, Bytes.GetData(), int32(Bytes.Num()));
+		if (File == TEXT("templates.ini")) ByPlugin.FindOrAdd(Plugin).Key = MoveTemp(Text);
+		else if (File == TEXT("morphs.ini")) ByPlugin.FindOrAdd(Plugin).Value = MoveTemp(Text);
+	}
+	for (const FLoadOrder::FEntry& Entry : LoadOrder.GetEntries())
+	{
+		if (const TPair<FString, FString>* Files = ByPlugin.Find(Entry.Name))
+		{
+			CEData::ParseBodyGenTemplates(Files->Key, BodyGen->Templates);
+			CEData::ParseBodyGenMorphs(Files->Value, BodyGen->Rules);
+		}
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("BodyGen: %d templates, %d rules from %d plugins"), BodyGen->Templates.Num(), BodyGen->Rules.Num(), ByPlugin.Num());
+	return *BodyGen;
 }
 
 const FLooksOverlay* FCEGameData::FindLooksOverlay(const FString& Key) const

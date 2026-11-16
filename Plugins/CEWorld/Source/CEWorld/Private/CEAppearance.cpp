@@ -10,6 +10,8 @@
 #include "CEData/DataVfs.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEData/LooksMenuOverlays.h"
+#include "CEData/LooksMenuBody.h"
+#include "Algo/StableSort.h"
 
 namespace
 {
@@ -167,6 +169,15 @@ FCEAppearance CEWorld::AppearanceOf(const FCEGameData& Data, const FFormKey& Bas
 			R.Scale = V.Scale;
 			Out.SetFaceRegion(R);
 		}
+		// Body sliders from BodyGen (a template picked per NPC; placed copies of one base differ by their seed).
+		FRecordData RaceRecord;
+		FString Error;
+		const FString RaceId = Data.GetDatabase().Read(Info.Race, RaceRecord, Error) ? RaceRecord.GetString(CEData::MakeTag("EDID")) : FString();
+		const uint32 BodySeed = HashCombine(GetTypeHash(Npc.Plugin), HashCombine(Npc.LocalId, Seed));
+		for (const TPair<FString, float>& M : Data.GetBodyGen().Pick(Npc.Plugin.ToString(), Npc.LocalId, Info.bFemale, RaceId, BodySeed))
+		{
+			Out.SetBodyMorph(M.Key, M.Value);
+		}
 	}
 	// The default outfit: the inventory template's (leveled items pick one entry, by the same seed).
 	FNpcInfo Dresser;
@@ -297,6 +308,8 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		const uint8 SexFlags = Part.Flags & 0x6;
 		if (SexFlags != 0 && !(SexFlags & (Appearance.bFemale ? 0x4 : 0x2))) return;
 		if (bHairHidden && Part.Type == EHeadPartType::Hair) return;
+		// Meat caps close a severed neck: only drawn once the head's off (dismemberment isn't done yet).
+		if (Part.Type == EHeadPartType::Meatcaps) return;
 		const bool bHair = bParentHair || Part.Type == EHeadPartType::Hair || Part.Type == EHeadPartType::FacialHair || Part.Type == EHeadPartType::Eyebrows;
 		const FString Model = FaceBonesModel(Part.Model);
 		if (!Model.IsEmpty() && !Out.Head.Contains(Model))
@@ -332,13 +345,26 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			break;
 		}
 	}
+	for (const FCEBodyMorph& M : Appearance.BodyMorphs) Out.BodyMorphs.Emplace(M.Name, M.Value);
 	ResolveTints(Data, RaceInfo, Appearance, Out);
 	// Skin overlays the machine has (a mod it lacks: skipped), for the sex.
-	for (const FString& Key : Appearance.Overlays)
+	// Lowest priority first, so higher ones draw over them; equal ones in the order they were put on.
+	TArray<const FCEOverlay*> Worn;
+	for (const FCEOverlay& O : Appearance.Overlays) Worn.Add(&O);
+	Algo::StableSortBy(Worn, [](const FCEOverlay* O) { return O->Priority; });
+	for (const FCEOverlay* Worn1 : Worn)
 	{
-		const FLooksOverlay* Overlay = Data.FindLooksOverlay(Key);
+		const FLooksOverlay* Overlay = Data.FindLooksOverlay(Worn1->Key);
 		if (!Overlay || !Overlay->Fits(Appearance.bFemale)) continue;
-		for (const FLooksOverlaySlot& Slot : Overlay->Slots) Out.Overlays.Add({ Slot.Material, Slot.Slot });
+		for (const FLooksOverlaySlot& Slot : Overlay->Slots)
+		{
+			FCEOverlayDraw& Draw = Out.Overlays.AddDefaulted_GetRef();
+			Draw.Material = Slot.Material;
+			Draw.Slot = Slot.Slot;
+			Draw.Tint = Worn1->Tint;
+			Draw.Offset = Worn1->Offset;
+			Draw.Scale = Worn1->Scale;
+		}
 	}
 	// The hair colour: a row of the hair gradient (the extended one for colours that say so).
 	FColorInfo Color;
