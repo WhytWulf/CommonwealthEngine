@@ -20,7 +20,7 @@ bool FCEQuests::Start(const FFormKey& Quest)
 		}
 		else if (Filled.IsSet() && !Alias.IsOptional())
 		{
-			UE_LOG(LogCEWorld, Verbose, TEXT("Quest %s doesn't start: alias %d (%s) found nothing"), *Quest.ToString(), Alias.Id, *Alias.Name);
+			UE_LOG(LogCEWorld, Log, TEXT("Quest %s doesn't start: alias %d (%s) found nothing"), *Quest.ToString(), Alias.Id, *Alias.Name);
 			TArray<int32> Ids;
 			State(Quest).Aliases.GetKeys(Ids);
 			for (int32 Id : Ids) ClearAlias(Quest, Id);
@@ -28,6 +28,21 @@ bool FCEQuests::Start(const FFormKey& Quest)
 		}
 	}
 	FState& S = State(Quest);
+	if (++S.Starts >= 64 && FMath::IsPowerOfTwo(S.Starts))
+	{
+		FString Aliases;
+		for (const FQuestRecord::FAlias& A : Record->Aliases)
+		{
+			const TCHAR* How = A.bFromEvent ? TEXT("event") : !A.ForcedReference.IsNull() ? TEXT("forced") : !A.UniqueActor.IsNull() ? TEXT("unique")
+				: !A.CreateObject.IsNull() ? TEXT("create") : A.NearAlias != INDEX_NONE ? TEXT("near") : A.LocationAlias != INDEX_NONE ? TEXT("loc ref type")
+				: !A.ExternalQuest.IsNull() ? TEXT("external") : A.Conditions.Num() ? TEXT("conditions") : TEXT("script");
+			FString Conditions;
+			for (const FCondition& C : A.Conditions) Conditions += FString::Printf(TEXT(" %d(%s,%u) on %u"), C.Function, *C.Param1Form.ToString(), C.Param2, C.RunOn);
+			Aliases += FString::Printf(TEXT(" [%d %s: %s, conditions%s, flags 0x%X -> %s]"), A.Id, *A.Name, How, *Conditions, A.Flags,
+				*GetAlias(Quest, A.Id).ToString());
+		}
+		UE_LOG(LogCEWorld, Warning, TEXT("Quest %s (%s) has started %d times; aliases:%s"), *Quest.ToString(), *Record->EditorId, S.Starts, *Aliases);
+	}
 	S.bRunning = true;
 	S.bStarting = true;
 	S.bCompleted = S.bFailed = false;
@@ -73,7 +88,12 @@ void FCEQuests::Stop(const FFormKey& Quest)
 void FCEQuests::Reset(const FFormKey& Quest)
 {
 	Stop(Quest);
-	if (FState* S = Quests.Find(Quest)) *S = FState();
+	if (FState* S = Quests.Find(Quest))
+	{
+		const int32 Starts = S->Starts;
+		*S = FState();
+		S->Starts = Starts;
+	}
 }
 
 bool FCEQuests::SetStage(const FFormKey& Quest, int32 StageIndex)

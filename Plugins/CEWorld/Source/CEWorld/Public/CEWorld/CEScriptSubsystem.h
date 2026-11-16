@@ -4,11 +4,11 @@
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "CEData/FormKey.h"
+#include "CEData/QuestRecords.h"
 #include "CEScript/ScriptVM.h" // TUniquePtr<FScriptVM> needs the full type where UHT generates code
 #include "CEScriptSubsystem.generated.h"
 
 struct FScriptPropertyValue;
-struct FQuestRecord;
 struct FRecordData;
 struct FPlacement;
 class ACECellActor;
@@ -79,6 +79,10 @@ public:
 	/** Text the player should see (Debug.Notification, Message.Show, objectives); set by the game module. */
 	TFunction<void(const FString& Text)> ShowNotification;
 
+	/** The game data scripts run against, and a record of it (false if missing). */
+	TSharedPtr<const FCEGameData> GameData() const;
+	bool ReadRecord(const FFormKey& Form, FRecordData& Out) const;
+
 	/** The quests' state (stages, objectives, aliases); null until scripts run. */
 	FCEQuests* GetQuests() const;
 	/** A quest's name / an objective's text, translated. */
@@ -98,6 +102,8 @@ public:
 	 * implemented. Writes the report to Path; returns its summary lines.
 	 */
 	FString SurveyNatives(const FString& Path);
+	/** Every quest's alias fill methods, alias fields and flags, and the condition functions quests use; to Path. */
+	FString SurveyQuests(const FString& Path);
 	/** Natives called this session without an implementation, with call counts, most first. */
 	FString DescribeMissingNatives() const;
 
@@ -124,8 +130,6 @@ private:
 	void RegisterReferenceNatives();
 
 	// Shared by the native files.
-	TSharedPtr<const FCEGameData> GameData() const;
-	bool ReadRecord(const FFormKey& Form, FRecordData& Out) const;
 	uint32 FormType(const FFormKey& Form) const;
 	CEScript::FScriptValue FormValue(const FFormKey& Form, FName Type);
 	FFormKey ArgForm(const CEScript::FNativeCall& Call, int32 Index) const;
@@ -138,6 +142,18 @@ private:
 	void BindForm(const FFormKey& Form);
 	/** Sends a reference's event to its scripts and to the scripts of the aliases holding it. */
 	void SendRefEvent(const FFormKey& Reference, FName Event, TArray<CEScript::FScriptValue> Args = {});
+	/**
+	 * A condition's value for scripts' purposes (quest stages, alias fills): Subject is the run-on-subject reference
+	 * (or location), Quest resolves alias parameters. Unset for functions not known here (CEScriptConditions.cpp).
+	 */
+	TOptional<float> ScriptCondition(const struct FCondition& C, const FFormKey& Subject, const FFormKey& Quest);
+	/** Whether conditions hold; functions not known count as bUnknownHolds, and set *bOutUnknown. */
+	bool ScriptConditions(TConstArrayView<struct FCondition> Conditions, const FFormKey& Subject, const FFormKey& Quest, bool bUnknownHolds,
+		bool* bOutUnknown = nullptr);
+	/** What fills an alias by search (near alias, location ref type, matching conditions); unset if undecidable. */
+	TOptional<FFormKey> FindAliasFill(const FFormKey& Quest, const FQuestRecord::FAlias& Alias);
+	/** Placed actors (ACHR) of an actor base (index built once, in parallel, on first use). */
+	TConstArrayView<FFormKey> PlacedActorsOf(const FFormKey& Base);
 	/** Starts the quests marked start game enabled (once, as a new game does). */
 	void StartGameQuests();
 	/** Where a reference is (game units): a character's live position, else its placement. */

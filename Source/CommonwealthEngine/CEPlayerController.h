@@ -174,6 +174,9 @@ public:
 	/** Surveys every script's natives (declared, called, implemented) into Saved/ScriptNativeSurvey.txt. */
 	UFUNCTION(Exec)
 	void scriptsurvey();
+	/** Alias fills and condition functions every quest uses (Saved/QuestSurvey.txt). */
+	UFUNCTION(Exec)
+	void questsurvey();
 	/** Logs natives scripts called this session that have no implementation yet. */
 	UFUNCTION(Exec)
 	void scriptmissing();

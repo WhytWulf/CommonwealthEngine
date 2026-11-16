@@ -17,10 +17,10 @@
 #include "Misc/FileHelper.h"
 
 using namespace CEScript;
+using CEScriptDetail::Tag;
 
 namespace
 {
-	constexpr uint32 Tag(const char (&S)[5]) { return CEData::MakeTag(S); }
 	using SV = FScriptValue;
 
 	/** [Section] name=value lines, keyed "name:section" in lower case (MCM's setting ids). */

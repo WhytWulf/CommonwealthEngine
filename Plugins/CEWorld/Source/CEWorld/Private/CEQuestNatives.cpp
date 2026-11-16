@@ -13,13 +13,13 @@
 #include "TimerManager.h"
 
 using namespace CEScript;
+using CEScriptDetail::Tag;
 
 static TAutoConsoleVariable<float> CVarSceneSeconds(TEXT("ce.Scripts.SceneSeconds"), 3.f,
 	TEXT("Until dialogue runs scenes: a scene started by a script ends (its end fragment runs) after this many seconds."));
 
 namespace
 {
-	constexpr uint32 Tag(const char (&S)[5]) { return CEData::MakeTag(S); }
 	using SV = FScriptValue;
 	const FFormKey PlayerActorBase(FName(TEXT("Fallout4.esm")), 0x7);
 }
@@ -34,54 +34,22 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 	Host.GetRecord = [this](const FFormKey& Quest) { return QuestRecord(Quest); };
 	Host.FillAlias = [this](const FFormKey& Quest, const FQuestRecord::FAlias& Alias) -> TOptional<FFormKey>
 	{
+		if (Alias.bFromEvent) return TOptional<FFormKey>(); // the story manager's event: not here yet
 		if (!Alias.ForcedReference.IsNull()) return Alias.ForcedReference;
 		if (!Alias.SpecificLocation.IsNull()) return Alias.SpecificLocation;
 		if (!Alias.UniqueActor.IsNull())
 		{
 			if (Alias.UniqueActor == PlayerActorBase) return PlayerReference();
-			if (!State->bUniqueActorIndex)
-			{
-				// Every placed actor's base, read once in parallel (only unique actors matter, but which are is in
-				// the base records: one reference per base is kept, the first in load order).
-				State->bUniqueActorIndex = true;
-				const TSharedPtr<const FCEGameData> Data = GameData();
-				const TArray<FFormKey> Actors = Data ? Data->GetDatabase().GetFormsOfType(Tag("ACHR")) : TArray<FFormKey>();
-				TArray<FFormKey> Bases;
-				Bases.SetNum(Actors.Num());
-				ParallelFor(Actors.Num(), [&](int32 i)
-				{
-					FRecordData R;
-					FString E;
-					if (Data->GetDatabase().Read(Actors[i], R, E) && !R.IsDeleted()) Bases[i] = R.GetFormKey(Tag("NAME"));
-				});
-				for (int32 i = 0; i < Actors.Num(); ++i)
-				{
-					if (!Bases[i].IsNull()) State->UniqueActorRefs.FindOrAdd(Bases[i], Actors[i]);
-				}
-				UE_LOG(LogCEWorld, Log, TEXT("Scripts: indexed %d placed actors for quest aliases"), Actors.Num());
-			}
-			const FFormKey* Ref = State->UniqueActorRefs.Find(Alias.UniqueActor);
 			// Every placed actor is indexed: one that isn't placed can't fill the alias.
-			return Ref ? *Ref : FFormKey();
-		}
-		if (Alias.LocationAlias != INDEX_NONE && !Alias.LocationRefType.IsNull())
-		{
-			const FFormKey Location = State->Quests->GetAlias(Quest, Alias.LocationAlias);
-			FRecordData R;
-			if (!ReadRecord(Location, R)) return FFormKey();
-			TArray<FLocationReference> Refs;
-			CEData::DecodeLocationReferences(R, Refs);
-			for (const FLocationReference& L : Refs)
-			{
-				if (L.RefType == Alias.LocationRefType) return L.Reference;
-			}
-			return FFormKey();
+			const TConstArrayView<FFormKey> Placed = PlacedActorsOf(Alias.UniqueActor);
+			return Placed.Num() ? Placed[0] : FFormKey();
 		}
 		if (!Alias.ExternalQuest.IsNull() && Alias.ExternalAlias != INDEX_NONE)
 		{
 			// The other quest's alias, if it's running (else unknown: it may fill later).
-			if (!State->Quests->IsRunning(Alias.ExternalQuest)) return TOptional<FFormKey>();
-			return State->Quests->GetAlias(Alias.ExternalQuest, Alias.ExternalAlias);
+			// (Empty there: possibly a fill this engine couldn't decide; can't tell either.)
+			const FFormKey Other = State->Quests->IsRunning(Alias.ExternalQuest) ? State->Quests->GetAlias(Alias.ExternalQuest, Alias.ExternalAlias) : FFormKey();
+			return Other.IsNull() ? TOptional<FFormKey>() : TOptional<FFormKey>(Other);
 		}
 		// Create object: a new reference of it at another alias's reference (or nowhere in particular).
 		if (!Alias.CreateObject.IsNull())
@@ -89,39 +57,13 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 			const FFormKey At = Alias.CreateAtAlias != INDEX_NONE ? State->Quests->GetAlias(Quest, Alias.CreateAtAlias) : FFormKey();
 			return CreateReference(Alias.CreateObject, At);
 		}
-		// Conditions, find matching reference, nearest...: not yet decided here.
-		return TOptional<FFormKey>();
+		// Searches: near another alias, a location's ref type, conditions.
+		return FindAliasFill(Quest, Alias);
 	};
 	Host.CheckConditions = [this](const FFormKey& Quest, const FQuestRecord::FLogEntry& Entry)
 	{
-		return CEData::EvaluateConditions(Entry.Conditions, [this, &Quest](const FCondition& C) -> float
-		{
-			FCEQuests& Q = *State->Quests;
-			switch (C.Function)
-			{
-			case 56: return Q.IsRunning(C.Param1Form) ? 1.f : 0.f;                 // GetQuestRunning
-			case 58: return float(Q.GetStage(C.Param1Form));                        // GetStage
-			case 59: return Q.IsStageDone(C.Param1Form, int32(C.Param2)) ? 1.f : 0.f; // GetStageDone
-			case 74:                                                                 // GetGlobalValue
-			{
-				const float* Set = State->Globals.Find(C.Param1Form);
-				if (Set) return *Set;
-				FRecordData R;
-				float Value = 0.f;
-				if (ReadRecord(C.Param1Form, R)) R.Read(Tag("FLTV"), 0, Value);
-				return Value;
-			}
-			case 72: return C.Param1Form == PlayerReference() ? 1.f : 0.f;          // GetIsID (subject: the player)
-			default: return 0.f;
-			}
-		}, [this](const FFormKey& Global)
-		{
-			if (const float* Set = State->Globals.Find(Global)) return *Set;
-			FRecordData R;
-			float Value = 0.f;
-			if (ReadRecord(Global, R)) R.Read(Tag("FLTV"), 0, Value);
-			return Value;
-		});
+		// Stage conditions run on the player; functions not known here count as false (the next entry is used).
+		return ScriptConditions(Entry.Conditions, PlayerReference(), Quest, false);
 	};
 	Host.RunFragment = [this](const FFormKey& Quest, int32 Stage, int32 Entry)
 	{

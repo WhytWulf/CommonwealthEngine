@@ -11,6 +11,12 @@
 
 class FCEGameData;
 
+namespace CEScriptDetail
+{
+	/** A record or field type from its four letters. */
+	constexpr uint32 Tag(const char (&S)[5]) { return uint32(uint8(S[0])) | uint32(uint8(S[1])) << 8 | uint32(uint8(S[2])) << 16 | uint32(uint8(S[3])) << 24; }
+}
+
 /**
  * What scripts change about the game that isn't a character or a cell's own state: globals, quest state, values and
  * keywords on references, containers' contents, faction ranks, form lists... Everything is keyed by form and filled
@@ -74,9 +80,27 @@ struct FCEScriptState
 	TArray<TSharedPtr<CEScript::FScriptGameObject>> Detached;
 	/** Sound instances scripts started (ids only until sounds play). */
 	int32 NextSoundId = 1;
-	/** Unique actors (NPC_) -> their placed reference; built on first use. */
-	TMap<FFormKey, FFormKey> UniqueActorRefs;
-	bool bUniqueActorIndex = false;
+	/** Actor bases (NPC_) -> their placed references; built on first use. */
+	TMap<FFormKey, TArray<FFormKey>> ActorsByBase;
+	bool bActorIndex = false;
+	/** What alias searches and conditions read of a reference, read once. */
+	struct FRefInfo
+	{
+		FFormKey Base;
+		FFormKey Cell;
+		TArray<FFormKey> RefTypes;
+		/** (keyword, target) */
+		TArray<TPair<FFormKey, FFormKey>> Links;
+	};
+	TMap<FFormKey, FRefInfo> RefInfos;
+	/** Per cell: reference -> the references in the cell linking to it. */
+	TMap<FFormKey, TMap<FFormKey, TArray<FFormKey>>> CellLinkedFrom;
+	/** References of the cells loaded now, by cell. */
+	TMap<FFormKey, TArray<FFormKey>> LoadedCells;
+	TArray<FFormKey> Locations;
+	/** Location -> the cells in it (XLCN), built once on first use. */
+	TMap<FFormKey, TArray<FFormKey>> LocationCells;
+	bool bLocationCells = false;
 	/** Plugin file names in lower case. */
 	TSet<FString> Plugins;
 	/** Game settings changed by scripts (by editor id, lower case). */

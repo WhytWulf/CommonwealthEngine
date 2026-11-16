@@ -13,15 +13,17 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
+#include "Async/ParallelFor.h"
+#include "Misc/FileHelper.h"
 
 using namespace CEScript;
+using CEScriptDetail::Tag;
 
 static TAutoConsoleVariable<bool> CVarStartQuests(TEXT("ce.Scripts.StartQuests"), true,
 	TEXT("Start the quests marked start game enabled when scripts begin (as a new game does)."));
 
 namespace
 {
-	constexpr uint32 Tag(const char (&S)[5]) { return CEData::MakeTag(S); }
 }
 
 TSharedPtr<const FCEGameData> UCEScriptSubsystem::GameData() const
@@ -301,6 +303,101 @@ void UCEScriptSubsystem::SendInventoryEvent(const FFormKey& Reference, FName Eve
 	}
 }
 
+FString UCEScriptSubsystem::SurveyQuests(const FString& Path)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data) return TEXT("no game data");
+	const TArray<FFormKey> Quests = Data->GetDatabase().GetFormsOfType(Tag("QUST"));
+	struct FTally
+	{
+		TMap<FString, int32> Fill, Fields, Flags, AliasFunctions, StageFunctions;
+	};
+	TArray<FTally> PerQuest;
+	PerQuest.SetNum(Quests.Num());
+	auto TagName = [](uint32 T) { ANSICHAR S[5] = { ANSICHAR(T), ANSICHAR(T >> 8), ANSICHAR(T >> 16), ANSICHAR(T >> 24), 0 }; return FString(S); };
+	ParallelFor(Quests.Num(), [&](int32 q)
+	{
+		FRecordData R;
+		FString Error;
+		if (!Data->GetDatabase().Read(Quests[q], R, Error)) return;
+		FTally& T = PerQuest[q];
+		enum { Header, Stage, Objective, Alias } Section = Header;
+		TSet<FString> AliasFields;
+		bool bAliasConditions = false;
+		for (int32 i = 0; i < R.Fields.Num(); ++i)
+		{
+			const uint32 F = R.Fields[i].Tag;
+			const TConstArrayView<uint8> B(R.Data.GetData() + R.Fields[i].Offset, R.Fields[i].Size);
+			if (F == Tag("INDX")) Section = Stage;
+			else if (F == Tag("QOBJ")) Section = Objective;
+			else if (F == Tag("ALST") || F == Tag("ALLS") || F == Tag("ALCS"))
+			{
+				Section = Alias;
+				AliasFields.Reset();
+				AliasFields.Add(TagName(F));
+				bAliasConditions = false;
+				continue;
+			}
+			if (Section == Alias)
+			{
+				if (F == Tag("ALED"))
+				{
+					// Classify the fill.
+					FString Kind = AliasFields.Contains(TEXT("ALLS")) ? TEXT("loc ") : AliasFields.Contains(TEXT("ALCS")) ? TEXT("coll ") : TEXT("ref ");
+					const TCHAR* Order[] = { TEXT("ALFR"), TEXT("ALUA"), TEXT("ALFL"), TEXT("ALEQ"), TEXT("ALCO"), TEXT("ALFA"), TEXT("ALNA"), TEXT("ALFE"), TEXT("ALFD") };
+					FString How = TEXT("conditions only");
+					for (const TCHAR* O : Order) if (AliasFields.Contains(O)) { How = O; break; }
+					if (How == TEXT("conditions only") && !bAliasConditions) How = TEXT("nothing (forced by script)");
+					T.Fill.FindOrAdd(Kind + How)++;
+					continue;
+				}
+				AliasFields.Add(TagName(F));
+				T.Fields.FindOrAdd(TagName(F))++;
+				if (F == Tag("FNAM") && B.Num() >= 4)
+				{
+					uint32 Flags;
+					FMemory::Memcpy(&Flags, B.GetData(), 4);
+					for (int32 Bit = 0; Bit < 32; ++Bit) if (Flags & (1u << Bit)) T.Flags.FindOrAdd(FString::Printf(TEXT("0x%X"), 1u << Bit))++;
+				}
+			}
+			if (F == Tag("CTDA") && B.Num() >= 32)
+			{
+				uint16 Fn;
+				uint32 RunOn;
+				FMemory::Memcpy(&Fn, B.GetData() + 8, 2);
+				FMemory::Memcpy(&RunOn, B.GetData() + 20, 4);
+				const FString Key = FString::Printf(TEXT("%d runon %u"), Fn, RunOn);
+				if (Section == Alias) { T.AliasFunctions.FindOrAdd(Key)++; bAliasConditions = true; }
+				else if (Section == Stage) T.StageFunctions.FindOrAdd(Key)++;
+			}
+		}
+	});
+	FTally All;
+	for (const FTally& T : PerQuest)
+	{
+		for (const auto& P : T.Fill) All.Fill.FindOrAdd(P.Key) += P.Value;
+		for (const auto& P : T.Fields) All.Fields.FindOrAdd(P.Key) += P.Value;
+		for (const auto& P : T.Flags) All.Flags.FindOrAdd(P.Key) += P.Value;
+		for (const auto& P : T.AliasFunctions) All.AliasFunctions.FindOrAdd(P.Key) += P.Value;
+		for (const auto& P : T.StageFunctions) All.StageFunctions.FindOrAdd(P.Key) += P.Value;
+	}
+	FString Out = FString::Printf(TEXT("%d quests\n"), Quests.Num());
+	auto Section = [&Out](const TCHAR* Title, TMap<FString, int32> Map, int32 Max)
+	{
+		Map.ValueSort([](int32 A, int32 B) { return A > B; });
+		Out += FString::Printf(TEXT("\n%s\n"), Title);
+		int32 n = 0;
+		for (const auto& P : Map) { if (n++ >= Max) break; Out += FString::Printf(TEXT("%8d  %s\n"), P.Value, *P.Key); }
+	};
+	Section(TEXT("alias fills"), All.Fill, 40);
+	Section(TEXT("alias fields"), All.Fields, 60);
+	Section(TEXT("alias FNAM bits"), All.Flags, 32);
+	Section(TEXT("alias condition functions (function, run on)"), All.AliasFunctions, 60);
+	Section(TEXT("stage condition functions (function, run on)"), All.StageFunctions, 60);
+	FFileHelper::SaveStringToFile(Out, *Path);
+	return Out;
+}
+
 void UCEScriptSubsystem::StartGameQuests()
 {
 	if (bGameQuestsStarted || !VM || !State) return;
@@ -337,11 +434,12 @@ void UCEScriptSubsystem::StartGameQuests()
 	}
 	// Higher priority first, as the game orders them.
 	ToStart.Sort([&](const FFormKey& A, const FFormKey& B) { return State->QuestRecords[A]->Priority > State->QuestRecords[B]->Priority; });
+	int32 Refused = 0;
 	for (const FFormKey& Quest : ToStart)
 	{
 		BindForm(Quest);
-		State->Quests->Start(Quest);
+		if (!State->Quests->Start(Quest)) ++Refused;
 	}
-	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %d quests, %d start game enabled, started in %.0f ms"), Quests.Num(), ToStart.Num(),
-		(FPlatformTime::Seconds() - Begin) * 1000.0);
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %d quests, %d start game enabled (%d didn't start: a required alias found nothing), in %.0f ms"), Quests.Num(),
+		ToStart.Num(), Refused, (FPlatformTime::Seconds() - Begin) * 1000.0);
 }

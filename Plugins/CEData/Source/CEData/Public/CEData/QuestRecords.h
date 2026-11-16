@@ -76,12 +76,19 @@ struct CEDATA_API FQuestRecord
 		/** Fill: a new reference of an object (ALCO) placed at an alias (ALCA, low bits). */
 		FFormKey CreateObject;
 		int32 CreateAtAlias = INDEX_NONE;
-		/** Fill from conditions (find matching reference): the alias's conditions. */
+		/** Fill: a reference linked to / from another alias's reference (ALNA, ALNT: 0 linked ref, 1 linked from). */
+		int32 NearAlias = INDEX_NONE;
+		int32 NearType = 0;
+		/** Fill: from the story manager event that started the quest (ALFE / ALFD). */
+		bool bFromEvent = false;
+		/** The alias's conditions: a reference / location matching them fills it when nothing else says (and filter others). */
 		TArray<FCondition> Conditions;
 		TArray<FFormKey> Keywords;
 		TArray<FFormKey> Packages;
 		FRecordText DisplayName;
 		bool IsOptional() const { return (Flags & 0x2) != 0; }
+		/** Find matching reference: only in the loaded area (0x20), the closest (0x2000). */
+		bool IsInLoadedArea() const { return (Flags & 0x20) != 0; }
 	};
 
 	FString EditorId;

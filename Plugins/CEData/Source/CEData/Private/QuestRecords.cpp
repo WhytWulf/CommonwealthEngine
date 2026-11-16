@@ -145,6 +145,9 @@ bool CEData::DecodeQuest(const FRecordData& R, bool bLocalized, FQuestRecord& Ou
 				case T("ALCO"): A.CreateObject = Form(B); break;
 				case T("ALCA"): A.CreateAtAlias = int32(ReadAt<uint32>(B, 0) & 0xFFFF); break;
 				case T("ALPC"): A.Packages.Add(Form(B)); break;
+				case T("ALNA"): A.NearAlias = ReadAt<int32>(B, 0, INDEX_NONE); break;
+				case T("ALNT"): A.NearType = ReadAt<int32>(B, 0); break;
+				case T("ALFE"): A.bFromEvent = true; break;
 				case T("ALDN"): A.DisplayName = ReadText(B, bLocalized); break;
 				case T("KWDA"):
 					for (int32 k = 0; k + 4 <= B.Num(); k += 4) A.Keywords.Add(Form(B, k));

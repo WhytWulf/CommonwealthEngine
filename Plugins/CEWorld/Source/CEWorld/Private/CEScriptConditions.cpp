@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: MIT
+// Conditions as scripts' systems see them (quest stage log entries, alias fills), and the searches that fill aliases:
+// near another alias's reference, among a location's references of a type, or among references matching conditions.
+// Function indices from public community documentation (xEdit definitions), checked against the game's records; a
+// function not known here is reported as such, never guessed.
+//
+// Cost: reference facts are read once and cached; searches look only at the references a fill can reach (the near
+// reference's links, a location's references, the loaded cells, placed actors of a base) - never the whole load order.
+#include "CEScriptState.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEData/Conditions.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/RecordData.h"
+#include "Async/ParallelFor.h"
+
+using namespace CEScript;
+using CEScriptDetail::Tag;
+
+namespace
+{
+	/** Form ids in a field of 4-byte ids (KWDA, XLRT...). */
+	bool ListHas(const FRecordData& R, uint32 Field, const FFormKey& Want)
+	{
+		const TConstArrayView<uint8> B = R.Get(Field);
+		for (int32 o = 0; o + 4 <= B.Num(); o += 4)
+		{
+			uint32 Id;
+			FMemory::Memcpy(&Id, B.GetData() + o, 4);
+			if (Id && R.ResolveFormId(Id) == Want) return true;
+		}
+		return false;
+	}
+}
+
+TConstArrayView<FFormKey> UCEScriptSubsystem::PlacedActorsOf(const FFormKey& Base)
+{
+	if (!State) return {};
+	if (!State->bActorIndex)
+	{
+		State->bActorIndex = true;
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const TArray<FFormKey> Actors = Data ? Data->GetDatabase().GetFormsOfType(Tag("ACHR")) : TArray<FFormKey>();
+		TArray<FFormKey> Bases;
+		Bases.SetNum(Actors.Num());
+		ParallelFor(Actors.Num(), [&](int32 i)
+		{
+			FRecordData R;
+			FString E;
+			if (Data->GetDatabase().Read(Actors[i], R, E) && !R.IsDeleted()) Bases[i] = R.GetFormKey(Tag("NAME"));
+		});
+		for (int32 i = 0; i < Actors.Num(); ++i)
+		{
+			if (!Bases[i].IsNull()) State->ActorsByBase.FindOrAdd(Bases[i]).Add(Actors[i]);
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: indexed %d placed actors"), Actors.Num());
+	}
+	const TArray<FFormKey>* Found = State->ActorsByBase.Find(Base);
+	return Found ? TConstArrayView<FFormKey>(*Found) : TConstArrayView<FFormKey>();
+}
+
+namespace
+{
+	const FCEScriptState::FRefInfo& RefInfo(UCEScriptSubsystem& S, FCEScriptState& State, const FFormKey& Ref)
+	{
+		if (const FCEScriptState::FRefInfo* Found = State.RefInfos.Find(Ref)) return *Found;
+		FCEScriptState::FRefInfo Info;
+		if (const FFormKey* Base = State.Created.Find(Ref))
+		{
+			Info.Base = *Base;
+		}
+		else
+		{
+			FRecordData R;
+			if (S.ReadRecord(Ref, R))
+			{
+				Info.Base = R.GetFormKey(Tag("NAME"));
+				const TConstArrayView<uint8> Types = R.Get(Tag("XLRT"));
+				for (int32 o = 0; o + 4 <= Types.Num(); o += 4)
+				{
+					uint32 Id;
+					FMemory::Memcpy(&Id, Types.GetData() + o, 4);
+					if (Id) Info.RefTypes.Add(R.ResolveFormId(Id));
+				}
+				const uint32 LinkTag = R.Count(Tag("XLKR")) > 0 ? Tag("XLKR") : Tag("LNKR");
+				for (int32 i = 0; i < R.Count(LinkTag); ++i)
+				{
+					uint32 K = 0, T = 0;
+					if (R.Read(LinkTag, 0, K, i) && R.Read(LinkTag, 4, T, i) && T) Info.Links.Emplace(K ? R.ResolveFormId(K) : FFormKey(), R.ResolveFormId(T));
+				}
+			}
+			if (const TSharedPtr<const FCEGameData> Data = S.GameData()) Info.Cell = Data->GetDatabase().GetReferenceCell(Ref);
+		}
+		return State.RefInfos.Add(Ref, MoveTemp(Info));
+	}
+}
+
+TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const FFormKey& InSubject, const FFormKey& Quest)
+{
+	if (!State) return TOptional<float>();
+	FCEQuests* Quests = State->Quests.Get();
+	auto AliasRef = [&](int32 Id) { return Quests ? Quests->GetAlias(Quest, Id) : FFormKey(); };
+	// Run on: 0 subject, 2 a reference, 5 a quest alias (Param3); others (target, combat target, event data...) unknown.
+	FFormKey Subject;
+	switch (C.RunOn)
+	{
+	case 0: Subject = InSubject; break;
+	case 2: Subject = C.Reference; break;
+	case 5: Subject = AliasRef(C.Param3); break;
+	default: return TOptional<float>();
+	}
+	if (C.Flags & 0x10) return TOptional<float>(); // swap subject and target
+	// "Use aliases": a reference parameter is an alias id.
+	const FFormKey Param1 = (C.Flags & 0x2) ? AliasRef(int32(C.Param1)) : C.Param1Form;
+	auto B = [](bool b) { return b ? 1.f : 0.f; };
+	const FFormKey Base = Subject == PlayerReference() ? FFormKey(FName(TEXT("Fallout4.esm")), 0x7) : RefInfo(*this, *State, Subject).Base;
+	auto ReadBase = [&](FRecordData& R) { return ReadRecord(Base.IsNull() ? Subject : Base, R); };
+	// A reference's location: its cell's (XLCN), else its worldspace's; a location is its own.
+	auto LocationOf = [&](const FFormKey& Ref) -> FFormKey
+	{
+		if (FormType(Ref) == Tag("LCTN")) return Ref;
+		const FCEScriptState::FRefInfo& Info = RefInfo(*this, *State, Ref);
+		FRecordData R;
+		FFormKey L = ReadRecord(Info.Cell, R) ? R.GetFormKey(Tag("XLCN")) : FFormKey();
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		if (L.IsNull() && Data && ReadRecord(Data->GetDatabase().GetCellWorld(Info.Cell), R)) L = R.GetFormKey(Tag("XLCN"));
+		return L;
+	};
+	auto Within = [&](FFormKey At, const FFormKey& Want)
+	{
+		for (int32 Depth = 0; !At.IsNull() && Depth < 16; ++Depth)
+		{
+			if (At == Want) return true;
+			FRecordData R;
+			At = ReadRecord(At, R) ? R.GetFormKey(Tag("PNAM")) : FFormKey();
+		}
+		return false;
+	};
+	switch (C.Function)
+	{
+	case 14: case 277: // GetValue, GetBaseValue
+	{
+		if (C.Function == 14)
+		{
+			if (const TMap<FFormKey, float>* V = State->Values.Find(Subject); V && V->Contains(C.Param1Form)) return (*V)[C.Param1Form];
+		}
+		if (const TMap<FFormKey, float>* V = State->BaseValues.Find(Subject); V && V->Contains(C.Param1Form)) return (*V)[C.Param1Form];
+		FRecordData R;
+		float Out = 0.f;
+		if (ReadBase(R))
+		{
+			for (int32 i = 0; i < R.Count(Tag("PRPS")); ++i)
+			{
+				uint32 Id = 0;
+				float F = 0.f;
+				if (R.Read(Tag("PRPS"), 0, Id, i) && R.Read(Tag("PRPS"), 4, F, i) && R.ResolveFormId(Id) == C.Param1Form) Out = F;
+			}
+		}
+		return Out;
+	}
+	case 35: return B(IsDisabled(Subject));                                              // GetDisabled
+	case 46: return B(State->Dead.Contains(Subject));                                    // GetDead
+	case 56: return B(Quests && Quests->IsRunning(C.Param1Form));                        // GetQuestRunning
+	case 58: return Quests ? float(Quests->GetStage(C.Param1Form)) : 0.f;                // GetStage
+	case 59: return B(Quests && Quests->IsStageDone(C.Param1Form, int32(C.Param2)));      // GetStageDone
+	case 67: return B(RefInfo(*this, *State, Subject).Cell == C.Param1Form);              // GetInCell
+	case 69: { FRecordData R; return B(ReadBase(R) && R.GetFormKey(Tag("RNAM")) == C.Param1Form); } // GetIsRace
+	case 70: { FRecordData R; uint32 F = 0; return B(ReadBase(R) && R.Read(Tag("ACBS"), 0, F) && (F & 1) == C.Param1); } // GetIsSex
+	case 71: case 73:                                                                    // GetInFaction, GetFactionRank
+	{
+		int32 Rank = -2;
+		if (const TMap<FFormKey, int32>* Set = State->FactionRanks.Find(Subject); Set && Set->Contains(C.Param1Form)) Rank = (*Set)[C.Param1Form];
+		else
+		{
+			FRecordData R;
+			if (ReadBase(R))
+			{
+				for (int32 i = 0; i < R.Count(Tag("SNAM")); ++i)
+				{
+					uint32 Id = 0;
+					int8 Value = 0;
+					if (R.Read(Tag("SNAM"), 0, Id, i) && R.Read(Tag("SNAM"), 4, Value, i) && R.ResolveFormId(Id) == C.Param1Form) Rank = Value;
+				}
+			}
+		}
+		return C.Function == 71 ? B(Rank >= 0) : float(Rank);
+	}
+	case 72: return B(Base == C.Param1Form || Subject == C.Param1Form);                  // GetIsID
+	case 74:                                                                              // GetGlobalValue
+	{
+		if (const float* G = State->Globals.Find(C.Param1Form)) return *G;
+		FRecordData R;
+		float V = 0.f;
+		if (ReadRecord(C.Param1Form, R)) R.Read(Tag("FLTV"), 0, V);
+		return V;
+	}
+	case 77: return float(FMath::RandRange(0, 99));                                       // GetRandomPercent
+	case 136: return B(Subject == Param1);                                                // GetIsReference
+	case 203: return B(State->Destroyed.Contains(Subject));                               // GetDestroyed
+	case 300:                                                                             // IsInInterior (cell DATA flag 0x1)
+	{
+		FRecordData R;
+		uint16 Flags = 0;
+		return B(ReadRecord(RefInfo(*this, *State, Subject).Cell, R) && R.Read(Tag("DATA"), 0, Flags) && (Flags & 0x1));
+	}
+	case 310:                                                                             // GetInWorldspace
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		return B(Data && Data->GetDatabase().GetCellWorld(RefInfo(*this, *State, Subject).Cell) == C.Param1Form);
+	}
+	case 359: case 565: return B(Within(LocationOf(Subject), C.Param1Form));              // GetInCurrentLoc, GetIsEditorLocation
+	case 426:                                                                             // GetIsVoiceType (a type or a list of them)
+	{
+		FRecordData R;
+		if (!ReadBase(R)) return 0.f;
+		const FFormKey Voice = R.GetFormKey(Tag("VTCK"));
+		if (Voice == C.Param1Form) return 1.f;
+		FRecordData L;
+		return B(ReadRecord(C.Param1Form, L) && L.Type == Tag("FLST") && [&] { for (int32 i = 0; i < L.Count(Tag("LNAM")); ++i) { uint32 Id = 0; if (L.Read(Tag("LNAM"), 0, Id, i) && L.ResolveFormId(Id) == Voice) return true; } return false; }());
+	}
+	case 560:                                                                             // HasKeyword
+	{
+		if (const TSet<FFormKey>* Removed = State->KeywordsRemoved.Find(Subject); Removed && Removed->Contains(C.Param1Form)) return 0.f;
+		if (const TSet<FFormKey>* Added = State->KeywordsAdded.Find(Subject); Added && Added->Contains(C.Param1Form)) return 1.f;
+		FRecordData R;
+		if (ReadRecord(Subject, R) && ListHas(R, Tag("KWDA"), C.Param1Form)) return 1.f;
+		return B(ReadBase(R) && ListHas(R, Tag("KWDA"), C.Param1Form));
+	}
+	case 561: return B(RefInfo(*this, *State, Subject).RefTypes.Contains(C.Param1Form));  // HasRefType
+	case 562: { FRecordData R; return B(ReadRecord(LocationOf(Subject), R) && ListHas(R, Tag("KWDA"), C.Param1Form)); } // LocationHasKeyword
+	case 563:                                                                             // LocationHasRefType
+	{
+		FRecordData R;
+		TArray<FLocationReference> Refs;
+		if (ReadRecord(LocationOf(Subject), R)) CEData::DecodeLocationReferences(R, Refs);
+		return B(Refs.ContainsByPredicate([&](const FLocationReference& L) { return L.RefType == C.Param1Form; }));
+	}
+	case 566: return B(!Subject.IsNull() && Subject == AliasRef(int32(C.Param1)));       // GetIsAliasRef
+	case 650:                                                                             // linked to (alias / reference) by keyword
+	{
+		const FFormKey Keyword = C.Param2 ? C.Param2Form : FFormKey();
+		const TPair<FFormKey, FFormKey> Key(Subject, Keyword);
+		if (const FFormKey* Set = State->Links.Find(Key)) return B(*Set == Param1);
+		return B(RefInfo(*this, *State, Subject).Links.Contains(TPair<FFormKey, FFormKey>(Keyword, Param1)));
+	}
+	case 629:                                                                             // GetVMQuestVariable(quest, "::name_var")
+	{
+		const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(C.Param1Form);
+		const FString Name = C.StringParam2.IsEmpty() ? C.StringParam1 : C.StringParam2;
+		if (!Obj || Name.IsEmpty()) return TOptional<float>();
+		for (const TSharedPtr<FScriptInstance>& I : (*Obj)->Scripts)
+		{
+			for (const FScriptClass* Cl = I->Class; Cl; Cl = Cl->Parent)
+			{
+				for (const FString& Try : { Name, FString::Printf(TEXT("::%s_var"), *Name) })
+				{
+					if (const int32* Index = Cl->VariableIndex.Find(FName(*Try)); Index && I->Variables.IsValidIndex(*Index)) return I->Variables[*Index].AsFloat();
+				}
+			}
+		}
+		return TOptional<float>();
+	}
+	default:
+		return TOptional<float>();
+	}
+}
+
+bool UCEScriptSubsystem::ScriptConditions(TConstArrayView<FCondition> Conditions, const FFormKey& Subject, const FFormKey& Quest, bool bUnknownHolds,
+	bool* bOutUnknown)
+{
+	bool bUnknown = false;
+	const bool bHolds = CEData::EvaluateConditions(Conditions, [&](const FCondition& C) -> float
+	{
+		const TOptional<float> V = ScriptCondition(C, Subject, Quest);
+		if (V.IsSet()) return *V;
+		bUnknown = true;
+		// A value that makes this one condition pass (or fail) as asked.
+		const float Against = C.UsesGlobal() ? 0.f : C.Value;
+		for (const float Try : { Against, Against + 1.f, Against - 1.f })
+		{
+			if (C.Test(Try, Against) == bUnknownHolds) return Try;
+		}
+		return Against;
+	}, [&](const FFormKey& Global)
+	{
+		if (const float* G = State ? State->Globals.Find(Global) : nullptr) return *G;
+		FRecordData R;
+		float V = 0.f;
+		if (ReadRecord(Global, R)) R.Read(Tag("FLTV"), 0, V);
+		return V;
+	});
+	if (bOutUnknown) *bOutUnknown = bUnknown;
+	return bHolds;
+}
+
+TOptional<FFormKey> UCEScriptSubsystem::FindAliasFill(const FFormKey& Quest, const FQuestRecord::FAlias& Alias)
+{
+	using EKind = FQuestRecord::FAlias::EKind;
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!State || !State->Quests || !Data) return TOptional<FFormKey>();
+	FCEQuests& Quests = *State->Quests;
+	// The first candidate whose conditions hold. Conditions this engine can't evaluate: such a candidate still counts
+	// (the search was narrow), but finding nothing then means "can't tell", not "nothing".
+	bool bAnyUnknown = false;
+	auto Pick = [&](TConstArrayView<FFormKey> Candidates) -> FFormKey
+	{
+		for (const FFormKey& C : Candidates)
+		{
+			if (C.IsNull() || State->Deleted.Contains(C)) continue;
+			if (!(Alias.Flags & 0x10) && State->Dead.Contains(C)) continue; // allow dead
+			bool bUnknown = false;
+			if (ScriptConditions(Alias.Conditions, C, Quest, true, &bUnknown))
+			{
+				return C;
+			}
+			bAnyUnknown |= bUnknown;
+		}
+		return FFormKey();
+	};
+	auto Result = [&](const FFormKey& Found) -> TOptional<FFormKey>
+	{
+		if (Found.IsNull() && bAnyUnknown) return TOptional<FFormKey>();
+		return Found;
+	};
+
+	// Near another alias's reference: references it links to, and that link to it (in its cell).
+	if (Alias.NearAlias != INDEX_NONE)
+	{
+		const FFormKey Near = Quests.GetAlias(Quest, Alias.NearAlias);
+		if (Near.IsNull()) return TOptional<FFormKey>();
+		TArray<FFormKey> Candidates;
+		for (const TPair<FFormKey, FFormKey>& L : RefInfo(*this, *State, Near).Links) Candidates.AddUnique(L.Value);
+		const FFormKey Cell = RefInfo(*this, *State, Near).Cell;
+		TMap<FFormKey, TArray<FFormKey>>* LinkedFrom = State->CellLinkedFrom.Find(Cell);
+		if (!LinkedFrom && !Cell.IsNull())
+		{
+			LinkedFrom = &State->CellLinkedFrom.Add(Cell);
+			for (const FFormKey& Ref : Data->GetDatabase().GetCellReferences(Cell))
+			{
+				for (const TPair<FFormKey, FFormKey>& L : RefInfo(*this, *State, Ref).Links) LinkedFrom->FindOrAdd(L.Value).Add(Ref);
+			}
+		}
+		if (LinkedFrom)
+		{
+			if (const TArray<FFormKey>* From = LinkedFrom->Find(Near)) for (const FFormKey& F : *From) Candidates.AddUnique(F);
+		}
+		return Result(Pick(Candidates));
+	}
+
+	// A location's references of a ref type (static references, LCSR / ACSR), filtered by the conditions.
+	if (Alias.LocationAlias != INDEX_NONE && !Alias.LocationRefType.IsNull())
+	{
+		const FFormKey Location = Quests.GetAlias(Quest, Alias.LocationAlias);
+		FRecordData R;
+		if (Location.IsNull() || !ReadRecord(Location, R)) return TOptional<FFormKey>();
+		TArray<FLocationReference> Refs;
+		CEData::DecodeLocationReferences(R, Refs);
+		TArray<FFormKey> Candidates;
+		for (const FLocationReference& L : Refs) if (L.RefType == Alias.LocationRefType) Candidates.Add(L.Reference);
+		// The game's map marker ref type: the location's world map marker.
+		static const FFormKey MapMarkerRefType(FName(TEXT("Fallout4.esm")), 0x2271F);
+		if (Alias.LocationRefType == MapMarkerRefType) Candidates.AddUnique(R.GetFormKey(Tag("MNAM")));
+		FFormKey Found = Pick(Candidates);
+		if (!Found.IsNull()) return Found;
+		// References carrying the type themselves (XLRT): the location's persistent and unique references, then those
+		// of its cells and its child locations' cells.
+		auto HasType = [&](const FFormKey& Ref) { return RefInfo(*this, *State, Ref).RefTypes.Contains(Alias.LocationRefType); };
+		Candidates.Reset();
+		for (const uint32 Field : { Tag("LCPR"), Tag("ACPR"), Tag("LCUN"), Tag("ACUN") })
+		{
+			const bool bUnique = Field == Tag("LCUN") || Field == Tag("ACUN");
+			for (int32 i = 0; i < R.Count(Field); ++i)
+			{
+				const TConstArrayView<uint8> B = R.Get(Field, i);
+				for (int32 o = 0; o + 12 <= B.Num(); o += 12)
+				{
+					uint32 Id = 0;
+					FMemory::Memcpy(&Id, B.GetData() + o + (bUnique ? 4 : 0), 4);
+					if (Id && HasType(R.ResolveFormId(Id))) Candidates.AddUnique(R.ResolveFormId(Id));
+				}
+			}
+		}
+		Found = Pick(Candidates);
+		if (!Found.IsNull()) return Found;
+		if (!State->bLocationCells)
+		{
+			State->bLocationCells = true;
+			const TArray<FFormKey> Cells = Data->GetDatabase().GetFormsOfType(Tag("CELL"));
+			TArray<FFormKey> Of;
+			Of.SetNum(Cells.Num());
+			ParallelFor(Cells.Num(), [&](int32 i)
+			{
+				FRecordData C;
+				FString E;
+				if (Data->GetDatabase().Read(Cells[i], C, E)) Of[i] = C.GetFormKey(Tag("XLCN"));
+			});
+			for (int32 i = 0; i < Cells.Num(); ++i) if (!Of[i].IsNull()) State->LocationCells.FindOrAdd(Of[i]).Add(Cells[i]);
+			UE_LOG(LogCEWorld, Log, TEXT("Scripts: indexed %d cells' locations"), Cells.Num());
+		}
+		Candidates.Reset();
+		for (const TPair<FFormKey, TArray<FFormKey>>& L : State->LocationCells)
+		{
+			// The location or one inside it (PNAM chain).
+			FFormKey At = L.Key;
+			bool bInside = false;
+			for (int32 Depth = 0; !At.IsNull() && Depth < 16 && !bInside; ++Depth)
+			{
+				bInside = At == Location;
+				FRecordData P;
+				if (!bInside) At = ReadRecord(At, P) ? P.GetFormKey(Tag("PNAM")) : FFormKey();
+			}
+			if (!bInside) continue;
+			for (const FFormKey& Cell : L.Value)
+			{
+				for (const FFormKey& Ref : Data->GetDatabase().GetCellReferences(Cell)) if (HasType(Ref)) Candidates.Add(Ref);
+			}
+		}
+		Found = Pick(Candidates);
+		// The game also derives location data we don't rebuild in full: nothing found is "can't tell", not "nothing".
+		if (Found.IsNull()) UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: quest %s alias %d: no %s in %s"), *Quest.ToString(), Alias.Id,
+			*Alias.LocationRefType.ToString(), *Location.ToString());
+		return Found.IsNull() ? TOptional<FFormKey>() : TOptional<FFormKey>(Found);
+	}
+
+	if (Alias.Conditions.IsEmpty()) return TOptional<FFormKey>(); // filled by scripts (ForceRefTo)
+
+	// Locations matching the conditions.
+	if (Alias.Kind == EKind::Location)
+	{
+		if (State->Locations.IsEmpty()) State->Locations = Data->GetDatabase().GetFormsOfType(Tag("LCTN"));
+		return Result(Pick(State->Locations));
+	}
+	if (Alias.Kind == EKind::Collection) return TOptional<FFormKey>();
+
+	// References matching the conditions: those loaded, then (unless only in the loaded area) placed actors of the
+	// bases the conditions name (GetIsID).
+	TArray<FFormKey> Candidates;
+	for (const TPair<FFormKey, TArray<FFormKey>>& Cell : State->LoadedCells) Candidates.Append(Cell.Value);
+	FFormKey Found = Pick(Candidates);
+	if (Found.IsNull() && !Alias.IsInLoadedArea())
+	{
+		Candidates.Reset();
+		for (const FCondition& C : Alias.Conditions)
+		{
+			if (C.Function == 72 && C.RunOn == 0 && !C.IsOr()) Candidates.Append(PlacedActorsOf(C.Param1Form));
+		}
+		Found = Pick(Candidates);
+		if (Candidates.IsEmpty()) bAnyUnknown = true; // the rest of the world wasn't searched
+	}
+	return Result(Found);
+}

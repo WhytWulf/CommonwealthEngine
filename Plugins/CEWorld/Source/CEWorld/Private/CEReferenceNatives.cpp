@@ -11,10 +11,10 @@
 #include "CEData/RecordData.h"
 
 using namespace CEScript;
+using CEScriptDetail::Tag;
 
 namespace
 {
-	constexpr uint32 Tag(const char (&S)[5]) { return CEData::MakeTag(S); }
 	using SV = FScriptValue;
 	const FName RuntimePlugin(TEXT("<runtime>"));
 

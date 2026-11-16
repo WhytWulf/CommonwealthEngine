@@ -43,7 +43,9 @@ bool FCEQuestRecordTest::RunTest(const FString&)
 		FFieldWriter("ALST").Add(int32(0)), Str("ALID", TEXT("Door")), FFieldWriter("FNAM").Add(uint32(0x2)), Form("ALFR", 0x900), FFieldWriter("ALED"),
 		FFieldWriter("ALLS").Add(int32(1)), Str("ALID", TEXT("Place")), FFieldWriter("FNAM").Add(uint32(0)), Form("ALFL", 0x901), FFieldWriter("ALED"),
 		FFieldWriter("ALST").Add(int32(2)), Str("ALID", TEXT("Marker")), FFieldWriter("FNAM").Add(uint32(0)), FFieldWriter("ALFA").Add(int32(1)), Form("ALRT", 0x902), FFieldWriter("ALED"),
-		FFieldWriter("ALCS").Add(int32(3)), FFieldWriter("ALED") });
+		FFieldWriter("ALCS").Add(int32(3)), FFieldWriter("ALED"),
+		FFieldWriter("ALST").Add(int32(4)), Str("ALID", TEXT("NearDoor")), FFieldWriter("FNAM").Add(uint32(0x20)), FFieldWriter("ALNA").Add(int32(0)),
+		FFieldWriter("ALNT").Add(int32(1)), FFieldWriter("ALED") });
 	P.Record("QUST", 0x801, { Str("EDID", TEXT("NextQuest")) });
 	P.EndGroup();
 	P.BeginGroup(Tag("DIAL"), 0);
@@ -93,7 +95,7 @@ bool FCEQuestRecordTest::RunTest(const FString&)
 		TestEqual(TEXT("its text"), O->Text.Inline, FString(TEXT("Leave the vault")));
 		TestEqual(TEXT("its target alias"), O->TargetAliases.Num() == 1 ? O->TargetAliases[0] : -1, 1);
 	}
-	if (TestEqual(TEXT("aliases"), Q.Aliases.Num(), 4))
+	if (TestEqual(TEXT("aliases"), Q.Aliases.Num(), 5))
 	{
 		TestEqual(TEXT("door name"), Q.Aliases[0].Name, FString(TEXT("Door")));
 		TestTrue(TEXT("optional"), Q.Aliases[0].IsOptional());
@@ -104,6 +106,10 @@ bool FCEQuestRecordTest::RunTest(const FString&)
 		TestEqual(TEXT("ref type"), Q.Aliases[2].LocationRefType, FFormKey(Plugin, 0x902));
 		TestTrue(TEXT("collection"), Q.Aliases[3].Kind == FQuestRecord::FAlias::EKind::Collection);
 		TestTrue(TEXT("alias by id"), Q.FindAlias(3) == &Q.Aliases[3]);
+		TestEqual(TEXT("near alias"), Q.Aliases[4].NearAlias, 0);
+		TestEqual(TEXT("near type"), Q.Aliases[4].NearType, 1);
+		TestTrue(TEXT("loaded area"), Q.Aliases[4].IsInLoadedArea());
+		TestEqual(TEXT("others aren't near"), Q.Aliases[0].NearAlias, int32(INDEX_NONE));
 	}
 	return true;
 }

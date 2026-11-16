@@ -86,6 +86,8 @@ private:
 		TMap<int32, uint8> Objectives;
 		TMap<int32, FFormKey> Aliases;
 		TMap<int32, TArray<FFormKey>> Collections;
+		/** Times started (kept across Reset): a quest restarted over and over is reported. */
+		int32 Starts = 0;
 	};
 	FState& State(const FFormKey& Quest) { return Quests.FindOrAdd(Quest); }
 	const FState* Find(const FFormKey& Quest) const { return Quests.Find(Quest); }

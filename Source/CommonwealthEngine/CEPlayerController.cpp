@@ -440,6 +440,14 @@ void ACEPlayerController::scriptsurvey()
 	for (const FString& Line : Lines) UE_LOG(LogCommonwealth, Log, TEXT("scriptsurvey: %s"), *Line);
 }
 
+void ACEPlayerController::questsurvey()
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	const FString Summary = Scripts->SurveyQuests(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("QuestSurvey.txt")));
+	UE_LOG(LogCommonwealth, Log, TEXT("questsurvey: written (%d characters)"), Summary.Len());
+}
+
 void ACEPlayerController::scriptmissing()
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();

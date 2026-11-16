@@ -243,6 +243,7 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 	int32 NumTriggers = 0;
 	TArray<FFormKey> References(Data->GetDatabase().GetCellReferences(Cell->GetCell()));
 	References.Append(Cell->GetPersistentReferences());
+	if (State) State->LoadedCells.Add(Cell->GetCell(), References);
 	for (const FFormKey& Ref : References)
 	{
 		BindReference(Ref);
@@ -277,6 +278,7 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 
 void UCEScriptSubsystem::OnCellUnloaded(ACECellActor* Cell)
 {
+	if (State && Cell) State->LoadedCells.Remove(Cell->GetCell());
 	TArray<FFormKey> Scripted;
 	if (!VM || !CellScripted.RemoveAndCopyValue(Cell, Scripted)) return;
 	for (const FFormKey& Ref : Scripted)
