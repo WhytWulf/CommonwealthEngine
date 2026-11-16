@@ -2,6 +2,7 @@
 #include "CEWorld/CEActorBehavior.h"
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldLog.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/RecordData.h"
 #include "CEData/PluginHeader.h"
@@ -74,6 +75,13 @@ bool CEWorld::ResolveBehavior(const FCEGameData& Data, const FCEAppearance& Appe
 			return Own.ContainsByPredicate([&](const FString& Keyword) { return Keyword.Equals(Name, ESearchCase::IgnoreCase); });
 		});
 	};
+	// Creatures (brahmin, dogs, deathclaws, radroaches...) have no subgraphs: their project's root graph is the whole
+	// behaviour, with clips in the project's own folders.
+	if (!Subgraphs.ContainsByPredicate([&](const FRaceSubgraph& S) { return S.Role == Role && S.bFirstPerson == bFirstPerson && !S.BehaviorGraph.IsEmpty(); }))
+	{
+		UE_LOG(LogCEWorld, Verbose, TEXT("Behaviour: race %s has %d subgraphs, none for role %d: its project's root graph alone"), *Race.EditorId, Subgraphs.Num(), int32(Role));
+		return true;
+	}
 	const FRaceSubgraph* Best = nullptr;
 	for (const FRaceSubgraph& S : Subgraphs)
 	{
