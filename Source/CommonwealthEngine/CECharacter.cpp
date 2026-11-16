@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CECharacter.h"
+#include "CESettings.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/Texture2D.h"
 #include "Components/PointLightComponent.h"
@@ -187,9 +188,21 @@ void ACECharacter::Tick(float DeltaSeconds)
 	}
 }
 
+void ACECharacter::Turn(float Value)
+{
+	AddControllerYawInput(Value * FCESettings::Get().MouseSensitivity);
+}
+
+void ACECharacter::LookUp(float Value)
+{
+	const FCESettings& Settings = FCESettings::Get();
+	AddControllerPitchInput((Settings.bInvertY ? Value : -Value) * Settings.MouseSensitivity);
+}
+
 void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 {
 	Super::CalcCamera(DeltaTime, OutResult);
+	OutResult.FOV = FCESettings::Get().FieldOfView; // character creation's portrait sets its own below
 	const float Distance = CVarThirdPerson.GetValueOnGameThread();
 	static const FName HeadBone(TEXT("Head"));
 	if (Distance <= 0.f && CVarHeadCamera.GetValueOnGameThread() && GetMesh()->GetSkeletalMeshAsset() && GetMesh()->GetBoneIndex(HeadBone) != INDEX_NONE)

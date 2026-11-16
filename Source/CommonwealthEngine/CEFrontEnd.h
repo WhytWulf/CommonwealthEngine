@@ -19,7 +19,7 @@ class UGameViewportClient;
 class FCEFrontEnd
 {
 public:
-	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause };
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
 	~FCEFrontEnd();
@@ -27,12 +27,23 @@ public:
 	void Show(EScreen Screen);
 	void Hide() { Show(EScreen::None); }
 	EScreen GetScreen() const { return Screen; }
+	/** Hosts a new game others can join (a listen server on the settings' port), then character creation. */
+	void HostGame();
+	/** Opens the game being played to others (listen on the settings' port) without leaving it. */
+	void OpenToOthers();
+	/** Joins the game at the settings' join address. */
+	void JoinGame();
+	/** Esc on a sub-screen (settings, multiplayer): saves and goes back to where it was opened from. */
+	void Back();
 	void Tick(float DeltaSeconds);
 
 private:
 	TSharedRef<SWidget> BuildMainMenu();
 	TSharedRef<SWidget> BuildPause();
 	TSharedRef<SWidget> BuildCharGen();
+	TSharedRef<SWidget> BuildMultiplayer();
+	TSharedRef<SWidget> BuildSettings();
+
 	/** Rebuilds the character creation rows (after the race or sex changed what's offered). */
 	void RefreshCharGenRows();
 	void SetInputForMenu(bool bMenu);
@@ -49,6 +60,8 @@ private:
 	TWeakObjectPtr<UGameViewportClient> Viewport;
 	TSharedPtr<SWidget> Widget;
 	EScreen Screen = EScreen::None;
+	/** Where the settings and multiplayer screens go back to. */
+	EScreen BackTo = EScreen::MainMenu;
 
 	// Character creation.
 	TSharedPtr<SVerticalBox> Rows;

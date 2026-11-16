@@ -143,6 +143,18 @@ public:
 	/** Wears (1) or takes off (0) a skin overlay, by name or key, spaces ignored (the first match). */
 	UFUNCTION(Exec)
 	void skinoverlay(const FString& Name, int32 bOn = 1);
+	/** Front end: opens a screen (main, pause, multiplayer, settings, chargen). */
+	UFUNCTION(Exec)
+	void openmenu(const FString& Screen);
+	/** Hosts a new game on the settings' port (as the multiplayer screen's button does). */
+	UFUNCTION(Exec)
+	void hostgame(int32 Port = 0);
+	/** Joins a game (as the multiplayer screen's button does). */
+	UFUNCTION(Exec)
+	void joingame(const FString& Address);
+	/** Opens this game to others (as the pause menu's button does). */
+	UFUNCTION(Exec)
+	void opentoothers();
 	/** Calls a global Papyrus function, as the game's console does: cgf "Class.Function" args... (server). */
 	UFUNCTION(Exec)
 	void cgf(const FString& Function, const FString& A1 = TEXT(""), const FString& A2 = TEXT(""), const FString& A3 = TEXT(""), const FString& A4 = TEXT(""), const FString& A5 = TEXT(""));

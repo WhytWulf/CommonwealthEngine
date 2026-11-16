@@ -622,9 +622,20 @@ FString ACEGameMode::CenterOnWorld(const FString& WorldName, int32 X, int32 Y)
 
 void ACEGameMode::TickScript()
 {
+	// Once per process: a map change (hosting a game) makes a new game mode, which carries on with the steps left.
+	static bool bParsedOnce = false;
+	static TArray<TPair<double, FString>> Remaining;
 	if (!bScriptParsed)
 	{
 		bScriptParsed = true;
+		if (bParsedOnce)
+		{
+			Script = MoveTemp(Remaining);
+		}
+	}
+	if (!bParsedOnce)
+	{
+		bParsedOnce = true;
 		FString Text;
 		if (FParse::Value(FCommandLine::Get(), TEXT("CERun="), Text, false))
 		{
@@ -644,8 +655,10 @@ void ACEGameMode::TickScript()
 	while (Script.Num() > 0 && Controller && GetWorld()->GetTimeSeconds() >= Script[0].Key)
 	{
 		UE_LOG(LogCommonwealth, Log, TEXT("Script: %s"), *Script[0].Value);
-		Controller->ConsoleCommand(Script[0].Value);
+		const FString Command = Script[0].Value;
 		Script.RemoveAt(0);
+		Remaining = Script; // what's left, should this command change the map
+		Controller->ConsoleCommand(Command);
 	}
 }
 

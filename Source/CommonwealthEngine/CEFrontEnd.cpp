@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include "CEFrontEnd.h"
+#include "Widgets/SWindow.h"
+#include "Widgets/Input/SEditableTextBox.h"
+#include "Scalability.h"
+#include "Kismet/KismetSystemLibrary.h"
+#include "GameFramework/PlayerState.h"
+#include "GameFramework/GameUserSettings.h"
+#include "Engine/NetDriver.h"
+#include "GameFramework/GameStateBase.h"
+#include "CESettings.h"
 #include "CEData/LooksMenuPresets.h"
 #include "HAL/IConsoleManager.h"
 #include "CECharacter.h"
@@ -62,7 +71,7 @@ namespace
 
 	/** One line of character creation: a name, back and forward, and the current choice ("< Hair: Bob (3/40) >"). */
 	TSharedRef<SWidget> ChoiceRow(const FString& Name, TFunction<int32()> Count, TFunction<int32()> Current, TFunction<FString(int32)> NameOf,
-		TFunction<void(int32)> Choose)
+		TFunction<void(int32)> Choose, float LabelWidth = 110.f, bool bShowCount = true)
 	{
 		auto Step = [Count, Current, Choose](int32 By)
 		{
@@ -71,17 +80,17 @@ namespace
 			const int32 At = FMath::Max(Current(), 0);
 			Choose(((At + By) % N + N) % N);
 		};
-		auto Value = [Count, Current, NameOf]
+		auto Value = [Count, Current, NameOf, bShowCount]
 		{
 			const int32 N = Count();
 			const int32 At = Current();
 			if (At < 0 || At >= N) return FText::FromString(N > 0 ? TEXT("(custom)") : TEXT("(none offered)"));
-			return FText::FromString(FString::Printf(TEXT("%s   %d / %d"), *NameOf(At), At + 1, N));
+			return FText::FromString(bShowCount ? FString::Printf(TEXT("%s   %d / %d"), *NameOf(At), At + 1, N) : NameOf(At));
 		};
 		return SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 			[
-				SNew(SBox).WidthOverride(110.f)[Label(Name, 13, Dim)]
+				SNew(SBox).WidthOverride(LabelWidth)[Label(Name, 13, Dim)]
 			]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)[SmallButton(TEXT("<<"), [Step] { Step(-10); })]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(2.f)[SmallButton(TEXT("<"), [Step] { Step(-1); })]
@@ -136,7 +145,7 @@ void FCEFrontEnd::SetInputForMenu(bool bMenu)
 	if (bMenu && Widget)
 	{
 		FInputModeUIOnly Mode;
-		Mode.SetWidgetToFocus(Widget);
+		if (Widget->SupportsKeyboardFocus()) Mode.SetWidgetToFocus(Widget);
 		Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
 		Owner->SetInputMode(Mode);
 	}
@@ -173,12 +182,15 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	case EScreen::MainMenu: Widget = BuildMainMenu(); break;
 	case EScreen::Pause: Widget = BuildPause(); break;
 	case EScreen::CharGen: Widget = BuildCharGen(); break;
+	case EScreen::Multiplayer: Widget = BuildMultiplayer(); break;
+	case EScreen::Settings: Widget = BuildSettings(); break;
 	default: break;
 	}
 	Viewport = View;
 	View->AddViewportWidgetContent(Widget.ToSharedRef(), 20);
 	SetInputForMenu(true);
-	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), NewScreen == EScreen::MainMenu ? TEXT("main menu") : NewScreen == EScreen::Pause ? TEXT("pause menu") : TEXT("character creation"));
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings") };
+	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), Names[uint8(NewScreen)]);
 }
 
 void FCEFrontEnd::Tick(float DeltaSeconds)
@@ -208,7 +220,6 @@ TSharedRef<SWidget> FCEFrontEnd::BuildMainMenu()
 		const TSharedPtr<const FCEGameData> Data = World->GetGameData(Error);
 		return FText::FromString(Data ? FString::Printf(TEXT("%d plugins loaded"), Data->GetLoadOrder().Num()) : Error);
 	};
-	const FString Soon = TEXT("Not available yet");
 	return SNew(SBorder)
 		.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
 		.BorderBackgroundColor(FLinearColor(0.012f, 0.016f, 0.012f, 1.f))
@@ -226,13 +237,19 @@ TSharedRef<SWidget> FCEFrontEnd::BuildMainMenu()
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Continue"), nullptr, [] { return false; }, TEXT("No saved games yet"))]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("New"), [Who] { if (Who.IsValid()) Who->NewGame(); }, Ready, TEXT("Waiting for the game data to load"))]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Load"), nullptr, [] { return false; }, TEXT("No saved games yet"))]
-				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Multiplayer"), nullptr, [] { return false; }, Soon)]
-				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Settings"), nullptr, [] { return false; }, Soon)]
+				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Multiplayer"), [this] { BackTo = EScreen::MainMenu; Show(EScreen::Multiplayer); }, Ready, TEXT("Waiting for the game data to load"))]
+				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Settings"), [this] { BackTo = EScreen::MainMenu; Show(EScreen::Settings); })]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Quit"), [Who] { if (Who.IsValid()) Who->ConsoleCommand(TEXT("quit")); })]
 			]
 			+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(120.f, 0.f, 0.f, 40.f)
 			[
-				SNew(STextBlock).Text_Lambda(Status).Font(Font(12)).ColorAndOpacity(Dim)
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					// A game that couldn't be joined (or was left by its host) comes back here: say why.
+					SNew(STextBlock).Text_Lambda([] { return FText::FromString(FCESettings::LastNetworkError()); }).Font(Font(12)).ColorAndOpacity(FLinearColor(0.9f, 0.5f, 0.35f))
+				]
+				+ SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text_Lambda(Status).Font(Font(12)).ColorAndOpacity(Dim)]
 			]
 		];
 }
@@ -252,7 +269,9 @@ TSharedRef<SWidget> FCEFrontEnd::BuildPause()
 				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0.f, 0.f, 0.f, 24.f)[Label(TEXT("PAUSED"), 28)]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Resume"), [this] { Hide(); })]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Edit character"), [this] { Show(EScreen::CharGen); })]
-				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Settings"), nullptr, [] { return false; }, TEXT("Not available yet"))]
+				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Open to others"), [this] { OpenToOthers(); },
+					[Who] { return Who.IsValid() && Who->GetNetMode() == NM_Standalone; }, TEXT("Already open to others, or joined someone else's game"))]
+				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Settings"), [this] { BackTo = EScreen::Pause; Show(EScreen::Settings); })]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Quit"), [Who] { if (Who.IsValid()) Who->ConsoleCommand(TEXT("quit")); })]
 			]
 		];
@@ -666,4 +685,217 @@ void FCEFrontEnd::RefreshCharGenRows()
 			[](int32 i) { return FString::FromInt(i); },
 			[Edit](int32 i) { Edit([&](FCEOverlay& O) { O.Priority = i; }); }));
 	}
+}
+
+namespace
+{
+	/** A labelled text field bound to a string (written back as it's typed). */
+	TSharedRef<SWidget> TextRow(const FString& Name, TFunction<FString()> Get, TFunction<void(const FString&)> Set, const FString& Hint = FString())
+	{
+		return SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[SNew(SBox).WidthOverride(150.f)[Label(Name, 13, Dim)]]
+			+ SHorizontalBox::Slot().FillWidth(1.f).Padding(2.f)
+			[
+				SNew(SEditableTextBox)
+				.Text_Lambda([Get] { return FText::FromString(Get()); })
+				.HintText(FText::FromString(Hint))
+				.Font(Font(13))
+				.OnTextChanged_Lambda([Set](const FText& Text) { Set(Text.ToString()); })
+			];
+	}
+
+	/** A small explanatory line under a setting (wraps). */
+	TSharedRef<SWidget> Hint(const FString& Text)
+	{
+		return SNew(STextBlock).Text(FText::FromString(Text)).Font(Font(11)).ColorAndOpacity(Dim).AutoWrapText(true);
+	}
+
+	TSharedRef<SWidget> Heading(const FString& Text)
+	{
+		return SNew(SBox).Padding(0.f, 14.f, 0.f, 4.f)[Label(Text, 15, Ink)];
+	}
+
+	/** The panel the menus' sub-screens sit in: a title, rows, and a back button. */
+	TSharedRef<SWidget> Panel(const FString& Title, TSharedRef<SWidget> Body, TFunction<void()> OnBack)
+	{
+		return SNew(SBorder)
+			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+			.BorderBackgroundColor(FLinearColor(0.012f, 0.016f, 0.012f, 0.94f))
+			.HAlign(HAlign_Fill).VAlign(VAlign_Fill)
+			[
+				SNew(SOverlay)
+				+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Fill).Padding(120.f, 80.f, 0.f, 60.f)
+				[
+					SNew(SBox).WidthOverride(620.f)
+					[
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 12.f)[SNew(STextBlock).Text(FText::FromString(Title)).Font(Font(32, "Bold")).ColorAndOpacity(Ink)]
+						+ SVerticalBox::Slot().FillHeight(1.f)[SNew(SScrollBox) + SScrollBox::Slot()[Body]]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 16.f, 0.f, 0.f)[MenuButton(TEXT("Back"), OnBack)]
+					]
+				]
+			];
+	}
+
+	/** The index of the value nearest Value in Values. */
+	template <typename T>
+	int32 Nearest(const TArray<T>& Values, T Value)
+	{
+		int32 Best = 0;
+		for (int32 i = 1; i < Values.Num(); ++i) if (FMath::Abs(double(Values[i]) - double(Value)) < FMath::Abs(double(Values[Best]) - double(Value))) Best = i;
+		return Best;
+	}
+}
+
+void FCEFrontEnd::HostGame()
+{
+	FCESettings& Settings = FCESettings::Get();
+	Settings.Save();
+	FCESettings::LastNetworkError().Reset();
+	if (!Owner.IsValid()) return;
+	// A fresh world that listens for others; CENewGame starts the new game (character creation) once it's up.
+	FURL::UrlConfig.DefaultPort = Settings.HostPort;
+	UE_LOG(LogCommonwealth, Log, TEXT("Front end: hosting a new game on port %d"), Settings.HostPort);
+	Owner->ClientTravel(TEXT("/Engine/Maps/Entry?listen?CENewGame"), TRAVEL_Absolute);
+}
+
+void FCEFrontEnd::OpenToOthers()
+{
+	FCESettings& Settings = FCESettings::Get();
+	UWorld* World = Owner.IsValid() ? Owner->GetWorld() : nullptr;
+	if (!World || World->GetNetMode() != NM_Standalone) return;
+	FURL Url;
+	Url.Port = Settings.HostPort;
+	const bool bOk = World->Listen(Url);
+	FCESettings::LastNetworkError() = bOk ? FString() : FString::Printf(TEXT("Couldn't listen on port %d"), Settings.HostPort);
+	UE_LOG(LogCommonwealth, Log, TEXT("Front end: open to others on port %d: %s"), Settings.HostPort, bOk ? TEXT("listening") : TEXT("failed"));
+	Hide();
+}
+
+void FCEFrontEnd::JoinGame()
+{
+	FCESettings& Settings = FCESettings::Get();
+	Settings.JoinAddress.TrimStartAndEndInline();
+	if (Settings.JoinAddress.IsEmpty() || !Owner.IsValid()) return;
+	Settings.Save();
+	FCESettings::LastNetworkError().Reset();
+	UE_LOG(LogCommonwealth, Log, TEXT("Front end: joining %s"), *Settings.JoinAddress);
+	Owner->ClientTravel(Settings.JoinAddress, TRAVEL_Absolute);
+}
+
+TSharedRef<SWidget> FCEFrontEnd::BuildMultiplayer()
+{
+	TWeakObjectPtr<ACEPlayerController> Who = Owner;
+	FCESettings& Settings = FCESettings::Get();
+	auto Status = [Who]
+	{
+		UWorld* World = Who.IsValid() ? Who->GetWorld() : nullptr;
+		if (!World) return FText();
+		const int32 Players = World->GetGameState() ? World->GetGameState()->PlayerArray.Num() : 0;
+		switch (World->GetNetMode())
+		{
+		case NM_ListenServer: return FText::FromString(FString::Printf(TEXT("Hosting on port %d: %d player%s"), World->URL.Port, Players, Players == 1 ? TEXT("") : TEXT("s")));
+		case NM_Client: return FText::FromString(FString::Printf(TEXT("Joined %s"), *World->URL.Host));
+		default: return FText::FromString(TEXT("Playing alone"));
+		}
+	};
+	auto Port = [&Settings] { return FString::FromInt(Settings.HostPort); };
+	TSharedRef<SVerticalBox> Body = SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()[Heading(TEXT("You"))]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[TextRow(TEXT("Name"), [&Settings] { return Settings.PlayerName; }, [&Settings](const FString& T) { Settings.PlayerName = T.Left(32); }, TEXT("Shown to the others"))]
+		+ SVerticalBox::Slot().AutoHeight()[Heading(TEXT("Host"))]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[TextRow(TEXT("Port"), Port,
+			[&Settings](const FString& T) { if (T.IsNumeric()) Settings.HostPort = FMath::Clamp(FCString::Atoi(*T), 1, 65535); }, TEXT("7777"))]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[Hint(TEXT("Others join you at your address and this port (forward it on your router to play over the internet)."))]
+		+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Host a new game"), [this] { HostGame(); },
+			[Who] { return Who.IsValid() && Who->GetNetMode() != NM_Client; }, TEXT("Leave the game you joined first"))]
+		+ SVerticalBox::Slot().AutoHeight()[Heading(TEXT("Join"))]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[TextRow(TEXT("Address"), [&Settings] { return Settings.JoinAddress; },
+			[&Settings](const FString& T) { Settings.JoinAddress = T; }, TEXT("host:port"))]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[Hint(TEXT("Everyone needs the same shared mods; the host's game checks them as you join."))]
+		+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Join"), [this] { JoinGame(); }, [&Settings] { return !Settings.JoinAddress.TrimStartAndEnd().IsEmpty(); }, TEXT("Enter an address"))]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 14.f, 0.f, 0.f)[SNew(STextBlock).Text_Lambda(Status).Font(Font(12)).ColorAndOpacity(Dim)]
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			SNew(STextBlock).Text_Lambda([] { return FText::FromString(FCESettings::LastNetworkError()); }).Font(Font(12)).ColorAndOpacity(FLinearColor(0.9f, 0.5f, 0.35f))
+		];
+	return Panel(TEXT("MULTIPLAYER"), Body, [this] { Back(); });
+}
+
+TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
+{
+	TWeakObjectPtr<ACEPlayerController> Who = Owner;
+	FCESettings& Settings = FCESettings::Get();
+	UGameUserSettings* Video = GEngine ? GEngine->GetGameUserSettings() : nullptr;
+	TSharedRef<SVerticalBox> Body = SNew(SVerticalBox);
+	constexpr float Width = 170.f;
+	auto Row = [&Body](TSharedRef<SWidget> Widget) { Body->AddSlot().AutoHeight().Padding(0.f, 2.f)[Widget]; };
+	auto ApplyVideo = [Video] { if (Video) { Video->ApplySettings(false); } };
+
+	if (Video)
+	{
+		Body->AddSlot().AutoHeight()[Heading(TEXT("Display"))];
+		static const TCHAR* Modes[] = { TEXT("Fullscreen"), TEXT("Borderless window"), TEXT("Window") };
+		// The window's actual mode (a -windowed start overrides the saved one).
+		auto CurrentMode = [Video]
+		{
+			const TSharedPtr<SWindow> Window = GEngine && GEngine->GameViewport ? GEngine->GameViewport->GetWindow() : nullptr;
+			return Window ? int32(Window->GetWindowMode()) : int32(Video->GetFullscreenMode());
+		};
+		Row(ChoiceRow(TEXT("Window mode"), [] { return 3; }, CurrentMode,
+			[](int32 i) { return FString(Modes[i]); },
+			[Video, ApplyVideo](int32 i) { Video->SetFullscreenMode(EWindowMode::ConvertIntToWindowMode(i)); ApplyVideo(); }, Width, false));
+		TArray<FIntPoint> Sizes;
+		UKismetSystemLibrary::GetSupportedFullscreenResolutions(Sizes);
+		if (Sizes.IsEmpty()) Sizes = { { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
+		Sizes.AddUnique(Video->GetScreenResolution());
+		Sizes.Sort([](const FIntPoint& A, const FIntPoint& B) { return A.X != B.X ? A.X < B.X : A.Y < B.Y; });
+		Row(ChoiceRow(TEXT("Resolution"), [Sizes] { return Sizes.Num(); },
+			[Sizes, Video] { return Sizes.IndexOfByKey(Video->GetScreenResolution()); },
+			[Sizes](int32 i) { return FString::Printf(TEXT("%d x %d"), Sizes[i].X, Sizes[i].Y); },
+			[Sizes, Video, ApplyVideo](int32 i) { Video->SetScreenResolution(Sizes[i]); ApplyVideo(); }, Width, false));
+		Row(ChoiceRow(TEXT("Vertical sync"), [] { return 2; }, [Video] { return Video->IsVSyncEnabled() ? 1 : 0; },
+			[](int32 i) { return FString(i ? TEXT("On") : TEXT("Off")); },
+			[Video, ApplyVideo](int32 i) { Video->SetVSyncEnabled(i == 1); ApplyVideo(); }, Width, false));
+		static const TArray<float> Limits = { 0.f, 30.f, 60.f, 90.f, 120.f, 144.f, 165.f, 240.f };
+		Row(ChoiceRow(TEXT("Frame rate limit"), [] { return Limits.Num(); }, [Video] { return Nearest(Limits, Video->GetFrameRateLimit()); },
+			[](int32 i) { return i == 0 ? FString(TEXT("Unlimited")) : FString::Printf(TEXT("%.0f"), Limits[i]); },
+			[Video, ApplyVideo](int32 i) { Video->SetFrameRateLimit(Limits[i]); ApplyVideo(); }, Width, false));
+
+		Body->AddSlot().AutoHeight()[Heading(TEXT("Graphics"))];
+		static const TCHAR* Levels[] = { TEXT("Low"), TEXT("Medium"), TEXT("High"), TEXT("Epic"), TEXT("Cinematic") };
+		Row(ChoiceRow(TEXT("Quality"), [] { return 5; }, [Video] { return Video->GetOverallScalabilityLevel(); },
+			[](int32 i) { return FString(Levels[i]); },
+			[Video, ApplyVideo](int32 i) { Video->SetOverallScalabilityLevel(i); ApplyVideo(); }, Width, false));
+		static const TArray<float> Scales = { 50.f, 60.f, 67.f, 75.f, 85.f, 100.f };
+		Row(ChoiceRow(TEXT("Resolution scale"), [] { return Scales.Num(); },
+			[Video] { float Normal = 1.f, Current = 1.f, Min = 0.f, Max = 1.f; Video->GetResolutionScaleInformationEx(Normal, Current, Min, Max); return Nearest(Scales, Current); },
+			[](int32 i) { return FString::Printf(TEXT("%.0f%%"), Scales[i]); },
+			[Video, ApplyVideo](int32 i) { Video->SetResolutionScaleValueEx(Scales[i]); ApplyVideo(); }, Width, false));
+	}
+
+	Body->AddSlot().AutoHeight()[Heading(TEXT("View and controls"))];
+	Row(ChoiceRow(TEXT("Field of view"), [] { return 15; }, [&Settings] { return FMath::Clamp(FMath::RoundToInt((Settings.FieldOfView - 60.f) / 5.f), 0, 14); },
+		[](int32 i) { return FString::Printf(TEXT("%d°"), 60 + i * 5); },
+		[&Settings](int32 i) { Settings.FieldOfView = 60.f + i * 5.f; }, Width, false));
+	Row(ChoiceRow(TEXT("Mouse sensitivity"), [] { return 30; }, [&Settings] { return FMath::Clamp(FMath::RoundToInt(Settings.MouseSensitivity * 10.f) - 1, 0, 29); },
+		[](int32 i) { return FString::Printf(TEXT("%.1f"), (i + 1) / 10.f); },
+		[&Settings](int32 i) { Settings.MouseSensitivity = (i + 1) / 10.f; }, Width, false));
+	Row(ChoiceRow(TEXT("Invert look"), [] { return 2; }, [&Settings] { return Settings.bInvertY ? 1 : 0; },
+		[](int32 i) { return FString(i ? TEXT("On") : TEXT("Off")); },
+		[&Settings](int32 i) { Settings.bInvertY = i == 1; }, Width, false));
+
+	Body->AddSlot().AutoHeight()[Heading(TEXT("Sound"))];
+	Row(ChoiceRow(TEXT("Volume"), [] { return 11; }, [&Settings] { return FMath::RoundToInt(Settings.MasterVolume * 10.f); },
+		[](int32 i) { return FString::Printf(TEXT("%d%%"), i * 10); },
+		[&Settings, Who](int32 i) { Settings.MasterVolume = i / 10.f; Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); }, Width, false));
+
+	return Panel(TEXT("SETTINGS"), Body, [this] { Back(); });
+}
+
+void FCEFrontEnd::Back()
+{
+	FCESettings::Get().Save();
+	if (Screen == EScreen::Settings && GEngine && GEngine->GetGameUserSettings()) GEngine->GetGameUserSettings()->SaveSettings();
+	Show(BackTo);
 }

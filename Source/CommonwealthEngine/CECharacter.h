@@ -346,8 +346,9 @@ private:
 	void MoveForward(float Value);
 	void MoveRight(float Value);
 	void MoveUp(float Value);
-	void Turn(float Value) { AddControllerYawInput(Value); }
-	void LookUp(float Value) { AddControllerPitchInput(-Value); }
+	/** Mouse look, scaled and (up/down) inverted as the player's settings say. */
+	void Turn(float Value);
+	void LookUp(float Value);
 	void SprintPressed() { SetSprint(true); }
 	void SprintReleased() { SetSprint(false); }
 	void SetSprint(bool bOn);

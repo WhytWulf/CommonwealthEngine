@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "CESettings.h"
 #include "CEData/LooksMenuPresets.h"
 #include "CEData/LooksMenuOverlays.h"
 #include "CELoadingScreen.h"
@@ -148,12 +149,36 @@ void ACEPlayerController::BeginPlay()
 		bCharGenWhenReady = true;
 		CharGenRequested = FPlatformTime::Seconds();
 	}
+	else if (!bScripted && HasAuthority() && GetWorld()->URL.HasOption(TEXT("CENewGame")))
+	{
+		// Hosting a new game from the multiplayer screen: straight into it.
+		NewGame();
+	}
 	else if (!bScripted && !bStartCell)
 	{
 		FrontEnd->Show(FCEFrontEnd::EScreen::MainMenu);
 	}
+	FCESettings::Get().Apply(GetWorld());
+	// Why a game couldn't be joined or ended (shown on the menus).
+	static bool bWatchingNetwork = false;
+	if (GEngine && !bWatchingNetwork)
+	{
+		bWatchingNetwork = true;
+		GEngine->OnNetworkFailure().AddLambda([](UWorld*, UNetDriver*, ENetworkFailure::Type Type, const FString& Error)
+		{
+			FCESettings::LastNetworkError() = FString::Printf(TEXT("Network: %s%s%s"), ENetworkFailure::ToString(Type), Error.IsEmpty() ? TEXT("") : TEXT(": "), *Error);
+			UE_LOG(LogCommonwealth, Warning, TEXT("%s"), *FCESettings::LastNetworkError());
+		});
+		GEngine->OnTravelFailure().AddLambda([](UWorld*, ETravelFailure::Type Type, const FString& Error)
+		{
+			FCESettings::LastNetworkError() = FString::Printf(TEXT("Travel: %s%s%s"), ETravelFailure::ToString(Type), Error.IsEmpty() ? TEXT("") : TEXT(": "), *Error);
+			UE_LOG(LogCommonwealth, Warning, TEXT("%s"), *FCESettings::LastNetworkError());
+		});
+	}
 
-	const FString Name = CENet::PlayerNameFromCommandLine(HasAuthority() ? TEXT("Host") : TEXT("Player"));
+	// The name: the command line's, else the settings', else Host / Player.
+	const FString& Chosen = FCESettings::Get().PlayerName;
+	const FString Name = CENet::PlayerNameFromCommandLine(!Chosen.IsEmpty() ? *Chosen : HasAuthority() ? TEXT("Host") : TEXT("Player"));
 	SimClient = MakeUnique<CESim::FSimClient>(Name, CENet::SharedModsFromCommandLine(),
 		[this](TArray<uint8>&& Message)
 		{
@@ -361,6 +386,32 @@ void ACEPlayerController::skinoverlay(const FString& Name, int32 bOn)
 	Body->ServerSetAppearance(Look);
 }
 
+void ACEPlayerController::openmenu(const FString& Screen)
+{
+	if (!FrontEnd) return;
+	using E = FCEFrontEnd::EScreen;
+	const E Which = Screen == TEXT("main") ? E::MainMenu : Screen == TEXT("pause") ? E::Pause : Screen == TEXT("multiplayer") ? E::Multiplayer
+		: Screen == TEXT("settings") ? E::Settings : Screen == TEXT("chargen") ? E::CharGen : E::None;
+	FrontEnd->Show(Which);
+}
+
+void ACEPlayerController::hostgame(int32 Port)
+{
+	if (Port > 0) FCESettings::Get().HostPort = Port;
+	if (FrontEnd) FrontEnd->HostGame();
+}
+
+void ACEPlayerController::joingame(const FString& Address)
+{
+	FCESettings::Get().JoinAddress = Address;
+	if (FrontEnd) FrontEnd->JoinGame();
+}
+
+void ACEPlayerController::opentoothers()
+{
+	if (FrontEnd) FrontEnd->OpenToOthers();
+}
+
 void ACEPlayerController::cgf(const FString& Function, const FString& A1, const FString& A2, const FString& A3, const FString& A4, const FString& A5)
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
@@ -517,6 +568,8 @@ void ACEPlayerController::ToggleMenu()
 	{
 	case FCEFrontEnd::EScreen::None: FrontEnd->Show(FCEFrontEnd::EScreen::Pause); break;
 	case FCEFrontEnd::EScreen::MainMenu: break; // nowhere to go back to
+	case FCEFrontEnd::EScreen::Multiplayer:
+	case FCEFrontEnd::EScreen::Settings: FrontEnd->Back(); break;
 	default: FrontEnd->Hide(); break;
 	}
 }

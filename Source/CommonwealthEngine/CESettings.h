@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "CoreMinimal.h"
+
+/**
+ * The player's own settings that aren't Unreal's video settings (those are UGameUserSettings): name, multiplayer
+ * addresses, view and controls, volume. Kept in GameUserSettings.ini, [CommonwealthEngine.Settings].
+ */
+struct FCESettings
+{
+	FString PlayerName;
+	/** Where Join connects ("host" or "host:port"). */
+	FString JoinAddress = TEXT("127.0.0.1:7777");
+	int32 HostPort = 7777;
+	/** Horizontal field of view in first person (degrees). */
+	float FieldOfView = 90.f;
+	float MouseSensitivity = 1.f;
+	bool bInvertY = false;
+	/** 0-1. */
+	float MasterVolume = 1.f;
+
+	/** The settings (read on first use). */
+	static FCESettings& Get();
+	void Save() const;
+	/** Applies what takes effect outside the code that reads the values (volume). */
+	void Apply(class UWorld* World) const;
+
+	/** The last network or travel failure, for the menus (empty if none since it was shown). */
+	static FString& LastNetworkError();
+};
