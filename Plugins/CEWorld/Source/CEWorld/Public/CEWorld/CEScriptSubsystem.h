@@ -22,6 +22,44 @@ struct FCEScriptState;
  * events (OnInit, OnLoad, OnUnload, OnActivate). Script objects outlive their cells, as in the game: a reference keeps
  * its scripts' variables and state when its cell unloads and loads again.
  */
+/** A quest event the player is told about: the HUD shows it, the Pip-Boy's journal lists the quest. */
+struct FCEQuestUpdate
+{
+	/** Description: the quest's journal text changed (not shown on the HUD). */
+	enum class EKind : uint8 { Added, Completed, Failed, Objective, ObjectiveCompleted, ObjectiveFailed, Description };
+	EKind Kind = EKind::Objective;
+	FFormKey Quest;
+	FString QuestName;
+	/** The quest's type (QUST DNAM): 1 main, 6 miscellaneous, 7 side, ... */
+	uint8 QuestType = 0;
+	/** The objective (objective kinds, and Added when an objective started the quest), else INDEX_NONE. */
+	int32 ObjectiveIndex = INDEX_NONE;
+	FString Objective;
+	/** The quest's journal text: its latest stage's log entry. */
+	FString Description;
+};
+
+/** A quest in the player's journal (the Pip-Boy's DATA > QUESTS). */
+struct FCEJournalQuest
+{
+	struct FObjective
+	{
+		int32 Index = 0;
+		FString Text;
+		bool bCompleted = false;
+		bool bFailed = false;
+	};
+	FFormKey Quest;
+	FString Name;
+	FString Description;
+	/** The quest's type (QUST DNAM): 1 main, 6 miscellaneous, 7 side, ... */
+	uint8 Type = 0;
+	bool bCompleted = false;
+	bool bFailed = false;
+	/** Shown objectives, in index order. */
+	TArray<FObjective> Objectives;
+};
+
 UCLASS()
 class CEWORLD_API UCEScriptSubsystem : public UTickableWorldSubsystem
 {
@@ -78,6 +116,12 @@ public:
 	TFunction<bool(const FFormKey& Reference, const FFormKey& Item, bool bEquip)> EquipCharacterItem;
 	/** Text the player should see (Debug.Notification, Message.Show, objectives); set by the game module. */
 	TFunction<void(const FString& Text)> ShowNotification;
+	/** Quest started / objective shown / completed / failed; set by the game module (falls back to ShowNotification). */
+	TFunction<void(const FCEQuestUpdate& Update)> ShowQuestUpdate;
+	/** The quests the player has been told about, most recent first. */
+	TArray<FCEJournalQuest> GetJournal() const;
+	/** A string game setting (GMST, e.g. sQuestAddedText), translated; empty if none. */
+	FString GetGameSettingString(const FString& Name) const;
 
 	/** The game data scripts run against, and a record of it (false if missing). */
 	TSharedPtr<const FCEGameData> GameData() const;
@@ -85,8 +129,19 @@ public:
 
 	/** The quests' state (stages, objectives, aliases); null until scripts run. */
 	FCEQuests* GetQuests() const;
+	/** A quest by editor id ("MQ102") or "Plugin.esm:hex" (null if none). */
+	FFormKey FindQuest(const FString& NameOrId) const;
+	/** As the console's setstage / startquest: the quest's scripts attached first, so its fragments run. */
+	bool SetQuestStage(const FFormKey& Quest, int32 Stage);
+	bool StartQuest(const FFormKey& Quest);
 	/** A quest's name / an objective's text, translated. */
 	FString GetQuestText(const FFormKey& Quest, int32 Objective = INDEX_NONE) const;
+	/** Fills a quest text's tokens: <Alias=Name> (the alias's reference / location name), <Global=Name> (a global's value). */
+	FString ExpandQuestText(const FFormKey& Quest, const FString& Text) const;
+	/** A global variable's value (scripts' changes, else the record's). */
+	float GlobalValue(const FFormKey& Global) const;
+	/** A reference's base object (runtime references included). */
+	FFormKey ReferenceBase(const FFormKey& Reference) const;
 
 	/** Set by the game module: takes the players through a load door (to TeleportDoor's cell, at Arrival). */
 	TFunction<void(const FFormKey& Door, const FFormKey& TeleportDoor, const struct FPlacement& Arrival)> TravelThrough;

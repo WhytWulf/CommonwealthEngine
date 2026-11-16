@@ -180,15 +180,7 @@ void UCEScriptSubsystem::RegisterFormNatives()
 
 	// ---------------------------------------------------------------- GlobalVariable
 	const FName Global(TEXT("GlobalVariable"));
-	auto GetGlobal = [this](const FFormKey& G) -> float
-	{
-		if (const float* Set = State->Globals.Find(G)) return *Set;
-		FRecordData R;
-		float Value = 0.f;
-		if (ReadRecord(G, R)) R.Read(Tag("FLTV"), 0, Value);
-		State->Globals.Add(G, Value);
-		return Value;
-	};
+	auto GetGlobal = [this](const FFormKey& G) { return GlobalValue(G); };
 	V.RegisterNative(Global, TEXT("GetValue"), [this, GetGlobal](FNativeCall& C) { C.Result = SV::MakeFloat(GetGlobal(FormOf(C.Self))); });
 	V.RegisterNative(Global, TEXT("GetValueInt"), [this, GetGlobal](FNativeCall& C) { C.Result = SV::MakeInt(int32(GetGlobal(FormOf(C.Self)))); });
 	V.RegisterNative(Global, TEXT("SetValue"), [this](FNativeCall& C) { State->Globals.Add(FormOf(C.Self), C.Args.Num() ? C.Args[0].AsFloat() : 0.f); });
@@ -272,9 +264,16 @@ void UCEScriptSubsystem::RegisterFormNatives()
 			Text = Text.Left(At) + FString::SanitizeFloat(C.Args[i].AsFloat(), 0) + Text.Mid(End + 1);
 		}
 		UE_LOG(LogCEWorld, Log, TEXT("Scripts: message %s: %s"), *Me.ToString(), *Text);
-		if (ShowNotification && !Text.IsEmpty()) ShowNotification(Text);
+		// HUDFramework's widgets talk through messages ("|HUDFramework|...") its F4SE plugin catches before the HUD
+		// shows them: never shown.
+		if (ShowNotification && !Text.IsEmpty() && !Text.StartsWith(TEXT("|HUDFramework|"))) ShowNotification(Text);
 		C.Result = SV::MakeInt(0);
 	};
+	V.RegisterNative(FName(TEXT("Debug")), TEXT("Notification"), [this](FNativeCall& C)
+	{
+		const FString Text = C.Args.Num() ? C.Args[0].AsString() : FString();
+		if (ShowNotification && !Text.IsEmpty()) ShowNotification(Text);
+	});
 	V.RegisterNative(Message, TEXT("Show"), ShowMessage);
 	V.RegisterNative(Message, TEXT("ShowAsHelpMessage"), ShowMessage);
 	V.RegisterNative(Message, TEXT("ResetHelpMessage"), [](FNativeCall&) {});

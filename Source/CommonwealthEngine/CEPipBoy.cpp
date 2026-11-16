@@ -552,6 +552,7 @@ void FCEFrontEnd::RefreshPipBoy()
 	{
 		const TCHAR* TabClips[] = { TEXT("QuestsTab_mc"), TEXT("WorkshopsTab_mc"), TEXT("StatsTab_mc") };
 		for (int32 i = 0; i < 3; ++i) if (FSwfNode* Clip = PipPage->GetChild(TabClips[i])) Clip->SetVisible(i == PipSubTab[2]);
+		if (PipSubTab[2] == 0) PipRefreshQuests();
 		PipSetHints({});
 		return;
 	}
@@ -667,7 +668,8 @@ void FCEFrontEnd::PipMoveSelection(int32 Delta)
 		RefreshPipBoy();
 		return;
 	}
-	if (PipTab != EPipTab::Inv || PipRows.Num() == 0) return;
+	const bool bQuests = PipTab == EPipTab::Data && PipSubTab[2] == 0;
+	if ((PipTab != EPipTab::Inv && !bQuests) || PipRows.Num() == 0) return;
 	int32 At = PipRows.IndexOfByPredicate([this](const FPipRow& R) { return R.Item == PipSelected; });
 	At = FMath::Clamp(At + Delta, 0, PipRows.Num() - 1);
 	PipSelected = PipRows[At].Item;
@@ -844,5 +846,93 @@ void FCEFrontEnd::PipRefreshMap()
 		bLogged = true;
 		UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy map: cells %d,%d to %d,%d, picture %dx%d, player at %.3f,%.3f"), NW[0], NW[1], SE[0], SE[1],
 			PipMapTexture->GetSizeX(), PipMapTexture->GetSizeY(), Player.X, Player.Y);
+	}
+}
+
+void FCEFrontEnd::OnJournalChanged()
+{
+	if (PipRoot && PipTab == EPipTab::Data) RefreshPipBoy();
+}
+
+void FCEFrontEnd::PipRefreshQuests()
+{
+	FSwfNode* Tab = PipPage ? PipPage->GetChild(TEXT("QuestsTab_mc")) : nullptr;
+	if (!Tab || !Owner.IsValid()) return;
+	// In progress first (most recent first), then the finished ones.
+	const TArray<FCEJournalQuest>& Journal = Owner->GetJournal().GetQuests();
+	TArray<const FCEJournalQuest*> Order;
+	for (const FCEJournalQuest& Q : Journal) if (!Q.bCompleted && !Q.bFailed) Order.Add(&Q);
+	for (const FCEJournalQuest& Q : Journal) if (Q.bCompleted || Q.bFailed) Order.Add(&Q);
+	PipRows.Reset();
+	for (const FCEJournalQuest* Q : Order) PipRows.Add({ Q->Quest, Q->Name, 0, !Q->bCompleted && !Q->bFailed });
+
+	int32 Selected = PipRows.IndexOfByPredicate([this](const FPipRow& R) { return R.Item == PipSelected; });
+	if (Selected == INDEX_NONE)
+	{
+		Selected = PipRows.Num() ? 0 : INDEX_NONE;
+		PipSelected = PipRows.Num() ? PipRows[0].Item : FFormKey();
+	}
+	if (Selected != INDEX_NONE) PipScroll = FMath::Clamp(PipScroll, FMath::Max(0, Selected - RowsShown + 1), Selected);
+	const TSharedPtr<const FSwfMovie>& Movie = PipPage->GetMovieRef();
+	auto Fill = [](FSwfNode* Row, const FString& Text, bool bSelected, bool bDone)
+	{
+		if (FSwfNode* T = Row->GetChild(TEXT("textField"))) { T->SetText(Text); T->SetTextColor(Highlighted(bSelected)); }
+		if (FSwfNode* B = Row->GetChild(TEXT("border"))) { B->SetVisible(bSelected); B->SetAlpha(1.f); }
+		// Finished entries are dimmed.
+		Row->SetAlpha(bDone && !bSelected ? 0.5f : 1.f);
+	};
+	if (FSwfNode* List = Tab->GetChild(TEXT("QuestsList_mc")))
+	{
+		List->RemoveAddedChildren();
+		for (int32 i = PipScroll; i < PipRows.Num() && i < PipScroll + RowsShown; ++i)
+		{
+			FSwfNode* Row = List->AddChild(FSwfNode::CreateClass(Movie, TEXT("QuestsListEntry")), FString::Printf(TEXT("Row%d"), i));
+			if (!Row) break;
+			Row->SetPosition(FVector2f(0.f, (i - PipScroll) * RowHeight));
+			Fill(Row, PipRows[i].Name, i == Selected, !PipRows[i].bEquipped);
+			// The marker on quests in progress (the game's active quest marker), dark on the highlight.
+			if (FSwfNode* Eq = Row->GetChild(TEXT("EquipIcon_mc")))
+			{
+				Eq->SetVisible(PipRows[i].bEquipped);
+				if (i == Selected)
+				{
+					FSwfColorTransform Dark;
+					Dark.Mul = FLinearColor(0.f, 0.f, 0.f, 1.f);
+					Eq->SetColorTransform(Dark);
+				}
+			}
+		}
+		if (FSwfNode* Up = List->GetChild(TEXT("ScrollUp"))) Up->SetVisible(PipScroll > 0);
+		if (FSwfNode* Down = List->GetChild(TEXT("ScrollDown"))) Down->SetVisible(PipScroll + RowsShown < PipRows.Num());
+	}
+
+	const FCEJournalQuest* Quest = Selected != INDEX_NONE ? Order[Selected] : nullptr;
+	if (FSwfNode* Description = Tab->GetChild(TEXT("Description_tf"))) Description->SetText(Quest ? Quest->Description : FString());
+	if (FSwfNode* Objectives = Tab->GetChild(TEXT("ObjectivesList_mc")))
+	{
+		Objectives->RemoveAddedChildren();
+		Objectives->SetVisible(Quest && Quest->Objectives.Num() > 0);
+		if (Quest)
+		{
+			// Open objectives first, newest on top; then the finished ones.
+			TArray<const FCEJournalQuest::FObjective*> Shown;
+			for (int32 i = Quest->Objectives.Num() - 1; i >= 0; --i) if (!Quest->Objectives[i].bCompleted && !Quest->Objectives[i].bFailed) Shown.Add(&Quest->Objectives[i]);
+			for (int32 i = Quest->Objectives.Num() - 1; i >= 0; --i) if (Quest->Objectives[i].bCompleted || Quest->Objectives[i].bFailed) Shown.Add(&Quest->Objectives[i]);
+			constexpr int32 ObjectivesShown = 5;
+			constexpr float ObjectiveHeight = 38.f;
+			for (int32 i = 0; i < Shown.Num() && i < ObjectivesShown; ++i)
+			{
+				FSwfNode* Row = Objectives->AddChild(FSwfNode::CreateClass(Movie, TEXT("ObjectivesListEntry")), FString::Printf(TEXT("Objective%d"), i));
+				if (!Row) break;
+				Row->SetPosition(FVector2f(0.f, i * ObjectiveHeight));
+				const bool bDone = Shown[i]->bCompleted || Shown[i]->bFailed;
+				Fill(Row, Shown[i]->Text, false, bDone);
+				if (FSwfNode* Back = Row->GetChild(TEXT("Background_mc"))) Back->SetVisible(false);
+				// The box: ticked when done.
+				if (FSwfNode* Box = Row->GetChild(TEXT("EquipIcon_mc"))) { Box->GotoFrame(bDone ? 1 : 0); Box->Stop(); }
+			}
+			if (FSwfNode* Up = Objectives->GetChild(TEXT("ScrollUp"))) Up->SetVisible(false);
+			if (FSwfNode* Down = Objectives->GetChild(TEXT("ScrollDown"))) Down->SetVisible(Shown.Num() > ObjectivesShown);
+		}
 	}
 }

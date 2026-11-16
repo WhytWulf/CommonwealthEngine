@@ -33,6 +33,8 @@ public:
 	virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;
 	virtual void StartPlay() override;
 	virtual void Logout(AController* Exiting) override;
+	/** A joining player catches up on the journal. */
+	virtual void PostLogin(APlayerController* NewPlayer) override;
 	virtual void Tick(float DeltaSeconds) override;
 
 	/** Server: opens or closes a door or lid in the loaded cell, for everyone. */

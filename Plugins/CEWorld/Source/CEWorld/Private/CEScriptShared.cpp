@@ -96,7 +96,116 @@ FString UCEScriptSubsystem::GetQuestText(const FFormKey& Quest, int32 Objective)
 		if (!O) return FString();
 		Text = &O->Text;
 	}
-	return Text->Id ? Data->GetLocalizedString(Quest.Plugin, Text->Id) : Text->Inline;
+	return ExpandQuestText(Quest, Text->Id ? Data->GetLocalizedString(Quest.Plugin, Text->Id) : Text->Inline);
+}
+
+FString UCEScriptSubsystem::ExpandQuestText(const FFormKey& Quest, const FString& Text) const
+{
+	int32 Open = Text.Find(TEXT("<"));
+	if (Open == INDEX_NONE) return Text;
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	const TSharedPtr<FQuestRecord>* Record = State ? State->QuestRecords.Find(Quest) : nullptr;
+	FString Out;
+	int32 From = 0;
+	while (Open != INDEX_NONE)
+	{
+		const int32 Close = Text.Find(TEXT(">"), ESearchCase::CaseSensitive, ESearchDir::FromStart, Open);
+		if (Close == INDEX_NONE) break;
+		Out += Text.Mid(From, Open - From);
+		const FString Token = Text.Mid(Open + 1, Close - Open - 1);
+		FString Key, Name;
+		FString Value;
+		bool bDone = false;
+		if (Data && Token.Split(TEXT("="), &Key, &Name))
+		{
+			if (Key.StartsWith(TEXT("Alias"), ESearchCase::IgnoreCase) && Record && *Record && State->Quests)
+			{
+				for (const FQuestRecord::FAlias& A : (*Record)->Aliases)
+				{
+					if (!A.Name.Equals(Name, ESearchCase::IgnoreCase)) continue;
+					const FFormKey Filled = State->Quests->GetAlias(Quest, A.Id);
+					if (!Filled.IsNull())
+					{
+						Value = Data->GetDisplayName(A.Kind == FQuestRecord::FAlias::EKind::Location ? Filled : ReferenceBase(Filled));
+						bDone = true;
+					}
+					break;
+				}
+			}
+			else if (Key.Equals(TEXT("Global"), ESearchCase::IgnoreCase))
+			{
+				const FFormKey Global = Data->GetDatabase().FindByEditorId(Tag("GLOB"), Name);
+				if (!Global.IsNull())
+				{
+					Value = FString::FromInt(FMath::RoundToInt(GlobalValue(Global)));
+					bDone = true;
+				}
+			}
+		}
+		Out += bDone ? Value : Text.Mid(Open, Close - Open + 1);
+		From = Close + 1;
+		Open = Text.Find(TEXT("<"), ESearchCase::CaseSensitive, ESearchDir::FromStart, From);
+	}
+	return Out + Text.Mid(From);
+}
+
+float UCEScriptSubsystem::GlobalValue(const FFormKey& Global) const
+{
+	if (!State) return 0.f;
+	if (const float* Set = State->Globals.Find(Global)) return *Set;
+	FRecordData R;
+	float Value = 0.f;
+	if (ReadRecord(Global, R)) R.Read(Tag("FLTV"), 0, Value);
+	State->Globals.Add(Global, Value);
+	return Value;
+}
+
+FFormKey UCEScriptSubsystem::ReferenceBase(const FFormKey& Reference) const
+{
+	if (State)
+	{
+		if (const FFormKey* Created = State->Created.Find(Reference)) return *Created;
+	}
+	if (Reference == PlayerReference()) return FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
+	FRecordData R;
+	return ReadRecord(Reference, R) ? R.GetFormKey(Tag("NAME")) : FFormKey();
+}
+
+FString UCEScriptSubsystem::GetGameSettingString(const FString& Name) const
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data) return FString();
+	FRecordData R;
+	return ReadRecord(Data->GetDatabase().FindByEditorId(Tag("GMST"), Name), R) ? Data->GetText(R, Tag("DATA")) : FString();
+}
+
+TArray<FCEJournalQuest> UCEScriptSubsystem::GetJournal() const
+{
+	TArray<FCEJournalQuest> Out;
+	if (!State || !State->Quests) return Out;
+	const FCEQuests& Quests = *State->Quests;
+	for (int32 i = State->Journal.Num() - 1; i >= 0; --i)
+	{
+		const FFormKey& Quest = State->Journal[i];
+		const TSharedPtr<FQuestRecord>* Record = State->QuestRecords.Find(Quest);
+		if (!Record || !*Record) continue;
+		FCEJournalQuest& Q = Out.AddDefaulted_GetRef();
+		Q.Quest = Quest;
+		Q.Name = GetQuestText(Quest);
+		if (const FString* Log = State->QuestLog.Find(Quest)) Q.Description = *Log;
+		Q.Type = (*Record)->Type;
+		Q.bCompleted = Quests.IsCompleted(Quest);
+		Q.bFailed = Quests.IsFailed(Quest);
+		for (const FQuestRecord::FObjective& O : (*Record)->Objectives)
+		{
+			using EObjective = FCEQuests::EObjective;
+			if (!Quests.GetObjective(Quest, O.Index, EObjective::Displayed)) continue;
+			Q.Objectives.Add({ O.Index, GetQuestText(Quest, O.Index), Quests.GetObjective(Quest, O.Index, EObjective::Completed),
+				Quests.GetObjective(Quest, O.Index, EObjective::Failed) });
+		}
+		Q.Objectives.Sort([](const FCEJournalQuest::FObjective& A, const FCEJournalQuest::FObjective& B) { return A.Index < B.Index; });
+	}
+	return Out;
 }
 
 TSharedRef<FScriptGameObject> UCEScriptSubsystem::AliasObject(const FFormKey& Quest, int32 Alias)

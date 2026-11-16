@@ -90,6 +90,23 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			}
 			return nullptr;
 		};
+		// What scripts tell the player goes to every player (the quests are shared): their HUDs and journals.
+		auto ForEachPlayer = [WeakWorld](TFunctionRef<void(ACEPlayerController&)> Do)
+		{
+			if (UWorld* World = WeakWorld.Get())
+			{
+				for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+				{
+					if (ACEPlayerController* PC = Cast<ACEPlayerController>(It->Get())) Do(*PC);
+				}
+			}
+		};
+		Scripts->ShowNotification = [ForEachPlayer](const FString& Text) { ForEachPlayer([&](ACEPlayerController& PC) { PC.ClientNotification(Text); }); };
+		Scripts->ShowQuestUpdate = [ForEachPlayer](const FCEQuestUpdate& Update)
+		{
+			const FCEQuestNotice Notice(Update);
+			ForEachPlayer([&](ACEPlayerController& PC) { PC.ClientQuestNotice(Notice); });
+		};
 		Scripts->TravelThrough = [this](const FFormKey& Door, const FFormKey& TeleportDoor, const FPlacement& Arrival)
 		{
 			if (PendingTravel.IsSet()) return;
@@ -1010,4 +1027,13 @@ void ACEGameMode::TickNetTest()
 			Finish(true, TEXT("mismatched client was rejected and kicked; host still joined"));
 		}
 	}
+}
+
+void ACEGameMode::PostLogin(APlayerController* NewPlayer)
+{
+	Super::PostLogin(NewPlayer);
+	ACEPlayerController* PC = Cast<ACEPlayerController>(NewPlayer);
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!PC || !Scripts) return;
+	for (const FCEQuestNotice& Notice : FCEJournal::Snapshot(Scripts->GetJournal())) PC->ClientQuestNotice(Notice);
 }

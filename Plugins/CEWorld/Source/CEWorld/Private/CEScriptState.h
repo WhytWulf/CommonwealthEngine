@@ -107,4 +107,8 @@ struct FCEScriptState
 	TMap<FString, float> GameSettings;
 	/** MCM settings: mod -> "name:section" (lower case) -> value; loaded per mod on first use. */
 	TMap<FString, TSharedPtr<TMap<FString, FString>>> McmSettings;
+	/** Quests the player has been told about, in the order they were (the journal). */
+	TArray<FFormKey> Journal;
+	/** Each quest's journal text (its latest stage's log entry). */
+	TMap<FFormKey, FString> QuestLog;
 };

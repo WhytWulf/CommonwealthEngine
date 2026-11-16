@@ -10,6 +10,7 @@
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEInventory.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CEScriptSubsystem.h"
 #include "CommonwealthEngine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
@@ -56,7 +57,8 @@ bool FCEHud::Init()
 		TEXT("LeftMeters_mc.LocationText_mc"), TEXT("CenterGroup_mc.QuickContainerWidget_mc"), TEXT("CenterGroup_mc.ExplosiveIndicatorBase_mc"),
 		TEXT("CenterGroup_mc.DirectionalHitIndicatorBase_mc"), TEXT("CenterGroup_mc.HitIndicator_mc"), TEXT("CenterGroup_mc.RolloverWidget_mc.LegendaryIcon_mc"),
 		TEXT("CenterGroup_mc.RolloverWidget_mc.TaggedForSearchIcon_mc"), TEXT("TopRightGroup_mc"), TEXT("TopCenterGroup_mc"),
-		TEXT("HUDNotificationsGroup_mc") })
+		TEXT("HUDNotificationsGroup_mc.XPMeter_mc"), TEXT("HUDNotificationsGroup_mc.QuestVaultBoy_mc"), TEXT("HUDNotificationsGroup_mc.TutorialText_mc"),
+		TEXT("HUDNotificationsGroup_mc.PromptMessageHolder_mc"), TEXT("HUDNotificationsGroup_mc.QuestUpdates_mc") })
 	{
 		Hide(Path);
 	}
@@ -86,6 +88,11 @@ bool FCEHud::Init()
 			if (FSwfNode* Second = RolloverHint->GetChild(TEXT("SecondaryIconHolderInstance"))) Second->SetVisible(false);
 			if (FSwfNode* Icon = RolloverHint->Find(TEXT("IconHolderInstance.IconAnimInstance.Icon_tf"))) Icon->SetText(TEXT("E"));
 		}
+	}
+	// The notifications' holders (the movie hides them until there's something to show).
+	for (const TCHAR* Path : { TEXT("HUDNotificationsGroup_mc"), TEXT("HUDNotificationsGroup_mc.Messages_mc"), TEXT("HUDNotificationsGroup_mc.ObjectiveUpdates_mc") })
+	{
+		if (FSwfNode* Node = Find(Path)) Node->SetVisible(true);
 	}
 	View = SNew(SSwfView).Library(Library).Root(Root);
 	View->SetTint(CEInterface::GetHudColor());
@@ -250,6 +257,7 @@ void FCEHud::Tick(float DeltaSeconds, bool bShown)
 	}
 	const bool bVisible = bShown && CVarHud.GetValueOnGameThread() != 0 && Owner->GetPawn() != nullptr;
 	View->SetVisibility(bVisible ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
+	UpdateNotifications(DeltaSeconds, bVisible);
 	if (!bVisible) return;
 	Anchor();
 	UpdateMeters();
@@ -257,4 +265,131 @@ void FCEHud::Tick(float DeltaSeconds, bool bShown)
 	// Bearing: 0 north (the game's +Y, Unreal's -Y), 90 east.
 	UpdateCompass(FMath::UnwindDegrees(float(Owner->GetControlRotation().Yaw) + 90.f));
 	UpdateCrosshair(UpdateRollover());
+}
+
+void FCEHud::PushMessage(const FString& Text)
+{
+	if (Text.IsEmpty()) return;
+	// The same line again while it's still waiting adds nothing.
+	if (PendingMessages.Num() && PendingMessages.Last() == Text) return;
+	if (PendingMessages.Num() >= 32) PendingMessages.RemoveAt(0);
+	PendingMessages.Add(Text);
+}
+
+void FCEHud::PushQuest(const FCEQuestNotice& Notice)
+{
+	if (Notice.bQuiet || Notice.GetKind() == FCEQuestUpdate::EKind::Description) return;
+	if (PendingQuests.Num() >= 64) PendingQuests.RemoveAt(0);
+	PendingQuests.Add(Notice);
+}
+
+void FCEHud::Restack(FSwfNode* Holder, TArray<FSwfNode*>& Items, int32 EndFrame)
+{
+	float Y = 0.f;
+	for (int32 i = 0; i < Items.Num(); )
+	{
+		FSwfNode* Item = Items[i];
+		// Played to its end: gone.
+		if (!Item->IsPlaying() && Item->GetFrame() >= EndFrame)
+		{
+			Holder->RemoveChild(Item);
+			Items.RemoveAt(i);
+			continue;
+		}
+		Item->SetPosition(FVector2f(0.f, Y));
+		const FBox2f Bounds = Item->GetLocalBounds(true);
+		Y += Bounds.bIsValid ? FMath::Max(Bounds.Max.Y, 20.f) + 2.f : 30.f;
+		++i;
+	}
+}
+
+void FCEHud::UpdateNotifications(float DeltaSeconds, bool bShown)
+{
+	FSwfNode* Messages = Find(TEXT("HUDNotificationsGroup_mc.Messages_mc"));
+	FSwfNode* Objectives = Find(TEXT("HUDNotificationsGroup_mc.ObjectiveUpdates_mc"));
+	FSwfNode* Header = Find(TEXT("HUDNotificationsGroup_mc.QuestUpdates_mc"));
+	if (!Messages || !Objectives || !Header) return;
+	const TSharedPtr<const FSwfMovie>& Movie = Root->GetMovieRef();
+	constexpr int32 MaxMessages = 4, MaxObjectives = 5;
+
+	// The quest header: in, held while its objectives show, out.
+	if (HeaderSeconds > 0.f)
+	{
+		HeaderAge += DeltaSeconds;
+		const float Fade = FMath::Min(FMath::Clamp(HeaderAge / 0.25f, 0.f, 1.f), FMath::Clamp((HeaderSeconds - HeaderAge) / 0.5f, 0.f, 1.f));
+		Header->SetVisible(true);
+		Header->SetAlpha(Fade);
+		if (HeaderAge >= HeaderSeconds)
+		{
+			HeaderSeconds = 0.f;
+			HeaderQuest = FFormKey();
+			Header->SetVisible(false);
+		}
+	}
+
+	// Start what's waiting while the HUD is up.
+	auto Text = [](FSwfNode* Item, const TCHAR* Path, const FString& Value) { if (FSwfNode* F = Item->Find(Path)) F->SetText(Value); };
+	while (bShown && PendingQuests.Num() && ObjectiveItems.Num() < MaxObjectives)
+	{
+		using EKind = FCEQuestUpdate::EKind;
+		const FCEQuestNotice& N = PendingQuests[0];
+		const EKind Kind = N.GetKind();
+		const bool bHeader = Kind == EKind::Added || Kind == EKind::Completed || Kind == EKind::Failed;
+		// A new header waits for the one showing; objectives of another quest wait for it too.
+		if (HeaderSeconds > 0.f && (bHeader || N.Quest.ToKey() != HeaderQuest)) break;
+		if (bHeader)
+		{
+			const UCEScriptSubsystem* Scripts = Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			const TCHAR* Setting = Kind == EKind::Added ? TEXT("sQuestAddedText") : Kind == EKind::Completed ? TEXT("sQuestCompletedText") : TEXT("sQuestFailed");
+			FString Type = Scripts ? Scripts->GetGameSettingString(Setting) : FString();
+			if (Type.IsEmpty()) Type = Kind == EKind::Added ? TEXT("Quest added") : Kind == EKind::Completed ? TEXT("Quest completed") : TEXT("Quest failed");
+			Text(Header, TEXT("UpdateType_tf"), Type.ToUpper());
+			Text(Header, TEXT("QuestName_tf"), N.QuestName);
+			HeaderQuest = N.Quest.ToKey();
+			HeaderAge = 0.f;
+			HeaderSeconds = 5.f;
+		}
+		if (N.ObjectiveIndex != INDEX_NONE && !N.Objective.IsEmpty())
+		{
+			if (FSwfNode* Item = Objectives->AddChild(FSwfNode::CreateClass(Movie, TEXT("HUDObjectiveItem")), FString::Printf(TEXT("Objective%d"), NextItem++)))
+			{
+				// To the first frame of its fade in before filling it, so what's filled is what the timeline keeps.
+				const int32 End = Item->FindLabel(TEXT("FastFadeOut"));
+				Item->GotoLabel(TEXT("FadeIn"));
+				Item->PlayTo(End > 0 ? End - 1 : Item->GetFrameCount() - 1);
+				Text(Item, TEXT("HUDObjectiveItemInternal_mc.ObjectiveMessage_tf"), N.Objective);
+				if (FSwfNode* Icon = Item->Find(TEXT("HUDObjectiveItemInternal_mc.ObjectiveIcons_mc")))
+				{
+					Icon->GotoLabel(Kind == EKind::ObjectiveCompleted ? TEXT("Completed") : Kind == EKind::ObjectiveFailed ? TEXT("Failed") : TEXT("Added"));
+					Icon->Stop();
+				}
+				ObjectiveItems.Add(Item);
+			}
+		}
+		PendingQuests.RemoveAt(0);
+	}
+	while (bShown && PendingMessages.Num() && MessageItems.Num() < MaxMessages)
+	{
+		if (FSwfNode* Item = Messages->AddChild(FSwfNode::CreateClass(Movie, TEXT("HUDMessageItem")), FString::Printf(TEXT("Message%d"), NextItem++)))
+		{
+			Item->GotoLabel(TEXT("FadeIn"));
+			Item->PlayTo(Item->GetFrameCount() - 1);
+			Text(Item, TEXT("HUDMessageItemInternal_mc.MessageText_tf"), PendingMessages[0]);
+			if (FSwfNode* Icon = Item->Find(TEXT("HUDMessageItemInternal_mc.RadioStationIcon_mc"))) Icon->SetVisible(false);
+			MessageItems.Add(Item);
+		}
+		PendingMessages.RemoveAt(0);
+	}
+
+	// Each item's own timeline plays it in, holds and plays it out; the HUD's view ticks them.
+	auto EndOf = [](TArray<FSwfNode*>& Items, bool bObjective)
+	{
+		if (!Items.Num()) return 0;
+		const int32 Fast = bObjective ? Items[0]->FindLabel(TEXT("FastFadeOut")) : INDEX_NONE;
+		return Fast > 0 ? Fast - 1 : Items[0]->GetFrameCount() - 1;
+	};
+	Restack(Messages, MessageItems, EndOf(MessageItems, false));
+	Restack(Objectives, ObjectiveItems, EndOf(ObjectiveItems, true));
+	// Below the header while it shows, else where the header was.
+	Objectives->SetPosition(FVector2f(Objectives->GetTimelineMatrix().TX, HeaderSeconds > 0.f ? Objectives->GetTimelineMatrix().TY : Header->GetTimelineMatrix().TY));
 }

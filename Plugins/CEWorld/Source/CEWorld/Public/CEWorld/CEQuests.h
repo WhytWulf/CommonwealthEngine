@@ -33,6 +33,8 @@ public:
 		TFunction<void(const FFormKey& Quest, FName Event, int32 Stage, int32 Item)> SendEvent;
 		/** An objective shown / completed / failed (for the HUD), or a quest completed / failed. */
 		TFunction<void(const FFormKey& Quest, const FString& What, int32 Objective)> Notify;
+		/** A stage was set whose chosen log entry the journal shows (its text is the quest's description). */
+		TFunction<void(const FFormKey& Quest, int32 Stage, int32 LogEntry)> LogEntry;
 	};
 
 	explicit FCEQuests(FHost InHost) : Host(MoveTemp(InHost)) {}

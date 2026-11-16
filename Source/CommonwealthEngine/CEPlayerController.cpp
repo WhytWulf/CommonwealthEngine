@@ -34,6 +34,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEQuests.h"
 #include "CEGameState.h"
 #include "CENetConfig.h"
 #include "CommonwealthEngine.h"
@@ -446,6 +447,84 @@ void ACEPlayerController::questsurvey()
 	if (!Scripts) return;
 	const FString Summary = Scripts->SurveyQuests(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("QuestSurvey.txt")));
 	UE_LOG(LogCommonwealth, Log, TEXT("questsurvey: written (%d characters)"), Summary.Len());
+}
+
+namespace
+{
+	/** The script host and a quest, for the quest console commands (logs why not). */
+	bool QuestCommand(ACEPlayerController& PC, const TCHAR* Command, const FString& Name, UCEScriptSubsystem*& OutScripts, FFormKey& OutQuest)
+	{
+		OutScripts = PC.HasAuthority() ? PC.GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		OutQuest = OutScripts ? OutScripts->FindQuest(Name) : FFormKey();
+		if (!OutScripts || !OutScripts->GetQuests() || OutQuest.IsNull())
+		{
+			UE_LOG(LogCommonwealth, Warning, TEXT("%s: no quest '%s'%s"), Command, *Name, OutScripts && OutScripts->GetQuests() ? TEXT("") : TEXT(" (scripts aren't running here)"));
+			return false;
+		}
+		return true;
+	}
+}
+
+void ACEPlayerController::setstage(const FString& Quest, int32 Stage)
+{
+	UCEScriptSubsystem* Scripts; FFormKey Key;
+	if (!QuestCommand(*this, TEXT("setstage"), Quest, Scripts, Key)) return;
+	const bool bOk = Scripts->SetQuestStage(Key, Stage);
+	UE_LOG(LogCommonwealth, Log, TEXT("setstage %s %d: %s"), *Quest, Stage, bOk ? TEXT("done") : TEXT("no such stage, or it can't be set again"));
+}
+
+void ACEPlayerController::getstage(const FString& Quest)
+{
+	UCEScriptSubsystem* Scripts; FFormKey Key;
+	if (!QuestCommand(*this, TEXT("getstage"), Quest, Scripts, Key)) return;
+	const FCEQuests& Q = *Scripts->GetQuests();
+	UE_LOG(LogCommonwealth, Log, TEXT("getstage %s: %d (%s%s%s)"), *Quest, Q.GetStage(Key), Q.IsRunning(Key) ? TEXT("running") : TEXT("not running"),
+		Q.IsCompleted(Key) ? TEXT(", completed") : TEXT(""), Q.IsFailed(Key) ? TEXT(", failed") : TEXT(""));
+}
+
+void ACEPlayerController::startquest(const FString& Quest)
+{
+	UCEScriptSubsystem* Scripts; FFormKey Key;
+	if (!QuestCommand(*this, TEXT("startquest"), Quest, Scripts, Key)) return;
+	UE_LOG(LogCommonwealth, Log, TEXT("startquest %s: %s"), *Quest, Scripts->StartQuest(Key) ? TEXT("started") : TEXT("didn't start"));
+}
+
+void ACEPlayerController::stopquest(const FString& Quest)
+{
+	UCEScriptSubsystem* Scripts; FFormKey Key;
+	if (QuestCommand(*this, TEXT("stopquest"), Quest, Scripts, Key)) Scripts->GetQuests()->Stop(Key);
+}
+
+void ACEPlayerController::completequest(const FString& Quest)
+{
+	UCEScriptSubsystem* Scripts; FFormKey Key;
+	if (QuestCommand(*this, TEXT("completequest"), Quest, Scripts, Key)) Scripts->GetQuests()->CompleteQuest(Key);
+}
+
+void ACEPlayerController::setobjectivedisplayed(const FString& Quest, int32 Objective, int32 bOn)
+{
+	UCEScriptSubsystem* Scripts; FFormKey Key;
+	if (QuestCommand(*this, TEXT("setobjectivedisplayed"), Quest, Scripts, Key)) Scripts->GetQuests()->SetObjective(Key, Objective, FCEQuests::EObjective::Displayed, bOn != 0);
+}
+
+void ACEPlayerController::setobjectivecompleted(const FString& Quest, int32 Objective, int32 bOn)
+{
+	UCEScriptSubsystem* Scripts; FFormKey Key;
+	if (QuestCommand(*this, TEXT("setobjectivecompleted"), Quest, Scripts, Key)) Scripts->GetQuests()->SetObjective(Key, Objective, FCEQuests::EObjective::Completed, bOn != 0);
+}
+
+void ACEPlayerController::sqo()
+{
+	const UCEScriptSubsystem* Scripts = HasAuthority() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	const FCEQuests* Quests = Scripts ? Scripts->GetQuests() : nullptr;
+	if (!Quests) return;
+	for (const TTuple<FFormKey, int32, uint8>& O : Quests->GetShownObjectives())
+	{
+		const uint8 Bits = O.Get<2>();
+		UE_LOG(LogCommonwealth, Log, TEXT("sqo: %s (%s) stage %d: [%d] %s%s"), *Scripts->GetQuestText(O.Get<0>()), *O.Get<0>().ToString(), Quests->GetStage(O.Get<0>()),
+			O.Get<1>(), *Scripts->GetQuestText(O.Get<0>(), O.Get<1>()),
+			(Bits & uint8(FCEQuests::EObjective::Completed)) ? TEXT(" (completed)") : (Bits & uint8(FCEQuests::EObjective::Failed)) ? TEXT(" (failed)") : TEXT(""));
+	}
 }
 
 void ACEPlayerController::scriptmissing()
@@ -881,7 +960,15 @@ void ACEPlayerController::uitree(const FString& Which, const FString& Path, int3
 {
 	const TSharedPtr<CEUI::FSwfNode> Root = Which.Equals(TEXT("hud"), ESearchCase::IgnoreCase) ? (Hud ? Hud->GetRoot() : nullptr)
 		: (FrontEnd ? FrontEnd->GetPipBoyRoot() : nullptr);
-	CEUI::FSwfNode* Node = Root ? (Path.IsEmpty() ? Root.Get() : Root->Find(Path)) : nullptr;
+	// "class:Name" describes a fresh instance of a linkage class from the movie.
+	TSharedPtr<CEUI::FSwfNode> Made;
+	if (Root && Path.StartsWith(TEXT("class:")))
+	{
+		Made = CEUI::FSwfNode::CreateClass(Root->GetMovieRef(), Path.Mid(6));
+		// The Pip-Boy's classes are in the page's movie.
+		if (!Made) if (CEUI::FSwfNode* Page = Root->Find(TEXT("Page"))) Made = CEUI::FSwfNode::CreateClass(Page->GetMovieRef(), Path.Mid(6));
+	}
+	CEUI::FSwfNode* Node = Made ? Made.Get() : Root ? (Path.IsEmpty() ? Root.Get() : Root->Find(Path)) : nullptr;
 	if (!Node)
 	{
 		UE_LOG(LogCommonwealth, Warning, TEXT("uitree: no %s%s%s"), *Which, Path.IsEmpty() ? TEXT("") : TEXT(" "), *Path);
@@ -890,6 +977,19 @@ void ACEPlayerController::uitree(const FString& Which, const FString& Path, int3
 	TArray<FString> Lines;
 	Node->Describe(Lines, Depth);
 	for (const FString& Line : Lines) UE_LOG(LogCommonwealth, Log, TEXT("uitree: %s"), *Line);
+}
+
+void ACEPlayerController::ClientQuestNotice_Implementation(const FCEQuestNotice& Notice)
+{
+	Journal.Apply(Notice);
+	if (Hud) Hud->PushQuest(Notice);
+	if (FrontEnd) FrontEnd->OnJournalChanged();
+}
+
+void ACEPlayerController::ClientNotification_Implementation(const FString& Text)
+{
+	UE_LOG(LogCommonwealth, Log, TEXT("Notification: %s"), *Text);
+	if (Hud) Hud->PushMessage(Text);
 }
 
 void ACEPlayerController::walk(float Seconds, float Direction)

@@ -123,6 +123,7 @@ bool FCEQuests::SetStage(const FFormKey& Quest, int32 StageIndex)
 	--Depth;
 	if (Entry != INDEX_NONE)
 	{
+		if (Host.LogEntry && !Stage->LogEntries[Entry].Text.IsEmpty()) Host.LogEntry(Quest, StageIndex, Entry);
 		const uint8 Flags = Stage->LogEntries[Entry].Flags;
 		if (Flags & 0x1) CompleteQuest(Quest);
 		if (Flags & 0x2) FailQuest(Quest);

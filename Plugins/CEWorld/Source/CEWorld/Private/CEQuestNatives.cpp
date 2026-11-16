@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Quests (stages, objectives, aliases and their fills), aliases, dialogue topics' and scenes' owning quests, scenes.
+#include "CEData/RenderRecords.h"
 #include "CEScriptState.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
@@ -95,13 +96,61 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 			}
 		}
 	};
+	// What the player is told: only quests with a name, and a quest's completion or failure only once it has been
+	// shown (its first objective "adds" it to the journal, as in the game).
 	Host.Notify = [this](const FFormKey& Quest, const FString& What, int32 Objective)
 	{
-		const FString Text = What.StartsWith(TEXT("objective")) ? GetQuestText(Quest, Objective) : GetQuestText(Quest);
+		using EKind = FCEQuestUpdate::EKind;
+		FCEQuestUpdate U;
+		U.Quest = Quest;
+		U.QuestName = GetQuestText(Quest);
+		if (U.QuestName.IsEmpty()) return;
+		const bool bObjective = What.StartsWith(TEXT("objective"));
+		if (const FQuestRecord* Record = QuestRecord(Quest)) U.QuestType = Record->Type;
+		if (const FString* Log = State->QuestLog.Find(Quest)) U.Description = *Log;
+		if (bObjective)
+		{
+			U.ObjectiveIndex = Objective;
+			U.Objective = GetQuestText(Quest, Objective);
+			if (U.Objective.IsEmpty()) return;
+		}
+		U.Kind = What == TEXT("completed") ? EKind::Completed : What == TEXT("failed") ? EKind::Failed
+			: What == TEXT("objective completed") ? EKind::ObjectiveCompleted : What == TEXT("objective failed") ? EKind::ObjectiveFailed : EKind::Objective;
+		if (!State->Journal.Contains(Quest))
+		{
+			if (!bObjective) return;
+			State->Journal.Add(Quest);
+			if (U.Kind == EKind::Objective) U.Kind = EKind::Added;
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Quest %s (%s): %s%s%s"), *Quest.ToString(), *U.QuestName, *What, bObjective ? TEXT(": ") : TEXT(""), *U.Objective);
+		if (ShowQuestUpdate)
+		{
+			ShowQuestUpdate(U);
+		}
+		else if (ShowNotification)
+		{
+			ShowNotification(bObjective ? U.Objective : FString::Printf(TEXT("%s: %s"), *U.QuestName, *What));
+		}
+	};
+	Host.LogEntry = [this](const FFormKey& Quest, int32 Stage, int32 Entry)
+	{
+		const FQuestRecord* Record = QuestRecord(Quest);
+		const FQuestRecord::FStage* S = Record ? Record->FindStage(Stage) : nullptr;
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		if (!S || !S->LogEntries.IsValidIndex(Entry) || !Data) return;
+		const FRecordText& T = S->LogEntries[Entry].Text;
+		const FString Text = ExpandQuestText(Quest, T.Id ? Data->GetLocalizedString(Quest.Plugin, T.Id) : T.Inline);
 		if (Text.IsEmpty()) return;
-		const FString Line = What == TEXT("objective") ? Text : FString::Printf(TEXT("%s: %s"), *Text, *What);
-		UE_LOG(LogCEWorld, Log, TEXT("Quest %s: %s"), *Quest.ToString(), *Line);
-		if (ShowNotification) ShowNotification(Line);
+		State->QuestLog.Add(Quest, Text);
+		// Quests already in the journal get the new text; others carry it when they're added.
+		if (!State->Journal.Contains(Quest) || !ShowQuestUpdate) return;
+		FCEQuestUpdate U;
+		U.Kind = FCEQuestUpdate::EKind::Description;
+		U.Quest = Quest;
+		U.QuestName = GetQuestText(Quest);
+		U.QuestType = Record->Type;
+		U.Description = Text;
+		ShowQuestUpdate(U);
 	};
 	State->Quests = MakeUnique<FCEQuests>(MoveTemp(Host));
 
@@ -313,4 +362,26 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 		VM->Call(C.Self, TEXT("Start"));
 	});
 	V.RegisterNative(Scene, TEXT("Stop"), [this, EndScene](FNativeCall& C) { EndScene(FormOf(C.Self)); });
+}
+
+FFormKey UCEScriptSubsystem::FindQuest(const FString& NameOrId) const
+{
+	const FFormKey Key = CEData::ParseFormKey(NameOrId);
+	if (!Key.IsNull()) return Key;
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	return Data ? Data->GetDatabase().FindByEditorId(Tag("QUST"), NameOrId) : FFormKey();
+}
+
+bool UCEScriptSubsystem::SetQuestStage(const FFormKey& Quest, int32 Stage)
+{
+	if (!State || !State->Quests || Quest.IsNull()) return false;
+	BindForm(Quest);
+	return State->Quests->SetStage(Quest, Stage);
+}
+
+bool UCEScriptSubsystem::StartQuest(const FFormKey& Quest)
+{
+	if (!State || !State->Quests || Quest.IsNull()) return false;
+	BindForm(Quest);
+	return State->Quests->Start(Quest);
 }

@@ -8,6 +8,7 @@
 #include "CELoadingScreen.h"
 #include "CEFrontEnd.h"
 #include "CEHud.h"
+#include "CEJournal.h"
 #include "CEPlayerController.generated.h"
 
 
@@ -34,6 +35,15 @@ public:
 	/** Server -> client. */
 	UFUNCTION(Client, Reliable)
 	void ClientReceiveFrame(const TArray<uint8>& Frame);
+
+	/** Server -> client: a quest update (shown on the HUD unless quiet; kept in the journal). */
+	UFUNCTION(Client, Reliable)
+	void ClientQuestNotice(const FCEQuestNotice& Notice);
+	/** Server -> client: a line in the HUD's messages. */
+	UFUNCTION(Client, Reliable)
+	void ClientNotification(const FString& Text);
+	/** The quests this player has been told about (the Pip-Boy's QUESTS). */
+	const FCEJournal& GetJournal() const { return Journal; }
 
 	/** Server side: frames and sends a whole message to this player. */
 	void SendMessageToClient(const TArray<uint8>& Message);
@@ -177,6 +187,24 @@ public:
 	/** Alias fills and condition functions every quest uses (Saved/QuestSurvey.txt). */
 	UFUNCTION(Exec)
 	void questsurvey();
+	/** The game's quest console commands (quest by editor id or "Plugin.esm:hex"); host only. */
+	UFUNCTION(Exec)
+	void setstage(const FString& Quest, int32 Stage);
+	UFUNCTION(Exec)
+	void getstage(const FString& Quest);
+	UFUNCTION(Exec)
+	void startquest(const FString& Quest);
+	UFUNCTION(Exec)
+	void stopquest(const FString& Quest);
+	UFUNCTION(Exec)
+	void completequest(const FString& Quest);
+	UFUNCTION(Exec)
+	void setobjectivedisplayed(const FString& Quest, int32 Objective, int32 bOn = 1);
+	UFUNCTION(Exec)
+	void setobjectivecompleted(const FString& Quest, int32 Objective, int32 bOn = 1);
+	/** Shows the running quests' shown objectives (the game's sqo). */
+	UFUNCTION(Exec)
+	void sqo();
 	/** Logs natives scripts called this session that have no implementation yet. */
 	UFUNCTION(Exec)
 	void scriptmissing();
@@ -249,6 +277,7 @@ private:
 	TUniquePtr<class FCELoadingScreen> LoadingScreen;
 	TUniquePtr<class FCEFrontEnd> FrontEnd;
 	TUniquePtr<class FCEHud> Hud;
+	FCEJournal Journal;
 	/** After New (or joining a game): open character creation once the area has loaded and the body is built. */
 	bool bCharGenWhenReady = false;
 	double CharGenRequested = 0.0;

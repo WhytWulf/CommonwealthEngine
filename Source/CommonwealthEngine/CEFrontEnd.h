@@ -43,6 +43,8 @@ public:
 	const TSharedPtr<CEUI::FSwfNode>& GetPipBoyRoot() const { return PipRoot; }
 	/** Turns the open Pip-Boy to a page (0 STAT .. 4 RADIO) and sub page. */
 	void ShowPipBoyPage(int32 Tab, int32 SubTab) { PipSetTab(Tab, SubTab); }
+	/** The player's quest journal changed: the open Pip-Boy's QUESTS page follows. */
+	void OnJournalChanged();
 
 private:
 	TSharedRef<SWidget> BuildMainMenu();
@@ -65,6 +67,8 @@ private:
 	void PipPointer(const FVector2D& Absolute, bool bClick);
 	/** MAP: the world map texture with the player's marker (the local map is the same, closer in). */
 	void PipRefreshMap();
+	/** DATA > QUESTS: the journal's quests, the selected one's description and objectives. */
+	void PipRefreshQuests();
 	/** An item's record, decoded once. */
 	const FItemRecordInfo* ItemInfo(const FFormKey& Item);
 

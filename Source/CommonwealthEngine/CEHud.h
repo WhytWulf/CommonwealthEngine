@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CEJournal.h"
 
 class ACEPlayerController;
 class UGameViewportClient;
@@ -21,6 +22,10 @@ public:
 	/** bShown: false while a menu or the loading screen covers the view. */
 	void Tick(float DeltaSeconds, bool bShown);
 	const TSharedPtr<CEUI::FSwfNode>& GetRoot() const { return Root; }
+	/** A line in the top-left messages (Debug.Notification, "X added"): the movie's HUDMessageItem, queued. */
+	void PushMessage(const FString& Text);
+	/** A quest update: the quest's name with "added" / "completed" / "failed" over its objectives, as the game shows. */
+	void PushQuest(const FCEQuestNotice& Notice);
 
 private:
 	bool Init();
@@ -31,6 +36,10 @@ private:
 	/** The rollover: what's in reach in front of the player, with the button and what it does. Returns whether shown. */
 	bool UpdateRollover();
 	void UpdateAmmo();
+	/** Plays the queued messages and quest updates (bShown false: time still passes, nothing new starts). */
+	void UpdateNotifications(float DeltaSeconds, bool bShown);
+	/** Lays out a holder's items top-down; drops those whose animation ended. */
+	void Restack(CEUI::FSwfNode* Holder, TArray<CEUI::FSwfNode*>& Items, int32 EndFrameLabelOrLast);
 	CEUI::FSwfNode* Find(const TCHAR* Path) const;
 	void Hide(const TCHAR* Path) const;
 
@@ -48,4 +57,14 @@ private:
 	CEUI::FSwfNode* RolloverHint = nullptr;
 	FString CrosshairState;
 	FString RolloverText;
+
+	TArray<FString> PendingMessages;
+	TArray<FCEQuestNotice> PendingQuests;
+	TArray<CEUI::FSwfNode*> MessageItems;
+	TArray<CEUI::FSwfNode*> ObjectiveItems;
+	int32 NextItem = 0;
+	/** The quest header (QuestUpdates_mc): which quest, how long it has shown, how long it shows. */
+	FFormKey HeaderQuest;
+	float HeaderAge = 0.f;
+	float HeaderSeconds = 0.f;
 };
