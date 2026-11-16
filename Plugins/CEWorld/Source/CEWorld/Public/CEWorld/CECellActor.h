@@ -189,6 +189,11 @@ public:
 	 * excludes). Worked out once per keyword list.
 	 */
 	const TArray<FFlammable>& GetFlammables(const FString& Keywords);
+	/**
+	 * Debugging: placed things near a point big enough to stop a character (knee high and up) that a character-sized
+	 * sweep into passes through, each as "mesh (type ref): why".
+	 */
+	TArray<FString> FindWalkThrough(const FVector& Near, double Radius) const;
 	/** Where actors can walk in this cell (its navmeshes); null or empty if it has none. */
 	const class FCENavGraph* GetNavigation() const { return Navigation.Get(); }
 	/** The cell's placed actors (enabled ones), for the game to spawn characters for. */

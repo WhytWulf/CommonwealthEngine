@@ -1120,6 +1120,21 @@ void ACEPlayerController::ServerPlayAnimation_Implementation(const FString& Anim
 	ClientShowMessage(Text);
 }
 
+void ACEPlayerController::probecollision(float Radius)
+{
+	const FVector At = GetPawn() ? GetPawn()->GetActorLocation() : FVector::ZeroVector;
+	int32 Count = 0;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		for (const FString& Line : It->FindWalkThrough(At, Radius))
+		{
+			UE_LOG(LogTemp, Log, TEXT("walk-through: %s"), *Line);
+			++Count;
+		}
+	}
+	UE_LOG(LogTemp, Log, TEXT("walk-through: %d kinds of prop within %.0f cm"), Count, Radius);
+}
+
 void ACEPlayerController::inspect()
 {
 	FVector Eyes;

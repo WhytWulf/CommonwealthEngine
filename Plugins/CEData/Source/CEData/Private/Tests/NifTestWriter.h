@@ -329,6 +329,17 @@ namespace CEDataTest
 			return AddBlock(TEXT("bhkNPCollisionObject"), MoveTemp(B));
 		}
 
+		/** NiPSysMeshEmitter emitting from the given shapes (the rest of the emitter zeroed). */
+		int32 MeshEmitter(const TArray<int32>& Meshes)
+		{
+			TArray<uint8> B;
+			B.AddZeroed(69); // modifier (name, order, target, active) and emitter (speeds, angles, colour, radius, life)
+			Put<uint32>(B, Meshes.Num());
+			for (int32 M : Meshes) Put<int32>(B, M);
+			B.AddZeroed(20); // initial velocity type, emission type, emission axis
+			return AddBlock(TEXT("NiPSysMeshEmitter"), MoveTemp(B));
+		}
+
 		int32 Opaque(const TCHAR* Type, int32 Size)
 		{
 			TArray<uint8> B;

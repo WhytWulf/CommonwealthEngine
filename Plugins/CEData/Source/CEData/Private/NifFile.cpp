@@ -274,6 +274,7 @@ namespace
 				ComputeNodeWorlds(Root, FNifXform(), true);
 			}
 			MarkPhysicsParts();
+			HideEmitterMeshes();
 			for (const int32 Root : Roots)
 			{
 				// The game replaces a placed object's root transform with the reference's placement, so a
@@ -454,6 +455,37 @@ namespace
 				First = First < 0 ? Interpolator : First;
 			}
 			return First;
+		}
+
+		/**
+		 * Shapes a particle system emits from (NiPSysMeshEmitter: dust off a plate, bits off the asphalt) are a
+		 * copy of something already drawn, which the game doesn't show; drawn, they fight the real one for the same
+		 * surface. Marked visited so the walk skips them.
+		 */
+		void HideEmitterMeshes()
+		{
+			for (int32 i = 0; i < Blocks.Num(); ++i)
+			{
+				const FBlock& B = Blocks[i];
+				if (B.Type != TEXT("NiPSysMeshEmitter")) continue;
+				// The block ends: mesh count, mesh refs, initial velocity type, emission type, emission axis (3 floats).
+				const int64 RefsEnd = B.Offset + B.Size - 20;
+				for (int32 Count = 1; Count <= 16; ++Count)
+				{
+					const int64 CountAt = RefsEnd - 4 * Count - 4;
+					if (CountAt < B.Offset) break;
+					FNifReader R(Bytes, CountAt, RefsEnd);
+					if (R.Get<uint32>() != uint32(Count)) continue;
+					TArray<int32> Refs;
+					for (int32 k = 0; k < Count; ++k) Refs.Add(R.Get<int32>());
+					if (!R.Ok() || !Refs.ContainsByPredicate([&](int32 Ref) { return Blocks.IsValidIndex(Ref); })) continue;
+					for (const int32 Ref : Refs)
+					{
+						if (Blocks.IsValidIndex(Ref) && Blocks[Ref].Type.Contains(TEXT("TriShape"))) Visited[Ref] = true;
+					}
+					break;
+				}
+			}
 		}
 
 		/** Rate of the first looping NiControllerSequence that drives ControllerIndex with changing keys. */

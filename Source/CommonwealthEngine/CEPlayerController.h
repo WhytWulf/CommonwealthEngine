@@ -46,6 +46,9 @@ public:
 	/** Names the object under the crosshair (reference, base, plugin, mesh, collision), like clicking it in the game's console. */
 	UFUNCTION(Exec)
 	void inspect();
+	/** Lists props near you a character walks through (debugging collision). */
+	UFUNCTION(Exec)
+	void probecollision(float Radius = 3000.f);
 
 	/**
 	 * The game's PlayGamebryoAnimation (pga): `pga <animation> [reference]` plays a NIF animation on the object under

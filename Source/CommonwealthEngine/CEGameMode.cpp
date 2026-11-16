@@ -697,7 +697,9 @@ void ACEGameMode::TickScreenshot()
 		}
 		if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
 		{
-			Controller->SetControlRotation(ShotBaseRotation + FRotator(0, 90.f * ShotIndex, 0));
+			float Turn = 90.f; // -CEShotTurn=0: the same view four times (to see what changes over time)
+			FParse::Value(FCommandLine::Get(), TEXT("CEShotTurn="), Turn);
+			Controller->SetControlRotation(ShotBaseRotation + FRotator(0, Turn * ShotIndex, 0));
 		}
 		ShotTime = FPlatformTime::Seconds() + 3.0; // let Lumen settle on the new view
 		return;

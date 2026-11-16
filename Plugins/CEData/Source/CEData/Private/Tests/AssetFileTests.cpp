@@ -270,6 +270,35 @@ bool FCENifTest::RunTest(const FString&)
 	return true;
 }
 
+// A particle system's emitter shape (a copy of the plate it throws dust off) isn't drawn; the real plate is.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCENifEmitterMeshTest, "CommonwealthEngine.Data.Assets.NifEmitterMesh", AssetFileTests::AssetTestFlags)
+bool FCENifEmitterMeshTest::RunTest(const FString&)
+{
+	using CEDataTest::FNifWriter;
+	FNifWriter W;
+	W.Node(TEXT("Root"), FNifWriter::FXform(), { 1, 2 });            // 0
+	FNifWriter::FShape Plate;                                         // 1
+	Plate.Name = TEXT("Steel Plate 01:20");
+	Plate.Positions = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
+	Plate.UVs = { { 0, 0 }, { 1, 0 }, { 0, 1 } };
+	Plate.Indices = { 0, 1, 2 };
+	W.Shape(Plate);
+	FNifWriter::FShape Emitter = Plate;                               // 2
+	Emitter.Name = TEXT("e_Plate01:0");
+	W.Shape(Emitter);
+	W.MeshEmitter({ 2 });                                             // 3
+	const TArray<uint8> Bytes = W.Build();
+	FNifMesh Mesh;
+	FString Error;
+	if (!TestTrue(FString::Printf(TEXT("parse: %s"), *Error), CEData::ReadNif(TConstArrayView64<uint8>(Bytes.GetData(), Bytes.Num()), Mesh, Error)))
+	{
+		return false;
+	}
+	TestEqual(TEXT("one shape drawn"), Mesh.Shapes.Num(), 1);
+	if (Mesh.Shapes.Num() == 1) TestEqual(TEXT("the plate, not the emitter's copy"), Mesh.Shapes[0].Name, FString(TEXT("Steel Plate 01:20")));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCENifDoorTest, "CommonwealthEngine.Data.Assets.NifDoor", AssetFileTests::AssetTestFlags)
 bool FCENifDoorTest::RunTest(const FString&)
 {

@@ -10,6 +10,7 @@
 #include "CEWorld/CECoordinates.h"
 #include "CEData/RecordData.h"
 #include "CEData/PluginHeader.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/LandRecords.h"
 #include "Engine/ExponentialHeightFog.h"
@@ -721,7 +722,8 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 						}
 					}
 				}
-				if (UCEAssetCache::HasCollision(Mesh) && DebugMeshes != 2)
+				// Collision cooked from the drawn triangles, or the game's own Havok shapes (barrels, rocks, chairs...).
+				if ((UCEAssetCache::HasCollision(Mesh) || UCEAssetCache::HasSimpleCollision(Mesh)) && DebugMeshes != 2)
 				{
 					Component->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
 				}
@@ -1556,6 +1558,20 @@ void ACECellActor::UpdateSkin(FAnimatedInstance& Instance) const
 	{
 		return;
 	}
+	if (CVarLogPhysics.GetValueOnGameThread() && Instance.SkinMatrices.Num() == NumParts)
+	{
+		// Which parts moved since the last frame, and how far (a resting object shouldn't re-skin at all).
+		for (int32 p = 0; p < NumParts; ++p)
+		{
+			const float Moved = (Matrices[p].GetOrigin() - Instance.SkinMatrices[p].GetOrigin()).Size();
+			if (!Matrices[p].Equals(Instance.SkinMatrices[p], 1e-4f) && GFrameCounter % 30 == 0)
+			{
+				const UStaticMeshComponent* Part = Instance.Parts.IsValidIndex(p) ? Instance.Parts[p] : nullptr;
+				UE_LOG(LogCEWorld, Log, TEXT("Skin %s: part %d %s moved %.3f cm (%s, awake %d)"), *Instance.Reference.ToString(), p, *Model.Parts[p].Node, Moved,
+					Part ? (Part->IsSimulatingPhysics() ? TEXT("simulated") : TEXT("posed")) : TEXT("no component"), Part ? int32(Part->RigidBodyIsAwake()) : 0);
+			}
+		}
+	}
 	Instance.SkinMatrices = Matrices;
 	TArray<FVector> Positions, Normals;
 	TArray<FProcMeshTangent> Tangents;
@@ -2343,4 +2359,73 @@ const TArray<ACECellActor::FFlammable>& ACECellActor::GetFlammables(const FStrin
 		Flammables.Add({ Item.Reference, Mesh->GetBounds().GetBox().TransformBy(World) });
 	}
 	return Flammables;
+}
+
+TArray<FString> ACECellActor::FindWalkThrough(const FVector& Near, double Radius) const
+{
+	TArray<FString> Out;
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr;
+	if (!Cache || !GetWorld()) return Out;
+	TSet<FString> Seen;
+	for (const FCellRenderList::FItem& Item : PlacedItems)
+	{
+		if (Item.MeshPath.IsEmpty()) continue;
+		const UStaticMesh* Mesh = Cache->FindMesh(Item.MeshPath);
+		if (!Mesh) continue;
+		FTransform World = CEWorld::ToUnrealTransform(Item.Placement);
+		if (Item.bHasLocal) World = CEWorld::ToUnrealTransform(Item.Local) * World;
+		if (World.ContainsNaN()) continue;
+		const FBox Box = Mesh->GetBounds().GetBox().TransformBy(World);
+		const FVector Size = Box.GetSize();
+		if (FVector::Dist2D(Box.GetCenter(), Near) > Radius || Size.Z < 50.0 || Size.Z > 600.0 || FMath::Max(Size.X, Size.Y) < 30.0 || FMath::Max(Size.X, Size.Y) > 600.0) continue;
+		// A thin capsule swept level through the middle at knee-to-waist height, from one side to the other.
+		const FVector Center = Box.GetCenter();
+		const double Z = FMath::Clamp(Box.Min.Z + 50.0, Box.Min.Z + 20.0, Center.Z);
+		const double Reach = FVector2D(Size.X, Size.Y).Size() * 0.5 + 60.0;
+		bool bBlocked = false;
+		FString Hits;
+		for (int32 d = 0; d < 4 && !bBlocked; ++d)
+		{
+			const FVector Dir = FRotator(0, d * 45.0, 0).Vector();
+			const FVector From(Center.X - Dir.X * Reach, Center.Y - Dir.Y * Reach, Z), To(Center.X + Dir.X * Reach, Center.Y + Dir.Y * Reach, Z);
+			TArray<FHitResult> HitList;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(CEWalkThrough), true);
+			GetWorld()->SweepMultiByChannel(HitList, From, To, FQuat::Identity, ECC_Pawn, FCollisionShape::MakeCapsule(5.f, 20.f), Params);
+			for (const FHitResult& H : HitList)
+			{
+				const UPrimitiveComponent* C = H.GetComponent();
+				if (H.bBlockingHit && C && C->Bounds.GetBox().Intersect(Box.ExpandBy(5.0)) && FVector::Dist2D(H.ImpactPoint, Center) < Reach - 30.0) { bBlocked = true; break; }
+			}
+		}
+		if (bBlocked) continue;
+		FString Key = Item.MeshPath;
+		if (Seen.Contains(Key)) continue;
+		Seen.Add(Key);
+		const bool bFree = Cache->FindFreeBody(Item.MeshPath) != nullptr;
+		const FString Note = Cache->DescribeCollision(Item.MeshPath);
+		FString Shape = TEXT("no body setup");
+		if (const UBodySetup* Setup = const_cast<UStaticMesh*>(Mesh)->GetBodySetup())
+		{
+			const FBox Agg = Setup->AggGeom.CalcAABB(FTransform::Identity);
+			Shape = FString::Printf(TEXT("%d convex, %d box, %d sphere, %d capsule, complex %s; simple bounds %s vs mesh %s"), Setup->AggGeom.ConvexElems.Num(), Setup->AggGeom.BoxElems.Num(),
+				Setup->AggGeom.SphereElems.Num(), Setup->AggGeom.SphylElems.Num(), *FString::FromInt(int32(Setup->CollisionTraceFlag)),
+				Agg.IsValid ? *Agg.ToString() : TEXT("-"), *Mesh->GetBounds().GetBox().ToString());
+		}
+		// What collision the drawn component has.
+		FString Comp = TEXT("component ?");
+		for (const UActorComponent* AC : GetComponents())
+		{
+			const UStaticMeshComponent* SMC = Cast<UStaticMeshComponent>(AC);
+			if (SMC && SMC->GetStaticMesh() == Mesh)
+			{
+				Comp = FString::Printf(TEXT("component %s %s pawn=%d"), *SMC->GetCollisionProfileName().ToString(), *UEnum::GetValueAsString(SMC->GetCollisionEnabled()),
+					int32(SMC->GetCollisionResponseToChannel(ECC_Pawn)));
+				break;
+			}
+		}
+		Out.Add(FString::Printf(TEXT("%s (%s %s, %.0fx%.0fx%.0f cm%s): %s; %s; %s"), *Item.MeshPath, *CEData::TagToString(Item.BaseType), *Item.Reference.ToString(),
+			Size.X, Size.Y, Size.Z, bFree ? TEXT(", loose body") : TEXT(""), *Note, *Shape, *Comp));
+	}
+	return Out;
 }

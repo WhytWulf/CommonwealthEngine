@@ -630,7 +630,9 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 		Out.FirstVertex.Add(Description.Vertices().Num());
 		{
 			const FSurface& Sf = Surfaces[s];
-			const bool bSolid = !Sf.bEffect && !Sf.bDecal && !Sf.bRefraction && !Sf.bAlphaBlend && !Sf.bWater;
+			// See-through surfaces aren't solid (glass is drawn apart, cobwebs blend), except cut-outs that also blend:
+			// chain-link, grates, mesh fences stop a character as in the game.
+			const bool bSolid = !Sf.bEffect && !Sf.bDecal && !Sf.bRefraction && (!Sf.bAlphaBlend || Sf.bAlphaTest) && !Sf.bWater;
 			const bool bFoliage = Sf.bAlphaTest && (IsFoliagePath(Shape.Shader.MaterialPath) || IsFoliagePath(Sf.Diffuse));
 			Out.SlotCollides.Add(bSolid && !(bFoliage && CVarFoliageNotSolid.GetValueOnAnyThread()));
 			Out.SlotFoliage.Add(bSolid && bFoliage);
