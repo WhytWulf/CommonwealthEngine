@@ -1,56 +1,43 @@
 // SPDX-License-Identifier: MIT
-// The Pip-Boy: the player's status and inventory, over the view (Tab).
+// The Pip-Boy (Tab): the game's own Pip-Boy movies (Interface/PipboyMenu.swf and its pages), driven from here.
 #include "CEFrontEnd.h"
 #include "CECharacter.h"
+#include "CEGameState.h"
+#include "CEInterface.h"
 #include "CEPlayerController.h"
+#include "CESettings.h"
+#include "CEUI/SwfView.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CEAssetCache.h"
+#include "CEWorld/CEExteriorActor.h"
 #include "CEWorld/CEInventory.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEData/RecordData.h"
+#include "CEData/DdsFile.h"
+#include "Engine/GameInstance.h"
+#include "Engine/Texture2D.h"
+#include "Styling/SlateBrush.h"
+#include "CommonwealthEngine.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "Framework/Application/SlateApplication.h"
 #include "GameFramework/PlayerState.h"
 #include "Styling/CoreStyle.h"
-#include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
-#include "Widgets/Layout/SBox.h"
-#include "Widgets/Layout/SScrollBox.h"
-#include "Widgets/SBoxPanel.h"
+#include "Widgets/SCompoundWidget.h"
 #include "Widgets/SOverlay.h"
-#include "Widgets/Text/STextBlock.h"
+
+using namespace CEUI;
 
 namespace
 {
-	const FLinearColor Phosphor(0.10f, 0.95f, 0.35f);
-	const FLinearColor PhosphorDim(0.05f, 0.45f, 0.17f);
-	const FLinearColor PipBackground(0.01f, 0.04f, 0.015f, 0.94f);
-
-	FSlateFontInfo PipFont(int32 Size) { return FCoreStyle::GetDefaultFontStyle("Bold", Size); }
-
-	TSharedRef<SWidget> PipText(const FString& Text, int32 Size = 14, const FLinearColor& Color = Phosphor)
-	{
-		return SNew(STextBlock).Text(FText::FromString(Text)).Font(PipFont(Size)).ColorAndOpacity(Color);
-	}
-
-	/** A Pip-Boy button: lit when Selected. */
-	TSharedRef<SWidget> PipButton(const FString& Text, int32 Size, TFunction<bool()> Selected, TFunction<void()> OnClick)
-	{
-		return SNew(SButton)
-			.ButtonStyle(FCoreStyle::Get(), "NoBorder")
-			.ContentPadding(FMargin(10.f, 3.f))
-			.OnClicked_Lambda([OnClick] { OnClick(); return FReply::Handled(); })
-			[
-				SNew(SBorder)
-				.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-				.BorderBackgroundColor_Lambda([Selected] { return Selected() ? FSlateColor(Phosphor) : FSlateColor(FLinearColor::Transparent); })
-				.Padding(FMargin(8.f, 2.f))
-				[
-					SNew(STextBlock).Text(FText::FromString(Text)).Font(PipFont(Size))
-					.ColorAndOpacity_Lambda([Selected] { return Selected() ? FSlateColor(FLinearColor(0.f, 0.03f, 0.f)) : FSlateColor(Phosphor); })
-				]
-			];
-	}
-
 	/** INV's categories, in the game's order. */
-	struct FCategory { EItemKind Kind; const TCHAR* Name; };
-	const FCategory Categories[] = { { EItemKind::Weapon, TEXT("WEAPONS") }, { EItemKind::Apparel, TEXT("APPAREL") }, { EItemKind::Aid, TEXT("AID") },
-		{ EItemKind::Misc, TEXT("MISC") }, { EItemKind::Junk, TEXT("JUNK") }, { EItemKind::Ammo, TEXT("AMMO") } };
+	struct FCategory { EItemKind Kind; const TCHAR* Name; const TCHAR* BottomLabel; };
+	const FCategory Categories[] = {
+		{ EItemKind::Weapon, TEXT("$Weapons"), TEXT("InvPage_Weapons") }, { EItemKind::Apparel, TEXT("$Apparel"), TEXT("InvPage_Apparel") },
+		{ EItemKind::Aid, TEXT("AID"), TEXT("InvPage_Aid") }, { EItemKind::Misc, TEXT("MISC"), TEXT("InvPage_Misc") },
+		{ EItemKind::Junk, TEXT("JUNK"), TEXT("InvPage_Misc") }, { EItemKind::Ammo, TEXT("AMMO"), TEXT("InvPage_Misc") } };
 
 	EItemKind CategoryOf(EItemKind Kind)
 	{
@@ -60,15 +47,174 @@ namespace
 	/** Bottle caps (Caps001): the game's currency. */
 	const FFormKey Caps(FName(TEXT("Fallout4.esm")), 0x00000F);
 
-	/** Biped slot names (bit n is slot 30 + n), as the game's apparel shows them. */
-	FString SlotNames(uint32 Slots)
+	/** Each page: its movie, its name field in the header, its sub pages. */
+	struct FPage { const TCHAR* Movie; const TCHAR* Field; TArray<const TCHAR*> SubTabs; };
+	const FPage& PageInfo(int32 Tab)
 	{
-		static const TCHAR* Names[] = { TEXT("hair top"), TEXT("hair long"), TEXT("face"), TEXT("body"), TEXT("left hand"), TEXT("right hand"),
-			TEXT("torso armour"), TEXT("left arm armour"), TEXT("right arm armour"), TEXT("left leg armour"), TEXT("right leg armour"),
-			TEXT("headband"), TEXT("eyes"), TEXT("beard"), TEXT("mouth"), TEXT("neck"), TEXT("ring"), TEXT("scalp") };
-		TArray<FString> Out;
-		for (int32 i = 0; i < UE_ARRAY_COUNT(Names); ++i) if (Slots & (1u << i)) Out.Add(Names[i]);
-		return FString::Join(Out, TEXT(", "));
+		static const FPage Pages[] = {
+			{ TEXT("Interface/Pipboy_StatsPage.swf"), TEXT("STAT_tf"), { TEXT("STATUS"), TEXT("S.P.E.C.I.A.L."), TEXT("PERKS") } },
+			{ TEXT("Interface/Pipboy_InvPage.swf"), TEXT("INV_tf"), {} },
+			{ TEXT("Interface/Pipboy_DataPage.swf"), TEXT("DATA_tf"), { TEXT("$QUESTS"), TEXT("WORKSHOPS"), TEXT("$STATS") } },
+			{ TEXT("Interface/Pipboy_MapPage.swf"), TEXT("MAP_tf"), { TEXT("$World Map"), TEXT("$Local Map") } },
+			{ TEXT("Interface/Pipboy_RadioPage.swf"), TEXT("RADIO_tf"), {} } };
+		return Pages[FMath::Clamp(Tab, 0, 4)];
+	}
+
+	/** List rows on screen at once (the lists are 405 tall, rows 40). */
+	constexpr int32 RowsShown = 10;
+	constexpr float RowHeight = 40.f;
+
+	/** Keys, mouse and wheel for the Pip-Boy (the movie view itself takes no input). */
+	class SPipBoyInput : public SCompoundWidget
+	{
+	public:
+		SLATE_BEGIN_ARGS(SPipBoyInput) {}
+			SLATE_DEFAULT_SLOT(FArguments, Content)
+		SLATE_END_ARGS()
+
+		TFunction<bool(const FKeyEvent&)> OnKey;
+		TFunction<void(const FVector2D&, bool)> OnPointer;
+		TFunction<void(float)> OnWheel;
+
+		void Construct(const FArguments& InArgs) { ChildSlot[InArgs._Content.Widget]; }
+		virtual bool SupportsKeyboardFocus() const override { return true; }
+		virtual FReply OnKeyDown(const FGeometry&, const FKeyEvent& Event) override { return OnKey && OnKey(Event) ? FReply::Handled() : FReply::Unhandled(); }
+		virtual FReply OnMouseMove(const FGeometry&, const FPointerEvent& Event) override
+		{
+			if (OnPointer) OnPointer(Event.GetScreenSpacePosition(), false);
+			return FReply::Unhandled();
+		}
+		virtual FReply OnMouseButtonDown(const FGeometry&, const FPointerEvent& Event) override
+		{
+			if (OnPointer && Event.GetEffectingButton() == EKeys::LeftMouseButton) OnPointer(Event.GetScreenSpacePosition(), true);
+			return FReply::Handled();
+		}
+		virtual FReply OnMouseWheel(const FGeometry&, const FPointerEvent& Event) override
+		{
+			if (OnWheel) OnWheel(Event.GetWheelDelta());
+			return FReply::Handled();
+		}
+	};
+
+	/** A name without the sorting tags modlists put in front ("[AmmoCaliber] 5mm" is "5mm"), for tight fields. */
+	FString WithoutTags(FString Name)
+	{
+		while (Name.StartsWith(TEXT("[")) || Name.StartsWith(TEXT("(")) || Name.StartsWith(TEXT("{")))
+		{
+			const TCHAR Close = Name[0] == '[' ? ']' : Name[0] == '(' ? ')' : '}';
+			int32 End;
+			if (!Name.FindChar(Close, End)) break;
+			Name = Name.Mid(End + 1).TrimStart();
+		}
+		return Name;
+	}
+
+	/**
+	 * The world map picture in grey, as the Pip-Boy's screen shows it (then tinted like the rest): decoded on the CPU and
+	 * averaged down to 2048 or less. Null if its format isn't one decoded here (BC1, BC3, RGBA8, BGRA8).
+	 */
+	UTexture2D* LoadMonochromeMap(const FCEGameData& Data, const FString& Path)
+	{
+		TArray64<uint8> Bytes;
+		FString Error;
+		FDdsImage Image;
+		if (!Data.GetVfs().ReadFile(Path, Bytes, Error) || !CEData::ReadDds(MoveTemp(Bytes), Image, Error) || Image.Mips.Num() == 0)
+		{
+			UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy map: %s: %s"), *Path, *Error);
+			return nullptr;
+		}
+		int32 Mip = 0;
+		while (Mip + 1 < Image.Mips.Num() && Image.Mips[Mip].Width > 2048) ++Mip;
+		const FDdsImage::FMip& M = Image.Mips[Mip];
+		const int32 W = M.Width, H = M.Height;
+		const uint8* Src = Image.Data.GetData() + M.Offset;
+		TArray<uint8> Grey;
+		Grey.SetNumZeroed(W * H);
+		auto Luma = [](int32 R, int32 G, int32 B) { return uint8((R * 77 + G * 150 + B * 29) >> 8); };
+		if (Image.Format == EDdsFormat::BC1 || Image.Format == EDdsFormat::BC3)
+		{
+			// The colour block (BC3 has 8 bytes of alpha before it): two 565 end points, 2-bit indices.
+			const int32 BlockSize = Image.Format == EDdsFormat::BC1 ? 8 : 16, ColorAt = BlockSize - 8;
+			const int32 BW = FMath::Max(1, (W + 3) / 4), BH = FMath::Max(1, (H + 3) / 4);
+			if (int64(BW) * BH * BlockSize > M.Size)
+			{
+				UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy map: %s mip %d (%dx%d) is %lld bytes, short"), *Path, Mip, W, H, M.Size);
+				return nullptr;
+			}
+			for (int32 by = 0; by < BH; ++by)
+			{
+				for (int32 bx = 0; bx < BW; ++bx)
+				{
+					const uint8* Block = Src + (int64(by) * BW + bx) * BlockSize + ColorAt;
+					const uint16 C0 = Block[0] | (Block[1] << 8), C1 = Block[2] | (Block[3] << 8);
+					auto Expand = [](uint16 C, int32& R, int32& G, int32& B) { R = ((C >> 11) & 31) * 255 / 31; G = ((C >> 5) & 63) * 255 / 63; B = (C & 31) * 255 / 31; };
+					int32 R0, G0, B0, R1, G1, B1;
+					Expand(C0, R0, G0, B0);
+					Expand(C1, R1, G1, B1);
+					uint8 L[4];
+					L[0] = Luma(R0, G0, B0);
+					L[1] = Luma(R1, G1, B1);
+					if (C0 > C1 || BlockSize == 16) { L[2] = uint8((2 * L[0] + L[1]) / 3); L[3] = uint8((L[0] + 2 * L[1]) / 3); }
+					else { L[2] = uint8((L[0] + L[1]) / 2); L[3] = 0; }
+					const uint32 Bits = Block[4] | (Block[5] << 8) | (Block[6] << 16) | (uint32(Block[7]) << 24);
+					for (int32 p = 0; p < 16; ++p)
+					{
+						const int32 x = bx * 4 + (p & 3), y = by * 4 + (p >> 2);
+						if (x < W && y < H) Grey[y * W + x] = L[(Bits >> (p * 2)) & 3];
+					}
+				}
+			}
+		}
+		else if (Image.Format == EDdsFormat::RGBA8 || Image.Format == EDdsFormat::BGRA8)
+		{
+			if (int64(W) * H * 4 > M.Size) return nullptr;
+			const bool bBgra = Image.Format == EDdsFormat::BGRA8;
+			for (int32 i = 0; i < W * H; ++i)
+			{
+				const uint8* P = Src + int64(i) * 4;
+				Grey[i] = bBgra ? Luma(P[2], P[1], P[0]) : Luma(P[0], P[1], P[2]);
+			}
+		}
+		else
+		{
+			UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy map: %s is format %d; shown in colour"), *Path, int32(Image.Format));
+			return nullptr;
+		}
+		// Down to 2048 at most (the picture may have no smaller mips), box-averaged; grey in all three channels.
+		int32 Step = 1;
+		while (FMath::Max(W, H) / Step > 2048) Step *= 2;
+		const int32 OW = FMath::Max(1, W / Step), OH = FMath::Max(1, H / Step);
+		TArray<FColor> Out;
+		Out.SetNumUninitialized(OW * OH);
+		for (int32 y = 0; y < OH; ++y)
+		{
+			for (int32 x = 0; x < OW; ++x)
+			{
+				uint32 Sum = 0;
+				for (int32 sy = 0; sy < Step; ++sy)
+				{
+					const uint8* Row = Grey.GetData() + int64(y * Step + sy) * W + x * Step;
+					for (int32 sx = 0; sx < Step; ++sx) Sum += Row[sx];
+				}
+				const uint8 V = uint8(Sum / (Step * Step));
+				Out[y * OW + x] = FColor(V, V, V, 255);
+			}
+		}
+		UTexture2D* Texture = UTexture2D::CreateTransient(OW, OH, PF_B8G8R8A8);
+		if (!Texture) return nullptr;
+		Texture->SRGB = true;
+		Texture->Filter = TF_Bilinear;
+		Texture->AddressX = Texture->AddressY = TA_Clamp;
+		void* Mip0 = Texture->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE);
+		FMemory::Memcpy(Mip0, Out.GetData(), Out.Num() * sizeof(FColor));
+		Texture->GetPlatformData()->Mips[0].BulkData.Unlock();
+		Texture->UpdateResource();
+		return Texture;
+	}
+
+	TOptional<FLinearColor> Highlighted(bool bSelected)
+	{
+		return bSelected ? TOptional<FLinearColor>(FLinearColor::Black) : TOptional<FLinearColor>();
 	}
 }
 
@@ -85,201 +231,618 @@ const FItemRecordInfo* FCEFrontEnd::ItemInfo(const FFormKey& Item)
 TSharedRef<SWidget> FCEFrontEnd::BuildPipBoy()
 {
 	PipRevision = -1;
-	TSharedRef<SHorizontalBox> Tabs = SNew(SHorizontalBox);
-	const TPair<EPipTab, const TCHAR*> TabNames[] = { { EPipTab::Stat, TEXT("STAT") }, { EPipTab::Inv, TEXT("INV") }, { EPipTab::Data, TEXT("DATA") },
-		{ EPipTab::Map, TEXT("MAP") }, { EPipTab::Radio, TEXT("RADIO") } };
-	for (const TPair<EPipTab, const TCHAR*>& Tab : TabNames)
+	PipPage = nullptr;
+	PipLibrary = CEInterface::GetLibrary(Owner.IsValid() ? Owner->GetGameInstance() : nullptr);
+	const TSharedPtr<const FSwfMovie> Menu = PipLibrary ? PipLibrary->Load(TEXT("Interface/PipboyMenu.swf")) : nullptr;
+	PipRoot = Menu ? FSwfNode::Create(Menu, 0) : nullptr;
+	if (!PipRoot)
 	{
-		const EPipTab Which = Tab.Key;
-		Tabs->AddSlot().AutoWidth().Padding(6.f, 0.f)
-			[
-				PipButton(Tab.Value, 20, [this, Which] { return PipTab == Which; }, [this, Which] { PipTab = Which; PipRevision = -1; RefreshPipBoy(); })
-			];
+		UE_LOG(LogCommonwealth, Warning, TEXT("Pip-Boy: Interface/PipboyMenu.swf isn't in the game data"));
+		PipView.Reset();
+		return SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, 0.8f));
 	}
-	TSharedRef<SWidget> Out = SNew(SBorder)
-		.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-		.BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, 0.55f))
-		.HAlign(HAlign_Center)
-		.VAlign(VAlign_Center)
+	PipView = SNew(SSwfView).Library(PipLibrary).Root(PipRoot);
+	PipView->SetTint(CEInterface::GetPipBoyColor());
+	TSharedRef<SPipBoyInput> Input = SNew(SPipBoyInput)
 		[
-			SNew(SBox).WidthOverride(1080.f).HeightOverride(640.f)
-			[
-				SNew(SBorder)
-				.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-				.BorderBackgroundColor(PipBackground)
-				.Padding(FMargin(24.f, 16.f))
-				[
-					SNew(SVerticalBox)
-					+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[ Tabs ]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 6.f)
-					[
-						SNew(SBox).HeightOverride(2.f)[ SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(PhosphorDim) ]
-					]
-					+ SVerticalBox::Slot().FillHeight(1.f)[ SAssignNew(PipBody, SVerticalBox) ]
-					+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)
-					[
-						PipText(TEXT("Tab / Esc  close"), 11, PhosphorDim)
-					]
-				]
-			]
+			SNew(SOverlay)
+			+ SOverlay::Slot()[ SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, 0.93f)) ]
+			+ SOverlay::Slot()[ PipView.ToSharedRef() ]
 		];
+	Input->OnKey = [this](const FKeyEvent& Event) { return PipKey(Event); };
+	Input->OnPointer = [this](const FVector2D& At, bool bClick) { PipPointer(At, bClick); };
+	Input->OnWheel = [this](float Delta)
+	{
+		if (PipTab == EPipTab::Map)
+		{
+			PipMapZoom = FMath::Clamp(PipMapZoom * (Delta > 0.f ? 1.25f : 0.8f), 1.f, 16.f);
+			PipRefreshMap();
+		}
+		else PipMoveSelection(Delta > 0.f ? -1 : 1);
+	};
+	PipSetTab(int32(PipTab), PipSubTab[int32(PipTab)]);
+	return Input;
+}
+
+void FCEFrontEnd::PipSetTab(int32 Tab, int32 SubTab)
+{
+	if (!PipRoot) return;
+	Tab = (Tab + 5) % 5;
+	const int32 SubCount = Tab == 1 ? UE_ARRAY_COUNT(Categories) : PageInfo(Tab).SubTabs.Num();
+	SubTab = SubCount > 0 ? (SubTab + SubCount) % SubCount : 0;
+	const bool bNewPage = !PipPage || int32(PipTab) != Tab;
+	PipTab = EPipTab(Tab);
+	PipSubTab[Tab] = SubTab;
+	PipScroll = 0;
+	if (bNewPage)
+	{
+		PipRoot->RemoveAddedChildren();
+		PipPage = nullptr;
+		if (const TSharedPtr<const FSwfMovie> Movie = PipLibrary->Load(PageInfo(Tab).Movie))
+		{
+			// Under the menu's frame (header, bottom bar, hints), as the game loads pages into it.
+			const FSwfNode* Menu = PipRoot->GetChild(TEXT("Menu_mc"));
+			PipPage = PipRoot->AddChild(FSwfNode::Create(Movie, 0), TEXT("Page"), Menu ? Menu->GetDepth() - 1 : INDEX_NONE);
+		}
+		if (PipPage)
+		{
+			// Placeholders the game's scripts hide or fill.
+			for (const TCHAR* Path : { TEXT("ModalFadeRect_mc"), TEXT("ComponentList_mc"), TEXT("ComponentOwnersList_mc"), TEXT("List_mc.border"),
+				TEXT("CompanionMessages"), TEXT("MessageHolder_mc"), TEXT("StatusTab_mc.ActiveEffects_HideRect"), TEXT("StatusTab_mc.ActiveEffects_mc"),
+				TEXT("PerksTab_mc.List_mc.border"), TEXT("SPECIALTab_mc.List_mc.border") })
+			{
+				if (FSwfNode* Node = PipPage->Find(Path)) Node->SetVisible(false);
+			}
+			// Lists' scroll arrows show only when there's more than fits (INV sets its own).
+			TArray<FSwfNode*> Stack = { PipPage };
+			while (Stack.Num())
+			{
+				FSwfNode* Node = Stack.Pop();
+				if (Node->GetName() == TEXT("ScrollUp") || Node->GetName() == TEXT("ScrollDown")) Node->SetVisible(false);
+				for (const TSharedPtr<FSwfNode>& Child : Node->GetChildren()) Stack.Add(Child.Get());
+			}
+			// The walking Vault Boy on STATUS is a movie of its own (the body, then the head in it).
+			if (FSwfNode* Boy = PipPage->Find(TEXT("StatusTab_mc.ConditionBoy_mc")))
+			{
+				if (FSwfNode* Body = Boy->AddChild(FSwfNode::Create(PipLibrary->Load(TEXT("Interface/Components/ConditionClips/Condition_Body_0.swf")), 0), TEXT("Body")))
+				{
+					Body->Play();
+					if (FSwfNode* Head = Body->GetChild(TEXT("Head_mc")))
+					{
+						if (FSwfNode* Face = Head->AddChild(FSwfNode::Create(PipLibrary->Load(TEXT("Interface/Components/ConditionClips/Condition_Head.swf")), 0), TEXT("Head"))) Face->Play();
+					}
+				}
+			}
+		}
+	}
+	PipRevision = -1;
 	RefreshPipBoy();
-	return Out;
+}
+
+void FCEFrontEnd::PipSetHints(const TArray<TPair<FString, FString>>& Hints)
+{
+	FSwfNode* Bar = PipRoot ? PipRoot->Find(TEXT("Menu_mc.ButtonHintBar_mc")) : nullptr;
+	if (!Bar || !PipView) return;
+	Bar->RemoveAddedChildren();
+	const TSharedPtr<const FSwfMovie>& Movie = PipRoot->GetMovieRef();
+	TArray<FSwfNode*> Made;
+	TArray<float> Widths;
+	float Total = 0.f;
+	for (const TPair<FString, FString>& Hint : Hints)
+	{
+		FSwfNode* Node = Bar->AddChild(FSwfNode::CreateClass(Movie, TEXT("Shared.AS3.BSButtonHint")), Hint.Value);
+		if (!Node) continue;
+		if (FSwfNode* Second = Node->GetChild(TEXT("SecondaryIconHolderInstance"))) Second->SetVisible(false);
+		FSwfNode* Icon = Node->Find(TEXT("IconHolderInstance.IconAnimInstance.Icon_tf"));
+		FSwfNode* Text = Node->GetChild(TEXT("textField_tf"));
+		if (!Icon || !Text) continue;
+		// On a keyboard the game shows the key's name in the text font, e.g. "E)".
+		Icon->SetAutoSize(true);
+		Text->SetAutoSize(true);
+		Icon->SetText(FString::Printf(TEXT("<font face=\"$MAIN_Font_Bold\">%s)</font>"), *Hint.Key), true);
+		Text->SetText(Hint.Value);
+		// The key, then its action beside it.
+		const float IconWidth = PipView->MeasureText(*Icon) + 10.f;
+		Text->SetPosition(FVector2f(IconWidth, Text->GetTimelineMatrix().TY));
+		const float Width = IconWidth + PipView->MeasureText(*Text) + 6.f;
+		Made.Add(Node);
+		Widths.Add(Width);
+		Total += Width;
+	}
+	const float Gap = 24.f;
+	Total += Gap * FMath::Max(0, Made.Num() - 1);
+	float X = -Total * 0.5f;
+	for (int32 i = 0; i < Made.Num(); ++i)
+	{
+		Made[i]->SetPosition(FVector2f(X, 0.f));
+		X += Widths[i] + Gap;
+	}
+	if (FSwfNode* L = Bar->GetChild(TEXT("ButtonBracket_Left_mc"))) { L->SetPosition(FVector2f(-Total * 0.5f - 14.f, L->GetTimelineMatrix().TY)); L->SetVisible(Made.Num() > 0); }
+	if (FSwfNode* R = Bar->GetChild(TEXT("ButtonBracket_Right_mc"))) { R->SetPosition(FVector2f(Total * 0.5f + 6.f, R->GetTimelineMatrix().TY)); R->SetVisible(Made.Num() > 0); }
 }
 
 void FCEFrontEnd::RefreshPipBoy()
 {
-	if (!PipBody) return;
+	if (!PipRoot || !PipView) return;
 	ACECharacter* Body = GetBody();
-	PipRevision = Body ? Body->GetInventoryRevision() : -1;
-	PipBody->ClearChildren();
 	const TSharedPtr<const FCEGameData> Data = GetData();
-	if (!Body || !Data)
+	PipRevision = Body ? Body->GetInventoryRevision() : -1;
+	const int32 Tab = int32(PipTab);
+	const FPage& Info = PageInfo(Tab);
+
+	// Header: the five pages, the shown one bracketed, and its sub pages either side of the chosen one.
+	if (FSwfNode* Header = PipRoot->Find(TEXT("Menu_mc.Header_mc.PageHeader_mc")))
 	{
-		PipBody->AddSlot().AutoHeight()[ PipText(TEXT("No signal.")) ];
+		if (FSwfNode* Field = Header->GetChild(Info.Field))
+		{
+			const FBox2f Box = Field->GetLocalBounds();
+			const float Width = PipView->MeasureText(*Field);
+			const float Center = Field->GetPosition().X + Box.GetCenter().X;
+			const float Left = Center - Width * 0.5f - 12.f, Right = Center + Width * 0.5f + 12.f;
+			if (FSwfNode* SL = Header->GetChild(TEXT("Selector_Left"))) SL->SetPosition(FVector2f(Left - 9.f, SL->GetTimelineMatrix().TY));
+			if (FSwfNode* SR = Header->GetChild(TEXT("Selector_Right"))) SR->SetPosition(FVector2f(Right + 9.f, SR->GetTimelineMatrix().TY));
+			// The line along the top runs out from the brackets to the screen's sides.
+			if (FSwfNode* LB = Header->GetChild(TEXT("LeftBorder")))
+			{
+				const FSwfMatrix& M = LB->GetTimelineMatrix();
+				const float Unit = FMath::Max(1e-3f, LB->GetLocalBounds(true).GetSize().X);
+				LB->SetScale(FMath::Max(0.f, Left - 9.f - M.TX) / Unit, M.ScaleY());
+			}
+			if (FSwfNode* RB = Header->GetChild(TEXT("RightBorder")))
+			{
+				const FSwfMatrix& M = RB->GetTimelineMatrix();
+				const float Unit = FMath::Max(1e-3f, RB->GetLocalBounds(true).GetSize().X);
+				const float From = Right + 9.f;
+				RB->SetPosition(FVector2f(From, M.TY));
+				RB->SetScale(FMath::Max(0.f, M.TX - From) / Unit, M.ScaleY());
+			}
+		}
+	}
+	TArray<FString> SubNames;
+	if (PipTab == EPipTab::Inv)
+	{
+		for (const FCategory& C : Categories) SubNames.Add(C.Name);
+	}
+	else
+	{
+		for (const TCHAR* Name : Info.SubTabs) SubNames.Add(Name);
+	}
+	if (FSwfNode* Tabs = PipRoot->Find(TEXT("Menu_mc.Header_mc.TabHeader_mc")))
+	{
+		Tabs->SetVisible(SubNames.Num() > 0);
+		// Centred under the page's name.
+		if (FSwfNode* Field = PipRoot->Find(*FString::Printf(TEXT("Menu_mc.Header_mc.PageHeader_mc.%s"), Info.Field)))
+		{
+			Tabs->SetPosition(FVector2f(Field->GetPosition().X + Field->GetLocalBounds().GetCenter().X, Tabs->GetTimelineMatrix().TY));
+		}
+		const int32 Sub = PipSubTab[Tab];
+		// The game's script spaces them by their widths: centred on the chosen one, a gap between each.
+		TMap<int32, float> SlotX;
+		{
+			FSwfNode* Probe = Tabs->Find(TEXT("AlphaHolder.Selected.textField_tf"));
+			auto WidthOf = [&](int32 At)
+			{
+				if (!Probe || !SubNames.IsValidIndex(At)) return 0.f;
+				const FString Saved = Probe->GetText();
+				Probe->SetText(SubNames[At]);
+				const float W = PipView->MeasureText(*Probe);
+				Probe->SetText(Saved);
+				return W;
+			};
+			const float Gap = 22.f;
+			SlotX.Add(0, 0.f);
+			float Right = WidthOf(Sub) * 0.5f, Left = -Right;
+			for (int32 k = 1; k <= 2; ++k)
+			{
+				const float WR = WidthOf(Sub + k), WL = WidthOf(Sub - k);
+				SlotX.Add(k, Right + Gap + WR * 0.5f);
+				Right += Gap + WR;
+				SlotX.Add(-k, Left - Gap - WL * 0.5f);
+				Left -= Gap + WL;
+			}
+		}
+		const TPair<const TCHAR*, int32> Slots[] = { { TEXT("LeftTwo"), -2 }, { TEXT("LeftOne"), -1 }, { TEXT("Selected"), 0 }, { TEXT("RightOne"), 1 }, { TEXT("RightTwo"), 2 } };
+		for (const TPair<const TCHAR*, int32>& Slot : Slots)
+		{
+			FSwfNode* Item = Tabs->Find(*FString::Printf(TEXT("AlphaHolder.%s"), Slot.Key));
+			if (!Item) continue;
+			const int32 At = Sub + Slot.Value;
+			Item->SetVisible(SubNames.IsValidIndex(At));
+			Item->SetPosition(FVector2f(SlotX[Slot.Value], Item->GetTimelineMatrix().TY));
+			Item->SetAlpha(Slot.Value == 0 ? 1.f : FMath::Abs(Slot.Value) == 1 ? 0.5f : 0.25f);
+			if (FSwfNode* Text = Item->GetChild(TEXT("textField_tf")); Text && SubNames.IsValidIndex(At))
+			{
+				Text->SetAutoSize(true);
+				Text->SetText(SubNames[At]);
+			}
+		}
+	}
+	for (const TCHAR* Trigger : { TEXT("Menu_mc.Header_mc.LeftTriggerButton_mc"), TEXT("Menu_mc.Header_mc.RightTriggerButton_mc") })
+	{
+		if (FSwfNode* Node = PipRoot->Find(Trigger)) Node->SetVisible(false);
+	}
+
+	// Totals for the bottom bar.
+	float Weight = 0.f;
+	if (Body)
+	{
+		for (const FCEInventoryItem& Entry : Body->GetInventory())
+		{
+			if (const FItemRecordInfo* Item = ItemInfo(Entry.Item.ToKey())) Weight += Item->Weight * Entry.Count;
+		}
+	}
+	if (FSwfNode* Bottom = PipRoot->Find(TEXT("Menu_mc.BottomBar_mc.Info_mc")))
+	{
+		const TCHAR* Label = PipTab == EPipTab::Stat ? TEXT("StatsPage") : PipTab == EPipTab::Inv ? Categories[FMath::Clamp(PipSubTab[1], 0, 5)].BottomLabel : TEXT("DataPage");
+		Bottom->GotoLabel(Label);
+		auto Set = [Bottom](const TCHAR* Name, const FString& Text) { if (FSwfNode* F = Bottom->GetChild(Name)) F->SetText(Text); };
+		// Health, AP and experience aren't tracked yet: full, full, none.
+		Set(TEXT("HP_tf"), TEXT("HP 100/100"));
+		Set(TEXT("LVL_tf"), TEXT("LEVEL 1"));
+		Set(TEXT("AP_tf"), TEXT("AP 70/70"));
+		Set(TEXT("Weight_tf"), FString::Printf(TEXT("%.0f/200"), Weight));
+		Set(TEXT("Caps_tf"), FString::FromInt(Body ? CEWorld::InventoryCount(Body->GetInventory(), Caps) : 0));
+		const ACEGameState* State = Owner.IsValid() && Owner->GetWorld() ? Owner->GetWorld()->GetGameState<ACEGameState>() : nullptr;
+		const float Hour = State ? State->GetGameHour() : 10.f;
+		const int32 H = FMath::FloorToInt(Hour) % 24, M = FMath::FloorToInt(FMath::Frac(Hour) * 60.f);
+		Set(TEXT("Date_tf"), TEXT("10.23.2287"));
+		Set(TEXT("Time_tf"), FString::Printf(TEXT("%d:%02d %s"), H % 12 == 0 ? 12 : H % 12, M, H < 12 ? TEXT("AM") : TEXT("PM")));
+		Set(TEXT("Location_tf"), TEXT("Commonwealth"));
+		if (FSwfNode* Xp = Bottom->Find(TEXT("XPMeter_mc.Fill_mc"))) Xp->SetScale(0.f, Xp->GetTimelineMatrix().ScaleY());
+		for (const TCHAR* Ghost : { TEXT("XPMeter_mc.GhostFill_mc"), TEXT("HPMeter.GhostFill_mc") })
+		{
+			if (FSwfNode* G = Bottom->Find(Ghost)) G->SetVisible(false);
+		}
+		if (FSwfNode* DmgDr = Bottom->GetChild(TEXT("DMGDRWidget_mc"))) DmgDr->SetVisible(false);
+	}
+
+	PipRows.Reset();
+	if (!PipPage)
+	{
+		PipSetHints({});
 		return;
 	}
-	auto NameOf = [&](const FFormKey& Item)
-	{
-		const FString Name = Data->GetDisplayName(Item);
-		return Name.IsEmpty() ? Item.ToString() : Name;
-	};
-	// Totals: weight carried, caps, damage resistance of what's worn.
-	float Weight = 0.f;
-	int32 Resist = 0;
-	for (const FCEInventoryItem& Entry : Body->GetInventory())
-	{
-		if (const FItemRecordInfo* Info = ItemInfo(Entry.Item.ToKey()))
-		{
-			Weight += Info->Weight * Entry.Count;
-			if (Info->Kind == EItemKind::Apparel && Body->IsEquipped(Entry.Item.ToKey())) Resist += Info->ArmorRating;
-		}
-	}
-	const int32 CapsCount = CEWorld::InventoryCount(Body->GetInventory(), Caps);
-	const FString Footer = FString::Printf(TEXT("WEIGHT %.0f/200      CAPS %d      DR %d"), Weight, CapsCount, Resist);
-
 	if (PipTab == EPipTab::Stat)
 	{
-		const APlayerState* State = Owner.IsValid() ? Owner->GetPlayerState<APlayerState>() : nullptr;
-		TSharedRef<SVerticalBox> Lines = SNew(SVerticalBox);
-		Lines->AddSlot().AutoHeight().Padding(0.f, 4.f)[ PipText(State ? State->GetPlayerName() : TEXT("Vault Dweller"), 22) ];
-		Lines->AddSlot().AutoHeight().Padding(0.f, 2.f)[ PipText(TEXT("LEVEL 1"), 16) ];
-		const FFormKey Weapon = Body->GetEquippedWeapon();
-		Lines->AddSlot().AutoHeight().Padding(0.f, 12.f, 0.f, 2.f)[ PipText(TEXT("EQUIPPED"), 16, PhosphorDim) ];
-		Lines->AddSlot().AutoHeight().Padding(12.f, 2.f)
-			[
-				PipText(FString::Printf(TEXT("Weapon: %s (%s)"), Weapon.IsNull() ? TEXT("fists") : *NameOf(Weapon), Body->IsWeaponDrawn() ? TEXT("drawn") : TEXT("holstered")))
-			];
-		for (const FCEFormRef& Worn : Body->GetAppearance().Worn)
+		const int32 Sub = PipSubTab[0];
+		const TCHAR* TabClips[] = { TEXT("StatusTab_mc"), TEXT("SPECIALTab_mc"), TEXT("PerksTab_mc") };
+		for (int32 i = 0; i < 3; ++i) if (FSwfNode* Clip = PipPage->GetChild(TabClips[i])) Clip->SetVisible(i == Sub);
+		if (FSwfNode* Status = PipPage->GetChild(TEXT("StatusTab_mc")))
 		{
-			Lines->AddSlot().AutoHeight().Padding(12.f, 2.f)[ PipText(TEXT("Apparel: ") + NameOf(Worn.ToKey())) ];
+			// The name the player chose; alone without one, not the machine's name Unreal gives.
+			const APlayerState* PS = Owner.IsValid() ? Owner->GetPlayerState<APlayerState>() : nullptr;
+			FString Shown = FCESettings::Get().PlayerName;
+			if (Shown.IsEmpty() && PS && Owner->GetNetMode() != NM_Standalone) Shown = PS->GetPlayerName();
+			if (FSwfNode* Name = Status->GetChild(TEXT("Name_tf"))) Name->SetText(Shown.IsEmpty() ? FString(TEXT("Vault Dweller")) : Shown);
+			for (const TCHAR* Meter : { TEXT("Head_Meter"), TEXT("Torso_Meter"), TEXT("LArm_Meter"), TEXT("RArm_Meter"), TEXT("LLeg_Meter"), TEXT("RLeg_Meter") })
+			{
+				if (FSwfNode* Ghost = Status->Find(*FString::Printf(TEXT("%s.GhostFill_mc"), Meter))) Ghost->SetVisible(false);
+			}
+			for (const TCHAR* Clip : { TEXT("DMGWidget_mc"), TEXT("DRWidget_mc") })
+			{
+				if (FSwfNode* W = Status->GetChild(Clip)) W->SetVisible(false);
+			}
 		}
-		Lines->AddSlot().AutoHeight().Padding(0.f, 16.f, 0.f, 2.f)[ PipText(TEXT("S.P.E.C.I.A.L., health and perks are not tracked yet."), 13, PhosphorDim) ];
-		PipBody->AddSlot().FillHeight(1.f)[ Lines ];
-		PipBody->AddSlot().AutoHeight()[ PipText(Footer, 14) ];
+		if (FSwfNode* List = PipPage->Find(TEXT("SPECIALTab_mc.List_mc")))
+		{
+			List->RemoveAddedChildren();
+			const TCHAR* Names[] = { TEXT("$STRENGTH"), TEXT("$PERCEPTION"), TEXT("$ENDURANCE"), TEXT("$CHARISMA"), TEXT("$INTELLIGENCE"), TEXT("$AGILITY"), TEXT("$LUCK") };
+			const int32 Selected = FMath::Clamp(PipScroll, 0, 6);
+			for (int32 i = 0; i < 7; ++i)
+			{
+				FSwfNode* Row = List->AddChild(FSwfNode::CreateClass(PipPage->GetMovieRef(), TEXT("SPECIALListEntry")), FString::Printf(TEXT("Row%d"), i));
+				if (!Row) break;
+				Row->SetPosition(FVector2f(0.f, i * RowHeight));
+				// S.P.E.C.I.A.L. isn't tracked yet: the game's starting ones.
+				if (FSwfNode* T = Row->GetChild(TEXT("textField"))) { T->SetText(Names[i]); T->SetTextColor(Highlighted(i == Selected)); }
+				if (FSwfNode* V = Row->GetChild(TEXT("Value_tf"))) { V->SetText(TEXT("1")); V->SetTextColor(Highlighted(i == Selected)); }
+				if (FSwfNode* B = Row->GetChild(TEXT("border"))) { B->SetVisible(i == Selected); B->SetAlpha(1.f); }
+			}
+		}
+		PipSetHints({});
+		return;
+	}
+	if (PipTab == EPipTab::Map)
+	{
+		PipRefreshMap();
+		PipSetHints({});
+		return;
+	}
+	if (PipTab == EPipTab::Data)
+	{
+		const TCHAR* TabClips[] = { TEXT("QuestsTab_mc"), TEXT("WorkshopsTab_mc"), TEXT("StatsTab_mc") };
+		for (int32 i = 0; i < 3; ++i) if (FSwfNode* Clip = PipPage->GetChild(TabClips[i])) Clip->SetVisible(i == PipSubTab[2]);
+		PipSetHints({});
 		return;
 	}
 	if (PipTab != EPipTab::Inv)
 	{
-		PipBody->AddSlot().FillHeight(1.f).HAlign(HAlign_Center).VAlign(VAlign_Center)[ PipText(TEXT("Not available yet."), 18, PhosphorDim) ];
+		PipSetHints({});
 		return;
 	}
 
-	// INV: categories, the category's items, the selected item's stats.
-	TSharedRef<SHorizontalBox> CategoryRow = SNew(SHorizontalBox);
-	for (const FCategory& Category : Categories)
+	// INV: the category's items, the selected one's card, what can be done with it.
+	const int32 Sub = FMath::Clamp(PipSubTab[1], 0, int32(UE_ARRAY_COUNT(Categories)) - 1);
+	const EItemKind Kind = Categories[Sub].Kind;
+	if (Body && Data)
 	{
-		const EItemKind Kind = Category.Kind;
-		CategoryRow->AddSlot().AutoWidth().Padding(4.f, 0.f)
-			[
-				PipButton(Category.Name, 14, [this, Kind] { return PipCategory == Kind; }, [this, Kind] { PipCategory = Kind; PipSelected = FFormKey(); RefreshPipBoy(); })
-			];
-	}
-	struct FRow { FFormKey Item; FString Name; int32 Count; bool bEquipped; };
-	TArray<FRow> Shown;
-	for (const FCEInventoryItem& Entry : Body->GetInventory())
-	{
-		const FFormKey Item = Entry.Item.ToKey();
-		const FItemRecordInfo* Info = ItemInfo(Item);
-		if (!Info || CategoryOf(Info->Kind) != PipCategory) continue;
-		Shown.Add({ Item, NameOf(Item), Entry.Count, Body->IsEquipped(Item) });
-	}
-	Shown.Sort([](const FRow& A, const FRow& B) { return A.Name < B.Name; });
-	if (!Shown.ContainsByPredicate([&](const FRow& R) { return R.Item == PipSelected; })) PipSelected = Shown.Num() ? Shown[0].Item : FFormKey();
-
-	TSharedRef<SScrollBox> List = SNew(SScrollBox);
-	for (const FRow& Row : Shown)
-	{
-		const FFormKey Item = Row.Item;
-		const FString Text = FString::Printf(TEXT("%s %s%s"), Row.bEquipped ? TEXT("■") : TEXT("  "), *Row.Name, Row.Count > 1 ? *FString::Printf(TEXT(" (%d)"), Row.Count) : TEXT(""));
-		List->AddSlot()
-			[
-				PipButton(Text, 15, [this, Item] { return PipSelected == Item; }, [this, Item] { PipSelected = Item; RefreshPipBoy(); })
-			];
-	}
-	if (Shown.IsEmpty()) List->AddSlot()[ PipText(TEXT("Nothing here."), 15, PhosphorDim) ];
-
-	// The selected item: its numbers and what can be done with it.
-	TSharedRef<SVerticalBox> Stats = SNew(SVerticalBox);
-	auto Stat = [&](const FString& Name, const FString& Value)
-	{
-		Stats->AddSlot().AutoHeight().Padding(0.f, 2.f)
-			[
-				SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.03f, 0.18f, 0.07f, 0.8f)).Padding(FMargin(8.f, 3.f))
-				[
-					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot().FillWidth(1.f)[ PipText(Name, 14) ]
-					+ SHorizontalBox::Slot().AutoWidth()[ PipText(Value, 14) ]
-				]
-			];
-	};
-	if (const FItemRecordInfo* Info = PipSelected.IsNull() ? nullptr : ItemInfo(PipSelected))
-	{
-		if (Info->Kind == EItemKind::Weapon)
+		for (const FCEInventoryItem& Entry : Body->GetInventory())
 		{
-			Stat(TEXT("Damage"), FString::FromInt(Info->Damage));
-			if (!Info->Ammo.IsNull())
+			const FFormKey Key = Entry.Item.ToKey();
+			const FItemRecordInfo* Record = ItemInfo(Key);
+			if (!Record || CategoryOf(Record->Kind) != Kind || Record->bNonPlayable) continue;
+			FString Name = Data->GetDisplayName(Key);
+			if (Name.IsEmpty()) Name = Key.ToString();
+			PipRows.Add({ Key, Name, Entry.Count, Body->IsEquipped(Key) });
+		}
+	}
+	PipRows.Sort([](const FPipRow& A, const FPipRow& B) { return A.Name < B.Name; });
+	int32 Selected = PipRows.IndexOfByPredicate([this](const FPipRow& R) { return R.Item == PipSelected; });
+	if (Selected == INDEX_NONE)
+	{
+		Selected = PipRows.Num() ? 0 : INDEX_NONE;
+		PipSelected = PipRows.Num() ? PipRows[0].Item : FFormKey();
+	}
+	if (Selected != INDEX_NONE) PipScroll = FMath::Clamp(PipScroll, FMath::Max(0, Selected - RowsShown + 1), Selected);
+	if (FSwfNode* List = PipPage->GetChild(TEXT("List_mc")))
+	{
+		List->RemoveAddedChildren();
+		for (int32 i = PipScroll; i < PipRows.Num() && i < PipScroll + RowsShown; ++i)
+		{
+			const FPipRow& R = PipRows[i];
+			FSwfNode* Row = List->AddChild(FSwfNode::CreateClass(PipPage->GetMovieRef(), TEXT("InvListEntry")), FString::Printf(TEXT("Row%d"), i));
+			if (!Row) break;
+			Row->SetPosition(FVector2f(0.f, (i - PipScroll) * RowHeight));
+			const bool bSel = i == Selected;
+			if (FSwfNode* T = Row->GetChild(TEXT("textField")))
 			{
-				Stat(NameOf(Info->Ammo), FString::FromInt(CEWorld::InventoryCount(Body->GetInventory(), Info->Ammo)));
+				T->SetText(R.Count > 1 ? FString::Printf(TEXT("%s (%d)"), *R.Name, R.Count) : R.Name);
+				T->SetTextColor(Highlighted(bSel));
 			}
-			Stat(TEXT("Speed"), FString::Printf(TEXT("%.2f"), Info->Speed));
-			if (Info->Capacity > 0) Stat(TEXT("Capacity"), FString::FromInt(Info->Capacity));
-			if (Info->IsAutomatic()) Stat(TEXT("Automatic"), TEXT("yes"));
+			// The highlight is placed see-through; selecting a row shows it (as the list's script does).
+			if (FSwfNode* B = Row->GetChild(TEXT("border"))) { B->SetVisible(bSel); B->SetAlpha(1.f); }
+			if (FSwfNode* Eq = Row->GetChild(TEXT("EquipIcon_mc")))
+			{
+				Eq->SetVisible(R.bEquipped);
+				// The marker is drawn dark on the highlight.
+				if (bSel)
+				{
+					FSwfColorTransform Dark;
+					Dark.Mul = FLinearColor(0.f, 0.f, 0.f, 1.f);
+					Eq->SetColorTransform(Dark);
+				}
+			}
+			for (const TCHAR* Icon : { TEXT("FavIcon_mc"), TEXT("LegendaryIcon_mc"), TEXT("SearchIcon_mc") })
+			{
+				if (FSwfNode* N = Row->GetChild(Icon)) N->SetVisible(false);
+			}
 		}
-		else if (Info->Kind == EItemKind::Apparel)
-		{
-			Stat(TEXT("Damage resist"), FString::FromInt(Info->ArmorRating));
-			const FString Slots = SlotNames(Info->Slots);
-			if (!Slots.IsEmpty()) Stat(TEXT("Covers"), Slots);
-		}
-		Stat(TEXT("Weight"), FString::Printf(TEXT("%.1f"), Info->Weight));
-		Stat(TEXT("Value"), FString::FromInt(Info->Value));
-		const FFormKey Item = PipSelected;
-		TSharedRef<SHorizontalBox> Actions = SNew(SHorizontalBox);
-		if (Info->IsEquippable() && !Info->bNonPlayable)
-		{
-			const bool bEquipped = Body->IsEquipped(Item);
-			Actions->AddSlot().AutoWidth().Padding(0.f, 0.f, 8.f, 0.f)
-				[
-					PipButton(bEquipped ? TEXT("UNEQUIP") : TEXT("EQUIP"), 15, [] { return false; }, [this, Item, bEquipped]
-					{
-						if (ACECharacter* B = GetBody()) B->ServerEquipItem(FCEFormRef(Item), !bEquipped);
-					})
-				];
-		}
-		Actions->AddSlot().AutoWidth()
-			[
-				PipButton(TEXT("DROP"), 15, [] { return false; }, [this, Item] { if (ACECharacter* B = GetBody()) B->ServerDropItem(FCEFormRef(Item), 1); })
-			];
-		Stats->AddSlot().AutoHeight().Padding(0.f, 14.f, 0.f, 0.f)[ Actions ];
+		if (FSwfNode* Up = List->GetChild(TEXT("ScrollUp"))) Up->SetVisible(PipScroll > 0);
+		if (FSwfNode* Down = List->GetChild(TEXT("ScrollDown"))) Down->SetVisible(PipScroll + RowsShown < PipRows.Num());
 	}
+	if (FSwfNode* Doll = PipPage->GetChild(TEXT("PaperDoll_mc"))) Doll->SetVisible(Kind == EItemKind::Apparel);
+	// The item card: label / value rows stacked up from its corner.
+	const FItemRecordInfo* Item = PipSelected.IsNull() ? nullptr : ItemInfo(PipSelected);
+	if (FSwfNode* Card = PipPage->GetChild(TEXT("ItemCard_mc")))
+	{
+		Card->RemoveAddedChildren();
+		TArray<TPair<FString, FString>> CardRows;
+		if (Item && Data && Body)
+		{
+			if (Item->Kind == EItemKind::Weapon)
+			{
+				CardRows.Emplace(TEXT("$dmg"), FString::FromInt(Item->Damage));
+				if (!Item->Ammo.IsNull()) CardRows.Emplace(WithoutTags(Data->GetDisplayName(Item->Ammo)), FString::FromInt(CEWorld::InventoryCount(Body->GetInventory(), Item->Ammo)));
+				if (Item->Capacity > 0) CardRows.Emplace(TEXT("Capacity"), FString::FromInt(Item->Capacity));
+			}
+			else if (Item->Kind == EItemKind::Apparel)
+			{
+				CardRows.Emplace(TEXT("$dr"), FString::FromInt(Item->ArmorRating));
+			}
+			const bool bWhole = FMath::IsNearlyEqual(Item->Weight, FMath::RoundToFloat(Item->Weight), 0.05f);
+			CardRows.Emplace(TEXT("$wt"), bWhole ? FString::Printf(TEXT("%.0f"), Item->Weight) : FString::Printf(TEXT("%.1f"), Item->Weight));
+			CardRows.Emplace(TEXT("$val"), FString::FromInt(Item->Value));
+		}
+		for (int32 i = 0; i < CardRows.Num(); ++i)
+		{
+			FSwfNode* Entry = Card->AddChild(FSwfNode::CreateClass(PipPage->GetMovieRef(), TEXT("ItemCard_StandardEntry")), FString::Printf(TEXT("Entry%d"), i));
+			if (!Entry) break;
+			Entry->SetPosition(FVector2f(0.f, -(CardRows.Num() - i) * 36.f));
+			if (FSwfNode* L = Entry->GetChild(TEXT("Label_tf"))) L->SetText(CardRows[i].Key);
+			if (FSwfNode* V = Entry->GetChild(TEXT("Value_tf"))) V->SetText(CardRows[i].Value);
+			if (FSwfNode* C = Entry->GetChild(TEXT("Comparison_mc"))) C->GotoLabel(TEXT("None"));
+		}
+	}
+	TArray<TPair<FString, FString>> Hints;
+	if (Item && Item->IsEquippable() && !Item->bNonPlayable) Hints.Emplace(TEXT("E"), Body && Body->IsEquipped(PipSelected) ? TEXT("$UNEQUIP") : TEXT("$EQUIP"));
+	if (Item) Hints.Emplace(TEXT("R"), TEXT("$DROP"));
+	PipSetHints(Hints);
+}
 
-	PipBody->AddSlot().AutoHeight().HAlign(HAlign_Center).Padding(0.f, 0.f, 0.f, 8.f)[ CategoryRow ];
-	PipBody->AddSlot().FillHeight(1.f)
-		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().FillWidth(0.55f).Padding(0.f, 0.f, 16.f, 0.f)[ List ]
-			+ SHorizontalBox::Slot().FillWidth(0.45f)[ Stats ]
-		];
-	PipBody->AddSlot().AutoHeight().Padding(0.f, 6.f, 0.f, 0.f)[ PipText(Footer, 14) ];
+void FCEFrontEnd::PipMoveSelection(int32 Delta)
+{
+	if (PipTab == EPipTab::Stat && PipSubTab[0] == 1)
+	{
+		PipScroll = FMath::Clamp(PipScroll + Delta, 0, 6);
+		RefreshPipBoy();
+		return;
+	}
+	if (PipTab != EPipTab::Inv || PipRows.Num() == 0) return;
+	int32 At = PipRows.IndexOfByPredicate([this](const FPipRow& R) { return R.Item == PipSelected; });
+	At = FMath::Clamp(At + Delta, 0, PipRows.Num() - 1);
+	PipSelected = PipRows[At].Item;
+	RefreshPipBoy();
+}
+
+void FCEFrontEnd::PipUse()
+{
+	ACECharacter* Body = GetBody();
+	const FItemRecordInfo* Item = PipSelected.IsNull() ? nullptr : ItemInfo(PipSelected);
+	if (!Body || !Item || PipTab != EPipTab::Inv) return;
+	if (Item->IsEquippable() && !Item->bNonPlayable) Body->ServerEquipItem(FCEFormRef(PipSelected), !Body->IsEquipped(PipSelected));
+}
+
+bool FCEFrontEnd::PipKey(const FKeyEvent& Event)
+{
+	const FKey Key = Event.GetKey();
+	const int32 Tab = int32(PipTab);
+	const int32 SubCount = PipTab == EPipTab::Inv ? int32(UE_ARRAY_COUNT(Categories)) : PageInfo(Tab).SubTabs.Num();
+	// Q / E (or Page Up / Down) for the pages, A / D (or the arrows) for the sub pages, W / S (or the arrows, the
+	// wheel) along lists; E or Enter uses the item on INV, R drops it.
+	if (Key == EKeys::Q || Key == EKeys::PageUp) { PipSetTab(Tab - 1, PipSubTab[(Tab + 4) % 5]); return true; }
+	if (Key == EKeys::PageDown || (Key == EKeys::E && PipTab != EPipTab::Inv)) { PipSetTab(Tab + 1, PipSubTab[(Tab + 1) % 5]); return true; }
+	if ((Key == EKeys::A || Key == EKeys::Left) && SubCount > 0) { PipSubTab[Tab] = (PipSubTab[Tab] + SubCount - 1) % SubCount; PipScroll = 0; RefreshPipBoy(); return true; }
+	if ((Key == EKeys::D || Key == EKeys::Right) && SubCount > 0) { PipSubTab[Tab] = (PipSubTab[Tab] + 1) % SubCount; PipScroll = 0; RefreshPipBoy(); return true; }
+	if (Key == EKeys::W || Key == EKeys::Up) { PipMoveSelection(-1); return true; }
+	if (Key == EKeys::S || Key == EKeys::Down) { PipMoveSelection(1); return true; }
+	if (Key == EKeys::E || Key == EKeys::Enter || Key == EKeys::SpaceBar) { PipUse(); return true; }
+	if (Key == EKeys::R && PipTab == EPipTab::Inv)
+	{
+		if (ACECharacter* Body = GetBody(); Body && !PipSelected.IsNull()) Body->ServerDropItem(FCEFormRef(PipSelected), 1);
+		return true;
+	}
+	return false;
+}
+
+void FCEFrontEnd::PipPointer(const FVector2D& Absolute, bool bClick)
+{
+	if (!PipView || !PipRoot) return;
+	const FVector2f Stage = PipView->AbsoluteToStage(Absolute);
+	// The page names along the top.
+	if (bClick)
+	{
+		if (FSwfNode* Header = PipRoot->Find(TEXT("Menu_mc.Header_mc.PageHeader_mc")))
+		{
+			for (int32 Tab = 0; Tab < 5; ++Tab)
+			{
+				FSwfNode* Field = Header->GetChild(PageInfo(Tab).Field);
+				if (Field && PipView->GetStageBounds(*Field).IsInside(Stage))
+				{
+					PipSetTab(Tab, PipSubTab[Tab]);
+					return;
+				}
+			}
+		}
+	}
+	// List rows: hovering picks, clicking uses.
+	if (PipTab == EPipTab::Inv && PipPage)
+	{
+		if (FSwfNode* List = PipPage->GetChild(TEXT("List_mc")))
+		{
+			for (const TSharedPtr<FSwfNode>& Row : List->GetChildren())
+			{
+				if (!Row->GetName().StartsWith(TEXT("Row")) || !PipView->GetStageBounds(*Row).IsInside(Stage)) continue;
+				const int32 Index = FCString::Atoi(*Row->GetName().Mid(3));
+				if (PipRows.IsValidIndex(Index) && PipRows[Index].Item != PipSelected)
+				{
+					PipSelected = PipRows[Index].Item;
+					RefreshPipBoy();
+				}
+				if (bClick) PipUse();
+				return;
+			}
+		}
+	}
+}
+
+void FCEFrontEnd::PipRefreshMap()
+{
+	FSwfNode* Holder = PipPage ? PipPage->Find(TEXT("WorldMapHolder_mc.TextureHolder_mc")) : nullptr;
+	FSwfNode* Markers = PipPage ? PipPage->Find(TEXT("WorldMapHolder_mc.MarkerHolder_mc")) : nullptr;
+	FSwfNode* Mask = PipPage ? PipPage->GetChild(TEXT("WorldMapMask_mc")) : nullptr;
+	if (!Holder || !Markers || !Mask) return;
+	for (const TCHAR* Unused : { TEXT("LocalMapHolder_mc"), TEXT("LocalMapMask_mc"), TEXT("SelectionInfo_mc") })
+	{
+		if (FSwfNode* Node = PipPage->GetChild(Unused)) Node->SetVisible(false);
+	}
+	// Placed hidden; the page's script shows the world map.
+	if (FSwfNode* World = PipPage->GetChild(TEXT("WorldMapHolder_mc"))) World->SetVisible(true);
+	Holder->RemoveAddedChildren();
+	Markers->RemoveAddedChildren();
+
+	// The worldspace's map: the cells its picture spans (WRLD MNAM: usable size, then the north-west and south-east cells).
+	const UWorld* World = Owner.IsValid() ? Owner->GetWorld() : nullptr;
+	const ACEExteriorActor* Exterior = nullptr;
+	if (World)
+	{
+		for (TActorIterator<ACEExteriorActor> It(World); It && !Exterior; ++It) Exterior = *It;
+	}
+	const TSharedPtr<const FCEGameData> Data = GetData();
+	ACECharacter* Body = GetBody();
+	FRecordData Record;
+	FString Error;
+	int16 NW[2] = { 0, 0 }, SE[2] = { 0, 0 };
+	if (!Exterior || !Data || !Data->GetDatabase().Read(Exterior->GetWorldSpace(), Record, Error)
+		|| !Record.Read(CEData::MakeTag("MNAM"), 8, NW[0]) || !Record.Read(CEData::MakeTag("MNAM"), 10, NW[1])
+		|| !Record.Read(CEData::MakeTag("MNAM"), 12, SE[0]) || !Record.Read(CEData::MakeTag("MNAM"), 14, SE[1]) || SE[0] <= NW[0] || NW[1] <= SE[1])
+	{
+		return;
+	}
+	// The game's own world map picture (only the Commonwealth has one in the base game).
+	if (!PipMapTexture)
+	{
+		PipMapTexture.Reset(LoadMonochromeMap(*Data, TEXT("textures/interface/pip-boy/worldmap_d.dds")));
+	}
+	if (!PipMapTexture)
+	{
+		UCEWorldSubsystem* Subsystem = Owner->GetGameInstance() ? Owner->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		if (UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr)
+		{
+			const FString Path = TEXT("textures/interface/pip-boy/worldmap_d.dds");
+			FCEAssetLoadStats Stats;
+			Cache->LoadTextures({ Path }, {}, Stats);
+			PipMapTexture.Reset(Cache->FindTexture(Path));
+		}
+	}
+	if (!PipMapTexture) return;
+	if (!PipMapBrush)
+	{
+		PipMapBrush = MakeShared<FSlateBrush>();
+		PipMapBrush->SetResourceObject(PipMapTexture.Get());
+		PipMapBrush->ImageSize = FVector2D(PipMapTexture->GetSizeX(), PipMapTexture->GetSizeY());
+		PipMapBrush->DrawAs = ESlateBrushDrawType::Image;
+	}
+	// The view: the mask's box (in the holder's space), the picture fitting its width at zoom 1, the player in the middle.
+	const FSwfMatrix ToHolder = (PipPage->Find(TEXT("WorldMapHolder_mc"))->GetMatrix() * Holder->GetMatrix()).Inverse();
+	const FBox2f View = ToHolder.TransformBox(Mask->GetMatrix().TransformBox(Mask->GetLocalBounds(true)));
+	const float Zoom = PipMapZoom * (PipSubTab[3] == 1 ? 6.f : 1.f);
+	const float Size = View.GetSize().X * Zoom;
+	FVector2f Player(0.5f, 0.5f);
+	float Bearing = 0.f;
+	if (Body)
+	{
+		const FVector Game = FVector(CEWorld::ToGamePosition(Body->GetActorLocation()));
+		Player.X = float((Game.X / 4096.0 - NW[0]) / (SE[0] - NW[0] + 1));
+		Player.Y = float((NW[1] + 1 - Game.Y / 4096.0) / (NW[1] - SE[1] + 1));
+		Bearing = Owner->GetControlRotation().Yaw + 90.f;
+	}
+	FVector2f Origin = View.GetCenter() - Player * Size;
+	// Keep the picture covering the view where it can.
+	if (Size >= View.GetSize().X) Origin.X = FMath::Clamp(Origin.X, View.Max.X - Size, View.Min.X);
+	else Origin.X = View.GetCenter().X - Size * 0.5f;
+	Origin.Y = FMath::Clamp(Origin.Y, View.Max.Y - Size, View.Min.Y);
+	if (FSwfNode* Picture = Holder->AddChild(FSwfNode::CreateImage(PipPage->GetMovieRef(), PipMapBrush, FVector2f(Size, Size)), TEXT("WorldMap")))
+	{
+		Picture->SetPosition(Origin);
+	}
+	if (Body)
+	{
+		if (FSwfNode* Marker = Markers->AddChild(FSwfNode::CreateClass(PipPage->GetMovieRef(), TEXT("PlayerLocMarker")), TEXT("Player")))
+		{
+			const float R = FMath::DegreesToRadians(Bearing);
+			FSwfMatrix M;
+			M.A = FMath::Cos(R); M.B = FMath::Sin(R); M.C = -FMath::Sin(R); M.D = FMath::Cos(R);
+			const FVector2f At = Origin + Player * Size;
+			M.TX = At.X;
+			M.TY = At.Y;
+			Marker->SetMatrix(M);
+		}
+	}
+	static bool bLogged = false;
+	if (!bLogged)
+	{
+		bLogged = true;
+		UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy map: cells %d,%d to %d,%d, picture %dx%d, player at %.3f,%.3f"), NW[0], NW[1], SE[0], SE[1],
+			PipMapTexture->GetSizeX(), PipMapTexture->GetSizeY(), Player.X, Player.Y);
+	}
 }

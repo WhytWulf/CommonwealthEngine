@@ -1,0 +1,18 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1",
+	"FriendlyName": "CommonwealthEngine UI",
+	"Description": "Draws the game's own interface movies (SWF: shapes, sprites, fonts, text) from the user's data with Slate; menus are driven from C++.",
+	"Category": "CommonwealthEngine",
+	"CreatedBy": "CommonwealthEngine contributors",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "CEUI",
+			"Type": "Runtime",
+			"LoadingPhase": "PreDefault"
+		}
+	]
+}

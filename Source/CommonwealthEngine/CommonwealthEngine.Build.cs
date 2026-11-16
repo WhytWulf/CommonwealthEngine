@@ -6,7 +6,7 @@ public class CommonwealthEngine : ModuleRules
 	public CommonwealthEngine(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "CEData", "CESim", "CEWorld", "CEScript" });
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "CEData", "CESim", "CEWorld", "CEScript", "CEUI" });
 		PrivateDependencyModuleNames.AddRange(new string[] { "RHI", "InputCore", "Slate", "SlateCore", "ApplicationCore" });
 	}
 }

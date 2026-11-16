@@ -14,7 +14,7 @@
 class CEWORLD_API FCEGameData
 {
 public:
-	struct FSource
+	struct CEWORLD_API FSource
 	{
 		/** Mod Organizer 2 instance folder and profile (empty = the instance's selected one). */
 		FString Mo2Instance;

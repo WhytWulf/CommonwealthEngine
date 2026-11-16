@@ -7,6 +7,8 @@
 #include "CEData/FormDatabase.h"
 #include "CELoadingScreen.h"
 #include "CEFrontEnd.h"
+#include "CEHud.h"
+#include "CEUI/SwfInstance.h"
 #include "HAL/IConsoleManager.h"
 #include "CEWorld/CEExteriorActor.h"
 #include "CEWorld/CECharGen.h"
@@ -131,6 +133,7 @@ void ACEPlayerController::EndPlay(const EEndPlayReason::Type Reason)
 	}
 	ConsoleKey.Reset();
 	MenuKey.Reset();
+	Hud.Reset();
 	FrontEnd.Reset();
 	Super::EndPlay(Reason);
 }
@@ -153,6 +156,7 @@ void ACEPlayerController::BeginPlay()
 		FSlateApplication::Get().RegisterInputPreProcessor(MenuKey);
 	}
 	FrontEnd = MakeUnique<FCEFrontEnd>(this);
+	Hud = MakeUnique<FCEHud>(this);
 	// Started without a cell: the main menu (the game data loads behind it). A player joining someone's game makes
 	// their character once they're in. Scripted runs (tests) skip both.
 	const bool bScripted = !NetTest.IsEmpty() || FParse::Param(FCommandLine::Get(), TEXT("CENoMenu"));
@@ -399,13 +403,14 @@ void ACEPlayerController::skinoverlay(const FString& Name, int32 bOn)
 	Body->ServerSetAppearance(Look);
 }
 
-void ACEPlayerController::openmenu(const FString& Screen)
+void ACEPlayerController::openmenu(const FString& Screen, int32 Page, int32 SubPage)
 {
 	if (!FrontEnd) return;
 	using E = FCEFrontEnd::EScreen;
 	const E Which = Screen == TEXT("main") ? E::MainMenu : Screen == TEXT("pause") ? E::Pause : Screen == TEXT("multiplayer") ? E::Multiplayer
 		: Screen == TEXT("settings") ? E::Settings : Screen == TEXT("chargen") ? E::CharGen : Screen == TEXT("pipboy") ? E::PipBoy : E::None;
 	FrontEnd->Show(Which);
+	if (Which == E::PipBoy && Page >= 0) FrontEnd->ShowPipBoyPage(Page, SubPage);
 }
 
 void ACEPlayerController::hostgame(int32 Port)
@@ -845,6 +850,21 @@ void ACEPlayerController::SendMessageToClient(const TArray<uint8>& Message)
 	}
 }
 
+void ACEPlayerController::uitree(const FString& Which, const FString& Path, int32 Depth)
+{
+	const TSharedPtr<CEUI::FSwfNode> Root = Which.Equals(TEXT("hud"), ESearchCase::IgnoreCase) ? (Hud ? Hud->GetRoot() : nullptr)
+		: (FrontEnd ? FrontEnd->GetPipBoyRoot() : nullptr);
+	CEUI::FSwfNode* Node = Root ? (Path.IsEmpty() ? Root.Get() : Root->Find(Path)) : nullptr;
+	if (!Node)
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("uitree: no %s%s%s"), *Which, Path.IsEmpty() ? TEXT("") : TEXT(" "), *Path);
+		return;
+	}
+	TArray<FString> Lines;
+	Node->Describe(Lines, Depth);
+	for (const FString& Line : Lines) UE_LOG(LogCommonwealth, Log, TEXT("uitree: %s"), *Line);
+}
+
 void ACEPlayerController::walk(float Seconds, float Direction)
 {
 	AutoWalkUntil = GetWorld()->GetTimeSeconds() + Seconds;
@@ -911,6 +931,10 @@ void ACEPlayerController::Tick(float DeltaSeconds)
 				FrontEnd->Show(FCEFrontEnd::EScreen::CharGen);
 			}
 			FrontEnd->Tick(DeltaSeconds);
+		}
+		if (Hud)
+		{
+			Hud->Tick(DeltaSeconds, (!FrontEnd || FrontEnd->GetScreen() == FCEFrontEnd::EScreen::None) && !LoadingScreen->IsVisible());
 		}
 	}
 	if (SimClient && !NetTest.IsEmpty())

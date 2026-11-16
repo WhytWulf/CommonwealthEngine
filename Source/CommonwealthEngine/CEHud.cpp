@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: MIT
+#include "CEHud.h"
+
+#include "CECharacter.h"
+#include "CEInterface.h"
+#include "CEPlayerController.h"
+#include "CEData/PluginHeader.h"
+#include "CEUI/SwfView.h"
+#include "CEWorld/CECellActor.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEInventory.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "CommonwealthEngine.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/World.h"
+
+using namespace CEUI;
+
+static TAutoConsoleVariable<int32> CVarHud(TEXT("ce.Hud"), 1, TEXT("The HUD (the game's HUDMenu movie): 0 hides it."));
+
+FCEHud::~FCEHud()
+{
+	if (View && Viewport.IsValid() && bAdded) Viewport->RemoveViewportWidgetContent(View.ToSharedRef());
+}
+
+FSwfNode* FCEHud::Find(const TCHAR* Path) const
+{
+	return Root ? Root->Find(Path) : nullptr;
+}
+
+void FCEHud::Hide(const TCHAR* Path) const
+{
+	if (FSwfNode* Node = Find(Path)) Node->SetVisible(false);
+}
+
+bool FCEHud::Init()
+{
+	if (Root || bFailed) return Root.IsValid();
+	Library = CEInterface::GetLibrary(Owner.IsValid() ? Owner->GetGameInstance() : nullptr);
+	if (!Library) return false; // game data still loading
+	const TSharedPtr<const FSwfMovie> Movie = Library->Load(TEXT("Interface/HUDMenu.swf"));
+	Root = Movie ? FSwfNode::Create(Movie, 0) : nullptr;
+	if (!Root)
+	{
+		bFailed = true;
+		UE_LOG(LogCommonwealth, Warning, TEXT("HUD: Interface/HUDMenu.swf isn't in the game data; no HUD"));
+		return false;
+	}
+	// What the engine has nothing to show in yet.
+	for (const TCHAR* Path : { TEXT("SafeRect_mc"), TEXT("RightMeters_mc.HUDActiveEffectsWidget_mc"), TEXT("RightMeters_mc.FatigueWarning_mc"),
+		TEXT("RightMeters_mc.FlashLightWidget_mc"), TEXT("RightMeters_mc.ExplosiveAmmoCount_mc"), TEXT("RightMeters_mc.PowerArmorLowBatteryWarning_mc"),
+		TEXT("RightMeters_mc.ActionPointMeter_mc.Optional_mc"), TEXT("RightMeters_mc.ActionPointMeter_mc.ActionPointSegments_mc"),
+		TEXT("BottomCenterGroup_mc.CritMeter_mc"), TEXT("BottomCenterGroup_mc.PerkVaultBoy_mc"), TEXT("BottomCenterGroup_mc.SubtitleText_mc"),
+		TEXT("BottomCenterGroup_mc.CompassWidget_mc.QuestMarkerHolder_mc"),
+		TEXT("LeftMeters_mc.HPMeter_mc.Optional_mc"), TEXT("LeftMeters_mc.HPMeter_mc.RadsBar_mc"), TEXT("LeftMeters_mc.RadsMeter_mc"),
+		TEXT("LeftMeters_mc.LocationText_mc"), TEXT("CenterGroup_mc.QuickContainerWidget_mc"), TEXT("CenterGroup_mc.ExplosiveIndicatorBase_mc"),
+		TEXT("CenterGroup_mc.DirectionalHitIndicatorBase_mc"), TEXT("CenterGroup_mc.HitIndicator_mc"), TEXT("CenterGroup_mc.RolloverWidget_mc.LegendaryIcon_mc"),
+		TEXT("CenterGroup_mc.RolloverWidget_mc.TaggedForSearchIcon_mc"), TEXT("TopRightGroup_mc"), TEXT("TopCenterGroup_mc"),
+		TEXT("HUDNotificationsGroup_mc") })
+	{
+		Hide(Path);
+	}
+	for (const TCHAR* Group : { TEXT("RightMeters_mc"), TEXT("LeftMeters_mc"), TEXT("TopRightGroup_mc"), TEXT("HUDNotificationsGroup_mc") })
+	{
+		if (FSwfNode* Node = Find(Group)) Home.Add(Group, Node->GetPosition());
+	}
+	// Compass letters: one direction marker each, in the holder the markers scroll in.
+	if (FSwfNode* Holder = Find(TEXT("BottomCenterGroup_mc.CompassWidget_mc.OtherMarkerHolder_mc")))
+	{
+		const TCHAR* Letters[] = { TEXT("N"), TEXT("E"), TEXT("S"), TEXT("W") };
+		for (int32 i = 0; i < 4; ++i)
+		{
+			if (FSwfNode* Marker = Holder->AddChild(FSwfNode::CreateClass(Movie, TEXT("DirectionMarkerWidget")), Letters[i]))
+			{
+				if (FSwfNode* Text = Marker->GetChild(TEXT("Direction_tf"))) Text->SetText(Letters[i]);
+				Directions.Emplace(Marker, i * 90.f);
+			}
+		}
+	}
+	// The rollover's button hint: one BSButtonHint in its bar.
+	if (FSwfNode* Bar = Find(TEXT("CenterGroup_mc.RolloverWidget_mc.ButtonHintBar_mc")))
+	{
+		RolloverHint = Bar->AddChild(FSwfNode::CreateClass(Movie, TEXT("Shared.AS3.BSButtonHint")), TEXT("Hint"));
+		if (RolloverHint)
+		{
+			if (FSwfNode* Second = RolloverHint->GetChild(TEXT("SecondaryIconHolderInstance"))) Second->SetVisible(false);
+			if (FSwfNode* Icon = RolloverHint->Find(TEXT("IconHolderInstance.IconAnimInstance.Icon_tf"))) Icon->SetText(TEXT("E"));
+		}
+	}
+	View = SNew(SSwfView).Library(Library).Root(Root);
+	View->SetTint(CEInterface::GetHudColor());
+	View->SetVisibility(EVisibility::HitTestInvisible);
+	UE_LOG(LogCommonwealth, Log, TEXT("HUD: drawn from Interface/HUDMenu.swf (%d sprites, %d shapes)"), Movie->Sprites.Num(), Movie->Shapes.Num());
+	return true;
+}
+
+void FCEHud::Anchor()
+{
+	// The stage is 1280 wide, fit to the screen's height: side groups move out to the edges of a wider screen.
+	const float Extra = View->GetExtraWidth() * 0.5f;
+	for (const TPair<FString, FVector2f>& Pair : Home)
+	{
+		if (FSwfNode* Node = Find(*Pair.Key))
+		{
+			const bool bRight = Pair.Key.StartsWith(TEXT("Right")) || Pair.Key.StartsWith(TEXT("TopRight"));
+			Node->SetPosition(Pair.Value + FVector2f(bRight ? Extra : -Extra, 0.f));
+		}
+	}
+}
+
+void FCEHud::UpdateMeters()
+{
+	// Health and action points: no damage or AP use yet, so full. The bar's fill is its inner clip's width.
+	auto SetMeter = [this](const TCHAR* Path, float Fraction, const TCHAR* Label)
+	{
+		if (FSwfNode* Fill = Find(*FString::Printf(TEXT("%s.MeterBar_mc.MeterBarInternal_mc"), Path)))
+		{
+			const FSwfMatrix& M = Fill->GetTimelineMatrix();
+			Fill->SetScale(M.ScaleX() * FMath::Clamp(Fraction, 0.f, 1.f), M.ScaleY());
+		}
+		if (FSwfNode* Text = Find(*FString::Printf(TEXT("%s.DisplayText_tf"), Path))) Text->SetText(Label);
+	};
+	SetMeter(TEXT("LeftMeters_mc.HPMeter_mc"), 1.f, TEXT("HP"));
+	SetMeter(TEXT("RightMeters_mc.ActionPointMeter_mc"), 1.f, TEXT("AP"));
+}
+
+void FCEHud::UpdateCompass(float Bearing)
+{
+	// The bar spans 304 units: about 75 degrees each side of where the player faces.
+	constexpr float HalfWidth = 152.f, HalfAngle = 75.f;
+	for (const TPair<FSwfNode*, float>& Pair : Directions)
+	{
+		const float Delta = FMath::UnwindDegrees(Pair.Value - Bearing);
+		const float X = Delta / HalfAngle * HalfWidth;
+		Pair.Key->SetVisible(FMath::Abs(X) <= HalfWidth);
+		Pair.Key->SetPosition(FVector2f(X, 0.f));
+		// Fade towards the ends as the game's does.
+		Pair.Key->SetAlpha(FMath::Clamp(1.25f - FMath::Abs(X) / HalfWidth, 0.f, 1.f));
+	}
+}
+
+void FCEHud::UpdateCrosshair(bool bActivate)
+{
+	// The crosshair movie has a clip for every change between states (None_Standard...); hold the settled one.
+	const ACECharacter* Body = Owner.IsValid() ? Cast<ACECharacter>(Owner->GetPawn()) : nullptr;
+	const FString State = bActivate ? TEXT("Activate_Activate") : Body && !Body->GetEquippedWeapon().IsNull() ? TEXT("Standard_Standard") : TEXT("Dot_Dot");
+	if (State == CrosshairState) return;
+	CrosshairState = State;
+	if (FSwfNode* Clips = Find(TEXT("CenterGroup_mc.HUDCrosshair_mc.CrosshairBase_mc.CrosshairClips_mc")))
+	{
+		for (const TSharedPtr<FSwfNode>& Clip : Clips->GetChildren())
+		{
+			const bool bThis = Clip->GetName() == State;
+			Clip->SetVisible(bThis);
+			if (bThis) Clip->GotoFrame(Clip->GetFrameCount() - 1);
+		}
+	}
+	if (FSwfNode* Ticks = Find(TEXT("CenterGroup_mc.HUDCrosshair_mc.CrosshairBase_mc.CrosshairTicks_mc"))) Ticks->SetVisible(false);
+}
+
+bool FCEHud::UpdateRollover()
+{
+	FSwfNode* Widget = Find(TEXT("CenterGroup_mc.RolloverWidget_mc"));
+	ACEPlayerController* PC = Owner.Get();
+	if (!Widget || !PC) return false;
+	FVector Eyes;
+	FRotator Look;
+	PC->GetPlayerViewPoint(Eyes, Look);
+	// The game's activation reach (as the server checks it).
+	constexpr float Reach = 180.f * 1.4286f;
+	FHitResult Hit;
+	FCollisionQueryParams Params(TEXT("CEHudRollover"), true, PC->GetPawn());
+	FString Name, Verb;
+	if (PC->GetWorld()->LineTraceSingleByChannel(Hit, Eyes, Eyes + Look.Vector() * Reach, ECC_Visibility, Params))
+	{
+		UCEWorldSubsystem* World = PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+		if (const ACECharacter* Who = Cast<ACECharacter>(Hit.GetActor()); Who && Who->IsNpc() && Data)
+		{
+			Name = Data->GetDisplayName(Who->GetActorBase());
+			Verb = TEXT("Talk");
+		}
+		else if (const ACECellActor* Cell = Cast<ACECellActor>(Hit.GetActor()); Cell && Data)
+		{
+			const FFormKey Reference = Cell->ReferenceAt(Hit);
+			FTransform Unused;
+			FFormKey Base;
+			uint32 Type = 0;
+			if (!Reference.IsNull() && Cell->FindReference(Reference, Unused, &Base, &Type) && !Base.IsNull())
+			{
+				using CEData::MakeTag;
+				if (Type == MakeTag("DOOR")) Verb = TEXT("Open");
+				else if (Type == MakeTag("CONT")) Verb = Library->Translate(TEXT("$Search"));
+				else if (Type == MakeTag("FURN")) Verb = Library->Translate(TEXT("$Sit"));
+				else if (Type == MakeTag("ACTI") || Type == MakeTag("TERM")) Verb = Library->Translate(TEXT("$Activate"));
+				else if (Type == MakeTag("WEAP") || Type == MakeTag("ARMO") || Type == MakeTag("ALCH") || Type == MakeTag("AMMO") || Type == MakeTag("MISC")
+					|| Type == MakeTag("BOOK") || Type == MakeTag("NOTE") || Type == MakeTag("KEYM")) Verb = TEXT("Take");
+				if (!Verb.IsEmpty()) Name = Data->GetDisplayName(Base);
+			}
+		}
+	}
+	const bool bShow = !Name.IsEmpty() && !Verb.IsEmpty();
+	Widget->SetVisible(bShow);
+	if (!bShow) return false;
+	const FString Text = Name + TEXT("|") + Verb;
+	if (Text != RolloverText)
+	{
+		RolloverText = Text;
+		if (FSwfNode* Field = Widget->GetChild(TEXT("RolloverName_tf"))) { Field->SetAutoSize(true); Field->SetText(Name); }
+		if (RolloverHint)
+		{
+			if (FSwfNode* Label = RolloverHint->GetChild(TEXT("textField_tf"))) { Label->SetAutoSize(true); Label->SetText(Verb); }
+		}
+	}
+	return true;
+}
+
+void FCEHud::UpdateAmmo()
+{
+	FSwfNode* Ammo = Find(TEXT("RightMeters_mc.AmmoCount_mc"));
+	const ACECharacter* Body = Owner.IsValid() ? Cast<ACECharacter>(Owner->GetPawn()) : nullptr;
+	UCEWorldSubsystem* World = Owner.IsValid() ? Owner->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	if (!Ammo) return;
+	FItemRecordInfo Weapon;
+	if (!Body || !Data || Body->GetEquippedWeapon().IsNull() || !CEWorld::ReadItem(*Data, Body->GetEquippedWeapon(), Weapon) || Weapon.Ammo.IsNull())
+	{
+		Ammo->SetVisible(false);
+		return;
+	}
+	Ammo->SetVisible(true);
+	const int32 Carried = CEWorld::InventoryCount(Body->GetInventory(), Weapon.Ammo);
+	// No reloading yet: the magazine is full while there's ammo for it.
+	const int32 Clip = FMath::Min(Carried, FMath::Max(1, Weapon.Capacity));
+	if (FSwfNode* Field = Ammo->GetChild(TEXT("ClipCount_tf"))) Field->SetText(FString::FromInt(Clip));
+	if (FSwfNode* Field = Ammo->GetChild(TEXT("ReserveCount_tf"))) Field->SetText(FString::FromInt(Carried - Clip));
+}
+
+void FCEHud::Tick(float DeltaSeconds, bool bShown)
+{
+	if (!Owner.IsValid() || !Init()) return;
+	UGameViewportClient* Client = Owner->GetWorld() ? Owner->GetWorld()->GetGameViewport() : nullptr;
+	if (!bAdded && Client)
+	{
+		Client->AddViewportWidgetContent(View.ToSharedRef(), 5);
+		Viewport = Client;
+		bAdded = true;
+	}
+	const bool bVisible = bShown && CVarHud.GetValueOnGameThread() != 0 && Owner->GetPawn() != nullptr;
+	View->SetVisibility(bVisible ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
+	if (!bVisible) return;
+	Anchor();
+	UpdateMeters();
+	UpdateAmmo();
+	// Bearing: 0 north (the game's +Y, Unreal's -Y), 90 east.
+	UpdateCompass(FMath::UnwindDegrees(float(Owner->GetControlRotation().Yaw) + 90.f));
+	UpdateCrosshair(UpdateRollover());
+}

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "UObject/StrongObjectPtr.h"
 #include "CEWorld/CECharGen.h"
 #include "CEData/ItemRecords.h"
 
@@ -10,6 +11,7 @@ class SVerticalBox;
 class ACEPlayerController;
 class ACECharacter;
 class UGameViewportClient;
+namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; }
 
 /**
  * The front end, local to each player: the main menu (shown on a start without -CECell), character creation (after
@@ -37,6 +39,10 @@ public:
 	/** Esc on a sub-screen (settings, multiplayer): saves and goes back to where it was opened from. */
 	void Back();
 	void Tick(float DeltaSeconds);
+	/** The Pip-Boy's movie while it's open (for the uitree command). */
+	const TSharedPtr<CEUI::FSwfNode>& GetPipBoyRoot() const { return PipRoot; }
+	/** Turns the open Pip-Boy to a page (0 STAT .. 4 RADIO) and sub page. */
+	void ShowPipBoyPage(int32 Tab, int32 SubTab) { PipSetTab(Tab, SubTab); }
 
 private:
 	TSharedRef<SWidget> BuildMainMenu();
@@ -44,9 +50,21 @@ private:
 	TSharedRef<SWidget> BuildCharGen();
 	TSharedRef<SWidget> BuildMultiplayer();
 	TSharedRef<SWidget> BuildSettings();
-	/** The Pip-Boy (CEPipBoy.cpp): STAT, INV (by category: equip, unequip, drop), DATA / MAP / RADIO to come. */
+	/**
+	 * The Pip-Boy (CEPipBoy.cpp): the game's PipboyMenu movie with its pages (STAT, INV, DATA, MAP, RADIO), driven
+	 * from the player's state; INV lists by category, equips (E), drops (R).
+	 */
 	TSharedRef<SWidget> BuildPipBoy();
 	void RefreshPipBoy();
+	void PipSetTab(int32 Tab, int32 SubTab);
+	/** The bar of button hints along the bottom (key, what it does). */
+	void PipSetHints(const TArray<TPair<FString, FString>>& Hints);
+	void PipMoveSelection(int32 Delta);
+	void PipUse();
+	bool PipKey(const FKeyEvent& Event);
+	void PipPointer(const FVector2D& Absolute, bool bClick);
+	/** MAP: the world map texture with the player's marker (the local map is the same, closer in). */
+	void PipRefreshMap();
 	/** An item's record, decoded once. */
 	const FItemRecordInfo* ItemInfo(const FFormKey& Item);
 
@@ -72,12 +90,24 @@ private:
 	// Pip-Boy.
 	enum class EPipTab : uint8 { Stat, Inv, Data, Map, Radio };
 	EPipTab PipTab = EPipTab::Inv;
-	/** INV's category (EItemKind, with notes, keys and books shown under Misc). */
-	EItemKind PipCategory = EItemKind::Weapon;
+	/** The sub page shown on each page (INV: the category). */
+	int32 PipSubTab[5] = { 0, 0, 0, 0, 0 };
 	FFormKey PipSelected;
-	TSharedPtr<SVerticalBox> PipBody;
+	/** The first list row shown (or SPECIAL's selected row). */
+	int32 PipScroll = 0;
 	int32 PipRevision = -1;
 	TMap<FFormKey, FItemRecordInfo> ItemInfos;
+	TSharedPtr<CEUI::FSwfLibrary> PipLibrary;
+	TSharedPtr<CEUI::FSwfNode> PipRoot;
+	/** The page movie under the menu's root. */
+	CEUI::FSwfNode* PipPage = nullptr;
+	TSharedPtr<CEUI::SSwfView> PipView;
+	struct FPipRow { FFormKey Item; FString Name; int32 Count = 0; bool bEquipped = false; };
+	TArray<FPipRow> PipRows;
+	/** The world map picture (kept alive while its brush is drawn), its brush, and how far in it's zoomed. */
+	TStrongObjectPtr<class UTexture2D> PipMapTexture;
+	TSharedPtr<struct FSlateBrush> PipMapBrush;
+	float PipMapZoom = 1.f;
 
 	// Character creation.
 	TSharedPtr<SVerticalBox> Rows;

@@ -7,6 +7,7 @@
 #include "CESim/SimClient.h"
 #include "CELoadingScreen.h"
 #include "CEFrontEnd.h"
+#include "CEHud.h"
 #include "CEPlayerController.generated.h"
 
 
@@ -42,6 +43,9 @@ public:
 	/** The game's toggle-collision console command: fly through walls and back. */
 	UFUNCTION(Exec)
 	void tcl();
+	/** Logs an interface movie's display tree (hud or pipboy), from a dotted instance path if given. */
+	UFUNCTION(Exec)
+	void uitree(const FString& Which, const FString& Path = TEXT(""), int32 Depth = 6);
 
 	/** Names the object under the crosshair (reference, base, plugin, mesh, collision), like clicking it in the game's console. */
 	UFUNCTION(Exec)
@@ -155,9 +159,9 @@ public:
 	/** Wears (1) or takes off (0) a skin overlay, by name or key, spaces ignored (the first match). */
 	UFUNCTION(Exec)
 	void skinoverlay(const FString& Name, int32 bOn = 1);
-	/** Front end: opens a screen (main, pause, multiplayer, settings, chargen). */
+	/** Front end: opens a screen (main, pause, multiplayer, settings, chargen, pipboy [page 0-4] [sub page]). */
 	UFUNCTION(Exec)
-	void openmenu(const FString& Screen);
+	void openmenu(const FString& Screen, int32 Page = -1, int32 SubPage = 0);
 	/** Hosts a new game on the settings' port (as the multiplayer screen's button does). */
 	UFUNCTION(Exec)
 	void hostgame(int32 Port = 0);
@@ -235,6 +239,7 @@ private:
 	TUniquePtr<CESim::FSimClient> SimClient;
 	TUniquePtr<class FCELoadingScreen> LoadingScreen;
 	TUniquePtr<class FCEFrontEnd> FrontEnd;
+	TUniquePtr<class FCEHud> Hud;
 	/** After New (or joining a game): open character creation once the area has loaded and the body is built. */
 	bool bCharGenWhenReady = false;
 	double CharGenRequested = 0.0;
