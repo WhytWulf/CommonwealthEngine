@@ -54,6 +54,8 @@ namespace
 		TEXT("Size of the face texture tint layers are drawn into for your own character (others get half; never more than the face texture)."));
 	TAutoConsoleVariable<bool> CVarSeeOwnHead(TEXT("ce.Player.SeeOwnHead"), false,
 		TEXT("Show your own head in first person (normally hidden from you, though it still casts its shadow)."));
+	TAutoConsoleVariable<bool> CVarWaterCeiling(TEXT("ce.Water.CeilingCheck"), true,
+		TEXT("Water counts only when nothing solid lies between the character and its surface (no swimming under a pool upstairs)."));
 	TAutoConsoleVariable<bool> CVarPhysicsLogCamera(TEXT("ce.Camera.Log"), false, TEXT("Log the first-person camera's head tracking every frame."));
 	TAutoConsoleVariable<float> CVarFurnitureLookLimit(TEXT("ce.Furniture.LookLimit"), 110.f,
 		TEXT("Using furniture, how far (degrees) the view turns either side of the way the body faces."));
@@ -1091,6 +1093,9 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		*ActiveFolders = bSwimming ? SwimFolders : StanceFolders;
 		B.SetSwapGraph(bSwimming ? SwimSubgraph : StanceSubgraph);
 		B.SendEvent(bSwimming ? TEXT("g_SwimStart_MT") : TEXT("SwimStop"));
+		// The movement-type graph's swim state has no way out on SwimStop: the game re-evaluates the graph after it,
+		// back to the base state. Without this, unarmed (the swim graph is the stance's own) it swam on dry land.
+		if (!bSwimming) B.SendEvent(TEXT("g_archetypeBaseStateStart"));
 		if (!bSwimming && bRelaxedFists) B.SendEvent(TEXT("g_archetypeRelaxedStateStartInstant"));
 	}
 	if (bFalling != bBehaviorFalling)
@@ -1592,24 +1597,45 @@ void ACECharacter::SetSprint(bool bOn)
 	Move->MaxSwimSpeed = bOn ? SwimSprintSpeed : SwimSpeed;
 }
 
+FString ACECharacter::DescribeBehavior() const
+{
+	return Behavior ? Behavior->DescribeActive() + Behavior->DescribeTransitions() : FString();
+}
+
 TOptional<double> ACECharacter::WaterSurface() const
 {
 	// Asked at the feet: water whose surface is above them (cell water, or a placed pond, creek or indoor pool).
 	const FVector Feet = GetActorLocation() - FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight() - 1.0);
 	double Surface = 0.0;
 	const FWaterType* Type = nullptr;
+	bool bFound = false;
 	if (const ACEExteriorActor* World = Exterior.Get())
 	{
-		return World->FindWaterAt(Feet, Surface, Type) ? TOptional<double>(Surface) : TOptional<double>();
+		bFound = World->FindWaterAt(Feet, Surface, Type);
 	}
-	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	else
 	{
-		if (It->FindWaterAt(Feet, Surface, Type))
+		for (TActorIterator<ACECellActor> It(GetWorld()); It && !bFound; ++It)
 		{
-			return Surface;
+			bFound = It->FindWaterAt(Feet, Surface, Type);
 		}
 	}
-	return {};
+	if (!bFound)
+	{
+		return {};
+	}
+	// Water over a floor or ceiling isn't ours (a pool upstairs, a flooded room over a corridor): nothing solid may lie
+	// between the feet and the surface. Water shapes don't collide, so the surface itself doesn't block.
+	if (Surface - Feet.Z > 250.0 && CVarWaterCeiling.GetValueOnGameThread()) // over the head: floating at a surface under a pier still swims
+	{
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEWaterCeiling), false, this);
+		FHitResult Hit;
+		if (GetWorld()->LineTraceSingleByObjectType(Hit, Feet + FVector(0, 0, 20.0), FVector(Feet.X, Feet.Y, Surface), FCollisionObjectQueryParams(ECC_WorldStatic), Params))
+		{
+			return {};
+		}
+	}
+	return Surface;
 }
 
 void ACECharacter::UpdateWater()
@@ -1665,6 +1691,8 @@ void ACECharacter::UpdateWater()
 			WaterVolume->SetReplicates(false);
 		}
 	}
+	UE_LOG(LogCEWorld, Log, TEXT("%s %s the water at %s (immersion %.2f%s)"), *GetName(), bIn ? TEXT("enters") : TEXT("leaves"),
+		*GetActorLocation().ToCompactString(), Move->WaterImmersion, Surface.IsSet() ? *FString::Printf(TEXT(", surface %.0f"), Surface.GetValue()) : TEXT(""));
 	// The movement component follows overlapping volumes by default; we decide instead.
 	Capsule->SetShouldUpdatePhysicsVolume(false);
 	Capsule->SetPhysicsVolume(bIn && WaterVolume ? WaterVolume.Get() : GetWorld()->GetDefaultPhysicsVolume(), true);

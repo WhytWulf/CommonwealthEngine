@@ -155,6 +155,8 @@ namespace
 		TArray<bool> SlotCollides;
 		/** Alpha-tested foliage slots (not solid unless the mesh is nothing else). */
 		TArray<bool> SlotFoliage;
+		/** Bounds of the water surface shapes (BSWaterShaderProperty), mesh space; invalid without any. */
+		FBox3f WaterBox = FBox3f(ForceInit);
 		/** Shape counters only. */
 		FCEAssetLoadStats Counts;
 	};
@@ -651,6 +653,7 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 				++Out.Counts.NonFiniteVertices;
 			}
 			Positions[Vertex] = Position;
+			if (Surfaces[s].bWater) Out.WaterBox += Position;
 			const FVertexInstanceID Instance = Description.CreateVertexInstance(Vertex);
 			Normals[Instance] = CEWorld::ToUnrealDirection(Shape.Normals[v]);
 			UVs.Set(Instance, 0, Shape.UVs[v]);
@@ -1268,6 +1271,10 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 				++Stats.MeshesFailed;
 				return nullptr;
 			}
+			if (G.WaterBox.IsValid)
+			{
+				WaterBounds.Add(Mesh, FBox(G.WaterBox));
+			}
 			const FHavokBody* PhysicsBody = G.Part == INDEX_NONE ? nullptr : M.Nif.Physics.Bodies.FindByPredicate(
 				[&G](const FHavokBody& B) { return B.bDynamic && B.Part == G.Part && B.Convexes.Num() > 0; });
 			const FHavokBody* FreeBody = G.Part == INDEX_NONE && M.Nif.Parts.Num() == 0 && CVarCollision.GetValueOnGameThread() ? FreeBodyOf(M.Nif) : nullptr;
@@ -1533,6 +1540,12 @@ UMaterialInterface* UCEAssetCache::GetSplineMaterial(const FString& Diffuse, con
 	if (UTexture2D* T = FindTexture(Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), T);
 	Mid->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(0, 0, 0, 1));
 	return SplineMaterials.Add(Key, Mid);
+}
+
+FBox UCEAssetCache::GetWaterBounds(const UStaticMesh* Mesh) const
+{
+	const FBox* Found = WaterBounds.Find(Mesh);
+	return Found ? *Found : FBox(ForceInit);
 }
 
 bool UCEAssetCache::IsWaterSlot(FName Slot)

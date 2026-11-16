@@ -205,6 +205,8 @@ public:
 	 * object's water type decides their material (see GetWaterMaterial), so set it per component.
 	 */
 	static bool IsWaterSlot(FName Slot);
+	/** Mesh-space bounds of a mesh's water surface shapes (invalid when it has none). */
+	FBox GetWaterBounds(const UStaticMesh* Mesh) const;
 	/** Opaque two-sided material for bendable splines (wires, ropes): texture set diffuse and normal, tinted by vertex colour. */
 	UMaterialInterface* GetSplineMaterial(const FString& Diffuse, const FString& Normal);
 
@@ -366,6 +368,8 @@ private:
 
 	TSet<FString> FailedMeshes;
 	TMap<FString, FHavokBody> FreeBodies;
+	/** Meshes with water surface shapes: those shapes' bounds (mesh space). Weak keys: meshes come and go with cells. */
+	TMap<TWeakObjectPtr<const UStaticMesh>, FBox> WaterBounds;
 	/** Paths LoadActorModels is loading, and what it kept. */
 	TSet<FString> ActorRequests;
 	TMap<FString, TUniquePtr<FCEActorModel>> ActorModels;

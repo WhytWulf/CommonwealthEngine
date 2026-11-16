@@ -736,7 +736,12 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Component->AddInstance(World, /*bWorldSpace*/ true);
 			if (PlacedWater)
 			{
-				PlacedWaterSurfaces.Add({ World, Mesh->GetBounds().GetBox(), *PlacedWater });
+				// The water shapes' own bounds: a mesh with a little water in it (a sink, a flooded corner) isn't water all over.
+				const FBox WaterBox = Cache->GetWaterBounds(Mesh);
+				PlacedWaterSurfaces.Add({ World, WaterBox.IsValid ? WaterBox : Mesh->GetBounds().GetBox(), *PlacedWater });
+				const FBox Placed = PlacedWaterSurfaces.Last().LocalBox.TransformBy(World);
+				UE_LOG(LogCEWorld, Verbose, TEXT("Placed water %s (%s): %s, %s, surface at %.0f"), *Item.Reference.ToString(), *PlacedWater->EditorId,
+					*Item.MeshPath, *Placed.ToString(), Placed.Max.Z);
 			}
 			ComponentItems.FindOrAdd(Component).Add(ItemIndex);
 			++InstanceCount;

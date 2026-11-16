@@ -108,6 +108,8 @@ public:
 	float SwapBlendDuration = 0.25f;
 	/** Active state path, e.g. "RootBehavior/RaiderRoot > MTRoot_SM/Locomotion > ...", for logs. */
 	FString DescribeActive() const;
+	/** The active state machines' ways out of their current states (for logs). */
+	FString DescribeTransitions() const;
 
 private:
 	int32 FolderEpoch = 0;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "Components/CapsuleComponent.h"
 #include "CESettings.h"
 #include "CEData/LooksMenuPresets.h"
 #include "CEData/LooksMenuOverlays.h"
@@ -1141,6 +1142,23 @@ void ACEPlayerController::inspect()
 		}
 	}
 	UE_LOG(LogTemp, Log, TEXT("%s"), *Text);
+	// Heights of the characters about (the view's, then each head bone's, over the feet and the floor under them).
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		ACECharacter* Who = *It;
+		if (FVector::Dist(Who->GetActorLocation(), Eyes) > 6000.0) continue;
+		const double Feet = Who->GetActorLocation().Z - Who->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+		FHitResult Floor;
+		FCollisionQueryParams FloorParams(SCENE_QUERY_STAT(CEInspect), false, Who);
+		const bool bFloor = GetWorld()->LineTraceSingleByObjectType(Floor, Who->GetActorLocation(), Who->GetActorLocation() - FVector(0, 0, 400),
+			FCollisionObjectQueryParams(ECC_WorldStatic), FloorParams);
+		const USkeletalMeshComponent* Body = Who->GetMesh();
+		const bool bHead = Body && Body->GetBoneIndex(TEXT("Head")) != INDEX_NONE;
+		UE_LOG(LogTemp, Log, TEXT("inspect height: %s%s head %.1f over feet, feet %.1f over floor, mesh scale %.3f, view %.1f over feet"), *Who->GetName(),
+			Who == GetPawn() ? TEXT(" (you)") : TEXT(""), bHead ? Body->GetBoneLocation(TEXT("Head")).Z - Feet : -1.0,
+			bFloor ? Feet - Floor.ImpactPoint.Z : -1.0, Body ? Body->GetComponentScale().Z : 0.0, Who == GetPawn() ? Eyes.Z - Feet : 0.0);
+		if (Who == GetPawn()) UE_LOG(LogTemp, Log, TEXT("inspect behaviour: %s"), *Who->DescribeBehavior());
+	}
 	ClientMessage(Text);
 	if (GEngine)
 	{

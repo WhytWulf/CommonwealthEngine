@@ -782,6 +782,32 @@ void FCEBehaviorRuntime::Describe(FRef R, FString& Out) const
 	for (const FRef C : Children) Describe(C, Out);
 }
 
+FString FCEBehaviorRuntime::DescribeTransitions() const
+{
+	// Each active state machine on the main path: its state's ways out and its wildcards (event, condition, target).
+	FString Out;
+	FRef R = Graphs.Num() ? FRef{ 0, Graphs[0].Data->Root } : FRef{ 0, INDEX_NONE };
+	for (int32 Guard = 0; R.Node != INDEX_NONE && Guard < 64; ++Guard)
+	{
+		const FHkbNode& N = Node(R);
+		const FNodeState& S = State(R);
+		if (N.Type == EHkbNodeType::StateMachine && N.States.IsValidIndex(S.State))
+		{
+			auto Name = [&](int32 Id) { const FHkbState* St = N.States.FindByPredicate([Id](const FHkbState& X) { return X.Id == Id; }); return St ? St->Name : FString(TEXT("?")); };
+			Out += FString::Printf(TEXT("\n  %s/%s:"), *N.Name, *N.States[S.State].Name);
+			for (const FHkbTransition& T : N.States[S.State].Transitions)
+				Out += FString::Printf(TEXT(" [%s -> %s%s%s]"), *EventName(R.Graph, T.Event).ToString(), *Name(T.ToState), T.Condition.IsEmpty() ? TEXT("") : TEXT(" if "), *T.Condition);
+			Out += TEXT(" | any:");
+			for (const FHkbTransition& T : N.WildcardTransitions)
+				Out += FString::Printf(TEXT(" [%s -> %s%s%s]"), *EventName(R.Graph, T.Event).ToString(), *Name(T.ToState), T.Condition.IsEmpty() ? TEXT("") : TEXT(" if "), *T.Condition);
+		}
+		TArray<FRef> Children;
+		Active(R, Children);
+		R = Children.Num() ? Children[0] : FRef{ 0, INDEX_NONE };
+	}
+	return Out;
+}
+
 FString FCEBehaviorRuntime::DescribeActive() const
 {
 	FString Out;

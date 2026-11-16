@@ -227,7 +227,8 @@ SKY_DEPTH = None
 # Weather on surfaces (our model; the game keeps no such state that we know of). Shared by two custom nodes, one
 # returning (base colour, roughness), the other the tangent-space normal:
 # - Wet: darker and glossier while it rains, drying after (S.x); flat ground most.
-# - Running water (S.z, rain now): streaks flowing down steep faces and characters, in world space.
+# - Running water (S.z, rain now): rivulets and a sliding sheet down the fall line of sloped and steep faces and
+#   characters, in world space.
 # - Puddles where flat ground is soaked, with rain ripples on flat surfaces.
 # - Snow (S.y): settles on up-facing surfaces and, with the wind it fell in (Drift: direction the snow travelled,
 #   strength), on faces turned into that wind; smooths the surface under it.
@@ -242,11 +243,22 @@ SURFACE_WEATHER_COMMON = """struct FW
         f = f * f * (3.0 - 2.0 * f);
         return lerp(lerp(hash(i), hash(i + float2(1, 0)), f.x), lerp(hash(i + float2(0, 1)), hash(i + float2(1, 1)), f.x), f.y);
     }
+    // Running water on one world plane: u across the slope, v up it (cm). (rivulet, bead at its front, across, sheet).
+    float4 run(float u, float v, float t)
+    {
+        float uu = u / 14.0 + (noise(float2(u / 40.0, v / 90.0)) - 0.5) * 1.4;
+        float col = floor(uu);
+        float h = hash(float2(col, 3.7)), h2 = hash(float2(col, 9.1));
+        float x = frac(uu) - 0.5;
+        float flow = frac(v / 160.0 + t * (0.5 + h2) + h * 5.0);
+        float core = (1.0 - smoothstep(0.12, 0.3, abs(x))) * step(0.55, h);
+        float sheet = smoothstep(0.6, 0.85, noise(float2(u / 45.0, v / 30.0 + t * 1.6)));
+        return float4(core * (0.45 + 0.55 * exp(-flow * 3.0)), core * exp(-flow * 7.0), x, sheet);
+    }
 };
 FW w;
 float up = saturate(N.z);
 float flat = smoothstep(0.85, 0.97, N.z);
-float steep = saturate(1.0 - abs(N.z) * 1.15);
 float2 side2 = N.xy / max(length(N.xy), 1e-3);
 float open = 1.0;
 if (Cap.z > 0.0)
@@ -270,12 +282,26 @@ snow *= lerp(1.0, 0.6 * smoothstep(0.45, 0.65, w.noise(P.xy / 22.0 + P.z / 31.0)
 // Water: soaked surfaces, streaks running down steep faces, puddles and ripples on flat ground.
 float dry = 1.0 - snow;
 float wet = S.x * open * lerp(0.4, 1.0, up) * dry;
-float u = dot(P.xy, float2(-side2.y, side2.x)) / 4.0;
-float col = floor(u);
-float h = w.hash(float2(col, 3.7)), h2 = w.hash(float2(col, 9.1));
-float x = frac(u) - 0.5;
-float flow = frac(P.z / 90.0 + Time * (0.5 + h2 * 0.9) + h * 5.0);
-float streak = step(0.5, h) * (1.0 - smoothstep(0.08, 0.3, abs(x))) * (0.3 + 0.7 * smoothstep(0.6, 1.0, flow)) * S.z * steep * open * dry;
+// Running water follows the fall line in the surface's plane (straight down a wall, down the dip of a roof or a
+// rock), anywhere steeper than a gentle slope. Rivulets that meander, with a bright bead at
+// each run's leading end, over a thin sheet of water sliding down in bands (what still reads at a distance).
+// Patterns on fixed world planes (Y-Z for faces turned along X, X-Z for faces turned along Y), blended by the way the
+// face turns: projecting positions onto each pixel's own slope direction jumps by metres between neighbouring pixels on
+// curved surfaces this far from the origin. Up the slope is height alone: its contours cross the fall line.
+float slope = length(N.xy);
+float3 down = normalize(float3(N.xy * N.z, N.z * N.z - 1.0) + float3(0, 0, -1e-4));
+float3 across = normalize(cross(N, down) + float3(1e-4, 0, 0));
+float runoff = smoothstep(0.22, 0.55, slope) * (1.0 - smoothstep(0.4, 0.85, -N.z));
+float2 axis = side2 * side2;
+axis = axis * axis;
+float onX = axis.x / max(axis.x + axis.y, 1e-4);
+// (Time scaled per pixel, say by steepness, would tear the pattern apart as the clock runs: one speed everywhere.)
+float4 ra = w.run(P.y, P.z, Time), rb = w.run(P.x + 37.0, P.z, Time);
+float4 rw = lerp(rb, ra, onX);
+float rivulet = rw.x, x = rw.z, sheet = rw.w;
+float running = S.z * runoff * open * dry;
+float streak = saturate(max(rivulet, sheet * 0.45)) * running;
+float bead = rw.y * running;
 float np = w.noise(P.xy / 650.0 + 5.1) * 0.7 + w.noise(P.xy / 160.0) * 0.3;
 float puddle = smoothstep(0.6, 0.66, np + (S.x - 1.0) * 0.6) * flat * open * dry;
 float2 ripple = 0;
@@ -294,29 +320,40 @@ ripple *= S.z * flat * open * dry * (0.35 + 0.65 * puddle);
 
 SURFACE_WEATHER_COLOR = SURFACE_WEATHER_COMMON + """float3 c = Base * lerp(1.0, 0.55, wet);
 float r = lerp(Rough, Rough * 0.35, wet * up);
-c *= lerp(1.0, 0.72, streak);
-r = lerp(r, 0.06, streak);
+// Running water: darker and glassy, the bead at the front of each run catching the light.
+c *= lerp(1.0, 0.4, streak);
+c += bead * 0.18;
+r = lerp(r, 0.03, streak);
 c *= lerp(1.0, 0.75, puddle);
 r = lerp(r, 0.02, puddle);
 c = lerp(c, float3(0.82, 0.84, 0.88), snow);
 r = lerp(r, 0.65, snow);
 return float4(c, r);"""
 
+# Water film for specular: the textures' specular is a dry surface's (rock and wood barely reflect); water on it does.
+SURFACE_WEATHER_SPECULAR = SURFACE_WEATHER_COMMON + """return lerp(Spec, 0.5, saturate(max(max(wet * up * 0.6, streak), puddle)));"""
+
 SURFACE_WEATHER_NORMAL = SURFACE_WEATHER_COMMON + """float3 t = TN;
 t = normalize(lerp(t, float3(0, 0, 1), saturate(snow * 0.85 + puddle * 0.9)));
 // World-space bumps (across a streak, out from a ripple's centre) into tangent space.
-float3 bump = float3(float2(-side2.y, side2.x) * x * 2.5 * streak + ripple * 0.9, 0);
+float3 bump = across * x * 3.0 * rivulet * S.z * runoff * open * dry + float3(ripple * 0.9, 0);
 t = normalize(t + mul(Parameters.TangentToWorld, bump));
 return t;"""
 
 
-def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False):
+def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False, spec=None):
     """Weather on a surface: Base, Rough and the tangent-space Normal through SURFACE_WEATHER_*; connects base colour,
-    roughness and normal. Foliage takes snow in clumps."""
-    pins = ['Base', 'Rough', 'TN', 'N', 'P', 'S', 'Cap', 'Sky', 'Drift', 'Time', 'Fol']
+    roughness and normal, and specular when given Spec (node, output pin). Foliage takes snow in clumps."""
+    pins = ['Base', 'Rough', 'TN', 'N', 'P', 'S', 'Cap', 'Sky', 'Drift', 'Time', 'Fol'] + (['Spec'] if spec is not None else [])
     color = custom(m, 0, -200, SURFACE_WEATHER_COLOR, pins, output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
     norm = custom(m, 0, 200, SURFACE_WEATHER_NORMAL, pins)
-    for node, y in ((color, -200), (norm, 200)):
+    nodes = [(color, -200), (norm, 200)]
+    if spec is not None:
+        specular = custom(m, 0, 700, SURFACE_WEATHER_SPECULAR, pins, output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+        nodes.append((specular, 700))
+    for node, y in nodes:
+        if spec is not None:
+            link(spec[0], spec[1], node, 'Spec')
         link(base, '', node, 'Base')
         link(rough, '', node, 'Rough')
         link(normal, normal_out, node, 'TN')
@@ -336,6 +373,8 @@ def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False)
     MEL.connect_material_property(rgb, '', unreal.MaterialProperty.MP_BASE_COLOR)
     MEL.connect_material_property(alpha, '', unreal.MaterialProperty.MP_ROUGHNESS)
     MEL.connect_material_property(norm, '', unreal.MaterialProperty.MP_NORMAL)
+    if spec is not None:
+        MEL.connect_material_property(specular, '', unreal.MaterialProperty.MP_SPECULAR)
 
 
 def add_wind(m, base):
@@ -523,8 +562,7 @@ def make(name, blend, two_sided, lod=False, wind=False):
     link(lut, 'RGB', base, 'L')
     rough = expr(m, unreal.MaterialExpressionOneMinus, -300, 350)
     link(spec, 'G', rough, '')
-    add_surface_weather(m, base, rough, normal, foliage=wind)
-    MEL.connect_material_property(spec, 'R', unreal.MaterialProperty.MP_SPECULAR)
+    add_surface_weather(m, base, rough, normal, foliage=wind, spec=(spec, 'R'))
 
     # Emissive (light fixtures, screens, signs) = glow map * Emissive colour (colour times multiplier; black = none),
     # relative to the current exposure like effect surfaces, so a lamp looks as bright as in the game at any exposure.

@@ -51,6 +51,9 @@ public:
 	void SetNoClip(bool bOn);
 	bool IsNoClip() const { return bNoClip; }
 
+	/** The behaviour graph's active states (for logs). */
+	FString DescribeBehavior() const;
+
 	/** Water surface Z (cm) over the character's position, if it stands in loaded cell water. */
 	TOptional<double> WaterSurface() const;
 
