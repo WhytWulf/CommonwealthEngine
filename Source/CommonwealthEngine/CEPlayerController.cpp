@@ -800,6 +800,7 @@ void ACEPlayerController::ToggleMenu()
 	case FCEFrontEnd::EScreen::MainMenu: break; // nowhere to go back to
 	case FCEFrontEnd::EScreen::Multiplayer:
 	case FCEFrontEnd::EScreen::Settings: FrontEnd->Back(); break;
+	case FCEFrontEnd::EScreen::ModSettings: FrontEnd->ModSettingsBack(); break;
 	default: FrontEnd->Hide(); break;
 	}
 }
@@ -1518,4 +1519,15 @@ void ACEPlayerController::TogglePipBoy()
 	if (!FrontEnd || FrontEnd->IsMessageBoxOpen()) return;
 	if (FrontEnd->GetScreen() == FCEFrontEnd::EScreen::PipBoy) FrontEnd->Hide();
 	else if (FrontEnd->GetScreen() == FCEFrontEnd::EScreen::None && Cast<ACECharacter>(GetPawn())) FrontEnd->Show(FCEFrontEnd::EScreen::PipBoy);
+}
+
+void ACEPlayerController::mcm(const FString& ModName, int32 Page)
+{
+	if (!FrontEnd) return;
+	if (!FrontEnd->ShowModSettings(ModName, Page)) UE_LOG(LogTemp, Warning, TEXT("mcm: no mod settings named %s"), *ModName);
+}
+
+void ACEPlayerController::mcmset(const FString& ModName, const FString& Control, const FString& Value)
+{
+	if (!FrontEnd || !FrontEnd->SetModSetting(ModName, Control, Value)) UE_LOG(LogTemp, Warning, TEXT("mcmset: no setting %s in %s"), *Control, *ModName);
 }

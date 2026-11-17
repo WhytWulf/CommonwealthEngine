@@ -115,6 +115,12 @@ public:
 	/** Debug: turn the view to a game-space point. */
 	UFUNCTION(Exec)
 	void lookat(float X, float Y, float Z);
+	/** Opens a mod's settings page (its MCM name; empty: the list of mods). */
+	UFUNCTION(Exec)
+	void mcm(const FString& ModName, int32 Page = 0);
+	/** Sets a mod's setting as the mod settings menu would (control by id, property or text). */
+	UFUNCTION(Exec)
+	void mcmset(const FString& ModName, const FString& Control, const FString& Value);
 
 	/**
 	 * The game's PlayGamebryoAnimation (pga): `pga <animation> [reference]` plays a NIF animation on the object under

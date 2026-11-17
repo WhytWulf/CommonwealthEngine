@@ -107,6 +107,11 @@ struct FCEScriptState
 	TMap<FString, float> GameSettings;
 	/** MCM settings: mod -> "name:section" (lower case) -> value; loaded per mod on first use. */
 	TMap<FString, TSharedPtr<TMap<FString, FString>>> McmSettings;
+	/** Settings the player changed in the mod settings menu, per mod (lower case): kept in Saved/MCM/Settings/<mod>.ini. */
+	TMap<FString, TMap<FString, FString>> McmChanged;
+	/** F4SE external events ("OnMCMSettingChange|ModName", lower case): who listens, and the function they're called on. */
+	struct FExternalListener { FString Event; TWeakPtr<CEScript::FScriptInstance> Listener; FName Callback; };
+	TArray<FExternalListener> ExternalListeners;
 	/** Quests the player has been told about, in the order they were (the journal). */
 	TArray<FFormKey> Journal;
 	/** Each quest's journal text (its latest stage's log entry). */

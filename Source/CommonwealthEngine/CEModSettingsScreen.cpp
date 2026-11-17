@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: MIT
+// Mod settings: the mods' MCM pages, built from their config.json as the MCM plugin describes them. Each control's
+// value is read live from the scripts (ini settings, globals, script properties) and set through them, so mods hear
+// about changes the way they do under MCM (their actions, OnMCMSettingChange).
+#include "CEFrontEnd.h"
+#include "CEPlayerController.h"
+#include "CommonwealthEngine.h"
+#include "CEWorld/CEGameData.h"
+#include "CEData/LooksMenuOverlays.h"
+#include "Misc/FileHelper.h"
+#include "CEWorld/CEScriptSubsystem.h"
+#include "Engine/World.h"
+#include "Styling/CoreStyle.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Layout/SWrapBox.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/SOverlay.h"
+#include "Widgets/Text/STextBlock.h"
+
+namespace
+{
+	const FLinearColor Ink(0.86f, 0.93f, 0.80f);
+	const FLinearColor Dim(0.45f, 0.52f, 0.42f);
+	const FLinearColor Selected(0.98f, 0.78f, 0.35f);
+	constexpr float LabelWidth = 300.f;
+
+	FSlateFontInfo Font(int32 Size, const char* Style = "Regular") { return FCoreStyle::GetDefaultFontStyle(Style, Size); }
+
+	TSharedRef<SWidget> Text(const FString& S, int32 Size, const FLinearColor& Color, bool bWrap = false)
+	{
+		return SNew(STextBlock).Text(FText::FromString(S)).Font(Font(Size)).ColorAndOpacity(Color).AutoWrapText(bWrap);
+	}
+
+	TSharedRef<SWidget> Button(const FString& Label, TFunction<void()> OnClick, int32 Size = 13, TFunction<bool()> Enabled = nullptr, FLinearColor Color = Ink)
+	{
+		return SNew(SButton)
+			.ContentPadding(FMargin(10.f, 3.f))
+			.IsEnabled_Lambda([Enabled] { return !Enabled || Enabled(); })
+			.OnClicked_Lambda([OnClick] { OnClick(); return FReply::Handled(); })
+			[
+				SNew(STextBlock).Text(FText::FromString(Label)).Font(Font(Size)).ColorAndOpacity(Color)
+			];
+	}
+
+	/** One "$Key": the mod's own translations, else the interface's (MCM's usual Interface/Translations files among them). */
+	FString TranslateKey(const FCEGameData* Data, const TMap<FString, FString>* Own, const FString& Key)
+	{
+		if (const FString* Found = Own ? Own->Find(Key) : nullptr) return *Found;
+		return Data ? Data->Translate(Key) : Key.RightChop(1);
+	}
+
+	/** "$Key" and "...${Key}..." translated. */
+	FString Translated(const FCEGameData* Data, const FString& In, const TMap<FString, FString>* Own = nullptr)
+	{
+		if (!In.Contains(TEXT("$"))) return In;
+		if (In.StartsWith(TEXT("$")) && !In.StartsWith(TEXT("${"))) return TranslateKey(Data, Own, In);
+		FString Out;
+		int32 i = 0;
+		while (i < In.Len())
+		{
+			const int32 Start = In.Find(TEXT("${"), ESearchCase::CaseSensitive, ESearchDir::FromStart, i);
+			const int32 End = Start == INDEX_NONE ? INDEX_NONE : In.Find(TEXT("}"), ESearchCase::CaseSensitive, ESearchDir::FromStart, Start);
+			if (End == INDEX_NONE) { Out += In.Mid(i); break; }
+			Out += In.Mid(i, Start - i);
+			Out += TranslateKey(Data, Own, TEXT("$") + In.Mid(Start + 2, End - Start - 2));
+			i = End + 1;
+		}
+		return Out;
+	}
+
+	bool IsOn(const FString& Value) { return FCString::Atof(*Value) != 0.f || Value.Equals(TEXT("true"), ESearchCase::IgnoreCase); }
+
+	/** Whether a control shows: its group conditions against the page's group switchers. */
+	bool GroupsAllow(const FMcmControl& C, const TMap<int32, TFunction<bool()>>& Groups)
+	{
+		if (C.GroupCondition.IsEmpty()) return true;
+		int32 On = 0;
+		for (const int32 G : C.GroupCondition)
+		{
+			const TFunction<bool()>* Group = Groups.Find(G);
+			if (Group && (*Group)()) ++On;
+		}
+		return C.bGroupConditionAll ? On == C.GroupCondition.Num() : On > 0;
+	}
+}
+
+void FCEFrontEnd::LoadModSettings()
+{
+	if (bMcmLoaded) return;
+	const TSharedPtr<const FCEGameData> Data = GetData();
+	if (!Data) return;
+	bMcmLoaded = true;
+	TSet<FName> Plugins;
+	for (const FLoadOrder::FEntry& Entry : Data->GetLoadOrder().GetEntries()) Plugins.Add(Entry.Name);
+	int32 Skipped = 0;
+	for (const FString& Path : Data->GetVfs().FindPaths(TEXT("mcm/config/"), TEXT("/config.json")))
+	{
+		TArray64<uint8> Bytes;
+		FString Error, Json;
+		if (!Data->GetVfs().ReadFile(Path, Bytes, Error)) continue;
+		FFileHelper::BufferToString(Json, Bytes.GetData(), int32(Bytes.Num()));
+		FMcmMod Mod;
+		if (!CEData::ReadMcmConfig(Json, Mod, Error))
+		{
+			UE_LOG(LogCommonwealth, Warning, TEXT("Mod settings: %s: %s"), *Path, *Error);
+			continue;
+		}
+		// As MCM does: only mods whose plugins are loaded.
+		if (Mod.PluginRequirements.ContainsByPredicate([&Plugins](const FString& P) { return !Plugins.Contains(FName(*P)); })) { ++Skipped; continue; }
+		if (!Mod.LanguageFile.IsEmpty())
+		{
+			FString Language = TEXT("en");
+			FParse::Value(FCommandLine::Get(), TEXT("CELanguage="), Language);
+			FString File = Mod.LanguageFile.Replace(TEXT("${LANGUAGE_CODE}"), *Language).Replace(TEXT("\\"), TEXT("/")).ToLower();
+			while (File.StartsWith(TEXT("../")) || File.StartsWith(TEXT("/"))) File.RightChopInline(File.StartsWith(TEXT("/")) ? 1 : 3);
+			TArray64<uint8> Text;
+			if (Data->GetVfs().ReadFile(File, Text, Error)) CEData::ParseTranslations(TConstArrayView<uint8>(Text.GetData(), int32(Text.Num())), McmTranslations.FindOrAdd(Mod.ModName));
+		}
+		Mod.DisplayName = CEData::McmPlainText(Translated(Data.Get(), Mod.DisplayName, McmTranslations.Find(Mod.ModName)));
+		McmMods.Add(MoveTemp(Mod));
+	}
+	McmMods.Sort([](const FMcmMod& A, const FMcmMod& B) { return A.DisplayName.Compare(B.DisplayName, ESearchCase::IgnoreCase) < 0; });
+	UE_LOG(LogCommonwealth, Log, TEXT("Mod settings: %d mods (%d skipped: plugins not loaded)"), McmMods.Num(), Skipped);
+}
+
+void FCEFrontEnd::OpenMod(int32 Mod, int32 Page)
+{
+	UCEScriptSubsystem* Scripts = Owner.IsValid() && Owner->GetNetMode() != NM_Client ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (Scripts && McmMod != Mod && McmMods.IsValidIndex(McmMod)) Scripts->McmMenuEvent(McmMods[McmMod].ModName, false);
+	if (Scripts && McmMod != Mod && McmMods.IsValidIndex(Mod)) Scripts->McmMenuEvent(McmMods[Mod].ModName, true);
+	McmMod = Mod;
+	McmPage = McmMods.IsValidIndex(Mod) ? FMath::Clamp(Page, 0, FMath::Max(McmMods[Mod].Pages.Num() - 1, 0)) : 0;
+	Show(EScreen::ModSettings);
+}
+
+void FCEFrontEnd::ModSettingsBack()
+{
+	if (McmMods.IsValidIndex(McmMod)) OpenMod(INDEX_NONE, 0);
+	else Show(EScreen::Pause);
+}
+
+bool FCEFrontEnd::ShowModSettings(const FString& ModName, int32 Page)
+{
+	LoadModSettings();
+	const int32 Index = McmMods.IndexOfByPredicate([&](const FMcmMod& M) { return M.ModName.Equals(ModName, ESearchCase::IgnoreCase); });
+	if (Index == INDEX_NONE && !ModName.IsEmpty()) return false;
+	OpenMod(Index, Page);
+	return true;
+}
+
+bool FCEFrontEnd::SetModSetting(const FString& ModName, const FString& Name, const FString& Value)
+{
+	LoadModSettings();
+	UCEScriptSubsystem* Scripts = Owner.IsValid() && Owner->GetNetMode() != NM_Client ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	const FMcmMod* Mod = McmMods.FindByPredicate([&](const FMcmMod& M) { return M.ModName.Equals(ModName, ESearchCase::IgnoreCase); });
+	if (!Scripts || !Mod) return false;
+	for (const FMcmPage& Page : Mod->Pages)
+	{
+		for (const FMcmControl& C : Page.Controls)
+		{
+			if (!C.HasValue() || !(C.Id.Equals(Name, ESearchCase::IgnoreCase) || C.PropertyName.Equals(Name, ESearchCase::IgnoreCase) || C.Text.Equals(Name, ESearchCase::IgnoreCase))) continue;
+			const FString Before = Scripts->McmGetValue(Mod->ModName, C);
+			Scripts->McmSetValue(Mod->ModName, C, Value);
+			UE_LOG(LogCommonwealth, Log, TEXT("mcmset %s %s: %s -> %s"), *Mod->ModName, *Name, *Before, *Scripts->McmGetValue(Mod->ModName, C));
+			return true;
+		}
+	}
+	return false;
+}
+
+TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
+{
+	LoadModSettings();
+	const TSharedPtr<const FCEGameData> Data = GetData();
+	const bool bHost = Owner.IsValid() && Owner->GetNetMode() != NM_Client;
+	TWeakObjectPtr<UCEScriptSubsystem> Scripts = Owner.IsValid() && bHost ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	TSharedRef<SVerticalBox> Body = SNew(SVerticalBox);
+	auto Row = [&Body](TSharedRef<SWidget> W) -> SVerticalBox::FSlot::FSlotArguments& { return Body->AddSlot().AutoHeight().Padding(0.f, 2.f)[W]; };
+	FString Title = TEXT("MOD SETTINGS");
+	TSharedRef<SHorizontalBox> Tabs = SNew(SHorizontalBox);
+
+	if (!McmMods.IsValidIndex(McmMod))
+	{
+		if (McmMods.IsEmpty()) Row(Text(TEXT("No installed mod offers settings (MCM/Config/<mod>/config.json)."), 14, Dim, true));
+		if (!bHost) Row(Text(TEXT("Mod settings belong to the host's game: you can't change them here."), 13, Dim, true));
+		for (int32 i = 0; i < McmMods.Num(); ++i)
+		{
+			Row(SNew(SBox).Padding(0.f, 1.f)[Button(McmMods[i].DisplayName, [this, i] { OpenMod(i, 0); }, 15, [bHost] { return bHost; })]);
+		}
+	}
+	else
+	{
+		const FMcmMod& Mod = McmMods[McmMod];
+		const TMap<FString, FString>* Own = McmTranslations.Find(Mod.ModName);
+		Title = Mod.DisplayName.ToUpper();
+		// Page tabs (the landing content, if the mod has one, is the unnamed first page).
+		for (int32 i = 0; i < Mod.Pages.Num(); ++i)
+		{
+			const FString Name = Mod.Pages[i].Name.IsEmpty() ? FString(TEXT("About")) : CEData::McmPlainText(Translated(Data.Get(), Mod.Pages[i].Name, Own));
+			Tabs->AddSlot().AutoWidth().Padding(0.f, 0.f, 4.f, 0.f)[Button(Name, [this, i] { OpenMod(McmMod, i); }, 13, nullptr, i == McmPage ? Selected : Ink)];
+		}
+		const FMcmPage* Page = Mod.Pages.IsValidIndex(McmPage) ? &Mod.Pages[McmPage] : nullptr;
+		const FString ModName = Mod.ModName;
+		// The page's group switchers: whether each group is shown.
+		TMap<int32, TFunction<bool()>> Groups;
+		if (Page)
+		{
+			for (const FMcmControl& C : Page->Controls)
+			{
+				if (C.GroupControl > 0 && C.HasValue())
+				{
+					Groups.Add(C.GroupControl, [Scripts, ModName, C] { return Scripts.IsValid() && IsOn(Scripts->McmGetValue(ModName, C)); });
+				}
+			}
+		}
+		int32 Unsupported = 0;
+		for (const FMcmControl& Control : Page ? Page->Controls : TArray<FMcmControl>())
+		{
+			const FMcmControl C = Control;
+			const FString Label = CEData::McmPlainText(Translated(Data.Get(), C.Text, Own));
+			const FString Help = CEData::McmPlainText(Translated(Data.Get(), C.Help, Own));
+			auto Get = [Scripts, ModName, C] { return Scripts.IsValid() ? Scripts->McmGetValue(ModName, C) : FString(); };
+			auto Set = [this, Scripts, ModName, C](const FString& Value)
+			{
+				if (!Scripts.IsValid()) return;
+				Scripts->McmSetValue(ModName, C, Value);
+				if (C.bRefreshMenu) Show(EScreen::ModSettings);
+			};
+			// A label, then the control's own part.
+			auto Line = [&](TSharedRef<SWidget> Value) -> TSharedRef<SWidget>
+			{
+				return SNew(SHorizontalBox).ToolTipText(FText::FromString(Help))
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[SNew(SBox).WidthOverride(LabelWidth)[Text(Label, 13, Dim, true)]]
+					+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(8.f, 0.f, 0.f, 0.f)[Value];
+			};
+			// Steps through Count values: < value > (and << >> by ten).
+			auto Stepper = [&](int32 Count, TFunction<int32()> Current, TFunction<FString(int32)> NameOf, TFunction<void(int32)> Choose) -> TSharedRef<SWidget>
+			{
+				auto Step = [Count, Current, Choose](int32 By) { Choose(FMath::Clamp(FMath::Max(Current(), 0) + By, 0, Count - 1)); };
+				TSharedRef<SHorizontalBox> Box = SNew(SHorizontalBox);
+				if (Count > 12) Box->AddSlot().AutoWidth().Padding(1.f)[Button(TEXT("<<"), [Step] { Step(-10); }, 12, [bHost] { return bHost; })];
+				Box->AddSlot().AutoWidth().Padding(1.f)[Button(TEXT("<"), [Step] { Step(-1); }, 12, [bHost] { return bHost; })];
+				Box->AddSlot().FillWidth(1.f).VAlign(VAlign_Center).HAlign(HAlign_Center).Padding(6.f, 0.f)
+				[
+					SNew(STextBlock).Font(Font(13)).ColorAndOpacity(Ink)
+					.Text_Lambda([Current, NameOf, Count] { const int32 At = Current(); return FText::FromString(At >= 0 && At < Count ? NameOf(At) : FString(TEXT("?"))); })
+				];
+				Box->AddSlot().AutoWidth().Padding(1.f)[Button(TEXT(">"), [Step] { Step(1); }, 12, [bHost] { return bHost; })];
+				if (Count > 12) Box->AddSlot().AutoWidth().Padding(1.f)[Button(TEXT(">>"), [Step] { Step(10); }, 12, [bHost] { return bHost; })];
+				return SNew(SBox).WidthOverride(260.f)[Box];
+			};
+			TSharedPtr<SWidget> W;
+			const FString Type = C.Type.ToLower();
+			if (Type == TEXT("section")) W = SNew(SBox).Padding(0.f, 12.f, 0.f, 2.f)[Text(Label, 16, Ink)];
+			else if (Type == TEXT("text")) W = Text(Label, 13, Ink, true);
+			else if (Type == TEXT("spacer")) W = SNew(SBox).HeightOverride(10.f);
+			else if (Type == TEXT("image") || Type == TEXT("hiddenswitcher")) continue;
+			else if (Type == TEXT("switcher") || Type == TEXT("checkbox"))
+			{
+				W = Line(Stepper(2, [Get] { return IsOn(Get()) ? 1 : 0; }, [](int32 i) { return FString(i ? TEXT("ON") : TEXT("OFF")); },
+					[Set](int32 i) { Set(i ? TEXT("1") : TEXT("0")); }));
+			}
+			else if (Type == TEXT("slider"))
+			{
+				const float Step = C.Step > 0.f ? C.Step : 1.f;
+				const int32 Count = FMath::Clamp(FMath::FloorToInt((C.Max - C.Min) / Step + 0.5f) + 1, 1, 100000);
+				const bool bInt = C.SourceType.EndsWith(TEXT("Int")) || (FMath::IsNearlyEqual(Step, FMath::RoundToFloat(Step)) && FMath::IsNearlyEqual(C.Min, FMath::RoundToFloat(C.Min)));
+				auto ValueAt = [C, Step, bInt](int32 i)
+				{
+					const float V = C.Min + i * Step;
+					return bInt ? FString::FromInt(FMath::RoundToInt(V)) : FString::SanitizeFloat(FMath::RoundToFloat(V * 1000.f) / 1000.f);
+				};
+				W = Line(Stepper(Count, [Get, C, Step] { const FString V = Get(); return V.IsEmpty() ? -1 : FMath::RoundToInt((FCString::Atof(*V) - C.Min) / Step); },
+					ValueAt, [Set, ValueAt](int32 i) { Set(ValueAt(i)); }));
+			}
+			else if (Type == TEXT("dropdown") || Type == TEXT("stepper"))
+			{
+				TArray<FString> Choices;
+				for (const FString& O : C.Options) Choices.Add(CEData::McmPlainText(Translated(Data.Get(), O, Own)));
+				if (Choices.IsEmpty()) Choices.Add(TEXT("-"));
+				W = Line(Stepper(Choices.Num(), [Get] { const FString V = Get(); return V.IsEmpty() ? -1 : FCString::Atoi(*V); },
+					[Choices](int32 i) { return Choices[i]; }, [Set](int32 i) { Set(FString::FromInt(i)); }));
+			}
+			else if (Type == TEXT("textinput") || Type == TEXT("textinputint") || Type == TEXT("textinputfloat"))
+			{
+				W = Line(SNew(SBox).WidthOverride(260.f)
+					[
+						SNew(SEditableTextBox).Font(Font(13)).IsEnabled(bHost)
+						.Text_Lambda([Get] { return FText::FromString(Get()); })
+						.OnTextCommitted_Lambda([Set](const FText& T, ETextCommit::Type How) { if (How != ETextCommit::OnCleared) Set(T.ToString()); })
+					]);
+			}
+			else if (Type == TEXT("button"))
+			{
+				W = SNew(SHorizontalBox).ToolTipText(FText::FromString(Help))
+					+ SHorizontalBox::Slot().AutoWidth()
+					[
+						Button(Label, [this, Scripts, C] { if (Scripts.IsValid()) { Scripts->McmRunAction(C, FString()); if (C.bRefreshMenu) Show(EScreen::ModSettings); } }, 13, [bHost] { return bHost; })
+					];
+			}
+			else
+			{
+				// Hotkeys, positioners and other controls need the game's own key and HUD plumbing.
+				++Unsupported;
+				W = Line(Text(FString::Printf(TEXT("(%s: not available here)"), *C.Type), 12, Dim));
+			}
+			if (!C.GroupCondition.IsEmpty())
+			{
+				W = SNew(SBox).Visibility_Lambda([C, Groups] { return GroupsAllow(C, Groups) ? EVisibility::Visible : EVisibility::Collapsed; })[W.ToSharedRef()];
+			}
+			Row(W.ToSharedRef());
+		}
+		if (!bHost) Body->InsertSlot(0).AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[Text(TEXT("These are the host's settings: only they can change them."), 13, Dim, true)];
+	}
+
+	return SNew(SBorder)
+		.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+		.BorderBackgroundColor(FLinearColor(0.012f, 0.016f, 0.012f, 0.94f))
+		.HAlign(HAlign_Fill).VAlign(VAlign_Fill)
+		[
+			SNew(SOverlay)
+			+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Fill).Padding(60.f, 50.f, 60.f, 40.f)
+			[
+				SNew(SBox).WidthOverride(900.f)
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[SNew(STextBlock).Text(FText::FromString(Title)).Font(Font(28, "Bold")).ColorAndOpacity(Ink)]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[SNew(SScrollBox).Orientation(Orient_Horizontal) + SScrollBox::Slot()[Tabs]]
+					+ SVerticalBox::Slot().FillHeight(1.f)[SNew(SScrollBox) + SScrollBox::Slot()[Body]]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 12.f, 0.f, 0.f).HAlign(HAlign_Left)
+					[
+						Button(McmMods.IsValidIndex(McmMod) ? TEXT("Back to mods") : TEXT("Back"), [this] { ModSettingsBack(); }, 16)
+					]
+				]
+			]
+		];
+}

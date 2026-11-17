@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "CEData/McmConfig.h"
 #include "CoreMinimal.h"
 #include "UObject/StrongObjectPtr.h"
 #include "CEWorld/CECharGen.h"
@@ -23,7 +24,7 @@ namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; }
 class FCEFrontEnd
 {
 public:
-	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal };
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
 	~FCEFrontEnd();
@@ -60,6 +61,12 @@ public:
 	void TerminalBack();
 	/** Opens a game menu for a script ("LooksMenu": character creation); false if there's none. Closing it tells the server. */
 	bool OpenScriptMenu(const FString& Menu);
+	/** Esc on the mod settings screen: from a mod's pages back to the list of mods, from the list back to the pause menu. */
+	void ModSettingsBack();
+	/** For tests and the console (mcm command): opens a mod's settings (by its MCM name), on a page. */
+	bool ShowModSettings(const FString& ModName, int32 Page);
+	/** For tests and the console (mcmset): sets a mod's control (by its id, property or text) as the menu would; logs before and after. */
+	bool SetModSetting(const FString& ModName, const FString& Control, const FString& Value);
 
 private:
 	TSharedRef<SWidget> BuildMainMenu();
@@ -69,6 +76,20 @@ private:
 	TSharedRef<SWidget> BuildSettings();
 	TSharedRef<SWidget> BuildMessageBox();
 	TSharedRef<SWidget> BuildTerminal();
+	/**
+	 * Mod settings (CEModSettingsScreen.cpp): the mods' MCM pages (MCM/Config/<mod>/config.json) for mods whose plugins
+	 * are loaded. Values are read and set through the scripts (the host's: clients see them but can't change them).
+	 */
+	TSharedRef<SWidget> BuildModSettings();
+	void LoadModSettings();
+	void OpenMod(int32 Mod, int32 Page);
+	TArray<FMcmMod> McmMods;
+	/** Mods' own translation files, by MCM name. */
+	TMap<FString, TMap<FString, FString>> McmTranslations;
+	bool bMcmLoaded = false;
+	/** The open mod (INDEX_NONE: the list of mods) and its page. */
+	int32 McmMod = INDEX_NONE;
+	int32 McmPage = 0;
 	bool TerminalKey(const FKeyEvent& Event);
 	/** The pages the player went through (the first is where the terminal opened), and the line picked out. */
 	TArray<FCETerminalPage> TerminalPages;

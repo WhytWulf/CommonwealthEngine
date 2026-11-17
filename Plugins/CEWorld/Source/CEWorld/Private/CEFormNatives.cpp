@@ -51,6 +51,36 @@ namespace
 	}
 }
 
+TMap<FString, FString>& UCEScriptSubsystem::McmSettings(const FString& ModName)
+{
+	TSharedPtr<TMap<FString, FString>>& Settings = State->McmSettings.FindOrAdd(ModName.ToLower());
+	if (!Settings)
+	{
+		Settings = MakeShared<TMap<FString, FString>>();
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		// As MCM reads them: the mod's defaults, then its settings file.
+		for (const FString& Path : { FString::Printf(TEXT("mcm/config/%s/settings.ini"), *ModName), FString::Printf(TEXT("mcm/settings/%s.ini"), *ModName) })
+		{
+			TArray64<uint8> Bytes;
+			FString Error;
+			if (!Data || !Data->GetVfs().ReadFile(Path.ToLower(), Bytes, Error)) continue;
+			FString Text;
+			FFileHelper::BufferToString(Text, Bytes.GetData(), int32(Bytes.Num()));
+			ParseIni(Text, *Settings);
+		}
+		// Then the player's changes from the mod settings menu (ours: the game's files are never written).
+		FString Text;
+		if (FFileHelper::LoadFileToString(Text, *FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MCM"), TEXT("Settings"), ModName + TEXT(".ini"))))
+		{
+			TMap<FString, FString> Changed;
+			ParseIni(Text, Changed);
+			State->McmChanged.FindOrAdd(ModName.ToLower()).Append(Changed);
+			Settings->Append(Changed);
+		}
+	}
+	return *Settings;
+}
+
 void UCEScriptSubsystem::RegisterFormNatives()
 {
 	FScriptVM& V = *VM;
@@ -352,24 +382,22 @@ void UCEScriptSubsystem::RegisterFormNatives()
 	// ---------------------------------------------------------------- MCM (Mod Configuration Menu, an F4SE plugin)
 	// Settings come from the mod's files as MCM reads them: defaults in MCM/Config/<mod>/settings.ini, the user's in
 	// MCM/Settings/<mod>.ini. Changes by scripts are kept for the session.
-	auto Mod = [this, Data](const FString& ModName) -> TMap<FString, FString>&
+	auto Mod = [this](const FString& ModName) -> TMap<FString, FString>& { return McmSettings(ModName); };
+	// F4SE external events (ScriptObject.RegisterForExternalEvent): how mods hear from MCM.
+	const FName ScriptObjectClass(TEXT("ScriptObject"));
+	V.RegisterNative(ScriptObjectClass, TEXT("RegisterForExternalEvent"), [this](FNativeCall& C)
 	{
-		TSharedPtr<TMap<FString, FString>>& Settings = State->McmSettings.FindOrAdd(ModName.ToLower());
-		if (!Settings)
-		{
-			Settings = MakeShared<TMap<FString, FString>>();
-			for (const FString& Path : { FString::Printf(TEXT("mcm/config/%s/settings.ini"), *ModName), FString::Printf(TEXT("mcm/settings/%s.ini"), *ModName) })
-			{
-				TArray64<uint8> Bytes;
-				FString Error;
-				if (!Data->GetVfs().ReadFile(Path.ToLower(), Bytes, Error)) continue;
-				FString Text;
-				FFileHelper::BufferToString(Text, Bytes.GetData(), int32(Bytes.Num()));
-				ParseIni(Text, *Settings);
-			}
-		}
-		return *Settings;
-	};
+		if (C.Args.Num() < 2 || !C.Self) return;
+		const FString Event = C.Args[0].AsString().ToLower();
+		State->ExternalListeners.RemoveAll([&](const FCEScriptState::FExternalListener& L) { return !L.Listener.IsValid() || (L.Event == Event && L.Listener == C.Self); });
+		State->ExternalListeners.Add({ Event, C.Self, FName(*C.Args[1].AsString()) });
+	});
+	V.RegisterNative(ScriptObjectClass, TEXT("UnregisterForExternalEvent"), [this](FNativeCall& C)
+	{
+		if (C.Args.Num() < 1 || !C.Self) return;
+		const FString Event = C.Args[0].AsString().ToLower();
+		State->ExternalListeners.RemoveAll([&](const FCEScriptState::FExternalListener& L) { return !L.Listener.IsValid() || (L.Event == Event && L.Listener == C.Self); });
+	});
 	const FName MCM(TEXT("MCM"));
 	V.RegisterNative(MCM, TEXT("IsInstalled"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
 	V.RegisterNative(MCM, TEXT("GetVersionCode"), [](FNativeCall& C) { C.Result = SV::MakeInt(1); });

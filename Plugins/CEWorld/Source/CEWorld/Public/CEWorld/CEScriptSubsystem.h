@@ -229,6 +229,25 @@ public:
 	bool CallGlobalFromConsole(const FString& Function, const TArray<FString>& Args);
 
 	/**
+	 * MCM (the mod settings menu; CEMcm.cpp). A control's value as text: "1"/"0" for switchers, numbers, an option's
+	 * index; empty if it has no value or the form / property isn't there.
+	 */
+	FString McmGetValue(const FString& ModName, const struct FMcmControl& Control);
+	/**
+	 * Sets a control's value as MCM does: an ini setting (the player's changes kept in Saved/MCM/Settings, never the
+	 * game's files), a global, or a script's property; then its action, and OnMCMSettingChange for ini settings.
+	 */
+	void McmSetValue(const FString& ModName, const struct FMcmControl& Control, const FString& Value);
+	/** A control's action (a button's press), with Value for "{value}". */
+	void McmRunAction(const struct FMcmControl& Control, const FString& Value);
+	/** OnMCMMenuOpen / OnMCMMenuClose to the mod's listeners. */
+	void McmMenuEvent(const FString& ModName, bool bOpen);
+	/** The mod's ini settings: its defaults (MCM/Config/<mod>/settings.ini), its MCM/Settings/<mod>.ini, the player's changes. */
+	TMap<FString, FString>& McmSettings(const FString& ModName);
+	/** Sends an F4SE external event to its listeners (RegisterForExternalEvent). */
+	void SendExternalEvent(const FString& Event, const TArray<CEScript::FScriptValue>& Args);
+
+	/**
 	 * Surveys every script in the load order: the natives they declare, how often each is called, which are
 	 * implemented. Writes the report to Path; returns its summary lines.
 	 */

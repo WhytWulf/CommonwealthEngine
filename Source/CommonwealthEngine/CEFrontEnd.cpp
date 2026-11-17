@@ -196,12 +196,13 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	case EScreen::Settings: Widget = BuildSettings(); break;
 	case EScreen::PipBoy: Widget = BuildPipBoy(); break;
 	case EScreen::Terminal: Widget = BuildTerminal(); break;
+	case EScreen::ModSettings: Widget = BuildModSettings(); break;
 	default: break;
 	}
 	Viewport = View;
 	View->AddViewportWidgetContent(Widget.ToSharedRef(), 20);
 	SetInputForMenu(true);
-	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal") };
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings") };
 	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), Names[uint8(NewScreen)]);
 }
 
@@ -367,6 +368,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildPause()
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Open to others"), [this] { OpenToOthers(); },
 					[Who] { return Who.IsValid() && Who->GetNetMode() == NM_Standalone; }, TEXT("Already open to others, or joined someone else's game"))]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Settings"), [this] { BackTo = EScreen::Pause; Show(EScreen::Settings); })]
+				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Mod settings"), [this] { McmMod = INDEX_NONE; Show(EScreen::ModSettings); })]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Quit"), [Who] { if (Who.IsValid()) Who->ConsoleCommand(TEXT("quit")); })]
 			]
 		];
