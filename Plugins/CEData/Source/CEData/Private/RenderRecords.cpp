@@ -665,7 +665,11 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			{
 				Out.Markers.Add({ Ref.Form, Dormant->Form, Dormant->EditorId, Ref.Placement, Dormant->Type, Ref.PrimitiveExtents, Ref.PrimitiveType, true });
 			}
-			continue;
+			// Something drawn (a lamp, a light, a klaxon, steam): kept, hidden, for scripts to switch on (Vault 111's
+			// alarm lights as its door opens). Doors, markers and splines stay out.
+			const bool bKeep = Dormant && Dormant->Type != MakeTag("DOOR") && !IsMarker(*Dormant) && !Dormant->bIsSpline
+				&& (!Dormant->Model.IsEmpty() || Dormant->bIsLight || Dormant->Parts.Num() > 0);
+			if (!bKeep) continue;
 		}
 		if (Ref.Type == MakeTag("ACHR"))
 		{
@@ -769,6 +773,7 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			Item.bIsLight = Object.bIsLight;
 			Item.Light = Object.Light;
 			Item.WaterType = Object.WaterType;
+			Item.bStartsDisabled = bStartsDisabled;
 			if (Object.bIsLight)
 			{
 				// Small floor so an offset can't remove a light entirely.

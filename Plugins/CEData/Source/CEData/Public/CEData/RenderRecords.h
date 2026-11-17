@@ -292,6 +292,8 @@ struct CEDATA_API FCellRenderList
 		 */
 		bool bHasLocal = false;
 		FPlacement Local;
+		/** Disabled when the cell loads (itself or through its enable parent): built hidden, for scripts to enable. */
+		bool bStartsDisabled = false;
 		bool bIsLight = false;
 		FLightInfo Light;
 		/** The base's water type, for meshes with a water surface (see FBaseObject::WaterType). */

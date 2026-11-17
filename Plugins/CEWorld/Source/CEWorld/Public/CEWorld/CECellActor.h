@@ -228,6 +228,13 @@ public:
 	 * triggers and automatic load doors enabled with the player already inside them act at once, as the game's do.
 	 */
 	void OnReferenceEnableChanged(const FFormKey& Reference, bool bEnabled);
+	/**
+	 * References shown or hidden (enabled or disabled): their components, their instances in batches, their lights.
+	 * Hidden in game (not visibility, which the room culling sets).
+	 */
+	void ShowReferences(const TMap<FFormKey, bool>& Shown);
+	/** What collision each hidden component had, to give back. */
+	TMap<TObjectKey<UPrimitiveComponent>, ECollisionEnabled::Type> HiddenCollision;
 private:
 	TMap<TObjectKey<UPrimitiveComponent>, TArray<int32>> ComponentItems;
 	/** Trigger volumes and the references they stand for. */
@@ -294,6 +301,8 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<ULocalLightComponent>> Lights;
+	/** The reference each light is (as Lights). */
+	TArray<FFormKey> LightReferences;
 
 	/**
 	 * Room and portal visibility, as the game does it: only rooms seen from the

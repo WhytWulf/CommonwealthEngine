@@ -1174,6 +1174,12 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 
 		FParsedMesh& M = Parsed[m];
 		MarkKnown(M.Path);
+		if (M.bOk && UE_LOG_ACTIVE(LogCEWorld, Verbose))
+		{
+			int32 Systems = 0;
+			for (const TPair<FString, int32>& Skipped : M.Nif.SkippedBlocks) if (Skipped.Key.Contains(TEXT("ParticleSystem"))) Systems += Skipped.Value;
+			if (Systems) UE_LOG(LogCEWorld, Verbose, TEXT("Particles: %s has %d particle systems (not drawn)"), *M.Path, Systems);
+		}
 		if (M.bOk && ActorRequests.Contains(M.Path) && !ActorModels.Contains(M.Path))
 		{
 			// An actor model or skeleton: nodes, and the mesh-space shapes with their bone weights.

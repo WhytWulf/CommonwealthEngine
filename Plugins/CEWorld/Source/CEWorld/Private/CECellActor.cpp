@@ -563,6 +563,13 @@ bool ACECellActor::NotifyScripts()
 		// Scripts run on the server only.
 		if (GetNetMode() != NM_Client) Scripts->OnCellLoaded(this);
 		if (!EnableChangedHandle.IsValid()) EnableChangedHandle = Scripts->OnEnableChanged.AddUObject(this, &ACECellActor::OnReferenceEnableChanged);
+		// What starts disabled as the scripts have it now (built hidden; a script may have enabled it already).
+		TMap<FFormKey, bool> Start;
+		for (const FCellRenderList::FItem& Item : PlacedItems)
+		{
+			if (Item.bStartsDisabled && !Start.Contains(Item.Reference)) Start.Add(Item.Reference, !Scripts->IsDisabled(Item.Reference));
+		}
+		ShowReferences(Start);
 		// Collision markers as scripts left them (enabled or disabled before this cell loaded).
 		for (const TPair<FFormKey, TArray<TWeakObjectPtr<UPrimitiveComponent>>>& Marker : CollisionMarkers)
 		{
@@ -576,27 +583,30 @@ bool ACECellActor::NotifyScripts()
 	return true;
 }
 
-void ACECellActor::OnReferenceEnableChanged(const FFormKey& Reference, bool bEnabled)
+void ACECellActor::ShowReferences(const TMap<FFormKey, bool>& Shown)
 {
-	if (const TArray<TWeakObjectPtr<UPrimitiveComponent>>* Shapes = CollisionMarkers.Find(Reference))
-	{
-		for (const TWeakObjectPtr<UPrimitiveComponent>& Shape : *Shapes)
-		{
-			if (Shape.IsValid()) Shape->SetCollisionEnabled(bEnabled ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
-		}
-	}
-	// Its own components (moving objects' parts, loose clutter): shown or hidden. (Batched instances stay as they are.)
-	auto ShowComponent = [bEnabled](UPrimitiveComponent* Component)
+	if (Shown.IsEmpty()) return;
+	auto ShowComponent = [this](UPrimitiveComponent* Component, bool bEnabled)
 	{
 		if (!Component) return;
-		Component->SetVisibility(bEnabled, true);
-		Component->SetCollisionEnabled(bEnabled ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+		Component->SetHiddenInGame(!bEnabled, true);
+		if (!bEnabled)
+		{
+			if (!HiddenCollision.Contains(Component)) HiddenCollision.Add(Component, Component->GetCollisionEnabled());
+			Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		}
+		else if (const ECollisionEnabled::Type* Was = HiddenCollision.Find(Component))
+		{
+			Component->SetCollisionEnabled(*Was);
+			HiddenCollision.Remove(Component);
+		}
 	};
 	for (FAnimatedInstance& Instance : Animated)
 	{
-		if (Instance.Reference != Reference) continue;
-		for (UStaticMeshComponent* Part : Instance.Parts) ShowComponent(Part);
-		if (Instance.Skin) Instance.Skin->SetVisibility(bEnabled, true);
+		const bool* bEnabled = Shown.Find(Instance.Reference);
+		if (!bEnabled) continue;
+		for (UStaticMeshComponent* Part : Instance.Parts) ShowComponent(Part, *bEnabled);
+		if (Instance.Skin) Instance.Skin->SetHiddenInGame(!*bEnabled, true);
 	}
 	for (const TPair<TObjectKey<UPrimitiveComponent>, TArray<int32>>& Pair : ComponentItems)
 	{
@@ -606,9 +616,10 @@ void ACECellActor::OnReferenceEnableChanged(const FFormKey& Reference, bool bEna
 			// Its instances in a batch: shrunk away (and their collision with them), or put back.
 			for (int32 i = 0; i < Pair.Value.Num(); ++i)
 			{
-				if (!PlacedItems.IsValidIndex(Pair.Value[i]) || PlacedItems[Pair.Value[i]].Reference != Reference) continue;
+				const bool* bEnabled = PlacedItems.IsValidIndex(Pair.Value[i]) ? Shown.Find(PlacedItems[Pair.Value[i]].Reference) : nullptr;
+				if (!bEnabled) continue;
 				const TPair<TObjectKey<UPrimitiveComponent>, int32> Key(Pair.Key, i);
-				if (!bEnabled && !HiddenInstances.Contains(Key))
+				if (!*bEnabled && !HiddenInstances.Contains(Key))
 				{
 					FTransform Was;
 					if (!Batch->GetInstanceTransform(i, Was, true)) continue;
@@ -617,7 +628,7 @@ void ACECellActor::OnReferenceEnableChanged(const FFormKey& Reference, bool bEna
 					Gone.SetScale3D(FVector::ZeroVector);
 					Batch->UpdateInstanceTransform(i, Gone, true, true, true);
 				}
-				else if (bEnabled)
+				else if (*bEnabled)
 				{
 					FTransform Was;
 					if (HiddenInstances.RemoveAndCopyValue(Key, Was)) Batch->UpdateInstanceTransform(i, Was, true, true, true);
@@ -625,10 +636,30 @@ void ACECellActor::OnReferenceEnableChanged(const FFormKey& Reference, bool bEna
 			}
 			continue;
 		}
-		if (!Component || !Pair.Value.Num()) continue;
+		// A component of its own: all its items one reference's.
+		if (!Component || !Pair.Value.Num() || !PlacedItems.IsValidIndex(Pair.Value[0])) continue;
+		const FFormKey& Reference = PlacedItems[Pair.Value[0]].Reference;
+		const bool* bEnabled = Shown.Find(Reference);
+		if (!bEnabled) continue;
 		if (Pair.Value.ContainsByPredicate([&](int32 i) { return !PlacedItems.IsValidIndex(i) || PlacedItems[i].Reference != Reference; })) continue;
-		ShowComponent(Component);
+		ShowComponent(Component, *bEnabled);
 	}
+	for (int32 i = 0; i < Lights.Num() && i < LightReferences.Num(); ++i)
+	{
+		if (const bool* bEnabled = Shown.Find(LightReferences[i]); bEnabled && Lights[i]) Lights[i]->SetHiddenInGame(!*bEnabled);
+	}
+}
+
+void ACECellActor::OnReferenceEnableChanged(const FFormKey& Reference, bool bEnabled)
+{
+	if (const TArray<TWeakObjectPtr<UPrimitiveComponent>>* Shapes = CollisionMarkers.Find(Reference))
+	{
+		for (const TWeakObjectPtr<UPrimitiveComponent>& Shape : *Shapes)
+		{
+			if (Shape.IsValid()) Shape->SetCollisionEnabled(bEnabled ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+		}
+	}
+	ShowReferences({ { Reference, bEnabled } });
 	if (!bEnabled || !HasAuthority()) return;
 	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 	for (const TPair<TObjectKey<UPrimitiveComponent>, FFormKey>& Trigger : TriggerReferences)
@@ -1013,6 +1044,8 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Light->SetupAttachment(RootComponent);
 			Light->SetWorldTransform(LightTransform);
 			Lights.Add(Light);
+			LightReferences.Add(Item.Reference);
+			if (Item.bStartsDisabled) Light->SetHiddenInGame(true);
 			const FVector Reach(Item.Light.Radius * CEWorld::UnitsToCm);
 			LightRooms.Add(RoomMask(FBox(LightTransform.GetLocation() - Reach, LightTransform.GetLocation() + Reach)));
 		}
@@ -2181,7 +2214,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 				Best = i;
 			}
 		}
-		if (Best != INDEX_NONE && !(Scripts && Scripts->IsActivationBlocked(PlacedItems[Best].Reference)))
+		if (Best != INDEX_NONE && !(Scripts && (Scripts->IsActivationBlocked(PlacedItems[Best].Reference) || Scripts->IsDisabled(PlacedItems[Best].Reference))))
 		{
 			const FCellRenderList::FItem& Item = PlacedItems[Best];
 			Result.Reference = Item.Reference;

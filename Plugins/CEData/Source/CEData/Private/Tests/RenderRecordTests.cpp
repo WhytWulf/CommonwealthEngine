@@ -425,8 +425,12 @@ bool FCERenderListTest::RunTest(const FString&)
 	TestEqual(TEXT("hidden by enable parent"), List.NumDisabledByParent, 2);
 	TestNotNull(TEXT("opposite of a disabled parent is shown"), FindItem(List, 0xA0A));
 	TestNotNull(TEXT("child of an enabled parent is shown"), FindItem(List, 0xA0C));
-	TestNull(TEXT("child of a disabled parent is hidden"), FindItem(List, 0xA09));
-	TestNull(TEXT("opposite of an enabled parent is hidden"), FindItem(List, 0xA0B));
+	// Disabled from the start: kept (for scripts to enable), marked as starting disabled; shown ones aren't marked.
+	const FCellRenderList::FItem* HiddenChild = FindItem(List, 0xA09);
+	const FCellRenderList::FItem* HiddenOpposite = FindItem(List, 0xA0B);
+	TestTrue(TEXT("child of a disabled parent starts disabled"), HiddenChild && HiddenChild->bStartsDisabled);
+	TestTrue(TEXT("opposite of an enabled parent starts disabled"), HiddenOpposite && HiddenOpposite->bStartsDisabled);
+	TestTrue(TEXT("shown ones don't start disabled"), FindItem(List, 0xA0A) && !FindItem(List, 0xA0A)->bStartsDisabled);
 	TestTrue(TEXT("IsReferenceInitiallyEnabled"), CEData::IsReferenceInitiallyEnabled(Db, FFormKey(TEXT("Base.esm"), 0xA0A))
 		&& !CEData::IsReferenceInitiallyEnabled(Db, FFormKey(TEXT("Base.esm"), 0xA0B)) && !CEData::IsReferenceInitiallyEnabled(Db, FFormKey(TEXT("Base.esm"), 0xA05)));
 	TestEqual(TEXT("deleted"), List.NumDeleted, 1);
@@ -434,7 +438,8 @@ bool FCERenderListTest::RunTest(const FString&)
 	TestEqual(TEXT("actors skipped"), List.NumActors, 1);
 	TestEqual(TEXT("missing base"), List.NumMissingBase, 1);
 	TestEqual(TEXT("no mesh"), List.NumNoMesh, 1);
-	TestEqual(TEXT("items"), List.Items.Num(), 7);
+	TestEqual(TEXT("items (three of them starting disabled)"), List.Items.Num(), 10);
+	TestEqual(TEXT("starting disabled"), List.Items.FilterByPredicate([](const FCellRenderList::FItem& I) { return I.bStartsDisabled; }).Num(), 3);
 	TestEqual(TEXT("collection combined"), List.NumCollectionsCombined, 1);
 
 	if (const FCellRenderList::FItem* Chair = FindItem(List, 0xA00))
@@ -495,7 +500,7 @@ bool FCERenderListTest::RunTest(const FString&)
 	// Combined collection mesh not available: parts are expanded.
 	FCellRenderList Expanded;
 	CEData::BuildCellRenderList(Db, Cell, Expanded, Error, [](const FString& Path) { return !Path.Contains(TEXT("scol/")); });
-	TestEqual(TEXT("expanded items"), Expanded.Items.Num(), 9);
+	TestEqual(TEXT("expanded items"), Expanded.Items.Num(), 12);
 	TestEqual(TEXT("collection expanded"), Expanded.NumCollectionsExpanded, 1);
 	int32 PartItems = 0;
 	for (const FCellRenderList::FItem& Item : Expanded.Items)
