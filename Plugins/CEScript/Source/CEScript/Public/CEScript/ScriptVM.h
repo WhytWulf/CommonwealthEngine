@@ -238,6 +238,10 @@ namespace CEScript
 
 	private:
 		friend struct FCoreNatives;
+		friend class FScriptSaveWriter;
+		friend class FScriptSaveReader;
+		/** A new instance of Class on Owner, its variables unset, in its auto state (no OnInit). */
+		TSharedPtr<FScriptInstance> NewInstance(const FScriptClass* Class, const TSharedRef<FScriptGameObject>& Owner);
 		struct FFrame;
 		struct FStack;
 		FLoader Loader;

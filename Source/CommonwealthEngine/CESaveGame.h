@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CEData/FormKey.h"
+#include "CEWorld/CEAppearance.h"
+#include "CEWorld/CEInventory.h"
+
+/**
+ * Saved games (the host's): where everyone is, the time and weather, each player's character (by player name, so
+ * friends get theirs back when they rejoin), the characters around them, and the scripts' whole state.
+ *
+ * Files: Saved/SaveGames/Commonwealth/<slot>.cesave. A header (what the load menu shows) followed by the body; the
+ * load order is kept so a save from a different set of mods can say so.
+ */
+struct FCESavedCharacter
+{
+	/** Players: their name. NPCs: empty. */
+	FString Name;
+	/** NPCs: their placed reference. */
+	FFormKey Reference;
+	/** Unreal space: feet, facing (players: their view). */
+	FVector Location = FVector::ZeroVector;
+	FRotator Rotation = FRotator::ZeroRotator;
+	bool bHasAppearance = false;
+	FCEAppearance Appearance;
+	TArray<FCEInventoryItem> Inventory;
+	FFormKey Weapon;
+	bool bWeaponDrawn = false;
+	float Health = 0.f;
+	float HealthMax = 0.f;
+	void Serialize(FArchive& Ar);
+};
+
+struct FCESaveHeader
+{
+	/** The file's name without extension. */
+	FString Slot;
+	FString PlayerName;
+	/** Where (the cell's or worldspace's name). */
+	FString Location;
+	FDateTime SavedAt;
+	float GameHour = 0.f;
+	TArray<FString> Plugins;
+	bool bAutosave = false;
+	/** "Quicksave", "Autosave" or the player's name. */
+	FString Describe() const;
+};
+
+struct FCESaveGame
+{
+	FCESaveHeader Header;
+	bool bExterior = false;
+	/** The interior cell, or the worldspace when outside. */
+	FFormKey Place;
+	float Hour = 10.f;
+	float TimeScale = 20.f;
+	FFormKey Weather;
+	TArray<FCESavedCharacter> Players;
+	TArray<FCESavedCharacter> Npcs;
+	/** UCEScriptSubsystem::SaveState. */
+	TArray<uint8> Scripts;
+
+	bool Write(FString& OutError) const;
+	/** Reads a slot (just the header when bHeaderOnly). */
+	bool Read(const FString& Slot, bool bHeaderOnly, FString& OutError);
+};
+
+namespace CESave
+{
+	FString Directory();
+	FString PathOf(const FString& Slot);
+	/** Every save, newest first (kept briefly: the menus ask every frame). */
+	TArray<FCESaveHeader> List();
+	/** Drops the kept list (a save was written). */
+	void Forget();
+	/** A slot name from what a player typed (letters, digits, spaces, - and _). */
+	FString CleanSlot(const FString& Name);
+}

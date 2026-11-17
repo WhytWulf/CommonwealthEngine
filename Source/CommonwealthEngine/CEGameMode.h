@@ -6,6 +6,7 @@
 #include "CESim/Protocol.h"
 #include "CESim/SimServer.h"
 #include "CEData/RenderRecords.h"
+#include "CESaveGame.h"
 #include "CEGameMode.generated.h"
 
 class ACEPlayerController;
@@ -58,6 +59,18 @@ public:
 	/** The main menu's New: loads the start cell (with the loading screen up) and places the players there. */
 	void NewGame(const FString& CellName);
 
+	/**
+	 * Saved games (CEGameModeSave.cpp). Saves the game as it is now (the host's: everyone's characters by name); a
+	 * message for the player. Refused while loading or travelling.
+	 */
+	FString SaveGame(const FString& Slot, bool bAutosave = false);
+	/** Loads a save: a fresh world (players who are connected come along), the scripts and places as they were. */
+	FString LoadGame(const FString& Slot);
+	/** The name a player goes by (what they joined with); the host's own name for the local player. */
+	FString PlayerNameOf(const APlayerController* Controller) const;
+	/** The next free numbered slot ("Save 0007"). */
+	static FString NextSaveSlot();
+
 	/** The game's `coc <cell>`: everyone to an interior cell (editor ID or Plugin.esm:ID). Returns what happened. */
 	FString CenterOnCell(const FString& CellName);
 	/** The game's `cow <worldspace> <x> <y>`: everyone outside, on the ground in the middle of grid square (X, Y). */
@@ -88,6 +101,18 @@ private:
 	/** Startup and door travel wait a frame or two so the loading screen is drawn before the (blocking) load. */
 	void TickPendingLoads();
 	FString PendingStartCell;
+	/** ?CELoad=<slot>: the save to load once the game data is in (instead of a start cell). */
+	FString PendingLoadSlot;
+	/** A loaded save: its characters wait for their bodies (players by name, NPCs as they spawn). */
+	void BeginLoadedGame(const FString& Slot);
+	void TickLoadedPlayers();
+	TMap<FString, FCESavedCharacter> LoadedPlayers;
+	FString LoadedHostName;
+	/** Through a load door: an autosave once everyone has arrived (ce.Save.Autosave). */
+	bool bAutosavePending = false;
+	TMap<FFormKey, FCESavedCharacter> LoadedNpcs;
+	TSet<TWeakObjectPtr<APlayerController>> RestoredPlayers;
+	double LoadedAt = 0.0;
 	/** Started at the main menu: no cell yet, so the players float (nothing to stand on) until New loads one. */
 	bool bFrontEnd = false;
 	/** Outside, the start waits for the area round StartCenter to stream in before placing the players. */

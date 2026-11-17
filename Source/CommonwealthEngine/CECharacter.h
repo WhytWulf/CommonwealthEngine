@@ -63,6 +63,9 @@ public:
 
 	/** Server: how this character looks (replicates; every machine builds the body from it). */
 	void SetAppearance(const FCEAppearance& NewAppearance);
+	/** Saved games (CESaveGame.cpp): what a save keeps of this character, and putting it back (server). */
+	void SaveTo(struct FCESavedCharacter& Out) const;
+	void RestoreFrom(const struct FCESavedCharacter& In);
 	const FCEAppearance& GetAppearance() const { return Appearance; }
 	/** The owning player's choice (character creation): the server checks it and applies it. */
 	UFUNCTION(Server, Reliable)

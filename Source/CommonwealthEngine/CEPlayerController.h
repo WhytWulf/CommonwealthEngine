@@ -40,6 +40,21 @@ public:
 	/** Server -> client: a quest update (shown on the HUD unless quiet; kept in the journal). */
 	UFUNCTION(Client, Reliable)
 	void ClientQuestNotice(const FCEQuestNotice& Notice);
+	/**
+	 * Saved games. save [name] / load [name] (the newest when none); F5 quicksaves, F9 loads the quicksave. Only the
+	 * host saves and loads (for everyone); a player who joined is told so.
+	 */
+	UFUNCTION(Exec)
+	void save(const FString& Slot = TEXT(""));
+	UFUNCTION(Exec)
+	void load(const FString& Slot = TEXT(""));
+	UFUNCTION(Server, Reliable)
+	void ServerSaveGame(const FString& Slot);
+	UFUNCTION(Server, Reliable)
+	void ServerLoadGame(const FString& Slot);
+	/** Server -> client: the loaded save had this player's character (no character creation). */
+	UFUNCTION(Client, Reliable)
+	void ClientLoadedCharacter();
 	/** Server -> client: a line in the HUD's messages. */
 	UFUNCTION(Client, Reliable)
 	void ClientNotification(const FString& Text);

@@ -309,3 +309,42 @@ FString FCEQuests::DescribeAliases(const FFormKey& Quest) const
 	}
 	return Aliases;
 }
+
+void FCEQuests::Serialize(FArchive& Ar)
+{
+	int32 Num = Quests.Num();
+	Ar << Num;
+	if (Ar.IsLoading())
+	{
+		Quests.Reset();
+		Holders.Reset();
+	}
+	auto Write = [&Ar](FFormKey Key, FState& S)
+	{
+		uint8 Flags = (S.bRunning ? 1 : 0) | (S.bStarting ? 2 : 0) | (S.bCompleted ? 4 : 0) | (S.bFailed ? 8 : 0);
+		Ar << Key << Flags << S.Stage << S.Done << S.Objectives << S.Aliases << S.Collections << S.Starts;
+		S.bRunning = Flags & 1; S.bStarting = Flags & 2; S.bCompleted = Flags & 4; S.bFailed = Flags & 8;
+		return Key;
+	};
+	if (Ar.IsSaving())
+	{
+		for (TPair<FFormKey, FState>& Q : Quests) Write(Q.Key, Q.Value);
+	}
+	else
+	{
+		for (int32 i = 0; i < Num && !Ar.IsError(); ++i)
+		{
+			FState S;
+			const FFormKey Key = Write(FFormKey(), S);
+			// (Starting is a moment inside Start: a saved one is running.)
+			if (S.bStarting) { S.bStarting = false; S.bRunning = true; }
+			Quests.Add(Key, MoveTemp(S));
+		}
+		// Who holds what, from the aliases.
+		for (const TPair<FFormKey, FState>& Q : Quests)
+		{
+			for (const TPair<int32, FFormKey>& A : Q.Value.Aliases) if (!A.Value.IsNull()) Hold(A.Value, Q.Key, A.Key, true);
+			for (const TPair<int32, TArray<FFormKey>>& C : Q.Value.Collections) for (const FFormKey& T : C.Value) Hold(T, Q.Key, C.Key, true);
+		}
+	}
+}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEScript/ScriptVM.h"
 #include "CEScript/ScriptLog.h"
+#include "ScriptVMInternal.h"
 
 namespace CEScript
 {
@@ -155,29 +156,6 @@ namespace CEScript
 	}
 
 	// ---------------------------------------------------------------------------------------------- stacks
-
-	struct FScriptVM::FFrame
-	{
-		const FScriptFunction* F = nullptr;
-		TSharedPtr<FScriptInstance> Self;
-		TArray<FScriptValue> Locals;
-		int32 PC = 0;
-		/** While this frame calls another: where the result goes. */
-		const FOperand* Dest = nullptr;
-	};
-
-	struct FScriptVM::FStack
-	{
-		enum class EStatus : uint8 { Ready, Waiting, Pending, Done };
-		uint64 Id = 0;
-		TArray<FFrame> Frames;
-		EStatus Status = EStatus::Ready;
-		double WakeAt = 0.0;
-		bool bWakeOnGameTime = false;
-		/** For a pending native: where its result goes when resumed. */
-		const FOperand* PendingDest = nullptr;
-		TFunction<void(const FScriptValue&)> OnDone;
-	};
 
 	FScriptVM::FScriptVM() = default;
 	FScriptVM::~FScriptVM() = default;
@@ -389,7 +367,7 @@ namespace CEScript
 
 	// ---------------------------------------------------------------------------------------------- objects
 
-	static TSharedPtr<FScriptInstance> NewInstance(FScriptVM& VM, const FScriptClass* Class, const TSharedRef<FScriptGameObject>& Owner)
+	TSharedPtr<FScriptInstance> FScriptVM::NewInstance(const FScriptClass* Class, const TSharedRef<FScriptGameObject>& Owner)
 	{
 		TSharedPtr<FScriptInstance> I = MakeShared<FScriptInstance>();
 		I->Class = Class;
@@ -404,7 +382,7 @@ namespace CEScript
 	{
 		const FScriptClass* Class = GetClass(ScriptName);
 		if (!Class) return nullptr;
-		TSharedPtr<FScriptInstance> I = NewInstance(*this, Class, Object);
+		TSharedPtr<FScriptInstance> I = NewInstance(Class, Object);
 		for (const FScriptClass* C = Class; C; C = C->Parent)
 		{
 			for (int32 v = 0; v < C->Pex->Variables.Num(); ++v)
@@ -430,7 +408,7 @@ namespace CEScript
 		const FScriptClass* Native = GetClass(Object->NativeClass);
 		if (Native && Native->IsA(Type))
 		{
-			return NewInstance(*this, Native, Object);
+			return NewInstance(Native, Object);
 		}
 		return nullptr;
 	}

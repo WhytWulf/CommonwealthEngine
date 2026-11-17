@@ -30,6 +30,14 @@ struct CEDATA_API FFormKey
 	friend bool operator==(const FFormKey& A, const FFormKey& B) { return A.LocalId == B.LocalId && A.Plugin == B.Plugin; }
 	friend bool operator!=(const FFormKey& A, const FFormKey& B) { return !(A == B); }
 	friend uint32 GetTypeHash(const FFormKey& Key) { return HashCombine(GetTypeHash(Key.Plugin), ::GetTypeHash(Key.LocalId)); }
+	/** Saves: the plugin by file name (load order positions change between games), the id within it. */
+	friend FArchive& operator<<(FArchive& Ar, FFormKey& Key)
+	{
+		FString Name = Key.Plugin.IsNone() ? FString() : Key.Plugin.ToString();
+		Ar << Name << Key.LocalId;
+		if (Ar.IsLoading()) Key.Plugin = Name.IsEmpty() ? NAME_None : FName(*Name);
+		return Ar;
+	}
 };
 
 namespace CEData

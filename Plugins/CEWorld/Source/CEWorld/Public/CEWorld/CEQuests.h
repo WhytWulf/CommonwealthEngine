@@ -77,6 +77,8 @@ public:
 	/** The aliases (quest, alias id) holding a reference, in or out of collections (their scripts get its events). */
 	TArray<TPair<FFormKey, int32>> AliasesHolding(const FFormKey& Target) const;
 
+	/** Saves or restores every quest's state (stages, objectives, aliases). */
+	void Serialize(FArchive& Ar);
 	/** Every quest that has state (started at some point). */
 	void ForEachQuest(TFunctionRef<void(const FFormKey&)> Visit) const;
 

@@ -24,7 +24,7 @@ namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; }
 class FCEFrontEnd
 {
 public:
-	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings };
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
 	~FCEFrontEnd();
@@ -75,6 +75,8 @@ private:
 	TSharedRef<SWidget> BuildMultiplayer();
 	TSharedRef<SWidget> BuildSettings();
 	TSharedRef<SWidget> BuildMessageBox();
+	/** Saved games to load, newest first (from the main menu or the pause menu). */
+	TSharedRef<SWidget> BuildLoad();
 	TSharedRef<SWidget> BuildTerminal();
 	/**
 	 * Mod settings (CEModSettingsScreen.cpp): the mods' MCM pages (MCM/Config/<mod>/config.json) for mods whose plugins

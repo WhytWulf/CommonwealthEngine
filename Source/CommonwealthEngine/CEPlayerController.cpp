@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "CESaveGame.h"
 #include "Components/CapsuleComponent.h"
 #include "CESettings.h"
 #include "CEData/LooksMenuPresets.h"
@@ -99,6 +100,15 @@ namespace
 		virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
 		{
 			const bool bTab = Event.GetKey() == EKeys::Tab;
+			// F5 quicksave, F9 quickload (from play: not over the menus).
+			if ((Event.GetKey() == EKeys::F5 || Event.GetKey() == EKeys::F9) && !Event.IsRepeat() && Owner.IsValid())
+			{
+				const FCEFrontEnd* Menus = Owner->GetFrontEnd();
+				if (Menus && Menus->GetScreen() != FCEFrontEnd::EScreen::None) return false;
+				if (Event.GetKey() == EKeys::F5) Owner->save(TEXT("Quicksave"));
+				else Owner->load(TEXT("Quicksave"));
+				return true;
+			}
 			if ((Event.GetKey() != EKeys::Escape && !bTab) || Event.IsRepeat() || !Owner.IsValid()) return false;
 			const UConsole* Console = GEngine && GEngine->GameViewport ? GEngine->GameViewport->ViewportConsole.Get() : nullptr;
 			if (Console && Console->ConsoleActive()) return false;
@@ -171,6 +181,10 @@ void ACEPlayerController::BeginPlay()
 	{
 		// Hosting a new game from the multiplayer screen: straight into it.
 		NewGame();
+	}
+	else if (GetWorld()->URL.HasOption(TEXT("CELoad")) || FCString::Stristr(FCommandLine::Get(), TEXT("-CELoad=")))
+	{
+		// Loading a save: the host's character comes from it (ClientLoadedCharacter); no menu.
 	}
 	else if (!bScripted && !bStartCell)
 	{
@@ -799,6 +813,7 @@ void ACEPlayerController::ToggleMenu()
 	case FCEFrontEnd::EScreen::None: FrontEnd->Show(FCEFrontEnd::EScreen::Pause); break;
 	case FCEFrontEnd::EScreen::MainMenu: break; // nowhere to go back to
 	case FCEFrontEnd::EScreen::Multiplayer:
+	case FCEFrontEnd::EScreen::Load:
 	case FCEFrontEnd::EScreen::Settings: FrontEnd->Back(); break;
 	case FCEFrontEnd::EScreen::ModSettings: FrontEnd->ModSettingsBack(); break;
 	default: FrontEnd->Hide(); break;
@@ -1618,4 +1633,44 @@ void ACEPlayerController::kill(const FString& Who)
 	ACECharacter* Body = FindCharacterNamed(*this, Who);
 	if (!Body) { UE_LOG(LogCommonwealth, Warning, TEXT("kill: no %s"), *Who); return; }
 	Body->Kill(Cast<ACECharacter>(GetPawn()) == Body ? nullptr : Cast<ACECharacter>(GetPawn()));
+}
+
+void ACEPlayerController::save(const FString& Slot)
+{
+	ServerSaveGame(Slot);
+}
+
+void ACEPlayerController::load(const FString& Slot)
+{
+	FString Pick = Slot;
+	if (Pick.IsEmpty())
+	{
+		const TArray<FCESaveHeader> Saves = CESave::List();
+		if (Saves.IsEmpty()) { ClientNotification(TEXT("No saved games.")); return; }
+		Pick = Saves[0].Slot;
+	}
+	ServerLoadGame(Pick);
+}
+
+void ACEPlayerController::ServerSaveGame_Implementation(const FString& Slot)
+{
+	ACEGameMode* GameMode = GetWorld()->GetAuthGameMode<ACEGameMode>();
+	if (!GameMode) return;
+	if (!IsLocalController()) { ClientNotification(TEXT("Only the host can save.")); return; }
+	const FString Message = GameMode->SaveGame(Slot);
+	if (!Message.IsEmpty()) ClientNotification(Message);
+}
+
+void ACEPlayerController::ServerLoadGame_Implementation(const FString& Slot)
+{
+	ACEGameMode* GameMode = GetWorld()->GetAuthGameMode<ACEGameMode>();
+	if (!GameMode) return;
+	if (!IsLocalController()) { ClientNotification(TEXT("Only the host can load.")); return; }
+	ClientNotification(GameMode->LoadGame(Slot));
+}
+
+void ACEPlayerController::ClientLoadedCharacter_Implementation()
+{
+	bCharGenWhenReady = false;
+	if (FrontEnd && FrontEnd->GetScreen() == FCEFrontEnd::EScreen::CharGen) FrontEnd->Hide();
 }

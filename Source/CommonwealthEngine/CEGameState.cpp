@@ -55,6 +55,28 @@ void ACEGameState::SetGameHour(float Hour)
 	Sky.WeatherHour = FMath::Min(Sky.WeatherHour, Sky.Hour);
 }
 
+void ACEGameState::SaveSky(float& OutHour, float& OutTimeScale, FFormKey& OutWeather) const
+{
+	OutHour = GetGameHour();
+	OutTimeScale = Sky.TimeScale;
+	OutWeather = Sky.Weather.ToFormKey();
+}
+
+void ACEGameState::RestoreSky(float Hour, float TimeScale, const FFormKey& Weather)
+{
+	Sky.Hour = FMath::Max(0.f, Hour);
+	Sky.SyncTime = GetServerWorldTimeSeconds();
+	Sky.TimeScale = FMath::Max(TimeScale, 0.f);
+	if (!Weather.IsNull())
+	{
+		// As it was: no fade in.
+		Sky.Weather = FCENetForm(Weather);
+		Sky.PreviousWeather = Sky.Weather;
+		Sky.WeatherStart = -1000.f;
+		Sky.WeatherHour = Sky.Hour;
+	}
+}
+
 void ACEGameState::SetTimeScale(float Scale)
 {
 	Sky.Hour = GetGameHour();

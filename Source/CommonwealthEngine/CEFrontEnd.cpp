@@ -28,6 +28,7 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
+#include "CESaveGame.h"
 
 namespace
 {
@@ -197,6 +198,7 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	case EScreen::PipBoy: Widget = BuildPipBoy(); break;
 	case EScreen::Terminal: Widget = BuildTerminal(); break;
 	case EScreen::ModSettings: Widget = BuildModSettings(); break;
+	case EScreen::Load: Widget = BuildLoad(); break;
 	default: break;
 	}
 	Viewport = View;
@@ -253,9 +255,11 @@ TSharedRef<SWidget> FCEFrontEnd::BuildMainMenu()
 					SNew(STextBlock).Text(FText::FromString(TEXT("COMMONWEALTH"))).Font(Font(44, "Bold")).ColorAndOpacity(Ink)
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 40.f)[Label(TEXT("ENGINE"), 18, Dim)]
-				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Continue"), nullptr, [] { return false; }, TEXT("No saved games yet"))]
+				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Continue"), [this, Who] { if (Who.IsValid()) { Hide(); Who->load(FString()); } },
+					[Ready] { return Ready() && !CESave::List().IsEmpty(); }, TEXT("No saved games yet (or the game data is still loading)"))]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("New"), [Who] { if (Who.IsValid()) Who->NewGame(); }, Ready, TEXT("Waiting for the game data to load"))]
-				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Load"), nullptr, [] { return false; }, TEXT("No saved games yet"))]
+				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Load"), [this] { BackTo = EScreen::MainMenu; Show(EScreen::Load); },
+					[Ready] { return Ready() && !CESave::List().IsEmpty(); }, TEXT("No saved games yet (or the game data is still loading)"))]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Multiplayer"), [this] { BackTo = EScreen::MainMenu; Show(EScreen::Multiplayer); }, Ready, TEXT("Waiting for the game data to load"))]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Settings"), [this] { BackTo = EScreen::MainMenu; Show(EScreen::Settings); })]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Quit"), [Who] { if (Who.IsValid()) Who->ConsoleCommand(TEXT("quit")); })]
@@ -350,6 +354,44 @@ TSharedRef<SWidget> FCEFrontEnd::BuildMessageBox()
 		];
 }
 
+TSharedRef<SWidget> FCEFrontEnd::BuildLoad()
+{
+	TWeakObjectPtr<ACEPlayerController> Who = Owner;
+	TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
+	const TArray<FCESaveHeader> Saves = CESave::List();
+	for (const FCESaveHeader& Save : Saves)
+	{
+		const int32 Hour = int32(FMath::Fmod(Save.GameHour, 24.f));
+		const int32 Minute = int32(FMath::Fmod(Save.GameHour, 1.f) * 60.f);
+		const FString Line = FString::Printf(TEXT("%s  -  %s  -  %s  -  %s, %02d:%02d  -  %s"), *Save.Describe(), *Save.PlayerName, *Save.Location,
+			*FString::Printf(TEXT("day %d"), int32(Save.GameHour / 24.f) + 1), Hour, Minute, *Save.SavedAt.ToString(TEXT("%Y-%m-%d %H:%M")));
+		const FString Slot = Save.Slot;
+		List->AddSlot().AutoHeight().Padding(0.f, 2.f)
+		[
+			SNew(SButton)
+			.ContentPadding(FMargin(12.f, 6.f))
+			.OnClicked_Lambda([this, Who, Slot] { if (Who.IsValid()) { Hide(); Who->load(Slot); } return FReply::Handled(); })
+			[
+				SNew(STextBlock).Text(FText::FromString(Line)).Font(Font(14))
+			]
+		];
+	}
+	if (Saves.IsEmpty()) List->AddSlot().AutoHeight()[Label(TEXT("No saved games yet."), 14, Dim)];
+	return SNew(SBorder)
+		.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+		.BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, 0.85f))
+		.HAlign(HAlign_Center).VAlign(VAlign_Center)
+		[
+			SNew(SBox).WidthOverride(900.f).HeightOverride(560.f)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0.f, 0.f, 0.f, 16.f)[Label(TEXT("LOAD"), 28)]
+				+ SVerticalBox::Slot().FillHeight(1.f)[SNew(SScrollBox) + SScrollBox::Slot()[List]]
+				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0.f, 12.f, 0.f, 0.f)[MenuButton(TEXT("Back"), [this] { Back(); })]
+			]
+		];
+}
+
 TSharedRef<SWidget> FCEFrontEnd::BuildPause()
 {
 	TWeakObjectPtr<ACEPlayerController> Who = Owner;
@@ -364,6 +406,10 @@ TSharedRef<SWidget> FCEFrontEnd::BuildPause()
 				SNew(SVerticalBox)
 				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0.f, 0.f, 0.f, 24.f)[Label(TEXT("PAUSED"), 28)]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Resume"), [this] { Hide(); })]
+				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Save"), [this, Who] { if (Who.IsValid()) { Hide(); Who->save(FString()); } },
+					[Who] { return Who.IsValid() && Who->GetNetMode() != NM_Client; }, TEXT("Only the host saves"))]
+				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Load"), [this] { BackTo = EScreen::Pause; Show(EScreen::Load); },
+					[Who] { return Who.IsValid() && Who->GetNetMode() != NM_Client && !CESave::List().IsEmpty(); }, TEXT("Only the host loads (and there must be a save)"))]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Edit character"), [this] { Show(EScreen::CharGen); })]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Open to others"), [this] { OpenToOthers(); },
 					[Who] { return Who.IsValid() && Who->GetNetMode() == NM_Standalone; }, TEXT("Already open to others, or joined someone else's game"))]

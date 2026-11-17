@@ -13,7 +13,7 @@ using SV = FScriptValue;
 
 float UCEScriptSubsystem::GetActorBaseValue(const FFormKey& Reference, const FFormKey& Value) const
 {
-	if (const TMap<FFormKey, float>* Set = State->BaseValues.Find(Reference))
+	if (const TMap<FFormKey, float>* Set = State ? State->BaseValues.Find(Reference) : nullptr)
 	{
 		if (const float* F = Set->Find(Value)) return *F;
 	}
@@ -35,7 +35,7 @@ float UCEScriptSubsystem::GetActorBaseValue(const FFormKey& Reference, const FFo
 
 float UCEScriptSubsystem::GetActorValue(const FFormKey& Reference, const FFormKey& Value) const
 {
-	if (const TMap<FFormKey, float>* Set = State->Values.Find(Reference))
+	if (const TMap<FFormKey, float>* Set = State ? State->Values.Find(Reference) : nullptr)
 	{
 		if (const float* F = Set->Find(Value)) return *F;
 	}
@@ -44,6 +44,8 @@ float UCEScriptSubsystem::GetActorValue(const FFormKey& Reference, const FFormKe
 
 void UCEScriptSubsystem::SetActorBaseValue(const FFormKey& Reference, const FFormKey& Value, float Base, bool bIfUnset)
 {
+	// (Characters can come before the scripts are up: outside, before any cell has loaded.)
+	if (!State && !EnsureVM()) return;
 	if (bIfUnset)
 	{
 		const TMap<FFormKey, float>* Set = State->BaseValues.Find(Reference);
@@ -55,16 +57,18 @@ void UCEScriptSubsystem::SetActorBaseValue(const FFormKey& Reference, const FFor
 
 void UCEScriptSubsystem::SetActorCurrentValue(const FFormKey& Reference, const FFormKey& Value, float Current)
 {
+	if (!State && !EnsureVM()) return;
 	State->Values.FindOrAdd(Reference).Add(Value, Current);
 }
 
 bool UCEScriptSubsystem::IsActorDead(const FFormKey& Reference) const
 {
-	return State->Dead.Contains(Reference);
+	return State && State->Dead.Contains(Reference);
 }
 
 void UCEScriptSubsystem::SetActorDead(const FFormKey& Reference, bool bDead, const FFormKey& Killer)
 {
+	if (!State && !EnsureVM()) return;
 	if (!bDead)
 	{
 		State->Dead.Remove(Reference);

@@ -21,6 +21,7 @@ struct CEDATA_API FPlacement
 	FVector3f Position = FVector3f::ZeroVector;
 	FVector3f Rotation = FVector3f::ZeroVector;
 	float Scale = 1.f;
+	friend FArchive& operator<<(FArchive& Ar, FPlacement& P) { return Ar << P.Position << P.Rotation << P.Scale; }
 };
 
 /**

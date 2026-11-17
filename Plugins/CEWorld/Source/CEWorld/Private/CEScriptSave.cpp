@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: MIT
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEScriptState.h"
+#include "CEScript/ScriptSave.h"
+#include "CEWorld/CEWorldLog.h"
+
+using namespace CEScript;
+
+namespace
+{
+	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
+	constexpr uint32 SubsystemVersion = 1;
+
+	/** Weak instance lists: the live ones, by reference. */
+	template <typename TList>
+	void WriteInstances(FScriptSaveWriter& W, const TList& List)
+	{
+		TArray<TSharedPtr<FScriptInstance>> Live;
+		for (const TWeakPtr<FScriptInstance>& I : List) if (const TSharedPtr<FScriptInstance> P = I.Pin()) Live.Add(P);
+		int32 Num = Live.Num();
+		W.Ar() << Num;
+		for (const TSharedPtr<FScriptInstance>& I : Live) W.WriteInstance(I);
+	}
+	TArray<TWeakPtr<FScriptInstance>> ReadInstances(FScriptSaveReader& R)
+	{
+		int32 Num = 0;
+		R.Ar() << Num;
+		TArray<TWeakPtr<FScriptInstance>> Out;
+		for (int32 i = 0; i < Num && !R.Ar().IsError(); ++i) if (const TSharedPtr<FScriptInstance> I = R.ReadInstance()) Out.Add(I);
+		return Out;
+	}
+}
+
+TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
+{
+	if (!VM || !State) return {};
+	FScriptSaveWriter W(*VM);
+	FArchive& Ar = W.Ar();
+	uint32 Version = SubsystemVersion;
+	Ar << Version << Clock << NextHostId << bGameQuestsStarted;
+
+	// The form objects (and through them their scripts).
+	int32 NumObjects = Objects.Num();
+	Ar << NumObjects;
+	for (TPair<FFormKey, TSharedPtr<FScriptGameObject>>& O : Objects)
+	{
+		Ar << O.Key;
+		W.WriteObject(O.Value);
+	}
+	Ar << Bound << Blocked << EnableOverrides;
+	int32 NumVariables = AnimationVariables.Num();
+	Ar << NumVariables;
+	for (TPair<TPair<FFormKey, FName>, FScriptValue>& V : AnimationVariables)
+	{
+		FString Name = V.Key.Value.ToString();
+		Ar << V.Key.Key << Name;
+		W.WriteValue(V.Value);
+	}
+	int32 NumLayers = InputLayers.Num();
+	Ar << NumLayers;
+	for (FInputLayer& L : InputLayers)
+	{
+		W.WriteObject(L.Object);
+		W.WriteInstance(L.Instance.Pin());
+		Ar << L.Disabled;
+	}
+	int32 NumMenus = MenuListeners.Num();
+	Ar << NumMenus;
+	for (TPair<FString, TArray<TWeakPtr<FScriptInstance>>>& M : MenuListeners)
+	{
+		Ar << M.Key;
+		WriteInstances(W, M.Value);
+	}
+	int32 NumAnimation = AnimationListeners.Num();
+	Ar << NumAnimation;
+	for (TPair<TPair<FFormKey, FString>, TArray<TWeakPtr<FScriptInstance>>>& A : AnimationListeners)
+	{
+		Ar << A.Key.Key << A.Key.Value;
+		WriteInstances(W, A.Value);
+	}
+
+	// What scripts changed about the game.
+	FCEScriptState& S = *State;
+	int32 NumAliases = S.AliasObjects.Num();
+	Ar << NumAliases;
+	for (TPair<TPair<FFormKey, int32>, TSharedPtr<FScriptGameObject>>& A : S.AliasObjects)
+	{
+		Ar << A.Key.Key << A.Key.Value;
+		W.WriteObject(A.Value);
+	}
+	Ar << S.AliasOfHost << S.BoundForms << S.Globals << S.ListAdded << S.Values << S.BaseValues << S.KeywordsAdded << S.KeywordsRemoved
+		<< S.Inventories << S.FactionRanks << S.Perks << S.Spells << S.Links << S.LockLevels << S.Locked << S.Dead << S.Destroyed << S.Deleted
+		<< S.Essential << S.Protected << S.Teammates << S.MapMarkers << S.Moved << S.Created << S.CreatedAt << S.NextCreated << S.NextSoundId
+		<< S.GameSettings << S.Journal << S.QuestLog;
+	int32 NumFilters = S.InventoryFilters.Num();
+	Ar << NumFilters;
+	for (TPair<TPair<uint64, FName>, TArray<FFormKey>>& F : S.InventoryFilters)
+	{
+		FString Class = F.Key.Value.ToString();
+		Ar << F.Key.Key << Class << F.Value;
+	}
+	int32 NumHits = 0;
+	for (const FCEScriptState::FHitListener& H : S.HitListeners) NumHits += H.Listener.IsValid() ? 1 : 0;
+	Ar << NumHits;
+	for (FCEScriptState::FHitListener& H : S.HitListeners)
+	{
+		if (!H.Listener.IsValid()) continue;
+		Ar << H.Target << H.Aggressor;
+		W.WriteInstance(H.Listener.Pin());
+	}
+	int32 NumExternal = 0;
+	for (const FCEScriptState::FExternalListener& E : S.ExternalListeners) NumExternal += E.Listener.IsValid() ? 1 : 0;
+	Ar << NumExternal;
+	for (FCEScriptState::FExternalListener& E : S.ExternalListeners)
+	{
+		if (!E.Listener.IsValid()) continue;
+		FString Callback = E.Callback.ToString();
+		Ar << E.Event << Callback;
+		W.WriteInstance(E.Listener.Pin());
+	}
+	int32 NumDetached = S.Detached.Num();
+	Ar << NumDetached;
+	for (TSharedPtr<FScriptGameObject>& D : S.Detached) W.WriteObject(D);
+	if (S.Quests) S.Quests->Serialize(Ar);
+
+	W.WriteVM();
+	TArray<uint8> Out = W.Finish();
+	if (OutSummary)
+	{
+		int32 NumQuests = 0;
+		if (S.Quests) S.Quests->ForEachQuest([&NumQuests](const FFormKey&) { ++NumQuests; });
+		*OutSummary = FString::Printf(TEXT("%d script objects, %d running stacks (%d host callbacks dropped), %d quests with state, %.1f KB"),
+			W.NumObjects(), W.NumStacks(), W.NumStacksDropped(), NumQuests, Out.Num() / 1024.0);
+	}
+	return Out;
+}
+
+bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError)
+{
+	if (!EnsureVM() || !State)
+	{
+		OutError = TEXT("scripts aren't running (no game data, or ce.Scripts 0)");
+		return false;
+	}
+	// A fresh VM: nothing from before the load runs on.
+	VM.Reset();
+	State.Reset();
+	Objects.Reset();
+	ObjectForms.Reset();
+	Bound.Reset();
+	InputLayers.Reset();
+	MenuListeners.Reset();
+	AnimationListeners.Reset();
+	AnimationWaits.Reset();
+	AnimationVariables.Reset();
+	HeldEvents.Reset();
+	if (!EnsureVM())
+	{
+		OutError = TEXT("scripts couldn't restart");
+		return false;
+	}
+
+	FScriptSaveReader R(*VM, Bytes);
+	if (!R.IsValid())
+	{
+		OutError = R.GetError();
+		return false;
+	}
+	FArchive& Ar = R.Ar();
+	uint32 Version = 0;
+	Ar << Version;
+	if (Version != SubsystemVersion)
+	{
+		OutError = FString::Printf(TEXT("the save's scripts are version %u, this game reads %u"), Version, SubsystemVersion);
+		return false;
+	}
+	Ar << Clock << NextHostId << bGameQuestsStarted;
+	int32 NumObjects = 0;
+	Ar << NumObjects;
+	for (int32 i = 0; i < NumObjects && !Ar.IsError(); ++i)
+	{
+		FFormKey Form;
+		Ar << Form;
+		if (const TSharedPtr<FScriptGameObject> Object = R.ReadObject())
+		{
+			Objects.Add(Form, Object);
+			ObjectForms.Add(Object->HostId, Form);
+		}
+	}
+	Ar << Bound << Blocked << EnableOverrides;
+	int32 NumVariables = 0;
+	Ar << NumVariables;
+	for (int32 i = 0; i < NumVariables && !Ar.IsError(); ++i)
+	{
+		FFormKey Form;
+		FString Name;
+		Ar << Form << Name;
+		AnimationVariables.Add({ Form, FName(*Name) }, R.ReadValue());
+	}
+	int32 NumLayers = 0;
+	Ar << NumLayers;
+	for (int32 i = 0; i < NumLayers && !Ar.IsError(); ++i)
+	{
+		FInputLayer L;
+		L.Object = R.ReadObject();
+		L.Instance = R.ReadInstance();
+		Ar << L.Disabled;
+		if (L.Object && L.Instance.IsValid()) InputLayers.Add(MoveTemp(L));
+	}
+	int32 NumMenus = 0;
+	Ar << NumMenus;
+	for (int32 i = 0; i < NumMenus && !Ar.IsError(); ++i)
+	{
+		FString Menu;
+		Ar << Menu;
+		MenuListeners.Add(Menu, ReadInstances(R));
+	}
+	int32 NumAnimation = 0;
+	Ar << NumAnimation;
+	for (int32 i = 0; i < NumAnimation && !Ar.IsError(); ++i)
+	{
+		FFormKey Form;
+		FString Event;
+		Ar << Form << Event;
+		AnimationListeners.Add({ Form, Event }, ReadInstances(R));
+	}
+
+	FCEScriptState& S = *State;
+	int32 NumAliases = 0;
+	Ar << NumAliases;
+	for (int32 i = 0; i < NumAliases && !Ar.IsError(); ++i)
+	{
+		FFormKey Quest;
+		int32 Alias = 0;
+		Ar << Quest << Alias;
+		if (const TSharedPtr<FScriptGameObject> Object = R.ReadObject()) S.AliasObjects.Add({ Quest, Alias }, Object);
+	}
+	Ar << S.AliasOfHost << S.BoundForms << S.Globals << S.ListAdded << S.Values << S.BaseValues << S.KeywordsAdded << S.KeywordsRemoved
+		<< S.Inventories << S.FactionRanks << S.Perks << S.Spells << S.Links << S.LockLevels << S.Locked << S.Dead << S.Destroyed << S.Deleted
+		<< S.Essential << S.Protected << S.Teammates << S.MapMarkers << S.Moved << S.Created << S.CreatedAt << S.NextCreated << S.NextSoundId
+		<< S.GameSettings << S.Journal << S.QuestLog;
+	int32 NumFilters = 0;
+	Ar << NumFilters;
+	for (int32 i = 0; i < NumFilters && !Ar.IsError(); ++i)
+	{
+		uint64 Host = 0;
+		FString Class;
+		TArray<FFormKey> Forms;
+		Ar << Host << Class << Forms;
+		S.InventoryFilters.Add({ Host, FName(*Class) }, MoveTemp(Forms));
+	}
+	int32 NumHits = 0;
+	Ar << NumHits;
+	for (int32 i = 0; i < NumHits && !Ar.IsError(); ++i)
+	{
+		FCEScriptState::FHitListener H;
+		Ar << H.Target << H.Aggressor;
+		H.Listener = R.ReadInstance();
+		if (H.Listener.IsValid()) S.HitListeners.Add(MoveTemp(H));
+	}
+	int32 NumExternal = 0;
+	Ar << NumExternal;
+	for (int32 i = 0; i < NumExternal && !Ar.IsError(); ++i)
+	{
+		FCEScriptState::FExternalListener E;
+		FString Callback;
+		Ar << E.Event << Callback;
+		E.Callback = FName(*Callback);
+		E.Listener = R.ReadInstance();
+		if (E.Listener.IsValid()) S.ExternalListeners.Add(MoveTemp(E));
+	}
+	int32 NumDetached = 0;
+	Ar << NumDetached;
+	for (int32 i = 0; i < NumDetached && !Ar.IsError(); ++i) if (const TSharedPtr<FScriptGameObject> D = R.ReadObject()) S.Detached.Add(D);
+	if (S.Quests) S.Quests->Serialize(Ar);
+
+	R.ReadVM();
+	if (!R.Finish())
+	{
+		OutError = R.GetError();
+		return false;
+	}
+	// The VM's clock is the subsystem's (it ticks the VM with it).
+	Clock = FMath::Max(Clock, VM->GetTime());
+	UpdateInputLayers();
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: loaded %d script objects, %d stacks, %d quests; game hours %.2f"), R.GetObjects().Num(), VM->NumStacks(),
+		S.Quests ? [&S] { int32 N = 0; S.Quests->ForEachQuest([&N](const FFormKey&) { ++N; }); return N; }() : 0, VM->GetGameHours());
+	return true;
+}

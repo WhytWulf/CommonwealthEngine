@@ -8,6 +8,7 @@
 
 #include "CESim/SimClient.h"
 #include "CEWorld/CECellActor.h"
+#include "CESaveGame.h"
 #include "CEWorld/CEExteriorActor.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/RecordData.h"
@@ -259,7 +260,23 @@ void ACEGameMode::StartPlay()
 	Super::StartPlay();
 
 	FString CellName;
-	if (FParse::Value(FCommandLine::Get(), TEXT("CECell="), CellName) || FParse::Value(FCommandLine::Get(), TEXT("CEWorldSpace="), CellName))
+	// -CELoad=<slot> (tests, shortcuts): straight into a save, as Continue does.
+	static bool bCommandLineLoadDone = false;
+	FString CommandLineLoad;
+	if (!bCommandLineLoadDone && FParse::Value(FCommandLine::Get(), TEXT("CELoad="), CommandLineLoad))
+	{
+		bCommandLineLoadDone = true;
+		GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->BeginLoadGameData();
+		PendingLoadSlot = CommandLineLoad;
+	}
+	else if (GetWorld()->URL.HasOption(TEXT("CELoad")))
+	{
+		// Loading a save: the data loads behind the loading screen, then the save (TickPendingLoads).
+		GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->BeginLoadGameData();
+		PendingLoadSlot = GetWorld()->URL.GetOption(TEXT("CELoad="), TEXT(""));
+		PendingLoadSlot.ReplaceCharInline(TEXT('+'), TEXT(' ')); // (slot names are letters, digits, spaces, - and _)
+	}
+	else if (FParse::Value(FCommandLine::Get(), TEXT("CECell="), CellName) || FParse::Value(FCommandLine::Get(), TEXT("CEWorldSpace="), CellName))
 	{
 		// The game data loads in the background; the start cell when it's in (TickPendingLoads), with the loading screen up.
 		GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->BeginLoadGameData();
@@ -288,6 +305,19 @@ void ACEGameMode::NewGame(const FString& CellName)
 void ACEGameMode::TickPendingLoads()
 {
 	UCEWorldSubsystem* Subsystem = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	if (!PendingLoadSlot.IsEmpty() && Subsystem->IsGameDataReady())
+	{
+		const FString Slot = MoveTemp(PendingLoadSlot);
+		PendingLoadSlot.Reset();
+		BeginLoadedGame(Slot);
+	}
+	if (!LoadedPlayers.IsEmpty() || !LoadedHostName.IsEmpty()) TickLoadedPlayers();
+	if (bAutosavePending && !PendingArrival && !PendingTravel && !StartCenter)
+	{
+		static TAutoConsoleVariable<int32> CVarAutosave(TEXT("ce.Save.Autosave"), 1, TEXT("Autosave after going through a load door (the slot \"Autosave\")."));
+		bAutosavePending = false;
+		if (CVarAutosave.GetValueOnGameThread()) SaveGame(TEXT("Autosave"), true);
+	}
 	if (!PendingStartCell.IsEmpty() && Subsystem->IsGameDataReady())
 	{
 		const FString Cell = MoveTemp(PendingStartCell);
@@ -327,6 +357,10 @@ void ACEGameMode::TickPendingLoads()
 		if (!TravelThroughDoor(Travel.Door, Travel.Arrival, Error))
 		{
 			UE_LOG(LogCommonwealth, Warning, TEXT("Load door: %s"), *Error);
+		}
+		else
+		{
+			bAutosavePending = true;
 		}
 		Subsystem->SetBusy(FString());
 		if (const APlayerController* First = GetWorld()->GetFirstPlayerController(); First && !ShotPath.IsEmpty())
@@ -1049,6 +1083,9 @@ void ACEGameMode::TickActors()
 		Character->FinishSpawning(FTransform(Facing, Place.GetLocation()));
 		Character->PlaceFeetAt(Place.GetLocation());
 		PlacedCharacters.Add(Actor.Reference, Character);
+		// A loaded save: where it was, what it carried, how hurt.
+		FCESavedCharacter Saved;
+		if (LoadedNpcs.RemoveAndCopyValue(Actor.Reference, Saved)) Character->RestoreFrom(Saved);
 		UE_LOG(LogCommonwealth, Verbose, TEXT("Actor %s (base %s) at game (%.0f %.0f %.0f)"), *Actor.Reference.ToString(), *Actor.Base.ToString(),
 			Actor.Placement.Position.X, Actor.Placement.Position.Y, Actor.Placement.Position.Z);
 		++Spawned;

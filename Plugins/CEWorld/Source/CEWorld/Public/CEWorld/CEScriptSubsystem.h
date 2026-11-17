@@ -280,6 +280,13 @@ public:
 	/** Natives called this session without an implementation, with call counts, most first. */
 	FString DescribeMissingNatives() const;
 
+	/**
+	 * Saving (CEScriptSave.cpp): everything scripts changed (quests, globals, values, enabled references, containers...)
+	 * and the scripts themselves (variables, states, waiting stacks, timers, registrations). Empty if scripts aren't up.
+	 */
+	TArray<uint8> SaveState(FString* OutSummary = nullptr);
+	/** Replaces the scripts' state with a saved one; before any cell loads (the start-game quests don't run again). */
+	bool LoadState(const TArray<uint8>& Bytes, FString& OutError);
 	/** The player's reference (PlayerRef). */
 	static FFormKey PlayerReference();
 	/** For tests and the console: runs scripts until idle. */

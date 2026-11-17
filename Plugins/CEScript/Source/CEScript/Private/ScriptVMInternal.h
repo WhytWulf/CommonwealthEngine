@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "CEScript/ScriptVM.h"
+
+/** The VM's stacks, shared by the interpreter (ScriptVM.cpp) and saving (ScriptVMSave.cpp). */
+namespace CEScript
+{
+	struct FScriptVM::FFrame
+	{
+		const FScriptFunction* F = nullptr;
+		TSharedPtr<FScriptInstance> Self;
+		TArray<FScriptValue> Locals;
+		int32 PC = 0;
+		/** While this frame calls another: where the result goes. */
+		const FScriptFunction::FOperand* Dest = nullptr;
+	};
+
+	struct FScriptVM::FStack
+	{
+		enum class EStatus : uint8 { Ready, Waiting, Pending, Done };
+		uint64 Id = 0;
+		TArray<FFrame> Frames;
+		EStatus Status = EStatus::Ready;
+		double WakeAt = 0.0;
+		bool bWakeOnGameTime = false;
+		/** For a pending native: where its result goes when resumed. */
+		const FScriptFunction::FOperand* PendingDest = nullptr;
+		TFunction<void(const FScriptValue&)> OnDone;
+	};
+}

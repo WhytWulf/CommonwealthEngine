@@ -101,6 +101,9 @@ public:
 	void SetTimeScale(float Scale);
 	/** Server: changes the weather (editor ID or "Plugin.esm:ID"), fading over the transition time unless bInstant. */
 	bool ForceWeather(const FString& Name, bool bInstant, FString& OutMessage);
+	/** Saved games: the clock and weather as they are, and putting them back (server). */
+	void SaveSky(float& OutHour, float& OutTimeScale, FFormKey& OutWeather) const;
+	void RestoreSky(float Hour, float TimeScale, const FFormKey& Weather);
 	/** "10:32, weather CommonwealthClear (fading in 40%), timescale 20". */
 	FString DescribeSky() const;
 

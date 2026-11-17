@@ -5,6 +5,7 @@
 
 #include "CEScript/PexFile.h"
 #include "CEScript/ScriptVM.h"
+#include "CEScript/ScriptSave.h"
 #include "PexTestWriter.h"
 
 #include "HAL/FileManager.h"
@@ -267,6 +268,119 @@ bool FCEScriptLatentTest::RunTest(const FString&)
 	TestEqual(TEXT("listener got the event with its 3 arguments"), Listener->Variables[Step].AsInt(), 30);
 	TestEqual(TEXT("the sender didn't"), I->Variables[Step].AsInt(), 107);
 	TestFalse(TEXT("no errors"), T.HasError());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScriptSaveTest, "CommonwealthEngine.Script.VM.SaveAndLoad", ScriptTests::Flags)
+bool FCEScriptSaveTest::RunTest(const FString&)
+{
+	// Scriptname Sleeper extends ScriptObject: Int Step; Int[] Bag; Int[] Same.
+	// Function Go(): Step = 1; Utility.Wait(2.0); Step = Step + 1.  Event OnTimer(int id): Step = 100 + id.
+	// Event ::remote_Sleeper_Ping(Sleeper sender, Var[] args): Step = args.Length * 10.
+	auto Build = [](FTestVM& T)
+	{
+		AddScriptObject(T);
+		T.VM.RegisterCoreNatives();
+		FPexBuilder B;
+		FPexObject& O = B.Object(TEXT("Sleeper"), TEXT("ScriptObject"), TEXT("Idle"));
+		B.Variable(O, TEXT("Step"), TEXT("Int"));
+		B.Variable(O, TEXT("Bag"), TEXT("Int[]"));
+		B.Variable(O, TEXT("Same"), TEXT("Int[]"));
+		B.State(O, TEXT("Idle"));
+		B.State(O, TEXT("Busy"));
+		FPexState& S = B.State(O, TEXT(""));
+		FPexFunction& Go = B.Function(S, TEXT("Go"));
+		B.Local(Go, TEXT("t"), TEXT("Int"));
+		B.Op(Go, EOp::Assign, { B.Id(TEXT("Step")), B.I(1) });
+		B.Op(Go, EOp::CallStatic, { B.Id(TEXT("Utility")), B.Id(TEXT("Wait")), B.Id(TEXT("::nonevar")) }, { B.F(2.f) });
+		B.Op(Go, EOp::IAdd, { B.Id(TEXT("t")), B.Id(TEXT("Step")), B.I(1) });
+		B.Op(Go, EOp::Assign, { B.Id(TEXT("Step")), B.Id(TEXT("t")) });
+		FPexFunction& OnTimer = B.Function(S, TEXT("OnTimer"));
+		B.Param(OnTimer, TEXT("aiTimerID"), TEXT("Int"));
+		B.Op(OnTimer, EOp::IAdd, { B.Id(TEXT("Step")), B.I(100), B.Id(TEXT("aiTimerID")) });
+		FPexFunction& Ping = B.Function(S, TEXT("::remote_Sleeper_Ping"));
+		B.Param(Ping, TEXT("akSender"), TEXT("Sleeper")); B.Param(Ping, TEXT("akArgs"), TEXT("Var[]"));
+		B.Local(Ping, TEXT("n"), TEXT("Int"));
+		B.Op(Ping, EOp::ArrayLength, { B.Id(TEXT("n")), B.Id(TEXT("akArgs")) });
+		B.Op(Ping, EOp::IMul, { B.Id(TEXT("Step")), B.Id(TEXT("n")), B.I(10) });
+		T.Add(B);
+	};
+
+	TArray<uint8> Saved;
+	{
+		FTestVM T;
+		Build(T);
+		TSharedRef<FScriptGameObject> A = MakeShared<FScriptGameObject>();
+		A->HostId = 11; A->NativeClass = TEXT("ScriptObject");
+		TSharedRef<FScriptGameObject> L = MakeShared<FScriptGameObject>();
+		L->HostId = 12; L->NativeClass = TEXT("ScriptObject");
+		TSharedPtr<FScriptInstance> I = T.VM.Attach(A, TEXT("Sleeper"));
+		TSharedPtr<FScriptInstance> Listener = T.VM.Attach(L, TEXT("Sleeper"));
+		T.VM.RunUntilIdle();
+		I->State = TEXT("Busy");
+		TSharedPtr<CEScript::FScriptArray> Bag = MakeShared<CEScript::FScriptArray>();
+		Bag->ElementType = TEXT("Int");
+		Bag->Items = { FScriptValue::MakeInt(4), FScriptValue::MakeInt(5) };
+		I->Variables[I->Class->VariableIndex.FindChecked(TEXT("Bag"))] = FScriptValue::MakeArray(Bag);
+		I->Variables[I->Class->VariableIndex.FindChecked(TEXT("Same"))] = FScriptValue::MakeArray(Bag);
+		T.VM.Tick(10.0);
+		T.VM.Call(I, TEXT("Go"));
+		T.VM.Call(Listener, TEXT("StartTimer"), { FScriptValue::MakeFloat(5.f), FScriptValue::MakeInt(7) });
+		T.VM.Call(Listener, TEXT("RegisterForCustomEvent"), { FScriptValue::MakeObject(I), FScriptValue::MakeString(TEXT("Ping")) });
+		T.VM.Tick(10.0);
+		TestEqual(TEXT("waiting in Go"), I->Variables[I->Class->VariableIndex.FindChecked(TEXT("Step"))].AsInt(), 1);
+
+		FScriptSaveWriter W(T.VM);
+		W.AddObject(A);
+		W.WriteVM();
+		W.WriteObject(L);
+		Saved = W.Finish();
+		TestEqual(TEXT("both objects saved (the listener through the registration)"), W.NumObjects(), 2);
+		TestEqual(TEXT("one stack saved"), W.NumStacks(), 1);
+	}
+
+	FTestVM T;
+	Build(T);
+	FScriptSaveReader R(T.VM, Saved);
+	TestTrue(TEXT("table read"), R.IsValid());
+	R.ReadVM();
+	const TSharedPtr<FScriptGameObject> L = R.ReadObject();
+	TestTrue(TEXT("variables read"), R.Finish());
+	if (!TestEqual(TEXT("two objects"), R.GetObjects().Num(), 2) || !L) return false;
+	const TSharedPtr<FScriptGameObject> A = R.GetObjects()[0];
+	TestEqual(TEXT("host ids kept"), A->HostId, uint64(11));
+	TestEqual(TEXT("the listener read back by reference"), L->HostId, uint64(12));
+	const TSharedPtr<FScriptInstance> I = A->Scripts[0];
+	const TSharedPtr<FScriptInstance> Listener = L->Scripts[0];
+	const int32 Step = I->Class->VariableIndex.FindChecked(TEXT("Step"));
+	TestEqual(TEXT("state kept"), I->State, FName(TEXT("Busy")));
+	TestEqual(TEXT("variable kept"), I->Variables[Step].AsInt(), 1);
+	const FScriptValue& Bag = I->Variables[I->Class->VariableIndex.FindChecked(TEXT("Bag"))];
+	const FScriptValue& Same = I->Variables[I->Class->VariableIndex.FindChecked(TEXT("Same"))];
+	TestTrue(TEXT("array kept"), Bag.Array.IsValid() && Bag.Array->Items.Num() == 2 && Bag.Array->Items[1].AsInt() == 5);
+	TestTrue(TEXT("one array, still shared"), Bag.Array.IsValid() && Bag.Array == Same.Array);
+	TestEqual(TEXT("no OnInit ran on load"), T.VM.NumStacks(), 1);
+
+	T.VM.Tick(11.0);
+	TestEqual(TEXT("still waiting after a second"), I->Variables[Step].AsInt(), 1);
+	T.VM.Tick(12.5);
+	TestEqual(TEXT("Go carried on after the wait, with its local"), I->Variables[Step].AsInt(), 2);
+	T.VM.Tick(15.5);
+	T.VM.Tick(15.5);
+	TestEqual(TEXT("the listener's timer fired"), Listener->Variables[Step].AsInt(), 107);
+	TSharedPtr<CEScript::FScriptArray> Args = MakeShared<CEScript::FScriptArray>();
+	Args->Items = { FScriptValue::MakeInt(1), FScriptValue::MakeInt(2) };
+	T.VM.Call(I, TEXT("SendCustomEvent"), { FScriptValue::MakeString(TEXT("Ping")), FScriptValue::MakeArray(Args) });
+	T.VM.RunUntilIdle();
+	TestEqual(TEXT("the custom event registration survived"), Listener->Variables[Step].AsInt(), 20);
+	TestFalse(TEXT("no errors"), T.HasError());
+
+	FTestVM Bad;
+	Build(Bad);
+	TArray<uint8> Cut(Saved.GetData(), Saved.Num() / 2);
+	FScriptSaveReader BadReader(Bad.VM, Cut);
+	if (BadReader.IsValid()) { BadReader.ReadVM(); BadReader.ReadObject(); }
+	TestFalse(TEXT("a cut-short save is refused"), BadReader.IsValid() && BadReader.Finish());
 	return true;
 }
 
