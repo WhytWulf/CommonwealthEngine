@@ -9,6 +9,7 @@
 #include "CEFrontEnd.h"
 #include "CEHud.h"
 #include "CEJournal.h"
+#include "CETerminal.h"
 #include "CEPlayerController.generated.h"
 
 
@@ -47,6 +48,11 @@ public:
 	void ClientMessageBox(int32 Id, const FString& Title, const FString& Text, const TArray<FString>& Buttons);
 	UFUNCTION(Server, Reliable)
 	void ServerMessageBoxChosen(int32 Id, int32 Button);
+	/** Server -> client: a terminal page (CETerminal.h); the player's picks and backing out go back with ServerTerminalChoose. */
+	UFUNCTION(Client, Reliable)
+	void ClientTerminalPage(const FCETerminalPage& Page);
+	UFUNCTION(Server, Reliable)
+	void ServerTerminalChoose(const FCEFormRef& Reference, const FCEFormRef& Root, const FCEFormRef& Terminal, int32 ItemId);
 	/** Server -> client: a game menu a script opened ("LooksMenu"); its closing goes back with ServerMenuClosed. */
 	UFUNCTION(Client, Reliable)
 	void ClientOpenMenu(const FString& Menu);
@@ -65,6 +71,11 @@ public:
 	/** Clicks the open Pip-Boy at a fraction of the screen (0-1), as the mouse would. */
 	UFUNCTION(Exec)
 	void pipclick(float X, float Y);
+	/** Picks the open terminal's Nth visible line (0 first); termback backs out (Tab). */
+	UFUNCTION(Exec)
+	void termpick(int32 Row);
+	UFUNCTION(Exec)
+	void termback();
 	/** The quests this player has been told about (the Pip-Boy's QUESTS). */
 	const FCEJournal& GetJournal() const { return Journal; }
 

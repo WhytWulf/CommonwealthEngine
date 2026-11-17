@@ -2110,6 +2110,47 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 	}
 	if (Index == INDEX_NONE)
 	{
+		// A terminal: looked at, or the one whose screen (a little above its origin) passes nearest the line of sight.
+		const uint32 TERM = CEData::MakeTag("TERM");
+		int32 Best = INDEX_NONE;
+		double BestMiss = 45.0;
+		if (bHit)
+		{
+			const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
+			const int32 Instance = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent()) ? Hit.Item : 0;
+			const int32 HitItem = Items && Items->IsValidIndex(Instance) ? (*Items)[Instance] : INDEX_NONE;
+			if (PlacedItems.IsValidIndex(HitItem) && PlacedItems[HitItem].BaseType == TERM)
+			{
+				Best = HitItem;
+				BestMiss = 0.0;
+			}
+		}
+		for (int32 i = 0; i < PlacedItems.Num() && BestMiss > 0.0; ++i)
+		{
+			const FCellRenderList::FItem& Item = PlacedItems[i];
+			if (Item.BaseType != TERM || Item.bHasLocal) continue;
+			const FVector Screen = CEWorld::ToUnrealPosition(Item.Placement.Position) + FVector(0.0, 0.0, 30.0);
+			const double Along = (Screen - Start) | Direction;
+			if (Along < 0.0 || Along > Limit + 45.0) continue;
+			const double Miss = FVector::Dist(Start + Direction * Along, Screen);
+			if (Miss < BestMiss)
+			{
+				BestMiss = Miss;
+				Best = i;
+			}
+		}
+		if (Best != INDEX_NONE && !(Scripts && Scripts->IsDisabled(PlacedItems[Best].Reference)))
+		{
+			const FCellRenderList::FItem& Item = PlacedItems[Best];
+			Result.Reference = Item.Reference;
+			if (!(Scripts && Scripts->IsActivationBlocked(Item.Reference))) Result.TerminalBase = Item.Base;
+			Result.Description = FString::Printf(TEXT("terminal %s (base %s)%s"), *Item.Reference.ToString(), *Item.Base.ToString(),
+				Result.TerminalBase.IsNull() ? TEXT(", activation blocked by script") : TEXT(""));
+			return Result;
+		}
+	}
+	if (Index == INDEX_NONE)
+	{
 		// Furniture: the user sits on it (and its scripts hear about it). Chairs are thin and often barely collide, so
 		// the piece whose seat (a little above its origin) passes nearest the line of sight, within reach, counts.
 		int32 Best = INDEX_NONE;

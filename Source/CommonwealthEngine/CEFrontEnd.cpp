@@ -180,6 +180,7 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 		ScriptMenu.Reset();
 		Owner->ServerMenuClosed(Menu);
 	}
+	if (Was == EScreen::Terminal && NewScreen != EScreen::Terminal) TerminalPages.Reset();
 	if (NewScreen == EScreen::None || !View)
 	{
 		Screen = EScreen::None;
@@ -194,12 +195,13 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	case EScreen::Multiplayer: Widget = BuildMultiplayer(); break;
 	case EScreen::Settings: Widget = BuildSettings(); break;
 	case EScreen::PipBoy: Widget = BuildPipBoy(); break;
+	case EScreen::Terminal: Widget = BuildTerminal(); break;
 	default: break;
 	}
 	Viewport = View;
 	View->AddViewportWidgetContent(Widget.ToSharedRef(), 20);
 	SetInputForMenu(true);
-	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy") };
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal") };
 	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), Names[uint8(NewScreen)]);
 }
 

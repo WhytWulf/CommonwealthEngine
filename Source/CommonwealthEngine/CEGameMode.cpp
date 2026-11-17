@@ -674,6 +674,10 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 			}
 		}
 	}
+	if (!Result.TerminalBase.IsNull())
+	{
+		OpenTerminal(Cast<ACEPlayerController>(Who), Result.Reference, Result.TerminalBase);
+	}
 	if (!Result.FurnitureBase.IsNull())
 	{
 		if (ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr) User->UseFurniture(Result.FurnitureBase, Result.FurnitureTransform, Result.Reference);

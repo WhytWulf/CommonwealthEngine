@@ -42,6 +42,8 @@ public:
 	 * tables (read on first use; -CELanguage=, default en). Empty if there's none.
 	 */
 	FString GetText(const struct FRecordData& Record, uint32 Tag) const;
+	/** The same for one field (by index in Record.Fields: records with many texts, like terminals). */
+	FString GetFieldText(const struct FRecordData& Record, int32 Field) const;
 	/** A race's face sculpt regions for a sex (its regions file, read on first use); null if it has none. */
 	TSharedPtr<const TArray<struct FFaceRegion>> GetFaceRegions(const FString& RaceEditorId, bool bFemale) const;
 	/**

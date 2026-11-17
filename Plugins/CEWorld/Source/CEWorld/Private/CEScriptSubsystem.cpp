@@ -5,6 +5,7 @@
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEData/Conditions.h"
 #include "CEData/DataVfs.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/RecordData.h"
@@ -326,6 +327,29 @@ void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& 
 		}
 		--ActivationDepth;
 	}
+}
+
+bool UCEScriptSubsystem::TerminalConditionsHold(TConstArrayView<FCondition> Conditions, const FFormKey& Reference)
+{
+	return Conditions.IsEmpty() || !EnsureVM() || ScriptConditions(Conditions, Reference, FFormKey(), true);
+}
+
+void UCEScriptSubsystem::OnTerminalItem(const FFormKey& Terminal, int32 ItemId, const FFormKey& Reference)
+{
+	if (!EnsureVM()) return;
+	FRecordData R;
+	FScriptData Scripts;
+	if (!ReadRecord(Terminal, R) || !CEData::DecodeScripts(R, Scripts)) return;
+	BindForm(Terminal);
+	const FScriptValue Ref = FScriptValue::MakeObject(VM->InstanceAs(GetObject(Reference), TEXT("ObjectReference")));
+	for (const FScriptFragment& F : Scripts.Fragments)
+	{
+		if (F.Index != ItemId) continue;
+		const FString Script = F.ScriptName.IsEmpty() ? Scripts.FragmentScript.ScriptName : F.ScriptName;
+		UE_LOG(LogCEWorld, Log, TEXT("Terminal %s item %d: %s.%s"), *Terminal.ToString(), ItemId, *Script, *F.Function);
+		if (const TSharedPtr<FScriptInstance> I = VM->InstanceAs(GetObject(Terminal), FName(*Script))) VM->Call(I, FName(*F.Function), { Ref });
+	}
+	VM->SendEvent(GetObject(Terminal), TEXT("OnMenuItemRun"), { FScriptValue::MakeInt(ItemId), Ref });
 }
 
 void UCEScriptSubsystem::OnTriggerEnter(const FFormKey& Trigger, const FFormKey& Actor)

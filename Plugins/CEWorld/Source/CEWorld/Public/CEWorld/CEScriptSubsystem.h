@@ -116,6 +116,10 @@ public:
 	TMulticastDelegate<void(const FFormKey& Reference, bool bEnabled)> OnEnableChanged;
 	/** Activated by someone (the player's reference): sends OnActivate(akActionRef). */
 	void OnActivated(const FFormKey& Reference, const FFormKey& ActivatedBy);
+	/** A terminal menu line's or page's conditions, run on the terminal's reference (functions not known here hold). */
+	bool TerminalConditionsHold(TConstArrayView<struct FCondition> Conditions, const FFormKey& Reference);
+	/** A terminal menu item was picked: its fragment (Fragment_Terminal_NN(akTerminalRef)), then OnMenuItemRun. */
+	void OnTerminalItem(const FFormKey& Terminal, int32 ItemId, const FFormKey& Reference);
 
 	/** A character walked into / out of a trigger volume: sends OnTriggerEnter / OnTriggerLeave(akActionRef). */
 	void OnTriggerEnter(const FFormKey& Trigger, const FFormKey& Actor);

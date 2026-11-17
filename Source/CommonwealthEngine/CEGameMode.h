@@ -45,6 +45,10 @@ public:
 
 	/** A player answered a script's message box (ACEPlayerController::ServerMessageBoxChosen). */
 	void MessageBoxChosen(int32 Id, int32 Button);
+	/** Terminals (CETerminalServer.cpp): a player starts using one; asks for a page or picks a line (ItemId < 0: just the page). */
+	void OpenTerminal(class ACEPlayerController* PC, const FFormKey& Reference, const FFormKey& Terminal);
+	void TerminalRequest(class ACEPlayerController* PC, const FFormKey& Reference, const FFormKey& Root, const FFormKey& Terminal, int32 ItemId);
+	bool BuildTerminalPage(const FFormKey& Reference, const FFormKey& Root, const FFormKey& Terminal, struct FCETerminalPage& Out);
 
 	/** Called by ACEPlayerController::ServerReceiveFrame. */
 	void ReceiveFrame(ACEPlayerController* From, const TArray<uint8>& Frame);

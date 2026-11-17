@@ -88,6 +88,8 @@ public:
 		/** An item lying about (weapon, ammo, food, junk...) to take: its base and how many; null base if none. */
 		FFormKey PickupBase;
 		int32 PickupCount = 0;
+		/** A terminal (TERM base) to use; null if none. */
+		FFormKey TerminalBase;
 	};
 
 	/**

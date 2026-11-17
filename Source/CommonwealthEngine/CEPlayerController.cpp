@@ -1023,6 +1023,29 @@ void ACEPlayerController::ServerMessageBoxChosen_Implementation(int32 Id, int32 
 	if (ACEGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<ACEGameMode>() : nullptr) GameMode->MessageBoxChosen(Id, Button);
 }
 
+void ACEPlayerController::ClientTerminalPage_Implementation(const FCETerminalPage& Page)
+{
+	if (FrontEnd) FrontEnd->ShowTerminalPage(Page);
+}
+
+void ACEPlayerController::ServerTerminalChoose_Implementation(const FCEFormRef& Reference, const FCEFormRef& Root, const FCEFormRef& Terminal, int32 ItemId)
+{
+	if (ACEGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<ACEGameMode>() : nullptr)
+	{
+		GameMode->TerminalRequest(this, Reference.ToKey(), Root.ToKey(), Terminal.ToKey(), ItemId);
+	}
+}
+
+void ACEPlayerController::termpick(int32 Row)
+{
+	if (!FrontEnd || !FrontEnd->TerminalPick(Row)) UE_LOG(LogCommonwealth, Log, TEXT("termpick: no terminal line %d"), Row);
+}
+
+void ACEPlayerController::termback()
+{
+	if (FrontEnd) FrontEnd->TerminalBack();
+}
+
 void ACEPlayerController::msgbox(int32 Index)
 {
 	if (!FrontEnd || !FrontEnd->ChooseMessageBoxButton(Index)) UE_LOG(LogCommonwealth, Log, TEXT("msgbox: no message box open with a button %d"), Index);

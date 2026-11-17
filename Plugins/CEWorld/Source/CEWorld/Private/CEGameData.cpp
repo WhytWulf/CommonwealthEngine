@@ -161,6 +161,23 @@ FString FCEGameData::GetText(const FRecordData& Record, uint32 Tag) const
 	return GetLocalizedString(Record.Plugin, Id);
 }
 
+FString FCEGameData::GetFieldText(const FRecordData& Record, int32 Field) const
+{
+	if (!Record.Fields.IsValidIndex(Field)) return FString();
+	const FRecordData::FField& F = Record.Fields[Field];
+	const uint8* Bytes = Record.Data.GetData() + F.Offset;
+	const FLoadOrder::FEntry* Plugin = LoadOrder.Find(Record.Plugin);
+	if (Plugin && Plugin->Header.IsLocalized() && F.Size == 4)
+	{
+		uint32 Id = 0;
+		FMemory::Memcpy(&Id, Bytes, 4);
+		return GetLocalizedString(Record.Plugin, Id);
+	}
+	int32 Len = 0;
+	while (Len < F.Size && Bytes[Len]) ++Len;
+	return FString::ConstructFromPtrSize(reinterpret_cast<const ANSICHAR*>(Bytes), Len);
+}
+
 FString FCEGameData::GetLocalizedString(FName PluginName, uint32 Id) const
 {
 	if (Id == 0) return FString();

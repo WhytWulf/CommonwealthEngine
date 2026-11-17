@@ -5,6 +5,7 @@
 #include "UObject/StrongObjectPtr.h"
 #include "CEWorld/CECharGen.h"
 #include "CEData/ItemRecords.h"
+#include "CETerminal.h"
 
 class SWidget;
 class SVerticalBox;
@@ -22,7 +23,7 @@ namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; }
 class FCEFrontEnd
 {
 public:
-	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy };
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
 	~FCEFrontEnd();
@@ -52,6 +53,11 @@ public:
 	/** Picks a button of the open message box (false if none is open). */
 	bool ChooseMessageBoxButton(int32 Index);
 	bool IsMessageBoxOpen() const { return MessageBoxId != INDEX_NONE; }
+	/** A terminal page from the server (CETerminal.cpp): opens the terminal screen, or moves through its pages. */
+	void ShowTerminalPage(const FCETerminalPage& InPage);
+	/** Picks the open terminal's Nth visible line (false if there's none); backs out a page (or closes it). */
+	bool TerminalPick(int32 Row);
+	void TerminalBack();
 	/** Opens a game menu for a script ("LooksMenu": character creation); false if there's none. Closing it tells the server. */
 	bool OpenScriptMenu(const FString& Menu);
 
@@ -62,6 +68,11 @@ private:
 	TSharedRef<SWidget> BuildMultiplayer();
 	TSharedRef<SWidget> BuildSettings();
 	TSharedRef<SWidget> BuildMessageBox();
+	TSharedRef<SWidget> BuildTerminal();
+	bool TerminalKey(const FKeyEvent& Event);
+	/** The pages the player went through (the first is where the terminal opened), and the line picked out. */
+	TArray<FCETerminalPage> TerminalPages;
+	int32 TerminalRow = 0;
 	/**
 	 * The Pip-Boy (CEPipBoy.cpp): the game's PipboyMenu movie with its pages (STAT, INV, DATA, MAP, RADIO), driven
 	 * from the player's state; INV lists by category, equips (E), drops (R).
