@@ -245,7 +245,7 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		V.RegisterNative(Leveled, TEXT("Revert"), [this](FNativeCall& C) { State->ListAdded.Remove(FormOf(C.Self)); });
 	}
 
-	// ---------------------------------------------------------------- Message: shown as a notification (no buttons yet: the first is chosen)
+	// ---------------------------------------------------------------- Message: a notification, or a message box the player answers
 	const FName Message(TEXT("Message"));
 	auto ShowMessage = [this, Data](FNativeCall& C)
 	{
@@ -264,6 +264,46 @@ void UCEScriptSubsystem::RegisterFormNatives()
 			Text = Text.Left(At) + FString::SanitizeFloat(C.Args[i].AsFloat(), 0) + Text.Mid(End + 1);
 		}
 		UE_LOG(LogCEWorld, Log, TEXT("Scripts: message %s: %s"), *Me.ToString(), *Text);
+		// A message box (DNAM bit 0): the player picks a button, and the script carries on with its index.
+		uint32 Flags = 0;
+		R.Read(Tag("DNAM"), 0, Flags);
+		if ((Flags & 1) && ShowMessageBox && C.Self && !Text.StartsWith(TEXT("|HUDFramework|")))
+		{
+			FCEMessageBox Box;
+			Box.Text = Text;
+			Box.Title = Data->GetDisplayName(Me);
+			const FLoadOrder::FEntry* Plugin = Data->GetLoadOrder().Find(R.Plugin);
+			const bool bLocalized = Plugin && Plugin->Header.IsLocalized();
+			for (int32 i = 0; i < R.Count(Tag("ITXT")); ++i)
+			{
+				const TConstArrayView<uint8> Field = R.Get(Tag("ITXT"), i);
+				FString Button;
+				if (bLocalized && Field.Num() == 4)
+				{
+					uint32 Id = 0;
+					FMemory::Memcpy(&Id, Field.GetData(), 4);
+					Button = Data->GetLocalizedString(R.Plugin, Id);
+				}
+				else if (Field.Num())
+				{
+					Button = FString(UTF8_TO_TCHAR(reinterpret_cast<const ANSICHAR*>(Field.GetData())));
+				}
+				Box.Buttons.Add(Button.IsEmpty() ? FString::Printf(TEXT("%d"), i + 1) : Button);
+			}
+			if (Box.Buttons.IsEmpty()) Box.Buttons.Add(TEXT("OK"));
+			const uint64 Stack = C.StackId;
+			TWeakObjectPtr<UCEScriptSubsystem> WeakThis(this);
+			if (ShowMessageBox(Box, [WeakThis, Stack, Me](int32 Chosen)
+			{
+				if (!WeakThis.IsValid() || !WeakThis->VM) return;
+				UE_LOG(LogCEWorld, Log, TEXT("Scripts: message box %s: button %d chosen"), *Me.ToString(), Chosen);
+				WeakThis->VM->Resume(Stack, FScriptValue::MakeInt(Chosen));
+			}))
+			{
+				C.bPending = true;
+				return;
+			}
+		}
 		// HUDFramework's widgets talk through messages ("|HUDFramework|...") its F4SE plugin catches before the HUD
 		// shows them: never shown.
 		if (ShowNotification && !Text.IsEmpty() && !Text.StartsWith(TEXT("|HUDFramework|"))) ShowNotification(Text);

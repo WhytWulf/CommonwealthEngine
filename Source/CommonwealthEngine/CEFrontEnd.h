@@ -45,6 +45,13 @@ public:
 	void ShowPipBoyPage(int32 Tab, int32 SubTab) { PipSetTab(Tab, SubTab); }
 	/** The player's quest journal changed: the open Pip-Boy's QUESTS page follows. */
 	void OnJournalChanged();
+	/** A script's message box: shown until a button is picked (its index goes to the server). */
+	void ShowMessageBox(int32 Id, const FString& Title, const FString& Text, const TArray<FString>& Buttons);
+	/** Picks a button of the open message box (false if none is open). */
+	bool ChooseMessageBoxButton(int32 Index);
+	bool IsMessageBoxOpen() const { return MessageBoxId != INDEX_NONE; }
+	/** Opens a game menu for a script ("LooksMenu": character creation); false if there's none. Closing it tells the server. */
+	bool OpenScriptMenu(const FString& Menu);
 
 private:
 	TSharedRef<SWidget> BuildMainMenu();
@@ -52,6 +59,7 @@ private:
 	TSharedRef<SWidget> BuildCharGen();
 	TSharedRef<SWidget> BuildMultiplayer();
 	TSharedRef<SWidget> BuildSettings();
+	TSharedRef<SWidget> BuildMessageBox();
 	/**
 	 * The Pip-Boy (CEPipBoy.cpp): the game's PipboyMenu movie with its pages (STAT, INV, DATA, MAP, RADIO), driven
 	 * from the player's state; INV lists by category, equips (E), drops (R).
@@ -88,6 +96,18 @@ private:
 	TWeakObjectPtr<UGameViewportClient> Viewport;
 	TSharedPtr<SWidget> Widget;
 	EScreen Screen = EScreen::None;
+	/** The open message box. */
+	int32 MessageBoxId = INDEX_NONE;
+	FString MessageBoxTitle, MessageBoxText;
+	TArray<FString> MessageBoxButtons;
+	/** Boxes waiting behind the open one (each script waits for its own answer), and the screen to go back to. */
+	struct FQueuedBox { int32 Id; FString Title, Text; TArray<FString> Buttons; };
+	TArray<FQueuedBox> QueuedBoxes;
+	/** The box, drawn over whatever screen is open (or play). */
+	TSharedPtr<SWidget> BoxWidget;
+	void ShowNextMessageBox();
+	/** The game menu a script opened (its closing is reported), e.g. "LooksMenu" for character creation. */
+	FString ScriptMenu;
 	/** Where the settings and multiplayer screens go back to. */
 	EScreen BackTo = EScreen::MainMenu;
 

@@ -120,7 +120,9 @@ namespace
 FCEFrontEnd::~FCEFrontEnd()
 {
 	if (Widget && Viewport.IsValid()) Viewport->RemoveViewportWidgetContent(Widget.ToSharedRef());
+	if (BoxWidget && Viewport.IsValid()) Viewport->RemoveViewportWidgetContent(BoxWidget.ToSharedRef());
 	Widget.Reset();
+	BoxWidget.Reset();
 }
 
 ACECharacter* FCEFrontEnd::GetBody() const
@@ -171,10 +173,17 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	const EScreen Was = Screen;
 	Screen = NewScreen;
 	if (ACECharacter* Body = GetBody(); Body && Was == EScreen::CharGen && NewScreen != EScreen::CharGen) Body->SetPortrait(false);
+	// A menu a script opened is done with: the script hears it closed (the race menu at Vault 111's lift asks again).
+	if (!ScriptMenu.IsEmpty() && Was == EScreen::CharGen && NewScreen != EScreen::CharGen)
+	{
+		const FString Menu = MoveTemp(ScriptMenu);
+		ScriptMenu.Reset();
+		Owner->ServerMenuClosed(Menu);
+	}
 	if (NewScreen == EScreen::None || !View)
 	{
 		Screen = EScreen::None;
-		SetInputForMenu(false);
+		SetInputForMenu(IsMessageBoxOpen());
 		return;
 	}
 	switch (NewScreen)
@@ -257,6 +266,83 @@ TSharedRef<SWidget> FCEFrontEnd::BuildMainMenu()
 					SNew(STextBlock).Text_Lambda([] { return FText::FromString(FCESettings::LastNetworkError()); }).Font(Font(12)).ColorAndOpacity(FLinearColor(0.9f, 0.5f, 0.35f))
 				]
 				+ SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text_Lambda(Status).Font(Font(12)).ColorAndOpacity(Dim)]
+			]
+		];
+}
+
+void FCEFrontEnd::ShowMessageBox(int32 Id, const FString& Title, const FString& Text, const TArray<FString>& Buttons)
+{
+	UE_LOG(LogCommonwealth, Log, TEXT("Message box %d: %s [%s]"), Id, *Text.Replace(TEXT("\n"), TEXT(" ")), *FString::Join(Buttons, TEXT(" | ")));
+	QueuedBoxes.Add({ Id, Title, Text, Buttons.Num() ? Buttons : TArray<FString>{ TEXT("OK") } });
+	if (!IsMessageBoxOpen()) ShowNextMessageBox();
+}
+
+void FCEFrontEnd::ShowNextMessageBox()
+{
+	if (BoxWidget && Viewport.IsValid()) Viewport->RemoveViewportWidgetContent(BoxWidget.ToSharedRef());
+	BoxWidget.Reset();
+	MessageBoxId = INDEX_NONE;
+	UGameViewportClient* View = Owner.IsValid() && Owner->GetWorld() ? Owner->GetWorld()->GetGameViewport() : nullptr;
+	if (QueuedBoxes.IsEmpty() || !View)
+	{
+		SetInputForMenu(Screen != EScreen::None);
+		return;
+	}
+	FQueuedBox Next = QueuedBoxes[0];
+	QueuedBoxes.RemoveAt(0);
+	MessageBoxId = Next.Id;
+	MessageBoxTitle = MoveTemp(Next.Title);
+	MessageBoxText = MoveTemp(Next.Text);
+	MessageBoxButtons = MoveTemp(Next.Buttons);
+	BoxWidget = BuildMessageBox();
+	Viewport = View;
+	View->AddViewportWidgetContent(BoxWidget.ToSharedRef(), 40);
+	SetInputForMenu(true);
+}
+
+bool FCEFrontEnd::ChooseMessageBoxButton(int32 Index)
+{
+	if (!IsMessageBoxOpen() || !MessageBoxButtons.IsValidIndex(Index) || !Owner.IsValid()) return false;
+	const int32 Id = MessageBoxId;
+	ShowNextMessageBox();
+	Owner->ServerMessageBoxChosen(Id, Index);
+	return true;
+}
+
+bool FCEFrontEnd::OpenScriptMenu(const FString& Menu)
+{
+	if (!Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase)) return false;
+	Show(EScreen::CharGen);
+	ScriptMenu = Menu;
+	return true;
+}
+
+TSharedRef<SWidget> FCEFrontEnd::BuildMessageBox()
+{
+	TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
+	for (int32 i = 0; i < MessageBoxButtons.Num(); ++i)
+	{
+		List->AddSlot().AutoHeight().HAlign(HAlign_Center)[MenuButton(MessageBoxButtons[i], [this, i] { ChooseMessageBoxButton(i); })];
+	}
+	return SNew(SBorder)
+		.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+		.BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, 0.35f))
+		.HAlign(HAlign_Center).VAlign(VAlign_Center)
+		[
+			SNew(SBorder)
+			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+			.BorderBackgroundColor(FLinearColor(0.012f, 0.02f, 0.012f, 0.92f))
+			.Padding(32.f, 24.f)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0.f, 0.f, 0.f, 16.f)
+				[
+					SNew(SBox).MaxDesiredWidth(560.f)
+					[
+						SNew(STextBlock).Text(FText::FromString(MessageBoxText)).Font(Font(16)).ColorAndOpacity(Ink).AutoWrapText(true).Justification(ETextJustify::Center)
+					]
+				]
+				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[List]
 			]
 		];
 }

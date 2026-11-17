@@ -750,8 +750,18 @@ bool FCERenderRealTest::RunTest(const FString&)
 			// Counted from the record data with an independent script.
 			TestEqual(TEXT("Vault111Cryo rooms"), List.Rooms.Num(), 21);
 			TestEqual(TEXT("Vault111Cryo portals"), List.Portals.Num(), 18);
-			// Doors: 39 door references, one (an unused load door) initially disabled.
-			TestEqual(TEXT("Vault111Cryo doors"), List.Doors.Num(), 38);
+			// Doors: 39 door references. One (an unused load door) starts disabled: kept, dormant, as scripts may enable it.
+			TestEqual(TEXT("Vault111Cryo doors"), List.Doors.Num(), 39);
+			int32 Dormant = 0;
+			for (const FCellRenderList::FDoor& D : List.Doors) Dormant += D.bStartsDisabled ? 1 : 0;
+			TestEqual(TEXT("Vault111Cryo doors starting disabled"), Dormant, 1);
+			// The lift's automatic load door to the surface.
+			const FCellRenderList::FDoor* Lift = List.Doors.FindByPredicate([](const FCellRenderList::FDoor& D) { return D.Reference.LocalId == 0x01F180; });
+			if (TestNotNull(TEXT("lift load door 01F180"), Lift))
+			{
+				TestTrue(TEXT("lift load door is automatic"), Lift->bAutomatic);
+				TestFalse(TEXT("lift load door starts enabled"), Lift->bStartsDisabled);
+			}
 			const FCellRenderList::FDoor* Load = List.Doors.FindByPredicate([](const FCellRenderList::FDoor& D) { return D.Reference.LocalId == 0x248AAD; });
 			if (TestNotNull(TEXT("vault exit load door 248AAD"), Load))
 			{

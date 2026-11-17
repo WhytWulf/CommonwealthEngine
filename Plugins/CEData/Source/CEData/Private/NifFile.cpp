@@ -904,15 +904,13 @@ namespace
 					{
 						ReadTransformData(Data, Track);
 					}
-					else
-					{
-						// A held pose (Vault 111's walkway in Stage1 / Stage3): one key each.
-						constexpr float Unset = 3.0e38f;
-						if (FMath::Abs(PoseT.X) < Unset) Track.Translations.Add({ 0.f, PoseT });
-						const FQuat4f Q(X, Y, Z, W);
-						if (FMath::Abs(W) < Unset && !Q.ContainsNaN() && Q.SizeSquared() > 0.25f) Track.Rotations.Add({ 0.f, Q.GetNormalized() });
-						if (FMath::Abs(PoseS) < Unset) Track.Scales.Add({ 0.f, PoseS });
-					}
+					// Channels without keys hold the interpolator's pose (Vault 111's walkway in Stage1 / Stage3 has no data
+					// at all; its gear door's Stage3 keys only turn it, the pose keeps it rolled aside).
+					constexpr float Unset = 3.0e38f;
+					if (Track.Translations.IsEmpty() && FMath::Abs(PoseT.X) < Unset) Track.Translations.Add({ 0.f, PoseT });
+					const FQuat4f Q(X, Y, Z, W);
+					if (Track.Rotations.IsEmpty() && FMath::Abs(W) < Unset && !Q.ContainsNaN() && Q.SizeSquared() > 0.25f) Track.Rotations.Add({ 0.f, Q.GetNormalized() });
+					if (Track.Scales.IsEmpty() && FMath::Abs(PoseS) < Unset) Track.Scales.Add({ 0.f, PoseS });
 					if (Track.Rotations.Num() || Track.Translations.Num() || Track.Scales.Num())
 					{
 						Tracks.Add({ Node, MoveTemp(Track) });

@@ -104,6 +104,7 @@ bool UCEScriptSubsystem::SendObjectGraphEvent(const FFormKey& Reference, const F
 {
 	FCEBehaviorRuntime* Graph = ObjectGraph(Reference);
 	if (!Graph) return false;
+	if (CVarObjectGraphLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Object graph %s: event %s"), *Reference.ToString(), *Event);
 	Graph->SendEvent(FName(*Event));
 	return true;
 }
@@ -113,6 +114,7 @@ bool UCEScriptSubsystem::PlayOnObjectGraph(const FFormKey& Reference, const FStr
 	FCEBehaviorRuntime* Graph = ObjectGraph(Reference);
 	if (!Graph) return false;
 	// Handled now, so what it changes shows at once (and a sequence the graph has no state for is known).
+	if (CVarObjectGraphLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Object graph %s: play %s"), *Reference.ToString(), *Event);
 	Graph->SendEvent(FName(*Event));
 	Graph->Update(0.f);
 	TArray<FName> Raised = Graph->TakeEmitted();
@@ -136,6 +138,7 @@ bool UCEScriptSubsystem::SyncObjectGraphLook(const FFormKey& Reference)
 	FString& Shown = ObjectGraphLooks.FindOrAdd(Reference);
 	if (Shown == Animation) return false;
 	Shown = Animation;
+	if (CVarObjectGraphLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Object graph %s shows %s"), *Reference.ToString(), *Animation);
 	PlayAnimationOn(Reference, Animation.Mid(4)); // (a sequence the model lacks: it holds its pose, as the game's)
 	return true;
 }

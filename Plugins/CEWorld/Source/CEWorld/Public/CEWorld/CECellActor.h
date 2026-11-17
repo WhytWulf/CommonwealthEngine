@@ -218,10 +218,18 @@ public:
 	const TArray<FCellRenderList::FActor>& GetPlacedActors() const { return PlacedActors; }
 	/** Where a reference of this cell is placed (objects, markers, actors), with its base and the base's type. */
 	bool FindReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase = nullptr, uint32* OutType = nullptr) const;
+	/**
+	 * A script enabled or disabled a reference (or its enable parent): its collision markers and own components follow;
+	 * triggers and automatic load doors enabled with the player already inside them act at once, as the game's do.
+	 */
+	void OnReferenceEnableChanged(const FFormKey& Reference, bool bEnabled);
 private:
 	TMap<TObjectKey<UPrimitiveComponent>, TArray<int32>> ComponentItems;
 	/** Trigger volumes and the references they stand for. */
 	TMap<TObjectKey<UPrimitiveComponent>, FFormKey> TriggerReferences;
+	/** Collision markers by reference (scripts enable and disable them). */
+	TMap<FFormKey, TArray<TWeakObjectPtr<UPrimitiveComponent>>> CollisionMarkers;
+	FDelegateHandle EnableChangedHandle;
 	TArray<FFormKey> PersistentReferences;
 
 	UPROPERTY(Transient)

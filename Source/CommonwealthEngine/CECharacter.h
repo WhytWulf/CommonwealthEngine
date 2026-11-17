@@ -454,6 +454,8 @@ private:
 	void MoveRight(float Value);
 	void MoveUp(float Value);
 	/** Mouse look, scaled and (up/down) inverted as the player's settings say. */
+	/** Scripts' input enable layers turn this control off for the player (FCEInputDisabled flags). */
+	bool ScriptBlocks(uint32 Control) const;
 	void Turn(float Value);
 	void LookUp(float Value);
 	void SprintPressed() { SetSprint(true); }

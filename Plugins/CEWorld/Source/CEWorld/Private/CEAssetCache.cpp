@@ -710,12 +710,21 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 		for (int32 i = 0; i < Out.SlotCollides.Num(); ++i) Out.SlotCollides[i] = Out.SlotFoliage[i];
 	}
 	// A physics part with nothing drawn of its own (its triangles are all skinned): one triangle of its body, so it
-	// has a mesh to carry the body (the component isn't drawn).
+	// has a mesh to carry the body (the component isn't drawn). Solid keyframed bodies too: Vault 111's gangway is a
+	// skinned walkway whose floor and rails are Havok boxes on its bones, moved by the gear door's animation.
 	if (Part != INDEX_NONE && !bSkinnedGroup && Description.Triangles().Num() == 0)
 	{
 		const FHavokBody* Body = M.Nif.Physics.Bodies.FindByPredicate([Part](const FHavokBody& B) { return B.bDynamic && B.Part == Part && B.Convexes.Num() > 0; });
 		TArray<FVector3f> Points;
 		if (Body) for (const FHavokConvex& C : Body->Convexes) Points.Append(C.Vertices);
+		else
+		{
+			for (const FHavokBody& B : M.Nif.Physics.Bodies)
+			{
+				if (B.bDynamic || B.Part != Part || !B.bShapeComplete || FNifMesh::IsLayerPassable(B.Layer)) continue;
+				for (const FHavokConvex& C : B.Convexes) Points.Append(C.Vertices);
+			}
+		}
 		for (int32 a = 0; a < Points.Num() && !Out.bPlaceholder; ++a)
 		{
 			for (int32 b = a + 1; b < Points.Num() && !Out.bPlaceholder; ++b)
@@ -1358,6 +1367,14 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			Model.Parts = M.Nif.Parts;
 			Model.Sequences = M.Nif.Sequences;
 			Model.Physics = M.Nif.Physics;
+			if (CVarLogCollision.GetValueOnGameThread())
+			{
+				for (const FHavokBody& B : M.Nif.Physics.Bodies)
+				{
+					UE_LOG(LogCEWorld, Log, TEXT("Collision %s body on %s: part %d, %s, layer %d, %d pieces%s"), *M.Path, *B.Node, B.Part,
+						B.bDynamic ? TEXT("dynamic") : TEXT("keyframed"), B.Layer, B.Convexes.Num(), B.bShapeComplete ? TEXT("") : TEXT(", shape not all read"));
+				}
+			}
 			for (int32 Part = 0; Part < M.Nif.Parts.Num(); ++Part)
 			{
 				UStaticMesh* PartMesh = M.Groups.IsValidIndex(Part + 1) ? BuildGroup(M.Groups[Part + 1]) : nullptr;

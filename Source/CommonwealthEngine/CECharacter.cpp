@@ -12,6 +12,7 @@
 #include "Net/UnrealNetwork.h"
 #include "GameFramework/PlayerController.h"
 #include "CEPlayerController.h"
+#include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEExteriorActor.h"
 #include "EngineUtils.h"
@@ -200,13 +201,21 @@ void ACECharacter::Tick(float DeltaSeconds)
 	}
 }
 
+bool ACECharacter::ScriptBlocks(uint32 Control) const
+{
+	const ACEPlayerController* PC = Cast<ACEPlayerController>(Controller);
+	return PC && (PC->GetScriptInputDisabled() & Control) != 0;
+}
+
 void ACECharacter::Turn(float Value)
 {
+	if (ScriptBlocks(FCEInputDisabled::Looking)) return;
 	AddControllerYawInput(Value * FCESettings::Get().MouseSensitivity);
 }
 
 void ACECharacter::LookUp(float Value)
 {
+	if (ScriptBlocks(FCEInputDisabled::Looking)) return;
 	const FCESettings& Settings = FCESettings::Get();
 	AddControllerPitchInput((Settings.bInvertY ? Value : -Value) * Settings.MouseSensitivity);
 }
@@ -1817,7 +1826,7 @@ float ACECharacter::KeyAxis(const FKey& Positive, const FKey& Negative) const
 void ACECharacter::MoveForward(float)
 {
 	const float Amount = KeyAxis(EKeys::W, EKeys::S);
-	if (Amount == 0.f)
+	if (Amount == 0.f || ScriptBlocks(FCEInputDisabled::Movement))
 	{
 		return;
 	}
@@ -1839,7 +1848,7 @@ void ACECharacter::MoveForward(float)
 void ACECharacter::MoveRight(float)
 {
 	const float Amount = KeyAxis(EKeys::D, EKeys::A);
-	if (Amount != 0.f)
+	if (Amount != 0.f && !ScriptBlocks(FCEInputDisabled::Movement))
 	{
 		AddMovementInput(FRotationMatrix(FRotator(0, Controller->GetControlRotation().Yaw, 0)).GetUnitAxis(EAxis::Y), Amount);
 	}
@@ -1860,6 +1869,7 @@ void ACECharacter::MoveUp(float)
 
 void ACECharacter::Activate()
 {
+	if (ScriptBlocks(FCEInputDisabled::Activate)) return;
 	if (ACEPlayerController* PC = Cast<ACEPlayerController>(Controller))
 	{
 		FVector Eyes;
@@ -1871,7 +1881,7 @@ void ACECharacter::Activate()
 
 void ACECharacter::JumpOrRise()
 {
-	if (!bNoClip)
+	if (!bNoClip && !ScriptBlocks(FCEInputDisabled::Movement | FCEInputDisabled::Jumping))
 	{
 		Jump();
 	}

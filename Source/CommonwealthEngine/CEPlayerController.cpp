@@ -789,7 +789,7 @@ void ACEPlayerController::listtints(const FString& Filter)
 
 void ACEPlayerController::ToggleMenu()
 {
-	if (!FrontEnd) return;
+	if (!FrontEnd || FrontEnd->IsMessageBoxOpen()) return; // a message box is answered with its buttons
 	switch (FrontEnd->GetScreen())
 	{
 	case FCEFrontEnd::EScreen::None: FrontEnd->Show(FCEFrontEnd::EScreen::Pause); break;
@@ -1006,6 +1006,45 @@ void ACEPlayerController::ClientQuestNotice_Implementation(const FCEQuestNotice&
 	Journal.Apply(Notice);
 	if (Hud) Hud->PushQuest(Notice);
 	if (FrontEnd) FrontEnd->OnJournalChanged();
+}
+
+void ACEPlayerController::ClientMessageBox_Implementation(int32 Id, const FString& Title, const FString& Text, const TArray<FString>& Buttons)
+{
+	if (FrontEnd) FrontEnd->ShowMessageBox(Id, Title, Text, Buttons);
+	else ServerMessageBoxChosen(Id, 0);
+}
+
+void ACEPlayerController::ServerMessageBoxChosen_Implementation(int32 Id, int32 Button)
+{
+	if (ACEGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<ACEGameMode>() : nullptr) GameMode->MessageBoxChosen(Id, Button);
+}
+
+void ACEPlayerController::msgbox(int32 Index)
+{
+	if (!FrontEnd || !FrontEnd->ChooseMessageBoxButton(Index)) UE_LOG(LogCommonwealth, Log, TEXT("msgbox: no message box open with a button %d"), Index);
+}
+
+void ACEPlayerController::ClientOpenMenu_Implementation(const FString& Menu)
+{
+	if (!FrontEnd || !FrontEnd->OpenScriptMenu(Menu)) ServerMenuClosed(Menu);
+}
+
+void ACEPlayerController::ServerMenuClosed_Implementation(const FString& Menu)
+{
+	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->OnMenuOpenClose(Menu, false);
+}
+
+void ACEPlayerController::ClientSetInputDisabled_Implementation(uint32 Flags)
+{
+	ScriptInputDisabled = Flags;
+	UE_LOG(LogCommonwealth, Log, TEXT("Controls disabled by scripts: 0x%x"), Flags);
+}
+
+void ACEPlayerController::ClientForceFirstPerson_Implementation(bool bFirstPerson)
+{
+	// Only first person is played for now (third person is a debug view); a script asking for third person (the
+	// race menu at the lift) gets the character creation camera instead.
+	UE_LOG(LogCommonwealth, Log, TEXT("Camera: %s person (script)"), bFirstPerson ? TEXT("first") : TEXT("third"));
 }
 
 void ACEPlayerController::ClientNotification_Implementation(const FString& Text)
@@ -1425,7 +1464,7 @@ void ACEPlayerController::inspect()
 
 void ACEPlayerController::TogglePipBoy()
 {
-	if (!FrontEnd) return;
+	if (!FrontEnd || FrontEnd->IsMessageBoxOpen()) return;
 	if (FrontEnd->GetScreen() == FCEFrontEnd::EScreen::PipBoy) FrontEnd->Hide();
 	else if (FrontEnd->GetScreen() == FCEFrontEnd::EScreen::None && Cast<ACECharacter>(GetPawn())) FrontEnd->Show(FCEFrontEnd::EScreen::PipBoy);
 }

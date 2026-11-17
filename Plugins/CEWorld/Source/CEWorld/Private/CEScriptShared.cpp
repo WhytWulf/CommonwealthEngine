@@ -348,10 +348,63 @@ bool UCEScriptSubsystem::LocateReference(const FFormKey& Reference, FPlacement& 
 	return true;
 }
 
+const UCEScriptSubsystem::FEnableInfo& UCEScriptSubsystem::EnableInfo(const FFormKey& Reference) const
+{
+	if (const FEnableInfo* Found = EnableInfos.Find(Reference)) return *Found;
+	FEnableInfo Info;
+	FRecordData R;
+	FPlacedReference Placed;
+	if (ReadRecord(Reference, R) && CEData::DecodeReference(R, Placed))
+	{
+		// (With an enable parent, its own "initially disabled" is ignored: the parent decides.)
+		Info.bStartsDisabled = (Placed.bInitiallyDisabled && Placed.EnableParent.IsNull()) || Placed.bDeleted;
+		Info.Parent = Placed.EnableParent;
+		Info.bOpposite = Placed.bEnableParentOpposite;
+	}
+	Info.bStartsDisabled |= CEData::IsStartDisabled(Reference);
+	return EnableInfos.Add(Reference, Info);
+}
+
+bool UCEScriptSubsystem::IsDisabled(const FFormKey& Reference) const
+{
+	FFormKey At = Reference;
+	bool bFlip = false; // an odd number of "opposite" links so far
+	for (int32 Depth = 0; Depth < 32 && !At.IsNull(); ++Depth)
+	{
+		if (At == PlayerReference()) return bFlip; // the player is always enabled
+		const bool* Override = EnableOverrides.Find(At);
+		const FEnableInfo& Info = EnableInfo(At);
+		if (Override ? !*Override : Info.bStartsDisabled) return !bFlip;
+		if (Info.Parent.IsNull()) return bFlip;
+		bFlip ^= Info.bOpposite;
+		At = Info.Parent;
+	}
+	return bFlip; // loops (bad data): as if enabled
+}
+
 void UCEScriptSubsystem::SetEnabled(const FFormKey& Reference, bool bEnabled)
 {
-	if (bEnabled) Disabled.Remove(Reference);
-	else Disabled.Add(Reference);
+	if (Reference.IsNull()) return;
+	// What follows it (its enable children, theirs...) and how each is now, to tell the cells what changed.
+	TArray<FFormKey> Affected{ Reference };
+	for (int32 i = 0; i < Affected.Num() && Affected.Num() < 4096; ++i)
+	{
+		if (const TArray<FFormKey>* Children = EnableChildren.Find(Affected[i]))
+		{
+			for (const FFormKey& Child : *Children) Affected.AddUnique(Child);
+		}
+	}
+	TArray<bool> Before;
+	for (const FFormKey& R : Affected) Before.Add(IsDisabled(R));
+	EnableOverrides.Add(Reference, bEnabled);
+	for (int32 i = 0; i < Affected.Num(); ++i)
+	{
+		const bool bNowDisabled = IsDisabled(Affected[i]);
+		if (bNowDisabled == Before[i]) continue;
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s %s%s"), *Affected[i].ToString(), bNowDisabled ? TEXT("disabled") : TEXT("enabled"),
+			i ? *FString::Printf(TEXT(" (enable parent %s)"), *Reference.ToString()) : TEXT(""));
+		OnEnableChanged.Broadcast(Affected[i], !bNowDisabled);
+	}
 }
 
 FFormKey UCEScriptSubsystem::CreateReference(const FFormKey& Base, const FFormKey& At)

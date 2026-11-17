@@ -277,6 +277,19 @@ namespace
 {
 	FRWLock StartDisabledLock;
 	TSet<FFormKey> StartDisabled;
+	std::atomic<bool> bWorldStartActive{ true };
+}
+
+void CEData::EndWorldStart()
+{
+	bWorldStartActive = false;
+	FWriteScopeLock Lock(StartDisabledLock);
+	StartDisabled.Reset();
+}
+
+bool CEData::IsWorldStartActive()
+{
+	return bWorldStartActive;
 }
 
 void CEData::SetStartDisabled(const TArray<FFormKey>& References)
@@ -320,7 +333,9 @@ bool CEData::IsReferenceInitiallyEnabled(const FFormDatabase& Database, const FF
 			bResult = true; // unknown parents don't hide anything
 			break;
 		}
-		if (Ref.bDeleted || Ref.bInitiallyDisabled)
+		// With an enable parent, the reference's own "initially disabled" is ignored (as the Creation Kit says): the
+		// parent decides (Vault 111's lift trigger is flagged disabled and follows its enable marker).
+		if (Ref.bDeleted || (Ref.bInitiallyDisabled && Ref.EnableParent.IsNull()))
 		{
 			Known.Add(At, false);
 			bResult = false;
@@ -620,8 +635,36 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 				(!Ref.EnableParent.IsNull() && !IsReferenceInitiallyEnabled(Database, RefKey, &EnableCache)) ? TEXT(" HIDDEN-BY-PARENT") : TEXT(""), DumpBase ? *DumpBase->Model : TEXT(""));
 		}
 		if (Ref.bDeleted) { ++Out.NumDeleted; continue; }
-		if (Ref.bInitiallyDisabled) { ++Out.NumInitiallyDisabled; continue; }
-		if (!Ref.EnableParent.IsNull() && !IsReferenceInitiallyEnabled(Database, RefKey, &EnableCache)) { ++Out.NumDisabledByParent; continue; }
+		// Disabled from the start (itself or through its enable parent): not drawn. Doors and collision markers are kept,
+		// marked, as scripts enable those mid-game (a lift's hidden load door, the floor of a shaft).
+		bool bStartsDisabled = false;
+		if (Ref.bInitiallyDisabled && Ref.EnableParent.IsNull()) { ++Out.NumInitiallyDisabled; bStartsDisabled = true; }
+		else if ((!Ref.EnableParent.IsNull() || IsStartDisabled(RefKey)) && !IsReferenceInitiallyEnabled(Database, RefKey, &EnableCache))
+		{
+			++Out.NumDisabledByParent;
+			bStartsDisabled = true;
+		}
+		if (bStartsDisabled)
+		{
+			const TSharedPtr<FBaseObject> Dormant = Ref.Type == MakeTag("ACHR") || Ref.Base.IsNull() ? nullptr : GetBase(Ref.Base);
+			if (Dormant && Dormant->Type == MakeTag("DOOR") && Ref.bHasTeleport)
+			{
+				FCellRenderList::FDoor& Door = Out.Doors.AddDefaulted_GetRef();
+				Door.Reference = Ref.Form;
+				Door.MeshPath = Dormant->Model.IsEmpty() ? FString() : MeshDataPath(Dormant->Model);
+				Door.Placement = Ref.Placement;
+				Door.bHasTeleport = true;
+				Door.TeleportDoor = Ref.TeleportDoor;
+				Door.TeleportPlacement = Ref.TeleportPlacement;
+				Door.bAutomatic = (Dormant->DoorFlags & 0x02) != 0;
+				Door.bStartsDisabled = true;
+			}
+			else if (Dormant && IsMarker(*Dormant) && Ref.PrimitiveType != 0)
+			{
+				Out.Markers.Add({ Ref.Form, Dormant->Form, Dormant->EditorId, Ref.Placement, Dormant->Type, Ref.PrimitiveExtents, Ref.PrimitiveType, true });
+			}
+			continue;
+		}
 		if (Ref.Type == MakeTag("ACHR"))
 		{
 			++Out.NumActors;

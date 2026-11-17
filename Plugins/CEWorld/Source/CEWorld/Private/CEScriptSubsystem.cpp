@@ -106,6 +106,7 @@ bool UCEScriptSubsystem::EnsureVM()
 	RegisterFormNatives();
 	RegisterQuestNatives();
 	RegisterReferenceNatives();
+	RegisterPlayerNatives();
 	// What the core classes declare native and nothing implements: each returns its type's default when called, which
 	// silently breaks whatever script relies on it (Quest.SetCurrentStageID once did, for every quest stage).
 	for (const TCHAR* Class : { TEXT("Quest"), TEXT("Scene"), TEXT("ReferenceAlias"), TEXT("RefCollectionAlias"), TEXT("ObjectReference"), TEXT("Actor"), TEXT("Game"), TEXT("Debug"), TEXT("Utility") })
@@ -259,13 +260,13 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 	for (const FFormKey& Ref : References)
 	{
 		BindReference(Ref);
-		if (CEData::IsStartDisabled(Ref)) Disabled.Add(Ref);
 		{
 			FRecordData Record;
 			FPlacedReference Placed;
 			if (Data->GetDatabase().Read(Ref, Record, Error) && CEData::DecodeReference(Record, Placed))
 			{
 				for (const FFormKey& Parent : Placed.ActivateParents) ActivateChildren.FindOrAdd(Parent).AddUnique(Ref);
+				if (!Placed.EnableParent.IsNull()) EnableChildren.FindOrAdd(Placed.EnableParent).AddUnique(Ref);
 			}
 		}
 		if (const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Ref); Obj && (*Obj)->Scripts.Num())
@@ -274,8 +275,9 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 			// A scripted box primitive is a trigger volume.
 			FRecordData Record;
 			FPlacedReference Placed;
+			// (Disabled ones too: a script may enable them; their events wait until it does.)
 			if (Data->GetDatabase().Read(Ref, Record, Error) && CEData::DecodeReference(Record, Placed) && Placed.PrimitiveType == 1
-				&& !Placed.bDeleted && CEData::IsReferenceInitiallyEnabled(Data->GetDatabase(), Ref))
+				&& !Placed.bDeleted)
 			{
 				Cell->AddTriggerVolume(Ref, Placed.Placement, Placed.PrimitiveExtents);
 				++NumTriggers;
@@ -317,7 +319,7 @@ void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& 
 		++ActivationDepth;
 		for (const FFormKey& Child : TArray<FFormKey>(*Children))
 		{
-			if (Disabled.Contains(Child)) continue;
+			if (IsDisabled(Child)) continue;
 			UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s activates %s (activate parent)"), *Reference.ToString(), *Child.ToString());
 			if (!(Objects.Contains(Child) && HasScripts(Child) && IsActivationBlocked(Child))) DefaultActivate(Child);
 			OnActivated(Child, ActivatedBy);
@@ -328,7 +330,7 @@ void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& 
 
 void UCEScriptSubsystem::OnTriggerEnter(const FFormKey& Trigger, const FFormKey& Actor)
 {
-	if (!EnsureVM() || Disabled.Contains(Trigger)) return;
+	if (!EnsureVM() || IsDisabled(Trigger)) return;
 	if (!bGameQuestsStarted) { HeldEvents.Add([this, Trigger, Actor] { OnTriggerEnter(Trigger, Actor); }); return; }
 	if (UE_LOG_ACTIVE(LogCEWorld, Log))
 	{
@@ -345,7 +347,7 @@ void UCEScriptSubsystem::OnTriggerEnter(const FFormKey& Trigger, const FFormKey&
 
 void UCEScriptSubsystem::OnTriggerLeave(const FFormKey& Trigger, const FFormKey& Actor)
 {
-	if (!VM || Disabled.Contains(Trigger)) return;
+	if (!VM || IsDisabled(Trigger)) return;
 	if (!bGameQuestsStarted) { HeldEvents.Add([this, Trigger, Actor] { OnTriggerLeave(Trigger, Actor); }); return; }
 	SendRefEvent(Trigger, TEXT("OnTriggerLeave"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(Actor), TEXT("ObjectReference"))) });
 }
@@ -463,6 +465,7 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 	}
 	VM->Tick(Clock, FMath::Max(1000, CVarScriptBudget.GetValueOnGameThread()));
 	TickObjectGraphs(DeltaTime);
+	TickPlayerNatives();
 }
 
 void UCEScriptSubsystem::RegisterGameNatives()
@@ -549,10 +552,10 @@ void UCEScriptSubsystem::RegisterGameNatives()
 		C.Result = SV::MakeBool(bLoaded);
 	});
 	// Enable / disable: tracked (scripts read it back); hiding the object isn't wired to the renderer yet.
-	V.RegisterNative(Ref, TEXT("Enable"), [this, Self](FNativeCall& C) { Disabled.Remove(Self(C)); });
-	V.RegisterNative(Ref, TEXT("Disable"), [this, Self](FNativeCall& C) { Disabled.Add(Self(C)); });
-	V.RegisterNative(Ref, TEXT("IsDisabled"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(Disabled.Contains(Self(C))); });
-	V.RegisterNative(Ref, TEXT("IsEnabled"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(!Disabled.Contains(Self(C))); });
+	V.RegisterNative(Ref, TEXT("Enable"), [this, Self](FNativeCall& C) { SetEnabled(Self(C), true); });
+	V.RegisterNative(Ref, TEXT("Disable"), [this, Self](FNativeCall& C) { SetEnabled(Self(C), false); });
+	V.RegisterNative(Ref, TEXT("IsDisabled"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(IsDisabled(Self(C))); });
+	V.RegisterNative(Ref, TEXT("IsEnabled"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(!IsDisabled(Self(C))); });
 
 	// Animation (NIF sequences by name; behaviour graph events with the same name as a sequence).
 	// A character's (or furniture in use's) behaviour graph takes it as an event; anything else plays its NIF sequence.

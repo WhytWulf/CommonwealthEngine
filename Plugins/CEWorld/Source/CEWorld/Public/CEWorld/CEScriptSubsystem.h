@@ -23,6 +23,31 @@ struct FCEScriptState;
  * its scripts' variables and state when its cell unloads and loads again.
  */
 /** A quest event the player is told about: the HUD shows it, the Pip-Boy's journal lists the quest. */
+/** A message box a script shows (Message.Show): its text and buttons, in order (the script gets the index chosen). */
+struct FCEMessageBox
+{
+	FString Title;
+	FString Text;
+	TArray<FString> Buttons;
+};
+
+/**
+ * What the players can't do while scripts' input enable layers say so (InputEnableLayer.DisablePlayerControls...):
+ * a control is off while any live layer turns it off.
+ */
+struct FCEInputDisabled
+{
+	enum : uint32
+	{
+		Movement = 1 << 0, Fighting = 1 << 1, CamSwitch = 1 << 2, Looking = 1 << 3, Sneaking = 1 << 4, Menu = 1 << 5,
+		Activate = 1 << 6, Journal = 1 << 7, VATS = 1 << 8, Favorites = 1 << 9, Running = 1 << 10, Sprinting = 1 << 11,
+		Jumping = 1 << 12, FastTravel = 1 << 13, ZKey = 1 << 14
+	};
+	uint32 Flags = 0;
+	bool Has(uint32 Control) const { return (Flags & Control) != 0; }
+	bool operator==(const FCEInputDisabled& Other) const { return Flags == Other.Flags; }
+};
+
 struct FCEQuestUpdate
 {
 	/** Description: the quest's journal text changed (not shown on the HUD). */
@@ -80,8 +105,13 @@ public:
 	bool HasScripts(const FFormKey& Reference) const;
 	/** BlockActivation: the reference's default activation (doors opening, travel) is skipped; OnActivate still runs. */
 	bool IsActivationBlocked(const FFormKey& Reference) const { return Blocked.Contains(Reference); }
-	/** Disabled by a script (or from the start). */
-	bool IsDisabled(const FFormKey& Reference) const { return Disabled.Contains(Reference); }
+	/**
+	 * Whether a reference is disabled now: by a script, else as its record (or the world start) has it, and through
+	 * its enable parent chain (XESP; an "opposite" child is enabled while its parent is disabled).
+	 */
+	bool IsDisabled(const FFormKey& Reference) const;
+	/** A reference's enabled state changed (directly or through its enable parent); cells loaded show it. */
+	TMulticastDelegate<void(const FFormKey& Reference, bool bEnabled)> OnEnableChanged;
 	/** Activated by someone (the player's reference): sends OnActivate(akActionRef). */
 	void OnActivated(const FFormKey& Reference, const FFormKey& ActivatedBy);
 
@@ -134,6 +164,24 @@ public:
 	TFunction<bool(const FFormKey& Reference, const FString& Event)> PlayGraphEvent;
 	/** Text the player should see (Debug.Notification, Message.Show, objectives); set by the game module. */
 	TFunction<void(const FString& Text)> ShowNotification;
+	/**
+	 * A message box (Message.Show on a MESG flagged as one): shown to a player, who picks a button; OnChosen gets its
+	 * index (the script waits for it). False if it can't be shown (the message then goes to the HUD and 0 is chosen).
+	 */
+	TFunction<bool(const FCEMessageBox& Box, TFunction<void(int32 Button)> OnChosen)> ShowMessageBox;
+	/** A menu opened or closed for the player (the game's menu names: "LooksMenu", "SPECIALMenu"...): OnMenuOpenCloseEvent. */
+	void OnMenuOpenClose(const FString& Menu, bool bOpening);
+	/**
+	 * Set by the game module: opens a game menu scripts ask for (Game.ShowRaceMenu: "LooksMenu"; ShowSPECIALMenu:
+	 * "SPECIALMenu"...) for the player; false if there's none here. Its closing is reported with OnMenuOpenClose.
+	 */
+	TFunction<bool(const FString& Menu)> OpenMenu;
+	/** Set by the game module: the players' input enable layers changed (what's disabled now: see FCEInputDisabled). */
+	TFunction<void(const struct FCEInputDisabled& Disabled)> SetInputDisabled;
+	/** Set by the game module: the camera to first (true) or third person (Game.ForceFirstPerson / ForceThirdPerson). */
+	TFunction<void(bool bFirstPerson)> ForceFirstPerson;
+	/** Set by the game module: a character plays an idle (Actor.PlayIdle); false if it can't. */
+	TFunction<bool(const FFormKey& Actor, const FFormKey& Idle)> PlayCharacterIdle;
 	/** Quest started / objective shown / completed / failed; set by the game module (falls back to ShowNotification). */
 	TFunction<void(const FCEQuestUpdate& Update)> ShowQuestUpdate;
 	/** The quests the player has been told about, most recent first. */
@@ -205,6 +253,23 @@ private:
 	void RegisterQuestNatives();
 	/** References and actors: values, keywords, inventory, factions, placement (CEReferenceNatives.cpp). */
 	void RegisterReferenceNatives();
+	/** The players: input enable layers, menus, camera, idles, image space effects (CEPlayerNatives.cpp). */
+	void RegisterPlayerNatives();
+	void TickPlayerNatives();
+	void UpdateInputLayers();
+	struct FInputLayer
+	{
+		TSharedPtr<CEScript::FScriptGameObject> Object;
+		/** The script's handle: the layer ends when no script holds it. */
+		TWeakPtr<CEScript::FScriptInstance> Instance;
+		uint32 Disabled = 0;
+	};
+	TArray<FInputLayer> InputLayers;
+	FCEInputDisabled InputDisabled;
+	/** RegisterForMenuOpenCloseEvent: menu name (lower case) -> scripts to tell. */
+	TMap<FString, TArray<TWeakPtr<CEScript::FScriptInstance>>> MenuListeners;
+	/** Menu events for the next frame (menus with nothing to show them open and close). */
+	TArray<TPair<FString, bool>> PendingMenuEvents;
 
 	// Shared by the native files.
 	uint32 FormType(const FFormKey& Form) const;
@@ -255,7 +320,14 @@ private:
 	/** Activate parents (XAPR) the other way round: parent -> references it activates too. */
 	TMap<FFormKey, TArray<FFormKey>> ActivateChildren;
 	int32 ActivationDepth = 0;
-	TSet<FFormKey> Disabled;
+	/** Enable / Disable by scripts (true: enabled), over what records say. */
+	TMap<FFormKey, bool> EnableOverrides;
+	/** Each reference's own start state and enable parent, read once. */
+	struct FEnableInfo { bool bStartsDisabled = false; FFormKey Parent; bool bOpposite = false; };
+	const FEnableInfo& EnableInfo(const FFormKey& Reference) const;
+	mutable TMap<FFormKey, FEnableInfo> EnableInfos;
+	/** Enable parents (XESP) the other way round, for the loaded cells: parent -> its children. */
+	TMap<FFormKey, TArray<FFormKey>> EnableChildren;
 	/** RegisterForAnimationEvent: (source, event in lower case) -> scripts to send OnAnimationEvent to. */
 	TMap<TPair<FFormKey, FString>, TArray<TWeakPtr<CEScript::FScriptInstance>>> AnimationListeners;
 	/** PlayAnimationAndWait: resumed by the event, or when the sequence ends without it. */

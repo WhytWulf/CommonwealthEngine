@@ -75,9 +75,19 @@ bool CEWorld::ResolveBehavior(const FCEGameData& Data, const FCEAppearance& Appe
 			return Own.ContainsByPredicate([&](const FString& Keyword) { return Keyword.Equals(Name, ESearchCase::IgnoreCase); });
 		});
 	};
-	// Creatures (brahmin, dogs, deathclaws, radroaches...) have no subgraphs: their project's root graph is the whole
-	// behaviour, with clips in the project's own folders.
-	if (!Subgraphs.ContainsByPredicate([&](const FRaceSubgraph& S) { return S.Role == Role && S.bFirstPerson == bFirstPerson && !S.BehaviorGraph.IsEmpty(); }))
+	auto HasRole = [&](FRaceSubgraph::ERole R)
+	{
+		return Subgraphs.ContainsByPredicate([&](const FRaceSubgraph& S) { return S.Role == R && S.bFirstPerson == bFirstPerson && !S.BehaviorGraph.IsEmpty(); });
+	};
+	// Creatures with no movement-type subgraph (radroaches) keep their whole behaviour, at rest and fighting, in the
+	// weapon role's graph ("RadroachSharedCoreWrappingBehavior"): without it the root graph holds its bind pose.
+	if (Role == FRaceSubgraph::ERole::MT && !HasRole(Role) && HasRole(FRaceSubgraph::ERole::Weapon))
+	{
+		Role = FRaceSubgraph::ERole::Weapon;
+	}
+	// Others (brahmin, dogs, deathclaws...) have no subgraphs: their project's root graph is the whole behaviour, with
+	// clips in the project's own folders.
+	if (!HasRole(Role))
 	{
 		UE_LOG(LogCEWorld, Verbose, TEXT("Behaviour: race %s has %d subgraphs, none for role %d: its project's root graph alone"), *Race.EditorId, Subgraphs.Num(), int32(Role));
 		return true;

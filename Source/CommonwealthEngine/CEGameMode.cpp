@@ -102,6 +102,33 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			}
 		};
 		Scripts->ShowNotification = [ForEachPlayer](const FString& Text) { ForEachPlayer([&](ACEPlayerController& PC) { PC.ClientNotification(Text); }); };
+		// Message boxes and the menus scripts open go to the host (the first player): one answer is the game's.
+		auto Host = [WeakWorld]() -> ACEPlayerController*
+		{
+			UWorld* World = WeakWorld.Get();
+			return World ? Cast<ACEPlayerController>(World->GetFirstPlayerController()) : nullptr;
+		};
+		Scripts->ShowMessageBox = [this, Host](const FCEMessageBox& Box, TFunction<void(int32)> OnChosen)
+		{
+			ACEPlayerController* PC = Host();
+			if (!PC) return false;
+			const int32 Id = NextMessageBoxId++;
+			MessageBoxes.Add(Id, MoveTemp(OnChosen));
+			PC->ClientMessageBox(Id, Box.Title, Box.Text, Box.Buttons);
+			return true;
+		};
+		Scripts->OpenMenu = [Host](const FString& Menu)
+		{
+			ACEPlayerController* PC = Host();
+			if (!PC || !Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase)) return false;
+			PC->ClientOpenMenu(Menu);
+			return true;
+		};
+		Scripts->SetInputDisabled = [ForEachPlayer](const FCEInputDisabled& Disabled)
+		{
+			ForEachPlayer([&](ACEPlayerController& PC) { PC.ClientSetInputDisabled(Disabled.Flags); });
+		};
+		Scripts->ForceFirstPerson = [ForEachPlayer](bool bFirstPerson) { ForEachPlayer([&](ACEPlayerController& PC) { PC.ClientForceFirstPerson(bFirstPerson); }); };
 		Scripts->ShowQuestUpdate = [ForEachPlayer](const FCEQuestUpdate& Update)
 		{
 			const FCEQuestNotice Notice(Update);
@@ -113,6 +140,20 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			UE_LOG(LogCommonwealth, Log, TEXT("Travel through %s to %s"), *Door.ToString(), *TeleportDoor.ToString());
 			PendingTravel = FPendingTravel{ TeleportDoor, Arrival };
 			GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->SetBusy(TEXT("Travelling"));
+		};
+		Scripts->PlayCharacterIdle = [Find, WeakWorld](const FFormKey& Reference, const FFormKey& Idle)
+		{
+			ACECharacter* Body = Find(Reference);
+			UWorld* World = WeakWorld.Get();
+			UCEWorldSubsystem* Worlds = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = Worlds ? Worlds->GetGameData(Error) : nullptr;
+			FRecordData Record;
+			if (!Body || !Data || !Data->GetDatabase().Read(Idle, Record, Error)) return false;
+			const FString EditorId = Record.GetString(CEData::MakeTag("EDID"));
+			if (EditorId.IsEmpty()) return false;
+			Body->PlayIdle(EditorId);
+			return true;
 		};
 		Scripts->ReadAppearance = [Find](const FFormKey& Reference, FCEAppearance& Out)
 		{
@@ -578,6 +619,12 @@ bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlac
 	PlacePlayers(CEWorld::ToUnrealPosition(Arrival.Position), Facing, false, bFree);
 	UE_LOG(LogCommonwealth, Log, TEXT("Travelled to %s (%s) in %.2f s"), *Info.EditorId, *Cell.ToString(), FPlatformTime::Seconds() - Start);
 	return true;
+}
+
+void ACEGameMode::MessageBoxChosen(int32 Id, int32 Button)
+{
+	TFunction<void(int32)> OnChosen;
+	if (MessageBoxes.RemoveAndCopyValue(Id, OnChosen) && OnChosen) OnChosen(Button);
 }
 
 void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const FVector& Direction)

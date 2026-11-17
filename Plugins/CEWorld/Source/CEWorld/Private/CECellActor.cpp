@@ -562,8 +562,75 @@ bool ACECellActor::NotifyScripts()
 	{
 		// Scripts run on the server only.
 		if (GetNetMode() != NM_Client) Scripts->OnCellLoaded(this);
+		if (!EnableChangedHandle.IsValid()) EnableChangedHandle = Scripts->OnEnableChanged.AddUObject(this, &ACECellActor::OnReferenceEnableChanged);
+		// Collision markers as scripts left them (enabled or disabled before this cell loaded).
+		for (const TPair<FFormKey, TArray<TWeakObjectPtr<UPrimitiveComponent>>>& Marker : CollisionMarkers)
+		{
+			const bool bEnabled = !Scripts->IsDisabled(Marker.Key);
+			for (const TWeakObjectPtr<UPrimitiveComponent>& Shape : Marker.Value)
+			{
+				if (Shape.IsValid()) Shape->SetCollisionEnabled(bEnabled ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+			}
+		}
 	}
 	return true;
+}
+
+void ACECellActor::OnReferenceEnableChanged(const FFormKey& Reference, bool bEnabled)
+{
+	if (const TArray<TWeakObjectPtr<UPrimitiveComponent>>* Shapes = CollisionMarkers.Find(Reference))
+	{
+		for (const TWeakObjectPtr<UPrimitiveComponent>& Shape : *Shapes)
+		{
+			if (Shape.IsValid()) Shape->SetCollisionEnabled(bEnabled ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+		}
+	}
+	// Its own components (moving objects' parts, loose clutter): shown or hidden. (Batched instances stay as they are.)
+	auto ShowComponent = [bEnabled](UPrimitiveComponent* Component)
+	{
+		if (!Component) return;
+		Component->SetVisibility(bEnabled, true);
+		Component->SetCollisionEnabled(bEnabled ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+	};
+	for (FAnimatedInstance& Instance : Animated)
+	{
+		if (Instance.Reference != Reference) continue;
+		for (UStaticMeshComponent* Part : Instance.Parts) ShowComponent(Part);
+		if (Instance.Skin) Instance.Skin->SetVisibility(bEnabled, true);
+	}
+	for (const TPair<TObjectKey<UPrimitiveComponent>, TArray<int32>>& Pair : ComponentItems)
+	{
+		UPrimitiveComponent* Component = Pair.Key.ResolveObjectPtr();
+		if (!Component || Component->IsA<UInstancedStaticMeshComponent>() || !Pair.Value.Num()) continue;
+		if (Pair.Value.ContainsByPredicate([&](int32 i) { return !PlacedItems.IsValidIndex(i) || PlacedItems[i].Reference != Reference; })) continue;
+		ShowComponent(Component);
+	}
+	if (!bEnabled || !HasAuthority()) return;
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	for (const TPair<TObjectKey<UPrimitiveComponent>, FFormKey>& Trigger : TriggerReferences)
+	{
+		UPrimitiveComponent* Volume = Trigger.Value == Reference ? Trigger.Key.ResolveObjectPtr() : nullptr;
+		if (!Volume || !Scripts) continue;
+		TArray<AActor*> Inside;
+		Volume->GetOverlappingActors(Inside, APawn::StaticClass());
+		for (AActor* Other : Inside)
+		{
+			const APawn* Pawn = Cast<APawn>(Other);
+			if (Pawn && Pawn->IsPlayerControlled()) Scripts->OnTriggerEnter(Reference, UCEScriptSubsystem::PlayerReference());
+		}
+	}
+	for (const TPair<TObjectKey<UPrimitiveComponent>, int32>& Auto : AutoDoorVolumes)
+	{
+		UPrimitiveComponent* Volume = Doors.IsValidIndex(Auto.Value) && Doors[Auto.Value].Reference == Reference ? Auto.Key.ResolveObjectPtr() : nullptr;
+		if (!Volume) continue;
+		TArray<AActor*> Inside;
+		Volume->GetOverlappingActors(Inside, APawn::StaticClass());
+		for (AActor* Other : Inside)
+		{
+			OnAutoDoorOverlap(Volume, Other, nullptr, 0, false, FHitResult());
+			break;
+		}
+	}
 }
 
 void ACECellActor::EndPlay(const EEndPlayReason::Type Reason)
@@ -571,6 +638,8 @@ void ACECellActor::EndPlay(const EEndPlayReason::Type Reason)
 	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
 	{
 		Scripts->OnCellUnloaded(this);
+		Scripts->OnEnableChanged.Remove(EnableChangedHandle);
+		EnableChangedHandle.Reset();
 	}
 	if (PendingTask.IsValid())
 	{
@@ -1023,6 +1092,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	}
 	FreeComponents.Reset();
 	// Objects the opening leaves posed differently from their default (DefaultGame.ini [CommonwealthEngine.WorldStart]).
+	if (CEData::IsWorldStartActive())
 	{
 		TArray<FString> Starts;
 		GConfig->GetArray(TEXT("CommonwealthEngine.WorldStart"), TEXT("StartAnimation"), Starts, GGameIni);
@@ -1105,9 +1175,16 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		Target.Box = Local.TransformBy(World);
 		if (Target.bAutomatic && Local.IsValid)
 		{
-			// Walk (or ride) into it and through you go.
+			// Walk (or ride) into it and through you go. The game takes travellers a little short of the marker (Vault
+			// 111's lift stops with the player's head some 50 units below its load door): the volume reaches 64 units
+			// (about 90 cm) further each way, and across at least a lift's width (the marker is a small sign over the
+			// middle of a platform the player may stand anywhere on: 256 units each way).
 			UBoxComponent* Volume = NewObject<UBoxComponent>(this);
-			Volume->SetBoxExtent(Local.GetExtent(), false);
+			const double U = CEWorld::UnitsToCm;
+			FVector Extent = Local.GetExtent() + FVector(64.0 * U);
+			Extent.X = FMath::Max(Extent.X, 256.0 * U);
+			Extent.Y = FMath::Max(Extent.Y, 256.0 * U);
+			Volume->SetBoxExtent(Extent, false);
 			Volume->SetMobility(EComponentMobility::Static);
 			Volume->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 			Volume->SetCollisionObjectType(ECC_WorldStatic);
@@ -1156,7 +1233,9 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		Shape->SetHiddenInGame(true);
 		Shape->SetupAttachment(RootComponent);
 		Shape->SetWorldTransform(World);
+		if (Marker.bStartsDisabled) Shape->SetCollisionEnabled(ECollisionEnabled::NoCollision); // until a script enables it
 		Shape->RegisterComponent();
+		CollisionMarkers.FindOrAdd(Marker.Reference).Add(Shape);
 		++NumCollisionMarkers;
 	}
 	if (NumCollisionMarkers > 0) UE_LOG(LogCEWorld, Log, TEXT("Collision markers: %d"), NumCollisionMarkers);
@@ -1925,8 +2004,10 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 	// Otherwise the nearest door whose box the ray enters in reach.
 	const FDoorTarget* Door = nullptr;
 	double DoorDistance = Limit;
+	const UCEScriptSubsystem* DoorScripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	for (const FDoorTarget& Target : Doors)
 	{
+		if (DoorScripts && DoorScripts->IsDisabled(Target.Reference)) continue;
 		double Distance = 0.0;
 		if (AnimatedHit != INDEX_NONE ? Target.AnimatedIndex == AnimatedHit
 			: RayEntersBox(Target.Box, Start, Direction, Limit, Distance) && Distance <= DoorDistance)

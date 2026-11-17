@@ -43,6 +43,9 @@ public:
 	/** Server: activate along a player's view (E). Load doors move everyone to the destination cell. */
 	void Activate(APlayerController* Who, const FVector& Start, const FVector& Direction);
 
+	/** A player answered a script's message box (ACEPlayerController::ServerMessageBoxChosen). */
+	void MessageBoxChosen(int32 Id, int32 Button);
+
 	/** Called by ACEPlayerController::ServerReceiveFrame. */
 	void ReceiveFrame(ACEPlayerController* From, const TArray<uint8>& Frame);
 
@@ -89,6 +92,9 @@ private:
 	/** A load door into an exterior: the players are held (no gravity) at the arrival until the area is in. */
 	struct FPendingArrival { FVector Location; FRotator Facing; bool bFree = false; FString Name; double Start = 0; };
 	TOptional<FPendingArrival> PendingArrival;
+	/** Scripts' open message boxes: id -> what to do with the button chosen. */
+	TMap<int32, TFunction<void(int32)>> MessageBoxes;
+	int32 NextMessageBoxId = 1;
 	struct FPendingTravel { FFormKey Door; FPlacement Arrival; int32 Frames = 0; };
 	TOptional<FPendingTravel> PendingTravel;
 	TArray<TPair<double, FString>> Script;

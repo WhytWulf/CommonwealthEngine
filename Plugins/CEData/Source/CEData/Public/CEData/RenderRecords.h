@@ -310,6 +310,8 @@ struct CEDATA_API FCellRenderList
 		/** The reference's primitive (XPRM), if any: half extents (game units) and shape (1 box, 2 sphere...). */
 		FVector3f PrimitiveExtents = FVector3f::ZeroVector;
 		uint32 PrimitiveType = 0;
+		/** Disabled when the cell loads (a script may enable it). */
+		bool bStartsDisabled = false;
 	};
 
 	/**
@@ -364,6 +366,8 @@ struct CEDATA_API FCellRenderList
 		FPlacement TeleportPlacement;
 		/** Automatic: walking into it travels (the hidden load doors at the bottom of lifts and shafts). */
 		bool bAutomatic = false;
+		/** Disabled when the cell loads (a script may enable it): kept for its travel, not drawn. */
+		bool bStartsDisabled = false;
 	};
 	TArray<FDoor> Doors;
 
@@ -422,6 +426,12 @@ namespace CEData
 	 */
 	CEDATA_API void SetStartDisabled(const TArray<FFormKey>& References);
 	CEDATA_API bool IsStartDisabled(const FFormKey& Reference);
+	/**
+	 * The opening is being played (its quest started): the world is as the plugins have it, not as the opening leaves
+	 * it, so the world start's disabled references and poses no longer apply.
+	 */
+	CEDATA_API void EndWorldStart();
+	CEDATA_API bool IsWorldStartActive();
 	/** "Fallout4.esm:0244EC" -> key (null if malformed). */
 	CEDATA_API FFormKey ParseFormKey(const FString& Text);
 

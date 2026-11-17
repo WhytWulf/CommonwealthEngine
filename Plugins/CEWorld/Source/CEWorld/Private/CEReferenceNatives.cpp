@@ -324,7 +324,6 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	{
 		if (Bool(C, 0, true)) State->Teammates.Add(Self(C)); else State->Teammates.Remove(Self(C));
 	});
-	V.RegisterNative(Actor, TEXT("PlayIdle"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
 	V.RegisterNative(Actor, TEXT("EvaluatePackage"), [](FNativeCall&) {});
 	V.RegisterNative(Actor, TEXT("GetSitState"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
 	V.RegisterNative(Actor, TEXT("IsInCombat"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
@@ -551,21 +550,6 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		if (TArray<FFormKey>* F = State->InventoryFilters.Find(FilterKey(C))) F->Remove(ArgForm(C, 0));
 	});
 	V.RegisterNative(TEXT("ScriptObject"), TEXT("RemoveAllInventoryEventFilters"), [this, FilterKey](FNativeCall& C) { State->InventoryFilters.Remove(FilterKey(C)); });
-
-	// ---------------------------------------------------------------- input layers: objects of their own (controls stay with the game)
-	V.RegisterNative(TEXT("InputEnableLayer"), TEXT("Create"), [this](FNativeCall& C)
-	{
-		TSharedRef<FScriptGameObject> Layer = MakeShared<FScriptGameObject>();
-		Layer->HostId = NextHostId++;
-		Layer->NativeClass = TEXT("InputEnableLayer");
-		State->Detached.Add(Layer);
-		C.Result = SV::MakeObject(VM->InstanceAs(Layer, TEXT("InputEnableLayer")));
-	});
-	V.RegisterNative(TEXT("InputEnableLayer"), TEXT("Delete"), [this](FNativeCall& C)
-	{
-		const TSharedPtr<FScriptGameObject> Owner = C.Self ? C.Self->Owner.Pin() : nullptr;
-		State->Detached.RemoveAllSwap([&](const TSharedPtr<FScriptGameObject>& O) { return O == Owner; });
-	});
 
 	// ---------------------------------------------------------------- sounds: instance ids (sounds play once the audio side takes them)
 	V.RegisterNative(TEXT("Sound"), TEXT("Play"), [this](FNativeCall& C) { C.Result = SV::MakeInt(State->NextSoundId++); });

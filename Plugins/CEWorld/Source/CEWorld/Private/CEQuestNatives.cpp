@@ -4,6 +4,7 @@
 #include "CEScriptState.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "Misc/ConfigCacheIni.h"
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/Conditions.h"
@@ -157,6 +158,23 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 	};
 	Host.StageSet = [this](const FFormKey& Quest, int32 Stage)
 	{
+		// The opening being played ([CommonwealthEngine.WorldStart] OpeningQuest): the world starts as the plugins
+		// have it, so the world start (the state the opening leaves) is dropped.
+		if (CEData::IsWorldStartActive())
+		{
+			static const FFormKey Opening = []
+			{
+				FString Entry;
+				GConfig->GetString(TEXT("CommonwealthEngine.WorldStart"), TEXT("OpeningQuest"), Entry, GGameIni);
+				return CEData::ParseFormKey(Entry);
+			}();
+			if (!Opening.IsNull() && Quest == Opening)
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Quest %s: the opening is being played; the world start no longer applies"), *Quest.ToString());
+				CEData::EndWorldStart();
+				EnableInfos.Reset();
+			}
+		}
 		if (!CVarLogStages.GetValueOnGameThread()) return;
 		const FQuestRecord* Record = QuestRecord(Quest);
 		UE_LOG(LogCEWorld, Log, TEXT("Quest %s (%s): stage %d set"), *Quest.ToString(), Record ? *Record->EditorId : TEXT("?"), Stage);

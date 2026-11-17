@@ -42,6 +42,26 @@ public:
 	/** Server -> client: a line in the HUD's messages. */
 	UFUNCTION(Client, Reliable)
 	void ClientNotification(const FString& Text);
+	/** Server -> client: a script's message box (the player's choice goes back with ServerMessageBoxChosen). */
+	UFUNCTION(Client, Reliable)
+	void ClientMessageBox(int32 Id, const FString& Title, const FString& Text, const TArray<FString>& Buttons);
+	UFUNCTION(Server, Reliable)
+	void ServerMessageBoxChosen(int32 Id, int32 Button);
+	/** Server -> client: a game menu a script opened ("LooksMenu"); its closing goes back with ServerMenuClosed. */
+	UFUNCTION(Client, Reliable)
+	void ClientOpenMenu(const FString& Menu);
+	UFUNCTION(Server, Reliable)
+	void ServerMenuClosed(const FString& Menu);
+	/** Server -> client: what scripts' input enable layers turn off (FCEInputDisabled flags). */
+	UFUNCTION(Client, Reliable)
+	void ClientSetInputDisabled(uint32 Flags);
+	uint32 GetScriptInputDisabled() const { return ScriptInputDisabled; }
+	/** Server -> client: first or third person, as a script forces it. */
+	UFUNCTION(Client, Reliable)
+	void ClientForceFirstPerson(bool bFirstPerson);
+	/** The console's answer to the open message box (for tests): picks button Index (0 = the first). */
+	UFUNCTION(Exec)
+	void msgbox(int32 Index);
 	/** The quests this player has been told about (the Pip-Boy's QUESTS). */
 	const FCEJournal& GetJournal() const { return Journal; }
 
@@ -282,6 +302,7 @@ public:
 	double ClientScriptStart = -1.0;
 
 private:
+	uint32 ScriptInputDisabled = 0;
 	void TickNetTest();
 	void FinishNetTest(const TCHAR* Which, bool bPass, const FString& Detail);
 
