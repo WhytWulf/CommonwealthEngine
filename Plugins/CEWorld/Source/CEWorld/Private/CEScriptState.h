@@ -60,6 +60,9 @@ struct FCEScriptState
 	TMap<FFormKey, int32> LockLevels;
 	TMap<FFormKey, bool> Locked;
 	TSet<FFormKey> Dead;
+	/** RegisterForHitEvent: one hit each (the game's registrations are one-shot). Null aggressor: any. */
+	struct FHitListener { FFormKey Target; FFormKey Aggressor; TWeakPtr<CEScript::FScriptInstance> Listener; };
+	TArray<FHitListener> HitListeners;
 	TSet<FFormKey> Destroyed;
 	TSet<FFormKey> Deleted;
 	TSet<FFormKey> Essential;

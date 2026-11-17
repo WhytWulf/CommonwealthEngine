@@ -108,6 +108,19 @@ public:
 	float SwapBlendDuration = 0.25f;
 	/** Active state path, e.g. "RootBehavior/RaiderRoot > MTRoot_SM/Locomotion > ...", for logs. */
 	FString DescribeActive() const;
+	/** Every event the loaded graphs know (for logs and for picking an event a graph answers to). */
+	TArray<FName> KnownEvents() const
+	{
+		TSet<FName> All;
+		for (const FGraph& G : Graphs) All.Append(G.Events);
+		return All.Array();
+	}
+	/** Does any loaded graph know this event? */
+	bool KnowsEvent(FName Event) const
+	{
+		for (const FGraph& G : Graphs) if (G.EventIndex.Contains(Event)) return true;
+		return false;
+	}
 	/** The animation of the clip the active states lead to (as the graph names it: "nif:Stage2" for a model's sequence). */
 	FString GetActiveAnimation() const;
 	/** The active state machines' ways out of their current states (for logs). */

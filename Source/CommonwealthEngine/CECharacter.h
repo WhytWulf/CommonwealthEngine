@@ -55,6 +55,8 @@ public:
 
 	/** The behaviour graph's active states (for logs). */
 	FString DescribeBehavior() const;
+	/** The behaviour graphs' events containing Filter (for logs). */
+	FString DescribeGraphEvents(const FString& Filter) const;
 
 	/** Water surface Z (cm) over the character's position, if it stands in loaded cell water. */
 	TOptional<double> WaterSurface() const;
@@ -143,6 +145,29 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerDropItem(FCEFormRef Item, int32 Count);
 
+	/**
+	 * Combat (CECharacterCombat.cpp). The server decides: health, damage, death, who fights whom. Health and death
+	 * replicate to everyone; scripts see them as the actor's Health value and IsDead, and hear OnHit, OnDeath,
+	 * OnCombatStateChanged.
+	 */
+	float GetHealth() const { return Health; }
+	float GetHealthMax() const { return HealthMax; }
+	bool IsDead() const { return bDead; }
+	/** Server: takes damage from Source (null: none) with Weapon (null: unarmed); dies at 0. */
+	void ApplyDamage(float Amount, ACECharacter* Source, const FFormKey& Weapon = FFormKey());
+	/** Server: dies (Killer may be null). */
+	void Kill(ACECharacter* Killer);
+	/** Server: a dead player comes back at full health. */
+	void Revive();
+	/** Server: fights Target (null: stops fighting). */
+	void StartCombatWith(ACECharacter* Target);
+	ACECharacter* GetCombatTarget() const { return CombatTarget.Get(); }
+	/** Who this is to scripts: an NPC's placed reference, or the player. */
+	FFormKey GetScriptReference() const;
+	/** The owning player's attack (the mouse button): fires or swings the equipped weapon, punches without one. */
+	UFUNCTION(Server, Reliable)
+	void ServerAttack();
+
 	/** Teleports so the feet stand at Floor. */
 	void PlaceFeetAt(const FVector& Floor);
 	/** Teleports so the eyes are at Eyes. */
@@ -151,6 +176,50 @@ public:
 private:
 	UPROPERTY(ReplicatedUsing = OnRep_NoClip)
 	bool bNoClip = false;
+
+	// Combat (CECharacterCombat.cpp).
+	UPROPERTY(Replicated)
+	float Health = 100.f;
+	UPROPERTY(Replicated)
+	float HealthMax = 100.f;
+	UPROPERTY(ReplicatedUsing = OnRep_Dead)
+	bool bDead = false;
+	UFUNCTION()
+	void OnRep_Dead();
+	/** Every machine: lies the body down (or stands it back up) as bDead says. */
+	void ApplyDeathState();
+	bool bDeathShown = false;
+	/**
+	 * Every machine: the body falls as it dies (until there are ragdolls): people topple backwards from the feet,
+	 * creatures flip onto their backs. FallTime runs 0..1; the mesh's own placement is kept to stand it back up.
+	 */
+	FTransform DeathFallTransform() const;
+	float DeathFall = -1.f;
+	FTransform MeshStanding;
+	/** The body's standing height (cm) when it died: tall bodies topple, low ones roll onto their backs. */
+	float DeathHeight = 0.f;
+	/** What the records say about how it fights (server; loaded once). */
+	TSharedPtr<struct FCECombatSetup> CombatSetup;
+	void LoadCombat();
+	TWeakObjectPtr<ACECharacter> CombatTarget;
+	/** Who hurt it: it fights back whatever its aggression. */
+	TArray<TWeakObjectPtr<ACECharacter>> Attackers;
+	double NextAttackAt = 0.0, AttackLandsAt = -1.0, NextDetectAt = 0.0, ChaseRepathAt = 0.0, LastSeenTarget = 0.0, ReviveAt = -1.0;
+	int32 PendingAttack = INDEX_NONE;
+	TArray<FVector> ChasePath;
+	int32 ChaseIndex = 0;
+	/** Server, each tick: finds someone to fight, closes in and attacks. True while it's fighting (the sandbox waits). */
+	bool TickCombat(float DeltaSeconds, double Now);
+	bool IsHostileTo(const ACECharacter& Other) const;
+	bool CanSee(const ACECharacter& Other) const;
+	/** An attack lands (its HitFrame, or its time): the target takes the damage if it's still in reach. */
+	void LandAttack();
+	void SetCombatTarget(ACECharacter* Target);
+	/** The player's attack button: held, automatic weapons keep firing. */
+	void AttackPressed();
+	void AttackReleased() { bAttackHeld = false; }
+	bool bAttackHeld = false;
+	double NextLocalAttack = 0.0, NextServerAttack = 0.0;
 
 	/**
 	 * NPCs' sandbox, until AI packages run (server): now and then walk to a free seat or idle marker near home, use it
@@ -474,6 +543,8 @@ private:
 	void SprintReleased() { SetSprint(false); }
 	void SetSprint(bool bOn);
 	void JumpOrRise();
+	/** Local player: repeats the attack while the button's held with an automatic weapon. */
+	void TickAttackInput(double Now);
 	/** E: the game's Activate. */
 	void Activate();
 	/** R: draw or holster the weapon. */

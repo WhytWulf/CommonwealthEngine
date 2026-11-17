@@ -60,25 +60,8 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	}
 
 	// ---------------------------------------------------------------- actor values: set base, else the base object's PRPS, else 0
-	auto BaseValue = [this, BaseOf](const FFormKey& Reference, const FFormKey& Value) -> float
-	{
-		if (const TMap<FFormKey, float>* Set = State->BaseValues.Find(Reference))
-		{
-			if (const float* F = Set->Find(Value)) return *F;
-		}
-		float Out = 0.f;
-		FRecordData R;
-		if (ReadRecord(BaseOf(Reference), R)) Pairs<float>(R, Tag("PRPS"), [&](const FFormKey& AV, float F) { if (AV == Value) Out = F; });
-		return Out;
-	};
-	auto CurrentValue = [this, BaseValue](const FFormKey& Reference, const FFormKey& Value) -> float
-	{
-		if (const TMap<FFormKey, float>* Set = State->Values.Find(Reference))
-		{
-			if (const float* F = Set->Find(Value)) return *F;
-		}
-		return BaseValue(Reference, Value);
-	};
+	auto BaseValue = [this](const FFormKey& Reference, const FFormKey& Value) { return GetActorBaseValue(Reference, Value); };
+	auto CurrentValue = [this](const FFormKey& Reference, const FFormKey& Value) { return GetActorValue(Reference, Value); };
 	V.RegisterNative(Ref, TEXT("GetValue"), [this, Self, CurrentValue](FNativeCall& C) { C.Result = SV::MakeFloat(CurrentValue(Self(C), ArgForm(C, 0))); });
 	V.RegisterNative(Ref, TEXT("GetBaseValue"), [this, Self, BaseValue](FNativeCall& C) { C.Result = SV::MakeFloat(BaseValue(Self(C), ArgForm(C, 0))); });
 	V.RegisterNative(Ref, TEXT("GetValuePercentage"), [this, Self, BaseValue, CurrentValue](FNativeCall& C)
@@ -281,10 +264,10 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		{
 			const FFormKey Me = Self(C);
 			if (Me == PlayerReference() || State->Dead.Contains(Me)) return;
-			State->Dead.Add(Me);
-			const SV Killer = C.Args.Num() ? C.Args[0] : SV();
-			SendRefEvent(Me, TEXT("OnDying"), { Killer });
-			SendRefEvent(Me, TEXT("OnDeath"), { Killer });
+			const FFormKey Killer = C.Args.Num() && C.Args[0].Object ? ArgForm(C, 0) : FFormKey();
+			// The game kills the character (which reports back through SetActorDead); with none loaded, just the state.
+			if (OnKillActor) OnKillActor(Me, Killer);
+			if (!State->Dead.Contains(Me)) SetActorDead(Me, true, Killer);
 		});
 	}
 	V.RegisterNative(Actor, TEXT("Resurrect"), [this, Self](FNativeCall& C) { State->Dead.Remove(Self(C)); });
@@ -326,13 +309,15 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	});
 	V.RegisterNative(Actor, TEXT("EvaluatePackage"), [](FNativeCall&) {});
 	V.RegisterNative(Actor, TEXT("GetSitState"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
-	V.RegisterNative(Actor, TEXT("IsInCombat"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
-	V.RegisterNative(Actor, TEXT("GetCombatState"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
 	V.RegisterNative(Actor, TEXT("GetLevel"), [this, Self](FNativeCall& C)
 	{
 		FRecordData R;
 		int16 Level = 1;
-		if (ReadRecord(State->Created.Contains(Self(C)) ? State->Created[Self(C)] : Self(C), R)) R.Read(Tag("ACBS"), 8, Level);
+		// ACBS: flags (4), XP offset (2), level (2). (A placed reference reads its base's.)
+		const FFormKey Me = Self(C);
+		FFormKey Base = State->Created.Contains(Me) ? State->Created[Me] : ReferenceBase(Me);
+		if (Base.IsNull()) Base = Me;
+		if (ReadRecord(Base, R)) R.Read(Tag("ACBS"), 6, Level);
 		C.Result = SV::MakeInt(FMath::Max<int32>(1, Level));
 	});
 

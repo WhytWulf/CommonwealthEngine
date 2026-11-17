@@ -1531,3 +1531,91 @@ void ACEPlayerController::mcmset(const FString& ModName, const FString& Control,
 {
 	if (!FrontEnd || !FrontEnd->SetModSetting(ModName, Control, Value)) UE_LOG(LogTemp, Warning, TEXT("mcmset: no setting %s in %s"), *Control, *ModName);
 }
+
+void ACEPlayerController::dumprecord(const FString& Form)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	FString Left, Right;
+	FFormKey Key;
+	if (Form.Split(TEXT(":"), &Left, &Right))
+	{
+		if (Left.Len() == 4 && !Left.Contains(TEXT(".")))
+		{
+			const uint32 Type = uint32(uint8(Left[0])) | uint32(uint8(Left[1])) << 8 | uint32(uint8(Left[2])) << 16 | uint32(uint8(Left[3])) << 24;
+			Key = Data->GetDatabase().FindByEditorId(Type, Right);
+		}
+		else Key = FFormKey(FName(*Left), FParse::HexNumber(*Right));
+	}
+	FRecordData Record;
+	if (Key.IsNull() || !Data->GetDatabase().Read(Key, Record, Error))
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("dumprecord %s: not found %s"), *Form, *Error);
+		return;
+	}
+	const uint32 T = Record.Type;
+	UE_LOG(LogCommonwealth, Log, TEXT("dumprecord %s: %s %c%c%c%c from %s, %d fields"), *Form, *Key.ToString(), TCHAR(T & 0xFF), TCHAR((T >> 8) & 0xFF), TCHAR((T >> 16) & 0xFF), TCHAR(T >> 24), *Record.Plugin.ToString(), Record.Fields.Num());
+	TMap<uint32, int32> Seen;
+	for (const FRecordData::FField& F : Record.Fields)
+	{
+		const int32 Index = Seen.FindOrAdd(F.Tag)++;
+		FString Hex;
+		for (int32 i = 0; i < FMath::Min(F.Size, 96); ++i) Hex += FString::Printf(TEXT("%02X%s"), Record.Data[F.Offset + i], (i % 4 == 3) ? TEXT(" ") : TEXT(""));
+		FString Extra;
+		if (F.Size == 4) Extra = TEXT(" form ") + Record.GetFormKey(F.Tag, 0).ToString();
+		if (F.Size > 1 && Record.Data[F.Offset + F.Size - 1] == 0 && FChar::IsPrint(TCHAR(Record.Data[F.Offset]))) Extra += TEXT(" \"") + FString(UTF8_TO_TCHAR(reinterpret_cast<const ANSICHAR*>(Record.Data.GetData() + F.Offset))) + TEXT("\"");
+		UE_LOG(LogCommonwealth, Log, TEXT("  %c%c%c%c[%d] %d: %s%s"), TCHAR(F.Tag & 0xFF), TCHAR((F.Tag >> 8) & 0xFF), TCHAR((F.Tag >> 16) & 0xFF), TCHAR(F.Tag >> 24), Index, F.Size, *Hex, *Extra);
+	}
+}
+
+/** The player ("player") or the nearest character whose base editor ID contains Who. */
+static ACECharacter* FindCharacterNamed(ACEPlayerController& PC, const FString& Who)
+{
+	ACECharacter* Best = nullptr;
+	if (Who.Equals(TEXT("player"), ESearchCase::IgnoreCase)) Best = Cast<ACECharacter>(PC.GetPawn());
+	else
+	{
+		UCEWorldSubsystem* World = PC.GetGameInstance() ? PC.GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+		double BestDistance = TNumericLimits<double>::Max();
+		for (TActorIterator<ACECharacter> It(PC.GetWorld()); It; ++It)
+		{
+			if (!It->IsNpc() || !Data) continue;
+			FRecordData R;
+			if (!Data->GetDatabase().Read(It->GetActorBase(), R, Error) || !R.GetString(CEData::MakeTag("EDID")).Contains(Who)) continue;
+			const double D = PC.GetPawn() ? FVector::Dist(It->GetActorLocation(), PC.GetPawn()->GetActorLocation()) : 0.0;
+			if (D < BestDistance) { BestDistance = D; Best = *It; }
+		}
+	}
+	return Best;
+}
+
+void ACEPlayerController::graphevents(const FString& Who, const FString& Filter)
+{
+	ACECharacter* Best = FindCharacterNamed(*this, Who);
+	if (!Best) { UE_LOG(LogCommonwealth, Warning, TEXT("graphevents: no %s"), *Who); return; }
+	UE_LOG(LogCommonwealth, Log, TEXT("graphevents %s: %s"), *Who, *Best->DescribeGraphEvents(Filter));
+}
+
+
+void ACEPlayerController::attack(int32 Count)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (!Body) return;
+	for (int32 i = 0; i < FMath::Clamp(Count, 1, 50); ++i)
+	{
+		FTimerHandle Handle;
+		GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(Body, [Body] { Body->ServerAttack(); }), 0.05f + i * 0.4f, false);
+	}
+}
+
+void ACEPlayerController::kill(const FString& Who)
+{
+	if (!HasAuthority()) return;
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	if (!Body) { UE_LOG(LogCommonwealth, Warning, TEXT("kill: no %s"), *Who); return; }
+	Body->Kill(Cast<ACECharacter>(GetPawn()) == Body ? nullptr : Cast<ACECharacter>(GetPawn()));
+}

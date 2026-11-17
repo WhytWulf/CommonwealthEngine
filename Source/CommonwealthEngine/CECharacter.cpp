@@ -155,6 +155,9 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME_CONDITION(ACECharacter, Inventory, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, EquippedWeapon);
 	DOREPLIFETIME(ACECharacter, bWeaponDrawn);
+	DOREPLIFETIME(ACECharacter, Health);
+	DOREPLIFETIME(ACECharacter, HealthMax);
+	DOREPLIFETIME(ACECharacter, bDead);
 }
 
 void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
@@ -168,6 +171,8 @@ void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 	PlayerInput->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ACECharacter::JumpOrRise);
 	PlayerInput->BindKey(EKeys::SpaceBar, IE_Released, this, &ACECharacter::StopJumping2);
 	PlayerInput->BindKey(EKeys::E, IE_Pressed, this, &ACECharacter::Activate);
+	PlayerInput->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ACECharacter::AttackPressed);
+	PlayerInput->BindKey(EKeys::LeftMouseButton, IE_Released, this, &ACECharacter::AttackReleased);
 	PlayerInput->BindKey(EKeys::R, IE_Pressed, this, &ACECharacter::ToggleWeapon);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Pressed, this, &ACECharacter::SprintPressed);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Released, this, &ACECharacter::SprintReleased);
@@ -178,6 +183,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	UpdateWater();
 	UpdateSnow(DeltaSeconds);
+	if (bDead && DeathFall >= 0.f) DeathFall = FMath::Min(1.f, DeathFall + DeltaSeconds / 0.7f);
 	PushBodies(DeltaSeconds);
 	UpdateBody();
 	UpdateWeapon();
@@ -193,8 +199,14 @@ void ACECharacter::Tick(float DeltaSeconds)
 			Controller->SetControlRotation(View);
 		}
 	}
-	if (HasAuthority() && IsNpc()) TickSandbox(DeltaSeconds);
-	if (Controller && IsLocallyControlled())
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (HasAuthority())
+	{
+		const bool bFighting = TickCombat(DeltaSeconds, Now);
+		if (IsNpc() && !bFighting && !bDead) TickSandbox(DeltaSeconds);
+	}
+	if (Controller && IsLocallyControlled()) TickAttackInput(Now);
+	if (Controller && IsLocallyControlled() && !bDead)
 	{
 		MoveForward(0.f);
 		MoveRight(0.f);
@@ -454,6 +466,7 @@ void ACECharacter::UpdateBody()
 	const double Back = bOwnView ? CVarFirstPersonBack.GetValueOnGameThread() : 0.0;
 	GetMesh()->SetRelativeLocation(FVector(-Back, 0.0, -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()));
 	UpdateAnimation();
+	if (bDead && DeathFall >= 0.f) GetMesh()->SetRelativeTransform(DeathFallTransform());
 }
 
 void ACECharacter::UpdateAnimation()
@@ -1419,6 +1432,9 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 
 	const TArray<FName> Raised = B.TakeEmitted();
 	ForwardGraphEvents(Raised);
+	// An attack lands on its swing's hit frame.
+	static const FName HitFrame(TEXT("HitFrame"));
+	if (HasAuthority() && AttackLandsAt >= 0.0 && Raised.Contains(HitFrame)) LandAttack();
 	if (FirstPerson)
 	{
 		FirstPerson->Update(DeltaSeconds);
@@ -1872,7 +1888,7 @@ void ACECharacter::MoveUp(float)
 
 void ACECharacter::Activate()
 {
-	if (ScriptBlocks(FCEInputDisabled::Activate)) return;
+	if (bDead || ScriptBlocks(FCEInputDisabled::Activate)) return;
 	if (ACEPlayerController* PC = Cast<ACEPlayerController>(Controller))
 	{
 		FVector Eyes;
@@ -1884,7 +1900,7 @@ void ACECharacter::Activate()
 
 void ACECharacter::JumpOrRise()
 {
-	if (!bNoClip && !ScriptBlocks(FCEInputDisabled::Movement | FCEInputDisabled::Jumping))
+	if (!bNoClip && !bDead && !ScriptBlocks(FCEInputDisabled::Movement | FCEInputDisabled::Jumping))
 	{
 		Jump();
 	}
@@ -2572,3 +2588,13 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 	}
 }
 
+
+FString ACECharacter::DescribeGraphEvents(const FString& Filter) const
+{
+	if (!Behavior) return TEXT("(no graph)");
+	TArray<FName> Events = Behavior->KnownEvents();
+	Events.Sort(FNameLexicalLess());
+	FString Out;
+	for (const FName& E : Events) if (Filter.IsEmpty() || E.ToString().Contains(Filter)) Out += E.ToString() + TEXT(" ");
+	return Out;
+}

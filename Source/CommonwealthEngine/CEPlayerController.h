@@ -118,6 +118,18 @@ public:
 	/** Opens a mod's settings page (its MCM name; empty: the list of mods). */
 	UFUNCTION(Exec)
 	void mcm(const FString& ModName, int32 Page = 0);
+	/** Kills the player ("player") or the nearest character whose base editor ID contains Who (the game's kill). */
+	UFUNCTION(Exec)
+	void kill(const FString& Who = TEXT("player"));
+	/** Debug: logs the behaviour graph events (containing Filter) of the nearest character whose base editor ID contains Who ("player": the player). */
+	UFUNCTION(Exec)
+	void graphevents(const FString& Who, const FString& Filter = TEXT(""));
+	/** The attack button, Count times (for test runs): fires or swings what's equipped. */
+	UFUNCTION(Exec)
+	void attack(int32 Count = 1);
+	/** Debug: logs a record's fields ("Plugin.esm:hex" or "TYPE:EditorId", e.g. NPC_:LvlRadroach), each as hex. */
+	UFUNCTION(Exec)
+	void dumprecord(const FString& Form);
 	/** Sets a mod's setting as the mod settings menu would (control by id, property or text). */
 	UFUNCTION(Exec)
 	void mcmset(const FString& ModName, const FString& Control, const FString& Value);

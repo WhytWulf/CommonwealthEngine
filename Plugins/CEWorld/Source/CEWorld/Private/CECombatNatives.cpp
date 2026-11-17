@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: MIT
+// Combat as scripts see it: actor values (health), death, combat state, hit events. The fighting itself is the game
+// module's (CECharacterCombat.cpp); it reports through these, and scripts' StartCombat / Kill reach it by the hooks.
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEScriptState.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEData/RecordData.h"
+#include "CEData/PluginHeader.h"
+#include "CEScript/ScriptVM.h"
+
+using namespace CEScript;
+using SV = FScriptValue;
+
+float UCEScriptSubsystem::GetActorBaseValue(const FFormKey& Reference, const FFormKey& Value) const
+{
+	if (const TMap<FFormKey, float>* Set = State->BaseValues.Find(Reference))
+	{
+		if (const float* F = Set->Find(Value)) return *F;
+	}
+	// The base object's PRPS (actor value, float pairs).
+	FRecordData R;
+	float Out = 0.f;
+	if (ReadRecord(ReferenceBase(Reference), R))
+	{
+		const TConstArrayView<uint8> B = R.Get(CEData::MakeTag("PRPS"));
+		for (int32 o = 0; o + 8 <= B.Num(); o += 8)
+		{
+			uint32 Id;
+			FMemory::Memcpy(&Id, B.GetData() + o, 4);
+			if (Id && R.ResolveFormId(Id) == Value) FMemory::Memcpy(&Out, B.GetData() + o + 4, 4);
+		}
+	}
+	return Out;
+}
+
+float UCEScriptSubsystem::GetActorValue(const FFormKey& Reference, const FFormKey& Value) const
+{
+	if (const TMap<FFormKey, float>* Set = State->Values.Find(Reference))
+	{
+		if (const float* F = Set->Find(Value)) return *F;
+	}
+	return GetActorBaseValue(Reference, Value);
+}
+
+void UCEScriptSubsystem::SetActorBaseValue(const FFormKey& Reference, const FFormKey& Value, float Base, bool bIfUnset)
+{
+	if (bIfUnset)
+	{
+		const TMap<FFormKey, float>* Set = State->BaseValues.Find(Reference);
+		if (Set && Set->Contains(Value)) return;
+	}
+	State->BaseValues.FindOrAdd(Reference).Add(Value, Base);
+	State->Values.FindOrAdd(Reference).Add(Value, Base);
+}
+
+void UCEScriptSubsystem::SetActorCurrentValue(const FFormKey& Reference, const FFormKey& Value, float Current)
+{
+	State->Values.FindOrAdd(Reference).Add(Value, Current);
+}
+
+bool UCEScriptSubsystem::IsActorDead(const FFormKey& Reference) const
+{
+	return State->Dead.Contains(Reference);
+}
+
+void UCEScriptSubsystem::SetActorDead(const FFormKey& Reference, bool bDead, const FFormKey& Killer)
+{
+	if (!bDead)
+	{
+		State->Dead.Remove(Reference);
+		return;
+	}
+	if (State->Dead.Contains(Reference)) return;
+	State->Dead.Add(Reference);
+	if (!EnsureVM()) return;
+	const SV KillerValue = Killer.IsNull() ? SV() : FormValue(Killer, TEXT("Actor"));
+	SendRefEvent(Reference, TEXT("OnDying"), { KillerValue });
+	SendRefEvent(Reference, TEXT("OnDeath"), { KillerValue });
+}
+
+void UCEScriptSubsystem::NotifyCombatState(const FFormKey& Reference, const FFormKey& Target, int32 CombatState)
+{
+	if (!EnsureVM()) return;
+	SendRefEvent(Reference, TEXT("OnCombatStateChanged"), { Target.IsNull() ? SV() : FormValue(Target, TEXT("Actor")), SV::MakeInt(CombatState) });
+}
+
+void UCEScriptSubsystem::NotifyHit(const FFormKey& Target, const FFormKey& Aggressor, const FFormKey& Weapon)
+{
+	if (!EnsureVM()) return;
+	TArray<FCEScriptState::FHitListener> Due;
+	State->HitListeners.RemoveAll([&](const FCEScriptState::FHitListener& L)
+	{
+		if (!L.Listener.IsValid()) return true;
+		if (L.Target != Target || (!L.Aggressor.IsNull() && L.Aggressor != Aggressor)) return false;
+		Due.Add(L);
+		return true; // one-shot
+	});
+	for (const FCEScriptState::FHitListener& L : Due)
+	{
+		// OnHit(akTarget, akAggressor, akSource, akProjectile, abPowerAttack, abSneakAttack, abBashAttack, abHitBlocked, apMaterial)
+		VM->Call(L.Listener.Pin(), TEXT("OnHit"), { FormValue(Target, TEXT("ObjectReference")), Aggressor.IsNull() ? SV() : FormValue(Aggressor, TEXT("ObjectReference")),
+			Weapon.IsNull() ? SV() : FormValue(Weapon, TEXT("Form")), SV(), SV::MakeBool(false), SV::MakeBool(false), SV::MakeBool(false), SV::MakeBool(false), SV::MakeString(FString()) });
+	}
+}
+
+void UCEScriptSubsystem::RegisterCombatNatives()
+{
+	FScriptVM& V = *VM;
+	const FName Actor(TEXT("Actor"));
+	auto Self = [this](const FNativeCall& C) { return FormOf(C.Self); };
+	auto StateOf = [this](const FFormKey& Me, FFormKey* Target) { return CombatStateOf ? CombatStateOf(Me, Target) : 0; };
+	V.RegisterNative(Actor, TEXT("IsInCombat"), [Self, StateOf](FNativeCall& C) { C.Result = SV::MakeBool(StateOf(Self(C), nullptr) != 0); });
+	V.RegisterNative(Actor, TEXT("GetCombatState"), [Self, StateOf](FNativeCall& C) { C.Result = SV::MakeInt(StateOf(Self(C), nullptr)); });
+	V.RegisterNative(Actor, TEXT("GetCombatTarget"), [this, Self, StateOf](FNativeCall& C)
+	{
+		FFormKey Target;
+		C.Result = StateOf(Self(C), &Target) && !Target.IsNull() ? FormValue(Target, TEXT("Actor")) : SV();
+	});
+	V.RegisterNative(Actor, TEXT("StartCombat"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Target = ArgForm(C, 0);
+		if (OnStartCombat && !Target.IsNull()) OnStartCombat(Self(C), Target);
+	});
+	V.RegisterNative(Actor, TEXT("StopCombat"), [this, Self](FNativeCall& C) { if (OnStartCombat) OnStartCombat(Self(C), FFormKey()); });
+	V.RegisterNative(Actor, TEXT("StopCombatAlarm"), [this, Self](FNativeCall& C) { if (OnStartCombat) OnStartCombat(Self(C), FFormKey()); });
+
+	// ScriptObject.RegisterForHitEvent(akTarget, akAggressorFilter, ...): the next hit on the target reaches this script's OnHit.
+	const FName ScriptObject(TEXT("ScriptObject"));
+	V.RegisterNative(ScriptObject, TEXT("RegisterForHitEvent"), [this](FNativeCall& C)
+	{
+		const FFormKey Target = ArgForm(C, 0);
+		if (Target.IsNull() || !C.Self) return;
+		State->HitListeners.Add({ Target, ArgForm(C, 1), C.Self });
+	});
+	V.RegisterNative(ScriptObject, TEXT("UnregisterForHitEvent"), [this](FNativeCall& C)
+	{
+		const FFormKey Target = ArgForm(C, 0);
+		State->HitListeners.RemoveAll([&](const FCEScriptState::FHitListener& L) { return L.Listener == C.Self && (Target.IsNull() || L.Target == Target); });
+	});
+	V.RegisterNative(ScriptObject, TEXT("UnregisterForAllHitEvents"), [this](FNativeCall& C)
+	{
+		State->HitListeners.RemoveAll([&](const FCEScriptState::FHitListener& L) { return L.Listener == C.Self; });
+	});
+}

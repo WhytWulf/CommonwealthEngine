@@ -1,0 +1,617 @@
+// SPDX-License-Identifier: MIT
+// Combat: health, damage and death; who an NPC fights (its aggression, aggro radius and factions, and whoever hurt
+// it); closing in and attacking with its race's attacks; the player's attacks with the equipped weapon. All decided on
+// the server; what everyone sees (health, death, the attack animations) replicates.
+#include "CECharacter.h"
+#include "CEPlayerController.h"
+#include "Components/CapsuleComponent.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "HAL/IConsoleManager.h"
+#include "CEData/CombatRecords.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/ItemRecords.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RecordData.h"
+#include "CEWorld/CEAppearance.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEInventory.h"
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+
+namespace
+{
+	TAutoConsoleVariable<bool> CVarCombat(TEXT("ce.Combat"), true, TEXT("NPCs fight (detect, chase, attack); off: they leave everyone be."));
+	TAutoConsoleVariable<bool> CVarCombatLog(TEXT("ce.Combat.Log"), false, TEXT("Logs combat: setups, targets, attacks, hits, deaths."));
+	TAutoConsoleVariable<bool> CVarGodMode(TEXT("ce.Combat.God"), false, TEXT("Players take no damage (the game's tgm)."));
+	TAutoConsoleVariable<float> CVarDetect(TEXT("ce.Combat.DetectRange"), 2000.f, TEXT("How far (game units) aggressive NPCs notice those they'd fight."));
+	TAutoConsoleVariable<float> CVarRespawn(TEXT("ce.Combat.RespawnSeconds"), 6.f, TEXT("A dead player gets up again after this long (no saves to load yet)."));
+
+	bool Log() { return CVarCombatLog.GetValueOnGameThread(); }
+	double Units(double GameUnits) { return GameUnits * CEWorld::UnitsToCm; }
+
+	const FFormKey& HealthValue() { static const FFormKey K(FName(TEXT("Fallout4.esm")), 0x0002D4); return K; }
+	const FFormKey& AggressionValue() { static const FFormKey K(FName(TEXT("Fallout4.esm")), 0x0002BC); return K; }
+	const FFormKey& EnduranceValue() { static const FFormKey K(FName(TEXT("Fallout4.esm")), 0x0002C4); return K; }
+	const FFormKey& PlayerFaction() { static const FFormKey K(FName(TEXT("Fallout4.esm")), 0x01C21C); return K; }
+}
+
+/** What an NPC fights with and how it decides to: from its (templated) actor base, race and factions. */
+struct FCECombatSetup
+{
+	uint8 Aggression = 0;
+	bool bAggroRadius = false;
+	/** Cm: within this it attacks those it doesn't like, whatever its aggression (0: no aggro radius). */
+	double AggroRadius = 0.0;
+	/** Its factions and each one's reactions. */
+	TArray<FFactionInfo> Factions;
+	TArray<FActorAttack> Attacks;
+	FFormKey UnarmedWeapon;
+	float UnarmedDamage = 2.f;
+	float BaseHealth = 50.f;
+	FString EditorId;
+};
+
+namespace
+{
+	TSharedPtr<const FCEGameData> GameDataOf(const AActor& Actor)
+	{
+		UCEWorldSubsystem* World = Actor.GetGameInstance() ? Actor.GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		return World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	}
+
+	/** The reaction between two sets of factions: Enemy if either lists the other's as one, else Ally if either is friendly or they share one. */
+	EFactionReaction Reaction(const TArray<FFactionInfo>& Mine, const TArray<FFactionInfo>& Theirs)
+	{
+		TArray<FFormKey> MyKeys, TheirKeys;
+		for (const FFactionInfo& F : Mine) MyKeys.Add(F.Form);
+		for (const FFactionInfo& F : Theirs) TheirKeys.Add(F.Form);
+		bool bEnemy = false, bFriendly = false;
+		auto Look = [&](const TArray<FFactionInfo>& From, const TArray<FFormKey>& ToKeys)
+		{
+			for (const FFactionInfo& F : From)
+			{
+				for (const FFormKey& Other : ToKeys)
+				{
+					const EFactionReaction R = F.ReactionTo(Other);
+					bEnemy |= R == EFactionReaction::Enemy;
+					bFriendly |= R == EFactionReaction::Ally || R == EFactionReaction::Friend;
+				}
+			}
+		};
+		Look(Mine, TheirKeys);
+		Look(Theirs, MyKeys);
+		// Shared factions: on the same side.
+		for (const FFormKey& K : MyKeys) bFriendly |= TheirKeys.Contains(K);
+		return bEnemy ? EFactionReaction::Enemy : bFriendly ? EFactionReaction::Ally : EFactionReaction::Neutral;
+	}
+}
+
+FFormKey ACECharacter::GetScriptReference() const
+{
+	return IsNpc() ? GetActorReference() : UCEScriptSubsystem::PlayerReference();
+}
+
+void ACECharacter::LoadCombat()
+{
+	TSharedPtr<FCECombatSetup> Setup = MakeShared<FCECombatSetup>();
+	CombatSetup = Setup;
+	const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Me = GetScriptReference();
+	if (!IsNpc())
+	{
+		// The player: 80 + 5 per point of Endurance (1 until S.P.E.C.I.A.L. is chosen).
+		const float Endurance = Scripts ? FMath::Max(1.f, Scripts->GetActorValue(Me, EnduranceValue())) : 1.f;
+		Setup->BaseHealth = 80.f + 5.f * Endurance;
+		Setup->UnarmedDamage = 4.f;
+		if (Data)
+		{
+			FRecordData R;
+			FFactionInfo F;
+			FString Error;
+			if (Data->GetDatabase().Read(PlayerFaction(), R, Error) && CEData::DecodeFaction(R, F)) Setup->Factions.Add(MoveTemp(F));
+		}
+		HealthMax = Setup->BaseHealth;
+		Health = HealthMax;
+		return;
+	}
+	if (!Data) return;
+	const FFormDatabase& Db = Data->GetDatabase();
+	const uint32 Seed = GetTypeHash(GetActorReference());
+	auto ReadNpc = [&](uint16 Part, FNpcCombatInfo& Out)
+	{
+		FRecordData R;
+		FString Error;
+		return Db.Read(CEWorld::ResolveNpc(*Data, GetActorBase(), Part, Seed), R, Error) && CEData::DecodeNpcCombat(R, Out);
+	};
+	// Each part from the template that supplies it (ACBS template flags): stats 0x2, factions 0x4, AI data 0x10, attacks 0x800.
+	FNpcCombatInfo Stats, Factions, Ai, Attacks, Traits;
+	ReadNpc(0x2, Stats);
+	ReadNpc(0x4, Factions);
+	ReadNpc(0x10, Ai);
+	ReadNpc(0x800, Attacks);
+	ReadNpc(0x1, Traits);
+	{
+		FRecordData R;
+		FString Error;
+		if (Db.Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x1, Seed), R, Error)) Setup->EditorId = R.GetString(CEData::MakeTag("EDID"));
+	}
+	Setup->Aggression = Ai.Aggression;
+	Setup->bAggroRadius = Ai.bAggroRadius;
+	Setup->AggroRadius = Ai.bAggroRadius ? Units(FMath::Max(Ai.AttackRadius, Ai.WarnAttackRadius)) : 0.0;
+	for (const TPair<FFormKey, int8>& F : Factions.Factions)
+	{
+		FRecordData R;
+		FString Error;
+		FFactionInfo Info;
+		if (F.Value >= 0 && Db.Read(F.Key, R, Error) && CEData::DecodeFaction(R, Info)) Setup->Factions.Add(MoveTemp(Info));
+	}
+	// Attacks: its own, else its attack race's, else its race's.
+	FRaceCombatInfo Race;
+	{
+		FRecordData R;
+		FString Error;
+		const FFormKey RaceKey = !Attacks.AttackRace.IsNull() ? Attacks.AttackRace : Traits.Race;
+		if (Db.Read(RaceKey, R, Error)) CEData::DecodeRaceCombat(R, Race);
+		if (RaceKey != Traits.Race && Db.Read(Traits.Race, R, Error))
+		{
+			FRaceCombatInfo Own;
+			CEData::DecodeRaceCombat(R, Own);
+			Race.Values = Own.Values;
+			if (Race.UnarmedWeapon.IsNull()) Race.UnarmedWeapon = Own.UnarmedWeapon;
+		}
+	}
+	Setup->Attacks = Attacks.Attacks.Num() ? Attacks.Attacks : Race.Attacks;
+	Setup->UnarmedWeapon = Race.UnarmedWeapon;
+	FItemRecordInfo Unarmed;
+	if (!Race.UnarmedWeapon.IsNull() && CEWorld::ReadItem(*Data, Race.UnarmedWeapon, Unarmed) && Unarmed.Damage > 0) Setup->UnarmedDamage = float(Unarmed.Damage);
+	// Health: its own Health value, else its race's, else what the editor worked out.
+	float BaseHealth = CEData::FindValue(Stats.Values, HealthValue(), -1.f);
+	if (BaseHealth <= 0.f) BaseHealth = CEData::FindValue(Race.Values, HealthValue(), -1.f);
+	if (BaseHealth <= 0.f) BaseHealth = Stats.CalculatedHealth > 0 ? float(Stats.CalculatedHealth) : 50.f;
+	Setup->BaseHealth = BaseHealth;
+	if (Scripts)
+	{
+		// Scripts read (and may change) these as actor values; what they set wins.
+		Scripts->SetActorBaseValue(Me, HealthValue(), BaseHealth, true);
+		Scripts->SetActorBaseValue(Me, AggressionValue(), float(Ai.Aggression), true);
+		HealthMax = FMath::Max(1.f, Scripts->GetActorBaseValue(Me, HealthValue()));
+		Health = FMath::Clamp(Scripts->GetActorValue(Me, HealthValue()), 0.f, HealthMax);
+		// Killed earlier (by a script, or in an earlier visit): a corpse.
+		if (Scripts->IsActorDead(Me) || Health <= 0.f)
+		{
+			Health = 0.f;
+			bDead = true;
+			ApplyDeathState();
+		}
+	}
+	else
+	{
+		HealthMax = Health = BaseHealth;
+	}
+	if (Log())
+	{
+		FString FactionNames;
+		for (const FFactionInfo& F : Setup->Factions) FactionNames += F.EditorId + TEXT(" ");
+		UE_LOG(LogCEWorld, Log, TEXT("Combat %s (%s): health %.0f/%.0f, aggression %d, aggro radius %.0f, %d attacks, unarmed %.0f, factions %s"),
+			*Me.ToString(), *Setup->EditorId, Health, HealthMax, Setup->Aggression, Setup->AggroRadius / CEWorld::UnitsToCm, Setup->Attacks.Num(),
+			Setup->UnarmedDamage, *FactionNames);
+	}
+}
+
+bool ACECharacter::IsHostileTo(const ACECharacter& Other) const
+{
+	if (&Other == this || Other.bDead || Other.bNoClip || !CombatSetup || !Other.CombatSetup) return false;
+	for (const TWeakObjectPtr<ACECharacter>& A : Attackers) if (A.Get() == &Other) return true;
+	const EFactionReaction R = Reaction(CombatSetup->Factions, Other.CombatSetup->Factions);
+	if (R == EFactionReaction::Ally || R == EFactionReaction::Friend) return false;
+	// Within its aggro radius: attacked, however unaggressive it is.
+	if (CombatSetup->bAggroRadius && FVector::Dist(GetActorLocation(), Other.GetActorLocation()) <= CombatSetup->AggroRadius) return true;
+	// Aggression as scripts left it (an ambusher's goes up when it's sprung): 1 enemies, 2 neutrals too, 3 anyone.
+	int32 Aggression = CombatSetup->Aggression;
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Aggression = FMath::RoundToInt(Scripts->GetActorValue(GetScriptReference(), AggressionValue()));
+	if (Aggression >= 3) return true;
+	if (Aggression == 2) return true; // (allies and friends are out already)
+	return Aggression == 1 && R == EFactionReaction::Enemy;
+}
+
+bool ACECharacter::CanSee(const ACECharacter& Other) const
+{
+	const float MyHalf = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	const FVector Eyes = GetActorLocation() + FVector(0.0, 0.0, MyHalf * 0.7);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CECombatSight), false, this);
+	Params.AddIgnoredActor(&Other);
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+	FHitResult Hit;
+	for (const double Up : { 0.5, 0.0 })
+	{
+		const FVector To = Other.GetActorLocation() + FVector(0.0, 0.0, Other.GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * Up);
+		if (!GetWorld()->LineTraceSingleByObjectType(Hit, Eyes, To, Objects, Params)) return true;
+	}
+	return false;
+}
+
+void ACECharacter::SetCombatTarget(ACECharacter* Target)
+{
+	if (CombatTarget.Get() == Target) return;
+	CombatTarget = Target;
+	ChasePath.Reset();
+	ChaseRepathAt = 0.0;
+	if (Target) LastSeenTarget = GetWorld()->GetTimeSeconds();
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: target %s"), *GetScriptReference().ToString(), Target ? *Target->GetScriptReference().ToString() : TEXT("none"));
+	if (IsNpc())
+	{
+		// Out of any furniture or idle it was in, weapon out.
+		if (Target)
+		{
+			if (IsUsingFurniture()) LeaveFurniture();
+			if (!GetEquippedWeapon().IsNull() && !IsWeaponDrawn()) SetWeaponDrawn(true);
+		}
+		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+		{
+			Scripts->NotifyCombatState(GetScriptReference(), Target ? Target->GetScriptReference() : FFormKey(), Target ? 1 : 0);
+		}
+	}
+}
+
+void ACECharacter::StartCombatWith(ACECharacter* Target)
+{
+	if (!HasAuthority() || bDead) return;
+	if (Target && !Attackers.Contains(Target)) Attackers.Add(Target);
+	SetCombatTarget(Target);
+}
+
+bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
+{
+	if (!CombatSetup && GameDataOf(*this))
+	{
+		LoadCombat();
+	}
+	if (bDead)
+	{
+		if (!IsNpc() && ReviveAt >= 0.0 && Now >= ReviveAt) Revive();
+		return true;
+	}
+	if (!IsNpc() || !CombatSetup || !CVarCombat.GetValueOnGameThread()) return false;
+	ACECharacter* Target = CombatTarget.Get();
+	if (Target && (Target->bDead || Target->bNoClip)) { SetCombatTarget(nullptr); Target = nullptr; }
+	// Looking for someone to fight: the players (and anyone who hurt it) within range and in sight.
+	if (Now >= NextDetectAt)
+	{
+		NextDetectAt = Now + 0.4;
+		const double Range = FMath::Max(CombatSetup->AggroRadius, Units(CVarDetect.GetValueOnGameThread()));
+		if (!Target)
+		{
+			ACECharacter* Best = nullptr;
+			double BestDistance = Range;
+			auto Consider = [&](ACECharacter* Other)
+			{
+				if (!Other || Other == this) return;
+				const double D = FVector::Dist(GetActorLocation(), Other->GetActorLocation());
+				if (D < BestDistance && IsHostileTo(*Other) && CanSee(*Other)) { Best = Other; BestDistance = D; }
+			};
+			for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It) Consider(It->IsValid() ? Cast<ACECharacter>((*It)->GetPawn()) : nullptr);
+			for (const TWeakObjectPtr<ACECharacter>& A : Attackers) Consider(A.Get());
+			if (Best) SetCombatTarget(Best);
+			Target = Best;
+		}
+		else if (CanSee(*Target))
+		{
+			LastSeenTarget = Now;
+		}
+		else if (Now - LastSeenTarget > 20.0)
+		{
+			// Lost them a good while: gives up (and forgets they hurt it).
+			Attackers.Remove(Target);
+			SetCombatTarget(nullptr);
+			return false;
+		}
+	}
+	if (!Target) return false;
+
+	// Close in, face them, attack.
+	const FVector Me = GetActorLocation(), Them = Target->GetActorLocation();
+	FVector To = Them - Me;
+	To.Z = 0.0;
+	const double Distance = To.Size();
+	const double Reach = GetCapsuleComponent()->GetScaledCapsuleRadius() + Target->GetCapsuleComponent()->GetScaledCapsuleRadius() + 45.0;
+	const float Facing = float(To.Rotation().Yaw);
+	SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), Facing, 540.f * DeltaSeconds), 0.0));
+	if (AttackLandsAt >= 0.0 && Now >= AttackLandsAt) LandAttack(); // the hit frame never came: lands on time
+	if (Distance > Reach * 0.9)
+	{
+		// Straight at them when there's nothing in the way, else over the navmesh.
+		FVector Dir = To.GetSafeNormal();
+		const bool bDirect = FMath::Abs(Them.Z - Me.Z) < 120.0 && CanSee(*Target);
+		if (!bDirect)
+		{
+			if (Now >= ChaseRepathAt)
+			{
+				ChaseRepathAt = Now + 1.0;
+				const FVector Feet = Them - FVector(0.0, 0.0, Target->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+				ChasePath.Reset();
+				ChaseIndex = 0;
+				PlanRoute(Feet, ChasePath);
+			}
+			const FVector MyFeet = Me - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+			while (ChasePath.IsValidIndex(ChaseIndex) && FVector::Dist2D(MyFeet, ChasePath[ChaseIndex]) < 45.0) ++ChaseIndex;
+			if (ChasePath.IsValidIndex(ChaseIndex))
+			{
+				Dir = ChasePath[ChaseIndex] - MyFeet;
+				Dir.Z = 0.0;
+				Dir = Dir.GetSafeNormal();
+			}
+		}
+		if (AttackLandsAt < 0.0) AddMovementInput(Dir, 1.f);
+		return true;
+	}
+	if (Now >= NextAttackAt && AttackLandsAt < 0.0 && FMath::Abs(FRotator::NormalizeAxis(Facing - float(GetActorRotation().Yaw))) < 30.f)
+	{
+		// One of its attacks, by their chances.
+		const TArray<FActorAttack>& Attacks = CombatSetup->Attacks;
+		int32 Pick = INDEX_NONE;
+		float Total = 0.f;
+		for (const FActorAttack& A : Attacks) Total += FMath::Max(A.Chance, 0.01f);
+		float Roll = FMath::FRand() * Total;
+		for (int32 i = 0; i < Attacks.Num(); ++i)
+		{
+			Roll -= FMath::Max(Attacks[i].Chance, 0.01f);
+			if (Roll <= 0.f) { Pick = i; break; }
+		}
+		PendingAttack = Pick;
+		const FName Event = Attacks.IsValidIndex(Pick) ? FName(*Attacks[Pick].Event) : FName(TEXT("attackStart"));
+		PlayGraphEvent(Event);
+		AttackLandsAt = Now + 0.6;
+		NextAttackAt = Now + FMath::FRandRange(1.4f, 2.4f) + (Attacks.IsValidIndex(Pick) ? Attacks[Pick].RecoveryTime * 0.5f : 0.f);
+		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: attacks %s (%s)"), *GetScriptReference().ToString(), *Target->GetScriptReference().ToString(), *Event.ToString());
+	}
+	return true;
+}
+
+void ACECharacter::LandAttack()
+{
+	AttackLandsAt = -1.0;
+	ACECharacter* Target = CombatTarget.Get();
+	if (!Target || !CombatSetup || bDead) return;
+	const double Reach = GetCapsuleComponent()->GetScaledCapsuleRadius() + Target->GetCapsuleComponent()->GetScaledCapsuleRadius() + 80.0;
+	const FVector To = Target->GetActorLocation() - GetActorLocation();
+	const float Mult = CombatSetup->Attacks.IsValidIndex(PendingAttack) ? CombatSetup->Attacks[PendingAttack].DamageMult : 1.f;
+	if (To.Size2D() > Reach || FMath::Abs(To.Z) > 150.0)
+	{
+		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: misses (out of reach)"), *GetScriptReference().ToString());
+		return;
+	}
+	// Its weapon if it holds one, else its unarmed attack.
+	float Damage = CombatSetup->UnarmedDamage;
+	FFormKey Weapon = CombatSetup->UnarmedWeapon;
+	if (const TSharedPtr<const FCEGameData> Data = GameDataOf(*this); Data && !GetEquippedWeapon().IsNull())
+	{
+		FItemRecordInfo Info;
+		if (CEWorld::ReadItem(*Data, GetEquippedWeapon(), Info) && Info.Damage > 0) { Damage = float(Info.Damage); Weapon = GetEquippedWeapon(); }
+	}
+	Target->ApplyDamage(FMath::Max(1.f, Damage * Mult), this, Weapon);
+}
+
+void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKey& Weapon)
+{
+	if (!HasAuthority() || bDead || Amount <= 0.f) return;
+	if (!CombatSetup) LoadCombat();
+	if (!IsNpc() && CVarGodMode.GetValueOnGameThread()) return;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	// Essential actors are knocked down, never killed: they keep 1.
+	bool bEssential = false;
+	if (IsNpc() && Scripts)
+	{
+		FRecordData R;
+		const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+		FString Error;
+		uint32 Flags = 0;
+		bEssential = Data && Data->GetDatabase().Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x2, GetTypeHash(GetActorReference())), R, Error)
+			&& R.Read(CEData::MakeTag("ACBS"), 0, Flags) && (Flags & 0x2);
+	}
+	Health = FMath::Max(bEssential ? 1.f : 0.f, Health - Amount);
+	if (Scripts)
+	{
+		Scripts->SetActorCurrentValue(GetScriptReference(), HealthValue(), Health);
+		Scripts->NotifyHit(GetScriptReference(), Source ? Source->GetScriptReference() : FFormKey(), Weapon);
+	}
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: hit for %.1f by %s, health %.1f/%.1f"), *GetScriptReference().ToString(), Amount,
+		Source ? *Source->GetScriptReference().ToString() : TEXT("nothing"), Health, HealthMax);
+	if (Source && Source != this)
+	{
+		if (!Attackers.Contains(Source)) Attackers.Add(Source);
+		if (IsNpc() && !CombatTarget.IsValid()) SetCombatTarget(Source);
+	}
+	if (Health <= 0.f) Kill(Source);
+	else if (IsNpc() && FMath::FRand() < 0.35f && AttackLandsAt < 0.0) PlayGraphEvent(TEXT("hitReactionStart"));
+}
+
+void ACECharacter::Kill(ACECharacter* Killer)
+{
+	if (!HasAuthority() || bDead) return;
+	Health = 0.f;
+	bDead = true;
+	AttackLandsAt = -1.0;
+	SetCombatTarget(nullptr);
+	if (IsUsingFurniture()) LeaveFurniture();
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+	{
+		Scripts->SetActorCurrentValue(GetScriptReference(), HealthValue(), 0.f);
+		if (IsNpc()) Scripts->SetActorDead(GetScriptReference(), true, Killer ? Killer->GetScriptReference() : FFormKey());
+	}
+	const FVector At = GetActorLocation() / CEWorld::UnitsToCm;
+	UE_LOG(LogCEWorld, Log, TEXT("Combat %s (%s): killed by %s at game %.0f %.0f %.0f"), *GetScriptReference().ToString(), CombatSetup ? *CombatSetup->EditorId : TEXT(""),
+		Killer ? *Killer->GetScriptReference().ToString() : TEXT("nothing"), At.X, -At.Y, At.Z);
+	if (!IsNpc())
+	{
+		ReviveAt = GetWorld()->GetTimeSeconds() + CVarRespawn.GetValueOnGameThread();
+		if (ACEPlayerController* PC = Cast<ACEPlayerController>(Controller)) PC->ClientNotification(TEXT("You died."));
+	}
+	ApplyDeathState();
+}
+
+void ACECharacter::Revive()
+{
+	if (!HasAuthority() || !bDead) return;
+	bDead = false;
+	ReviveAt = -1.0;
+	Health = HealthMax;
+	Attackers.Reset();
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+	{
+		Scripts->SetActorCurrentValue(GetScriptReference(), HealthValue(), Health);
+		if (IsNpc()) Scripts->SetActorDead(GetScriptReference(), false);
+	}
+	ApplyDeathState();
+}
+
+void ACECharacter::OnRep_Dead()
+{
+	ApplyDeathState();
+}
+
+void ACECharacter::ApplyDeathState()
+{
+	if (bDeathShown == bDead) return;
+	bDeathShown = bDead;
+	UCapsuleComponent* Capsule = GetCapsuleComponent();
+	if (bDead)
+	{
+		// A corpse: still, nothing walks into it or shoots it, the body plays its death.
+		GetCharacterMovement()->StopMovementImmediately();
+		GetCharacterMovement()->DisableMovement();
+		Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		Capsule->SetCollisionObjectType(ECC_PhysicsBody);
+		EndIdle(false);
+		PendingGraphEvents.Add(TEXT("DeathAnimation"));
+		MeshStanding = GetMesh()->GetRelativeTransform();
+		DeathHeight = GetMesh()->Bounds.BoxExtent.Z * 2.f;
+		DeathFall = 0.f;
+		if (Log())
+		{
+			FTimerHandle Handle;
+			GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [this]
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Combat %s: dead, fall %.2f, standing %s, mesh now %s, actor %s"), *GetScriptReference().ToString(), DeathFall,
+					*MeshStanding.GetRotation().Rotator().ToString(), *GetMesh()->GetRelativeRotation().ToString(), *GetActorRotation().ToString());
+			}), 1.5f, false);
+		}
+	}
+	else
+	{
+		if (DeathFall >= 0.f) GetMesh()->SetRelativeTransform(MeshStanding);
+		DeathFall = -1.f;
+		Capsule->SetCollisionObjectType(ECC_Pawn);
+		Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+		GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+		BuildBehavior(); // up again: the graph starts over
+	}
+}
+
+void ACECharacter::AttackPressed()
+{
+	bAttackHeld = true;
+	NextLocalAttack = 0.0;
+}
+
+void ACECharacter::TickAttackInput(double Now)
+{
+	if (!bAttackHeld || bDead || Now < NextLocalAttack) return;
+	if (ScriptBlocks(FCEInputDisabled::Fighting)) return;
+	// Semi-automatic: once per press; automatic: as fast as the server lets it.
+	bool bAutomatic = false;
+	if (const TSharedPtr<const FCEGameData> Data = GameDataOf(*this); Data && !GetEquippedWeapon().IsNull())
+	{
+		FItemRecordInfo Info;
+		bAutomatic = CEWorld::ReadItem(*Data, GetEquippedWeapon(), Info) && Info.IsAutomatic();
+	}
+	ServerAttack();
+	if (bAutomatic) NextLocalAttack = Now + 0.1;
+	else bAttackHeld = false;
+}
+
+void ACECharacter::ServerAttack_Implementation()
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (bDead || Now < NextServerAttack || IsUsingFurniture()) return;
+	if (!CombatSetup) LoadCombat();
+	// Weapon away: the first press draws it.
+	if (!bWeaponDrawn)
+	{
+		SetWeaponDrawn(true);
+		NextServerAttack = Now + 0.5;
+		return;
+	}
+	const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+	FItemRecordInfo Weapon;
+	const bool bWeapon = Data && !GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, GetEquippedWeapon(), Weapon);
+	const bool bGun = bWeapon && Weapon.Animation == EWeaponAnimation::Gun;
+	ACEPlayerController* PC = Cast<ACEPlayerController>(Controller);
+	if (bGun && !Weapon.Ammo.IsNull())
+	{
+		if (CEWorld::InventoryCount(GetInventory(), Weapon.Ammo) <= 0)
+		{
+			if (PC) PC->ClientNotification(TEXT("Out of ammo."));
+			NextServerAttack = Now + 0.5;
+			return;
+		}
+		RemoveItem(Weapon.Ammo, 1);
+	}
+	// Fire rate: the weapon's speed (automatic ones fast), swings slower.
+	const float Speed = bWeapon ? FMath::Max(Weapon.Speed, 0.2f) : 1.f;
+	NextServerAttack = Now + (bGun ? (Weapon.IsAutomatic() ? 0.09 : 0.25) / Speed : 0.55 / Speed);
+	PlayGraphEvent(bGun ? FName(TEXT("attackStart")) : FName(TEXT("attackStartMelee")));
+	// Where they aim: the view.
+	FVector Eyes = GetActorLocation();
+	FRotator View = GetActorRotation();
+	if (PC) PC->GetPlayerViewPoint(Eyes, View);
+	const FVector Dir = View.Vector();
+	const double Range = bGun ? Units(8000.0) : Units(FMath::Max(Weapon.Reach, 1.f) * 100.0) + 40.0;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEAttack), false, this);
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+	Objects.AddObjectTypesToQuery(ECC_Pawn);
+	FHitResult Hit;
+	bool bHit;
+	if (bGun) bHit = GetWorld()->LineTraceSingleByObjectType(Hit, Eyes, Eyes + Dir * Range, Objects, Params);
+	else bHit = GetWorld()->SweepSingleByObjectType(Hit, Eyes, Eyes + Dir * Range, FQuat::Identity, Objects, FCollisionShape::MakeSphere(25.f), Params);
+	ACECharacter* Victim = bHit ? Cast<ACECharacter>(Hit.GetActor()) : nullptr;
+	const float Damage = bWeapon && Weapon.Damage > 0 ? float(Weapon.Damage) : CombatSetup ? CombatSetup->UnarmedDamage : 4.f;
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: %s %s, hits %s"), bGun ? TEXT("fires") : TEXT("swings"),
+		bWeapon ? *Weapon.EditorId : TEXT("fists"), Victim ? *Victim->GetScriptReference().ToString() : bHit ? *Hit.GetActor()->GetName() : TEXT("nothing"));
+	if (Victim) Victim->ApplyDamage(Damage, this, bWeapon ? GetEquippedWeapon() : FFormKey());
+}
+
+FTransform ACECharacter::DeathFallTransform() const
+{
+	// Eased in: slow to start, fast as it hits the floor.
+	const float T = DeathFall * DeathFall;
+	// People fall back about their feet; low creatures roll over and come to rest on their backs.
+	const bool bPerson = DeathHeight > 100.f;
+	FTransform Fall;
+	if (bPerson)
+	{
+		Fall.SetRotation(FQuat(FVector::RightVector, FMath::DegreesToRadians(-88.f * T)));
+		// Lying, the body's back is a hand's width off the floor.
+		Fall.SetLocation(FVector(0.0, 0.0, 12.0 * T));
+	}
+	else
+	{
+		// Lifted as it rolls, so it comes down on its back.
+		const float Height = DeathHeight;
+		Fall.SetRotation(FQuat(FVector::ForwardVector, FMath::DegreesToRadians(180.f * T)));
+		Fall.SetLocation(FVector(0.0, 0.0, Height * FMath::Sin(PI * T * 0.5f)));
+	}
+	// Turned in the actor's frame about the feet: where the standing mesh's origin is.
+	const FVector Feet = MeshStanding.GetLocation();
+	return MeshStanding * FTransform(-Feet) * Fall * FTransform(Feet);
+}

@@ -244,6 +244,29 @@ public:
 	void McmMenuEvent(const FString& ModName, bool bOpen);
 	/** The mod's ini settings: its defaults (MCM/Config/<mod>/settings.ini), its MCM/Settings/<mod>.ini, the player's changes. */
 	TMap<FString, FString>& McmSettings(const FString& ModName);
+	/**
+	 * Combat (the game module's side; CECombatNatives.cpp). Actor values as scripts see them: the current value
+	 * (scripts' and combat's changes), the base (set, else the base object's PRPS).
+	 */
+	float GetActorValue(const FFormKey& Reference, const FFormKey& Value) const;
+	float GetActorBaseValue(const FFormKey& Reference, const FFormKey& Value) const;
+	/** Sets a base value (and the current one with it); bIfUnset: only if nothing set it yet (a script may have). */
+	void SetActorBaseValue(const FFormKey& Reference, const FFormKey& Value, float Base, bool bIfUnset = false);
+	void SetActorCurrentValue(const FFormKey& Reference, const FFormKey& Value, float Current);
+	bool IsActorDead(const FFormKey& Reference) const;
+	/** An actor died (or came back: bDead false): the dead set, and OnDying / OnDeath with the killer (null: none). */
+	void SetActorDead(const FFormKey& Reference, bool bDead, const FFormKey& Killer = FFormKey());
+	/** OnCombatStateChanged (0 not in combat, 1 in combat, 2 searching) to the actor's scripts. */
+	void NotifyCombatState(const FFormKey& Reference, const FFormKey& Target, int32 CombatState);
+	/** OnHit to the scripts that asked (RegisterForHitEvent) about Target: (target, aggressor, weapon...). */
+	void NotifyHit(const FFormKey& Target, const FFormKey& Aggressor, const FFormKey& Weapon);
+	/** Set by the game module: a script killed an actor (Kill; the killer may be null). */
+	TFunction<void(const FFormKey& Actor, const FFormKey& Killer)> OnKillActor;
+	/** Set by the game module: a script started combat (Target set) or stopped it (null). */
+	TFunction<void(const FFormKey& Actor, const FFormKey& Target)> OnStartCombat;
+	/** Set by the game module: an actor's combat state (0 none, 1 in combat, 2 searching) and target. */
+	TFunction<int32(const FFormKey& Actor, FFormKey* OutTarget)> CombatStateOf;
+
 	/** Sends an F4SE external event to its listeners (RegisterForExternalEvent). */
 	void SendExternalEvent(const FString& Event, const TArray<CEScript::FScriptValue>& Args);
 
@@ -274,6 +297,8 @@ private:
 	void RegisterLooksMenuNatives();
 	/** Forms, globals, form lists, game settings, messages, F4SE and its plugins' natives (CEFormNatives.cpp). */
 	void RegisterFormNatives();
+	/** Combat: StartCombat, IsInCombat, hit events (CECombatNatives.cpp). */
+	void RegisterCombatNatives();
 	/** Quests, aliases, scenes (CEQuestNatives.cpp). */
 	void RegisterQuestNatives();
 	/** References and actors: values, keywords, inventory, factions, placement (CEReferenceNatives.cpp). */

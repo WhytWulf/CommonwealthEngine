@@ -102,6 +102,22 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			}
 		};
 		Scripts->ShowNotification = [ForEachPlayer](const FString& Text) { ForEachPlayer([&](ACEPlayerController& PC) { PC.ClientNotification(Text); }); };
+		// Scripts' Kill and StartCombat reach the characters; IsInCombat asks them.
+		Scripts->OnKillActor = [Find](const FFormKey& Actor, const FFormKey& Killer)
+		{
+			if (ACECharacter* Body = Find(Actor)) Body->Kill(Killer.IsNull() ? nullptr : Find(Killer));
+		};
+		Scripts->OnStartCombat = [Find](const FFormKey& Actor, const FFormKey& Target)
+		{
+			if (ACECharacter* Body = Find(Actor)) Body->StartCombatWith(Target.IsNull() ? nullptr : Find(Target));
+		};
+		Scripts->CombatStateOf = [Find](const FFormKey& Actor, FFormKey* OutTarget) -> int32
+		{
+			const ACECharacter* Body = Find(Actor);
+			const ACECharacter* Target = Body ? Body->GetCombatTarget() : nullptr;
+			if (OutTarget) *OutTarget = Target ? Target->GetScriptReference() : FFormKey();
+			return Target ? 1 : 0;
+		};
 		// Message boxes and the menus scripts open go to the host (the first player): one answer is the game's.
 		auto Host = [WeakWorld]() -> ACEPlayerController*
 		{

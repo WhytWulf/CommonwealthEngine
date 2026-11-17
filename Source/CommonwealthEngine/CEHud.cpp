@@ -122,7 +122,7 @@ void FCEHud::Anchor()
 
 void FCEHud::UpdateMeters()
 {
-	// Health and action points: no damage or AP use yet, so full. The bar's fill is its inner clip's width.
+	// Health (the character's, replicated) and action points (no AP use yet: full). The bar's fill is its inner clip's width.
 	auto SetMeter = [this](const TCHAR* Path, float Fraction, const TCHAR* Label)
 	{
 		if (FSwfNode* Fill = Find(*FString::Printf(TEXT("%s.MeterBar_mc.MeterBarInternal_mc"), Path)))
@@ -132,7 +132,8 @@ void FCEHud::UpdateMeters()
 		}
 		if (FSwfNode* Text = Find(*FString::Printf(TEXT("%s.DisplayText_tf"), Path))) Text->SetText(Label);
 	};
-	SetMeter(TEXT("LeftMeters_mc.HPMeter_mc"), 1.f, TEXT("HP"));
+	const ACECharacter* Body = Owner.IsValid() ? Cast<ACECharacter>(Owner->GetPawn()) : nullptr;
+	SetMeter(TEXT("LeftMeters_mc.HPMeter_mc"), Body && Body->GetHealthMax() > 0.f ? Body->GetHealth() / Body->GetHealthMax() : 1.f, TEXT("HP"));
 	SetMeter(TEXT("RightMeters_mc.ActionPointMeter_mc"), 1.f, TEXT("AP"));
 }
 
