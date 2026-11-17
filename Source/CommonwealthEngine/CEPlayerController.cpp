@@ -648,6 +648,9 @@ namespace
 	FFormKey FindItem(const FCEGameData& Data, const FString& Name)
 	{
 		if (Name.Contains(TEXT("|"))) return CEData::ParseLooksForm(Name);
+		// Plugin.esm:00ABCD, as the other console commands take forms.
+		FString Plugin, Id;
+		if (Name.Split(TEXT(":"), &Plugin, &Id) && Plugin.Contains(TEXT("."))) return FFormKey(FName(*Plugin), FParse::HexNumber(*Id) & 0xFFFFFF);
 		for (const char* Type : { "WEAP", "ARMO", "ALCH", "AMMO", "MISC", "NOTE", "KEYM", "BOOK" })
 		{
 			const uint32 Tag = uint32(uint8(Type[0])) | (uint32(uint8(Type[1])) << 8) | (uint32(uint8(Type[2])) << 16) | (uint32(uint8(Type[3])) << 24);
@@ -692,7 +695,8 @@ void ACEPlayerController::equipitem(const FString& Item)
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
 	const FFormKey Form = Data ? FindItem(*Data, Item) : FFormKey();
-	if (Body && !Form.IsNull()) Body->ServerEquipItem(FCEFormRef(Form), true);
+	if (Form.IsNull()) { UE_LOG(LogCommonwealth, Warning, TEXT("equipitem: no item %s"), *Item); return; }
+	if (Body) Body->ServerEquipItem(FCEFormRef(Form), true);
 }
 
 void ACEPlayerController::unequipitem(const FString& Item)
@@ -1022,6 +1026,11 @@ void ACEPlayerController::ServerMessageBoxChosen_Implementation(int32 Id, int32 
 void ACEPlayerController::msgbox(int32 Index)
 {
 	if (!FrontEnd || !FrontEnd->ChooseMessageBoxButton(Index)) UE_LOG(LogCommonwealth, Log, TEXT("msgbox: no message box open with a button %d"), Index);
+}
+
+void ACEPlayerController::pipclick(float X, float Y)
+{
+	if (FrontEnd) FrontEnd->PipClickAt(X, Y);
 }
 
 void ACEPlayerController::ClientOpenMenu_Implementation(const FString& Menu)

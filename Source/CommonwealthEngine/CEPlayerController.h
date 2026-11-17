@@ -62,6 +62,9 @@ public:
 	/** The console's answer to the open message box (for tests): picks button Index (0 = the first). */
 	UFUNCTION(Exec)
 	void msgbox(int32 Index);
+	/** Clicks the open Pip-Boy at a fraction of the screen (0-1), as the mouse would. */
+	UFUNCTION(Exec)
+	void pipclick(float X, float Y);
 	/** The quests this player has been told about (the Pip-Boy's QUESTS). */
 	const FCEJournal& GetJournal() const { return Journal; }
 

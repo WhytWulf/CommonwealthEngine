@@ -373,6 +373,8 @@ bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 	Out.bEnableParentOpposite = (EnableFlags & 1) != 0;
 	ReadPlacement(R.Get(MakeTag("DATA")), 0, Out.Placement, false);
 	R.Read(MakeTag("XSCL"), 0, Out.Placement.Scale);
+	R.Read(MakeTag("XCNT"), 0, Out.Count);
+	Out.Count = FMath::Max(Out.Count, 1);
 	R.Read(MakeTag("XRDS"), 0, Out.RadiusOffset);
 	// XLIG: FOV offset, fade offset, end distance cap, shadow depth bias, near clip, volumetric intensity.
 	R.Read(MakeTag("XLIG"), 0, Out.LightFovOffset);
@@ -763,6 +765,7 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			Item.MeshPath = Object.Model.IsEmpty() ? FString() : MeshDataPath(Object.Model);
 			Item.Placement = Ref.Placement;
 			Item.RagdollPose = Ref.RagdollPose;
+			Item.Count = Ref.Count;
 			Item.bIsLight = Object.bIsLight;
 			Item.Light = Object.Light;
 			Item.WaterType = Object.WaterType;

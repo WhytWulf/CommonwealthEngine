@@ -440,6 +440,18 @@ private:
 	void PushBodies(float DeltaSeconds);
 	/** Enters or leaves the water volume from the water surface at the character's position. */
 	void UpdateWater();
+	/**
+	 * Snow on this character (its own, not the ground's): gathers while snow falls on it, most standing still, shaken
+	 * off by moving, melting under cover or once the snow stops. Shown through its meshes' custom primitive data 0
+	 * (1 + cover; 0 = the world's cover, see CreateMaterials.py). Cosmetic: each machine works it out.
+	 */
+	void UpdateSnow(float DeltaSeconds);
+	float SnowCover = 0.f;
+	float ShownSnow = -1.f;
+	bool bUnderCover = false;
+	double NextCoverCheck = 0.0;
+	double NextSnowRefresh = 0.0;
+	TWeakObjectPtr<class ACEExteriorActor> SnowWorld;
 	/** Splash rings: entering the water, and wading or swimming at the surface. */
 	float LastImmersion = 0.f;
 	double NextSplash = 0.0;

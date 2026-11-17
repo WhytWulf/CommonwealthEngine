@@ -1382,6 +1382,7 @@ void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, const FLinear
 	// Our model (the game keeps no wetness state we know of): soak while it rains, dry after; snow builds while it
 	// snows and melts after (rain melts it faster).
 	const float Dt = GetWorld()->GetDeltaSeconds();
+	SnowfallNow = CVarSurfaceWeather.GetValueOnGameThread() ? Snow : 0.f;
 	SurfaceWet = FMath::Clamp(SurfaceWet + (Rain > 0.f ? Rain * Dt / FMath::Max(1.f, CVarWetSeconds.GetValueOnGameThread())
 		: -Dt / FMath::Max(1.f, CVarDrySeconds.GetValueOnGameThread())), 0.f, 1.f);
 	SurfaceSnow = FMath::Clamp(SurfaceSnow + (Snow > 0.f ? Snow * Dt / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread())

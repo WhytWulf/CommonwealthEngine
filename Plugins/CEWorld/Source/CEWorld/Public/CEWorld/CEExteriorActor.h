@@ -42,6 +42,8 @@ class CEWORLD_API ACEExteriorActor : public AActor
 	GENERATED_BODY()
 
 public:
+	/** Snow falling now (0..1, not ash): characters out in it gather their own (ACECharacter::UpdateSnow). */
+	float GetSnowfall() const { return SnowfallNow; }
 	ACEExteriorActor();
 
 	/**
@@ -174,6 +176,8 @@ private:
 	TObjectPtr<class UMaterialParameterCollection> WeatherCollection;
 	float SurfaceWet = 0.f;
 	float SurfaceSnow = 0.f;
+	/** Snow falling now (0..1; not ash), for what gathers on characters. */
+	float SnowfallNow = 0.f;
 	/** The wind now (direction it blows towards, Unreal xy; strength 0..1.5), and the wind the lying snow fell in. */
 	FVector2D WindNow = FVector2D(1, 0);
 	float WindNowStrength = 0.f;

@@ -174,8 +174,16 @@ namespace CEUI
 
 	FVector2f SSwfView::AbsoluteToStage(const FVector2D& Absolute) const
 	{
-		const FVector2f Local = FVector2f(LastGeometry.AbsoluteToLocal(Absolute));
-		return StageToLocal(FVector2f(LastGeometry.GetLocalSize())).Inverse().Transform(Local);
+		// StageToLocal by hand, backwards: the stage is scaled to the view's height and centred across.
+		// The cached (tick / event) geometry is in desktop space, as pointer events are; the paint geometry is in
+		// window space (it was off by the window's position on the screen).
+		const FGeometry& Geometry = GetCachedGeometry();
+		const FVector2f Local = FVector2f(Geometry.AbsoluteToLocal(Absolute));
+		const FVector2f Size = FVector2f(Geometry.GetLocalSize());
+		const FVector2f Stage = Root ? Root->GetMovie().StageSize : FVector2f(1280.f, 720.f);
+		const float Scale = Size.Y / FMath::Max(1.f, Stage.Y);
+		if (Scale <= 0.f) return FVector2f::ZeroVector;
+		return FVector2f((Local.X - (Size.X - Stage.X * Scale) * 0.5f) / Scale, Local.Y / Scale);
 	}
 
 	FBox2f SSwfView::GetStageBounds(const FSwfNode& Node) const

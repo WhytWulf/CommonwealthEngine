@@ -713,18 +713,24 @@ void FCEFrontEnd::PipPointer(const FVector2D& Absolute, bool bClick)
 	// The page names along the top.
 	if (bClick)
 	{
+		FString Tried;
 		if (FSwfNode* Header = PipRoot->Find(TEXT("Menu_mc.Header_mc.PageHeader_mc")))
 		{
 			for (int32 Tab = 0; Tab < 5; ++Tab)
 			{
 				FSwfNode* Field = Header->GetChild(PageInfo(Tab).Field);
-				if (Field && PipView->GetStageBounds(*Field).IsInside(Stage))
+				const FBox2f Box = Field ? PipView->GetStageBounds(*Field) : FBox2f(ForceInit);
+				Tried += FString::Printf(TEXT(" %s%s"), PageInfo(Tab).Field, Field ? *FString::Printf(TEXT("(%.0f,%.0f-%.0f,%.0f)"), Box.Min.X, Box.Min.Y, Box.Max.X, Box.Max.Y) : TEXT("(missing)"));
+				if (Field && Box.IsInside(Stage))
 				{
+					UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy: click at %.0f,%.0f: page %d"), Stage.X, Stage.Y, Tab);
 					PipSetTab(Tab, PipSubTab[Tab]);
 					return;
 				}
 			}
 		}
+		else Tried = TEXT(" no page header");
+		UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy: click at %.0f,%.0f (headers:%s)"), Stage.X, Stage.Y, *Tried);
 	}
 	// List rows: hovering picks, clicking uses.
 	if (PipTab == EPipTab::Inv && PipPage)
@@ -745,6 +751,13 @@ void FCEFrontEnd::PipPointer(const FVector2D& Absolute, bool bClick)
 			}
 		}
 	}
+}
+
+void FCEFrontEnd::PipClickAt(float FractionX, float FractionY)
+{
+	if (!PipView) return;
+	const FGeometry& G = PipView->GetCachedGeometry();
+	PipPointer(G.LocalToAbsolute(FVector2D(G.GetLocalSize().X * FractionX, G.GetLocalSize().Y * FractionY)), true);
 }
 
 void FCEFrontEnd::PipRefreshMap()

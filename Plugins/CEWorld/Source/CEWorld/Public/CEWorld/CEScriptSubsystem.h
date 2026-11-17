@@ -110,6 +110,8 @@ public:
 	 * its enable parent chain (XESP; an "opposite" child is enabled while its parent is disabled).
 	 */
 	bool IsDisabled(const FFormKey& Reference) const;
+	/** Enables or disables a reference (and its enable children), as the script natives do; picked-up items too. */
+	void SetEnabled(const FFormKey& Reference, bool bEnabled);
 	/** A reference's enabled state changed (directly or through its enable parent); cells loaded show it. */
 	TMulticastDelegate<void(const FFormKey& Reference, bool bEnabled)> OnEnableChanged;
 	/** Activated by someone (the player's reference): sends OnActivate(akActionRef). */
@@ -300,7 +302,6 @@ private:
 	void StartGameQuests();
 	/** Where a reference is (game units): a character's live position, else its placement. */
 	bool LocateReference(const FFormKey& Reference, FPlacement& Out) const;
-	void SetEnabled(const FFormKey& Reference, bool bEnabled);
 	/** A new reference of Base where At is (PlaceAtMe, create-object aliases), with Base's scripts attached. */
 	FFormKey CreateReference(const FFormKey& Base, const FFormKey& At);
 	/** OnItemAdded / OnItemRemoved: only to scripts with an inventory event filter matching Item, as the game does. */

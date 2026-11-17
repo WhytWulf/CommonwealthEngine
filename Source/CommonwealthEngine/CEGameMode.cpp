@@ -658,6 +658,22 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 			Scripts->OnActivated(Result.Reference, UCEScriptSubsystem::PlayerReference());
 		}
 	}
+	if (!Result.PickupBase.IsNull())
+	{
+		// Taken: into the taker's inventory, and gone from the world (to scripts, a disabled reference).
+		if (ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr)
+		{
+			User->AddItem(Result.PickupBase, Result.PickupCount);
+			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->SetEnabled(Result.Reference, false);
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+			const FString Name = Data ? Data->GetDisplayName(Result.PickupBase) : FString();
+			if (ACEPlayerController* PC = Cast<ACEPlayerController>(Who); PC && !Name.IsEmpty())
+			{
+				PC->ClientNotification(Result.PickupCount > 1 ? FString::Printf(TEXT("%s (%d) added"), *Name, Result.PickupCount) : FString::Printf(TEXT("%s added"), *Name));
+			}
+		}
+	}
 	if (!Result.FurnitureBase.IsNull())
 	{
 		if (ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr) User->UseFurniture(Result.FurnitureBase, Result.FurnitureTransform, Result.Reference);

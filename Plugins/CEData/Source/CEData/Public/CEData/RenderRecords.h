@@ -195,6 +195,8 @@ struct CEDATA_API FPlacedReference
 	 * that body's node transform relative to its parent node (the first relative to the reference), radians.
 	 */
 	TArray<FPlacement> RagdollPose;
+	/** XCNT: how many of the base this reference is (a box of ammo on a shelf). */
+	int32 Count = 1;
 };
 
 /** Bendable spline type (BNDS): how its wires look and sway. */
@@ -296,6 +298,8 @@ struct CEDATA_API FCellRenderList
 		FFormKey WaterType;
 		/** See FPlacedReference::RagdollPose. */
 		TArray<FPlacement> RagdollPose;
+		/** See FPlacedReference::Count. */
+		int32 Count = 1;
 	};
 
 	/** Editor/engine markers (COC, heading, x-markers): not drawn, but useful for placement. */

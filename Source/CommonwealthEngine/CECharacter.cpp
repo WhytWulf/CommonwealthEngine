@@ -177,6 +177,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	UpdateWater();
+	UpdateSnow(DeltaSeconds);
 	PushBodies(DeltaSeconds);
 	UpdateBody();
 	UpdateWeapon();
@@ -2243,6 +2244,68 @@ bool ACECharacter::RequestStepAside(const FVector& Walker, const FVector& Direct
 		return true;
 	}
 	return false;
+}
+
+namespace
+{
+	TAutoConsoleVariable<float> CVarCharacterSnowSeconds(TEXT("ce.Weather.CharacterSnowSeconds"), 150.f,
+		TEXT("Seconds standing in full snowfall for a character to be fully covered."));
+	TAutoConsoleVariable<float> CVarCharacterSnowShed(TEXT("ce.Weather.CharacterSnowShed"), 12.f,
+		TEXT("Seconds of walking (about 2 m/s) to shake off a full cover; running sheds faster."));
+	TAutoConsoleVariable<bool> CVarCharacterSnowLog(TEXT("ce.Weather.LogCharacterSnow"), false, TEXT("Logs the player's own snow cover every few seconds."));
+	TAutoConsoleVariable<float> CVarCharacterSnowMelt(TEXT("ce.Weather.CharacterSnowMelt"), 240.f,
+		TEXT("Seconds for a full cover to melt once the snow stops (a third of that under cover or indoors)."));
+}
+
+void ACECharacter::UpdateSnow(float DeltaSeconds)
+{
+	if (GetNetMode() == NM_DedicatedServer) return;
+	if (!SnowWorld.IsValid())
+	{
+		for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It) { SnowWorld = *It; break; }
+	}
+	const ACEExteriorActor* Outside = SnowWorld.Get();
+	const float Falling = Outside ? Outside->GetSnowfall() : 0.f;
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (Falling > 0.f && Now >= NextCoverCheck)
+	{
+		// Something solid overhead (a roof, a bridge, a tree's canopy counts too) keeps the snow off.
+		NextCoverCheck = Now + 0.5 + FMath::FRand() * 0.25;
+		const FVector Head = GetActorLocation() + FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CESnowCover), false, this);
+		bUnderCover = GetWorld()->LineTraceTestByChannel(Head, Head + FVector(0, 0, 5000.0), ECC_Visibility, Params);
+	}
+	const float Speed = float(GetVelocity().Size2D());
+	const float Moving = FMath::Clamp(Speed / 200.f, 0.f, 3.f); // 1 = walking pace
+	float Cover = SnowCover;
+	if (Falling > 0.f && !bUnderCover)
+	{
+		// Gathers, less while moving (it shakes off as it lands).
+		Cover += DeltaSeconds * Falling / FMath::Max(1.f, CVarCharacterSnowSeconds.GetValueOnGameThread()) / (1.f + 2.f * Moving);
+	}
+	else
+	{
+		const float Melt = CVarCharacterSnowMelt.GetValueOnGameThread() * (bUnderCover || !Outside ? 1.f / 3.f : 1.f);
+		Cover -= DeltaSeconds / FMath::Max(1.f, Melt);
+	}
+	Cover -= DeltaSeconds * Moving / FMath::Max(0.5f, CVarCharacterSnowShed.GetValueOnGameThread());
+	SnowCover = FMath::Clamp(Cover, 0.f, 1.f);
+	if (CVarCharacterSnowLog.GetValueOnGameThread() && IsLocallyControlled() && FMath::FloorToInt(Now / 3.0) != FMath::FloorToInt((Now - DeltaSeconds) / 3.0))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Snow on player: %.2f (falling %.2f, %s, %.0f cm/s)"), SnowCover, Falling, bUnderCover ? TEXT("under cover") : TEXT("open"), Speed);
+	}
+	// To the materials when it shows (every primitive: body, head, hair, worn clothes, weapon).
+	// (Also once a second: worn things put on since get it too.)
+	const bool bChanged = FMath::Abs(SnowCover - ShownSnow) >= 0.01f || (SnowCover == 0.f && ShownSnow != 0.f);
+	if (!bChanged && Now < NextSnowRefresh) return;
+	NextSnowRefresh = Now + 1.0;
+	ShownSnow = SnowCover;
+	TArray<UPrimitiveComponent*> Parts;
+	GetComponents<UPrimitiveComponent>(Parts);
+	for (UPrimitiveComponent* Part : Parts)
+	{
+		if (Part && Part != GetCapsuleComponent()) Part->SetCustomPrimitiveDataFloat(0, 1.f + SnowCover);
+	}
 }
 
 void ACECharacter::TickSandbox(float DeltaSeconds)

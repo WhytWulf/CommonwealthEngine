@@ -276,7 +276,12 @@ float n = 0.65 * w.noise(P.xy / 180.0) + 0.35 * w.noise(P.xy / 45.0 + 17.3);
 float windward = saturate(dot(side2, -Drift.xy)) * saturate(length(N.xy) * 1.5) * Drift.z;
 float ns = w.noise(float2(dot(P.xy, float2(-side2.y, side2.x)), P.z) / 70.0);
 float reach = max(smoothstep(0.55, 0.85, up), smoothstep(0.25, 0.75, windward) * (0.55 + 0.45 * ns));
-float snow = saturate(S.y * 1.4 * reach - 0.4 + (n - 0.5) * 0.3) * open;
+// Characters carry their own snow (custom primitive data 0 = 1 + their cover, see ACECharacter::UpdateSnow): it
+// gathered where they stood and shakes off as they move, so the ground's cover and the roof over them now don't apply.
+float own = Own;
+float cover = own > 0.5 ? own - 1.0 : S.y;
+float shelter = own > 0.5 ? 1.0 : open;
+float snow = saturate(cover * 1.4 * reach - 0.4 + (n - 0.5) * 0.3) * shelter;
 // Foliage (leaf cards face up whatever the leaf does): clumps of snow, not white trees.
 snow *= lerp(1.0, 0.6 * smoothstep(0.45, 0.65, w.noise(P.xy / 22.0 + P.z / 31.0)), Fol);
 // Water: soaked surfaces, streaks running down steep faces, puddles and ripples on flat ground.
@@ -344,7 +349,7 @@ return t;"""
 def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False, spec=None):
     """Weather on a surface: Base, Rough and the tangent-space Normal through SURFACE_WEATHER_*; connects base colour,
     roughness and normal, and specular when given Spec (node, output pin). Foliage takes snow in clumps."""
-    pins = ['Base', 'Rough', 'TN', 'N', 'P', 'S', 'Cap', 'Sky', 'Drift', 'Time', 'Fol'] + (['Spec'] if spec is not None else [])
+    pins = ['Base', 'Rough', 'TN', 'N', 'P', 'S', 'Cap', 'Sky', 'Drift', 'Time', 'Fol', 'Own'] + (['Spec'] if spec is not None else [])
     color = custom(m, 0, -200, SURFACE_WEATHER_COLOR, pins, output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
     norm = custom(m, 0, 200, SURFACE_WEATHER_NORMAL, pins)
     nodes = [(color, -200), (norm, 200)]
@@ -366,6 +371,9 @@ def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False,
         link(expr(m, unreal.MaterialExpressionTextureObject, -300, y + 300, texture=SKY_DEPTH), '', node, 'Sky')
         link(expr(m, unreal.MaterialExpressionTime, -300, y + 350), '', node, 'Time')
         link(expr(m, unreal.MaterialExpressionConstant, -300, y + 400, r=1.0 if foliage else 0.0), '', node, 'Fol')
+        own = expr(m, unreal.MaterialExpressionScalarParameter, -300, y + 450, parameter_name='OwnSnow', default_value=0.0,
+                   use_custom_primitive_data=True, primitive_data_index=0)
+        link(own, '', node, 'Own')
     rgb = expr(m, unreal.MaterialExpressionComponentMask, 200, -250, r=True, g=True, b=True, a=False)
     alpha = expr(m, unreal.MaterialExpressionComponentMask, 200, -150, r=False, g=False, b=False, a=True)
     link(color, '', rgb, '')

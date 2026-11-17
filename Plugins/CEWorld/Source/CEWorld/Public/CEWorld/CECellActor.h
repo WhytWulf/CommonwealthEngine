@@ -85,6 +85,9 @@ public:
 		/** Furniture (FURN base) to sit on, and the placed object's transform (Unreal world); null base if not furniture. */
 		FFormKey FurnitureBase;
 		FTransform FurnitureTransform;
+		/** An item lying about (weapon, ammo, food, junk...) to take: its base and how many; null base if none. */
+		FFormKey PickupBase;
+		int32 PickupCount = 0;
 	};
 
 	/**
@@ -229,6 +232,10 @@ private:
 	TMap<TObjectKey<UPrimitiveComponent>, FFormKey> TriggerReferences;
 	/** Collision markers by reference (scripts enable and disable them). */
 	TMap<FFormKey, TArray<TWeakObjectPtr<UPrimitiveComponent>>> CollisionMarkers;
+	/** Batched instances of disabled references (picked-up items): their transforms, to put back if enabled again. */
+	TMap<TPair<TObjectKey<UPrimitiveComponent>, int32>, FTransform> HiddenInstances;
+	/** Item types taken by activating them. */
+	static bool IsPickupType(uint32 BaseType);
 	FDelegateHandle EnableChangedHandle;
 	TArray<FFormKey> PersistentReferences;
 

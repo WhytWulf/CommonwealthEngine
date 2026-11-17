@@ -601,7 +601,31 @@ void ACECellActor::OnReferenceEnableChanged(const FFormKey& Reference, bool bEna
 	for (const TPair<TObjectKey<UPrimitiveComponent>, TArray<int32>>& Pair : ComponentItems)
 	{
 		UPrimitiveComponent* Component = Pair.Key.ResolveObjectPtr();
-		if (!Component || Component->IsA<UInstancedStaticMeshComponent>() || !Pair.Value.Num()) continue;
+		if (UInstancedStaticMeshComponent* Batch = Cast<UInstancedStaticMeshComponent>(Component))
+		{
+			// Its instances in a batch: shrunk away (and their collision with them), or put back.
+			for (int32 i = 0; i < Pair.Value.Num(); ++i)
+			{
+				if (!PlacedItems.IsValidIndex(Pair.Value[i]) || PlacedItems[Pair.Value[i]].Reference != Reference) continue;
+				const TPair<TObjectKey<UPrimitiveComponent>, int32> Key(Pair.Key, i);
+				if (!bEnabled && !HiddenInstances.Contains(Key))
+				{
+					FTransform Was;
+					if (!Batch->GetInstanceTransform(i, Was, true)) continue;
+					HiddenInstances.Add(Key, Was);
+					FTransform Gone = Was;
+					Gone.SetScale3D(FVector::ZeroVector);
+					Batch->UpdateInstanceTransform(i, Gone, true, true, true);
+				}
+				else if (bEnabled)
+				{
+					FTransform Was;
+					if (HiddenInstances.RemoveAndCopyValue(Key, Was)) Batch->UpdateInstanceTransform(i, Was, true, true, true);
+				}
+			}
+			continue;
+		}
+		if (!Component || !Pair.Value.Num()) continue;
 		if (Pair.Value.ContainsByPredicate([&](int32 i) { return !PlacedItems.IsValidIndex(i) || PlacedItems[i].Reference != Reference; })) continue;
 		ShowComponent(Component);
 	}
@@ -2040,6 +2064,52 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 	int32 Index = Door ? Door->AnimatedIndex : AnimatedHit;
 	if (Index == INDEX_NONE)
 	{
+		// An item lying about: looked at directly, or the one whose middle passes nearest the line of sight (they're
+		// small, and often barely collide).
+		int32 Best = INDEX_NONE;
+		double BestMiss = 30.0;
+		if (bHit)
+		{
+			const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
+			const int32 Instance = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent()) ? Hit.Item : 0;
+			const int32 HitItem = Items && Items->IsValidIndex(Instance) ? (*Items)[Instance] : INDEX_NONE;
+			if (PlacedItems.IsValidIndex(HitItem) && IsPickupType(PlacedItems[HitItem].BaseType) && !PlacedItems[HitItem].bHasLocal)
+			{
+				Best = HitItem;
+				BestMiss = 0.0;
+			}
+		}
+		for (int32 i = 0; i < PlacedItems.Num() && BestMiss > 0.0; ++i)
+		{
+			const FCellRenderList::FItem& Item = PlacedItems[i];
+			if (!IsPickupType(Item.BaseType) || Item.bHasLocal) continue;
+			const FVector Where = CEWorld::ToUnrealPosition(Item.Placement.Position) + FVector(0.0, 0.0, 5.0);
+			const double Along = (Where - Start) | Direction;
+			if (Along < 0.0 || Along > Limit + 30.0) continue;
+			const double Miss = FVector::Dist(Start + Direction * Along, Where);
+			if (Miss < BestMiss)
+			{
+				BestMiss = Miss;
+				Best = i;
+			}
+		}
+		if (Best != INDEX_NONE && !(Scripts && Scripts->IsDisabled(PlacedItems[Best].Reference)))
+		{
+			const FCellRenderList::FItem& Item = PlacedItems[Best];
+			Result.Reference = Item.Reference;
+			if (Scripts && Scripts->IsActivationBlocked(Item.Reference))
+			{
+				Result.Description = FString::Printf(TEXT("%s (activation blocked by script)"), *Item.Reference.ToString());
+				return Result;
+			}
+			Result.PickupBase = Item.Base;
+			Result.PickupCount = FMath::Max(Item.Count, 1);
+			Result.Description = FString::Printf(TEXT("take %s (%d of %s)"), *Item.Reference.ToString(), Result.PickupCount, *Item.Base.ToString());
+			return Result;
+		}
+	}
+	if (Index == INDEX_NONE)
+	{
 		// Furniture: the user sits on it (and its scripts hear about it). Chairs are thin and often barely collide, so
 		// the piece whose seat (a little above its origin) passes nearest the line of sight, within reach, counts.
 		int32 Best = INDEX_NONE;
@@ -2254,6 +2324,15 @@ void ACECellActor::Tick(float DeltaSeconds)
 	}
 	LastCameraRoom = CameraRoom;
 	ApplyRoomVisibility(Visible);
+}
+
+bool ACECellActor::IsPickupType(uint32 BaseType)
+{
+	using CEData::MakeTag;
+	static const uint32 Types[] = { MakeTag("MISC"), MakeTag("WEAP"), MakeTag("ARMO"), MakeTag("AMMO"), MakeTag("ALCH"), MakeTag("BOOK"),
+		MakeTag("KEYM"), MakeTag("NOTE"), MakeTag("INGR") };
+	for (const uint32 T : Types) if (T == BaseType) return true;
+	return false;
 }
 
 FFormKey ACECellActor::ReferenceAt(const FHitResult& Hit) const

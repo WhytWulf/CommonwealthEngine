@@ -43,6 +43,8 @@ public:
 	const TSharedPtr<CEUI::FSwfNode>& GetPipBoyRoot() const { return PipRoot; }
 	/** Turns the open Pip-Boy to a page (0 STAT .. 4 RADIO) and sub page. */
 	void ShowPipBoyPage(int32 Tab, int32 SubTab) { PipSetTab(Tab, SubTab); }
+	/** A mouse click on the open Pip-Boy at a fraction of its view (testing the mouse: the pipclick command). */
+	void PipClickAt(float FractionX, float FractionY);
 	/** The player's quest journal changed: the open Pip-Boy's QUESTS page follows. */
 	void OnJournalChanged();
 	/** A script's message box: shown until a button is picked (its index goes to the server). */
