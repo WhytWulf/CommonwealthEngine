@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CEParticleComponent.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CENavigation.h"
 #include "CEData/Navmesh.h"
@@ -644,6 +645,14 @@ void ACECellActor::ShowReferences(const TMap<FFormKey, bool>& Shown)
 		if (Pair.Value.ContainsByPredicate([&](int32 i) { return !PlacedItems.IsValidIndex(i) || PlacedItems[i].Reference != Reference; })) continue;
 		ShowComponent(Component, *bEnabled);
 	}
+	for (int32 i = 0; i < ParticleComponents.Num() && i < ParticleReferences.Num(); ++i)
+	{
+		if (const bool* bEnabled = Shown.Find(ParticleReferences[i]); bEnabled && ParticleComponents[i])
+		{
+			ParticleComponents[i]->SetEmitting(*bEnabled);
+			ParticleComponents[i]->SetHiddenInGame(!*bEnabled);
+		}
+	}
 	for (int32 i = 0; i < Lights.Num() && i < LightReferences.Num(); ++i)
 	{
 		if (const bool* bEnabled = Shown.Find(LightReferences[i]); bEnabled && Lights[i]) Lights[i]->SetHiddenInGame(!*bEnabled);
@@ -997,6 +1006,24 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			}
 		}
 
+		// Particle systems (steam, dust, sparks): simulated and drawn by a component of their own, driven by the
+		// object's animation when it has one (the gear door's stages).
+		if (const FCEParticleModel* Particles = Item.MeshPath.IsEmpty() || IsSkippedForDebugging(Item.MeshPath) ? nullptr : Cache->FindParticles(Item.MeshPath))
+		{
+			UCEParticleComponent* Component = NewObject<UCEParticleComponent>(this);
+			Component->SetMobility(EComponentMobility::Movable);
+			Component->SetupAttachment(RootComponent);
+			Component->SetWorldTransform(World);
+			Component->SetModel(Particles);
+			ParticleComponents.Add(Component);
+			ParticleReferences.Add(Item.Reference);
+			if (Animated.Num() > 0 && Animated.Last().Reference == Item.Reference)
+			{
+				Animated.Last().Particles = Component;
+				PoseAnimated(Animated.Last());
+			}
+		}
+
 		const int32 MaxLights = CVarDebugMaxLights.GetValueOnGameThread();
 		if (Item.bIsLight && !(Item.Light.Flags & (LightNegative | LightOffByDefault)) && Item.Light.Radius > 0
 			&& (MaxLights < 0 || Lights.Num() < MaxLights))
@@ -1182,6 +1209,10 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	for (ULocalLightComponent* Light : Lights)
 	{
 		Light->RegisterComponent();
+	}
+	for (UCEParticleComponent* Particles : ParticleComponents)
+	{
+		Particles->RegisterComponent();
 	}
 
 	for (const FCellRenderList::FDoor& Door : List.Doors)
@@ -1863,6 +1894,31 @@ void ACECellActor::PoseAnimated(FAnimatedInstance& Instance) const
 			Component->SetWorldTransform(CEWorld::ToUnrealTransform(Part.Rotation, Part.Translation, Part.Scale) * Instance.World,
 				false, nullptr, ETeleportType::None);
 		}
+	}
+	// Its particle systems follow its sequence and its parts.
+	if (Instance.Particles)
+	{
+		TArray<FNifTransform> Frames;
+		for (int32 p = 0; p < Instance.Model->Parts.Num(); ++p)
+		{
+			const UStaticMeshComponent* Component = Instance.Parts.IsValidIndex(p) ? Instance.Parts[p] : nullptr;
+			if (Component && Component->IsSimulatingPhysics())
+			{
+				// Physics moves it: its frame relative to the object, as a NIF-space transform (Y mirrored back).
+				const FTransform Rel = Component->GetComponentTransform().GetRelativeTransform(Instance.World);
+				const FQuat Q = Rel.GetRotation();
+				FNifTransform T;
+				T.Rotation = FQuat4f(-Q.X, Q.Y, -Q.Z, Q.W);
+				const FVector L = Rel.GetLocation() / CEWorld::UnitsToCm;
+				T.Translation = FVector3f(L.X, -L.Y, L.Z);
+				T.Scale = Rel.GetScale3D().X;
+				Frames.Add(T);
+				continue;
+			}
+			Frames.Add(Instance.PartToMesh(p, Instance.Pose, Instance.Time));
+		}
+		Instance.Particles->SetPartFrames(MoveTemp(Frames));
+		Instance.Particles->SetSequence(Instance.Pose ? Instance.Pose->Name : FString(), Instance.Time);
 	}
 }
 

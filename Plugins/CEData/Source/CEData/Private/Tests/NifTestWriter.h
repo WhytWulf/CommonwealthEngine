@@ -373,7 +373,7 @@ namespace CEDataTest
 			return Out;
 		}
 
-	private:
+		// Block helpers, public for tests writing block types this writer has no helper for.
 		struct FBlock
 		{
 			int32 Type = 0;

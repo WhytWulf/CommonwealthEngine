@@ -159,6 +159,16 @@ struct FCEAnimatedModel
 	}
 };
 
+/** A mesh's particle systems (steam, dust, sparks) with a material each, and the sequences that drive their emitters. */
+struct FCEParticleModel
+{
+	TArray<FNifParticleSystem> Systems;
+	/** Per system (null: not drawn, e.g. its texture is missing). */
+	TArray<UMaterialInterface*> Materials;
+	/** Sequences with emitter tracks (FNifSequence::Emitters); their part tracks aren't kept. */
+	TArray<FNifSequence> Sequences;
+};
+
 UCLASS()
 class CEWORLD_API UCEAssetCache : public UObject
 {
@@ -232,6 +242,8 @@ public:
 	FString DescribeCollision(const FString& MeshPath) const { const FString* Found = CollisionNotes.Find(MeshPath); return Found ? *Found : FString(TEXT("not built")); }
 	/** The moving parts of a mesh with Open/Close animations (doors, container lids); null for static meshes. */
 	const FCEAnimatedModel* FindAnimated(const FString& MeshPath) const;
+	/** The mesh's particle systems, if it has any that can be drawn. */
+	const FCEParticleModel* FindParticles(const FString& MeshPath) const { const TUniquePtr<FCEParticleModel>* Found = ParticleModels.Find(MeshPath); return Found ? Found->Get() : nullptr; }
 	/**
 	 * The one Havok body that moves a whole mesh on its own (clutter, a dropped weapon), in mesh space; its mesh's
 	 * collision is that body's shape. Null for meshes without one (see FreeBodyOf).
@@ -377,6 +389,7 @@ private:
 	TArray<TObjectPtr<UMaterialInterface>> SkinnedMaterials;
 	/** Held by pointer: cell actors keep pointers to models and their sequences, and the map moves its elements as it grows. */
 	TMap<FString, TUniquePtr<FCEAnimatedModel>> Animated;
+	TMap<FString, TUniquePtr<FCEParticleModel>> ParticleModels;
 
 	TSet<FString> FailedMeshes;
 	TMap<FString, FHavokBody> FreeBodies;
@@ -398,6 +411,9 @@ private:
 	USkeletalMesh* BuildSkeletalMesh(const FCEActorModel& Model, const FCEActorModel& SkeletonModel, const FString& SkeletonPath);
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<USkeleton>> Skeletons;
+	/** Keeps the particle systems' materials. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMaterialInterface>> ParticleMaterials;
 	/** Keeps the actor sections' materials. */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UMaterialInterface>> ActorMaterials;

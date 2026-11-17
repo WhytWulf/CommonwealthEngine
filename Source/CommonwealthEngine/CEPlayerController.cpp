@@ -1442,6 +1442,16 @@ void ACEPlayerController::setpos(float X, float Y, float Z, float Yaw, float Pit
 	UE_LOG(LogTemp, Log, TEXT("setpos: %s"), *At.ToString());
 }
 
+void ACEPlayerController::lookat(float X, float Y, float Z)
+{
+	FVector From;
+	FRotator Unused;
+	GetPlayerViewPoint(From, Unused);
+	const FVector To = CEWorld::ToUnrealPosition(FVector3f(X, Y, Z));
+	SetControlRotation((To - From).Rotation());
+	UE_LOG(LogTemp, Log, TEXT("lookat: %s"), *(To - From).Rotation().ToString());
+}
+
 void ACEPlayerController::probecollision(float Radius)
 {
 	const FVector At = GetPawn() ? GetPawn()->GetActorLocation() : FVector::ZeroVector;

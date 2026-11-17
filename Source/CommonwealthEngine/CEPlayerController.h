@@ -112,6 +112,9 @@ public:
 	/** Lists props near you a character walks through (debugging collision). */
 	UFUNCTION(Exec)
 	void probecollision(float Radius = 3000.f);
+	/** Debug: turn the view to a game-space point. */
+	UFUNCTION(Exec)
+	void lookat(float X, float Y, float Z);
 
 	/**
 	 * The game's PlayGamebryoAnimation (pga): `pga <animation> [reference]` plays a NIF animation on the object under

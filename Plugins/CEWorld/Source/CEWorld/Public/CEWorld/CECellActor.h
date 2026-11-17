@@ -303,6 +303,10 @@ private:
 	TArray<TObjectPtr<ULocalLightComponent>> Lights;
 	/** The reference each light is (as Lights). */
 	TArray<FFormKey> LightReferences;
+	/** Placed objects' particle systems, and whose they are. */
+	UPROPERTY()
+	TArray<TObjectPtr<class UCEParticleComponent>> ParticleComponents;
+	TArray<FFormKey> ParticleReferences;
 
 	/**
 	 * Room and portal visibility, as the game does it: only rooms seen from the
@@ -358,6 +362,8 @@ private:
 		TArray<struct FNifPart> PosedParts;
 		/** The model's skinned shapes (FCEAnimatedModel::Skinned), bent by the parts on the CPU. */
 		class UProceduralMeshComponent* Skin = nullptr;
+		/** Its particle systems, if it has any. */
+		class UCEParticleComponent* Particles = nullptr;
 		/** Per part: from its rest frame back to mesh space (where the skin's vertices are), and the last skinning matrix. */
 		TArray<FMatrix44f> SkinRestInverse;
 		TArray<FMatrix44f> SkinMatrices;

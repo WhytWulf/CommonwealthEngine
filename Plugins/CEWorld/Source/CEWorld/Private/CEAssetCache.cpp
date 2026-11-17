@@ -120,6 +120,8 @@ namespace
 		TEXT("Static meshes whose Havok shapes are all convex pieces collide as those (as in the game) rather than as their drawn triangles."));
 	TAutoConsoleVariable<bool> CVarLogCollision(TEXT("ce.LogCollision"), false,
 		TEXT("Logs each mesh's Havok collision layers and whether it's solid to the player."));
+	TAutoConsoleVariable<bool> CVarParticles(TEXT("ce.Particles"), true,
+		TEXT("Draw meshes' particle systems (steam, dust, sparks). Applies to newly loaded meshes."));
 	TAutoConsoleVariable<bool> CVarEffects(TEXT("ce.Effects"), true,
 		TEXT("Draw effect surfaces (glow cards, light cones, FX). Applies to newly loaded meshes."));
 	TAutoConsoleVariable<float> CVarEffectBrightness(TEXT("ce.EffectBrightness"), 1.f,
@@ -399,6 +401,8 @@ struct FCEPreparedAssets
 {
 	TArray<FParsedMesh> Meshes;
 	TArray<TArray<FSurface>> Surfaces;
+	/** Per mesh, per particle system. */
+	TArray<TArray<FSurface>> ParticleSurfaces;
 	TArray<FPreparedTexture> Textures;
 	int32 MeshesRequested = 0;
 	int32 MaterialFilesMissing = 0;
@@ -790,6 +794,10 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 	TMap<FString, TSharedPtr<FEffectMaterialFile>> EffectFiles;
 	for (const FParsedMesh& M : Parsed)
 	{
+		for (const FNifParticleSystem& System : M.Nif.Particles)
+		{
+			if (System.Shader.bEffect && !System.Shader.MaterialPath.IsEmpty()) EffectFiles.Add(System.Shader.MaterialPath);
+		}
 		for (const FNifShape& Shape : M.Nif.Shapes)
 		{
 			if (!Shape.Shader.MaterialPath.IsEmpty())
@@ -859,8 +867,19 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 	};
 	TArray<TArray<FSurface>>& Surfaces = P->Surfaces;
 	Surfaces.SetNum(Parsed.Num());
+	P->ParticleSurfaces.SetNum(Parsed.Num());
 	for (int32 m = 0; m < Parsed.Num(); ++m)
 	{
+		// Particles: effect surfaces drawn on camera-facing cards (two-sided: the cards may be seen from behind).
+		for (const FNifParticleSystem& System : Parsed[m].Nif.Particles)
+		{
+			const TSharedPtr<FEffectMaterialFile>* File = EffectFiles.Find(System.Shader.MaterialPath);
+			FSurface Surface = System.Shader.bEffect ? ResolveEffect(System.Shader, File && File->IsValid() ? File->Get() : nullptr) : FSurface();
+			Surface.bTwoSided = true;
+			P->ParticleSurfaces[m].Add(Surface);
+			WantTexture(Surface.Diffuse, ETextureRole::Color);
+			WantTexture(Surface.Palette, ETextureRole::Color);
+		}
 		for (const FNifShape& Shape : Parsed[m].Nif.Shapes)
 		{
 			if (Shape.Shader.bEffect)
@@ -1174,12 +1193,6 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 
 		FParsedMesh& M = Parsed[m];
 		MarkKnown(M.Path);
-		if (M.bOk && UE_LOG_ACTIVE(LogCEWorld, Verbose))
-		{
-			int32 Systems = 0;
-			for (const TPair<FString, int32>& Skipped : M.Nif.SkippedBlocks) if (Skipped.Key.Contains(TEXT("ParticleSystem"))) Systems += Skipped.Value;
-			if (Systems) UE_LOG(LogCEWorld, Verbose, TEXT("Particles: %s has %d particle systems (not drawn)"), *M.Path, Systems);
-		}
 		if (M.bOk && ActorRequests.Contains(M.Path) && !ActorModels.Contains(M.Path))
 		{
 			// An actor model or skeleton: nodes, and the mesh-space shapes with their bone weights.
@@ -1440,8 +1453,29 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			}
 			Animated.Add(M.Path, MoveTemp(ModelPtr));
 		}
+		if (M.bOk && M.Nif.Particles.Num() > 0 && !ParticleModels.Contains(M.Path) && CVarParticles.GetValueOnGameThread())
+		{
+			TUniquePtr<FCEParticleModel> Particles = MakeUnique<FCEParticleModel>();
+			Particles->Systems = M.Nif.Particles;
+			for (int32 i = 0; i < Particles->Systems.Num(); ++i)
+			{
+				const FSurface& Surface = P.ParticleSurfaces[m][i];
+				UMaterialInterface* Material = Surface.bEffect && !Surface.Diffuse.IsEmpty() && !Surface.bHidden ? GetMaterial(Surface) : nullptr;
+				if (Material) ParticleMaterials.AddUnique(Material);
+				Particles->Materials.Add(Material);
+			}
+			for (const FNifSequence& Sequence : M.Nif.Sequences)
+			{
+				if (Sequence.Emitters.IsEmpty()) continue;
+				FNifSequence& Kept = Particles->Sequences.Add_GetRef(Sequence);
+				Kept.Tracks.Reset();
+			}
+			UE_LOG(LogCEWorld, Verbose, TEXT("Particles: %s: %d systems, %d sequences drive them"), *M.Path, Particles->Systems.Num(), Particles->Sequences.Num());
+			ParticleModels.Add(M.Path, MoveTemp(Particles));
+		}
 		if (!Static && !Animated.Contains(M.Path))
 		{
+			if (ParticleModels.Contains(M.Path)) continue;
 			FailedMeshes.Add(M.Path);
 			continue;
 		}

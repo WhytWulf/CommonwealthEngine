@@ -2,6 +2,8 @@
 #include "CEData/NifFile.h"
 #include "HAL/IConsoleManager.h"
 #include "CEData/DataPath.h"
+#include "Algo/BinarySearch.h"
+#include "Math/RandomStream.h"
 
 static TAutoConsoleVariable<bool> CVarSplitSkinned(TEXT("ce.Nif.SplitSkinned"), false, TEXT("Cut skinned shapes on animated bones into rigid pieces that follow them (else they keep per-vertex part weights and bend)."));
 static TAutoConsoleVariable<bool> CVarSkinMoving(TEXT("ce.Nif.SkinMoving"), true, TEXT("Skinned shapes on animated bones follow them (else drawn still, as posed in the file)."));
@@ -294,6 +296,10 @@ namespace
 			{
 				FNifReader ShapeReader(Bytes, Blocks[D.Block].Offset, Blocks[D.Block].Offset + Blocks[D.Block].Size);
 				ReadShape(Blocks[D.Block], ShapeReader, D.Parent, D.Part, D.bRoot);
+			}
+			for (const TPair<int32, int32>& Pending : PendingParticles)
+			{
+				if (!ReadParticleSystem(Pending.Key, Pending.Value)) Out.SkippedBlocks.FindOrAdd(Blocks[Pending.Key].Type)++;
 			}
 			ResolveTracks();
 			ResolvePhysics();
@@ -842,6 +848,339 @@ namespace
 			}
 		}
 
+		/** Keys of a NiFloatInterpolator (its pose value as one key when it has no data). */
+		void ReadFloatKeyList(int32 InterpolatorIndex, TArray<TPair<float, float>>& OutKeys) const
+		{
+			if (!Blocks.IsValidIndex(InterpolatorIndex) || Blocks[InterpolatorIndex].Type != TEXT("NiFloatInterpolator")) return;
+			const FBlock& I = Blocks[InterpolatorIndex];
+			FNifReader IR(Bytes, I.Offset, I.Offset + I.Size);
+			const float Pose = IR.Get<float>();
+			const int32 DataIndex = IR.Get<int32>();
+			if (!IR.Ok()) return;
+			if (Blocks.IsValidIndex(DataIndex) && Blocks[DataIndex].Type == TEXT("NiFloatData"))
+			{
+				FNifReader R(Bytes, Blocks[DataIndex].Offset, Blocks[DataIndex].Offset + Blocks[DataIndex].Size);
+				ReadKeyGroup<1>(R, [&](float Time, const float* V) { OutKeys.Add({ Time, V[0] }); });
+			}
+			if (OutKeys.IsEmpty() && FMath::IsFinite(Pose) && FMath::Abs(Pose) < 3.0e38f) OutKeys.Add({ 0.f, Pose });
+		}
+
+		/** Keys of a NiBoolInterpolator / NiBoolTimelineInterpolator (its value as one key when it has no data). */
+		void ReadBoolKeyList(int32 InterpolatorIndex, TArray<TPair<float, bool>>& OutKeys) const
+		{
+			if (!Blocks.IsValidIndex(InterpolatorIndex)) return;
+			const FBlock& I = Blocks[InterpolatorIndex];
+			if (I.Type != TEXT("NiBoolInterpolator") && I.Type != TEXT("NiBoolTimelineInterpolator")) return;
+			FNifReader IR(Bytes, I.Offset, I.Offset + I.Size);
+			const uint8 Value = IR.Get<uint8>();
+			const int32 DataIndex = IR.Get<int32>();
+			if (!IR.Ok()) return;
+			if (Blocks.IsValidIndex(DataIndex) && Blocks[DataIndex].Type == TEXT("NiBoolData"))
+			{
+				FNifReader R(Bytes, Blocks[DataIndex].Offset, Blocks[DataIndex].Offset + Blocks[DataIndex].Size);
+				const uint32 Num = R.Get<uint32>();
+				if (Num > 0 && Num < 100000)
+				{
+					// Byte keys: time, value (+ two tangent bytes when quadratic, + TBC floats).
+					const uint32 Interpolation = R.Get<uint32>();
+					const int32 Extra = Interpolation == 2 ? 2 : Interpolation == 3 ? 12 : 0;
+					for (uint32 k = 0; k < Num && R.Ok(); ++k)
+					{
+						const float Time = R.Get<float>();
+						const uint8 Key = R.Get<uint8>();
+						R.Skip(Extra);
+						if (R.Ok()) OutKeys.Add({ Time, Key != 0 });
+					}
+				}
+			}
+			if (OutKeys.IsEmpty() && Value <= 1) OutKeys.Add({ 0.f, Value != 0 });
+		}
+
+		/** A node's frame relative to the moving part it's in (or mesh space), and that part. */
+		FNifXform FrameInPart(int32 Node, int32& OutPart) const
+		{
+			OutPart = PartOfNode(Node);
+			const FNifXform World = NodeWorld.IsValidIndex(Node) && NodeWorld[Node].IsSet() ? *NodeWorld[Node] : FNifXform();
+			if (OutPart == INDEX_NONE) return World;
+			const int32* PartNode = NodeIndexByName.Find(Out.Parts[OutPart].Node);
+			const FNifXform PartWorld = PartNode && NodeWorld[*PartNode].IsSet() ? *NodeWorld[*PartNode] : FNifXform();
+			return Inverse(PartWorld).Compose(World);
+		}
+
+		/** Points spread over a mesh emitter's triangles (and their face normals), in mesh space. */
+		void SampleEmitterMesh(int32 ShapeIndex, TArray<FVector3f>& OutPoints, TArray<FVector3f>& OutNormals, FRandomStream& Random) const
+		{
+			if (!Blocks.IsValidIndex(ShapeIndex) || !IsShapeType(Blocks[ShapeIndex].Type)) return;
+			const FBlock& B = Blocks[ShapeIndex];
+			FNifReader R(Bytes, B.Offset, B.Offset + B.Size);
+			ReadObjectNet(R);
+			uint32 Flags = 0;
+			const FNifXform Local = ReadAvObject(R, Flags);
+			const int32* ParentNode = ChildParent.Find(ShapeIndex);
+			const FNifXform ParentWorld = ParentNode && NodeWorld.IsValidIndex(*ParentNode) && NodeWorld[*ParentNode].IsSet() ? *NodeWorld[*ParentNode] : FNifXform();
+			const FNifXform World = ParentWorld.Compose(Local);
+			FVector3f Center;
+			Center.X = R.Get<float>(); Center.Y = R.Get<float>(); Center.Z = R.Get<float>();
+			const float Radius = R.Get<float>();
+			R.Skip(12);
+			const uint64 Desc = R.Get<uint64>();
+			const uint32 NumTris = R.Get<uint32>();
+			const uint16 NumVerts = R.Get<uint16>();
+			const uint32 DataSize = R.Get<uint32>();
+			const int32 Stride = int32(Desc & 0xF) * 4;
+			if (!R.Ok()) return;
+			if (Stride == 0 || DataSize == 0 || NumVerts == 0 || NumTris == 0 || int64(DataSize) != int64(Stride) * NumVerts + 6 * int64(NumTris))
+			{
+				// Emitter meshes are often stored without their vertices (Vault 111's gear door): only the bounding
+				// sphere says where they are. Points through it, facing out.
+				if (Radius <= 0.f || !FMath::IsFinite(Radius)) return;
+				for (int32 k = 0; k < 128; ++k)
+				{
+					const FVector3f Dir(Random.GetUnitVector());
+					OutPoints.Add(World.Apply(Center + Dir * Radius * FMath::Pow(Random.FRand(), 1.f / 3.f)));
+					OutNormals.Add(World.Rotate(Dir).GetSafeNormal());
+				}
+				return;
+			}
+			const bool bFull = (uint32(Desc >> 44) & VA_FullPrecision) != 0;
+			const uint8* Verts = R.Peek(int64(Stride) * NumVerts);
+			R.Skip(int64(Stride) * NumVerts);
+			const uint8* Tris = R.Peek(int64(NumTris) * 6);
+			if (!Verts || !Tris) return;
+			auto Vertex = [&](uint16 v)
+			{
+				const uint8* V = Verts + int64(v) * Stride;
+				FVector3f P;
+				if (bFull) FMemory::Memcpy(&P, V, 12);
+				else { uint16 H[3]; FMemory::Memcpy(H, V, 6); P = FVector3f(HalfToFloat(H[0]), HalfToFloat(H[1]), HalfToFloat(H[2])); }
+				return World.Apply(P);
+			};
+			// Area-weighted: pick triangles by area, then a point in each.
+			TArray<float> Cumulative;
+			float Total = 0;
+			for (uint32 t = 0; t < NumTris; ++t)
+			{
+				uint16 I[3]; FMemory::Memcpy(I, Tris + t * 6, 6);
+				const bool bOk = I[0] < NumVerts && I[1] < NumVerts && I[2] < NumVerts;
+				Total += bOk ? FVector3f::CrossProduct(Vertex(I[1]) - Vertex(I[0]), Vertex(I[2]) - Vertex(I[0])).Size() * 0.5f : 0.f;
+				Cumulative.Add(Total);
+			}
+			if (Total <= 0) return;
+			for (int32 k = 0; k < 256; ++k)
+			{
+				const float Pick = Random.FRand() * Total;
+				const int32 t = FMath::Min(Algo::LowerBound(Cumulative, Pick), int32(NumTris) - 1);
+				uint16 I[3]; FMemory::Memcpy(I, Tris + t * 6, 6);
+				if (I[0] >= NumVerts || I[1] >= NumVerts || I[2] >= NumVerts) continue;
+				const FVector3f A = Vertex(I[0]), Bv = Vertex(I[1]), C = Vertex(I[2]);
+				float U = Random.FRand(), V = Random.FRand();
+				if (U + V > 1) { U = 1 - U; V = 1 - V; }
+				OutPoints.Add(A + (Bv - A) * U + (C - A) * V);
+				OutNormals.Add(FVector3f::CrossProduct(Bv - A, C - A).GetSafeNormal());
+			}
+		}
+
+		/** A NiParticleSystem and its modifiers (nif.xml, Fallout 4 layouts). False if it can't be read. */
+		bool ReadParticleSystem(int32 Index, int32 WalkPart)
+		{
+			const FBlock& B = Blocks[Index];
+			FNifReader R(Bytes, B.Offset, B.Offset + B.Size);
+			FNifParticleSystem P;
+			int32 Controller = -1;
+			P.Name = ReadObjectNet(R, &Controller);
+			uint32 Flags = 0;
+			ReadAvObject(R, Flags);
+			R.Skip(16);                     // bounding sphere
+			R.Get<int32>();                 // skin
+			const int32 ShaderRef = R.Get<int32>();
+			const int32 AlphaRef = R.Get<int32>();
+			R.Get<uint64>();                // vertex desc
+			R.Skip(8);                      // LOD distances
+			const int32 DataRef = R.Get<int32>();
+			P.bWorldSpace = R.Get<uint8>() != 0;
+			const uint32 NumModifiers = R.Get<uint32>();
+			TArray<int32> Modifiers;
+			for (uint32 i = 0; i < NumModifiers && i < 256 && R.Ok(); ++i) Modifiers.Add(R.Get<int32>());
+			if (!R.Ok() || (Flags & AV_Hidden)) return false;
+			ReadShader(ShaderRef, P.Shader);
+			ReadAlpha(AlphaRef, P.Shader);
+			P.Part = WalkPart;
+
+			// Particle data: texture frames and aspect.
+			if (Blocks.IsValidIndex(DataRef) && Blocks[DataRef].Type.Contains(TEXT("PSysData")))
+			{
+				FNifReader D(Bytes, Blocks[DataRef].Offset, Blocks[DataRef].Offset + Blocks[DataRef].Size);
+				D.Skip(4 + 2 + 1 + 1 + 1);  // group id, max vertices, keep / compress flags, has vertices
+				D.Skip(2 + 4 + 1 + 16 + 1 + 2 + 4); // data flags, material CRC, has normals, bound, has colours, consistency, additional data
+				D.Skip(1 + 2 + 1 + 1 + 1 + 1 + 1); // has radii, active count, has sizes / rotations / angles / axes / texture indices
+				const uint32 NumFrames = D.Get<uint32>();
+				for (uint32 f = 0; f < NumFrames && f < 1024 && D.Ok(); ++f)
+				{
+					FVector4f Frame; Frame.X = D.Get<float>(); Frame.Y = D.Get<float>(); Frame.Z = D.Get<float>(); Frame.W = D.Get<float>();
+					P.Frames.Add(Frame);
+				}
+				P.AspectRatio = D.Get<float>();
+				const uint16 AspectFlags = D.Get<uint16>();
+				P.bVelocityAligned = (AspectFlags & 1) != 0;
+				if (!D.Ok() || !FMath::IsFinite(P.AspectRatio) || P.AspectRatio <= 0) { P.Frames.Reset(); P.AspectRatio = 1; P.bVelocityAligned = false; }
+			}
+
+			FRandomStream Random(Index * 7919 + 17);
+			bool bHasEmitter = false;
+			FString EmitterName;
+			for (const int32 M : Modifiers)
+			{
+				if (!Blocks.IsValidIndex(M)) continue;
+				const FString& T = Blocks[M].Type;
+				FNifReader Mr(Bytes, Blocks[M].Offset, Blocks[M].Offset + Blocks[M].Size);
+				const FString ModName = GetString(Mr.Get<int32>());
+				Mr.Get<uint32>();   // order
+				Mr.Get<int32>();    // target
+				const bool bModActive = Mr.Get<uint8>() != 0;
+				if (!Mr.Ok()) continue;
+				auto ReadEmitter = [&]()
+				{
+					P.Speed = Mr.Get<float>(); P.SpeedVariation = Mr.Get<float>();
+					P.Declination = Mr.Get<float>(); P.DeclinationVariation = Mr.Get<float>();
+					P.PlanarAngle = Mr.Get<float>(); P.PlanarAngleVariation = Mr.Get<float>();
+					P.Color.R = Mr.Get<float>(); P.Color.G = Mr.Get<float>(); P.Color.B = Mr.Get<float>(); P.Color.A = Mr.Get<float>();
+					P.Radius = Mr.Get<float>(); P.RadiusVariation = Mr.Get<float>();
+					P.LifeSpan = Mr.Get<float>(); P.LifeSpanVariation = Mr.Get<float>();
+					EmitterName = ModName;
+				};
+				auto ReadVec = [&]() { FVector3f V; V.X = Mr.Get<float>(); V.Y = Mr.Get<float>(); V.Z = Mr.Get<float>(); return V; };
+				if (T == TEXT("NiPSysBoxEmitter") || T == TEXT("NiPSysSphereEmitter") || T == TEXT("NiPSysCylinderEmitter"))
+				{
+					if (bHasEmitter) continue;
+					ReadEmitter();
+					const int32 Object = Mr.Get<int32>();
+					if (T == TEXT("NiPSysBoxEmitter")) { P.Shape = FNifParticleSystem::Box; P.Extent = ReadVec(); }
+					else if (T == TEXT("NiPSysSphereEmitter")) { P.Shape = FNifParticleSystem::Sphere; P.Extent.X = Mr.Get<float>(); }
+					else { P.Shape = FNifParticleSystem::Cylinder; P.Extent.X = Mr.Get<float>(); P.Extent.Y = Mr.Get<float>(); }
+					if (!Mr.Ok()) return false;
+					int32 Part = INDEX_NONE;
+					P.Emitter = ToTransform(FrameInPart(Object, Part));
+					P.Part = Part;
+					bHasEmitter = true;
+				}
+				else if (T == TEXT("NiPSysMeshEmitter"))
+				{
+					if (bHasEmitter) continue;
+					ReadEmitter();
+					const uint32 NumMeshes = Mr.Get<uint32>();
+					TArray<int32> Meshes;
+					for (uint32 i = 0; i < NumMeshes && i < 64 && Mr.Ok(); ++i) Meshes.Add(Mr.Get<int32>());
+					P.VelocityType = uint8(Mr.Get<uint32>());
+					Mr.Get<uint32>();   // emission type (surface points are used for all)
+					P.EmissionAxis = ReadVec();
+					if (!Mr.Ok()) return false;
+					P.Shape = FNifParticleSystem::Mesh;
+					// Into the frame of the part the first mesh is on.
+					int32 Part = INDEX_NONE;
+					FNifXform ToPart;
+					if (Meshes.Num() > 0)
+					{
+						const int32* ParentNode = ChildParent.Find(Meshes[0]);
+						const FNifXform InPart = ParentNode ? FrameInPart(*ParentNode, Part) : FNifXform();
+						const FNifXform World = ParentNode && NodeWorld[*ParentNode].IsSet() ? *NodeWorld[*ParentNode] : FNifXform();
+						ToPart = InPart.Compose(Inverse(World));
+					}
+					for (const int32 Mesh : Meshes) SampleEmitterMesh(Mesh, P.Points, P.PointNormals, Random);
+					for (FVector3f& Point : P.Points) Point = ToPart.Apply(Point);
+					for (FVector3f& Normal : P.PointNormals) Normal = ToPart.Rotate(Normal).GetSafeNormal();
+					P.Part = Part;
+					if (P.Points.IsEmpty()) return false;
+					bHasEmitter = true;
+				}
+				else if (!bModActive)
+				{
+					continue;
+				}
+				else if (T == TEXT("NiPSysGravityModifier"))
+				{
+					const int32 Object = Mr.Get<int32>();
+					const FVector3f Axis = ReadVec();
+					Mr.Get<float>();    // decay
+					const float Strength = Mr.Get<float>();
+					const uint32 Force = Mr.Get<uint32>();
+					Mr.Skip(8);         // turbulence, turbulence scale
+					const bool bWorldAligned = Mr.Get<uint8>() != 0;
+					if (!Mr.Ok() || Force != 0) continue;
+					// Planar: a constant pull against the axis (the axis points "up" from the pull).
+					const FVector3f Dir = bWorldAligned || !NodeWorld.IsValidIndex(Object) || !NodeWorld[Object].IsSet() ? Axis : NodeWorld[Object]->Rotate(Axis);
+					P.Acceleration -= Dir.GetSafeNormal() * Strength;
+				}
+				else if (T == TEXT("NiPSysDragModifier"))
+				{
+					Mr.Get<int32>(); ReadVec();
+					const float Percentage = Mr.Get<float>();
+					if (Mr.Ok()) P.Drag = FMath::Clamp(P.Drag + Percentage, 0.f, 1.f);
+				}
+				else if (T == TEXT("NiPSysGrowFadeModifier"))
+				{
+					P.GrowTime = Mr.Get<float>(); Mr.Get<uint16>();
+					P.FadeTime = Mr.Get<float>();
+				}
+				else if (T == TEXT("NiPSysRotationModifier"))
+				{
+					P.RotationSpeed = Mr.Get<float>(); P.RotationSpeedVariation = Mr.Get<float>();
+					P.RotationAngle = Mr.Get<float>(); P.RotationAngleVariation = Mr.Get<float>();
+					P.bRandomRotationSign = Mr.Get<uint8>() != 0;
+				}
+				else if (T == TEXT("BSPSysSimpleColorModifier"))
+				{
+					P.FadeIn = Mr.Get<float>(); P.FadeOut = Mr.Get<float>();
+					P.Color1End = Mr.Get<float>(); P.Color1Start = Mr.Get<float>();
+					P.Color2End = Mr.Get<float>(); P.Color2Start = Mr.Get<float>();
+					for (FLinearColor& C : P.Colors) { C.R = Mr.Get<float>(); C.G = Mr.Get<float>(); C.B = Mr.Get<float>(); C.A = Mr.Get<float>(); }
+					P.bSimpleColor = Mr.Ok();
+				}
+				else if (T == TEXT("BSPSysScaleModifier"))
+				{
+					const uint32 Num = Mr.Get<uint32>();
+					for (uint32 i = 0; i < Num && i < 1024 && Mr.Ok(); ++i) P.Scales.Add(Mr.Get<float>());
+					if (!Mr.Ok()) P.Scales.Reset();
+				}
+				else if (T == TEXT("BSPSysSubTexModifier"))
+				{
+					P.StartFrame = Mr.Get<float>(); P.StartFrameFudge = Mr.Get<float>(); P.EndFrame = Mr.Get<float>();
+					P.LoopStartFrame = Mr.Get<float>(); P.LoopStartFrameFudge = Mr.Get<float>();
+					P.FrameCount = Mr.Get<float>(); P.FrameCountFudge = Mr.Get<float>();
+					P.bAnimateFrames = Mr.Ok();
+				}
+			}
+			if (!bHasEmitter) return false;
+
+			// Its own emitter controller: what it does when no sequence drives it.
+			for (int32 C = Controller, Guard = 0; Blocks.IsValidIndex(C) && Guard < 64; ++Guard)
+			{
+				FNifReader Cr(Bytes, Blocks[C].Offset, Blocks[C].Offset + Blocks[C].Size);
+				const int32 Next = Cr.Get<int32>();
+				const FString& T = Blocks[C].Type;
+				if (T == TEXT("NiPSysEmitterCtlr") || T == TEXT("BSPSysMultiTargetEmitterCtlr"))
+				{
+					Cr.Get<uint16>(); Cr.Get<float>(); Cr.Get<float>();   // flags, frequency, phase
+					P.IdleStart = Cr.Get<float>(); P.IdleStop = Cr.Get<float>();
+					Cr.Get<int32>();
+					const int32 Rate = Cr.Get<int32>();
+					Cr.Get<int32>();    // modifier name
+					const int32 Visibility = Cr.Get<int32>();
+					if (Cr.Ok())
+					{
+						// Blend interpolators: run by sequences (a door's stages), quiet until one plays.
+						ReadFloatKeyList(Rate, P.Idle.BirthRate);
+						ReadBoolKeyList(Visibility, P.Idle.Active);
+						P.BirthRate = P.Idle.BirthRate.Num() ? P.Idle.BirthRate[0].Value : 0.f;
+						P.bActive = P.Idle.BirthRate.Num() > 0 && (P.Idle.Active.IsEmpty() || P.Idle.Active.ContainsByPredicate([](const TPair<float, bool>& K) { return K.Value; }));
+					}
+					break;
+				}
+				C = Next;
+			}
+			Out.Particles.Add(MoveTemp(P));
+			return true;
+		}
+
 		void ReadTextKeys(int32 Index, TArray<TPair<float, FString>>& OutKeys) const
 		{
 			if (!Blocks.IsValidIndex(Index) || Blocks[Index].Type != TEXT("NiTextKeyExtraData"))
@@ -877,13 +1216,25 @@ namespace
 					continue;
 				}
 				TArray<TPair<FString, FNifTrack>> Tracks;
+				TMap<FString, FNifEmitterTrack> Emitters;
 				for (uint32 i = 0; i < NumBlocks && R.Ok(); ++i)
 				{
 					const int32 Interpolator = R.Get<int32>();
 					R.Get<int32>();    // controller
 					R.Get<uint8>();    // priority
 					const FString Node = GetString(R.Get<int32>());
-					R.Skip(4 * 4);     // property type, controller type, controller id, interpolator id
+					R.Get<int32>();    // property type
+					const FString ControllerType = GetString(R.Get<int32>());
+					R.Get<int32>();    // controller id (the emitter modifier's name)
+					const FString InterpolatorId = GetString(R.Get<int32>());
+					// A particle system's emitter: its birth rate and on/off keys.
+					if (!Node.IsEmpty() && (ControllerType == TEXT("NiPSysEmitterCtlr") || ControllerType == TEXT("BSPSysMultiTargetEmitterCtlr")))
+					{
+						FNifEmitterTrack& Emitter = Emitters.FindOrAdd(Node);
+						if (InterpolatorId == TEXT("BirthRate")) ReadFloatKeyList(Interpolator, Emitter.BirthRate);
+						else if (InterpolatorId == TEXT("EmitterActive")) ReadBoolKeyList(Interpolator, Emitter.Active);
+						continue;
+					}
 					if (!Blocks.IsValidIndex(Interpolator) || Blocks[Interpolator].Type != TEXT("NiTransformInterpolator") || Node.IsEmpty())
 					{
 						continue;
@@ -923,7 +1274,7 @@ namespace
 				R.Get<float>();  // frequency
 				Sequence.StartTime = R.Get<float>();
 				Sequence.StopTime = R.Get<float>();
-				if (!R.Ok() || Tracks.Num() == 0)
+				if (!R.Ok() || (Tracks.Num() == 0 && Emitters.Num() == 0))
 				{
 					continue;
 				}
@@ -932,14 +1283,16 @@ namespace
 					AnimatedNodes.Add(Pair.Key);
 				}
 				PendingSequences.Add({ MoveTemp(Sequence), MoveTemp(Tracks) });
+				PendingEmitters.Add(MoveTemp(Emitters));
 			}
 		}
 
 		/** After the walk: point tracks at parts; drop tracks whose node wasn't drawn. */
 		void ResolveTracks()
 		{
-			for (auto& Pending : PendingSequences)
+			for (int32 q = 0; q < PendingSequences.Num(); ++q)
 			{
+				auto& Pending = PendingSequences[q];
 				FNifSequence& Sequence = Pending.Key;
 				for (auto& Pair : Pending.Value)
 				{
@@ -949,7 +1302,14 @@ namespace
 						Sequence.Tracks.Add(MoveTemp(Pair.Value));
 					}
 				}
-				if (Sequence.Tracks.Num() > 0)
+				for (TPair<FString, FNifEmitterTrack>& Pair : PendingEmitters[q])
+				{
+					const int32 System = Out.Particles.IndexOfByPredicate([&](const FNifParticleSystem& P) { return P.Name == Pair.Key; });
+					if (System == INDEX_NONE) continue;
+					Pair.Value.System = System;
+					Sequence.Emitters.Add(MoveTemp(Pair.Value));
+				}
+				if (Sequence.Tracks.Num() > 0 || Sequence.Emitters.Num() > 0)
 				{
 					Out.Sequences.Add(MoveTemp(Sequence));
 				}
@@ -1005,6 +1365,7 @@ namespace
 			for (uint32 i = 0; i < NumChildren && R.Ok() && i < 100000; ++i)
 			{
 				const int32 Child = R.Get<int32>();
+				if (Blocks.IsValidIndex(Child)) ChildParent.FindOrAdd(Child, Index);
 				if (Blocks.IsValidIndex(Child) && IsNodeType(Blocks[Child].Type) && !NodeWorld[Child].IsSet()) NodeParent.Add(Child, Index);
 				ComputeNodeWorlds(Child, World, false, Depth + 1, Node);
 			}
@@ -1136,6 +1497,11 @@ namespace
 			else if (IsShapeType(B.Type))
 			{
 				ReadShape(B, R, Parent, Part, bRoot);
+			}
+			else if (B.Type == TEXT("NiParticleSystem") || B.Type == TEXT("BSStripParticleSystem"))
+			{
+				// Read after the walk, once every moving part (an emitter may ride one) exists.
+				PendingParticles.Add({ Index, Part });
 			}
 			else
 			{
@@ -1601,6 +1967,12 @@ namespace
 		TArray<TPair<uint32, int32>> BodyTargets;
 		TMap<FString, int32> PartByName;
 		TArray<TPair<FNifSequence, TArray<TPair<FString, FNifTrack>>>> PendingSequences;
+		/** Per pending sequence: emitter keys by particle system name. */
+		TArray<TMap<FString, FNifEmitterTrack>> PendingEmitters;
+		/** Particle systems met in the walk, and the part they were under. */
+		TArray<TPair<int32, int32>> PendingParticles;
+		/** Every block's parent node (shapes and particle systems too). */
+		TMap<int32, int32> ChildParent;
 	};
 
 	template <typename T, typename FLerp>
@@ -1618,6 +1990,70 @@ namespace
 		}
 		return Keys.Last().Value;
 	}
+}
+
+float FNifEmitterTrack::SampleBirthRate(float Time, float Default) const
+{
+	if (BirthRate.IsEmpty()) return Default;
+	if (Time <= BirthRate[0].Key) return BirthRate[0].Value;
+	for (int32 k = 1; k < BirthRate.Num(); ++k)
+	{
+		if (Time <= BirthRate[k].Key)
+		{
+			const float Span = BirthRate[k].Key - BirthRate[k - 1].Key;
+			return FMath::Lerp(BirthRate[k - 1].Value, BirthRate[k].Value, Span > 0 ? (Time - BirthRate[k - 1].Key) / Span : 1.f);
+		}
+	}
+	return BirthRate.Last().Value;
+}
+
+bool FNifEmitterTrack::SampleActive(float Time) const
+{
+	if (Active.IsEmpty()) return true;
+	bool bOn = Active[0].Value;
+	for (const TPair<float, bool>& Key : Active)
+	{
+		if (Key.Key > Time) break;
+		bOn = Key.Value;
+	}
+	return bOn;
+}
+
+FLinearColor FNifParticleSystem::ColorAt(float Age) const
+{
+	if (!bSimpleColor) return FLinearColor(1, 1, 1, 1);
+	const float T = FMath::Clamp(Age, 0.f, 1.f);
+	// Opacity: the first colour's fading in to the second's by FadeIn, held, then out to the third's from FadeOut.
+	float A = Colors[1].A;
+	if (T < FadeIn && FadeIn > 0) A = FMath::Lerp(Colors[0].A, Colors[1].A, T / FadeIn);
+	else if (T > FadeOut && FadeOut < 1) A = FMath::Lerp(Colors[1].A, Colors[2].A, (T - FadeOut) / (1 - FadeOut));
+	// Colour: the first until Color1End, blending to the second by Color1Start, held to Color2End, blending to the
+	// third by Color2Start. All zero: the second throughout.
+	FLinearColor C = Colors[1];
+	if (Color2Start > 0)
+	{
+		if (T <= Color1End) C = Colors[0];
+		else if (T < Color1Start) C = Colors[0] + (Colors[1] - Colors[0]) * ((T - Color1End) / FMath::Max(Color1Start - Color1End, 1e-4f));
+		else if (T <= Color2End) C = Colors[1];
+		else if (T < Color2Start) C = Colors[1] + (Colors[2] - Colors[1]) * ((T - Color2End) / FMath::Max(Color2Start - Color2End, 1e-4f));
+		else C = Colors[2];
+	}
+	return FLinearColor(C.R, C.G, C.B, A);
+}
+
+float FNifParticleSystem::ScaleAt(float Age, float Seconds, float Life) const
+{
+	float S = 1.f;
+	if (Scales.Num() == 1) S = Scales[0];
+	else if (Scales.Num() > 1)
+	{
+		const float X = FMath::Clamp(Age, 0.f, 1.f) * (Scales.Num() - 1);
+		const int32 I = FMath::Min(int32(X), Scales.Num() - 2);
+		S = FMath::Lerp(Scales[I], Scales[I + 1], X - I);
+	}
+	if (GrowTime > 0 && Seconds < GrowTime) S *= Seconds / GrowTime;
+	if (FadeTime > 0 && Life - Seconds < FadeTime) S *= FMath::Max(0.f, Life - Seconds) / FadeTime;
+	return S;
 }
 
 FNifTransform FNifMesh::PartToMesh(int32 Part, const FNifSequence* Sequence, float Time) const

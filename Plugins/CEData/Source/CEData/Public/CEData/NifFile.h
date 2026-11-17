@@ -9,7 +9,7 @@
  * written from the public NifTools format description. Reads the node tree
  * and static triangle shapes; geometry is baked into the file's root space in
  * game units and game axes (Z up, right-handed). Animation, collision,
- * skinning and particles are ignored.
+ * skinning are ignored; particle systems are described (FNifParticleSystem), not drawn.
  */
 struct CEDATA_API FNifShader
 {
@@ -137,6 +137,83 @@ struct CEDATA_API FNifTrack
 };
 
 /** A named NiControllerSequence of transform tracks ("Open", "Close", "Stage2", "Play01"...). */
+/** A sequence's keys for one particle system's emitter (NiPSysEmitterCtlr): how many it spawns, and whether it spawns. */
+struct CEDATA_API FNifEmitterTrack
+{
+	/** Index in FNifMesh::Particles. */
+	int32 System = INDEX_NONE;
+	/** Particles per second over time (linear between keys; empty = the system's own BirthRate). */
+	TArray<TPair<float, float>> BirthRate;
+	/** Emitting or not over time (held from each key; empty = on). */
+	TArray<TPair<float, bool>> Active;
+	float SampleBirthRate(float Time, float Default) const;
+	bool SampleActive(float Time) const;
+};
+
+/**
+ * A particle system (NiParticleSystem and its modifiers), read for drawing as camera-facing sprites: where its emitter
+ * spawns particles and how they move, grow, colour and fade. Game units, mesh space (or the frame of the moving part
+ * the emitter is on).
+ */
+struct CEDATA_API FNifParticleSystem
+{
+	FString Name;
+	/** Moving part the emitter rides on (Emitter is in its frame), or INDEX_NONE (mesh space). */
+	int32 Part = INDEX_NONE;
+	/** The emitter's frame (volume emitters: their emitter object; mesh emitters: identity, points in Points). */
+	FNifTransform Emitter;
+	/** Particles stay where they were born when the emitter moves (else they move with it). */
+	bool bWorldSpace = true;
+	enum EShape : uint8 { Point, Box, Sphere, Cylinder, Mesh };
+	uint8 Shape = Point;
+	/** Box: width, height, depth (full sizes along X, Y, Z); sphere: radius in X; cylinder: radius in X, height (Z) in Y. */
+	FVector3f Extent = FVector3f::ZeroVector;
+	/** Mesh emitters: points on the emitting surfaces, in the emitter's frame (the part's, or mesh space), with their normals. */
+	TArray<FVector3f> Points;
+	TArray<FVector3f> PointNormals;
+	/** Mesh emitters: 0 along the surface normal, 1 random, 2 along the emission axis (+ declination as for volumes). */
+	uint8 VelocityType = 1;
+	FVector3f EmissionAxis = FVector3f(1, 0, 0);
+	/** Initial velocity: speed, and direction as declination from the emitter's Z axis and planar angle about it (radians). */
+	float Speed = 0, SpeedVariation = 0, Declination = 0, DeclinationVariation = 0, PlanarAngle = 0, PlanarAngleVariation = 0;
+	FLinearColor Color = FLinearColor::White;
+	/** Size (half width of the sprite) and life (seconds). */
+	float Radius = 1, RadiusVariation = 0, LifeSpan = 1, LifeSpanVariation = 0;
+	/** Particles per second and whether it emits, when no sequence drives it (its own controller's values). */
+	float BirthRate = 0;
+	bool bActive = false;
+	/** Its own controller loops its keys over this span (seconds) when no sequence drives it; keys as in a sequence. */
+	FNifEmitterTrack Idle;
+	float IdleStart = 0, IdleStop = 0;
+	/** Constant acceleration (gravity modifiers summed), in mesh space; game units per second squared. */
+	FVector3f Acceleration = FVector3f::ZeroVector;
+	/** Fraction of its speed a particle loses per 1/30 s (drag modifiers). */
+	float Drag = 0;
+	/** Spin (radians per second, +- variation; random sign) and starting angle. */
+	float RotationSpeed = 0, RotationSpeedVariation = 0, RotationAngle = 0, RotationAngleVariation = 0;
+	bool bRandomRotationSign = false;
+	/** Size over life (BSPSysScaleModifier: evenly spaced), and growing in / shrinking out (NiPSysGrowFadeModifier, seconds). */
+	TArray<float> Scales;
+	float GrowTime = 0, FadeTime = 0;
+	/** Colour over life (BSPSysSimpleColorModifier); without it, Color throughout. */
+	bool bSimpleColor = false;
+	float FadeIn = 0, FadeOut = 1, Color1End = 0, Color1Start = 0, Color2End = 0, Color2Start = 0;
+	FLinearColor Colors[3];
+	/** Texture frames (u, width, v, height); empty = the whole texture. Animated over life with a BSPSysSubTexModifier. */
+	TArray<FVector4f> Frames;
+	bool bAnimateFrames = false;
+	float StartFrame = 0, StartFrameFudge = 0, EndFrame = 0, LoopStartFrame = 0, LoopStartFrameFudge = 0, FrameCount = 0, FrameCountFudge = 0;
+	/** Width / height; with bVelocityAligned the long side follows the particle's motion (sparks). */
+	float AspectRatio = 1;
+	bool bVelocityAligned = false;
+	FNifShader Shader;
+
+	/** Colour (rgb) and opacity (a) at a fraction of its life, before the particle's own colour. */
+	FLinearColor ColorAt(float Age) const;
+	/** Size multiplier at a fraction of its life, and at an age in seconds of a life in seconds. */
+	float ScaleAt(float Age, float Seconds, float Life) const;
+};
+
 struct CEDATA_API FNifSequence
 {
 	FString Name;
@@ -147,6 +224,8 @@ struct CEDATA_API FNifSequence
 	/** 0 loop, 1 reverse, 2 clamp (play once). */
 	uint32 Cycle = 0;
 	TArray<FNifTrack> Tracks;
+	/** Emitters this sequence switches on, off and up (Vault 111's gear door: dust, steam and sparks as it rolls). */
+	TArray<FNifEmitterTrack> Emitters;
 };
 
 /** A scene-graph node (NiNode and kin), for skeletons and the bone nodes skinned meshes carry. */
@@ -219,8 +298,10 @@ struct CEDATA_API FNifMesh
 	/** Nodes moved by animation sequences or by jointed Havok bodies (see Physics); empty for static meshes. Skinned shapes on moving bones
 	 * carry per-vertex part weights (FNifShape::Skin); with ce.Nif.SplitSkinned they're cut into rigid pieces instead, one per part. */
 	TArray<FNifPart> Parts;
-	/** Sequences with tracks on Parts. */
+	/** Sequences with tracks on Parts or on particle emitters. */
 	TArray<FNifSequence> Sequences;
+	/** Particle systems (steam, dust, sparks, drips). */
+	TArray<FNifParticleSystem> Particles;
 
 	const FNifSequence* FindSequence(const FString& Name) const
 	{
