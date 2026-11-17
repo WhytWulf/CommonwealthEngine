@@ -108,6 +108,8 @@ public:
 	float SwapBlendDuration = 0.25f;
 	/** Active state path, e.g. "RootBehavior/RaiderRoot > MTRoot_SM/Locomotion > ...", for logs. */
 	FString DescribeActive() const;
+	/** The animation of the clip the active states lead to (as the graph names it: "nif:Stage2" for a model's sequence). */
+	FString GetActiveAnimation() const;
 	/** The active state machines' ways out of their current states (for logs). */
 	FString DescribeTransitions() const;
 

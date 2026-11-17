@@ -560,9 +560,16 @@ void UCEScriptSubsystem::RegisterGameNatives()
 	{
 		// Furniture in use: its user's graphs and its own both take it (they run in step).
 		const bool bCharacter = PlayGraphEvent && PlayGraphEvent(Ref, Name);
-		const bool bGraph = SendObjectGraphEvent(Ref, Name);
-		if (bCharacter) return true;
-		return PlayAnimationOn(Ref, Name) || bGraph; // the graph for its events, the NIF sequence for the look
+		if (bCharacter)
+		{
+			SendObjectGraphEvent(Ref, Name);
+			return true;
+		}
+		// An object with its own graph: the graph decides what plays (its states' sequences); the NIF sequence of that
+		// name directly only if the graph didn't move to one.
+		if (PlayOnObjectGraph(Ref, Name)) return true;
+		const bool bGraph = HasObjectGraph(Ref);
+		return PlayAnimationOn(Ref, Name) || bGraph;
 	};
 	V.RegisterNative(Ref, TEXT("PlayAnimation"), [Self, Play](FNativeCall& C)
 	{

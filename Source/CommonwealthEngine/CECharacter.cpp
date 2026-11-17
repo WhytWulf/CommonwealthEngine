@@ -664,6 +664,30 @@ void ACECharacter::StartIdle()
 		Clip ? Clip->Duration : 0.f, bIdleOneShot ? TEXT("once") : TEXT("until stopped"));
 }
 
+bool ACECharacter::CanAnimateFurniture(const FFormKey& Base)
+{
+	if (const bool* Known = FurnitureAnimatable.Find(Base)) return *Known;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	FRecordData Record;
+	FFurnitureInfo Furniture;
+	bool bCan = false;
+	if (Data && Data->GetDatabase().Read(Base, Record, Error) && CEData::DecodeFurniture(Record, Furniture))
+	{
+		TArray<FString> Keywords;
+		for (const FFormKey& Key : Furniture.Keywords)
+		{
+			FRecordData Keyword;
+			if (Data->GetDatabase().Read(Key, Keyword, Error)) Keywords.Add(Keyword.GetString(CEData::MakeTag("EDID")));
+		}
+		FCEActorBehavior Setup;
+		bCan = CEWorld::ResolveBehavior(*Data, Appearance, ActorKeywords, Keywords, FRaceSubgraph::ERole::Furniture, false, Setup, Error);
+	}
+	FurnitureAnimatable.Add(Base, bCan);
+	return bCan;
+}
+
 bool ACECharacter::UseFurnitureReference(const FFormKey& Reference)
 {
 	FTransform Transform;
@@ -887,6 +911,15 @@ void ACECharacter::StartFurniture()
 	FCEActorBehavior Setup;
 	if (!CEWorld::ResolveBehavior(*Data, Appearance, Actor, Keywords, FRaceSubgraph::ERole::Furniture, false, Setup, Error))
 	{
+		if (IsNpc())
+		{
+			// An NPC whose race has no animation for it (a radroach and a chair, or the Pip-Boy pickup) doesn't use
+			// it: sat in without animation it would only hold the marker the player needs.
+			UE_LOG(LogCEWorld, Log, TEXT("Furniture %s: %s; not used"), *Furniture.EditorId, *Error);
+			FurnitureAnimatable.Add(FurnitureBase.ToKey(), false);
+			LeaveFurniture();
+			return;
+		}
 		// No graph to play it with: sit at the marker as is, so scripts that seat the player (MQ101's cryopod) still
 		// hold, and getting up still works.
 		// Furniture only the first person animates (the cryopod, the Pip-Boy plug-in console): play it on the
@@ -1387,12 +1420,22 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 			UE_LOG(LogCEWorld, Log, TEXT("Behaviour (first person): %s | raised:%s"), *FirstPerson->DescribeActive(), *List);
 		}
 		ForwardGraphEvents(FirstRaised);
+		// Furniture whose animation plays out by itself (the Pip-Boy pickup's single-animation furniture) ends when
+		// its graph asks for the subgraph to be picked again, with no getting up.
+		if (bFirstPersonFurniture && FirstPersonExitTime < 0.f && FurnitureState == EFurnitureState::Seated
+			&& FirstRaised.Contains(FName(TEXT("ReevaluateGraphState"))))
+		{
+			FirstPersonExitTime = 0.f;
+			LeaveFurniture(); // (the server: no longer in it, for everyone)
+		}
 		if (bFirstPersonFurniture && FirstPersonExitTime >= 0.f)
 		{
 			// The exit plays out on the first-person graph (the cryopod's is a 23 s wake-up); the body steps out once the
-			// graph has left the furniture subgraph (a minute at most, should it never).
+			// graph has left the furniture subgraph, or when the exit asks the game to pick the subgraph again
+			// (ReevaluateGraphState, at the end of the exit clip: no longer in furniture, so the default). A minute at most.
 			FirstPersonExitTime += DeltaSeconds;
-			const bool bLeft = FirstPersonExitTime > 0.5f && !FirstPerson->IsGraphActive(FirstPersonFurnitureGraph);
+			const bool bReevaluate = FirstRaised.Contains(FName(TEXT("ReevaluateGraphState")));
+			const bool bLeft = (FirstPersonExitTime > 0.5f || bReevaluate) && (bReevaluate || !FirstPerson->IsGraphActive(FirstPersonFurnitureGraph));
 			if (bLeft || FirstPersonExitTime > 60.f) FinishStaticFurniture();
 		}
 	}
@@ -2122,6 +2165,7 @@ bool ACECharacter::PickSandboxTarget()
 		if (ActivityTargets.Num() && !ActivityTargets.Contains(U.Reference)) return true;
 		if (!ActivityTargetBase.IsNull() && U.Base != ActivityTargetBase) return true;
 		if (U.BaseType == CEData::MakeTag("FURN") && !bAllowSitting && !bAllowBeds) return true;
+		if (U.BaseType == CEData::MakeTag("FURN") && !CanAnimateFurniture(U.Base)) return true;
 		if (U.BaseType == CEData::MakeTag("IDLM") && !bAllowIdleMarkers) return true;
 		return false;
 	});

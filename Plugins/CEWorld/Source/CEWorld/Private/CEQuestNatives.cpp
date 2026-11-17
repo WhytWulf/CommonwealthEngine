@@ -4,6 +4,7 @@
 #include "CEScriptState.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEBehaviorRuntime.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/Conditions.h"
 #include "CEData/FormDatabase.h"
@@ -442,9 +443,50 @@ bool UCEScriptSubsystem::StartQuest(const FFormKey& Quest)
 	return State->Quests->Start(Quest);
 }
 
+static FString DescribePropertyValue(const FScriptPropertyValue& V)
+{
+	using EType = FScriptPropertyValue::EType;
+	switch (V.Type)
+	{
+	case EType::Object: return V.Alias >= 0 ? FString::Printf(TEXT("%s.alias%d"), *V.Form.ToString(), V.Alias) : V.Form.ToString();
+	case EType::String: return TEXT("'") + V.String + TEXT("'");
+	case EType::Int: return FString::FromInt(V.Int);
+	case EType::Float: return FString::SanitizeFloat(V.Float);
+	case EType::Bool: return V.Bool ? TEXT("true") : TEXT("false");
+	default:
+	{
+		if (!FScriptPropertyValue::IsArray(V.Type)) return TEXT("?");
+		TArray<FString> Parts;
+		for (const FScriptPropertyValue& E : V.Elements) Parts.Add(DescribePropertyValue(E));
+		return TEXT("[") + FString::Join(Parts, TEXT(", ")) + TEXT("]");
+	}
+	}
+}
+
+TArray<FString> UCEScriptSubsystem::DescribeAliasScripts(const FFormKey& Quest) const
+{
+	TArray<FString> Lines;
+	const TSharedPtr<FScriptData> Scripts = State ? State->QuestScripts.FindRef(Quest) : nullptr;
+	if (!Scripts) return Lines;
+	for (const TPair<int32, TArray<FScriptAttachment>>& Alias : Scripts->AliasScripts)
+	{
+		for (const FScriptAttachment& S : Alias.Value)
+		{
+			TArray<FString> Props;
+			for (const FScriptProperty& P : S.Properties) Props.Add(P.Name + TEXT("=") + DescribePropertyValue(P.Value));
+			Lines.Add(FString::Printf(TEXT("alias %d: %s(%s)"), Alias.Key, *S.ScriptName, *FString::Join(Props, TEXT(", "))));
+		}
+	}
+	return Lines;
+}
+
 TArray<FString> UCEScriptSubsystem::DescribeScripts(const FFormKey& Form) const
 {
 	TArray<FString> Lines;
+	if (const TSharedPtr<FCEBehaviorRuntime>* Graph = ObjectGraphs.Find(Form); Graph && Graph->IsValid())
+	{
+		Lines.Add(TEXT("behaviour graph: ") + (*Graph)->DescribeActive());
+	}
 	const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Form);
 	if (!Obj || !VM)
 	{

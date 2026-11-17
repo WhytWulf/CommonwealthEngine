@@ -66,6 +66,12 @@ public:
 	/** Activates a reference by form ("Fallout4.esm:06D13C") as you would by pressing E on it (scripts and activate children). */
 	UFUNCTION(Exec)
 	void activateref(const FString& Reference);
+	/**
+	 * Stands you Distance game units in front of a reference ("Fallout4.esm:075039"), facing it, so `activate` uses it as
+	 * pressing E would (furniture seats you); a negative distance stands behind it. For testing.
+	 */
+	UFUNCTION(Exec)
+	void approach(const FString& Reference, float Distance = 70.f);
 	/** Moves you to a point in game units (feet at Z), like the game's SetPos; Yaw (degrees) turns you to face it if given. */
 	UFUNCTION(Exec)
 	void setpos(float X, float Y, float Z, float Yaw = -1000.f, float Pitch = 0.f);

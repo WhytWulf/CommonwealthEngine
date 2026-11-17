@@ -873,6 +873,22 @@ FString FCEBehaviorRuntime::DescribeTransitions() const
 	return Out;
 }
 
+FString FCEBehaviorRuntime::GetActiveAnimation() const
+{
+	if (Graphs.Num() == 0) return FString();
+	FRef R{ 0, Graphs[0].Data->Root };
+	for (int32 Depth = 0; Depth <= MaxGraphDepth; ++Depth)
+	{
+		const FHkbNode& N = Node(R);
+		if (N.Type == EHkbNodeType::Clip) return N.Animation;
+		TArray<FRef> Children;
+		Active(R, Children);
+		if (Children.Num() == 0) return FString();
+		R = Children[0]; // a state machine's current state first (not the one blending out)
+	}
+	return FString();
+}
+
 FString FCEBehaviorRuntime::DescribeActive() const
 {
 	FString Out;

@@ -57,20 +57,28 @@ FCEBehaviorRuntime* UCEScriptSubsystem::ObjectGraph(const FFormKey& Reference)
 	// The model's NIF sequences, for the graph's Gamebryo sequence generators ("nif:Exit"): their length and text keys.
 	TSharedRef<TArray<FNifSequence>> Sequences = MakeShared<TArray<FNifSequence>>(MoveTemp(Nif.Sequences));
 	for (FNifSequence& S : *Sequences) S.Tracks.Empty(); // not drawn from here
-	Hooks.LoadClip = [WeakCache, Data, Folder, Skeleton, Sequences](const FString& Name) -> TSharedPtr<const FCEAnimClip>
+	const FString ModelPath = Model;
+	Hooks.LoadClip = [WeakCache, Data, Folder, Skeleton, Sequences, ModelPath](const FString& Name) -> TSharedPtr<const FCEAnimClip>
 	{
 		if (Name.StartsWith(TEXT("nif:")))
 		{
 			const FString Wanted = Name.Mid(4).TrimStartAndEnd();
 			const FNifSequence* S = Sequences->FindByPredicate([&](const FNifSequence& Q) { return Q.Name.Equals(Wanted, ESearchCase::IgnoreCase); });
-			if (!S) return nullptr;
+			if (!S)
+			{
+				TArray<FString> Have;
+				for (const FNifSequence& Q : *Sequences) Have.Add(Q.Name);
+				UE_LOG(LogCEWorld, Log, TEXT("Object graph: %s has no sequence '%s' (has: %s)"), *ModelPath, *Wanted, *FString::Join(Have, TEXT(", ")));
+				return nullptr;
+			}
 			TSharedRef<FCEAnimClip> Clip = MakeShared<FCEAnimClip>();
 			Clip->Path = Name;
 			Clip->Duration = FMath::Max(S->StopTime - S->StartTime, 0.001f);
 			for (const TPair<float, FString>& Key : S->TextKeys)
 			{
-				// "start" and "end" mark the range; the rest are events.
-				if (Key.Value.Equals(TEXT("start"), ESearchCase::IgnoreCase) || Key.Value.Equals(TEXT("end"), ESearchCase::IgnoreCase)) continue;
+				// "start" only marks the range; "end" does too, but generic object graphs move on by it (StagesWithLoops'
+				// stage2State -> stage2LoopState on "end"), so it's raised like the rest.
+				if (Key.Value.Equals(TEXT("start"), ESearchCase::IgnoreCase)) continue;
 				Clip->Annotations.Emplace(FMath::Clamp(Key.Key - S->StartTime, 0.f, Clip->Duration), FName(*Key.Value.TrimStartAndEnd()));
 			}
 			return Clip;
@@ -100,10 +108,36 @@ bool UCEScriptSubsystem::SendObjectGraphEvent(const FFormKey& Reference, const F
 	return true;
 }
 
+bool UCEScriptSubsystem::PlayOnObjectGraph(const FFormKey& Reference, const FString& Event)
+{
+	FCEBehaviorRuntime* Graph = ObjectGraph(Reference);
+	if (!Graph) return false;
+	// Handled now, so what it changes shows at once (and a sequence the graph has no state for is known).
+	Graph->SendEvent(FName(*Event));
+	Graph->Update(0.f);
+	TArray<FName> Raised = Graph->TakeEmitted();
+	const bool bChanged = SyncObjectGraphLook(Reference);
+	for (const FName& E : Raised) OnAnimationEvent(Reference, E.ToString());
+	return bChanged;
+}
+
 bool UCEScriptSubsystem::HasObjectGraph(const FFormKey& Reference) const
 {
 	const TSharedPtr<FCEBehaviorRuntime>* Found = ObjectGraphs.Find(Reference);
 	return Found && Found->IsValid();
+}
+
+bool UCEScriptSubsystem::SyncObjectGraphLook(const FFormKey& Reference)
+{
+	const TSharedPtr<FCEBehaviorRuntime>* Graph = ObjectGraphs.Find(Reference);
+	if (!Graph || !Graph->IsValid()) return false;
+	const FString Animation = (*Graph)->GetActiveAnimation();
+	if (!Animation.StartsWith(TEXT("nif:"))) return false;
+	FString& Shown = ObjectGraphLooks.FindOrAdd(Reference);
+	if (Shown == Animation) return false;
+	Shown = Animation;
+	PlayAnimationOn(Reference, Animation.Mid(4)); // (a sequence the model lacks: it holds its pose, as the game's)
+	return true;
 }
 
 void UCEScriptSubsystem::TickObjectGraphs(float DeltaTime)
@@ -116,6 +150,10 @@ void UCEScriptSubsystem::TickObjectGraphs(float DeltaTime)
 		TArray<FName> Events = G.Value->TakeEmitted();
 		if (Events.Num()) Raised.Emplace(G.Key, MoveTemp(Events));
 	}
+	// What the graphs now show: their states' sequences on the models.
+	TArray<FFormKey> Keys;
+	ObjectGraphs.GetKeys(Keys);
+	for (const FFormKey& Key : Keys) SyncObjectGraphLook(Key);
 	// After the loop: handlers may make new graphs.
 	for (const TPair<FFormKey, TArray<FName>>& R : Raised)
 	{

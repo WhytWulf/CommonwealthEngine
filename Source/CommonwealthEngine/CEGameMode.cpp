@@ -589,6 +589,7 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 	// Using furniture, E gets up.
 	if (ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr; User && User->IsUsingFurniture())
 	{
+		UE_LOG(LogCommonwealth, Log, TEXT("Activate: getting up from furniture"));
 		User->LeaveFurniture();
 		return;
 	}

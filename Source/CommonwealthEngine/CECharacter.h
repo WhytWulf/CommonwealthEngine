@@ -92,6 +92,8 @@ public:
 	void UseFurniture(const FFormKey& Base, const FTransform& Reference, const FFormKey& FurnitureReference = FFormKey());
 	/** Server: uses a placed piece of furniture by its reference (a script's Activate). False if it isn't one. */
 	bool UseFurnitureReference(const FFormKey& FurnitureReference);
+	/** Whether this actor's race has a third-person graph for the furniture (NPCs only use what they can animate). */
+	bool CanAnimateFurniture(const FFormKey& Base);
 	/** Server: gets up from the furniture in use. */
 	void LeaveFurniture();
 	/** The placed furniture in use, until its exit is done (null if none, or used by base only). Server. */
@@ -281,6 +283,8 @@ private:
 	/** An event sent to this character's graphs goes to the furniture in use's graph too (they run in step). Server. */
 	void MirrorToFurniture(const FString& Event);
 	FString FurnitureSubgraph;
+	/** CanAnimateFurniture's answers by furniture base. */
+	TMap<FFormKey, bool> FurnitureAnimatable;
 	TArray<FString> FurnitureFolders;
 	/** How the furniture is entered and left, as IsFurnitureEntryType / ExitType test it: 0x10 from / to standing. */
 	uint8 FurnitureEntryType = 0x10;

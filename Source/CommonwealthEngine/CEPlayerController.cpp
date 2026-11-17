@@ -528,6 +528,7 @@ void ACEPlayerController::questaliases(const FString& Quest)
 	TArray<FString> Parts;
 	Scripts->GetQuests()->DescribeAliases(Key).ParseIntoArray(Parts, TEXT(" ["));
 	for (const FString& Part : Parts) UE_LOG(LogCommonwealth, Log, TEXT("questaliases %s: [%s"), *Quest, *Part.TrimStartAndEnd());
+	for (const FString& Line : Scripts->DescribeAliasScripts(Key)) UE_LOG(LogCommonwealth, Log, TEXT("questaliases %s: %s"), *Quest, *Line);
 }
 
 void ACEPlayerController::sqo()
@@ -946,6 +947,10 @@ void ACEPlayerController::ServerActivate_Implementation(FVector_NetQuantize Star
 	{
 		GameMode->Activate(this, Start, Direction);
 	}
+	else if (GameMode && GetPawn())
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("Activate: refused, start %s is %.0f cm from the body"), *Start.ToString(), FVector::Dist(Start, GetPawn()->GetActorLocation()));
+	}
 }
 
 void ACEPlayerController::ServerReceiveFrame_Implementation(const TArray<uint8>& Frame)
@@ -1316,6 +1321,33 @@ void ACEPlayerController::activateref(const FString& Reference)
 	if (Key.IsNull() || !Scripts) { UE_LOG(LogTemp, Warning, TEXT("activateref: bad reference %s"), *Reference); return; }
 	UE_LOG(LogTemp, Log, TEXT("activateref: %s"), *Key.ToString());
 	Scripts->OnActivated(Key, UCEScriptSubsystem::PlayerReference());
+}
+
+void ACEPlayerController::approach(const FString& Reference, float Distance)
+{
+	const FFormKey Key = CEData::ParseFormKey(Reference);
+	APawn* Me = GetPawn();
+	const ACharacter* Body = Cast<ACharacter>(Me);
+	FTransform At;
+	bool bFound = false;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It && !bFound; ++It) bFound = It->FindReference(Key, At);
+	if (!Me || !bFound)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("approach: no reference %s"), *Reference);
+		return;
+	}
+	const FVector Target = At.GetLocation();
+	FVector Forward = At.GetRotation().GetForwardVector().GetSafeNormal2D();
+	if (Forward.IsNearlyZero()) Forward = FVector::ForwardVector;
+	const double HalfHeight = Body && Body->GetCapsuleComponent() ? Body->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 0.0;
+	FVector Stand = Target + Forward * Distance * 1.4286f;
+	Stand.Z = Target.Z + HalfHeight + 2.0;
+	Me->SetActorLocation(Stand, false, nullptr, ETeleportType::TeleportPhysics);
+	FVector Eyes;
+	FRotator Unused;
+	Me->GetActorEyesViewPoint(Eyes, Unused);
+	SetControlRotation((Target + FVector(0, 0, 20) - Eyes).Rotation());
+	UE_LOG(LogTemp, Log, TEXT("approach: %s at %s, standing at %s"), *Key.ToString(), *Target.ToString(), *Stand.ToString());
 }
 
 void ACEPlayerController::setpos(float X, float Y, float Z, float Yaw, float Pitch)

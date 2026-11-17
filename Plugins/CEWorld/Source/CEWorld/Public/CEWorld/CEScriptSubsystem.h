@@ -98,6 +98,8 @@ public:
 	 */
 	bool SendObjectGraphEvent(const FFormKey& Reference, const FString& Event);
 	bool HasObjectGraph(const FFormKey& Reference) const;
+	/** A script's PlayAnimation on an object with a graph: the event, handled now; true if the graph moved to a sequence. */
+	bool PlayOnObjectGraph(const FFormKey& Reference, const FString& Event);
 	/** Whether a script waits on or listens for a reference's animation events (cheap; for per-frame callers). */
 	bool WantsAnimationEvents(const FFormKey& Reference) const;
 	void OnAnimationFinished(const FFormKey& Reference, const FString& Sequence);
@@ -147,6 +149,8 @@ public:
 	FCEQuests* GetQuests() const;
 	/** Each script on a form or reference with its variables' values, one line per variable (for the console). */
 	TArray<FString> DescribeScripts(const FFormKey& Form) const;
+	/** A quest's alias scripts and their property values as the record sets them (alias id: script(name=value...)). */
+	TArray<FString> DescribeAliasScripts(const FFormKey& Quest) const;
 	/** A quest by editor id ("MQ102") or "Plugin.esm:hex" (null if none). */
 	FFormKey FindQuest(const FString& NameOrId) const;
 	/** As the console's setstage / startquest: the quest's scripts attached first, so its fragments run. */
@@ -261,6 +265,10 @@ private:
 	TMap<FFormKey, TSharedPtr<class FCEBehaviorRuntime>> ObjectGraphs;
 	class FCEBehaviorRuntime* ObjectGraph(const FFormKey& Reference);
 	void TickObjectGraphs(float DeltaTime);
+	/** The NIF sequence each object graph's active state shows, as last played on the model. */
+	TMap<FFormKey, FString> ObjectGraphLooks;
+	/** Plays the object graph's current sequence on its model if it changed; true if it did. */
+	bool SyncObjectGraphLook(const FFormKey& Reference);
 	TMap<TPair<FFormKey, FName>, CEScript::FScriptValue> AnimationVariables;
 
 	double Clock = 0.0;
