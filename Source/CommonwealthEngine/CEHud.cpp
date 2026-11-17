@@ -18,6 +18,8 @@
 using namespace CEUI;
 
 static TAutoConsoleVariable<int32> CVarHud(TEXT("ce.Hud"), 1, TEXT("The HUD (the game's HUDMenu movie): 0 hides it."));
+static TAutoConsoleVariable<float> CVarHudMessageScale(TEXT("ce.Hud.MessageScale"), 0.8f,
+	TEXT("Size of the HUD's notification messages (top left), 1 = as the movie draws them."));
 
 FCEHud::~FCEHud()
 {
@@ -306,7 +308,7 @@ void FCEHud::PushQuest(const FCEQuestNotice& Notice)
 	PendingQuests.Add(Notice);
 }
 
-void FCEHud::Restack(FSwfNode* Holder, TArray<FSwfNode*>& Items, int32 EndFrame)
+void FCEHud::Restack(FSwfNode* Holder, TArray<FSwfNode*>& Items, int32 EndFrame, const TCHAR* TextPath)
 {
 	float Y = 0.f;
 	for (int32 i = 0; i < Items.Num(); )
@@ -321,7 +323,15 @@ void FCEHud::Restack(FSwfNode* Holder, TArray<FSwfNode*>& Items, int32 EndFrame)
 		}
 		Item->SetPosition(FVector2f(0.f, Y));
 		const FBox2f Bounds = Item->GetLocalBounds(true);
-		Y += Bounds.bIsValid ? FMath::Max(Bounds.Max.Y, 20.f) + 2.f : 30.f;
+		float Bottom = Bounds.bIsValid ? FMath::Max(Bounds.Max.Y, 20.f) : 28.f;
+		// The text's own height: a message longer than its line wraps, and the next one goes below all of it.
+		if (FSwfNode* Field = TextPath && View ? Item->Find(TextPath) : nullptr)
+		{
+			FVector2f End(0.f, View->MeasureTextBottom(*Field));
+			for (const FSwfNode* N = Field; N && N != Item; N = N->GetParent()) End = N->GetMatrix().Transform(End);
+			Bottom = FMath::Max(Bottom, End.Y);
+		}
+		Y += Bottom + 2.f;
 		++i;
 	}
 }
@@ -398,6 +408,8 @@ void FCEHud::UpdateNotifications(float DeltaSeconds, bool bShown)
 			Item->GotoLabel(TEXT("FadeIn"));
 			Item->PlayTo(Item->GetFrameCount() - 1);
 			Text(Item, TEXT("HUDMessageItemInternal_mc.MessageText_tf"), PendingMessages[0]);
+			// As the game's script does: the field grows to the wrapped text instead of cutting it at one line.
+			if (FSwfNode* F = Item->Find(TEXT("HUDMessageItemInternal_mc.MessageText_tf"))) F->SetAutoSize(true);
 			if (FSwfNode* Icon = Item->Find(TEXT("HUDMessageItemInternal_mc.RadioStationIcon_mc"))) Icon->SetVisible(false);
 			MessageItems.Add(Item);
 		}
@@ -411,8 +423,13 @@ void FCEHud::UpdateNotifications(float DeltaSeconds, bool bShown)
 		const int32 Fast = bObjective ? Items[0]->FindLabel(TEXT("FastFadeOut")) : INDEX_NONE;
 		return Fast > 0 ? Fast - 1 : Items[0]->GetFrameCount() - 1;
 	};
-	Restack(Messages, MessageItems, EndOf(MessageItems, false));
+	Restack(Messages, MessageItems, EndOf(MessageItems, false), TEXT("HUDMessageItemInternal_mc.MessageText_tf"));
 	Restack(Objectives, ObjectiveItems, EndOf(ObjectiveItems, true));
+	{
+		const float Scale = FMath::Clamp(CVarHudMessageScale.GetValueOnGameThread(), 0.3f, 2.f);
+		const FSwfMatrix& M = Messages->GetTimelineMatrix();
+		Messages->SetScale(M.ScaleX() * Scale, M.ScaleY() * Scale);
+	}
 	// Below the header while it shows, else where the header was.
 	Objectives->SetPosition(FVector2f(Objectives->GetTimelineMatrix().TX, HeaderSeconds > 0.f ? Objectives->GetTimelineMatrix().TY : Header->GetTimelineMatrix().TY));
 }

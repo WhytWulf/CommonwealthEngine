@@ -73,6 +73,8 @@ namespace CEUI
 		FBox2f GetStageBounds(const FSwfNode& Node) const;
 		/** How the text in a field would be laid out: its width in the field's space (for sizing backgrounds). */
 		float MeasureText(const FSwfNode& Node) const;
+		/** Where a text field's laid-out text ends, in the field's own space (below its last line; wrapped lines included). */
+		float MeasureTextBottom(const FSwfNode& Node) const;
 
 		virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
 		virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
@@ -90,7 +92,7 @@ namespace CEUI
 
 		/** Lines of laid out glyphs for a text field. */
 		struct FGlyphRun { const FSwfFont* Font = nullptr; int32 Glyph = 0; FVector2f Pen; float Size = 0.f; FLinearColor Color; };
-		void LayoutText(const FSwfNode& Node, TArray<FGlyphRun>& Out, float* OutWidth = nullptr) const;
+		void LayoutText(const FSwfNode& Node, TArray<FGlyphRun>& Out, float* OutWidth = nullptr, float* OutBottom = nullptr) const;
 
 		TSharedPtr<FSwfLibrary> Library;
 		TSharedPtr<FSwfNode> Root;

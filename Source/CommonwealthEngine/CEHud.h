@@ -40,7 +40,8 @@ private:
 	/** Plays the queued messages and quest updates (bShown false: time still passes, nothing new starts). */
 	void UpdateNotifications(float DeltaSeconds, bool bShown);
 	/** Lays out a holder's items top-down; drops those whose animation ended. */
-	void Restack(CEUI::FSwfNode* Holder, TArray<CEUI::FSwfNode*>& Items, int32 EndFrameLabelOrLast);
+	/** Stacks the items down the holder by their heights; TextPath (in each item) is measured so wrapped text gets its lines. */
+	void Restack(CEUI::FSwfNode* Holder, TArray<CEUI::FSwfNode*>& Items, int32 EndFrameLabelOrLast, const TCHAR* TextPath = nullptr);
 	CEUI::FSwfNode* Find(const TCHAR* Path) const;
 	void Hide(const TCHAR* Path) const;
 

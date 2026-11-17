@@ -10,11 +10,11 @@
 
 namespace CombatRecordTests
 {
-	struct FBuilder
+	struct FCombatBuilder
 	{
 		FRecordData R;
-		explicit FBuilder(const char (&Type)[5]) { R.Type = CEData::MakeTag(Type); R.Plugin = FName(TEXT("Test.esm")); }
-		FBuilder& Field(const char (&Tag)[5], TConstArrayView<uint8> Bytes)
+		explicit FCombatBuilder(const char (&Type)[5]) { R.Type = CEData::MakeTag(Type); R.Plugin = FName(TEXT("Test.esm")); }
+		FCombatBuilder& Field(const char (&Tag)[5], TConstArrayView<uint8> Bytes)
 		{
 			const uint32 T = CEData::MakeTag(Tag);
 			R.Data.Append(reinterpret_cast<const uint8*>(&T), 4);
@@ -24,7 +24,7 @@ namespace CombatRecordTests
 			return *this;
 		}
 		/** Bytes written as the dumprecord command prints them ("00044B03 0001013E ..."). */
-		FBuilder& Hex(const char (&Tag)[5], const TCHAR* Text)
+		FCombatBuilder& Hex(const char (&Tag)[5], const TCHAR* Text)
 		{
 			TArray<uint8> Bytes;
 			FString Digits(Text);
@@ -32,21 +32,21 @@ namespace CombatRecordTests
 			for (int32 i = 0; i + 1 < Digits.Len(); i += 2) Bytes.Add(uint8(FParse::HexNumber(*Digits.Mid(i, 2))));
 			return Field(Tag, Bytes);
 		}
-		FBuilder& Str(const char (&Tag)[5], const char* Text) { return Field(Tag, TConstArrayView<uint8>(reinterpret_cast<const uint8*>(Text), FCStringAnsi::Strlen(Text) + 1)); }
+		FCombatBuilder& Str(const char (&Tag)[5], const char* Text) { return Field(Tag, TConstArrayView<uint8>(reinterpret_cast<const uint8*>(Text), FCStringAnsi::Strlen(Text) + 1)); }
 		const FRecordData& Done() { FString Error; R.ParseFields(Error); return R; }
 	};
 }
-using CombatRecordTests::FBuilder;
+using CombatRecordTests::FCombatBuilder;
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCECombatRecordTest, "CommonwealthEngine.Data.Records.Combat",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 bool FCECombatRecordTest::RunTest(const FString&)
 {
-	const auto Form = [](uint32 Id) { return FBuilder("NPC_").Done().ResolveFormId(Id); };
+	const auto Form = [](uint32 Id) { return FCombatBuilder("NPC_").Done().ResolveFormId(Id); };
 	{
 		// Fallout4.esm's EncRadRoach, field for field: unaggressive, but attacks within its aggro radius.
 		FNpcCombatInfo Npc;
-		TestTrue(TEXT("npc decodes"), CEData::DecodeNpcCombat(FBuilder("NPC_").Str("EDID", "EncRadRoach")
+		TestTrue(TEXT("npc decodes"), CEData::DecodeNpcCombat(FCombatBuilder("NPC_").Str("EDID", "EncRadRoach")
 			.Hex("ACBS", TEXT("18000000 03000100 00000000 23000000 00000000"))
 			.Hex("SNAM", TEXT("70860200 00")).Hex("SNAM", TEXT("312B0200 00")).Hex("SNAM", TEXT("E1DC0E00 00"))
 			.Hex("RNAM", TEXT("6C710400")).Hex("ATKR", TEXT("6C710400"))
@@ -70,13 +70,13 @@ bool FCECombatRecordTest::RunTest(const FString&)
 	{
 		// LvlRadRoachAggro512's AI data: attacks anyone within 512 units.
 		FNpcCombatInfo Npc;
-		CEData::DecodeNpcCombat(FBuilder("NPC_").Hex("AIDT", TEXT("00044B03 00010147 00000000 00000000 00020000 00DEFAC5")).Done(), Npc);
+		CEData::DecodeNpcCombat(FCombatBuilder("NPC_").Hex("AIDT", TEXT("00044B03 00010147 00000000 00000000 00020000 00DEFAC5")).Done(), Npc);
 		TestTrue(TEXT("aggro 512"), Npc.bAggroRadius && Npc.AttackRadius == 512u && Npc.WarnRadius == 0u);
 	}
 	{
 		// RadRoachRace: two of its attacks, its bite and its health.
 		FRaceCombatInfo Race;
-		TestTrue(TEXT("race decodes"), CEData::DecodeRaceCombat(FBuilder("RACE").Str("EDID", "RadRoachRace")
+		TestTrue(TEXT("race decodes"), CEData::DecodeRaceCombat(FCombatBuilder("RACE").Str("EDID", "RadRoachRace")
 			.Hex("PRPS", TEXT("D5020000 00004842 D4020000 00004040"))
 			.Hex("ATKD", TEXT("0000803E 0000803E 00000000 00000000 00000000 00000C42 00000000 00000000 00000000 0000803F 00000000")).Str("ATKE", "meleeStart_2")
 			.Hex("ATKD", TEXT("CDCCCC3D CDCC4C3E 00000000 00000000 00000000 00000C42 00000000 00000000 00000000 0000803F 00000000")).Str("ATKE", "meleeStart_1")
@@ -96,7 +96,7 @@ bool FCECombatRecordTest::RunTest(const FString&)
 	{
 		// RadroachFaction: friends with one faction, allies with itself.
 		FFactionInfo Faction;
-		TestTrue(TEXT("faction decodes"), CEData::DecodeFaction(FBuilder("FACT").Str("EDID", "RadroachFaction")
+		TestTrue(TEXT("faction decodes"), CEData::DecodeFaction(FCombatBuilder("FACT").Str("EDID", "RadroachFaction")
 			.Hex("XNAM", TEXT("605F1E00 00000000 03000000")).Hex("XNAM", TEXT("E1DC0E00 00000000 02000000")).Done(), Faction));
 		TestTrue(TEXT("friend"), Faction.ReactionTo(Form(0x1E5F60)) == EFactionReaction::Friend);
 		TestTrue(TEXT("ally"), Faction.ReactionTo(Form(0x0EDCE1)) == EFactionReaction::Ally);

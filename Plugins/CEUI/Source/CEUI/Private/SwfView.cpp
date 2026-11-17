@@ -353,7 +353,7 @@ namespace CEUI
 			Entry->Brush.Get(), ESlateDrawEffect::None, ToSlate(C));
 	}
 
-	void SSwfView::LayoutText(const FSwfNode& Node, TArray<FGlyphRun>& Out, float* OutWidth) const
+	void SSwfView::LayoutText(const FSwfNode& Node, TArray<FGlyphRun>& Out, float* OutWidth, float* OutBottom) const
 	{
 		const FSwfMovie& Movie = Node.GetMovie();
 		const FSwfEditText& Def = Movie.EditTexts[Node.GetCharacterIndex()];
@@ -482,6 +482,7 @@ namespace CEUI
 			Y += Ascent + Descent + Def.Leading;
 		}
 		if (OutWidth) *OutWidth = MaxWidth;
+		if (OutBottom) *OutBottom = Y;
 	}
 
 	float SSwfView::MeasureText(const FSwfNode& Node) const
@@ -491,6 +492,15 @@ namespace CEUI
 		float Width = 0.f;
 		LayoutText(Node, Glyphs, &Width);
 		return Width;
+	}
+
+	float SSwfView::MeasureTextBottom(const FSwfNode& Node) const
+	{
+		if (!Node.IsText() || !Library) return 0.f;
+		TArray<FGlyphRun> Glyphs;
+		float Bottom = 0.f;
+		LayoutText(Node, Glyphs, nullptr, &Bottom);
+		return Bottom;
 	}
 
 	void SSwfView::PaintEditText(FPaintContext& Context, const FSwfNode& Node, const FSwfMatrix& M, const FSwfColorTransform& Cx) const
