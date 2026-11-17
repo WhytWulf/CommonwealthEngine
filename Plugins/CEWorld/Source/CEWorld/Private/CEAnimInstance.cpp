@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEAnimInstance.h"
 #include "CEWorld/CEBehaviorRuntime.h"
+#include "CEWorld/CEWorldLog.h"
 #include "Animation/AnimNodeBase.h"
 #include "BonePose.h"
 
@@ -147,7 +148,11 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 			for (int32 Track = 0; Track < N.Clip->TrackBones.Num(); ++Track)
 			{
 				const int32 Mesh = RefSkeleton.FindBoneIndex(N.Clip->TrackBones[Track]);
-				if (Mesh == INDEX_NONE) continue;
+				if (Mesh == INDEX_NONE)
+				{
+					UE_LOG(LogCEWorld, VeryVerbose, TEXT("Clip track %s: no such bone (of %d)"), *N.Clip->TrackBones[Track].ToString(), RefSkeleton.GetNum());
+					continue;
+				}
 				const FCompactPoseBoneIndex Compact = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
 				if (Compact.IsValid() && Compact.GetInt() < NumBones) (*Map)[Compact.GetInt()] = Track;
 			}
