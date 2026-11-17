@@ -133,6 +133,18 @@ namespace CEScript
 		return nullptr;
 	}
 
+	/** A variable an operand names: the class's own, else a parent's (a child script's code reads its parents' auto
+	 *  property variables directly, e.g. DefaultRefOnTriggerEnter reading DefaultRef's ::MyQuest_var). Indices are
+	 *  absolute, so a parent's index is right for the child's instances too. */
+	static const int32* FindVariable(const FScriptClass* Class, FName Name)
+	{
+		for (const FScriptClass* C = Class; C; C = C->Parent)
+		{
+			if (const int32* Var = C->VariableIndex.Find(Name)) return Var;
+		}
+		return nullptr;
+	}
+
 	const FScriptClass::FProperty* FScriptClass::FindProperty(FName Property) const
 	{
 		for (const FScriptClass* C = this; C; C = C->Parent)
@@ -200,6 +212,22 @@ namespace CEScript
 	{
 		Natives.FindOrAdd(Class).Add(Function, MakeShared<FNativeFunction>(MoveTemp(Native)));
 		++NativeGeneration;
+	}
+
+	TArray<FName> FScriptVM::UnimplementedNatives(FName ClassName)
+	{
+		TArray<FName> Unimplemented;
+		const FScriptClass* Class = GetClass(ClassName);
+		if (!Class) return Unimplemented;
+		for (const TPair<FName, TMap<FName, TUniquePtr<FScriptFunction>>>& State : Class->Functions)
+		{
+			for (const TPair<FName, TUniquePtr<FScriptFunction>>& F : State.Value)
+			{
+				if (F.Value->IsNative() && !HasNative(Class->Name, F.Value->Pex->Name)) Unimplemented.AddUnique(F.Value->Pex->Name);
+			}
+		}
+		Unimplemented.Sort(FNameLexicalLess());
+		return Unimplemented;
 	}
 
 	bool FScriptVM::HasNative(FName Class, FName Function) const
@@ -328,7 +356,7 @@ namespace CEScript
 					else if (N == NameSelf) O.Kind = FOperand::EKind::Self;
 					else if (N == NameNoneVar) O.Kind = FOperand::EKind::NoneVar;
 					else if (N == NameState) O.Kind = FOperand::EKind::State; // the instance's current state (ScriptObject.GotoState)
-					else if (const int32* Var = F.Class->VariableIndex.Find(N)) { O.Kind = FOperand::EKind::Variable; O.Index = *Var; }
+					else if (const int32* Var = FindVariable(F.Class, N)) { O.Kind = FOperand::EKind::Variable; O.Index = *Var; }
 					else O.Kind = FOperand::EKind::Name; // function, property, type or member name
 					break;
 				}
@@ -670,8 +698,23 @@ namespace CEScript
 			Write(Caller, *Dest, FScriptValue());
 			return true;
 		}
+		bool bTrace = false;
+		if (!TraceFilter.IsEmpty())
+		{
+			const FString Full = FString::Printf(TEXT("%s.%s"), *F->Class->Name.ToString(), *F->Pex->Name.ToString());
+			TArray<FString> Parts;
+			TraceFilter.ParseIntoArray(Parts, TEXT("+"));
+			for (const FString& Part : Parts) bTrace |= Full.Contains(Part.TrimStartAndEnd());
+		}
+		auto ArgList = [&]()
+		{
+			FString List;
+			for (const FScriptValue& A : Args) List += (List.IsEmpty() ? TEXT("") : TEXT(", ")) + Describe(A);
+			return List;
+		};
 		if (!F->IsNative())
 		{
+			if (bTrace) Log(FString::Printf(TEXT("trace: %s.%s(%s) on %s"), *F->Class->Name.ToString(), *F->Pex->Name.ToString(), *ArgList(), Self ? *Describe(FScriptValue::MakeObject(Self)) : TEXT("None")));
 			PushFrame(S, Self, *F, Args);
 			return true;
 		}
@@ -700,6 +743,8 @@ namespace CEScript
 		Call.Args = Args;
 		Call.StackId = S.Id;
 		(*Native)(Call);
+		if (bTrace) Log(FString::Printf(TEXT("trace: native %s.%s(%s) on %s -> %s%s"), *F->Class->Name.ToString(), *F->Pex->Name.ToString(), *ArgList(),
+			Self ? *Describe(FScriptValue::MakeObject(Self)) : TEXT("None"), *Describe(Call.Result), Call.bPending ? TEXT(" (pending)") : TEXT("")));
 		if (Call.bPending)
 		{
 			S.Status = FStack::EStatus::Pending;

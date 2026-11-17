@@ -149,6 +149,25 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			ACECharacter* Body = Find(Reference);
 			return Body ? Body->GetActorBase() : FFormKey();
 		};
+		Scripts->UseFurniture = [Find](const FFormKey& Actor, const FFormKey& Furniture)
+		{
+			ACECharacter* Body = Find(Actor);
+			return Body && Body->UseFurnitureReference(Furniture);
+		};
+		Scripts->PlayGraphEvent = [Find, WeakWorld](const FFormKey& Reference, const FString& Event)
+		{
+			ACECharacter* Body = Find(Reference);
+			if (!Body && WeakWorld.IsValid())
+			{
+				for (TActorIterator<ACECharacter> It(WeakWorld.Get()); It && !Body; ++It)
+				{
+					if (It->GetFurnitureReference() == Reference) Body = *It;
+				}
+			}
+			if (!Body) return false;
+			Body->PlayGraphEvent(FName(*Event));
+			return true;
+		};
 	}
 
 	CESim::FSimServer::FConfig Config;
@@ -593,7 +612,7 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 	}
 	if (!Result.FurnitureBase.IsNull())
 	{
-		if (ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr) User->UseFurniture(Result.FurnitureBase, Result.FurnitureTransform);
+		if (ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr) User->UseFurniture(Result.FurnitureBase, Result.FurnitureTransform, Result.Reference);
 	}
 	if (!Result.Toggled.IsNull())
 	{

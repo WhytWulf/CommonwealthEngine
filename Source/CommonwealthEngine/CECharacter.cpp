@@ -663,9 +663,46 @@ void ACECharacter::StartIdle()
 		Clip ? Clip->Duration : 0.f, bIdleOneShot ? TEXT("once") : TEXT("until stopped"));
 }
 
-void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Reference)
+bool ACECharacter::UseFurnitureReference(const FFormKey& Reference)
+{
+	FTransform Transform;
+	FFormKey Base;
+	uint32 Type = 0;
+	if (!HasAuthority() || !FindPlacedReference(Reference, Transform, &Base, &Type) || Type != CEData::MakeTag("FURN")) return false;
+	UseFurniture(Base, Transform, Reference);
+	return IsUsingFurniture();
+}
+
+void ACECharacter::PlayGraphEvent(FName Event)
+{
+	if (HasAuthority()) MulticastGraphEvent(Event);
+}
+
+void ACECharacter::MulticastGraphEvent_Implementation(FName Event)
+{
+	PendingGraphEvents.Add(Event);
+}
+
+void ACECharacter::ForwardGraphEvents(const TArray<FName>& Raised)
+{
+	UCEScriptSubsystem* Scripts = Raised.Num() && HasAuthority() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Scripts) return;
+	// Every player is the player to scripts for now (see Activate).
+	const FFormKey Self = IsNpc() ? GetActorReference() : IsPlayerControlled() ? UCEScriptSubsystem::PlayerReference() : FFormKey();
+	const bool bSelf = !Self.IsNull() && Scripts->WantsAnimationEvents(Self);
+	const bool bFurniture = !FurnitureReference.IsNull() && Scripts->WantsAnimationEvents(FurnitureReference);
+	if (!bSelf && !bFurniture) return;
+	for (const FName& E : Raised)
+	{
+		if (bSelf) Scripts->OnAnimationEvent(Self, E.ToString());
+		if (bFurniture) Scripts->OnAnimationEvent(FurnitureReference, E.ToString());
+	}
+}
+
+void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Reference, const FFormKey& InFurnitureReference)
 {
 	if (!HasAuthority() || IsUsingFurniture() || bNoClip) return;
+	FurnitureReference = InFurnitureReference;
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
@@ -731,6 +768,21 @@ void ACECharacter::StartFurniture()
 {
 	if (!Behavior) return;
 	FCEBehaviorRuntime& B = *Behavior;
+	if (FurnitureBase.ToKey().IsNull() && bFurnitureStatic)
+	{
+		// Getting up from furniture sat in without a graph: step out in front of the marker, and give scripts the
+		// notifications a played exit raises (the cryopod's exitStop moves MQ102 to stage 2, its first-person camera's
+		// CameraOverrideStop then on to stage 1, the "Exit Vault 111" objective).
+		bFurnitureStatic = false;
+		const FTransform Out(FurnitureMarker.GetRotation(), FurnitureMarker.GetLocation() + FurnitureMarker.GetRotation().GetForwardVector() * 70.0);
+		SetFeetTransform(Out);
+		ForwardGraphEvents({ FName(TEXT("exitStart")), FName(TEXT("exitStop")) });
+		// The camera override ends after the exit (as its blend out would), so scripts the exit moved on can listen.
+		FTimerHandle Handle;
+		GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [this]() { ForwardGraphEvents({ FName(TEXT("CameraOverrideStop")) }); }), 1.f, false);
+		EndFurniture();
+		return;
+	}
 	if (FurnitureBase.ToKey().IsNull())
 	{
 		// Getting up: the furniture graph's exit (from sitting; an unfinished sit finishes first).
@@ -763,7 +815,17 @@ void ACECharacter::StartFurniture()
 	FCEActorBehavior Setup;
 	if (!CEWorld::ResolveBehavior(*Data, Appearance, Actor, Keywords, FRaceSubgraph::ERole::Furniture, false, Setup, Error))
 	{
-		UE_LOG(LogCEWorld, Warning, TEXT("Furniture %s: %s"), *Furniture.EditorId, *Error);
+		// No graph to play it with: sit at the marker as is, so scripts that seat the player (MQ101's cryopod) still
+		// hold, and getting up still works.
+		UE_LOG(LogCEWorld, Log, TEXT("Furniture %s: %s; seated without animation"), *Furniture.EditorId, *Error);
+		if (bIdleActive) EndIdle(true);
+		GetCharacterMovement()->StopMovementImmediately();
+		GetCharacterMovement()->DisableMovement();
+		SetActorEnableCollision(false);
+		SetFeetTransform(FurnitureMarker);
+		bFurnitureStatic = true;
+		FurnitureState = EFurnitureState::Seated;
+		FurnitureTime = 0.f;
 		return;
 	}
 	if (bIdleActive) EndIdle(true);
@@ -853,6 +915,7 @@ void ACECharacter::UpdateFurniture(const FCEBehaviorPose& Pose, float DeltaSecon
 void ACECharacter::EndFurniture()
 {
 	FurnitureState = EFurnitureState::None;
+	FurnitureReference = FFormKey();
 	FurnitureKeywords.Reset();
 	bFurnitureAnchored = false;
 	if (Behavior)
@@ -1146,6 +1209,10 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		bFurnitureDirty = false;
 		StartFurniture();
 	}
+	// Scripts' graph events, once a furniture use begun alongside them has its graph (MQ101 seats the player in the
+	// cryopod and plays its sit-instantly event in the same breath).
+	for (const FName& Event : PendingGraphEvents) B.SendEvent(Event);
+	PendingGraphEvents.Reset();
 	// Idles: start the replicated one; end one-shot ones after a play of their clip, and any when the player moves.
 	if (bIdleDirty)
 	{
@@ -1175,6 +1242,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	UpdateFurniture(*Pose, DeltaSeconds);
 
 	const TArray<FName> Raised = B.TakeEmitted();
+	ForwardGraphEvents(Raised);
 	BehaviorLogTime += DeltaSeconds;
 	const int32 AnimLog = CVarBehaviorLog.GetValueOnGameThread();
 	if (AnimLog && (IsLocallyControlled() || AnimLog > 2) && (BehaviorLogTime > 0.5f || Raised.Num() || AnimLog > 1))

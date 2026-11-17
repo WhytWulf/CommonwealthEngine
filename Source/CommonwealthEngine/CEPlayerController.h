@@ -202,6 +202,12 @@ public:
 	void setobjectivedisplayed(const FString& Quest, int32 Objective, int32 bOn = 1);
 	UFUNCTION(Exec)
 	void setobjectivecompleted(const FString& Quest, int32 Objective, int32 bOn = 1);
+	/** The scripts on a form or reference ("Plugin.esm:hex" or a quest's editor id) and their variables. */
+	UFUNCTION(Exec)
+	void scriptvars(const FString& Form);
+	/** A quest's aliases: how each fills and what it holds. */
+	UFUNCTION(Exec)
+	void questaliases(const FString& Quest);
 	/** Shows the running quests' shown objectives (the game's sqo). */
 	UFUNCTION(Exec)
 	void sqo();

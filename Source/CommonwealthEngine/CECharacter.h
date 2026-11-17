@@ -87,9 +87,18 @@ public:
 	 * object), at its free marker nearest the character. Replicates; everyone plays the furniture's graph and moves the
 	 * body into place by the animation's own motion.
 	 */
-	void UseFurniture(const FFormKey& Base, const FTransform& Reference);
+	void UseFurniture(const FFormKey& Base, const FTransform& Reference, const FFormKey& FurnitureReference = FFormKey());
+	/** Server: uses a placed piece of furniture by its reference (a script's Activate). False if it isn't one. */
+	bool UseFurnitureReference(const FFormKey& FurnitureReference);
 	/** Server: gets up from the furniture in use. */
 	void LeaveFurniture();
+	/** The placed furniture in use, until its exit is done (null if none, or used by base only). Server. */
+	const FFormKey& GetFurnitureReference() const { return FurnitureReference; }
+	/**
+	 * Server: an event for this character's behaviour graph from a script (PlayAnimation on the actor, or on the
+	 * furniture it uses). Played on every machine, after a furniture use that's just begun has set its graph up.
+	 */
+	void PlayGraphEvent(FName Event);
 	bool IsUsingFurniture() const { return !FurnitureBase.ToKey().IsNull() || FurnitureState != EFurnitureState::None; }
 
 	/**
@@ -256,8 +265,17 @@ private:
 	FVector FurnitureEase = FVector::ZeroVector;
 	float FurnitureTime = 0.f;
 	bool bFurnitureAnchored = false, bFurnitureLeaveSent = false;
+	/** Seated without a graph (the race has no subgraph for it, e.g. first-person-only furniture like the cryopod). */
+	bool bFurnitureStatic = false;
 	UFUNCTION(Server, Reliable)
 	void ServerLeaveFurniture();
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastGraphEvent(FName Event);
+	/** Graph events from scripts waiting for the furniture graph (sent the tick after a use starts). */
+	TArray<FName> PendingGraphEvents;
+	FFormKey FurnitureReference;
+	/** Passes the graph's raised events to scripts: as this actor's, and as the furniture's in use. Server. */
+	void ForwardGraphEvents(const TArray<FName>& Raised);
 	FString FurnitureSubgraph;
 	TArray<FString> FurnitureFolders;
 	/** How the furniture is entered and left, as IsFurnitureEntryType / ExitType test it: 0x10 from / to standing. */

@@ -22,6 +22,8 @@ using namespace CEScript;
 static TAutoConsoleVariable<bool> CVarScripts(TEXT("ce.Scripts"), true, TEXT("Run the game's Papyrus scripts."));
 static TAutoConsoleVariable<int32> CVarScriptBudget(TEXT("ce.Scripts.Budget"), 50000, TEXT("Papyrus instructions per frame at most."));
 static TAutoConsoleVariable<bool> CVarScriptLogBind(TEXT("ce.Scripts.LogBind"), false, TEXT("Log each reference's scripts as they are attached."));
+static TAutoConsoleVariable<FString> CVarScriptTrace(TEXT("ce.Scripts.Trace"), TEXT(""),
+	TEXT("Log every script call whose Class.Function contains one of these +-separated texts, with arguments (and natives' results). Empty: off."));
 static TAutoConsoleVariable<bool> CVarScriptLog(TEXT("ce.Scripts.Log"), true, TEXT("Log script traces and errors."));
 
 namespace
@@ -104,6 +106,16 @@ bool UCEScriptSubsystem::EnsureVM()
 	RegisterFormNatives();
 	RegisterQuestNatives();
 	RegisterReferenceNatives();
+	// What the core classes declare native and nothing implements: each returns its type's default when called, which
+	// silently breaks whatever script relies on it (Quest.SetCurrentStageID once did, for every quest stage).
+	for (const TCHAR* Class : { TEXT("Quest"), TEXT("Scene"), TEXT("ReferenceAlias"), TEXT("RefCollectionAlias"), TEXT("ObjectReference"), TEXT("Actor"), TEXT("Game"), TEXT("Debug"), TEXT("Utility") })
+	{
+		const TArray<FName> Missing = VM->UnimplementedNatives(Class);
+		if (Missing.IsEmpty()) continue;
+		FString List;
+		for (FName N : Missing) List += (List.IsEmpty() ? TEXT("") : TEXT(", ")) + N.ToString();
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: %d %s natives not implemented: %s"), Missing.Num(), Class, *List);
+	}
 	return true;
 }
 
@@ -296,6 +308,7 @@ bool UCEScriptSubsystem::HasScripts(const FFormKey& Reference) const
 void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& ActivatedBy)
 {
 	if (!EnsureVM()) return;
+	if (!bGameQuestsStarted) { HeldEvents.Add([this, Reference, ActivatedBy] { OnActivated(Reference, ActivatedBy); }); return; }
 	// Its scripts, its aliases' scripts and remote listeners.
 	SendRefEvent(Reference, TEXT("OnActivate"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(ActivatedBy), TEXT("ObjectReference"))) });
 	// Activate parents: what this one works activates too (bounded: data can make loops).
@@ -316,14 +329,38 @@ void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& 
 void UCEScriptSubsystem::OnTriggerEnter(const FFormKey& Trigger, const FFormKey& Actor)
 {
 	if (!EnsureVM() || Disabled.Contains(Trigger)) return;
-	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s enters trigger %s"), *Actor.ToString(), *Trigger.ToString());
+	if (!bGameQuestsStarted) { HeldEvents.Add([this, Trigger, Actor] { OnTriggerEnter(Trigger, Actor); }); return; }
+	if (UE_LOG_ACTIVE(LogCEWorld, Log))
+	{
+		FString Names;
+		if (const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Trigger))
+		{
+			for (const TSharedPtr<FScriptInstance>& S : (*Obj)->Scripts) Names += (Names.IsEmpty() ? TEXT("") : TEXT(", ")) + (S->Class ? S->Class->Name.ToString() : FString(TEXT("?")));
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s enters trigger %s (%s)"), *Actor.ToString(), *Trigger.ToString(), Names.IsEmpty() ? TEXT("no scripts") : *Names);
+		if (CVarScriptLogBind.GetValueOnGameThread()) for (const FString& Line : DescribeScripts(Trigger)) UE_LOG(LogCEWorld, Log, TEXT("Scripts:   %s"), *Line);
+	}
 	SendRefEvent(Trigger, TEXT("OnTriggerEnter"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(Actor), TEXT("ObjectReference"))) });
 }
 
 void UCEScriptSubsystem::OnTriggerLeave(const FFormKey& Trigger, const FFormKey& Actor)
 {
 	if (!VM || Disabled.Contains(Trigger)) return;
+	if (!bGameQuestsStarted) { HeldEvents.Add([this, Trigger, Actor] { OnTriggerLeave(Trigger, Actor); }); return; }
 	SendRefEvent(Trigger, TEXT("OnTriggerLeave"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(Actor), TEXT("ObjectReference"))) });
+}
+
+bool UCEScriptSubsystem::WantsAnimationEvents(const FFormKey& Reference) const
+{
+	for (const FAnimationWait& W : AnimationWaits)
+	{
+		if (W.Reference == Reference) return true;
+	}
+	for (const TPair<TPair<FFormKey, FString>, TArray<TWeakPtr<FScriptInstance>>>& L : AnimationListeners)
+	{
+		if (L.Key.Key == Reference && L.Value.Num()) return true;
+	}
+	return false;
 }
 
 void UCEScriptSubsystem::OnAnimationEvent(const FFormKey& Reference, const FString& Event)
@@ -414,10 +451,16 @@ void UCEScriptSubsystem::Flush()
 void UCEScriptSubsystem::Tick(float DeltaTime)
 {
 	if (!VM || !CVarScripts.GetValueOnGameThread()) return;
+	VM->SetTraceFilter(CVarScriptTrace.GetValueOnGameThread());
 	Clock += DeltaTime;
 	// Game time runs at the game's default timescale (20) until the world clock drives it.
 	VM->SetGameHours(VM->GetGameHours() + DeltaTime * 20.0 / 3600.0);
-	if (!bGameQuestsStarted) StartGameQuests();
+	if (!bGameQuestsStarted)
+	{
+		StartGameQuests();
+		TArray<TFunction<void()>> Held = MoveTemp(HeldEvents);
+		for (TFunction<void()>& Event : Held) Event();
+	}
 	VM->Tick(Clock, FMath::Max(1000, CVarScriptBudget.GetValueOnGameThread()));
 }
 
@@ -475,7 +518,10 @@ void UCEScriptSubsystem::RegisterGameNatives()
 	{
 		const FFormKey Me = Self(C);
 		const bool bDefaultOnly = C.Args.Num() > 1 && C.Args[1].AsBool();
-		if (!Blocked.Contains(Me)) DefaultActivate(Me);
+		const FFormKey Activator = FormOf(C.Args.Num() ? C.Args[0].Object : nullptr);
+		// An actor activating furniture sits in it (MQ101 puts the player in the cryopod so).
+		if (!Blocked.Contains(Me) && !Activator.IsNull() && UseFurniture && FormType(ReferenceBase(Me)) == ScTag("FURN")) UseFurniture(Activator, Me);
+		else if (!Blocked.Contains(Me)) DefaultActivate(Me);
 		if (!bDefaultOnly) OnActivated(Me, FormOf(C.Args.Num() ? C.Args[0].Object : nullptr));
 		C.Result = SV::MakeBool(true);
 	});
@@ -508,17 +554,22 @@ void UCEScriptSubsystem::RegisterGameNatives()
 	V.RegisterNative(Ref, TEXT("IsEnabled"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(!Disabled.Contains(Self(C))); });
 
 	// Animation (NIF sequences by name; behaviour graph events with the same name as a sequence).
-	V.RegisterNative(Ref, TEXT("PlayAnimation"), [this, Self](FNativeCall& C)
+	// A character's (or furniture in use's) behaviour graph takes it as an event; anything else plays its NIF sequence.
+	auto Play = [this](const FFormKey& Ref, const FString& Name)
 	{
-		C.Result = SV::MakeBool(C.Args.Num() && PlayAnimationOn(Self(C), C.Args[0].AsString()));
+		return (PlayGraphEvent && PlayGraphEvent(Ref, Name)) || PlayAnimationOn(Ref, Name);
+	};
+	V.RegisterNative(Ref, TEXT("PlayAnimation"), [Self, Play](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(C.Args.Num() && Play(Self(C), C.Args[0].AsString()));
 	});
 	V.RegisterNative(Ref, TEXT("PlayGamebryoAnimation"), [this, Self](FNativeCall& C)
 	{
 		C.Result = SV::MakeBool(C.Args.Num() && PlayAnimationOn(Self(C), C.Args[0].AsString()));
 	});
-	V.RegisterNative(Ref, TEXT("PlayAnimationAndWait"), [this, Self](FNativeCall& C)
+	V.RegisterNative(Ref, TEXT("PlayAnimationAndWait"), [this, Self, Play](FNativeCall& C)
 	{
-		if (C.Args.Num() < 2 || !PlayAnimationOn(Self(C), C.Args[0].AsString()))
+		if (C.Args.Num() < 2 || !Play(Self(C), C.Args[0].AsString()))
 		{
 			C.Result = SV::MakeBool(false);
 			return;

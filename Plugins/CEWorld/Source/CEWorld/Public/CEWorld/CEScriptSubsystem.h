@@ -91,6 +91,8 @@ public:
 
 	/** A reference's animation passed a text key / finished a sequence (from the cell's animated objects). */
 	void OnAnimationEvent(const FFormKey& Reference, const FString& Event);
+	/** Whether a script waits on or listens for a reference's animation events (cheap; for per-frame callers). */
+	bool WantsAnimationEvents(const FFormKey& Reference) const;
 	void OnAnimationFinished(const FFormKey& Reference, const FString& Sequence);
 
 	/** Plays a named animation on a reference, wherever its cell is; false if it has no such sequence. */
@@ -114,6 +116,13 @@ public:
 	TFunction<bool(const FFormKey& Reference, FPlacement& Out)> LocateCharacter;
 	TFunction<bool(const FFormKey& Reference, const FPlacement& To)> MoveCharacter;
 	TFunction<bool(const FFormKey& Reference, const FFormKey& Item, bool bEquip)> EquipCharacterItem;
+	/**
+	 * Set by the game module. UseFurniture: an actor (a character's reference) uses placed furniture (a script's
+	 * Activate); false if either isn't one. PlayGraphEvent: an event for the behaviour graph of the character a
+	 * reference stands for, or of whoever uses it as furniture; false if none (PlayAnimation then tries the NIF).
+	 */
+	TFunction<bool(const FFormKey& Actor, const FFormKey& Furniture)> UseFurniture;
+	TFunction<bool(const FFormKey& Reference, const FString& Event)> PlayGraphEvent;
 	/** Text the player should see (Debug.Notification, Message.Show, objectives); set by the game module. */
 	TFunction<void(const FString& Text)> ShowNotification;
 	/** Quest started / objective shown / completed / failed; set by the game module (falls back to ShowNotification). */
@@ -129,6 +138,8 @@ public:
 
 	/** The quests' state (stages, objectives, aliases); null until scripts run. */
 	FCEQuests* GetQuests() const;
+	/** Each script on a form or reference with its variables' values, one line per variable (for the console). */
+	TArray<FString> DescribeScripts(const FFormKey& Form) const;
 	/** A quest by editor id ("MQ102") or "Plugin.esm:hex" (null if none). */
 	FFormKey FindQuest(const FString& NameOrId) const;
 	/** As the console's setstage / startquest: the quest's scripts attached first, so its fragments run. */
@@ -244,5 +255,8 @@ private:
 	double Clock = 0.0;
 	uint64 NextHostId = 1;
 	bool bGameQuestsStarted = false;
+	/** Player-driven events (activation, triggers) from before the start-game quests started: run after, in order, as
+	 *  in the game, where those quests are running before the world is. */
+	TArray<TFunction<void()>> HeldEvents;
 	TSharedPtr<FCEScriptState> State; // (shared: the generated code destroys the subsystem where FCEScriptState is incomplete)
 };

@@ -179,6 +179,8 @@ namespace CEScript
 
 		void RegisterNative(FName Class, FName Function, FNativeFunction Native);
 		bool HasNative(FName Class, FName Function) const;
+		/** The native functions a class declares (its own, not its parents') that have nothing registered. */
+		TArray<FName> UnimplementedNatives(FName Class);
 		/** Natives scripts called that have no implementation ("Class.Function") and how many calls each got (they
 		 * return their type's default; each is logged once). */
 		const TMap<FName, int32>& GetMissingNatives() const { return MissingNatives; }
@@ -224,6 +226,9 @@ namespace CEScript
 		 */
 		int32 SendRemoteEvent(const TSharedRef<FScriptGameObject>& Object, FName Event, const TArray<FScriptValue>& Args);
 		void Log(const FString& Message);
+		/** Logs every call whose "Class.Function" contains one of these "+"-separated texts (case-insensitive), with its arguments and, for
+		 *  natives, the result; empty: none. For following a quest's scripts. */
+		void SetTraceFilter(const FString& Filter) { TraceFilter = Filter; }
 		FString Describe(const FScriptValue& Value) const;
 		/** A new struct ("Script#Struct") with its members at their defaults, for natives to return; None if there's
 		 * no such struct. */
@@ -240,6 +245,7 @@ namespace CEScript
 		TSet<FName> Missing;
 		TMap<FName, TMap<FName, TSharedPtr<FNativeFunction>>> Natives;
 		uint32 NativeGeneration = 1;
+		FString TraceFilter;
 		TMap<FName, int32> MissingNatives;
 		/** Errors logged so far, by hash of their text and place. */
 		TMap<uint32, int32> ErrorCounts;

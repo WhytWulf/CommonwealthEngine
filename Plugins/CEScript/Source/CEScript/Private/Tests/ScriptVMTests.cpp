@@ -171,6 +171,42 @@ bool FCEScriptStatesTest::RunTest(const FString&)
 	return true;
 }
 
+/** A child script's code reads its parent's auto-property variable directly (DefaultRefOnTriggerEnter reads DefaultRef's
+ *  ::MyQuest_var); the variable is the parent's, set through the child. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScriptInheritedVariableTest, "CommonwealthEngine.Script.VM.InheritedVariables", ScriptTests::Flags)
+bool FCEScriptInheritedVariableTest::RunTest(const FString&)
+{
+	FTestVM T;
+	AddScriptObject(T);
+	T.VM.RegisterCoreNatives();
+	FPexBuilder Base;
+	{
+		FPexObject& O = Base.Object(TEXT("BaseRef"), TEXT("ScriptObject"));
+		Base.Variable(O, TEXT("::Stage_var"), TEXT("Int"), Base.I(-1));
+		Base.AutoProperty(O, TEXT("Stage"), TEXT("Int"), TEXT("::Stage_var"));
+	}
+	T.Add(Base);
+	FPexBuilder Child;
+	{
+		FPexObject& O = Child.Object(TEXT("ChildRef"), TEXT("BaseRef"));
+		Child.Variable(O, TEXT("::Own_var"), TEXT("Int"), Child.I(100));
+		FPexFunction& F = Child.Function(Child.State(O, TEXT("")), TEXT("Sum"), TEXT("Int"));
+		Child.Local(F, TEXT("::temp0"), TEXT("Int"));
+		Child.Op(F, EOp::IAdd, { Child.Id(TEXT("::temp0")), Child.Id(TEXT("::Own_var")), Child.Id(TEXT("::Stage_var")) });
+		Child.Op(F, EOp::Return, { Child.Id(TEXT("::temp0")) });
+	}
+	T.Add(Child);
+
+	TSharedRef<FScriptGameObject> Obj = MakeShared<FScriptGameObject>();
+	Obj->NativeClass = TEXT("ScriptObject");
+	TSharedPtr<FScriptInstance> I = T.VM.Attach(Obj, TEXT("ChildRef"));
+	if (!TestNotNull(TEXT("attached"), I.Get())) return false;
+	TestTrue(TEXT("the parent's property set through the child"), T.VM.SetPropertyInitial(I, TEXT("Stage"), FScriptValue::MakeInt(7)));
+	TestEqual(TEXT("child code reads the parent's variable"), T.CallAndWait(I, TEXT("Sum")).AsInt(), 107);
+	TestFalse(TEXT("no errors"), T.HasError());
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScriptLatentTest, "CommonwealthEngine.Script.VM.WaitTimersEvents", ScriptTests::Flags)
 bool FCEScriptLatentTest::RunTest(const FString&)
 {

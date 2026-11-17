@@ -35,6 +35,8 @@ public:
 		TFunction<void(const FFormKey& Quest, const FString& What, int32 Objective)> Notify;
 		/** A stage was set whose chosen log entry the journal shows (its text is the quest's description). */
 		TFunction<void(const FFormKey& Quest, int32 Stage, int32 LogEntry)> LogEntry;
+		/** A stage was set (for logs). */
+		TFunction<void(const FFormKey& Quest, int32 Stage)> StageSet;
 	};
 
 	explicit FCEQuests(FHost InHost) : Host(MoveTemp(InHost)) {}
@@ -64,6 +66,8 @@ public:
 
 	// Aliases.
 	FFormKey GetAlias(const FFormKey& Quest, int32 Alias) const;
+	/** Each alias: how it fills, its conditions, what it holds (for logs and the console). */
+	FString DescribeAliases(const FFormKey& Quest) const;
 	void ForceAlias(const FFormKey& Quest, int32 Alias, const FFormKey& Target);
 	void ClearAlias(const FFormKey& Quest, int32 Alias);
 	const TArray<FFormKey>& GetCollection(const FFormKey& Quest, int32 Alias) const;

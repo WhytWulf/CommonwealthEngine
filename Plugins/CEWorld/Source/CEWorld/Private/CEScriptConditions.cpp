@@ -303,11 +303,25 @@ TOptional<FFormKey> UCEScriptSubsystem::FindAliasFill(const FFormKey& Quest, con
 	// The first candidate whose conditions hold. Conditions this engine can't evaluate: such a candidate still counts
 	// (the search was narrow), but finding nothing then means "can't tell", not "nothing".
 	bool bAnyUnknown = false;
+	// A reference fills one alias of a quest, unless this alias allows reuse in the quest (0x8).
+	TSet<FFormKey> Taken;
+	if (!(Alias.Flags & 0x8))
+	{
+		if (const FQuestRecord* Record = QuestRecord(Quest))
+		{
+			for (const FQuestRecord::FAlias& Other : Record->Aliases)
+			{
+				if (Other.Id == Alias.Id) continue;
+				const FFormKey Held = Quests.GetAlias(Quest, Other.Id);
+				if (!Held.IsNull()) Taken.Add(Held);
+			}
+		}
+	}
 	auto Pick = [&](TConstArrayView<FFormKey> Candidates) -> FFormKey
 	{
 		for (const FFormKey& C : Candidates)
 		{
-			if (C.IsNull() || State->Deleted.Contains(C)) continue;
+			if (C.IsNull() || State->Deleted.Contains(C) || Taken.Contains(C)) continue;
 			if (!(Alias.Flags & 0x10) && State->Dead.Contains(C)) continue; // allow dead
 			bool bUnknown = false;
 			if (ScriptConditions(Alias.Conditions, C, Quest, true, &bUnknown))

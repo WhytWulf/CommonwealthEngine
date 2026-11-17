@@ -513,6 +513,23 @@ void ACEPlayerController::setobjectivecompleted(const FString& Quest, int32 Obje
 	if (QuestCommand(*this, TEXT("setobjectivecompleted"), Quest, Scripts, Key)) Scripts->GetQuests()->SetObjective(Key, Objective, FCEQuests::EObjective::Completed, bOn != 0);
 }
 
+void ACEPlayerController::scriptvars(const FString& Form)
+{
+	const UCEScriptSubsystem* Scripts = HasAuthority() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Scripts) return;
+	const FFormKey Key = Scripts->FindQuest(Form);
+	for (const FString& Line : Scripts->DescribeScripts(Key)) UE_LOG(LogCommonwealth, Log, TEXT("scriptvars %s: %s"), *Form, *Line);
+}
+
+void ACEPlayerController::questaliases(const FString& Quest)
+{
+	UCEScriptSubsystem* Scripts; FFormKey Key;
+	if (!QuestCommand(*this, TEXT("questaliases"), Quest, Scripts, Key)) return;
+	TArray<FString> Parts;
+	Scripts->GetQuests()->DescribeAliases(Key).ParseIntoArray(Parts, TEXT(" ["));
+	for (const FString& Part : Parts) UE_LOG(LogCommonwealth, Log, TEXT("questaliases %s: [%s"), *Quest, *Part.TrimStartAndEnd());
+}
+
 void ACEPlayerController::sqo()
 {
 	const UCEScriptSubsystem* Scripts = HasAuthority() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;

@@ -30,17 +30,7 @@ bool FCEQuests::Start(const FFormKey& Quest)
 	FState& S = State(Quest);
 	if (++S.Starts >= 64 && FMath::IsPowerOfTwo(S.Starts))
 	{
-		FString Aliases;
-		for (const FQuestRecord::FAlias& A : Record->Aliases)
-		{
-			const TCHAR* How = A.bFromEvent ? TEXT("event") : !A.ForcedReference.IsNull() ? TEXT("forced") : !A.UniqueActor.IsNull() ? TEXT("unique")
-				: !A.CreateObject.IsNull() ? TEXT("create") : A.NearAlias != INDEX_NONE ? TEXT("near") : A.LocationAlias != INDEX_NONE ? TEXT("loc ref type")
-				: !A.ExternalQuest.IsNull() ? TEXT("external") : A.Conditions.Num() ? TEXT("conditions") : TEXT("script");
-			FString Conditions;
-			for (const FCondition& C : A.Conditions) Conditions += FString::Printf(TEXT(" %d(%s,%u) on %u"), C.Function, *C.Param1Form.ToString(), C.Param2, C.RunOn);
-			Aliases += FString::Printf(TEXT(" [%d %s: %s, conditions%s, flags 0x%X -> %s]"), A.Id, *A.Name, How, *Conditions, A.Flags,
-				*GetAlias(Quest, A.Id).ToString());
-		}
+		const FString Aliases = DescribeAliases(Quest);
 		UE_LOG(LogCEWorld, Warning, TEXT("Quest %s (%s) has started %d times; aliases:%s"), *Quest.ToString(), *Record->EditorId, S.Starts, *Aliases);
 	}
 	S.bRunning = true;
@@ -99,14 +89,23 @@ void FCEQuests::Reset(const FFormKey& Quest)
 bool FCEQuests::SetStage(const FFormKey& Quest, int32 StageIndex)
 {
 	const FQuestRecord* Record = Host.GetRecord ? Host.GetRecord(Quest) : nullptr;
-	if (!Record || Depth > 32) return false;
+	if (!Record || Depth > 32)
+	{
+		UE_LOG(LogCEWorld, Verbose, TEXT("Quest %s: SetStage(%d) ignored (%s)"), *Quest.ToString(), StageIndex, Record ? TEXT("stages nested too deep") : TEXT("no quest record"));
+		return false;
+	}
 	const FQuestRecord::FStage* Stage = Record->FindStage(StageIndex);
-	if (!Stage) return false;
+	if (!Stage)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Quest %s (%s): SetStage(%d) ignored, the quest has no such stage (%d stages)"), *Quest.ToString(), *Record->EditorId, StageIndex, Record->Stages.Num());
+		return false;
+	}
 	if (!IsRunning(Quest) && !Start(Quest)) return false;
 	FState& S = State(Quest);
 	if (S.Done.Contains(StageIndex) && !(Record->Flags & FQuestRecord::AllowRepeatedStages)) return false;
 	S.Done.Add(StageIndex);
 	S.Stage = FMath::Max(S.Stage, StageIndex);
+	if (Host.StageSet) Host.StageSet(Quest, StageIndex);
 	// The first log entry whose conditions hold (none: the stage still counts as set).
 	int32 Entry = INDEX_NONE;
 	for (int32 i = 0; i < Stage->LogEntries.Num(); ++i)
@@ -290,4 +289,23 @@ TArray<TPair<FFormKey, int32>> FCEQuests::AliasesHolding(const FFormKey& Target)
 void FCEQuests::ForEachQuest(TFunctionRef<void(const FFormKey&)> Visit) const
 {
 	for (const TPair<FFormKey, FState>& Q : Quests) Visit(Q.Key);
+}
+
+FString FCEQuests::DescribeAliases(const FFormKey& Quest) const
+{
+	const FQuestRecord* Record = Host.GetRecord ? Host.GetRecord(Quest) : nullptr;
+	if (!Record) return FString();
+	FString Aliases;
+	for (const FQuestRecord::FAlias& A : Record->Aliases)
+	{
+		const TCHAR* How = A.bFromEvent ? TEXT("event") : !A.ForcedReference.IsNull() ? TEXT("forced") : !A.UniqueActor.IsNull() ? TEXT("unique")
+			: !A.CreateObject.IsNull() ? TEXT("create") : A.NearAlias != INDEX_NONE ? TEXT("near") : A.LocationAlias != INDEX_NONE ? TEXT("loc ref type")
+			: !A.ExternalQuest.IsNull() ? TEXT("external") : A.Conditions.Num() ? TEXT("conditions") : TEXT("script");
+		FString Conditions;
+		for (const FCondition& C : A.Conditions) Conditions += FString::Printf(TEXT(" %d(%s,%u) on %u"), C.Function, *C.Param1Form.ToString(), C.Param2, C.RunOn);
+		FString Target = GetAlias(Quest, A.Id).ToString();
+		if (A.Kind == FQuestRecord::FAlias::EKind::Collection) Target = FString::Printf(TEXT("%d refs"), GetCollection(Quest, A.Id).Num());
+		Aliases += FString::Printf(TEXT(" [%d %s: %s, conditions%s, flags 0x%X -> %s]"), A.Id, *A.Name, How, *Conditions, A.Flags, *Target);
+	}
+	return Aliases;
 }
