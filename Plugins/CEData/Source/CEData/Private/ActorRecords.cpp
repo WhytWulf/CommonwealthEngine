@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEData/ActorRecords.h"
+#include "CEData/ItemRecords.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
 #include "CEData/RenderRecords.h"
@@ -374,6 +375,7 @@ bool CEData::DecodeNpc(const FRecordData& R, FNpcInfo& Out)
 	FVector3f W;
 	if (R.Read(MakeTag("MWGT"), 0, W)) Out.Weights = W;
 	R.Read(MakeTag("ACBS"), 14, Out.TemplateFlags);
+	CEData::DecodeDefaultTemplateMods(R, Out.TemplateMods);
 	Out.DefaultTemplate = R.GetFormKey(MakeTag("TPLT"));
 	const TConstArrayView<uint8> Templates = R.Get(MakeTag("TPTA"));
 	for (int32 At = 0; At + 4 <= Templates.Num(); At += 4)

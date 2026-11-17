@@ -300,6 +300,7 @@ namespace
 			for (const FPendingConnect& P : PendingConnects)
 			{
 				FNifConnectPoint Point = P.Point;
+				Point.Node = P.Node;
 				const FNifNode* On = P.Node.IsEmpty() ? nullptr : Out.Nodes.FindByPredicate([&](const FNifNode& N) { return N.Name == P.Node; });
 				if (On && On->Parent != INDEX_NONE) Point.Transform = On->World.Then(P.Point.Transform);
 				Out.ConnectParents.Add(MoveTemp(Point));

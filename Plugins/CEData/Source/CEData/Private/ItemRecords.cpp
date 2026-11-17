@@ -174,6 +174,11 @@ bool CEData::DecodeObjectMod(const FRecordData& R, FObjectModInfo& Out)
 	return true;
 }
 
+void CEData::DecodeDefaultTemplateMods(const FRecordData& R, TArray<FFormKey>& Out)
+{
+	ItemDefaultMods(R, Out);
+}
+
 void CEData::DecodeInventory(const FRecordData& R, TArray<FInventoryEntry>& Out)
 {
 	const uint32 Tag = MakeTag("CNTO");

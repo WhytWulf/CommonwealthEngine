@@ -81,5 +81,7 @@ namespace CEData
 	CEDATA_API bool DecodeItem(const FRecordData& Record, FItemRecordInfo& Out);
 	/** A record's inventory list (CNTO entries: NPC_, CONT). */
 	CEDATA_API bool DecodeObjectMod(const FRecordData& Record, FObjectModInfo& Out);
+	/** A weapon's or NPC's object template (OBTE/OBTS): the mods its default combination includes. */
+	CEDATA_API void DecodeDefaultTemplateMods(const FRecordData& Record, TArray<FFormKey>& Out);
 	CEDATA_API void DecodeInventory(const FRecordData& Record, TArray<FInventoryEntry>& Out);
 }

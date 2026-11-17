@@ -1511,6 +1511,8 @@ void ACECharacter::BuildBody()
 	if (!Look.AnimationSkeleton.IsEmpty()) Paths.AddUnique(Look.AnimationSkeleton);
 	FCEAssetLoadStats Stats;
 	Cache->LoadActorModels(Paths, Stats);
+	// A robot's parts, snapped together (on a skeleton of their own; animation still goes by BodySkeleton's bones).
+	Look.Skeleton = Cache->AssembleActorParts(Look.Skeleton, Look.Body);
 	for (int32 i = 0; i < Look.Head.Num(); ++i)
 	{
 		UE_LOG(LogCEWorld, Verbose, TEXT("Body: %s head model %s%s"), *GetName(), *Look.Head[i], Look.HeadIsHair.IsValidIndex(i) && Look.HeadIsHair[i] ? TEXT(" (hair)") : TEXT(""));

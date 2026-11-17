@@ -3,6 +3,7 @@
 #include "CEWorld/CEGameData.h"
 #include "CEData/ActorRecords.h"
 #include "CEData/FormDatabase.h"
+#include "CEData/ItemRecords.h"
 #include "CEData/RecordData.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RenderRecords.h"
@@ -168,6 +169,7 @@ FCEAppearance CEWorld::AppearanceOf(const FCEGameData& Data, const FFormKey& Bas
 		if (!Info.HairColor.IsNull()) Out.HairColor = FCEFormRef(Info.HairColor);
 		if (!Info.FaceTextureSet.IsNull()) Out.FaceTextures = FCEFormRef(Info.FaceTextureSet);
 		Out.FaceGen = FCEFormRef(Npc);
+		for (const FFormKey& Mod : Info.TemplateMods) Out.Parts.Add(FCEFormRef(Mod)); // repeats too: three eyes
 		for (const TPair<uint32, float>& M : Info.Morphs) Out.SetMorph(M.Key, M.Value * Info.MorphIntensity);
 		for (const FNpcInfo::FTint& T : Info.Tints)
 		{
@@ -326,6 +328,20 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			}
 		}
 	}
+	// Parts (robots): each mod's model and those of the mods it brings (a collection: its first).
+	TFunction<void(const FFormKey&, int32)> AddModPart = [&](const FFormKey& Key, int32 Depth)
+	{
+		FObjectModInfo Mod;
+		if (Depth > 4 || !ReadAs(Data, Key, Mod, &CEData::DecodeObjectMod)) return;
+		if (!Mod.Model.IsEmpty()) AddBody(Mod.Model, FArmorAddonInfo());
+		for (const FObjectModInfo::FInclude& Include : Mod.Includes)
+		{
+			AddModPart(Include.Mod, Depth + 1);
+			if (Mod.bCollection) break;
+		}
+	};
+	for (const FCEFormRef& Part : Appearance.Parts) AddModPart(Part.ToKey(), 0);
+
 	// Hats hide hair (slot 30 hair top, 46 headband).
 	const bool bHairHidden = (Covered & ((1u << 0) | (1u << 16))) != 0;
 

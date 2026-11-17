@@ -126,6 +126,9 @@ struct FCEActorModel
 	TArray<FCEActorSection> Sections;
 	/** Its body morph file (BodySlide .tri, data path), if it has one: what body sliders move it with. */
 	FString BodyTri;
+	/** Points other parts attach to ("P-...") and those this attaches by ("C-..."): robots are built of parts. */
+	TArray<FNifConnectPoint> ConnectParents;
+	TArray<FString> ConnectChildren;
 };
 
 /** Moving parts of a mesh (FNifMesh::Parts) with a mesh per part (null where a part has nothing drawable). */
@@ -241,6 +244,14 @@ public:
 	 * bone weights, and their node trees. Already-loaded paths are loaded again if they weren't loaded this way.
 	 */
 	void LoadActorModels(const TArray<FString>& Paths, FCEAssetLoadStats& OutStats);
+	/**
+	 * Robots are built of parts (loaded with LoadActorModels) that snap together by connect points: each part's
+	 * "C-Name" onto the first free "P-Name" another part (or the skeleton) offers; repeated parts take the next slot
+	 * ("P-Name|1"), their "|0" bones renamed to match. Returns a skeleton with every part's bones in place, and
+	 * replaces Parts with copies placed on it (drawn with it, they all share its bones). Models without connect
+	 * points: returns SkeletonPath, Parts unchanged.
+	 */
+	FString AssembleActorParts(const FString& SkeletonPath, TArray<FString>& Parts);
 	const FCEActorModel* FindActorModel(const FString& Path) const { const TUniquePtr<FCEActorModel>* Found = ActorModels.Find(Path); return Found ? Found->Get() : nullptr; }
 	/**
 	 * A model as a skeletal mesh on a skeleton (both loaded with LoadActorModels): the skeleton's bones plus any the
@@ -374,6 +385,8 @@ private:
 	/** Paths LoadActorModels is loading, and what it kept. */
 	TSet<FString> ActorRequests;
 	TMap<FString, TUniquePtr<FCEActorModel>> ActorModels;
+	/** AssembleActorParts' results: the assembled skeleton's key -> the placed parts. */
+	TMap<FString, TArray<FString>> AssembledParts;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<USkeletalMesh>> SkeletalMeshes;
 	/** Face-morphed meshes, oldest first (trimmed: chargen makes one per slider step). */

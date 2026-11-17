@@ -155,6 +155,9 @@ struct CEWORLD_API FCEAppearance
 	/** Worn armour and clothes (ARMO): they replace the skin wherever their slots cover it. */
 	UPROPERTY()
 	TArray<FCEFormRef> Worn;
+	/** Parts built on (OMOD, with what they include): a robot's body is these, its race has no skin. */
+	UPROPERTY()
+	TArray<FCEFormRef> Parts;
 	/** Hair colour (CLFM; null: the hair's own). */
 	UPROPERTY()
 	FCEFormRef HairColor;
@@ -250,7 +253,7 @@ struct CEWORLD_API FCEAppearance
 	bool IsSet() const { return !Race.IsNull(); }
 	friend bool operator==(const FCEAppearance& A, const FCEAppearance& B)
 	{
-		return A.Race == B.Race && A.bFemale == B.bFemale && A.HeadParts == B.HeadParts && A.Weights.Equals(B.Weights) && A.Worn == B.Worn
+		return A.Race == B.Race && A.bFemale == B.bFemale && A.HeadParts == B.HeadParts && A.Weights.Equals(B.Weights) && A.Worn == B.Worn && A.Parts == B.Parts
 			&& A.HairColor == B.HairColor && A.FaceTextures == B.FaceTextures && A.FaceGen == B.FaceGen && A.Morphs == B.Morphs && A.FaceRegions == B.FaceRegions && A.Tints == B.Tints && A.Overlays == B.Overlays
 			&& A.BodyMorphs == B.BodyMorphs && A.Skin == B.Skin;
 	}

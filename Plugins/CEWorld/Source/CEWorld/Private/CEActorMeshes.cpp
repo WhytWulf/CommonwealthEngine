@@ -37,7 +37,12 @@ namespace
 		for (const FNifNode& Node : Skeleton.Nodes)
 		{
 			const int32 Parent = Skeleton.Nodes.IsValidIndex(Node.Parent) ? Index.FindRef(Skeleton.Nodes[Node.Parent].Name, INDEX_NONE) : INDEX_NONE;
-			if (Index.Contains(Node.Name) || (Parent == INDEX_NONE && Index.Num() > 0)) continue; // duplicate name, second root
+			if (Index.Contains(Node.Name) || (Parent == INDEX_NONE && Index.Num() > 0)) // duplicate name, second root
+			{
+				UE_LOG(LogCEWorld, Verbose, TEXT("Skeleton: skipping node %s (parent %d %s)"), *Node.Name, Node.Parent,
+					Skeleton.Nodes.IsValidIndex(Node.Parent) ? *Skeleton.Nodes[Node.Parent].Name : TEXT("-"));
+				continue;
+			}
 			const FName Name(*Node.Name);
 			Modifier.Add(FMeshBoneInfo(Name, Node.Name, Parent), ToUnreal(Node.Local));
 			Index.Add(Node.Name, Out.GetRawBoneNum() - 1);
@@ -127,6 +132,186 @@ namespace
 	}
 }
 
+namespace
+{
+	FNifTransform Inverse(const FNifTransform& T)
+	{
+		FNifTransform Out;
+		Out.Scale = T.Scale != 0.f ? 1.f / T.Scale : 1.f;
+		Out.Rotation = T.Rotation.Inverse();
+		Out.Translation = -(Out.Rotation.RotateVector(T.Translation) * Out.Scale);
+		return Out;
+	}
+
+	/** "C-ModSlotB|0" / "P-ModSlotB|2" -> "ModSlotB". */
+	FString ConnectBase(const FString& Name)
+	{
+		FString Base = Name.Len() > 2 && Name[1] == TEXT('-') ? Name.Mid(2) : Name;
+		int32 Bar = INDEX_NONE;
+		if (Base.FindLastChar(TEXT('|'), Bar)) Base.LeftInline(Bar);
+		return Base;
+	}
+
+	/** The "|k" a name ends with ("" if none). */
+	FString SlotOf(const FString& Name)
+	{
+		int32 Bar = INDEX_NONE;
+		return Name.FindLastChar(TEXT('|'), Bar) ? Name.Mid(Bar + 1) : FString();
+	}
+}
+
+FString UCEAssetCache::AssembleActorParts(const FString& SkeletonPath, TArray<FString>& Parts)
+{
+	const FCEActorModel* Skeleton = FindActorModel(SkeletonPath);
+	if (!Skeleton || !Parts.ContainsByPredicate([&](const FString& P) { const FCEActorModel* M = FindActorModel(P); return M && M->ConnectChildren.Num(); }))
+	{
+		return SkeletonPath;
+	}
+	FString Key = TEXT("assembled:") + SkeletonPath;
+	for (const FString& P : Parts) Key += TEXT("+") + P;
+	if (const TArray<FString>* Done = AssembledParts.Find(Key))
+	{
+		Parts = *Done;
+		return Key;
+	}
+
+	TUniquePtr<FCEActorModel> Out = MakeUnique<FCEActorModel>();
+	Out->Nodes = Skeleton->Nodes;
+	TMap<FString, int32> Index;
+	for (int32 i = 0; i < Out->Nodes.Num(); ++i) Index.FindOrAdd(Out->Nodes[i].Name, i);
+	struct FOpen { FString Name; int32 Node = 0; FNifTransform Local; bool bTaken = false; };
+	TArray<FOpen> Open;
+	auto Offer = [&](const FNifConnectPoint& P, const FString& NodeName, const FNifTransform& NodeFileWorld)
+	{
+		FOpen& O = Open.AddDefaulted_GetRef();
+		O.Name = P.Name;
+		const int32* At = NodeName.IsEmpty() ? nullptr : Index.Find(NodeName);
+		O.Node = At ? *At : 0;
+		O.Local = At ? Inverse(NodeFileWorld).Then(P.Transform) : P.Transform;
+	};
+	for (const FNifConnectPoint& P : Skeleton->ConnectParents)
+	{
+		const FNifNode* On = Skeleton->Nodes.FindByPredicate([&](const FNifNode& N) { return N.Name == P.Node; });
+		Offer(P, On ? P.Node : FString(), On ? On->World : FNifTransform());
+	}
+	// What anyone offers: a part asking for nothing offered stands on the skeleton's origin, as the torso does.
+	TSet<FString> Offered;
+	for (const FNifConnectPoint& P : Skeleton->ConnectParents) Offered.Add(ConnectBase(P.Name));
+	for (const FString& Path : Parts)
+	{
+		if (const FCEActorModel* M = FindActorModel(Path)) for (const FNifConnectPoint& P : M->ConnectParents) Offered.Add(ConnectBase(P.Name));
+	}
+
+	TArray<FString> Placed = Parts;
+	TArray<bool> bDone;
+	bDone.SetNumZeroed(Parts.Num());
+	for (int32 Pass = 0; Pass < 8; ++Pass)
+	{
+		bool bProgress = false;
+		for (int32 i = 0; i < Parts.Num(); ++i)
+		{
+			const FCEActorModel* M = bDone[i] ? nullptr : FindActorModel(Parts[i]);
+			if (!M) continue;
+			const FString Child = M->ConnectChildren.Num() ? M->ConnectChildren[0] : FString();
+			const FString Base = ConnectBase(Child);
+			FOpen* Point = nullptr;
+			if (!Child.IsEmpty() && Offered.Contains(Base))
+			{
+				Point = Open.FindByPredicate([&](const FOpen& O) { return !O.bTaken && ConnectBase(O.Name) == Base; });
+				if (!Point) continue; // its host isn't placed yet
+			}
+			bDone[i] = true;
+			bProgress = true;
+			// Its slot: the point's ("P-ModSlotB|2"), else the node the point's on ("Arm1|1").
+			FString Slot;
+			if (Point)
+			{
+				Point->bTaken = true;
+				Slot = SlotOf(Point->Name);
+				if (Slot.IsEmpty()) Slot = SlotOf(Out->Nodes[Point->Node].Name);
+			}
+			auto Rename = [&](const FString& Name) { return !Slot.IsEmpty() && Name.EndsWith(TEXT("|0")) ? Name.LeftChop(1) + Slot : Name; };
+
+			// Where it goes: its connect node onto the point; else the first bone it shares with what's placed.
+			FNifTransform Placement;
+			const FNifNode* ChildNode = Child.IsEmpty() ? nullptr : M->Nodes.FindByPredicate([&](const FNifNode& N) { return N.Name == Child; });
+			if (Point && ChildNode)
+			{
+				const FNifTransform PointWorld = Out->Nodes[Point->Node].World.Then(Point->Local);
+				Placement = PointWorld.Then(Inverse(ChildNode->World));
+			}
+			else
+			{
+				for (int32 n = 1; n < M->Nodes.Num(); ++n)
+				{
+					if (const int32* Have = Index.Find(Rename(M->Nodes[n].Name)))
+					{
+						Placement = Out->Nodes[*Have].World.Then(Inverse(M->Nodes[n].World));
+						break;
+					}
+				}
+			}
+			// Its new bones, placed.
+			for (int32 n = 1; n < M->Nodes.Num(); ++n)
+			{
+				const FNifNode& N = M->Nodes[n];
+				const FString Name = Rename(N.Name);
+				if (Index.Contains(Name)) continue;
+				int32 Parent = 0;
+				if (M->Nodes.IsValidIndex(N.Parent) && N.Parent > 0)
+				{
+					if (const int32* P = Index.Find(Rename(M->Nodes[N.Parent].Name))) Parent = *P;
+				}
+				else if (Point && &N == ChildNode)
+				{
+					Parent = Point->Node;
+				}
+				FNifNode& Added = Out->Nodes.AddDefaulted_GetRef();
+				Added.Name = Name;
+				Added.Parent = Parent;
+				Added.World = Placement.Then(N.World);
+				Added.Local = Inverse(Out->Nodes[Parent].World).Then(Added.World);
+				Index.Add(Name, Out->Nodes.Num() - 1);
+			}
+			// The points it offers.
+			for (const FNifConnectPoint& P : M->ConnectParents)
+			{
+				const FNifNode* On = M->Nodes.FindByPredicate([&](const FNifNode& N) { return N.Name == P.Node; });
+				FNifConnectPoint Renamed = P;
+				Renamed.Transform = Placement.Then(P.Transform);
+				Offer(Renamed, On ? Rename(P.Node) : FString(), On ? Placement.Then(On->World) : FNifTransform());
+			}
+			// Its copy, renamed and moved where it goes.
+			TUniquePtr<FCEActorModel> Copy = MakeUnique<FCEActorModel>(*M);
+			for (FNifNode& N : Copy->Nodes) N.Name = Rename(N.Name);
+			for (FString& B : Copy->Bones) B = Rename(B);
+			const FTransform Move = ToUnreal(Placement);
+			for (FCEActorSection& S : Copy->Sections)
+			{
+				for (FVector3f& V : S.Positions) V = FVector3f(Move.TransformPosition(FVector(V)));
+				for (FVector3f& V : S.Normals) V = FVector3f(Move.TransformVectorNoScale(FVector(V)));
+				for (FVector4f& T : S.Tangents)
+				{
+					const FVector3f X(Move.TransformVectorNoScale(FVector(T.X, T.Y, T.Z)));
+					T = FVector4f(X, T.W);
+				}
+			}
+			Placed[i] = FString::Printf(TEXT("%s#%d@%s"), *Parts[i], i, *Key);
+			ActorModels.Add(Placed[i], MoveTemp(Copy));
+			UE_LOG(LogCEWorld, Verbose, TEXT("Assembly: %s on %s (slot %s)"), *Parts[i], Point ? *Point->Name : TEXT("the origin"), Slot.IsEmpty() ? TEXT("-") : *Slot);
+		}
+		if (!bProgress) break;
+	}
+	for (int32 i = 0; i < Parts.Num(); ++i)
+	{
+		if (!bDone[i] && FindActorModel(Parts[i])) UE_LOG(LogCEWorld, Log, TEXT("Assembly: nowhere for %s to go"), *Parts[i]);
+	}
+	ActorModels.Add(Key, MoveTemp(Out));
+	AssembledParts.Add(Key, Placed);
+	Parts = Placed;
+	return Key;
+}
+
 USkeletalMesh* UCEAssetCache::GetSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath)
 {
 	check(IsInGameThread());
@@ -140,6 +325,17 @@ USkeletalMesh* UCEAssetCache::GetSkeletalMesh(const FString& ModelPath, const FS
 	if (!Model || !SkeletonModel || Model->Sections.Num() == 0 || SkeletonModel->Nodes.Num() == 0)
 	{
 		return nullptr;
+	}
+	if (UE_LOG_ACTIVE(LogCEWorld, VeryVerbose))
+	{
+		FString Names;
+		for (const FNifNode& N : SkeletonModel->Nodes) Names += FString::Printf(TEXT(" %s<%d"), *N.Name, N.Parent);
+		FString Own;
+		for (const FNifNode& N : Model->Nodes) Own += FString::Printf(TEXT(" %s<%d%s"), *N.Name, N.Parent, Model->Bones.Contains(N.Name) ? TEXT("*") : TEXT(""));
+		for (const FNifConnectPoint& P : Model->ConnectParents) Own += FString::Printf(TEXT(" [%s on %s at %s]"), *P.Name, *P.Node, *FVector(P.Transform.Translation).ToString());
+		for (const FString& C : Model->ConnectChildren) Own += TEXT(" [child ") + C + TEXT("]");
+		for (const FNifConnectPoint& P : SkeletonModel->ConnectParents) Names += FString::Printf(TEXT(" [%s on %s]"), *P.Name, *P.Node);
+		UE_LOG(LogCEWorld, VeryVerbose, TEXT("Skeleton %s:%s | model %s:%s"), *SkeletonPath, *Names, *ModelPath, *Own);
 	}
 	USkeletalMesh* Mesh = BuildSkeletalMesh(*Model, *SkeletonModel, SkeletonPath);
 	SkeletalMeshes.Add(Key, Mesh);

@@ -207,6 +207,8 @@ struct CEDATA_API FNifConnectPoint
 	FString Name;
 	/** In mesh space. */
 	FNifTransform Transform;
+	/** The node it's on (empty: the root). */
+	FString Node;
 };
 
 struct CEDATA_API FNifMesh

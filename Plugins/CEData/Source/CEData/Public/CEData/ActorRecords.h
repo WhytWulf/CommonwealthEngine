@@ -272,6 +272,8 @@ struct CEDATA_API FNpcInfo
 	 */
 	uint16 TemplateFlags = 0;
 	FFormKey DefaultTemplate;
+	/** Its object template's default mods (OBTE/OBTS): a robot's parts (torso, legs, eyes, arms, armour). */
+	TArray<FFormKey> TemplateMods;
 	TArray<FFormKey> TemplateActors;
 
 	/** AI packages (PKID), in priority order: the first whose schedule and conditions hold runs. */

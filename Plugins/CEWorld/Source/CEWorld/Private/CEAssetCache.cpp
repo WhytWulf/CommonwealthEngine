@@ -1179,6 +1179,8 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			// An actor model or skeleton: nodes, and the mesh-space shapes with their bone weights.
 			TUniquePtr<FCEActorModel> Actor = MakeUnique<FCEActorModel>();
 			Actor->Nodes = M.Nif.Nodes;
+			Actor->ConnectParents = M.Nif.ConnectParents;
+			Actor->ConnectChildren = M.Nif.ConnectChildren;
 			if (!M.Nif.BodyTri.IsEmpty()) Actor->BodyTri = CEData::MeshDataPath(M.Nif.BodyTri);
 			if (M.Groups.Num() > 0)
 			{

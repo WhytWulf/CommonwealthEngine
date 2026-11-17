@@ -1378,6 +1378,15 @@ void ACEPlayerController::approach(const FString& Reference, float Distance)
 	const ACharacter* Body = Cast<ACharacter>(Me);
 	FTransform At;
 	bool bFound = false;
+	// A character: where it is now (it may have walked off from where it was placed).
+	for (TActorIterator<ACECharacter> It(GetWorld()); It && !bFound; ++It)
+	{
+		if (*It != Me && It->GetActorReference() == Key)
+		{
+			At = FTransform(It->GetActorRotation(), It->GetActorLocation() - FVector(0, 0, It->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
+			bFound = true;
+		}
+	}
 	for (TActorIterator<ACECellActor> It(GetWorld()); It && !bFound; ++It) bFound = It->FindReference(Key, At);
 	if (!Me || !bFound)
 	{
