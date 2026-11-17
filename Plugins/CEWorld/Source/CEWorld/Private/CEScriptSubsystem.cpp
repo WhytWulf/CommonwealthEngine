@@ -462,6 +462,7 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 		for (TFunction<void()>& Event : Held) Event();
 	}
 	VM->Tick(Clock, FMath::Max(1000, CVarScriptBudget.GetValueOnGameThread()));
+	TickObjectGraphs(DeltaTime);
 }
 
 void UCEScriptSubsystem::RegisterGameNatives()
@@ -557,7 +558,11 @@ void UCEScriptSubsystem::RegisterGameNatives()
 	// A character's (or furniture in use's) behaviour graph takes it as an event; anything else plays its NIF sequence.
 	auto Play = [this](const FFormKey& Ref, const FString& Name)
 	{
-		return (PlayGraphEvent && PlayGraphEvent(Ref, Name)) || PlayAnimationOn(Ref, Name);
+		// Furniture in use: its user's graphs and its own both take it (they run in step).
+		const bool bCharacter = PlayGraphEvent && PlayGraphEvent(Ref, Name);
+		const bool bGraph = SendObjectGraphEvent(Ref, Name);
+		if (bCharacter) return true;
+		return PlayAnimationOn(Ref, Name) || bGraph; // the graph for its events, the NIF sequence for the look
 	};
 	V.RegisterNative(Ref, TEXT("PlayAnimation"), [Self, Play](FNativeCall& C)
 	{
@@ -581,6 +586,7 @@ void UCEScriptSubsystem::RegisterGameNatives()
 	{
 		if (C.Args.Num() < 2 || !C.Args[0].Object) { C.Result = SV::MakeBool(false); return; }
 		AnimationListeners.FindOrAdd({ FormOf(C.Args[0].Object), C.Args[1].AsString().ToLower() }).AddUnique(C.Self);
+		ObjectGraph(FormOf(C.Args[0].Object)); // an object's events come from its graph, if it has one
 		C.Result = SV::MakeBool(true);
 	});
 	V.RegisterNative(TEXT("ScriptObject"), TEXT("UnregisterForAnimationEvent"), [this](FNativeCall& C)

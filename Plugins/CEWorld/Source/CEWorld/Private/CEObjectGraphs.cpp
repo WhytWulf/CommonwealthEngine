@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: MIT
+// Placed objects' own behaviour graphs, run for the events scripts wait on (see UCEScriptSubsystem::SendObjectGraphEvent).
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEActorBehavior.h"
+#include "CEWorld/CEAnimInstance.h"
+#include "CEWorld/CEAssetCache.h"
+#include "CEWorld/CEBehaviorRuntime.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "CEData/DataVfs.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/HavokBehavior.h"
+#include "CEData/NifFile.h"
+#include "CEData/RecordData.h"
+#include "CEData/RenderRecords.h"
+#include "HAL/IConsoleManager.h"
+
+static TAutoConsoleVariable<bool> CVarObjectGraphLog(TEXT("ce.Scripts.LogObjectGraphs"), false,
+	TEXT("Log the events placed objects' behaviour graphs raise."));
+
+FCEBehaviorRuntime* UCEScriptSubsystem::ObjectGraph(const FFormKey& Reference)
+{
+	if (Reference.IsNull()) return nullptr;
+	if (const TSharedPtr<FCEBehaviorRuntime>* Found = ObjectGraphs.Find(Reference)) return Found->Get();
+	ObjectGraphs.Add(Reference); // null until made: looked at once
+	UCEWorldSubsystem* World = GetWorld() && GetWorld()->GetGameInstance() ? GetWorld()->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (!Data || !Cache) return nullptr;
+	// The base's model, and the graph its NIF names.
+	FRecordData Base;
+	const FFormKey BaseKey = ReferenceBase(Reference);
+	if (BaseKey.IsNull() || !Data->GetDatabase().Read(BaseKey, Base, Error)) return nullptr;
+	const FString Model = Base.GetString(CEData::MakeTag("MODL"));
+	if (Model.IsEmpty()) return nullptr;
+	TArray64<uint8> Bytes;
+	FNifMesh Nif;
+	if (!Data->GetVfs().ReadFile(CEData::MeshDataPath(Model), Bytes, Error) || !CEData::ReadNif(Bytes, Nif, Error) || Nif.BehaviorGraph.IsEmpty()) return nullptr;
+	const FString Project = CEData::MeshDataPath(Nif.BehaviorGraph);
+	const TSharedPtr<const FHavokCharacter> Character = Cache->GetBehaviorCharacter(Project);
+	if (!Character)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Object graph %s for %s: no character"), *Project, *Reference.ToString());
+		return nullptr;
+	}
+	const FString Folder = FPaths::GetPath(Project) + TEXT("/");
+	// Clips are named relative to the project; their bones don't matter here (the graph runs for its events).
+	const FString Skeleton = Folder + (Character->RigName.IsEmpty() ? FString(TEXT("skeleton.nif")) : Character->RigName);
+	TWeakObjectPtr<UCEAssetCache> WeakCache(Cache);
+	FCEBehaviorRuntime::FHooks Hooks;
+	Hooks.LoadGraph = [WeakCache](const FString& Path) -> TSharedPtr<const FHavokBehaviorGraph>
+	{
+		return WeakCache.IsValid() ? WeakCache->GetBehaviorGraph(Path) : nullptr;
+	};
+	// The model's NIF sequences, for the graph's Gamebryo sequence generators ("nif:Exit"): their length and text keys.
+	TSharedRef<TArray<FNifSequence>> Sequences = MakeShared<TArray<FNifSequence>>(MoveTemp(Nif.Sequences));
+	for (FNifSequence& S : *Sequences) S.Tracks.Empty(); // not drawn from here
+	Hooks.LoadClip = [WeakCache, Data, Folder, Skeleton, Sequences](const FString& Name) -> TSharedPtr<const FCEAnimClip>
+	{
+		if (Name.StartsWith(TEXT("nif:")))
+		{
+			const FString Wanted = Name.Mid(4).TrimStartAndEnd();
+			const FNifSequence* S = Sequences->FindByPredicate([&](const FNifSequence& Q) { return Q.Name.Equals(Wanted, ESearchCase::IgnoreCase); });
+			if (!S) return nullptr;
+			TSharedRef<FCEAnimClip> Clip = MakeShared<FCEAnimClip>();
+			Clip->Path = Name;
+			Clip->Duration = FMath::Max(S->StopTime - S->StartTime, 0.001f);
+			for (const TPair<float, FString>& Key : S->TextKeys)
+			{
+				// "start" and "end" mark the range; the rest are events.
+				if (Key.Value.Equals(TEXT("start"), ESearchCase::IgnoreCase) || Key.Value.Equals(TEXT("end"), ESearchCase::IgnoreCase)) continue;
+				Clip->Annotations.Emplace(FMath::Clamp(Key.Key - S->StartTime, 0.f, Clip->Duration), FName(*Key.Value.TrimStartAndEnd()));
+			}
+			return Clip;
+		}
+		if (!WeakCache.IsValid()) return nullptr;
+		const FDataVfs& Vfs = Data->GetVfs();
+		const FString Path = CEWorld::ResolveClip(Name, Folder, {}, [&Vfs](const FString& P) { return Vfs.Exists(P); });
+		return Path.IsEmpty() ? nullptr : WeakCache->GetAnimation(Path, Skeleton);
+	};
+	TSharedPtr<FCEBehaviorRuntime> Runtime = MakeShared<FCEBehaviorRuntime>();
+	Runtime->SetCharacterBoneWeights(Character->PropertyBoneWeights);
+	if (!Runtime->Init(Character->BehaviorFilename, Folder, MoveTemp(Hooks), Error))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Object graph %s for %s: %s"), *Project, *Reference.ToString(), *Error);
+		return nullptr;
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Object graph for %s: %s -> %s"), *Reference.ToString(), *Project, *Character->BehaviorFilename);
+	ObjectGraphs[Reference] = Runtime;
+	return Runtime.Get();
+}
+
+bool UCEScriptSubsystem::SendObjectGraphEvent(const FFormKey& Reference, const FString& Event)
+{
+	FCEBehaviorRuntime* Graph = ObjectGraph(Reference);
+	if (!Graph) return false;
+	Graph->SendEvent(FName(*Event));
+	return true;
+}
+
+bool UCEScriptSubsystem::HasObjectGraph(const FFormKey& Reference) const
+{
+	const TSharedPtr<FCEBehaviorRuntime>* Found = ObjectGraphs.Find(Reference);
+	return Found && Found->IsValid();
+}
+
+void UCEScriptSubsystem::TickObjectGraphs(float DeltaTime)
+{
+	TArray<TPair<FFormKey, TArray<FName>>> Raised;
+	for (const TPair<FFormKey, TSharedPtr<FCEBehaviorRuntime>>& G : ObjectGraphs)
+	{
+		if (!G.Value) continue;
+		G.Value->Update(DeltaTime);
+		TArray<FName> Events = G.Value->TakeEmitted();
+		if (Events.Num()) Raised.Emplace(G.Key, MoveTemp(Events));
+	}
+	// After the loop: handlers may make new graphs.
+	for (const TPair<FFormKey, TArray<FName>>& R : Raised)
+	{
+		if (CVarObjectGraphLog.GetValueOnGameThread())
+		{
+			FString List;
+			for (const FName& E : R.Value) List += TEXT(" ") + E.ToString();
+			UE_LOG(LogCEWorld, Log, TEXT("Object graph %s raised:%s"), *R.Key.ToString(), *List);
+		}
+		for (const FName& E : R.Value) OnAnimationEvent(R.Key, E.ToString());
+	}
+}

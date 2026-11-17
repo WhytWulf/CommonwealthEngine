@@ -124,6 +124,9 @@ void FCEBehaviorRuntime::SetSwapGraph(const FString& DataPath)
 	// The old subgraph's pose fades out under the new one (the game cross-fades graph swaps).
 	const int32 Old = SwapGraph;
 	SwapGraph = Path.IsEmpty() ? INDEX_NONE : AddGraph(Path, Path + TEXT("#swap"));
+	// The old subgraph stops (its pose still fades out): what it raises on leaving (the furniture graph's
+	// CameraOverrideStop) is raised now.
+	if (Old != INDEX_NONE && Old != SwapGraph) Deactivate({ Old, Graphs[Old].Data->Root });
 	if (Old != INDEX_NONE && Old != SwapGraph && SwapBlendDuration > 0.f)
 	{
 		PreviousSwapGraph = Old;
@@ -403,6 +406,7 @@ void FCEBehaviorRuntime::Activate(FRef R)
 	default:
 		break;
 	}
+	if (N.Type == EHkbNodeType::ModifierGenerator && N.Modifier != INDEX_NONE) ActivateModifier({ R.Graph, N.Modifier });
 	TArray<FRef> Children;
 	Active(R, Children);
 	for (const FRef C : Children) Activate(C);
@@ -415,8 +419,68 @@ void FCEBehaviorRuntime::Deactivate(FRef R)
 	TGuardValue<int32> Guard(Depth, Depth + 1);
 	TArray<FRef> Children;
 	Active(R, Children);
+	const FHkbNode& N = Node(R);
+	if (N.Type == EHkbNodeType::ModifierGenerator && N.Modifier != INDEX_NONE) DeactivateModifier({ R.Graph, N.Modifier });
 	State(R).bActive = false;
 	for (const FRef C : Children) Deactivate(C);
+}
+
+void FCEBehaviorRuntime::ActivateModifier(FRef M)
+{
+	static thread_local int32 Depth = 0;
+	if (Depth > MaxGraphDepth || M.Node == INDEX_NONE) return;
+	TGuardValue<int32> Guard(Depth, Depth + 1);
+	const FHkbNode& N = Node(M);
+	FNodeState& S = State(M);
+	if (S.bActive) return;
+	S.bActive = true;
+	for (const int32 C : N.Modifiers) ActivateModifier({ M.Graph, C });
+	if (N.Class == TEXT("hkbEventDrivenModifier"))
+	{
+		S.bDrivenOn = N.bActiveByDefault;
+		if (S.bDrivenOn) ActivateModifier({ M.Graph, N.Modifier });
+	}
+}
+
+void FCEBehaviorRuntime::DeactivateModifier(FRef M)
+{
+	static thread_local int32 Depth = 0;
+	if (Depth > MaxGraphDepth || M.Node == INDEX_NONE) return;
+	TGuardValue<int32> Guard(Depth, Depth + 1);
+	const FHkbNode& N = Node(M);
+	FNodeState& S = State(M);
+	if (!S.bActive) return;
+	S.bActive = false;
+	for (const int32 C : N.Modifiers) DeactivateModifier({ M.Graph, C });
+	if (N.Class == TEXT("hkbEventDrivenModifier") && S.bDrivenOn)
+	{
+		S.bDrivenOn = false;
+		DeactivateModifier({ M.Graph, N.Modifier });
+	}
+	if (N.OnDeactivateEvent != INDEX_NONE) Raise(M.Graph, N.OnDeactivateEvent);
+}
+
+void FCEBehaviorRuntime::ModifierEvent(FRef M, FName Event)
+{
+	static thread_local int32 Depth = 0;
+	if (Depth > MaxGraphDepth || M.Node == INDEX_NONE) return;
+	TGuardValue<int32> Guard(Depth, Depth + 1);
+	const FHkbNode& N = Node(M);
+	FNodeState& S = State(M);
+	if (!S.bActive) return;
+	for (const int32 C : N.Modifiers) ModifierEvent({ M.Graph, C }, Event);
+	if (N.Class != TEXT("hkbEventDrivenModifier")) return;
+	if (!S.bDrivenOn && N.ActivateEvent != INDEX_NONE && EventName(M.Graph, N.ActivateEvent) == Event)
+	{
+		S.bDrivenOn = true;
+		ActivateModifier({ M.Graph, N.Modifier });
+	}
+	else if (S.bDrivenOn && N.DeactivateEvent != INDEX_NONE && EventName(M.Graph, N.DeactivateEvent) == Event)
+	{
+		S.bDrivenOn = false;
+		DeactivateModifier({ M.Graph, N.Modifier });
+	}
+	else if (S.bDrivenOn) ModifierEvent({ M.Graph, N.Modifier }, Event);
 }
 
 bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
@@ -491,6 +555,7 @@ bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
 			if (!Off.IsNone() && Off == Event) S.LayerOn[i] = false;
 		}
 	}
+	if (N.Type == EHkbNodeType::ModifierGenerator && N.Modifier != INDEX_NONE) ModifierEvent({ R.Graph, N.Modifier }, Event);
 	TArray<FRef> Children;
 	Active(R, Children);
 	if (N.Type == EHkbNodeType::StateMachine) return false;

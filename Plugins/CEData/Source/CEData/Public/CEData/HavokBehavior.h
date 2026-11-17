@@ -130,6 +130,13 @@ struct CEDATA_API FHkbNode
 	uint8 ClipFlags = 0;
 
 	// Blenders (and cyclic blends: BlendParameter, TransitionDuration, FreezeEvent / CrossBlendEvent).
+	// Modifiers with events: a list's members; an event-driven modifier's Modifier, switched on and off by its
+	// events; BSEventOnDeactivateModifier's event, raised when it stops (its modifier generator's state left).
+	TArray<int32> Modifiers;
+	int32 ActivateEvent = INDEX_NONE, DeactivateEvent = INDEX_NONE;
+	bool bActiveByDefault = false;
+	int32 OnDeactivateEvent = INDEX_NONE;
+
 	float BlendParameter = 1.f;
 	float MinCyclicBlendParameter = 0.f, MaxCyclicBlendParameter = 1.f;
 	/** 1 sync, 4 smooth weights, 8 keep zero-weight children active, 16 parametric, 32 cyclic parametric. */

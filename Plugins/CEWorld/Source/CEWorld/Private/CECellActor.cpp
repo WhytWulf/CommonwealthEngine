@@ -1780,7 +1780,8 @@ void ACECellActor::TickAnimated(float DeltaSeconds)
 		const float Before = Instance.Time;
 		Instance.Time += Instance.bReverse ? -DeltaSeconds : DeltaSeconds;
 		// Text keys passed this frame are animation events (scripts wait on them: "opened", "done"...).
-		if (Scripts && !Instance.bReverse)
+		// (Objects with their own behaviour graph raise events from it instead.)
+		if (Scripts && !Instance.bReverse && !Scripts->HasObjectGraph(Instance.Reference))
 		{
 			for (const TPair<float, FString>& Key : Sequence.TextKeys)
 			{

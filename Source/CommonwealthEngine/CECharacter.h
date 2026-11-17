@@ -11,6 +11,8 @@
 #include "InputCoreTypes.h"
 #include "CECharacter.generated.h"
 
+class FCEBehaviorRuntime;
+
 /**
  * The player's body: a human-sized capsule that walks, jumps and collides with the level.
  *
@@ -276,6 +278,8 @@ private:
 	FFormKey FurnitureReference;
 	/** Passes the graph's raised events to scripts: as this actor's, and as the furniture's in use. Server. */
 	void ForwardGraphEvents(const TArray<FName>& Raised);
+	/** An event sent to this character's graphs goes to the furniture in use's graph too (they run in step). Server. */
+	void MirrorToFurniture(const FString& Event);
 	FString FurnitureSubgraph;
 	TArray<FString> FurnitureFolders;
 	/** How the furniture is entered and left, as IsFurnitureEntryType / ExitType test it: 0x10 from / to standing. */
@@ -305,7 +309,9 @@ private:
 	 * first idle for a running graph whose conditions hold, then sends its event (and sets its animation). False if none.
 	 */
 	bool PerformAction(const FString& Action);
-	bool PickIdle(const FFormKey& Root, FCEIdleTree::FPick& Out, bool bFilterGraphs = true);
+	bool PickIdle(const FFormKey& Root, FCEIdleTree::FPick& Out, bool bFilterGraphs = true, const FCEBehaviorRuntime* Graph = nullptr);
+	/** Sends an action's idle event to a graph (the first-person one); false if no idle fits. */
+	bool PerformActionOn(FCEBehaviorRuntime& Graph, const FString& Action);
 	void ApplyIdle(const FCEIdleTree::FPick& Pick);
 	/** An idle's animation (its $(subgraph) and wildcards resolved, one picked); null if it names none or none exist. */
 	TSharedPtr<const struct FCEAnimClip> LoadIdleAnimation(const FString& AnimationFile);
@@ -392,6 +398,25 @@ private:
 	FString StanceSubgraph, SwimSubgraph;
 	TArray<FString> StanceFolders, SwimFolders;
 	TSharedPtr<TArray<FString>> ActiveFolders;
+	/** The third-person project's folder ("meshes/actors/character/"); the first-person project is in its "_1stperson". */
+	FString BehaviorProjectFolder;
+	/**
+	 * Players: the first-person behaviour graph, run for its events only (not drawn: the view shows the body). Scripts
+	 * wait on what it raises - furniture only the first person animates (the cryopod, the Pip-Boy plug-in console)
+	 * and the Pip-Boy's own animations. Made when first needed; FirstPersonFolders are where its clips are looked up.
+	 */
+	TSharedPtr<FCEBehaviorRuntime> FirstPerson;
+	TSharedPtr<TArray<FString>> FirstPersonFolders;
+	FString FirstPersonSubgraph, FirstPersonSkeleton;
+	TArray<FString> FirstPersonDefaultFolders;
+	bool bFirstPersonTried = false;
+	bool EnsureFirstPersonGraph();
+	/** Seated furniture is being played on the first-person graph (the body sits still); its exit's progress. */
+	bool bFirstPersonFurniture = false;
+	FString FirstPersonFurnitureGraph;
+	/** Out of furniture sat in without a third-person graph: steps out in front of the marker. */
+	void FinishStaticFurniture();
+	float FirstPersonExitTime = -1.f;
 	/** Movement-type graphs only walk forwards: the body turns toward the way it travels (degrees, + right), and going
 	 *  backwards faces forward with the clips played in reverse. */
 	float BodyYaw = 0.f;

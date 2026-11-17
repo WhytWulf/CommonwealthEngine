@@ -138,6 +138,8 @@ private:
 		float Parameter = 0.f;
 		// Behaviour references and the swap generator: the graph they run.
 		int32 Graph = INDEX_NONE;
+		// Event-driven modifiers: switched on by their events.
+		bool bDrivenOn = false;
 	};
 	struct FGraph
 	{
@@ -187,6 +189,10 @@ private:
 
 	void Activate(FRef R);
 	void Deactivate(FRef R);
+	/** Modifiers (under modifier generators): started and stopped with them, and the events that switch them. */
+	void ActivateModifier(FRef M);
+	void DeactivateModifier(FRef M);
+	void ModifierEvent(FRef M, FName Event);
 	/** Children a node runs now (generators). */
 	void Active(FRef R, TArray<FRef>& Out) const;
 	bool HandleEvent(FRef R, FName Event);

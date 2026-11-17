@@ -91,6 +91,13 @@ public:
 
 	/** A reference's animation passed a text key / finished a sequence (from the cell's animated objects). */
 	void OnAnimationEvent(const FFormKey& Reference, const FString& Event);
+	/**
+	 * Placed objects' own behaviour graphs (their model's BSBehaviorGraphExtraData: the cryopod, consoles, the vault
+	 * gear door), run for their events: made when first sent an event or listened to. Send: false if the reference
+	 * has no graph. What they raise reaches scripts as the object's animation events.
+	 */
+	bool SendObjectGraphEvent(const FFormKey& Reference, const FString& Event);
+	bool HasObjectGraph(const FFormKey& Reference) const;
 	/** Whether a script waits on or listens for a reference's animation events (cheap; for per-frame callers). */
 	bool WantsAnimationEvents(const FFormKey& Reference) const;
 	void OnAnimationFinished(const FFormKey& Reference, const FString& Sequence);
@@ -250,6 +257,10 @@ private:
 	/** PlayAnimationAndWait: resumed by the event, or when the sequence ends without it. */
 	struct FAnimationWait { FFormKey Reference; FString Event; uint64 StackId = 0; };
 	TArray<FAnimationWait> AnimationWaits;
+	/** Object graphs by reference (a null runtime: looked, it has none). */
+	TMap<FFormKey, TSharedPtr<class FCEBehaviorRuntime>> ObjectGraphs;
+	class FCEBehaviorRuntime* ObjectGraph(const FFormKey& Reference);
+	void TickObjectGraphs(float DeltaTime);
 	TMap<TPair<FFormKey, FName>, CEScript::FScriptValue> AnimationVariables;
 
 	double Clock = 0.0;

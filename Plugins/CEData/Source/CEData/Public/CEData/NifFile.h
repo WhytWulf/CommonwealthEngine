@@ -231,6 +231,8 @@ struct CEDATA_API FNifMesh
 	TMap<FString, int32> SkippedBlocks;
 	/** The body morph file (BodySlide .tri, "BODYTRI" extra data) as written, relative to Meshes; empty if none. */
 	FString BodyTri;
+	/** The object's own behaviour graph (BSBehaviorGraphExtraData: a project, relative to Meshes); empty if none. */
+	FString BehaviorGraph;
 	/** Points others attach to (BSConnectPoint::Parents, "P-..."), and the points this attaches by (::Children, "C-..."). */
 	TArray<FNifConnectPoint> ConnectParents;
 	TArray<FString> ConnectChildren;

@@ -46,8 +46,14 @@ namespace
 	constexpr int32 SelectorGenerators = 136, SelectorIndex = 152;
 	// hkbModifierGenerator.
 	constexpr int32 ModifierGeneratorModifier = 136, ModifierGeneratorChild = 144;
+	// Modifiers' own fields (after hkbModifier's): lists, event-driven wrappers, BSEventOnDeactivateModifier.
+	constexpr int32 ModifierListModifiers = 88;
+	constexpr int32 EventDrivenModifier = 88, EventDrivenActivate = 96, EventDrivenDeactivate = 100, EventDrivenByDefault = 104;
+	constexpr int32 OnDeactivateEvent = 88;
 	// hkbBehaviorReferenceGenerator.
 	constexpr int32 ReferenceName = 136;
+	// BGSGamebryoSequenceGenerator: the model's NIF sequence it plays.
+	constexpr int32 GamebryoSequence = 136;
 	// Bethesda's generators keep their wrapped generator at 144.
 	constexpr int32 BSChild = 144;
 	// BSCyclicBlendTransitionGenerator.
@@ -320,13 +326,39 @@ namespace
 				N.Type = EHkbNodeType::Passthrough;
 				N.Child = Node(P.Pointer(Object + BSChild));
 			}
-			else if (Class == TEXT("hkbReferencePoseGenerator") || Class == TEXT("BGSGamebryoSequenceGenerator"))
+			else if (Class == TEXT("BGSGamebryoSequenceGenerator"))
+			{
+				// One of the model's own NIF sequences (objects' graphs: the cryopod's "Exit", whose text key exitStop
+				// scripts wait on): a clip named "nif:<sequence>", which the graph's clip loader makes from the NIF.
+				const FString Sequence = P.String(Object + GamebryoSequence);
+				N.Type = Sequence.IsEmpty() ? EHkbNodeType::ReferencePose : EHkbNodeType::Clip;
+				if (!Sequence.IsEmpty()) N.Animation = TEXT("nif:") + Sequence;
+			}
+			else if (Class == TEXT("hkbReferencePoseGenerator"))
 			{
 				N.Type = EHkbNodeType::ReferencePose;
 			}
 			else if (Class.EndsWith(TEXT("Modifier")) || Class == TEXT("hkbModifierList"))
 			{
 				N.Type = EHkbNodeType::Modifier;
+				if (Class == TEXT("hkbModifierList"))
+				{
+					for (const int32 M : PointerArray(Object + ModifierListModifiers)) if (M != INDEX_NONE) N.Modifiers.Add(Node(M));
+				}
+				else if (Class == TEXT("hkbEventDrivenModifier"))
+				{
+					N.Modifier = Node(P.Pointer(Object + EventDrivenModifier));
+					N.ActivateEvent = P.Get<int32>(Object + EventDrivenActivate);
+					N.DeactivateEvent = P.Get<int32>(Object + EventDrivenDeactivate);
+					N.bActiveByDefault = P.Get<uint8>(Object + EventDrivenByDefault) != 0;
+					if (!G.Events.IsValidIndex(N.ActivateEvent)) N.ActivateEvent = INDEX_NONE;
+					if (!G.Events.IsValidIndex(N.DeactivateEvent)) N.DeactivateEvent = INDEX_NONE;
+				}
+				else if (Class == TEXT("BSEventOnDeactivateModifier"))
+				{
+					N.OnDeactivateEvent = P.Get<int32>(Object + OnDeactivateEvent);
+					if (!G.Events.IsValidIndex(N.OnDeactivateEvent)) N.OnDeactivateEvent = INDEX_NONE;
+				}
 			}
 		}
 	};

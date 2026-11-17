@@ -539,6 +539,7 @@ void ACECharacter::BuildBehavior()
 	}
 	StanceSubgraph = Setup.Subgraph;
 	StanceFolders = Setup.AnimationFolders;
+	BehaviorProjectFolder = Setup.ProjectFolder;
 	SwimSubgraph = Swim.Subgraph;
 	SwimFolders = Swim.AnimationFolders;
 	ActiveFolders = MakeShared<TArray<FString>>(StanceFolders);
@@ -683,11 +684,81 @@ void ACECharacter::MulticastGraphEvent_Implementation(FName Event)
 	PendingGraphEvents.Add(Event);
 }
 
+bool ACECharacter::EnsureFirstPersonGraph()
+{
+	if (FirstPerson || bFirstPersonTried) return FirstPerson.IsValid();
+	if (IsNpc() || BehaviorProjectFolder.IsEmpty()) return false;
+	bFirstPersonTried = true;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (!Data || !Cache) return false;
+	// The game names no first-person project in its data: it's the project file in "_1stperson" beside the
+	// third-person one (character_firstpersonbase.hkx for humans), with its own skeleton.
+	const FString Folder = BehaviorProjectFolder + TEXT("_1stperson/");
+	TSharedPtr<const FHavokCharacter> Character;
+	for (const FString& Path : Data->GetVfs().FindPaths(Folder, TEXT(".hkx")))
+	{
+		if (Path.Mid(Folder.Len()).Contains(TEXT("/"))) continue;
+		Character = Cache->GetBehaviorCharacter(Path);
+		if (Character) break;
+	}
+	FCEActorBehavior Setup;
+	if (!Character || !CEWorld::ResolveBehavior(*Data, Appearance, ActorKeywords, {}, FRaceSubgraph::ERole::MT, true, Setup, Error))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Behaviour: no first-person graph in %s (%s)"), *Folder, *Error);
+		return false;
+	}
+	FirstPersonSkeleton = Folder + TEXT("characterassets/skeleton.nif");
+	FirstPersonSubgraph = Setup.Subgraph;
+	FirstPersonDefaultFolders = Setup.AnimationFolders;
+	FirstPersonFolders = MakeShared<TArray<FString>>(FirstPersonDefaultFolders);
+	TWeakObjectPtr<UCEAssetCache> WeakCache(Cache);
+	FCEBehaviorRuntime::FHooks Hooks;
+	Hooks.LoadGraph = [WeakCache](const FString& Path) -> TSharedPtr<const FHavokBehaviorGraph>
+	{
+		return WeakCache.IsValid() ? WeakCache->GetBehaviorGraph(Path) : nullptr;
+	};
+	Hooks.LoadClip = [WeakCache, Data, Skeleton = FirstPersonSkeleton, Project = Folder, Folders = FirstPersonFolders](const FString& Name) -> TSharedPtr<const FCEAnimClip>
+	{
+		if (!WeakCache.IsValid()) return nullptr;
+		const FDataVfs& Vfs = Data->GetVfs();
+		const FString Path = CEWorld::ResolveClip(Name, Project, *Folders, [&Vfs](const FString& P) { return Vfs.Exists(P); });
+		return Path.IsEmpty() ? nullptr : WeakCache->GetAnimation(Path, Skeleton);
+	};
+	TSharedPtr<FCEBehaviorRuntime> Runtime = MakeShared<FCEBehaviorRuntime>();
+	Runtime->SetCharacterBoneWeights(Character->PropertyBoneWeights);
+	if (!Runtime->Init(Character->BehaviorFilename, Folder, MoveTemp(Hooks), Error))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Behaviour: first person: %s"), *Error);
+		return false;
+	}
+	Runtime->SetBool(TEXT("IsPlayer"), true);
+	Runtime->SetInt(TEXT("iIsPlayer"), 1);
+	Runtime->SetSwapGraph(FirstPersonSubgraph);
+	FirstPerson = Runtime;
+	UE_LOG(LogCEWorld, Log, TEXT("Behaviour: first person %s, subgraph %s"), *Character->BehaviorFilename, *FirstPersonSubgraph);
+	return true;
+}
+
+void ACECharacter::MirrorToFurniture(const FString& Event)
+{
+	if (!HasAuthority() || FurnitureReference.IsNull()) return;
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->SendObjectGraphEvent(FurnitureReference, Event);
+}
+
 void ACECharacter::ForwardGraphEvents(const TArray<FName>& Raised)
 {
 	UCEScriptSubsystem* Scripts = Raised.Num() && HasAuthority() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 	if (!Scripts) return;
 	// Every player is the player to scripts for now (see Activate).
+	// The furniture in use runs its own graph in step with the user's: it gets what the user's graphs raise
+	// (furnitureEnterSlave, furnitureIdleSlave...), and raises its own (the cryopod's exitStop) to scripts.
+	if (!FurnitureReference.IsNull())
+	{
+		for (const FName& E : Raised) Scripts->SendObjectGraphEvent(FurnitureReference, E.ToString());
+	}
 	const FFormKey Self = IsNpc() ? GetActorReference() : IsPlayerControlled() ? UCEScriptSubsystem::PlayerReference() : FFormKey();
 	const bool bSelf = !Self.IsNull() && Scripts->WantsAnimationEvents(Self);
 	const bool bFurniture = !FurnitureReference.IsNull() && Scripts->WantsAnimationEvents(FurnitureReference);
@@ -770,27 +841,28 @@ void ACECharacter::StartFurniture()
 	FCEBehaviorRuntime& B = *Behavior;
 	if (FurnitureBase.ToKey().IsNull() && bFurnitureStatic)
 	{
-		// Getting up from furniture sat in without a graph: step out in front of the marker, and give scripts the
-		// notifications a played exit raises (the cryopod's exitStop moves MQ102 to stage 2, its first-person camera's
-		// CameraOverrideStop then on to stage 1, the "Exit Vault 111" objective).
-		bFurnitureStatic = false;
-		const FTransform Out(FurnitureMarker.GetRotation(), FurnitureMarker.GetLocation() + FurnitureMarker.GetRotation().GetForwardVector() * 70.0);
-		SetFeetTransform(Out);
-		ForwardGraphEvents({ FName(TEXT("exitStart")), FName(TEXT("exitStop")) });
-		// The camera override ends after the exit (as its blend out would), so scripts the exit moved on can listen.
-		FTimerHandle Handle;
-		GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [this]() { ForwardGraphEvents({ FName(TEXT("CameraOverrideStop")) }); }), 1.f, false);
-		EndFurniture();
+		// Getting up from furniture sat in without a third-person graph: its first-person exit plays out first (scripts
+		// wait on what it raises), else straight out.
+		if (bFirstPersonFurniture && FirstPerson)
+		{
+			if (FirstPersonExitTime < 0.f)
+			{
+				if (!PerformActionOn(*FirstPerson, TEXT("ActionInteractionExit"))) { FirstPerson->SendEvent(TEXT("standStart")); MirrorToFurniture(TEXT("standStart")); }
+				FirstPersonExitTime = 0.f;
+			}
+			return;
+		}
+		FinishStaticFurniture();
 		return;
 	}
 	if (FurnitureBase.ToKey().IsNull())
 	{
 		// Getting up: the furniture graph's exit (from sitting; an unfinished sit finishes first).
-		if (FurnitureState == EFurnitureState::Entering) B.SendEvent(TEXT("sitStop"));
+		if (FurnitureState == EFurnitureState::Entering) { B.SendEvent(TEXT("sitStop")); MirrorToFurniture(TEXT("sitStop")); }
 		if (FurnitureState == EFurnitureState::Entering || FurnitureState == EFurnitureState::Seated)
 		{
 			B.Update(0.f); // let an unfinished sit settle before the exit is picked
-			if (!PerformAction(TEXT("ActionInteractionExit"))) B.SendEvent(TEXT("standStart"));
+			if (!PerformAction(TEXT("ActionInteractionExit"))) { B.SendEvent(TEXT("standStart")); MirrorToFurniture(TEXT("standStart")); }
 			FurnitureState = EFurnitureState::Exiting;
 			FurnitureTime = 0.f;
 			bFurnitureAnchored = false;
@@ -817,7 +889,23 @@ void ACECharacter::StartFurniture()
 	{
 		// No graph to play it with: sit at the marker as is, so scripts that seat the player (MQ101's cryopod) still
 		// hold, and getting up still works.
-		UE_LOG(LogCEWorld, Log, TEXT("Furniture %s: %s; seated without animation"), *Furniture.EditorId, *Error);
+		// Furniture only the first person animates (the cryopod, the Pip-Boy plug-in console): play it on the
+		// first-person graph, whose events scripts wait on.
+		FCEActorBehavior FirstSetup;
+		FString FirstError;
+		bFirstPersonFurniture = !IsNpc() && EnsureFirstPersonGraph()
+			&& CEWorld::ResolveBehavior(*Data, Appearance, Actor, Keywords, FRaceSubgraph::ERole::Furniture, true, FirstSetup, FirstError);
+		FirstPersonExitTime = -1.f;
+		if (bFirstPersonFurniture)
+		{
+			*FirstPersonFolders = FirstSetup.AnimationFolders;
+			FirstPerson->SetSwapGraph(FirstSetup.Subgraph);
+			FirstPersonFurnitureGraph = FirstSetup.Subgraph;
+			FurnitureKeywords = Keywords;
+			if (!PerformActionOn(*FirstPerson, TEXT("ActionInteractionEnter"))) { FirstPerson->SendEvent(TEXT("sitStartFromStand")); MirrorToFurniture(TEXT("sitStartFromStand")); }
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Furniture %s: %s; seated without animation%s"), *Furniture.EditorId, *Error,
+			bFirstPersonFurniture ? *FString::Printf(TEXT(", first-person subgraph %s"), *FirstSetup.Subgraph) : TEXT(""));
 		if (bIdleActive) EndIdle(true);
 		GetCharacterMovement()->StopMovementImmediately();
 		GetCharacterMovement()->DisableMovement();
@@ -836,7 +924,7 @@ void ACECharacter::StartFurniture()
 	FurnitureKeywords = Keywords;
 	FurnitureEntryType = 0x10; // from standing (walk-in entries from the side or back: later)
 	ConditionRandom.Initialize(int32(FurnitureSerial));
-	if (!PerformAction(TEXT("ActionInteractionEnter"))) B.SendEvent(TEXT("sitStartFromStand"));
+	if (!PerformAction(TEXT("ActionInteractionEnter"))) { B.SendEvent(TEXT("sitStartFromStand")); MirrorToFurniture(TEXT("sitStartFromStand")); }
 	// The animation places the body from here on: no walking, no capsule in the furniture's way, the view free.
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	Move->StopMovementImmediately();
@@ -907,9 +995,34 @@ void ACECharacter::UpdateFurniture(const FCEBehaviorPose& Pose, float DeltaSecon
 	{
 		SetFeetTransform(FurnitureMarker);
 		Behavior->SendEvent(TEXT("sitStop"));
+		MirrorToFurniture(TEXT("sitStop"));
 		FurnitureState = EFurnitureState::Seated;
 	}
 	else EndFurniture();
+}
+
+void ACECharacter::FinishStaticFurniture()
+{
+	const FTransform Out(FurnitureMarker.GetRotation(), FurnitureMarker.GetLocation() + FurnitureMarker.GetRotation().GetForwardVector() * 70.0);
+	SetFeetTransform(Out);
+	if (!bFirstPersonFurniture)
+	{
+		// No graph played it at all: give scripts the notifications a played exit raises (the cryopod's exitStop moves
+		// MQ102 to stage 2; its first-person camera's CameraOverrideStop, after the exit as the camera's blend out
+		// would end, on to stage 1).
+		ForwardGraphEvents({ FName(TEXT("exitStart")), FName(TEXT("exitStop")) });
+		FTimerHandle Handle;
+		GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [this]() { ForwardGraphEvents({ FName(TEXT("CameraOverrideStop")) }); }), 1.f, false);
+	}
+	else if (FirstPerson)
+	{
+		FirstPerson->SetSwapGraph(FirstPersonSubgraph);
+		*FirstPersonFolders = FirstPersonDefaultFolders;
+	}
+	bFurnitureStatic = false;
+	bFirstPersonFurniture = false;
+	FirstPersonExitTime = -1.f;
+	EndFurniture();
 }
 
 void ACECharacter::EndFurniture()
@@ -980,18 +1093,33 @@ bool ACECharacter::PerformAction(const FString& Action)
 	return true;
 }
 
-bool ACECharacter::PickIdle(const FFormKey& Root, FCEIdleTree::FPick& Out, bool bFilterGraphs)
+bool ACECharacter::PerformActionOn(FCEBehaviorRuntime& Graph, const FString& Action)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	const FFormKey Key = Data ? Data->GetDatabase().FindByEditorId(CEData::MakeTag("AACT"), Action) : FFormKey();
+	FCEIdleTree::FPick Pick;
+	if (Key.IsNull() || !PickIdle(Key, Pick, true, &Graph)) return false;
+	UE_LOG(LogCEWorld, Log, TEXT("Action %s (first person): %s (event %s)"), *Action, *Pick.Info->EditorId, *Pick.Event);
+	Graph.SendEvent(*Pick.Event);
+	MirrorToFurniture(Pick.Event);
+	return true;
+}
+
+bool ACECharacter::PickIdle(const FFormKey& Root, FCEIdleTree::FPick& Out, bool bFilterGraphs, const FCEBehaviorRuntime* Graph)
 {
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
 	if (!Data || !Behavior) return false;
+	if (!Graph) Graph = Behavior.Get();
 	const FFormDatabase& Db = Data->GetDatabase();
 	return Data->GetIdleTree().Pick(Root, [&](const FIdleInfo& Idle)
 	{
 		// Idles are for one behaviour graph: only those for a graph this character runs.
 		const bool bLog = CVarLogIdlePicks.GetValueOnGameThread();
-		if (bFilterGraphs && !Idle.BehaviorGraph.IsEmpty() && !Behavior->IsGraphActive(Idle.BehaviorGraph))
+		if (bFilterGraphs && !Idle.BehaviorGraph.IsEmpty() && !Graph->IsGraphActive(Idle.BehaviorGraph))
 		{
 			if (bLog) UE_LOG(LogCEWorld, Log, TEXT("  idle %s: for graph %s"), *Idle.EditorId, *FPaths::GetCleanFilename(Idle.BehaviorGraph));
 			return false;
@@ -1019,6 +1147,7 @@ void ACECharacter::ApplyIdle(const FCEIdleTree::FPick& Pick)
 {
 	if (Pick.Info && !Pick.Info->AnimationFile.IsEmpty()) Behavior->SetDynamicAnimation(LoadIdleAnimation(Pick.Info->AnimationFile));
 	Behavior->SendEvent(*Pick.Event);
+	MirrorToFurniture(Pick.Event);
 }
 
 TSharedPtr<const FCEAnimClip> ACECharacter::LoadIdleAnimation(const FString& AnimationFile)
@@ -1211,7 +1340,11 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	}
 	// Scripts' graph events, once a furniture use begun alongside them has its graph (MQ101 seats the player in the
 	// cryopod and plays its sit-instantly event in the same breath).
-	for (const FName& Event : PendingGraphEvents) B.SendEvent(Event);
+	for (const FName& Event : PendingGraphEvents)
+	{
+		B.SendEvent(Event);
+		if (FirstPerson) FirstPerson->SendEvent(Event);
+	}
 	PendingGraphEvents.Reset();
 	// Idles: start the replicated one; end one-shot ones after a play of their clip, and any when the player moves.
 	if (bIdleDirty)
@@ -1243,6 +1376,26 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 
 	const TArray<FName> Raised = B.TakeEmitted();
 	ForwardGraphEvents(Raised);
+	if (FirstPerson)
+	{
+		FirstPerson->Update(DeltaSeconds);
+		const TArray<FName> FirstRaised = FirstPerson->TakeEmitted();
+		if (FirstRaised.Num() && CVarBehaviorLog.GetValueOnGameThread())
+		{
+			FString List;
+			for (const FName& E : FirstRaised) List += TEXT(" ") + E.ToString();
+			UE_LOG(LogCEWorld, Log, TEXT("Behaviour (first person): %s | raised:%s"), *FirstPerson->DescribeActive(), *List);
+		}
+		ForwardGraphEvents(FirstRaised);
+		if (bFirstPersonFurniture && FirstPersonExitTime >= 0.f)
+		{
+			// The exit plays out on the first-person graph (the cryopod's is a 23 s wake-up); the body steps out once the
+			// graph has left the furniture subgraph (a minute at most, should it never).
+			FirstPersonExitTime += DeltaSeconds;
+			const bool bLeft = FirstPersonExitTime > 0.5f && !FirstPerson->IsGraphActive(FirstPersonFurnitureGraph);
+			if (bLeft || FirstPersonExitTime > 60.f) FinishStaticFurniture();
+		}
+	}
 	BehaviorLogTime += DeltaSeconds;
 	const int32 AnimLog = CVarBehaviorLog.GetValueOnGameThread();
 	if (AnimLog && (IsLocallyControlled() || AnimLog > 2) && (BehaviorLogTime > 0.5f || Raised.Num() || AnimLog > 1))

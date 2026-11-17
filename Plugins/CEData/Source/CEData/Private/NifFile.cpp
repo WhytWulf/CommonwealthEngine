@@ -231,6 +231,14 @@ namespace
 					const FString Value = GetString(E.Get<int32>());
 					if (E.Ok() && Name == TEXT("BODYTRI") && !Value.IsEmpty()) Out.BodyTri = Value;
 				}
+				if (Block.Type == TEXT("BSBehaviorGraphExtraData"))
+				{
+					// Name, the graph file, whether it controls the base skeleton.
+					FNifReader E(Bytes, Block.Offset, Block.Offset + Block.Size);
+					E.Get<int32>();
+					const FString Value = GetString(E.Get<int32>());
+					if (E.Ok() && !Value.IsEmpty()) Out.BehaviorGraph = Value;
+				}
 				if (Block.Type == TEXT("BSConnectPoint::Parents"))
 				{
 					// Name, count, then per point: the node it's on and its name (sized strings), rotation (w x y z),
