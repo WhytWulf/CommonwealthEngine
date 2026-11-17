@@ -33,6 +33,7 @@ private:
 	void UpdateMeters();
 	void UpdateCompass(float Bearing);
 	void UpdateCrosshair(bool bActivate);
+	void LayoutRolloverHint();
 	/** The rollover: what's in reach in front of the player, with the button and what it does. Returns whether shown. */
 	bool UpdateRollover();
 	void UpdateAmmo();

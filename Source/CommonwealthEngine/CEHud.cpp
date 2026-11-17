@@ -86,7 +86,12 @@ bool FCEHud::Init()
 		if (RolloverHint)
 		{
 			if (FSwfNode* Second = RolloverHint->GetChild(TEXT("SecondaryIconHolderInstance"))) Second->SetVisible(false);
-			if (FSwfNode* Icon = RolloverHint->Find(TEXT("IconHolderInstance.IconAnimInstance.Icon_tf"))) Icon->SetText(TEXT("E"));
+			// On a keyboard the game shows the key's name in the text font: "E)".
+			if (FSwfNode* Icon = RolloverHint->Find(TEXT("IconHolderInstance.IconAnimInstance.Icon_tf")))
+			{
+				Icon->SetAutoSize(true);
+				Icon->SetText(TEXT("<font face=\"$MAIN_Font_Bold\">E)</font>"), true);
+			}
 		}
 	}
 	// The notifications' holders (the movie hides them until there's something to show).
@@ -218,9 +223,26 @@ bool FCEHud::UpdateRollover()
 		if (RolloverHint)
 		{
 			if (FSwfNode* Label = RolloverHint->GetChild(TEXT("textField_tf"))) { Label->SetAutoSize(true); Label->SetText(Verb); }
+			LayoutRolloverHint();
 		}
 	}
 	return true;
+}
+
+void FCEHud::LayoutRolloverHint()
+{
+	// The game's script lays the bar out: the key, its action beside it, brackets round both, centred under the name.
+	// Without it every piece sits at the bar's origin (and the empty brackets look like a second crosshair).
+	FSwfNode* Bar = RolloverHint ? RolloverHint->GetParent() : nullptr;
+	FSwfNode* Icon = RolloverHint ? RolloverHint->Find(TEXT("IconHolderInstance.IconAnimInstance.Icon_tf")) : nullptr;
+	FSwfNode* Label = RolloverHint ? RolloverHint->GetChild(TEXT("textField_tf")) : nullptr;
+	if (!Bar || !Icon || !Label || !View) return;
+	const float IconWidth = View->MeasureText(*Icon) + 10.f;
+	Label->SetPosition(FVector2f(IconWidth, Label->GetTimelineMatrix().TY));
+	const float Total = IconWidth + View->MeasureText(*Label) + 6.f;
+	RolloverHint->SetPosition(FVector2f(-Total * 0.5f, 0.f));
+	if (FSwfNode* L = Bar->GetChild(TEXT("ButtonBracket_Left_mc"))) L->SetPosition(FVector2f(-Total * 0.5f - 14.f, L->GetTimelineMatrix().TY));
+	if (FSwfNode* R = Bar->GetChild(TEXT("ButtonBracket_Right_mc"))) R->SetPosition(FVector2f(Total * 0.5f + 6.f, R->GetTimelineMatrix().TY));
 }
 
 void FCEHud::UpdateAmmo()
