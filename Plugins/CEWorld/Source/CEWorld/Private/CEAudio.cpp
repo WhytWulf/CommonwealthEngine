@@ -233,6 +233,7 @@ int32 UCEAudioSubsystem::Play(const FFormKey& Descriptor, const FVector& Locatio
 	const FResolved* R = Resolve(Descriptor);
 	if (!R) return 0;
 	const FSoundDescriptor& S = R->Descriptor;
+	if (!ConditionsMet(S)) return 0;
 	if (S.Type == FSoundDescriptor::EType::Compound)
 	{
 		int32 First = 0;
@@ -451,6 +452,54 @@ double UCEAudioSubsystem::GetDuration(int32 Handle) const
 {
 	const FPlaying* P = Playing.Find(Handle);
 	return P ? P->Duration : 0.0;
+}
+
+bool UCEAudioSubsystem::ConditionsMet(const FFormKey& Descriptor)
+{
+	const FResolved* R = Resolve(Descriptor);
+	return R && ConditionsMet(R->Descriptor);
+}
+
+bool UCEAudioSubsystem::ConditionsMet(const FSoundDescriptor& S) const
+{
+	// Runs of ORed conditions, ANDed together.
+	bool bAll = true, bRun = false;
+	for (int32 i = 0; i < S.Conditions.Num(); ++i)
+	{
+		const FSoundDescriptor::FCondition& C = S.Conditions[i];
+		float Value = 0.f;
+		bool bKnown = !C.bGlobal;
+		switch (C.Function)
+		{
+		case 62: Value = (WeatherFlags & 0x04) ? 1.f : 0.f; break; // IsRaining
+		case 75: Value = (WeatherFlags & 0x08) ? 1.f : 0.f; break; // IsSnowing
+		case 266: Value = (WeatherFlags & 0x01) ? 1.f : 0.f; break; // IsPleasant
+		case 267: Value = (WeatherFlags & 0x02) ? 1.f : 0.f; break; // IsCloudy
+		case 300: Value = bInterior ? 1.f : 0.f; break; // IsInInterior
+		default: bKnown = false; break;
+		}
+		bool bMet = true;
+		if (bKnown)
+		{
+			switch (C.Compare)
+			{
+			case 0: bMet = Value == C.Value; break;
+			case 1: bMet = Value != C.Value; break;
+			case 2: bMet = Value > C.Value; break;
+			case 3: bMet = Value >= C.Value; break;
+			case 4: bMet = Value < C.Value; break;
+			case 5: bMet = Value <= C.Value; break;
+			default: break;
+			}
+		}
+		bRun = bRun || bMet;
+		if (!C.bOr || i == S.Conditions.Num() - 1)
+		{
+			bAll = bAll && bRun;
+			bRun = false;
+		}
+	}
+	return bAll;
 }
 
 void UCEAudioSubsystem::SetGroupVolume(FName Group, float Volume)

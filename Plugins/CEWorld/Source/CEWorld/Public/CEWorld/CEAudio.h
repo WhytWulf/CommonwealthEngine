@@ -86,6 +86,12 @@ public:
 	/** The ambient loop (acoustic space's SNAM). */
 	void SetAmbience(const FFormKey& Descriptor);
 
+	/** What descriptors' conditions see: the weather's kind (FWeather flags) and whether the player is indoors. */
+	void SetWeatherFlags(uint8 Flags) { WeatherFlags = Flags; }
+	void SetInterior(bool bIndoors) { bInterior = bIndoors; }
+	/** Whether a descriptor's conditions allow it now (functions we can't evaluate count as met). */
+	bool ConditionsMet(const FFormKey& Descriptor);
+
 	/** Volumes the player sets (0-1), by group. */
 	void SetGroupVolume(FName Group, float Volume);
 	float GetGroupVolume(FName Group) const;
@@ -172,6 +178,9 @@ private:
 	FFormKey MusicTrack;
 	int32 MusicTrackIndex = -1;
 	double NextMusicAt = 0.0;
+	uint8 WeatherFlags = 0;
+	bool bInterior = true;
+	bool ConditionsMet(const FSoundDescriptor& S) const;
 	FFormKey AmbienceDescriptor;
 	int32 AmbienceHandle = 0;
 };

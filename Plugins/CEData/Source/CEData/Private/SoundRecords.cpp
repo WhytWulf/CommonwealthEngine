@@ -89,6 +89,16 @@ bool CEData::DecodeSoundDescriptor(const FRecordData& R, FSoundDescriptor& Out)
 		else if (IsCondition(F.Tag))
 		{
 			Out.bHasConditions = true;
+			if (Bytes.Num() >= 10)
+			{
+				FSoundDescriptor::FCondition& C = Out.Conditions.AddDefaulted_GetRef();
+				const uint8 Kind = At<uint8>(Bytes, 0);
+				C.Compare = Kind >> 5;
+				C.bOr = (Kind & 0x01) != 0;
+				C.bGlobal = (Kind & 0x04) != 0;
+				C.Value = At<float>(Bytes, 4);
+				C.Function = At<uint16>(Bytes, 8);
+			}
 		}
 	}
 	return true;

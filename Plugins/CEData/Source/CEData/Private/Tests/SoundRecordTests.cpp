@@ -57,6 +57,25 @@ bool FCESoundRecordTest::RunTest(const FString&)
 		TestEqual(TEXT("path"), CEData::SoundFilePath(S.Files[0]), FString(TEXT("sound/fx/door/open01.wav")));
 	}
 	{
+		// A condition: IsRaining == 1, ORed with the next.
+		FSoundBuilder B("SNDR");
+		uint8 Ctda[32] = {};
+		Ctda[0] = 0x01;
+		const float One = 1.f;
+		FMemory::Memcpy(Ctda + 4, &One, 4);
+		Ctda[8] = 62;
+		B.Value("CNAM", uint32(0x1EEF540A)).Text("ANAM", "a.wav").Field("CTDA", Ctda);
+		FSoundDescriptor S;
+		CEData::DecodeSoundDescriptor(B.Done(), S);
+		TestEqual(TEXT("one condition"), S.Conditions.Num(), 1);
+		if (S.Conditions.Num() == 1)
+		{
+			TestEqual(TEXT("IsRaining"), int32(S.Conditions[0].Function), 62);
+			TestTrue(TEXT("ORed"), S.Conditions[0].bOr);
+			TestEqual(TEXT("value"), S.Conditions[0].Value, 1.f);
+		}
+	}
+	{
 		// Compound: children, no files.
 		FSoundBuilder B("SNDR");
 		B.Value("CNAM", uint32(0x54651A43)).Value("DNAM", uint32(0x10)).Value("DNAM", uint32(0x11));

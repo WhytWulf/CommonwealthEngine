@@ -223,6 +223,7 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 	{
 		Audio->SetPlaceMusic(WorldMusic);
 		Audio->SetAmbience(FFormKey());
+		Audio->SetInterior(false);
 	}
 	// CNAM: the climate (sun times, weathers).
 	{
@@ -1054,12 +1055,17 @@ void ACEExteriorActor::TickWeatherSounds()
 		FString Error;
 		const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
 		const FWeather* W = GetWeather(SkyWeather);
+		Audio->SetWeatherFlags(W ? W->Flags : 0);
 		for (int32 i = 0; Data && W && i < W->Sounds.Num(); ++i)
 		{
 			// A sound marker (SOUN) stands for its descriptor.
 			FFormKey Sound = W->Sounds[i].Sound;
 			FRecordData R;
 			if (Data->GetDatabase().Read(Sound, R, Error) && R.Type == CEData::MakeTag("SOUN")) Sound = R.GetFormKey(CEData::MakeTag("SDSC"));
+			// Weathers also list what they sound like from indoors (rain on a roof: conditions we don't evaluate);
+			// out here, only the outdoor ones.
+			FRecordData Descriptor;
+			if (Data->GetDatabase().Read(Sound, Descriptor, Error) && Descriptor.GetString(CEData::MakeTag("EDID")).Contains(TEXT("Interior"))) continue;
 			if (W->Sounds[i].Type == 3)
 			{
 				ThunderSound = Sound;

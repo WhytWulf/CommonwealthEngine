@@ -2032,6 +2032,7 @@ void ACECellActor::StartCellAudio(const FCellRenderList& List)
 	if (!Audio || !Data) return;
 	if (List.Cell.bInterior)
 	{
+		Audio->SetInterior(true);
 		Audio->SetPlaceMusic(List.Cell.MusicType);
 		FFormKey Ambience;
 		FRecordData Space;
@@ -2076,14 +2077,22 @@ void ACECellActor::TickCellAudio()
 		{
 			if (Now >= P.NextAt)
 			{
-				if (bInRange) P.Handle = Audio->Play(P.Descriptor, P.Location);
+				if (bInRange && Audio->ConditionsMet(P.Descriptor)) P.Handle = Audio->Play(P.Descriptor, P.Location);
 				P.NextAt = Now + FMath::FRandRange(P.RepeatMin, P.RepeatMax);
 			}
 			continue;
 		}
 		const bool bPlaying = P.Handle && Audio->IsPlaying(P.Handle);
 		if (!bInRange) P.bPlayedOnce = false;
-		if (!bPlaying && bInRange && !P.bPlayedOnce)
+		// Conditional ones (rain on a roof) wait for theirs, and stop when it ends.
+		const bool bAllowed = Audio->ConditionsMet(P.Descriptor);
+		if (bPlaying && !bAllowed)
+		{
+			Audio->Stop(P.Handle, 2.f);
+			P.Handle = 0;
+			continue;
+		}
+		if (!bPlaying && bInRange && !P.bPlayedOnce && bAllowed)
 		{
 			P.Handle = Audio->Play(P.Descriptor, P.Location);
 			P.bPlayedOnce = !P.bLoops || !P.Handle;

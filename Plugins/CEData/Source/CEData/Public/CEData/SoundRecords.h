@@ -34,6 +34,19 @@ struct CEDATA_API FSoundDescriptor
 	/** Fixed loss. */
 	float StaticAttenuationDb = 0.f;
 	bool bHasConditions = false;
+	/** CTDA: when it may play (IsRaining, IsInInterior...). */
+	struct FCondition
+	{
+		uint16 Function = 0;
+		/** 0 ==, 1 !=, 2 >, 3 >=, 4 <, 5 <=. */
+		uint8 Compare = 0;
+		/** ORed with the next one (else ANDed). */
+		bool bOr = false;
+		/** The value is a global's (not known here: the condition counts as met). */
+		bool bGlobal = false;
+		float Value = 0.f;
+	};
+	TArray<FCondition> Conditions;
 };
 
 struct CEDATA_API FSoundOutputModel
