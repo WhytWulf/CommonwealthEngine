@@ -1123,7 +1123,20 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			: Surface.bWind ? (Surface.bTwoSided ? EVariant::OpaqueTwoSidedWind : EVariant::OpaqueWind)
 			: (Surface.bTwoSided ? EVariant::OpaqueTwoSided : EVariant::Opaque);
 		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GetBaseMaterial(Variant), this);
+		bool bIncomplete = false;
 		if (UTexture2D* T = FindTexture(Surface.Diffuse)) Mid->SetTextureParameterValue(TEXT("Diffuse"), T);
+		else if (!Surface.Diffuse.IsEmpty() && !FailedTextures.Contains(Surface.Diffuse))
+		{
+			// Asked for, not failed, yet not here (let go before the mesh using it was built): drawn white this time;
+			// not kept, so the next use loads it again.
+			bIncomplete = true;
+			static TSet<FString> Warned;
+			if (!Warned.Contains(Surface.Diffuse) && Warned.Num() < 50)
+			{
+				Warned.Add(Surface.Diffuse);
+				UE_LOG(LogCEWorld, Warning, TEXT("Material %s: texture %s isn't loaded (drawn white)"), *Key, *Surface.Diffuse);
+			}
+		}
 		if (UTexture2D* T = CVarNoNormalMaps.GetValueOnGameThread() ? nullptr : FindTexture(Surface.Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), T);
 		if (UTexture2D* T = FindTexture(Surface.SmoothSpec)) Mid->SetTextureParameterValue(TEXT("SmoothSpec"), T);
 		if (UTexture2D* T = FindTexture(Surface.Glow)) Mid->SetTextureParameterValue(TEXT("Glow"), T);
@@ -1162,7 +1175,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			Mid->SetVectorParameterValue(TEXT("EffectDebug"), FLinearColor((Debug & 1) ? 1.f : 0.f, (Debug & 2) ? 1.f : 0.f, 0.f,
 				(Debug & 8) ? 2.f : (Debug & 4) ? 1.f : 0.f));
 		}
-		Materials.Add(Key, Mid);
+		if (!bIncomplete) Materials.Add(Key, Mid);
 		Touch(Mid);
 		if (Surface.bFaceGen || Surface.bSkinTint || Surface.bHairTint)
 		{
@@ -2155,9 +2168,13 @@ void UCEAssetCache::Trim(UWorld* World, bool bForce)
 		return !Used || Now - *Used > Grace;
 	};
 	int32 DroppedMeshes = 0, DroppedMaterials = 0, DroppedTextures = 0;
+	// What goes is forgotten as known too, so the next cell that wants it reads it again (kept known, a dropped texture
+	// was skipped by every later load and drawn white: the wasteland's ground and rocks after the vault).
+	TArray<FString> Forget;
 	for (auto It = Meshes.CreateIterator(); It; ++It)
 	{
 		if (!Stale(It->Value)) continue;
+		Forget.Add(It->Key);
 		It.RemoveCurrent();
 		++DroppedMeshes;
 	}
@@ -2190,8 +2207,14 @@ void UCEAssetCache::Trim(UWorld* World, bool bForce)
 			continue;
 		}
 		if (Texture) DroppedBytes += Texture->CalcTextureMemorySizeEnum(TMC_ResidentMips);
+		Forget.Add(It->Key);
 		It.RemoveCurrent();
 		++DroppedTextures;
+	}
+	if (Forget.Num())
+	{
+		FWriteScopeLock Lock(KnownLock);
+		for (const FString& Path : Forget) Known.Remove(Path);
 	}
 	for (auto It = LastUse.CreateIterator(); It; ++It)
 	{

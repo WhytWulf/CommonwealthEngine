@@ -69,6 +69,9 @@ ACEGameMode::ACEGameMode()
 
 ACEGameMode::~ACEGameMode() = default;
 
+static TAutoConsoleVariable<bool> CVarTrimWhileStreaming(TEXT("ce.Cache.TrimWhileStreaming"), false,
+	TEXT("Debug: let the game loop trim the asset cache while exterior cells are still streaming in (the old behaviour; white surfaces)."));
+
 void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
 {
 	Super::InitGame(MapName, Options, ErrorMessage);
@@ -1244,7 +1247,7 @@ void ACEGameMode::Tick(float DeltaSeconds)
 	// Let go of what's no longer drawn (it throttles itself), when not mid-journey.
 	// Not while cells are still streaming in either: a texture the old place used and a cell being built wants again
 	// would go before that cell's meshes hold it (the wasteland drew white rocks and ground on leaving the vault).
-	if (!PendingTravel && !PendingArrival && (CellActor || Exterior) && !(Exterior && Exterior->IsStreaming()))
+	if (!PendingTravel && !PendingArrival && (CellActor || Exterior) && !(Exterior && Exterior->IsStreaming() && !CVarTrimWhileStreaming.GetValueOnGameThread()))
 	{
 		if (UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache()) Cache->Trim(GetWorld());
 	}
