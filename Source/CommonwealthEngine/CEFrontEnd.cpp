@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "CEFrontEnd.h"
+#include "CEUI/CEMovie.h"
+#include "HAL/FileManager.h"
+#include "Misc/Paths.h"
+#include "CEData/DataVfs.h"
+#include "Widgets/Layout/SBox.h"
 #include "CEWorld/CEAudio.h"
 #include "Engine/Engine.h"
 #include "Widgets/SWindow.h"
@@ -137,8 +142,119 @@ namespace
 	}
 }
 
+namespace FrontEndMovie
+{
+	/** Full screen movie that any key (or click) skips. */
+	class SMovieSkip : public SCompoundWidget
+	{
+	public:
+		SLATE_BEGIN_ARGS(SMovieSkip) {}
+			SLATE_DEFAULT_SLOT(FArguments, Content)
+			SLATE_EVENT(FSimpleDelegate, OnSkip)
+		SLATE_END_ARGS()
+		void Construct(const FArguments& Args)
+		{
+			OnSkip = Args._OnSkip;
+			ChildSlot[Args._Content.Widget];
+		}
+		virtual bool SupportsKeyboardFocus() const override { return true; }
+		virtual FReply OnKeyDown(const FGeometry&, const FKeyEvent& Event) override
+		{
+			const FKey Key = Event.GetKey();
+			if (Key == EKeys::Escape || Key == EKeys::SpaceBar || Key == EKeys::Enter || Key == EKeys::E || Key == EKeys::Gamepad_FaceButton_Bottom)
+			{
+				OnSkip.ExecuteIfBound();
+			}
+			return FReply::Handled();
+		}
+		virtual FReply OnMouseButtonDown(const FGeometry&, const FPointerEvent&) override
+		{
+			OnSkip.ExecuteIfBound();
+			return FReply::Handled();
+		}
+	private:
+		FSimpleDelegate OnSkip;
+	};
+}
+
+FString FCEFrontEnd::VideoPath(const FString& Name) const
+{
+	const TSharedPtr<const FCEGameData> Data = GetData();
+	if (!Data) return FString();
+	// Bink 2 only ("KB2"): a mod's Bink 1 video ("BIK") can't play here, so the game's own one does.
+	auto IsBink2 = [](const FString& Path)
+	{
+		TUniquePtr<FArchive> File(IFileManager::Get().CreateFileReader(*Path));
+		uint8 Magic[3] = {};
+		if (!File || File->TotalSize() < 3) return false;
+		File->Serialize(Magic, 3);
+		return Magic[0] == 'K' && Magic[1] == 'B' && Magic[2] == '2';
+	};
+	FDataVfs::FLocation Where;
+	if (Data->GetVfs().Locate(FString(TEXT("video/")) + Name.ToLower(), Where) && Where.bLoose && IsBink2(Where.Source)) return Where.Source;
+	const FString Stock = FPaths::Combine(Data->GetGameDataDir(), TEXT("Video"), Name);
+	if (!Data->GetGameDataDir().IsEmpty() && IsBink2(Stock))
+	{
+		if (Where.bLoose) UE_LOG(LogCommonwealth, Log, TEXT("Movie %s: %s isn't Bink 2; playing the game's own"), *Name, *Where.Source);
+		return Stock;
+	}
+	return FString();
+}
+
+bool FCEFrontEnd::PlayMovie(const FString& Name, TFunction<void()> OnDone)
+{
+	SkipMovie();
+	StopMenuMovie();
+	const FString Path = VideoPath(Name);
+	TWeakObjectPtr<ACEPlayerController> Who = Owner;
+	UCEMovie* Playing = Path.IsEmpty() ? nullptr : UCEMovie::Play(Path, false, [this, Who]
+	{
+		if (!Who.IsValid()) return;
+		FullMovie.Reset();
+		TFunction<void()> Done = MoveTemp(MovieDone);
+		MovieDone = nullptr;
+		if (Screen == EScreen::Movie) Show(EScreen::None);
+		if (Done) Done();
+	});
+	if (!Playing)
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("Movie %s: not available"), *Name);
+		if (OnDone) OnDone();
+		return false;
+	}
+	FullMovie = Playing;
+	MovieDone = MoveTemp(OnDone);
+	Show(EScreen::Movie);
+	return true;
+}
+
+void FCEFrontEnd::SkipMovie()
+{
+	if (UCEMovie* Playing = FullMovie.Get()) Playing->Stop();
+	FullMovie.Reset();
+}
+
+void FCEFrontEnd::StopMenuMovie()
+{
+	if (UCEMovie* Playing = MenuMovie.Get()) Playing->Stop();
+	MenuMovie.Reset();
+	bMenuMovieTried = false;
+}
+
+TSharedRef<SWidget> FCEFrontEnd::BuildMovie()
+{
+	UCEMovie* Playing = FullMovie.Get();
+	return SNew(FrontEndMovie::SMovieSkip)
+		.OnSkip_Lambda([this] { SkipMovie(); })
+		[
+			Playing ? Playing->MakeWidget() : SNullWidget::NullWidget
+		];
+}
+
 FCEFrontEnd::~FCEFrontEnd()
 {
+	SkipMovie();
+	StopMenuMovie();
 	if (Widget && Viewport.IsValid()) Viewport->RemoveViewportWidgetContent(Widget.ToSharedRef());
 	if (BoxWidget && Viewport.IsValid()) Viewport->RemoveViewportWidgetContent(BoxWidget.ToSharedRef());
 	Widget.Reset();
@@ -218,6 +334,7 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 		}
 		if (Audio && NewScreen == EScreen::Pause) Audio->PlayEditorId(TEXT("UIMenuPauseEnter"));
 	}
+	if (NewScreen != EScreen::MainMenu && NewScreen != EScreen::Settings && NewScreen != EScreen::Multiplayer && NewScreen != EScreen::Load) StopMenuMovie();
 	if (NewScreen == EScreen::None || !View)
 	{
 		Screen = EScreen::None;
@@ -235,17 +352,29 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	case EScreen::Terminal: Widget = BuildTerminal(); break;
 	case EScreen::ModSettings: Widget = BuildModSettings(); break;
 	case EScreen::Load: Widget = BuildLoad(); break;
+	case EScreen::Movie: Widget = BuildMovie(); break;
 	default: break;
 	}
 	Viewport = View;
 	View->AddViewportWidgetContent(Widget.ToSharedRef(), 20);
 	SetInputForMenu(true);
-	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load") };
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie") };
 	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), Names[uint8(NewScreen)]);
 }
 
 void FCEFrontEnd::Tick(float DeltaSeconds)
 {
+	// The main menu's moving backdrop, once the data (and so the video's file) is known.
+	if (Screen == EScreen::MainMenu && !bMenuMovieTried && GetData())
+	{
+		bMenuMovieTried = true;
+		const FString Path = VideoPath(TEXT("MainMenuLoop.bk2"));
+		if (UCEMovie* Loop = Path.IsEmpty() ? nullptr : UCEMovie::Play(Path, true))
+		{
+			MenuMovie = Loop;
+			if (MenuBackdrop) MenuBackdrop->SetContent(Loop->MakeWidget());
+		}
+	}
 	if (Screen == EScreen::PipBoy)
 	{
 		// The inventory replicates whenever the server changes it: show what's there now.
@@ -283,6 +412,13 @@ TSharedRef<SWidget> FCEFrontEnd::BuildMainMenu()
 		.HAlign(HAlign_Fill).VAlign(VAlign_Fill)
 		[
 			SNew(SOverlay)
+			+ SOverlay::Slot()
+			[
+				SAssignNew(MenuBackdrop, SBox)
+				[
+					MenuMovie.IsValid() ? MenuMovie->MakeWidget() : SNullWidget::NullWidget
+				]
+			]
 			+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Center).Padding(120.f, 0.f)
 			[
 				SNew(SVerticalBox)

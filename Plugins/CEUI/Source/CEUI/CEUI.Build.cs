@@ -7,6 +7,6 @@ public class CEUI : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "Slate", "SlateCore" });
-		PrivateDependencyModuleNames.AddRange(new string[] { "ImageWrapper" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "ImageWrapper", "BinkMediaPlayer" });
 	}
 }

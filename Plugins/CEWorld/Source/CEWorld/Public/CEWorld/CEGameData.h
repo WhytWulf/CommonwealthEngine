@@ -34,6 +34,8 @@ public:
 	const FLoadOrder& GetLoadOrder() const { return LoadOrder; }
 	const FFormDatabase& GetDatabase() const { return Database; }
 	const FDataVfs& GetVfs() const { return Vfs; }
+	/** The game's own Data folder (under the mods), for files read by path that a mod's version can't stand in for. */
+	const FString& GetGameDataDir() const { return GameDataDir; }
 	/** The idle trees (every IDLE read and ordered), built on first use. */
 	const class FCEIdleTree& GetIdleTree() const;
 
@@ -98,4 +100,5 @@ private:
 	FLoadOrder LoadOrder;
 	FFormDatabase Database;
 	FDataVfs Vfs;
+	FString GameDataDir;
 };

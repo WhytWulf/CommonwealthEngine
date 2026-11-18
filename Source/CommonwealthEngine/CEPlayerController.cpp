@@ -249,12 +249,22 @@ void ACEPlayerController::BeginPlay()
 	SimClient->Start();
 }
 
+static TAutoConsoleVariable<int32> CVarIntro(TEXT("ce.Intro"), 1, TEXT("New Game plays the opening video (Data/Video/Intro.bk2) first."));
+
 void ACEPlayerController::NewGame()
 {
-	if (FrontEnd) FrontEnd->Hide();
-	bCharGenWhenReady = true;
-	CharGenRequested = FPlatformTime::Seconds();
-	ServerNewGame();
+	TWeakObjectPtr<ACEPlayerController> Self(this);
+	auto Start = [Self]
+	{
+		ACEPlayerController* PC = Self.Get();
+		if (!PC) return;
+		if (PC->FrontEnd) PC->FrontEnd->Hide();
+		PC->bCharGenWhenReady = true;
+		PC->CharGenRequested = FPlatformTime::Seconds();
+		PC->ServerNewGame();
+	};
+	if (FrontEnd && CVarIntro.GetValueOnGameThread() && FrontEnd->PlayMovie(TEXT("Intro.bk2"), Start)) return;
+	if (!FrontEnd || !CVarIntro.GetValueOnGameThread()) Start();
 }
 
 void ACEPlayerController::ServerNewGame_Implementation()

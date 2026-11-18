@@ -24,7 +24,7 @@ namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; }
 class FCEFrontEnd
 {
 public:
-	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load };
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
 	~FCEFrontEnd();
@@ -77,6 +77,22 @@ private:
 	TSharedRef<SWidget> BuildMessageBox();
 	/** Saved games to load, newest first (from the main menu or the pause menu). */
 	TSharedRef<SWidget> BuildLoad();
+	TSharedRef<SWidget> BuildMovie();
+public:
+	/** Plays one of the game's videos (Data/Video/<Name>) full screen, skippable; OnDone runs after it (or at once,
+	 *  false returned, if it can't play). */
+	bool PlayMovie(const FString& Name, TFunction<void()> OnDone);
+	void SkipMovie();
+private:
+	/** A video's file on disk (loose: Bink reads it itself), or empty. */
+	FString VideoPath(const FString& Name) const;
+	void StopMenuMovie();
+	TWeakObjectPtr<class UCEMovie> FullMovie;
+	TFunction<void()> MovieDone;
+	/** The main menu's backdrop (Data/Video/MainMenuLoop.bk2). */
+	TWeakObjectPtr<class UCEMovie> MenuMovie;
+	bool bMenuMovieTried = false;
+	TSharedPtr<class SBox> MenuBackdrop;
 	TSharedRef<SWidget> BuildTerminal();
 	/**
 	 * Mod settings (CEModSettingsScreen.cpp): the mods' MCM pages (MCM/Config/<mod>/config.json) for mods whose plugins

@@ -6,7 +6,7 @@
 
 using CEData::MakeTag;
 
-namespace
+namespace SoundRecordsDetail
 {
 	template <typename T>
 	T At(TConstArrayView<uint8> Bytes, int32 Offset, T Default = T())
@@ -33,6 +33,7 @@ namespace
 		return Tag == MakeTag("CTDA");
 	}
 }
+using namespace SoundRecordsDetail;
 
 bool CEData::DecodeSoundDescriptor(const FRecordData& R, FSoundDescriptor& Out)
 {

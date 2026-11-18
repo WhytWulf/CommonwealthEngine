@@ -121,6 +121,7 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 		}
 	}
 	Data->Vfs.SetLooseIndex(Mo2.BuildDataIndex());
+	Data->GameDataDir = Mo2.GameDataDir();
 
 	// Everything left out or read in part, so a broken load order explains itself instead of failing.
 	for (const FLoadOrderIssue& Issue : Data->LoadOrder.GetIssues())
