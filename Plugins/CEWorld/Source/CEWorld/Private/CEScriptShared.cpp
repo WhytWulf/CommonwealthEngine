@@ -404,6 +404,17 @@ void UCEScriptSubsystem::SetEnabled(const FFormKey& Reference, bool bEnabled)
 		UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s %s%s"), *Affected[i].ToString(), bNowDisabled ? TEXT("disabled") : TEXT("enabled"),
 			i ? *FString::Printf(TEXT(" (enable parent %s)"), *Reference.ToString()) : TEXT(""));
 		OnEnableChanged.Broadcast(Affected[i], !bNowDisabled);
+		// Enabled in a loaded cell: its 3D loads now, so its scripts (and its aliases') hear OnLoad.
+		static const IConsoleVariable* OnLoadWhenEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Scripts.OnLoadWhenEnabled"));
+		if (!bNowDisabled && State && (!OnLoadWhenEnabled || OnLoadWhenEnabled->GetBool()))
+		{
+			for (const TPair<FFormKey, TArray<FFormKey>>& Cell : State->LoadedCells)
+			{
+				if (!Cell.Value.Contains(Affected[i])) continue;
+				SendRefEvent(Affected[i], TEXT("OnLoad"));
+				break;
+			}
+		}
 	}
 }
 

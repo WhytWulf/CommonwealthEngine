@@ -22,6 +22,8 @@
 using namespace CEScript;
 
 static TAutoConsoleVariable<bool> CVarScripts(TEXT("ce.Scripts"), true, TEXT("Run the game's Papyrus scripts."));
+static TAutoConsoleVariable<bool> CVarOnLoadWhenEnabled(TEXT("ce.Scripts.OnLoadWhenEnabled"), true,
+	TEXT("OnLoad as the game sends it: when a reference's 3D loads (a disabled one when it's enabled), also to its aliases' scripts. 0: to every scripted reference as its cell loads."));
 static TAutoConsoleVariable<int32> CVarScriptBudget(TEXT("ce.Scripts.Budget"), 50000, TEXT("Papyrus instructions per frame at most."));
 static TAutoConsoleVariable<bool> CVarScriptLogBind(TEXT("ce.Scripts.LogBind"), false, TEXT("Log each reference's scripts as they are attached."));
 static TAutoConsoleVariable<FString> CVarScriptTrace(TEXT("ce.Scripts.Trace"), TEXT(""),
@@ -287,8 +289,14 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 				Cell->AddTriggerVolume(Ref, Placed.Placement, Placed.PrimitiveExtents);
 				++NumTriggers;
 			}
-			SendRefEvent(Ref, TEXT("OnLoad"));
+			// OnLoad is the reference's 3D loading: a disabled one hears it when a script enables it (SetEnabled).
+			if (!IsDisabled(Ref) || !CVarOnLoadWhenEnabled.GetValueOnGameThread()) SendRefEvent(Ref, TEXT("OnLoad"));
 			SendRefEvent(Ref, TEXT("OnCellLoad"));
+		}
+		else if (CVarOnLoadWhenEnabled.GetValueOnGameThread() && State && State->Quests && !State->Quests->AliasesHolding(Ref).IsEmpty() && !IsDisabled(Ref))
+		{
+			// Only its aliases' scripts listen (Vault 111's klaxon lights start spinning from their alias's OnLoad).
+			SendRefEvent(Ref, TEXT("OnLoad"));
 		}
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: cell %s has %d scripted references, %d trigger volumes (bound in %.1f ms)"), *Cell->GetCell().ToString(), Scripted.Num(), NumTriggers,

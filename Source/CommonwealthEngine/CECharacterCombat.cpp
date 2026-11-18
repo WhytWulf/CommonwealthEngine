@@ -67,7 +67,7 @@ struct FCECombatSetup
 
 namespace
 {
-	TSharedPtr<const FCEGameData> GameDataOf(const AActor& Actor)
+	TSharedPtr<const FCEGameData> CombatGameDataOf(const AActor& Actor)
 	{
 		UCEWorldSubsystem* World = Actor.GetGameInstance() ? Actor.GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 		FString Error;
@@ -113,7 +113,7 @@ void ACECharacter::LoadCombat()
 {
 	TSharedPtr<FCECombatSetup> Setup = MakeShared<FCECombatSetup>();
 	CombatSetup = Setup;
-	const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	const FFormKey Me = GetScriptReference();
 	if (!IsNpc())
@@ -282,7 +282,7 @@ void ACECharacter::StartCombatWith(ACECharacter* Target)
 
 bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 {
-	if (!CombatSetup && GameDataOf(*this))
+	if (!CombatSetup && CombatGameDataOf(*this))
 	{
 		LoadCombat();
 	}
@@ -403,7 +403,7 @@ void ACECharacter::LandAttack()
 	// Its weapon if it holds one, else its unarmed attack.
 	float Damage = CombatSetup->UnarmedDamage;
 	FFormKey Weapon = CombatSetup->UnarmedWeapon;
-	if (const TSharedPtr<const FCEGameData> Data = GameDataOf(*this); Data && !GetEquippedWeapon().IsNull())
+	if (const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this); Data && !GetEquippedWeapon().IsNull())
 	{
 		FItemRecordInfo Info;
 		if (CEWorld::ReadItem(*Data, GetEquippedWeapon(), Info) && Info.Damage > 0) { Damage = float(Info.Damage); Weapon = GetEquippedWeapon(); }
@@ -422,7 +422,7 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	if (IsNpc() && Scripts)
 	{
 		FRecordData R;
-		const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+		const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
 		FString Error;
 		uint32 Flags = 0;
 		bEssential = Data && Data->GetDatabase().Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x2, GetTypeHash(GetActorReference())), R, Error)
@@ -543,7 +543,7 @@ void ACECharacter::TickAttackInput(double Now)
 	if (ScriptBlocks(FCEInputDisabled::Fighting)) return;
 	// Semi-automatic: once per press; automatic: as fast as the server lets it.
 	bool bAutomatic = false;
-	if (const TSharedPtr<const FCEGameData> Data = GameDataOf(*this); Data && !GetEquippedWeapon().IsNull())
+	if (const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this); Data && !GetEquippedWeapon().IsNull())
 	{
 		FItemRecordInfo Info;
 		bAutomatic = CEWorld::ReadItem(*Data, GetEquippedWeapon(), Info) && Info.IsAutomatic();
@@ -565,7 +565,7 @@ void ACECharacter::ServerAttack_Implementation()
 		NextServerAttack = Now + 0.5;
 		return;
 	}
-	const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
 	FItemRecordInfo Weapon;
 	const bool bWeapon = Data && !GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, GetEquippedWeapon(), Weapon);
 	if (bWeapon) CEWorld::ApplyWeaponMods(*Data, Weapon);

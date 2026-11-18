@@ -42,4 +42,9 @@ namespace CEWorld
 	 * Seed (all of a "use all" list), and what it wears. Only item forms are kept.
 	 */
 	CEWORLD_API TArray<FCEInventoryItem> StartingInventory(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed);
+	/**
+	 * A record's own inventory list (CNTO: an NPC_ or a container, CONT) rolled: leveled item lists picked by Seed
+	 * (all of a "use all" list), their chances of nothing rolled too. Only item forms are kept.
+	 */
+	CEWORLD_API TArray<FCEInventoryItem> RollInventory(const FCEGameData& Data, const FFormKey& Form, uint32 Seed);
 }

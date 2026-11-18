@@ -252,6 +252,9 @@ public:
 
 	/** The game data scripts run against, and a record of it (false if missing). */
 	TSharedPtr<const FCEGameData> GameData() const;
+	/** See GetReferenceItems. */
+	TMap<FFormKey, int32>& ReferenceContents(const FFormKey& Reference);
+	TMap<FFormKey, uint32> ReferenceItemRevisions;
 	bool ReadRecord(const FFormKey& Form, FRecordData& Out) const;
 
 	/** The quests' state (stages, objectives, aliases); null until scripts run. */
@@ -309,6 +312,16 @@ public:
 	void SetActorBaseValue(const FFormKey& Reference, const FFormKey& Value, float Base, bool bIfUnset = false);
 	void SetActorCurrentValue(const FFormKey& Reference, const FFormKey& Value, float Current);
 	bool IsActorDead(const FFormKey& Reference) const;
+	/**
+	 * Containers and other non-character references' inventories (kept in the scripts' state, so saved with it):
+	 * on first use, the base's CNTO with leveled lists rolled (by the reference, so the same each new game).
+	 * Change: Count < 0 removes; returns how many actually moved. Revision: changes whenever the contents do.
+	 */
+	TArray<struct FCEInventoryItem> GetReferenceItems(const FFormKey& Reference);
+	int32 ChangeReferenceItem(const FFormKey& Reference, const FFormKey& Item, int32 Count);
+	uint32 GetReferenceItemsRevision(const FFormKey& Reference) const;
+	/** OnItemRemoved (bRemoved) or OnItemAdded to Container's scripts: Count of Item went to / came from Other. */
+	void NotifyItemMoved(const FFormKey& Container, const FFormKey& Item, int32 Count, bool bRemoved, const FFormKey& Other);
 	/** An actor died (or came back: bDead false): the dead set, and OnDying / OnDeath with the killer (null: none). */
 	void SetActorDead(const FFormKey& Reference, bool bDead, const FFormKey& Killer = FFormKey(), bool bEvents = true);
 	/** OnCombatStateChanged (0 not in combat, 1 in combat, 2 searching) to the actor's scripts. */

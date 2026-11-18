@@ -191,16 +191,19 @@ bool FCEActorRecordTest::RunTest(const FString&)
 
 		FLeveledList List;
 		const uint8 Entry1[12] = { 1, 0, 0, 0, 0x44, 0x44, 0x04, 0, 1, 0, 0, 0 };
-		const uint8 Entry2[12] = { 10, 0, 0, 0, 0x55, 0x55, 0x05, 0, 2, 0, 0, 0 };
+		const uint8 Entry2[12] = { 10, 0, 0, 0, 0x55, 0x55, 0x05, 0, 2, 0, 40, 0 };
 		TestTrue(TEXT("leveled list decodes"), CEData::DecodeLeveledList(FRecordBuilder("LVLN").Str("EDID", "LCharRaider")
-			.Value("LVLF", uint8(1)).Field("LVLO", Entry1).Field("LVLO", Entry2).Done(), List));
+			.Value("LVLF", uint8(1)).Value("LVLD", uint8(25)).Field("LVLO", Entry1).Field("LVLO", Entry2).Done(), List));
 		TestEqual(TEXT("entries"), List.Entries.Num(), 2);
 		if (List.Entries.Num() == 2)
 		{
 			TestEqual(TEXT("first form"), List.Entries[0].Form.LocalId, 0x44444u);
 			TestEqual(TEXT("second level"), int32(List.Entries[1].Level), 10);
 			TestEqual(TEXT("second count"), int32(List.Entries[1].Count), 2);
+			TestEqual(TEXT("entry chance none"), int32(List.Entries[1].ChanceNone), 40);
+			TestEqual(TEXT("first entry always"), int32(List.Entries[0].ChanceNone), 0);
 		}
+		TestEqual(TEXT("list chance none"), int32(List.ChanceNone), 25);
 	}
 	return true;
 }

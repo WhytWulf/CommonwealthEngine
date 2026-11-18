@@ -989,6 +989,10 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 			}
 		}
 	}
+	if (!Result.ContainerBase.IsNull())
+	{
+		if (ACEPlayerController* Searcher = Cast<ACEPlayerController>(Who)) Searcher->OpenContainer(Result.Reference, Result.ContainerBase, Result.ContainerLocation);
+	}
 	if (!Result.TerminalBase.IsNull())
 	{
 		OpenTerminal(Cast<ACEPlayerController>(Who), Result.Reference, Result.TerminalBase);
@@ -1388,12 +1392,14 @@ void ACEGameMode::TickActors()
 		Character->InitAsNpc(Actor.Base, Actor.Reference);
 		Character->FinishSpawning(FTransform(Facing, Place.GetLocation()));
 		Character->PlaceFeetAt(Place.GetLocation());
-		// Placed as a corpse, lying as the reference saved it (XRGD).
-		if (Actor.bStartsDead)
+		// Placed as a corpse, lying as the reference saved it (XRGD); or killed since (it stays dead).
+		const bool bKilled = !Actor.bStartsDead && Scripts && Scripts->IsActorDead(Actor.Reference);
+		if (Actor.bStartsDead || bKilled)
 		{
-			Character->SetCorpsePose(Actor.Placement, Actor.RagdollPose);
+			if (Actor.bStartsDead) Character->SetCorpsePose(Actor.Placement, Actor.RagdollPose);
 			Character->StartDead();
-			UE_LOG(LogCommonwealth, Log, TEXT("Actor %s starts dead (%d saved ragdoll entries)"), *Actor.Reference.ToString(), Actor.RagdollPose.Num());
+			UE_LOG(LogCommonwealth, Log, TEXT("Actor %s %s (%d saved ragdoll entries)"), *Actor.Reference.ToString(), bKilled ? TEXT("was killed") : TEXT("starts dead"),
+				Actor.RagdollPose.Num());
 		}
 		PlacedCharacters.Add(Actor.Reference, Character);
 		// Effect shaders scripts started on it before it was here (OnLoad can run first).
@@ -1401,9 +1407,9 @@ void ACEGameMode::TickActors()
 		{
 			for (const TPair<FFormKey, float>& Shader : ShaderScripts->GetEffectShaders(Actor.Reference)) Character->PlayEffectShader(Shader.Key, Shader.Value);
 		}
-		// A loaded save: where it was, what it carried, how hurt.
+		// Been here before (a loaded save, or its cell unloaded since): where it was, what it carried, how hurt.
 		FCESavedCharacter Saved;
-		if (LoadedNpcs.RemoveAndCopyValue(Actor.Reference, Saved)) Character->RestoreFrom(Saved);
+		if (RememberedNpcs.RemoveAndCopyValue(Actor.Reference, Saved)) Character->RestoreFrom(Saved);
 		UE_LOG(LogCommonwealth, Verbose, TEXT("Actor %s (base %s) at game (%.0f %.0f %.0f)"), *Actor.Reference.ToString(), *Actor.Base.ToString(),
 			Actor.Placement.Position.X, Actor.Placement.Position.Y, Actor.Placement.Position.Z);
 		++Spawned;
@@ -1411,7 +1417,14 @@ void ACEGameMode::TickActors()
 	for (auto It = PlacedCharacters.CreateIterator(); It; ++It)
 	{
 		if (Keep.Contains(It->Key) && It->Value.IsValid()) continue;
-		if (ACECharacter* Gone = It->Value.Get()) Gone->Destroy();
+		if (ACECharacter* Gone = It->Value.Get())
+		{
+			// Remembered as it is (a looted corpse stays looted); the living go back to their places.
+			FCESavedCharacter& Memory = RememberedNpcs.Add(It->Key);
+			Gone->SaveTo(Memory);
+			Memory.bKeepPlace = Gone->IsDead();
+			Gone->Destroy();
+		}
 		It.RemoveCurrent();
 	}
 	if (Spawned) UE_LOG(LogCommonwealth, Log, TEXT("Actors: %d spawned, %d placed in all"), Spawned, PlacedCharacters.Num());

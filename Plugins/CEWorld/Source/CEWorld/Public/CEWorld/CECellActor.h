@@ -90,6 +90,9 @@ public:
 		int32 PickupCount = 0;
 		/** A terminal (TERM base) to use; null if none. */
 		FFormKey TerminalBase;
+		/** A container (CONT base) to search, and where it is (Unreal world); null base if none. Its lid (if any) opens. */
+		FFormKey ContainerBase;
+		FVector ContainerLocation = FVector::ZeroVector;
 	};
 
 	/**
@@ -223,6 +226,7 @@ public:
 	const class FCENavGraph* GetNavigation() const { return Navigation.Get(); }
 	/** The cell's placed actors (enabled ones), for the game to spawn characters for. */
 	const TArray<FCellRenderList::FActor>& GetPlacedActors() const { return PlacedActors; }
+	const TArray<FCellRenderList::FItem>& GetPlacedItems() const { return PlacedItems; }
 	/** Where a reference of this cell is placed (objects, markers, actors), with its base and the base's type. */
 	bool FindReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase = nullptr, uint32* OutType = nullptr) const;
 	/**
@@ -366,6 +370,13 @@ private:
 		class UProceduralMeshComponent* Skin = nullptr;
 		/** Its particle systems, if it has any. */
 		class UCEParticleComponent* Particles = nullptr;
+		/**
+		 * A light whose model moves its light node (an animated "Omni..." / "AttachLight" part: Vault 111's spinning klaxon
+		 * glows): the light rides that part, LightLocal (its own turn, a spot's direction) on top.
+		 */
+		class ULocalLightComponent* Light = nullptr;
+		int32 LightPart = INDEX_NONE;
+		FTransform LightLocal;
 		/** Per part: from its rest frame back to mesh space (where the skin's vertices are), and the last skinning matrix. */
 		TArray<FMatrix44f> SkinRestInverse;
 		TArray<FMatrix44f> SkinMatrices;

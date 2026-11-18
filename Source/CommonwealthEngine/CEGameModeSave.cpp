@@ -93,14 +93,18 @@ FString ACEGameMode::SaveGame(const FString& InSlot, bool bAutosave)
 		}
 	}
 	if (Save.Players.IsEmpty()) return TEXT("Can't save: nobody is in the game.");
+	TSet<FFormKey> Spawned;
 	for (const TPair<FFormKey, TWeakObjectPtr<ACECharacter>>& Pair : PlacedCharacters)
 	{
 		if (const ACECharacter* Npc = Pair.Value.Get())
 		{
 			FCESavedCharacter& C = Save.Npcs.AddDefaulted_GetRef();
 			Npc->SaveTo(C);
+			Spawned.Add(Pair.Key);
 		}
 	}
+	// Those met before whose cells aren't loaded now.
+	for (const TPair<FFormKey, FCESavedCharacter>& Pair : RememberedNpcs) if (!Spawned.Contains(Pair.Key)) Save.Npcs.Add(Pair.Value);
 	FString ScriptSummary;
 	if (Scripts) Save.Scripts = Scripts->SaveState(&ScriptSummary);
 
@@ -176,8 +180,8 @@ void ACEGameMode::BeginLoadedGame(const FString& Slot)
 	for (int32 i = 1; i < Save.Players.Num(); ++i) LoadedPlayers.Add(Save.Players[i].Name, Save.Players[i]);
 	LoadedHostName = Host.Name;
 	LoadedPlayers.Add(TEXT("\x01host"), Host);
-	LoadedNpcs.Reset();
-	for (const FCESavedCharacter& Npc : Save.Npcs) if (!Npc.Reference.IsNull()) LoadedNpcs.Add(Npc.Reference, Npc);
+	RememberedNpcs.Reset();
+	for (const FCESavedCharacter& Npc : Save.Npcs) if (!Npc.Reference.IsNull()) RememberedNpcs.Add(Npc.Reference, Npc);
 	RestoredPlayers.Reset();
 	LoadedAt = FPlatformTime::Seconds();
 	UE_LOG(LogCommonwealth, Log, TEXT("Loaded '%s' (%s, saved %s) in %.0f ms: %d players, %d characters"), *Slot, *Save.Header.Location,

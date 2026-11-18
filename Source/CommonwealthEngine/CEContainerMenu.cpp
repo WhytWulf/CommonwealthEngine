@@ -75,20 +75,20 @@ namespace
 	}
 }
 
-void FCEFrontEnd::ShowContainer(ACECharacter* Container, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped)
+void FCEFrontEnd::ShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped)
 {
-	if (!Container)
+	if (Id == 0)
 	{
 		// The server closed it (the player walked off, the body's gone).
 		if (Screen == EScreen::Container)
 		{
-			LootTarget.Reset();
+			LootId = 0;
 			Hide();
 		}
 		return;
 	}
-	const bool bNew = Screen != EScreen::Container || LootTarget.Get() != Container;
-	LootTarget = Container;
+	const bool bNew = Screen != EScreen::Container || LootId != Id;
+	LootId = Id;
 	LootName = Name;
 	LootItems = Items;
 	LootEquipped = Equipped;

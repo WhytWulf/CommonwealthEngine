@@ -412,8 +412,8 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	// The container menu closed here (Tab, Esc): the server stops sending what's in it.
 	if (Was == EScreen::Container && NewScreen != EScreen::Container)
 	{
-		if (LootTarget.IsValid() && Owner.IsValid()) Owner->ServerCloseContainer();
-		LootTarget.Reset();
+		if (LootId != 0 && Owner.IsValid()) Owner->ServerCloseContainer();
+		LootId = 0;
 		LootRoot.Reset();
 		LootView.Reset();
 	}

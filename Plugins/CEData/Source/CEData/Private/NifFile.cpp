@@ -694,9 +694,9 @@ namespace
 					{
 						ReadKeyGroup<1>(R, [&](float Time, const float* V) { Axis[a].Add({ Time, V[0] }); });
 					}
-					TArray<float> Times;
-					for (const auto& Keys : Axis) for (const auto& K : Keys) Times.AddUnique(K.Key);
-					Times.Sort();
+					TArray<float> KeyTimes;
+					for (const auto& Keys : Axis) for (const auto& K : Keys) KeyTimes.AddUnique(K.Key);
+					KeyTimes.Sort();
 					auto Sample = [](const TArray<TPair<float, float>>& Keys, float Time)
 					{
 						if (Keys.Num() == 0) return 0.f;
@@ -711,6 +711,20 @@ namespace
 						}
 						return Keys.Last().Value;
 					};
+					// Angles between keys turn the long way round as written (a klaxon's 0 -> 2 pi is a whole turn); as
+					// quaternions only the ends would be kept, so in-between samples keep each step under ~30 degrees.
+					TArray<float> Times;
+					for (int32 k = 0; k < KeyTimes.Num(); ++k)
+					{
+						if (k > 0)
+						{
+							float Turn = 0.f;
+							for (const auto& Keys : Axis) Turn = FMath::Max(Turn, FMath::Abs(Sample(Keys, KeyTimes[k]) - Sample(Keys, KeyTimes[k - 1])));
+							const int32 Steps = FMath::Min(FMath::CeilToInt(Turn / 0.5f), 256);
+							for (int32 s = 1; s < Steps; ++s) Times.Add(FMath::Lerp(KeyTimes[k - 1], KeyTimes[k], float(s) / Steps));
+						}
+						Times.Add(KeyTimes[k]);
+					}
 					const bool bAny = Axis[0].Num() || Axis[1].Num() || Axis[2].Num();
 					for (const float Time : Times)
 					{

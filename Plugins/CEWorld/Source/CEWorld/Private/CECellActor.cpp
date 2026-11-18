@@ -1072,6 +1072,22 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			LightTransform.SetScale3D(FVector::OneVector);
 			Light->SetupAttachment(RootComponent);
 			Light->SetWorldTransform(LightTransform);
+			// Its model moves its light node: it rides that.
+			if (const int32* AnimatedIndex = AnimatedByReference.Find(Item.Reference); AnimatedIndex && Animated.IsValidIndex(*AnimatedIndex))
+			{
+				FAnimatedInstance& Instance = Animated[*AnimatedIndex];
+				for (int32 p = 0; p < Instance.Model->Parts.Num(); ++p)
+				{
+					const FString& Node = Instance.Model->Parts[p].Node;
+					if (!Node.StartsWith(TEXT("Omni")) && !Node.StartsWith(TEXT("AttachLight"))) continue;
+					Instance.Light = Light;
+					Instance.LightPart = p;
+					Instance.LightLocal = FTransform(World.GetRotation().Inverse() * LightTransform.GetRotation());
+					PoseAnimated(Instance);
+					UE_LOG(LogCEWorld, Log, TEXT("Light %s rides its model's node %s (%s)"), *Item.Reference.ToString(), *Node, bSpot ? TEXT("spot") : TEXT("omni"));
+					break;
+				}
+			}
 			Lights.Add(Light);
 			LightReferences.Add(Item.Reference);
 			if (Item.bStartsDisabled) Light->SetHiddenInGame(true);
@@ -1899,6 +1915,17 @@ void ACECellActor::PoseAnimated(FAnimatedInstance& Instance) const
 				false, nullptr, ETeleportType::None);
 		}
 	}
+	if (Instance.Light && Instance.Model->Parts.IsValidIndex(Instance.LightPart))
+	{
+		FNifTransform Node = Instance.PartToMesh(Instance.LightPart, Instance.Pose, Instance.Time);
+		if (!Node.Rotation.ContainsNaN() && !Node.Translation.ContainsNaN() && Node.Rotation.SizeSquared() > 0.25f)
+		{
+			Node.Rotation.Normalize();
+			FTransform At = CEWorld::ToUnrealTransform(Node.Rotation, Node.Translation, 1.f) * Instance.World;
+			At.SetScale3D(FVector::OneVector);
+			Instance.Light->SetWorldTransform(Instance.LightLocal * At);
+		}
+	}
 	// Its particle systems follow its sequence and its parts.
 	if (Instance.Particles)
 	{
@@ -2258,6 +2285,72 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 		return Result;
 	}
 	int32 Index = Door ? Door->AnimatedIndex : AnimatedHit;
+	{
+		// A container (CONT): looked at directly, its lid looked at, or the one whose middle passes nearest the line of sight.
+		const uint32 CONT = CEData::MakeTag("CONT");
+		int32 Box = INDEX_NONE;
+		if (bHit)
+		{
+			const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
+			const int32 Instance = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent()) ? Hit.Item : 0;
+			const int32 HitItem = Items && Items->IsValidIndex(Instance) ? (*Items)[Instance] : INDEX_NONE;
+			if (PlacedItems.IsValidIndex(HitItem) && PlacedItems[HitItem].BaseType == CONT && !PlacedItems[HitItem].bHasLocal) Box = HitItem;
+		}
+		const FFormKey Lid = Animated.IsValidIndex(Index) ? Animated[Index].Reference : FFormKey();
+		double BestMiss = 50.0;
+		for (int32 i = 0; i < PlacedItems.Num() && Box == INDEX_NONE; ++i)
+		{
+			const FCellRenderList::FItem& Item = PlacedItems[i];
+			if (Item.BaseType != CONT || Item.bHasLocal) continue;
+			if (!Lid.IsNull() && Item.Reference == Lid)
+			{
+				Box = i;
+				break;
+			}
+		}
+		if (Box == INDEX_NONE && Index == INDEX_NONE)
+		{
+			int32 Nearest = INDEX_NONE;
+			for (int32 i = 0; i < PlacedItems.Num(); ++i)
+			{
+				const FCellRenderList::FItem& Item = PlacedItems[i];
+				if (Item.BaseType != CONT || Item.bHasLocal) continue;
+				const FVector Middle = CEWorld::ToUnrealPosition(Item.Placement.Position) + FVector(0.0, 0.0, 30.0);
+				const double Along = (Middle - Start) | Direction;
+				if (Along < 0.0 || Along > Limit + 50.0) continue;
+				const double Miss = FVector::Dist(Start + Direction * Along, Middle);
+				if (Miss < BestMiss)
+				{
+					BestMiss = Miss;
+					Nearest = i;
+				}
+			}
+			Box = Nearest;
+		}
+		if (Box != INDEX_NONE && !(Scripts && Scripts->IsDisabled(PlacedItems[Box].Reference)))
+		{
+			const FCellRenderList::FItem& Item = PlacedItems[Box];
+			Result.Reference = Item.Reference;
+			if (Scripts && Scripts->IsActivationBlocked(Item.Reference))
+			{
+				Result.Description = FString::Printf(TEXT("%s (activation blocked by script)"), *Item.Reference.ToString());
+				return Result;
+			}
+			Result.ContainerBase = Item.Base;
+			Result.ContainerLocation = CEWorld::ToUnrealPosition(Item.Placement.Position);
+			// Its lid opens (and stays open: the game shuts it when the menu closes; here it's left).
+			for (FAnimatedInstance& Instance : Animated)
+			{
+				if (Instance.Reference != Item.Reference || Instance.bOpen || !Instance.Model->FindSequence(TEXT("Open"))) continue;
+				ToggleAnimated(Instance);
+				Result.Toggled = Instance.Reference;
+				Result.bNowOpen = true;
+				break;
+			}
+			Result.Description = FString::Printf(TEXT("container %s (base %s)"), *Item.Reference.ToString(), *Item.Base.ToString());
+			return Result;
+		}
+	}
 	if (Index == INDEX_NONE)
 	{
 		// An item lying about: looked at directly, or the one whose middle passes nearest the line of sight (they're

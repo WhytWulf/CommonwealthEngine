@@ -5,6 +5,7 @@
 // on first use.
 #include "CEScriptState.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CEInventory.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/FormDatabase.h"
@@ -126,26 +127,13 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	});
 
 	// ---------------------------------------------------------------- inventory
-	// Non-characters: their base's CNTO on first use (leveled entries count as themselves until leveled lists draw).
-	auto Contents = [this, BaseOf](const FFormKey& Reference) -> TMap<FFormKey, int32>&
-	{
-		if (TMap<FFormKey, int32>* Found = State->Inventories.Find(Reference)) return *Found;
-		TMap<FFormKey, int32>& Items = State->Inventories.Add(Reference);
-		FRecordData R;
-		if (ReadRecord(BaseOf(Reference), R)) Pairs<int32>(R, Tag("CNTO"), [&](const FFormKey& Item, int32 Count) { Items.FindOrAdd(Item) += Count; });
-		return Items;
-	};
-	auto Change = [this, Contents](const FFormKey& Reference, const FFormKey& Item, int32 Count) -> int32
+	// Non-characters: their base's CNTO on first use, leveled lists rolled (ReferenceContents).
+	auto Contents = [this](const FFormKey& Reference) -> TMap<FFormKey, int32>& { return ReferenceContents(Reference); };
+	auto Change = [this](const FFormKey& Reference, const FFormKey& Item, int32 Count) -> int32
 	{
 		if (Reference.IsNull() || Item.IsNull() || Count == 0) return 0;
 		if (ChangeCharacterInventory && ChangeCharacterInventory(Reference, Item, Count)) return Count;
-		TMap<FFormKey, int32>& Items = Contents(Reference);
-		int32& Have = Items.FindOrAdd(Item);
-		const int32 Before = Have;
-		Have = FMath::Max(0, Have + Count);
-		const int32 Changed = Have - Before;
-		if (Have == 0) Items.Remove(Item);
-		return Changed;
+		return ChangeReferenceItem(Reference, Item, Count);
 	};
 	auto Count = [this, Contents](const FFormKey& Reference, const FFormKey& Item) -> int32
 	{
@@ -557,4 +545,53 @@ bool UCEScriptSubsystem::GetMovedPlacement(const FFormKey& Reference, FPlacement
 	const FPlacement* P = State ? State->Moved.Find(Reference) : nullptr;
 	if (P) Out = *P;
 	return P != nullptr;
+}
+
+TMap<FFormKey, int32>& UCEScriptSubsystem::ReferenceContents(const FFormKey& Reference)
+{
+	if (TMap<FFormKey, int32>* Found = State->Inventories.Find(Reference)) return *Found;
+	TMap<FFormKey, int32>& Items = State->Inventories.Add(Reference);
+	const FFormKey* Created = State->Created.Find(Reference);
+	FRecordData R;
+	const FFormKey Base = Created ? *Created : ReadRecord(Reference, R) ? R.GetFormKey(CEData::MakeTag("NAME")) : FFormKey();
+	if (const TSharedPtr<const FCEGameData> Data = GameData(); Data && !Base.IsNull())
+	{
+		for (const FCEInventoryItem& Item : CEWorld::RollInventory(*Data, Base, GetTypeHash(Reference))) Items.FindOrAdd(Item.Item.ToKey()) += Item.Count;
+	}
+	return Items;
+}
+
+TArray<FCEInventoryItem> UCEScriptSubsystem::GetReferenceItems(const FFormKey& Reference)
+{
+	TArray<FCEInventoryItem> Out;
+	if (!State || Reference.IsNull()) return Out;
+	for (const TPair<FFormKey, int32>& Item : ReferenceContents(Reference)) if (Item.Value > 0) CEWorld::AddToInventory(Out, Item.Key, Item.Value);
+	return Out;
+}
+
+int32 UCEScriptSubsystem::ChangeReferenceItem(const FFormKey& Reference, const FFormKey& Item, int32 Count)
+{
+	if (!State || Reference.IsNull() || Item.IsNull() || Count == 0) return 0;
+	TMap<FFormKey, int32>& Items = ReferenceContents(Reference);
+	int32& Have = Items.FindOrAdd(Item);
+	const int32 Before = Have;
+	Have = FMath::Max(0, Have + Count);
+	const int32 Changed = Have - Before;
+	if (Have == 0) Items.Remove(Item);
+	if (Changed) ++ReferenceItemRevisions.FindOrAdd(Reference);
+	return FMath::Abs(Changed);
+}
+
+uint32 UCEScriptSubsystem::GetReferenceItemsRevision(const FFormKey& Reference) const
+{
+	const uint32* Revision = ReferenceItemRevisions.Find(Reference);
+	return Revision ? *Revision : 0;
+}
+
+void UCEScriptSubsystem::NotifyItemMoved(const FFormKey& Container, const FFormKey& Item, int32 Count, bool bRemoved, const FFormKey& Other)
+{
+	using SV = CEScript::FScriptValue;
+	if (!State || Container.IsNull() || Count <= 0) return;
+	SendInventoryEvent(Container, bRemoved ? FName(TEXT("OnItemRemoved")) : FName(TEXT("OnItemAdded")), Item,
+		{ FormValue(Item, TEXT("Form")), SV::MakeInt(Count), SV(), FormValue(Other, TEXT("ObjectReference")) });
 }

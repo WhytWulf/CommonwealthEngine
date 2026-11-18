@@ -2,6 +2,8 @@
 // Searching corpses, the server's side: what the player has open, what's in it, taking and storing.
 #include "CEPlayerController.h"
 #include "CECharacter.h"
+#include "CEGameState.h"
+#include "Camera/PlayerCameraManager.h"
 #include "CommonwealthEngine.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/GameInstance.h"
@@ -11,9 +13,13 @@
 #include "Engine/SkeletalMesh.h"
 #include "CEData/ItemRecords.h"
 #include "CEData/RenderRecords.h"
+#include "CEWorld/CECellActor.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEInventory.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/RecordData.h"
 #include "CEWorld/CEWorldSubsystem.h"
 
 namespace
@@ -38,69 +44,172 @@ bool ACEPlayerController::CanSearch(const ACECharacter& Container) const
 	return FVector::Dist(Body, Me->GetActorLocation()) <= SearchRange;
 }
 
+bool ACEPlayerController::InSearchRange() const
+{
+	if (OpenedId == 0) return false;
+	if (!OpenedBox.IsNull())
+	{
+		const APawn* Me = GetPawn();
+		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		return Me && !(Scripts && Scripts->IsDisabled(OpenedBox)) && FVector::Dist(OpenedBoxAt, Me->GetActorLocation()) <= SearchRange;
+	}
+	const ACECharacter* Body = OpenedBody.Get();
+	return Body && CanSearch(*Body);
+}
+
+FFormKey ACEPlayerController::OpenedReference() const
+{
+	if (!OpenedBox.IsNull()) return OpenedBox;
+	const ACECharacter* Body = OpenedBody.Get();
+	return Body ? Body->GetScriptReference() : FFormKey();
+}
+
+TArray<FCEInventoryItem> ACEPlayerController::OpenedItems() const
+{
+	if (!OpenedBox.IsNull())
+	{
+		UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		return Scripts ? Scripts->GetReferenceItems(OpenedBox) : TArray<FCEInventoryItem>();
+	}
+	const ACECharacter* Body = OpenedBody.Get();
+	return Body ? Body->GetInventory() : TArray<FCEInventoryItem>();
+}
+
+int64 ACEPlayerController::OpenedRevision() const
+{
+	if (!OpenedBox.IsNull())
+	{
+		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		return Scripts ? int64(Scripts->GetReferenceItemsRevision(OpenedBox)) : 0;
+	}
+	const ACECharacter* Body = OpenedBody.Get();
+	return Body ? int64(Body->GetInventoryRevision()) : -2;
+}
+
+int32 ACEPlayerController::MoveOpened(const FFormKey& Item, int32 Count, bool bTake)
+{
+	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+	if (!Me || Count <= 0) return 0;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	ACECharacter* Body = OpenedBody.Get();
+	int32 Moved = 0;
+	if (!OpenedBox.IsNull())
+	{
+		if (!Scripts) return 0;
+		if (bTake)
+		{
+			Moved = Scripts->ChangeReferenceItem(OpenedBox, Item, -Count);
+			if (Moved > 0) Me->AddItem(Item, Moved);
+		}
+		else
+		{
+			Moved = Me->RemoveItem(Item, Count);
+			if (Moved > 0) Scripts->ChangeReferenceItem(OpenedBox, Item, Moved);
+		}
+	}
+	else if (Body)
+	{
+		ACECharacter* From = bTake ? Body : Me;
+		ACECharacter* To = bTake ? Me : Body;
+		Moved = From->RemoveItem(Item, Count);
+		if (Moved > 0) To->AddItem(Item, Moved);
+	}
+	// The container's scripts hear about it (OnItemRemoved / OnItemAdded, with the player as the other side).
+	const FFormKey Container = OpenedReference();
+	if (Moved > 0 && Scripts && !Container.IsNull())
+	{
+		Scripts->NotifyItemMoved(Container, Item, Moved, bTake, UCEScriptSubsystem::PlayerReference());
+	}
+	return Moved;
+}
+
 void ACEPlayerController::OpenContainer(ACECharacter* Container)
 {
 	if (!HasAuthority() || !Container || !CanSearch(*Container)) return;
-	OpenedContainer = Container;
+	ReleaseOpened();
+	OpenedBody = Container;
+	OpenedBox = OpenedBoxBase = FFormKey();
+	static int32 Openings = 0;
+	OpenedId = ++Openings;
 	SentContainerRevision = -1;
 	UE_LOG(LogCommonwealth, Log, TEXT("Search: %s opens %s (%d items)"), *GetName(), *Container->GetScriptReference().ToString(), Container->GetInventory().Num());
 	SendContainer();
 }
 
+void ACEPlayerController::OpenContainer(const FFormKey& Reference, const FFormKey& Base, const FVector& Location)
+{
+	if (!HasAuthority() || Reference.IsNull()) return;
+	if (OpenedBox != Reference) ReleaseOpened();
+	OpenedBody.Reset();
+	OpenedBox = Reference;
+	OpenedBoxBase = Base;
+	OpenedBoxAt = Location;
+	static int32 Openings = 1000000;
+	OpenedId = ++Openings;
+	SentContainerRevision = -1;
+	if (!InSearchRange())
+	{
+		CloseOpenedContainer(TEXT("out of reach"));
+		return;
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("Search: %s opens container %s (%d kinds)"), *GetName(), *Reference.ToString(), OpenedItems().Num());
+	SendContainer();
+}
+
+void ACEPlayerController::CloseOpenedContainer(const TCHAR* Why)
+{
+	if (OpenedId == 0) return;
+	UE_LOG(LogCommonwealth, Log, TEXT("Search: %s closes %s (%s)"), *GetName(), *OpenedReference().ToString(), Why);
+	ReleaseOpened();
+	ClientShowContainer(0, FString(), {}, {});
+}
+
 void ACEPlayerController::SendContainer()
 {
-	ACECharacter* Container = OpenedContainer.Get();
-	if (!Container) return;
-	SentContainerRevision = Container->GetInventoryRevision();
+	if (OpenedId == 0) return;
+	SentContainerRevision = OpenedRevision();
+	const TArray<FCEInventoryItem> Items = OpenedItems();
 	TArray<FCEFormRef> Equipped;
-	for (const FCEInventoryItem& Entry : Container->GetInventory())
+	const ACECharacter* Body = OpenedBody.Get();
+	if (Body)
 	{
-		if (Container->IsEquipped(Entry.Item.ToKey())) Equipped.Add(Entry.Item);
+		for (const FCEInventoryItem& Entry : Items) if (Body->IsEquipped(Entry.Item.ToKey())) Equipped.Add(Entry.Item);
 	}
 	const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
-	FString Name = Data ? Data->GetDisplayName(Container->GetActorBase()) : FString();
+	FString Name;
+	if (Data) Name = Data->GetDisplayName(Body ? Body->GetActorBase() : OpenedBoxBase);
 	if (Name.IsEmpty()) Name = TEXT("$CONTAINER");
-	ClientShowContainer(Container, Name, Container->GetInventory(), Equipped);
+	ClientShowContainer(OpenedId, Name, Items, Equipped);
 }
 
 void ACEPlayerController::TickContainer()
 {
-	ACECharacter* Container = OpenedContainer.Get();
-	if (!OpenedContainer.IsValid())
+	if (OpenedId == 0) return;
+	if (OpenedBox.IsNull() && !OpenedBody.IsValid())
 	{
-		if (!OpenedContainer.IsExplicitlyNull())
-		{
-			// Gone (its cell unloaded): the menu closes.
-			OpenedContainer.Reset();
-			ClientShowContainer(nullptr, FString(), {}, {});
-		}
+		// Gone (its cell unloaded): the menu closes.
+		CloseOpenedContainer(TEXT("gone"));
 		return;
 	}
-	if (!CanSearch(*Container))
+	if (!InSearchRange())
 	{
-		UE_LOG(LogCommonwealth, Log, TEXT("Search: %s left %s"), *GetName(), *Container->GetScriptReference().ToString());
-		OpenedContainer.Reset();
-		ClientShowContainer(nullptr, FString(), {}, {});
+		CloseOpenedContainer(TEXT("walked away"));
 		return;
 	}
-	// Someone else took something (or the body was rebuilt): the open menu follows.
-	if (Container->GetInventoryRevision() != SentContainerRevision) SendContainer();
+	// Someone else took something (or a script changed it): the open menu follows.
+	if (OpenedRevision() != SentContainerRevision) SendContainer();
 }
 
 void ACEPlayerController::ServerTransferItem_Implementation(FCEFormRef Item, int32 Count, bool bTake)
 {
-	ACECharacter* Container = OpenedContainer.Get();
 	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
 	const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
-	if (!Container || !Me || !Data || !CanSearch(*Container) || Item.ToKey().IsNull()) return;
+	if (!Me || !Data || !InSearchRange() || Item.ToKey().IsNull()) return;
 	const FFormKey Key = Item.ToKey();
 	FItemRecordInfo Info;
 	if (!CEWorld::ReadItem(*Data, Key, Info) || Info.bNonPlayable) return;
-	ACECharacter* From = bTake ? Container : Me;
-	ACECharacter* To = bTake ? Me : Container;
-	const int32 Moved = From->RemoveItem(Key, FMath::Clamp(Count, 1, 1000000));
+	const int32 Moved = MoveOpened(Key, FMath::Clamp(Count, 1, 1000000), bTake);
 	if (Moved <= 0) return;
-	To->AddItem(Key, Moved);
 	Me->PlayItemSound(Key, bTake);
 	UE_LOG(LogCommonwealth, Log, TEXT("Search: %s %s %d %s"), *GetName(), bTake ? TEXT("takes") : TEXT("stores"), Moved, *Key.ToString());
 	SendContainer();
@@ -108,34 +217,55 @@ void ACEPlayerController::ServerTransferItem_Implementation(FCEFormRef Item, int
 
 void ACEPlayerController::ServerTakeAll_Implementation()
 {
-	ACECharacter* Container = OpenedContainer.Get();
 	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
 	const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
-	if (!Container || !Me || !Data || !CanSearch(*Container)) return;
+	if (!Me || !Data || !InSearchRange()) return;
 	int32 Kinds = 0;
-	const TArray<FCEInventoryItem> Items = Container->GetInventory();
-	for (const FCEInventoryItem& Entry : Items)
+	for (const FCEInventoryItem& Entry : OpenedItems())
 	{
 		const FFormKey Key = Entry.Item.ToKey();
 		FItemRecordInfo Info;
 		if (!CEWorld::ReadItem(*Data, Key, Info) || Info.bNonPlayable) continue;
-		const int32 Moved = Container->RemoveItem(Key, Entry.Count);
-		if (Moved <= 0) continue;
-		Me->AddItem(Key, Moved);
+		if (MoveOpened(Key, Entry.Count, true) <= 0) continue;
 		if (Kinds++ == 0) Me->PlayItemSound(Key, true);
 	}
-	UE_LOG(LogCommonwealth, Log, TEXT("Search: %s takes all (%d kinds) from %s"), *GetName(), Kinds, *Container->GetScriptReference().ToString());
+	UE_LOG(LogCommonwealth, Log, TEXT("Search: %s takes all (%d kinds) from %s"), *GetName(), Kinds, *OpenedReference().ToString());
 	SendContainer();
 }
 
 void ACEPlayerController::ServerCloseContainer_Implementation()
 {
-	OpenedContainer.Reset();
+	ReleaseOpened();
 }
 
-void ACEPlayerController::ClientShowContainer_Implementation(ACECharacter* Container, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped)
+void ACEPlayerController::ReleaseOpened()
 {
-	if (FrontEnd) FrontEnd->ShowContainer(Container, Name, Items, Equipped);
+	const FFormKey Box = OpenedBox;
+	OpenedId = 0;
+	OpenedBody.Reset();
+	OpenedBox = OpenedBoxBase = FFormKey();
+	if (Box.IsNull()) return;
+	// Its lid shuts, unless someone else is still in it.
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		const ACEPlayerController* Other = Cast<ACEPlayerController>(It->Get());
+		if (Other && Other != this && Other->OpenedBox == Box) return;
+	}
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		const TOptional<bool> Open = It->IsDoorOpen(Box);
+		if (!Open.IsSet()) continue;
+		if (*Open && It->SetDoorOpen(Box, false, true))
+		{
+			if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>()) State->SetDoor(Box, false);
+		}
+		break;
+	}
+}
+
+void ACEPlayerController::ClientShowContainer_Implementation(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped)
+{
+	if (FrontEnd) FrontEnd->ShowContainer(Id, Name, Items, Equipped);
 }
 
 void ACEPlayerController::search(const FString& Reference)
@@ -149,7 +279,63 @@ void ACEPlayerController::search(const FString& Reference)
 		OpenContainer(*It);
 		return;
 	}
-	UE_LOG(LogCommonwealth, Warning, TEXT("search: no actor %s"), *Reference);
+	// A placed container: where its reference is.
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
+	FPlacement At;
+	FRecordData Record;
+	FString Error;
+	if (Scripts && Data && Scripts->FindReference(Key, At) && Data->GetDatabase().Read(Key, Record, Error))
+	{
+		OpenContainer(Key, Record.GetFormKey(CEData::MakeTag("NAME")), CEWorld::ToUnrealPosition(At.Position));
+		return;
+	}
+	UE_LOG(LogCommonwealth, Warning, TEXT("search: no actor or container %s"), *Reference);
+}
+
+void ACEPlayerController::enableref(const FString& Reference, int32 bOn)
+{
+	const FFormKey Key = CEData::ParseFormKey(Reference);
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>(); Scripts && HasAuthority() && !Key.IsNull()) Scripts->SetEnabled(Key, bOn != 0);
+}
+
+void ACEPlayerController::fadein()
+{
+	if (PlayerCameraManager) PlayerCameraManager->StopCameraFade();
+}
+
+void ACEPlayerController::containers(float Radius)
+{
+	const APawn* Me = GetPawn();
+	const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
+	if (!Me || !Data) return;
+	TArray<TPair<double, FString>> Found;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		for (const FCellRenderList::FItem& Item : It->GetPlacedItems())
+		{
+			if (Item.BaseType != CEData::MakeTag("CONT") || Item.bHasLocal) continue;
+			const double Distance = FVector::Dist(CEWorld::ToUnrealPosition(Item.Placement.Position), Me->GetActorLocation());
+			if (Distance > Radius) continue;
+			Found.Emplace(Distance, FString::Printf(TEXT("%s base %s '%s' %.0f cm"), *Item.Reference.ToString(), *Item.Base.ToString(), *Data->GetDisplayName(Item.Base), Distance));
+		}
+	}
+	Found.Sort([](const TPair<double, FString>& A, const TPair<double, FString>& B) { return A.Key < B.Key; });
+	for (const TPair<double, FString>& F : Found) UE_LOG(LogCommonwealth, Log, TEXT("containers: %s"), *F.Value);
+	UE_LOG(LogCommonwealth, Log, TEXT("containers: %d within %.0f cm"), Found.Num(), Radius);
+}
+
+void ACEPlayerController::lookatref(const FString& Reference, float Up)
+{
+	const FFormKey Key = CEData::ParseFormKey(Reference);
+	FTransform At;
+	bool bFound = false;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It && !bFound; ++It) bFound = It->FindReference(Key, At);
+	if (!bFound) { UE_LOG(LogCommonwealth, Warning, TEXT("lookatref: no %s"), *Reference); return; }
+	FVector From;
+	FRotator Unused;
+	GetPlayerViewPoint(From, Unused);
+	SetControlRotation((At.GetLocation() + FVector(0.0, 0.0, Up) - From).Rotation());
 }
 
 void ACEPlayerController::menukey(const FString& Key)

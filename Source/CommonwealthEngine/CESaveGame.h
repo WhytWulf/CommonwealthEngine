@@ -29,6 +29,11 @@ struct FCESavedCharacter
 	bool bWeaponDrawn = false;
 	float Health = 0.f;
 	float HealthMax = 0.f;
+	/**
+	 * Not saved: whether a restore puts it back where it was. A save's characters are; NPCs remembered as their cell
+	 * unloaded only if dead (the living go back to their placements, or where scripts moved them).
+	 */
+	bool bKeepPlace = true;
 	void Serialize(FArchive& Ar);
 };
 

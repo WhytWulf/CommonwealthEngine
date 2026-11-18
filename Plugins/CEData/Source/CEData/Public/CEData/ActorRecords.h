@@ -313,10 +313,14 @@ struct CEDATA_API FLeveledList
 		uint16 Level = 1;
 		FFormKey Form;
 		uint16 Count = 1;
+		/** Percent chance the entry gives nothing (LVLO's own). */
+		uint8 ChanceNone = 0;
 	};
 	TArray<FEntry> Entries;
 	/** LVLF: 0x1 all levels, 0x2 each, 0x4 use all. */
 	uint8 Flags = 0;
+	/** LVLD: percent chance the list gives nothing at all. */
+	uint8 ChanceNone = 0;
 };
 
 /**

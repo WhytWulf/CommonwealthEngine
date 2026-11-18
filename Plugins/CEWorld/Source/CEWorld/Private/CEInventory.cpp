@@ -66,26 +66,39 @@ bool CEWorld::ReadItem(const FCEGameData& Data, const FFormKey& Item, FItemRecor
 
 TArray<FCEInventoryItem> CEWorld::StartingInventory(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed)
 {
-	TArray<FCEInventoryItem> Items;
 	const FFormKey Source = CEWorld::ResolveNpc(Data, Npc, FNpcInfo::UseInventory, Seed);
+	return Source.IsNull() ? TArray<FCEInventoryItem>() : RollInventory(Data, Source, Seed);
+}
+
+TArray<FCEInventoryItem> CEWorld::RollInventory(const FCEGameData& Data, const FFormKey& Form, uint32 Seed)
+{
+	TArray<FCEInventoryItem> Items;
 	FRecordData Record;
 	FString Error;
-	if (Source.IsNull() || !Data.GetDatabase().Read(Source, Record, Error)) return Items;
+	if (Form.IsNull() || !Data.GetDatabase().Read(Form, Record, Error)) return Items;
 	TArray<FInventoryEntry> Entries;
 	CEData::DecodeInventory(Record, Entries);
 	uint32 Pick = Seed * 2654435761u + 1;
-	TFunction<void(const FFormKey&, int32, int32)> Add = [&](const FFormKey& Form, int32 Count, int32 Depth)
+	auto Roll = [&Pick](uint32 Range) { Pick = Pick * 1103515245u + 12345u; return (Pick >> 8) % FMath::Max(Range, 1u); };
+	TFunction<void(const FFormKey&, int32, int32)> Add = [&](const FFormKey& Item, int32 Count, int32 Depth)
 	{
 		FRecordData R;
 		FString E;
-		if (Depth > 6 || !Data.GetDatabase().Read(Form, R, E)) return;
+		if (Depth > 6 || Count <= 0 || !Data.GetDatabase().Read(Item, R, E)) return;
 		if (R.Type == CEData::MakeTag("LVLI"))
 		{
 			FLeveledList List;
 			if (!CEData::DecodeLeveledList(R, List) || List.Entries.IsEmpty()) return;
+			// The list's chance of nothing, then each entry's own.
+			if (List.ChanceNone > 0 && Roll(100) < List.ChanceNone) return;
+			auto Give = [&](const FLeveledList::FEntry& Entry)
+			{
+				if (Entry.ChanceNone > 0 && Roll(100) < Entry.ChanceNone) return;
+				Add(Entry.Form, Count * Entry.Count, Depth + 1);
+			};
 			if (List.Flags & 0x4)
 			{
-				for (const FLeveledList::FEntry& Entry : List.Entries) Add(Entry.Form, Count * Entry.Count, Depth + 1);
+				for (const FLeveledList::FEntry& Entry : List.Entries) Give(Entry);
 				return;
 			}
 			// Level 1: entries at the lowest level there is (as actors' looks pick).
@@ -94,12 +107,10 @@ TArray<FCEInventoryItem> CEWorld::StartingInventory(const FCEGameData& Data, con
 			TArray<const FLeveledList::FEntry*> Choices;
 			for (const FLeveledList::FEntry& Entry : List.Entries) if (Entry.Level <= FMath::Max<uint16>(1, Lowest)) Choices.Add(&Entry);
 			if (Choices.IsEmpty()) return;
-			const FLeveledList::FEntry* Chosen = Choices[int32(Pick % uint32(Choices.Num()))];
-			Pick = Pick * 1103515245u + 12345u;
-			Add(Chosen->Form, Count * Chosen->Count, Depth + 1);
+			Give(*Choices[int32(Roll(uint32(Choices.Num())))]);
 			return;
 		}
-		if (CEData::IsItemType(R.Type)) AddToInventory(Items, Form, Count);
+		if (CEData::IsItemType(R.Type)) AddToInventory(Items, Item, Count);
 	};
 	for (const FInventoryEntry& Entry : Entries) Add(Entry.Item, Entry.Count, 0);
 	return Items;

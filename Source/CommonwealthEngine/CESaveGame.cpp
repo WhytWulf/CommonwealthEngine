@@ -194,8 +194,11 @@ void ACECharacter::RestoreFrom(const FCESavedCharacter& In)
 {
 	if (!HasAuthority()) return;
 	GetCharacterMovement()->StopMovementImmediately();
-	PlaceFeetAt(In.Location);
-	SetActorRotation(FRotator(0.0, In.Rotation.Yaw, 0.0));
+	if (In.bKeepPlace)
+	{
+		PlaceFeetAt(In.Location);
+		SetActorRotation(FRotator(0.0, In.Rotation.Yaw, 0.0));
+	}
 	if (APlayerController* Player = Cast<APlayerController>(GetController()))
 	{
 		Player->SetControlRotation(In.Rotation);
@@ -205,6 +208,13 @@ void ACECharacter::RestoreFrom(const FCESavedCharacter& In)
 	Inventory = In.Inventory;
 	bInventorySeeded = true;
 	++InventoryRevision;
+	// NPCs' looks come from their records: what they no longer carry (taken off a corpse) isn't worn.
+	if (!In.bHasAppearance && IsNpc())
+	{
+		FCEAppearance Next = Appearance;
+		const int32 Removed = Next.Worn.RemoveAll([this](const FCEFormRef& Worn) { return CEWorld::InventoryCount(Inventory, Worn.ToKey()) == 0; });
+		if (Removed) SetAppearance(Next);
+	}
 	EquippedWeapon = FCEFormRef(In.Weapon);
 	bWeaponDrawn = In.bWeaponDrawn && !In.Weapon.IsNull();
 	bWeaponDirty = true;

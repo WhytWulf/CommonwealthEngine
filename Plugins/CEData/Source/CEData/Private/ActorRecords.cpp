@@ -483,6 +483,8 @@ bool CEData::DecodeLeveledList(const FRecordData& R, FLeveledList& Out)
 	if (R.Type != MakeTag("LVLN") && R.Type != MakeTag("LVLI")) return false;
 	Out = FLeveledList();
 	R.Read(MakeTag("LVLF"), 0, Out.Flags);
+	R.Read(MakeTag("LVLD"), 0, Out.ChanceNone);
+	Out.ChanceNone = FMath::Min<uint8>(Out.ChanceNone, 100);
 	// LVLO: level (u16), 2 unused, form, count (u16), chance none, unused.
 	for (int32 i = 0; i < R.Count(MakeTag("LVLO")); ++i)
 	{
@@ -491,6 +493,8 @@ bool CEData::DecodeLeveledList(const FRecordData& R, FLeveledList& Out)
 		R.Read(MakeTag("LVLO"), 0, Entry.Level, i);
 		R.Read(MakeTag("LVLO"), 4, Id, i);
 		R.Read(MakeTag("LVLO"), 8, Entry.Count, i);
+		R.Read(MakeTag("LVLO"), 10, Entry.ChanceNone, i);
+		Entry.ChanceNone = FMath::Min<uint8>(Entry.ChanceNone, 100);
 		if (!Id) continue;
 		Entry.Form = R.ResolveFormId(Id);
 		Out.Entries.Add(Entry);

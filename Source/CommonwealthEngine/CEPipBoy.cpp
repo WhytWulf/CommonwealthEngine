@@ -76,7 +76,7 @@ namespace
 
 		TFunction<bool(const FKeyEvent&)> OnKey;
 		TFunction<void(const FVector2D&, bool)> OnPointer;
-		TFunction<void(float)> OnWheel;
+		TFunction<void(float, const FVector2D&)> OnWheel;
 
 		void Construct(const FArguments& InArgs) { ChildSlot[InArgs._Content.Widget]; }
 		virtual bool SupportsKeyboardFocus() const override { return true; }
@@ -93,7 +93,7 @@ namespace
 		}
 		virtual FReply OnMouseWheel(const FGeometry&, const FPointerEvent& Event) override
 		{
-			if (OnWheel) OnWheel(Event.GetWheelDelta());
+			if (OnWheel) OnWheel(Event.GetWheelDelta(), Event.GetScreenSpacePosition());
 			return FReply::Handled();
 		}
 	};
@@ -253,15 +253,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildPipBoy()
 		];
 	Input->OnKey = [this](const FKeyEvent& Event) { return PipKey(Event); };
 	Input->OnPointer = [this](const FVector2D& At, bool bClick) { PipPointer(At, bClick); };
-	Input->OnWheel = [this](float Delta)
-	{
-		if (PipTab == EPipTab::Map)
-		{
-			PipMapZoom = FMath::Clamp(PipMapZoom * (Delta > 0.f ? 1.25f : 0.8f), 1.f, 16.f);
-			PipRefreshMap();
-		}
-		else PipMoveSelection(Delta > 0.f ? -1 : 1);
-	};
+	Input->OnWheel = [this](float Delta, const FVector2D& At) { PipWheel(Delta, At); };
 	PipSetTab(int32(PipTab), PipSubTab[int32(PipTab)]);
 	return Input;
 }
@@ -704,6 +696,51 @@ void FCEFrontEnd::PipMoveSelection(int32 Delta)
 	RefreshPipBoy();
 }
 
+void FCEFrontEnd::PipWheel(float Delta, const FVector2D& Absolute)
+{
+	if (Delta == 0.f) return;
+	const int32 Step = Delta > 0.f ? -1 : 1;
+	if (PipTab == EPipTab::Map)
+	{
+		PipMapZoom = FMath::Clamp(PipMapZoom * (Delta > 0.f ? 1.25f : 0.8f), 1.f, 16.f);
+		PipRefreshMap();
+		return;
+	}
+	const bool bQuests = PipTab == EPipTab::Data && PipSubTab[2] == 0;
+	// Over a quest's objectives (more of them than fit): those scroll.
+	if (bQuests && PipView && PipPage)
+	{
+		FSwfNode* Objectives = PipPage->Find(TEXT("QuestsTab_mc.ObjectivesList_mc"));
+		const FVector2f Stage = PipView->AbsoluteToStage(Absolute);
+		if (Objectives && Objectives->IsVisible() && PipObjectiveCount > PipObjectivesShown)
+		{
+			FBox2f Box = PipView->GetStageBounds(*Objectives);
+			if (FSwfNode* Description = PipPage->Find(TEXT("QuestsTab_mc.Description_tf"))) Box += PipView->GetStageBounds(*Description);
+			if (Box.bIsValid && Box.ExpandBy(20.f).IsInside(Stage))
+			{
+				const int32 Was = PipObjectiveScroll;
+				PipObjectiveScroll = FMath::Clamp(PipObjectiveScroll + Step, 0, PipObjectiveCount - PipObjectivesShown);
+				if (PipObjectiveScroll != Was) RefreshPipBoy();
+				return;
+			}
+		}
+	}
+	// A list (items, quests): the view scrolls a row, the selection kept on screen; a list that fits moves the selection.
+	if ((PipTab == EPipTab::Inv || bQuests) && PipRows.Num() > RowsShown)
+	{
+		const int32 Was = PipScroll;
+		PipScroll = FMath::Clamp(PipScroll + Step, 0, PipRows.Num() - RowsShown);
+		if (PipScroll == Was) return;
+		int32 At = PipRows.IndexOfByPredicate([this](const FPipRow& R) { return R.Item == PipSelected; });
+		At = FMath::Clamp(At, PipScroll, PipScroll + RowsShown - 1);
+		PipSelected = PipRows[At].Item;
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get())) Audio->PlayEditorId(Step < 0 ? TEXT("UIPipBoyRotaryVerticalUp") : TEXT("UIPipBoyRotaryVerticalDown"));
+		RefreshPipBoy();
+		return;
+	}
+	PipMoveSelection(Step);
+}
+
 void FCEFrontEnd::PipUse()
 {
 	ACECharacter* Body = GetBody();
@@ -981,6 +1018,13 @@ void FCEFrontEnd::PipRefreshQuests()
 	}
 
 	const FCEJournalQuest* Quest = Selected != INDEX_NONE ? Order[Selected] : nullptr;
+	// Another quest: its objectives from the top.
+	if ((Quest ? Quest->Quest : FFormKey()) != PipObjectiveQuest)
+	{
+		PipObjectiveQuest = Quest ? Quest->Quest : FFormKey();
+		PipObjectiveScroll = 0;
+	}
+	PipObjectiveCount = 0;
 	if (FSwfNode* Description = Tab->GetChild(TEXT("Description_tf"))) Description->SetText(Quest ? Quest->Description : FString());
 	if (FSwfNode* Objectives = Tab->GetChild(TEXT("ObjectivesList_mc")))
 	{
@@ -992,21 +1036,23 @@ void FCEFrontEnd::PipRefreshQuests()
 			TArray<const FCEJournalQuest::FObjective*> Shown;
 			for (int32 i = Quest->Objectives.Num() - 1; i >= 0; --i) if (!Quest->Objectives[i].bCompleted && !Quest->Objectives[i].bFailed) Shown.Add(&Quest->Objectives[i]);
 			for (int32 i = Quest->Objectives.Num() - 1; i >= 0; --i) if (Quest->Objectives[i].bCompleted || Quest->Objectives[i].bFailed) Shown.Add(&Quest->Objectives[i]);
-			constexpr int32 ObjectivesShown = 5;
+			const int32 ObjectivesShown = PipObjectivesShown;
 			constexpr float ObjectiveHeight = 38.f;
-			for (int32 i = 0; i < Shown.Num() && i < ObjectivesShown; ++i)
+			PipObjectiveCount = Shown.Num();
+			PipObjectiveScroll = FMath::Clamp(PipObjectiveScroll, 0, FMath::Max(0, Shown.Num() - ObjectivesShown));
+			for (int32 i = PipObjectiveScroll; i < Shown.Num() && i < PipObjectiveScroll + ObjectivesShown; ++i)
 			{
 				FSwfNode* Row = Objectives->AddChild(FSwfNode::CreateClass(Movie, TEXT("ObjectivesListEntry")), FString::Printf(TEXT("Objective%d"), i));
 				if (!Row) break;
-				Row->SetPosition(FVector2f(0.f, i * ObjectiveHeight));
+				Row->SetPosition(FVector2f(0.f, (i - PipObjectiveScroll) * ObjectiveHeight));
 				const bool bDone = Shown[i]->bCompleted || Shown[i]->bFailed;
 				Fill(Row, Shown[i]->Text, false, bDone);
 				if (FSwfNode* Back = Row->GetChild(TEXT("Background_mc"))) Back->SetVisible(false);
 				// The box: ticked when done.
 				if (FSwfNode* Box = Row->GetChild(TEXT("EquipIcon_mc"))) { Box->GotoFrame(bDone ? 1 : 0); Box->Stop(); }
 			}
-			if (FSwfNode* Up = Objectives->GetChild(TEXT("ScrollUp"))) Up->SetVisible(false);
-			if (FSwfNode* Down = Objectives->GetChild(TEXT("ScrollDown"))) Down->SetVisible(Shown.Num() > ObjectivesShown);
+			if (FSwfNode* Up = Objectives->GetChild(TEXT("ScrollUp"))) Up->SetVisible(PipObjectiveScroll > 0);
+			if (FSwfNode* Down = Objectives->GetChild(TEXT("ScrollDown"))) Down->SetVisible(PipObjectiveScroll + ObjectivesShown < Shown.Num());
 		}
 	}
 }

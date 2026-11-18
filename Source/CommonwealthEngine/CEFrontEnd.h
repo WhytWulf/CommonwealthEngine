@@ -50,10 +50,10 @@ public:
 	/** The player's quest journal changed: the open Pip-Boy's QUESTS page follows. */
 	void OnJournalChanged();
 	/**
-	 * The container menu (CEContainerMenu.cpp), from the server: a searched body's name and contents. Opens the menu,
-	 * refreshes it, or (null container) closes it.
+	 * The container menu (CEContainerMenu.cpp), from the server: a searched body's or container's name and contents
+	 * (Id: one per opening). Opens the menu, refreshes it, or (Id 0) closes it.
 	 */
-	void ShowContainer(class ACECharacter* Container, const FString& Name, const TArray<struct FCEInventoryItem>& Items, const TArray<struct FCEFormRef>& Equipped);
+	void ShowContainer(int32 Id, const FString& Name, const TArray<struct FCEInventoryItem>& Items, const TArray<struct FCEFormRef>& Equipped);
 	/** A key as the open container menu takes it (tests: the menukey command); false if it isn't open or takes no such key. */
 	bool MenuKey(const FKey& Key);
 	/** The container menu's movie while it's open (for the uitree command). */
@@ -143,6 +143,8 @@ private:
 	/** Lays out a movie's button hint bar (BSButtonHint per hint, centred, brackets round them) as the game's script does. */
 	static void LayoutHints(CEUI::FSwfNode& Bar, const TSharedPtr<const CEUI::FSwfMovie>& Movie, CEUI::SSwfView& View, const TArray<TPair<FString, FString>>& Hints);
 	void PipMoveSelection(int32 Delta);
+	/** The mouse wheel: the map zooms; a list (or a quest's objectives, under the pointer) scrolls. */
+	void PipWheel(float Delta, const FVector2D& Absolute);
 	void PipUse();
 	bool PipKey(const FKeyEvent& Event);
 	void PipPointer(const FVector2D& Absolute, bool bClick);
@@ -196,6 +198,11 @@ private:
 	FFormKey PipSelected;
 	/** The first list row shown (or SPECIAL's selected row). */
 	int32 PipScroll = 0;
+	/** The quest page's objectives: scrolled by the wheel over them (when more than fit), for which quest, how many. */
+	int32 PipObjectiveScroll = 0;
+	FFormKey PipObjectiveQuest;
+	int32 PipObjectiveCount = 0;
+	static constexpr int32 PipObjectivesShown = 5;
 	/** The Pip-Boy's hum while it's up (an audio handle). */
 	int32 PipHum = 0;
 	int32 PipRevision = -1;
@@ -220,7 +227,7 @@ private:
 	void ContainerMove(int32 Delta);
 	void ContainerTransfer();
 	void ContainerTakeAll();
-	TWeakObjectPtr<class ACECharacter> LootTarget;
+	int32 LootId = 0;
 	FString LootName;
 	TArray<struct FCEInventoryItem> LootItems;
 	TArray<struct FCEFormRef> LootEquipped;

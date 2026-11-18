@@ -87,13 +87,15 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerTerminalChoose(const FCEFormRef& Reference, const FCEFormRef& Root, const FCEFormRef& Terminal, int32 ItemId);
 	/**
-	 * Searching (CEPlayerContainer.cpp). Server: opens a corpse for this player; what's in it goes to the client (the
-	 * container menu) now and whenever it changes, until it's closed or the player walks away.
+	 * Searching (CEPlayerContainer.cpp). Server: opens a corpse, or a placed container (CONT reference, contents kept
+	 * by the scripts' state) for this player; what's in it goes to the client (the container menu) now and whenever
+	 * it changes, until it's closed or the player walks away.
 	 */
 	void OpenContainer(class ACECharacter* Container);
-	/** Server -> client: the open container's name and contents; a null container closes the menu. */
+	void OpenContainer(const FFormKey& Reference, const FFormKey& Base, const FVector& Location);
+	/** Server -> client: the open container (an id per opening; 0 closes the menu), its name and contents. */
 	UFUNCTION(Client, Reliable)
-	void ClientShowContainer(class ACECharacter* Container, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped);
+	void ClientShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped);
 	/** Moves up to Count of an item between the player and the open container (bTake: to the player). */
 	UFUNCTION(Server, Reliable)
 	void ServerTransferItem(FCEFormRef Item, int32 Count, bool bTake);
@@ -107,6 +109,18 @@ public:
 	/** Debug: a placed actor's skeleton as a tree; bones its ragdoll simulates are marked, and each body part's bones counted. */
 	UFUNCTION(Exec)
 	void bonetree(const FString& Reference);
+	/** Debug: enables (or with 0 disables) a placed reference, as a script's Enable / Disable does. */
+	UFUNCTION(Exec)
+	void enableref(const FString& Reference, int32 bOn = 1);
+	/** Debug: lifts a script's screen fade (test shortcuts that skip the scene that fades back in). */
+	UFUNCTION(Exec)
+	void fadein();
+	/** Debug: the placed containers (CONT) within Radius cm, nearest first: reference, base, name, distance. */
+	UFUNCTION(Exec)
+	void containers(float Radius = 2000.f);
+	/** Debug: turn the view to a placed reference (Up cm above its origin). */
+	UFUNCTION(Exec)
+	void lookatref(const FString& Reference, float Up = 30.f);
 	/** Debug: a key for the open menu (container menu: E, R, A, D, W, S, Tab). */
 	UFUNCTION(Exec)
 	void menukey(const FString& Key);
@@ -434,11 +448,25 @@ public:
 
 private:
 	uint32 ScriptInputDisabled = 0;
-	/** Server: the container this player has open, and its inventory revision last sent. */
-	TWeakObjectPtr<class ACECharacter> OpenedContainer;
-	int32 SentContainerRevision = -1;
+	/** Server: the container this player has open (a body, or a placed container), and its contents' revision last sent. */
+	TWeakObjectPtr<class ACECharacter> OpenedBody;
+	FFormKey OpenedBox;
+	FFormKey OpenedBoxBase;
+	FVector OpenedBoxAt = FVector::ZeroVector;
+	int32 OpenedId = 0;
+	int64 SentContainerRevision = -1;
+	bool IsContainerOpen() const { return OpenedId != 0; }
+	void CloseOpenedContainer(const TCHAR* Why);
+	/** Forgets what's open (a placed container's lid shuts if nobody else has it open). */
+	void ReleaseOpened();
 	void SendContainer();
 	bool CanSearch(const class ACECharacter& Container) const;
+	bool InSearchRange() const;
+	TArray<FCEInventoryItem> OpenedItems() const;
+	int64 OpenedRevision() const;
+	/** Moves up to Count of Item out of (bTake) or into the open container; how many moved. */
+	int32 MoveOpened(const FFormKey& Item, int32 Count, bool bTake);
+	FFormKey OpenedReference() const;
 	void TickContainer();
 	void TickNetTest();
 	void FinishNetTest(const TCHAR* Which, bool bPass, const FString& Detail);

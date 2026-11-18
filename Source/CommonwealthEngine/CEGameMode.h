@@ -117,7 +117,11 @@ private:
 	FString LoadedHostName;
 	/** Through a load door: an autosave once everyone has arrived (ce.Save.Autosave). */
 	bool bAutosavePending = false;
-	TMap<FFormKey, FCESavedCharacter> LoadedNpcs;
+	/**
+	 * Placed NPCs not spawned now but met before: from a loaded save, or remembered as their cells unloaded (what
+	 * they carry, whether dead). Saves write these with the spawned ones.
+	 */
+	TMap<FFormKey, FCESavedCharacter> RememberedNpcs;
 	TSet<TWeakObjectPtr<APlayerController>> RestoredPlayers;
 	double LoadedAt = 0.0;
 	/** Started at the main menu: no cell yet, so the players float (nothing to stand on) until New loads one. */
