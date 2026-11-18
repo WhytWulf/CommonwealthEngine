@@ -89,6 +89,9 @@ public:
 	void SetExterior(const FFormKey& World);
 	/** Server: a door or lid changed. */
 	void SetDoor(const FFormKey& Door, bool bOpen);
+	/** Server: a lock changed (players' HUDs show it); clients: a lock as it is now, if it changed this session. */
+	void SetLocked(const FFormKey& Reference, bool bLocked);
+	TOptional<bool> GetLockChange(const FFormKey& Reference) const;
 
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
@@ -151,6 +154,10 @@ private:
 
 	UPROPERTY(ReplicatedUsing = OnRep_Exterior)
 	FCENetForm Exterior;
+
+	/** Locks unlocked or locked since the session started (bOpen: locked). */
+	UPROPERTY(Replicated)
+	TArray<FCENetDoor> Locks;
 
 	UFUNCTION()
 	void OnRep_Exterior();

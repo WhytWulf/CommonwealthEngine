@@ -5,6 +5,7 @@
 #include "CECharacter.h"
 #include "CEInterface.h"
 #include "CEPlayerController.h"
+#include "CEGameState.h"
 #include "CEData/PluginHeader.h"
 #include "CEUI/SwfView.h"
 #include "CEWorld/CECellActor.h"
@@ -224,6 +225,33 @@ bool FCEHud::UpdateRollover()
 				else if (Type == MakeTag("WEAP") || Type == MakeTag("ARMO") || Type == MakeTag("ALCH") || Type == MakeTag("AMMO") || Type == MakeTag("MISC")
 					|| Type == MakeTag("BOOK") || Type == MakeTag("NOTE") || Type == MakeTag("KEYM")) Verb = TEXT("Take");
 				if (!Verb.IsEmpty()) Name = Data->GetDisplayName(Base);
+				// Locked (and shut): Unlock with its key in the pack, Pick a lock that can be, else just Locked.
+				if (Type == MakeTag("DOOR") || Type == MakeTag("CONT"))
+				{
+					const UCEScriptSubsystem* Scripts = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+					UCEScriptSubsystem::FLock Lock = Scripts ? Scripts->GetLock(Reference) : UCEScriptSubsystem::FLock();
+					if (const ACEGameState* State = PC->GetWorld()->GetGameState<ACEGameState>(); State && !PC->HasAuthority())
+					{
+						if (const TOptional<bool> Changed = State->GetLockChange(Reference)) Lock.bLocked = *Changed;
+					}
+					const ACECharacter* Body = Cast<ACECharacter>(PC->GetPawn());
+					if (Lock.bLocked && !Cell->IsDoorOpen(Reference).Get(false))
+					{
+						auto Say = [&](const TCHAR* Setting, const TCHAR* Fallback)
+						{
+							const FString Text = Scripts ? Scripts->GetGameSettingString(Setting) : FString();
+							return Text.IsEmpty() ? FString(Fallback) : Text;
+						};
+						const FString Level = Scripts ? Scripts->GetLockLevelName(Lock.Level) : FString();
+						if (!Lock.Key.IsNull() && Body && CEWorld::InventoryCount(Body->GetInventory(), Lock.Key) > 0) Verb = Say(TEXT("sUnlock"), TEXT("Unlock"));
+						else
+						{
+							// As the game: Pick, or Locked when it can't be (barred, a terminal's, a key's only).
+							Verb = Lock.Level <= 100 ? FString(TEXT("Pick")) : Say(TEXT("sLocked"), TEXT("Locked"));
+							if (!Level.IsEmpty()) Name = FString::Printf(TEXT("%s (%s)"), *Name, *Level);
+						}
+					}
+				}
 			}
 		}
 	}

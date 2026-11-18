@@ -310,14 +310,19 @@ void ACEPlayerController::containers(float Radius)
 	const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
 	if (!Me || !Data) return;
 	TArray<TPair<double, FString>> Found;
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
 	{
 		for (const FCellRenderList::FItem& Item : It->GetPlacedItems())
 		{
-			if (Item.BaseType != CEData::MakeTag("CONT") || Item.bHasLocal) continue;
+			if ((Item.BaseType != CEData::MakeTag("CONT") && Item.BaseType != CEData::MakeTag("DOOR")) || Item.bHasLocal) continue;
 			const double Distance = FVector::Dist(CEWorld::ToUnrealPosition(Item.Placement.Position), Me->GetActorLocation());
 			if (Distance > Radius) continue;
-			Found.Emplace(Distance, FString::Printf(TEXT("%s base %s '%s' %.0f cm"), *Item.Reference.ToString(), *Item.Base.ToString(), *Data->GetDisplayName(Item.Base), Distance));
+			const UCEScriptSubsystem::FLock Lock = Scripts ? Scripts->GetLock(Item.Reference) : UCEScriptSubsystem::FLock();
+			if (Item.BaseType == CEData::MakeTag("DOOR") && !Lock.bLocked) continue;
+			Found.Emplace(Distance, FString::Printf(TEXT("%s %s base %s '%s' %.0f cm%s"), Item.BaseType == CEData::MakeTag("DOOR") ? TEXT("door") : TEXT("container"),
+				*Item.Reference.ToString(), *Item.Base.ToString(), *Data->GetDisplayName(Item.Base), Distance,
+				Lock.bLocked ? *FString::Printf(TEXT(" LOCKED level %d key %s"), Lock.Level, *Lock.Key.ToString()) : TEXT("")));
 		}
 	}
 	Found.Sort([](const TPair<double, FString>& A, const TPair<double, FString>& B) { return A.Key < B.Key; });

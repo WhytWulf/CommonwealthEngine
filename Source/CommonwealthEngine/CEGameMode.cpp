@@ -111,6 +111,11 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			}
 		};
 		Scripts->ShowNotification = [ForEachPlayer](const FString& Text) { ForEachPlayer([&](ACEPlayerController& PC) { PC.ClientNotification(Text); }); };
+		// Locks the players see change (their HUDs say Pick or Open).
+		Scripts->OnLockChanged.AddWeakLambda(this, [this](const FFormKey& Reference, bool bLocked)
+		{
+			if (ACEGameState* State = GetGameState<ACEGameState>()) State->SetLocked(Reference, bLocked);
+		});
 		// Scripts' Kill and StartCombat reach the characters; IsInCombat asks them.
 		Scripts->OnKillActor = [Find](const FFormKey& Actor, const FFormKey& Killer)
 		{
@@ -951,6 +956,13 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		return;
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("Activate: %s"), *Result.Description);
+	if (Result.bLocked)
+	{
+		// Its key opens it (then it's used as if unlocked); otherwise the lock is to be picked.
+		ACEPlayerController* PC = Cast<ACEPlayerController>(Who);
+		if (PC && PC->TryLocked(Result.Reference)) Activate(Who, Start, Direction);
+		return;
+	}
 	if (!Result.Reference.IsNull())
 	{
 		// Every player is the player to scripts for now (multiplayer: the activating player's reference, see SPEC).

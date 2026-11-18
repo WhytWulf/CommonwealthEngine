@@ -93,6 +93,8 @@ public:
 		/** A container (CONT base) to search, and where it is (Unreal world); null base if none. Its lid (if any) opens. */
 		FFormKey ContainerBase;
 		FVector ContainerLocation = FVector::ZeroVector;
+		/** Reference is a locked door or container (shut): nothing opened; the caller unlocks it or offers to pick it. */
+		bool bLocked = false;
 	};
 
 	/**

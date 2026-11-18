@@ -303,6 +303,7 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACEGameState, Cell);
 	DOREPLIFETIME(ACEGameState, Doors);
+	DOREPLIFETIME(ACEGameState, Locks);
 	DOREPLIFETIME(ACEGameState, Exterior);
 	DOREPLIFETIME(ACEGameState, Sky);
 }
@@ -365,6 +366,25 @@ void ACEGameState::SetDoor(const FFormKey& Door, bool bOpen)
 		Existing->Door = Key;
 	}
 	Existing->bOpen = bOpen;
+}
+
+void ACEGameState::SetLocked(const FFormKey& Reference, bool bLocked)
+{
+	const FCENetForm Key(Reference);
+	FCENetDoor* Existing = Locks.FindByPredicate([&](const FCENetDoor& D) { return D.Door == Key; });
+	if (!Existing)
+	{
+		Existing = &Locks.AddDefaulted_GetRef();
+		Existing->Door = Key;
+	}
+	Existing->bOpen = bLocked;
+}
+
+TOptional<bool> ACEGameState::GetLockChange(const FFormKey& Reference) const
+{
+	const FCENetForm Key(Reference);
+	const FCENetDoor* Found = Locks.FindByPredicate([&](const FCENetDoor& D) { return D.Door == Key; });
+	return Found ? TOptional<bool>(Found->bOpen) : TOptional<bool>();
 }
 
 void ACEGameState::OnRep_Cell()

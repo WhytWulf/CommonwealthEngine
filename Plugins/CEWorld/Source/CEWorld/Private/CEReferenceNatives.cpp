@@ -322,23 +322,11 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	});
 	V.RegisterNative(Ref, TEXT("IsDeleted"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->Deleted.Contains(Self(C))); });
 	// Locks: XLOC (level byte first) until scripts change them.
-	auto LockLevel = [this](const FFormKey& Reference) -> int32
-	{
-		if (const int32* L = State->LockLevels.Find(Reference)) return *L;
-		FRecordData R;
-		uint8 Level = 0;
-		return ReadRecord(Reference, R) && R.Read(Tag("XLOC"), 0, Level) ? int32(Level) : 0;
-	};
-	V.RegisterNative(Ref, TEXT("GetLockLevel"), [Self, LockLevel](FNativeCall& C) { C.Result = SV::MakeInt(LockLevel(Self(C))); });
+	V.RegisterNative(Ref, TEXT("GetLockLevel"), [this, Self](FNativeCall& C) { C.Result = SV::MakeInt(GetLock(Self(C)).Level); });
 	V.RegisterNative(Ref, TEXT("SetLockLevel"), [this, Self, Int](FNativeCall& C) { State->LockLevels.Add(Self(C), Int(C, 0, 0)); });
-	V.RegisterNative(Ref, TEXT("IsLocked"), [this, Self](FNativeCall& C)
-	{
-		if (const bool* L = State->Locked.Find(Self(C))) { C.Result = SV::MakeBool(*L); return; }
-		FRecordData R;
-		C.Result = SV::MakeBool(ReadRecord(Self(C), R) && R.Count(Tag("XLOC")) > 0);
-	});
-	V.RegisterNative(Ref, TEXT("Lock"), [this, Self, Bool](FNativeCall& C) { State->Locked.Add(Self(C), Bool(C, 0, true)); });
-	V.RegisterNative(Ref, TEXT("Unlock"), [this, Self](FNativeCall& C) { State->Locked.Add(Self(C), false); });
+	V.RegisterNative(Ref, TEXT("IsLocked"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(GetLock(Self(C)).bLocked); });
+	V.RegisterNative(Ref, TEXT("Lock"), [this, Self, Bool](FNativeCall& C) { SetLocked(Self(C), Bool(C, 0, true)); });
+	V.RegisterNative(Ref, TEXT("Unlock"), [this, Self](FNativeCall& C) { SetLocked(Self(C), false); });
 	V.RegisterNative(Ref, TEXT("AddToMap"), [this, Self](FNativeCall& C) { State->MapMarkers.Add(Self(C)); });
 	V.RegisterNative(Ref, TEXT("IsMapMarkerVisible"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->MapMarkers.Contains(Self(C))); });
 
@@ -594,4 +582,66 @@ void UCEScriptSubsystem::NotifyItemMoved(const FFormKey& Container, const FFormK
 	if (!State || Container.IsNull() || Count <= 0) return;
 	SendInventoryEvent(Container, bRemoved ? FName(TEXT("OnItemRemoved")) : FName(TEXT("OnItemAdded")), Item,
 		{ FormValue(Item, TEXT("Form")), SV::MakeInt(Count), SV(), FormValue(Other, TEXT("ObjectReference")) });
+}
+
+UCEScriptSubsystem::FLock UCEScriptSubsystem::GetLock(const FFormKey& Reference) const
+{
+	FLock Lock;
+	if (Reference.IsNull()) return Lock;
+	FRecordData R;
+	const bool bRecord = ReadRecord(Reference, R) && R.Count(CEData::MakeTag("XLOC")) > 0;
+	if (bRecord)
+	{
+		uint8 Level = 0;
+		uint32 Key = 0;
+		R.Read(CEData::MakeTag("XLOC"), 0, Level);
+		// A lock without a level is a novice one (as the editor saves it).
+		Lock.Level = Level ? Level : 1;
+		if (R.Read(CEData::MakeTag("XLOC"), 4, Key) && Key) Lock.Key = R.ResolveFormId(Key);
+		Lock.bLocked = true;
+	}
+	if (State)
+	{
+		if (const int32* Level = State->LockLevels.Find(Reference)) Lock.Level = *Level;
+		if (const bool* Locked = State->Locked.Find(Reference)) Lock.bLocked = *Locked;
+	}
+	if (Lock.bLocked && Lock.Level <= 0) Lock.Level = 1;
+	return Lock;
+}
+
+void UCEScriptSubsystem::SetLocked(const FFormKey& Reference, bool bLocked)
+{
+	if (!State || Reference.IsNull()) return;
+	const bool bWas = GetLock(Reference).bLocked;
+	State->Locked.Add(Reference, bLocked);
+	if (bWas == bLocked) return;
+	OnLockChanged.Broadcast(Reference, bLocked);
+	SendRefEvent(Reference, TEXT("OnLockStateChanged"));
+}
+
+bool UCEScriptSubsystem::HasPerk(const FFormKey& Actor, const FFormKey& Perk) const
+{
+	const TSet<FFormKey>* Perks = State ? State->Perks.Find(Actor) : nullptr;
+	return Perks && Perks->Contains(Perk);
+}
+
+void UCEScriptSubsystem::SetLockLevel(const FFormKey& Reference, int32 Level)
+{
+	if (State && !Reference.IsNull()) State->LockLevels.Add(Reference, Level);
+}
+
+FString UCEScriptSubsystem::GetLockLevelName(int32 Level) const
+{
+	struct FName_ { const TCHAR* Setting; const TCHAR* Fallback; };
+	const FName_ Name = Level <= 25 ? FName_{ TEXT("sLockLevelNameEasy"), TEXT("Novice") }
+		: Level <= 50 ? FName_{ TEXT("sLockLevelNameAverage"), TEXT("Advanced") }
+		: Level <= 75 ? FName_{ TEXT("sLockLevelNameHard"), TEXT("Expert") }
+		: Level <= 100 ? FName_{ TEXT("sLockLevelNameVeryHard"), TEXT("Master") }
+		: Level == 251 ? FName_{ TEXT("sLockLevelNameBarred"), TEXT("Barred") }
+		: Level == 252 ? FName_{ TEXT("sLockLevelNameChained"), TEXT("Chained") }
+		: Level == 253 ? FName_{ TEXT("sLockLevelNameTerminal"), TEXT("Terminal") }
+		: Level == 254 ? FName_{ TEXT("sLockLevelNameinaccessible"), TEXT("Inaccessible") }
+		: FName_{ TEXT("sLockLevelNameImpossible"), TEXT("Requires Key") };
+	const FString Text = GetGameSettingString(Name.Setting);
+	return Text.IsEmpty() ? FString(Name.Fallback) : Text;
 }

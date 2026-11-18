@@ -115,7 +115,7 @@ public:
 	/** Debug: lifts a script's screen fade (test shortcuts that skip the scene that fades back in). */
 	UFUNCTION(Exec)
 	void fadein();
-	/** Debug: the placed containers (CONT) within Radius cm, nearest first: reference, base, name, distance. */
+	/** Debug: the placed containers (CONT) and locked doors within Radius cm, nearest first: reference, base, name, distance, lock. */
 	UFUNCTION(Exec)
 	void containers(float Radius = 2000.f);
 	/** Debug: turn the view to a placed reference (Up cm above its origin). */
@@ -124,6 +124,23 @@ public:
 	/** Debug: a key for the open menu (container menu: E, R, A, D, W, S, Tab). */
 	UFUNCTION(Exec)
 	void menukey(const FString& Key);
+	/**
+	 * Locks (CEPlayerLockpick.cpp). Server: Activate met a locked door or container. A key the player carries unlocks
+	 * it (true: activate it again); otherwise they pick the lock (the lockpicking screen) if they can, or hear why not.
+	 */
+	bool TryLocked(const FFormKey& Reference);
+	/** Server -> client: pick this lock (its level: 1..100). */
+	UFUNCTION(Client, Reliable)
+	void ClientStartLockpick(FCEFormRef Reference, int32 Level);
+	/** Client -> server: the pick broke (one bobby pin used up), or (bOpened) the lock turned; or the player gave up (bQuit). */
+	UFUNCTION(Server, Reliable)
+	void ServerLockpickResult(FCEFormRef Reference, bool bOpened, bool bQuit);
+	/** Debug: locks (or with 0 unlocks) a placed reference; Level >= 0 sets its lock level too. */
+	UFUNCTION(Exec)
+	void lockref(const FString& Reference, int32 bLock = 1, int32 Level = -1);
+	/** Debug: on the lockpicking screen, the pick to Angle (degrees, 0 straight up, + right) and the lock turned for Seconds. */
+	UFUNCTION(Exec)
+	void picklock(float Angle, float Seconds = 1.f);
 	/** Server -> client: a game menu a script opened ("LooksMenu"); its closing goes back with ServerMenuClosed. */
 	UFUNCTION(Client, Reliable)
 	void ClientOpenMenu(const FString& Menu);
@@ -450,6 +467,10 @@ private:
 	uint32 ScriptInputDisabled = 0;
 	/** Server: the container this player has open (a body, or a placed container), and its contents' revision last sent. */
 	TWeakObjectPtr<class ACECharacter> OpenedBody;
+	/** Server: the lock this player is picking (null: none). */
+	FFormKey PickingLock;
+	/** Server: which Locksmith ranks a lock level needs, and whether this player has it (else the message why not). */
+	bool CanPick(int32 Level, FString& OutWhyNot) const;
 	FFormKey OpenedBox;
 	FFormKey OpenedBoxBase;
 	FVector OpenedBoxAt = FVector::ZeroVector;

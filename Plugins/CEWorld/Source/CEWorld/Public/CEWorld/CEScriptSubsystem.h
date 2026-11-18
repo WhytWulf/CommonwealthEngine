@@ -322,6 +322,25 @@ public:
 	uint32 GetReferenceItemsRevision(const FFormKey& Reference) const;
 	/** OnItemRemoved (bRemoved) or OnItemAdded to Container's scripts: Count of Item went to / came from Other. */
 	void NotifyItemMoved(const FFormKey& Container, const FFormKey& Item, int32 Count, bool bRemoved, const FFormKey& Other);
+
+	/** A door's or container's lock: whether it's locked now, its level (1..100 pickable; 251 barred, 252 chained,
+	 *  253 terminal, 254 inaccessible, 255 key only) and its key (null: none). From the reference's XLOC until scripts
+	 *  or the player change it. */
+	struct FLock
+	{
+		bool bLocked = false;
+		int32 Level = 0;
+		FFormKey Key;
+	};
+	FLock GetLock(const FFormKey& Reference) const;
+	/** Locks or unlocks (a key, a picked lock, a script): OnLockStateChanged to its scripts, OnLockChanged here. */
+	void SetLocked(const FFormKey& Reference, bool bLocked);
+	void SetLockLevel(const FFormKey& Reference, int32 Level);
+	/** A lock level's name as the game shows it (Novice .. Master, Barred, Chained, Terminal, Inaccessible, Requires Key). */
+	FString GetLockLevelName(int32 Level) const;
+	TMulticastDelegate<void(const FFormKey& Reference, bool bLocked)> OnLockChanged;
+	/** Whether an actor has a perk (scripts' AddPerk; the player's perks). */
+	bool HasPerk(const FFormKey& Actor, const FFormKey& Perk) const;
 	/** An actor died (or came back: bDead false): the dead set, and OnDying / OnDeath with the killer (null: none). */
 	void SetActorDead(const FFormKey& Reference, bool bDead, const FFormKey& Killer = FFormKey(), bool bEvents = true);
 	/** OnCombatStateChanged (0 not in combat, 1 in combat, 2 searching) to the actor's scripts. */

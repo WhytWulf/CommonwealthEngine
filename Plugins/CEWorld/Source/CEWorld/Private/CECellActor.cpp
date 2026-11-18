@@ -2275,6 +2275,13 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 		Result.Description = FString::Printf(TEXT("%s (activation blocked by script)"), *Door->Reference.ToString());
 		return Result;
 	}
+	if (Door && Scripts && !(Animated.IsValidIndex(Door->AnimatedIndex) && Animated[Door->AnimatedIndex].bOpen) && Scripts->GetLock(Door->Reference).bLocked)
+	{
+		Result.Reference = Door->Reference;
+		Result.bLocked = true;
+		Result.Description = FString::Printf(TEXT("%s (locked)"), *Door->Reference.ToString());
+		return Result;
+	}
 	if (Door && Door->bHasTeleport)
 	{
 		Result.Reference = Door->Reference;
@@ -2334,6 +2341,12 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 			if (Scripts && Scripts->IsActivationBlocked(Item.Reference))
 			{
 				Result.Description = FString::Printf(TEXT("%s (activation blocked by script)"), *Item.Reference.ToString());
+				return Result;
+			}
+			if (Scripts && Scripts->GetLock(Item.Reference).bLocked)
+			{
+				Result.bLocked = true;
+				Result.Description = FString::Printf(TEXT("container %s (locked)"), *Item.Reference.ToString());
 				return Result;
 			}
 			Result.ContainerBase = Item.Base;

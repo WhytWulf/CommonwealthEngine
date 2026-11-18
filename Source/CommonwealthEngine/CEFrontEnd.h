@@ -24,7 +24,7 @@ namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; class FSwfMo
 class FCEFrontEnd
 {
 public:
-	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue, Special, Container };
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue, Special, Container, Lockpick };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
 	~FCEFrontEnd();
@@ -54,6 +54,14 @@ public:
 	 * (Id: one per opening). Opens the menu, refreshes it, or (Id 0) closes it.
 	 */
 	void ShowContainer(int32 Id, const FString& Name, const TArray<struct FCEInventoryItem>& Items, const TArray<struct FCEFormRef>& Equipped);
+	/**
+	 * Lockpicking (CELockpickScreen.cpp): the lock and a bobby pin. The mouse moves the pick, A/D (or the left button)
+	 * turn the lock; it turns all the way only with the pick near the sweet spot, otherwise it sticks and the pick
+	 * strains until it breaks. Tab leaves.
+	 */
+	void ShowLockpick(const struct FCEFormRef& Reference, int32 Level);
+	/** Tests (the picklock command): the pick to an angle and the lock turned for a while. */
+	void TestPick(float Angle, float Seconds);
 	/** A key as the open container menu takes it (tests: the menukey command); false if it isn't open or takes no such key. */
 	bool MenuKey(const FKey& Key);
 	/** The container menu's movie while it's open (for the uitree command). */
@@ -231,6 +239,40 @@ private:
 	FString LootName;
 	TArray<struct FCEInventoryItem> LootItems;
 	TArray<struct FCEFormRef> LootEquipped;
+	TSharedRef<SWidget> BuildLockpick();
+	void TickLockpick(float DeltaSeconds);
+	bool LockpickKey(const FKey& Key, bool bDown);
+	/** The mouse points the pick (degrees from straight up, + right); it stays put while the lock turns. */
+	void LockpickAim(float Angle);
+	int32 LockpickPins() const;
+public:
+	/** The lockpicking screen's state (drawn by its view). */
+	struct FLockpick
+	{
+		FFormKey Reference;
+		int32 Level = 1;
+		FString LevelName;
+		/** Degrees: the pick (-90..90, 0 up), the lock's turn (0..90), the sweet spot, its width and the give round it. */
+		float Pick = 0.f;
+		float Turn = 0.f;
+		float SweetSpot = 0.f;
+		float Width = 30.f;
+		float Give = 45.f;
+		/** The pick's strength left (1 new, 0 broken) and how hard it's straining now (0..1, shakes it). */
+		float Health = 1.f;
+		float Strain = 0.f;
+		bool bTurning = false;
+		/** Keys (and mouse buttons) held that turn the lock. */
+		TSet<FKey> Held;
+		/** Tests: seconds left of turning. */
+		float TestTurn = 0.f;
+		int32 StrainSound = 0;
+		int32 TurnSound = 0;
+		int32 Pins = 0;
+	};
+	const FLockpick& GetLockpick() const { return Lock; }
+private:
+	FLockpick Lock;
 	/** The side picked out: 0 the player's, 1 the container's. */
 	int32 LootSide = 1;
 	FFormKey LootSelected[2];

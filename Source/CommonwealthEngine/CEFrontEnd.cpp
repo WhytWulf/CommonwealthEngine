@@ -409,6 +409,17 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 		Owner->ServerMenuClosed(Menu);
 	}
 	if (Was == EScreen::Terminal && NewScreen != EScreen::Terminal) TerminalPages.Reset();
+	// Leaving the lock (Tab, Esc, or out of pins): the server stops expecting a result; its sounds stop.
+	if (Was == EScreen::Lockpick && NewScreen != EScreen::Lockpick)
+	{
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get()))
+		{
+			if (Lock.StrainSound) Audio->Stop(Lock.StrainSound, 0.1f);
+			if (Lock.TurnSound) Audio->Stop(Lock.TurnSound, 0.1f);
+		}
+		if (!Lock.Reference.IsNull()) Owner->ServerLockpickResult(FCEFormRef(Lock.Reference), false, true);
+		Lock = FLockpick();
+	}
 	// The container menu closed here (Tab, Esc): the server stops sending what's in it.
 	if (Was == EScreen::Container && NewScreen != EScreen::Container)
 	{
@@ -456,12 +467,13 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	case EScreen::Dialogue: Widget = BuildDialogue(); break;
 	case EScreen::Special: Widget = BuildSpecial(); break;
 	case EScreen::Container: Widget = BuildContainer(); break;
+	case EScreen::Lockpick: Widget = BuildLockpick(); break;
 	default: break;
 	}
 	Viewport = View;
 	View->AddViewportWidgetContent(Widget.ToSharedRef(), 20);
 	SetInputForMenu(true);
-	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie"), TEXT("dialogue"), TEXT("special"), TEXT("container") };
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie"), TEXT("dialogue"), TEXT("special"), TEXT("container"), TEXT("lockpick") };
 	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), Names[uint8(NewScreen)]);
 }
 
@@ -488,6 +500,11 @@ void FCEFrontEnd::Tick(float DeltaSeconds)
 			MenuMusic = Audio->PlayFile(Theme, true, nullptr, 1.f, 0.f, 0.f, nullptr, TEXT("Music"));
 			UE_LOG(LogCommonwealth, Log, TEXT("Main menu music: %s%s"), *Theme, MenuMusic ? TEXT("") : TEXT(" (not found)"));
 		}
+	}
+	if (Screen == EScreen::Lockpick)
+	{
+		TickLockpick(DeltaSeconds);
+		return;
 	}
 	if (Screen == EScreen::PipBoy)
 	{
