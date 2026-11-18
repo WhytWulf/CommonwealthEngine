@@ -5,6 +5,7 @@
 #include "CEData/FormKey.h"
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEInventory.h"
+#include "CEProgression.h"
 
 /**
  * Saved games (the host's): where everyone is, the time and weather, each player's character (by player name, so
@@ -29,12 +30,15 @@ struct FCESavedCharacter
 	bool bWeaponDrawn = false;
 	float Health = 0.f;
 	float HealthMax = 0.f;
+	/** Players: S.P.E.C.I.A.L. (empty: not chosen), level, experience and perks (from version 2). */
+	TArray<uint8> Special;
+	FCEProgression Progression;
 	/**
 	 * Not saved: whether a restore puts it back where it was. A save's characters are; NPCs remembered as their cell
 	 * unloaded only if dead (the living go back to their placements, or where scripts moved them).
 	 */
 	bool bKeepPlace = true;
-	void Serialize(FArchive& Ar);
+	void Serialize(FArchive& Ar, uint32 Version);
 };
 
 struct FCESaveHeader

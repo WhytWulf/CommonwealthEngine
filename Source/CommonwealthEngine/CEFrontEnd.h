@@ -24,7 +24,7 @@ namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; class FSwfMo
 class FCEFrontEnd
 {
 public:
-	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue, Special, Container, Lockpick };
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue, Special, Container, Lockpick, Perks };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
 	~FCEFrontEnd();
@@ -59,9 +59,11 @@ public:
 	 * turn the lock; it turns all the way only with the pick near the sweet spot, otherwise it sticks and the pick
 	 * strains until it breaks. Tab leaves.
 	 */
-	void ShowLockpick(const struct FCEFormRef& Reference, int32 Level);
+	void ShowLockpick(const struct FCEFormRef& Reference, int32 Level, float SweetSpotScale = 1.f, bool bUnbreakable = false);
 	/** Tests (the picklock command): the pick to an angle and the lock turned for a while. */
 	void TestPick(float Angle, float Seconds);
+	/** The perk chart (CEPerkChart.cpp): opened from the Pip-Boy (back there when it closes) or play. */
+	void OpenPerkChart(const FString& Select = FString());
 	/** A key as the open container menu takes it (tests: the menukey command); false if it isn't open or takes no such key. */
 	bool MenuKey(const FKey& Key);
 	/** The container menu's movie while it's open (for the uitree command). */
@@ -239,6 +241,49 @@ private:
 	FString LootName;
 	TArray<struct FCEInventoryItem> LootItems;
 	TArray<struct FCEFormRef> LootEquipped;
+	// The perk chart (CEPerkChart.cpp).
+	struct FPerkChartEntry
+	{
+		/** The first rank, and every rank in order (NNAM). */
+		FFormKey Head;
+		TArray<FFormKey> Ranks;
+		FString Name;
+		/** The S.P.E.C.I.A.L. it asks for (0..6; 7: none) and how much. */
+		int32 Special = 7;
+		int32 Required = 0;
+		FString Swf;
+	};
+	TSharedRef<SWidget> BuildPerkChart();
+	void BuildPerkChartList();
+	void RefreshPerkChart();
+	bool PerkChartKey(const FKey& Key);
+	void PerkChartPointer(const FVector2D& Absolute, bool bClick);
+	void PerkChartMove(int32 Delta);
+	void PerkChartUse();
+	const struct FPerkRecord* PerkRecord(const FFormKey& Perk);
+	int32 PerkRanksHeld(const FPerkChartEntry& Entry) const;
+	bool PerkRankAvailable(const FFormKey& Rank);
+	TMap<FFormKey, TSharedPtr<struct FPerkRecord>> PerkRecords;
+	/** What's listed: the chart's (perks asking for S.P.E.C.I.A.L.), or with the others too (X). */
+	TArray<FPerkChartEntry> PerkChart;
+	TArray<FPerkChartEntry> PerkChartSpecial;
+	TArray<FPerkChartEntry> PerkChartAll;
+	bool bPerkChartOthers = false;
+	bool bPerkChartBuilt = false;
+	/** The list picked out (0 perks, 1 S.P.E.C.I.A.L.), the rows picked out, the first perk row shown. */
+	int32 PerkSide = 0;
+	int32 PerkSelected = 0;
+	int32 PerkSpecial = 0;
+	int32 PerkScroll = 0;
+	int32 PerkRevision = -1;
+	float PerkFillScale = 0.f;
+	FFormKey PerkBoyShown;
+	EScreen PerkChartFrom = EScreen::None;
+	bool bPerkMouseSeen = false;
+	FVector2D PerkMouseAt = FVector2D::ZeroVector;
+	TSharedPtr<CEUI::FSwfLibrary> PerkLibrary;
+	TSharedPtr<CEUI::FSwfNode> PerkRoot;
+	TSharedPtr<CEUI::SSwfView> PerkView;
 	TSharedRef<SWidget> BuildLockpick();
 	void TickLockpick(float DeltaSeconds);
 	bool LockpickKey(const FKey& Key, bool bDown);
@@ -276,6 +321,8 @@ public:
 		TWeakObjectPtr<class ACELockpickRig> Rig;
 		int32 TurnSound = 0;
 		int32 Pins = 0;
+		/** The player's perks: pins never break (Locksmith's last rank). */
+		bool bUnbreakable = false;
 	};
 	const FLockpick& GetLockpick() const { return Lock; }
 private:

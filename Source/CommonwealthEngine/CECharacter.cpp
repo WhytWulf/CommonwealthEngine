@@ -146,6 +146,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, bNoClip);
 	DOREPLIFETIME(ACECharacter, Appearance);
 	DOREPLIFETIME(ACECharacter, Special);
+	DOREPLIFETIME_CONDITION(ACECharacter, Progression, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, IdleEditorId);
 	DOREPLIFETIME(ACECharacter, IdleSerial);
 	DOREPLIFETIME(ACECharacter, FurnitureBase);
@@ -185,6 +186,8 @@ void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 void ACECharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	// A player's own base perks, once the game data can be read.
+	if (!Progression.bSeeded && HasAuthority() && !IsNpc()) SeedProgression();
 	UpdateWater();
 	UpdateSnow(DeltaSeconds);
 	if (bDead && DeathFall >= 0.f) DeathFall = FMath::Min(1.f, DeathFall + DeltaSeconds / 0.7f);

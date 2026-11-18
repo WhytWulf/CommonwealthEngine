@@ -423,6 +423,11 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 		Lock = FLockpick();
 	}
 	// The container menu closed here (Tab, Esc): the server stops sending what's in it.
+	if (Was == EScreen::Perks && NewScreen != EScreen::Perks)
+	{
+		PerkRoot.Reset();
+		PerkView.Reset();
+	}
 	if (Was == EScreen::Container && NewScreen != EScreen::Container)
 	{
 		if (LootId != 0 && Owner.IsValid()) Owner->ServerCloseContainer();
@@ -470,12 +475,13 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	case EScreen::Special: Widget = BuildSpecial(); break;
 	case EScreen::Container: Widget = BuildContainer(); break;
 	case EScreen::Lockpick: Widget = BuildLockpick(); break;
+	case EScreen::Perks: Widget = BuildPerkChart(); break;
 	default: break;
 	}
 	Viewport = View;
 	View->AddViewportWidgetContent(Widget.ToSharedRef(), 20);
 	SetInputForMenu(true);
-	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie"), TEXT("dialogue"), TEXT("special"), TEXT("container"), TEXT("lockpick") };
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie"), TEXT("dialogue"), TEXT("special"), TEXT("container"), TEXT("lockpick"), TEXT("perks") };
 	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), Names[uint8(NewScreen)]);
 }
 
@@ -512,6 +518,12 @@ void FCEFrontEnd::Tick(float DeltaSeconds)
 	{
 		// The inventory replicates whenever the server changes it: show what's there now.
 		if (const ACECharacter* Body = GetBody(); Body && Body->GetInventoryRevision() != PipRevision) RefreshPipBoy();
+		return;
+	}
+	if (Screen == EScreen::Perks)
+	{
+		// Perks taken and points spent come back from the server.
+		if (const ACECharacter* Body = GetBody(); Body && Body->GetProgressionRevision() != PerkRevision) RefreshPerkChart();
 		return;
 	}
 	if (Screen == EScreen::Container)

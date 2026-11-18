@@ -23,8 +23,8 @@
 
 namespace
 {
-	const FLinearColor Ink(0.86f, 0.93f, 0.80f);
-	const FLinearColor Dim(0.45f, 0.52f, 0.42f);
+	const FLinearColor MenuInk(0.86f, 0.93f, 0.80f);
+	const FLinearColor MenuDim(0.45f, 0.52f, 0.42f);
 	const FLinearColor Selected(0.98f, 0.78f, 0.35f);
 	constexpr float LabelWidth = 300.f;
 
@@ -35,7 +35,7 @@ namespace
 		return SNew(STextBlock).Text(FText::FromString(S)).Font(Font(Size)).ColorAndOpacity(Color).AutoWrapText(bWrap);
 	}
 
-	TSharedRef<SWidget> Button(const FString& Label, TFunction<void()> OnClick, int32 Size = 13, TFunction<bool()> Enabled = nullptr, FLinearColor Color = Ink)
+	TSharedRef<SWidget> Button(const FString& Label, TFunction<void()> OnClick, int32 Size = 13, TFunction<bool()> Enabled = nullptr, FLinearColor Color = MenuInk)
 	{
 		return SNew(SButton)
 			.ContentPadding(FMargin(10.f, 3.f))
@@ -185,8 +185,8 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 
 	if (!McmMods.IsValidIndex(McmMod))
 	{
-		if (McmMods.IsEmpty()) Row(Text(TEXT("No installed mod offers settings (MCM/Config/<mod>/config.json)."), 14, Dim, true));
-		if (!bHost) Row(Text(TEXT("Mod settings belong to the host's game: you can't change them here."), 13, Dim, true));
+		if (McmMods.IsEmpty()) Row(Text(TEXT("No installed mod offers settings (MCM/Config/<mod>/config.json)."), 14, MenuDim, true));
+		if (!bHost) Row(Text(TEXT("Mod settings belong to the host's game: you can't change them here."), 13, MenuDim, true));
 		for (int32 i = 0; i < McmMods.Num(); ++i)
 		{
 			Row(SNew(SBox).Padding(0.f, 1.f)[Button(McmMods[i].DisplayName, [this, i] { OpenMod(i, 0); }, 15, [bHost] { return bHost; })]);
@@ -201,7 +201,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 		for (int32 i = 0; i < Mod.Pages.Num(); ++i)
 		{
 			const FString Name = Mod.Pages[i].Name.IsEmpty() ? FString(TEXT("About")) : CEData::McmPlainText(Translated(Data.Get(), Mod.Pages[i].Name, Own));
-			Tabs->AddSlot().AutoWidth().Padding(0.f, 0.f, 4.f, 0.f)[Button(Name, [this, i] { OpenMod(McmMod, i); }, 13, nullptr, i == McmPage ? Selected : Ink)];
+			Tabs->AddSlot().AutoWidth().Padding(0.f, 0.f, 4.f, 0.f)[Button(Name, [this, i] { OpenMod(McmMod, i); }, 13, nullptr, i == McmPage ? Selected : MenuInk)];
 		}
 		const FMcmPage* Page = Mod.Pages.IsValidIndex(McmPage) ? &Mod.Pages[McmPage] : nullptr;
 		const FString ModName = Mod.ModName;
@@ -234,7 +234,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 			auto Line = [&](TSharedRef<SWidget> Value) -> TSharedRef<SWidget>
 			{
 				return SNew(SHorizontalBox).ToolTipText(FText::FromString(Help))
-					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[SNew(SBox).WidthOverride(LabelWidth)[Text(Label, 13, Dim, true)]]
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[SNew(SBox).WidthOverride(LabelWidth)[Text(Label, 13, MenuDim, true)]]
 					+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(8.f, 0.f, 0.f, 0.f)[Value];
 			};
 			// Steps through Count values: < value > (and << >> by ten).
@@ -246,7 +246,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 				Box->AddSlot().AutoWidth().Padding(1.f)[Button(TEXT("<"), [Step] { Step(-1); }, 12, [bHost] { return bHost; })];
 				Box->AddSlot().FillWidth(1.f).VAlign(VAlign_Center).HAlign(HAlign_Center).Padding(6.f, 0.f)
 				[
-					SNew(STextBlock).Font(Font(13)).ColorAndOpacity(Ink)
+					SNew(STextBlock).Font(Font(13)).ColorAndOpacity(MenuInk)
 					.Text_Lambda([Current, NameOf, Count] { const int32 At = Current(); return FText::FromString(At >= 0 && At < Count ? NameOf(At) : FString(TEXT("?"))); })
 				];
 				Box->AddSlot().AutoWidth().Padding(1.f)[Button(TEXT(">"), [Step] { Step(1); }, 12, [bHost] { return bHost; })];
@@ -255,8 +255,8 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 			};
 			TSharedPtr<SWidget> W;
 			const FString Type = C.Type.ToLower();
-			if (Type == TEXT("section")) W = SNew(SBox).Padding(0.f, 12.f, 0.f, 2.f)[Text(Label, 16, Ink)];
-			else if (Type == TEXT("text")) W = Text(Label, 13, Ink, true);
+			if (Type == TEXT("section")) W = SNew(SBox).Padding(0.f, 12.f, 0.f, 2.f)[Text(Label, 16, MenuInk)];
+			else if (Type == TEXT("text")) W = Text(Label, 13, MenuInk, true);
 			else if (Type == TEXT("spacer")) W = SNew(SBox).HeightOverride(10.f);
 			else if (Type == TEXT("image") || Type == TEXT("hiddenswitcher")) continue;
 			else if (Type == TEXT("switcher") || Type == TEXT("checkbox"))
@@ -306,7 +306,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 			{
 				// Hotkeys, positioners and other controls need the game's own key and HUD plumbing.
 				++Unsupported;
-				W = Line(Text(FString::Printf(TEXT("(%s: not available here)"), *C.Type), 12, Dim));
+				W = Line(Text(FString::Printf(TEXT("(%s: not available here)"), *C.Type), 12, MenuDim));
 			}
 			if (!C.GroupCondition.IsEmpty())
 			{
@@ -314,7 +314,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 			}
 			Row(W.ToSharedRef());
 		}
-		if (!bHost) Body->InsertSlot(0).AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[Text(TEXT("These are the host's settings: only they can change them."), 13, Dim, true)];
+		if (!bHost) Body->InsertSlot(0).AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[Text(TEXT("These are the host's settings: only they can change them."), 13, MenuDim, true)];
 	}
 
 	return SNew(SBorder)
@@ -328,7 +328,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 				SNew(SBox).WidthOverride(900.f)
 				[
 					SNew(SVerticalBox)
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[SNew(STextBlock).Text(FText::FromString(Title)).Font(Font(28, "Bold")).ColorAndOpacity(Ink)]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[SNew(STextBlock).Text(FText::FromString(Title)).Font(Font(28, "Bold")).ColorAndOpacity(MenuInk)]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[SNew(SScrollBox).Orientation(Orient_Horizontal) + SScrollBox::Slot()[Tabs]]
 					+ SVerticalBox::Slot().FillHeight(1.f)[SNew(SScrollBox) + SScrollBox::Slot()[Body]]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 12.f, 0.f, 0.f).HAlign(HAlign_Left)

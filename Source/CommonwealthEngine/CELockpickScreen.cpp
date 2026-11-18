@@ -178,7 +178,7 @@ int32 FCEFrontEnd::LockpickPins() const
 	return CEWorld::InventoryCount(Body->GetInventory(), Data->GetDatabase().FindByEditorId(CEData::MakeTag("MISC"), TEXT("BobbyPin")));
 }
 
-void FCEFrontEnd::ShowLockpick(const FCEFormRef& Reference, int32 Level)
+void FCEFrontEnd::ShowLockpick(const FCEFormRef& Reference, int32 Level, float SweetSpotScale, bool bUnbreakable)
 {
 	Lock = FLockpick();
 	Lock.Reference = Reference.ToKey();
@@ -187,6 +187,9 @@ void FCEFrontEnd::ShowLockpick(const FCEFormRef& Reference, int32 Level)
 	Lock.SweetSpot = FMath::FRandRange(-85.f, 85.f);
 	Lock.Width = Level <= 25 ? 30.f : Level <= 50 ? 20.f : Level <= 75 ? 12.f : 6.f;
 	Lock.Give = Level <= 25 ? 40.f : Level <= 50 ? 30.f : Level <= 75 ? 22.f : 15.f;
+	// Perks widen it (Mod Lockpick Sweet Spot), or keep the pins whole.
+	Lock.Width = FMath::Clamp(Lock.Width * FMath::Max(SweetSpotScale, 0.1f), 2.f, 120.f);
+	Lock.bUnbreakable = bUnbreakable;
 	Lock.Pins = LockpickPins();
 	const UCEScriptSubsystem* Scripts = Owner.IsValid() ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 	Lock.LevelName = Scripts ? Scripts->GetLockLevelName(Level) : FString(LevelName(Level));
@@ -308,7 +311,7 @@ void FCEFrontEnd::TickLockpick(float DeltaSeconds)
 			// Stuck: the pick takes the strain until it snaps (sooner on harder locks).
 			Strain = 1.f;
 			const float Seconds = Lock.Level <= 25 ? 1.6f : Lock.Level <= 50 ? 1.3f : Lock.Level <= 75 ? 1.0f : 0.8f;
-			Lock.Health -= DeltaSeconds / Seconds;
+			if (!Lock.bUnbreakable) Lock.Health -= DeltaSeconds / Seconds;
 			if (Lock.Health <= 0.f)
 			{
 				UE_LOG(LogCommonwealth, Log, TEXT("Lockpick %s: the pin broke (pick %.0f, sweet spot %.0f)"), *Lock.Reference.ToString(), Lock.Pick, Lock.SweetSpot);

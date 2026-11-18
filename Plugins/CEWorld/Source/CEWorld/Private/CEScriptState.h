@@ -54,6 +54,9 @@ struct FCEScriptState
 	TMap<FFormKey, TMap<FFormKey, int32>> Inventories;
 	TMap<FFormKey, TMap<FFormKey, int32>> FactionRanks;
 	TMap<FFormKey, TSet<FFormKey>> Perks;
+	/** Actors whose perks were filled from their base's PRKR; decoded perk records (null: not a perk). */
+	TSet<FFormKey> PerksSeeded;
+	TMap<FFormKey, TSharedPtr<struct FPerkRecord>> PerkRecords;
 	TMap<FFormKey, TSet<FFormKey>> Spells;
 	/** (reference, keyword) -> linked reference set by SetLinkedRef (null target = unlinked). */
 	TMap<TPair<FFormKey, FFormKey>, FFormKey> Links;

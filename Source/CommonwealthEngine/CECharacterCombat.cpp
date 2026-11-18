@@ -16,6 +16,7 @@
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "CEData/CombatRecords.h"
+#include "CEData/PerkRecords.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/ItemRecords.h"
 #include "CEData/HavokPhysics.h"
@@ -118,9 +119,9 @@ void ACECharacter::LoadCombat()
 	const FFormKey Me = GetScriptReference();
 	if (!IsNpc())
 	{
-		// The player: 80 + 5 per point of Endurance (1 until S.P.E.C.I.A.L. is chosen).
-		const float Endurance = Scripts ? FMath::Max(1.f, Scripts->GetActorValue(Me, EnduranceValue())) : 1.f;
-		Setup->BaseHealth = 80.f + 5.f * Endurance;
+		// The player: 80 + 5 per point of Endurance (1 until S.P.E.C.I.A.L. is chosen), more each level (UpdatePlayerHealth).
+		const float Endurance = Special.Num() == 7 ? float(Special[2]) : Scripts ? FMath::Max(1.f, Scripts->GetActorValue(Me, EnduranceValue())) : 1.f;
+		Setup->BaseHealth = 80.f + 5.f * Endurance + (Progression.Level - 1) * (2.5f + 0.5f * Endurance);
 		Setup->UnarmedDamage = 4.f;
 		if (Data)
 		{
@@ -417,6 +418,19 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	if (!CombatSetup) LoadCombat();
 	if (!IsNpc() && CVarGodMode.GetValueOnGameThread()) return;
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	// Perks: the attacker's (Mod Weapon Attack Damage: the weapon, the target), the victim's (Mod Incoming Weapon Damage:
+	// the attacker, its weapon).
+	if (Source && Source != this && !Source->IsNpc())
+	{
+		const FFormKey Tabs[] = { Weapon, GetScriptReference() };
+		Amount = Source->ApplyPerks(uint8(EPerkEntryPoint::ModWeaponAttackDamage), Amount, Tabs);
+	}
+	if (!IsNpc())
+	{
+		const FFormKey Tabs[] = { Source ? Source->GetScriptReference() : FFormKey(), Weapon };
+		Amount = ApplyPerks(uint8(EPerkEntryPoint::ModIncomingWeaponDamage), Amount, Tabs);
+	}
+	if (Amount <= 0.f) return;
 	// Essential actors are knocked down, never killed: they keep 1.
 	bool bEssential = false;
 	if (IsNpc() && Scripts)
@@ -461,6 +475,8 @@ void ACECharacter::Kill(ACECharacter* Killer)
 	const FVector At = GetActorLocation() / CEWorld::UnitsToCm;
 	UE_LOG(LogCEWorld, Log, TEXT("Combat %s (%s): killed by %s at game %.0f %.0f %.0f"), *GetScriptReference().ToString(), CombatSetup ? *CombatSetup->EditorId : TEXT(""),
 		Killer ? *Killer->GetScriptReference().ToString() : TEXT("nothing"), At.X, -At.Y, At.Z);
+	// Experience for the player who killed it.
+	if (Killer && Killer != this && !Killer->IsNpc() && IsNpc()) Killer->AwardXP(KillExperience(Killer->GetProgression().Level), this);
 	if (!IsNpc())
 	{
 		ReviveAt = GetWorld()->GetTimeSeconds() + CVarRespawn.GetValueOnGameThread();
@@ -814,4 +830,46 @@ FTransform ACECharacter::DeathFallTransform() const
 	// Turned in the actor's frame about the feet: where the standing mesh's origin is.
 	const FVector Feet = MeshStanding.GetLocation();
 	return MeshStanding * FTransform(-Feet) * Fall * FTransform(Feet);
+}
+
+float ACECharacter::KillExperience(int32 PlayerLevel) const
+{
+	// Its level (ACBS: flags, XP offset, level; a level that follows the player's is a thousandth multiplier, kept
+	// within its calc min / max), then more the higher it is: an approximation of the game's (fXPModBase, fXPModMult).
+	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
+	FRecordData R;
+	FString Error;
+	uint32 Flags = 0;
+	int16 Offset = 0, Level = 1, Min = 0, Max = 0;
+	if (Data && Data->GetDatabase().Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x2, GetTypeHash(GetActorReference())), R, Error))
+	{
+		const uint32 Acbs = CEData::MakeTag("ACBS");
+		R.Read(Acbs, 0, Flags);
+		R.Read(Acbs, 4, Offset);
+		R.Read(Acbs, 6, Level);
+		R.Read(Acbs, 8, Min);
+		R.Read(Acbs, 10, Max);
+	}
+	float Effective = float(FMath::Max<int16>(1, Level));
+	if (Flags & 0x80)
+	{
+		Effective = FMath::RoundToFloat(PlayerLevel * Level / 1000.f);
+		Effective = FMath::Max(Effective, float(FMath::Max<int16>(1, Min)));
+		if (Max > 0) Effective = FMath::Min(Effective, float(Max));
+	}
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const float Base = Scripts ? Scripts->GetGameSettingFloat(TEXT("fXPModBase"), 1.f) : 1.f;
+	const float Mult = Scripts ? Scripts->GetGameSettingFloat(TEXT("fXPModMult"), 0.03f) : 0.03f;
+	return FMath::Max(1.f, 3.f * Effective * (Base + Mult * Effective) + Offset);
+}
+
+void ACECharacter::UpdatePlayerHealth()
+{
+	if (!HasAuthority() || IsNpc() || !CombatSetup) return;
+	const float Endurance = Special.Num() == 7 ? float(Special[2]) : 1.f;
+	const float Max = 80.f + 5.f * Endurance + (Progression.Level - 1) * (2.5f + 0.5f * Endurance);
+	const float Fraction = HealthMax > 0.f ? Health / HealthMax : 1.f;
+	CombatSetup->BaseHealth = Max;
+	HealthMax = Max;
+	if (!bDead) Health = FMath::Clamp(Fraction * Max, 1.f, Max);
 }

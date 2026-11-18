@@ -111,6 +111,28 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			}
 		};
 		Scripts->ShowNotification = [ForEachPlayer](const FString& Text) { ForEachPlayer([&](ACEPlayerController& PC) { PC.ClientNotification(Text); }); };
+		// The scripts' player is the host's character: its perks and level are that character's; experience scripts
+		// reward goes to every player (the quests are shared).
+		Scripts->GetPlayerPerks = [Find](TSet<FFormKey>& Out)
+		{
+			const ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference());
+			if (!Body) return false;
+			Out = Body->GetPerkSet();
+			return true;
+		};
+		Scripts->ChangePlayerPerk = [Find](const FFormKey& Perk, bool bAdd)
+		{
+			if (ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference())) Body->ChangePerk(Perk, bAdd);
+		};
+		Scripts->GetPlayerLevel = [Find]
+		{
+			const ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference());
+			return Body ? Body->GetProgression().Level : 1;
+		};
+		Scripts->RewardPlayerXP = [ForEachPlayer](int32 Amount)
+		{
+			ForEachPlayer([&](ACEPlayerController& PC) { if (ACECharacter* Body = Cast<ACECharacter>(PC.GetPawn())) Body->AwardXP(float(Amount)); });
+		};
 		// Locks the players see change (their HUDs say Pick or Open).
 		Scripts->OnLockChanged.AddWeakLambda(this, [this](const FFormKey& Reference, bool bLocked)
 		{

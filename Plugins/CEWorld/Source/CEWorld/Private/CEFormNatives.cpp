@@ -157,7 +157,12 @@ void UCEScriptSubsystem::RegisterFormNatives()
 	{
 		V.RegisterNative(Game, Name, [this](FNativeCall& C) { if (C.Args.Num() >= 2) State->GameSettings.Add(C.Args[0].AsString().ToLower(), C.Args[1].AsFloat()); });
 	}
-	V.RegisterNative(Game, TEXT("RewardPlayerXP"), [](FNativeCall& C) { UE_LOG(LogCEWorld, Log, TEXT("Scripts: the player is rewarded %d XP"), C.Args.Num() ? C.Args[0].AsInt() : 0); });
+	V.RegisterNative(Game, TEXT("RewardPlayerXP"), [this](FNativeCall& C)
+	{
+		const int32 Amount = C.Args.Num() ? C.Args[0].AsInt() : 0;
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: the player is rewarded %d XP"), Amount);
+		if (RewardPlayerXP && Amount > 0) RewardPlayerXP(Amount);
+	});
 
 	// ---------------------------------------------------------------- Form
 	const FName Form(TEXT("Form"));

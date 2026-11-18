@@ -237,9 +237,17 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	V.RegisterNative(Actor, TEXT("RemoveFromAllFactions"), [this, Self](FNativeCall& C) { State->FactionRanks.Add(Self(C)); });
 
 	// ---------------------------------------------------------------- perks and spells
-	V.RegisterNative(Actor, TEXT("AddPerk"), [this, Self](FNativeCall& C) { State->Perks.FindOrAdd(Self(C)).Add(ArgForm(C, 0)); });
-	V.RegisterNative(Actor, TEXT("RemovePerk"), [this, Self](FNativeCall& C) { State->Perks.FindOrAdd(Self(C)).Remove(ArgForm(C, 0)); });
-	V.RegisterNative(Actor, TEXT("HasPerk"), [this, Self](FNativeCall& C) { const TSet<FFormKey>* P = State->Perks.Find(Self(C)); C.Result = SV::MakeBool(P && P->Contains(ArgForm(C, 0))); });
+	// Perks: the player's are its character's (the game module's); others' are kept here, from their base's PRKR.
+	auto ChangePerk = [this](const FFormKey& Who, const FFormKey& Perk, bool bAdd)
+	{
+		if (Perk.IsNull()) return;
+		if (Who == PlayerReference() && ChangePlayerPerk) { ChangePlayerPerk(Perk, bAdd); return; }
+		GetPerks(Who); // (fills it from the base first)
+		if (bAdd) State->Perks.FindOrAdd(Who).Add(Perk); else State->Perks.FindOrAdd(Who).Remove(Perk);
+	};
+	V.RegisterNative(Actor, TEXT("AddPerk"), [this, Self, ChangePerk](FNativeCall& C) { ChangePerk(Self(C), ArgForm(C, 0), true); });
+	V.RegisterNative(Actor, TEXT("RemovePerk"), [this, Self, ChangePerk](FNativeCall& C) { ChangePerk(Self(C), ArgForm(C, 0), false); });
+	V.RegisterNative(Actor, TEXT("HasPerk"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(HasPerk(Self(C), ArgForm(C, 0))); });
 	V.RegisterNative(Actor, TEXT("AddSpell"), [this, Self](FNativeCall& C) { State->Spells.FindOrAdd(Self(C)).Add(ArgForm(C, 0)); C.Result = SV::MakeBool(true); });
 	V.RegisterNative(Actor, TEXT("RemoveSpell"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->Spells.FindOrAdd(Self(C)).Remove(ArgForm(C, 0)) > 0); });
 	V.RegisterNative(Actor, TEXT("HasSpell"), [this, Self](FNativeCall& C) { const TSet<FFormKey>* S = State->Spells.Find(Self(C)); C.Result = SV::MakeBool(S && S->Contains(ArgForm(C, 0))); });
@@ -301,8 +309,9 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	{
 		FRecordData R;
 		int16 Level = 1;
-		// ACBS: flags (4), XP offset (2), level (2). (A placed reference reads its base's.)
+		// ACBS: flags (4), XP offset (2), level (2). (A placed reference reads its base's.) The player's is its character's.
 		const FFormKey Me = Self(C);
+		if (Me == PlayerReference() && GetPlayerLevel) { C.Result = SV::MakeInt(GetPlayerLevel()); return; }
 		FFormKey Base = State->Created.Contains(Me) ? State->Created[Me] : ReferenceBase(Me);
 		if (Base.IsNull()) Base = Me;
 		if (ReadRecord(Base, R)) R.Read(Tag("ACBS"), 6, Level);
@@ -621,8 +630,7 @@ void UCEScriptSubsystem::SetLocked(const FFormKey& Reference, bool bLocked)
 
 bool UCEScriptSubsystem::HasPerk(const FFormKey& Actor, const FFormKey& Perk) const
 {
-	const TSet<FFormKey>* Perks = State ? State->Perks.Find(Actor) : nullptr;
-	return Perks && Perks->Contains(Perk);
+	return !Perk.IsNull() && GetPerks(Actor).Contains(Perk);
 }
 
 void UCEScriptSubsystem::SetLockLevel(const FFormKey& Reference, int32 Level)

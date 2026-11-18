@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: MIT
+// Players' progression, the server's: experience, levels, perk points, perks taken, S.P.E.C.I.A.L. raised. Each player
+// has their own; the host's is also the scripts' player's (their AddPerk, HasPerk and GetLevel reach it here, through
+// the hooks the game mode sets).
+#include "CECharacter.h"
+#include "CEPlayerController.h"
+#include "CommonwealthEngine.h"
+#include "Engine/World.h"
+#include "CEData/Conditions.h"
+#include "CEData/PerkRecords.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RecordData.h"
+#include "CEWorld/CEScriptSubsystem.h"
+
+namespace
+{
+	/** Strength .. Luck (actor values). */
+	constexpr uint32 FirstSpecial = 0x2C2;
+	bool IsSpecial(const FFormKey& Value, int32& OutIndex)
+	{
+		if (Value.Plugin != FName(TEXT("Fallout4.esm")) || Value.LocalId < FirstSpecial || Value.LocalId > FirstSpecial + 6) return false;
+		OutIndex = int32(Value.LocalId - FirstSpecial);
+		return true;
+	}
+	/** The game's player (NPC_), whose PRKR are every player's own base perks. */
+	const FFormKey PlayerBase(FName(TEXT("Fallout4.esm")), 0x7);
+}
+
+TSet<FFormKey> ACECharacter::GetPerkSet() const
+{
+	TSet<FFormKey> Out;
+	for (const FCEFormRef& P : Progression.Perks) Out.Add(P.ToKey());
+	return Out;
+}
+
+int32 ACECharacter::XPForLevel(int32 Level, const UCEScriptSubsystem* Scripts)
+{
+	const float Base = Scripts ? Scripts->GetGameSettingFloat(TEXT("iXPBase"), 200.f) : 200.f;
+	const float Bump = Scripts ? Scripts->GetGameSettingFloat(TEXT("iXPBumpBase"), 75.f) : 75.f;
+	const int64 N = FMath::Max(0, Level - 1);
+	return int32(FMath::Min<int64>(MAX_int32, int64(N * Base + Bump * N * (N - 1) / 2)));
+}
+
+TOptional<float> ACECharacter::OwnConditionValue(const FCondition& C) const
+{
+	int32 Index = 0;
+	switch (C.Function)
+	{
+	case 14: case 277: // GetValue, GetBaseValue: S.P.E.C.I.A.L.
+		if (IsSpecial(C.Param1Form, Index)) return float(Special.IsValidIndex(Index) ? Special[Index] : 1);
+		return TOptional<float>();
+	case 80: return float(Progression.Level); // GetLevel
+	case 448: return GetPerkSet().Contains(C.Param1Form) ? 1.f : 0.f; // HasPerk
+	default: return TOptional<float>();
+	}
+}
+
+float ACECharacter::ApplyPerks(uint8 EntryPoint, float Value, TConstArrayView<FFormKey> Tabs) const
+{
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Scripts || IsNpc()) return Value;
+	TWeakObjectPtr<const ACECharacter> Self(this);
+	return Scripts->ApplyPerkEntryPoint(UCEScriptSubsystem::PlayerReference(), GetPerkSet(), EntryPoint, Value, Tabs,
+		[Self](const FCondition& C) { return Self.IsValid() ? Self->OwnConditionValue(C) : TOptional<float>(); });
+}
+
+bool ACECharacter::PerkRequirementsMet(const FFormKey& Rank, FString* WhyNot) const
+{
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	const FPerkRecord* Record = Scripts ? Scripts->GetPerkRecord(Rank) : nullptr;
+	if (!Record) { if (WhyNot) *WhyNot = TEXT("not a perk"); return false; }
+	if (Progression.Level < Record->Level)
+	{
+		if (WhyNot) *WhyNot = FString::Printf(TEXT("level %d"), int32(Record->Level));
+		return false;
+	}
+	TWeakObjectPtr<const ACECharacter> Self(this);
+	// (Conditions this engine can't answer don't stand in the way: the chart asks for S.P.E.C.I.A.L., levels, perks.)
+	if (!Scripts->OwnerConditionsHold(Record->Conditions, UCEScriptSubsystem::PlayerReference(), true,
+		[Self](const FCondition& C) { return Self.IsValid() ? Self->OwnConditionValue(C) : TOptional<float>(); }))
+	{
+		if (WhyNot) *WhyNot = TEXT("requirements not met");
+		return false;
+	}
+	return true;
+}
+
+bool ACECharacter::TakePerk(const FFormKey& Head, FString& WhyNot)
+{
+	if (!HasAuthority() || IsNpc()) return false;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts || !Scripts->GetPerkRecord(Head)) { WhyNot = TEXT("not a perk"); return false; }
+	if (Progression.PerkPoints <= 0) { WhyNot = TEXT("no perk points"); return false; }
+	// The first rank along the chain not yet held.
+	const TSet<FFormKey> Held = GetPerkSet();
+	FFormKey Rank = Head;
+	for (int32 Depth = 0; Depth < 32 && !Rank.IsNull() && Held.Contains(Rank); ++Depth)
+	{
+		const FPerkRecord* R = Scripts->GetPerkRecord(Rank);
+		Rank = R ? R->Next : FFormKey();
+	}
+	if (Rank.IsNull() || Held.Contains(Rank)) { WhyNot = TEXT("every rank is taken"); return false; }
+	if (!PerkRequirementsMet(Rank, &WhyNot)) return false;
+	--Progression.PerkPoints;
+	Progression.Perks.Add(FCEFormRef(Rank));
+	++ProgressionRevision;
+	const FPerkRecord* Record = Scripts->GetPerkRecord(Rank);
+	UE_LOG(LogCommonwealth, Log, TEXT("Perk taken: %s (%s), %d points left"), *Rank.ToString(), Record ? *Record->EditorId : TEXT(""), Progression.PerkPoints);
+	// Abilities a rank grants: the scripts' spells on the player (the host's).
+	UpdatePlayerHealth();
+	return true;
+}
+
+bool ACECharacter::RaiseSpecial(int32 Index, FString& WhyNot)
+{
+	if (!HasAuthority() || IsNpc() || Index < 0 || Index > 6) return false;
+	if (Progression.PerkPoints <= 0) { WhyNot = TEXT("no perk points"); return false; }
+	TArray<uint8> Values = Special.Num() == 7 ? Special : TArray<uint8>({ 1, 1, 1, 1, 1, 1, 1 });
+	if (Values[Index] >= 10) { WhyNot = TEXT("already 10"); return false; }
+	++Values[Index];
+	--Progression.PerkPoints;
+	SetSpecial(Values);
+	// The host's are the scripts' player's actor values too.
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const APlayerController* PC = Cast<APlayerController>(GetController());
+	if (Scripts && PC && PC->IsLocalController())
+	{
+		Scripts->SetActorBaseValue(UCEScriptSubsystem::PlayerReference(), FFormKey(TEXT("Fallout4.esm"), FirstSpecial + Index), Values[Index]);
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("S.P.E.C.I.A.L. %d raised to %d, %d points left"), Index, Values[Index], Progression.PerkPoints);
+	return true;
+}
+
+void ACECharacter::ChangePerk(const FFormKey& Perk, bool bAdd)
+{
+	if (!HasAuthority() || Perk.IsNull()) return;
+	const FCEFormRef Ref(Perk);
+	if (bAdd) Progression.Perks.AddUnique(Ref);
+	else Progression.Perks.Remove(Ref);
+	++ProgressionRevision;
+}
+
+void ACECharacter::SeedProgression()
+{
+	if (!HasAuthority() || IsNpc() || Progression.bSeeded) return;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	FRecordData R;
+	if (!Scripts || !Scripts->GameData()) return; // (not loaded yet: next tick)
+	Progression.bSeeded = true;
+	if (Scripts->ReadRecord(PlayerBase, R))
+	{
+		for (int32 i = 0; i < R.Count(CEData::MakeTag("PRKR")); ++i)
+		{
+			uint32 Id = 0;
+			if (R.Read(CEData::MakeTag("PRKR"), 0, Id, i) && Id) Progression.Perks.AddUnique(FCEFormRef(R.ResolveFormId(Id)));
+		}
+	}
+	++ProgressionRevision;
+}
+
+void ACECharacter::SetProgression(const FCEProgression& In)
+{
+	if (!HasAuthority()) return;
+	Progression = In;
+	Progression.Level = FMath::Max(1, Progression.Level);
+	++ProgressionRevision;
+	UpdatePlayerHealth();
+}
+
+void ACECharacter::AwardXP(float Amount, const ACECharacter* Victim)
+{
+	if (!HasAuthority() || IsNpc() || Amount <= 0.f) return;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	Amount = ApplyPerks(uint8(EPerkEntryPoint::ModExperience), Amount);
+	if (Victim)
+	{
+		const FFormKey Tabs[] = { Victim->GetScriptReference() };
+		Amount = ApplyPerks(uint8(EPerkEntryPoint::ModKillExperience), Amount, Tabs);
+	}
+	const int32 Gained = FMath::Max(0, FMath::RoundToInt(Amount));
+	if (Gained <= 0) return;
+	Progression.XP += Gained;
+	int32 Levels = 0;
+	while (Progression.Level < 1000 && Progression.XP >= XPForLevel(Progression.Level + 1, Scripts))
+	{
+		++Progression.Level;
+		++Progression.PerkPoints;
+		++Levels;
+	}
+	++ProgressionRevision;
+	UE_LOG(LogCommonwealth, Log, TEXT("XP: +%d (%.0f), level %d, %d perk points"), Gained, Progression.XP, Progression.Level, Progression.PerkPoints);
+	ACEPlayerController* PC = Cast<ACEPlayerController>(GetController());
+	if (PC) PC->ClientXPGained(Gained, Levels > 0 ? Progression.Level : 0);
+	if (Levels > 0) UpdatePlayerHealth();
+}

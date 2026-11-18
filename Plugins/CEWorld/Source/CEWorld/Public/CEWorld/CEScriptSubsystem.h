@@ -249,6 +249,8 @@ public:
 	TArray<FCEJournalQuest> GetJournal() const;
 	/** A string game setting (GMST, e.g. sQuestAddedText), translated; empty if none. */
 	FString GetGameSettingString(const FString& Name) const;
+	/** A number game setting (GMST f..., i..., b...): as scripts set it, else the record's, else Default. */
+	float GetGameSettingFloat(const FString& Name, float Default = 0.f) const;
 
 	/** The game data scripts run against, and a record of it (false if missing). */
 	TSharedPtr<const FCEGameData> GameData() const;
@@ -341,6 +343,34 @@ public:
 	TMulticastDelegate<void(const FFormKey& Reference, bool bLocked)> OnLockChanged;
 	/** Whether an actor has a perk (scripts' AddPerk; the player's perks). */
 	bool HasPerk(const FFormKey& Actor, const FFormKey& Perk) const;
+
+	// ---------------------------------------------------------------- perks (CEPerks.cpp)
+	/** A perk rank's record (decoded once); null if the form isn't a perk. */
+	const struct FPerkRecord* GetPerkRecord(const FFormKey& Perk) const;
+	/** An actor's perks: the player's from the game module (GetPlayerPerks), others' from their base's PRKR plus scripts' changes. */
+	TSet<FFormKey> GetPerks(const FFormKey& Actor) const;
+	/**
+	 * An entry point's value for an actor with these perks: Value as the game starts it, changed by every matching
+	 * effect (by priority) whose conditions hold: tab 0 on the owner, tab i on TabSubjects[i - 1] (a weapon, a target,
+	 * a lock...). OwnerValue, if set, answers conditions on the owner first (a player who isn't the scripts' player:
+	 * their own S.P.E.C.I.A.L., level and perks). Functions not known count as not holding.
+	 */
+	float ApplyPerkEntryPoint(const FFormKey& Owner, const TSet<FFormKey>& Perks, uint8 EntryPoint, float Value,
+		TConstArrayView<FFormKey> TabSubjects = {}, TFunction<TOptional<float>(const struct FCondition&)> OwnerValue = nullptr);
+	/** Whether conditions hold for an owner, with OwnerValue first (see ApplyPerkEntryPoint); unknown functions as bUnknownHolds. */
+	bool OwnerConditionsHold(TConstArrayView<struct FCondition> Conditions, const FFormKey& Owner, bool bUnknownHolds,
+		const TFunction<TOptional<float>(const struct FCondition&)>& OwnerValue);
+	/** A perk's description (DESC), as the game shows it. */
+	FString GetPerkDescription(const FFormKey& Perk) const;
+	/**
+	 * Set by the game module: the scripts' player (the host) is a character it owns, and so are its level and perks.
+	 * GetPlayerPerks fills the set (false: no player yet); ChangePlayerPerk adds or removes one (AddPerk / RemovePerk on
+	 * the player); RewardPlayerXP gives experience (Game.RewardPlayerXP: every player).
+	 */
+	TFunction<bool(TSet<FFormKey>& Out)> GetPlayerPerks;
+	TFunction<void(const FFormKey& Perk, bool bAdd)> ChangePlayerPerk;
+	TFunction<int32()> GetPlayerLevel;
+	TFunction<void(int32 Amount)> RewardPlayerXP;
 	/** An actor died (or came back: bDead false): the dead set, and OnDying / OnDeath with the killer (null: none). */
 	void SetActorDead(const FFormKey& Reference, bool bDead, const FFormKey& Killer = FFormKey(), bool bEvents = true);
 	/** OnCombatStateChanged (0 not in combat, 1 in combat, 2 searching) to the actor's scripts. */

@@ -196,6 +196,15 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 		return V;
 	}
 	case 77: return float(FMath::RandRange(0, 99));                                       // GetRandomPercent
+	case 80:                                                                              // GetLevel
+	{
+		if (Subject == PlayerReference() && GetPlayerLevel) return float(GetPlayerLevel());
+		FRecordData R;
+		int16 Level = 1;
+		if (ReadBase(R)) R.Read(Tag("ACBS"), 6, Level);
+		return float(FMath::Max<int32>(1, Level));
+	}
+	case 448: return B(HasPerk(Subject, C.Param1Form));                                    // HasPerk
 	case 136: return B(Subject == Param1);                                                // GetIsReference
 	case 203: return B(State->Destroyed.Contains(Subject));                               // GetDestroyed
 	// The player's radio: there's none to tune yet, so nobody hears a broadcast (quests that wait for the player to

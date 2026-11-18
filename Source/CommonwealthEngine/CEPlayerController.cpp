@@ -1038,6 +1038,15 @@ void ACEPlayerController::uitree(const FString& Which, const FString& Path, int3
 	}
 	else if (Which.Equals(TEXT("container"), ESearchCase::IgnoreCase)) Root = FrontEnd ? FrontEnd->GetContainerRoot() : nullptr;
 	else Root = Which.Equals(TEXT("hud"), ESearchCase::IgnoreCase) ? (Hud ? Hud->GetRoot() : nullptr) : (FrontEnd ? FrontEnd->GetPipBoyRoot() : nullptr);
+	// "classes": the movie's linkage class names.
+	if (Root && Path.Equals(TEXT("classes"), ESearchCase::IgnoreCase))
+	{
+		if (const TSharedPtr<const CEUI::FSwfMovie> Movie = Root->GetMovieRef())
+		{
+			for (const TPair<FString, uint16>& Class : Movie->Classes) UE_LOG(LogCommonwealth, Log, TEXT("uitree: class %s (%d)"), *Class.Key, Class.Value);
+		}
+		return;
+	}
 	// "class:Name" describes a fresh instance of a linkage class from the movie.
 	TSharedPtr<CEUI::FSwfNode> Made;
 	if (Root && Path.StartsWith(TEXT("class:")))

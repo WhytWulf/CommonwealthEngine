@@ -9,6 +9,7 @@
 #include "CEWorld/CEInventory.h"
 #include "CEWorld/CEPackageRunner.h"
 #include "InputCoreTypes.h"
+#include "CEProgression.h"
 #include "CECharacter.generated.h"
 
 class FCEBehaviorRuntime;
@@ -81,7 +82,36 @@ public:
 	const FCEAppearance& GetAppearance() const { return Appearance; }
 	/** S.P.E.C.I.A.L. (7 values, Strength..Luck) as the player chose them; empty until chosen (the scripts' actor values hold them on the server). */
 	const TArray<uint8>& GetSpecial() const { return Special; }
-	void SetSpecial(const TArray<uint8>& Values) { Special = Values; }
+	void SetSpecial(const TArray<uint8>& Values) { Special = Values; ++ProgressionRevision; UpdatePlayerHealth(); }
+	// ---------------------------------------------------------------- progression (CECharacterProgression.cpp)
+	const FCEProgression& GetProgression() const { return Progression; }
+	/** Bumps on every machine whenever the progression changes (or replicates): screens refresh on it. */
+	int32 GetProgressionRevision() const { return ProgressionRevision; }
+	TSet<FFormKey> GetPerkSet() const;
+	/** The experience a level takes in all (the game's iXPBase and iXPBumpBase: 200 for level 2, 475 for 3...). */
+	static int32 XPForLevel(int32 Level, const class UCEScriptSubsystem* Scripts);
+	/** Server: experience earned (perks change it: Mod Exp, and Mod Kill Experience for a kill of Victim); levels up. */
+	void AwardXP(float Amount, const ACECharacter* Victim = nullptr);
+	/** Server: an entry point's value for this player (their perks; tab subjects after the owner). */
+	float ApplyPerks(uint8 EntryPoint, float Value, TConstArrayView<FFormKey> Tabs = {}) const;
+	/** Conditions about this player answered from the player itself: S.P.E.C.I.A.L., level, perks (unset: ask the scripts). */
+	TOptional<float> OwnConditionValue(const struct FCondition& C) const;
+	/** Whether this player may take a perk rank: its level and its conditions (WhyNot: what's missing). */
+	bool PerkRequirementsMet(const FFormKey& Rank, FString* WhyNot = nullptr) const;
+	/** Server: takes the next rank of the perk whose first rank is Head with a perk point. */
+	bool TakePerk(const FFormKey& Head, FString& WhyNot);
+	/** Server: a perk point on S.P.E.C.I.A.L. Index (0..6), up to 10. */
+	bool RaiseSpecial(int32 Index, FString& WhyNot);
+	/** Server: a perk added or taken away (scripts' AddPerk / RemovePerk, the console). */
+	void ChangePerk(const FFormKey& Perk, bool bAdd);
+	/** Server: gives a new player the game player's own perks (once). */
+	void SeedProgression();
+	/** Saves. */
+	void SetProgression(const FCEProgression& In);
+	/** Server: what killing this NPC is worth to a player of a level (XP). */
+	float KillExperience(int32 PlayerLevel) const;
+	/** Server: health for S.P.E.C.I.A.L. and level (80 + 5 per Endurance, 2.5 + Endurance / 2 a level), as full as it was. */
+	void UpdatePlayerHealth();
 	/** The owning player's choice (character creation): the server checks it and applies it. */
 	UFUNCTION(Server, Reliable)
 	void ServerSetAppearance(const FCEAppearance& NewAppearance);
@@ -230,8 +260,14 @@ private:
 	UPROPERTY(ReplicatedUsing = OnRep_NoClip)
 	bool bNoClip = false;
 
+	UPROPERTY(ReplicatedUsing = OnRep_Progression)
+	FCEProgression Progression;
+	UFUNCTION()
+	void OnRep_Progression() { ++ProgressionRevision; }
+	int32 ProgressionRevision = 0;
+
 	// Combat (CECharacterCombat.cpp).
-	UPROPERTY(Replicated)
+	UPROPERTY(ReplicatedUsing = OnRep_Progression)
 	TArray<uint8> Special;
 	UPROPERTY(Replicated)
 	float Health = 100.f;

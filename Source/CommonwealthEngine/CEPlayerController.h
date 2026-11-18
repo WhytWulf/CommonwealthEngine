@@ -76,6 +76,29 @@ public:
 	/** Server -> client: a line in the HUD's messages. */
 	UFUNCTION(Client, Reliable)
 	void ClientNotification(const FString& Text);
+	/** Experience earned (and a new level, 0 if none): the HUD says so, the level-up sound plays. */
+	UFUNCTION(Client, Reliable)
+	void ClientXPGained(int32 Amount, int32 NewLevel);
+	/** The perk chart (CEPerkChart.cpp): the next rank of a perk (by its first rank), or a point on S.P.E.C.I.A.L. */
+	UFUNCTION(Server, Reliable)
+	void ServerTakePerk(FCEFormRef Head);
+	UFUNCTION(Server, Reliable)
+	void ServerRaiseSpecial(int32 Index);
+	/** Opens the perk chart (LevelUpMenu). */
+	UFUNCTION(Exec)
+	void perks(const FString& Select = TEXT(""));
+	/** Debug: experience for the player. */
+	UFUNCTION(Exec)
+	void givexp(int32 Amount);
+	/** Debug: adds (or with bAdd 0 removes) a perk rank by form or editor id; lists the player's perks with no argument. */
+	UFUNCTION(Exec)
+	void addperk(const FString& Perk = TEXT(""), int32 bAdd = 1);
+	/** Debug: the perk chart's next rank of a perk (editor id or form of its first rank), as the chart would. */
+	UFUNCTION(Exec)
+	void takeperk(const FString& Perk);
+	/** Debug: sets S.P.E.C.I.A.L. (as the menu would, without its 28-point cap). */
+	UFUNCTION(Exec)
+	void setspecial(int32 S, int32 P, int32 E, int32 C, int32 I, int32 A, int32 L);
 	/** Server -> client: a script's message box (the player's choice goes back with ServerMessageBoxChosen). */
 	UFUNCTION(Client, Reliable)
 	void ClientMessageBox(int32 Id, const FString& Title, const FString& Text, const TArray<FString>& Buttons);
@@ -131,7 +154,7 @@ public:
 	bool TryLocked(const FFormKey& Reference);
 	/** Server -> client: pick this lock (its level: 1..100). */
 	UFUNCTION(Client, Reliable)
-	void ClientStartLockpick(FCEFormRef Reference, int32 Level);
+	void ClientStartLockpick(FCEFormRef Reference, int32 Level, float SweetSpotScale, bool bUnbreakable);
 	/** Client -> server: the pick broke (one bobby pin used up), or (bOpened) the lock turned; or the player gave up (bQuit). */
 	UFUNCTION(Server, Reliable)
 	void ServerLockpickResult(FCEFormRef Reference, bool bOpened, bool bQuit);

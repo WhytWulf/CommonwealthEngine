@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: MIT
+// Perks: their records, who has which, and entry points (what a perk changes about a value the game computes).
+#include "CEScriptState.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEData/Conditions.h"
+#include "CEData/PerkRecords.h"
+#include "CEData/RecordData.h"
+
+using CEScriptDetail::Tag;
+
+const FPerkRecord* UCEScriptSubsystem::GetPerkRecord(const FFormKey& Perk) const
+{
+	if (!State || Perk.IsNull()) return nullptr;
+	if (const TSharedPtr<FPerkRecord>* Known = State->PerkRecords.Find(Perk)) return Known->Get();
+	TSharedPtr<FPerkRecord> Decoded;
+	FRecordData R;
+	if (ReadRecord(Perk, R) && R.Type == Tag("PERK"))
+	{
+		Decoded = MakeShared<FPerkRecord>();
+		if (!CEData::DecodePerk(R, *Decoded)) Decoded.Reset();
+	}
+	State->PerkRecords.Add(Perk, Decoded);
+	return Decoded.Get();
+}
+
+TSet<FFormKey> UCEScriptSubsystem::GetPerks(const FFormKey& Actor) const
+{
+	TSet<FFormKey> Out;
+	if (Actor == PlayerReference() && GetPlayerPerks && GetPlayerPerks(Out)) return Out;
+	if (!State || Actor.IsNull()) return Out;
+	if (!State->PerksSeeded.Contains(Actor))
+	{
+		State->PerksSeeded.Add(Actor);
+		// The base's perks (PRKR: perk, rank).
+		FFormKey Base = State->Created.Contains(Actor) ? State->Created[Actor] : ReferenceBase(Actor);
+		if (Base.IsNull()) Base = Actor;
+		FRecordData R;
+		if (ReadRecord(Base, R) && R.Type == Tag("NPC_"))
+		{
+			TSet<FFormKey>& Set = State->Perks.FindOrAdd(Actor);
+			for (int32 i = 0; i < R.Count(Tag("PRKR")); ++i)
+			{
+				uint32 Id = 0;
+				if (R.Read(Tag("PRKR"), 0, Id, i) && Id) Set.Add(R.ResolveFormId(Id));
+			}
+		}
+	}
+	if (const TSet<FFormKey>* Set = State->Perks.Find(Actor)) Out = *Set;
+	return Out;
+}
+
+bool UCEScriptSubsystem::OwnerConditionsHold(TConstArrayView<FCondition> Conditions, const FFormKey& Owner, bool bUnknownHolds,
+	const TFunction<TOptional<float>(const FCondition&)>& OwnerValue)
+{
+	if (Conditions.IsEmpty()) return true;
+	if (!OwnerValue) return ScriptConditions(Conditions, Owner, FFormKey(), bUnknownHolds);
+	return CEData::EvaluateConditions(Conditions, [&](const FCondition& C) -> float
+	{
+		TOptional<float> V = C.RunOn == 0 ? OwnerValue(C) : TOptional<float>();
+		if (!V.IsSet()) V = ScriptCondition(C, Owner, FFormKey());
+		if (V.IsSet()) return *V;
+		const float Against = C.UsesGlobal() ? 0.f : C.Value;
+		for (const float Try : { Against, Against + 1.f, Against - 1.f })
+		{
+			if (C.Test(Try, Against) == bUnknownHolds) return Try;
+		}
+		return Against;
+	}, [&](const FFormKey& Global)
+	{
+		if (const float* G = State ? State->Globals.Find(Global) : nullptr) return *G;
+		FRecordData R;
+		float V = 0.f;
+		if (ReadRecord(Global, R)) R.Read(Tag("FLTV"), 0, V);
+		return V;
+	});
+}
+
+float UCEScriptSubsystem::ApplyPerkEntryPoint(const FFormKey& Owner, const TSet<FFormKey>& Perks, uint8 EntryPoint, float Value,
+	TConstArrayView<FFormKey> TabSubjects, TFunction<TOptional<float>(const FCondition&)> OwnerValue)
+{
+	struct FMatch { const FPerkRecord::FEffect* Effect; };
+	TArray<FMatch> Matches;
+	for (const FFormKey& Perk : Perks)
+	{
+		const FPerkRecord* Record = GetPerkRecord(Perk);
+		if (!Record) continue;
+		for (const FPerkRecord::FEffect& E : Record->Effects)
+		{
+			if (E.Type == 2 && E.EntryPoint == EntryPoint) Matches.Add({ &E });
+		}
+	}
+	if (Matches.IsEmpty()) return Value;
+	Matches.StableSort([](const FMatch& A, const FMatch& B) { return A.Effect->Priority < B.Effect->Priority; });
+	for (const FMatch& M : Matches)
+	{
+		const FPerkRecord::FEffect& E = *M.Effect;
+		bool bHolds = true;
+		for (int32 Tab = 0; Tab < E.Tabs.Num() && bHolds; ++Tab)
+		{
+			if (E.Tabs[Tab].IsEmpty()) continue;
+			if (Tab == 0) bHolds = OwnerConditionsHold(E.Tabs[0], Owner, false, OwnerValue);
+			else
+			{
+				const FFormKey Subject = TabSubjects.IsValidIndex(Tab - 1) ? TabSubjects[Tab - 1] : FFormKey();
+				bHolds = !Subject.IsNull() && ScriptConditions(E.Tabs[Tab], Subject, FFormKey(), false);
+			}
+		}
+		if (!bHolds) continue;
+		const float ActorValue = E.ParamForm.IsNull() ? 0.f : GetActorValue(Owner, E.ParamForm);
+		switch (E.Function)
+		{
+		case 1: Value = E.Value; break;                                         // Set Value
+		case 2: Value += E.Value; break;                                        // Add Value
+		case 3: Value *= E.Value; break;                                        // Multiply Value
+		case 4: Value += FMath::FRandRange(FMath::Min(E.Value, E.Value2), FMath::Max(E.Value, E.Value2)); break; // Add Range To Value
+		case 5: Value += ActorValue * E.Value; break;                           // Add Actor Value Mult
+		case 6: Value = FMath::Abs(Value); break;                               // Absolute Value
+		case 7: Value = -FMath::Abs(Value); break;                              // Negative Absolute Value
+		case 12: Value = ActorValue * E.Value; break;                           // Set to Actor Value Mult
+		case 13: Value *= ActorValue * E.Value; break;                          // Multiply Actor Value Mult
+		case 14: Value *= 1.f + ActorValue * E.Value; break;                    // Multiply 1 + Actor Value Mult
+		default: break;                                                         // (leveled lists, spells, texts: not values)
+		}
+	}
+	return Value;
+}
+
+FString UCEScriptSubsystem::GetPerkDescription(const FFormKey& Perk) const
+{
+	const FPerkRecord* Record = GetPerkRecord(Perk);
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	FRecordData R;
+	if (!Record || !Data || Record->DescriptionField == INDEX_NONE || !ReadRecord(Perk, R)) return FString();
+	return Data->GetFieldText(R, Record->DescriptionField);
+}
+
+float UCEScriptSubsystem::GetGameSettingFloat(const FString& Name, float Default) const
+{
+	if (const float* Set = State ? State->GameSettings.Find(Name.ToLower()) : nullptr) return *Set;
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	FRecordData R;
+	if (!Data || Name.IsEmpty() || !ReadRecord(Data->GetDatabase().FindByEditorId(Tag("GMST"), Name), R)) return Default;
+	const TCHAR Kind = FChar::ToLower(Name[0]);
+	if (Kind == 'f') { float F = Default; R.Read(Tag("DATA"), 0, F); return F; }
+	int32 I = int32(Default);
+	R.Read(Tag("DATA"), 0, I);
+	return Kind == 'b' ? float(I != 0) : float(I);
+}

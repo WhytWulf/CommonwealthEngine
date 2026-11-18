@@ -12,6 +12,7 @@
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 #include "CEData/FormDatabase.h"
+#include "CEData/PerkRecords.h"
 #include "CEData/RecordData.h"
 #include "CEData/RenderRecords.h"
 #include "CEWorld/CEGameData.h"
@@ -43,16 +44,15 @@ namespace
 
 bool ACEPlayerController::CanPick(int32 Level, FString& OutWhyNot) const
 {
-	// Novice (up to 25) needs nothing; Advanced, Expert and Master the Locksmith perk's first, second, third rank.
-	const int32 Rank = Level <= 25 ? 0 : Level <= 50 ? 1 : Level <= 75 ? 2 : 3;
-	if (Rank == 0 || CVarLockpickPerks.GetValueOnGameThread() == 0) return true;
+	// The lock's difficulty (Novice 0, Advanced 1, Expert 2, Master 3) against the player's gate (Set Player Gate
+	// Lockpick: 0 without perks; Locksmith's ranks set 1, 2, 3).
+	const int32 Difficulty = Level <= 25 ? 0 : Level <= 50 ? 1 : Level <= 75 ? 2 : 3;
+	if (Difficulty == 0 || CVarLockpickPerks.GetValueOnGameThread() == 0) return true;
+	const ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	const FFormKey Tabs[] = { FFormKey() };
+	const float Gate = Body ? Body->ApplyPerks(uint8(EPerkEntryPoint::SetPlayerGateLockpick), 0.f, Tabs) : 0.f;
+	if (Difficulty <= FMath::RoundToInt(Gate)) return true;
 	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
-	const TSharedPtr<const FCEGameData> Data = LockData(*this);
-	if (Scripts && Data)
-	{
-		const FFormKey Perk = Data->GetDatabase().FindByEditorId(CEData::MakeTag("PERK"), FString::Printf(TEXT("Locksmith%02d"), Rank));
-		if (!Perk.IsNull() && Scripts->HasPerk(UCEScriptSubsystem::PlayerReference(), Perk)) return true;
-	}
 	OutWhyNot = Setting(Scripts, TEXT("sLockpickInsufficientPerks"), TEXT("You need a higher rank of the Locksmith perk to pick this lock."));
 	return false;
 }
@@ -92,7 +92,11 @@ bool ACEPlayerController::TryLocked(const FFormKey& Reference)
 		{
 			UE_LOG(LogCommonwealth, Log, TEXT("Lock %s: picking (level %d)"), *Reference.ToString(), Lock.Level);
 			PickingLock = Reference;
-			ClientStartLockpick(FCEFormRef(Reference), Lock.Level);
+			// Perks: a wider sweet spot (Mod Lockpick Sweet Spot, as a scale), pins that don't break.
+			const FFormKey Tabs[] = { Reference };
+			const float Sweet = Body->ApplyPerks(uint8(EPerkEntryPoint::ModLockpickSweetSpot), 1.f, Tabs);
+			const bool bUnbreakable = Body->ApplyPerks(uint8(EPerkEntryPoint::SetLockpicksUnbreakable), 0.f, Tabs) != 0.f;
+			ClientStartLockpick(FCEFormRef(Reference), Lock.Level, Sweet, bUnbreakable);
 			return false;
 		}
 	}
@@ -101,9 +105,9 @@ bool ACEPlayerController::TryLocked(const FFormKey& Reference)
 	return false;
 }
 
-void ACEPlayerController::ClientStartLockpick_Implementation(FCEFormRef Reference, int32 Level)
+void ACEPlayerController::ClientStartLockpick_Implementation(FCEFormRef Reference, int32 Level, float SweetSpotScale, bool bUnbreakable)
 {
-	if (FrontEnd) FrontEnd->ShowLockpick(Reference, Level);
+	if (FrontEnd) FrontEnd->ShowLockpick(Reference, Level, SweetSpotScale, bUnbreakable);
 }
 
 void ACEPlayerController::ServerLockpickResult_Implementation(FCEFormRef Reference, bool bOpened, bool bQuit)
@@ -133,11 +137,16 @@ void ACEPlayerController::ServerLockpickResult_Implementation(FCEFormRef Referen
 		UE_LOG(LogCommonwealth, Log, TEXT("Lock %s: picked"), *Key.ToString());
 		PickingLock = FFormKey();
 		Scripts->SetLocked(Key, false);
+		// Experience by difficulty (fLockpickXPRewardEasy .. VeryHard: 5, 10, 15, 20).
+		const TCHAR* Reward = Lock.Level <= 25 ? TEXT("fLockpickXPRewardEasy") : Lock.Level <= 50 ? TEXT("fLockpickXPRewardAverage")
+			: Lock.Level <= 75 ? TEXT("fLockpickXPRewardHard") : TEXT("fLockpickXPRewardVeryHard");
+		const float Default = Lock.Level <= 25 ? 5.f : Lock.Level <= 50 ? 10.f : Lock.Level <= 75 ? 15.f : 20.f;
+		Body->AwardXP(Scripts->GetGameSettingFloat(Reward, Default));
 		return;
 	}
-	// The Locksmith perk's last rank: pins never break.
-	const FFormKey Unbreakable = Data->GetDatabase().FindByEditorId(CEData::MakeTag("PERK"), TEXT("Locksmith04"));
-	if (!Unbreakable.IsNull() && Scripts->HasPerk(UCEScriptSubsystem::PlayerReference(), Unbreakable)) return;
+	// Perks: pins that never break (Locksmith's last rank).
+	const FFormKey Tabs[] = { Key };
+	if (Body->ApplyPerks(uint8(EPerkEntryPoint::SetLockpicksUnbreakable), 0.f, Tabs) != 0.f) return;
 	Body->RemoveItem(Pin, 1);
 	UE_LOG(LogCommonwealth, Log, TEXT("Lock %s: a bobby pin broke (%d left)"), *Key.ToString(), CEWorld::InventoryCount(Body->GetInventory(), Pin));
 }

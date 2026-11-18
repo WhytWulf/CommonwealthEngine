@@ -11,7 +11,7 @@
 namespace
 {
 	constexpr uint32 Magic = 0x47534543; // "CESG"
-	constexpr uint32 Version = 1;
+	constexpr uint32 Version = 2;
 	const TCHAR* Extension = TEXT(".cesave");
 
 	/** A USTRUCT by its properties (tagged: fields added later read as their defaults), names as text. */
@@ -30,7 +30,7 @@ namespace
 	}
 }
 
-void FCESavedCharacter::Serialize(FArchive& Ar)
+void FCESavedCharacter::Serialize(FArchive& Ar, uint32 FileVersion)
 {
 	Ar << Name << Reference << Location << Rotation << bHasAppearance;
 	if (bHasAppearance) SerializeStruct(Ar, Appearance);
@@ -39,6 +39,11 @@ void FCESavedCharacter::Serialize(FArchive& Ar)
 	if (Ar.IsLoading()) Inventory.SetNum(FMath::Clamp(Num, 0, 100000));
 	for (FCEInventoryItem& Item : Inventory) SerializeStruct(Ar, Item);
 	Ar << Weapon << bWeaponDrawn << Health << HealthMax;
+	if (FileVersion >= 2)
+	{
+		Ar << Special;
+		SerializeStruct(Ar, Progression);
+	}
 }
 
 FString FCESaveHeader::Describe() const
@@ -63,7 +68,7 @@ bool FCESaveGame::Write(FString& OutError) const
 	{
 		int32 Num = List->Num();
 		Ar << Num;
-		for (FCESavedCharacter C : *List) C.Serialize(Ar);
+		for (FCESavedCharacter C : *List) C.Serialize(Ar, Version);
 	}
 	TArray<uint8> ScriptBytes = Scripts;
 	Ar << ScriptBytes;
@@ -101,7 +106,7 @@ bool FCESaveGame::Read(const FString& Slot, bool bHeaderOnly, FString& OutError)
 	uint32 M = 0, V = 0;
 	Ar << M << V;
 	if (M != Magic) { OutError = TEXT("not a saved game"); return false; }
-	if (V != Version) { OutError = FString::Printf(TEXT("saved by another version (%u; this one reads %u)"), V, Version); return false; }
+	if (V < 1 || V > Version) { OutError = FString::Printf(TEXT("saved by another version (%u; this one reads %u)"), V, Version); return false; }
 	SerializeHeader(Ar, Header);
 	Header.Slot = Slot;
 	if (bHeaderOnly) return !Ar.IsError() || Header.PlayerName.Len() > 0;
@@ -112,7 +117,7 @@ bool FCESaveGame::Read(const FString& Slot, bool bHeaderOnly, FString& OutError)
 		Ar << Num;
 		if (Num < 0 || Num > 100000) { OutError = TEXT("damaged save"); return false; }
 		List->SetNum(Num);
-		for (FCESavedCharacter& C : *List) C.Serialize(Ar);
+		for (FCESavedCharacter& C : *List) C.Serialize(Ar, V);
 	}
 	Ar << Scripts;
 	if (Ar.IsError()) { OutError = TEXT("damaged save (cut short)"); return false; }
@@ -188,6 +193,11 @@ void ACECharacter::SaveTo(FCESavedCharacter& Out) const
 	Out.bWeaponDrawn = bWeaponDrawn;
 	Out.Health = Health;
 	Out.HealthMax = HealthMax;
+	if (!IsNpc())
+	{
+		Out.Special = Special;
+		Out.Progression = Progression;
+	}
 }
 
 void ACECharacter::RestoreFrom(const FCESavedCharacter& In)
@@ -205,6 +215,11 @@ void ACECharacter::RestoreFrom(const FCESavedCharacter& In)
 		Player->ClientSetRotation(In.Rotation);
 	}
 	if (In.bHasAppearance) SetAppearance(In.Appearance);
+	if (!IsNpc() && In.Progression.bSeeded)
+	{
+		if (In.Special.Num() == 7) Special = In.Special;
+		SetProgression(In.Progression);
+	}
 	Inventory = In.Inventory;
 	bInventorySeeded = true;
 	++InventoryRevision;
