@@ -1014,6 +1014,12 @@ FFormKey ACEExteriorActor::PickWeather(float Random) const
 	return Climate.Weathers.IsValidIndex(Index) ? Climate.Weathers[Index].Weather : FFormKey();
 }
 
+bool ACEExteriorActor::ClimateHas(const FFormKey& Weather) const
+{
+	for (const auto& Entry : Climate.Weathers) if (Entry.Weather == Weather) return true;
+	return false;
+}
+
 FString ACEExteriorActor::GetWeatherName(const FFormKey& Form)
 {
 	const FWeather* Weather = GetWeather(Form);

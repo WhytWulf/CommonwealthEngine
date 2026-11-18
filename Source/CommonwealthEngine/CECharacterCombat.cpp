@@ -572,7 +572,16 @@ void ACECharacter::ServerAttack_Implementation()
 	// Fire rate: the weapon's speed (automatic ones fast), swings slower.
 	const float Speed = bWeapon ? FMath::Max(Weapon.Speed, 0.2f) : 1.f;
 	NextServerAttack = Now + (bGun ? (Weapon.IsAutomatic() ? 0.09 : 0.25) / Speed : 0.55 / Speed);
-	PlayGraphEvent(bGun ? FName(TEXT("attackStart")) : FName(TEXT("attackStartMelee")));
+	// The attack as the game's action picks it for what's in hand (a swing for a club, a jab for fists); attackStart
+	// (what guns and most melee graphs answer to) if no idle under the action fits.
+	FName AttackEvent(TEXT("attackStart"));
+	if (!bGun)
+	{
+		const FName Picked = ResolveActionEvent(TEXT("ActionRightAttack"));
+		if (!Picked.IsNone()) AttackEvent = Picked;
+	}
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: attack event %s"), *AttackEvent.ToString());
+	PlayGraphEvent(AttackEvent);
 	// The shot (or swing) as everyone hears it.
 	if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && bWeapon && !Weapon.AttackSound.IsNull()) State->PlaySoundForAll(Weapon.AttackSound, nullptr, this);
 	// Where they aim: the view.

@@ -403,6 +403,8 @@ private:
 	bool PerformAction(const FString& Action);
 	bool PickIdle(const FFormKey& Root, FCEIdleTree::FPick& Out, bool bFilterGraphs = true, const FCEBehaviorRuntime* Graph = nullptr);
 	/** Sends an action's idle event to a graph (the first-person one); false if no idle fits. */
+	/** The graph event an action (AACT editor ID) picks for this character now; None if no idle under it fits. */
+	FName ResolveActionEvent(const FString& Action);
 	bool PerformActionOn(FCEBehaviorRuntime& Graph, const FString& Action);
 	void ApplyIdle(const FCEIdleTree::FPick& Pick);
 	/** An idle's animation (its $(subgraph) and wildcards resolved, one picked); null if it names none or none exist. */

@@ -1166,6 +1166,17 @@ bool ACECharacter::PerformActionOn(FCEBehaviorRuntime& Graph, const FString& Act
 	return true;
 }
 
+FName ACECharacter::ResolveActionEvent(const FString& Action)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	const FFormKey Key = Data ? Data->GetDatabase().FindByEditorId(CEData::MakeTag("AACT"), Action) : FFormKey();
+	FCEIdleTree::FPick Pick;
+	if (Key.IsNull() || !Behavior || !PickIdle(Key, Pick, true, Behavior.Get()) || Pick.Event.IsEmpty()) return NAME_None;
+	return FName(*Pick.Event);
+}
+
 bool ACECharacter::PickIdle(const FFormKey& Root, FCEIdleTree::FPick& Out, bool bFilterGraphs, const FCEBehaviorRuntime* Graph)
 {
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;

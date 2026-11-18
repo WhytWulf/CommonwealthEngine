@@ -1242,7 +1242,9 @@ void ACEGameMode::Tick(float DeltaSeconds)
 	TickScreenshot();
 	TickScript();
 	// Let go of what's no longer drawn (it throttles itself), when not mid-journey.
-	if (!PendingTravel && !PendingArrival && (CellActor || Exterior))
+	// Not while cells are still streaming in either: a texture the old place used and a cell being built wants again
+	// would go before that cell's meshes hold it (the wasteland drew white rocks and ground on leaving the vault).
+	if (!PendingTravel && !PendingArrival && (CellActor || Exterior) && !(Exterior && Exterior->IsStreaming()))
 	{
 		if (UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache()) Cache->Trim(GetWorld());
 	}

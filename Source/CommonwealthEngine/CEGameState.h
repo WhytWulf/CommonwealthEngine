@@ -171,6 +171,8 @@ private:
 	UPROPERTY(Replicated)
 	FCENetSky Sky;
 	FRandomStream WeatherRandom;
+	/** The worldspace the weather was last chosen in (server). */
+	FFormKey WeatherSpace;
 	/** -CEWeather=, applied once the exterior is up. */
 	FString PendingWeather;
 	class ACEExteriorActor* FindExterior() const;

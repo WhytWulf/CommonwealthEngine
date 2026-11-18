@@ -72,6 +72,10 @@ public:
 	void SetSky(float Hour, const FFormKey& Weather, const FFormKey& Previous, float Blend);
 	/** A weather from the worldspace's climate, by chance (Random in [0, 1)); null if it has none. */
 	FFormKey PickWeather(float Random) const;
+	/** Cells or distant LOD still being built: what they asked for is held only by name until their components exist. */
+	bool IsStreaming() const { return !Loading.IsEmpty() || !LodLoads.IsEmpty(); }
+	/** Whether the climate here has that weather among its own. */
+	bool ClimateHas(const FFormKey& Weather) const;
 	/** A weather by editor ID (the climate's, case-insensitive) or form key text ("Fallout4.esm:02B52A"); null if none. */
 	FFormKey FindWeather(const FString& Name);
 	const FClimate& GetClimate() const { return Climate; }

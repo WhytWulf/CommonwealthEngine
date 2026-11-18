@@ -269,6 +269,16 @@ void ACEGameState::Tick(float DeltaSeconds)
 			}
 			PendingWeather.Reset();
 		}
+		// Into another worldspace (prewar Sanctuary to the Commonwealth): its own climate's weather at once, not the old
+		// world's (the prologue's fixed bright weather made the wasteland look snowed over).
+		const FFormKey Space = Outside->GetWorldSpace();
+		const bool bNewSpace = Space != WeatherSpace;
+		WeatherSpace = Space;
+		if (bNewSpace && !Sky.Weather.ToFormKey().IsNull() && !Outside->ClimateHas(Sky.Weather.ToFormKey()))
+		{
+			const FFormKey Next = Outside->PickWeather(WeatherRandom.FRand());
+			if (!Next.IsNull()) ChangeWeather(Next, true);
+		}
 		const float ChangeHours = CVarWeatherChangeHours.GetValueOnGameThread();
 		if (Sky.Weather.ToFormKey().IsNull() || (ChangeHours > 0.f && Hour - Sky.WeatherHour >= ChangeHours))
 		{
