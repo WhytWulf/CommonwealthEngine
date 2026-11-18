@@ -159,6 +159,8 @@ public:
 	float GetHealth() const { return Health; }
 	float GetHealthMax() const { return HealthMax; }
 	bool IsDead() const { return bDead; }
+	/** Server: placed as a corpse (ACHR "starts dead"): dead without dying (no death events), limp where it lies. */
+	void StartDead();
 	/** Server: takes damage from Source (null: none) with Weapon (null: unarmed); dies at 0. */
 	void ApplyDamage(float Amount, ACECharacter* Source, const FFormKey& Weapon = FFormKey());
 	/** Server: dies (Killer may be null). */
@@ -208,6 +210,15 @@ private:
 	 */
 	FTransform DeathFallTransform() const;
 	float DeathFall = -1.f;
+	/** Dead and limp: the skeleton's ragdoll moves the body (no fall placeholder, no animation). */
+	bool bRagdoll = false;
+	/** While a corpse's body is rebuilt: where its ragdoll's parts lay (bone -> world). */
+	TMap<FName, FTransform> RagdollKeep;
+	/** Frames until a body built dead goes into its ragdoll. */
+	int32 RagdollStartFrames = 0;
+	/** Hands the body to its ragdoll; false if its skeleton has none. */
+	bool StartRagdoll();
+	void StopRagdoll();
 	FTransform MeshStanding;
 	/** The body's standing height (cm) when it died: tall bodies topple, low ones roll onto their backs. */
 	float DeathHeight = 0.f;
@@ -303,6 +314,12 @@ private:
 	TArray<FFormKey> ActivityTargets;
 	FFormKey ActivityTargetBase;
 	bool bActivityStays = false;
+	/** The first activity since it was placed has been set up (and it was put straight into its furniture, if any). */
+	bool bFirstActivitySet = false;
+	/** Puts it straight into the one piece of furniture its activity names; false if there isn't one. */
+	bool SnapIntoActivityTarget();
+	/** Its reference's linked reference with this keyword (none: the unkeyworded link). */
+	FFormKey GetLinkedReference(const FFormKey& Keyword) const;
 	void LoadPackages();
 	void TickPackages(double Now);
 	void SetUpActivity();
@@ -476,6 +493,8 @@ private:
 	int32 MoveSector = 0;
 	/** The skeleton the body was built on (its animations' skeleton). */
 	FString BodySkeleton;
+	/** The skeleton the body's meshes are built on (its ragdoll comes from it). */
+	FString MeshSkeleton;
 	/** The game's behaviour graphs running the body (null: the simple clip picker). */
 	TSharedPtr<class FCEBehaviorRuntime> Behavior;
 	TSharedPtr<const TArray<FName>> BehaviorBones;

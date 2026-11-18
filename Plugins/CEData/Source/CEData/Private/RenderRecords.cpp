@@ -367,6 +367,7 @@ bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 	Out.Type = R.Type;
 	Out.bDeleted = R.IsDeleted();
 	Out.bInitiallyDisabled = R.IsInitiallyDisabled();
+	Out.bStartsDead = R.Type == MakeTag("ACHR") && (R.Flags & 0x200) != 0;
 	Out.Base = R.GetFormKey(MakeTag("NAME"));
 	// XESP: parent, flags (bit 0 = opposite state).
 	Out.EnableParent = R.GetFormKey(MakeTag("XESP"), 0);
@@ -441,6 +442,7 @@ bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 		FPlacement Bone;
 		if (!ReadPlacement(Ragdoll, At + 4, Bone, false)) break;
 		Out.RagdollPose.Add(Bone);
+		Out.RagdollBones.Add(Ragdoll[At]);
 	}
 	// Deleted references may have no data at all; that's still a valid decode.
 	return Out.bDeleted || !Out.Base.IsNull();
@@ -675,7 +677,7 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 		if (bStartsDisabled && Ref.Type == MakeTag("ACHR"))
 		{
 			// Actors scripts bring in later (the Kellogg memory's Kellogg and scientists): listed, spawned once enabled.
-			Out.Actors.Add({ Ref.Form, Ref.Base, Ref.Placement, true });
+			Out.Actors.Add({ Ref.Form, Ref.Base, Ref.Placement, true, Ref.bStartsDead, Ref.RagdollPose, Ref.RagdollBones });
 			continue;
 		}
 		if (bStartsDisabled)
@@ -708,7 +710,7 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 		if (Ref.Type == MakeTag("ACHR"))
 		{
 			++Out.NumActors;
-			Out.Actors.Add({ Ref.Form, Ref.Base, Ref.Placement });
+			Out.Actors.Add({ Ref.Form, Ref.Base, Ref.Placement, false, Ref.bStartsDead, Ref.RagdollPose, Ref.RagdollBones });
 			continue;
 		}
 

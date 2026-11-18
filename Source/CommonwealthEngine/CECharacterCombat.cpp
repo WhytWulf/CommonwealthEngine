@@ -3,7 +3,11 @@
 // it); closing in and attacking with its race's attacks; the player's attacks with the equipped weapon. All decided on
 // the server; what everyone sees (health, death, the attack animations) replicates.
 #include "CECharacter.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "Engine/CollisionProfile.h"
 #include "CEWorld/CEWeaponModel.h"
+#include "CEWorld/CEAssetCache.h"
+#include "CEWorld/CEWorldSubsystem.h"
 #include "CEGameState.h"
 #include "CEPlayerController.h"
 #include "Components/CapsuleComponent.h"
@@ -99,6 +103,8 @@ FFormKey ACECharacter::GetScriptReference() const
 {
 	return IsNpc() ? GetActorReference() : UCEScriptSubsystem::PlayerReference();
 }
+
+static TAutoConsoleVariable<bool> CVarRagdolls(TEXT("ce.Ragdolls"), true, TEXT("The dead go limp in their skeleton's ragdoll (off: the old fall-over placeholder)."));
 
 void ACECharacter::LoadCombat()
 {
@@ -493,10 +499,13 @@ void ACECharacter::ApplyDeathState()
 		Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 		Capsule->SetCollisionObjectType(ECC_PhysicsBody);
 		EndIdle(false);
-		PendingGraphEvents.Add(TEXT("DeathAnimation"));
 		MeshStanding = GetMesh()->GetRelativeTransform();
 		DeathHeight = GetMesh()->Bounds.BoxExtent.Z * 2.f;
-		DeathFall = 0.f;
+		if (!StartRagdoll())
+		{
+			PendingGraphEvents.Add(TEXT("DeathAnimation"));
+			DeathFall = 0.f;
+		}
 		if (Log())
 		{
 			FTimerHandle Handle;
@@ -509,6 +518,7 @@ void ACECharacter::ApplyDeathState()
 	}
 	else
 	{
+		StopRagdoll();
 		if (DeathFall >= 0.f) GetMesh()->SetRelativeTransform(MeshStanding);
 		DeathFall = -1.f;
 		Capsule->SetCollisionObjectType(ECC_Pawn);
@@ -604,6 +614,72 @@ void ACECharacter::ServerAttack_Implementation()
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: %s %s, hits %s"), bGun ? TEXT("fires") : TEXT("swings"),
 		bWeapon ? *Weapon.EditorId : TEXT("fists"), Victim ? *Victim->GetScriptReference().ToString() : bHit ? *Hit.GetActor()->GetName() : TEXT("nothing"));
 	if (Victim) Victim->ApplyDamage(Damage, this, bWeapon ? GetEquippedWeapon() : FFormKey());
+}
+
+void ACECharacter::StartDead()
+{
+	if (!HasAuthority() || bDead) return;
+	Health = 0.f;
+	bDead = true;
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+	{
+		Scripts->SetActorCurrentValue(GetScriptReference(), HealthValue(), 0.f);
+		Scripts->SetActorDead(GetScriptReference(), true, FFormKey(), false);
+	}
+	ApplyDeathState();
+}
+
+bool ACECharacter::StartRagdoll()
+{
+	if (bRagdoll) return true;
+	USkeletalMeshComponent* Body = GetMesh();
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (!Cache || !Body->GetSkeletalMeshAsset() || MeshSkeleton.IsEmpty() || !CVarRagdolls.GetValueOnGameThread()) return false;
+	UPhysicsAsset* Ragdoll = Cache->GetRagdoll(MeshSkeleton, *Body->GetSkeletalMeshAsset());
+	if (!Ragdoll) return false;
+	// Its own capsule (a corpse's, kept for looking at and activating) isn't in the bodies' way.
+	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
+	Body->SetCollisionProfileName(TEXT("Ragdoll"));
+	Body->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+	Body->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	Body->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	Body->SetPhysicsAsset(Ragdoll, true);
+	// Limp from the pose it was in, moving as it was.
+	Body->bPauseAnims = true;
+	Body->SetSimulatePhysics(true);
+	Body->SetPhysicsBlendWeight(1.f);
+	Body->SetAllPhysicsLinearVelocity(GetVelocity());
+	Body->WakeAllRigidBodies();
+	bRagdoll = true;
+	if (Log())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Combat %s: ragdoll (%s, %d bodies, %d made) at %s, mesh at %s, collision %d"), *GetScriptReference().ToString(), *MeshSkeleton,
+			Ragdoll->SkeletalBodySetups.Num(), Body->Bodies.Num(), *Body->Bounds.Origin.ToCompactString(), *Body->GetComponentLocation().ToCompactString(), int32(Body->GetCollisionEnabled()));
+		for (const float Delay : { 0.25f, 1.f, 2.f })
+		{
+			FTimerHandle Handle;
+			GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [this, Delay]
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Combat %s: ragdoll after %.2f s at %s (actor %s)"), *GetScriptReference().ToString(), Delay,
+					*GetMesh()->Bounds.Origin.ToCompactString(), *GetActorLocation().ToCompactString());
+			}), Delay, false);
+		}
+	}
+	return true;
+}
+
+void ACECharacter::StopRagdoll()
+{
+	if (!bRagdoll) return;
+	bRagdoll = false;
+	USkeletalMeshComponent* Body = GetMesh();
+	Body->SetSimulatePhysics(false);
+	Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Body->SetPhysicsAsset(nullptr, true);
+	Body->bPauseAnims = false;
+	Body->SetRelativeTransform(MeshStanding);
+	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Block);
 }
 
 FTransform ACECharacter::DeathFallTransform() const

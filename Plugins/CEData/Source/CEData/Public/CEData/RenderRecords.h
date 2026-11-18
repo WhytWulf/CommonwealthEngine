@@ -200,6 +200,10 @@ struct CEDATA_API FPlacedReference
 	 * that body's node transform relative to its parent node (the first relative to the reference), radians.
 	 */
 	TArray<FPlacement> RagdollPose;
+	/** XRGD's first byte per entry (the body or bone it poses). */
+	TArray<uint8> RagdollBones;
+	/** ACHR flag 0x200: placed as a corpse (the dead in Vault 111's pods). */
+	bool bStartsDead = false;
 	/** XCNT: how many of the base this reference is (a box of ammo on a shelf). */
 	int32 Count = 1;
 };
@@ -374,6 +378,10 @@ struct CEDATA_API FCellRenderList
 		FPlacement Placement;
 		/** Disabled at the start (itself or by its enable parent): only there once a script enables it. */
 		bool bStartsDisabled = false;
+		/** A corpse from the start, lying as RagdollPose says (see FPlacedReference). */
+		bool bStartsDead = false;
+		TArray<FPlacement> RagdollPose;
+		TArray<uint8> RagdollBones;
 	};
 	TArray<FActor> Actors;
 

@@ -299,6 +299,12 @@ void ACECharacter::SetUpActivity()
 			bAllowSitting = Name != TEXT("UseIdleMarker");
 			bAllowIdleMarkers = Name == TEXT("UseIdleMarker");
 			if (Target && Target->Type == FPackageTarget::Reference && !Target->Form.IsNull()) ActivityTargets.Add(Target->Form);
+			else if (Target && Target->Type == FPackageTarget::LinkedReference)
+			{
+				// Its own linked reference (keyworded or not): the cryo dead's own pods.
+				const FFormKey Linked = GetLinkedReference(Target->Form);
+				if (!Linked.IsNull()) ActivityTargets.Add(Linked);
+			}
 			else if (Target && Target->Type == FPackageTarget::ObjectId && !Target->Form.IsNull()) ActivityTargetBase = Target->Form;
 			else if (Location && Location->Type == FPackageLocation::Reference) ActivityTargets.Add(Location->Form);
 			// Otherwise: any free one of the kind within the location.
@@ -323,6 +329,50 @@ void ACECharacter::SetUpActivity()
 		if (Sandbox == ESandbox::Waiting) SandboxUntil = FMath::Min(SandboxUntil, GetWorld()->GetTimeSeconds() + 1.0);
 	}
 	if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: %s"), *ActorReference.ToKey().ToString(), *DescribeActivity());
+	// Loaded in the middle of it: already in the furniture its package names (as the game places them), not walking there.
+	if (!bFirstActivitySet)
+	{
+		bFirstActivitySet = true;
+		SnapIntoActivityTarget();
+	}
+}
+
+FFormKey ACECharacter::GetLinkedReference(const FFormKey& Keyword) const
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	FRecordData R;
+	if (!Data || ActorReference.ToKey().IsNull() || !Data->GetDatabase().Read(ActorReference.ToKey(), R, Error)) return FFormKey();
+	const uint32 LinkTag = R.Count(CEData::MakeTag("XLKR")) > 0 ? CEData::MakeTag("XLKR") : CEData::MakeTag("LNKR");
+	for (int32 i = 0; i < R.Count(LinkTag); ++i)
+	{
+		const TConstArrayView<uint8> B = R.Get(LinkTag, i);
+		if (B.Num() < 8) continue;
+		uint32 K = 0, To = 0;
+		FMemory::Memcpy(&K, B.GetData(), 4);
+		FMemory::Memcpy(&To, B.GetData() + 4, 4);
+		if ((K ? R.ResolveFormId(K) : FFormKey()) == Keyword && To) return R.ResolveFormId(To);
+	}
+	return FFormKey();
+}
+
+bool ACECharacter::SnapIntoActivityTarget()
+{
+	if (Activity != EActivity::UseTarget || ActivityTargets.Num() != 1 || IsUsingFurniture() || bDead) return false;
+	FTransform Transform;
+	FFormKey Base;
+	uint32 Type = 0;
+	if (!FindPlacedReference(ActivityTargets[0], Transform, &Base, &Type) || Type != CEData::MakeTag("FURN")) return false;
+	if (!UseFurnitureReference(ActivityTargets[0])) return false;
+	Sandbox = ESandbox::Using;
+	SandboxTarget = ActivityTargets[0];
+	SandboxBase = Base;
+	SandboxType = Type;
+	SandboxTransform = Transform;
+	SandboxUntil = bActivityStays ? GetWorld()->GetTimeSeconds() + 1e9 : GetWorld()->GetTimeSeconds() + 30.0;
+	if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: starts in %s"), *ActorReference.ToKey().ToString(), *ActivityTargets[0].ToString());
+	return true;
 }
 
 FString ACECharacter::DescribeActivity() const

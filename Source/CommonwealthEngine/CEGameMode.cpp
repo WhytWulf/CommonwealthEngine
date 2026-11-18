@@ -1357,6 +1357,12 @@ void ACEGameMode::TickActors()
 		Character->InitAsNpc(Actor.Base, Actor.Reference);
 		Character->FinishSpawning(FTransform(Facing, Place.GetLocation()));
 		Character->PlaceFeetAt(Place.GetLocation());
+		// Placed as a corpse. (Its saved ragdoll pose, XRGD, isn't applied yet: it goes limp where it's placed.)
+		if (Actor.bStartsDead)
+		{
+			Character->StartDead();
+			UE_LOG(LogCommonwealth, Log, TEXT("Actor %s starts dead (%d saved ragdoll entries)"), *Actor.Reference.ToString(), Actor.RagdollPose.Num());
+		}
 		PlacedCharacters.Add(Actor.Reference, Character);
 		// A loaded save: where it was, what it carried, how hurt.
 		FCESavedCharacter Saved;

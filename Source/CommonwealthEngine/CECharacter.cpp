@@ -461,10 +461,32 @@ void ACECharacter::UpdateBody()
 	{
 		bBodyDirty = false;
 		BuildBody();
+		// Died (or placed dead) before it had a body, or a corpse rebuilt: the ragdoll takes over (where the old one lay)
+		// once the new body has been posed and placed (a couple of frames).
+		if (bDead && !bRagdoll) RagdollStartFrames = 2;
+	}
+	// (Started the frame its mesh is made, before it's ever been posed, the ragdoll falls through the ground.)
+	if (RagdollStartFrames > 0 && --RagdollStartFrames == 0 && bDead && !bRagdoll)
+	{
+		if (DeathFall >= 0.f) GetMesh()->SetRelativeTransform(MeshStanding);
+		if (StartRagdoll())
+		{
+			DeathFall = -1.f;
+			for (FBodyInstance* Instance : GetMesh()->Bodies)
+			{
+				const FTransform* Kept = Instance ? RagdollKeep.Find(GetMesh()->GetBoneName(Instance->InstanceBoneIndex)) : nullptr;
+				if (!Kept) continue;
+				Instance->SetBodyTransform(*Kept, ETeleportType::TeleportPhysics);
+				Instance->SetLinearVelocity(FVector::ZeroVector, false);
+				Instance->SetAngularVelocityInRadians(FVector::ZeroVector, false);
+			}
+		}
+		RagdollKeep.Reset();
 	}
 	// Only the viewer's own body moves back, and only seen from inside it; everyone else sees it where it stands.
 	const bool bOwnView = IsLocallyControlled() && CVarThirdPerson.GetValueOnGameThread() <= 0.f;
 	const double Back = bOwnView ? CVarFirstPersonBack.GetValueOnGameThread() : 0.0;
+	if (bRagdoll) return; // physics moves it
 	GetMesh()->SetRelativeLocation(FVector(-Back, 0.0, -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()));
 	UpdateAnimation();
 	if (bDead && DeathFall >= 0.f) GetMesh()->SetRelativeTransform(DeathFallTransform());
@@ -1520,6 +1542,19 @@ namespace
 
 void ACECharacter::BuildBody()
 {
+	// A corpse rebuilt (worn things changed): its parts' places are kept for the new body's ragdoll.
+	if (bRagdoll)
+	{
+		RagdollKeep.Reset();
+		USkeletalMeshComponent* Body = GetMesh();
+		for (const FBodyInstance* Instance : Body->Bodies)
+		{
+			if (Instance && Instance->IsValidBodyInstance()) RagdollKeep.Add(Body->GetBoneName(Instance->InstanceBoneIndex), Instance->GetUnrealWorldTransform());
+		}
+		Body->SetSimulatePhysics(false);
+		Body->SetPhysicsAsset(nullptr, true);
+		bRagdoll = false;
+	}
 	for (USkeletalMeshComponent* Part : BodyParts)
 	{
 		if (Part && Part != GetMesh()) Part->DestroyComponent();
@@ -1546,6 +1581,7 @@ void ACECharacter::BuildBody()
 	Cache->LoadActorModels(Paths, Stats);
 	// A robot's parts, snapped together (on a skeleton of their own; animation still goes by BodySkeleton's bones).
 	Look.Skeleton = Cache->AssembleActorParts(Look.Skeleton, Look.Body);
+	MeshSkeleton = Look.Skeleton;
 	for (int32 i = 0; i < Look.Head.Num(); ++i)
 	{
 		UE_LOG(LogCEWorld, Verbose, TEXT("Body: %s head model %s%s"), *GetName(), *Look.Head[i], Look.HeadIsHair.IsValidIndex(i) && Look.HeadIsHair[i] ? TEXT(" (hair)") : TEXT(""));
@@ -2077,15 +2113,20 @@ bool ACECharacter::SandboxApproach(const FFormKey& Base, uint32 Type, const FTra
 		for (const TCHAR* W : Words) if (Name.Contains(W)) return true;
 		return false;
 	};
-	bool bBed = IsAny(Furniture.EditorId, { TEXT("Bed"), TEXT("Sleep") });
-	for (const FFormKey& Keyword : Furniture.Keywords) bBed |= IsAny(EditorIdOf(Keyword), { TEXT("Bed"), TEXT("Sleep") });
-	// Beds only when a package says to sleep (and then only beds).
-	if (bBed && !bAllowBeds) return false;
-	if (!bBed && bAllowBeds && Activity == EActivity::UseTarget) return false; // to sleep, a bed
-	if (IsAny(Furniture.EditorId, { TEXT("Broom"), TEXT("Bartender"), TEXT("Workbench"), TEXT("Terminal") })) return false;
-	for (const FFormKey& Keyword : Furniture.Keywords)
+	// A package that names what to use gets that, whatever kind it is (the cryo dead sleep in their pods).
+	const bool bNamed = ActivityTargets.Num() > 0 && Activity == EActivity::UseTarget;
+	if (!bNamed)
 	{
-		if (IsAny(EditorIdOf(Keyword), { TEXT("Workbench"), TEXT("Crafting") })) return false;
+		bool bBed = IsAny(Furniture.EditorId, { TEXT("Bed"), TEXT("Sleep") });
+		for (const FFormKey& Keyword : Furniture.Keywords) bBed |= IsAny(EditorIdOf(Keyword), { TEXT("Bed"), TEXT("Sleep") });
+		// Beds only when a package says to sleep (and then only beds).
+		if (bBed && !bAllowBeds) return false;
+		if (!bBed && bAllowBeds && Activity == EActivity::UseTarget) return false; // to sleep, a bed
+		if (IsAny(Furniture.EditorId, { TEXT("Broom"), TEXT("Bartender"), TEXT("Workbench"), TEXT("Terminal") })) return false;
+		for (const FFormKey& Keyword : Furniture.Keywords)
+		{
+			if (IsAny(EditorIdOf(Keyword), { TEXT("Workbench"), TEXT("Crafting") })) return false;
+		}
 	}
 	for (int32 i = 0; i < Furniture.Markers.Num(); ++i)
 	{

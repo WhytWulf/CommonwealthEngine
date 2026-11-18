@@ -272,6 +272,12 @@ public:
 	 */
 	USkeletalMesh* GetSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath);
 	/**
+	 * The skeleton's ragdoll (bhkRagdollSystem: Havok bodies on bones, joined) as a physics asset for meshes on that
+	 * skeleton: rounded-box bodies as capsules in their bones' frames, Havok's joint frames and limits. Cached per
+	 * skeleton; null if it has none. OutPhysics (if given): the Havok bodies in their order (XRGD poses go by it).
+	 */
+	class UPhysicsAsset* GetRagdoll(const FString& SkeletonPath, const USkeletalMesh& Mesh, const struct FHavokPhysics** OutPhysics = nullptr);
+	/**
 	 * The same with face morphs applied from a .tri file (data path) by name and weight (character creation's face
 	 * shape), and body morphs (LooksMenu/BodyGen sliders) from the model's own body morph file (FCEActorModel::BodyTri),
 	 * which bodies and clothes built in BodySlide have. Morphed meshes are cached by their settings; a few dozen are
@@ -411,6 +417,9 @@ private:
 	USkeletalMesh* BuildSkeletalMesh(const FCEActorModel& Model, const FCEActorModel& SkeletonModel, const FString& SkeletonPath);
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<USkeleton>> Skeletons;
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<class UPhysicsAsset>> Ragdolls;
+	TMap<FString, TSharedPtr<struct FHavokPhysics>> RagdollPhysics;
 	/** Keeps the particle systems' materials. */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UMaterialInterface>> ParticleMaterials;

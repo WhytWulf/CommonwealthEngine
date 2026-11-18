@@ -306,7 +306,7 @@ public:
 	void SetActorCurrentValue(const FFormKey& Reference, const FFormKey& Value, float Current);
 	bool IsActorDead(const FFormKey& Reference) const;
 	/** An actor died (or came back: bDead false): the dead set, and OnDying / OnDeath with the killer (null: none). */
-	void SetActorDead(const FFormKey& Reference, bool bDead, const FFormKey& Killer = FFormKey());
+	void SetActorDead(const FFormKey& Reference, bool bDead, const FFormKey& Killer = FFormKey(), bool bEvents = true);
 	/** OnCombatStateChanged (0 not in combat, 1 in combat, 2 searching) to the actor's scripts. */
 	void NotifyCombatState(const FFormKey& Reference, const FFormKey& Target, int32 CombatState);
 	/** OnHit to the scripts that asked (RegisterForHitEvent) about Target: (target, aggressor, weapon...). */

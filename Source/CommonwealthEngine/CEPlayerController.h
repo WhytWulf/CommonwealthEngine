@@ -156,6 +156,9 @@ public:
 	/** Debug: turn the view to a game-space point. */
 	UFUNCTION(Exec)
 	void lookat(float X, float Y, float Z);
+	/** Aims the view at the nearest NPC whose base editor ID contains Who (at its body, wherever that lies). */
+	UFUNCTION(Exec)
+	void lookatnpc(const FString& Who);
 	/** Opens a mod's settings page (its MCM name; empty: the list of mods). */
 	UFUNCTION(Exec)
 	void mcm(const FString& ModName, int32 Page = 0);
@@ -171,6 +174,9 @@ public:
 	/** Debug: logs a record's fields ("Plugin.esm:hex" or "TYPE:EditorId", e.g. NPC_:LvlRadroach), each as hex. */
 	UFUNCTION(Exec)
 	void dumprecord(const FString& Form);
+	/** Lists a mesh's Havok bodies (the node each moves, shape pieces, mass) and joints. */
+	UFUNCTION(Exec)
+	void nifphysics(const FString& Path);
 	/** Debug: lists data files (archives + loose) under a prefix with a suffix: counts by extension, then the first Max paths. */
 	/** Debug: plays a sound: a SNDR editor ID or form ("Plugin.esm:hex"), or a data path (sound/... or music/...); "at" = 3D in front of you. */
 	UFUNCTION(Exec)

@@ -66,7 +66,7 @@ bool UCEScriptSubsystem::IsActorDead(const FFormKey& Reference) const
 	return State && State->Dead.Contains(Reference);
 }
 
-void UCEScriptSubsystem::SetActorDead(const FFormKey& Reference, bool bDead, const FFormKey& Killer)
+void UCEScriptSubsystem::SetActorDead(const FFormKey& Reference, bool bDead, const FFormKey& Killer, bool bEvents)
 {
 	if (!State && !EnsureVM()) return;
 	if (!bDead)
@@ -76,7 +76,7 @@ void UCEScriptSubsystem::SetActorDead(const FFormKey& Reference, bool bDead, con
 	}
 	if (State->Dead.Contains(Reference)) return;
 	State->Dead.Add(Reference);
-	if (!EnsureVM()) return;
+	if (!bEvents || !EnsureVM()) return; // placed dead: dead from the start, nobody saw it die
 	const SV KillerValue = Killer.IsNull() ? SV() : FormValue(Killer, TEXT("Actor"));
 	SendRefEvent(Reference, TEXT("OnDying"), { KillerValue });
 	SendRefEvent(Reference, TEXT("OnDeath"), { KillerValue });

@@ -220,7 +220,7 @@ namespace
 					const uint32 Body = C.Get<uint32>();
 					if (C.Ok()) BodyTargets.Add({ Body, Target });
 				}
-				if (Block.Type == TEXT("bhkPhysicsSystem"))
+				if (Block.Type == TEXT("bhkPhysicsSystem") || Block.Type == TEXT("bhkRagdollSystem"))
 				{
 					ReadCollisionLayers(Block);
 					ReadPhysics(Block);

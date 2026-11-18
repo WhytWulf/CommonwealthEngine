@@ -143,7 +143,8 @@ bool CEData::ReadHavokPhysics(TConstArrayView<uint8> Packfile, FHavokPhysics& Ou
 	const int32* System = nullptr;
 	for (const TPair<int32, FString>& Object : P.Classes)
 	{
-		if (Object.Value == TEXT("hknpPhysicsSystemData")) { System = &Object.Key; break; }
+		// A skeleton's ragdoll (hknpRagdollData) extends the system data: the same fields first.
+		if (Object.Value == TEXT("hknpPhysicsSystemData") || Object.Value == TEXT("hknpRagdollData")) { System = &Object.Key; break; }
 	}
 	if (!System)
 	{

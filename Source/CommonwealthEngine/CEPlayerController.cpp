@@ -3,6 +3,8 @@
 #include "CEScript/PexFile.h"
 #include "CEData/SceneRecords.h"
 #include "CEData/Conditions.h"
+#include "CEData/NifFile.h"
+#include "CEData/HavokPhysics.h"
 #include "CEData/LoadOrder.h"
 #include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CEAudio.h"
@@ -2072,4 +2074,53 @@ void ACEPlayerController::ClientLoadedCharacter_Implementation()
 {
 	bCharGenWhenReady = false;
 	if (FrontEnd && FrontEnd->GetScreen() == FCEFrontEnd::EScreen::CharGen) FrontEnd->Hide();
+}
+
+void ACEPlayerController::nifphysics(const FString& Path)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	TArray64<uint8> Bytes;
+	FNifMesh Mesh;
+	if (!Data->GetVfs().ReadFile(Path, Bytes, Error) || !CEData::ReadNif(Bytes, Mesh, Error))
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("nifphysics %s: %s"), *Path, *Error);
+		return;
+	}
+	const FHavokPhysics& P = Mesh.Physics;
+	UE_LOG(LogCommonwealth, Log, TEXT("nifphysics %s: %d bodies, %d constraints"), *Path, P.Bodies.Num(), P.Constraints.Num());
+	for (int32 i = 0; i < P.Bodies.Num(); ++i)
+	{
+		const FHavokBody& B = P.Bodies[i];
+		int32 Verts = 0;
+		for (const FHavokConvex& C : B.Convexes) Verts += C.Vertices.Num();
+		UE_LOG(LogCommonwealth, Log, TEXT("  body %d '%s' %s mass %.1f layer %d pos %s rot %s, %d pieces (%d vertices, radius %.3f)%s"), i, *B.Node,
+			B.bDynamic ? TEXT("dynamic") : TEXT("fixed"), B.Mass, B.Layer, *B.Position.ToString(), *B.Rotation.ToString(), B.Convexes.Num(), Verts,
+			B.Convexes.Num() ? B.Convexes[0].Radius : 0.f, B.bShapeComplete ? TEXT("") : TEXT(" (incomplete)"));
+		if (B.Convexes.Num())
+		{
+			FString Points;
+			for (const FVector3f& V : B.Convexes[0].Vertices) Points += FString::Printf(TEXT(" (%.2f %.2f %.2f)"), V.X, V.Y, V.Z);
+			UE_LOG(LogCommonwealth, Log, TEXT("    points%s"), *Points);
+		}
+	}
+	for (const FHavokConstraint& C : P.Constraints)
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("  constraint %s: %d -> %d, cone %.2f twist %.2f..%.2f, pivotA %s pivotB %s"), *C.Class, C.BodyA, C.BodyB,
+			C.ConeAngle, C.MinAngle, C.MaxAngle, *C.PivotA.ToString(), *C.PivotB.ToString());
+	}
+}
+
+void ACEPlayerController::lookatnpc(const FString& Who)
+{
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	if (!Body) { UE_LOG(LogCommonwealth, Warning, TEXT("lookatnpc: no %s"), *Who); return; }
+	FVector From;
+	FRotator Unused;
+	GetPlayerViewPoint(From, Unused);
+	const FVector To = Body->GetMesh()->Bounds.Origin;
+	SetControlRotation((To - From).Rotation());
+	UE_LOG(LogCommonwealth, Log, TEXT("lookatnpc %s: %.0f cm away, body at %s bounds %s, actor at %s, furniture %d"), *Who, FVector::Dist(To, From), *To.ToCompactString(), *Body->GetMesh()->Bounds.BoxExtent.ToString(), *Body->GetActorLocation().ToCompactString(), Body->IsUsingFurniture() ? 1 : 0);
 }
