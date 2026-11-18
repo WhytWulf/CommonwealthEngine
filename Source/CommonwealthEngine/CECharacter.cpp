@@ -154,6 +154,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, FurnitureMarker);
 	DOREPLIFETIME(ACECharacter, FurnitureSerial);
 	DOREPLIFETIME(ACECharacter, FurnitureInUse);
+	DOREPLIFETIME_CONDITION(ACECharacter, CorpsePose, COND_InitialOnly);
 	DOREPLIFETIME(ACECharacter, PlayingShaders);
 	DOREPLIFETIME_CONDITION(ACECharacter, Inventory, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, EquippedWeapon);
@@ -468,6 +469,8 @@ void ACECharacter::UpdateBody()
 		// Died (or placed dead) before it had a body, or a corpse rebuilt: the ragdoll takes over (where the old one lay)
 		// once the new body has been posed and placed (a couple of frames).
 		if (bDead && !bRagdoll) RagdollStartFrames = 2;
+		// A placed corpse's first body lies as the reference saved it.
+		if (bDead && !bRagdoll && !bCorpsePosed && CorpsePose.Num() > 0 && RagdollKeep.IsEmpty() && GetMesh()->GetSkeletalMeshAsset()) bCorpsePosed = PoseCorpse();
 	}
 	// (Started the frame its mesh is made, before it's ever been posed, the ragdoll falls through the ground.)
 	if (RagdollStartFrames > 0 && --RagdollStartFrames == 0 && bDead && !bRagdoll)

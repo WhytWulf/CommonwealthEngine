@@ -926,6 +926,23 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 	}
 	// The game's activation reach: about 180 units.
 	constexpr float Reach = 180.f * 1.4286f;
+	// A body in front: searched (its scripts hear it activated first, as the game's do).
+	if (ACEPlayerController* Searcher = Cast<ACEPlayerController>(Who))
+	{
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEActivateBody), true, Who->GetPawn());
+		ACECharacter* Body = GetWorld()->LineTraceSingleByChannel(Hit, Start, Start + Direction * Reach, ECC_Visibility, Params) ? Cast<ACECharacter>(Hit.GetActor()) : nullptr;
+		if (Body && Body->IsDead() && Body != Who->GetPawn())
+		{
+			UE_LOG(LogCommonwealth, Log, TEXT("Activate: the body of %s"), *Body->GetScriptReference().ToString());
+			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>(); Scripts && !Body->GetActorReference().IsNull())
+			{
+				Scripts->OnActivated(Body->GetActorReference(), UCEScriptSubsystem::PlayerReference());
+			}
+			Searcher->OpenContainer(Body);
+			return;
+		}
+	}
 	const ACECellActor::FActivation Result = CellActor ? CellActor->ActivateAlong(Start, Direction, Reach, Who ? Who->GetPawn() : nullptr)
 		: Exterior->ActivateAlong(Start, Direction, Reach, Who ? Who->GetPawn() : nullptr);
 	if (Result.Description.IsEmpty())
@@ -1371,9 +1388,10 @@ void ACEGameMode::TickActors()
 		Character->InitAsNpc(Actor.Base, Actor.Reference);
 		Character->FinishSpawning(FTransform(Facing, Place.GetLocation()));
 		Character->PlaceFeetAt(Place.GetLocation());
-		// Placed as a corpse. (Its saved ragdoll pose, XRGD, isn't applied yet: it goes limp where it's placed.)
+		// Placed as a corpse, lying as the reference saved it (XRGD).
 		if (Actor.bStartsDead)
 		{
+			Character->SetCorpsePose(Actor.Placement, Actor.RagdollPose);
 			Character->StartDead();
 			UE_LOG(LogCommonwealth, Log, TEXT("Actor %s starts dead (%d saved ragdoll entries)"), *Actor.Reference.ToString(), Actor.RagdollPose.Num());
 		}

@@ -329,9 +329,14 @@ void FCEFrontEnd::PipSetTab(int32 Tab, int32 SubTab)
 void FCEFrontEnd::PipSetHints(const TArray<TPair<FString, FString>>& Hints)
 {
 	FSwfNode* Bar = PipRoot ? PipRoot->Find(TEXT("Menu_mc.ButtonHintBar_mc")) : nullptr;
-	if (!Bar || !PipView) return;
+	if (Bar && PipView) LayoutHints(*Bar, PipRoot->GetMovieRef(), *PipView, Hints);
+}
+
+void FCEFrontEnd::LayoutHints(FSwfNode& BarRef, const TSharedPtr<const FSwfMovie>& Movie, SSwfView& View, const TArray<TPair<FString, FString>>& Hints)
+{
+	FSwfNode* Bar = &BarRef;
+	const SSwfView* PipView = &View;
 	Bar->RemoveAddedChildren();
-	const TSharedPtr<const FSwfMovie>& Movie = PipRoot->GetMovieRef();
 	TArray<FSwfNode*> Made;
 	TArray<float> Widths;
 	float Total = 0.f;

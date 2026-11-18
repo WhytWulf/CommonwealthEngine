@@ -9,7 +9,7 @@ using CEData::MakeTag;
 namespace EffectShaderDetail
 {
 	template <typename T>
-	T At(TConstArrayView<uint8> Bytes, int32 Offset, T Default = T())
+	T EfshAt(TConstArrayView<uint8> Bytes, int32 Offset, T Default = T())
 	{
 		if (Offset < 0 || Offset + int32(sizeof(T)) > Bytes.Num()) return Default;
 		T V;
@@ -33,13 +33,13 @@ namespace EffectShaderDetail
 	{
 		// In, full time, out, persistent, pulse amplitude, pulse frequency follow one another; the full ratio is apart.
 		FEffectShader::FEnvelope E;
-		E.FadeIn = At<float>(D, FadeIn);
-		E.FullTime = At<float>(D, FadeIn + 4);
-		E.FadeOut = At<float>(D, FadeIn + 8);
-		E.Persistent = At<float>(D, FadeIn + 12);
-		E.PulseAmplitude = At<float>(D, FadeIn + 16);
-		E.PulseFrequency = At<float>(D, FadeIn + 20);
-		E.Full = At<float>(D, FullRatio, 1.f);
+		E.FadeIn = EfshAt<float>(D, FadeIn);
+		E.FullTime = EfshAt<float>(D, FadeIn + 4);
+		E.FadeOut = EfshAt<float>(D, FadeIn + 8);
+		E.Persistent = EfshAt<float>(D, FadeIn + 12);
+		E.PulseAmplitude = EfshAt<float>(D, FadeIn + 16);
+		E.PulseFrequency = EfshAt<float>(D, FadeIn + 20);
+		E.Full = EfshAt<float>(D, FullRatio, 1.f);
 		return E;
 	}
 }
@@ -84,24 +84,24 @@ bool CEData::DecodeEffectShader(const FRecordData& R, FEffectShader& Out)
 	const TConstArrayView<uint8> D = R.Get(MakeTag("DNAM"));
 	// The current layout is 157 bytes; older forms (a particle shader inside) aren't read.
 	if (D.Num() < 157) return false;
-	Out.SourceBlend = At<uint32>(D, 0);
-	Out.BlendOp = At<uint32>(D, 4);
+	Out.SourceBlend = EfshAt<uint32>(D, 0);
+	Out.BlendOp = EfshAt<uint32>(D, 4);
 	Out.FillColors[0] = ColorAt(D, 12);
 	Out.Fill = Envelope(D, 16, 80);
-	Out.FillUVSpeed = FVector2f(At<float>(D, 40), At<float>(D, 44));
-	Out.EdgeFalloff = At<float>(D, 48, 1.f);
+	Out.FillUVSpeed = FVector2f(EfshAt<float>(D, 40), EfshAt<float>(D, 44));
+	Out.EdgeFalloff = EfshAt<float>(D, 48, 1.f);
 	Out.EdgeColor = ColorAt(D, 52);
 	Out.Edge = Envelope(D, 56, 84);
-	Out.DestBlend = At<uint32>(D, 88);
+	Out.DestBlend = EfshAt<uint32>(D, 88);
 	Out.AmbientSound = R.GetFormKey(MakeTag("DNAM"), 108);
 	Out.FillColors[1] = ColorAt(D, 112);
 	Out.FillColors[2] = ColorAt(D, 116);
 	for (int32 i = 0; i < 3; ++i)
 	{
-		Out.FillColorScales[i] = At<float>(D, 121 + i * 4, 1.f);
-		Out.FillColorTimes[i] = At<float>(D, 133 + i * 4);
+		Out.FillColorScales[i] = EfshAt<float>(D, 121 + i * 4, 1.f);
+		Out.FillColorTimes[i] = EfshAt<float>(D, 133 + i * 4);
 	}
-	Out.Flags = At<uint32>(D, 145);
-	Out.FillUVScale = FVector2f(At<float>(D, 149, 1.f), At<float>(D, 153, 1.f));
+	Out.Flags = EfshAt<uint32>(D, 145);
+	Out.FillUVScale = FVector2f(EfshAt<float>(D, 149, 1.f), EfshAt<float>(D, 153, 1.f));
 	return true;
 }

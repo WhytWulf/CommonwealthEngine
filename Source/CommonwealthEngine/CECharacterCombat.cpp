@@ -18,6 +18,8 @@
 #include "CEData/CombatRecords.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/ItemRecords.h"
+#include "CEData/HavokPhysics.h"
+#include "CEData/RenderRecords.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
 #include "CEWorld/CEAppearance.h"
@@ -105,6 +107,7 @@ FFormKey ACECharacter::GetScriptReference() const
 }
 
 static TAutoConsoleVariable<bool> CVarRagdolls(TEXT("ce.Ragdolls"), true, TEXT("The dead go limp in their skeleton's ragdoll (off: the old fall-over placeholder)."));
+static TAutoConsoleVariable<bool> CVarCorpsePose(TEXT("ce.Ragdoll.CorpsePose"), true, TEXT("Placed corpses start their ragdoll from the pose saved on the reference (XRGD) rather than standing."));
 
 void ACECharacter::LoadCombat()
 {
@@ -629,6 +632,110 @@ void ACECharacter::StartDead()
 	ApplyDeathState();
 }
 
+void ACECharacter::SetCorpsePose(const FPlacement& Reference, const TArray<FPlacement>& Pose)
+{
+	CorpsePose.Reset();
+	if (!HasAuthority() || Pose.Num() < 2) return;
+	FPlacement Place = Reference;
+	Place.Scale = 1.f;
+	const FTransform ReferenceWorld = CEWorld::ToUnrealTransform(Place);
+	for (int32 i = 0; i < Pose.Num(); ++i)
+	{
+		FPlacement Entry = Pose[i];
+		Entry.Scale = 1.f;
+		const FTransform Local = CEWorld::ToUnrealTransform(Entry);
+		CorpsePose.Add(i == 0 ? Local * ReferenceWorld : Local);
+	}
+}
+
+bool ACECharacter::PoseCorpse()
+{
+	USkeletalMeshComponent* Body = GetMesh();
+	const USkeletalMesh* SkelMesh = Body->GetSkeletalMeshAsset();
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	const FHavokPhysics* Physics = nullptr;
+	if (!CVarCorpsePose.GetValueOnGameThread()) return false;
+	if (!Cache || !SkelMesh || MeshSkeleton.IsEmpty() || !Cache->GetRagdoll(MeshSkeleton, *SkelMesh, &Physics) || !Physics) return false;
+	const FReferenceSkeleton& Ref = SkelMesh->GetRefSkeleton();
+	const int32 NumBones = Ref.GetNum();
+	// The saved entries go by the bones with a ragdoll body, depth-first through the skeleton in the file's order
+	// (COM, the left leg down, the right leg, then up the spine, the left arm, the neck and head, the right arm).
+	TArray<bool> HasBody;
+	HasBody.Init(false, NumBones);
+	for (const FHavokBody& B : Physics->Bodies)
+	{
+		const int32 Bone = B.Node.IsEmpty() ? INDEX_NONE : Ref.FindBoneIndex(FName(*B.Node));
+		if (Bone != INDEX_NONE) HasBody[Bone] = true;
+	}
+	TArray<TArray<int32>> ChildBones;
+	ChildBones.SetNum(NumBones);
+	TArray<int32> Roots;
+	for (int32 i = 0; i < NumBones; ++i)
+	{
+		const int32 Parent = Ref.GetParentIndex(i);
+		(Parent == INDEX_NONE ? Roots : ChildBones[Parent]).Add(i);
+	}
+	TArray<int32> Order;
+	TArray<int32> Stack;
+	for (int32 r = Roots.Num() - 1; r >= 0; --r) Stack.Add(Roots[r]);
+	while (Stack.Num())
+	{
+		const int32 Bone = Stack.Pop();
+		if (HasBody[Bone]) Order.Add(Bone);
+		for (int32 c = ChildBones[Bone].Num() - 1; c >= 0; --c) Stack.Add(ChildBones[Bone][c]);
+	}
+	if (Order.Num() != CorpsePose.Num())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Corpse %s: saved pose has %d bodies, the ragdoll %d; lying limp instead"), *GetScriptReference().ToString(), CorpsePose.Num(), Order.Num());
+		return false;
+	}
+	// The saved offsets are the bones' own (give or take another skeleton's proportions): if most aren't, the order is off.
+	const TArray<FTransform>& Local = Ref.GetRefBonePose();
+	int32 Mismatched = 0;
+	for (int32 e = 1; e < Order.Num(); ++e)
+	{
+		if (FMath::Abs(CorpsePose[e].GetLocation().Size() - Local[Order[e]].GetLocation().Size()) > 8.0) ++Mismatched;
+	}
+	if (Mismatched > Order.Num() / 3)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Corpse %s: saved pose doesn't fit the skeleton (%d of %d bones off); lying limp instead"), *GetScriptReference().ToString(), Mismatched, Order.Num());
+		return false;
+	}
+	TArray<int32> EntryOf;
+	EntryOf.Init(INDEX_NONE, NumBones);
+	for (int32 e = 0; e < Order.Num(); ++e) EntryOf[Order[e]] = e;
+	// Down the skeleton (parents come first): the root where it was saved, posed bones turned as saved (at their own
+	// lengths: the joints hold them there anyway), the rest as they rest.
+	const FTransform Component = Body->GetComponentTransform();
+	TArray<FTransform> WorldPose;
+	WorldPose.SetNum(NumBones);
+	for (int32 i = 0; i < NumBones; ++i)
+	{
+		const int32 Parent = Ref.GetParentIndex(i);
+		const int32 Entry = EntryOf[i];
+		if (Entry == 0)
+		{
+			WorldPose[i] = CorpsePose[0];
+			WorldPose[i].SetScale3D(Component.GetScale3D());
+			continue;
+		}
+		FTransform Bone = Local[i];
+		if (Entry > 0) Bone.SetRotation(CorpsePose[Entry].GetRotation());
+		WorldPose[i] = Bone * (Parent == INDEX_NONE ? Component : WorldPose[Parent]);
+	}
+	RagdollKeep.Reset();
+	for (const int32 Bone : Order)
+	{
+		FTransform Placed = WorldPose[Bone];
+		Placed.SetScale3D(FVector::OneVector);
+		RagdollKeep.Add(Ref.GetBoneName(Bone), Placed);
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Corpse %s: lying in its saved pose (%d bodies, root at %s)"), *GetScriptReference().ToString(), Order.Num(),
+		*CorpsePose[0].GetLocation().ToCompactString());
+	return true;
+}
+
 bool ACECharacter::StartRagdoll()
 {
 	if (bRagdoll) return true;
@@ -643,6 +750,8 @@ bool ACECharacter::StartRagdoll()
 	Body->SetCollisionProfileName(TEXT("Ragdoll"));
 	Body->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 	Body->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	// What looks and activation see (the Ragdoll profile ignores them): the corpse is searched where it lies.
+	Body->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 	Body->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 	Body->SetPhysicsAsset(Ragdoll, true);
 	// Limp from the pose it was in, moving as it was.

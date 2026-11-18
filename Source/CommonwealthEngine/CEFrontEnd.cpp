@@ -409,6 +409,14 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 		Owner->ServerMenuClosed(Menu);
 	}
 	if (Was == EScreen::Terminal && NewScreen != EScreen::Terminal) TerminalPages.Reset();
+	// The container menu closed here (Tab, Esc): the server stops sending what's in it.
+	if (Was == EScreen::Container && NewScreen != EScreen::Container)
+	{
+		if (LootTarget.IsValid() && Owner.IsValid()) Owner->ServerCloseContainer();
+		LootTarget.Reset();
+		LootRoot.Reset();
+		LootView.Reset();
+	}
 	// The Pip-Boy coming up and going down (and its hum while it's up); the pause menu's chime.
 	if (Was != NewScreen)
 	{
@@ -447,12 +455,13 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	case EScreen::Movie: Widget = BuildMovie(); break;
 	case EScreen::Dialogue: Widget = BuildDialogue(); break;
 	case EScreen::Special: Widget = BuildSpecial(); break;
+	case EScreen::Container: Widget = BuildContainer(); break;
 	default: break;
 	}
 	Viewport = View;
 	View->AddViewportWidgetContent(Widget.ToSharedRef(), 20);
 	SetInputForMenu(true);
-	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie"), TEXT("dialogue"), TEXT("special") };
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie"), TEXT("dialogue"), TEXT("special"), TEXT("container") };
 	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), Names[uint8(NewScreen)]);
 }
 
@@ -484,6 +493,12 @@ void FCEFrontEnd::Tick(float DeltaSeconds)
 	{
 		// The inventory replicates whenever the server changes it: show what's there now.
 		if (const ACECharacter* Body = GetBody(); Body && Body->GetInventoryRevision() != PipRevision) RefreshPipBoy();
+		return;
+	}
+	if (Screen == EScreen::Container)
+	{
+		// The player's side follows their inventory as it replicates (the container's comes with each change).
+		if (const ACECharacter* Body = GetBody(); Body && Body->GetInventoryRevision() != LootRevision) RefreshContainer();
 		return;
 	}
 	if (Screen != EScreen::CharGen) return;

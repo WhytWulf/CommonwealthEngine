@@ -13,7 +13,7 @@ class SVerticalBox;
 class ACEPlayerController;
 class ACECharacter;
 class UGameViewportClient;
-namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; }
+namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; class FSwfMovie; }
 
 /**
  * The front end, local to each player: the main menu (shown on a start without -CECell), character creation (after
@@ -24,7 +24,7 @@ namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; }
 class FCEFrontEnd
 {
 public:
-	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue, Special };
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue, Special, Container };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
 	~FCEFrontEnd();
@@ -49,6 +49,15 @@ public:
 	void PipClickAt(float FractionX, float FractionY);
 	/** The player's quest journal changed: the open Pip-Boy's QUESTS page follows. */
 	void OnJournalChanged();
+	/**
+	 * The container menu (CEContainerMenu.cpp), from the server: a searched body's name and contents. Opens the menu,
+	 * refreshes it, or (null container) closes it.
+	 */
+	void ShowContainer(class ACECharacter* Container, const FString& Name, const TArray<struct FCEInventoryItem>& Items, const TArray<struct FCEFormRef>& Equipped);
+	/** A key as the open container menu takes it (tests: the menukey command); false if it isn't open or takes no such key. */
+	bool MenuKey(const FKey& Key);
+	/** The container menu's movie while it's open (for the uitree command). */
+	const TSharedPtr<CEUI::FSwfNode>& GetContainerRoot() const { return LootRoot; }
 	/** A script's message box: shown until a button is picked (its index goes to the server). */
 	void ShowMessageBox(int32 Id, const FString& Title, const FString& Text, const TArray<FString>& Buttons);
 	/** Picks a button of the open message box (false if none is open). */
@@ -131,6 +140,8 @@ private:
 	void PipSetTab(int32 Tab, int32 SubTab);
 	/** The bar of button hints along the bottom (key, what it does). */
 	void PipSetHints(const TArray<TPair<FString, FString>>& Hints);
+	/** Lays out a movie's button hint bar (BSButtonHint per hint, centred, brackets round them) as the game's script does. */
+	static void LayoutHints(CEUI::FSwfNode& Bar, const TSharedPtr<const CEUI::FSwfMovie>& Movie, CEUI::SSwfView& View, const TArray<TPair<FString, FString>>& Hints);
 	void PipMoveSelection(int32 Delta);
 	void PipUse();
 	bool PipKey(const FKeyEvent& Event);
@@ -196,7 +207,33 @@ private:
 	TSharedPtr<CEUI::SSwfView> PipView;
 	struct FPipRow { FFormKey Item; FString Name; int32 Count = 0; bool bEquipped = false; };
 	TArray<FPipRow> PipRows;
+	TArray<FPipRow> LootRows[2];
 	/** The world map picture (kept alive while its brush is drawn), its brush, and how far in it's zoomed. */
+	/**
+	 * The container menu (CEContainerMenu.cpp): the game's ContainerMenu movie, the player's things on the left, the
+	 * container's on the right; E moves the selected stack across, R takes everything, A / D change sides.
+	 */
+	TSharedRef<SWidget> BuildContainer();
+	void RefreshContainer();
+	bool ContainerKey(const FKeyEvent& Event);
+	void ContainerPointer(const FVector2D& Absolute, bool bClick);
+	void ContainerMove(int32 Delta);
+	void ContainerTransfer();
+	void ContainerTakeAll();
+	TWeakObjectPtr<class ACECharacter> LootTarget;
+	FString LootName;
+	TArray<struct FCEInventoryItem> LootItems;
+	TArray<struct FCEFormRef> LootEquipped;
+	/** The side picked out: 0 the player's, 1 the container's. */
+	int32 LootSide = 1;
+	FFormKey LootSelected[2];
+	int32 LootScroll[2] = { 0, 0 };
+	/** Where the picked-out row was (what takes its place when it goes across). */
+	int32 LootIndex[2] = { 0, 0 };
+	int32 LootRevision = -1;
+	TSharedPtr<CEUI::FSwfLibrary> LootLibrary;
+	TSharedPtr<CEUI::FSwfNode> LootRoot;
+	TSharedPtr<CEUI::SSwfView> LootView;
 	TStrongObjectPtr<class UTexture2D> PipMapTexture;
 	TSharedPtr<struct FSlateBrush> PipMapBrush;
 	float PipMapZoom = 1.f;

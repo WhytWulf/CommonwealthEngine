@@ -216,14 +216,31 @@ namespace
 					FNifReader C(Bytes, Block.Offset, Block.Offset + Block.Size);
 					const int32 Target = C.Get<int32>();
 					C.Get<uint16>();
-					C.Get<int32>();
+					const int32 System = C.Get<int32>();
 					const uint32 Body = C.Get<uint32>();
-					if (C.Ok()) BodyTargets.Add({ Body, Target });
+					if (C.Ok())
+					{
+						BodyTargets.Add({ Body, Target });
+						BodyTargetSystems.Add(System);
+					}
 				}
 				if (Block.Type == TEXT("bhkPhysicsSystem") || Block.Type == TEXT("bhkRagdollSystem"))
 				{
 					ReadCollisionLayers(Block);
-					ReadPhysics(Block);
+					// The first system, unless a ragdoll comes after it (skeletons: a creature's bumper may come first).
+					const bool bRagdoll = Block.Type == TEXT("bhkRagdollSystem");
+					if (PhysicsBlock == INDEX_NONE || (bRagdoll && !bPhysicsIsRagdoll))
+					{
+						FHavokPhysics Kept = MoveTemp(Out.Physics);
+						Out.Physics = FHavokPhysics();
+						ReadPhysics(Block);
+						if (Out.Physics.Bodies.Num() > 0)
+						{
+							PhysicsBlock = int32(&Block - Blocks.GetData());
+							bPhysicsIsRagdoll = bRagdoll;
+						}
+						else Out.Physics = MoveTemp(Kept);
+					}
 				}
 				if (Block.Type == TEXT("NiStringExtraData"))
 				{
@@ -765,6 +782,15 @@ namespace
 		/** Names the node each body moves; dynamic bodies held by a constraint (hinged gates, swings) become moving parts. */
 		void MarkPhysicsParts()
 		{
+			// Only the system that was read: another's body ids would name bodies of this one.
+			for (int32 i = BodyTargets.Num() - 1; i >= 0; --i)
+			{
+				if (BodyTargetSystems.IsValidIndex(i) && BodyTargetSystems[i] != PhysicsBlock && PhysicsBlock != INDEX_NONE)
+				{
+					BodyTargets.RemoveAt(i);
+					BodyTargetSystems.RemoveAt(i);
+				}
+			}
 			for (const TPair<uint32, int32>& Pair : BodyTargets)
 			{
 				const FString* Name = NodeNames.Find(Pair.Value);
@@ -1965,6 +1991,11 @@ namespace
 		TSet<FString> AnimatedNodes;
 		/** bhkNPCollisionObject body ids and their target nodes. */
 		TArray<TPair<uint32, int32>> BodyTargets;
+		/** Per body target: the physics system block it names (a skeleton has its ragdoll and a separate bumper, both with a body 0). */
+		TArray<int32> BodyTargetSystems;
+		/** The physics system block whose bodies were read. */
+		int32 PhysicsBlock = INDEX_NONE;
+		bool bPhysicsIsRagdoll = false;
 		TMap<FString, int32> PartByName;
 		TArray<TPair<FNifSequence, TArray<TPair<FString, FNifTrack>>>> PendingSequences;
 		/** Per pending sequence: emitter keys by particle system name. */

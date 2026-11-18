@@ -170,8 +170,14 @@ UPhysicsAsset* UCEAssetCache::GetRagdoll(const FString& SkeletonPath, const USke
 		}
 		Template->UpdateProfileInstance();
 		New->ConstraintSetup.Add(Template);
-		if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Ragdoll %s: joint %s -> %s (%s), twist %.0f, cone %.0f"), *SkeletonPath, *Child.ToString(), *Parent.ToString(),
-			*C.Class, Twist, FMath::RadiansToDegrees(C.ConeAngle));
+		if (bLog)
+		{
+			// Where the two sides' pivots are at rest (component space): apart, the solver tears the bodies about at the start.
+			const int32 ChildBone = Ref.FindRawBoneIndex(Child), ParentBone = Ref.FindRawBoneIndex(Parent);
+			const FVector P1 = (Frame1 * BoneSpace[ChildBone]).GetLocation(), P2 = (Frame2 * BoneSpace[ParentBone]).GetLocation();
+			UE_LOG(LogCEWorld, Log, TEXT("Ragdoll %s: joint %s -> %s (%s), twist %.0f, cone %.0f, pivots %.1f cm apart (%s / %s)"), *SkeletonPath, *Child.ToString(), *Parent.ToString(),
+				*C.Class, Twist, FMath::RadiansToDegrees(C.ConeAngle), FVector::Dist(P1, P2), *P1.ToCompactString(), *P2.ToCompactString());
+		}
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Ragdoll %s: %d bodies, %d joints"), *SkeletonPath, New->SkeletalBodySetups.Num(), New->ConstraintSetup.Num());
 	Ragdolls.Add(SkeletonPath, New);

@@ -175,6 +175,12 @@ public:
 	bool IsDead() const { return bDead; }
 	/** Server: placed as a corpse (ACHR "starts dead"): dead without dying (no death events), limp where it lies. */
 	void StartDead();
+	/**
+	 * Server, before StartDead: the pose a placed corpse lies in (ACHR XRGD), one entry per ragdoll body in the
+	 * skeleton's depth-first order: the first (the body's root) relative to the reference, the rest in their parent
+	 * bone's frame. The ragdoll starts from it instead of the standing pose.
+	 */
+	void SetCorpsePose(const struct FPlacement& Reference, const TArray<struct FPlacement>& Pose);
 	/** Server: takes damage from Source (null: none) with Weapon (null: unarmed); dies at 0. */
 	void ApplyDamage(float Amount, ACECharacter* Source, const FFormKey& Weapon = FFormKey());
 	/** Server: dies (Killer may be null). */
@@ -248,6 +254,13 @@ private:
 	bool bRagdoll = false;
 	/** While a corpse's body is rebuilt: where its ragdoll's parts lay (bone -> world). */
 	TMap<FName, FTransform> RagdollKeep;
+	/** A placed corpse's saved pose (SetCorpsePose): the root's world transform, then bones in their parents' frames. */
+	UPROPERTY(Replicated)
+	TArray<FTransform> CorpsePose;
+	/** The saved pose has been laid out once (a body rebuilt later keeps where its parts lie instead). */
+	bool bCorpsePosed = false;
+	/** Fills RagdollKeep from CorpsePose for the body just built; false if the pose doesn't fit its ragdoll. */
+	bool PoseCorpse();
 	/** Frames until a body built dead goes into its ragdoll. */
 	int32 RagdollStartFrames = 0;
 	/** Hands the body to its ragdoll; false if its skeleton has none. */

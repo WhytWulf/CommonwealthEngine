@@ -19,6 +19,8 @@
 #include "CEFrontEnd.h"
 #include "CEHud.h"
 #include "CEUI/SwfInstance.h"
+#include "CEUI/SwfLibrary.h"
+#include "CEInterface.h"
 #include "HAL/IConsoleManager.h"
 #include "CEWorld/CEExteriorActor.h"
 #include "CEWorld/CECharGen.h"
@@ -1027,8 +1029,15 @@ void ACEPlayerController::SendMessageToClient(const TArray<uint8>& Message)
 
 void ACEPlayerController::uitree(const FString& Which, const FString& Path, int32 Depth)
 {
-	const TSharedPtr<CEUI::FSwfNode> Root = Which.Equals(TEXT("hud"), ESearchCase::IgnoreCase) ? (Hud ? Hud->GetRoot() : nullptr)
-		: (FrontEnd ? FrontEnd->GetPipBoyRoot() : nullptr);
+	// "hud", "pipboy", or "movie:Interface/Some.swf" (any movie from the game's data, fresh).
+	TSharedPtr<CEUI::FSwfNode> Root;
+	if (Which.StartsWith(TEXT("movie:")))
+	{
+		const TSharedPtr<CEUI::FSwfLibrary> Library = CEInterface::GetLibrary(GetGameInstance());
+		if (const TSharedPtr<const CEUI::FSwfMovie> Movie = Library ? Library->Load(Which.Mid(6)) : nullptr) Root = CEUI::FSwfNode::Create(Movie, 0);
+	}
+	else if (Which.Equals(TEXT("container"), ESearchCase::IgnoreCase)) Root = FrontEnd ? FrontEnd->GetContainerRoot() : nullptr;
+	else Root = Which.Equals(TEXT("hud"), ESearchCase::IgnoreCase) ? (Hud ? Hud->GetRoot() : nullptr) : (FrontEnd ? FrontEnd->GetPipBoyRoot() : nullptr);
 	// "class:Name" describes a fresh instance of a linkage class from the movie.
 	TSharedPtr<CEUI::FSwfNode> Made;
 	if (Root && Path.StartsWith(TEXT("class:")))
@@ -1277,6 +1286,7 @@ void ACEPlayerController::walk(float Seconds, float Direction)
 void ACEPlayerController::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (HasAuthority()) TickContainer();
 	if (APawn* Walker = GetPawn(); Walker && GetWorld()->GetTimeSeconds() < AutoWalkUntil)
 	{
 		Walker->AddMovementInput(FRotator(0.0, GetControlRotation().Yaw + AutoWalkDirection, 0.0).Vector());

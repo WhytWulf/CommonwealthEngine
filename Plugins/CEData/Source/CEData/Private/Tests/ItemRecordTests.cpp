@@ -28,7 +28,7 @@ namespace ItemRecordTests
 		const FRecordData& Done() { FString Error; R.ParseFields(Error); return R; }
 	};
 
-	template <typename T> void Put(TArray<uint8>& B, int32 At, T V) { if (B.Num() < At + int32(sizeof(T))) B.SetNumZeroed(At + sizeof(T)); FMemory::Memcpy(B.GetData() + At, &V, sizeof(T)); }
+	template <typename T> void ItemPut(TArray<uint8>& B, int32 At, T V) { if (B.Num() < At + int32(sizeof(T))) B.SetNumZeroed(At + sizeof(T)); FMemory::Memcpy(B.GetData() + At, &V, sizeof(T)); }
 }
 using namespace ItemRecordTests;
 
@@ -40,21 +40,21 @@ bool FCEItemRecordTest::RunTest(const FString&)
 	{
 		// A pistol: DNAM with ammo, speed, flags (automatic), capacity, animation (gun), weight, value, damage.
 		TArray<uint8> D;
-		Put(D, 0, uint32(0x1F276));
-		Put(D, 4, 1.25f);
-		Put(D, 48, uint32(0x8000));
-		Put(D, 52, uint16(12));
-		Put(D, 54, uint8(9));
-		Put(D, 59, 3.5f);
-		Put(D, 63, uint32(50));
-		Put(D, 67, uint16(18));
-		Put(D, 120, uint8(0));
+		ItemPut(D, 0, uint32(0x1F276));
+		ItemPut(D, 4, 1.25f);
+		ItemPut(D, 48, uint32(0x8000));
+		ItemPut(D, 52, uint16(12));
+		ItemPut(D, 54, uint8(9));
+		ItemPut(D, 59, 3.5f);
+		ItemPut(D, 63, uint32(50));
+		ItemPut(D, 67, uint16(18));
+		ItemPut(D, 120, uint8(0));
 		// Default combination second: include count 1, no keywords, one include.
 		TArray<uint8> First, Second;
 		// Laid out as the game's are: default flag at 14, keyword count (u8) at 15, keywords, two bytes, 7-byte includes.
-		Put(First, 0, uint32(0)); Put(First, 12, int16(-1)); Put(First, 14, uint8(0)); Put(First, 15, uint8(0)); Put(First, 17, uint8(0));
-		Put(Second, 0, uint32(1)); Put(Second, 12, int16(-1)); Put(Second, 14, uint8(1)); Put(Second, 15, uint8(1)); Put(Second, 16, uint32(0xAAAA));
-		Put(Second, 20, uint16(0)); Put(Second, 22, uint32(0x4321)); Put(Second, 26, uint8(0)); Put(Second, 28, uint8(1));
+		ItemPut(First, 0, uint32(0)); ItemPut(First, 12, int16(-1)); ItemPut(First, 14, uint8(0)); ItemPut(First, 15, uint8(0)); ItemPut(First, 17, uint8(0));
+		ItemPut(Second, 0, uint32(1)); ItemPut(Second, 12, int16(-1)); ItemPut(Second, 14, uint8(1)); ItemPut(Second, 15, uint8(1)); ItemPut(Second, 16, uint32(0xAAAA));
+		ItemPut(Second, 20, uint16(0)); ItemPut(Second, 22, uint32(0x4321)); ItemPut(Second, 26, uint8(0)); ItemPut(Second, 28, uint8(1));
 		FItemRecordInfo Item;
 		TestTrue(TEXT("weapon decodes"), CEData::DecodeItem(FItemRecordBuilder("WEAP").Str("EDID", "Pistol").Str("MODL", "Weapons\\Pistol\\Pistol.nif")
 			.Value("KWDA", uint32(0x92A86)).Field("DNAM", D).Field("OBTS", First).Field("OBTS", Second).Done(), Item));
@@ -73,8 +73,8 @@ bool FCEItemRecordTest::RunTest(const FString&)
 	}
 	{
 		TArray<uint8> Data, F;
-		Put(Data, 0, int32(20)); Put(Data, 4, 2.f); Put(Data, 8, uint32(100));
-		Put(F, 0, uint16(8));
+		ItemPut(Data, 0, int32(20)); ItemPut(Data, 4, 2.f); ItemPut(Data, 8, uint32(100));
+		ItemPut(F, 0, uint16(8));
 		FItemRecordInfo Item;
 		TestTrue(TEXT("apparel decodes"), CEData::DecodeItem(FItemRecordBuilder("ARMO").Str("MOD2", "Armor\\Hat.nif").Value("BOD2", uint32(0x1)).Field("DATA", Data).Field("FNAM", F).Done(), Item));
 		TestEqual(TEXT("apparel"), int32(Item.Kind), int32(EItemKind::Apparel));
@@ -84,8 +84,8 @@ bool FCEItemRecordTest::RunTest(const FString&)
 	}
 	{
 		TArray<uint8> Data, Components;
-		Put(Data, 0, int32(5)); Put(Data, 4, 0.5f);
-		Put(Components, 0, uint32(0x106D99)); Put(Components, 4, uint32(2));
+		ItemPut(Data, 0, int32(5)); ItemPut(Data, 4, 0.5f);
+		ItemPut(Components, 0, uint32(0x106D99)); ItemPut(Components, 4, uint32(2));
 		FItemRecordInfo Junk, Misc;
 		CEData::DecodeItem(FItemRecordBuilder("MISC").Field("DATA", Data).Field("CVPA", Components).Done(), Junk);
 		CEData::DecodeItem(FItemRecordBuilder("MISC").Field("DATA", Data).Done(), Misc);
@@ -95,8 +95,8 @@ bool FCEItemRecordTest::RunTest(const FString&)
 	}
 	{
 		TArray<uint8> A, B;
-		Put(A, 0, uint32(0x1234)); Put(A, 4, int32(3));
-		Put(B, 0, uint32(0x5678)); Put(B, 4, int32(1));
+		ItemPut(A, 0, uint32(0x1234)); ItemPut(A, 4, int32(3));
+		ItemPut(B, 0, uint32(0x5678)); ItemPut(B, 4, int32(1));
 		TArray<FInventoryEntry> Items;
 		CEData::DecodeInventory(FItemRecordBuilder("NPC_").Value("COCT", uint32(2)).Field("CNTO", A).Field("CNTO", B).Done(), Items);
 		TestTrue(TEXT("inventory"), Items.Num() == 2 && Items[0].Item == Key(0x1234) && Items[0].Count == 3 && Items[1].Count == 1);

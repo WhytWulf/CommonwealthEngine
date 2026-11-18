@@ -202,11 +202,11 @@ bool FCEHud::UpdateRollover()
 		UCEWorldSubsystem* World = PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
 		FString Error;
 		const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
-		// The dead aren't talked to (searching them isn't in yet).
-		if (const ACECharacter* Who = Cast<ACECharacter>(Hit.GetActor()); Who && Who->IsNpc() && Data && !Who->IsDead())
+		// The living are talked to, the dead searched.
+		if (const ACECharacter* Who = Cast<ACECharacter>(Hit.GetActor()); Who && Who->IsNpc() && Data)
 		{
 			Name = Data->GetDisplayName(Who->GetActorBase());
-			Verb = TEXT("Talk");
+			Verb = Who->IsDead() ? Library->Translate(TEXT("$Search")) : FString(TEXT("Talk"));
 		}
 		else if (const ACECellActor* Cell = Cast<ACECellActor>(Hit.GetActor()); Cell && Data)
 		{

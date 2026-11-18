@@ -10,6 +10,7 @@
 #include "CEHud.h"
 #include "CEJournal.h"
 #include "CETerminal.h"
+#include "CEWorld/CEInventory.h"
 #include "CEPlayerController.generated.h"
 
 
@@ -85,6 +86,30 @@ public:
 	void ClientTerminalPage(const FCETerminalPage& Page);
 	UFUNCTION(Server, Reliable)
 	void ServerTerminalChoose(const FCEFormRef& Reference, const FCEFormRef& Root, const FCEFormRef& Terminal, int32 ItemId);
+	/**
+	 * Searching (CEPlayerContainer.cpp). Server: opens a corpse for this player; what's in it goes to the client (the
+	 * container menu) now and whenever it changes, until it's closed or the player walks away.
+	 */
+	void OpenContainer(class ACECharacter* Container);
+	/** Server -> client: the open container's name and contents; a null container closes the menu. */
+	UFUNCTION(Client, Reliable)
+	void ClientShowContainer(class ACECharacter* Container, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped);
+	/** Moves up to Count of an item between the player and the open container (bTake: to the player). */
+	UFUNCTION(Server, Reliable)
+	void ServerTransferItem(FCEFormRef Item, int32 Count, bool bTake);
+	UFUNCTION(Server, Reliable)
+	void ServerTakeAll();
+	UFUNCTION(Server, Reliable)
+	void ServerCloseContainer();
+	/** Debug: searches a placed actor (form key) wherever it is, as if activated. */
+	UFUNCTION(Exec)
+	void search(const FString& Reference);
+	/** Debug: a placed actor's skeleton as a tree; bones its ragdoll simulates are marked, and each body part's bones counted. */
+	UFUNCTION(Exec)
+	void bonetree(const FString& Reference);
+	/** Debug: a key for the open menu (container menu: E, R, A, D, W, S, Tab). */
+	UFUNCTION(Exec)
+	void menukey(const FString& Key);
 	/** Server -> client: a game menu a script opened ("LooksMenu"); its closing goes back with ServerMenuClosed. */
 	UFUNCTION(Client, Reliable)
 	void ClientOpenMenu(const FString& Menu);
@@ -409,6 +434,12 @@ public:
 
 private:
 	uint32 ScriptInputDisabled = 0;
+	/** Server: the container this player has open, and its inventory revision last sent. */
+	TWeakObjectPtr<class ACECharacter> OpenedContainer;
+	int32 SentContainerRevision = -1;
+	void SendContainer();
+	bool CanSearch(const class ACECharacter& Container) const;
+	void TickContainer();
 	void TickNetTest();
 	void FinishNetTest(const TCHAR* Which, bool bPass, const FString& Detail);
 
