@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEFrontEnd.h"
+#include "CELockpickRig.h"
 #include "CEUI/CEMovie.h"
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
@@ -418,6 +419,7 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 			if (Lock.TurnSound) Audio->Stop(Lock.TurnSound, 0.1f);
 		}
 		if (!Lock.Reference.IsNull()) Owner->ServerLockpickResult(FCEFormRef(Lock.Reference), false, true);
+		if (AActor* Rig = Lock.Rig.Get()) Rig->Destroy();
 		Lock = FLockpick();
 	}
 	// The container menu closed here (Tab, Esc): the server stops sending what's in it.

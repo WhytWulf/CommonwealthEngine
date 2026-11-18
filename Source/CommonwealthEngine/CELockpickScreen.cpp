@@ -5,6 +5,10 @@
 #include "CEFrontEnd.h"
 #include "CECharacter.h"
 #include "CEPlayerController.h"
+#include "CELockpickRig.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Engine/World.h"
 #include "CommonwealthEngine.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Framework/Application/SlateApplication.h"
@@ -40,6 +44,8 @@ namespace
 		SLATE_END_ARGS()
 
 		const FCEFrontEnd::FLockpick* State = nullptr;
+		/** The 3D lock's picture (the rig's capture). */
+		FSlateBrush Picture;
 		TFunction<bool(const FKey&, bool)> OnKey;
 		TFunction<void(float)> OnAim;
 
@@ -96,6 +102,12 @@ namespace
 				FSlateDrawElement::MakeLines(Out, L, Geometry.ToPaintGeometry(), Points, ESlateDrawEffect::None, Color, true, Thickness);
 			};
 			const FSlateBrush* White = FCoreStyle::Get().GetBrush("WhiteBrush");
+			if (State->Rig.IsValid() && Picture.GetResourceObject())
+			{
+				// The game's lock, drawn by its rig.
+				Box(FVector2f::ZeroVector, Size, Picture, FLinearColor::White, Layer);
+				return PaintText(Geometry, Out, Layer + 1, Size);
+			}
 			Box(FVector2f::ZeroVector, Size, *White, FLinearColor(0.f, 0.f, 0.f, 0.72f), Layer);
 
 			// The lock: a brass ring, the steel cylinder that turns, its pins round the rim, the keyhole.
@@ -136,19 +148,24 @@ namespace
 			const FLinearColor PinColor = FMath::Lerp(FLinearColor(0.80f, 0.80f, 0.82f), FLinearColor(0.95f, 0.35f, 0.25f), 1.f - State->Health);
 			Line({ In, Out_, Bend }, PinColor, 3.5f, Layer + 8);
 
+			return PaintText(Geometry, Out, Layer + 9, Size);
+		}
+
+		int32 PaintText(const FGeometry& Geometry, FSlateWindowElementList& Out, int32 Layer, const FVector2f& Size) const
+		{
 			// What lock, how many pins, the keys.
 			const FSlateFontInfo Title = FCoreStyle::GetDefaultFontStyle("Bold", 22);
 			const FSlateFontInfo Small = FCoreStyle::GetDefaultFontStyle("Regular", 14);
 			auto Text = [&](const FString& S, const FSlateFontInfo& Font, float Y, const FLinearColor& Color)
 			{
 				const FVector2f Measured = FVector2f(FSlateApplication::Get().GetRenderer()->GetFontMeasureService()->Measure(S, Font));
-				FSlateDrawElement::MakeText(Out, Layer + 9, Geometry.ToPaintGeometry(FVector2D(Measured), FSlateLayoutTransform(FVector2D((Size.X - Measured.X) * 0.5f, Y))),
+				FSlateDrawElement::MakeText(Out, Layer, Geometry.ToPaintGeometry(FVector2D(Measured), FSlateLayoutTransform(FVector2D((Size.X - Measured.X) * 0.5f, Y))),
 					S, Font, ESlateDrawEffect::None, Color);
 			};
 			Text(FString::Printf(TEXT("LOCK LEVEL: %s"), *State->LevelName).ToUpper(), Title, Size.Y * 0.06f, FLinearColor(0.95f, 0.95f, 0.95f));
 			Text(FString::Printf(TEXT("BOBBY PINS: %d"), State->Pins), Small, Size.Y * 0.06f + 36.f, FLinearColor(0.8f, 0.8f, 0.8f));
 			Text(TEXT("Mouse: move the pick    A / D or left button (hold): turn the lock    Tab: exit"), Small, Size.Y * 0.06f + 62.f, FLinearColor(0.75f, 0.75f, 0.75f));
-			return Layer + 10;
+			return Layer + 1;
 		}
 	};
 }
@@ -174,6 +191,15 @@ void FCEFrontEnd::ShowLockpick(const FCEFormRef& Reference, int32 Level)
 	const UCEScriptSubsystem* Scripts = Owner.IsValid() ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 	Lock.LevelName = Scripts ? Scripts->GetLockLevelName(Level) : FString(LevelName(Level));
 	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get())) Audio->PlayEditorId(TEXT("UILockpickingEnter"));
+	// The game's 3D lock, at the view's size (the flat drawing if its models can't be had).
+	UWorld* World = Owner.IsValid() ? Owner->GetWorld() : nullptr;
+	FVector2D ViewSize(1280.0, 720.0);
+	if (World && World->GetGameViewport()) World->GetGameViewport()->GetViewportSize(ViewSize);
+	if (ACELockpickRig* Rig = World ? World->SpawnActor<ACELockpickRig>() : nullptr)
+	{
+		if (Rig->Build(int32(ViewSize.X), int32(ViewSize.Y))) Lock.Rig = Rig;
+		else Rig->Destroy();
+	}
 	UE_LOG(LogCommonwealth, Log, TEXT("Lockpick %s: level %d (%s), %d pins"), *Lock.Reference.ToString(), Level, *Lock.LevelName, Lock.Pins);
 	Show(EScreen::Lockpick);
 }
@@ -182,6 +208,12 @@ TSharedRef<SWidget> FCEFrontEnd::BuildLockpick()
 {
 	TSharedRef<SLockpickView> View = SNew(SLockpickView);
 	View->State = &Lock;
+	if (ACELockpickRig* Rig = Lock.Rig.Get())
+	{
+		View->Picture.SetResourceObject(Rig->GetTarget());
+		View->Picture.ImageSize = FVector2D(Rig->GetTarget()->SizeX, Rig->GetTarget()->SizeY);
+		View->Picture.DrawAs = ESlateBrushDrawType::Image;
+	}
 	View->OnKey = [this](const FKey& Key, bool bDown) { return LockpickKey(Key, bDown); };
 	View->OnAim = [this](float Angle) { LockpickAim(Angle); };
 	return View;
@@ -206,7 +238,7 @@ bool FCEFrontEnd::LockpickKey(const FKey& Key, bool bDown)
 
 void FCEFrontEnd::LockpickAim(float Angle)
 {
-	if (Lock.bTurning || Lock.Turn > 0.f) return;
+	if (Lock.bTurning || Lock.Turn > 0.f || Lock.bTestAim) return;
 	if (FMath::Abs(Angle - Lock.Pick) >= 6.f)
 	{
 		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get())) Audio->PlayEditorId(TEXT("UILockpickingPickMovement"));
@@ -220,14 +252,38 @@ void FCEFrontEnd::TestPick(float Angle, float Seconds)
 	// 999: right on the sweet spot.
 	Lock.Pick = Angle >= 900.f ? Lock.SweetSpot : FMath::Clamp(Angle, -90.f, 90.f);
 	Lock.TestTurn = Seconds;
+	Lock.bTestAim = true;
 	UE_LOG(LogCommonwealth, Log, TEXT("Lockpick test: pick at %.0f (sweet spot %.0f, width %.0f), turning %.1f s"), Lock.Pick, Lock.SweetSpot, Lock.Width, Seconds);
 }
 
 void FCEFrontEnd::TickLockpick(float DeltaSeconds)
 {
 	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get());
-	Lock.TestTurn = FMath::Max(0.f, Lock.TestTurn - DeltaSeconds);
-	const bool bTurning = Lock.Held.Num() > 0 || Lock.TestTurn > 0.f;
+	Lock.Since += DeltaSeconds;
+	Lock.PickSince += DeltaSeconds;
+	ON_SCOPE_EXIT
+	{
+		if (ACELockpickRig* Rig = Lock.Rig.Get()) Rig->Pose(Lock.Since, Lock.PickSince, Lock.Pick, Lock.Turn / 90.f, Lock.Strain, Lock.Broken);
+	};
+	if (Lock.Broken >= 0.f)
+	{
+		// The broken pin falls away; then a new one goes in.
+		Lock.Broken += DeltaSeconds;
+		Lock.Turn = FMath::Max(0.f, Lock.Turn - 300.f * DeltaSeconds);
+		if (Lock.Broken < 0.9f) return;
+		Lock.Broken = -1.f;
+		Lock.PickSince = 0.f;
+		if (Lock.Pins <= 0)
+		{
+			if (Owner.IsValid()) Owner->ClientNotification(TEXT("You have no bobby pins left."));
+			Hide();
+			return;
+		}
+	}
+	// Nothing turns while the lock and pin come into place.
+	const bool bSettling = Lock.Rig.IsValid() && (Lock.Since < 1.35f || Lock.PickSince < 1.0f);
+	Lock.TestTurn = bSettling ? Lock.TestTurn : FMath::Max(0.f, Lock.TestTurn - DeltaSeconds);
+	const bool bTurning = !bSettling && (Lock.Held.Num() > 0 || Lock.TestTurn > 0.f);
 	if (bTurning && !Lock.bTurning && Audio) Lock.TurnSound = Audio->PlayEditorId(TEXT("UILockpickingCylinderTurn"));
 	Lock.bTurning = bTurning;
 	// How far the lock gives: all the way within the sweet spot, less and less across the give round it.
@@ -260,16 +316,12 @@ void FCEFrontEnd::TickLockpick(float DeltaSeconds)
 				if (Owner.IsValid()) Owner->ServerLockpickResult(FCEFormRef(Lock.Reference), false, false);
 				Lock.Pins = FMath::Max(0, Lock.Pins - 1);
 				Lock.Health = 1.f;
-				Lock.Turn = 0.f;
 				Lock.Held.Reset();
 				Lock.TestTurn = 0.f;
-				Strain = 0.f;
-				if (Lock.Pins <= 0)
-				{
-					if (Owner.IsValid()) Owner->ClientNotification(TEXT("You have no bobby pins left."));
-					Hide();
-					return;
-				}
+				Lock.Strain = 0.f;
+				Lock.Broken = 0.f;
+				if (Audio && Lock.StrainSound) { Audio->Stop(Lock.StrainSound, 0.1f); Lock.StrainSound = 0; }
+				return;
 			}
 		}
 	}

@@ -264,9 +264,16 @@ public:
 		bool bTurning = false;
 		/** Keys (and mouse buttons) held that turn the lock. */
 		TSet<FKey> Held;
-		/** Tests: seconds left of turning. */
+		/** Tests: seconds left of turning; the test aims the pick (the mouse doesn't). */
 		float TestTurn = 0.f;
+		bool bTestAim = false;
 		int32 StrainSound = 0;
+		/** Seconds since the screen opened, since this pin went in, and since it broke (< 0: it hasn't). */
+		float Since = 0.f;
+		float PickSince = 0.f;
+		float Broken = -1.f;
+		/** The game's 3D lock and pin (null: drawn flat). */
+		TWeakObjectPtr<class ACELockpickRig> Rig;
 		int32 TurnSound = 0;
 		int32 Pins = 0;
 	};

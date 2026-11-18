@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Locks, the server's side: keys, whether the player may pick a lock, bobby pins used up, unlocking.
 #include "CEPlayerController.h"
+#include "CELockpickRig.h"
+#include "EngineUtils.h"
+#include "ImageUtils.h"
+#include "Misc/Paths.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "CECharacter.h"
 #include "CommonwealthEngine.h"
 #include "Engine/GameInstance.h"
@@ -152,4 +157,22 @@ void ACEPlayerController::lockref(const FString& Reference, int32 bLock, int32 L
 void ACEPlayerController::picklock(float Angle, float Seconds)
 {
 	if (FrontEnd) FrontEnd->TestPick(Angle, Seconds);
+}
+
+void ACEPlayerController::lockshot()
+{
+	for (TActorIterator<ACELockpickRig> It(GetWorld()); It; ++It)
+	{
+		if (UTextureRenderTarget2D* Target = It->GetTarget())
+		{
+			const FString Path = FPaths::ProjectSavedDir() / TEXT("LockpickCapture.png");
+			FImage Image;
+			if (FImageUtils::GetRenderTargetImage(Target, Image) && FImageUtils::SaveImageByExtension(*Path, Image))
+			{
+				UE_LOG(LogCommonwealth, Log, TEXT("lockshot: %s"), *Path);
+			}
+			return;
+		}
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("lockshot: no lock open"));
 }

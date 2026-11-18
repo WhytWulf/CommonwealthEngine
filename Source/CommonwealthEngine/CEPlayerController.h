@@ -141,6 +141,9 @@ public:
 	/** Debug: on the lockpicking screen, the pick to Angle (degrees, 0 straight up, + right) and the lock turned for Seconds. */
 	UFUNCTION(Exec)
 	void picklock(float Angle, float Seconds = 1.f);
+	/** Debug: saves the 3D lock's picture (the lockpicking rig's capture) to Saved/LockpickCapture.png. */
+	UFUNCTION(Exec)
+	void lockshot();
 	/** Server -> client: a game menu a script opened ("LooksMenu"); its closing goes back with ServerMenuClosed. */
 	UFUNCTION(Client, Reliable)
 	void ClientOpenMenu(const FString& Menu);
