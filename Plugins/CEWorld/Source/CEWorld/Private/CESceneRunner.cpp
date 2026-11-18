@@ -273,7 +273,8 @@ void UCEScriptSubsystem::StartAction(const TSharedPtr<FCESceneRun>& Run, int32 I
 		St.bDone = true;
 		break;
 	case EAction::Timer:
-		St.DoneAt = Clock + FMath::FRandRange(FMath::Min(A.TimerMin, A.TimerMax), FMath::Max(A.TimerMin, A.TimerMax));
+		// A minimum of 0 means no random range: the timer runs its full length (the mirror scene's 3 s timer must outlast the opening's 0.1 s wait).
+		St.DoneAt = Clock + (A.TimerMin > 0.f ? FMath::FRandRange(FMath::Min(A.TimerMin, A.TimerMax), FMath::Max(A.TimerMin, A.TimerMax)) : A.TimerMax);
 		break;
 	case EAction::PlayerDialogue:
 	{

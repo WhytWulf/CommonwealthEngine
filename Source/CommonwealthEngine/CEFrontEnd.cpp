@@ -393,6 +393,8 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 {
 	if (!Owner.IsValid()) return;
 	UGameViewportClient* View = Owner->GetWorld() ? Owner->GetWorld()->GetGameViewport() : nullptr;
+	// A full-screen video hides the world: don't spend the GPU drawing it (it slowed the intro to a few frames a second).
+	if (View) View->bDisableWorldRendering = NewScreen == EScreen::Movie;
 	if (Widget && Viewport.IsValid()) Viewport->RemoveViewportWidgetContent(Widget.ToSharedRef());
 	Widget.Reset();
 	Rows.Reset();

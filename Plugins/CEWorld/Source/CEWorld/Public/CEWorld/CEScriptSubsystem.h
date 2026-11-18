@@ -178,6 +178,8 @@ public:
 	 * reference stands for, or of whoever uses it as furniture; false if none (PlayAnimation then tries the NIF).
 	 */
 	TFunction<bool(const FFormKey& Actor, const FFormKey& Furniture)> UseFurniture;
+	/** An actor in that furniture gets up from it (activating the seat you're in: MQ102 opens the player's cryopod so); false if not in it. */
+	TFunction<bool(const FFormKey& Actor, const FFormKey& Furniture)> GetUpFrom;
 	TFunction<bool(const FFormKey& Reference, const FString& Event)> PlayGraphEvent;
 	/** Text the player should see (Debug.Notification, Message.Show, objectives); set by the game module. */
 	TFunction<void(const FString& Text)> ShowNotification;

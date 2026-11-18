@@ -593,7 +593,10 @@ void UCEScriptSubsystem::RegisterGameNatives()
 		// An actor activating furniture sits in it (MQ101 puts the player in the cryopod so). Default processing only
 		// goes past a block (Start Me Up blocks the memory's pod, then activates it so for the player).
 		const bool bBlocked = Blocked.Contains(Me) && !bDefaultOnly;
-		if (!bBlocked && !Activator.IsNull() && UseFurniture && FormType(ReferenceBase(Me)) == ScTag("FURN")) UseFurniture(Activator, Me);
+		if (!bBlocked && !Activator.IsNull() && UseFurniture && FormType(ReferenceBase(Me)) == ScTag("FURN"))
+		{
+			if (!GetUpFrom || !GetUpFrom(Activator, Me)) UseFurniture(Activator, Me);
+		}
 		else if (!bBlocked) DefaultActivate(Me, Activator.IsNull() || Activator == PlayerReference());
 		if (!bDefaultOnly) OnActivated(Me, FormOf(C.Args.Num() ? C.Args[0].Object : nullptr));
 		C.Result = SV::MakeBool(true);

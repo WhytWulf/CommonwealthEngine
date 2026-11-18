@@ -77,6 +77,29 @@ bool UCEMovie::Tick(float)
 	const bool bAtEnd = Duration > 0.0 && Time >= Duration - 0.05;
 	const bool bStalled = Player->IsStopped() && FPlatformTime::Seconds() - StartedAt > 1.0;
 	LastTime = Time;
+	++Frames;
+	const double Wall = FPlatformTime::Seconds() - StartedAt;
+	// Bink moves on at most a frame per engine frame: when the game runs slowly (shaders compiling, a heavy load),
+	// the video would play in slow motion. Keep it on the wall clock by jumping ahead when it falls behind.
+	if (Duration > 1.0 && !Player->IsPaused() && !Player->IsGotoing() && Wall - LastSeekAt > 1.0)
+	{
+		const double Expected = bLoop ? FMath::Fmod(Wall, Duration) : FMath::Min(Wall, Duration - 0.1);
+		double Behind = Expected - Time;
+		if (bLoop && Behind < -Duration * 0.5) Behind += Duration;
+		if (Behind > 0.4)
+		{
+			LastSeekAt = Wall;
+			// A little ahead: the jump decodes a few frames per engine frame.
+			const double Target = FMath::Min(Expected + 0.25, Duration - 0.1);
+			Player->Seek(FTimespan::FromSeconds(Target));
+			++Seeks;
+		}
+	}
+	if (Wall >= NextPaceLog)
+	{
+		NextPaceLog = Wall + 10.0;
+		UE_LOG(LogCEMovie, Log, TEXT("Movie: %.1f s of video in %.1f s, %.1f fps, %d catch-ups"), Time, Wall, Frames / FMath::Max(Wall, 0.001), Seeks);
+	}
 	if (!bLoop && (bAtEnd || bStalled)) Finish();
 	return !bFinished;
 }

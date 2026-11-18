@@ -50,4 +50,8 @@ private:
 	bool bFinished = false;
 	double LastTime = 0.0;
 	double StartedAt = 0.0;
+	int32 Frames = 0;
+	int32 Seeks = 0;
+	double LastSeekAt = 0.0;
+	double NextPaceLog = 5.0;
 };

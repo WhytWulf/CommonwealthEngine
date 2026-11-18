@@ -329,6 +329,14 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			ACECharacter* Body = Find(Actor);
 			return Body && Body->UseFurnitureReference(Furniture);
 		};
+		Scripts->GetUpFrom = [Find](const FFormKey& Actor, const FFormKey& Furniture)
+		{
+			ACECharacter* Body = Find(Actor);
+			if (!Body || !Body->IsUsingFurniture() || Body->GetFurnitureReference() != Furniture) return false;
+			UE_LOG(LogCommonwealth, Log, TEXT("Furniture %s: %s gets up (activated by a script)"), *Furniture.ToString(), *Actor.ToString());
+			Body->LeaveFurniture();
+			return true;
+		};
 		Scripts->PlayGraphEvent = [Find, WeakWorld](const FFormKey& Reference, const FString& Event)
 		{
 			ACECharacter* Body = Find(Reference);
