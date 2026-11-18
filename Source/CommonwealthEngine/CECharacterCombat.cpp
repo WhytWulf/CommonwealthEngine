@@ -3,6 +3,8 @@
 // it); closing in and attacking with its race's attacks; the player's attacks with the equipped weapon. All decided on
 // the server; what everyone sees (health, death, the attack animations) replicates.
 #include "CECharacter.h"
+#include "CEWorld/CEWeaponModel.h"
+#include "CEGameState.h"
 #include "CEPlayerController.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/GameInstance.h"
@@ -553,6 +555,7 @@ void ACECharacter::ServerAttack_Implementation()
 	const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
 	FItemRecordInfo Weapon;
 	const bool bWeapon = Data && !GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, GetEquippedWeapon(), Weapon);
+	if (bWeapon) CEWorld::ApplyWeaponMods(*Data, Weapon);
 	const bool bGun = bWeapon && Weapon.Animation == EWeaponAnimation::Gun;
 	ACEPlayerController* PC = Cast<ACEPlayerController>(Controller);
 	if (bGun && !Weapon.Ammo.IsNull())
@@ -560,6 +563,7 @@ void ACECharacter::ServerAttack_Implementation()
 		if (CEWorld::InventoryCount(GetInventory(), Weapon.Ammo) <= 0)
 		{
 			if (PC) PC->ClientNotification(TEXT("Out of ammo."));
+			if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Weapon.AttackFailSound.IsNull()) State->PlaySoundForAll(Weapon.AttackFailSound, nullptr, this);
 			NextServerAttack = Now + 0.5;
 			return;
 		}
@@ -569,6 +573,8 @@ void ACECharacter::ServerAttack_Implementation()
 	const float Speed = bWeapon ? FMath::Max(Weapon.Speed, 0.2f) : 1.f;
 	NextServerAttack = Now + (bGun ? (Weapon.IsAutomatic() ? 0.09 : 0.25) / Speed : 0.55 / Speed);
 	PlayGraphEvent(bGun ? FName(TEXT("attackStart")) : FName(TEXT("attackStartMelee")));
+	// The shot (or swing) as everyone hears it.
+	if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && bWeapon && !Weapon.AttackSound.IsNull()) State->PlaySoundForAll(Weapon.AttackSound, nullptr, this);
 	// Where they aim: the view.
 	FVector Eyes = GetActorLocation();
 	FRotator View = GetActorRotation();

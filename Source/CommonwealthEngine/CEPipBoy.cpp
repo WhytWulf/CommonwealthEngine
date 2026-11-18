@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The Pip-Boy (Tab): the game's own Pip-Boy movies (Interface/PipboyMenu.swf and its pages), driven from here.
 #include "CEFrontEnd.h"
+#include "CEWorld/CEAudio.h"
 #include "CECharacter.h"
 #include "CEGameState.h"
 #include "CEInterface.h"
@@ -271,6 +272,11 @@ void FCEFrontEnd::PipSetTab(int32 Tab, int32 SubTab)
 	const int32 SubCount = Tab == 1 ? UE_ARRAY_COUNT(Categories) : PageInfo(Tab).SubTabs.Num();
 	SubTab = SubCount > 0 ? (SubTab + SubCount) % SubCount : 0;
 	const bool bNewPage = !PipPage || int32(PipTab) != Tab;
+	if (PipPage && (bNewPage || PipSubTab[Tab] != SubTab))
+	{
+		const bool bRight = bNewPage ? (Tab == (int32(PipTab) + 1) % 5) : SubTab > PipSubTab[Tab];
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get())) Audio->PlayEditorId(bRight ? TEXT("UIPipBoyRotaryHorizontalRight") : TEXT("UIPipBoyRotaryHorizontalLeft"));
+	}
 	PipTab = EPipTab(Tab);
 	PipSubTab[Tab] = SubTab;
 	PipScroll = 0;
@@ -671,7 +677,12 @@ void FCEFrontEnd::PipMoveSelection(int32 Delta)
 	const bool bQuests = PipTab == EPipTab::Data && PipSubTab[2] == 0;
 	if ((PipTab != EPipTab::Inv && !bQuests) || PipRows.Num() == 0) return;
 	int32 At = PipRows.IndexOfByPredicate([this](const FPipRow& R) { return R.Item == PipSelected; });
+	const int32 Was = At;
 	At = FMath::Clamp(At + Delta, 0, PipRows.Num() - 1);
+	if (At != Was)
+	{
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get())) Audio->PlayEditorId(Delta < 0 ? TEXT("UIPipBoyRotaryVerticalUp") : TEXT("UIPipBoyRotaryVerticalDown"));
+	}
 	PipSelected = PipRows[At].Item;
 	RefreshPipBoy();
 }
@@ -681,6 +692,7 @@ void FCEFrontEnd::PipUse()
 	ACECharacter* Body = GetBody();
 	const FItemRecordInfo* Item = PipSelected.IsNull() ? nullptr : ItemInfo(PipSelected);
 	if (!Body || !Item || PipTab != EPipTab::Inv) return;
+	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get())) Audio->PlayEditorId(TEXT("UIPipBoyOKPress"));
 	if (Item->IsEquippable() && !Item->bNonPlayable) Body->ServerEquipItem(FCEFormRef(PipSelected), !Body->IsEquipped(PipSelected));
 }
 
@@ -693,8 +705,17 @@ bool FCEFrontEnd::PipKey(const FKeyEvent& Event)
 	// wheel) along lists; E or Enter uses the item on INV, R drops it.
 	if (Key == EKeys::Q || Key == EKeys::PageUp) { PipSetTab(Tab - 1, PipSubTab[(Tab + 4) % 5]); return true; }
 	if (Key == EKeys::PageDown || (Key == EKeys::E && PipTab != EPipTab::Inv)) { PipSetTab(Tab + 1, PipSubTab[(Tab + 1) % 5]); return true; }
-	if ((Key == EKeys::A || Key == EKeys::Left) && SubCount > 0) { PipSubTab[Tab] = (PipSubTab[Tab] + SubCount - 1) % SubCount; PipScroll = 0; RefreshPipBoy(); return true; }
-	if ((Key == EKeys::D || Key == EKeys::Right) && SubCount > 0) { PipSubTab[Tab] = (PipSubTab[Tab] + 1) % SubCount; PipScroll = 0; RefreshPipBoy(); return true; }
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get());
+	if ((Key == EKeys::A || Key == EKeys::Left) && SubCount > 0)
+	{
+		if (Audio) Audio->PlayEditorId(TEXT("UIPipBoyRotaryHorizontalLeft"));
+		PipSubTab[Tab] = (PipSubTab[Tab] + SubCount - 1) % SubCount; PipScroll = 0; RefreshPipBoy(); return true;
+	}
+	if ((Key == EKeys::D || Key == EKeys::Right) && SubCount > 0)
+	{
+		if (Audio) Audio->PlayEditorId(TEXT("UIPipBoyRotaryHorizontalRight"));
+		PipSubTab[Tab] = (PipSubTab[Tab] + 1) % SubCount; PipScroll = 0; RefreshPipBoy(); return true;
+	}
 	if (Key == EKeys::W || Key == EKeys::Up) { PipMoveSelection(-1); return true; }
 	if (Key == EKeys::S || Key == EKeys::Down) { PipMoveSelection(1); return true; }
 	if (Key == EKeys::E || Key == EKeys::Enter || Key == EKeys::SpaceBar) { PipUse(); return true; }

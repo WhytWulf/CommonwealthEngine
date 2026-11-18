@@ -385,6 +385,27 @@ private:
 		bool bAutomatic = false;
 	};
 	TArray<FDoorTarget> Doors;
+	/** Doors' open and close sounds, by reference. */
+	TMap<FFormKey, TPair<FFormKey, FFormKey>> DoorSounds;
+	/** Placed sounds: what plays (handles in the audio subsystem), and repeating ones' next time. */
+	struct FPlacedSound
+	{
+		FFormKey Descriptor;
+		FVector Location = FVector::ZeroVector;
+		bool bRepeats = false;
+		float RepeatMin = 0.f, RepeatMax = 0.f;
+		double NextAt = 0.0;
+		int32 Handle = 0;
+		/** Heard within (cm; 0 = everywhere). Started when the listener comes within it and stopped a little past it. */
+		float Range = -1.f;
+		bool bLoops = true;
+		/** A one-shot that has played: again only after the listener has left and come back. */
+		bool bPlayedOnce = false;
+	};
+	TArray<FPlacedSound> PlacedSounds;
+	void StartCellAudio(const struct FCellRenderList& List);
+	void TickCellAudio();
+	void StopCellAudio();
 	/** Automatic load doors' walk-in volumes -> index in Doors. */
 	TMap<TObjectKey<UPrimitiveComponent>, int32> AutoDoorVolumes;
 public:

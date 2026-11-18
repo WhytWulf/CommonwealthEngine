@@ -108,6 +108,7 @@ bool UCEScriptSubsystem::EnsureVM()
 	RegisterQuestNatives();
 	RegisterReferenceNatives();
 	RegisterCombatNatives();
+	RegisterSoundNatives();
 	RegisterPlayerNatives();
 	// What the core classes declare native and nothing implements: each returns its type's default when called, which
 	// silently breaks whatever script relies on it (Quest.SetCurrentStageID once did, for every quest stage).

@@ -1432,6 +1432,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 
 	const TArray<FName> Raised = B.TakeEmitted();
 	ForwardGraphEvents(Raised);
+	TArray<FName> SoundEvents = Raised;
 	// An attack lands on its swing's hit frame.
 	static const FName HitFrame(TEXT("HitFrame"));
 	if (HasAuthority() && AttackLandsAt >= 0.0 && Raised.Contains(HitFrame)) LandAttack();
@@ -1446,6 +1447,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 			UE_LOG(LogCEWorld, Log, TEXT("Behaviour (first person): %s | raised:%s"), *FirstPerson->DescribeActive(), *List);
 		}
 		ForwardGraphEvents(FirstRaised);
+		for (const FName& E : FirstRaised) SoundEvents.AddUnique(E);
 		// Furniture whose animation plays out by itself (the Pip-Boy pickup's single-animation furniture) ends when
 		// its graph asks for the subgraph to be picked again, with no getting up.
 		if (bFirstPersonFurniture && FirstPersonExitTime < 0.f && FurnitureState == EFurnitureState::Seated
@@ -1465,6 +1467,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 			if (bLeft || FirstPersonExitTime > 60.f) FinishStaticFurniture();
 		}
 	}
+	PlayAnimationSounds(SoundEvents);
 	BehaviorLogTime += DeltaSeconds;
 	const int32 AnimLog = CVarBehaviorLog.GetValueOnGameThread();
 	if (AnimLog && (IsLocallyControlled() || AnimLog > 2) && (BehaviorLogTime > 0.5f || Raised.Num() || AnimLog > 1))

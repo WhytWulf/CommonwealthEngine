@@ -19,6 +19,10 @@ struct FCESettings
 	bool bInvertY = false;
 	/** 0-1. */
 	float MasterVolume = 1.f;
+	/** 0-1 each: music, voices, everything else (effects, ambience, interface). */
+	float MusicVolume = 1.f;
+	float VoiceVolume = 1.f;
+	float EffectsVolume = 1.f;
 
 	/** The settings (read on first use). */
 	static FCESettings& Get();

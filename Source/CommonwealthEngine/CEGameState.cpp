@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameState.h"
+#include "CEWorld/CEAudio.h"
 
 #include "CommonwealthEngine.h"
 #include "CEWorld/CECellActor.h"
@@ -138,9 +139,94 @@ FString ACEGameState::DescribeSky() const
 		Weather.IsEmpty() ? TEXT("none") : *Weather, Blend < 1.f ? *FString::Printf(TEXT(" (fading in, %.0f%%)"), Blend * 100.f) : TEXT(""), Sky.TimeScale);
 }
 
+int32 ACEGameState::PlaySoundForAll(const FFormKey& Descriptor, const FVector* Location, AActor* Follow, TFunction<void()> OnDone)
+{
+	if (!HasAuthority() || Descriptor.IsNull()) return 0;
+	const int32 Instance = NextSoundInstance++;
+	MulticastSound(FCENetForm(Descriptor), Location ? *Location : FVector::ZeroVector, Location != nullptr, Follow, Instance);
+	if (OnDone) SoundWaits.Add({ Instance, MoveTemp(OnDone), FPlatformTime::Seconds() });
+	return Instance;
+}
+
+void ACEGameState::MulticastSound_Implementation(FCENetForm Descriptor, FVector Location, bool bPlaced, AActor* Follow, int32 Instance)
+{
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	if (!Audio) return;
+	USceneComponent* Attach = Follow ? Follow->GetRootComponent() : nullptr;
+	const int32 Handle = Attach ? Audio->Play(Descriptor.ToFormKey(), Attach->GetComponentLocation(), Attach)
+		: bPlaced ? Audio->Play(Descriptor.ToFormKey(), Location) : Audio->Play2D(Descriptor.ToFormKey());
+	if (Handle) LocalSounds.Add(Instance, Handle);
+}
+
+void ACEGameState::StopSoundForAll(int32 Instance, float FadeSeconds)
+{
+	if (HasAuthority() && Instance) MulticastStopSound(Instance, FadeSeconds);
+}
+
+void ACEGameState::MulticastStopSound_Implementation(int32 Instance, float FadeSeconds)
+{
+	int32 Handle = 0;
+	if (LocalSounds.RemoveAndCopyValue(Instance, Handle))
+	{
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this)) Audio->Stop(Handle, FadeSeconds);
+	}
+}
+
+void ACEGameState::SetSoundVolumeForAll(int32 Instance, float Volume)
+{
+	if (HasAuthority() && Instance) MulticastSoundVolume(Instance, Volume);
+}
+
+void ACEGameState::MulticastSoundVolume_Implementation(int32 Instance, float Volume)
+{
+	const int32* Handle = LocalSounds.Find(Instance);
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	if (Handle && Audio) Audio->SetVolume(*Handle, Volume);
+}
+
+void ACEGameState::ChangeMusicForAll(const FFormKey& Music, bool bAdd)
+{
+	if (HasAuthority() && !Music.IsNull()) MulticastMusic(FCENetForm(Music), bAdd);
+}
+
+void ACEGameState::MulticastMusic_Implementation(FCENetForm Music, bool bAdd)
+{
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	if (!Audio) return;
+	const FName Source(*FString::Printf(TEXT("Script %s"), *Music.ToFormKey().ToString()));
+	if (bAdd) Audio->PushMusic(Music.ToFormKey(), Source);
+	else Audio->PopMusic(Source);
+}
+
+void ACEGameState::TickSoundWaits()
+{
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	const double Now = FPlatformTime::Seconds();
+	for (int32 i = SoundWaits.Num() - 1; i >= 0; --i)
+	{
+		const FSoundWait& W = SoundWaits[i];
+		const int32* Handle = LocalSounds.Find(W.Instance);
+		// Done when it has stopped here, or never started (nothing to play, no audio device), or after a minute.
+		const bool bDone = !Audio || (!Handle && Now - W.Since > 0.2) || (Handle && !Audio->IsPlaying(*Handle)) || Now - W.Since > 60.0;
+		if (!bDone) continue;
+		TFunction<void()> OnDone = MoveTemp(SoundWaits[i].OnDone);
+		SoundWaits.RemoveAt(i);
+		if (OnDone) OnDone();
+	}
+	// Forget finished sounds' handles.
+	if (Audio)
+	{
+		for (auto It = LocalSounds.CreateIterator(); It; ++It)
+		{
+			if (!Audio->IsPlaying(It.Value()) && !SoundWaits.ContainsByPredicate([&](const FSoundWait& W) { return W.Instance == It.Key(); })) It.RemoveCurrent();
+		}
+	}
+}
+
 void ACEGameState::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	TickSoundWaits();
 	ACEExteriorActor* Outside = FindExterior();
 	if (!Outside)
 	{

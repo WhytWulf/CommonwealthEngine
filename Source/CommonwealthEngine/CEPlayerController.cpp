@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "CEWorld/CEWeaponModel.h"
+#include "CEWorld/CEAudio.h"
+#include "AudioMixerBlueprintLibrary.h"
 #include "CESaveGame.h"
 #include "Components/CapsuleComponent.h"
 #include "CESettings.h"
@@ -1545,6 +1548,163 @@ void ACEPlayerController::mcm(const FString& ModName, int32 Page)
 void ACEPlayerController::mcmset(const FString& ModName, const FString& Control, const FString& Value)
 {
 	if (!FrontEnd || !FrontEnd->SetModSetting(ModName, Control, Value)) UE_LOG(LogTemp, Warning, TEXT("mcmset: no setting %s in %s"), *Control, *ModName);
+}
+
+void ACEPlayerController::playsound(const FString& What, const FString& Where)
+{
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Audio || !Data) return;
+	FVector At = FVector::ZeroVector;
+	const bool b3D = Where.Equals(TEXT("at"), ESearchCase::IgnoreCase);
+	if (b3D && GetPawn()) At = GetPawn()->GetActorLocation() + GetControlRotation().Vector() * 300.0;
+	int32 Handle = 0;
+	if (What.Contains(TEXT("/")))
+	{
+		Handle = Audio->PlayFile(What, false, b3D ? &At : nullptr);
+	}
+	else
+	{
+		FFormKey Key;
+		FString Left, Right;
+		if (What.Split(TEXT(":"), &Left, &Right)) Key = FFormKey(FName(*Left), FParse::HexNumber(*Right));
+		else Key = Data->GetDatabase().FindByEditorId(CEData::MakeTag("SNDR"), What);
+		Handle = b3D ? Audio->Play(Key, At) : Audio->Play2D(Key);
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("playsound %s: %s"), *What, Handle ? *FString::Printf(TEXT("handle %d"), Handle) : TEXT("nothing to play"));
+}
+
+void ACEPlayerController::music(const FString& What)
+{
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	if (!Audio) return;
+	if (What.Equals(TEXT("stop"), ESearchCase::IgnoreCase))
+	{
+		Audio->PopMusic(TEXT("Console"));
+		Audio->StopMusic();
+	}
+	else if (!What.Equals(TEXT("status"), ESearchCase::IgnoreCase))
+	{
+		UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+		if (!Data) return;
+		FString Left, Right;
+		const FFormKey Key = What.Split(TEXT(":"), &Left, &Right) ? FFormKey(FName(*Left), FParse::HexNumber(*Right))
+			: Data->GetDatabase().FindByEditorId(CEData::MakeTag("MUSC"), What);
+		if (Key.IsNull()) { UE_LOG(LogCommonwealth, Warning, TEXT("music: no music type %s"), *What); return; }
+		Audio->PushMusic(Key, TEXT("Console"));
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("music: %s"), *Audio->DescribeMusic());
+}
+
+void ACEPlayerController::audio(const FString& Record)
+{
+	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this)) UE_LOG(LogCommonwealth, Log, TEXT("audio: %s"), *Audio->Describe());
+	// "audio start" / "audio stop <name>": records the final mix to Saved/BouncedWavFiles/<name>.wav (checking what's audible).
+	if (Record.Equals(TEXT("start"), ESearchCase::IgnoreCase))
+	{
+		UAudioMixerBlueprintLibrary::StartRecordingOutput(this, 30.f);
+	}
+	else if (Record.StartsWith(TEXT("stop"), ESearchCase::IgnoreCase))
+	{
+		FString Name = Record.Mid(4).TrimStartAndEnd();
+		if (Name.IsEmpty()) Name = TEXT("Mix");
+		UAudioMixerBlueprintLibrary::StopRecordingOutput(this, EAudioRecordingExportType::WavFile, Name, FString());
+		UE_LOG(LogCommonwealth, Log, TEXT("audio: recorded %s.wav"), *Name);
+	}
+}
+
+void ACEPlayerController::audiocheck(const FString& Path)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	const FString P = Path.Replace(TEXT("+"), TEXT(" "));
+	TArray64<uint8> Bytes;
+	FCEPcm Pcm;
+	const double T0 = FPlatformTime::Seconds();
+	if (!Data->GetVfs().ReadFile(P, Bytes, Error) || !CEAudio::Decode(TConstArrayView64<uint8>(Bytes.GetData(), Bytes.Num()), Pcm, Error))
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("audiocheck %s: %s"), *P, *Error);
+		return;
+	}
+	const double Ms = (FPlatformTime::Seconds() - T0) * 1000.0;
+	int32 Peak = 0;
+	double Sum = 0;
+	int64 Crossings = 0;
+	for (int64 f = 0; f < Pcm.Frames(); ++f)
+	{
+		const int32 V = Pcm.Samples[f * Pcm.Channels];
+		Peak = FMath::Max(Peak, FMath::Abs(V));
+		Sum += double(V) * V;
+		if (f && (Pcm.Samples[(f - 1) * Pcm.Channels] < 0) != (V < 0)) ++Crossings;
+	}
+	const double Rms = Pcm.Frames() ? FMath::Sqrt(Sum / Pcm.Frames()) : 0.0;
+	UE_LOG(LogCommonwealth, Log, TEXT("audiocheck %s: %.3f s, %d ch, %d Hz, peak %d (%.1f dBFS), RMS %.0f (%.1f dBFS), ~%.0f Hz by zero crossings; %lld bytes in %.1f ms"),
+		*P, Pcm.Seconds(), Pcm.Channels, Pcm.SampleRate, Peak, 20.0 * FMath::LogX(10.0, FMath::Max(1, Peak) / 32768.0), Rms, 20.0 * FMath::LogX(10.0, FMath::Max(1.0, Rms) / 32768.0),
+		Pcm.Seconds() > 0 ? Crossings / 2.0 / Pcm.Seconds() : 0.0, Bytes.Num(), Ms);
+}
+
+void ACEPlayerController::weaponmods(const FString& Weapon)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	FFormKey Key = Data->GetDatabase().FindByEditorId(CEData::MakeTag("WEAP"), Weapon);
+	FItemRecordInfo Info;
+	if (Key.IsNull() || !CEWorld::ReadItem(*Data, Key, Info)) { UE_LOG(LogCommonwealth, Log, TEXT("weaponmods: no weapon %s"), *Weapon); return; }
+	UE_LOG(LogCommonwealth, Log, TEXT("weaponmods %s: %d default mods, attack %s equip %s"), *Weapon, Info.DefaultMods.Num(), *Info.AttackSound.ToString(), *Info.EquipSound.ToString());
+	for (const FFormKey& M : Info.DefaultMods) UE_LOG(LogCommonwealth, Log, TEXT("  default %s"), *M.ToString());
+	CEWorld::ForEachWeaponMod(*Data, Info, [](const FObjectModInfo& Mod)
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("  mod %s: %d properties"), *Mod.EditorId, Mod.Properties.Num());
+		for (const FObjectModInfo::FProperty& P : Mod.Properties)
+		{
+			UE_LOG(LogCommonwealth, Log, TEXT("    prop %d type %d fn %d v1 %08X v2 %08X %s"), P.Property, P.ValueType, P.Function, P.Value1, P.Value2, *P.Form.ToString());
+		}
+	});
+	CEWorld::ApplyWeaponMods(*Data, Info);
+	UE_LOG(LogCommonwealth, Log, TEXT("weaponmods %s applied: attack %s 2D %s equip %s unequip %s"), *Weapon, *Info.AttackSound.ToString(), *Info.Attack2DSound.ToString(), *Info.EquipSound.ToString(), *Info.UnequipSound.ToString());
+}
+
+void ACEPlayerController::findforms(const FString& Type, const FString& Part, int32 Max)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data || Type.Len() != 4) return;
+	const uint32 Tag = uint32(uint8(Type[0])) | uint32(uint8(Type[1])) << 8 | uint32(uint8(Type[2])) << 16 | uint32(uint8(Type[3])) << 24;
+	TArray<FString> Lines;
+	for (const FFormKey& Form : Data->GetDatabase().GetFormsOfType(Tag))
+	{
+		FRecordData R;
+		if (!Data->GetDatabase().Read(Form, R, Error)) continue;
+		const FString EditorId = R.GetString(CEData::MakeTag("EDID"));
+		if (EditorId.Contains(Part)) Lines.Add(FString::Printf(TEXT("%s %s"), *EditorId, *Form.ToString()));
+	}
+	Lines.Sort();
+	UE_LOG(LogCommonwealth, Log, TEXT("findforms %s *%s*: %d"), *Type, *Part, Lines.Num());
+	for (int32 i = 0; i < FMath::Min(Max, Lines.Num()); ++i) UE_LOG(LogCommonwealth, Log, TEXT("  %s"), *Lines[i]);
+}
+
+void ACEPlayerController::vfsfind(const FString& Prefix, const FString& Suffix, int32 Max)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	const TArray<FString> Paths = Data->GetVfs().FindPaths(Prefix.ToLower(), Suffix.ToLower());
+	TMap<FString, int32> ByExtension;
+	for (const FString& P : Paths) ByExtension.FindOrAdd(FPaths::GetExtension(P))++;
+	FString Counts;
+	for (const TPair<FString, int32>& E : ByExtension) Counts += FString::Printf(TEXT(" %s=%d"), *E.Key, E.Value);
+	UE_LOG(LogCommonwealth, Log, TEXT("vfsfind %s*%s: %d files:%s"), *Prefix, *Suffix, Paths.Num(), *Counts);
+	for (int32 i = 0; i < FMath::Min(Max, Paths.Num()); ++i) UE_LOG(LogCommonwealth, Log, TEXT("  %s"), *Paths[i]);
 }
 
 void ACEPlayerController::dumprecord(const FString& Form)

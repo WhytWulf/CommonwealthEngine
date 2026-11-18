@@ -39,6 +39,16 @@ struct CEDATA_API FItemRecordInfo
 	int32 Capacity = 0;
 	/** DNAM flags (0x8000 automatic, 0x20000 can't drop, 0x80000 embedded...). */
 	uint32 WeaponFlags = 0;
+	/** Sounds (SNDR): picking it up and putting it down (YNAM/ZNAM, any item); a weapon's attack (positional, and the
+	 *  2D one its wielder hears), attack loop (automatic), dry fire, equip and unequip (DNAM). */
+	FFormKey PickUpSound;
+	FFormKey PutDownSound;
+	FFormKey AttackSound;
+	FFormKey Attack2DSound;
+	FFormKey AttackLoopSound;
+	FFormKey AttackFailSound;
+	FFormKey EquipSound;
+	FFormKey UnequipSound;
 	/** The first-person model (MOD4), if it has one of its own. */
 	FString FirstPersonModel;
 	/** Mods it comes with by default (its object template's default combination: OMOD forms). */
@@ -65,6 +75,21 @@ struct CEDATA_API FObjectModInfo
 	bool bCollection = false;
 	FFormKey AttachPoint;
 	TArray<FInclude> Includes;
+	/** What it changes on the item (DATA properties): a property id (weapons: 52 AttackSound, 53 AttackSound2D, 54
+	 *  AttackLoop, 55 AttackFailSound, 57 EquipSound, 58 UnEquipSound, 61 Ammo...), how, and the value. Form values are
+	 *  resolved into Form. */
+	struct FProperty
+	{
+		uint16 Property = 0;
+		/** 0 int, 1 float, 2 bool, 3 string, 4 form+int, 5 enum, 6 form+float. */
+		uint8 ValueType = 0;
+		/** Float: 0 set, 1 mul+add, 2 add; bool: set/and/or; form: 0 set, 1 remove, 2 add. */
+		uint8 Function = 0;
+		uint32 Value1 = 0;
+		uint32 Value2 = 0;
+		FFormKey Form;
+	};
+	TArray<FProperty> Properties;
 };
 
 struct CEDATA_API FInventoryEntry

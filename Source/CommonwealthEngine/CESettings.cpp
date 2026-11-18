@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CESettings.h"
+#include "CEWorld/CEAudio.h"
 #include "AudioDevice.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -24,6 +25,9 @@ FCESettings& FCESettings::Get()
 		GConfig->GetFloat(Section, TEXT("MouseSensitivity"), Settings.MouseSensitivity, GGameUserSettingsIni);
 		GConfig->GetBool(Section, TEXT("InvertY"), Settings.bInvertY, GGameUserSettingsIni);
 		GConfig->GetFloat(Section, TEXT("MasterVolume"), Settings.MasterVolume, GGameUserSettingsIni);
+		GConfig->GetFloat(Section, TEXT("MusicVolume"), Settings.MusicVolume, GGameUserSettingsIni);
+		GConfig->GetFloat(Section, TEXT("VoiceVolume"), Settings.VoiceVolume, GGameUserSettingsIni);
+		GConfig->GetFloat(Section, TEXT("EffectsVolume"), Settings.EffectsVolume, GGameUserSettingsIni);
 		Settings.HostPort = FMath::Clamp(Settings.HostPort, 1, 65535);
 		Settings.FieldOfView = FMath::Clamp(Settings.FieldOfView, 50.f, 130.f);
 		Settings.MouseSensitivity = FMath::Clamp(Settings.MouseSensitivity, 0.05f, 10.f);
@@ -42,6 +46,9 @@ void FCESettings::Save() const
 	GConfig->SetFloat(Section, TEXT("MouseSensitivity"), MouseSensitivity, GGameUserSettingsIni);
 	GConfig->SetBool(Section, TEXT("InvertY"), bInvertY, GGameUserSettingsIni);
 	GConfig->SetFloat(Section, TEXT("MasterVolume"), MasterVolume, GGameUserSettingsIni);
+	GConfig->SetFloat(Section, TEXT("MusicVolume"), MusicVolume, GGameUserSettingsIni);
+	GConfig->SetFloat(Section, TEXT("VoiceVolume"), VoiceVolume, GGameUserSettingsIni);
+	GConfig->SetFloat(Section, TEXT("EffectsVolume"), EffectsVolume, GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 }
 
@@ -50,6 +57,12 @@ void FCESettings::Apply(UWorld* World) const
 	if (World)
 	{
 		if (FAudioDeviceHandle Audio = World->GetAudioDevice()) Audio->SetTransientPrimaryVolume(MasterVolume);
+		if (UCEAudioSubsystem* Sound = World->GetSubsystem<UCEAudioSubsystem>())
+		{
+			Sound->SetGroupVolume(TEXT("Music"), MusicVolume);
+			Sound->SetGroupVolume(TEXT("Voice"), VoiceVolume);
+			for (const TCHAR* Group : { TEXT("Effects"), TEXT("Ambient"), TEXT("Interface") }) Sound->SetGroupVolume(Group, EffectsVolume);
+		}
 	}
 }
 

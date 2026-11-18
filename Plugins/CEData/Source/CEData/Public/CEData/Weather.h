@@ -96,6 +96,13 @@ struct CEDATA_API FWeather
 	FFormKey Precipitation;
 	FCloudLayer Clouds[NumCloudLayers];
 	FFormKey ImageSpaces[NumTimes];
+	/** SNAM: what it sounds like (a SNDR or SOUN), by kind: 0 default, 1 precipitation, 2 wind, 3 thunder. */
+	struct FSound
+	{
+		FFormKey Sound;
+		uint32 Type = 0;
+	};
+	TArray<FSound> Sounds;
 };
 
 /** Shader particle geometry (SPGD): precipitation drawn in a box that follows the camera. Game units. */

@@ -242,6 +242,13 @@ private:
 	FFormKey SkyWeather;
 	FFormKey SkyPrevious;
 	float SkyBlend = 1.f;
+	/** Weather sounds (rain, wind) for SoundWeather, and when thunder next rolls. */
+	FFormKey SoundWeather;
+	TArray<int32> WeatherSoundHandles;
+	FFormKey ThunderSound;
+	double NextThunderAt = 0.0;
+	FFormKey WorldMusic;
+	void TickWeatherSounds();
 	double LastAmbientTime = -1.0;
 	FLinearColor LastAmbient[6];
 	UPROPERTY(VisibleAnywhere)

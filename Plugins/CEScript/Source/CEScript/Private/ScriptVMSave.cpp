@@ -119,11 +119,11 @@ namespace CEScript
 		int32 Row = INDEX_NONE, Column = INDEX_NONE;
 		for (int32 r = 0; F && Op && r < F->Operands.Num() && Row == INDEX_NONE; ++r)
 		{
-			const TArray<FOperand>& Ops = F->Operands[r];
-			if (Ops.Num() && Op >= Ops.GetData() && Op < Ops.GetData() + Ops.Num())
+			const TArray<FOperand>& RowOperands = F->Operands[r];
+			if (RowOperands.Num() && Op >= RowOperands.GetData() && Op < RowOperands.GetData() + RowOperands.Num())
 			{
 				Row = r;
-				Column = int32(Op - Ops.GetData());
+				Column = int32(Op - RowOperands.GetData());
 			}
 		}
 		Writer << Row << Column;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The character's inventory, equipping, and the weapon in its hand.
 #include "CECharacter.h"
+#include "CEGameState.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/GameInstance.h"
@@ -57,6 +58,7 @@ bool ACECharacter::EquipItem(const FFormKey& Item, FString* OutError)
 	if (CEWorld::InventoryCount(Inventory, Item) <= 0) return Fail(FString::Printf(TEXT("%s isn't carried"), *Item.ToString()));
 	FItemRecordInfo Info;
 	if (!CEWorld::ReadItem(*Data, Item, Info)) return Fail(FString::Printf(TEXT("%s isn't an item"), *Item.ToString()));
+	if (Info.Kind == EItemKind::Weapon) CEWorld::ApplyWeaponMods(*Data, Info);
 	if (!Info.IsEquippable() || Info.bNonPlayable) return Fail(FString::Printf(TEXT("%s can't be equipped"), *Item.ToString()));
 	if (Info.Kind == EItemKind::Weapon)
 	{
@@ -64,8 +66,10 @@ bool ACECharacter::EquipItem(const FFormKey& Item, FString* OutError)
 		bWeaponDrawn = true;
 		bWeaponDirty = true;
 		++InventoryRevision;
+		if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Info.EquipSound.IsNull()) State->PlaySoundForAll(Info.EquipSound, nullptr, this);
 		return true;
 	}
+	if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Info.PickUpSound.IsNull()) State->PlaySoundForAll(Info.PickUpSound, nullptr, this);
 	FCEAppearance Next = Appearance;
 	TMap<FFormKey, uint32> Slots;
 	CEWorld::WearApparel(Next.Worn, Item, [&](const FFormKey& Worn) -> uint32
@@ -85,6 +89,13 @@ void ACECharacter::UnequipItem(const FFormKey& Item)
 	if (!HasAuthority() || Item.IsNull()) return;
 	if (EquippedWeapon.ToKey() == Item)
 	{
+		const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+		FItemRecordInfo Info;
+		if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && Data && CEWorld::ReadItem(*Data, Item, Info)
+			&& (CEWorld::ApplyWeaponMods(*Data, Info), !Info.UnequipSound.IsNull()))
+		{
+			State->PlaySoundForAll(Info.UnequipSound, nullptr, this);
+		}
 		EquippedWeapon = FCEFormRef();
 		bWeaponDrawn = false;
 		bWeaponDirty = true;

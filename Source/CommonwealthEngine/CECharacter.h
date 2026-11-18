@@ -173,6 +173,11 @@ public:
 
 	/** Teleports so the feet stand at Floor. */
 	void PlaceFeetAt(const FVector& Floor);
+
+	/** Server: an item's pick-up (or put-down) sound, from this character, for everyone. */
+	void PlayItemSound(const FFormKey& Item, bool bPickUp);
+	/** Sounds the animations call for (footfalls, "SoundPlay.<sound>"), played here: every machine animates (CECharacterAudio.cpp). */
+	void PlayAnimationSounds(const TArray<FName>& Raised);
 	/** Teleports so the eyes are at Eyes. */
 	void PlaceEyesAt(const FVector& Eyes);
 
@@ -553,4 +558,10 @@ private:
 	/** R: draw or holster the weapon. */
 	void ToggleWeapon();
 	void StopJumping2() { StopJumping(); }
+private:
+	void PlayFootstep(FName Tag);
+	bool IsIndoors() const;
+	FFormKey FootstepSet;
+	uint32 FootstepSetFor = 0;
+	bool bFootstepSetKnown = false;
 };

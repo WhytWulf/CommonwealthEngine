@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CEAudio.h"
 #include "CEWorld/CEParticleComponent.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CENavigation.h"
@@ -705,6 +706,7 @@ void ACECellActor::EndPlay(const EEndPlayReason::Type Reason)
 		Scripts->OnEnableChanged.Remove(EnableChangedHandle);
 		EnableChangedHandle.Reset();
 	}
+	StopCellAudio();
 	if (PendingTask.IsValid())
 	{
 		PendingTask.Wait();
@@ -1215,8 +1217,10 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		Particles->RegisterComponent();
 	}
 
+	StartCellAudio(List);
 	for (const FCellRenderList::FDoor& Door : List.Doors)
 	{
+		if (!Door.OpenSound.IsNull() || !Door.CloseSound.IsNull()) DoorSounds.Add(Door.Reference, { Door.OpenSound, Door.CloseSound });
 		FDoorTarget& Target = Doors.AddDefaulted_GetRef();
 		Target.Reference = Door.Reference;
 		Target.bHasTeleport = Door.bHasTeleport;
@@ -2018,6 +2022,93 @@ void ACECellActor::TickAnimated(float DeltaSeconds)
 	}
 }
 
+void ACECellActor::StartCellAudio(const FCellRenderList& List)
+{
+	StopCellAudio();
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = Subsystem ? Subsystem->GetGameData(Error) : nullptr;
+	if (!Audio || !Data) return;
+	if (List.Cell.bInterior)
+	{
+		Audio->SetPlaceMusic(List.Cell.MusicType);
+		FFormKey Ambience;
+		FRecordData Space;
+		FAcousticSpace Acoustic;
+		if (!List.Cell.AcousticSpace.IsNull() && Data->GetDatabase().Read(List.Cell.AcousticSpace, Space, Error) && CEData::DecodeAcousticSpace(Space, Acoustic))
+		{
+			Ambience = Acoustic.LoopingSound;
+		}
+		Audio->SetAmbience(Ambience);
+	}
+	for (const FCellRenderList::FSound& Sound : List.Sounds)
+	{
+		FPlacedSound& P = PlacedSounds.AddDefaulted_GetRef();
+		P.Descriptor = Sound.Descriptor;
+		P.Location = CEWorld::ToUnrealTransform(Sound.Placement).GetLocation();
+		P.bRepeats = Sound.bRepeats && Sound.RepeatMax > 0.f;
+		P.RepeatMin = Sound.RepeatMin;
+		P.RepeatMax = FMath::Max(Sound.RepeatMin, Sound.RepeatMax);
+		P.NextAt = P.bRepeats ? FPlatformTime::Seconds() + FMath::FRandRange(0.f, P.RepeatMax) : 0.0;
+	}
+	TickCellAudio();
+	UE_LOG(LogCEWorld, Log, TEXT("Cell audio: music %s, acoustic space %s, %d placed sounds"), *List.Cell.MusicType.ToString(), *List.Cell.AcousticSpace.ToString(), List.Sounds.Num());
+}
+
+void ACECellActor::TickCellAudio()
+{
+	if (PlacedSounds.IsEmpty()) return;
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	if (!Audio) return;
+	const double Now = FPlatformTime::Seconds();
+	const FVector Listener = Audio->GetListener();
+	for (FPlacedSound& P : PlacedSounds)
+	{
+		if (P.Range < 0.f)
+		{
+			P.Range = Audio->GetRange(P.Descriptor);
+			P.bLoops = Audio->Loops(P.Descriptor);
+		}
+		const double Distance = FVector::Dist(Listener, P.Location);
+		const bool bInRange = P.Range <= 0.f || Distance < P.Range;
+		if (P.bRepeats)
+		{
+			if (Now >= P.NextAt)
+			{
+				if (bInRange) P.Handle = Audio->Play(P.Descriptor, P.Location);
+				P.NextAt = Now + FMath::FRandRange(P.RepeatMin, P.RepeatMax);
+			}
+			continue;
+		}
+		const bool bPlaying = P.Handle && Audio->IsPlaying(P.Handle);
+		if (!bInRange) P.bPlayedOnce = false;
+		if (!bPlaying && bInRange && !P.bPlayedOnce)
+		{
+			P.Handle = Audio->Play(P.Descriptor, P.Location);
+			P.bPlayedOnce = !P.bLoops || !P.Handle;
+		}
+		else if (bPlaying && P.Range > 0.f && Distance > P.Range * 1.2f)
+		{
+			Audio->Stop(P.Handle, 0.5f);
+			P.Handle = 0;
+		}
+	}
+}
+
+void ACECellActor::StopCellAudio()
+{
+	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this))
+	{
+		for (const FPlacedSound& P : PlacedSounds)
+		{
+			if (P.Handle) Audio->Stop(P.Handle, 0.5f);
+		}
+	}
+	PlacedSounds.Reset();
+	DoorSounds.Reset();
+}
+
 void ACECellActor::ToggleAnimated(FAnimatedInstance& Instance)
 {
 	const FNifSequence* Open = Instance.Model->FindSequence(TEXT("Open"));
@@ -2027,6 +2118,13 @@ void ACECellActor::ToggleAnimated(FAnimatedInstance& Instance)
 	Instance.bScripted = false;
 	Instance.bOpen = !Instance.bOpen;
 	Instance.bPlaying = true;
+	if (const TPair<FFormKey, FFormKey>* Sounds = DoorSounds.Find(Instance.Reference))
+	{
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this))
+		{
+			Audio->Play(Instance.bOpen ? Sounds->Key : Sounds->Value, Instance.World.GetLocation());
+		}
+	}
 	Instance.bReverse = false;
 	if (Instance.bOpen && Open)
 	{
@@ -2421,6 +2519,7 @@ void ACECellActor::ClearStartupLighting(UWorld* World)
 
 void ACECellActor::Tick(float DeltaSeconds)
 {
+	TickCellAudio();
 	Super::Tick(DeltaSeconds);
 	TickAnimated(DeltaSeconds);
 	for (FAnimatedInstance& Instance : Animated)

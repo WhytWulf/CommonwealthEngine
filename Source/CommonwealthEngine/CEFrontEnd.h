@@ -155,6 +155,8 @@ private:
 	FFormKey PipSelected;
 	/** The first list row shown (or SPECIAL's selected row). */
 	int32 PipScroll = 0;
+	/** The Pip-Boy's hum while it's up (an audio handle). */
+	int32 PipHum = 0;
 	int32 PipRevision = -1;
 	TMap<FFormKey, FItemRecordInfo> ItemInfos;
 	TSharedPtr<CEUI::FSwfLibrary> PipLibrary;

@@ -110,7 +110,35 @@ public:
 	/** Remote players: the cell loaded here from replication (null on the host, which has its own). */
 	ACECellActor* GetClientCell() const { return ClientCell; }
 
+	/** Server: a sound everyone hears: placed at Location (null: not placed), or following Follow. An instance id
+	 *  (0 if nothing will play); OnDone once it has finished here. */
+	int32 PlaySoundForAll(const FFormKey& Descriptor, const FVector* Location, AActor* Follow, TFunction<void()> OnDone = nullptr);
+	void StopSoundForAll(int32 Instance, float FadeSeconds = 0.f);
+	void SetSoundVolumeForAll(int32 Instance, float Volume);
+	/** Server: a quest's music (MusicType.Add / Remove) for everyone. */
+	void ChangeMusicForAll(const FFormKey& Music, bool bAdd);
+
 private:
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastSound(FCENetForm Descriptor, FVector Location, bool bPlaced, AActor* Follow, int32 Instance);
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastStopSound(int32 Instance, float FadeSeconds);
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastSoundVolume(int32 Instance, float Volume);
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastMusic(FCENetForm Music, bool bAdd);
+	/** Instance -> this machine's handle in the audio subsystem. */
+	TMap<int32, int32> LocalSounds;
+	int32 NextSoundInstance = 1;
+	struct FSoundWait
+	{
+		int32 Instance = 0;
+		TFunction<void()> OnDone;
+		double Since = 0.0;
+	};
+	TArray<FSoundWait> SoundWaits;
+	void TickSoundWaits();
+
 	UPROPERTY(ReplicatedUsing = OnRep_Cell)
 	FCENetForm Cell;
 

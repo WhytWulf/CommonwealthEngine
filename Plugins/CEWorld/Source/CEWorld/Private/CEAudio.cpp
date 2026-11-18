@@ -1,0 +1,693 @@
+// SPDX-License-Identifier: MIT
+#include "CEWorld/CEAudio.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RecordData.h"
+#include "CEData/DataPath.h"
+#include "Components/AudioComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "Async/Async.h"
+#include "HAL/IConsoleManager.h"
+
+using CEData::MakeTag;
+
+static TAutoConsoleVariable<float> CVarAudioCacheMB(TEXT("ce.Audio.CacheMB"), 384.f, TEXT("Decoded sound kept in memory (MB) before the least recently used is dropped."));
+static TAutoConsoleVariable<float> CVarAudioFalloffDb(TEXT("ce.Audio.FalloffDb"), -35.f, TEXT("Loss (dB) at a sound's fade-out end distance; it's silent past it."));
+static TAutoConsoleVariable<int32> CVarAudioLog(TEXT("ce.Audio.Log"), 0, TEXT("Logs each sound played (1) and music decisions."));
+static TAutoConsoleVariable<float> CVarMusicVolume(TEXT("ce.Audio.MusicScale"), 0.8f, TEXT("Music level against effects (the game's mix plays music under the world)."));
+
+// ---------------------------------------------------------------------------------------------------------------
+// UCEPcmWave
+
+void UCEPcmWave::Setup(TSharedRef<const FCEPcm> InPcm, bool bInLoop, double LoopBeginSeconds, double LoopEndSeconds, int32 InLoopCount)
+{
+	Pcm = InPcm;
+	NumChannels = InPcm->Channels;
+	SetSampleRate(InPcm->SampleRate);
+	Duration = INDEFINITELY_LOOPING_DURATION;
+	SoundGroup = SOUNDGROUP_Default;
+	bLooping = false;
+	bLoop = bInLoop;
+	const int64 Frames = InPcm->Frames();
+	LoopBegin = FMath::Clamp<int64>(int64(LoopBeginSeconds * InPcm->SampleRate), 0, Frames);
+	LoopEnd = LoopEndSeconds > LoopBeginSeconds ? FMath::Clamp<int64>(int64(LoopEndSeconds * InPcm->SampleRate), LoopBegin + 1, Frames) : Frames;
+	LoopsLeft = InLoopCount;
+}
+
+int32 UCEPcmWave::OnGeneratePCMAudio(TArray<uint8>& OutAudio, int32 NumSamples)
+{
+	const FCEPcm* P = Pcm.Get();
+	if (!P || !P->Channels || bFinished.load())
+	{
+		return 0;
+	}
+	const int32 Ch = P->Channels;
+	const int32 Frames = NumSamples / Ch;
+	OutAudio.SetNumUninitialized(Frames * Ch * 2, EAllowShrinking::No);
+	int16* Out = reinterpret_cast<int16*>(OutAudio.GetData());
+	int64 C = Cursor.load();
+	const int64 Total = P->Frames();
+	int32 Written = 0;
+	while (Written < Frames)
+	{
+		const int64 End = bLoop.load() ? LoopEnd : Total;
+		if (C >= End)
+		{
+			if (bLoop.load() && LoopEnd > LoopBegin)
+			{
+				C = LoopBegin;
+				if (LoopsLeft > 0 && --LoopsLeft == 0) bLoop = false;
+				continue;
+			}
+			break;
+		}
+		const int32 Run = int32(FMath::Min<int64>(Frames - Written, End - C));
+		FMemory::Memcpy(Out + Written * Ch, P->Samples.GetData() + C * Ch, Run * Ch * 2);
+		Written += Run;
+		C += Run;
+	}
+	Cursor = C;
+	Played += Written;
+	if (Written < Frames)
+	{
+		// The end: silence the rest of this buffer and say so (the subsystem stops the component).
+		FMemory::Memzero(Out + Written * Ch, (Frames - Written) * Ch * 2);
+		bFinished = true;
+	}
+	return Frames * Ch;
+}
+
+double UCEPcmWave::GetPosition() const
+{
+	const FCEPcm* P = Pcm.Get();
+	return P && P->SampleRate ? double(Played.load()) / P->SampleRate : 0.0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// UCEAudioSubsystem
+
+UCEAudioSubsystem* UCEAudioSubsystem::Get(const UObject* WorldContext)
+{
+	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
+	return World ? World->GetSubsystem<UCEAudioSubsystem>() : nullptr;
+}
+
+TSharedPtr<const FCEGameData> UCEAudioSubsystem::Data() const
+{
+	const UWorld* World = GetWorld();
+	UGameInstance* Instance = World ? World->GetGameInstance() : nullptr;
+	UCEWorldSubsystem* Worlds = Instance ? Instance->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	if (!Worlds || !Worlds->IsGameDataReady()) return nullptr;
+	FString Error;
+	return Worlds->GetGameData(Error);
+}
+
+FName UCEAudioSubsystem::GroupOf(const FFormKey& Category, float& OutVolume)
+{
+	OutVolume = 1.f;
+	const TSharedPtr<const FCEGameData> D = Data();
+	FName Group = TEXT("Effects");
+	FFormKey At = Category;
+	for (int32 Depth = 0; D && !At.IsNull() && Depth < 12; ++Depth)
+	{
+		FSoundCategory* Known = Categories.Find(At);
+		FString EditorId;
+		FRecordData R;
+		FString Error;
+		if (D->GetDatabase().Read(At, R, Error))
+		{
+			EditorId = R.GetString(MakeTag("EDID"));
+			if (!Known) CEData::DecodeSoundCategory(R, Categories.Add(At)), Known = Categories.Find(At);
+		}
+		if (!Known) break;
+		OutVolume *= Known->StaticVolume;
+		if (Group == TEXT("Effects"))
+		{
+			if (EditorId.Contains(TEXT("MUS"))) Group = TEXT("Music");
+			else if (EditorId.Contains(TEXT("VOC")) || EditorId.Contains(TEXT("Dialogue"))) Group = TEXT("Voice");
+			else if (EditorId.Contains(TEXT("UI"))) Group = TEXT("Interface");
+			else if (EditorId.Contains(TEXT("AMB"))) Group = TEXT("Ambient");
+		}
+		At = Known->Parent;
+	}
+	return Group;
+}
+
+const UCEAudioSubsystem::FResolved* UCEAudioSubsystem::Resolve(const FFormKey& Descriptor)
+{
+	if (Descriptor.IsNull()) return nullptr;
+	if (const TSharedPtr<FResolved>* Found = Resolved.Find(Descriptor)) return Found->Get();
+	const TSharedPtr<const FCEGameData> D = Data();
+	if (!D) return nullptr;
+	TSharedPtr<FResolved>& Slot = Resolved.Add(Descriptor);
+	FRecordData R;
+	FString Error;
+	FSoundDescriptor Sound;
+	if (!D->GetDatabase().Read(Descriptor, R, Error) || !CEData::DecodeSoundDescriptor(R, Sound)) return nullptr;
+	TSharedPtr<FResolved> Out = MakeShared<FResolved>();
+	Out->Descriptor = Sound;
+	if (Sound.Type == FSoundDescriptor::EType::AutoWeapon && Sound.Files.IsEmpty() && !Sound.Base.IsNull() && Sound.Base != Descriptor)
+	{
+		if (const FResolved* Base = Resolve(Sound.Base)) Out->Descriptor.Files = Base->Descriptor.Files;
+	}
+	FFormKey Model = Sound.OutputModel;
+	FRecordData M;
+	if (!Model.IsNull() && D->GetDatabase().Read(Model, M, Error) && CEData::DecodeSoundOutputModel(M, Out->Output)) Out->bHasOutput = true;
+	Out->Group = GroupOf(Sound.Category, Out->CategoryVolume);
+	Slot = Out;
+	return Slot.Get();
+}
+
+FString UCEAudioSubsystem::FindFile(const FString& File) const
+{
+	const TSharedPtr<const FCEGameData> D = Data();
+	if (!D) return FString();
+	const FString Path = CEData::SoundFilePath(File);
+	if (D->GetVfs().Exists(Path)) return Path;
+	// Descriptors name .wav; the game ships most as .xwm (and the other way round).
+	for (const TCHAR* Ext : { TEXT(".xwm"), TEXT(".wav"), TEXT(".fuz") })
+	{
+		const FString Other = FPaths::ChangeExtension(Path, Ext);
+		if (D->GetVfs().Exists(Other)) return Other;
+	}
+	return FString();
+}
+
+TSharedPtr<const FCEPcm> UCEAudioSubsystem::GetPcm(const FString& Path, bool bMono)
+{
+	const FString Key = bMono ? Path + TEXT("|mono") : Path;
+	const double Now = FPlatformTime::Seconds();
+	FCacheEntry* Entry = Cache.Find(Key);
+	if (!Entry)
+	{
+		const TSharedPtr<const FCEGameData> D = Data();
+		if (!D) return nullptr;
+		Entry = &Cache.Add(Key);
+		Entry->Task = Async(EAsyncExecution::ThreadPool, [D, Path, bMono]() -> TSharedPtr<const FCEPcm>
+		{
+			TArray64<uint8> Bytes;
+			FString Error;
+			if (!D->GetVfs().ReadFile(Path, Bytes, Error))
+			{
+				UE_LOG(LogCEWorld, Warning, TEXT("Audio: %s: %s"), *Path, *Error);
+				return nullptr;
+			}
+			TSharedPtr<FCEPcm> Pcm = MakeShared<FCEPcm>();
+			if (!CEAudio::Decode(TConstArrayView64<uint8>(Bytes.GetData(), Bytes.Num()), *Pcm, Error))
+			{
+				UE_LOG(LogCEWorld, Warning, TEXT("Audio: %s: %s"), *Path, *Error);
+				return nullptr;
+			}
+			if (bMono) Pcm->ToMono();
+			if (CVarAudioLog.GetValueOnAnyThread())
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Audio: decoded %s: %.2f s, %d ch, %d Hz (%lld bytes)"), *Path, Pcm->Seconds(), Pcm->Channels, Pcm->SampleRate, Bytes.Num());
+			}
+			return Pcm;
+		});
+	}
+	Entry->LastUsed = Now;
+	if (!Entry->Pcm && !Entry->bFailed && Entry->Task.IsValid() && Entry->Task.IsReady())
+	{
+		Entry->Pcm = Entry->Task.Get();
+		Entry->Task = {};
+		Entry->bFailed = !Entry->Pcm.IsValid();
+		if (Entry->Pcm) CacheBytes += Entry->Pcm->Samples.Num() * 2;
+	}
+	return Entry->Pcm;
+}
+
+int32 UCEAudioSubsystem::Play(const FFormKey& Descriptor, const FVector& Location, USceneComponent* AttachTo, float Volume)
+{
+	return Play(Descriptor, Location, AttachTo, Volume, false);
+}
+
+int32 UCEAudioSubsystem::Play(const FFormKey& Descriptor, const FVector& Location, USceneComponent* AttachTo, float Volume, bool bForce2D)
+{
+	const FResolved* R = Resolve(Descriptor);
+	if (!R) return 0;
+	const FSoundDescriptor& S = R->Descriptor;
+	if (S.Type == FSoundDescriptor::EType::Compound)
+	{
+		int32 First = 0;
+		for (const FFormKey& Child : S.Children)
+		{
+			if (Child == Descriptor) continue;
+			const int32 H = Play(Child, Location, AttachTo, Volume, bForce2D);
+			if (!First) First = H;
+		}
+		return First;
+	}
+	if (S.Files.IsEmpty()) return 0;
+	const FString Path = FindFile(S.Files[FMath::RandRange(0, S.Files.Num() - 1)]);
+	if (Path.IsEmpty())
+	{
+		if (CVarAudioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Audio: %s: no file %s"), *Descriptor.ToString(), *S.Files[0]);
+		return 0;
+	}
+	FPlaying P;
+	P.PendingPath = Path;
+	P.bLoop = S.Looping != FSoundDescriptor::ELooping::None;
+	const bool bPositional = !bForce2D && R->bHasOutput && R->Output.IsPositional() && R->Output.OutputType == 0;
+	P.b2D = !bPositional;
+	P.Location = Location;
+	P.AttachTo = AttachTo;
+	P.bAttached = AttachTo != nullptr;
+	const float LossDb = S.StaticAttenuationDb + (R->bHasOutput ? R->Output.StaticAttenuationDb : 0.f) + FMath::FRand() * S.DbVariance;
+	P.Volume = Volume * R->CategoryVolume * FMath::Pow(10.f, -LossDb / 20.f);
+	P.Pitch = FMath::Max(0.2f, 1.f + (S.FrequencyShiftPercent + FMath::FRandRange(-1.f, 1.f) * S.FrequencyVariancePercent) / 100.f);
+	if (bPositional && R->Output.bHasDistances)
+	{
+		P.FalloffStart = R->Output.FadeOutStart;
+		P.FalloffEnd = R->Output.FadeOutEnd;
+	}
+	P.Group = R->Group;
+	if (CVarAudioLog.GetValueOnGameThread())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Audio: play %s %s%s%s vol %.2f pitch %.2f%s"), *Descriptor.ToString(), *Path, P.b2D ? TEXT(" 2D") : TEXT(""),
+			P.bLoop ? TEXT(" loop") : TEXT(""), P.Volume, P.Pitch, P.FalloffEnd > 0 ? *FString::Printf(TEXT(" falloff %.0f-%.0f"), P.FalloffStart, P.FalloffEnd) : TEXT(""));
+	}
+	return Start(MoveTemp(P));
+}
+
+int32 UCEAudioSubsystem::PlayFile(const FString& Path, bool bLoop, const FVector* Location, float Volume, float FalloffStart, float FalloffEnd)
+{
+	const FString Found = FindFile(Path);
+	if (Found.IsEmpty()) return 0;
+	FPlaying P;
+	P.PendingPath = Found;
+	P.bLoop = bLoop;
+	P.b2D = Location == nullptr;
+	if (Location) P.Location = *Location;
+	P.Volume = Volume;
+	P.FalloffStart = FalloffStart;
+	P.FalloffEnd = FalloffEnd > 0 ? FalloffEnd : 2000.f;
+	P.Group = TEXT("Effects");
+	return Start(MoveTemp(P));
+}
+
+int32 UCEAudioSubsystem::PlayEditorId(const FString& EditorId, const FVector* Location)
+{
+	const TSharedPtr<const FCEGameData> D = Data();
+	if (!D) return 0;
+	FFormKey* Known = ByEditorId.Find(EditorId);
+	if (!Known) Known = &ByEditorId.Add(EditorId, D->GetDatabase().FindByEditorId(MakeTag("SNDR"), EditorId));
+	return Known->IsNull() ? 0 : Location ? Play(*Known, *Location) : Play2D(*Known);
+}
+
+int32 UCEAudioSubsystem::Start(FPlaying&& P)
+{
+	const int32 Handle = NextHandle++;
+	P.StartedAt = FPlatformTime::Seconds();
+	FPlaying& Slot = Playing.Add(Handle, MoveTemp(P));
+	// Already decoded: start now (no frame of delay).
+	if (TSharedPtr<const FCEPcm> Pcm = GetPcm(Slot.PendingPath, !Slot.b2D))
+	{
+		if (!Launch(Slot, Pcm.ToSharedRef()))
+		{
+			Playing.Remove(Handle);
+			return 0;
+		}
+	}
+	return Handle;
+}
+
+bool UCEAudioSubsystem::Launch(FPlaying& P, TSharedRef<const FCEPcm> Pcm)
+{
+	UWorld* World = GetWorld();
+	if (!World || Pcm->Samples.IsEmpty()) return false;
+	if (P.bAttached && !P.AttachTo.IsValid()) return false;
+	UCEPcmWave* Wave = NewObject<UCEPcmWave>(this);
+	Wave->Setup(Pcm, P.bLoop, P.LoopBegin, P.LoopEnd, P.LoopCount);
+	UAudioComponent* Component = NewObject<UAudioComponent>(P.bAttached ? P.AttachTo->GetOwner() : World->GetWorldSettings());
+	Component->bAutoDestroy = true;
+	Component->bIsUISound = false;
+	Component->bAllowSpatialization = !P.b2D;
+	Component->SetSound(Wave);
+	Component->SetPitchMultiplier(P.Pitch);
+	if (!P.b2D)
+	{
+		FSoundAttenuationSettings& A = Component->AttenuationOverrides;
+		Component->bOverrideAttenuation = true;
+		A.bAttenuate = true;
+		A.bSpatialize = true;
+		A.AttenuationShape = EAttenuationShape::Sphere;
+		const float Start = FMath::Max(0.f, P.FalloffStart) * float(CEWorld::UnitsToCm);
+		const float End = FMath::Max(P.FalloffEnd > 0 ? P.FalloffEnd : 2000.f, P.FalloffStart + 1.f) * float(CEWorld::UnitsToCm);
+		A.AttenuationShapeExtents = FVector(Start, 0, 0);
+		A.FalloffDistance = FMath::Max(1.f, End - Start);
+		A.DistanceAlgorithm = EAttenuationDistanceModel::NaturalSound;
+		A.dBAttenuationAtMax = CVarAudioFalloffDb.GetValueOnGameThread();
+	}
+	if (P.bAttached)
+	{
+		Component->SetupAttachment(P.AttachTo.Get());
+	}
+	else if (!P.b2D)
+	{
+		Component->SetWorldLocation(P.Location);
+	}
+	Component->RegisterComponentWithWorld(World);
+	P.Component = Component;
+	P.Wave = Wave;
+	P.Duration = P.bLoop ? 0.0 : Pcm->Seconds() / FMath::Max(0.2f, P.Pitch);
+	P.PendingPath.Reset();
+	P.StartedAt = FPlatformTime::Seconds();
+	ApplyVolume(P);
+	Component->Play();
+	return true;
+}
+
+void UCEAudioSubsystem::ApplyVolume(FPlaying& P)
+{
+	if (UAudioComponent* C = P.Component.Get())
+	{
+		float V = P.Volume * GetGroupVolume(P.Group);
+		if (P.Group == TEXT("Music")) V *= CVarMusicVolume.GetValueOnGameThread();
+		if (P.FadeOutUntil > 0.0)
+		{
+			const double Left = P.FadeOutUntil - FPlatformTime::Seconds();
+			V *= FMath::Clamp(float(Left) / FMath::Max(0.01f, P.FadeFrom), 0.f, 1.f);
+		}
+		C->SetVolumeMultiplier(FMath::Max(V, 0.0001f));
+	}
+}
+
+float UCEAudioSubsystem::GetRange(const FFormKey& Descriptor)
+{
+	const FResolved* R = Resolve(Descriptor);
+	if (!R) return 0.f;
+	if (R->Descriptor.Type == FSoundDescriptor::EType::Compound)
+	{
+		float Range = 0.f;
+		for (const FFormKey& Child : R->Descriptor.Children)
+		{
+			if (Child != Descriptor) Range = FMath::Max(Range, GetRange(Child));
+		}
+		return Range;
+	}
+	if (!R->bHasOutput || !R->Output.IsPositional() || R->Output.OutputType != 0) return 0.f;
+	return (R->Output.bHasDistances && R->Output.FadeOutEnd > 0 ? R->Output.FadeOutEnd : 2000.f) * float(CEWorld::UnitsToCm);
+}
+
+bool UCEAudioSubsystem::Loops(const FFormKey& Descriptor)
+{
+	const FResolved* R = Resolve(Descriptor);
+	if (!R) return false;
+	if (R->Descriptor.Type == FSoundDescriptor::EType::Compound)
+	{
+		for (const FFormKey& Child : R->Descriptor.Children)
+		{
+			if (Child != Descriptor && Loops(Child)) return true;
+		}
+		return false;
+	}
+	return R->Descriptor.Looping != FSoundDescriptor::ELooping::None;
+}
+
+FVector UCEAudioSubsystem::GetListener() const
+{
+	const UWorld* World = GetWorld();
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (PC && PC->PlayerCameraManager) return PC->PlayerCameraManager->GetCameraLocation();
+	return PC && PC->GetPawn() ? PC->GetPawn()->GetActorLocation() : FVector::ZeroVector;
+}
+
+void UCEAudioSubsystem::Stop(int32 Handle, float FadeSeconds)
+{
+	FPlaying* P = Playing.Find(Handle);
+	if (!P) return;
+	if (FadeSeconds > 0.f && P->Component.IsValid())
+	{
+		P->FadeOutUntil = FPlatformTime::Seconds() + FadeSeconds;
+		P->FadeFrom = FadeSeconds;
+		return;
+	}
+	if (UAudioComponent* C = P->Component.Get()) C->Stop();
+	Playing.Remove(Handle);
+}
+
+bool UCEAudioSubsystem::IsPlaying(int32 Handle) const
+{
+	return Playing.Contains(Handle);
+}
+
+void UCEAudioSubsystem::SetVolume(int32 Handle, float Volume)
+{
+	if (FPlaying* P = Playing.Find(Handle))
+	{
+		P->Volume = Volume;
+		ApplyVolume(*P);
+	}
+}
+
+double UCEAudioSubsystem::GetDuration(int32 Handle) const
+{
+	const FPlaying* P = Playing.Find(Handle);
+	return P ? P->Duration : 0.0;
+}
+
+void UCEAudioSubsystem::SetGroupVolume(FName Group, float Volume)
+{
+	GroupVolumes.Add(Group, FMath::Clamp(Volume, 0.f, 1.f));
+	for (TPair<int32, FPlaying>& P : Playing) ApplyVolume(P.Value);
+}
+
+float UCEAudioSubsystem::GetGroupVolume(FName Group) const
+{
+	const float* V = GroupVolumes.Find(Group);
+	return V ? *V : 1.f;
+}
+
+void UCEAudioSubsystem::SetAmbience(const FFormKey& Descriptor)
+{
+	if (Descriptor == AmbienceDescriptor) return;
+	if (AmbienceHandle) Stop(AmbienceHandle, 1.5f);
+	AmbienceDescriptor = Descriptor;
+	AmbienceHandle = Descriptor.IsNull() ? 0 : Play(Descriptor, FVector::ZeroVector, nullptr, 1.f, true);
+	if (CVarAudioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Audio: ambience %s"), *Descriptor.ToString());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Music
+
+void UCEAudioSubsystem::SetPlaceMusic(const FFormKey& MusicType)
+{
+	PlaceMusic = MusicType;
+}
+
+void UCEAudioSubsystem::PushMusic(const FFormKey& MusicType, FName Source)
+{
+	PopMusic(Source);
+	FMusicState& S = MusicStack.AddDefaulted_GetRef();
+	S.Type = MusicType;
+	S.Source = Source;
+	if (const TSharedPtr<const FCEGameData> D = Data())
+	{
+		FRecordData R;
+		FString Error;
+		FMusicType M;
+		if (D->GetDatabase().Read(MusicType, R, Error) && CEData::DecodeMusicType(R, M)) S.Priority = M.Priority;
+	}
+}
+
+void UCEAudioSubsystem::PopMusic(FName Source)
+{
+	MusicStack.RemoveAll([Source](const FMusicState& S) { return S.Source == Source; });
+}
+
+void UCEAudioSubsystem::StopMusic(float FadeSeconds)
+{
+	if (MusicHandle) Stop(MusicHandle, FadeSeconds);
+	MusicHandle = 0;
+	CurrentMusicType = FFormKey();
+	MusicTrack = FFormKey();
+}
+
+FString UCEAudioSubsystem::DescribeMusic() const
+{
+	const FPlaying* P = Playing.Find(MusicHandle);
+	return FString::Printf(TEXT("type %s, place %s, %d pushed, track %s%s"), *CurrentMusicType.ToString(), *PlaceMusic.ToString(), MusicStack.Num(),
+		*MusicTrack.ToString(), P ? *FString::Printf(TEXT(" (%s%.0f s of %.0f)"), P->PendingPath.IsEmpty() ? TEXT("") : TEXT("loading, "),
+			P->Wave.IsValid() ? P->Wave->GetPosition() : 0.0, P->Duration) : TEXT(" (between tracks)"));
+}
+
+bool UCEAudioSubsystem::StartMusicTrack(const FFormKey& Track, double FadeIn)
+{
+	const TSharedPtr<const FCEGameData> D = Data();
+	if (!D) return false;
+	FMusicTrack T;
+	FRecordData R;
+	FString Error;
+	if (!D->GetDatabase().Read(Track, R, Error) || !CEData::DecodeMusicTrack(R, T)) return false;
+	if (T.Type == FMusicTrack::EType::Palette)
+	{
+		// A palette: one of its tracks (conditions aren't evaluated).
+		if (T.Tracks.IsEmpty()) return false;
+		const FFormKey Pick = T.Tracks[FMath::RandRange(0, T.Tracks.Num() - 1)];
+		return Pick != Track && StartMusicTrack(Pick, FadeIn);
+	}
+	MusicTrack = Track;
+	const double Now = FPlatformTime::Seconds();
+	if (T.Type == FMusicTrack::EType::Silent || T.File.IsEmpty())
+	{
+		NextMusicAt = Now + FMath::Max(1.f, T.Duration);
+		if (CVarAudioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Audio: music silence %s for %.0f s"), *Track.ToString(), T.Duration);
+		return true;
+	}
+	FString Path = CEData::NormalizeDataPath(T.File);
+	if (!Path.StartsWith(TEXT("music/")) && !Path.StartsWith(TEXT("sound/"))) Path = TEXT("music/") + Path;
+	if (!D->GetVfs().Exists(Path))
+	{
+		const FString Xwm = FPaths::ChangeExtension(Path, TEXT(".xwm"));
+		if (!D->GetVfs().Exists(Xwm))
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Audio: music %s: no file %s"), *Track.ToString(), *Path);
+			NextMusicAt = Now + 5.0;
+			return false;
+		}
+		Path = Xwm;
+	}
+	FPlaying P;
+	P.PendingPath = Path;
+	P.Group = TEXT("Music");
+	P.Volume = 1.f;
+	if (T.bHasLoop && T.LoopCount != 0)
+	{
+		P.bLoop = true;
+		P.LoopBegin = T.LoopBegin;
+		P.LoopEnd = T.LoopEnd;
+		P.LoopCount = T.LoopCount == 0xFFFFFFFFu ? 0 : int32(FMath::Min<uint32>(T.LoopCount, 1000));
+	}
+	MusicHandle = Start(MoveTemp(P));
+	NextMusicAt = 0.0;
+	if (CVarAudioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Audio: music track %s: %s"), *Track.ToString(), *Path);
+	return true;
+}
+
+void UCEAudioSubsystem::TickMusic(double Now)
+{
+	FFormKey Want = PlaceMusic;
+	uint16 Best = 0;
+	for (const FMusicState& S : MusicStack)
+	{
+		if (S.Priority >= Best) { Best = S.Priority; Want = S.Type; }
+	}
+	const TSharedPtr<const FCEGameData> D = Data();
+	if (!D) return;
+	FMusicType Type;
+	FRecordData R;
+	FString Error;
+	const bool bHasType = !Want.IsNull() && D->GetDatabase().Read(Want, R, Error) && CEData::DecodeMusicType(R, Type);
+	if (Want != CurrentMusicType)
+	{
+		if (MusicHandle) Stop(MusicHandle, bHasType && (Type.Flags & FMusicType::AbruptTransition) ? 0.2f : FMath::Max(1.f, Type.FadeSeconds));
+		MusicHandle = 0;
+		CurrentMusicType = Want;
+		MusicTrack = FFormKey();
+		MusicTrackIndex = -1;
+		NextMusicAt = Now + (bHasType ? FMath::Min(2.0, double(Type.FadeSeconds)) : 0.0);
+		if (CVarAudioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Audio: music type %s (%d tracks)"), *Want.ToString(), bHasType ? Type.Tracks.Num() : 0);
+	}
+	if (!bHasType || Type.Tracks.IsEmpty()) return;
+	if (MusicHandle && Playing.Contains(MusicHandle)) return;
+	MusicHandle = 0;
+	if (NextMusicAt <= 0.0)
+	{
+		// A track just ended: a short breath before the next.
+		NextMusicAt = Now + 1.0;
+		if (Type.Flags & FMusicType::PlaysOneSelection && MusicTrackIndex >= 0) NextMusicAt = Now + 1e9;
+		return;
+	}
+	if (Now < NextMusicAt) return;
+	if (Type.Flags & (FMusicType::CycleTracks | FMusicType::MaintainTrackOrder)) MusicTrackIndex = (MusicTrackIndex + 1) % Type.Tracks.Num();
+	else MusicTrackIndex = FMath::RandRange(0, Type.Tracks.Num() - 1);
+	if (!StartMusicTrack(Type.Tracks[MusicTrackIndex], Type.FadeSeconds)) NextMusicAt = Now + 5.0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+
+void UCEAudioSubsystem::Tick(float DeltaTime)
+{
+	const double Now = FPlatformTime::Seconds();
+	TArray<int32> Done;
+	for (TPair<int32, FPlaying>& Pair : Playing)
+	{
+		FPlaying& P = Pair.Value;
+		if (!P.PendingPath.IsEmpty())
+		{
+			if (P.bAttached && !P.AttachTo.IsValid()) { Done.Add(Pair.Key); continue; }
+			const FString Key = !P.b2D ? P.PendingPath + TEXT("|mono") : P.PendingPath;
+			if (const FCacheEntry* E = Cache.Find(Key); E && E->bFailed) { Done.Add(Pair.Key); continue; }
+			if (TSharedPtr<const FCEPcm> Pcm = GetPcm(P.PendingPath, !P.b2D))
+			{
+				// Too late for a short one-shot? (decoded long after it was asked for)
+				if (!P.bLoop && P.Group != TEXT("Music") && P.Group != TEXT("Voice") && Now - P.StartedAt > 0.75) { Done.Add(Pair.Key); continue; }
+				if (!Launch(P, Pcm.ToSharedRef())) Done.Add(Pair.Key);
+			}
+			continue;
+		}
+		UAudioComponent* C = P.Component.Get();
+		const UCEPcmWave* W = P.Wave.Get();
+		if (!C || !W || W->IsFinished() || (!C->IsPlaying() && Now - P.StartedAt > 0.5))
+		{
+			if (C) C->Stop();
+			Done.Add(Pair.Key);
+			continue;
+		}
+		if (P.FadeOutUntil > 0.0)
+		{
+			if (Now >= P.FadeOutUntil) { C->Stop(); Done.Add(Pair.Key); continue; }
+			ApplyVolume(P);
+		}
+	}
+	for (const int32 H : Done) Playing.Remove(H);
+	TickMusic(Now);
+
+	// Keep the decoded cache within budget (dropping what's least recently used and not playing).
+	const int64 Budget = int64(CVarAudioCacheMB.GetValueOnGameThread() * 1024 * 1024);
+	if (CacheBytes > Budget)
+	{
+		TArray<TPair<double, FString>> Order;
+		for (const TPair<FString, FCacheEntry>& E : Cache)
+		{
+			if (E.Value.Pcm.IsValid() && E.Value.Pcm.IsUnique()) Order.Emplace(E.Value.LastUsed, E.Key);
+		}
+		Order.Sort([](const TPair<double, FString>& A, const TPair<double, FString>& B) { return A.Key < B.Key; });
+		for (const TPair<double, FString>& O : Order)
+		{
+			if (CacheBytes <= Budget * 3 / 4) break;
+			CacheBytes -= Cache[O.Value].Pcm->Samples.Num() * 2;
+			Cache.Remove(O.Value);
+		}
+	}
+}
+
+FString UCEAudioSubsystem::Describe() const
+{
+	int32 Loaded = 0, Pending = 0;
+	for (const TPair<FString, FCacheEntry>& E : Cache) (E.Value.Pcm ? Loaded : Pending) += 1;
+	return FString::Printf(TEXT("%d playing, %d files decoded (%.1f MB), %d decoding; music: %s; ambience %s"), Playing.Num(), Loaded,
+		CacheBytes / 1048576.0, Pending, *DescribeMusic(), *AmbienceDescriptor.ToString());
+}
+
+void UCEAudioSubsystem::Deinitialize()
+{
+	for (TPair<int32, FPlaying>& P : Playing)
+	{
+		if (UAudioComponent* C = P.Value.Component.Get()) C->Stop();
+	}
+	Playing.Reset();
+	for (TPair<FString, FCacheEntry>& E : Cache)
+	{
+		if (E.Value.Task.IsValid()) E.Value.Task.Wait();
+	}
+	Cache.Reset();
+	Super::Deinitialize();
+}

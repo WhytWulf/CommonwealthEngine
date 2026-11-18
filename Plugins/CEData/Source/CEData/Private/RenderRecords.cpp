@@ -139,6 +139,8 @@ bool CEData::DecodeCell(const FRecordData& R, FCellInfo& Out)
 	}
 	Out.LightingTemplate = R.GetFormKey(MakeTag("LTMP"));
 	Out.ImageSpace = R.GetFormKey(MakeTag("XCIM"));
+	Out.MusicType = R.GetFormKey(MakeTag("XCMO"));
+	Out.AcousticSpace = R.GetFormKey(MakeTag("XCAS"));
 	if (!Out.bInterior && (Flags & 0x2))
 	{
 		Out.bHasWater = true;
@@ -471,10 +473,34 @@ bool CEData::DecodeBaseObject(const FRecordData& R, FBaseObject& Out)
 	if (R.Type == MakeTag("ACTI"))
 	{
 		Out.WaterType = R.GetFormKey(MakeTag("WNAM"));
+		Out.ActivateSound = R.GetFormKey(MakeTag("VNAM"));
+	}
+	if (R.Type == MakeTag("ACTI") || R.Type == MakeTag("MSTT") || R.Type == MakeTag("TACT"))
+	{
+		Out.LoopingSound = R.GetFormKey(MakeTag("SNAM"));
 	}
 	if (R.Type == MakeTag("DOOR"))
 	{
 		R.Read(MakeTag("FNAM"), 0, Out.DoorFlags);
+		Out.OpenSound = R.GetFormKey(MakeTag("SNAM"));
+		Out.CloseSound = R.GetFormKey(MakeTag("ANAM"));
+		Out.LoopingSound = R.GetFormKey(MakeTag("BNAM"));
+	}
+	if (R.Type == MakeTag("CONT"))
+	{
+		Out.OpenSound = R.GetFormKey(MakeTag("SNAM"));
+		Out.CloseSound = R.GetFormKey(MakeTag("QNAM"));
+	}
+	if (R.Type == MakeTag("SOUN"))
+	{
+		Out.LoopingSound = R.GetFormKey(MakeTag("SDSC"));
+		const TConstArrayView<uint8> Repeat = R.Get(MakeTag("REPT"));
+		if (Repeat.Num() >= 8)
+		{
+			Out.bSoundRepeats = true;
+			FMemory::Memcpy(&Out.SoundRepeatMin, Repeat.GetData(), 4);
+			FMemory::Memcpy(&Out.SoundRepeatMax, Repeat.GetData() + 4, 4);
+		}
 	}
 	if (R.Type == MakeTag("BNDS"))
 	{
@@ -660,6 +686,8 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 				Door.TeleportPlacement = Ref.TeleportPlacement;
 				Door.bAutomatic = (Dormant->DoorFlags & 0x02) != 0;
 				Door.bStartsDisabled = true;
+				Door.OpenSound = Dormant->OpenSound;
+				Door.CloseSound = Dormant->CloseSound;
 			}
 			else if (Dormant && IsMarker(*Dormant) && Ref.PrimitiveType != 0)
 			{
@@ -695,6 +723,19 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			Door.TeleportDoor = Ref.TeleportDoor;
 			Door.TeleportPlacement = Ref.TeleportPlacement;
 			Door.bAutomatic = (Base->DoorFlags & 0x02) != 0;
+			Door.OpenSound = Base->OpenSound;
+			Door.CloseSound = Base->CloseSound;
+		}
+		if (!Base->LoopingSound.IsNull() && Base->Type != MakeTag("DOOR"))
+		{
+			FCellRenderList::FSound& Sound = Out.Sounds.AddDefaulted_GetRef();
+			Sound.Reference = Ref.Form;
+			Sound.Descriptor = Base->LoopingSound;
+			Sound.Placement = Ref.Placement;
+			Sound.bRepeats = Base->bSoundRepeats;
+			Sound.RepeatMin = Base->SoundRepeatMin;
+			Sound.RepeatMax = Base->SoundRepeatMax;
+			if (Base->Type == MakeTag("SOUN")) continue;
 		}
 		if (Base->bIsSpline)
 		{

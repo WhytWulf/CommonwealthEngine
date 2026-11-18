@@ -7,6 +7,11 @@ public class CEWorld : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "CEData", "CEScript" });
-		PrivateDependencyModuleNames.AddRange(new string[] { "RenderCore", "RHI", "MeshDescription", "StaticMeshDescription", "ProceduralMeshComponent", "Niagara" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "RenderCore", "RHI", "MeshDescription", "StaticMeshDescription", "ProceduralMeshComponent", "Niagara", "AudioMixer", "AudioExtensions" });
+		if (Target.Platform == UnrealTargetPlatform.Win64)
+		{
+			// The operating system's WMA decoder (Media Foundation) for the game's xWMA sound and music.
+			PublicSystemLibraries.AddRange(new string[] { "mfplat.lib", "mfuuid.lib", "wmcodecdspuuid.lib", "ole32.lib" });
+		}
 	}
 }

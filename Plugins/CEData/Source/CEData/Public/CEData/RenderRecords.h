@@ -111,6 +111,10 @@ struct CEDATA_API FCellInfo
 	float WaterHeight = 0.f;
 	/** XCWT; null: the worldspace's water. */
 	FFormKey WaterType;
+	/** XCMO: the music type played here (null: none / the worldspace's). */
+	FFormKey MusicType;
+	/** XCAS: the acoustic space (its looping ambience). */
+	FFormKey AcousticSpace;
 };
 
 /** A water type (WATR) as far as drawing its surface needs. */
@@ -237,6 +241,16 @@ struct CEDATA_API FBaseObject
 	FSplineType Spline;
 	/** Activators that are water (ponds, rivers, puddles): ACTI WNAM, the water type (WATR) their surface uses. */
 	FFormKey WaterType;
+	/** Sounds (SNDR): looping (ACTI/MSTT/TACT SNAM, a sound marker's SDSC, a door's BNAM), activation (ACTI VNAM),
+	 *  a door's or container's open and close. */
+	FFormKey LoopingSound;
+	FFormKey ActivateSound;
+	FFormKey OpenSound;
+	FFormKey CloseSound;
+	/** Sound markers (SOUN) with REPT: play every Min-Max seconds instead of once. */
+	bool bSoundRepeats = false;
+	float SoundRepeatMin = 0.f;
+	float SoundRepeatMax = 0.f;
 };
 
 namespace CEData
@@ -375,8 +389,22 @@ struct CEDATA_API FCellRenderList
 		bool bAutomatic = false;
 		/** Disabled when the cell loads (a script may enable it): kept for its travel, not drawn. */
 		bool bStartsDisabled = false;
+		FFormKey OpenSound;
+		FFormKey CloseSound;
 	};
 	TArray<FDoor> Doors;
+
+	/** Placed sound: sound markers (SOUN) and things that hum (activators, movable statics with a looping sound). */
+	struct FSound
+	{
+		FFormKey Reference;
+		FFormKey Descriptor;
+		FPlacement Placement;
+		bool bRepeats = false;
+		float RepeatMin = 0.f;
+		float RepeatMax = 0.f;
+	};
+	TArray<FSound> Sounds;
 
 	/** Bendable splines (power lines, wires, ropes): drawn as sagging tubes between their two ends. */
 	struct FSpline

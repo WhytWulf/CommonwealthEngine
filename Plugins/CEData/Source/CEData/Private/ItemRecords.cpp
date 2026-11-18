@@ -78,6 +78,8 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 	Out.EditorId = R.GetString(MakeTag("EDID"));
 	Out.Model = ItemModelPath(R, MakeTag("MODL"));
 	Out.EquipType = R.GetFormKey(MakeTag("ETYP"));
+	Out.PickUpSound = R.GetFormKey(MakeTag("YNAM"));
+	Out.PutDownSound = R.GetFormKey(MakeTag("ZNAM"));
 	ReadItemForms(R, MakeTag("KWDA"), Out.Keywords);
 	const bool bNonPlayableFlag = (R.Flags & 0x4) != 0;
 	if (R.Type == MakeTag("WEAP"))
@@ -99,6 +101,13 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 		if (R.Read(D, 63, Value)) Out.Value = int32(Value);
 		uint16 Damage = 0;
 		if (R.Read(D, 67, Damage)) Out.Damage = Damage;
+		// After the damage: sound level (4 bytes), then the sounds.
+		Out.AttackSound = R.GetFormKey(D, 73);
+		Out.Attack2DSound = R.GetFormKey(D, 77);
+		Out.AttackLoopSound = R.GetFormKey(D, 81);
+		Out.AttackFailSound = R.GetFormKey(D, 85);
+		Out.EquipSound = R.GetFormKey(D, 93);
+		Out.UnequipSound = R.GetFormKey(D, 97);
 		if (Out.WeaponFlags & 0x100000) Out.bNonPlayable = true;
 		ItemDefaultMods(R, Out.DefaultMods);
 	}
@@ -170,6 +179,18 @@ bool CEData::DecodeObjectMod(const FRecordData& R, FObjectModInfo& Out)
 	for (uint32 i = 0; i < Includes && At + 7 <= B.Num(); ++i, At += 7)
 	{
 		if (const uint32 Id = U32(At)) Out.Includes.Add({ R.ResolveFormId(Id), B[At + 5] != 0 });
+	}
+	// Then the properties, 24 bytes each: value type, function, property id, two values, step.
+	const uint32 NumProperties = U32(4);
+	for (uint32 i = 0; i < NumProperties && At + 24 <= B.Num(); ++i, At += 24)
+	{
+		FObjectModInfo::FProperty& P = Out.Properties.AddDefaulted_GetRef();
+		P.ValueType = B[At];
+		P.Function = B[At + 4];
+		P.Property = uint16(B[At + 8] | B[At + 9] << 8);
+		P.Value1 = U32(At + 12);
+		P.Value2 = U32(At + 16);
+		if ((P.ValueType == 4 || P.ValueType == 6) && P.Value1) P.Form = R.ResolveFormId(P.Value1);
 	}
 	return true;
 }

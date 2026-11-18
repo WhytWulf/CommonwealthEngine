@@ -170,6 +170,15 @@ public:
 	TFunction<bool(const FFormKey& Reference, const FString& Event)> PlayGraphEvent;
 	/** Text the player should see (Debug.Notification, Message.Show, objectives); set by the game module. */
 	TFunction<void(const FString& Text)> ShowNotification;
+	/** Sound.Play: a descriptor (SNDR) at a reference (null: not placed), heard by everyone; an instance id (0: nothing
+	 *  plays). OnDone, if given, when it has finished (PlayAndWait). */
+	TFunction<int32(const FFormKey& Descriptor, const FFormKey& Source, TFunction<void()> OnDone)> PlaySound;
+	TFunction<void(int32 Instance)> StopSound;
+	TFunction<void(int32 Instance, float Volume)> SetSoundVolume;
+	/** MusicType.Add / Remove: a quest's music over the place's. */
+	TFunction<void(const FFormKey& MusicType, bool bAdd)> ChangeMusic;
+	/** Where a reference is (game units): a character's live position, else its placement. */
+	bool FindReference(const FFormKey& Reference, FPlacement& Out) const { return LocateReference(Reference, Out); }
 	/**
 	 * A message box (Message.Show on a MESG flagged as one): shown to a player, who picks a button; OnChosen gets its
 	 * index (the script waits for it). False if it can't be shown (the message then goes to the HUD and 0 is chosen).
@@ -306,6 +315,8 @@ private:
 	void RegisterFormNatives();
 	/** Combat: StartCombat, IsInCombat, hit events (CECombatNatives.cpp). */
 	void RegisterCombatNatives();
+	/** Sound, SoundCategory, MusicType. */
+	void RegisterSoundNatives();
 	/** Quests, aliases, scenes (CEQuestNatives.cpp). */
 	void RegisterQuestNatives();
 	/** References and actors: values, keywords, inventory, factions, placement (CEReferenceNatives.cpp). */

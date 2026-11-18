@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEFrontEnd.h"
+#include "CEWorld/CEAudio.h"
+#include "Engine/Engine.h"
 #include "Widgets/SWindow.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Scalability.h"
@@ -43,6 +45,22 @@ namespace
 		return SNew(STextBlock).Text(FText::FromString(Text)).Font(Font(Size)).ColorAndOpacity(Color);
 	}
 
+	/** An interface sound (a SNDR editor ID: UIMenuOK...), not placed. */
+	void PlayUISound(const TCHAR* EditorId)
+	{
+		if (!GEngine) return;
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+		{
+			UWorld* World = Context.World();
+			if (!World || (Context.WorldType != EWorldType::Game && Context.WorldType != EWorldType::PIE)) continue;
+			if (UCEAudioSubsystem* Audio = World->GetSubsystem<UCEAudioSubsystem>())
+			{
+				Audio->PlayEditorId(EditorId);
+				return;
+			}
+		}
+	}
+
 	/** A menu button: text, what it does, and (optionally) when it can be used and why not. */
 	TSharedRef<SWidget> MenuButton(const FString& Text, TFunction<void()> OnClick, TFunction<bool()> Enabled = nullptr, const FString& Why = FString())
 	{
@@ -53,7 +71,8 @@ namespace
 				.ContentPadding(FMargin(16.f, 8.f))
 				.IsEnabled_Lambda([Enabled] { return !Enabled || Enabled(); })
 				.ToolTipText(FText::FromString(Why))
-				.OnClicked_Lambda([OnClick] { if (OnClick) OnClick(); return FReply::Handled(); })
+				.OnHovered_Lambda([] { PlayUISound(TEXT("UIMenuFocus")); })
+				.OnClicked_Lambda([OnClick] { PlayUISound(TEXT("UIMenuOK")); if (OnClick) OnClick(); return FReply::Handled(); })
 				[
 					SNew(STextBlock).Text(FText::FromString(Text)).Font(Font(18))
 				]
@@ -64,7 +83,7 @@ namespace
 	{
 		return SNew(SButton)
 			.ContentPadding(FMargin(8.f, 2.f))
-			.OnClicked_Lambda([OnClick] { OnClick(); return FReply::Handled(); })
+			.OnClicked_Lambda([OnClick] { PlayUISound(TEXT("UIMenuPrevNext")); OnClick(); return FReply::Handled(); })
 			[
 				SNew(STextBlock).Text(FText::FromString(Text)).Font(Font(12))
 			];
@@ -182,6 +201,23 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 		Owner->ServerMenuClosed(Menu);
 	}
 	if (Was == EScreen::Terminal && NewScreen != EScreen::Terminal) TerminalPages.Reset();
+	// The Pip-Boy coming up and going down (and its hum while it's up); the pause menu's chime.
+	if (Was != NewScreen)
+	{
+		UCEAudioSubsystem* Audio = Owner->GetWorld() ? Owner->GetWorld()->GetSubsystem<UCEAudioSubsystem>() : nullptr;
+		if (Audio && NewScreen == EScreen::PipBoy)
+		{
+			Audio->PlayEditorId(TEXT("UIPipBoyAccessUp"));
+			PipHum = Audio->PlayEditorId(TEXT("UIPipBoyHumLP"));
+		}
+		else if (Audio && Was == EScreen::PipBoy)
+		{
+			Audio->PlayEditorId(TEXT("UIPipBoyAccessDown"));
+			if (PipHum) Audio->Stop(PipHum, 0.3f);
+			PipHum = 0;
+		}
+		if (Audio && NewScreen == EScreen::Pause) Audio->PlayEditorId(TEXT("UIMenuPauseEnter"));
+	}
 	if (NewScreen == EScreen::None || !View)
 	{
 		Screen = EScreen::None;
@@ -204,7 +240,7 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	Viewport = View;
 	View->AddViewportWidgetContent(Widget.ToSharedRef(), 20);
 	SetInputForMenu(true);
-	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings") };
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load") };
 	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), Names[uint8(NewScreen)]);
 }
 
@@ -1032,6 +1068,15 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 	Row(ChoiceRow(TEXT("Volume"), [] { return 11; }, [&Settings] { return FMath::RoundToInt(Settings.MasterVolume * 10.f); },
 		[](int32 i) { return FString::Printf(TEXT("%d%%"), i * 10); },
 		[&Settings, Who](int32 i) { Settings.MasterVolume = i / 10.f; Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); }, Width, false));
+	auto VolumeRow = [&](const TCHAR* Name, float FCESettings::* Field)
+	{
+		Row(ChoiceRow(Name, [] { return 11; }, [&Settings, Field] { return FMath::RoundToInt(Settings.*Field * 10.f); },
+			[](int32 i) { return FString::Printf(TEXT("%d%%"), i * 10); },
+			[&Settings, Who, Field](int32 i) { Settings.*Field = i / 10.f; Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); }, Width, false));
+	};
+	VolumeRow(TEXT("Music"), &FCESettings::MusicVolume);
+	VolumeRow(TEXT("Voices"), &FCESettings::VoiceVolume);
+	VolumeRow(TEXT("Effects"), &FCESettings::EffectsVolume);
 
 	return Panel(TEXT("SETTINGS"), Body, [this] { Back(); });
 }

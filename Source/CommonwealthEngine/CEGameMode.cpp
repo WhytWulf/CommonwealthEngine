@@ -186,6 +186,34 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			Body->SetAppearance(Appearance);
 			return true;
 		};
+		TWeakObjectPtr<ACEGameMode> WeakMode(this);
+		Scripts->PlaySound = [WeakMode, Find](const FFormKey& Descriptor, const FFormKey& Source, TFunction<void()> OnDone) -> int32
+		{
+			ACEGameMode* Mode = WeakMode.Get();
+			ACEGameState* State = Mode ? Mode->GetGameState<ACEGameState>() : nullptr;
+			UCEScriptSubsystem* S = Mode ? Mode->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+			if (!State) return 0;
+			if (ACECharacter* Body = Source.IsNull() ? nullptr : Find(Source)) return State->PlaySoundForAll(Descriptor, nullptr, Body, MoveTemp(OnDone));
+			FPlacement At;
+			if (S && !Source.IsNull() && S->FindReference(Source, At))
+			{
+				const FVector Where = CEWorld::ToUnrealPosition(At.Position);
+				return State->PlaySoundForAll(Descriptor, &Where, nullptr, MoveTemp(OnDone));
+			}
+			return State->PlaySoundForAll(Descriptor, nullptr, nullptr, MoveTemp(OnDone));
+		};
+		Scripts->StopSound = [WeakMode](int32 Instance)
+		{
+			if (ACEGameState* State = WeakMode.IsValid() ? WeakMode->GetGameState<ACEGameState>() : nullptr) State->StopSoundForAll(Instance, 0.1f);
+		};
+		Scripts->SetSoundVolume = [WeakMode](int32 Instance, float Volume)
+		{
+			if (ACEGameState* State = WeakMode.IsValid() ? WeakMode->GetGameState<ACEGameState>() : nullptr) State->SetSoundVolumeForAll(Instance, Volume);
+		};
+		Scripts->ChangeMusic = [WeakMode](const FFormKey& Music, bool bAdd)
+		{
+			if (ACEGameState* State = WeakMode.IsValid() ? WeakMode->GetGameState<ACEGameState>() : nullptr) State->ChangeMusicForAll(Music, bAdd);
+		};
 		Scripts->LocateCharacter = [Find](const FFormKey& Reference, FPlacement& Out)
 		{
 			ACECharacter* Body = Find(Reference);
@@ -706,6 +734,19 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
 		{
 			Scripts->OnActivated(Result.Reference, UCEScriptSubsystem::PlayerReference());
+			// An activator's own sound (ACTI VNAM: switches, buttons, levers), where it stands.
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+			FRecordData RefRecord, BaseRecord;
+			FPlacedReference Ref;
+			FPlacement At;
+			if (Data && Data->GetDatabase().Read(Result.Reference, RefRecord, Error) && CEData::DecodeReference(RefRecord, Ref)
+				&& Data->GetDatabase().Read(Ref.Base, BaseRecord, Error) && BaseRecord.Type == CEData::MakeTag("ACTI") && Scripts->FindReference(Result.Reference, At))
+			{
+				const FFormKey Sound = BaseRecord.GetFormKey(CEData::MakeTag("VNAM"));
+				const FVector Where = CEWorld::ToUnrealPosition(At.Position);
+				if (ACEGameState* State = GetGameState<ACEGameState>(); State && !Sound.IsNull()) State->PlaySoundForAll(Sound, &Where, nullptr);
+			}
 		}
 	}
 	if (!Result.PickupBase.IsNull())
@@ -714,6 +755,7 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		if (ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr)
 		{
 			User->AddItem(Result.PickupBase, Result.PickupCount);
+			User->PlayItemSound(Result.PickupBase, true);
 			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->SetEnabled(Result.Reference, false);
 			FString Error;
 			const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEExteriorActor.h"
+#include "CEWorld/CEAudio.h"
 #include "CEWorld/CEWildfire.h"
 #include "TextureResource.h"
 #include "StaticMeshResources.h"
@@ -216,6 +217,13 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 		FLinearColor(LodMaskOrigin, LodMaskOrigin, LodMaskSize, float(FFormDatabase::CellSize * CEWorld::UnitsToCm)));
 	Record.Read(CEData::MakeTag("DNAM"), 4, DefaultWaterHeight);
 	DefaultWaterType = Record.GetFormKey(CEData::MakeTag("NAM2"));
+	// ZNAM: the worldspace's music.
+	WorldMusic = Record.GetFormKey(CEData::MakeTag("ZNAM"));
+	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this))
+	{
+		Audio->SetPlaceMusic(WorldMusic);
+		Audio->SetAmbience(FFormKey());
+	}
 	// CNAM: the climate (sun times, weathers).
 	{
 		FRecordData ClimateRecord;
@@ -458,6 +466,7 @@ void ACEExteriorActor::UpdateCells(const FIntPoint& Center, int32 MaxStarts)
 
 void ACEExteriorActor::Tick(float DeltaSeconds)
 {
+	TickWeatherSounds();
 	Super::Tick(DeltaSeconds);
 	if (WorldForm.IsNull())
 	{
@@ -512,6 +521,11 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 
 void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
 {
+	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this))
+	{
+		for (const int32 H : WeatherSoundHandles) Audio->Stop(H, 1.f);
+	}
+	WeatherSoundHandles.Reset();
 	SetWind(FVector2D(1, 0), 0.f, FVector::ZeroVector); // still air indoors
 	SurfaceWet = SurfaceSnow = 0.f;
 	if (UMaterialParameterCollectionInstance* Instance = WeatherCollection ? GetWorld()->GetParameterCollectionInstance(WeatherCollection) : nullptr)
@@ -1024,6 +1038,42 @@ FFormKey ACEExteriorActor::FindWeather(const FString& Name)
 		}
 	}
 	return FFormKey();
+}
+
+void ACEExteriorActor::TickWeatherSounds()
+{
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	if (!Audio) return;
+	const double Now = FPlatformTime::Seconds();
+	if (SkyWeather != SoundWeather)
+	{
+		for (const int32 H : WeatherSoundHandles) Audio->Stop(H, 4.f);
+		WeatherSoundHandles.Reset();
+		ThunderSound = FFormKey();
+		SoundWeather = SkyWeather;
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+		const FWeather* W = GetWeather(SkyWeather);
+		for (int32 i = 0; Data && W && i < W->Sounds.Num(); ++i)
+		{
+			// A sound marker (SOUN) stands for its descriptor.
+			FFormKey Sound = W->Sounds[i].Sound;
+			FRecordData R;
+			if (Data->GetDatabase().Read(Sound, R, Error) && R.Type == CEData::MakeTag("SOUN")) Sound = R.GetFormKey(CEData::MakeTag("SDSC"));
+			if (W->Sounds[i].Type == 3)
+			{
+				ThunderSound = Sound;
+				NextThunderAt = Now + FMath::FRandRange(8.f, 25.f);
+				continue;
+			}
+			if (const int32 H = Audio->Play2D(Sound)) WeatherSoundHandles.Add(H);
+		}
+	}
+	if (!ThunderSound.IsNull() && Now >= NextThunderAt && SkyBlend > 0.5f)
+	{
+		Audio->Play2D(ThunderSound, FMath::FRandRange(0.5f, 1.f));
+		NextThunderAt = Now + FMath::FRandRange(12.f, 40.f);
+	}
 }
 
 void ACEExteriorActor::SetSky(float Hour, const FFormKey& Weather, const FFormKey& Previous, float Blend)

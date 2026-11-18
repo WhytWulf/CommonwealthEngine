@@ -145,6 +145,27 @@ public:
 	/** Debug: logs a record's fields ("Plugin.esm:hex" or "TYPE:EditorId", e.g. NPC_:LvlRadroach), each as hex. */
 	UFUNCTION(Exec)
 	void dumprecord(const FString& Form);
+	/** Debug: lists data files (archives + loose) under a prefix with a suffix: counts by extension, then the first Max paths. */
+	/** Debug: plays a sound: a SNDR editor ID or form ("Plugin.esm:hex"), or a data path (sound/... or music/...); "at" = 3D in front of you. */
+	UFUNCTION(Exec)
+	void playsound(const FString& What, const FString& Where = TEXT(""));
+	/** Debug: music: "status", "stop", or a MUSC editor ID / form to push. */
+	UFUNCTION(Exec)
+	void music(const FString& What = TEXT("status"));
+	/** Debug: what the sound system has loaded and playing. */
+	UFUNCTION(Exec)
+	void audio(const FString& Record = TEXT(""));
+	/** Debug: decodes a data file (spaces as '+') now and logs its length, peak, RMS and a pitch estimate from zero crossings. */
+	UFUNCTION(Exec)
+	void audiocheck(const FString& Path);
+	/** Debug: logs forms of a record type whose editor ID contains Part ("findforms SNDR UIPip"). */
+	/** Debug: a weapon's default mods and the properties they set. */
+	UFUNCTION(Exec)
+	void weaponmods(const FString& Weapon);
+	UFUNCTION(Exec)
+	void findforms(const FString& Type, const FString& Part, int32 Max = 200);
+	UFUNCTION(Exec)
+	void vfsfind(const FString& Prefix, const FString& Suffix = TEXT(""), int32 Max = 40);
 	/** Sets a mod's setting as the mod settings menu would (control by id, property or text). */
 	UFUNCTION(Exec)
 	void mcmset(const FString& ModName, const FString& Control, const FString& Value);

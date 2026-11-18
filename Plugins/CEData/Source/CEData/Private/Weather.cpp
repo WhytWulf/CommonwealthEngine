@@ -214,6 +214,16 @@ bool CEData::DecodeWeather(const FRecordData& R, FWeather& Out)
 		return false;
 	}
 	Out.EditorId = R.GetString(MakeTag("EDID"));
+	for (int32 i = 0, n = R.Count(MakeTag("SNAM")); i < n; ++i)
+	{
+		const TConstArrayView<uint8> S = R.Get(MakeTag("SNAM"), i);
+		if (S.Num() < 8) continue;
+		uint32 Id = 0, Type = 0;
+		FMemory::Memcpy(&Id, S.GetData(), 4);
+		FMemory::Memcpy(&Type, S.GetData() + 4, 4);
+		const FFormKey Sound = R.ResolveFormId(Id);
+		if (!Sound.IsNull()) Out.Sounds.Add({ Sound, Type });
+	}
 
 	// NAM0: each colour component for each time of day (RGBA bytes).
 	const TConstArrayView<uint8> Colors = R.Get(MakeTag("NAM0"));
