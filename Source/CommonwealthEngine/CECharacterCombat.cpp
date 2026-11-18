@@ -638,8 +638,8 @@ bool ACECharacter::StartRagdoll()
 	if (!Cache || !Body->GetSkeletalMeshAsset() || MeshSkeleton.IsEmpty() || !CVarRagdolls.GetValueOnGameThread()) return false;
 	UPhysicsAsset* Ragdoll = Cache->GetRagdoll(MeshSkeleton, *Body->GetSkeletalMeshAsset());
 	if (!Ragdoll) return false;
-	// Its own capsule (a corpse's, kept for looking at and activating) isn't in the bodies' way.
-	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
+	// The bodies are the corpse now: its capsule stays where it stood, so it stops blocking or being seen (looks hit the bodies).
+	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Body->SetCollisionProfileName(TEXT("Ragdoll"));
 	Body->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 	Body->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
@@ -679,7 +679,7 @@ void ACECharacter::StopRagdoll()
 	Body->SetPhysicsAsset(nullptr, true);
 	Body->bPauseAnims = false;
 	Body->SetRelativeTransform(MeshStanding);
-	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Block);
+	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 }
 
 FTransform ACECharacter::DeathFallTransform() const

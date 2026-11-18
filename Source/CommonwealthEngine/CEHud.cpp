@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEHud.h"
+#include "EngineUtils.h"
 
 #include "CECharacter.h"
 #include "CEInterface.h"
@@ -173,6 +174,16 @@ void FCEHud::UpdateCrosshair(bool bActivate)
 	if (FSwfNode* Ticks = Find(TEXT("CenterGroup_mc.HUDCrosshair_mc.CrosshairBase_mc.CrosshairTicks_mc"))) Ticks->SetVisible(false);
 }
 
+/** Someone (not the viewer) is in this placed furniture. */
+static bool IsFurnitureTaken(const ACEPlayerController* PC, const FFormKey& Reference)
+{
+	for (TActorIterator<ACECharacter> It(PC->GetWorld()); It; ++It)
+	{
+		if (*It != PC->GetPawn() && It->GetFurnitureInUse() == Reference) return true;
+	}
+	return false;
+}
+
 bool FCEHud::UpdateRollover()
 {
 	FSwfNode* Widget = Find(TEXT("CenterGroup_mc.RolloverWidget_mc"));
@@ -191,7 +202,8 @@ bool FCEHud::UpdateRollover()
 		UCEWorldSubsystem* World = PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
 		FString Error;
 		const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
-		if (const ACECharacter* Who = Cast<ACECharacter>(Hit.GetActor()); Who && Who->IsNpc() && Data)
+		// The dead aren't talked to (searching them isn't in yet).
+		if (const ACECharacter* Who = Cast<ACECharacter>(Hit.GetActor()); Who && Who->IsNpc() && Data && !Who->IsDead())
 		{
 			Name = Data->GetDisplayName(Who->GetActorBase());
 			Verb = TEXT("Talk");
@@ -207,7 +219,7 @@ bool FCEHud::UpdateRollover()
 				using CEData::MakeTag;
 				if (Type == MakeTag("DOOR")) Verb = TEXT("Open");
 				else if (Type == MakeTag("CONT")) Verb = Library->Translate(TEXT("$Search"));
-				else if (Type == MakeTag("FURN")) Verb = Library->Translate(TEXT("$Sit"));
+				else if (Type == MakeTag("FURN") && !IsFurnitureTaken(PC, Reference)) Verb = Library->Translate(TEXT("$Sit"));
 				else if (Type == MakeTag("ACTI") || Type == MakeTag("TERM")) Verb = Library->Translate(TEXT("$Activate"));
 				else if (Type == MakeTag("WEAP") || Type == MakeTag("ARMO") || Type == MakeTag("ALCH") || Type == MakeTag("AMMO") || Type == MakeTag("MISC")
 					|| Type == MakeTag("BOOK") || Type == MakeTag("NOTE") || Type == MakeTag("KEYM")) Verb = TEXT("Take");

@@ -187,6 +187,10 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			PendingTravel = FPendingTravel{ TeleportDoor, Arrival };
 			GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->SetBusy(TEXT("Travelling"));
 		};
+		Scripts->PlayEffectShader = [Find](const FFormKey& Reference, const FFormKey& Shader, float Seconds)
+		{
+			if (ACECharacter* Body = Find(Reference)) Body->PlayEffectShader(Shader, Seconds);
+		};
 		Scripts->PlayCharacterIdle = [Find, WeakWorld](const FFormKey& Reference, const FFormKey& Idle)
 		{
 			ACECharacter* Body = Find(Reference);
@@ -974,7 +978,17 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 	}
 	if (!Result.FurnitureBase.IsNull())
 	{
-		if (ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr) User->UseFurniture(Result.FurnitureBase, Result.FurnitureTransform, Result.Reference);
+		ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr;
+		const ACECharacter* Taken = nullptr;
+		for (TActorIterator<ACECharacter> It(GetWorld()); It && !Result.Reference.IsNull() && !Taken; ++It)
+		{
+			if (*It != User && It->GetFurnitureReference() == Result.Reference) Taken = *It;
+		}
+		if (Taken)
+		{
+			UE_LOG(LogCommonwealth, Log, TEXT("Activate: %s is in use by %s"), *Result.Reference.ToString(), *Taken->GetScriptReference().ToString());
+		}
+		else if (User) User->UseFurniture(Result.FurnitureBase, Result.FurnitureTransform, Result.Reference);
 	}
 	if (!Result.Toggled.IsNull())
 	{
@@ -1364,6 +1378,11 @@ void ACEGameMode::TickActors()
 			UE_LOG(LogCommonwealth, Log, TEXT("Actor %s starts dead (%d saved ragdoll entries)"), *Actor.Reference.ToString(), Actor.RagdollPose.Num());
 		}
 		PlacedCharacters.Add(Actor.Reference, Character);
+		// Effect shaders scripts started on it before it was here (OnLoad can run first).
+		if (const UCEScriptSubsystem* ShaderScripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+		{
+			for (const TPair<FFormKey, float>& Shader : ShaderScripts->GetEffectShaders(Actor.Reference)) Character->PlayEffectShader(Shader.Key, Shader.Value);
+		}
 		// A loaded save: where it was, what it carried, how hurt.
 		FCESavedCharacter Saved;
 		if (LoadedNpcs.RemoveAndCopyValue(Actor.Reference, Saved)) Character->RestoreFrom(Saved);

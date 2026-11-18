@@ -36,6 +36,18 @@ public:
 	virtual float ImmersionDepth() const override { return WaterImmersion; }
 };
 
+/** An effect shader playing on a character (EffectShader.Play). */
+USTRUCT()
+struct FCEPlayingShader
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	FCEFormRef Shader;
+	/** Server world time it ends (< 0: until stopped); only the server reads it. */
+	UPROPERTY()
+	float EndTime = -1.f;
+};
+
 UCLASS()
 class COMMONWEALTHENGINE_API ACECharacter : public ACharacter
 {
@@ -106,6 +118,8 @@ public:
 	void LeaveFurniture();
 	/** The placed furniture in use, until its exit is done (null if none, or used by base only). Server. */
 	const FFormKey& GetFurnitureReference() const { return FurnitureReference; }
+	/** The placed furniture in use, as every machine knows it (null when none or not a placed one). */
+	FFormKey GetFurnitureInUse() const { return FurnitureInUse.ToKey(); }
 	/**
 	 * Server: an event for this character's behaviour graph from a script (PlayAnimation on the actor, or on the
 	 * furniture it uses). Played on every machine, after a furniture use that's just begun has set its graph up.
@@ -186,7 +200,27 @@ public:
 	/** Teleports so the eyes are at Eyes. */
 	void PlaceEyesAt(const FVector& Eyes);
 
+	/**
+	 * Effect shaders (CECharacterEffects.cpp): server, an EFSH starts (Seconds < 0: until stopped) or stops (Seconds == 0).
+	 * Every machine draws the latest one as a membrane over the body's meshes.
+	 */
+	void PlayEffectShader(const FFormKey& Shader, float Seconds);
+
 private:
+	UPROPERTY(ReplicatedUsing = OnRep_PlayingShaders)
+	TArray<FCEPlayingShader> PlayingShaders;
+	UFUNCTION()
+	void OnRep_PlayingShaders() { ShowEffectShader(); }
+	/** Every machine: the membrane for the latest playing shader (none: taken off), on every mesh of the body. */
+	void ShowEffectShader();
+	/** Fades the membrane by the shader's envelopes; the server ends timed shaders. */
+	void TickEffectShader();
+	FFormKey ShaderShown;
+	double ShaderStarted = 0.0;
+	TSharedPtr<struct FEffectShader> ShaderData;
+	UPROPERTY(Transient)
+	TObjectPtr<class UMaterialInstanceDynamic> ShaderOverlay;
+
 	UPROPERTY(ReplicatedUsing = OnRep_NoClip)
 	bool bNoClip = false;
 
@@ -364,6 +398,8 @@ private:
 	FTransform FurnitureMarker;
 	UPROPERTY(ReplicatedUsing = OnRep_Furniture)
 	uint8 FurnitureSerial = 0;
+	UPROPERTY(Replicated)
+	FCEFormRef FurnitureInUse;
 	UFUNCTION()
 	void OnRep_Furniture() { bFurnitureDirty = true; }
 	bool bFurnitureDirty = false;

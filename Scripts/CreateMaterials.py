@@ -918,6 +918,83 @@ def make_sun_water():
     save(m)
 
 
+
+# An effect shader's membrane (EFSH), drawn as an overlay over a reference's own meshes. Fill (texture) scrolls by
+# UVAnim.xy and repeats UVAnim.zw times; FillColor.a / EdgeColor.a are the current alphas (the C++ runs the fade
+# envelopes); MembraneFlags: x = edge falloff power, y = edge inverse, z = palette colour, w = palette alpha. With a
+# palette, the fill's grey picks the row and the fill alpha the column (as the effect materials read gradients).
+MEMBRANE = """
+float ndv = saturate(abs(dot(normalize(N), normalize(V))));
+float e = Flags.y > 0.5 ? ndv : 1.0 - ndv;
+e = pow(max(e, 1e-4), max(Flags.x, 0.01));
+float3 fillC = Flags.z > 0.5 ? Pal.rgb : Tex.rgb * Fill.rgb;
+float fillA = Fill.a * (Flags.w > 0.5 ? Pal.a : Tex.a);
+float edgeA = Edge.a * e;
+return float4(fillC * fillA + Edge.rgb * edgeA, saturate(max(fillA, edgeA)));
+"""
+
+
+def make_membrane(name, additive):
+    m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_ADDITIVE if additive else unreal.BlendMode.BLEND_TRANSLUCENT)
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property('used_with_skeletal_mesh', True)
+    m.set_editor_property('used_with_static_lighting', False)
+    anim = expr(m, unreal.MaterialExpressionVectorParameter, -1300, 0, parameter_name='UVAnim',
+                default_value=unreal.LinearColor(0, 0, 1, 1))
+    uv = custom(m, -1000, 0, 'return UV * Anim.zw + Time * Anim.xy;', ['UV', 'Anim', 'Time'],
+                output=unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+    link(expr(m, unreal.MaterialExpressionTextureCoordinate, -1300, -150), '', uv, 'UV')
+    link(anim, '', uv, 'Anim')
+    link(expr(m, unreal.MaterialExpressionTime, -1300, 150), '', uv, 'Time')
+    tex = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -700, -300, parameter_name='Fill',
+               texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+    link(uv, '', tex, 'UVs')
+    fill = expr(m, unreal.MaterialExpressionVectorParameter, -700, 0, parameter_name='FillColor',
+                default_value=unreal.LinearColor(1, 1, 1, 0))
+    edge = expr(m, unreal.MaterialExpressionVectorParameter, -700, 150, parameter_name='EdgeColor',
+                default_value=unreal.LinearColor(1, 1, 1, 0))
+    flags = expr(m, unreal.MaterialExpressionVectorParameter, -700, 300, parameter_name='MembraneFlags',
+                 default_value=unreal.LinearColor(1, 0, 0, 0))
+    red = expr(m, unreal.MaterialExpressionComponentMask, -450, -200, r=True, g=False, b=False, a=False)
+    link(tex, 'RGB', red, '')
+    pal_uv = expr(m, unreal.MaterialExpressionAppendVector, -300, -100)
+    link(fill, 'A', pal_uv, 'A')
+    link(red, '', pal_uv, 'B')
+    pal = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -150, -100, parameter_name='Palette',
+               texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR,
+               sampler_source=unreal.SamplerSourceMode.SSM_CLAMP_WORLD_GROUP_SETTINGS)
+    link(pal_uv, '', pal, 'UVs')
+    def rgba(src, x, y):
+        out = expr(m, unreal.MaterialExpressionAppendVector, x, y)
+        link(src, 'RGB', out, 'A')
+        link(src, 'A', out, 'B')
+        return out
+    node = custom(m, 200, 0, MEMBRANE, ['Tex', 'Pal', 'Fill', 'Edge', 'Flags', 'N', 'V'],
+                  output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    link(rgba(tex, -300, -350), '', node, 'Tex')
+    link(rgba(pal, 50, -100), '', node, 'Pal')
+    link(rgba(fill, -450, 0), '', node, 'Fill')
+    link(rgba(edge, -450, 150), '', node, 'Edge')
+    link(rgba(flags, -450, 300), '', node, 'Flags')
+    link(expr(m, unreal.MaterialExpressionVertexNormalWS, -150, 300), '', node, 'N')
+    link(expr(m, unreal.MaterialExpressionCameraVectorWS, -150, 400), '', node, 'V')
+    bright = expr(m, unreal.MaterialExpressionScalarParameter, 200, 250, parameter_name='Brightness', default_value=1.0)
+    color = expr(m, unreal.MaterialExpressionMultiply, 450, 0)
+    link(node, '', color, 'A')
+    link(bright, '', color, 'B')
+    rgb = expr(m, unreal.MaterialExpressionComponentMask, 600, 0, r=True, g=True, b=True, a=False)
+    link(color, '', rgb, '')
+    MEL.connect_material_property(rgb, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    if not additive:
+        alpha = expr(m, unreal.MaterialExpressionComponentMask, 600, 150, r=False, g=False, b=False, a=True)
+        link(node, '', alpha, '')
+        MEL.connect_material_property(alpha, '', unreal.MaterialProperty.MP_OPACITY)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 B = unreal.BlendMode
 LANDSCAPE_LAYERS = 7
 # Layers are weighted by their opacity and the base fills what's left; normalised where layers add up past 1.
@@ -1392,34 +1469,44 @@ def make_particle(name, additive):
 WIND_MPC = wind_collection()
 WEATHER_MPC = weather_collection()
 SKY_DEPTH = sky_depth_target()
-make('M_CE_Opaque', B.BLEND_OPAQUE, False)
-make('M_CE_OpaqueWind', B.BLEND_OPAQUE, False, wind=True)
-make('M_CE_OpaqueTwoSidedWind', B.BLEND_OPAQUE, True, wind=True)
-make('M_CE_MaskedWind', B.BLEND_MASKED, False, wind=True)
-make('M_CE_MaskedTwoSidedWind', B.BLEND_MASKED, True, wind=True)
-make('M_CE_OpaqueTwoSided', B.BLEND_OPAQUE, True)
-make('M_CE_Masked', B.BLEND_MASKED, False)
-make('M_CE_MaskedTwoSided', B.BLEND_MASKED, True)
-make('M_CE_Translucent', B.BLEND_TRANSLUCENT, False)
-make('M_CE_LodOpaque', B.BLEND_OPAQUE, False, lod=True)
-make('M_CE_LodMasked', B.BLEND_MASKED, False, lod=True)
-make('M_CE_LodMaskedTwoSided', B.BLEND_MASKED, True, lod=True)
-make_effect('M_CE_Effect', False, False)
-make_effect('M_CE_EffectTwoSided', False, True)
-make_effect('M_CE_EffectAdditive', True, False)
-make_effect('M_CE_EffectAdditiveTwoSided', True, True)
-make_refraction('M_CE_Refraction', False)
-make_refraction('M_CE_RefractionTwoSided', True)
-make_fog()
-make_underwater()
-make_sun_water()
-make_landscape()
-make_water()
-make_water('M_CE_LodWater', lod=True)
-make_sky()
-make_precip()
-make_tint_layer()
-make_overlay()
-make_particle('M_CE_Fire', True)
-make_particle('M_CE_Smoke', False)
+import os
+ONLY = [n for n in os.environ.get('CE_MATERIALS', '').split(',') if n]
+CALLS = [
+    "make('M_CE_Opaque', B.BLEND_OPAQUE, False)",
+    "make('M_CE_OpaqueWind', B.BLEND_OPAQUE, False, wind=True)",
+    "make('M_CE_OpaqueTwoSidedWind', B.BLEND_OPAQUE, True, wind=True)",
+    "make('M_CE_MaskedWind', B.BLEND_MASKED, False, wind=True)",
+    "make('M_CE_MaskedTwoSidedWind', B.BLEND_MASKED, True, wind=True)",
+    "make('M_CE_OpaqueTwoSided', B.BLEND_OPAQUE, True)",
+    "make('M_CE_Masked', B.BLEND_MASKED, False)",
+    "make('M_CE_MaskedTwoSided', B.BLEND_MASKED, True)",
+    "make('M_CE_Translucent', B.BLEND_TRANSLUCENT, False)",
+    "make('M_CE_LodOpaque', B.BLEND_OPAQUE, False, lod=True)",
+    "make('M_CE_LodMasked', B.BLEND_MASKED, False, lod=True)",
+    "make('M_CE_LodMaskedTwoSided', B.BLEND_MASKED, True, lod=True)",
+    "make_effect('M_CE_Effect', False, False)",
+    "make_effect('M_CE_EffectTwoSided', False, True)",
+    "make_effect('M_CE_EffectAdditive', True, False)",
+    "make_effect('M_CE_EffectAdditiveTwoSided', True, True)",
+    "make_refraction('M_CE_Refraction', False)",
+    "make_refraction('M_CE_RefractionTwoSided', True)",
+    'make_fog()',
+    'make_underwater()',
+    'make_sun_water()',
+    'make_landscape()',
+    'make_water()',
+    "make_water('M_CE_LodWater', lod=True)",
+    'make_sky()',
+    'make_precip()',
+    'make_tint_layer()',
+    'make_overlay()',
+    "make_particle('M_CE_Fire', True)",
+    "make_particle('M_CE_Smoke', False)",
+    "make_membrane('M_CE_Membrane', True)",
+    "make_membrane('M_CE_MembraneTranslucent', False)",
+]
+for call in CALLS:
+    # The asset name, or the maker for those named inside it.
+    if not ONLY or any(n in call for n in ONLY):
+        eval(call)
 unreal.log('CreateMaterials: done')

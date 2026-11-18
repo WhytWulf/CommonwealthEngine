@@ -237,6 +237,10 @@ public:
 	TFunction<void(const struct FCEInputDisabled& Disabled)> SetInputDisabled;
 	/** Set by the game module: the camera to first (true) or third person (Game.ForceFirstPerson / ForceThirdPerson). */
 	TFunction<void(bool bFirstPerson)> ForceFirstPerson;
+	/** Set by the game module: an effect shader starts on a reference (Seconds < 0: until stopped) or stops (Seconds == 0). */
+	TFunction<void(const FFormKey& Reference, const FFormKey& Shader, float Seconds)> PlayEffectShader;
+	/** The effect shaders playing on a reference (EffectShader.Play), with the seconds left (< 0: until stopped). */
+	TArray<TPair<FFormKey, float>> GetEffectShaders(const FFormKey& Reference) const;
 	/** Set by the game module: a character plays an idle (Actor.PlayIdle); false if it can't. */
 	TFunction<bool(const FFormKey& Actor, const FFormKey& Idle)> PlayCharacterIdle;
 	/** Quest started / objective shown / completed / failed; set by the game module (falls back to ShowNotification). */
@@ -388,6 +392,8 @@ private:
 	TMap<FFormKey, TArray<TPair<FFormKey, uint32>>> QuestScenes;
 	/** Sound, SoundCategory, MusicType. */
 	void RegisterSoundNatives();
+	/** Reference -> shader -> world time it ends (< 0: until stopped). */
+	TMap<FFormKey, TMap<FFormKey, double>> EffectShaders;
 	/** Quests, aliases, scenes (CEQuestNatives.cpp). */
 	void RegisterQuestNatives();
 	/** References and actors: values, keywords, inventory, factions, placement (CEReferenceNatives.cpp). */

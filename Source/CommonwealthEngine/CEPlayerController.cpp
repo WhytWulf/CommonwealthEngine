@@ -1978,7 +1978,7 @@ void ACEPlayerController::dumprecord(const FString& Form)
 	{
 		const int32 Index = Seen.FindOrAdd(F.Tag)++;
 		FString Hex;
-		for (int32 i = 0; i < FMath::Min(F.Size, 96); ++i) Hex += FString::Printf(TEXT("%02X%s"), Record.Data[F.Offset + i], (i % 4 == 3) ? TEXT(" ") : TEXT(""));
+		for (int32 i = 0; i < FMath::Min(F.Size, 512); ++i) Hex += FString::Printf(TEXT("%02X%s"), Record.Data[F.Offset + i], (i % 4 == 3) ? TEXT(" ") : TEXT(""));
 		FString Extra;
 		if (F.Size == 4) Extra = TEXT(" form ") + Record.GetFormKey(F.Tag, 0).ToString();
 		if (F.Size > 1 && Record.Data[F.Offset + F.Size - 1] == 0 && FChar::IsPrint(TCHAR(Record.Data[F.Offset]))) Extra += TEXT(" \"") + FString(UTF8_TO_TCHAR(reinterpret_cast<const ANSICHAR*>(Record.Data.GetData() + F.Offset))) + TEXT("\"");

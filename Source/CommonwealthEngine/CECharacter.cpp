@@ -153,6 +153,8 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, ActorReference);
 	DOREPLIFETIME(ACECharacter, FurnitureMarker);
 	DOREPLIFETIME(ACECharacter, FurnitureSerial);
+	DOREPLIFETIME(ACECharacter, FurnitureInUse);
+	DOREPLIFETIME(ACECharacter, PlayingShaders);
 	DOREPLIFETIME_CONDITION(ACECharacter, Inventory, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, EquippedWeapon);
 	DOREPLIFETIME(ACECharacter, bWeaponDrawn);
@@ -188,6 +190,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 	PushBodies(DeltaSeconds);
 	UpdateBody();
 	UpdateWeapon();
+	if (PlayingShaders.Num() || ShaderOverlay) TickEffectShader();
 	if (Controller && IsLocallyControlled() && FurnitureState != EFurnitureState::None)
 	{
 		// Sitting or lying, the head turns so far and no further (the view would end up inside the body).
@@ -461,6 +464,7 @@ void ACECharacter::UpdateBody()
 	{
 		bBodyDirty = false;
 		BuildBody();
+		if (ShaderOverlay) ShowEffectShader();
 		// Died (or placed dead) before it had a body, or a corpse rebuilt: the ragdoll takes over (where the old one lay)
 		// once the new body has been posed and placed (a couple of frames).
 		if (bDead && !bRagdoll) RagdollStartFrames = 2;
@@ -844,6 +848,7 @@ void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Referenc
 {
 	if (!HasAuthority() || IsUsingFurniture() || bNoClip) return;
 	FurnitureReference = InFurnitureReference;
+	FurnitureInUse = FCEFormRef(InFurnitureReference);
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
@@ -1110,6 +1115,7 @@ void ACECharacter::EndFurniture()
 {
 	FurnitureState = EFurnitureState::None;
 	FurnitureReference = FFormKey();
+	if (HasAuthority()) FurnitureInUse = FCEFormRef();
 	FurnitureKeywords.Reset();
 	bFurnitureAnchored = false;
 	if (Behavior)

@@ -171,6 +171,25 @@ void UCEScriptSubsystem::RegisterPlayerNatives()
 	// The chargen skeleton (the race menu's sliders) and face archetypes (expression sets): not modelled.
 	V.RegisterNative(Actor, TEXT("SetHasCharGenSkeleton"), [](FNativeCall&) {});
 	V.RegisterNative(Actor, TEXT("ChangeAnimFaceArchetype"), [](FNativeCall&) {});
+	// Effect shaders (membranes over a reference: the cryo residents' frost): Play(akObject, afTime = -1) / Stop(akObject).
+	const FName Shader(TEXT("EffectShader"));
+	V.RegisterNative(Shader, TEXT("Play"), [this](FNativeCall& C)
+	{
+		const FFormKey Reference = ArgForm(C, 0), Effect = FormOf(C.Self);
+		if (Reference.IsNull() || Effect.IsNull()) return;
+		const float Seconds = C.Args.Num() >= 2 ? C.Args[1].AsFloat() : -1.f;
+		const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+		EffectShaders.FindOrAdd(Reference).Add(Effect, Seconds > 0.f ? Now + Seconds : -1.0);
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: effect shader %s on %s for %s"), *Effect.ToString(), *Reference.ToString(),
+			Seconds > 0.f ? *FString::Printf(TEXT("%.1f s"), Seconds) : TEXT("good"));
+		if (PlayEffectShader) PlayEffectShader(Reference, Effect, Seconds > 0.f ? Seconds : -1.f);
+	});
+	V.RegisterNative(Shader, TEXT("Stop"), [this](FNativeCall& C)
+	{
+		const FFormKey Reference = ArgForm(C, 0), Effect = FormOf(C.Self);
+		if (TMap<FFormKey, double>* On = EffectShaders.Find(Reference)) On->Remove(Effect);
+		if (PlayEffectShader && !Reference.IsNull()) PlayEffectShader(Reference, Effect, 0.f);
+	});
 	// Image space modifiers (blinding light, blur): not drawn yet; known so scripts using them run on.
 	const FName Ism(TEXT("ImageSpaceModifier"));
 	for (const TCHAR* Name : { TEXT("Apply"), TEXT("ApplyCrossFade"), TEXT("PopTo"), TEXT("Remove") })
@@ -189,6 +208,21 @@ void UCEScriptSubsystem::UpdateInputLayers()
 	InputDisabled = Now;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: player controls disabled: 0x%x (%d layers)"), Now.Flags, InputLayers.Num());
 	if (SetInputDisabled) SetInputDisabled(Now);
+}
+
+TArray<TPair<FFormKey, float>> UCEScriptSubsystem::GetEffectShaders(const FFormKey& Reference) const
+{
+	TArray<TPair<FFormKey, float>> Out;
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if (const TMap<FFormKey, double>* On = EffectShaders.Find(Reference))
+	{
+		for (const TPair<FFormKey, double>& S : *On)
+		{
+			if (S.Value < 0.0) Out.Emplace(S.Key, -1.f);
+			else if (S.Value > Now) Out.Emplace(S.Key, float(S.Value - Now));
+		}
+	}
+	return Out;
 }
 
 void UCEScriptSubsystem::NotifyFurniture(const FFormKey& Actor, const FFormKey& Furniture, bool bSat)
