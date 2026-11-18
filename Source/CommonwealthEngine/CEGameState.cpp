@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameState.h"
+#include "CEPlayerController.h"
 #include "CEWorld/CEAudio.h"
 
 #include "CommonwealthEngine.h"
@@ -156,6 +157,30 @@ void ACEGameState::MulticastSound_Implementation(FCENetForm Descriptor, FVector 
 	const int32 Handle = Attach ? Audio->Play(Descriptor.ToFormKey(), Attach->GetComponentLocation(), Attach)
 		: bPlaced ? Audio->Play(Descriptor.ToFormKey(), Location) : Audio->Play2D(Descriptor.ToFormKey());
 	if (Handle) LocalSounds.Add(Instance, Handle);
+}
+
+void ACEGameState::SpeakForAll(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, const FVector* Location)
+{
+	if (HasAuthority()) MulticastSpeak(VoicePath, Speaker, Subtitle, Seconds, Follow, Location ? *Location : FVector::ZeroVector, Location != nullptr);
+}
+
+void ACEGameState::MulticastSpeak_Implementation(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, FVector Location, bool bPlaced)
+{
+	USceneComponent* Attach = Follow ? Follow->GetRootComponent() : nullptr;
+	const FVector Where = Attach ? Attach->GetComponentLocation() + FVector(0, 0, 60) : Location;
+	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this); Audio && !VoicePath.IsEmpty())
+	{
+		Audio->PlayFile(VoicePath, false, (Attach || bPlaced) ? &Where : nullptr, 1.f, 150.f, 2500.f, Attach, TEXT("Voice"));
+	}
+	// The subtitle for players near enough to hear it.
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		ACEPlayerController* PC = Cast<ACEPlayerController>(It->Get());
+		if (!PC || !PC->IsLocalController()) continue;
+		const APawn* Pawn = PC->GetPawn();
+		if ((Attach || bPlaced) && Pawn && FVector::Dist(Pawn->GetActorLocation(), Where) > 2500.f) continue;
+		PC->ShowSubtitle(Speaker, Subtitle, Seconds);
+	}
 }
 
 void ACEGameState::StopSoundForAll(int32 Instance, float FadeSeconds)

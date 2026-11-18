@@ -85,6 +85,15 @@ struct FCEJournalQuest
 	TArray<FObjective> Objectives;
 };
 
+/** A line said aloud: who, the voice file (data path; empty if none), the subtitle, and how long it lasts. */
+struct FCESpokenLine
+{
+	FFormKey Speaker;
+	FString VoicePath;
+	FString Subtitle;
+	float Seconds = 0.f;
+};
+
 UCLASS()
 class CEWORLD_API UCEScriptSubsystem : public UTickableWorldSubsystem
 {
@@ -177,6 +186,23 @@ public:
 	TFunction<void(int32 Instance, float Volume)> SetSoundVolume;
 	/** MusicType.Add / Remove: a quest's music over the place's. */
 	TFunction<void(const FFormKey& MusicType, bool bAdd)> ChangeMusic;
+	/** Dialogue: a line spoken (voice and subtitle for everyone). */
+	TFunction<void(const FCESpokenLine& Line)> SpeakLine;
+	/** The player's dialogue choices (positive, negative, neutral, question; empty = not offered); OnChosen with the
+	 *  index picked. False if it can't be shown (the first is taken). */
+	TFunction<bool(const TArray<FString>& Prompts, TFunction<void(int32 Choice)> OnChosen)> ShowDialogueChoices;
+	/** A scene's packages for an actor while its action runs (empty: back to its own). */
+	TFunction<void(const FFormKey& Actor, const TArray<FFormKey>& Packages)> SetScenePackages;
+
+	/** What a quest alias holds now (null if empty). */
+	FFormKey GetAliasReference(const FFormKey& Quest, int32 Alias) const;
+	/** Scenes (CESceneRunner.cpp). */
+	/** Starts a scene: it begins once its actors are here (bForce: now, whoever's missing). */
+	bool StartScene(const FFormKey& Scene, int32 Phase = 0, bool bForce = false);
+	void StopScene(const FFormKey& Scene);
+	FString DescribeScenes() const;
+	/** A reference says a topic's first response that holds; OnDone once it has been said. */
+	void SayTopic(const FFormKey& Speaker, const FFormKey& Topic, const FFormKey& Quest, bool bSilent, TFunction<void()> OnDone);
 	/** Where a reference is (game units): a character's live position, else its placement. */
 	bool FindReference(const FFormKey& Reference, FPlacement& Out) const { return LocateReference(Reference, Out); }
 	/**
@@ -315,6 +341,30 @@ private:
 	void RegisterFormNatives();
 	/** Combat: StartCombat, IsInCombat, hit events (CECombatNatives.cpp). */
 	void RegisterCombatNatives();
+	void RegisterSceneNatives();
+	void TickScenes();
+	FFormKey SceneActor(const struct FCESceneRun& Run, int32 Alias) const;
+	void EndScene(const TSharedPtr<struct FCESceneRun>& Run);
+	bool IsSceneActionComplete(const FFormKey& Scene, int32 ActionIndex) const;
+	void RunSceneFragment(struct FCESceneRun& Run, int32 Which);
+	void RunPhaseFragment(struct FCESceneRun& Run, int32 Phase, int32 Which);
+	void EnterPhase(const TSharedPtr<struct FCESceneRun>& Run, int32 Phase);
+	void StartAction(const TSharedPtr<struct FCESceneRun>& Run, int32 Index);
+	FFormKey PickInfo(const FFormKey& Topic, const FFormKey& Speaker, const FFormKey& Quest);
+	const struct FDialogueInfo* DialogueInfo(const FFormKey& Info);
+	FString InfoText(const FFormKey& Info, const struct FRecordText& Text) const;
+	FString InfoPrompt(const FFormKey& Info);
+	FString VoiceTypeOf(const FFormKey& Speaker);
+	float VoiceSeconds(const FString& Path, const FString& Text) const;
+	void SayInfo(const FFormKey& Speaker, const FFormKey& Info, const FFormKey& Quest, bool bSilent, TFunction<void()> OnDone);
+	bool SceneActorsReady(const struct FCESceneRun& Run) const;
+	void BeginScene(const TSharedPtr<struct FCESceneRun>& Run);
+	void OnQuestStartedForScenes(const FFormKey& Quest, bool bStarted);
+	TMap<FFormKey, TSharedPtr<struct FCESceneRun>> SceneRuns;
+	TMap<FFormKey, TSharedPtr<struct FDialogueInfo>> DialogueInfos;
+	TMap<FFormKey, FName> DialogueInfoPlugins;
+	bool bQuestScenesIndexed = false;
+	TMap<FFormKey, TArray<TPair<FFormKey, uint32>>> QuestScenes;
 	/** Sound, SoundCategory, MusicType. */
 	void RegisterSoundNatives();
 	/** Quests, aliases, scenes (CEQuestNatives.cpp). */

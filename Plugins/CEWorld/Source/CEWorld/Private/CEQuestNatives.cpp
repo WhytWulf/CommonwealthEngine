@@ -93,6 +93,7 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 		VM->SendEvent(GetObject(Quest), Event, Args);
 		if (Event == TEXT("OnQuestInit") || Event == TEXT("OnQuestShutdown"))
 		{
+			OnQuestStartedForScenes(Quest, Event == TEXT("OnQuestInit"));
 			const FName AliasEvent = Event == TEXT("OnQuestInit") ? FName(TEXT("OnAliasInit")) : FName(TEXT("OnAliasShutdown"));
 			for (const TPair<TPair<FFormKey, int32>, TSharedPtr<FScriptGameObject>>& A : State->AliasObjects)
 			{
@@ -359,84 +360,7 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 		FRecordData R;
 		C.Result = ReadRecord(FormOf(C.Self), R) ? FormValue(R.GetFormKey(Tag("PNAM")), TEXT("Quest")) : SV();
 	});
-	V.RegisterNative(Scene, TEXT("IsPlaying"), [this](FNativeCall& C) { C.Result = SV::MakeBool(State->ScenesPlaying.Contains(FormOf(C.Self))); });
-	// Until dialogue plays scenes: the begin fragment and OnBegin now, then each phase's start and completion fragments
-	// spread over the scene's time (phase fragments often move their quest on, e.g. MQ102's cryo scene waking the
-	// player), then the end fragment and OnEnd.
-	auto RunFragment = [this](const FFormKey& SceneForm, const FScriptData& Scripts, const FScriptFragment& F)
-	{
-		BindForm(SceneForm);
-		const TSharedPtr<FScriptInstance> I = VM->InstanceAs(GetObject(SceneForm), FName(*(F.ScriptName.IsEmpty() ? Scripts.FragmentScript.ScriptName : F.ScriptName)));
-		if (I) VM->Call(I, FName(*F.Function));
-	};
-	auto RunSceneFragment = [this, RunFragment](const FFormKey& SceneForm, int32 Which)
-	{
-		FRecordData R;
-		FScriptData Scripts;
-		if (ReadRecord(SceneForm, R) && CEData::DecodeScripts(R, Scripts))
-		{
-			for (const FScriptFragment& F : Scripts.Fragments)
-			{
-				if (F.Stage != Which) continue; // 0 begin, 1 end
-				RunFragment(SceneForm, Scripts, F);
-				break;
-			}
-		}
-		BindForm(SceneForm);
-		VM->SendEvent(GetObject(SceneForm), Which == 0 ? FName(TEXT("OnBegin")) : FName(TEXT("OnEnd")));
-	};
-	auto RunPhase = [this, RunFragment](const FFormKey& SceneForm, int32 Phase)
-	{
-		if (!State->ScenesPlaying.Contains(SceneForm)) return; // stopped meanwhile
-		FRecordData R;
-		FScriptData Scripts;
-		if (!ReadRecord(SceneForm, R) || !CEData::DecodeScripts(R, Scripts)) return;
-		for (int32 Which : { 0, 1 }) // start, completion
-		{
-			for (const FScriptFragment& F : Scripts.PhaseFragments)
-			{
-				if (F.Index == Phase && F.Stage == Which) RunFragment(SceneForm, Scripts, F);
-			}
-		}
-	};
-	auto EndScene = [this, RunSceneFragment](const FFormKey& SceneForm)
-	{
-		if (State->ScenesPlaying.Remove(SceneForm) == 0) return;
-		RunSceneFragment(SceneForm, 1);
-	};
-	V.RegisterNative(Scene, TEXT("Start"), [this, RunSceneFragment, RunPhase, EndScene](FNativeCall& C)
-	{
-		const FFormKey Me = FormOf(C.Self);
-		if (Me.IsNull() || State->ScenesPlaying.Contains(Me)) return;
-		State->ScenesPlaying.Add(Me);
-		UE_LOG(LogCEWorld, Log, TEXT("Scripts: scene %s starts"), *Me.ToString());
-		RunSceneFragment(Me, 0);
-		int32 Phases = 0;
-		{
-			FRecordData R;
-			FScriptData Scripts;
-			if (ReadRecord(Me, R) && CEData::DecodeScripts(R, Scripts))
-			{
-				for (const FScriptFragment& F : Scripts.PhaseFragments) Phases = FMath::Max(Phases, F.Index + 1);
-			}
-		}
-		const float Seconds = FMath::Max(0.01f, CVarSceneSeconds.GetValueOnGameThread());
-		for (int32 Phase = 0; Phase < Phases; ++Phase)
-		{
-			FTimerHandle Handle;
-			GetWorld()->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [RunPhase, Me, Phase]() { RunPhase(Me, Phase); }),
-				Seconds * float(Phase + 1) / float(Phases + 1), false);
-		}
-		FTimerHandle Handle;
-		GetWorld()->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [EndScene, Me]() { EndScene(Me); }), Seconds, false);
-	});
-	V.RegisterNative(Scene, TEXT("ForceStart"), [this](FNativeCall& C)
-	{
-		VM->Call(C.Self, TEXT("Start"));
-	});
-	V.RegisterNative(Scene, TEXT("Stop"), [this, EndScene](FNativeCall& C) { EndScene(FormOf(C.Self)); });
-	V.RegisterNative(Scene, TEXT("IsActionComplete"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); }); // actions aren't played yet
-	V.RegisterNative(Scene, TEXT("Pause"), [](FNativeCall&) {});
+	// Playing scenes: CESceneRunner.cpp.
 }
 
 FFormKey UCEScriptSubsystem::FindQuest(const FString& NameOrId) const

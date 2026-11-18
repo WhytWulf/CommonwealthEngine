@@ -87,6 +87,8 @@ struct CEDATA_API FPackageInfo
 	/** Procedure tree, depth first. */
 	TArray<FPackageBranch> Tree;
 	FFormKey OnBeginIdle, OnEndIdle, OnChangeIdle;
+	/** QNAM: the quest whose aliases its locations and targets name. */
+	FFormKey OwnerQuest;
 
 	const FPackageInput* FindInput(int32 Index) const { return Inputs.FindByPredicate([Index](const FPackageInput& I) { return I.Index == Index; }); }
 	/** The input a template named so ("Location", "Allow Sitting", ...), ignoring case and spaces. */

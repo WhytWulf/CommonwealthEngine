@@ -283,6 +283,11 @@ void FCEHud::Tick(float DeltaSeconds, bool bShown)
 	const bool bVisible = bShown && CVarHud.GetValueOnGameThread() != 0 && Owner->GetPawn() != nullptr;
 	View->SetVisibility(bVisible ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
 	UpdateNotifications(DeltaSeconds, bVisible);
+	if (SubtitleUntil > 0.0 && FPlatformTime::Seconds() > SubtitleUntil)
+	{
+		SubtitleUntil = 0.0;
+		Hide(TEXT("BottomCenterGroup_mc.SubtitleText_mc"));
+	}
 	if (!bVisible) return;
 	Anchor();
 	UpdateMeters();
@@ -290,6 +295,17 @@ void FCEHud::Tick(float DeltaSeconds, bool bShown)
 	// Bearing: 0 north (the game's +Y, Unreal's -Y), 90 east.
 	UpdateCompass(FMath::UnwindDegrees(float(Owner->GetControlRotation().Yaw) + 90.f));
 	UpdateCrosshair(UpdateRollover());
+}
+
+void FCEHud::ShowSubtitle(const FString& Speaker, const FString& Text, float Seconds)
+{
+	if (!Init()) return;
+	FSwfNode* Clip = Find(TEXT("BottomCenterGroup_mc.SubtitleText_mc"));
+	if (!Clip) return;
+	if (FSwfNode* Line = Find(TEXT("BottomCenterGroup_mc.SubtitleText_mc.SubtitleText_tf"))) Line->SetText(Text);
+	if (FSwfNode* Name = Find(TEXT("BottomCenterGroup_mc.SubtitleText_mc.SpeakerName_tf"))) Name->SetText(Speaker);
+	Clip->SetVisible(!Text.IsEmpty());
+	SubtitleUntil = FPlatformTime::Seconds() + FMath::Max(1.f, Seconds);
 }
 
 void FCEHud::PushMessage(const FString& Text)

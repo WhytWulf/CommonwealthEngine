@@ -77,6 +77,12 @@ public:
 		const FFormKey* Found = InfoTopic.Find(Info);
 		return Found ? *Found : FFormKey();
 	}
+	/** A topic's (DIAL) responses (INFO), in the order the plugins list them. */
+	TConstArrayView<FFormKey> GetTopicInfos(const FFormKey& Topic) const
+	{
+		const TArray<FFormKey>* Found = TopicInfos.Find(Topic);
+		return Found ? TConstArrayView<FFormKey>(*Found) : TConstArrayView<FFormKey>();
+	}
 	/** Finds a cell by editor ID (case-insensitive). Reads cell records on first use. */
 	FFormKey FindCellByEditorId(const FString& EditorId) const;
 
@@ -124,6 +130,7 @@ private:
 	TMap<FFormKey, FFormKey> ReferenceCell;
 	TMap<FFormKey, FFormKey> NavmeshCell;
 	TMap<FFormKey, FFormKey> InfoTopic;
+	TMap<FFormKey, TArray<FFormKey>> TopicInfos;
 	TArray<FString> ScanIssues;
 	TMap<FFormKey, TArray<FFormKey>> CellReferences;
 	TMap<FFormKey, TArray<FFormKey>> CellNavmeshes;

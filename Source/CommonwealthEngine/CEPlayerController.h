@@ -55,6 +55,17 @@ public:
 	/** Server -> client: the loaded save had this player's character (no character creation). */
 	UFUNCTION(Client, Reliable)
 	void ClientLoadedCharacter();
+	/** A spoken line's subtitle on this player's HUD. */
+	void ShowSubtitle(const FString& Speaker, const FString& Text, float Seconds);
+	/** Server -> client: the player's dialogue choices (the pick goes back with ServerMessageBoxChosen). */
+	UFUNCTION(Client, Reliable)
+	void ClientDialogueChoices(int32 Id, const TArray<FString>& Prompts);
+	/** Debug: picks a dialogue choice (0 positive, 1 negative, 2 neutral, 3 question). */
+	UFUNCTION(Exec)
+	void dialoguepick(int32 Choice);
+	/** Debug: starts a scene (editor ID) / lists playing scenes. */
+	UFUNCTION(Exec)
+	void startscene(const FString& Scene, int32 Phase = 0, bool bForce = false);
 	/** Server -> client: a line in the HUD's messages. */
 	UFUNCTION(Client, Reliable)
 	void ClientNotification(const FString& Text);
@@ -159,6 +170,9 @@ public:
 	UFUNCTION(Exec)
 	void audiocheck(const FString& Path);
 	/** Debug: logs forms of a record type whose editor ID contains Part ("findforms SNDR UIPip"). */
+	/** Debug: a quest's scenes (or one scene), their phases and actions, and the first line of each topic. */
+	UFUNCTION(Exec)
+	void scenes(const FString& QuestOrScene, int32 bLines = 1);
 	/** Debug: a weapon's default mods and the properties they set. */
 	UFUNCTION(Exec)
 	void weaponmods(const FString& Weapon);
@@ -381,6 +395,7 @@ private:
 	TUniquePtr<class FCELoadingScreen> LoadingScreen;
 	TUniquePtr<class FCEFrontEnd> FrontEnd;
 	TUniquePtr<class FCEHud> Hud;
+	int32 PendingDialogue = -1;
 	FCEJournal Journal;
 	/** After New (or joining a game): open character creation once the area has loaded and the body is built. */
 	bool bCharGenWhenReady = false;

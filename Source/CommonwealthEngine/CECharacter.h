@@ -276,6 +276,12 @@ private:
 	 * the sandbox machinery carries out (where, what it may use, what to walk to). None: the default, sandbox round home.
 	 */
 	TArray<FPackageInfo> AiPackages;
+	/** How many of AiPackages (at the front) a scene gave it. */
+	int32 ScenePackageCount = 0;
+public:
+	/** A scene's packages, run before its own while the scene's action lasts (empty: its own again). */
+	void SetScenePackages(const TArray<FFormKey>& Packages);
+private:
 	bool bPackagesLoaded = false;
 	int32 ActivePackage = INDEX_NONE;
 	FCEPackageRunner PackageRunner;
@@ -298,7 +304,7 @@ private:
 	/** The current procedure is done (arrived, ...): on to the package's next. */
 	void CompleteProcedure();
 	bool ConditionsHold(TConstArrayView<FCondition> Conditions);
-	bool ResolveLocation(const FPackageLocation& Location, FVector& OutCentre, double& OutRadius) const;
+	bool ResolveLocation(const FPackageLocation& Location, FVector& OutCentre, double& OutRadius, const FFormKey& Quest = FFormKey()) const;
 	bool FindPlacedReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase = nullptr, uint32* OutType = nullptr) const;
 	FString DescribeActivity() const;
 	void TickSandbox(float DeltaSeconds);

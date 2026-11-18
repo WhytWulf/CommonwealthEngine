@@ -198,6 +198,11 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	case 77: return float(FMath::RandRange(0, 99));                                       // GetRandomPercent
 	case 136: return B(Subject == Param1);                                                // GetIsReference
 	case 203: return B(State->Destroyed.Contains(Subject));                               // GetDestroyed
+	// The player's radio: there's none to tune yet, so nobody hears a broadcast (quests that wait for the player to
+	// listen to a station don't move on by themselves).
+	case 613: return 0.f;                                                                 // IsPlayerRadioOn
+	case 614: return 0.f;                                                                 // GetPlayerRadioFrequency
+	case 811: return 0.f;                                                                 // IsPlayerListening
 	case 300:                                                                             // IsInInterior (cell DATA flag 0x1)
 	{
 		FRecordData R;

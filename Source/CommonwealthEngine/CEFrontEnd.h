@@ -24,7 +24,7 @@ namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; }
 class FCEFrontEnd
 {
 public:
-	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie };
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
 	~FCEFrontEnd();
@@ -82,12 +82,18 @@ public:
 	/** Plays one of the game's videos (Data/Video/<Name>) full screen, skippable; OnDone runs after it (or at once,
 	 *  false returned, if it can't play). */
 	bool PlayMovie(const FString& Name, TFunction<void()> OnDone);
+	/** The player's dialogue choices (positive, negative, neutral, question; empty ones not offered). */
+	void ShowDialogueChoices(int32 Id, const TArray<FString>& Prompts);
+	void ChooseDialogue(int32 Choice);
 	void SkipMovie();
 private:
 	/** A video's file on disk (loose: Bink reads it itself), or empty. */
 	FString VideoPath(const FString& Name) const;
 	void StopMenuMovie();
 	TWeakObjectPtr<class UCEMovie> FullMovie;
+	TSharedRef<SWidget> BuildDialogue();
+	int32 DialogueId = -1;
+	TArray<FString> DialoguePrompts;
 	TFunction<void()> MovieDone;
 	/** The main menu's backdrop (Data/Video/MainMenuLoop.bk2). */
 	TWeakObjectPtr<class UCEMovie> MenuMovie;

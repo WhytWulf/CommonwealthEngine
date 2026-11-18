@@ -15,6 +15,7 @@
 #include "CEData/ActorRecords.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/Packages.h"
+#include "CEWorld/CEScriptSubsystem.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
 #include "CEData/Weather.h"
@@ -88,7 +89,25 @@ bool ACECharacter::FindPlacedReference(const FFormKey& Reference, FTransform& Ou
 	return false;
 }
 
-bool ACECharacter::ResolveLocation(const FPackageLocation& L, FVector& OutCentre, double& OutRadius) const
+void ACECharacter::SetScenePackages(const TArray<FFormKey>& Packages)
+{
+	if (!bPackagesLoaded) LoadPackages();
+	AiPackages.RemoveAt(0, FMath::Min(ScenePackageCount, AiPackages.Num()));
+	ScenePackageCount = 0;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+	for (int32 i = 0; Data && i < Packages.Num(); ++i)
+	{
+		FPackageInfo P;
+		if (CEData::ResolvePackage(Data->GetDatabase(), Packages[i], P)) AiPackages.Insert(MoveTemp(P), ScenePackageCount++);
+	}
+	// Choose again now.
+	ActivePackage = -2;
+	PackageCheckAt = 0.0;
+	if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: %d scene packages"), *ActorReference.ToKey().ToString(), ScenePackageCount);
+}
+
+bool ACECharacter::ResolveLocation(const FPackageLocation& L, FVector& OutCentre, double& OutRadius, const FFormKey& Quest) const
 {
 	OutRadius = L.Radius > 0 ? L.Radius * CEWorld::UnitsToCm : DefaultRadius();
 	OutCentre = SandboxHome;
@@ -124,9 +143,29 @@ bool ACECharacter::ResolveLocation(const FPackageLocation& L, FVector& OutCentre
 		if (L.Radius <= 0) OutRadius = 5000.0;
 		return true;
 	case FPackageLocation::RefAlias:
+	{
+		// What the owning quest's alias holds: a character where it stands, else a placed reference.
+		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		const FFormKey Held = Scripts ? Scripts->GetAliasReference(Quest, int32(L.Value)) : FFormKey();
+		if (Held.IsNull()) return false;
+		for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+		{
+			if (It->GetScriptReference() == Held)
+			{
+				OutCentre = It->GetActorLocation();
+				if (L.Radius <= 0) OutRadius = 150.0;
+				return true;
+			}
+		}
+		FTransform Where;
+		if (!FindPlacedReference(Held, Where)) return false;
+		OutCentre = Where.GetLocation();
+		if (L.Radius <= 0) OutRadius = 150.0;
+		return true;
+	}
 	case FPackageLocation::LocationAlias:
 	case FPackageLocation::RefCollectionAlias:
-		return false; // quest aliases: no quest system yet
+		return false; // a location (or collection): not placed here
 	default:
 		return true; // near where it was placed (editor location, linked reference, object or keyword nearby)
 	}
@@ -155,7 +194,7 @@ void ACECharacter::TickPackages(double Now)
 				const FPackageInput* Location = P.FindInput(TEXT("Location"));
 				FVector Centre;
 				double Radius;
-				if (Location && Location->Location.Type != FPackageLocation::None && !ResolveLocation(Location->Location, Centre, Radius)) continue;
+				if (Location && Location->Location.Type != FPackageLocation::None && !ResolveLocation(Location->Location, Centre, Radius, P.OwnerQuest)) continue;
 				Chosen = i;
 			}
 		}
@@ -223,7 +262,7 @@ void ACECharacter::SetUpActivity()
 			if (!Location && In->Location.Type != FPackageLocation::None) Location = &In->Location;
 			if (!Target && In->Target.Type != FPackageTarget::None) Target = &In->Target;
 		}
-		if (Location) ResolveLocation(*Location, ActivityCentre, ActivityRadius);
+		if (Location) ResolveLocation(*Location, ActivityCentre, ActivityRadius, P.OwnerQuest);
 		auto Flag = [&](const TCHAR* Name, bool bDefault)
 		{
 			const FPackageInput* In = P.FindInput(Name);

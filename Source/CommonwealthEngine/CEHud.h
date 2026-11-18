@@ -24,6 +24,8 @@ public:
 	const TSharedPtr<CEUI::FSwfNode>& GetRoot() const { return Root; }
 	/** A line in the top-left messages (Debug.Notification, "X added"): the movie's HUDMessageItem, queued. */
 	void PushMessage(const FString& Text);
+	/** A spoken line's subtitle (and who says it), shown for Seconds. */
+	void ShowSubtitle(const FString& Speaker, const FString& Text, float Seconds);
 	/** A quest update: the quest's name with "added" / "completed" / "failed" over its objectives, as the game shows. */
 	void PushQuest(const FCEQuestNotice& Notice);
 
@@ -61,6 +63,7 @@ private:
 	FString RolloverText;
 
 	TArray<FString> PendingMessages;
+	double SubtitleUntil = 0.0;
 	TArray<FCEQuestNotice> PendingQuests;
 	TArray<CEUI::FSwfNode*> MessageItems;
 	TArray<CEUI::FSwfNode*> ObjectiveItems;

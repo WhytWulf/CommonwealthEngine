@@ -1,0 +1,674 @@
+// SPDX-License-Identifier: MIT
+// Scenes (SCEN) as the game plays them: phases in order, each running its actions (lines, timers, packages, the
+// player's dialogue choices, other scenes) until the ones ending in it are done and its completion conditions hold.
+// Lines are dialogue responses (INFO): conditions pick one, its responses are spoken (voice file + subtitle) by the
+// game module, its fragments and stages run.
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEQuests.h"
+#include "CEWorld/CEAppearance.h"
+#include "CEScriptState.h"
+#include "CEScript/ScriptVM.h"
+#include "CEData/SceneRecords.h"
+#include "CEData/SoundRecords.h"
+#include "CEData/ScriptData.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/LoadOrder.h"
+#include "CEData/RecordData.h"
+#include "CEData/ActorRecords.h"
+#include "HAL/IConsoleManager.h"
+
+using namespace CEScript;
+
+static TAutoConsoleVariable<int32> CVarSceneLog(TEXT("ce.Scripts.SceneLog"), 1, TEXT("Logs scenes' phases, actions and lines."));
+static TAutoConsoleVariable<float> CVarLineGap(TEXT("ce.Scripts.LineGap"), 0.25f, TEXT("Seconds of quiet after each spoken line."));
+
+struct FCESceneRun
+{
+	FFormKey Scene;
+	FSceneRecord Record;
+	FScriptData Scripts;
+	int32 Phase = -1;
+	struct FActionState
+	{
+		bool bStarted = false;
+		bool bDone = false;
+		double DoneAt = -1.0;
+		double NextLoopAt = -1.0;
+		bool bBusy = false;
+	};
+	TArray<FActionState> Actions;
+	/** The player's last choice (0 positive, 1 negative, 2 neutral, 3 question), for NPC response actions. */
+	int32 LastChoice = 0;
+	double PhaseStartedAt = 0.0;
+	bool bEnded = false;
+	/** Started but waiting for its actors (it begins once they're all here). */
+	bool bWaiting = true;
+	int32 StartPhase = 0;
+	double NextReadyCheck = 0.0;
+};
+
+namespace SceneRunnerDetail
+{
+	bool IsDialogueAction(FSceneRecord::EAction Type)
+	{
+		return Type == FSceneRecord::EAction::Dialogue || Type == FSceneRecord::EAction::Radio;
+	}
+}
+
+static bool SceneLog() { return CVarSceneLog.GetValueOnGameThread() != 0; }
+
+FFormKey UCEScriptSubsystem::GetAliasReference(const FFormKey& Quest, int32 Alias) const
+{
+	return State && State->Quests && !Quest.IsNull() ? State->Quests->GetAlias(Quest, Alias) : FFormKey();
+}
+
+FFormKey UCEScriptSubsystem::SceneActor(const FCESceneRun& Run, int32 Alias) const
+{
+	if (Alias == -2) return PlayerReference();
+	if (Alias < 0 || !State || !State->Quests) return FFormKey();
+	return State->Quests->GetAlias(Run.Record.Quest, Alias);
+}
+
+bool UCEScriptSubsystem::StartScene(const FFormKey& Scene, int32 Phase, bool bForce)
+{
+	if (!EnsureVM() || Scene.IsNull()) return false;
+	if (const TSharedPtr<FCESceneRun>* Running = SceneRuns.Find(Scene); Running && !(*Running)->bEnded) return false;
+	FRecordData R;
+	TSharedPtr<FCESceneRun> Run = MakeShared<FCESceneRun>();
+	Run->Scene = Scene;
+	if (!ReadRecord(Scene, R) || !CEData::DecodeScene(R, Run->Record)) return false;
+	CEData::DecodeScripts(R, Run->Scripts);
+	Run->Actions.SetNum(Run->Record.Actions.Num());
+	Run->StartPhase = FMath::Max(0, Phase);
+	SceneRuns.Add(Scene, Run);
+	State->ScenesPlaying.Add(Scene);
+	if (bForce || SceneActorsReady(*Run)) BeginScene(Run);
+	else if (SceneLog()) UE_LOG(LogCEWorld, Verbose, TEXT("Scene %s waits for its actors"), *Run->Record.EditorId);
+	return true;
+}
+
+bool UCEScriptSubsystem::SceneActorsReady(const FCESceneRun& Run) const
+{
+	// Every actor the scene needs (not optional) is in its alias and here: the player, or a character that's loaded.
+	// References that aren't actors (radios, intercoms) are taken as here.
+	for (const FSceneRecord::FActor& A : Run.Record.Actors)
+	{
+		if (A.Flags & 0x2) continue; // optional
+		const FFormKey Held = SceneActor(Run, A.Alias);
+		if (Held.IsNull()) return false;
+		if (Held == PlayerReference()) continue;
+		FPlacement At;
+		if (LocateCharacter && LocateCharacter(Held, At)) continue;
+		FRecordData R;
+		if (ReadRecord(Held, R) && R.Type == CEData::MakeTag("ACHR")) return false;
+	}
+	return true;
+}
+
+void UCEScriptSubsystem::BeginScene(const TSharedPtr<FCESceneRun>& Run)
+{
+	Run->bWaiting = false;
+	if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s starts (%d phases, %d actions)"), *Run->Record.EditorId, Run->Record.Phases.Num(), Run->Record.Actions.Num());
+	RunSceneFragment(*Run, 0);
+	// Begin fragments may stop it again.
+	if (Run->bEnded) return;
+	EnterPhase(Run, Run->StartPhase);
+}
+
+void UCEScriptSubsystem::StopScene(const FFormKey& Scene)
+{
+	const TSharedPtr<FCESceneRun> Run = SceneRuns.FindRef(Scene);
+	if (!Run || Run->bEnded) return;
+	EndScene(Run);
+}
+
+void UCEScriptSubsystem::EndScene(const TSharedPtr<FCESceneRun>& Run)
+{
+	if (Run->bEnded) return;
+	Run->bEnded = true;
+	// Packages the scene gave its actors are theirs no longer.
+	for (int32 i = 0; i < Run->Record.Actions.Num(); ++i)
+	{
+		const FSceneRecord::FAction& A = Run->Record.Actions[i];
+		if (A.Type == FSceneRecord::EAction::Package && Run->Actions[i].bStarted && SetScenePackages)
+		{
+			SetScenePackages(SceneActor(*Run, A.Alias), {});
+		}
+	}
+	SceneRuns.Remove(Run->Scene);
+	State->ScenesPlaying.Remove(Run->Scene);
+	// One that never began has nothing to end.
+	if (Run->bWaiting) return;
+	if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s ends"), *Run->Record.EditorId);
+	RunSceneFragment(*Run, 1);
+}
+
+bool UCEScriptSubsystem::IsSceneActionComplete(const FFormKey& Scene, int32 ActionIndex) const
+{
+	const TSharedPtr<FCESceneRun> Run = SceneRuns.FindRef(Scene);
+	if (!Run) return true;
+	for (int32 i = 0; i < Run->Record.Actions.Num(); ++i)
+	{
+		if (int32(Run->Record.Actions[i].Index) == ActionIndex) return Run->Actions[i].bDone;
+	}
+	return true;
+}
+
+void UCEScriptSubsystem::RunSceneFragment(FCESceneRun& Run, int32 Which)
+{
+	BindForm(Run.Scene);
+	for (const FScriptFragment& F : Run.Scripts.Fragments)
+	{
+		if (F.Stage != Which) continue; // 0 begin, 1 end
+		const TSharedPtr<FScriptInstance> I = VM->InstanceAs(GetObject(Run.Scene), FName(*(F.ScriptName.IsEmpty() ? Run.Scripts.FragmentScript.ScriptName : F.ScriptName)));
+		if (I) VM->Call(I, FName(*F.Function));
+		break;
+	}
+	VM->SendEvent(GetObject(Run.Scene), Which == 0 ? FName(TEXT("OnBegin")) : FName(TEXT("OnEnd")));
+}
+
+void UCEScriptSubsystem::RunPhaseFragment(FCESceneRun& Run, int32 Phase, int32 Which)
+{
+	BindForm(Run.Scene);
+	for (const FScriptFragment& F : Run.Scripts.PhaseFragments)
+	{
+		if (F.Index != Phase || F.Stage != Which) continue;
+		const TSharedPtr<FScriptInstance> I = VM->InstanceAs(GetObject(Run.Scene), FName(*(F.ScriptName.IsEmpty() ? Run.Scripts.FragmentScript.ScriptName : F.ScriptName)));
+		if (I) VM->Call(I, FName(*F.Function));
+	}
+	VM->SendEvent(GetObject(Run.Scene), Which == 0 ? FName(TEXT("OnPhaseBegin")) : FName(TEXT("OnPhaseEnd")), { FScriptValue::MakeInt(Phase) });
+}
+
+void UCEScriptSubsystem::EnterPhase(const TSharedPtr<FCESceneRun>& Run, int32 Phase)
+{
+	const FSceneRecord& S = Run->Record;
+	// Phases whose start conditions don't hold are passed over.
+	while (Phase < S.Phases.Num() && !ScriptConditions(S.Phases[Phase].StartConditions, PlayerReference(), S.Quest, true))
+	{
+		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s: phase %d skipped (start conditions)"), *S.EditorId, Phase);
+		++Phase;
+	}
+	if (Phase >= S.Phases.Num())
+	{
+		EndScene(Run);
+		return;
+	}
+	Run->Phase = Phase;
+	Run->PhaseStartedAt = Clock;
+	const FSceneRecord::FPhase& P = S.Phases[Phase];
+	if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s: phase %d %s"), *S.EditorId, Phase, *P.Name);
+	if (P.StageOnStart >= 0) SetQuestStage(S.Quest, P.StageOnStart);
+	RunPhaseFragment(*Run, Phase, 0);
+	if (Run->bEnded || Run->Phase != Phase) return;
+	for (int32 i = 0; i < S.Actions.Num(); ++i)
+	{
+		const FSceneRecord::FAction& A = S.Actions[i];
+		if (int32(A.StartPhase) == Phase && !(A.Flags & FSceneRecord::FAction::RunOnEndOfPhase)) StartAction(Run, i);
+		if (Run->bEnded || Run->Phase != Phase) return;
+	}
+}
+
+void UCEScriptSubsystem::StartAction(const TSharedPtr<FCESceneRun>& Run, int32 Index)
+{
+	using EAction = FSceneRecord::EAction;
+	const FSceneRecord::FAction& A = Run->Record.Actions[Index];
+	FCESceneRun::FActionState& St = Run->Actions[Index];
+	St = FCESceneRun::FActionState();
+	St.bStarted = true;
+	const FFormKey Actor = SceneActor(*Run, A.Alias);
+	const TWeakPtr<FCESceneRun> Weak = Run;
+	auto Done = [this, Weak, Index]()
+	{
+		const TSharedPtr<FCESceneRun> R = Weak.Pin();
+		if (!R || R->bEnded) return;
+		R->Actions[Index].bBusy = false;
+		R->Actions[Index].bDone = true;
+	};
+	if (SceneLog())
+	{
+		static const TCHAR* Types[] = { TEXT("dialogue"), TEXT("package"), TEXT("timer"), TEXT("player dialogue"), TEXT("start scene"), TEXT("npc response"), TEXT("radio") };
+		UE_LOG(LogCEWorld, Log, TEXT("Scene %s: action %u %s (%s)"), *Run->Record.EditorId, A.Index, uint16(A.Type) < 7 ? Types[uint16(A.Type)] : TEXT("?"),
+			Actor.IsNull() ? TEXT("no actor") : *Actor.ToString());
+	}
+	switch (A.Type)
+	{
+	case EAction::Dialogue:
+	case EAction::Radio:
+	{
+		const bool bLoop = (A.Flags & FSceneRecord::FAction::Looping) != 0;
+		if (bLoop) St.bDone = true; // looping lines don't hold the phase up
+		if (A.Topic.IsNull() || Actor.IsNull())
+		{
+			St.bDone = true;
+			break;
+		}
+		St.bBusy = true;
+		// Radio lines are for whoever has the station on: timed, not heard here.
+		SayTopic(Actor, A.Topic, Run->Record.Quest, A.Type == EAction::Radio, [this, Weak, Index, bLoop, Done]()
+		{
+			Done();
+			const TSharedPtr<FCESceneRun> R = Weak.Pin();
+			if (R && bLoop) R->Actions[Index].NextLoopAt = Clock + FMath::FRandRange(FMath::Max(0.5f, R->Record.Actions[Index].LoopMin), FMath::Max(1.f, R->Record.Actions[Index].LoopMax));
+		});
+		break;
+	}
+	case EAction::Package:
+		if (SetScenePackages && !Actor.IsNull()) SetScenePackages(Actor, A.Packages);
+		St.bDone = true;
+		break;
+	case EAction::Timer:
+		St.DoneAt = Clock + FMath::FRandRange(FMath::Min(A.TimerMin, A.TimerMax), FMath::Max(A.TimerMin, A.TimerMax));
+		break;
+	case EAction::PlayerDialogue:
+	{
+		// The player's choices: each topic's first response that holds, its prompt shown.
+		TArray<FString> Prompts;
+		TArray<FFormKey> Infos;
+		Prompts.SetNum(4);
+		Infos.SetNum(4);
+		bool bAny = false;
+		for (int32 c = 0; c < 4; ++c)
+		{
+			Infos[c] = PickInfo(A.PlayerTopics[c], PlayerReference(), Run->Record.Quest);
+			if (Infos[c].IsNull()) continue;
+			Prompts[c] = InfoPrompt(Infos[c]);
+			if (Prompts[c].IsEmpty()) Prompts[c] = TEXT("...");
+			bAny = true;
+		}
+		if (!bAny)
+		{
+			St.bDone = true;
+			break;
+		}
+		St.bBusy = true;
+		auto Chosen = [this, Weak, Index, Infos, Actor, Done](int32 Choice)
+		{
+			const TSharedPtr<FCESceneRun> R = Weak.Pin();
+			if (!R || R->bEnded) return;
+			if (!Infos.IsValidIndex(Choice) || Infos[Choice].IsNull()) Choice = Infos.IndexOfByPredicate([](const FFormKey& K) { return !K.IsNull(); });
+			R->LastChoice = Choice;
+			const FSceneRecord::FAction& Act = R->Record.Actions[Index];
+			if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s: player chose %d"), *R->Record.EditorId, Choice);
+			const FFormKey Answer = Act.NpcTopics[Choice];
+			const FFormKey Quest = R->Record.Quest;
+			SayInfo(PlayerReference(), Infos[Choice], Quest, false, [this, Answer, Actor, Quest, Done]()
+			{
+				if (Answer.IsNull() || Actor.IsNull()) Done();
+				else SayTopic(Actor, Answer, Quest, false, Done);
+			});
+		};
+		if (!ShowDialogueChoices || !ShowDialogueChoices(Prompts, Chosen)) Chosen(0);
+		break;
+	}
+	case EAction::NpcResponseDialogue:
+	{
+		const FFormKey Topic = A.PlayerTopics[FMath::Clamp(Run->LastChoice, 0, 3)];
+		if (Topic.IsNull() || Actor.IsNull())
+		{
+			St.bDone = true;
+			break;
+		}
+		St.bBusy = true;
+		SayTopic(Actor, Topic, Run->Record.Quest, false, Done);
+		break;
+	}
+	case EAction::StartScene:
+		for (const FSceneRecord::FStartScene& Other : A.StartScenes) StartScene(Other.Scene, Other.Phase);
+		St.bDone = true;
+		break;
+	default:
+		St.bDone = true;
+		break;
+	}
+}
+
+void UCEScriptSubsystem::TickScenes()
+{
+	if (SceneRuns.IsEmpty()) return;
+	TArray<TSharedPtr<FCESceneRun>> Runs;
+	SceneRuns.GenerateValueArray(Runs);
+	for (const TSharedPtr<FCESceneRun>& Run : Runs)
+	{
+		if (Run->bEnded) continue;
+		if (Run->bWaiting)
+		{
+			if (Clock < Run->NextReadyCheck) continue;
+			Run->NextReadyCheck = Clock + 1.0;
+			if (SceneActorsReady(*Run)) BeginScene(Run);
+			continue;
+		}
+		if (Run->Phase < 0) continue;
+		const FSceneRecord& S = Run->Record;
+		const int32 Phase = Run->Phase;
+		bool bComplete = true;
+		for (int32 i = 0; i < S.Actions.Num(); ++i)
+		{
+			const FSceneRecord::FAction& A = S.Actions[i];
+			FCESceneRun::FActionState& St = Run->Actions[i];
+			if (!St.bStarted) continue;
+			if (St.DoneAt >= 0.0 && Clock >= St.DoneAt && !St.bDone)
+			{
+				St.bDone = true;
+				if (A.TimerStage >= 0) SetQuestStage(S.Quest, A.TimerStage);
+			}
+			// Looping lines again while their phases last.
+			if (St.NextLoopAt >= 0.0 && Clock >= St.NextLoopAt && !St.bBusy && int32(A.EndPhase) >= Phase)
+			{
+				St.NextLoopAt = -1.0;
+				St.bBusy = true;
+				const TWeakPtr<FCESceneRun> Weak = Run;
+				const FFormKey Actor = SceneActor(*Run, A.Alias);
+				if (Actor.IsNull()) St.bBusy = false;
+				else SayTopic(Actor, A.Topic, S.Quest, A.Type == FSceneRecord::EAction::Radio, [this, Weak, i]()
+				{
+					const TSharedPtr<FCESceneRun> R = Weak.Pin();
+					if (!R || R->bEnded) return;
+					R->Actions[i].bBusy = false;
+					const FSceneRecord::FAction& Act = R->Record.Actions[i];
+					R->Actions[i].NextLoopAt = Clock + FMath::FRandRange(FMath::Max(0.5f, Act.LoopMin), FMath::Max(1.f, Act.LoopMax));
+				});
+			}
+			if (int32(A.EndPhase) == Phase && !St.bDone && !(A.Flags & FSceneRecord::FAction::IgnoreForCompletion)) bComplete = false;
+		}
+		if (!bComplete) continue;
+		const FSceneRecord::FPhase& P = S.Phases[Phase];
+		if (P.CompletionConditions.Num() && !ScriptConditions(P.CompletionConditions, PlayerReference(), S.Quest, true)) continue;
+		// The phase is done: actions that run at its end, then the actions it ends, its fragment and stage.
+		for (int32 i = 0; i < S.Actions.Num(); ++i)
+		{
+			const FSceneRecord::FAction& A = S.Actions[i];
+			if (int32(A.StartPhase) == Phase && (A.Flags & FSceneRecord::FAction::RunOnEndOfPhase)) StartAction(Run, i);
+		}
+		for (int32 i = 0; i < S.Actions.Num(); ++i)
+		{
+			const FSceneRecord::FAction& A = S.Actions[i];
+			if (int32(A.EndPhase) == Phase && A.Type == FSceneRecord::EAction::Package && SetScenePackages) SetScenePackages(SceneActor(*Run, A.Alias), {});
+			if (int32(A.EndPhase) == Phase) Run->Actions[i].NextLoopAt = -1.0;
+		}
+		RunPhaseFragment(*Run, Phase, 1);
+		if (P.StageOnCompletion >= 0) SetQuestStage(S.Quest, P.StageOnCompletion);
+		if (Run->bEnded || Run->Phase != Phase) continue;
+		EnterPhase(Run, Phase + 1);
+	}
+}
+
+FFormKey UCEScriptSubsystem::PickInfo(const FFormKey& Topic, const FFormKey& Speaker, const FFormKey& Quest)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data || Topic.IsNull()) return FFormKey();
+	TArray<FFormKey> Holding;
+	bool bRandom = false;
+	for (const FFormKey& Info : Data->GetDatabase().GetTopicInfos(Topic))
+	{
+		const FDialogueInfo* I = DialogueInfo(Info);
+		if (!I || I->Responses.IsEmpty() && I->Shared.IsNull() && I->Prompt.IsEmpty()) continue;
+		if (!ScriptConditions(I->Conditions, Speaker, Quest, true)) continue;
+		if (I->Flags & FDialogueInfo::Random)
+		{
+			bRandom = true;
+			Holding.Add(Info);
+			if (I->Flags & FDialogueInfo::RandomEnd) break;
+			continue;
+		}
+		if (bRandom) break;
+		return Info;
+	}
+	return Holding.Num() ? Holding[FMath::RandRange(0, Holding.Num() - 1)] : FFormKey();
+}
+
+const FDialogueInfo* UCEScriptSubsystem::DialogueInfo(const FFormKey& Info)
+{
+	if (const TSharedPtr<FDialogueInfo>* Found = DialogueInfos.Find(Info)) return Found->Get();
+	TSharedPtr<FDialogueInfo>& Slot = DialogueInfos.Add(Info);
+	FRecordData R;
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data || !ReadRecord(Info, R)) return nullptr;
+	const FLoadOrder::FEntry* Plugin = Data->GetLoadOrder().Find(R.Plugin);
+	Slot = MakeShared<FDialogueInfo>();
+	if (!CEData::DecodeDialogueInfo(R, Plugin && Plugin->Header.IsLocalized(), *Slot))
+	{
+		Slot.Reset();
+		return nullptr;
+	}
+	DialogueInfoPlugins.Add(Info, R.Plugin);
+	return Slot.Get();
+}
+
+FString UCEScriptSubsystem::InfoText(const FFormKey& Info, const FRecordText& Text) const
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data) return Text.Inline;
+	const FName* Plugin = DialogueInfoPlugins.Find(Info);
+	return Text.Id ? Data->GetLocalizedString(Plugin ? *Plugin : Info.Plugin, Text.Id) : Text.Inline;
+}
+
+FString UCEScriptSubsystem::InfoPrompt(const FFormKey& Info)
+{
+	const FDialogueInfo* I = DialogueInfo(Info);
+	if (!I) return FString();
+	if (!I->Prompt.IsEmpty()) return InfoText(Info, I->Prompt);
+	// No prompt: the line itself.
+	const FFormKey Source = I->Shared.IsNull() ? Info : I->Shared;
+	const FDialogueInfo* Lines = DialogueInfo(Source);
+	return Lines && Lines->Responses.Num() ? InfoText(Source, Lines->Responses[0].Text) : FString();
+}
+
+FString UCEScriptSubsystem::VoiceTypeOf(const FFormKey& Speaker)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data) return FString();
+	if (Speaker == PlayerReference())
+	{
+		FCEAppearance Look;
+		const bool bFemale = ReadAppearance && ReadAppearance(Speaker, Look) && Look.bFemale;
+		return bFemale ? TEXT("PlayerVoiceFemale01") : TEXT("PlayerVoiceMale01");
+	}
+	FFormKey Base = ActorBaseOf ? ActorBaseOf(Speaker) : FFormKey();
+	FRecordData R;
+	if (Base.IsNull() && ReadRecord(Speaker, R)) Base = R.GetFormKey(CEData::MakeTag("NAME"));
+	if (Base.IsNull()) return FString();
+	const FFormKey Npc = CEWorld::ResolveNpc(*Data, Base, FNpcInfo::UseTraits, GetTypeHash(Speaker));
+	FRecordData NpcRecord, Voice;
+	if (!ReadRecord(Npc.IsNull() ? Base : Npc, NpcRecord)) return FString();
+	FFormKey VoiceType = NpcRecord.GetFormKey(CEData::MakeTag("VTCK"));
+	// Furniture, activators and talking activators (the radio, the TV) carry theirs too.
+	if (VoiceType.IsNull()) VoiceType = NpcRecord.GetFormKey(CEData::MakeTag("VNAM"));
+	return !VoiceType.IsNull() && ReadRecord(VoiceType, Voice) ? Voice.GetString(CEData::MakeTag("EDID")) : FString();
+}
+
+float UCEScriptSubsystem::VoiceSeconds(const FString& Path, const FString& Text) const
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	TArray64<uint8> Bytes;
+	FString Error;
+	FAudioFile File;
+	if (Data && Data->GetVfs().ReadFile(Path, Bytes, Error) && CEData::ParseAudioFile(TConstArrayView64<uint8>(Bytes.GetData(), Bytes.Num()), File, Error)
+		&& File.Channels && File.SampleRate)
+	{
+		const int64 Pcm = File.ExpectedPcmBytes();
+		if (Pcm > 0) return float(double(Pcm) / (double(File.Channels) * 2.0 * File.SampleRate));
+	}
+	// No voice: long enough to read.
+	return FMath::Clamp(1.2f + Text.Len() * 0.06f, 1.5f, 12.f);
+}
+
+void UCEScriptSubsystem::SayTopic(const FFormKey& Speaker, const FFormKey& Topic, const FFormKey& Quest, bool bSilent, TFunction<void()> OnDone)
+{
+	const FFormKey Info = PickInfo(Topic, Speaker, Quest);
+	if (Info.IsNull())
+	{
+		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s has nothing to say for %s"), *Speaker.ToString(), *Topic.ToString());
+		if (OnDone) OnDone();
+		return;
+	}
+	SayInfo(Speaker, Info, Quest, bSilent, MoveTemp(OnDone));
+}
+
+void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, const FFormKey& InQuest, bool bSilent, TFunction<void()> OnDone)
+{
+	const FDialogueInfo* I = DialogueInfo(Info);
+	if (!I)
+	{
+		if (OnDone) OnDone();
+		return;
+	}
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	// The quest owning the topic (for stages), unless the caller knows it.
+	FFormKey Quest = InQuest;
+	if (Data)
+	{
+		FRecordData Topic;
+		const FFormKey TopicKey = Data->GetDatabase().GetInfoTopic(Info);
+		if (!TopicKey.IsNull() && ReadRecord(TopicKey, Topic) && !Topic.GetFormKey(CEData::MakeTag("QNAM")).IsNull()) Quest = Topic.GetFormKey(CEData::MakeTag("QNAM"));
+	}
+	// Its begin fragment (Fragment_Begin(akSpeakerRef)) and stage.
+	FRecordData R;
+	FScriptData Scripts;
+	const bool bScripts = ReadRecord(Info, R) && CEData::DecodeScripts(R, Scripts);
+	auto RunInfoFragment = [this, Info, Speaker, bScripts, Scripts](int32 Which)
+	{
+		if (!bScripts) return;
+		BindForm(Info);
+		for (const FScriptFragment& F : Scripts.Fragments)
+		{
+			if (F.Stage != Which) continue;
+			const TSharedPtr<FScriptInstance> Inst = VM->InstanceAs(GetObject(Info), FName(*(F.ScriptName.IsEmpty() ? Scripts.FragmentScript.ScriptName : F.ScriptName)));
+			if (Inst) VM->Call(Inst, FName(*F.Function), { FormValue(Speaker, TEXT("ObjectReference")) });
+		}
+	};
+	RunInfoFragment(0);
+	if (I->StageOnBegin) SetQuestStage(Quest, I->StageOnBegin);
+	// The lines: the shared response's if it uses one (its voice files are under its own id).
+	const FFormKey Source = I->Shared.IsNull() ? Info : I->Shared;
+	const FDialogueInfo* Lines = DialogueInfo(Source);
+	const FString VoiceType = VoiceTypeOf(Speaker);
+	struct FLine { FString Path; FString Text; float Seconds; };
+	TArray<FLine> Said;
+	if (Lines)
+	{
+		for (const FDialogueInfo::FResponse& Resp : Lines->Responses)
+		{
+			FLine L;
+			L.Text = InfoText(Source, Resp.Text);
+			L.Path = VoiceType.IsEmpty() ? FString() : CEData::VoiceFilePath(Source, VoiceType, Resp.Number);
+			if (!L.Path.IsEmpty() && (!Data || !Data->GetVfs().Exists(L.Path))) L.Path.Reset();
+			L.Seconds = VoiceSeconds(L.Path, L.Text);
+			Said.Add(MoveTemp(L));
+		}
+	}
+	const FDialogueInfo Copy = *I;
+	auto Finish = [this, Info, Copy, Quest, RunInfoFragment, OnDone]()
+	{
+		RunInfoFragment(1);
+		if (Copy.StageOnEnd) SetQuestStage(Quest, Copy.StageOnEnd);
+		if (!Copy.StartScene.IsNull()) StartScene(Copy.StartScene, 0);
+		if (OnDone) OnDone();
+	};
+	if (Said.IsEmpty())
+	{
+		Finish();
+		return;
+	}
+	// One line after another; the next once each has been heard.
+	TSharedRef<int32> Next = MakeShared<int32>(0);
+	TSharedRef<TFunction<void()>> SayNext = MakeShared<TFunction<void()>>();
+	TWeakPtr<TFunction<void()>> WeakSayNext = SayNext;
+	*SayNext = [this, Said, Next, Speaker, Finish, VoiceType, bSilent, WeakSayNext, Keep = TSharedPtr<TFunction<void()>>(SayNext)]() mutable
+	{
+		if (*Next >= Said.Num())
+		{
+			Finish();
+			Keep.Reset();
+			return;
+		}
+		const FLine& L = Said[(*Next)++];
+		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Line: %s (%s) \"%s\" %.1f s%s"), *Speaker.ToString(), *VoiceType, *L.Text, L.Seconds, L.Path.IsEmpty() ? TEXT(", no voice file") : TEXT(""));
+		if (SpeakLine && !bSilent)
+		{
+			FCESpokenLine Line;
+			Line.Speaker = Speaker;
+			Line.VoicePath = L.Path;
+			Line.Subtitle = L.Text;
+			Line.Seconds = L.Seconds;
+			SpeakLine(Line);
+		}
+		FTimerHandle Handle;
+		GetWorld()->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [WeakSayNext]()
+		{
+			if (const TSharedPtr<TFunction<void()>> Fn = WeakSayNext.Pin()) (*Fn)();
+		}), FMath::Max(0.1f, L.Seconds + CVarLineGap.GetValueOnGameThread()), false);
+	};
+	(*SayNext)();
+}
+
+FString UCEScriptSubsystem::DescribeScenes() const
+{
+	TArray<FString> Lines;
+	for (const TPair<FFormKey, TSharedPtr<FCESceneRun>>& Pair : SceneRuns)
+	{
+		const FCESceneRun& Run = *Pair.Value;
+		int32 Busy = 0;
+		for (const FCESceneRun::FActionState& A : Run.Actions) Busy += A.bStarted && !A.bDone;
+		Lines.Add(Run.bWaiting ? FString::Printf(TEXT("%s waiting for actors"), *Run.Record.EditorId)
+			: FString::Printf(TEXT("%s phase %d/%d, %d actions running"), *Run.Record.EditorId, Run.Phase, Run.Record.Phases.Num(), Busy));
+	}
+	return Lines.Num() ? FString::Join(Lines, TEXT("; ")) : TEXT("no scenes playing");
+}
+
+void UCEScriptSubsystem::OnQuestStartedForScenes(const FFormKey& Quest, bool bStarted)
+{
+	if (!bQuestScenesIndexed)
+	{
+		bQuestScenesIndexed = true;
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		if (Data)
+		{
+			for (const FFormKey& Scene : Data->GetDatabase().GetFormsOfType(CEData::MakeTag("SCEN")))
+			{
+				FRecordData R;
+				FSceneRecord S;
+				if (!ReadRecord(Scene, R) || !CEData::DecodeScene(R, S)) continue;
+				if (S.Flags & (FSceneRecord::BeginOnQuestStart | FSceneRecord::StopOnQuestEnd)) QuestScenes.FindOrAdd(S.Quest).Add({ Scene, S.Flags });
+			}
+		}
+	}
+	const TArray<TPair<FFormKey, uint32>>* Scenes = QuestScenes.Find(Quest);
+	if (!Scenes) return;
+	for (const TPair<FFormKey, uint32>& S : *Scenes)
+	{
+		if (bStarted && (S.Value & FSceneRecord::BeginOnQuestStart)) StartScene(S.Key, 0);
+		if (!bStarted && (S.Value & FSceneRecord::StopOnQuestEnd)) StopScene(S.Key);
+	}
+}
+
+void UCEScriptSubsystem::RegisterSceneNatives()
+{
+	FScriptVM& V = *VM;
+	using SV = FScriptValue;
+	const FName Scene(TEXT("Scene"));
+	V.RegisterNative(Scene, TEXT("Start"), [this](FNativeCall& C) { StartScene(FormOf(C.Self), 0); });
+	V.RegisterNative(Scene, TEXT("ForceStart"), [this](FNativeCall& C)
+	{
+		StopScene(FormOf(C.Self));
+		StartScene(FormOf(C.Self), 0);
+	});
+	V.RegisterNative(Scene, TEXT("Stop"), [this](FNativeCall& C) { StopScene(FormOf(C.Self)); });
+	V.RegisterNative(Scene, TEXT("IsPlaying"), [this](FNativeCall& C) { C.Result = SV::MakeBool(SceneRuns.Contains(FormOf(C.Self))); });
+	V.RegisterNative(Scene, TEXT("IsActionComplete"), [this](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(IsSceneActionComplete(FormOf(C.Self), C.Args.Num() ? C.Args[0].AsInt() : 0));
+	});
+	V.RegisterNative(Scene, TEXT("Pause"), [](FNativeCall&) {});
+	// ObjectReference.Say(Topic, Speaker = None, SpeakInPlayersHead = false, Target = None): the reference (or the
+	// speaker given) says the topic's first response that holds.
+	V.RegisterNative(TEXT("ObjectReference"), TEXT("Say"), [this](FNativeCall& C)
+	{
+		const FFormKey Topic = ArgForm(C, 0);
+		const FFormKey Other = ArgForm(C, 1);
+		SayTopic(Other.IsNull() ? FormOf(C.Self) : Other, Topic, FFormKey(), false, nullptr);
+	});
+	// Actor.SayCustom(Keyword, Speaker...): no custom topics here; Topic.Add (topics changed at run time) neither.
+	V.RegisterNative(TEXT("Topic"), TEXT("Add"), [](FNativeCall&) {});
+}

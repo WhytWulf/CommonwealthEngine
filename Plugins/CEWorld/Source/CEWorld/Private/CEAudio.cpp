@@ -277,7 +277,8 @@ int32 UCEAudioSubsystem::Play(const FFormKey& Descriptor, const FVector& Locatio
 	return Start(MoveTemp(P));
 }
 
-int32 UCEAudioSubsystem::PlayFile(const FString& Path, bool bLoop, const FVector* Location, float Volume, float FalloffStart, float FalloffEnd)
+int32 UCEAudioSubsystem::PlayFile(const FString& Path, bool bLoop, const FVector* Location, float Volume, float FalloffStart, float FalloffEnd,
+	USceneComponent* AttachTo, FName Group)
 {
 	const FString Found = FindFile(Path);
 	if (Found.IsEmpty()) return 0;
@@ -289,7 +290,10 @@ int32 UCEAudioSubsystem::PlayFile(const FString& Path, bool bLoop, const FVector
 	P.Volume = Volume;
 	P.FalloffStart = FalloffStart;
 	P.FalloffEnd = FalloffEnd > 0 ? FalloffEnd : 2000.f;
-	P.Group = TEXT("Effects");
+	P.Group = Group.IsNone() ? FName(TEXT("Effects")) : Group;
+	P.AttachTo = AttachTo;
+	P.bAttached = AttachTo != nullptr;
+	if (AttachTo) P.b2D = false;
 	return Start(MoveTemp(P));
 }
 

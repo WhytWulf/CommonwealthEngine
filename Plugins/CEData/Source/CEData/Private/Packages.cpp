@@ -67,6 +67,7 @@ bool CEData::DecodePackage(const FRecordData& R, FPackageInfo& Out)
 	Out = FPackageInfo();
 	Out.Form = R.Form;
 	Out.EditorId = R.GetString(MakeTag("EDID"));
+	Out.OwnerQuest = R.GetFormKey(MakeTag("QNAM"));
 	enum class EPart { Head, Inputs, Tree, Names, OnBegin, OnEnd, OnChange } Part = EPart::Head;
 	int32 NextUnam = 0;          // the k-th UNAM of the input values gives the k-th value's index
 	int32 PackageConditionsFrom = -1, PackageConditionsTo = -1;

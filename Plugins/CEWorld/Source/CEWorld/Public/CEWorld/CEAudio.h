@@ -61,7 +61,8 @@ public:
 	int32 Play2D(const FFormKey& Descriptor, float Volume = 1.f) { return Play(Descriptor, FVector::ZeroVector, nullptr, Volume, true); }
 	int32 Play(const FFormKey& Descriptor, const FVector& Location, USceneComponent* AttachTo, float Volume, bool bForce2D);
 	/** A file by data path ("sound/fx/..."), 2D unless a location is given. */
-	int32 PlayFile(const FString& Path, bool bLoop, const FVector* Location = nullptr, float Volume = 1.f, float FalloffStart = 0.f, float FalloffEnd = 0.f);
+	int32 PlayFile(const FString& Path, bool bLoop, const FVector* Location = nullptr, float Volume = 1.f, float FalloffStart = 0.f, float FalloffEnd = 0.f,
+		USceneComponent* AttachTo = nullptr, FName Group = NAME_None);
 	/** Plays an editor ID of a SNDR (debug and scripts' fallbacks). */
 	int32 PlayEditorId(const FString& EditorId, const FVector* Location = nullptr);
 	void Stop(int32 Handle, float FadeSeconds = 0.f);

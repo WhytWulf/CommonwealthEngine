@@ -109,6 +109,7 @@ bool UCEScriptSubsystem::EnsureVM()
 	RegisterReferenceNatives();
 	RegisterCombatNatives();
 	RegisterSoundNatives();
+	RegisterSceneNatives();
 	RegisterPlayerNatives();
 	// What the core classes declare native and nothing implements: each returns its type's default when called, which
 	// silently breaks whatever script relies on it (Quest.SetCurrentStageID once did, for every quest stage).
@@ -492,6 +493,7 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 	VM->Tick(Clock, FMath::Max(1000, CVarScriptBudget.GetValueOnGameThread()));
 	TickObjectGraphs(DeltaTime);
 	TickPlayerNatives();
+	TickScenes();
 }
 
 void UCEScriptSubsystem::RegisterGameNatives()

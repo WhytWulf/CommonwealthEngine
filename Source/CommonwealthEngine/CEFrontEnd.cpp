@@ -145,6 +145,27 @@ namespace
 namespace FrontEndMovie
 {
 	/** Full screen movie that any key (or click) skips. */
+	/** Takes the keys while it's up: Handle says whether one was used. */
+	class SKeyCatcher : public SCompoundWidget
+	{
+	public:
+		SLATE_BEGIN_ARGS(SKeyCatcher) {}
+			SLATE_DEFAULT_SLOT(FArguments, Content)
+		SLATE_END_ARGS()
+		void Construct(const FArguments& Args, TFunction<bool(const FKey&)> InHandle)
+		{
+			Handle = MoveTemp(InHandle);
+			ChildSlot[Args._Content.Widget];
+		}
+		virtual bool SupportsKeyboardFocus() const override { return true; }
+		virtual FReply OnKeyDown(const FGeometry&, const FKeyEvent& Event) override
+		{
+			return Handle && Handle(Event.GetKey()) ? FReply::Handled() : FReply::Unhandled();
+		}
+	private:
+		TFunction<bool(const FKey&)> Handle;
+	};
+
 	class SMovieSkip : public SCompoundWidget
 	{
 	public:
@@ -239,6 +260,70 @@ void FCEFrontEnd::StopMenuMovie()
 	if (UCEMovie* Playing = MenuMovie.Get()) Playing->Stop();
 	MenuMovie.Reset();
 	bMenuMovieTried = false;
+}
+
+void FCEFrontEnd::ShowDialogueChoices(int32 Id, const TArray<FString>& Prompts)
+{
+	DialogueId = Id;
+	DialoguePrompts = Prompts;
+	DialoguePrompts.SetNum(4);
+	Show(EScreen::Dialogue);
+}
+
+void FCEFrontEnd::ChooseDialogue(int32 Choice)
+{
+	if (DialogueId < 0 || !DialoguePrompts.IsValidIndex(Choice) || DialoguePrompts[Choice].IsEmpty()) return;
+	const int32 Id = DialogueId;
+	DialogueId = -1;
+	if (Screen == EScreen::Dialogue) Show(EScreen::None);
+	PlayUISound(TEXT("UIMenuOK"));
+	if (Owner.IsValid()) Owner->ServerMessageBoxChosen(Id, Choice);
+}
+
+TSharedRef<SWidget> FCEFrontEnd::BuildDialogue()
+{
+	// As the game lays them out: question up, negative left, neutral right, positive down.
+	auto Choice = [this](int32 Index, const TCHAR* Key) -> TSharedRef<SWidget>
+	{
+		const FString Prompt = DialoguePrompts.IsValidIndex(Index) ? DialoguePrompts[Index] : FString();
+		if (Prompt.IsEmpty()) return SNew(SBox).WidthOverride(260.f).HeightOverride(36.f);
+		return SNew(SBox).WidthOverride(260.f)
+			[
+				SNew(SButton)
+				.HAlign(HAlign_Center)
+				.ContentPadding(FMargin(10.f, 6.f))
+				.OnHovered_Lambda([] { PlayUISound(TEXT("UIMenuFocus")); })
+				.OnClicked_Lambda([this, Index] { ChooseDialogue(Index); return FReply::Handled(); })
+				[
+					SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("%s  %s"), Key, *Prompt))).Font(Font(16)).AutoWrapText(true).Justification(ETextJustify::Center)
+				]
+			];
+	};
+	return SNew(FrontEndMovie::SKeyCatcher, [this](const FKey& Key)
+		{
+			int32 Pick = -1;
+			if (Key == EKeys::W || Key == EKeys::Up || Key == EKeys::One) Pick = 3;
+			else if (Key == EKeys::A || Key == EKeys::Left || Key == EKeys::Two) Pick = 1;
+			else if (Key == EKeys::D || Key == EKeys::Right || Key == EKeys::Three) Pick = 2;
+			else if (Key == EKeys::S || Key == EKeys::Down || Key == EKeys::Four || Key == EKeys::E || Key == EKeys::Enter) Pick = 0;
+			if (Pick < 0) return false;
+			ChooseDialogue(Pick);
+			return true;
+		})
+		[
+			SNew(SBox).HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(0.f, 0.f, 0.f, 150.f)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(4.f)[Choice(3, TEXT("[W]"))]
+				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().AutoWidth().Padding(4.f, 0.f, 60.f, 0.f)[Choice(1, TEXT("[A]"))]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(60.f, 0.f, 4.f, 0.f)[Choice(2, TEXT("[D]"))]
+				]
+				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(4.f)[Choice(0, TEXT("[S]"))]
+			]
+		];
 }
 
 TSharedRef<SWidget> FCEFrontEnd::BuildMovie()
@@ -353,12 +438,13 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	case EScreen::ModSettings: Widget = BuildModSettings(); break;
 	case EScreen::Load: Widget = BuildLoad(); break;
 	case EScreen::Movie: Widget = BuildMovie(); break;
+	case EScreen::Dialogue: Widget = BuildDialogue(); break;
 	default: break;
 	}
 	Viewport = View;
 	View->AddViewportWidgetContent(Widget.ToSharedRef(), 20);
 	SetInputForMenu(true);
-	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie") };
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie"), TEXT("dialogue") };
 	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), Names[uint8(NewScreen)]);
 }
 

@@ -134,6 +134,19 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			PC->ClientMessageBox(Id, Box.Title, Box.Text, Box.Buttons);
 			return true;
 		};
+		Scripts->ShowDialogueChoices = [this, Host](const TArray<FString>& Prompts, TFunction<void(int32)> OnChosen)
+		{
+			ACEPlayerController* PC = Host();
+			if (!PC) return false;
+			const int32 Id = NextMessageBoxId++;
+			MessageBoxes.Add(Id, MoveTemp(OnChosen));
+			PC->ClientDialogueChoices(Id, Prompts);
+			return true;
+		};
+		Scripts->SetScenePackages = [Find](const FFormKey& Actor, const TArray<FFormKey>& Packages)
+		{
+			if (ACECharacter* Body = Find(Actor)) Body->SetScenePackages(Packages);
+		};
 		Scripts->OpenMenu = [Host](const FString& Menu)
 		{
 			ACEPlayerController* PC = Host();
@@ -201,6 +214,39 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				return State->PlaySoundForAll(Descriptor, &Where, nullptr, MoveTemp(OnDone));
 			}
 			return State->PlaySoundForAll(Descriptor, nullptr, nullptr, MoveTemp(OnDone));
+		};
+		Scripts->SpeakLine = [WeakMode, Find](const FCESpokenLine& Line)
+		{
+			ACEGameMode* Mode = WeakMode.Get();
+			ACEGameState* State = Mode ? Mode->GetGameState<ACEGameState>() : nullptr;
+			UCEScriptSubsystem* S = Mode ? Mode->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+			if (!State) return;
+			// Who: the speaker's name (its base's), as the subtitle shows it.
+			FString Name;
+			FString Error;
+			UCEWorldSubsystem* WorldData = Mode->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+			const TSharedPtr<const FCEGameData> Data = WorldData ? WorldData->GetGameData(Error) : nullptr;
+			ACECharacter* Body = Find(Line.Speaker);
+			if (Data && Line.Speaker != UCEScriptSubsystem::PlayerReference())
+			{
+				FFormKey Base = S && S->ActorBaseOf ? S->ActorBaseOf(Line.Speaker) : FFormKey();
+				FRecordData R;
+				if (Base.IsNull() && Data->GetDatabase().Read(Line.Speaker, R, Error)) Base = R.GetFormKey(CEData::MakeTag("NAME"));
+				if (!Base.IsNull()) Name = Data->GetDisplayName(Base);
+			}
+			if (Body)
+			{
+				State->SpeakForAll(Line.VoicePath, Name, Line.Subtitle, Line.Seconds, Body, nullptr);
+				return;
+			}
+			FPlacement At;
+			if (S && S->FindReference(Line.Speaker, At))
+			{
+				const FVector Where = CEWorld::ToUnrealPosition(At.Position);
+				State->SpeakForAll(Line.VoicePath, Name, Line.Subtitle, Line.Seconds, nullptr, &Where);
+				return;
+			}
+			State->SpeakForAll(Line.VoicePath, Name, Line.Subtitle, Line.Seconds, nullptr, nullptr);
 		};
 		Scripts->StopSound = [WeakMode](int32 Instance)
 		{

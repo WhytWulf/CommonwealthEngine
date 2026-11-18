@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "CEData/SceneRecords.h"
+#include "CEData/LoadOrder.h"
 #include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CEAudio.h"
 #include "AudioMixerBlueprintLibrary.h"
@@ -1108,6 +1110,43 @@ void ACEPlayerController::ClientForceFirstPerson_Implementation(bool bFirstPerso
 	UE_LOG(LogCommonwealth, Log, TEXT("Camera: %s person (script)"), bFirstPerson ? TEXT("first") : TEXT("third"));
 }
 
+void ACEPlayerController::ShowSubtitle(const FString& Speaker, const FString& Text, float Seconds)
+{
+	UE_LOG(LogCommonwealth, Log, TEXT("Subtitle: %s%s%s"), *Speaker, Speaker.IsEmpty() ? TEXT("") : TEXT(": "), *Text);
+	if (Hud) Hud->ShowSubtitle(Speaker, Text, Seconds);
+}
+
+void ACEPlayerController::ClientDialogueChoices_Implementation(int32 Id, const TArray<FString>& Prompts)
+{
+	UE_LOG(LogCommonwealth, Log, TEXT("Dialogue choices %d: %s"), Id, *FString::Join(Prompts, TEXT(" | ")));
+	PendingDialogue = Id;
+	if (FrontEnd) FrontEnd->ShowDialogueChoices(Id, Prompts);
+	else ServerMessageBoxChosen(Id, 0);
+}
+
+void ACEPlayerController::dialoguepick(int32 Choice)
+{
+	if (PendingDialogue < 0) return;
+	if (FrontEnd) FrontEnd->ChooseDialogue(Choice);
+	else ServerMessageBoxChosen(PendingDialogue, Choice);
+	PendingDialogue = -1;
+}
+
+void ACEPlayerController::startscene(const FString& Scene, int32 Phase, bool bForce)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	UCEWorldSubsystem* World = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Scripts || !Data) return;
+	if (!Scene.IsEmpty())
+	{
+		const FFormKey Key = Data->GetDatabase().FindByEditorId(CEData::MakeTag("SCEN"), Scene);
+		UE_LOG(LogCommonwealth, Log, TEXT("startscene %s: %s"), *Scene, Key.IsNull() ? TEXT("no such scene") : Scripts->StartScene(Key, Phase, bForce) ? TEXT("started") : TEXT("not started"));
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("scenes: %s"), *Scripts->DescribeScenes());
+}
+
 void ACEPlayerController::ClientNotification_Implementation(const FString& Text)
 {
 	UE_LOG(LogCommonwealth, Log, TEXT("Notification: %s"), *Text);
@@ -1657,6 +1696,74 @@ void ACEPlayerController::audiocheck(const FString& Path)
 	UE_LOG(LogCommonwealth, Log, TEXT("audiocheck %s: %.3f s, %d ch, %d Hz, peak %d (%.1f dBFS), RMS %.0f (%.1f dBFS), ~%.0f Hz by zero crossings; %lld bytes in %.1f ms"),
 		*P, Pcm.Seconds(), Pcm.Channels, Pcm.SampleRate, Peak, 20.0 * FMath::LogX(10.0, FMath::Max(1, Peak) / 32768.0), Rms, 20.0 * FMath::LogX(10.0, FMath::Max(1.0, Rms) / 32768.0),
 		Pcm.Seconds() > 0 ? Crossings / 2.0 / Pcm.Seconds() : 0.0, Bytes.Num(), Ms);
+}
+
+void ACEPlayerController::scenes(const FString& QuestOrScene, int32 bLines)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	const FFormDatabase& Db = Data->GetDatabase();
+	FFormKey Quest = Db.FindByEditorId(CEData::MakeTag("QUST"), QuestOrScene);
+	const FFormKey One = Quest.IsNull() ? Db.FindByEditorId(CEData::MakeTag("SCEN"), QuestOrScene) : FFormKey();
+	auto TextOf = [&](const FRecordText& T, FName Plugin) { return T.Id ? Data->GetLocalizedString(Plugin, T.Id) : T.Inline; };
+	auto FirstLine = [&](const FFormKey& Topic) -> FString
+	{
+		if (Topic.IsNull() || !bLines) return FString();
+		TArray<FString> Lines;
+		for (const FFormKey& InfoKey : Db.GetTopicInfos(Topic))
+		{
+			FRecordData R;
+			FDialogueInfo Info;
+			const FLoadOrder::FEntry* Plugin = nullptr;
+			if (!Db.Read(InfoKey, R, Error)) continue;
+			Plugin = Data->GetLoadOrder().Find(R.Plugin);
+			if (!CEData::DecodeDialogueInfo(R, Plugin && Plugin->Header.IsLocalized(), Info)) continue;
+			FString Line = Info.Prompt.IsEmpty() ? FString() : TEXT("[") + TextOf(Info.Prompt, R.Plugin) + TEXT("] ");
+			for (const FDialogueInfo::FResponse& Resp : Info.Responses) Line += TextOf(Resp.Text, R.Plugin) + TEXT(" ");
+			Lines.Add(FString::Printf(TEXT("%s%s"), Info.Shared.IsNull() ? TEXT("") : TEXT("(shared) "), *Line.Left(110)));
+			if (Lines.Num() >= 2) break;
+		}
+		return FString::Join(Lines, TEXT(" || "));
+	};
+	TArray<FFormKey> Scenes;
+	if (!One.IsNull()) Scenes.Add(One);
+	else for (const FFormKey& S : Db.GetFormsOfType(CEData::MakeTag("SCEN")))
+	{
+		FRecordData R;
+		FSceneRecord Scene;
+		if (Db.Read(S, R, Error) && CEData::DecodeScene(R, Scene) && Scene.Quest == Quest) Scenes.Add(S);
+	}
+	TArray<TPair<FString, FFormKey>> Sorted;
+	for (const FFormKey& S : Scenes) { FRecordData R; FSceneRecord Scene; if (Db.Read(S, R, Error) && CEData::DecodeScene(R, Scene)) Sorted.Add({ Scene.EditorId, S }); }
+	Sorted.Sort([](const auto& A, const auto& B) { return A.Key < B.Key; });
+	UE_LOG(LogCommonwealth, Log, TEXT("scenes %s: %d"), *QuestOrScene, Sorted.Num());
+	static const TCHAR* Types[] = { TEXT("dialogue"), TEXT("package"), TEXT("timer"), TEXT("player"), TEXT("start scene"), TEXT("npc response"), TEXT("radio") };
+	for (const auto& Pair : Sorted)
+	{
+		FRecordData R;
+		FSceneRecord Scene;
+		Db.Read(Pair.Value, R, Error);
+		CEData::DecodeScene(R, Scene);
+		UE_LOG(LogCommonwealth, Log, TEXT("  %s %s flags %X, %d phases, actors %d, %d actions"), *Scene.EditorId, *Pair.Value.ToString(), Scene.Flags, Scene.Phases.Num(), Scene.Actors.Num(), Scene.Actions.Num());
+		if (!One.IsNull() || Sorted.Num() <= 12)
+		{
+			for (int32 p = 0; p < Scene.Phases.Num(); ++p)
+			{
+				const FSceneRecord::FPhase& P = Scene.Phases[p];
+				UE_LOG(LogCommonwealth, Log, TEXT("    phase %d '%s' start %d cond, complete %d cond, stages %d/%d"), p, *P.Name, P.StartConditions.Num(), P.CompletionConditions.Num(), P.StageOnStart, P.StageOnCompletion);
+			}
+			for (const FSceneRecord::FAction& A : Scene.Actions)
+			{
+				const uint16 T = uint16(A.Type);
+				UE_LOG(LogCommonwealth, Log, TEXT("    action %u %s alias %d phases %u-%u flags %X %s%s %s"), A.Index, T < 7 ? Types[T] : TEXT("?"), A.Alias, A.StartPhase, A.EndPhase, A.Flags,
+					A.Type == FSceneRecord::EAction::Timer ? *FString::Printf(TEXT("%.1f-%.1f s "), A.TimerMin, A.TimerMax) : TEXT(""),
+					A.Packages.Num() ? *FString::Printf(TEXT("%d packages "), A.Packages.Num()) : TEXT(""),
+					*FirstLine(A.Type == FSceneRecord::EAction::PlayerDialogue ? A.PlayerTopics[0] : A.Topic));
+			}
+		}
+	}
 }
 
 void ACEPlayerController::weaponmods(const FString& Weapon)

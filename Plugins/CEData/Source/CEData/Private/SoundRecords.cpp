@@ -9,7 +9,7 @@ using CEData::MakeTag;
 namespace SoundRecordsDetail
 {
 	template <typename T>
-	T At(TConstArrayView<uint8> Bytes, int32 Offset, T Default = T())
+	T SndAt(TConstArrayView<uint8> Bytes, int32 Offset, T Default = T())
 	{
 		if (Offset < 0 || Offset + int32(sizeof(T)) > Bytes.Num()) return Default;
 		T V;
@@ -17,7 +17,7 @@ namespace SoundRecordsDetail
 		return V;
 	}
 
-	FString FieldString(const FRecordData& R, const FRecordData::FField& F)
+	FString SndFieldString(const FRecordData& R, const FRecordData::FField& F)
 	{
 		const uint8* P = R.Data.GetData() + F.Offset;
 		int32 Len = 0;
@@ -52,23 +52,23 @@ bool CEData::DecodeSoundDescriptor(const FRecordData& R, FSoundDescriptor& Out)
 		const TConstArrayView<uint8> Bytes(R.Data.GetData() + F.Offset, F.Size);
 		if (F.Tag == MakeTag("ANAM"))
 		{
-			const FString File = FieldString(R, F);
+			const FString File = SndFieldString(R, F);
 			if (!File.IsEmpty()) Out.Files.Add(File);
 		}
 		else if (F.Tag == MakeTag("FNAM") && Out.Type == FSoundDescriptor::EType::AutoWeapon)
 		{
 			// Rates of fire: one file per rate (kept as plain files; the first is used).
-			const FString File = FieldString(R, F);
+			const FString File = SndFieldString(R, F);
 			if (!File.IsEmpty()) Out.Files.Add(File);
 		}
 		else if (F.Tag == MakeTag("DNAM"))
 		{
-			const FFormKey Child = R.ResolveFormId(At<uint32>(Bytes, 0));
+			const FFormKey Child = R.ResolveFormId(SndAt<uint32>(Bytes, 0));
 			if (!Child.IsNull()) Out.Children.Add(Child);
 		}
 		else if (F.Tag == MakeTag("LNAM"))
 		{
-			const uint8 Loop = At<uint8>(Bytes, 1);
+			const uint8 Loop = SndAt<uint8>(Bytes, 1);
 			Out.Looping = Loop & 0x08 ? FSoundDescriptor::ELooping::Loop : Loop & 0x10 ? FSoundDescriptor::ELooping::EnvelopeFast
 				: Loop & 0x20 ? FSoundDescriptor::ELooping::EnvelopeSlow : FSoundDescriptor::ELooping::None;
 		}
@@ -76,15 +76,15 @@ bool CEData::DecodeSoundDescriptor(const FRecordData& R, FSoundDescriptor& Out)
 		{
 			if (Out.Type == FSoundDescriptor::EType::AutoWeapon)
 			{
-				Out.Base = R.ResolveFormId(At<uint32>(Bytes, 0));
+				Out.Base = R.ResolveFormId(SndAt<uint32>(Bytes, 0));
 			}
 			else if (Bytes.Num() >= 6)
 			{
-				Out.FrequencyShiftPercent = At<int8>(Bytes, 0);
-				Out.FrequencyVariancePercent = At<int8>(Bytes, 1);
-				Out.Priority = At<uint8>(Bytes, 2);
-				Out.DbVariance = At<uint8>(Bytes, 3);
-				Out.StaticAttenuationDb = At<uint16>(Bytes, 4) / 100.f;
+				Out.FrequencyShiftPercent = SndAt<int8>(Bytes, 0);
+				Out.FrequencyVariancePercent = SndAt<int8>(Bytes, 1);
+				Out.Priority = SndAt<uint8>(Bytes, 2);
+				Out.DbVariance = SndAt<uint8>(Bytes, 3);
+				Out.StaticAttenuationDb = SndAt<uint16>(Bytes, 4) / 100.f;
 			}
 		}
 		else if (IsCondition(F.Tag))
@@ -93,12 +93,12 @@ bool CEData::DecodeSoundDescriptor(const FRecordData& R, FSoundDescriptor& Out)
 			if (Bytes.Num() >= 10)
 			{
 				FSoundDescriptor::FCondition& C = Out.Conditions.AddDefaulted_GetRef();
-				const uint8 Kind = At<uint8>(Bytes, 0);
+				const uint8 Kind = SndAt<uint8>(Bytes, 0);
 				C.Compare = Kind >> 5;
 				C.bOr = (Kind & 0x01) != 0;
 				C.bGlobal = (Kind & 0x04) != 0;
-				C.Value = At<float>(Bytes, 4);
-				C.Function = At<uint16>(Bytes, 8);
+				C.Value = SndAt<float>(Bytes, 4);
+				C.Function = SndAt<uint16>(Bytes, 8);
 			}
 		}
 	}
@@ -110,16 +110,16 @@ bool CEData::DecodeSoundOutputModel(const FRecordData& R, FSoundOutputModel& Out
 	if (R.Type != MakeTag("SOPM")) return false;
 	Out = FSoundOutputModel();
 	const TConstArrayView<uint8> Data = R.Get(MakeTag("NAM1"));
-	Out.Flags = At<uint8>(Data, 0);
-	Out.ReverbSendPercent = At<uint8>(Data, 3);
+	Out.Flags = SndAt<uint8>(Data, 0);
+	Out.ReverbSendPercent = SndAt<uint8>(Data, 3);
 	R.Read(MakeTag("MNAM"), 0, Out.OutputType);
-	Out.StaticAttenuationDb = At<int16>(R.Get(MakeTag("VNAM")), 0) / 100.f;
+	Out.StaticAttenuationDb = SndAt<int16>(R.Get(MakeTag("VNAM")), 0) / 100.f;
 	const TConstArrayView<uint8> Attn = R.Get(MakeTag("ATTN"));
 	if (Attn.Num() >= 16)
 	{
 		Out.bHasDistances = true;
-		Out.FadeOutStart = At<float>(Attn, 8);
-		Out.FadeOutEnd = At<float>(Attn, 12);
+		Out.FadeOutStart = SndAt<float>(Attn, 8);
+		Out.FadeOutEnd = SndAt<float>(Attn, 12);
 	}
 	return true;
 }
@@ -131,8 +131,8 @@ bool CEData::DecodeSoundCategory(const FRecordData& R, FSoundCategory& Out)
 	R.Read(MakeTag("FNAM"), 0, Out.Flags);
 	Out.Parent = R.GetFormKey(MakeTag("PNAM"));
 	Out.MenuSlider = R.GetFormKey(MakeTag("ONAM"));
-	if (R.Has(MakeTag("VNAM"))) Out.StaticVolume = At<uint16>(R.Get(MakeTag("VNAM")), 0, 65535) / 65535.f;
-	if (R.Has(MakeTag("UNAM"))) Out.DefaultMenuValue = At<uint16>(R.Get(MakeTag("UNAM")), 0, 65535) / 65535.f;
+	if (R.Has(MakeTag("VNAM"))) Out.StaticVolume = SndAt<uint16>(R.Get(MakeTag("VNAM")), 0, 65535) / 65535.f;
+	if (R.Has(MakeTag("UNAM"))) Out.DefaultMenuValue = SndAt<uint16>(R.Get(MakeTag("UNAM")), 0, 65535) / 65535.f;
 	return true;
 }
 
@@ -145,8 +145,8 @@ bool CEData::DecodeSoundMarker(const FRecordData& R, FSoundMarker& Out)
 	if (Repeat.Num() >= 8)
 	{
 		Out.bRepeats = true;
-		Out.RepeatMin = At<float>(Repeat, 0);
-		Out.RepeatMax = At<float>(Repeat, 4);
+		Out.RepeatMin = SndAt<float>(Repeat, 0);
+		Out.RepeatMax = SndAt<float>(Repeat, 4);
 	}
 	return true;
 }
@@ -157,8 +157,8 @@ bool CEData::DecodeAcousticSpace(const FRecordData& R, FAcousticSpace& Out)
 	Out = FAcousticSpace();
 	Out.LoopingSound = R.GetFormKey(MakeTag("SNAM"));
 	Out.Region = R.GetFormKey(MakeTag("RDAT"));
-	Out.bInterior = At<uint8>(R.Get(MakeTag("XTRI")), 0) != 0;
-	Out.WeatherAttenuationDb = At<uint16>(R.Get(MakeTag("WNAM")), 0) / 100.f;
+	Out.bInterior = SndAt<uint8>(R.Get(MakeTag("XTRI")), 0) != 0;
+	Out.WeatherAttenuationDb = SndAt<uint16>(R.Get(MakeTag("WNAM")), 0) / 100.f;
 	return true;
 }
 
@@ -168,13 +168,13 @@ bool CEData::DecodeMusicType(const FRecordData& R, FMusicType& Out)
 	Out = FMusicType();
 	R.Read(MakeTag("FNAM"), 0, Out.Flags);
 	const TConstArrayView<uint8> Data = R.Get(MakeTag("PNAM"));
-	Out.Priority = At<uint16>(Data, 0, 50);
-	Out.DuckingDb = At<uint16>(Data, 2) / 100.f;
+	Out.Priority = SndAt<uint16>(Data, 0, 50);
+	Out.DuckingDb = SndAt<uint16>(Data, 2) / 100.f;
 	R.Read(MakeTag("WNAM"), 0, Out.FadeSeconds);
 	const TConstArrayView<uint8> Tracks = R.Get(MakeTag("TNAM"));
 	for (int32 o = 0; o + 4 <= Tracks.Num(); o += 4)
 	{
-		const FFormKey Track = R.ResolveFormId(At<uint32>(Tracks, o));
+		const FFormKey Track = R.ResolveFormId(SndAt<uint32>(Tracks, o));
 		if (!Track.IsNull()) Out.Tracks.Add(Track);
 	}
 	return true;
@@ -195,9 +195,9 @@ bool CEData::DecodeMusicTrack(const FRecordData& R, FMusicTrack& Out)
 	if (Loop.Num() >= 12)
 	{
 		Out.bHasLoop = true;
-		Out.LoopBegin = At<float>(Loop, 0);
-		Out.LoopEnd = At<float>(Loop, 4);
-		Out.LoopCount = At<uint32>(Loop, 8);
+		Out.LoopBegin = SndAt<float>(Loop, 0);
+		Out.LoopEnd = SndAt<float>(Loop, 4);
+		Out.LoopCount = SndAt<uint32>(Loop, 8);
 	}
 	for (const FRecordData::FField& F : R.Fields)
 	{
@@ -206,7 +206,7 @@ bool CEData::DecodeMusicTrack(const FRecordData& R, FMusicTrack& Out)
 	const TConstArrayView<uint8> Tracks = R.Get(MakeTag("SNAM"));
 	for (int32 o = 0; o + 4 <= Tracks.Num(); o += 4)
 	{
-		const FFormKey Track = R.ResolveFormId(At<uint32>(Tracks, o));
+		const FFormKey Track = R.ResolveFormId(SndAt<uint32>(Tracks, o));
 		if (!Track.IsNull()) Out.Tracks.Add(Track);
 	}
 	return true;
