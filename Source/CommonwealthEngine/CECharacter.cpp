@@ -145,6 +145,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACECharacter, bNoClip);
 	DOREPLIFETIME(ACECharacter, Appearance);
+	DOREPLIFETIME(ACECharacter, Special);
 	DOREPLIFETIME(ACECharacter, IdleEditorId);
 	DOREPLIFETIME(ACECharacter, IdleSerial);
 	DOREPLIFETIME(ACECharacter, FurnitureBase);

@@ -67,6 +67,9 @@ public:
 	void SaveTo(struct FCESavedCharacter& Out) const;
 	void RestoreFrom(const struct FCESavedCharacter& In);
 	const FCEAppearance& GetAppearance() const { return Appearance; }
+	/** S.P.E.C.I.A.L. (7 values, Strength..Luck) as the player chose them; empty until chosen (the scripts' actor values hold them on the server). */
+	const TArray<uint8>& GetSpecial() const { return Special; }
+	void SetSpecial(const TArray<uint8>& Values) { Special = Values; }
 	/** The owning player's choice (character creation): the server checks it and applies it. */
 	UFUNCTION(Server, Reliable)
 	void ServerSetAppearance(const FCEAppearance& NewAppearance);
@@ -186,6 +189,8 @@ private:
 	bool bNoClip = false;
 
 	// Combat (CECharacterCombat.cpp).
+	UPROPERTY(Replicated)
+	TArray<uint8> Special;
 	UPROPERTY(Replicated)
 	float Health = 100.f;
 	UPROPERTY(Replicated)

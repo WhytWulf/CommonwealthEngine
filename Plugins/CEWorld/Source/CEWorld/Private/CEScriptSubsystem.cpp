@@ -480,14 +480,30 @@ ACECellActor* UCEScriptSubsystem::FindCellActor(const FFormKey& Reference) const
 	return nullptr;
 }
 
-bool UCEScriptSubsystem::DefaultActivate(const FFormKey& Reference)
+bool UCEScriptSubsystem::DefaultActivate(const FFormKey& Reference, bool bByPlayer)
 {
 	ACECellActor* Cell = FindCellActor(Reference);
-	if (!Cell) return false;
 	FFormKey TeleportDoor;
 	FPlacement Arrival;
-	if (Cell->GetDoorTeleport(Reference, TeleportDoor, Arrival) && TravelThrough)
+	if (!Cell)
 	{
+		// A load door somewhere not loaded (Start Me Up's stage 770 moves the player to Vault 111, then has them go
+		// through its door to the memory, in one go): through it, from its record.
+		FString Error;
+		UCEWorldSubsystem* Worlds = GetWorld() && GetWorld()->GetGameInstance() ? GetWorld()->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		const TSharedPtr<const FCEGameData> Data = Worlds ? Worlds->GetGameData(Error) : nullptr;
+		FRecordData Record;
+		FPlacedReference Placed;
+		if (bByPlayer && TravelThrough && Data && Data->GetDatabase().Read(Reference, Record, Error) && CEData::DecodeReference(Record, Placed) && Placed.bHasTeleport)
+		{
+			TravelThrough(Reference, Placed.TeleportDoor, Placed.TeleportPlacement);
+			return true;
+		}
+		return false;
+	}
+	if (Cell->GetDoorTeleport(Reference, TeleportDoor, Arrival))
+	{
+		if (!bByPlayer || !TravelThrough) return false;
 		TravelThrough(Reference, TeleportDoor, Arrival);
 		return true;
 	}
@@ -574,11 +590,19 @@ void UCEScriptSubsystem::RegisterGameNatives()
 		const FFormKey Me = Self(C);
 		const bool bDefaultOnly = C.Args.Num() > 1 && C.Args[1].AsBool();
 		const FFormKey Activator = FormOf(C.Args.Num() ? C.Args[0].Object : nullptr);
-		// An actor activating furniture sits in it (MQ101 puts the player in the cryopod so).
-		if (!Blocked.Contains(Me) && !Activator.IsNull() && UseFurniture && FormType(ReferenceBase(Me)) == ScTag("FURN")) UseFurniture(Activator, Me);
-		else if (!Blocked.Contains(Me)) DefaultActivate(Me);
+		// An actor activating furniture sits in it (MQ101 puts the player in the cryopod so). Default processing only
+		// goes past a block (Start Me Up blocks the memory's pod, then activates it so for the player).
+		const bool bBlocked = Blocked.Contains(Me) && !bDefaultOnly;
+		if (!bBlocked && !Activator.IsNull() && UseFurniture && FormType(ReferenceBase(Me)) == ScTag("FURN")) UseFurniture(Activator, Me);
+		else if (!bBlocked) DefaultActivate(Me, Activator.IsNull() || Activator == PlayerReference());
 		if (!bDefaultOnly) OnActivated(Me, FormOf(C.Args.Num() ? C.Args[0].Object : nullptr));
 		C.Result = SV::MakeBool(true);
+	});
+	// Straight into furniture, no walking there (the Kellogg memory's spouse and the player's double in their pods).
+	V.RegisterNative(TEXT("Actor"), TEXT("SnapIntoInteraction"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Target = FormOf(C.Args.Num() ? C.Args[0].Object : nullptr);
+		C.Result = SV::MakeBool(!Target.IsNull() && UseFurniture && UseFurniture(Self(C), Target));
 	});
 	V.RegisterNative(Ref, TEXT("BlockActivation"), [this, Self](FNativeCall& C)
 	{

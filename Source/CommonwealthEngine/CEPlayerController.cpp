@@ -2,6 +2,7 @@
 #include "CEPlayerController.h"
 #include "CEScript/PexFile.h"
 #include "CEData/SceneRecords.h"
+#include "CEData/Conditions.h"
 #include "CEData/LoadOrder.h"
 #include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CEAudio.h"
@@ -41,6 +42,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "GameFramework/PlayerState.h"
 #include "CEWorld/CEQuests.h"
 #include "CEGameState.h"
 #include "CENetConfig.h"
@@ -1107,9 +1109,40 @@ void ACEPlayerController::ServerMenuClosed_Implementation(const FString& Menu)
 	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn()); Body && Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase) && Body->IsUsingFurniture()) Body->LeaveFurniture();
 }
 
+void ACEPlayerController::ServerSetSpecial_Implementation(const FString& Name, const TArray<uint8>& Values)
+{
+	if (Values.Num() != 7) return;
+	int32 Sum = 0;
+	for (uint8 V : Values)
+	{
+		if (V < 1 || V > 10) return;
+		Sum += V;
+	}
+	if (Sum > 28) return;
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (Body) Body->SetSpecial(Values);
+	const FString Trimmed = Name.TrimStartAndEnd().Left(32);
+	if (!Trimmed.IsEmpty() && PlayerState) PlayerState->SetPlayerName(Trimmed);
+	// The host is the game's player (the scripts' 0x14): its S.P.E.C.I.A.L. are actor values Strength (0x2C2) .. Luck (0x2C8).
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (Scripts && IsLocalController())
+	{
+		for (int32 i = 0; i < 7; ++i) Scripts->SetActorBaseValue(UCEScriptSubsystem::PlayerReference(), FFormKey(TEXT("Fallout4.esm"), 0x2C2 + i), Values[i]);
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("S.P.E.C.I.A.L.: %s %d %d %d %d %d %d %d"), *Trimmed, Values[0], Values[1], Values[2], Values[3], Values[4], Values[5], Values[6]);
+}
+
 void ACEPlayerController::ClientPlayMovie_Implementation(const FString& Name)
 {
-	if (FrontEnd && CVarIntro.GetValueOnGameThread()) FrontEnd->PlayMovie(Name, nullptr);
+	TWeakObjectPtr<ACEPlayerController> Self(this);
+	auto Done = [Self] { if (Self.IsValid()) Self->ServerMovieFinished(); };
+	if (FrontEnd && CVarIntro.GetValueOnGameThread() && FrontEnd->PlayMovie(Name, Done)) return;
+	Done();
+}
+
+void ACEPlayerController::ServerMovieFinished_Implementation()
+{
+	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->OnMovieFinished();
 }
 
 void ACEPlayerController::ClientSetInputDisabled_Implementation(uint32 Flags)
@@ -1833,6 +1866,15 @@ void ACEPlayerController::scenes(const FString& QuestOrScene, int32 bLines)
 			{
 				const FSceneRecord::FPhase& P = Scene.Phases[p];
 				UE_LOG(LogCommonwealth, Log, TEXT("    phase %d '%s' start %d cond, complete %d cond, stages %d/%d"), p, *P.Name, P.StartConditions.Num(), P.CompletionConditions.Num(), P.StageOnStart, P.StageOnCompletion);
+				for (const TArray<FCondition>* List : { &P.StartConditions, &P.CompletionConditions })
+				{
+					for (const FCondition& Cnd : *List)
+					{
+						UE_LOG(LogCommonwealth, Log, TEXT("      %s: function %d (%u %s, %u %s) run on %u %s alias %d, compare %d %g%s"), List == &P.StartConditions ? TEXT("start") : TEXT("complete"),
+							Cnd.Function, Cnd.Param1, *Cnd.Param1Form.ToString(), Cnd.Param2, *Cnd.Param2Form.ToString(), Cnd.RunOn, *Cnd.Reference.ToString(), Cnd.Param3,
+							int32(Cnd.Compare), Cnd.Value, Cnd.IsOr() ? TEXT(" OR") : TEXT(""));
+					}
+				}
 			}
 			for (const FSceneRecord::FAction& A : Scene.Actions)
 			{

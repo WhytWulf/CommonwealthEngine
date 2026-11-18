@@ -672,6 +672,12 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			++Out.NumDisabledByParent;
 			bStartsDisabled = true;
 		}
+		if (bStartsDisabled && Ref.Type == MakeTag("ACHR"))
+		{
+			// Actors scripts bring in later (the Kellogg memory's Kellogg and scientists): listed, spawned once enabled.
+			Out.Actors.Add({ Ref.Form, Ref.Base, Ref.Placement, true });
+			continue;
+		}
 		if (bStartsDisabled)
 		{
 			const TSharedPtr<FBaseObject> Dormant = Ref.Type == MakeTag("ACHR") || Ref.Base.IsNull() ? nullptr : GetBase(Ref.Base);

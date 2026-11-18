@@ -120,7 +120,21 @@ void UCEScriptSubsystem::RegisterPlayerNatives()
 	{
 		const FString Name = C.Args.Num() ? C.Args[0].AsString() : FString();
 		UE_LOG(LogCEWorld, Log, TEXT("Scripts: video %s"), *Name);
-		if (PlayMovie && !Name.IsEmpty()) PlayMovie(Name);
+		// The game stops for a video: the script carries on once it's over (OnMovieFinished), scenes wait too.
+		// (The host's own player hears it at once: a video it doesn't show is over before PlayMovie returns.)
+		if (!PlayMovie || Name.IsEmpty() || IsMoviePlaying()) return;
+		MovieStack = C.StackId;
+		MovieStartedAt = FPlatformTime::Seconds();
+		bInPlayBink = true;
+		const bool bShown = PlayMovie(Name);
+		bInPlayBink = false;
+		if (!bShown || !IsMoviePlaying())
+		{
+			MovieStartedAt = -1.0;
+			MovieStack = 0;
+			return;
+		}
+		C.bPending = true;
 	});
 	V.RegisterNative(Game, TEXT("ShowSPECIALMenu"), [ShowMenu](FNativeCall&) { ShowMenu(TEXT("SPECIALMenu")); });
 	V.RegisterNative(Game, TEXT("ShowPipboyPlugin"), [](FNativeCall&) {});
@@ -208,4 +222,14 @@ void UCEScriptSubsystem::TickPlayerNatives()
 	}
 	// Layers dropped by their scripts since.
 	if (InputLayers.ContainsByPredicate([](const FInputLayer& L) { return !L.Instance.IsValid(); })) UpdateInputLayers();
+}
+
+void UCEScriptSubsystem::OnMovieFinished()
+{
+	if (!IsMoviePlaying()) return;
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: video over after %.1f s"), FPlatformTime::Seconds() - MovieStartedAt);
+	MovieStartedAt = -1.0;
+	const uint64 Stack = MovieStack;
+	MovieStack = 0;
+	if (VM && Stack && !bInPlayBink) VM->Resume(Stack, SV());
 }

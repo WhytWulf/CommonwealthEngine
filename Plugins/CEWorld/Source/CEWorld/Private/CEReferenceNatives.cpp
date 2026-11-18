@@ -486,6 +486,14 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		if (MoveToReference && MoveToReference(Self(C), Target, P)) return;
 		Place(Self(C), P);
 		SetEnabled(Self(C), true);
+		// Into another cell: the world spawns an actor there from now on.
+		if (const TSharedPtr<const FCEGameData> Data = GameData())
+		{
+			const FFormKey Cell = Data->GetDatabase().GetReferenceCell(Target);
+			// (Interiors only: outside, where an actor is shown follows its position.)
+			if (!Cell.IsNull() && Data->GetDatabase().GetCellWorld(Cell).IsNull()) MovedCells.Add(Self(C), Cell);
+			else MovedCells.Remove(Self(C));
+		}
 	};
 	V.RegisterNative(Ref, TEXT("MoveTo"), MoveTo);
 	V.RegisterNative(Ref, TEXT("MoveToNode"), [this, Self, Where, Place](FNativeCall& C) { Place(Self(C), Where(ArgForm(C, 0))); });
@@ -542,4 +550,11 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	V.RegisterNative(TEXT("Sound"), TEXT("Play"), [this](FNativeCall& C) { C.Result = SV::MakeInt(State->NextSoundId++); });
 	V.RegisterNative(TEXT("Sound"), TEXT("PlayAndWait"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
 	V.RegisterNative(TEXT("Sound"), TEXT("StopInstance"), [](FNativeCall&) {});
+}
+
+bool UCEScriptSubsystem::GetMovedPlacement(const FFormKey& Reference, FPlacement& Out) const
+{
+	const FPlacement* P = State ? State->Moved.Find(Reference) : nullptr;
+	if (P) Out = *P;
+	return P != nullptr;
 }

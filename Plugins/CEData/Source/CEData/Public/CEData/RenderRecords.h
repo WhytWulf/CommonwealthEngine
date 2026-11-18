@@ -372,6 +372,8 @@ struct CEDATA_API FCellRenderList
 		FFormKey Reference;
 		FFormKey Base;
 		FPlacement Placement;
+		/** Disabled at the start (itself or by its enable parent): only there once a script enables it. */
+		bool bStartsDisabled = false;
 	};
 	TArray<FActor> Actors;
 

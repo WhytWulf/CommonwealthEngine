@@ -134,6 +134,8 @@ private:
 	int32 NextMessageBoxId = 1;
 	struct FPendingTravel { FFormKey Door; FPlacement Arrival; int32 Frames = 0; };
 	TOptional<FPendingTravel> PendingTravel;
+	/** What waits for the player to arrive (a script sat them in furniture where they're going). */
+	TArray<TFunction<void()>> AfterTravel;
 	TArray<TPair<double, FString>> Script;
 	bool bScriptParsed = false;
 

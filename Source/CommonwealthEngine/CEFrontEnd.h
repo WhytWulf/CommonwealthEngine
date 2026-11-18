@@ -24,7 +24,7 @@ namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; }
 class FCEFrontEnd
 {
 public:
-	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue };
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue, Special };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
 	~FCEFrontEnd();
@@ -92,6 +92,10 @@ private:
 	void StopMenuMovie();
 	TWeakObjectPtr<class UCEMovie> FullMovie;
 	TSharedRef<SWidget> BuildDialogue();
+	/** Game.ShowSPECIALMenu: the name and the seven S.P.E.C.I.A.L. values (each from 1, 21 points to spend, 10 at most). */
+	TSharedRef<SWidget> BuildSpecial();
+	TArray<int32> SpecialValues;
+	FString SpecialName;
 	int32 DialogueId = -1;
 	TArray<FString> DialoguePrompts;
 	TFunction<void()> MovieDone;
@@ -166,6 +170,10 @@ private:
 	void ShowNextMessageBox();
 	/** The game menu a script opened (its closing is reported), e.g. "LooksMenu" for character creation. */
 	FString ScriptMenu;
+	/** The title music's handle while the main menu plays it. */
+	int32 MenuMusic = 0;
+	/** The screen showing the script's menu (leaving it closes the menu). */
+	EScreen ScriptMenuScreen = EScreen::None;
 	/** Where the settings and multiplayer screens go back to. */
 	EScreen BackTo = EScreen::MainMenu;
 

@@ -45,6 +45,7 @@ struct FCESceneRun
 	bool bEnded = false;
 	/** Started but waiting for its actors (it begins once they're all here). */
 	bool bWaiting = true;
+	FString WaitingFor;
 	int32 StartPhase = 0;
 	double NextReadyCheck = 0.0;
 };
@@ -85,11 +86,16 @@ bool UCEScriptSubsystem::StartScene(const FFormKey& Scene, int32 Phase, bool bFo
 	SceneRuns.Add(Scene, Run);
 	State->ScenesPlaying.Add(Scene);
 	if (bForce || SceneActorsReady(*Run)) BeginScene(Run);
-	else if (SceneLog()) UE_LOG(LogCEWorld, Verbose, TEXT("Scene %s waits for its actors"), *Run->Record.EditorId);
+	else if (SceneLog())
+	{
+		FString Missing;
+		SceneActorsReady(*Run, &Missing);
+		UE_LOG(LogCEWorld, Log, TEXT("Scene %s waits for its actors (%s)"), *Run->Record.EditorId, *Missing);
+	}
 	return true;
 }
 
-bool UCEScriptSubsystem::SceneActorsReady(const FCESceneRun& Run) const
+bool UCEScriptSubsystem::SceneActorsReady(const FCESceneRun& Run, FString* OutMissing) const
 {
 	// Every actor the scene needs (not optional) is in its alias and here: the player, or a character that's loaded.
 	// References that aren't actors (radios, intercoms) are taken as here.
@@ -97,12 +103,20 @@ bool UCEScriptSubsystem::SceneActorsReady(const FCESceneRun& Run) const
 	{
 		if (A.Flags & 0x2) continue; // optional
 		const FFormKey Held = SceneActor(Run, A.Alias);
-		if (Held.IsNull()) return false;
+		if (Held.IsNull())
+		{
+			if (OutMissing) *OutMissing = FString::Printf(TEXT("alias %d empty"), A.Alias);
+			return false;
+		}
 		if (Held == PlayerReference()) continue;
 		FPlacement At;
 		if (LocateCharacter && LocateCharacter(Held, At)) continue;
 		FRecordData R;
-		if (ReadRecord(Held, R) && R.Type == CEData::MakeTag("ACHR")) return false;
+		if (ReadRecord(Held, R) && R.Type == CEData::MakeTag("ACHR"))
+		{
+			if (OutMissing) *OutMissing = FString::Printf(TEXT("alias %d: %s not here"), A.Alias, *Held.ToString());
+			return false;
+		}
 	}
 	return true;
 }
@@ -326,7 +340,9 @@ void UCEScriptSubsystem::StartAction(const TSharedPtr<FCESceneRun>& Run, int32 I
 
 void UCEScriptSubsystem::TickScenes()
 {
-	if (SceneRuns.IsEmpty()) return;
+	// A video holds the game (the intro plays before the mirror scene's first line). Ten minutes at most, in case the player never says it ended.
+	if (IsMoviePlaying() && FPlatformTime::Seconds() - MovieStartedAt > 600.0) OnMovieFinished();
+	if (SceneRuns.IsEmpty() || IsMoviePlaying()) return;
 	TArray<TSharedPtr<FCESceneRun>> Runs;
 	SceneRuns.GenerateValueArray(Runs);
 	for (const TSharedPtr<FCESceneRun>& Run : Runs)
@@ -336,7 +352,10 @@ void UCEScriptSubsystem::TickScenes()
 		{
 			if (Clock < Run->NextReadyCheck) continue;
 			Run->NextReadyCheck = Clock + 1.0;
-			if (SceneActorsReady(*Run)) BeginScene(Run);
+			FString Missing;
+			if (SceneActorsReady(*Run, &Missing)) BeginScene(Run);
+			else if (SceneLog() && Missing != Run->WaitingFor) UE_LOG(LogCEWorld, Log, TEXT("Scene %s waits for its actors (%s)"), *Run->Record.EditorId, *Missing);
+			Run->WaitingFor = Missing;
 			continue;
 		}
 		if (Run->Phase < 0) continue;

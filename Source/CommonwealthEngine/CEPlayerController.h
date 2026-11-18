@@ -91,8 +91,14 @@ public:
 	/** Server -> client: a script's video (Game.PlayBink). */
 	UFUNCTION(Client, Reliable)
 	void ClientPlayMovie(const FString& Name);
+	/** The script's video ended (or wasn't shown): the game goes on. */
+	UFUNCTION(Server, Reliable)
+	void ServerMovieFinished();
 	UFUNCTION(Server, Reliable)
 	void ServerMenuClosed(const FString& Menu);
+	/** The S.P.E.C.I.A.L. menu's result: the name and the seven values (1-10 each). */
+	UFUNCTION(Server, Reliable)
+	void ServerSetSpecial(const FString& Name, const TArray<uint8>& Values);
 	/** Server -> client: what scripts' input enable layers turn off (FCEInputDisabled flags). */
 	UFUNCTION(Client, Reliable)
 	void ClientSetInputDisabled(uint32 Flags);

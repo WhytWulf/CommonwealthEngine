@@ -220,7 +220,15 @@ public:
 	 */
 	TFunction<bool(const FString& Menu)> OpenMenu;
 	/** Game.PlayBink: a video ("Intro.bk2", under Data/Video) full screen for the player. */
-	TFunction<void(const FString& Name)> PlayMovie;
+	TFunction<bool(const FString& Name)> PlayMovie;
+	/** The player's video ended (or was skipped): the script that played it carries on, and scenes run again. */
+	void OnMovieFinished();
+	/** A script's video is playing: the game waits for it (scenes hold). */
+	bool IsMoviePlaying() const { return MovieStartedAt >= 0.0; }
+	/** Actors a script sent to another cell (the spouse into the Kellogg memory): reference -> cell. */
+	const TMap<FFormKey, FFormKey>& GetMovedCells() const { return MovedCells; }
+	/** Where a script put a reference, if it did. */
+	bool GetMovedPlacement(const FFormKey& Reference, FPlacement& Out) const;
 	/** An actor sat in furniture or got up from it (the game module tells): OnSit / OnGetUp for its scripts. */
 	void NotifyFurniture(const FFormKey& Actor, const FFormKey& Furniture, bool bSat);
 	/** Set by the game module: the players' input enable layers changed (what's disabled now: see FCEInputDisabled). */
@@ -363,9 +371,14 @@ private:
 	FString VoiceTypeOf(const FFormKey& Speaker);
 	float VoiceSeconds(const FString& Path, const FString& Text) const;
 	void SayInfo(const FFormKey& Speaker, const FFormKey& Info, const FFormKey& Quest, bool bSilent, TFunction<void()> OnDone);
-	bool SceneActorsReady(const struct FCESceneRun& Run) const;
+	bool SceneActorsReady(const struct FCESceneRun& Run, FString* OutMissing = nullptr) const;
 	void BeginScene(const TSharedPtr<struct FCESceneRun>& Run);
 	void OnQuestStartedForScenes(const FFormKey& Quest, bool bStarted);
+	/** Actors a script moved to another cell (MoveTo): where they are now (until the game is saved and loaded). */
+	TMap<FFormKey, FFormKey> MovedCells;
+	uint64 MovieStack = 0;
+	double MovieStartedAt = -1.0;
+	bool bInPlayBink = false;
 	TMap<FFormKey, TSharedPtr<struct FCESceneRun>> SceneRuns;
 	TMap<FFormKey, TSharedPtr<struct FDialogueInfo>> DialogueInfos;
 	TMap<FFormKey, FName> DialogueInfoPlugins;
@@ -432,7 +445,8 @@ private:
 	void SendInventoryEvent(const FFormKey& Reference, FName Event, const FFormKey& Item, TArray<CEScript::FScriptValue> Args);
 	ACECellActor* FindCellActor(const FFormKey& Reference) const;
 	/** The default activation of a reference (doors open and close); false if it has none here. */
-	bool DefaultActivate(const FFormKey& Reference);
+	/** A door opens or closes; a load door takes the player through (only when the player is the one using it). */
+	bool DefaultActivate(const FFormKey& Reference, bool bByPlayer = true);
 	FFormKey FormOf(const TSharedPtr<CEScript::FScriptInstance>& Instance) const;
 
 	TUniquePtr<CEScript::FScriptVM> VM;

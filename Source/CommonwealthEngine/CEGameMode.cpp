@@ -154,12 +154,15 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		};
 		Scripts->PlayMovie = [Host](const FString& Name)
 		{
-			if (ACEPlayerController* PC = Host()) PC->ClientPlayMovie(Name);
+			ACEPlayerController* PC = Host();
+			if (!PC) return false;
+			PC->ClientPlayMovie(Name);
+			return true;
 		};
 		Scripts->OpenMenu = [Host](const FString& Menu)
 		{
 			ACEPlayerController* PC = Host();
-			if (!PC || !Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase)) return false;
+			if (!PC || !(Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase) || Menu.Equals(TEXT("SPECIALMenu"), ESearchCase::IgnoreCase))) return false;
 			PC->ClientOpenMenu(Menu);
 			return true;
 		};
@@ -175,7 +178,8 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		};
 		Scripts->TravelThrough = [this](const FFormKey& Door, const FFormKey& TeleportDoor, const FPlacement& Arrival)
 		{
-			if (PendingTravel.IsSet()) return;
+			// A newer journey replaces one not begun (a script's MoveTo, then a door, in one go: the door wins).
+			if (PendingTravel.IsSet() && PendingTravel->Door == TeleportDoor) return;
 			UE_LOG(LogCommonwealth, Log, TEXT("Travel through %s to %s"), *Door.ToString(), *TeleportDoor.ToString());
 			PendingTravel = FPendingTravel{ TeleportDoor, Arrival };
 			GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->SetBusy(TEXT("Travelling"));
@@ -309,8 +313,19 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			ACECharacter* Body = Find(Reference);
 			return Body ? Body->GetActorBase() : FFormKey();
 		};
-		Scripts->UseFurniture = [Find](const FFormKey& Actor, const FFormKey& Furniture)
+		Scripts->UseFurniture = [Find, WeakMode](const FFormKey& Actor, const FFormKey& Furniture)
 		{
+			// The player on the way somewhere (a script's MoveTo or door just before): in it once there.
+			ACEGameMode* Mode = WeakMode.Get();
+			if (Mode && Actor == UCEScriptSubsystem::PlayerReference() && (Mode->PendingTravel || Mode->PendingArrival))
+			{
+				Mode->AfterTravel.Add([Find, Actor, Furniture]
+				{
+					ACECharacter* Body = Find(Actor);
+					if (!Body || !Body->UseFurnitureReference(Furniture)) UE_LOG(LogCommonwealth, Warning, TEXT("Furniture %s: the player isn't near it after travelling"), *Furniture.ToString());
+				});
+				return true;
+			}
 			ACECharacter* Body = Find(Actor);
 			return Body && Body->UseFurnitureReference(Furniture);
 		};
@@ -541,6 +556,12 @@ void ACEGameMode::TickPendingLoads()
 			UE_LOG(LogCommonwealth, Log, TEXT("Travelled to %s in %.2f s"), *Arrival.Name, FPlatformTime::Seconds() - Arrival.Start);
 		}
 		if (Arrival.OnArrived) Arrival.OnArrived();
+	}
+	if (!AfterTravel.IsEmpty() && !PendingTravel && !PendingArrival && !StartCenter)
+	{
+		TArray<TFunction<void()>> Run = MoveTemp(AfterTravel);
+		AfterTravel.Reset();
+		for (TFunction<void()>& F : Run) F();
 	}
 	if (PendingTravel && ++PendingTravel->Frames > 2)
 	{
@@ -1261,14 +1282,43 @@ void ACEGameMode::TickActors()
 	{
 		if (const APawn* Pawn = It->Get() ? It->Get()->GetPawn() : nullptr) Players.Add(Pawn->GetActorLocation());
 	}
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	// Actors scripts moved into a loaded cell from elsewhere (the spouse into the Kellogg memory).
+	TArray<FCellRenderList::FActor> Arrived;
+	TSet<FFormKey> LoadedCells;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) LoadedCells.Add(It->GetCell());
+	if (Scripts)
+	{
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = WorldData->GetGameData(Error);
+		for (const TPair<FFormKey, FFormKey>& Moved : Scripts->GetMovedCells())
+		{
+			if (Moved.Key == UCEScriptSubsystem::PlayerReference() || !LoadedCells.Contains(Moved.Value) || !Data) continue;
+			if (Data->GetDatabase().GetReferenceCell(Moved.Key) == Moved.Value) continue; // home: placed as usual
+			FRecordData Record;
+			FCellRenderList::FActor Actor;
+			if (!Data->GetDatabase().Read(Moved.Key, Record, Error) || Record.Type != CEData::MakeTag("ACHR") || !Scripts->GetMovedPlacement(Moved.Key, Actor.Placement)) continue;
+			Actor.Reference = Moved.Key;
+			Actor.Base = Record.GetFormKey(CEData::MakeTag("NAME"));
+			Arrived.Add(Actor);
+		}
+	}
+	auto Consider = [&](const FCellRenderList::FActor& Actor, const FFormKey& Cell)
+	{
+		// Disabled (from the start, or by a script since), or moved elsewhere by a script: not here.
+		if (Scripts ? Scripts->IsDisabled(Actor.Reference) : Actor.bStartsDisabled) return;
+		if (const FFormKey* MovedTo = Scripts ? Scripts->GetMovedCells().Find(Actor.Reference) : nullptr; MovedTo && !Cell.IsNull() && *MovedTo != Cell) return;
+		const FVector At = CEWorld::ToUnrealPosition(Actor.Placement.Position);
+		double Nearest = Players.IsEmpty() ? 0.0 : TNumericLimits<double>::Max();
+		for (const FVector& P : Players) Nearest = FMath::Min(Nearest, FVector::DistSquared(P, At));
+		Wanted.Add({ &Actor, Nearest });
+	};
+	for (const FCellRenderList::FActor& Actor : Arrived) Consider(Actor, FFormKey());
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
 	{
 		for (const FCellRenderList::FActor& Actor : It->GetPlacedActors())
 		{
-			const FVector At = CEWorld::ToUnrealPosition(Actor.Placement.Position);
-			double Nearest = Players.IsEmpty() ? 0.0 : TNumericLimits<double>::Max();
-			for (const FVector& P : Players) Nearest = FMath::Min(Nearest, FVector::DistSquared(P, At));
-			Wanted.Add({ &Actor, Nearest });
+			Consider(Actor, It->GetCell());
 		}
 	}
 	Wanted.Sort([](const FWanted& A, const FWanted& B) { return A.Distance < B.Distance; });

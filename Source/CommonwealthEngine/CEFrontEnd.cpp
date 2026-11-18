@@ -260,6 +260,11 @@ void FCEFrontEnd::StopMenuMovie()
 	if (UCEMovie* Playing = MenuMovie.Get()) Playing->Stop();
 	MenuMovie.Reset();
 	bMenuMovieTried = false;
+	if (MenuMusic)
+	{
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get())) Audio->Stop(MenuMusic, 1.5f);
+		MenuMusic = 0;
+	}
 }
 
 void FCEFrontEnd::ShowDialogueChoices(int32 Id, const TArray<FString>& Prompts)
@@ -395,7 +400,7 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	Screen = NewScreen;
 	if (ACECharacter* Body = GetBody(); Body && Was == EScreen::CharGen && NewScreen != EScreen::CharGen) Body->SetPortrait(false);
 	// A menu a script opened is done with: the script hears it closed (the race menu at Vault 111's lift asks again).
-	if (!ScriptMenu.IsEmpty() && Was == EScreen::CharGen && NewScreen != EScreen::CharGen)
+	if (!ScriptMenu.IsEmpty() && Was == ScriptMenuScreen && NewScreen != ScriptMenuScreen)
 	{
 		const FString Menu = MoveTemp(ScriptMenu);
 		ScriptMenu.Reset();
@@ -439,12 +444,13 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	case EScreen::Load: Widget = BuildLoad(); break;
 	case EScreen::Movie: Widget = BuildMovie(); break;
 	case EScreen::Dialogue: Widget = BuildDialogue(); break;
+	case EScreen::Special: Widget = BuildSpecial(); break;
 	default: break;
 	}
 	Viewport = View;
 	View->AddViewportWidgetContent(Widget.ToSharedRef(), 20);
 	SetInputForMenu(true);
-	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie"), TEXT("dialogue") };
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie"), TEXT("dialogue"), TEXT("special") };
 	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), Names[uint8(NewScreen)]);
 }
 
@@ -459,6 +465,17 @@ void FCEFrontEnd::Tick(float DeltaSeconds)
 		{
 			MenuMovie = Loop;
 			if (MenuBackdrop) MenuBackdrop->SetContent(Loop->MakeWidget());
+		}
+		// The title music: the game's main theme, or, where mods add numbered ones (mus_maintheme_1.xwm ..., as
+		// Random Main Menu plays them), one of those at random.
+		UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get());
+		if (Audio && !MenuMusic)
+		{
+			TArray<FString> Themes = GetData()->GetVfs().FindPaths(TEXT("music/special/mus_maintheme_"), TEXT(".xwm"));
+			if (Themes.IsEmpty()) Themes.Add(TEXT("music/special/mus_maintheme.xwm"));
+			const FString& Theme = Themes[FMath::RandRange(0, Themes.Num() - 1)];
+			MenuMusic = Audio->PlayFile(Theme, true, nullptr, 1.f, 0.f, 0.f, nullptr, TEXT("Music"));
+			UE_LOG(LogCommonwealth, Log, TEXT("Main menu music: %s%s"), *Theme, MenuMusic ? TEXT("") : TEXT(" (not found)"));
 		}
 	}
 	if (Screen == EScreen::PipBoy)
@@ -576,9 +593,22 @@ bool FCEFrontEnd::ChooseMessageBoxButton(int32 Index)
 
 bool FCEFrontEnd::OpenScriptMenu(const FString& Menu)
 {
+	if (Menu.Equals(TEXT("SPECIALMenu"), ESearchCase::IgnoreCase))
+	{
+		// From what the player has (1 each to start), and the name they go by.
+		const ACECharacter* Body = GetBody();
+		SpecialValues.Init(1, 7);
+		if (Body && Body->GetSpecial().Num() == 7) for (int32 i = 0; i < 7; ++i) SpecialValues[i] = Body->GetSpecial()[i];
+		SpecialName = FCESettings::Get().PlayerName;
+		Show(EScreen::Special);
+		ScriptMenu = Menu;
+		ScriptMenuScreen = EScreen::Special;
+		return true;
+	}
 	if (!Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase)) return false;
 	Show(EScreen::CharGen);
 	ScriptMenu = Menu;
+	ScriptMenuScreen = EScreen::CharGen;
 	return true;
 }
 
@@ -1322,4 +1352,82 @@ void FCEFrontEnd::Back()
 	FCESettings::Get().Save();
 	if (Screen == EScreen::Settings && GEngine && GEngine->GetGameUserSettings()) GEngine->GetGameUserSettings()->SaveSettings();
 	Show(BackTo);
+}
+
+TSharedRef<SWidget> FCEFrontEnd::BuildSpecial()
+{
+	constexpr int32 Total = 28;
+	const TCHAR* Names[] = { TEXT("Strength"), TEXT("Perception"), TEXT("Endurance"), TEXT("Charisma"), TEXT("Intelligence"), TEXT("Agility"), TEXT("Luck") };
+	if (SpecialValues.Num() != 7) SpecialValues.Init(1, 7);
+	auto Left = [this] { int32 Sum = 0; for (int32 V : SpecialValues) Sum += V; return Total - Sum; };
+	TSharedRef<SVerticalBox> Body = SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[TextRow(TEXT("Name"), [this] { return SpecialName; }, [this](const FString& T) { SpecialName = T.Left(32); }, TEXT("Your name"))]
+		+ SVerticalBox::Slot().AutoHeight()[Heading(TEXT("S.P.E.C.I.A.L."))];
+	for (int32 i = 0; i < 7; ++i)
+	{
+		auto Step = [this, i, Left](int32 Delta)
+		{
+			const int32 To = SpecialValues[i] + Delta;
+			if (To < 1 || To > 10 || (Delta > 0 && Left() <= 0)) return;
+			SpecialValues[i] = To;
+			PlayUISound(TEXT("UIMenuFocus"));
+		};
+		auto Small = [](const TCHAR* Text, TFunction<void()> OnClick, TFunction<bool()> Enabled)
+		{
+			return SNew(SBox).WidthOverride(40.f)
+			[
+				SNew(SButton).HAlign(HAlign_Center).IsEnabled_Lambda([Enabled] { return Enabled(); })
+				.OnClicked_Lambda([OnClick] { OnClick(); return FReply::Handled(); })
+				[SNew(STextBlock).Text(FText::FromString(Text)).Font(Font(15, "Bold"))]
+			];
+		};
+		Body->AddSlot().AutoHeight().Padding(0.f, 3.f)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[SNew(SBox).WidthOverride(200.f)[Label(Names[i], 16, Ink)]]
+			+ SHorizontalBox::Slot().AutoWidth()[Small(TEXT("-"), [Step] { Step(-1); }, [this, i] { return SpecialValues[i] > 1; })]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+			[
+				SNew(SBox).WidthOverride(50.f).HAlign(HAlign_Center)
+				[SNew(STextBlock).Text_Lambda([this, i] { return FText::AsNumber(SpecialValues[i]); }).Font(Font(18, "Bold")).ColorAndOpacity(Ink)]
+			]
+			+ SHorizontalBox::Slot().AutoWidth()[Small(TEXT("+"), [Step] { Step(1); }, [this, i, Left] { return SpecialValues[i] < 10 && Left() > 0; })]
+		];
+	}
+	Body->AddSlot().AutoHeight().Padding(0.f, 12.f, 0.f, 0.f)
+	[
+		SNew(STextBlock).Text_Lambda([Left] { const int32 N = Left(); return FText::FromString(N ? FString::Printf(TEXT("Points left: %d"), N) : FString(TEXT("All points spent"))); }).Font(Font(14)).ColorAndOpacity(Dim)
+	];
+	Body->AddSlot().AutoHeight().Padding(0.f, 16.f, 0.f, 0.f)
+	[
+		MenuButton(TEXT("Done"), [this]
+		{
+			TArray<uint8> Values;
+			for (int32 V : SpecialValues) Values.Add(uint8(V));
+			const FString Name = SpecialName.TrimStartAndEnd();
+			if (!Name.IsEmpty())
+			{
+				FCESettings::Get().PlayerName = Name;
+				FCESettings::Get().Save();
+			}
+			if (Owner.IsValid()) Owner->ServerSetSpecial(Name, Values);
+			Hide();
+		}, [Left, this] { return Left() == 0 && !SpecialName.TrimStartAndEnd().IsEmpty(); }, TEXT("Spend every point and enter a name"))
+	];
+	return SNew(SBorder)
+		.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+		.BorderBackgroundColor(FLinearColor(0.012f, 0.016f, 0.012f, 0.94f))
+		.HAlign(HAlign_Fill).VAlign(VAlign_Fill)
+		[
+			SNew(SOverlay)
+			+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Fill).Padding(120.f, 80.f, 0.f, 60.f)
+			[
+				SNew(SBox).WidthOverride(620.f)
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 12.f)[SNew(STextBlock).Text(FText::FromString(TEXT("YOU'RE S.P.E.C.I.A.L."))).Font(Font(32, "Bold")).ColorAndOpacity(Ink)]
+					+ SVerticalBox::Slot().FillHeight(1.f)[SNew(SScrollBox) + SScrollBox::Slot()[Body]]
+				]
+			]
+		];
 }

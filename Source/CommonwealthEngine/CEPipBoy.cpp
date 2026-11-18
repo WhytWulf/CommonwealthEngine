@@ -13,6 +13,7 @@
 #include "CEWorld/CEExteriorActor.h"
 #include "CEWorld/CEInventory.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEData/RecordData.h"
 #include "CEData/DdsFile.h"
@@ -534,14 +535,25 @@ void FCEFrontEnd::RefreshPipBoy()
 			List->RemoveAddedChildren();
 			const TCHAR* Names[] = { TEXT("$STRENGTH"), TEXT("$PERCEPTION"), TEXT("$ENDURANCE"), TEXT("$CHARISMA"), TEXT("$INTELLIGENCE"), TEXT("$AGILITY"), TEXT("$LUCK") };
 			const int32 Selected = FMath::Clamp(PipScroll, 0, 6);
+			// What the player chose (the S.P.E.C.I.A.L. menu); the host's live in the scripts' actor values (kept in saves).
+			int32 Values[7] = { 1, 1, 1, 1, 1, 1, 1 };
+			const ACECharacter* Me = GetBody();
+			if (Me && Me->GetSpecial().Num() == 7) for (int32 i = 0; i < 7; ++i) Values[i] = Me->GetSpecial()[i];
+			else if (const UCEScriptSubsystem* Scripts = Owner->HasAuthority() && Owner->IsLocalController() ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
+			{
+				for (int32 i = 0; i < 7; ++i)
+				{
+					const float V = Scripts->GetActorValue(UCEScriptSubsystem::PlayerReference(), FFormKey(TEXT("Fallout4.esm"), 0x2C2 + i));
+					if (V >= 1.f) Values[i] = FMath::RoundToInt(V);
+				}
+			}
 			for (int32 i = 0; i < 7; ++i)
 			{
 				FSwfNode* Row = List->AddChild(FSwfNode::CreateClass(PipPage->GetMovieRef(), TEXT("SPECIALListEntry")), FString::Printf(TEXT("Row%d"), i));
 				if (!Row) break;
 				Row->SetPosition(FVector2f(0.f, i * RowHeight));
-				// S.P.E.C.I.A.L. isn't tracked yet: the game's starting ones.
 				if (FSwfNode* T = Row->GetChild(TEXT("textField"))) { T->SetText(Names[i]); T->SetTextColor(Highlighted(i == Selected)); }
-				if (FSwfNode* V = Row->GetChild(TEXT("Value_tf"))) { V->SetText(TEXT("1")); V->SetTextColor(Highlighted(i == Selected)); }
+				if (FSwfNode* V = Row->GetChild(TEXT("Value_tf"))) { V->SetText(FString::FromInt(Values[i])); V->SetTextColor(Highlighted(i == Selected)); }
 				if (FSwfNode* B = Row->GetChild(TEXT("border"))) { B->SetVisible(i == Selected); B->SetAlpha(1.f); }
 			}
 		}
@@ -751,26 +763,49 @@ void FCEFrontEnd::PipPointer(const FVector2D& Absolute, bool bClick)
 			}
 		}
 		else Tried = TEXT(" no page header");
-		UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy: click at %.0f,%.0f (headers:%s)"), Stage.X, Stage.Y, *Tried);
-	}
-	// List rows: hovering picks, clicking uses.
-	if (PipTab == EPipTab::Inv && PipPage)
-	{
-		if (FSwfNode* List = PipPage->GetChild(TEXT("List_mc")))
+		// The sub pages' names under it (STATUS / S.P.E.C.I.A.L. / PERKS, the inventory's kinds, ...): the shown ones go to theirs.
+		if (FSwfNode* Tabs = PipRoot->Find(TEXT("Menu_mc.Header_mc.TabHeader_mc")); Tabs && Tabs->IsVisible())
 		{
-			for (const TSharedPtr<FSwfNode>& Row : List->GetChildren())
+			const TPair<const TCHAR*, int32> Slots[] = { { TEXT("LeftTwo"), -2 }, { TEXT("LeftOne"), -1 }, { TEXT("RightOne"), 1 }, { TEXT("RightTwo"), 2 } };
+			const int32 Tab = int32(PipTab);
+			for (const TPair<const TCHAR*, int32>& Slot : Slots)
 			{
-				if (!Row->GetName().StartsWith(TEXT("Row")) || !PipView->GetStageBounds(*Row).IsInside(Stage)) continue;
-				const int32 Index = FCString::Atoi(*Row->GetName().Mid(3));
-				if (PipRows.IsValidIndex(Index) && PipRows[Index].Item != PipSelected)
-				{
-					PipSelected = PipRows[Index].Item;
-					RefreshPipBoy();
-				}
-				if (bClick) PipUse();
+				FSwfNode* Item = Tabs->Find(*FString::Printf(TEXT("AlphaHolder.%s"), Slot.Key));
+				if (!Item || !Item->IsVisible() || !PipView->GetStageBounds(*Item).IsInside(Stage)) continue;
+				UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy: click at %.0f,%.0f: sub page %d"), Stage.X, Stage.Y, PipSubTab[Tab] + Slot.Value);
+				PipSetTab(Tab, PipSubTab[Tab] + Slot.Value);
 				return;
 			}
 		}
+		UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy: click at %.0f,%.0f (headers:%s)"), Stage.X, Stage.Y, *Tried);
+	}
+	if (!PipPage) return;
+	// List rows: hovering picks, clicking uses (items) or opens (quests).
+	FSwfNode* List = nullptr;
+	if (PipTab == EPipTab::Inv) List = PipPage->GetChild(TEXT("List_mc"));
+	else if (PipTab == EPipTab::Data && PipSubTab[2] == 0) List = PipPage->Find(TEXT("QuestsTab_mc.QuestsList_mc"));
+	else if (PipTab == EPipTab::Stat && PipSubTab[0] == 1) List = PipPage->Find(TEXT("SPECIALTab_mc.List_mc"));
+	if (!List) return;
+	for (const TSharedPtr<FSwfNode>& Row : List->GetChildren())
+	{
+		if (!Row->GetName().StartsWith(TEXT("Row")) || !PipView->GetStageBounds(*Row).IsInside(Stage)) continue;
+		const int32 Index = FCString::Atoi(*Row->GetName().Mid(3));
+		if (PipTab == EPipTab::Stat)
+		{
+			if (PipScroll != Index)
+			{
+				PipScroll = Index;
+				RefreshPipBoy();
+			}
+			return;
+		}
+		if (PipRows.IsValidIndex(Index) && PipRows[Index].Item != PipSelected)
+		{
+			PipSelected = PipRows[Index].Item;
+			RefreshPipBoy();
+		}
+		if (bClick && PipTab == EPipTab::Inv) PipUse();
+		return;
 	}
 }
 
