@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "CEScript/PexFile.h"
 #include "CEData/SceneRecords.h"
 #include "CEData/LoadOrder.h"
 #include "CEWorld/CEWeaponModel.h"
@@ -261,19 +262,26 @@ void ACEPlayerController::NewGame()
 		ACEPlayerController* PC = Self.Get();
 		if (!PC) return;
 		if (PC->FrontEnd) PC->FrontEnd->Hide();
-		PC->bCharGenWhenReady = true;
+		// The prologue opens character creation itself (the mirror); otherwise it's straight away.
+		static IConsoleVariable* Prologue = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Prologue"));
+		PC->bCharGenWhenReady = !(Prologue && Prologue->GetInt());
 		PC->CharGenRequested = FPlatformTime::Seconds();
 		PC->ServerNewGame();
 	};
-	if (FrontEnd && CVarIntro.GetValueOnGameThread() && FrontEnd->PlayMovie(TEXT("Intro.bk2"), Start)) return;
-	if (!FrontEnd || !CVarIntro.GetValueOnGameThread()) Start();
+	// The prologue plays the intro itself (its first stage, Game.PlayBink).
+	static IConsoleVariable* Prologue = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Prologue"));
+	const bool bPrologue = Prologue && Prologue->GetInt();
+	if (!bPrologue && FrontEnd && CVarIntro.GetValueOnGameThread() && FrontEnd->PlayMovie(TEXT("Intro.bk2"), Start)) return;
+	if (bPrologue || !FrontEnd || !CVarIntro.GetValueOnGameThread()) Start();
 }
 
 void ACEPlayerController::ServerNewGame_Implementation()
 {
 	if (ACEGameMode* GameMode = GetWorld()->GetAuthGameMode<ACEGameMode>())
 	{
-		GameMode->NewGame(CVarNewGameCell.GetValueOnGameThread());
+		// The prologue unless it's off (ce.Prologue 0): then ce.NewGameCell.
+		static IConsoleVariable* Prologue = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Prologue"));
+		GameMode->NewGame(Prologue && Prologue->GetInt() ? FString() : CVarNewGameCell.GetValueOnGameThread());
 	}
 }
 
@@ -1095,6 +1103,13 @@ void ACEPlayerController::ClientOpenMenu_Implementation(const FString& Menu)
 void ACEPlayerController::ServerMenuClosed_Implementation(const FString& Menu)
 {
 	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->OnMenuOpenClose(Menu, false);
+	// Character creation is done sitting at the furniture a script put the player in (the bathroom sink): done, they get up.
+	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn()); Body && Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase) && Body->IsUsingFurniture()) Body->LeaveFurniture();
+}
+
+void ACEPlayerController::ClientPlayMovie_Implementation(const FString& Name)
+{
+	if (FrontEnd && CVarIntro.GetValueOnGameThread()) FrontEnd->PlayMovie(Name, nullptr);
 }
 
 void ACEPlayerController::ClientSetInputDisabled_Implementation(uint32 Flags)
@@ -1130,6 +1145,71 @@ void ACEPlayerController::dialoguepick(int32 Choice)
 	if (FrontEnd) FrontEnd->ChooseDialogue(Choice);
 	else ServerMessageBoxChosen(PendingDialogue, Choice);
 	PendingDialogue = -1;
+}
+
+void ACEPlayerController::scriptdis(const FString& Script, const FString& Function, const FString& Needle)
+{
+	using namespace CEScript;
+	FString Error;
+	UCEWorldSubsystem* World = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	const FString Path = FString::Printf(TEXT("scripts/%s.pex"), *Script.Replace(TEXT(":"), TEXT("/")).ToLower());
+	TArray64<uint8> Bytes;
+	FPexFile Pex;
+	if (!Data->GetVfs().ReadFile(Path, Bytes, Error) || !ParsePex(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), Pex, Error))
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("scriptdis %s: %s"), *Path, *Error);
+		return;
+	}
+	auto Arg = [&Pex](const FPexValue& V) -> FString
+	{
+		switch (V.Type)
+		{
+		case EPexValueType::Identifier: return Pex.Name(V).ToString();
+		case EPexValueType::String: return FString::Printf(TEXT("\"%s\""), *Pex.String(V));
+		case EPexValueType::Int: return FString::FromInt(V.Int);
+		case EPexValueType::Float: return FString::SanitizeFloat(V.Float);
+		case EPexValueType::Bool: return V.Bool ? TEXT("true") : TEXT("false");
+		default: return TEXT("none");
+		}
+	};
+	auto Dump = [&](const FString& Where, const FPexFunction& F)
+	{
+		if (!Function.IsEmpty() && !F.Name.ToString().Equals(Function, ESearchCase::IgnoreCase)) return;
+		TArray<FString> Lines;
+		bool bHit = Needle.IsEmpty();
+		for (int32 i = 0; i < F.Code.Num(); ++i)
+		{
+			const FPexInstruction& I = F.Code[i];
+			TArray<FString> Args;
+			for (const FPexValue& V : I.Args) Args.Add(Arg(V));
+			const FString Line = FString::Printf(TEXT("    %3d L%d %s %s"), i, F.Lines.IsValidIndex(i) ? F.Lines[i] : 0, PexOpName(I.Op), *FString::Join(Args, TEXT(", ")));
+			if (!bHit && Line.Contains(Needle)) bHit = true;
+			Lines.Add(Line);
+		}
+		if (!bHit) return;
+		UE_LOG(LogCommonwealth, Log, TEXT("scriptdis: %s.%s(%d params)%s"), *Where, *F.Name.ToString(), F.Params.Num(), F.IsNative() ? TEXT(" native") : TEXT(""));
+		for (const FString& L : Lines) UE_LOG(LogCommonwealth, Log, TEXT("scriptdis:%s"), *L);
+	};
+	for (const FPexObject& O : Pex.Objects)
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("scriptdis: %s extends %s, %d states"), *O.Name.ToString(), *O.Parent.ToString(), O.States.Num());
+		for (const FPexState& S : O.States)
+		{
+			for (const FPexFunction& F : S.Functions) Dump(FString::Printf(TEXT("%s[%s]"), *O.Name.ToString(), *S.Name.ToString()), F);
+		}
+		for (const FPexProperty& P : O.Properties)
+		{
+			if (P.Getter) Dump(FString::Printf(TEXT("%s.%s.get"), *O.Name.ToString(), *P.Name.ToString()), *P.Getter);
+			if (P.Setter) Dump(FString::Printf(TEXT("%s.%s.set"), *O.Name.ToString(), *P.Name.ToString()), *P.Setter);
+		}
+	}
+}
+
+void ACEPlayerController::closemenu()
+{
+	if (FrontEnd) FrontEnd->Hide();
 }
 
 void ACEPlayerController::startscene(const FString& Scene, int32 Phase, bool bForce)

@@ -2991,6 +2991,21 @@ void ACECellActor::AddTriggerVolume(const FFormKey& Reference, const FPlacement&
 	TriggerReferences.Add(Box, Reference);
 }
 
+void ACECellActor::MoveTriggerVolume(const FFormKey& Reference, const FPlacement& Placement, const FVector3f& Extents)
+{
+	for (const TPair<TObjectKey<UPrimitiveComponent>, FFormKey>& Pair : TriggerReferences)
+	{
+		UPrimitiveComponent* Box = Pair.Key.ResolveObjectPtr();
+		if (Pair.Value == Reference && Box)
+		{
+			Box->SetMobility(EComponentMobility::Movable);
+			Box->SetWorldTransform(CEWorld::ToUnrealTransform(Placement));
+			return;
+		}
+	}
+	AddTriggerVolume(Reference, Placement, Extents);
+}
+
 namespace
 {
 	/** The reference a character stands for in scripts: the player's for a player-controlled one (others: none yet). */

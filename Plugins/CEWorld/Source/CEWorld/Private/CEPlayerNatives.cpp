@@ -115,6 +115,13 @@ void UCEScriptSubsystem::RegisterPlayerNatives()
 		PendingMenuEvents.Add({ Menu, false });
 	};
 	V.RegisterNative(Game, TEXT("ShowRaceMenu"), [ShowMenu](FNativeCall&) { ShowMenu(TEXT("LooksMenu")); });
+	// PlayBink(Filename, Interruptible, MuteAudio, MuteMusic, Letterbox, IsNewGameBink).
+	V.RegisterNative(Game, TEXT("PlayBink"), [this](FNativeCall& C)
+	{
+		const FString Name = C.Args.Num() ? C.Args[0].AsString() : FString();
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: video %s"), *Name);
+		if (PlayMovie && !Name.IsEmpty()) PlayMovie(Name);
+	});
 	V.RegisterNative(Game, TEXT("ShowSPECIALMenu"), [ShowMenu](FNativeCall&) { ShowMenu(TEXT("SPECIALMenu")); });
 	V.RegisterNative(Game, TEXT("ShowPipboyPlugin"), [](FNativeCall&) {});
 	V.RegisterNative(TEXT("ScriptObject"), TEXT("RegisterForMenuOpenCloseEvent"), [this](FNativeCall& C)
@@ -168,6 +175,13 @@ void UCEScriptSubsystem::UpdateInputLayers()
 	InputDisabled = Now;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: player controls disabled: 0x%x (%d layers)"), Now.Flags, InputLayers.Num());
 	if (SetInputDisabled) SetInputDisabled(Now);
+}
+
+void UCEScriptSubsystem::NotifyFurniture(const FFormKey& Actor, const FFormKey& Furniture, bool bSat)
+{
+	if (!VM || Actor.IsNull()) return;
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s %s %s"), *Actor.ToString(), bSat ? TEXT("sits in") : TEXT("gets up from"), *Furniture.ToString());
+	SendRefEvent(Actor, bSat ? FName(TEXT("OnSit")) : FName(TEXT("OnGetUp")), { FormValue(Furniture, TEXT("ObjectReference")) });
 }
 
 void UCEScriptSubsystem::OnMenuOpenClose(const FString& Menu, bool bOpening)

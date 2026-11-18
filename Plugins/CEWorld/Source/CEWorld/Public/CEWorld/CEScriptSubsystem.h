@@ -169,6 +169,8 @@ public:
 	TFunction<int32(const FFormKey& Reference, const FFormKey& Item)> CountCharacterItem;
 	TFunction<bool(const FFormKey& Reference, FPlacement& Out)> LocateCharacter;
 	TFunction<bool(const FFormKey& Reference, const FPlacement& To)> MoveCharacter;
+	/** MoveTo a reference somewhere else (another cell or worldspace): the player travels there. False: not that case. */
+	TFunction<bool(const FFormKey& Reference, const FFormKey& Target, const FPlacement& To)> MoveToReference;
 	TFunction<bool(const FFormKey& Reference, const FFormKey& Item, bool bEquip)> EquipCharacterItem;
 	/**
 	 * Set by the game module. UseFurniture: an actor (a character's reference) uses placed furniture (a script's
@@ -217,6 +219,10 @@ public:
 	 * "SPECIALMenu"...) for the player; false if there's none here. Its closing is reported with OnMenuOpenClose.
 	 */
 	TFunction<bool(const FString& Menu)> OpenMenu;
+	/** Game.PlayBink: a video ("Intro.bk2", under Data/Video) full screen for the player. */
+	TFunction<void(const FString& Name)> PlayMovie;
+	/** An actor sat in furniture or got up from it (the game module tells): OnSit / OnGetUp for its scripts. */
+	void NotifyFurniture(const FFormKey& Actor, const FFormKey& Furniture, bool bSat);
 	/** Set by the game module: the players' input enable layers changed (what's disabled now: see FCEInputDisabled). */
 	TFunction<void(const struct FCEInputDisabled& Disabled)> SetInputDisabled;
 	/** Set by the game module: the camera to first (true) or third person (Game.ForceFirstPerson / ForceThirdPerson). */
@@ -402,6 +408,8 @@ private:
 	void BindForm(const FFormKey& Form);
 	/** Sends a reference's event to its scripts and to the scripts of the aliases holding it. */
 	void SendRefEvent(const FFormKey& Reference, FName Event, TArray<CEScript::FScriptValue> Args = {});
+	/** A trigger volume a script moved (Start Me Up's bathroom trigger): its box goes where it was put, in a loaded cell. */
+	void MoveTriggerIfAny(const FFormKey& Reference, const FPlacement& To);
 	/**
 	 * A condition's value for scripts' purposes (quest stages, alias fills): Subject is the run-on-subject reference
 	 * (or location), Quest resolves alias parameters. Unset for functions not known here (CEScriptConditions.cpp).

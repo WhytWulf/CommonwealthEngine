@@ -14,6 +14,11 @@
 #include "CEData/RecordData.h"
 #include "CEData/RenderRecords.h"
 #include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEQuests.h"
+
+static TAutoConsoleVariable<int32> CVarPrologue(TEXT("ce.Prologue"), 1,
+	TEXT("New games play the prologue (prewar Sanctuary to the cryo pod); 0 starts at ce.NewGameCell."));
+
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "CEWorld/CEAssetCache.h"
@@ -147,6 +152,10 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			if (ACECharacter* Body = Find(Actor)) Body->SetScenePackages(Packages);
 		};
+		Scripts->PlayMovie = [Host](const FString& Name)
+		{
+			if (ACEPlayerController* PC = Host()) PC->ClientPlayMovie(Name);
+		};
 		Scripts->OpenMenu = [Host](const FString& Menu)
 		{
 			ACEPlayerController* PC = Host();
@@ -232,7 +241,9 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				FFormKey Base = S && S->ActorBaseOf ? S->ActorBaseOf(Line.Speaker) : FFormKey();
 				FRecordData R;
 				if (Base.IsNull() && Data->GetDatabase().Read(Line.Speaker, R, Error)) Base = R.GetFormKey(CEData::MakeTag("NAME"));
-				if (!Base.IsNull()) Name = Data->GetDisplayName(Base);
+				// Its name as shown (FULL): one without (the prologue's spouse) is said without a name, never its editor ID.
+				FRecordData BaseRecord;
+				if (!Base.IsNull() && Data->GetDatabase().Read(Base, BaseRecord, Error)) Name = Data->GetText(BaseRecord, CEData::MakeTag("FULL"));
 			}
 			if (Body)
 			{
@@ -274,6 +285,23 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			ACECharacter* Body = Find(Reference);
 			if (!Body) return false;
 			Body->TeleportTo(CEWorld::ToUnrealPosition(To.Position), FRotator(0.0, CEWorld::ToUnrealYaw(To.Rotation.Z), 0.0));
+			return true;
+		};
+		Scripts->MoveToReference = [WeakMode](const FFormKey& Reference, const FFormKey& Target, const FPlacement& To)
+		{
+			ACEGameMode* Mode = WeakMode.Get();
+			if (!Mode || Reference != UCEScriptSubsystem::PlayerReference()) return false;
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = Mode->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+			if (!Data) return false;
+			const FFormKey Cell = Data->GetDatabase().GetReferenceCell(Target);
+			if (Cell.IsNull()) return false;
+			const FFormKey World = Data->GetDatabase().GetCellWorld(Cell);
+			const bool bHere = World.IsNull() ? (Mode->CellActor && Mode->CellActor->GetCell() == Cell) : (Mode->Exterior && Mode->Exterior->GetWorldSpace() == World);
+			if (bHere) return false;
+			// Somewhere else: there, as through a load door (next frame: the script that asked is still running).
+			UE_LOG(LogCommonwealth, Log, TEXT("MoveTo: the player goes to %s (cell %s)"), *Target.ToString(), *Cell.ToString());
+			Mode->PendingTravel = FPendingTravel{ Target, To, 0 };
 			return true;
 		};
 		Scripts->ActorBaseOf = [Find](const FFormKey& Reference)
@@ -366,6 +394,15 @@ void ACEGameMode::StartPlay()
 
 void ACEGameMode::NewGame(const FString& CellName)
 {
+	if (CVarPrologue.GetValueOnGameThread() && CellName.IsEmpty())
+	{
+		if (!CellActor && !Exterior)
+		{
+			bPendingPrologue = true; // TickPendingLoads, once the data is in
+			return;
+		}
+		if (NewGameFromPrologue()) return;
+	}
 	UE_LOG(LogCommonwealth, Log, TEXT("New game in %s"), *CellName);
 	if (!CellActor && !Exterior)
 	{
@@ -374,6 +411,87 @@ void ACEGameMode::NewGame(const FString& CellName)
 	}
 	const FString Result = CenterOnCell(CellName);
 	UE_LOG(LogCommonwealth, Log, TEXT("New game: %s"), *Result);
+}
+
+namespace
+{
+	FFormKey WorldStartForm(const TCHAR* Key)
+	{
+		FString Entry;
+		GConfig->GetString(TEXT("CommonwealthEngine.WorldStart"), Key, Entry, GGameIni);
+		return CEData::ParseFormKey(Entry);
+	}
+}
+
+bool ACEGameMode::StartAtReference(const FFormKey& Reference, FString& OutError, TFunction<void()> OnArrived)
+{
+	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(OutError);
+	if (!Data) return false;
+	FRecordData R;
+	FPlacedReference Placed;
+	if (!Data->GetDatabase().Read(Reference, R, OutError) || !CEData::DecodeReference(R, Placed))
+	{
+		OutError = FString::Printf(TEXT("%s isn't a placed reference"), *Reference.ToString());
+		return false;
+	}
+	const FFormKey Cell = Data->GetDatabase().GetReferenceCell(Reference);
+	const FFormKey World = Cell.IsNull() ? FFormKey() : Data->GetDatabase().GetCellWorld(Cell);
+	const FVector Location = CEWorld::ToUnrealPosition(Placed.Placement.Position);
+	const FRotator Facing(0.f, CEWorld::ToUnrealRotation(Placed.Placement.Rotation).Rotator().Yaw, 0.f);
+	if (!World.IsNull())
+	{
+		if (!SwitchToExterior(World, Location, OutError, false)) return false;
+		FPendingArrival Arrival;
+		Arrival.Location = Location;
+		Arrival.Facing = Facing;
+		Arrival.Name = Reference.ToString();
+		Arrival.Start = FPlatformTime::Seconds();
+		Arrival.OnArrived = MoveTemp(OnArrived);
+		PendingArrival = MoveTemp(Arrival);
+		return true;
+	}
+	if (Cell.IsNull() || !SwitchToCell(Cell, OutError)) return false;
+	PlacePlayers(Location, Facing, false, false);
+	if (OnArrived) OnArrived();
+	return true;
+}
+
+bool ACEGameMode::NewGameFromPrologue()
+{
+	const FFormKey Quest = WorldStartForm(TEXT("PrologueQuest"));
+	const FFormKey Start = WorldStartForm(TEXT("PrologueStart"));
+	if (Quest.IsNull() || Start.IsNull()) return false;
+	FString Error;
+	TWeakObjectPtr<ACEGameMode> Self(this);
+	const bool bOk = StartAtReference(Start, Error, [Self, Quest]
+	{
+		// The quest takes it from here: its scenes and stages (the mirror, character creation, the knock at the door...).
+		UCEScriptSubsystem* Scripts = Self.IsValid() ? Self->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		const bool bStarted = Scripts && Scripts->StartQuest(Quest);
+		UE_LOG(LogCommonwealth, Log, TEXT("Prologue: %s %s"), *Quest.ToString(), bStarted ? TEXT("started") : TEXT("didn't start"));
+	});
+	if (!bOk) UE_LOG(LogCommonwealth, Warning, TEXT("Prologue: can't start at %s: %s"), *Start.ToString(), *Error);
+	return bOk;
+}
+
+bool ACEGameMode::IsProloguePlaying() const
+{
+	// From the quests (so a saved game knows too): the prologue's quest runs and the one after it hasn't begun.
+	const FFormKey Quest = WorldStartForm(TEXT("PrologueQuest"));
+	const FFormKey End = WorldStartForm(TEXT("PrologueEndQuest"));
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FCEQuests* Quests = Scripts ? Scripts->GetQuests() : nullptr;
+	if (Quest.IsNull() || !Quests || !Quests->IsRunning(Quest)) return false;
+	return End.IsNull() || (!Quests->IsRunning(End) && Quests->GetStage(End) <= 0);
+}
+
+void ACEGameMode::PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& ErrorMessage)
+{
+	Super::PreLogin(Options, Address, UniqueId, ErrorMessage);
+	if (ErrorMessage.IsEmpty() && GetNumPlayers() > 0 && IsProloguePlaying())
+	{
+		ErrorMessage = TEXT("The host is still in the prologue. Join once they're out of the cryo pod.");
+	}
 }
 
 void ACEGameMode::TickPendingLoads()
@@ -391,6 +509,11 @@ void ACEGameMode::TickPendingLoads()
 		static TAutoConsoleVariable<int32> CVarAutosave(TEXT("ce.Save.Autosave"), 1, TEXT("Autosave after going through a load door (the slot \"Autosave\")."));
 		bAutosavePending = false;
 		if (CVarAutosave.GetValueOnGameThread()) SaveGame(TEXT("Autosave"), true);
+	}
+	if (bPendingPrologue && Subsystem->IsGameDataReady())
+	{
+		bPendingPrologue = false;
+		if (!NewGameFromPrologue()) LoadStartCell(TEXT("Vault111Cryo"));
 	}
 	if (!PendingStartCell.IsEmpty() && Subsystem->IsGameDataReady())
 	{
@@ -417,6 +540,7 @@ void ACEGameMode::TickPendingLoads()
 			Exterior->ReleaseFocus();
 			UE_LOG(LogCommonwealth, Log, TEXT("Travelled to %s in %.2f s"), *Arrival.Name, FPlatformTime::Seconds() - Arrival.Start);
 		}
+		if (Arrival.OnArrived) Arrival.OnArrived();
 	}
 	if (PendingTravel && ++PendingTravel->Frames > 2)
 	{

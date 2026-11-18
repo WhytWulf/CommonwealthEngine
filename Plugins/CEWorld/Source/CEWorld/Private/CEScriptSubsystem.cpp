@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CECoordinates.h"
 #include "CEScriptState.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEGameData.h"
@@ -292,6 +293,28 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: cell %s has %d scripted references, %d trigger volumes (bound in %.1f ms)"), *Cell->GetCell().ToString(), Scripted.Num(), NumTriggers,
 		(FPlatformTime::Seconds() - Start) * 1000.0);
+}
+
+void UCEScriptSubsystem::MoveTriggerIfAny(const FFormKey& Reference, const FPlacement& To)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	FRecordData Record;
+	FPlacedReference Placed;
+	FString Error;
+	if (!Data || !Data->GetDatabase().Read(Reference, Record, Error) || !CEData::DecodeReference(Record, Placed) || Placed.PrimitiveType != 1) return;
+	BindReference(Reference);
+	// Any loaded cell holds the box (it's placed in world space): the nearest, so it goes when that part unloads.
+	ACECellActor* Best = nullptr;
+	double BestDist = TNumericLimits<double>::Max();
+	const FVector At = CEWorld::ToUnrealPosition(To.Position);
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		const double D = FVector::DistSquared(It->GetActorLocation(), At);
+		if (!Best || D < BestDist) { Best = *It; BestDist = D; }
+	}
+	if (!Best) return;
+	Best->MoveTriggerVolume(Reference, To, Placed.PrimitiveExtents);
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: trigger %s moved to %s"), *Reference.ToString(), *To.Position.ToString());
 }
 
 void UCEScriptSubsystem::OnCellUnloaded(ACECellActor* Cell)

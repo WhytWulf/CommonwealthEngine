@@ -163,13 +163,15 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 		// have it, so the world start (the state the opening leaves) is dropped.
 		if (CEData::IsWorldStartActive())
 		{
-			static const FFormKey Opening = []
+			auto Configured = [](const TCHAR* Key)
 			{
 				FString Entry;
-				GConfig->GetString(TEXT("CommonwealthEngine.WorldStart"), TEXT("OpeningQuest"), Entry, GGameIni);
+				GConfig->GetString(TEXT("CommonwealthEngine.WorldStart"), Key, Entry, GGameIni);
 				return CEData::ParseFormKey(Entry);
-			}();
-			if (!Opening.IsNull() && Quest == Opening)
+			};
+			static const FFormKey Opening = Configured(TEXT("OpeningQuest"));
+			static const FFormKey Prologue = Configured(TEXT("PrologueQuest"));
+			if ((!Opening.IsNull() && Quest == Opening) || (!Prologue.IsNull() && Quest == Prologue))
 			{
 				UE_LOG(LogCEWorld, Log, TEXT("Quest %s: the opening is being played; the world start no longer applies"), *Quest.ToString());
 				CEData::EndWorldStart();

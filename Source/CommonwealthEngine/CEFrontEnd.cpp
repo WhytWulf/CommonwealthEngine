@@ -587,7 +587,21 @@ TSharedRef<SWidget> FCEFrontEnd::BuildMessageBox()
 	TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
 	for (int32 i = 0; i < MessageBoxButtons.Num(); ++i)
 	{
-		List->AddSlot().AutoHeight().HAlign(HAlign_Center)[MenuButton(MessageBoxButtons[i], [this, i] { ChooseMessageBoxButton(i); })];
+		// Long answers (Start Me Up's "What is the last thing you remember?") wrap instead of being cut off.
+		List->AddSlot().AutoHeight().HAlign(HAlign_Fill).Padding(0.f, 3.f)
+		[
+			SNew(SBox).MinDesiredWidth(280.f).MaxDesiredWidth(560.f)
+			[
+				SNew(SButton)
+				.HAlign(HAlign_Center)
+				.ContentPadding(FMargin(14.f, 6.f))
+				.OnHovered_Lambda([] { PlayUISound(TEXT("UIMenuFocus")); })
+				.OnClicked_Lambda([this, i] { PlayUISound(TEXT("UIMenuOK")); ChooseMessageBoxButton(i); return FReply::Handled(); })
+				[
+					SNew(STextBlock).Text(FText::FromString(MessageBoxButtons[i])).Font(Font(16)).AutoWrapText(true).Justification(ETextJustify::Center)
+				]
+			]
+		];
 	}
 	return SNew(SBorder)
 		.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))

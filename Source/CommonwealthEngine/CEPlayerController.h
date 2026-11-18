@@ -63,6 +63,12 @@ public:
 	/** Debug: picks a dialogue choice (0 positive, 1 negative, 2 neutral, 3 question). */
 	UFUNCTION(Exec)
 	void dialoguepick(int32 Choice);
+	/** Debug: closes the open menu screen as its Done/Back would (character creation, the Pip-Boy...). */
+	UFUNCTION(Exec)
+	void closemenu();
+	/** Debug: lists a script's functions (or one, or those calling Needle) with their instructions, from its .pex. */
+	UFUNCTION(Exec)
+	void scriptdis(const FString& Script, const FString& Function = TEXT(""), const FString& Needle = TEXT(""));
 	/** Debug: starts a scene (editor ID) / lists playing scenes. */
 	UFUNCTION(Exec)
 	void startscene(const FString& Scene, int32 Phase = 0, bool bForce = false);
@@ -82,6 +88,9 @@ public:
 	/** Server -> client: a game menu a script opened ("LooksMenu"); its closing goes back with ServerMenuClosed. */
 	UFUNCTION(Client, Reliable)
 	void ClientOpenMenu(const FString& Menu);
+	/** Server -> client: a script's video (Game.PlayBink). */
+	UFUNCTION(Client, Reliable)
+	void ClientPlayMovie(const FString& Name);
 	UFUNCTION(Server, Reliable)
 	void ServerMenuClosed(const FString& Menu);
 	/** Server -> client: what scripts' input enable layers turn off (FCEInputDisabled flags). */

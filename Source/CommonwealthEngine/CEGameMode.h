@@ -36,6 +36,7 @@ public:
 	virtual void Logout(AController* Exiting) override;
 	/** A joining player catches up on the journal. */
 	virtual void PostLogin(APlayerController* NewPlayer) override;
+	virtual void PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& ErrorMessage) override;
 	virtual void Tick(float DeltaSeconds) override;
 
 	/** Server: opens or closes a door or lid in the loaded cell, for everyone. */
@@ -58,6 +59,12 @@ public:
 
 	/** The main menu's New: loads the start cell (with the loading screen up) and places the players there. */
 	void NewGame(const FString& CellName);
+	/** A new game from the prologue ([CommonwealthEngine.WorldStart] PrologueQuest / PrologueStart). False if none is set up. */
+	bool NewGameFromPrologue();
+	/** Loads the place a reference is in (outside: the worldspace around it) and puts the players on it, facing its way. */
+	bool StartAtReference(const FFormKey& Reference, FString& OutError, TFunction<void()> OnArrived = nullptr);
+	/** While the prologue plays, it's single player: nobody else joins until it ends. */
+	bool IsProloguePlaying() const;
 
 	/**
 	 * Saved games (CEGameModeSave.cpp). Saves the game as it is now (the host's: everyone's characters by name); a
@@ -117,9 +124,10 @@ private:
 	bool bFrontEnd = false;
 	/** Outside, the start waits for the area round StartCenter to stream in before placing the players. */
 	TOptional<FVector> StartCenter;
+	bool bPendingPrologue = false;
 	void FinishStartCell();
 	/** A load door into an exterior: the players are held (no gravity) at the arrival until the area is in. */
-	struct FPendingArrival { FVector Location; FRotator Facing; bool bFree = false; FString Name; double Start = 0; };
+	struct FPendingArrival { FVector Location; FRotator Facing; bool bFree = false; FString Name; double Start = 0; TFunction<void()> OnArrived; };
 	TOptional<FPendingArrival> PendingArrival;
 	/** Scripts' open message boxes: id -> what to do with the button chosen. */
 	TMap<int32, TFunction<void(int32)>> MessageBoxes;

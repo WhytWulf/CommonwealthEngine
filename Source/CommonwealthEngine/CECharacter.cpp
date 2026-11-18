@@ -867,6 +867,7 @@ void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Referenc
 	FurnitureMarker = BestMarker;
 	++FurnitureSerial;
 	bFurnitureDirty = true; // the server's own copy; clients get it through OnRep_Furniture
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->NotifyFurniture(GetScriptReference(), FurnitureReference, true);
 }
 
 void ACECharacter::LeaveFurniture()
@@ -875,6 +876,7 @@ void ACECharacter::LeaveFurniture()
 	FurnitureBase = FCEFormRef();
 	++FurnitureSerial;
 	bFurnitureDirty = true;
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->NotifyFurniture(GetScriptReference(), FurnitureReference, false);
 }
 
 void ACECharacter::ServerLeaveFurniture_Implementation()
