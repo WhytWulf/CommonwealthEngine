@@ -528,6 +528,27 @@ void UCEScriptSubsystem::SayTopic(const FFormKey& Speaker, const FFormKey& Topic
 	SayInfo(Speaker, Info, Quest, bSilent, MoveTemp(OnDone));
 }
 
+FString UCEScriptSubsystem::FindVoiceFileAnyType(const FFormKey& Info, int32 Response)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data || Info.IsNull()) return FString();
+	TMap<FString, FString>* Files = VoiceFilesByName.Find(Info.Plugin);
+	if (!Files)
+	{
+		const double Start = FPlatformTime::Seconds();
+		Files = &VoiceFilesByName.Add(Info.Plugin);
+		const FString Prefix = FString::Printf(TEXT("sound/voice/%s/"), *Info.Plugin.ToString().ToLower());
+		for (const FString& Path : Data->GetVfs().FindPaths(Prefix, TEXT(".fuz")))
+		{
+			// The first voice type (sorted) wins; any will do for a line nobody in particular says.
+			Files->FindOrAdd(FPaths::GetCleanFilename(Path), Path);
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %d voice files indexed for %s (%.0f ms)"), Files->Num(), *Info.Plugin.ToString(), (FPlatformTime::Seconds() - Start) * 1000.0);
+	}
+	const FString* Found = Files->Find(FString::Printf(TEXT("%08x_%d.fuz"), Info.LocalId & 0x00FFFFFFu, Response));
+	return Found ? *Found : FString();
+}
+
 bool UCEScriptSubsystem::Greet(const FFormKey& Speaker, TFunction<void()> OnDone)
 {
 	const TSharedPtr<const FCEGameData> Data = GameData();
@@ -619,6 +640,9 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 			L.Text = InfoText(Source, Resp.Text);
 			L.Path = VoiceType.IsEmpty() ? FString() : CEData::VoiceFilePath(Source, VoiceType, Resp.Number);
 			if (!L.Path.IsEmpty() && (!Data || !Data->GetVfs().Exists(L.Path))) L.Path.Reset();
+			// Speakers without a voice type of their own (the vault's PA from an XMarker, radio stations): the line's
+			// recording is in whichever voice type's folder holds it.
+			if (L.Path.IsEmpty() && !bSilent) L.Path = FindVoiceFileAnyType(Source, Resp.Number);
 			L.Seconds = VoiceSeconds(L.Path, L.Text);
 			Said.Add(MoveTemp(L));
 		}

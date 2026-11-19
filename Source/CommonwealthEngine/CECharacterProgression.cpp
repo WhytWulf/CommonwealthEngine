@@ -23,7 +23,7 @@ namespace
 		return true;
 	}
 	/** The game's player (NPC_), whose PRKR are every player's own base perks. */
-	const FFormKey PlayerBase(FName(TEXT("Fallout4.esm")), 0x7);
+	const FFormKey ProgressionPlayerBase(FName(TEXT("Fallout4.esm")), 0x7);
 }
 
 TSet<FFormKey> ACECharacter::GetPerkSet() const
@@ -147,7 +147,7 @@ void ACECharacter::SeedProgression()
 	FRecordData R;
 	if (!Scripts || !Scripts->GameData()) return; // (not loaded yet: next tick)
 	Progression.bSeeded = true;
-	if (Scripts->ReadRecord(PlayerBase, R))
+	if (Scripts->ReadRecord(ProgressionPlayerBase, R))
 	{
 		for (int32 i = 0; i < R.Count(CEData::MakeTag("PRKR")); ++i)
 		{

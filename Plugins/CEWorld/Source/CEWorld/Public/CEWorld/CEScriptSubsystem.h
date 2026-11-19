@@ -470,6 +470,9 @@ private:
 	/** Greeting topics (topic, its quest), highest priority first; read on the first greeting. */
 	TArray<TPair<FFormKey, FFormKey>> GreetingTopics;
 	bool bGreetingsIndexed = false;
+	/** A line's voice file by its file name ("0001f0f9_1.fuz"), whatever voice type folder it's in, per plugin (built on first use). */
+	TMap<FName, TMap<FString, FString>> VoiceFilesByName;
+	FString FindVoiceFileAnyType(const FFormKey& Info, int32 Response);
 	bool bQuestScenesIndexed = false;
 	TMap<FFormKey, TArray<TPair<FFormKey, uint32>>> QuestScenes;
 	/** Sound, SoundCategory, MusicType. */
