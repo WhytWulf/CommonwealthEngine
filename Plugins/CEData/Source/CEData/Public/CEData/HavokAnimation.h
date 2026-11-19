@@ -31,6 +31,8 @@ struct CEDATA_API FHavokAnimation
 	FString SkeletonName;
 	/** Additive animations (blend hint) add to a pose instead of replacing it. */
 	bool bAdditive = false;
+	/** The binding's blend hint: 0 normal, 1 additive (deprecated: rotation delta * base), 2 additive (base * delta). */
+	uint8 BlendHint = 0;
 	/** Poses: Frames[Frame * NumTracks + Track]. */
 	TArray<FTransform3f> Frames;
 	/** Root motion (hkaDefaultAnimatedReferenceFrame): position (game units) and heading (radians, in W) over Duration, evenly sampled. */

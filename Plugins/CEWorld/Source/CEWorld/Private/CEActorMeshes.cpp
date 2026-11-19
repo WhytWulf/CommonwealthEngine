@@ -644,6 +644,7 @@ TSharedPtr<const FCEAnimClip> UCEAssetCache::GetAnimation(const FString& Animati
 	Clip->Duration = Anim.Duration;
 	Clip->FrameDuration = Anim.FrameDuration;
 	Clip->NumFrames = Anim.NumFrames;
+	Clip->AdditiveMode = Anim.BlendHint;
 	for (int32 t = 0; t < Anim.NumTracks; ++t)
 	{
 		const int32 Bone = Anim.TrackToBone[t];

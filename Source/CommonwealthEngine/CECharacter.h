@@ -582,6 +582,31 @@ private:
 	/** Body (the character's own mesh, which leads the pose) and the parts following it (hands, head parts). */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<class USkeletalMeshComponent>> BodyParts;
+	/** How many of BodyParts are the body (the rest are head parts). */
+	int32 NumBodyOnlyParts = 0;
+	/**
+	 * First person, as the game draws it (the local player): the arms and what's worn on them on the first-person skeleton,
+	 * posed by the first-person graph, placed at the view and drawn with the first-person field of view; the first leads.
+	 */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class USkeletalMeshComponent>> FirstPersonParts;
+	/** The held weapon on the first-person hand. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UStaticMeshComponent>> FirstPersonWeaponParts;
+	/**
+	 * The body as its owner sees it in first person: a copy of the body parts with the arms folded away (the first-person
+	 * arms take their place); everyone else, and the shadow, see the body itself. The first leads.
+	 */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class USkeletalMeshComponent>> OwnerBodyParts;
+	TSharedPtr<const TArray<FName>> FirstPersonBones;
+	FString FirstPersonMeshSkeleton;
+	/** The first-person view is showing (first-person parts drawn, the owner's body copy in place of the body). */
+	bool bFirstPersonShown = false;
+	void BuildFirstPersonBody(const struct FCEActorLook& Look, class UCEAssetCache& Cache, const TArray<TPair<FName, FTransform3f>>& BodyOffsets);
+	void BuildFirstPersonWeapon(const TArray<struct FCEWeaponPart>& Parts, class UCEAssetCache& Cache);
+	void ShowFirstPerson(bool bShow);
+	void PlaceFirstPerson(const FMinimalViewInfo& View);
 	/** Server: gives a character without one the default look; everyone: builds the body when it changed. */
 	void UpdateBody();
 	void BuildBody();

@@ -297,6 +297,13 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		Out.Body.Add(Model);
 		Out.BodySlots.Add(Addon.Slots);
 		Out.BodySkinTextures.Add(TextureSwapOf(Data, Addon.SkinTexture[Sex]));
+		// Only addons with a first-person model of their own show in first person (the game's view has no legs or head).
+		const FString& First = Addon.Models.For(Appearance.bFemale, true);
+		if (!First.IsEmpty() && First != Model && !Out.FirstPersonBody.Contains(First))
+		{
+			Out.FirstPersonBody.Add(First);
+			Out.FirstPersonSkinTextures.Add(TextureSwapOf(Data, Addon.SkinTexture[Sex]));
+		}
 	};
 
 	// Worn armour first: each piece's first addon fitting the race, and the slots it takes.

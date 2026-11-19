@@ -302,6 +302,10 @@ struct CEWORLD_API FCEActorLook
 	TArray<uint32> BodySlots;
 	/** Parallel to Body: the skin textures for its skin materials (the addon's skin texture set), or empty. */
 	TArray<FCETextureSwap> BodySkinTextures;
+	/** First person (players): the arms and what's worn on them as the game shows them in first person (addons' first-person
+	 *  models, on the first-person skeleton), with their skin textures. */
+	TArray<FString> FirstPersonBody;
+	TArray<FCETextureSwap> FirstPersonSkinTextures;
 	/** Face tint layers, in drawing order, onto the head's face texture (its "facegen" material). Empty: the face as is. */
 	TArray<FCETintLayer> FaceTint;
 	/** The face texture is the NPC's baked one (FaceGen), tints included. */

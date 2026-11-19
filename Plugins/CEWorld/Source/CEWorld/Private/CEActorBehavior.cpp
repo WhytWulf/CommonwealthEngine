@@ -100,6 +100,38 @@ bool CEWorld::ResolveBehavior(const FCEGameData& Data, const FCEAppearance& Appe
 		const int32 Score = S.ActorKeywords.Num() + S.TargetKeywords.Num();
 		if (!Best || Score > Best->ActorKeywords.Num() + Best->TargetKeywords.Num()) Best = &S;
 	}
+	// A weapon none is made for (a mod's gun its race edits only gave third-person animations): the nearest, the one sharing
+	// the most of its keywords and missing the fewest (a pistol grip's arms, not fists).
+	// (The catch-all with no keywords - fists' melee graph - doesn't count as made for it.)
+	const bool bUnarmed = TargetKeywords.ContainsByPredicate([](const FString& K) { return K.Equals(TEXT("WeaponTypeUnarmed"), ESearchCase::IgnoreCase); });
+	if ((!Best || Best->TargetKeywords.IsEmpty()) && Role == FRaceSubgraph::ERole::Weapon && TargetKeywords.Num() && !bUnarmed)
+	{
+		const FRaceSubgraph* CatchAll = Best;
+		Best = nullptr;
+		int32 BestShared = 0, BestMissing = 0;
+		for (const FRaceSubgraph& S : Subgraphs)
+		{
+			if (S.Role != Role || S.bFirstPerson != bFirstPerson || S.BehaviorGraph.IsEmpty() || !Has(S.ActorKeywords, ActorKeywords)) continue;
+			int32 Shared = 0;
+			for (const FFormKey& K : S.TargetKeywords) Shared += Has({ K }, TargetKeywords) ? 1 : 0;
+			const int32 Missing = S.TargetKeywords.Num() - Shared;
+			if (Shared > BestShared || (Shared == BestShared && Shared > 0 && Missing < BestMissing))
+			{
+				Best = &S;
+				BestShared = Shared;
+				BestMissing = Missing;
+			}
+		}
+		if (Best)
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Behaviour: race %s: nearest %s-person subgraph %s (%d keywords shared, %d missing)"), *Race.EditorId,
+				bFirstPerson ? TEXT("1st") : TEXT("3rd"), *Best->BehaviorGraph, BestShared, BestMissing);
+		}
+		else
+		{
+			Best = CatchAll;
+		}
+	}
 	if (!Best)
 	{
 		OutError = FString::Printf(TEXT("race %s has no subgraph for role %d (%s person)"), *Race.EditorId, int32(Role), bFirstPerson ? TEXT("1st") : TEXT("3rd"));

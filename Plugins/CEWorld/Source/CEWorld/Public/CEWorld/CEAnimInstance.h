@@ -28,6 +28,12 @@ struct CEWORLD_API FCEAnimClip
 	 * degrees in W), sampled evenly over Duration. Empty if the clip has none.
 	 */
 	TArray<FVector4f> RootMotion;
+	/**
+	 * An additive clip (its binding's blend hint): its tracks are changes to lay over a pose, not a pose ("...Add" clips:
+	 * breathing, jiggle, recoil). 0 not, 1 rotation applied before the pose's (deprecated), 2 after it.
+	 */
+	uint8 AdditiveMode = 0;
+	bool IsAdditive() const { return AdditiveMode != 0; }
 
 	/** Track poses at Time (seconds, wrapped when looping), interpolated between frames. */
 	FTransform Sample(int32 Track, float Time) const;
@@ -69,6 +75,8 @@ private:
 	/** A behaviour pose node into Out; Animated says which bones it sets (a clip only the bones it has tracks for, as in
 	 *  Havok: in blends and layers, bones an input doesn't animate don't count, rather than counting as the rest pose). */
 	void EvaluateBehavior(int32 Node, const FBoneContainer& Bones, const TArray<FTransform>& Ref, TArray<FTransform>& Out, TArray<bool>& Animated, int32 Depth);
+	/** A pose node's additive mode (FCEAnimClip::AdditiveMode) when all of it is additive; 0 if it makes a pose. */
+	uint8 AdditiveModeOf(int32 Node, int32 Depth) const;
 	float BlendTime = 0.f;
 	float BlendLeft = 0.f;
 	float PlayRate = 1.f;

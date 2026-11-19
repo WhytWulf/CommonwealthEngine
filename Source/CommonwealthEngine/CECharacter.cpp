@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CECharacter.h"
+#include "AnimationRuntime.h"
 #include "CESettings.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/Texture2D.h"
@@ -40,6 +41,7 @@
 #include "CEData/PluginHeader.h"
 #include "CEData/Weather.h"
 #include "CEWorld/CEIdleTree.h"
+#include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CEAppearance.h"
 #include "Engine/SkeletalMesh.h"
 #include "Rendering/SkeletalMeshRenderData.h"
@@ -49,6 +51,14 @@ namespace
 {
 	TAutoConsoleVariable<float> CVarPushForce(TEXT("ce.Physics.PushForce"), 300.f,
 		TEXT("Most force (newtons) a walking character puts on a body it walks into; 0 = none."));
+	TAutoConsoleVariable<bool> CVarFirstPersonArms(TEXT("ce.Camera.FirstPersonArms"), true,
+		TEXT("First person as the game draws it: the first-person arms (and held weapon) at the view with their own field of view, the body's own arms hidden from its owner."));
+	TAutoConsoleVariable<float> CVarFirstPersonFov(TEXT("ce.Camera.FirstPersonFOV"), 80.f, TEXT("Field of view the first-person arms and weapon are drawn with, as the game gives it (fDefault1stPersonFOV: horizontal on a 4:3 screen, widened for wider ones)."));
+	TAutoConsoleVariable<float> CVarFirstPersonScale(TEXT("ce.Camera.FirstPersonScale"), 0.5f,
+		TEXT("First-person arms and weapon are drawn shrunk toward the eye by this much (looks the same; keeps them out of walls)."));
+	TAutoConsoleVariable<int32> CVarFirstPersonDebug(TEXT("ce.Camera.FirstPersonDebug"), 0, TEXT("Debug (bits): 1 first-person arms drawn as ordinary primitives, 4 the weapon too, 2 copies always refresh bones, 8 the owner's body copy follows the body's pose."));
+	TAutoConsoleVariable<bool> CVarFirstPersonCameraBone(TEXT("ce.Camera.FirstPersonCameraBone"), true, TEXT("First-person arms follow their rig's Camera node as animations turn it (the view stays put; the arms move)."));
+	TAutoConsoleVariable<bool> CVarFirstPersonLog(TEXT("ce.Camera.FirstPersonLog"), false, TEXT("Log where the first-person arms are placed (each second)."));
 	TAutoConsoleVariable<bool> CVarDrawBody(TEXT("ce.Player.Body"), true, TEXT("Draw characters' bodies (from their appearance)."));
 	TAutoConsoleVariable<bool> CVarFaceBones(TEXT("ce.Face.Bones"), true, TEXT("Sculpted faces move their face bones (off: the head as modelled). Takes effect when the body is rebuilt."));
 	TAutoConsoleVariable<float> CVarPortraitLight(TEXT("ce.CharGen.Light"), 6.f, TEXT("Character creation: the light on the character (candelas; 0 none)."));
@@ -256,7 +266,9 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 	OutResult.FOV = FCESettings::Get().FieldOfView; // character creation's portrait sets its own below
 	const float Distance = CVarThirdPerson.GetValueOnGameThread();
 	static const FName HeadBone(TEXT("Head"));
-	if (Distance <= 0.f && CVarHeadCamera.GetValueOnGameThread() && GetMesh()->GetSkeletalMeshAsset() && GetMesh()->GetBoneIndex(HeadBone) != INDEX_NONE)
+	const bool bHeadView = Distance <= 0.f && CVarHeadCamera.GetValueOnGameThread() && GetMesh()->GetSkeletalMeshAsset() && GetMesh()->GetBoneIndex(HeadBone) != INDEX_NONE;
+	if (!bHeadView && bFirstPersonShown) ShowFirstPerson(false);
+	if (bHeadView)
 	{
 		// Position only: the head's place in the actor's (yaw-only) frame, low-pass filtered so the gait's bob and
 		// sway don't reach the view; the view's rotation is the player's alone. Leans and crouches still carry it.
@@ -323,6 +335,25 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 			if (FrontBones.Num() && Want > Ahead) EyeAt += Forward * (Want - Ahead) * Down;
 		}
 		OutResult.Location = Frame.TransformPosition(EyeAt);
+		// The game's first person: its arms (and weapon) at the eye with their own field of view.
+		const bool bArms = !bPortrait && !bDead && !bRagdoll && IsLocallyControlled() && FirstPersonParts.Num() > 0 && CVarFirstPersonArms.GetValueOnGameThread();
+		if (bArms != bFirstPersonShown) ShowFirstPerson(bArms);
+		if (bArms)
+		{
+			PlaceFirstPerson(OutResult);
+			OutResult.bUseFirstPersonParameters = true;
+			// The game's FOVs are a 4:3 screen's; wider screens see more at the sides with the same height.
+			double Aspect = 16.0 / 9.0;
+			if (const APlayerController* PC = Cast<APlayerController>(GetController()))
+			{
+				int32 X = 0, Y = 0;
+				PC->GetViewportSize(X, Y);
+				if (X > 0 && Y > 0) Aspect = double(X) / double(Y);
+			}
+			const double Half = FMath::DegreesToRadians(0.5 * FMath::Clamp(CVarFirstPersonFov.GetValueOnGameThread(), 20.f, 150.f));
+			OutResult.FirstPersonFOV = float(FMath::RadiansToDegrees(2.0 * FMath::Atan(FMath::Tan(Half) * 0.75 * Aspect)));
+			OutResult.FirstPersonScale = FMath::Clamp(CVarFirstPersonScale.GetValueOnGameThread(), 0.05f, 1.f);
+		}
 		if (CVarPhysicsLogCamera.GetValueOnGameThread())
 		{
 			auto At = [&](const TCHAR* Bone) { return GetMesh()->GetBoneIndex(Bone) != INDEX_NONE ? Frame.InverseTransformPosition(GetMesh()->GetBoneLocation(Bone)) : FVector::ZeroVector; };
@@ -698,6 +729,32 @@ void ACECharacter::BuildBehavior()
 		UE_LOG(LogCEWorld, Warning, TEXT("Behaviour: %s; using the simple clip picker"), *Error);
 		return;
 	}
+	// Players' first-person graph: the same stance (its own subgraph for the weapon), and every variable and event the
+	// body's graph gets, as the game drives both.
+	if (!IsNpc() && EnsureFirstPersonGraph())
+	{
+		FCEActorBehavior FirstSetup;
+		FString FirstError;
+		bool bFirst = CEWorld::ResolveBehavior(*Data, Appearance, ActorKeywords, Target, bWeapon ? FRaceSubgraph::ERole::Weapon : FRaceSubgraph::ERole::MT, true, FirstSetup, FirstError);
+		if (!bFirst && bWeapon && !bFists)
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Behaviour: no first-person subgraph for weapon %s (%s): %s; fists"), *BehaviorWeapon.ToString(), *FString::Join(Target, TEXT(",")), *FirstError);
+			bFirst = CEWorld::ResolveBehavior(*Data, Appearance, ActorKeywords, Unarmed, FRaceSubgraph::ERole::Weapon, true, FirstSetup, FirstError);
+		}
+		if (bFirst)
+		{
+			FirstPersonSubgraph = FirstSetup.Subgraph;
+			FirstPersonDefaultFolders = FirstSetup.AnimationFolders;
+			if (!bFirstPersonFurniture)
+			{
+				*FirstPersonFolders = FirstPersonDefaultFolders;
+				FirstPerson->InvalidateClips();
+				FirstPerson->SetSwapGraph(FirstPersonSubgraph);
+			}
+			UE_LOG(LogCEWorld, Log, TEXT("Behaviour: first person subgraph %s (weapon %s drawn %d, keywords %s)"), *FirstPersonSubgraph, *BehaviorWeapon.ToString(), int32(bWeapon), *FString::Join(Target, TEXT(",")));
+		}
+		Runtime->SetFollower(FirstPerson);
+	}
 	Runtime->SetBool(TEXT("IsPlayer"), !IsNpc());
 	Runtime->SetInt(TEXT("iIsPlayer"), IsNpc() ? 0 : 1);
 	Runtime->SetBool(TEXT("IsNPC"), IsNpc());
@@ -868,6 +925,7 @@ bool ACECharacter::EnsureFirstPersonGraph()
 		if (!WeakCache.IsValid()) return nullptr;
 		const FDataVfs& Vfs = Data->GetVfs();
 		const FString Path = CEWorld::ResolveClip(Name, Project, *Folders, [&Vfs](const FString& P) { return Vfs.Exists(P); });
+		if (Path.IsEmpty()) UE_LOG(LogCEWorld, Verbose, TEXT("Behaviour clip (first person) %s: not found in %s"), *Name, *FString::Join(*Folders, TEXT(", ")));
 		return Path.IsEmpty() ? nullptr : WeakCache->GetAnimation(Path, Skeleton);
 	};
 	TSharedPtr<FCEBehaviorRuntime> Runtime = MakeShared<FCEBehaviorRuntime>();
@@ -1559,8 +1617,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	// cryopod and plays its sit-instantly event in the same breath).
 	for (const FName& Event : PendingGraphEvents)
 	{
-		B.SendEvent(Event);
-		if (FirstPerson) FirstPerson->SendEvent(Event);
+		B.SendEvent(Event); // and the first-person graph, its follower
 	}
 	PendingGraphEvents.Reset();
 	// Idles: start the replicated one; end one-shot ones after a play of their clip, and any when the player moves.
@@ -1589,6 +1646,10 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	TSharedRef<FCEBehaviorPose> Pose = MakeShared<FCEBehaviorPose>();
 	B.BuildPose(*Pose);
 	Anim.SetBehaviorPose(Pose, BehaviorBones);
+	if (bFirstPersonShown && OwnerBodyParts.Num() && OwnerBodyParts[0])
+	{
+		if (UCEAnimInstance* Owned = Cast<UCEAnimInstance>(OwnerBodyParts[0]->GetAnimInstance())) Owned->SetBehaviorPose(Pose, BehaviorBones);
+	}
 	UpdateFurniture(*Pose, DeltaSeconds);
 
 	const TArray<FName> Raised = B.TakeEmitted();
@@ -1600,7 +1661,28 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	if (FirstPerson)
 	{
 		FirstPerson->Update(DeltaSeconds);
-		const TArray<FName> FirstRaised = FirstPerson->TakeEmitted();
+		if (bFirstPersonShown && FirstPersonParts.Num() && FirstPersonParts[0])
+		{
+			if (UCEAnimInstance* Arms = Cast<UCEAnimInstance>(FirstPersonParts[0]->GetAnimInstance()))
+			{
+				TSharedRef<FCEBehaviorPose> FirstPose = MakeShared<FCEBehaviorPose>();
+				FirstPerson->BuildPose(*FirstPose);
+				Arms->SetBehaviorPose(FirstPose, FirstPersonBones);
+			}
+		}
+		static double FirstLogAt = 0.0;
+		if (CVarFirstPersonLog.GetValueOnGameThread() && FPlatformTime::Seconds() - FirstLogAt > 1.0)
+		{
+			FirstLogAt = FPlatformTime::Seconds();
+			FCEBehaviorPose Probe;
+			FirstPerson->BuildPose(Probe);
+			FString Leaves;
+			for (const TPair<FString, float>& L : Probe.Leaves()) Leaves += FString::Printf(TEXT(" %s=%.2f"), *FPaths::GetBaseFilename(L.Key), L.Value);
+			UE_LOG(LogCEWorld, Log, TEXT("First person graph: %s | clip %s, leaves:%s"), *FirstPerson->DescribeActive(), *FirstPerson->GetActiveAnimation(), *Leaves);
+		}
+		// What only the first-person graph says (its furniture, the Pip-Boy); the rest the body's graph says too.
+		TArray<FName> FirstRaised = FirstPerson->TakeEmitted();
+		if (!bFirstPersonFurniture) FirstRaised.RemoveAll([&B](const FName& E) { return B.KnowsEvent(E); });
 		if (FirstRaised.Num() && CVarBehaviorLog.GetValueOnGameThread())
 		{
 			FString List;
@@ -1778,6 +1860,7 @@ void ACECharacter::BuildBody()
 		SkinParts.Emplace(Part, Look.BodySlots.IsValidIndex(i) ? Look.BodySlots[i] : 0u);
 		if (Look.BodySkinTextures.IsValidIndex(i) && !Look.BodySkinTextures[i].IsEmpty()) Swaps.Emplace(Part, &Look.BodySkinTextures[i]);
 	}
+	NumBodyOnlyParts = BodyParts.Num();
 	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance()))
 	{
 		TArray<TPair<FName, FTransform3f>> Offsets;
@@ -1858,11 +1941,261 @@ void ACECharacter::BuildBody()
 		}
 	}
 	ApplySkin(Look, *Cache, SkinParts);
+	{
+		TArray<TPair<FName, FTransform3f>> BodyOffsets;
+		for (const TPair<FName, FVector3f>& Scale : Look.BoneScales) BodyOffsets.Emplace(Scale.Key, FTransform3f(FQuat4f::Identity, FVector3f::ZeroVector, Scale.Value));
+		BuildFirstPersonBody(Look, *Cache, BodyOffsets);
+	}
 	BuildBehavior();
 	BuiltWeapon = FFormKey();
 	bWeaponDirty = true; // the weapon goes back on the rebuilt body
 	UE_LOG(LogCEWorld, Log, TEXT("Body %s: %s %s, %d worn, %d models on %s"), *GetName(), *Appearance.Race.ToKey().ToString(), Appearance.bFemale ? TEXT("female") : TEXT("male"),
 		Appearance.Worn.Num(), BodyParts.Num(), *Look.Skeleton);
+}
+
+
+void ACECharacter::BuildFirstPersonBody(const FCEActorLook& Look, UCEAssetCache& Cache, const TArray<TPair<FName, FTransform3f>>& BodyOffsets)
+{
+	for (USkeletalMeshComponent* Part : FirstPersonParts) if (Part) Part->DestroyComponent();
+	for (USkeletalMeshComponent* Part : OwnerBodyParts) if (Part) Part->DestroyComponent();
+	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->DestroyComponent();
+	FirstPersonParts.Reset();
+	OwnerBodyParts.Reset();
+	FirstPersonWeaponParts.Reset();
+	FirstPersonBones.Reset();
+	bFirstPersonShown = false;
+	if (IsNpc() || bPortrait || !CVarFirstPersonArms.GetValueOnGameThread() || Look.FirstPersonBody.IsEmpty()) return;
+	// The first-person skeleton sits in "_1stperson" beside the body's ("meshes/actors/character/characterassets/skeleton.nif").
+	const FString BodySkeletonPath = Look.AnimationSkeleton.IsEmpty() ? Look.Skeleton : Look.AnimationSkeleton;
+	FirstPersonMeshSkeleton = FPaths::GetPath(FPaths::GetPath(BodySkeletonPath)) + TEXT("/_1stperson/characterassets/skeleton.nif");
+	TArray<FString> Paths = Look.FirstPersonBody;
+	Paths.Add(FirstPersonMeshSkeleton);
+	FCEAssetLoadStats Stats;
+	Cache.LoadActorModels(Paths, Stats);
+	USkeletalMeshComponent* Leader = nullptr;
+	TArray<TPair<USkeletalMeshComponent*, uint32>> SkinParts;
+	TArray<TPair<USkeletalMeshComponent*, const FCETextureSwap*>> Swaps;
+	for (int32 i = 0; i < Look.FirstPersonBody.Num(); ++i)
+	{
+		USkeletalMesh* PartMesh = Cache.GetSkeletalMesh(Look.FirstPersonBody[i], FirstPersonMeshSkeleton);
+		if (!PartMesh) continue;
+		USkeletalMeshComponent* Part = NewObject<USkeletalMeshComponent>(this);
+		Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Part->SetCastShadow(false);
+		Part->SetOnlyOwnerSee(true);
+		Part->SetFirstPersonPrimitiveType(EFirstPersonPrimitiveType::FirstPerson);
+		Part->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+		if (!Leader)
+		{
+			// Placed at the view each frame (PlaceFirstPerson), whatever the body does.
+			Part->SetupAttachment(GetRootComponent());
+			Part->SetUsingAbsoluteLocation(true);
+			Part->SetUsingAbsoluteRotation(true);
+			Part->SetAnimInstanceClass(UCEAnimInstance::StaticClass());
+			Leader = Part;
+		}
+		else
+		{
+			Part->SetupAttachment(Leader);
+			Part->SetLeaderPoseComponent(Leader);
+		}
+		Part->SetSkeletalMeshAsset(PartMesh);
+		Part->SetHiddenInGame(true);
+		Part->RegisterComponent();
+		FirstPersonParts.Add(Part);
+		SkinParts.Emplace(Part, 0u);
+		if (Look.FirstPersonSkinTextures.IsValidIndex(i) && !Look.FirstPersonSkinTextures[i].IsEmpty()) Swaps.Emplace(Part, &Look.FirstPersonSkinTextures[i]);
+	}
+	if (!Leader) return;
+	FirstPersonBones = Cache.GetAnimationBones(FirstPersonMeshSkeleton);
+	// The rig's origin moved up to its Camera node: the first-person scale (ce.Camera.FirstPersonScale) shrinks a
+	// skinned part about its origin, which at the feet would pull the arms down out of view.
+	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance()); Anim && Leader->GetSkeletalMeshAsset())
+	{
+		const FReferenceSkeleton& RefSkeleton = Leader->GetSkeletalMeshAsset()->GetRefSkeleton();
+		const int32 CameraBone = RefSkeleton.FindBoneIndex(TEXT("Camera"));
+		if (CameraBone != INDEX_NONE && RefSkeleton.GetNum() > 0)
+		{
+			const FVector Eye = FAnimationRuntime::GetComponentSpaceTransformRefPose(RefSkeleton, CameraBone).GetLocation();
+			const FVector Shift = RefSkeleton.GetRefBonePose()[0].GetRotation().UnrotateVector(-Eye);
+			Anim->SetBoneOffsets({ TPair<FName, FTransform3f>(RefSkeleton.GetBoneName(0), FTransform3f(FQuat4f::Identity, FVector3f(Shift), FVector3f::OneVector)) });
+		}
+	}
+	if (Swaps.Num())
+	{
+		TArray<FString> Colors, Normals, Linear;
+		for (const TPair<USkeletalMeshComponent*, const FCETextureSwap*>& S : Swaps)
+		{
+			if (!S.Value->Diffuse.IsEmpty()) Colors.AddUnique(S.Value->Diffuse);
+			if (!S.Value->Normal.IsEmpty()) Normals.AddUnique(S.Value->Normal);
+			if (!S.Value->SmoothSpec.IsEmpty()) Linear.AddUnique(S.Value->SmoothSpec);
+		}
+		Cache.LoadTextures(Colors, Normals, Stats, Linear);
+		for (const TPair<USkeletalMeshComponent*, const FCETextureSwap*>& S : Swaps)
+		{
+			for (int32 Slot = 0; Slot < S.Key->GetNumMaterials(); ++Slot)
+			{
+				if (!(Cache.GetSkinFlags(S.Key->GetMaterial(Slot)) & 3)) continue;
+				UMaterialInstanceDynamic* Mid = OwnMaterial(S.Key, Slot, Cache);
+				if (!Mid) continue;
+				if (UTexture2D* T = Cache.FindTexture(S.Value->Diffuse)) Mid->SetTextureParameterValue(TEXT("Diffuse"), T);
+				if (UTexture2D* T = Cache.FindTexture(S.Value->Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), T);
+				if (UTexture2D* T = Cache.FindTexture(S.Value->SmoothSpec)) Mid->SetTextureParameterValue(TEXT("SmoothSpec"), T);
+			}
+		}
+	}
+	ApplySkin(Look, Cache, SkinParts);
+
+	// The body as its owner sees it: the same parts and materials with the arms folded into the shoulders.
+	USkeletalMeshComponent* OwnerLeader = nullptr;
+	for (int32 i = 0; i < NumBodyOnlyParts && i < BodyParts.Num(); ++i)
+	{
+		USkeletalMeshComponent* Source = BodyParts[i];
+		if (!Source || !Source->GetSkeletalMeshAsset()) continue;
+		USkeletalMeshComponent* Copy = NewObject<USkeletalMeshComponent>(this);
+		Copy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Copy->SetCastShadow(false);
+		Copy->SetOnlyOwnerSee(true);
+		if (!OwnerLeader)
+		{
+			Copy->SetupAttachment(GetMesh());
+			Copy->SetAnimInstanceClass(UCEAnimInstance::StaticClass());
+			OwnerLeader = Copy;
+		}
+		else
+		{
+			Copy->SetupAttachment(OwnerLeader);
+			Copy->SetLeaderPoseComponent(OwnerLeader);
+		}
+		Copy->SetSkeletalMeshAsset(Source->GetSkeletalMeshAsset());
+		for (int32 Slot = 0; Slot < Source->GetNumMaterials(); ++Slot) Copy->SetMaterial(Slot, Source->GetMaterial(Slot));
+		Copy->SetHiddenInGame(true);
+		Copy->RegisterComponent();
+		OwnerBodyParts.Add(Copy);
+	}
+	if (UCEAnimInstance* Anim = OwnerLeader ? Cast<UCEAnimInstance>(OwnerLeader->GetAnimInstance()) : nullptr)
+	{
+		TArray<TPair<FName, FTransform3f>> Offsets = BodyOffsets;
+		const FTransform3f Folded(FQuat4f::Identity, FVector3f::ZeroVector, FVector3f(0.001f));
+		Offsets.Emplace(FName(TEXT("LArm_UpperArm")), Folded);
+		Offsets.Emplace(FName(TEXT("RArm_UpperArm")), Folded);
+		Anim->SetBoneOffsets(MoveTemp(Offsets));
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Body %s: first person %d models on %s, owner's body copy %d parts"), *GetName(), FirstPersonParts.Num(), *FirstPersonMeshSkeleton, OwnerBodyParts.Num());
+}
+
+void ACECharacter::BuildFirstPersonWeapon(const TArray<FCEWeaponPart>& Parts, UCEAssetCache& Cache)
+{
+	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->DestroyComponent();
+	FirstPersonWeaponParts.Reset();
+	if (FirstPersonParts.IsEmpty() || !FirstPersonParts[0]) return;
+	USkeletalMeshComponent* Arms = FirstPersonParts[0];
+	const FName Socket = Arms->DoesSocketExist(TEXT("WEAPON")) ? FName(TEXT("WEAPON")) : FName(TEXT("RArm_Hand"));
+	for (const FCEWeaponPart& Part : Parts)
+	{
+		UStaticMesh* PartMesh = Cache.FindMesh(Part.Model);
+		if (!PartMesh) continue;
+		UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
+		Component->SetStaticMesh(PartMesh);
+		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Component->SetCastShadow(false);
+		Component->SetOnlyOwnerSee(true);
+		Component->SetFirstPersonPrimitiveType(EFirstPersonPrimitiveType::FirstPerson);
+		Component->SetupAttachment(Arms, Socket);
+		Component->SetRelativeTransform(CEWorld::ToUnrealTransform(Part.Transform.Rotation, Part.Transform.Translation, Part.Transform.Scale));
+		Component->SetHiddenInGame(!bFirstPersonShown);
+		Component->RegisterComponent();
+		FirstPersonWeaponParts.Add(Component);
+	}
+}
+
+void ACECharacter::ShowFirstPerson(bool bShow)
+{
+	bFirstPersonShown = bShow;
+	for (USkeletalMeshComponent* Part : FirstPersonParts) if (Part) Part->SetHiddenInGame(!bShow);
+	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetHiddenInGame(!bShow);
+	for (USkeletalMeshComponent* Part : OwnerBodyParts) if (Part) Part->SetHiddenInGame(!bShow);
+	// The body itself: everyone else's, and its shadow (the owner's too).
+	for (int32 i = 0; i < NumBodyOnlyParts && i < BodyParts.Num(); ++i)
+	{
+		if (!BodyParts[i]) continue;
+		BodyParts[i]->bCastHiddenShadow = true;
+		BodyParts[i]->SetOwnerNoSee(bShow);
+	}
+	for (UStaticMeshComponent* Part : WeaponParts)
+	{
+		if (!Part) continue;
+		Part->bCastHiddenShadow = true;
+		Part->SetOwnerNoSee(bShow);
+	}
+}
+
+void ACECharacter::PlaceFirstPerson(const FMinimalViewInfo& View)
+{
+	USkeletalMeshComponent* Arms = FirstPersonParts.Num() ? FirstPersonParts[0].Get() : nullptr;
+	if (!Arms) return;
+	// The rig's Camera node at the eye, the rig turned with the view (yaw and pitch); the skeleton faces the game's +Y,
+	// a quarter turn from Unreal's forward, as the body's does.
+	static const FName CameraBone(TEXT("Camera"));
+	const int32 Bone = Arms->GetBoneIndex(CameraBone);
+	const FTransform CameraPose = Bone != INDEX_NONE ? Arms->GetBoneTransform(Bone, FTransform::Identity) : FTransform(FVector(0.0, 0.0, 172.0));
+	const FVector Camera = CameraPose.GetLocation();
+	// The game looks through the Camera node as the animation moves it (a weapon's idle tips it down onto the sights,
+	// recoil kicks it): turned back by that, so the view stays the player's and the arms move instead.
+	FQuat Turn = FQuat::Identity;
+	if (Bone != INDEX_NONE && CVarFirstPersonCameraBone.GetValueOnGameThread() && Arms->GetSkeletalMeshAsset())
+	{
+		const FTransform Rest = FAnimationRuntime::GetComponentSpaceTransformRefPose(Arms->GetSkeletalMeshAsset()->GetRefSkeleton(), Bone);
+		Turn = Rest.GetRotation() * CameraPose.GetRotation().Inverse();
+	}
+	const FQuat Rotation = View.Rotation.Quaternion() * FRotator(0.0, 90.0, 0.0).Quaternion() * Turn;
+	Arms->SetWorldLocationAndRotation(View.Location - Rotation.RotateVector(Camera), Rotation);
+	static int32 AppliedDebug = 0;
+	if (const int32 Debug = CVarFirstPersonDebug.GetValueOnGameThread(); Debug != AppliedDebug)
+	{
+		AppliedDebug = Debug;
+		UE_LOG(LogCEWorld, Log, TEXT("First person debug %d"), Debug);
+		for (USkeletalMeshComponent* Part : FirstPersonParts)
+		{
+			if (!Part) continue;
+			Part->SetFirstPersonPrimitiveType((Debug & 1) ? EFirstPersonPrimitiveType::None : EFirstPersonPrimitiveType::FirstPerson);
+			Part->VisibilityBasedAnimTickOption = (Debug & 2) ? EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones : EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+		}
+		for (USkeletalMeshComponent* Part : OwnerBodyParts)
+		{
+			if (!Part) continue;
+			Part->VisibilityBasedAnimTickOption = (Debug & 2) ? EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones : EVisibilityBasedAnimTickOption::AlwaysTickPose;
+		}
+		if (OwnerBodyParts.Num() && OwnerBodyParts[0]) OwnerBodyParts[0]->SetLeaderPoseComponent((Debug & 8) ? GetMesh() : nullptr);
+		for (UStaticMeshComponent* Part : FirstPersonWeaponParts)
+		{
+			if (Part) Part->SetFirstPersonPrimitiveType((Debug & 4) ? EFirstPersonPrimitiveType::None : EFirstPersonPrimitiveType::FirstPerson);
+		}
+	}
+	static double LastLog = 0.0;
+	if (CVarFirstPersonLog.GetValueOnGameThread() && FPlatformTime::Seconds() - LastLog > 1.0)
+	{
+		LastLog = FPlatformTime::Seconds();
+		const int32 Hand = Arms->GetBoneIndex(TEXT("RArm_Hand"));
+		if (Arms->DoesSocketExist(TEXT("WEAPON")))
+		{
+			const FTransform W = Arms->GetSocketTransform(TEXT("WEAPON"));
+			auto V = [&](const FVector& A) { return View.Rotation.UnrotateVector(A).ToCompactString(); };
+			UE_LOG(LogCEWorld, Log, TEXT("First person: WEAPON in view space at %s, X %s, Y %s, Z %s; hand X %s"), *V(W.GetLocation() - View.Location),
+				*V(W.GetUnitAxis(EAxis::X)), *V(W.GetUnitAxis(EAxis::Y)), *V(W.GetUnitAxis(EAxis::Z)), *V(Arms->GetSocketTransform(TEXT("RArm_Hand")).GetUnitAxis(EAxis::X)));
+		}
+		for (USkeletalMeshComponent* Part : FirstPersonParts)
+		{
+			if (!Part) continue;
+			UE_LOG(LogCEWorld, Log, TEXT("First person part %s: bounds centre in view %s extent %s, visible %d rendered %d, materials %d"), Part->GetSkeletalMeshAsset() ? *Part->GetSkeletalMeshAsset()->GetName() : TEXT("-"),
+				*View.Rotation.UnrotateVector(Part->Bounds.Origin - View.Location).ToCompactString(), *Part->Bounds.BoxExtent.ToCompactString(), int32(Part->IsVisible()), int32(Part->WasRecentlyRendered()), Part->GetNumMaterials());
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("First person: camera node turn %s"), *Turn.Rotator().ToCompactString());
+		UE_LOG(LogCEWorld, Log, TEXT("First person: view %s %s, camera bone %s (index %d), arms at %s, hand in view space (fwd,right,up) %s, hidden %d visible %d rendered %d, bones %d, owner copy hidden %d rendered %d"),
+			*View.Location.ToCompactString(), *View.Rotation.ToCompactString(), *Camera.ToCompactString(), Bone, *Arms->GetComponentLocation().ToCompactString(),
+			Hand != INDEX_NONE ? *View.Rotation.UnrotateVector(Arms->GetBoneLocation(TEXT("RArm_Hand")) - View.Location).ToCompactString() : TEXT("-"), int32(Arms->bHiddenInGame), int32(Arms->IsVisible()), int32(Arms->WasRecentlyRendered()),
+			Arms->GetNumBones(), OwnerBodyParts.Num() && OwnerBodyParts[0] ? int32(OwnerBodyParts[0]->bHiddenInGame) : -1, OwnerBodyParts.Num() && OwnerBodyParts[0] ? int32(OwnerBodyParts[0]->WasRecentlyRendered()) : -1);
+	}
 }
 
 void ACECharacter::ApplySkin(const FCEActorLook& Look, UCEAssetCache& Cache, const TArray<TPair<USkeletalMeshComponent*, uint32>>& SkinParts)

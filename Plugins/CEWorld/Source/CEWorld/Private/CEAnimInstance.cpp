@@ -123,11 +123,53 @@ void FCEAnimInstanceProxy::MapBehavior(const FBoneContainer& Bones)
 	}
 }
 
+namespace
+{
+	/** Lays an additive clip's change over a pose, by Weight (0..1). */
+	void ApplyAdditive(FTransform& Base, const FTransform& Delta, float Weight, uint8 Mode)
+	{
+		const FQuat D = FQuat::Slerp(FQuat::Identity, Delta.GetRotation(), double(Weight));
+		const FQuat Q = Mode == 1 ? D * Base.GetRotation() : Base.GetRotation() * D;
+		Base.SetRotation(Q.GetNormalized());
+		Base.SetTranslation(Base.GetTranslation() + Delta.GetTranslation() * double(Weight));
+		Base.SetScale3D(Base.GetScale3D() * FMath::Lerp(FVector::OneVector, Delta.GetScale3D(), double(Weight)));
+	}
+}
+
+uint8 FCEAnimInstanceProxy::AdditiveModeOf(int32 Index, int32 Depth) const
+{
+	if (!Behavior->Nodes.IsValidIndex(Index) || Depth > 64) return 0;
+	const FCEBehaviorPose::FNode& N = Behavior->Nodes[Index];
+	switch (N.Kind)
+	{
+	case FCEBehaviorPose::EKind::Clip:
+		return N.Clip ? N.Clip->AdditiveMode : 0;
+	case FCEBehaviorPose::EKind::Blend:
+	case FCEBehaviorPose::EKind::Layers:
+	{
+		// Additive when everything in it is.
+		uint8 Mode = 0;
+		for (int32 i = 0; i < N.NumInputs; ++i)
+		{
+			const uint8 M = AdditiveModeOf(Behavior->Inputs[N.FirstInput + i].Node, Depth + 1);
+			if (M == 0) return 0;
+			Mode = M;
+		}
+		return Mode;
+	}
+	default:
+		return 0;
+	}
+}
+
 void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& Bones, const TArray<FTransform>& Ref, TArray<FTransform>& Out,
 	TArray<bool>& Animated, int32 Depth)
 {
-	Out = Ref;
 	const int32 NumBones = Ref.Num();
+	// An additive part of the tree gives changes, not a pose: nothing changes where it doesn't move a bone.
+	const bool bDelta = AdditiveModeOf(Index, Depth) != 0;
+	if (bDelta) Out.Init(FTransform::Identity, NumBones);
+	else Out = Ref;
 	Animated.Init(false, NumBones);
 	if (!Behavior->Nodes.IsValidIndex(Index) || Depth > 64) return;
 	const FCEBehaviorPose::FNode& N = Behavior->Nodes[Index];
@@ -177,11 +219,29 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 		};
 		TArray<FTransform> Input;
 		TArray<bool> InputAnimated;
+		// In a pose (not itself additive), additive inputs are laid over what the others make, by their weight.
+		auto LayAdditive = [&](const FCEBehaviorPose::FInput& In, uint8 Mode)
+		{
+			EvaluateBehavior(In.Node, Bones, Ref, Input, InputAnimated, Depth + 1);
+			for (int32 b = 0; b < NumBones; ++b)
+			{
+				const float Alpha = InputAnimated[b] ? FMath::Clamp(BoneWeight(In, b), 0.f, 1.f) : 0.f;
+				if (Alpha <= 0.f) continue;
+				ApplyAdditive(Out[b], Input[b], Alpha, Mode);
+				Animated[b] = true;
+			}
+		};
 		if (N.Kind == FCEBehaviorPose::EKind::Layers)
 		{
 			for (int32 i = 0; i < N.NumInputs; ++i)
 			{
 				const FCEBehaviorPose::FInput& In = Behavior->Inputs[N.FirstInput + i];
+				const uint8 Mode = bDelta ? 0 : AdditiveModeOf(In.Node, Depth + 1);
+				if (Mode != 0)
+				{
+					LayAdditive(In, Mode);
+					continue;
+				}
 				EvaluateBehavior(In.Node, Bones, Ref, i == 0 ? Out : Input, i == 0 ? Animated : InputAnimated, Depth + 1);
 				if (i == 0) continue;
 				for (int32 b = 0; b < NumBones; ++b)
@@ -194,7 +254,7 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 			}
 			return;
 		}
-		// Blend: every input weighs in on every bone by weight times its bone weight; per bone, normalised.
+		// Blend: every (non-additive) input weighs in on every bone by weight times its bone weight; per bone, normalised.
 		TArray<FVector> Translation;
 		TArray<FVector4> Rotation;
 		TArray<FVector> Scale;
@@ -204,11 +264,18 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 		Scale.Init(FVector::ZeroVector, NumBones);
 		Total.Init(0.f, NumBones);
 		TArray<FQuat> First;
+		TArray<TPair<int32, uint8>, TInlineAllocator<4>> Additive;
 		for (int32 i = 0; i < N.NumInputs; ++i)
 		{
 			const FCEBehaviorPose::FInput& In = Behavior->Inputs[N.FirstInput + i];
+			const uint8 Mode = bDelta ? 0 : AdditiveModeOf(In.Node, Depth + 1);
+			if (Mode != 0)
+			{
+				Additive.Emplace(N.FirstInput + i, Mode);
+				continue;
+			}
 			EvaluateBehavior(In.Node, Bones, Ref, Input, InputAnimated, Depth + 1);
-			if (i == 0) { First.SetNum(NumBones); for (int32 b = 0; b < NumBones; ++b) First[b] = Input[b].GetRotation(); }
+			if (First.IsEmpty()) { First.SetNum(NumBones); for (int32 b = 0; b < NumBones; ++b) First[b] = Input[b].GetRotation(); }
 			for (int32 b = 0; b < NumBones; ++b)
 			{
 				const float W = InputAnimated[b] ? BoneWeight(In, b) : 0.f;
@@ -223,13 +290,14 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 		}
 		for (int32 b = 0; b < NumBones; ++b)
 		{
-			if (Total[b] <= KINDA_SMALL_NUMBER) continue; // no input moves it: rest pose
+			if (Total[b] <= KINDA_SMALL_NUMBER) continue; // no input moves it: rest pose (or no change)
 			Animated[b] = true;
 			const FVector4 R = Rotation[b] / Total[b];
 			FQuat Q(R.X, R.Y, R.Z, R.W);
 			Q.Normalize();
 			Out[b] = FTransform(Q, Translation[b] / Total[b], Scale[b] / Total[b]);
 		}
+		for (const TPair<int32, uint8>& A : Additive) LayAdditive(Behavior->Inputs[A.Key], A.Value);
 		return;
 	}
 	default:

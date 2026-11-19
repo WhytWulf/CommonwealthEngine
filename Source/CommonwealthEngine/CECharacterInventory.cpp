@@ -160,7 +160,19 @@ TArray<FString> ACECharacter::WeaponKeywords()
 	const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
 	FItemRecordInfo Info;
 	if (!Data || !CEWorld::ReadItem(*Data, EquippedWeapon.ToKey(), Info)) return Out;
-	for (const FFormKey& Keyword : Info.Keywords)
+	TArray<FFormKey> Keywords = Info.Keywords;
+	// And what its default mods add or take away (property 31, Keywords): the grip, the receiver ("AnimsGripPistol",
+	// "AnimsFP10mm"), which the stance subgraphs, first person's especially, are picked by.
+	CEWorld::ForEachWeaponMod(*Data, Info, [&Keywords](const FObjectModInfo& Mod)
+	{
+		for (const FObjectModInfo::FProperty& P : Mod.Properties)
+		{
+			if (P.Property != 31 || P.Form.IsNull()) continue;
+			if (P.Function == 1) Keywords.Remove(P.Form);
+			else Keywords.AddUnique(P.Form);
+		}
+	});
+	for (const FFormKey& Keyword : Keywords)
 	{
 		const FString& Id = EditorIdOf(Keyword);
 		if (!Id.IsEmpty()) Out.Add(Id);
@@ -210,9 +222,18 @@ void ACECharacter::UpdateWeapon()
 		{
 			UE_LOG(LogCEWorld, Warning, TEXT("Weapon %s: %s"), *Weapon.ToString(), *Error);
 		}
+		// The first-person copy, on the first-person hand (none without a weapon).
+		BuildFirstPersonWeapon(WeaponParts.Num() ? Parts : TArray<FCEWeaponPart>(), *Cache);
+		for (UStaticMeshComponent* Part : WeaponParts)
+		{
+			if (!Part) continue;
+			Part->bCastHiddenShadow = true;
+			Part->SetOwnerNoSee(bFirstPersonShown);
+		}
 	}
 	const bool bShow = bWeaponDrawn && CVarDrawWeapon.GetValueOnGameThread();
 	for (UStaticMeshComponent* Part : WeaponParts) if (Part) Part->SetVisibility(bShow);
+	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetVisibility(bShow);
 	// The behaviour graph follows: the weapon's subgraph while drawn, the movement type while holstered.
 	if (Weapon != BehaviorWeapon || bWeaponDrawn != bBehaviorDrawn) BuildBehavior();
 }

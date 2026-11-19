@@ -126,7 +126,8 @@ bool CEData::ReadHavokAnimation(TConstArrayView<uint8> Packfile, FHavokAnimation
 		return false;
 	}
 	Out.SkeletonName = P.String(Binding + BindingSkeleton);
-	Out.bAdditive = P.Get<int8>(Binding + BindingBlendHint) != 0;
+	Out.BlendHint = uint8(P.Get<int8>(Binding + BindingBlendHint));
+	Out.bAdditive = Out.BlendHint != 0;
 	Out.Duration = P.Get<float>(Anim + AnimDuration);
 	Out.NumTracks = P.Get<int32>(Anim + AnimTracks);
 	if (Out.NumTracks <= 0 || Out.NumTracks > 1024 || !(Out.Duration >= 0.f))

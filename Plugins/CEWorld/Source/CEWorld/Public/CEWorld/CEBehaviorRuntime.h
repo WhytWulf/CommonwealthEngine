@@ -79,9 +79,14 @@ public:
 	 */
 	bool IsGraphActive(const FString& AnyPath) const;
 
-	void SetFloat(FName Variable, float Value) { Values.Add(Variable, Value); }
-	void SetInt(FName Variable, int32 Value) { Values.Add(Variable, double(Value)); }
-	void SetBool(FName Variable, bool bValue) { Values.Add(Variable, bValue ? 1.0 : 0.0); }
+	void SetFloat(FName Variable, float Value) { Values.Add(Variable, Value); if (Follower) Follower->SetFloat(Variable, Value); }
+	void SetInt(FName Variable, int32 Value) { Values.Add(Variable, double(Value)); if (Follower) Follower->SetInt(Variable, Value); }
+	void SetBool(FName Variable, bool bValue) { Values.Add(Variable, bValue ? 1.0 : 0.0); if (Follower) Follower->SetBool(Variable, bValue); }
+	/**
+	 * Another graph told what this one is (the player's first-person graph, which the game drives with the same
+	 * variables and events as the body's): each variable set and event sent here goes to it too. Null: none.
+	 */
+	void SetFollower(TSharedPtr<FCEBehaviorRuntime> InFollower) { Follower = MoveTemp(InFollower); }
 	double Get(FName Variable) const { const double* V = Values.Find(Variable); return V ? *V : 0.0; }
 
 	/**
@@ -93,7 +98,7 @@ public:
 	bool GetPlayingDynamicClip(TSharedPtr<const FCEAnimClip>& OutClip, float& OutTime) const;
 
 	/** Queues an event for the next Update. */
-	void SendEvent(FName Event) { Queue.Add(Event); }
+	void SendEvent(FName Event) { Queue.Add(Event); if (Follower) Follower->SendEvent(Event); }
 	/** Handles queued events (and the ones they cause), then advances time. */
 	void Update(float DeltaSeconds);
 	void BuildPose(FCEBehaviorPose& Out) const;
@@ -128,6 +133,7 @@ public:
 
 private:
 	int32 FolderEpoch = 0;
+	TSharedPtr<FCEBehaviorRuntime> Follower;
 	struct FNodeState
 	{
 		bool bActive = false;
