@@ -637,8 +637,13 @@ private:
 	/** Seated furniture is being played on the first-person graph (the body sits still); its exit's progress. */
 	bool bFirstPersonFurniture = false;
 	FString FirstPersonFurnitureGraph;
-	/** Out of furniture sat in without a third-person graph: steps out in front of the marker. */
+	/** Out of furniture sat in without a third-person graph: stands at the first clear spot by the marker. */
 	void FinishStaticFurniture();
+	/** Where to stand on getting up from furniture without an exit animation: the first spot near the marker the body fits
+	 * (bAside: not the marker itself, which someone else is about to take). */
+	FVector StandUpSpot(bool bAside = false) const;
+	/** Out of its furniture at once, standing clear of the marker (a player is taking it). */
+	void StandAsideFromFurniture();
 	float FirstPersonExitTime = -1.f;
 	/** Movement-type graphs only walk forwards: the body turns toward the way it travels (degrees, + right), and going
 	 *  backwards faces forward with the clips played in reverse. */

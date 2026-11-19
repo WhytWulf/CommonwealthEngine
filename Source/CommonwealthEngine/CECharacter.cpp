@@ -50,6 +50,7 @@ namespace
 	TAutoConsoleVariable<float> CVarPushForce(TEXT("ce.Physics.PushForce"), 300.f,
 		TEXT("Most force (newtons) a walking character puts on a body it walks into; 0 = none."));
 	TAutoConsoleVariable<bool> CVarDrawBody(TEXT("ce.Player.Body"), true, TEXT("Draw characters' bodies (from their appearance)."));
+	TAutoConsoleVariable<bool> CVarFaceBones(TEXT("ce.Face.Bones"), true, TEXT("Sculpted faces move their face bones (off: the head as modelled). Takes effect when the body is rebuilt."));
 	TAutoConsoleVariable<float> CVarPortraitLight(TEXT("ce.CharGen.Light"), 6.f, TEXT("Character creation: the light on the character (candelas; 0 none)."));
 	TAutoConsoleVariable<int32> CVarFaceTintSize(TEXT("ce.FaceTintSize"), 2048,
 		TEXT("Size of the face texture tint layers are drawn into for your own character (others get half; never more than the face texture)."));
@@ -324,9 +325,23 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		const FVector Target = FMath::Lerp(Whole, Face, double(PortraitBlend));
 		const double Away = FMath::Lerp(520.0, 62.0, double(PortraitBlend)); // FOV is horizontal: whole body needs room
 		const FRotator Around(0.0, GetActorRotation().Yaw + BodyYaw + PortraitYaw, 0.0);
-		OutResult.Location = Target + Around.Vector() * Away + FVector(0.0, 0.0, FMath::Lerp(10.0, 2.0, double(PortraitBlend)));
-		OutResult.Rotation = (Target - OutResult.Location).Rotation();
+		const FVector Wanted = Target + Around.Vector() * Away + FVector(0.0, 0.0, FMath::Lerp(10.0, 2.0, double(PortraitBlend)));
+		OutResult.Location = Wanted;
 		OutResult.FOV = 40.f;
+		// In a small room (the bathroom mirror) the camera stays this side of the walls, seeing as much with a wider
+		// view. Measured at the face, over the sink or counter the character stands at, and never into the body itself.
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEPortraitCamera), false, this);
+		const FVector Ahead = Around.Vector();
+		const double Clear = GetCapsuleComponent()->GetScaledCapsuleRadius() + 12.0;
+		if (GetWorld()->SweepSingleByChannel(Hit, Face, Face + Ahead * Away, FQuat::Identity, ECC_Camera, FCollisionShape::MakeSphere(10.f), Params))
+		{
+			const double Room = FMath::Max(Clear, Hit.Distance - 5.0);
+			OutResult.Location = Target + Ahead * Room + FVector(0.0, 0.0, Wanted.Z - Target.Z);
+			const double Half = FMath::RadiansToDegrees(FMath::Atan(FMath::Tan(FMath::DegreesToRadians(20.0)) * FVector::Dist(Target, Wanted) / Room));
+			OutResult.FOV = float(FMath::Min(100.0, 2.0 * Half));
+		}
+		OutResult.Rotation = (Target - OutResult.Location).Rotation();
 		if (PortraitLight)
 		{
 			// A soft key light beside and above the camera.
@@ -874,6 +889,7 @@ void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Referenc
 	const FVector Feet = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
 	int32 Best = INDEX_NONE;
 	FTransform BestMarker;
+	FString TakenBy;
 	for (int32 i = 0; i < Furniture.Markers.Num(); ++i)
 	{
 		if (!Furniture.IsMarkerActive(i)) continue;
@@ -881,11 +897,20 @@ void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Referenc
 		// Marker heading: clockwise from the object's +Y (game), so facing (sin, cos); in Unreal (Y mirrored) that's yaw heading - 90.
 		FTransform Marker = FTransform(FRotator(0.0, FMath::RadiansToDegrees(double(M.Heading)) - 90.0, 0.0), CEWorld::ToUnrealPosition(M.Offset)) * Reference;
 		Marker.SetScale3D(FVector::OneVector);
-		// Someone else is on this one.
+		// Someone else is on this one. A player comes first: an NPC there gets up (the game seats the player before
+		// anyone's package runs; here the spouse's mirror package could put them at the player's mirror first).
 		bool bTaken = false;
 		for (TActorIterator<ACECharacter> It(GetWorld()); It && !bTaken; ++It)
 		{
-			bTaken = *It != this && !It->FurnitureBase.ToKey().IsNull() && FVector::DistSquared(It->FurnitureMarker.GetLocation(), Marker.GetLocation()) < 20.0 * 20.0;
+			if (*It == this || It->FurnitureBase.ToKey().IsNull() || FVector::DistSquared(It->FurnitureMarker.GetLocation(), Marker.GetLocation()) >= 20.0 * 20.0) continue;
+			if (!IsNpc() && It->IsNpc())
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Furniture %s: %s gets up for the player"), *Furniture.EditorId, *It->GetScriptReference().ToString());
+				It->StandAsideFromFurniture();
+				continue;
+			}
+			bTaken = true;
+			TakenBy = It->GetScriptReference().ToString();
 		}
 		if (bTaken) continue;
 		if (Best == INDEX_NONE || FVector::DistSquared(Marker.GetLocation(), Feet) < FVector::DistSquared(BestMarker.GetLocation(), Feet))
@@ -896,7 +921,8 @@ void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Referenc
 	}
 	if (Best == INDEX_NONE)
 	{
-		UE_LOG(LogCEWorld, Log, TEXT("Furniture %s (%s): no free marker"), *Furniture.EditorId, *Base.ToString());
+		UE_LOG(LogCEWorld, Log, TEXT("Furniture %s (%s): no free marker%s"), *Furniture.EditorId, *Base.ToString(),
+			TakenBy.IsEmpty() ? TEXT(" (none active)") : *FString::Printf(TEXT(" (%s is on it)"), *TakenBy));
 		return;
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Furniture %s: marker %d of %d (type %d) at %s yaw %.0f"), *Furniture.EditorId, Best, Furniture.Markers.Num(),
@@ -1098,10 +1124,49 @@ void ACECharacter::UpdateFurniture(const FCEBehaviorPose& Pose, float DeltaSecon
 	else EndFurniture();
 }
 
+FVector ACECharacter::StandUpSpot(bool bAside) const
+{
+	// Out in front suits a seat (it faces the room); a marker facing a sink, mirror or counter has that in front of it.
+	// The first place the body fits, reached from the marker without passing through anything.
+	const FVector At = FurnitureMarker.GetLocation();
+	const FVector Forward = FurnitureMarker.GetRotation().GetForwardVector();
+	const FVector Right = FurnitureMarker.GetRotation().GetRightVector();
+	const FVector Candidates[] = { At + Forward * 70.0, At, At - Forward * 50.0, At - Forward * 80.0, At + Right * 60.0, At - Right * 60.0,
+		At - Forward * 60.0 + Right * 60.0, At - Forward * 60.0 - Right * 60.0 };
+	const UCapsuleComponent* Capsule = GetCapsuleComponent();
+	const float Half = Capsule->GetScaledCapsuleHalfHeight();
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius() - 2.f, Half - 4.f);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEStandUp), false, this);
+	FCollisionResponseParams Responses;
+	Capsule->InitSweepCollisionParams(Params, Responses);
+	const ECollisionChannel Channel = Capsule->GetCollisionObjectType();
+	const FVector Waist(0.0, 0.0, Half);
+	for (const FVector& Feet : Candidates)
+	{
+		if (bAside && Feet == At) continue;
+		const FVector Centre = Feet + FVector(0.0, 0.0, Half + 4.0);
+		if (GetWorld()->OverlapBlockingTestByChannel(Centre, FQuat::Identity, Channel, Shape, Params, Responses)) continue;
+		if (Feet != At && GetWorld()->LineTraceTestByChannel(At + Waist, Feet + Waist, Channel, Params, Responses)) continue;
+		return Feet;
+	}
+	return bAside ? At - Forward * 80.0 : At;
+}
+
+void ACECharacter::StandAsideFromFurniture()
+{
+	if (!HasAuthority() || !IsUsingFurniture()) return;
+	const FVector Spot = StandUpSpot(true);
+	LeaveFurniture();
+	bFurnitureStatic = false;
+	bFirstPersonFurniture = false;
+	FirstPersonExitTime = -1.f;
+	EndFurniture();
+	SetFeetTransform(FTransform(FurnitureMarker.GetRotation(), Spot));
+}
+
 void ACECharacter::FinishStaticFurniture()
 {
-	const FTransform Out(FurnitureMarker.GetRotation(), FurnitureMarker.GetLocation() + FurnitureMarker.GetRotation().GetForwardVector() * 70.0);
-	SetFeetTransform(Out);
+	SetFeetTransform(FTransform(FurnitureMarker.GetRotation(), StandUpSpot()));
 	if (!bFirstPersonFurniture)
 	{
 		// No graph played it at all: give scripts the notifications a played exit raises (the cryopod's exitStop moves
@@ -1654,7 +1719,12 @@ void ACECharacter::BuildBody()
 	{
 		TArray<TPair<FName, FTransform3f>> Offsets;
 		for (const TPair<FName, FVector3f>& Scale : Look.BoneScales) Offsets.Emplace(Scale.Key, FTransform3f(FQuat4f::Identity, FVector3f::ZeroVector, Scale.Value));
-		Offsets.Append(Look.FaceBones);
+		if (CVarFaceBones.GetValueOnGameThread()) Offsets.Append(Look.FaceBones);
+		for (const TPair<FName, FTransform3f>& F : Look.FaceBones)
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Body: %s face bone %s move %s turn %s scale %s"), *GetName(), *F.Key.ToString(), *F.Value.GetTranslation().ToString(),
+				*F.Value.Rotator().ToString(), *F.Value.GetScale3D().ToString());
+		}
 		Anim->SetBoneOffsets(MoveTemp(Offsets));
 	}
 	TArray<USkeletalMeshComponent*> HairParts;
