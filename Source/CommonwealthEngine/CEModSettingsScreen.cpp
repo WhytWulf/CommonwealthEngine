@@ -25,7 +25,7 @@ namespace
 {
 	const FLinearColor MenuInk(0.86f, 0.93f, 0.80f);
 	const FLinearColor MenuDim(0.45f, 0.52f, 0.42f);
-	const FLinearColor Selected(0.98f, 0.78f, 0.35f);
+	const FLinearColor MenuSelected(0.98f, 0.78f, 0.35f);
 	constexpr float LabelWidth = 300.f;
 
 	FSlateFontInfo MenuFont(int32 Size, const char* Style = "Regular") { return FCoreStyle::GetDefaultFontStyle(Style, Size); }
@@ -201,7 +201,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 		for (int32 i = 0; i < Mod.Pages.Num(); ++i)
 		{
 			const FString Name = Mod.Pages[i].Name.IsEmpty() ? FString(TEXT("About")) : CEData::McmPlainText(Translated(Data.Get(), Mod.Pages[i].Name, Own));
-			Tabs->AddSlot().AutoWidth().Padding(0.f, 0.f, 4.f, 0.f)[Button(Name, [this, i] { OpenMod(McmMod, i); }, 13, nullptr, i == McmPage ? Selected : MenuInk)];
+			Tabs->AddSlot().AutoWidth().Padding(0.f, 0.f, 4.f, 0.f)[Button(Name, [this, i] { OpenMod(McmMod, i); }, 13, nullptr, i == McmPage ? MenuSelected : MenuInk)];
 		}
 		const FMcmPage* Page = Mod.Pages.IsValidIndex(McmPage) ? &Mod.Pages[McmPage] : nullptr;
 		const FString ModName = Mod.ModName;

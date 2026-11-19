@@ -54,6 +54,7 @@ bool CEData::DecodeRace(const FRecordData& R, FRaceInfo& Out)
 	Out.SubgraphTemplateRace = R.GetFormKey(MakeTag("SRAC"));
 	Out.SubgraphAdditiveRace = R.GetFormKey(MakeTag("SADD"));
 	R.Read(MakeTag("DATA"), 32, Out.Flags);
+	Out.bFlies = !R.GetFormKey(MakeTag("FLMV")).IsNull();
 	R.Read(MakeTag("DATA"), 8, Out.DefaultWeights[0]);
 	R.Read(MakeTag("DATA"), 20, Out.DefaultWeights[1]);
 	auto Forms = [&R](const char (&Tag)[5], TArray<FFormKey>& List)

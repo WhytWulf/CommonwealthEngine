@@ -80,6 +80,9 @@ namespace
 	TAutoConsoleVariable<float> CVarHeadUp(TEXT("ce.Camera.EyeUp"), 0.f, TEXT("First person: cm above the head bone the camera sits (the bone is at eye height)."));
 	TAutoConsoleVariable<float> CVarLookDownPush(TEXT("ce.Camera.LookDownPush"), 14.f,
 		TEXT("First person: extra cm forward when looking straight down (scaled by how far down), to look at the chest from outside."));
+	TAutoConsoleVariable<float> CVarFlyHeight(TEXT("ce.AI.FlyHeight"), 110.f, TEXT("cm flying creatures (races with a fly movement type) hover above the ground."));
+	TAutoConsoleVariable<float> CVarChestClear(TEXT("ce.Camera.ChestClear"), 14.f,
+		TEXT("First person: looking down, the camera keeps this many cm ahead of the chest's front-most bone (breasts, collar)."));
 	TAutoConsoleVariable<float> CVarHeadSmooth(TEXT("ce.Camera.HeadSmooth"), 0.2f,
 		TEXT("First person: seconds the camera takes to follow the head sideways/forwards (filters stride sway)."));
 	TAutoConsoleVariable<float> CVarHeadSmoothUp(TEXT("ce.Camera.HeadSmoothUp"), 1.0f,
@@ -292,7 +295,34 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		// In front of the face, the way the body faces (it turns toward its travel in some stances; about this point).
 		const FVector Eye = SmoothedHead + FRotator(0.0, BodyYaw, 0.0).RotateVector(FVector(CVarHeadForward.GetValueOnGameThread()
 			+ CVarLookDownPush.GetValueOnGameThread() * Down, 0.0, CVarHeadUp.GetValueOnGameThread()));
-		OutResult.Location = Frame.TransformPosition(Eye);
+		FVector EyeAt = Eye;
+		if (Down > 0.0)
+		{
+			// Ahead of whatever stands out in front of the chest (a bust, a collar), however the body is built.
+			const USkeletalMesh* BodyMesh = GetMesh()->GetSkeletalMeshAsset();
+			if (FrontBonesMesh.Get() != BodyMesh)
+			{
+				FrontBonesMesh = BodyMesh;
+				FrontBones.Reset();
+				for (int32 b = 0; b < GetMesh()->GetNumBones(); ++b)
+				{
+					const FString Name = GetMesh()->GetBoneName(b).ToString();
+					if (Name.Contains(TEXT("Breast")) || Name == TEXT("Chest") || Name == TEXT("Chest_Upper") || Name == TEXT("Neck")) FrontBones.Add(b);
+				}
+			}
+			const FVector Forward = FRotator(0.0, BodyYaw, 0.0).Vector();
+			const FTransform MeshRel = GetMesh()->GetRelativeTransform();
+			double Front = -1e9;
+			for (const int32 b : FrontBones)
+			{
+				const FVector P = MeshRel.TransformPosition(GetMesh()->GetBoneTransform(b, FTransform::Identity).GetLocation());
+				Front = FMath::Max(Front, FVector::DotProduct(P - SmoothedHead, Forward));
+			}
+			const double Ahead = FVector::DotProduct(Eye - SmoothedHead, Forward);
+			const double Want = Front + CVarChestClear.GetValueOnGameThread();
+			if (FrontBones.Num() && Want > Ahead) EyeAt += Forward * (Want - Ahead) * Down;
+		}
+		OutResult.Location = Frame.TransformPosition(EyeAt);
 		if (CVarPhysicsLogCamera.GetValueOnGameThread())
 		{
 			auto At = [&](const TCHAR* Bone) { return GetMesh()->GetBoneIndex(Bone) != INDEX_NONE ? Frame.InverseTransformPosition(GetMesh()->GetBoneLocation(Bone)) : FVector::ZeroVector; };
@@ -516,8 +546,21 @@ void ACECharacter::UpdateBody()
 	// Only the viewer's own body moves back, and only seen from inside it; everyone else sees it where it stands.
 	const bool bOwnView = IsLocallyControlled() && CVarThirdPerson.GetValueOnGameThread() <= 0.f;
 	const double Back = bOwnView ? CVarFirstPersonBack.GetValueOnGameThread() : 0.0;
+	if (bDead && !bMaterialsStilled)
+	{
+		bMaterialsStilled = true;
+		StillMaterials();
+	}
 	if (bRagdoll) return; // physics moves it
-	GetMesh()->SetRelativeLocation(FVector(-Back, 0.0, -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()));
+	// Flying creatures are held up off the ground by the game, not their animations (a bloatfly's idle sits on the
+	// floor), bobbing a little; killed, they fall (the ragdoll starts from where the body was; placed corpses lie as saved).
+	double Hover = 0.0;
+	if (bFlies && !(bDead && CorpsePose.Num() > 0))
+	{
+		const double Seed = double(GetUniqueID() % 97);
+		Hover = CVarFlyHeight.GetValueOnGameThread() + 8.0 * FMath::Sin(GetWorld()->GetTimeSeconds() * 1.7 + Seed);
+	}
+	GetMesh()->SetRelativeLocation(FVector(-Back, 0.0, -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight() + Hover));
 	UpdateAnimation();
 	if (bDead && DeathFall >= 0.f) GetMesh()->SetRelativeTransform(DeathFallTransform());
 }
@@ -1622,8 +1665,27 @@ namespace
 	}
 }
 
+void ACECharacter::StillMaterials()
+{
+	// Effects a living body keeps moving with its materials' UV scroll (a bloatfly's wing blur) stop with it.
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (!Cache) return;
+	for (USkeletalMeshComponent* Part : BodyParts)
+	{
+		for (int32 Slot = 0; Part && Slot < Part->GetNumMaterials(); ++Slot)
+		{
+			FLinearColor Scroll = FLinearColor::Black;
+			const UMaterialInterface* M = Part->GetMaterial(Slot);
+			if (!M || !M->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("UVScroll")), Scroll) || (Scroll.R == 0.f && Scroll.G == 0.f)) continue;
+			if (UMaterialInstanceDynamic* Mid = OwnMaterial(Part, Slot, *Cache)) Mid->SetVectorParameterValue(TEXT("UVScroll"), FLinearColor::Black);
+		}
+	}
+}
+
 void ACECharacter::BuildBody()
 {
+	bMaterialsStilled = false;
 	// A corpse rebuilt (worn things changed): its parts' places are kept for the new body's ragdoll.
 	if (bRagdoll)
 	{
@@ -1663,6 +1725,7 @@ void ACECharacter::BuildBody()
 	Cache->LoadActorModels(Paths, Stats);
 	// A robot's parts, snapped together (on a skeleton of their own; animation still goes by BodySkeleton's bones).
 	Look.Skeleton = Cache->AssembleActorParts(Look.Skeleton, Look.Body);
+	bFlies = Look.bFlies;
 	MeshSkeleton = Look.Skeleton;
 	for (int32 i = 0; i < Look.Head.Num(); ++i)
 	{

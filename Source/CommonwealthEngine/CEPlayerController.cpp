@@ -2180,4 +2180,11 @@ void ACEPlayerController::lookatnpc(const FString& Who)
 	const FVector To = Body->GetMesh()->Bounds.Origin;
 	SetControlRotation((To - From).Rotation());
 	UE_LOG(LogCommonwealth, Log, TEXT("lookatnpc %s: %.0f cm away, body at %s bounds %s, actor at %s, furniture %d"), *Who, FVector::Dist(To, From), *To.ToCompactString(), *Body->GetMesh()->Bounds.BoxExtent.ToString(), *Body->GetActorLocation().ToCompactString(), Body->IsUsingFurniture() ? 1 : 0);
+	// How high its skeleton holds it (the top of the hierarchy, in the mesh's space).
+	FString Bones;
+	for (int32 b = 0; b < FMath::Min(8, Body->GetMesh()->GetNumBones()); ++b)
+	{
+		Bones += FString::Printf(TEXT(" %s=%.0f"), *Body->GetMesh()->GetBoneName(b).ToString(), Body->GetMesh()->GetBoneTransform(b, FTransform::Identity).GetLocation().Z);
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("lookatnpc %s: bone heights%s"), *Who, *Bones);
 }

@@ -267,7 +267,14 @@ if (Cap.z > 0.0)
     float2 uv = float2((at.y - Cap.y) / Cap.z + 0.5, -(at.x - Cap.x) / Cap.z + 0.5);
     if (all(uv > 0.0) && all(uv < 1.0))
     {
-        float top = Cap.w - Texture2DSampleLevel(Sky, SkySampler, uv, 0).r;
+        // The highest roof within 50 cm (gaps between a ruined roof's boards don't let the weather in; see M_CE_Precip).
+        float d = Texture2DSampleLevel(Sky, SkySampler, uv, 0).r;
+        for (int k = 0; k < 4; ++k)
+        {
+            float2 o = float2(k < 2 ? 1.0 : -1.0, (k & 1) ? 1.0 : -1.0) * (35.0 / Cap.z);
+            d = min(d, Texture2DSampleLevel(Sky, SkySampler, uv + o, 0).r);
+        }
+        float top = Cap.w - d;
         open = saturate((P.z - top + 60.0) / 40.0);
     }
 }
@@ -1324,7 +1331,14 @@ if (Inner > 0.0 && length(rel) < 0.3 * Inner) keep = 0.0;
 float2 ouv = float2((rel.y - OccInfo.y) / OccInfo.z + 0.5, -(rel.x - OccInfo.x) / OccInfo.z + 0.5);
 if (OccOn > 0.5 && all(ouv > 0.0) && all(ouv < 1.0))
 {
+    // The highest roof within 60 cm: the capture is sharp enough to find every gap between a ruined roof's boards, which
+    // the game's coarser map never let rain through.
     float depth = Texture2DSampleLevel(Occ, OccSampler, ouv, 0).r;
+    for (int k = 0; k < 8; ++k)
+    {
+        float2 o = float2(cos(k * 0.7854), sin(k * 0.7854)) * (60.0 / OccInfo.z);
+        depth = min(depth, Texture2DSampleLevel(Occ, OccSampler, ouv + o, 0).r);
+    }
     if (rel.z < OccInfo.w - depth - 30.0) keep = 0.0;
 }
 float3 pos = rel + (across * c.x * Size.x - axis * c.y * Size.y) * keep;

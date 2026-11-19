@@ -786,6 +786,13 @@ bool ACECharacter::StartRagdoll()
 			{
 				UE_LOG(LogCEWorld, Log, TEXT("Combat %s: ragdoll after %.2f s at %s (actor %s)"), *GetScriptReference().ToString(), Delay,
 					*GetMesh()->Bounds.Origin.ToCompactString(), *GetActorLocation().ToCompactString());
+				// Bones without a body keep the pose they had (wings, antennae): they shouldn't move.
+				for (int32 b = 0; b < GetMesh()->GetNumBones(); ++b)
+				{
+					if (GetMesh()->GetBodyInstance(GetMesh()->GetBoneName(b))) continue;
+					UE_LOG(LogCEWorld, Log, TEXT("Combat %s:   loose bone %s %s"), *GetScriptReference().ToString(), *GetMesh()->GetBoneName(b).ToString(),
+						*GetMesh()->GetBoneTransform(b, FTransform::Identity).GetRotation().Rotator().ToCompactString());
+				}
 			}), Delay, false);
 		}
 	}

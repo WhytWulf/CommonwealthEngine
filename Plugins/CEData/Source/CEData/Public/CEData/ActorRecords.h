@@ -142,6 +142,8 @@ struct CEDATA_API FRaceInfo
 	/** DATA flags: 0x1 playable (offered in character creation). */
 	uint32 Flags = 0;
 	bool IsPlayable() const { return (Flags & 0x1) != 0; }
+	/** Has a flying movement type (FLMV): the game holds it up off the ground (bloatflies, stingwings). */
+	bool bFlies = false;
 	/** Character creation, by sex (0 male, 1 female): preset faces (RPRM/RPRF, NPC_s) and hair colours (AHCM/AHCF, CLFM). */
 	TArray<FFormKey> Presets[2];
 	TArray<FFormKey> HairColors[2];

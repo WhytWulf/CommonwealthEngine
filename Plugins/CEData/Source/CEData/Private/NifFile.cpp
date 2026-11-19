@@ -813,7 +813,8 @@ namespace
 					Out.Physics.Bodies[Pair.Key].Node = *Name;
 				}
 			}
-			for (const FHavokConstraint& C : Out.Physics.Constraints)
+			// A ragdoll's joints are an actor's bones (a robot part's arm chain): the skeleton moves them, not a loose part.
+			for (const FHavokConstraint& C : bPhysicsIsRagdoll ? TArray<FHavokConstraint>() : Out.Physics.Constraints)
 			{
 				if (C.Type == EHavokConstraint::Unsupported) continue;
 				for (const int32 Body : { C.BodyA, C.BodyB })

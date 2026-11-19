@@ -23,6 +23,7 @@ static TAutoConsoleVariable<int32> CVarPrologue(TEXT("ce.Prologue"), 1,
 #include "CEWorld/CEWorldSubsystem.h"
 #include "CEWorld/CEAssetCache.h"
 #include "EngineUtils.h"
+#include "Components/CapsuleComponent.h"
 #include "Engine/Light.h"
 #include "Engine/SkyLight.h"
 #include "Engine/ExponentialHeightFog.h"
@@ -988,6 +989,36 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 				Scripts->OnActivated(Body->GetActorReference(), UCEScriptSubsystem::PlayerReference());
 			}
 			Searcher->OpenContainer(Body);
+			return;
+		}
+		// Someone alive, looked at (living capsules don't stop the ray): the one whose middle is nearest the line of sight,
+		// within reach and in view. Talked to: its scripts hear it activated, then it greets the player.
+		if (!Body || Body->IsDead())
+		{
+			Body = nullptr;
+			const double Limit = Hit.bBlockingHit ? FMath::Min<double>(Reach, Hit.Distance + 60.0) : Reach;
+			double Best = TNumericLimits<double>::Max();
+			for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+			{
+				if (*It == Who->GetPawn() || It->IsDead() || It->GetActorReference().IsNull()) continue;
+				const FVector Middle = It->GetActorLocation();
+				const double Along = (Middle - Start) | Direction;
+				if (Along <= 0.0 || Along > Limit + It->GetCapsuleComponent()->GetScaledCapsuleRadius()) continue;
+				const double Miss = FVector::Dist(Start + Direction * Along, Middle);
+				const double Room = It->GetCapsuleComponent()->GetScaledCapsuleRadius() + It->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.5 + 20.0;
+				if (Miss > Room || Miss / Room + Along / Reach >= Best) continue;
+				Best = Miss / Room + Along / Reach;
+				Body = *It;
+			}
+		}
+		if (Body && !Body->IsDead() && Body != Who->GetPawn() && !Body->GetActorReference().IsNull())
+		{
+			UE_LOG(LogCommonwealth, Log, TEXT("Activate: talking to %s"), *Body->GetActorReference().ToString());
+			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+			{
+				Scripts->OnActivated(Body->GetActorReference(), UCEScriptSubsystem::PlayerReference());
+				Scripts->Greet(Body->GetActorReference(), nullptr);
+			}
 			return;
 		}
 	}

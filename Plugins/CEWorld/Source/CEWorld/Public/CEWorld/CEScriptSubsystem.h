@@ -207,6 +207,11 @@ public:
 	FString DescribeScenes() const;
 	/** A reference says a topic's first response that holds; OnDone once it has been said. */
 	void SayTopic(const FFormKey& Speaker, const FFormKey& Topic, const FFormKey& Quest, bool bSilent, TFunction<void()> OnDone);
+	/**
+	 * Talked to (the player activates a living actor): it says its greeting, the first greeting topic (SNAM GREE) of a
+	 * running quest, highest priority first, with a response that holds for it. False if it has none (OnDone not called).
+	 */
+	bool Greet(const FFormKey& Speaker, TFunction<void()> OnDone);
 	/** Where a reference is (game units): a character's live position, else its placement. */
 	bool FindReference(const FFormKey& Reference, FPlacement& Out) const { return LocateReference(Reference, Out); }
 	/**
@@ -442,7 +447,9 @@ private:
 	void RunPhaseFragment(struct FCESceneRun& Run, int32 Phase, int32 Which);
 	void EnterPhase(const TSharedPtr<struct FCESceneRun>& Run, int32 Phase);
 	void StartAction(const TSharedPtr<struct FCESceneRun>& Run, int32 Index);
-	FFormKey PickInfo(const FFormKey& Topic, const FFormKey& Speaker, const FFormKey& Quest);
+	/** bUnknownHolds: a condition this engine can't evaluate counts as holding (scenes) or not (greetings: a line for a
+	 *  situation we can't see is worse than another). */
+	FFormKey PickInfo(const FFormKey& Topic, const FFormKey& Speaker, const FFormKey& Quest, bool bUnknownHolds = true);
 	const struct FDialogueInfo* DialogueInfo(const FFormKey& Info);
 	FString InfoText(const FFormKey& Info, const struct FRecordText& Text) const;
 	FString InfoPrompt(const FFormKey& Info);
@@ -460,6 +467,9 @@ private:
 	TMap<FFormKey, TSharedPtr<struct FCESceneRun>> SceneRuns;
 	TMap<FFormKey, TSharedPtr<struct FDialogueInfo>> DialogueInfos;
 	TMap<FFormKey, FName> DialogueInfoPlugins;
+	/** Greeting topics (topic, its quest), highest priority first; read on the first greeting. */
+	TArray<TPair<FFormKey, FFormKey>> GreetingTopics;
+	bool bGreetingsIndexed = false;
 	bool bQuestScenesIndexed = false;
 	TMap<FFormKey, TArray<TPair<FFormKey, uint32>>> QuestScenes;
 	/** Sound, SoundCategory, MusicType. */

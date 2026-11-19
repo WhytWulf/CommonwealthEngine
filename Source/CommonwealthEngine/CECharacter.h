@@ -592,6 +592,15 @@ private:
 	/** First-person camera: the head's position in the actor's frame, smoothed (see CalcCamera). */
 	FVector SmoothedHead = FVector::ZeroVector;
 	bool bHeadTracked = false;
+	/** Dead: its materials' scrolling (wing blur) stopped. */
+	bool bMaterialsStilled = false;
+	/** Its race flies: the body hovers above the capsule's feet. */
+	bool bFlies = false;
+	void StillMaterials();
+	/** First person: the bones furthest out in front of the upper body (chest, breasts, neck), found once per body mesh;
+	 * looking down, the camera keeps ahead of them so it never looks down into the collar. */
+	TArray<int32> FrontBones;
+	TWeakObjectPtr<const USkeletalMesh> FrontBonesMesh;
 	bool bPortrait = false;
 	bool bPortraitFace = true;
 	float PortraitYaw = 0.f;

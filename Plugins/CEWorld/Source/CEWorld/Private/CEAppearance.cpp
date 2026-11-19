@@ -240,6 +240,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	}
 	Out.Skeleton = Appearance.bFemale && !RaceInfo.FemaleSkeleton.IsEmpty() ? RaceInfo.FemaleSkeleton : RaceInfo.MaleSkeleton;
 	Out.AnimationSkeleton = Out.Skeleton;
+	Out.bFlies = RaceInfo.bFlies;
 	// Face sculpt: the race's regions move face bones, which the "_faceBones" skeleton and head parts have.
 	bool bFaceBones = false;
 	if (Appearance.FaceRegions.Num())

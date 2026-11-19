@@ -295,6 +295,8 @@ struct CEWORLD_API FCETextureSwap
 struct CEWORLD_API FCEActorLook
 {
 	FString Skeleton;
+	/** The race flies (held up off the ground). */
+	bool bFlies = false;
 	TArray<FString> Body;
 	/** Parallel to Body: the biped slots each covers (bit n = slot 30 + n). */
 	TArray<uint32> BodySlots;

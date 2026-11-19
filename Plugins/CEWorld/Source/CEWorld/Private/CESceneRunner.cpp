@@ -414,7 +414,7 @@ void UCEScriptSubsystem::TickScenes()
 	}
 }
 
-FFormKey UCEScriptSubsystem::PickInfo(const FFormKey& Topic, const FFormKey& Speaker, const FFormKey& Quest)
+FFormKey UCEScriptSubsystem::PickInfo(const FFormKey& Topic, const FFormKey& Speaker, const FFormKey& Quest, bool bUnknownHolds)
 {
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	if (!Data || Topic.IsNull()) return FFormKey();
@@ -424,7 +424,9 @@ FFormKey UCEScriptSubsystem::PickInfo(const FFormKey& Topic, const FFormKey& Spe
 	{
 		const FDialogueInfo* I = DialogueInfo(Info);
 		if (!I || I->Responses.IsEmpty() && I->Shared.IsNull() && I->Prompt.IsEmpty()) continue;
-		if (!ScriptConditions(I->Conditions, Speaker, Quest, true)) continue;
+		if (!ScriptConditions(I->Conditions, Speaker, Quest, bUnknownHolds)) continue;
+		// In an info group (GNAM): the group's conditions hold for all of it.
+		if (const FDialogueInfo* Group = I->Group.IsNull() ? nullptr : DialogueInfo(I->Group); Group && !ScriptConditions(Group->Conditions, Speaker, Quest, bUnknownHolds)) continue;
 		if (I->Flags & FDialogueInfo::Random)
 		{
 			bRandom = true;
@@ -524,6 +526,49 @@ void UCEScriptSubsystem::SayTopic(const FFormKey& Speaker, const FFormKey& Topic
 		return;
 	}
 	SayInfo(Speaker, Info, Quest, bSilent, MoveTemp(OnDone));
+}
+
+bool UCEScriptSubsystem::Greet(const FFormKey& Speaker, TFunction<void()> OnDone)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data || Speaker.IsNull()) return false;
+	if (!bGreetingsIndexed)
+	{
+		bGreetingsIndexed = true;
+		const double Start = FPlatformTime::Seconds();
+		struct FGreeting { FFormKey Topic, Quest; float Priority = 50.f; int32 QuestPriority = 0; };
+		TArray<FGreeting> Found;
+		const uint32 GREE = CEData::MakeTag("GREE");
+		const uint32 DIAL = CEData::MakeTag("DIAL");
+		for (const FFormKey& Topic : Data->GetDatabase().GetFormsOfType(DIAL))
+		{
+			if (Data->GetDatabase().GetTopicInfos(Topic).IsEmpty()) continue;
+			FRecordData R;
+			uint32 Subtype = 0;
+			if (!ReadRecord(Topic, R) || !R.Read(CEData::MakeTag("SNAM"), 0, Subtype) || Subtype != GREE) continue;
+			FGreeting& G = Found.AddDefaulted_GetRef();
+			G.Topic = Topic;
+			G.Quest = R.GetFormKey(CEData::MakeTag("QNAM"));
+			R.Read(CEData::MakeTag("PNAM"), 0, G.Priority);
+			if (const FQuestRecord* Q = G.Quest.IsNull() ? nullptr : QuestRecord(G.Quest)) G.QuestPriority = Q->Priority;
+		}
+		// The game goes by its quests' priority first (a story quest's greeting over a generic one), then the topic's.
+		Found.StableSort([](const FGreeting& A, const FGreeting& B) { return A.QuestPriority != B.QuestPriority ? A.QuestPriority > B.QuestPriority : A.Priority > B.Priority; });
+		for (const FGreeting& G : Found) GreetingTopics.Emplace(G.Topic, G.Quest);
+		UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %d greeting topics (%.0f ms)"), GreetingTopics.Num(), (FPlatformTime::Seconds() - Start) * 1000.0);
+	}
+	const FCEQuests* Quests = GetQuests();
+	for (const TPair<FFormKey, FFormKey>& G : GreetingTopics)
+	{
+		if (!G.Value.IsNull() && Quests && !Quests->IsRunning(G.Value)) continue;
+		const FFormKey Info = PickInfo(G.Key, Speaker, G.Value, false);
+		if (Info.IsNull()) continue;
+		UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s greets with %s (topic %s)"), *Speaker.ToString(), *Info.ToString(), *G.Key.ToString());
+		SayInfo(Speaker, Info, G.Value, false, MoveTemp(OnDone));
+		return true;
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s has no greeting"), *Speaker.ToString());
+	return false;
 }
 
 void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, const FFormKey& InQuest, bool bSilent, TFunction<void()> OnDone)
