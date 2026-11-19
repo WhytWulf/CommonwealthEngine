@@ -43,6 +43,8 @@ struct CEDATA_API FNpcCombatInfo
 	uint32 WarnRadius = 0, WarnAttackRadius = 0, AttackRadius = 0;
 	/** SNAM: factions and ranks. */
 	TArray<TPair<FFormKey, int8>> Factions;
+	/** CRIF: the faction crimes it sees are reported to (a town's: CrimeDiamondCity). */
+	FFormKey CrimeFaction;
 	/** PRPS: actor values (health, SPECIAL...). */
 	TArray<TPair<FFormKey, float>> Values;
 	/** ACBS level (a multiplier of the player's, x1000, when bPcLevelMult). */
@@ -70,12 +72,40 @@ struct CEDATA_API FRaceCombatInfo
 
 enum class EFactionReaction : uint8 { Neutral = 0, Enemy = 1, Ally = 2, Friend = 3 };
 
-/** A faction's reactions to others (XNAM). */
+/** Crimes, as factions tell them apart (CRVA's values, DATA's ignore flags; the game's sCrimeType* names). */
+enum class ECrimeType : uint8 { Steal = 0, Pickpocket = 1, Trespass = 2, Assault = 3, Murder = 4 };
+
+/** A faction's reactions to others (XNAM), and how it treats crime (DATA flags, CRVA). */
 struct CEDATA_API FFactionInfo
 {
 	FFormKey Form;
 	FString EditorId;
 	TArray<TPair<FFormKey, EFactionReaction>> Relations;
+	/** DATA: 0x40 tracks crime; 0x80 / 0x100 / 0x200 / 0x400 / 0x2000 ignore murder / assault / stealing / trespass / pickpocketing; 0x8000 can own things. */
+	uint32 Flags = 0;
+	/** CRVA: whether members arrest, attack on sight, and the crime gold each crime adds (stealing: the value times StealMult). */
+	bool bArrest = false;
+	bool bAttackOnSight = false;
+	uint16 MurderGold = 0, AssaultGold = 0, TrespassGold = 0, PickpocketGold = 0, EscapeGold = 0;
+	float StealMult = 0.f;
+	bool TracksCrime() const { return (Flags & 0x40) != 0; }
+	bool Ignores(ECrimeType Crime) const
+	{
+		static constexpr uint32 Bits[] = { 0x200, 0x2000, 0x400, 0x100, 0x80 };
+		return (Flags & Bits[uint8(Crime)]) != 0;
+	}
+	/** The crime gold a crime adds (Value: what was stolen is worth). */
+	int32 CrimeGold(ECrimeType Crime, int32 Value) const
+	{
+		switch (Crime)
+		{
+		case ECrimeType::Steal: return FMath::RoundToInt(float(Value) * StealMult);
+		case ECrimeType::Pickpocket: return PickpocketGold;
+		case ECrimeType::Trespass: return TrespassGold;
+		case ECrimeType::Assault: return AssaultGold;
+		default: return MurderGold;
+		}
+	}
 	/** Its reaction to Other; Neutral if it has none. */
 	EFactionReaction ReactionTo(const FFormKey& Other) const
 	{
@@ -89,6 +119,11 @@ namespace CEData
 	CEDATA_API bool DecodeNpcCombat(const FRecordData& Record, FNpcCombatInfo& Out);
 	CEDATA_API bool DecodeRaceCombat(const FRecordData& Record, FRaceCombatInfo& Out);
 	CEDATA_API bool DecodeFaction(const FRecordData& Record, FFactionInfo& Out);
+	/**
+	 * XOWN (a reference's or a cell's): its owner (an NPC_ or a FACT) and whether taking it is no crime (the flags
+	 * byte's bit 0). False if it has none.
+	 */
+	CEDATA_API bool DecodeOwnership(const FRecordData& Record, FFormKey& OutOwner, bool& bOutNoCrime);
 	/** A value from PRPS pairs (Default if absent). */
 	CEDATA_API float FindValue(const TArray<TPair<FFormKey, float>>& Values, const FFormKey& Value, float Default);
 }

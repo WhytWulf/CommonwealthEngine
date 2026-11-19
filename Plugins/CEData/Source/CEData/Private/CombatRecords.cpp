@@ -94,6 +94,7 @@ bool CEData::DecodeNpcCombat(const FRecordData& R, FNpcCombatInfo& Out)
 		const FFormKey Faction = FormAt(R, B, 0);
 		if (!Faction.IsNull()) Out.Factions.Add({ Faction, At<int8>(B, 4, 0) });
 	}
+	Out.CrimeFaction = R.GetFormKey(MakeTag("CRIF"));
 	ReadValues(R, Out.Values);
 	Out.CalculatedHealth = At<uint16>(R.Get(MakeTag("DNAM")), 0, 0);
 	Out.Race = R.GetFormKey(MakeTag("RNAM"));
@@ -125,7 +126,27 @@ bool CEData::DecodeFaction(const FRecordData& R, FFactionInfo& Out)
 		const FFormKey Other = FormAt(R, B, 0);
 		if (!Other.IsNull()) Out.Relations.Add({ Other, EFactionReaction(FMath::Min<uint32>(At<uint32>(B, 8, 0), 3)) });
 	}
+	Out.Flags = At<uint32>(R.Get(MakeTag("DATA")), 0, 0);
+	// CRVA: arrest, attack on sight (bytes), murder, assault, trespass, pickpocket, -, (u16s), steal multiplier (float), escape.
+	const TConstArrayView<uint8> Crime = R.Get(MakeTag("CRVA"));
+	Out.bArrest = At<uint8>(Crime, 0, 0) != 0;
+	Out.bAttackOnSight = At<uint8>(Crime, 1, 0) != 0;
+	Out.MurderGold = At<uint16>(Crime, 2, 0);
+	Out.AssaultGold = At<uint16>(Crime, 4, 0);
+	Out.TrespassGold = At<uint16>(Crime, 6, 0);
+	Out.PickpocketGold = At<uint16>(Crime, 8, 0);
+	Out.StealMult = At<float>(Crime, 12, 0.f);
+	Out.EscapeGold = At<uint16>(Crime, 16, 0);
 	return true;
+}
+
+bool CEData::DecodeOwnership(const FRecordData& R, FFormKey& OutOwner, bool& bOutNoCrime)
+{
+	// XOWN: owner, (a u32), flags (bit 0: no crime).
+	const TConstArrayView<uint8> B = R.Get(MakeTag("XOWN"));
+	OutOwner = B.Num() >= 4 ? FormAt(R, B, 0) : FFormKey();
+	bOutNoCrime = (At<uint8>(B, 8, 0) & 1) != 0;
+	return !OutOwner.IsNull();
 }
 
 float CEData::FindValue(const TArray<TPair<FFormKey, float>>& Values, const FFormKey& Value, float Default)

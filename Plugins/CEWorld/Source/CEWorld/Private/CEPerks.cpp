@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Perks: their records, who has which, and entry points (what a perk changes about a value the game computes).
+#include "Misc/ScopeExit.h"
+#include "HAL/IConsoleManager.h"
 #include "CEScriptState.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEData/Conditions.h"
 #include "CEData/PerkRecords.h"
@@ -76,10 +79,12 @@ bool UCEScriptSubsystem::OwnerConditionsHold(TConstArrayView<FCondition> Conditi
 	});
 }
 
+static TAutoConsoleVariable<bool> CVarPerksLog(TEXT("ce.Perks.Log"), false, TEXT("Logs every perk entry point applied: the perk, its function, the value before and after."));
+
 float UCEScriptSubsystem::ApplyPerkEntryPoint(const FFormKey& Owner, const TSet<FFormKey>& Perks, uint8 EntryPoint, float Value,
 	TConstArrayView<FFormKey> TabSubjects, TFunction<TOptional<float>(const FCondition&)> OwnerValue)
 {
-	struct FMatch { const FPerkRecord::FEffect* Effect; };
+	struct FMatch { const FPerkRecord::FEffect* Effect; FFormKey Perk; };
 	TArray<FMatch> Matches;
 	for (const FFormKey& Perk : Perks)
 	{
@@ -87,7 +92,7 @@ float UCEScriptSubsystem::ApplyPerkEntryPoint(const FFormKey& Owner, const TSet<
 		if (!Record) continue;
 		for (const FPerkRecord::FEffect& E : Record->Effects)
 		{
-			if (E.Type == 2 && E.EntryPoint == EntryPoint) Matches.Add({ &E });
+			if (E.Type == 2 && E.EntryPoint == EntryPoint) Matches.Add({ &E, Perk });
 		}
 	}
 	if (Matches.IsEmpty()) return Value;
@@ -107,6 +112,16 @@ float UCEScriptSubsystem::ApplyPerkEntryPoint(const FFormKey& Owner, const TSet<
 			}
 		}
 		if (!bHolds) continue;
+		const float WasValue = Value;
+		ON_SCOPE_EXIT
+		{
+			if (CVarPerksLog.GetValueOnGameThread())
+			{
+				const FPerkRecord* Record = GetPerkRecord(M.Perk);
+				UE_LOG(LogCEWorld, Log, TEXT("Perk entry %d: %s (%s) function %d %.3f: %.3f -> %.3f"), EntryPoint, *M.Perk.ToString(), Record ? *Record->EditorId : TEXT(""),
+					E.Function, E.Value, WasValue, Value);
+			}
+		};
 		const float ActorValue = E.ParamForm.IsNull() ? 0.f : GetActorValue(Owner, E.ParamForm);
 		switch (E.Function)
 		{
@@ -146,4 +161,24 @@ float UCEScriptSubsystem::GetGameSettingFloat(const FString& Name, float Default
 	int32 I = int32(Default);
 	R.Read(Tag("DATA"), 0, I);
 	return Kind == 'b' ? float(I != 0) : float(I);
+}
+
+int32 UCEScriptSubsystem::GetFactionRank(const FFormKey& Reference, const FFormKey& Faction)
+{
+	if (const TMap<FFormKey, int32>* Set = State->FactionRanks.Find(Reference))
+	{
+		if (const int32* R = Set->Find(Faction)) return *R;
+	}
+	int32 Out = -2;
+	FRecordData R;
+	if (ReadRecord(ReferenceBase(Reference), R))
+	{
+		for (int32 i = 0; i < R.Count(CEData::MakeTag("SNAM")); ++i)
+		{
+			const TConstArrayView<uint8> B = R.Get(CEData::MakeTag("SNAM"), i);
+			uint32 Id = 0;
+			if (B.Num() >= 5 && R.Read(CEData::MakeTag("SNAM"), 0, Id, i) && R.ResolveFormId(Id) == Faction) Out = int8(B[4]);
+		}
+	}
+	return Out;
 }

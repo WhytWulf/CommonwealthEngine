@@ -28,11 +28,11 @@ namespace
 	const FLinearColor Selected(0.98f, 0.78f, 0.35f);
 	constexpr float LabelWidth = 300.f;
 
-	FSlateFontInfo Font(int32 Size, const char* Style = "Regular") { return FCoreStyle::GetDefaultFontStyle(Style, Size); }
+	FSlateFontInfo MenuFont(int32 Size, const char* Style = "Regular") { return FCoreStyle::GetDefaultFontStyle(Style, Size); }
 
 	TSharedRef<SWidget> Text(const FString& S, int32 Size, const FLinearColor& Color, bool bWrap = false)
 	{
-		return SNew(STextBlock).Text(FText::FromString(S)).Font(Font(Size)).ColorAndOpacity(Color).AutoWrapText(bWrap);
+		return SNew(STextBlock).Text(FText::FromString(S)).Font(MenuFont(Size)).ColorAndOpacity(Color).AutoWrapText(bWrap);
 	}
 
 	TSharedRef<SWidget> Button(const FString& Label, TFunction<void()> OnClick, int32 Size = 13, TFunction<bool()> Enabled = nullptr, FLinearColor Color = MenuInk)
@@ -42,7 +42,7 @@ namespace
 			.IsEnabled_Lambda([Enabled] { return !Enabled || Enabled(); })
 			.OnClicked_Lambda([OnClick] { OnClick(); return FReply::Handled(); })
 			[
-				SNew(STextBlock).Text(FText::FromString(Label)).Font(Font(Size)).ColorAndOpacity(Color)
+				SNew(STextBlock).Text(FText::FromString(Label)).Font(MenuFont(Size)).ColorAndOpacity(Color)
 			];
 	}
 
@@ -246,7 +246,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 				Box->AddSlot().AutoWidth().Padding(1.f)[Button(TEXT("<"), [Step] { Step(-1); }, 12, [bHost] { return bHost; })];
 				Box->AddSlot().FillWidth(1.f).VAlign(VAlign_Center).HAlign(HAlign_Center).Padding(6.f, 0.f)
 				[
-					SNew(STextBlock).Font(Font(13)).ColorAndOpacity(MenuInk)
+					SNew(STextBlock).Font(MenuFont(13)).ColorAndOpacity(MenuInk)
 					.Text_Lambda([Current, NameOf, Count] { const int32 At = Current(); return FText::FromString(At >= 0 && At < Count ? NameOf(At) : FString(TEXT("?"))); })
 				];
 				Box->AddSlot().AutoWidth().Padding(1.f)[Button(TEXT(">"), [Step] { Step(1); }, 12, [bHost] { return bHost; })];
@@ -289,7 +289,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 			{
 				W = Line(SNew(SBox).WidthOverride(260.f)
 					[
-						SNew(SEditableTextBox).Font(Font(13)).IsEnabled(bHost)
+						SNew(SEditableTextBox).Font(MenuFont(13)).IsEnabled(bHost)
 						.Text_Lambda([Get] { return FText::FromString(Get()); })
 						.OnTextCommitted_Lambda([Set](const FText& T, ETextCommit::Type How) { if (How != ETextCommit::OnCleared) Set(T.ToString()); })
 					]);
@@ -328,7 +328,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 				SNew(SBox).WidthOverride(900.f)
 				[
 					SNew(SVerticalBox)
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[SNew(STextBlock).Text(FText::FromString(Title)).Font(Font(28, "Bold")).ColorAndOpacity(MenuInk)]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[SNew(STextBlock).Text(FText::FromString(Title)).Font(MenuFont(28, "Bold")).ColorAndOpacity(MenuInk)]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[SNew(SScrollBox).Orientation(Orient_Horizontal) + SScrollBox::Slot()[Tabs]]
 					+ SVerticalBox::Slot().FillHeight(1.f)[SNew(SScrollBox) + SScrollBox::Slot()[Body]]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 12.f, 0.f, 0.f).HAlign(HAlign_Left)

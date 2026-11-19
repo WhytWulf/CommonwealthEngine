@@ -20,6 +20,7 @@ float UCEScriptSubsystem::GetActorBaseValue(const FFormKey& Reference, const FFo
 	// The base object's PRPS (actor value, float pairs).
 	FRecordData R;
 	float Out = 0.f;
+	bool bFound = false;
 	if (ReadRecord(ReferenceBase(Reference), R))
 	{
 		const TConstArrayView<uint8> B = R.Get(CEData::MakeTag("PRPS"));
@@ -27,10 +28,16 @@ float UCEScriptSubsystem::GetActorBaseValue(const FFormKey& Reference, const FFo
 		{
 			uint32 Id;
 			FMemory::Memcpy(&Id, B.GetData() + o, 4);
-			if (Id && R.ResolveFormId(Id) == Value) FMemory::Memcpy(&Out, B.GetData() + o + 4, 4);
+			if (Id && R.ResolveFormId(Id) == Value) { FMemory::Memcpy(&Out, B.GetData() + o + 4, 4); bFound = true; }
 		}
 	}
-	return Out;
+	if (bFound || !State) return Out;
+	// Else the actor value's own default (AVIF NAM0: a damage multiplier's is 1).
+	if (const float* Known = State->ValueDefaults.Find(Value)) return *Known;
+	float Default = 0.f;
+	if (ReadRecord(Value, R) && R.Type == CEData::MakeTag("AVIF")) R.Read(CEData::MakeTag("NAM0"), 0, Default);
+	State->ValueDefaults.Add(Value, Default);
+	return Default;
 }
 
 float UCEScriptSubsystem::GetActorValue(const FFormKey& Reference, const FFormKey& Value) const

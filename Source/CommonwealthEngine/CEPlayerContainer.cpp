@@ -2,6 +2,8 @@
 // Searching corpses, the server's side: what the player has open, what's in it, taking and storing.
 #include "CEPlayerController.h"
 #include "CECharacter.h"
+#include "CECrime.h"
+#include "CEData/CombatRecords.h"
 #include "CEGameState.h"
 #include "Camera/PlayerCameraManager.h"
 #include "CommonwealthEngine.h"
@@ -100,6 +102,15 @@ int32 ACEPlayerController::MoveOpened(const FFormKey& Item, int32 Count, bool bT
 		{
 			Moved = Scripts->ChangeReferenceItem(OpenedBox, Item, -Count);
 			if (Moved > 0) Me->AddItem(Item, Moved);
+			// Someone else's: stolen (a crime if someone who cares sees it).
+			CECrime::FOwnership Own;
+			const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
+			FItemRecordInfo Info;
+			if (Moved > 0 && Data && CECrime::IsStealing(GetWorld(), *Data, OpenedBox, &Own))
+			{
+				Me->NoteStolen(Item, Own.Owner, Moved);
+				Me->CommitCrime(ECrimeType::Steal, Own.Owner, nullptr, CEWorld::ReadItem(*Data, Item, Info) ? Info.Value * Moved : 0);
+			}
 		}
 		else
 		{
@@ -161,7 +172,7 @@ void ACEPlayerController::CloseOpenedContainer(const TCHAR* Why)
 	if (OpenedId == 0) return;
 	UE_LOG(LogCommonwealth, Log, TEXT("Search: %s closes %s (%s)"), *GetName(), *OpenedReference().ToString(), Why);
 	ReleaseOpened();
-	ClientShowContainer(0, FString(), {}, {});
+	ClientShowContainer(0, FString(), {}, {}, false);
 }
 
 void ACEPlayerController::SendContainer()
@@ -179,7 +190,9 @@ void ACEPlayerController::SendContainer()
 	FString Name;
 	if (Data) Name = Data->GetDisplayName(Body ? Body->GetActorBase() : OpenedBoxBase);
 	if (Name.IsEmpty()) Name = TEXT("$CONTAINER");
-	ClientShowContainer(OpenedId, Name, Items, Equipped);
+	// Someone else's: the menu says Steal (in red) rather than Take.
+	const bool bOwned = !Body && Data && CECrime::IsStealing(GetWorld(), *Data, OpenedBox);
+	ClientShowContainer(OpenedId, Name, Items, Equipped, bOwned);
 }
 
 void ACEPlayerController::TickContainer()
@@ -263,9 +276,9 @@ void ACEPlayerController::ReleaseOpened()
 	}
 }
 
-void ACEPlayerController::ClientShowContainer_Implementation(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped)
+void ACEPlayerController::ClientShowContainer_Implementation(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned)
 {
-	if (FrontEnd) FrontEnd->ShowContainer(Id, Name, Items, Equipped);
+	if (FrontEnd) FrontEnd->ShowContainer(Id, Name, Items, Equipped, bOwned);
 }
 
 void ACEPlayerController::search(const FString& Reference)

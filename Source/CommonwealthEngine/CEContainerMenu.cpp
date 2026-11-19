@@ -75,8 +75,9 @@ namespace
 	}
 }
 
-void FCEFrontEnd::ShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped)
+void FCEFrontEnd::ShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned)
 {
+	bLootOwned = bOwned;
 	if (Id == 0)
 	{
 		// The server closed it (the player walked off, the body's gone).
@@ -270,8 +271,8 @@ void FCEFrontEnd::RefreshContainer()
 
 	// What the keys do.
 	TArray<TPair<FString, FString>> Hints;
-	if (Item) Hints.Emplace(TEXT("E"), LootSide == 1 ? TEXT("$TAKE") : TEXT("$STORE"));
-	if (LootRows[1].Num()) Hints.Emplace(TEXT("R"), TEXT("$TAKE ALL"));
+	if (Item) Hints.Emplace(TEXT("E"), LootSide == 1 ? (bLootOwned ? TEXT("STEAL") : TEXT("$TAKE")) : TEXT("$STORE"));
+	if (LootRows[1].Num()) Hints.Emplace(TEXT("R"), bLootOwned ? TEXT("STEAL ALL") : TEXT("$TAKE ALL"));
 	Hints.Emplace(TEXT("TAB"), TEXT("$EXIT"));
 	if (FSwfNode* Bar = MenuClip->GetChild(TEXT("ButtonHintBar_mc"))) LayoutHints(*Bar, LootRoot->GetMovieRef(), *LootView, Hints);
 }

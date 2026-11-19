@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Perks and experience, the player controller's part: the perk chart's requests (checked here, on the server), the
 // HUD's word of experience and levels, and console commands for testing.
+#include "CECrime.h"
+#include "CEData/FormKey.h"
 #include "CEPlayerController.h"
 #include "CECharacter.h"
 #include "CEFrontEnd.h"
@@ -121,4 +123,44 @@ void ACEPlayerController::setspecial(int32 S, int32 P, int32 E, int32 C, int32 I
 		for (int32 i = 0; i < 7; ++i) Scripts->SetActorBaseValue(UCEScriptSubsystem::PlayerReference(), FFormKey(TEXT("Fallout4.esm"), 0x2C2 + i), Values[i]);
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("setspecial: %d %d %d %d %d %d %d"), Values[0], Values[1], Values[2], Values[3], Values[4], Values[5], Values[6]);
+}
+
+void ACEPlayerController::crime(const FString& Command)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (!Body || !HasAuthority()) return;
+	if (Command.StartsWith(TEXT("own ")))
+	{
+		UCEWorldSubsystem* World = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+		const FFormKey Key = CEData::ParseFormKey(Command.Mid(4).TrimStartAndEnd());
+		CECrime::FOwnership Own;
+		const bool bOwned = Data && CECrime::OwnershipOf(*Data, Key, Own);
+		const bool bSteal = Data && CECrime::IsStealing(GetWorld(), *Data, Key);
+		UE_LOG(LogCommonwealth, Log, TEXT("crime: %s owned %d by %s (%s%s), stealing %d"), *Key.ToString(), bOwned, *Own.Owner.ToString(),
+			Own.bFaction ? TEXT("faction") : TEXT("npc"), Own.bNoCrime ? TEXT(", no crime") : TEXT(""), bSteal);
+		return;
+	}
+	if (Command == TEXT("clear"))
+	{
+		const TArray<FCECrimeRecord> Crimes = Body->GetProgression().Crimes;
+		for (const FCECrimeRecord& R : Crimes)
+		{
+			Body->SetCrimeGold(R.Faction.ToKey(), 0, 0, false);
+			Body->SetCrimeEnemy(R.Faction.ToKey(), false);
+		}
+		UE_LOG(LogCommonwealth, Log, TEXT("crime: cleared %d"), Crimes.Num());
+		return;
+	}
+	for (const FCECrimeRecord& R : Body->GetProgression().Crimes)
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("crime: %s gold %d + %d violent%s, forgiven day %.2f"), *R.Faction.ToKey().ToString(), R.GoldNonViolent, R.GoldViolent,
+			R.bEnemy ? TEXT(", enemy") : TEXT(""), R.ForgiveDay);
+	}
+	for (const FCEStolenItem& S : Body->GetProgression().Stolen)
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("crime: stolen %d %s from %s"), S.Count, *S.Item.ToKey().ToString(), *S.Owner.ToKey().ToString());
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("crime: %d factions, %d stolen kinds"), Body->GetProgression().Crimes.Num(), Body->GetProgression().Stolen.Num());
 }

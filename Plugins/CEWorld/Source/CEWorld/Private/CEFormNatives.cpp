@@ -213,6 +213,46 @@ void UCEScriptSubsystem::RegisterFormNatives()
 	V.RegisterNative(Form, TEXT("GetWeight"), [this, ItemField](FNativeCall& C) { C.Result = SV::MakeFloat(ItemField(FormOf(C.Self), 1)); });
 	V.RegisterNative(Form, TEXT("PlayerKnows"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 
+	// ---------------------------------------------------------------- Faction: the player's crimes against it
+	const FName FactionType(TEXT("Faction"));
+	auto CrimeGold = [this](FNativeCall& C, int32 Kind) { C.Result = SV::MakeInt(GetPlayerCrimeGold ? GetPlayerCrimeGold(FormOf(C.Self), Kind) : 0); };
+	V.RegisterNative(FactionType, TEXT("GetCrimeGold"), [CrimeGold](FNativeCall& C) { CrimeGold(C, 0); });
+	V.RegisterNative(FactionType, TEXT("GetCrimeGoldNonViolent"), [CrimeGold](FNativeCall& C) { CrimeGold(C, 1); });
+	V.RegisterNative(FactionType, TEXT("GetCrimeGoldViolent"), [CrimeGold](FNativeCall& C) { CrimeGold(C, 2); });
+	V.RegisterNative(FactionType, TEXT("ModCrimeGold"), [this](FNativeCall& C)
+	{
+		// (amount, violent)
+		if (SetPlayerCrimeGold && C.Args.Num()) SetPlayerCrimeGold(FormOf(C.Self), C.Args[0].AsInt(), C.Args.Num() > 1 && C.Args[1].AsBool() ? 2 : 1, true);
+	});
+	V.RegisterNative(FactionType, TEXT("SetCrimeGold"), [this](FNativeCall& C) { if (SetPlayerCrimeGold && C.Args.Num()) SetPlayerCrimeGold(FormOf(C.Self), C.Args[0].AsInt(), 1, false); });
+	V.RegisterNative(FactionType, TEXT("SetCrimeGoldViolent"), [this](FNativeCall& C) { if (SetPlayerCrimeGold && C.Args.Num()) SetPlayerCrimeGold(FormOf(C.Self), C.Args[0].AsInt(), 2, false); });
+	V.RegisterNative(FactionType, TEXT("PlayerPayCrimeGold"), [this](FNativeCall& C)
+	{
+		// Paid off: no gold, no hostility (no jail: the game's has none either).
+		if (SetPlayerCrimeGold) SetPlayerCrimeGold(FormOf(C.Self), 0, 0, false);
+		if (SetPlayerEnemy) SetPlayerEnemy(FormOf(C.Self), false);
+	});
+	V.RegisterNative(FactionType, TEXT("IsPlayerEnemy"), [this](FNativeCall& C) { C.Result = SV::MakeBool(IsPlayerEnemy && IsPlayerEnemy(FormOf(C.Self))); });
+	V.RegisterNative(FactionType, TEXT("SetPlayerEnemy"), [this](FNativeCall& C) { if (SetPlayerEnemy) SetPlayerEnemy(FormOf(C.Self), C.Args.Num() ? C.Args[0].AsBool() : true); });
+	V.RegisterNative(FactionType, TEXT("SendAssaultAlarm"), [](FNativeCall&) {});
+	V.RegisterNative(FactionType, TEXT("GetFactionReaction"), [this](FNativeCall& C)
+	{
+		// Of the faction towards an actor: through its XNAM to the actor's factions (0 neutral, 1 enemy, 2 ally, 3 friend).
+		int32 Out = 0;
+		FRecordData R;
+		const FFormKey Other = ArgForm(C, 0);
+		if (ReadRecord(FormOf(C.Self), R))
+		{
+			for (int32 i = 0; i < R.Count(Tag("XNAM")); ++i)
+			{
+				const TConstArrayView<uint8> B = R.Get(Tag("XNAM"), i);
+				uint32 Id = 0;
+				if (B.Num() >= 12 && R.Read(Tag("XNAM"), 0, Id, i) && GetFactionRank(Other, R.ResolveFormId(Id)) >= 0) Out = FMath::Max<int32>(Out, B[8]);
+			}
+		}
+		C.Result = SV::MakeInt(Out);
+	});
+
 	// ---------------------------------------------------------------- GlobalVariable
 	const FName Global(TEXT("GlobalVariable"));
 	auto GetGlobal = [this](const FFormKey& G) { return GlobalValue(G); };

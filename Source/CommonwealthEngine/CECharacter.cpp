@@ -188,6 +188,11 @@ void ACECharacter::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	// A player's own base perks, once the game data can be read.
 	if (!Progression.bSeeded && HasAuthority() && !IsNpc()) SeedProgression();
+	if (HasAuthority() && !IsNpc() && GetWorld()->GetTimeSeconds() >= NextCrimeTick)
+	{
+		NextCrimeTick = GetWorld()->GetTimeSeconds() + 2.0;
+		TickCrime();
+	}
 	UpdateWater();
 	UpdateSnow(DeltaSeconds);
 	if (bDead && DeathFall >= 0.f) DeathFall = FMath::Min(1.f, DeathFall + DeltaSeconds / 0.7f);

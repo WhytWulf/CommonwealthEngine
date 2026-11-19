@@ -39,7 +39,7 @@ namespace PerkRecordTests
 		const FRecordData& Done() { FString Error; R.ParseFields(Error); return R; }
 	};
 }
-using namespace PerkRecordTests;
+
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEPerkRecordTest, "CommonwealthEngine.Data.Records.Perk",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
@@ -47,7 +47,7 @@ bool FCEPerkRecordTest::RunTest(const FString&)
 {
 	// Laid out as the game's Locksmith01: Perception >= 4, level 0 of 4 ranks, next rank; a gate entry point that holds
 	// while the owner lacks the next rank, and a second one with two condition tabs.
-	FBuilder B;
+	PerkRecordTests::FBuilder B;
 	B.Bytes("EDID", { 'L', 'o', 'c', 'k', 0 }).Value("FULL", uint32(0x10)).Value("DESC", uint32(0x11))
 		.Condition(277, 0x2C3, 4.f, 0x60)
 		.Bytes("DATA", { 0, 7, 4, 1, 0 }).Value("SNAM", uint32(0x99)).Value("NNAM", uint32(0x1234))

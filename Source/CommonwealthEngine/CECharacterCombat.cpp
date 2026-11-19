@@ -3,6 +3,7 @@
 // it); closing in and attacking with its race's attacks; the player's attacks with the equipped weapon. All decided on
 // the server; what everyone sees (health, death, the attack animations) replicates.
 #include "CECharacter.h"
+#include "CECombatSetup.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "Engine/CollisionProfile.h"
 #include "CEWorld/CEWeaponModel.h"
@@ -51,20 +52,6 @@ namespace
 }
 
 /** What an NPC fights with and how it decides to: from its (templated) actor base, race and factions. */
-struct FCECombatSetup
-{
-	uint8 Aggression = 0;
-	bool bAggroRadius = false;
-	/** Cm: within this it attacks those it doesn't like, whatever its aggression (0: no aggro radius). */
-	double AggroRadius = 0.0;
-	/** Its factions and each one's reactions. */
-	TArray<FFactionInfo> Factions;
-	TArray<FActorAttack> Attacks;
-	FFormKey UnarmedWeapon;
-	float UnarmedDamage = 2.f;
-	float BaseHealth = 50.f;
-	FString EditorId;
-};
 
 namespace
 {
@@ -158,6 +145,7 @@ void ACECharacter::LoadCombat()
 	Setup->Aggression = Ai.Aggression;
 	Setup->bAggroRadius = Ai.bAggroRadius;
 	Setup->AggroRadius = Ai.bAggroRadius ? Units(FMath::Max(Ai.AttackRadius, Ai.WarnAttackRadius)) : 0.0;
+	Setup->CrimeFaction = Factions.CrimeFaction;
 	for (const TPair<FFormKey, int8>& F : Factions.Factions)
 	{
 		FRecordData R;
@@ -222,6 +210,8 @@ bool ACECharacter::IsHostileTo(const ACECharacter& Other) const
 {
 	if (&Other == this || Other.bDead || Other.bNoClip || !CombatSetup || !Other.CombatSetup) return false;
 	for (const TWeakObjectPtr<ACECharacter>& A : Attackers) if (A.Get() == &Other) return true;
+	// A player whose crimes its crime faction (or one of its own) hasn't forgiven.
+	if (IsNpc() && !Other.IsNpc() && Other.IsCrimeEnemyOf(*this)) return true;
 	const EFactionReaction R = Reaction(CombatSetup->Factions, Other.CombatSetup->Factions);
 	if (R == EFactionReaction::Ally || R == EFactionReaction::Friend) return false;
 	// Within its aggro radius: attacked, however unaggressive it is.
@@ -450,6 +440,13 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	}
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: hit for %.1f by %s, health %.1f/%.1f"), *GetScriptReference().ToString(), Amount,
 		Source ? *Source->GetScriptReference().ToString() : TEXT("nothing"), Health, HealthMax);
+	// Unprovoked (a player striking an NPC that wasn't against them): assault; killing it, murder (Kill).
+	const bool bAssault = Source && Source != this && !Source->IsNpc() && IsNpc() && !WrongedBy.Contains(Source) && !IsHostileTo(*Source);
+	if (bAssault)
+	{
+		WrongedBy.Add(Source);
+		if (Health > 0.f) Source->CommitCrime(ECrimeType::Assault, FFormKey(), this, 0);
+	}
 	if (Source && Source != this)
 	{
 		if (!Attackers.Contains(Source)) Attackers.Add(Source);
@@ -475,6 +472,7 @@ void ACECharacter::Kill(ACECharacter* Killer)
 	const FVector At = GetActorLocation() / CEWorld::UnitsToCm;
 	UE_LOG(LogCEWorld, Log, TEXT("Combat %s (%s): killed by %s at game %.0f %.0f %.0f"), *GetScriptReference().ToString(), CombatSetup ? *CombatSetup->EditorId : TEXT(""),
 		Killer ? *Killer->GetScriptReference().ToString() : TEXT("nothing"), At.X, -At.Y, At.Z);
+	if (Killer && !Killer->IsNpc() && WrongedBy.Contains(Killer)) Killer->CommitCrime(ECrimeType::Murder, FFormKey(), this, 0);
 	// Experience for the player who killed it.
 	if (Killer && Killer != this && !Killer->IsNpc() && IsNpc()) Killer->AwardXP(KillExperience(Killer->GetProgression().Level), this);
 	if (!IsNpc())

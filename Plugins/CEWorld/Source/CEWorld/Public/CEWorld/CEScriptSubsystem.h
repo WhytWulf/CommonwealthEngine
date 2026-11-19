@@ -371,6 +371,16 @@ public:
 	TFunction<void(const FFormKey& Perk, bool bAdd)> ChangePlayerPerk;
 	TFunction<int32()> GetPlayerLevel;
 	TFunction<void(int32 Amount)> RewardPlayerXP;
+	/**
+	 * The player's standing with a crime faction (Faction.GetCrimeGold, ModCrimeGold, SetPlayerEnemy...): the game's,
+	 * kept per player (the host's for scripts). Kind: 0 all crime gold, 1 non-violent, 2 violent.
+	 */
+	TFunction<int32(const FFormKey& Faction, int32 Kind)> GetPlayerCrimeGold;
+	TFunction<void(const FFormKey& Faction, int32 Gold, int32 Kind, bool bAdd)> SetPlayerCrimeGold;
+	TFunction<bool(const FFormKey& Faction)> IsPlayerEnemy;
+	TFunction<void(const FFormKey& Faction, bool bEnemy)> SetPlayerEnemy;
+	/** A reference's rank in a faction: the scripts' (AddToFaction...), else its base's SNAM; -2 if not a member. */
+	int32 GetFactionRank(const FFormKey& Reference, const FFormKey& Faction);
 	/** An actor died (or came back: bDead false): the dead set, and OnDying / OnDeath with the killer (null: none). */
 	void SetActorDead(const FFormKey& Reference, bool bDead, const FFormKey& Killer = FFormKey(), bool bEvents = true);
 	/** OnCombatStateChanged (0 not in combat, 1 in combat, 2 searching) to the actor's scripts. */

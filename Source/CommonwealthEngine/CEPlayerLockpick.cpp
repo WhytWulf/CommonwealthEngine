@@ -13,6 +13,8 @@
 #include "HAL/IConsoleManager.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/PerkRecords.h"
+#include "CEData/CombatRecords.h"
+#include "CECrime.h"
 #include "CEData/RecordData.h"
 #include "CEData/RenderRecords.h"
 #include "CEWorld/CEGameData.h"
@@ -142,6 +144,14 @@ void ACEPlayerController::ServerLockpickResult_Implementation(FCEFormRef Referen
 			: Lock.Level <= 75 ? TEXT("fLockpickXPRewardHard") : TEXT("fLockpickXPRewardVeryHard");
 		const float Default = Lock.Level <= 25 ? 5.f : Lock.Level <= 50 ? 10.f : Lock.Level <= 75 ? 15.f : 20.f;
 		Body->AwardXP(Scripts->GetGameSettingFloat(Reward, Default));
+		// Someone else's lock: trespass, if they (or theirs) see it (perks: Mod Lockpicking Crime Chance).
+		CECrime::FOwnership Own;
+		const FFormKey CrimeTabs[] = { Key };
+		if (CECrime::IsStealing(GetWorld(), *Data, Key, &Own)
+			&& FMath::FRand() < Body->ApplyPerks(uint8(EPerkEntryPoint::ModLockpickingCrimeChance), 1.f, CrimeTabs))
+		{
+			Body->CommitCrime(ECrimeType::Trespass, Own.Owner, nullptr, 0);
+		}
 		return;
 	}
 	// Perks: pins that never break (Locksmith's last rank).

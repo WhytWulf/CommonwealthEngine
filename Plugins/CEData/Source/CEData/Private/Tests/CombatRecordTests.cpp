@@ -102,6 +102,37 @@ bool FCECombatRecordTest::RunTest(const FString&)
 		TestTrue(TEXT("ally"), Faction.ReactionTo(Form(0x0EDCE1)) == EFactionReaction::Ally);
 		TestTrue(TEXT("neutral otherwise"), Faction.ReactionTo(Form(0x01C21C)) == EFactionReaction::Neutral);
 	}
+	{
+		// CrimeDiamondCity: tracks crime, members attack on sight; Goodneighbor's ignores it all.
+		FFactionInfo City;
+		CEData::DecodeFaction(FCombatBuilder("FACT").Str("EDID", "CrimeDiamondCity").Hex("DATA", TEXT("40000000"))
+			.Hex("CRVA", TEXT("00010A00 14000500 00000000 0000003F 64000000")).Done(), City);
+		TestTrue(TEXT("tracks crime"), City.TracksCrime());
+		TestTrue(TEXT("attacks on sight"), City.bAttackOnSight && !City.bArrest);
+		TestEqual(TEXT("murder gold"), int32(City.MurderGold), 10);
+		TestEqual(TEXT("assault gold"), int32(City.AssaultGold), 20);
+		TestEqual(TEXT("trespass gold"), int32(City.TrespassGold), 5);
+		TestEqual(TEXT("steal gold: half the value"), City.CrimeGold(ECrimeType::Steal, 40), 20);
+		TestEqual(TEXT("escape gold"), int32(City.EscapeGold), 100);
+		TestFalse(TEXT("doesn't ignore stealing"), City.Ignores(ECrimeType::Steal));
+		FFactionInfo Goodneighbor;
+		CEData::DecodeFaction(FCombatBuilder("FACT").Hex("DATA", TEXT("C0270100")).Done(), Goodneighbor);
+		TestTrue(TEXT("ignores stealing"), Goodneighbor.Ignores(ECrimeType::Steal) && Goodneighbor.Ignores(ECrimeType::Trespass));
+		TestTrue(TEXT("ignores violence"), Goodneighbor.Ignores(ECrimeType::Murder) && Goodneighbor.Ignores(ECrimeType::Assault) && Goodneighbor.Ignores(ECrimeType::Pickpocket));
+	}
+	{
+		// XOWN: owner, a u32, flags (the rest of the last u32 is left over from the editor).
+		FFormKey Owner;
+		bool bNoCrime = true;
+		TestTrue(TEXT("owned"), CEData::DecodeOwnership(FCombatBuilder("CELL").Hex("XOWN", TEXT("920B0200 00000000 0092FDDC")).Done(), Owner, bNoCrime));
+		TestTrue(TEXT("owner"), Owner == Form(0x020B92) && !bNoCrime);
+		CEData::DecodeOwnership(FCombatBuilder("REFR").Hex("XOWN", TEXT("920B0200 00000000 01000000")).Done(), Owner, bNoCrime);
+		TestTrue(TEXT("no crime"), bNoCrime);
+		TestFalse(TEXT("unowned"), CEData::DecodeOwnership(FCombatBuilder("REFR").Done(), Owner, bNoCrime));
+		FNpcCombatInfo Npc;
+		CEData::DecodeNpcCombat(FCombatBuilder("NPC_").Hex("CRIF", TEXT("B42C0000")).Done(), Npc);
+		TestTrue(TEXT("crime faction"), Npc.CrimeFaction == Form(0x002CB4));
+	}
 	return true;
 }
 

@@ -61,6 +61,7 @@ private:
 	CEUI::FSwfNode* RolloverHint = nullptr;
 	FString CrosshairState;
 	FString RolloverText;
+	TWeakObjectPtr<AActor> RolloverLogged;
 
 	TArray<FString> PendingMessages;
 	double SubtitleUntil = 0.0;

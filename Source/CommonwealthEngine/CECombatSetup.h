@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CEData/CombatRecords.h"
+
+/** An NPC's (or player's) combat side, read from its records once (ACECharacter::LoadCombat). */
+struct FCECombatSetup
+{
+	uint8 Aggression = 0;
+	bool bAggroRadius = false;
+	/** Cm: within this it attacks those it doesn't like, whatever its aggression (0: no aggro radius). */
+	double AggroRadius = 0.0;
+	/** Its factions and each one's reactions. */
+	TArray<FFactionInfo> Factions;
+	/** CRIF: where crimes it sees are reported. */
+	FFormKey CrimeFaction;
+	TArray<FActorAttack> Attacks;
+	FFormKey UnarmedWeapon;
+	float UnarmedDamage = 2.f;
+	float BaseHealth = 50.f;
+	FString EditorId;
+};

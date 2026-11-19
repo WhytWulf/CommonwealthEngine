@@ -57,6 +57,8 @@ struct FCEScriptState
 	/** Actors whose perks were filled from their base's PRKR; decoded perk records (null: not a perk). */
 	TSet<FFormKey> PerksSeeded;
 	TMap<FFormKey, TSharedPtr<struct FPerkRecord>> PerkRecords;
+	/** Actor values' defaults (AVIF NAM0), read once each. */
+	TMap<FFormKey, float> ValueDefaults;
 	TMap<FFormKey, TSet<FFormKey>> Spells;
 	/** (reference, keyword) -> linked reference set by SetLinkedRef (null target = unlinked). */
 	TMap<TPair<FFormKey, FFormKey>, FFormKey> Links;

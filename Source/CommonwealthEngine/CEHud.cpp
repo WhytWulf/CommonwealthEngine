@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEHud.h"
+#include "CECrime.h"
 #include "EngineUtils.h"
 
 #include "CECharacter.h"
@@ -198,6 +199,7 @@ bool FCEHud::UpdateRollover()
 	FHitResult Hit;
 	FCollisionQueryParams Params(TEXT("CEHudRollover"), true, PC->GetPawn());
 	FString Name, Verb;
+	bool bSteal = false;
 	if (PC->GetWorld()->LineTraceSingleByChannel(Hit, Eyes, Eyes + Look.Vector() * Reach, ECC_Visibility, Params))
 	{
 		UCEWorldSubsystem* World = PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
@@ -225,6 +227,15 @@ bool FCEHud::UpdateRollover()
 				else if (Type == MakeTag("WEAP") || Type == MakeTag("ARMO") || Type == MakeTag("ALCH") || Type == MakeTag("AMMO") || Type == MakeTag("MISC")
 					|| Type == MakeTag("BOOK") || Type == MakeTag("NOTE") || Type == MakeTag("KEYM")) Verb = TEXT("Take");
 				if (!Verb.IsEmpty()) Name = Data->GetDisplayName(Base);
+				// Someone else's: Steal (Steal From a container), in red, as the game's.
+				const bool bItem = Verb == TEXT("Take");
+				if ((bItem || Type == MakeTag("CONT")) && CECrime::IsStealing(PC->GetWorld(), *Data, Reference))
+				{
+					bSteal = true;
+					const UCEScriptSubsystem* Scripts = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+					const FString Said = Scripts ? Scripts->GetGameSettingString(bItem ? TEXT("sSteal") : TEXT("sStealFrom")) : FString();
+					Verb = !Said.IsEmpty() ? Said : bItem ? FString(TEXT("Steal")) : FString(TEXT("Steal From"));
+				}
 				// Locked (and shut): Unlock with its key in the pack, Pick a lock that can be, else just Locked.
 				if (Type == MakeTag("DOOR") || Type == MakeTag("CONT"))
 				{
@@ -256,16 +267,22 @@ bool FCEHud::UpdateRollover()
 		}
 	}
 	const bool bShow = !Name.IsEmpty() && !Verb.IsEmpty();
+	if (Hit.GetActor() != RolloverLogged.Get() && UE_LOG_ACTIVE(LogCommonwealth, Verbose))
+	{
+		RolloverLogged = Hit.GetActor();
+		UE_LOG(LogCommonwealth, Verbose, TEXT("Rollover: %s -> '%s' '%s'"), Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("nothing"), *Name, *Verb);
+	}
 	Widget->SetVisible(bShow);
 	if (!bShow) return false;
-	const FString Text = Name + TEXT("|") + Verb;
+	const FString Text = Name + TEXT("|") + Verb + (bSteal ? TEXT("|steal") : TEXT(""));
 	if (Text != RolloverText)
 	{
 		RolloverText = Text;
-		if (FSwfNode* Field = Widget->GetChild(TEXT("RolloverName_tf"))) { Field->SetAutoSize(true); Field->SetText(Name); }
+		const TOptional<FLinearColor> Red = bSteal ? TOptional<FLinearColor>(FLinearColor(0.85f, 0.08f, 0.05f)) : TOptional<FLinearColor>();
+		if (FSwfNode* Field = Widget->GetChild(TEXT("RolloverName_tf"))) { Field->SetAutoSize(true); Field->SetText(Name); Field->SetTextColor(Red); }
 		if (RolloverHint)
 		{
-			if (FSwfNode* Label = RolloverHint->GetChild(TEXT("textField_tf"))) { Label->SetAutoSize(true); Label->SetText(Verb); }
+			if (FSwfNode* Label = RolloverHint->GetChild(TEXT("textField_tf"))) { Label->SetAutoSize(true); Label->SetText(Verb); Label->SetTextColor(Red); }
 			LayoutRolloverHint();
 		}
 	}

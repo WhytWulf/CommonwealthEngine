@@ -12,6 +12,8 @@
 #include "CEProgression.h"
 #include "CECharacter.generated.h"
 
+enum class ECrimeType : uint8;
+
 class FCEBehaviorRuntime;
 
 /**
@@ -112,6 +114,23 @@ public:
 	float KillExperience(int32 PlayerLevel) const;
 	/** Server: health for S.P.E.C.I.A.L. and level (80 + 5 per Endurance, 2.5 + Endurance / 2 a level), as full as it was. */
 	void UpdatePlayerHealth();
+
+	// Crime (CECharacterCrime.cpp): the player's, as the game's: seen by those who care, reported to crime factions.
+	/**
+	 * Server: this player committed a crime: against Owner's things (stealing, trespass; an NPC_ or a FACT) or
+	 * Victim (assault, murder). Value: what was stolen is worth. Returns whether anyone who cares saw it.
+	 */
+	bool CommitCrime(ECrimeType Type, const FFormKey& ThingsOwner, ACECharacter* Victim, int32 Value);
+	/** Server: this player's crimes make this NPC's crime faction (or one of its factions) attack them. */
+	bool IsCrimeEnemyOf(const ACECharacter& Npc) const;
+	int32 GetCrimeGold(const FFormKey& Faction, int32 Kind) const;
+	void SetCrimeGold(const FFormKey& Faction, int32 Gold, int32 Kind, bool bAdd);
+	bool IsCrimeEnemy(const FFormKey& Faction) const;
+	void SetCrimeEnemy(const FFormKey& Faction, bool bEnemy);
+	/** Server: stolen things now carried (from whom). */
+	void NoteStolen(const FFormKey& Item, const FFormKey& From, int32 Count);
+	/** Server: lets off factions whose time is up (ce.Crime.ForgiveDays). */
+	void TickCrime();
 	/** The owning player's choice (character creation): the server checks it and applies it. */
 	UFUNCTION(Server, Reliable)
 	void ServerSetAppearance(const FCEAppearance& NewAppearance);
@@ -311,6 +330,12 @@ private:
 	TWeakObjectPtr<ACECharacter> CombatTarget;
 	/** Who hurt it: it fights back whatever its aggression. */
 	TArray<TWeakObjectPtr<ACECharacter>> Attackers;
+	/** Players who attacked this NPC unprovoked (assault): killing it is murder. */
+	TArray<TWeakObjectPtr<ACECharacter>> WrongedBy;
+	/** Whether this NPC would see what Criminal does now (in range, in view, nothing in the way). */
+	bool CanWitness(const ACECharacter& Criminal) const;
+	FCECrimeRecord& CrimeRecord(const FFormKey& Faction);
+	double NextCrimeTick = 0.0;
 	double NextAttackAt = 0.0, AttackLandsAt = -1.0, NextDetectAt = 0.0, ChaseRepathAt = 0.0, LastSeenTarget = 0.0, ReviveAt = -1.0;
 	int32 PendingAttack = INDEX_NONE;
 	TArray<FVector> ChasePath;

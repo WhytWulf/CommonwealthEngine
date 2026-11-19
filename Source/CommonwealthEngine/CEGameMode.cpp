@@ -28,6 +28,9 @@ static TAutoConsoleVariable<int32> CVarPrologue(TEXT("ce.Prologue"), 1,
 #include "Engine/ExponentialHeightFog.h"
 #include "GameFramework/Pawn.h"
 #include "CECharacter.h"
+#include "CECrime.h"
+#include "CEData/CombatRecords.h"
+#include "CEData/ItemRecords.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "UnrealClient.h"
@@ -128,6 +131,24 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			const ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference());
 			return Body ? Body->GetProgression().Level : 1;
+		};
+		Scripts->GetPlayerCrimeGold = [Find](const FFormKey& Faction, int32 Kind)
+		{
+			const ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference());
+			return Body ? Body->GetCrimeGold(Faction, Kind) : 0;
+		};
+		Scripts->SetPlayerCrimeGold = [Find](const FFormKey& Faction, int32 Gold, int32 Kind, bool bAdd)
+		{
+			if (ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference())) Body->SetCrimeGold(Faction, Gold, Kind, bAdd);
+		};
+		Scripts->IsPlayerEnemy = [Find](const FFormKey& Faction)
+		{
+			const ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference());
+			return Body && Body->IsCrimeEnemy(Faction);
+		};
+		Scripts->SetPlayerEnemy = [Find](const FFormKey& Faction, bool bEnemy)
+		{
+			if (ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference())) Body->SetCrimeEnemy(Faction, bEnemy);
 		};
 		Scripts->RewardPlayerXP = [ForEachPlayer](int32 Amount)
 		{
@@ -1013,6 +1034,18 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		{
 			User->AddItem(Result.PickupBase, Result.PickupCount);
 			User->PlayItemSound(Result.PickupBase, true);
+			// Someone else's: stolen (a crime if someone who cares sees it).
+			{
+				FString OwnError;
+				const TSharedPtr<const FCEGameData> OwnData = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(OwnError);
+				CECrime::FOwnership Own;
+				FItemRecordInfo Info;
+				if (OwnData && CECrime::IsStealing(GetWorld(), *OwnData, Result.Reference, &Own))
+				{
+					User->NoteStolen(Result.PickupBase, Own.Owner, Result.PickupCount);
+					User->CommitCrime(ECrimeType::Steal, Own.Owner, nullptr, CEWorld::ReadItem(*OwnData, Result.PickupBase, Info) ? Info.Value * Result.PickupCount : 0);
+				}
+			}
 			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->SetEnabled(Result.Reference, false);
 			FString Error;
 			const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);

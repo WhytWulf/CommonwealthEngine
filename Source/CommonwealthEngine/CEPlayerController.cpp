@@ -1952,6 +1952,36 @@ void ACEPlayerController::findforms(const FString& Type, const FString& Part, in
 	for (int32 i = 0; i < FMath::Min(Max, Lines.Num()); ++i) UE_LOG(LogCommonwealth, Log, TEXT("  %s"), *Lines[i]);
 }
 
+void ACEPlayerController::findfield(const FString& Type, const FString& Field, int32 Max)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data || Type.Len() != 4 || Field.Len() != 4) return;
+	auto Tag = [](const FString& S) { return uint32(uint8(S[0])) | uint32(uint8(S[1])) << 8 | uint32(uint8(S[2])) << 16 | uint32(uint8(S[3])) << 24; };
+	const uint32 Want = Tag(Field);
+	int32 Found = 0, Scanned = 0;
+	for (const FFormKey& Form : Data->GetDatabase().GetFormsOfType(Tag(Type)))
+	{
+		FRecordData R;
+		++Scanned;
+		if (!Data->GetDatabase().Read(Form, R, Error)) continue;
+		for (const FRecordData::FField& F : R.Fields)
+		{
+			if (F.Tag != Want) continue;
+			FString Hex;
+			for (int32 i = 0; i < FMath::Min(F.Size, 64); ++i) Hex += FString::Printf(TEXT("%02X%s"), R.Data[F.Offset + i], (i % 4 == 3) ? TEXT(" ") : TEXT(""));
+			uint32 First = 0;
+			R.Read(Want, 0, First);
+			UE_LOG(LogCommonwealth, Log, TEXT("findfield %s %s %s (%d bytes): %s -> %s"), *Form.ToString(), *R.GetString(CEData::MakeTag("EDID")), *Field, F.Size, *Hex, *R.ResolveFormId(First).ToString());
+			++Found;
+			break;
+		}
+		if (Found >= Max) break;
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("findfield %s %s: %d shown, %d scanned"), *Type, *Field, Found, Scanned);
+}
+
 void ACEPlayerController::vfsfind(const FString& Prefix, const FString& Suffix, int32 Max)
 {
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
@@ -2045,6 +2075,14 @@ void ACEPlayerController::attack(int32 Count)
 		FTimerHandle Handle;
 		GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(Body, [Body] { Body->ServerAttack(); }), 0.05f + i * 0.4f, false);
 	}
+}
+
+void ACEPlayerController::hurt(const FString& Who, float Damage)
+{
+	if (!HasAuthority()) return;
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	if (!Body) { UE_LOG(LogCommonwealth, Warning, TEXT("hurt: no %s"), *Who); return; }
+	Body->ApplyDamage(Damage, Cast<ACECharacter>(GetPawn()), FFormKey());
 }
 
 void ACEPlayerController::kill(const FString& Who)

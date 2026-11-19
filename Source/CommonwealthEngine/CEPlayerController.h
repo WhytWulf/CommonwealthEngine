@@ -96,6 +96,12 @@ public:
 	/** Debug: the perk chart's next rank of a perk (editor id or form of its first rank), as the chart would. */
 	UFUNCTION(Exec)
 	void takeperk(const FString& Perk);
+	/** Debug: the player strikes an NPC (by editor id or reference) for Damage, as a hit would (assault, murder). */
+	UFUNCTION(Exec)
+	void hurt(const FString& Who, float Damage = 10.f);
+	/** Debug: the player's crimes (crime factions, gold, hostility, stolen things); "clear" forgives them all. */
+	UFUNCTION(Exec)
+	void crime(const FString& Command = TEXT(""));
 	/** Debug: sets S.P.E.C.I.A.L. (as the menu would, without its 28-point cap). */
 	UFUNCTION(Exec)
 	void setspecial(int32 S, int32 P, int32 E, int32 C, int32 I, int32 A, int32 L);
@@ -118,7 +124,7 @@ public:
 	void OpenContainer(const FFormKey& Reference, const FFormKey& Base, const FVector& Location);
 	/** Server -> client: the open container (an id per opening; 0 closes the menu), its name and contents. */
 	UFUNCTION(Client, Reliable)
-	void ClientShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped);
+	void ClientShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned);
 	/** Moves up to Count of an item between the player and the open container (bTake: to the player). */
 	UFUNCTION(Server, Reliable)
 	void ServerTransferItem(FCEFormRef Item, int32 Count, bool bTake);
@@ -279,6 +285,9 @@ public:
 	/** Debug: a weapon's default mods and the properties they set. */
 	UFUNCTION(Exec)
 	void weaponmods(const FString& Weapon);
+	/** Debug: records of a type (CELL, REFR ..) carrying a field (XOWN ..), with its bytes. */
+	UFUNCTION(Exec)
+	void findfield(const FString& Type, const FString& Field, int32 Max = 20);
 	UFUNCTION(Exec)
 	void findforms(const FString& Type, const FString& Part, int32 Max = 200);
 	UFUNCTION(Exec)
