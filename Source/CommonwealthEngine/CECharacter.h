@@ -186,6 +186,9 @@ public:
 	const FFormKey GetActorReference() const { return ActorReference.ToKey(); }
 	/** The NPC_ (or leveled list) a placed actor was made from; null for players. */
 	const FFormKey GetActorBase() const { return ActorBase.ToKey(); }
+	/** The name the game shows for it (the HUD, its corpse): its own, else its templates' ("LvlBloatflyAggro512" is a
+	 *  Bloatfly through its leveled list); empty if none has one. */
+	FString GetDisplayName(const class FCEGameData& Data) const;
 
 	/**
 	 * Inventory (CECharacterInventory.cpp). The server owns it; it replicates to the owning player only, while what

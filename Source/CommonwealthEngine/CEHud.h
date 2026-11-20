@@ -38,6 +38,8 @@ private:
 	void UpdateCompass(float Bearing);
 	void UpdateCrosshair(bool bActivate);
 	void LayoutRolloverHint();
+	/** The item card under the rollover: what the item in reach does, is made of, weighs and is worth (null: none). */
+	void ShowItemCard(const class FCEGameData* Data, const FFormKey& Item);
 	/** The rollover: what's in reach in front of the player, with the button and what it does. Returns whether shown. */
 	bool UpdateRollover();
 	void UpdateAmmo();
@@ -63,6 +65,8 @@ private:
 	CEUI::FSwfNode* RolloverHint = nullptr;
 	FString CrosshairState;
 	FString RolloverText;
+	TArray<CEUI::FSwfNode*> ItemCardRows;
+	FFormKey ItemCardShown;
 	TWeakObjectPtr<AActor> RolloverLogged;
 
 	TArray<FString> PendingMessages;

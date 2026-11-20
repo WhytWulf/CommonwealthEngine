@@ -199,7 +199,11 @@ bool FCEHud::UpdateRollover()
 	FHitResult Hit;
 	FCollisionQueryParams Params(TEXT("CEHudRollover"), true, PC->GetPawn());
 	FString Name, Verb;
+	FFormKey CardItem;
 	bool bSteal = false;
+	FString CardError;
+	UCEWorldSubsystem* CardWorld = PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	const TSharedPtr<const FCEGameData> CardData = CardWorld ? CardWorld->GetGameData(CardError) : nullptr;
 	if (PC->GetWorld()->LineTraceSingleByChannel(Hit, Eyes, Eyes + Look.Vector() * Reach, ECC_Visibility, Params))
 	{
 		UCEWorldSubsystem* World = PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
@@ -208,7 +212,7 @@ bool FCEHud::UpdateRollover()
 		// The living are talked to, the dead searched.
 		if (const ACECharacter* Who = Cast<ACECharacter>(Hit.GetActor()); Who && Who->IsNpc() && Data)
 		{
-			Name = Data->GetDisplayName(Who->GetActorBase());
+			Name = Who->GetDisplayName(*Data);
 			Verb = Who->IsDead() ? Library->Translate(TEXT("$Search")) : FString(TEXT("Talk"));
 		}
 		else if (const ACECellActor* Cell = Cast<ACECellActor>(Hit.GetActor()); Cell && Data)
@@ -227,6 +231,11 @@ bool FCEHud::UpdateRollover()
 				else if (Type == MakeTag("WEAP") || Type == MakeTag("ARMO") || Type == MakeTag("ALCH") || Type == MakeTag("AMMO") || Type == MakeTag("MISC")
 					|| Type == MakeTag("BOOK") || Type == MakeTag("NOTE") || Type == MakeTag("KEYM")) Verb = TEXT("Take");
 				if (!Verb.IsEmpty()) Name = Data->GetDisplayName(Base);
+				if (Verb == TEXT("Take"))
+				{
+					Name = CEInterface::WithoutTags(Name);
+					CardItem = Base;
+				}
 				// Nothing in it (where the contents are known: the host): said, as the game's rollover does, so an empty
 				// mailbox isn't mistaken for one that won't open.
 				if (Type == MakeTag("CONT") && !Name.IsEmpty() && PC->HasAuthority())
@@ -284,6 +293,7 @@ bool FCEHud::UpdateRollover()
 		UE_LOG(LogCommonwealth, Verbose, TEXT("Rollover: %s -> '%s' '%s'"), Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("nothing"), *Name, *Verb);
 	}
 	Widget->SetVisible(bShow);
+	ShowItemCard(CardData.Get(), bShow ? CardItem : FFormKey());
 	if (!bShow) return false;
 	const FString Text = Name + TEXT("|") + Verb + (bSteal ? TEXT("|steal") : TEXT(""));
 	if (Text != RolloverText)
@@ -298,6 +308,107 @@ bool FCEHud::UpdateRollover()
 		}
 	}
 	return true;
+}
+
+namespace
+{
+	FString ShortNumber(float Value)
+	{
+		return FMath::IsNearlyEqual(Value, FMath::RoundToFloat(Value), 0.05f) ? FString::Printf(TEXT("%.0f"), Value) : FString::Printf(TEXT("%.1f"), Value);
+	}
+
+	/** The card's lines for an item: its effects or damage or protection, its components, then weight and value. */
+	TArray<FString> ItemCardLines(const FCEGameData& Data, const FFormKey& Item)
+	{
+		using CEData::MakeTag;
+		TArray<FString> Lines;
+		FItemRecordInfo Info;
+		FRecordData Record;
+		FString Error;
+		if (!CEWorld::ReadItem(Data, Item, Info) || !Data.GetDatabase().Read(Item, Record, Error)) return Lines;
+		if (Info.Kind == EItemKind::Weapon && Info.Damage > 0) Lines.Add(FString::Printf(TEXT("DMG %d"), Info.Damage));
+		if (Info.Kind == EItemKind::Apparel && Info.ArmorRating > 0) Lines.Add(FString::Printf(TEXT("DR %d"), Info.ArmorRating));
+		// Food and chems: each effect (EFID) with its strength and how long (EFIT: magnitude, area, duration).
+		if (Record.Type == MakeTag("ALCH"))
+		{
+			TArray<FString> Effects;
+			FFormKey Effect;
+			for (const FRecordData::FField& Field : Record.Fields)
+			{
+				const uint8* Bytes = Record.Data.GetData() + Field.Offset;
+				if (Field.Tag == MakeTag("EFID") && Field.Size >= 4)
+				{
+					uint32 Raw = 0;
+					FMemory::Memcpy(&Raw, Bytes, 4);
+					Effect = Record.ResolveFormId(Raw);
+				}
+				else if (Field.Tag == MakeTag("EFIT") && Field.Size >= 12 && !Effect.IsNull())
+				{
+					float Magnitude = 0.f;
+					uint32 Duration = 0;
+					FMemory::Memcpy(&Magnitude, Bytes, 4);
+					FMemory::Memcpy(&Duration, Bytes + 8, 4);
+					FString EffectName = CEInterface::WithoutTags(Data.GetDisplayName(Effect));
+					FRecordData M;
+					// Effects without a name of their own (a script's, a hidden one) aren't listed, as the game's card.
+					if (Data.GetDatabase().Read(Effect, M, Error) && !Data.GetText(M, MakeTag("FULL")).IsEmpty())
+					{
+						FString Line = EffectName;
+						if (Magnitude > 0.f) Line += TEXT(" ") + ShortNumber(Magnitude);
+						if (Duration > 0) Line += FString::Printf(TEXT(" (%ds)"), Duration);
+						Effects.AddUnique(Line);
+					}
+					Effect = FFormKey();
+				}
+			}
+			Lines.Append(Effects);
+		}
+		// Junk: what it scraps into (CVPA: component, count).
+		const TConstArrayView<uint8> Components = Record.Get(MakeTag("CVPA"));
+		TArray<FString> Parts;
+		for (int32 i = 0; i + 8 <= Components.Num(); i += 8)
+		{
+			uint32 Raw = 0, Count = 0;
+			FMemory::Memcpy(&Raw, Components.GetData() + i, 4);
+			FMemory::Memcpy(&Count, Components.GetData() + i + 4, 4);
+			const FString Part = CEInterface::WithoutTags(Data.GetDisplayName(Record.ResolveFormId(Raw)));
+			if (!Part.IsEmpty()) Parts.Add(Count > 1 ? FString::Printf(TEXT("%s x%u"), *Part, Count) : Part);
+		}
+		if (Parts.Num()) Lines.Add(FString::Join(Parts, TEXT(", ")));
+		Lines.Add(FString::Printf(TEXT("WT %s    VAL %d"), *ShortNumber(Info.Weight), Info.Value));
+		return Lines;
+	}
+}
+
+void FCEHud::ShowItemCard(const FCEGameData* Data, const FFormKey& Item)
+{
+	if (Item == ItemCardShown) return;
+	ItemCardShown = Item;
+	FSwfNode* Widget = Find(TEXT("CenterGroup_mc.RolloverWidget_mc"));
+	for (FSwfNode* Row : ItemCardRows)
+	{
+		if (Widget && Row) Widget->RemoveChild(Row);
+	}
+	ItemCardRows.Reset();
+	FSwfNode* NameField = Widget ? Widget->GetChild(TEXT("RolloverName_tf")) : nullptr;
+	if (!Data || Item.IsNull() || !NameField) return;
+	// Lines in the name's own text field style, smaller, under the button hint.
+	const TArray<FString> Lines = ItemCardLines(*Data, Item);
+	const FVector2f NamePos(NameField->GetTimelineMatrix().TX, NameField->GetTimelineMatrix().TY);
+	constexpr float Scale = 0.75f;
+	const float Width = NameField->GetLocalBounds(true).GetSize().X;
+	for (int32 i = 0; i < Lines.Num(); ++i)
+	{
+		FSwfNode* Row = Widget->AddChild(FSwfNode::Create(NameField->GetMovieRef(), NameField->GetCharacter()), FString::Printf(TEXT("ItemCard%d"), i));
+		if (!Row) break;
+		Row->SetScale(Scale, Scale);
+		// Centred under the name: the field is centre-aligned, so shrinking it moves its middle; put it back.
+		Row->SetPosition(FVector2f(NamePos.X + Width * (1.f - Scale) * 0.5f, 66.f + i * 22.f));
+		Row->SetAutoSize(true);
+		Row->SetText(Lines[i]);
+		Row->SetAlpha(0.9f);
+		ItemCardRows.Add(Row);
+	}
 }
 
 void FCEHud::LayoutRolloverHint()

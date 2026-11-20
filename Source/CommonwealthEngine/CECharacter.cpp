@@ -1483,6 +1483,22 @@ TSharedPtr<const FCEAnimClip> ACECharacter::LoadIdleAnimation(const FString& Ani
 	return Cache->GetAnimation(Files[ConditionRandom.RandRange(0, Files.Num() - 1)], BodySkeleton);
 }
 
+FString ACECharacter::GetDisplayName(const FCEGameData& Data) const
+{
+	// The name is base data: from the template when the NPC uses its base data (the same pick as its looks).
+	const uint32 Seed = GetTypeHash(GetActorReference());
+	for (const uint16 Part : { uint16(FNpcInfo::UseBaseData), uint16(FNpcInfo::UseTraits), uint16(0) })
+	{
+		FRecordData Record;
+		FString Error;
+		const FFormKey Npc = CEWorld::ResolveNpc(Data, GetActorBase(), Part, Seed);
+		if (Npc.IsNull() || !Data.GetDatabase().Read(Npc, Record, Error)) continue;
+		const FString Name = Data.GetText(Record, CEData::MakeTag("FULL"));
+		if (!Name.IsEmpty()) return Name;
+	}
+	return FString();
+}
+
 const FString& ACECharacter::EditorIdOf(const FFormKey& Form)
 {
 	if (const FString* Found = FormEditorIds.Find(Form)) return *Found;

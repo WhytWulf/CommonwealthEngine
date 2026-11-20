@@ -104,3 +104,23 @@ namespace CEInterface
 			Pref(TEXT("pipboy:fpipboyeffectcolorb"), 0.09f), 1.f);
 	}
 }
+
+FString CEInterface::WithoutTags(FString Name)
+{
+	Name.TrimStartAndEndInline();
+	while (Name.StartsWith(TEXT("[")) || Name.StartsWith(TEXT("(")) || Name.StartsWith(TEXT("{")))
+	{
+		const TCHAR Close = Name[0] == '[' ? ']' : Name[0] == '(' ? ')' : '}';
+		int32 End;
+		if (!Name.FindChar(Close, End) || End + 1 >= Name.Len()) break;
+		Name = Name.Mid(End + 1).TrimStart();
+	}
+	// "{{{...}}}" anywhere (FIS puts the components at the end).
+	for (int32 Open = Name.Find(TEXT("{{{")); Open != INDEX_NONE; Open = Name.Find(TEXT("{{{")))
+	{
+		const int32 Close = Name.Find(TEXT("}}}"), ESearchCase::CaseSensitive, ESearchDir::FromStart, Open);
+		if (Close == INDEX_NONE) break;
+		Name = (Name.Left(Open) + Name.Mid(Close + 3)).TrimStartAndEnd();
+	}
+	return Name;
+}

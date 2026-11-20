@@ -4,6 +4,7 @@
 #include "CEPlayerController.h"
 #include "CEGameState.h"
 #include "CENetConfig.h"
+#include "CEInterface.h"
 #include "CommonwealthEngine.h"
 
 #include "CESim/SimClient.h"
@@ -1099,7 +1100,7 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->SetEnabled(Result.Reference, false);
 			FString Error;
 			const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
-			const FString Name = Data ? Data->GetDisplayName(Result.PickupBase) : FString();
+			const FString Name = Data ? CEInterface::WithoutTags(Data->GetDisplayName(Result.PickupBase)) : FString();
 			if (ACEPlayerController* PC = Cast<ACEPlayerController>(Who); PC && !Name.IsEmpty())
 			{
 				PC->ClientNotification(Result.PickupCount > 1 ? FString::Printf(TEXT("%s (%d) added"), *Name, Result.PickupCount) : FString::Printf(TEXT("%s added"), *Name));

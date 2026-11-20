@@ -285,7 +285,7 @@ struct CEDATA_API FNpcInfo
 	/** DPLT: a form list of packages to fall back on when none of Packages applies. */
 	FFormKey DefaultPackageList;
 
-	enum : uint16 { UseTraits = 0x1, UseAIPackages = 0x20, UseModelAnimation = 0x40, UseInventory = 0x100, UseDefaultPackageList = 0x400, UseKeywords = 0x1000 };
+	enum : uint16 { UseTraits = 0x1, UseAIPackages = 0x20, UseModelAnimation = 0x40, UseBaseData = 0x80, UseInventory = 0x100, UseDefaultPackageList = 0x400, UseKeywords = 0x1000 };
 	/** The template for a part (one of the Use flags): its own entry in TPTA, else the default template; null if not templated. */
 	FFormKey TemplateFor(uint16 Flag) const
 	{

@@ -584,11 +584,14 @@ bool ACECellActor::NotifyScripts()
 		// Scripts run on the server only.
 		if (GetNetMode() != NM_Client) Scripts->OnCellLoaded(this);
 		if (!EnableChangedHandle.IsValid()) EnableChangedHandle = Scripts->OnEnableChanged.AddUObject(this, &ACECellActor::OnReferenceEnableChanged);
-		// What starts disabled as the scripts have it now (built hidden; a script may have enabled it already).
+		// Shown as the scripts have it now: what starts disabled may be enabled already, and what was taken or
+		// disabled since (on an earlier visit) stays gone.
 		TMap<FFormKey, bool> Start;
 		for (const FCellRenderList::FItem& Item : PlacedItems)
 		{
-			if (Item.bStartsDisabled && !Start.Contains(Item.Reference)) Start.Add(Item.Reference, !Scripts->IsDisabled(Item.Reference));
+			if (Start.Contains(Item.Reference)) continue;
+			const bool bDisabled = Scripts->IsDisabled(Item.Reference);
+			if (Item.bStartsDisabled || bDisabled) Start.Add(Item.Reference, !bDisabled);
 		}
 		ShowReferences(Start);
 		// Collision markers as scripts left them (enabled or disabled before this cell loaded).

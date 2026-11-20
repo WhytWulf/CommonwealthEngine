@@ -191,7 +191,7 @@ void ACEPlayerController::SendContainer()
 	}
 	const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
 	FString Name;
-	if (Data) Name = Data->GetDisplayName(Body ? Body->GetActorBase() : OpenedBoxBase);
+	if (Data) Name = Body ? Body->GetDisplayName(*Data) : Data->GetDisplayName(OpenedBoxBase);
 	if (Name.IsEmpty()) Name = TEXT("$CONTAINER");
 	// Someone else's: the menu says Steal (in red) rather than Take.
 	const bool bOwned = !Body && Data && CECrime::IsStealing(GetWorld(), *Data, OpenedBox);

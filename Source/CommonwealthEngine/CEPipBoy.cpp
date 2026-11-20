@@ -98,19 +98,6 @@ namespace
 		}
 	};
 
-	/** A name without the sorting tags modlists put in front ("[AmmoCaliber] 5mm" is "5mm"), for tight fields. */
-	FString WithoutTags(FString Name)
-	{
-		while (Name.StartsWith(TEXT("[")) || Name.StartsWith(TEXT("(")) || Name.StartsWith(TEXT("{")))
-		{
-			const TCHAR Close = Name[0] == '[' ? ']' : Name[0] == '(' ? ')' : '}';
-			int32 End;
-			if (!Name.FindChar(Close, End)) break;
-			Name = Name.Mid(End + 1).TrimStart();
-		}
-		return Name;
-	}
-
 	/**
 	 * The world map picture in grey, as the Pip-Boy's screen shows it (then tinted like the rest): decoded on the CPU and
 	 * averaged down to 2048 or less. Null if its format isn't one decoded here (BC1, BC3, RGBA8, BGRA8).
@@ -650,7 +637,7 @@ void FCEFrontEnd::RefreshPipBoy()
 			if (Item->Kind == EItemKind::Weapon)
 			{
 				CardRows.Emplace(TEXT("$dmg"), FString::FromInt(Item->Damage));
-				if (!Item->Ammo.IsNull()) CardRows.Emplace(WithoutTags(Data->GetDisplayName(Item->Ammo)), FString::FromInt(CEWorld::InventoryCount(Body->GetInventory(), Item->Ammo)));
+				if (!Item->Ammo.IsNull()) CardRows.Emplace(CEInterface::WithoutTags(Data->GetDisplayName(Item->Ammo)), FString::FromInt(CEWorld::InventoryCount(Body->GetInventory(), Item->Ammo)));
 				if (Item->Capacity > 0) CardRows.Emplace(TEXT("Capacity"), FString::FromInt(Item->Capacity));
 			}
 			else if (Item->Kind == EItemKind::Apparel)

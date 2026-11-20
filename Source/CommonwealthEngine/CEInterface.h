@@ -14,4 +14,11 @@ namespace CEInterface
 	/** The HUD colour and the Pip-Boy colour (sRGB 0..1): the user's Fallout4Prefs.ini if found, else the game's defaults. */
 	FLinearColor GetHudColor();
 	FLinearColor GetPipBoyColor();
+
+	/**
+	 * A name without the sorting tags modlists add for icon UIs: leading "[RadFood] " / "(Mod) " / "{Tag} " and the
+	 * components FIS appends ("Shovel{{{Steel, Wood}}}" is "Shovel"). FallUI shows them as icons; without its scripts
+	 * they're noise.
+	 */
+	FString WithoutTags(FString Name);
 }
