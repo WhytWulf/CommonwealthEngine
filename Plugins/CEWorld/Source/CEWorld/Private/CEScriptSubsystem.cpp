@@ -177,8 +177,7 @@ FScriptValue UCEScriptSubsystem::ToValue(const FScriptPropertyValue& V, FName Ty
 			return FScriptValue::MakeObject(VM->InstanceAs(AliasObject(V.Form, V.Alias), Type.IsNone() ? FName(TEXT("Alias")) : Type));
 		}
 		if (V.Alias >= 0) return FScriptValue();
-		if (FormType(V.Form) == ScTag("QUST")) BindForm(V.Form);
-		return FScriptValue::MakeObject(VM->InstanceAs(GetObject(V.Form), Type.IsNone() ? FName(TEXT("Form")) : Type));
+		return FormValue(V.Form, Type);
 	case EType::String: return FScriptValue::MakeString(V.String);
 	case EType::Int: return FScriptValue::MakeInt(V.Int);
 	case EType::Float: return FScriptValue::MakeFloat(V.Float);

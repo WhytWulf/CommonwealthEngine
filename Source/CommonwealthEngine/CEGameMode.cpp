@@ -204,6 +204,10 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			if (ACECharacter* Body = Find(Actor)) Body->SetScenePackages(Packages);
 		};
+		Scripts->EvaluatePackage = [Find](const FFormKey& Actor)
+		{
+			if (ACECharacter* Body = Find(Actor)) Body->EvaluatePackageNow();
+		};
 		Scripts->PlayMovie = [Host](const FString& Name)
 		{
 			ACEPlayerController* PC = Host();

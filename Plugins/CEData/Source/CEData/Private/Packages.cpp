@@ -142,7 +142,8 @@ bool CEData::DecodePackage(const FRecordData& R, FPackageInfo& Out)
 					In.Target.Value = FieldValue<uint32>(R, F, 4);
 					In.Target.Count = FieldValue<int32>(R, F, 8);
 					const int32 T = In.Target.Type;
-					if ((T == 0 || T == 1 || T == 7) && In.Target.Value) In.Target.Form = R.ResolveFormId(In.Target.Value);
+					// A linked reference names the link's keyword (0: the unkeyworded link).
+					if ((T == 0 || T == 1 || T == 3 || T == 7) && In.Target.Value) In.Target.Form = R.ResolveFormId(In.Target.Value);
 				}
 				else if (Tag == MakeTag("TPIC")) In.Topic = R.ResolveFormId(FieldValue<uint32>(R, F));
 			}

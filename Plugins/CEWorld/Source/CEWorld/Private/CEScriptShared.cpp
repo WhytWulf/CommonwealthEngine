@@ -90,8 +90,13 @@ uint32 UCEScriptSubsystem::FormType(const FFormKey& Form) const
 FScriptValue UCEScriptSubsystem::FormValue(const FFormKey& Form, FName Type)
 {
 	if (Form.IsNull() || !VM) return FScriptValue();
-	if (FormType(Form) == Tag("QUST")) BindForm(Form);
-	return FScriptValue::MakeObject(VM->InstanceAs(GetObject(Form), Type.IsNone() ? FName(TEXT("Form")) : Type));
+	const uint32 Kind = FormType(Form);
+	if (Kind == Tag("QUST")) BindForm(Form);
+	const TSharedRef<FScriptGameObject> Obj = GetObject(Form);
+	// Forms the engine itself defines have no record (actor values such as Aggression and Suspicious, 0x2BC and 0x2EC):
+	// they're what the property says they are.
+	if (Kind == 0 && !Type.IsNone() && Obj->NativeClass == TEXT("Form")) Obj->NativeClass = Type;
+	return FScriptValue::MakeObject(VM->InstanceAs(Obj, Type.IsNone() ? FName(TEXT("Form")) : Type));
 }
 
 FFormKey UCEScriptSubsystem::ArgForm(const FNativeCall& Call, int32 Index) const

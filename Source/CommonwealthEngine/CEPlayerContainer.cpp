@@ -377,7 +377,11 @@ void ACEPlayerController::bonetree(const FString& Reference)
 		{
 			int32 Depth = 0;
 			for (int32 P = Ref.GetParentIndex(i); P != INDEX_NONE; P = Ref.GetParentIndex(P)) ++Depth;
-			UE_LOG(LogCommonwealth, Log, TEXT("bonetree: %s%s%s"), *FString::ChrN(Depth * 2, ' '), *Ref.GetBoneName(i).ToString(), Simulated.Contains(i) ? TEXT(" [body]") : TEXT(""));
+			// Where the pose has it and where the skeleton's rest pose does (component space, cm).
+			FTransform Rest = Ref.GetRefBonePose()[i];
+			for (int32 P = Ref.GetParentIndex(i); P != INDEX_NONE; P = Ref.GetParentIndex(P)) Rest = Rest * Ref.GetRefBonePose()[P];
+			UE_LOG(LogCommonwealth, Log, TEXT("bonetree: %s%s%s posed %s rest %s"), *FString::ChrN(Depth * 2, ' '), *Ref.GetBoneName(i).ToString(), Simulated.Contains(i) ? TEXT(" [body]") : TEXT(""),
+				*Body->GetBoneTransform(i, FTransform::Identity).GetLocation().ToCompactString(), *Rest.GetLocation().ToCompactString());
 		}
 		TArray<USkeletalMeshComponent*> Parts;
 		It->GetComponents(Parts);

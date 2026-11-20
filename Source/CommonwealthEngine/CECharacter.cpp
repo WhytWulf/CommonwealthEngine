@@ -51,6 +51,7 @@
 
 namespace
 {
+	TAutoConsoleVariable<int32> CVarAILogConditions(TEXT("ce.AI.LogConditions"), 0, TEXT("Diagnostics: log actor values NPC package conditions read."));
 	TAutoConsoleVariable<float> CVarPushForce(TEXT("ce.Physics.PushForce"), 300.f,
 		TEXT("Most force (newtons) a walking character puts on a body it walks into; 0 = none."));
 	TAutoConsoleVariable<bool> CVarFirstPersonArms(TEXT("ce.Camera.FirstPersonArms"), true,
@@ -1505,10 +1506,17 @@ float ACECharacter::ConditionValue(const FCondition& C)
 	case EConditionFunction::IsWeaponMagicOut: return bWeaponDrawn && !bBehaviorSwimming && FurnitureState == EFurnitureState::None ? 1.f : 0.f;
 	case EConditionFunction::GetValue:
 	{
-		// Actor values aren't modelled yet: a healthy, unhurt body (limb conditions, health, action points full).
+		// Limb conditions and action points aren't modelled: full. Health as combat has it; the rest (aggression, which
+		// an ambusher's script raises when it's sprung; suspicion...) as scripts set them.
 		const FString& Value = EditorIdOf(C.Param1Form);
-		return Value.EndsWith(TEXT("Condition")) || Value == TEXT("Health") || Value == TEXT("ActionPoints") ? 100.f : 0.f;
+		if (Value.EndsWith(TEXT("Condition")) || Value == TEXT("ActionPoints")) return 100.f;
+		if (Value == TEXT("Health")) return Health;
+		const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		const float V = Scripts ? Scripts->GetActorValue(GetScriptReference(), C.Param1Form) : 0.f;
+		if (CVarAILogConditions.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: GetValue %s (%s) = %g"), *GetScriptReference().ToString(), *C.Param1Form.ToString(), *Value, V);
+		return V;
 	}
+	case EConditionFunction::HasLinkedRef: return GetLinkedReference(C.Param1Form).IsNull() ? 0.f : 1.f;
 	case EConditionFunction::GetGraphVariableInt:
 	case EConditionFunction::GetGraphVariableFloat: return Behavior ? float(Behavior->Get(FName(*C.StringParam1))) : 0.f;
 	default: return 0.f;

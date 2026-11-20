@@ -23,6 +23,7 @@ enum class EConditionFunction : uint16
 	IsSwimming = 185,
 	IsSneaking = 286,
 	IsInCombat = 289,
+	HasLinkedRef = 362,
 	IsFurnitureEntryType = 439,
 	GetGraphVariableFloat = 447,
 	HasKeyword = 560,

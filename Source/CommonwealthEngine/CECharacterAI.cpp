@@ -57,6 +57,36 @@ void ACECharacter::LoadPackages()
 		if (CEData::ResolvePackage(Data->GetDatabase(), Package, P, &Why)) AiPackages.Add(MoveTemp(P));
 		else if (AILog()) UE_LOG(LogCEWorld, Warning, TEXT("AI %s: package %s: %s"), *ActorReference.ToKey().ToString(), *Package.ToString(), *Why);
 	}
+	// Then its default package list (DPLT, from the template when it says so): what it falls back on when none of its
+	// own applies - the game's master package (ambushers sit in their ambush furniture, patrollers patrol, the rest
+	// sandbox). Nested lists are followed.
+	const FFormKey ListNpc = CEWorld::ResolveNpc(*Data, ActorBase.ToKey(), FNpcInfo::UseDefaultPackageList, GetTypeHash(ActorReference.ToKey()));
+	FRecordData ListRecord;
+	FNpcInfo ListInfo;
+	if (Data->GetDatabase().Read(ListNpc, ListRecord, Error) && CEData::DecodeNpc(ListRecord, ListInfo) && !ListInfo.DefaultPackageList.IsNull())
+	{
+		TArray<FFormKey> Pending = { ListInfo.DefaultPackageList };
+		TSet<FFormKey> Seen;
+		while (Pending.Num() && Seen.Num() < 64)
+		{
+			const FFormKey Form = Pending.Pop(EAllowShrinking::No);
+			if (Seen.Contains(Form)) continue;
+			Seen.Add(Form);
+			FRecordData R;
+			if (!Data->GetDatabase().Read(Form, R, Error)) continue;
+			if (R.Type == CEData::MakeTag("FLST"))
+			{
+				TArray<FFormKey> Entries;
+				CEData::DecodeFormList(R, Entries);
+				for (int32 i = Entries.Num() - 1; i >= 0; --i) Pending.Add(Entries[i]); // in order
+				continue;
+			}
+			FPackageInfo P;
+			FString Why;
+			if (CEData::ResolvePackage(Data->GetDatabase(), Form, P, &Why)) AiPackages.Add(MoveTemp(P));
+			else if (AILog()) UE_LOG(LogCEWorld, Warning, TEXT("AI %s: default package %s: %s"), *ActorReference.ToKey().ToString(), *Form.ToString(), *Why);
+		}
+	}
 	if (AILog())
 	{
 		FString Names;
@@ -215,6 +245,15 @@ void ACECharacter::TickPackages(double Now)
 	if (SetUpProcedure != (ActivePackage == INDEX_NONE ? -1 : PackageRunner.GetCurrent())) SetUpActivity();
 }
 
+void ACECharacter::EvaluatePackageNow()
+{
+	if (!HasAuthority() || !IsNpc()) return;
+	// Picked again on the next tick, and the tree walked from the top even if it's the same package: a branch whose
+	// conditions no longer hold (an ambusher whose aggression went up) gives way to the next.
+	PackageCheckAt = 0.0;
+	ActivePackage = -2;
+}
+
 void ACECharacter::CompleteProcedure()
 {
 	if (ActivePackage == INDEX_NONE) return;
@@ -274,8 +313,9 @@ void ACECharacter::SetUpActivity()
 			PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
 			continue;
 		}
-		if (Name == TEXT("Sandbox"))
+		if (Name == TEXT("Sandbox") || Name == TEXT("Patrol"))
 		{
+			// (Patrols along their linked markers aren't modelled yet: they wander round where they are instead.)
 			Activity = EActivity::Sandbox;
 			bAllowSitting = Flag(TEXT("Allow Sitting"), true);
 			bAllowIdleMarkers = Flag(TEXT("Allow Idle Markers"), true);

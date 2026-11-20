@@ -298,7 +298,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	{
 		if (Bool(C, 0, true)) State->Teammates.Add(Self(C)); else State->Teammates.Remove(Self(C));
 	});
-	V.RegisterNative(Actor, TEXT("EvaluatePackage"), [](FNativeCall&) {});
+	V.RegisterNative(Actor, TEXT("EvaluatePackage"), [this, Self](FNativeCall& C) { if (EvaluatePackage) EvaluatePackage(Self(C)); });
 	V.RegisterNative(Actor, TEXT("GetSitState"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
 	V.RegisterNative(Actor, TEXT("GetLevel"), [this, Self](FNativeCall& C)
 	{

@@ -433,6 +433,8 @@ private:
 public:
 	/** A scene's packages, run before its own while the scene's action lasts (empty: its own again). */
 	void SetScenePackages(const TArray<FFormKey>& Packages);
+	/** The game's EvaluatePackage: picks its package again and walks its procedure tree afresh. */
+	void EvaluatePackageNow();
 private:
 	bool bPackagesLoaded = false;
 	int32 ActivePackage = INDEX_NONE;

@@ -199,6 +199,8 @@ public:
 	TFunction<bool(const TArray<FString>& Prompts, TFunction<void(int32 Choice)> OnChosen)> ShowDialogueChoices;
 	/** A scene's packages for an actor while its action runs (empty: back to its own). */
 	TFunction<void(const FFormKey& Actor, const TArray<FFormKey>& Packages)> SetScenePackages;
+	/** Actor.EvaluatePackage: the actor picks its package again now, and walks its procedure tree afresh (an ambusher sprung). */
+	TFunction<void(const FFormKey& Actor)> EvaluatePackage;
 
 	/** What a quest alias holds now (null if empty). */
 	FFormKey GetAliasReference(const FFormKey& Quest, int32 Alias) const;
