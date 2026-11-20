@@ -87,6 +87,11 @@ public:
 	 * variables and events as the body's): each variable set and event sent here goes to it too. Null: none.
 	 */
 	void SetFollower(TSharedPtr<FCEBehaviorRuntime> InFollower) { Follower = MoveTemp(InFollower); }
+	/**
+	 * Where its leader's walk or run cycle is (0..1), or -1 when it isn't moving. The first-person graph's locomotion
+	 * clips are user-controlled with nothing bound to them: the game keeps them in step with the body's legs.
+	 */
+	void SetSyncPhase(float Phase) { SyncPhase = Phase; }
 	double Get(FName Variable) const { const double* V = Values.Find(Variable); return V ? *V : 0.0; }
 
 	/**
@@ -139,6 +144,7 @@ public:
 private:
 	int32 FolderEpoch = 0;
 	TSharedPtr<FCEBehaviorRuntime> Follower;
+	float SyncPhase = -1.f;
 	struct FNodeState
 	{
 		bool bActive = false;

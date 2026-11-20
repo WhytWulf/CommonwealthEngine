@@ -1743,6 +1743,25 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	if (HasAuthority()) TickMeleeSwing(Raised, GetWorld()->GetTimeSeconds(), B);
 	if (FirstPerson)
 	{
+		// The arms' walk and run cycles follow the legs': the phase of the body's strongest locomotion clip.
+		float Phase = -1.f;
+		if (bMoving)
+		{
+			float Best = 0.f;
+			const TArray<TPair<FString, float>> Leaves = Pose->Leaves();
+			for (const FCEBehaviorPose::FNode& Node : Pose->Nodes)
+			{
+				if (!Node.Clip || Node.Clip->IsAdditive() || Node.Clip->Duration <= 0.f) continue;
+				const FString Name = FPaths::GetBaseFilename(Node.Clip->Path).ToLower();
+				if (!Name.Contains(TEXT("walk")) && !Name.Contains(TEXT("run")) && !Name.Contains(TEXT("jog")) && !Name.Contains(TEXT("sprint"))) continue;
+				const TPair<FString, float>* Leaf = Leaves.FindByPredicate([&](const TPair<FString, float>& L) { return L.Key == Node.Clip->Path; });
+				const float Weight = Leaf ? Leaf->Value : 0.f;
+				if (Weight <= Best) continue;
+				Best = Weight;
+				Phase = FMath::Fmod(FMath::Max(0.f, Node.Time), Node.Clip->Duration) / Node.Clip->Duration;
+			}
+		}
+		FirstPerson->SetSyncPhase(Phase);
 		FirstPerson->Update(DeltaSeconds);
 		if (bFirstPersonShown && FirstPersonParts.Num() && FirstPersonParts[0])
 		{
@@ -1773,7 +1792,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 				}
 				Tracks += TEXT("]");
 			}
-			UE_LOG(LogCEWorld, Log, TEXT("First person graph: %s | clip %s, leaves:%s;%s"), *FirstPerson->DescribeActive(), *FirstPerson->GetActiveAnimation(), *Leaves, *Tracks);
+			UE_LOG(LogCEWorld, Log, TEXT("First person graph (speed %.0f, body %s): %s | clip %s, leaves:%s;%s"), Speed, *B.DescribeActive().Right(160), *FirstPerson->DescribeActive(), *FirstPerson->GetActiveAnimation(), *Leaves, *Tracks);
 			for (const FCEHeldAnimObject& Held : AnimObjects)
 			{
 				for (const UPrimitiveComponent* Part : Held.Parts)

@@ -585,7 +585,11 @@ void FCEBehaviorRuntime::Advance(FRef R, float Dt)
 		if (Length <= 0.f) return;
 		if (N.Mode == 2)
 		{
-			S.Time = FMath::Clamp(Bound(R, N.Bindings, TEXT("userControlledTimeFraction"), 0.f), 0.f, 1.f) * Length;
+			const bool bBound = N.Bindings.ContainsByPredicate([](const FHkbBinding& B) { return B.MemberPath == TEXT("userControlledTimeFraction"); });
+			// Nothing drives it but the game: a locomotion clip kept in step with the leader's (the body's) cycle.
+			const float Fraction = !bBound && SyncPhase >= 0.f && S.Clip && !S.Clip->IsAdditive() ? SyncPhase
+				: Bound(R, N.Bindings, TEXT("userControlledTimeFraction"), 0.f);
+			S.Time = FMath::Clamp(Fraction, 0.f, 1.f) * Length;
 			return;
 		}
 		const float Speed = Bound(R, N.Bindings, TEXT("playbackSpeed"), N.PlaybackSpeed);
@@ -842,8 +846,16 @@ void FCEBehaviorRuntime::Describe(FRef R, FString& Out) const
 	}
 	else if (N.Type == EHkbNodeType::Clip)
 	{
-		Out += FString::Printf(TEXT(" [%s %.2f/%.2f x%.2f]"), *FPaths::GetBaseFilename(S.Clip ? S.Clip->Path : N.Animation), S.Time, S.Clip ? S.Clip->Duration : 0.f,
-			Bound(R, N.Bindings, TEXT("playbackSpeed"), N.PlaybackSpeed));
+		// The rate, and the variable it's bound to (when there is one) for when it isn't what was meant.
+		FString RateVariable;
+		for (const FHkbBinding& B : N.Bindings)
+		{
+			if (!B.bCharacterProperty && B.MemberPath == TEXT("playbackSpeed") && Graphs[R.Graph].Variables.IsValidIndex(B.Variable)) RateVariable = TEXT(" ") + Graphs[R.Graph].Variables[B.Variable].ToString();
+			else if (N.PlaybackSpeed == 0.f) RateVariable += FString::Printf(TEXT(" %s%s=%d"), B.bCharacterProperty ? TEXT("prop:") : TEXT(""), *B.MemberPath, B.Variable);
+		}
+		if (N.PlaybackSpeed == 0.f) RateVariable += FString::Printf(TEXT(" mode %d flags %d"), N.Mode, N.ClipFlags);
+		Out += FString::Printf(TEXT(" [%s %.2f/%.2f x%.2f%s]"), *FPaths::GetBaseFilename(S.Clip ? S.Clip->Path : N.Animation), S.Time, S.Clip ? S.Clip->Duration : 0.f,
+			Bound(R, N.Bindings, TEXT("playbackSpeed"), N.PlaybackSpeed), *RateVariable);
 		return;
 	}
 	TArray<FRef> Children;
