@@ -546,6 +546,14 @@ bool ACEGameMode::NewGameFromPrologue()
 	{
 		// The quest takes it from here: its scenes and stages (the mirror, character creation, the knock at the door...).
 		UCEScriptSubsystem* Scripts = Self.IsValid() ? Self->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		// Before the vault there's no Pip-Boy on the arm: it's taken from the floor of Vault 111 (its pickup clip puts it on).
+		if (Self.IsValid())
+		{
+			for (FConstPlayerControllerIterator It = Self->GetWorld()->GetPlayerControllerIterator(); It; ++It)
+			{
+				if (ACECharacter* Body = It->IsValid() ? Cast<ACECharacter>((*It)->GetPawn()) : nullptr) Body->SetPipboyHidden(true);
+			}
+		}
 		const bool bStarted = Scripts && Scripts->StartQuest(Quest);
 		UE_LOG(LogCommonwealth, Log, TEXT("Prologue: %s %s"), *Quest.ToString(), bStarted ? TEXT("started") : TEXT("didn't start"));
 	});

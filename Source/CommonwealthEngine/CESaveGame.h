@@ -33,6 +33,8 @@ struct FCESavedCharacter
 	/** Players: S.P.E.C.I.A.L. (empty: not chosen), level, experience and perks (from version 2). */
 	TArray<uint8> Special;
 	FCEProgression Progression;
+	/** Players: the Pip-Boy isn't on the arm yet (from version 3). */
+	bool bPipboyHidden = false;
 	/**
 	 * Not saved: whether a restore puts it back where it was. A save's characters are; NPCs remembered as their cell
 	 * unloaded only if dead (the living go back to their placements, or where scripts moved them).

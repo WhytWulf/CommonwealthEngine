@@ -1510,7 +1510,7 @@ void ACECellActor::ApplyRoomVisibility(uint64 Visible)
 	for (int32 i = 0; i < MeshComponents.Num(); ++i)
 	{
 		const uint64 Rooms = MeshComponentRooms[i];
-		const bool bVisible = Rooms == 0 || (Rooms & Visible) != 0;
+		const bool bVisible = (Rooms == 0 || (Rooms & Visible) != 0) && !(KeyedHiddenParts.Num() && KeyedHiddenParts.Contains(TObjectKey<UPrimitiveComponent>(MeshComponents[i].Get())));
 		if (MeshComponents[i]->IsVisible() != bVisible)
 		{
 			MeshComponents[i]->SetVisibility(bVisible);
@@ -1894,6 +1894,61 @@ void ACECellActor::UpdateSkin(FAnimatedInstance& Instance) const
 
 void ACECellActor::PoseAnimated(FAnimatedInstance& Instance) const
 {
+	// Shown or hidden by the sequence's visibility keys (a part under a hidden one goes with it). As on the game's
+	// nodes, a part stays as its last keys left it until keys say otherwise (Vault 111's skeleton keeps its Pip-Boy
+	// off once taken, whatever plays after).
+	{
+		const int32 Num = Instance.Model->Parts.Num();
+		TArray<int8> Keyed;
+		Keyed.Init(-1, Num);
+		bool bAny = false;
+		if (Instance.Pose)
+		{
+			for (const FNifTrack& Track : Instance.Pose->Tracks)
+			{
+				if (Track.Visible.IsEmpty() || !Keyed.IsValidIndex(Track.Part)) continue;
+				Keyed[Track.Part] = Track.SampleVisible(Instance.Time) ? 1 : 0;
+				bAny = true;
+			}
+		}
+		if (bAny || Instance.KeyedHidden.Num())
+		{
+			const bool bFirst = Instance.KeyedHidden.IsEmpty();
+			Instance.KeyedHidden.SetNumZeroed(Num);
+			// Each part's own state: its keys now, else what they last said.
+			TArray<bool> Own;
+			Own.SetNumUninitialized(Num);
+			for (int32 p = 0; p < Num; ++p)
+			{
+				Own[p] = Keyed[p] >= 0 ? Keyed[p] == 0 : (!bFirst && Instance.OwnHidden.IsValidIndex(p) && Instance.OwnHidden[p]);
+			}
+			Instance.OwnHidden = Own;
+			for (int32 p = 0; p < Num; ++p)
+			{
+				bool bGone = Own[p];
+				for (int32 Up = Instance.Model->Parts[p].Parent, Guard = 0; !bGone && Own.IsValidIndex(Up) && Guard < 64; Up = Instance.Model->Parts[Up].Parent, ++Guard)
+				{
+					bGone = Own[Up];
+				}
+				UStaticMeshComponent* Component = Instance.Parts.IsValidIndex(p) ? Instance.Parts[p] : nullptr;
+				if (Component && bGone != Instance.KeyedHidden[p])
+				{
+					if (bGone)
+					{
+						KeyedHiddenParts.Add(TObjectKey<UPrimitiveComponent>(Component));
+						Component->SetVisibility(false);
+					}
+					else
+					{
+						// Back: as the rooms have it (the next pass of room culling decides).
+						KeyedHiddenParts.Remove(TObjectKey<UPrimitiveComponent>(Component));
+						bVisibilityApplied = false;
+					}
+				}
+				Instance.KeyedHidden[p] = bGone;
+			}
+		}
+	}
 	for (int32 p = 0; p < Instance.Parts.Num(); ++p)
 	{
 		if (UStaticMeshComponent* Component = Instance.Parts[p])

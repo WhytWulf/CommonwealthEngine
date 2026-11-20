@@ -514,6 +514,46 @@ USkeletalMesh* UCEAssetCache::BuildSkeletalMesh(const FCEActorModel& ModelRef, c
 		BoneOf.Add(FBoneIndexType(Found == INDEX_NONE ? 0 : Found));
 	}
 
+	// A model made away from the skeleton (an animation object: the Pip-Boy's data cord has AnimObjectR1 12 units out
+	// from its root, not at the hand) is bound as the game binds it: each vertex goes with its bones from where the
+	// model has them to where the skeleton does at rest. Without this it's drawn bunched round the skeleton's root.
+	// Only when most of its bones are elsewhere: clothes and bodies are made on the skeleton, and the few bones they
+	// place a little differently (physics bones) stay as drawn.
+	TArray<FTransform> Rebind;
+	Rebind.Init(FTransform::Identity, Model->Bones.Num());
+	int32 Rebound = 0;
+	{
+		TArray<FTransform> RefSpace;
+		const TArray<FTransform>& Pose = RefSkeleton.GetRawRefBonePose();
+		RefSpace.SetNum(NumBones);
+		for (int32 b = 0; b < NumBones; ++b)
+		{
+			const int32 Parent = RefSkeleton.GetRawParentIndex(b);
+			RefSpace[b] = Parent == INDEX_NONE ? Pose[b] : Pose[b] * RefSpace[Parent];
+		}
+		int32 Candidates = 0;
+		TSet<FString> SkeletonBones;
+		for (const FNifNode& Node : SkeletonModel->Nodes) SkeletonBones.Add(Node.Name);
+		for (int32 mb = 0; mb < Model->Bones.Num(); ++mb)
+		{
+			const FString& Name = Model->Bones[mb];
+			if (!SkeletonBones.Contains(Name) || !RefSpace.IsValidIndex(BoneOf[mb])) continue;
+			const FNifNode* Node = Model->Nodes.FindByPredicate([&](const FNifNode& N) { return N.Name == Name; });
+			if (!Node) continue;
+			++Candidates;
+			const FTransform Delta = ToUnreal(Node->World).Inverse() * RefSpace[BoneOf[mb]];
+			if (Delta.GetLocation().Size() < 0.5 && Delta.GetRotation().AngularDistance(FQuat::Identity) < FMath::DegreesToRadians(1.0)) continue;
+			Rebind[mb] = Delta;
+			++Rebound;
+		}
+		if (Rebound * 2 <= Candidates)
+		{
+			Rebound = 0;
+			Rebind.Init(FTransform::Identity, Model->Bones.Num());
+		}
+	}
+	if (Rebound) UE_LOG(LogCEWorld, Log, TEXT("Skeletal mesh on %s: %d of its %d bones placed elsewhere in the model than on the skeleton; bound to the skeleton's"), *SkeletonPath, Rebound, Model->Bones.Num());
+
 	Mesh->AllocateResourceForRendering();
 	FSkeletalMeshRenderData* RenderData = Mesh->GetResourceForRendering();
 	FSkeletalMeshLODRenderData* Lod = new FSkeletalMeshLODRenderData();
@@ -557,10 +597,33 @@ USkeletalMesh* UCEAssetCache::BuildSkeletalMesh(const FCEActorModel& ModelRef, c
 		for (int32 v = 0; v < S.Positions.Num(); ++v)
 		{
 			const int32 V = Base + v;
-			Lod->StaticVertexBuffers.PositionVertexBuffer.VertexPosition(V) = S.Positions[v];
-			Bounds += S.Positions[v];
-			const FVector3f Z = S.Normals[v];
-			const FVector3f X(S.Tangents[v]);
+			FVector3f Position = S.Positions[v];
+			FVector3f Z = S.Normals[v];
+			FVector3f X(S.Tangents[v]);
+			if (Rebound)
+			{
+				const FCEBoneWeights& BW = S.Weights[v];
+				FVector Moved = FVector::ZeroVector;
+				float Total = 0.f;
+				int32 Strong = 0;
+				for (int32 k = 0; k < 4; ++k)
+				{
+					if (BW.Weights[k] <= 0.f) continue;
+					const FTransform& D = Rebind.IsValidIndex(BW.Bones[k]) ? Rebind[BW.Bones[k]] : FTransform::Identity;
+					Moved += D.TransformPosition(FVector(Position)) * BW.Weights[k];
+					Total += BW.Weights[k];
+					if (BW.Weights[k] > BW.Weights[Strong]) Strong = k;
+				}
+				if (Total > 0.f)
+				{
+					Position = FVector3f(Moved / Total);
+					const FQuat Turn = Rebind.IsValidIndex(BW.Bones[Strong]) ? Rebind[BW.Bones[Strong]].GetRotation() : FQuat::Identity;
+					Z = FVector3f(Turn.RotateVector(FVector(Z)));
+					X = FVector3f(Turn.RotateVector(FVector(X)));
+				}
+			}
+			Lod->StaticVertexBuffers.PositionVertexBuffer.VertexPosition(V) = Position;
+			Bounds += Position;
 			const FVector3f Y = FVector3f::CrossProduct(Z, X) * (S.Tangents[v].W < 0.f ? -1.f : 1.f);
 			Lod->StaticVertexBuffers.StaticMeshVertexBuffer.SetVertexTangents(V, X, Y, Z);
 			Lod->StaticVertexBuffers.StaticMeshVertexBuffer.SetVertexUV(V, 0, S.UVs[v]);

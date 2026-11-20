@@ -1719,7 +1719,12 @@ void ACEPlayerController::TogglePipBoy()
 {
 	if (!FrontEnd || FrontEnd->IsMessageBoxOpen()) return;
 	if (FrontEnd->GetScreen() == FCEFrontEnd::EScreen::PipBoy) FrontEnd->Hide();
-	else if (FrontEnd->GetScreen() == FCEFrontEnd::EScreen::None && Cast<ACECharacter>(GetPawn())) FrontEnd->Show(FCEFrontEnd::EScreen::PipBoy);
+	else if (FrontEnd->GetScreen() == FCEFrontEnd::EScreen::None)
+	{
+		// None on the arm yet (the prologue): nothing to look at.
+		const ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+		if (Body && Body->HasPipboy()) FrontEnd->Show(FCEFrontEnd::EScreen::PipBoy);
+	}
 }
 
 void ACEPlayerController::mcm(const FString& ModName, int32 Page)

@@ -232,6 +232,7 @@ bool FCEFrontEnd::PlayMovie(const FString& Name, TFunction<void()> OnDone)
 	UCEMovie* Playing = Path.IsEmpty() ? nullptr : UCEMovie::Play(Path, false, [this, Who]
 	{
 		if (!Who.IsValid()) return;
+		UE_LOG(LogCommonwealth, Log, TEXT("Movie: finished"));
 		FullMovie.Reset();
 		TFunction<void()> Done = MoveTemp(MovieDone);
 		MovieDone = nullptr;
@@ -244,6 +245,7 @@ bool FCEFrontEnd::PlayMovie(const FString& Name, TFunction<void()> OnDone)
 		if (OnDone) OnDone();
 		return false;
 	}
+	UE_LOG(LogCommonwealth, Log, TEXT("Movie %s: playing (%s)"), *Name, *Path);
 	FullMovie = Playing;
 	MovieDone = MoveTemp(OnDone);
 	Show(EScreen::Movie);

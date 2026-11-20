@@ -557,6 +557,7 @@ void UCEScriptSubsystem::RegisterGameNatives()
 		const float Delay = C.Args.Num() > 2 ? C.Args[2].AsFloat() : 0.f;
 		const float Duration = FMath::Max(0.01f, C.Args.Num() > 3 ? C.Args[3].AsFloat() : 1.f);
 		const bool bStay = C.Args.Num() > 4 && C.Args[4].AsBool();
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: FadeOutGame(%s, delay %.1f s, %.1f s%s)"), bOut ? TEXT("out") : TEXT("in"), Delay, Duration, bStay ? TEXT(", stays") : TEXT(""));
 		auto Fade = [World = GetWorld(), bOut, Duration, bStay]()
 		{
 			if (!World) return;

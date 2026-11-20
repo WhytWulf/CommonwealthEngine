@@ -11,7 +11,7 @@
 namespace
 {
 	constexpr uint32 Magic = 0x47534543; // "CESG"
-	constexpr uint32 Version = 2;
+	constexpr uint32 Version = 3;
 	const TCHAR* Extension = TEXT(".cesave");
 
 	/** A USTRUCT by its properties (tagged: fields added later read as their defaults), names as text. */
@@ -44,6 +44,7 @@ void FCESavedCharacter::Serialize(FArchive& Ar, uint32 FileVersion)
 		Ar << Special;
 		SerializeStruct(Ar, Progression);
 	}
+	if (FileVersion >= 3) Ar << bPipboyHidden;
 }
 
 FString FCESaveHeader::Describe() const
@@ -197,6 +198,7 @@ void ACECharacter::SaveTo(FCESavedCharacter& Out) const
 	{
 		Out.Special = Special;
 		Out.Progression = Progression;
+		Out.bPipboyHidden = bPipboyHidden;
 	}
 }
 
@@ -220,6 +222,7 @@ void ACECharacter::RestoreFrom(const FCESavedCharacter& In)
 		if (In.Special.Num() == 7) Special = In.Special;
 		SetProgression(In.Progression);
 	}
+	if (!IsNpc()) SetPipboyHidden(In.bPipboyHidden);
 	Inventory = In.Inventory;
 	bInventorySeeded = true;
 	++InventoryRevision;

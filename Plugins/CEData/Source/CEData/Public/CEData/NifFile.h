@@ -134,6 +134,9 @@ struct CEDATA_API FNifTrack
 	TArray<TPair<float, FQuat4f>> Rotations;
 	TArray<TPair<float, FVector3f>> Translations;
 	TArray<TPair<float, float>> Scales;
+	/** Shown or not over time (NiVisController; held from each key; empty = shown): the Pip-Boy on Vault 111's skeleton goes. */
+	TArray<TPair<float, bool>> Visible;
+	bool SampleVisible(float Time) const;
 };
 
 /** A named NiControllerSequence of transform tracks ("Open", "Close", "Stage2", "Play01"...). */

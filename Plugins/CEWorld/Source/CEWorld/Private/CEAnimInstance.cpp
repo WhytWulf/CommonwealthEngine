@@ -125,10 +125,16 @@ void FCEAnimInstanceProxy::MapBehavior(const FBoneContainer& Bones)
 
 namespace
 {
+	TAutoConsoleVariable<bool> CVarAdditiveClips(TEXT("ce.Anim.AdditiveClips"), true, TEXT("Lay additive clips (the binding's blend hint) over the pose; off: leave them out."));
+
 	/** Lays an additive clip's change over a pose, by Weight (0..1). */
 	void ApplyAdditive(FTransform& Base, const FTransform& Delta, float Weight, uint8 Mode)
 	{
-		const FQuat D = FQuat::Slerp(FQuat::Identity, Delta.GetRotation(), double(Weight));
+		FQuat R = Delta.GetRotation();
+		const double Size = R.SizeSquared();
+		if (!(Size > 1e-8) || Delta.ContainsNaN()) return; // a track with nothing in it
+		R *= 1.0 / FMath::Sqrt(Size);
+		const FQuat D = FQuat::Slerp(FQuat::Identity, R, double(Weight)).GetNormalized();
 		const FQuat Q = Mode == 1 ? D * Base.GetRotation() : Base.GetRotation() * D;
 		Base.SetRotation(Q.GetNormalized());
 		Base.SetTranslation(Base.GetTranslation() + Delta.GetTranslation() * double(Weight));
@@ -239,7 +245,7 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 				const uint8 Mode = bDelta ? 0 : AdditiveModeOf(In.Node, Depth + 1);
 				if (Mode != 0)
 				{
-					LayAdditive(In, Mode);
+					if (CVarAdditiveClips.GetValueOnAnyThread()) LayAdditive(In, Mode);
 					continue;
 				}
 				EvaluateBehavior(In.Node, Bones, Ref, i == 0 ? Out : Input, i == 0 ? Animated : InputAnimated, Depth + 1);
@@ -271,7 +277,7 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 			const uint8 Mode = bDelta ? 0 : AdditiveModeOf(In.Node, Depth + 1);
 			if (Mode != 0)
 			{
-				Additive.Emplace(N.FirstInput + i, Mode);
+				if (CVarAdditiveClips.GetValueOnAnyThread()) Additive.Emplace(N.FirstInput + i, Mode);
 				continue;
 			}
 			EvaluateBehavior(In.Node, Bones, Ref, Input, InputAnimated, Depth + 1);

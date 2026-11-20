@@ -104,8 +104,11 @@ bool UCEScriptSubsystem::SendObjectGraphEvent(const FFormKey& Reference, const F
 {
 	FCEBehaviorRuntime* Graph = ObjectGraph(Reference);
 	if (!Graph) return false;
-	if (CVarObjectGraphLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Object graph %s: event %s"), *Reference.ToString(), *Event);
 	Graph->SendEvent(FName(*Event));
+	if (CVarObjectGraphLog.GetValueOnGameThread())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Object graph %s: event %s (now %s, %s)"), *Reference.ToString(), *Event, *Graph->DescribeActive(), *Graph->GetActiveAnimation());
+	}
 	return true;
 }
 

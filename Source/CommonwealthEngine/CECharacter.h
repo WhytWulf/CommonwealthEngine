@@ -203,6 +203,10 @@ public:
 	void UnequipItem(const FFormKey& Item);
 	/** Server: draws or holsters the weapon (fists if none). */
 	void SetWeaponDrawn(bool bDrawn);
+	/** Players: whether the Pip-Boy is on the arm (see bPipboyHidden). */
+	bool HasPipboy() const { return !IsNpc() && !(PipboyLocal >= 0 ? PipboyLocal == 1 : bPipboyHidden); }
+	/** Server: takes the Pip-Boy off the arm, or puts it on. */
+	void SetPipboyHidden(bool bOff);
 	bool IsEquipped(const FFormKey& Item) const;
 	FFormKey GetEquippedWeapon() const { return EquippedWeapon.ToKey(); }
 	bool IsWeaponDrawn() const { return bWeaponDrawn; }
@@ -278,6 +282,13 @@ private:
 
 	UPROPERTY(ReplicatedUsing = OnRep_NoClip)
 	bool bNoClip = false;
+
+	/**
+	 * Players: the Pip-Boy isn't on the arm (the prologue, before it's taken from the vault's floor). The animations
+	 * say so too: CullBone.PipboyBone takes it off, UncullBone.PipboyBone puts it on (the pickup's clip).
+	 */
+	UPROPERTY(ReplicatedUsing = OnRep_Pipboy)
+	bool bPipboyHidden = false;
 
 	UPROPERTY(ReplicatedUsing = OnRep_Progression)
 	FCEProgression Progression;
@@ -605,8 +616,36 @@ private:
 	bool bFirstPersonShown = false;
 	void BuildFirstPersonBody(const struct FCEActorLook& Look, class UCEAssetCache& Cache, const TArray<TPair<FName, FTransform3f>>& BodyOffsets);
 	void BuildFirstPersonWeapon(const TArray<struct FCEWeaponPart>& Parts, class UCEAssetCache& Cache);
+	/** The Pip-Boy on the arm (players): its parts on the body's PipboyBone, and (PipboyFirst) on the first-person one. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UPrimitiveComponent>> PipboyParts;
+	TArray<bool> PipboyFirst;
+	bool bPipboyDirty = true;
+	/** Cull events seen here, ahead of the server's word (so the animation and the model agree at once). */
+	int8 PipboyLocal = -1;
+	void UpdatePipboy();
+	void ShowPipboy();
+	void HandlePipboyEvents(const TArray<FName>& Raised);
+	/** Animation objects held now (CECharacterAnimObjects.cpp). */
+	struct FCEHeldAnimObject
+	{
+		FString EditorId;
+		bool bFirstPerson = false;
+		FName Unequip;
+		TArray<TObjectPtr<class UPrimitiveComponent>> Parts;
+	};
+	TArray<FCEHeldAnimObject> AnimObjects;
+	/** Same components as AnimObjects' parts, kept for the garbage collector. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UPrimitiveComponent>> AnimObjectComponents;
+	void HandleAnimObjectEvents(const TArray<FName>& Raised, bool bFirstPersonRig);
+	void DrawAnimObject(const FString& EditorId, bool bFirstPersonRig);
+	void ClearAnimObjects();
+	void ShowAnimObjects();
 	void ShowFirstPerson(bool bShow);
 	void PlaceFirstPerson(const FMinimalViewInfo& View);
+	/** In first-person-only furniture: the rig at the feet, the view its animated Camera node's. False if it can't. */
+	bool ViewThroughFirstPersonCamera(FMinimalViewInfo& View);
 	/** Server: gives a character without one the default look; everyone: builds the body when it changed. */
 	void UpdateBody();
 	void BuildBody();
@@ -690,6 +729,8 @@ private:
 
 	UFUNCTION()
 	void OnRep_NoClip() { ApplyNoClip(); }
+	UFUNCTION()
+	void OnRep_Pipboy() { ShowPipboy(); }
 	void ApplyNoClip();
 	/**
 	 * Nudges what the character walks into among the bodies it passes through (clutter, corpses, props), as the game's

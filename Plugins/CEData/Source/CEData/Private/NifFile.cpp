@@ -1276,6 +1276,17 @@ namespace
 						else if (InterpolatorId == TEXT("EmitterActive")) ReadBoolKeyList(Interpolator, Emitter.Active);
 						continue;
 					}
+					// A node shown and hidden (NiVisController): its track's visibility keys.
+					if (!Node.IsEmpty() && ControllerType == TEXT("NiVisController"))
+					{
+						TArray<TPair<float, bool>> Keys;
+						ReadBoolKeyList(Interpolator, Keys);
+						if (Keys.IsEmpty()) continue;
+						TPair<FString, FNifTrack>* Existing = Tracks.FindByPredicate([&](const TPair<FString, FNifTrack>& T) { return T.Key == Node; });
+						if (!Existing) Existing = &Tracks.Emplace_GetRef(Node, FNifTrack());
+						Existing->Value.Visible = MoveTemp(Keys);
+						continue;
+					}
 					if (!Blocks.IsValidIndex(Interpolator) || Blocks[Interpolator].Type != TEXT("NiTransformInterpolator") || Node.IsEmpty())
 					{
 						continue;
@@ -1306,7 +1317,12 @@ namespace
 					if (Track.Scales.IsEmpty() && FMath::Abs(PoseS) < Unset) Track.Scales.Add({ 0.f, PoseS });
 					if (Track.Rotations.Num() || Track.Translations.Num() || Track.Scales.Num())
 					{
-						Tracks.Add({ Node, MoveTemp(Track) });
+						if (TPair<FString, FNifTrack>* Existing = Tracks.FindByPredicate([&](const TPair<FString, FNifTrack>& T) { return T.Key == Node; }))
+						{
+							Track.Visible = MoveTemp(Existing->Value.Visible);
+							Existing->Value = MoveTemp(Track);
+						}
+						else Tracks.Add({ Node, MoveTemp(Track) });
 					}
 				}
 				R.Get<float>();  // weight
@@ -2051,6 +2067,18 @@ float FNifEmitterTrack::SampleBirthRate(float Time, float Default) const
 		}
 	}
 	return BirthRate.Last().Value;
+}
+
+bool FNifTrack::SampleVisible(float Time) const
+{
+	if (Visible.IsEmpty()) return true;
+	bool bShown = Visible[0].Value;
+	for (const TPair<float, bool>& Key : Visible)
+	{
+		if (Key.Key > Time) break;
+		bShown = Key.Value;
+	}
+	return bShown;
 }
 
 bool FNifEmitterTrack::SampleActive(float Time) const

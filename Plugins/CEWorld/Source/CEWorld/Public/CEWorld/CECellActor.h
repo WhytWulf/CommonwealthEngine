@@ -355,6 +355,10 @@ private:
 		FFormKey Reference;
 		FTransform World;
 		TArray<UStaticMeshComponent*> Parts; // parallel to Model->Parts (null where nothing is drawn)
+		/** Parts its sequence's visibility keys hide (parallel to Parts; empty until one does). */
+		TArray<bool> KeyedHidden;
+		/** What each part's own visibility keys last said (hidden), before its parents are taken into account. */
+		TArray<bool> OwnHidden;
 		bool bOpen = false;
 		/** Sequence and time the parts are posed at (null = rest pose, i.e. closed). */
 		const struct FNifSequence* Pose = nullptr;
@@ -443,7 +447,9 @@ private:
 	void TickAnimated(float DeltaSeconds);
 	TArray<uint64> LightRooms;
 	uint64 AppliedVisibleRooms = 0;
-	bool bVisibilityApplied = false;
+	mutable bool bVisibilityApplied = false;
+	/** Animated parts their sequence's visibility keys hide: room culling leaves them hidden (PoseAnimated). */
+	mutable TSet<TObjectKey<UPrimitiveComponent>> KeyedHiddenParts;
 	int32 LastCameraRoom = -2;
 
 	FCEAssetLoadStats LoadStats;
