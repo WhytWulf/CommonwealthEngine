@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Helpers the native files share, quest and alias binding, and events that reach aliases.
 #include "CEScriptState.h"
+#include "CEWorld/CEAppearance.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
@@ -64,6 +65,19 @@ bool UCEScriptSubsystem::ReadRecord(const FFormKey& Form, FRecordData& Out) cons
 	if (RecordCache.Num() >= Limit) RecordCache.Reset();
 	RecordCache.Add(Form, MakeShared<const FRecordData>(Out));
 	return true;
+}
+
+int32 UCEScriptSubsystem::SexOf(const FFormKey& BaseOrPlayer) const
+{
+	// The player's record says male whatever was chosen at the mirror (scripts pick the spouse by it).
+	if (BaseOrPlayer == PlayerReference() || BaseOrPlayer == FFormKey(FName(TEXT("Fallout4.esm")), 0x7))
+	{
+		FCEAppearance Look;
+		if (ReadAppearance && ReadAppearance(PlayerReference(), Look)) return Look.bFemale ? 1 : 0;
+	}
+	FRecordData R;
+	uint32 Flags = 0;
+	return ReadRecord(BaseOrPlayer, R) && R.Read(Tag("ACBS"), 0, Flags) ? int32(Flags & 0x1) : 0;
 }
 
 uint32 UCEScriptSubsystem::FormType(const FFormKey& Form) const

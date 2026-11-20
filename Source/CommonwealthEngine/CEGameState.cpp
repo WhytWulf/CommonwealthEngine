@@ -159,18 +159,20 @@ void ACEGameState::MulticastSound_Implementation(FCENetForm Descriptor, FVector 
 	if (Handle) LocalSounds.Add(Instance, Handle);
 }
 
-void ACEGameState::SpeakForAll(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, const FVector* Location)
+void ACEGameState::SpeakForAll(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, const FVector* Location,
+	const FFormKey& OutputModel)
 {
-	if (HasAuthority()) MulticastSpeak(VoicePath, Speaker, Subtitle, Seconds, Follow, Location ? *Location : FVector::ZeroVector, Location != nullptr);
+	if (HasAuthority()) MulticastSpeak(VoicePath, Speaker, Subtitle, Seconds, Follow, Location ? *Location : FVector::ZeroVector, Location != nullptr, FCENetForm(OutputModel));
 }
 
-void ACEGameState::MulticastSpeak_Implementation(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, FVector Location, bool bPlaced)
+void ACEGameState::MulticastSpeak_Implementation(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, FVector Location, bool bPlaced,
+	FCENetForm OutputModel)
 {
 	USceneComponent* Attach = Follow ? Follow->GetRootComponent() : nullptr;
 	const FVector Where = Attach ? Attach->GetComponentLocation() + FVector(0, 0, 60) : Location;
 	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this); Audio && !VoicePath.IsEmpty())
 	{
-		Audio->PlayFile(VoicePath, false, (Attach || bPlaced) ? &Where : nullptr, 1.f, 150.f, 2500.f, Attach, TEXT("Voice"));
+		Audio->PlayVoice(VoicePath, (Attach || bPlaced) ? &Where : nullptr, Attach, OutputModel.ToFormKey());
 	}
 	// The subtitle for players near enough to hear it.
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)

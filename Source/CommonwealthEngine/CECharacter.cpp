@@ -1294,6 +1294,16 @@ void ACECharacter::FinishStaticFurniture()
 	{
 		FirstPerson->SetSwapGraph(FirstPersonSubgraph);
 		*FirstPersonFolders = FirstPersonDefaultFolders;
+		// What the furniture graph raises on leaving (CameraOverrideStop: MQ102 gives the player back the controls on
+		// it) goes to scripts now: from the next frame first-person events the body's graph also knows are dropped.
+		const TArray<FName> Leaving = FirstPerson->TakeEmitted();
+		if (Leaving.Num() && CVarBehaviorLog.GetValueOnGameThread())
+		{
+			FString List;
+			for (const FName& E : Leaving) List += TEXT(" ") + E.ToString();
+			UE_LOG(LogCEWorld, Log, TEXT("Behaviour (first person): leaving the furniture graph | raised:%s"), *List);
+		}
+		ForwardGraphEvents(Leaving);
 	}
 	bFurnitureStatic = false;
 	bFirstPersonFurniture = false;

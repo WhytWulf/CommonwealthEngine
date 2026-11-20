@@ -62,7 +62,12 @@ public:
 	int32 Play(const FFormKey& Descriptor, const FVector& Location, USceneComponent* AttachTo, float Volume, bool bForce2D);
 	/** A file by data path ("sound/fx/..."), 2D unless a location is given. */
 	int32 PlayFile(const FString& Path, bool bLoop, const FVector* Location = nullptr, float Volume = 1.f, float FalloffStart = 0.f, float FalloffEnd = 0.f,
-		USceneComponent* AttachTo = nullptr, FName Group = NAME_None);
+		USceneComponent* AttachTo = nullptr, FName Group = NAME_None, bool bPan = true);
+	/**
+	 * A spoken line's recording, as its dialogue's audio output override (SOPM) says: the PA's plays unpanned at full
+	 * volume near its speaker and fades with distance. Without one: positional from the speaker.
+	 */
+	int32 PlayVoice(const FString& Path, const FVector* Location, USceneComponent* AttachTo, const FFormKey& OutputModel);
 	/** Plays an editor ID of a SNDR (debug and scripts' fallbacks). */
 	int32 PlayEditorId(const FString& EditorId, const FVector* Location = nullptr);
 	void Stop(int32 Handle, float FadeSeconds = 0.f);
@@ -122,6 +127,8 @@ private:
 		FString PendingPath;
 		bool bLoop = false;
 		bool b2D = true;
+		/** Placed (fades with distance) but not panned: output models with fixed speaker levels. */
+		bool bPan = true;
 		FVector Location = FVector::ZeroVector;
 		TWeakObjectPtr<USceneComponent> AttachTo;
 		bool bAttached = false;
@@ -157,6 +164,7 @@ private:
 	bool StartMusicTrack(const FFormKey& Track, double FadeIn);
 
 	TMap<FFormKey, TSharedPtr<FResolved>> Resolved;
+	TMap<FFormKey, TSharedPtr<const FSoundOutputModel>> OutputModels;
 	TMap<FFormKey, FSoundCategory> Categories;
 	TMap<FString, FFormKey> ByEditorId;
 	struct FCacheEntry

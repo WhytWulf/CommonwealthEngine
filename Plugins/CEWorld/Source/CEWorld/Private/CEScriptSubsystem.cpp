@@ -68,6 +68,8 @@ namespace
 			{ ScTag("PGRE"), TEXT("ObjectReference") }, { ScTag("PMIS"), TEXT("ObjectReference") }, { ScTag("PARW"), TEXT("ObjectReference") },
 			{ ScTag("PBEA"), TEXT("ObjectReference") }, { ScTag("PFLA"), TEXT("ObjectReference") }, { ScTag("PCON"), TEXT("ObjectReference") },
 			{ ScTag("PBAR"), TEXT("ObjectReference") }, { ScTag("PHZD"), TEXT("ObjectReference") },
+			{ ScTag("SCSN"), TEXT("SoundCategorySnapshot") }, { ScTag("RFCT"), TEXT("VisualEffect") }, { ScTag("IPDS"), TEXT("ImpactDataSet") },
+			{ ScTag("CSTY"), TEXT("CombatStyle") }, { ScTag("MSWP"), TEXT("MatSwap") },
 		};
 		return Map;
 	}

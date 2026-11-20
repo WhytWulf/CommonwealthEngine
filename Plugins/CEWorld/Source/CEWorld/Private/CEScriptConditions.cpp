@@ -166,7 +166,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	case 59: return B(Quests && Quests->IsStageDone(C.Param1Form, int32(C.Param2)));      // GetStageDone
 	case 67: return B(RefInfo(*this, *State, Subject).Cell == C.Param1Form);              // GetInCell
 	case 69: { FRecordData R; return B(ReadBase(R) && R.GetFormKey(Tag("RNAM")) == C.Param1Form); } // GetIsRace
-	case 70: { FRecordData R; uint32 F = 0; return B(ReadBase(R) && R.Read(Tag("ACBS"), 0, F) && (F & 1) == C.Param1); } // GetIsSex
+	case 70: return B(SexOf(Base.IsNull() ? Subject : Base) == C.Param1);                // GetIsSex
 	case 71: case 73:                                                                    // GetInFaction, GetFactionRank
 	{
 		int32 Rank = -2;

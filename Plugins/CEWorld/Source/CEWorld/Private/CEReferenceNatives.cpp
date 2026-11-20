@@ -286,12 +286,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	{
 		if (Bool(C, 0, true)) State->Essential.Add(Self(C)); else State->Essential.Remove(Self(C));
 	});
-	V.RegisterNative(TEXT("ActorBase"), TEXT("GetSex"), [this, Self](FNativeCall& C)
-	{
-		FRecordData R;
-		uint32 Flags = 0;
-		C.Result = SV::MakeInt(ReadRecord(Self(C), R) && R.Read(Tag("ACBS"), 0, Flags) ? int32(Flags & 0x1) : 0);
-	});
+	V.RegisterNative(TEXT("ActorBase"), TEXT("GetSex"), [this, Self](FNativeCall& C) { C.Result = SV::MakeInt(SexOf(Self(C))); });
 	V.RegisterNative(TEXT("ActorBase"), TEXT("IsUnique"), [this, Self](FNativeCall& C)
 	{
 		FRecordData R;

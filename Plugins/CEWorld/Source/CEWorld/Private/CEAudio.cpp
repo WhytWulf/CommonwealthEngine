@@ -255,8 +255,10 @@ int32 UCEAudioSubsystem::Play(const FFormKey& Descriptor, const FVector& Locatio
 	FPlaying P;
 	P.PendingPath = Path;
 	P.bLoop = S.Looping != FSoundDescriptor::ELooping::None;
-	const bool bPositional = !bForce2D && R->bHasOutput && R->Output.IsPositional() && R->Output.OutputType == 0;
+	// Fixed speaker levels with distances (the vault PA's): placed for its fade, not panned.
+	const bool bPositional = !bForce2D && R->bHasOutput && R->Output.IsPositional() && (R->Output.OutputType == 0 || R->Output.bHasDistances);
 	P.b2D = !bPositional;
+	P.bPan = !R->bHasOutput || R->Output.OutputType == 0;
 	P.Location = Location;
 	P.AttachTo = AttachTo;
 	P.bAttached = AttachTo != nullptr;
@@ -278,7 +280,7 @@ int32 UCEAudioSubsystem::Play(const FFormKey& Descriptor, const FVector& Locatio
 }
 
 int32 UCEAudioSubsystem::PlayFile(const FString& Path, bool bLoop, const FVector* Location, float Volume, float FalloffStart, float FalloffEnd,
-	USceneComponent* AttachTo, FName Group)
+	USceneComponent* AttachTo, FName Group, bool bPan)
 {
 	const FString Found = FindFile(Path);
 	if (Found.IsEmpty()) return 0;
@@ -293,8 +295,43 @@ int32 UCEAudioSubsystem::PlayFile(const FString& Path, bool bLoop, const FVector
 	P.Group = Group.IsNone() ? FName(TEXT("Effects")) : Group;
 	P.AttachTo = AttachTo;
 	P.bAttached = AttachTo != nullptr;
+	P.bPan = bPan;
 	if (AttachTo) P.b2D = false;
 	return Start(MoveTemp(P));
+}
+
+int32 UCEAudioSubsystem::PlayVoice(const FString& Path, const FVector* Location, USceneComponent* AttachTo, const FFormKey& OutputModel)
+{
+	const FName Group(TEXT("Voice"));
+	TSharedPtr<const FSoundOutputModel> Model;
+	if (!OutputModel.IsNull())
+	{
+		if (const TSharedPtr<const FSoundOutputModel>* Known = OutputModels.Find(OutputModel))
+		{
+			Model = *Known;
+		}
+		else
+		{
+			const TSharedPtr<const FCEGameData> D = Data();
+			FRecordData R;
+			FString Error;
+			FSoundOutputModel Decoded;
+			if (D && D->GetDatabase().Read(OutputModel, R, Error) && CEData::DecodeSoundOutputModel(R, Decoded)) Model = MakeShared<const FSoundOutputModel>(Decoded);
+			if (D) OutputModels.Add(OutputModel, Model);
+		}
+	}
+	const bool bPlaced = Location || AttachTo;
+	if (!Model) return PlayFile(Path, false, Location, 1.f, 150.f, 2500.f, AttachTo, Group);
+	const float Volume = FMath::Pow(10.f, -Model->StaticAttenuationDb / 20.f);
+	if (!bPlaced || !Model->IsPositional()) return PlayFile(Path, false, nullptr, Volume, 0.f, 0.f, nullptr, Group);
+	const float Start = Model->bHasDistances ? Model->FadeOutStart : 150.f;
+	const float End = Model->bHasDistances && Model->FadeOutEnd > Start ? Model->FadeOutEnd : 2500.f;
+	if (CVarAudioLog.GetValueOnGameThread())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Audio: voice %s via output model %s: %s, full to %.0f, silent at %.0f"), *Path, *OutputModel.ToString(),
+			Model->OutputType == 0 ? TEXT("positional") : TEXT("unpanned"), Start, End);
+	}
+	return PlayFile(Path, false, Location, Volume, Start, End, AttachTo, Group, Model->OutputType == 0);
 }
 
 int32 UCEAudioSubsystem::PlayEditorId(const FString& EditorId, const FVector* Location)
@@ -341,7 +378,7 @@ bool UCEAudioSubsystem::Launch(FPlaying& P, TSharedRef<const FCEPcm> Pcm)
 		FSoundAttenuationSettings& A = Component->AttenuationOverrides;
 		Component->bOverrideAttenuation = true;
 		A.bAttenuate = true;
-		A.bSpatialize = true;
+		A.bSpatialize = P.bPan;
 		A.AttenuationShape = EAttenuationShape::Sphere;
 		const float Start = FMath::Max(0.f, P.FalloffStart) * float(CEWorld::UnitsToCm);
 		const float End = FMath::Max(P.FalloffEnd > 0 ? P.FalloffEnd : 2000.f, P.FalloffStart + 1.f) * float(CEWorld::UnitsToCm);
@@ -397,7 +434,7 @@ float UCEAudioSubsystem::GetRange(const FFormKey& Descriptor)
 		}
 		return Range;
 	}
-	if (!R->bHasOutput || !R->Output.IsPositional() || R->Output.OutputType != 0) return 0.f;
+	if (!R->bHasOutput || !R->Output.IsPositional() || (R->Output.OutputType != 0 && !R->Output.bHasDistances)) return 0.f;
 	return (R->Output.bHasDistances && R->Output.FadeOutEnd > 0 ? R->Output.FadeOutEnd : 2000.f) * float(CEWorld::UnitsToCm);
 }
 

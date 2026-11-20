@@ -307,17 +307,17 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			}
 			if (Body)
 			{
-				State->SpeakForAll(Line.VoicePath, Name, Line.Subtitle, Line.Seconds, Body, nullptr);
+				State->SpeakForAll(Line.VoicePath, Name, Line.Subtitle, Line.Seconds, Body, nullptr, Line.OutputModel);
 				return;
 			}
 			FPlacement At;
 			if (S && S->FindReference(Line.Speaker, At))
 			{
 				const FVector Where = CEWorld::ToUnrealPosition(At.Position);
-				State->SpeakForAll(Line.VoicePath, Name, Line.Subtitle, Line.Seconds, nullptr, &Where);
+				State->SpeakForAll(Line.VoicePath, Name, Line.Subtitle, Line.Seconds, nullptr, &Where, Line.OutputModel);
 				return;
 			}
-			State->SpeakForAll(Line.VoicePath, Name, Line.Subtitle, Line.Seconds, nullptr, nullptr);
+			State->SpeakForAll(Line.VoicePath, Name, Line.Subtitle, Line.Seconds, nullptr, nullptr, Line.OutputModel);
 		};
 		Scripts->StopSound = [WeakMode](int32 Instance)
 		{

@@ -612,7 +612,9 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 	// Its begin fragment (Fragment_Begin(akSpeakerRef)) and stage.
 	FRecordData R;
 	FScriptData Scripts;
-	const bool bScripts = ReadRecord(Info, R) && CEData::DecodeScripts(R, Scripts);
+	const bool bRead = ReadRecord(Info, R);
+	const bool bScripts = bRead && CEData::DecodeScripts(R, Scripts);
+	const FFormKey OutputModel = bRead ? R.GetFormKey(CEData::MakeTag("ONAM")) : FFormKey();
 	auto RunInfoFragment = [this, Info, Speaker, bScripts, Scripts](int32 Which)
 	{
 		if (!bScripts) return;
@@ -664,7 +666,7 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 	TSharedRef<int32> Next = MakeShared<int32>(0);
 	TSharedRef<TFunction<void()>> SayNext = MakeShared<TFunction<void()>>();
 	TWeakPtr<TFunction<void()>> WeakSayNext = SayNext;
-	*SayNext = [this, Said, Next, Speaker, Finish, VoiceType, bSilent, WeakSayNext, Keep = TSharedPtr<TFunction<void()>>(SayNext)]() mutable
+	*SayNext = [this, Said, Next, Speaker, Finish, VoiceType, bSilent, WeakSayNext, OutputModel, Keep = TSharedPtr<TFunction<void()>>(SayNext)]() mutable
 	{
 		if (*Next >= Said.Num())
 		{
@@ -681,6 +683,7 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 			Line.VoicePath = L.Path;
 			Line.Subtitle = L.Text;
 			Line.Seconds = L.Seconds;
+			Line.OutputModel = OutputModel;
 			SpeakLine(Line);
 		}
 		FTimerHandle Handle;

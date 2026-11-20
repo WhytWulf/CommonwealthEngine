@@ -92,6 +92,8 @@ struct FCESpokenLine
 	FString VoicePath;
 	FString Subtitle;
 	float Seconds = 0.f;
+	/** The line's audio output override (INFO ONAM, a SOPM), if any. */
+	FFormKey OutputModel;
 };
 
 UCLASS()
@@ -263,6 +265,8 @@ public:
 	TMap<FFormKey, int32>& ReferenceContents(const FFormKey& Reference);
 	TMap<FFormKey, uint32> ReferenceItemRevisions;
 	bool ReadRecord(const FFormKey& Form, FRecordData& Out) const;
+	/** An actor base's sex (1 = female): the player's (reference or base) is the one chosen at character creation, others their ACBS flag. */
+	int32 SexOf(const FFormKey& BaseOrPlayer) const;
 	/**
 	 * Records read on the game thread, kept (the game data doesn't change while it's loaded): an alias fill tests its
 	 * conditions on every loaded reference, each reading its base, cell and globals, and read from the files every

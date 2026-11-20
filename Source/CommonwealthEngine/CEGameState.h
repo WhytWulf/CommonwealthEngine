@@ -119,7 +119,8 @@ public:
 	void StopSoundForAll(int32 Instance, float FadeSeconds = 0.f);
 	void SetSoundVolumeForAll(int32 Instance, float Volume);
 	/** Server: a spoken line for everyone: the voice from the speaker (or a place), the subtitle near it. */
-	void SpeakForAll(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, const FVector* Location);
+	void SpeakForAll(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, const FVector* Location,
+		const FFormKey& OutputModel = FFormKey());
 	/** Server: a quest's music (MusicType.Add / Remove) for everyone. */
 	void ChangeMusicForAll(const FFormKey& Music, bool bAdd);
 
@@ -133,7 +134,8 @@ private:
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastMusic(FCENetForm Music, bool bAdd);
 	UFUNCTION(NetMulticast, Reliable)
-	void MulticastSpeak(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, FVector Location, bool bPlaced);
+	void MulticastSpeak(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, FVector Location, bool bPlaced,
+		FCENetForm OutputModel);
 	/** Instance -> this machine's handle in the audio subsystem. */
 	TMap<int32, int32> LocalSounds;
 	int32 NextSoundInstance = 1;
