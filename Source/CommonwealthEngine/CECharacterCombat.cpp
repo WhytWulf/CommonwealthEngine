@@ -3,6 +3,7 @@
 // it); closing in and attacking with its race's attacks; the player's attacks with the equipped weapon. All decided on
 // the server; what everyone sees (health, death, the attack animations) replicates.
 #include "CECharacter.h"
+#include "CEWorld/CEBehaviorRuntime.h"
 #include "CECombatSetup.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "Engine/CollisionProfile.h"
@@ -596,21 +597,88 @@ void ACECharacter::ServerAttack_Implementation()
 		}
 		RemoveItem(Weapon.Ammo, 1);
 	}
-	// Fire rate: the weapon's speed (automatic ones fast), swings slower.
-	const float Speed = bWeapon ? FMath::Max(Weapon.Speed, 0.2f) : 1.f;
-	NextServerAttack = Now + (bGun ? (Weapon.IsAutomatic() ? 0.09 : 0.25) / Speed : 0.55 / Speed);
-	// The attack as the game's action picks it for what's in hand (a swing for a club, a jab for fists); attackStart
-	// (what guns and most melee graphs answer to) if no idle under the action fits.
-	FName AttackEvent(TEXT("attackStart"));
 	if (!bGun)
 	{
-		const FName Picked = ResolveActionEvent(TEXT("ActionRightAttack"));
-		if (!Picked.IsNone()) AttackEvent = Picked;
+		// A swing, as soon as the graph takes one (TickMeleeSwing): at once from standing, after this one if swinging.
+		if (!Melee.bQueued) Melee.QueuedAt = Now;
+		Melee.bQueued = true;
+		if (Log() && Melee.bSwinging) UE_LOG(LogCEWorld, Log, TEXT("Combat player: swing queued"));
+		return;
 	}
+	// Fire rate: the weapon's speed (automatic ones fast).
+	const float Speed = bWeapon ? FMath::Max(Weapon.Speed, 0.2f) : 1.f;
+	NextServerAttack = Now + (Weapon.IsAutomatic() ? 0.09 : 0.25) / Speed;
+	const FName AttackEvent(TEXT("attackStart"));
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: attack event %s"), *AttackEvent.ToString());
 	PlayGraphEvent(AttackEvent);
-	// The shot (or swing) as everyone hears it.
-	if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && bWeapon && !Weapon.AttackSound.IsNull()) State->PlaySoundForAll(Weapon.AttackSound, nullptr, this);
+	// The shot as everyone hears it.
+	if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Weapon.AttackSound.IsNull()) State->PlaySoundForAll(Weapon.AttackSound, nullptr, this);
+	LandPlayerAttack(true, Weapon, bWeapon);
+}
+
+void ACECharacter::StartMeleeSwing(FName AttackEvent, double Now)
+{
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: attack event %s (%.2f s after the graph could take one)"), *AttackEvent.ToString(), Now - Melee.QueuedAt);
+	PlayGraphEvent(AttackEvent);
+	Melee.bSwinging = Melee.bHitPending = Melee.bSoundPending = true;
+	Melee.bQueued = false;
+	Melee.Since = Now;
+}
+
+void ACECharacter::TickMeleeSwing(const TArray<FName>& Raised, double Now, const FCEBehaviorRuntime& Graph)
+{
+	if (!Melee.bSwinging)
+	{
+		if (!Melee.bQueued || bDead) { Melee.bQueued = false; return; }
+		// The attack as the game's action picks it for what's in hand (a swing for a club, a jab for fists);
+		// attackStart (what most melee graphs answer to) if no idle under the action fits. Sent once the graph would
+		// take it; a graph that never does still gets it (and the blow lands on time).
+		FName Event(TEXT("attackStart"));
+		const FName Picked = ResolveActionEvent(TEXT("ActionRightAttack"));
+		if (!Picked.IsNone()) Event = Picked;
+		if (Graph.WouldAnswer(Event) || Now - Melee.QueuedAt > 0.75) StartMeleeSwing(Event, Now);
+		return;
+	}
+	static const FName WeaponSwing(TEXT("weaponSwing")), HitFrame(TEXT("HitFrame")), Stop(TEXT("attackStop"));
+	const double Age = Now - Melee.Since;
+	// The swing before blends out under a new one and its clip's events still come a moment (its attackStop just
+	// after the next swing starts in its window): the new swing's own come later than that.
+	const bool bOwn = Age > 0.3;
+	if (Melee.bSoundPending && ((bOwn && (Raised.Contains(WeaponSwing) || Raised.Contains(HitFrame))) || Age > 0.5))
+	{
+		Melee.bSoundPending = false;
+		const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
+		FItemRecordInfo Weapon;
+		if (Data && !GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, GetEquippedWeapon(), Weapon) && !Weapon.AttackSound.IsNull())
+		{
+			if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>()) State->PlaySoundForAll(Weapon.AttackSound, nullptr, this);
+		}
+	}
+	if (Melee.bHitPending && ((bOwn && Raised.Contains(HitFrame)) || Age > 0.8)) LandMeleeSwing();
+	// Over at its attackStop, which comes just after the combo window opens (attackWinStart): a swing started in the
+	// window is ended by it. The next goes once the graph takes it (above).
+	const bool bOver = (bOwn && Raised.Contains(Stop)) || bDead || Age > 2.5;
+	if (bOver)
+	{
+		if (Melee.bHitPending) LandMeleeSwing();
+		Melee.bSwinging = false;
+		if (Melee.bQueued) Melee.QueuedAt = Now; // (waits from here for the graph)
+	}
+}
+
+void ACECharacter::LandMeleeSwing()
+{
+	Melee.bHitPending = false;
+	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
+	FItemRecordInfo Weapon;
+	const bool bWeapon = Data && !GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, GetEquippedWeapon(), Weapon);
+	if (bWeapon) CEWorld::ApplyWeaponMods(*Data, Weapon);
+	LandPlayerAttack(false, Weapon, bWeapon);
+}
+
+void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bool bWeapon)
+{
+	ACEPlayerController* PC = Cast<ACEPlayerController>(Controller);
 	// Where they aim: the view.
 	FVector Eyes = GetActorLocation();
 	FRotator View = GetActorRotation();

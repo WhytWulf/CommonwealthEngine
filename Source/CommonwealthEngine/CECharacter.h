@@ -363,6 +363,23 @@ private:
 	void AttackReleased() { bAttackHeld = false; }
 	bool bAttackHeld = false;
 	double NextLocalAttack = 0.0, NextServerAttack = 0.0;
+	/**
+	 * The player's melee swing (server), timed by the graph as the game's is: a press waits for the graph to take an attack
+	 * (a swing's end: attackStop, just after its combo window opens, then out of its blend), and the blow lands on its
+	 * HitFrame. Times stand in
+	 * where the graph says nothing.
+	 */
+	struct FMeleeSwing
+	{
+		bool bSwinging = false, bQueued = false, bHitPending = false, bSoundPending = false;
+		double Since = 0.0, QueuedAt = 0.0;
+	} Melee;
+	void StartMeleeSwing(FName Event, double Now);
+	void LandMeleeSwing();
+	/** Each tick the body's graph runs (server), with what it raised: lands, ends and starts swings. */
+	void TickMeleeSwing(const TArray<FName>& Raised, double Now, const class FCEBehaviorRuntime& Graph);
+	/** The player's shot or blow hits what's in front of their view, in the weapon's reach. */
+	void LandPlayerAttack(bool bGun, const struct FItemRecordInfo& Weapon, bool bWeapon);
 
 	/**
 	 * NPCs' sandbox, until AI packages run (server): now and then walk to a free seat or idle marker near home, use it

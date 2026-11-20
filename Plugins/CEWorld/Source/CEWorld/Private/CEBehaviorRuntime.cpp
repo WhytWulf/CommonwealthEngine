@@ -847,6 +847,35 @@ void FCEBehaviorRuntime::Describe(FRef R, FString& Out) const
 	for (const FRef C : Children) Describe(C, Out);
 }
 
+bool FCEBehaviorRuntime::WouldAnswer(FName Event) const
+{
+	TArray<FRef> Open;
+	if (Graphs.Num()) Open.Add(FRef{ 0, Graphs[0].Data->Root });
+	for (int32 Guard = 0; Open.Num() && Guard < 4096; ++Guard)
+	{
+		const FRef R = Open.Pop();
+		if (R.Node == INDEX_NONE) continue;
+		const FHkbNode& N = Node(R);
+		const FNodeState& S = State(R);
+		if (N.Type == EHkbNodeType::StateMachine && N.States.IsValidIndex(S.State))
+		{
+			// As HandleEvent takes them.
+			auto Matches = [&](const FHkbTransition& T, bool bWildcard)
+			{
+				if (T.Flags & TransitionDisabled || EventName(R.Graph, T.Event) != Event || !Condition(T.Condition)) return false;
+				if (bWildcard && T.ToState == N.States[S.State].Id && !(T.Flags & TransitionAllowSelfFromAny)) return false;
+				return N.States.ContainsByPredicate([&](const FHkbState& St) { return St.Id == T.ToState; });
+			};
+			if (N.States[S.State].Transitions.ContainsByPredicate([&](const FHkbTransition& T) { return Matches(T, false); })) return true;
+			if (N.WildcardTransitions.ContainsByPredicate([&](const FHkbTransition& T) { return Matches(T, true); })) return true;
+		}
+		TArray<FRef> Children;
+		Active(R, Children);
+		Open.Append(Children);
+	}
+	return false;
+}
+
 FString FCEBehaviorRuntime::DescribeTransitions() const
 {
 	// Each active state machine on the main path: its state's ways out and its wildcards (event, condition, target).

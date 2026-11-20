@@ -1673,6 +1673,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	// An attack lands on its swing's hit frame.
 	static const FName HitFrame(TEXT("HitFrame"));
 	if (HasAuthority() && AttackLandsAt >= 0.0 && Raised.Contains(HitFrame)) LandAttack();
+	if (HasAuthority()) TickMeleeSwing(Raised, GetWorld()->GetTimeSeconds(), B);
 	if (FirstPerson)
 	{
 		FirstPerson->Update(DeltaSeconds);
