@@ -36,11 +36,34 @@ TSharedPtr<const FCEGameData> UCEScriptSubsystem::GameData() const
 	return Data;
 }
 
+static TAutoConsoleVariable<int32> CVarRecordCache(TEXT("ce.Scripts.RecordCache"), 65536,
+	TEXT("Records scripts and conditions keep once read (game thread); emptied past this many. 0 = read every time."));
+
 bool UCEScriptSubsystem::ReadRecord(const FFormKey& Form, FRecordData& Out) const
 {
 	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data || Form.IsNull()) return false;
+	const int32 Limit = CVarRecordCache.GetValueOnAnyThread();
+	if (Limit <= 0 || !IsInGameThread())
+	{
+		FString Error;
+		return Data->GetDatabase().Read(Form, Out, Error);
+	}
+	if (RecordCacheData.Pin() != Data)
+	{
+		RecordCache.Reset();
+		RecordCacheData = Data;
+	}
+	if (const TSharedPtr<const FRecordData>* Kept = RecordCache.Find(Form))
+	{
+		Out = **Kept;
+		return true;
+	}
 	FString Error;
-	return Data && !Form.IsNull() && Data->GetDatabase().Read(Form, Out, Error);
+	if (!Data->GetDatabase().Read(Form, Out, Error)) return false;
+	if (RecordCache.Num() >= Limit) RecordCache.Reset();
+	RecordCache.Add(Form, MakeShared<const FRecordData>(Out));
+	return true;
 }
 
 uint32 UCEScriptSubsystem::FormType(const FFormKey& Form) const

@@ -263,6 +263,13 @@ public:
 	TMap<FFormKey, int32>& ReferenceContents(const FFormKey& Reference);
 	TMap<FFormKey, uint32> ReferenceItemRevisions;
 	bool ReadRecord(const FFormKey& Form, FRecordData& Out) const;
+	/**
+	 * Records read on the game thread, kept (the game data doesn't change while it's loaded): an alias fill tests its
+	 * conditions on every loaded reference, each reading its base, cell and globals, and read from the files every
+	 * time that took over a second outdoors. Emptied when it grows past ce.Scripts.RecordCache entries.
+	 */
+	mutable TMap<FFormKey, TSharedPtr<const FRecordData>> RecordCache;
+	mutable TWeakPtr<const FCEGameData> RecordCacheData;
 
 	/** The quests' state (stages, objectives, aliases); null until scripts run. */
 	FCEQuests* GetQuests() const;
