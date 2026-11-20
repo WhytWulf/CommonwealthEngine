@@ -104,6 +104,8 @@ public:
 	bool GetCellGrid(const FFormKey& Cell, FIntPoint& OutGrid) const;
 	/** The exterior cell at a grid square (null if the worldspace has none there). */
 	FFormKey FindExteriorCell(const FFormKey& World, const FIntPoint& Grid) const;
+	/** A worldspace's persistent cell (its persistent references: map markers, quest targets...), null if none. */
+	FFormKey GetWorldPersistentCell(const FFormKey& World) const { const FFormKey* Found = WorldPersistentCell.Find(World); return Found ? *Found : FFormKey(); }
 	/** Persistent references of a worldspace whose position falls in a grid square. */
 	TArray<FFormKey> GetPersistentReferences(const FFormKey& World, const FIntPoint& Grid) const;
 	/** An exterior cell's LAND (terrain) record, null if none. */

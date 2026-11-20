@@ -331,7 +331,13 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	V.RegisterNative(Ref, TEXT("IsLocked"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(GetLock(Self(C)).bLocked); });
 	V.RegisterNative(Ref, TEXT("Lock"), [this, Self, Bool](FNativeCall& C) { SetLocked(Self(C), Bool(C, 0, true)); });
 	V.RegisterNative(Ref, TEXT("Unlock"), [this, Self](FNativeCall& C) { SetLocked(Self(C), false); });
-	V.RegisterNative(Ref, TEXT("AddToMap"), [this, Self](FNativeCall& C) { State->MapMarkers.Add(Self(C)); });
+	V.RegisterNative(Ref, TEXT("AddToMap"), [this, Self](FNativeCall& C)
+	{
+		// Shown; allowing fast travel there makes it as good as found.
+		const FFormKey Marker = Self(C);
+		State->MapMarkers.Add(Marker);
+		if (C.Args.Num() && C.Args[0].AsBool()) State->DiscoveredMarkers.Add(Marker);
+	});
 	V.RegisterNative(Ref, TEXT("IsMapMarkerVisible"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->MapMarkers.Contains(Self(C))); });
 
 	// ---------------------------------------------------------------- linked references set by scripts, then the record's
@@ -647,4 +653,16 @@ FString UCEScriptSubsystem::GetLockLevelName(int32 Level) const
 		: FName_{ TEXT("sLockLevelNameImpossible"), TEXT("Requires Key") };
 	const FString Text = GetGameSettingString(Name.Setting);
 	return Text.IsEmpty() ? FString(Name.Fallback) : Text;
+}
+
+bool UCEScriptSubsystem::IsMapMarkerShown(const FFormKey& Marker) const { return State && State->MapMarkers.Contains(Marker); }
+bool UCEScriptSubsystem::IsMapMarkerDiscovered(const FFormKey& Marker) const { return State && State->DiscoveredMarkers.Contains(Marker); }
+bool UCEScriptSubsystem::RevealMapMarker(const FFormKey& Marker, bool bDiscovered)
+{
+	if (!State || Marker.IsNull()) return false;
+	bool bAlready = false;
+	State->MapMarkers.Add(Marker, &bAlready);
+	bool bFound = true;
+	if (bDiscovered) State->DiscoveredMarkers.Add(Marker, &bFound);
+	return !bAlready || (bDiscovered && !bFound);
 }

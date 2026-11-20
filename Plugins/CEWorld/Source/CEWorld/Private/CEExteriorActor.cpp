@@ -179,6 +179,7 @@ ACEExteriorActor::ACEExteriorActor()
 	S.DynamicGlobalIlluminationMethod = EDynamicGlobalIlluminationMethod::None;
 	S.bOverride_ReflectionMethod = true;
 	S.ReflectionMethod = EReflectionMethod::ScreenSpace;
+	ACECellActor::UpdateRayTracing(false);
 }
 
 FIntPoint ACEExteriorActor::GridAt(const FVector& Location)

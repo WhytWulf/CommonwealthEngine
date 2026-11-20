@@ -236,10 +236,29 @@ ACECellActor::ACECellActor()
 	Settings.bOverride_BloomThreshold = true;
 }
 
+void ACECellActor::UpdateRayTracing(bool bLumen)
+{
+	// The ray tracing scene (every mesh's acceleration structure, always resident, rebuilt as cells stream in) serves
+	// only hardware Lumen: without it, it's video memory and loading hitches for nothing.
+	static TAutoConsoleVariable<int32> CVarRayTracing(TEXT("ce.Render.RayTracing"), -1,
+		TEXT("Ray tracing scene: -1 only where Lumen is on (ce.Lighting=1), 0 never, 1 always."));
+	const int32 Wanted = CVarRayTracing.GetValueOnGameThread();
+	const bool bOn = Wanted < 0 ? bLumen : Wanted != 0;
+	if (IConsoleVariable* Enable = IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.Enable")))
+	{
+		if (Enable->GetBool() != bOn)
+		{
+			Enable->Set(bOn ? 1 : 0, ECVF_SetByCode);
+			UE_LOG(LogCEWorld, Log, TEXT("Ray tracing scene %s"), bOn ? TEXT("on") : TEXT("off"));
+		}
+	}
+}
+
 void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 {
 	const FCellLighting& L = List.Lighting;
 	const bool bLumen = CVarLighting.GetValueOnGameThread() == 1;
+	UpdateRayTracing(bLumen);
 	PostProcess->bEnabled = true;
 	Ambient->SetVisibility(true);
 	FPostProcessSettings& S = PostProcess->Settings;

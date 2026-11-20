@@ -185,6 +185,15 @@ public:
 	TFunction<bool(const FFormKey& Reference, const FString& Event)> PlayGraphEvent;
 	/** Text the player should see (Debug.Notification, Message.Show, objectives); set by the game module. */
 	TFunction<void(const FString& Text)> ShowNotification;
+	/** The references a quest's objective points at now (what its target aliases hold). */
+	TArray<FFormKey> GetObjectiveTargets(const FFormKey& Quest, int32 Objective);
+	/** Map markers: shown on the map (AddToMap, or seen from near enough), and found (been near, or fast travel allowed). */
+	bool IsMapMarkerShown(const FFormKey& Marker) const;
+	bool IsMapMarkerDiscovered(const FFormKey& Marker) const;
+	/** Shows a marker (bDiscovered: and finds it). True if that changed anything. */
+	bool RevealMapMarker(const FFormKey& Marker, bool bDiscovered);
+	/** Game.ShowPerkVaultBoyOnHUD: an animated Vault Boy movie (under Interface/) top left, and a sound (SNDR, may be null). */
+	TFunction<void(const FString& Swf, const FFormKey& Sound)> ShowVaultBoy;
 	/** Sound.Play: a descriptor (SNDR) at a reference (null: not placed), heard by everyone; an instance id (0: nothing
 	 *  plays). OnDone, if given, when it has finished (PlayAndWait). */
 	TFunction<int32(const FFormKey& Descriptor, const FFormKey& Source, TFunction<void()> OnDone)> PlaySound;

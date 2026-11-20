@@ -160,6 +160,10 @@ private:
 	void PipPointer(const FVector2D& Absolute, bool bClick);
 	/** MAP: the world map texture with the player's marker (the local map is the same, closer in). */
 	void PipRefreshMap();
+public:
+	/** The server's map pins came in: drawn if the map is up. */
+	void OnMapPins();
+private:
 	/** DATA > QUESTS: the journal's quests, the selected one's description and objectives. */
 	void PipRefreshQuests();
 	/** An item's record, decoded once. */
@@ -342,6 +346,8 @@ private:
 	TStrongObjectPtr<class UTexture2D> PipMapTexture;
 	TSharedPtr<struct FSlateBrush> PipMapBrush;
 	float PipMapZoom = 1.f;
+	/** The map markers' size on the page (ce.Map.MarkerScale). */
+	float PipMapMarkerScale = 0.6f;
 
 	// Character creation.
 	TSharedPtr<SVerticalBox> Rows;

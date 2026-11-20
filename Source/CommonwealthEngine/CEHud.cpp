@@ -227,6 +227,17 @@ bool FCEHud::UpdateRollover()
 				else if (Type == MakeTag("WEAP") || Type == MakeTag("ARMO") || Type == MakeTag("ALCH") || Type == MakeTag("AMMO") || Type == MakeTag("MISC")
 					|| Type == MakeTag("BOOK") || Type == MakeTag("NOTE") || Type == MakeTag("KEYM")) Verb = TEXT("Take");
 				if (!Verb.IsEmpty()) Name = Data->GetDisplayName(Base);
+				// Nothing in it (where the contents are known: the host): said, as the game's rollover does, so an empty
+				// mailbox isn't mistaken for one that won't open.
+				if (Type == MakeTag("CONT") && !Name.IsEmpty() && PC->HasAuthority())
+				{
+					UCEScriptSubsystem* Scripts = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+					if (Scripts && Scripts->GetReferenceItems(Reference).IsEmpty())
+					{
+						const FString Empty = Scripts->GetGameSettingString(TEXT("sEmpty"));
+						Name = FString::Printf(TEXT("%s (%s)"), *Name, Empty.IsEmpty() ? TEXT("Empty") : *Empty);
+					}
+				}
 				// Someone else's: Steal (Steal From a container), in red, as the game's.
 				const bool bItem = Verb == TEXT("Take");
 				if ((bItem || Type == MakeTag("CONT")) && CECrime::IsStealing(PC->GetWorld(), *Data, Reference))
@@ -330,6 +341,16 @@ void FCEHud::UpdateAmmo()
 void FCEHud::Tick(float DeltaSeconds, bool bShown)
 {
 	if (!Owner.IsValid() || !Init()) return;
+	HudClock += DeltaSeconds;
+	if (FeaturedUntil > 0.0 && HudClock >= FeaturedUntil)
+	{
+		FeaturedUntil = 0.0;
+		if (FSwfNode* Boy = Find(TEXT("HUDNotificationsGroup_mc.QuestVaultBoy_mc")))
+		{
+			Boy->SetVisible(false);
+			if (FSwfNode* Holder = Boy->GetChild(TEXT("VaultBoyImageInternal_mc"))) Holder->RemoveAddedChildren();
+		}
+	}
 	UGameViewportClient* Client = Owner->GetWorld() ? Owner->GetWorld()->GetGameViewport() : nullptr;
 	if (!bAdded && Client)
 	{
@@ -372,6 +393,28 @@ void FCEHud::PushMessage(const FString& Text)
 	if (PendingMessages.Num() && PendingMessages.Last() == Text) return;
 	if (PendingMessages.Num() >= 32) PendingMessages.RemoveAt(0);
 	PendingMessages.Add(Text);
+}
+
+void FCEHud::ShowFeatured(const FString& Text, const FString& Swf, float Seconds)
+{
+	PushMessage(Text);
+	if (!Init() || Swf.IsEmpty()) return;
+	FSwfNode* Boy = Find(TEXT("HUDNotificationsGroup_mc.QuestVaultBoy_mc"));
+	FSwfNode* Holder = Boy ? Boy->GetChild(TEXT("VaultBoyImageInternal_mc")) : nullptr;
+	if (!Holder) return;
+	FString Path = Swf.Replace(TEXT("\\"), TEXT("/"));
+	if (!Path.StartsWith(TEXT("Interface/"), ESearchCase::IgnoreCase)) Path = TEXT("Interface/") + Path;
+	const TSharedPtr<const FSwfMovie> Movie = Library->Load(Path);
+	if (!Movie)
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("HUD: featured movie %s isn't in the game data"), *Path);
+		return;
+	}
+	Holder->RemoveAddedChildren();
+	if (FSwfNode* Clip = Holder->AddChild(FSwfNode::Create(Movie, 0), TEXT("Featured"))) Clip->Play();
+	Boy->SetVisible(true);
+	// The movie plays its few seconds through; the message's own time is a floor.
+	FeaturedUntil = HudClock + FMath::Max(Seconds, 5.f);
 }
 
 void FCEHud::PushQuest(const FCEQuestNotice& Notice)

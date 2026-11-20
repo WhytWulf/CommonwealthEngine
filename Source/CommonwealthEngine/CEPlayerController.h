@@ -13,6 +13,27 @@
 #include "CEWorld/CEInventory.h"
 #include "CEPlayerController.generated.h"
 
+/** Something on the Pip-Boy's world map, as the server sends it to a player. */
+USTRUCT()
+struct FCEMapPin
+{
+	GENERATED_BODY()
+
+	/** Game units, in the worldspace the player is in. */
+	UPROPERTY()
+	float X = 0.f;
+	UPROPERTY()
+	float Y = 0.f;
+	/** The map page's linkage class (CityMarker, VaultMarker... QuestMarker). */
+	UPROPERTY()
+	FString Class;
+	UPROPERTY()
+	FString Name;
+	/** 0 seen but not found, 1 found, 2 a quest target. */
+	UPROPERTY()
+	uint8 State = 0;
+};
+
 
 /**
  * Carries session messages between a player's FSimClient and the server's
@@ -71,11 +92,32 @@ public:
 	UFUNCTION(Exec)
 	void scriptdis(const FString& Script, const FString& Function = TEXT(""), const FString& Needle = TEXT(""));
 	/** Debug: starts a scene (editor ID) / lists playing scenes. */
+	/** Debug: an item into the pack as if picked up (a magazine teaches, a featured item shows its message). */
+	UFUNCTION(Exec)
+	void acquire(const FString& Item);
 	UFUNCTION(Exec)
 	void startscene(const FString& Scene, int32 Phase = 0, bool bForce = false);
 	/** Server -> client: a line in the HUD's messages. */
 	UFUNCTION(Client, Reliable)
 	void ClientNotification(const FString& Text);
+	/** Server -> client: a featured item taken (a perk magazine, a bobblehead): its message, animated Vault Boy and sting. */
+	UFUNCTION(Client, Reliable)
+	void ClientFeaturedItem(const FString& Text, const FString& Swf, float Seconds);
+	/** Client -> server: what to put on the world map (sent back with ClientMapPins). */
+	UFUNCTION(Server, Reliable)
+	void ServerRequestMapPins();
+	UFUNCTION(Client, Reliable)
+	void ClientMapPins(const TArray<FCEMapPin>& Pins);
+	const TArray<FCEMapPin>& GetMapPins() const { return MapPins; }
+	/** Server -> client: a map marker found ("Discovered: ..." and the sound). */
+	UFUNCTION(Client, Reliable)
+	void ClientLocationDiscovered(const FString& Name);
+	/** Server -> client: Game.ShowPerkVaultBoyOnHUD (the movie top left, the sound if any). */
+	UFUNCTION(Client, Reliable)
+	void ClientVaultBoy(const FString& Swf, FCEFormRef Sound);
+	/** Server: the player took an item into their pack (from the world or a container): a book teaches what it teaches,
+	 *  a featured item shows its message. */
+	void NoteAcquired(const FFormKey& Item);
 	/** Experience earned (and a new level, 0 if none): the HUD says so, the level-up sound plays. */
 	UFUNCTION(Client, Reliable)
 	void ClientXPGained(int32 Amount, int32 NewLevel);
@@ -551,4 +593,5 @@ private:
 	double NetTestStart = 0;
 	bool bNetTestDenied = false;
 	int64 NetTestDeniedCurrent = 0;
+	TArray<FCEMapPin> MapPins;
 };

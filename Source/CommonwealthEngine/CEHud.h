@@ -28,6 +28,8 @@ public:
 	void ShowSubtitle(const FString& Speaker, const FString& Text, float Seconds);
 	/** A quest update: the quest's name with "added" / "completed" / "failed" over its objectives, as the game shows. */
 	void PushQuest(const FCEQuestNotice& Notice);
+	/** A featured item taken: its message in the list and its animated Vault Boy (Swf, under Interface/) top left. */
+	void ShowFeatured(const FString& Text, const FString& Swf, float Seconds);
 
 private:
 	bool Init();
@@ -70,6 +72,9 @@ private:
 	TArray<CEUI::FSwfNode*> ObjectiveItems;
 	int32 NextItem = 0;
 	/** The quest header (QuestUpdates_mc): which quest, how long it has shown, how long it shows. */
+	/** The featured item's Vault Boy: shown until then (game seconds of the HUD's clock). */
+	double FeaturedUntil = 0.0;
+	double HudClock = 0.0;
 	FFormKey HeaderQuest;
 	float HeaderAge = 0.f;
 	float HeaderSeconds = 0.f;

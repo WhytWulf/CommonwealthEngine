@@ -115,6 +115,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			}
 		};
 		Scripts->ShowNotification = [ForEachPlayer](const FString& Text) { ForEachPlayer([&](ACEPlayerController& PC) { PC.ClientNotification(Text); }); };
+		Scripts->ShowVaultBoy = [ForEachPlayer](const FString& Swf, const FFormKey& Sound) { ForEachPlayer([&](ACEPlayerController& PC) { PC.ClientVaultBoy(Swf, FCEFormRef(Sound)); }); };
 		// The scripts' player is the host's character: its perks and level are that character's; experience scripts
 		// reward goes to every player (the quests are shared).
 		Scripts->GetPlayerPerks = [Find](TSet<FFormKey>& Out)
@@ -1003,23 +1004,28 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 			Searcher->OpenContainer(Body);
 			return;
 		}
-		// Someone alive, looked at (living capsules don't stop the ray): the one whose middle is nearest the line of sight,
-		// within reach and in view. Talked to: its scripts hear it activated, then it greets the player.
+		// Someone alive, looked at (living capsules don't stop the ray): the nearest whose capsule (with a little room
+		// for arms and heads outside it) the line of sight passes through before it meets anything solid. Only that
+		// close: an NPC standing near what's looked at (a follower beside a mailbox) mustn't take the activation.
 		if (!Body || Body->IsDead())
 		{
 			Body = nullptr;
-			const double Limit = Hit.bBlockingHit ? FMath::Min<double>(Reach, Hit.Distance + 60.0) : Reach;
+			const double Limit = Hit.bBlockingHit ? FMath::Min<double>(Reach, Hit.Distance + 15.0) : Reach;
+			const FVector End = Start + Direction * Limit;
 			double Best = TNumericLimits<double>::Max();
 			for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
 			{
 				if (*It == Who->GetPawn() || It->IsDead() || It->GetActorReference().IsNull()) continue;
+				const UCapsuleComponent* Capsule = It->GetCapsuleComponent();
+				const double Radius = Capsule->GetScaledCapsuleRadius();
+				const double Half = FMath::Max(0.0, double(Capsule->GetScaledCapsuleHalfHeight()) - Radius);
 				const FVector Middle = It->GetActorLocation();
-				const double Along = (Middle - Start) | Direction;
-				if (Along <= 0.0 || Along > Limit + It->GetCapsuleComponent()->GetScaledCapsuleRadius()) continue;
-				const double Miss = FVector::Dist(Start + Direction * Along, Middle);
-				const double Room = It->GetCapsuleComponent()->GetScaledCapsuleRadius() + It->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.5 + 20.0;
-				if (Miss > Room || Miss / Room + Along / Reach >= Best) continue;
-				Best = Miss / Room + Along / Reach;
+				FVector OnRay, OnAxis;
+				FMath::SegmentDistToSegmentSafe(Start, End, Middle - FVector(0, 0, Half), Middle + FVector(0, 0, Half), OnRay, OnAxis);
+				if (FVector::Dist(OnRay, OnAxis) > Radius + 20.0) continue;
+				const double Along = (OnRay - Start) | Direction;
+				if (Along <= 0.0 || Along >= Best) continue;
+				Best = Along;
 				Body = *It;
 			}
 		}
@@ -1077,6 +1083,7 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		{
 			User->AddItem(Result.PickupBase, Result.PickupCount);
 			User->PlayItemSound(Result.PickupBase, true);
+			if (ACEPlayerController* Taker = Cast<ACEPlayerController>(Who)) Taker->NoteAcquired(Result.PickupBase);
 			// Someone else's: stolen (a crime if someone who cares sees it).
 			{
 				FString OwnError;
@@ -1389,6 +1396,7 @@ void ACEGameMode::Tick(float DeltaSeconds)
 	TickActors();
 	TickScreenshot();
 	TickScript();
+	TickMapMarkers();
 	// Let go of what's no longer drawn (it throttles itself), when not mid-journey.
 	// Not while cells are still streaming in either: a texture the old place used and a cell being built wants again
 	// would go before that cell's meshes hold it (the wasteland drew white rocks and ground on leaving the vault).

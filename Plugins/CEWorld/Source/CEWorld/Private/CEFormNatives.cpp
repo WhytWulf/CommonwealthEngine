@@ -389,6 +389,14 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		const FString Text = C.Args.Num() ? C.Args[0].AsString() : FString();
 		if (ShowNotification && !Text.IsEmpty()) ShowNotification(Text);
 	});
+	V.RegisterNative(FName(TEXT("Game")), TEXT("ShowPerkVaultBoyOnHUD"), [this](FNativeCall& C)
+	{
+		const FString Swf = C.Args.Num() ? C.Args[0].AsString() : FString();
+		const FFormKey Sound = C.Args.Num() > 1 ? FormOf(C.Args[1].Object) : FFormKey();
+		// Only a movie: HUD mods pass their own commands through it ("| HUDFramework | LoadWidget | ..."), for the
+		// script extender's HUD to read; those aren't shown.
+		if (ShowVaultBoy && Swf.EndsWith(TEXT(".swf"), ESearchCase::IgnoreCase) && !Swf.Contains(TEXT("|"))) ShowVaultBoy(Swf, Sound);
+	});
 	V.RegisterNative(Message, TEXT("Show"), ShowMessage);
 	V.RegisterNative(Message, TEXT("ShowAsHelpMessage"), ShowMessage);
 	V.RegisterNative(Message, TEXT("ResetHelpMessage"), [](FNativeCall&) {});

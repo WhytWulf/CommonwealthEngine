@@ -65,6 +65,21 @@ FFormKey UCEScriptSubsystem::GetAliasReference(const FFormKey& Quest, int32 Alia
 	return State && State->Quests && !Quest.IsNull() ? State->Quests->GetAlias(Quest, Alias) : FFormKey();
 }
 
+TArray<FFormKey> UCEScriptSubsystem::GetObjectiveTargets(const FFormKey& Quest, int32 Objective)
+{
+	TArray<FFormKey> Out;
+	const FQuestRecord* Record = State && State->Quests ? QuestRecord(Quest) : nullptr;
+	const FQuestRecord::FObjective* O = Record ? Record->Objectives.FindByPredicate([&](const FQuestRecord::FObjective& X) { return X.Index == Objective; }) : nullptr;
+	if (!O) return Out;
+	for (const int32 Alias : O->TargetAliases)
+	{
+		const FFormKey Held = State->Quests->GetAlias(Quest, Alias);
+		if (!Held.IsNull()) Out.AddUnique(Held);
+		for (const FFormKey& Member : State->Quests->GetCollection(Quest, Alias)) Out.AddUnique(Member);
+	}
+	return Out;
+}
+
 TArray<FFormKey> UCEScriptSubsystem::GetAliasPackages(const FFormKey& Actor)
 {
 	TArray<FFormKey> Out;

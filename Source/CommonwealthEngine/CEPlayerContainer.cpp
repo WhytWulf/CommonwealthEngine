@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Searching corpses, the server's side: what the player has open, what's in it, taking and storing.
 #include "CEPlayerController.h"
+#include "CEWorld/CEAudio.h"
+#include "HAL/IConsoleManager.h"
 #include "CECharacter.h"
 #include "CECrime.h"
 #include "CEData/CombatRecords.h"
@@ -101,7 +103,7 @@ int32 ACEPlayerController::MoveOpened(const FFormKey& Item, int32 Count, bool bT
 		if (bTake)
 		{
 			Moved = Scripts->ChangeReferenceItem(OpenedBox, Item, -Count);
-			if (Moved > 0) Me->AddItem(Item, Moved);
+			if (Moved > 0) { Me->AddItem(Item, Moved); NoteAcquired(Item); }
 			// Someone else's: stolen (a crime if someone who cares sees it).
 			CECrime::FOwnership Own;
 			const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
@@ -124,6 +126,7 @@ int32 ACEPlayerController::MoveOpened(const FFormKey& Item, int32 Count, bool bT
 		ACECharacter* To = bTake ? Me : Body;
 		Moved = From->RemoveItem(Item, Count);
 		if (Moved > 0) To->AddItem(Item, Moved);
+		if (Moved > 0 && bTake) NoteAcquired(Item);
 	}
 	// The container's scripts hear about it (OnItemRemoved / OnItemAdded, with the player as the other side).
 	const FFormKey Container = OpenedReference();
@@ -394,4 +397,79 @@ void ACEPlayerController::bonetree(const FString& Reference)
 		return;
 	}
 	UE_LOG(LogCommonwealth, Warning, TEXT("bonetree: no actor %s"), *Reference);
+}
+
+namespace
+{
+	TAutoConsoleVariable<FString> CVarFeaturedSound(TEXT("ce.Hud.FeaturedSound"), TEXT("UILevelUpTextPerkIcon"),
+		TEXT("The interface sound (SNDR editor ID) a featured item (perk magazine, bobblehead) plays when taken; empty for none."));
+}
+
+void ACEPlayerController::NoteAcquired(const FFormKey& Item)
+{
+	const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
+	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+	if (!Data || !Me || Item.IsNull()) return;
+	FRecordData R;
+	FString Error;
+	if (!Data->GetDatabase().Read(Item, R, Error)) return;
+	using CEData::MakeTag;
+	// A book that teaches a perk (DNAM: flags, then what it teaches): learnt as it's picked up, as the game's magazines.
+	if (R.Type == MakeTag("BOOK"))
+	{
+		uint8 Flags = 0;
+		const FFormKey Teaches = R.Read(MakeTag("DNAM"), 0, Flags) && (Flags & 0x10) ? R.GetFormKey(MakeTag("DNAM"), 1) : FFormKey();
+		UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		if (!Teaches.IsNull() && Scripts && Scripts->GetPerkRecord(Teaches) && !Scripts->HasPerk(Me->GetScriptReference(), Teaches))
+		{
+			Me->ChangePerk(Teaches, true);
+			UE_LOG(LogCommonwealth, Log, TEXT("Featured: %s teaches perk %s"), *Item.ToString(), *Teaches.ToString());
+		}
+	}
+	// Its featured-item message (FIMD): the text, the Vault Boy movie (SNAM) and how long it shows (TNAM).
+	const FFormKey Message = R.GetFormKey(MakeTag("FIMD"));
+	FRecordData M;
+	if (Message.IsNull() || !Data->GetDatabase().Read(Message, M, Error)) return;
+	FString Text = Data->GetText(M, MakeTag("DESC"));
+	if (Text.IsEmpty()) Text = Data->GetDisplayName(Item);
+	const FString Swf = M.GetString(MakeTag("SNAM"));
+	uint32 Seconds = 0;
+	M.Read(MakeTag("TNAM"), 0, Seconds);
+	UE_LOG(LogCommonwealth, Log, TEXT("Featured: %s (%s) '%s' %s"), *Item.ToString(), *Message.ToString(), *Text.Left(80), *Swf);
+	ClientFeaturedItem(Text, Swf, float(FMath::Max<uint32>(Seconds, 1)));
+}
+
+void ACEPlayerController::ClientFeaturedItem_Implementation(const FString& Text, const FString& Swf, float Seconds)
+{
+	if (Hud) Hud->ShowFeatured(Text, Swf, Seconds);
+	const FString Sound = CVarFeaturedSound.GetValueOnGameThread();
+	if (!Sound.IsEmpty())
+	{
+		if (UCEAudioSubsystem* Audio = GetWorld()->GetSubsystem<UCEAudioSubsystem>()) Audio->PlayEditorId(*Sound);
+	}
+}
+
+void ACEPlayerController::acquire(const FString& Item)
+{
+	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+	const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
+	FFormKey Key = CEData::ParseFormKey(Item);
+	if (Key.IsNull() && Data)
+	{
+		using CEData::MakeTag;
+		for (const uint32 Type : { MakeTag("BOOK"), MakeTag("MISC"), MakeTag("WEAP"), MakeTag("ARMO"), MakeTag("ALCH"), MakeTag("AMMO"), MakeTag("NOTE"), MakeTag("KEYM") })
+		{
+			Key = Data->GetDatabase().FindByEditorId(Type, Item);
+			if (!Key.IsNull()) break;
+		}
+	}
+	if (!Me || Key.IsNull() || !HasAuthority()) { UE_LOG(LogCommonwealth, Warning, TEXT("acquire: no item %s"), *Item); return; }
+	Me->AddItem(Key, 1);
+	NoteAcquired(Key);
+}
+
+void ACEPlayerController::ClientVaultBoy_Implementation(const FString& Swf, FCEFormRef Sound)
+{
+	if (Hud) Hud->ShowFeatured(FString(), Swf, 5.f);
+	if (UCEAudioSubsystem* Audio = Sound.ToKey().IsNull() ? nullptr : GetWorld()->GetSubsystem<UCEAudioSubsystem>()) Audio->Play2D(Sound.ToKey());
 }

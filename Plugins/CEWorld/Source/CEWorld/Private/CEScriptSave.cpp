@@ -9,7 +9,9 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 1;
+	constexpr uint32 SubsystemVersion = 2;
+	/** The oldest save this game still reads (1: before discovered map markers). */
+	constexpr uint32 OldestReadVersion = 1;
 
 	/** Weak instance lists: the live ones, by reference. */
 	template <typename TList>
@@ -122,6 +124,7 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	Ar << NumDetached;
 	for (TSharedPtr<FScriptGameObject>& D : S.Detached) W.WriteObject(D);
 	if (S.Quests) S.Quests->Serialize(Ar);
+	Ar << S.DiscoveredMarkers;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -169,7 +172,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	FArchive& Ar = R.Ar();
 	uint32 Version = 0;
 	Ar << Version;
-	if (Version != SubsystemVersion)
+	if (Version < OldestReadVersion || Version > SubsystemVersion)
 	{
 		OutError = FString::Printf(TEXT("the save's scripts are version %u, this game reads %u"), Version, SubsystemVersion);
 		return false;
@@ -273,6 +276,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	Ar << NumDetached;
 	for (int32 i = 0; i < NumDetached && !Ar.IsError(); ++i) if (const TSharedPtr<FScriptGameObject> D = R.ReadObject()) S.Detached.Add(D);
 	if (S.Quests) S.Quests->Serialize(Ar);
+	if (Version >= 2) Ar << S.DiscoveredMarkers;
 
 	R.ReadVM();
 	if (!R.Finish())

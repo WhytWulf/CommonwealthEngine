@@ -38,6 +38,8 @@ class CEWORLD_API ACECellActor : public AActor
 	GENERATED_BODY()
 
 public:
+	/** The ray tracing scene on only where it's used (hardware Lumen), unless ce.Render.RayTracing says otherwise. */
+	static void UpdateRayTracing(bool bLumen);
 	ACECellActor();
 	/** Trigger volumes' collision object type ("Trigger" in DefaultEngine.ini): not world geometry, so traces for walls pass them. */
 	static constexpr ECollisionChannel TriggerChannel = ECC_GameTraceChannel1;

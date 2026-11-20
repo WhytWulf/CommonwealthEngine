@@ -74,6 +74,8 @@ struct FCEScriptState
 	TSet<FFormKey> Protected;
 	TSet<FFormKey> Teammates;
 	TSet<FFormKey> MapMarkers;
+	/** Map markers found (by going near, or AddToMap allowing fast travel): shown in full on the map. */
+	TSet<FFormKey> DiscoveredMarkers;
 	TSet<FFormKey> ScenesPlaying;
 	/** References moved by scripts that aren't characters (game units). */
 	TMap<FFormKey, FPlacement> Moved;

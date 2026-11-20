@@ -105,6 +105,9 @@ private:
 	void TickScreenshot();
 	/** -CERun="5:coc Vault111Cryo|12:obj gc|14:cow Commonwealth -20 21": console commands at set times (seconds), for tests. */
 	void TickScript();
+	/** Map markers near players found, in sight shown (CEMapMarkers.cpp). */
+	void TickMapMarkers();
+	double NextMarkerCheck = 0.0;
 	/** Startup and door travel wait a frame or two so the loading screen is drawn before the (blocking) load. */
 	void TickPendingLoads();
 	FString PendingStartCell;

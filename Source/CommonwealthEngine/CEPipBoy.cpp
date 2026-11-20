@@ -559,6 +559,8 @@ void FCEFrontEnd::RefreshPipBoy()
 	}
 	if (PipTab == EPipTab::Map)
 	{
+		// What's on it comes from the server (found places, quest targets); drawn again when it answers.
+		if (Owner.IsValid()) Owner->ServerRequestMapPins();
 		PipRefreshMap();
 		PipSetHints({});
 		return;
@@ -951,6 +953,39 @@ void FCEFrontEnd::PipRefreshMap()
 			Marker->SetMatrix(M);
 		}
 	}
+	// The server's pins: places seen and found (dimmed until found), then quest targets over them.
+	if (Owner.IsValid())
+	{
+		const TSharedPtr<const FSwfMovie>& Movie = PipPage->GetMovieRef();
+		int32 Drawn = 0;
+		for (int32 Pass = 0; Pass < 2; ++Pass)
+		{
+			for (const FCEMapPin& Pin : Owner->GetMapPins())
+			{
+				if ((Pin.State == 2) != (Pass == 1)) continue;
+				const FVector2f Norm(float((Pin.X / 4096.0 - NW[0]) / (SE[0] - NW[0] + 1)), float((NW[1] + 1 - Pin.Y / 4096.0) / (NW[1] - SE[1] + 1)));
+				const FVector2f At = Origin + Norm * Size;
+				// Off the shown part: not drawn (nothing masks the holder).
+				if (!View.ExpandBy(4.f).IsInside(At)) continue;
+				FSwfNode* Marker = Markers->AddChild(FSwfNode::CreateClass(Movie, Pin.Class), FString::Printf(TEXT("Pin%d"), Drawn));
+				if (!Marker) Marker = Markers->AddChild(FSwfNode::CreateClass(Movie, TEXT("POIMarker")), FString::Printf(TEXT("Pin%d"), Drawn));
+				if (!Marker) continue;
+				++Drawn;
+				FSwfMatrix M;
+				M.A = M.D = PipMapMarkerScale;
+				M.TX = At.X;
+				M.TY = At.Y;
+				Marker->SetMatrix(M);
+				if (Pin.State == 0 && !Marker->GotoLabel(TEXT("Undiscovered"))) Marker->SetAlpha(0.45f);
+			}
+		}
+		static int32 LoggedPins = -1;
+		if (Drawn != LoggedPins)
+		{
+			LoggedPins = Drawn;
+			UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy map: %d of %d pins in view"), Drawn, Owner->GetMapPins().Num());
+		}
+	}
 	static bool bLogged = false;
 	if (!bLogged)
 	{
@@ -1055,4 +1090,9 @@ void FCEFrontEnd::PipRefreshQuests()
 			if (FSwfNode* Down = Objectives->GetChild(TEXT("ScrollDown"))) Down->SetVisible(PipObjectiveScroll + ObjectivesShown < Shown.Num());
 		}
 	}
+}
+
+void FCEFrontEnd::OnMapPins()
+{
+	if (PipRoot && PipTab == EPipTab::Map) PipRefreshMap();
 }
