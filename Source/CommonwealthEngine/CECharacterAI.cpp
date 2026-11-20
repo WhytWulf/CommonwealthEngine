@@ -41,6 +41,8 @@ void ACECharacter::LoadPackages()
 {
 	bPackagesLoaded = true;
 	AiPackages.Reset();
+	ScenePackageCount = AliasPackageCount = 0;
+	AliasPackageForms.Reset();
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
@@ -98,16 +100,13 @@ void ACECharacter::LoadPackages()
 bool ACECharacter::ConditionsHold(TConstArrayView<FCondition> Conditions)
 {
 	if (Conditions.IsEmpty()) return true;
-	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
-	FString Error;
-	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
-	return CEData::EvaluateConditions(Conditions, [&](const FCondition& C) { return ConditionValue(C); }, [&](const FFormKey& Global)
+	// The body answers what it knows (its sitting, keywords, health...); quest stages, aliases, globals and the rest go
+	// to the scripts' conditions. Functions neither knows count as holding.
+	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
 	{
-		FRecordData Record;
-		FString ReadError;
-		float Value = 0.f;
-		return Data && Data->GetDatabase().Read(Global, Record, ReadError) && CEData::DecodeGlobal(Record, Value) ? Value : 0.f;
-	});
+		return Scripts->OwnerConditionsHold(Conditions, GetScriptReference(), true, [this](const FCondition& C) { return BodyConditionValue(C); });
+	}
+	return CEData::EvaluateConditions(Conditions, [&](const FCondition& C) { return ConditionValue(C); }, [](const FFormKey&) { return 0.f; });
 }
 
 bool ACECharacter::FindPlacedReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase, uint32* OutType) const
@@ -117,6 +116,34 @@ bool ACECharacter::FindPlacedReference(const FFormKey& Reference, FTransform& Ou
 		if (It->FindReference(Reference, OutTransform, OutBase, OutType)) return true;
 	}
 	return false;
+}
+
+void ACECharacter::RefreshAliasPackages()
+{
+	// What its quest aliases give it, after any scene's and before its own: changed when it's put in (or let out of)
+	// an alias, or a quest starts or stops.
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Scripts || !IsNpc()) return;
+	const TArray<FFormKey> Now = Scripts->GetAliasPackages(GetScriptReference());
+	if (Now == AliasPackageForms) return;
+	AliasPackageForms = Now;
+	AiPackages.RemoveAt(ScenePackageCount, FMath::Clamp(AliasPackageCount, 0, AiPackages.Num() - ScenePackageCount));
+	AliasPackageCount = 0;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+	for (int32 i = 0; Data && i < Now.Num(); ++i)
+	{
+		FPackageInfo P;
+		if (CEData::ResolvePackage(Data->GetDatabase(), Now[i], P)) AiPackages.Insert(MoveTemp(P), ScenePackageCount + AliasPackageCount++);
+	}
+	ActivePackage = -2;
+	PackageCheckAt = 0.0;
+	if (AILog())
+	{
+		FString Names;
+		for (int32 i = 0; i < AliasPackageCount; ++i) Names += AiPackages[ScenePackageCount + i].EditorId + TEXT(" ");
+		UE_LOG(LogCEWorld, Log, TEXT("AI %s: %d alias packages: %s"), *ActorReference.ToKey().ToString(), AliasPackageCount, *Names);
+	}
 }
 
 void ACECharacter::SetScenePackages(const TArray<FFormKey>& Packages)
@@ -206,6 +233,7 @@ void ACECharacter::TickPackages(double Now)
 	if (!bPackagesLoaded) LoadPackages();
 	if (Now >= PackageCheckAt)
 	{
+		RefreshAliasPackages();
 		PackageCheckAt = Now + 5.0;
 		float Hour = CVarPackageHour.GetValueOnGameThread();
 		if (Hour < 0.f)
@@ -308,6 +336,7 @@ void ACECharacter::SetUpActivity()
 			return In ? In->Integer != 0 : bDefault;
 		};
 		const FString& Name = B->Procedure;
+		bForceGreetOnArrival = false;
 		if (Name == TEXT("UnlockDoors") || Name == TEXT("LockDoors") || Name == TEXT("Headtrack") || Name == TEXT("KeepAnEyeOn"))
 		{
 			PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
@@ -330,6 +359,29 @@ void ACECharacter::SetUpActivity()
 				continue;
 			}
 			Activity = EActivity::Travel;
+		}
+		else if (Name == TEXT("ForceGreet"))
+		{
+			// Up to whom it's to talk to (the player: the nearest one), then a greeting; the procedure's done when
+			// it's said.
+			ForceGreetTarget = FindForceGreetTarget(Target);
+			if (!ForceGreetTarget.IsValid())
+			{
+				PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+				continue;
+			}
+			ActivityCentre = ForceGreetTarget->GetActorLocation();
+			ActivityRadius = 120.0;
+			if (FVector::Dist2D(GetActorLocation(), ActivityCentre) <= 200.0)
+			{
+				Activity = EActivity::Wait;
+				StartForceGreet();
+			}
+			else
+			{
+				Activity = EActivity::Travel;
+				bForceGreetOnArrival = true;
+			}
 		}
 		else if (Name == TEXT("Sit") || Name == TEXT("Sleep") || Name == TEXT("UseIdleMarker"))
 		{
@@ -413,6 +465,44 @@ bool ACECharacter::SnapIntoActivityTarget()
 	SandboxUntil = bActivityStays ? GetWorld()->GetTimeSeconds() + 1e9 : GetWorld()->GetTimeSeconds() + 30.0;
 	if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: starts in %s"), *ActorReference.ToKey().ToString(), *ActivityTargets[0].ToString());
 	return true;
+}
+
+TWeakObjectPtr<ACECharacter> ACECharacter::FindForceGreetTarget(const FPackageTarget* Target) const
+{
+	// A placed actor it names, else (the player, or nothing said) the nearest player.
+	if (Target && Target->Type == FPackageTarget::Reference && !Target->Form.IsNull() && Target->Form != FFormKey(FName(TEXT("Fallout4.esm")), 0x14))
+	{
+		for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It) if (It->GetActorReference() == Target->Form) return *It;
+	}
+	ACECharacter* Best = nullptr;
+	double BestDistance = TNumericLimits<double>::Max();
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		if (It->IsNpc() || It->IsDead()) continue;
+		const double D = FVector::DistSquared(It->GetActorLocation(), GetActorLocation());
+		if (D < BestDistance) { BestDistance = D; Best = *It; }
+	}
+	return Best;
+}
+
+void ACECharacter::StartForceGreet()
+{
+	bForceGreetOnArrival = false;
+	if (ACECharacter* Who = ForceGreetTarget.Get())
+	{
+		const FVector To = Who->GetActorLocation() - GetActorLocation();
+		SetActorRotation(FRotator(0.0, To.Rotation().Yaw, 0.0));
+	}
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const int32 Procedure = PackageRunner.GetCurrent();
+	TWeakObjectPtr<ACECharacter> Self(this);
+	auto Done = [Self, Procedure]()
+	{
+		// Said: on with the package (if it's still at this step).
+		if (ACECharacter* Me = Self.Get(); Me && Me->PackageRunner.GetCurrent() == Procedure) Me->CompleteProcedure();
+	};
+	if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: force greets %s"), *ActorReference.ToKey().ToString(), ForceGreetTarget.IsValid() ? *ForceGreetTarget->GetName() : TEXT("nobody"));
+	if (!Scripts || !Scripts->Greet(GetScriptReference(), Done)) Done();
 }
 
 FString ACECharacter::DescribeActivity() const

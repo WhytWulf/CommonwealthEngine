@@ -204,6 +204,8 @@ public:
 
 	/** What a quest alias holds now (null if empty). */
 	FFormKey GetAliasReference(const FFormKey& Quest, int32 Alias) const;
+	/** The packages an actor's quest aliases give it (running quests, the highest priority first). */
+	TArray<FFormKey> GetAliasPackages(const FFormKey& Actor);
 	/** Scenes (CESceneRunner.cpp). */
 	/** Starts a scene: it begins once its actors are here (bForce: now, whoever's missing). */
 	bool StartScene(const FFormKey& Scene, int32 Phase = 0, bool bForce = false);

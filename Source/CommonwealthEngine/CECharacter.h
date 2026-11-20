@@ -435,6 +435,8 @@ public:
 	void SetScenePackages(const TArray<FFormKey>& Packages);
 	/** The game's EvaluatePackage: picks its package again and walks its procedure tree afresh. */
 	void EvaluatePackageNow();
+	/** Takes up the packages its quest aliases give it now (between a scene's and its own). */
+	void RefreshAliasPackages();
 private:
 	bool bPackagesLoaded = false;
 	int32 ActivePackage = INDEX_NONE;
@@ -566,6 +568,8 @@ private:
 	void ApplyIdle(const FCEIdleTree::FPick& Pick);
 	/** An idle's animation (its $(subgraph) and wildcards resolved, one picked); null if it names none or none exist. */
 	TSharedPtr<const struct FCEAnimClip> LoadIdleAnimation(const FString& AnimationFile);
+	/** A condition function the body answers itself (unset: not one it knows; the scripts' conditions answer those). */
+	TOptional<float> BodyConditionValue(const struct FCondition& Condition);
 	/** A condition function's value for this character (0 for functions not modelled yet). */
 	float ConditionValue(const struct FCondition& Condition);
 	/** Editor IDs of forms conditions name (keywords), cached. */
@@ -706,6 +710,16 @@ private:
 	void FitCapsuleToSkeleton(const FString& Skeleton, bool bFlying);
 	/** Seconds after landing in which a graph still in its jump or fall state is told again that it landed. */
 	float LandRetry = 0.f;
+	/** When a walking NPC held at a low edge may next be lifted onto it. */
+	double StepAssistAt = 0.0;
+	/** The packages its quest aliases gave it (in AiPackages after the scene's), as forms and how many resolved. */
+	TArray<FFormKey> AliasPackageForms;
+	int32 AliasPackageCount = 0;
+	/** ForceGreet: whom to talk to, and whether reaching them (a travel) starts the greeting. */
+	TWeakObjectPtr<ACECharacter> ForceGreetTarget;
+	bool bForceGreetOnArrival = false;
+	TWeakObjectPtr<ACECharacter> FindForceGreetTarget(const struct FPackageTarget* Target) const;
+	void StartForceGreet();
 	float BehaviorYaw = 0.f, BehaviorTurn = 0.f, BehaviorDirection = 0.f, BehaviorLogTime = 0.f;
 	/** Walk, jog and run: how fast the actor's forward clips travel (game units / s), and which one it's in. */
 	float GaitSpeeds[3] = { 80.f, 200.f, 370.f };

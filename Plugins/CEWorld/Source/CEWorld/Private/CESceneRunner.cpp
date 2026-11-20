@@ -65,6 +65,23 @@ FFormKey UCEScriptSubsystem::GetAliasReference(const FFormKey& Quest, int32 Alia
 	return State && State->Quests && !Quest.IsNull() ? State->Quests->GetAlias(Quest, Alias) : FFormKey();
 }
 
+TArray<FFormKey> UCEScriptSubsystem::GetAliasPackages(const FFormKey& Actor)
+{
+	TArray<FFormKey> Out;
+	if (!State || !State->Quests || Actor.IsNull()) return Out;
+	TArray<TPair<int32, TArray<FFormKey>>> ByPriority;
+	for (const TPair<FFormKey, int32>& Held : State->Quests->AliasesHolding(Actor))
+	{
+		if (!State->Quests->IsRunning(Held.Key)) continue;
+		const FQuestRecord* Quest = QuestRecord(Held.Key);
+		const FQuestRecord::FAlias* Alias = Quest ? Quest->Aliases.FindByPredicate([&](const FQuestRecord::FAlias& A) { return A.Id == Held.Value; }) : nullptr;
+		if (Alias && Alias->Packages.Num()) ByPriority.Emplace(int32(Quest->Priority), Alias->Packages);
+	}
+	ByPriority.StableSort([](const TPair<int32, TArray<FFormKey>>& A, const TPair<int32, TArray<FFormKey>>& B) { return A.Key > B.Key; });
+	for (const TPair<int32, TArray<FFormKey>>& P : ByPriority) Out.Append(P.Value);
+	return Out;
+}
+
 FFormKey UCEScriptSubsystem::SceneActor(const FCESceneRun& Run, int32 Alias) const
 {
 	if (Alias == -2) return PlayerReference();
@@ -125,6 +142,28 @@ void UCEScriptSubsystem::BeginScene(const TSharedPtr<FCESceneRun>& Run)
 {
 	Run->bWaiting = false;
 	if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s starts (%d phases, %d actions)"), *Run->Record.EditorId, Run->Record.Phases.Num(), Run->Record.Actions.Num());
+	// An actor is in one scene at a time: a scene that had one of its actors (the player aside) is over. Codsworth's
+	// intro starts his fetch-food scene and is meant to end there; its last phase only plays if the player walks off.
+	TSet<FFormKey> Mine;
+	for (const FSceneRecord::FActor& A : Run->Record.Actors)
+	{
+		const FFormKey Held = SceneActor(*Run, A.Alias);
+		if (!Held.IsNull() && Held != PlayerReference()) Mine.Add(Held);
+	}
+	TArray<TSharedPtr<FCESceneRun>> Displaced;
+	for (const TPair<FFormKey, TSharedPtr<FCESceneRun>>& Other : SceneRuns)
+	{
+		if (Other.Value == Run || Other.Value->bEnded || Other.Value->bWaiting) continue;
+		for (const FSceneRecord::FActor& A : Other.Value->Record.Actors)
+		{
+			if (Mine.Contains(SceneActor(*Other.Value, A.Alias))) { Displaced.Add(Other.Value); break; }
+		}
+	}
+	for (const TSharedPtr<FCESceneRun>& Other : Displaced)
+	{
+		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s gives way to %s (an actor they share)"), *Other->Record.EditorId, *Run->Record.EditorId);
+		EndScene(Other);
+	}
 	RunSceneFragment(*Run, 0);
 	// Begin fragments may stop it again.
 	if (Run->bEnded) return;

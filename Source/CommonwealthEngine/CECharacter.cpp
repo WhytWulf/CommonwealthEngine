@@ -1486,8 +1486,13 @@ const FString& ACECharacter::EditorIdOf(const FFormKey& Form)
 
 float ACECharacter::ConditionValue(const FCondition& C)
 {
-	// Only the subject (this character) is modelled; conditions on a target or other reference read 0.
-	if (C.RunOn != 0) return 0.f;
+	return BodyConditionValue(C).Get(0.f);
+}
+
+TOptional<float> ACECharacter::BodyConditionValue(const FCondition& C)
+{
+	// What the body itself knows of (on this character): unset for the rest, which the scripts' conditions answer.
+	if (C.RunOn != 0) return {};
 	const auto HasName = [&](const TArray<FString>& Names) { return Names.ContainsByPredicate([&](const FString& N) { return N.Equals(EditorIdOf(C.Param1Form), ESearchCase::IgnoreCase); }) ? 1.f : 0.f; };
 	switch (EConditionFunction(C.Function))
 	{
@@ -1519,7 +1524,7 @@ float ACECharacter::ConditionValue(const FCondition& C)
 	case EConditionFunction::HasLinkedRef: return GetLinkedReference(C.Param1Form).IsNull() ? 0.f : 1.f;
 	case EConditionFunction::GetGraphVariableInt:
 	case EConditionFunction::GetGraphVariableFloat: return Behavior ? float(Behavior->Get(FName(*C.StringParam1))) : 0.f;
-	default: return 0.f;
+	default: return {};
 	}
 }
 
@@ -2858,7 +2863,9 @@ void ACECharacter::FitCapsuleToSkeleton(const FString& Skeleton, bool bFlying)
 	if (Half.Z > 0.f && (Half.Z < 55.f || Half.Z > 75.f))
 	{
 		const float Scale = float(CEWorld::UnitsToCm);
-		Radius = FMath::Clamp(0.5f * (Half.X + Half.Y) * Scale, 8.f, 200.f);
+		// Its narrower side: a capsule as wide as its longest reach (Codsworth's arms, a roach's length) won't fit
+		// through doors it walks through in the game.
+		Radius = FMath::Clamp(FMath::Min(Half.X, Half.Y) * Scale, 8.f, 200.f);
 		HalfHeight = FMath::Max(Half.Z * Scale, Radius);
 		// Flyers are held up off the floor (ce.AI.FlyHeight): the capsule reaches up to where they fly.
 		if (bFlying) HalfHeight = FMath::Max(HalfHeight, 0.5f * (CVarFlyHeight.GetValueOnGameThread() + 2.f * Half.Z * Scale));
@@ -3295,6 +3302,46 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 				SandboxBestDistance = Distance;
 				SandboxProgressTime = Now;
 			}
+			// Held at a low edge for a moment (a step the movement won't take: a mod's steps not where the navmesh
+			// has them, a sill): lifted onto it if there's room above and beyond.
+			if (Now - SandboxProgressTime > 0.75 && Now >= StepAssistAt && GetCharacterMovement()->IsMovingOnGround())
+			{
+				StepAssistAt = Now + 0.5;
+				const FVector Ahead = ToGo.GetSafeNormal2D();
+				const UCapsuleComponent* Capsule = GetCapsuleComponent();
+				const float R = Capsule->GetScaledCapsuleRadius(), H = Capsule->GetScaledCapsuleHalfHeight();
+				FCollisionQueryParams Params(SCENE_QUERY_STAT(CEStepAssist), false, this);
+				for (const TWeakObjectPtr<UPrimitiveComponent>& Part : DoorPartsIgnored) if (Part.IsValid()) Params.AddIgnoredComponent(Part.Get());
+				FCollisionObjectQueryParams Objects;
+				Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+				Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+				FHitResult Low;
+				// What's at the feet ahead: a thin sweep just above the floor.
+				const FVector Shin = Feet + FVector(0.0, 0.0, 8.0);
+				if (!Ahead.IsZero() && GetWorld()->SweepSingleByObjectType(Low, Shin, Shin + Ahead * (R + 30.0), FQuat::Identity, Objects, FCollisionShape::MakeSphere(6.f), Params))
+				{
+					// The top of it: down from above, just past where it was met.
+					FHitResult Top;
+					const FVector Over = Low.ImpactPoint + Ahead * 8.0;
+					if (GetWorld()->LineTraceSingleByObjectType(Top, FVector(Over.X, Over.Y, Feet.Z + 80.0), FVector(Over.X, Over.Y, Feet.Z - 5.0), Objects, Params)
+						&& Top.ImpactNormal.Z > 0.6)
+					{
+						const double Rise = Top.ImpactPoint.Z - Feet.Z;
+						const FVector Lifted = GetActorLocation() + FVector(0.0, 0.0, Rise + 4.0);
+						const FVector Onto = Lifted + Ahead * FMath::Min(R + 10.0, 40.0);
+						FHitResult Block;
+						const FCollisionShape Body = FCollisionShape::MakeCapsule(R, H);
+						if (Rise > 5.0 && Rise < 70.0
+							&& !GetWorld()->SweepSingleByObjectType(Block, GetActorLocation(), Lifted, FQuat::Identity, Objects, Body, Params)
+							&& !GetWorld()->SweepSingleByObjectType(Block, Lifted, Onto, FQuat::Identity, Objects, Body, Params))
+						{
+							SetActorLocation(Onto);
+							SandboxProgressTime = Now;
+							if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: stepped up %.0f cm"), *ActorReference.ToKey().ToString(), Rise);
+						}
+					}
+				}
+			}
 			if (Now > SandboxUntil || Now - SandboxProgressTime > 3.0)
 			{
 				if (bLog)
@@ -3369,6 +3416,14 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			const float Yaw = float(Dir.Rotation().Yaw);
 			SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), Yaw, 360.f * DeltaSeconds), 0.0));
 			AddMovementInput(Dir, bLastLeg && Distance < 60.0 ? 0.18f : 0.28f);
+			return;
+		}
+		if (bTravel && bForceGreetOnArrival)
+		{
+			// Up to whom it's to talk to: unless they've moved off meanwhile (then after them again), the greeting.
+			Done(0.5f, 1.f);
+			if (ForceGreetTarget.IsValid() && FVector::Dist2D(ForceGreetTarget->GetActorLocation(), GetActorLocation()) > 300.0) SetUpActivity();
+			else StartForceGreet();
 			return;
 		}
 		if (bTravel)

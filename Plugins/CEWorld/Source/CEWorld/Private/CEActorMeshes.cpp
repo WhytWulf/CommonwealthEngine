@@ -283,7 +283,13 @@ FString UCEAssetCache::AssembleActorParts(const FString& SkeletonPath, TArray<FS
 			}
 			// Its copy, renamed and moved where it goes.
 			TUniquePtr<FCEActorModel> Copy = MakeUnique<FCEActorModel>(*M);
-			for (FNifNode& N : Copy->Nodes) N.Name = Rename(N.Name);
+			// Its bones move with it (skinning compares them with the assembled skeleton's: left where the file had
+			// them, the part would be moved a second time - Codsworth's shell floated above him, his eyes off to the side).
+			for (FNifNode& N : Copy->Nodes)
+			{
+				N.Name = Rename(N.Name);
+				N.World = Placement.Then(N.World);
+			}
 			for (FString& B : Copy->Bones) B = Rename(B);
 			const FTransform Move = ToUnreal(Placement);
 			for (FCEActorSection& S : Copy->Sections)
@@ -298,7 +304,10 @@ FString UCEAssetCache::AssembleActorParts(const FString& SkeletonPath, TArray<FS
 			}
 			Placed[i] = FString::Printf(TEXT("%s#%d@%s"), *Parts[i], i, *Key);
 			ActorModels.Add(Placed[i], MoveTemp(Copy));
-			UE_LOG(LogCEWorld, Verbose, TEXT("Assembly: %s on %s (slot %s)"), *Parts[i], Point ? *Point->Name : TEXT("the origin"), Slot.IsEmpty() ? TEXT("-") : *Slot);
+			FBox3f Bounds(ForceInit);
+			for (const FCEActorSection& S : ActorModels[Placed[i]]->Sections) for (const FVector3f& V : S.Positions) Bounds += V;
+			UE_LOG(LogCEWorld, Verbose, TEXT("Assembly: %s on %s (slot %s), placed %s, bounds %s"), *Parts[i], Point ? *Point->Name : TEXT("the origin"), Slot.IsEmpty() ? TEXT("-") : *Slot,
+				*ToUnreal(Placement).GetLocation().ToString(), *Bounds.ToString());
 		}
 		if (!bProgress) break;
 	}

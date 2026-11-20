@@ -4,6 +4,7 @@
 #include "CEScriptState.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEData/SceneRecords.h"
 #include "Misc/ConfigCacheIni.h"
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CEWorld/CEWorldLog.h"
@@ -359,8 +360,10 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 	const FName Scene(TEXT("Scene"));
 	V.RegisterNative(Scene, TEXT("GetOwningQuest"), [this](FNativeCall& C)
 	{
+		// The scene's own PNAM (the quest) comes after its actions', which name packages: decoded, not the first PNAM.
 		FRecordData R;
-		C.Result = ReadRecord(FormOf(C.Self), R) ? FormValue(R.GetFormKey(Tag("PNAM")), TEXT("Quest")) : SV();
+		FSceneRecord Scene;
+		C.Result = ReadRecord(FormOf(C.Self), R) && CEData::DecodeScene(R, Scene) ? FormValue(Scene.Quest, TEXT("Quest")) : SV();
 	});
 	// Playing scenes: CESceneRunner.cpp.
 }
