@@ -306,6 +306,9 @@ public:
 	UFUNCTION(Exec)
 	void walk(float Seconds = 2.f, float Direction = 0.f);
 	double AutoWalkUntil = 0.0;
+	/** Jumps once (as the jump key does); for testing without key presses. */
+	UFUNCTION(Exec)
+	void jump();
 	/** Degrees from facing the test walk goes (0 forward, 90 right, 180 back). */
 	float AutoWalkDirection = 0.f;
 	/** Shoves the physics object under the crosshair (a hinged gate, a swing) away at Speed cm/s; for testing joints. */

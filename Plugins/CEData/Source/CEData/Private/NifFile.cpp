@@ -250,6 +250,16 @@ namespace
 					const FString Value = GetString(E.Get<int32>());
 					if (E.Ok() && Name == TEXT("BODYTRI") && !Value.IsEmpty()) Out.BodyTri = Value;
 				}
+				if (Block.Type == TEXT("BSBound"))
+				{
+					// Name, centre, half extents.
+					FNifReader E(Bytes, Block.Offset, Block.Offset + Block.Size);
+					E.Get<int32>();
+					FVector3f C, H;
+					C.X = E.Get<float>(); C.Y = E.Get<float>(); C.Z = E.Get<float>();
+					H.X = E.Get<float>(); H.Y = E.Get<float>(); H.Z = E.Get<float>();
+					if (E.Ok() && H.GetMin() > 0.f && H.GetMax() < 10000.f) { Out.BoundCenter = C; Out.BoundHalfExtents = H; }
+				}
 				if (Block.Type == TEXT("BSBehaviorGraphExtraData"))
 				{
 					// Name, the graph file, whether it controls the base skeleton.

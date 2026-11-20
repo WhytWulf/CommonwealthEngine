@@ -13,6 +13,7 @@
 #include "CEGameState.h"
 #include "CEPlayerController.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -684,20 +685,91 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 	FRotator View = GetActorRotation();
 	if (PC) PC->GetPlayerViewPoint(Eyes, View);
 	const FVector Dir = View.Vector();
-	const double Range = bGun ? Units(8000.0) : Units(FMath::Max(Weapon.Reach, 1.f) * 100.0) + 40.0;
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEAttack), false, this);
 	FCollisionObjectQueryParams Objects;
 	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
 	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
 	Objects.AddObjectTypesToQuery(ECC_Pawn);
 	FHitResult Hit;
-	bool bHit;
-	if (bGun) bHit = GetWorld()->LineTraceSingleByObjectType(Hit, Eyes, Eyes + Dir * Range, Objects, Params);
-	else bHit = GetWorld()->SweepSingleByObjectType(Hit, Eyes, Eyes + Dir * Range, FQuat::Identity, Objects, FCollisionShape::MakeSphere(25.f), Params);
-	ACECharacter* Victim = bHit ? Cast<ACECharacter>(Hit.GetActor()) : nullptr;
+	bool bHit = false;
+	ACECharacter* Victim = nullptr;
+	if (bGun)
+	{
+		const double Range = Units(8000.0);
+		bHit = GetWorld()->LineTraceSingleByObjectType(Hit, Eyes, Eyes + Dir * Range, Objects, Params);
+		Victim = bHit ? Cast<ACECharacter>(Hit.GetActor()) : nullptr;
+		// Through grass and twigs: a creature just behind the first thing the shot touches (within a body's width) is hit.
+		if (!Victim)
+		{
+			FCollisionObjectQueryParams Pawns(ECC_Pawn);
+			FHitResult PawnHit;
+			if (GetWorld()->LineTraceSingleByObjectType(PawnHit, Eyes, Eyes + Dir * Range, Pawns, Params)
+				&& (!bHit || PawnHit.Distance < Hit.Distance + 40.0))
+			{
+				Victim = Cast<ACECharacter>(PawnHit.GetActor());
+				if (Victim) { Hit = PawnHit; bHit = true; }
+			}
+		}
+	}
+	else
+	{
+		// A blow lands on whoever is in front within the weapon's reach (the game's combat distance times its reach),
+		// as the game has it: not only on what's under the crosshair, so creatures at the feet are hit as well.
+		const double Reach = Units(141.0 * FMath::Max(Weapon.Reach, 0.5f)) + GetCapsuleComponent()->GetScaledCapsuleRadius();
+		const FVector Me = GetActorLocation();
+		const FVector Flat = FVector(Dir.X, Dir.Y, 0.0).GetSafeNormal();
+		double Best = TNumericLimits<double>::Max();
+		for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+		{
+			ACECharacter* Other = *It;
+			if (Other == this || Other->bDead) continue;
+			const double Radius = Other->GetCapsuleComponent()->GetScaledCapsuleRadius();
+			const double HalfHeight = Other->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+			const FVector To = Other->GetActorLocation() - Me;
+			const double Across = To.Size2D() - Radius;
+			if (Log() && To.Size() < 1000.0)
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Combat player: swing reach %.0f; %s %.0f across, %.0f up, radius %.0f half height %.0f, facing %.2f"), Reach,
+					*Other->GetScriptReference().ToString(), Across, To.Z, Radius, HalfHeight, FVector::DotProduct(FVector(Dir.X, Dir.Y, 0.0).GetSafeNormal(), FVector(To.X, To.Y, 0.0).GetSafeNormal()));
+			}
+			if (Across > Reach) continue;
+			// Height: anything from the feet to a little above the head of either.
+			if (To.Z > GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 2.0 + HalfHeight || To.Z < -(Reach + HalfHeight)) continue;
+			// In front: within the swing's arc (wider up close, where a body fills more of the view).
+			const FVector ToFlat = FVector(To.X, To.Y, 0.0).GetSafeNormal();
+			const double Cos = FVector::DotProduct(Flat, ToFlat);
+			const double HalfArc = FMath::DegreesToRadians(Across < Units(40.0) ? 70.0 : 45.0);
+			if (To.Size2D() > Radius && Cos < FMath::Cos(HalfArc)) continue;
+			// Not through walls: a clear line to its middle or its top.
+			FCollisionQueryParams Sight(SCENE_QUERY_STAT(CEAttackSight), false, this);
+			Sight.AddIgnoredActor(Other);
+			FCollisionObjectQueryParams Walls(ECC_WorldStatic);
+			FHitResult Blocked;
+			const FVector Middle = Other->GetActorLocation();
+			const FVector Top = Middle + FVector(0, 0, HalfHeight * 0.8);
+			if (GetWorld()->LineTraceSingleByObjectType(Blocked, Eyes, Middle, Walls, Sight)
+				&& GetWorld()->LineTraceSingleByObjectType(Blocked, Eyes, Top, Walls, Sight))
+			{
+				if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: %s out of sight behind %s %s (%s) at %s (eyes %s, %.0f along)"), *Other->GetScriptReference().ToString(),
+					Blocked.GetActor() ? *Blocked.GetActor()->GetName() : TEXT("?"), *GetNameSafe(Blocked.GetComponent()),
+					Blocked.GetComponent() && Blocked.GetComponent()->IsA<UStaticMeshComponent>() ? *GetNameSafe(Cast<UStaticMeshComponent>(Blocked.GetComponent())->GetStaticMesh()) : TEXT("-"),
+					*Blocked.ImpactPoint.ToCompactString(), *Eyes.ToCompactString(), Blocked.Distance);
+				continue;
+			}
+			// The nearest to where they aim.
+			const double Score = Across + (1.0 - Cos) * Reach;
+			if (Score < Best) { Best = Score; Victim = Other; }
+		}
+		bHit = Victim != nullptr;
+		if (!Victim)
+		{
+			const double Range = Units(FMath::Max(Weapon.Reach, 1.f) * 100.0) + 40.0;
+			bHit = GetWorld()->SweepSingleByObjectType(Hit, Eyes, Eyes + Dir * Range, FQuat::Identity, Objects, FCollisionShape::MakeSphere(25.f), Params);
+		}
+	}
 	const float Damage = bWeapon && Weapon.Damage > 0 ? float(Weapon.Damage) : CombatSetup ? CombatSetup->UnarmedDamage : 4.f;
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: %s %s, hits %s"), bGun ? TEXT("fires") : TEXT("swings"),
-		bWeapon ? *Weapon.EditorId : TEXT("fists"), Victim ? *Victim->GetScriptReference().ToString() : bHit ? *Hit.GetActor()->GetName() : TEXT("nothing"));
+		bWeapon ? *Weapon.EditorId : TEXT("fists"), Victim ? *Victim->GetScriptReference().ToString() : bHit && Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("nothing"));
 	if (Victim) Victim->ApplyDamage(Damage, this, bWeapon ? GetEquippedWeapon() : FFormKey());
 }
 

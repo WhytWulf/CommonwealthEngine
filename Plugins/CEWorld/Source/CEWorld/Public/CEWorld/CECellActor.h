@@ -39,6 +39,8 @@ class CEWORLD_API ACECellActor : public AActor
 
 public:
 	ACECellActor();
+	/** Trigger volumes' collision object type ("Trigger" in DefaultEngine.ini): not world geometry, so traces for walls pass them. */
+	static constexpr ECollisionChannel TriggerChannel = ECC_GameTraceChannel1;
 
 	/** Builds the cell's contents. Blocks while meshes and textures load. */
 	bool LoadCell(const FFormKey& Cell, FString& OutError);

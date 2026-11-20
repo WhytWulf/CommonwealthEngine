@@ -1286,6 +1286,16 @@ void ACEPlayerController::ClientNotification_Implementation(const FString& Text)
 	if (Hud) Hud->PushMessage(Text);
 }
 
+void ACEPlayerController::jump()
+{
+	if (ACharacter* Me = Cast<ACharacter>(GetPawn()))
+	{
+		Me->Jump();
+		FTimerHandle Handle;
+		GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(Me, [Me]() { Me->StopJumping(); }), 0.2f, false);
+	}
+}
+
 void ACEPlayerController::walk(float Seconds, float Direction)
 {
 	AutoWalkUntil = GetWorld()->GetTimeSeconds() + Seconds;

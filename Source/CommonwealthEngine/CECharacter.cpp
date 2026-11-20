@@ -30,6 +30,8 @@
 #include "CEWorld/CECoordinates.h"
 #include "CEData/HavokBehavior.h"
 #include "CEData/DataVfs.h"
+#include "CEData/NifFile.h"
+#include "CEData/RenderRecords.h"
 #include "Engine/OverlapResult.h"
 #include "HAL/IConsoleManager.h"
 #include "CEData/ActorRecords.h"
@@ -1597,6 +1599,21 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	{
 		if (bFalling) B.SendEvent(Velocity.Z > 100.0 ? (bMoving ? TEXT("jumpStartFromRun") : TEXT("jumpStart")) : TEXT("jumpFall"));
 		else B.SendEvent(bMoving ? TEXT("jumpLandToRun") : TEXT("jumpLand"));
+		LandRetry = bFalling ? 0.f : 2.f;
+	}
+	else if (!bFalling && LandRetry > 0.f)
+	{
+		// A landing sent while the graph was busy (mid-swing, or still blending into the jump) is dropped, leaving it
+		// in the fall pose on the ground (the arms drifting up): told again while it's still in a jump or fall state.
+		LandRetry -= DeltaSeconds;
+		const FName Land(bMoving ? TEXT("jumpLandToRun") : TEXT("jumpLand"));
+		auto InAir = [](const FCEBehaviorRuntime& G)
+		{
+			const FString Active = G.DescribeActive();
+			return Active.Contains(TEXT("jump"), ESearchCase::IgnoreCase) || Active.Contains(TEXT("fall"), ESearchCase::IgnoreCase);
+		};
+		if (InAir(B) && B.WouldAnswer(Land)) B.SendEvent(Land);
+		else if (FirstPerson && InAir(*FirstPerson) && FirstPerson->WouldAnswer(Land)) FirstPerson->SendEvent(Land);
 	}
 	if (bMoving != bBehaviorMoving && !bFalling) B.SendEvent(bMoving ? TEXT("moveStart") : TEXT("moveStop"));
 	if (bSprinting != bBehaviorSprinting) B.SendEvent(bSprinting ? TEXT("sprintStart") : TEXT("sprintStop"));
@@ -1856,6 +1873,7 @@ void ACECharacter::BuildBody()
 	if (!Look.AnimationSkeleton.IsEmpty()) Paths.AddUnique(Look.AnimationSkeleton);
 	FCEAssetLoadStats Stats;
 	Cache->LoadActorModels(Paths, Stats);
+	FitCapsuleToSkeleton(Look.Skeleton, Look.bFlies);
 	// A robot's parts, snapped together (on a skeleton of their own; animation still goes by BodySkeleton's bones).
 	Look.Skeleton = Cache->AssembleActorParts(Look.Skeleton, Look.Body);
 	bFlies = Look.bFlies;
@@ -2805,7 +2823,46 @@ void ACECharacter::ApplyNoClip()
 void ACECharacter::PlaceFeetAt(const FVector& Floor)
 {
 	// A little above the floor so the capsule never starts embedded in it.
-	SetActorLocation(Floor + FVector(0, 0, CapsuleHalfHeight + 2.f), false, nullptr, ETeleportType::TeleportPhysics);
+	SetActorLocation(Floor + FVector(0, 0, GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight() + 2.f), false, nullptr, ETeleportType::TeleportPhysics);
+}
+
+void ACECharacter::FitCapsuleToSkeleton(const FString& Skeleton, bool bFlying)
+{
+	// The character controller's size is the skeleton's bounding box (BSBound "BBX", game units). People keep the
+	// standard capsule; creatures (a radroach, a bloatfly, a deathclaw) get theirs, so they're hit, blocked and seen
+	// where their bodies are rather than in a person-sized column.
+	static TMap<FString, FVector3f> Bounds; // half extents by skeleton (zero: none)
+	FVector3f* Known = Bounds.Find(Skeleton);
+	if (!Known)
+	{
+		FVector3f Half = FVector3f::ZeroVector;
+		UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		TArray64<uint8> Bytes;
+		FNifMesh Nif;
+		if (const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+			Data && Data->GetVfs().ReadFile(CEData::MeshDataPath(Skeleton), Bytes, Error) && CEData::ReadNif(Bytes, Nif, Error)) Half = Nif.BoundHalfExtents;
+		Known = &Bounds.Add(Skeleton, Half);
+	}
+	const FVector3f Half = *Known;
+	float Radius = CapsuleRadius, HalfHeight = CapsuleHalfHeight;
+	// A person's box is about 128 units tall: the standard capsule.
+	if (Half.Z > 0.f && (Half.Z < 55.f || Half.Z > 75.f))
+	{
+		const float Scale = float(CEWorld::UnitsToCm);
+		Radius = FMath::Clamp(0.5f * (Half.X + Half.Y) * Scale, 8.f, 200.f);
+		HalfHeight = FMath::Max(Half.Z * Scale, Radius);
+		// Flyers are held up off the floor (ce.AI.FlyHeight): the capsule reaches up to where they fly.
+		if (bFlying) HalfHeight = FMath::Max(HalfHeight, 0.5f * (CVarFlyHeight.GetValueOnGameThread() + 2.f * Half.Z * Scale));
+	}
+	UCapsuleComponent* Capsule = GetCapsuleComponent();
+	if (FMath::IsNearlyEqual(Capsule->GetUnscaledCapsuleRadius(), Radius, 0.5f) && FMath::IsNearlyEqual(Capsule->GetUnscaledCapsuleHalfHeight(), HalfHeight, 0.5f)) return;
+	// Same feet.
+	const FVector Feet = GetActorLocation() - FVector(0.0, 0.0, Capsule->GetScaledCapsuleHalfHeight());
+	Capsule->SetCapsuleSize(Radius, HalfHeight);
+	BaseEyeHeight = FMath::Max(HalfHeight * 0.6f, 2.f * HalfHeight * 0.85f - HalfHeight);
+	SetActorLocation(Feet + FVector(0.0, 0.0, Capsule->GetScaledCapsuleHalfHeight()), false, nullptr, ETeleportType::TeleportPhysics);
+	UE_LOG(LogCEWorld, Log, TEXT("Body %s: capsule radius %.0f, half height %.0f (skeleton bound %s)"), *GetName(), Radius, HalfHeight, *Half.ToString());
 }
 
 void ACECharacter::PlaceEyesAt(const FVector& Eyes)

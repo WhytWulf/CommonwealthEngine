@@ -319,6 +319,12 @@ struct CEDATA_API FNifMesh
 	FString BodyTri;
 	/** The object's own behaviour graph (BSBehaviorGraphExtraData: a project, relative to Meshes); empty if none. */
 	FString BehaviorGraph;
+	/**
+	 * The bounding box a skeleton gives its character (BSBound "BBX": centre and half extents, game units): the size
+	 * of the creature's character controller. Zero extents if none.
+	 */
+	FVector3f BoundCenter = FVector3f::ZeroVector;
+	FVector3f BoundHalfExtents = FVector3f::ZeroVector;
 	/** Points others attach to (BSConnectPoint::Parents, "P-..."), and the points this attaches by (::Children, "C-..."). */
 	TArray<FNifConnectPoint> ConnectParents;
 	TArray<FString> ConnectChildren;

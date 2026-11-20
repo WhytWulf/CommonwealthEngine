@@ -1295,7 +1295,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Volume->SetBoxExtent(Extent, false);
 			Volume->SetMobility(EComponentMobility::Static);
 			Volume->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-			Volume->SetCollisionObjectType(ECC_WorldStatic);
+			Volume->SetCollisionObjectType(TriggerChannel);
 			Volume->SetCollisionResponseToAllChannels(ECR_Ignore);
 			Volume->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
 			Volume->SetGenerateOverlapEvents(true);
@@ -3139,7 +3139,7 @@ void ACECellActor::AddTriggerVolume(const FFormKey& Reference, const FPlacement&
 	Box->SetMobility(EComponentMobility::Static);
 	Box->SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
 	Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-	Box->SetCollisionObjectType(ECC_WorldStatic);
+	Box->SetCollisionObjectType(TriggerChannel);
 	Box->SetCollisionResponseToAllChannels(ECR_Ignore);
 	Box->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
 	Box->SetGenerateOverlapEvents(true);

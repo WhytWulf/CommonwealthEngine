@@ -700,6 +700,10 @@ private:
 	TSharedPtr<const TArray<FName>> BehaviorBones;
 	/** What the behaviour was last told, to send events on changes. */
 	bool bBehaviorMoving = false, bBehaviorSprinting = false, bBehaviorFalling = false, bBehaviorSwimming = false;
+	/** Sizes the capsule from the skeleton's bounding box (creatures); people keep the standard one. Keeps the feet where they are. */
+	void FitCapsuleToSkeleton(const FString& Skeleton, bool bFlying);
+	/** Seconds after landing in which a graph still in its jump or fall state is told again that it landed. */
+	float LandRetry = 0.f;
 	float BehaviorYaw = 0.f, BehaviorTurn = 0.f, BehaviorDirection = 0.f, BehaviorLogTime = 0.f;
 	/** Walk, jog and run: how fast the actor's forward clips travel (game units / s), and which one it's in. */
 	float GaitSpeeds[3] = { 80.f, 200.f, 370.f };
