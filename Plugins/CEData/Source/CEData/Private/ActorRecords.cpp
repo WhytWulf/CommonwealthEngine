@@ -221,6 +221,7 @@ bool CEData::DecodeArmorAddon(const FRecordData& R, FArmorAddonInfo& Out)
 	Out.Models.FemaleFirstPerson = ModelPath(R, MakeTag("MOD5"));
 	Out.SkinTexture[0] = R.GetFormKey(MakeTag("NAM0"));
 	Out.SkinTexture[1] = R.GetFormKey(MakeTag("NAM1"));
+	Out.ArtObject = R.GetFormKey(MakeTag("ONAM"));
 	for (int32 i = 0; i < R.Count(MakeTag("MODL")); ++i)
 	{
 		uint32 Id = 0;

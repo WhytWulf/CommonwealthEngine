@@ -154,6 +154,9 @@ private:
 		float BlendTime = 0.f, BlendLeft = 0.f;
 		/** PoseSerial when State was entered: equal to the current one, no pose has shown it, so nothing blends out of it. */
 		int32 StateSince = -1;
+		/** PoseSerial of the update that last advanced it: a node several parents share (a robot's idle clip under its
+		 *  body, each arm, each shoulder and the head) moves on once an update, not once for each parent. */
+		int32 AdvancedAt = -1;
 		// Selectors.
 		int32 Selected = INDEX_NONE;
 		// Layers: current weight and target (on/off).
@@ -209,7 +212,8 @@ private:
 	float Bound(FRef R, const TArray<FHkbBinding>& Bindings, const TCHAR* Member, float Default) const;
 	bool Condition(const FString& Text) const;
 	FName EventName(int32 Graph, int32 Event) const;
-	void Raise(int32 Graph, int32 Event);
+	void Raise(int32 Graph, int32 Event, const FString& Payload = FString());
+	static const FString& PayloadAt(const TArray<FString>& Payloads, int32 Index) { static const FString None; return Payloads.IsValidIndex(Index) ? Payloads[Index] : None; }
 	float Duration(FRef R);
 	void ChildWeights(FRef R, TArray<float>& Out) const;
 

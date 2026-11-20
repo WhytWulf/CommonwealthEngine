@@ -143,6 +143,77 @@ namespace CharacterAudio
 	}
 
 	TMap<FName, FFormKey> SoundsByName;
+
+	/**
+	 * An NPC's actor sound for being conscious: the actor sounds list (CS2H count, then entries of an optional keyword
+	 * CS2K and a sound CS2D, each closed by CS2E) entry with no keyword; from its own list, else its audio template's
+	 * (CSCR), else its template's (TPLT). Mr. Handy's is NPCRobotMrHandyConsciousLP, its hover hum.
+	 */
+	FFormKey ConsciousSoundOf(const FCEGameData& Data, const FFormKey& Npc, int32 Depth = 0)
+	{
+		if (Npc.IsNull() || Depth > 8) return FFormKey();
+		FRecordData R;
+		FString Error;
+		if (!Data.GetDatabase().Read(Npc, R, Error) || R.Type != CEData::MakeTag("NPC_")) return FFormKey();
+		const uint32 KeywordTag = CEData::MakeTag("CS2K"), SoundTag = CEData::MakeTag("CS2D"), EndTag = CEData::MakeTag("CS2E");
+		bool bKeyword = false;
+		for (const FRecordData::FField& F : R.Fields)
+		{
+			if (F.Tag == KeywordTag) bKeyword = true;
+			else if (F.Tag == EndTag) bKeyword = false;
+			else if (F.Tag == SoundTag && !bKeyword && F.Size >= 4)
+			{
+				uint32 Id = 0;
+				FMemory::Memcpy(&Id, R.Data.GetData() + F.Offset, 4);
+				const FFormKey Sound = R.ResolveFormId(Id);
+				if (!Sound.IsNull()) return Sound;
+			}
+		}
+		const FFormKey Audio = R.GetFormKey(CEData::MakeTag("CSCR"));
+		if (!Audio.IsNull()) return ConsciousSoundOf(Data, Audio, Depth + 1);
+		return ConsciousSoundOf(Data, R.GetFormKey(CEData::MakeTag("TPLT")), Depth + 1);
+	}
+}
+
+void ACECharacter::UpdateConsciousLoop()
+{
+	UCEAudioSubsystem* Audio = IsNpc() ? UCEAudioSubsystem::Get(this) : nullptr;
+	if (!Audio) return;
+	if (!bConsciousLoopKnown)
+	{
+		const TSharedPtr<const FCEGameData> Data = CharacterAudio::DataOf(*this);
+		if (!Data || ActorBase.ToKey().IsNull()) return;
+		bConsciousLoopKnown = true;
+		ConsciousLoopSound = CharacterAudio::ConsciousSoundOf(*Data, ActorBase.ToKey());
+	}
+	// Worn effects (a robot's thruster flame) go out with it.
+	if (bArtObjectsShown == bDead)
+	{
+		bArtObjectsShown = !bDead;
+		for (UPrimitiveComponent* C : ArtObjectComponents) if (C) C->SetVisibility(bArtObjectsShown);
+	}
+	const bool bWant = !ConsciousLoopSound.IsNull() && !bDead && !IsHidden() && GetMesh()->GetSkeletalMeshAsset() != nullptr;
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (bWant && Now >= ConsciousLoopRetryAt && (ConsciousLoop == 0 || !Audio->IsPlaying(ConsciousLoop)))
+	{
+		ConsciousLoopRetryAt = Now + 1.0; // (out of earshot it won't start: try again in a while)
+		ConsciousLoop = Audio->Play(ConsciousLoopSound, GetActorLocation(), GetRootComponent());
+	}
+	else if (!bWant && ConsciousLoop != 0)
+	{
+		Audio->Stop(ConsciousLoop, 0.5f);
+		ConsciousLoop = 0;
+	}
+}
+
+void ACECharacter::EndPlay(const EEndPlayReason::Type Reason)
+{
+	if (ConsciousLoop != 0)
+	{
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this)) Audio->Stop(ConsciousLoop);
+		ConsciousLoop = 0;
+	}
+	Super::EndPlay(Reason);
 }
 
 void ACECharacter::PlayAnimationSounds(const TArray<FName>& Raised)

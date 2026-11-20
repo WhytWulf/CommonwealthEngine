@@ -306,21 +306,32 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		}
 	};
 
+	// An addon's art object: its model, once.
+	auto AddArt = [&](const FArmorAddonInfo& Addon)
+	{
+		FRecordData Art;
+		FString ArtError;
+		if (Addon.ArtObject.IsNull() || !Data.GetDatabase().Read(Addon.ArtObject, Art, ArtError)) return;
+		const FString Model = Art.GetString(CEData::MakeTag("MODL"));
+		if (!Model.IsEmpty() && !Out.ArtObjects.Contains(Model)) Out.ArtObjects.Add(Model);
+	};
 	// Worn armour first: each piece's first addon fitting the race, and the slots it takes.
 	uint32 Covered = 0;
-	for (const FCEFormRef& WornRef : Appearance.Worn)
+	auto Wear = [&](const FFormKey& Item)
 	{
 		FArmorInfo Armor;
-		if (!ReadAs(Data, WornRef.ToKey(), Armor, &CEData::DecodeArmor) || (Armor.Slots & Covered)) continue;
+		if (!ReadAs(Data, Item, Armor, &CEData::DecodeArmor) || (Armor.Slots & Covered)) return;
 		for (const FFormKey& AddonKey : Armor.Addons)
 		{
 			FArmorAddonInfo Addon;
 			if (!ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) || !Addon.FitsRace(Race)) continue;
 			const FString& Model = Addon.Models.For(Appearance.bFemale);
 			if (!Model.IsEmpty() && !Out.Body.Contains(Model)) AddBody(Model, Addon);
+			AddArt(Addon);
 		}
 		Covered |= Armor.Slots;
-	}
+	};
+	for (const FCEFormRef& WornRef : Appearance.Worn) Wear(WornRef.ToKey());
 	// Then the naked body where nothing covers it: the race's skin armour, each addon that fits the race.
 	FArmorInfo Skin;
 	const FFormKey OverrideSkin = SkinOverride ? CEData::ParseLooksForm(SkinOverride->Skin) : FFormKey();
@@ -342,6 +353,12 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		FObjectModInfo Mod;
 		if (Depth > 4 || !ReadAs(Data, Key, Mod, &CEData::DecodeObjectMod)) return;
 		if (!Mod.Model.IsEmpty()) AddBody(Mod.Model, FArmorAddonInfo());
+		// An actor mod's forced inventory (property 1, a form added) is worn: Mr. Handy's thruster brings the armour
+		// whose addon shows its flame.
+		for (const FObjectModInfo::FProperty& P : Mod.Properties)
+		{
+			if (P.Property == 1 && P.ValueType == 4 && P.Function != 1 && !P.Form.IsNull()) Wear(P.Form);
+		}
 		for (const FObjectModInfo::FInclude& Include : Mod.Includes)
 		{
 			AddModPart(Include.Mod, Depth + 1);

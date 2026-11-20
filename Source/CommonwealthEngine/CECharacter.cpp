@@ -115,6 +115,8 @@ namespace
 	TAutoConsoleVariable<float> CVarThirdPerson(TEXT("ce.Debug.ThirdPerson"), 0.f,
 		TEXT("Camera this many cm behind the character (0 = first person), turned by ce.Debug.ThirdPersonYaw degrees round it."));
 	TAutoConsoleVariable<float> CVarThirdPersonYaw(TEXT("ce.Debug.ThirdPersonYaw"), 180.f, TEXT("Where the debug third-person camera sits round the character (0 = in front, looking at its face; 180 = behind it)."));
+	TAutoConsoleVariable<FString> CVarTraceActor(TEXT("ce.Debug.TraceActor"), TEXT(""),
+		TEXT("Diagnostics: log, every frame, where NPCs whose base editor ID contains this text are, how they move and where their body is drawn."));
 	TAutoConsoleVariable<float> CVarPushShare(TEXT("ce.Physics.PushShare"), 0.6f,
 		TEXT("How much of the character's speed a pushed body is brought up to (before the force limit)."));
 }
@@ -214,6 +216,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 	}
 	UpdateWater();
 	UpdateSnow(DeltaSeconds);
+	UpdateConsciousLoop();
 	if (bDead && DeathFall >= 0.f) DeathFall = FMath::Min(1.f, DeathFall + DeltaSeconds / 0.7f);
 	PushBodies(DeltaSeconds);
 	UpdateBody();
@@ -244,6 +247,14 @@ void ACECharacter::Tick(float DeltaSeconds)
 		MoveForward(0.f);
 		MoveRight(0.f);
 		MoveUp(0.f);
+	}
+	if (const FString Trace = CVarTraceActor.GetValueOnGameThread(); !Trace.IsEmpty() && IsNpc() && EditorIdOf(ActorBase.ToKey()).Contains(Trace))
+	{
+		const UCharacterMovementComponent* Move = GetCharacterMovement();
+		const FVector Root = GetMesh()->GetBoneLocation(GetMesh()->GetBoneName(0));
+		UE_LOG(LogCEWorld, Log, TEXT("Trace %s: at %s yaw %.1f vel %s mode %d floor %d mesh %s root %s accel %s"), *EditorIdOf(ActorBase.ToKey()),
+			*GetActorLocation().ToString(), GetActorRotation().Yaw, *GetVelocity().ToString(), int32(Move->MovementMode),
+			Move->CurrentFloor.bBlockingHit ? 1 : 0, *GetMesh()->GetRelativeLocation().ToString(), *Root.ToString(), *Move->GetCurrentAcceleration().ToString());
 	}
 }
 
@@ -1794,7 +1805,9 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	PlayAnimationSounds(SoundEvents);
 	BehaviorLogTime += DeltaSeconds;
 	const int32 AnimLog = CVarBehaviorLog.GetValueOnGameThread();
-	if (AnimLog && (IsLocallyControlled() || AnimLog > 2) && (BehaviorLogTime > 0.5f || Raised.Num() || AnimLog > 1))
+	const FString Traced = CVarTraceActor.GetValueOnGameThread();
+	const bool bTraced = !Traced.IsEmpty() && IsNpc() && EditorIdOf(ActorBase.ToKey()).Contains(Traced);
+	if (AnimLog && (bTraced || (Traced.IsEmpty() && (IsLocallyControlled() || AnimLog > 2))) && (BehaviorLogTime > 0.5f || Raised.Num() || AnimLog > 1))
 	{
 		BehaviorLogTime = 0.f;
 		FString Leaves;
@@ -2028,6 +2041,7 @@ void ACECharacter::BuildBody()
 		for (const TPair<FName, FVector3f>& Scale : Look.BoneScales) BodyOffsets.Emplace(Scale.Key, FTransform3f(FQuat4f::Identity, FVector3f::ZeroVector, Scale.Value));
 		BuildFirstPersonBody(Look, *Cache, BodyOffsets);
 	}
+	BuildArtObjects(Look, *Cache);
 	BuildBehavior();
 	BuiltWeapon = FFormKey();
 	bWeaponDirty = true; // the weapon goes back on the rebuilt body
@@ -2090,6 +2104,13 @@ void ACECharacter::BuildFirstPersonBody(const FCEActorLook& Look, UCEAssetCache&
 		{
 			Part->SetupAttachment(Leader);
 			Part->SetLeaderPoseComponent(Leader);
+		}
+		// Its bounds are the model at rest on the whole-body skeleton, where the arms hang nowhere near the eye (the
+		// hands' sat a metre above it, so they were culled as off-screen): grown to everything the rig can reach.
+		if (PartMesh->GetPositiveBoundsExtension().IsNearlyZero())
+		{
+			PartMesh->SetPositiveBoundsExtension(FVector(250.0));
+			PartMesh->SetNegativeBoundsExtension(FVector(250.0));
 		}
 		Part->SetSkeletalMeshAsset(PartMesh);
 		Part->SetHiddenInGame(true);

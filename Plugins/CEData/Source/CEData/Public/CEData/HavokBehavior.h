@@ -79,8 +79,9 @@ struct CEDATA_API FHkbState
 	float Probability = 1.f;
 	bool bEnable = true;
 	TArray<FHkbTransition> Transitions;
-	/** Events sent when the state is entered / left. */
+	/** Events sent when the state is entered / left, and their string payloads ("" none: a SoundPlay event's sound). */
 	TArray<int32> EnterEvents, ExitEvents;
+	TArray<FString> EnterPayloads, ExitPayloads;
 };
 
 /** A blender child, layer or bone switch entry. */
@@ -101,6 +102,8 @@ struct CEDATA_API FHkbClipTrigger
 {
 	float LocalTime = 0.f;
 	int32 Event = INDEX_NONE;
+	/** Its string payload (hkbStringEventPayload), "" if none: the sound a SoundPlay trigger plays. */
+	FString Payload;
 	bool bRelativeToEnd = false;
 };
 

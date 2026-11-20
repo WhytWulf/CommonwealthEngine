@@ -16,6 +16,7 @@
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CEAppearance.h"
 
 namespace
 {
@@ -44,6 +45,47 @@ void ACECharacter::HandleAnimObjectEvents(const TArray<FName>& Raised, bool bFir
 			}
 			AnimObjects.RemoveAt(i);
 		}
+	}
+}
+
+void ACECharacter::BuildArtObjects(const FCEActorLook& Look, UCEAssetCache& Cache)
+{
+	for (UPrimitiveComponent* C : ArtObjectComponents) if (C) C->DestroyComponent();
+	ArtObjectComponents.Reset();
+	bArtObjectsShown = true;
+	USkeletalMeshComponent* Rig = GetMesh();
+	static IConsoleVariable* Enabled = IConsoleManager::Get().RegisterConsoleVariable(TEXT("ce.Actor.ArtObjects"), 1,
+		TEXT("Show the art objects worn armour adds to bodies (Mr. Handy's thruster flame)."));
+	if (!Rig || !Rig->GetSkeletalMeshAsset() || Look.ArtObjects.IsEmpty() || !Enabled->GetInt()) return;
+	TArray<FString> Paths;
+	for (const FString& Model : Look.ArtObjects) Paths.Add(CEData::MeshDataPath(Model));
+	FCEAssetLoadStats Stats;
+	Cache.LoadMeshes(Paths, Stats);
+	for (const FString& Path : Paths)
+	{
+		const FCEAnimatedModel* Animated = Cache.FindAnimated(Path);
+		int32 Made = 0;
+		for (int32 p = 0; Animated && p < Animated->Parts.Num() && p < Animated->PartMeshes.Num(); ++p)
+		{
+			if (!Animated->PartMeshes[p] || (Animated->HiddenParts.IsValidIndex(p) && Animated->HiddenParts[p])) continue;
+			// The attach point it's under (itself, or a part enclosing it), and its place in that point's frame.
+			int32 Attach = p;
+			while (Animated->Parts.IsValidIndex(Attach) && Animated->Parts[Attach].AttachTo.IsEmpty()) Attach = Animated->Parts[Attach].Parent;
+			if (!Animated->Parts.IsValidIndex(Attach)) continue;
+			const FName Bone(*Animated->Parts[Attach].AttachTo);
+			if (Rig->GetBoneIndex(Bone) == INDEX_NONE) continue;
+			const FNifTransform InAttach = Animated->PartToMesh(Attach, nullptr, 0.f).Inverse().Then(Animated->PartToMesh(p, nullptr, 0.f));
+			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			C->SetCastShadow(false);
+			C->SetStaticMesh(Animated->PartMeshes[p]);
+			C->SetupAttachment(Rig, Bone);
+			C->SetRelativeTransform(CEWorld::ToUnrealTransform(InAttach.Rotation, InAttach.Translation, InAttach.Scale));
+			C->RegisterComponent();
+			ArtObjectComponents.Add(C);
+			++Made;
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Art object %s on %s: %d parts"), *Path, *GetName(), Made);
 	}
 }
 

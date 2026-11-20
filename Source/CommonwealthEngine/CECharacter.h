@@ -61,6 +61,7 @@ public:
 
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInput) override;
 	virtual void Tick(float DeltaSeconds) override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	virtual void CalcCamera(float DeltaTime, struct FMinimalViewInfo& OutResult) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
@@ -661,6 +662,11 @@ private:
 	/** Same components as AnimObjects' parts, kept for the garbage collector. */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<class UPrimitiveComponent>> AnimObjectComponents;
+	/** Worn art objects (FCEActorLook::ArtObjects: Mr. Handy's thruster flame), each part on the bone its AttachT names. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UPrimitiveComponent>> ArtObjectComponents;
+	bool bArtObjectsShown = true;
+	void BuildArtObjects(const struct FCEActorLook& Look, class UCEAssetCache& Cache);
 	void HandleAnimObjectEvents(const TArray<FName>& Raised, bool bFirstPersonRig);
 	void DrawAnimObject(const FString& EditorId, bool bFirstPersonRig);
 	void ClearAnimObjects();
@@ -819,6 +825,13 @@ private:
 	void StopJumping2() { StopJumping(); }
 private:
 	void PlayFootstep(FName Tag);
+	/** The NPC's own sound while it's conscious (its actor sounds' keyword-less one: a Mr. Handy's hover hum), started
+	 *  when first known and stopped when it dies or goes. Every machine plays it itself. */
+	void UpdateConsciousLoop();
+	int32 ConsciousLoop = 0;
+	double ConsciousLoopRetryAt = 0.0;
+	bool bConsciousLoopKnown = false;
+	FFormKey ConsciousLoopSound;
 	bool IsIndoors() const;
 	FFormKey FootstepSet;
 	uint32 FootstepSetFor = 0;

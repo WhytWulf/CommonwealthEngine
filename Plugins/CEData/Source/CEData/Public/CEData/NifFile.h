@@ -109,6 +109,14 @@ struct CEDATA_API FNifTransform
 		Out.Scale = Scale * Inner.Scale;
 		return Out;
 	}
+	FNifTransform Inverse() const
+	{
+		FNifTransform Out;
+		Out.Scale = Scale != 0.f ? 1.f / Scale : 1.f;
+		Out.Rotation = Rotation.Inverse();
+		Out.Translation = -(Out.Rotation.RotateVector(Translation) * Out.Scale);
+		return Out;
+	}
 };
 
 /**
@@ -125,6 +133,8 @@ struct CEDATA_API FNifPart
 	FNifTransform ParentFrame;
 	/** The node's own local transform as stored (its rest pose). */
 	FNifTransform Rest;
+	/** An art object's attach point: the actor node it hangs from (FNifNode::AttachTo), else empty. */
+	FString AttachTo;
 };
 
 /** Keyframes for one node in a sequence. Channels without keys keep the node's rest value. */
@@ -241,6 +251,11 @@ struct CEDATA_API FNifNode
 	FNifTransform Local;
 	/** In mesh space. */
 	FNifTransform World;
+	/**
+	 * An art object's attach point (NiStringsExtraData "AttachT" = "NamedNode&Pelvis"): the actor's node this one,
+	 * and what's below it, hangs from ("Pelvis"); empty if none.
+	 */
+	FString AttachTo;
 };
 
 /** A skinned vertex's bones (indices into FNifShape::Bones) and weights, summing to 1 (unused slots weigh 0). */

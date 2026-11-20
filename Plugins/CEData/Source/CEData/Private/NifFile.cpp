@@ -310,6 +310,11 @@ namespace
 			{
 				ComputeNodeWorlds(Root, FNifXform(), true);
 			}
+			// An art object's attach points are parts of their own: each hangs from its actor node (FNifNode::AttachTo).
+			for (const FNifNode& N : Out.Nodes)
+			{
+				if (!N.AttachTo.IsEmpty() && N.Parent != INDEX_NONE) AnimatedNodes.Add(N.Name);
+			}
 			MarkPhysicsParts();
 			HideEmitterMeshes();
 			for (const int32 Root : Roots)
@@ -645,6 +650,7 @@ namespace
 			P.Parent = Parent;
 			P.ParentFrame = ToTransform(ParentFrame);
 			P.Rest = ToTransform(Local);
+			if (const FNifNode* N = Out.Nodes.FindByPredicate([&Name](const FNifNode& X) { return X.Name == Name; })) P.AttachTo = N->AttachTo;
 			PartByName.Add(Name, Out.Parts.Num());
 			return Out.Parts.Add(MoveTemp(P));
 		}
@@ -1397,6 +1403,25 @@ namespace
 			return X;
 		}
 
+		/** An "AttachT" strings extra data's named node ("NamedNode&Pelvis" -> "Pelvis"), else "". */
+		FString ReadAttachT(int32 Index) const
+		{
+			if (!Blocks.IsValidIndex(Index) || Blocks[Index].Type != TEXT("NiStringsExtraData")) return FString();
+			FNifReader R(Bytes, Blocks[Index].Offset, Blocks[Index].Offset + Blocks[Index].Size);
+			if (GetString(R.Get<int32>()) != TEXT("AttachT")) return FString();
+			const uint32 Num = R.Get<uint32>();
+			for (uint32 i = 0; i < Num && R.Ok() && i < 16; ++i)
+			{
+				const uint32 Length = R.Get<uint32>();
+				if (!R.Ok() || Length > 1024) return FString();
+				FString Text;
+				for (uint32 c = 0; c < Length; ++c) Text.AppendChar(TCHAR(R.Get<uint8>()));
+				static const FString Named(TEXT("NamedNode&"));
+				if (Text.StartsWith(Named)) return Text.Mid(Named.Len());
+			}
+			return FString();
+		}
+
 		static bool IsNodeType(const FString& T)
 		{
 			return T.EndsWith(TEXT("Node")) || T == TEXT("BSDamageStage") || T == TEXT("BSBlastNode");
@@ -1415,7 +1440,15 @@ namespace
 				return;
 			}
 			FNifReader R(Bytes, Blocks[Index].Offset, Blocks[Index].Offset + Blocks[Index].Size);
-			const FString Name = ReadObjectNet(R);
+			const FString Name = GetString(R.Get<int32>());
+			const uint32 NumExtra = R.Get<uint32>();
+			FString AttachTo;
+			for (uint32 e = 0; e < NumExtra && R.Ok() && e < 256; ++e)
+			{
+				const FString Attach = ReadAttachT(R.Get<int32>());
+				if (!Attach.IsEmpty()) AttachTo = Attach;
+			}
+			R.Get<int32>(); // controller
 			uint32 Flags = 0;
 			const FNifXform Local = ReadAvObject(R, Flags);
 			const FNifXform World = bRoot ? FNifXform() : Parent.Compose(Local);
@@ -1428,6 +1461,7 @@ namespace
 			Added.Parent = ParentNode;
 			Added.Local = bRoot ? FNifTransform() : ToTransform(Local);
 			Added.World = ToTransform(World);
+			Added.AttachTo = AttachTo;
 			const uint32 NumChildren = R.Get<uint32>();
 			for (uint32 i = 0; i < NumChildren && R.Ok() && i < 100000; ++i)
 			{
@@ -1556,10 +1590,13 @@ namespace
 				{
 					Children.SetNum(1);
 				}
+				const bool bBillboard = B.Type == TEXT("NiBillboardNode");
+				BillboardDepth += bBillboard ? 1 : 0;
 				for (const int32 Child : Children)
 				{
 					Walk(Child, World, Part);
 				}
+				BillboardDepth -= bBillboard ? 1 : 0;
 			}
 			else if (IsShapeType(B.Type))
 			{
@@ -1829,6 +1866,13 @@ namespace
 			{
 				++Out.NumEffectShapes;
 			}
+			// Heat haze on a camera-facing card (NiBillboardNode): drawn fixed it's a hard-edged shard in the air (Mr.
+			// Handy's thruster), so it isn't drawn until billboards turn to the camera.
+			if (BillboardDepth > 0 && Shape.Shader.IsRefraction())
+			{
+				Out.SkippedBlocks.FindOrAdd(TEXT("billboard refraction"))++;
+				return;
+			}
 			if (bSplit)
 			{
 				SplitSkinned(Shape, Dominant, BoneNodes);
@@ -2030,6 +2074,8 @@ namespace
 		TArray<FDeferredShape> DeferredSkinned;
 		bool bSplitPass = false;
 		TSet<FString> AnimatedNodes;
+		/** NiBillboardNodes the walk is inside. */
+		int32 BillboardDepth = 0;
 		/** bhkNPCollisionObject body ids and their target nodes. */
 		TArray<TPair<uint32, int32>> BodyTargets;
 		/** Per body target: the physics system block it names (a skeleton has its ragdoll and a separate bumper, both with a body 0). */

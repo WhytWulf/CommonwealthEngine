@@ -197,12 +197,15 @@ FName FCEBehaviorRuntime::EventName(int32 Graph, int32 Event) const
 	return Graphs[Graph].Events.IsValidIndex(Event) ? Graphs[Graph].Events[Event] : NAME_None;
 }
 
-void FCEBehaviorRuntime::Raise(int32 Graph, int32 Event)
+void FCEBehaviorRuntime::Raise(int32 Graph, int32 Event, const FString& Payload)
 {
 	const FName Name = EventName(Graph, Event);
 	if (Name.IsNone()) return;
 	Queue.Add(Name);
 	Emitted.Add(Name);
+	// A payload rides along as "Event.Payload" (SoundPlay with NPCRobotMrHandyLocomotionForwardEnter: the sound to
+	// play), as the game's annotations name them.
+	if (!Payload.IsEmpty()) Emitted.Add(FName(*(Name.ToString() + TEXT(".") + Payload)));
 }
 
 float FCEBehaviorRuntime::Duration(FRef R)
@@ -379,7 +382,7 @@ void FCEBehaviorRuntime::Activate(FRef R)
 		S.BlendLeft = 0.f;
 		if (N.States.IsValidIndex(S.State))
 		{
-			for (const int32 E : N.States[S.State].EnterEvents) Raise(R.Graph, E);
+			for (int32 e = 0; e < N.States[S.State].EnterEvents.Num(); ++e) Raise(R.Graph, N.States[S.State].EnterEvents[e], PayloadAt(N.States[S.State].EnterPayloads, e));
 			if (N.States[S.State].Generator != INDEX_NONE) Activate({ R.Graph, N.States[S.State].Generator });
 		}
 		return;
@@ -505,7 +508,7 @@ bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
 			const FHkbTransition T = *Fire;
 			const int32 To = N.States.IndexOfByPredicate([&](const FHkbState& St) { return St.Id == T.ToState; });
 			const int32 Old = S.State;
-			for (const int32 E : N.States[Old].ExitEvents) Raise(R.Graph, E);
+			for (int32 e = 0; e < N.States[Old].ExitEvents.Num(); ++e) Raise(R.Graph, N.States[Old].ExitEvents[e], PayloadAt(N.States[Old].ExitPayloads, e));
 			const int32 OldGenerator = N.States[Old].Generator, NewGenerator = N.States[To].Generator;
 			if (S.FromState != INDEX_NONE && S.FromState != To && N.States[S.FromState].Generator != NewGenerator)
 			{
@@ -535,7 +538,7 @@ bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
 					}
 				}
 			}
-			for (const int32 E : N.States[To].EnterEvents) Raise(R.Graph, E);
+			for (int32 e = 0; e < N.States[To].EnterEvents.Num(); ++e) Raise(R.Graph, N.States[To].EnterEvents[e], PayloadAt(N.States[To].EnterPayloads, e));
 			return true;
 		}
 		// Not ours: the current state's generator may want it.
@@ -571,6 +574,8 @@ void FCEBehaviorRuntime::Advance(FRef R, float Dt)
 	TGuardValue<int32> Guard(Depth, Depth + 1);
 	const FHkbNode& N = Node(R);
 	FNodeState& S = State(R);
+	if (S.AdvancedAt == PoseSerial) return;
+	S.AdvancedAt = PoseSerial;
 	switch (N.Type)
 	{
 	case EHkbNodeType::Clip:
@@ -598,7 +603,7 @@ void FCEBehaviorRuntime::Advance(FRef R, float Dt)
 		{
 			const float At = T.bRelativeToEnd ? Length + T.LocalTime : T.LocalTime;
 			const bool bHit = bWrapped ? (At > Before || At <= After) : (At > Before && At <= After) || (Before == 0.f && At == 0.f && Dt > 0.f);
-			if (bHit) Raise(R.Graph, T.Event);
+			if (bHit) Raise(R.Graph, T.Event, T.Payload);
 		}
 		// The animation's own annotations, raised by name (footsteps, "idleStop", sounds...).
 		if (S.Clip && Dt * Speed > 0.f)

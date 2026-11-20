@@ -198,6 +198,8 @@ struct CEDATA_API FArmorAddonInfo
 	FActorModels Models;
 	/** Skin texture sets (TXST: NAM0 male, NAM1 female): on the models' skin, in place of their own textures. */
 	FFormKey SkinTexture[2];
+	/** ONAM: an art object (ARTO) shown on the wearer while it's worn (Mr. Handy's thruster flame). */
+	FFormKey ArtObject;
 	bool FitsRace(const FFormKey& R) const { return Race == R || AdditionalRaces.Contains(R); }
 };
 

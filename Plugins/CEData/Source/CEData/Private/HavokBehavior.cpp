@@ -142,15 +142,23 @@ namespace
 			for (int32 i = 0; At != INDEX_NONE && i < Num; ++i) Out.Add(P.Get<float>(At + i * 4));
 			return Out;
 		}
-		TArray<int32> EventList(int32 Object)
+		/** An hkbEventProperty's payload (the pointer slot after its id): a string payload's text, else "". */
+		FString Payload(int32 Slot) const
+		{
+			const int32 Object = P.Pointer(Slot);
+			return Object != INDEX_NONE && P.Class(Object) == TEXT("hkbStringEventPayload") ? P.String(Object + 16) : FString();
+		}
+		TArray<int32> EventList(int32 Object, TArray<FString>& OutPayloads)
 		{
 			TArray<int32> Out;
+			OutPayloads.Reset();
 			if (Object == INDEX_NONE) return Out;
 			int32 Num = 0;
 			const int32 At = P.ArrayData(Object + EventsArray, Num);
 			for (int32 i = 0; At != INDEX_NONE && i < Num; ++i)
 			{
 				Out.Add(P.Get<int32>(At + i * EventPropertySize));
+				OutPayloads.Add(Payload(At + i * EventPropertySize + 8));
 				Event(Out.Last(), TEXT("state notify"));
 			}
 			return Out;
@@ -211,8 +219,8 @@ namespace
 					State.Name = P.String(S + StateName);
 					State.Probability = P.Get<float>(S + StateProbability);
 					State.bEnable = P.Get<uint8>(S + StateEnable) != 0;
-					State.EnterEvents = EventList(P.Pointer(S + StateEnterEvents));
-					State.ExitEvents = EventList(P.Pointer(S + StateExitEvents));
+					State.EnterEvents = EventList(P.Pointer(S + StateEnterEvents), State.EnterPayloads);
+					State.ExitEvents = EventList(P.Pointer(S + StateExitEvents), State.ExitPayloads);
 					State.Transitions = Transitions(P.Pointer(S + StateTransitions));
 					State.Generator = Node(P.Pointer(S + StateGenerator));
 				}
@@ -238,6 +246,7 @@ namespace
 					FHkbClipTrigger& Trigger = N.Triggers.AddDefaulted_GetRef();
 					Trigger.LocalTime = P.Get<float>(T);
 					Trigger.Event = P.Get<int32>(T + 8);
+					Trigger.Payload = Payload(T + 16);
 					Trigger.bRelativeToEnd = P.Get<uint8>(T + 24) != 0;
 					Event(Trigger.Event, TEXT("clip trigger"));
 				}
