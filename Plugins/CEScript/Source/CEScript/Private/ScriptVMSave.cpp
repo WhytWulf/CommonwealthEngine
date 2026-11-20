@@ -268,6 +268,9 @@ namespace CEScript
 						}
 					}
 					I->State = TextName(State);
+					// Saved before inherited auto states were entered: in no state where its parent says it starts in one
+					// (a counter that never counted). Put it where it would have been.
+					if (I->State.IsNone() && C->Pex && C->Pex->AutoState.IsNone()) I->State = C->InitialState();
 				}
 				else
 				{

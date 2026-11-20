@@ -15,6 +15,8 @@ class CEWORLD_API FCENavGraph
 public:
 	/** Adds a navmesh (call Build after adding them all; a form added again replaces nothing). */
 	void Add(const FNavmesh& Navmesh);
+	/** Adds every navmesh of another graph (to join loaded cells' navmeshes into one; call Build after). */
+	void AddAll(const FCENavGraph& Other) { for (const FMesh& M : Other.Meshes) Add(M.Data); }
 	/** Links the triangles (within and across the added navmeshes) and builds the lookup. */
 	void Build();
 	void Reset();

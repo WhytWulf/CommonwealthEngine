@@ -208,6 +208,41 @@ bool FCEScriptInheritedVariableTest::RunTest(const FString&)
 	return true;
 }
 
+/** A child that declares no auto state starts in its parent's (DefaultCounterQuestA in DefaultCounterQuest's AllowCounting,
+ *  where alone Increment counts): MQ102's bloatfly counters never counted when it started in none. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScriptInheritedAutoStateTest, "CommonwealthEngine.Script.VM.InheritedAutoState", ScriptTests::Flags)
+bool FCEScriptInheritedAutoStateTest::RunTest(const FString&)
+{
+	FTestVM T;
+	AddScriptObject(T);
+	T.VM.RegisterCoreNatives();
+	FPexBuilder Base;
+	{
+		FPexObject& O = Base.Object(TEXT("Counter"), TEXT("ScriptObject"), TEXT("AllowCounting"));
+		Base.Variable(O, TEXT("count"), TEXT("Int"), Base.I(0));
+		Base.Function(Base.State(O, TEXT("")), TEXT("Increment"));
+		FPexFunction& Inc = Base.Function(Base.State(O, TEXT("AllowCounting")), TEXT("Increment"));
+		Base.Op(Inc, EOp::IAdd, { Base.Id(TEXT("count")), Base.Id(TEXT("count")), Base.I(1) });
+		FPexFunction& Get = Base.Function(Base.State(O, TEXT("")), TEXT("Count"), TEXT("Int"));
+		Base.Op(Get, EOp::Return, { Base.Id(TEXT("count")) });
+	}
+	T.Add(Base);
+	FPexBuilder Child;
+	Child.Object(TEXT("CounterA"), TEXT("Counter"));
+	T.Add(Child);
+
+	TSharedRef<FScriptGameObject> Obj = MakeShared<FScriptGameObject>();
+	Obj->NativeClass = TEXT("ScriptObject");
+	TSharedPtr<FScriptInstance> I = T.VM.Attach(Obj, TEXT("CounterA"));
+	if (!TestNotNull(TEXT("attached"), I.Get())) return false;
+	TestEqual(TEXT("starts in the parent's auto state"), I->State, FName(TEXT("AllowCounting")));
+	T.CallAndWait(I, TEXT("Increment"));
+	T.CallAndWait(I, TEXT("Increment"));
+	TestEqual(TEXT("counted in it"), T.CallAndWait(I, TEXT("Count")).AsInt(), 2);
+	TestFalse(TEXT("no errors"), T.HasError());
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScriptLatentTest, "CommonwealthEngine.Script.VM.WaitTimersEvents", ScriptTests::Flags)
 bool FCEScriptLatentTest::RunTest(const FString&)
 {

@@ -727,6 +727,8 @@ private:
 	/** ForceGreet: whom to talk to, and whether reaching them (a travel) starts the greeting. */
 	TWeakObjectPtr<ACECharacter> ForceGreetTarget;
 	bool bForceGreetOnArrival = false;
+	/** Walking to a patrol's start: on arrival it patrols (wanders round it) rather than finishing the procedure. */
+	bool bPatrolOnArrival = false;
 	TWeakObjectPtr<ACECharacter> FindForceGreetTarget(const struct FPackageTarget* Target) const;
 	void StartForceGreet();
 	float BehaviorYaw = 0.f, BehaviorTurn = 0.f, BehaviorDirection = 0.f, BehaviorLogTime = 0.f;

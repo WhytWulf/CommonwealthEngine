@@ -125,6 +125,9 @@ namespace CEScript
 		FName Name;
 		const FScriptClass* Parent = nullptr;
 		TSharedPtr<FPexFile> File;
+		/** The state an instance starts in: its own auto state, else the nearest parent's (a script that declares none
+		 *  inherits its parent's, as DefaultCounterQuestA does DefaultCounterQuest's AllowCounting). */
+		FName InitialState() const;
 		const FPexObject* Pex = nullptr;
 		/** First variable of this class in an instance's variables; the chain's total after it. */
 		int32 VariableBase = 0;

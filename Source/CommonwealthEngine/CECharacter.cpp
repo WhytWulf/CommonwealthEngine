@@ -2996,12 +2996,33 @@ bool ACECharacter::SandboxApproach(const FFormKey& Base, uint32 Type, const FTra
 bool ACECharacter::FindNavPath(const FVector& FromFeet, const FVector& ToFeet, TArray<FVector>& OutPath) const
 {
 	const double Radius = GetCapsuleComponent()->GetScaledCapsuleRadius() + 5.0;
+	uint32 Signature = 0;
+	int32 NumGraphs = 0;
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
 	{
 		const FCENavGraph* Nav = It->GetNavigation();
-		if (Nav && Nav->NumTriangles() && Nav->FindPath(FromFeet, ToFeet, Radius, OutPath)) return true;
+		if (!Nav || !Nav->NumTriangles()) continue;
+		if (Nav->FindPath(FromFeet, ToFeet, Radius, OutPath)) return true;
+		Signature = HashCombine(Signature, HashCombine(GetTypeHash(Nav), GetTypeHash(Nav->NumTriangles())));
+		++NumGraphs;
 	}
-	return false;
+	if (NumGraphs < 2) return false;
+	// Across cells: the loaded cells' navmeshes joined (their edge links meet), rebuilt when the loaded cells change.
+	static TWeakObjectPtr<UWorld> JoinedWorld;
+	static uint32 JoinedSignature = 0;
+	static TSharedPtr<FCENavGraph> Joined;
+	if (!Joined || JoinedWorld.Get() != GetWorld() || JoinedSignature != Signature)
+	{
+		Joined = MakeShared<FCENavGraph>();
+		for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+		{
+			if (const FCENavGraph* Nav = It->GetNavigation()) Joined->AddAll(*Nav);
+		}
+		Joined->Build();
+		JoinedWorld = GetWorld();
+		JoinedSignature = Signature;
+	}
+	return Joined->FindPath(FromFeet, ToFeet, Radius, OutPath, 60000);
 }
 
 void ACECharacter::IgnoreDoorParts(const TArray<UPrimitiveComponent*>& Parts, bool bIgnore)
@@ -3487,7 +3508,8 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			// Arrived: on with the package.
 			if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: arrived"), *ActorReference.ToKey().ToString());
 			Done(0.5f, 1.f);
-			CompleteProcedure();
+			if (bPatrolOnArrival) SetUpActivity(); // at the patrol's start: patrol
+			else CompleteProcedure();
 			return;
 		}
 		// There: face the way the seat or marker wants, then use it.

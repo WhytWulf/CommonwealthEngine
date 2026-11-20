@@ -367,13 +367,22 @@ namespace CEScript
 
 	// ---------------------------------------------------------------------------------------------- objects
 
+	FName FScriptClass::InitialState() const
+	{
+		for (const FScriptClass* C = this; C; C = C->Parent)
+		{
+			if (C->Pex && !C->Pex->AutoState.IsNone()) return C->Pex->AutoState;
+		}
+		return NAME_None;
+	}
+
 	TSharedPtr<FScriptInstance> FScriptVM::NewInstance(const FScriptClass* Class, const TSharedRef<FScriptGameObject>& Owner)
 	{
 		TSharedPtr<FScriptInstance> I = MakeShared<FScriptInstance>();
 		I->Class = Class;
 		I->Owner = Owner;
 		I->Variables.SetNum(Class->VariableBase + Class->NumVariables);
-		I->State = Class->Pex->AutoState;
+		I->State = Class->InitialState();
 		Owner->Scripts.Add(I);
 		return I;
 	}

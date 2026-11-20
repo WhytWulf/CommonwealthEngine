@@ -337,6 +337,7 @@ void ACECharacter::SetUpActivity()
 		};
 		const FString& Name = B->Procedure;
 		bForceGreetOnArrival = false;
+		bPatrolOnArrival = false;
 		if (Name == TEXT("UnlockDoors") || Name == TEXT("LockDoors") || Name == TEXT("Headtrack") || Name == TEXT("KeepAnEyeOn"))
 		{
 			PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
@@ -344,7 +345,20 @@ void ACECharacter::SetUpActivity()
 		}
 		if (Name == TEXT("Sandbox") || Name == TEXT("Patrol"))
 		{
-			// (Patrols along their linked markers aren't modelled yet: they wander round where they are instead.)
+			// A patrol starts at its marker (its target, a single reference): there first, then round it. (Following
+			// the markers' linked chain isn't modelled yet.)
+			FTransform Start;
+			if (Name == TEXT("Patrol") && Target && Target->Type == FPackageTarget::Reference && !Target->Form.IsNull() && FindPlacedReference(Target->Form, Start))
+			{
+				ActivityCentre = Start.GetLocation();
+				ActivityRadius = 400.0;
+				if (FVector::Dist2D(GetActorLocation(), ActivityCentre) > ActivityRadius)
+				{
+					Activity = EActivity::Travel;
+					bPatrolOnArrival = true;
+					break;
+				}
+			}
 			Activity = EActivity::Sandbox;
 			bAllowSitting = Flag(TEXT("Allow Sitting"), true);
 			bAllowIdleMarkers = Flag(TEXT("Allow Idle Markers"), true);
