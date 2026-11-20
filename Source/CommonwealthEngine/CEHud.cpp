@@ -497,6 +497,12 @@ void FCEHud::ShowSubtitle(const FString& Speaker, const FString& Text, float Sec
 	SubtitleUntil = FPlatformTime::Seconds() + FMath::Max(1.f, Seconds);
 }
 
+void FCEHud::HideSubtitle()
+{
+	if (FSwfNode* Clip = Find(TEXT("BottomCenterGroup_mc.SubtitleText_mc"))) Clip->SetVisible(false);
+	SubtitleUntil = 0.0;
+}
+
 void FCEHud::PushMessage(const FString& Text)
 {
 	if (Text.IsEmpty()) return;

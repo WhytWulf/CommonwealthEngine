@@ -549,8 +549,19 @@ void ACECharacter::ApplyDeathState()
 
 void ACECharacter::AttackPressed()
 {
+	// In a conversation the button clicks through what's being said, as the game's does.
+	if (bInConversation)
+	{
+		ServerSkipLine();
+		return;
+	}
 	bAttackHeld = true;
 	NextLocalAttack = 0.0;
+}
+
+void ACECharacter::ServerSkipLine_Implementation()
+{
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>(); Scripts && bInConversation) Scripts->SkipConversationLine();
 }
 
 void ACECharacter::TickAttackInput(double Now)

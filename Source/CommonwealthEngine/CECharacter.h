@@ -293,6 +293,16 @@ private:
 	 */
 	UPROPERTY(ReplicatedUsing = OnRep_Pipboy)
 	bool bPipboyHidden = false;
+	/** Players (to their owner): in a conversation, where the attack button clicks through the lines instead. */
+	UPROPERTY(Replicated)
+	bool bInConversation = false;
+public:
+	bool IsInConversation() const { return bInConversation; }
+	/** The attack button pressed and let go, as a left click (the click command). */
+	void ClickAttack() { AttackPressed(); AttackReleased(); }
+private:
+	UFUNCTION(Server, Reliable)
+	void ServerSkipLine();
 
 	UPROPERTY(ReplicatedUsing = OnRep_Progression)
 	FCEProgression Progression;
@@ -641,6 +651,9 @@ private:
 	FString FirstPersonMeshSkeleton;
 	/** The first-person view is showing (first-person parts drawn, the owner's body copy in place of the body). */
 	bool bFirstPersonShown = false;
+	/** The body's chest (mesh space), slowly following it: the first-person arms bob by how far the chest is from it. */
+	FTransform FirstPersonChestRest;
+	bool bFirstPersonChestRest = false;
 	void BuildFirstPersonBody(const struct FCEActorLook& Look, class UCEAssetCache& Cache, const TArray<TPair<FName, FTransform3f>>& BodyOffsets);
 	void BuildFirstPersonWeapon(const TArray<struct FCEWeaponPart>& Parts, class UCEAssetCache& Cache);
 	/** The Pip-Boy on the arm (players): its parts on the body's PipboyBone, and (PipboyFirst) on the first-person one. */

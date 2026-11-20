@@ -77,6 +77,8 @@ public:
 	/** Server -> client: the loaded save had this player's character (no character creation). */
 	UFUNCTION(Client, Reliable)
 	void ClientLoadedCharacter();
+	/** The subtitle shown goes (its line was skipped). */
+	void HideSubtitle();
 	/** A spoken line's subtitle on this player's HUD. */
 	void ShowSubtitle(const FString& Speaker, const FString& Text, float Seconds);
 	/** Server -> client: the player's dialogue choices (the pick goes back with ServerMessageBoxChosen). */
@@ -301,6 +303,9 @@ public:
 	/** The attack button, Count times (for test runs): fires or swings what's equipped. */
 	UFUNCTION(Exec)
 	void attack(int32 Count = 1);
+	/** The attack button pressed and let go (left click): attacks, or in a conversation skips the line. */
+	UFUNCTION(Exec)
+	void click();
 	/** Debug: logs a record's fields ("Plugin.esm:hex" or "TYPE:EditorId", e.g. NPC_:LvlRadroach), each as hex. */
 	UFUNCTION(Exec)
 	void dumprecord(const FString& Form);

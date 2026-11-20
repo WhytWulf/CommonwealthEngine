@@ -20,6 +20,12 @@ namespace
 	}
 }
 
+bool FCEBehaviorRuntime::IsLocomotionClip(const FString& Path)
+{
+	const FString Name = FPaths::GetBaseFilename(Path).ToLower();
+	return Name.Contains(TEXT("walk")) || Name.Contains(TEXT("run")) || Name.Contains(TEXT("jog")) || Name.Contains(TEXT("sprint"));
+}
+
 TArray<TPair<FString, float>> FCEBehaviorPose::Leaves() const
 {
 	TArray<TPair<FString, float>> Out;
@@ -597,7 +603,14 @@ void FCEBehaviorRuntime::Advance(FRef R, float Dt)
 		float After = Before + Dt * Speed;
 		const bool bLoop = N.Mode == 1 || N.Mode == 3;
 		bool bWrapped = false;
-		if (bLoop)
+		if (bLoop && SyncPhase >= 0.f && S.Clip && !S.Clip->IsAdditive() && IsLocomotionClip(S.Clip->Path))
+		{
+			// A walk or run cycle kept in step with the leader's legs (the first-person arms' with the body's): the game
+			// syncs them, and at their own rate (the guns' 0.2) a stride takes seconds and the arms look frozen.
+			After = FMath::Clamp(SyncPhase, 0.f, 1.f) * Length;
+			bWrapped = After < Before - Length * 0.5f;
+		}
+		else if (bLoop)
 		{
 			if (After >= Length) { After = FMath::Fmod(After, Length); bWrapped = true; }
 			if (After < 0.f) After += Length;

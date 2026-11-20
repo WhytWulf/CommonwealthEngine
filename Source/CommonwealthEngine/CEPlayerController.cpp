@@ -1184,6 +1184,11 @@ void ACEPlayerController::ShowSubtitle(const FString& Speaker, const FString& Te
 	if (Hud) Hud->ShowSubtitle(Speaker, Text, Seconds);
 }
 
+void ACEPlayerController::HideSubtitle()
+{
+	if (Hud) Hud->HideSubtitle();
+}
+
 void ACEPlayerController::ClientDialogueChoices_Implementation(int32 Id, const TArray<FString>& Prompts)
 {
 	UE_LOG(LogCommonwealth, Log, TEXT("Dialogue choices %d: %s"), Id, *FString::Join(Prompts, TEXT(" | ")));
@@ -2091,6 +2096,14 @@ void ACEPlayerController::attack(int32 Count)
 		FTimerHandle Handle;
 		GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(Body, [Body] { Body->ServerAttack(); }), 0.05f + i * 0.4f, false);
 	}
+}
+
+void ACEPlayerController::click()
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (!Body) return;
+	UE_LOG(LogCommonwealth, Log, TEXT("click: %s"), Body->IsInConversation() ? TEXT("in a conversation") : TEXT("attack"));
+	Body->ClickAttack();
 }
 
 void ACEPlayerController::hurt(const FString& Who, float Damage)

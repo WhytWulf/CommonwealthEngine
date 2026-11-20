@@ -160,19 +160,40 @@ void ACEGameState::MulticastSound_Implementation(FCENetForm Descriptor, FVector 
 }
 
 void ACEGameState::SpeakForAll(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, const FVector* Location,
-	const FFormKey& OutputModel)
+	const FFormKey& OutputModel, const FFormKey& SpeakerForm)
 {
-	if (HasAuthority()) MulticastSpeak(VoicePath, Speaker, Subtitle, Seconds, Follow, Location ? *Location : FVector::ZeroVector, Location != nullptr, FCENetForm(OutputModel));
+	if (HasAuthority()) MulticastSpeak(VoicePath, Speaker, Subtitle, Seconds, Follow, Location ? *Location : FVector::ZeroVector, Location != nullptr, FCENetForm(OutputModel),
+		FCENetForm(SpeakerForm));
+}
+
+void ACEGameState::StopSpeakingForAll(const FFormKey& SpeakerForm)
+{
+	if (HasAuthority()) MulticastStopSpeaking(FCENetForm(SpeakerForm));
+}
+
+void ACEGameState::MulticastStopSpeaking_Implementation(FCENetForm SpeakerForm)
+{
+	int32 Handle = 0;
+	if (LocalVoices.RemoveAndCopyValue(SpeakerForm.ToFormKey(), Handle) && Handle)
+	{
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this)) Audio->Stop(Handle, 0.1f);
+	}
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		ACEPlayerController* PC = Cast<ACEPlayerController>(It->Get());
+		if (PC && PC->IsLocalController()) PC->HideSubtitle();
+	}
 }
 
 void ACEGameState::MulticastSpeak_Implementation(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, FVector Location, bool bPlaced,
-	FCENetForm OutputModel)
+	FCENetForm OutputModel, FCENetForm SpeakerForm)
 {
 	USceneComponent* Attach = Follow ? Follow->GetRootComponent() : nullptr;
 	const FVector Where = Attach ? Attach->GetComponentLocation() + FVector(0, 0, 60) : Location;
 	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this); Audio && !VoicePath.IsEmpty())
 	{
-		Audio->PlayVoice(VoicePath, (Attach || bPlaced) ? &Where : nullptr, Attach, OutputModel.ToFormKey());
+		const int32 Voice = Audio->PlayVoice(VoicePath, (Attach || bPlaced) ? &Where : nullptr, Attach, OutputModel.ToFormKey());
+		if (!SpeakerForm.ToFormKey().IsNull()) LocalVoices.Add(SpeakerForm.ToFormKey(), Voice);
 	}
 	// The subtitle for players near enough to hear it.
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)

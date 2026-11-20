@@ -92,6 +92,8 @@ public:
 	 * clips are user-controlled with nothing bound to them: the game keeps them in step with the body's legs.
 	 */
 	void SetSyncPhase(float Phase) { SyncPhase = Phase; }
+	/** Whether a clip is a walk, run, jog or sprint cycle (by its file name), the ones SetSyncPhase keeps in step. */
+	static bool IsLocomotionClip(const FString& Path);
 	double Get(FName Variable) const { const double* V = Values.Find(Variable); return V ? *V : 0.0; }
 
 	/**

@@ -60,6 +60,7 @@ namespace
 	TAutoConsoleVariable<float> CVarFirstPersonScale(TEXT("ce.Camera.FirstPersonScale"), 0.5f,
 		TEXT("First-person arms and weapon are drawn shrunk toward the eye by this much (looks the same; keeps them out of walls)."));
 	TAutoConsoleVariable<int32> CVarFirstPersonDebug(TEXT("ce.Camera.FirstPersonDebug"), 0, TEXT("Debug (bits): 1 first-person arms drawn as ordinary primitives, 4 the weapon too, 2 copies always refresh bones, 8 the owner's body copy follows the body's pose."));
+	TAutoConsoleVariable<float> CVarFirstPersonBob(TEXT("ce.Camera.FirstPersonBob"), 1.f, TEXT("How much the first-person arms bob and sway with the body's chest as it walks and runs (0 = held still at the eye)."));
 	TAutoConsoleVariable<bool> CVarFirstPersonCameraBone(TEXT("ce.Camera.FirstPersonCameraBone"), true, TEXT("First-person arms follow their rig's Camera node as animations turn it (the view stays put; the arms move)."));
 	TAutoConsoleVariable<bool> CVarFirstPersonFurnitureCamera(TEXT("ce.Camera.FirstPersonFurnitureCamera"), true, TEXT("In furniture only the first person animates, look through the first-person rig's animated Camera node (as the game does)."));
 	TAutoConsoleVariable<bool> CVarFirstPersonLog(TEXT("ce.Camera.FirstPersonLog"), false, TEXT("Log where the first-person arms are placed (each second)."));
@@ -165,6 +166,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACECharacter, bNoClip);
 	DOREPLIFETIME(ACECharacter, bPipboyHidden);
+	DOREPLIFETIME_CONDITION(ACECharacter, bInConversation, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, Appearance);
 	DOREPLIFETIME(ACECharacter, Special);
 	DOREPLIFETIME_CONDITION(ACECharacter, Progression, COND_OwnerOnly);
@@ -213,6 +215,11 @@ void ACECharacter::Tick(float DeltaSeconds)
 	{
 		NextCrimeTick = GetWorld()->GetTimeSeconds() + 2.0;
 		TickCrime();
+	}
+	if (HasAuthority() && !IsNpc())
+	{
+		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		bInConversation = Scripts && Scripts->IsPlayerInConversation();
 	}
 	UpdateWater();
 	UpdateSnow(DeltaSeconds);
@@ -1752,8 +1759,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 			for (const FCEBehaviorPose::FNode& Node : Pose->Nodes)
 			{
 				if (!Node.Clip || Node.Clip->IsAdditive() || Node.Clip->Duration <= 0.f) continue;
-				const FString Name = FPaths::GetBaseFilename(Node.Clip->Path).ToLower();
-				if (!Name.Contains(TEXT("walk")) && !Name.Contains(TEXT("run")) && !Name.Contains(TEXT("jog")) && !Name.Contains(TEXT("sprint"))) continue;
+				if (!FCEBehaviorRuntime::IsLocomotionClip(Node.Clip->Path)) continue;
 				const TPair<FString, float>* Leaf = Leaves.FindByPredicate([&](const TPair<FString, float>& L) { return L.Key == Node.Clip->Path; });
 				const float Weight = Leaf ? Leaf->Value : 0.f;
 				if (Weight <= Best) continue;
@@ -1773,9 +1779,18 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 			}
 		}
 		static double FirstLogAt = 0.0;
-		if (CVarFirstPersonLog.GetValueOnGameThread() && FPlatformTime::Seconds() - FirstLogAt > 1.0)
+		if (CVarFirstPersonLog.GetValueOnGameThread() && FPlatformTime::Seconds() - FirstLogAt > 0.25)
 		{
 			FirstLogAt = FPlatformTime::Seconds();
+			if (const USkeletalMeshComponent* Rig = FirstPersonParts.Num() ? FirstPersonParts[0].Get() : nullptr)
+			{
+				// Where the right hand is in view space (forward, right, up): moving while walking means the arms bob.
+				if (const APlayerController* PC = Cast<APlayerController>(GetController()); PC && PC->PlayerCameraManager)
+				{
+					const FVector Eye = PC->PlayerCameraManager->GetCameraLocation();
+					UE_LOG(LogCEWorld, Log, TEXT("First person hand in view: %s"), *PC->PlayerCameraManager->GetCameraRotation().UnrotateVector(Rig->GetSocketLocation(TEXT("RArm_Hand")) - Eye).ToCompactString());
+				}
+			}
 			FCEBehaviorPose Probe;
 			FirstPerson->BuildPose(Probe);
 			FString Leaves;
@@ -1785,6 +1800,23 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 			{
 				if (!Node.Clip) continue;
 				Tracks += FString::Printf(TEXT(" [%s %d tracks"), *FPaths::GetBaseFilename(Node.Clip->Path), Node.Clip->TrackBones.Num());
+				{
+					// The tracks the clip moves most over its length (what makes it look like walking).
+					TArray<TPair<float, FString>> Moving;
+					for (int32 T = 0; T < Node.Clip->TrackBones.Num(); ++T)
+					{
+						const FTransform A = Node.Clip->Sample(T, 0.f);
+						float Most = 0.f;
+						for (int32 q = 1; q < 8; ++q)
+						{
+							const FTransform Q = Node.Clip->Sample(T, Node.Clip->Duration * q / 8.f);
+							Most = FMath::Max(Most, FMath::Max(FMath::RadiansToDegrees(A.GetRotation().AngularDistance(Q.GetRotation())), float(FVector::Dist(A.GetLocation(), Q.GetLocation())) * 3.f));
+						}
+						if (Most > 0.5f) Moving.Emplace(Most, Node.Clip->TrackBones[T].ToString());
+					}
+					Moving.Sort([](const TPair<float, FString>& X, const TPair<float, FString>& Y) { return X.Key > Y.Key; });
+					for (int32 m = 0; m < FMath::Min(8, Moving.Num()); ++m) Tracks += FString::Printf(TEXT(" ~%s %.1f"), *Moving[m].Value, Moving[m].Key);
+				}
 				for (int32 T = 0; T < Node.Clip->TrackBones.Num(); ++T)
 				{
 					const FString Name = Node.Clip->TrackBones[T].ToString();
@@ -2472,8 +2504,38 @@ void ACECharacter::PlaceFirstPerson(const FMinimalViewInfo& View)
 		const FTransform Rest = FAnimationRuntime::GetComponentSpaceTransformRefPose(Arms->GetSkeletalMeshAsset()->GetRefSkeleton(), Bone);
 		Turn = Rest.GetRotation() * CameraPose.GetRotation().Inverse();
 	}
-	const FQuat Rotation = View.Rotation.Quaternion() * FRotator(0.0, 90.0, 0.0).Quaternion() * Turn;
-	Arms->SetWorldLocationAndRotation(View.Location - Rotation.RotateVector(Camera), Rotation);
+	FQuat Rotation = View.Rotation.Quaternion() * FRotator(0.0, 90.0, 0.0).Quaternion() * Turn;
+	FVector Location = View.Location - Rotation.RotateVector(Camera);
+	// The arms hang from the chest, and the eye is held steady: as the body's chest bobs and sways with the stride
+	// (its own clips move little, the body's a lot), the arms move with it about the eye. The chest's slow drift (its
+	// stance, a weapon's pose) is followed, so only the stride's motion shows.
+	static const FName ChestBone(TEXT("Chest"));
+	const float Bob = CVarFirstPersonBob.GetValueOnGameThread();
+	if (const int32 Chest = GetMesh()->GetBoneIndex(ChestBone); Chest != INDEX_NONE && Bob > 0.f)
+	{
+		const FTransform Now = GetMesh()->GetBoneTransform(Chest, FTransform::Identity);
+		const float Dt = FMath::Min(GetWorld()->GetDeltaSeconds(), 0.1f);
+		if (!bFirstPersonChestRest || FVector::Dist(Now.GetLocation(), FirstPersonChestRest.GetLocation()) > 60.0)
+		{
+			FirstPersonChestRest = Now;
+			bFirstPersonChestRest = true;
+		}
+		const float Follow = 1.f - FMath::Exp(-Dt / 0.4f);
+		FirstPersonChestRest.SetLocation(FMath::Lerp(FirstPersonChestRest.GetLocation(), Now.GetLocation(), double(Follow)));
+		FirstPersonChestRest.SetRotation(FQuat::Slerp(FirstPersonChestRest.GetRotation(), Now.GetRotation(), Follow));
+		// In the body's mesh space, then the world's; kept to a stride's worth.
+		const FQuat MeshRotation = GetMesh()->GetComponentQuat();
+		const FVector Offset = MeshRotation.RotateVector(Now.GetLocation() - FirstPersonChestRest.GetLocation()).GetClampedToMaxSize(8.0) * Bob;
+		FQuat Sway = MeshRotation * (Now.GetRotation() * FirstPersonChestRest.GetRotation().Inverse()) * MeshRotation.Inverse();
+		FVector Axis;
+		float Angle;
+		Sway.ToAxisAndAngle(Axis, Angle);
+		Sway = FQuat(Axis, FMath::Clamp(FMath::UnwindRadians(Angle), -0.12f, 0.12f) * Bob * 0.5f);
+		// Turned about the eye, so the view's centre stays.
+		Rotation = Sway * Rotation;
+		Location = View.Location + Sway.RotateVector(Location - View.Location) + Offset;
+	}
+	Arms->SetWorldLocationAndRotation(Location, Rotation);
 	static int32 AppliedDebug = 0;
 	if (const int32 Debug = CVarFirstPersonDebug.GetValueOnGameThread(); Debug != AppliedDebug)
 	{

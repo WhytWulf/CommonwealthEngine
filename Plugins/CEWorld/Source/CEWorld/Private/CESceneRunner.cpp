@@ -639,7 +639,13 @@ bool UCEScriptSubsystem::Greet(const FFormKey& Speaker, TFunction<void()> OnDone
 		const FFormKey Info = PickInfo(G.Key, Speaker, G.Value, false);
 		if (Info.IsNull()) continue;
 		UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s greets with %s (topic %s)"), *Speaker.ToString(), *Info.ToString(), *G.Key.ToString());
-		SayInfo(Speaker, Info, G.Value, false, MoveTemp(OnDone));
+		// Talking with the player while it's said (a scene it starts takes over from there).
+		++Greeting.FindOrAdd(Speaker);
+		SayInfo(Speaker, Info, G.Value, false, [this, Speaker, OnDone = MoveTemp(OnDone)]()
+		{
+			if (int32* Count = Greeting.Find(Speaker); Count && --*Count <= 0) Greeting.Remove(Speaker);
+			if (OnDone) OnDone();
+		});
 		return true;
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s has no greeting"), *Speaker.ToString());
@@ -740,13 +746,88 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 			Line.OutputModel = OutputModel;
 			SpeakLine(Line);
 		}
-		FTimerHandle Handle;
-		GetWorld()->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [WeakSayNext]()
+		// Heard out (or skipped: SkipConversationLine runs the next early and drops this).
+		const int32 LineId = NextLineId++;
+		FActiveLine& Active = ActiveLines.Add(LineId);
+		Active.Speaker = Speaker;
+		Active.Next = WeakSayNext;
+		GetWorld()->GetTimerManager().SetTimer(Active.Timer, FTimerDelegate::CreateWeakLambda(this, [this, LineId, WeakSayNext]()
 		{
+			ActiveLines.Remove(LineId);
 			if (const TSharedPtr<TFunction<void()>> Fn = WeakSayNext.Pin()) (*Fn)();
 		}), FMath::Max(0.1f, L.Seconds + CVarLineGap.GetValueOnGameThread()), false);
 	};
 	(*SayNext)();
+}
+
+namespace SceneRunnerDetail
+{
+	/** A scene with the player's dialogue choices in it, at a phase where talk is going on (choices up, lines being
+	 *  said): not one the player's merely part of while others walk about (they may want to fight then). */
+	bool IsConversationNow(const FCESceneRun& Run)
+	{
+		if (Run.bEnded || Run.bWaiting) return false;
+		if (!Run.Record.Actions.ContainsByPredicate([](const FSceneRecord::FAction& A) { return A.Type == FSceneRecord::EAction::PlayerDialogue; })) return false;
+		for (int32 i = 0; i < Run.Record.Actions.Num() && i < Run.Actions.Num(); ++i)
+		{
+			const FSceneRecord::EAction Type = Run.Record.Actions[i].Type;
+			const bool bTalk = Type == FSceneRecord::EAction::PlayerDialogue || Type == FSceneRecord::EAction::NpcResponseDialogue || Type == FSceneRecord::EAction::Dialogue;
+			if (bTalk && Run.Actions[i].bStarted && !Run.Actions[i].bDone) return true;
+		}
+		return false;
+	}
+}
+
+bool UCEScriptSubsystem::IsPlayerInConversation() const
+{
+	// Someone greeting the player while their line is being said (a line whose timer's gone was cut off by a load).
+	for (const TPair<int32, FActiveLine>& L : ActiveLines)
+	{
+		if (Greeting.Contains(L.Value.Speaker) && GetWorld()->GetTimerManager().IsTimerActive(L.Value.Timer)) return true;
+	}
+	for (const TPair<FFormKey, TSharedPtr<FCESceneRun>>& Pair : SceneRuns)
+	{
+		if (SceneRunnerDetail::IsConversationNow(*Pair.Value)) return true;
+	}
+	return false;
+}
+
+bool UCEScriptSubsystem::SkipConversationLine()
+{
+	// Who's in the conversation: the player and the actors of the scenes offering them choices.
+	TSet<FFormKey> Talking;
+	Talking.Add(PlayerReference());
+	for (const TPair<FFormKey, int32>& G : Greeting) Talking.Add(G.Key);
+	for (const TPair<FFormKey, TSharedPtr<FCESceneRun>>& Pair : SceneRuns)
+	{
+		const FCESceneRun& Run = *Pair.Value;
+		if (!SceneRunnerDetail::IsConversationNow(Run)) continue;
+		for (const FSceneRecord::FAction& A : Run.Record.Actions)
+		{
+			const FFormKey Actor = SceneActor(Run, A.Alias);
+			if (!Actor.IsNull()) Talking.Add(Actor);
+		}
+	}
+	TArray<TWeakPtr<TFunction<void()>>> Next;
+	for (auto It = ActiveLines.CreateIterator(); It; ++It)
+	{
+		if (!Talking.Contains(It.Value().Speaker)) continue;
+		GetWorld()->GetTimerManager().ClearTimer(It.Value().Timer);
+		if (StopSpeaking) StopSpeaking(It.Value().Speaker);
+		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Line: %s skipped"), *It.Value().Speaker.ToString());
+		Next.Add(It.Value().Next);
+		It.RemoveCurrent();
+	}
+	// The next lines a moment later (not inside the click), as their timers would have.
+	for (const TWeakPtr<TFunction<void()>>& N : Next)
+	{
+		FTimerHandle Handle;
+		GetWorld()->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [N]()
+		{
+			if (const TSharedPtr<TFunction<void()>> Fn = N.Pin()) (*Fn)();
+		}), 0.05f, false);
+	}
+	return Next.Num() > 0;
 }
 
 FString UCEScriptSubsystem::DescribeScenes() const

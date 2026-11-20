@@ -203,6 +203,13 @@ public:
 	TFunction<void(const FFormKey& MusicType, bool bAdd)> ChangeMusic;
 	/** Dialogue: a line spoken (voice and subtitle for everyone). */
 	TFunction<void(const FCESpokenLine& Line)> SpeakLine;
+	/** A line cut short (skipped): its speaker's voice and subtitle stop. */
+	TFunction<void(const FFormKey& Speaker)> StopSpeaking;
+	/** Whether the player is in a conversation: a scene offering them dialogue choices is playing. */
+	bool IsPlayerInConversation() const;
+	/** The player clicked through: the lines being said in their conversation (theirs, and those of the actors in the
+	 *  scene with them) end now and the next follows. False if none was being said. */
+	bool SkipConversationLine();
 	/** The player's dialogue choices (positive, negative, neutral, question; empty = not offered); OnChosen with the
 	 *  index picked. False if it can't be shown (the first is taken). */
 	TFunction<bool(const TArray<FString>& Prompts, TFunction<void(int32 Choice)> OnChosen)> ShowDialogueChoices;
@@ -489,6 +496,17 @@ private:
 	double MovieStartedAt = -1.0;
 	bool bInPlayBink = false;
 	TMap<FFormKey, TSharedPtr<struct FCESceneRun>> SceneRuns;
+	/** Lines being said: who, and what says the next when it's over (a skip calls it early). */
+	struct FActiveLine
+	{
+		FFormKey Speaker;
+		FTimerHandle Timer;
+		TWeakPtr<TFunction<void()>> Next;
+	};
+	TMap<int32, FActiveLine> ActiveLines;
+	/** Actors greeting the player (talked to, or force-greeting): a conversation until what they say is said. */
+	TMap<FFormKey, int32> Greeting;
+	int32 NextLineId = 1;
 	TMap<FFormKey, TSharedPtr<struct FDialogueInfo>> DialogueInfos;
 	TMap<FFormKey, FName> DialogueInfoPlugins;
 	/** Greeting topics (topic, its quest), highest priority first; read on the first greeting. */

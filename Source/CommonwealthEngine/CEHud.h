@@ -26,6 +26,7 @@ public:
 	void PushMessage(const FString& Text);
 	/** A spoken line's subtitle (and who says it), shown for Seconds. */
 	void ShowSubtitle(const FString& Speaker, const FString& Text, float Seconds);
+	void HideSubtitle();
 	/** A quest update: the quest's name with "added" / "completed" / "failed" over its objectives, as the game shows. */
 	void PushQuest(const FCEQuestNotice& Notice);
 	/** A featured item taken: its message in the list and its animated Vault Boy (Swf, under Interface/) top left. */
