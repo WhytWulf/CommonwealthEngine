@@ -51,6 +51,7 @@ FFormKey FRecordData::ResolveFormId(uint32 FileFormId) const
 
 FFormKey FRecordData::GetFormKey(uint32 Tag, int32 Offset) const
 {
+	if (Offset == 0 && Tag == CEData::MakeTag("NAME") && !BaseOverride.IsNull()) return BaseOverride;
 	uint32 Raw = 0;
 	return Read(Tag, Offset, Raw) ? ResolveFormId(Raw) : FFormKey();
 }

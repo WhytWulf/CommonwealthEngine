@@ -2037,6 +2037,7 @@ void ACEPlayerController::dumprecord(const FString& Form)
 	}
 	const uint32 T = Record.Type;
 	UE_LOG(LogCommonwealth, Log, TEXT("dumprecord %s: %s %c%c%c%c from %s, %d fields"), *Form, *Key.ToString(), TCHAR(T & 0xFF), TCHAR((T >> 8) & 0xFF), TCHAR((T >> 16) & 0xFF), TCHAR(T >> 24), *Record.Plugin.ToString(), Record.Fields.Num());
+	if (!Record.BaseOverride.IsNull()) UE_LOG(LogCommonwealth, Log, TEXT("  base swapped (Base Object Swapper) to %s"), *Record.BaseOverride.ToString());
 	TMap<uint32, int32> Seen;
 	for (const FRecordData::FField& F : Record.Fields)
 	{

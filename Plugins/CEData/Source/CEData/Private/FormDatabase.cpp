@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEData/FormDatabase.h"
+#include "CEData/BaseObjectSwap.h"
 #include "CEData/DataPath.h"
 #include "CEData/LoadOrder.h"
 #include "CEData/PluginScanner.h"
@@ -137,17 +138,25 @@ bool FFormDatabase::Read(const FFormKey& Form, FRecordData& Out, FString& OutErr
 		return false;
 	}
 	const FPluginFile& File = *Plugins[Location->Plugin];
-	FScopeLock Lock(&File.Lock);
-	if (!File.Reader)
 	{
-		File.Reader.Reset(IFileManager::Get().CreateFileReader(*File.Path));
+		FScopeLock Lock(&File.Lock);
 		if (!File.Reader)
 		{
-			OutError = FString::Printf(TEXT("Cannot open '%s'"), *File.Path);
-			return false;
+			File.Reader.Reset(IFileManager::Get().CreateFileReader(*File.Path));
+			if (!File.Reader)
+			{
+				OutError = FString::Printf(TEXT("Cannot open '%s'"), *File.Path);
+				return false;
+			}
 		}
+		if (!FRecordData::ReadAt(*File.Reader, Location->Offset, File.Name, File.Masters, Out, OutError)) return false;
 	}
-	return FRecordData::ReadAt(*File.Reader, Location->Offset, File.Name, File.Masters, Out, OutError);
+	// Outside the file's lock: deciding a swap can read the reference's cell and location.
+	if (BaseSwapper && (Out.Type == CEData::MakeTag("REFR") || Out.Type == CEData::MakeTag("ACHR")))
+	{
+		Out.BaseOverride = BaseSwapper->Swap(*this, Out, Out.GetFormKey(CEData::MakeTag("NAME")));
+	}
+	return true;
 }
 
 TConstArrayView<FFormKey> FFormDatabase::GetCellNavmeshes(const FFormKey& Cell) const

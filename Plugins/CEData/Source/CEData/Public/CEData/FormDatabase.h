@@ -48,8 +48,10 @@ public:
 	/** File name of a plugin by its index in the load order (FLocation::Plugin). */
 	FName GetPluginName(int32 Index) const { return Plugins.IsValidIndex(Index) ? Plugins[Index]->Name : NAME_None; }
 
-	/** Reads the winning record of a form. */
+	/** Reads the winning record of a form. A placed reference comes with its swapped base (SetBaseObjectSwapper). */
 	bool Read(const FFormKey& Form, FRecordData& Out, FString& OutError) const;
+	/** Base Object Swapper rules every placed reference read goes through (set once, while loading). */
+	void SetBaseObjectSwapper(TSharedPtr<const class FBaseObjectSwapper> Swapper) { BaseSwapper = MoveTemp(Swapper); }
 
 	/**
 	 * Placed references (REFR, ACHR, projectiles...) whose winning record sits
@@ -118,6 +120,7 @@ public:
 	static constexpr float CellSize = 4096.f;
 
 private:
+	TSharedPtr<const class FBaseObjectSwapper> BaseSwapper;
 	struct FPluginFile
 	{
 		FString Path;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEGameData.h"
+#include "CEData/BaseObjectSwap.h"
 #include "CEData/FaceBoneRegions.h"
 #include "CEData/LooksMenuOverlays.h"
 #include "CEData/LooksMenuBody.h"
@@ -122,6 +123,31 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 	}
 	Data->Vfs.SetLooseIndex(Mo2.BuildDataIndex());
 	Data->GameDataDir = Mo2.GameDataDir();
+
+	// Base Object Swapper files (Data/*_SWAP.ini, read in name order): placed references get other bases.
+	{
+		TArray<FBaseSwapRule> Rules;
+		TArray<FString> Problems;
+		int32 Files = 0;
+		for (const FString& Path : Data->Vfs.FindPaths(TEXT(""), TEXT("_swap.ini")))
+		{
+			if (Path.Contains(TEXT("/"))) continue;
+			TArray64<uint8> Bytes;
+			FString Error;
+			if (!Data->Vfs.ReadFile(Path, Bytes, Error)) continue;
+			FUTF8ToTCHAR Text(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), int32(Bytes.Num()));
+			Rules.Append(CEData::ParseBaseSwapIni(FString(Text.Length(), Text.Get()), Path, &Problems));
+			++Files;
+		}
+		if (Rules.Num())
+		{
+			TSharedRef<FBaseObjectSwapper> Swapper = MakeShared<FBaseObjectSwapper>();
+			Swapper->Build(Data->Database, Rules, &Problems);
+			UE_LOG(LogCEWorld, Log, TEXT("Base object swaps: %d of %d rules from %d files apply (%d lines skipped)"), Swapper->NumRules(), Rules.Num(), Files, Problems.Num());
+			for (int32 i = 0; i < FMath::Min(Problems.Num(), 20); ++i) UE_LOG(LogCEWorld, Verbose, TEXT("Base object swaps: %s"), *Problems[i]);
+			if (!Swapper->IsEmpty()) Data->Database.SetBaseObjectSwapper(Swapper);
+		}
+	}
 
 	// Everything left out or read in part, so a broken load order explains itself instead of failing.
 	for (const FLoadOrderIssue& Issue : Data->LoadOrder.GetIssues())

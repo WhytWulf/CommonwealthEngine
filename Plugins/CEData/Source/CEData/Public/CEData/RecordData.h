@@ -30,6 +30,8 @@ struct CEDATA_API FRecordData
 
 	TArray<uint8> Data;
 	TArray<FField> Fields;
+	/** Placed references: the base a Base Object Swapper file gives it instead of its NAME (FBaseObjectSwapper). */
+	FFormKey BaseOverride;
 
 	bool IsDeleted() const { return (Flags & 0x20) != 0; }
 	bool IsInitiallyDisabled() const { return (Flags & 0x800) != 0; }
