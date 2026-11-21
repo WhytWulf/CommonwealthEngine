@@ -177,11 +177,14 @@ def wind_collection():
     # Reused if present: the wind materials reference it, so it can't be deleted and recreated.
     mpc = unreal.load_asset('%s/MPC_CE_Wind' % FOLDER) or unreal.AssetToolsHelpers.get_asset_tools().create_asset(
         'MPC_CE_Wind', FOLDER, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
+    have = {str(v.get_editor_property('parameter_name')): v for v in mpc.get_editor_property('vector_parameters')}
     params = []
     for name in ('Wind', 'WindCamera'):
-        v = unreal.CollectionVectorParameter()
-        v.set_editor_property('parameter_name', name)
-        v.set_editor_property('default_value', unreal.LinearColor(1, 0, 0, 0))
+        v = have.get(name)
+        if v is None:
+            v = unreal.CollectionVectorParameter()
+            v.set_editor_property('parameter_name', name)
+            v.set_editor_property('default_value', unreal.LinearColor(1, 0, 0, 0))
         params.append(v)
     mpc.set_editor_property('vector_parameters', params)
     save(mpc)
@@ -195,14 +198,20 @@ def weather_collection():
     """MPC_CE_Weather: Surface = (wetness, snow cover, rain, unused) 0..1; Drift = (direction the lying snow was blown,
     xy unit, strength 0..1, unused); SkyCapture = the top-down roof depth
     capture round the camera (centre x, y, width, capture height; cm, absolute; width 0 = none); Splash0-3 = recent
-    splashes on water (x, y, surface z, start time in world seconds)."""
+    splashes on water (x, y, surface z, start time in world seconds); Prints = the print map's window (centre x, y,
+    width of the map in cm, 1 when drawn; see UCEPrintsSubsystem)."""
     mpc = unreal.load_asset('%s/MPC_CE_Weather' % FOLDER) or unreal.AssetToolsHelpers.get_asset_tools().create_asset(
         'MPC_CE_Weather', FOLDER, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
+    # Parameters already there are kept as they are (materials find them by their ids: new ids would leave every
+    # material not regenerated in this run failing to compile).
+    have = {str(v.get_editor_property('parameter_name')): v for v in mpc.get_editor_property('vector_parameters')}
     params = []
-    for name in ('Surface', 'SkyCapture', 'Splash0', 'Splash1', 'Splash2', 'Splash3', 'Drift'):
-        v = unreal.CollectionVectorParameter()
-        v.set_editor_property('parameter_name', name)
-        v.set_editor_property('default_value', unreal.LinearColor(0, 0, 0, -100))
+    for name in ('Surface', 'SkyCapture', 'Splash0', 'Splash1', 'Splash2', 'Splash3', 'Drift', 'Prints'):
+        v = have.get(name)
+        if v is None:
+            v = unreal.CollectionVectorParameter()
+            v.set_editor_property('parameter_name', name)
+            v.set_editor_property('default_value', unreal.LinearColor(0, 0, 0, -100))
         params.append(v)
     mpc.set_editor_property('vector_parameters', params)
     save(mpc)
@@ -221,15 +230,32 @@ def sky_depth_target():
     return rt
 
 
+def prints_target():
+    """RT_CE_Prints: how deep the ground is pressed (1 = a full print, < 0 a rim pushed up), top down, tiling the world
+    (wrapped: a 4096 cm square repeats), drawn by UCEPrintsSubsystem round the camera and fading."""
+    rt = unreal.load_asset('%s/RT_CE_Prints' % FOLDER) or unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+        'RT_CE_Prints', FOLDER, unreal.TextureRenderTarget2D, unreal.TextureRenderTargetFactoryNew())
+    rt.set_editor_property('render_target_format', unreal.TextureRenderTargetFormat.RTF_R16F)
+    rt.set_editor_property('size_x', 2048)
+    rt.set_editor_property('size_y', 2048)
+    rt.set_editor_property('address_x', unreal.TextureAddress.TA_WRAP)
+    rt.set_editor_property('address_y', unreal.TextureAddress.TA_WRAP)
+    rt.set_editor_property('clear_color', unreal.LinearColor(0, 0, 0, 0))
+    save(rt)
+    return rt
+
+
 WEATHER_MPC = None
 SKY_DEPTH = None
+PRINTS = None
 
 # Weather on surfaces (our model; the game keeps no such state that we know of). Shared by two custom nodes, one
 # returning (base colour, roughness), the other the tangent-space normal:
 # - Wet: darker and glossier while it rains, drying after (S.x); flat ground most.
-# - Running water (S.z, rain now): rivulets and a sliding sheet down the fall line of sloped and steep faces and
-#   characters, in world space.
+# - Running water (S.z, rain now): thin rivulets, each led by a sliding drop, and clinging beads on sloped and steep
+#   faces and characters, in world space; a faint film where they're too small to draw.
 # - Puddles where flat ground is soaked, with rain ripples on flat surfaces.
+# - Prints (RT_CE_Prints round the camera): pressed into snow and wet ground.
 # - Snow (S.y): settles on up-facing surfaces and, with the wind it fell in (Drift: direction the snow travelled,
 #   strength), on faces turned into that wind; smooths the surface under it.
 # Only where the sky reaches: the roof capture (below the highest surface there = sheltered), looked up a little out
@@ -243,17 +269,33 @@ SURFACE_WEATHER_COMMON = """struct FW
         f = f * f * (3.0 - 2.0 * f);
         return lerp(lerp(hash(i), hash(i + float2(1, 0)), f.x), lerp(hash(i + float2(0, 1)), hash(i + float2(1, 1)), f.x), f.y);
     }
-    // Running water on one world plane: u across the slope, v up it (cm). (rivulet, bead at its front, across, sheet).
-    float4 run(float u, float v, float t)
+    // Running water on one world plane: u across the slope, v up it (cm). Rivulets: thin (about a centimetre) trails
+    // down the fall line in lanes 4 cm apart, meandering, about a third of the lanes running; in each a drop slides
+    // down at its own pace, the wet trail it leaves fading behind it. (trail, drop at its front, across the trail
+    // -1..1, clinging bead) and the bead's slope in the plane (u, v).
+    float4 run(float u, float v, float t, out float2 bn)
     {
-        float uu = u / 14.0 + (noise(float2(u / 40.0, v / 90.0)) - 0.5) * 1.4;
+        float m = (noise(float2(u / 23.0, v / 37.0)) - 0.5) * 1.1 + (noise(float2(u / 9.0, v / 11.0)) - 0.5) * 0.35;
+        float uu = u / 4.0 + m;
         float col = floor(uu);
-        float h = hash(float2(col, 3.7)), h2 = hash(float2(col, 9.1));
+        float h = hash(float2(col, 3.7)), h2 = hash(float2(col, 9.1)), h3 = hash(float2(col, 5.3));
         float x = frac(uu) - 0.5;
-        float flow = frac(v / 160.0 + t * (0.5 + h2) + h * 5.0);
-        float core = (1.0 - smoothstep(0.12, 0.3, abs(x))) * step(0.55, h);
-        float sheet = smoothstep(0.6, 0.85, noise(float2(u / 45.0, v / 30.0 + t * 1.6)));
-        return float4(core * (0.45 + 0.55 * exp(-flow * 3.0)), core * exp(-flow * 7.0), x, sheet);
+        float len = 80.0 + 220.0 * h3;
+        float behind = frac(v / len + t * (18.0 + 40.0 * h2) / len + h * 7.0);
+        float on = step(0.62, h);
+        float core = (1.0 - smoothstep(0.07, 0.2, abs(x))) * on;
+        float trail = core * (0.25 + 0.75 * exp(-behind * 4.0));
+        float drop = (1.0 - smoothstep(0.1, 0.26, abs(x))) * on * exp(-pow(behind * len / 1.6, 2.0));
+        // Beads: drops clinging to the face on a 3 cm grid, a little longer than wide.
+        float2 q = float2(u, v) / 3.0;
+        float2 cell = floor(q);
+        float2 c = float2(hash(cell + 1.7), hash(cell + 4.1)) * 0.6 + 0.2;
+        float r = 0.1 + 0.16 * pow(hash(cell + 8.3), 2.0);
+        float2 d = (frac(q) - c) / r * float2(1.0, 0.8);
+        float dd = dot(d, d);
+        float bead = (1.0 - smoothstep(0.55, 1.0, dd)) * step(0.64, hash(cell + 0.37));
+        bn = d * bead;
+        return float4(trail, drop, x / 0.2 * core, bead);
     }
 };
 FW w;
@@ -291,12 +333,12 @@ float shelter = own > 0.5 ? 1.0 : open;
 float snow = saturate(cover * 1.4 * reach - 0.4 + (n - 0.5) * 0.3) * shelter;
 // Foliage (leaf cards face up whatever the leaf does): clumps of snow, not white trees.
 snow *= lerp(1.0, 0.6 * smoothstep(0.45, 0.65, w.noise(P.xy / 22.0 + P.z / 31.0)), Fol);
-// Water: soaked surfaces, streaks running down steep faces, puddles and ripples on flat ground.
+// Water: soaked surfaces, rivulets and beads on sloped faces, puddles and ripples on flat ground.
 float dry = 1.0 - snow;
 float wet = S.x * open * lerp(0.4, 1.0, up) * dry;
 // Running water follows the fall line in the surface's plane (straight down a wall, down the dip of a roof or a
-// rock), anywhere steeper than a gentle slope. Rivulets that meander, with a bright bead at
-// each run's leading end, over a thin sheet of water sliding down in bands (what still reads at a distance).
+// rock), anywhere steeper than a gentle slope: thin rivulets each led by a sliding drop, and beads clinging between.
+// Water darkens what it wets and makes it glossy; it adds no colour of its own (a bright band read as a white smear).
 // Patterns on fixed world planes (Y-Z for faces turned along X, X-Z for faces turned along Y), blended by the way the
 // face turns: projecting positions onto each pixel's own slope direction jumps by metres between neighbouring pixels on
 // curved surfaces this far from the origin. Up the slope is height alone: its contours cross the fall line.
@@ -308,12 +350,21 @@ float2 axis = side2 * side2;
 axis = axis * axis;
 float onX = axis.x / max(axis.x + axis.y, 1e-4);
 // (Time scaled per pixel, say by steepness, would tear the pattern apart as the clock runs: one speed everywhere.)
-float4 ra = w.run(P.y, P.z, Time), rb = w.run(P.x + 37.0, P.z, Time);
+float2 bna, bnb;
+float4 ra = w.run(P.y, P.z, Time, bna), rb = w.run(P.x + 37.0, P.z, Time, bnb);
 float4 rw = lerp(rb, ra, onX);
-float rivulet = rw.x, x = rw.z, sheet = rw.w;
+// The beads' slope in world space (each plane's own across axis, up the face).
+float3 beadN = lerp(float3(bnb.x, 0, bnb.y), float3(0, bna.x, bna.y), onX);
+// Centimetre-wide detail only where pixels are small enough to show it; further off, a faint film.
+float fw = length(fwidth(P));
+float fine = 1.0 - smoothstep(0.35, 1.2, fw);
 float running = S.z * runoff * open * dry;
-float streak = saturate(max(rivulet, sheet * 0.45)) * running;
-float bead = rw.y * running;
+float clinging = max(S.z, S.x * 0.6) * runoff * open * dry;
+float rivulet = rw.x * running * fine, x = rw.z;
+float bead = rw.w * clinging * fine;
+float drop = rw.y * running * fine;
+float streak = saturate(max(rivulet, bead));
+float film = running * 0.35;
 float np = w.noise(P.xy / 650.0 + 5.1) * 0.7 + w.noise(P.xy / 160.0) * 0.3;
 float puddle = smoothstep(0.6, 0.66, np + (S.x - 1.0) * 0.6) * flat * open * dry;
 float2 ripple = 0;
@@ -328,35 +379,62 @@ float2 ripple = 0;
     ripple += d / max(dist, 1e-3) * ring;
 }
 ripple *= S.z * flat * open * dry * (0.35 + 0.65 * puddle);
+// Prints (feet, paws, things dropped or dragged, shots): pressed into snow, or into wet ground, on up-facing surfaces
+// in the print map's window round the camera; never on characters.
+float printOn = PrC.w > 0.5 && own < 0.5 ? smoothstep(0.6, 0.85, N.z) : 0.0;
+float printWin = 1.0 - smoothstep(PrC.z * 0.38, PrC.z * 0.46, max(abs(P.x - PrC.x), abs(P.y - PrC.y)));
+float2 printUv = P.xy / max(PrC.z, 1.0);
+float pressed = printOn * printWin > 0.0 ? Texture2DSampleLevel(Pr, PrSampler, printUv, 0).r * printOn * printWin : 0.0;
+// Wet ground takes prints where it's soft (the terrain: earth, mud); paving and rock don't.
+float wetGround = S.x * open * dry * smoothstep(0.6, 0.9, up) * Soft;
+float snowPrint = pressed * snow;
+float mudPrint = pressed * wetGround;
 """
 
 SURFACE_WEATHER_COLOR = SURFACE_WEATHER_COMMON + """float3 c = Base * lerp(1.0, 0.55, wet);
 float r = lerp(Rough, Rough * 0.35, wet * up);
-// Running water: darker and glassy, the bead at the front of each run catching the light.
-c *= lerp(1.0, 0.4, streak);
-c += bead * 0.18;
-r = lerp(r, 0.03, streak);
+// Running water: the wetted line darker and glassy; a faint film where it's too far off for the lines.
+c *= lerp(1.0, 0.72, saturate(streak + film * 0.4));
+r = lerp(r, 0.05, saturate(streak + drop));
+r = lerp(r, r * 0.6, film);
 c *= lerp(1.0, 0.75, puddle);
 r = lerp(r, 0.02, puddle);
+// Prints in wet ground: darker where pressed, water standing in the deepest while it rains.
+c *= lerp(1.0, 0.55, saturate(mudPrint));
+r = lerp(r, 0.06, saturate(mudPrint * 2.0 - 1.0) * saturate(S.z + S.x * 0.5));
 c = lerp(c, float3(0.82, 0.84, 0.88), snow);
 r = lerp(r, 0.65, snow);
+// Prints in snow: packed and in shadow at the bottom (a little blue, as snow is in its own shade).
+c = lerp(c, c * float3(0.5, 0.56, 0.68), saturate(snowPrint));
+c *= 1.0 + 0.06 * saturate(-snowPrint * 3.0); // the rim pushed up catches a little more light
 return float4(c, r);"""
 
 # Water film for specular: the textures' specular is a dry surface's (rock and wood barely reflect); water on it does.
-SURFACE_WEATHER_SPECULAR = SURFACE_WEATHER_COMMON + """return lerp(Spec, 0.5, saturate(max(max(wet * up * 0.6, streak), puddle)));"""
+SURFACE_WEATHER_SPECULAR = SURFACE_WEATHER_COMMON + """return lerp(Spec, 0.5, saturate(max(max(max(wet * up * 0.6, streak), max(drop, film)), max(puddle, mudPrint))));"""
 
 SURFACE_WEATHER_NORMAL = SURFACE_WEATHER_COMMON + """float3 t = TN;
 t = normalize(lerp(t, float3(0, 0, 1), saturate(snow * 0.85 + puddle * 0.9)));
-// World-space bumps (across a streak, out from a ripple's centre) into tangent space.
-float3 bump = across * x * 3.0 * rivulet * S.z * runoff * open * dry + float3(ripple * 0.9, 0);
+// World-space bumps (rounded across a rivulet, domed beads and drops, out from a ripple's centre, the slopes of a
+// print) into tangent space.
+float3 bump = across * x * 1.6 * rivulet + beadN * 2.2 * (bead + drop) + float3(ripple * 0.9, 0);
+if (pressed != 0.0)
+{
+    // The print's walls: the slope of how far it's pressed (2 cm apart), deeper in snow than in mud.
+    float e = 2.0 / max(PrC.z, 1.0);
+    float gx = Texture2DSampleLevel(Pr, PrSampler, printUv + float2(e, 0), 0).r - Texture2DSampleLevel(Pr, PrSampler, printUv - float2(e, 0), 0).r;
+    float gy = Texture2DSampleLevel(Pr, PrSampler, printUv + float2(0, e), 0).r - Texture2DSampleLevel(Pr, PrSampler, printUv - float2(0, e), 0).r;
+    float depth = (snow * 5.0 + wetGround * 4.0) * printOn * printWin;
+    bump += float3(gx, gy, 0) * depth;
+}
 t = normalize(t + mul(Parameters.TangentToWorld, bump));
 return t;"""
 
 
-def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False, spec=None):
+def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False, spec=None, soft=None):
     """Weather on a surface: Base, Rough and the tangent-space Normal through SURFACE_WEATHER_*; connects base colour,
-    roughness and normal, and specular when given Spec (node, output pin). Foliage takes snow in clumps."""
-    pins = ['Base', 'Rough', 'TN', 'N', 'P', 'S', 'Cap', 'Sky', 'Drift', 'Time', 'Fol', 'Own'] + (['Spec'] if spec is not None else [])
+    roughness and normal, and specular when given Spec (node, output pin). Foliage takes snow in clumps. Soft: a node
+    saying how soft the ground is (prints show in wet soft ground); else the SoftGround parameter (UCEAssetCache)."""
+    pins = ['Base', 'Rough', 'TN', 'N', 'P', 'S', 'Cap', 'Sky', 'Drift', 'Time', 'Fol', 'Own', 'Pr', 'PrC', 'Soft'] + (['Spec'] if spec is not None else [])
     color = custom(m, 0, -200, SURFACE_WEATHER_COLOR, pins, output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
     norm = custom(m, 0, 200, SURFACE_WEATHER_NORMAL, pins)
     nodes = [(color, -200), (norm, 200)]
@@ -371,13 +449,19 @@ def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False,
         link(normal, normal_out, node, 'TN')
         link(expr(m, unreal.MaterialExpressionVertexNormalWS, -300, y + 50), '', node, 'N')
         link(expr(m, unreal.MaterialExpressionWorldPosition, -300, y + 100), '', node, 'P')
-        for pin, name, dy in (('S', 'Surface', 150), ('Cap', 'SkyCapture', 200), ('Drift', 'Drift', 250)):
+        for pin, name, dy in (('S', 'Surface', 150), ('Cap', 'SkyCapture', 200), ('Drift', 'Drift', 250), ('PrC', 'Prints', 500)):
             c = expr(m, unreal.MaterialExpressionCollectionParameter, -300, y + dy, collection=WEATHER_MPC)
             c.set_editor_property('parameter_name', name)
             link(c, '', node, pin)
         link(expr(m, unreal.MaterialExpressionTextureObject, -300, y + 300, texture=SKY_DEPTH), '', node, 'Sky')
+        link(expr(m, unreal.MaterialExpressionTextureObject, -300, y + 550, texture=PRINTS), '', node, 'Pr')
         link(expr(m, unreal.MaterialExpressionTime, -300, y + 350), '', node, 'Time')
         link(expr(m, unreal.MaterialExpressionConstant, -300, y + 400, r=1.0 if foliage else 0.0), '', node, 'Fol')
+        # Soft ground: the terrain by its layers' textures; placed ground (litter, dirt patches) by its own.
+        if soft is not None:
+            link(soft, '', node, 'Soft')
+        else:
+            link(expr(m, unreal.MaterialExpressionScalarParameter, -300, y + 600, parameter_name='SoftGround', default_value=0.0), '', node, 'Soft')
         own = expr(m, unreal.MaterialExpressionScalarParameter, -300, y + 450, parameter_name='OwnSnow', default_value=0.0,
                    use_custom_primitive_data=True, primitive_data_index=0)
         link(own, '', node, 'Own')
@@ -1043,7 +1127,17 @@ def make_landscape():
     base = expr(m, unreal.MaterialExpressionMultiply, -100, -300)
     link(color, '', base, 'A')
     link(tint, '', base, 'B')
-    add_surface_weather(m, base, expr(m, unreal.MaterialExpressionConstant, -100, 600, r=0.9), normal, '')
+    # How soft the ground is, blended from the layers like their colours (Soft%d = (1, 0, 0) for earth, mud, litter...).
+    soft = custom(m, -300, 900, BLEND, ['L%d' % i for i in range(LANDSCAPE_LAYERS)] + ['W1', 'W2', 'W3'])
+    for i in range(LANDSCAPE_LAYERS):
+        v = expr(m, unreal.MaterialExpressionVectorParameter, -800, 1300 + 100 * i, parameter_name='Soft%d' % i,
+                 default_value=unreal.LinearColor(0, 0, 0, 0))
+        link(v, 'RGB', soft, 'L%d' % i)
+    for i, w in enumerate(weights):
+        link(w, '', soft, 'W%d' % (i + 1))
+    soft_r = expr(m, unreal.MaterialExpressionComponentMask, -100, 900, r=True, g=False, b=False, a=False)
+    link(soft, '', soft_r, '')
+    add_surface_weather(m, base, expr(m, unreal.MaterialExpressionConstant, -100, 600, r=0.9), normal, '', soft=soft_r)
     MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -100, 700, r=0.3), '', unreal.MaterialProperty.MP_SPECULAR)
     MEL.layout_material_expressions(m)
     MEL.recompile_material(m)
@@ -1480,9 +1574,71 @@ def make_particle(name, additive):
     save(m)
 
 
+PRINT_STAMP = """// One print, in the print map (UV 0..1 over its box; the box is turned by the canvas). Value = how far pressed (rim < 0),
+// opacity = how much of the old map it replaces. Shape: 0 a boot or shoe (toes at the box's top, V = 0; heel at the bottom),
+// 1 a paw, hoof or crater (round, with a rim), 2 something laid or dragged (a soft-edged oval).
+float2 p = UV * 2.0 - 1.0;
+float v = 0.0, a = 0.0;
+if (Shape < 0.5)
+{
+    // Ball of the foot (front 60%) and heel, with a narrower arch between.
+    float ball = length(float2(p.x / 0.9, (p.y + 0.32) / 0.68));
+    float heel = length(float2(p.x / 0.72, (p.y - 0.62) / 0.36));
+    float arch = length(float2(p.x / 0.5, (p.y - 0.22) / 0.4));
+    float inside = min(min(ball, heel), arch);
+    a = 1.0 - smoothstep(0.82, 1.0, inside);
+    // Tread: bars across the sole.
+    v = a * (0.85 + 0.15 * step(0.5, frac(p.y * 6.0)));
+}
+else if (Shape < 1.5)
+{
+    float d = length(p);
+    v = (1.0 - smoothstep(0.55, 0.8, d)) - 0.35 * exp(-pow((d - 0.88) / 0.09, 2.0));
+    a = 1.0 - smoothstep(0.9, 1.0, d);
+}
+else
+{
+    float d = length(p);
+    a = 1.0 - smoothstep(0.6, 1.0, d);
+    v = a;
+}
+return float2(v * Depth, saturate(a * Strength));"""
+
+
+def make_print_materials():
+    """M_CE_PrintStamp draws one print into RT_CE_Prints (Shape, Depth, Strength); M_CE_PrintFade fades the whole map
+    (Amount = the share it loses this step). Both unlit translucent, drawn with a canvas."""
+    m = fresh('M_CE_PrintStamp', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property('blend_mode', B.BLEND_TRANSLUCENT)
+    node = custom(m, -300, 0, PRINT_STAMP, ['UV', 'Shape', 'Depth', 'Strength'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+    link(expr(m, unreal.MaterialExpressionTextureCoordinate, -600, 0, coordinate_index=0), '', node, 'UV')
+    for i, (name, value) in enumerate((('Shape', 0.0), ('Depth', 1.0), ('Strength', 1.0))):
+        link(expr(m, unreal.MaterialExpressionScalarParameter, -600, 100 + 100 * i, parameter_name=name, default_value=value), '', node, name)
+    v = expr(m, unreal.MaterialExpressionComponentMask, 0, -50, r=True, g=False, b=False, a=False)
+    a = expr(m, unreal.MaterialExpressionComponentMask, 0, 50, r=False, g=True, b=False, a=False)
+    link(node, '', v, '')
+    link(node, '', a, '')
+    MEL.connect_material_property(v, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.connect_material_property(a, '', unreal.MaterialProperty.MP_OPACITY)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+    m = fresh('M_CE_PrintFade', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property('blend_mode', B.BLEND_TRANSLUCENT)
+    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -300, 0, r=0.0), '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.connect_material_property(expr(m, unreal.MaterialExpressionScalarParameter, -300, 100, parameter_name='Amount', default_value=0.03),
+                                  '', unreal.MaterialProperty.MP_OPACITY)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 WIND_MPC = wind_collection()
 WEATHER_MPC = weather_collection()
 SKY_DEPTH = sky_depth_target()
+PRINTS = prints_target()
 import os
 ONLY = [n for n in os.environ.get('CE_MATERIALS', '').split(',') if n]
 CALLS = [
@@ -1508,6 +1664,7 @@ CALLS = [
     'make_underwater()',
     'make_sun_water()',
     'make_landscape()',
+    'make_print_materials()',
     'make_water()',
     "make_water('M_CE_LodWater', lod=True)",
     'make_sky()',

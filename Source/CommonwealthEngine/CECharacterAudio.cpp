@@ -6,6 +6,7 @@
 // footsteps (FSTP) for the gait, matched to the event's tag ("FootLeft"); a footstep's impact set (IPDS) gives a
 // sound per surface material (MATT). Layouts per public xEdit definitions.
 #include "CECharacter.h"
+#include "CEWorld/CEPrintsSubsystem.h"
 #include "CEGameState.h"
 #include "CEData/ItemRecords.h"
 #include "CEWorld/CEInventory.h"
@@ -219,6 +220,11 @@ void ACECharacter::EndPlay(const EEndPlayReason::Type Reason)
 void ACECharacter::PlayAnimationSounds(const TArray<FName>& Raised)
 {
 	if (Raised.IsEmpty() || bDead) return;
+	// A foot coming down presses a print (shown where the ground takes one: snow, wet ground), sound or not.
+	for (const FName& Event : Raised)
+	{
+		if (Event.ToString().StartsWith(TEXT("Foot"))) LeaveFootprint();
+	}
 	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
 	const TSharedPtr<const FCEGameData> Data = Audio ? CharacterAudio::DataOf(*this) : nullptr;
 	if (!Data) return;
@@ -298,4 +304,64 @@ void ACECharacter::PlayItemSound(const FFormKey& Item, bool bPickUp)
 	if (!Data || !State || !HasAuthority() || !CEWorld::ReadItem(*Data, Item, Info)) return;
 	const FFormKey Sound = bPickUp ? Info.PickUpSound : Info.PutDownSound;
 	if (!Sound.IsNull()) State->PlaySoundForAll(Sound, nullptr, this);
+}
+
+void ACECharacter::LeaveFootprint()
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	USkeletalMeshComponent* Body = GetMesh();
+	if (!Move || !Move->IsMovingOnGround() || !Body || !Body->GetSkeletalMeshAsset() || IsInNafScene()) return;
+	// The foot that came down: the lowest foot bone now (a planted foot is), else the lowest bone of all.
+	if (FootBonesFor != Body->GetSkeletalMeshAsset())
+	{
+		FootBonesFor = Body->GetSkeletalMeshAsset();
+		FootBones.Reset();
+		bBootedFeet = false;
+		for (int32 b = 0; b < Body->GetNumBones(); ++b)
+		{
+			const FString Name = Body->GetBoneName(b).ToString();
+			if (Name.Contains(TEXT("Foot")) || Name.Contains(TEXT("Toe")) || Name.Contains(TEXT("Paw")) || Name.Contains(TEXT("Hoof"))) FootBones.Add(b);
+			if (Name == TEXT("LLeg_Foot") || Name == TEXT("RLeg_Foot")) bBootedFeet = true;
+		}
+	}
+	int32 Lowest = INDEX_NONE;
+	double LowestZ = 1e12;
+	const int32 Count = FootBones.Num() ? FootBones.Num() : Body->GetNumBones();
+	for (int32 i = 0; i < Count; ++i)
+	{
+		const int32 Bone = FootBones.Num() ? FootBones[i] : i;
+		const double Z = Body->GetBoneTransform(Bone).GetLocation().Z;
+		if (Z < LowestZ) { LowestZ = Z; Lowest = Bone; }
+	}
+	if (Lowest == INDEX_NONE) return;
+	const FVector Foot = Body->GetBoneTransform(Lowest).GetLocation();
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEFootprint), false, this);
+	if (!GetWorld()->LineTraceSingleByChannel(Hit, Foot + FVector(0, 0, 20.0), Foot - FVector(0, 0, 40.0), ECC_WorldStatic, Params) || Hit.ImpactNormal.Z < 0.5) return;
+	// The same step heard twice (blended clips both raise it): one print.
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (Now - LastFootprintAt < 0.25 && FVector::Dist(Hit.ImpactPoint, LastFootprint) < 12.0) return;
+	LastFootprintAt = Now;
+	LastFootprint = Hit.ImpactPoint;
+	FCEPrint Print;
+	Print.Location = Hit.ImpactPoint;
+	Print.Yaw = float(GetActorRotation().Yaw);
+	const double Radius = GetCapsuleComponent()->GetScaledCapsuleRadius();
+	if (bBootedFeet)
+	{
+		// People: a boot or shoe about 28 cm long (the capsule is ~34 cm across for them).
+		const double Scale = FMath::Clamp(Radius / 34.0, 0.6, 2.0);
+		Print.Shape = ECEPrintShape::Foot;
+		Print.Length = float(28.0 * Scale);
+		Print.Width = float(11.0 * Scale);
+	}
+	else
+	{
+		// Creatures: a round paw or hoof, by the creature's size.
+		Print.Shape = ECEPrintShape::Round;
+		Print.Length = Print.Width = float(FMath::Clamp(Radius * 0.45, 5.0, 60.0));
+	}
+	// Heavier at a run (deeper heel strike).
+	Print.Depth = GetVelocity().Size2D() > 400.0 ? 1.f : 0.85f;
+	UCEPrintsSubsystem::Add(this, Print);
 }

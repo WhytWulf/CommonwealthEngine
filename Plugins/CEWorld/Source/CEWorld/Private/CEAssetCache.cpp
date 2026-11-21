@@ -1134,6 +1134,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 				UE_LOG(LogCEWorld, Log, TEXT("Material: diffuse %s normal %s (loaded %d)"), *Surface.Diffuse, *Surface.Normal, FindTexture(Surface.Diffuse) ? 1 : 0);
 			}
 		}
+		if (IsSoftGround(Surface.Diffuse)) Mid->SetScalarParameterValue(TEXT("SoftGround"), 1.f);
 		if (UTexture2D* T = FindTexture(Surface.Diffuse)) Mid->SetTextureParameterValue(TEXT("Diffuse"), T);
 		else if (!Surface.Diffuse.IsEmpty() && !FailedTextures.Contains(Surface.Diffuse))
 		{
@@ -1648,6 +1649,24 @@ static TAutoConsoleVariable<float> CVarWaterScatter(TEXT("ce.Water.Scatter"), 2.
 static TAutoConsoleVariable<float> CVarWaterClarity(TEXT("ce.Water.Clarity"), 1.f,
 	TEXT("Scales how far you see into water: 1 = the bottom fades out over the water type's fog depth. Applies to newly made water materials."));
 
+bool UCEAssetCache::IsSoftGround(const FString& Diffuse)
+{
+	// By the texture's name: earth, mud, sand, gravel, leaf litter, grass and moss take prints when wet; paving, rock,
+	// metal and wood don't (checked first: "rockdirt" is rock).
+	const FString D = FPaths::GetBaseFilename(Diffuse).ToLower() + TEXT("|") + FPaths::GetPath(Diffuse).ToLower();
+	for (const TCHAR* Hard : { TEXT("concrete"), TEXT("asphalt"), TEXT("road"), TEXT("sidewalk"), TEXT("brick"), TEXT("rock"), TEXT("stone"),
+		TEXT("cliff"), TEXT("metal"), TEXT("wood"), TEXT("tile"), TEXT("pavement"), TEXT("curb") })
+	{
+		if (D.Contains(Hard)) return false;
+	}
+	for (const TCHAR* Soft : { TEXT("dirt"), TEXT("mud"), TEXT("soil"), TEXT("sand"), TEXT("gravel"), TEXT("ground"), TEXT("leaves"), TEXT("leaf"),
+		TEXT("litter"), TEXT("forestfloor"), TEXT("grass"), TEXT("moss"), TEXT("earth"), TEXT("swamp") })
+	{
+		if (D.Contains(Soft)) return true;
+	}
+	return false;
+}
+
 UMaterialInterface* UCEAssetCache::GetSplineMaterial(const FString& Diffuse, const FString& Normal)
 {
 	const FString Key = Diffuse + TEXT("|") + Normal;
@@ -1849,6 +1868,7 @@ UStaticMesh* UCEAssetCache::BuildLandscape(const FLandData& Land, float DefaultH
 					UE_LOG(LogCEWorld, Verbose, TEXT("Land texture %s: no diffuse ('%s')"), *Layers.Textures[l].ToString(), *Paths.Key);
 				}
 				if (UTexture2D* T = FindTexture(Paths.Key)) Mid->SetTextureParameterValue(*FString::Printf(TEXT("Diffuse%d"), l), T);
+				Mid->SetVectorParameterValue(*FString::Printf(TEXT("Soft%d"), l), FLinearColor(IsSoftGround(Paths.Key) ? 1.f : 0.f, 0, 0, 0));
 				if (UTexture2D* T = FindTexture(Paths.Value)) Mid->SetTextureParameterValue(*FString::Printf(TEXT("Normal%d"), l), T);
 			}
 			Mid->SetScalarParameterValue(TEXT("TileScale"), 1.f);

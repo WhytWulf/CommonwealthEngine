@@ -294,6 +294,8 @@ public:
 	 * the bones the animation's tracks move). Read and decoded on first use, then kept. Null (logged once) on failure.
 	 */
 	TSharedPtr<const FCEAnimClip> GetAnimation(const FString& AnimationPath, const FString& SkeletonPath);
+	/** Whether a surface with this diffuse texture is soft ground (prints show in it when wet). */
+	static bool IsSoftGround(const FString& Diffuse);
 	/** The bone names of the animation skeleton beside a skeleton.nif (what behaviour bone weights index). */
 	TSharedPtr<const TArray<FName>> GetAnimationBones(const FString& SkeletonPath);
 	/** A behaviour graph file (data path), read on first use. Null (logged once) on failure. */

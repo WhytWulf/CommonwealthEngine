@@ -594,6 +594,9 @@ private:
 	void ServerLeaveFurniture();
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastGraphEvent(FName Event);
+	/** A shot that hit the ground (prints: a small crater where it struck). */
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastShotMark(FVector_NetQuantize Where);
 	/** Graph events from scripts waiting for the furniture graph (sent the tick after a use starts). */
 	TArray<FName> PendingGraphEvents;
 	FFormKey FurnitureReference;
@@ -952,6 +955,14 @@ private:
 	void StopJumping2() { StopJumping(); }
 private:
 	void PlayFootstep(FName Tag);
+	/** A print where a foot came down (CEPrintsSubsystem). */
+	void LeaveFootprint();
+	/** The skeleton's foot bones (found once per mesh) and whether they're a person's (boot prints) or a creature's. */
+	TWeakObjectPtr<const USkeletalMesh> FootBonesFor;
+	TArray<int32> FootBones;
+	bool bBootedFeet = false;
+	FVector LastFootprint = FVector::ZeroVector;
+	double LastFootprintAt = -1.0;
 	/** The NPC's own sound while it's conscious (its actor sounds' keyword-less one: a Mr. Handy's hover hum), started
 	 *  when first known and stopped when it dies or goes. Every machine plays it itself. */
 	void UpdateConsciousLoop();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CEPrintsSubsystem.h"
 #include "CEWorld/CEAudio.h"
 #include "CEWorld/CEParticleComponent.h"
 #include "CEWorld/CEScriptSubsystem.h"
@@ -96,6 +97,7 @@ namespace
 		}
 		Component.BodyInstance.bSimulatePhysics = true;
 		Component.BodyInstance.bStartAwake = false;
+		UCEPrintsSubsystem::TrackBody(&Component); // marks in snow and mud where it lands, rolls or is dragged
 		Component.BodyInstance.SetMassOverride(FMath::Max(Body.Mass, bSystem ? 1.f : 0.1f));
 		Component.BodyInstance.LinearDamping = Body.LinearDamping;
 		Component.BodyInstance.AngularDamping = FMath::Max(Body.AngularDamping, CVarPhysicsAngularDamping.GetValueOnGameThread());

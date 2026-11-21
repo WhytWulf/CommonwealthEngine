@@ -3,6 +3,7 @@
 // it); closing in and attacking with its race's attacks; the player's attacks with the equipped weapon. All decided on
 // the server; what everyone sees (health, death, the attack animations) replicates.
 #include "CECharacter.h"
+#include "CEWorld/CEPrintsSubsystem.h"
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CECombatSetup.h"
 #include "PhysicsEngine/PhysicsAsset.h"
@@ -809,6 +810,18 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: %s %s, hits %s"), bGun ? TEXT("fires") : TEXT("swings"),
 		bWeapon ? *Weapon.EditorId : TEXT("fists"), Victim ? *Victim->GetScriptReference().ToString() : bHit && Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("nothing"));
 	if (Victim) Victim->ApplyDamage(Damage, this, bWeapon ? GetEquippedWeapon() : FFormKey());
+	// A shot into the ground: a small crater on every machine.
+	else if (bGun && bHit && Hit.ImpactNormal.Z > 0.5) MulticastShotMark(Hit.ImpactPoint);
+}
+
+void ACECharacter::MulticastShotMark_Implementation(FVector_NetQuantize Where)
+{
+	FCEPrint Print;
+	Print.Shape = ECEPrintShape::Round;
+	Print.Location = Where;
+	Print.Length = Print.Width = 9.f;
+	Print.Depth = 1.f;
+	UCEPrintsSubsystem::Add(this, Print);
 }
 
 void ACECharacter::StartDead()
@@ -949,6 +962,7 @@ bool ACECharacter::StartRagdoll()
 	// Limp from the pose it was in, moving as it was.
 	Body->bPauseAnims = true;
 	Body->SetSimulatePhysics(true);
+	UCEPrintsSubsystem::TrackBody(Body); // a body falling leaves its mark in snow and mud
 	Body->SetPhysicsBlendWeight(1.f);
 	Body->SetAllPhysicsLinearVelocity(GetVelocity());
 	Body->WakeAllRigidBodies();
