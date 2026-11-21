@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "CEScript/PexFile.h"
 #include "CEData/SceneRecords.h"
 #include "CEData/Conditions.h"
@@ -2216,4 +2218,13 @@ void ACEPlayerController::lookatnpc(const FString& Who)
 		Bones += FString::Printf(TEXT(" %s=%.0f"), *Body->GetMesh()->GetBoneName(b).ToString(), Body->GetMesh()->GetBoneTransform(b, FTransform::Identity).GetLocation().Z);
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("lookatnpc %s: bone heights%s"), *Who, *Bones);
+	// What hangs from its bones (held objects, art objects), and how high above its feet.
+	TArray<UStaticMeshComponent*> Held;
+	Body->GetComponents(Held);
+	for (const UStaticMeshComponent* C : Held)
+	{
+		if (C->GetAttachSocketName().IsNone() || !C->GetStaticMesh()) continue;
+		UE_LOG(LogCommonwealth, Log, TEXT("lookatnpc %s: %s on %s, %.0f cm up, %.0f cm out"), *Who, *C->GetStaticMesh()->GetName(), *C->GetAttachSocketName().ToString(),
+			C->GetComponentLocation().Z - Body->GetActorLocation().Z + Body->GetSimpleCollisionHalfHeight(), FVector::Dist2D(C->GetComponentLocation(), Body->GetActorLocation()));
+	}
 }

@@ -38,6 +38,7 @@ void ACECharacter::HandleAnimObjectEvents(const TArray<FName>& Raised, bool bFir
 		for (int32 i = AnimObjects.Num() - 1; i >= 0; --i)
 		{
 			if (AnimObjects[i].bFirstPerson != bFirstPersonRig || AnimObjects[i].Unequip != Event) continue;
+			UE_LOG(LogCEWorld, Log, TEXT("Anim object %s on %s put away (%s)"), *AnimObjects[i].EditorId, *GetName(), *Event.ToString());
 			for (UPrimitiveComponent* Part : AnimObjects[i].Parts)
 			{
 				AnimObjectComponents.Remove(Part);
@@ -159,7 +160,9 @@ void ACECharacter::DrawAnimObject(const FString& EditorId, bool bFirstPersonRig)
 	FCEAssetLoadStats Stats;
 	Cache->LoadActorModels({ Model.IsEmpty() ? FString() : Path, Skeleton }, Stats);
 	const FCEActorModel* Actor = Cache->FindActorModel(Path);
-	if (USkeletalMesh* ObjectMesh = Actor && Actor->Sections.Num() ? Cache->GetSkeletalMesh(Path, Skeleton) : nullptr)
+	// A model naming the bone it hangs from ("Prn") is rigid, held there, whatever its shapes are.
+	const bool bHeldOnBone = Actor && Actor->Nodes.ContainsByPredicate([&](const FNifNode& N) { return !N.AttachTo.IsEmpty() && Rig->DoesSocketExist(FName(*N.AttachTo)); });
+	if (USkeletalMesh* ObjectMesh = Actor && Actor->Sections.Num() && !bHeldOnBone ? Cache->GetSkeletalMesh(Path, Skeleton) : nullptr)
 	{
 		// Skinned to the skeleton's AnimObject bones (the cord), which the animation moves.
 		USkeletalMeshComponent* C = NewObject<USkeletalMeshComponent>(this);
@@ -173,13 +176,25 @@ void ACECharacter::DrawAnimObject(const FString& EditorId, bool bFirstPersonRig)
 	}
 	else
 	{
-		// Rigid: each piece on the skeleton's bone of its node's name (AnimObjectR1...), else the right hand's.
+		// Rigid: on the bone its root names ("Prn": Mr Handy's food on ArmPalm|0), else the skeleton's bone of its node's
+		// name (AnimObjectR1...), else the right hand's.
 		TArray<TPair<UStaticMesh*, FTransform>> Pieces;
 		FName Socket = Rig->DoesSocketExist(TEXT("AnimObjectR1")) ? FName(TEXT("AnimObjectR1")) : FName(TEXT("RArm_Hand"));
 		if (Actor)
 		{
+			bool bNamed = false;
 			for (const FNifNode& Node : Actor->Nodes)
 			{
+				if (!Node.AttachTo.IsEmpty() && Rig->DoesSocketExist(FName(*Node.AttachTo)))
+				{
+					Socket = FName(*Node.AttachTo);
+					bNamed = true;
+					break;
+				}
+			}
+			for (const FNifNode& Node : Actor->Nodes)
+			{
+				if (bNamed) break;
 				if (Node.Name.StartsWith(TEXT("AnimObject")) && Rig->DoesSocketExist(FName(*Node.Name)))
 				{
 					Socket = FName(*Node.Name);
@@ -187,6 +202,7 @@ void ACECharacter::DrawAnimObject(const FString& EditorId, bool bFirstPersonRig)
 				}
 			}
 		}
+		if (!Rig->DoesSocketExist(Socket)) UE_LOG(LogCEWorld, Log, TEXT("Anim object %s: %s has no bone %s"), *EditorId, *Skeleton, *Socket.ToString());
 		if (UStaticMesh* Whole = Cache->FindMesh(Path)) Pieces.Emplace(Whole, FTransform::Identity);
 		if (const FCEAnimatedModel* Animated = Cache->FindAnimated(Path))
 		{
@@ -205,6 +221,7 @@ void ACECharacter::DrawAnimObject(const FString& EditorId, bool bFirstPersonRig)
 			C->SetupAttachment(Rig, Socket);
 			C->SetRelativeTransform(Piece.Value);
 			C->RegisterComponent();
+			UE_LOG(LogCEWorld, Log, TEXT("Anim object %s: %s on %s at %s"), *EditorId, *GetNameSafe(Piece.Key), *Socket.ToString(), *C->GetComponentLocation().ToCompactString());
 			Held.Parts.Add(C);
 		}
 	}

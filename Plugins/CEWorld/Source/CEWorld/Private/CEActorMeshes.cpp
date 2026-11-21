@@ -315,6 +315,38 @@ FString UCEAssetCache::AssembleActorParts(const FString& SkeletonPath, TArray<FS
 	{
 		if (!bDone[i] && FindActorModel(Parts[i])) UE_LOG(LogCEWorld, Log, TEXT("Assembly: nowhere for %s to go"), *Parts[i]);
 	}
+	// The animation skeleton's bones no part brought (Mr Handy's palms: his hands are weapons, not parts), at rest under
+	// their parents, so the animation moves them and what hangs from them (a held anim object's "Prn") has a place.
+	// Havok's bone-local transforms are in the NIF's convention (both go through CEWorld::ToUnrealTransform).
+	const FHavokSkeleton& Animation = AnimationSkeleton(SkeletonPath);
+	int32 Added = 0;
+	for (int32 Pass = 0; Pass < 4; ++Pass)
+	{
+		bool bMore = false;
+		for (int32 b = 0; b < Animation.Bones.Num() && b < Animation.Parents.Num() && b < Animation.ReferencePose.Num(); ++b)
+		{
+			if (Index.Contains(Animation.Bones[b])) continue;
+			const int32 HavokParent = Animation.Parents[b];
+			const int32* Parent = Animation.Bones.IsValidIndex(HavokParent) ? Index.Find(Animation.Bones[HavokParent]) : nullptr;
+			if (!Parent)
+			{
+				bMore = true;
+				continue;
+			}
+			const FTransform3f& Rest = Animation.ReferencePose[b];
+			FNifNode& Node = Out->Nodes.AddDefaulted_GetRef();
+			Node.Name = Animation.Bones[b];
+			Node.Parent = *Parent;
+			Node.Local.Rotation = Rest.GetRotation();
+			Node.Local.Translation = Rest.GetTranslation();
+			Node.Local.Scale = Rest.GetScale3D().X;
+			Node.World = Out->Nodes[*Parent].World.Then(Node.Local);
+			Index.Add(Node.Name, Out->Nodes.Num() - 1);
+			++Added;
+		}
+		if (!bMore) break;
+	}
+	if (Added) UE_LOG(LogCEWorld, Log, TEXT("Assembly: %s gains %d bones of its animation skeleton no part has"), *SkeletonPath, Added);
 	ActorModels.Add(Key, MoveTemp(Out));
 	AssembledParts.Add(Key, Placed);
 	Parts = Placed;

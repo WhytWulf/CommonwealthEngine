@@ -1406,6 +1406,14 @@ namespace
 		/** An "AttachT" strings extra data's named node ("NamedNode&Pelvis" -> "Pelvis"), else "". */
 		FString ReadAttachT(int32 Index) const
 		{
+			// "Prn": the bone a held object (an animation object, a weapon) hangs from, by name ("ArmPalm|0", "WEAPON").
+			if (Blocks.IsValidIndex(Index) && Blocks[Index].Type == TEXT("NiStringExtraData"))
+			{
+				FNifReader S(Bytes, Blocks[Index].Offset, Blocks[Index].Offset + Blocks[Index].Size);
+				if (GetString(S.Get<int32>()) != TEXT("Prn")) return FString();
+				const FString Value = GetString(S.Get<int32>());
+				return S.Ok() ? Value : FString();
+			}
 			if (!Blocks.IsValidIndex(Index) || Blocks[Index].Type != TEXT("NiStringsExtraData")) return FString();
 			FNifReader R(Bytes, Blocks[Index].Offset, Blocks[Index].Offset + Blocks[Index].Size);
 			if (GetString(R.Get<int32>()) != TEXT("AttachT")) return FString();
