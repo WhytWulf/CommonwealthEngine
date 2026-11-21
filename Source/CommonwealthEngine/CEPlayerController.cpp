@@ -1249,7 +1249,10 @@ void ACEPlayerController::scriptdis(const FString& Script, const FString& Functi
 			Lines.Add(Line);
 		}
 		if (!bHit) return;
-		UE_LOG(LogCommonwealth, Log, TEXT("scriptdis: %s.%s(%d params)%s"), *Where, *F.Name.ToString(), F.Params.Num(), F.IsNative() ? TEXT(" native") : TEXT(""));
+		FString Signature;
+		for (const FPexTypedName& P : F.Params) Signature += FString::Printf(TEXT("%s%s %s"), Signature.IsEmpty() ? TEXT("") : TEXT(", "), *P.Type.ToString(), *P.Name.ToString());
+		UE_LOG(LogCommonwealth, Log, TEXT("scriptdis: %s %s.%s(%s)%s%s"), *F.ReturnType.ToString(), *Where, *F.Name.ToString(), *Signature, F.IsNative() ? TEXT(" native") : TEXT(""),
+			F.IsGlobal() ? TEXT(" global") : TEXT(""));
 		for (const FString& L : Lines) UE_LOG(LogCommonwealth, Log, TEXT("scriptdis:%s"), *L);
 	};
 	for (const FPexObject& O : Pex.Objects)

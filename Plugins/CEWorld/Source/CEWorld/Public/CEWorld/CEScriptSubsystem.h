@@ -16,6 +16,14 @@ class FCEGameData;
 class FCEQuests;
 struct FCEScriptState;
 
+/** What scripts did to an actor's high heels (HHS.psc): a height of their own, or the height stopped. */
+struct FCEHeelOverride
+{
+	/** Game units; negative: none (the worn shoes' own). */
+	float Height = -1.f;
+	bool bStopped = false;
+};
+
 /**
  * Runs the game's Papyrus scripts in the world (server side): attaches the scripts placed references and their base
  * objects carry (VMAD) as their cells load, with the property values set in the plugins, and sends them the game's
@@ -162,6 +170,12 @@ public:
 	TFunction<bool(const FFormKey& Reference, struct FCEAppearance& Out)> ReadAppearance;
 	TFunction<bool(const FFormKey& Reference, const struct FCEAppearance& Appearance)> WriteAppearance;
 	TFunction<FFormKey(const FFormKey& Reference)> ActorBaseOf;
+	/** The game module: the height (game units) an actor's worn shoes give it under HHS (0: none), for its natives. */
+	TFunction<float(const FFormKey& Reference)> WornHeelHeight;
+	/** The game module: whether the actor is swimming. */
+	TFunction<bool(const FFormKey& Reference)> IsSwimming;
+	/** Scripts' high heels changes for an actor (HHS natives), null for none. */
+	const FCEHeelOverride* FindHeelOverride(const FFormKey& Reference) const;
 	/**
 	 * Set by the game module for references it runs as characters (players, NPCs): their inventory (Count < 0
 	 * removes; returns false if Reference isn't one), how many of an item they carry (-1: not a character), where
@@ -465,6 +479,8 @@ private:
 	void RegisterGameNatives();
 	/** LooksMenu's natives (Overlays, BodyGen), on the characters' appearance; see CELooksMenuNatives.cpp. */
 	void RegisterLooksMenuNatives();
+	/** High Heels System's natives (HHS); see CEHighHeelsNatives.cpp. */
+	void RegisterHighHeelsNatives();
 	/** Forms, globals, form lists, game settings, messages, F4SE and its plugins' natives (CEFormNatives.cpp). */
 	void RegisterFormNatives();
 	/** Combat: StartCombat, IsInCombat, hit events (CECombatNatives.cpp). */

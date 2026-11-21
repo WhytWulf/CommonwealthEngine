@@ -109,6 +109,7 @@ bool UCEScriptSubsystem::EnsureVM()
 	State->Data = Data;
 	RegisterGameNatives();
 	RegisterLooksMenuNatives();
+	RegisterHighHeelsNatives();
 	RegisterFormNatives();
 	RegisterQuestNatives();
 	RegisterReferenceNatives();

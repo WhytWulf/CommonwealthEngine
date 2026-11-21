@@ -8,6 +8,7 @@
 #include "CEData/ScriptData.h"
 #include "CEScript/ScriptVM.h"
 #include "CEWorld/CEQuests.h"
+#include "CEWorld/CEScriptSubsystem.h"
 
 class FCEGameData;
 
@@ -122,6 +123,8 @@ struct FCEScriptState
 	/** F4SE external events ("OnMCMSettingChange|ModName", lower case): who listens, and the function they're called on. */
 	struct FExternalListener { FString Event; TWeakPtr<CEScript::FScriptInstance> Listener; FName Callback; };
 	TArray<FExternalListener> ExternalListeners;
+	/** HHS natives' changes to actors' high heels (CEHighHeelsNatives.cpp). */
+	TMap<FFormKey, FCEHeelOverride> HeelOverrides;
 	/** Quests the player has been told about, in the order they were (the journal). */
 	TArray<FFormKey> Journal;
 	/** Each quest's journal text (its latest stage's log entry). */

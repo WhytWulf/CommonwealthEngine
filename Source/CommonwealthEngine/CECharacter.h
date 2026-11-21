@@ -296,8 +296,24 @@ private:
 	/** Players (to their owner): in a conversation, where the attack button clicks through the lines instead. */
 	UPROPERTY(Replicated)
 	bool bInConversation = false;
+	/** High heels (HHS, when installed): its settings as of the body's build, whether they apply to this actor, the
+	 *  worn shoes' height (game units), and the lift now (cm, easing between heights). */
+	TSharedPtr<const struct FCEHeelSettings> HeelSettings;
+	bool bHeelsApply = false;
+	float WornHeelHeight = 0.f;
+	float HeelLift = 0.f;
+	float LastHeelTarget = 0.f;
+	/** Scripts' changes (HHS natives), from the server: their height (game units, negative: the shoes'), and stopped. */
+	UPROPERTY(Replicated)
+	float HeelScriptHeight = -1.f;
+	UPROPERTY(Replicated)
+	bool bHeelStopped = false;
+	/** The height to stand at now (cm): none in furniture that drops it, swimming, stopped, dead. */
+	float HeelTarget() const;
 public:
 	bool IsInConversation() const { return bInConversation; }
+	/** The height (game units) its worn shoes give it under HHS (0: none, or HHS doesn't apply to it). */
+	float GetWornHeelHeight() const { return bHeelsApply ? WornHeelHeight : 0.f; }
 	/** The attack button pressed and let go, as a left click (the click command). */
 	void ClickAttack() { AttackPressed(); AttackReleased(); }
 private:

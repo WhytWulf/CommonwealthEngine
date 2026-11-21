@@ -267,6 +267,16 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			Out = Body->GetAppearance();
 			return true;
 		};
+		Scripts->WornHeelHeight = [Find](const FFormKey& Reference)
+		{
+			const ACECharacter* Body = Find(Reference);
+			return Body ? Body->GetWornHeelHeight() : 0.f;
+		};
+		Scripts->IsSwimming = [Find](const FFormKey& Reference)
+		{
+			const ACECharacter* Body = Find(Reference);
+			return Body && Body->GetCharacterMovement() && Body->GetCharacterMovement()->IsSwimming();
+		};
 		Scripts->WriteAppearance = [Find](const FFormKey& Reference, const FCEAppearance& Appearance)
 		{
 			ACECharacter* Body = Find(Reference);

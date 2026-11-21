@@ -45,6 +45,7 @@
 #include "CEWorld/CEIdleTree.h"
 #include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CEAppearance.h"
+#include "CEWorld/CEHighHeels.h"
 #include "Engine/SkeletalMesh.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -170,6 +171,8 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, bNoClip);
 	DOREPLIFETIME(ACECharacter, bPipboyHidden);
 	DOREPLIFETIME_CONDITION(ACECharacter, bInConversation, COND_OwnerOnly);
+	DOREPLIFETIME(ACECharacter, HeelScriptHeight);
+	DOREPLIFETIME(ACECharacter, bHeelStopped);
 	DOREPLIFETIME(ACECharacter, Appearance);
 	DOREPLIFETIME(ACECharacter, Special);
 	DOREPLIFETIME_CONDITION(ACECharacter, Progression, COND_OwnerOnly);
@@ -223,6 +226,13 @@ void ACECharacter::Tick(float DeltaSeconds)
 	{
 		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 		bInConversation = Scripts && Scripts->IsPlayerInConversation();
+	}
+	if (HasAuthority() && HeelSettings.IsValid() && HeelSettings->bInstalled)
+	{
+		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		const FCEHeelOverride* Heel = Scripts ? Scripts->FindHeelOverride(GetScriptReference()) : nullptr;
+		HeelScriptHeight = Heel ? Heel->Height : -1.f;
+		bHeelStopped = Heel && Heel->bStopped;
 	}
 	UpdateWater();
 	UpdateSnow(DeltaSeconds);
@@ -563,6 +573,15 @@ void ACECharacter::ServerSetAppearance_Implementation(const FCEAppearance& NewAp
 	}
 }
 
+float ACECharacter::HeelTarget() const
+{
+	if (!bHeelsApply || !HeelSettings.IsValid() || bHeelStopped || bDead || bRagdoll) return 0.f;
+	if (HeelSettings->bSwimming && GetCharacterMovement() && GetCharacterMovement()->IsSwimming()) return 0.f;
+	if (HeelSettings->DropsIn(IsUsingFurniture(), FurnitureKeywords)) return 0.f;
+	const float Height = HeelScriptHeight >= 0.f ? HeelScriptHeight : WornHeelHeight;
+	return Height * float(CEWorld::UnitsToCm);
+}
+
 void ACECharacter::UpdateBody()
 {
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
@@ -622,7 +641,16 @@ void ACECharacter::UpdateBody()
 		const double Seed = double(GetUniqueID() % 97);
 		Hover = CVarFlyHeight.GetValueOnGameThread() + 8.0 * FMath::Sin(GetWorld()->GetTimeSeconds() * 1.7 + Seed);
 	}
-	GetMesh()->SetRelativeLocation(FVector(-Back, 0.0, -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight() + Hover));
+	// High heels: stood on them, not sunk into the ground.
+	const float HeelNow = HeelTarget();
+	if (!FMath::IsNearlyEqual(HeelNow, LastHeelTarget, 0.1f))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("High heels: %s now %.1f cm up (shoes %.1f, script %.1f, stopped %d, furniture %d)"), *GetName(), HeelNow, WornHeelHeight, HeelScriptHeight,
+			bHeelStopped ? 1 : 0, IsUsingFurniture() ? 1 : 0);
+		LastHeelTarget = HeelNow;
+	}
+	HeelLift = FMath::FInterpTo(HeelLift, HeelNow, GetWorld()->GetDeltaSeconds(), 6.f);
+	GetMesh()->SetRelativeLocation(FVector(-Back, 0.0, -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight() + Hover + HeelLift));
 	UpdateAnimation();
 	if (bDead && DeathFall >= 0.f) GetMesh()->SetRelativeTransform(DeathFallTransform());
 }
@@ -1966,6 +1994,18 @@ void ACECharacter::BuildBody()
 		return;
 	}
 	BodySkeleton = Look.AnimationSkeleton.IsEmpty() ? Look.Skeleton : Look.AnimationSkeleton;
+	{
+		// High heels (HHS): the worn shoes' height, if HHS gives this actor heights.
+		TSharedRef<FCEHeelSettings> Heels = MakeShared<FCEHeelSettings>(CEWorld::ReadHeelSettings(*Data));
+		FRecordData Race;
+		FString RaceError;
+		const FString RaceId = Data->GetDatabase().Read(Appearance.Race.ToKey(), Race, RaceError) ? Race.GetString(CEData::MakeTag("EDID")) : FString();
+		const bool bHuman = BodySkeleton.Contains(TEXT("actors/character/characterassets/skeleton"));
+		bHeelsApply = Heels->Allows(!IsNpc(), Appearance.bFemale, RaceId, bHuman);
+		WornHeelHeight = bHeelsApply && Heels->bTextFiles ? CEWorld::WornHeelHeight(*Data, Look.Body) : 0.f;
+		if (Heels->bInstalled && WornHeelHeight != 0.f) UE_LOG(LogCEWorld, Log, TEXT("High heels: %s stands %.1f higher"), *GetName(), WornHeelHeight);
+		HeelSettings = Heels;
+	}
 	TArray<FString> Paths = Look.Body;
 	Paths.Append(Look.Head);
 	Paths.Add(Look.Skeleton);
