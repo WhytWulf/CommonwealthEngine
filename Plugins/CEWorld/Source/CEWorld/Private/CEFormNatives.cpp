@@ -9,6 +9,7 @@
 #include "CEScriptState.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "Misc/Paths.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/DataVfs.h"
 #include "CEData/FormDatabase.h"
@@ -419,7 +420,25 @@ void UCEScriptSubsystem::RegisterFormNatives()
 	V.RegisterNative(F4SE, TEXT("GetPluginVersion"), [](FNativeCall& C)
 	{
 		const FString Name = C.Args.Num() ? C.Args[0].AsString().ToLower() : FString();
+		static TSet<FString> Asked;
+		if (!Asked.Contains(Name)) { Asked.Add(Name); UE_LOG(LogCEWorld, Log, TEXT("Scripts: F4SE.GetPluginVersion(\"%s\") asked"), *Name); }
 		C.Result = SV::MakeInt(Name == TEXT("mcm") ? 1 : 0);
+	});
+	// SUP F4SE (a utility F4SE plugin): whether a plugin DLL is loaded, as scripts check before using one. True only
+	// for the F4SE plugins the engine does itself (NAF, MCM, Garden of Eden/F4EE's LooksMenu, High Heels).
+	const FName Sup(TEXT("SUP_F4SE"));
+	V.RegisterNative(Sup, TEXT("IsDLLLoaded"), [](FNativeCall& C)
+	{
+		FString Name = C.Args.Num() ? FPaths::GetBaseFilename(C.Args[0].AsString()).ToLower() : FString();
+		static const TSet<FString> Done = { TEXT("naf"), TEXT("nativeanimationframework"), TEXT("mcm"), TEXT("f4mcm"), TEXT("f4ee"), TEXT("hhs") };
+		const bool bLoaded = Done.Contains(Name);
+		static TSet<FString> Asked;
+		if (!Asked.Contains(Name)) { Asked.Add(Name); UE_LOG(LogCEWorld, Log, TEXT("Scripts: SUP_F4SE.IsDLLLoaded(\"%s\") -> %d"), *C.Args[0].AsString(), bLoaded); }
+		C.Result = SV::MakeBool(bLoaded);
+	});
+	V.RegisterNative(Sup, TEXT("DebugPrintSUP"), [](FNativeCall& C)
+	{
+		if (C.Args.Num()) UE_LOG(LogCEWorld, Verbose, TEXT("SUP: %s"), *C.Args[0].AsString());
 	});
 	// Math additions.
 	const FName MathClass(TEXT("Math"));

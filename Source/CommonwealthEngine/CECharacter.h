@@ -8,6 +8,7 @@
 #include "CEWorld/CEIdleTree.h"
 #include "CEWorld/CEInventory.h"
 #include "CEWorld/CEPackageRunner.h"
+#include "CEWorld/CENafData.h"
 #include "InputCoreTypes.h"
 #include "CEProgression.h"
 #include "CECharacter.generated.h"
@@ -49,6 +50,35 @@ struct FCEPlayingShader
 	/** Server world time it ends (< 0: until stopped); only the server reads it. */
 	UPROPERTY()
 	float EndTime = -1.f;
+};
+
+/** A character's part in a NAF scene (CENafScenes.h): a clip played in step with the scene's other actors, in place. */
+USTRUCT()
+struct FCENafPart
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	bool bActive = false;
+	/** The clip (data path, "meshes/actors/...hkx"). */
+	UPROPERTY()
+	FString File;
+	/** Where the feet go and the way it faces (Unreal space). */
+	UPROPERTY()
+	FVector Feet = FVector::ZeroVector;
+	UPROPERTY()
+	float Yaw = 0.f;
+	UPROPERTY()
+	FString StartEvent;
+	UPROPERTY()
+	FString StopEvent;
+	/** Server world time of the clip's time 0, and its rate. */
+	UPROPERTY()
+	double StartTime = 0.0;
+	UPROPERTY()
+	float Speed = 1.f;
+	/** Changes each time a new part is given (a stage, a new position), so the clip restarts. */
+	UPROPERTY()
+	uint8 Serial = 0;
 };
 
 UCLASS()
@@ -217,6 +247,11 @@ public:
 	int32 GetLoadedRounds() const { return LoadedWeapon.ToKey() == EquippedWeapon.ToKey() ? LoadedRounds : -1; }
 	bool IsReloading() const { return bReloading; }
 	bool IsAiming() const { return bAiming; }
+	/** Server: plays (Play set) or ends (null) this character's part in a NAF scene. */
+	void SetNafPart(const struct FCENafPlay* Play);
+	bool IsInNafScene() const { return NafPart.bActive; }
+	/** Server: a NAF equipment set (undressing by biped slot, redressing what it took off, items added or removed). */
+	void ApplyNafEquipmentSet(const CENaf::FEquipmentSet& Set, const CENaf::FData& Data);
 	/** Console: as R tapped (reload, or draw), and the right button pressed or let go. */
 	void ConsoleReload() { if (!bWeaponDrawn) ToggleWeapon(); else ServerReload(); }
 	void ConsoleAim(bool bOn) { ServerSetAiming(bOn); }
@@ -579,6 +614,21 @@ private:
 	void EndFurniture();
 	/** The feet (capsule bottom) placed at Feet, facing its X. */
 	void SetFeetTransform(const FTransform& Feet);
+
+	UPROPERTY(Replicated)
+	FCENafPart NafPart;
+	/** Local: the part being shown (its serial), the clip, and how the character was before (movement, collision). */
+	uint8 NafShownSerial = 0;
+	bool bNafShown = false;
+	TSharedPtr<const struct FCEAnimClip> NafClip;
+	FString NafStopEvent;
+	/** Local: whether the own head parts are shown to their owner now (third person, a portrait) and setting it. */
+	bool bOwnHeadShown = false;
+	void ShowOwnHead(bool bShow);
+	/** Server: what NAF equipment sets took off (to put back). */
+	TArray<FFormKey> NafTakenOff;
+	/** Local: starts, keeps in step and ends the NAF part as it replicates. */
+	void UpdateNafPart(class FCEBehaviorRuntime& B);
 
 	UPROPERTY(ReplicatedUsing = OnRep_Idle)
 	FString IdleEditorId;

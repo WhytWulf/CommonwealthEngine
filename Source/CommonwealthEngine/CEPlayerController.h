@@ -309,6 +309,13 @@ public:
 	/** Reload the drawn gun (R tapped). */
 	UFUNCTION(Exec)
 	void reload();
+	/**
+	 * NAF scenes (listen server / single player): "naf info"; "naf start <position> [who]" (the player, and the nearest
+	 * character named Who); "naf stop" (every scene); "naf idle <clip under Meshes/> [who]" (NAF.PlayDynamicIdle);
+	 * "naf idlestop [who]".
+	 */
+	UFUNCTION(Exec)
+	void naf(const FString& Command, const FString& Arg = TEXT(""), const FString& Who = TEXT(""));
 	/** Aim down the sights / block (the right button), 1 on, 0 off. */
 	UFUNCTION(Exec)
 	void aim(int32 bOn = 1);

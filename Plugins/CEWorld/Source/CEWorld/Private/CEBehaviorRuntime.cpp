@@ -806,6 +806,24 @@ bool FCEBehaviorRuntime::GetPlayingDynamicClip(TSharedPtr<const FCEAnimClip>& Ou
 	return false;
 }
 
+bool FCEBehaviorRuntime::SetDynamicClipTime(float Time)
+{
+	bool bSet = false;
+	for (FGraph& G : Graphs)
+	{
+		for (TConstSetBitIterator<> It(G.DynamicClips); It; ++It)
+		{
+			FNodeState& S = G.States[It.GetIndex()];
+			if (S.bActive && S.Clip && S.Clip == DynamicAnimation)
+			{
+				S.Time = FMath::Clamp(Time, 0.f, FMath::Max(S.Clip->Duration, 0.f));
+				bSet = true;
+			}
+		}
+	}
+	return bSet;
+}
+
 void FCEBehaviorRuntime::Update(float DeltaSeconds)
 {
 	if (Graphs.Num() == 0) return;

@@ -23,6 +23,7 @@ static TAutoConsoleVariable<int32> CVarPrologue(TEXT("ce.Prologue"), 1,
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "CEWorld/CEAssetCache.h"
+#include "CEWorld/CEAnimInstance.h"
 #include "EngineUtils.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/Light.h"
@@ -271,6 +272,57 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			const ACECharacter* Body = Find(Reference);
 			return Body ? Body->GetWornHeelHeight() : 0.f;
+		};
+		// NAF scenes: who the actors are, showing their parts, their equipment sets.
+		FCENafScenes& Naf = Scripts->GetNafScenes();
+		Naf.Host.Describe = [Find](const FFormKey& Reference, FCENafScenes::FActor& Out)
+		{
+			const ACECharacter* Body = Find(Reference);
+			if (!Body) return false;
+			const FVector Feet = Body->GetActorLocation() - FVector(0.0, 0.0, Body->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+			Out.Position = CEWorld::ToGamePosition(Feet);
+			// Back from an Unreal yaw to the game's heading (clockwise from north): the inverse of CEWorld::ToUnrealYaw.
+			const double Yaw = FMath::DegreesToRadians(Body->GetActorRotation().Yaw);
+			Out.Heading = float(FMath::Atan2(FMath::Cos(Yaw), -FMath::Sin(Yaw)));
+			Out.bFemale = Body->GetAppearance().bFemale;
+			Out.Race = Body->GetAppearance().Race.ToKey();
+			Out.bDead = Body->IsDead();
+			Out.bInCombat = Body->GetCombatTarget() != nullptr;
+			return true;
+		};
+		Naf.Host.Play = [Find](const FFormKey& Reference, const FCENafPlay* Play)
+		{
+			if (ACECharacter* Body = Find(Reference)) Body->SetNafPart(Play);
+		};
+		Naf.Host.ClipDuration = [this](const FString& File) -> float
+		{
+			UCEWorldSubsystem* World = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+			UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+			if (!Data || !Cache || !Data->GetVfs().Exists(File)) return 0.f;
+			const TSharedPtr<const FCEAnimClip> Clip = Cache->GetAnimation(File, TEXT("meshes/actors/character/characterassets/skeleton.nif"));
+			return Clip ? Clip->Duration : 0.f;
+		};
+		Naf.Host.ApplyEquipmentSet = [Find, Scripts](const FFormKey& Reference, const CENaf::FEquipmentSet& Set)
+		{
+			ACECharacter* Body = Find(Reference);
+			if (Body && Scripts->GetNafScenes().GetData()) Body->ApplyNafEquipmentSet(Set, *Scripts->GetNafScenes().GetData());
+		};
+		Scripts->FindActorsNear = [WeakWorld](const FVector3f& Center, float Radius, bool bIncludeDead)
+		{
+			TArray<FFormKey> Out;
+			UWorld* World = WeakWorld.Get();
+			if (!World) return Out;
+			const FVector Where = CEWorld::ToUnrealPosition(Center);
+			const double Reach = double(Radius) * CEWorld::UnitsToCm;
+			for (TActorIterator<ACECharacter> It(World); It; ++It)
+			{
+				if ((!bIncludeDead && It->IsDead()) || FVector::Dist(It->GetActorLocation(), Where) > Reach) continue;
+				const FFormKey Key = It->IsNpc() ? It->GetActorReference() : UCEScriptSubsystem::PlayerReference();
+				if (!Key.IsNull()) Out.AddUnique(Key);
+			}
+			return Out;
 		};
 		Scripts->IsSwimming = [Find](const FFormKey& Reference)
 		{

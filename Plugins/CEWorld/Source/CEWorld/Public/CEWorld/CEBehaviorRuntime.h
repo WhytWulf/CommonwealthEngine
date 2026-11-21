@@ -129,6 +129,8 @@ public:
 	void SetDynamicAnimation(TSharedPtr<const FCEAnimClip> Clip) { DynamicAnimation = MoveTemp(Clip); }
 	/** Is a dynamic animation generator's clip playing (an idle under way)? Its clip, length and time if so. */
 	bool GetPlayingDynamicClip(TSharedPtr<const FCEAnimClip>& OutClip, float& OutTime) const;
+	/** Puts the playing dynamic animation at a time (seconds; NAF scenes keep their actors' clips in step). False if none plays. */
+	bool SetDynamicClipTime(float Time);
 
 	/** Queues an event for the next Update. */
 	void SendEvent(FName Event) { Queue.Add(Event); if (Follower) Follower->SendEvent(Event); }

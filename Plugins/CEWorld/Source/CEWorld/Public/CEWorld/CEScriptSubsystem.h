@@ -6,6 +6,7 @@
 #include "CEData/FormKey.h"
 #include "CEData/QuestRecords.h"
 #include "CEScript/ScriptVM.h" // TUniquePtr<FScriptVM> needs the full type where UHT generates code
+#include "CEWorld/CENafScenes.h"
 #include "CEScriptSubsystem.generated.h"
 
 struct FScriptPropertyValue;
@@ -172,6 +173,13 @@ public:
 	TFunction<FFormKey(const FFormKey& Reference)> ActorBaseOf;
 	/** The game module: the height (game units) an actor's worn shoes give it under HHS (0: none), for its natives. */
 	TFunction<float(const FFormKey& Reference)> WornHeelHeight;
+	/**
+	 * NAF scenes (the Native Animation Framework, done by the engine; CENafScenes.h): the game module fills in their
+	 * host (who the actors are, showing their parts) and the scripts drive them through NAF's natives.
+	 */
+	FCENafScenes& GetNafScenes() { return NafScenes; }
+	/** Set by the game module: the loaded actors within Radius (game units) of a point (game space). */
+	TFunction<TArray<FFormKey>(const FVector3f& Center, float Radius, bool bIncludeDead)> FindActorsNear;
 	/** The game module: whether the actor is swimming. */
 	TFunction<bool(const FFormKey& Reference)> IsSwimming;
 	/** Scripts' high heels changes for an actor (HHS natives), null for none. */
@@ -481,6 +489,19 @@ private:
 	void RegisterLooksMenuNatives();
 	/** High Heels System's natives (HHS); see CEHighHeelsNatives.cpp. */
 	void RegisterHighHeelsNatives();
+	/** NAF's natives (NAF, NAFBridge, NAF_Utils) on the engine's NAF scenes; see CENafNatives.cpp. */
+	void RegisterNafNatives();
+	void TickNaf();
+	/** A NAF scene event for the scripts registered for it (its name comes from NAF's own script, asked once). */
+	void SendNafEvent(int32 Kind, TFunction<TArray<CEScript::FScriptValue>()> Args);
+	FCENafScenes NafScenes;
+	FRandomStream NafRandom{ 0x4E4146 };
+	/** NAF's event names (SceneStartEvent()...), as its script gives them; asked for once. */
+	TArray<FString> NafEventNames;
+	bool bNafEventNamesAsked = false;
+	TArray<TPair<int32, TFunction<TArray<CEScript::FScriptValue>()>>> NafPendingEvents;
+	TSet<FFormKey> NafUnusable;
+	bool bNafRescalerDisabled = false;
 	/** Forms, globals, form lists, game settings, messages, F4SE and its plugins' natives (CEFormNatives.cpp). */
 	void RegisterFormNatives();
 	/** Combat: StartCombat, IsInCombat, hit events (CECombatNatives.cpp). */

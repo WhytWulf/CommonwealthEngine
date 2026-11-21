@@ -28,6 +28,8 @@
 #include "CEWorld/CEActorBehavior.h"
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CEWorld/CECoordinates.h"
+#include "CEWorld/CENafScenes.h"
+#include "GameFramework/GameStateBase.h"
 #include "CEData/HavokBehavior.h"
 #include "CEData/DataVfs.h"
 #include "CEData/NifFile.h"
@@ -178,6 +180,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, bReloading);
 	DOREPLIFETIME(ACECharacter, bAiming);
 	DOREPLIFETIME(ACECharacter, bAimIsSights);
+	DOREPLIFETIME(ACECharacter, NafPart);
 	DOREPLIFETIME(ACECharacter, bHeelStopped);
 	DOREPLIFETIME(ACECharacter, Appearance);
 	DOREPLIFETIME(ACECharacter, Special);
@@ -267,8 +270,9 @@ void ACECharacter::Tick(float DeltaSeconds)
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (HasAuthority())
 	{
-		const bool bFighting = TickCombat(DeltaSeconds, Now);
-		if (IsNpc() && !bFighting && !bDead) TickSandbox(DeltaSeconds);
+		// NAF scene actors are held by their scene: no fighting or wandering off.
+		const bool bFighting = !NafPart.bActive && TickCombat(DeltaSeconds, Now);
+		if (IsNpc() && !bFighting && !bDead && !NafPart.bActive) TickSandbox(DeltaSeconds);
 	}
 	if (Controller && IsLocallyControlled()) TickAttackInput(Now);
 	TickWeaponHandling(Now);
@@ -290,6 +294,8 @@ void ACECharacter::Tick(float DeltaSeconds)
 
 bool ACECharacter::ScriptBlocks(uint32 Control) const
 {
+	// In a NAF scene the scene moves the body: no walking, fighting or using things until it ends.
+	if (NafPart.bActive && (Control & (FCEInputDisabled::Movement | FCEInputDisabled::Fighting | FCEInputDisabled::Activate))) return true;
 	const ACEPlayerController* PC = Cast<ACEPlayerController>(Controller);
 	return PC && (PC->GetScriptInputDisabled() & Control) != 0;
 }
@@ -318,7 +324,10 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		AimZoom = FMath::FInterpTo(AimZoom, bZoom ? 1.f : 0.f, DeltaTime, 12.f);
 		OutResult.FOV *= FMath::Lerp(1.f, FMath::Clamp(CVarAimFov.GetValueOnGameThread(), 0.2f, 1.f), AimZoom);
 	}
-	const float Distance = CVarThirdPerson.GetValueOnGameThread();
+	// A player in a NAF scene watches it from behind (as NAF's free camera starts).
+	const float Distance = NafPart.bActive ? FMath::Max(CVarThirdPerson.GetValueOnGameThread(), 300.f) : CVarThirdPerson.GetValueOnGameThread();
+	// The own head is hidden only from the first-person view (its shadow stays): any view from outside shows it.
+	ShowOwnHead(Distance > 0.f || bPortrait || CVarSeeOwnHead.GetValueOnGameThread());
 	static const FName HeadBone(TEXT("Head"));
 	const bool bHeadView = Distance <= 0.f && CVarHeadCamera.GetValueOnGameThread() && GetMesh()->GetSkeletalMeshAsset() && GetMesh()->GetBoneIndex(HeadBone) != INDEX_NONE;
 	if (!bHeadView && bFirstPersonShown) ShowFirstPerson(false);
@@ -548,12 +557,8 @@ void ACECharacter::SetPortrait(bool bOn, bool bFace, float Yaw)
 	bPortraitFace = bFace;
 	PortraitYaw = Yaw;
 	if (bOn && !bWas) PortraitBlend = bFace ? 1.f : 0.f;
-	// The own head: shown while looking at it (head parts are the ones that cast a hidden shadow).
-	const bool bHideHead = !CVarSeeOwnHead.GetValueOnGameThread();
-	for (USkeletalMeshComponent* Part : BodyParts)
-	{
-		if (Part && Part->bCastHiddenShadow) Part->SetOwnerNoSee(bHideHead && !bOn);
-	}
+	// The own head: shown while looking at it.
+	ShowOwnHead(bOn || CVarSeeOwnHead.GetValueOnGameThread() || CVarThirdPerson.GetValueOnGameThread() > 0.f || NafPart.bActive);
 	if (bOn && !PortraitLight && CVarPortraitLight.GetValueOnGameThread() > 0.f)
 	{
 		PortraitLight = NewObject<UPointLightComponent>(this);
@@ -1780,6 +1785,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		if (bIdleActive && bMoving) EndIdle(true); // every machine sees it move, so all end it
 	}
 
+	UpdateNafPart(B);
 	B.Update(DeltaSeconds);
 	TSharedRef<FCEBehaviorPose> Pose = MakeShared<FCEBehaviorPose>();
 	B.BuildPose(*Pose);
@@ -2071,7 +2077,7 @@ void ACECharacter::BuildBody()
 	USkeletalMeshComponent* Leader = GetMesh();
 	Leader->SetRelativeLocationAndRotation(FVector(0.0, 0.0, -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()), FRotator(0.0, 90.0, 0.0));
 	Leader->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	const bool bHideHead = !CVarSeeOwnHead.GetValueOnGameThread();
+	bOwnHeadShown = bOwnHeadShown || bPortrait || CVarSeeOwnHead.GetValueOnGameThread();
 	auto Add = [&](const FString& Path, bool bHead, const FString& MorphFile = FString()) -> USkeletalMeshComponent*
 	{
 		// Body sliders move the body and whatever's worn over it (models built with them have a body morph file).
@@ -2097,7 +2103,7 @@ void ACECharacter::BuildBody()
 		}
 		Part->SetSkeletalMeshAsset(Mesh);
 		// Your own head isn't in your way in first person, but its shadow is still yours.
-		Part->SetOwnerNoSee(bHead && bHideHead && !bPortrait);
+		Part->SetOwnerNoSee(bHead && !bOwnHeadShown);
 		Part->bCastHiddenShadow = bHead;
 		BodyParts.Add(Part);
 		return Part;
@@ -3797,4 +3803,144 @@ FString ACECharacter::DescribeGraphEvents(const FString& Filter) const
 	FString Out;
 	for (const FName& E : Events) if (Filter.IsEmpty() || E.ToString().Contains(Filter)) Out += E.ToString() + TEXT(" ");
 	return Out;
+}
+
+// ---------------------------------------------------------------- NAF scenes
+
+void ACECharacter::SetNafPart(const FCENafPlay* Play)
+{
+	if (!HasAuthority()) return;
+	if (!Play)
+	{
+		NafPart.bActive = false;
+		return;
+	}
+	NafPart.bActive = true;
+	NafPart.File = Play->File;
+	NafPart.Feet = CEWorld::ToUnrealPosition(Play->Position);
+	NafPart.Yaw = float(CEWorld::ToUnrealYaw(Play->Heading));
+	NafPart.StartEvent = Play->StartEvent;
+	NafPart.StopEvent = Play->StopEvent;
+	NafPart.StartTime = Play->StartTime;
+	NafPart.Speed = Play->Speed;
+	++NafPart.Serial;
+}
+
+void ACECharacter::UpdateNafPart(FCEBehaviorRuntime& B)
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (!NafPart.bActive)
+	{
+		if (!bNafShown) return;
+		// The scene's over: back to standing, walking and bumping into things.
+		bNafShown = false;
+		NafClip.Reset();
+		B.SetDynamicAnimation(nullptr);
+		B.SendEvent(*(NafStopEvent.IsEmpty() ? FString(TEXT("IdleForceDefaultState")) : NafStopEvent));
+		if (Move) Move->SetMovementMode(MOVE_Walking);
+		GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+		UE_LOG(LogCEWorld, Log, TEXT("NAF: %s leaves its scene"), *GetName());
+		return;
+	}
+	if (!bNafShown || NafShownSerial != NafPart.Serial)
+	{
+		// A new part: its clip as the graph's dynamic animation, started with the race's event.
+		UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+		UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+		NafClip = Data && Cache && Data->GetVfs().Exists(NafPart.File) ? Cache->GetAnimation(NafPart.File, BodySkeleton) : nullptr;
+		if (!NafClip) UE_LOG(LogCEWorld, Warning, TEXT("NAF: %s: clip %s didn't load"), *GetName(), *NafPart.File);
+		if (bIdleActive) EndIdle(false);
+		B.SetDynamicAnimation(NafClip);
+		B.SendEvent(*NafPart.StartEvent);
+		NafStopEvent = NafPart.StopEvent;
+		NafShownSerial = NafPart.Serial;
+		if (!bNafShown)
+		{
+			if (Move) Move->DisableMovement();
+			// Scene partners stand inside each other's capsules.
+			GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		}
+		bNafShown = true;
+		UE_LOG(LogCEWorld, Log, TEXT("NAF: %s plays %s (%.2f s, event %s)"), *GetName(), *NafPart.File, NafClip ? NafClip->Duration : 0.f, *NafPart.StartEvent);
+	}
+	SetFeetTransform(FTransform(FRotator(0.0, NafPart.Yaw, 0.0), NafPart.Feet));
+	if (Move) Move->StopMovementImmediately();
+	// Every actor's clip at the scene's time (the server's clock), so partners stay in step on every machine.
+	if (NafClip && NafClip->Duration > 0.f)
+	{
+		const AGameStateBase* State = GetWorld()->GetGameState();
+		const double ServerNow = State ? State->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
+		const double Played = FMath::Max(0.0, (ServerNow - NafPart.StartTime) * NafPart.Speed);
+		B.SetDynamicClipTime(float(FMath::Fmod(Played, double(NafClip->Duration))));
+	}
+}
+
+void ACECharacter::ApplyNafEquipmentSet(const CENaf::FEquipmentSet& Set, const CENaf::FData& NafData)
+{
+	if (!HasAuthority()) return;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	const FString Skeleton = NafData.SkeletonOf(Appearance.Race.ToKey());
+	auto SlotsOf = [&](const FFormKey& Item, FItemRecordInfo& Info) { return CEWorld::ReadItem(*Data, Item, Info) && Info.Kind == EItemKind::Apparel ? Info.Slots : 0u; };
+	for (const CENaf::FEquipmentRule& Rule : Set.Rules)
+	{
+		if (Rule.Female >= 0 && (Rule.Female == 1) != Appearance.bFemale) continue;
+		if (!Rule.Skeleton.IsEmpty() && !Rule.Skeleton.Equals(Skeleton, ESearchCase::IgnoreCase)) continue;
+		uint32 Off = 0, On = 0;
+		for (const int32 Slot : Rule.UnEquipSlots) Off |= 1u << (Slot - 30);
+		for (const int32 Slot : Rule.ReEquipSlots) On |= 1u << (Slot - 30);
+		if (Off)
+		{
+			// Worn items on those slots come off, unless a protected keyword keeps them on.
+			TArray<FFormKey> Worn;
+			for (const FCEInventoryItem& I : Inventory) if (IsEquipped(I.Item.ToKey())) Worn.Add(I.Item.ToKey());
+			for (const FFormKey& Item : Worn)
+			{
+				FItemRecordInfo Info;
+				if (!(SlotsOf(Item, Info) & Off)) continue;
+				if (NafData.ProtectedKeywords.ContainsByPredicate([&](const FFormKey& K) { return Info.Keywords.Contains(K); })) continue;
+				UnequipItem(Item);
+				NafTakenOff.AddUnique(Item);
+			}
+		}
+		if (On || Rule.bReEquipAll)
+		{
+			TArray<FFormKey> Back;
+			for (const FFormKey& Item : NafTakenOff)
+			{
+				FItemRecordInfo Info;
+				if (Rule.bReEquipAll || (SlotsOf(Item, Info) & On)) Back.Add(Item);
+			}
+			for (const FFormKey& Item : Back)
+			{
+				NafTakenOff.Remove(Item);
+				if (CEWorld::InventoryCount(Inventory, Item) > 0) EquipItem(Item);
+			}
+		}
+		for (const FFormKey& Item : Rule.Add)
+		{
+			if (CEWorld::InventoryCount(Inventory, Item) <= 0) AddItem(Item, 1);
+			EquipItem(Item);
+		}
+		for (const FFormKey& Item : Rule.Remove)
+		{
+			UnequipItem(Item);
+			RemoveItem(Item, 1);
+		}
+	}
+}
+
+void ACECharacter::ShowOwnHead(bool bShow)
+{
+	if (bShow == bOwnHeadShown) return;
+	bOwnHeadShown = bShow;
+	// Head parts are the ones that cast a hidden shadow.
+	for (USkeletalMeshComponent* Part : BodyParts)
+	{
+		if (Part && Part->bCastHiddenShadow) Part->SetOwnerNoSee(!bShow);
+	}
 }

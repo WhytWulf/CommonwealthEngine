@@ -2243,6 +2243,62 @@ void ACEPlayerController::reload()
 	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->ConsoleReload();
 }
 
+void ACEPlayerController::naf(const FString& Command, const FString& Arg, const FString& Who)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts || !HasAuthority()) { UE_LOG(LogCommonwealth, Warning, TEXT("naf: only where the scripts run (the host)")); return; }
+	FCENafScenes& Naf = Scripts->GetNafScenes();
+	const double Now = GetWorld()->GetTimeSeconds();
+	auto KeyOf = [](ACECharacter* Body) { return !Body ? FFormKey() : Body->IsNpc() ? Body->GetActorReference() : UCEScriptSubsystem::PlayerReference(); };
+	ACECharacter* Self = Cast<ACECharacter>(GetPawn());
+	const FString Name = Command.ToLower() == TEXT("start") || Command.ToLower() == TEXT("idle") ? Who : Arg;
+	ACECharacter* Other = Name.IsEmpty() ? nullptr : FindCharacterNamed(*this, Name);
+	if (!Name.IsEmpty() && !Other) { UE_LOG(LogCommonwealth, Warning, TEXT("naf: no %s"), *Name); return; }
+	if (Command.Equals(TEXT("info"), ESearchCase::IgnoreCase))
+	{
+		const CENaf::FData* D = Naf.GetData();
+		UE_LOG(LogCommonwealth, Log, TEXT("naf: %d files, %d positions, %d animations, %d races; %d scenes running"), D ? D->Files : 0,
+			D ? D->Positions.Num() : 0, D ? D->Animations.Num() : 0, D ? D->Races.Num() : 0, Naf.GetScenes().Num());
+		for (const uint32 Scene : Naf.GetScenes())
+		{
+			FCENafScenes::FInfo I;
+			if (Naf.GetInfo(Scene, I)) UE_LOG(LogCommonwealth, Log, TEXT("naf: scene %u: %s, %d actors, %.0f s left"), Scene, *I.Position, I.Actors.Num(), I.EndsAt > 0.0 ? I.EndsAt - Now : -1.0);
+		}
+	}
+	else if (Command.Equals(TEXT("start"), ESearchCase::IgnoreCase))
+	{
+		TArray<FFormKey> Actors;
+		if (Self) Actors.Add(KeyOf(Self));
+		if (Other && Other != Self) Actors.Add(KeyOf(Other));
+		FCENafScenes::FSettings Settings;
+		Settings.Query.Position = Arg;
+		FRandomStream Random{ int32(FPlatformTime::Cycles()) };
+		const FCENafScenes::FResult R = Naf.Start(Actors, Settings, Now, Random);
+		UE_LOG(LogCommonwealth, Log, TEXT("naf start %s: %s"), *Arg, R.bOk ? *FString::Printf(TEXT("scene %u"), R.Scene) : *R.Error);
+	}
+	else if (Command.Equals(TEXT("stop"), ESearchCase::IgnoreCase))
+	{
+		Naf.StopAll(Now);
+	}
+	else if (Command.Equals(TEXT("idle"), ESearchCase::IgnoreCase) || Command.Equals(TEXT("idlestop"), ESearchCase::IgnoreCase))
+	{
+		ACECharacter* Body = Other ? Other : Self;
+		FCENafScenes::FActor Info;
+		if (!Body || !Naf.Host.Play || !Naf.Host.Describe || !Naf.Host.Describe(KeyOf(Body), Info)) return;
+		if (Command.Equals(TEXT("idlestop"), ESearchCase::IgnoreCase)) { Naf.Host.Play(KeyOf(Body), nullptr); return; }
+		FCENafPlay Play;
+		Play.File = Arg.Replace(TEXT("\\"), TEXT("/")).ToLower();
+		if (!Play.File.StartsWith(TEXT("meshes/"))) Play.File = TEXT("meshes/") + Play.File;
+		Play.Position = Info.Position;
+		Play.Heading = Info.Heading;
+		Play.StartEvent = TEXT("dyn_ActivationLoop");
+		Play.StopEvent = TEXT("IdleForceDefaultState");
+		Play.StartTime = Now;
+		Naf.Host.Play(KeyOf(Body), &Play);
+	}
+	else UE_LOG(LogCommonwealth, Warning, TEXT("naf: info | start <position> [who] | stop | idle <clip> [who] | idlestop [who]"));
+}
+
 void ACEPlayerController::aim(int32 bOn)
 {
 	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->ConsoleAim(bOn != 0);

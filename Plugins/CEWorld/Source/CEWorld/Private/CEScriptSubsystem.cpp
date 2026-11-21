@@ -110,6 +110,7 @@ bool UCEScriptSubsystem::EnsureVM()
 	RegisterGameNatives();
 	RegisterLooksMenuNatives();
 	RegisterHighHeelsNatives();
+	RegisterNafNatives();
 	RegisterFormNatives();
 	RegisterQuestNatives();
 	RegisterReferenceNatives();
@@ -543,6 +544,7 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 	TickObjectGraphs(DeltaTime);
 	TickPlayerNatives();
 	TickScenes();
+	TickNaf();
 }
 
 void UCEScriptSubsystem::RegisterGameNatives()
