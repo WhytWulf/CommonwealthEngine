@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: MIT
+#include "CEWorld/CEWorkshop.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RecordData.h"
+#include "CEData/RenderRecords.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldLog.h"
+
+using CEData::MakeTag;
+
+namespace
+{
+	const FName Fallout4(TEXT("Fallout4.esm"));
+
+	TArray<FFormKey> FormIds(const FRecordData& R, uint32 Tag)
+	{
+		TArray<FFormKey> Out;
+		const TConstArrayView<uint8> B = R.Get(Tag);
+		for (int32 i = 0; i + 4 <= B.Num(); i += 4)
+		{
+			uint32 Id;
+			FMemory::Memcpy(&Id, B.GetData() + i, 4);
+			if (Id) Out.Add(R.ResolveFormId(Id));
+		}
+		return Out;
+	}
+
+	/** (form id, count) pairs: FVPA (uint32 + uint32), MCQP (uint32 + uint32). */
+	TArray<TPair<FFormKey, int32>> Pairs(const FRecordData& R, uint32 Tag)
+	{
+		TArray<TPair<FFormKey, int32>> Out;
+		const TConstArrayView<uint8> B = R.Get(Tag);
+		for (int32 i = 0; i + 8 <= B.Num(); i += 8)
+		{
+			uint32 Id, Count;
+			FMemory::Memcpy(&Id, B.GetData() + i, 4);
+			FMemory::Memcpy(&Count, B.GetData() + i + 4, 4);
+			if (Id && Count) Out.Emplace(R.ResolveFormId(Id), int32(Count));
+		}
+		return Out;
+	}
+
+	FFormKey Keyword(const FFormDatabase& Db, const TCHAR* EditorId) { return Db.FindByEditorId(MakeTag("KYWD"), EditorId); }
+}
+
+bool CEWorkshop::FMenuNode::IsEmpty() const
+{
+	if (Recipes.Num()) return false;
+	for (const FMenuNode& C : Children) if (!C.IsEmpty()) return false;
+	return true;
+}
+
+bool CEWorkshop::FBuildBox::Contains(const FVector& Point, double Margin) const
+{
+	const FVector Local = Transform.InverseTransformPositionNoScale(Point);
+	return FMath::Abs(Local.X) <= Extent.X + Margin && FMath::Abs(Local.Y) <= Extent.Y + Margin && FMath::Abs(Local.Z) <= Extent.Z + Margin;
+}
+
+bool CEWorkshop::FWorkshop::Contains(const FVector& Point) const
+{
+	if (Area.IsEmpty()) return FVector::Dist2D(Point, Location) <= FallbackRadius;
+	for (const FBuildBox& B : Area) if (B.Contains(Point)) return true;
+	return false;
+}
+
+TSharedRef<CEWorkshop::FCatalog> CEWorkshop::FCatalog::Build(const FCEGameData& Data, TFunctionRef<TArray<FFormKey>(const FFormKey& List)> ListContents)
+{
+	TSharedRef<FCatalog> C = MakeShared<FCatalog>();
+	const FFormDatabase& Db = Data.GetDatabase();
+	C->ScrapKeyword = Keyword(Db, TEXT("WorkshopRecipeFilterScrap"));
+	C->InteriorOnlyKeyword = Keyword(Db, TEXT("WorkshopWorkbenchTypeInteriorOnly"));
+	FString Error;
+
+	// Components and junk.
+	for (const FFormKey& Form : Db.GetFormsOfType(MakeTag("CMPO")))
+	{
+		FRecordData R;
+		if (Db.Read(Form, R, Error) && !R.GetFormKey(MakeTag("MNAM")).IsNull()) C->ScrapItems.Add(Form, R.GetFormKey(MakeTag("MNAM")));
+	}
+	for (const FFormKey& Form : Db.GetFormsOfType(MakeTag("MISC")))
+	{
+		FRecordData R;
+		if (!Db.Read(Form, R, Error) || !R.Has(MakeTag("MCQP"))) continue;
+		TArray<TPair<FFormKey, int32>> Parts = Pairs(R, MakeTag("MCQP"));
+		if (Parts.Num()) C->ItemComponents.Add(Form, MoveTemp(Parts));
+	}
+
+	// Recipes: workshop ones (a WorkshopWorkbenchType* bench, or none), and scrap recipes.
+	TMap<FFormKey, bool> WorkshopBench;
+	auto IsWorkshopBench = [&](const FFormKey& Bench)
+	{
+		if (Bench.IsNull()) return true;
+		if (const bool* Known = WorkshopBench.Find(Bench)) return *Known;
+		FRecordData R;
+		const bool bYes = Db.Read(Bench, R, Error) && R.GetString(MakeTag("EDID")).StartsWith(TEXT("WorkshopWorkbenchType"));
+		WorkshopBench.Add(Bench, bYes);
+		return bYes;
+	};
+	TMap<FFormKey, TArray<int32>> ByCategory;
+	for (const FFormKey& Form : Db.GetFormsOfType(MakeTag("COBJ")))
+	{
+		FRecordData R;
+		if (!Db.Read(Form, R, Error)) continue;
+		FRecipe Recipe;
+		Recipe.Recipe = Form;
+		Recipe.Created = R.GetFormKey(MakeTag("CNAM"));
+		Recipe.Workbench = R.GetFormKey(MakeTag("BNAM"));
+		Recipe.Categories = FormIds(R, MakeTag("FNAM"));
+		if (Recipe.Created.IsNull() || Recipe.Categories.IsEmpty() || !IsWorkshopBench(Recipe.Workbench)) continue;
+		Recipe.Components = Pairs(R, MakeTag("FVPA"));
+		uint16 Priority = 0;
+		R.Read(MakeTag("INTV"), 2, Priority);
+		Recipe.Priority = Priority;
+		if (Recipe.Categories.Contains(C->ScrapKeyword))
+		{
+			// What it scraps: a base, or a form list of bases.
+			FRecordData Target;
+			TArray<FFormKey> Bases;
+			if (Db.Read(Recipe.Created, Target, Error) && Target.Type == MakeTag("FLST")) Bases = ListContents(Recipe.Created);
+			else Bases.Add(Recipe.Created);
+			for (const FFormKey& B : Bases) C->Scrap.Add(B, Recipe.Components);
+			continue;
+		}
+		CEData::DecodeConditions(R, Recipe.Conditions);
+		Recipe.Name = Data.GetDisplayName(Recipe.Created);
+		if (Recipe.Name.IsEmpty()) Recipe.Name = R.GetString(MakeTag("EDID"));
+		const int32 Index = C->Recipes.Add(MoveTemp(Recipe));
+		C->RecipeOfBase.FindOrAdd(C->Recipes[Index].Created, Index);
+		for (const FFormKey& K : C->Recipes[Index].Categories) ByCategory.FindOrAdd(K).Add(Index);
+	}
+	for (TPair<FFormKey, TArray<int32>>& Pair : ByCategory)
+	{
+		Pair.Value.Sort([&](int32 A, int32 B)
+		{
+			const FRecipe& RA = C->Recipes[A];
+			const FRecipe& RB = C->Recipes[B];
+			return RA.Priority != RB.Priority ? RA.Priority < RB.Priority : RA.Name < RB.Name;
+		});
+	}
+
+	// The menu.
+	TSet<FFormKey> Visiting;
+	TFunction<void(FMenuNode&, const FFormKey&, int32)> Fill = [&](FMenuNode& Node, const FFormKey& Form, int32 Depth)
+	{
+		Node.Form = Form;
+		FRecordData R;
+		if (!Db.Read(Form, R, Error) || Depth > 8) return;
+		if (R.Type == MakeTag("KYWD"))
+		{
+			Node.Keyword = Form;
+			Node.Name = Data.GetText(R, MakeTag("FULL"));
+			if (Node.Name.IsEmpty()) Node.Name = R.GetString(MakeTag("EDID"));
+			if (const TArray<int32>* Found = ByCategory.Find(Form)) Node.Recipes = *Found;
+			return;
+		}
+		if (R.Type != MakeTag("FLST") || Visiting.Contains(Form)) return;
+		Visiting.Add(Form);
+		const TArray<FFormKey> Entries = ListContents(Form);
+		for (int32 i = 0; i < Entries.Num(); ++i)
+		{
+			FRecordData E;
+			const bool bKeyword = Db.Read(Entries[i], E, Error) && E.Type == MakeTag("KYWD");
+			// A sub-menu's first keyword names it and holds its own items (the root's first is a category like any other).
+			if (i == 0 && bKeyword && Depth > 0)
+			{
+				FMenuNode Self;
+				Fill(Self, Entries[i], Depth + 1);
+				Node.Keyword = Self.Keyword;
+				Node.Name = Self.Name;
+				Node.Recipes = Self.Recipes;
+				continue;
+			}
+			FMenuNode Child;
+			Fill(Child, Entries[i], Depth + 1);
+			if (!Child.Form.IsNull()) Node.Children.Add(MoveTemp(Child));
+		}
+		Visiting.Remove(Form);
+	};
+	const FFormKey Main = Db.FindByEditorId(MakeTag("FLST"), TEXT("WorkshopMenuMain"));
+	if (!Main.IsNull()) Fill(C->Root, Main, 0);
+	C->Root.Name = TEXT("Workshop");
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %d recipes in %d categories, %d scrappable bases, menu of %d"), C->Recipes.Num(), ByCategory.Num(), C->Scrap.Num(), C->Root.Children.Num());
+	return C;
+}
+
+TArray<TPair<FFormKey, int32>> CEWorkshop::FCatalog::ScrapYield(const FFormKey& Base) const
+{
+	if (const TArray<TPair<FFormKey, int32>>* Found = Scrap.Find(Base)) return *Found;
+	if (const int32* Recipe = RecipeOfBase.Find(Base)) return Recipes[*Recipe].Components;
+	return {};
+}
+
+bool CEWorkshop::FCatalog::IsForWorkshop(const FRecipe& Recipe, bool bInterior) const
+{
+	return bInterior || Recipe.Workbench.IsNull() || Recipe.Workbench != InteriorOnlyKeyword;
+}
+
+const CEWorkshop::FMenuNode* CEWorkshop::FCatalog::NodeAt(TConstArrayView<int32> Path) const
+{
+	const FMenuNode* Node = &Root;
+	for (int32 i : Path)
+	{
+		if (!Node->Children.IsValidIndex(i)) return nullptr;
+		Node = &Node->Children[i];
+	}
+	return Node;
+}
+
+int32 CEWorkshop::CountComponent(const FCatalog& Catalog, const TMap<FFormKey, int32>& Stock, const FFormKey& Component)
+{
+	int32 N = 0;
+	if (const int32* Own = Stock.Find(Component)) N += *Own;
+	const FFormKey* Unit = Catalog.ScrapItems.Find(Component);
+	for (const TPair<FFormKey, int32>& S : Stock)
+	{
+		if (S.Value <= 0 || S.Key == Component) continue;
+		if (Unit && S.Key == *Unit) { N += S.Value; continue; }
+		if (const TArray<TPair<FFormKey, int32>>* Parts = Catalog.ItemComponents.Find(S.Key))
+		{
+			for (const TPair<FFormKey, int32>& P : *Parts) if (P.Key == Component) N += P.Value * S.Value;
+		}
+	}
+	return N;
+}
+
+bool CEWorkshop::Pay(const FCatalog& Catalog, TMap<FFormKey, int32>& Stock, TConstArrayView<TPair<FFormKey, int32>> Cost)
+{
+	TMap<FFormKey, int32> Work = Stock;
+	auto Take = [&Work](const FFormKey& Item, int32 Want)
+	{
+		int32* Have = Work.Find(Item);
+		const int32 N = Have ? FMath::Min(*Have, Want) : 0;
+		if (Have && (*Have -= N) <= 0) Work.Remove(Item);
+		return N;
+	};
+	for (const TPair<FFormKey, int32>& Need : Cost)
+	{
+		int32 Left = Need.Value - Take(Need.Key, Need.Value);
+		if (const FFormKey* Unit = Catalog.ScrapItems.Find(Need.Key); Unit && Left > 0) Left -= Take(*Unit, Left);
+		// Junk: broken down one at a time; the rest of what it's made of goes back as scrap items.
+		while (Left > 0)
+		{
+			FFormKey Junk;
+			const TArray<TPair<FFormKey, int32>>* Parts = nullptr;
+			for (const TPair<FFormKey, int32>& S : Work)
+			{
+				const TArray<TPair<FFormKey, int32>>* P = S.Value > 0 ? Catalog.ItemComponents.Find(S.Key) : nullptr;
+				if (P && P->ContainsByPredicate([&](const TPair<FFormKey, int32>& X) { return X.Key == Need.Key; })) { Junk = S.Key; Parts = P; break; }
+			}
+			if (!Parts) return false;
+			Take(Junk, 1);
+			for (const TPair<FFormKey, int32>& P : *Parts)
+			{
+				int32 Got = P.Value;
+				if (P.Key == Need.Key) { const int32 Used = FMath::Min(Got, Left); Left -= Used; Got -= Used; }
+				if (Got <= 0) continue;
+				const FFormKey* Unit = Catalog.ScrapItems.Find(P.Key);
+				Work.FindOrAdd(Unit ? *Unit : P.Key) += Got;
+			}
+		}
+	}
+	Stock = MoveTemp(Work);
+	return true;
+}
+
+bool CEWorkshop::BaseHasKeyword(const FCEGameData& Data, const FFormKey& Base, const FFormKey& Keyword)
+{
+	FRecordData R;
+	FString Error;
+	return !Keyword.IsNull() && Data.GetDatabase().Read(Base, R, Error) && FormIds(R, MakeTag("KWDA")).Contains(Keyword);
+}
+
+bool CEWorkshop::ReadWorkshop(const FCEGameData& Data, const FFormKey& Workbench, FWorkshop& Out)
+{
+	const FFormDatabase& Db = Data.GetDatabase();
+	FRecordData R;
+	FString Error;
+	FPlacedReference Bench;
+	if (!Db.Read(Workbench, R, Error) || !CEData::DecodeReference(R, Bench)) return false;
+	Out = FWorkshop();
+	Out.Workbench = Workbench;
+	Out.Cell = Db.GetReferenceCell(Workbench);
+	Out.Location = CEWorld::ToUnrealPosition(Bench.Placement.Position);
+	Out.Name = Data.GetDisplayName(Bench.Base);
+	const FFormKey World = Db.GetCellWorld(Out.Cell);
+	Out.bInterior = World.IsNull();
+	const FFormKey Linked = Keyword(Db, TEXT("WorkshopLinkedPrimitive"));
+	TArray<FFormKey> Cells{ Out.Cell };
+	FIntPoint Grid;
+	// A persistent workbench sits in the world's persistent cell: its grid cell is where it stands.
+	if (!Out.bInterior && !Db.GetCellGrid(Out.Cell, Grid))
+	{
+		Grid = FIntPoint(FMath::FloorToInt(Bench.Placement.Position.X / 4096.f), FMath::FloorToInt(Bench.Placement.Position.Y / 4096.f));
+	}
+	if (!Out.bInterior)
+	{
+		for (int32 dx = -2; dx <= 2; ++dx)
+		{
+			for (int32 dy = -2; dy <= 2; ++dy)
+			{
+				const FFormKey Cell = Db.FindExteriorCell(World, Grid + FIntPoint(dx, dy));
+				if (!Cell.IsNull() && Cell != Out.Cell) Cells.Add(Cell);
+			}
+		}
+	}
+	TSet<FFormKey> Seen;
+	auto Consider = [&](const FFormKey& Ref)
+	{
+		if (Seen.Contains(Ref)) return;
+		Seen.Add(Ref);
+		FRecordData P;
+		if (!Db.Read(Ref, P, Error) || P.Type != MakeTag("REFR")) return;
+		bool bLinked = false;
+		for (int32 i = 0; i < P.Count(MakeTag("XLKR")) && !bLinked; ++i)
+		{
+			uint32 Kw = 0, Target = 0;
+			P.Read(MakeTag("XLKR"), 0, Kw, i);
+			P.Read(MakeTag("XLKR"), 4, Target, i);
+			bLinked = Kw && Target && P.ResolveFormId(Kw) == Linked && P.ResolveFormId(Target) == Workbench;
+		}
+		FPlacedReference Placed;
+		if (!bLinked || !CEData::DecodeReference(P, Placed) || Placed.PrimitiveExtents.IsNearlyZero()) return;
+		FBuildBox Box;
+		Box.Transform = CEWorld::ToUnrealTransform(Placed.Placement);
+		Box.Transform.SetScale3D(FVector::OneVector);
+		Box.Extent = FVector(Placed.PrimitiveExtents) * CEWorld::UnitsToCm * Placed.Placement.Scale;
+		Out.Area.Add(Box);
+	};
+	for (const FFormKey& Cell : Cells) for (const FFormKey& Ref : Db.GetCellReferences(Cell)) Consider(Ref);
+	if (!Out.bInterior)
+	{
+		for (int32 dx = -2; dx <= 2; ++dx) for (int32 dy = -2; dy <= 2; ++dy) for (const FFormKey& Ref : Db.GetPersistentReferences(World, Grid + FIntPoint(dx, dy))) Consider(Ref);
+	}
+	return true;
+}
+
+float CEWorkshop::HeadingFromYaw(double Yaw)
+{
+	// Linear: find the sign the conversion gives a Z rotation once.
+	static const double Sign = FMath::Sign(CEWorld::ToUnrealRotation(FVector3f(0.f, 0.f, 0.5f)).Rotator().Yaw);
+	return float(FMath::DegreesToRadians(Yaw * Sign));
+}
+
+double CEWorkshop::YawFromHeading(float Heading)
+{
+	return CEWorld::ToUnrealRotation(FVector3f(0.f, 0.f, Heading)).Rotator().Yaw;
+}
