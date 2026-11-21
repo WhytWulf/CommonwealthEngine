@@ -38,6 +38,7 @@
 
 namespace
 {
+	TAutoConsoleVariable<float> CVarBlockDamage(TEXT("ce.Combat.BlockDamage"), 0.35f, TEXT("Blocking: the share of a blow from in front that still lands."));
 	TAutoConsoleVariable<bool> CVarCombat(TEXT("ce.Combat"), true, TEXT("NPCs fight (detect, chase, attack); off: they leave everyone be."));
 	TAutoConsoleVariable<bool> CVarCombatLog(TEXT("ce.Combat.Log"), false, TEXT("Logs combat: setups, targets, attacks, hits, deaths."));
 	TAutoConsoleVariable<bool> CVarGodMode(TEXT("ce.Combat.God"), false, TEXT("Players take no damage (the game's tgm)."));
@@ -409,6 +410,16 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	if (!HasAuthority() || bDead || Amount <= 0.f) return;
 	if (!CombatSetup) LoadCombat();
 	if (!IsNpc() && CVarGodMode.GetValueOnGameThread()) return;
+	// Blocking (the right button with a melee weapon or fists): blows from in front, within arm's reach, land weaker.
+	if (bAiming && !bAimIsSights && Source && Source != this)
+	{
+		const FVector To = Source->GetActorLocation() - GetActorLocation();
+		if (To.Size2D() < 300.0 && FVector::DotProduct(To.GetSafeNormal2D(), GetActorForwardVector().GetSafeNormal2D()) > 0.3)
+		{
+			Amount *= CVarBlockDamage.GetValueOnGameThread();
+			if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat: %s blocks, %.1f damage gets through"), *GetScriptReference().ToString(), Amount);
+		}
+	}
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	// Perks: the attacker's (Mod Weapon Attack Damage: the weapon, the target), the victim's (Mod Incoming Weapon Damage:
 	// the attacker, its weapon).
@@ -598,15 +609,31 @@ void ACECharacter::ServerAttack_Implementation()
 	if (bWeapon) CEWorld::ApplyWeaponMods(*Data, Weapon);
 	const bool bGun = bWeapon && Weapon.Animation == EWeaponAnimation::Gun;
 	ACEPlayerController* PC = Cast<ACEPlayerController>(Controller);
+	if (bGun && bReloading) return;
 	if (bGun && !Weapon.Ammo.IsNull())
 	{
-		if (CEWorld::InventoryCount(GetInventory(), Weapon.Ammo) <= 0)
+		const int32 Carried = CEWorld::InventoryCount(GetInventory(), Weapon.Ammo);
+		if (Carried <= 0)
 		{
 			if (PC) PC->ClientNotification(TEXT("Out of ammo."));
 			if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Weapon.AttackFailSound.IsNull()) State->PlaySoundForAll(Weapon.AttackFailSound, nullptr, this);
 			NextServerAttack = Now + 0.5;
 			return;
 		}
+		// The magazine: a gun first drawn comes loaded from what's carried; empty, the press reloads instead.
+		const int32 Capacity = FMath::Max(1, Weapon.Capacity);
+		if (LoadedWeapon.ToKey() != GetEquippedWeapon())
+		{
+			LoadedWeapon = EquippedWeapon;
+			LoadedRounds = FMath::Min(Capacity, Carried);
+		}
+		LoadedRounds = FMath::Min(LoadedRounds, Carried);
+		if (LoadedRounds <= 0)
+		{
+			StartReload();
+			return;
+		}
+		--LoadedRounds;
 		RemoveItem(Weapon.Ammo, 1);
 	}
 	if (!bGun)
@@ -1028,4 +1055,131 @@ void ACECharacter::UpdatePlayerHealth()
 	CombatSetup->BaseHealth = Max;
 	HealthMax = Max;
 	if (!bDead) Health = FMath::Clamp(Fraction * Max, 1.f, Max);
+}
+
+// ---------------------------------------------------------------- Reloading, aiming and blocking
+
+bool ACECharacter::ReadDrawnGun(FItemRecordInfo& Out) const
+{
+	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
+	if (!Data || !bWeaponDrawn || GetEquippedWeapon().IsNull() || !CEWorld::ReadItem(*Data, GetEquippedWeapon(), Out)) return false;
+	CEWorld::ApplyWeaponMods(*Data, Out);
+	return Out.Animation == EWeaponAnimation::Gun;
+}
+
+void ACECharacter::ReloadPressed()
+{
+	if (!IsLocallyControlled() || ScriptBlocks(FCEInputDisabled::Fighting)) return;
+	ReloadPressedAt = GetWorld()->GetTimeSeconds();
+	bReloadKeyUsed = false;
+}
+
+void ACECharacter::ReloadReleased()
+{
+	if (!IsLocallyControlled() || ReloadPressedAt < 0.0) return;
+	ReloadPressedAt = -1.0;
+	if (bReloadKeyUsed) return;
+	// A tap: draw a holstered weapon, else reload.
+	if (!bWeaponDrawn) ToggleWeapon();
+	else ServerReload();
+}
+
+void ACECharacter::ServerReload_Implementation()
+{
+	if (!bDead && !IsUsingFurniture()) StartReload();
+}
+
+bool ACECharacter::StartReload()
+{
+	FItemRecordInfo Gun;
+	if (!HasAuthority() || bReloading || !ReadDrawnGun(Gun) || Gun.Ammo.IsNull()) return false;
+	const int32 Carried = CEWorld::InventoryCount(GetInventory(), Gun.Ammo);
+	const int32 Capacity = FMath::Max(1, Gun.Capacity);
+	const int32 Loaded = LoadedWeapon.ToKey() == GetEquippedWeapon() ? LoadedRounds : 0;
+	if (Carried <= Loaded || Loaded >= Capacity)
+	{
+		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: no reload (%d loaded of %d, %d carried)"), Loaded, Capacity, Carried);
+		return false;
+	}
+	if (bAiming) ServerSetAiming_Implementation(false);
+	bReloading = true;
+	// The graph's reload (ActionReload, as the idle tree picks it for this weapon); it says when it's done. If it never
+	// does (a graph without one), the magazine fills after a while.
+	const FName Event = ResolveActionEvent(TEXT("ActionReload"));
+	PlayGraphEvent(Event.IsNone() ? FName(TEXT("reloadStart")) : Event);
+	const float Speed = FMath::Max(Gun.Speed, 0.2f);
+	ReloadEnds = GetWorld()->GetTimeSeconds() + 6.0 / Speed;
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: reload %s (event %s), %d loaded of %d, %d carried"), *Gun.EditorId, Event.IsNone() ? TEXT("reloadStart") : *Event.ToString(), Loaded, Capacity, Carried);
+	return true;
+}
+
+void ACECharacter::TickWeaponHandling(double Now, const TArray<FName>* Raised)
+{
+	// R held: holster.
+	if (IsLocallyControlled() && ReloadPressedAt >= 0.0 && !bReloadKeyUsed && Now - ReloadPressedAt >= 0.4)
+	{
+		bReloadKeyUsed = true;
+		if (bWeaponDrawn) ToggleWeapon();
+	}
+	if (!HasAuthority() || !bReloading) return;
+	// Done: the reload's end in the graph (its annotations), or its time up; or nothing to reload any more.
+	// Holstered or killed partway: the reload is lost (the magazine stays as it was).
+	if (!bWeaponDrawn || bDead)
+	{
+		bReloading = false;
+		return;
+	}
+	bool bDone = Now >= ReloadEnds;
+	if (Raised)
+	{
+		for (const FName& E : *Raised)
+		{
+			const FString S = E.ToString();
+			if (S.Contains(TEXT("reloadComplete"), ESearchCase::IgnoreCase) || S.Contains(TEXT("reloadEnd"), ESearchCase::IgnoreCase)
+				|| S.Equals(TEXT("ReloadStateExit"), ESearchCase::IgnoreCase))
+			{
+				bDone = true;
+				if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: reload done on %s"), *S);
+			}
+		}
+	}
+	if (!bDone) return;
+	bReloading = false;
+	FItemRecordInfo Gun;
+	if (ReadDrawnGun(Gun) && !Gun.Ammo.IsNull())
+	{
+		LoadedWeapon = EquippedWeapon;
+		LoadedRounds = FMath::Min(FMath::Max(1, Gun.Capacity), CEWorld::InventoryCount(GetInventory(), Gun.Ammo));
+		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: reloaded, %d in the magazine"), LoadedRounds);
+	}
+}
+
+void ACECharacter::AimPressed()
+{
+	if (!IsLocallyControlled() || bInConversation || ScriptBlocks(FCEInputDisabled::Fighting)) return;
+	ServerSetAiming(true);
+}
+
+void ACECharacter::AimReleased()
+{
+	if (IsLocallyControlled()) ServerSetAiming(false);
+}
+
+void ACECharacter::ServerSetAiming_Implementation(bool bOn)
+{
+	if (bOn && (bDead || !bWeaponDrawn || bReloading || IsUsingFurniture())) return;
+	if (bOn == bAiming) return;
+	bAiming = bOn;
+	// The same action either way: the idle tree makes it the sights for guns and the block for melee weapons and fists.
+	FItemRecordInfo Gun;
+	bAimIsSights = bOn ? ReadDrawnGun(Gun) : bAimIsSights;
+	// Guns: the idle tree's pick for this weapon (rifleSightedStart, pistolSightedStart...). Melee weapons and fists:
+	// the melee graphs' block (the idle tree's sighted idles are the guns' whatever is drawn).
+	const FString Action = bOn ? TEXT("ActionSighted") : TEXT("ActionSightedRelease");
+	const FName Event = bAimIsSights ? ResolveActionEvent(Action) : FName();
+	const FName Fallback = bOn ? (bAimIsSights ? FName(TEXT("sightedStart")) : FName(TEXT("blockStart"))) : (bAimIsSights ? FName(TEXT("sightedStop")) : FName(TEXT("blockStop")));
+	PlayGraphEvent(Event.IsNone() ? Fallback : Event);
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: %s %s (event %s)"), bOn ? TEXT("aims") : TEXT("lowers"), bAimIsSights ? TEXT("sights") : TEXT("block"),
+		Event.IsNone() ? *Fallback.ToString() : *Event.ToString());
+	if (!bOn) bAimIsSights = false;
 }

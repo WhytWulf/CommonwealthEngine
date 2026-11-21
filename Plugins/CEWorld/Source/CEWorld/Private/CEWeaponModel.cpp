@@ -81,6 +81,19 @@ void CEWorld::ApplyWeaponMods(const FCEGameData& Data, FItemRecordInfo& Weapon)
 	{
 		for (const FObjectModInfo::FProperty& P : Mod.Properties)
 		{
+			// Magazine size (12, AmmoCapacity, an int): set or add (mods' drum magazines).
+			if (P.Property == 12 && P.ValueType == 0)
+			{
+				if (P.Function == 0) Weapon.Capacity = int32(P.Value1);
+				else if (P.Function == 2) Weapon.Capacity += int32(P.Value1);
+				continue;
+			}
+			// Ammo (61): what a receiver chambers (Combined Arms' AKM on the pipe gun's record shoots 7.62).
+			if (P.Property == 61 && !P.Form.IsNull() && P.Function == 0)
+			{
+				Weapon.Ammo = P.Form;
+				continue;
+			}
 			if (P.Form.IsNull() || P.Function == 1) continue;
 			switch (P.Property)
 			{

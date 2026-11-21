@@ -72,6 +72,18 @@ bool FCEItemRecordTest::RunTest(const FString&)
 		TestTrue(TEXT("default mods from the default combination"), Item.DefaultMods.Num() == 1 && Item.DefaultMods[0] == Key(0x4321));
 	}
 	{
+		// Object mods: a collection (random-pick lists such as "any barrel") is marked by its record's flag 0x80, not 0x40.
+		FObjectModInfo Mod;
+		FItemRecordBuilder Collection("OMOD");
+		Collection.R.Flags = 0x80;
+		TestTrue(TEXT("object mod decodes"), CEData::DecodeObjectMod(Collection.Str("EDID", "modcol_Any").Done(), Mod));
+		TestTrue(TEXT("collection flag"), Mod.bCollection);
+		FItemRecordBuilder Plain("OMOD");
+		Plain.R.Flags = 0x40;
+		TestTrue(TEXT("plain mod decodes"), CEData::DecodeObjectMod(Plain.Str("EDID", "mod_Barrel").Done(), Mod));
+		TestFalse(TEXT("not a collection"), Mod.bCollection);
+	}
+	{
 		TArray<uint8> Data, F;
 		ItemPut(Data, 0, int32(20)); ItemPut(Data, 4, 2.f); ItemPut(Data, 8, uint32(100));
 		ItemPut(F, 0, uint16(8));

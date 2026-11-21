@@ -165,7 +165,7 @@ bool CEData::DecodeObjectMod(const FRecordData& R, FObjectModInfo& Out)
 	Out = FObjectModInfo();
 	Out.EditorId = R.GetString(MakeTag("EDID"));
 	Out.Model = ItemModelPath(R, MakeTag("MODL"));
-	Out.bCollection = (R.Flags & 0x40) != 0;
+	Out.bCollection = (R.Flags & 0x80) != 0; // the record's Mod Collection flag
 	// DATA: include count, property count (u32), two bools, form type (u32), max rank, tier offset (u8), attach point,
 	// attach parent slots (u32 count + ids), items (u32 count + 8 bytes each), then includes of 7 bytes.
 	const TConstArrayView<uint8> B = R.Get(MakeTag("DATA"));

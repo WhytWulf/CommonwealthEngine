@@ -136,7 +136,8 @@ struct CEDATA_API FRaceInfo
 	FString MaleSkeleton, FemaleSkeleton;
 	/** Behaviour projects (the models after the NAM3 marker), as stored ("Actors\\Character\\RaiderProject.hkx"). */
 	FString MaleBehaviorGraph, FemaleBehaviorGraph;
-	/** Race whose subgraphs this race uses (SRAC), and one whose subgraphs it adds to its own (SADD). */
+	/** Race whose subgraphs this race uses (SRAC); and (SADD, on a mod's additive race such as
+	 *  HumanRaceSubgraphDataAdditiveAKM) the race this one's subgraphs are added to (HumanRaceSubGraphData). */
 	FFormKey SubgraphTemplateRace, SubgraphAdditiveRace;
 	TArray<FRaceSubgraph> Subgraphs;
 	/** DATA flags: 0x1 playable (offered in character creation). */

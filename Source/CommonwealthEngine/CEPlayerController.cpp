@@ -2237,3 +2237,13 @@ void ACEPlayerController::lookatnpc(const FString& Who)
 			C->GetComponentLocation().Z - Body->GetActorLocation().Z + Body->GetSimpleCollisionHalfHeight(), FVector::Dist2D(C->GetComponentLocation(), Body->GetActorLocation()));
 	}
 }
+
+void ACEPlayerController::reload()
+{
+	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->ConsoleReload();
+}
+
+void ACEPlayerController::aim(int32 bOn)
+{
+	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->ConsoleAim(bOn != 0);
+}

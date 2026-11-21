@@ -61,6 +61,7 @@ namespace
 	TAutoConsoleVariable<float> CVarFirstPersonScale(TEXT("ce.Camera.FirstPersonScale"), 0.5f,
 		TEXT("First-person arms and weapon are drawn shrunk toward the eye by this much (looks the same; keeps them out of walls)."));
 	TAutoConsoleVariable<int32> CVarFirstPersonDebug(TEXT("ce.Camera.FirstPersonDebug"), 0, TEXT("Debug (bits): 1 first-person arms drawn as ordinary primitives, 4 the weapon too, 2 copies always refresh bones, 8 the owner's body copy follows the body's pose."));
+	TAutoConsoleVariable<float> CVarAimFov(TEXT("ce.Camera.AimFov"), 0.72f, TEXT("Aiming down a gun's sights: the field of view times this."));
 	TAutoConsoleVariable<bool> CVarLookAt(TEXT("ce.AI.LookAt"), true, TEXT("NPCs turn their heads and eyes to a player near them (the behaviour graph's look-at modifiers)."));
 	TAutoConsoleVariable<float> CVarLookAtRange(TEXT("ce.AI.LookAtRange"), 500.f, TEXT("How near (cm) a player must be for an NPC to look at them."));
 	TAutoConsoleVariable<bool> CVarLookAtLog(TEXT("ce.AI.LookAtLog"), false, TEXT("Log the bones NPCs turn to look at the player (each second)."));
@@ -172,6 +173,11 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, bPipboyHidden);
 	DOREPLIFETIME_CONDITION(ACECharacter, bInConversation, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, HeelScriptHeight);
+	DOREPLIFETIME_CONDITION(ACECharacter, LoadedRounds, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ACECharacter, LoadedWeapon, COND_OwnerOnly);
+	DOREPLIFETIME(ACECharacter, bReloading);
+	DOREPLIFETIME(ACECharacter, bAiming);
+	DOREPLIFETIME(ACECharacter, bAimIsSights);
 	DOREPLIFETIME(ACECharacter, bHeelStopped);
 	DOREPLIFETIME(ACECharacter, Appearance);
 	DOREPLIFETIME(ACECharacter, Special);
@@ -207,7 +213,10 @@ void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 	PlayerInput->BindKey(EKeys::E, IE_Pressed, this, &ACECharacter::Activate);
 	PlayerInput->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ACECharacter::AttackPressed);
 	PlayerInput->BindKey(EKeys::LeftMouseButton, IE_Released, this, &ACECharacter::AttackReleased);
-	PlayerInput->BindKey(EKeys::R, IE_Pressed, this, &ACECharacter::ToggleWeapon);
+	PlayerInput->BindKey(EKeys::R, IE_Pressed, this, &ACECharacter::ReloadPressed);
+	PlayerInput->BindKey(EKeys::R, IE_Released, this, &ACECharacter::ReloadReleased);
+	PlayerInput->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &ACECharacter::AimPressed);
+	PlayerInput->BindKey(EKeys::RightMouseButton, IE_Released, this, &ACECharacter::AimReleased);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Pressed, this, &ACECharacter::SprintPressed);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Released, this, &ACECharacter::SprintReleased);
 }
@@ -262,6 +271,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 		if (IsNpc() && !bFighting && !bDead) TickSandbox(DeltaSeconds);
 	}
 	if (Controller && IsLocallyControlled()) TickAttackInput(Now);
+	TickWeaponHandling(Now);
 	if (Controller && IsLocallyControlled() && !bDead)
 	{
 		MoveForward(0.f);
@@ -301,6 +311,13 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 {
 	Super::CalcCamera(DeltaTime, OutResult);
 	OutResult.FOV = FCESettings::Get().FieldOfView; // character creation's portrait sets its own below
+	{
+		// Aiming down the sights (guns): the view narrows, easing in and out.
+		const bool bZoom = bAiming && bWeaponDrawn && !bReloading && CVarThirdPerson.GetValueOnGameThread() <= 0.f && IsLocallyControlled()
+			&& !EquippedWeapon.ToKey().IsNull() && bAimIsSights;
+		AimZoom = FMath::FInterpTo(AimZoom, bZoom ? 1.f : 0.f, DeltaTime, 12.f);
+		OutResult.FOV *= FMath::Lerp(1.f, FMath::Clamp(CVarAimFov.GetValueOnGameThread(), 0.2f, 1.f), AimZoom);
+	}
 	const float Distance = CVarThirdPerson.GetValueOnGameThread();
 	static const FName HeadBone(TEXT("Head"));
 	const bool bHeadView = Distance <= 0.f && CVarHeadCamera.GetValueOnGameThread() && GetMesh()->GetSkeletalMeshAsset() && GetMesh()->GetBoneIndex(HeadBone) != INDEX_NONE;
@@ -1723,6 +1740,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	B.SetFloat(TEXT("fLocomotionRunPlaybackSpeed"), bMoving ? FMath::Clamp(Speed / GaitSpeeds[2], 0.5f, 2.f) : 1.f);
 	B.SetBool(TEXT("bInJumpState"), bFalling);
 	B.SetBool(TEXT("IsSprinting"), bSprinting);
+	B.SetHoldingBlock(bAiming && !bAimIsSights && bWeaponDrawn);
 	bBehaviorSwimming = bSwimming;
 	bBehaviorFalling = bFalling;
 	if (!bFalling) bBehaviorMoving = bMoving;
@@ -1775,6 +1793,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 
 	const TArray<FName> Raised = B.TakeEmitted();
 	ForwardGraphEvents(Raised);
+	if (bReloading && HasAuthority()) TickWeaponHandling(GetWorld()->GetTimeSeconds(), &Raised);
 	HandlePipboyEvents(Raised);
 	HandleAnimObjectEvents(Raised, false);
 	TArray<FName> SoundEvents = Raised;
@@ -1810,6 +1829,24 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 				TSharedRef<FCEBehaviorPose> FirstPose = MakeShared<FCEBehaviorPose>();
 				FirstPerson->BuildPose(*FirstPose);
 				Arms->SetBehaviorPose(FirstPose, FirstPersonBones);
+				// ce.Anim.Log 2: the clips the arms play, twice a second.
+				static double FirstLeavesAt = 0.0;
+				if (CVarBehaviorLog.GetValueOnGameThread() > 1 && IsLocallyControlled() && FPlatformTime::Seconds() - FirstLeavesAt > 0.5)
+				{
+					FirstLeavesAt = FPlatformTime::Seconds();
+					FString Leaves;
+					for (const TPair<FString, float>& L : FirstPose->Leaves()) Leaves += FString::Printf(TEXT(" %s=%.2f"), *L.Key, L.Value);
+					UE_LOG(LogCEWorld, Log, TEXT("Behaviour (first person) clips:%s | %s%s"), *Leaves, *FirstPerson->DescribeActive(), *FirstPerson->DescribeTransitions());
+					static TSet<FString> AnnotatedClips;
+					for (const FCEBehaviorPose::FNode& Node : FirstPose->Nodes)
+					{
+						if (!Node.Clip || AnnotatedClips.Contains(Node.Clip->Path)) continue;
+						AnnotatedClips.Add(Node.Clip->Path);
+						FString Notes;
+						for (const TPair<float, FName>& A : Node.Clip->Annotations) Notes += FString::Printf(TEXT(" %.2f:%s"), A.Key, *A.Value.ToString());
+						UE_LOG(LogCEWorld, Log, TEXT("Behaviour (first person) clip %s (%.2f s):%s"), *Node.Clip->Path, Node.Clip->Duration, *Notes);
+					}
+				}
 			}
 		}
 		static double FirstLogAt = 0.0;
@@ -1874,6 +1911,12 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		// What only the first-person graph says (its furniture, the Pip-Boy); the rest the body's graph says too.
 		TArray<FName> FirstRaised = FirstPerson->TakeEmitted();
 		HandleAnimObjectEvents(FirstRaised, true);
+		if (FirstRaised.Num() && CVarBehaviorLog.GetValueOnGameThread() > 1)
+		{
+			FString All;
+			for (const FName& E : FirstRaised) All += TEXT(" ") + E.ToString();
+			UE_LOG(LogCEWorld, Log, TEXT("Behaviour (first person) emitted:%s"), *All);
+		}
 		if (!bFirstPersonFurniture) FirstRaised.RemoveAll([&B](const FName& E) { return B.KnowsEvent(E); });
 		if (FirstRaised.Num() && CVarBehaviorLog.GetValueOnGameThread())
 		{

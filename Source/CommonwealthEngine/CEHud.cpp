@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEHud.h"
+#include "CEWorld/CEWeaponModel.h"
 #include "CECrime.h"
 #include "EngineUtils.h"
 
@@ -436,15 +437,18 @@ void FCEHud::UpdateAmmo()
 	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
 	if (!Ammo) return;
 	FItemRecordInfo Weapon;
-	if (!Body || !Data || Body->GetEquippedWeapon().IsNull() || !CEWorld::ReadItem(*Data, Body->GetEquippedWeapon(), Weapon) || Weapon.Ammo.IsNull())
+	const bool bRead = Body && Data && !Body->GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, Body->GetEquippedWeapon(), Weapon);
+	if (bRead) CEWorld::ApplyWeaponMods(*Data, Weapon);
+	if (!bRead || Weapon.Ammo.IsNull())
 	{
 		Ammo->SetVisible(false);
 		return;
 	}
 	Ammo->SetVisible(true);
 	const int32 Carried = CEWorld::InventoryCount(Body->GetInventory(), Weapon.Ammo);
-	// No reloading yet: the magazine is full while there's ammo for it.
-	const int32 Clip = FMath::Min(Carried, FMath::Max(1, Weapon.Capacity));
+	// The magazine (not loaded yet: it will fill from what's carried); the rest in reserve.
+	const int32 Loaded = Body->GetLoadedRounds();
+	const int32 Clip = FMath::Min(Carried, Loaded >= 0 ? Loaded : FMath::Max(1, Weapon.Capacity));
 	if (FSwfNode* Field = Ammo->GetChild(TEXT("ClipCount_tf"))) Field->SetText(FString::FromInt(Clip));
 	if (FSwfNode* Field = Ammo->GetChild(TEXT("ReserveCount_tf"))) Field->SetText(FString::FromInt(Carried - Clip));
 }

@@ -306,6 +306,12 @@ public:
 	/** The attack button pressed and let go (left click): attacks, or in a conversation skips the line. */
 	UFUNCTION(Exec)
 	void click();
+	/** Reload the drawn gun (R tapped). */
+	UFUNCTION(Exec)
+	void reload();
+	/** Aim down the sights / block (the right button), 1 on, 0 off. */
+	UFUNCTION(Exec)
+	void aim(int32 bOn = 1);
 	/** Debug: logs a record's fields ("Plugin.esm:hex" or "TYPE:EditorId", e.g. NPC_:LvlRadroach), each as hex. */
 	UFUNCTION(Exec)
 	void dumprecord(const FString& Form);

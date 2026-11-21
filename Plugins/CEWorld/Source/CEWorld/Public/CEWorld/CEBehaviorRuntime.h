@@ -106,11 +106,19 @@ public:
 	 */
 	void SetFollower(TSharedPtr<FCEBehaviorRuntime> InFollower) { Follower = MoveTemp(InFollower); }
 	/**
+	 * The player is holding the block (the right button with a melee weapon or fists): the block lasts until they let
+	 * go (blockStop sent), not until the block clip raises its own blockStop at its end. Passed on to the follower.
+	 */
+	void SetHoldingBlock(bool bHolding) { bHoldingBlock = bHolding; if (Follower) Follower->SetHoldingBlock(bHolding); }
+	/**
 	 * Where its leader's walk or run cycle is (0..1), or -1 when it isn't moving. The first-person graph's locomotion
 	 * clips are user-controlled with nothing bound to them: the game keeps them in step with the body's legs.
 	 */
 	void SetSyncPhase(float Phase) { SyncPhase = Phase; }
 	/** Whether a clip is a walk, run, jog or sprint cycle (by its file name), the ones SetSyncPhase keeps in step. */
+	/** A first-person block clip (held at HeldBlockAt seconds, the top of its swing, while the player blocks). */
+	static bool IsHeldBlockClip(const FString& Path);
+	static constexpr float HeldBlockAt = 0.3f;
 	static bool IsLocomotionClip(const FString& Path);
 	double Get(FName Variable) const { const double* V = Values.Find(Variable); return V ? *V : 0.0; }
 
@@ -226,8 +234,11 @@ private:
 	/** A child's bone weights: its own, or the character property it's bound to. */
 	const TArray<float>* ChildBoneWeights(FRef R, const FHkbChild& Child) const;
 	TArray<FName> Queue;
+	bool bHoldingBlock = false;
 	TSharedPtr<const FCEAnimClip> DynamicAnimation;
-	void RaiseName(FName Event) { Queue.Add(Event); Emitted.Add(Event); }
+	void RaiseName(FName Event) { if (!Withheld(Event)) Queue.Add(Event); Emitted.Add(Event); }
+	/** While the player holds the block, the graph's own blockStop (its block clip's end) doesn't end it. */
+	bool Withheld(FName Event) const { static const FName BlockStop(TEXT("blockStop")); return bHoldingBlock && Event == BlockStop; }
 	TArray<FName> Emitted;
 
 	/** An instance of a behaviour file: one per Key (each reference site runs its own, as Havok's references do). */

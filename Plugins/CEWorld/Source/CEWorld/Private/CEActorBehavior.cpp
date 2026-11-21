@@ -8,6 +8,8 @@
 #include "CEData/PluginHeader.h"
 #include "CEData/RenderRecords.h"
 #include "Algo/AllOf.h"
+#include "HAL/CriticalSection.h"
+#include "Misc/ScopeLock.h"
 
 namespace
 {
@@ -16,6 +18,38 @@ namespace
 		FString Out = CEData::MeshDataPath(Path);
 		if (!Out.EndsWith(TEXT("/"))) Out += TEXT("/");
 		return Out;
+	}
+
+	/**
+	 * Additive subgraph races by the race they add to (their SADD): mods give a race new weapon animations this way
+	 * without editing it (Combined Arms' HumanRaceSubgraphDataAdditiveAKM adds to HumanRaceSubGraphData). Once per
+	 * load order.
+	 */
+	const TArray<FFormKey>& AdditiveRacesFor(const FFormDatabase& Db, const FFormKey& Target)
+	{
+		static FCriticalSection Lock;
+		static TMap<const FFormDatabase*, TMap<FFormKey, TArray<FFormKey>>> ByDatabase;
+		FScopeLock Guard(&Lock);
+		TMap<FFormKey, TArray<FFormKey>>* Index = ByDatabase.Find(&Db);
+		if (!Index)
+		{
+			Index = &ByDatabase.Add(&Db);
+			int32 Count = 0;
+			for (const FFormKey& Race : Db.GetFormsOfType(CEData::MakeTag("RACE")))
+			{
+				FRecordData Record;
+				FString Error;
+				if (!Db.Read(Race, Record, Error)) continue;
+				const FFormKey Adds = Record.GetFormKey(CEData::MakeTag("SADD"));
+				if (Adds.IsNull()) continue;
+				Index->FindOrAdd(Adds).Add(Race);
+				++Count;
+			}
+			UE_LOG(LogCEWorld, Log, TEXT("Behaviour: %d additive subgraph races"), Count);
+		}
+		static const TArray<FFormKey> None;
+		const TArray<FFormKey>* Found = Index->Find(Target);
+		return Found ? *Found : None;
 	}
 
 	FString Normalise(FString Path)
@@ -56,8 +90,13 @@ bool CEWorld::ResolveBehavior(const FCEGameData& Data, const FCEAppearance& Appe
 	TArray<FRaceSubgraph> Subgraphs;
 	FRaceInfo Template;
 	Subgraphs = !Race.SubgraphTemplateRace.IsNull() && ReadRace(Race.SubgraphTemplateRace, Template) ? Template.Subgraphs : Race.Subgraphs;
-	FRaceInfo Additive;
-	if (!Race.SubgraphAdditiveRace.IsNull() && ReadRace(Race.SubgraphAdditiveRace, Additive)) Subgraphs.Append(Additive.Subgraphs);
+	// Then what additive races add to the race holding them (the template, else the race itself).
+	const FFormKey Holder = !Race.SubgraphTemplateRace.IsNull() ? Race.SubgraphTemplateRace : Appearance.Race.ToKey();
+	for (const FFormKey& AdditiveKey : AdditiveRacesFor(Db, Holder))
+	{
+		FRaceInfo Additive;
+		if (ReadRace(AdditiveKey, Additive)) Subgraphs.Append(Additive.Subgraphs);
+	}
 
 	TMap<FFormKey, FString> KeywordNames;
 	auto KeywordName = [&](const FFormKey& Key) -> const FString&

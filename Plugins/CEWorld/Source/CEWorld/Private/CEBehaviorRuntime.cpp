@@ -20,6 +20,11 @@ namespace
 	}
 }
 
+bool FCEBehaviorRuntime::IsHeldBlockClip(const FString& Path)
+{
+	return Path.Contains(TEXT("_1stperson/")) && FPaths::GetBaseFilename(Path).StartsWith(TEXT("block"), ESearchCase::IgnoreCase);
+}
+
 bool FCEBehaviorRuntime::IsLocomotionClip(const FString& Path)
 {
 	const FString Name = FPaths::GetBaseFilename(Path).ToLower();
@@ -283,7 +288,7 @@ void FCEBehaviorRuntime::Raise(int32 Graph, int32 Event, const FString& Payload)
 {
 	const FName Name = EventName(Graph, Event);
 	if (Name.IsNone()) return;
-	Queue.Add(Name);
+	if (!Withheld(Name)) Queue.Add(Name);
 	Emitted.Add(Name);
 	// A payload rides along as "Event.Payload" (SoundPlay with NPCRobotMrHandyLocomotionForwardEnter: the sound to
 	// play), as the game's annotations name them.
@@ -692,6 +697,9 @@ void FCEBehaviorRuntime::Advance(FRef R, float Dt)
 			if (After < 0.f) After += Length;
 		}
 		else After = FMath::Clamp(After, 0.f, Length);
+		// The first-person arms' block is a raise and a return in one clip (the graph leaves the block at its end):
+		// while the player holds the block it stays raised, at the top of the swing.
+		if (bHoldingBlock && !bLoop && S.Clip && IsHeldBlockClip(S.Clip->Path)) After = FMath::Min(After, FMath::Max(Before, HeldBlockAt));
 		for (const FHkbClipTrigger& T : N.Triggers)
 		{
 			const float At = T.bRelativeToEnd ? Length + T.LocalTime : T.LocalTime;

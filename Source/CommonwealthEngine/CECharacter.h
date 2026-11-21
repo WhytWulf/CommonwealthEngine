@@ -213,6 +213,13 @@ public:
 	void SetPipboyHidden(bool bOff);
 	bool IsEquipped(const FFormKey& Item) const;
 	FFormKey GetEquippedWeapon() const { return EquippedWeapon.ToKey(); }
+	/** The rounds in the drawn gun's magazine (-1: none loaded yet, it fills from what's carried); reloading; aiming. */
+	int32 GetLoadedRounds() const { return LoadedWeapon.ToKey() == EquippedWeapon.ToKey() ? LoadedRounds : -1; }
+	bool IsReloading() const { return bReloading; }
+	bool IsAiming() const { return bAiming; }
+	/** Console: as R tapped (reload, or draw), and the right button pressed or let go. */
+	void ConsoleReload() { if (!bWeaponDrawn) ToggleWeapon(); else ServerReload(); }
+	void ConsoleAim(bool bOn) { ServerSetAiming(bOn); }
 	bool IsWeaponDrawn() const { return bWeaponDrawn; }
 	/** The owning player's requests. */
 	UFUNCTION(Server, Reliable)
@@ -856,6 +863,38 @@ private:
 	void JumpOrRise();
 	/** Local player: repeats the attack while the button's held with an automatic weapon. */
 	void TickAttackInput(double Now);
+	/** R: a tap reloads (or draws a holstered weapon), held it holsters. Local. */
+	void ReloadPressed();
+	void ReloadReleased();
+	double ReloadPressedAt = -1.0;
+	bool bReloadKeyUsed = false;
+	/** Right button: aim down the sights with a gun, block with anything else (the game's ActionSighted). */
+	void AimPressed();
+	void AimReleased();
+	UFUNCTION(Server, Reliable)
+	void ServerReload();
+	UFUNCTION(Server, Reliable)
+	void ServerSetAiming(bool bOn);
+	/** Server: starts reloading the drawn gun if its magazine isn't full and there's ammo; false if not. */
+	bool StartReload();
+	/** Server: the reload ends (the magazine filled) when the graph says so or its time is up; local: R held. */
+	void TickWeaponHandling(double Now, const TArray<FName>* Raised = nullptr);
+	/** The drawn gun's record with its mods applied; false for no gun (melee, fists) or none drawn. */
+	bool ReadDrawnGun(struct FItemRecordInfo& Out) const;
+	/** Guns: the rounds in the magazine (the game counts them inside the ammo carried), of which weapon; reloading. */
+	UPROPERTY(Replicated)
+	int32 LoadedRounds = 0;
+	UPROPERTY(Replicated)
+	FCEFormRef LoadedWeapon;
+	UPROPERTY(Replicated)
+	bool bReloading = false;
+	double ReloadEnds = 0.0;
+	UPROPERTY(Replicated)
+	bool bAiming = false;
+	/** Local: how far the view has zoomed in for aiming (0-1); the aim is down a gun's sights (not a block). */
+	float AimZoom = 0.f;
+	UPROPERTY(Replicated)
+	bool bAimIsSights = false;
 	/** E: the game's Activate. */
 	void Activate();
 	/** R: draw or holster the weapon. */
