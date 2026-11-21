@@ -2016,7 +2016,13 @@ void ACEPlayerController::vfsfind(const FString& Prefix, const FString& Suffix, 
 	FString Counts;
 	for (const TPair<FString, int32>& E : ByExtension) Counts += FString::Printf(TEXT(" %s=%d"), *E.Key, E.Value);
 	UE_LOG(LogCommonwealth, Log, TEXT("vfsfind %s*%s: %d files:%s"), *Prefix, *Suffix, Paths.Num(), *Counts);
-	for (int32 i = 0; i < FMath::Min(Max, Paths.Num()); ++i) UE_LOG(LogCommonwealth, Log, TEXT("  %s"), *Paths[i]);
+	for (int32 i = 0; i < FMath::Min(Max, Paths.Num()); ++i)
+	{
+		// Where the copy that wins comes from (the archive, or the loose file).
+		FDataVfs::FLocation Where;
+		const bool bFound = Data->GetVfs().Locate(Paths[i], Where);
+		UE_LOG(LogCommonwealth, Log, TEXT("  %s <- %s"), *Paths[i], bFound ? *Where.Source : TEXT("?"));
+	}
 }
 
 void ACEPlayerController::dumprecord(const FString& Form)

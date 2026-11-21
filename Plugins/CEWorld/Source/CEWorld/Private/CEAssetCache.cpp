@@ -1124,6 +1124,16 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			: (Surface.bTwoSided ? EVariant::OpaqueTwoSided : EVariant::Opaque);
 		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GetBaseMaterial(Variant), this);
 		bool bIncomplete = false;
+		{
+			// (ce.Debug.MaterialFilter: log the textures of materials whose textures' paths contain it.)
+			static IConsoleVariable* Filter = IConsoleManager::Get().RegisterConsoleVariable(TEXT("ce.Debug.MaterialFilter"), TEXT(""),
+				TEXT("Log each material made whose diffuse or normal texture path contains this text, with its textures."));
+			const FString F = Filter->GetString();
+			if (!F.IsEmpty() && (Surface.Diffuse.Contains(F) || Surface.Normal.Contains(F)))
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Material: diffuse %s normal %s (loaded %d)"), *Surface.Diffuse, *Surface.Normal, FindTexture(Surface.Diffuse) ? 1 : 0);
+			}
+		}
 		if (UTexture2D* T = FindTexture(Surface.Diffuse)) Mid->SetTextureParameterValue(TEXT("Diffuse"), T);
 		else if (!Surface.Diffuse.IsEmpty() && !FailedTextures.Contains(Surface.Diffuse))
 		{
