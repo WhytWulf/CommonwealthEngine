@@ -726,6 +726,10 @@ private:
 	/** The game's behaviour graphs running the body (null: the simple clip picker). */
 	TSharedPtr<class FCEBehaviorRuntime> Behavior;
 	TSharedPtr<const TArray<FName>> BehaviorBones;
+	/** Head and eyes on what it's looking at: each look-at bone's weight, easing in and out by the graph's gains. */
+	TMap<FName, float> LookAtWeights;
+	FVector LastLookAtTarget = FVector::ZeroVector;
+	void UpdateLookAt(const class FCEBehaviorRuntime& Graph, class UCEAnimInstance& Anim, float DeltaSeconds);
 	/** What the behaviour was last told, to send events on changes. */
 	bool bBehaviorMoving = false, bBehaviorSprinting = false, bBehaviorFalling = false, bBehaviorSwimming = false;
 	/** Sizes the capsule from the skeleton's bounding box (creatures); people keep the standard one. Keeps the feet where they are. */

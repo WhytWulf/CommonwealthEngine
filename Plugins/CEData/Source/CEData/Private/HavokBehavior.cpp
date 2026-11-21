@@ -50,6 +50,11 @@ namespace
 	constexpr int32 ModifierListModifiers = 88;
 	constexpr int32 EventDrivenModifier = 88, EventDrivenActivate = 96, EventDrivenDeactivate = 100, EventDrivenByDefault = 104;
 	constexpr int32 OnDeactivateEvent = 88;
+	// BSLookAtModifier: its bone and eye bone arrays (96-byte BSLookAtModifierBoneData: index @0, forward axis @16,
+	// enabled @48, limit, left, right, up, down @52.., on and off gains @72, 76).
+	constexpr int32 LookAtBones = 624, LookAtEyeBones = 640, LookAtBoneSize = 96;
+	// hkbVariableValueSet's quad variants (vector variables' values).
+	constexpr int32 ValueSetQuads = 32;
 	// hkbBehaviorReferenceGenerator.
 	constexpr int32 ReferenceName = 136;
 	// BGSGamebryoSequenceGenerator: the model's NIF sequence it plays.
@@ -363,6 +368,31 @@ namespace
 					if (!G.Events.IsValidIndex(N.ActivateEvent)) N.ActivateEvent = INDEX_NONE;
 					if (!G.Events.IsValidIndex(N.DeactivateEvent)) N.DeactivateEvent = INDEX_NONE;
 				}
+				else if (Class == TEXT("BSLookAtModifier"))
+				{
+					auto Bones = [&](int32 Field, TArray<FHkbLookAtBone>& Out)
+					{
+						int32 Num = 0;
+						const int32 At = P.ArrayData(Object + Field, Num, 64);
+						for (int32 b = 0; At != INDEX_NONE && b < Num; ++b)
+						{
+							const int32 E = At + b * LookAtBoneSize;
+							FHkbLookAtBone& L = Out.AddDefaulted_GetRef();
+							L.Index = P.Get<int16>(E);
+							L.Forward = P.Vector(E + 16);
+							L.bEnabled = P.Get<uint8>(E + 48) != 0;
+							L.Limit = P.Get<float>(E + 52);
+							L.LimitLeft = P.Get<float>(E + 56);
+							L.LimitRight = P.Get<float>(E + 60);
+							L.LimitUp = P.Get<float>(E + 64);
+							L.LimitDown = P.Get<float>(E + 68);
+							L.OnGain = P.Get<float>(E + 72);
+							L.OffGain = P.Get<float>(E + 76);
+						}
+					};
+					Bones(LookAtBones, N.LookAtBones);
+					Bones(LookAtEyeBones, N.LookAtEyeBones);
+				}
 				else if (Class == TEXT("BSEventOnDeactivateModifier"))
 				{
 					N.OnDeactivateEvent = P.Get<int32>(Object + OnDeactivateEvent);
@@ -405,6 +435,19 @@ bool CEData::ReadHavokBehavior(TConstArrayView<uint8> Packfile, FHavokBehaviorGr
 	int32 NumWords = 0;
 	const int32 Words = Values != INDEX_NONE ? P.ArrayData(Values + ValueSetWords, NumWords, 1 << 16) : INDEX_NONE;
 	for (int32 i = 0; i < Out.Variables.Num(); ++i) Out.VariableInitialValues.Add(Words != INDEX_NONE && i < NumWords ? P.Get<int32>(Words + i * 4) : 0);
+	int32 NumQuads = 0;
+	const int32 Quads = Values != INDEX_NONE ? P.ArrayData(Values + ValueSetQuads, NumQuads, 1 << 16) : INDEX_NONE;
+	for (int32 i = 0; Quads != INDEX_NONE && i < Out.Variables.Num(); ++i)
+	{
+		// Vector and quaternion variables (types 6-8): their word is the quad's index.
+		const uint8 Type = Out.VariableTypes[i];
+		const int32 Q = Out.VariableInitialValues[i];
+		if (Type >= 6 && Type <= 8 && Q >= 0 && Q < NumQuads)
+		{
+			const int32 At = Quads + Q * 16;
+			Out.VariableInitialVectors.Add(i, FVector4f(P.Get<float>(At), P.Get<float>(At + 4), P.Get<float>(At + 8), P.Get<float>(At + 12)));
+		}
+	}
 
 	Out.Root = R.Node(P.Pointer(Graph + GraphRoot));
 	if (Out.Root == INDEX_NONE)
@@ -467,9 +510,11 @@ bool CEData::ReadHavokCharacter(TConstArrayView<uint8> Packfile, FHavokCharacter
 	const int32 Values = P.Pointer(Characters[0] + CharacterPropertyValues);
 	const int32 Words = Values != INDEX_NONE ? P.ArrayData(Values + ValueSetWords, NumWords) : INDEX_NONE;
 	const int32 Variants = Values != INDEX_NONE ? P.ArrayData(Values + ValueSetVariants, NumVariants) : INDEX_NONE;
-	for (int32 i = 0; Infos != INDEX_NONE && Words != INDEX_NONE && Variants != INDEX_NONE && i < Out.CharacterProperties.Num() && i < NumInfos && i < NumWords; ++i)
+	for (int32 i = 0; Infos != INDEX_NONE && Words != INDEX_NONE && i < Out.CharacterProperties.Num() && i < NumInfos && i < NumWords; ++i)
 	{
-		if (P.Get<uint8>(Infos + i * VariableInfoSize + 4) != 5) continue;
+		const uint8 Type = P.Get<uint8>(Infos + i * VariableInfoSize + 4);
+		if (Type >= 1 && Type <= 3) Out.PropertyValues.Add(Out.CharacterProperties[i], P.Get<int32>(Words + i * 4));
+		if (Type != 5 || Variants == INDEX_NONE) continue;
 		const int32 Variant = P.Get<int32>(Words + i * 4);
 		const int32 Array = Variant >= 0 && Variant < NumVariants ? P.Pointer(Variants + Variant * 8) : INDEX_NONE;
 		if (Array == INDEX_NONE || P.Class(Array) != TEXT("hkbBoneWeightArray")) continue;

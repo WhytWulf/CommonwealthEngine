@@ -60,6 +60,9 @@ namespace
 	TAutoConsoleVariable<float> CVarFirstPersonScale(TEXT("ce.Camera.FirstPersonScale"), 0.5f,
 		TEXT("First-person arms and weapon are drawn shrunk toward the eye by this much (looks the same; keeps them out of walls)."));
 	TAutoConsoleVariable<int32> CVarFirstPersonDebug(TEXT("ce.Camera.FirstPersonDebug"), 0, TEXT("Debug (bits): 1 first-person arms drawn as ordinary primitives, 4 the weapon too, 2 copies always refresh bones, 8 the owner's body copy follows the body's pose."));
+	TAutoConsoleVariable<bool> CVarLookAt(TEXT("ce.AI.LookAt"), true, TEXT("NPCs turn their heads and eyes to a player near them (the behaviour graph's look-at modifiers)."));
+	TAutoConsoleVariable<float> CVarLookAtRange(TEXT("ce.AI.LookAtRange"), 500.f, TEXT("How near (cm) a player must be for an NPC to look at them."));
+	TAutoConsoleVariable<bool> CVarLookAtLog(TEXT("ce.AI.LookAtLog"), false, TEXT("Log the bones NPCs turn to look at the player (each second)."));
 	TAutoConsoleVariable<float> CVarFirstPersonBob(TEXT("ce.Camera.FirstPersonBob"), 1.f, TEXT("How much the first-person arms bob and sway with the body's chest as it walks and runs (0 = held still at the eye)."));
 	TAutoConsoleVariable<bool> CVarFirstPersonCameraBone(TEXT("ce.Camera.FirstPersonCameraBone"), true, TEXT("First-person arms follow their rig's Camera node as animations turn it (the view stays put; the arms move)."));
 	TAutoConsoleVariable<bool> CVarFirstPersonFurnitureCamera(TEXT("ce.Camera.FirstPersonFurnitureCamera"), true, TEXT("In furniture only the first person animates, look through the first-person rig's animated Camera node (as the game does)."));
@@ -752,6 +755,7 @@ void ACECharacter::BuildBehavior()
 	}
 	TSharedPtr<FCEBehaviorRuntime> Runtime = MakeShared<FCEBehaviorRuntime>();
 	Runtime->SetCharacterBoneWeights(Character->PropertyBoneWeights);
+	Runtime->SetCharacterProperties(Character->PropertyValues);
 	if (!Runtime->Init(Character->BehaviorFilename, Setup.ProjectFolder, MoveTemp(Hooks), Error))
 	{
 		UE_LOG(LogCEWorld, Warning, TEXT("Behaviour: %s; using the simple clip picker"), *Error);
@@ -963,6 +967,7 @@ bool ACECharacter::EnsureFirstPersonGraph()
 	};
 	TSharedPtr<FCEBehaviorRuntime> Runtime = MakeShared<FCEBehaviorRuntime>();
 	Runtime->SetCharacterBoneWeights(Character->PropertyBoneWeights);
+	Runtime->SetCharacterProperties(Character->PropertyValues);
 	if (!Runtime->Init(Character->BehaviorFilename, Folder, MoveTemp(Hooks), Error))
 	{
 		UE_LOG(LogCEWorld, Warning, TEXT("Behaviour: first person: %s"), *Error);
@@ -1733,6 +1738,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	TSharedRef<FCEBehaviorPose> Pose = MakeShared<FCEBehaviorPose>();
 	B.BuildPose(*Pose);
 	Anim.SetBehaviorPose(Pose, BehaviorBones);
+	UpdateLookAt(B, Anim, DeltaSeconds);
 	if (bFirstPersonShown && OwnerBodyParts.Num() && OwnerBodyParts[0])
 	{
 		if (UCEAnimInstance* Owned = Cast<UCEAnimInstance>(OwnerBodyParts[0]->GetAnimInstance())) Owned->SetBehaviorPose(Pose, BehaviorBones);
@@ -2484,6 +2490,77 @@ bool ACECharacter::ViewThroughFirstPersonCamera(FMinimalViewInfo& View)
 			Control != INDEX_NONE ? *Arms->GetBoneSpaceTransforms()[Control].ToString() : TEXT("-"));
 	}
 	return true;
+}
+
+void ACECharacter::UpdateLookAt(const FCEBehaviorRuntime& Graph, UCEAnimInstance& Anim, float DeltaSeconds)
+{
+	// What it looks at: a player near it (the one talking with it, or passing close), at their eyes. The graph says
+	// which bones turn and how far (its look-at modifiers, while running and switched on: not mid-attack, not asleep).
+	const TArray<FCELookAtBone> Bones = IsNpc() && !bDead && CVarLookAt.GetValueOnGameThread() ? Graph.GetLookAtBones() : TArray<FCELookAtBone>();
+	FVector Target = FVector::ZeroVector;
+	bool bTarget = false;
+	if (Bones.Num())
+	{
+		double Best = CVarLookAtRange.GetValueOnGameThread();
+		const FVector Forward = GetActorForwardVector();
+		// As far round as its bones turn between them (a person's spine to head, a robot's eye stalk), and a little more.
+		float Reach = 0.f;
+		for (const FCELookAtBone& L : Bones) Reach = FMath::Max(Reach, L.Name.IsNone() ? FMath::Max(L.Left, L.Right) : Reach + FMath::Max(L.Left, L.Right));
+		Reach = FMath::Min(Reach + 15.f, 175.f);
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+		{
+			const APawn* Player = It->Get() ? It->Get()->GetPawn() : nullptr;
+			if (!Player || Player == this) continue;
+			const FVector Eye = Player->GetPawnViewLocation();
+			const FVector To = Eye - GetActorLocation();
+			const double Distance = To.Size2D();
+			// Not behind it: past what it can turn to it lets go.
+			if (Distance >= Best || FVector::DotProduct(To.GetSafeNormal2D(), Forward.GetSafeNormal2D()) < FMath::Cos(FMath::DegreesToRadians(double(Reach)))) continue;
+			Best = Distance;
+			Target = Eye;
+			bTarget = true;
+		}
+	}
+	TSharedRef<FCELookAtPose> Look = MakeShared<FCELookAtPose>();
+	Look->Target = Target.IsZero() ? LastLookAtTarget : Target;
+	if (bTarget) LastLookAtTarget = Target;
+	const float Frames = DeltaSeconds * 30.f;
+	TSet<FName> Seen;
+	for (const FCELookAtBone& L : Bones)
+	{
+		FName Name = L.Name;
+		if (Name.IsNone() && BehaviorBones.IsValid() && BehaviorBones->IsValidIndex(L.Index)) Name = (*BehaviorBones)[L.Index];
+		if (Name.IsNone() || Seen.Contains(Name)) continue;
+		Seen.Add(Name);
+		// The gains: a fraction of the way each (thirtieth of a second) frame.
+		float& W = LookAtWeights.FindOrAdd(Name);
+		const float Gain = FMath::Clamp(bTarget ? L.OnGain : L.OffGain, 0.001f, 1.f);
+		W = FMath::Lerp(W, bTarget ? 1.f : 0.f, 1.f - FMath::Pow(1.f - Gain, Frames));
+		FCELookAtPose::FBone& Out = Look->Bones.AddDefaulted_GetRef();
+		Out.Name = Name;
+		Out.Forward = L.Forward;
+		Out.Left = L.Left;
+		Out.Right = L.Right;
+		Out.Up = L.Up;
+		Out.Down = L.Down;
+		Out.Weight = W;
+	}
+	// Bones the graph stopped turning ease back.
+	for (auto It = LookAtWeights.CreateIterator(); It; ++It)
+	{
+		if (Seen.Contains(It.Key())) continue;
+		It.Value() = FMath::Lerp(It.Value(), 0.f, 1.f - FMath::Pow(0.9f, Frames));
+		if (It.Value() < 0.01f) It.RemoveCurrent();
+	}
+	Anim.SetLookAt(Look->Bones.Num() ? TSharedPtr<const FCELookAtPose>(Look) : nullptr);
+	static double LastLog = 0.0;
+	if (CVarLookAtLog.GetValueOnGameThread() && Bones.Num() && FPlatformTime::Seconds() - LastLog > 1.0)
+	{
+		LastLog = FPlatformTime::Seconds();
+		FString List;
+		for (const FCELookAtPose::FBone& B : Look->Bones) List += FString::Printf(TEXT(" %s(w%.2f L%.0f R%.0f U%.0f D%.0f fwd %s)"), *B.Name.ToString(), B.Weight, B.Left, B.Right, B.Up, B.Down, *B.Forward.ToString());
+		UE_LOG(LogCEWorld, Log, TEXT("Look at %s: target %s %s;%s"), *ActorReference.ToKey().ToString(), bTarget ? TEXT("player") : TEXT("none"), *Look->Target.ToCompactString(), *List);
+	}
 }
 
 void ACECharacter::PlaceFirstPerson(const FMinimalViewInfo& View)

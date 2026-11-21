@@ -48,6 +48,7 @@ void FCEAnimInstanceProxy::PreUpdate(UAnimInstance* InAnimInstance, float DeltaS
 	const UCEAnimInstance* Instance = CastChecked<UCEAnimInstance>(InAnimInstance);
 	PlayRate = Instance->PlayRate;
 	BoneScales = Instance->BoneScales;
+	LookAt = Instance->LookAt;
 	Behavior = Instance->BehaviorPose;
 	if (BehaviorBones != Instance->BehaviorBones)
 	{
@@ -311,9 +312,46 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 	}
 }
 
+void FCEAnimInstanceProxy::ApplyLookAt(FPoseContext& Output) const
+{
+	// Each bone in turn (parents first), so a head turns by what its neck left: its facing axis yawed about the body's
+	// up and pitched, towards the target, as far as its limits allow, by its weight.
+	const FBoneContainer& Bones = Output.Pose.GetBoneContainer();
+	const FReferenceSkeleton& Ref = Bones.GetReferenceSkeleton();
+	const FVector Target = GetComponentTransform().InverseTransformPosition(LookAt->Target);
+	for (const FCELookAtPose::FBone& B : LookAt->Bones)
+	{
+		if (B.Weight <= 0.001f) continue;
+		const int32 Mesh = Ref.FindBoneIndex(B.Name);
+		if (Mesh == INDEX_NONE) continue;
+		const FCompactPoseBoneIndex Index = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
+		if (!Index.IsValid()) continue;
+		FCSPose<FCompactPose> CS;
+		CS.InitPose(Output.Pose);
+		const FTransform Bone = CS.GetComponentSpaceTransform(Index);
+		const FCompactPoseBoneIndex Parent = Output.Pose.GetParentBoneIndex(Index);
+		const FQuat ParentRotation = Parent.IsValid() ? CS.GetComponentSpaceTransform(Parent).GetRotation() : FQuat::Identity;
+		const FVector Facing = Bone.TransformVectorNoScale(FVector(B.Forward)).GetSafeNormal();
+		const FVector Want = (Target - Bone.GetLocation()).GetSafeNormal();
+		if (Facing.IsNearlyZero() || Want.IsNearlyZero()) continue;
+		// Unreal's yaw grows to the right (+Y).
+		const double YawNow = FMath::Atan2(Facing.Y, Facing.X), YawWant = FMath::Atan2(Want.Y, Want.X);
+		const double Yaw = FMath::Clamp(FMath::RadiansToDegrees(FMath::UnwindRadians(YawWant - YawNow)), -double(B.Left), double(B.Right));
+		const double Pitch = FMath::Clamp(FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(Want.Z, -1.0, 1.0)) - FMath::Asin(FMath::Clamp(Facing.Z, -1.0, 1.0))),
+			-double(B.Down), double(B.Up));
+		const FQuat Turn(FVector::UpVector, FMath::DegreesToRadians(Yaw * B.Weight));
+		const FVector Turned = Turn.RotateVector(Facing);
+		const FVector Axis = FVector::CrossProduct(Turned, FVector::UpVector).GetSafeNormal();
+		const FQuat Tilt = Axis.IsNearlyZero() ? FQuat::Identity : FQuat(Axis, FMath::DegreesToRadians(Pitch * B.Weight));
+		const FQuat Rotation = Tilt * Turn * Bone.GetRotation();
+		Output.Pose[Index].SetRotation((ParentRotation.Inverse() * Rotation).GetNormalized());
+	}
+}
+
 bool FCEAnimInstanceProxy::Evaluate(FPoseContext& Output)
 {
 	const bool bResult = EvaluateAnimation(Output);
+	if (LookAt.IsValid() && LookAt->Bones.Num()) ApplyLookAt(Output);
 	if (BoneScales.IsValid() && BoneScales->Num())
 	{
 		const FBoneContainer& Bones = Output.Pose.GetBoneContainer();

@@ -198,6 +198,82 @@ const TArray<float>* FCEBehaviorRuntime::ChildBoneWeights(FRef R, const FHkbChil
 	return &Child.BoneWeights;
 }
 
+TArray<FCELookAtBone> FCEBehaviorRuntime::GetLookAtBones() const
+{
+	TArray<FCELookAtBone> Out;
+	for (int32 g = 0; g < Graphs.Num(); ++g)
+	{
+		const FGraph& Graph = Graphs[g];
+		if (!Graph.Data) continue;
+		for (int32 n = 0; n < Graph.Data->Nodes.Num() && n < Graph.States.Num(); ++n)
+		{
+			const FHkbNode& N = Graph.Data->Nodes[n];
+			if (N.Class != TEXT("BSLookAtModifier") || !Graph.States[n].bActive) continue;
+			// Switched on by a variable (bAllowHeadTracking, bMidEyeTrackingOn): the binding of its enable member.
+			bool bOn = true;
+			for (const FHkbBinding& B : N.Bindings)
+			{
+				if (B.bCharacterProperty || B.MemberPath.StartsWith(TEXT("bones")) || B.MemberPath.StartsWith(TEXT("eyeBones")) || B.MemberPath.StartsWith(TEXT("lookAtCamera"))
+					|| B.MemberPath.StartsWith(TEXT("limitAngle")) || B.MemberPath == TEXT("targetOutsideLimits") || !Graph.Variables.IsValidIndex(B.Variable)) continue;
+				const double* V = Values.Find(Graph.Variables[B.Variable]);
+				if (V && *V == 0.0) bOn = false;
+			}
+			if (!bOn) continue;
+			const FRef R{ g, n };
+			// The human chain: the game fills the modifier's bones from these variables.
+			auto Var = [&](const FString& Name, float Default) { const double* V = Values.Find(FName(*Name)); return V ? float(*V) : Default; };
+			if (Graph.Data->Variables.Contains(TEXT("LookAtHead_Enabled")))
+			{
+				static const TCHAR* const Chain[][2] = { { TEXT("Spine2"), TEXT("SPINE2") }, { TEXT("Chest"), TEXT("Chest") }, { TEXT("Neck"), TEXT("Neck") }, { TEXT("Head"), TEXT("Head") } };
+				for (const auto& Link : Chain)
+				{
+					const FString P = FString::Printf(TEXT("LookAt%s_"), Link[0]);
+					if (Var(P + TEXT("Enabled"), 0.f) == 0.f) continue;
+					FCELookAtBone& L = Out.AddDefaulted_GetRef();
+					L.Name = Link[1];
+					const int32 Axis = Graph.Data->Variables.IndexOfByKey(P + TEXT("FwdAxisLS"));
+					if (const FVector4f* F = Graph.Data->VariableInitialVectors.Find(Axis)) L.Forward = FVector3f(F->X, F->Y, F->Z);
+					else L.Forward = FVector3f(0.f, 1.f, 0.f);
+					L.Left = L.Right = Var(P + TEXT("LimitAngleDeg"), 20.f);
+					L.Up = Var(P + TEXT("LimitAngleDegVert"), L.Left);
+					L.Down = Var(P + TEXT("LimitAngleVert_Dwn"), L.Up);
+					L.OnGain = Var(P + TEXT("OnGain"), 0.1f);
+					L.OffGain = Var(P + TEXT("OffGain"), 0.05f);
+				}
+				continue;
+			}
+			auto Add = [&](const TArray<FHkbLookAtBone>& Bones, const TCHAR* Member)
+			{
+				for (int32 b = 0; b < Bones.Num(); ++b)
+				{
+					const FHkbLookAtBone& D = Bones[b];
+					if (!D.bEnabled) continue;
+					FCELookAtBone& L = Out.AddDefaulted_GetRef();
+					L.Index = D.Index;
+					const FString Prefix = FString::Printf(TEXT("%s:%d/"), Member, b);
+					for (const FHkbBinding& B : N.Bindings)
+					{
+						if (!B.bCharacterProperty || B.MemberPath != Prefix + TEXT("index")) continue;
+						const TArray<FString>& Properties = Graph.Data->CharacterProperties;
+						if (const int32* V = Properties.IsValidIndex(B.Variable) ? CharacterProperties.Find(Properties[B.Variable]) : nullptr) L.Index = *V;
+					}
+					L.Forward = D.Forward;
+					const float Limit = Bound(R, N.Bindings, *(Prefix + TEXT("limitAngleDegrees")), D.Limit);
+					L.Left = FMath::Min(Limit, Bound(R, N.Bindings, *(Prefix + TEXT("limitAngleDegreesLeft")), D.LimitLeft));
+					L.Right = FMath::Min(Limit, Bound(R, N.Bindings, *(Prefix + TEXT("limitAngleDegreesRight")), D.LimitRight));
+					L.Up = Bound(R, N.Bindings, *(Prefix + TEXT("limitAngleDegreesUp")), D.LimitUp);
+					L.Down = Bound(R, N.Bindings, *(Prefix + TEXT("limitAngleDegreesDown")), D.LimitDown);
+					L.OnGain = D.OnGain;
+					L.OffGain = D.OffGain;
+				}
+			};
+			Add(N.LookAtBones, TEXT("bones"));
+			Add(N.LookAtEyeBones, TEXT("eyeBones"));
+		}
+	}
+	return Out;
+}
+
 FName FCEBehaviorRuntime::EventName(int32 Graph, int32 Event) const
 {
 	return Graphs[Graph].Events.IsValidIndex(Event) ? Graphs[Graph].Events[Event] : NAME_None;

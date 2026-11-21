@@ -52,6 +52,17 @@ struct CEWORLD_API FCEBehaviorPose
  * swap generator running the subgraph the actor's race picks (by role and keywords). The game side sets variables and
  * sends events; clips' triggers (footsteps, sounds, "next clip") are sent back into the graph and reported out.
  */
+/** A bone a graph's look-at modifier turns towards what the actor looks at (degrees; gains a fraction a frame). */
+struct CEWORLD_API FCELookAtBone
+{
+	/** The skeleton bone by index, or (the game's human chain, which it builds from graph variables) by name. */
+	int32 Index = INDEX_NONE;
+	FName Name;
+	FVector3f Forward = FVector3f(1.f, 0.f, 0.f);
+	float Left = 0.f, Right = 0.f, Up = 0.f, Down = 0.f;
+	float OnGain = 0.1f, OffGain = 0.05f;
+};
+
 class CEWORLD_API FCEBehaviorRuntime
 {
 public:
@@ -68,6 +79,13 @@ public:
 	bool IsValid() const { return Graphs.Num() > 0; }
 	/** The character's bone weight properties (FHavokCharacter::PropertyBoneWeights), for children bound to them. */
 	void SetCharacterBoneWeights(TMap<FString, TArray<float>> Weights) { CharacterBoneWeights = MoveTemp(Weights); }
+	/** The character's integer properties (FHavokCharacter::PropertyValues: bone indices modifiers are bound to). */
+	void SetCharacterProperties(TMap<FString, int32> Properties) { CharacterProperties = MoveTemp(Properties); }
+	/**
+	 * The bones the running look-at modifiers turn (BSLookAtModifier, active and switched on by its variable), parents
+	 * first. Humans' come from the graph's LookAtSpine2/Chest/Neck/Head variables, as the game fills them in.
+	 */
+	TArray<FCELookAtBone> GetLookAtBones() const;
 	/**
 	 * The behaviour the root's swap generator runs (data path; empty for none). Restarts it when it changes, and every
 	 * clip is loaded again (through LoadClip) when next played: callers change the folders clips resolve through first.
@@ -204,6 +222,7 @@ private:
 	FString RootPath;
 	TMap<FName, double> Values;
 	TMap<FString, TArray<float>> CharacterBoneWeights;
+	TMap<FString, int32> CharacterProperties;
 	/** A child's bone weights: its own, or the character property it's bound to. */
 	const TArray<float>* ChildBoneWeights(FRef R, const FHkbChild& Child) const;
 	TArray<FName> Queue;

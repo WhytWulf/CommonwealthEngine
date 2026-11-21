@@ -42,6 +42,23 @@ struct CEWORLD_API FCEAnimClip
 };
 
 /** Runs on animation worker threads: plays the current clip, crossfading from the last one. */
+/** Bones turned towards a point (an actor's head and eyes on what it looks at), each by its weight, within its limits. */
+struct CEWORLD_API FCELookAtPose
+{
+	/** World space. */
+	FVector Target = FVector::ZeroVector;
+	struct FBone
+	{
+		FName Name;
+		/** Which way the bone faces in its own space. */
+		FVector3f Forward = FVector3f(1.f, 0.f, 0.f);
+		/** Degrees it may turn each way (left/right about the body's up, up/down). */
+		float Left = 0.f, Right = 0.f, Up = 0.f, Down = 0.f;
+		float Weight = 0.f;
+	};
+	TArray<FBone> Bones;
+};
+
 struct CEWORLD_API FCEAnimInstanceProxy : public FAnimInstanceProxy
 {
 	FCEAnimInstanceProxy() = default;
@@ -86,6 +103,8 @@ private:
 	bool EvaluateAnimation(FPoseContext& Output);
 	/** Body shape and face sculpt (see UCEAnimInstance::SetBoneOffsets), mapped to compact bones for the skeleton it was built for. */
 	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;
+	TSharedPtr<const FCELookAtPose> LookAt;
+	void ApplyLookAt(FPoseContext& Output) const;
 	TArray<TPair<int32, FTransform>> CompactBoneScales;
 	const void* ScalesMappedFor = nullptr;
 	int32 ScalesMappedBones = 0;
@@ -116,6 +135,8 @@ public:
 	 * space), rotation applied on top, scale multiplied. A bone listed twice gets both. Empty: none.
 	 */
 	void SetBoneOffsets(TArray<TPair<FName, FTransform3f>> Offsets) { BoneScales = MakeShared<const TArray<TPair<FName, FTransform3f>>>(MoveTemp(Offsets)); }
+	/** Head, spine and eyes turned towards a point after animating (null: none). */
+	void SetLookAt(TSharedPtr<const FCELookAtPose> Pose) { LookAt = MoveTemp(Pose); }
 
 protected:
 	virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override { return new FCEAnimInstanceProxy(this); }
@@ -131,4 +152,5 @@ private:
 	TSharedPtr<const FCEBehaviorPose> BehaviorPose;
 	TSharedPtr<const TArray<FName>> BehaviorBones;
 	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;
+	TSharedPtr<const FCELookAtPose> LookAt;
 };

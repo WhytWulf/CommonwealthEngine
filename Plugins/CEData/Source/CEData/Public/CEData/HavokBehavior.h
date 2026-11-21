@@ -107,6 +107,19 @@ struct CEDATA_API FHkbClipTrigger
 	bool bRelativeToEnd = false;
 };
 
+/** One bone of a BSLookAtModifier: turned towards what the actor looks at, within limits (degrees). */
+struct CEDATA_API FHkbLookAtBone
+{
+	/** The skeleton bone (unless a binding to a character property says which). */
+	int32 Index = INDEX_NONE;
+	/** Which way the bone faces, in its own space. */
+	FVector3f Forward = FVector3f(1.f, 0.f, 0.f);
+	bool bEnabled = false;
+	float Limit = 0.f, LimitLeft = 0.f, LimitRight = 0.f, LimitUp = 0.f, LimitDown = 0.f;
+	/** How fast it turns on and off (a fraction of the way each frame). */
+	float OnGain = 0.f, OffGain = 0.f;
+};
+
 struct CEDATA_API FHkbNode
 {
 	EHkbNodeType Type = EHkbNodeType::Unsupported;
@@ -139,6 +152,9 @@ struct CEDATA_API FHkbNode
 	int32 ActivateEvent = INDEX_NONE, DeactivateEvent = INDEX_NONE;
 	bool bActiveByDefault = false;
 	int32 OnDeactivateEvent = INDEX_NONE;
+	/** BSLookAtModifier: the bones it turns (spine to head, or an eye) and the eye bones. */
+	TArray<FHkbLookAtBone> LookAtBones;
+	TArray<FHkbLookAtBone> LookAtEyeBones;
 
 	float BlendParameter = 1.f;
 	float MinCyclicBlendParameter = 0.f, MaxCyclicBlendParameter = 1.f;
@@ -164,6 +180,8 @@ struct CEDATA_API FHavokBehaviorGraph
 	TArray<uint8> VariableTypes;
 	/** Each variable's initial value word (bits of the int or float). */
 	TArray<int32> VariableInitialValues;
+	/** Vector and quaternion variables' initial values (by variable index). */
+	TMap<int32, FVector4f> VariableInitialVectors;
 	TArray<FString> CharacterProperties;
 	TArray<FHkbNode> Nodes;
 	int32 Root = INDEX_NONE;
@@ -182,6 +200,8 @@ struct CEDATA_API FHavokCharacter
 	TArray<FString> CharacterProperties;
 	/** Bone weight properties (e.g. "UpperBodyOnly"): a weight per skeleton bone (bones past the end: 0), which graphs bind layers and blends to. */
 	TMap<FString, TArray<float>> PropertyBoneWeights;
+	/** Integer properties (a bone index, "MidEyeBone"), which graphs bind modifiers' members to. */
+	TMap<FString, int32> PropertyValues;
 };
 
 namespace CEData
