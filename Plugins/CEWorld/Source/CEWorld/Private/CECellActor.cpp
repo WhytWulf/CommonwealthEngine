@@ -4,6 +4,7 @@
 #include "CEWorld/CEAudio.h"
 #include "CEWorld/CEParticleComponent.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CENavigation.h"
 #include "CEData/Navmesh.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
@@ -592,7 +593,8 @@ bool ACECellActor::NotifyScripts()
 		for (const FCellRenderList::FItem& Item : PlacedItems)
 		{
 			if (Start.Contains(Item.Reference)) continue;
-			const bool bDisabled = Scripts->IsDisabled(Item.Reference);
+			// Scrapped in a settlement (clients learn it by replication, not from scripts).
+			const bool bDisabled = Scripts->IsDisabled(Item.Reference) || UCEWorkshopSubsystem::IsScrappedIn(GetWorld(), Item.Reference);
 			if (Item.bStartsDisabled || bDisabled) Start.Add(Item.Reference, !bDisabled);
 		}
 		ShowReferences(Start);

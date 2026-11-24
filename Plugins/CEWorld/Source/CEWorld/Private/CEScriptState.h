@@ -125,6 +125,9 @@ struct FCEScriptState
 	TArray<FExternalListener> ExternalListeners;
 	/** HHS natives' changes to actors' high heels (CEHighHeelsNatives.cpp). */
 	TMap<FFormKey, FCEHeelOverride> HeelOverrides;
+	/** Settlements: what was built (reference -> its workbench) and references of the world scrapped. */
+	TMap<FFormKey, FFormKey> WorkshopPlaced;
+	TSet<FFormKey> WorkshopRemoved;
 	/** Quests the player has been told about, in the order they were (the journal). */
 	TArray<FFormKey> Journal;
 	/** Each quest's journal text (its latest stage's log entry). */

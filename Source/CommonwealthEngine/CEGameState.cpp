@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameState.h"
+#include "CEWorld/CEWorkshopSubsystem.h"
+#include "CEWorld/CEScriptSubsystem.h"
 #include "CEPlayerController.h"
 #include "CEWorld/CEAudio.h"
 
@@ -27,8 +29,12 @@ ACEGameState::ACEGameState()
 void ACEGameState::BeginPlay()
 {
 	Super::BeginPlay();
+	WorkshopBuilt.Owner = this;
+	WorkshopScrapped.Owner = this;
+	WorkshopScrapped.bScrapped = true;
 	if (HasAuthority())
 	{
+		StartWorkshopReplication();
 		float Value;
 		if (FParse::Value(FCommandLine::Get(), TEXT("CEHour="), Value))
 		{
@@ -329,6 +335,119 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, Locks);
 	DOREPLIFETIME(ACEGameState, Exterior);
 	DOREPLIFETIME(ACEGameState, Sky);
+	DOREPLIFETIME(ACEGameState, WorkshopBuilt);
+	DOREPLIFETIME(ACEGameState, WorkshopScrapped);
+}
+
+// ---------------------------------------------------------------- settlements
+
+namespace
+{
+	FCENetWorkshopItem ToNet(const FCEWorkshopItem& Item)
+	{
+		FCENetWorkshopItem N;
+		N.Reference = FCENetForm(Item.Reference);
+		N.Base = FCENetForm(Item.Base);
+		N.Workbench = FCENetForm(Item.Workbench);
+		N.Position = Item.Placement.Position;
+		N.Rotation = Item.Placement.Rotation;
+		N.Scale = Item.Placement.Scale;
+		return N;
+	}
+}
+
+void FCENetWorkshopItem::PostReplicatedAdd(const FCENetWorkshop& Array) { if (Array.Owner) Array.Owner->ApplyWorkshopItem(*this, Array.bScrapped, false); }
+void FCENetWorkshopItem::PostReplicatedChange(const FCENetWorkshop& Array) { if (Array.Owner) Array.Owner->ApplyWorkshopItem(*this, Array.bScrapped, false); }
+void FCENetWorkshopItem::PreReplicatedRemove(const FCENetWorkshop& Array) { if (Array.Owner) Array.Owner->ApplyWorkshopItem(*this, Array.bScrapped, true); }
+
+void ACEGameState::ApplyWorkshopItem(const FCENetWorkshopItem& Item, bool bScrappedList, bool bGone)
+{
+	UCEWorkshopSubsystem* Workshop = GetWorld() ? GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr;
+	if (!Workshop || HasAuthority()) return;
+	if (bScrappedList)
+	{
+		Workshop->SetScrapped(Item.Reference.ToFormKey(), !bGone);
+		return;
+	}
+	if (bGone)
+	{
+		Workshop->RemoveItem(Item.Reference.ToFormKey());
+		return;
+	}
+	FCEWorkshopItem W;
+	W.Reference = Item.Reference.ToFormKey();
+	W.Base = Item.Base.ToFormKey();
+	W.Workbench = Item.Workbench.ToFormKey();
+	W.Placement.Position = Item.Position;
+	W.Placement.Rotation = Item.Rotation;
+	W.Placement.Scale = Item.Scale;
+	Workshop->SetItem(W);
+}
+
+void ACEGameState::ResetWorkshopReplication()
+{
+	UCEWorkshopSubsystem* Workshop = GetWorld() ? GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr;
+	WorkshopBuilt.Items.Reset();
+	WorkshopScrapped.Items.Reset();
+	if (Workshop)
+	{
+		for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Workshop->GetItems()) WorkshopBuilt.Items.Add(ToNet(Pair.Value));
+		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+		{
+			for (const FFormKey& Ref : Scripts->GetWorkshopRemoved())
+			{
+				FCENetWorkshopItem N;
+				N.Reference = FCENetForm(Ref);
+				WorkshopScrapped.Items.Add(N);
+			}
+		}
+	}
+	WorkshopBuilt.MarkArrayDirty();
+	WorkshopScrapped.MarkArrayDirty();
+}
+
+void ACEGameState::StartWorkshopReplication()
+{
+	UCEWorkshopSubsystem* Workshop = GetWorld() ? GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr;
+	if (!Workshop) return;
+	Workshop->OnReset.AddUObject(this, &ACEGameState::ResetWorkshopReplication);
+	Workshop->OnItemChanged.AddWeakLambda(this, [this](const FCEWorkshopItem& Item, bool bGone)
+	{
+		const FCENetForm Ref(Item.Reference);
+		const int32 At = WorkshopBuilt.Items.IndexOfByPredicate([&](const FCENetWorkshopItem& N) { return N.Reference == Ref; });
+		if (bGone)
+		{
+			if (At != INDEX_NONE) { WorkshopBuilt.Items.RemoveAtSwap(At); WorkshopBuilt.MarkArrayDirty(); }
+			return;
+		}
+		if (At == INDEX_NONE) WorkshopBuilt.MarkItemDirty(WorkshopBuilt.Items.Add_GetRef(ToNet(Item)));
+		else
+		{
+			const int32 Id = WorkshopBuilt.Items[At].ReplicationID;
+			const int32 Key = WorkshopBuilt.Items[At].ReplicationKey;
+			WorkshopBuilt.Items[At] = ToNet(Item);
+			WorkshopBuilt.Items[At].ReplicationID = Id;
+			WorkshopBuilt.Items[At].ReplicationKey = Key;
+			WorkshopBuilt.MarkItemDirty(WorkshopBuilt.Items[At]);
+		}
+	});
+	Workshop->OnScrappedChanged.AddWeakLambda(this, [this](const FFormKey& Reference, bool bScrapped)
+	{
+		const FCENetForm Ref(Reference);
+		const int32 At = WorkshopScrapped.Items.IndexOfByPredicate([&](const FCENetWorkshopItem& N) { return N.Reference == Ref; });
+		if (bScrapped && At == INDEX_NONE)
+		{
+			FCENetWorkshopItem N;
+			N.Reference = Ref;
+			WorkshopScrapped.MarkItemDirty(WorkshopScrapped.Items.Add_GetRef(N));
+		}
+		else if (!bScrapped && At != INDEX_NONE)
+		{
+			WorkshopScrapped.Items.RemoveAtSwap(At);
+			WorkshopScrapped.MarkArrayDirty();
+		}
+	});
+	ResetWorkshopReplication();
 }
 
 void ACEGameState::SetCell(const FFormKey& InCell)

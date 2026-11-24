@@ -5,6 +5,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "CEData/FormKey.h"
 #include "CEData/QuestRecords.h"
+#include "CEData/RenderRecords.h"
 #include "CEScript/ScriptVM.h" // TUniquePtr<FScriptVM> needs the full type where UHT generates code
 #include "CEWorld/CENafScenes.h"
 #include "CEScriptSubsystem.generated.h"
@@ -132,6 +133,28 @@ public:
 	bool IsDisabled(const FFormKey& Reference) const;
 	/** Enables or disables a reference (and its enable children), as the script natives do; picked-up items too. */
 	void SetEnabled(const FFormKey& Reference, bool bEnabled);
+
+	/**
+	 * Settlements (UCEWorkshopSubsystem drives these on the host). Something built: a new reference of Base, placed,
+	 * linked to its workbench (WorkshopItemKeyword) and announced to both (OnWorkshopObjectPlaced). Kept in the save.
+	 */
+	FFormKey WorkshopPlace(const FFormKey& Base, const FPlacement& Placement, const FFormKey& Workbench);
+	/** Moved (OnWorkshopObjectMoved). */
+	void WorkshopMove(const FFormKey& Reference, const FPlacement& Placement);
+	/** Stored or scrapped: something built is gone; a reference of the world's is scrapped for good (disabled, and
+	 *  listed so every player hides it). OnWorkshopObjectDestroyed. */
+	void WorkshopRemove(const FFormKey& Reference);
+	struct FWorkshopPlaced { FFormKey Reference; FFormKey Base; FFormKey Workbench; FPlacement Placement; };
+	TArray<FWorkshopPlaced> GetWorkshopPlaced() const;
+	/** References of the world scrapped in settlements. */
+	TArray<FFormKey> GetWorkshopRemoved() const;
+	bool IsWorkshopPlaced(const FFormKey& Reference) const;
+	/** Whether conditions on the player hold (a recipe's perks and quest progress); unknown functions hold. */
+	bool PlayerConditionsHold(TConstArrayView<struct FCondition> Conditions);
+	/** A form list's entries as the game has them now (its record's, then scripts' AddForm). */
+	TArray<FFormKey> GetListContents(const FFormKey& List) const;
+	/** Fires once the workshop state was read from a save (so what's drawn can be rebuilt). */
+	TMulticastDelegate<void()> OnWorkshopRestored;
 	/** A reference's enabled state changed (directly or through its enable parent); cells loaded show it. */
 	TMulticastDelegate<void(const FFormKey& Reference, bool bEnabled)> OnEnableChanged;
 	/** Activated by someone (the player's reference): sends OnActivate(akActionRef). */

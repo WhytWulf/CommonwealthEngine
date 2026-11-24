@@ -8,9 +8,11 @@
 #include "CELoadingScreen.h"
 #include "CEFrontEnd.h"
 #include "CEHud.h"
+#include "CEWorkshopMode.h"
 #include "CEJournal.h"
 #include "CETerminal.h"
 #include "CEWorld/CEInventory.h"
+#include "CEWorld/CEWorkshop.h"
 #include "CEPlayerController.generated.h"
 
 /** Something on the Pip-Boy's world map, as the server sends it to a player. */
@@ -54,6 +56,35 @@ public:
 	/** Client -> server. */
 	UFUNCTION(Server, Reliable)
 	void ServerReceiveFrame(const TArray<uint8>& Frame);
+
+	// ---------------------------------------------------------------- settlements (CEPlayerWorkshop.cpp)
+	/** Server -> client: into workshop mode at a workbench (activated, or V held in its build area). */
+	UFUNCTION(Client, Reliable)
+	void ClientEnterWorkshop(FCEFormRef Workbench);
+	/** Server -> client: what the workbench holds (components for building), after entering and after each change. */
+	UFUNCTION(Client, Reliable)
+	void ClientWorkshopStock(FCEFormRef Workbench, const TArray<FCEInventoryItem>& Stock);
+	/** Client -> server: build a recipe's object at a place (Unreal space, yaw in degrees). */
+	UFUNCTION(Server, Reliable)
+	void ServerWorkshopBuild(FCEFormRef Recipe, FCEFormRef Workbench, FVector Location, float Yaw);
+	UFUNCTION(Server, Reliable)
+	void ServerWorkshopMove(FCEFormRef Reference, FCEFormRef Workbench, FVector Location, float Yaw);
+	/** Store something built, or scrap something of the world's, in a workshop. */
+	UFUNCTION(Server, Reliable)
+	void ServerWorkshopRemove(FCEFormRef Reference, FCEFormRef Workbench);
+	/** Client -> server: workshop mode wanted where the player stands (V held); entered if they're in a build area. */
+	UFUNCTION(Server, Reliable)
+	void ServerWorkshopHere();
+	/** Server: sends a workbench's stock to this player. */
+	void ServerWorkshopStockFor(const FFormKey& Workbench);
+	/** Server: the workbench whose workshop mode Who may use (its build area holds them), else null. */
+	static const CEWorkshop::FWorkshop* WorkshopFor(APawn* Who, const FFormKey& Workbench);
+	class FCEWorkshopMode* GetWorkshopMode() const { return Workshop.Get(); }
+	/** Scripted test steps on a client (-CEClientRun). */
+	void TickClientScript();
+	/** Tests: "enter <workbench>", "exit", "menu <i,j,...>", "pick <i>", "build", "grab", "store", "rotate <deg>", "key <name>". */
+	UFUNCTION(Exec)
+	void workshop(const FString& Command, const FString& Arg = TEXT(""));
 
 	/** Server -> client. */
 	UFUNCTION(Client, Reliable)
@@ -594,6 +625,7 @@ private:
 	TUniquePtr<class FCELoadingScreen> LoadingScreen;
 	TUniquePtr<class FCEFrontEnd> FrontEnd;
 	TUniquePtr<class FCEHud> Hud;
+	TUniquePtr<class FCEWorkshopMode> Workshop;
 	int32 PendingDialogue = -1;
 	FCEJournal Journal;
 	/** After New (or joining a game): open character creation once the area has loaded and the body is built. */

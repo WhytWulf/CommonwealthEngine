@@ -23,6 +23,7 @@ namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; class FSwfMo
  */
 class FCEFrontEnd
 {
+	friend class FCEWorkshopMode;
 public:
 	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue, Special, Container, Lockpick, Perks };
 

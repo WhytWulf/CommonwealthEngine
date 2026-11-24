@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameMode.h"
+#include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEPlayerController.h"
 #include "CEGameState.h"
@@ -1115,6 +1116,19 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		return;
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("Activate: %s"), *Result.Description);
+	// A settlement's workbench: workshop mode (the game's own activation of workbenches).
+	if (ACEPlayerController* Builder = Cast<ACEPlayerController>(Who); Builder && !Result.Reference.IsNull())
+	{
+		UCEWorkshopSubsystem* Workshops = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
+		const CEWorkshop::FWorkshop* W = Workshops ? Workshops->GetWorkshop(Result.Reference) : nullptr;
+		if (W && ACEPlayerController::WorkshopFor(Who->GetPawn(), Result.Reference))
+		{
+			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->OnActivated(Result.Reference, UCEScriptSubsystem::PlayerReference());
+			Builder->ClientEnterWorkshop(FCEFormRef(Result.Reference));
+			Builder->ServerWorkshopStockFor(Result.Reference);
+			return;
+		}
+	}
 	if (Result.bLocked)
 	{
 		// Its key opens it (then it's used as if unlocked); otherwise the lock is to be picked.

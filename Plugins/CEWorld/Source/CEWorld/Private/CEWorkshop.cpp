@@ -12,7 +12,6 @@ using CEData::MakeTag;
 
 namespace
 {
-	const FName Fallout4(TEXT("Fallout4.esm"));
 
 	TArray<FFormKey> FormIds(const FRecordData& R, uint32 Tag)
 	{

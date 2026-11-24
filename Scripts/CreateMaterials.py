@@ -1635,6 +1635,39 @@ def make_print_materials():
     save(m)
 
 
+WORKSHOP_GHOST = '''
+// Workshop highlight, drawn over an object's own materials (overlay): a tint with a bright rim, gently pulsing.
+float rim = pow(1.0 - saturate(abs(dot(normalize(N), normalize(V)))), 2.0);
+float pulse = 0.85 + 0.15 * sin(T * 5.0);
+return float4(Color.rgb * (0.6 + 2.0 * rim) * pulse, saturate(0.18 + 0.55 * rim) * Alpha);
+'''
+
+
+def make_workshop_ghost():
+    """M_CE_WorkshopGhost: the workshop's highlight on held and selected objects (an overlay material): Color (rgb, a)."""
+    m = fresh('M_CE_WorkshopGhost', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property('blend_mode', B.BLEND_TRANSLUCENT)
+    m.set_editor_property('used_with_instanced_static_meshes', True)
+    node = custom(m, -300, 0, WORKSHOP_GHOST, ['N', 'V', 'T', 'Color', 'Alpha'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    link(expr(m, unreal.MaterialExpressionVertexNormalWS, -600, 0), '', node, 'N')
+    link(expr(m, unreal.MaterialExpressionCameraVectorWS, -600, 100), '', node, 'V')
+    link(expr(m, unreal.MaterialExpressionTime, -600, 200), '', node, 'T')
+    color = expr(m, unreal.MaterialExpressionVectorParameter, -600, 300, parameter_name='Color',
+                 default_value=unreal.LinearColor(0.2, 1.0, 0.35, 1.0))
+    link(color, '', node, 'Color')
+    link(color, 'A', node, 'Alpha')
+    rgb = expr(m, unreal.MaterialExpressionComponentMask, 0, -50, r=True, g=True, b=True, a=False)
+    a = expr(m, unreal.MaterialExpressionComponentMask, 0, 50, r=False, g=False, b=False, a=True)
+    link(node, '', rgb, '')
+    link(node, '', a, '')
+    MEL.connect_material_property(rgb, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.connect_material_property(a, '', unreal.MaterialProperty.MP_OPACITY)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 WIND_MPC = wind_collection()
 WEATHER_MPC = weather_collection()
 SKY_DEPTH = sky_depth_target()
@@ -1665,6 +1698,7 @@ CALLS = [
     'make_sun_water()',
     'make_landscape()',
     'make_print_materials()',
+    'make_workshop_ghost()',
     'make_water()',
     "make_water('M_CE_LodWater', lod=True)",
     'make_sky()',

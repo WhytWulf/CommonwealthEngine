@@ -39,7 +39,7 @@ namespace CEWorkshop
 	};
 
 	/** A menu entry: a category (a keyword) or a sub-menu (a form list), with the recipes it shows. */
-	struct FMenuNode
+	struct CEWORLD_API FMenuNode
 	{
 		FFormKey Form;
 		FFormKey Keyword;
@@ -51,7 +51,7 @@ namespace CEWorkshop
 	};
 
 	/** One box of a build area, in Unreal space (cm): where it is and its half-size along its own axes. */
-	struct FBuildBox
+	struct CEWORLD_API FBuildBox
 	{
 		FTransform Transform;
 		FVector Extent = FVector::ZeroVector;
@@ -59,7 +59,7 @@ namespace CEWorkshop
 	};
 
 	/** A workshop: its workbench and build area. */
-	struct FWorkshop
+	struct CEWORLD_API FWorkshop
 	{
 		FFormKey Workbench;
 		FFormKey Cell;

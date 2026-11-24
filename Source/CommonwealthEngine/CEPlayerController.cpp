@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "CEWorkshopMode.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "CEScript/PexFile.h"
@@ -158,6 +159,7 @@ void ACEPlayerController::EndPlay(const EEndPlayReason::Type Reason)
 	}
 	ConsoleKey.Reset();
 	MenuKey.Reset();
+	Workshop.Reset();
 	Hud.Reset();
 	FrontEnd.Reset();
 	Super::EndPlay(Reason);
@@ -182,6 +184,7 @@ void ACEPlayerController::BeginPlay()
 	}
 	FrontEnd = MakeUnique<FCEFrontEnd>(this);
 	Hud = MakeUnique<FCEHud>(this);
+	Workshop = MakeUnique<FCEWorkshopMode>(this);
 	// Started without a cell: the main menu (the game data loads behind it). A player joining someone's game makes
 	// their character once they're in. Scripted runs (tests) skip both.
 	const bool bScripted = !NetTest.IsEmpty() || FParse::Param(FCommandLine::Get(), TEXT("CENoMenu"));
@@ -1374,6 +1377,8 @@ void ACEPlayerController::Tick(float DeltaSeconds)
 			}
 			FrontEnd->Tick(DeltaSeconds);
 		}
+		if (Workshop) Workshop->Tick(DeltaSeconds);
+		if (!HasAuthority()) TickClientScript();
 		if (Hud)
 		{
 			Hud->Tick(DeltaSeconds, (!FrontEnd || FrontEnd->GetScreen() == FCEFrontEnd::EScreen::None) && !LoadingScreen->IsVisible());
@@ -2302,4 +2307,33 @@ void ACEPlayerController::naf(const FString& Command, const FString& Arg, const 
 void ACEPlayerController::aim(int32 bOn)
 {
 	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->ConsoleAim(bOn != 0);
+}
+
+void ACEPlayerController::TickClientScript()
+{
+	// -CEClientRun="t:cmd|t:cmd" and -CEQuitAfter on a joined client (the game mode runs -CERun, and only the host has
+	// one): times from the process start, as clients load the game data while connected.
+	static TArray<TPair<double, FString>> Steps = []
+	{
+		TArray<TPair<double, FString>> Out;
+		FString Text;
+		TArray<FString> Parts;
+		if (FParse::Value(FCommandLine::Get(), TEXT("CEClientRun="), Text, false)) Text.ParseIntoArray(Parts, TEXT("|"));
+		for (const FString& P : Parts)
+		{
+			FString At, Command;
+			if (P.Split(TEXT(":"), &At, &Command)) Out.Emplace(FCString::Atod(*At), Command);
+		}
+		return Out;
+	}();
+	static const double QuitAfter = [] { double Seconds = 0; FParse::Value(FCommandLine::Get(), TEXT("CEQuitAfter="), Seconds); return Seconds; }();
+	const double Now = FPlatformTime::Seconds() - GStartTime;
+	while (Steps.Num() && Now >= Steps[0].Key)
+	{
+		const FString Command = Steps[0].Value;
+		Steps.RemoveAt(0);
+		UE_LOG(LogCommonwealth, Log, TEXT("Client script: %s"), *Command);
+		ConsoleCommand(Command);
+	}
+	if (QuitAfter > 0 && Now > QuitAfter) FPlatformMisc::RequestExit(false, TEXT("CEQuitAfter"));
 }

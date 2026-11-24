@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/GameStateBase.h"
 #include "CEData/FormKey.h"
+#include "Net/Serialization/FastArraySerializer.h"
 #include "CEGameState.generated.h"
 
 class ACECellActor;
@@ -68,6 +69,56 @@ struct FCENetSky
 	float WeatherHour = 0.f;
 };
 
+/** Something built in a settlement (UCEWorkshopSubsystem's model), as it replicates: placed in game units. */
+USTRUCT()
+struct FCENetWorkshopItem : public FFastArraySerializerItem
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCENetForm Reference;
+	UPROPERTY()
+	FCENetForm Base;
+	UPROPERTY()
+	FCENetForm Workbench;
+	UPROPERTY()
+	FVector3f Position = FVector3f::ZeroVector;
+	UPROPERTY()
+	FVector3f Rotation = FVector3f::ZeroVector;
+	UPROPERTY()
+	float Scale = 1.f;
+	/** Scrapped references of the world use only Reference (FCENetWorkshop::Scrapped). */
+
+	void PostReplicatedAdd(const struct FCENetWorkshop& Array);
+	void PostReplicatedChange(const struct FCENetWorkshop& Array);
+	void PreReplicatedRemove(const struct FCENetWorkshop& Array);
+};
+
+/** Settlements' changes: built things, or (bScrapped) references of the world scrapped. Deltas only travel. */
+USTRUCT()
+struct FCENetWorkshop : public FFastArraySerializer
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<FCENetWorkshopItem> Items;
+	UPROPERTY(NotReplicated)
+	TObjectPtr<class ACEGameState> Owner;
+	/** Set on every machine at BeginPlay: this one lists scrapped references. */
+	bool bScrapped = false;
+
+	bool NetDeltaSerialize(FNetDeltaSerializeInfo& DeltaParams)
+	{
+		return FFastArraySerializer::FastArrayDeltaSerialize<FCENetWorkshopItem, FCENetWorkshop>(Items, DeltaParams, *this);
+	}
+};
+
+template<>
+struct TStructOpsTypeTraits<FCENetWorkshop> : public TStructOpsTypeTraitsBase2<FCENetWorkshop>
+{
+	enum { WithNetDeltaSerializer = true };
+};
+
 /**
  * World state every player sees: the loaded cell and the doors toggled in it, the time and the weather.
  *
@@ -109,6 +160,11 @@ public:
 	void RestoreSky(float Hour, float TimeScale, const FFormKey& Weather);
 	/** "10:32, weather CommonwealthClear (fading in 40%), timescale 20". */
 	FString DescribeSky() const;
+
+	/** Server: settlements as the host's workshop model has them (kept in step with UCEWorkshopSubsystem). */
+	void StartWorkshopReplication();
+	/** Clients: a replicated settlement change, applied to this machine's workshop model. */
+	void ApplyWorkshopItem(const FCENetWorkshopItem& Item, bool bScrappedList, bool bGone);
 
 	/** Remote players: the cell loaded here from replication (null on the host, which has its own). */
 	ACECellActor* GetClientCell() const { return ClientCell; }
@@ -185,6 +241,12 @@ private:
 
 	UPROPERTY(Replicated)
 	FCENetSky Sky;
+
+	UPROPERTY(Replicated)
+	FCENetWorkshop WorkshopBuilt;
+	UPROPERTY(Replicated)
+	FCENetWorkshop WorkshopScrapped;
+	void ResetWorkshopReplication();
 	FRandomStream WeatherRandom;
 	/** The worldspace the weather was last chosen in (server). */
 	FFormKey WeatherSpace;

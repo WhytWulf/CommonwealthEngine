@@ -1,0 +1,735 @@
+// SPDX-License-Identifier: MIT
+#include "CEWorkshopMode.h"
+#include "CECharacter.h"
+#include "CEFrontEnd.h"
+#include "CEInterface.h"
+#include "CEPlayerController.h"
+#include "CommonwealthEngine.h"
+#include "CEUI/SwfInstance.h"
+#include "CEUI/SwfLibrary.h"
+#include "CEUI/SwfView.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RecordData.h"
+#include "CEWorld/CECellActor.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorkshop.h"
+#include "CEWorld/CEWorkshopSubsystem.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "Components/StaticMeshComponent.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Engine/Console.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Materials/MaterialInstanceDynamic.h"
+
+using namespace CEUI;
+
+static TAutoConsoleVariable<int32> CVarWorkshopLog(TEXT("ce.Workshop.Log"), 0, TEXT("1: log workshop mode's keys, picks and placements."));
+
+namespace
+{
+	const FLinearColor Valid(0.25f, 1.f, 0.4f, 1.f), Invalid(1.f, 0.2f, 0.15f, 1.f), Built(0.35f, 0.75f, 1.f, 0.8f), Scrappable(1.f, 0.85f, 0.25f, 0.8f);
+	constexpr float TurnSpeed = 90.f;
+	constexpr double Reach = 1500.0;
+
+	UCEWorkshopSubsystem* WorkshopOf(const ACEPlayerController* PC) { return PC && PC->GetWorld() ? PC->GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr; }
+
+	FSwfNode* FirstText(FSwfNode* Node)
+	{
+		if (!Node) return nullptr;
+		if (Node->IsText()) return Node;
+		for (const TSharedPtr<FSwfNode>& C : Node->GetChildren()) if (FSwfNode* T = FirstText(C.Get())) return T;
+		return nullptr;
+	}
+}
+
+FCEWorkshopMode::FCEWorkshopMode(ACEPlayerController* InOwner) : Owner(InOwner)
+{
+	if (FSlateApplication::IsInitialized())
+	{
+		Keys = MakeShared<FCEWorkshopKeys>(InOwner);
+		FSlateApplication::Get().RegisterInputPreProcessor(Keys, 0);
+	}
+}
+
+FCEWorkshopMode::~FCEWorkshopMode()
+{
+	if (Keys && FSlateApplication::IsInitialized()) FSlateApplication::Get().UnregisterInputPreProcessor(Keys);
+	HideActor(Ghost);
+	HideActor(Mark);
+	if (View && Viewport.IsValid() && bShown) Viewport->RemoveViewportWidgetContent(View.ToSharedRef());
+}
+
+const CEWorkshop::FCatalog* FCEWorkshopMode::Catalog() const
+{
+	UCEWorkshopSubsystem* Ws = WorkshopOf(Owner.Get());
+	return Ws ? Ws->GetCatalog() : nullptr;
+}
+
+const CEWorkshop::FWorkshop* FCEWorkshopMode::Workshop() const
+{
+	UCEWorkshopSubsystem* Ws = WorkshopOf(Owner.Get());
+	return Ws ? Ws->GetWorkshop(Workbench) : nullptr;
+}
+
+const CEWorkshop::FMenuNode* FCEWorkshopMode::Current() const
+{
+	const CEWorkshop::FCatalog* C = Catalog();
+	return C ? C->NodeAt(Path) : nullptr;
+}
+
+TArray<FCEWorkshopMode::FEntry> FCEWorkshopMode::GetRow() const
+{
+	TArray<FEntry> Row;
+	const CEWorkshop::FMenuNode* Node = Current();
+	const CEWorkshop::FCatalog* C = Catalog();
+	const CEWorkshop::FWorkshop* W = Workshop();
+	if (!Node || !C) return Row;
+	for (const CEWorkshop::FMenuNode& Child : Node->Children)
+	{
+		if (!Child.IsEmpty()) Row.Add({ &Child, INDEX_NONE, Child.Name });
+	}
+	for (int32 R : Node->Recipes)
+	{
+		if (C->IsForWorkshop(C->Recipes[R], W && W->bInterior)) Row.Add({ nullptr, R, C->Recipes[R].Name });
+	}
+	return Row;
+}
+
+void FCEWorkshopMode::Enter(const FFormKey& InWorkbench)
+{
+	if (bActive && Workbench == InWorkbench) return;
+	Workbench = InWorkbench;
+	bActive = true;
+	Path.Reset();
+	Selected = 0;
+	Held = EHeld::None;
+	UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: %s"), *Workbench.ToString());
+	Refresh();
+}
+
+void FCEWorkshopMode::Exit()
+{
+	if (!bActive) return;
+	bActive = false;
+	Drop();
+	HideActor(Mark);
+	Looked = FFormKey();
+	if (Root) Root->SetVisible(false);
+	UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: left"));
+}
+
+void FCEWorkshopMode::SetStock(const FFormKey& ForWorkbench, const TArray<FCEInventoryItem>& Items)
+{
+	if (ForWorkbench != Workbench) return;
+	Stock.Reset();
+	for (const FCEInventoryItem& I : Items) Stock.Add(I.Item.ToKey(), I.Count);
+	Refresh();
+}
+
+// ---------------------------------------------------------------- holding
+
+void FCEWorkshopMode::Hold(EHeld What, const FFormKey& Base, int32 Recipe, const FFormKey& Reference)
+{
+	Held = What;
+	HeldBase = Base;
+	HeldRecipe = Recipe;
+	HeldReference = Reference;
+	Turn = 0.f;
+	if (What == EHeld::Existing)
+	{
+		// Picked up as it stands: same turn, same distance.
+		if (UCEWorkshopSubsystem* Ws = WorkshopOf(Owner.Get()); Ws && Owner.IsValid())
+		{
+			if (const FCEWorkshopItem* Item = Ws->GetItems().Find(Reference))
+			{
+				FVector Eyes;
+				FRotator ViewRot;
+				Owner->GetPlayerViewPoint(Eyes, ViewRot);
+				const double ItemYaw = CEWorkshop::YawFromHeading(Item->Placement.Rotation.Z);
+				Turn = float(FRotator::NormalizeAxis(ItemYaw - (ViewRot.Yaw + 180.0)));
+				Distance = FMath::Clamp(FVector::Dist2D(Eyes, CEWorld::ToUnrealPosition(Item->Placement.Position)), 150.0, Reach);
+			}
+		}
+	}
+	if (CVarWorkshopLog.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: holding %s"), *Base.ToString());
+	Refresh();
+}
+
+void FCEWorkshopMode::Drop()
+{
+	if (Held != EHeld::None && CVarWorkshopLog.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: let go of %s"), *HeldBase.ToString());
+	Held = EHeld::None;
+	HeldReference = FFormKey();
+	HideActor(Ghost);
+	Refresh();
+}
+
+void FCEWorkshopMode::Place()
+{
+	ACEPlayerController* PC = Owner.Get();
+	const CEWorkshop::FCatalog* C = Catalog();
+	if (!PC || !C || Held == EHeld::None) return;
+	if (!bHeldValid)
+	{
+		PC->ClientNotification(TEXT("Can't place that here"));
+		return;
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: place %s at %s yaw %.0f"), *HeldBase.ToString(), *HeldLocation.ToCompactString(), HeldYaw);
+	if (Held == EHeld::New && C->Recipes.IsValidIndex(HeldRecipe))
+	{
+		PC->ServerWorkshopBuild(FCEFormRef(C->Recipes[HeldRecipe].Recipe), FCEFormRef(Workbench), HeldLocation, float(HeldYaw));
+		// Ready to build another of the same, as the game does.
+		return;
+	}
+	PC->ServerWorkshopMove(FCEFormRef(HeldReference), FCEFormRef(Workbench), HeldLocation, float(HeldYaw));
+	Drop();
+}
+
+void FCEWorkshopMode::Snap(FVector& Location, double& Yaw) const
+{
+	UCEWorkshopSubsystem* Ws = WorkshopOf(Owner.Get());
+	if (!Ws || !bSnap) return;
+	// The nearest built thing of the same kind, within its own size or so.
+	const FCEWorkshopItem* Best = nullptr;
+	double BestDist = 0.0;
+	FBox Size(ForceInit);
+	for (const UCEWorkshopSubsystem::FPart& P : Ws->PartsOf(HeldBase)) Size += P.Mesh->GetBounds().GetBox().TransformBy(P.Local);
+	if (!Size.IsValid) return;
+	const FVector Extent = Size.GetSize();
+	const double Near = FMath::Max(Extent.X, Extent.Y) * 1.6 + 60.0;
+	for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Ws->GetItems())
+	{
+		if (Pair.Value.Base != HeldBase || Pair.Key == HeldReference) continue;
+		const double D = FVector::Dist(CEWorld::ToUnrealPosition(Pair.Value.Placement.Position), Location);
+		if (D < Near && (!Best || D < BestDist)) { Best = &Pair.Value; BestDist = D; }
+	}
+	if (!Best) return;
+	const FTransform Other = CEWorld::ToUnrealTransform(Best->Placement);
+	FVector Local = Other.InverseTransformPositionNoScale(Location);
+	// Its grid: whole sizes along its own axes. Level with it unless clearly a storey up or down (a storey: its own
+	// height, or a wall's for flat pieces such as floors).
+	const double Storey = FMath::Max(Extent.Z, 280.0);
+	double CellX = FMath::RoundToDouble(Local.X / Extent.X), CellY = FMath::RoundToDouble(Local.Y / Extent.Y);
+	const double CellZ = FMath::Abs(Local.Z) < Storey * 0.5 ? 0.0 : FMath::RoundToDouble(Local.Z / Storey);
+	if (CellX == 0.0 && CellY == 0.0 && CellZ == 0.0)
+	{
+		// Aimed onto it: the next one along, on the side aimed at (not a second one in the same place).
+		const FVector Eyes = Owner.IsValid() && Owner->PlayerCameraManager ? Owner->PlayerCameraManager->GetCameraLocation() : Location;
+		const FVector Away = Other.InverseTransformVectorNoScale(Location - Eyes);
+		const double Fx = Local.X / Extent.X + Away.X * 1e-4, Fy = Local.Y / Extent.Y + Away.Y * 1e-4;
+		if (FMath::Abs(Fx) >= FMath::Abs(Fy)) CellX = Fx >= 0.0 ? 1.0 : -1.0;
+		else CellY = Fy >= 0.0 ? 1.0 : -1.0;
+	}
+	Local = FVector(CellX * Extent.X, CellY * Extent.Y, CellZ * Storey);
+	Location = Other.TransformPositionNoScale(Local);
+	const double OtherYaw = Other.Rotator().Yaw;
+	Yaw = OtherYaw + FMath::RoundToDouble(FRotator::NormalizeAxis(Yaw - OtherYaw) / 90.0) * 90.0;
+}
+
+void FCEWorkshopMode::UpdateHeld(float DeltaSeconds)
+{
+	ACEPlayerController* PC = Owner.Get();
+	UWorld* World = PC ? PC->GetWorld() : nullptr;
+	if (!World || Held == EHeld::None) return;
+	Turn += (bTurnRight ? 1.f : 0.f) * TurnSpeed * DeltaSeconds - (bTurnLeft ? 1.f : 0.f) * TurnSpeed * DeltaSeconds;
+	FVector Eyes;
+	FRotator ViewRot;
+	PC->GetPlayerViewPoint(Eyes, ViewRot);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEWorkshopHold), true, PC->GetPawn());
+	if (Ghost.IsValid()) Params.AddIgnoredActor(Ghost.Get());
+	// Held out in front, set down on whatever is under it (the ground, a floor already built).
+	FVector Out = Eyes + ViewRot.Vector() * Distance;
+	FHitResult Hit;
+	if (World->LineTraceSingleByChannel(Hit, Eyes, Out, ECC_Visibility, Params)) Out = Hit.ImpactPoint;
+	FHitResult Floor;
+	if (World->LineTraceSingleByChannel(Floor, Out + FVector(0, 0, 150.0), Out - FVector(0, 0, 2000.0), ECC_Visibility, Params)) Out = Floor.ImpactPoint;
+	// Resting on its lowest point, as the game sets things down (a floor stands on the ground, not half in it).
+	double Bottom = 0.0;
+	if (UCEWorkshopSubsystem* Ws = WorkshopOf(PC))
+	{
+		FBox Box(ForceInit);
+		for (const UCEWorkshopSubsystem::FPart& P : Ws->PartsOf(HeldBase)) Box += P.Mesh->GetBounds().GetBox().TransformBy(P.Local);
+		if (Box.IsValid) Bottom = Box.Min.Z;
+	}
+	HeldLocation = Out - FVector(0.0, 0.0, Bottom);
+	HeldYaw = FRotator::NormalizeAxis(ViewRot.Yaw + 180.0 + Turn);
+	Snap(HeldLocation, HeldYaw);
+	const CEWorkshop::FWorkshop* W = Workshop();
+	bHeldValid = W && W->Contains(HeldLocation);
+	ShowParts(Ghost, GhostBase, HeldBase, FTransform(FRotator(0.0, HeldYaw, 0.0), HeldLocation), false, GhostTint);
+	if (UMaterialInstanceDynamic* Tint = GhostTint.Get()) Tint->SetVectorParameterValue(TEXT("Color"), bHeldValid ? Valid : Invalid);
+	static double LastLog = 0.0;
+	if (CVarWorkshopLog.GetValueOnGameThread() >= 2 && FPlatformTime::Seconds() - LastLog > 1.0)
+	{
+		LastLog = FPlatformTime::Seconds();
+		UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: held at %s yaw %.0f %s (ghost %s)"), *HeldLocation.ToCompactString(), HeldYaw,
+			bHeldValid ? TEXT("valid") : TEXT("outside"), Ghost.IsValid() ? *Ghost->GetActorLocation().ToCompactString() : TEXT("none"));
+	}
+}
+
+// ---------------------------------------------------------------- what's looked at
+
+void FCEWorkshopMode::UpdateLooked()
+{
+	ACEPlayerController* PC = Owner.Get();
+	UWorld* World = PC ? PC->GetWorld() : nullptr;
+	UCEWorkshopSubsystem* Ws = WorkshopOf(PC);
+	const CEWorkshop::FCatalog* C = Catalog();
+	const CEWorkshop::FWorkshop* W = Workshop();
+	FFormKey Now, NowBase;
+	bool bNowBuilt = false;
+	FTransform At;
+	if (World && Ws && C && W && Held == EHeld::None)
+	{
+		FVector Eyes;
+		FRotator ViewRot;
+		PC->GetPlayerViewPoint(Eyes, ViewRot);
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEWorkshopLook), true, PC->GetPawn());
+		if (Mark.IsValid()) Params.AddIgnoredActor(Mark.Get());
+		FHitResult Hit;
+		if (World->LineTraceSingleByChannel(Hit, Eyes, Eyes + ViewRot.Vector() * Reach, ECC_Visibility, Params) && W->Contains(Hit.ImpactPoint))
+		{
+			Now = Ws->ItemAt(Hit);
+			if (!Now.IsNull())
+			{
+				const FCEWorkshopItem& Item = Ws->GetItems()[Now];
+				NowBase = Item.Base;
+				bNowBuilt = true;
+				At = CEWorld::ToUnrealTransform(Item.Placement);
+			}
+			else if (const ACECellActor* Cell = Cast<ACECellActor>(Hit.GetActor()))
+			{
+				const FFormKey Ref = Cell->ReferenceAt(Hit);
+				FFormKey Base;
+				if (!Ref.IsNull() && Cell->FindReference(Ref, At, &Base) && C->CanScrap(Base) && !Ws->IsScrapped(Ref)) { Now = Ref; NowBase = Base; }
+			}
+		}
+	}
+	if (Now != Looked && CVarWorkshopLog.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: looking at %s (%s)"), *Now.ToString(), *NowBase.ToString());
+	const bool bChanged = Now != Looked;
+	Looked = Now;
+	LookedBase = NowBase;
+	bLookedBuilt = bNowBuilt;
+	if (Looked.IsNull()) HideActor(Mark);
+	else if (bChanged || !Mark.IsValid())
+	{
+		MarkReference = FFormKey();
+		HideActor(Mark);
+		ShowParts(Mark, MarkReference, LookedBase, At, true, MarkTint);
+		if (UMaterialInstanceDynamic* Tint = MarkTint.Get()) Tint->SetVectorParameterValue(TEXT("Color"), bLookedBuilt ? Built : Scrappable);
+	}
+	if (bChanged) Refresh();
+}
+
+AActor* FCEWorkshopMode::ShowParts(TWeakObjectPtr<AActor>& Slot, FFormKey& Shown, const FFormKey& Base, const FTransform& At, bool bShell,
+	TWeakObjectPtr<UMaterialInstanceDynamic>& Tint)
+{
+	ACEPlayerController* PC = Owner.Get();
+	UCEWorkshopSubsystem* Ws = WorkshopOf(PC);
+	if (!PC || !Ws) return nullptr;
+	if (Slot.IsValid() && Shown == Base)
+	{
+		Slot->SetActorTransform(At);
+		return Slot.Get();
+	}
+	HideActor(Slot);
+	UMaterialInterface* GhostMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_WorkshopGhost.M_CE_WorkshopGhost"));
+	FActorSpawnParameters Spawn;
+	Spawn.ObjectFlags |= RF_Transient;
+	AActor* A = PC->GetWorld()->SpawnActor<AActor>(AActor::StaticClass(), At, Spawn);
+	USceneComponent* RootComp = NewObject<USceneComponent>(A);
+	A->SetRootComponent(RootComp);
+	RootComp->RegisterComponent();
+	UMaterialInstanceDynamic* Mid = GhostMaterial ? UMaterialInstanceDynamic::Create(GhostMaterial, A) : nullptr;
+	for (const UCEWorkshopSubsystem::FPart& P : Ws->PartsOf(Base))
+	{
+		UStaticMeshComponent* M = NewObject<UStaticMeshComponent>(A);
+		M->SetStaticMesh(P.Mesh);
+		M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		M->SetCastShadow(!bShell);
+		M->SetupAttachment(RootComp);
+		// A shell round what's there (a touch bigger, so it isn't lost in the surface); the held thing: its own look, tinted.
+		M->SetRelativeTransform(bShell ? FTransform(P.Local.GetRotation(), P.Local.GetLocation(), P.Local.GetScale3D() * 1.01) : P.Local);
+		if (Mid)
+		{
+			if (bShell) for (int32 i = 0; i < M->GetNumMaterials(); ++i) M->SetMaterial(i, Mid);
+			else M->SetOverlayMaterial(Mid);
+		}
+		M->RegisterComponent();
+	}
+	A->SetActorTransform(At);
+	if (CVarWorkshopLog.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: showing %s (%d parts%s) at %s"), *Base.ToString(),
+		A->GetComponents().Num() - 1, Mid ? TEXT("") : TEXT(", no ghost material"), *At.GetLocation().ToCompactString());
+	Slot = A;
+	Shown = Base;
+	Tint = Mid;
+	return A;
+}
+
+void FCEWorkshopMode::HideActor(TWeakObjectPtr<AActor>& Slot)
+{
+	if (AActor* A = Slot.Get()) A->Destroy();
+	Slot.Reset();
+	if (&Slot == &Ghost) GhostBase = FFormKey();
+}
+
+// ---------------------------------------------------------------- input
+
+bool FCEWorkshopMode::OnKey(const FKey& Key, bool bDown)
+{
+	if (!bActive) return false;
+	if (Key == EKeys::C || Key == EKeys::Q)
+	{
+		(Key == EKeys::C ? bTurnLeft : bTurnRight) = bDown;
+		return Held != EHeld::None;
+	}
+	if (!bDown) return Key == EKeys::E || Key == EKeys::R || Key == EKeys::Tab || Key == EKeys::Enter;
+	if (CVarWorkshopLog.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: key %s"), *Key.ToString());
+	ACEPlayerController* PC = Owner.Get();
+	const TArray<FEntry> Row = GetRow();
+	if (Key == EKeys::Escape)
+	{
+		Exit();
+		return true;
+	}
+	if (Held != EHeld::None)
+	{
+		if (Key == EKeys::E || Key == EKeys::Enter) Place();
+		else if (Key == EKeys::Tab) Drop();
+		else if (Key == EKeys::R)
+		{
+			// What's held: a thing built goes into storage, a new one is let go.
+			if (Held == EHeld::Existing && PC) PC->ServerWorkshopRemove(FCEFormRef(HeldReference), FCEFormRef(Workbench));
+			Drop();
+		}
+		else if (Key == EKeys::F1) bSnap = !bSnap;
+		else return false;
+		return true;
+	}
+	if (Key == EKeys::Left || Key == EKeys::Right)
+	{
+		if (Row.Num()) Selected = (Selected + (Key == EKeys::Right ? 1 : -1) + Row.Num()) % Row.Num();
+	}
+	else if (Key == EKeys::E && bLookedBuilt)
+	{
+		// Something built, looked at: picked up to move. (The world's own things stay put: R scraps them.)
+		Hold(EHeld::Existing, LookedBase, INDEX_NONE, Looked);
+	}
+	else if (Key == EKeys::Down || Key == EKeys::Enter || Key == EKeys::E)
+	{
+		if (Row.IsValidIndex(Selected))
+		{
+			const FEntry& E = Row[Selected];
+			if (E.Menu)
+			{
+				Path.Add(int32(E.Menu - Current()->Children.GetData()));
+				Selected = 0;
+			}
+			else if (const CEWorkshop::FCatalog* C = Catalog()) Hold(EHeld::New, C->Recipes[E.Recipe].Created, E.Recipe, FFormKey());
+		}
+	}
+	else if (Key == EKeys::R)
+	{
+		if (!Looked.IsNull() && PC) PC->ServerWorkshopRemove(FCEFormRef(Looked), FCEFormRef(Workbench));
+	}
+	else if (Key == EKeys::Up || Key == EKeys::Tab)
+	{
+		if (Path.Num()) Selected = Path.Pop();
+		else if (Key == EKeys::Tab) Exit();
+	}
+	else
+	{
+		return false;
+	}
+	Refresh();
+	return true;
+}
+
+bool FCEWorkshopMode::OnWheel(float Delta)
+{
+	if (!bActive || Held == EHeld::None) return false;
+	Distance = FMath::Clamp(Distance + Delta * 50.0, 100.0, Reach);
+	return true;
+}
+
+void FCEWorkshopMode::Tick(float DeltaSeconds)
+{
+	if (!bActive) return;
+	ACEPlayerController* PC = Owner.Get();
+	const CEWorkshop::FWorkshop* W = Workshop();
+	// Walked out of the settlement (or it's gone): workshop mode ends.
+	if (!PC || !W || !PC->GetPawn() || (!W->Contains(PC->GetPawn()->GetActorLocation()) && FVector::Dist(PC->GetPawn()->GetActorLocation(), W->Location) > 2000.0))
+	{
+		Exit();
+		return;
+	}
+	UpdateHeld(DeltaSeconds);
+	UpdateLooked();
+	if (!bShown) Refresh();
+	if (Root) Root->Tick(DeltaSeconds);
+}
+
+void FCEWorkshopMode::Command(const FString& Cmd, const FString& Arg)
+{
+	auto Key = [this](const FKey& K) { OnKey(K, true); OnKey(K, false); };
+	if (Cmd == TEXT("exit")) Exit();
+	else if (Cmd == TEXT("menu"))
+	{
+		// "3,1": into the 4th entry, then its 2nd.
+		Path.Reset();
+		Selected = 0;
+		TArray<FString> Parts;
+		Arg.ParseIntoArray(Parts, TEXT(","));
+		for (const FString& P : Parts) { Selected = FCString::Atoi(*P); Key(EKeys::Down); }
+	}
+	else if (Cmd == TEXT("pick")) { Selected = FCString::Atoi(*Arg); Refresh(); }
+	else if (Cmd == TEXT("build"))
+	{
+		// The pick, whatever is looked at (E would move that instead); or place what's held.
+		const TArray<FEntry> Row = GetRow();
+		if (Held != EHeld::None) Key(EKeys::E);
+		else if (Row.IsValidIndex(Selected) && Row[Selected].Recipe != INDEX_NONE) Hold(EHeld::New, Catalog()->Recipes[Row[Selected].Recipe].Created, Row[Selected].Recipe, FFormKey());
+	}
+	else if (Cmd == TEXT("grab")) Key(EKeys::E);
+	else if (Cmd == TEXT("store")) Key(EKeys::R);
+	else if (Cmd == TEXT("rotate")) { Turn += FCString::Atof(*Arg); }
+	else if (Cmd == TEXT("distance")) { Distance = FCString::Atod(*Arg); }
+	else if (Cmd == TEXT("key")) Key(FKey(*Arg));
+	else if (Cmd == TEXT("dump"))
+	{
+		TArray<FString> Lines;
+		if (UCEWorkshopSubsystem* Ws = WorkshopOf(Owner.Get())) Ws->DescribeDrawing(Lines);
+		for (const FString& L : Lines) UE_LOG(LogCommonwealth, Log, TEXT("workshop dump: %s"), *L);
+	}
+	else if (Cmd == TEXT("row"))
+	{
+		const TArray<FEntry> Row = GetRow();
+		for (int32 i = 0; i < Row.Num(); ++i) UE_LOG(LogCommonwealth, Log, TEXT("workshop row %d%s: %s%s"), i, i == Selected ? TEXT("*") : TEXT(""), Row[i].Menu ? TEXT("[menu] ") : TEXT(""), *Row[i].Name);
+	}
+	else UE_LOG(LogCommonwealth, Warning, TEXT("workshop: unknown command %s"), *Cmd);
+}
+
+// ---------------------------------------------------------------- the movie
+
+bool FCEWorkshopMode::InitMovie()
+{
+	if (Root) return true;
+	ACEPlayerController* PC = Owner.Get();
+	Library = PC ? CEInterface::GetLibrary(PC->GetGameInstance()) : nullptr;
+	const TSharedPtr<const FSwfMovie> Movie = Library ? Library->Load(TEXT("Interface/Workshop.swf")) : nullptr;
+	if (!Movie)
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("Workshop mode: Interface/Workshop.swf isn't in the game data"));
+		return false;
+	}
+	Root = FSwfNode::Create(Movie, 0);
+	View = SNew(SSwfView).Library(Library).Root(Root);
+	// What the engine doesn't fill yet: the settlement's ratings, perks, what it produces, new-recipe marks.
+	for (const TCHAR* Hidden : { TEXT("WorkshopBase_mc.PerkPanel0_mc"), TEXT("WorkshopBase_mc.PerkPanel1_mc"), TEXT("WorkshopBase_mc.IconCardBase_mc"),
+		TEXT("WorkshopBase_mc.NewRecipeIcon_mc"), TEXT("WorkshopBase_mc.ButtonBackground_mc") })
+	{
+		if (FSwfNode* N = Root->Find(Hidden)) N->SetVisible(false);
+	}
+	for (FSwfNode* Bar = Root->Find(TEXT("WorkshopBase_mc")); Bar;)
+	{
+		for (const TSharedPtr<FSwfNode>& C : Bar->GetChildren())
+		{
+			if (C->GetName().StartsWith(TEXT("Happiness")) || C->GetName().StartsWith(TEXT("HappyBar"))) C->SetVisible(false);
+		}
+		break;
+	}
+	return true;
+}
+
+void FCEWorkshopMode::SetText(const TCHAR* NodePath, const FString& Text)
+{
+	if (FSwfNode* N = Root ? Root->Find(NodePath) : nullptr) N->SetText(Text);
+}
+
+void FCEWorkshopMode::Refresh()
+{
+	ACEPlayerController* PC = Owner.Get();
+	if (!bActive || !PC || !InitMovie()) return;
+	UGameViewportClient* Client = PC->GetWorld() ? PC->GetWorld()->GetGameViewport() : nullptr;
+	if (!bShown && Client)
+	{
+		Client->AddViewportWidgetContent(View.ToSharedRef(), 6);
+		Viewport = Client;
+		bShown = true;
+	}
+	Root->SetVisible(true);
+	const CEWorkshop::FCatalog* C = Catalog();
+	const TArray<FEntry> Row = GetRow();
+	Selected = Row.Num() ? FMath::Clamp(Selected, 0, Row.Num() - 1) : 0;
+	TSharedPtr<const FCEGameData> Data;
+	if (UCEWorldSubsystem* Ws = PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()) { FString E; Data = Ws->IsGameDataReady() ? Ws->GetGameData(E) : nullptr; }
+
+	// Where in the menu ("STRUCTURES > WOOD > FLOORS"), and the row of what's in it, the pick under the bracket.
+	FString Where;
+	if (C)
+	{
+		const CEWorkshop::FMenuNode* N = &C->Root;
+		for (int32 i : Path)
+		{
+			if (!N->Children.IsValidIndex(i)) break;
+			N = &N->Children[i];
+			Where += (Where.IsEmpty() ? TEXT("") : TEXT("  >  ")) + N->Name.ToUpper();
+		}
+	}
+	SetText(TEXT("WorkshopBase_mc.DisplayPathBase_mc.DisplayPath_tf"), Where);
+	FSwfNode* Base = Root->Find(TEXT("WorkshopBase_mc"));
+	FSwfNode* NameField = Root->Find(TEXT("WorkshopBase_mc.ItemNameBase_mc.ItemName_tf"));
+	for (FSwfNode* N : RowNodes) if (Base) Base->RemoveChild(N);
+	RowNodes.Reset();
+	if (Base && NameField)
+	{
+		// Three either side of the pick, which sits in the selection bracket; the field is centre-aligned, so each is
+		// placed by its middle.
+		const FVector2f Centre(640.f, 588.f);
+		const float Step = 190.f;
+		const float Width = NameField->GetLocalBounds(true).GetSize().X;
+		for (int32 d = -3; d <= 3; ++d)
+		{
+			const int32 i = Selected + d;
+			if (!Row.IsValidIndex(i)) continue;
+			FSwfNode* T = Base->AddChild(FSwfNode::Create(NameField->GetMovieRef(), NameField->GetCharacter()), FString::Printf(TEXT("Row%d"), i));
+			if (!T) continue;
+			const float Scale = d == 0 ? 0.8f : 0.62f;
+			T->SetText(Row[i].Menu ? Row[i].Name.ToUpper() : Row[i].Name);
+			T->SetScale(Scale, Scale);
+			T->SetPosition(Centre + FVector2f(d * Step - Width * Scale * 0.5f, -12.f));
+			T->SetAlpha(d == 0 ? 1.f : 0.55f);
+			RowNodes.Add(T);
+		}
+	}
+	if (FSwfNode* Bracket = Root->Find(TEXT("WorkshopBase_mc.SelectionBracket_mc"))) Bracket->SetVisible(Row.Num() > 0);
+
+	// The pick (or what's looked at, or held): its name, description, what it needs and how much is to hand.
+	FString Name, Description;
+	const CEWorkshop::FRecipe* Recipe = nullptr;
+	if (Held != EHeld::None && C && C->Recipes.IsValidIndex(HeldRecipe)) Recipe = &C->Recipes[HeldRecipe];
+	else if (Held == EHeld::None && Row.IsValidIndex(Selected) && Row[Selected].Recipe != INDEX_NONE && C) Recipe = &C->Recipes[Row[Selected].Recipe];
+	if (!Looked.IsNull() && Held == EHeld::None && Data) Name = Data->GetDisplayName(LookedBase);
+	else if (Held == EHeld::Existing && Data) Name = Data->GetDisplayName(HeldBase);
+	else if (Recipe) Name = Recipe->Name;
+	else if (Row.IsValidIndex(Selected)) Name = Row[Selected].Name;
+	if (Recipe && Data)
+	{
+		FRecordData R;
+		FString E;
+		if (Data->GetDatabase().Read(Recipe->Recipe, R, E)) Description = Data->GetText(R, CEData::MakeTag("DESC"));
+	}
+	SetText(TEXT("WorkshopBase_mc.ItemNameBase_mc.ItemName_tf"), CEInterface::WithoutTags(Name).ToUpper());
+	SetText(TEXT("WorkshopBase_mc.DescriptionBase_mc.Description_tf"), Description);
+
+	FSwfNode* List = Root->Find(TEXT("WorkshopBase_mc.RequirementsBase_mc.RequirementsList_mc"));
+	for (FSwfNode* N : RequirementNodes) if (List) List->RemoveChild(N);
+	RequirementNodes.Reset();
+	const bool bNeeds = Recipe && Recipe->Components.Num() && (Looked.IsNull() || Held != EHeld::None);
+	if (FSwfNode* Req = Root->Find(TEXT("WorkshopBase_mc.RequirementsBase_mc"))) Req->SetVisible(bNeeds);
+	SetText(TEXT("WorkshopBase_mc.RequirementsBase_mc.TopListText_tf"), Data ? Data->Translate(TEXT("$REQUIRES")) : TEXT("REQUIRES"));
+	for (const TCHAR* Arrow : { TEXT("ScrollUp"), TEXT("ScrollDown") }) if (FSwfNode* N = List ? List->Find(Arrow) : nullptr) N->SetVisible(false);
+	if (bNeeds && List && Data)
+	{
+		// Carried junk counts too (the host breaks it down as it builds).
+		TMap<FFormKey, int32> Have = Stock;
+		if (const ACECharacter* Me = Cast<ACECharacter>(PC->GetPawn())) for (const FCEInventoryItem& I : Me->GetInventory()) Have.FindOrAdd(I.Item.ToKey()) += I.Count;
+		for (int32 i = 0; i < Recipe->Components.Num(); ++i)
+		{
+			const TPair<FFormKey, int32>& Need = Recipe->Components[i];
+			const int32 Count = CEWorkshop::CountComponent(*C, Have, Need.Key);
+			TSharedPtr<FSwfNode> Entry = FSwfNode::CreateClass(List->GetMovieRef(), TEXT("RequirementsListEntry"));
+			FSwfNode* Added = Entry ? List->AddChild(Entry, FString::Printf(TEXT("Req%d"), i)) : nullptr;
+			if (!Added) continue;
+			Added->SetPosition(FVector2f(0.f, 6.f + 28.f * i));
+			// As the game lists them: the component, then how many it takes and (how many there are).
+			const TOptional<FLinearColor> Shade = Count >= Need.Value ? TOptional<FLinearColor>() : TOptional<FLinearColor>(FLinearColor(0.55f, 0.55f, 0.55f));
+			if (FSwfNode* T = Added->Find(TEXT("textField"))) { T->SetText(CEInterface::WithoutTags(Data->GetDisplayName(Need.Key))); T->SetTextColor(Shade); }
+			if (FSwfNode* T = Added->Find(TEXT("count"))) { T->SetText(FString::Printf(TEXT("%d (%d)"), Need.Value, Count)); T->SetTextColor(Shade); }
+			if (FSwfNode* Tag = Added->Find(TEXT("TaggedIcon_mc"))) Tag->SetVisible(false);
+			RequirementNodes.Add(Added);
+		}
+	}
+	// How many of the pick this settlement has.
+	int32 BuiltHere = 0;
+	if (Recipe) if (UCEWorkshopSubsystem* Ws = WorkshopOf(PC)) for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems()) BuiltHere += I.Value.Workbench == Workbench && I.Value.Base == Recipe->Created ? 1 : 0;
+	SetText(TEXT("WorkshopBase_mc.BuiltItemCountText_mc.ItemCount_tf"), Recipe && BuiltHere ? FString::Printf(TEXT("%d"), BuiltHere) : FString());
+
+	// The hints, as the game's bar has them.
+	TArray<TPair<FString, FString>> Hints;
+	if (Held != EHeld::None)
+	{
+		Hints.Emplace(TEXT("E"), Held == EHeld::New ? TEXT("$BUILD") : TEXT("$PLACE"));
+		Hints.Emplace(TEXT("C/Q"), TEXT("$ROTATE"));
+		Hints.Emplace(TEXT("R"), Held == EHeld::Existing ? TEXT("$STORE") : TEXT("$CANCEL"));
+		Hints.Emplace(TEXT("TAB"), TEXT("$BACK"));
+	}
+	else
+	{
+		if (!Looked.IsNull())
+		{
+			if (bLookedBuilt) Hints.Emplace(TEXT("E"), TEXT("$MOVE"));
+			Hints.Emplace(TEXT("R"), bLookedBuilt ? TEXT("$STORE") : TEXT("$SCRAP"));
+		}
+		if (!bLookedBuilt && Row.IsValidIndex(Selected)) Hints.Emplace(TEXT("E"), Row[Selected].Menu ? TEXT("$SELECT") : TEXT("$BUILD"));
+		Hints.Emplace(TEXT("TAB"), Path.Num() ? TEXT("$BACK") : TEXT("$EXIT"));
+	}
+	for (TPair<FString, FString>& H : Hints) if (Data) H.Value = Data->Translate(H.Value);
+	FSwfNode* Bar = Root->Find(TEXT("WorkshopBase_mc.ButtonHintBar_mc"));
+	if (!Bar && Base)
+	{
+		if (TSharedPtr<FSwfNode> Made = FSwfNode::CreateClass(Root->GetMovieRef(), TEXT("Shared.AS3.BSButtonHintBar")))
+		{
+			Bar = Base->AddChild(Made, TEXT("ButtonHintBar_mc"));
+			if (Bar) Bar->SetPosition(FVector2f(640.f, 690.f));
+		}
+	}
+	if (Bar && View) FCEFrontEnd::LayoutHints(*Bar, Root->GetMovieRef(), *View, Hints);
+}
+
+// ---------------------------------------------------------------- keys
+
+FCEWorkshopMode* FCEWorkshopKeys::Mode() const
+{
+	return Owner.IsValid() ? Owner->GetWorkshopMode() : nullptr;
+}
+
+void FCEWorkshopKeys::Tick(const float, FSlateApplication&, TSharedRef<ICursor>)
+{
+	// V held in play: workshop mode, if this is a settlement.
+	ACEPlayerController* PC = Owner.Get();
+	FCEWorkshopMode* M = Mode();
+	if (VDown > 0.0 && PC && M && !M->IsActive() && FPlatformTime::Seconds() - VDown > 0.6)
+	{
+		VDown = -1.0;
+		const FCEFrontEnd* Menus = PC->GetFrontEnd();
+		if (!Menus || Menus->GetScreen() == FCEFrontEnd::EScreen::None) PC->ServerWorkshopHere();
+	}
+}
+
+bool FCEWorkshopKeys::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event)
+{
+	const UConsole* Console = GEngine && GEngine->GameViewport ? GEngine->GameViewport->ViewportConsole.Get() : nullptr;
+	if (Console && Console->ConsoleActive()) return false;
+	if (Event.GetKey() == EKeys::V && !Event.IsRepeat()) VDown = FPlatformTime::Seconds();
+	FCEWorkshopMode* M = Mode();
+	return M && M->IsActive() && !Event.IsRepeat() && M->OnKey(Event.GetKey(), true);
+}
+
+bool FCEWorkshopKeys::HandleKeyUpEvent(FSlateApplication&, const FKeyEvent& Event)
+{
+	if (Event.GetKey() == EKeys::V) VDown = -1.0;
+	FCEWorkshopMode* M = Mode();
+	return M && M->IsActive() && M->OnKey(Event.GetKey(), false);
+}
+
+bool FCEWorkshopKeys::HandleMouseWheelOrGestureEvent(FSlateApplication&, const FPointerEvent& Event, const FPointerEvent*)
+{
+	FCEWorkshopMode* M = Mode();
+	return M && M->OnWheel(Event.GetWheelDelta());
+}

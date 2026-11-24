@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: MIT
+// Settlements, the host's side: building, moving, storing and scrapping in a workshop, checked and paid for here,
+// then made real in the workshop model (UCEWorkshopSubsystem), which saves it and replicates it to every player.
+#include "CEPlayerController.h"
+#include "CECharacter.h"
+#include "CEWorkshopMode.h"
+#include "CommonwealthEngine.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/PluginHeader.h"
+#include "CEWorld/CECellActor.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorkshopSubsystem.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "EngineUtils.h"
+
+static TAutoConsoleVariable<bool> CVarWorkshopFree(TEXT("ce.Workshop.Free"), false, TEXT("Settlement building costs nothing."));
+static TAutoConsoleVariable<int32> CVarWorkshopMaxItems(TEXT("ce.Workshop.MaxItems"), 0,
+	TEXT("Most things one settlement may have built (0: no limit - instanced drawing keeps big bases cheap)."));
+
+namespace
+{
+	UCEWorkshopSubsystem* WorkshopOf(const UObject* Context) { return Context && Context->GetWorld() ? Context->GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr; }
+
+	FPlacement PlacementFor(const FVector& Location, float Yaw)
+	{
+		FPlacement P;
+		P.Position = CEWorld::ToGamePosition(Location);
+		P.Rotation = FVector3f(0.f, 0.f, CEWorkshop::HeadingFromYaw(Yaw));
+		return P;
+	}
+
+	/** A world reference's base and where it is, from whichever cell has it. */
+	bool FindWorldReference(UWorld* World, const FFormKey& Reference, FFormKey& OutBase, FTransform& OutAt)
+	{
+		for (TActorIterator<ACECellActor> It(World); It; ++It)
+		{
+			if (It->FindReference(Reference, OutAt, &OutBase)) return true;
+		}
+		return false;
+	}
+
+	/** What scrapping gives, as the items the workbench holds: components become their one-unit scrap items. */
+	void Yield(const CEWorkshop::FCatalog& Catalog, TMap<FFormKey, int32>& Stock, TConstArrayView<TPair<FFormKey, int32>> Parts)
+	{
+		for (const TPair<FFormKey, int32>& P : Parts)
+		{
+			const FFormKey* Unit = Catalog.ScrapItems.Find(P.Key);
+			Stock.FindOrAdd(Unit ? *Unit : P.Key) += P.Value;
+		}
+	}
+}
+
+const CEWorkshop::FWorkshop* ACEPlayerController::WorkshopFor(APawn* Who, const FFormKey& Workbench)
+{
+	UCEWorkshopSubsystem* Ws = WorkshopOf(Who);
+	const CEWorkshop::FWorkshop* W = Ws && !Workbench.IsNull() ? Ws->GetWorkshop(Workbench) : nullptr;
+	// In its build area, or close to its workbench (some workbenches stand at the area's edge).
+	if (!W || !Who || (!W->Contains(Who->GetActorLocation()) && FVector::Dist(Who->GetActorLocation(), W->Location) > 1500.0)) return nullptr;
+	return W;
+}
+
+void ACEPlayerController::ServerWorkshopHere_Implementation()
+{
+	UCEWorkshopSubsystem* Ws = WorkshopOf(this);
+	const CEWorkshop::FWorkshop* W = Ws && GetPawn() ? Ws->FindWorkshopAt(GetPawn()->GetActorLocation()) : nullptr;
+	if (!W)
+	{
+		ClientNotification(TEXT("Not in a settlement"));
+		return;
+	}
+	ClientEnterWorkshop(FCEFormRef(W->Workbench));
+	ServerWorkshopStockFor(W->Workbench);
+}
+
+void ACEPlayerController::ServerWorkshopStockFor(const FFormKey& Workbench)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	TArray<FCEInventoryItem> Stock;
+	for (const TPair<FFormKey, int32>& S : Scripts->ReferenceContents(Workbench)) if (S.Value > 0) Stock.Add({ FCEFormRef(S.Key), S.Value });
+	ClientWorkshopStock(FCEFormRef(Workbench), Stock);
+}
+
+void ACEPlayerController::ServerWorkshopBuild_Implementation(FCEFormRef Recipe, FCEFormRef Workbench, FVector Location, float Yaw)
+{
+	UCEWorkshopSubsystem* Ws = WorkshopOf(this);
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const CEWorkshop::FWorkshop* W = WorkshopFor(GetPawn(), Workbench.ToKey());
+	const CEWorkshop::FCatalog* Catalog = Ws ? Ws->GetCatalog() : nullptr;
+	if (!W || !Catalog || !Scripts) { ClientNotification(TEXT("You can't build here")); return; }
+	if (!W->Contains(Location)) { ClientNotification(TEXT("Outside the settlement's build area")); return; }
+	const CEWorkshop::FRecipe* R = Catalog->Recipes.FindByPredicate([&](const CEWorkshop::FRecipe& X) { return X.Recipe == Recipe.ToKey(); });
+	if (!R || !Catalog->IsForWorkshop(*R, W->bInterior)) { ClientNotification(TEXT("That can't be built here")); return; }
+	if (!Scripts->PlayerConditionsHold(R->Conditions))
+	{
+		ClientNotification(TEXT("You don't meet the requirements"));
+		return;
+	}
+	if (const int32 Max = CVarWorkshopMaxItems.GetValueOnGameThread(); Max > 0)
+	{
+		int32 Here = 0;
+		for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems()) Here += I.Value.Workbench == W->Workbench ? 1 : 0;
+		if (Here >= Max) { ClientNotification(TEXT("This settlement can't hold any more")); return; }
+	}
+	// Paid from the workbench first, then what the builder carries (junk broken down as needed).
+	if (!CVarWorkshopFree.GetValueOnGameThread() && R->Components.Num())
+	{
+		TMap<FFormKey, int32>& Bench = Scripts->ReferenceContents(W->Workbench);
+		ACECharacter* Builder = Cast<ACECharacter>(GetPawn());
+		TMap<FFormKey, int32> Stock = Bench;
+		if (Builder) for (const FCEInventoryItem& I : Builder->GetInventory()) Stock.FindOrAdd(I.Item.ToKey()) += I.Count;
+		const TMap<FFormKey, int32> Before = Stock;
+		if (!CEWorkshop::Pay(*Catalog, Stock, R->Components)) { ClientNotification(TEXT("Not enough components")); return; }
+		for (const TPair<FFormKey, int32>& Was : Before)
+		{
+			int32 Used = Was.Value - Stock.FindRef(Was.Key);
+			if (Used <= 0) continue;
+			int32& InBench = Bench.FindOrAdd(Was.Key);
+			const int32 FromBench = FMath::Min(InBench, Used);
+			InBench -= FromBench;
+			if (InBench <= 0) Bench.Remove(Was.Key);
+			Used -= FromBench;
+			if (Used > 0 && Builder) Builder->RemoveItem(Was.Key, Used);
+		}
+		// Junk broken down: what wasn't needed goes to the workbench.
+		for (const TPair<FFormKey, int32>& Now : Stock) if (Now.Value > Before.FindRef(Now.Key)) Bench.FindOrAdd(Now.Key) += Now.Value - Before.FindRef(Now.Key);
+	}
+	const FFormKey Built = Ws->HostBuild(R->Created, PlacementFor(Location, Yaw), W->Workbench);
+	UE_LOG(LogCommonwealth, Log, TEXT("Workshop: %s built %s (%s) at %s"), *GetName(), *R->Name, *Built.ToString(), *Location.ToCompactString());
+	ServerWorkshopStockFor(W->Workbench);
+}
+
+void ACEPlayerController::ServerWorkshopMove_Implementation(FCEFormRef Reference, FCEFormRef Workbench, FVector Location, float Yaw)
+{
+	UCEWorkshopSubsystem* Ws = WorkshopOf(this);
+	const CEWorkshop::FWorkshop* W = WorkshopFor(GetPawn(), Workbench.ToKey());
+	const FCEWorkshopItem* Item = Ws ? Ws->GetItems().Find(Reference.ToKey()) : nullptr;
+	if (!W || !Item || Item->Workbench != W->Workbench || !W->Contains(Location)) { ClientNotification(TEXT("You can't move that there")); return; }
+	Ws->HostMove(Reference.ToKey(), PlacementFor(Location, Yaw));
+}
+
+void ACEPlayerController::ServerWorkshopRemove_Implementation(FCEFormRef Reference, FCEFormRef Workbench)
+{
+	UCEWorkshopSubsystem* Ws = WorkshopOf(this);
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const CEWorkshop::FWorkshop* W = WorkshopFor(GetPawn(), Workbench.ToKey());
+	const CEWorkshop::FCatalog* Catalog = Ws ? Ws->GetCatalog() : nullptr;
+	if (!W || !Catalog || !Scripts) return;
+	const FFormKey Ref = Reference.ToKey();
+	TArray<TPair<FFormKey, int32>> Parts;
+	if (const FCEWorkshopItem* Item = Ws->GetItems().Find(Ref))
+	{
+		if (Item->Workbench != W->Workbench) return;
+		Parts = Catalog->ScrapYield(Item->Base);
+	}
+	else
+	{
+		FFormKey Base;
+		FTransform At;
+		if (Ws->IsScrapped(Ref) || !FindWorldReference(GetWorld(), Ref, Base, At) || !W->Contains(At.GetLocation()) || !Catalog->CanScrap(Base))
+		{
+			ClientNotification(TEXT("That can't be scrapped"));
+			return;
+		}
+		Parts = Catalog->ScrapYield(Base);
+	}
+	Yield(*Catalog, Scripts->ReferenceContents(W->Workbench), Parts);
+	Ws->HostRemove(Ref);
+	ServerWorkshopStockFor(W->Workbench);
+}
+
+void ACEPlayerController::ClientEnterWorkshop_Implementation(FCEFormRef Workbench)
+{
+	if (!Workshop) Workshop = MakeUnique<FCEWorkshopMode>(this);
+	Workshop->Enter(Workbench.ToKey());
+}
+
+void ACEPlayerController::ClientWorkshopStock_Implementation(FCEFormRef Workbench, const TArray<FCEInventoryItem>& Stock)
+{
+	if (Workshop) Workshop->SetStock(Workbench.ToKey(), Stock);
+}
+
+void ACEPlayerController::workshop(const FString& Command, const FString& Arg)
+{
+	if (Command.Equals(TEXT("enter"), ESearchCase::IgnoreCase))
+	{
+		if (Arg.IsEmpty()) { ServerWorkshopHere(); return; }
+		const FFormKey Bench = CEData::ParseFormKey(Arg);
+		if (HasAuthority() && WorkshopFor(GetPawn(), Bench)) { ClientEnterWorkshop(FCEFormRef(Bench)); ServerWorkshopStockFor(Bench); }
+		else UE_LOG(LogCommonwealth, Warning, TEXT("workshop enter: not at %s"), *Arg);
+		return;
+	}
+	if (Command.Equals(TEXT("dump"), ESearchCase::IgnoreCase))
+	{
+		// What this machine has built and scrapped, and how it's drawn (works on clients, in or out of workshop mode).
+		UCEWorkshopSubsystem* Ws = WorkshopOf(this);
+		if (!Ws) return;
+		for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems())
+		{
+			UE_LOG(LogCommonwealth, Log, TEXT("workshop dump: built %s (%s) at %s for %s"), *I.Key.ToString(), *I.Value.Base.ToString(),
+				*CEWorld::ToUnrealPosition(I.Value.Placement.Position).ToCompactString(), *I.Value.Workbench.ToString());
+		}
+		UE_LOG(LogCommonwealth, Log, TEXT("workshop dump: %d built, %d scrapped"), Ws->GetItems().Num(), Ws->NumScrapped());
+		TArray<FString> Lines;
+		Ws->DescribeDrawing(Lines);
+		for (const FString& L : Lines) UE_LOG(LogCommonwealth, Log, TEXT("workshop dump: %s"), *L);
+		return;
+	}
+	if (!Workshop || !Workshop->IsActive()) { UE_LOG(LogCommonwealth, Warning, TEXT("workshop: not in workshop mode")); return; }
+	Workshop->Command(Command, Arg);
+}

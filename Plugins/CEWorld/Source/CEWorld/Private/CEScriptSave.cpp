@@ -9,7 +9,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 2;
+	constexpr uint32 SubsystemVersion = 3;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -125,6 +125,7 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	for (TSharedPtr<FScriptGameObject>& D : S.Detached) W.WriteObject(D);
 	if (S.Quests) S.Quests->Serialize(Ar);
 	Ar << S.DiscoveredMarkers;
+	Ar << S.WorkshopPlaced << S.WorkshopRemoved;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -277,6 +278,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	for (int32 i = 0; i < NumDetached && !Ar.IsError(); ++i) if (const TSharedPtr<FScriptGameObject> D = R.ReadObject()) S.Detached.Add(D);
 	if (S.Quests) S.Quests->Serialize(Ar);
 	if (Version >= 2) Ar << S.DiscoveredMarkers;
+	if (Version >= 3) Ar << S.WorkshopPlaced << S.WorkshopRemoved;
 
 	R.ReadVM();
 	if (!R.Finish())
@@ -287,6 +289,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	// The VM's clock is the subsystem's (it ticks the VM with it).
 	Clock = FMath::Max(Clock, VM->GetTime());
 	UpdateInputLayers();
+	OnWorkshopRestored.Broadcast();
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: loaded %d script objects, %d stacks, %d quests; game hours %.2f"), R.GetObjects().Num(), VM->NumStacks(),
 		S.Quests ? [&S] { int32 N = 0; S.Quests->ForEachQuest([&N](const FFormKey&) { ++N; }); return N; }() : 0, VM->GetGameHours());
 	return true;

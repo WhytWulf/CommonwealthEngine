@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CEData/FormKey.h"
+#include "CEWorld/CEInventory.h"
+#include "Framework/Application/IInputProcessor.h"
+
+class ACEPlayerController;
+class UGameViewportClient;
+class UMaterialInstanceDynamic;
+class UStaticMeshComponent;
+namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; }
+namespace CEWorkshop { struct FWorkshop; struct FMenuNode; class FCatalog; }
+
+/**
+ * Workshop mode, one player's side (settlement building as the game plays it): walk about the settlement with the
+ * build menu along the bottom (the game's Workshop.swf), pick something from it and place it where you look, or look
+ * at what's there to move it, store it or scrap it. Everything done goes to the host (ACEPlayerController's
+ * ServerWorkshop* calls), which checks it, takes the components and makes it real for every player.
+ *
+ * Keys are the game's workshop controls (its control map's Workshop context): arrows move about the menu (Down/Enter
+ * into a category, Up back), E builds / places / grabs, R stores or scraps (or drops what's held), C and Q turn what's
+ * held, the mouse wheel brings it nearer or further, Tab goes back (and leaves at the top), Esc leaves. Holding V
+ * (Toggle POV) in a settlement enters workshop mode; so does activating its workbench.
+ */
+class FCEWorkshopMode
+{
+public:
+	explicit FCEWorkshopMode(ACEPlayerController* InOwner);
+	~FCEWorkshopMode();
+
+	void Enter(const FFormKey& Workbench);
+	void Exit();
+	bool IsActive() const { return bActive; }
+	const FFormKey& GetWorkbench() const { return Workbench; }
+	void SetStock(const FFormKey& ForWorkbench, const TArray<FCEInventoryItem>& Items);
+	void Tick(float DeltaSeconds);
+	/** Keys from the input pre-processor while active; true: used (the game doesn't see it). */
+	bool OnKey(const FKey& Key, bool bDown);
+	bool OnWheel(float Delta);
+	/** Tests (the workshop console command). */
+	void Command(const FString& Command, const FString& Arg);
+	/** What's in the menu row now (sub-menus, then the category's recipes), and which is picked. */
+	struct FEntry
+	{
+		const CEWorkshop::FMenuNode* Menu = nullptr;
+		int32 Recipe = INDEX_NONE;
+		FString Name;
+	};
+	TArray<FEntry> GetRow() const;
+
+private:
+	TWeakObjectPtr<ACEPlayerController> Owner;
+	bool bActive = false;
+	FFormKey Workbench;
+	TMap<FFormKey, int32> Stock;
+	/** Child indices of the menus entered, and the pick in the current row. */
+	TArray<int32> Path;
+	int32 Selected = 0;
+	const CEWorkshop::FMenuNode* Current() const;
+	const CEWorkshop::FCatalog* Catalog() const;
+	const CEWorkshop::FWorkshop* Workshop() const;
+
+	// ---------------------------------------------------------------- holding something
+	enum class EHeld : uint8 { None, New, Existing };
+	EHeld Held = EHeld::None;
+	int32 HeldRecipe = INDEX_NONE;
+	FFormKey HeldReference;
+	FFormKey HeldBase;
+	float Turn = 0.f;
+	double Distance = 400.0;
+	FVector HeldLocation = FVector::ZeroVector;
+	double HeldYaw = 0.0;
+	bool bHeldValid = false;
+	bool bTurnLeft = false, bTurnRight = false;
+	bool bSnap = true;
+	void Hold(EHeld What, const FFormKey& Base, int32 Recipe, const FFormKey& Reference);
+	void Drop();
+	void Place();
+	void UpdateHeld(float DeltaSeconds);
+	/** Lines up with a built thing of the same kind nearby (its grid of its own size, quarter turns). */
+	void Snap(FVector& Location, double& Yaw) const;
+
+	// ---------------------------------------------------------------- what's looked at
+	FFormKey Looked;
+	FFormKey LookedBase;
+	bool bLookedBuilt = false;
+	void UpdateLooked();
+
+	/** Ghost: what's held (its own look, tinted); Mark: what's looked at (tinted shell). */
+	TWeakObjectPtr<AActor> Ghost, Mark;
+	FFormKey GhostBase, MarkReference;
+	TWeakObjectPtr<UMaterialInstanceDynamic> GhostTint, MarkTint;
+	AActor* ShowParts(TWeakObjectPtr<AActor>& Slot, FFormKey& Shown, const FFormKey& Base, const FTransform& At, bool bShell,
+		TWeakObjectPtr<UMaterialInstanceDynamic>& Tint);
+	void HideActor(TWeakObjectPtr<AActor>& Slot);
+
+	// ---------------------------------------------------------------- the menu movie
+	TSharedPtr<CEUI::FSwfLibrary> Library;
+	TSharedPtr<CEUI::FSwfNode> Root;
+	TSharedPtr<CEUI::SSwfView> View;
+	TWeakObjectPtr<UGameViewportClient> Viewport;
+	bool bShown = false;
+	bool InitMovie();
+	void Refresh();
+	void SetText(const TCHAR* Path, const FString& Text);
+	TArray<CEUI::FSwfNode*> RowNodes;
+	TArray<CEUI::FSwfNode*> RequirementNodes;
+
+	TSharedPtr<IInputProcessor> Keys;
+	friend class FCEWorkshopKeys;
+};
+
+/** Watches the keys for workshop mode (registered first, so Tab and Esc are its own while active) and V held in play. */
+class FCEWorkshopKeys : public IInputProcessor
+{
+public:
+	explicit FCEWorkshopKeys(ACEPlayerController* InOwner) : Owner(InOwner) {}
+	virtual void Tick(const float DeltaTime, FSlateApplication& App, TSharedRef<ICursor> Cursor) override;
+	virtual bool HandleKeyDownEvent(FSlateApplication& App, const FKeyEvent& Event) override;
+	virtual bool HandleKeyUpEvent(FSlateApplication& App, const FKeyEvent& Event) override;
+	virtual bool HandleMouseWheelOrGestureEvent(FSlateApplication& App, const FPointerEvent& Event, const FPointerEvent* Gesture) override;
+	virtual const TCHAR* GetDebugName() const override { return TEXT("CEWorkshopKeys"); }
+private:
+	TWeakObjectPtr<ACEPlayerController> Owner;
+	double VDown = -1.0;
+	FCEWorkshopMode* Mode() const;
+};

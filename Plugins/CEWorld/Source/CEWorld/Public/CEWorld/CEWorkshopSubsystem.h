@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CEData/FormKey.h"
+#include "CEData/RenderRecords.h"
+#include "CEWorld/CEWorkshop.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "CEWorkshopSubsystem.generated.h"
+
+class UInstancedStaticMeshComponent;
+class UStaticMesh;
+
+/** Something built in a settlement, as every machine draws it. */
+struct FCEWorkshopItem
+{
+	FFormKey Reference;
+	FFormKey Base;
+	FFormKey Workbench;
+	/** Game units, as references are placed (FPlacement). */
+	FPlacement Placement;
+};
+
+/**
+ * Settlements in the world: what's built and what's scrapped, drawn the same on every machine.
+ *
+ * The host owns the state (it lives in the script state, so it's saved with the game and survives leaving and coming
+ * back: UCEScriptSubsystem::WorkshopPlace...). Every machine keeps the same model here - the host from the scripts,
+ * clients from replication (ACEGameState) - and draws it: built things as instanced meshes (one instanced component per
+ * mesh for the whole world, so a big base is a few hundred draws, not tens of thousands), with collision; scrapped
+ * references hidden in the cells (no collision, not activatable).
+ */
+UCLASS()
+class CEWORLD_API UCEWorkshopSubsystem : public UTickableWorldSubsystem
+{
+	GENERATED_BODY()
+
+public:
+	virtual void OnWorldBeginPlay(UWorld& World) override;
+	virtual void Deinitialize() override;
+	virtual void Tick(float DeltaSeconds) override;
+	virtual TStatId GetStatId() const override { RETURN_QUICK_DECLARE_CYCLE_STAT(UCEWorkshopSubsystem, STATGROUP_Tickables); }
+	virtual bool DoesSupportWorldType(const EWorldType::Type Type) const override { return Type == EWorldType::Game || Type == EWorldType::PIE; }
+
+	/** What can be built and scrapped (read on first use; the host's includes scripts' additions to the menu lists). */
+	const CEWorkshop::FCatalog* GetCatalog();
+	/** Forgets the catalog (the menu lists changed). */
+	void RefreshCatalog() { Catalog.Reset(); }
+	/** The settlement whose build area holds Point (its area read on first use), or null. */
+	const CEWorkshop::FWorkshop* FindWorkshopAt(const FVector& Point);
+	const CEWorkshop::FWorkshop* GetWorkshop(const FFormKey& Workbench);
+
+	// ---------------------------------------------------------------- the model (every machine)
+	void SetItem(const FCEWorkshopItem& Item);
+	void RemoveItem(const FFormKey& Reference);
+	void SetScrapped(const FFormKey& Reference, bool bScrapped);
+	const TMap<FFormKey, FCEWorkshopItem>& GetItems() const { return Items; }
+	bool IsScrapped(const FFormKey& Reference) const { return Scrapped.Contains(Reference); }
+	int32 NumScrapped() const { return Scrapped.Num(); }
+	static bool IsScrappedIn(const UWorld* World, const FFormKey& Reference);
+	/** The built thing a trace hit (null reference if it hit something else). */
+	FFormKey ItemAt(const FHitResult& Hit) const;
+	/** The meshes something is drawn with (an item's base: its model, or a static collection's parts), loaded. */
+	struct FPart { UStaticMesh* Mesh = nullptr; FTransform Local; };
+	const TArray<FPart>& PartsOf(const FFormKey& Base);
+	/** Debugging: how what's built is being drawn. */
+	void DescribeDrawing(TArray<FString>& Lines) const;
+
+	// ---------------------------------------------------------------- the host
+	/** Builds Base (placed at Placement) for a workbench: a new reference, drawn and announced. */
+	FFormKey HostBuild(const FFormKey& Base, const FPlacement& Placement, const FFormKey& Workbench);
+	void HostMove(const FFormKey& Reference, const FPlacement& Placement);
+	/** Stores something built, or scraps a reference of the world. */
+	void HostRemove(const FFormKey& Reference);
+	/** The model from the scripts' state (after loading a game). */
+	void SyncFromScripts();
+	/** The host's model changed (for replication): an item (bGone: removed), or a reference scrapped / unscrapped. */
+	TMulticastDelegate<void(const FCEWorkshopItem& Item, bool bGone)> OnItemChanged;
+	TMulticastDelegate<void(const FFormKey& Reference, bool bScrapped)> OnScrappedChanged;
+	TMulticastDelegate<void()> OnReset;
+
+private:
+	TMap<FFormKey, FCEWorkshopItem> Items;
+	TSet<FFormKey> Scrapped;
+	TSharedPtr<const CEWorkshop::FCatalog> Catalog;
+	struct FBench { FFormKey Workbench; FFormKey World; FVector Location; bool bRead = false; CEWorkshop::FWorkshop Workshop; };
+	TArray<FBench> Benches;
+	bool bBenchesFound = false;
+	void FindBenches();
+	CEWorkshop::FWorkshop* ReadBench(FBench& Bench);
+
+	UPROPERTY(Transient)
+	TObjectPtr<AActor> Holder;
+	/** One instanced component per mesh. */
+	UPROPERTY(Transient)
+	TMap<TObjectPtr<UStaticMesh>, TObjectPtr<UInstancedStaticMeshComponent>> Batches;
+	/** Each item's instances (component, instance id). */
+	TMap<FFormKey, TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>>> Drawn;
+	TMap<FFormKey, TArray<FPart>> PartsCache;
+	void Draw(const FCEWorkshopItem& Item);
+	void Undraw(const FFormKey& Reference);
+	void ShowInCells(const FFormKey& Reference, bool bShown);
+	FDelegateHandle RestoredHandle;
+};
