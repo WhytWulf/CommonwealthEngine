@@ -63,7 +63,7 @@ public:
 	void ClientEnterWorkshop(FCEFormRef Workbench);
 	/** Server -> client: what the workbench holds (components for building), after entering and after each change. */
 	UFUNCTION(Client, Reliable)
-	void ClientWorkshopStock(FCEFormRef Workbench, const TArray<FCEInventoryItem>& Stock);
+	void ClientWorkshopStock(FCEFormRef Workbench, const TArray<FCEInventoryItem>& Stock, float People, float Happiness);
 	/** Client -> server: build a recipe's object at a place (Unreal space, yaw in degrees). */
 	UFUNCTION(Server, Reliable)
 	void ServerWorkshopBuild(FCEFormRef Recipe, FCEFormRef Workbench, FVector Location, float Yaw);

@@ -80,7 +80,9 @@ void ACEPlayerController::ServerWorkshopStockFor(const FFormKey& Workbench)
 	if (!Scripts) return;
 	TArray<FCEInventoryItem> Stock;
 	for (const TPair<FFormKey, int32>& S : Scripts->ReferenceContents(Workbench)) if (S.Value > 0) Stock.Add({ FCEFormRef(S.Key), S.Value });
-	ClientWorkshopStock(FCEFormRef(Workbench), Stock);
+	// People and happiness: the scripts' (WorkshopParent keeps them on the workbench).
+	using R = CEWorkshop::FRatings;
+	ClientWorkshopStock(FCEFormRef(Workbench), Stock, Scripts->GetActorValue(Workbench, R::Value(CEWorkshop::RatingIds::Population)), Scripts->GetActorValue(Workbench, R::Value(CEWorkshop::RatingIds::Happiness)));
 }
 
 void ACEPlayerController::ServerWorkshopBuild_Implementation(FCEFormRef Recipe, FCEFormRef Workbench, FVector Location, float Yaw)
@@ -177,9 +179,9 @@ void ACEPlayerController::ClientEnterWorkshop_Implementation(FCEFormRef Workbenc
 	Workshop->Enter(Workbench.ToKey());
 }
 
-void ACEPlayerController::ClientWorkshopStock_Implementation(FCEFormRef Workbench, const TArray<FCEInventoryItem>& Stock)
+void ACEPlayerController::ClientWorkshopStock_Implementation(FCEFormRef Workbench, const TArray<FCEInventoryItem>& Stock, float People, float Happiness)
 {
-	if (Workshop) Workshop->SetStock(Workbench.ToKey(), Stock);
+	if (Workshop) Workshop->SetStock(Workbench.ToKey(), Stock, People, Happiness);
 }
 
 void ACEPlayerController::workshop(const FString& Command, const FString& Arg)

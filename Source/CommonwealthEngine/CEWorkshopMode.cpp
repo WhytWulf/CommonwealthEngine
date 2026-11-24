@@ -149,9 +149,12 @@ void FCEWorkshopMode::Exit()
 	UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: left"));
 }
 
-void FCEWorkshopMode::SetStock(const FFormKey& ForWorkbench, const TArray<FCEInventoryItem>& Items)
+void FCEWorkshopMode::SetStock(const FFormKey& ForWorkbench, const TArray<FCEInventoryItem>& Items, float InPeople, float InHappiness)
 {
 	if (ForWorkbench != Workbench) return;
+	People = InPeople;
+	Happiness = InHappiness;
+	RatingsAt = -1.0;
 	Stock.Reset();
 	for (const FCEInventoryItem& I : Items) Stock.Add(I.Item.ToKey(), I.Count);
 	Refresh();
@@ -593,6 +596,27 @@ void FCEWorkshopMode::Command(const FString& Cmd, const FString& Arg)
 		const TArray<FEntry> Row = GetRow();
 		for (int32 i = 0; i < Row.Num(); ++i) UE_LOG(LogCommonwealth, Log, TEXT("workshop row %d%s: %s%s"), i, i == Selected ? TEXT("*") : TEXT(""), Row[i].Menu ? TEXT("[menu] ") : TEXT(""), *Row[i].Name);
 	}
+	else if (Cmd == TEXT("ratings"))
+	{
+		RatingsAt = -1.0;
+		RefreshRatings();
+		const CEWorkshop::FRatings& R = Ratings;
+		UE_LOG(LogCommonwealth, Log, TEXT("workshop ratings: people %.0f food %.1f water %.1f power %.0f (uses %.0f) safety %.0f beds %.0f happiness %.0f%s"),
+			R.People, R.Food, R.Water, R.PowerGenerated, R.PowerRequired, R.Safety, R.Beds, R.Happiness, RatingsExtra.IsNull() ? TEXT("") : TEXT(" (with what's held)"));
+	}
+	else if (Cmd == TEXT("movie"))
+	{
+		// The movie's node tree (names, type, shown, text) under a path, for laying out what the engine fills.
+		InitMovie();
+		TFunction<void(const FSwfNode*, int32)> Print = [&Print](const FSwfNode* N, int32 Depth)
+		{
+			const FSwfMatrix& M = N->GetMatrix();
+			UE_LOG(LogCommonwealth, Log, TEXT("workshop movie: %s%s type %d%s at %.0f,%.0f%s%s"), *FString::ChrN(Depth * 2, TEXT(' ')), *N->GetName(), int32(N->GetType()),
+				N->IsVisible() ? TEXT("") : TEXT(" hidden"), M.TX, M.TY, N->IsText() ? TEXT(" text: ") : TEXT(""), N->IsText() ? *N->GetText() : TEXT(""));
+			if (Depth < 6) for (const TSharedPtr<FSwfNode>& C : N->GetChildren()) Print(C.Get(), Depth + 1);
+		};
+		if (const FSwfNode* N = Root ? Root->Find(Arg.IsEmpty() ? TEXT("WorkshopBase_mc") : *Arg) : nullptr) Print(N, 0);
+	}
 	else UE_LOG(LogCommonwealth, Warning, TEXT("workshop: unknown command %s"), *Cmd);
 }
 
@@ -617,14 +641,15 @@ bool FCEWorkshopMode::InitMovie()
 	{
 		if (FSwfNode* N = Root->Find(Hidden)) N->SetVisible(false);
 	}
-	for (FSwfNode* Bar = Root->Find(TEXT("WorkshopBase_mc")); Bar;)
+	// The ratings bar along the top: shown (the movie starts it hidden), filled by Refresh; the trend arrow isn't known.
+	if (FSwfNode* Bar = Root->Find(TEXT("WorkshopBase_mc")))
 	{
 		for (const TSharedPtr<FSwfNode>& C : Bar->GetChildren())
 		{
-			if (C->GetName().StartsWith(TEXT("Happiness")) || C->GetName().StartsWith(TEXT("HappyBar"))) C->SetVisible(false);
+			if (C->GetName().StartsWith(TEXT("Happiness")) || C->GetName().StartsWith(TEXT("HappyBar"))) C->SetVisible(true);
 		}
-		break;
 	}
+	if (FSwfNode* N = Root->Find(TEXT("WorkshopBase_mc.HappinessHappyBase_mc.HappyArrow_mc"))) N->SetVisible(false);
 	return true;
 }
 
@@ -764,6 +789,8 @@ void FCEWorkshopMode::Refresh()
 	if (Recipe) if (UCEWorkshopSubsystem* Ws = WorkshopOf(PC)) for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems()) BuiltHere += I.Value.Workbench == Workbench && I.Value.Base == Recipe->Created ? 1 : 0;
 	SetText(TEXT("WorkshopBase_mc.BuiltItemCountText_mc.ItemCount_tf"), Recipe && BuiltHere ? FString::Printf(TEXT("%d"), BuiltHere) : FString());
 
+	RefreshRatings();
+
 	// The hints, as the game's bar has them.
 	TArray<TPair<FString, FString>> Hints;
 	if (Held != EHeld::None)
@@ -794,6 +821,75 @@ void FCEWorkshopMode::Refresh()
 		}
 	}
 	if (Bar && View) FCEFrontEnd::LayoutHints(*Bar, Root->GetMovieRef(), *View, Hints);
+}
+
+void FCEWorkshopMode::RefreshRatings()
+{
+	ACEPlayerController* PC = Owner.Get();
+	UCEWorkshopSubsystem* Ws = WorkshopOf(PC);
+	if (!Ws || !Root) return;
+	// What's held counts as if built (the game's bar shows what placing it would make).
+	const FFormKey Extra = Held == EHeld::New ? HeldBase : FFormKey();
+	const double Now = FPlatformTime::Seconds();
+	if (Now - RatingsAt > 0.5 || Extra != RatingsExtra)
+	{
+		Ratings = Ws->RatingsOf(Workbench, Extra);
+		Ratings.People = People;
+		Ratings.Happiness = Happiness;
+		RatingsAt = Now;
+		RatingsExtra = Extra;
+	}
+	CEWorkshop::FRatings Adds;
+	if (!Extra.IsNull()) Adds.AddObject(Ws->RatingValuesOf(Extra));
+	TSharedPtr<const FCEGameData> Data;
+	if (UCEWorldSubsystem* World = PC && PC->GetGameInstance() ? PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr) { FString E; Data = World->IsGameDataReady() ? World->GetGameData(E) : nullptr; }
+	const FLinearColor Short(0.95f, 0.25f, 0.2f), Gains(0.35f, 1.f, 0.35f);
+	// The movie's own formatted text (size, weight, alignment) with the words put in: its labels hold a "$TOKEN", its
+	// values "999".
+	auto Fill = [this](FSwfNode* Node, const FString& Placeholder, const FString& With)
+	{
+		const FString& Template = RatingTemplates.FindOrAdd(Node, Node->GetText());
+		if (Template.Contains(Placeholder)) Node->SetText(Template.Replace(*Placeholder, *With), Node->IsHtml() || Template.StartsWith(TEXT("<")));
+		else Node->SetText(With.Replace(TEXT(">"), TEXT("")).Replace(TEXT("<"), TEXT("")));
+	};
+	auto Show = [&](const TCHAR* Base, const TCHAR* Label, const TCHAR* Token, float Value, bool bShort, bool bGains)
+	{
+		FSwfNode* B = Root->Find(*FString::Printf(TEXT("WorkshopBase_mc.%s"), Base));
+		if (!B) return;
+		if (FSwfNode* L = B->Find(*FString::Printf(TEXT("%sLabel_tf"), Label)))
+		{
+			// The happiness label's placeholder is cut short ("$HAPPINES"); the word is the whole one.
+			const FString Word = FString(Token) == TEXT("$HAPPINES") ? TEXT("$HAPPINESS") : FString(Token);
+			Fill(L, Token, Data ? Data->Translate(Word) : Word.Mid(1));
+		}
+		if (FSwfNode* V = B->Find(*FString::Printf(TEXT("%sValue_tf"), Label)))
+		{
+			Fill(V, TEXT(">999<"), FString::Printf(TEXT(">%d<"), FMath::RoundToInt(Value)));
+			V->SetTextColor(bGains ? TOptional<FLinearColor>(Gains) : bShort ? TOptional<FLinearColor>(Short) : TOptional<FLinearColor>());
+		}
+	};
+	const CEWorkshop::FRatings& R = Ratings;
+	Show(TEXT("HappinessPeopleBase_mc"), TEXT("People"), TEXT("$PEOPLE"), R.People, false, false);
+	Show(TEXT("HappinessFoodBase_mc"), TEXT("Food"), TEXT("$FOOD"), R.Food, R.Food < R.People, Adds.Food > 0.f);
+	Show(TEXT("HappinessWaterBase_mc"), TEXT("Water"), TEXT("$WATER"), R.Water, R.Water < R.People, Adds.Water > 0.f);
+	Show(TEXT("HappinessPowerBase_mc"), TEXT("Power"), TEXT("$POWER"), R.PowerGenerated, R.PowerRequired > R.PowerGenerated, Adds.PowerGenerated > 0.f);
+	Show(TEXT("HappinessSafetyBase_mc"), TEXT("Safety"), TEXT("$SAFETY"), R.Safety, R.Safety < R.People, Adds.Safety > 0.f);
+	Show(TEXT("HappinessBedsBase_mc"), TEXT("Beds"), TEXT("$BEDS"), R.Beds, R.Beds < R.People, Adds.Beds > 0.f);
+	Show(TEXT("HappinessHappyBase_mc"), TEXT("Happy"), TEXT("$HAPPINES"), R.Happiness, R.People > 0.f && R.Happiness < 50.f, false);
+	// Size: how full the settlement is, when it has a limit (ce.Workshop.MaxItems; none: no meter).
+	const IConsoleVariable* MaxVar = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Workshop.MaxItems"));
+	const int32 Max = MaxVar ? MaxVar->GetInt() : 0;
+	if (FSwfNode* Size = Root->Find(TEXT("WorkshopBase_mc.HappinessSizeBase_mc")))
+	{
+		Size->SetVisible(Max > 0);
+		if (FSwfNode* L = Size->Find(TEXT("textField"))) L->SetText(Data ? Data->Translate(TEXT("$SIZE")) : FString(TEXT("SIZE")));
+		int32 Here = 0;
+		for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems()) Here += I.Value.Workbench == Workbench ? 1 : 0;
+		const float Full = Max > 0 ? FMath::Clamp(float(Here) / Max, 0.f, 1.f) : 0.f;
+		const float WithHeld = Max > 0 ? FMath::Clamp(float(Here + (Extra.IsNull() ? 0 : 1)) / Max, 0.f, 1.f) : 0.f;
+		if (FSwfNode* F = Size->Find(TEXT("SizeMeter_mc.Fill_mc"))) F->SetScale(Full, 1.f);
+		if (FSwfNode* G = Size->Find(TEXT("SizeMeter_mc.GhostFill_mc"))) G->SetScale(WithHeld, 1.f);
+	}
 }
 
 // ---------------------------------------------------------------- keys

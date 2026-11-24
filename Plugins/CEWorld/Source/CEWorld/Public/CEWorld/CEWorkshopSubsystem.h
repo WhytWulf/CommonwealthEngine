@@ -74,6 +74,14 @@ public:
 	static bool SnapPointsJoin(const FString& A, const FString& B);
 	/** Where a piece goes so its point Own (in its space) sits on a built piece's point (Theirs, world), facing it. */
 	static FTransform JoinedAt(const FTransform& Own, const FTransform& Theirs) { return Own.Inverse() * FTransform(FRotator(0.0, 180.0, 0.0)) * Theirs; }
+	/**
+	 * A settlement's object ratings (food, water, safety, beds, power; not people or happiness, the scripts' own): what's
+	 * built for it, and the world's own objects in its build area that aren't scrapped (in loaded cells). Plus
+	 * Extra's, if given (something held, not yet built).
+	 */
+	CEWorkshop::FRatings RatingsOf(const FFormKey& Workbench, const FFormKey& Extra = FFormKey());
+	/** A base's rating actor values (PRPS; empty if it gives none). */
+	const TArray<TPair<FFormKey, float>>& RatingValuesOf(const FFormKey& Base);
 	/** Debugging: how what's built is being drawn. */
 	void DescribeDrawing(TArray<FString>& Lines) const;
 
@@ -109,6 +117,7 @@ private:
 	TMap<FFormKey, TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>>> Drawn;
 	TMap<FFormKey, TArray<FPart>> PartsCache;
 	TMap<FFormKey, TArray<FSnapPoint>> SnapCache;
+	TMap<FFormKey, TArray<TPair<FFormKey, float>>> RatingCache;
 	void Draw(const FCEWorkshopItem& Item);
 	void Undraw(const FFormKey& Reference);
 	void ShowInCells(const FFormKey& Reference, bool bShown);

@@ -383,3 +383,53 @@ bool UCEWorkshopSubsystem::SnapPointsJoin(const FString& A, const FString& B)
 	const FString StemA = bDifA ? A.LeftChop(4) : A, StemB = bDifB ? B.LeftChop(4) : B;
 	return StemA.Equals(StemB, ESearchCase::IgnoreCase);
 }
+
+const TArray<TPair<FFormKey, float>>& UCEWorkshopSubsystem::RatingValuesOf(const FFormKey& Base)
+{
+	if (const TArray<TPair<FFormKey, float>>* Found = RatingCache.Find(Base)) return *Found;
+	TArray<TPair<FFormKey, float>> Values;
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	FRecordData R;
+	FString Error;
+	if (Data && Data->GetDatabase().Read(Base, R, Error))
+	{
+		const TConstArrayView<uint8> B = R.Get(CEData::MakeTag("PRPS"));
+		for (int32 o = 0; o + 8 <= B.Num(); o += 8)
+		{
+			uint32 Id;
+			float V;
+			FMemory::Memcpy(&Id, B.GetData() + o, 4);
+			FMemory::Memcpy(&V, B.GetData() + o + 4, 4);
+			const FFormKey Value = Id ? R.ResolveFormId(Id) : FFormKey();
+			if (CEWorkshop::FRatings::IsRating(Value)) Values.Emplace(Value, V);
+		}
+	}
+	return RatingCache.Add(Base, MoveTemp(Values));
+}
+
+CEWorkshop::FRatings UCEWorkshopSubsystem::RatingsOf(const FFormKey& Workbench, const FFormKey& Extra)
+{
+	CEWorkshop::FRatings Out;
+	const CEWorkshop::FWorkshop* W = GetWorkshop(Workbench);
+	if (!W) return Out;
+	TSet<FFormKey> Counted;
+	for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Items)
+	{
+		if (Pair.Value.Workbench != Workbench) continue;
+		Counted.Add(Pair.Key);
+		Out.AddObject(RatingValuesOf(Pair.Value.Base));
+	}
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		for (const FCellRenderList::FItem& I : It->GetPlacedItems())
+		{
+			if (I.bStartsDisabled || Scrapped.Contains(I.Reference)) continue;
+			const TArray<TPair<FFormKey, float>>& Values = RatingValuesOf(I.Base);
+			if (Values.IsEmpty() || Counted.Contains(I.Reference) || !W->Contains(CEWorld::ToUnrealPosition(I.Placement.Position))) continue;
+			Counted.Add(I.Reference);
+			Out.AddObject(Values);
+		}
+	}
+	if (!Extra.IsNull()) Out.AddObject(RatingValuesOf(Extra));
+	return Out;
+}

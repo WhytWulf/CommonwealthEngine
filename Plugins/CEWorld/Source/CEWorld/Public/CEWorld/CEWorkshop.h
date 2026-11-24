@@ -73,6 +73,27 @@ namespace CEWorkshop
 		static constexpr double FallbackRadius = 6000.0;
 	};
 
+	/**
+	 * A settlement's ratings, as the workshop bar shows them. Objects give theirs through their base's actor values
+	 * (PRPS): the engine's own Food, Water, Safety, Beds, PowerGenerated and PowerRequired (Fallout4.esm 331, 332, 333,
+	 * 334, 32E, 330). People and happiness are the scripts' (WorkshopParent keeps them on the workbench).
+	 */
+	struct CEWORLD_API FRatings
+	{
+		float People = 0.f, Food = 0.f, Water = 0.f, Safety = 0.f, Beds = 0.f, PowerGenerated = 0.f, PowerRequired = 0.f, Happiness = 0.f;
+		/** Adds what one object gives (its base's actor values). */
+		void AddObject(TConstArrayView<TPair<FFormKey, float>> Values);
+		/** Whether any of Values is a rating (worth remembering the base for). */
+		static bool IsRating(const FFormKey& Value);
+		static FFormKey Value(uint32 Id) { return FFormKey(FName(TEXT("Fallout4.esm")), Id); }
+	};
+	/** The rating actor values' ids in Fallout4.esm (see FRatings). */
+	namespace RatingIds
+	{
+		constexpr uint32 PowerGenerated = 0x32E, PowerRequired = 0x330, Food = 0x331, Water = 0x332, Safety = 0x333, Beds = 0x334;
+		constexpr uint32 Population = 0x12723E, Happiness = 0x129157;
+	}
+
 	class CEWORLD_API FCatalog
 	{
 	public:

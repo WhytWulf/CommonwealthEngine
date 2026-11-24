@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "CEData/FormKey.h"
 #include "CEWorld/CEInventory.h"
+#include "CEWorld/CEWorkshop.h"
 #include "Framework/Application/IInputProcessor.h"
 
 class ACEPlayerController;
@@ -11,7 +12,6 @@ class UGameViewportClient;
 class UMaterialInstanceDynamic;
 class UStaticMeshComponent;
 namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; }
-namespace CEWorkshop { struct FWorkshop; struct FMenuNode; class FCatalog; }
 
 /**
  * Workshop mode, one player's side (settlement building as the game plays it): walk about the settlement with the
@@ -36,7 +36,8 @@ public:
 	void Exit();
 	bool IsActive() const { return bActive; }
 	const FFormKey& GetWorkbench() const { return Workbench; }
-	void SetStock(const FFormKey& ForWorkbench, const TArray<FCEInventoryItem>& Items);
+	/** The workbench's stock, and its people and happiness (the host's scripts keep those). */
+	void SetStock(const FFormKey& ForWorkbench, const TArray<FCEInventoryItem>& Items, float InPeople = 0.f, float InHappiness = 0.f);
 	void Tick(float DeltaSeconds);
 	/** Keys from the input pre-processor while active; true: used (the game doesn't see it). */
 	bool OnKey(const FKey& Key, bool bDown);
@@ -117,6 +118,13 @@ private:
 	int32 IconsShown = 0;
 	FFormKey PictureOf(const FEntry& Entry) const;
 	TArray<CEUI::FSwfNode*> RequirementNodes;
+	/** The ratings bar (see UCEWorkshopSubsystem::RatingsOf), counted at most twice a second. */
+	void RefreshRatings();
+	CEWorkshop::FRatings Ratings;
+	float People = 0.f, Happiness = 0.f;
+	double RatingsAt = -1.0;
+	FFormKey RatingsExtra;
+	TMap<const CEUI::FSwfNode*, FString> RatingTemplates;
 
 	TSharedPtr<IInputProcessor> Keys;
 	friend class FCEWorkshopKeys;

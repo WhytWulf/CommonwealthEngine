@@ -346,3 +346,26 @@ double CEWorkshop::YawFromHeading(float Heading)
 {
 	return CEWorld::ToUnrealRotation(FVector3f(0.f, 0.f, Heading)).Rotator().Yaw;
 }
+
+void CEWorkshop::FRatings::AddObject(TConstArrayView<TPair<FFormKey, float>> Values)
+{
+	for (const TPair<FFormKey, float>& V : Values)
+	{
+		if (V.Key.Plugin != FName(TEXT("Fallout4.esm"))) continue;
+		switch (V.Key.LocalId)
+		{
+		case RatingIds::Food: Food += V.Value; break;
+		case RatingIds::Water: Water += V.Value; break;
+		case RatingIds::Safety: Safety += V.Value; break;
+		case RatingIds::Beds: Beds += V.Value; break;
+		case RatingIds::PowerGenerated: PowerGenerated += V.Value; break;
+		case RatingIds::PowerRequired: PowerRequired += V.Value; break;
+		default: break;
+		}
+	}
+}
+
+bool CEWorkshop::FRatings::IsRating(const FFormKey& V)
+{
+	return V.Plugin == FName(TEXT("Fallout4.esm")) && (V.LocalId == RatingIds::Food || V.LocalId == RatingIds::Water || V.LocalId == RatingIds::Safety || V.LocalId == RatingIds::Beds || V.LocalId == RatingIds::PowerGenerated || V.LocalId == RatingIds::PowerRequired);
+}

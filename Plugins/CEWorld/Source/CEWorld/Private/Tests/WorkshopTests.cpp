@@ -135,4 +135,27 @@ bool FCEWorkshopSnapTest::RunTest(const FString&)
 	return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEWorkshopRatingsTest, "CommonwealthEngine.World.Workshop.Ratings",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FCEWorkshopRatingsTest::RunTest(const FString&)
+{
+	using R = CEWorkshop::FRatings;
+	R Out;
+	// A large purifier (water 40, draws 5), a double bed, a tato planter, a generator; the purifier's other values ignored.
+	Out.AddObject({ { R::Value(CEWorkshop::RatingIds::Water), 40.f }, { R::Value(CEWorkshop::RatingIds::PowerRequired), 5.f }, { R::Value(0x2E9), 1.f } });
+	Out.AddObject({ { R::Value(CEWorkshop::RatingIds::Beds), 2.f } });
+	Out.AddObject({ { R::Value(CEWorkshop::RatingIds::Food), 1.5f } });
+	Out.AddObject({ { R::Value(CEWorkshop::RatingIds::PowerGenerated), 10.f } });
+	Out.AddObject({ { FFormKey(FName(TEXT("Mod.esp")), CEWorkshop::RatingIds::Food), 99.f } });
+	TestEqual(TEXT("water"), Out.Water, 40.f);
+	TestEqual(TEXT("power drawn"), Out.PowerRequired, 5.f);
+	TestEqual(TEXT("beds"), Out.Beds, 2.f);
+	TestEqual(TEXT("food (a mod's own value of that id isn't food)"), Out.Food, 1.5f);
+	TestEqual(TEXT("power made"), Out.PowerGenerated, 10.f);
+	TestTrue(TEXT("safety is a rating"), R::IsRating(R::Value(CEWorkshop::RatingIds::Safety)));
+	TestFalse(TEXT("health isn't"), R::IsRating(R::Value(0x2D4)));
+	return true;
+}
+
 #endif
