@@ -29,6 +29,7 @@
 
 using namespace CEUI;
 
+static TAutoConsoleVariable<float> CVarSnapReach(TEXT("ce.Workshop.SnapReach"), 150.f, TEXT("How close (cm) a held piece's snap point must come to a built piece's to join it."));
 static TAutoConsoleVariable<int32> CVarWorkshopLog(TEXT("ce.Workshop.Log"), 0, TEXT("1: log workshop mode's keys, picks and placements."));
 
 namespace
@@ -204,7 +205,8 @@ void FCEWorkshopMode::Place()
 		PC->ClientNotification(TEXT("Can't place that here"));
 		return;
 	}
-	UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: place %s at %s yaw %.0f"), *HeldBase.ToString(), *HeldLocation.ToCompactString(), HeldYaw);
+	UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: place %s at %s yaw %.0f%s"), *HeldBase.ToString(), *HeldLocation.ToCompactString(), HeldYaw,
+		bPointSnapped ? TEXT(" (snapped)") : TEXT(""));
 	if (Held == EHeld::New && C->Recipes.IsValidIndex(HeldRecipe))
 	{
 		PC->ServerWorkshopBuild(FCEFormRef(C->Recipes[HeldRecipe].Recipe), FCEFormRef(Workbench), HeldLocation, float(HeldYaw));
@@ -215,10 +217,52 @@ void FCEWorkshopMode::Place()
 	Drop();
 }
 
+bool FCEWorkshopMode::SnapToPoints(FVector& Location, double& Yaw) const
+{
+	// The game's snapping: a point on what's held joins a matching point on something built ("P-Floor" to "P-Floor",
+	// a wall's "P-Floor-Dif" to a floor's edge), the two facing each other; the pair closest together, within reach.
+	UCEWorkshopSubsystem* Ws = WorkshopOf(Owner.Get());
+	if (!Ws) return false;
+	const TArray<UCEWorkshopSubsystem::FSnapPoint>& Mine = Ws->SnapPointsOf(HeldBase);
+	if (Mine.IsEmpty()) return false;
+	const double ReachCm = CVarSnapReach.GetValueOnGameThread();
+	const FTransform Free(FRotator(0.0, Yaw, 0.0), Location);
+	double Best = ReachCm;
+	FTransform Chosen;
+	bool bFound = false;
+	for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Ws->GetItems())
+	{
+		if (Pair.Key == HeldReference) continue;
+		const FTransform Item = CEWorld::ToUnrealTransform(Pair.Value.Placement);
+		if (FVector::Dist(Item.GetLocation(), Location) > 2500.0) continue;
+		for (const UCEWorkshopSubsystem::FSnapPoint& Theirs : Ws->SnapPointsOf(Pair.Value.Base))
+		{
+			const FTransform TheirsWorld = Theirs.Local * Item;
+			for (const UCEWorkshopSubsystem::FSnapPoint& Own : Mine)
+			{
+				if (!UCEWorkshopSubsystem::SnapPointsJoin(Own.Name, Theirs.Name)) continue;
+				const double D = FVector::Dist((Own.Local * Free).GetLocation(), TheirsWorld.GetLocation());
+				if (D >= Best) continue;
+				// Held so that its point sits on theirs, turned to face it.
+				Chosen = UCEWorkshopSubsystem::JoinedAt(Own.Local, TheirsWorld);
+				Best = D;
+				bFound = true;
+			}
+		}
+	}
+	if (!bFound) return false;
+	Location = Chosen.GetLocation();
+	Yaw = Chosen.Rotator().Yaw;
+	return true;
+}
+
 void FCEWorkshopMode::Snap(FVector& Location, double& Yaw) const
 {
 	UCEWorkshopSubsystem* Ws = WorkshopOf(Owner.Get());
 	if (!Ws || !bSnap) return;
+	bPointSnapped = SnapToPoints(Location, Yaw);
+	if (bPointSnapped) return;
+	// No snap points (or none near): the nearest built thing of the same kind, on its grid.
 	// The nearest built thing of the same kind, within its own size or so.
 	const FCEWorkshopItem* Best = nullptr;
 	double BestDist = 0.0;
@@ -273,13 +317,16 @@ void FCEWorkshopMode::UpdateHeld(float DeltaSeconds)
 	if (World->LineTraceSingleByChannel(Hit, Eyes, Out, ECC_Visibility, Params)) Out = Hit.ImpactPoint;
 	FHitResult Floor;
 	if (World->LineTraceSingleByChannel(Floor, Out + FVector(0, 0, 150.0), Out - FVector(0, 0, 2000.0), ECC_Visibility, Params)) Out = Floor.ImpactPoint;
-	// Resting on its lowest point, as the game sets things down (a floor stands on the ground, not half in it).
+	// Resting where the game sets it down: its "P-WS-Origin" point if it has one (a foundation's pillar foot), else
+	// its lowest point (a floor stands on the ground, not half in it).
 	double Bottom = 0.0;
 	if (UCEWorkshopSubsystem* Ws = WorkshopOf(PC))
 	{
+		const UCEWorkshopSubsystem::FSnapPoint* Origin = Ws->SnapPointsOf(HeldBase).FindByPredicate([](const UCEWorkshopSubsystem::FSnapPoint& P) { return P.Name.Equals(TEXT("P-WS-Origin"), ESearchCase::IgnoreCase); });
 		FBox Box(ForceInit);
 		for (const UCEWorkshopSubsystem::FPart& P : Ws->PartsOf(HeldBase)) Box += P.Mesh->GetBounds().GetBox().TransformBy(P.Local);
-		if (Box.IsValid) Bottom = Box.Min.Z;
+		if (Origin) Bottom = Origin->Local.GetLocation().Z;
+		else if (Box.IsValid) Bottom = Box.Min.Z;
 	}
 	HeldLocation = Out - FVector(0.0, 0.0, Bottom);
 	HeldYaw = FRotator::NormalizeAxis(ViewRot.Yaw + 180.0 + Turn);

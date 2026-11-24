@@ -83,6 +83,9 @@ private:
 	void UpdateHeld(float DeltaSeconds);
 	/** Lines up with a built thing of the same kind nearby (its grid of its own size, quarter turns). */
 	void Snap(FVector& Location, double& Yaw) const;
+	/** Joins the held piece to a built one by their snap points (see UCEWorkshopSubsystem::SnapPointsOf); false if none near. */
+	bool SnapToPoints(FVector& Location, double& Yaw) const;
+	mutable bool bPointSnapped = false;
 
 	// ---------------------------------------------------------------- what's looked at
 	FFormKey Looked;

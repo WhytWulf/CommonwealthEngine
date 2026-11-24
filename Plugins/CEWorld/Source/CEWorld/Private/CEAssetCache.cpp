@@ -1405,6 +1405,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			return Mesh;
 		};
 		UStaticMesh* const Static = M.Groups.Num() > 0 ? BuildGroup(M.Groups[0]) : nullptr;
+		if (M.Nif.ConnectParents.Num() > 0) ConnectPoints.Add(M.Path, M.Nif.ConnectParents);
 		if (M.Nif.Parts.Num() > 0)
 		{
 			TUniquePtr<FCEAnimatedModel> ModelPtr = MakeUnique<FCEAnimatedModel>();

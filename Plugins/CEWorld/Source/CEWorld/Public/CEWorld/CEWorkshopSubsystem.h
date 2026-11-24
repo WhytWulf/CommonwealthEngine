@@ -61,8 +61,19 @@ public:
 	/** The built thing a trace hit (null reference if it hit something else). */
 	FFormKey ItemAt(const FHitResult& Hit) const;
 	/** The meshes something is drawn with (an item's base: its model, or a static collection's parts), loaded. */
-	struct FPart { UStaticMesh* Mesh = nullptr; FTransform Local; };
+	struct FPart { UStaticMesh* Mesh = nullptr; FTransform Local; FString Path; };
 	const TArray<FPart>& PartsOf(const FFormKey& Base);
+	/**
+	 * A base's snap points (its models' BSConnectPoint::Parents), in its own space (Unreal units): "P-Floor" on a
+	 * floor's edges, "P-Floor-Dif" along a wall's foot... Two join when their names match without "-Dif" (not both
+	 * "-Dif"), facing each other. "P-WS-*" points are the game's own placement hints, not joints.
+	 */
+	struct FSnapPoint { FString Name; FTransform Local; };
+	const TArray<FSnapPoint>& SnapPointsOf(const FFormKey& Base);
+	/** Whether two snap points join (see SnapPointsOf). */
+	static bool SnapPointsJoin(const FString& A, const FString& B);
+	/** Where a piece goes so its point Own (in its space) sits on a built piece's point (Theirs, world), facing it. */
+	static FTransform JoinedAt(const FTransform& Own, const FTransform& Theirs) { return Own.Inverse() * FTransform(FRotator(0.0, 180.0, 0.0)) * Theirs; }
 	/** Debugging: how what's built is being drawn. */
 	void DescribeDrawing(TArray<FString>& Lines) const;
 
@@ -97,6 +108,7 @@ private:
 	/** Each item's instances (component, instance id). */
 	TMap<FFormKey, TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>>> Drawn;
 	TMap<FFormKey, TArray<FPart>> PartsCache;
+	TMap<FFormKey, TArray<FSnapPoint>> SnapCache;
 	void Draw(const FCEWorkshopItem& Item);
 	void Undraw(const FFormKey& Reference);
 	void ShowInCells(const FFormKey& Reference, bool bShown);

@@ -6,7 +6,9 @@
 #include "CEData/FormDatabase.h"
 #include "CEData/PluginHeader.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEWorkshop.h"
+#include "CEWorld/CEWorkshopSubsystem.h"
 #include "Misc/AutomationTest.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEWorkshopPayTest, "CommonwealthEngine.World.Workshop.Pay",
@@ -98,6 +100,38 @@ bool FCEWorkshopCatalogTest::RunTest(const FString&)
 		TestTrue(TEXT("workbench inside"), W.Contains(W.Location));
 		TestFalse(TEXT("far away outside"), W.Contains(W.Location + FVector(60000, 0, 0)));
 	}
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEWorkshopSnapTest, "CommonwealthEngine.World.Workshop.Snap",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FCEWorkshopSnapTest::RunTest(const FString&)
+{
+	using W = UCEWorkshopSubsystem;
+	TestTrue(TEXT("floor to floor"), W::SnapPointsJoin(TEXT("P-Floor"), TEXT("P-Floor")));
+	TestTrue(TEXT("wall foot to floor edge"), W::SnapPointsJoin(TEXT("P-Floor-Dif"), TEXT("P-Floor")));
+	TestTrue(TEXT("either way round"), W::SnapPointsJoin(TEXT("P-Floor"), TEXT("P-Floor-Dif")));
+	TestFalse(TEXT("two -Dif don't"), W::SnapPointsJoin(TEXT("P-Balcony01-Dif"), TEXT("P-Balcony01-Dif")));
+	TestFalse(TEXT("other names don't"), W::SnapPointsJoin(TEXT("P-Floor"), TEXT("P-Wall01")));
+	TestFalse(TEXT("placement hints aren't joints"), W::SnapPointsJoin(TEXT("P-WS-Origin"), TEXT("P-WS-Origin")));
+
+	// The shack floor's points (game units, from shackmidfloor01b.nif): +Y edge facing out, -Y edge turned round.
+	auto Point = [](float X, float Y, float Z, const FQuat4f& Q) { return CEWorld::ToUnrealTransform(Q, FVector3f(X, Y, Z), 1.f); };
+	const FQuat4f Turned(0.f, 0.f, 1.f, 0.f);
+	const FTransform NorthEdge = Point(0, 128, 0, FQuat4f::Identity), SouthEdge = Point(0, -128, 0, Turned);
+	const FTransform Floor(FRotator(0, 30, 0), FVector(1000, 2000, 50));
+	// A second floor held by its south edge onto the first's north edge: one floor along (256 units), same turn.
+	const FTransform Next = W::JoinedAt(SouthEdge, NorthEdge * Floor);
+	const FVector Along = Floor.TransformVectorNoScale(CEWorld::ToUnrealPosition(FVector3f(0, 256, 0)));
+	TestTrue(TEXT("next floor one floor along"), Next.GetLocation().Equals(Floor.GetLocation() + Along, 0.5));
+	TestTrue(TEXT("next floor same way round"), FMath::IsNearlyEqual(FRotator::NormalizeAxis(Next.Rotator().Yaw - 30.0), 0.0, 0.5));
+	TestTrue(TEXT("their edges meet"), (SouthEdge * Next).GetLocation().Equals((NorthEdge * Floor).GetLocation(), 0.5));
+	// A wall by its foot ("P-Floor-Dif" on its own -Y line) onto that edge: standing on it, turned to face the floor.
+	const FTransform WallFoot = Point(0, -128, 0, FQuat4f::Identity);
+	const FTransform Wall = W::JoinedAt(WallFoot, NorthEdge * Floor);
+	TestTrue(TEXT("wall foot on the floor's edge"), (WallFoot * Wall).GetLocation().Equals((NorthEdge * Floor).GetLocation(), 0.5));
+	TestTrue(TEXT("wall turned round"), FMath::IsNearlyEqual(FMath::Abs(FRotator::NormalizeAxis(Wall.Rotator().Yaw - 30.0)), 180.0, 0.5));
 	return true;
 }
 

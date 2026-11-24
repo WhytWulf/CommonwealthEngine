@@ -190,7 +190,7 @@ const TArray<UCEWorkshopSubsystem::FPart>& UCEWorkshopSubsystem::PartsOf(const F
 	const bool bWhole = Wanted.Num() && Cache->FindMesh(Wanted[0].Key);
 	for (const auto& W : bWhole || FromParts.IsEmpty() ? Wanted : FromParts)
 	{
-		if (UStaticMesh* Mesh = Cache->FindMesh(W.Key)) Parts.Add({ Mesh, W.Value });
+		if (UStaticMesh* Mesh = Cache->FindMesh(W.Key)) Parts.Add({ Mesh, W.Value, W.Key });
 	}
 	if (Parts.IsEmpty()) UE_LOG(LogCEWorld, Log, TEXT("Workshop: nothing to draw for %s (%s)"), *Base.ToString(), *Object.Model);
 	return Parts;
@@ -355,4 +355,31 @@ void UCEWorkshopSubsystem::DescribeDrawing(TArray<FString>& Lines) const
 			*GetNameSafe(B.Key), C->GetInstanceCount(), C->IsRegistered(), C->IsRenderStateCreated(), C->IsVisible(), C->bHiddenInGame,
 			*C->Bounds.GetBox().ToString(), C->GetWorld() ? *C->GetWorld()->GetName() : TEXT("none"), *GetNameSafe(C->GetMaterial(0))));
 	}
+}
+
+const TArray<UCEWorkshopSubsystem::FSnapPoint>& UCEWorkshopSubsystem::SnapPointsOf(const FFormKey& Base)
+{
+	if (const TArray<FSnapPoint>* Found = SnapCache.Find(Base)) return *Found;
+	TArray<FSnapPoint> Points;
+	UCEWorldSubsystem* WorldData = GetWorld() && GetWorld()->GetGameInstance() ? GetWorld()->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = WorldData ? WorldData->GetAssetCache() : nullptr;
+	for (const FPart& Part : PartsOf(Base))
+	{
+		const TArray<FNifConnectPoint>* Found = Cache ? Cache->FindConnectPoints(Part.Path) : nullptr;
+		if (!Found) continue;
+		for (const FNifConnectPoint& P : *Found)
+		{
+			Points.Add({ P.Name, CEWorld::ToUnrealTransform(P.Transform.Rotation, P.Transform.Translation, 1.f) * Part.Local });
+		}
+	}
+	return SnapCache.Add(Base, MoveTemp(Points));
+}
+
+bool UCEWorkshopSubsystem::SnapPointsJoin(const FString& A, const FString& B)
+{
+	if (A.StartsWith(TEXT("P-WS-"), ESearchCase::IgnoreCase) || B.StartsWith(TEXT("P-WS-"), ESearchCase::IgnoreCase)) return false;
+	const bool bDifA = A.EndsWith(TEXT("-Dif"), ESearchCase::IgnoreCase), bDifB = B.EndsWith(TEXT("-Dif"), ESearchCase::IgnoreCase);
+	if (bDifA && bDifB) return false;
+	const FString StemA = bDifA ? A.LeftChop(4) : A, StemB = bDifB ? B.LeftChop(4) : B;
+	return StemA.Equals(StemB, ESearchCase::IgnoreCase);
 }

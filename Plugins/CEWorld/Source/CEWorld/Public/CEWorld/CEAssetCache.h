@@ -249,6 +249,8 @@ public:
 	 * collision is that body's shape. Null for meshes without one (see FreeBodyOf).
 	 */
 	const FHavokBody* FindFreeBody(const FString& MeshPath) const { return FreeBodies.Find(MeshPath); }
+	/** A mesh's connect points (BSConnectPoint::Parents: workshop snap points "P-Floor", "P-WS-Origin"...), mesh space; null if none. */
+	const TArray<FNifConnectPoint>* FindConnectPoints(const FString& MeshPath) const { return ConnectPoints.Find(MeshPath); }
 	/** A mesh's single unjointed dynamic body on a clutter-like layer (clutter, weapon, props, debris, shell casing), if it has one. */
 	static const FHavokBody* FreeBodyOf(const FNifMesh& Mesh);
 	/**
@@ -401,6 +403,7 @@ private:
 
 	TSet<FString> FailedMeshes;
 	TMap<FString, FHavokBody> FreeBodies;
+	TMap<FString, TArray<FNifConnectPoint>> ConnectPoints;
 	/** Meshes with water surface shapes: those shapes' bounds (mesh space). Weak keys: meshes come and go with cells. */
 	TMap<TWeakObjectPtr<const UStaticMesh>, FBox> WaterBounds;
 	/** Paths LoadActorModels is loading, and what it kept. */
