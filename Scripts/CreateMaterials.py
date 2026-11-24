@@ -1673,6 +1673,38 @@ WEATHER_MPC = weather_collection()
 SKY_DEPTH = sky_depth_target()
 PRINTS = prints_target()
 import os
+WORKSHOP_ICON = '''
+// A workshop menu icon: a scene capture's HDR colour (alpha = 1 - coverage), gently tone-mapped, see-through where
+// nothing was drawn.
+float3 c = Icon.rgb * Exposure;
+c = c / (1.0 + c * 0.35);
+return float4(saturate(c), saturate(1.0 - Icon.a));
+'''
+
+
+def make_workshop_icon():
+    """M_CE_WorkshopIcon: draws a workshop item's rendered picture (Icon: a scene capture target) in the menu row."""
+    m = fresh('M_CE_WorkshopIcon', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('material_domain', unreal.MaterialDomain.MD_UI)
+    m.set_editor_property('blend_mode', B.BLEND_TRANSLUCENT)
+    # Color sampler: the default texture is sRGB; the capture target put in its place is float (read as is).
+    tex = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -700, 0, parameter_name='Icon',
+               texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+    exposure = expr(m, unreal.MaterialExpressionScalarParameter, -700, 250, parameter_name='Exposure', default_value=1.0)
+    node = custom(m, -300, 0, WORKSHOP_ICON, ['Icon', 'Exposure'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    link(tex, 'RGBA', node, 'Icon')
+    link(exposure, '', node, 'Exposure')
+    rgb = expr(m, unreal.MaterialExpressionComponentMask, 0, -50, r=True, g=True, b=True, a=False)
+    a = expr(m, unreal.MaterialExpressionComponentMask, 0, 50, r=False, g=False, b=False, a=True)
+    link(node, '', rgb, '')
+    link(node, '', a, '')
+    MEL.connect_material_property(rgb, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.connect_material_property(a, '', unreal.MaterialProperty.MP_OPACITY)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 ONLY = [n for n in os.environ.get('CE_MATERIALS', '').split(',') if n]
 CALLS = [
     "make('M_CE_Opaque', B.BLEND_OPAQUE, False)",
@@ -1699,6 +1731,7 @@ CALLS = [
     'make_landscape()',
     'make_print_materials()',
     'make_workshop_ghost()',
+    'make_workshop_icon()',
     'make_water()',
     "make_water('M_CE_LodWater', lod=True)",
     'make_sky()',

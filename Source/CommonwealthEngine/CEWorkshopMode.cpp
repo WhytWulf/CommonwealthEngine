@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorkshopMode.h"
+#include "CEWorkshopIcons.h"
 #include "CECharacter.h"
 #include "CEFrontEnd.h"
 #include "CEInterface.h"
@@ -62,6 +63,7 @@ FCEWorkshopMode::~FCEWorkshopMode()
 	HideActor(Ghost);
 	HideActor(Mark);
 	if (View && Viewport.IsValid() && bShown) Viewport->RemoveViewportWidgetContent(View.ToSharedRef());
+	if (RowView && Viewport.IsValid()) Viewport->RemoveViewportWidgetContent(RowView.ToSharedRef());
 }
 
 const CEWorkshop::FCatalog* FCEWorkshopMode::Catalog() const
@@ -100,6 +102,28 @@ TArray<FCEWorkshopMode::FEntry> FCEWorkshopMode::GetRow() const
 	return Row;
 }
 
+FFormKey FCEWorkshopMode::PictureOf(const FEntry& Entry) const
+{
+	const CEWorkshop::FCatalog* C = Catalog();
+	if (!C) return FFormKey();
+	if (Entry.Recipe != INDEX_NONE) return C->Recipes[Entry.Recipe].Created;
+	// A category: the first thing in it that can be built here (as the game's category pictures show one of their own).
+	const CEWorkshop::FWorkshop* W = Workshop();
+	TArray<const CEWorkshop::FMenuNode*> Open = { Entry.Menu };
+	while (Open.Num())
+	{
+		const CEWorkshop::FMenuNode* N = Open[0];
+		Open.RemoveAt(0);
+		if (!N) continue;
+		for (int32 R : N->Recipes)
+		{
+			if (C->IsForWorkshop(C->Recipes[R], W && W->bInterior) && (!Icons || !Icons->IsEmpty(C->Recipes[R].Created))) return C->Recipes[R].Created;
+		}
+		for (const CEWorkshop::FMenuNode& Child : N->Children) Open.Add(&Child);
+	}
+	return FFormKey();
+}
+
 void FCEWorkshopMode::Enter(const FFormKey& InWorkbench)
 {
 	if (bActive && Workbench == InWorkbench) return;
@@ -120,6 +144,7 @@ void FCEWorkshopMode::Exit()
 	HideActor(Mark);
 	Looked = FFormKey();
 	if (Root) Root->SetVisible(false);
+	if (RowView) RowView->Pictures.Reset();
 	UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: left"));
 }
 
@@ -471,6 +496,16 @@ void FCEWorkshopMode::Tick(float DeltaSeconds)
 	UpdateHeld(DeltaSeconds);
 	UpdateLooked();
 	if (!bShown) Refresh();
+	// Pictures rendered since: into the row.
+	if (Icons)
+	{
+		if (UCEWorkshopSubsystem* Ws = WorkshopOf(PC)) Icons->Tick(*Ws);
+		if (Icons->NumRendered() != IconsShown)
+		{
+			IconsShown = Icons->NumRendered();
+			Refresh();
+		}
+	}
 	if (Root) Root->Tick(DeltaSeconds);
 }
 
@@ -586,28 +621,50 @@ void FCEWorkshopMode::Refresh()
 	FSwfNode* NameField = Root->Find(TEXT("WorkshopBase_mc.ItemNameBase_mc.ItemName_tf"));
 	for (FSwfNode* N : RowNodes) if (Base) Base->RemoveChild(N);
 	RowNodes.Reset();
-	if (Base && NameField)
+	FSwfNode* Bracket = Root->Find(TEXT("WorkshopBase_mc.SelectionBracket_mc"));
+	if (Bracket) Bracket->SetVisible(Row.Num() > 0);
+	if (!Icons) Icons = MakeUnique<FCEWorkshopIcons>(PC->GetGameInstance());
+	if (!RowView && Client)
 	{
-		// Three either side of the pick, which sits in the selection bracket; the field is centre-aligned, so each is
-		// placed by its middle.
-		const FVector2f Centre(640.f, 588.f);
-		const float Step = 190.f;
+		RowView = SNew(SCEWorkshopRow);
+		RowView->StageSize = Root->GetMovie().StageSize;
+		Client->AddViewportWidgetContent(RowView.ToSharedRef(), 7);
+	}
+	if (RowView) RowView->Pictures.Reset();
+	if (Base && NameField && Bracket && View)
+	{
+		// The game's row: each entry's picture (rendered from its model), the pick in the selection bracket, its
+		// neighbours dimmer either side as far as the row's brackets reach. An entry with no picture (yet, or ever: an
+		// actor, a list) shows its name in its place.
+		const FBox2f Slot = View->GetStageBounds(*Bracket);
+		const FVector2f Centre = Slot.GetCenter();
+		const FVector2f Size = Slot.GetSize();
+		const float Step = Size.X * 1.08f;
+		const int32 Across = FMath::Max(1, int32((Centre.X - 80.f) / Step));
 		const float Width = NameField->GetLocalBounds(true).GetSize().X;
-		for (int32 d = -3; d <= 3; ++d)
+		for (int32 d = -Across; d <= Across; ++d)
 		{
 			const int32 i = Selected + d;
 			if (!Row.IsValidIndex(i)) continue;
+			const FVector2f At = Centre + FVector2f(d * Step, 0.f);
+			const FFormKey Picture = PictureOf(Row[i]);
+			const FSlateBrush* Brush = Icons->Get(Picture);
+			if (Brush && RowView)
+			{
+				const FVector2f Half = Size * (d == 0 ? 0.47f : 0.4f);
+				RowView->Pictures.Add({ FBox2f(At - Half, At + Half), Brush, d == 0 ? 1.f : 0.55f });
+				continue;
+			}
 			FSwfNode* T = Base->AddChild(FSwfNode::Create(NameField->GetMovieRef(), NameField->GetCharacter()), FString::Printf(TEXT("Row%d"), i));
 			if (!T) continue;
-			const float Scale = d == 0 ? 0.8f : 0.62f;
+			const float Scale = d == 0 ? 0.6f : 0.5f;
 			T->SetText(Row[i].Menu ? Row[i].Name.ToUpper() : Row[i].Name);
 			T->SetScale(Scale, Scale);
-			T->SetPosition(Centre + FVector2f(d * Step - Width * Scale * 0.5f, -12.f));
+			T->SetPosition(At + FVector2f(-Width * Scale * 0.5f, -12.f));
 			T->SetAlpha(d == 0 ? 1.f : 0.55f);
 			RowNodes.Add(T);
 		}
 	}
-	if (FSwfNode* Bracket = Root->Find(TEXT("WorkshopBase_mc.SelectionBracket_mc"))) Bracket->SetVisible(Row.Num() > 0);
 
 	// The pick (or what's looked at, or held): its name, description, what it needs and how much is to hand.
 	FString Name, Description;

@@ -29,6 +29,8 @@ class FCEWorkshopMode
 public:
 	explicit FCEWorkshopMode(ACEPlayerController* InOwner);
 	~FCEWorkshopMode();
+	FCEWorkshopMode(const FCEWorkshopMode&) = delete;
+	FCEWorkshopMode& operator=(const FCEWorkshopMode&) = delete;
 
 	void Enter(const FFormKey& Workbench);
 	void Exit();
@@ -106,6 +108,11 @@ private:
 	void Refresh();
 	void SetText(const TCHAR* Path, const FString& Text);
 	TArray<CEUI::FSwfNode*> RowNodes;
+	/** The row's pictures (rendered from each thing's model) over the movie, and what stands for a category. */
+	TUniquePtr<class FCEWorkshopIcons> Icons;
+	TSharedPtr<class SCEWorkshopRow> RowView;
+	int32 IconsShown = 0;
+	FFormKey PictureOf(const FEntry& Entry) const;
 	TArray<CEUI::FSwfNode*> RequirementNodes;
 
 	TSharedPtr<IInputProcessor> Keys;
