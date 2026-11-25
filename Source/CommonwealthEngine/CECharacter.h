@@ -273,6 +273,9 @@ public:
 	bool IsCloaked() const { return bCloaked; }
 	/** Server: a noise was made here now (a shot): those near enough notice a sneaker. */
 	void MakeNoise(float Loudness);
+	/** Server: breaks the light a shot or blow that hit here lands on, or Light itself (not null): it goes dark
+	 *  everywhere, in sparks, with the game's sound. False if there was none to break. */
+	bool BreakLight(const FHitResult* Hit, FFormKey Light = FFormKey());
 	/** Server: Observer has noticed this sneaker at least this far (0..1), as when struck by them. */
 	void Alert(ACECharacter* Observer, float Amount);
 	/** Server, players: how lit they are, 0 (dark) to 1 (daylight, their own light on), for being seen. */

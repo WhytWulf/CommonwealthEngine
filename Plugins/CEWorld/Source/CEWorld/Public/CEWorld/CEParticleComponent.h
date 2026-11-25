@@ -29,6 +29,7 @@ public:
 	void SetPartFrames(TArray<FNifTransform>&& Frames) { PartFrames = MoveTemp(Frames); }
 	/** Hidden objects stop emitting (what's out lives out its life). */
 	void SetEmitting(bool bOn) { bEmitting = bOn; }
+	bool IsEmitting() const { return bEmitting; }
 
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 

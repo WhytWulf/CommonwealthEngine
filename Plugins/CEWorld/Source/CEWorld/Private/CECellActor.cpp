@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
+#include "RHI.h"
 #include "CEWorld/CEPrintsSubsystem.h"
 #include "CEWorld/CEAudio.h"
 #include "CEWorld/CEParticleComponent.h"
@@ -239,14 +240,49 @@ ACECellActor::ACECellActor()
 	Settings.bOverride_BloomThreshold = true;
 }
 
+namespace
+{
+	// MegaLights (opt-in): the renderer samples a few lights per pixel and traces their shadows, so many shadowed lights
+	// cost about the same as a few. It needs the ray tracing scene; the sun keeps its virtual shadow maps.
+	void ApplyMegaLights(IConsoleVariable* Var);
+	TAutoConsoleVariable<int32> CVarMegaLights(TEXT("ce.MegaLights"), 0,
+		TEXT("1 = MegaLights: stochastic, ray-traced direct lighting for the cells' lights (a fixed cost per pixel however many ")
+		TEXT("lights; some noise on moving lights). Needs a ray tracing GPU. 0 = Unreal's usual per-light lighting."),
+		FConsoleVariableDelegate::CreateStatic(&ApplyMegaLights));
+
+	bool MegaLightsWanted() { return CVarMegaLights.GetValueOnGameThread() != 0 && GRHISupportsRayTracing; }
+
+	void ApplyMegaLights(IConsoleVariable*)
+	{
+		const bool bOn = MegaLightsWanted();
+		if (IConsoleVariable* Project = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MegaLights.EnableForProject")))
+		{
+			if ((Project->GetInt() != 0) != bOn) Project->Set(bOn ? 1 : 0, ECVF_SetByCode);
+		}
+		if (CVarMegaLights.GetValueOnGameThread() != 0 && !GRHISupportsRayTracing)
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("MegaLights: this GPU or RHI has no ray tracing; staying with per-light lighting"));
+		}
+		// Its shadows need the ray tracing scene now (turning it off waits for the next cell, unless Lumen wants it).
+		if (bOn) ACECellActor::UpdateRayTracing(false);
+		UE_LOG(LogCEWorld, Log, TEXT("MegaLights %s"), bOn ? TEXT("on") : TEXT("off"));
+	}
+}
+
 void ACECellActor::UpdateRayTracing(bool bLumen)
 {
 	// The ray tracing scene (every mesh's acceleration structure, always resident, rebuilt as cells stream in) serves
-	// only hardware Lumen: without it, it's video memory and loading hitches for nothing.
+	// only hardware Lumen and MegaLights: without them, it's video memory and loading hitches for nothing.
 	static TAutoConsoleVariable<int32> CVarRayTracing(TEXT("ce.Render.RayTracing"), -1,
-		TEXT("Ray tracing scene: -1 only where Lumen is on (ce.Lighting=1), 0 never, 1 always."));
+		TEXT("Ray tracing scene: -1 only where Lumen (ce.Lighting=1) or MegaLights (ce.MegaLights=1) is on, 0 never, 1 always."));
 	const int32 Wanted = CVarRayTracing.GetValueOnGameThread();
-	const bool bOn = Wanted < 0 ? bLumen : Wanted != 0;
+	const bool bMegaLights = MegaLightsWanted();
+	// (A command-line setting is applied before the delegate exists: kept in step here, at every cell load.)
+	if (IConsoleVariable* Project = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MegaLights.EnableForProject")); Project && (Project->GetInt() != 0) != bMegaLights)
+	{
+		Project->Set(bMegaLights ? 1 : 0, ECVF_SetByCode);
+	}
+	const bool bOn = Wanted < 0 ? (bLumen || bMegaLights) : Wanted != 0;
 	if (IConsoleVariable* Enable = IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.Enable")))
 	{
 		if (Enable->GetBool() != bOn)
@@ -587,6 +623,15 @@ bool ACECellActor::NotifyScripts()
 		// Scripts run on the server only.
 		if (GetNetMode() != NM_Client) Scripts->OnCellLoaded(this);
 		if (!EnableChangedHandle.IsValid()) EnableChangedHandle = Scripts->OnEnableChanged.AddUObject(this, &ACECellActor::OnReferenceEnableChanged);
+		if (!LightBrokenHandle.IsValid())
+		{
+			LightBrokenHandle = Scripts->OnLightBroken.AddWeakLambda(this, [this](const FFormKey& Reference) { ShowLightBroken(Reference, true); });
+		}
+		// Lights shot out before (this visit, an earlier one, or on the host before this player joined) stay dark.
+		for (const FFormKey& Reference : LightReferences)
+		{
+			if (Scripts->IsLightBroken(Reference)) ShowLightBroken(Reference, false);
+		}
 		if (GetNetMode() == NM_Client) Scripts->NoteEnableChildren(*this);
 		// Shown as the scripts have it now: what starts disabled may be enabled already, and what was taken or
 		// disabled since (on an earlier visit) stays gone.
@@ -734,6 +779,8 @@ void ACECellActor::EndPlay(const EEndPlayReason::Type Reason)
 		Scripts->OnCellUnloaded(this);
 		Scripts->OnEnableChanged.Remove(EnableChangedHandle);
 		EnableChangedHandle.Reset();
+		Scripts->OnLightBroken.Remove(LightBrokenHandle);
+		LightBrokenHandle.Reset();
 	}
 	StopCellAudio();
 	if (PendingTask.IsValid())
@@ -2800,6 +2847,7 @@ void ACECellActor::Tick(float DeltaSeconds)
 {
 	TickCellAudio();
 	Super::Tick(DeltaSeconds);
+	if (DyingLights.Num() || Sparks.Num()) TickBrokenLights(FPlatformTime::Seconds());
 	TickAnimated(DeltaSeconds);
 	for (FAnimatedInstance& Instance : Animated)
 	{
@@ -2841,6 +2889,233 @@ bool ACECellActor::IsPickupType(uint32 BaseType)
 		MakeTag("KEYM"), MakeTag("NOTE"), MakeTag("INGR") };
 	for (const uint32 T : Types) if (T == BaseType) return true;
 	return false;
+}
+
+// ---------------------------------------------------------------- lights shot out
+
+namespace
+{
+	TAutoConsoleVariable<bool> CVarBreakableLights(TEXT("ce.Lights.Breakable"), true,
+		TEXT("Shots and blows break lights: the bulb's own model, or a small fixture right at a light."));
+	TAutoConsoleVariable<float> CVarLightBreakRadius(TEXT("ce.Lights.BreakRadius"), 40.f,
+		TEXT("How near a light (cm) a hit on a small fixture must land to break it."));
+	TAutoConsoleVariable<float> CVarLightFixtureSize(TEXT("ce.Lights.FixtureSize"), 75.f,
+		TEXT("The largest object (bounding radius, cm) that counts as a light fixture: a hit on a wall beside a lamp doesn't break it."));
+	TAutoConsoleVariable<FString> CVarLightBreakEffect(TEXT("ce.Lights.BreakEffect"), TEXT("rl_SparksExplosion_LitBulb"),
+		TEXT("The explosion record (editor ID) whose model and sound play when a light breaks; empty: none."));
+
+	/** Bounding radius of what a hit touched: one instance's for a batch, the component's otherwise. */
+	double HitObjectRadius(const FHitResult& Hit)
+	{
+		const UPrimitiveComponent* Component = Hit.GetComponent();
+		if (!Component) return TNumericLimits<double>::Max();
+		if (const UInstancedStaticMeshComponent* Batch = Cast<UInstancedStaticMeshComponent>(Component); Batch && Batch->GetStaticMesh())
+		{
+			FTransform Instance;
+			if (!Batch->GetInstanceTransform(Hit.Item, Instance, true)) return TNumericLimits<double>::Max();
+			return Batch->GetStaticMesh()->GetBounds().SphereRadius * Instance.GetMaximumAxisScale();
+		}
+		return Component->Bounds.SphereRadius;
+	}
+}
+
+FFormKey ACECellActor::FindBreakableLight(const FHitResult& Hit) const
+{
+	if (!CVarBreakableLights.GetValueOnGameThread() || !Hit.GetComponent()) return FFormKey();
+	const FFormKey HitReference = ReferenceAt(Hit);
+	const double Radius = CVarLightBreakRadius.GetValueOnGameThread();
+	const bool bFixture = HitObjectRadius(Hit) <= CVarLightFixtureSize.GetValueOnGameThread();
+	FFormKey Best;
+	double BestDistance = Radius;
+	for (int32 i = 0; i < Lights.Num() && i < LightReferences.Num(); ++i)
+	{
+		const ULocalLightComponent* Light = Lights[i];
+		const FFormKey& Reference = LightReferences[i];
+		if (!Light || BrokenShown.Contains(Reference) || Light->bHiddenInGame || Light->Intensity <= 0.f) continue;
+		// The light's own model (a bulb, a lamp with its light in it).
+		if (!HitReference.IsNull() && Reference == HitReference) return Reference;
+		if (!bFixture) continue;
+		const double Distance = FVector::Dist(Light->GetComponentLocation(), Hit.ImpactPoint);
+		if (Distance < BestDistance)
+		{
+			BestDistance = Distance;
+			Best = Reference;
+		}
+	}
+	return Best;
+}
+
+bool ACECellActor::GetLightLocation(const FFormKey& Reference, FVector& OutLocation) const
+{
+	const int32 i = LightReferences.IndexOfByKey(Reference);
+	if (i == INDEX_NONE || !Lights.IsValidIndex(i) || !Lights[i]) return false;
+	OutLocation = Lights[i]->GetComponentLocation();
+	return true;
+}
+
+void ACECellActor::GetLightBreakEffect(const UWorld* World, FString& OutModel, FFormKey& OutSound)
+{
+	OutModel.Reset();
+	OutSound = FFormKey();
+	const FString EditorId = CVarLightBreakEffect.GetValueOnGameThread();
+	UCEWorldSubsystem* WorldData = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = WorldData && !EditorId.IsEmpty() ? WorldData->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	const FFormKey Explosion = Data->GetDatabase().FindByEditorId(CEData::MakeTag("EXPL"), EditorId);
+	FRecordData Record;
+	if (Explosion.IsNull() || !Data->GetDatabase().Read(Explosion, Record, Error))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Light break effect: no explosion %s in the game data"), *EditorId);
+		return;
+	}
+	const FString Model = Record.GetString(CEData::MakeTag("MODL"));
+	if (!Model.IsEmpty()) OutModel = CEData::MeshDataPath(Model);
+	// DATA: light, sound 1, sound 2, impact data set, ... (form IDs first).
+	OutSound = Record.GetFormKey(CEData::MakeTag("DATA"), 4);
+	UE_LOG(LogCEWorld, Log, TEXT("Light break effect %s (%s): model %s, sound %s"), *EditorId, *Explosion.ToString(), *OutModel, *OutSound.ToString());
+}
+
+void ACECellActor::ShowLightBroken(const FFormKey& Reference, bool bLive)
+{
+	if (Reference.IsNull() || BrokenShown.Contains(Reference)) return;
+	const double Now = FPlatformTime::Seconds();
+	bool bHere = false;
+	FVector Where = FVector::ZeroVector;
+	for (int32 i = 0; i < Lights.Num() && i < LightReferences.Num(); ++i)
+	{
+		ULocalLightComponent* Light = Lights[i];
+		if (!Light || LightReferences[i] != Reference) continue;
+		bHere = true;
+		Where = Light->GetComponentLocation();
+		if (bLive)
+		{
+			DyingLights.Add({ Light, Light->Intensity, Now });
+		}
+		else
+		{
+			// Dark: no light and no shadow (intensity, not visibility, which enabling and room culling own).
+			Light->SetIntensity(0.f);
+			Light->SetCastShadows(false);
+		}
+	}
+	if (!bHere) return;
+	BrokenShown.Add(Reference);
+	// Its glow goes: the light's own model, and small fixtures drawn on their own right at it. (Batched meshes
+	// share their materials with every copy in the cell, so they keep theirs.)
+	const double Radius = CVarLightBreakRadius.GetValueOnGameThread();
+	const double Fixture = CVarLightFixtureSize.GetValueOnGameThread();
+	int32 Darkened = 0;
+	for (UStaticMeshComponent* Mesh : MeshComponents)
+	{
+		if (!Mesh || Mesh->IsA<UInstancedStaticMeshComponent>()) continue;
+		const TArray<int32>* Items = ComponentItems.Find(Mesh);
+		const bool bOwn = Items && Items->Num() && !Items->ContainsByPredicate([&](int32 i) { return !PlacedItems.IsValidIndex(i) || PlacedItems[i].Reference != Reference; });
+		const bool bAtLight = Mesh->Bounds.SphereRadius <= Fixture && FVector::Dist(Mesh->Bounds.Origin, Where) <= Radius + Mesh->Bounds.SphereRadius;
+		if (!bOwn && !bAtLight) continue;
+		for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); ++Slot)
+		{
+			UMaterialInterface* Material = Mesh->GetMaterial(Slot);
+			FLinearColor Emissive;
+			if (!Material || !Material->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("Emissive")), Emissive)) continue;
+			if (FMath::Max3(Emissive.R, Emissive.G, Emissive.B) <= 0.f) continue;
+			UMaterialInstanceDynamic* Dark = UMaterialInstanceDynamic::Create(Material, this);
+			Dark->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(0, 0, 0, 1));
+			Mesh->SetMaterial(Slot, Dark);
+			++Darkened;
+		}
+	}
+	// A burst of the game's sparks where it was.
+	int32 NumSparks = 0;
+	if (bLive)
+	{
+		FString Model;
+		FFormKey Sound;
+		GetLightBreakEffect(GetWorld(), Model, Sound);
+		UCEWorldSubsystem* WorldData = GetWorld()->GetGameInstance() ? GetWorld()->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		UCEAssetCache* Cache = WorldData ? WorldData->GetAssetCache() : nullptr;
+		if (Cache && !Model.IsEmpty())
+		{
+			if (!Cache->FindParticles(Model))
+			{
+				FCEAssetLoadStats Stats;
+				Cache->LoadMeshes({ Model }, Stats);
+			}
+			if (const FCEParticleModel* Particles = Cache->FindParticles(Model))
+			{
+				UCEParticleComponent* Burst = NewObject<UCEParticleComponent>(this);
+				Burst->SetMobility(EComponentMobility::Movable);
+				Burst->SetupAttachment(RootComponent);
+				Burst->SetWorldLocation(Where);
+				Burst->RegisterComponent();
+				Burst->SetModel(Particles);
+				// An explosion's emitters burst on its sequence's keys; without one, its own looping controllers for a moment.
+				FSparkTiming Timing;
+				Timing.Start = Now;
+				Timing.End = Now + 0.35;
+				if (const FNifSequence* Sequence = Particles->Sequences.FindByPredicate([](const FNifSequence& S) { return S.Emitters.Num() > 0; }))
+				{
+					Timing.Sequence = Sequence->Name;
+					Timing.SequenceStart = Sequence->StartTime;
+					Timing.End = Now + FMath::Clamp(double(Sequence->StopTime - Sequence->StartTime), 0.1, 4.0);
+					Burst->SetSequence(Timing.Sequence, Timing.SequenceStart);
+				}
+				UE_LOG(LogCEWorld, Log, TEXT("Light sparks %s: %d systems, sequence %s (%.2f s)"), *Model, Particles->Systems.Num(),
+					Timing.Sequence.IsEmpty() ? TEXT("none") : *Timing.Sequence, Timing.End - Now);
+				Sparks.Add(Burst);
+				SparkTimings.Add(MoveTemp(Timing));
+				NumSparks = 1;
+			}
+		}
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Light %s shown broken%s: %d glowing surfaces darkened%s"), *Reference.ToString(), bLive ? TEXT(" (live)") : TEXT(""),
+		Darkened, NumSparks ? TEXT(", sparks") : bLive ? TEXT(", no sparks (see ce.Lights.BreakEffect)") : TEXT(""));
+}
+
+void ACECellActor::TickBrokenLights(double Now)
+{
+	// Flickers, fainter each time, for half a second, then dark.
+	constexpr double Dying = 0.5;
+	for (int32 i = DyingLights.Num() - 1; i >= 0; --i)
+	{
+		FDyingLight& D = DyingLights[i];
+		ULocalLightComponent* Light = D.Light.Get();
+		const double Age = Now - D.Start;
+		if (!Light || Age >= Dying)
+		{
+			if (Light)
+			{
+				Light->SetIntensity(0.f);
+				Light->SetCastShadows(false);
+			}
+			DyingLights.RemoveAtSwap(i);
+			continue;
+		}
+		const bool bFlash = FMath::Frac(Age * 23.0 + D.Start) < 0.45;
+		Light->SetIntensity(bFlash ? D.Intensity * float(1.0 - Age / Dying) * 1.3f : 0.f);
+	}
+	// Sparks stop coming after a moment, and go once the last has burnt out.
+	for (int32 i = Sparks.Num() - 1; i >= 0; --i)
+	{
+		UCEParticleComponent* Burst = Sparks[i];
+		FSparkTiming& Timing = SparkTimings[i];
+		if (Burst && !Timing.bCounted && Now - Timing.Start > 0.25)
+		{
+			Timing.bCounted = true;
+			UE_LOG(LogCEWorld, Log, TEXT("Light sparks: %d in the air"), Burst->NumLiveParticles());
+		}
+		if (Burst && Now < Timing.End && !Timing.Sequence.IsEmpty()) Burst->SetSequence(Timing.Sequence, Timing.SequenceStart + float(Now - Timing.Start));
+		if (Burst && Now >= Timing.End && Burst->IsEmitting())
+		{
+			Burst->SetEmitting(false);
+		}
+		if (!Burst || (Now >= Timing.End + 0.2 && Burst->NumLiveParticles() == 0) || Now >= Timing.End + 5.0)
+		{
+			if (Burst) Burst->DestroyComponent();
+			Sparks.RemoveAtSwap(i);
+			SparkTimings.RemoveAtSwap(i);
+		}
+	}
 }
 
 FFormKey ACECellActor::ReferenceAt(const FHitResult& Hit) const

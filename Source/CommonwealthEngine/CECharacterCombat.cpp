@@ -32,6 +32,7 @@
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEInventory.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CECellActor.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -859,8 +860,34 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: %s %s, hits %s"), bGun ? TEXT("fires") : TEXT("swings"),
 		bWeapon ? *Weapon.EditorId : TEXT("fists"), Victim ? *Victim->GetScriptReference().ToString() : bHit && Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("nothing"));
 	if (Victim) Victim->ApplyDamage(Damage, this, bWeapon ? GetEquippedWeapon() : FFormKey());
-	// A shot into the ground: a small crater on every machine.
-	else if (bGun && bHit && Hit.ImpactNormal.Z > 0.5) MulticastShotMark(Hit.ImpactPoint);
+	else if (bHit && !BreakLight(&Hit))
+	{
+		// A shot into the ground: a small crater on every machine.
+		if (bGun && Hit.ImpactNormal.Z > 0.5) MulticastShotMark(Hit.ImpactPoint);
+	}
+}
+
+bool ACECharacter::BreakLight(const FHitResult* Hit, FFormKey Light)
+{
+	if (!HasAuthority()) return false;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return false;
+	ACECellActor* Cell = Hit ? Cast<ACECellActor>(Hit->GetActor()) : nullptr;
+	if (Light.IsNull() && Cell) Light = Cell->FindBreakableLight(*Hit);
+	if (Light.IsNull()) return false;
+	FVector Where = Hit ? FVector(Hit->ImpactPoint) : GetActorLocation();
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		if (It->GetLightLocation(Light, Where)) break;
+	}
+	// Dark here, then (replicated) everywhere.
+	if (!Scripts->BreakLight(Light)) return false;
+	FString Model;
+	FFormKey Sound;
+	ACECellActor::GetLightBreakEffect(GetWorld(), Model, Sound);
+	if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Sound.IsNull()) State->PlaySoundForAll(Sound, &Where, nullptr);
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat: %s broke light %s at %s"), *GetScriptReference().ToString(), *Light.ToString(), *Where.ToCompactString());
+	return true;
 }
 
 void ACECharacter::MulticastShotMark_Implementation(FVector_NetQuantize Where)

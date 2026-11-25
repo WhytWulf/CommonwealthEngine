@@ -109,6 +109,14 @@ public:
 
 	/** The reference a trace hit, if it's one of this cell's objects. */
 	FFormKey ReferenceAt(const FHitResult& Hit) const;
+	/** The light a shot or blow that hit here breaks, if any: the light's own model (a bulb), or a small fixture right
+	 *  at a light (ce.Lights.BreakRadius). Null if none, or it's broken already. */
+	FFormKey FindBreakableLight(const FHitResult& Hit) const;
+	/** Where a light of this cell is (false if it has none). */
+	bool GetLightLocation(const FFormKey& Reference, FVector& OutLocation) const;
+	TConstArrayView<FFormKey> GetLightReferences() const { return LightReferences; }
+	/** The game's spark burst for a breaking light: its model and sound (null/empty when the data has none). */
+	static void GetLightBreakEffect(const UWorld* World, FString& OutModel, FFormKey& OutSound);
 	/** What a trace hit, if it's one of this cell's objects: reference, base, plugin, mesh, collision (the inspect command). */
 	FString Describe(const FHitResult& Hit) const;
 
@@ -249,6 +257,18 @@ public:
 	 * triggers and automatic load doors enabled with the player already inside them act at once, as the game's do.
 	 */
 	void OnReferenceEnableChanged(const FFormKey& Reference, bool bEnabled);
+	/** A light broken (bLive: just now, so it flickers out in sparks; else it's just dark). */
+	void ShowLightBroken(const FFormKey& Reference, bool bLive);
+	void TickBrokenLights(double Now);
+	FDelegateHandle LightBrokenHandle;
+	struct FDyingLight { TWeakObjectPtr<class ULocalLightComponent> Light; float Intensity = 0.f; double Start = 0.0; };
+	TArray<FDyingLight> DyingLights;
+	TSet<FFormKey> BrokenShown;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UCEParticleComponent>> Sparks;
+	/** Per burst in Sparks: when it started, when it stops emitting, the model's sequence it plays (if any). */
+	struct FSparkTiming { double Start = 0.0; double End = 0.0; FString Sequence; float SequenceStart = 0.f; bool bCounted = false; };
+	TArray<FSparkTiming> SparkTimings;
 	/**
 	 * References shown or hidden (enabled or disabled): their components, their instances in batches, their lights.
 	 * Hidden in game (not visibility, which the room culling sets).

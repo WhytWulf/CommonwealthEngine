@@ -350,6 +350,12 @@ private:
 	FCENetEnables WorldEnables;
 	UPROPERTY(Replicated)
 	FCENetAnimations WorldAnimations;
+	/** Lights shot out (session-wide, as WorldEnables). */
+	UPROPERTY(ReplicatedUsing = OnRep_BrokenLights)
+	TArray<FCENetForm> BrokenLights;
+	UFUNCTION()
+	void OnRep_BrokenLights();
+	void ResetBrokenLights();
 	void StartWorldReplication();
 	void SetEnableItem(const FFormKey& Reference, bool bEnabled);
 	void ResetEnableItems();

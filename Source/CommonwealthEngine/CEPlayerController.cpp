@@ -1471,8 +1471,26 @@ void ACEPlayerController::TickNetTest()
 		}
 		else if (NetTestStep == 2 && Host->IsShowingFirstPersonPose() && Host->GetFirstPersonPoseClip().Contains(TEXT("/furniture/")))
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("saw the host shimmer while unnoticed, then as is, then its arms follow the Pip-Boy pickup (%s)"),
-				*Host->GetFirstPersonPoseClip()));
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: the host's arms follow the Pip-Boy pickup (%s)"), *Host->GetFirstPersonPoseClip());
+			NetTestStep = 3;
+		}
+		else if (NetTestStep == 3)
+		{
+			// The light the host broke: dark in this machine's cell.
+			const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			for (const FFormKey& Light : Scripts ? Scripts->GetBrokenLights() : TSet<FFormKey>())
+			{
+				for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+				{
+					const int32 i = It->GetLightReferences().IndexOfByKey(Light);
+					if (i == INDEX_NONE) continue;
+					FVector Where;
+					It->GetLightLocation(Light, Where);
+					Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("saw the host shimmer while unnoticed, then as is, follow the Pip-Boy pickup, and break light %s"),
+						*Light.ToString()));
+					return;
+				}
+			}
 		}
 		return;
 	}
@@ -1821,6 +1839,27 @@ void ACEPlayerController::sneak(int32 On)
 	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
 	if (!Me) return;
 	Me->SetSneaking(On < 0 ? !Me->IsSneaking() : On != 0);
+}
+
+void ACEPlayerController::breaklight()
+{
+	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+	if (!Me || !HasAuthority()) return;
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	FFormKey Best;
+	double BestDistance = TNumericLimits<double>::Max();
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		for (const FFormKey& Light : It->GetLightReferences())
+		{
+			FVector Where;
+			if ((Scripts && Scripts->IsLightBroken(Light)) || !It->GetLightLocation(Light, Where)) continue;
+			const double Distance = FVector::Dist(Where, Me->GetActorLocation());
+			if (Distance < BestDistance) { BestDistance = Distance; Best = Light; }
+		}
+	}
+	UE_LOG(LogCommonwealth, Display, TEXT("breaklight: %s (%.0f cm away): %s"), *Best.ToString(), BestDistance,
+		!Best.IsNull() && Me->BreakLight(nullptr, Best) ? TEXT("broken") : TEXT("nothing broken"));
 }
 
 void ACEPlayerController::presskey(const FString& Key, float Hold)

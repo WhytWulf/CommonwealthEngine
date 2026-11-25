@@ -666,3 +666,14 @@ bool UCEScriptSubsystem::RevealMapMarker(const FFormKey& Marker, bool bDiscovere
 	if (bDiscovered) State->DiscoveredMarkers.Add(Marker, &bFound);
 	return !bAlready || (bDiscovered && !bFound);
 }
+
+bool UCEScriptSubsystem::BreakLight(const FFormKey& Reference)
+{
+	if (Reference.IsNull()) return false;
+	bool bWas = false;
+	BrokenLights.Add(Reference, &bWas);
+	if (bWas) return false;
+	UE_LOG(LogCEWorld, Log, TEXT("Light %s broken"), *Reference.ToString());
+	OnLightBroken.Broadcast(Reference);
+	return true;
+}

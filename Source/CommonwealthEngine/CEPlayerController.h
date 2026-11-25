@@ -576,6 +576,9 @@ public:
 	/** Sneaking on (1), off (0) or toggled (as Ctrl does). */
 	UFUNCTION(Exec)
 	void sneak(int32 On = -1);
+	/** Host, testing: breaks the light nearest the player (as a shot would). */
+	UFUNCTION(Exec)
+	void breaklight();
 	/** Tests: presses a key (an Unreal key name: Tab, E...) through Slate, as if typed, and lets it go after Hold seconds. */
 	UFUNCTION(Exec)
 	void presskey(const FString& Key, float Hold = 0.1f);

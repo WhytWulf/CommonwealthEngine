@@ -1847,7 +1847,7 @@ void ACEGameMode::TickNetTest()
 			bNetTestSawRemoteJoin = true;
 			NetTestSneakAt = Now + 4.0;
 		}
-		if (bNetTestSawRemoteJoin && Host && Rate && NetTestSneakStep < 3 && Now >= NetTestSneakAt)
+		if (bNetTestSawRemoteJoin && Host && Rate && NetTestSneakStep < 4 && Now >= NetTestSneakAt)
 		{
 			switch (NetTestSneakStep++)
 			{
@@ -1862,17 +1862,22 @@ void ACEGameMode::TickNetTest()
 				UE_LOG(LogCommonwealth, Display, TEXT("Net test: host is noticed"));
 				NetTestSneakAt = Now + 10.0;
 				break;
-			default:
+			case 2:
 				Rate->Set(1.5f, ECVF_SetByConsole);
 				Host->SetSneaking(false);
 				UE_LOG(LogCommonwealth, Display, TEXT("Net test: host takes the Pip-Boy: %s"),
 					Host->UseFurnitureReference(FFormKey(TEXT("Fallout4.esm"), 0x075039)) ? TEXT("in the furniture") : TEXT("no furniture"));
+				NetTestSneakAt = Now + 8.0;
+				break;
+			default:
+				// A light shot out: dark for the remote player too.
+				if (ACEPlayerController* PC = Cast<ACEPlayerController>(GetWorld()->GetFirstPlayerController())) PC->breaklight();
 				break;
 			}
 		}
-		if (bNetTestSawRemoteJoin && NetTestSneakStep >= 3 && Server->NumJoined() == 1)
+		if (bNetTestSawRemoteJoin && NetTestSneakStep >= 4 && Server->NumJoined() == 1)
 		{
-			Finish(true, TEXT("remote player joined, watched the host sneak and take the Pip-Boy, and left"));
+			Finish(true, TEXT("remote player joined, watched the host sneak, take the Pip-Boy and break a light, and left"));
 		}
 	}
 	else if (NetTest == TEXT("server_reject"))

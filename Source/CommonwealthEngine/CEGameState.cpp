@@ -375,6 +375,7 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, WorkshopScrapped);
 	DOREPLIFETIME(ACEGameState, WorldEnables);
 	DOREPLIFETIME(ACEGameState, WorldAnimations);
+	DOREPLIFETIME(ACEGameState, BrokenLights);
 }
 
 // ---------------------------------------------------------------- the world as the host's scripts have it
@@ -387,6 +388,13 @@ void ACEGameState::StartWorldReplication()
 	Scripts->OnEnableOverride.AddWeakLambda(this, [this](const FFormKey& Reference, bool bEnabled) { SetEnableItem(Reference, bEnabled); });
 	Scripts->OnEnableOverridesReset.AddWeakLambda(this, [this] { ResetEnableItems(); });
 	Scripts->OnObjectAnimation.AddWeakLambda(this, [this](const FFormKey& Reference, const FString& Sequence) { SetAnimationItem(Reference, Sequence); });
+	ResetBrokenLights();
+	Scripts->OnLightBroken.AddWeakLambda(this, [this](const FFormKey& Reference)
+	{
+		if (Reference.IsNull() || Reference.Plugin == FName(TEXT("<runtime>"))) return;
+		BrokenLights.AddUnique(FCENetForm(Reference));
+	});
+	Scripts->OnBrokenLightsReset.AddWeakLambda(this, [this] { ResetBrokenLights(); });
 	Scripts->OnDoorChanged.AddWeakLambda(this, [this](const FFormKey& Reference, bool bOpen)
 	{
 		// Opened or shut since: that's how it is now, not as its last sequence left it.
@@ -399,6 +407,27 @@ void ACEGameState::StartWorldReplication()
 		}
 		SetDoor(Reference, bOpen);
 	});
+}
+
+void ACEGameState::ResetBrokenLights()
+{
+	BrokenLights.Reset();
+	if (const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+	{
+		for (const FFormKey& Reference : Scripts->GetBrokenLights())
+		{
+			if (Reference.Plugin != FName(TEXT("<runtime>"))) BrokenLights.Add(FCENetForm(Reference));
+		}
+	}
+}
+
+void ACEGameState::OnRep_BrokenLights()
+{
+	// Remote players: the host's broken lights (the list only grows during a session; a host's save load resets it
+	// there, and the dark lights here stay dark until the cell reloads).
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Scripts || HasAuthority()) return;
+	for (const FCENetForm& Light : BrokenLights) Scripts->BreakLight(Light.ToFormKey());
 }
 
 void ACEGameState::SetEnableItem(const FFormKey& Reference, bool bEnabled)

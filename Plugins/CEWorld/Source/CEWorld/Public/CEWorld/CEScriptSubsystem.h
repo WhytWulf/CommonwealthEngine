@@ -166,6 +166,15 @@ public:
 	TMulticastDelegate<void(const FFormKey& Reference, bool bEnabled)> OnEnableOverride;
 	/** Host: the enable overrides were replaced wholesale (a save was read). */
 	TMulticastDelegate<void()> OnEnableOverridesReset;
+	/** Lights shot out (kept in saves; the game module replicates them to remote players). */
+	bool IsLightBroken(const FFormKey& Reference) const { return BrokenLights.Contains(Reference); }
+	const TSet<FFormKey>& GetBrokenLights() const { return BrokenLights; }
+	/** A light shot out: on the host by a shot or blow, on remote players as the host has it. Loaded cells show it
+	 *  (OnLightBroken); false if it already was. */
+	bool BreakLight(const FFormKey& Reference);
+	TMulticastDelegate<void(const FFormKey& Reference)> OnLightBroken;
+	/** The broken lights were replaced wholesale (a save was read). */
+	TMulticastDelegate<void()> OnBrokenLightsReset;
 	const TMap<FFormKey, bool>& GetEnableOverrides() const { return EnableOverrides; }
 	/** Remote players: one of the host's enable overrides (these machines run no scripts of their own). */
 	void ApplyHostEnable(const FFormKey& Reference, bool bEnabled);
@@ -543,6 +552,7 @@ public:
 	CEScript::FScriptVM* GetVM() const { return VM.Get(); }
 
 private:
+	TSet<FFormKey> BrokenLights;
 	void SetEnabledImpl(const FFormKey& Reference, bool bEnabled, bool bHere);
 	bool EnsureVM();
 	TSharedRef<CEScript::FScriptGameObject> GetObject(const FFormKey& Form);
