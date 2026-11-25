@@ -268,6 +268,11 @@ public:
 	FString AssembleActorParts(const FString& SkeletonPath, TArray<FString>& Parts);
 	const FCEActorModel* FindActorModel(const FString& Path) const { const TUniquePtr<FCEActorModel>* Found = ActorModels.Find(Path); return Found ? Found->Get() : nullptr; }
 	/**
+	 * An actor model (loaded with LoadActorModels) as a static mesh, as its bones pose it: for showing an actor where
+	 * a still picture is wanted (the workshop's ghost and menu pictures of turrets). No collision. Kept.
+	 */
+	UStaticMesh* BuildPosedMesh(const FString& Path);
+	/**
 	 * A model as a skeletal mesh on a skeleton (both loaded with LoadActorModels): the skeleton's bones plus any the
 	 * model adds, in the skeleton's rest pose. Meshes on one skeleton share a USkeleton, so they can follow one pose.
 	 * Null if either isn't loaded or the model has nothing to draw.
@@ -364,6 +369,8 @@ private:
 	FWaterType LodWater;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UMaterialInterface>> WaterMaterials;
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<UStaticMesh>> PosedMeshes;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UMaterialInterface>> SplineMaterials;
 	TMap<TObjectKey<UMaterialInterface>, uint8> SkinFlags;

@@ -23,6 +23,7 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Components/CapsuleComponent.h"
 #include "EngineUtils.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -367,7 +368,29 @@ void FCEWorkshopMode::UpdateLooked()
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEWorkshopLook), true, PC->GetPawn());
 		if (Mark.IsValid()) Params.AddIgnoredActor(Mark.Get());
 		FHitResult Hit;
-		if (World->LineTraceSingleByChannel(Hit, Eyes, Eyes + ViewRot.Vector() * Reach, ECC_Visibility, Params) && W->Contains(Hit.ImpactPoint))
+		const bool bHit = World->LineTraceSingleByChannel(Hit, Eyes, Eyes + ViewRot.Vector() * Reach, ECC_Visibility, Params);
+		// Built actors (turrets) first: characters don't stop the look trace, so the aim against their capsules, nearer
+		// than what the trace hit.
+		const FVector RayEnd = bHit ? Hit.ImpactPoint : Eyes + ViewRot.Vector() * Reach;
+		double Nearest = TNumericLimits<double>::Max();
+		for (TActorIterator<ACECharacter> It(World); It; ++It)
+		{
+			const FCEWorkshopItem* Item = Ws->GetItems().Find(It->GetActorReference());
+			const UCapsuleComponent* Capsule = It->GetCapsuleComponent();
+			if (!Item || !Capsule || It->GetActorReference().IsNull()) continue;
+			const FVector Centre = Capsule->GetComponentLocation();
+			const FVector OnRay = FMath::ClosestPointOnSegment(Centre, Eyes, RayEnd + ViewRot.Vector() * Capsule->GetScaledCapsuleRadius());
+			const FVector Off = OnRay - Centre;
+			if (FVector(Off.X, Off.Y, 0.0).Size() > Capsule->GetScaledCapsuleRadius() + 20.0 || FMath::Abs(Off.Z) > Capsule->GetScaledCapsuleHalfHeight() + 20.0) continue;
+			const double Along = FVector::Dist(Eyes, OnRay);
+			if (Along >= Nearest) continue;
+			Nearest = Along;
+			Now = Item->Reference;
+			NowBase = Item->Base;
+			bNowBuilt = true;
+			At = CEWorld::ToUnrealTransform(Item->Placement);
+		}
+		if (Now.IsNull() && bHit && W->Contains(Hit.ImpactPoint))
 		{
 			Now = Ws->ItemAt(Hit);
 			if (!Now.IsNull())

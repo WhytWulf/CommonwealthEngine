@@ -2263,3 +2263,59 @@ void UCEAssetCache::Trim(UWorld* World, bool bForce)
 		if (GEngine && DroppedBytes > 64ll * 1024 * 1024) GEngine->ForceGarbageCollection(true);
 	}
 }
+
+UStaticMesh* UCEAssetCache::BuildPosedMesh(const FString& Path)
+{
+	if (const TObjectPtr<UStaticMesh>* Found = PosedMeshes.Find(Path)) return *Found;
+	const FCEActorModel* Model = FindActorModel(Path);
+	if (!Model || Model->Sections.IsEmpty()) return nullptr;
+	FMeshDescription Description;
+	FStaticMeshAttributes Attributes(Description);
+	Attributes.Register();
+	TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+	TVertexInstanceAttributesRef<FVector3f> Normals = Attributes.GetVertexInstanceNormals();
+	TVertexInstanceAttributesRef<FVector3f> Tangents = Attributes.GetVertexInstanceTangents();
+	TVertexInstanceAttributesRef<float> Signs = Attributes.GetVertexInstanceBinormalSigns();
+	TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+	TVertexInstanceAttributesRef<FVector4f> Colors = Attributes.GetVertexInstanceColors();
+	UVs.SetNumChannels(1);
+	UStaticMesh* Mesh = NewObject<UStaticMesh>(this, NAME_None, RF_Transient);
+	int32 Triangles = 0;
+	for (int32 s = 0; s < Model->Sections.Num(); ++s)
+	{
+		const FCEActorSection& Section = Model->Sections[s];
+		const FName Slot(*FString::Printf(TEXT("S%d"), s));
+		const FPolygonGroupID Group = Description.CreatePolygonGroup();
+		Attributes.GetPolygonGroupMaterialSlotNames()[Group] = Slot;
+		Mesh->GetStaticMaterials().Add(FStaticMaterial(Section.Material ? Section.Material : UMaterial::GetDefaultMaterial(MD_Surface), Slot, Slot));
+		TArray<FVertexInstanceID> Instances;
+		Instances.Reserve(Section.Positions.Num());
+		for (int32 v = 0; v < Section.Positions.Num(); ++v)
+		{
+			const FVertexID Vertex = Description.CreateVertex();
+			Positions[Vertex] = Section.Positions[v];
+			const FVertexInstanceID Id = Description.CreateVertexInstance(Vertex);
+			Normals[Id] = Section.Normals.IsValidIndex(v) ? Section.Normals[v] : FVector3f::UpVector;
+			Tangents[Id] = Section.Tangents.IsValidIndex(v) ? FVector3f(Section.Tangents[v]) : FVector3f::ForwardVector;
+			Signs[Id] = Section.Tangents.IsValidIndex(v) && Section.Tangents[v].W < 0.f ? -1.f : 1.f;
+			UVs.Set(Id, 0, Section.UVs.IsValidIndex(v) ? Section.UVs[v] : FVector2f::ZeroVector);
+			Colors[Id] = Section.Colors.IsValidIndex(v) ? FVector4f(FLinearColor(Section.Colors[v])) : FVector4f(1.f, 1.f, 1.f, 1.f);
+			Instances.Add(Id);
+		}
+		for (int32 t = 0; t + 2 < Section.Triangles.Num(); t += 3)
+		{
+			const int32 A = Section.Triangles[t], B = Section.Triangles[t + 1], C = Section.Triangles[t + 2];
+			if (!Instances.IsValidIndex(A) || !Instances.IsValidIndex(B) || !Instances.IsValidIndex(C) || A == B || B == C || A == C) continue;
+			Description.CreateTriangle(Group, { Instances[A], Instances[B], Instances[C] });
+			++Triangles;
+		}
+	}
+	UStaticMesh::FBuildMeshDescriptionsParams Params;
+	Params.bFastBuild = true;
+	Params.bCommitMeshDescription = false;
+	Params.bMarkPackageDirty = false;
+	Params.bBuildSimpleCollision = false;
+	if (Triangles == 0 || !Mesh->BuildFromMeshDescriptions({ &Description }, Params)) return nullptr;
+	PosedMeshes.Add(Path, Mesh);
+	return Mesh;
+}

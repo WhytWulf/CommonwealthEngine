@@ -3,6 +3,7 @@
 #include "CEData/FormDatabase.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
+#include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEAssetCache.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CECoordinates.h"
@@ -158,6 +159,22 @@ const TArray<UCEWorkshopSubsystem::FPart>& UCEWorkshopSubsystem::PartsOf(const F
 	if (!Data || !Cache) { PartsCache.Remove(Base); static TArray<FPart> None; return None; }
 	const FFormDatabase& Db = Data->GetDatabase();
 	FString Error;
+	if (IsActorBase(Base))
+	{
+		// An actor (a turret): its look's models as its bones pose them (the character itself is the game mode's).
+		FCEActorLook Look;
+		if (!CEWorld::ResolveLook(*Data, CEWorld::AppearanceOf(*Data, Base), Look, Error)) return Parts;
+		TArray<FString> Paths = Look.Body;
+		Paths.Append(Look.Head);
+		FCEAssetLoadStats Stats;
+		Cache->LoadActorModels(Paths, Stats);
+		for (const FString& Path : Paths)
+		{
+			if (UStaticMesh* Mesh = Cache->BuildPosedMesh(Path)) Parts.Add({ Mesh, FTransform::Identity, FString() });
+		}
+		if (Parts.IsEmpty()) UE_LOG(LogCEWorld, Log, TEXT("Workshop: actor %s has no model to show (%d paths)"), *Base.ToString(), Paths.Num());
+		return Parts;
+	}
 	auto Decode = [&](const FFormKey& Form, FBaseObject& Out)
 	{
 		FRecordData R;
@@ -196,9 +213,22 @@ const TArray<UCEWorkshopSubsystem::FPart>& UCEWorkshopSubsystem::PartsOf(const F
 	return Parts;
 }
 
+bool UCEWorkshopSubsystem::IsActorBase(const FFormKey& Base)
+{
+	if (const bool* Found = ActorBases.Find(Base)) return *Found;
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	FRecordData R;
+	FString Error;
+	const bool bActor = Data && Data->GetDatabase().Read(Base, R, Error) && (R.Type == MakeTag("NPC_") || R.Type == MakeTag("LVLN"));
+	if (Data) ActorBases.Add(Base, bActor);
+	return bActor;
+}
+
 void UCEWorkshopSubsystem::Draw(const FCEWorkshopItem& Item)
 {
 	Undraw(Item.Reference);
+	// Actors (turrets) are characters, which the game mode places like any other actor.
+	if (IsActorBase(Item.Base)) return;
 	UWorld* World = GetWorld();
 	if (!World) return;
 	if (!Holder)

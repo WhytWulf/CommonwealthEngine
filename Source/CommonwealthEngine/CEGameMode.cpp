@@ -1550,6 +1550,33 @@ void ACEGameMode::TickActors()
 			Arrived.Add(Actor);
 		}
 	}
+	// Actors built in settlements (turrets): placed like the rest, where the workshop has them.
+	TMap<FFormKey, FPlacement> Built;
+	if (UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>())
+	{
+		for (const TPair<FFormKey, FCEWorkshopItem>& Item : Ws->GetItems())
+		{
+			if (!Ws->IsActorBase(Item.Value.Base)) continue;
+			FCellRenderList::FActor& Actor = Arrived.AddDefaulted_GetRef();
+			Actor.Reference = Item.Key;
+			Actor.Base = Item.Value.Base;
+			Actor.Placement = Item.Value.Placement;
+			Built.Add(Item.Key, Item.Value.Placement);
+		}
+	}
+	// Moved in workshop mode since it was placed: there now.
+	for (const TPair<FFormKey, FPlacement>& B : Built)
+	{
+		ACECharacter* Character = PlacedCharacters.FindRef(B.Key).Get();
+		const FPlacement* Was = BuiltActorPlacements.Find(B.Key);
+		if (Character && Was && !Was->Position.Equals(B.Value.Position, 0.5f))
+		{
+			const FTransform Place = CEWorld::ToUnrealTransform(B.Value);
+			Character->SetActorRotation(FRotator(0.0, Place.Rotator().Yaw - 90.0, 0.0));
+			Character->PlaceFeetAt(Place.GetLocation());
+		}
+		BuiltActorPlacements.Add(B.Key, B.Value);
+	}
 	auto Consider = [&](const FCellRenderList::FActor& Actor, const FFormKey& Cell)
 	{
 		// Disabled (from the start, or by a script since), or moved elsewhere by a script: not here.

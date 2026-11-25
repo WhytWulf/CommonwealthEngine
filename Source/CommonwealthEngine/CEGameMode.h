@@ -87,6 +87,8 @@ private:
 	/** Server: characters for the loaded cells' placed actors (spawned as cells load, removed as they unload). */
 	void TickActors();
 	TMap<FFormKey, TWeakObjectPtr<class ACECharacter>> PlacedCharacters;
+	/** Where built actors (turrets) were last placed (see TickActors): moved since, their characters follow. */
+	TMap<FFormKey, FPlacement> BuiltActorPlacements;
 	double NextActorSync = 0.0;
 	uint32 GetOrCreateConnection(ACEPlayerController* Controller);
 	ACEPlayerController* FindController(uint32 Connection) const;

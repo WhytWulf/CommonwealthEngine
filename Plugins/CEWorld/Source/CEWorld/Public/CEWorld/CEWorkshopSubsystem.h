@@ -82,6 +82,8 @@ public:
 	CEWorkshop::FRatings RatingsOf(const FFormKey& Workbench, const FFormKey& Extra = FFormKey());
 	/** A base's rating actor values (PRPS; empty if it gives none). */
 	const TArray<TPair<FFormKey, float>>& RatingValuesOf(const FFormKey& Base);
+	/** Whether a base is an actor (NPC_, LVLN: turrets): built as a character the game mode places, not drawn here. */
+	bool IsActorBase(const FFormKey& Base);
 	/** Debugging: how what's built is being drawn. */
 	void DescribeDrawing(TArray<FString>& Lines) const;
 
@@ -118,6 +120,7 @@ private:
 	TMap<FFormKey, TArray<FPart>> PartsCache;
 	TMap<FFormKey, TArray<FSnapPoint>> SnapCache;
 	TMap<FFormKey, TArray<TPair<FFormKey, float>>> RatingCache;
+	TMap<FFormKey, bool> ActorBases;
 	void Draw(const FCEWorkshopItem& Item);
 	void Undraw(const FFormKey& Reference);
 	void ShowInCells(const FFormKey& Reference, bool bShown);
