@@ -164,6 +164,9 @@ private:
 	double NetTestStart = 0;
 	bool bNetTestSawRemoteJoin = false;
 	double NetTestDoorTime = 0;
+	/** Scenario sneak: when the host's next step is due, and which. */
+	double NetTestSneakAt = 0;
+	int32 NetTestSneakStep = 0;
 	/** server_door: a reference disabled and an object animated before anyone joins (what a late joiner must see). */
 	bool bNetTestWorldSet = false;
 

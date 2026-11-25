@@ -134,6 +134,13 @@ void UCEScriptSubsystem::RegisterCombatNatives()
 	});
 	V.RegisterNative(Actor, TEXT("StopCombat"), [this, Self](FNativeCall& C) { if (OnStartCombat) OnStartCombat(Self(C), FFormKey()); });
 	V.RegisterNative(Actor, TEXT("StopCombatAlarm"), [this, Self](FNativeCall& C) { if (OnStartCombat) OnStartCombat(Self(C), FFormKey()); });
+	V.RegisterNative(Actor, TEXT("IsSneaking"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(IsSneakingOf && IsSneakingOf(Self(C))); });
+	// akOther.IsDetectedBy(akObserver)
+	V.RegisterNative(Actor, TEXT("IsDetectedBy"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Observer = ArgForm(C, 0);
+		C.Result = SV::MakeBool(!Observer.IsNull() && (!IsDetectedByOf || IsDetectedByOf(Self(C), Observer)));
+	});
 
 	// ScriptObject.RegisterForHitEvent(akTarget, akAggressorFilter, ...): the next hit on the target reaches this script's OnHit.
 	const FName ScriptObject(TEXT("ScriptObject"));

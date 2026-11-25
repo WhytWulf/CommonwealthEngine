@@ -1224,6 +1224,62 @@ def make_membrane(name, additive):
     save(m)
 
 
+# A sneaker not yet spotted (CECharacterStealth.cpp), as the Stealth Boy shows one: the body is drawn as the scene
+# behind it, bent by its surface (most at the outline, where it turns away) and by a slow ripple, with a faint cold rim.
+STEALTH = """
+float3 n = normalize(N);
+float ndv = saturate(abs(dot(n, normalize(V))));
+float edge = pow(1.0 - ndv, 2.0);
+float2 ripple = float2(sin(P.z * 0.045 + T * 5.3 + P.x * 0.02), cos(P.x * 0.04 + P.y * 0.04 - T * 4.1));
+return NV.xy * Strength * (0.35 + 1.5 * edge) + ripple * Strength * 0.25;
+"""
+
+
+def make_stealth():
+    m = fresh('M_CE_Stealth', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_TRANSLUCENT)
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property('used_with_skeletal_mesh', True)
+    m.set_editor_property('used_with_static_lighting', False)
+    m.set_editor_property('used_with_instanced_static_meshes', True)
+    # What's behind already has its fog: fogging this again would show the body as a pale ghost.
+    m.set_editor_property('use_translucency_vertex_fog', False)
+    normal = expr(m, unreal.MaterialExpressionVertexNormalWS, -1200, 0)
+    to_view = expr(m, unreal.MaterialExpressionTransform, -1000, 100,
+                   transform_source_type=unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_WORLD,
+                   transform_type=unreal.MaterialVectorCoordTransform.TRANSFORM_VIEW)
+    link(normal, '', to_view, '')
+    strength = expr(m, unreal.MaterialExpressionScalarParameter, -1000, 250, parameter_name='Strength', default_value=0.018)
+    offset = custom(m, -700, 0, STEALTH, ['N', 'V', 'NV', 'P', 'T', 'Strength'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+    link(normal, '', offset, 'N')
+    link(expr(m, unreal.MaterialExpressionCameraVectorWS, -1200, 150), '', offset, 'V')
+    link(to_view, '', offset, 'NV')
+    link(expr(m, unreal.MaterialExpressionWorldPosition, -1200, 300), '', offset, 'P')
+    link(expr(m, unreal.MaterialExpressionTime, -1200, 400), '', offset, 'T')
+    link(strength, '', offset, 'Strength')
+    scene = expr(m, unreal.MaterialExpressionSceneColor, -400, 0,
+                 input_mode=unreal.MaterialSceneAttributeInputMode.OFFSET_FRACTION)
+    link(offset, '', scene, '')
+    rim = custom(m, -400, 250, 'float ndv = saturate(abs(dot(normalize(N), normalize(V)))); return Tint * pow(1.0 - ndv, 3.0) * Glow;',
+                 ['N', 'V', 'Tint', 'Glow'])
+    link(normal, '', rim, 'N')
+    link(expr(m, unreal.MaterialExpressionCameraVectorWS, -700, 350), '', rim, 'V')
+    tint = expr(m, unreal.MaterialExpressionVectorParameter, -700, 450, parameter_name='Tint', default_value=unreal.LinearColor(0.55, 0.75, 1.0, 1))
+    link(tint, '', rim, 'Tint')
+    glow = expr(m, unreal.MaterialExpressionScalarParameter, -700, 600, parameter_name='Glow', default_value=0.05)
+    link(glow, '', rim, 'Glow')
+    rgb = expr(m, unreal.MaterialExpressionComponentMask, -200, 0, r=True, g=True, b=True, a=False)
+    link(scene, '', rgb, '')
+    color = expr(m, unreal.MaterialExpressionAdd, 100, 0)
+    link(rgb, '', color, 'A')
+    link(rim, '', color, 'B')
+    MEL.connect_material_property(color, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, 0, 200, r=1.0), '', unreal.MaterialProperty.MP_OPACITY)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 B = unreal.BlendMode
 LANDSCAPE_LAYERS = 7
 # Layers are weighted by their opacity and the base fills what's left; normalised where layers add up past 1.
@@ -1915,6 +1971,7 @@ CALLS = [
     "make_particle('M_CE_Smoke', False)",
     "make_membrane('M_CE_Membrane', True)",
     "make_membrane('M_CE_MembraneTranslucent', False)",
+    'make_stealth()',
 ]
 for call in CALLS:
     # The asset name, or the maker for those named inside it.

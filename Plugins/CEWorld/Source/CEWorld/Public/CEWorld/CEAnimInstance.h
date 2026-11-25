@@ -105,6 +105,11 @@ private:
 	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;
 	TSharedPtr<const FCELookAtPose> LookAt;
 	void ApplyLookAt(FPoseContext& Output) const;
+	TSharedPtr<const TArray<TPair<FName, FQuat>>> BoneRotations;
+	TArray<TPair<int32, FQuat>> CompactBoneRotations;
+	const void* RotationsMappedList = nullptr;
+	const void* RotationsMappedFor = nullptr;
+	int32 RotationsMappedBones = 0;
 	TArray<TPair<int32, FTransform>> CompactBoneScales;
 	const void* ScalesMappedFor = nullptr;
 	int32 ScalesMappedBones = 0;
@@ -137,6 +142,8 @@ public:
 	void SetBoneOffsets(TArray<TPair<FName, FTransform3f>> Offsets) { BoneScales = MakeShared<const TArray<TPair<FName, FTransform3f>>>(MoveTemp(Offsets)); }
 	/** Head, spine and eyes turned towards a point after animating (null: none). */
 	void SetLookAt(TSharedPtr<const FCELookAtPose> Pose) { LookAt = MoveTemp(Pose); }
+	/** These bones' local rotations replaced after animating (another rig's clip laid over the arms); null: none. */
+	void SetBoneRotations(TSharedPtr<const TArray<TPair<FName, FQuat>>> Rotations) { BoneRotations = MoveTemp(Rotations); }
 
 protected:
 	virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override { return new FCEAnimInstanceProxy(this); }
@@ -153,4 +160,5 @@ private:
 	TSharedPtr<const TArray<FName>> BehaviorBones;
 	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;
 	TSharedPtr<const FCELookAtPose> LookAt;
+	TSharedPtr<const TArray<TPair<FName, FQuat>>> BoneRotations;
 };

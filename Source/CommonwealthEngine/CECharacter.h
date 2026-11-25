@@ -252,6 +252,31 @@ public:
 	 */
 	bool IsPipboyLightOn() const { return bPipboyLight; }
 	void SetPipboyLight(bool bOn);
+
+	// ---------------------------------------------------------------- sneaking (CECharacterStealth.cpp)
+	/**
+	 * Sneaking, as the game's (Ctrl toggles it for players): Unreal's crouch underneath (replicated and predicted), the
+	 * capsule kept its size; the graphs get sneakStart / sneakStop and the body walks slower.
+	 */
+	bool IsSneaking() const { return bIsCrouched; }
+	void SetSneaking(bool bOn);
+	/**
+	 * Server: how far Observer has noticed this sneaking character, 0 (unaware) to 1 (detected). Everyone detects a
+	 * character who isn't sneaking.
+	 */
+	float GetAwarenessOf(const ACECharacter* Observer) const;
+	/** Whether Observer has detected this character (always, unless sneaking). Server: anyone; every machine: players. */
+	bool IsDetectedBy(const ACECharacter* Observer) const;
+	/** What the sneaker's HUD says: 0 hidden, 1 caution, 2 detected, 3 danger (someone fights them). */
+	uint8 GetStealthState() const { return StealthState; }
+	/** Every machine: whether this body is drawn shimmering (a sneaker the local player hasn't spotted). */
+	bool IsCloaked() const { return bCloaked; }
+	/** Server: a noise was made here now (a shot): those near enough notice a sneaker. */
+	void MakeNoise(float Loudness);
+	/** Server: Observer has noticed this sneaker at least this far (0..1), as when struck by them. */
+	void Alert(ACECharacter* Observer, float Amount);
+	/** Server, players: how lit they are, 0 (dark) to 1 (daylight, their own light on), for being seen. */
+	float GetLightLevel();
 	bool IsEquipped(const FFormKey& Item) const;
 	FFormKey GetEquippedWeapon() const { return EquippedWeapon.ToKey(); }
 	/** The rounds in the drawn gun's magazine (-1: none loaded yet, it fills from what's carried); reloading; aiming. */
@@ -754,6 +779,44 @@ private:
 	void UpdatePipboy();
 	void ShowPipboy();
 	void HandlePipboyEvents(const TArray<FName>& Raised);
+	// Sneaking: who has noticed whom (server), and what each machine shows.
+	UPROPERTY(Replicated)
+	uint8 StealthState = 0;
+	/** The players who have spotted this sneaker (only they see it as it is; the rest, a shimmer). */
+	UPROPERTY(Replicated)
+	TArray<TObjectPtr<ACECharacter>> SpottedBy;
+	struct FAwareness { float Amount = 0.f; bool bDetected = false; };
+	TMap<TWeakObjectPtr<ACECharacter>, FAwareness> Awareness;
+	double NextStealthAt = 0.0, LightLevelAt = -10.0, NoiseAt = -100.0, StealthLogAt = 0.0;
+	float CachedLightLevel = 0.f, NoiseLoudness = 0.f;
+	bool bBehaviorSneaking = false;
+	float SneakRetry = 0.f, SneakCheck = 0.f;
+	/** Server: sneakers notice and are noticed, a few times a second. */
+	void TickStealth(double Now);
+	/** Server: how fast (per second) Observer comes to notice this sneaker now. */
+	float DetectionRate(const ACECharacter& Observer);
+	/** Every machine: the shimmer on (materials swapped for the stealth one) or off (put back). */
+	void UpdateCloak();
+	bool bCloaked = false;
+	UPROPERTY(Transient)
+	TObjectPtr<class UMaterialInstanceDynamic> CloakMaterial;
+	/** The meshes cloaked and what each slot had. */
+	struct FCloaked { TWeakObjectPtr<class UMeshComponent> Mesh; TArray<TWeakObjectPtr<class UMaterialInterface>> Slots; bool bShadow = true; };
+	TArray<FCloaked> CloakedMeshes;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UMaterialInterface>> CloakKeepAlive;
+	void SneakPressed();
+	/** Furniture only first person animates, seen from outside: the arms follow the first-person clip (and a ground
+	 *  pickup crouches). */
+	void PoseFromFirstPerson(class UCEAnimInstance& Anim);
+	bool bFirstPersonPoseShown = false, bCrouchForFurniture = false;
+	FString FirstPersonPoseClip;
+public:
+	/** Seen from outside, the body is following first-person-only furniture's clip (the Pip-Boy pickup). */
+	bool IsShowingFirstPersonPose() const { return bFirstPersonPoseShown; }
+	const FString& GetFirstPersonPoseClip() const { return FirstPersonPoseClip; }
+private:
+
 	UPROPERTY(ReplicatedUsing = OnRep_PipboyLight)
 	bool bPipboyLight = false;
 	UFUNCTION()

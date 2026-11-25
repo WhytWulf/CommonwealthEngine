@@ -1449,6 +1449,33 @@ void ACEPlayerController::TickNetTest()
 	{
 		return; // handled when the Reject message arrives
 	}
+	if (NetTest == TEXT("client_sneak"))
+	{
+		// The host (the other player's body here): first a shimmer while unnoticed, then as it is once noticed, then its
+		// arms following the first-person Pip-Boy pickup.
+		const ACECharacter* Host = nullptr;
+		for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+		{
+			if (*It != GetPawn() && !It->IsNpc()) Host = *It;
+		}
+		if (!Host) return;
+		if (NetTestStep == 0 && Host->IsSneaking() && Host->IsCloaked())
+		{
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: the host sneaks and shimmers here"));
+			NetTestStep = 1;
+		}
+		else if (NetTestStep == 1 && Host->IsSneaking() && !Host->IsCloaked())
+		{
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: the host is spotted, seen as it is"));
+			NetTestStep = 2;
+		}
+		else if (NetTestStep == 2 && Host->IsShowingFirstPersonPose() && Host->GetFirstPersonPoseClip().Contains(TEXT("/furniture/")))
+		{
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("saw the host shimmer while unnoticed, then as is, then its arms follow the Pip-Boy pickup (%s)"),
+				*Host->GetFirstPersonPoseClip()));
+		}
+		return;
+	}
 	if (NetTest == TEXT("client_door"))
 	{
 		// The host's cell loads here and the vault door the host opens opens here too.
@@ -1787,6 +1814,13 @@ void ACEPlayerController::pipboylight(int32 On)
 	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
 	if (!Me) return;
 	Me->SetPipboyLight(On < 0 ? !Me->IsPipboyLightOn() : On != 0);
+}
+
+void ACEPlayerController::sneak(int32 On)
+{
+	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+	if (!Me) return;
+	Me->SetSneaking(On < 0 ? !Me->IsSneaking() : On != 0);
 }
 
 void ACEPlayerController::presskey(const FString& Key, float Hold)

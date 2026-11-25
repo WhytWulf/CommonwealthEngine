@@ -573,6 +573,9 @@ public:
 	/** The Pip-Boy light (Tab held): on (1), off (0), or switched (no argument). */
 	UFUNCTION(Exec)
 	void pipboylight(int32 On = -1);
+	/** Sneaking on (1), off (0) or toggled (as Ctrl does). */
+	UFUNCTION(Exec)
+	void sneak(int32 On = -1);
 	/** Tests: presses a key (an Unreal key name: Tab, E...) through Slate, as if typed, and lets it go after Hold seconds. */
 	UFUNCTION(Exec)
 	void presskey(const FString& Key, float Hold = 0.1f);

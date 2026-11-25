@@ -180,6 +180,16 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (OutTarget) *OutTarget = Target ? Target->GetScriptReference() : FFormKey();
 			return Target ? 1 : 0;
 		};
+		Scripts->IsSneakingOf = [Find](const FFormKey& Actor)
+		{
+			const ACECharacter* Body = Find(Actor);
+			return Body && Body->IsSneaking();
+		};
+		Scripts->IsDetectedByOf = [Find](const FFormKey& Actor, const FFormKey& Observer)
+		{
+			const ACECharacter* Body = Find(Actor);
+			return !Body || Body->IsDetectedBy(Find(Observer));
+		};
 		// Message boxes and the menus scripts open go to the host (the first player): one answer is the game's.
 		auto Host = [WeakWorld]() -> ACEPlayerController*
 		{
@@ -1823,6 +1833,46 @@ void ACEGameMode::TickNetTest()
 		if (bNetTestSawRemoteJoin && NetTestDoorTime == 0 && Server->NumJoined() == 1)
 		{
 			Finish(CellActor && CellActor->IsDoorOpen(Door).Get(false), TEXT("remote player joined and left; door open on the host"));
+		}
+	}
+	else if (NetTest == TEXT("server_sneak"))
+	{
+		// The host sneaks unnoticed (the remote player should see a shimmer), is then noticed at once (seen as is), stands
+		// and takes Vault 111's Pip-Boy (the remote player should see the arms follow the first-person pickup).
+		ACECharacter* Host = GetWorld()->GetFirstPlayerController() ? Cast<ACECharacter>(GetWorld()->GetFirstPlayerController()->GetPawn()) : nullptr;
+		IConsoleVariable* Rate = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Stealth.Rate"));
+		const double Now = FPlatformTime::Seconds();
+		if (!bNetTestSawRemoteJoin && Server->NumJoined() >= 2)
+		{
+			bNetTestSawRemoteJoin = true;
+			NetTestSneakAt = Now + 4.0;
+		}
+		if (bNetTestSawRemoteJoin && Host && Rate && NetTestSneakStep < 3 && Now >= NetTestSneakAt)
+		{
+			switch (NetTestSneakStep++)
+			{
+			case 0:
+				Rate->Set(0.f, ECVF_SetByConsole);
+				Host->SetSneaking(true);
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: host sneaks, unnoticed"));
+				NetTestSneakAt = Now + 10.0;
+				break;
+			case 1:
+				Rate->Set(1000.f, ECVF_SetByConsole);
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: host is noticed"));
+				NetTestSneakAt = Now + 10.0;
+				break;
+			default:
+				Rate->Set(1.5f, ECVF_SetByConsole);
+				Host->SetSneaking(false);
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: host takes the Pip-Boy: %s"),
+					Host->UseFurnitureReference(FFormKey(TEXT("Fallout4.esm"), 0x075039)) ? TEXT("in the furniture") : TEXT("no furniture"));
+				break;
+			}
+		}
+		if (bNetTestSawRemoteJoin && NetTestSneakStep >= 3 && Server->NumJoined() == 1)
+		{
+			Finish(true, TEXT("remote player joined, watched the host sneak and take the Pip-Boy, and left"));
 		}
 	}
 	else if (NetTest == TEXT("server_reject"))

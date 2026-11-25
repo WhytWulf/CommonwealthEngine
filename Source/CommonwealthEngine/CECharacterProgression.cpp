@@ -50,6 +50,7 @@ TOptional<float> ACECharacter::OwnConditionValue(const FCondition& C) const
 		if (IsSpecial(C.Param1Form, Index)) return float(Special.IsValidIndex(Index) ? Special[Index] : 1);
 		return TOptional<float>();
 	case 80: return float(Progression.Level); // GetLevel
+	case 286: return IsSneaking() ? 1.f : 0.f; // IsSneaking (sneak attack perks)
 	case 448: return GetPerkSet().Contains(C.Param1Form) ? 1.f : 0.f; // HasPerk
 	default: return TOptional<float>();
 	}

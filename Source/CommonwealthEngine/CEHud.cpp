@@ -63,7 +63,7 @@ bool FCEHud::Init()
 		TEXT("LeftMeters_mc.HPMeter_mc.Optional_mc"), TEXT("LeftMeters_mc.HPMeter_mc.RadsBar_mc"), TEXT("LeftMeters_mc.RadsMeter_mc"),
 		TEXT("LeftMeters_mc.LocationText_mc"), TEXT("CenterGroup_mc.QuickContainerWidget_mc"), TEXT("CenterGroup_mc.ExplosiveIndicatorBase_mc"),
 		TEXT("CenterGroup_mc.DirectionalHitIndicatorBase_mc"), TEXT("CenterGroup_mc.HitIndicator_mc"), TEXT("CenterGroup_mc.RolloverWidget_mc.LegendaryIcon_mc"),
-		TEXT("CenterGroup_mc.RolloverWidget_mc.TaggedForSearchIcon_mc"), TEXT("TopRightGroup_mc"), TEXT("TopCenterGroup_mc"),
+		TEXT("CenterGroup_mc.RolloverWidget_mc.TaggedForSearchIcon_mc"), TEXT("TopRightGroup_mc"), TEXT("TopCenterGroup_mc.EnemyHealthMeter_mc"), TEXT("TopCenterGroup_mc.StealthMeter_mc"),
 		TEXT("HUDNotificationsGroup_mc.XPMeter_mc"), TEXT("HUDNotificationsGroup_mc.QuestVaultBoy_mc"), TEXT("HUDNotificationsGroup_mc.TutorialText_mc"),
 		TEXT("HUDNotificationsGroup_mc.PromptMessageHolder_mc"), TEXT("HUDNotificationsGroup_mc.QuestUpdates_mc") })
 	{
@@ -142,6 +142,18 @@ void FCEHud::UpdateMeters()
 	const ACECharacter* Body = Owner.IsValid() ? Cast<ACECharacter>(Owner->GetPawn()) : nullptr;
 	SetMeter(TEXT("LeftMeters_mc.HPMeter_mc"), Body && Body->GetHealthMax() > 0.f ? Body->GetHealth() / Body->GetHealthMax() : 1.f, TEXT("HP"));
 	SetMeter(TEXT("RightMeters_mc.ActionPointMeter_mc"), 1.f, TEXT("AP"));
+	// Sneaking: the stealth meter over the compass says how hidden (the server's word on who has noticed them).
+	if (FSwfNode* Stealth = Find(TEXT("TopCenterGroup_mc.StealthMeter_mc")))
+	{
+		const bool bSneaking = Body && Body->IsSneaking() && !Body->IsUsingFurniture();
+		Stealth->SetVisible(bSneaking);
+		if (bSneaking)
+		{
+			static const TCHAR* States[4] = { TEXT("HIDDEN"), TEXT("CAUTION"), TEXT("DETECTED"), TEXT("DANGER") };
+			const uint8 State = FMath::Min<uint8>(Body->GetStealthState(), 3);
+			if (FSwfNode* Text = Stealth->GetChild(TEXT("StealthTextInstance"))) Text->SetText(States[State]);
+		}
+	}
 }
 
 void FCEHud::UpdateCompass(float Bearing)

@@ -315,18 +315,19 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 			{
 				if (!Other || Other == this) return;
 				const double D = FVector::Dist(GetActorLocation(), Other->GetActorLocation());
-				if (D < BestDistance && IsHostileTo(*Other) && CanSee(*Other)) { Best = Other; BestDistance = D; }
+				// A sneaker is fought only once noticed (CECharacterStealth.cpp).
+				if (D < BestDistance && IsHostileTo(*Other) && CanSee(*Other) && Other->IsDetectedBy(this)) { Best = Other; BestDistance = D; }
 			};
 			for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It) Consider(It->IsValid() ? Cast<ACECharacter>((*It)->GetPawn()) : nullptr);
 			for (const TWeakObjectPtr<ACECharacter>& A : Attackers) Consider(A.Get());
 			if (Best) SetCombatTarget(Best);
 			Target = Best;
 		}
-		else if (CanSee(*Target))
+		else if (CanSee(*Target) && Target->IsDetectedBy(this))
 		{
 			LastSeenTarget = Now;
 		}
-		else if (Now - LastSeenTarget > 20.0)
+		else if (Now - LastSeenTarget > (Target->IsSneaking() ? 8.0 : 20.0))
 		{
 			// Lost them a good while: gives up (and forgets they hurt it).
 			Attackers.Remove(Target);
@@ -448,6 +449,16 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 		Amount = ApplyPerks(uint8(EPerkEntryPoint::ModIncomingWeaponDamage), Amount, Tabs);
 	}
 	if (Amount <= 0.f) return;
+	// A sneak attack (struck by a sneaker it hadn't noticed): double, and it knows something is there.
+	if (Source && Source != this && Source->IsSneaking() && !Source->IsDetectedBy(this))
+	{
+		Amount *= 2.f;
+		Source->Alert(this, 0.6f);
+		if (!Source->IsNpc())
+		{
+			if (ACEPlayerController* SourcePC = Cast<ACEPlayerController>(Source->GetController())) SourcePC->ClientNotification(TEXT("Sneak attack!"));
+		}
+	}
 	// Essential actors are knocked down, never killed: they keep 1.
 	bool bEssential = false;
 	if (IsNpc() && Scripts)
@@ -648,6 +659,7 @@ void ACECharacter::ServerAttack_Implementation()
 	const bool bGun = bWeapon && Weapon.Animation == EWeaponAnimation::Gun;
 	ACEPlayerController* PC = Cast<ACEPlayerController>(Controller);
 	if (bGun && bReloading) return;
+	MakeNoise(bGun ? 1.f : 0.25f); // heard by those near (a sneaker gives themself away)
 	if (bGun && !Weapon.Ammo.IsNull())
 	{
 		const int32 Carried = CEWorld::InventoryCount(GetInventory(), Weapon.Ammo);

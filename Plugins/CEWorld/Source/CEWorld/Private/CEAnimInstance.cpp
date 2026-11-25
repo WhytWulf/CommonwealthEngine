@@ -50,6 +50,7 @@ void FCEAnimInstanceProxy::PreUpdate(UAnimInstance* InAnimInstance, float DeltaS
 	PlayRate = Instance->PlayRate;
 	BoneScales = Instance->BoneScales;
 	LookAt = Instance->LookAt;
+	BoneRotations = Instance->BoneRotations;
 	Behavior = Instance->BehaviorPose;
 	if (BehaviorBones != Instance->BehaviorBones)
 	{
@@ -354,6 +355,25 @@ void FCEAnimInstanceProxy::ApplyLookAt(FPoseContext& Output) const
 bool FCEAnimInstanceProxy::Evaluate(FPoseContext& Output)
 {
 	const bool bResult = EvaluateAnimation(Output);
+	if (BoneRotations.IsValid() && BoneRotations->Num())
+	{
+		const FBoneContainer& Bones = Output.Pose.GetBoneContainer();
+		const void* RotationSkeleton = &Bones.GetReferenceSkeleton();
+		if (RotationsMappedList != BoneRotations.Get() || RotationsMappedFor != RotationSkeleton || RotationsMappedBones != Output.Pose.GetNumBones())
+		{
+			RotationsMappedList = BoneRotations.Get();
+			RotationsMappedFor = RotationSkeleton;
+			RotationsMappedBones = Output.Pose.GetNumBones();
+			CompactBoneRotations.Reset();
+			for (const TPair<FName, FQuat>& R : *BoneRotations)
+			{
+				const int32 Mesh = Bones.GetReferenceSkeleton().FindBoneIndex(R.Key);
+				const FCompactPoseBoneIndex Compact = Mesh == INDEX_NONE ? FCompactPoseBoneIndex(INDEX_NONE) : Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
+				if (Compact.IsValid()) CompactBoneRotations.Emplace(Compact.GetInt(), R.Value);
+			}
+		}
+		for (const TPair<int32, FQuat>& R : CompactBoneRotations) Output.Pose[FCompactPoseBoneIndex(R.Key)].SetRotation(R.Value);
+	}
 	if (LookAt.IsValid() && LookAt->Bones.Num()) ApplyLookAt(Output);
 	if (BoneScales.IsValid() && BoneScales->Num())
 	{

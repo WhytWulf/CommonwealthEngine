@@ -137,6 +137,7 @@ namespace
 	constexpr float EyesAboveFeet = 170.f;
 	constexpr float WalkSpeed = 420.f;   // the game's default run
 	constexpr float SprintSpeed = 680.f;
+	constexpr float SneakSpeed = 230.f;  // the game's sneaking run
 	constexpr float FlySpeed = 900.f;
 	constexpr float FlySprintSpeed = 2400.f;
 	// Swimming: slower than walking; buoyant enough to float with the eyes just above the surface.
@@ -166,6 +167,12 @@ ACECharacter::ACECharacter(const FObjectInitializer& ObjectInitializer)
 	Move->Buoyancy = Buoyancy;
 	Move->GetNavAgentPropertiesRef().bCanSwim = true;
 	Move->BrakingDecelerationSwimming = 150.f; // low, or it cancels the buoyancy when no key is held
+	// Sneaking is Unreal's crouch (replicated, predicted) with the capsule left as it is: the graph's sneak pose
+	// lowers the body (and the eye, which follows the head).
+	Move->GetNavAgentPropertiesRef().bCanCrouch = true;
+	Move->SetCrouchedHalfHeight(CapsuleHalfHeight);
+	Move->MaxWalkSpeedCrouched = SneakSpeed;
+	CrouchedEyeHeight = BaseEyeHeight;
 }
 
 void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -174,6 +181,8 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, bNoClip);
 	DOREPLIFETIME(ACECharacter, bPipboyHidden);
 	DOREPLIFETIME(ACECharacter, bPipboyLight);
+	DOREPLIFETIME(ACECharacter, StealthState);
+	DOREPLIFETIME(ACECharacter, SpottedBy);
 	DOREPLIFETIME_CONDITION(ACECharacter, bInConversation, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, HeelScriptHeight);
 	DOREPLIFETIME_CONDITION(ACECharacter, LoadedRounds, COND_OwnerOnly);
@@ -223,6 +232,7 @@ void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 	PlayerInput->BindKey(EKeys::RightMouseButton, IE_Released, this, &ACECharacter::AimReleased);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Pressed, this, &ACECharacter::SprintPressed);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Released, this, &ACECharacter::SprintReleased);
+	PlayerInput->BindKey(EKeys::LeftControl, IE_Pressed, this, &ACECharacter::SneakPressed);
 }
 
 void ACECharacter::Tick(float DeltaSeconds)
@@ -257,6 +267,10 @@ void ACECharacter::Tick(float DeltaSeconds)
 	UpdateCarriedLights();
 	UpdatePipboy();
 	if (PlayingShaders.Num() || ShaderOverlay) TickEffectShader();
+	if (HasAuthority() && !IsNpc()) TickStealth(GetWorld()->GetTimeSeconds());
+	UpdateCloak();
+	// Out of sneaking to use furniture or while dead (the owner's wish travels with its moves).
+	if (IsLocallyControlled() && GetCharacterMovement()->bWantsToCrouch && (IsUsingFurniture() || bDead || bNoClip)) UnCrouch();
 	if (Controller && IsLocallyControlled() && FurnitureState != EFurnitureState::None)
 	{
 		// Sitting or lying, the head turns so far and no further (the view would end up inside the body).
@@ -1599,6 +1613,7 @@ TOptional<float> ACECharacter::BodyConditionValue(const FCondition& C)
 		// 0 not sitting, 2 sitting down, 3 sitting, 4 getting up.
 		return FurnitureState == EFurnitureState::Entering ? 2.f : FurnitureState == EFurnitureState::Seated ? 3.f : FurnitureState == EFurnitureState::Exiting ? 4.f : 0.f;
 	case EConditionFunction::IsSwimming: return GetCharacterMovement()->IsSwimming() ? 1.f : 0.f;
+	case EConditionFunction::IsSneaking: return IsSneaking() ? 1.f : 0.f;
 	case EConditionFunction::IsWeaponMagicOut: return bWeaponDrawn && !bBehaviorSwimming && FurnitureState == EFurnitureState::None ? 1.f : 0.f;
 	case EConditionFunction::GetValue:
 	{
@@ -1718,6 +1733,38 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		};
 		if (InAir(B) && B.WouldAnswer(Land)) B.SendEvent(Land);
 		else if (FirstPerson && InAir(*FirstPerson) && FirstPerson->WouldAnswer(Land)) FirstPerson->SendEvent(Land);
+	}
+	// Sneaking: the graphs' sneak states (the body's and the arms'), out of them in water and furniture.
+	{
+		const bool bSneak = (IsSneaking() && !bSwimming && FurnitureState == EFurnitureState::None && !bDead) || bCrouchForFurniture;
+		auto Sneak = [bSneak](FCEBehaviorRuntime& G)
+		{
+			G.SetInt(TEXT("iIsInSneak"), bSneak ? 1 : 0);
+			G.SetBool(TEXT("IsSneaking"), bSneak);
+			G.SetBool(TEXT("bIsSneaking"), bSneak);
+		};
+		Sneak(B);
+		if (FirstPerson) Sneak(*FirstPerson);
+		if (bSneak != bBehaviorSneaking)
+		{
+			const TCHAR* Event = bSneak ? TEXT("sneakStart") : TEXT("sneakStop");
+			B.SendEvent(Event);
+			if (FirstPerson) FirstPerson->SendEvent(Event);
+			bBehaviorSneaking = bSneak;
+			SneakRetry = bSneak ? 2.f : 0.f;
+		}
+		else if (bSneak && SneakRetry > 0.f)
+		{
+			// Sent while the graph was busy (mid-draw, landing): told again until it's in its sneak state.
+			SneakRetry -= DeltaSeconds;
+			SneakCheck -= DeltaSeconds;
+			if (SneakCheck <= 0.f)
+			{
+				SneakCheck = 0.25f;
+				if (!B.DescribeActive().Contains(TEXT("sneak"), ESearchCase::IgnoreCase)) B.SendEvent(TEXT("sneakStart"));
+				else SneakRetry = 0.f;
+			}
+		}
 	}
 	if (bMoving != bBehaviorMoving && !bFalling) B.SendEvent(bMoving ? TEXT("moveStart") : TEXT("moveStop"));
 	if (bSprinting != bBehaviorSprinting) B.SendEvent(bSprinting ? TEXT("sprintStart") : TEXT("sprintStop"));
@@ -1954,6 +2001,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 			if (bLeft || FirstPersonExitTime > 60.f) FinishStaticFurniture();
 		}
 	}
+	PoseFromFirstPerson(Anim);
 	PlayAnimationSounds(SoundEvents);
 	BehaviorLogTime += DeltaSeconds;
 	const int32 AnimLog = CVarBehaviorLog.GetValueOnGameThread();
@@ -1969,6 +2017,62 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		UE_LOG(LogCEWorld, Log, TEXT("Behaviour: speed %.0f dir %.2f turn %.0f | %s |%s | raised:%s"), Speed, BehaviorDirection, BehaviorTurn,
 			*B.DescribeActive(), *Leaves, *Events);
 	}
+}
+
+void ACECharacter::PoseFromFirstPerson(UCEAnimInstance& Anim)
+{
+	// Furniture with no third-person animation (the game forces first person for it: the Pip-Boy pickup, the cryopod)
+	// leaves the body standing at the marker for anyone looking from outside. The arms follow the first-person clip
+	// instead (the same bones by name, their local turns), and a pickup from the ground is done crouching.
+	const bool bOutside = !IsLocallyControlled() || CVarThirdPerson.GetValueOnGameThread() > 0.f;
+	const bool bWant = bOutside && bFirstPersonFurniture && bFurnitureStatic && FirstPerson && FurnitureState != EFurnitureState::None;
+	if (!bWant)
+	{
+		if (bFirstPersonPoseShown)
+		{
+			Anim.SetBoneRotations(nullptr);
+			bFirstPersonPoseShown = false;
+			bCrouchForFurniture = false;
+			FirstPersonPoseClip.Reset();
+		}
+		return;
+	}
+	FCEBehaviorPose FirstPose;
+	FirstPerson->BuildPose(FirstPose);
+	// The clip weighing most (single-animation furniture plays one at a time).
+	const TArray<TPair<FString, float>> Leaves = FirstPose.Leaves();
+	const FCEBehaviorPose::FNode* Best = nullptr;
+	float BestWeight = 0.f;
+	for (const FCEBehaviorPose::FNode& Node : FirstPose.Nodes)
+	{
+		if (!Node.Clip || Node.Clip->IsAdditive() || Node.Clip->NumFrames == 0) continue;
+		const TPair<FString, float>* Leaf = Leaves.FindByPredicate([&](const TPair<FString, float>& L) { return L.Key == Node.Clip->Path; });
+		const float Weight = Leaf ? Leaf->Value : 0.f;
+		if (Weight > BestWeight) { BestWeight = Weight; Best = &Node; }
+	}
+	TSharedRef<TArray<TPair<FName, FQuat>>> Rotations = MakeShared<TArray<TPair<FName, FQuat>>>();
+	if (Best)
+	{
+		for (int32 Track = 0; Track < Best->Clip->TrackBones.Num(); ++Track)
+		{
+			const FString Name = Best->Clip->TrackBones[Track].ToString();
+			// From the upper arm out: the collarbones stay the body's (the first-person chest is set for the camera).
+			if (!(Name.StartsWith(TEXT("LArm_")) || Name.StartsWith(TEXT("RArm_"))) || Name.Contains(TEXT("Collarbone"))) continue;
+			Rotations->Emplace(Best->Clip->TrackBones[Track], Best->Clip->Sample(Track, Best->Time).GetRotation());
+		}
+	}
+	Anim.SetBoneRotations(Rotations);
+	bool bGround = false;
+	for (const FString& Keyword : FurnitureKeywords) bGround |= Keyword.Contains(TEXT("Ground"));
+	bCrouchForFurniture = bGround;
+	const FString Clip = Best ? Best->Clip->Path : FString();
+	if (!bFirstPersonPoseShown || Clip != FirstPersonPoseClip)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Furniture seen from outside: %s's arms follow first-person clip %s (%d bones)%s"), *GetName(),
+			Clip.IsEmpty() ? TEXT("(none)") : *Clip, Rotations->Num(), bGround ? TEXT(", crouched") : TEXT(""));
+	}
+	FirstPersonPoseClip = Clip;
+	bFirstPersonPoseShown = true;
 }
 
 namespace
@@ -3003,6 +3107,7 @@ void ACECharacter::JumpOrRise()
 void ACECharacter::SetSprint(bool bOn)
 {
 	UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (bOn && Move->bWantsToCrouch) UnCrouch(); // sprinting stands up, as in the game
 	Move->MaxWalkSpeed = bOn ? SprintSpeed : WalkSpeed;
 	Move->MaxFlySpeed = bOn ? FlySprintSpeed : FlySpeed;
 	Move->MaxSwimSpeed = bOn ? SwimSprintSpeed : SwimSpeed;

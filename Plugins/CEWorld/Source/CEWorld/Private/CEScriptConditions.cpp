@@ -159,6 +159,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 		}
 		return Out;
 	}
+	case 286: if (IsSneakingOf) return B(IsSneakingOf(Subject)); return TOptional<float>(); // IsSneaking
 	case 35: return B(IsDisabled(Subject));                                              // GetDisabled
 	case 46: return B(State->Dead.Contains(Subject));                                    // GetDead
 	case 56: return B(Quests && Quests->IsRunning(C.Param1Form));                        // GetQuestRunning

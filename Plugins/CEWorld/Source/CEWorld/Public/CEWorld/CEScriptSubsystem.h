@@ -512,6 +512,9 @@ public:
 	TFunction<void(const FFormKey& Actor, const FFormKey& Target)> OnStartCombat;
 	/** Set by the game module: an actor's combat state (0 none, 1 in combat, 2 searching) and target. */
 	TFunction<int32(const FFormKey& Actor, FFormKey* OutTarget)> CombatStateOf;
+	/** Set by the game module: whether an actor is sneaking, and whether Observer has noticed it (always, if not). */
+	TFunction<bool(const FFormKey& Actor)> IsSneakingOf;
+	TFunction<bool(const FFormKey& Actor, const FFormKey& Observer)> IsDetectedByOf;
 
 	/** Sends an F4SE external event to its listeners (RegisterForExternalEvent). */
 	void SendExternalEvent(const FString& Event, const TArray<CEScript::FScriptValue>& Args);
