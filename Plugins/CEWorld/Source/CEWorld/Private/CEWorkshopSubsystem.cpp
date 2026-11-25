@@ -12,6 +12,8 @@
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/StaticMesh.h"
@@ -213,9 +215,25 @@ const TArray<UCEWorkshopSubsystem::FPart>& UCEWorkshopSubsystem::PartsOf(const F
 	if (Paths.Num()) Cache->LoadMeshes(Paths, Stats);
 	// A static collection drawn whole if its combined mesh is there, else part by part.
 	const bool bWhole = Wanted.Num() && (Cache->FindMesh(Wanted[0].Key) || Cache->FindAnimated(Wanted[0].Key));
+	TArray<TPair<int32, FTransform>>& AddOns = AddOnCache.FindOrAdd(Base);
+	AddOns.Reset();
 	for (const auto& W : bWhole || FromParts.IsEmpty() ? Wanted : FromParts)
 	{
 		if (UStaticMesh* Mesh = Cache->FindMesh(W.Key)) Parts.Add({ Mesh, W.Value, W.Key });
+		if (const TArray<FNifMesh::FAddOnNode>* Nodes = Cache->FindAddOnNodes(W.Key))
+		{
+			const FCEAnimatedModel* Moving = Cache->FindAnimated(W.Key);
+			for (const FNifMesh::FAddOnNode& N : *Nodes)
+			{
+				FTransform Local = CEWorld::ToUnrealTransform(N.Transform.Rotation, N.Transform.Translation, N.Transform.Scale);
+				if (N.Part != INDEX_NONE && Moving && Moving->Parts.IsValidIndex(N.Part))
+				{
+					const FNifTransform Rest = Moving->PartToMesh(N.Part, nullptr, 0.f);
+					Local = Local * CEWorld::ToUnrealTransform(Rest.Rotation, Rest.Translation, Rest.Scale);
+				}
+				AddOns.Emplace(N.Index, Local * W.Value);
+			}
+		}
 		// Moving parts (a generator's flywheel, a fan's blades), as they rest.
 		if (const FCEAnimatedModel* Model = Cache->FindAnimated(W.Key))
 		{
@@ -253,19 +271,7 @@ void UCEWorkshopSubsystem::Draw(const FCEWorkshopItem& Item)
 	if (IsActorBase(Item.Base)) return;
 	UWorld* World = GetWorld();
 	if (!World) return;
-	if (!Holder)
-	{
-		FActorSpawnParameters Params;
-		Params.Name = TEXT("CEWorkshopItems");
-		Params.ObjectFlags |= RF_Transient;
-		Holder = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
-		USceneComponent* Root = NewObject<USceneComponent>(Holder);
-		// Movable, as the batches are: what's built changes while it's drawn (instances added to a registered static
-		// batch weren't drawn at all).
-		Root->SetMobility(EComponentMobility::Movable);
-		Holder->SetRootComponent(Root);
-		Root->RegisterComponent();
-	}
+	if (!EnsureHolder()) return;
 	const FTransform At = CEWorld::ToUnrealTransform(Item.Placement);
 	TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>>& Mine = Drawn.FindOrAdd(Item.Reference);
 	for (const FPart& Part : PartsOf(Item.Base))
@@ -289,6 +295,10 @@ void UCEWorkshopSubsystem::Draw(const FCEWorkshopItem& Item)
 void UCEWorkshopSubsystem::Undraw(const FFormKey& Reference)
 {
 	if (TWeakObjectPtr<UStaticMeshComponent> Wire; WireComponents.RemoveAndCopyValue(Reference, Wire) && Wire.IsValid()) Wire->DestroyComponent();
+	if (TArray<TWeakObjectPtr<ULocalLightComponent>> Lit; LitLights.RemoveAndCopyValue(Reference, Lit))
+	{
+		for (const TWeakObjectPtr<ULocalLightComponent>& L : Lit) if (L.IsValid()) L->DestroyComponent();
+	}
 	bPowerDirty = true;
 	TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>> Mine;
 	if (!Drawn.RemoveAndCopyValue(Reference, Mine)) return;
@@ -565,17 +575,7 @@ void UCEWorkshopSubsystem::DrawWire(const FCEWorkshopItem& Wire)
 	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
 	UCEAssetCache* Cache = CacheOf(GetWorld());
 	if (!Data || !Cache) return;
-	if (!Holder)
-	{
-		FActorSpawnParameters Params;
-		Params.Name = TEXT("CEWorkshopItems");
-		Params.ObjectFlags |= RF_Transient;
-		Holder = GetWorld()->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
-		USceneComponent* Root = NewObject<USceneComponent>(Holder);
-		Root->SetMobility(EComponentMobility::Movable);
-		Holder->SetRootComponent(Root);
-		Root->RegisterComponent();
-	}
+	if (!EnsureHolder()) return;
 	FCellRenderList::FSpline Spline;
 	Spline.Reference = Wire.Reference;
 	Spline.Base = Wire.Base;
@@ -626,6 +626,12 @@ void UCEWorkshopSubsystem::UpdatePower()
 	TSet<FFormKey> Now = CEWorkshop::ComputePower(Nodes, Wires);
 	const TSet<FFormKey> Lost = Powered.Difference(Now), Gained = Now.Difference(Powered);
 	Powered = MoveTemp(Now);
+	// Lights: on while powered, or always if the thing needs no power (a lamp on its own oil).
+	for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Items)
+	{
+		if (Pair.Value.IsWire() || !Drawn.Contains(Pair.Key) || LightsOf(Pair.Value.Base).IsEmpty()) continue;
+		SetLit(Pair.Value, !PowerTraitsOf(Pair.Value.Base).bNeedsPower || Powered.Contains(Pair.Key));
+	}
 	for (const FFormKey& R : Lost) OnPowerChanged.Broadcast(R, false);
 	for (const FFormKey& R : Gained) OnPowerChanged.Broadcast(R, true);
 	if (Lost.Num() || Gained.Num()) UE_LOG(LogCEWorld, Log, TEXT("Workshop power: %d powered (%d on, %d off)"), Powered.Num(), Gained.Num(), Lost.Num());
@@ -659,4 +665,110 @@ FBox UCEWorkshopSubsystem::LocalBoundsOf(const FFormKey& Base)
 	FBox Box(ForceInit);
 	for (const FPart& P : PartsOf(Base)) if (P.Mesh) Box += P.Mesh->GetBounds().GetBox().TransformBy(P.Local);
 	return BoundsCache.Add(Base, Box);
+}
+
+AActor* UCEWorkshopSubsystem::EnsureHolder()
+{
+	if (Holder) return Holder;
+	UWorld* World = GetWorld();
+	if (!World) return nullptr;
+	FActorSpawnParameters Params;
+	Params.Name = TEXT("CEWorkshopItems");
+	Params.ObjectFlags |= RF_Transient;
+	Holder = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
+	USceneComponent* Root = NewObject<USceneComponent>(Holder);
+	// Movable, as the batches are: what's built changes while it's drawn (instances added to a registered static
+	// batch weren't drawn at all).
+	Root->SetMobility(EComponentMobility::Movable);
+	Holder->SetRootComponent(Root);
+	Root->RegisterComponent();
+	return Holder;
+}
+
+const TArray<UCEWorkshopSubsystem::FAddOnLight>& UCEWorkshopSubsystem::LightsOf(const FFormKey& Base)
+{
+	if (const TArray<FAddOnLight>* Found = LightCache.Find(Base)) return *Found;
+	static const TArray<FAddOnLight> None;
+	PartsOf(Base);
+	const TArray<TPair<int32, FTransform>>* AddOns = AddOnCache.Find(Base);
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	if (!Data) return None;
+	TArray<FAddOnLight>& Lights = LightCache.Add(Base);
+	if (!AddOns || AddOns->IsEmpty()) return Lights;
+	const FFormDatabase& Db = Data->GetDatabase();
+	FString Error;
+	if (!bAddOnIndexBuilt)
+	{
+		bAddOnIndexBuilt = true;
+		for (const FFormKey& Form : Db.GetFormsOfType(MakeTag("ADDN")))
+		{
+			FRecordData R;
+			int32 Index = 0;
+			uint32 Light = 0;
+			if (!Db.Read(Form, R, Error) || !R.Read(MakeTag("DATA"), 0, Index) || !R.Read(MakeTag("LNAM"), 0, Light) || !Light) continue;
+			AddOnLightIndex.Add(Index, R.ResolveFormId(Light));
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Workshop: %d add-ons with lights"), AddOnLightIndex.Num());
+	}
+	for (const TPair<int32, FTransform>& A : *AddOns)
+	{
+		const FFormKey* LightForm = AddOnLightIndex.Find(A.Key);
+		FRecordData R;
+		FBaseObject Light;
+		if (!LightForm || !Db.Read(*LightForm, R, Error) || !CEData::DecodeBaseObject(R, Light) || !Light.bIsLight || Light.Light.Radius == 0) continue;
+		Lights.Add({ A.Value, Light.Light });
+	}
+	return Lights;
+}
+
+void UCEWorkshopSubsystem::SetLit(const FCEWorkshopItem& Item, bool bLit)
+{
+	if (!bLit)
+	{
+		if (TArray<TWeakObjectPtr<ULocalLightComponent>> Lit; LitLights.RemoveAndCopyValue(Item.Reference, Lit))
+		{
+			for (const TWeakObjectPtr<ULocalLightComponent>& L : Lit) if (L.IsValid()) L->DestroyComponent();
+			UE_LOG(LogCEWorld, Log, TEXT("Workshop: %s dark"), *Item.Reference.ToString());
+		}
+		return;
+	}
+	if (LitLights.Contains(Item.Reference) || !EnsureHolder()) return;
+	static IConsoleVariable* Intensity = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.LightIntensity"));
+	const FTransform At = CEWorld::ToUnrealTransform(Item.Placement);
+	TArray<TWeakObjectPtr<ULocalLightComponent>>& Lit = LitLights.Add(Item.Reference);
+	for (const FAddOnLight& L : LightsOf(Item.Base))
+	{
+		// LIGH DATA flags (as the cell's lights read them): shadowed/unshadowed spot; shadowed spot, hemi, omni; negative.
+		constexpr uint32 Spot = 0x400 | 0x4000, Shadow = 0x400 | 0x800 | 0x1000, Negative = 0x4;
+		if (L.Light.Flags & Negative) continue;
+		const bool bSpot = (L.Light.Flags & Spot) != 0;
+		ULocalLightComponent* Light = nullptr;
+		FTransform World = L.Local * At;
+		if (bSpot)
+		{
+			USpotLightComponent* S = NewObject<USpotLightComponent>(Holder);
+			S->SetOuterConeAngle(FMath::Clamp(L.Light.FieldOfView * 0.5f, 1.f, 89.f));
+			S->SetInnerConeAngle(FMath::Clamp(L.Light.FieldOfView * 0.35f, 0.f, 89.f));
+			// Spots on a model's node shine along the node's +X (Gamebryo lights' direction), not a reference's forward.
+			World.SetRotation(World.GetRotation().GetAxisX().ToOrientationQuat());
+			Light = S;
+		}
+		else Light = NewObject<UPointLightComponent>(Holder);
+		UPointLightComponent* Point = CastChecked<UPointLightComponent>(Light);
+		Point->bUseInverseSquaredFalloff = false;
+		Point->LightFalloffExponent = FMath::Max(0.1f, L.Light.FalloffExponent);
+		Light->SetMobility(EComponentMobility::Movable);
+		Light->SetAttenuationRadius(float(L.Light.Radius * CEWorld::UnitsToCm));
+		Light->SetLightColor(FLinearColor(FColor(L.Light.Color.R, L.Light.Color.G, L.Light.Color.B)));
+		Light->SetIntensity(FMath::Max(0.f, L.Light.Fade) * (Intensity ? Intensity->GetFloat() : 1.f));
+		Light->SetCastShadows((L.Light.Flags & Shadow) != 0);
+		World.SetScale3D(FVector::OneVector);
+		Light->SetupAttachment(Holder->GetRootComponent());
+		Light->SetWorldTransform(World);
+		Light->RegisterComponent();
+		Lit.Add(Light);
+		UE_LOG(LogCEWorld, Verbose, TEXT("Workshop light: %s at %s facing %s, radius %u, fov %.0f, fade %.2f, flags %X"), bSpot ? TEXT("spot") : TEXT("omni"),
+			*World.GetLocation().ToString(), *World.GetRotation().Vector().ToString(), L.Light.Radius, L.Light.FieldOfView, L.Light.Fade, L.Light.Flags);
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %s lit (%d lights)"), *Item.Reference.ToString(), Lit.Num());
 }

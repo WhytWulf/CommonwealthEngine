@@ -66,6 +66,9 @@ public:
 	/** The meshes something is drawn with (an item's base: its model, or a static collection's parts), loaded. */
 	struct FPart { UStaticMesh* Mesh = nullptr; FTransform Local; FString Path; };
 	const TArray<FPart>& PartsOf(const FFormKey& Base);
+	/** A light its model hangs on an add-on node (ADDN with a LIGH): lit while the thing has power (or needs none). */
+	struct FAddOnLight { FTransform Local; FLightInfo Light; };
+	const TArray<FAddOnLight>& LightsOf(const FFormKey& Base);
 	/** A base's bounds in its own space (its parts'); invalid if nothing is drawn. */
 	FBox LocalBoundsOf(const FFormKey& Base);
 	/**
@@ -149,6 +152,16 @@ private:
 	TMap<FFormKey, TArray<TPair<FFormKey, float>>> RatingCache;
 	TMap<FFormKey, bool> ActorBases;
 	TMap<FFormKey, FBox> BoundsCache;
+	/** Add-on nodes of each base's parts (ADDN index, in the base's space), found with its parts. */
+	TMap<FFormKey, TArray<TPair<int32, FTransform>>> AddOnCache;
+	TMap<FFormKey, TArray<FAddOnLight>> LightCache;
+	/** ADDN index (its DATA) -> its light (LNAM), over the load order; built on first use. */
+	TMap<int32, FFormKey> AddOnLightIndex;
+	bool bAddOnIndexBuilt = false;
+	/** Lights lit on built things (components of Holder). */
+	TMap<FFormKey, TArray<TWeakObjectPtr<class ULocalLightComponent>>> LitLights;
+	void SetLit(const FCEWorkshopItem& Item, bool bLit);
+	AActor* EnsureHolder();
 	TMap<FFormKey, FPowerTraits> PowerCache;
 	TSet<FFormKey> Powered;
 	bool bPowerDirty = false;
