@@ -87,6 +87,11 @@ struct FCENetWorkshopItem : public FFastArraySerializerItem
 	FVector3f Rotation = FVector3f::ZeroVector;
 	UPROPERTY()
 	float Scale = 1.f;
+	/** A wire's ends (empty for anything else). */
+	UPROPERTY()
+	FCENetForm WireFrom;
+	UPROPERTY()
+	FCENetForm WireTo;
 	/** Scrapped references of the world use only Reference (FCENetWorkshop::Scrapped). */
 
 	void PostReplicatedAdd(const struct FCENetWorkshop& Array);

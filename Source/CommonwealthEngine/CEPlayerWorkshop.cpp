@@ -143,6 +143,17 @@ void ACEPlayerController::ServerWorkshopMove_Implementation(FCEFormRef Reference
 	Ws->HostMove(Reference.ToKey(), PlacementFor(Location, Yaw));
 }
 
+void ACEPlayerController::ServerWorkshopWire_Implementation(FCEFormRef From, FCEFormRef To, FCEFormRef Workbench)
+{
+	UCEWorkshopSubsystem* Ws = WorkshopOf(this);
+	const CEWorkshop::FWorkshop* W = WorkshopFor(GetPawn(), Workbench.ToKey());
+	if (!Ws || !W) return;
+	// The game's wires cost nothing to run.
+	const FFormKey Wire = Ws->HostWire(From.ToKey(), To.ToKey(), W->Workbench);
+	if (Wire.IsNull()) { ClientNotification(TEXT("Those can't be wired together")); return; }
+	UE_LOG(LogCommonwealth, Log, TEXT("Workshop: %s wired %s to %s (%s)"), *GetName(), *From.ToKey().ToString(), *To.ToKey().ToString(), *Wire.ToString());
+}
+
 void ACEPlayerController::ServerWorkshopRemove_Implementation(FCEFormRef Reference, FCEFormRef Workbench)
 {
 	UCEWorkshopSubsystem* Ws = WorkshopOf(this);

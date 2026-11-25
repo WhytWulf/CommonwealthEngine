@@ -1593,6 +1593,12 @@ namespace
 				const uint32 NumChildren = R.Get<uint32>();
 				TArray<int32> Children;
 				for (uint32 i = 0; i < NumChildren && R.Ok() && i < 100000; ++i) Children.Add(R.Get<int32>());
+				// An add-on node: the ADDN index after the children (then a flags byte).
+				if (B.Type == TEXT("BSValueNode") && R.Ok())
+				{
+					const int32 Value = R.Get<int32>();
+					if (R.Ok()) Out.AddOnNodes.Add({ Name, Value, ToTransform(World), Part });
+				}
 				// Switch and LOD nodes show one child at a time: take the first.
 				if ((B.Type == TEXT("NiSwitchNode") || B.Type == TEXT("NiLODNode")) && Children.Num() > 1)
 				{

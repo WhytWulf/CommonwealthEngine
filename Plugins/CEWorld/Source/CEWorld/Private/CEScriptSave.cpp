@@ -9,7 +9,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 3;
+	constexpr uint32 SubsystemVersion = 4;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -126,6 +126,7 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	if (S.Quests) S.Quests->Serialize(Ar);
 	Ar << S.DiscoveredMarkers;
 	Ar << S.WorkshopPlaced << S.WorkshopRemoved;
+	Ar << S.WorkshopWires;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -279,6 +280,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	if (S.Quests) S.Quests->Serialize(Ar);
 	if (Version >= 2) Ar << S.DiscoveredMarkers;
 	if (Version >= 3) Ar << S.WorkshopPlaced << S.WorkshopRemoved;
+	if (Version >= 4) Ar << S.WorkshopWires;
 
 	R.ReadVM();
 	if (!R.Finish())

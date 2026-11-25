@@ -144,7 +144,10 @@ public:
 	/** Stored or scrapped: something built is gone; a reference of the world's is scrapped for good (disabled, and
 	 *  listed so every player hides it). OnWorkshopObjectDestroyed. */
 	void WorkshopRemove(const FFormKey& Reference);
-	struct FWorkshopPlaced { FFormKey Reference; FFormKey Base; FFormKey Workbench; FPlacement Placement; };
+	/** A wire joining two things built (a reference of Base, placed at its middle). */
+	FFormKey WorkshopPlaceWire(const FFormKey& Base, const FPlacement& Placement, const FFormKey& Workbench, const FFormKey& From, const FFormKey& To);
+	/** Wires: the two ends (empty for anything else). */
+	struct FWorkshopPlaced { FFormKey Reference; FFormKey Base; FFormKey Workbench; FPlacement Placement; FFormKey WireFrom, WireTo; };
 	TArray<FWorkshopPlaced> GetWorkshopPlaced() const;
 	/** References of the world scrapped in settlements. */
 	TArray<FFormKey> GetWorkshopRemoved() const;

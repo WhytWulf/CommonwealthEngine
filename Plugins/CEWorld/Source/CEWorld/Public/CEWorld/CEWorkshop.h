@@ -94,6 +94,35 @@ namespace CEWorkshop
 		constexpr uint32 Population = 0x12723E, Happiness = 0x129157;
 	}
 
+	/** Something built that takes part in power (see ComputePower). */
+	struct FPowerNode
+	{
+		FFormKey Reference;
+		/** Unreal space (cm). */
+		FVector Location = FVector::ZeroVector;
+		/** Power made (generators) and drawn (what needs it). */
+		float Generated = 0.f, Required = 0.f;
+		/** Powers what needs power and has no wire within this (cm): conduits, wall and ceiling connectors. */
+		float Radius = 0.f;
+		/** Needs power to work (keyword CanBePowered). */
+		bool bNeedsPower = false;
+	};
+	struct FPowerWire { FFormKey A, B; };
+	/**
+	 * What has power: grids are what wires join (and what a connector reaches without wires, within its radius); a
+	 * grid's generators power its consumers in a fixed order (by reference) while there's enough left for each. A
+	 * grid with power gives it to its connectors and generators too.
+	 */
+	CEWORLD_API TSet<FFormKey> ComputePower(TConstArrayView<FPowerNode> Nodes, TConstArrayView<FPowerWire> Wires);
+	namespace PowerIds
+	{
+		/** Actor values (Fallout4.esm): power made, radiated (radius, game units), drawn; keywords. */
+		constexpr uint32 Generated = 0x32E, Radiation = 0x32F, Required = 0x330;
+		constexpr uint32 CanBePowered = 0x03037E, GeneratesPower = 0x030380, PowerConnection = 0x054BA4;
+		/** The workshop's wire (WorkshopSplineObject: BlackWireSpline01). */
+		constexpr uint32 Wire = 0x01D971;
+	}
+
 	class CEWORLD_API FCatalog
 	{
 	public:

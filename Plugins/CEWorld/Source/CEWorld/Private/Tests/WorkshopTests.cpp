@@ -158,4 +158,43 @@ bool FCEWorkshopRatingsTest::RunTest(const FString&)
 	return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEWorkshopPowerTest, "CommonwealthEngine.World.Workshop.Power",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FCEWorkshopPowerTest::RunTest(const FString&)
+{
+	using namespace CEWorkshop;
+	auto K = [](uint32 Id) { return FFormKey(FName(TEXT("<runtime>")), Id); };
+	auto Node = [&](uint32 Id, FVector At, float Gen, float Req, float Radius, bool bNeeds) { return FPowerNode{ K(Id), At, Gen, Req, Radius, bNeeds }; };
+	// A small generator (3) wired to a lamp (1) and a purifier (2); a second lamp unwired; a connector wired to the
+	// generator reaches a ceiling light (needs power, no wire) 400 cm away, not one 900 cm away.
+	TArray<FPowerNode> Nodes = {
+		Node(1, FVector(0, 0, 0), 3.f, 0.f, 0.f, false),
+		Node(2, FVector(100, 0, 0), 0.f, 1.f, 0.f, true),
+		Node(3, FVector(200, 0, 0), 0.f, 2.f, 0.f, true),
+		Node(4, FVector(300, 0, 0), 0.f, 1.f, 0.f, true),
+		Node(5, FVector(0, 500, 0), 0.f, 0.f, 700.f, false),
+		Node(6, FVector(0, 900, 0), 0.f, 0.f, 0.f, true),
+		Node(7, FVector(0, 1400, 0), 0.f, 0.f, 0.f, true),
+	};
+	TArray<FPowerWire> Wires = { { K(1), K(2) }, { K(2), K(3) }, { K(1), K(5) } };
+	TSet<FFormKey> P = ComputePower(Nodes, Wires);
+	TestTrue(TEXT("generator"), P.Contains(K(1)));
+	TestTrue(TEXT("lamp on the wire"), P.Contains(K(2)));
+	TestTrue(TEXT("purifier on the wire (3 made, 1 + 2 drawn)"), P.Contains(K(3)));
+	TestFalse(TEXT("unwired lamp"), P.Contains(K(4)));
+	TestTrue(TEXT("connector on the grid"), P.Contains(K(5)));
+	TestTrue(TEXT("ceiling light in the connector's reach"), P.Contains(K(6)));
+	TestFalse(TEXT("ceiling light out of reach"), P.Contains(K(7)));
+	// Not enough: the lamp (first by reference) gets its 1, the purifier's 2 isn't left.
+	Nodes[0].Generated = 2.f;
+	P = ComputePower(Nodes, Wires);
+	TestTrue(TEXT("first consumer powered"), P.Contains(K(2)));
+	TestFalse(TEXT("second short"), P.Contains(K(3)));
+	// No generator: nothing.
+	Nodes[0].Generated = 0.f;
+	TestEqual(TEXT("no power anywhere"), ComputePower(Nodes, Wires).Num(), 0);
+	return true;
+}
+
 #endif

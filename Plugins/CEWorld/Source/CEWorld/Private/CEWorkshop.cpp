@@ -369,3 +369,56 @@ bool CEWorkshop::FRatings::IsRating(const FFormKey& V)
 {
 	return V.Plugin == FName(TEXT("Fallout4.esm")) && (V.LocalId == RatingIds::Food || V.LocalId == RatingIds::Water || V.LocalId == RatingIds::Safety || V.LocalId == RatingIds::Beds || V.LocalId == RatingIds::PowerGenerated || V.LocalId == RatingIds::PowerRequired);
 }
+
+TSet<FFormKey> CEWorkshop::ComputePower(TConstArrayView<FPowerNode> Nodes, TConstArrayView<FPowerWire> Wires)
+{
+	TMap<FFormKey, int32> Index;
+	for (int32 i = 0; i < Nodes.Num(); ++i) Index.Add(Nodes[i].Reference, i);
+	TArray<int32> Parent;
+	for (int32 i = 0; i < Nodes.Num(); ++i) Parent.Add(i);
+	auto Find = [&Parent](int32 i) { while (Parent[i] != i) { Parent[i] = Parent[Parent[i]]; i = Parent[i]; } return i; };
+	auto Join = [&](int32 a, int32 b) { a = Find(a); b = Find(b); if (a != b) Parent[FMath::Max(a, b)] = FMath::Min(a, b); };
+	TSet<int32> Wired;
+	for (const FPowerWire& W : Wires)
+	{
+		const int32* A = Index.Find(W.A);
+		const int32* B = Index.Find(W.B);
+		if (!A || !B) continue;
+		Join(*A, *B);
+		Wired.Add(*A);
+		Wired.Add(*B);
+	}
+	// Connectors reach what needs power and isn't wired, within their radius.
+	for (int32 r = 0; r < Nodes.Num(); ++r)
+	{
+		if (Nodes[r].Radius <= 0.f) continue;
+		for (int32 c = 0; c < Nodes.Num(); ++c)
+		{
+			if (c != r && Nodes[c].bNeedsPower && !Wired.Contains(c) && FVector::DistSquared(Nodes[r].Location, Nodes[c].Location) <= FMath::Square(double(Nodes[r].Radius))) Join(r, c);
+		}
+	}
+	TMap<int32, float> Supply, Made;
+	for (int32 i = 0; i < Nodes.Num(); ++i) Supply.FindOrAdd(Find(i)) += Nodes[i].Generated;
+	Made = Supply;
+	TArray<int32> Order;
+	for (int32 i = 0; i < Nodes.Num(); ++i) Order.Add(i);
+	Order.Sort([&Nodes](int32 A, int32 B)
+	{
+		if (Nodes[A].Reference.Plugin != Nodes[B].Reference.Plugin) return Nodes[A].Reference.Plugin.LexicalLess(Nodes[B].Reference.Plugin);
+		return Nodes[A].Reference.LocalId < Nodes[B].Reference.LocalId;
+	});
+	TSet<FFormKey> Powered;
+	for (int32 i : Order)
+	{
+		const FPowerNode& N = Nodes[i];
+		float& Left = Supply[Find(i)];
+		// Something drawing nothing (a connector, a 0-draw light) only needs the grid to make power at all.
+		const bool bGridLive = Made[Find(i)] > 0.f;
+		if (N.bNeedsPower)
+		{
+			if (bGridLive && Left >= N.Required) { Left -= N.Required; Powered.Add(N.Reference); }
+		}
+		else if (bGridLive) Powered.Add(N.Reference);
+	}
+	return Powered;
+}

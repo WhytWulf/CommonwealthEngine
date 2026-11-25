@@ -1161,7 +1161,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	// Wires.
 	if (CVarSplines.GetValueOnGameThread() && Prep.List.Splines.Num() > 0)
 	{
-		if (UStaticMesh* WireMesh = BuildSplineMesh(Prep.List.Splines, *Cache, LoadStats))
+		if (UStaticMesh* WireMesh = BuildSplineMesh(this, Prep.List.Splines, *Cache, LoadStats))
 		{
 			Wires = NewObject<UStaticMeshComponent>(this);
 			Wires->SetStaticMesh(WireMesh);
@@ -2807,7 +2807,7 @@ FString ACECellActor::Describe(const FHitResult& Hit) const
 		Subsystem ? *Subsystem->GetAssetCache()->DescribeCollision(Item.MeshPath) : TEXT("?"));
 }
 
-UStaticMesh* ACECellActor::BuildSplineMesh(const TArray<FCellRenderList::FSpline>& Splines, UCEAssetCache& Cache, FCEAssetLoadStats& Stats)
+UStaticMesh* ACECellActor::BuildSplineMesh(UObject* Outer, const TArray<FCellRenderList::FSpline>& Splines, UCEAssetCache& Cache, FCEAssetLoadStats& Stats)
 {
 	FMeshDescription Description;
 	FStaticMeshAttributes Attributes(Description);
@@ -2888,7 +2888,7 @@ UStaticMesh* ACECellActor::BuildSplineMesh(const TArray<FCellRenderList::FSpline
 		return nullptr;
 	}
 	FStaticMeshOperations::ComputeMikktTangents(Description, true);
-	UStaticMesh* Mesh = NewObject<UStaticMesh>(this, NAME_None, RF_Transient);
+	UStaticMesh* Mesh = NewObject<UStaticMesh>(Outer, NAME_None, RF_Transient);
 	Mesh->GetStaticMaterials() = MoveTemp(StaticMaterials);
 	UStaticMesh::FBuildMeshDescriptionsParams Params;
 	Params.bFastBuild = true;

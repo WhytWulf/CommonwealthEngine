@@ -30,6 +30,7 @@
 
 using namespace CEUI;
 
+static TAutoConsoleVariable<float> CVarWireReach(TEXT("ce.Workshop.WireReach"), 3000.f, TEXT("The longest wire (cm) workshop mode lets you run."));
 static TAutoConsoleVariable<float> CVarSnapReach(TEXT("ce.Workshop.SnapReach"), 150.f, TEXT("How close (cm) a held piece's snap point must come to a built piece's to join it."));
 static TAutoConsoleVariable<int32> CVarWorkshopLog(TEXT("ce.Workshop.Log"), 0, TEXT("1: log workshop mode's keys, picks and placements."));
 
@@ -143,6 +144,7 @@ void FCEWorkshopMode::Exit()
 	if (!bActive) return;
 	bActive = false;
 	Drop();
+	StopWire();
 	HideActor(Mark);
 	Looked = FFormKey();
 	if (Root) Root->SetVisible(false);
@@ -390,6 +392,34 @@ void FCEWorkshopMode::UpdateLooked()
 			bNowBuilt = true;
 			At = CEWorld::ToUnrealTransform(Item->Placement);
 		}
+		// Things built without collision (lamps, generators): aimed at where the aim crosses their bounds before what
+		// the trace hit.
+		if (Now.IsNull())
+		{
+			const double Limit = FVector::Dist(Eyes, RayEnd) + 30.0;
+			const FVector Dir = ViewRot.Vector();
+			for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Ws->GetItems())
+			{
+				const FCEWorkshopItem& Item = Pair.Value;
+				if (Item.IsWire() || Item.Workbench != Workbench) continue;
+				const FTransform ItemAt = CEWorld::ToUnrealTransform(Item.Placement);
+				if (FVector::DistSquared(ItemAt.GetLocation(), Eyes) > FMath::Square(Reach + 500.0)) continue;
+				const FBox Local = Ws->LocalBoundsOf(Item.Base);
+				if (!Local.IsValid) continue;
+				// In its own space: the ray against its box.
+				const FVector From = ItemAt.InverseTransformPosition(Eyes), To = ItemAt.InverseTransformPosition(Eyes + Dir * Limit);
+				FVector HitPoint, HitNormal;
+				float Time = 0.f;
+				if (!FMath::LineExtentBoxIntersection(Local, From, To, FVector::ZeroVector, HitPoint, HitNormal, Time)) continue;
+				const double Along = Time * Limit;
+				if (Along >= Nearest) continue;
+				Nearest = Along;
+				Now = Item.Reference;
+				NowBase = Item.Base;
+				bNowBuilt = true;
+				At = ItemAt;
+			}
+		}
 		if (Now.IsNull() && bHit && W->Contains(Hit.ImpactPoint))
 		{
 			Now = Ws->ItemAt(Hit);
@@ -476,6 +506,84 @@ void FCEWorkshopMode::HideActor(TWeakObjectPtr<AActor>& Slot)
 	if (&Slot == &Ghost) GhostBase = FFormKey();
 }
 
+// ---------------------------------------------------------------- wiring
+
+bool FCEWorkshopMode::CanWire(const FFormKey& Reference) const
+{
+	UCEWorkshopSubsystem* Ws = WorkshopOf(Owner.Get());
+	const FCEWorkshopItem* Item = Ws ? Ws->GetItems().Find(Reference) : nullptr;
+	if (!Item || Item->IsWire() || Item->Workbench != Workbench || !Ws->PowerTraitsOf(Item->Base).bTakesWires) return false;
+	if (WireFrom.IsNull()) return true;
+	if (Reference == WireFrom) return false;
+	if (FVector::Dist(Ws->WireAttachPoint(WireFrom), Ws->WireAttachPoint(Reference)) > CVarWireReach.GetValueOnGameThread()) return false;
+	for (const FFormKey& W : Ws->WiresOn(WireFrom))
+	{
+		const FCEWorkshopItem& Existing = Ws->GetItems()[W];
+		if (Existing.WireFrom == Reference || Existing.WireTo == Reference) return false;
+	}
+	return true;
+}
+
+void FCEWorkshopMode::UpdateWire()
+{
+	ACEPlayerController* PC = Owner.Get();
+	UCEWorkshopSubsystem* Ws = WorkshopOf(PC);
+	if (WireFrom.IsNull() || !PC || !Ws || !Ws->GetItems().Contains(WireFrom))
+	{
+		if (!WireFrom.IsNull()) StopWire();
+		return;
+	}
+	// From its attach point to what's looked at (its attach point, if it can take the wire), else where the aim lands.
+	const FVector Start = Ws->WireAttachPoint(WireFrom);
+	bWireValid = bLookedBuilt && CanWire(Looked);
+	FVector End;
+	if (bWireValid) End = Ws->WireAttachPoint(Looked);
+	else
+	{
+		FVector Eyes;
+		FRotator ViewRot;
+		PC->GetPlayerViewPoint(Eyes, ViewRot);
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEWorkshopWire), true, PC->GetPawn());
+		if (WireGhost.IsValid()) Params.AddIgnoredActor(WireGhost.Get());
+		End = PC->GetWorld()->LineTraceSingleByChannel(Hit, Eyes, Eyes + ViewRot.Vector() * Reach, ECC_Visibility, Params) ? Hit.ImpactPoint : Eyes + ViewRot.Vector() * Distance;
+	}
+	if (!WireGhost.IsValid())
+	{
+		UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+		UMaterialInterface* GhostMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_WorkshopGhost.M_CE_WorkshopGhost"));
+		if (!Cylinder) return;
+		FActorSpawnParameters Spawn;
+		Spawn.ObjectFlags |= RF_Transient;
+		AActor* A = PC->GetWorld()->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Spawn);
+		UStaticMeshComponent* M = NewObject<UStaticMeshComponent>(A);
+		M->SetStaticMesh(Cylinder);
+		M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		M->SetCastShadow(false);
+		A->SetRootComponent(M);
+		M->RegisterComponent();
+		if (GhostMaterial)
+		{
+			UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GhostMaterial, A);
+			M->SetMaterial(0, Mid);
+			WireTint = Mid;
+		}
+		WireGhost = A;
+	}
+	// The engine's cylinder: 100 cm across and tall, along Z, centred.
+	const FVector Along = End - Start;
+	const double Length = FMath::Max(Along.Size(), 1.0);
+	WireGhost->SetActorTransform(FTransform(FRotationMatrix::MakeFromZ(Along.GetSafeNormal()).ToQuat(), (Start + End) * 0.5, FVector(0.03, 0.03, Length / 100.0)));
+	if (UMaterialInstanceDynamic* Tint = WireTint.Get()) Tint->SetVectorParameterValue(TEXT("Color"), bWireValid ? Valid : Invalid);
+}
+
+void FCEWorkshopMode::StopWire()
+{
+	WireFrom = FFormKey();
+	bWireValid = false;
+	HideActor(WireGhost);
+}
+
 // ---------------------------------------------------------------- input
 
 bool FCEWorkshopMode::OnKey(const FKey& Key, bool bDown)
@@ -486,13 +594,31 @@ bool FCEWorkshopMode::OnKey(const FKey& Key, bool bDown)
 		(Key == EKeys::C ? bTurnLeft : bTurnRight) = bDown;
 		return Held != EHeld::None;
 	}
-	if (!bDown) return Key == EKeys::E || Key == EKeys::R || Key == EKeys::Tab || Key == EKeys::Enter;
+	if (!bDown) return Key == EKeys::E || Key == EKeys::R || Key == EKeys::Tab || Key == EKeys::Enter || Key == EKeys::T;
 	if (CVarWorkshopLog.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: key %s"), *Key.ToString());
 	ACEPlayerController* PC = Owner.Get();
 	const TArray<FEntry> Row = GetRow();
 	if (Key == EKeys::Escape)
 	{
 		Exit();
+		return true;
+	}
+	if (!WireFrom.IsNull())
+	{
+		// Running a wire: T (or E) joins it to what's looked at; Tab or R lets it go.
+		if (Key == EKeys::T || Key == EKeys::E)
+		{
+			if (bWireValid && PC) PC->ServerWorkshopWire(FCEFormRef(WireFrom), FCEFormRef(Looked), FCEFormRef(Workbench));
+			if (bWireValid) StopWire();
+		}
+		else if (Key == EKeys::Tab || Key == EKeys::R) StopWire();
+		else return false;
+		Refresh();
+		return true;
+	}
+	if (Key == EKeys::T && Held == EHeld::None)
+	{
+		if (bLookedBuilt && CanWire(Looked)) { WireFrom = Looked; UpdateWire(); Refresh(); }
 		return true;
 	}
 	if (Held != EHeld::None)
@@ -568,6 +694,7 @@ void FCEWorkshopMode::Tick(float DeltaSeconds)
 	}
 	UpdateHeld(DeltaSeconds);
 	UpdateLooked();
+	UpdateWire();
 	if (!bShown) Refresh();
 	// Pictures rendered since: into the row.
 	if (Icons)
@@ -604,6 +731,30 @@ void FCEWorkshopMode::Command(const FString& Cmd, const FString& Arg)
 		else if (Row.IsValidIndex(Selected) && Row[Selected].Recipe != INDEX_NONE) Hold(EHeld::New, Catalog()->Recipes[Row[Selected].Recipe].Created, Row[Selected].Recipe, FFormKey());
 	}
 	else if (Cmd == TEXT("grab")) Key(EKeys::E);
+	else if (Cmd == TEXT("wire")) Key(EKeys::T);
+	else if (Cmd == TEXT("look"))
+	{
+		// Tests: the view onto something built ("-1": the newest, "-2" the one before...), at its middle.
+		UCEWorkshopSubsystem* Ws = WorkshopOf(Owner.Get());
+		ACEPlayerController* PC = Owner.Get();
+		if (!Ws || !PC) return;
+		TArray<const FCEWorkshopItem*> Things;
+		for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems()) if (!I.Value.IsWire()) Things.Add(&I.Value);
+		Things.Sort([](const FCEWorkshopItem& A, const FCEWorkshopItem& B) { return A.Reference.LocalId < B.Reference.LocalId; });
+		const int32 Index = Things.Num() + FCString::Atoi(*Arg);
+		if (!Things.IsValidIndex(Index)) return;
+		FBox Box(ForceInit);
+		for (const UCEWorkshopSubsystem::FPart& P : Ws->PartsOf(Things[Index]->Base)) Box += P.Mesh->GetBounds().GetBox().TransformBy(P.Local);
+		const FTransform At = CEWorld::ToUnrealTransform(Things[Index]->Placement);
+		// Power things at their wire point (on top, in sight), the rest at their middle.
+		const FVector Target = Ws->PowerTraitsOf(Things[Index]->Base).bTakesWires ? Ws->WireAttachPoint(Things[Index]->Reference) - FVector(0, 0, 5)
+			: Box.IsValid ? At.TransformPosition(Box.GetCenter()) : At.GetLocation();
+		FVector Eyes;
+		FRotator ViewRot;
+		PC->GetPlayerViewPoint(Eyes, ViewRot);
+		PC->SetControlRotation((Target - Eyes).Rotation());
+		UE_LOG(LogCommonwealth, Log, TEXT("workshop look: %s"), *Things[Index]->Reference.ToString());
+	}
 	else if (Cmd == TEXT("store")) Key(EKeys::R);
 	else if (Cmd == TEXT("rotate")) { Turn += FCString::Atof(*Arg); }
 	else if (Cmd == TEXT("distance")) { Distance = FCString::Atod(*Arg); }
@@ -825,8 +976,14 @@ void FCEWorkshopMode::Refresh()
 	}
 	else
 	{
-		if (!Looked.IsNull())
+		if (!WireFrom.IsNull())
 		{
+			if (bWireValid) Hints.Emplace(TEXT("T"), TEXT("$ATTACH WIRE"));
+			Hints.Emplace(TEXT("TAB"), TEXT("$CANCEL"));
+		}
+		else if (!Looked.IsNull())
+		{
+			if (bLookedBuilt && CanWire(Looked)) Hints.Emplace(TEXT("T"), TEXT("$ATTACH WIRE"));
 			if (bLookedBuilt) Hints.Emplace(TEXT("E"), TEXT("$MOVE"));
 			Hints.Emplace(TEXT("R"), bLookedBuilt ? TEXT("$STORE") : TEXT("$SCRAP"));
 		}

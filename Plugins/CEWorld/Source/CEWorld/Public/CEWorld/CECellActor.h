@@ -139,7 +139,6 @@ public:
 
 private:
 	/** One mesh of sagging tubes for a cell's bendable splines. */
-	UStaticMesh* BuildSplineMesh(const TArray<FCellRenderList::FSpline>& Splines, UCEAssetCache& Cache, FCEAssetLoadStats& Stats);
 public:
 
 	/** Where a player entering the cell stands (feet): the COC marker, else the middle of the geometry. */
@@ -233,6 +232,8 @@ public:
 	/** The cell's placed actors (enabled ones), for the game to spawn characters for. */
 	const TArray<FCellRenderList::FActor>& GetPlacedActors() const { return PlacedActors; }
 	const TArray<FCellRenderList::FItem>& GetPlacedItems() const { return PlacedItems; }
+	/** Wires (splines) as one mesh, owned by Outer. Also the workshop's wires. */
+	static UStaticMesh* BuildSplineMesh(UObject* Outer, const TArray<FCellRenderList::FSpline>& Splines, UCEAssetCache& Cache, FCEAssetLoadStats& Stats);
 	/** Where a reference of this cell is placed (objects, markers, actors), with its base and the base's type. */
 	bool FindReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase = nullptr, uint32* OutType = nullptr) const;
 	/**

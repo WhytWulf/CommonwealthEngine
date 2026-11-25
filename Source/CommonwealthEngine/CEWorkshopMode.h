@@ -88,6 +88,17 @@ private:
 	bool SnapToPoints(FVector& Location, double& Yaw) const;
 	mutable bool bPointSnapped = false;
 
+	// ---------------------------------------------------------------- wiring (T: the game's Attach Wire)
+	/** A wire being run from this (null: none). */
+	FFormKey WireFrom;
+	TWeakObjectPtr<AActor> WireGhost;
+	TWeakObjectPtr<UMaterialInstanceDynamic> WireTint;
+	bool bWireValid = false;
+	/** Whether what's looked at can take the wire now held (or start one). */
+	bool CanWire(const FFormKey& Reference) const;
+	void UpdateWire();
+	void StopWire();
+
 	// ---------------------------------------------------------------- what's looked at
 	FFormKey Looked;
 	FFormKey LookedBase;

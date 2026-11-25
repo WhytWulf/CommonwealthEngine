@@ -17,8 +17,11 @@ struct FCEWorkshopItem
 	FFormKey Reference;
 	FFormKey Base;
 	FFormKey Workbench;
-	/** Game units, as references are placed (FPlacement). */
+	/** Game units, as references are placed (FPlacement). A wire's: its middle. */
 	FPlacement Placement;
+	/** A wire: the two things it joins (null for anything else). */
+	FFormKey WireFrom, WireTo;
+	bool IsWire() const { return !WireFrom.IsNull(); }
 };
 
 /**
@@ -63,6 +66,8 @@ public:
 	/** The meshes something is drawn with (an item's base: its model, or a static collection's parts), loaded. */
 	struct FPart { UStaticMesh* Mesh = nullptr; FTransform Local; FString Path; };
 	const TArray<FPart>& PartsOf(const FFormKey& Base);
+	/** A base's bounds in its own space (its parts'); invalid if nothing is drawn. */
+	FBox LocalBoundsOf(const FFormKey& Base);
 	/**
 	 * A base's snap points (its models' BSConnectPoint::Parents), in its own space (Unreal units): "P-Floor" on a
 	 * floor's edges, "P-Floor-Dif" along a wall's foot... Two join when their names match without "-Dif" (not both
@@ -84,10 +89,32 @@ public:
 	const TArray<TPair<FFormKey, float>>& RatingValuesOf(const FFormKey& Base);
 	/** Whether a base is an actor (NPC_, LVLN: turrets): built as a character the game mode places, not drawn here. */
 	bool IsActorBase(const FFormKey& Base);
+	// ---------------------------------------------------------------- power (every machine, from the items)
+	/** What a base does with power (its actor values and keywords; see CEWorkshop::ComputePower). */
+	struct FPowerTraits
+	{
+		float Generated = 0.f, Required = 0.f, Radius = 0.f;
+		bool bNeedsPower = false;
+		/** Takes wires (keyword PowerConnection). */
+		bool bTakesWires = false;
+		bool Matters() const { return Generated > 0.f || Required > 0.f || Radius > 0.f || bNeedsPower || bTakesWires; }
+	};
+	const FPowerTraits& PowerTraitsOf(const FFormKey& Base);
+	bool IsPowered(const FFormKey& Reference) const { return Powered.Contains(Reference); }
+	/** Where a wire attaches to something built (its "P-WS-Snap" point, else the top of its bounds), Unreal space. */
+	FVector WireAttachPoint(const FFormKey& Reference);
+	/** Wires on something built. */
+	TArray<FFormKey> WiresOn(const FFormKey& Reference) const;
+	/** Something built gained or lost power. */
+	TMulticastDelegate<void(const FFormKey& Reference, bool bPowered)> OnPowerChanged;
+	/** The workshop's wire base (WorkshopSplineObject). */
+	static FFormKey WireBase();
 	/** Debugging: how what's built is being drawn. */
 	void DescribeDrawing(TArray<FString>& Lines) const;
 
 	// ---------------------------------------------------------------- the host
+	/** Joins two things built with a wire; null if it can't (not both built there, not both taking wires, joined already). */
+	FFormKey HostWire(const FFormKey& From, const FFormKey& To, const FFormKey& Workbench);
 	/** Builds Base (placed at Placement) for a workbench: a new reference, drawn and announced. */
 	FFormKey HostBuild(const FFormKey& Base, const FPlacement& Placement, const FFormKey& Workbench);
 	void HostMove(const FFormKey& Reference, const FPlacement& Placement);
@@ -121,6 +148,16 @@ private:
 	TMap<FFormKey, TArray<FSnapPoint>> SnapCache;
 	TMap<FFormKey, TArray<TPair<FFormKey, float>>> RatingCache;
 	TMap<FFormKey, bool> ActorBases;
+	TMap<FFormKey, FBox> BoundsCache;
+	TMap<FFormKey, FPowerTraits> PowerCache;
+	TSet<FFormKey> Powered;
+	bool bPowerDirty = false;
+	/** Wires to (re)build next tick (an end was drawn or moved). */
+	TSet<FFormKey> DirtyWires;
+	/** Each wire's mesh (components of Holder, which keeps them). */
+	TMap<FFormKey, TWeakObjectPtr<class UStaticMeshComponent>> WireComponents;
+	void DrawWire(const FCEWorkshopItem& Wire);
+	void UpdatePower();
 	void Draw(const FCEWorkshopItem& Item);
 	void Undraw(const FFormKey& Reference);
 	void ShowInCells(const FFormKey& Reference, bool bShown);

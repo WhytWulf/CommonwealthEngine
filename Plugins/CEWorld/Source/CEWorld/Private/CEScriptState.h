@@ -128,6 +128,8 @@ struct FCEScriptState
 	/** Settlements: what was built (reference -> its workbench) and references of the world scrapped. */
 	TMap<FFormKey, FFormKey> WorkshopPlaced;
 	TSet<FFormKey> WorkshopRemoved;
+	/** Wires built (a wire's reference -> the two things it joins). */
+	TMap<FFormKey, TPair<FFormKey, FFormKey>> WorkshopWires;
 	/** Quests the player has been told about, in the order they were (the journal). */
 	TArray<FFormKey> Journal;
 	/** Each quest's journal text (its latest stage's log entry). */

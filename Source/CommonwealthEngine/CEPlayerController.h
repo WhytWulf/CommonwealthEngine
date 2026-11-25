@@ -69,6 +69,9 @@ public:
 	void ServerWorkshopBuild(FCEFormRef Recipe, FCEFormRef Workbench, FVector Location, float Yaw);
 	UFUNCTION(Server, Reliable)
 	void ServerWorkshopMove(FCEFormRef Reference, FCEFormRef Workbench, FVector Location, float Yaw);
+	/** Client -> server: a wire between two things built (T in workshop mode). */
+	UFUNCTION(Server, Reliable)
+	void ServerWorkshopWire(FCEFormRef From, FCEFormRef To, FCEFormRef Workbench);
 	/** Store something built, or scrap something of the world's, in a workshop. */
 	UFUNCTION(Server, Reliable)
 	void ServerWorkshopRemove(FCEFormRef Reference, FCEFormRef Workbench);

@@ -342,6 +342,12 @@ struct CEDATA_API FNifMesh
 	FVector3f BoundHalfExtents = FVector3f::ZeroVector;
 	/** Points others attach to (BSConnectPoint::Parents, "P-..."), and the points this attaches by (::Children, "C-..."). */
 	TArray<FNifConnectPoint> ConnectParents;
+	/**
+	 * Add-on nodes (BSValueNode "AddOnNode..."): where the game hangs an ADDN record's light, sound or effect, by the
+	 * ADDN's index (its DATA). Transform: in mesh space, or the part's frame if Part is set.
+	 */
+	struct FAddOnNode { FString Name; int32 Index = 0; FNifTransform Transform; int32 Part = INDEX_NONE; };
+	TArray<FAddOnNode> AddOnNodes;
 	TArray<FString> ConnectChildren;
 	int32 NumEffectShapes = 0;
 	/** Has a Havok collision object: only those meshes are solid in the game (grass and most plants aren't). */

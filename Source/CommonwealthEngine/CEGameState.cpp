@@ -352,6 +352,7 @@ namespace
 		N.Position = Item.Placement.Position;
 		N.Rotation = Item.Placement.Rotation;
 		N.Scale = Item.Placement.Scale;
+		if (Item.IsWire()) { N.WireFrom = FCENetForm(Item.WireFrom); N.WireTo = FCENetForm(Item.WireTo); }
 		return N;
 	}
 }
@@ -381,6 +382,8 @@ void ACEGameState::ApplyWorkshopItem(const FCENetWorkshopItem& Item, bool bScrap
 	W.Placement.Position = Item.Position;
 	W.Placement.Rotation = Item.Rotation;
 	W.Placement.Scale = Item.Scale;
+	W.WireFrom = Item.WireFrom.ToFormKey();
+	W.WireTo = Item.WireTo.ToFormKey();
 	Workshop->SetItem(W);
 }
 

@@ -39,6 +39,13 @@ FFormKey UCEScriptSubsystem::WorkshopPlace(const FFormKey& Base, const FPlacemen
 	return Ref;
 }
 
+FFormKey UCEScriptSubsystem::WorkshopPlaceWire(const FFormKey& Base, const FPlacement& Placement, const FFormKey& Workbench, const FFormKey& From, const FFormKey& To)
+{
+	const FFormKey Ref = WorkshopPlace(Base, Placement, Workbench);
+	if (!Ref.IsNull()) State->WorkshopWires.Add(Ref, { From, To });
+	return Ref;
+}
+
 void UCEScriptSubsystem::WorkshopMove(const FFormKey& Reference, const FPlacement& Placement)
 {
 	if (!State) return;
@@ -59,6 +66,7 @@ void UCEScriptSubsystem::WorkshopRemove(const FFormKey& Reference)
 		const FFormKey Bench = *Workbench;
 		if (EnsureVM()) SendRefEvent(Bench, TEXT("OnWorkshopObjectDestroyed"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(Reference), TEXT("ObjectReference"))) });
 		State->WorkshopPlaced.Remove(Reference);
+		State->WorkshopWires.Remove(Reference);
 		State->Moved.Remove(Reference);
 		State->Deleted.Add(Reference);
 		for (auto It = State->Links.CreateIterator(); It; ++It) if (It.Key().Key == Reference) It.RemoveCurrent();
@@ -82,6 +90,7 @@ TArray<UCEScriptSubsystem::FWorkshopPlaced> UCEScriptSubsystem::GetWorkshopPlace
 		W.Workbench = P.Value;
 		if (const FFormKey* Base = State->Created.Find(P.Key)) W.Base = *Base;
 		if (const FPlacement* At = State->Moved.Find(P.Key)) W.Placement = *At;
+		if (const TPair<FFormKey, FFormKey>* Ends = State->WorkshopWires.Find(P.Key)) { W.WireFrom = Ends->Key; W.WireTo = Ends->Value; }
 	}
 	return Out;
 }

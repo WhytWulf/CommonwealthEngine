@@ -12,6 +12,7 @@
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -52,6 +53,13 @@ void UCEWorkshopSubsystem::Deinitialize()
 
 void UCEWorkshopSubsystem::Tick(float)
 {
+	if (DirtyWires.Num())
+	{
+		const TArray<FFormKey> Wires = DirtyWires.Array();
+		DirtyWires.Reset();
+		for (const FFormKey& W : Wires) if (const FCEWorkshopItem* Item = Items.Find(W)) DrawWire(*Item);
+	}
+	if (bPowerDirty) UpdatePower();
 }
 
 const CEWorkshop::FCatalog* UCEWorkshopSubsystem::GetCatalog()
@@ -204,10 +212,20 @@ const TArray<UCEWorkshopSubsystem::FPart>& UCEWorkshopSubsystem::PartsOf(const F
 	FCEAssetLoadStats Stats;
 	if (Paths.Num()) Cache->LoadMeshes(Paths, Stats);
 	// A static collection drawn whole if its combined mesh is there, else part by part.
-	const bool bWhole = Wanted.Num() && Cache->FindMesh(Wanted[0].Key);
+	const bool bWhole = Wanted.Num() && (Cache->FindMesh(Wanted[0].Key) || Cache->FindAnimated(Wanted[0].Key));
 	for (const auto& W : bWhole || FromParts.IsEmpty() ? Wanted : FromParts)
 	{
 		if (UStaticMesh* Mesh = Cache->FindMesh(W.Key)) Parts.Add({ Mesh, W.Value, W.Key });
+		// Moving parts (a generator's flywheel, a fan's blades), as they rest.
+		if (const FCEAnimatedModel* Model = Cache->FindAnimated(W.Key))
+		{
+			for (int32 p = 0; p < Model->PartMeshes.Num(); ++p)
+			{
+				if (!Model->PartMeshes[p] || (Model->HiddenParts.IsValidIndex(p) && Model->HiddenParts[p])) continue;
+				const FNifTransform Rest = Model->PartToMesh(p, nullptr, 0.f);
+				Parts.Add({ Model->PartMeshes[p], CEWorld::ToUnrealTransform(Rest.Rotation, Rest.Translation, Rest.Scale) * W.Value, W.Key });
+			}
+		}
 	}
 	if (Parts.IsEmpty()) UE_LOG(LogCEWorld, Log, TEXT("Workshop: nothing to draw for %s (%s)"), *Base.ToString(), *Object.Model);
 	return Parts;
@@ -227,6 +245,10 @@ bool UCEWorkshopSubsystem::IsActorBase(const FFormKey& Base)
 void UCEWorkshopSubsystem::Draw(const FCEWorkshopItem& Item)
 {
 	Undraw(Item.Reference);
+	bPowerDirty = true;
+	// Wires are drawn between their ends (next tick: both ends may only just be arriving); those on this redrawn too.
+	if (Item.IsWire()) { DirtyWires.Add(Item.Reference); return; }
+	for (const FFormKey& W : WiresOn(Item.Reference)) DirtyWires.Add(W);
 	// Actors (turrets) are characters, which the game mode places like any other actor.
 	if (IsActorBase(Item.Base)) return;
 	UWorld* World = GetWorld();
@@ -266,6 +288,8 @@ void UCEWorkshopSubsystem::Draw(const FCEWorkshopItem& Item)
 
 void UCEWorkshopSubsystem::Undraw(const FFormKey& Reference)
 {
+	if (TWeakObjectPtr<UStaticMeshComponent> Wire; WireComponents.RemoveAndCopyValue(Reference, Wire) && Wire.IsValid()) Wire->DestroyComponent();
+	bPowerDirty = true;
 	TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>> Mine;
 	if (!Drawn.RemoveAndCopyValue(Reference, Mine)) return;
 	for (const auto& D : Mine)
@@ -347,6 +371,8 @@ void UCEWorkshopSubsystem::HostRemove(const FFormKey& Reference)
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	if (!Scripts) return;
+	// Wires on it go with it.
+	if (const FCEWorkshopItem* Item = Items.Find(Reference); Item && !Item->IsWire()) for (const FFormKey& W : WiresOn(Reference)) HostRemove(W);
 	Scripts->WorkshopRemove(Reference);
 	if (const FCEWorkshopItem* Item = Items.Find(Reference))
 	{
@@ -367,7 +393,7 @@ void UCEWorkshopSubsystem::SyncFromScripts()
 	Items.GenerateKeyArray(Built);
 	for (const FFormKey& Ref : Built) RemoveItem(Ref);
 	for (const FFormKey& Ref : Scrapped.Array()) SetScrapped(Ref, false);
-	for (const UCEScriptSubsystem::FWorkshopPlaced& P : Scripts->GetWorkshopPlaced()) SetItem({ P.Reference, P.Base, P.Workbench, P.Placement });
+	for (const UCEScriptSubsystem::FWorkshopPlaced& P : Scripts->GetWorkshopPlaced()) SetItem({ P.Reference, P.Base, P.Workbench, P.Placement, P.WireFrom, P.WireTo });
 	for (const FFormKey& Ref : Scripts->GetWorkshopRemoved()) SetScrapped(Ref, true);
 	Catalog.Reset();
 	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %d built, %d scrapped (from the save)"), Items.Num(), Scrapped.Num());
@@ -462,4 +488,175 @@ CEWorkshop::FRatings UCEWorkshopSubsystem::RatingsOf(const FFormKey& Workbench, 
 	}
 	if (!Extra.IsNull()) Out.AddObject(RatingValuesOf(Extra));
 	return Out;
+}
+
+// ---------------------------------------------------------------- power
+
+FFormKey UCEWorkshopSubsystem::WireBase()
+{
+	return FFormKey(FName(TEXT("Fallout4.esm")), CEWorkshop::PowerIds::Wire);
+}
+
+const UCEWorkshopSubsystem::FPowerTraits& UCEWorkshopSubsystem::PowerTraitsOf(const FFormKey& Base)
+{
+	if (const FPowerTraits* Found = PowerCache.Find(Base)) return *Found;
+	FPowerTraits T;
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	FRecordData R;
+	FString Error;
+	if (Data && Data->GetDatabase().Read(Base, R, Error))
+	{
+		auto Engine = [](const FFormKey& K, uint32 Id) { return K.LocalId == Id && K.Plugin == FName(TEXT("Fallout4.esm")); };
+		const TConstArrayView<uint8> Props = R.Get(MakeTag("PRPS"));
+		for (int32 o = 0; o + 8 <= Props.Num(); o += 8)
+		{
+			uint32 Id;
+			float V;
+			FMemory::Memcpy(&Id, Props.GetData() + o, 4);
+			FMemory::Memcpy(&V, Props.GetData() + o + 4, 4);
+			const FFormKey Value = Id ? R.ResolveFormId(Id) : FFormKey();
+			if (Engine(Value, CEWorkshop::PowerIds::Generated)) T.Generated = V;
+			else if (Engine(Value, CEWorkshop::PowerIds::Required)) T.Required = V;
+			else if (Engine(Value, CEWorkshop::PowerIds::Radiation)) T.Radius = V * CEWorld::UnitsToCm;
+		}
+		const TConstArrayView<uint8> Kw = R.Get(MakeTag("KWDA"));
+		for (int32 o = 0; o + 4 <= Kw.Num(); o += 4)
+		{
+			uint32 Id;
+			FMemory::Memcpy(&Id, Kw.GetData() + o, 4);
+			const FFormKey K = R.ResolveFormId(Id);
+			T.bNeedsPower |= Engine(K, CEWorkshop::PowerIds::CanBePowered);
+			T.bTakesWires |= Engine(K, CEWorkshop::PowerIds::PowerConnection);
+		}
+		// Generators and connectors take wires whatever their keywords say.
+		T.bTakesWires |= T.Generated > 0.f || T.Radius > 0.f;
+	}
+	return PowerCache.Add(Base, T);
+}
+
+TArray<FFormKey> UCEWorkshopSubsystem::WiresOn(const FFormKey& Reference) const
+{
+	TArray<FFormKey> Out;
+	for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Items)
+	{
+		if (Pair.Value.IsWire() && (Pair.Value.WireFrom == Reference || Pair.Value.WireTo == Reference)) Out.Add(Pair.Key);
+	}
+	return Out;
+}
+
+FVector UCEWorkshopSubsystem::WireAttachPoint(const FFormKey& Reference)
+{
+	const FCEWorkshopItem* Item = Items.Find(Reference);
+	if (!Item) return FVector::ZeroVector;
+	const FTransform At = CEWorld::ToUnrealTransform(Item->Placement);
+	for (const FSnapPoint& P : SnapPointsOf(Item->Base))
+	{
+		if (P.Name.Equals(TEXT("P-WS-Snap"), ESearchCase::IgnoreCase)) return (P.Local * At).GetLocation();
+	}
+	FBox Box(ForceInit);
+	for (const FPart& P : PartsOf(Item->Base)) Box += P.Mesh->GetBounds().GetBox().TransformBy(P.Local);
+	return Box.IsValid ? At.TransformPosition(FVector(Box.GetCenter().X, Box.GetCenter().Y, Box.Max.Z)) : At.GetLocation();
+}
+
+void UCEWorkshopSubsystem::DrawWire(const FCEWorkshopItem& Wire)
+{
+	if (TWeakObjectPtr<UStaticMeshComponent> Old; WireComponents.RemoveAndCopyValue(Wire.Reference, Old) && Old.IsValid()) Old->DestroyComponent();
+	if (!Items.Contains(Wire.WireFrom) || !Items.Contains(Wire.WireTo) || !Holder && !GetWorld()) return;
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	UCEAssetCache* Cache = CacheOf(GetWorld());
+	if (!Data || !Cache) return;
+	if (!Holder)
+	{
+		FActorSpawnParameters Params;
+		Params.Name = TEXT("CEWorkshopItems");
+		Params.ObjectFlags |= RF_Transient;
+		Holder = GetWorld()->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
+		USceneComponent* Root = NewObject<USceneComponent>(Holder);
+		Root->SetMobility(EComponentMobility::Movable);
+		Holder->SetRootComponent(Root);
+		Root->RegisterComponent();
+	}
+	FCellRenderList::FSpline Spline;
+	Spline.Reference = Wire.Reference;
+	Spline.Base = Wire.Base;
+	Spline.Start = FVector3f(CEWorld::ToGamePosition(WireAttachPoint(Wire.WireFrom)));
+	Spline.End = FVector3f(CEWorld::ToGamePosition(WireAttachPoint(Wire.WireTo)));
+	// A little slack, as the game hangs its wires.
+	Spline.Slack = 0.04f;
+	Spline.Thickness = 1.2f;
+	FRecordData R;
+	FString Error;
+	FBaseObject Base;
+	if (Data->GetDatabase().Read(Wire.Base, R, Error) && CEData::DecodeBaseObject(R, Base) && Base.bIsSpline)
+	{
+		Spline.Type = Base.Spline;
+		FRecordData Set;
+		if (!Base.Spline.TextureSet.IsNull() && Data->GetDatabase().Read(Base.Spline.TextureSet, Set, Error))
+		{
+			Spline.Diffuse = CEData::TextureDataPath(Set.GetString(MakeTag("TX00")));
+			Spline.Normal = CEData::TextureDataPath(Set.GetString(MakeTag("TX01")));
+		}
+	}
+	FCEAssetLoadStats Stats;
+	UStaticMesh* Mesh = ACECellActor::BuildSplineMesh(Holder, { Spline }, *Cache, Stats);
+	if (!Mesh) return;
+	UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(Holder);
+	C->SetMobility(EComponentMobility::Movable);
+	C->SetStaticMesh(Mesh);
+	C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	C->SetupAttachment(Holder->GetRootComponent());
+	C->RegisterComponent();
+	WireComponents.Add(Wire.Reference, C);
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: wire %s drawn, %.0f cm (%s)"), *Wire.Reference.ToString(), FVector::Dist(CEWorld::ToUnrealPosition(Spline.Start), CEWorld::ToUnrealPosition(Spline.End)),
+		Spline.Diffuse.IsEmpty() ? TEXT("no texture") : *Spline.Diffuse);
+}
+
+void UCEWorkshopSubsystem::UpdatePower()
+{
+	bPowerDirty = false;
+	TArray<CEWorkshop::FPowerNode> Nodes;
+	TArray<CEWorkshop::FPowerWire> Wires;
+	for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Items)
+	{
+		if (Pair.Value.IsWire()) { Wires.Add({ Pair.Value.WireFrom, Pair.Value.WireTo }); continue; }
+		const FPowerTraits& T = PowerTraitsOf(Pair.Value.Base);
+		if (!T.Matters()) continue;
+		Nodes.Add({ Pair.Key, CEWorld::ToUnrealPosition(Pair.Value.Placement.Position), T.Generated, T.Required, T.Radius, T.bNeedsPower });
+	}
+	TSet<FFormKey> Now = CEWorkshop::ComputePower(Nodes, Wires);
+	const TSet<FFormKey> Lost = Powered.Difference(Now), Gained = Now.Difference(Powered);
+	Powered = MoveTemp(Now);
+	for (const FFormKey& R : Lost) OnPowerChanged.Broadcast(R, false);
+	for (const FFormKey& R : Gained) OnPowerChanged.Broadcast(R, true);
+	if (Lost.Num() || Gained.Num()) UE_LOG(LogCEWorld, Log, TEXT("Workshop power: %d powered (%d on, %d off)"), Powered.Num(), Gained.Num(), Lost.Num());
+}
+
+FFormKey UCEWorkshopSubsystem::HostWire(const FFormKey& From, const FFormKey& To, const FFormKey& Workbench)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FCEWorkshopItem* A = Items.Find(From);
+	const FCEWorkshopItem* B = Items.Find(To);
+	if (!Scripts || From == To || !A || !B || A->IsWire() || B->IsWire() || A->Workbench != Workbench || B->Workbench != Workbench) return FFormKey();
+	if (!PowerTraitsOf(A->Base).bTakesWires || !PowerTraitsOf(B->Base).bTakesWires) return FFormKey();
+	for (const FFormKey& W : WiresOn(From))
+	{
+		const FCEWorkshopItem& Existing = Items[W];
+		if (Existing.WireFrom == To || Existing.WireTo == To) return FFormKey();
+	}
+	FPlacement Middle;
+	Middle.Position = (A->Placement.Position + B->Placement.Position) * 0.5f;
+	const FFormKey Ref = Scripts->WorkshopPlaceWire(WireBase(), Middle, Workbench, From, To);
+	if (Ref.IsNull()) return Ref;
+	const FCEWorkshopItem Item{ Ref, WireBase(), Workbench, Middle, From, To };
+	SetItem(Item);
+	OnItemChanged.Broadcast(Item, false);
+	return Ref;
+}
+
+FBox UCEWorkshopSubsystem::LocalBoundsOf(const FFormKey& Base)
+{
+	if (const FBox* Found = BoundsCache.Find(Base)) return *Found;
+	FBox Box(ForceInit);
+	for (const FPart& P : PartsOf(Base)) if (P.Mesh) Box += P.Mesh->GetBounds().GetBox().TransformBy(P.Local);
+	return BoundsCache.Add(Base, Box);
 }
