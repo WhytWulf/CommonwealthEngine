@@ -354,7 +354,7 @@ private:
 	int32 CookingCount = 0;
 	TMap<FString, FString> CollisionNotes;
 	enum class EVariant : uint8 { Opaque, OpaqueTwoSided, Masked, MaskedTwoSided, Translucent, Effect, EffectTwoSided, EffectAdditive, EffectAdditiveTwoSided, Refraction, RefractionTwoSided,
-		LodOpaque, LodMasked, LodMaskedTwoSided, OpaqueWind, OpaqueTwoSidedWind, MaskedWind, MaskedTwoSidedWind, Num };
+		LodOpaque, LodMasked, LodMaskedTwoSided, OpaqueWind, OpaqueTwoSidedWind, MaskedWind, MaskedTwoSidedWind, Skin, Eye, Num };
 
 	UMaterialInterface* GetBaseMaterial(EVariant Variant);
 	/** Paths cached, or tried and failed (meshes and textures): PrepareAssets skips them. Read from any thread. */

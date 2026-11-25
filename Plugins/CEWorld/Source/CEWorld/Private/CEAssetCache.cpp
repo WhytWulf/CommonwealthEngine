@@ -69,6 +69,13 @@ namespace
 		bool bFaceGen = false;
 		bool bSkinTint = false;
 		bool bHairTint = false;
+		/** Skin shading (M_CE_Skin: light under the surface; the face's wrinkles) and eyes (M_CE_Eye); the material
+		 *  file's specular multiplier and smoothness for those. */
+		bool bSkin = false;
+		bool bEye = false;
+		FString Wrinkles;
+		float SpecularMult = 1.f;
+		float Smoothness = 1.f;
 		/** Distant LOD (meshes/terrain/...): hidden in loaded cells. */
 		bool bLod = false;
 		/** The water surface of a distant LOD chunk: drawn with the worldspace's water material. */
@@ -92,6 +99,7 @@ namespace
 				+ (bWater ? TEXT("|placedwater") : TEXT(""))
 				+ (bWind ? TEXT("|wind") : TEXT(""))
 				+ (bFaceGen ? TEXT("|facegen") : TEXT("")) + (bSkinTint ? TEXT("|skin") : TEXT("")) + (bHairTint ? TEXT("|hair") : TEXT(""));
+			if (bSkin || bEye) K += FString::Printf(TEXT("|%s%s|%g|%g"), bSkin ? TEXT("sss") : TEXT("eye"), *Wrinkles, SpecularMult, Smoothness);
 			if (bRefraction)
 			{
 				K += FString::Printf(TEXT("|refr%g"), RefractionStrength);
@@ -107,6 +115,12 @@ namespace
 
 	enum class ETextureRole : uint8 { Color, Normal, Linear };
 
+	TAutoConsoleVariable<bool> CVarSkinShading(TEXT("ce.Skin.Shading"), true,
+		TEXT("Actor skin with light scattered under it (M_CE_Skin, Subsurface Profile) and glossy eyes (M_CE_Eye); off: drawn as any surface. For meshes loaded after."));
+	TAutoConsoleVariable<float> CVarSkinWrinkles(TEXT("ce.Skin.Wrinkles"), 0.35f, TEXT("How much of the face's wrinkle normal map shows (0-1)."));
+	TAutoConsoleVariable<float> CVarSkinPores(TEXT("ce.Skin.Pores"), 0.3f, TEXT("Strength of the tiling pore detail on skin (0 = none)."));
+	TAutoConsoleVariable<float> CVarSkinPoreTiling(TEXT("ce.Skin.PoreTiling"), 14.f, TEXT("Pore detail repeats across a skin texture."));
+	TAutoConsoleVariable<float> CVarSkinScatter(TEXT("ce.Skin.Scatter"), 1.f, TEXT("How far light spreads under skin (0-1)."));
 	TAutoConsoleVariable<bool> CVarLogSurfaces(TEXT("ce.LogSurfaces"), false,
 		TEXT("Log every mesh shape's material file, textures and blend flags as meshes load."));
 	TAutoConsoleVariable<bool> CVarWind(TEXT("ce.Wind"), true, TEXT("Trees and plants sway in the wind. Applies to newly loaded meshes."));
@@ -354,6 +368,16 @@ namespace
 			S.bSkinTint = Material->bSkinTint;
 			// Hair, or greyscale coloured by the hair colour gradient (beards and hairlines whatever their part type).
 			S.bHairTint = Material->bHair || (Material->bGrayscaleToPaletteColor && Material->GrayscaleTexture.Contains(TEXT("haircolor")));
+			// Skin: what the game shades with its subsurface term (or tints as skin), drawn solid; eyes by their flag.
+			const bool bSolid = !S.bAlphaBlend && !S.bAlphaTest && !S.bDecal && !S.bRefraction && !S.bHairTint;
+			S.bSkin = bSolid && (Material->bSubsurface || Material->bFaceGen || Material->bSkinTint);
+			S.bEye = bSolid && !S.bSkin && Material->bEye;
+			if (S.bSkin || S.bEye)
+			{
+				S.Wrinkles = S.bSkin ? Material->Wrinkles : FString();
+				S.SpecularMult = Material->SpecularMult;
+				S.Smoothness = Material->Smoothness;
+			}
 		}
 		else
 		{
@@ -457,7 +481,8 @@ UMaterialInterface* UCEAssetCache::GetBaseMaterial(EVariant Variant)
 		static const TCHAR* Names[] = { TEXT("M_CE_Opaque"), TEXT("M_CE_OpaqueTwoSided"), TEXT("M_CE_Masked"), TEXT("M_CE_MaskedTwoSided"), TEXT("M_CE_Translucent"),
 			TEXT("M_CE_Effect"), TEXT("M_CE_EffectTwoSided"), TEXT("M_CE_EffectAdditive"), TEXT("M_CE_EffectAdditiveTwoSided"),
 			TEXT("M_CE_Refraction"), TEXT("M_CE_RefractionTwoSided"), TEXT("M_CE_LodOpaque"), TEXT("M_CE_LodMasked"), TEXT("M_CE_LodMaskedTwoSided"),
-			TEXT("M_CE_OpaqueWind"), TEXT("M_CE_OpaqueTwoSidedWind"), TEXT("M_CE_MaskedWind"), TEXT("M_CE_MaskedTwoSidedWind") };
+			TEXT("M_CE_OpaqueWind"), TEXT("M_CE_OpaqueTwoSidedWind"), TEXT("M_CE_MaskedWind"), TEXT("M_CE_MaskedTwoSidedWind"),
+			TEXT("M_CE_Skin"), TEXT("M_CE_Eye") };
 		static_assert(UE_ARRAY_COUNT(Names) == int32(EVariant::Num));
 		for (const TCHAR* Name : Names)
 		{
@@ -905,6 +930,7 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 			WantTexture(Surface.Normal, ETextureRole::Normal);
 			WantTexture(Surface.SmoothSpec, ETextureRole::Linear);
 			WantTexture(Surface.Glow, ETextureRole::Color);
+			WantTexture(Surface.Wrinkles, ETextureRole::Normal);
 		}
 	}
 	for (const FString& Path : ColorTextures) WantTexture(Path, ETextureRole::Color);
@@ -1121,6 +1147,8 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			? (Surface.bWind ? (Surface.bTwoSided ? EVariant::MaskedTwoSidedWind : EVariant::MaskedWind) : (Surface.bTwoSided ? EVariant::MaskedTwoSided : EVariant::Masked))
 			: Surface.bAlphaBlend ? EVariant::Translucent
 			: Surface.bWind ? (Surface.bTwoSided ? EVariant::OpaqueTwoSidedWind : EVariant::OpaqueWind)
+			: Surface.bSkin && CVarSkinShading.GetValueOnGameThread() ? EVariant::Skin
+			: Surface.bEye && CVarSkinShading.GetValueOnGameThread() ? EVariant::Eye
 			: (Surface.bTwoSided ? EVariant::OpaqueTwoSided : EVariant::Opaque);
 		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GetBaseMaterial(Variant), this);
 		bool bIncomplete = false;
@@ -1151,6 +1179,20 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		if (UTexture2D* T = CVarNoNormalMaps.GetValueOnGameThread() ? nullptr : FindTexture(Surface.Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), T);
 		if (UTexture2D* T = FindTexture(Surface.SmoothSpec)) Mid->SetTextureParameterValue(TEXT("SmoothSpec"), T);
 		if (UTexture2D* T = FindTexture(Surface.Glow)) Mid->SetTextureParameterValue(TEXT("Glow"), T);
+		if (Surface.bSkin || Surface.bEye)
+		{
+			Mid->SetScalarParameterValue(TEXT("SpecularScale"), Surface.SpecularMult);
+			Mid->SetScalarParameterValue(TEXT("SmoothScale"), Surface.Smoothness);
+		}
+		if (Surface.bSkin)
+		{
+			UTexture2D* Wrinkles = FindTexture(Surface.Wrinkles);
+			if (Wrinkles) Mid->SetTextureParameterValue(TEXT("Wrinkles"), Wrinkles);
+			Mid->SetScalarParameterValue(TEXT("WrinkleWeight"), Wrinkles ? CVarSkinWrinkles.GetValueOnGameThread() : 0.f);
+			Mid->SetScalarParameterValue(TEXT("PoreStrength"), CVarSkinPores.GetValueOnGameThread());
+			Mid->SetScalarParameterValue(TEXT("PoreTiling"), CVarSkinPoreTiling.GetValueOnGameThread());
+			Mid->SetScalarParameterValue(TEXT("Scatter"), CVarSkinScatter.GetValueOnGameThread());
+		}
 		if (!Surface.bEffect && !Surface.bRefraction)
 		{
 			const FLinearColor E = FMath::Max3(Surface.Emissive.R, Surface.Emissive.G, Surface.Emissive.B) > 0.f ? Surface.Emissive * CVarEmissiveBrightness.GetValueOnGameThread() : FLinearColor::Black;

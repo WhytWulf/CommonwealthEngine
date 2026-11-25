@@ -45,6 +45,17 @@ struct CEDATA_API FMaterialFile
 	bool bFaceGen = false;
 	/** ...and skin that takes the actor's skin tone. */
 	bool bSkinTint = false;
+	/** Skin shading (Fallout 4 versions): light scattered under the surface, how soft its edge is, light through thin
+	 *  parts from behind; the face's wrinkle normal map; the specular colour, its multiplier and the smoothness scale. */
+	bool bSubsurface = false;
+	float SubsurfaceRolloff = 0.f;
+	float BackLightPower = 0.f;
+	FString Wrinkles;
+	FLinearColor SpecularColor = FLinearColor::White;
+	float SpecularMult = 1.f;
+	float Smoothness = 1.f;
+	/** Eyes (the eye shader flag). */
+	bool bEye = false;
 	/** Hair (the hair shader flag), or coloured through a greyscale palette (GrayscaleTexture, e.g. the hair colour
 	 *  gradient): beards and hairlines of any head part type take the hair colour this way. */
 	bool bHair = false;

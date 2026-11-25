@@ -14,6 +14,14 @@
 #   HairRemap, HairLUT            hair colour (see make)
 #   SkinTint (vector)             skin tone: sRGB colour, A = strength (0 = none)
 #
+# M_CE_Skin (actor skin: Subsurface Profile shading with SP_CE_Skin) adds:
+#   Wrinkles (texture, normal map), WrinkleWeight (scalar)   the face's wrinkle normals, blended in
+#   Pores (texture, normal map), PoreTiling, PoreStrength    tiling pore detail (T_CE_SkinPores, generated here)
+#   SpecularScale, SmoothScale (scalar)                      the material file's specular multiplier and smoothness
+#   Scatter (scalar)                                         how far light spreads under the skin (0-1)
+# M_CE_Eye (eyes: smooth and glossy, a wet cornea; the game's EyeWet overlay adds the sharp highlights) adds
+#   SpecularScale, SmoothScale.
+#
 # M_CE_TintLayer draws one face tint layer into a render target (see TINT_LAYER).
 #
 # Cell ambient is a sky light set up by ACECellActor, not part of these materials.
@@ -610,8 +618,105 @@ def make_overlay():
     save(m)
 
 
-def make(name, blend, two_sided, lod=False, wind=False):
+def make_pore_texture():
+    """A tiling normal map of skin pores and fine creases (no such texture ships with the game), written as a PNG and
+    imported as T_CE_SkinPores."""
+    import os, random, struct, zlib, math, tempfile
+    path = FOLDER + '/T_CE_SkinPores'
+    existing = unreal.load_asset(path)
+    if existing:
+        return existing
+    size = 512
+    rnd = random.Random(1234)
+    h = [0.0] * (size * size)
+    # Pores: small soft pits, scattered with a little clumping; a few larger ones.
+    for _ in range(9000):
+        cx, cy = rnd.random() * size, rnd.random() * size
+        r = rnd.uniform(0.9, 1.8) if rnd.random() > 0.05 else rnd.uniform(2.0, 3.0)
+        depth = rnd.uniform(0.6, 1.0)
+        reach = int(r * 2) + 1
+        for dy in range(-reach, reach + 1):
+            for dx in range(-reach, reach + 1):
+                x, y = int(cx) + dx, int(cy) + dy
+                d2 = ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2) / (r * r)
+                if d2 < 4.0:
+                    h[(y % size) * size + (x % size)] -= depth * math.exp(-d2 * 1.5)
+    # Fine creases: long thin shallow grooves along two loose directions (as skin's cross-hatched lines).
+    for _ in range(700):
+        x, y = rnd.random() * size, rnd.random() * size
+        a = rnd.choice((0.6, 2.2)) + rnd.uniform(-0.35, 0.35)
+        for _ in range(rnd.randint(10, 40)):
+            x += math.cos(a); y += math.sin(a); a += rnd.uniform(-0.15, 0.15)
+            for o in (-1, 0, 1):
+                i = (int(y + o * math.cos(a)) % size) * size + (int(x - o * math.sin(a)) % size)
+                h[i] -= 0.25 * (1.0 if o == 0 else 0.4)
+    rows = []
+    for y in range(size):
+        row = bytearray([0])
+        for x in range(size):
+            hx = h[y * size + (x + 1) % size] - h[y * size + (x - 1) % size]
+            hy = h[((y + 1) % size) * size + x] - h[((y - 1) % size) * size + x]
+            nx, ny, nz = -hx * 0.8, -hy * 0.8, 1.0
+            l = math.sqrt(nx * nx + ny * ny + nz * nz)
+            row += bytes((int((nx / l * 0.5 + 0.5) * 255), int((ny / l * 0.5 + 0.5) * 255), int((nz / l * 0.5 + 0.5) * 255)))
+        rows.append(bytes(row))
+    def chunk(t, d):
+        return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+    png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 2, 0, 0, 0)) \
+        + chunk(b'IDAT', zlib.compress(b''.join(rows), 9)) + chunk(b'IEND', b'')
+    file = os.path.join(tempfile.gettempdir(), 'T_CE_SkinPores.png')
+    with open(file, 'wb') as f:
+        f.write(png)
+    task = unreal.AssetImportTask()
+    task.set_editor_property('filename', file)
+    task.set_editor_property('destination_path', FOLDER)
+    task.set_editor_property('destination_name', 'T_CE_SkinPores')
+    task.set_editor_property('automated', True)
+    task.set_editor_property('replace_existing', True)
+    task.set_editor_property('save', False)
+    unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+    t = unreal.load_asset(path)
+    t.set_editor_property('compression_settings', unreal.TextureCompressionSettings.TC_NORMALMAP)
+    t.set_editor_property('srgb', False)
+    save(t)
+    return t
+
+
+def make_skin_profile():
+    """SP_CE_Skin: the engine's default (skin) Burley scattering."""
+    path = FOLDER + '/SP_CE_Skin'
+    p = unreal.load_asset(path)
+    if not p:  # kept between runs (materials point at it); its settings are set again below
+        p = unreal.AssetToolsHelpers.get_asset_tools().create_asset('SP_CE_Skin', FOLDER, unreal.SubsurfaceProfile, unreal.SubsurfaceProfileFactory())
+    # The engine's own defaults are measured skin (Burley, per-channel mean free path, two specular lobes); only the
+    # light through thin parts is warmed a little.
+    s = unreal.SubsurfaceProfileStruct()
+    p.set_editor_property('settings', s)
+    save(p)
+    return p
+
+
+SKIN_NORMAL = """// Tangent-space normals (unpacked): the surface's, the face's wrinkles (weighted) and tiling pores (weighted), joined
+// by reoriented normal mapping.
+float3 n = N;
+float3 add[2] = { normalize(lerp(float3(0, 0, 1), W, saturate(Wt))), normalize(lerp(float3(0, 0, 1), Po, saturate(PoS))) };
+for (int i = 0; i < 2; i++)
+{
+    float3 t = n + float3(0, 0, 1);
+    float3 u = add[i] * float3(-1, -1, 1);
+    n = normalize(t * dot(t, u) / t.z - u);
+}
+return n;"""
+SKIN_ROUGH = "return clamp(1.0 - G * Smooth, 0.32, 0.85);"
+SKIN_SPEC = "return saturate(0.22 + 0.28 * saturate(R * Mult));"
+
+
+def make(name, blend, two_sided, lod=False, wind=False, skin=False, eye=False):
     m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
+    if skin:
+        m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_SUBSURFACE_PROFILE)
+        m.set_editor_property('subsurface_profile', SKIN_PROFILE)
+
     base_blend = blend
     if lod:
         blend = unreal.BlendMode.BLEND_MASKED
@@ -661,9 +766,42 @@ def make(name, blend, two_sided, lod=False, wind=False):
     link(lut, 'RGB', base, 'L')
     rough = expr(m, unreal.MaterialExpressionOneMinus, -300, 350)
     link(spec, 'G', rough, '')
+    normal_node, normal_pin, spec_in = normal, 'RGB', (spec, 'R')
+    if skin or eye:
+        smooth = expr(m, unreal.MaterialExpressionScalarParameter, -600, 450, parameter_name='SmoothScale', default_value=1.0)
+        mult = expr(m, unreal.MaterialExpressionScalarParameter, -600, 500, parameter_name='SpecularScale', default_value=1.0)
+        rough = custom(m, -300, 350, SKIN_ROUGH if skin else "return clamp(0.35 - G * Smooth * 0.3, 0.05, 0.3);", ['G', 'Smooth'],
+                       output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+        link(spec, 'G', rough, 'G')
+        link(smooth, '', rough, 'Smooth')
+        spec_node = custom(m, -300, 450, SKIN_SPEC if skin else "return saturate(0.5 + 0.3 * saturate(R * Mult));", ['R', 'Mult'],
+                           output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+        link(spec, 'R', spec_node, 'R')
+        link(mult, '', spec_node, 'Mult')
+        spec_in = (spec_node, '')
+    if skin:
+        wrinkles = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -900, 100, parameter_name='Wrinkles',
+                        texture=NORMAL, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+        link(final_uv, '', wrinkles, 'UVs')
+        tiled = expr(m, unreal.MaterialExpressionMultiply, -1000, 200)
+        link(final_uv, '', tiled, 'A')
+        link(expr(m, unreal.MaterialExpressionScalarParameter, -1150, 250, parameter_name='PoreTiling', default_value=14.0), '', tiled, 'B')
+        pores = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -900, 200, parameter_name='Pores',
+                     texture=PORES, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+        link(tiled, '', pores, 'UVs')
+        blended = custom(m, -500, 100, SKIN_NORMAL, ['N', 'W', 'Wt', 'Po', 'PoS'])
+        link(normal, 'RGB', blended, 'N')
+        link(wrinkles, 'RGB', blended, 'W')
+        link(expr(m, unreal.MaterialExpressionScalarParameter, -900, 150, parameter_name='WrinkleWeight', default_value=0.0), '', blended, 'Wt')
+        link(pores, 'RGB', blended, 'Po')
+        link(expr(m, unreal.MaterialExpressionScalarParameter, -900, 250, parameter_name='PoreStrength', default_value=0.35), '', blended, 'PoS')
+        normal_node, normal_pin = blended, ''
+        # Opacity, under Subsurface Profile shading: how far the light spreads.
+        MEL.connect_material_property(expr(m, unreal.MaterialExpressionScalarParameter, -300, 800, parameter_name='Scatter', default_value=1.0),
+                                      '', unreal.MaterialProperty.MP_OPACITY)
     # Alpha-tested cards (leaves, brush, LOD trees) take snow in clumps like foliage: as flat cards they'd otherwise
     # read as walls into the wind and go solid white.
-    add_surface_weather(m, base, rough, normal, foliage=wind or base_blend == unreal.BlendMode.BLEND_MASKED, spec=(spec, 'R'))
+    add_surface_weather(m, base, rough, normal_node, normal_out=normal_pin, foliage=wind or base_blend == unreal.BlendMode.BLEND_MASKED, spec=spec_in)
 
     # Emissive (light fixtures, screens, signs) = glow map * Emissive colour (colour times multiplier; black = none),
     # relative to the current exposure like effect surfaces, so a lamp looks as bright as in the game at any exposure.
@@ -1670,6 +1808,8 @@ def make_workshop_ghost():
 
 WIND_MPC = wind_collection()
 WEATHER_MPC = weather_collection()
+PORES = make_pore_texture()
+SKIN_PROFILE = make_skin_profile()
 SKY_DEPTH = sky_depth_target()
 PRINTS = prints_target()
 import os
@@ -1708,6 +1848,8 @@ def make_workshop_icon():
 ONLY = [n for n in os.environ.get('CE_MATERIALS', '').split(',') if n]
 CALLS = [
     "make('M_CE_Opaque', B.BLEND_OPAQUE, False)",
+    "make('M_CE_Skin', B.BLEND_OPAQUE, False, skin=True)",
+    "make('M_CE_Eye', B.BLEND_OPAQUE, False, eye=True)",
     "make('M_CE_OpaqueWind', B.BLEND_OPAQUE, False, wind=True)",
     "make('M_CE_OpaqueTwoSidedWind', B.BLEND_OPAQUE, True, wind=True)",
     "make('M_CE_MaskedWind', B.BLEND_MASKED, False, wind=True)",

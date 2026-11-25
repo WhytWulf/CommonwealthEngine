@@ -99,20 +99,20 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 		R.String(); // environment
 		Out.Glow = TextureDataPath(R.String());
 		R.String(); // inner layer
-		R.String(); // wrinkles
+		Out.Wrinkles = TextureDataPath(R.String());
 		R.String(); // displacement
 		// The rest is read for Fallout 4 versions only (later games reorder it).
 		auto Color3 = [&R]() { FLinearColor C(0, 0, 0, 1); C.R = R.Get<float>(); C.G = R.Get<float>(); C.B = R.Get<float>(); return C; };
 		R.Bool();       // editor alpha ref
 		R.Bool();       // rim lighting
 		R.Get<float>(); // rim power
-		R.Get<float>(); // back light power
-		R.Bool();       // subsurface lighting
-		R.Get<float>(); // subsurface rolloff
+		Out.BackLightPower = R.Get<float>();
+		Out.bSubsurface = R.Bool();
+		Out.SubsurfaceRolloff = R.Get<float>();
 		R.Bool();       // specular enabled
-		Color3();       // specular colour
-		R.Get<float>(); // specular multiplier
-		R.Get<float>(); // smoothness
+		Out.SpecularColor = Color3();
+		Out.SpecularMult = R.Get<float>();
+		Out.Smoothness = R.Get<float>();
 		R.Get<float>(); // fresnel power
 		for (int32 i = 0; i < 6; ++i) R.Get<float>(); // wetness: spec scale, spec power, min var, env map scale, fresnel, metalness
 		R.String();     // root material
@@ -128,7 +128,8 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 		R.Bool();       // back lighting
 		R.Bool(); R.Bool(); R.Bool(); R.Bool(); R.Bool(); // receive shadows, hide secret, cast shadows, dissolve fade, assume shadowmask
 		Out.bGlowMap = R.Bool();
-		R.Bool(); R.Bool(); // environment mapping window, eye
+		R.Bool();       // environment mapping window
+		Out.bEye = R.Bool();
 		Out.bHair = R.Bool();
 		Color3();       // hair tint
 		R.Bool();       // tree
