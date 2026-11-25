@@ -5,6 +5,7 @@
 #include "CEData/RecordData.h"
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEAssetCache.h"
+#include "CEWorld/CEAudio.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEGameData.h"
@@ -53,8 +54,23 @@ void UCEWorkshopSubsystem::Deinitialize()
 	Super::Deinitialize();
 }
 
-void UCEWorkshopSubsystem::Tick(float)
+void UCEWorkshopSubsystem::Tick(float DeltaSeconds)
 {
+	for (TPair<FFormKey, FDoor>& Pair : Doors)
+	{
+		FDoor& D = Pair.Value;
+		if (!D.bPlaying || !D.Pose) continue;
+		D.Time += D.bReverse ? -DeltaSeconds : DeltaSeconds;
+		const bool bDone = D.bReverse ? D.Time <= D.Pose->StartTime : D.Time >= D.Pose->StopTime;
+		if (bDone)
+		{
+			D.bPlaying = false;
+			// Open holds Open's last frame; shut is the rest pose.
+			D.Pose = D.bOpen ? D.Pose : nullptr;
+			D.Time = D.Pose ? D.Pose->StopTime : 0.f;
+		}
+		PoseDoor(Pair.Key, D);
+	}
 	if (DirtyWires.Num())
 	{
 		const TArray<FFormKey> Wires = DirtyWires.Array();
@@ -241,11 +257,19 @@ const TArray<UCEWorkshopSubsystem::FPart>& UCEWorkshopSubsystem::PartsOf(const F
 			{
 				if (!Model->PartMeshes[p] || (Model->HiddenParts.IsValidIndex(p) && Model->HiddenParts[p])) continue;
 				const FNifTransform Rest = Model->PartToMesh(p, nullptr, 0.f);
-				Parts.Add({ Model->PartMeshes[p], CEWorld::ToUnrealTransform(Rest.Rotation, Rest.Translation, Rest.Scale) * W.Value, W.Key });
+				Parts.Add({ Model->PartMeshes[p], CEWorld::ToUnrealTransform(Rest.Rotation, Rest.Translation, Rest.Scale) * W.Value, W.Key, p, W.Value });
 			}
+			// Skinned bodies (drawers, lids), as they rest.
+			if (UStaticMesh* Rest = Model->Skinned.Num() ? Cache->BuildRestMesh(W.Key) : nullptr) Parts.Add({ Rest, W.Value, W.Key });
 		}
 	}
-	if (Parts.IsEmpty()) UE_LOG(LogCEWorld, Log, TEXT("Workshop: nothing to draw for %s (%s)"), *Base.ToString(), *Object.Model);
+	if (Parts.IsEmpty())
+	{
+		const FCEAnimatedModel* Model = Wanted.Num() ? Cache->FindAnimated(Wanted[0].Key) : nullptr;
+		UE_LOG(LogCEWorld, Log, TEXT("Workshop: nothing to draw for %s (%s): mesh %d, animated %d (%d parts, %d meshes, %d skinned), %d collection parts"),
+			*Base.ToString(), *Object.Model, Wanted.Num() && Cache->FindMesh(Wanted[0].Key) ? 1 : 0, Model ? 1 : 0, Model ? Model->Parts.Num() : 0,
+			Model ? Model->PartMeshes.Num() : 0, Model ? Model->Skinned.Num() : 0, FromParts.Num());
+	}
 	return Parts;
 }
 
@@ -290,6 +314,8 @@ void UCEWorkshopSubsystem::Draw(const FCEWorkshopItem& Item)
 		const FPrimitiveInstanceId Id = Batch->AddInstanceById(Part.Local * At, /*bWorldSpace*/ true);
 		Mine.Emplace(Batch.Get(), Id.Id);
 	}
+	// Drawn again (moved, or arrived): an open door stays open.
+	if (const FDoor* Door = Doors.Find(Item.Reference); Door && (Door->bOpen || Door->bPlaying)) PoseDoor(Item.Reference, *Door);
 }
 
 void UCEWorkshopSubsystem::Undraw(const FFormKey& Reference)
@@ -317,6 +343,7 @@ void UCEWorkshopSubsystem::SetItem(const FCEWorkshopItem& Item)
 void UCEWorkshopSubsystem::RemoveItem(const FFormKey& Reference)
 {
 	Items.Remove(Reference);
+	Doors.Remove(Reference);
 	Undraw(Reference);
 }
 
@@ -771,4 +798,137 @@ void UCEWorkshopSubsystem::SetLit(const FCEWorkshopItem& Item, bool bLit)
 			*World.GetLocation().ToString(), *World.GetRotation().Vector().ToString(), L.Light.Radius, L.Light.FieldOfView, L.Light.Fade, L.Light.Flags);
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %s lit (%d lights)"), *Item.Reference.ToString(), Lit.Num());
+}
+
+uint32 UCEWorkshopSubsystem::TypeOf(const FFormKey& Base)
+{
+	if (const uint32* Found = TypeCache.Find(Base)) return *Found;
+	uint32 Type = 0;
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	FRecordData R;
+	FString Error;
+	if (Data && Data->GetDatabase().Read(Base, R, Error))
+	{
+		uint32 Id = 0;
+		if (R.Type == MakeTag("FLST") && R.Read(MakeTag("LNAM"), 0, Id) && Id && Data->GetDatabase().Read(R.ResolveFormId(Id), R, Error)) Type = R.Type;
+		else if (R.Type != MakeTag("FLST")) Type = R.Type;
+	}
+	return TypeCache.Add(Base, Type);
+}
+
+const FCEAnimatedModel* UCEWorkshopSubsystem::DoorModel(const FFormKey& Base)
+{
+	if (TypeOf(Base) != MakeTag("DOOR")) return nullptr;
+	UCEAssetCache* Cache = CacheOf(GetWorld());
+	if (!Cache) return nullptr;
+	for (const FPart& P : PartsOf(Base))
+	{
+		if (P.Moving == INDEX_NONE) continue;
+		const FCEAnimatedModel* Model = Cache->FindAnimated(P.Path);
+		if (Model && Model->FindSequence(TEXT("Open"))) return Model;
+	}
+	return nullptr;
+}
+
+TOptional<bool> UCEWorkshopSubsystem::IsDoorOpen(const FFormKey& Reference) const
+{
+	if (const FDoor* D = Doors.Find(Reference)) return D->bOpen;
+	const FCEWorkshopItem* Item = Items.Find(Reference);
+	return Item && const_cast<UCEWorkshopSubsystem*>(this)->DoorModel(Item->Base) ? TOptional<bool>(false) : TOptional<bool>();
+}
+
+bool UCEWorkshopSubsystem::SetDoorOpen(const FFormKey& Reference, bool bOpen, bool bAnimate)
+{
+	const FCEWorkshopItem* Item = Items.Find(Reference);
+	const FCEAnimatedModel* Model = Item ? DoorModel(Item->Base) : nullptr;
+	if (!Model) return false;
+	FDoor& D = Doors.FindOrAdd(Reference);
+	if (D.bOpen == bOpen) return true;
+	const FNifSequence* Open = Model->FindSequence(TEXT("Open"));
+	const FNifSequence* Close = Model->FindSequence(TEXT("Close"));
+	// As the game's doors (and ACECellActor::ToggleAnimated): Open forward; Close, or Open backwards; turning back
+	// mid-swing carries on from where it is.
+	const float Elapsed = D.Pose ? (D.bReverse ? D.Pose->StopTime - D.Time : D.Time - D.Pose->StartTime) : 0.f;
+	const bool bWasPlaying = D.bPlaying;
+	D.bOpen = bOpen;
+	D.bPlaying = bAnimate;
+	D.bReverse = false;
+	if (bOpen) { D.Pose = Open; D.Time = bWasPlaying ? FMath::Max(Open->StartTime, Open->StopTime - Elapsed) : Open->StartTime; }
+	else if (Close) { D.Pose = Close; D.Time = bWasPlaying ? FMath::Max(Close->StartTime, Close->StopTime - Elapsed) : Close->StartTime; }
+	else { D.Pose = Open; D.bReverse = true; D.Time = bWasPlaying ? FMath::Min(Open->StopTime, Open->StartTime + Elapsed) : Open->StopTime; }
+	if (!bAnimate)
+	{
+		D.Pose = bOpen ? Open : nullptr;
+		D.Time = bOpen ? Open->StopTime : 0.f;
+	}
+	PoseDoor(Reference, D);
+	// Its sounds (DOOR SNAM / ANAM), where it stands.
+	if (bAnimate)
+	{
+		const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+		FRecordData R;
+		FBaseObject Door;
+		FString Error;
+		if (Data && Data->GetDatabase().Read(Item->Base, R, Error) && CEData::DecodeBaseObject(R, Door))
+		{
+			const FFormKey Sound = bOpen ? Door.OpenSound : Door.CloseSound;
+			if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this); Audio && !Sound.IsNull()) Audio->Play(Sound, CEWorld::ToUnrealPosition(Item->Placement.Position));
+		}
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: door %s %s"), *Reference.ToString(), bOpen ? TEXT("opens") : TEXT("shuts"));
+	return true;
+}
+
+void UCEWorkshopSubsystem::PoseDoor(const FFormKey& Reference, const FDoor& Door)
+{
+	const FCEWorkshopItem* Item = Items.Find(Reference);
+	const TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>>* Mine = Drawn.Find(Reference);
+	UCEAssetCache* Cache = CacheOf(GetWorld());
+	if (!Item || !Mine || !Cache) return;
+	const TArray<FPart>& Parts = PartsOf(Item->Base);
+	const FTransform At = CEWorld::ToUnrealTransform(Item->Placement);
+	// Drawn's instances are the parts in order.
+	for (int32 i = 0; i < Parts.Num() && i < Mine->Num(); ++i)
+	{
+		if (Parts[i].Moving == INDEX_NONE) continue;
+		const FCEAnimatedModel* Model = Cache->FindAnimated(Parts[i].Path);
+		UInstancedStaticMeshComponent* Batch = (*Mine)[i].Key.Get();
+		if (!Model || !Batch) continue;
+		const FNifTransform T = Model->PartToMesh(Parts[i].Moving, Door.Pose, Door.Time);
+		Batch->UpdateInstanceTransformById(FPrimitiveInstanceId{ (*Mine)[i].Value },
+			CEWorld::ToUnrealTransform(T.Rotation, T.Translation, T.Scale) * Parts[i].MeshLocal * At, /*bWorldSpace*/ true, /*bTeleport*/ true);
+	}
+}
+
+FFormKey UCEWorkshopSubsystem::ItemAlong(const FVector& Start, const FVector& Direction, double Reach, const FHitResult* Hit)
+{
+	if (Hit && Hit->bBlockingHit)
+	{
+		const FFormKey Solid = ItemAt(*Hit);
+		if (!Solid.IsNull()) return Solid;
+		Reach = FMath::Min(Reach, double(Hit->Distance) + 15.0);
+	}
+	FFormKey Best;
+	double Nearest = Reach;
+	for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Items)
+	{
+		const FCEWorkshopItem& Item = Pair.Value;
+		if (Item.IsWire() || IsActorBase(Item.Base)) continue;
+		const FTransform At = CEWorld::ToUnrealTransform(Item.Placement);
+		if (FVector::DistSquared(At.GetLocation(), Start) > FMath::Square(Reach + 500.0)) continue;
+		// Only things that are used (a built shack's box mustn't take what's activated inside it).
+		const uint32 Type = TypeOf(Item.Base);
+		if (Type != MakeTag("FURN") && Type != MakeTag("DOOR") && Type != MakeTag("CONT") && Type != MakeTag("ACTI")) continue;
+		const FBox Local = LocalBoundsOf(Item.Base);
+		if (!Local.IsValid) continue;
+		const FVector From = At.InverseTransformPosition(Start), To = At.InverseTransformPosition(Start + Direction * Reach);
+		if (Local.IsInside(From)) continue;
+		FVector HitPoint, HitNormal;
+		float Time = 0.f;
+		if (!FMath::LineExtentBoxIntersection(Local, From, To, FVector::ZeroVector, HitPoint, HitNormal, Time)) continue;
+		if (Time * Reach >= Nearest) continue;
+		Nearest = Time * Reach;
+		Best = Item.Reference;
+	}
+	return Best;
 }

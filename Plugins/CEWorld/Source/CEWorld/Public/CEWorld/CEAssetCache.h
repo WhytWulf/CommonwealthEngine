@@ -274,6 +274,9 @@ public:
 	 * a still picture is wanted (the workshop's ghost and menu pictures of turrets). No collision. Kept.
 	 */
 	UStaticMesh* BuildPosedMesh(const FString& Path);
+	/** An animated model's skinned sections (a dresser's drawers, a cooler's lid) at rest, as a static mesh with simple
+	 *  collision: for showing it still (the workshop). Kept. */
+	UStaticMesh* BuildRestMesh(const FString& Path);
 	/**
 	 * A model as a skeletal mesh on a skeleton (both loaded with LoadActorModels): the skeleton's bones plus any the
 	 * model adds, in the skeleton's rest pose. Meshes on one skeleton share a USkeleton, so they can follow one pose.

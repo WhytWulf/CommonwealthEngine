@@ -569,6 +569,11 @@ void ACEGameState::OnRep_Doors()
 
 void ACEGameState::ApplyDoors(bool bSnap)
 {
+	// Built doors (settlements) are the workshop's, wherever the cell is.
+	if (UCEWorkshopSubsystem* Ws = GetWorld() ? GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr)
+	{
+		for (const FCENetDoor& Door : Doors) Ws->SetDoorOpen(Door.Door.ToFormKey(), Door.bOpen, !bSnap);
+	}
 	// Doors can arrive before the cell; OnRep_Cell applies them once it loads.
 	if (!ClientCell || ClientCell->GetCell() != Cell.ToFormKey())
 	{

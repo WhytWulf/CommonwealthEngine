@@ -63,8 +63,23 @@ public:
 	static bool IsScrappedIn(const UWorld* World, const FFormKey& Reference);
 	/** The built thing a trace hit (null reference if it hit something else). */
 	FFormKey ItemAt(const FHitResult& Hit) const;
+	/**
+	 * What built thing a line of sight meets first: the one whose collision Hit is (if any), else the nearest whose
+	 * bounds the line crosses before Hit (chairs and lamps built without collision). Wires are left out.
+	 */
+	FFormKey ItemAlong(const FVector& Start, const FVector& Direction, double Reach, const FHitResult* Hit = nullptr);
+	/** A base's record type (DOOR, FURN, ...; a form list's first entry's), 0 if unknown. What using a built thing does. */
+	uint32 TypeOf(const FFormKey& Base);
+	/**
+	 * Built doors: open or shut, played with their model's Open (and Close, or Open backwards) as the game's doors.
+	 * Unset / false for anything that isn't a built door with moving parts. Everyone's copy follows the host's (door
+	 * states replicate as other doors').
+	 */
+	TOptional<bool> IsDoorOpen(const FFormKey& Reference) const;
+	bool SetDoorOpen(const FFormKey& Reference, bool bOpen, bool bAnimate = true);
 	/** The meshes something is drawn with (an item's base: its model, or a static collection's parts), loaded. */
-	struct FPart { UStaticMesh* Mesh = nullptr; FTransform Local; FString Path; };
+	/** Moving: a part of the model's animated parts (Path's FCEAnimatedModel), MeshLocal where that model sits in the base. */
+	struct FPart { UStaticMesh* Mesh = nullptr; FTransform Local; FString Path; int32 Moving = INDEX_NONE; FTransform MeshLocal; };
 	const TArray<FPart>& PartsOf(const FFormKey& Base);
 	/** A light its model hangs on an add-on node (ADDN with a LIGH): lit while the thing has power (or needs none). */
 	struct FAddOnLight { FTransform Local; FLightInfo Light; };
@@ -152,6 +167,12 @@ private:
 	TMap<FFormKey, TArray<TPair<FFormKey, float>>> RatingCache;
 	TMap<FFormKey, bool> ActorBases;
 	TMap<FFormKey, FBox> BoundsCache;
+	TMap<FFormKey, uint32> TypeCache;
+	struct FDoor { bool bOpen = false; bool bPlaying = false; bool bReverse = false; const struct FNifSequence* Pose = nullptr; float Time = 0.f; };
+	TMap<FFormKey, FDoor> Doors;
+	/** Built doors' moving parts as their sequence has them now. */
+	void PoseDoor(const FFormKey& Reference, const FDoor& Door);
+	const struct FCEAnimatedModel* DoorModel(const FFormKey& Base);
 	/** Add-on nodes of each base's parts (ADDN index, in the base's space), found with its parts. */
 	TMap<FFormKey, TArray<TPair<int32, FTransform>>> AddOnCache;
 	TMap<FFormKey, TArray<FAddOnLight>> LightCache;

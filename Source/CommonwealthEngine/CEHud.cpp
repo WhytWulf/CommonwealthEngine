@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEHud.h"
+#include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEWeaponModel.h"
 #include "CECrime.h"
 #include "EngineUtils.h"
@@ -205,7 +206,11 @@ bool FCEHud::UpdateRollover()
 	FString CardError;
 	UCEWorldSubsystem* CardWorld = PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
 	const TSharedPtr<const FCEGameData> CardData = CardWorld ? CardWorld->GetGameData(CardError) : nullptr;
-	if (PC->GetWorld()->LineTraceSingleByChannel(Hit, Eyes, Eyes + Look.Vector() * Reach, ECC_Visibility, Params))
+	const bool bHit = PC->GetWorld()->LineTraceSingleByChannel(Hit, Eyes, Eyes + Look.Vector() * Reach, ECC_Visibility, Params);
+	// Built things without collision (chairs, lamps) are found by their bounds, as activation finds them.
+	UCEWorkshopSubsystem* Workshops = PC->GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
+	const FFormKey BuiltLooked = Workshops ? Workshops->ItemAlong(Eyes, Look.Vector(), Reach, &Hit) : FFormKey();
+	if (bHit || !BuiltLooked.IsNull())
 	{
 		UCEWorldSubsystem* World = PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
 		FString Error;
@@ -215,6 +220,20 @@ bool FCEHud::UpdateRollover()
 		{
 			Name = Who->GetDisplayName(*Data);
 			Verb = Who->IsDead() ? Library->Translate(TEXT("$Search")) : FString(TEXT("Talk"));
+		}
+		else if (UCEWorkshopSubsystem* Ws = Workshops; Ws && Data && !BuiltLooked.IsNull())
+		{
+			// Something built: a door opens or closes, furniture is sat in (as the game's own).
+			const FFormKey Reference = BuiltLooked;
+			if (const FCEWorkshopItem* Item = Ws->GetItems().Find(Reference))
+			{
+				const uint32 Type = Ws->TypeOf(Item->Base);
+				if (Type == CEData::MakeTag("DOOR") && Ws->IsDoorOpen(Reference).IsSet()) Verb = Ws->IsDoorOpen(Reference).GetValue() ? TEXT("Close") : TEXT("Open");
+				else if (Type == CEData::MakeTag("FURN") && !IsFurnitureTaken(PC, Reference)) Verb = Library->Translate(TEXT("$Sit"));
+				else if (Type == CEData::MakeTag("CONT")) Verb = Library->Translate(TEXT("$Search"));
+				else if (Type == CEData::MakeTag("ACTI")) Verb = Library->Translate(TEXT("$Activate"));
+				if (!Verb.IsEmpty()) Name = CEInterface::WithoutTags(Data->GetDisplayName(Item->Base));
+			}
 		}
 		else if (const ACECellActor* Cell = Cast<ACECellActor>(Hit.GetActor()); Cell && Data)
 		{

@@ -1108,6 +1108,58 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 			return;
 		}
 	}
+	// Something built in a settlement, nearer than anything else in reach: its door swings, its furniture is used.
+	if (UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>())
+	{
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEActivateBuilt), true, Who ? Who->GetPawn() : nullptr);
+		GetWorld()->LineTraceSingleByChannel(Hit, Start, Start + Direction * Reach, ECC_Visibility, Params);
+		const FFormKey Built = Ws->ItemAlong(Start, Direction, Reach, &Hit);
+		UE_LOG(LogCommonwealth, Verbose, TEXT("Activate: ray hits %s at %.0f cm; built: %s"), Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("nothing"),
+			Hit.bBlockingHit ? Hit.Distance : -1.f, *Built.ToString());
+		if (const FCEWorkshopItem* Item = Built.IsNull() ? nullptr : Ws->GetItems().Find(Built))
+		{
+			const uint32 Type = Ws->TypeOf(Item->Base);
+			UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			if (Scripts) Scripts->OnActivated(Built, UCEScriptSubsystem::PlayerReference());
+			if (Type == CEData::MakeTag("DOOR"))
+			{
+				const bool bOpen = !Ws->IsDoorOpen(Built).Get(false);
+				if (Ws->SetDoorOpen(Built, bOpen))
+				{
+					if (ACEGameState* State = GetGameState<ACEGameState>()) State->SetDoor(Built, bOpen);
+					UE_LOG(LogCommonwealth, Log, TEXT("Activate: built door %s %s"), *Built.ToString(), bOpen ? TEXT("opened") : TEXT("shut"));
+				}
+				return;
+			}
+			if (Type == CEData::MakeTag("FURN"))
+			{
+				ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr;
+				for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+				{
+					if (*It != User && It->GetFurnitureReference() == Built)
+					{
+						UE_LOG(LogCommonwealth, Log, TEXT("Activate: built %s is in use by %s"), *Built.ToString(), *It->GetScriptReference().ToString());
+						return;
+					}
+				}
+				if (User)
+				{
+					UE_LOG(LogCommonwealth, Log, TEXT("Activate: using built furniture %s"), *Built.ToString());
+					User->UseFurniture(Item->Base, CEWorld::ToUnrealTransform(Item->Placement), Built);
+				}
+				return;
+			}
+			if (Type == CEData::MakeTag("CONT"))
+			{
+				UE_LOG(LogCommonwealth, Log, TEXT("Activate: built container %s"), *Built.ToString());
+				if (ACEPlayerController* Searcher = Cast<ACEPlayerController>(Who)) Searcher->OpenContainer(Built, Item->Base, CEWorld::ToUnrealPosition(Item->Placement.Position));
+				return;
+			}
+			UE_LOG(LogCommonwealth, Log, TEXT("Activate: built %s (%s)"), *Built.ToString(), *Item->Base.ToString());
+			return;
+		}
+	}
 	const ACECellActor::FActivation Result = CellActor ? CellActor->ActivateAlong(Start, Direction, Reach, Who ? Who->GetPawn() : nullptr)
 		: Exterior->ActivateAlong(Start, Direction, Reach, Who ? Who->GetPawn() : nullptr);
 	if (Result.Description.IsEmpty())

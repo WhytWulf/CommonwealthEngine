@@ -2307,11 +2307,10 @@ void UCEAssetCache::Trim(UWorld* World, bool bForce)
 	}
 }
 
-UStaticMesh* UCEAssetCache::BuildPosedMesh(const FString& Path)
+/** Sections of triangles (an actor model's, or an animated model's skinned ones) as one static mesh, a slot each. */
+template <typename FSection>
+static UStaticMesh* BuildMeshFromSections(UObject* Outer, const TArray<FSection>& Sections, bool bCollision)
 {
-	if (const TObjectPtr<UStaticMesh>* Found = PosedMeshes.Find(Path)) return *Found;
-	const FCEActorModel* Model = FindActorModel(Path);
-	if (!Model || Model->Sections.IsEmpty()) return nullptr;
 	FMeshDescription Description;
 	FStaticMeshAttributes Attributes(Description);
 	Attributes.Register();
@@ -2322,11 +2321,11 @@ UStaticMesh* UCEAssetCache::BuildPosedMesh(const FString& Path)
 	TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
 	TVertexInstanceAttributesRef<FVector4f> Colors = Attributes.GetVertexInstanceColors();
 	UVs.SetNumChannels(1);
-	UStaticMesh* Mesh = NewObject<UStaticMesh>(this, NAME_None, RF_Transient);
+	UStaticMesh* Mesh = NewObject<UStaticMesh>(Outer, NAME_None, RF_Transient);
 	int32 Triangles = 0;
-	for (int32 s = 0; s < Model->Sections.Num(); ++s)
+	for (int32 s = 0; s < Sections.Num(); ++s)
 	{
-		const FCEActorSection& Section = Model->Sections[s];
+		const FSection& Section = Sections[s];
 		const FName Slot(*FString::Printf(TEXT("S%d"), s));
 		const FPolygonGroupID Group = Description.CreatePolygonGroup();
 		Attributes.GetPolygonGroupMaterialSlotNames()[Group] = Slot;
@@ -2357,8 +2356,29 @@ UStaticMesh* UCEAssetCache::BuildPosedMesh(const FString& Path)
 	Params.bFastBuild = true;
 	Params.bCommitMeshDescription = false;
 	Params.bMarkPackageDirty = false;
-	Params.bBuildSimpleCollision = false;
+	Params.bBuildSimpleCollision = bCollision;
 	if (Triangles == 0 || !Mesh->BuildFromMeshDescriptions({ &Description }, Params)) return nullptr;
-	PosedMeshes.Add(Path, Mesh);
+	return Mesh;
+}
+
+UStaticMesh* UCEAssetCache::BuildPosedMesh(const FString& Path)
+{
+	if (const TObjectPtr<UStaticMesh>* Found = PosedMeshes.Find(Path)) return *Found;
+	const FCEActorModel* Model = FindActorModel(Path);
+	if (!Model || Model->Sections.IsEmpty()) return nullptr;
+	UStaticMesh* Mesh = BuildMeshFromSections(this, Model->Sections, false);
+	if (Mesh) PosedMeshes.Add(Path, Mesh);
+	return Mesh;
+}
+
+UStaticMesh* UCEAssetCache::BuildRestMesh(const FString& Path)
+{
+	const FString Key = TEXT("rest:") + Path;
+	if (const TObjectPtr<UStaticMesh>* Found = PosedMeshes.Find(Key)) return *Found;
+	const FCEAnimatedModel* Model = FindAnimated(Path);
+	if (!Model || Model->Skinned.IsEmpty()) return nullptr;
+	// At rest the skin is where the file has it (mesh space).
+	UStaticMesh* Mesh = BuildMeshFromSections(this, Model->Skinned, true);
+	if (Mesh) PosedMeshes.Add(Key, Mesh);
 	return Mesh;
 }
