@@ -117,16 +117,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	const FFormKey Base = Subject == PlayerReference() ? FFormKey(FName(TEXT("Fallout4.esm")), 0x7) : RefInfo(*this, *State, Subject).Base;
 	auto ReadBase = [&](FRecordData& R) { return ReadRecord(Base.IsNull() ? Subject : Base, R); };
 	// A reference's location: its cell's (XLCN), else its worldspace's; a location is its own.
-	auto LocationOf = [&](const FFormKey& Ref) -> FFormKey
-	{
-		if (FormType(Ref) == Tag("LCTN")) return Ref;
-		const FCEScriptState::FRefInfo& Info = RefInfo(*this, *State, Ref);
-		FRecordData R;
-		FFormKey L = ReadRecord(Info.Cell, R) ? R.GetFormKey(Tag("XLCN")) : FFormKey();
-		const TSharedPtr<const FCEGameData> Data = GameData();
-		if (L.IsNull() && Data && ReadRecord(Data->GetDatabase().GetCellWorld(Info.Cell), R)) L = R.GetFormKey(Tag("XLCN"));
-		return L;
-	};
+	auto LocationOf = [&](const FFormKey& Ref) -> FFormKey { return ReferenceLocation(Ref); };
 	auto Within = [&](FFormKey At, const FFormKey& Want)
 	{
 		for (int32 Depth = 0; !At.IsNull() && Depth < 16; ++Depth)
@@ -251,6 +242,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 		if (ReadRecord(LocationOf(Subject), R)) CEData::DecodeLocationReferences(R, Refs);
 		return B(Refs.ContainsByPredicate([&](const FLocationReference& L) { return L.RefType == C.Param1Form; }));
 	}
+	case 576: return StoryEventCondition(C, Quest);                                       // GetEventData
 	case 566: return B(!Subject.IsNull() && Subject == AliasRef(int32(C.Param1)));       // GetIsAliasRef
 	case 650:                                                                             // linked to (alias / reference) by keyword
 	{

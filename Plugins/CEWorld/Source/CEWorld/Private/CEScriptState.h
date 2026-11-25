@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "CEData/StoryManagerRecords.h"
 #include "CoreMinimal.h"
 #include "CEData/FormKey.h"
 #include "CEData/QuestRecords.h"
@@ -23,6 +24,14 @@ namespace CEScriptDetail
  * keywords on references, containers' contents, faction ranks, form lists... Everything is keyed by form and filled
  * lazily from the records on first use, so its cost follows what scripts touch, not the size of the load order.
  */
+/** A story manager event: its type ('SCPT'...) and data by member ('L1', 'R1', 'K1' forms; 'V1' values). */
+struct FCEStoryEvent
+{
+	uint32 Type = 0;
+	TMap<uint16, FFormKey> Forms;
+	TMap<uint16, float> Values;
+};
+
 struct FCEScriptState
 {
 	TSharedPtr<const FCEGameData> Data;
@@ -98,6 +107,17 @@ struct FCEScriptState
 	TMap<FFormKey, TArray<FFormKey>> PersistentByBase;
 	TArray<FFormKey> PersistentReferences;
 	bool bPersistentIndex = false;
+	/** The story manager's nodes (read once), each node's children in order, the event nodes. */
+	TMap<FFormKey, FStoryNode> StoryNodes;
+	TMap<FFormKey, TArray<FFormKey>> StoryChildren;
+	TArray<FFormKey> StoryEventNodes;
+	bool bStoryTree = false;
+	/** Exterior cells' locations (LCTN LCEC: a world and its cells' grid), the most specific location per cell. */
+	TMap<TPair<FFormKey, FIntPoint>, FFormKey> ExteriorLocations;
+	bool bExteriorLocations = false;
+	/** When a node (and a node's quest) last started something, in game hours (for HNAM / RNAM). */
+	TMap<FFormKey, double> StoryNodeRun;
+	TMap<TPair<FFormKey, FFormKey>, double> StoryQuestRun;
 	/** What alias searches and conditions read of a reference, read once. */
 	struct FRefInfo
 	{

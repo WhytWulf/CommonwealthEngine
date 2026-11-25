@@ -291,14 +291,15 @@ bool FCEScriptLatentTest::RunTest(const FString&)
 	T.VM.Tick(14.1);
 	TestEqual(TEXT("OnTimer(7) ran"), I->Variables[Step].AsInt(), 107);
 
-	// Custom event: a second object listens to the first's Ping.
+	// Custom event: a second object listens to the first's Ping. The compiler names it after its script in both
+	// RegisterForCustomEvent and SendCustomEvent ("Sleeper_Ping"); the handler is ::remote_Sleeper_Ping.
 	TSharedRef<FScriptGameObject> Other = MakeShared<FScriptGameObject>();
 	Other->NativeClass = TEXT("ScriptObject");
 	TSharedPtr<FScriptInstance> Listener = T.VM.Attach(Other, TEXT("Sleeper"));
-	T.VM.Call(Listener, TEXT("RegisterForCustomEvent"), { FScriptValue::MakeObject(I), FScriptValue::MakeString(TEXT("Ping")) });
+	T.VM.Call(Listener, TEXT("RegisterForCustomEvent"), { FScriptValue::MakeObject(I), FScriptValue::MakeString(TEXT("sleeper_Ping")) });
 	TSharedPtr<CEScript::FScriptArray> Args = MakeShared<CEScript::FScriptArray>();
 	Args->Items = { FScriptValue::MakeInt(1), FScriptValue::MakeString(TEXT("x")), FScriptValue() };
-	T.VM.Call(I, TEXT("SendCustomEvent"), { FScriptValue::MakeString(TEXT("Ping")), FScriptValue::MakeArray(Args) });
+	T.VM.Call(I, TEXT("SendCustomEvent"), { FScriptValue::MakeString(TEXT("sleeper_Ping")), FScriptValue::MakeArray(Args) });
 	T.VM.RunUntilIdle();
 	TestEqual(TEXT("listener got the event with its 3 arguments"), Listener->Variables[Step].AsInt(), 30);
 	TestEqual(TEXT("the sender didn't"), I->Variables[Step].AsInt(), 107);

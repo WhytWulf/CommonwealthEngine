@@ -635,6 +635,18 @@ private:
 	TMap<FFormKey, TMap<FFormKey, double>> EffectShaders;
 	/** Quests, aliases, scenes (CEQuestNatives.cpp). */
 	void RegisterQuestNatives();
+	void RegisterStoryNatives();
+	/** Runs a story manager event through the tree: true if it started a quest. */
+	bool SendStoryEvent(const struct FCEStoryEvent& Event);
+	bool RunStoryNode(const FFormKey& Node);
+	void BuildStoryTree();
+	/** A reference's location as the game has it: its cell's (XLCN), else for an exterior the location whose cells
+	 *  (LCEC) hold its grid cell, else its worldspace's. A location is its own. */
+	FFormKey ReferenceLocation(const FFormKey& Reference);
+	/** GetEventData (576) on the event being run. Unset: no event, or a test not known here. */
+	TOptional<float> StoryEventCondition(const struct FCondition& C, const FFormKey& Quest);
+	/** The event a story manager run is starting quests for (their event aliases fill from it). */
+	const struct FCEStoryEvent* StoryEvent = nullptr;
 	/** References and actors: values, keywords, inventory, factions, placement (CEReferenceNatives.cpp). */
 	void RegisterReferenceNatives();
 	/** The players: input enable layers, menus, camera, idles, image space effects (CEPlayerNatives.cpp). */

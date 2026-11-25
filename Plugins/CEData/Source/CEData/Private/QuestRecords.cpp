@@ -57,11 +57,12 @@ bool CEData::DecodeQuest(const FRecordData& R, bool bLocalized, FQuestRecord& Ou
 	enum class ESection : uint8 { Header, Stage, Objective, Alias };
 	ESection Section = ESection::Header;
 	int32 ConditionsFrom = INDEX_NONE;
+	bool bAfterNext = false;
 	auto FlushConditions = [&](int32 End)
 	{
 		if (ConditionsFrom == INDEX_NONE) return;
 		TArray<FCondition>* Target = nullptr;
-		if (Section == ESection::Header) Target = &Out.Conditions;
+		if (Section == ESection::Header) Target = bAfterNext ? &Out.EventConditions : &Out.Conditions;
 		else if (Section == ESection::Stage && Out.Stages.Num() && Out.Stages.Last().LogEntries.Num()) Target = &Out.Stages.Last().LogEntries.Last().Conditions;
 		else if (Section == ESection::Alias && Out.Aliases.Num()) Target = &Out.Aliases.Last().Conditions;
 		if (Target) CEData::DecodeConditions(R, ConditionsFrom, End, *Target);
@@ -82,6 +83,8 @@ bool CEData::DecodeQuest(const FRecordData& R, bool bLocalized, FQuestRecord& Ou
 		switch (Tag)
 		{
 		case T("EDID"): Out.EditorId = ZString(B); break;
+		case T("NEXT"): if (Section == ESection::Header) bAfterNext = true; break;
+		case T("ENAM"): if (Section == ESection::Header) Out.EventType = ReadAt<uint32>(B, 0); break;
 		case T("FULL"):
 			if (Section == ESection::Header) Out.Name = ReadText(B, bLocalized);
 			break;
@@ -155,6 +158,7 @@ bool CEData::DecodeQuest(const FRecordData& R, bool bLocalized, FQuestRecord& Ou
 				case T("ALNA"): A.NearAlias = ReadAt<int32>(B, 0, INDEX_NONE); break;
 				case T("ALNT"): A.NearType = ReadAt<int32>(B, 0); break;
 				case T("ALFE"): A.bFromEvent = true; break;
+				case T("ALFD"): A.EventMember = ReadAt<uint16>(B, 0); break;
 				case T("ALDN"): A.DisplayName = ReadText(B, bLocalized); break;
 				case T("KWDA"):
 					for (int32 k = 0; k + 4 <= B.Num(); k += 4) A.Keywords.Add(Form(B, k));

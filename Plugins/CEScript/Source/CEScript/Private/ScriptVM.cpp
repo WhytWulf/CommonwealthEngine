@@ -467,6 +467,20 @@ namespace CEScript
 	bool FScriptVM::DeliverRemote(const TSharedPtr<FScriptInstance>& Listener, const TSharedRef<FScriptGameObject>& Source, FName Event,
 		const TArray<FScriptValue>& Args, const TSharedPtr<FScriptInstance>& SenderAs)
 	{
+		// A custom event is already named after the script that declares it (the compiler writes
+		// SendCustomEvent("<script>_<event>")): its handler is ::remote_<script>_<event>.
+		if (SenderAs)
+		{
+			const FName Direct(*FString::Printf(TEXT("::remote_%s"), *Event.ToString()));
+			if (const FScriptFunction* F = Listener->Class->FindFunction(Direct, Listener->State))
+			{
+				TArray<FScriptValue> Full;
+				Full.Add(FScriptValue::MakeObject(SenderAs));
+				Full.Append(Args);
+				StartStack(Listener, *F, MoveTemp(Full), nullptr);
+				return true;
+			}
+		}
 		// The handler is named after a class of the sender: try the sender's script classes, then its native chain.
 		TArray<const FScriptClass*> Candidates;
 		if (SenderAs) Candidates.Add(SenderAs->Class);
@@ -570,6 +584,7 @@ namespace CEScript
 		PushFrame(*S, Self, F, Args);
 		const uint64 Id = S->Id;
 		Stacks.Add(MoveTemp(S));
+		if (StartCollector) StartCollector->Add(Id);
 		return Id;
 	}
 
@@ -744,8 +759,9 @@ namespace CEScript
 		Call.Args = Args;
 		Call.StackId = S.Id;
 		(*Native)(Call);
-		if (bTrace) Log(FString::Printf(TEXT("trace: native %s.%s(%s) on %s -> %s%s"), *F->Class->Name.ToString(), *F->Pex->Name.ToString(), *ArgList(),
-			Self ? *Describe(FScriptValue::MakeObject(Self)) : TEXT("None"), *Describe(Call.Result), Call.bPending ? TEXT(" (pending)") : TEXT("")));
+		if (bTrace) Log(FString::Printf(TEXT("trace: native %s.%s(%s) on %s -> %s%s (from %s.%s)"), *F->Class->Name.ToString(), *F->Pex->Name.ToString(), *ArgList(),
+			Self ? *Describe(FScriptValue::MakeObject(Self)) : TEXT("None"), *Describe(Call.Result), Call.bPending ? TEXT(" (pending)") : TEXT(""),
+			*Caller.F->Class->Name.ToString(), *Caller.F->Pex->Name.ToString()));
 		if (Call.bPending)
 		{
 			S.Status = FStack::EStatus::Pending;
@@ -795,6 +811,12 @@ namespace CEScript
 			const TArray<FOperand>& O = Fr.F->Operands[Fr.PC];
 			int32 Next = Fr.PC + 1;
 			auto R = [&](int32 i) { return Read(Fr, O[i]); };
+			if (!OpTraceFilter.IsEmpty() && Fr.F->Pex->Name.ToString().Contains(OpTraceFilter))
+			{
+				FString Values;
+				for (int32 i = 0; i < O.Num(); ++i) Values += TEXT(" ") + Describe(R(i));
+				Log(FString::Printf(TEXT("op %s.%s #%d op %d:%s"), *Fr.F->Class->Name.ToString(), *Fr.F->Pex->Name.ToString(), Fr.PC, int32(I.Op), *Values));
+			}
 			switch (I.Op)
 			{
 			case EPexOp::Nop: break;

@@ -219,6 +219,8 @@ namespace CEScript
 		/** While set, Attach adds the stacks it starts for OnInit here (a host making an object can wait for them, as
 		 *  PlaceAtMe does in the game). */
 		void CollectInits(TArray<uint64>* Into) { InitCollector = Into; }
+		/** While set, every stack started is added here (returns the previous collector, to restore). */
+		TArray<uint64>* CollectStarted(TArray<uint64>* Into) { TArray<uint64>* Was = StartCollector; StartCollector = Into; return Was; }
 		/** Runs until nothing is runnable (tests); waits are skipped by advancing the clock. */
 		void RunUntilIdle(int32 MaxInstructions = 10000000);
 
@@ -237,10 +239,14 @@ namespace CEScript
 		/** Logs every call whose "Class.Function" contains one of these "+"-separated texts (case-insensitive), with its arguments and, for
 		 *  natives, the result; empty: none. For following a quest's scripts. */
 		void SetTraceFilter(const FString& Filter) { TraceFilter = Filter; }
+		/** Logs every instruction of functions whose name contains this (debugging). */
+		void SetOpTraceFilter(const FString& Filter) { OpTraceFilter = Filter; }
 		FString Describe(const FScriptValue& Value) const;
 		/** A new struct ("Script#Struct") with its members at their defaults, for natives to return; None if there's
 		 * no such struct. */
 		FScriptValue NewStruct(FName Type);
+		/** A value converted to a declared type (as assignments do). */
+		FScriptValue ConvertTo(const FScriptValue& V, FName Type) { return CastValue(V, Type); }
 		/** A struct value's member by name (null if it isn't a struct or has no such member). */
 		static FScriptValue* StructMember(const FScriptValue& Struct, FName Member);
 
@@ -258,12 +264,14 @@ namespace CEScript
 		TMap<FName, TMap<FName, TSharedPtr<FNativeFunction>>> Natives;
 		uint32 NativeGeneration = 1;
 		FString TraceFilter;
+		FString OpTraceFilter;
 		TMap<FName, int32> MissingNatives;
 		/** Errors logged so far, by hash of their text and place. */
 		TMap<uint32, int32> ErrorCounts;
 		TArray<TUniquePtr<FStack>> Stacks;
 		uint64 NextStackId = 1;
 		TArray<uint64>* InitCollector = nullptr;
+		TArray<uint64>* StartCollector = nullptr;
 		double Now = 0.0;
 		double GameHours = 0.0;
 		struct FTimer { TWeakPtr<FScriptInstance> Instance; int32 Id = 0; double At = 0.0; bool bGameTime = false; };

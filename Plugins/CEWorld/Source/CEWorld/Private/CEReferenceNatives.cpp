@@ -400,15 +400,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	};
 	V.RegisterNative(Ref, TEXT("GetParentCell"), [this, Self, CellOf](FNativeCall& C) { C.Result = FormValue(CellOf(Self(C)), TEXT("Cell")); });
 	// A cell's location (XLCN), else its worldspace's.
-	auto LocationOf = [this, CellOf](const FFormKey& Reference)
-	{
-		const FFormKey Cell = CellOf(Reference);
-		FRecordData R;
-		FFormKey Location = ReadRecord(Cell, R) ? R.GetFormKey(Tag("XLCN")) : FFormKey();
-		const TSharedPtr<const FCEGameData> Data = GameData();
-		if (Location.IsNull() && Data && ReadRecord(Data->GetDatabase().GetCellWorld(Cell), R)) Location = R.GetFormKey(Tag("XLCN"));
-		return Location;
-	};
+	auto LocationOf = [this](const FFormKey& Reference) { return ReferenceLocation(Reference); };
 	V.RegisterNative(Ref, TEXT("GetCurrentLocation"), [this, Self, LocationOf](FNativeCall& C) { C.Result = FormValue(LocationOf(Self(C)), TEXT("Location")); });
 	V.RegisterNative(Ref, TEXT("IsInLocation"), [this, Self, LocationOf](FNativeCall& C)
 	{

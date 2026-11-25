@@ -27,6 +27,8 @@ static TAutoConsoleVariable<bool> CVarOnLoadWhenEnabled(TEXT("ce.Scripts.OnLoadW
 	TEXT("OnLoad as the game sends it: when a reference's 3D loads (a disabled one when it's enabled), also to its aliases' scripts. 0: to every scripted reference as its cell loads."));
 static TAutoConsoleVariable<int32> CVarScriptBudget(TEXT("ce.Scripts.Budget"), 50000, TEXT("Papyrus instructions per frame at most."));
 static TAutoConsoleVariable<bool> CVarScriptLogBind(TEXT("ce.Scripts.LogBind"), false, TEXT("Log each reference's scripts as they are attached."));
+static TAutoConsoleVariable<FString> CVarScriptOpTrace(TEXT("ce.Scripts.TraceOps"), TEXT(""),
+	TEXT("Log every instruction of script functions whose name contains this (debugging)."));
 static TAutoConsoleVariable<FString> CVarScriptTrace(TEXT("ce.Scripts.Trace"), TEXT(""),
 	TEXT("Log every script call whose Class.Function contains one of these +-separated texts, with arguments (and natives' results). Empty: off."));
 static TAutoConsoleVariable<bool> CVarScriptLog(TEXT("ce.Scripts.Log"), true, TEXT("Log script traces and errors."));
@@ -114,6 +116,7 @@ bool UCEScriptSubsystem::EnsureVM()
 	RegisterNafNatives();
 	RegisterFormNatives();
 	RegisterQuestNatives();
+	RegisterStoryNatives();
 	RegisterReferenceNatives();
 	RegisterCombatNatives();
 	RegisterSoundNatives();
@@ -199,7 +202,21 @@ FScriptValue UCEScriptSubsystem::ToValue(const FScriptPropertyValue& V, FName Ty
 	case EType::Bool: return FScriptValue::MakeBool(V.Bool);
 	default: break;
 	}
-	if (FScriptPropertyValue::IsArray(V.Type) && V.Type != EType::VariableArray && V.Type != EType::StructArray)
+	if (V.Type == EType::Struct)
+	{
+		// A struct property (Script#Struct): a new struct with the record's members set over the script's defaults.
+		FScriptValue St = VM ? VM->NewStruct(Type) : FScriptValue();
+		if (!St.Struct || !St.Struct->Def) return FScriptValue();
+		for (const FScriptProperty& M : V.Members)
+		{
+			const int32* Index = St.Struct->Def->MemberIndex.Find(FName(*M.Name));
+			if (!Index || (M.Flags & 0x3) == 0x3) continue;
+			const FName MemberType = St.Struct->Def->Pex->Members[*Index].Type;
+			St.Struct->Members[*Index] = VM->ConvertTo(ToValue(M.Value, MemberType), MemberType);
+		}
+		return St;
+	}
+	if (FScriptPropertyValue::IsArray(V.Type) && V.Type != EType::VariableArray)
 	{
 		TSharedPtr<CEScript::FScriptArray> Array = MakeShared<CEScript::FScriptArray>();
 		const FString TypeString = Type.ToString();
@@ -592,6 +609,7 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 {
 	if (!VM || !CVarScripts.GetValueOnGameThread()) return;
 	VM->SetTraceFilter(CVarScriptTrace.GetValueOnGameThread());
+	VM->SetOpTraceFilter(CVarScriptOpTrace.GetValueOnGameThread());
 	Clock += DeltaTime;
 	// Game time runs at the game's default timescale (20) until the world clock drives it.
 	VM->SetGameHours(VM->GetGameHours() + DeltaTime * 20.0 / 3600.0);

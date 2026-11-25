@@ -81,6 +81,9 @@ struct CEDATA_API FQuestRecord
 		int32 NearType = 0;
 		/** Fill: from the story manager event that started the quest (ALFE / ALFD). */
 		bool bFromEvent = false;
+		/** Which of the event's data (ALFD): two characters, e.g. 'L1' (location), 'R1' / 'R2' (references), packed
+		 *  first character low. */
+		uint16 EventMember = 0;
 		/** The alias's conditions: a reference / location matching them fills it when nothing else says (and filter others). */
 		TArray<FCondition> Conditions;
 		TArray<FFormKey> Keywords;
@@ -96,7 +99,12 @@ struct CEDATA_API FQuestRecord
 	uint16 Flags = 0;
 	uint8 Priority = 0;
 	uint8 Type = 0;
+	/** Dialogue conditions (before NEXT). */
 	TArray<FCondition> Conditions;
+	/** Story manager conditions (after NEXT): checked when an event would start the quest. */
+	TArray<FCondition> EventConditions;
+	/** The story manager event type that starts it (ENAM, e.g. 'SCPT'), 0 if none. */
+	uint32 EventType = 0;
 	TArray<FStage> Stages;
 	TArray<FObjective> Objectives;
 	TArray<FAlias> Aliases;
