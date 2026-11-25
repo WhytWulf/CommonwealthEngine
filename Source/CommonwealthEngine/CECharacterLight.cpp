@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MIT
+// The Pip-Boy light (hold Tab): the game's own light records, at the wrist, or what carried things put in its place.
+#include "CECharacter.h"
+#include "Components/PointLightComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/SpotLightComponent.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Engine/GameInstance.h"
+#include "GameFramework/PlayerController.h"
+#include "Engine/Texture2D.h"
+#include "HAL/IConsoleManager.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/NifFile.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RenderRecords.h"
+#include "CEWorld/CEAssetCache.h"
+#include "CEWorld/CEAudio.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEInventory.h"
+#include "CEWorld/CEWorkshopSubsystem.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "Net/UnrealNetwork.h"
+
+namespace
+{
+	TAutoConsoleVariable<bool> CVarGobo(TEXT("ce.PipboyLight.Gobo"), true,
+		TEXT("Spot lights carried (Pip-Boy flashlight, weapon and helmet lamps) project their light record's beam pattern."));
+	TAutoConsoleVariable<float> CVarSoftness(TEXT("ce.PipboyLight.Softness"), 0.35f,
+		TEXT("How much of a carried spot light's cone fades out to its edge (0 hard edge, 1 fades from the centre)."));
+	TAutoConsoleVariable<float> CVarBrightness(TEXT("ce.PipboyLight.Brightness"), 1.f, TEXT("Carried lights' brightness (times the record's)."));
+	TAutoConsoleVariable<bool> CVarCarried(TEXT("ce.PipboyLight.Carried"), true,
+		TEXT("Weapon flashlights and helmet lamps take the Pip-Boy light's place (off: always the wrist light)."));
+
+	enum : uint8 { Wrist = 0, Head = 1, Weapon = 2 };
+	/** LIGH DATA flags (as the cell's lights read them): spots, shadowed kinds, negative. */
+	constexpr uint32 SpotFlags = 0x400 | 0x4000, ShadowFlags = 0x400 | 0x800 | 0x1000, NegativeFlag = 0x4;
+
+	/** A worn model's add-on node indices (read from its file once: worn models are loaded skinned, without them). */
+	const TArray<int32>& AddOnsOfWorn(const FCEGameData& Data, const FString& Path)
+	{
+		static TMap<FString, TArray<int32>> Known;
+		if (const TArray<int32>* Found = Known.Find(Path)) return *Found;
+		TArray<int32>& Out = Known.Add(Path);
+		TArray64<uint8> Bytes;
+		FString Error;
+		if (!Data.GetVfs().ReadFile(Path, Bytes, Error) && !Data.GetVfs().ReadFile(TEXT("meshes/") + Path, Bytes, Error))
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Pip-Boy light: can't read %s: %s"), *Path, *Error);
+			return Out;
+		}
+		FNifMesh Nif;
+		if (!CEData::ReadNif(Bytes, Nif, Error)) return Out;
+		for (const FNifMesh::FAddOnNode& N : Nif.AddOnNodes) Out.AddUnique(N.Index);
+		UE_LOG(LogCEWorld, Verbose, TEXT("Pip-Boy light: %s has %d add-on nodes"), *Path, Out.Num());
+		return Out;
+	}
+
+	FFormKey ByEditorId(const FCEGameData& Data, uint32 Type, const TCHAR* Id)
+	{
+		return Data.GetDatabase().FindByEditorId(Type, Id);
+	}
+
+	/** A default object's form (DFOB DATA), by the default object's editor ID; null if none. */
+	FFormKey DefaultObject(const FCEGameData& Data, const TCHAR* Id)
+	{
+		const FFormKey Dfob = ByEditorId(Data, CEData::MakeTag("DFOB"), Id);
+		FRecordData R;
+		FString Error;
+		uint32 Raw = 0;
+		if (Dfob.IsNull() || !Data.GetDatabase().Read(Dfob, R, Error) || !R.Read(CEData::MakeTag("DATA"), 0, Raw) || !Raw) return FFormKey();
+		return R.ResolveFormId(Raw);
+	}
+
+	bool ReadLight(const FCEGameData& Data, const FFormKey& Form, FLightInfo& Out)
+	{
+		FRecordData R;
+		FBaseObject Base;
+		FString Error;
+		if (Form.IsNull() || !Data.GetDatabase().Read(Form, R, Error) || !CEData::DecodeBaseObject(R, Base) || !Base.bIsLight) return false;
+		Out = Base.Light;
+		return true;
+	}
+}
+
+void ACECharacter::SetPipboyLight(bool bOn)
+{
+	if (IsNpc() || bPipboyLight == bOn) return;
+	bPipboyLight = bOn;
+	bLightDirty = true;
+	if (!HasAuthority()) ServerSetPipboyLight(bOn);
+	UE_LOG(LogCEWorld, Log, TEXT("Pip-Boy light: %s %s"), *GetName(), bOn ? TEXT("on") : TEXT("off"));
+}
+
+void ACECharacter::ServerSetPipboyLight_Implementation(bool bOn)
+{
+	if (IsNpc()) return;
+	bPipboyLight = bOn;
+	bLightDirty = true;
+}
+
+void ACECharacter::UpdateCarriedLights()
+{
+	const bool bWant = bPipboyLight && HasBody();
+	// Rebuilt when what gives the light changes: on/off, the weapon (and whether it's drawn), what's worn.
+	const uint32 Key = HashCombine(GetTypeHash(BuiltWeapon), (bWeaponDrawn ? 1u : 0u) | (bWant ? 2u : 0u) | (CVarCarried.GetValueOnGameThread() ? 4u : 0u));
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	if (bWant != bLightShown && Data)
+	{
+		const FFormKey Sound = ByEditorId(*Data, CEData::MakeTag("SNDR"), bWant ? TEXT("UIPipBoyLightOn") : TEXT("UIPipBoyLightOff"));
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this); Audio && !Sound.IsNull()) Audio->Play(Sound, GetActorLocation());
+	}
+	if (bLightDirty || Key != LightKey || bWant != bLightShown)
+	{
+		bLightDirty = false;
+		LightKey = Key;
+		bLightShown = bWant;
+		for (ULocalLightComponent* L : CarriedLights) if (L) L->DestroyComponent();
+		CarriedLights.Reset();
+		CarriedLightsAt.Reset();
+		for (const TWeakObjectPtr<UPrimitiveComponent>& P : LightShadowsOff) if (P.IsValid()) P->SetCastShadow(true);
+		LightShadowsOff.Reset();
+		if (!bWant) return;
+		// The player's own view: their body, weapon and Pip-Boy don't shade the light they carry (it'd cut the beam
+		// with their arms; the game has no body there). Others still see that body's shadows.
+		if (IsLocallyControlled() && !IsNpc())
+		{
+			TArray<UPrimitiveComponent*> Mine;
+			GetComponents<UPrimitiveComponent>(Mine);
+			for (UPrimitiveComponent* P : Mine)
+			{
+				if (P && P->CastShadow) { P->SetCastShadow(false); LightShadowsOff.Add(P); }
+			}
+		}
+		UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+		UCEWorkshopSubsystem* AddOns = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
+		if (!Data || !Cache) { bLightDirty = true; return; }
+
+		struct FSource { uint8 Kind; FTransform Local; FLightInfo Light; };
+		TArray<FSource> Sources;
+		if (CVarCarried.GetValueOnGameThread() && AddOns)
+		{
+			// A drawn weapon's flashlights (spots only: other lights on a weapon aren't its torch).
+			if (bWeaponDrawn)
+			{
+				for (const TPair<int32, FTransform>& Node : WeaponLightNodes)
+				{
+					FLightInfo Light;
+					if (AddOns->LightOfAddOn(Node.Key, Light) && (Light.Flags & SpotFlags) && !(Light.Flags & NegativeFlag)) Sources.Add({ Weapon, Node.Value, Light });
+				}
+			}
+			// A helmet's lamp, the game's way: something worn with the override keyword (PipboyLightOverrideKeyword_DO:
+			// PowerArmorHelmetLightOverride, on the mining helmet and power armour helmets) puts the override light
+			// (PipboyLightOverride_DO: the headlamp) at the head.
+			const FFormKey OverrideKeyword = DefaultObject(*Data, TEXT("PipboyLightOverrideKeyword_DO"));
+			bool bOverride = false;
+			for (const FCEFormRef& Worn : Appearance.Worn)
+			{
+				FItemRecordInfo Item;
+				if (!OverrideKeyword.IsNull() && CEWorld::ReadItem(*Data, Worn.ToKey(), Item) && Item.Keywords.Contains(OverrideKeyword)) { bOverride = true; break; }
+			}
+			FLightInfo Lamp;
+			if (bOverride && ReadLight(*Data, DefaultObject(*Data, TEXT("PipboyLightOverride_DO")), Lamp)) Sources.Add({ Head, FTransform::Identity, Lamp });
+			// Lights on a worn model's own add-on nodes (helmets with lamps in their models).
+			for (const FString& Path : WornModels)
+			{
+				for (int32 Index : AddOnsOfWorn(*Data, Path))
+				{
+					FLightInfo Light;
+					if (AddOns->LightOfAddOn(Index, Light) && !(Light.Flags & NegativeFlag)) Sources.Add({ Head, FTransform::Identity, Light });
+				}
+			}
+		}
+		if (Sources.IsEmpty())
+		{
+			// The game's own: defaultPipboyLight (flashlight mods change it into a spot with a gobo).
+			FLightInfo Light;
+			if (ReadLight(*Data, ByEditorId(*Data, CEData::MakeTag("LIGH"), TEXT("defaultPipboyLight")), Light)) Sources.Add({ Wrist, FTransform::Identity, Light });
+		}
+		static IConsoleVariable* Intensity = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.LightIntensity"));
+		static UMaterialInterface* GoboMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_LightGobo.M_CE_LightGobo"));
+		for (const FSource& S : Sources)
+		{
+			const bool bSpot = (S.Light.Flags & SpotFlags) != 0;
+			UTexture2D* Gobo = nullptr;
+			float TanHalf = 0.f;
+			ULocalLightComponent* Light = nullptr;
+			if (bSpot)
+			{
+				USpotLightComponent* Spot = NewObject<USpotLightComponent>(this);
+				const float Outer = FMath::Clamp(S.Light.FieldOfView * 0.5f, 1.f, 80.f);
+				Spot->SetOuterConeAngle(Outer);
+				Spot->SetInnerConeAngle(Outer * (1.f - FMath::Clamp(CVarSoftness.GetValueOnGameThread(), 0.f, 1.f)));
+				// The beam pattern goes on once its texture is in (CarriedLightsAt's Gobo, below): a light function
+				// with a texture still loading draws the whole beam black.
+				if (CVarGobo.GetValueOnGameThread() && GoboMaterial && !S.Light.Gobo.IsEmpty())
+				{
+					FCEAssetLoadStats Stats;
+					Cache->LoadTextures({}, {}, Stats, { S.Light.Gobo });
+					Gobo = Cache->FindTexture(S.Light.Gobo);
+					TanHalf = FMath::Tan(FMath::DegreesToRadians(Outer));
+				}
+				Light = Spot;
+			}
+			else Light = NewObject<UPointLightComponent>(this);
+			UPointLightComponent* Point = CastChecked<UPointLightComponent>(Light);
+			Point->bUseInverseSquaredFalloff = false;
+			Point->LightFalloffExponent = FMath::Max(0.1f, S.Light.FalloffExponent);
+			Point->SetSourceRadius(2.f);
+			Light->SetMobility(EComponentMobility::Movable);
+			Light->SetAttenuationRadius(float(S.Light.Radius * CEWorld::UnitsToCm));
+			Light->SetLightColor(FLinearColor(FColor(S.Light.Color.R, S.Light.Color.G, S.Light.Color.B)));
+			Light->SetIntensity(FMath::Max(0.f, S.Light.Fade) * (Intensity ? Intensity->GetFloat() : 1.f) * CVarBrightness.GetValueOnGameThread());
+			Light->SetCastShadows((S.Light.Flags & ShadowFlags) != 0);
+			Light->SetupAttachment(GetRootComponent());
+			Light->SetUsingAbsoluteLocation(true);
+			Light->SetUsingAbsoluteRotation(true);
+			Light->SetVisibility(Gobo == nullptr);
+			Light->RegisterComponent();
+			CarriedLights.Add(Light);
+			CarriedLightsAt.Add({ S.Kind, S.Local, Gobo, TanHalf });
+			UE_LOG(LogCEWorld, Log, TEXT("Pip-Boy light: %s %s %s, radius %u, fov %.0f, fade %.2f, flags %X%s%s"), *GetName(),
+				S.Kind == Weapon ? TEXT("weapon") : S.Kind == Head ? TEXT("helmet") : TEXT("wrist"), bSpot ? TEXT("spot") : TEXT("omni"),
+				S.Light.Radius, S.Light.FieldOfView, S.Light.Fade, S.Light.Flags, S.Light.Gobo.IsEmpty() ? TEXT("") : Gobo ? TEXT(", gobo ") : TEXT(", gobo not shown: "), *S.Light.Gobo);
+		}
+	}
+	if (CarriedLights.IsEmpty()) return;
+
+	// Each frame: where it is, and (spots) shining where the character looks, a little ahead so their own body doesn't shade it.
+	const FRotator Aim = GetBaseAimRotation();
+	const FVector Ahead = Aim.Vector();
+	USkeletalMeshComponent* Body = GetMesh();
+	USkeletalMeshComponent* Arms = bFirstPersonShown && FirstPersonParts.Num() && FirstPersonParts[0] ? FirstPersonParts[0].Get() : nullptr;
+	auto BoneAt = [](USkeletalMeshComponent* Skel, std::initializer_list<const TCHAR*> Names, FTransform& Out)
+	{
+		if (!Skel) return false;
+		for (const TCHAR* Name : Names)
+		{
+			if (Skel->DoesSocketExist(Name)) { Out = Skel->GetSocketTransform(Name); return true; }
+		}
+		return false;
+	};
+	for (int32 i = 0; i < CarriedLights.Num(); ++i)
+	{
+		ULocalLightComponent* Light = CarriedLights[i];
+		if (!Light) continue;
+		FCarriedLightAt& At = CarriedLightsAt[i];
+		// Dark until its beam pattern is in (it'd show wide, then narrow), or a few seconds without it.
+		if (At.Gobo.IsValid() && At.Frames > 180)
+		{
+			At.Gobo.Reset();
+			Light->SetVisibility(true);
+			UE_LOG(LogCEWorld, Log, TEXT("Pip-Boy light: %s beam pattern not loaded, shown without it"), *GetName());
+		}
+		if (UTexture2D* Gobo = At.Gobo.Get(); Gobo && Gobo->GetResource() && Gobo->IsFullyStreamedIn())
+		{
+			static UMaterialInterface* GoboMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_LightGobo.M_CE_LightGobo"));
+			UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GoboMaterial, Light);
+			Mid->SetTextureParameterValue(TEXT("Gobo"), Gobo);
+			Mid->SetScalarParameterValue(TEXT("TanHalf"), At.TanHalf);
+			Light->SetLightFunctionMaterial(Mid);
+			Light->SetVisibility(true);
+			At.Gobo.Reset();
+			UE_LOG(LogCEWorld, Verbose, TEXT("Pip-Boy light: %s beam pattern on after %d frames"), *GetName(), At.Frames);
+		}
+		FTransform Bone = GetActorTransform();
+		FVector Where = GetActorLocation() + FVector(0, 0, 50);
+		if (At.Kind == Weapon)
+		{
+			if (BoneAt(Arms, { TEXT("WEAPON") }, Bone) || BoneAt(Body, { TEXT("WEAPON"), TEXT("RArm_Hand") }, Bone)) Where = (At.Local * Bone).GetLocation();
+			Where += Ahead * 5.0;
+		}
+		else if (At.Kind == Head)
+		{
+			// In first person the view is the head (the body's own head isn't posed for its owner then).
+			const APlayerController* Pc = Cast<APlayerController>(GetController());
+			if (Arms && Pc && Pc->PlayerCameraManager) Where = Pc->PlayerCameraManager->GetCameraLocation() + FVector(0, 0, 8);
+			else if (BoneAt(Body, { TEXT("HEAD"), TEXT("Head") }, Bone)) Where = Bone.GetLocation() + FVector(0, 0, 6);
+			Where += Ahead * 25.0;
+		}
+		else
+		{
+			if (BoneAt(Arms, { TEXT("PipboyBone"), TEXT("LArm_Hand") }, Bone) || BoneAt(Body, { TEXT("PipboyBone"), TEXT("LArm_Hand") }, Bone)) Where = Bone.GetLocation();
+			Where += Ahead * (Light->IsA<USpotLightComponent>() ? 20.0 : 10.0);
+		}
+		// Spots meet the line of sight a way ahead (where the crosshair is), as a torch pointed at it would.
+		FVector Eye;
+		FRotator EyeAim;
+		GetActorEyesViewPoint(Eye, EyeAim);
+		const FVector Target = Eye + Ahead * 800.0;
+		Light->SetWorldLocationAndRotation(Where, At.Kind == Weapon ? Aim : (Target - Where).Rotation());
+		if (++At.Frames == 1 || At.Frames == 90)
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Pip-Boy light: %s kind %d at %s (actor %s), aim %s"), *GetName(), At.Kind, *Where.ToString(), *GetActorLocation().ToString(), *Aim.ToString());
+		}
+	}
+}

@@ -193,6 +193,8 @@ void ACECharacter::UpdateWeapon()
 	{
 		for (UStaticMeshComponent* Part : WeaponParts) if (Part) Part->DestroyComponent();
 		WeaponParts.Reset();
+		WeaponLightNodes.Reset();
+		bLightDirty = true;
 		BuiltWeapon = Weapon;
 		TArray<FCEWeaponPart> Parts;
 		FString Error;
@@ -206,6 +208,15 @@ void ACECharacter::UpdateWeapon()
 			const FName Socket = GetMesh()->DoesSocketExist(TEXT("WEAPON")) ? FName(TEXT("WEAPON")) : FName(TEXT("RArm_Hand"));
 			for (const FCEWeaponPart& Part : Parts)
 			{
+				const FTransform PartAt = CEWorld::ToUnrealTransform(Part.Transform.Rotation, Part.Transform.Translation, Part.Transform.Scale);
+				// Its lights' add-on nodes (flashlight attachments), for the Pip-Boy light.
+				if (const TArray<FNifMesh::FAddOnNode>* Nodes = Cache->FindAddOnNodes(Part.Model))
+				{
+					for (const FNifMesh::FAddOnNode& N : *Nodes)
+					{
+						WeaponLightNodes.Emplace(N.Index, CEWorld::ToUnrealTransform(N.Transform.Rotation, N.Transform.Translation, N.Transform.Scale) * PartAt);
+					}
+				}
 				UStaticMesh* PartMesh = Cache->FindMesh(Part.Model);
 				if (!PartMesh) continue;
 				UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);

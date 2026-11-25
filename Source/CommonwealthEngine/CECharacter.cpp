@@ -173,6 +173,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACECharacter, bNoClip);
 	DOREPLIFETIME(ACECharacter, bPipboyHidden);
+	DOREPLIFETIME(ACECharacter, bPipboyLight);
 	DOREPLIFETIME_CONDITION(ACECharacter, bInConversation, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, HeelScriptHeight);
 	DOREPLIFETIME_CONDITION(ACECharacter, LoadedRounds, COND_OwnerOnly);
@@ -253,6 +254,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 	PushBodies(DeltaSeconds);
 	UpdateBody();
 	UpdateWeapon();
+	UpdateCarriedLights();
 	UpdatePipboy();
 	if (PlayingShaders.Num() || ShaderOverlay) TickEffectShader();
 	if (Controller && IsLocallyControlled() && FurnitureState != EFurnitureState::None)
@@ -2055,6 +2057,8 @@ void ACECharacter::BuildBody()
 		if (Heels->bInstalled && WornHeelHeight != 0.f) UE_LOG(LogCEWorld, Log, TEXT("High heels: %s stands %.1f higher"), *GetName(), WornHeelHeight);
 		HeelSettings = Heels;
 	}
+	WornModels = Look.Body;
+	bLightDirty = true;
 	TArray<FString> Paths = Look.Body;
 	Paths.Append(Look.Head);
 	Paths.Add(Look.Skeleton);

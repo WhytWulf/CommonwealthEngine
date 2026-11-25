@@ -1845,6 +1845,36 @@ def make_workshop_icon():
     save(m)
 
 
+# A spot light's beam pattern (the light record's gobo texture, as the game projects it): LightVector is the point in
+# the light's space (X along the beam), so the picture spans the cone (TanHalf: tan of half its angle). Nothing behind.
+LIGHT_GOBO = """if (LV.x <= 0.01) return 0;
+float2 uv = 0.5 + 0.5 * LV.yz / (LV.x * max(TanHalf, 0.01));
+if (any(uv < 0) || any(uv > 1)) return 0;
+// Grey gobos may come single-channel (red only): the brightest channel is the pattern.
+float3 g = Gobo.SampleLevel(GoboSampler, uv, 0).rgb;
+return lerp(1.0, max(g.r, max(g.g, g.b)) * Strength, saturate(Amount));"""
+
+
+def make_light_gobo():
+    """M_CE_LightGobo: light function projecting a gobo (beam pattern) texture over a spot light's cone."""
+    m = fresh('M_CE_LightGobo', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('material_domain', unreal.MaterialDomain.MD_LIGHT_FUNCTION)
+    tex = expr(m, unreal.MaterialExpressionTextureObjectParameter, -900, 0, parameter_name='Gobo', texture=WHITE)
+    lv = expr(m, unreal.MaterialExpressionLightVector, -900, -200)
+    tan = expr(m, unreal.MaterialExpressionScalarParameter, -900, 200, parameter_name='TanHalf', default_value=0.7)
+    strength = expr(m, unreal.MaterialExpressionScalarParameter, -900, 300, parameter_name='Strength', default_value=1.0)
+    amount = expr(m, unreal.MaterialExpressionScalarParameter, -900, 400, parameter_name='Amount', default_value=1.0)
+    node = custom(m, -400, 0, LIGHT_GOBO, ['LV', 'Gobo', 'TanHalf', 'Strength', 'Amount'])
+    link(lv, '', node, 'LV')
+    link(tex, '', node, 'Gobo')
+    link(tan, '', node, 'TanHalf')
+    link(strength, '', node, 'Strength')
+    link(amount, '', node, 'Amount')
+    MEL.connect_material_property(node, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
 ONLY = [n for n in os.environ.get('CE_MATERIALS', '').split(',') if n]
 CALLS = [
     "make('M_CE_Opaque', B.BLEND_OPAQUE, False)",
@@ -1868,6 +1898,7 @@ CALLS = [
     "make_refraction('M_CE_Refraction', False)",
     "make_refraction('M_CE_RefractionTwoSided', True)",
     'make_fog()',
+    'make_light_gobo()',
     'make_underwater()',
     'make_sun_water()',
     'make_landscape()',

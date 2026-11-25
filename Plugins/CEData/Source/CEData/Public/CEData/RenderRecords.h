@@ -154,6 +154,8 @@ struct CEDATA_API FLightInfo
 	float FieldOfView = 0.f;
 	float NearClip = 0.f;
 	float Fade = 1.f;
+	/** NAM0: the gobo (beam pattern) texture a spot light projects (data path), or empty. */
+	FString Gobo;
 };
 
 struct CEDATA_API FPlacedReference

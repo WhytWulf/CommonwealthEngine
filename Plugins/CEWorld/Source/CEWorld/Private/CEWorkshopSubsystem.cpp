@@ -724,19 +724,7 @@ const TArray<UCEWorkshopSubsystem::FAddOnLight>& UCEWorkshopSubsystem::LightsOf(
 	if (!AddOns || AddOns->IsEmpty()) return Lights;
 	const FFormDatabase& Db = Data->GetDatabase();
 	FString Error;
-	if (!bAddOnIndexBuilt)
-	{
-		bAddOnIndexBuilt = true;
-		for (const FFormKey& Form : Db.GetFormsOfType(MakeTag("ADDN")))
-		{
-			FRecordData R;
-			int32 Index = 0;
-			uint32 Light = 0;
-			if (!Db.Read(Form, R, Error) || !R.Read(MakeTag("DATA"), 0, Index) || !R.Read(MakeTag("LNAM"), 0, Light) || !Light) continue;
-			AddOnLightIndex.Add(Index, R.ResolveFormId(Light));
-		}
-		UE_LOG(LogCEWorld, Log, TEXT("Workshop: %d add-ons with lights"), AddOnLightIndex.Num());
-	}
+	BuildAddOnIndex();
 	for (const TPair<int32, FTransform>& A : *AddOns)
 	{
 		const FFormKey* LightForm = AddOnLightIndex.Find(A.Key);
@@ -746,6 +734,37 @@ const TArray<UCEWorkshopSubsystem::FAddOnLight>& UCEWorkshopSubsystem::LightsOf(
 		Lights.Add({ A.Value, Light.Light });
 	}
 	return Lights;
+}
+
+void UCEWorkshopSubsystem::BuildAddOnIndex()
+{
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	if (bAddOnIndexBuilt || !Data) return;
+	bAddOnIndexBuilt = true;
+	const FFormDatabase& Db = Data->GetDatabase();
+	FString Error;
+	for (const FFormKey& Form : Db.GetFormsOfType(MakeTag("ADDN")))
+	{
+		FRecordData R;
+		int32 Index = 0;
+		uint32 Light = 0;
+		if (!Db.Read(Form, R, Error) || !R.Read(MakeTag("DATA"), 0, Index) || !R.Read(MakeTag("LNAM"), 0, Light) || !Light) continue;
+		AddOnLightIndex.Add(Index, R.ResolveFormId(Light));
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %d add-ons with lights"), AddOnLightIndex.Num());
+}
+
+bool UCEWorkshopSubsystem::LightOfAddOn(int32 Index, FLightInfo& Out)
+{
+	BuildAddOnIndex();
+	const FFormKey* LightForm = AddOnLightIndex.Find(Index);
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	FRecordData R;
+	FBaseObject Light;
+	FString Error;
+	if (!LightForm || !Data || !Data->GetDatabase().Read(*LightForm, R, Error) || !CEData::DecodeBaseObject(R, Light) || !Light.bIsLight || Light.Light.Radius == 0) return false;
+	Out = Light.Light;
+	return true;
 }
 
 void UCEWorkshopSubsystem::SetLit(const FCEWorkshopItem& Item, bool bLit)

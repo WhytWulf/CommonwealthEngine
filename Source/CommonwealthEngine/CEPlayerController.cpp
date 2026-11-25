@@ -106,15 +106,34 @@ namespace
 		virtual const TCHAR* GetDebugName() const override { return TEXT("CEConsoleKey"); }
 	};
 
+	TAutoConsoleVariable<float> CVarPipboyLightHold(TEXT("ce.PipboyLight.HoldTime"), 0.4f, TEXT("Seconds Tab is held to switch the Pip-Boy light (a shorter press opens the Pip-Boy)."));
+
 	/** Esc opens and closes the menus, whatever has keyboard focus (the menus themselves take it). */
 	class FMenuKeyProcessor : public IInputProcessor
 	{
 	public:
 		explicit FMenuKeyProcessor(ACEPlayerController* InOwner) : Owner(InOwner) {}
-		virtual void Tick(const float, FSlateApplication&, TSharedRef<ICursor>) override {}
+		virtual void Tick(const float, FSlateApplication&, TSharedRef<ICursor>) override
+		{
+			// Tab held: the Pip-Boy light, once, without opening the Pip-Boy (the game's hold on its Pip-Boy key).
+			if (TabDownAt >= 0.0 && !bTabHeld && FPlatformTime::Seconds() - TabDownAt >= CVarPipboyLightHold.GetValueOnGameThread() && Owner.IsValid())
+			{
+				bTabHeld = true;
+				Owner->pipboylight();
+			}
+		}
+		virtual bool HandleKeyUpEvent(FSlateApplication&, const FKeyEvent& Event) override
+		{
+			if (Event.GetKey() != EKeys::Tab || TabDownAt < 0.0) return false;
+			// A tap: the Pip-Boy, on release (as the game: a hold was the light).
+			TabDownAt = -1.0;
+			if (!bTabHeld && Owner.IsValid()) Owner->TogglePipBoy();
+			return true;
+		}
 		virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
 		{
 			const bool bTab = Event.GetKey() == EKeys::Tab;
+			if (bTab && Event.IsRepeat() && TabDownAt >= 0.0) return true;
 			// F5 quicksave, F9 quickload (from play: not over the menus).
 			if ((Event.GetKey() == EKeys::F5 || Event.GetKey() == EKeys::F9) && !Event.IsRepeat() && Owner.IsValid())
 			{
@@ -133,7 +152,9 @@ namespace
 				const FCEFrontEnd* Menus = Owner->GetFrontEnd();
 				const FCEFrontEnd::EScreen Showing = Menus ? Menus->GetScreen() : FCEFrontEnd::EScreen::None;
 				if (Showing != FCEFrontEnd::EScreen::None && Showing != FCEFrontEnd::EScreen::PipBoy) return false;
-				Owner->TogglePipBoy();
+				// Open: closes at once. In play: wait to see whether it's a tap (Pip-Boy) or a hold (its light).
+				if (Showing == FCEFrontEnd::EScreen::PipBoy) Owner->TogglePipBoy();
+				else { TabDownAt = FPlatformTime::Seconds(); bTabHeld = false; }
 				return true;
 			}
 			Owner->ToggleMenu();
@@ -142,6 +163,8 @@ namespace
 		virtual const TCHAR* GetDebugName() const override { return TEXT("CEMenuKey"); }
 	private:
 		TWeakObjectPtr<ACEPlayerController> Owner;
+		double TabDownAt = -1.0;
+		bool bTabHeld = false;
 	};
 
 	TAutoConsoleVariable<FString> CVarNewGameCell(TEXT("ce.NewGameCell"), TEXT("Vault111Cryo"),
@@ -1738,6 +1761,25 @@ void ACEPlayerController::inspect()
 	{
 		GEngine->AddOnScreenDebugMessage(-1, 15.f, FColor::Yellow, Text);
 	}
+}
+
+void ACEPlayerController::pipboylight(int32 On)
+{
+	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+	if (!Me) return;
+	Me->SetPipboyLight(On < 0 ? !Me->IsPipboyLightOn() : On != 0);
+}
+
+void ACEPlayerController::presskey(const FString& Key, float Hold)
+{
+	const FKey K(*Key);
+	if (!K.IsValid() || !FSlateApplication::IsInitialized()) { UE_LOG(LogCommonwealth, Warning, TEXT("presskey: no key %s"), *Key); return; }
+	FSlateApplication::Get().ProcessKeyDownEvent(FKeyEvent(K, FModifierKeysState(), 0, false, 0, 0));
+	FTimerHandle Handle;
+	GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [K]()
+	{
+		if (FSlateApplication::IsInitialized()) FSlateApplication::Get().ProcessKeyUpEvent(FKeyEvent(K, FModifierKeysState(), 0, false, 0, 0));
+	}), FMath::Max(0.01f, Hold), false);
 }
 
 void ACEPlayerController::TogglePipBoy()

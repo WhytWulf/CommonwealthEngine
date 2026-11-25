@@ -570,6 +570,12 @@ public:
 	void ServerAddItem(FCEFormRef Item, int32 Count);
 	/** The Pip-Boy (Tab): opens or closes it. */
 	void TogglePipBoy();
+	/** The Pip-Boy light (Tab held): on (1), off (0), or switched (no argument). */
+	UFUNCTION(Exec)
+	void pipboylight(int32 On = -1);
+	/** Tests: presses a key (an Unreal key name: Tab, E...) through Slate, as if typed, and lets it go after Hold seconds. */
+	UFUNCTION(Exec)
+	void presskey(const FString& Key, float Hold = 0.1f);
 	/** Swaps the player's head part of a kind (HDPT type: 2 eyes, 3 hair...) for Part ("Plugin.esp|id"), or "none". */
 	UFUNCTION(Exec)
 	void headpart(int32 Type, const FString& Part);

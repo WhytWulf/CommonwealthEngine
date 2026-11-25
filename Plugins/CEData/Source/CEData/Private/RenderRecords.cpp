@@ -533,6 +533,7 @@ bool CEData::DecodeBaseObject(const FRecordData& R, FBaseObject& Out)
 		R.Read(DATA, 20, Out.Light.FieldOfView);
 		R.Read(DATA, 24, Out.Light.NearClip);
 		R.Read(MakeTag("FNAM"), 0, Out.Light.Fade);
+		if (const FString Gobo = R.GetString(MakeTag("NAM0")); !Gobo.IsEmpty()) Out.Light.Gobo = TextureDataPath(Gobo);
 	}
 	else if (R.Type == MakeTag("SCOL"))
 	{

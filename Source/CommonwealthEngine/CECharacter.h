@@ -244,6 +244,14 @@ public:
 	bool HasPipboy() const { return !IsNpc() && !(PipboyLocal >= 0 ? PipboyLocal == 1 : bPipboyHidden); }
 	/** Server: takes the Pip-Boy off the arm, or puts it on. */
 	void SetPipboyHidden(bool bOff);
+	/**
+	 * Players: the Pip-Boy light (hold Tab), as the game's: the light record defaultPipboyLight at the wrist (an omni
+	 * glow in the game, a spot with a beam pattern under flashlight mods), unless something carried has lights of its
+	 * own to take its place: a drawn weapon's flashlight attachments (spot add-on nodes in its parts' models) or a
+	 * helmet's lamp (add-on node lights in a worn model). Set by the owner, at once here and then by the server.
+	 */
+	bool IsPipboyLightOn() const { return bPipboyLight; }
+	void SetPipboyLight(bool bOn);
 	bool IsEquipped(const FFormKey& Item) const;
 	FFormKey GetEquippedWeapon() const { return EquippedWeapon.ToKey(); }
 	/** The rounds in the drawn gun's magazine (-1: none loaded yet, it fills from what's carried); reloading; aiming. */
@@ -746,6 +754,26 @@ private:
 	void UpdatePipboy();
 	void ShowPipboy();
 	void HandlePipboyEvents(const TArray<FName>& Raised);
+	UPROPERTY(ReplicatedUsing = OnRep_PipboyLight)
+	bool bPipboyLight = false;
+	UFUNCTION()
+	void OnRep_PipboyLight() { bLightDirty = true; }
+	UFUNCTION(Server, Reliable)
+	void ServerSetPipboyLight(bool bOn);
+	/** The Pip-Boy light's lights now (CECharacterLight.cpp), and where each follows: 0 wrist, 1 head, 2 weapon (Local: on its WEAPON node). */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class ULocalLightComponent>> CarriedLights;
+	struct FCarriedLightAt { uint8 Kind = 0; FTransform Local; TWeakObjectPtr<class UTexture2D> Gobo; float TanHalf = 0.f; int32 Frames = 0; };
+	TArray<FCarriedLightAt> CarriedLightsAt;
+	/** The weapon's add-on nodes (index, on the WEAPON node), from its parts' models; the worn models (for helmet lamps). */
+	TArray<TPair<int32, FTransform>> WeaponLightNodes;
+	TArray<FString> WornModels;
+	bool bLightDirty = true;
+	bool bLightShown = false;
+	/** The owner's own parts kept from shadowing their carried light (the game draws no body in first person). */
+	TArray<TWeakObjectPtr<class UPrimitiveComponent>> LightShadowsOff;
+	uint32 LightKey = 0;
+	void UpdateCarriedLights();
 	/** Animation objects held now (CECharacterAnimObjects.cpp). */
 	struct FCEHeldAnimObject
 	{
