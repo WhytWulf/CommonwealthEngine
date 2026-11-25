@@ -126,8 +126,9 @@ struct CEDATA_API FDialogueInfo
 	FString StartScenePhase;
 	int32 ForcedAlias = -1;
 	/** Parent quest stage at its start / end (0 none). */
-	uint16 StageOnBegin = 0;
-	uint16 StageOnEnd = 0;
+	/** The parent quest's stage set as the line starts / ends (TIQS; -1 none, signed). */
+	int32 StageOnBegin = -1;
+	int32 StageOnEnd = -1;
 };
 
 namespace CEData

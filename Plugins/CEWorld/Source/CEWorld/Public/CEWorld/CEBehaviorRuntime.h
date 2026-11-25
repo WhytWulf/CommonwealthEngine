@@ -193,6 +193,8 @@ private:
 		/** PoseSerial of the update that last advanced it: a node several parents share (a robot's idle clip under its
 		 *  body, each arm, each shoulder and the head) moves on once an update, not once for each parent. */
 		int32 AdvancedAt = -1;
+		// Timer modifiers: whether the alarm has gone off (Time counts since it started).
+		bool bAlarmed = false;
 		// Selectors.
 		int32 Selected = INDEX_NONE;
 		// Layers: current weight and target (on/off).
@@ -263,6 +265,8 @@ private:
 	void ActivateModifier(FRef M);
 	void DeactivateModifier(FRef M);
 	void ModifierEvent(FRef M, FName Event);
+	/** Runs active modifiers' clocks (timer modifiers' alarms). */
+	void AdvanceModifier(FRef M, float Dt);
 	/** Children a node runs now (generators). */
 	void Active(FRef R, TArray<FRef>& Out) const;
 	bool HandleEvent(FRef R, FName Event);

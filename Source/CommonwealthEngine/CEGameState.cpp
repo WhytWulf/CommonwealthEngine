@@ -190,8 +190,27 @@ void ACEGameState::StopSpeakingForAll(const FFormKey& SpeakerForm)
 	if (HasAuthority()) MulticastStopSpeaking(FCENetForm(SpeakerForm));
 }
 
+bool ACEGameState::IsLineBeingSaidNear(const FVector& Where, float Radius, TArray<FFormKey>* OutSpeakers) const
+{
+	const double Now = FPlatformTime::Seconds();
+	bool bAny = false;
+	for (const TPair<FFormKey, FHeardLine>& L : HeardLines)
+	{
+		if (L.Value.Until < Now) continue;
+		// Lines from nowhere in particular (a narrator) are near everyone.
+		const AActor* Follow = L.Value.Follow.Get();
+		const bool bNear = Follow ? FVector::Dist(Follow->GetActorLocation(), Where) <= Radius
+			: !L.Value.bPlaced || FVector::Dist(L.Value.Location, Where) <= Radius;
+		if (!bNear) continue;
+		bAny = true;
+		if (OutSpeakers) OutSpeakers->Add(L.Key);
+	}
+	return bAny;
+}
+
 void ACEGameState::MulticastStopSpeaking_Implementation(FCENetForm SpeakerForm)
 {
+	HeardLines.Remove(SpeakerForm.ToFormKey());
 	int32 Handle = 0;
 	if (LocalVoices.RemoveAndCopyValue(SpeakerForm.ToFormKey(), Handle) && Handle)
 	{
@@ -209,6 +228,10 @@ void ACEGameState::MulticastSpeak_Implementation(const FString& VoicePath, const
 {
 	USceneComponent* Attach = Follow ? Follow->GetRootComponent() : nullptr;
 	const FVector Where = Attach ? Attach->GetComponentLocation() + FVector(0, 0, 60) : Location;
+	if (!SpeakerForm.ToFormKey().IsNull())
+	{
+		HeardLines.Add(SpeakerForm.ToFormKey(), { FPlatformTime::Seconds() + Seconds, Follow, Location, bPlaced });
+	}
 	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this); Audio && !VoicePath.IsEmpty())
 	{
 		const int32 Voice = Audio->PlayVoice(VoicePath, (Attach || bPlaced) ? &Where : nullptr, Attach, OutputModel.ToFormKey());

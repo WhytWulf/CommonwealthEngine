@@ -129,6 +129,13 @@ public:
 	 * played elsewhere (a remote player catching up with the host; no events for them).
 	 */
 	bool PlayAnimation(const FFormKey& Reference, const FString& Sequence, float Skip = 0.f);
+	/**
+	 * Poses an animated object's parts by node name from bone-local transforms in Unreal space (an object graph's Havok
+	 * clips: baby Shaun); parts not named keep their rest. False if the reference isn't here or no part was named.
+	 */
+	bool PoseParts(const FFormKey& Reference, const TMap<FName, FTransform>& Locals);
+	/** An animated object's parts (its moving nodes), for logs. */
+	TArray<FString> GetPartNames(const FFormKey& Reference) const;
 	/** The reference's animation sequences with their lengths, e.g. "Stage2 (43.3 s)"; empty if it has none here. */
 	TArray<FString> GetAnimationNames(const FFormKey& Reference) const;
 	const FFormKey& GetCell() const { return LoadedCell; }

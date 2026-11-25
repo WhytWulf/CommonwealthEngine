@@ -166,7 +166,7 @@ bool CEData::DecodeDialogueInfo(const FRecordData& R, bool bLocalized, FDialogue
 		else if (Tag == MakeTag("TSCE")) Out.StartScene = Form();
 		else if (Tag == MakeTag("NAM0")) Out.StartScenePhase = ScnText(B);
 		else if (Tag == MakeTag("ALFA")) Out.ForcedAlias = ScnGet<int32>(B, 0, -1);
-		else if (Tag == MakeTag("TIQS")) { Out.StageOnBegin = ScnGet<uint16>(B, 0); Out.StageOnEnd = ScnGet<uint16>(B, 2); }
+		else if (Tag == MakeTag("TIQS")) { Out.StageOnBegin = ScnGet<int16>(B, 0); Out.StageOnEnd = ScnGet<int16>(B, 2); }
 	}
 	if (ConditionsFrom != INDEX_NONE) DecodeConditions(R, ConditionsFrom, R.Fields.Num(), Out.Conditions);
 	return true;

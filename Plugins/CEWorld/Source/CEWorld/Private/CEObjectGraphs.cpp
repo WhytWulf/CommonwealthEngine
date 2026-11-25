@@ -4,6 +4,7 @@
 #include "CEWorld/CEActorBehavior.h"
 #include "CEWorld/CEAnimInstance.h"
 #include "CEWorld/CEAssetCache.h"
+#include "CEWorld/CECellActor.h"
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
@@ -100,6 +101,33 @@ FCEBehaviorRuntime* UCEScriptSubsystem::ObjectGraph(const FFormKey& Reference)
 	return Runtime.Get();
 }
 
+FString UCEScriptSubsystem::InitialObjectGraphSequence(const FString& BehaviorGraph)
+{
+	if (BehaviorGraph.IsEmpty()) return FString();
+	if (const FString* Found = InitialGraphSequences.Find(BehaviorGraph)) return *Found;
+	FString& Sequence = InitialGraphSequences.Add(BehaviorGraph);
+	UCEWorldSubsystem* World = GetWorld() && GetWorld()->GetGameInstance() ? GetWorld()->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (!Cache) return Sequence;
+	const FString Project = CEData::MeshDataPath(BehaviorGraph);
+	const TSharedPtr<const FHavokCharacter> Character = Cache->GetBehaviorCharacter(Project);
+	if (!Character) return Sequence;
+	TWeakObjectPtr<UCEAssetCache> WeakCache(Cache);
+	FCEBehaviorRuntime::FHooks Hooks;
+	Hooks.LoadGraph = [WeakCache](const FString& Path) -> TSharedPtr<const FHavokBehaviorGraph>
+	{
+		return WeakCache.IsValid() ? WeakCache->GetBehaviorGraph(Path) : nullptr;
+	};
+	Hooks.LoadClip = [](const FString&) -> TSharedPtr<const FCEAnimClip> { return nullptr; }; // names are enough
+	FCEBehaviorRuntime Runtime;
+	FString Error;
+	if (!Runtime.Init(Character->BehaviorFilename, FPaths::GetPath(Project) + TEXT("/"), MoveTemp(Hooks), Error)) return Sequence;
+	Runtime.Update(0.f);
+	const FString Animation = Runtime.GetActiveAnimation();
+	if (Animation.StartsWith(TEXT("nif:"))) Sequence = Animation.Mid(4).TrimStartAndEnd();
+	return Sequence;
+}
+
 bool UCEScriptSubsystem::SendObjectGraphEvent(const FFormKey& Reference, const FString& Event)
 {
 	FCEBehaviorRuntime* Graph = ObjectGraph(Reference);
@@ -137,13 +165,80 @@ bool UCEScriptSubsystem::SyncObjectGraphLook(const FFormKey& Reference)
 	const TSharedPtr<FCEBehaviorRuntime>* Graph = ObjectGraphs.Find(Reference);
 	if (!Graph || !Graph->IsValid()) return false;
 	const FString Animation = (*Graph)->GetActiveAnimation();
-	if (!Animation.StartsWith(TEXT("nif:"))) return false;
+	if (!Animation.StartsWith(TEXT("nif:")))
+	{
+		if (!Animation.IsEmpty()) PoseObjectFromGraph(Reference, **Graph);
+		return false;
+	}
 	FString& Shown = ObjectGraphLooks.FindOrAdd(Reference);
 	if (Shown == Animation) return false;
 	Shown = Animation;
 	if (CVarObjectGraphLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Object graph %s shows %s"), *Reference.ToString(), *Animation);
 	PlayAnimationOn(Reference, Animation.Mid(4)); // (a sequence the model lacks: it holds its pose, as the game's)
 	return true;
+}
+
+void UCEScriptSubsystem::PoseObjectFromGraph(const FFormKey& Reference, const FCEBehaviorRuntime& Graph)
+{
+	FCEBehaviorPose Pose;
+	Graph.BuildPose(Pose);
+	if (!Pose.Nodes.IsValidIndex(Pose.Root)) return;
+	// Each bone from the input that weighs most at each blend; layers over their base where they weigh in. (Objects'
+	// graphs are simple: a baby's moods, a flag's flutter.)
+	TMap<FName, FTransform> Bones;
+	TFunction<void(int32, int32)> Lay = [&](int32 Index, int32 Depth)
+	{
+		if (!Pose.Nodes.IsValidIndex(Index) || Depth > 32) return;
+		const FCEBehaviorPose::FNode& N = Pose.Nodes[Index];
+		switch (N.Kind)
+		{
+		case FCEBehaviorPose::EKind::Clip:
+			if (N.Clip && !N.Clip->IsAdditive() && N.Clip->NumFrames > 0)
+			{
+				for (int32 t = 0; t < N.Clip->TrackBones.Num(); ++t)
+				{
+					if (!N.Clip->TrackBones[t].IsNone()) Bones.Add(N.Clip->TrackBones[t], N.Clip->Sample(t, N.Time));
+				}
+			}
+			break;
+		case FCEBehaviorPose::EKind::Blend:
+		{
+			int32 Best = INDEX_NONE;
+			float BestWeight = -1.f;
+			for (int32 i = 0; i < N.NumInputs; ++i)
+			{
+				const FCEBehaviorPose::FInput& In = Pose.Inputs[N.FirstInput + i];
+				if (In.Weight > BestWeight) { BestWeight = In.Weight; Best = In.Node; }
+			}
+			Lay(Best, Depth + 1);
+			break;
+		}
+		case FCEBehaviorPose::EKind::Layers:
+			for (int32 i = 0; i < N.NumInputs; ++i)
+			{
+				const FCEBehaviorPose::FInput& In = Pose.Inputs[N.FirstInput + i];
+				if (i == 0 || In.Weight >= 0.5f) Lay(In.Node, Depth + 1);
+			}
+			break;
+		default:
+			break;
+		}
+	};
+	Lay(Pose.Root, 0);
+	if (Bones.IsEmpty()) return;
+	ACECellActor* Cell = FindCellActor(Reference);
+	const bool bPosed = Cell && Cell->PoseParts(Reference, Bones);
+	static TSet<FFormKey> Told;
+	if (!bPosed && !Told.Contains(Reference))
+	{
+		Told.Add(Reference);
+		TArray<FName> Names;
+		Bones.GetKeys(Names);
+		FString Some;
+		for (int32 i = 0; i < Names.Num() && i < 6; ++i) Some += TEXT(" ") + Names[i].ToString();
+		UE_LOG(LogCEWorld, Log, TEXT("Object graph %s: its clips (%d bones:%s ...) name none of its model's parts (%s)"), *Reference.ToString(), Bones.Num(), *Some,
+			!Cell ? TEXT("no cell has it") : Cell->HasAnimated(Reference) ? *FString::Join(Cell->GetPartNames(Reference), TEXT(" ")).Left(300) : TEXT("not an animated object"));
+	}
 }
 
 void UCEScriptSubsystem::TickObjectGraphs(float DeltaTime)

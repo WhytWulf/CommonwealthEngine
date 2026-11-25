@@ -39,6 +39,8 @@
 
 namespace
 {
+	TAutoConsoleVariable<float> CVarSkipLineRange(TEXT("ce.SkipLineRange"), 2000.f,
+		TEXT("Attack with no weapon drawn skips a line said this near (cm), as in conversations; 0: only in conversations."));
 	TAutoConsoleVariable<float> CVarBlockDamage(TEXT("ce.Combat.BlockDamage"), 0.35f, TEXT("Blocking: the share of a blow from in front that still lands."));
 	TAutoConsoleVariable<bool> CVarCombat(TEXT("ce.Combat"), true, TEXT("NPCs fight (detect, chase, attack); off: they leave everyone be."));
 	TAutoConsoleVariable<bool> CVarCombatLog(TEXT("ce.Combat.Log"), false, TEXT("Logs combat: setups, targets, attacks, hits, deaths."));
@@ -578,13 +580,37 @@ void ACECharacter::AttackPressed()
 		ServerSkipLine();
 		return;
 	}
+	// Someone near talking (a scene the player is watching, as the prologue's) with nothing in hand to fight with:
+	// the click speeds through what they're saying.
+	if ((!bWeaponDrawn || ScriptBlocks(FCEInputDisabled::Fighting)) && CVarSkipLineRange.GetValueOnGameThread() > 0.f)
+	{
+		const ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
+		if (State && State->IsLineBeingSaidNear(GetActorLocation(), CVarSkipLineRange.GetValueOnGameThread()))
+		{
+			ServerSkipLine();
+			return;
+		}
+	}
 	bAttackHeld = true;
 	NextLocalAttack = 0.0;
 }
 
 void ACECharacter::ServerSkipLine_Implementation()
 {
-	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>(); Scripts && bInConversation) Scripts->SkipConversationLine();
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	if (bInConversation)
+	{
+		Scripts->SkipConversationLine();
+		return;
+	}
+	// Lines said near this player (as the host hears them).
+	TArray<FFormKey> Near;
+	const ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
+	if (State && State->IsLineBeingSaidNear(GetActorLocation(), CVarSkipLineRange.GetValueOnGameThread(), &Near))
+	{
+		Scripts->SkipLines([&Near](const FFormKey& Speaker) { return Near.Contains(Speaker); });
+	}
 }
 
 void ACECharacter::TickAttackInput(double Now)

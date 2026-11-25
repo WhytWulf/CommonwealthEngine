@@ -184,6 +184,16 @@ public:
 	void NoteEnableChildren(const class ACECellActor& Cell);
 	/** Activated by someone (the player's reference): sends OnActivate(akActionRef). */
 	void OnActivated(const FFormKey& Reference, const FFormKey& ActivatedBy);
+	/**
+	 * A door or lid started opening or closing (however: activated, a script's SetOpen, an NPC): OnOpen / OnClose
+	 * (akActionRef: who last activated it, if anyone just did), sent on the next tick.
+	 */
+	void OnOpenChanged(const FFormKey& Reference, bool bOpen);
+	/**
+	 * The NIF sequence a model's behaviour graph (the NIF's BSBehaviorGraphExtraData) starts in: a TV's IdleA (its
+	 * screen off), shown as its cell loads until a script runs the graph. Empty if it starts in none.
+	 */
+	FString InitialObjectGraphSequence(const FString& BehaviorGraph);
 	/** A terminal menu line's or page's conditions, run on the terminal's reference (functions not known here hold). */
 	bool TerminalConditionsHold(TConstArrayView<struct FCondition> Conditions, const FFormKey& Reference);
 	/** A terminal menu item was picked: its fragment (Fragment_Terminal_NN(akTerminalRef)), then OnMenuItemRun. */
@@ -280,6 +290,9 @@ public:
 	/** The player clicked through: the lines being said in their conversation (theirs, and those of the actors in the
 	 *  scene with them) end now and the next follows. False if none was being said. */
 	bool SkipConversationLine();
+	/** Lines being said by the speakers chosen end now, and each speaker's next follows (a click through a scene the
+	 *  player is only watching). False if none was being said. */
+	bool SkipLines(TFunctionRef<bool(const FFormKey& Speaker)> Which);
 	/** The player's dialogue choices (positive, negative, neutral, question; empty = not offered); OnChosen with the
 	 *  index picked. False if it can't be shown (the first is taken). */
 	TFunction<bool(const TArray<FString>& Prompts, TFunction<void(int32 Choice)> OnChosen)> ShowDialogueChoices;
@@ -701,7 +714,15 @@ private:
 	TMap<FFormKey, FString> ObjectGraphLooks;
 	/** Plays the object graph's current sequence on its model if it changed; true if it did. */
 	bool SyncObjectGraphLook(const FFormKey& Reference);
+	/** An object graph playing Havok clips (baby Shaun): its skeleton's parts posed from them, each tick. */
+	void PoseObjectFromGraph(const FFormKey& Reference, const class FCEBehaviorRuntime& Graph);
+	/** Each behaviour graph's start state's NIF sequence (empty: none), worked out once. */
+	TMap<FString, FString> InitialGraphSequences;
 	TMap<TPair<FFormKey, FName>, CEScript::FScriptValue> AnimationVariables;
+	/** OnOpen / OnClose waiting for the tick (so the activation that caused it is known), and who activated what last. */
+	TArray<TPair<FFormKey, bool>> PendingOpenEvents;
+	TMap<FFormKey, TPair<FFormKey, double>> LastActivatedBy;
+	void SendOpenEvents();
 
 	double Clock = 0.0;
 	uint64 NextHostId = 1;

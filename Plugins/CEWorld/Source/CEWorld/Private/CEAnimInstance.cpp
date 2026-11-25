@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEAnimInstance.h"
+#include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CEWorld/CEWorldLog.h"
 #include "Animation/AnimNodeBase.h"
@@ -331,7 +332,9 @@ void FCEAnimInstanceProxy::ApplyLookAt(FPoseContext& Output) const
 		const FTransform Bone = CS.GetComponentSpaceTransform(Index);
 		const FCompactPoseBoneIndex Parent = Output.Pose.GetParentBoneIndex(Index);
 		const FQuat ParentRotation = Parent.IsValid() ? CS.GetComponentSpaceTransform(Parent).GetRotation() : FQuat::Identity;
-		const FVector Facing = Bone.TransformVectorNoScale(FVector(B.Forward)).GetSafeNormal();
+		// The graph's facing axis is in the game's bone space; bones here are mirrored in Y (CECoordinates.h). Taken
+		// as it is, a head facing +Y in game would face backwards here, and turn away from whoever it looks at.
+		const FVector Facing = Bone.TransformVectorNoScale(FVector(CEWorld::ToUnrealDirection(B.Forward))).GetSafeNormal();
 		const FVector Want = (Target - Bone.GetLocation()).GetSafeNormal();
 		if (Facing.IsNearlyZero() || Want.IsNearlyZero()) continue;
 		// Unreal's yaw grows to the right (+Y).

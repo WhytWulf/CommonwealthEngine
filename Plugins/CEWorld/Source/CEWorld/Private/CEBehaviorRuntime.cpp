@@ -524,6 +524,8 @@ void FCEBehaviorRuntime::ActivateModifier(FRef M)
 	FNodeState& S = State(M);
 	if (S.bActive) return;
 	S.bActive = true;
+	S.Time = 0.f;
+	S.bAlarmed = false;
 	for (const int32 C : N.Modifiers) ActivateModifier({ M.Graph, C });
 	if (N.Class == TEXT("hkbEventDrivenModifier"))
 	{
@@ -571,6 +573,28 @@ void FCEBehaviorRuntime::ModifierEvent(FRef M, FName Event)
 		DeactivateModifier({ M.Graph, N.Modifier });
 	}
 	else if (S.bDrivenOn) ModifierEvent({ M.Graph, N.Modifier }, Event);
+}
+
+void FCEBehaviorRuntime::AdvanceModifier(FRef M, float Dt)
+{
+	static thread_local int32 Depth = 0;
+	if (Depth > MaxGraphDepth || M.Node == INDEX_NONE) return;
+	TGuardValue<int32> Guard(Depth, Depth + 1);
+	const FHkbNode& N = Node(M);
+	FNodeState& S = State(M);
+	if (!S.bActive || S.AdvancedAt == PoseSerial) return;
+	S.AdvancedAt = PoseSerial;
+	for (const int32 C : N.Modifiers) AdvanceModifier({ M.Graph, C }, Dt);
+	if (N.Class == TEXT("hkbEventDrivenModifier") && S.bDrivenOn) AdvanceModifier({ M.Graph, N.Modifier }, Dt);
+	if (N.AlarmEvent != INDEX_NONE && !S.bAlarmed)
+	{
+		S.Time += Dt;
+		if (S.Time >= N.AlarmTime)
+		{
+			S.bAlarmed = true;
+			Raise(M.Graph, N.AlarmEvent);
+		}
+	}
 }
 
 bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
@@ -779,6 +803,9 @@ void FCEBehaviorRuntime::Advance(FRef R, float Dt)
 			const float Target = S.LayerOn[i] ? 1.f : 0.f;
 			S.LayerWeight[i] = Fade > 0.f ? FMath::FInterpConstantTo(S.LayerWeight[i], Target, Dt, 1.f / Fade) : Target;
 		}
+		break;
+	case EHkbNodeType::ModifierGenerator:
+		if (N.Modifier != INDEX_NONE) AdvanceModifier({ R.Graph, N.Modifier }, Dt);
 		break;
 	default:
 		break;

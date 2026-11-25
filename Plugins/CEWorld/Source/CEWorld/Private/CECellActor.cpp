@@ -1247,6 +1247,24 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			}
 		}
 	}
+	// Objects with their own behaviour graph show the sequence its start state plays (a TV's screen off: IdleA), not
+	// the NIF's rest pose, until a script runs the graph.
+	if (UCEScriptSubsystem* GraphScripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
+	{
+		for (FAnimatedInstance& Instance : Animated)
+		{
+			if (Instance.Pose || Instance.Model->BehaviorGraph.IsEmpty() || Instance.Model->Sequences.IsEmpty()) continue;
+			const FString Sequence = GraphScripts->InitialObjectGraphSequence(Instance.Model->BehaviorGraph);
+			const FNifSequence* Found = Sequence.IsEmpty() ? nullptr : Instance.Model->FindSequence(Sequence);
+			if (!Found) continue;
+			Instance.Pose = Found;
+			Instance.Time = Found->StartTime;
+			Instance.bPlaying = true;
+			Instance.bScripted = true;
+			PoseAnimated(Instance);
+			UE_LOG(LogCEWorld, Verbose, TEXT("Graph start: %s shows %s (%s)"), *Instance.Reference.ToString(), *Sequence, *Instance.Model->BehaviorGraph);
+		}
+	}
 	for (FAnimatedInstance& Instance : Animated)
 	{
 		if (Instance.Skin) Instance.Skin->RegisterComponent();
@@ -2086,6 +2104,47 @@ bool ACECellActor::PlayAnimation(const FFormKey& Reference, const FString& Name,
 	return true;
 }
 
+TArray<FString> ACECellActor::GetPartNames(const FFormKey& Reference) const
+{
+	TArray<FString> Names;
+	if (const FAnimatedInstance* Instance = Animated.FindByPredicate([&](const FAnimatedInstance& A) { return A.Reference == Reference; }))
+	{
+		for (const FNifPart& P : Instance->Model->Parts) Names.Add(P.Node);
+	}
+	return Names;
+}
+
+bool ACECellActor::PoseParts(const FFormKey& Reference, const TMap<FName, FTransform>& Locals)
+{
+	FAnimatedInstance* Instance = Animated.FindByPredicate([&](const FAnimatedInstance& A) { return A.Reference == Reference; });
+	if (!Instance || Locals.IsEmpty()) return false;
+	if (Instance->PosedParts.IsEmpty()) Instance->PosedParts = Instance->Model->Parts;
+	int32 Posed = 0;
+	for (int32 p = 0; p < Instance->PosedParts.Num(); ++p)
+	{
+		const FTransform* Local = Locals.Find(FName(*Instance->Model->Parts[p].Node));
+		FNifTransform& Rest = Instance->PosedParts[p].Rest;
+		if (!Local)
+		{
+			Rest = Instance->Model->Parts[p].Rest;
+			continue;
+		}
+		// Unreal space back to the NIF's (Y mirrored: see CEWorld::ToUnrealTransform).
+		const FQuat Q = Local->GetRotation();
+		const FVector L = Local->GetLocation() / CEWorld::UnitsToCm;
+		Rest.Rotation = FQuat4f(-Q.X, Q.Y, -Q.Z, Q.W).GetNormalized();
+		Rest.Translation = FVector3f(L.X, -L.Y, L.Z);
+		Rest.Scale = float(Local->GetScale3D().X);
+		++Posed;
+	}
+	if (Posed == 0) return false;
+	// The clip decides now, not a NIF sequence.
+	Instance->Pose = nullptr;
+	Instance->bPlaying = false;
+	PoseAnimated(*Instance);
+	return true;
+}
+
 void ACECellActor::TickAnimated(float DeltaSeconds)
 {
 	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
@@ -2278,6 +2337,11 @@ void ACECellActor::ToggleAnimated(FAnimatedInstance& Instance)
 	else
 	{
 		Instance.bPlaying = false;
+	}
+	// Scripts hear it (OnOpen / OnClose: the front door's DefaultAliasOnOpen lets the Vault-Tec rep in).
+	if (GetNetMode() != NM_Client)
+	{
+		if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->OnOpenChanged(Instance.Reference, Instance.bOpen);
 	}
 }
 

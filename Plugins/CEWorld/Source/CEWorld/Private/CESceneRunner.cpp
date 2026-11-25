@@ -687,7 +687,7 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 		}
 	};
 	RunInfoFragment(0);
-	if (I->StageOnBegin) SetQuestStage(Quest, I->StageOnBegin);
+	if (I->StageOnBegin > 0) SetQuestStage(Quest, I->StageOnBegin);
 	// The lines: the shared response's if it uses one (its voice files are under its own id).
 	const FFormKey Source = I->Shared.IsNull() ? Info : I->Shared;
 	const FDialogueInfo* Lines = DialogueInfo(Source);
@@ -713,7 +713,7 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 	auto Finish = [this, Info, Copy, Quest, RunInfoFragment, OnDone]()
 	{
 		RunInfoFragment(1);
-		if (Copy.StageOnEnd) SetQuestStage(Quest, Copy.StageOnEnd);
+		if (Copy.StageOnEnd > 0) SetQuestStage(Quest, Copy.StageOnEnd);
 		if (!Copy.StartScene.IsNull()) StartScene(Copy.StartScene, 0);
 		if (OnDone) OnDone();
 	};
@@ -808,10 +808,15 @@ bool UCEScriptSubsystem::SkipConversationLine()
 			if (!Actor.IsNull()) Talking.Add(Actor);
 		}
 	}
+	return SkipLines([&Talking](const FFormKey& Speaker) { return Talking.Contains(Speaker); });
+}
+
+bool UCEScriptSubsystem::SkipLines(TFunctionRef<bool(const FFormKey& Speaker)> Which)
+{
 	TArray<TWeakPtr<TFunction<void()>>> Next;
 	for (auto It = ActiveLines.CreateIterator(); It; ++It)
 	{
-		if (!Talking.Contains(It.Value().Speaker)) continue;
+		if (!Which(It.Value().Speaker)) continue;
 		GetWorld()->GetTimerManager().ClearTimer(It.Value().Timer);
 		if (StopSpeaking) StopSpeaking(It.Value().Speaker);
 		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Line: %s skipped"), *It.Value().Speaker.ToString());

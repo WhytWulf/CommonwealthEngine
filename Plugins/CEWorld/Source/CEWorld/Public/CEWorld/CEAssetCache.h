@@ -135,6 +135,8 @@ struct FCEActorModel
 struct FCEAnimatedModel
 {
 	TArray<FNifPart> Parts;
+	/** The behaviour graph (project) the NIF names, if any: what state its sequences start in is the graph's to say. */
+	FString BehaviorGraph;
 	/** Parts whose mesh only carries a physics body (all they move is skin): not drawn. */
 	TArray<bool> HiddenParts;
 	TArray<FCESkinnedSection> Skinned;

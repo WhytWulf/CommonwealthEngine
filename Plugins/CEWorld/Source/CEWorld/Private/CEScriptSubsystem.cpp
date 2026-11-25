@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEBehaviorRuntime.h"
 #include "CEScriptState.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEGameData.h"
@@ -349,6 +350,7 @@ void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& 
 {
 	if (!EnsureVM()) return;
 	if (!bGameQuestsStarted) { HeldEvents.Add([this, Reference, ActivatedBy] { OnActivated(Reference, ActivatedBy); }); return; }
+	LastActivatedBy.Add(Reference, { ActivatedBy, Clock });
 	// Its scripts, its aliases' scripts and remote listeners.
 	SendRefEvent(Reference, TEXT("OnActivate"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(ActivatedBy), TEXT("ObjectReference"))) });
 	// Activate parents: what this one works activates too (bounded: data can make loops).
@@ -364,6 +366,26 @@ void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& 
 		}
 		--ActivationDepth;
 	}
+}
+
+void UCEScriptSubsystem::OnOpenChanged(const FFormKey& Reference, bool bOpen)
+{
+	if (Reference.IsNull()) return;
+	PendingOpenEvents.Emplace(Reference, bOpen);
+}
+
+void UCEScriptSubsystem::SendOpenEvents()
+{
+	if (PendingOpenEvents.IsEmpty() || !bGameQuestsStarted || !EnsureVM()) return;
+	TArray<TPair<FFormKey, bool>> Pending = MoveTemp(PendingOpenEvents);
+	for (const TPair<FFormKey, bool>& P : Pending)
+	{
+		// Who opened it: whoever activated it just now (the player at the door), else nobody (a script's SetOpen).
+		FFormKey By;
+		if (const TPair<FFormKey, double>* Last = LastActivatedBy.Find(P.Key); Last && Clock - Last->Value < 1.0) By = Last->Key;
+		SendRefEvent(P.Key, P.Value ? TEXT("OnOpen") : TEXT("OnClose"), { FScriptValue::MakeObject(By.IsNull() ? nullptr : VM->InstanceAs(GetObject(By), TEXT("ObjectReference"))) });
+	}
+	if (LastActivatedBy.Num() > 256) LastActivatedBy.Reset();
 }
 
 bool UCEScriptSubsystem::TerminalConditionsHold(TConstArrayView<FCondition> Conditions, const FFormKey& Reference)
@@ -569,6 +591,7 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 	}
 	VM->Tick(Clock, FMath::Max(1000, CVarScriptBudget.GetValueOnGameThread()));
 	TickObjectGraphs(DeltaTime);
+	SendOpenEvents();
 	TickPlayerNatives();
 	TickScenes();
 	TickNaf();
@@ -690,6 +713,8 @@ void UCEScriptSubsystem::RegisterGameNatives()
 		// name directly only if the graph didn't move to one.
 		if (PlayOnObjectGraph(Ref, Name)) return true;
 		const bool bGraph = HasObjectGraph(Ref);
+		// Taken by a graph that plays Havok clips (baby Shaun's moods): no NIF sequence to look for.
+		if (bGraph && ObjectGraph(Ref)->KnowsEvent(FName(*Name)) && !ObjectGraph(Ref)->GetActiveAnimation().StartsWith(TEXT("nif:"))) return true;
 		return PlayAnimationOn(Ref, Name) || bGraph;
 	};
 	V.RegisterNative(Ref, TEXT("PlayAnimation"), [Self, Play](FNativeCall& C)

@@ -152,6 +152,9 @@ struct CEDATA_API FHkbNode
 	int32 ActivateEvent = INDEX_NONE, DeactivateEvent = INDEX_NONE;
 	bool bActiveByDefault = false;
 	int32 OnDeactivateEvent = INDEX_NONE;
+	/** hkbTimerModifier: raises AlarmEvent once, AlarmTime seconds after it starts (a TV's commercials moving on). */
+	float AlarmTime = 0.f;
+	int32 AlarmEvent = INDEX_NONE;
 	/** BSLookAtModifier: the bones it turns (spine to head, or an eye) and the eye bones. */
 	TArray<FHkbLookAtBone> LookAtBones;
 	TArray<FHkbLookAtBone> LookAtEyeBones;

@@ -268,6 +268,8 @@ public:
 	/** Server: a spoken line for everyone: the voice from the speaker (or a place), the subtitle near it. */
 	void SpeakForAll(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, const FVector* Location,
 		const FFormKey& OutputModel = FFormKey(), const FFormKey& SpeakerForm = FFormKey());
+	/** Whether a line is being said within Radius of Where now (as heard here); OutSpeakers: who's saying them. */
+	bool IsLineBeingSaidNear(const FVector& Where, float Radius, TArray<FFormKey>* OutSpeakers = nullptr) const;
 	/** Server: a speaker's line cut short (skipped) for everyone: its voice stops, its subtitle goes. */
 	void StopSpeakingForAll(const FFormKey& SpeakerForm);
 	/** Server: a quest's music (MusicType.Add / Remove) for everyone. */
@@ -287,6 +289,9 @@ private:
 		FCENetForm OutputModel, FCENetForm SpeakerForm);
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastStopSpeaking(FCENetForm SpeakerForm);
+	/** Lines being said, as heard here: until when, and from where. */
+	struct FHeardLine { double Until = 0.0; TWeakObjectPtr<AActor> Follow; FVector Location = FVector::ZeroVector; bool bPlaced = false; };
+	TMap<FFormKey, FHeardLine> HeardLines;
 	/** Speaker -> this machine's handle for the voice it's saying. */
 	TMap<FFormKey, int32> LocalVoices;
 	/** Instance -> this machine's handle in the audio subsystem. */

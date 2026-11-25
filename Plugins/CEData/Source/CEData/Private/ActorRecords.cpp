@@ -265,9 +265,12 @@ bool CEData::DecodeFurniture(const FRecordData& R, FFurnitureInfo& Out)
 	}
 	R.Read(MakeTag("MNAM"), 0, Out.ActiveMarkers);
 	R.Read(MakeTag("WBDT"), 0, Out.BenchType);
-	// SNAM: 24 bytes a marker (offset, heading, keyword, entry types, 3 unused).
+	// SNAM: 24 bytes a marker (offset, heading, keyword, entry types, 3 unused); some records (the prewar house's
+	// sinks, NPCSinkMarker and NPCSinkFacegenMarker) have 20, without the entry types: those are stood at from the front.
 	const TConstArrayView<uint8> Params = R.Get(MakeTag("SNAM"));
-	for (int32 At = 0; At + 24 <= Params.Num(); At += 24)
+	const int32 Markers = FMath::Max(R.Count(MakeTag("FNPR")), FMath::CountBits(uint64(Out.ActiveMarkers & 0xFFFFFF)));
+	const int32 Stride = (Params.Num() % 24 != 0 && Params.Num() % 20 == 0) || (Markers > 0 && Params.Num() == Markers * 20 && Params.Num() != Markers * 24) ? 20 : 24;
+	for (int32 At = 0; At + Stride <= Params.Num(); At += Stride)
 	{
 		FFurnitureMarker& M = Out.Markers.AddDefaulted_GetRef();
 		FMemory::Memcpy(&M.Offset, Params.GetData() + At, 12);
@@ -275,7 +278,7 @@ bool CEData::DecodeFurniture(const FRecordData& R, FFurnitureInfo& Out)
 		uint32 Keyword = 0;
 		FMemory::Memcpy(&Keyword, Params.GetData() + At + 16, 4);
 		if (Keyword) M.Keyword = R.ResolveFormId(Keyword);
-		M.EntryTypes = Params[At + 20];
+		M.EntryTypes = Stride == 24 ? Params[At + 20] : 0x1;
 	}
 	// FNPR, one a marker: type (u16) and entry points (u16).
 	for (int32 i = 0; i < R.Count(MakeTag("FNPR")); ++i)

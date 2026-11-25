@@ -50,6 +50,8 @@ namespace
 	constexpr int32 ModifierListModifiers = 88;
 	constexpr int32 EventDrivenModifier = 88, EventDrivenActivate = 96, EventDrivenDeactivate = 100, EventDrivenByDefault = 104;
 	constexpr int32 OnDeactivateEvent = 88;
+	// hkbTimerModifier: alarm time (seconds) and the event it raises (an hkbEventProperty: id, payload).
+	constexpr int32 TimerAlarmTime = 88, TimerAlarmEvent = 96;
 	// BSLookAtModifier: its bone and eye bone arrays (96-byte BSLookAtModifierBoneData: index @0, forward axis @16,
 	// enabled @48, limit, left, right, up, down @52.., on and off gains @72, 76).
 	constexpr int32 LookAtBones = 624, LookAtEyeBones = 640, LookAtBoneSize = 96;
@@ -392,6 +394,12 @@ namespace
 					};
 					Bones(LookAtBones, N.LookAtBones);
 					Bones(LookAtEyeBones, N.LookAtEyeBones);
+				}
+				else if (Class == TEXT("hkbTimerModifier"))
+				{
+					N.AlarmTime = P.Get<float>(Object + TimerAlarmTime);
+					N.AlarmEvent = P.Get<int32>(Object + TimerAlarmEvent);
+					if (!G.Events.IsValidIndex(N.AlarmEvent) || !FMath::IsFinite(N.AlarmTime)) N.AlarmEvent = INDEX_NONE;
 				}
 				else if (Class == TEXT("BSEventOnDeactivateModifier"))
 				{

@@ -315,6 +315,20 @@ namespace
 			{
 				if (!N.AttachTo.IsEmpty() && N.Parent != INDEX_NONE) AnimatedNodes.Add(N.Name);
 			}
+			// A model a behaviour graph animates with Havok clips, not NIF sequences (baby Shaun): its skin's bones move.
+			if (!Out.BehaviorGraph.IsEmpty() && PendingSequences.IsEmpty())
+			{
+				for (int32 b = 0; b < Blocks.Num(); ++b)
+				{
+					if (Blocks[b].Type != TEXT("BSSkin::Instance")) continue;
+					TArray<int32> Bones;
+					ReadSkin(b, &Bones);
+					for (const int32 Bone : Bones)
+					{
+						if (const FString* Name = NodeNames.Find(Bone)) AnimatedNodes.Add(*Name);
+					}
+				}
+			}
 			MarkPhysicsParts();
 			HideEmitterMeshes();
 			for (const int32 Root : Roots)

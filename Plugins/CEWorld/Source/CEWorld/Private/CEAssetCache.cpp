@@ -1454,6 +1454,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			TUniquePtr<FCEAnimatedModel> ModelPtr = MakeUnique<FCEAnimatedModel>();
 			FCEAnimatedModel& Model = *ModelPtr;
 			Model.Parts = M.Nif.Parts;
+			Model.BehaviorGraph = M.Nif.BehaviorGraph;
 			Model.Sequences = M.Nif.Sequences;
 			Model.Physics = M.Nif.Physics;
 			if (CVarLogCollision.GetValueOnGameThread())
