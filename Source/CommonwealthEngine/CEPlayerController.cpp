@@ -57,6 +57,7 @@
 
 #include "CESim/SimClient.h"
 #include "Engine/World.h"
+#include "Engine/NetDriver.h"
 
 ACEPlayerController::ACEPlayerController()
 {
@@ -236,9 +237,15 @@ void ACEPlayerController::BeginPlay()
 	if (GEngine && !bWatchingNetwork)
 	{
 		bWatchingNetwork = true;
-		GEngine->OnNetworkFailure().AddLambda([](UWorld*, UNetDriver*, ENetworkFailure::Type Type, const FString& Error)
+		GEngine->OnNetworkFailure().AddLambda([](UWorld*, UNetDriver* Driver, ENetworkFailure::Type Type, const FString& Error)
 		{
 			FCESettings::LastNetworkError() = FString::Printf(TEXT("Network: %s%s%s"), ENetworkFailure::ToString(Type), Error.IsEmpty() ? TEXT("") : TEXT(": "), *Error);
+			// Joining and never hearing back: nothing hosted there (a game started with New isn't open to others).
+			if (Type == ENetworkFailure::ConnectionTimeout && Driver && Driver->NetDriverName == NAME_PendingNetDriver)
+			{
+				FCESettings::LastNetworkError() = FString::Printf(TEXT("No game answered at %s. The host needs to use Host a new game, or Open to others on the pause menu, ")
+					TEXT("and its port (UDP) has to be reachable from here."), *FCESettings::Get().JoinAddress);
+			}
 			UE_LOG(LogCommonwealth, Warning, TEXT("%s"), *FCESettings::LastNetworkError());
 		});
 		GEngine->OnTravelFailure().AddLambda([](UWorld*, ETravelFailure::Type Type, const FString& Error)

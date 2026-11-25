@@ -34,6 +34,20 @@ namespace
 	TAutoConsoleVariable<bool> CVarCarried(TEXT("ce.PipboyLight.Carried"), true,
 		TEXT("Weapon flashlights and helmet lamps take the Pip-Boy light's place (off: always the wrist light)."));
 
+	/** The beam pattern's light function material, kept for good: nothing else refers to it between uses, so a plain
+	 *  pointer to it would be left dangling by the next garbage collection. */
+	UMaterialInterface* GoboMaterial()
+	{
+		static TWeakObjectPtr<UMaterialInterface> Material;
+		if (!Material.IsValid())
+		{
+			UMaterialInterface* Loaded = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_LightGobo.M_CE_LightGobo"));
+			if (Loaded) Loaded->AddToRoot();
+			Material = Loaded;
+		}
+		return Material.Get();
+	}
+
 	enum : uint8 { Wrist = 0, Head = 1, Weapon = 2 };
 	/** LIGH DATA flags (as the cell's lights read them): spots, shadowed kinds, negative. */
 	constexpr uint32 SpotFlags = 0x400 | 0x4000, ShadowFlags = 0x400 | 0x800 | 0x1000, NegativeFlag = 0x4;
@@ -182,7 +196,6 @@ void ACECharacter::UpdateCarriedLights()
 			if (ReadLight(*Data, ByEditorId(*Data, CEData::MakeTag("LIGH"), TEXT("defaultPipboyLight")), Light)) Sources.Add({ Wrist, FTransform::Identity, Light });
 		}
 		static IConsoleVariable* Intensity = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.LightIntensity"));
-		static UMaterialInterface* GoboMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_LightGobo.M_CE_LightGobo"));
 		for (const FSource& S : Sources)
 		{
 			const bool bSpot = (S.Light.Flags & SpotFlags) != 0;
@@ -197,7 +210,7 @@ void ACECharacter::UpdateCarriedLights()
 				Spot->SetInnerConeAngle(Outer * (1.f - FMath::Clamp(CVarSoftness.GetValueOnGameThread(), 0.f, 1.f)));
 				// The beam pattern goes on once its texture is in (CarriedLightsAt's Gobo, below): a light function
 				// with a texture still loading draws the whole beam black.
-				if (CVarGobo.GetValueOnGameThread() && GoboMaterial && !S.Light.Gobo.IsEmpty())
+				if (CVarGobo.GetValueOnGameThread() && GoboMaterial() && !S.Light.Gobo.IsEmpty())
 				{
 					FCEAssetLoadStats Stats;
 					Cache->LoadTextures({}, {}, Stats, { S.Light.Gobo });
@@ -258,8 +271,7 @@ void ACECharacter::UpdateCarriedLights()
 		}
 		if (UTexture2D* Gobo = At.Gobo.Get(); Gobo && Gobo->GetResource() && Gobo->IsFullyStreamedIn())
 		{
-			static UMaterialInterface* GoboMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_LightGobo.M_CE_LightGobo"));
-			UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GoboMaterial, Light);
+			UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GoboMaterial(), Light);
 			Mid->SetTextureParameterValue(TEXT("Gobo"), Gobo);
 			Mid->SetScalarParameterValue(TEXT("TanHalf"), At.TanHalf);
 			Light->SetLightFunctionMaterial(Mid);
