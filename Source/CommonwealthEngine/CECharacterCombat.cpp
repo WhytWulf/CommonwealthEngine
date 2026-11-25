@@ -157,6 +157,17 @@ void ACECharacter::LoadCombat()
 		FFactionInfo Info;
 		if (F.Value >= 0 && Db.Read(F.Key, R, Error) && CEData::DecodeFaction(R, Info)) Setup->Factions.Add(MoveTemp(Info));
 	}
+	if (bOnPlayerSide)
+	{
+		// Built in a settlement: the player's, as the game makes what a workshop builds (its template's turret faction
+		// would have it shoot its builder).
+		Setup->Factions.Reset();
+		Setup->CrimeFaction = FFormKey();
+		FRecordData R;
+		FString Error;
+		FFactionInfo Info;
+		if (Db.Read(PlayerFaction(), R, Error) && CEData::DecodeFaction(R, Info)) Setup->Factions.Add(MoveTemp(Info));
+	}
 	// Attacks: its own, else its attack race's, else its race's.
 	FRaceCombatInfo Race;
 	{

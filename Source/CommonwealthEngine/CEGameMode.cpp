@@ -1616,6 +1616,7 @@ void ACEGameMode::TickActors()
 			Place.GetLocation(), Facing, Params);
 		if (!Character) continue;
 		Character->InitAsNpc(Actor.Base, Actor.Reference);
+		Character->SetOnPlayerSide(Built.Contains(Actor.Reference));
 		Character->FinishSpawning(FTransform(Facing, Place.GetLocation()));
 		Character->PlaceFeetAt(Place.GetLocation());
 		// Placed as a corpse, lying as the reference saved it (XRGD); or killed since (it stays dead).

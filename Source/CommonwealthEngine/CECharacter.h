@@ -212,6 +212,9 @@ public:
 	 * reference (its leveled pick and look are seeded from it). Server, before the first tick.
 	 */
 	void InitAsNpc(const FFormKey& Base, const FFormKey& Reference);
+	/** Built in a settlement (a turret): on the player's side whatever its record's factions (set before spawning finishes). */
+	void SetOnPlayerSide(bool bOn) { bOnPlayerSide = bOn; }
+	bool IsOnPlayerSide() const { return bOnPlayerSide; }
 	bool IsNpc() const { return !ActorBase.ToKey().IsNull(); }
 	const FFormKey GetActorReference() const { return ActorReference.ToKey(); }
 	/** The NPC_ (or leveled list) a placed actor was made from; null for players. */
@@ -409,6 +412,7 @@ private:
 	float DeathHeight = 0.f;
 	/** What the records say about how it fights (server; loaded once). */
 	TSharedPtr<struct FCECombatSetup> CombatSetup;
+	bool bOnPlayerSide = false;
 	void LoadCombat();
 	TWeakObjectPtr<ACECharacter> CombatTarget;
 	/** Who hurt it: it fights back whatever its aggression. */
