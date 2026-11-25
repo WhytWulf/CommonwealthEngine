@@ -2848,7 +2848,9 @@ UStaticMesh* ACECellActor::BuildSplineMesh(UObject* Outer, const TArray<FCellRen
 		const int32 Segments = FMath::Clamp(int32(Span / 150.0), 4, 32);
 		const int32 Sides = Spline.Type.Slices;
 		const double Tiles = Spline.Type.bTilesPerLength ? Spline.Type.Tiles * Span / (100.0 * CEWorld::UnitsToCm) : Spline.Type.Tiles;
-		const FVector4f Color(Spline.Type.Color.R, Spline.Type.Color.G, Spline.Type.Color.B, 1.f);
+		// The record's colour is a stored (gamma) value, as the game's colours are (black wire: 0.255, near black lit):
+		// the material multiplies vertex colour as linear.
+		const FVector4f Color(FMath::Pow(Spline.Type.Color.R, 2.2f), FMath::Pow(Spline.Type.Color.G, 2.2f), FMath::Pow(Spline.Type.Color.B, 2.2f), 1.f);
 		auto Point = [&](double T) { return FMath::Lerp(A, B, T) - FVector(0, 0, 4.0 * Sag * T * (1.0 - T)); };
 
 		TArray<FVertexInstanceID> Ring, PreviousRing;
