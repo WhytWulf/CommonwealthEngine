@@ -124,6 +124,86 @@ struct TStructOpsTypeTraits<FCENetWorkshop> : public TStructOpsTypeTraitsBase2<F
 	enum { WithNetDeltaSerializer = true };
 };
 
+/** A reference a script enabled or disabled on the host (its enable children follow it on every machine). */
+USTRUCT()
+struct FCENetEnable : public FFastArraySerializerItem
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCENetForm Reference;
+	UPROPERTY()
+	bool bEnabled = false;
+
+	void PostReplicatedAdd(const struct FCENetEnables& Array);
+	void PostReplicatedChange(const struct FCENetEnables& Array);
+};
+
+USTRUCT()
+struct FCENetEnables : public FFastArraySerializer
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<FCENetEnable> Items;
+	UPROPERTY(NotReplicated)
+	TObjectPtr<class ACEGameState> Owner;
+	/** Host: where each reference is in Items. */
+	TMap<FFormKey, int32> Index;
+
+	bool NetDeltaSerialize(FNetDeltaSerializeInfo& DeltaParams)
+	{
+		return FFastArraySerializer::FastArrayDeltaSerialize<FCENetEnable, FCENetEnables>(Items, DeltaParams, *this);
+	}
+};
+
+template<>
+struct TStructOpsTypeTraits<FCENetEnables> : public TStructOpsTypeTraitsBase2<FCENetEnables>
+{
+	enum { WithNetDeltaSerializer = true };
+};
+
+/** The sequence an object last played on the host (the vault door, a console, a lift), and when it started. */
+USTRUCT()
+struct FCENetAnimation : public FFastArraySerializerItem
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCENetForm Reference;
+	UPROPERTY()
+	FString Sequence;
+	/** Server world time it started. */
+	UPROPERTY()
+	double Start = 0.0;
+
+	void PostReplicatedAdd(const struct FCENetAnimations& Array);
+	void PostReplicatedChange(const struct FCENetAnimations& Array);
+	void PreReplicatedRemove(const struct FCENetAnimations& Array);
+};
+
+USTRUCT()
+struct FCENetAnimations : public FFastArraySerializer
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<FCENetAnimation> Items;
+	UPROPERTY(NotReplicated)
+	TObjectPtr<class ACEGameState> Owner;
+
+	bool NetDeltaSerialize(FNetDeltaSerializeInfo& DeltaParams)
+	{
+		return FFastArraySerializer::FastArrayDeltaSerialize<FCENetAnimation, FCENetAnimations>(Items, DeltaParams, *this);
+	}
+};
+
+template<>
+struct TStructOpsTypeTraits<FCENetAnimations> : public TStructOpsTypeTraitsBase2<FCENetAnimations>
+{
+	enum { WithNetDeltaSerializer = true };
+};
+
 /**
  * World state every player sees: the loaded cell and the doors toggled in it, the time and the weather.
  *
@@ -171,8 +251,14 @@ public:
 	/** Clients: a replicated settlement change, applied to this machine's workshop model. */
 	void ApplyWorkshopItem(const FCENetWorkshopItem& Item, bool bScrappedList, bool bGone);
 
+	/** Clients: the host's enable change or object animation, applied here. */
+	void ApplyEnable(const FCENetEnable& Item);
+	void ApplyAnimation(const FCENetAnimation& Item, bool bGone);
+
 	/** Remote players: the cell loaded here from replication (null on the host, which has its own). */
 	ACECellActor* GetClientCell() const { return ClientCell; }
+	/** The host's enable overrides as replicated (tests). */
+	const TArray<FCENetEnable>& GetWorldEnables() const { return WorldEnables.Items; }
 
 	/** Server: a sound everyone hears: placed at Location (null: not placed), or following Follow. An instance id
 	 *  (0 if nothing will play); OnDone once it has finished here. */
@@ -252,6 +338,17 @@ private:
 	UPROPERTY(Replicated)
 	FCENetWorkshop WorkshopScrapped;
 	void ResetWorkshopReplication();
+
+	/** What the host's scripts enabled and disabled, and the sequences objects play (session-wide, so cells loaded
+	 *  later, and players joining later, see the world as the host has it). */
+	UPROPERTY(Replicated)
+	FCENetEnables WorldEnables;
+	UPROPERTY(Replicated)
+	FCENetAnimations WorldAnimations;
+	void StartWorldReplication();
+	void SetEnableItem(const FFormKey& Reference, bool bEnabled);
+	void ResetEnableItems();
+	void SetAnimationItem(const FFormKey& Reference, const FString& Sequence);
 	FRandomStream WeatherRandom;
 	/** The worldspace the weather was last chosen in (server). */
 	FFormKey WeatherSpace;

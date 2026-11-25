@@ -37,6 +37,9 @@ public:
 	/** A joining player catches up on the journal. */
 	virtual void PostLogin(APlayerController* NewPlayer) override;
 	virtual void PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& ErrorMessage) override;
+	/** Someone joining a game under way appears beside a player already in it (not at the map's origin, which can be
+	 *  under the floor or inside a quest's trigger). */
+	virtual APawn* SpawnDefaultPawnFor_Implementation(AController* NewPlayer, AActor* StartSpot) override;
 	virtual void Tick(float DeltaSeconds) override;
 
 	/** Server: opens or closes a door or lid in the loaded cell, for everyone. */
@@ -161,6 +164,8 @@ private:
 	double NetTestStart = 0;
 	bool bNetTestSawRemoteJoin = false;
 	double NetTestDoorTime = 0;
+	/** server_door: a reference disabled and an object animated before anyone joins (what a late joiner must see). */
+	bool bNetTestWorldSet = false;
 
 	UPROPERTY(Transient)
 	TObjectPtr<ACECellActor> CellActor;

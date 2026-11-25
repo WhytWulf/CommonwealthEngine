@@ -645,6 +645,40 @@ bool ACEGameMode::IsProloguePlaying() const
 	return End.IsNull() || (!Quests->IsRunning(End) && Quests->GetStage(End) <= 0);
 }
 
+APawn* ACEGameMode::SpawnDefaultPawnFor_Implementation(AController* NewPlayer, AActor* StartSpot)
+{
+	// A player already about (the host's first): the newcomer stands beside or behind them, on the floor, clear of things.
+	const ACECharacter* Beside = nullptr;
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It && !Beside; ++It)
+	{
+		const APlayerController* Other = It->Get();
+		if (Other && Other != NewPlayer) Beside = Cast<ACECharacter>(Other->GetPawn());
+	}
+	if (!Beside || !Beside->GetCapsuleComponent()) return Super::SpawnDefaultPawnFor_Implementation(NewPlayer, StartSpot);
+	const float Radius = Beside->GetCapsuleComponent()->GetScaledCapsuleRadius();
+	const float HalfHeight = Beside->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	const FVector Centre = Beside->GetActorLocation();
+	const FRotator Facing(0.0, Beside->GetActorRotation().Yaw, 0.0);
+	const FVector Forward = Facing.Vector(), Right = FRotationMatrix(Facing).GetUnitAxis(EAxis::Y);
+	const FCollisionShape Capsule = FCollisionShape::MakeCapsule(Radius, HalfHeight);
+	FCollisionQueryParams Params(TEXT("JoinSpot"), false, Beside);
+	for (const FVector& Offset : { -Forward * 120.0, Right * 120.0, -Right * 120.0, Forward * 120.0, -Forward * 220.0, Right * 220.0, -Right * 220.0 })
+	{
+		// Within reach of them (no wall between), with a floor under it and room to stand.
+		const FVector Spot = Centre + Offset;
+		FHitResult Hit;
+		if (GetWorld()->SweepSingleByChannel(Hit, Centre, Spot, FQuat::Identity, ECC_Pawn, FCollisionShape::MakeSphere(Radius), Params)) continue;
+		if (!GetWorld()->LineTraceSingleByChannel(Hit, Spot, Spot - FVector(0, 0, HalfHeight + 150.0), ECC_Pawn, Params)) continue;
+		const FVector Stand = Hit.Location + FVector(0, 0, HalfHeight + 2.0);
+		if (GetWorld()->OverlapBlockingTestByChannel(Stand, FQuat::Identity, ECC_Pawn, Capsule, Params)) continue;
+		UE_LOG(LogCommonwealth, Log, TEXT("Joining player placed beside %s at %s"), *Beside->GetName(), *Stand.ToString());
+		return SpawnDefaultPawnAtTransform(NewPlayer, FTransform(Facing, Stand));
+	}
+	// Nowhere clear round them: where they stand (the capsules push apart).
+	UE_LOG(LogCommonwealth, Log, TEXT("Joining player placed on %s (no clear spot beside)"), *Beside->GetName());
+	return SpawnDefaultPawnAtTransform(NewPlayer, FTransform(Facing, Centre + FVector(0, 0, 10.0)));
+}
+
 void ACEGameMode::PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& ErrorMessage)
 {
 	Super::PreLogin(Options, Address, UniqueId, ErrorMessage);
@@ -1750,6 +1784,27 @@ void ACEGameMode::TickNetTest()
 		// Once the remote player has joined, open the first vault door (Vault111Cryo 001977); pass when
 		// that player has seen it open (they leave) and the door is still open here.
 		const FFormKey Door(TEXT("Fallout4.esm"), 0x001977);
+		if (!bNetTestWorldSet && CellActor)
+		{
+			// Before anyone joins: an item taken (disabled) and an object animated, as scripts would.
+			bNetTestWorldSet = true;
+			UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			FFormKey Taken, Moving;
+			FString Sequence;
+			for (const FCellRenderList::FItem& Item : CellActor->GetPlacedItems())
+			{
+				if (Item.Reference == Door) continue;
+				if (Taken.IsNull() && !Item.bStartsDisabled && !CellActor->HasAnimated(Item.Reference) && Scripts && !Scripts->IsDisabled(Item.Reference)) Taken = Item.Reference;
+				if (Moving.IsNull() && CellActor->HasAnimated(Item.Reference))
+				{
+					const TArray<FString> Names = CellActor->GetAnimationNames(Item.Reference);
+					if (Names.Num()) { Moving = Item.Reference; Names[0].Split(TEXT(" ("), &Sequence, nullptr); }
+				}
+			}
+			if (Scripts && !Taken.IsNull()) Scripts->SetEnabled(Taken, false);
+			const bool bPlayed = !Moving.IsNull() && CellActor->PlayAnimation(Moving, Sequence);
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: disabled %s, played %s on %s: %s"), *Taken.ToString(), *Sequence, *Moving.ToString(), bPlayed ? TEXT("yes") : TEXT("no"));
+		}
 		if (!bNetTestSawRemoteJoin && Server->NumJoined() >= 2)
 		{
 			bNetTestSawRemoteJoin = true;

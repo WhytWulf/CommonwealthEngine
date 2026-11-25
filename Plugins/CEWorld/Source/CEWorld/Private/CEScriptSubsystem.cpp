@@ -482,6 +482,33 @@ bool UCEScriptSubsystem::PlayAnimationOn(const FFormKey& Reference, const FStrin
 	return false;
 }
 
+void UCEScriptSubsystem::NoteEnableChildren(const ACECellActor& Cell)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data) return;
+	FString Error;
+	TArray<FFormKey> References(Data->GetDatabase().GetCellReferences(Cell.GetCell()));
+	References.Append(Cell.GetPersistentReferences());
+	for (const FFormKey& Ref : References)
+	{
+		FRecordData Record;
+		FPlacedReference Placed;
+		if (Data->GetDatabase().Read(Ref, Record, Error) && CEData::DecodeReference(Record, Placed) && !Placed.EnableParent.IsNull())
+		{
+			EnableChildren.FindOrAdd(Placed.EnableParent).AddUnique(Ref);
+		}
+	}
+}
+
+void UCEScriptSubsystem::ApplyHostAnimations(ACECellActor& Cell) const
+{
+	const double Now = HostClock ? HostClock() : 0.0;
+	for (const TPair<FFormKey, FHostAnimation>& A : HostAnimations)
+	{
+		if (Cell.HasAnimated(A.Key)) Cell.PlayAnimation(A.Key, A.Value.Sequence, float(FMath::Max(Now - A.Value.Start, 0.0)) + KINDA_SMALL_NUMBER);
+	}
+}
+
 ACECellActor* UCEScriptSubsystem::FindCellActor(const FFormKey& Reference) const
 {
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)

@@ -587,6 +587,7 @@ bool ACECellActor::NotifyScripts()
 		// Scripts run on the server only.
 		if (GetNetMode() != NM_Client) Scripts->OnCellLoaded(this);
 		if (!EnableChangedHandle.IsValid()) EnableChangedHandle = Scripts->OnEnableChanged.AddUObject(this, &ACECellActor::OnReferenceEnableChanged);
+		if (GetNetMode() == NM_Client) Scripts->NoteEnableChildren(*this);
 		// Shown as the scripts have it now: what starts disabled may be enabled already, and what was taken or
 		// disabled since (on an earlier visit) stays gone.
 		TMap<FFormKey, bool> Start;
@@ -598,6 +599,8 @@ bool ACECellActor::NotifyScripts()
 			if (Item.bStartsDisabled || bDisabled) Start.Add(Item.Reference, !bDisabled);
 		}
 		ShowReferences(Start);
+		// A remote player's: objects as far through the host's animations as they are there.
+		if (GetNetMode() == NM_Client) Scripts->ApplyHostAnimations(*this);
 		// Collision markers as scripts left them (enabled or disabled before this cell loaded).
 		for (const TPair<FFormKey, TArray<TWeakObjectPtr<UPrimitiveComponent>>>& Marker : CollisionMarkers)
 		{
@@ -2052,7 +2055,7 @@ TArray<FString> ACECellActor::GetAnimationNames(const FFormKey& Reference) const
 	return Names;
 }
 
-bool ACECellActor::PlayAnimation(const FFormKey& Reference, const FString& Name)
+bool ACECellActor::PlayAnimation(const FFormKey& Reference, const FString& Name, float Skip)
 {
 	FAnimatedInstance* Instance = Animated.FindByPredicate([&](const FAnimatedInstance& A) { return A.Reference == Reference; });
 	const FNifSequence* Sequence = Instance ? Instance->Model->FindSequence(Name) : nullptr;
@@ -2067,7 +2070,19 @@ bool ACECellActor::PlayAnimation(const FFormKey& Reference, const FString& Name)
 	Instance->bScripted = true;
 	if (Name.Equals(TEXT("Open"), ESearchCase::IgnoreCase)) Instance->bOpen = true;
 	if (Name.Equals(TEXT("Close"), ESearchCase::IgnoreCase)) Instance->bOpen = false;
+	if (Skip > 0.f)
+	{
+		// Partway through already: where it is now (looping ones round again; one-shots done hold their last frame).
+		const float Length = Sequence->StopTime - Sequence->StartTime;
+		if (Sequence->Cycle == 0 && Length > 0.f) Instance->Time = Sequence->StartTime + FMath::Fmod(Skip, Length);
+		else if (Skip >= Length) { Instance->Time = Sequence->StopTime; Instance->bPlaying = false; }
+		else Instance->Time = Sequence->StartTime + Skip;
+	}
 	PoseAnimated(*Instance);
+	if (GetNetMode() != NM_Client)
+	{
+		if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->OnObjectAnimation.Broadcast(Reference, Name);
+	}
 	return true;
 }
 
@@ -2671,6 +2686,10 @@ bool ACECellActor::SetDoorOpen(const FFormKey& Reference, bool bOpen, bool bAnim
 	if (Instance->bOpen != bOpen)
 	{
 		ToggleAnimated(*Instance);
+		if (GetNetMode() != NM_Client)
+		{
+			if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->OnDoorChanged.Broadcast(Reference, bOpen);
+		}
 	}
 	if (!bAnimate && Instance->bPlaying)
 	{

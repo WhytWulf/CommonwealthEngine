@@ -193,6 +193,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 		}
 	}
 	Ar << Bound << Blocked << EnableOverrides;
+	OnEnableOverridesReset.Broadcast();
 	int32 NumVariables = 0;
 	Ar << NumVariables;
 	for (int32 i = 0; i < NumVariables && !Ar.IsError(); ++i)

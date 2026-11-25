@@ -1456,8 +1456,20 @@ void ACEPlayerController::TickNetTest()
 		const ACECellActor* Cell = State ? State->GetClientCell() : nullptr;
 		if (Cell && Cell->IsDoorOpen(FFormKey(TEXT("Fallout4.esm"), 0x001977)).Get(false))
 		{
-			Finish(TEXT("CLIENT"), Cell->GetCell() == FFormKey(TEXT("Fallout4.esm"), 0x0016D8),
-				FString::Printf(TEXT("loaded the host's cell %s and saw door 001977 open"), *Cell->GetCell().ToString()));
+			// And what the host changed before this player joined: references disabled are hidden here, objects
+			// the host animated are playing (or done) here.
+			const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			int32 Disabled = 0, Wrong = 0;
+			for (const FCENetEnable& E : State->GetWorldEnables())
+			{
+				if (E.bEnabled) continue;
+				++Disabled;
+				if (!Scripts || !Scripts->IsDisabled(E.Reference.ToFormKey())) ++Wrong;
+			}
+			const int32 Animated = Scripts ? Scripts->HostAnimations.Num() : 0;
+			Finish(TEXT("CLIENT"), Cell->GetCell() == FFormKey(TEXT("Fallout4.esm"), 0x0016D8) && Disabled > 0 && Wrong == 0 && Animated > 0,
+				FString::Printf(TEXT("loaded the host's cell %s and saw door 001977 open; %d references the host disabled (%d not disabled here), %d animations"),
+					*Cell->GetCell().ToString(), Disabled, Wrong, Animated));
 		}
 		return;
 	}

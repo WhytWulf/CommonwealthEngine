@@ -426,6 +426,16 @@ bool UCEScriptSubsystem::IsDisabled(const FFormKey& Reference) const
 
 void UCEScriptSubsystem::SetEnabled(const FFormKey& Reference, bool bEnabled)
 {
+	SetEnabledImpl(Reference, bEnabled, true);
+}
+
+void UCEScriptSubsystem::ApplyHostEnable(const FFormKey& Reference, bool bEnabled)
+{
+	SetEnabledImpl(Reference, bEnabled, false);
+}
+
+void UCEScriptSubsystem::SetEnabledImpl(const FFormKey& Reference, bool bEnabled, bool bHere)
+{
 	if (Reference.IsNull()) return;
 	// What follows it (its enable children, theirs...) and how each is now, to tell the cells what changed.
 	TArray<FFormKey> Affected{ Reference };
@@ -439,6 +449,7 @@ void UCEScriptSubsystem::SetEnabled(const FFormKey& Reference, bool bEnabled)
 	TArray<bool> Before;
 	for (const FFormKey& R : Affected) Before.Add(IsDisabled(R));
 	EnableOverrides.Add(Reference, bEnabled);
+	if (bHere) OnEnableOverride.Broadcast(Reference, bEnabled);
 	for (int32 i = 0; i < Affected.Num(); ++i)
 	{
 		const bool bNowDisabled = IsDisabled(Affected[i]);
@@ -448,7 +459,7 @@ void UCEScriptSubsystem::SetEnabled(const FFormKey& Reference, bool bEnabled)
 		OnEnableChanged.Broadcast(Affected[i], !bNowDisabled);
 		// Enabled in a loaded cell: its 3D loads now, so its scripts (and its aliases') hear OnLoad.
 		static const IConsoleVariable* OnLoadWhenEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Scripts.OnLoadWhenEnabled"));
-		if (!bNowDisabled && State && (!OnLoadWhenEnabled || OnLoadWhenEnabled->GetBool()))
+		if (bHere && !bNowDisabled && State && (!OnLoadWhenEnabled || OnLoadWhenEnabled->GetBool()))
 		{
 			for (const TPair<FFormKey, TArray<FFormKey>>& Cell : State->LoadedCells)
 			{

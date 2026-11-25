@@ -125,9 +125,10 @@ public:
 	/**
 	 * Plays one of the reference's NIF sequences by name (a script's PlayAnimation / PlayGamebryoAnimation): from the
 	 * start, then holds the last frame (or loops, for looping sequences). Its text keys and its end are reported to
-	 * the script system as animation events. False if the reference or the sequence isn't here.
+	 * the script system as animation events. False if the reference or the sequence isn't here. Skip: seconds already
+	 * played elsewhere (a remote player catching up with the host; no events for them).
 	 */
-	bool PlayAnimation(const FFormKey& Reference, const FString& Sequence);
+	bool PlayAnimation(const FFormKey& Reference, const FString& Sequence, float Skip = 0.f);
 	/** The reference's animation sequences with their lengths, e.g. "Stage2 (43.3 s)"; empty if it has none here. */
 	TArray<FString> GetAnimationNames(const FFormKey& Reference) const;
 	const FFormKey& GetCell() const { return LoadedCell; }

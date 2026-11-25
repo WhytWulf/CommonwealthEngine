@@ -24,6 +24,12 @@ ACEGameState::ACEGameState()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	WeatherRandom.GenerateNewSeed();
+	// Set here, not at BeginPlay: a joining player's first replicated items can arrive before it.
+	WorkshopBuilt.Owner = this;
+	WorkshopScrapped.Owner = this;
+	WorkshopScrapped.bScrapped = true;
+	WorldEnables.Owner = this;
+	WorldAnimations.Owner = this;
 }
 
 void ACEGameState::BeginPlay()
@@ -32,9 +38,16 @@ void ACEGameState::BeginPlay()
 	WorkshopBuilt.Owner = this;
 	WorkshopScrapped.Owner = this;
 	WorkshopScrapped.bScrapped = true;
+	WorldEnables.Owner = this;
+	WorldAnimations.Owner = this;
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>(); Scripts && !HasAuthority())
+	{
+		Scripts->HostClock = [Weak = TWeakObjectPtr<ACEGameState>(this)] { return Weak.IsValid() ? Weak->GetServerWorldTimeSeconds() : 0.0; };
+	}
 	if (HasAuthority())
 	{
 		StartWorkshopReplication();
+		StartWorldReplication();
 		float Value;
 		if (FParse::Value(FCommandLine::Get(), TEXT("CEHour="), Value))
 		{
@@ -337,7 +350,110 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, Sky);
 	DOREPLIFETIME(ACEGameState, WorkshopBuilt);
 	DOREPLIFETIME(ACEGameState, WorkshopScrapped);
+	DOREPLIFETIME(ACEGameState, WorldEnables);
+	DOREPLIFETIME(ACEGameState, WorldAnimations);
 }
+
+// ---------------------------------------------------------------- the world as the host's scripts have it
+
+void ACEGameState::StartWorldReplication()
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	ResetEnableItems();
+	Scripts->OnEnableOverride.AddWeakLambda(this, [this](const FFormKey& Reference, bool bEnabled) { SetEnableItem(Reference, bEnabled); });
+	Scripts->OnEnableOverridesReset.AddWeakLambda(this, [this] { ResetEnableItems(); });
+	Scripts->OnObjectAnimation.AddWeakLambda(this, [this](const FFormKey& Reference, const FString& Sequence) { SetAnimationItem(Reference, Sequence); });
+	Scripts->OnDoorChanged.AddWeakLambda(this, [this](const FFormKey& Reference, bool bOpen)
+	{
+		// Opened or shut since: that's how it is now, not as its last sequence left it.
+		const FCENetForm Key(Reference);
+		const int32 Was = WorldAnimations.Items.IndexOfByPredicate([&](const FCENetAnimation& A) { return A.Reference == Key; });
+		if (Was != INDEX_NONE)
+		{
+			WorldAnimations.Items.RemoveAtSwap(Was);
+			WorldAnimations.MarkArrayDirty();
+		}
+		SetDoor(Reference, bOpen);
+	});
+}
+
+void ACEGameState::SetEnableItem(const FFormKey& Reference, bool bEnabled)
+{
+	// Runtime references (made by scripts) exist only on the host.
+	if (Reference.IsNull() || Reference.Plugin == FName(TEXT("<runtime>"))) return;
+	if (const int32* At = WorldEnables.Index.Find(Reference))
+	{
+		FCENetEnable& Item = WorldEnables.Items[*At];
+		if (Item.bEnabled == bEnabled) return;
+		Item.bEnabled = bEnabled;
+		WorldEnables.MarkItemDirty(Item);
+		return;
+	}
+	FCENetEnable& Item = WorldEnables.Items.AddDefaulted_GetRef();
+	Item.Reference = FCENetForm(Reference);
+	Item.bEnabled = bEnabled;
+	WorldEnables.Index.Add(Reference, WorldEnables.Items.Num() - 1);
+	WorldEnables.MarkItemDirty(Item);
+}
+
+void ACEGameState::ResetEnableItems()
+{
+	WorldEnables.Items.Reset();
+	WorldEnables.Index.Reset();
+	WorldEnables.MarkArrayDirty();
+	if (const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+	{
+		for (const TPair<FFormKey, bool>& Override : Scripts->GetEnableOverrides()) SetEnableItem(Override.Key, Override.Value);
+	}
+}
+
+void ACEGameState::SetAnimationItem(const FFormKey& Reference, const FString& Sequence)
+{
+	if (Reference.IsNull() || Reference.Plugin == FName(TEXT("<runtime>"))) return;
+	const FCENetForm Key(Reference);
+	FCENetAnimation* Item = WorldAnimations.Items.FindByPredicate([&](const FCENetAnimation& A) { return A.Reference == Key; });
+	if (!Item)
+	{
+		Item = &WorldAnimations.Items.AddDefaulted_GetRef();
+		Item->Reference = Key;
+	}
+	Item->Sequence = Sequence;
+	Item->Start = GetServerWorldTimeSeconds();
+	WorldAnimations.MarkItemDirty(*Item);
+}
+
+void ACEGameState::ApplyEnable(const FCENetEnable& Item)
+{
+	if (HasAuthority() || !GetWorld()) return;
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->ApplyHostEnable(Item.Reference.ToFormKey(), Item.bEnabled);
+}
+
+void ACEGameState::ApplyAnimation(const FCENetAnimation& Item, bool bGone)
+{
+	if (HasAuthority() || !GetWorld()) return;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	const FFormKey Reference = Item.Reference.ToFormKey();
+	if (bGone)
+	{
+		Scripts->HostAnimations.Remove(Reference);
+		return;
+	}
+	Scripts->HostAnimations.Add(Reference, { Item.Sequence, Item.Start });
+	// Loaded here now: from as far in as it is on the host (just started, for a change seen live).
+	const float Skip = float(FMath::Max(GetServerWorldTimeSeconds() - Item.Start, 0.0));
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		if (It->HasAnimated(Reference)) It->PlayAnimation(Reference, Item.Sequence, Skip);
+	}
+}
+
+void FCENetEnable::PostReplicatedAdd(const FCENetEnables& Array) { if (Array.Owner) Array.Owner->ApplyEnable(*this); }
+void FCENetEnable::PostReplicatedChange(const FCENetEnables& Array) { if (Array.Owner) Array.Owner->ApplyEnable(*this); }
+void FCENetAnimation::PostReplicatedAdd(const FCENetAnimations& Array) { if (Array.Owner) Array.Owner->ApplyAnimation(*this, false); }
+void FCENetAnimation::PostReplicatedChange(const FCENetAnimations& Array) { if (Array.Owner) Array.Owner->ApplyAnimation(*this, false); }
+void FCENetAnimation::PreReplicatedRemove(const FCENetAnimations& Array) { if (Array.Owner) Array.Owner->ApplyAnimation(*this, true); }
 
 // ---------------------------------------------------------------- settlements
 

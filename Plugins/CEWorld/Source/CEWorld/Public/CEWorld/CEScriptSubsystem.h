@@ -160,6 +160,28 @@ public:
 	TMulticastDelegate<void()> OnWorkshopRestored;
 	/** A reference's enabled state changed (directly or through its enable parent); cells loaded show it. */
 	TMulticastDelegate<void(const FFormKey& Reference, bool bEnabled)> OnEnableChanged;
+
+	// ---------------------------------------------------------------- what remote players see (the game module replicates it)
+	/** Host: a reference enabled or disabled by itself (SetEnabled; its enable children follow on every machine). */
+	TMulticastDelegate<void(const FFormKey& Reference, bool bEnabled)> OnEnableOverride;
+	/** Host: the enable overrides were replaced wholesale (a save was read). */
+	TMulticastDelegate<void()> OnEnableOverridesReset;
+	const TMap<FFormKey, bool>& GetEnableOverrides() const { return EnableOverrides; }
+	/** Remote players: one of the host's enable overrides (these machines run no scripts of their own). */
+	void ApplyHostEnable(const FFormKey& Reference, bool bEnabled);
+	/** Host: an object played one of its model's sequences (ACECellActor::PlayAnimation). */
+	TMulticastDelegate<void(const FFormKey& Reference, const FString& Sequence)> OnObjectAnimation;
+	/** Host: a door or lid opened or closed in a loaded cell (by a player, a script or a character). */
+	TMulticastDelegate<void(const FFormKey& Reference, bool bOpen)> OnDoorChanged;
+	/** Remote players: the sequence each object last played on the host, and when it started (HostClock's seconds),
+	 *  so a cell loaded later shows it as far along as it is there. */
+	struct FHostAnimation { FString Sequence; double Start = 0.0; };
+	TMap<FFormKey, FHostAnimation> HostAnimations;
+	TFunction<double()> HostClock;
+	/** Remote players: a loaded cell's objects brought to the host's animations. */
+	void ApplyHostAnimations(class ACECellActor& Cell) const;
+	/** Remote players: which of a loaded cell's references follow an enable parent (the host learns it running scripts). */
+	void NoteEnableChildren(const class ACECellActor& Cell);
 	/** Activated by someone (the player's reference): sends OnActivate(akActionRef). */
 	void OnActivated(const FFormKey& Reference, const FFormKey& ActivatedBy);
 	/** A terminal menu line's or page's conditions, run on the terminal's reference (functions not known here hold). */
@@ -505,6 +527,7 @@ public:
 	CEScript::FScriptVM* GetVM() const { return VM.Get(); }
 
 private:
+	void SetEnabledImpl(const FFormKey& Reference, bool bEnabled, bool bHere);
 	bool EnsureVM();
 	TSharedRef<CEScript::FScriptGameObject> GetObject(const FFormKey& Form);
 	FName NativeClassOf(const FFormKey& Form) const;
