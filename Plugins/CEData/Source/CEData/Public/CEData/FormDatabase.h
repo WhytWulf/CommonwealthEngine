@@ -25,6 +25,8 @@ public:
 		int64 Offset = 0;
 		uint32 Type = 0;
 		bool bDeleted = false;
+		/** Placed references: persistent (record flag 0x400). */
+		bool bPersistent = false;
 	};
 
 	using FPathResolver = TFunctionRef<FString(const FString& PluginFileName)>;
@@ -94,6 +96,10 @@ public:
 	/** The winning form of a record type (e.g. MakeTag("IDLE")) with an editor ID (case-insensitive); null if none.
 	 *  Indexes that type's editor IDs on first use. */
 	FFormKey FindByEditorId(uint32 Type, const FString& EditorId) const;
+
+	/** Every winning, undeleted persistent placed reference (REFR, ACHR...), in no particular order: what the game
+	 *  searches outside the loaded area (quest aliases filled by conditions). */
+	TArray<FFormKey> GetAllPersistentReferences() const;
 
 	/** Every winning, undeleted form of a record type (e.g. MakeTag("IDLE")), in no particular order. */
 	TArray<FFormKey> GetFormsOfType(uint32 Type) const;

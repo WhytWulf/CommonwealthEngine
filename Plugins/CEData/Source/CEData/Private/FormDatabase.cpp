@@ -62,7 +62,7 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 		const bool bOk = CEData::ScanPlugin(File->Path, Entry.Header, Scan, OutError, [&](const FPluginRecordInfo& Info)
 		{
 			// Later plugins overwrite earlier ones: the last record wins.
-			Locations.Add(Info.Form, FLocation{ PluginIndex, Info.Offset, Info.Type, Info.IsDeleted() });
+			Locations.Add(Info.Form, FLocation{ PluginIndex, Info.Offset, Info.Type, Info.IsDeleted(), Info.IsPersistent() });
 			if (Info.Type == CEData::MakeTag("CELL"))
 			{
 				if (Info.bNewForm)
@@ -214,6 +214,16 @@ FFormKey FFormDatabase::FindByEditorId(uint32 Type, const FString& EditorId) con
 	}
 	const FFormKey* Found = Ids->Find(EditorId.ToLower());
 	return Found ? *Found : FFormKey();
+}
+
+TArray<FFormKey> FFormDatabase::GetAllPersistentReferences() const
+{
+	TArray<FFormKey> Out;
+	for (const TPair<FFormKey, FLocation>& Pair : Locations)
+	{
+		if (Pair.Value.bPersistent && !Pair.Value.bDeleted && ReferenceCell.Contains(Pair.Key)) Out.Add(Pair.Key);
+	}
+	return Out;
 }
 
 TArray<FFormKey> FFormDatabase::GetFormsOfType(uint32 Type) const

@@ -25,6 +25,9 @@ public:
 		 * the alias stays empty without blocking. Collections: AddToCollection instead.
 		 */
 		TFunction<TOptional<FFormKey>(const FFormKey& Quest, const FQuestRecord::FAlias& Alias)> FillAlias;
+		/** What a collection alias holds when the quest starts (every match of its conditions). Unset: filled by
+		 *  scripts, or a fill the host can't decide (left as it is). */
+		TFunction<TOptional<TArray<FFormKey>>(const FFormKey& Quest, const FQuestRecord::FAlias& Alias)> FillCollection;
 		/** Whether a log entry's conditions hold (with the quest as subject). Unset: always. */
 		TFunction<bool(const FFormKey& Quest, const FQuestRecord::FLogEntry& Entry)> CheckConditions;
 		/** Runs the fragment for a stage's log entry, if the quest has one. */

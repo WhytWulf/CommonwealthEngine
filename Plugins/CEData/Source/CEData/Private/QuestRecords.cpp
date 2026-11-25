@@ -119,6 +119,13 @@ bool CEData::DecodeQuest(const FRecordData& R, bool bLocalized, FQuestRecord& Ou
 		case T("ALST"): case T("ALLS"): case T("ALCS"):
 		{
 			Section = ESection::Alias;
+			// A collection is written ALCS <id>, ALMI, then ALST <same id> with the alias's name, flags and conditions:
+			// that ALST goes on with the collection, it isn't another alias.
+			if (Tag == T("ALST") && Out.Aliases.Num() && Out.Aliases.Last().Kind == FQuestRecord::FAlias::EKind::Collection
+				&& Out.Aliases.Last().Id == ReadAt<int32>(B, 0) && Out.Aliases.Last().Name.IsEmpty())
+			{
+				break;
+			}
 			FQuestRecord::FAlias& A = Out.Aliases.AddDefaulted_GetRef();
 			A.Kind = Tag == T("ALLS") ? FQuestRecord::FAlias::EKind::Location : Tag == T("ALCS") ? FQuestRecord::FAlias::EKind::Collection : FQuestRecord::FAlias::EKind::Reference;
 			A.Id = ReadAt<int32>(B, 0);

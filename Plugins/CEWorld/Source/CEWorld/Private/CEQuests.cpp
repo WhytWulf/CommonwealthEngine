@@ -12,7 +12,18 @@ bool FCEQuests::Start(const FFormKey& Quest)
 	// required alias left empty: the quest doesn't start.
 	for (const FQuestRecord::FAlias& Alias : Record->Aliases)
 	{
-		if (Alias.Kind == FQuestRecord::FAlias::EKind::Collection || !Host.FillAlias) continue;
+		if (Alias.Kind == FQuestRecord::FAlias::EKind::Collection)
+		{
+			// (A collection that finds nothing doesn't stop the quest: the world search here may be narrower.)
+			const TOptional<TArray<FFormKey>> Members = Host.FillCollection ? Host.FillCollection(Quest, Alias) : TOptional<TArray<FFormKey>>();
+			if (Members.IsSet())
+			{
+				ClearCollection(Quest, Alias.Id);
+				for (const FFormKey& Member : *Members) AddToCollection(Quest, Alias.Id, Member);
+			}
+			continue;
+		}
+		if (!Host.FillAlias) continue;
 		const TOptional<FFormKey> Filled = Host.FillAlias(Quest, Alias);
 		if (Filled.IsSet() && !Filled->IsNull())
 		{

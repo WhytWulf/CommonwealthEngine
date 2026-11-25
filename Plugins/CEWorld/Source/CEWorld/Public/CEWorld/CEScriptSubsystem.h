@@ -680,6 +680,9 @@ private:
 		bool* bOutUnknown = nullptr);
 	/** What fills an alias by search (near alias, location ref type, matching conditions); unset if undecidable. */
 	TOptional<FFormKey> FindAliasFill(const FFormKey& Quest, const FQuestRecord::FAlias& Alias);
+	/** A collection alias's members by its conditions: the loaded references and (unless only the loaded area) the
+	 *  persistent ones, as the game searches. Unset: filled by scripts or another way not handled here. */
+	TOptional<TArray<FFormKey>> FindCollectionFill(const FFormKey& Quest, const FQuestRecord::FAlias& Alias);
 	/** Placed actors (ACHR) of an actor base (index built once, in parallel, on first use). */
 	TConstArrayView<FFormKey> PlacedActorsOf(const FFormKey& Base);
 	/** Starts the quests marked start game enabled (once, as a new game does). */

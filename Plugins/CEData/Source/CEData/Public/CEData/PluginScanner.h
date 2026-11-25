@@ -30,6 +30,8 @@ struct CEDATA_API FPluginRecordInfo
 	int32 GroupType = -1;
 
 	bool IsDeleted() const { return (Flags & 0x20) != 0; }
+	/** Placed references: persistent (always about, wherever the player is). */
+	bool IsPersistent() const { return (Flags & 0x400) != 0; }
 	bool IsCompressed() const { return (Flags & 0x40000) != 0; }
 };
 

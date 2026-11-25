@@ -402,7 +402,8 @@ namespace CEScript
 		}
 		if (const FScriptFunction* Init = Class->FindFunction(NameOnInit, I->State))
 		{
-			StartStack(I, *Init, {}, nullptr);
+			const uint64 Id = StartStack(I, *Init, {}, nullptr);
+			if (InitCollector) InitCollector->Add(Id);
 		}
 		return I;
 	}
@@ -546,6 +547,19 @@ namespace CEScript
 			return 0;
 		}
 		return StartStack(Self, *F, MoveTemp(Args), MoveTemp(OnDone));
+	}
+
+	void FScriptVM::WhenStackDone(uint64 StackId, TFunction<void()> Done)
+	{
+		for (const TUniquePtr<FStack>& S : Stacks)
+		{
+			if (S->Id == StackId && S->Status != FStack::EStatus::Done)
+			{
+				S->DoneWaiters.Add(MoveTemp(Done));
+				return;
+			}
+		}
+		Done();
 	}
 
 	uint64 FScriptVM::StartStack(const TSharedPtr<FScriptInstance>& Self, const FScriptFunction& F, TArray<FScriptValue> Args, TFunction<void(const FScriptValue&)> OnDone)
@@ -756,6 +770,8 @@ namespace CEScript
 		{
 			S.Status = FStack::EStatus::Done;
 			if (S.OnDone) S.OnDone(Value);
+			TArray<TFunction<void()>> Waiters = MoveTemp(S.DoneWaiters);
+			for (TFunction<void()>& W : Waiters) W();
 			return;
 		}
 		FFrame& Caller = S.Frames.Last();

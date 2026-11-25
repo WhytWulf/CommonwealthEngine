@@ -148,6 +148,15 @@ FName UCEScriptSubsystem::NativeClassOf(const FFormKey& Form) const
 	return TEXT("Form");
 }
 
+namespace
+{
+	bool IsPlacedReferenceType(uint32 Type)
+	{
+		return Type == ScTag("REFR") || Type == ScTag("ACHR") || Type == ScTag("PGRE") || Type == ScTag("PMIS") || Type == ScTag("PARW")
+			|| Type == ScTag("PBAR") || Type == ScTag("PBEA") || Type == ScTag("PCON") || Type == ScTag("PFLA") || Type == ScTag("PHZD");
+	}
+}
+
 TSharedRef<FScriptGameObject> UCEScriptSubsystem::GetObject(const FFormKey& Form)
 {
 	if (TSharedPtr<FScriptGameObject>* Found = Objects.Find(Form)) return Found->ToSharedRef();
@@ -156,6 +165,9 @@ TSharedRef<FScriptGameObject> UCEScriptSubsystem::GetObject(const FFormKey& Form
 	Obj->NativeClass = NativeClassOf(Form);
 	Objects.Add(Form, Obj);
 	ObjectForms.Add(Obj->HostId, Form);
+	// A placed reference has its scripts (its base's and its own) from the start, loaded or not, as in the game: a
+	// script that gets hold of one (Game.GetFormFromFile, a property, an alias) can cast it to them.
+	if (VM && !Bound.Contains(Form) && Obj->NativeClass != TEXT("Form") && IsPlacedReferenceType(FormType(Form))) BindReference(Form);
 	return Obj;
 }
 

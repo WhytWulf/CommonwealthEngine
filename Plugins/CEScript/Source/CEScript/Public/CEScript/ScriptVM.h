@@ -214,6 +214,11 @@ namespace CEScript
 		int32 Tick(double Time, int32 MaxInstructions = 100000);
 		/** Resumes a stack a native left pending, with the native's result. */
 		void Resume(uint64 StackId, FScriptValue Result);
+		/** Calls Done once a stack has finished (at once if it has, or there's no such stack). */
+		void WhenStackDone(uint64 StackId, TFunction<void()> Done);
+		/** While set, Attach adds the stacks it starts for OnInit here (a host making an object can wait for them, as
+		 *  PlaceAtMe does in the game). */
+		void CollectInits(TArray<uint64>* Into) { InitCollector = Into; }
 		/** Runs until nothing is runnable (tests); waits are skipped by advancing the clock. */
 		void RunUntilIdle(int32 MaxInstructions = 10000000);
 
@@ -258,6 +263,7 @@ namespace CEScript
 		TMap<uint32, int32> ErrorCounts;
 		TArray<TUniquePtr<FStack>> Stacks;
 		uint64 NextStackId = 1;
+		TArray<uint64>* InitCollector = nullptr;
 		double Now = 0.0;
 		double GameHours = 0.0;
 		struct FTimer { TWeakPtr<FScriptInstance> Instance; int32 Id = 0; double At = 0.0; bool bGameTime = false; };

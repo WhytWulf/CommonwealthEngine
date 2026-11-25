@@ -94,6 +94,10 @@ struct FCEScriptState
 	/** Actor bases (NPC_) -> their placed references; built on first use. */
 	TMap<FFormKey, TArray<FFormKey>> ActorsByBase;
 	bool bActorIndex = false;
+	/** Persistent placed references by base (quest collections filled by conditions search these). */
+	TMap<FFormKey, TArray<FFormKey>> PersistentByBase;
+	TArray<FFormKey> PersistentReferences;
+	bool bPersistentIndex = false;
 	/** What alias searches and conditions read of a reference, read once. */
 	struct FRefInfo
 	{

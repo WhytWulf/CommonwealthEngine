@@ -493,13 +493,33 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		if (Base.IsNull()) { C.Result = SV(); return; }
 		const int32 N = FMath::Max(1, Int(C, FormArg + 1, 1));
 		FFormKey Last;
+		// As in the game, the caller goes on once the new objects' OnInit has run (scripts read what it sets).
+		TArray<uint64> Inits;
+		VM->CollectInits(&Inits);
 		for (int32 i = 0; i < N; ++i)
 		{
 			Last = CreateReference(Base, Self(C));
 			if (Bool(C, DisabledArg, false)) SetEnabled(Last, false);
 		}
-		UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: %s places %d of %s (%s)"), *Self(C).ToString(), N, *Base.ToString(), *Last.ToString());
 		C.Result = FormValue(Last, TEXT("ObjectReference"));
+		VM->CollectInits(nullptr);
+		UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: %s places %d of %s (%s), %d OnInit"), *Self(C).ToString(), N, *Base.ToString(), *Last.ToString(), Inits.Num());
+		if (Inits.IsEmpty() || !C.StackId) return;
+		struct FWait { int32 Left = 0; bool bPending = false; SV Result; };
+		const TSharedRef<FWait> Wait = MakeShared<FWait>();
+		Wait->Left = Inits.Num();
+		Wait->Result = C.Result;
+		const uint64 Waiting = C.StackId;
+		CEScript::FScriptVM* Machine = VM.Get();
+		for (const uint64 Init : Inits)
+		{
+			Machine->WhenStackDone(Init, [Machine, Wait, Waiting]
+			{
+				if (--Wait->Left == 0 && Wait->bPending) Machine->Resume(Waiting, Wait->Result);
+			});
+		}
+		Wait->bPending = Wait->Left > 0;
+		C.bPending = Wait->bPending;
 	};
 	V.RegisterNative(Ref, TEXT("PlaceAtMe"), [PlaceAt](FNativeCall& C) { PlaceAt(C, 0, 3); });
 	V.RegisterNative(Ref, TEXT("PlaceActorAtMe"), [PlaceAt](FNativeCall& C) { PlaceAt(C, 0, -1); });

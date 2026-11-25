@@ -66,6 +66,7 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 		// Searches: near another alias, a location's ref type, conditions.
 		return FindAliasFill(Quest, Alias);
 	};
+	Host.FillCollection = [this](const FFormKey& Quest, const FQuestRecord::FAlias& Alias) { return FindCollectionFill(Quest, Alias); };
 	Host.CheckConditions = [this](const FFormKey& Quest, const FQuestRecord::FLogEntry& Entry)
 	{
 		// Stage conditions run on the player; functions not known here count as false (the next entry is used).

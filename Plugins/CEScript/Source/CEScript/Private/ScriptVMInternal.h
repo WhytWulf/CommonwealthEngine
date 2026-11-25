@@ -27,5 +27,7 @@ namespace CEScript
 		/** For a pending native: where its result goes when resumed. */
 		const FScriptFunction::FOperand* PendingDest = nullptr;
 		TFunction<void(const FScriptValue&)> OnDone;
+		/** Others waiting for it to finish (WhenStackDone). */
+		TArray<TFunction<void()>> DoneWaiters;
 	};
 }

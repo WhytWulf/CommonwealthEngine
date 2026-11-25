@@ -479,3 +479,76 @@ TOptional<FFormKey> UCEScriptSubsystem::FindAliasFill(const FFormKey& Quest, con
 	}
 	return Result(Found);
 }
+
+TOptional<TArray<FFormKey>> UCEScriptSubsystem::FindCollectionFill(const FFormKey& Quest, const FQuestRecord::FAlias& Alias)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!State || !Data || Alias.Kind != FQuestRecord::FAlias::EKind::Collection) return TOptional<TArray<FFormKey>>();
+	// Filled by scripts, or near another alias / from a location (not handled for collections yet).
+	if (Alias.Conditions.IsEmpty() || Alias.NearAlias != INDEX_NONE || Alias.LocationAlias != INDEX_NONE || !Alias.ForcedReference.IsNull()
+		|| !Alias.ExternalQuest.IsNull() || Alias.bFromEvent)
+	{
+		UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: quest %s collection %d (%s) not filled here: %d conditions, near %d, location %d, forced %s, external %s, event %d"),
+			*Quest.ToString(), Alias.Id, *Alias.Name, Alias.Conditions.Num(), Alias.NearAlias, Alias.LocationAlias, *Alias.ForcedReference.ToString(),
+			*Alias.ExternalQuest.ToString(), Alias.bFromEvent);
+		return TOptional<TArray<FFormKey>>();
+	}
+	const double Start = FPlatformTime::Seconds();
+	if (!State->bPersistentIndex)
+	{
+		State->bPersistentIndex = true;
+		State->PersistentReferences = Data->GetDatabase().GetAllPersistentReferences();
+		TArray<FFormKey> Bases;
+		Bases.SetNum(State->PersistentReferences.Num());
+		ParallelFor(State->PersistentReferences.Num(), [&](int32 i)
+		{
+			FRecordData R;
+			FString E;
+			if (Data->GetDatabase().Read(State->PersistentReferences[i], R, E)) Bases[i] = R.BaseOverride.IsNull() ? R.GetFormKey(Tag("NAME")) : R.BaseOverride;
+		});
+		for (int32 i = 0; i < Bases.Num(); ++i) if (!Bases[i].IsNull()) State->PersistentByBase.FindOrAdd(Bases[i]).Add(State->PersistentReferences[i]);
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: indexed %d persistent references (%d bases) in %.2f s"), State->PersistentReferences.Num(),
+			State->PersistentByBase.Num(), FPlatformTime::Seconds() - Start);
+	}
+	// Candidates: the loaded references, then the persistent ones; narrowed by a base (GetIsID) or keyword (HasKeyword)
+	// every match must have (an AND condition on the subject).
+	TArray<FFormKey> Candidates;
+	for (const TPair<FFormKey, TArray<FFormKey>>& Cell : State->LoadedCells) Candidates.Append(Cell.Value);
+	if (!Alias.IsInLoadedArea())
+	{
+		const FCondition* Narrow = Alias.Conditions.FindByPredicate([](const FCondition& C)
+		{
+			return C.RunOn == 0 && !C.IsOr() && (C.Function == 72 || C.Function == 560) && !C.Param1Form.IsNull();
+		});
+		if (Narrow && Narrow->Function == 72)
+		{
+			if (const TArray<FFormKey>* Of = State->PersistentByBase.Find(Narrow->Param1Form)) Candidates.Append(*Of);
+		}
+		else if (Narrow)
+		{
+			for (const TPair<FFormKey, TArray<FFormKey>>& Of : State->PersistentByBase)
+			{
+				FRecordData B;
+				if (ReadRecord(Of.Key, B) && ListHas(B, Tag("KWDA"), Narrow->Param1Form)) Candidates.Append(Of.Value);
+			}
+		}
+		else
+		{
+			Candidates.Append(State->PersistentReferences);
+		}
+	}
+	TArray<FFormKey> Members;
+	TSet<FFormKey> Seen;
+	for (const FFormKey& C : Candidates)
+	{
+		bool bAlready = false;
+		Seen.Add(C, &bAlready);
+		if (bAlready || C.IsNull() || State->Deleted.Contains(C)) continue;
+		if (!(Alias.Flags & 0x10) && State->Dead.Contains(C)) continue; // allow dead
+		bool bUnknown = false;
+		if (ScriptConditions(Alias.Conditions, C, Quest, true, &bUnknown)) Members.Add(C);
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: quest %s collection %d (%s): %d of %d candidates (%.2f s)"), *Quest.ToString(), Alias.Id, *Alias.Name,
+		Members.Num(), Seen.Num(), FPlatformTime::Seconds() - Start);
+	return Members;
+}
