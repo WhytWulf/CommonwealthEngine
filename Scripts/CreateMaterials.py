@@ -366,10 +366,10 @@ float3 beadN = lerp(float3(bnb.x, 0, bnb.y), float3(0, bna.x, bna.y), onX);
 // Centimetre-wide detail only where pixels are small enough to show it; further off, a faint film.
 float fw = length(fwidth(P));
 float fine = 1.0 - smoothstep(0.35, 1.2, fw);
-// Not on characters: the patterns are fixed in the world, so on a body they'd slide over it as it moves, and at a
-// face's scale the beads come out as big dark blobs (the game wets no one either). They keep the gloss and own snow.
+// Characters get running water while it rains, but no clinging beads: at a face's scale the beads come out as big
+// dark blobs. No puddles, ripples or prints on them either. They keep the gloss and their own snow.
 float world = own < 0.5 ? 1.0 : 0.0;
-float running = S.z * runoff * open * dry * world;
+float running = S.z * runoff * open * dry;
 float clinging = max(S.z, S.x * 0.6) * runoff * open * dry * world;
 float rivulet = rw.x * running * fine, x = rw.z;
 float bead = rw.w * clinging * fine;
@@ -380,11 +380,12 @@ float np = w.noise(P.xy / 650.0 + 5.1) * 0.7 + w.noise(P.xy / 160.0) * 0.3;
 float puddle = smoothstep(0.6, 0.66, np + (S.x - 1.0) * 0.6) * flat * open * dry * world;
 // Drop hits: three layers of cells, each turned and sized differently so no grid shows. Each cell's drop lands at a
 // fresh random spot every cycle (its own rate and phase), only some cells get one (more in heavier rain), and each
-// ring has its own size.
+// ring has its own size. Small rings (a few centimetres, as a drop makes), mostly in puddles; bare wet ground shows
+// only a faint few.
 float2 ripple = 0;
 [unroll] for (int k = 0; k < 3; ++k)
 {
-    float size = k == 0 ? 31.0 : (k == 1 ? 43.0 : 23.0);
+    float size = k == 0 ? 15.0 : (k == 1 ? 21.0 : 11.0);
     float ang = 0.7 + k * 2.1;
     float2 r = float2(P.x * cos(ang) - P.y * sin(ang), P.x * sin(ang) + P.y * cos(ang));
     float2 q = r / size + k * 7.31;
@@ -393,17 +394,17 @@ float2 ripple = 0;
     float cycle = Time * rate + w.hash(cell + k * 13.0);
     float t = frac(cycle);
     float2 seed = cell + floor(cycle) * float2(3.17, 5.71) + k * 29.3;
-    float live = step(w.hash(seed + 7.7), 0.25 + 0.55 * saturate(S.z));
+    float live = step(w.hash(seed + 7.7), 0.15 + 0.4 * saturate(S.z));
     float2 at = 0.15 + 0.7 * float2(w.hash(seed + 1.3), w.hash(seed + 2.9));
     float2 d = (frac(q) - at) * size;
     float dist = length(d);
-    float reach = (9.0 + 9.0 * w.hash(seed + 4.1)) * t;
-    float ring = exp(-pow(dist - reach, 2.0) / 5.0) * (1.0 - t) * live;
+    float reach = (3.0 + 4.0 * w.hash(seed + 4.1)) * t;
+    float ring = exp(-pow(dist - reach, 2.0) / 0.8) * (1.0 - t) * live;
     // Back into the world's frame (the bump is world-space).
     float2 dir = d / max(dist, 1e-3);
     ripple += float2(dir.x * cos(ang) + dir.y * sin(ang), -dir.x * sin(ang) + dir.y * cos(ang)) * ring;
 }
-ripple *= S.z * flat * open * dry * world * (0.35 + 0.65 * puddle);
+ripple *= S.z * flat * open * dry * world * fine * (0.12 + 0.88 * puddle);
 // Prints (feet, paws, things dropped or dragged, shots): pressed into snow, or into wet ground, on up-facing surfaces
 // in the print map's window round the camera; never on characters.
 float printOn = PrC.w > 0.5 && own < 0.5 ? smoothstep(0.6, 0.85, N.z) : 0.0;

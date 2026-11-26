@@ -766,9 +766,17 @@ private:
 	UPROPERTY(ReplicatedUsing = OnRep_Appearance)
 	FCEAppearance Appearance;
 	UFUNCTION()
-	void OnRep_Appearance() { bBodyDirty = true; }
+	void OnRep_Appearance(const FCEAppearance& Previous);
+	/** Marks the body for a rebuild, or only its overlays when nothing else changed (scripts add a bruise a second). */
+	void AppearanceChanged(const FCEAppearance& Previous);
 	/** The appearance changed and the body hasn't been rebuilt yet (waits for the game data). */
 	bool bBodyDirty = false;
+	/** Only the overlays changed: they're redrawn on the built body. */
+	bool bOverlaysDirty = false;
+	/** The overlay layers drawn (also in BodyParts), and the skin parts they were drawn on (each with its biped slots). */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class USkeletalMeshComponent>> OverlayLayers;
+	TArray<TPair<TWeakObjectPtr<USkeletalMeshComponent>, uint32>> OverlaySkinParts;
 	/** Body (the character's own mesh, which leads the pose) and the parts following it (hands, head parts). */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<class USkeletalMeshComponent>> BodyParts;
@@ -896,6 +904,10 @@ private:
 	void BuildBody();
 	/** Face tint, skin tone and skin overlays onto the built parts (SkinParts: each with its biped slots, head parts bit 2). */
 	void ApplySkin(const struct FCEActorLook& Look, class UCEAssetCache& Cache, const TArray<TPair<USkeletalMeshComponent*, uint32>>& SkinParts);
+	/** Overlays (tattoos, bruises): replaces the drawn layers with Look's on SkinParts. */
+	void DrawOverlays(const struct FCEActorLook& Look, class UCEAssetCache& Cache, const TArray<TPair<USkeletalMeshComponent*, uint32>>& SkinParts);
+	/** Redraws only the overlays on the built body. */
+	void RedrawOverlays();
 	/** Picks the body's animation from how the character moves (idle, walk, jog, sprint, swim, fall). */
 	void UpdateAnimation();
 	/** First-person camera: the head's position in the actor's frame, smoothed (see CalcCamera). */

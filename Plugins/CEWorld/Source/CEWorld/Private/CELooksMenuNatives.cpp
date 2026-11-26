@@ -93,14 +93,16 @@ void UCEScriptSubsystem::RegisterLooksMenuNatives()
 	};
 
 	// Overlays: Add(akActor, isFemale, Entry) -> uid (0 if it couldn't), also written into the entry.
-	V.RegisterNative(Overlays, TEXT("Add"), [Edit, FromEntry](FNativeCall& C)
+	V.RegisterNative(Overlays, TEXT("Add"), [this, Edit, FromEntry](FNativeCall& C)
 	{
 		int32 Uid = 0;
 		Edit(C, 1, [&](FCEAppearance& Look)
 		{
 			FCEOverlay O;
 			if (C.Args.Num() < 3 || !FromEntry(C.Args[2], Look.bFemale, O)) return false;
+			const FString Key = O.Key;
 			Uid = Look.AddOverlay(MoveTemp(O));
+			UE_LOG(LogCEWorld, Verbose, TEXT("Overlays.Add %s: %s -> uid %d (%d worn)"), *FormOf(C.Args[0].Object).ToString(), *Key, Uid, Look.Overlays.Num());
 			return true;
 		});
 		if (C.Args.Num() >= 3)

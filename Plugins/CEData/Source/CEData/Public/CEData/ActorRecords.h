@@ -140,7 +140,7 @@ struct CEDATA_API FRaceInfo
 	 *  HumanRaceSubgraphDataAdditiveAKM) the race this one's subgraphs are added to (HumanRaceSubGraphData). */
 	FFormKey SubgraphTemplateRace, SubgraphAdditiveRace;
 	TArray<FRaceSubgraph> Subgraphs;
-	/** DATA flags: 0x1 playable (offered in character creation). */
+	/** DATA flags: 0x1 playable (offered in character creation), 0x2 has a face (takes head parts). */
 	uint32 Flags = 0;
 	bool IsPlayable() const { return (Flags & 0x1) != 0; }
 	/** Has a flying movement type (FLMV): the game holds it up off the ground (bloatflies, stingwings). */

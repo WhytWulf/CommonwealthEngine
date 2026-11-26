@@ -659,10 +659,24 @@ void ACECharacter::SetPortrait(bool bOn, bool bFace, float Yaw)
 void ACECharacter::SetAppearance(const FCEAppearance& NewAppearance)
 {
 	if (!HasAuthority() || NewAppearance == Appearance) return;
+	const FCEAppearance Previous = Appearance;
 	Appearance = NewAppearance;
-	bBodyDirty = true;
+	AppearanceChanged(Previous);
 	CarryWorn();
 	++InventoryRevision;
+}
+
+void ACECharacter::OnRep_Appearance(const FCEAppearance& Previous)
+{
+	AppearanceChanged(Previous);
+}
+
+void ACECharacter::AppearanceChanged(const FCEAppearance& Previous)
+{
+	FCEAppearance Same = Appearance;
+	Same.Overlays = Previous.Overlays;
+	if (HasBody() && !bBodyDirty && Same == Previous) bOverlaysDirty = true;
+	else bBodyDirty = true;
 }
 
 void ACECharacter::ServerSetAppearance_Implementation(const FCEAppearance& NewAppearance)
@@ -696,9 +710,15 @@ void ACECharacter::UpdateBody()
 			SetAppearance(CEWorld::AppearanceOf(*Data, FFormKey(FName(TEXT("Fallout4.esm")), 0x7)));
 		}
 	}
+	if (bOverlaysDirty && !bBodyDirty)
+	{
+		bOverlaysDirty = false;
+		RedrawOverlays();
+	}
 	if (bBodyDirty)
 	{
 		bBodyDirty = false;
+		bOverlaysDirty = false;
 		BuildBody();
 		if (ShaderOverlay) ShowEffectShader();
 		// Died (or placed dead) before it had a body, or a corpse rebuilt: the ragdoll takes over (where the old one lay)
@@ -2199,6 +2219,8 @@ void ACECharacter::BuildBody()
 		if (Part && Part != GetMesh()) Part->DestroyComponent();
 	}
 	BodyParts.Reset();
+	OverlayLayers.Reset();
+	OverlaySkinParts.Reset();
 	GetMesh()->SetSkeletalMesh(nullptr);
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	FString Error;
@@ -2371,6 +2393,8 @@ void ACECharacter::BuildBody()
 		}
 	}
 	ApplySkin(Look, *Cache, SkinParts);
+	DrawOverlays(Look, *Cache, SkinParts);
+	for (const TPair<USkeletalMeshComponent*, uint32>& P : SkinParts) OverlaySkinParts.Emplace(P.Key, P.Value);
 	{
 		TArray<TPair<FName, FTransform3f>> BodyOffsets;
 		for (const TPair<FName, FVector3f>& Scale : Look.BoneScales) BodyOffsets.Emplace(Scale.Key, FTransform3f(FQuat4f::Identity, FVector3f::ZeroVector, Scale.Value));
@@ -2965,6 +2989,42 @@ void ACECharacter::ApplySkin(const FCEActorLook& Look, UCEAssetCache& Cache, con
 		}
 	}
 
+	if (Look.FaceTint.Num())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Body: %s skin with %d tint layers (%d faces), skin tone %s"), *GetName(), Look.FaceTint.Num(), Tinted.Num(), *Look.SkinTone.ToString());
+	}
+}
+
+void ACECharacter::RedrawOverlays()
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	FCEActorLook Look;
+	if (!Data || !Cache || !CEWorld::ResolveLook(*Data, Appearance, Look, Error))
+	{
+		bBodyDirty = true;
+		return;
+	}
+	TArray<TPair<USkeletalMeshComponent*, uint32>> SkinParts;
+	for (const TPair<TWeakObjectPtr<USkeletalMeshComponent>, uint32>& P : OverlaySkinParts)
+	{
+		if (USkeletalMeshComponent* Part = P.Key.Get()) SkinParts.Emplace(Part, P.Value);
+	}
+	DrawOverlays(Look, *Cache, SkinParts);
+	if (ShaderOverlay) ShowEffectShader();
+}
+
+void ACECharacter::DrawOverlays(const FCEActorLook& Look, UCEAssetCache& Cache, const TArray<TPair<USkeletalMeshComponent*, uint32>>& SkinParts)
+{
+	for (USkeletalMeshComponent* Layer : OverlayLayers)
+	{
+		if (!Layer) continue;
+		BodyParts.Remove(Layer);
+		Layer->DestroyComponent();
+	}
+	OverlayLayers.Reset();
 	// Overlays (tattoos...): a copy of each skin part in their slot, following its pose, drawing only its skin sections
 	// with the overlay's material. Head overlays lie on the face; others on the skin of the parts covering their slot.
 	USkeletalMeshComponent* Leader = GetMesh();
@@ -3023,13 +3083,13 @@ void ACECharacter::ApplySkin(const FCEActorLook& Look, UCEAssetCache& Cache, con
 				Layer->ShowMaterialSection(Sections[i].MaterialIndex, i, bSkin, 0);
 			}
 			BodyParts.Add(Layer);
+			OverlayLayers.Add(Layer);
 			++Drawn;
 		}
 	}
-	if (Look.FaceTint.Num() || Look.Overlays.Num())
+	if (Look.Overlays.Num() || Drawn)
 	{
-		UE_LOG(LogCEWorld, Log, TEXT("Body: %s skin with %d tint layers (%d faces), skin tone %s, %d of %d overlays drawn"), *GetName(), Look.FaceTint.Num(), Tinted.Num(),
-			*Look.SkinTone.ToString(), Drawn, Look.Overlays.Num());
+		UE_LOG(LogCEWorld, Log, TEXT("Body: %s %d of %d overlays drawn"), *GetName(), Drawn, Look.Overlays.Num());
 	}
 }
 

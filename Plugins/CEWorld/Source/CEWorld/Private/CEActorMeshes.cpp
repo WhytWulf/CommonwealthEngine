@@ -126,7 +126,10 @@ namespace
 			}
 			const int32 Parent = ParentNode ? Index[ParentNode->Name] : 0;
 			const FTransform ParentWorld = ParentNode ? ToUnreal(ParentNode->World) : FTransform::Identity;
-			Modifier.Add(FMeshBoneInfo(FName(*Node.Name), Node.Name, Parent), ToUnreal(Node.World).GetRelativeTransform(ParentWorld));
+			const FTransform Rest = ToUnreal(Node.World).GetRelativeTransform(ParentWorld);
+			UE_LOG(LogCEWorld, Verbose, TEXT("Skeleton: model bone %s under %s at %s (world %s, parent world %s)"), *Node.Name,
+				ParentNode ? *ParentNode->Name : TEXT("root"), *Rest.GetLocation().ToString(), *ToUnreal(Node.World).GetLocation().ToString(), *ParentWorld.GetLocation().ToString());
+			Modifier.Add(FMeshBoneInfo(FName(*Node.Name), Node.Name, Parent), Rest);
 			Index.Add(Node.Name, Out.GetRawBoneNum() - 1);
 		}
 	}

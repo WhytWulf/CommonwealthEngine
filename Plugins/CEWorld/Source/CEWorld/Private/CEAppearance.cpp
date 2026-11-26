@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldLog.h"
 #include "CEData/ActorRecords.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/ItemRecords.h"
@@ -381,7 +382,11 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	TFunction<void(const FFormKey&, int32, bool)> AddPart = [&](const FFormKey& Key, int32 Depth, bool bParentHair)
 	{
 		FHeadPartInfo Part;
-		if (Depth > 4 || !ReadAs(Data, Key, Part, &CEData::DecodeHeadPart)) return;
+		if (Depth > 4 || !ReadAs(Data, Key, Part, &CEData::DecodeHeadPart))
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Appearance: head part %s not read"), *Key.ToString());
+			return;
+		}
 		// The skin override's rear of the head in place of this one.
 		if (Part.Type == EHeadPartType::HeadRear && SkinOverride)
 		{
@@ -391,7 +396,11 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		}
 		const uint8 SexFlags = Part.Flags & 0x6;
 		if (SexFlags != 0 && !(SexFlags & (Appearance.bFemale ? 0x4 : 0x2))) return;
-		if (bHairHidden && Part.Type == EHeadPartType::Hair) return;
+		if (bHairHidden && Part.Type == EHeadPartType::Hair)
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Appearance: hair %s (%s) hidden by what's worn (slots %08x)"), *Key.ToString(), *Part.Model, Covered);
+			return;
+		}
 		// Meat caps close a severed neck: only drawn once the head's off (dismemberment isn't done yet).
 		if (Part.Type == EHeadPartType::Meatcaps) return;
 		const bool bHair = bParentHair || Part.Type == EHeadPartType::Hair || Part.Type == EHeadPartType::FacialHair || Part.Type == EHeadPartType::Eyebrows;
@@ -410,7 +419,12 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		}
 		for (const FFormKey& Extra : Part.ExtraParts) AddPart(Extra, Depth + 1, bHair);
 	};
-	for (const FCEFormRef& Part : Appearance.HeadParts) AddPart(Part.ToKey(), 0, false);
+	// Only races with a face take head parts (DATA flag 0x2, "FaceGen head"): some dogs' records list a human mouth,
+	// which the game ignores (here it hung in the air above them, with no head bone to follow).
+	if (RaceInfo.Flags & 0x2)
+	{
+		for (const FCEFormRef& Part : Appearance.HeadParts) AddPart(Part.ToKey(), 0, false);
+	}
 	// Face shape: each set preset applies its morph; a slider applies its minus or plus morph by how far it's set.
 	for (const FCEMorphValue& M : Appearance.Morphs)
 	{
