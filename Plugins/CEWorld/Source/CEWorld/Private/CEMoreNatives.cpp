@@ -1,0 +1,607 @@
+// SPDX-License-Identifier: MIT
+// Natives the mod audit found missing that are state, a question for the character, or an event: faction relations,
+// actor flags, link chains, loaded cells, cleared locations, tracked stats, distance and teleport events.
+#include "CEScriptState.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEInputCodes.h"
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/RecordData.h"
+#include "CEData/RenderRecords.h"
+#include "CEScript/ScriptVM.h"
+
+using namespace CEScript;
+using CEScriptDetail::Tag;
+
+namespace
+{
+	using SV = FScriptValue;
+
+	TSharedPtr<CEScript::FScriptArray> MakeArray(FName Type)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = Type;
+		return A;
+	}
+}
+
+FFormKey UCEScriptSubsystem::LinkedReference(const FFormKey& Reference, const FFormKey& Keyword)
+{
+	if (const FFormKey* Set = State ? State->Links.Find({ Reference, Keyword }) : nullptr) return *Set;
+	FRecordData R;
+	if (!ReadRecord(Reference, R)) return FFormKey();
+	const uint32 LinkTag = R.Count(Tag("XLKR")) > 0 ? Tag("XLKR") : Tag("LNKR");
+	for (int32 i = 0; i < R.Count(LinkTag); ++i)
+	{
+		uint32 K = 0, Target = 0;
+		if (!R.Read(LinkTag, 0, K, i) || !R.Read(LinkTag, 4, Target, i)) continue;
+		if ((K ? R.ResolveFormId(K) : FFormKey()) == Keyword && Target) return R.ResolveFormId(Target);
+	}
+	return FFormKey();
+}
+
+int32 UCEScriptSubsystem::GetFactionReactionOverride(const FFormKey& Faction, const FFormKey& Other) const
+{
+	const int32* Found = State ? State->FactionReactions.Find({ Faction, Other }) : nullptr;
+	return Found ? *Found : -1;
+}
+
+void UCEScriptSubsystem::SendGameEvent(FName Registration, FName Event, const TArray<FScriptValue>& Args)
+{
+	TArray<TWeakPtr<FScriptInstance>>* Listeners = GameEventListeners.Find(Registration);
+	if (!Listeners || !VM) return;
+	Listeners->RemoveAll([](const TWeakPtr<FScriptInstance>& W) { return !W.IsValid(); });
+	for (const TWeakPtr<FScriptInstance>& W : TArray<TWeakPtr<FScriptInstance>>(*Listeners))
+	{
+		if (const TSharedPtr<FScriptInstance> L = W.Pin()) VM->Call(L, Event, Args);
+	}
+}
+
+void UCEScriptSubsystem::NotifyPlayerTeleport()
+{
+	SendGameEvent(TEXT("PlayerTeleport"), TEXT("OnPlayerTeleport"), {});
+}
+
+void UCEScriptSubsystem::OnPlayerKey(int32 ScanCode, bool bDown)
+{
+	if (!VM || ScanCode <= 0) return;
+	const double Now = FPlatformTime::Seconds();
+	float Held = 0.f;
+	if (bDown) KeysDown.Add(ScanCode, Now);
+	else if (const double* Since = KeysDown.Find(ScanCode)) { Held = float(Now - *Since); KeysDown.Remove(ScanCode); }
+	auto Deliver = [this](TArray<TWeakPtr<FScriptInstance>>* Listeners, FName Event, const TArray<FScriptValue>& Args)
+	{
+		if (!Listeners) return;
+		Listeners->RemoveAll([](const TWeakPtr<FScriptInstance>& W) { return !W.IsValid(); });
+		for (const TWeakPtr<FScriptInstance>& W : TArray<TWeakPtr<FScriptInstance>>(*Listeners)) if (const TSharedPtr<FScriptInstance> L = W.Pin()) VM->Call(L, Event, Args);
+	};
+	Deliver(KeyListeners.Find(ScanCode), bDown ? TEXT("OnKeyDown") : TEXT("OnKeyUp"),
+		bDown ? TArray<FScriptValue>{ SV::MakeInt(ScanCode) } : TArray<FScriptValue>{ SV::MakeInt(ScanCode), SV::MakeFloat(Held) });
+	const FString Control = CEWorld::ControlOfKey(ScanCode);
+	if (!Control.IsEmpty())
+	{
+		Deliver(ControlListeners.Find(Control.ToLower()), bDown ? TEXT("OnControlDown") : TEXT("OnControlUp"),
+			bDown ? TArray<FScriptValue>{ SV::MakeString(Control) } : TArray<FScriptValue>{ SV::MakeString(Control), SV::MakeFloat(Held) });
+	}
+}
+
+void UCEScriptSubsystem::RegisterMoreNatives()
+{
+	FScriptVM& V = *VM;
+	const FName Faction(TEXT("Faction")), Actor(TEXT("Actor")), Ref(TEXT("ObjectReference")), Cell(TEXT("Cell")), Location(TEXT("Location")),
+		Game(TEXT("Game")), Script(TEXT("ScriptObject"));
+	auto Self = [this](const FNativeCall& C) { return FormOf(C.Self); };
+	auto Bool = [](const FNativeCall& C, int32 i, bool Default) { return C.Args.IsValidIndex(i) ? C.Args[i].AsBool() : Default; };
+	auto Int = [](const FNativeCall& C, int32 i, int32 Default) { return C.Args.IsValidIndex(i) ? C.Args[i].AsInt() : Default; };
+	auto Float = [](const FNativeCall& C, int32 i, float Default) { return C.Args.IsValidIndex(i) ? C.Args[i].AsFloat() : Default; };
+
+	// ---------------------------------------------------------------- faction relations (both ways, as the game sets them)
+	// SetEnemy(akOther, abSelfIsNeutralToOther, abOtherIsNeutralToSelf); SetAlly(akOther, abSelfIsFriendToOther, abOtherIsFriendToSelf).
+	V.RegisterNative(Faction, TEXT("SetEnemy"), [this, Self, Bool](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C), Other = ArgForm(C, 0);
+		if (Me.IsNull() || Other.IsNull()) return;
+		State->FactionReactions.Add({ Me, Other }, Bool(C, 1, false) ? 0 : 1);
+		State->FactionReactions.Add({ Other, Me }, Bool(C, 2, false) ? 0 : 1);
+	});
+	V.RegisterNative(Faction, TEXT("SetAlly"), [this, Self, Bool](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C), Other = ArgForm(C, 0);
+		if (Me.IsNull() || Other.IsNull()) return;
+		State->FactionReactions.Add({ Me, Other }, Bool(C, 1, false) ? 3 : 2);
+		State->FactionReactions.Add({ Other, Me }, Bool(C, 2, false) ? 3 : 2);
+	});
+
+	// ---------------------------------------------------------------- actor flags and questions for the character
+	auto Flag = [this, Self, Bool](TSet<FFormKey> FCEScriptState::* Set)
+	{
+		return [this, Self, Bool, Set](FNativeCall& C) { if (Bool(C, 0, true)) (State.Get()->*Set).Add(Self(C)); else (State.Get()->*Set).Remove(Self(C)); };
+	};
+	auto Has = [this, Self](TSet<FFormKey> FCEScriptState::* Set) { return [this, Self, Set](FNativeCall& C) { C.Result = SV::MakeBool((State.Get()->*Set).Contains(Self(C))); }; };
+	V.RegisterNative(Actor, TEXT("SetGhost"), Flag(&FCEScriptState::Ghosts));
+	V.RegisterNative(Actor, TEXT("IsGhost"), Has(&FCEScriptState::Ghosts));
+	V.RegisterNative(Actor, TEXT("SetRestrained"), Flag(&FCEScriptState::Restrained));
+	V.RegisterNative(Actor, TEXT("SetUnconscious"), Flag(&FCEScriptState::Unconscious));
+	V.RegisterNative(Actor, TEXT("IsUnconscious"), Has(&FCEScriptState::Unconscious));
+	V.RegisterNative(Ref, TEXT("IgnoreFriendlyHits"), Flag(&FCEScriptState::IgnoringFriendlyHits));
+	V.RegisterNative(Ref, TEXT("IsIgnoringFriendlyHits"), Has(&FCEScriptState::IgnoringFriendlyHits));
+	V.RegisterNative(Actor, TEXT("SetCrimeFaction"), [this, Self](FNativeCall& C) { State->CrimeFactions.Add(Self(C), ArgForm(C, 0)); });
+	V.RegisterNative(Actor, TEXT("GetCrimeFaction"), [this, Self](FNativeCall& C)
+	{
+		if (const FFormKey* Set = State->CrimeFactions.Find(Self(C))) { C.Result = FormValue(*Set, TEXT("Faction")); return; }
+		FRecordData R;
+		const FFormKey Base = ReferenceBase(Self(C));
+		C.Result = !Base.IsNull() && ReadRecord(Base, R) ? FormValue(R.GetFormKey(Tag("CRIF")), TEXT("Faction")) : SV();
+	});
+
+	auto Ask = [this, Self](FName Query) { return [this, Self, Query](FNativeCall& C) { C.Result = SV::MakeBool(ActorQuery && ActorQuery(Self(C), Query, ArgForm(C, 0))); }; };
+	V.RegisterNative(Actor, TEXT("IsWeaponDrawn"), Ask(TEXT("WeaponDrawn")));
+	V.RegisterNative(Actor, TEXT("IsSprinting"), Ask(TEXT("Sprinting")));
+	V.RegisterNative(Actor, TEXT("IsRunning"), Ask(TEXT("Running")));
+	V.RegisterNative(Actor, TEXT("IsTalking"), Ask(TEXT("Talking")));
+	V.RegisterNative(Actor, TEXT("IsEquipped"), Ask(TEXT("Equipped")));
+	V.RegisterNative(Actor, TEXT("IsHostileToActor"), Ask(TEXT("Hostile")));
+	V.RegisterNative(Actor, TEXT("GetEquippedWeapon"), [this, Self](FNativeCall& C) { C.Result = FormValue(ActorForm ? ActorForm(Self(C), TEXT("EquippedWeapon")) : FFormKey(), TEXT("Weapon")); });
+	V.RegisterNative(Actor, TEXT("GetFurnitureReference"), [this, Self](FNativeCall& C) { C.Result = FormValue(ActorForm ? ActorForm(Self(C), TEXT("Furniture")) : FFormKey(), TEXT("ObjectReference")); });
+	auto Tell = [this, Self](FName Command) { return [this, Self, Command](FNativeCall& C) { if (ActorCommand) ActorCommand(Self(C), Command, ArgForm(C, 0)); }; };
+	V.RegisterNative(Actor, TEXT("DrawWeapon"), Tell(TEXT("DrawWeapon")));
+	V.RegisterNative(Actor, TEXT("UnequipAll"), Tell(TEXT("UnequipAll")));
+	V.RegisterNative(Actor, TEXT("SetOutfit"), [this, Self](FNativeCall& C)
+	{
+		// SetOutfit(akOutfit, abSleepOutfit): the sleep outfit isn't worn in bed here, so only the day outfit changes clothes.
+		const FFormKey Me = Self(C), Outfit = ArgForm(C, 0);
+		if (C.Args.IsValidIndex(1) && C.Args[1].AsBool()) return;
+		State->Outfits.Add(Me, Outfit);
+		if (ActorCommand) ActorCommand(Me, TEXT("SetOutfit"), Outfit);
+	});
+	V.RegisterNative(Actor, TEXT("GetFactionReaction"), [this, Self](FNativeCall& C)
+	{
+		// Of this actor towards another: their factions' relations (0 neutral, 1 enemy, 2 ally, 3 friend), the worst.
+		C.Result = SV::MakeInt(ActorQuery && ActorQuery(Self(C), TEXT("Hostile"), ArgForm(C, 0)) ? 1 : 0);
+	});
+
+	// ---------------------------------------------------------------- references
+	V.RegisterNative(Ref, TEXT("SetMotionType"), [this, Self, Int](FNativeCall& C) { State->MotionTypes.Add(Self(C), Int(C, 0, 0)); });
+	V.RegisterNative(Ref, TEXT("IsCreated"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->Created.Contains(Self(C))); });
+	V.RegisterNative(Ref, TEXT("GetWorldSpace"), [this, Self](FNativeCall& C)
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		if (!Data) return;
+		const FFormKey* At = State->CreatedAt.Find(Self(C));
+		const FFormKey CellKey = Data->GetDatabase().GetReferenceCell(At ? *At : Self(C));
+		C.Result = FormValue(Data->GetDatabase().GetCellWorld(CellKey), TEXT("WorldSpace"));
+	});
+	// EnableLinkChain / DisableLinkChain(apKeyword = None): every reference down the chain (not this one).
+	for (const bool bEnable : { true, false })
+	{
+		V.RegisterNative(Ref, bEnable ? TEXT("EnableLinkChain") : TEXT("DisableLinkChain"), [this, Self, bEnable](FNativeCall& C)
+		{
+			const FFormKey Keyword = ArgForm(C, 0);
+			TArray<FFormKey> Seen{ Self(C) };
+			for (FFormKey At = LinkedReference(Self(C), Keyword); !At.IsNull() && !Seen.Contains(At) && Seen.Num() < 1000; At = LinkedReference(At, Keyword))
+			{
+				Seen.Add(At);
+				SetEnabled(At, bEnable);
+			}
+		});
+	}
+
+	V.RegisterNative(Ref, TEXT("AddTextReplacementData"), [this](FNativeCall& C)
+	{
+		if (C.Args.Num() >= 2) State->TextTokens.Add(C.Args[0].AsString().ToLower(), ArgForm(C, 1));
+	});
+
+	// ApplyToRef / RemoveFromRef(akRef): the alias's packages (while its quest runs) without the reference filling it.
+	V.RegisterNative(TEXT("ReferenceAlias"), TEXT("ApplyToRef"), [this](FNativeCall& C)
+	{
+		const TPair<FFormKey, int32> Alias = AliasOf(C.Self);
+		const FFormKey Target = ArgForm(C, 0);
+		if (Target.IsNull() || Alias.Key.IsNull()) return;
+		State->AppliedAliases.FindOrAdd(Target).AddUnique(Alias);
+		if (EvaluatePackage) EvaluatePackage(Target);
+	});
+	V.RegisterNative(TEXT("ReferenceAlias"), TEXT("RemoveFromRef"), [this](FNativeCall& C)
+	{
+		const TPair<FFormKey, int32> Alias = AliasOf(C.Self);
+		const FFormKey Target = ArgForm(C, 0);
+		if (TArray<TPair<FFormKey, int32>>* Applied = State->AppliedAliases.Find(Target))
+		{
+			Applied->Remove(Alias);
+			if (Applied->IsEmpty()) State->AppliedAliases.Remove(Target);
+			if (EvaluatePackage) EvaluatePackage(Target);
+		}
+	});
+
+	// Object mods on placed references (a weapon left on a table with a scope): kept for scripts that ask; the
+	// reference's model doesn't show them yet.
+	V.RegisterNative(Ref, TEXT("AttachMod"), [this, Self](FNativeCall& C) { if (!ArgForm(C, 0).IsNull()) State->ReferenceMods.FindOrAdd(Self(C)).AddUnique(ArgForm(C, 0)); C.Result = SV::MakeBool(true); });
+	V.RegisterNative(Ref, TEXT("RemoveMod"), [this, Self](FNativeCall& C)
+	{
+		TArray<FFormKey>* Mods = State->ReferenceMods.Find(Self(C));
+		C.Result = SV::MakeBool(Mods && Mods->Remove(ArgForm(C, 0)) > 0);
+	});
+	V.RegisterNative(Ref, TEXT("RemoveAllMods"), [this, Self](FNativeCall& C) { State->ReferenceMods.Remove(Self(C)); });
+	V.RegisterNative(Ref, TEXT("GetAllMods"), [this, Self](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeArray(TEXT("ObjectMod"));
+		if (const TArray<FFormKey>* Mods = State->ReferenceMods.Find(Self(C))) for (const FFormKey& M : *Mods) A->Items.Add(FormValue(M, TEXT("ObjectMod")));
+		C.Result = SV::MakeArray(A);
+	});
+
+	// References linked to this one by a keyword (None: any): those loaded, placed in settlements or created by scripts
+	// (a settlement's objects link to its workbench; the rest of the world isn't searched).
+	auto LinkedToMe = [this](const FFormKey& Me, const FFormKey& Keyword, bool bAnyKeyword)
+	{
+		TSet<FFormKey> Candidates;
+		for (const TPair<FFormKey, TArray<FFormKey>>& Cell : State->LoadedCells) Candidates.Append(Cell.Value);
+		for (const TPair<TPair<FFormKey, FFormKey>, FFormKey>& L : State->Links) if (L.Value == Me) Candidates.Add(L.Key.Key);
+		for (const TPair<FFormKey, FFormKey>& Created : State->Created) Candidates.Add(Created.Key);
+		TArray<FFormKey> Out;
+		for (const FFormKey& R : Candidates)
+		{
+			if (R == Me || IsDisabled(R)) continue;
+			if (!bAnyKeyword) { if (LinkedReference(R, Keyword) == Me) Out.Add(R); continue; }
+			bool bLinked = false;
+			for (const TPair<TPair<FFormKey, FFormKey>, FFormKey>& L : State->Links) bLinked |= L.Key.Key == R && L.Value == Me;
+			FRecordData Rec;
+			if (!bLinked && ReadRecord(R, Rec))
+			{
+				const uint32 LinkTag = Rec.Count(Tag("XLKR")) > 0 ? Tag("XLKR") : Tag("LNKR");
+				for (int32 i = 0; i < Rec.Count(LinkTag) && !bLinked; ++i)
+				{
+					uint32 Target = 0;
+					bLinked = Rec.Read(LinkTag, 4, Target, i) && Target && Rec.ResolveFormId(Target) == Me;
+				}
+			}
+			if (bLinked) Out.Add(R);
+		}
+		return Out;
+	};
+	V.RegisterNative(Ref, TEXT("GetRefsLinkedToMe"), [this, Self, LinkedToMe](FNativeCall& C)
+	{
+		// GetRefsLinkedToMe(apLinkKeyword = None, apExcludeKeyword = None).
+		TSharedPtr<CEScript::FScriptArray> A = MakeArray(TEXT("ObjectReference"));
+		const FFormKey Keyword = ArgForm(C, 0);
+		for (const FFormKey& R : LinkedToMe(Self(C), Keyword, Keyword.IsNull())) A->Items.Add(FormValue(R, TEXT("ObjectReference")));
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Ref, TEXT("CountRefsLinkedToMe"), [Self, LinkedToMe](FNativeCall& C)
+	{
+		C.Result = SV::MakeInt(LinkedToMe(Self(C), FFormKey(), true).Num());
+	});
+	// GetWorkshopResourceObjects(akAV = None, aiOption = 0): the workbench's objects with that resource (any: with
+	// one of the workshop ratings' values); option 1 only damaged ones (none are, here), 2 only undamaged.
+	V.RegisterNative(Ref, TEXT("GetWorkshopResourceObjects"), [this, Self, Int, LinkedToMe](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeArray(TEXT("ObjectReference"));
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const FFormKey Kw = Data ? Data->GetDatabase().FindByEditorId(Tag("KYWD"), TEXT("WorkshopItemKeyword")) : FFormKey();
+		const FFormKey Value = ArgForm(C, 0);
+		if (Int(C, 1, 0) != 1 && !Kw.IsNull())
+		{
+			for (const FFormKey& R : LinkedToMe(Self(C), Kw, false))
+			{
+				bool bHas = false;
+				if (!Value.IsNull()) bHas = GetActorValue(R, Value) > 0.f;
+				else
+				{
+					// Any workshop resource value on the base (PRPS entries naming a WorkshopRating* actor value).
+					FRecordData Base;
+					const FFormKey BaseForm = ReferenceBase(R);
+					if (!BaseForm.IsNull() && ReadRecord(BaseForm, Base))
+					{
+						const TConstArrayView<uint8> Props = Base.Get(Tag("PRPS"));
+						for (int32 At = 0; At + 8 <= Props.Num() && !bHas; At += 8)
+						{
+							uint32 Id = 0;
+							FMemory::Memcpy(&Id, Props.GetData() + At, 4);
+							FRecordData Av;
+							bHas = ReadRecord(Base.ResolveFormId(Id), Av) && Av.GetString(Tag("EDID")).StartsWith(TEXT("WorkshopRating"));
+						}
+					}
+				}
+				if (bHas) A->Items.Add(FormValue(R, TEXT("ObjectReference")));
+			}
+		}
+		C.Result = SV::MakeArray(A);
+	});
+
+	// ---------------------------------------------------------------- finding references nearby (the loaded area, as in the game)
+	// A keyword or a form list of them / a base object or a form list of them.
+	auto Expand = [this](const FFormKey& FormOrList)
+	{
+		TArray<FFormKey> Out;
+		if (FormType(FormOrList) == Tag("FLST")) Out = GetListContents(FormOrList);
+		else if (!FormOrList.IsNull()) Out.Add(FormOrList);
+		return Out;
+	};
+	auto HasKeyword = [this](const FFormKey& Reference, const FFormKey& Keyword)
+	{
+		if (const TSet<FFormKey>* Removed = State->KeywordsRemoved.Find(Reference); Removed && Removed->Contains(Keyword)) return false;
+		if (const TSet<FFormKey>* Added = State->KeywordsAdded.Find(Reference); Added && Added->Contains(Keyword)) return true;
+		for (const FFormKey& Form : { Reference, ReferenceBase(Reference) })
+		{
+			FRecordData R;
+			if (!ReadRecord(Form, R)) continue;
+			const TConstArrayView<uint8> K = R.Get(Tag("KWDA"));
+			for (int32 o = 0; o + 4 <= K.Num(); o += 4)
+			{
+				uint32 Id;
+				FMemory::Memcpy(&Id, K.GetData() + o, 4);
+				if (R.ResolveFormId(Id) == Keyword) return true;
+			}
+		}
+		return false;
+	};
+	// Enabled references within Radius (game units) of a point, those Match accepts.
+	auto Near = [this](const FVector3f& Center, float Radius, TFunctionRef<bool(const FFormKey&)> Match)
+	{
+		TArray<TPair<float, FFormKey>> Out;
+		TSet<FFormKey> Candidates;
+		for (const TPair<FFormKey, TArray<FFormKey>>& Cell : State->LoadedCells) Candidates.Append(Cell.Value);
+		for (const TPair<FFormKey, FFormKey>& Created : State->Created) Candidates.Add(Created.Key);
+		Candidates.Add(PlayerReference());
+		for (const FFormKey& R : Candidates)
+		{
+			FPlacement P;
+			if (IsDisabled(R) || !LocateReference(R, P)) continue;
+			const float D = FVector3f::Dist(P.Position, Center);
+			if (D <= Radius && Match(R)) Out.Emplace(D, R);
+		}
+		Out.Sort([](const TPair<float, FFormKey>& A, const TPair<float, FFormKey>& B) { return A.Key < B.Key; });
+		return Out;
+	};
+	auto ToArray = [this](const TArray<TPair<float, FFormKey>>& Found, FName Type)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeArray(Type);
+		for (const TPair<float, FFormKey>& F : Found) A->Items.Add(FormValue(F.Value, Type));
+		return SV::MakeArray(A);
+	};
+	auto OfBase = [this, Expand](const FFormKey& FormOrList) { const TArray<FFormKey> Bases = Expand(FormOrList); return [this, Bases](const FFormKey& R) { return Bases.Contains(ReferenceBase(R)); }; };
+	auto IsActorRef = [this](const FFormKey& R) { return R == PlayerReference() || FormType(R) == Tag("ACHR") || FormType(ReferenceBase(R)) == Tag("NPC_"); };
+	V.RegisterNative(Ref, TEXT("FindAllReferencesWithKeyword"), [this, Self, Float, Expand, HasKeyword, Near, ToArray](FNativeCall& C)
+	{
+		FPlacement Me;
+		if (!LocateReference(Self(C), Me)) { C.Result = ToArray({}, TEXT("ObjectReference")); return; }
+		const TArray<FFormKey> Keywords = Expand(ArgForm(C, 0));
+		const FFormKey MeKey = Self(C);
+		C.Result = ToArray(Near(Me.Position, Float(C, 1, 0.f), [&](const FFormKey& R)
+		{
+			if (R == MeKey) return false;
+			for (const FFormKey& K : Keywords) if (HasKeyword(R, K)) return true;
+			return false;
+		}), TEXT("ObjectReference"));
+	});
+	V.RegisterNative(Ref, TEXT("FindAllReferencesOfType"), [this, Self, Float, OfBase, Near, ToArray](FNativeCall& C)
+	{
+		FPlacement Me;
+		if (!LocateReference(Self(C), Me)) { C.Result = ToArray({}, TEXT("ObjectReference")); return; }
+		const auto Match = OfBase(ArgForm(C, 0));
+		C.Result = ToArray(Near(Me.Position, Float(C, 1, 0.f), [&](const FFormKey& R) { return R != Self(C) && Match(R); }), TEXT("ObjectReference"));
+	});
+	// Game.FindClosest/RandomReferenceOfType(akBase, afX, afY, afZ, afRadius), ...OfAnyTypeInList(akList, ...), ...Actor(afX, afY, afZ, afRadius).
+	auto Point = [Float](const FNativeCall& C, int32 First) { return FVector3f(Float(C, First, 0.f), Float(C, First + 1, 0.f), Float(C, First + 2, 0.f)); };
+	for (const bool bClosest : { true, false })
+	{
+		auto Pick = [bClosest](const TArray<TPair<float, FFormKey>>& Found) { return Found.IsEmpty() ? FFormKey() : bClosest ? Found[0].Value : Found[FMath::RandRange(0, Found.Num() - 1)].Value; };
+		const FString Which = bClosest ? TEXT("Closest") : TEXT("Random");
+		for (const TCHAR* Kind : { TEXT("ReferenceOfType"), TEXT("ReferenceOfAnyTypeInList") })
+		{
+			V.RegisterNative(Game, FName(TEXT("Find") + Which + Kind), [this, Float, OfBase, Near, Point, Pick](FNativeCall& C)
+			{
+				const auto Match = OfBase(ArgForm(C, 0));
+				C.Result = FormValue(Pick(Near(Point(C, 1), Float(C, 4, 0.f), Match)), TEXT("ObjectReference"));
+			});
+		}
+		V.RegisterNative(Game, FName(TEXT("Find") + Which + TEXT("Actor")), [this, Float, Near, Point, Pick, IsActorRef](FNativeCall& C)
+		{
+			C.Result = FormValue(Pick(Near(Point(C, 0), Float(C, 3, 0.f), [&](const FFormKey& R) { return IsActorRef(R) && !IsActorDead(R); })), TEXT("Actor"));
+		});
+	}
+	// Item names: naming rules merged by scripts (UFO4P's version tracking) don't change names here yet; nothing to do.
+	V.RegisterNative(TEXT("InstanceNamingRules"), TEXT("MergeWith"), [](FNativeCall&) {});
+
+	// ---------------------------------------------------------------- cells and locations
+	V.RegisterNative(Cell, TEXT("IsLoaded"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->LoadedCells.Contains(Self(C))); });
+	V.RegisterNative(Cell, TEXT("IsAttached"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->LoadedCells.Contains(Self(C))); });
+	auto ParentOf = [this](const FFormKey& Loc) { FRecordData R; return ReadRecord(Loc, R) ? R.GetFormKey(Tag("PNAM")) : FFormKey(); };
+	V.RegisterNative(Location, TEXT("GetParent"), [this, Self, ParentOf](FNativeCall& C) { C.Result = FormValue(ParentOf(Self(C)), TEXT("Location")); });
+	V.RegisterNative(Location, TEXT("IsChild"), [this, Self, ParentOf](FNativeCall& C)
+	{
+		// IsChild(akOther): this location is inside akOther (at any depth).
+		const FFormKey Other = ArgForm(C, 0);
+		FFormKey At = ParentOf(Self(C));
+		for (int32 Depth = 0; !At.IsNull() && Depth < 16; ++Depth, At = ParentOf(At))
+		{
+			if (At == Other) { C.Result = SV::MakeBool(true); return; }
+		}
+		C.Result = SV::MakeBool(false);
+	});
+	V.RegisterNative(Location, TEXT("SetKeywordData"), [this, Self, Float](FNativeCall& C) { State->LocationKeywordData.Add({ Self(C), ArgForm(C, 0) }, Float(C, 1, 0.f)); });
+	V.RegisterNative(Location, TEXT("GetKeywordData"), [this, Self](FNativeCall& C) { C.Result = SV::MakeFloat(State->LocationKeywordData.FindRef({ Self(C), ArgForm(C, 0) })); });
+	V.RegisterNative(Location, TEXT("IsCleared"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->ClearedLocations.Contains(Self(C))); });
+	V.RegisterNative(Location, TEXT("HasEverBeenCleared"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->EverClearedLocations.Contains(Self(C))); });
+	V.RegisterNative(Location, TEXT("SetCleared"), [this, Self, Bool](FNativeCall& C)
+	{
+		if (Bool(C, 0, true)) { State->ClearedLocations.Add(Self(C)); State->EverClearedLocations.Add(Self(C)); }
+		else State->ClearedLocations.Remove(Self(C));
+	});
+	V.RegisterNative(Location, TEXT("IsLoaded"), [this, Self](FNativeCall& C)
+	{
+		// A loaded cell is in it (or in a location inside it).
+		const FFormKey Want = Self(C);
+		for (const TPair<FFormKey, TArray<FFormKey>>& Loaded : State->LoadedCells)
+		{
+			FRecordData R;
+			for (FFormKey At = ReadRecord(Loaded.Key, R) ? R.GetFormKey(Tag("XLCN")) : FFormKey(), Next; !At.IsNull(); At = Next)
+			{
+				if (At == Want) { C.Result = SV::MakeBool(true); return; }
+				FRecordData L;
+				Next = ReadRecord(At, L) ? L.GetFormKey(Tag("PNAM")) : FFormKey();
+				if (Next == At) break;
+			}
+		}
+		C.Result = SV::MakeBool(false);
+	});
+
+	// ---------------------------------------------------------------- the game
+	V.RegisterNative(Game, TEXT("GetPlayerFollowers"), [this](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeArray(TEXT("Actor"));
+		for (const FFormKey& T : State->Teammates) if (!IsActorDead(T)) A->Items.Add(FormValue(T, TEXT("Actor")));
+		C.Result = SV::MakeArray(A);
+	});
+	// The actor value forms scripts fetch by name (Fallout4.esm's AVIFs).
+	for (const TCHAR* Name : { TEXT("Aggression"), TEXT("Confidence"), TEXT("Health"), TEXT("Suspicious"), TEXT("Strength"), TEXT("Perception"),
+		TEXT("Endurance"), TEXT("Charisma"), TEXT("Intelligence"), TEXT("Agility"), TEXT("Luck") })
+	{
+		const FString Value(Name);
+		V.RegisterNative(Game, FName(*FString::Printf(TEXT("Get%sAV"), Name)), [this, Value](FNativeCall& C)
+		{
+			const TSharedPtr<const FCEGameData> Data = GameData();
+			C.Result = Data ? FormValue(Data->GetDatabase().FindByEditorId(Tag("AVIF"), Value), TEXT("ActorValue")) : SV();
+		});
+	}
+	auto ControlEnabled = [this](uint32 Flag) { return [this, Flag](FNativeCall& C) { C.Result = SV::MakeBool(!InputDisabled.Has(Flag)); }; };
+	V.RegisterNative(Game, TEXT("IsMovementControlsEnabled"), ControlEnabled(FCEInputDisabled::Movement));
+	V.RegisterNative(Game, TEXT("IsFightingControlsEnabled"), ControlEnabled(FCEInputDisabled::Fighting));
+	V.RegisterNative(Game, TEXT("IsCamSwitchControlsEnabled"), ControlEnabled(FCEInputDisabled::CamSwitch));
+	V.RegisterNative(Game, TEXT("IsLookingControlsEnabled"), ControlEnabled(FCEInputDisabled::Looking));
+	V.RegisterNative(Game, TEXT("IsSneakingControlsEnabled"), ControlEnabled(FCEInputDisabled::Sneaking));
+	V.RegisterNative(Game, TEXT("IsMenuControlsEnabled"), ControlEnabled(FCEInputDisabled::Menu));
+	V.RegisterNative(Game, TEXT("IsActivateControlsEnabled"), ControlEnabled(FCEInputDisabled::Activate));
+	V.RegisterNative(Game, TEXT("IsJournalControlsEnabled"), ControlEnabled(FCEInputDisabled::Journal));
+	V.RegisterNative(Game, TEXT("IsVATSControlsEnabled"), ControlEnabled(FCEInputDisabled::VATS));
+	V.RegisterNative(Game, TEXT("IsFavoritesControlsEnabled"), ControlEnabled(FCEInputDisabled::Favorites));
+	V.RegisterNative(Game, TEXT("IsJumpingControlsEnabled"), ControlEnabled(FCEInputDisabled::Jumping));
+	V.RegisterNative(Game, TEXT("IsFastTravelControlsEnabled"), ControlEnabled(FCEInputDisabled::FastTravel));
+	// Normal difficulty (the game's 2) until there's a difficulty setting.
+	V.RegisterNative(Game, TEXT("GetDifficulty"), [](FNativeCall& C) { C.Result = SV::MakeInt(2); });
+	// The model refreshes itself when what it wears or looks like changes.
+	V.RegisterNative(Game, TEXT("UpdateThirdPerson"), [](FNativeCall&) {});
+	// No achievements outside the platform's game.
+	V.RegisterNative(Game, TEXT("AddAchievement"), [](FNativeCall&) {});
+
+	// Tracked stats: IncrementStat(asStat, aiModAmount = 1), QueryStat(asStat); OnTrackedStatsEvent(asStat, aiValue) at a threshold.
+	V.RegisterNative(Game, TEXT("IncrementStat"), [this, Int](FNativeCall& C)
+	{
+		if (!C.Args.Num()) return;
+		const FString Stat = C.Args[0].AsString();
+		int32& Value = State->Stats.FindOrAdd(Stat.ToLower());
+		const int32 Before = Value;
+		Value += Int(C, 1, 1);
+		for (int32 i = StatWatches.Num() - 1; i >= 0; --i)
+		{
+			const FStatWatch& W = StatWatches[i];
+			const TSharedPtr<FScriptInstance> L = W.Listener.Pin();
+			if (!L) { StatWatches.RemoveAt(i); continue; }
+			if (!W.Stat.Equals(Stat, ESearchCase::IgnoreCase) || Before >= W.Threshold || Value < W.Threshold) continue;
+			VM->Call(L, TEXT("OnTrackedStatsEvent"), { SV::MakeString(Stat), SV::MakeInt(Value) });
+		}
+	});
+	V.RegisterNative(Game, TEXT("QueryStat"), [this](FNativeCall& C) { C.Result = SV::MakeInt(C.Args.Num() ? State->Stats.FindRef(C.Args[0].AsString().ToLower()) : 0); });
+	V.RegisterNative(Script, TEXT("RegisterForTrackedStatsEvent"), [this, Int](FNativeCall& C)
+	{
+		if (C.Self && C.Args.Num()) StatWatches.Add({ C.Self, C.Args[0].AsString(), Int(C, 1, 0) });
+	});
+	V.RegisterNative(Script, TEXT("UnregisterForTrackedStatsEvent"), [this](FNativeCall& C)
+	{
+		const FString Stat = C.Args.Num() ? C.Args[0].AsString() : FString();
+		StatWatches.RemoveAll([&](const FStatWatch& W) { return W.Listener.Pin() == C.Self && W.Stat.Equals(Stat, ESearchCase::IgnoreCase); });
+	});
+
+	// ---------------------------------------------------------------- game events by registration
+	// Teleports fire (NotifyPlayerTeleport); sleeping, waiting, tutorials, camera states and radiation damage don't happen
+	// here yet, so those registrations wait for events that don't come (as in a game where the player never sleeps).
+	for (const TCHAR* Name : { TEXT("PlayerTeleport"), TEXT("PlayerSleep"), TEXT("PlayerWait"), TEXT("TutorialEvent"), TEXT("CameraState"),
+		TEXT("RadiationDamageEvent"), TEXT("MagicEffectApplyEvent") })
+	{
+		const FName Registration(Name);
+		V.RegisterNative(Script, FName(*FString::Printf(TEXT("RegisterFor%s"), Name)), [this, Registration](FNativeCall& C)
+		{
+			if (C.Self) GameEventListeners.FindOrAdd(Registration).AddUnique(C.Self);
+		});
+		V.RegisterNative(Script, FName(*FString::Printf(TEXT("UnregisterFor%s"), Name)), [this, Registration](FNativeCall& C)
+		{
+			if (TArray<TWeakPtr<FScriptInstance>>* L = GameEventListeners.Find(Registration)) L->RemoveAll([&](const TWeakPtr<FScriptInstance>& W) { return W.Pin() == C.Self; });
+		});
+	}
+	V.RegisterNative(Script, TEXT("UnregisterForAllTutorialEvents"), [this](FNativeCall& C)
+	{
+		if (TArray<TWeakPtr<FScriptInstance>>* L = GameEventListeners.Find(TEXT("TutorialEvent"))) L->RemoveAll([&](const TWeakPtr<FScriptInstance>& W) { return W.Pin() == C.Self; });
+	});
+	// Keys and controls (the script extender's): RegisterForKey(aiKeyCode), RegisterForControl(asControl), Input.GetMappedKey.
+	V.RegisterNative(Script, TEXT("RegisterForKey"), [this, Int](FNativeCall& C) { if (C.Self) KeyListeners.FindOrAdd(Int(C, 0, 0)).AddUnique(C.Self); });
+	V.RegisterNative(Script, TEXT("UnregisterForKey"), [this, Int](FNativeCall& C)
+	{
+		if (TArray<TWeakPtr<FScriptInstance>>* L = KeyListeners.Find(Int(C, 0, 0))) L->RemoveAll([&](const TWeakPtr<FScriptInstance>& W) { return W.Pin() == C.Self; });
+	});
+	V.RegisterNative(Script, TEXT("UnregisterForAllKeys"), [this](FNativeCall& C)
+	{
+		for (TPair<int32, TArray<TWeakPtr<FScriptInstance>>>& L : KeyListeners) L.Value.RemoveAll([&](const TWeakPtr<FScriptInstance>& W) { return W.Pin() == C.Self; });
+	});
+	V.RegisterNative(Script, TEXT("RegisterForControl"), [this](FNativeCall& C) { if (C.Self && C.Args.Num()) ControlListeners.FindOrAdd(C.Args[0].AsString().ToLower()).AddUnique(C.Self); });
+	V.RegisterNative(Script, TEXT("UnregisterForControl"), [this](FNativeCall& C)
+	{
+		if (TArray<TWeakPtr<FScriptInstance>>* L = C.Args.Num() ? ControlListeners.Find(C.Args[0].AsString().ToLower()) : nullptr) L->RemoveAll([&](const TWeakPtr<FScriptInstance>& W) { return W.Pin() == C.Self; });
+	});
+	V.RegisterNative(Script, TEXT("UnregisterForAllControls"), [this](FNativeCall& C)
+	{
+		for (TPair<FString, TArray<TWeakPtr<FScriptInstance>>>& L : ControlListeners) L.Value.RemoveAll([&](const TWeakPtr<FScriptInstance>& W) { return W.Pin() == C.Self; });
+	});
+	// GetMappedKey(asControl, aiDevice = 0xFF): the control's key (keyboard and mouse: the game's defaults); 0xFF if none.
+	V.RegisterNative(TEXT("Input"), TEXT("GetMappedKey"), [](FNativeCall& C)
+	{
+		const int32 Key = C.Args.Num() ? CEWorld::DefaultControlKey(C.Args[0].AsString()) : 0;
+		C.Result = SV::MakeInt(Key ? Key : 0xFF);
+	});
+	V.RegisterNative(TEXT("Input"), TEXT("GetMappedControl"), [Int](FNativeCall& C) { C.Result = SV::MakeString(CEWorld::ControlOfKey(Int(C, 0, 0))); });
+
+	// Distance events: RegisterForDistanceLessThanEvent(akObj1, akObj2, afDistance) (game units), one-shot.
+	for (const bool bLess : { true, false })
+	{
+		V.RegisterNative(Script, bLess ? TEXT("RegisterForDistanceLessThanEvent") : TEXT("RegisterForDistanceGreaterThanEvent"), [this, Float, bLess](FNativeCall& C)
+		{
+			if (!C.Self) return;
+			const FFormKey A = ArgForm(C, 0), B = ArgForm(C, 1);
+			DistanceWatches.RemoveAll([&](const FDistanceWatch& W) { return W.Listener.Pin() == C.Self && W.A == A && W.B == B; });
+			DistanceWatches.Add({ C.Self, A, B, Float(C, 2, 0.f), bLess });
+		});
+	}
+	V.RegisterNative(Script, TEXT("UnregisterForDistanceEvents"), [this](FNativeCall& C)
+	{
+		const FFormKey A = ArgForm(C, 0), B = ArgForm(C, 1);
+		DistanceWatches.RemoveAll([&](const FDistanceWatch& W) { return W.Listener.Pin() == C.Self && ((W.A == A && W.B == B) || (W.A == B && W.B == A)); });
+	});
+}
+
+void UCEScriptSubsystem::TickMoreNatives(float DeltaTime)
+{
+	if ((DistanceClock += DeltaTime) < 0.25f || DistanceWatches.IsEmpty()) return;
+	DistanceClock = 0.f;
+	// Checked against a copy: the events' handlers register more.
+	TArray<FDistanceWatch> Fire;
+	for (int32 i = DistanceWatches.Num() - 1; i >= 0; --i)
+	{
+		const FDistanceWatch& W = DistanceWatches[i];
+		if (!W.Listener.IsValid()) { DistanceWatches.RemoveAt(i); continue; }
+		FPlacement PA, PB;
+		if (!LocateReference(W.A, PA) || !LocateReference(W.B, PB)) continue;
+		const float D = FVector3f::Dist(PA.Position, PB.Position);
+		if (W.bLess ? D >= W.Distance : D <= W.Distance) continue;
+		Fire.Add(W);
+		DistanceWatches.RemoveAt(i);
+	}
+	for (const FDistanceWatch& W : Fire)
+	{
+		FPlacement PA, PB;
+		LocateReference(W.A, PA);
+		LocateReference(W.B, PB);
+		if (const TSharedPtr<FScriptInstance> L = W.Listener.Pin())
+		{
+			VM->Call(L, W.bLess ? TEXT("OnDistanceLessThan") : TEXT("OnDistanceGreaterThan"),
+				{ FormValue(W.A, TEXT("ObjectReference")), FormValue(W.B, TEXT("ObjectReference")), SV::MakeFloat(FVector3f::Dist(PA.Position, PB.Position)) });
+		}
+	}
+}

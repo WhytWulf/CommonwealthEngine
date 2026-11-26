@@ -3108,6 +3108,12 @@ void ACECharacter::JumpOrRise()
 	}
 }
 
+bool ACECharacter::IsSprintingNow() const
+{
+	const UCharacterMovementComponent* Move = GetCharacterMovement();
+	return Move && Move->MaxWalkSpeed >= SprintSpeed && GetVelocity().Size2D() > WalkSpeed * 1.05f;
+}
+
 void ACECharacter::SetSprint(bool bOn)
 {
 	UCharacterMovementComponent* Move = GetCharacterMovement();

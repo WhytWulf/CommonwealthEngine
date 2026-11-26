@@ -27,6 +27,8 @@ public:
 		bool bDeleted = false;
 		/** Placed references: persistent (record flag 0x400). */
 		bool bPersistent = false;
+		/** A partial form (FRecordData::FlagPartialForm): read laid over the versions before it. */
+		bool bPartial = false;
 	};
 
 	using FPathResolver = TFunctionRef<FString(const FString& PluginFileName)>;
@@ -138,6 +140,9 @@ private:
 
 	TArray<TUniquePtr<FPluginFile>> Plugins;
 	TMap<FFormKey, FLocation> Locations;
+	/** Every version, in load order, of forms with a partial override. */
+	TMap<FFormKey, TArray<FLocation>> PartialHistory;
+	bool ReadLocation(const FLocation& Location, FRecordData& Out, FString& OutError) const;
 	TMap<FFormKey, FFormKey> ReferenceCell;
 	TMap<FFormKey, FFormKey> NavmeshCell;
 	TMap<FFormKey, FFormKey> InfoTopic;

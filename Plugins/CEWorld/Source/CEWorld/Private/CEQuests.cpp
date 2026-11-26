@@ -32,6 +32,7 @@ bool FCEQuests::Start(const FFormKey& Quest)
 		else if (Filled.IsSet() && !Alias.IsOptional())
 		{
 			UE_LOG(LogCEWorld, Log, TEXT("Quest %s doesn't start: alias %d (%s) found nothing"), *Quest.ToString(), Alias.Id, *Alias.Name);
+			Refusals.Add(Quest, FString::Printf(TEXT("alias %s found nothing"), *Alias.Name));
 			TArray<int32> Ids;
 			State(Quest).Aliases.GetKeys(Ids);
 			for (int32 Id : Ids) ClearAlias(Quest, Id);

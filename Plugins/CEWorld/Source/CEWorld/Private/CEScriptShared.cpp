@@ -174,6 +174,15 @@ FString UCEScriptSubsystem::ExpandQuestText(const FFormKey& Quest, const FString
 					break;
 				}
 			}
+			else if (Key.StartsWith(TEXT("Token"), ESearchCase::IgnoreCase) && State)
+			{
+				// AddTextReplacementData(label, form): the form's name.
+				if (const FFormKey* Form = State->TextTokens.Find(Name.ToLower()))
+				{
+					Value = Data->GetDisplayName(*Form);
+					bDone = true;
+				}
+			}
 			else if (Key.Equals(TEXT("Global"), ESearchCase::IgnoreCase))
 			{
 				const FFormKey Global = Data->GetDatabase().FindByEditorId(Tag("GLOB"), Name);

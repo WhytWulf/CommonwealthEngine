@@ -9,7 +9,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 5;
+	constexpr uint32 SubsystemVersion = 6;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -128,6 +128,8 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	Ar << S.WorkshopPlaced << S.WorkshopRemoved;
 	Ar << S.WorkshopWires;
 	Ar << BrokenLights;
+	Ar << S.FactionReactions << S.Ghosts << S.Restrained << S.Unconscious << S.IgnoringFriendlyHits << S.CrimeFactions << S.Outfits << S.MotionTypes
+		<< S.ClearedLocations << S.EverClearedLocations << S.Stats << S.TextTokens << S.AppliedAliases << S.ReferenceMods << S.LocationKeywordData;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -285,6 +287,11 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	if (Version >= 4) Ar << S.WorkshopWires;
 	BrokenLights.Reset();
 	if (Version >= 5) Ar << BrokenLights;
+	if (Version >= 6)
+	{
+		Ar << S.FactionReactions << S.Ghosts << S.Restrained << S.Unconscious << S.IgnoringFriendlyHits << S.CrimeFactions << S.Outfits << S.MotionTypes
+			<< S.ClearedLocations << S.EverClearedLocations << S.Stats << S.TextTokens << S.AppliedAliases << S.ReferenceMods << S.LocationKeywordData;
+	}
 	OnBrokenLightsReset.Broadcast();
 
 	R.ReadVM();

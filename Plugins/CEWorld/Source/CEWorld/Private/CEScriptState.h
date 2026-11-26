@@ -83,6 +83,28 @@ struct FCEScriptState
 	TSet<FFormKey> Essential;
 	TSet<FFormKey> Protected;
 	TSet<FFormKey> Teammates;
+	/** Faction relations scripts set (SetEnemy / SetAlly): (faction, other) -> 0 neutral, 1 enemy, 2 ally, 3 friend. */
+	TMap<TPair<FFormKey, FFormKey>, int32> FactionReactions;
+	/** Actor and reference states scripts set (CEMoreNatives.cpp). */
+	TSet<FFormKey> Ghosts;
+	TSet<FFormKey> Restrained;
+	TSet<FFormKey> Unconscious;
+	TSet<FFormKey> IgnoringFriendlyHits;
+	TMap<FFormKey, FFormKey> CrimeFactions;
+	TMap<FFormKey, FFormKey> Outfits;
+	TMap<FFormKey, int32> MotionTypes;
+	TSet<FFormKey> ClearedLocations;
+	TSet<FFormKey> EverClearedLocations;
+	/** Game.IncrementStat / QueryStat (lower-cased names). */
+	TMap<FString, int32> Stats;
+	/** ObjectReference.AddTextReplacementData(label, form): <Token.Name=label> in messages (lower-cased labels). */
+	TMap<FString, FFormKey> TextTokens;
+	/** ReferenceAlias.ApplyToRef: references given an alias's data (its packages) without filling it. */
+	TMap<FFormKey, TArray<TPair<FFormKey, int32>>> AppliedAliases;
+	/** ObjectReference.AttachMod / RemoveMod: object mods scripts put on placed references. */
+	TMap<FFormKey, TArray<FFormKey>> ReferenceMods;
+	/** Location.SetKeywordData(keyword, value): (location, keyword) -> value. */
+	TMap<TPair<FFormKey, FFormKey>, float> LocationKeywordData;
 	TSet<FFormKey> MapMarkers;
 	/** Map markers found (by going near, or AddToMap allowing fast travel): shown in full on the map. */
 	TSet<FFormKey> DiscoveredMarkers;

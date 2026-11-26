@@ -526,6 +526,18 @@ public:
 	/** Set by the game module: whether an actor is sneaking, and whether Observer has noticed it (always, if not). */
 	TFunction<bool(const FFormKey& Actor)> IsSneakingOf;
 	TFunction<bool(const FFormKey& Actor, const FFormKey& Observer)> IsDetectedByOf;
+	/** Set by the game module: what scripts ask of a character ("WeaponDrawn", "Sprinting", "Running", "Talking", "Equipped" Arg item, "Hostile" Arg actor). */
+	TFunction<bool(const FFormKey& Actor, FName Query, const FFormKey& Arg)> ActorQuery;
+	/** Set by the game module: a character's form ("EquippedWeapon", "Furniture"). */
+	TFunction<FFormKey(const FFormKey& Actor, FName Query)> ActorForm;
+	/** Set by the game module: scripts tell a character ("DrawWeapon", "UnequipAll", "SetOutfit" Arg outfit). */
+	TFunction<void(const FFormKey& Actor, FName Command, const FFormKey& Arg)> ActorCommand;
+	/** A faction's relation to another that scripts set (0 neutral, 1 enemy, 2 ally, 3 friend), -1 if none. */
+	int32 GetFactionReactionOverride(const FFormKey& Faction, const FFormKey& Other) const;
+	/** The player went somewhere else by a load door, fast travel or a script moving them (OnPlayerTeleport). */
+	void NotifyPlayerTeleport();
+	/** The (host) player pressed or let go of a key (CEWorld::ScanCodeOf): OnKeyDown/Up and OnControlDown/Up to the scripts registered. */
+	void OnPlayerKey(int32 ScanCode, bool bDown);
 
 	/** Sends an F4SE external event to its listeners (RegisterForExternalEvent). */
 	void SendExternalEvent(const FString& Event, const TArray<CEScript::FScriptValue>& Args);
@@ -537,6 +549,8 @@ public:
 	FString SurveyNatives(const FString& Path);
 	/** Every quest's alias fill methods, alias fields and flags, and the condition functions quests use; to Path. */
 	FString SurveyQuests(const FString& Path);
+	/** The mod audit (CEModAudit.cpp): per plugin in load order, written to Path; Only filters by plugin name. Returns the summary. */
+	FString AuditMods(const FString& Path, const FString& Only);
 	/** Natives called this session without an implementation, with call counts, most first. */
 	FString DescribeMissingNatives() const;
 
@@ -653,6 +667,25 @@ private:
 	void RegisterReferenceNatives();
 	/** The players: input enable layers, menus, camera, idles, image space effects (CEPlayerNatives.cpp). */
 	void RegisterPlayerNatives();
+	void RegisterMoreNatives();
+	/** A reference's linked reference by keyword: what scripts set, else its record's. */
+	FFormKey LinkedReference(const FFormKey& Reference, const FFormKey& Keyword);
+	void TickMoreNatives(float DeltaTime);
+	/** Script objects registered for a game event (RegisterForPlayerTeleport...), by registration name. */
+	TMap<FName, TArray<TWeakPtr<CEScript::FScriptInstance>>> GameEventListeners;
+	void SendGameEvent(FName Registration, FName Event, const TArray<CEScript::FScriptValue>& Args);
+	/** RegisterForDistanceLessThanEvent / GreaterThan: one-shot, checked a few times a second. */
+	struct FDistanceWatch { TWeakPtr<CEScript::FScriptInstance> Listener; FFormKey A, B; float Distance = 0.f; bool bLess = true; };
+	TArray<FDistanceWatch> DistanceWatches;
+	float DistanceClock = 0.f;
+	/** RegisterForTrackedStatsEvent(stat, threshold). */
+	struct FStatWatch { TWeakPtr<CEScript::FScriptInstance> Listener; FString Stat; int32 Threshold = 0; };
+	TArray<FStatWatch> StatWatches;
+	/** RegisterForKey (scan code) / RegisterForControl (control name, lower-cased). */
+	TMap<int32, TArray<TWeakPtr<CEScript::FScriptInstance>>> KeyListeners;
+	TMap<FString, TArray<TWeakPtr<CEScript::FScriptInstance>>> ControlListeners;
+	/** When each key went down (for OnKeyUp's held time). */
+	TMap<int32, double> KeysDown;
 	void TickPlayerNatives();
 	void UpdateInputLayers();
 	struct FInputLayer

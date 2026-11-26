@@ -238,6 +238,14 @@ public:
 	bool EquipItem(const FFormKey& Item, FString* OutError = nullptr);
 	/** Server: takes a worn item off, or unequips the weapon. */
 	void UnequipItem(const FFormKey& Item);
+	/** Takes off everything worn and holsters the weapon away (Actor.UnequipAll). */
+	void UnequipAll();
+	/** Dresses in an outfit (OTFT) instead of what it wears now: its items added if it hasn't them (Actor.SetOutfit). */
+	void SetOutfit(const FFormKey& Outfit);
+	/** Moving at sprint speed now. */
+	bool IsSprintingNow() const;
+	/** Whether it would fight Other (attacked by it, a crime, faction relations, aggression). */
+	bool IsHostileTo(const ACECharacter& Other) const;
 	/** Server: draws or holsters the weapon (fists if none). */
 	void SetWeaponDrawn(bool bDrawn);
 	/** Players: whether the Pip-Boy is on the arm (see bPipboyHidden). */
@@ -465,7 +473,6 @@ private:
 	int32 ChaseIndex = 0;
 	/** Server, each tick: finds someone to fight, closes in and attacks. True while it's fighting (the sandbox waits). */
 	bool TickCombat(float DeltaSeconds, double Now);
-	bool IsHostileTo(const ACECharacter& Other) const;
 	bool CanSee(const ACECharacter& Other) const;
 	/** An attack lands (its HitFrame, or its time): the target takes the damage if it's still in reach. */
 	void LandAttack();

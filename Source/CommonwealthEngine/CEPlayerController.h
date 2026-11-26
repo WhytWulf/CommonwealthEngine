@@ -510,6 +510,9 @@ public:
 	/** Alias fills and condition functions every quest uses (Saved/QuestSurvey.txt). */
 	UFUNCTION(Exec)
 	void questsurvey();
+	/** Per plugin in load order: masters, start-up quests running, scripts missing, script errors (Saved/ModAudit.txt). */
+	UFUNCTION(Exec)
+	void modaudit(const FString& Only = TEXT(""));
 	/** The game's quest console commands (quest by editor id or "Plugin.esm:hex"); host only. */
 	UFUNCTION(Exec)
 	void setstage(const FString& Quest, int32 Stage);
@@ -607,6 +610,8 @@ public:
 
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
+	/** Keys pressed and released go to scripts registered for them (the host's player: the scripts' player). */
+	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
 	/** When this client's -CEClientRun script started (its pawn arrived); -1 before. */
 	double ClientScriptStart = -1.0;
 

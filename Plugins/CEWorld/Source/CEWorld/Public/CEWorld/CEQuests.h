@@ -55,6 +55,10 @@ public:
 	bool IsRunning(const FFormKey& Quest) const;
 	bool IsStarting(const FFormKey& Quest) const;
 	bool IsCompleted(const FFormKey& Quest) const;
+	/** Times the quest has started (0: never ran). */
+	int32 GetStarts(const FFormKey& Quest) const { const FState* S = Find(Quest); return S ? S->Starts : 0; }
+	/** The required alias that last kept the quest from starting (empty: none did). */
+	FString GetRefusal(const FFormKey& Quest) const { const FString* R = Refusals.Find(Quest); return R ? *R : FString(); }
 	bool IsFailed(const FFormKey& Quest) const;
 	void CompleteQuest(const FFormKey& Quest);
 	void FailQuest(const FFormKey& Quest);
@@ -106,6 +110,7 @@ private:
 
 	FHost Host;
 	TMap<FFormKey, FState> Quests;
+	TMap<FFormKey, FString> Refusals;
 	/** Reference -> the aliases holding it. */
 	TMap<FFormKey, TArray<TPair<FFormKey, int32>>> Holders;
 	/** SetStage re-entered from a fragment: depth guard. */

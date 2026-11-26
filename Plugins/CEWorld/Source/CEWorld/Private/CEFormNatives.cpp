@@ -352,6 +352,8 @@ void UCEScriptSubsystem::RegisterFormNatives()
 			if (End >= Text.Len()) break;
 			Text = Text.Left(At) + FString::SanitizeFloat(C.Args[i].AsFloat(), 0) + Text.Mid(End + 1);
 		}
+		// Its quest's alias names, globals and script-set tokens (<Alias=...>, <Global=...>, <Token.Name=...>).
+		Text = ExpandQuestText(R.GetFormKey(Tag("QNAM")), Text);
 		UE_LOG(LogCEWorld, Log, TEXT("Scripts: message %s: %s"), *Me.ToString(), *Text);
 		// A message box (DNAM bit 0): the player picks a button, and the script carries on with its index.
 		uint32 Flags = 0;

@@ -190,6 +190,35 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			const ACECharacter* Body = Find(Actor);
 			return !Body || Body->IsDetectedBy(Find(Observer));
 		};
+		Scripts->ActorQuery = [Find](const FFormKey& Actor, FName Query, const FFormKey& Arg)
+		{
+			const ACECharacter* Body = Find(Actor);
+			if (!Body) return false;
+			const double Speed = Body->GetVelocity().Size2D();
+			if (Query == TEXT("WeaponDrawn")) return Body->IsWeaponDrawn();
+			if (Query == TEXT("Sprinting")) return Body->IsSprintingNow();
+			if (Query == TEXT("Running")) return Speed > 250.0;
+			if (Query == TEXT("Talking")) return Body->IsInConversation();
+			if (Query == TEXT("Equipped")) return Body->IsEquipped(Arg);
+			if (Query == TEXT("Hostile")) { const ACECharacter* Other = Find(Arg); return Other && Body->IsHostileTo(*Other); }
+			return false;
+		};
+		Scripts->ActorForm = [Find](const FFormKey& Actor, FName Query)
+		{
+			const ACECharacter* Body = Find(Actor);
+			if (!Body) return FFormKey();
+			if (Query == TEXT("EquippedWeapon")) return Body->GetEquippedWeapon();
+			if (Query == TEXT("Furniture")) return Body->GetFurnitureInUse();
+			return FFormKey();
+		};
+		Scripts->ActorCommand = [Find](const FFormKey& Actor, FName Command, const FFormKey& Arg)
+		{
+			ACECharacter* Body = Find(Actor);
+			if (!Body) return;
+			if (Command == TEXT("DrawWeapon")) Body->SetWeaponDrawn(true);
+			else if (Command == TEXT("UnequipAll")) Body->UnequipAll();
+			else if (Command == TEXT("SetOutfit")) Body->SetOutfit(Arg);
+		};
 		// Message boxes and the menus scripts open go to the host (the first player): one answer is the game's.
 		auto Host = [WeakWorld]() -> ACEPlayerController*
 		{
@@ -745,6 +774,7 @@ void ACEGameMode::TickPendingLoads()
 			UE_LOG(LogCommonwealth, Log, TEXT("Travelled to %s in %.2f s"), *Arrival.Name, FPlatformTime::Seconds() - Arrival.Start);
 		}
 		if (Arrival.OnArrived) Arrival.OnArrived();
+		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->NotifyPlayerTeleport();
 	}
 	if (!AfterTravel.IsEmpty() && !PendingTravel && !PendingArrival && !StartCenter)
 	{

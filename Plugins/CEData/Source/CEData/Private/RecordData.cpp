@@ -149,3 +149,122 @@ bool FRecordData::ReadAt(FArchive& Ar, int64 Offset, FName Plugin, TConstArrayVi
 	}
 	return Out.ParseFields(OutError);
 }
+
+void FRecordData::AppendField(TArray<uint8>& Data, uint32 Tag, TConstArrayView<uint8> Bytes)
+{
+	auto Put = [&Data](const void* P, int32 N) { Data.Append(static_cast<const uint8*>(P), N); };
+	if (Bytes.Num() > 0xFFFF)
+	{
+		const uint32 X = CEData::MakeTag("XXXX");
+		const uint16 Four = 4, Zero = 0;
+		const uint32 Size = uint32(Bytes.Num());
+		Put(&X, 4); Put(&Four, 2); Put(&Size, 4);
+		Put(&Tag, 4); Put(&Zero, 2);
+	}
+	else
+	{
+		const uint16 Size = uint16(Bytes.Num());
+		Put(&Tag, 4); Put(&Size, 2);
+	}
+	Data.Append(Bytes.GetData(), Bytes.Num());
+}
+
+namespace
+{
+	/** Fields that belong with the one before them (a condition's string parameters) group under its tag. */
+	uint32 GroupTag(uint32 Tag)
+	{
+		if (Tag == CEData::MakeTag("CIS1") || Tag == CEData::MakeTag("CIS2")) return CEData::MakeTag("CTDA");
+		return Tag;
+	}
+
+	/** A quest's sections: 0 before NEXT (dialogue conditions...), 1 from NEXT (event conditions), 2 stages, 3 objectives, 4 aliases. */
+	TArray<int32> QuestSections(const FRecordData& R)
+	{
+		TArray<int32> Out;
+		int32 S = 0;
+		for (const FRecordData::FField& F : R.Fields)
+		{
+			if (F.Tag == CEData::MakeTag("NEXT") && S < 1) S = 1;
+			else if (F.Tag == CEData::MakeTag("INDX") && S < 2) S = 2;
+			else if (F.Tag == CEData::MakeTag("QOBJ") && S < 3) S = 3;
+			else if ((F.Tag == CEData::MakeTag("ANAM") || F.Tag == CEData::MakeTag("ALST") || F.Tag == CEData::MakeTag("ALLS")) && S < 4) S = 4;
+			Out.Add(S);
+		}
+		return Out;
+	}
+}
+
+bool CEData::MergePartialRecord(const FRecordData& Base, const FRecordData& Partial, FRecordData& Out)
+{
+	const uint32 Edid = MakeTag("EDID"), Next = MakeTag("NEXT");
+	bool bChanges = false;
+	for (const FRecordData::FField& F : Partial.Fields) bChanges |= F.Tag != Edid;
+	if (!bChanges)
+	{
+		Out = Base;
+		return true;
+	}
+	// The partial's form IDs read against its masters; the earlier version's must read the same against them.
+	if (Base.Plugin != Partial.Plugin)
+	{
+		if (Partial.Masters.Num() <= Base.Masters.Num() || Partial.Masters[Base.Masters.Num()] != Base.Plugin) return false;
+		for (int32 i = 0; i < Base.Masters.Num(); ++i) if (Partial.Masters[i] != Base.Masters[i]) return false;
+	}
+	const bool bQuest = Partial.Type == MakeTag("QUST");
+	const TArray<int32> BaseSection = bQuest ? QuestSections(Base) : TArray<int32>();
+	const TArray<int32> PartSection = bQuest ? QuestSections(Partial) : TArray<int32>();
+	auto SectionOf = [bQuest](const TArray<int32>& Sections, int32 i) { return bQuest ? Sections[i] : 0; };
+	const int32 NumSections = bQuest ? 5 : 1;
+
+	TArray<uint8> Data;
+	auto Emit = [&Data](const FRecordData& R, const FRecordData::FField& F) { FRecordData::AppendField(Data, F.Tag, TConstArrayView<uint8>(R.Data.GetData() + F.Offset, F.Size)); };
+	for (int32 Section = 0; Section < NumSections; ++Section)
+	{
+		TSet<uint32> PartialTags;
+		bool bPartialHas = false;
+		for (int32 i = 0; i < Partial.Fields.Num(); ++i)
+		{
+			if (SectionOf(PartSection, i) != Section) continue;
+			PartialTags.Add(GroupTag(Partial.Fields[i].Tag));
+			bPartialHas |= Partial.Fields[i].Tag != Edid && Partial.Fields[i].Tag != Next;
+		}
+		if (Section >= 2 && bPartialHas)
+		{
+			// Stages, objectives and aliases are lists: the partial's replace the earlier ones whole.
+			for (int32 i = 0; i < Partial.Fields.Num(); ++i) if (SectionOf(PartSection, i) == Section) Emit(Partial, Partial.Fields[i]);
+			continue;
+		}
+		// Field by field: each kind the partial has replaces that kind, where it first was.
+		TSet<uint32> Done;
+		for (int32 i = 0; i < Base.Fields.Num(); ++i)
+		{
+			if (SectionOf(BaseSection, i) != Section) continue;
+			const uint32 Group = GroupTag(Base.Fields[i].Tag);
+			if (!PartialTags.Contains(Group)) { Emit(Base, Base.Fields[i]); continue; }
+			if (Done.Contains(Group)) continue;
+			Done.Add(Group);
+			for (int32 j = 0; j < Partial.Fields.Num(); ++j)
+			{
+				if (SectionOf(PartSection, j) == Section && GroupTag(Partial.Fields[j].Tag) == Group) Emit(Partial, Partial.Fields[j]);
+			}
+		}
+		for (int32 j = 0; j < Partial.Fields.Num(); ++j)
+		{
+			if (SectionOf(PartSection, j) == Section && !Done.Contains(GroupTag(Partial.Fields[j].Tag))) Emit(Partial, Partial.Fields[j]);
+		}
+	}
+	FRecordData Merged;
+	Merged.Type = Partial.Type;
+	Merged.Flags = Partial.Flags & ~FRecordData::FlagPartialForm;
+	Merged.FormVersion = Partial.FormVersion;
+	Merged.Form = Partial.Form;
+	Merged.Plugin = Partial.Plugin;
+	Merged.Masters = Partial.Masters;
+	Merged.BaseOverride = Partial.BaseOverride;
+	Merged.Data = MoveTemp(Data);
+	FString Error;
+	if (!Merged.ParseFields(Error)) return false;
+	Out = MoveTemp(Merged);
+	return true;
+}

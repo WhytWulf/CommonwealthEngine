@@ -49,6 +49,7 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 	CellLand.Reset();
 	Worlds.Reset();
 	WorldGrids.Reset();
+	PartialHistory.Reset();
 
 	for (const FLoadOrder::FEntry& Entry : LoadOrder.GetEntries())
 	{
@@ -62,7 +63,18 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 		const bool bOk = CEData::ScanPlugin(File->Path, Entry.Header, Scan, OutError, [&](const FPluginRecordInfo& Info)
 		{
 			// Later plugins overwrite earlier ones: the last record wins.
-			Locations.Add(Info.Form, FLocation{ PluginIndex, Info.Offset, Info.Type, Info.IsDeleted(), Info.IsPersistent() });
+			FLocation Location{ PluginIndex, Info.Offset, Info.Type, Info.IsDeleted(), Info.IsPersistent() };
+			// Partial forms (quests and topics adding to others', cells and worldspaces changing a few fields) keep
+			// what they don't have from the version before: remember the versions.
+			Location.bPartial = (Info.Flags & FRecordData::FlagPartialForm) && (Info.Type == CEData::MakeTag("QUST") || Info.Type == CEData::MakeTag("DIAL")
+				|| Info.Type == CEData::MakeTag("CELL") || Info.Type == CEData::MakeTag("WRLD"));
+			if (const FLocation* Previous = Locations.Find(Info.Form); Previous && (Location.bPartial || PartialHistory.Contains(Info.Form)))
+			{
+				TArray<FLocation>& History = PartialHistory.FindOrAdd(Info.Form);
+				if (History.IsEmpty()) History.Add(*Previous);
+				History.Add(Location);
+			}
+			Locations.Add(Info.Form, Location);
 			if (Info.Type == CEData::MakeTag("CELL"))
 			{
 				if (Info.bNewForm)
@@ -129,6 +141,22 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 	return true;
 }
 
+bool FFormDatabase::ReadLocation(const FLocation& Location, FRecordData& Out, FString& OutError) const
+{
+	const FPluginFile& File = *Plugins[Location.Plugin];
+	FScopeLock Lock(&File.Lock);
+	if (!File.Reader)
+	{
+		File.Reader.Reset(IFileManager::Get().CreateFileReader(*File.Path));
+		if (!File.Reader)
+		{
+			OutError = FString::Printf(TEXT("Cannot open '%s'"), *File.Path);
+			return false;
+		}
+	}
+	return FRecordData::ReadAt(*File.Reader, Location.Offset, File.Name, File.Masters, Out, OutError);
+}
+
 bool FFormDatabase::Read(const FFormKey& Form, FRecordData& Out, FString& OutError) const
 {
 	const FLocation* Location = Locations.Find(Form);
@@ -137,19 +165,27 @@ bool FFormDatabase::Read(const FFormKey& Form, FRecordData& Out, FString& OutErr
 		OutError = FString::Printf(TEXT("Form %s not found"), *Form.ToString());
 		return false;
 	}
-	const FPluginFile& File = *Plugins[Location->Plugin];
+	if (!ReadLocation(*Location, Out, OutError)) return false;
+	if (const TArray<FLocation>* History = Location->bPartial ? PartialHistory.Find(Form) : nullptr)
 	{
-		FScopeLock Lock(&File.Lock);
-		if (!File.Reader)
+		// The last whole version, then each partial over it in load order.
+		int32 First = History->Num() - 1;
+		while (First > 0 && (*History)[First].bPartial) --First;
+		FRecordData Merged;
+		if (ReadLocation((*History)[First], Merged, OutError))
 		{
-			File.Reader.Reset(IFileManager::Get().CreateFileReader(*File.Path));
-			if (!File.Reader)
+			for (int32 i = First + 1; i < History->Num(); ++i)
 			{
-				OutError = FString::Printf(TEXT("Cannot open '%s'"), *File.Path);
-				return false;
+				FRecordData Partial;
+				if (i == History->Num() - 1) Partial = Out;
+				else if (!ReadLocation((*History)[i], Partial, OutError)) continue;
+				FRecordData Next;
+				if (CEData::MergePartialRecord(Merged, Partial, Next)) Merged = MoveTemp(Next);
+				else Merged = MoveTemp(Partial); // (masters that don't line up: the partial alone, as before)
 			}
+			Out = MoveTemp(Merged);
 		}
-		if (!FRecordData::ReadAt(*File.Reader, Location->Offset, File.Name, File.Masters, Out, OutError)) return false;
+		OutError.Reset();
 	}
 	// Outside the file's lock: deciding a swap can read the reference's cell and location.
 	if (BaseSwapper && (Out.Type == CEData::MakeTag("REFR") || Out.Type == CEData::MakeTag("ACHR")))

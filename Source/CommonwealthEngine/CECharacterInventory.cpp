@@ -248,3 +248,26 @@ void ACECharacter::UpdateWeapon()
 	// The behaviour graph follows: the weapon's subgraph while drawn, the movement type while holstered.
 	if (Weapon != BehaviorWeapon || bWeaponDrawn != bBehaviorDrawn) BuildBehavior();
 }
+
+void ACECharacter::UnequipAll()
+{
+	TArray<FCEFormRef> Worn = Appearance.Worn;
+	for (const FCEFormRef& Item : Worn) UnequipItem(Item.ToKey());
+	if (!EquippedWeapon.ToKey().IsNull()) UnequipItem(EquippedWeapon.ToKey());
+}
+
+void ACECharacter::SetOutfit(const FFormKey& Outfit)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data || Outfit.IsNull()) return;
+	const TArray<FFormKey> Items = CEWorld::OutfitItems(*Data, Outfit, GetTypeHash(GetScriptReference()));
+	TArray<FCEFormRef> Worn = Appearance.Worn;
+	for (const FCEFormRef& Item : Worn) UnequipItem(Item.ToKey());
+	for (const FFormKey& Item : Items)
+	{
+		if (!Inventory.ContainsByPredicate([&Item](const FCEInventoryItem& I) { return I.Item.ToKey() == Item; })) AddItem(Item, 1);
+		EquipItem(Item);
+	}
+}

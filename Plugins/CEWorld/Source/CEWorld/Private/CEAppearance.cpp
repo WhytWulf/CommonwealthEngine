@@ -203,27 +203,32 @@ FCEAppearance CEWorld::AppearanceOf(const FCEGameData& Data, const FFormKey& Bas
 	FNpcInfo Dresser;
 	if (ReadAs(Data, ResolveNpc(Data, Base, FNpcInfo::UseInventory, Seed), Dresser, &CEData::DecodeNpc) && !Dresser.DefaultOutfit.IsNull())
 	{
-		FRecordData Record;
-		FString Error;
-		TArray<FFormKey> Items;
-		if (Data.GetDatabase().Read(Dresser.DefaultOutfit, Record, Error) && CEData::DecodeOutfit(Record, Items))
+		for (const FFormKey& Item : CEWorld::OutfitItems(Data, Dresser.DefaultOutfit, Seed)) Out.Worn.Add(Item);
+	}
+	return Out;
+}
+
+TArray<FFormKey> CEWorld::OutfitItems(const FCEGameData& Data, const FFormKey& Outfit, uint32 Seed)
+{
+	TArray<FFormKey> Out;
+	FRecordData Record;
+	FString Error;
+	TArray<FFormKey> Items;
+	if (!Data.GetDatabase().Read(Outfit, Record, Error) || !CEData::DecodeOutfit(Record, Items)) return Out;
+	uint32 Pick = Seed ^ 0x9E3779B9u;
+	for (FFormKey Item : Items)
+	{
+		for (int32 Depth = 0; Depth < 8 && !Item.IsNull(); ++Depth)
 		{
-			uint32 Pick = Seed ^ 0x9E3779B9u;
-			for (FFormKey Item : Items)
-			{
-				for (int32 Depth = 0; Depth < 8 && !Item.IsNull(); ++Depth)
-				{
-					FRecordData ItemRecord;
-					if (!Data.GetDatabase().Read(Item, ItemRecord, Error)) { Item = FFormKey(); break; }
-					if (ItemRecord.Type == CEData::MakeTag("ARMO")) break;
-					FLeveledList List;
-					if (!CEData::DecodeLeveledList(ItemRecord, List) || List.Entries.IsEmpty()) { Item = FFormKey(); break; }
-					Item = List.Entries[int32(Pick % uint32(List.Entries.Num()))].Form;
-					Pick = Pick * 1103515245u + 12345u;
-				}
-				if (!Item.IsNull()) Out.Worn.Add(Item);
-			}
+			FRecordData ItemRecord;
+			if (!Data.GetDatabase().Read(Item, ItemRecord, Error)) { Item = FFormKey(); break; }
+			if (ItemRecord.Type == CEData::MakeTag("ARMO")) break;
+			FLeveledList List;
+			if (!CEData::DecodeLeveledList(ItemRecord, List) || List.Entries.IsEmpty()) { Item = FFormKey(); break; }
+			Item = List.Entries[int32(Pick % uint32(List.Entries.Num()))].Form;
+			Pick = Pick * 1103515245u + 12345u;
 		}
+		if (!Item.IsNull()) Out.Add(Item);
 	}
 	return Out;
 }

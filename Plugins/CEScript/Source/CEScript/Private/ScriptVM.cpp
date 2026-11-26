@@ -178,6 +178,16 @@ namespace CEScript
 			const int32 Line = P.Lines.IsValidIndex(Fr.PC) ? P.Lines[Fr.PC] : -1;
 			Where += FString::Printf(TEXT("\n\t[%s].%s.%s() - line %d"), *Fr.F->Class->Name.ToString(), *Fr.F->State.ToString(), *P.Name.ToString(), Line);
 		}
+		if (S.Frames.Num())
+		{
+			auto Note = [&Message](FClassIssues& Issues)
+			{
+				++Issues.Errors;
+				if (Issues.Samples.Num() < 3 && !Issues.Samples.Contains(Message)) Issues.Samples.Add(Message);
+			};
+			if (const TSharedPtr<FScriptGameObject> Owner = S.Frames[0].Self ? S.Frames[0].Self->Owner.Pin() : nullptr) Note(IssuesByOwner.FindOrAdd(Owner->HostId));
+			else Note(IssuesByClass.FindOrAdd(S.Frames[0].F->Class->Name));
+		}
 		// The same error at the same place (a script retrying in a loop) is logged a few times, then counted.
 		FString Text = FString::Printf(TEXT("error: %s%s"), *Message, *Where);
 		int32& Seen = ErrorCounts.FindOrAdd(GetTypeHash(Text));
@@ -749,7 +759,13 @@ namespace CEScript
 		if (!Native)
 		{
 			// The type's default, as the game gives for a native it can't run; logged once per native.
-			int32& Count = MissingNatives.FindOrAdd(FName(*FString::Printf(TEXT("%s.%s"), *F->Class->Name.ToString(), *F->Pex->Name.ToString())));
+			const FName NativeName(*FString::Printf(TEXT("%s.%s"), *F->Class->Name.ToString(), *F->Pex->Name.ToString()));
+			if (S.Frames.Num())
+			{
+				if (const TSharedPtr<FScriptGameObject> Owner = S.Frames[0].Self ? S.Frames[0].Self->Owner.Pin() : nullptr) IssuesByOwner.FindOrAdd(Owner->HostId).MissingNatives.Add(NativeName);
+				else IssuesByClass.FindOrAdd(S.Frames[0].F->Class->Name).MissingNatives.Add(NativeName);
+			}
+			int32& Count = MissingNatives.FindOrAdd(NativeName);
 			if (Count++ == 0) Error(S, FString::Printf(TEXT("native %s.%s isn't implemented (returns its default; logged once)"), *F->Class->Name.ToString(), *F->Pex->Name.ToString()));
 			Write(Caller, *Dest, Default(F->Pex->ReturnType, FPexValue(), *F->Class->File));
 			return true;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "CEWorld/CEInputCodes.h"
 #include "CEData/McmPresets.h"
 #include "CEWorkshopMode.h"
 #include "Components/StaticMeshComponent.h"
@@ -527,6 +528,23 @@ void ACEPlayerController::questsurvey()
 	if (!Scripts) return;
 	const FString Summary = Scripts->SurveyQuests(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("QuestSurvey.txt")));
 	UE_LOG(LogCommonwealth, Log, TEXT("questsurvey: written (%d characters)"), Summary.Len());
+}
+
+bool ACEPlayerController::InputKey(const FInputKeyEventArgs& Params)
+{
+	const bool bHandled = Super::InputKey(Params);
+	if ((Params.Event == IE_Pressed || Params.Event == IE_Released) && IsLocalController() && HasAuthority())
+	{
+		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->OnPlayerKey(CEWorld::ScanCodeOf(Params.Key), Params.Event == IE_Pressed);
+	}
+	return bHandled;
+}
+
+void ACEPlayerController::modaudit(const FString& Only)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	UE_LOG(LogCommonwealth, Log, TEXT("modaudit: %s"), *Scripts->AuditMods(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("ModAudit.txt")), Only));
 }
 
 namespace

@@ -187,6 +187,18 @@ namespace CEScript
 		/** Natives scripts called that have no implementation ("Class.Function") and how many calls each got (they
 		 * return their type's default; each is logged once). */
 		const TMap<FName, int32>& GetMissingNatives() const { return MissingNatives; }
+		/** Problems by the script whose code started the stack, for stacks no object started (global functions), for audits. */
+		struct FClassIssues
+		{
+			int32 Errors = 0;
+			TArray<FString> Samples;
+			TSet<FName> MissingNatives;
+		};
+		const TMap<FName, FClassIssues>& GetIssuesByClass() const { return IssuesByClass; }
+		/** Problems by the host object whose script started the stack (HostId). */
+		const TMap<uint64, FClassIssues>& GetIssuesByOwner() const { return IssuesByOwner; }
+		/** Scripts asked for that no file provides. */
+		const TSet<FName>& GetMissingScripts() const { return Missing; }
 		int32 NumNatives() const;
 		/** The core natives (ScriptObject, Debug, Utility, Math): no game state involved. */
 		void RegisterCoreNatives();
@@ -268,6 +280,8 @@ namespace CEScript
 		TMap<FName, int32> MissingNatives;
 		/** Errors logged so far, by hash of their text and place. */
 		TMap<uint32, int32> ErrorCounts;
+		TMap<FName, FClassIssues> IssuesByClass;
+		TMap<uint64, FClassIssues> IssuesByOwner;
 		TArray<TUniquePtr<FStack>> Stacks;
 		uint64 NextStackId = 1;
 		TArray<uint64>* InitCollector = nullptr;

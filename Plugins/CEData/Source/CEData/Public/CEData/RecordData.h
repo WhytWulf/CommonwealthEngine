@@ -67,4 +67,21 @@ struct CEDATA_API FRecordData
 
 	/** Parses already-decompressed subrecord bytes into Fields. */
 	bool ParseFields(FString& OutError);
+
+	/** Record flag: a partial form (QUST, DIAL, CELL, WRLD) changes only the fields it has; the rest stay as before. */
+	static constexpr uint32 FlagPartialForm = 0x4000;
+	/** Appends a subrecord (header and bytes) to Data; call ParseFields after. */
+	static void AppendField(TArray<uint8>& Data, uint32 Tag, TConstArrayView<uint8> Bytes);
 };
+
+namespace CEData
+{
+	/**
+	 * A partial form laid over the version before it: the fields it has replace the earlier ones of their kind (a
+	 * quest's stages, objectives and aliases as whole sections), the rest are kept. Form IDs in fields are read
+	 * against the plugin's masters, so the merge takes the partial's plugin and masters, which only works when those
+	 * begin with the earlier version's masters and plugin; false otherwise (Out untouched). A partial with nothing
+	 * but its editor ID is just the earlier version.
+	 */
+	CEDATA_API bool MergePartialRecord(const FRecordData& Base, const FRecordData& Partial, FRecordData& Out);
+}

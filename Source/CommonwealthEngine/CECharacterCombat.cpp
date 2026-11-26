@@ -70,7 +70,7 @@ namespace
 	}
 
 	/** The reaction between two sets of factions: Enemy if either lists the other's as one, else Ally if either is friendly or they share one. */
-	EFactionReaction Reaction(const TArray<FFactionInfo>& Mine, const TArray<FFactionInfo>& Theirs)
+	EFactionReaction Reaction(const TArray<FFactionInfo>& Mine, const TArray<FFactionInfo>& Theirs, const UCEScriptSubsystem* Scripts)
 	{
 		TArray<FFormKey> MyKeys, TheirKeys;
 		for (const FFactionInfo& F : Mine) MyKeys.Add(F.Form);
@@ -82,7 +82,10 @@ namespace
 			{
 				for (const FFormKey& Other : ToKeys)
 				{
-					const EFactionReaction R = F.ReactionTo(Other);
+					// What scripts set (Faction.SetEnemy / SetAlly) over the record's relations.
+					const int32 Set = Scripts ? Scripts->GetFactionReactionOverride(F.Form, Other) : -1;
+					const EFactionReaction R = Set == 1 ? EFactionReaction::Enemy : Set == 2 ? EFactionReaction::Ally : Set == 3 ? EFactionReaction::Friend
+						: Set == 0 ? EFactionReaction::Neutral : F.ReactionTo(Other);
 					bEnemy |= R == EFactionReaction::Enemy;
 					bFriendly |= R == EFactionReaction::Ally || R == EFactionReaction::Friend;
 				}
@@ -230,7 +233,7 @@ bool ACECharacter::IsHostileTo(const ACECharacter& Other) const
 	for (const TWeakObjectPtr<ACECharacter>& A : Attackers) if (A.Get() == &Other) return true;
 	// A player whose crimes its crime faction (or one of its own) hasn't forgiven.
 	if (IsNpc() && !Other.IsNpc() && Other.IsCrimeEnemyOf(*this)) return true;
-	const EFactionReaction R = Reaction(CombatSetup->Factions, Other.CombatSetup->Factions);
+	const EFactionReaction R = Reaction(CombatSetup->Factions, Other.CombatSetup->Factions, GetWorld()->GetSubsystem<UCEScriptSubsystem>());
 	if (R == EFactionReaction::Ally || R == EFactionReaction::Friend) return false;
 	// Within its aggro radius: attacked, however unaggressive it is.
 	if (CombatSetup->bAggroRadius && FVector::Dist(GetActorLocation(), Other.GetActorLocation()) <= CombatSetup->AggroRadius) return true;

@@ -85,7 +85,9 @@ TArray<FFormKey> UCEScriptSubsystem::GetAliasPackages(const FFormKey& Actor)
 	TArray<FFormKey> Out;
 	if (!State || !State->Quests || Actor.IsNull()) return Out;
 	TArray<TPair<int32, TArray<FFormKey>>> ByPriority;
-	for (const TPair<FFormKey, int32>& Held : State->Quests->AliasesHolding(Actor))
+	TArray<TPair<FFormKey, int32>> Holding = State->Quests->AliasesHolding(Actor);
+	if (const TArray<TPair<FFormKey, int32>>* Applied = State->AppliedAliases.Find(Actor)) Holding.Append(*Applied);
+	for (const TPair<FFormKey, int32>& Held : Holding)
 	{
 		if (!State->Quests->IsRunning(Held.Key)) continue;
 		const FQuestRecord* Quest = QuestRecord(Held.Key);
