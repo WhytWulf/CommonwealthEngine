@@ -535,6 +535,17 @@ public:
 	TFunction<bool(const FFormKey& Actor, const FFormKey& Observer)> IsDetectedByOf;
 	/** Set by the game module: what scripts ask of a character ("WeaponDrawn", "Sprinting", "Running", "Talking", "Equipped" Arg item, "Hostile" Arg actor). */
 	TFunction<bool(const FFormKey& Actor, FName Query, const FFormKey& Arg)> ActorQuery;
+	/** The reference a character actor stands for in scripts (none if it isn't one). */
+	TFunction<FFormKey(const AActor* Actor)> ReferenceOfActor;
+	/** A new reference of Base where At is, with its scripts (as PlaceAtMe): for the console. */
+	FFormKey PlaceNewReference(const FFormKey& Base, const FFormKey& At) { return CreateReference(Base, At); }
+	/** References scripts created (PlaceAtMe, PlaceActorAtMe) whose base is an actor (NPC_, LVLN), still enabled and not
+	 *  deleted: reference -> base. The game module spawns their characters where they were put (GetMovedPlacement). */
+	TArray<TPair<FFormKey, FFormKey>> GetCreatedActors() const;
+	/** A script-created actor's character was spawned (OnLoad) or removed (OnUnload). Others: nothing. */
+	void NotifyCreatedActorLoaded(const FFormKey& Reference, bool bLoaded);
+	/** Puts a reference somewhere (as a script's SetPosition would, for one with no character yet). */
+	void SetReferencePlacement(const FFormKey& Reference, const FPlacement& To);
 	/** Set by the game module: a character's form ("EquippedWeapon", "Furniture"). */
 	TFunction<FFormKey(const FFormKey& Actor, FName Query)> ActorForm;
 	/** Set by the game module: scripts tell a character ("DrawWeapon", "UnequipAll", "SetOutfit" Arg outfit). */
@@ -706,6 +717,12 @@ private:
 	struct FDistanceWatch { TWeakPtr<CEScript::FScriptInstance> Listener; FFormKey A, B; float Distance = 0.f; bool bLess = true; };
 	TArray<FDistanceWatch> DistanceWatches;
 	float DistanceClock = 0.f;
+	/** RegisterForDetectionLOSGain / Lost and RegisterForDirectLOSGain / Lost: one-shot, sent (OnGainLOS, OnLostLOS)
+	 *  as soon as the viewer sees (or no longer sees) the target, at once if it already does. */
+	struct FLosWatch { TWeakPtr<CEScript::FScriptInstance> Listener; FFormKey Viewer, Target; bool bGain = true; bool bDetection = true; };
+	TArray<FLosWatch> LosWatches;
+	/** Whether Viewer sees Target now: Detection also needs Target in front of it (or close by). */
+	bool HasLineOfSight(const FFormKey& Viewer, const FFormKey& Target, bool bDetection) const;
 	/** RegisterForTrackedStatsEvent(stat, threshold). */
 	struct FStatWatch { TWeakPtr<CEScript::FScriptInstance> Listener; FString Stat; int32 Threshold = 0; };
 	TArray<FStatWatch> StatWatches;

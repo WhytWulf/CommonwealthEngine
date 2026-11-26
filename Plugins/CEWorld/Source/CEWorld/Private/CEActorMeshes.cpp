@@ -723,6 +723,8 @@ USkeletalMesh* UCEAssetCache::BuildSkeletalMesh(const FCEActorModel& ModelRef, c
 	return Mesh;
 }
 
+static TAutoConsoleVariable<FString> CVarDumpClip(TEXT("ce.Anim.DumpClip"), TEXT(""), TEXT("Animations whose path contains this: log their first frame against the skeleton's rest pose."));
+
 TSharedPtr<const FCEAnimClip> UCEAssetCache::GetAnimation(const FString& AnimationPath, const FString& SkeletonPath)
 {
 	check(IsInGameThread());
@@ -735,8 +737,34 @@ TSharedPtr<const FCEAnimClip> UCEAssetCache::GetAnimation(const FString& Animati
 	const FDataVfs& Vfs = GameData->GetVfs();
 	FString Error;
 
-	// The skeleton's bone names, from the skeleton.hkx next to skeleton.nif.
+	// The skeleton's bone names, from the skeleton.hkx next to skeleton.nif. A clip from another creature's folder (a
+	// shared behaviour graph: the tentacle mod's runs the eyebot's, which plays the eyebot's clips) names its tracks by
+	// that creature's skeleton; they then reach only the bones this one shares by name (by index they bent the tentacle
+	// over: the eyebot's 13 tracks landed on its first 13 bones).
 	const FHavokSkeleton* Skeleton = &AnimationSkeleton(SkeletonPath);
+	const FHavokSkeleton* ActorSkeleton = Skeleton;
+	{
+		auto ActorFolder = [](const FString& Path) -> FString
+		{
+			FString P = Path.ToLower();
+			P.ReplaceInline(TEXT("\\"), TEXT("/"));
+			const int32 At = P.Find(TEXT("actors/"));
+			if (At == INDEX_NONE) return FString();
+			FString Rest = P.Mid(At + 7);
+			int32 Slash;
+			return Rest.FindChar(TEXT('/'), Slash) ? P.Left(At + 7 + Slash) : FString();
+		};
+		const FString ClipFolder = ActorFolder(AnimationPath), SkeletonFolder = ActorFolder(SkeletonPath);
+		if (!ClipFolder.IsEmpty() && !SkeletonFolder.IsEmpty() && ClipFolder != SkeletonFolder && !ClipFolder.EndsWith(TEXT("/shared")))
+		{
+			const FString Own = ClipFolder + TEXT("/characterassets/skeleton.nif");
+			if (GameData->GetVfs().Exists(FPaths::ChangeExtension(Own, TEXT("hkx"))))
+			{
+				const FHavokSkeleton& ClipSkeleton = AnimationSkeleton(Own);
+				if (ClipSkeleton.Bones.Num()) Skeleton = &ClipSkeleton;
+			}
+		}
+	}
 
 	TArray64<uint8> Bytes;
 	FHavokAnimation Anim;
@@ -756,6 +784,36 @@ TSharedPtr<const FCEAnimClip> UCEAssetCache::GetAnimation(const FString& Animati
 	{
 		const int32 Bone = Anim.TrackToBone[t];
 		Clip->TrackBones.Add(Skeleton->Bones.IsValidIndex(Bone) ? FName(*Skeleton->Bones[Bone]) : NAME_None);
+	}
+	if (Skeleton != ActorSkeleton)
+	{
+		// Another creature's clip moves this one only if it's mostly made of bones this one has (the eyebot's hover, on
+		// the tentacle, matched just its Root and COM and tipped it over); else it plays on nothing (timing, events).
+		int32 Shared = 0;
+		for (const FName& Name : Clip->TrackBones)
+		{
+			if (!Name.IsNone() && ActorSkeleton->Bones.ContainsByPredicate([&](const FString& B) { return Name == FName(*B); })) ++Shared;
+		}
+		if (Shared * 2 < Clip->TrackBones.Num())
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Animation %s: %d of %d tracks name bones of %s; not applied to it"), *AnimationPath, Shared, Clip->TrackBones.Num(), *SkeletonPath);
+			for (FName& Name : Clip->TrackBones) Name = NAME_None;
+		}
+	}
+	if (const FString Dump = CVarDumpClip.GetValueOnGameThread(); !Dump.IsEmpty() && AnimationPath.Contains(Dump))
+	{
+		// The first frame of each track against the skeleton's rest pose (game space, bone-local).
+		for (int32 t = 0; t < Anim.NumTracks && t < 12; ++t)
+		{
+			const int32 Bone = Anim.TrackToBone[t];
+			const FTransform3f& F = Anim.Pose(0, t);
+			const FTransform3f Rest = Skeleton->ReferencePose.IsValidIndex(Bone) ? Skeleton->ReferencePose[Bone] : FTransform3f::Identity;
+			const FTransform3f& Mid = Anim.Pose(Anim.NumFrames / 2, t);
+			UE_LOG(LogCEWorld, Log, TEXT("Clip %s track %d bone %d %s: frame 0 at %s turn %s scale %s; mid at %s scale %s; rest at %s turn %s scale %s"), *FPaths::GetBaseFilename(AnimationPath), t, Bone,
+				Skeleton->Bones.IsValidIndex(Bone) ? *Skeleton->Bones[Bone] : TEXT("?"), *F.GetTranslation().ToString(), *F.GetRotation().Rotator().ToString(), *F.GetScale3D().ToString(),
+				*Mid.GetTranslation().ToString(), *Mid.GetScale3D().ToString(),
+				*Rest.GetTranslation().ToString(), *Rest.GetRotation().Rotator().ToString(), *Rest.GetScale3D().ToString());
+		}
 	}
 	Clip->Frames.Reserve(Anim.Frames.Num());
 	for (const FTransform3f& T : Anim.Frames)

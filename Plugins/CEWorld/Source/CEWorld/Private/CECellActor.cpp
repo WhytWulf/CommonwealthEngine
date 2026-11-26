@@ -734,6 +734,8 @@ void ACECellActor::ShowReferences(const TMap<FFormKey, bool>& Shown)
 	}
 }
 
+namespace { FFormKey TriggerActorReference(const AActor* Other); }
+
 void ACECellActor::OnReferenceEnableChanged(const FFormKey& Reference, bool bEnabled)
 {
 	if (const TArray<TWeakObjectPtr<UPrimitiveComponent>>* Shapes = CollisionMarkers.Find(Reference))
@@ -754,8 +756,8 @@ void ACECellActor::OnReferenceEnableChanged(const FFormKey& Reference, bool bEna
 		Volume->GetOverlappingActors(Inside, APawn::StaticClass());
 		for (AActor* Other : Inside)
 		{
-			const APawn* Pawn = Cast<APawn>(Other);
-			if (Pawn && Pawn->IsPlayerControlled()) Scripts->OnTriggerEnter(Reference, UCEScriptSubsystem::PlayerReference());
+			const FFormKey Actor = TriggerActorReference(Other);
+			if (!Actor.IsNull()) Scripts->OnTriggerEnter(Reference, Actor);
 		}
 	}
 	for (const TPair<TObjectKey<UPrimitiveComponent>, int32>& Auto : AutoDoorVolumes)
@@ -3555,11 +3557,14 @@ void ACECellActor::MoveTriggerVolume(const FFormKey& Reference, const FPlacement
 
 namespace
 {
-	/** The reference a character stands for in scripts: the player's for a player-controlled one (others: none yet). */
+	/** The reference a character stands for in scripts: the player's for a player-controlled one, else its own. */
 	FFormKey TriggerActorReference(const AActor* Other)
 	{
 		const APawn* Pawn = Cast<APawn>(Other);
-		return Pawn && Pawn->IsPlayerControlled() ? UCEScriptSubsystem::PlayerReference() : FFormKey();
+		if (!Pawn) return FFormKey();
+		if (Pawn->IsPlayerControlled()) return UCEScriptSubsystem::PlayerReference();
+		const UCEScriptSubsystem* Scripts = Pawn->GetWorld() ? Pawn->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		return Scripts && Scripts->ReferenceOfActor ? Scripts->ReferenceOfActor(Pawn) : FFormKey();
 	}
 }
 

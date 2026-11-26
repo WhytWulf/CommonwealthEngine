@@ -383,8 +383,12 @@ void ACEPlayerController::bonetree(const FString& Reference)
 			// Where the pose has it and where the skeleton's rest pose does (component space, cm).
 			FTransform Rest = Ref.GetRefBonePose()[i];
 			for (int32 P = Ref.GetParentIndex(i); P != INDEX_NONE; P = Ref.GetParentIndex(P)) Rest = Rest * Ref.GetRefBonePose()[P];
-			UE_LOG(LogCommonwealth, Log, TEXT("bonetree: %s%s%s posed %s rest %s"), *FString::ChrN(Depth * 2, ' '), *Ref.GetBoneName(i).ToString(), Simulated.Contains(i) ? TEXT(" [body]") : TEXT(""),
-				*Body->GetBoneTransform(i, FTransform::Identity).GetLocation().ToCompactString(), *Rest.GetLocation().ToCompactString());
+			const TArray<FTransform>& Local = Body->GetBoneSpaceTransforms();
+			const FTransform L = Local.IsValidIndex(i) ? Local[i] : FTransform::Identity;
+			const FTransform& R = Ref.GetRefBonePose()[i];
+			UE_LOG(LogCommonwealth, Log, TEXT("bonetree: %s%s%s posed %s rest %s | local %s %s s%s, rest local %s %s"), *FString::ChrN(Depth * 2, ' '), *Ref.GetBoneName(i).ToString(), Simulated.Contains(i) ? TEXT(" [body]") : TEXT(""),
+				*Body->GetBoneTransform(i, FTransform::Identity).GetLocation().ToCompactString(), *Rest.GetLocation().ToCompactString(),
+				*L.GetLocation().ToCompactString(), *L.Rotator().ToCompactString(), *L.GetScale3D().ToCompactString(), *R.GetLocation().ToCompactString(), *R.Rotator().ToCompactString());
 		}
 		TArray<USkeletalMeshComponent*> Parts;
 		It->GetComponents(Parts);

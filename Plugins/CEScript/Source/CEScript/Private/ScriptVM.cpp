@@ -589,6 +589,18 @@ namespace CEScript
 
 	uint64 FScriptVM::StartStack(const TSharedPtr<FScriptInstance>& Self, const FScriptFunction& F, TArray<FScriptValue> Args, TFunction<void(const FScriptValue&)> OnDone)
 	{
+		if (!TraceFilter.IsEmpty())
+		{
+			const FString Full = FString::Printf(TEXT("%s.%s"), *F.Class->Name.ToString(), *F.Pex->Name.ToString());
+			TArray<FString> Parts;
+			TraceFilter.ParseIntoArray(Parts, TEXT("+"));
+			for (const FString& Part : Parts)
+			{
+				if (!Full.Contains(Part.TrimStartAndEnd())) continue;
+				Log(FString::Printf(TEXT("trace: start %s on %s (%d args)"), *Full, Self ? *Describe(FScriptValue::MakeObject(Self)) : TEXT("None"), Args.Num()));
+				break;
+			}
+		}
 		TUniquePtr<FStack> S = MakeUnique<FStack>();
 		S->Id = NextStackId++;
 		S->OnDone = MoveTemp(OnDone);

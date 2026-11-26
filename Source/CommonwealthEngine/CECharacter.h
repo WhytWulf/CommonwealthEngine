@@ -329,6 +329,8 @@ public:
 	float GetHealth() const { return Health; }
 	float GetHealthMax() const { return HealthMax; }
 	bool IsDead() const { return bDead; }
+	/** Whether nothing solid stands between its eyes and Other (no view cone). */
+	bool HasLineOfSightTo(const ACECharacter& Other) const { return CanSee(Other); }
 	/** Server: placed as a corpse (ACHR "starts dead"): dead without dying (no death events), limp where it lies. */
 	void StartDead();
 	/**

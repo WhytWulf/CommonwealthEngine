@@ -480,6 +480,31 @@ void UCEScriptSubsystem::SetEnabledImpl(const FFormKey& Reference, bool bEnabled
 	}
 }
 
+TArray<TPair<FFormKey, FFormKey>> UCEScriptSubsystem::GetCreatedActors() const
+{
+	TArray<TPair<FFormKey, FFormKey>> Out;
+	if (!State) return Out;
+	for (const TPair<FFormKey, FFormKey>& Created : State->Created)
+	{
+		if (State->Deleted.Contains(Created.Key) || IsDisabled(Created.Key)) continue;
+		FRecordData R;
+		if (!ReadRecord(Created.Value, R) || (R.Type != CEData::MakeTag("NPC_") && R.Type != CEData::MakeTag("LVLN"))) continue;
+		Out.Emplace(Created.Key, Created.Value);
+	}
+	return Out;
+}
+
+void UCEScriptSubsystem::NotifyCreatedActorLoaded(const FFormKey& Reference, bool bLoaded)
+{
+	if (!State || !State->Created.Contains(Reference) || !EnsureVM()) return;
+	SendRefEvent(Reference, bLoaded ? TEXT("OnLoad") : TEXT("OnUnload"));
+}
+
+void UCEScriptSubsystem::SetReferencePlacement(const FFormKey& Reference, const FPlacement& To)
+{
+	if (State) State->Moved.Add(Reference, To);
+}
+
 FFormKey UCEScriptSubsystem::CreateReference(const FFormKey& Base, const FFormKey& At)
 {
 	if (!State || Base.IsNull()) return FFormKey();
@@ -489,6 +514,7 @@ FFormKey UCEScriptSubsystem::CreateReference(const FFormKey& Base, const FFormKe
 	if (!At.IsNull() && LocateReference(At, Where)) State->Moved.Add(Created, Where);
 	if (!At.IsNull()) State->CreatedAt.Add(Created, At);
 	BindForm(Created);
+	if (const FPlacement* Placed = State->Moved.Find(Created)) MoveTriggerIfAny(Created, *Placed);
 	return Created;
 }
 

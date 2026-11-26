@@ -212,7 +212,22 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (Query == TEXT("IronSights")) return Body->IsAiming();
 			if (Query == TEXT("Jumping")) return Body->GetCharacterMovement() && Body->GetCharacterMovement()->IsFalling();
 			if (Query == TEXT("Hostile")) { const ACECharacter* Other = Find(Arg); return Other && Body->IsHostileTo(*Other); }
+			if (Query == TEXT("DirectLOS") || Query == TEXT("DetectionLOS"))
+			{
+				// Characters only; within 80 m. Detection: in front of it (a 190 degree view), or within 3 m.
+				const ACECharacter* Other = Find(Arg);
+				if (!Other || Other == Body || Body->IsDead()) return false;
+				const FVector To = Other->GetActorLocation() - Body->GetActorLocation();
+				if (To.SizeSquared() > FMath::Square(8000.0)) return false;
+				if (Query == TEXT("DetectionLOS") && To.SizeSquared() > FMath::Square(300.0) && FVector::DotProduct(To.GetSafeNormal2D(), Body->GetActorForwardVector()) < -0.08) return false;
+				return Body->HasLineOfSightTo(*Other);
+			}
 			return false;
+		};
+		Scripts->ReferenceOfActor = [](const AActor* Actor)
+		{
+			const ACECharacter* Body = Cast<ACECharacter>(Actor);
+			return Body ? Body->GetScriptReference() : FFormKey();
 		};
 		Scripts->ActorForm = [Find](const FFormKey& Actor, FName Query)
 		{
@@ -1741,6 +1756,23 @@ void ACEGameMode::TickActors()
 			Arrived.Add(Actor);
 		}
 	}
+	// Actors scripts created (PlaceAtMe of an NPC: ambushes, spawned creatures, mods' companions), where they were put,
+	// when a player is within 200 m of them.
+	if (Scripts)
+	{
+		for (const TPair<FFormKey, FFormKey>& Created : Scripts->GetCreatedActors())
+		{
+			FCellRenderList::FActor Actor;
+			if (!Scripts->GetMovedPlacement(Created.Key, Actor.Placement)) continue;
+			const FVector At = CEWorld::ToUnrealPosition(Actor.Placement.Position);
+			bool bNear = false;
+			for (const FVector& P : Players) bNear |= FVector::DistSquared(P, At) < FMath::Square(20000.0);
+			if (!bNear) continue;
+			Actor.Reference = Created.Key;
+			Actor.Base = Created.Value;
+			Arrived.Add(Actor);
+		}
+	}
 	// Actors built in settlements (turrets): placed like the rest, where the workshop has them.
 	TMap<FFormKey, FPlacement> Built;
 	if (UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>())
@@ -1810,6 +1842,7 @@ void ACEGameMode::TickActors()
 		Character->SetOnPlayerSide(Built.Contains(Actor.Reference));
 		Character->FinishSpawning(FTransform(Facing, Place.GetLocation()));
 		Character->PlaceFeetAt(Place.GetLocation());
+		if (UCEScriptSubsystem* Events = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Events->NotifyCreatedActorLoaded(Actor.Reference, true);
 		// Placed as a corpse, lying as the reference saved it (XRGD); or killed since (it stays dead).
 		const bool bKilled = !Actor.bStartsDead && Scripts && Scripts->IsActorDead(Actor.Reference);
 		if (Actor.bStartsDead || bKilled)
@@ -1842,6 +1875,7 @@ void ACEGameMode::TickActors()
 			Gone->SaveTo(Memory);
 			Memory.bKeepPlace = Gone->IsDead();
 			Gone->Destroy();
+			if (UCEScriptSubsystem* Events = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Events->NotifyCreatedActorLoaded(It->Key, false);
 		}
 		It.RemoveCurrent();
 	}

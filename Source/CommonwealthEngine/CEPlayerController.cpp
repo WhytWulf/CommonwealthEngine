@@ -1725,13 +1725,32 @@ void ACEPlayerController::placeatme(const FString& Base, float Distance)
 	const FRotator View(0.0, GetControlRotation().Yaw, 0.0);
 	const FVector At = Me->GetActorLocation() + View.Vector() * Distance;
 	const FRotator Facing(0.0, View.Yaw + 180.0, 0.0);
-	FActorSpawnParameters Params;
-	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	Params.bDeferConstruction = true;
-	ACECharacter* Npc = GetWorld()->SpawnActor<ACECharacter>(ACECharacter::StaticClass(), At, Facing, Params);
-	if (!Npc) return;
-	Npc->InitAsNpc(Key, FFormKey());
-	Npc->FinishSpawning(FTransform(Facing, At));
+	// As a script's PlaceAtMe: a reference with the base's scripts (OnInit, OnLoad), then moved in front of the player.
+	ACECharacter* Npc = nullptr;
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+	{
+		const FFormKey Placed = Scripts->PlaceNewReference(Key, UCEScriptSubsystem::PlayerReference());
+		if (!Placed.IsNull())
+		{
+			// Its character comes with the next placement pass, in front of the player (game space faces +Y: a quarter turn).
+			FPlacement Where;
+			Where.Position = CEWorld::ToGamePosition(At);
+			Where.Rotation = FVector3f(0.f, 0.f, FMath::DegreesToRadians(-(Facing.Yaw + 90.0)));
+			Scripts->SetReferencePlacement(Placed, Where);
+			UE_LOG(LogTemp, Log, TEXT("placeatme: %s placed as %s at %s"), *Key.ToString(), *Placed.ToString(), *At.ToString());
+			return;
+		}
+	}
+	if (!Npc)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Params.bDeferConstruction = true;
+		Npc = GetWorld()->SpawnActor<ACECharacter>(ACECharacter::StaticClass(), At, Facing, Params);
+		if (!Npc) return;
+		Npc->InitAsNpc(Key, FFormKey());
+		Npc->FinishSpawning(FTransform(Facing, At));
+	}
 	FHitResult Floor;
 	if (GetWorld()->LineTraceSingleByChannel(Floor, At + FVector(0, 0, 100), At - FVector(0, 0, 400), ECC_WorldStatic)) Npc->PlaceFeetAt(Floor.ImpactPoint);
 	UE_LOG(LogTemp, Log, TEXT("placeatme: %s at %s"), *Key.ToString(), *At.ToString());
@@ -2417,7 +2436,7 @@ void ACEPlayerController::lookatnpc(const FString& Who)
 	GetPlayerViewPoint(From, Unused);
 	const FVector To = Body->GetMesh()->Bounds.Origin;
 	SetControlRotation((To - From).Rotation());
-	UE_LOG(LogCommonwealth, Log, TEXT("lookatnpc %s: %.0f cm away, body at %s bounds %s, actor at %s, furniture %d"), *Who, FVector::Dist(To, From), *To.ToCompactString(), *Body->GetMesh()->Bounds.BoxExtent.ToString(), *Body->GetActorLocation().ToCompactString(), Body->IsUsingFurniture() ? 1 : 0);
+	UE_LOG(LogCommonwealth, Log, TEXT("lookatnpc %s (%s): %.0f cm away, body at %s bounds %s, actor at %s, furniture %d"), *Who, *Body->GetActorReference().ToString(), FVector::Dist(To, From), *To.ToCompactString(), *Body->GetMesh()->Bounds.BoxExtent.ToString(), *Body->GetActorLocation().ToCompactString(), Body->IsUsingFurniture() ? 1 : 0);
 	// How high its skeleton holds it (the top of the hierarchy, in the mesh's space).
 	FString Bones;
 	for (int32 b = 0; b < FMath::Min(8, Body->GetMesh()->GetNumBones()); ++b)

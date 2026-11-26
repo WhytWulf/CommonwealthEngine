@@ -19,6 +19,8 @@
 
 using namespace CEScript;
 
+static TAutoConsoleVariable<bool> CVarNafDryRun(TEXT("ce.Naf.DryRun"), false,
+	TEXT("Scenes scripts start are logged (who, which settings) and refused instead of played: for checking what starts them."));
 static TAutoConsoleVariable<int32> CVarNafLog(TEXT("ce.Naf.Log"), 0, TEXT("1: log the first call of each NAF native (what NAF's scripts ask)."));
 
 namespace
@@ -214,6 +216,17 @@ void UCEScriptSubsystem::RegisterNafNatives()
 	auto StartScene = [this, Now, Actors, Settings, SceneIdValue, Data](FNativeCall& C)
 	{
 		Data();
+		if (CVarNafDryRun.GetValueOnGameThread())
+		{
+			const TArray<FFormKey> Who = C.Args.Num() ? Actors(C.Args[0]) : TArray<FFormKey>();
+			FString Names;
+			for (const FFormKey& A : Who) Names += (Names.IsEmpty() ? TEXT("") : TEXT(", ")) + A.ToString();
+			UE_LOG(LogCEWorld, Log, TEXT("NAF: StartScene requested for %s (dry run: not started)"), *Names);
+			SV Result = VM->NewStruct(TEXT("NAF#StartSceneResult"));
+			if (SV* M = FScriptVM::StructMember(Result, TEXT("successful"))) *M = SV::MakeBool(false);
+			C.Result = Result;
+			return;
+		}
 		const FCENafScenes::FResult R = NafScenes.Start(C.Args.Num() ? Actors(C.Args[0]) : TArray<FFormKey>(), Settings(C, 1), Now(), NafRandom);
 		SV Result = VM->NewStruct(TEXT("NAF#StartSceneResult"));
 		if (SV* M = FScriptVM::StructMember(Result, TEXT("successful"))) *M = SV::MakeBool(R.bOk);

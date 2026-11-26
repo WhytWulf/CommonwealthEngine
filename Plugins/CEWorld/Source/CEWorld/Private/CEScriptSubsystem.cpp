@@ -344,8 +344,38 @@ void UCEScriptSubsystem::MoveTriggerIfAny(const FFormKey& Reference, const FPlac
 	FRecordData Record;
 	FPlacedReference Placed;
 	FString Error;
-	if (!Data || !Data->GetDatabase().Read(Reference, Record, Error) || !CEData::DecodeReference(Record, Placed) || Placed.PrimitiveType != 1) return;
-	BindReference(Reference);
+	FVector3f Extents;
+	if (const FFormKey* CreatedBase = State ? State->Created.Find(Reference) : nullptr)
+	{
+		// Made by a script (PlaceAtMe of a collider, as the tentacles' grab trigger): a trigger when its scripts listen
+		// for one; the game's is the model's trigger-layer collision, here a box the size of the base's bounds.
+		bool bListens = false;
+		if (const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Reference))
+		{
+			for (const TSharedPtr<FScriptInstance>& I : (*Obj)->Scripts)
+			{
+				// Its own handler (not the empty event every ObjectReference declares).
+				for (const TCHAR* Event : { TEXT("OnTriggerEnter"), TEXT("OnTriggerLeave") })
+				{
+					const CEScript::FScriptFunction* F = I && I->Class ? I->Class->FindFunction(Event, I->State) : nullptr;
+					const FName Owner = F && F->Class ? F->Class->Name : NAME_None;
+					bListens |= F && !F->IsNative() && Owner != TEXT("ObjectReference") && Owner != TEXT("Actor") && Owner != TEXT("ScriptObject") && Owner != TEXT("Form");
+				}
+			}
+		}
+		FRecordData Base;
+		if (!bListens || !Data || !Data->GetDatabase().Read(*CreatedBase, Base, Error)) return;
+		int16 B[6] = {};
+		for (int32 i = 0; i < 6; ++i) Base.Read(CEData::MakeTag("OBND"), i * 2, B[i]);
+		const float Scale = To.Scale > 0.f ? To.Scale : 1.f;
+		Extents = FVector3f(FMath::Max(20.f, (B[3] - B[0]) * 0.5f * Scale), FMath::Max(20.f, (B[4] - B[1]) * 0.5f * Scale), FMath::Max(20.f, (B[5] - B[2]) * 0.5f * Scale));
+	}
+	else
+	{
+		if (!Data || !Data->GetDatabase().Read(Reference, Record, Error) || !CEData::DecodeReference(Record, Placed) || Placed.PrimitiveType != 1) return;
+		BindReference(Reference);
+		Extents = Placed.PrimitiveExtents;
+	}
 	// Any loaded cell holds the box (it's placed in world space): the nearest, so it goes when that part unloads.
 	ACECellActor* Best = nullptr;
 	double BestDist = TNumericLimits<double>::Max();
@@ -356,7 +386,7 @@ void UCEScriptSubsystem::MoveTriggerIfAny(const FFormKey& Reference, const FPlac
 		if (!Best || D < BestDist) { Best = *It; BestDist = D; }
 	}
 	if (!Best) return;
-	Best->MoveTriggerVolume(Reference, To, Placed.PrimitiveExtents);
+	Best->MoveTriggerVolume(Reference, To, Extents);
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: trigger %s moved to %s"), *Reference.ToString(), *To.Position.ToString());
 }
 

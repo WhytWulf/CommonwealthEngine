@@ -662,6 +662,29 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 			DistanceWatches.Add({ C.Self, A, B, Float(C, 2, 0.f), bLess });
 		});
 	}
+	// Line of sight events (viewer, target[, viewer node, target node]), one-shot.
+	for (const bool bGain : { true, false })
+	{
+		for (const bool bDetection : { true, false })
+		{
+			const FString Name = FString::Printf(TEXT("RegisterFor%sLOS%s"), bDetection ? TEXT("Detection") : TEXT("Direct"), bGain ? TEXT("Gain") : TEXT("Lost"));
+			V.RegisterNative(Script, FName(*Name), [this, bGain, bDetection](FNativeCall& C)
+			{
+				if (!C.Self) return;
+				const FFormKey Viewer = ArgForm(C, 0), Target = ArgForm(C, 1);
+				if (Viewer.IsNull() || Target.IsNull()) return;
+				LosWatches.RemoveAll([&](const FLosWatch& W) { return W.Listener.Pin() == C.Self && W.Viewer == Viewer && W.Target == Target && W.bGain == bGain; });
+				LosWatches.Add({ C.Self, Viewer, Target, bGain, bDetection });
+			});
+		}
+	}
+	V.RegisterNative(Script, TEXT("UnregisterForLOS"), [this](FNativeCall& C)
+	{
+		const FFormKey Viewer = ArgForm(C, 0), Target = ArgForm(C, 1);
+		LosWatches.RemoveAll([&](const FLosWatch& W) { return W.Listener.Pin() == C.Self && W.Viewer == Viewer && W.Target == Target; });
+	});
+	V.RegisterNative(TEXT("Actor"), TEXT("HasDetectionLOS"), [this](FNativeCall& C) { C.Result = SV::MakeBool(HasLineOfSight(FormOf(C.Self), ArgForm(C, 0), true)); });
+	V.RegisterNative(TEXT("ObjectReference"), TEXT("HasDirectLOS"), [this](FNativeCall& C) { C.Result = SV::MakeBool(HasLineOfSight(FormOf(C.Self), ArgForm(C, 0), false)); });
 	V.RegisterNative(Script, TEXT("UnregisterForDistanceEvents"), [this](FNativeCall& C)
 	{
 		const FFormKey A = ArgForm(C, 0), B = ArgForm(C, 1);
@@ -847,10 +870,33 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	});
 }
 
+bool UCEScriptSubsystem::HasLineOfSight(const FFormKey& Viewer, const FFormKey& Target, bool bDetection) const
+{
+	return !Viewer.IsNull() && !Target.IsNull() && ActorQuery && ActorQuery(Viewer, bDetection ? TEXT("DetectionLOS") : TEXT("DirectLOS"), Target);
+}
+
 void UCEScriptSubsystem::TickMoreNatives(float DeltaTime)
 {
-	if ((DistanceClock += DeltaTime) < 0.25f || DistanceWatches.IsEmpty()) return;
+	if ((DistanceClock += DeltaTime) < 0.25f || (DistanceWatches.IsEmpty() && LosWatches.IsEmpty())) return;
 	DistanceClock = 0.f;
+	{
+		TArray<FLosWatch> Fire;
+		for (int32 i = LosWatches.Num() - 1; i >= 0; --i)
+		{
+			const FLosWatch& W = LosWatches[i];
+			if (!W.Listener.IsValid()) { LosWatches.RemoveAt(i); continue; }
+			if (HasLineOfSight(W.Viewer, W.Target, W.bDetection) != W.bGain) continue;
+			Fire.Add(W);
+			LosWatches.RemoveAt(i);
+		}
+		for (const FLosWatch& W : Fire)
+		{
+			if (const TSharedPtr<FScriptInstance> L = W.Listener.Pin())
+			{
+				VM->Call(L, W.bGain ? TEXT("OnGainLOS") : TEXT("OnLostLOS"), { FormValue(W.Viewer, TEXT("ObjectReference")), FormValue(W.Target, TEXT("ObjectReference")) });
+			}
+		}
+	}
 	// Checked against a copy: the events' handlers register more.
 	TArray<FDistanceWatch> Fire;
 	for (int32 i = DistanceWatches.Num() - 1; i >= 0; --i)
