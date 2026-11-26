@@ -338,6 +338,9 @@ void ACECharacter::SetUpActivity()
 		const FString& Name = B->Procedure;
 		bForceGreetOnArrival = false;
 		bPatrolOnArrival = false;
+		// The package's preferred speed (0 walk, 1 jog, 2 run, 3 fast walk) for getting where it's going.
+		static constexpr float Paces[4] = { 0.28f, 0.65f, 1.f, 0.42f };
+		TravelPace = Paces[FMath::Min<int32>(P.Speed, 3)];
 		if (Name == TEXT("UnlockDoors") || Name == TEXT("LockDoors") || Name == TEXT("Headtrack") || Name == TEXT("KeepAnEyeOn"))
 		{
 			PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
@@ -415,9 +418,21 @@ void ACECharacter::SetUpActivity()
 			else if (Location && Location->Type == FPackageLocation::Reference) ActivityTargets.Add(Location->Form);
 			// Otherwise: any free one of the kind within the location.
 		}
+		else if (Name == TEXT("Follow") || Name == TEXT("Escort") || Name == TEXT("Accompany") || Name == TEXT("FollowTo"))
+		{
+			// After whom it follows (the player: the nearest one), keeping near them, hurrying when left behind.
+			FollowTarget = FindForceGreetTarget(Target);
+			if (!FollowTarget.IsValid())
+			{
+				Activity = EActivity::Wait;
+				break;
+			}
+			Activity = EActivity::Follow;
+			FollowNear = 250.0;
+		}
 		else
 		{
-			// Not modelled yet (patrol, follow, guard, eat, weapons...): stand where it is.
+			// Not modelled yet (patrol, guard, eat, weapons...): stand where it is.
 			Activity = EActivity::Wait;
 		}
 		break;
@@ -522,10 +537,10 @@ void ACECharacter::StartForceGreet()
 FString ACECharacter::DescribeActivity() const
 {
 	const FPackageBranch* B = ActivePackage != INDEX_NONE ? PackageRunner.GetCurrentProcedure() : nullptr;
-	const TCHAR* Names[] = { TEXT("sandbox"), TEXT("travel"), TEXT("use target"), TEXT("wait") };
-	return FString::Printf(TEXT("%s%s%s: %s round (%.0f %.0f) within %.0f cm%s%s"),
+	const TCHAR* Names[] = { TEXT("sandbox"), TEXT("travel"), TEXT("use target"), TEXT("wait"), TEXT("follow") };
+	return FString::Printf(TEXT("%s%s%s: %s round (%.0f %.0f) within %.0f cm, pace %.2f%s%s"),
 		ActivePackage != INDEX_NONE ? *AiPackages[ActivePackage].EditorId : TEXT("default"), B ? TEXT(" / ") : TEXT(""), B ? *B->Procedure : TEXT(""),
-		Names[int32(Activity)], ActivityCentre.X / CEWorld::UnitsToCm, -ActivityCentre.Y / CEWorld::UnitsToCm, ActivityRadius,
+		Names[int32(Activity)], ActivityCentre.X / CEWorld::UnitsToCm, -ActivityCentre.Y / CEWorld::UnitsToCm, ActivityRadius, TravelPace,
 		ActivityTargets.Num() ? *FString::Printf(TEXT(", target %s"), *ActivityTargets[0].ToString()) : TEXT(""),
 		ActivityTargetBase.IsNull() ? TEXT("") : *FString::Printf(TEXT(", any %s"), *ActivityTargetBase.ToString()));
 }

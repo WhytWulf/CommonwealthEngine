@@ -136,7 +136,8 @@ namespace
 	class FNifParser
 	{
 	public:
-		FNifParser(TConstArrayView64<uint8> InBytes, FNifMesh& InOut) : Bytes(InBytes), Out(InOut) {}
+		FNifParser(TConstArrayView64<uint8> InBytes, FNifMesh& InOut, bool bInActorModel = false) : Bytes(InBytes), Out(InOut) { bActorModel = bInActorModel; }
+		bool bActorModel = false;
 
 		bool Parse(FString& OutError)
 		{
@@ -329,6 +330,8 @@ namespace
 					}
 				}
 			}
+			// An actor's model: its skeleton poses it, so none of its nodes start parts of their own.
+			if (bActorModel) AnimatedNodes.Reset();
 			MarkPhysicsParts();
 			HideEmitterMeshes();
 			for (const int32 Root : Roots)
@@ -2239,10 +2242,10 @@ FNifTransform FNifMesh::PartToMesh(TConstArrayView<FNifPart> Parts, int32 Part, 
 	return PartToMesh(Parts, P.Parent, Sequence, Time).Then(P.ParentFrame).Then(Local);
 }
 
-bool CEData::ReadNif(TConstArrayView64<uint8> Bytes, FNifMesh& Out, FString& OutError)
+bool CEData::ReadNif(TConstArrayView64<uint8> Bytes, FNifMesh& Out, FString& OutError, bool bActorModel)
 {
 	Out = FNifMesh();
-	return FNifParser(Bytes, Out).Parse(OutError);
+	return FNifParser(Bytes, Out, bActorModel).Parse(OutError);
 }
 
 FString CEData::MaterialDataPath(const FString& Path)

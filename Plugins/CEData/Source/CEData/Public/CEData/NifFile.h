@@ -364,7 +364,11 @@ struct CEDATA_API FNifMesh
 
 namespace CEData
 {
-	CEDATA_API bool ReadNif(TConstArrayView64<uint8> Bytes, FNifMesh& Out, FString& OutError);
+	/**
+	 * bActorModel: a character's or creature's model, posed by its skeleton: nothing in it is split into moving parts
+	 * (its own sequences and a behaviour-graph tag animate nothing here), the skinned shapes stay whole.
+	 */
+	CEDATA_API bool ReadNif(TConstArrayView64<uint8> Bytes, FNifMesh& Out, FString& OutError, bool bActorModel = false);
 
 	/**
 	 * Normalises a material path as stored in a NIF or record. Authoring tools

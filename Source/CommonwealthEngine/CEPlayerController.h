@@ -124,6 +124,9 @@ public:
 	/** Debug: closes the open menu screen as its Done/Back would (character creation, the Pip-Boy...). */
 	UFUNCTION(Exec)
 	void closemenu();
+	/** The vanity camera (as tapping V): on or off; Yaw (degrees round the player, 180 = in front) and distance set it. */
+	UFUNCTION(Exec)
+	void vanity(float Yaw = -1000.f, float Distance = 0.f);
 	/** Debug: lists a script's functions (or one, or those calling Needle) with their instructions, from its .pex. */
 	UFUNCTION(Exec)
 	void scriptdis(const FString& Script, const FString& Function = TEXT(""), const FString& Needle = TEXT(""));

@@ -320,15 +320,49 @@ bool ACECharacter::ScriptBlocks(uint32 Control) const
 
 void ACECharacter::Turn(float Value)
 {
+	if (bVanity)
+	{
+		// The mouse swings the vanity camera round the player, not the player.
+		VanityYaw = FMath::UnwindDegrees(VanityYaw + Value * FCESettings::Get().MouseSensitivity);
+		return;
+	}
 	if (ScriptBlocks(FCEInputDisabled::Looking)) return;
 	AddControllerYawInput(Value * FCESettings::Get().MouseSensitivity);
 }
 
 void ACECharacter::LookUp(float Value)
 {
-	if (ScriptBlocks(FCEInputDisabled::Looking)) return;
 	const FCESettings& Settings = FCESettings::Get();
+	if (bVanity)
+	{
+		VanityPitch = FMath::Clamp(VanityPitch + (Settings.bInvertY ? -Value : Value) * Settings.MouseSensitivity, -70.f, 60.f);
+		return;
+	}
+	if (ScriptBlocks(FCEInputDisabled::Looking)) return;
 	AddControllerPitchInput((Settings.bInvertY ? Value : -Value) * Settings.MouseSensitivity);
+}
+
+void ACECharacter::ToggleVanityCamera()
+{
+	if (!IsLocallyControlled() || bPortrait) return;
+	bVanity = !bVanity;
+	if (bVanity)
+	{
+		// Starts in front of the player, a little above, looking back at them.
+		VanityYaw = 180.f;
+		VanityPitch = -10.f;
+		VanityShown = 0.f;
+	}
+}
+
+void ACECharacter::ZoomVanityCamera(float WheelDelta)
+{
+	VanityDistance = FMath::Clamp(VanityDistance - WheelDelta * 30.f, 80.f, 600.f);
+}
+
+bool ACECharacter::IsOutsideView() const
+{
+	return CVarThirdPerson.GetValueOnGameThread() > 0.f || (bVanity && IsLocallyControlled());
 }
 
 void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
@@ -337,13 +371,15 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 	OutResult.FOV = FCESettings::Get().FieldOfView; // character creation's portrait sets its own below
 	{
 		// Aiming down the sights (guns): the view narrows, easing in and out.
-		const bool bZoom = bAiming && bWeaponDrawn && !bReloading && CVarThirdPerson.GetValueOnGameThread() <= 0.f && IsLocallyControlled()
+		const bool bZoom = bAiming && bWeaponDrawn && !bReloading && !IsOutsideView() && IsLocallyControlled()
 			&& !EquippedWeapon.ToKey().IsNull() && bAimIsSights;
 		AimZoom = FMath::FInterpTo(AimZoom, bZoom ? 1.f : 0.f, DeltaTime, 12.f);
 		OutResult.FOV *= FMath::Lerp(1.f, FMath::Clamp(CVarAimFov.GetValueOnGameThread(), 0.2f, 1.f), AimZoom);
 	}
 	// A player in a NAF scene watches it from behind (as NAF's free camera starts).
-	const float Distance = NafPart.bActive ? FMath::Max(CVarThirdPerson.GetValueOnGameThread(), 300.f) : CVarThirdPerson.GetValueOnGameThread();
+	const bool bVanityView = bVanity && IsLocallyControlled() && !bPortrait;
+	const float Distance = bVanityView ? VanityDistance
+		: NafPart.bActive ? FMath::Max(CVarThirdPerson.GetValueOnGameThread(), 300.f) : CVarThirdPerson.GetValueOnGameThread();
 	// The own head is hidden only from the first-person view (its shadow stays): any view from outside shows it.
 	ShowOwnHead(Distance > 0.f || bPortrait || CVarSeeOwnHead.GetValueOnGameThread());
 	static const FName HeadBone(TEXT("Head"));
@@ -495,6 +531,24 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		}
 		return;
 	}
+	if (bVanityView)
+	{
+		// The vanity camera: round the upper body at the player's angle, kept this side of walls (eased in and out).
+		const FVector Chest = GetActorLocation() + FVector(0.0, 0.0, 45.0);
+		const FRotator Around(VanityPitch, GetActorRotation().Yaw + VanityYaw, 0.0);
+		const FVector Out = -Around.Vector();
+		double Room = Distance;
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEVanityCamera), false, this);
+		if (GetWorld()->SweepSingleByChannel(Hit, Chest, Chest + Out * Distance, FQuat::Identity, ECC_Camera, FCollisionShape::MakeSphere(12.f), Params))
+		{
+			Room = FMath::Max(30.0, Hit.Distance - 5.0);
+		}
+		VanityShown = VanityShown <= 0.f || Room < VanityShown || DeltaTime <= 0.f ? float(Room) : FMath::FInterpTo(VanityShown, float(Room), DeltaTime, 4.f);
+		OutResult.Location = Chest + Out * VanityShown;
+		OutResult.Rotation = Around;
+		return;
+	}
 	if (Distance > 0.f)
 	{
 		// Looks at the chest from Distance away, level, at an angle round the character.
@@ -583,7 +637,7 @@ void ACECharacter::SetPortrait(bool bOn, bool bFace, float Yaw)
 	PortraitYaw = Yaw;
 	if (bOn && !bWas) PortraitBlend = bFace ? 1.f : 0.f;
 	// The own head: shown while looking at it.
-	ShowOwnHead(bOn || CVarSeeOwnHead.GetValueOnGameThread() || CVarThirdPerson.GetValueOnGameThread() > 0.f || NafPart.bActive);
+	ShowOwnHead(bOn || CVarSeeOwnHead.GetValueOnGameThread() || IsOutsideView() || NafPart.bActive);
 	if (bOn && !PortraitLight && CVarPortraitLight.GetValueOnGameThread() > 0.f)
 	{
 		PortraitLight = NewObject<UPointLightComponent>(this);
@@ -672,7 +726,7 @@ void ACECharacter::UpdateBody()
 		RagdollKeep.Reset();
 	}
 	// Only the viewer's own body moves back, and only seen from inside it; everyone else sees it where it stands.
-	const bool bOwnView = IsLocallyControlled() && CVarThirdPerson.GetValueOnGameThread() <= 0.f;
+	const bool bOwnView = IsLocallyControlled() && !IsOutsideView();
 	const double Back = bOwnView ? CVarFirstPersonBack.GetValueOnGameThread() : 0.0;
 	if (bDead && !bMaterialsStilled)
 	{
@@ -1694,7 +1748,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	// Seen from inside (first person), the body turns about the eye, so no part of it comes nearer the camera than when
 	// it faces forward; seen from outside, about its feet.
 	FVector MeshAt = GetMesh()->GetRelativeLocation();
-	if (IsLocallyControlled() && CVarThirdPerson.GetValueOnGameThread() <= 0.f)
+	if (IsLocallyControlled() && !IsOutsideView())
 	{
 		const FVector Pivot(CVarHeadForward.GetValueOnGameThread(), 0.0, MeshAt.Z);
 		MeshAt = Pivot + FRotator(0.0, BodyYaw, 0.0).RotateVector(MeshAt - Pivot);
@@ -2033,7 +2087,7 @@ void ACECharacter::PoseFromFirstPerson(UCEAnimInstance& Anim)
 	// Furniture with no third-person animation (the game forces first person for it: the Pip-Boy pickup, the cryopod)
 	// leaves the body standing at the marker for anyone looking from outside. The arms follow the first-person clip
 	// instead (the same bones by name, their local turns), and a pickup from the ground is done crouching.
-	const bool bOutside = !IsLocallyControlled() || CVarThirdPerson.GetValueOnGameThread() > 0.f;
+	const bool bOutside = !IsLocallyControlled() || IsOutsideView();
 	const bool bWant = bOutside && bFirstPersonFurniture && bFurnitureStatic && FirstPerson && FurnitureState != EFurnitureState::None;
 	if (!bWant)
 	{
@@ -3058,6 +3112,7 @@ void ACECharacter::MoveForward(float)
 	{
 		return;
 	}
+	bVanity = false; // moving goes back to the view before
 	if (FurnitureState == EFurnitureState::Seated)
 	{
 		// Moving gets up, as in the game.
@@ -3078,6 +3133,7 @@ void ACECharacter::MoveRight(float)
 	const float Amount = KeyAxis(EKeys::D, EKeys::A);
 	if (Amount != 0.f && !ScriptBlocks(FCEInputDisabled::Movement))
 	{
+		bVanity = false;
 		AddMovementInput(FRotationMatrix(FRotator(0, Controller->GetControlRotation().Yaw, 0)).GetUnitAxis(EAxis::Y), Amount);
 	}
 }
@@ -3645,7 +3701,18 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 		}
 		if (!CVarSandbox.GetValueOnGameThread() || Now < SandboxUntil || !Behavior || GetCharacterMovement()->IsFalling()) return;
 		if (Activity == EActivity::Wait) return;
-		if (Activity == EActivity::Travel)
+		if (Activity == EActivity::Follow)
+		{
+			// Near enough to whom it follows: wait a moment and look again.
+			if (!FollowTarget.IsValid()) { Done(1.f, 2.f); return; }
+			const double Apart = FVector::Dist2D(FollowTarget->GetActorLocation(), GetActorLocation());
+			if (Apart <= FollowNear + 120.0) { Done(0.4f, 0.8f); return; }
+			ActivityCentre = FollowTarget->GetActorLocation();
+			ActivityRadius = FollowNear;
+			// Left far behind: run; a way off: jog; close: walk.
+			TravelPace = Apart > 900.0 ? 1.f : Apart > 500.0 ? 0.65f : 0.32f;
+		}
+		if (Activity == EActivity::Travel || Activity == EActivity::Follow)
 		{
 			// To the package's place: a route there, then on with the package when it arrives.
 			TArray<FVector> Path;
@@ -3846,7 +3913,19 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			}
 			const float Yaw = float(Dir.Rotation().Yaw);
 			SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), Yaw, 360.f * DeltaSeconds), 0.0));
-			AddMovementInput(Dir, bLastLeg && Distance < 60.0 ? 0.18f : 0.28f);
+			// Walk (sandboxing), or the package's pace on the way somewhere; slowing for the last few steps.
+			const bool bGoing = bTravel && (Activity == EActivity::Travel || Activity == EActivity::Follow);
+			float Pace = bGoing ? TravelPace : 0.28f;
+			if (bLastLeg && Distance < 60.0) Pace = 0.18f;
+			else if (bLastLeg && bGoing && Distance < 200.0) Pace = FMath::Min(Pace, 0.4f);
+			AddMovementInput(Dir, Pace);
+			if (Activity == EActivity::Follow && FollowTarget.IsValid())
+			{
+				// Whom it follows moved on: after them, from here.
+				const double Moved = FVector::Dist2D(FollowTarget->GetActorLocation(), SandboxStand);
+				if (Moved > 250.0) { Sandbox = ESandbox::Waiting; SandboxUntil = Now; }
+				else if (FVector::Dist2D(FollowTarget->GetActorLocation(), GetActorLocation()) <= FollowNear) { Done(0.4f, 0.8f); }
+			}
 			return;
 		}
 		if (bTravel && bForceGreetOnArrival)
@@ -3855,6 +3934,11 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			Done(0.5f, 1.f);
 			if (ForceGreetTarget.IsValid() && FVector::Dist2D(ForceGreetTarget->GetActorLocation(), GetActorLocation()) > 300.0) SetUpActivity();
 			else StartForceGreet();
+			return;
+		}
+		if (bTravel && Activity == EActivity::Follow)
+		{
+			Done(0.4f, 0.8f); // caught up: keeps following
 			return;
 		}
 		if (bTravel)

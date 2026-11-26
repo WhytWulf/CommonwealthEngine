@@ -43,7 +43,13 @@ FCECharGenOptions CEWorld::CharGenOptions(const FCEGameData& Data, const FFormKe
 			Out.Races.Add({ Form, Data.GetDisplayName(Form) });
 		}
 	}
-	// Races of the same name (a mod's copy of the game's): say whose.
+	// Copies of one of the game's races under its name (the DLCs' and mods' "Human" races for their own NPCs: Nuka-World's
+	// animatronics, Far Harbor's islanders) aren't for players, as in the game, whose character creation offers none of
+	// them; they differ in skeleton, behaviour and skin. The race the character has now stays, whatever it is.
+	TSet<FString> GameRaceNames;
+	for (const FCECharGenOption& R : Out.Races) if (R.Form.Plugin == FName(TEXT("Fallout4.esm"))) GameRaceNames.Add(R.Name);
+	Out.Races.RemoveAll([&](const FCECharGenOption& R) { return R.Form != Race && R.Form.Plugin != FName(TEXT("Fallout4.esm")) && GameRaceNames.Contains(R.Name); });
+	// Races of the same name left (the character's own copy): say whose.
 	for (FCECharGenOption& R : Out.Races)
 	{
 		if (Out.Races.FilterByPredicate([&](const FCECharGenOption& O) { return O.Name == R.Name; }).Num() > 1 && R.Form.Plugin != FName(TEXT("Fallout4.esm")))

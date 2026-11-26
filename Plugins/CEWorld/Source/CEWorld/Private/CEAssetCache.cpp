@@ -810,7 +810,7 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 		TArray64<uint8> Bytes;
 		if (Vfs.ReadFile(M.Path, Bytes, M.Error))
 		{
-			M.bOk = CEData::ReadNif(Bytes, M.Nif, M.Error);
+			M.bOk = CEData::ReadNif(Bytes, M.Nif, M.Error, ActorRequests.Contains(M.Path));
 		}
 	});
 

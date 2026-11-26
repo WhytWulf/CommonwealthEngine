@@ -8,6 +8,8 @@
 struct FCECombatSetup
 {
 	uint8 Aggression = 0;
+	/** 0 helps nobody, 1 helps allies, 2 helps friends and allies (fights whoever is fighting them). */
+	uint8 Assistance = 0;
 	bool bAggroRadius = false;
 	/** Cm: within this it attacks those it doesn't like, whatever its aggression (0: no aggro radius). */
 	double AggroRadius = 0.0;

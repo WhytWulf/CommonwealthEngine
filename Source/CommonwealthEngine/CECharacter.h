@@ -173,6 +173,16 @@ public:
 	 * turned Yaw degrees round it, with its own head shown and a light on it.
 	 */
 	void SetPortrait(bool bOn, bool bFace = true, float Yaw = 0.f);
+	/**
+	 * The vanity camera (V tapped): the view swings round the player at a distance, the mouse turning it round them and
+	 * the wheel bringing it nearer or further; moving, or V again, goes back to the view before. Local to this player.
+	 */
+	void ToggleVanityCamera();
+	bool IsVanityCamera() const { return bVanity; }
+	void ZoomVanityCamera(float WheelDelta);
+	void SetVanityAngles(float Yaw, float Distance) { VanityYaw = Yaw; if (Distance > 0.f) VanityDistance = Distance; }
+	/** Seen from outside the own body now (the vanity camera, the debug third person). */
+	bool IsOutsideView() const;
 	bool IsPortrait() const { return bPortrait; }
 
 	/**
@@ -476,6 +486,8 @@ private:
 	/** Server, each tick: finds someone to fight, closes in and attacks. True while it's fighting (the sandbox waits). */
 	bool TickCombat(float DeltaSeconds, double Now);
 	bool CanSee(const ACECharacter& Other) const;
+	/** Whether it comes to Other's help in a fight (its assistance and how it feels about them; whom it follows). */
+	bool Helps(const ACECharacter* Other) const;
 	/** An attack lands (its HitFrame, or its time): the target takes the damage if it's still in reach. */
 	void LandAttack();
 	void SetCombatTarget(ACECharacter* Target);
@@ -566,8 +578,13 @@ private:
 	/** The procedure (tree node) the activity was set up for; -2 for none yet. */
 	int32 SetUpProcedure = -2;
 	FVector PackageStartLocation = FVector::ZeroVector;
-	enum class EActivity : uint8 { Sandbox, Travel, UseTarget, Wait };
+	enum class EActivity : uint8 { Sandbox, Travel, UseTarget, Wait, Follow };
 	EActivity Activity = EActivity::Sandbox;
+	/** Movement input while travelling for its package (its preferred speed: walk, fast walk, jog, run). */
+	float TravelPace = 0.28f;
+	/** Follow: whom, and how near it keeps (cm). */
+	TWeakObjectPtr<ACECharacter> FollowTarget;
+	double FollowNear = 250.0;
 	FVector ActivityCentre = FVector::ZeroVector;
 	double ActivityRadius = 0.0;
 	bool bAllowSitting = true, bAllowIdleMarkers = true, bAllowBeds = false;
@@ -894,6 +911,10 @@ private:
 	TArray<int32> FrontBones;
 	TWeakObjectPtr<const USkeletalMesh> FrontBonesMesh;
 	bool bPortrait = false;
+	bool bVanity = false;
+	float VanityYaw = 180.f, VanityPitch = -10.f, VanityDistance = 260.f;
+	/** The vanity camera's distance after walls (eased, so it doesn't jump in and out). */
+	float VanityShown = 0.f;
 	bool bPortraitFace = true;
 	float PortraitYaw = 0.f;
 	/** Smoothed: the camera glides between face and body. */

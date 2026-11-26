@@ -1333,6 +1333,14 @@ void ACEPlayerController::scriptdis(const FString& Script, const FString& Functi
 	}
 }
 
+void ACEPlayerController::vanity(float Yaw, float Distance)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (!Body) return;
+	if (Yaw <= -999.f || !Body->IsVanityCamera()) Body->ToggleVanityCamera();
+	if (Yaw > -999.f) Body->SetVanityAngles(Yaw, Distance);
+}
+
 void ACEPlayerController::closemenu()
 {
 	if (FrontEnd) FrontEnd->Hide();

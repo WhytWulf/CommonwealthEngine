@@ -1103,13 +1103,30 @@ bool FCEWorkshopKeys::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Ev
 
 bool FCEWorkshopKeys::HandleKeyUpEvent(FSlateApplication&, const FKeyEvent& Event)
 {
-	if (Event.GetKey() == EKeys::V) VDown = -1.0;
 	FCEWorkshopMode* M = Mode();
+	if (Event.GetKey() == EKeys::V)
+	{
+		// V tapped (let go before holding it opens the workshop): the vanity camera, in play with no menu up.
+		const bool bTap = VDown > 0.0 && FPlatformTime::Seconds() - VDown < 0.6;
+		VDown = -1.0;
+		ACEPlayerController* PC = Owner.Get();
+		const FCEFrontEnd* Menus = PC ? PC->GetFrontEnd() : nullptr;
+		if (bTap && PC && (!M || !M->IsActive()) && (!Menus || Menus->GetScreen() == FCEFrontEnd::EScreen::None))
+		{
+			if (ACECharacter* Body = Cast<ACECharacter>(PC->GetPawn())) Body->ToggleVanityCamera();
+		}
+	}
 	return M && M->IsActive() && M->OnKey(Event.GetKey(), false);
 }
 
 bool FCEWorkshopKeys::HandleMouseWheelOrGestureEvent(FSlateApplication&, const FPointerEvent& Event, const FPointerEvent*)
 {
 	FCEWorkshopMode* M = Mode();
+	ACEPlayerController* PC = Owner.Get();
+	if (ACECharacter* Body = PC && (!M || !M->IsActive()) ? Cast<ACECharacter>(PC->GetPawn()) : nullptr; Body && Body->IsVanityCamera())
+	{
+		Body->ZoomVanityCamera(Event.GetWheelDelta());
+		return true;
+	}
 	return M && M->OnWheel(Event.GetWheelDelta());
 }

@@ -153,6 +153,7 @@ void ACECharacter::LoadCombat()
 		if (Db.Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x1, Seed), R, Error)) Setup->EditorId = R.GetString(CEData::MakeTag("EDID"));
 	}
 	Setup->Aggression = Ai.Aggression;
+	Setup->Assistance = Ai.Assistance;
 	Setup->bAggroRadius = Ai.bAggroRadius;
 	Setup->AggroRadius = Ai.bAggroRadius ? Units(FMath::Max(Ai.AttackRadius, Ai.WarnAttackRadius)) : 0.0;
 	Setup->CrimeFaction = Factions.CrimeFaction;
@@ -221,8 +222,8 @@ void ACECharacter::LoadCombat()
 	{
 		FString FactionNames;
 		for (const FFactionInfo& F : Setup->Factions) FactionNames += F.EditorId + TEXT(" ");
-		UE_LOG(LogCEWorld, Log, TEXT("Combat %s (%s): health %.0f/%.0f, aggression %d, aggro radius %.0f, %d attacks, unarmed %.0f, factions %s"),
-			*Me.ToString(), *Setup->EditorId, Health, HealthMax, Setup->Aggression, Setup->AggroRadius / CEWorld::UnitsToCm, Setup->Attacks.Num(),
+		UE_LOG(LogCEWorld, Log, TEXT("Combat %s (%s): health %.0f/%.0f, aggression %d, assistance %d, aggro radius %.0f, %d attacks, unarmed %.0f, factions %s"),
+			*Me.ToString(), *Setup->EditorId, Health, HealthMax, Setup->Aggression, Setup->Assistance, Setup->AggroRadius / CEWorld::UnitsToCm, Setup->Attacks.Num(),
 			Setup->UnarmedDamage, *FactionNames);
 	}
 }
@@ -235,6 +236,8 @@ bool ACECharacter::IsHostileTo(const ACECharacter& Other) const
 	if (IsNpc() && !Other.IsNpc() && Other.IsCrimeEnemyOf(*this)) return true;
 	const EFactionReaction R = Reaction(CombatSetup->Factions, Other.CombatSetup->Factions, GetWorld()->GetSubsystem<UCEScriptSubsystem>());
 	if (R == EFactionReaction::Ally || R == EFactionReaction::Friend) return false;
+	// Fighting someone it helps (its allies, its friends, whom it follows): it joins in.
+	if (Helps(Other.CombatTarget.Get())) return true;
 	// Within its aggro radius: attacked, however unaggressive it is.
 	if (CombatSetup->bAggroRadius && FVector::Dist(GetActorLocation(), Other.GetActorLocation()) <= CombatSetup->AggroRadius) return true;
 	// Aggression as scripts left it (an ambusher's goes up when it's sprung): 1 enemies, 2 neutrals too, 3 anyone.
@@ -243,6 +246,15 @@ bool ACECharacter::IsHostileTo(const ACECharacter& Other) const
 	if (Aggression >= 3) return true;
 	if (Aggression == 2) return true; // (allies and friends are out already)
 	return Aggression == 1 && R == EFactionReaction::Enemy;
+}
+
+bool ACECharacter::Helps(const ACECharacter* Other) const
+{
+	if (!Other || Other == this || Other->bDead || !CombatSetup || !Other->CombatSetup) return false;
+	if (Activity == EActivity::Follow && FollowTarget.Get() == Other) return true;
+	if (CombatSetup->Assistance == 0) return false;
+	const EFactionReaction R = Reaction(CombatSetup->Factions, Other->CombatSetup->Factions, GetWorld()->GetSubsystem<UCEScriptSubsystem>());
+	return R == EFactionReaction::Ally || (CombatSetup->Assistance >= 2 && R == EFactionReaction::Friend);
 }
 
 bool ACECharacter::CanSee(const ACECharacter& Other) const
@@ -324,6 +336,21 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 			};
 			for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It) Consider(It->IsValid() ? Cast<ACECharacter>((*It)->GetPawn()) : nullptr);
 			for (const TWeakObjectPtr<ACECharacter>& A : Attackers) Consider(A.Get());
+			// Anyone near who is fighting someone it helps (only for those that help anyone at all).
+			if (IsNpc() && (CombatSetup->Assistance > 0 || Activity == EActivity::Follow))
+			{
+				for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+				{
+					ACECharacter* Other = *It;
+					if (Other == this || !Other->CombatTarget.IsValid() || !Helps(Other->CombatTarget.Get())) continue;
+					if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: %s is fighting %s, whom it helps (%.0f cm, hostile %d, seen %d, noticed %d)"),
+						*GetScriptReference().ToString(), *Other->GetName(), *Other->CombatTarget->GetName(), FVector::Dist(GetActorLocation(), Other->GetActorLocation()),
+						IsHostileTo(*Other) ? 1 : 0, CanSee(*Other) ? 1 : 0, Other->IsDetectedBy(this) ? 1 : 0);
+					// An ally's fight is heard: it comes to help without seeing it, within earshot.
+					const double D = FVector::Dist(GetActorLocation(), Other->GetActorLocation());
+					if (D < FMath::Min(BestDistance, 4000.0) && IsHostileTo(*Other)) { Best = Other; BestDistance = D; }
+				}
+			}
 			if (Best) SetCombatTarget(Best);
 			Target = Best;
 		}
