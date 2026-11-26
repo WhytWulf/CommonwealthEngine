@@ -302,6 +302,9 @@ public:
 	/** The game's toggle-collision console command: fly through walls and back. */
 	UFUNCTION(Exec)
 	void tcl();
+	/** The game's god mode: players take no damage (ce.Combat.God; the host's setting, for everyone). */
+	UFUNCTION(Exec)
+	void tgm();
 	/** Logs an interface movie's display tree (hud or pipboy), from a dotted instance path if given. */
 	UFUNCTION(Exec)
 	void uitree(const FString& Which, const FString& Path = TEXT(""), int32 Depth = 6);

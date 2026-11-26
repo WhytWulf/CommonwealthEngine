@@ -1,0 +1,740 @@
+// SPDX-License-Identifier: MIT
+// NPCs fighting with their weapons: guns and flamers fired, melee weapons swung up close; people fight as squads (cover,
+// covering fire while one advances, a flanker, falling back hurt). Creatures and robots keep to their weapon's range.
+#include "CECharacter.h"
+#include "CEGameState.h"
+#include "CECombatSetup.h"
+#include "Components/CapsuleComponent.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "HAL/IConsoleManager.h"
+#include "CEData/ItemRecords.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RecordData.h"
+#include "CEWorld/CECellActor.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CENavigation.h"
+#include "CEWorld/CEShotEffects.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEWorld/CEWorldSubsystem.h"
+
+namespace
+{
+	TAutoConsoleVariable<bool> CVarTactics(TEXT("ce.Combat.Tactics"), true, TEXT("People with guns take cover, advance by turns under covering fire and flank; off: they stand and shoot."));
+	TAutoConsoleVariable<float> CVarNpcAccuracy(TEXT("ce.Combat.NpcSpread"), 1.f, TEXT("Scales how widely NPCs' shots stray (1: as tuned; 0: they never miss)."));
+	TAutoConsoleVariable<bool> CVarShowCover(TEXT("ce.Combat.LogTactics"), false, TEXT("Logs NPCs' tactics: cover found, advancing, flanking, covering fire."));
+
+	bool CombatLog()
+	{
+		static const IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Combat.Log"));
+		return V && V->GetBool();
+	}
+	bool TacticsLog() { return CVarShowCover.GetValueOnGameThread() || CombatLog(); }
+
+	TSharedPtr<const FCEGameData> TacticsGameData(const AActor& Actor)
+	{
+		UCEWorldSubsystem* World = Actor.GetGameInstance() ? Actor.GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		return World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	}
+
+	const TCHAR* StateName(uint8 S)
+	{
+		static const TCHAR* Names[] = { TEXT("engage"), TEXT("to cover"), TEXT("in cover"), TEXT("advance"), TEXT("flank"), TEXT("retreat") };
+		return S < UE_ARRAY_COUNT(Names) ? Names[S] : TEXT("?");
+	}
+
+	/** Closest distance from P to the segment A..B. */
+	double DistanceToSegment(const FVector& P, const FVector& A, const FVector& B)
+	{
+		return FMath::PointDistToSegment(P, A, B);
+	}
+}
+
+bool ACECharacter::IsTactician() const
+{
+	if (!IsNpc() || !CVarTactics.GetValueOnGameThread()) return false;
+	if (Tactics.Tactician >= 0) return Tactics.Tactician != 0;
+	const TSharedPtr<const FCEGameData> Data = TacticsGameData(*this);
+	if (!Data) return false;
+	// (Feral ghouls are ActorTypeGhoul only and fight hand to hand; talking ghouls are ActorTypeNPC.)
+	auto IsPeople = [](const FString& K) { return K == TEXT("ActorTypeNPC") || K == TEXT("ActorTypeSuperMutant") || K == TEXT("ActorTypeSynth"); };
+	bool bPeople = ActorKeywords.ContainsByPredicate(IsPeople);
+	// Most say so on their race (HumanRace: ActorTypeNPC).
+	FRecordData Race;
+	FString Error;
+	if (!bPeople && Data->GetDatabase().Read(Appearance.Race.ToKey(), Race, Error))
+	{
+		const TConstArrayView<uint8> K = Race.Get(CEData::MakeTag("KWDA"));
+		for (int32 o = 0; o + 4 <= K.Num() && !bPeople; o += 4)
+		{
+			uint32 Id;
+			FMemory::Memcpy(&Id, K.GetData() + o, 4);
+			FRecordData Keyword;
+			if (Data->GetDatabase().Read(Race.ResolveFormId(Id), Keyword, Error)) bPeople = IsPeople(Keyword.GetString(CEData::MakeTag("EDID")));
+		}
+	}
+	Tactics.Tactician = bPeople ? 1 : 0;
+	return bPeople;
+}
+
+void ACECharacter::KnowWeapons()
+{
+	if (Tactics.WeaponsRevision == InventoryRevision) return;
+	Tactics.WeaponsRevision = InventoryRevision;
+	Tactics.bHasRanged = Tactics.bHasMelee = false;
+	const TSharedPtr<const FCEGameData> Data = TacticsGameData(*this);
+	if (!Data) { Tactics.WeaponsRevision = MAX_uint32; return; }
+	float BestRanged = -1.f, BestMelee = -1.f;
+	for (const FCEInventoryItem& Item : Inventory)
+	{
+		CEWorld::FCEWeaponUse Use;
+		if (!CEWorld::DescribeWeaponUse(*Data, Item.Item.ToKey(), Use)) continue;
+		const EWeaponAnimation A = Use.Info.Animation;
+		if (A == EWeaponAnimation::Grenade || A == EWeaponAnimation::Mine) continue;
+		if (Use.bRanged)
+		{
+			// Rounds a second times damage: a minigun over a pipe pistol, a flamer over nothing.
+			const float Score = Use.Damage / float(FMath::Max(Use.ShotInterval, 0.05)) + (Use.bFlame ? 0.f : 1.f);
+			if (Score > BestRanged) { BestRanged = Score; Tactics.Ranged = Use; Tactics.bHasRanged = true; }
+		}
+		else if (Use.Damage > BestMelee)
+		{
+			BestMelee = Use.Damage;
+			Tactics.Melee = Use;
+			Tactics.bHasMelee = true;
+		}
+	}
+	if (TacticsLog() && (Tactics.bHasRanged || Tactics.bHasMelee))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Combat %s: weapons (%s): ranged %s (%s, %.0f cm, every %.2f s, %d rounds), melee %s"), *GetScriptReference().ToString(),
+			IsTactician() ? TEXT("fights as people do") : TEXT("keeps to its range"),
+			Tactics.bHasRanged ? *Tactics.Ranged.Info.EditorId : TEXT("-"), Tactics.Ranged.bFlame ? TEXT("flame") : Tactics.Ranged.bFlies ? TEXT("flying rounds") : TEXT("rounds"), Tactics.Ranged.Range,
+			Tactics.Ranged.ShotInterval, Tactics.Ranged.Capacity, Tactics.bHasMelee ? *Tactics.Melee.Info.EditorId : TEXT("-"));
+	}
+}
+
+void ACECharacter::Wield(const FFormKey& Weapon)
+{
+	if (!HasAuthority() || Weapon.IsNull() || EquippedWeapon.ToKey() == Weapon) return;
+	EquippedWeapon = FCEFormRef(Weapon);
+	bWeaponDrawn = true;
+	bWeaponDirty = true;
+	++InventoryRevision;
+	Tactics.WeaponsRevision = InventoryRevision; // (the same weapons)
+	Tactics.Magazine = -1;
+	if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: wields %s"), *GetScriptReference().ToString(), *Weapon.ToString());
+}
+
+void ACECharacter::SetTacticsState(FCombatTactics::EState State, double Now)
+{
+	if (Tactics.State == State) return;
+	if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: %s -> %s"), *GetScriptReference().ToString(), StateName(uint8(Tactics.State)), StateName(uint8(State)));
+	Tactics.State = State;
+	Tactics.StateSince = Now;
+	if (State != FCombatTactics::EState::InCover) Tactics.bPeeking = false;
+}
+
+void ACECharacter::CrouchForCover(bool bOn)
+{
+	if (Tactics.bCrouched == bOn) return;
+	Tactics.bCrouched = bOn;
+	SetSneaking(bOn);
+}
+
+void ACECharacter::NotifyShotPassed(ACECharacter* Shooter)
+{
+	if (!HasAuthority() || bDead || !Shooter || Shooter == this) return;
+	const double Now = GetWorld()->GetTimeSeconds();
+	Tactics.Suppression = FMath::Min(Tactics.Suppression + 0.35f, 3.f);
+	Tactics.LastShotAtMe = Now;
+	// Shot at by someone it'd fight, and not fighting yet: it is now.
+	if (IsNpc() && !CombatTarget.IsValid() && CombatSetup && IsHostileTo(*Shooter)) StartCombatWith(Shooter);
+}
+
+void ACECharacter::SuppressAlong(ACECharacter* Shooter, const FVector& From, const FVector& To, const ACECharacter* Hit)
+{
+	if (!Shooter || !Shooter->HasAuthority()) return;
+	const FBox Span = FBox(TArray<FVector>{ From, To }).ExpandBy(300.0);
+	for (TActorIterator<ACECharacter> It(Shooter->GetWorld()); It; ++It)
+	{
+		ACECharacter* Other = *It;
+		if (Other == Shooter || Other == Hit || Other->bDead || !Span.IsInside(Other->GetActorLocation())) continue;
+		if (DistanceToSegment(Other->GetActorLocation(), From, To) < 250.0) Other->NotifyShotPassed(Shooter);
+	}
+}
+
+void ACECharacter::MulticastShot_Implementation(FVector_NetQuantize From, FVector_NetQuantize To)
+{
+	UCEShotEffects::Shot(this, From, To);
+}
+
+void ACECharacter::MulticastProjectile_Implementation(FVector_NetQuantize From, FVector_NetQuantize Velocity, float Gravity, const FString& Model, float Seconds)
+{
+	UCEShotEffects::Projectile(this, this, From, Velocity, Gravity, Model, Seconds);
+}
+
+void ACECharacter::TickFlights(float DeltaSeconds, double Now)
+{
+	if (!HasAuthority()) return;
+	for (int32 i = Tactics.Flights.Num() - 1; i >= 0; --i)
+	{
+		FCombatTactics::FFlight& F = Tactics.Flights[i];
+		const FVector Next = F.At + F.Velocity * DeltaSeconds;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CENpcProjectile), false, this);
+		FCollisionObjectQueryParams Objects;
+		Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+		Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+		Objects.AddObjectTypesToQuery(ECC_Pawn);
+		FHitResult Hit;
+		// A little round: whoever it brushes past is hit.
+		const bool bHit = GetWorld()->SweepSingleByObjectType(Hit, F.At, Next, FQuat::Identity, Objects, FCollisionShape::MakeSphere(8.f), Params);
+		if (bHit || Now >= F.Until)
+		{
+			ACECharacter* Victim = bHit ? Cast<ACECharacter>(Hit.GetActor()) : nullptr;
+			if (Victim && !Victim->bDead) Victim->ApplyDamage(FMath::Max(1.f, F.Damage), this, F.Weapon);
+			SuppressAlong(this, F.At - F.Velocity.GetSafeNormal() * 300.0, bHit ? FVector(Hit.ImpactPoint) : Next, Victim);
+			if (CombatLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: its round lands on %s"), *GetScriptReference().ToString(),
+				Victim ? *Victim->GetScriptReference().ToString() : bHit ? *GetNameSafe(Hit.GetActor()) : TEXT("nothing (spent)"));
+			Tactics.Flights.RemoveAtSwap(i);
+			continue;
+		}
+		F.At = Next;
+		F.Velocity.Z -= F.Gravity * DeltaSeconds;
+	}
+}
+
+void ACECharacter::MulticastFlame_Implementation(FVector_NetQuantize From, FVector_NetQuantizeNormal Dir)
+{
+	UCEShotEffects::Flame(this, this, From, Dir, 0.3f);
+}
+
+void ACECharacter::GatherSquad(const ACECharacter* Target, TArray<ACECharacter*>& Out) const
+{
+	Out.Reset();
+	if (!Target) return;
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		ACECharacter* Other = *It;
+		if (Other == this || Other->bDead || !Other->IsNpc() || Other->CombatTarget.Get() != Target) continue;
+		if (FVector::DistSquared(Other->GetActorLocation(), GetActorLocation()) > FMath::Square(4000.0)) continue;
+		if (!Other->Tactics.bHasRanged || !Other->IsTactician()) continue;
+		if (IsHostileTo(*Other)) continue;
+		Out.Add(Other);
+	}
+}
+
+bool ACECharacter::CoverHides(const ACECharacter& Target, const FVector& Feet) const
+{
+	const FVector Eyes = Target.GetActorLocation() + FVector(0.0, 0.0, Target.GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.7);
+	const FVector Chest = Feet + FVector(0.0, 0.0, 75.0);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CECoverHides), false, &Target);
+	Params.AddIgnoredActor(this);
+	FHitResult Hit;
+	if (!GetWorld()->LineTraceSingleByObjectType(Hit, Eyes, Chest, FCollisionObjectQueryParams(ECC_WorldStatic), Params)) return false;
+	// Something close in front of it, not a ridge by the foe.
+	return FVector::Dist(Hit.ImpactPoint, Chest) < 260.0;
+}
+
+bool ACECharacter::FindCoverSpot(const ACECharacter& Target, const FCoverQuery& Q, FVector& OutFeet)
+{
+	const double HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	const FVector MyFeet = GetActorLocation() - FVector(0.0, 0.0, HalfHeight);
+	const FVector Them = Target.GetActorLocation();
+	const FVector TheirChest = Them + FVector(0.0, 0.0, Target.GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.3);
+	TArray<const FCENavGraph*> Navs;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		if (const FCENavGraph* Nav = It->GetNavigation(); Nav && Nav->NumTriangles()) Navs.Add(Nav);
+	}
+	// Spots others hold or head for.
+	TArray<FVector> Taken;
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		const ACECharacter* Other = *It;
+		if (Other == this || Other->bDead) continue;
+		Taken.Add(Other->GetActorLocation() - FVector(0.0, 0.0, Other->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
+		if (Other->Tactics.State == FCombatTactics::EState::InCover || Other->Tactics.State == FCombatTactics::EState::ToCover
+			|| Other->Tactics.State == FCombatTactics::EState::Advance || Other->Tactics.State == FCombatTactics::EState::Flank)
+		{
+			Taken.Add(Other->Tactics.Cover);
+		}
+	}
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CECoverPeek), false, this);
+	Params.AddIgnoredActor(&Target);
+	const FCollisionObjectQueryParams Walls(ECC_WorldStatic);
+	struct FCandidate { FVector Feet; double Score; };
+	TArray<FCandidate> Found;
+	int32 Tried = 0, OffNav = 0, OutOfRange = 0, IsTaken = 0, Open = 0, NoShot = 0, WrongSide = 0;
+	const uint32 Seed = GetUniqueID() * 2654435761u + uint32(GetWorld()->GetTimeSeconds() * 7.0);
+	const FVector Side = FVector::CrossProduct((Them - MyFeet).GetSafeNormal2D(), FVector::UpVector);
+	for (int32 Ring = 1; Ring <= 4; ++Ring)
+	{
+		const double R = Q.Radius * Ring / 4.0;
+		const int32 Count = 4 + Ring * 2;
+		for (int32 k = 0; k < Count; ++k)
+		{
+			const double Angle = (k + ((Seed >> (Ring * 3)) % 97) / 97.0) * UE_TWO_PI / Count;
+			FVector P = Q.Centre + FVector(FMath::Cos(Angle) * R, FMath::Sin(Angle) * R, 0.0);
+			++Tried;
+			// On the navmesh, where there is one.
+			bool bOnNav = Navs.IsEmpty();
+			for (const FCENavGraph* Nav : Navs)
+			{
+				FVector Snapped;
+				if (Nav->NearestPoint(P, 250.0, Snapped)) { P = Snapped; bOnNav = true; break; }
+			}
+			if (!bOnNav || FMath::Abs(P.Z - MyFeet.Z) > 400.0) { ++OffNav; continue; }
+			const double ToThem = FVector::Dist2D(P, Them);
+			if (ToThem < Q.MinToTarget || ToThem > Q.MaxToTarget || (Q.CloserThan > 0.0 && ToThem > Q.CloserThan) || (Q.FartherThan > 0.0 && ToThem < Q.FartherThan))
+			{
+				++OutOfRange;
+				continue;
+			}
+			bool bTaken = false;
+			for (const FVector& T : Taken) bTaken |= FVector::DistSquared2D(T, P) < FMath::Square(140.0);
+			if (bTaken) { ++IsTaken; continue; }
+			if (!CoverHides(Target, P)) { ++Open; continue; }
+			// Can shoot from it: standing up over it, or leaning out to a side.
+			FHitResult Hit;
+			bool bShoots = !GetWorld()->LineTraceSingleByObjectType(Hit, P + FVector(0.0, 0.0, 150.0), TheirChest, Walls, Params);
+			for (const double Lean : { 75.0, -75.0 })
+			{
+				if (bShoots) break;
+				bShoots = !GetWorld()->LineTraceSingleByObjectType(Hit, P + Side * Lean + FVector(0.0, 0.0, 140.0), TheirChest, Walls, Params);
+			}
+			if (!bShoots) { ++NoShot; continue; }
+			double Score = FVector::Dist(MyFeet, P);
+			if (!Q.FlankDir.IsZero())
+			{
+				// Flanking: well round to the side asked for.
+				const double Along = FVector::DotProduct((P - Them).GetSafeNormal2D(), Q.FlankDir);
+				if (Along < 0.35) { ++WrongSide; continue; }
+				Score -= Along * 1500.0;
+			}
+			if (Q.CloserThan > 0.0) Score += ToThem * 0.6;
+			if (Q.FartherThan > 0.0) Score -= ToThem * 0.4;
+			Found.Add({ P, Score });
+		}
+	}
+	Found.Sort([](const FCandidate& A, const FCandidate& B) { return A.Score < B.Score; });
+	for (int32 i = 0; i < FMath::Min(3, Found.Num()); ++i)
+	{
+		TArray<FVector> Route;
+		if (!PlanRoute(Found[i].Feet, Route)) continue;
+		OutFeet = Found[i].Feet;
+		if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: cover at %.0f cm (of %d spots), %.0f cm from the foe"), *GetScriptReference().ToString(),
+			FVector::Dist(MyFeet, OutFeet), Found.Num(), FVector::Dist2D(OutFeet, Them));
+		return true;
+	}
+	if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: no cover (%d spots: %d off the navmesh, %d out of range, %d taken, %d in the open, %d no shot, %d wrong side, %d unreachable; %d navmeshes)"),
+		*GetScriptReference().ToString(), Tried, OffNav, OutOfRange, IsTaken, Open, NoShot, WrongSide, FMath::Min(3, Found.Num()), Navs.Num());
+	return false;
+}
+
+bool ACECharacter::HeadFor(const FVector& Spot, double Now)
+{
+	Tactics.Path.Reset();
+	Tactics.PathIndex = 0;
+	if (!PlanRoute(Spot, Tactics.Path)) return false;
+	Tactics.Cover = Spot;
+	return true;
+}
+
+bool ACECharacter::StepAlong()
+{
+	const FVector MyFeet = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	while (Tactics.Path.IsValidIndex(Tactics.PathIndex) && FVector::Dist2D(MyFeet, Tactics.Path[Tactics.PathIndex]) < (Tactics.PathIndex == Tactics.Path.Num() - 1 ? 40.0 : 60.0))
+	{
+		++Tactics.PathIndex;
+	}
+	if (!Tactics.Path.IsValidIndex(Tactics.PathIndex)) return false;
+	FVector Dir = Tactics.Path[Tactics.PathIndex] - MyFeet;
+	Dir.Z = 0.0;
+	AddMovementInput(Dir.GetSafeNormal(), 1.f);
+	return true;
+}
+
+void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse& Use, double Now, bool bCovering)
+{
+	const double HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	const FVector Forward = GetActorForwardVector();
+	const FVector Muzzle = GetActorLocation() + FVector(0.0, 0.0, HalfHeight * (IsSneaking() ? 0.35 : 0.5)) + Forward * (GetCapsuleComponent()->GetScaledCapsuleRadius() + 25.0);
+	const double TheirHalf = Target->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	FVector Aim = bCovering ? Tactics.TargetSeenAt + FVector(0.0, 0.0, TheirHalf * 0.4) : Target->GetActorLocation() + FVector(0.0, 0.0, TheirHalf * 0.3);
+	const double Distance = FVector::Dist(Muzzle, Aim);
+	// Spread (degrees): the weapon, the distance, its own moving, its nerves, the foe crouched; covering fire is sprayed.
+	double Spread = Use.bFlame ? 3.0 : Use.Info.IsAutomatic() ? 2.4 : 1.5;
+	Spread *= 1.0 + Distance / 3000.0;
+	if (GetVelocity().Size2D() > 60.0) Spread *= 1.8;
+	Spread *= 1.0 + Tactics.Suppression * 0.5;
+	if (Target->IsSneaking()) Spread *= 1.2;
+	if (bCovering) Spread *= 2.5;
+	if (!IsTactician()) Spread *= 1.25;
+	Spread *= FMath::Max(0.f, CVarNpcAccuracy.GetValueOnGameThread());
+	const FVector Dir = FMath::VRandCone((Aim - Muzzle).GetSafeNormal(), FMath::DegreesToRadians(Spread));
+	const TSharedPtr<const FCEGameData> Data = TacticsGameData(*this);
+	ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CENpcShot), false, this);
+	FHitResult Hit;
+	ACECharacter* Victim = nullptr;
+	FVector End = Muzzle + Dir * Use.Range;
+	if (Use.bFlame)
+	{
+		// The stream: whoever is in it, as far as it reaches (it doesn't go through walls).
+		FCollisionObjectQueryParams Objects;
+		Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+		Objects.AddObjectTypesToQuery(ECC_Pawn);
+		if (GetWorld()->SweepSingleByObjectType(Hit, Muzzle, End, FQuat::Identity, Objects, FCollisionShape::MakeSphere(45.f), Params))
+		{
+			Victim = Cast<ACECharacter>(Hit.GetActor());
+			End = Hit.Location;
+		}
+		if (Now - Tactics.LastFlameFx > 0.12)
+		{
+			Tactics.LastFlameFx = Now;
+			MulticastFlame(Muzzle, Dir);
+		}
+		if (State && Now - Tactics.LastFlameSound > 0.6)
+		{
+			Tactics.LastFlameSound = Now;
+			const FFormKey Sound = !Use.Info.AttackLoopSound.IsNull() ? Use.Info.AttackLoopSound : Use.Info.AttackSound;
+			if (!Sound.IsNull()) State->PlaySoundForAll(Sound, nullptr, this);
+		}
+	}
+	else if (Use.bFlies)
+	{
+		// A round that flies (a maggot, a missile): led for where they'll be, lifted for its fall; it lands later.
+		const double Time = Distance / Use.Speed;
+		const FVector Led = (bCovering ? Aim : Aim + Target->GetVelocity() * Time) + FVector(0.0, 0.0, 0.5 * Use.Gravity * Time * Time);
+		const FVector Launch = FMath::VRandCone((Led - Muzzle).GetSafeNormal(), FMath::DegreesToRadians(Spread)) * Use.Speed;
+		FCombatTactics::FFlight& F = Tactics.Flights.AddDefaulted_GetRef();
+		F.At = Muzzle;
+		F.Velocity = Launch;
+		F.Gravity = Use.Gravity;
+		F.Until = Now + Use.Range / Use.Speed;
+		F.Damage = Use.Damage;
+		F.Weapon = Use.Weapon;
+		PlayGraphEvent(TEXT("attackStart"));
+		if (State && !Use.Info.AttackSound.IsNull()) State->PlaySoundForAll(Use.Info.AttackSound, nullptr, this);
+		MulticastProjectile(Muzzle, Launch, float(Use.Gravity), Use.ProjectileModel, float(Use.Range / Use.Speed));
+		MakeNoise(0.5f);
+		if (CombatLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: launches %s at %s (%.1f deg spread, %.0f cm/s)"), *GetScriptReference().ToString(),
+			*Use.Info.EditorId, *Target->GetScriptReference().ToString(), Spread, Use.Speed);
+		return;
+	}
+	else
+	{
+		FCollisionObjectQueryParams Objects;
+		Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+		Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+		Objects.AddObjectTypesToQuery(ECC_Pawn);
+		if (GetWorld()->LineTraceSingleByObjectType(Hit, Muzzle, End, Objects, Params))
+		{
+			Victim = Cast<ACECharacter>(Hit.GetActor());
+			End = Hit.ImpactPoint;
+		}
+		PlayGraphEvent(TEXT("attackStart"));
+		if (State && !Use.Info.AttackSound.IsNull()) State->PlaySoundForAll(Use.Info.AttackSound, nullptr, this);
+		MulticastShot(Muzzle, End);
+		if (!Victim && Hit.bBlockingHit && Hit.ImpactNormal.Z > 0.5) MulticastShotMark(Hit.ImpactPoint);
+	}
+	MakeNoise(Use.bFlame ? 0.6f : 1.f);
+	if (Victim && Victim != this && !Victim->bDead)
+	{
+		// A flamer's damage is a second's worth spread over its moments of fire.
+		const float Damage = Use.bFlame ? Use.Damage * float(Use.ShotInterval) * 4.f : Use.Damage;
+		Victim->ApplyDamage(FMath::Max(1.f, Damage), this, Use.Weapon);
+	}
+	SuppressAlong(this, Muzzle, End, Victim);
+	if (CombatLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: %s %s at %s (%.1f deg spread%s), hits %s"), *GetScriptReference().ToString(), Use.bFlame ? TEXT("flames") : TEXT("fires"),
+		*Use.Info.EditorId, *Target->GetScriptReference().ToString(), Spread, bCovering ? TEXT(", covering fire") : TEXT(""),
+		Victim ? *Victim->GetScriptReference().ToString() : Hit.bBlockingHit ? *GetNameSafe(Hit.GetActor()) : TEXT("nothing"));
+}
+
+const ACECharacter* ACECharacter::FriendInLineOfFire(const FVector& Aim, const ACECharacter* Target) const
+{
+	const FVector From = GetActorLocation();
+	const FBox Span = FBox(TArray<FVector>{ From, Aim }).ExpandBy(150.0);
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		const ACECharacter* Other = *It;
+		if (Other == this || Other == Target || Other->bDead || !Span.IsInside(Other->GetActorLocation())) continue;
+		if (IsHostileTo(*Other)) continue;
+		// In the way: near the line, between it and the foe.
+		const double Along = FVector::DotProduct(Other->GetActorLocation() - From, (Aim - From).GetSafeNormal());
+		if (Along <= 0.0 || Along >= FVector::Dist(From, Aim) - 50.0) continue;
+		if (FMath::PointDistToSegment(Other->GetActorLocation(), From, Aim) < Other->GetCapsuleComponent()->GetScaledCapsuleRadius() + 45.0) return Other;
+	}
+	return nullptr;
+}
+
+void ACECharacter::TryFire(ACECharacter* Target, const CEWorld::FCEWeaponUse& Use, double Now, bool bCovering)
+{
+	if (Now < Tactics.NextShot || (Tactics.ReloadEnds >= 0.0 && Now < Tactics.ReloadEnds)) return;
+	if (Tactics.ReloadEnds >= 0.0) { Tactics.ReloadEnds = -1.0; Tactics.Magazine = FMath::Max(1, Use.Capacity); }
+	const FVector To = (bCovering ? Tactics.TargetSeenAt : Target->GetActorLocation()) - GetActorLocation();
+	if (FMath::Abs(FRotator::NormalizeAxis(float(To.Rotation().Yaw) - float(GetActorRotation().Yaw))) > 20.f) return;
+	if (Tactics.Magazine < 0) Tactics.Magazine = Use.Capacity > 0 ? Use.Capacity : MAX_int32;
+	// A friend in the line of fire: holds it (and sidesteps to get a clear line).
+	if (const ACECharacter* Friend = FriendInLineOfFire(bCovering ? Tactics.TargetSeenAt : Target->GetActorLocation(), Target))
+	{
+		const FVector Across = FVector::CrossProduct(To.GetSafeNormal2D(), FVector::UpVector);
+		const double Side = FVector::DotProduct(GetActorLocation() - Friend->GetActorLocation(), Across) >= 0.0 ? 1.0 : -1.0;
+		AddMovementInput(Across * Side, 1.f);
+		Tactics.NextShot = Now + 0.2;
+		return;
+	}
+	if (Tactics.Magazine == 0)
+	{
+		// Empty: reload (the graph's reload if it has one; the magazine's full after a while either way).
+		const FName Event = ResolveActionEvent(TEXT("ActionReload"));
+		PlayGraphEvent(Event.IsNone() ? FName(TEXT("reloadStart")) : Event);
+		Tactics.ReloadEnds = Now + 2.4 / FMath::Max(Use.Info.Speed, 0.3f);
+		if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: reloads %s"), *GetScriptReference().ToString(), *Use.Info.EditorId);
+		return;
+	}
+	FireWeapon(Target, Use, Now, bCovering);
+	if (Tactics.Magazine != MAX_int32) --Tactics.Magazine;
+	if (Use.bFlame) { Tactics.NextShot = Now + Use.ShotInterval; return; }
+	if (Use.Info.IsAutomatic())
+	{
+		// Bursts: a handful of rounds, then a breath (longer for covering fire's sweeps).
+		if (--Tactics.Burst > 0) { Tactics.NextShot = Now + Use.ShotInterval; return; }
+		Tactics.Burst = FMath::RandRange(3, bCovering ? 9 : 6);
+		Tactics.NextShot = Now + FMath::FRandRange(0.45f, 1.1f);
+		return;
+	}
+	// Creatures' ranged attacks (a bloatfly's spit) come at their attack animation's pace, a couple of seconds apart.
+	if (!IsTactician() && Use.Info.bNonPlayable) { Tactics.NextShot = Now + FMath::FRandRange(1.8f, 3.2f); return; }
+	Tactics.NextShot = Now + Use.ShotInterval * FMath::FRandRange(1.f, 1.8f);
+}
+
+bool ACECharacter::TickWeaponCombat(float DeltaSeconds, double Now, ACECharacter* Target)
+{
+	KnowWeapons();
+	if (Tactics.Against.Get() != Target)
+	{
+		// A new foe: plans start over.
+		Tactics.Against = Target;
+		Tactics.FightSince = Now;
+		Tactics.TargetSeenAt = Target->GetActorLocation();
+		Tactics.TargetSeenTime = Now;
+		Tactics.Path.Reset();
+		Tactics.NextCoverSearch = Now + FMath::FRandRange(0.2f, 0.9f);
+		SetTacticsState(FCombatTactics::EState::Engage, Now);
+	}
+	Tactics.Suppression = FMath::Max(0.f, Tactics.Suppression - DeltaSeconds * 0.6f);
+	const FVector Me = GetActorLocation(), Them = Target->GetActorLocation();
+	const double Distance = FVector::Dist2D(Me, Them);
+	const double Reach = GetCapsuleComponent()->GetScaledCapsuleRadius() + Target->GetCapsuleComponent()->GetScaledCapsuleRadius() + 45.0;
+	const bool bSees = CanSee(*Target);
+	if (bSees) { Tactics.TargetSeenAt = Them; Tactics.TargetSeenTime = Now; }
+	// No gun, or the foe in its face: its melee weapon (or fists), the melee code goes on.
+	const bool bMeleeNow = !Tactics.bHasRanged || (Distance < Reach + 120.0 && (Tactics.bHasMelee || !Tactics.Ranged.bFlame));
+	if (bMeleeNow)
+	{
+		if (Tactics.bCrouched) CrouchForCover(false);
+		if (Tactics.bHasMelee) Wield(Tactics.Melee.Weapon);
+		else if (Tactics.bHasRanged && !Tactics.Ranged.bFlame) Wield(Tactics.Ranged.Weapon); // a gun's butt
+		return false;
+	}
+	const CEWorld::FCEWeaponUse& Use = Tactics.Ranged;
+	Wield(Use.Weapon);
+	if (!IsWeaponDrawn()) SetWeaponDrawn(true);
+	// Face them (or where they were).
+	const FVector Look = (bSees ? Them : Tactics.TargetSeenAt) - Me;
+	SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Look.Rotation().Yaw), 420.f * DeltaSeconds), 0.0));
+	if (IsTactician() && !Use.bFlame)
+	{
+		TickTactician(DeltaSeconds, Now, Target, Use, Distance, bSees);
+		return true;
+	}
+	// Robots, creatures, flamers: into the weapon's range and in sight, then fire.
+	const double Want = Use.bFlame ? Use.Range * 0.7 : FMath::Clamp(Use.Range * 0.45, 600.0, 2600.0);
+	if (!bSees || Distance > Want)
+	{
+		if (Now >= ChaseRepathAt || !Tactics.Path.IsValidIndex(Tactics.PathIndex))
+		{
+			ChaseRepathAt = Now + 1.0;
+			HeadFor(Them - FVector(0.0, 0.0, Target->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()), Now);
+		}
+		if (!StepAlong() && !bSees) AddMovementInput(Look.GetSafeNormal2D(), 1.f);
+	}
+	if (bSees && Distance <= Use.Range) TryFire(Target, Use, Now, false);
+	return true;
+}
+
+void ACECharacter::TickTactician(float DeltaSeconds, double Now, ACECharacter* Target, const CEWorld::FCEWeaponUse& Use, double Distance, bool bSees)
+{
+	using EState = FCombatTactics::EState;
+	const FVector Them = Target->GetActorLocation();
+	const double Ideal = FMath::Clamp(Use.Range * 0.4, 900.0, 2500.0);
+	TArray<ACECharacter*> Squad;
+	GatherSquad(Target, Squad);
+	bool bSquadMoving = false;
+	int32 SquadShooting = 0;
+	for (const ACECharacter* M : Squad)
+	{
+		const EState S = M->Tactics.State;
+		bSquadMoving |= (S == EState::Advance || S == EState::Flank || S == EState::ToCover) && M->GetVelocity().Size2D() > 40.0;
+		SquadShooting += (S == EState::Engage || (S == EState::InCover && M->Tactics.bPeeking)) ? 1 : 0;
+	}
+	const bool bMoving = Tactics.State == EState::ToCover || Tactics.State == EState::Advance || Tactics.State == EState::Flank || Tactics.State == EState::Retreat;
+	if (bMoving)
+	{
+		CrouchForCover(false);
+		const bool bGoing = StepAlong();
+		if (TacticsLog() && Now >= Tactics.NextThink)
+		{
+			Tactics.NextThink = Now + 1.0;
+			const FVector Feet = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+			UE_LOG(LogCEWorld, Log, TEXT("Combat %s: %s, point %d/%d (%.0f cm on, %.0f cm up), %.0f cm to go, speed %.0f (max %.0f, mode %d)"), *GetScriptReference().ToString(),
+				StateName(uint8(Tactics.State)), Tactics.PathIndex, Tactics.Path.Num(),
+				Tactics.Path.IsValidIndex(Tactics.PathIndex) ? FVector::Dist2D(Feet, Tactics.Path[Tactics.PathIndex]) : -1.0,
+				Tactics.Path.IsValidIndex(Tactics.PathIndex) ? Tactics.Path[Tactics.PathIndex].Z - Feet.Z : 0.0,
+				FVector::Dist2D(Feet, Tactics.Cover), GetVelocity().Size2D(), GetCharacterMovement()->GetMaxSpeed(), int32(GetCharacterMovement()->MovementMode.GetValue()));
+		}
+		// Runs for it; snaps a shot off now and then on the way.
+		if (bSees && Distance <= Use.Range && FMath::FRand() < 0.35f) TryFire(Target, Use, Now, false);
+		if (!bGoing || Now - Tactics.StateSince > 9.0)
+		{
+			SetTacticsState(bGoing ? EState::Engage : EState::InCover, Now);
+			Tactics.bPeeking = false;
+			Tactics.HideUntil = Now + FMath::FRandRange(0.5f, 1.2f);
+		}
+		return;
+	}
+	const bool bHurt = GetHealth() < GetHealthMax() * 0.3f;
+	if (Tactics.State == EState::InCover)
+	{
+		// The cover no longer hides it (the foe moved round): find more.
+		if (Now >= Tactics.NextThink)
+		{
+			Tactics.NextThink = Now + 0.4;
+			if (!CoverHides(*Target, Tactics.Cover))
+			{
+				if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: cover is flanked"), *GetScriptReference().ToString());
+				SetTacticsState(EState::Engage, Now);
+				Tactics.NextCoverSearch = Now;
+				return;
+			}
+		}
+		const bool bCoveringFire = bSquadMoving && !bSees;
+		if (!Tactics.bPeeking)
+		{
+			CrouchForCover(true);
+			// Down behind it: reload while there, stay down while rounds keep coming.
+			if (Tactics.Magazine >= 0 && Tactics.Magazine < FMath::Max(1, Use.Capacity) / 2 && Tactics.ReloadEnds < 0.0)
+			{
+				Tactics.Magazine = 0;
+				TryFire(Target, Use, Now, false); // (starts the reload)
+			}
+			if (Tactics.Suppression > 1.f) Tactics.HideUntil = FMath::Max(Tactics.HideUntil, Now + 0.3);
+			if (Now >= Tactics.HideUntil)
+			{
+				Tactics.bPeeking = true;
+				// Up longer while a squadmate is moving: covering fire.
+				Tactics.PeekUntil = Now + FMath::FRandRange(1.4f, 2.6f) * (bSquadMoving ? 1.8f : 1.f);
+			}
+		}
+		else
+		{
+			CrouchForCover(false);
+			if (bSees || bCoveringFire || (bSquadMoving && Now - Tactics.TargetSeenTime < 6.0)) TryFire(Target, Use, Now, !bSees);
+			if (Now >= Tactics.PeekUntil || (Tactics.Suppression > 1.6f && !bSquadMoving))
+			{
+				Tactics.bPeeking = false;
+				Tactics.HideUntil = Now + FMath::FRandRange(0.8f, 1.8f) * (1.f + Tactics.Suppression * 0.5f);
+			}
+		}
+		if (Now < Tactics.NextCoverSearch || Now - Tactics.StateSince < 2.5) return;
+		Tactics.NextCoverSearch = Now + 1.5;
+		const FVector Flat = (Them - GetActorLocation()).GetSafeNormal2D();
+		// Hurt: back, to cover farther off.
+		if (bHurt)
+		{
+			FCoverQuery Q;
+			Q.Centre = GetActorLocation() - Flat * 800.0;
+			Q.Radius = 900.0;
+			Q.FartherThan = Distance + 300.0;
+			Q.MaxToTarget = Use.Range;
+			FVector Spot;
+			if (FindCoverSpot(*Target, Q, Spot) && HeadFor(Spot, Now)) { SetTacticsState(EState::Retreat, Now); return; }
+		}
+		// The flanker (one of a squad of two or more): round the side while the others pin them down.
+		TArray<ACECharacter*> All = Squad;
+		All.Add(this);
+		All.Sort([](const ACECharacter& A, const ACECharacter& B) { return A.GetUniqueID() < B.GetUniqueID(); });
+		const bool bFlanker = All.Num() >= 2 && All[1] == this;
+		if (bFlanker && !bSquadMoving && Now - Tactics.FightSince > 6.0 && Target->GetVelocity().Size2D() < 150.0)
+		{
+			FVector Mean = FVector::ZeroVector;
+			for (const ACECharacter* M : All) Mean += M->GetActorLocation();
+			Mean /= All.Num();
+			const FVector From = (Mean - Them).GetSafeNormal2D();
+			const FVector SideDir = FVector::CrossProduct(From, FVector::UpVector) * ((GetUniqueID() & 1) ? 1.0 : -1.0);
+			FCoverQuery Q;
+			Q.FlankDir = (SideDir * 0.85 + From * 0.15).GetSafeNormal();
+			Q.Centre = Them + Q.FlankDir * FMath::Min(Distance * 0.75, Ideal);
+			Q.Radius = 900.0;
+			Q.MinToTarget = 500.0;
+			Q.MaxToTarget = FMath::Min(Use.Range * 0.8, Distance + 800.0);
+			FVector Spot;
+			if (FindCoverSpot(*Target, Q, Spot) && HeadFor(Spot, Now))
+			{
+				if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: flanks %s"), *GetScriptReference().ToString(), *Target->GetScriptReference().ToString());
+				SetTacticsState(EState::Flank, Now);
+				return;
+			}
+		}
+		// Too far, or they've hidden: forward to nearer cover, one at a time, while the others shoot (alone: when not pinned).
+		const bool bWantCloser = Distance > Ideal * 1.2 || Now - Tactics.TargetSeenTime > 4.0;
+		const bool bMayMove = !bSquadMoving && (SquadShooting > 0 || (Squad.IsEmpty() && Tactics.Suppression < 0.4f));
+		if (bWantCloser && bMayMove)
+		{
+			FCoverQuery Q;
+			Q.Centre = GetActorLocation() + Flat * FMath::Min(Distance * 0.4, 1200.0);
+			Q.Radius = 800.0;
+			Q.CloserThan = Distance - 300.0;
+			Q.MinToTarget = 500.0;
+			Q.MaxToTarget = Use.Range * 0.85;
+			FVector Spot;
+			if (FindCoverSpot(*Target, Q, Spot) && HeadFor(Spot, Now))
+			{
+				if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: advances (%d covering)"), *GetScriptReference().ToString(), SquadShooting);
+				SetTacticsState(EState::Advance, Now);
+			}
+		}
+		return;
+	}
+	// Engage: out in the open. Cover, if there's any about; meanwhile shoot (and close in if they're far or hidden).
+	CrouchForCover(false);
+	if (Now >= Tactics.NextCoverSearch)
+	{
+		Tactics.NextCoverSearch = Now + 2.0;
+		FCoverQuery Q;
+		Q.Centre = GetActorLocation() + (Them - GetActorLocation()).GetSafeNormal2D() * (Distance > Ideal * 1.3 ? 500.0 : 0.0);
+		Q.Radius = 1000.0;
+		Q.MinToTarget = 450.0;
+		Q.MaxToTarget = FMath::Min(Use.Range * 0.85, FMath::Max(Distance + 500.0, Ideal));
+		FVector Spot;
+		if (FindCoverSpot(*Target, Q, Spot) && HeadFor(Spot, Now))
+		{
+			SetTacticsState(EState::ToCover, Now);
+			return;
+		}
+	}
+	if (!bSees || Distance > Use.Range * 0.8)
+	{
+		if (Now >= ChaseRepathAt || !Tactics.Path.IsValidIndex(Tactics.PathIndex))
+		{
+			ChaseRepathAt = Now + 1.0;
+			HeadFor(Tactics.TargetSeenAt - FVector(0.0, 0.0, Target->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()), Now);
+		}
+		StepAlong();
+	}
+	if (bSees && Distance <= Use.Range) TryFire(Target, Use, Now, false);
+}

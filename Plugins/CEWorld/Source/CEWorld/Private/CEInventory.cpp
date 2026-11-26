@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEInventory.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEWeaponModel.h"
 #include "CEData/ActorRecords.h"
 #include "CEData/FormDatabase.h"
+#include "CEData/ItemRecords.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
 
@@ -67,17 +70,59 @@ bool CEWorld::ReadItem(const FCEGameData& Data, const FFormKey& Item, FItemRecor
 TArray<FCEInventoryItem> CEWorld::StartingInventory(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed)
 {
 	const FFormKey Source = CEWorld::ResolveNpc(Data, Npc, FNpcInfo::UseInventory, Seed);
-	return Source.IsNull() ? TArray<FCEInventoryItem>() : RollInventory(Data, Source, Seed);
+	TArray<FCEInventoryItem> Items = Source.IsNull() ? TArray<FCEInventoryItem>() : RollInventory(Data, Source, Seed);
+	for (const FCEInventoryItem& Part : BuiltInItems(Data, Npc, Seed)) AddToInventory(Items, Part.Item.ToKey(), Part.Count);
+	return Items;
+}
+
+TArray<FCEInventoryItem> CEWorld::BuiltInItems(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed)
+{
+	TArray<FCEInventoryItem> Items;
+	// A robot's parts (its object template's mods, as its body is built from) carry what they add to the actor: an arm
+	// its weapon (a Mr. Handy's saw, pincer and flamer). NPC_ mod property 1 is the inventory; 2 = add.
+	FRecordData Record;
+	FString Error;
+	FNpcInfo Info;
+	const FFormKey Traits = CEWorld::ResolveNpc(Data, Npc, FNpcInfo::UseTraits, Seed);
+	if (!Traits.IsNull() && Data.GetDatabase().Read(Traits, Record, Error) && CEData::DecodeNpc(Record, Info))
+	{
+		for (const FFormKey& Mod : Info.TemplateMods)
+		{
+			FRecordData ModRecord;
+			FObjectModInfo ModInfo;
+			if (!Data.GetDatabase().Read(Mod, ModRecord, Error) || !CEData::DecodeObjectMod(ModRecord, ModInfo)) continue;
+			for (const FObjectModInfo::FProperty& P : ModInfo.Properties)
+			{
+				if (P.Property != 1 || P.ValueType != 4 || P.Function != 2 || P.Form.IsNull()) continue;
+				TArray<FCEInventoryItem> Given = RollInventoryEntry(Data, P.Form, FMath::Max<int32>(1, int32(P.Value2)), Seed);
+				for (const FCEInventoryItem& G : Given) AddToInventory(Items, G.Item.ToKey(), G.Count);
+			}
+		}
+	}
+	return Items;
 }
 
 TArray<FCEInventoryItem> CEWorld::RollInventory(const FCEGameData& Data, const FFormKey& Form, uint32 Seed)
 {
-	TArray<FCEInventoryItem> Items;
 	FRecordData Record;
 	FString Error;
-	if (Form.IsNull() || !Data.GetDatabase().Read(Form, Record, Error)) return Items;
+	if (Form.IsNull() || !Data.GetDatabase().Read(Form, Record, Error)) return TArray<FCEInventoryItem>();
 	TArray<FInventoryEntry> Entries;
 	CEData::DecodeInventory(Record, Entries);
+	return RollEntries(Data, Entries, Seed);
+}
+
+TArray<FCEInventoryItem> CEWorld::RollInventoryEntry(const FCEGameData& Data, const FFormKey& Item, int32 Count, uint32 Seed)
+{
+	FInventoryEntry Entry;
+	Entry.Item = Item;
+	Entry.Count = Count;
+	return RollEntries(Data, { Entry }, Seed);
+}
+
+TArray<FCEInventoryItem> CEWorld::RollEntries(const FCEGameData& Data, const TArray<FInventoryEntry>& Entries, uint32 Seed)
+{
+	TArray<FCEInventoryItem> Items;
 	uint32 Pick = Seed * 2654435761u + 1;
 	auto Roll = [&Pick](uint32 Range) { Pick = Pick * 1103515245u + 12345u; return (Pick >> 8) % FMath::Max(Range, 1u); };
 	TFunction<void(const FFormKey&, int32, int32)> Add = [&](const FFormKey& Item, int32 Count, int32 Depth)
@@ -114,4 +159,36 @@ TArray<FCEInventoryItem> CEWorld::RollInventory(const FCEGameData& Data, const F
 	};
 	for (const FInventoryEntry& Entry : Entries) Add(Entry.Item, Entry.Count, 0);
 	return Items;
+}
+
+bool CEWorld::DescribeWeaponUse(const FCEGameData& Data, const FFormKey& Weapon, FCEWeaponUse& Out)
+{
+	Out = FCEWeaponUse();
+	if (!ReadItem(Data, Weapon, Out.Info) || Out.Info.Kind != EItemKind::Weapon) return false;
+	ApplyWeaponMods(Data, Out.Info);
+	Out.Weapon = Weapon;
+	Out.Damage = float(Out.Info.Damage);
+	Out.Capacity = Out.Info.Capacity;
+	Out.bRanged = Out.Info.Animation == EWeaponAnimation::Gun || Out.Info.Animation == EWeaponAnimation::Bow;
+	if (!Out.bRanged) return true;
+	// The round's projectile: how far it goes, and whether it's a flame.
+	FItemRecordInfo Ammo;
+	FRecordData Record;
+	FString Error;
+	FProjectileInfo Projectile;
+	if (ReadItem(Data, Out.Info.Ammo, Ammo) && !Ammo.Projectile.IsNull() && Data.GetDatabase().Read(Ammo.Projectile, Record, Error)
+		&& CEData::DecodeProjectile(Record, Projectile))
+	{
+		Out.bFlame = (Projectile.Type & (FProjectileInfo::Flame | FProjectileInfo::Cone)) != 0;
+		Out.Range = Projectile.Range * UnitsToCm;
+		Out.bFlies = !Out.bFlame && (Projectile.Type & (FProjectileInfo::Missile | FProjectileInfo::Lobber | FProjectileInfo::Arrow)) != 0;
+		Out.Speed = FMath::Max(300.0, double(Projectile.Speed) * UnitsToCm);
+		Out.Gravity = FMath::Max(0.f, Projectile.Gravity) * 980.0;
+		Out.ProjectileModel = Projectile.Model;
+	}
+	if (Out.Range <= 0.0) Out.Range = (Out.Info.MaxRange > 0.f ? Out.Info.MaxRange : 4000.f) * UnitsToCm;
+	// As NPCs fire: an automatic in quick succession, others at the weapon's own pace (its attack delay) or a little slower.
+	const double Speed = FMath::Max(Out.Info.Speed, 0.2f);
+	Out.ShotInterval = Out.bFlame ? 0.1 : Out.Info.IsAutomatic() ? 0.11 / Speed : FMath::Max(0.35, double(Out.Info.AttackDelay) * 1.6) / Speed;
+	return true;
 }

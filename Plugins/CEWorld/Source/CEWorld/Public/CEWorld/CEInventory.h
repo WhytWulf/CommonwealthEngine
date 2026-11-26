@@ -47,4 +47,33 @@ namespace CEWorld
 	 * (all of a "use all" list), their chances of nothing rolled too. Only item forms are kept.
 	 */
 	CEWORLD_API TArray<FCEInventoryItem> RollInventory(const FCEGameData& Data, const FFormKey& Form, uint32 Seed);
+	/** How a weapon is fought with (an NPC's choice of weapon, its range and rate of fire). */
+	struct FCEWeaponUse
+	{
+		FFormKey Weapon;
+		FItemRecordInfo Info;
+		/** Fires (a gun, a flamer, a laser): else it's swung or thrown. */
+		bool bRanged = false;
+		/** A flamer's stream (a cone of fire close up), not shots. */
+		bool bFlame = false;
+		/** Its round flies (a bloatfly's maggot, a missile, a syringe): seen on its way, on an arc, landing later.
+		 *  Else it's a beam (bullets, lasers): there at once, a tracer drawn along it. */
+		bool bFlies = false;
+		/** Flying rounds: cm/s, gravity (cm/s², downward), and the model that flies. */
+		double Speed = 0.0, Gravity = 0.0;
+		FString ProjectileModel;
+		/** Cm: how far its projectile carries (a flamer's stream ~7 m; a gun's round 140 m). */
+		double Range = 0.0;
+		/** Seconds between shots as an NPC fires it (automatic ones fast), and the rounds a magazine holds. */
+		double ShotInterval = 0.5;
+		int32 Capacity = 0;
+		float Damage = 0.f;
+	};
+	/** What an actor's parts carry (a robot's arms: its saw, pincer, flamer): part of StartingInventory, and always there. */
+	CEWORLD_API TArray<FCEInventoryItem> BuiltInItems(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed);
+	/** False if Weapon isn't one (its mods applied). */
+	CEWORLD_API bool DescribeWeaponUse(const FCEGameData& Data, const FFormKey& Weapon, FCEWeaponUse& Out);
+	/** One inventory entry (an item or leveled list) rolled as RollInventory would. */
+	CEWORLD_API TArray<FCEInventoryItem> RollInventoryEntry(const FCEGameData& Data, const FFormKey& Item, int32 Count, uint32 Seed);
+	CEWORLD_API TArray<FCEInventoryItem> RollEntries(const FCEGameData& Data, const TArray<FInventoryEntry>& Entries, uint32 Seed);
 }

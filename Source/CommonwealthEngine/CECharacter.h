@@ -487,6 +487,98 @@ private:
 	int32 ChaseIndex = 0;
 	/** Server, each tick: finds someone to fight, closes in and attacks. True while it's fighting (the sandbox waits). */
 	bool TickCombat(float DeltaSeconds, double Now);
+
+	/**
+	 * NPCs' weapons in a fight (CECharacterTactics.cpp). Whoever carries a gun or flamer fires it (melee weapons, and fists,
+	 * up close); robots and creatures simply keep to their weapon's range. People (humans, ghouls, super mutants, synths)
+	 * fight as a squad with those beside them against the same foe: they take cover and fire from it, advance from cover
+	 * to cover one at a time while the others keep up covering fire, send one round a flank, and fall back hurt.
+	 */
+	struct FCombatTactics
+	{
+		enum class EState : uint8 { Engage, ToCover, InCover, Advance, Flank, Retreat };
+		EState State = EState::Engage;
+		double StateSince = 0.0, NextThink = 0.0, NextShot = 0.0, ReloadEnds = -1.0, NextCoverSearch = 0.0;
+		double PeekUntil = 0.0, HideUntil = 0.0, LastFlameFx = 0.0, LastFlameSound = 0.0, FightSince = 0.0, LastShotAtMe = -100.0;
+		int32 Burst = 0, Magazine = -1;
+		/** Rounds flying close: rises as they pass, fades a second or two after (keeps it down behind cover). */
+		float Suppression = 0.f;
+		bool bPeeking = false, bCrouched = false;
+		/** The cover it holds or heads for (feet), and the route there. */
+		FVector Cover = FVector::ZeroVector;
+		TArray<FVector> Path;
+		int32 PathIndex = 0;
+		/** Where the foe was last seen (covering fire goes there when they're out of sight). */
+		FVector TargetSeenAt = FVector::ZeroVector;
+		double TargetSeenTime = 0.0;
+		/** Its best gun or flamer and best melee weapon (from what it carries; re-read when that changes). */
+		CEWorld::FCEWeaponUse Ranged, Melee;
+		bool bHasRanged = false, bHasMelee = false;
+		uint32 WeaponsRevision = MAX_uint32;
+		TWeakObjectPtr<ACECharacter> Against;
+		/** Its rounds in flight (server): a bloatfly's maggot, a missile; they hit what they reach. */
+		struct FFlight
+		{
+			FVector At = FVector::ZeroVector, Velocity = FVector::ZeroVector;
+			double Gravity = 0.0, Until = 0.0;
+			float Damage = 0.f;
+			FFormKey Weapon;
+		};
+		TArray<FFlight> Flights;
+		/** Whether its race (or itself) is people (ActorTypeNPC, SuperMutant, Synth): -1 not looked up yet. */
+		mutable int8 Tactician = -1;
+	} Tactics;
+	/** True while it fights with its weapons here (else the melee code goes on: no gun, or the foe is in its face). */
+	bool TickWeaponCombat(float DeltaSeconds, double Now, ACECharacter* Target);
+	void TickTactician(float DeltaSeconds, double Now, ACECharacter* Target, const CEWorld::FCEWeaponUse& Use, double Distance, bool bSees);
+	/** Whether it fights as people do (cover, squads, flanking): humans, ghouls, super mutants, synths with a gun. */
+	bool IsTactician() const;
+	void KnowWeapons();
+	/** In hand (an NPC's own: robots' built-in arms too, which players can't equip). */
+	void Wield(const FFormKey& Weapon);
+	/** One round (or a flamer's moment of fire) at Target; covering fire goes where they were last seen. */
+	void FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse& Use, double Now, bool bCovering);
+	/** Someone it doesn't fight standing between it and Aim (it holds fire); null if the line is clear. */
+	const ACECharacter* FriendInLineOfFire(const FVector& Aim, const ACECharacter* Target) const;
+	/** Fires when the pace, the magazine and its facing let it; reloads when empty. */
+	void TryFire(ACECharacter* Target, const CEWorld::FCEWeaponUse& Use, double Now, bool bCovering);
+	struct FCoverQuery
+	{
+		FVector Centre = FVector::ZeroVector;
+		double Radius = 900.0, MinToTarget = 400.0, MaxToTarget = 3000.0;
+		/** Flanking: the side to come from (unit, flat); zero for none. */
+		FVector FlankDir = FVector::ZeroVector;
+		/** Must be nearer the foe than this (advancing); 0 for no limit. */
+		double CloserThan = 0.0;
+		/** Must be farther from the foe than this (falling back). */
+		double FartherThan = 0.0;
+	};
+	/** A spot (feet, on the navmesh) the foe can't see a crouched body at, but it can stand (or lean) and shoot from. */
+	bool FindCoverSpot(const ACECharacter& Target, const FCoverQuery& Query, FVector& OutFeet);
+	/** Whether a crouched body at Feet is hidden from Target's eyes by something solid close by. */
+	bool CoverHides(const ACECharacter& Target, const FVector& Feet) const;
+	/** Heads for Spot (feet): plans the route; false if there's none. */
+	bool HeadFor(const FVector& Spot, double Now);
+	/** Follows the route; false once there (or lost). */
+	bool StepAlong();
+	void SetTacticsState(FCombatTactics::EState State, double Now);
+	void CrouchForCover(bool bOn);
+	/** Those fighting the same foe beside it (people with guns, within 40 m). */
+	void GatherSquad(const ACECharacter* Target, TArray<ACECharacter*>& Out) const;
+public:
+	/** A round passed close by (or hit near): keeps its head down, and an NPC who wasn't fighting turns on the shooter. */
+	void NotifyShotPassed(ACECharacter* Shooter);
+	/** Everyone near the line From..To but the shooter and whoever was hit: rounds passed them. */
+	static void SuppressAlong(ACECharacter* Shooter, const FVector& From, const FVector& To, const ACECharacter* Hit);
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastShot(FVector_NetQuantize From, FVector_NetQuantize To);
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastProjectile(FVector_NetQuantize From, FVector_NetQuantize Velocity, float Gravity, const FString& Model, float Seconds);
+	/** Server: its flying rounds move on, and land. */
+	void TickFlights(float DeltaSeconds, double Now);
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastFlame(FVector_NetQuantize From, FVector_NetQuantizeNormal Dir);
+private:
 	bool CanSee(const ACECharacter& Other) const;
 	/** Whether it comes to Other's help in a fight (its assistance and how it feels about them; whom it follows). */
 	bool Helps(const ACECharacter* Other) const;

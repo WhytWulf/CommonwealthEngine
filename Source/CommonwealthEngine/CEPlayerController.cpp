@@ -994,6 +994,14 @@ void ACEPlayerController::tcl()
 	ServerToggleNoClip();
 }
 
+void ACEPlayerController::tgm()
+{
+	IConsoleVariable* God = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Combat.God"));
+	if (!God) return;
+	God->Set(!God->GetBool(), ECVF_SetByConsole);
+	ClientNotification(God->GetBool() ? TEXT("God mode on") : TEXT("God mode off"));
+}
+
 void ACEPlayerController::playidle(const FString& Idle)
 {
 	ServerPlayIdle(Idle);

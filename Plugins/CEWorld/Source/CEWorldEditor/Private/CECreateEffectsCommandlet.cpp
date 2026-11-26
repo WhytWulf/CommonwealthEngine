@@ -341,6 +341,47 @@ namespace
 		return BuildSystem(TEXT("NS_CE_Fire"), { Smoke, Flames, Sparks });
 	}
 
+	/** A flamer's stream: fire thrown along local +Z (the component is turned to the aim), ~7 m at full reach. */
+	bool BuildFlamer()
+	{
+		FEmitterSpec Flames;
+		Flames.Name = TEXT("Stream");
+		Flames.Rate = 140.f;
+		Flames.Lifetime = { 0.35f, 0.55f };
+		Flames.ColorA = FLinearColor(7.f, 2.8f, 0.6f, 1.f);
+		Flames.ColorB = FLinearColor(5.f, 1.5f, 0.3f, 1.f);
+		Flames.Size = { 10.f, 20.f };
+		Flames.SphereRadius = 4.f;
+		Flames.Speed = { 1100.f, 1500.f };
+		Flames.ConeAngle = 5.f;
+		Flames.Lift = 80.f;
+		Flames.Drag = 1.2f;
+		Flames.Noise = { 60.f, 80.f };
+		Flames.ColorScale = { FLinearColor(0.6f, 0.8f, 1.2f, 0.7f), FLinearColor(1, 1, 1, 1), FLinearColor(1, 0.7f, 0.5f, 0.8f), FLinearColor(0.7f, 0.35f, 0.2f, 0) };
+		Flames.SizeScale = { 0.4f, 1.6f, 3.6f, 5.5f };
+		Flames.Material = FireMaterial;
+		Flames.Bounds = FBox(FVector(-300, -300, -100), FVector(300, 300, 1000));
+
+		FEmitterSpec Smoke;
+		Smoke.Name = TEXT("Smoke");
+		Smoke.Rate = 18.f;
+		Smoke.Lifetime = { 0.8f, 1.4f };
+		Smoke.ColorA = FLinearColor(0.08f, 0.07f, 0.07f, 0.35f);
+		Smoke.ColorB = FLinearColor(0.15f, 0.13f, 0.12f, 0.5f);
+		Smoke.Size = { 30.f, 50.f };
+		Smoke.SphereRadius = 10.f;
+		Smoke.Speed = { 500.f, 800.f };
+		Smoke.ConeAngle = 8.f;
+		Smoke.Lift = 60.f;
+		Smoke.Drag = 1.5f;
+		Smoke.ColorScale = { FLinearColor(1, 1, 1, 0), FLinearColor(1, 1, 1, 1), FLinearColor(1, 1, 1, 0) };
+		Smoke.SizeScale = { 1.f, 3.f, 5.f };
+		Smoke.Material = SmokeMaterial;
+		Smoke.bSortByDistance = true;
+		Smoke.Bounds = FBox(FVector(-500, -500, -100), FVector(500, 500, 1200));
+		return BuildSystem(TEXT("NS_CE_Flamer"), { Smoke, Flames });
+	}
+
 	/** Embers on the wind through a firestorm: a 50 m box of drifting sparks (local +X downwind). */
 	bool BuildEmbers()
 	{
@@ -384,6 +425,6 @@ int32 UCECreateEffectsCommandlet::Main(const FString& Params)
 		}
 		return 0;
 	}
-	const bool bOk = BuildFire() && BuildEmbers();
+	const bool bOk = BuildFire() && BuildEmbers() && BuildFlamer();
 	return bOk ? 0 : 1;
 }

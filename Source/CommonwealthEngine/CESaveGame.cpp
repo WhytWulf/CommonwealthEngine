@@ -176,6 +176,8 @@ TArray<FCESaveHeader> CESave::List()
 
 #include "CECharacter.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CEGameData.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -224,6 +226,19 @@ void ACECharacter::RestoreFrom(const FCESavedCharacter& In)
 	}
 	if (!IsNpc()) SetPipboyHidden(In.bPipboyHidden);
 	Inventory = In.Inventory;
+	// Built into its body (a robot's arms' weapons): there whatever the save says (saves before parts carried them).
+	if (IsNpc())
+	{
+		UCEWorldSubsystem* WorldData = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		if (const TSharedPtr<const FCEGameData> Data = WorldData && WorldData->IsGameDataReady() ? WorldData->GetGameData(Error) : nullptr)
+		{
+			for (const FCEInventoryItem& Part : CEWorld::BuiltInItems(*Data, ActorBase.ToKey(), GetTypeHash(ActorReference.ToKey())))
+			{
+				if (CEWorld::InventoryCount(Inventory, Part.Item.ToKey()) == 0) CEWorld::AddToInventory(Inventory, Part.Item.ToKey(), Part.Count);
+			}
+		}
+	}
 	bInventorySeeded = true;
 	++InventoryRevision;
 	// NPCs' looks come from their records: what they no longer carry (taken off a corpse) isn't worn.

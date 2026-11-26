@@ -37,6 +37,10 @@ struct CEDATA_API FItemRecordInfo
 	float Speed = 1.f;
 	float Reach = 1.f;
 	int32 Capacity = 0;
+	/** DNAM: the range AI uses it at (game units; the flamer's 100..500) and the pause before a shot. */
+	float MinRange = 0.f, MaxRange = 0.f, AttackDelay = 0.f;
+	/** Ammo: the projectile it fires (DNAM). */
+	FFormKey Projectile;
 	/** DNAM flags (0x8000 automatic, 0x20000 can't drop, 0x80000 embedded...). */
 	uint32 WeaponFlags = 0;
 	/** Sounds (SNDR): picking it up and putting it down (YNAM/ZNAM, any item); a weapon's attack (positional, and the
@@ -61,6 +65,21 @@ struct CEDATA_API FItemRecordInfo
 
 	bool IsEquippable() const { return Kind == EItemKind::Weapon || Kind == EItemKind::Apparel; }
 	bool IsAutomatic() const { return (WeaponFlags & 0x8000) != 0; }
+};
+
+/** A projectile (PROJ DNAM): how it flies. Bullets are beams (hitscan), a flamer's stream a flame. */
+struct CEDATA_API FProjectileInfo
+{
+	enum : uint16 { Missile = 0x1, Lobber = 0x2, Beam = 0x4, Flame = 0x8, Cone = 0x10, Barrier = 0x20, Arrow = 0x40 };
+	FString EditorId;
+	uint16 Flags = 0;
+	uint16 Type = 0;
+	float Gravity = 0.f;
+	/** Game units a second, and how far it goes (a 10mm round 10000, a flamer's stream 512). */
+	float Speed = 0.f;
+	float Range = 0.f;
+	/** What flies (a bloatfly's maggot, a missile), mesh data path; empty for beams. */
+	FString Model;
 };
 
 /** One entry of an inventory list (CNTO): an item, or a leveled list to pick from, and how many. */
@@ -106,6 +125,7 @@ namespace CEData
 	CEDATA_API bool DecodeItem(const FRecordData& Record, FItemRecordInfo& Out);
 	/** A record's inventory list (CNTO entries: NPC_, CONT). */
 	CEDATA_API bool DecodeObjectMod(const FRecordData& Record, FObjectModInfo& Out);
+	CEDATA_API bool DecodeProjectile(const FRecordData& Record, FProjectileInfo& Out);
 	/** A weapon's or NPC's object template (OBTE/OBTS): the mods its default combination includes. */
 	CEDATA_API void DecodeDefaultTemplateMods(const FRecordData& Record, TArray<FFormKey>& Out);
 	CEDATA_API void DecodeInventory(const FRecordData& Record, TArray<FInventoryEntry>& Out);

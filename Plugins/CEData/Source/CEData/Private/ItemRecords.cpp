@@ -91,6 +91,9 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 		Out.Ammo = R.GetFormKey(D, 0);
 		R.Read(D, 4, Out.Speed);
 		R.Read(D, 12, Out.Reach);
+		R.Read(D, 16, Out.MinRange);
+		R.Read(D, 20, Out.MaxRange);
+		R.Read(D, 24, Out.AttackDelay);
 		R.Read(D, 48, Out.WeaponFlags);
 		uint16 Capacity = 0;
 		if (R.Read(D, 52, Capacity)) Out.Capacity = Capacity;
@@ -134,6 +137,7 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 		Out.Kind = EItemKind::Ammo;
 		Out.bNonPlayable = bNonPlayableFlag;
 		ItemValueWeight(R, Out);
+		Out.Projectile = R.GetFormKey(MakeTag("DNAM"), 0);
 	}
 	else if (R.Type == MakeTag("MISC"))
 	{
@@ -198,6 +202,21 @@ bool CEData::DecodeObjectMod(const FRecordData& R, FObjectModInfo& Out)
 void CEData::DecodeDefaultTemplateMods(const FRecordData& R, TArray<FFormKey>& Out)
 {
 	ItemDefaultMods(R, Out);
+}
+
+bool CEData::DecodeProjectile(const FRecordData& R, FProjectileInfo& Out)
+{
+	if (R.Type != MakeTag("PROJ")) return false;
+	Out = FProjectileInfo();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	const uint32 D = MakeTag("DNAM");
+	R.Read(D, 0, Out.Flags);
+	R.Read(D, 2, Out.Type);
+	R.Read(D, 4, Out.Gravity);
+	R.Read(D, 8, Out.Speed);
+	R.Read(D, 12, Out.Range);
+	Out.Model = ItemModelPath(R, MakeTag("MODL"));
+	return true;
 }
 
 void CEData::DecodeInventory(const FRecordData& R, TArray<FInventoryEntry>& Out)

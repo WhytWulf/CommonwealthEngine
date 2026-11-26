@@ -1786,6 +1786,25 @@ def make_particle(name, additive):
     save(m)
 
 
+def make_tracer(name='M_CE_Tracer'):
+    """A shot's tracer and a muzzle's flash card: unlit, additive, Color (HDR) times a soft falloff across the beam
+    (a cylinder's U runs around it: bright where it faces the view)."""
+    m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property('blend_mode', B.BLEND_ADDITIVE)
+    m.set_editor_property('two_sided', True)
+    node = custom(m, -400, 0, """float f = saturate(abs(dot(normalize(N), normalize(V))));
+return Color * pow(f, 3.0);""", ['N', 'V', 'Color'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    link(expr(m, unreal.MaterialExpressionVertexNormalWS, -900, -100), '', node, 'N')
+    link(expr(m, unreal.MaterialExpressionCameraVectorWS, -900, 0), '', node, 'V')
+    link(expr(m, unreal.MaterialExpressionVectorParameter, -900, 100, parameter_name='Color',
+              default_value=unreal.LinearColor(8.0, 4.5, 1.6, 1.0)), '', node, 'Color')
+    MEL.connect_material_property(node, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 PRINT_STAMP = """// One print, in the print map (UV 0..1 over its box; the box is turned by the canvas). Value = how far pressed (rim < 0),
 // opacity = how much of the old map it replaces. Shape: 0 a boot or shoe (toes at the box's top, V = 0; heel at the bottom),
 // 1 a paw, hoof or crater (round, with a rim), 2 something laid or dragged (a soft-edged oval).
@@ -1990,6 +2009,7 @@ CALLS = [
     "make_membrane('M_CE_Membrane', True)",
     "make_membrane('M_CE_MembraneTranslucent', False)",
     'make_stealth()',
+    'make_tracer()',
 ]
 for call in CALLS:
     # The asset name, or the maker for those named inside it.

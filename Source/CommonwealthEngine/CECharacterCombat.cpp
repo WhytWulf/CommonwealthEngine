@@ -284,6 +284,10 @@ void ACECharacter::SetCombatTarget(ACECharacter* Target)
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: target %s"), *GetScriptReference().ToString(), Target ? *Target->GetScriptReference().ToString() : TEXT("none"));
 	if (IsNpc())
 	{
+		// The fight over (or a new one): up from cover, plans dropped.
+		if (Tactics.bCrouched) CrouchForCover(false);
+		Tactics.Against.Reset();
+		Tactics.Path.Reset();
 		// Out of any furniture or idle it was in, weapon out.
 		if (Target)
 		{
@@ -310,6 +314,8 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 	{
 		LoadCombat();
 	}
+	// Its rounds still in the air land, whatever became of it.
+	if (Tactics.Flights.Num()) TickFlights(DeltaSeconds, Now);
 	if (bDead)
 	{
 		if (!IsNpc() && ReviveAt >= 0.0 && Now >= ReviveAt) Revive();
@@ -367,6 +373,8 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 		}
 	}
 	if (!Target) return false;
+	// Its guns, flamers and squad tactics; the rest of this is hand to hand.
+	if (TickWeaponCombat(DeltaSeconds, Now, Target)) return true;
 
 	// Close in, face them, attack.
 	const FVector Me = GetActorLocation(), Them = Target->GetActorLocation();
@@ -887,6 +895,14 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 		}
 	}
 	const float Damage = bWeapon && Weapon.Damage > 0 ? float(Weapon.Damage) : CombatSetup ? CombatSetup->UnarmedDamage : 4.f;
+	if (bGun)
+	{
+		// The tracer (from a little below and right of the view, where the gun is), and rounds passing those near the line.
+		const FVector End = bHit ? FVector(Hit.ImpactPoint) : Eyes + Dir * Units(8000.0);
+		const FVector Right = FRotationMatrix(View).GetUnitAxis(EAxis::Y);
+		MulticastShot(Eyes + Dir * 60.0 + Right * 12.0 - FVector(0.0, 0.0, 10.0), End);
+		SuppressAlong(this, Eyes, End, Victim);
+	}
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: %s %s, hits %s"), bGun ? TEXT("fires") : TEXT("swings"),
 		bWeapon ? *Weapon.EditorId : TEXT("fists"), Victim ? *Victim->GetScriptReference().ToString() : bHit && Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("nothing"));
 	if (Victim) Victim->ApplyDamage(Damage, this, bWeapon ? GetEquippedWeapon() : FFormKey());

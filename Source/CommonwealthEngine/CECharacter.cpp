@@ -577,15 +577,20 @@ void ACECharacter::InitAsNpc(const FFormKey& Base, const FFormKey& Reference)
 		SetAppearance(CEWorld::AppearanceOf(*Data, Base, GetTypeHash(Reference)));
 		// What it carries: its inventory list, plus what it wears; its first weapon equipped (holstered).
 		for (const FCEInventoryItem& Item : CEWorld::StartingInventory(*Data, Base, GetTypeHash(Reference))) AddItem(Item.Item.ToKey(), Item.Count);
-		for (const FCEInventoryItem& Item : Inventory)
+		// (Playable first; else its own: a robot's arms, a creature's built-in weapon.)
+		for (const bool bPlayable : { true, false })
 		{
-			FItemRecordInfo Info;
-			if (CEWorld::ReadItem(*Data, Item.Item.ToKey(), Info) && Info.Kind == EItemKind::Weapon && !Info.bNonPlayable)
+			for (const FCEInventoryItem& Item : Inventory)
 			{
-				EquippedWeapon = Item.Item;
-				bWeaponDirty = true;
-				break;
+				FItemRecordInfo Info;
+				if (CEWorld::ReadItem(*Data, Item.Item.ToKey(), Info) && Info.Kind == EItemKind::Weapon && Info.bNonPlayable != bPlayable)
+				{
+					EquippedWeapon = Item.Item;
+					bWeaponDirty = true;
+					break;
+				}
 			}
+			if (!EquippedWeapon.ToKey().IsNull()) break;
 		}
 		// What scripts changed on it before (ChangeHeadPart, SetOutfit): its records don't have it, the scripts' state does.
 		if (const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
