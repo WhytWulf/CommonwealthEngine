@@ -39,6 +39,8 @@
 #include "CEData/ActorRecords.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/RecordData.h"
+#include "CEData/OcbpConfig.h"
+#include "CEWorld/CESpringBones.h"
 #include "CEData/Conditions.h"
 #include "CEWorld/CENavigation.h"
 #include "DrawDebugHelpers.h"
@@ -2149,12 +2151,13 @@ void ACECharacter::BuildBody()
 		return;
 	}
 	BodySkeleton = Look.AnimationSkeleton.IsEmpty() ? Look.Skeleton : Look.AnimationSkeleton;
+	FString RaceId;
 	{
 		// High heels (HHS): the worn shoes' height, if HHS gives this actor heights.
 		TSharedRef<FCEHeelSettings> Heels = MakeShared<FCEHeelSettings>(CEWorld::ReadHeelSettings(*Data));
 		FRecordData Race;
 		FString RaceError;
-		const FString RaceId = Data->GetDatabase().Read(Appearance.Race.ToKey(), Race, RaceError) ? Race.GetString(CEData::MakeTag("EDID")) : FString();
+		RaceId = Data->GetDatabase().Read(Appearance.Race.ToKey(), Race, RaceError) ? Race.GetString(CEData::MakeTag("EDID")) : FString();
 		const bool bHuman = BodySkeleton.Contains(TEXT("actors/character/characterassets/skeleton"));
 		bHeelsApply = Heels->Allows(!IsNpc(), Appearance.bFemale, RaceId, bHuman);
 		WornHeelHeight = bHeelsApply && Heels->bTextFiles ? CEWorld::WornHeelHeight(*Data, Look.Body) : 0.f;
@@ -2238,6 +2241,7 @@ void ACECharacter::BuildBody()
 		}
 		Anim->SetBoneOffsets(MoveTemp(Offsets));
 	}
+	SetUpSpringBones(Data, RaceId, Leader);
 	TArray<USkeletalMeshComponent*> HairParts;
 	for (int32 i = 0; i < Look.Head.Num(); ++i)
 	{
@@ -4051,5 +4055,75 @@ void ACECharacter::ShowOwnHead(bool bShow)
 	for (USkeletalMeshComponent* Part : BodyParts)
 	{
 		if (Part && Part->bCastHiddenShadow) Part->SetOwnerNoSee(!bShow);
+	}
+}
+
+namespace
+{
+	/** The load order's body physics config (F4SE/Plugins/ocbp.ini, the winning one), read once per game data. */
+	TSharedPtr<const FOcbpConfig> OcbpConfigFor(const TSharedPtr<const FCEGameData>& Data)
+	{
+		static TWeakPtr<const FCEGameData> ReadFor;
+		static TSharedPtr<const FOcbpConfig> Config;
+		if (ReadFor.Pin() != Data)
+		{
+			ReadFor = Data;
+			Config.Reset();
+			TArray64<uint8> Bytes;
+			FString Error, Text;
+			if (Data && Data->GetVfs().ReadFile(TEXT("f4se/plugins/ocbp.ini"), Bytes, Error))
+			{
+				FFileHelper::BufferToString(Text, Bytes.GetData(), int32(Bytes.Num()));
+				Config = MakeShared<const FOcbpConfig>(CEData::ReadOcbpConfig(Text));
+				UE_LOG(LogCEWorld, Log, TEXT("Spring bones: body physics config with %d bones (%d with armour)"), Config->Attach.Num(), Config->AttachArmored.Num());
+			}
+		}
+		return Config;
+	}
+}
+
+void ACECharacter::SetUpSpringBones(const TSharedPtr<const FCEGameData>& Data, const FString& RaceId, USkeletalMeshComponent* Leader)
+{
+	if (!Data || !Leader || !Leader->GetSkeletalMeshAsset()) return;
+	const FReferenceSkeleton& LeaderSkeleton = Leader->GetSkeletalMeshAsset()->GetRefSkeleton();
+	// The leading mesh (the body, or what's worn over it when that comes first): the config's bones for this actor
+	// (armour: anything worn over the body, slot 33), and its own cloth chains.
+	TSharedRef<FCESpringBoneSet> Body = MakeShared<FCESpringBoneSet>();
+	if (const TSharedPtr<const FOcbpConfig> Ocbp = OcbpConfigFor(Data))
+	{
+		bool bArmored = false;
+		for (const FCEFormRef& Item : Appearance.Worn)
+		{
+			FRecordData R;
+			FString Error;
+			uint32 Slots = 0;
+			if (Data->GetDatabase().Read(Item.ToKey(), R, Error) && R.Read(CEData::MakeTag("BOD2"), 0, Slots) && (Slots & (1u << 3))) { bArmored = true; break; }
+		}
+		CEWorld::AddOcbpSprings(Ocbp->BonesFor(RaceId, Appearance.bFemale, bArmored, !IsNpc()), LeaderSkeleton, Body.Get());
+		if (Body->Bones.Num()) UE_LOG(LogCEWorld, Verbose, TEXT("Spring bones: %s body %d%s"), *GetName(), Body->Bones.Num(), bArmored ? TEXT(" (armoured)") : TEXT(""));
+	}
+	const int32 BodySprings = Body->Bones.Num();
+	CEWorld::AddClothChains(LeaderSkeleton, nullptr, Body.Get());
+	if (Body->Bones.Num() > BodySprings)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Spring bones: %s %s swings %d cloth bones"), *GetName(), *GetNameSafe(Leader->GetSkeletalMeshAsset()), Body->Bones.Num() - BodySprings);
+	}
+	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance())) Anim->SetSpringBones(Body->Bones.Num() ? TSharedPtr<const FCESpringBoneSet>(Body) : nullptr);
+	// Worn parts with cloth bone chains of their own: posed after the body, their chains swinging.
+	for (USkeletalMeshComponent* Part : BodyParts)
+	{
+		if (!Part || Part == Leader || !Part->GetSkeletalMeshAsset()) continue;
+		TSharedRef<FCESpringBoneSet> Cloth = MakeShared<FCESpringBoneSet>();
+		CEWorld::AddClothChains(Part->GetSkeletalMeshAsset()->GetRefSkeleton(), &LeaderSkeleton, Cloth.Get());
+		if (Cloth->Bones.IsEmpty()) continue;
+		Part->SetLeaderPoseComponent(nullptr);
+		Part->SetAnimInstanceClass(UCEAnimInstance::StaticClass());
+		Part->AddTickPrerequisiteComponent(Leader);
+		if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Part->GetAnimInstance()))
+		{
+			Anim->SetFollow(Leader);
+			Anim->SetSpringBones(Cloth);
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Spring bones: %s %s swings %d cloth bones"), *GetName(), *GetNameSafe(Part->GetSkeletalMeshAsset()), Cloth->Bones.Num());
 	}
 }

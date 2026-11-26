@@ -5,7 +5,7 @@ namespace
 {
 	constexpr int32 PartLength = 60000;
 
-	struct FReader
+	struct FPresetReader
 	{
 		const FString& S;
 		int32 At = 0;
@@ -110,7 +110,7 @@ bool CEData::ParseMcmPresetData(const FString& Text, FMcmPresetNode& OutMods, FS
 		}
 		if (Body.EndsWith(TEXT(">"))) Body.LeftChopInline(1);
 	}
-	FReader R{ Body };
+	FPresetReader R{ Body };
 	OutMods = FMcmPresetNode();
 	if (!R.Object(OutMods)) { OutError = R.Error; return false; }
 	return true;

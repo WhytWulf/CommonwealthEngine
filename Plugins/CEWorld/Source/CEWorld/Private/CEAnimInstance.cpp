@@ -5,6 +5,11 @@
 #include "CEWorld/CEWorldLog.h"
 #include "Animation/AnimNodeBase.h"
 #include "BonePose.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "HAL/IConsoleManager.h"
+
+static TAutoConsoleVariable<bool> CVarSpringBones(TEXT("ce.Physics.SpringBones"), true, TEXT("Secondary motion: body physics springs and cloth bone chains."));
 
 FTransform FCEAnimClip::Sample(int32 Track, float Time) const
 {
@@ -51,6 +56,27 @@ void FCEAnimInstanceProxy::PreUpdate(UAnimInstance* InAnimInstance, float DeltaS
 	BoneScales = Instance->BoneScales;
 	LookAt = Instance->LookAt;
 	BoneRotations = Instance->BoneRotations;
+	Springs = CVarSpringBones.GetValueOnGameThread() ? Instance->Springs : nullptr;
+	LastDelta = DeltaSeconds;
+	// Following a leader: its pose as it stands now (it ticks first), and its bones mapped to ours by name.
+	USkeletalMeshComponent* Leader = Instance->FollowLeader.Get();
+	const USkeletalMeshComponent* Own = Instance->GetSkelMeshComponent();
+	bFollow = Leader && Leader->GetSkeletalMeshAsset() && Own && Own->GetSkeletalMeshAsset();
+	if (bFollow)
+	{
+		FollowLocals = Leader->GetBoneSpaceTransforms();
+		const void* LeaderMesh = Leader->GetSkeletalMeshAsset();
+		const void* OwnMesh = Own->GetSkeletalMeshAsset();
+		if (FollowMappedLeader != LeaderMesh || FollowMappedOwn != OwnMesh)
+		{
+			FollowMappedLeader = LeaderMesh;
+			FollowMappedOwn = OwnMesh;
+			const FReferenceSkeleton& LeaderRef = Leader->GetSkeletalMeshAsset()->GetRefSkeleton();
+			const FReferenceSkeleton& OwnRef = Own->GetSkeletalMeshAsset()->GetRefSkeleton();
+			FollowMap.SetNum(OwnRef.GetRawBoneNum());
+			for (int32 i = 0; i < FollowMap.Num(); ++i) FollowMap[i] = LeaderRef.FindBoneIndex(OwnRef.GetBoneName(i));
+		}
+	}
 	Behavior = Instance->BehaviorPose;
 	if (BehaviorBones != Instance->BehaviorBones)
 	{
@@ -354,6 +380,20 @@ void FCEAnimInstanceProxy::ApplyLookAt(FPoseContext& Output) const
 
 bool FCEAnimInstanceProxy::Evaluate(FPoseContext& Output)
 {
+	if (bFollow)
+	{
+		// The leader's pose (its body shape, look-at and all), bone by bone; then only our own springs.
+		Output.ResetToRefPose();
+		const FBoneContainer& Bones = Output.Pose.GetBoneContainer();
+		for (const FCompactPoseBoneIndex Index : Output.Pose.ForEachBoneIndex())
+		{
+			const int32 Mesh = Bones.MakeMeshPoseIndex(Index).GetInt();
+			const int32 From = FollowMap.IsValidIndex(Mesh) ? FollowMap[Mesh] : INDEX_NONE;
+			if (FollowLocals.IsValidIndex(From)) Output.Pose[Index] = FollowLocals[From];
+		}
+		if (Springs.IsValid()) SpringSim.Apply(*Springs, Output.Pose, GetComponentTransform(), LastDelta);
+		return true;
+	}
 	const bool bResult = EvaluateAnimation(Output);
 	if (BoneRotations.IsValid() && BoneRotations->Num())
 	{
@@ -404,6 +444,7 @@ bool FCEAnimInstanceProxy::Evaluate(FPoseContext& Output)
 			T.SetScale3D(T.GetScale3D() * Offset.Value.GetScale3D());
 		}
 	}
+	if (Springs.IsValid()) SpringSim.Apply(*Springs, Output.Pose, GetComponentTransform(), LastDelta);
 	return bResult;
 }
 

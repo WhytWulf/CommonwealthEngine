@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimInstanceProxy.h"
+#include "CEWorld/CESpringBones.h"
 #include "CEAnimInstance.generated.h"
 
 struct FCEBehaviorPose;
@@ -110,6 +111,17 @@ private:
 	const void* RotationsMappedList = nullptr;
 	const void* RotationsMappedFor = nullptr;
 	int32 RotationsMappedBones = 0;
+	// Secondary motion (CESpringBones.h), after everything else.
+	TSharedPtr<const FCESpringBoneSet> Springs;
+	FCESpringSim SpringSim;
+	float LastDelta = 0.f;
+	// Following another mesh's pose (a part with bones of its own): the leader's local transforms by its bone index,
+	// and ours (mesh bone index) to its.
+	bool bFollow = false;
+	TArray<FTransform> FollowLocals;
+	TArray<int32> FollowMap;
+	const void* FollowMappedLeader = nullptr;
+	const void* FollowMappedOwn = nullptr;
 	TArray<TPair<int32, FTransform>> CompactBoneScales;
 	const void* ScalesMappedFor = nullptr;
 	int32 ScalesMappedBones = 0;
@@ -144,6 +156,14 @@ public:
 	void SetLookAt(TSharedPtr<const FCELookAtPose> Pose) { LookAt = MoveTemp(Pose); }
 	/** These bones' local rotations replaced after animating (another rig's clip laid over the arms); null: none. */
 	void SetBoneRotations(TSharedPtr<const TArray<TPair<FName, FQuat>>> Rotations) { BoneRotations = MoveTemp(Rotations); }
+	/** Bones that lag, bounce and swing on top of the pose (null: none). */
+	void SetSpringBones(TSharedPtr<const FCESpringBoneSet> Set) { Springs = MoveTemp(Set); }
+	/**
+	 * Poses this mesh as Leader is posed, bone by bone by name (the rest pose for bones Leader doesn't have), then adds
+	 * its own springs: for a part with bones of its own to move (a coat's cloth bones), which following Leader's pose
+	 * outright would leave at rest. Null: back to animating itself.
+	 */
+	void SetFollow(class USkeletalMeshComponent* Leader) { FollowLeader = Leader; }
 
 protected:
 	virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override { return new FCEAnimInstanceProxy(this); }
@@ -161,4 +181,6 @@ private:
 	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;
 	TSharedPtr<const FCELookAtPose> LookAt;
 	TSharedPtr<const TArray<TPair<FName, FQuat>>> BoneRotations;
+	TSharedPtr<const FCESpringBoneSet> Springs;
+	TWeakObjectPtr<class USkeletalMeshComponent> FollowLeader;
 };

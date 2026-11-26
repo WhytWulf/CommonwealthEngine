@@ -965,6 +965,8 @@ private:
 	bool bRelaxedFists = false;
 	void BuildBehavior();
 	void UpdateBehavior(class UCEAnimInstance& Anim, float DeltaSeconds);
+	/** Secondary motion (CESpringBones.h): the body physics config's springs on the body, cloth chains on worn parts. */
+	void SetUpSpringBones(const TSharedPtr<const class FCEGameData>& Data, const FString& RaceId, USkeletalMeshComponent* Leader);
 
 	UFUNCTION()
 	void OnRep_NoClip() { ApplyNoClip(); }
