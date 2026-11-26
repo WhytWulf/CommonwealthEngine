@@ -2,11 +2,15 @@
 // Natives the mod audit found missing that are state, a question for the character, or an event: faction relations,
 // actor flags, link chains, loaded cells, cleared locations, tracked stats, distance and teleport events.
 #include "CEScriptState.h"
+#include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CEInventory.h"
 #include "CEWorld/CEInputCodes.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorldLog.h"
+#include "CEData/ActorRecords.h"
 #include "CEData/FormDatabase.h"
+#include "CEData/ItemRecords.h"
 #include "CEData/RecordData.h"
 #include "CEData/RenderRecords.h"
 #include "CEScript/ScriptVM.h"
@@ -69,6 +73,49 @@ FFormKey UCEScriptSubsystem::CurrentCellOf(const FFormKey& Reference)
 	}
 	const FFormKey* Created = State->CreatedAt.Find(Reference);
 	return Db.GetReferenceCell(Created ? *Created : Reference);
+}
+
+bool UCEScriptSubsystem::ChangeHeadPartOf(FCEAppearance& Look, const FFormKey& Part, bool bRemove) const
+{
+	if (Part.IsNull()) return false;
+	if (bRemove) return Look.HeadParts.Remove(FCEFormRef(Part)) > 0;
+	if (Look.HeadParts.Contains(FCEFormRef(Part))) return false;
+	FRecordData R;
+	FHeadPartInfo Info;
+	if (!ReadRecord(Part, R) || !CEData::DecodeHeadPart(R, Info)) return false;
+	// One face, one hair...: the new part takes the place of the one of its kind (misc parts just add).
+	if (Info.Type != EHeadPartType::Misc)
+	{
+		Look.HeadParts.RemoveAll([this, &Info](const FCEFormRef& Old)
+		{
+			FRecordData OR;
+			FHeadPartInfo OldInfo;
+			return ReadRecord(Old.ToKey(), OR) && CEData::DecodeHeadPart(OR, OldInfo) && OldInfo.Type == Info.Type;
+		});
+	}
+	Look.HeadParts.Add(FCEFormRef(Part));
+	return true;
+}
+
+bool UCEScriptSubsystem::ApplyScriptLook(const FFormKey& Reference, FCEAppearance& Look) const
+{
+	if (!State) return false;
+	bool bChanged = false;
+	if (const TArray<FFormKey>* Removed = State->HeadPartsRemoved.Find(Reference))
+	{
+		for (const FFormKey& Part : *Removed) bChanged |= ChangeHeadPartOf(Look, Part, true);
+	}
+	if (const TArray<FFormKey>* Added = State->HeadPartsAdded.Find(Reference))
+	{
+		for (const FFormKey& Part : *Added) bChanged |= ChangeHeadPartOf(Look, Part, false);
+	}
+	return bChanged;
+}
+
+FFormKey UCEScriptSubsystem::ScriptOutfitOf(const FFormKey& Reference) const
+{
+	const FFormKey* Outfit = State ? State->Outfits.Find(Reference) : nullptr;
+	return Outfit ? *Outfit : FFormKey();
 }
 
 int32 UCEScriptSubsystem::GetFactionReactionOverride(const FFormKey& Faction, const FFormKey& Other) const
@@ -709,6 +756,94 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	{
 		FRecordData R;
 		C.Result = FormValue(ReadRecord(Self(C), R) ? R.GetFormKey(Bool(C, 0, false) ? Tag("SOFT") : Tag("DOFT")) : FFormKey(), TEXT("Outfit"));
+	});
+
+	// ---------------------------------------------------------------- what an actor wears and looks like (F4SE)
+	// GetWornItem(aiSlotIndex, abFirstPerson): the item covering biped slot 30 + index (the skin where nothing does), the
+	// addon (ARMA) the actor's race wears of it and that addon's model for the actor's sex and view.
+	V.RegisterNative(Actor, TEXT("GetWornItem"), [this, Self, Int, Bool](FNativeCall& C)
+	{
+		C.Result = VM->NewStruct(FName(TEXT("Actor#WornItem")));
+		const int32 Slot = Int(C, 0, -1);
+		FCEAppearance Look;
+		const FFormKey Me = Self(C);
+		if (Slot < 0 || Slot > 31 || !ReadAppearance || !ReadAppearance(Me, Look)) return;
+		const uint32 Bit = 1u << Slot;
+		auto Covers = [this, Bit](const FFormKey& Armor, FArmorInfo& Out)
+		{
+			FRecordData R;
+			return !Armor.IsNull() && ReadRecord(Armor, R) && CEData::DecodeArmor(R, Out) && (Out.Slots & Bit);
+		};
+		FFormKey Item;
+		FArmorInfo Armor;
+		for (const FCEFormRef& Worn : Look.Worn)
+		{
+			if (Covers(Worn.ToKey(), Armor)) { Item = Worn.ToKey(); break; }
+		}
+		if (Item.IsNull())
+		{
+			// The skin: the NPC's own (WNAM) or its race's.
+			FRecordData R;
+			const FFormKey Base = ActorBaseOf ? ActorBaseOf(Me) : FFormKey();
+			FFormKey Skin = !Base.IsNull() && ReadRecord(Base, R) ? R.GetFormKey(Tag("WNAM")) : FFormKey();
+			if (Skin.IsNull() && ReadRecord(Look.Race.ToKey(), R)) Skin = R.GetFormKey(Tag("WNAM"));
+			if (Covers(Skin, Armor)) Item = Skin;
+		}
+		if (Item.IsNull()) return;
+		FFormKey Addon;
+		FString Model;
+		const FFormKey Race = Look.Race.ToKey();
+		for (int32 Pass = 0; Pass < 2 && Addon.IsNull(); ++Pass)
+		{
+			// First an addon for the actor's race, else any for the slot.
+			for (const FFormKey& A : Armor.Addons)
+			{
+				FRecordData R;
+				FArmorAddonInfo Info;
+				if (!ReadRecord(A, R) || !CEData::DecodeArmorAddon(R, Info) || !(Info.Slots & Bit)) continue;
+				if (Pass == 0 && Info.Race != Race && !Info.AdditionalRaces.Contains(Race)) continue;
+				Addon = A;
+				Model = Info.Models.For(Look.bFemale, Bool(C, 1, false));
+				break;
+			}
+		}
+		auto Set = [this, &C](const TCHAR* Member, const SV& Value) { if (SV* M = FScriptVM::StructMember(C.Result, FName(Member))) *M = Value; };
+		Set(TEXT("item"), FormValue(Item, TEXT("Form")));
+		Set(TEXT("model"), FormValue(Addon, TEXT("Form")));
+		Set(TEXT("modelName"), SV::MakeString(Model));
+	});
+	// GetWornItemMods(aiSlotIndex): worn apparel carries no object mods here.
+	V.RegisterNative(Actor, TEXT("GetWornItemMods"), [](FNativeCall& C) { C.Result = SV::MakeArray(MakeArray(TEXT("ObjectMod"))); });
+	// ChangeHeadPart(akHeadPart, abRemovePart, abRemoveExtraParts): extra parts come and go with their part.
+	V.RegisterNative(Actor, TEXT("ChangeHeadPart"), [this, Self, Bool](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C), Part = ArgForm(C, 0);
+		const bool bRemove = Bool(C, 1, false);
+		FCEAppearance Look;
+		if (Me.IsNull() || Part.IsNull()) return;
+		if (ReadAppearance && ReadAppearance(Me, Look) && ChangeHeadPartOf(Look, Part, bRemove) && WriteAppearance) WriteAppearance(Me, Look);
+		// NPCs get their look from their records each time they load: keep what scripts changed (the player's look is saved).
+		if (Me == PlayerReference()) return;
+		TArray<FFormKey>& Added = State->HeadPartsAdded.FindOrAdd(Me);
+		TArray<FFormKey>& Removed = State->HeadPartsRemoved.FindOrAdd(Me);
+		Added.Remove(Part);
+		Removed.Remove(Part);
+		(bRemove ? Removed : Added).Add(Part);
+	});
+	// MoveToNearestNavmeshLocation(): characters step onto the navmesh near them (placed objects stay where they are).
+	V.RegisterNative(TEXT("ObjectReference"), TEXT("MoveToNearestNavmeshLocation"), [this, Self](FNativeCall& C)
+	{
+		if (ActorCommand) ActorCommand(Self(C), TEXT("MoveToNearestNavmesh"), FFormKey());
+	});
+	// QueueUpdate(abDoEquipment, aiFlags): looks scripts change are rebuilt by the character on its own.
+	V.RegisterNative(Actor, TEXT("QueueUpdate"), [](FNativeCall&) {});
+	// GetEquippedItemType(aiHand): the equipped weapon's animation type (0 hand to hand ... 9 gun, 10 grenade, 11 mine).
+	V.RegisterNative(Actor, TEXT("GetEquippedItemType"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Weapon = ActorForm ? ActorForm(Self(C), TEXT("EquippedWeapon")) : FFormKey();
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		FItemRecordInfo Info;
+		C.Result = SV::MakeInt(!Weapon.IsNull() && Data && CEWorld::ReadItem(*Data, Weapon, Info) && Info.Kind == EItemKind::Weapon ? int32(Info.Animation) : 0);
 	});
 }
 

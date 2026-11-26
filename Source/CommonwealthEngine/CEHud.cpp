@@ -532,6 +532,56 @@ void FCEHud::ShowSubtitle(const FString& Speaker, const FString& Text, float Sec
 	SubtitleUntil = FPlatformTime::Seconds() + FMath::Max(1.f, Seconds);
 }
 
+namespace
+{
+	/** "root1.A.B.visible" -> ("A.B", "visible"). */
+	bool SplitScriptPath(const FString& Path, FString& OutNode, FString& OutProperty)
+	{
+		FString Rest = Path;
+		if (Rest.StartsWith(TEXT("root1."), ESearchCase::IgnoreCase)) Rest.RightChopInline(6);
+		else if (Rest.StartsWith(TEXT("root."), ESearchCase::IgnoreCase) || Rest.StartsWith(TEXT("_root."), ESearchCase::IgnoreCase)) Rest = Rest.Mid(Rest.Find(TEXT(".")) + 1);
+		return Rest.Split(TEXT("."), &OutNode, &OutProperty, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+	}
+}
+
+bool FCEHud::SetScriptValue(const FString& Path, const FString& Value)
+{
+	FString NodePath, Property;
+	if (!Init() || !SplitScriptPath(Path, NodePath, Property)) return false;
+	FSwfNode* Node = Find(*NodePath);
+	if (!Node) return false;
+	if (Property.Equals(TEXT("visible"), ESearchCase::IgnoreCase) || Property.Equals(TEXT("_visible"), ESearchCase::IgnoreCase))
+	{
+		Node->SetVisible(Value.ToBool() || FCString::Atof(*Value) != 0.f);
+		return true;
+	}
+	if (Property.Equals(TEXT("alpha"), ESearchCase::IgnoreCase) || Property.Equals(TEXT("_alpha"), ESearchCase::IgnoreCase))
+	{
+		// AS2's _alpha is 0-100; AS3's alpha 0-1.
+		const float A = FCString::Atof(*Value);
+		Node->SetAlpha(FMath::Clamp(Property[0] == '_' ? A / 100.f : A, 0.f, 1.f));
+		return true;
+	}
+	if (Property.Equals(TEXT("text"), ESearchCase::IgnoreCase) || Property.Equals(TEXT("htmlText"), ESearchCase::IgnoreCase))
+	{
+		Node->SetText(Value, Property.Equals(TEXT("htmlText"), ESearchCase::IgnoreCase));
+		return true;
+	}
+	return false;
+}
+
+TOptional<FString> FCEHud::GetScriptValue(const FString& Path)
+{
+	FString NodePath, Property;
+	if (!Init() || !SplitScriptPath(Path, NodePath, Property)) return {};
+	FSwfNode* Node = Find(*NodePath);
+	if (!Node) return {};
+	if (Property.Equals(TEXT("visible"), ESearchCase::IgnoreCase) || Property.Equals(TEXT("_visible"), ESearchCase::IgnoreCase)) return FString(Node->IsVisible() ? TEXT("true") : TEXT("false"));
+	if (Property.Equals(TEXT("alpha"), ESearchCase::IgnoreCase)) return FString::SanitizeFloat(Node->GetAlpha());
+	if (Property.Equals(TEXT("_alpha"), ESearchCase::IgnoreCase)) return FString::SanitizeFloat(Node->GetAlpha() * 100.f);
+	return {};
+}
+
 void FCEHud::HideSubtitle()
 {
 	if (FSwfNode* Clip = Find(TEXT("BottomCenterGroup_mc.SubtitleText_mc"))) Clip->SetVisible(false);

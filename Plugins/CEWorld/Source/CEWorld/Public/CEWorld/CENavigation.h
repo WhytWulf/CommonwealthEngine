@@ -30,6 +30,8 @@ public:
 	int32 FindTriangle(const FVector& Point, double MaxVertical = 120.0, double MaxSnap = 150.0) const;
 	/** The point on the navmesh's surface for a point over triangle Index (its plane's height there). */
 	FVector OnSurface(int32 Index, const FVector& Point) const;
+	/** The navmesh's nearest point to Point (on the triangle under it, else the nearest edge), within MaxDistance cm. */
+	bool NearestPoint(const FVector& Point, double MaxDistance, FVector& Out) const;
 
 	/**
 	 * A walkable route from Start to End (both put on the navmesh): corner points after Start, ending at End, kept

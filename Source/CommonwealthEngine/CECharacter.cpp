@@ -533,6 +533,13 @@ void ACECharacter::InitAsNpc(const FFormKey& Base, const FFormKey& Reference)
 				break;
 			}
 		}
+		// What scripts changed on it before (ChangeHeadPart, SetOutfit): its records don't have it, the scripts' state does.
+		if (const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+		{
+			FCEAppearance Look = Appearance;
+			if (Scripts->ApplyScriptLook(Reference, Look)) SetAppearance(Look);
+			if (const FFormKey Outfit = Scripts->ScriptOutfitOf(Reference); !Outfit.IsNull()) SetOutfit(Outfit);
+		}
 		FRecordData Record;
 		FNpcInfo Npc;
 		if (Data->GetDatabase().Read(Base, Record, Error) && CEData::DecodeNpc(Record, Npc))

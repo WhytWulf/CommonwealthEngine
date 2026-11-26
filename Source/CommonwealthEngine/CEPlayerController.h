@@ -254,6 +254,11 @@ public:
 	/** Server -> client: a game menu a script opened ("LooksMenu"); its closing goes back with ServerMenuClosed. */
 	UFUNCTION(Client, Reliable)
 	void ClientOpenMenu(const FString& Menu);
+	/** Server -> client: a script's UI.Set on one of the player's menus (the HUD: FCEHud::SetScriptValue). */
+	UFUNCTION(Client, Reliable)
+	void ClientSetMenuValue(const FString& Menu, const FString& Path, const FString& Value);
+	/** A script's UI.Get on this (local) player's menus; unset if not shown here or no such value. */
+	TOptional<FString> GetMenuValue(const FString& Menu, const FString& Path) const;
 	/** Server -> client: a script's video (Game.PlayBink). */
 	UFUNCTION(Client, Reliable)
 	void ClientPlayMovie(const FString& Name);

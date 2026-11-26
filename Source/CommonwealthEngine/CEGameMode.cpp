@@ -10,6 +10,7 @@
 
 #include "CESim/SimClient.h"
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CENavigation.h"
 #include "CESaveGame.h"
 #include "CEWorld/CEExteriorActor.h"
 #include "CEData/FormDatabase.h"
@@ -229,6 +230,22 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (Command == TEXT("DrawWeapon")) Body->SetWeaponDrawn(true);
 			else if (Command == TEXT("UnequipAll")) Body->UnequipAll();
 			else if (Command == TEXT("SetOutfit")) Body->SetOutfit(Arg);
+			else if (Command == TEXT("MoveToNearestNavmesh"))
+			{
+				// Onto the nearest walkable point of the loaded cells' navmeshes (within 30 m), feet first.
+				const double HalfHeight = Body->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+				const FVector Feet = Body->GetActorLocation() - FVector(0.0, 0.0, HalfHeight);
+				double Best = TNumericLimits<double>::Max();
+				FVector BestPoint;
+				for (TActorIterator<ACECellActor> It(Body->GetWorld()); It; ++It)
+				{
+					const FCENavGraph* Nav = It->GetNavigation();
+					FVector P;
+					if (!Nav || !Nav->NumTriangles() || !Nav->NearestPoint(Feet, 3000.0, P)) continue;
+					if (const double D = FVector::DistSquared(P, Feet); D < Best) { Best = D; BestPoint = P; }
+				}
+				if (Best < TNumericLimits<double>::Max()) Body->TeleportTo(BestPoint + FVector(0.0, 0.0, HalfHeight + 2.0), Body->GetActorRotation());
+			}
 		};
 		// Scripts' AddItem / RemoveItem / GetItemCount on a character that's here act on its real inventory (others
 		// keep the scripts' own record until they load).
@@ -300,6 +317,18 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (!PC || !(Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase) || Menu.Equals(TEXT("SPECIALMenu"), ESearchCase::IgnoreCase))) return false;
 			PC->ClientOpenMenu(Menu);
 			return true;
+		};
+		Scripts->SetMenuValue = [Host](const FString& Menu, const FString& Path, const FString& Value)
+		{
+			ACEPlayerController* PC = Host();
+			if (!PC || !Menu.Equals(TEXT("HUDMenu"), ESearchCase::IgnoreCase)) return false;
+			PC->ClientSetMenuValue(Menu, Path, Value);
+			return true;
+		};
+		Scripts->GetMenuValue = [Host](const FString& Menu, const FString& Path)
+		{
+			const ACEPlayerController* PC = Host();
+			return PC ? PC->GetMenuValue(Menu, Path) : TOptional<FString>();
 		};
 		Scripts->SetInputDisabled = [ForEachPlayer](const FCEInputDisabled& Disabled)
 		{

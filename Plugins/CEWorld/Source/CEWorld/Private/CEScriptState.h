@@ -109,11 +109,16 @@ struct FCEScriptState
 	TMap<TPair<FFormKey, FFormKey>, float> LocationKeywordData;
 	/** Form.SetName: names scripts gave forms (shown instead of the record's FULL). */
 	TMap<FFormKey, FString> FormNames;
+	/** Form.SetSlotMask and kin (F4SE): biped slots scripts gave armour, addons and races for this session (as F4SE, not saved). */
+	TMap<FFormKey, int32> SlotMasks;
 	/** Actor flags scripts set that only matter to systems the engine doesn't have yet (kept so they read back). */
 	TSet<FFormKey> HiddenFromStealthMeter;
 	TMap<FFormKey, bool> AllowPCDialogue;
 	TMap<FFormKey, FFormKey> CombatStyles;
 	TMap<FFormKey, FFormKey> AnimFlavors;
+	/** Actor.ChangeHeadPart on NPCs: parts scripts put on (in order) or took off, applied again whenever they load. */
+	TMap<FFormKey, TArray<FFormKey>> HeadPartsAdded;
+	TMap<FFormKey, TArray<FFormKey>> HeadPartsRemoved;
 	TSet<FFormKey> MapMarkers;
 	/** Map markers found (by going near, or AddToMap allowing fast travel): shown in full on the map. */
 	TSet<FFormKey> DiscoveredMarkers;

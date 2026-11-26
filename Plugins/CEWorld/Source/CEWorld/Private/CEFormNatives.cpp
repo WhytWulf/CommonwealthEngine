@@ -190,6 +190,36 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		C.Result = SV::MakeString(Given ? *Given : Data->GetDisplayName(Me));
 	});
 	V.RegisterNative(Form, TEXT("SetName"), [this](FNativeCall& C) { if (C.Args.Num() > 0) State->FormNames.Add(FormOf(C.Self), C.Args[0].AsString()); });
+	// F4SE biped slot masks (Armor, ArmorAddon, Race: BOD2's first word; bit n = slot 30 + n).
+	auto SlotMaskOf = [this](const FFormKey& F) -> int32
+	{
+		if (const int32* Set = State->SlotMasks.Find(F)) return *Set;
+		FRecordData R;
+		uint32 Mask = 0;
+		return ReadRecord(F, R) && R.Read(Tag("BOD2"), 0, Mask) ? int32(Mask) : 0;
+	};
+	V.RegisterNative(Form, TEXT("GetSlotMask"), [this, SlotMaskOf](FNativeCall& C) { C.Result = SV::MakeInt(SlotMaskOf(FormOf(C.Self))); });
+	V.RegisterNative(Form, TEXT("SetSlotMask"), [this](FNativeCall& C) { if (C.Args.Num()) State->SlotMasks.Add(FormOf(C.Self), C.Args[0].AsInt()); });
+	V.RegisterNative(Form, TEXT("AddSlotToMask"), [this, SlotMaskOf](FNativeCall& C)
+	{
+		const FFormKey Me = FormOf(C.Self);
+		const int32 Mask = SlotMaskOf(Me) | (C.Args.Num() ? C.Args[0].AsInt() : 0);
+		State->SlotMasks.Add(Me, Mask);
+		C.Result = SV::MakeInt(Mask);
+	});
+	V.RegisterNative(Form, TEXT("RemoveSlotFromMask"), [this, SlotMaskOf](FNativeCall& C)
+	{
+		const FFormKey Me = FormOf(C.Self);
+		const int32 Mask = SlotMaskOf(Me) & ~(C.Args.Num() ? C.Args[0].AsInt() : 0);
+		State->SlotMasks.Add(Me, Mask);
+		C.Result = SV::MakeInt(Mask);
+	});
+	// GetMaskForSlot(slot): the mask of CK slot 30-61.
+	V.RegisterNative(Form, TEXT("GetMaskForSlot"), [](FNativeCall& C)
+	{
+		const int32 Slot = C.Args.Num() ? C.Args[0].AsInt() : 0;
+		C.Result = SV::MakeInt(Slot >= 30 && Slot <= 61 ? int32(1u << (Slot - 30)) : 0);
+	});
 	V.RegisterNative(Form, TEXT("GetEditorID"), [this](FNativeCall& C) { FRecordData R; C.Result = SV::MakeString(ReadRecord(FormOf(C.Self), R) ? R.GetString(Tag("EDID")) : FString()); });
 	// Keywords: the record's (KWDA) plus scripts' changes on references (see the reference natives).
 	auto FormHasKeyword = [this](const FFormKey& Target, const FFormKey& Keyword)

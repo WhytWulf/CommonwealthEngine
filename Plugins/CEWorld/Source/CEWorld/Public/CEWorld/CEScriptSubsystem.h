@@ -346,6 +346,9 @@ public:
 	TFunction<bool(const FString& Menu)> OpenMenu;
 	/** Game.PlayBink: a video ("Intro.bk2", under Data/Video) full screen for the player. */
 	TFunction<bool(const FString& Name)> PlayMovie;
+	/** Scripts' UI.Set / UI.Get (F4SE) on the host's menus by instance path ("root1.A.B.visible"); the game module's. */
+	TFunction<bool(const FString& Menu, const FString& Path, const FString& Value)> SetMenuValue;
+	TFunction<TOptional<FString>(const FString& Menu, const FString& Path)> GetMenuValue;
 	/** The player's video ended (or was skipped): the script that played it carries on, and scenes run again. */
 	void OnMovieFinished();
 	/** A script's video is playing: the game waits for it (scenes hold). */
@@ -545,6 +548,14 @@ public:
 	void NotifyPlayerTeleport();
 	/** The cell a reference is in now: a character's under where it stands (the player has no record), else its record's. */
 	FFormKey CurrentCellOf(const FFormKey& Reference);
+	/**
+	 * What scripts changed on an NPC's look and clothes that its records don't have (ChangeHeadPart, SetOutfit), for the
+	 * game module to apply when the character loads. ApplyScriptLook: true if it changed Look. ScriptOutfitOf: null if none.
+	 */
+	bool ApplyScriptLook(const FFormKey& Reference, struct FCEAppearance& Look) const;
+	FFormKey ScriptOutfitOf(const FFormKey& Reference) const;
+	/** Puts a head part (HDPT) on a look in place of the one of its kind, or takes it off; false if nothing changed. */
+	bool ChangeHeadPartOf(struct FCEAppearance& Look, const FFormKey& Part, bool bRemove) const;
 	/** The (host) player pressed or let go of a key (CEWorld::ScanCodeOf): OnKeyDown/Up and OnControlDown/Up to the scripts registered. */
 	void OnPlayerKey(int32 ScanCode, bool bDown);
 

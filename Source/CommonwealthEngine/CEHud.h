@@ -31,6 +31,12 @@ public:
 	void PushQuest(const FCEQuestNotice& Notice);
 	/** A featured item taken: its message in the list and its animated Vault Boy (Swf, under Interface/) top left. */
 	void ShowFeatured(const FString& Text, const FString& Swf, float Seconds);
+	/**
+	 * Scripts' UI.Set / UI.Get on the HUD movie (F4SE): "root1.<instance path>.<property>", the property visible,
+	 * alpha / _alpha (0-100) or text / htmlText. False / unset if the movie has no such instance or property.
+	 */
+	bool SetScriptValue(const FString& Path, const FString& Value);
+	TOptional<FString> GetScriptValue(const FString& Path);
 
 private:
 	bool Init();

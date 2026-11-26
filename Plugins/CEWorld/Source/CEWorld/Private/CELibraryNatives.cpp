@@ -54,6 +54,86 @@ namespace
 	{
 		return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("F4SE"), FPaths::GetBaseFilename(Name) + TEXT(".ini"));
 	}
+
+	/**
+	 * LL_FourPlay's custom config files (a path under Data/F4SE/Plugins, extension included): the name made safe (no
+	 * drive, no going up), lower case with forward slashes; empty if it can't be.
+	 */
+	FString PluginConfigName(FString Name)
+	{
+		Name.ReplaceInline(TEXT("\\"), TEXT("/"));
+		TArray<FString> Parts;
+		Name.ParseIntoArray(Parts, TEXT("/"));
+		for (const FString& Part : Parts) if (Part == TEXT("..") || Part.Contains(TEXT(":"))) return FString();
+		return FString::Join(Parts, TEXT("/")).ToLower();
+	}
+	FString SavedPluginConfigPath(const FString& Name) { return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("F4SE"), TEXT("Plugins"), Name); }
+
+	/** An ini section's keys and values in file order (a key given again keeps its place, takes the later value). */
+	void ReadIniSection(const FString& Text, const FString& Section, TArray<FString>& Keys, TArray<FString>& Values)
+	{
+		TArray<FString> Lines;
+		Text.ParseIntoArrayLines(Lines);
+		bool bIn = false;
+		for (const FString& Raw : Lines)
+		{
+			const FString Line = Raw.TrimStartAndEnd();
+			if (Line.IsEmpty() || Line[0] == ';' || Line[0] == '#') continue;
+			if (Line[0] == '[') { bIn = Line.Mid(1, Line.Len() - 2).TrimStartAndEnd().Equals(Section, ESearchCase::IgnoreCase); continue; }
+			FString Key, Value;
+			if (!bIn || !Line.Split(TEXT("="), &Key, &Value)) continue;
+			Key.TrimStartAndEndInline();
+			const int32 At = Keys.IndexOfByPredicate([&Key](const FString& K) { return K.Equals(Key, ESearchCase::IgnoreCase); });
+			if (At == INDEX_NONE) { Keys.Add(Key); Values.Add(Value.TrimStartAndEnd()); }
+			else Values[At] = Value.TrimStartAndEnd();
+		}
+	}
+
+	/**
+	 * Sets keys in an ini file's section (adding the section and keys as needed, keeping the file's other lines); with
+	 * bResetSection the section's other keys go. False if the file can't be written.
+	 */
+	bool WriteIniValues(const FString& Path, const FString& Section, const TArray<FString>& Keys, const TArray<FString>& Values, bool bResetSection = false)
+	{
+		FString Text;
+		FFileHelper::LoadFileToString(Text, *Path);
+		TArray<FString> Lines;
+		Text.ParseIntoArrayLines(Lines, false);
+		int32 SectionAt = INDEX_NONE, End = Lines.Num();
+		for (int32 i = 0; i < Lines.Num(); ++i)
+		{
+			const FString Line = Lines[i].TrimStartAndEnd();
+			if (!Line.StartsWith(TEXT("["))) continue;
+			if (SectionAt != INDEX_NONE) { End = i; break; }
+			if (Line.Mid(1, Line.Len() - 2).TrimStartAndEnd().Equals(Section, ESearchCase::IgnoreCase)) SectionAt = i;
+		}
+		if (SectionAt == INDEX_NONE)
+		{
+			Lines.Add(TEXT("[") + Section + TEXT("]"));
+			SectionAt = Lines.Num() - 1;
+			End = Lines.Num();
+		}
+		if (bResetSection)
+		{
+			for (int32 i = End - 1; i > SectionAt; --i)
+			{
+				const FString Line = Lines[i].TrimStartAndEnd();
+				if (Line.Contains(TEXT("=")) && Line[0] != ';' && Line[0] != '#') { Lines.RemoveAt(i); --End; }
+			}
+		}
+		for (int32 k = 0; k < Keys.Num(); ++k)
+		{
+			const FString Entry = Keys[k] + TEXT("=") + (Values.IsValidIndex(k) ? Values[k] : FString());
+			bool bDone = false;
+			for (int32 i = SectionAt + 1; i < End && !bDone; ++i)
+			{
+				FString K, Rest;
+				if (Lines[i].TrimStartAndEnd().Split(TEXT("="), &K, &Rest) && K.TrimStartAndEnd().Equals(Keys[k], ESearchCase::IgnoreCase)) { Lines[i] = Entry; bDone = true; }
+			}
+			if (!bDone) Lines.Insert(Entry, End++);
+		}
+		return FFileHelper::SaveStringToFile(FString::Join(Lines, TEXT("\n")) + TEXT("\n"), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	}
 }
 
 void UCEScriptSubsystem::RegisterLibraryNatives()
@@ -203,8 +283,127 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 		for (FString& P : Parts) Out->Items.Add(SV::MakeString(MoveTemp(P)));
 		C.Result = SV::MakeArray(Out);
 	});
-	// LL_FourPlay: not installed (as Garden of Eden and Lighthouse below).
-	V.RegisterNative(TEXT("LL_FourPlay"), TEXT("GetLLFPPluginVersion"), [](FNativeCall& C) { C.Result = SV::MakeFloat(0.f); });
+	// F4SE UI.Set(menu, path, value) / UI.Get(menu, path): the parts of the HUD movie mods show, hide or fade.
+	V.RegisterNative(TEXT("UI"), TEXT("Set"), [this, Str](FNativeCall& C)
+	{
+		FString Value;
+		if (C.Args.IsValidIndex(2))
+		{
+			const SV& A = C.Args[2];
+			Value = A.Type == EType::Bool ? FString(A.Bool ? TEXT("true") : TEXT("false")) : A.Type == EType::Int ? FString::FromInt(A.Int)
+				: A.Type == EType::Float ? FString::SanitizeFloat(A.Float) : A.AsString();
+		}
+		C.Result = SV::MakeBool(SetMenuValue && SetMenuValue(Str(C, 0), Str(C, 1), Value));
+	});
+	V.RegisterNative(TEXT("UI"), TEXT("Get"), [this, Str](FNativeCall& C)
+	{
+		const TOptional<FString> Value = GetMenuValue ? GetMenuValue(Str(C, 0), Str(C, 1)) : TOptional<FString>();
+		if (!Value) return;
+		if (*Value == TEXT("true") || *Value == TEXT("false")) C.Result = SV::MakeBool(*Value == TEXT("true"));
+		else if (Value->IsNumeric()) C.Result = SV::MakeFloat(FCString::Atof(**Value));
+		else C.Result = SV::MakeString(*Value);
+	});
+	// LL_FourPlay: not installed (as Garden of Eden and Lighthouse below), but the functions mods call regardless work.
+	const FName Llfp(TEXT("LL_FourPlay"));
+	V.RegisterNative(Llfp, TEXT("GetLLFPPluginVersion"), [](FNativeCall& C) { C.Result = SV::MakeFloat(0.f); });
+	// Custom config files (Data/F4SE/Plugins/<name>): once a script writes one, its copy in Saved/F4SE/Plugins (begun from
+	// the mod's file) is the file; until then, the mod's.
+	auto ModConfigText = [this](const FString& Name, FString& Out)
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		TArray64<uint8> Bytes;
+		FString Error;
+		if (!Data || !Data->GetVfs().ReadFile(TEXT("f4se/plugins/") + Name, Bytes, Error)) return false;
+		FFileHelper::BufferToString(Out, Bytes.GetData(), int32(Bytes.Num()));
+		return true;
+	};
+	auto ConfigText = [ModConfigText](const FString& RawName, FString& Out)
+	{
+		const FString Name = PluginConfigName(RawName);
+		return !Name.IsEmpty() && (FFileHelper::LoadFileToString(Out, *SavedPluginConfigPath(Name)) || ModConfigText(Name, Out));
+	};
+	auto ConfigValue = [ConfigText, Str](const FNativeCall& C) -> TOptional<FString>
+	{
+		FString Text;
+		TArray<FString> Keys, Values;
+		if (!ConfigText(Str(C, 0), Text)) return {};
+		ReadIniSection(Text, Str(C, 1), Keys, Values);
+		const int32 At = Keys.IndexOfByPredicate([Key = Str(C, 2)](const FString& K) { return K.Equals(Key, ESearchCase::IgnoreCase); });
+		return At == INDEX_NONE ? TOptional<FString>() : TOptional<FString>(Values[At]);
+	};
+	auto SetConfig = [ModConfigText](const FString& RawName, const FString& Section, const TArray<FString>& Keys, const TArray<FString>& Values, bool bReset)
+	{
+		const FString Name = PluginConfigName(RawName);
+		if (Name.IsEmpty()) return false;
+		const FString Path = SavedPluginConfigPath(Name);
+		FString Seed;
+		if (!FPaths::FileExists(Path) && ModConfigText(Name, Seed)) FFileHelper::SaveStringToFile(Seed, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		return WriteIniValues(Path, Section, Keys, Values, bReset);
+	};
+	V.RegisterNative(Llfp, TEXT("GetCustomConfigPath"), [Str](FNativeCall& C) { C.Result = SV::MakeString(SavedPluginConfigPath(PluginConfigName(Str(C, 0)))); });
+	V.RegisterNative(Llfp, TEXT("GetCustomConfigOption"), [ConfigValue](FNativeCall& C) { C.Result = SV::MakeString(ConfigValue(C).Get(FString())); });
+	V.RegisterNative(Llfp, TEXT("GetCustomConfigOption_UInt32"), [ConfigValue](FNativeCall& C) { C.Result = SV::MakeInt(FCString::Atoi(*ConfigValue(C).Get(TEXT("0")))); });
+	V.RegisterNative(Llfp, TEXT("GetCustomConfigOption_float"), [ConfigValue](FNativeCall& C) { C.Result = SV::MakeFloat(FCString::Atof(*ConfigValue(C).Get(TEXT("0")))); });
+	V.RegisterNative(Llfp, TEXT("SetCustomConfigOption"), [SetConfig, Str](FNativeCall& C) { C.Result = SV::MakeBool(SetConfig(Str(C, 0), Str(C, 1), { Str(C, 2) }, { Str(C, 3) }, false)); });
+	V.RegisterNative(Llfp, TEXT("SetCustomConfigOption_UInt32"), [SetConfig, Str](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(SetConfig(Str(C, 0), Str(C, 1), { Str(C, 2) }, { FString::FromInt(C.Args.IsValidIndex(3) ? C.Args[3].AsInt() : 0) }, false));
+	});
+	V.RegisterNative(Llfp, TEXT("SetCustomConfigOption_float"), [SetConfig, Str](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(SetConfig(Str(C, 0), Str(C, 1), { Str(C, 2) }, { FString::SanitizeFloat(C.Args.IsValidIndex(3) ? C.Args[3].AsFloat() : 0.f) }, false));
+	});
+	// GetCustomConfigOptions(file, section): [keys as String[], values as String[]], each in a Var.
+	V.RegisterNative(Llfp, TEXT("GetCustomConfigOptions"), [ConfigText, Str](FNativeCall& C)
+	{
+		FString Text;
+		TArray<FString> Keys, Values;
+		if (ConfigText(Str(C, 0), Text)) ReadIniSection(Text, Str(C, 1), Keys, Values);
+		auto Strings = [](const TArray<FString>& In)
+		{
+			TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+			A->ElementType = TEXT("String");
+			for (const FString& S : In) A->Items.Add(SV::MakeString(S));
+			return SV::MakeArray(A);
+		};
+		TSharedPtr<CEScript::FScriptArray> Out = MakeShared<CEScript::FScriptArray>();
+		Out->ElementType = TEXT("Var");
+		Out->Items.Add(Strings(Keys));
+		Out->Items.Add(Strings(Values));
+		C.Result = SV::MakeArray(Out);
+	});
+	auto StringsArg = [ArrayArg](const FNativeCall& C, int32 i)
+	{
+		TArray<FString> Out;
+		if (const TSharedPtr<CEScript::FScriptArray> A = ArrayArg(C, i)) for (const SV& Item : A->Items) Out.Add(Item.AsString());
+		return Out;
+	};
+	V.RegisterNative(Llfp, TEXT("SetCustomConfigOptions"), [SetConfig, Str, StringsArg](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(SetConfig(Str(C, 0), Str(C, 1), StringsArg(C, 2), StringsArg(C, 3), false));
+	});
+	V.RegisterNative(Llfp, TEXT("ResetCustomConfigOptions"), [SetConfig, Str, StringsArg](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(SetConfig(Str(C, 0), Str(C, 1), StringsArg(C, 2), StringsArg(C, 3), true));
+	});
+	V.RegisterNative(Llfp, TEXT("IntToHexString"), [](FNativeCall& C) { C.Result = SV::MakeString(FString::Printf(TEXT("%X"), uint32(C.Args.Num() ? C.Args[0].AsInt() : 0))); });
+	// HexStringToInt("0x1F" or "1F"): 0 if it isn't hex.
+	V.RegisterNative(Llfp, TEXT("HexStringToInt"), [Str](FNativeCall& C)
+	{
+		FString Hex = Str(C, 0).TrimStartAndEnd();
+		if (Hex.StartsWith(TEXT("0x"), ESearchCase::IgnoreCase)) Hex.RightChopInline(2);
+		uint32 Value = 0;
+		bool bOk = !Hex.IsEmpty() && Hex.Len() <= 8;
+		for (const TCHAR Ch : Hex) { if (!FChar::IsHexDigit(Ch)) { bOk = false; break; } Value = (Value << 4) | uint32(FParse::HexDigit(Ch)); }
+		C.Result = SV::MakeInt(bOk ? int32(Value) : 0);
+	});
+	// ObjectReferenceSetSimpleDisplayName(ref, name): the name it shows (GetDisplayName).
+	V.RegisterNative(Llfp, TEXT("ObjectReferenceSetSimpleDisplayName"), [this, Str](FNativeCall& C)
+	{
+		const FFormKey Ref = ArgForm(C, 0);
+		if (!Ref.IsNull()) State->FormNames.Add(Ref, Str(C, 1));
+		C.Result = SV::MakeBool(!Ref.IsNull());
+	});
 
 	// ================================================================ Garden of Eden / Lighthouse
 	const FName GoE(TEXT("GardenOfEden")), GoE2(TEXT("GardenOfEden2")), Lighthouse(TEXT("Lighthouse"));
@@ -239,38 +438,10 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 		const FString* Value = Ini.Find(Str(C, 2).ToLower() + TEXT(":") + Str(C, 1).ToLower());
 		C.Result = SV::MakeString(Value ? *Value : FString());
 	});
+	// Keeps the file's other lines; replaces or adds the key in its section.
 	V.RegisterNative(GoE2, TEXT("WriteIni"), [Str](FNativeCall& C)
 	{
-		// Keeps the file's other lines; replaces or adds the key in its section.
-		const FString Path = SavedIniPath(Str(C, 0)), Section = Str(C, 1), Key = Str(C, 2), Value = Str(C, 3);
-		FString Text;
-		FFileHelper::LoadFileToString(Text, *Path);
-		TArray<FString> Lines;
-		Text.ParseIntoArrayLines(Lines, false);
-		int32 SectionAt = INDEX_NONE, InsertAt = INDEX_NONE;
-		bool bDone = false;
-		for (int32 i = 0; i < Lines.Num() && !bDone; ++i)
-		{
-			const FString Line = Lines[i].TrimStartAndEnd();
-			if (Line.StartsWith(TEXT("[")))
-			{
-				if (SectionAt != INDEX_NONE) { InsertAt = i; break; }
-				if (Line.Mid(1, Line.Len() - 2).TrimStartAndEnd().Equals(Section, ESearchCase::IgnoreCase)) SectionAt = i;
-				continue;
-			}
-			FString K, Rest;
-			if (SectionAt != INDEX_NONE && Line.Split(TEXT("="), &K, &Rest) && K.TrimStartAndEnd().Equals(Key, ESearchCase::IgnoreCase))
-			{
-				Lines[i] = Key + TEXT("=") + Value;
-				bDone = true;
-			}
-		}
-		if (!bDone)
-		{
-			if (SectionAt == INDEX_NONE) { Lines.Add(TEXT("[") + Section + TEXT("]")); Lines.Add(Key + TEXT("=") + Value); }
-			else Lines.Insert(Key + TEXT("=") + Value, InsertAt == INDEX_NONE ? Lines.Num() : InsertAt);
-		}
-		C.Result = SV::MakeBool(FFileHelper::SaveStringToFile(FString::Join(Lines, TEXT("\n")) + TEXT("\n"), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM));
+		C.Result = SV::MakeBool(WriteIniValues(SavedIniPath(Str(C, 0)), Str(C, 1), { Str(C, 2) }, { Str(C, 3) }));
 	});
 	V.RegisterNative(GoE, TEXT("GetPlayerSprinting"), [this](FNativeCall& C) { C.Result = SV::MakeBool(ActorQuery && ActorQuery(PlayerReference(), TEXT("Sprinting"), FFormKey())); });
 	V.RegisterNative(GoE, TEXT("IsJumping"), [this](FNativeCall& C) { C.Result = SV::MakeBool(ActorQuery && ActorQuery(ArgForm(C, 0), TEXT("Jumping"), FFormKey())); });

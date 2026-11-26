@@ -115,6 +115,22 @@ FVector FCENavGraph::OnSurface(int32 Index, const FVector& Point) const
 	return FVector(Point.X, Point.Y, (T.V[0].Z * A + T.V[1].Z * B + T.V[2].Z * C) / Sum);
 }
 
+bool FCENavGraph::NearestPoint(const FVector& Point, double MaxDistance, FVector& Out) const
+{
+	const int32 Index = FindTriangle(Point, 120.0, MaxDistance);
+	if (Index == INDEX_NONE) return false;
+	const FTri& T = Triangles[Index];
+	double A, B, C;
+	if (Barycentric(T.V, Point, A, B, C)) { Out = OnSurface(Index, Point); return true; }
+	double Best = TNumericLimits<double>::Max();
+	for (int32 e = 0; e < 3; ++e)
+	{
+		const FVector P = ClosestOnSegment(Point, T.V[e], T.V[(e + 1) % 3]);
+		if (const double D = FVector::DistSquared(Point, P); D < Best) { Best = D; Out = P; }
+	}
+	return true;
+}
+
 int32 FCENavGraph::FindTriangle(const FVector& Point, double MaxVertical, double MaxSnap) const
 {
 	int32 Best = INDEX_NONE;
