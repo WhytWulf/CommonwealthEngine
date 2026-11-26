@@ -389,6 +389,9 @@ public:
 	/** Sets a mod's setting as the mod settings menu would (control by id, property or text). */
 	UFUNCTION(Exec)
 	void mcmset(const FString& ModName, const FString& Control, const FString& Value);
+	/** Saved mod settings (MCM Settings Manager's slots): "list", "apply <slot>", "save <slot, 0 for new> <name>". */
+	UFUNCTION(Exec)
+	void mcmpreset(const FString& Args);
 
 	/**
 	 * The game's PlayGamebryoAnimation (pga): `pga <animation> [reference]` plays a NIF animation on the object under

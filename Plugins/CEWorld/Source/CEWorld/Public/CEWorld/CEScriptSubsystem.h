@@ -426,6 +426,8 @@ public:
 	 * game's files), a global, or a script's property; then its action, and OnMCMSettingChange for ini settings.
 	 */
 	void McmSetValue(const FString& ModName, const struct FMcmControl& Control, const FString& Value);
+	/** Ini settings ("name:Section" -> value) kept as the player's own (Saved/MCM/Settings/<mod>.ini), without events. */
+	void McmStoreSettings(const FString& ModName, const TArray<TPair<FString, FString>>& Values);
 	/** A control's action (a button's press), with Value for "{value}". */
 	void McmRunAction(const struct FMcmControl& Control, const FString& Value);
 	/** OnMCMMenuOpen / OnMCMMenuClose to the mod's listeners. */

@@ -7,6 +7,8 @@
 #include "CommonwealthEngine.h"
 #include "CEWorld/CEGameData.h"
 #include "CEData/LooksMenuOverlays.h"
+#include "CEData/McmPresets.h"
+#include "Misc/DateTime.h"
 #include "Misc/FileHelper.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "Engine/World.h"
@@ -70,6 +72,24 @@ namespace
 			i = End + 1;
 		}
 		return Out;
+	}
+
+	/** MCM Settings Manager's own settings: where the slots are. */
+	const TCHAR* PresetMod = TEXT("_MCMSettingsManager");
+	const TCHAR* PresetSection = TEXT("MCMSettingsManager");
+
+	/** Values as the menu shows them and as presets keep them: numbers compared as numbers. */
+	bool SameValue(const FString& A, const FString& B)
+	{
+		if (A.Equals(B, ESearchCase::IgnoreCase)) return true;
+		return A.IsNumeric() && B.IsNumeric() && FMath::IsNearlyEqual(FCString::Atod(*A), FCString::Atod(*B), 1e-4);
+	}
+
+	bool SameForm(const FString& McmForm, const FString& Plugin, uint32 Id)
+	{
+		FString P;
+		uint32 I = 0;
+		return CEData::ParseMcmForm(McmForm, P, I) && I == Id && P.Equals(Plugin, ESearchCase::IgnoreCase);
 	}
 
 	bool IsOn(const FString& Value) { return FCString::Atof(*Value) != 0.f || Value.Equals(TEXT("true"), ESearchCase::IgnoreCase); }
@@ -172,6 +192,166 @@ bool FCEFrontEnd::SetModSetting(const FString& ModName, const FString& Name, con
 	return false;
 }
 
+TArray<FMcmPreset> FCEFrontEnd::GetMcmPresets()
+{
+	UCEScriptSubsystem* Scripts = Owner.IsValid() && Owner->GetNetMode() != NM_Client ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	return Scripts ? CEData::ReadMcmPresets(Scripts->McmSettings(PresetMod)) : TArray<FMcmPreset>();
+}
+
+int32 FCEFrontEnd::ApplyMcmPreset(int32 Slot)
+{
+	LoadModSettings();
+	UCEScriptSubsystem* Scripts = Owner.IsValid() && Owner->GetNetMode() != NM_Client ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Scripts) return -1;
+	const TArray<FMcmPreset> Presets = GetMcmPresets();
+	const FMcmPreset* Preset = Presets.FindByPredicate([Slot](const FMcmPreset& P) { return P.Slot == Slot; });
+	if (!Preset) return -1;
+	int32 Changed = 0, Same = 0, NotInstalled = 0, Hotkeys = 0, Obsolete = 0;
+	for (const FMcmPresetNode& ModNode : Preset->Mods.Children)
+	{
+		const FMcmMod* Mod = McmMods.FindByPredicate([&](const FMcmMod& M) { return M.ModName.Equals(ModNode.Key, ESearchCase::IgnoreCase); });
+		if (!Mod) { ++NotInstalled; continue; }
+		auto FindControl = [Mod](TFunctionRef<bool(const FMcmControl&)> Match) -> const FMcmControl*
+		{
+			for (const FMcmPage& Page : Mod->Pages)
+			{
+				for (const FMcmControl& C : Page.Controls) if (C.HasValue() && Match(C)) return &C;
+			}
+			return nullptr;
+		};
+		// A value through its control when the menu has one (its action and events with it), else straight to where it lives.
+		TArray<TPair<FString, FString>> LooseIni;
+		auto Apply = [&](const FMcmControl* Control, const FMcmControl& Loose, const FString& Value)
+		{
+			const FMcmControl& C = Control ? *Control : Loose;
+			const FString Current = Scripts->McmGetValue(Mod->ModName, C);
+			// A script property the mod's menu no longer has and its scripts don't either (a preset from an older version).
+			if (!Control && Current.IsEmpty() && C.SourceType.StartsWith(TEXT("PropertyValue"))) { ++Obsolete; return; }
+			if (SameValue(Current, Value)) { ++Same; return; }
+			++Changed;
+			if (!Control && C.SourceType.StartsWith(TEXT("ModSetting"))) LooseIni.Emplace(C.Id, Value);
+			else Scripts->McmSetValue(Mod->ModName, C, Value);
+		};
+		if (const FMcmPresetNode* Ini = ModNode.Find(TEXT("ini")))
+		{
+			for (const FMcmPresetNode& Section : Ini->Children)
+			{
+				for (const FMcmPresetNode& Setting : Section.Children)
+				{
+					const FString Id = Setting.Key + TEXT(":") + Section.Key;
+					FMcmControl Loose;
+					Loose.SourceType = Setting.bString ? TEXT("ModSettingString") : TEXT("ModSettingFloat");
+					Loose.Id = Id;
+					Apply(FindControl([&Id](const FMcmControl& C) { return C.SourceType.StartsWith(TEXT("ModSetting")) && C.Id.Equals(Id, ESearchCase::IgnoreCase); }), Loose, Setting.Value);
+				}
+			}
+		}
+		if (const FMcmPresetNode* Globals = ModNode.Find(TEXT("glb")))
+		{
+			for (const FMcmPresetNode& Plugin : Globals->Children)
+			{
+				for (const FMcmPresetNode& Global : Plugin.Children)
+				{
+					const uint32 Id = FParse::HexNumber(*Global.Key) & 0xFFFFFF;
+					FMcmControl Loose;
+					Loose.SourceType = TEXT("GlobalValue");
+					Loose.SourceForm = Plugin.Key + TEXT("|") + Global.Key;
+					Apply(FindControl([&](const FMcmControl& C) { return C.SourceType == TEXT("GlobalValue") && SameForm(C.SourceForm, Plugin.Key, Id); }), Loose, Global.Value);
+				}
+			}
+		}
+		if (const FMcmPresetNode* Properties = ModNode.Find(TEXT("prp")))
+		{
+			for (const FMcmPresetNode& Plugin : Properties->Children)
+			{
+				for (const FMcmPresetNode& Form : Plugin.Children)
+				{
+					const uint32 Id = FParse::HexNumber(*Form.Key) & 0xFFFFFF;
+					for (const FMcmPresetNode& Property : Form.Children)
+					{
+						FMcmControl Loose;
+						Loose.SourceType = Property.Value.Contains(TEXT(".")) ? TEXT("PropertyValueFloat") : TEXT("PropertyValueInt");
+						Loose.SourceForm = Plugin.Key + TEXT("|") + Form.Key;
+						Loose.PropertyName = Property.Key;
+						Apply(FindControl([&](const FMcmControl& C)
+						{
+							return C.SourceType.StartsWith(TEXT("PropertyValue")) && C.PropertyName.Equals(Property.Key, ESearchCase::IgnoreCase) && SameForm(C.SourceForm, Plugin.Key, Id);
+						}), Loose, Property.Value);
+					}
+				}
+			}
+		}
+		if (const FMcmPresetNode* Keys = ModNode.Find(TEXT("hot"))) Hotkeys += Keys->Children.Num();
+		if (!LooseIni.IsEmpty()) Scripts->McmStoreSettings(Mod->ModName, LooseIni);
+	}
+	McmPresetStatus = FString::Printf(TEXT("Applied \"%s\": %d settings changed, %d already set%s%s."), *Preset->Name, Changed, Same,
+		*FString::Printf(TEXT("%s%s"), NotInstalled ? *FString::Printf(TEXT(", %d mods not installed"), NotInstalled) : TEXT(""),
+			Obsolete ? *FString::Printf(TEXT(", %d settings the installed mods no longer have"), Obsolete) : TEXT("")),
+		Hotkeys ? *FString::Printf(TEXT(", %d hotkeys not applied (MCM hotkeys aren't supported yet)"), Hotkeys) : TEXT(""));
+	UE_LOG(LogCommonwealth, Log, TEXT("Mod settings: slot %d: %s"), Slot, *McmPresetStatus);
+	return Changed;
+}
+
+int32 FCEFrontEnd::SaveMcmPreset(int32 Slot, const FString& Name)
+{
+	LoadModSettings();
+	UCEScriptSubsystem* Scripts = Owner.IsValid() && Owner->GetNetMode() != NM_Client ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Scripts) return 0;
+	const TArray<FMcmPreset> Existing = GetMcmPresets();
+	FMcmPreset Preset;
+	Preset.Slot = Slot > 0 ? Slot : 1;
+	while (Slot <= 0 && Existing.ContainsByPredicate([&Preset](const FMcmPreset& P) { return P.Slot == Preset.Slot; })) ++Preset.Slot;
+	Preset.Name = Name.IsEmpty() ? FDateTime::Now().ToString(TEXT("Saved %Y-%m-%d %H:%M")) : Name;
+	Preset.Time = FDateTime::UtcNow().ToUnixTimestamp();
+	int32 Values = 0;
+	for (const FMcmMod& Mod : McmMods)
+	{
+		FMcmPresetNode ModNode;
+		ModNode.Key = Mod.ModName;
+		ModNode.bObject = true;
+		for (const FMcmPage& Page : Mod.Pages)
+		{
+			for (const FMcmControl& C : Page.Controls)
+			{
+				if (!C.HasValue()) continue;
+				const FString Value = Scripts->McmGetValue(Mod.ModName, C);
+				if (Value.IsEmpty() && !C.SourceType.EndsWith(TEXT("String"))) continue;
+				FString Plugin;
+				uint32 Id = 0;
+				FMcmPresetNode* Leaf = nullptr;
+				if (C.SourceType.StartsWith(TEXT("ModSetting")))
+				{
+					FString Setting, Section;
+					if (!C.Id.Split(TEXT(":"), &Setting, &Section)) continue;
+					Leaf = &ModNode.FindOrAdd(TEXT("ini")).FindOrAdd(Section).FindOrAdd(Setting);
+					Leaf->bString = C.SourceType.EndsWith(TEXT("String"));
+				}
+				else if (CEData::ParseMcmForm(C.SourceForm, Plugin, Id))
+				{
+					FMcmPresetNode& Form = ModNode.FindOrAdd(C.SourceType == TEXT("GlobalValue") ? TEXT("glb") : TEXT("prp")).FindOrAdd(Plugin).FindOrAdd(FString::Printf(TEXT("%X"), Id));
+					Leaf = C.SourceType == TEXT("GlobalValue") ? &Form : &Form.FindOrAdd(C.PropertyName);
+				}
+				if (!Leaf) continue;
+				Leaf->bObject = false;
+				Leaf->Value = Value;
+				++Values;
+			}
+		}
+		if (!ModNode.Children.IsEmpty()) Preset.Mods.Children.Add(MoveTemp(ModNode));
+	}
+	Preset.Mods.bObject = true;
+	// Over the slot's old parts, if it was longer.
+	int32 OldParts = 0;
+	const TMap<FString, FString>& Settings = Scripts->McmSettings(PresetMod);
+	while (Settings.Contains(FString::Printf(TEXT("ssettingsslot%d_%d:%s"), Preset.Slot, OldParts, PresetSection).ToLower())) ++OldParts;
+	TArray<TPair<FString, FString>> Lines = CEData::WriteMcmPreset(Preset, OldParts);
+	for (TPair<FString, FString>& Line : Lines) Line.Key += FString(TEXT(":")) + PresetSection;
+	Scripts->McmStoreSettings(PresetMod, Lines);
+	McmPresetStatus = FString::Printf(TEXT("Saved %d settings from %d mods to slot %d (\"%s\")."), Values, Preset.Mods.Children.Num(), Preset.Slot, *Preset.Name);
+	UE_LOG(LogCommonwealth, Log, TEXT("Mod settings: %s"), *McmPresetStatus);
+	return Preset.Slot;
+}
+
 TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 {
 	LoadModSettings();
@@ -187,6 +367,23 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 	{
 		if (McmMods.IsEmpty()) Row(Text(TEXT("No installed mod offers settings (MCM/Config/<mod>/config.json)."), 14, MenuDim, true));
 		if (!bHost) Row(Text(TEXT("Mod settings belong to the host's game: you can't change them here."), 13, MenuDim, true));
+		if (bHost)
+		{
+			// Saved sets of every mod's settings (MCM Settings Manager's slots: the modlist's presets and the player's).
+			Row(SNew(SBox).Padding(0.f, 0.f, 0.f, 2.f)[Text(TEXT("Saved settings"), 16, MenuInk)]);
+			for (const FMcmPreset& Preset : GetMcmPresets())
+			{
+				const int32 Slot = Preset.Slot;
+				const FString When = Preset.Time > 0 ? FDateTime::FromUnixTimestamp(Preset.Time).ToString(TEXT("  (%Y-%m-%d)")) : FString();
+				Row(SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)[Text(FString::Printf(TEXT("%d. %s%s - %d mods"), Slot, *Preset.Name, *When, Preset.Mods.Children.Num()), 13, MenuDim)]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(4.f, 0.f)[Button(TEXT("Apply"), [this, Slot] { ApplyMcmPreset(Slot); Show(EScreen::ModSettings); })]
+					+ SHorizontalBox::Slot().AutoWidth()[Button(TEXT("Save over"), [this, Slot, Name = Preset.Name] { SaveMcmPreset(Slot, Name); Show(EScreen::ModSettings); })]);
+			}
+			Row(SNew(SHorizontalBox) + SHorizontalBox::Slot().AutoWidth()[Button(TEXT("Save current settings to a new slot"), [this] { SaveMcmPreset(0, FString()); Show(EScreen::ModSettings); })]);
+			if (!McmPresetStatus.IsEmpty()) Row(Text(McmPresetStatus, 13, MenuSelected, true));
+			Row(SNew(SBox).Padding(0.f, 10.f, 0.f, 2.f)[Text(TEXT("Mods"), 16, MenuInk)]);
+		}
 		for (int32 i = 0; i < McmMods.Num(); ++i)
 		{
 			Row(SNew(SBox).Padding(0.f, 1.f)[Button(McmMods[i].DisplayName, [this, i] { OpenMod(i, 0); }, 15, [bHost] { return bHost; })]);

@@ -87,6 +87,15 @@ public:
 	bool ShowModSettings(const FString& ModName, int32 Page);
 	/** For tests and the console (mcmset): sets a mod's control (by its id, property or text) as the menu would; logs before and after. */
 	bool SetModSetting(const FString& ModName, const FString& Control, const FString& Value);
+	/**
+	 * Saved sets of every mod's settings, as MCM Settings Manager keeps them (its slots: a modlist's shipped presets,
+	 * and the player's). Applying sets each value as the menu would (actions and events included) and leaves values
+	 * already right alone; mods not installed are skipped. Returns the values changed (-1: no such slot).
+	 */
+	TArray<struct FMcmPreset> GetMcmPresets();
+	int32 ApplyMcmPreset(int32 Slot);
+	/** Every mod's current values into a slot (0: a new one) under Name; the slot, or 0 if they can't be read here. */
+	int32 SaveMcmPreset(int32 Slot, const FString& Name);
 
 private:
 	TSharedRef<SWidget> BuildMainMenu();
@@ -138,6 +147,8 @@ private:
 	/** The open mod (INDEX_NONE: the list of mods) and its page. */
 	int32 McmMod = INDEX_NONE;
 	int32 McmPage = 0;
+	/** The last preset applied or saved, for the mod list's status line. */
+	FString McmPresetStatus;
 	bool TerminalKey(const FKeyEvent& Event);
 	/** The pages the player went through (the first is where the terminal opened), and the line picked out. */
 	TArray<FCETerminalPage> TerminalPages;

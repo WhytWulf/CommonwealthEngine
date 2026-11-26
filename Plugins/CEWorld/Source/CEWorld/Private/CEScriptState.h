@@ -115,6 +115,9 @@ struct FCEScriptState
 	/** Exterior cells' locations (LCTN LCEC: a world and its cells' grid), the most specific location per cell. */
 	TMap<TPair<FFormKey, FIntPoint>, FFormKey> ExteriorLocations;
 	bool bExteriorLocations = false;
+	/** Recipes (COBJ) by the object they create, built when first asked (SUP_F4SE.GetAllConstructibleObjectsFromForm). */
+	TMap<FFormKey, TArray<FFormKey>> RecipesByCreated;
+	bool bRecipesByCreated = false;
 	/** When a node (and a node's quest) last started something, in game hours (for HNAM / RNAM). */
 	TMap<FFormKey, double> StoryNodeRun;
 	TMap<TPair<FFormKey, FFormKey>, double> StoryQuestRun;

@@ -5,7 +5,7 @@
 
 namespace StoryManagerDetail
 {
-	constexpr uint32 T(const char (&S)[5]) { return CEData::MakeTag(S); }
+	constexpr uint32 SmTag(const char (&S)[5]) { return CEData::MakeTag(S); }
 	template <typename V>
 	V SmRead(const FRecordData& R, int32 Field, int32 Offset = 0, V Default = V())
 	{
@@ -20,9 +20,9 @@ using namespace StoryManagerDetail;
 bool CEData::DecodeStoryNode(const FRecordData& R, FStoryNode& Out)
 {
 	Out = FStoryNode();
-	if (R.Type == T("SMEN")) Out.Kind = FStoryNode::EKind::Event;
-	else if (R.Type == T("SMBN")) Out.Kind = FStoryNode::EKind::Branch;
-	else if (R.Type == T("SMQN")) Out.Kind = FStoryNode::EKind::Quest;
+	if (R.Type == SmTag("SMEN")) Out.Kind = FStoryNode::EKind::Event;
+	else if (R.Type == SmTag("SMBN")) Out.Kind = FStoryNode::EKind::Branch;
+	else if (R.Type == SmTag("SMQN")) Out.Kind = FStoryNode::EKind::Quest;
 	else return false;
 	auto Form = [&R](int32 Field)
 	{
@@ -34,7 +34,7 @@ bool CEData::DecodeStoryNode(const FRecordData& R, FStoryNode& Out)
 	{
 		switch (R.Fields[i].Tag)
 		{
-		case T("EDID"):
+		case SmTag("EDID"):
 		{
 			const FRecordData::FField& F = R.Fields[i];
 			const ANSICHAR* Text = reinterpret_cast<const ANSICHAR*>(R.Data.GetData() + F.Offset);
@@ -43,19 +43,19 @@ bool CEData::DecodeStoryNode(const FRecordData& R, FStoryNode& Out)
 			Out.EditorId = FString(Length, Text);
 			break;
 		}
-		case T("PNAM"): Out.Parent = Form(i); break;
-		case T("SNAM"): Out.PreviousSibling = Form(i); break;
-		case T("DNAM"):
+		case SmTag("PNAM"): Out.Parent = Form(i); break;
+		case SmTag("SNAM"): Out.PreviousSibling = Form(i); break;
+		case SmTag("DNAM"):
 			Out.NodeFlags = SmRead<uint16>(R, i, 0);
 			Out.QuestFlags = SmRead<uint16>(R, i, 2);
 			break;
-		case T("XNAM"): Out.MaxConcurrent = SmRead<uint32>(R, i); break;
-		case T("MNAM"): Out.NumToRun = SmRead<uint32>(R, i); break;
-		case T("HNAM"): Out.HoursUntilReset = SmRead<float>(R, i); break;
-		case T("ENAM"): Out.EventType = SmRead<uint32>(R, i); break;
-		case T("NNAM"): Out.Quests.AddDefaulted_GetRef().Quest = Form(i); break;
-		case T("FNAM"): if (Out.Quests.Num()) Out.Quests.Last().Flags = SmRead<uint32>(R, i); break;
-		case T("RNAM"): if (Out.Quests.Num()) Out.Quests.Last().HoursUntilReset = SmRead<float>(R, i); break;
+		case SmTag("XNAM"): Out.MaxConcurrent = SmRead<uint32>(R, i); break;
+		case SmTag("MNAM"): Out.NumToRun = SmRead<uint32>(R, i); break;
+		case SmTag("HNAM"): Out.HoursUntilReset = SmRead<float>(R, i); break;
+		case SmTag("ENAM"): Out.EventType = SmRead<uint32>(R, i); break;
+		case SmTag("NNAM"): Out.Quests.AddDefaulted_GetRef().Quest = Form(i); break;
+		case SmTag("FNAM"): if (Out.Quests.Num()) Out.Quests.Last().Flags = SmRead<uint32>(R, i); break;
+		case SmTag("RNAM"): if (Out.Quests.Num()) Out.Quests.Last().HoursUntilReset = SmRead<float>(R, i); break;
 		default: break;
 		}
 	}

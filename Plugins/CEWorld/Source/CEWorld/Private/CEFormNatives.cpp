@@ -22,6 +22,8 @@ using namespace CEScript;
 
 static TAutoConsoleVariable<FString> CVarF4SEVersion(TEXT("ce.Scripts.F4SEVersion"), TEXT("0.6.23"),
 	TEXT("The F4SE version scripts are told (major.minor.beta[.release]). F4SE itself is never loaded."));
+static TAutoConsoleVariable<int32> CVarSupVersion(TEXT("ce.Scripts.SupF4SEVersion"), 1000,
+	TEXT("The SUP F4SE version scripts are told (SUP_F4SE.GetSUPF4SEVersion). Only the SUP functions the engine has work."));
 using CEScriptDetail::Tag;
 
 namespace
@@ -45,8 +47,12 @@ namespace
 			}
 			FString Key, Value;
 			if (!Line.Split(TEXT("="), &Key, &Value)) continue;
-			int32 Comment;
-			if (Value.FindChar(';', Comment)) Value.LeftInline(Comment);
+			// A comment after the value starts with whitespace then ';' (values themselves have ';': "103;0" hotkeys, saved slots).
+			for (int32 i = 1; i < Value.Len(); ++i)
+			{
+				if (Value[i] == ';' && FChar::IsWhitespace(Value[i - 1])) { Value.LeftInline(i); break; }
+			}
+			if (Value.StartsWith(TEXT(";"))) Value.Reset();
 			Out.Add(Key.TrimStartAndEnd().ToLower() + TEXT(":") + Section, Value.TrimStartAndEnd());
 		}
 	}
@@ -54,6 +60,13 @@ namespace
 
 TMap<FString, FString>& UCEScriptSubsystem::McmSettings(const FString& ModName)
 {
+	if (!State && !EnsureVM())
+	{
+		// No scripts here (a client, or scripts off): nothing kept.
+		static TMap<FString, FString> None;
+		None.Reset();
+		return None;
+	}
 	TSharedPtr<TMap<FString, FString>>& Settings = State->McmSettings.FindOrAdd(ModName.ToLower());
 	if (!Settings)
 	{
@@ -416,7 +429,20 @@ void UCEScriptSubsystem::RegisterFormNatives()
 	V.RegisterNative(F4SE, TEXT("GetVersion"), [VersionPart](FNativeCall& C) { C.Result = SV::MakeInt(VersionPart(0)); });
 	V.RegisterNative(F4SE, TEXT("GetVersionMinor"), [VersionPart](FNativeCall& C) { C.Result = SV::MakeInt(VersionPart(1)); });
 	V.RegisterNative(F4SE, TEXT("GetVersionBeta"), [VersionPart](FNativeCall& C) { C.Result = SV::MakeInt(VersionPart(2)); });
-	V.RegisterNative(F4SE, TEXT("GetVersionRelease"), [VersionPart](FNativeCall& C) { C.Result = SV::MakeInt(VersionPart(3)); });
+	// The release number: the cvar's fourth part if given, else the release of the load order's own F4SE scripts
+	// (F4SE.GetScriptVersionRelease, a constant), so scripts comparing the two (Universal Disassembler) find them matching.
+	V.RegisterNative(F4SE, TEXT("GetVersionRelease"), [VersionPart, &V](FNativeCall& C)
+	{
+		int32 Release = VersionPart(3);
+		const FScriptClass* Class = Release ? nullptr : V.GetClass(TEXT("F4SE"));
+		const FScriptFunction* F = Class ? Class->FindFunction(TEXT("GetScriptVersionRelease"), NAME_None) : nullptr;
+		if (F && F->Pex && F->Pex->Code.Num() && F->Pex->Code[0].Op == EPexOp::Return && F->Pex->Code[0].Args.Num()
+			&& F->Pex->Code[0].Args[0].Type == EPexValueType::Int)
+		{
+			Release = F->Pex->Code[0].Args[0].Int;
+		}
+		C.Result = SV::MakeInt(Release);
+	});
 	V.RegisterNative(F4SE, TEXT("GetPluginVersion"), [](FNativeCall& C)
 	{
 		const FString Name = C.Args.Num() ? C.Args[0].AsString().ToLower() : FString();
@@ -435,6 +461,31 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		static TSet<FString> Asked;
 		if (!Asked.Contains(Name)) { Asked.Add(Name); UE_LOG(LogCEWorld, Log, TEXT("Scripts: SUP_F4SE.IsDLLLoaded(\"%s\") -> %d"), *C.Args[0].AsString(), bLoaded); }
 		C.Result = SV::MakeBool(bLoaded);
+	});
+	V.RegisterNative(Sup, TEXT("GetSUPF4SEVersion"), [](FNativeCall& C) { C.Result = SV::MakeInt(CVarSupVersion.GetValueOnGameThread()); });
+	// The recipes that make an object (scrapping mods read what an item is made of from them).
+	V.RegisterNative(Sup, TEXT("GetAllConstructibleObjectsFromForm"), [this, Data](FNativeCall& C)
+	{
+		if (!State->bRecipesByCreated)
+		{
+			State->bRecipesByCreated = true;
+			const FFormDatabase& Db = Data->GetDatabase();
+			FString Error;
+			for (const FFormKey& Recipe : Db.GetFormsOfType(Tag("COBJ")))
+			{
+				FRecordData R;
+				if (!Db.Read(Recipe, R, Error)) continue;
+				const FFormKey Created = R.GetFormKey(Tag("CNAM"));
+				if (!Created.IsNull()) State->RecipesByCreated.FindOrAdd(Created).Add(Recipe);
+			}
+		}
+		TSharedPtr<CEScript::FScriptArray> Array = MakeShared<CEScript::FScriptArray>();
+		Array->ElementType = TEXT("ConstructibleObject");
+		if (const TArray<FFormKey>* Recipes = State->RecipesByCreated.Find(ArgForm(C, 0)))
+		{
+			for (const FFormKey& Recipe : *Recipes) Array->Items.Add(FormValue(Recipe, TEXT("ConstructibleObject")));
+		}
+		C.Result = SV::MakeArray(Array);
 	});
 	V.RegisterNative(Sup, TEXT("DebugPrintSUP"), [](FNativeCall& C)
 	{

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "CEData/McmPresets.h"
 #include "CEWorkshopMode.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -486,6 +487,7 @@ void ACEPlayerController::openmenu(const FString& Screen, int32 Page, int32 SubP
 {
 	if (!FrontEnd) return;
 	using E = FCEFrontEnd::EScreen;
+	if (Screen == TEXT("mods")) { FrontEnd->ShowModSettings(FString(), 0); return; }
 	const E Which = Screen == TEXT("main") ? E::MainMenu : Screen == TEXT("pause") ? E::Pause : Screen == TEXT("multiplayer") ? E::Multiplayer
 		: Screen == TEXT("settings") ? E::Settings : Screen == TEXT("chargen") ? E::CharGen : Screen == TEXT("pipboy") ? E::PipBoy : E::None;
 	FrontEnd->Show(Which);
@@ -1895,6 +1897,27 @@ void ACEPlayerController::mcm(const FString& ModName, int32 Page)
 void ACEPlayerController::mcmset(const FString& ModName, const FString& Control, const FString& Value)
 {
 	if (!FrontEnd || !FrontEnd->SetModSetting(ModName, Control, Value)) UE_LOG(LogTemp, Warning, TEXT("mcmset: no setting %s in %s"), *Control, *ModName);
+}
+
+void ACEPlayerController::mcmpreset(const FString& Args)
+{
+	if (!FrontEnd) return;
+	FString Action = Args.TrimStartAndEnd(), Rest, SlotText, Name;
+	if (Action.Split(TEXT(" "), &Action, &Rest)) Rest.TrimStartAndEnd().Split(TEXT(" "), &SlotText, &Name) || (SlotText = Rest.TrimStartAndEnd(), true);
+	const int32 Slot = FCString::Atoi(*SlotText);
+	if (Action.Equals(TEXT("apply"), ESearchCase::IgnoreCase))
+	{
+		const int32 Changed = FrontEnd->ApplyMcmPreset(Slot);
+		UE_LOG(LogTemp, Log, TEXT("mcmpreset: slot %d %s"), Slot, Changed < 0 ? TEXT("not found") : *FString::Printf(TEXT("applied, %d values changed"), Changed));
+	}
+	else if (Action.Equals(TEXT("save"), ESearchCase::IgnoreCase))
+	{
+		UE_LOG(LogTemp, Log, TEXT("mcmpreset: saved to slot %d"), FrontEnd->SaveMcmPreset(Slot, Name));
+	}
+	else
+	{
+		for (const FMcmPreset& P : FrontEnd->GetMcmPresets()) UE_LOG(LogTemp, Log, TEXT("mcmpreset: slot %d \"%s\" (%d mods)"), P.Slot, *P.Name, P.Mods.Children.Num());
+	}
 }
 
 void ACEPlayerController::playsound(const FString& What, const FString& Where)

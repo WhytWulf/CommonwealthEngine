@@ -75,27 +75,35 @@ FString UCEScriptSubsystem::McmGetValue(const FString& ModName, const FMcmContro
 	return FString();
 }
 
+void UCEScriptSubsystem::McmStoreSettings(const FString& ModName, const TArray<TPair<FString, FString>>& Values)
+{
+	TMap<FString, FString>& Settings = McmSettings(ModName);
+	TMap<FString, FString>& Changed = State->McmChanged.FindOrAdd(ModName.ToLower());
+	for (const TPair<FString, FString>& Pair : Values)
+	{
+		Settings.Add(SettingKey(Pair.Key), Pair.Value);
+		Changed.Add(Pair.Key, Pair.Value); // (keys compare without case; the file keeps the mod's spelling)
+	}
+	// Saved/MCM/Settings/<mod>.ini, by section as MCM's own files are.
+	// (Queued script work, the action and the event included, runs on the scripts' own tick.)
+	TMap<FString, TArray<FString>> Sections;
+	for (const TPair<FString, FString>& Pair : Changed)
+	{
+		FString Name, Section;
+		if (!Pair.Key.Split(TEXT(":"), &Name, &Section)) { Name = Pair.Key; Section = TEXT("main"); }
+		Sections.FindOrAdd(Section).Add(Name + TEXT("=") + Pair.Value);
+	}
+	FString Text;
+	for (const TPair<FString, TArray<FString>>& Section : Sections) Text += TEXT("[") + Section.Key + TEXT("]\n") + FString::Join(Section.Value, TEXT("\n")) + TEXT("\n");
+	FFileHelper::SaveStringToFile(Text, *FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MCM"), TEXT("Settings"), ModName + TEXT(".ini")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+}
+
 void UCEScriptSubsystem::McmSetValue(const FString& ModName, const FMcmControl& Control, const FString& Value)
 {
 	const FString& Type = Control.SourceType;
 	if (Type.StartsWith(TEXT("ModSetting")))
 	{
-		const FString Key = SettingKey(Control.Id);
-		McmSettings(ModName).Add(Key, Value);
-		TMap<FString, FString>& Changed = State->McmChanged.FindOrAdd(ModName.ToLower());
-		Changed.Add(Control.Id, Value); // (keys compare without case; the file keeps the mod's spelling)
-		// Saved/MCM/Settings/<mod>.ini, by section as MCM's own files are.
-		// (Queued script work, the action and the event included, runs on the scripts' own tick.)
-		TMap<FString, TArray<FString>> Sections;
-		for (const TPair<FString, FString>& Pair : Changed)
-		{
-			FString Name, Section;
-			if (!Pair.Key.Split(TEXT(":"), &Name, &Section)) { Name = Pair.Key; Section = TEXT("main"); }
-			Sections.FindOrAdd(Section).Add(Name + TEXT("=") + Pair.Value);
-		}
-		FString Text;
-		for (const TPair<FString, TArray<FString>>& Section : Sections) Text += TEXT("[") + Section.Key + TEXT("]\n") + FString::Join(Section.Value, TEXT("\n")) + TEXT("\n");
-		FFileHelper::SaveStringToFile(Text, *FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MCM"), TEXT("Settings"), ModName + TEXT(".ini")));
+		McmStoreSettings(ModName, { TPair<FString, FString>(Control.Id, Value) });
 	}
 	else if (Type == TEXT("GlobalValue"))
 	{
