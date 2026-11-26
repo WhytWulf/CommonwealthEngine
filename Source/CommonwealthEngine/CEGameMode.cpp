@@ -190,6 +190,14 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			const ACECharacter* Body = Find(Actor);
 			return !Body || Body->IsDetectedBy(Find(Observer));
 		};
+		Scripts->SetWeather = [this](const FFormKey& Weather, bool bInstant, bool bOverride)
+		{
+			ACEGameState* Sky = GetGameState<ACEGameState>();
+			if (!Sky) return;
+			if (Weather.IsNull()) Sky->ReleaseWeatherOverride();
+			else Sky->ScriptWeather(Weather, bInstant, bOverride);
+		};
+		Scripts->GetWeather = [this]() { const ACEGameState* Sky = GetGameState<ACEGameState>(); return Sky ? Sky->GetCurrentWeather() : FFormKey(); };
 		Scripts->ActorQuery = [Find](const FFormKey& Actor, FName Query, const FFormKey& Arg)
 		{
 			const ACECharacter* Body = Find(Actor);
@@ -200,6 +208,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (Query == TEXT("Running")) return Speed > 250.0;
 			if (Query == TEXT("Talking")) return Body->IsInConversation();
 			if (Query == TEXT("Equipped")) return Body->IsEquipped(Arg);
+			if (Query == TEXT("IronSights")) return Body->IsAiming();
 			if (Query == TEXT("Hostile")) { const ACECharacter* Other = Find(Arg); return Other && Body->IsHostileTo(*Other); }
 			return false;
 		};
@@ -209,6 +218,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (!Body) return FFormKey();
 			if (Query == TEXT("EquippedWeapon")) return Body->GetEquippedWeapon();
 			if (Query == TEXT("Furniture")) return Body->GetFurnitureInUse();
+			if (Query == TEXT("CurrentPackage")) return Body->GetCurrentPackageForm();
 			return FFormKey();
 		};
 		Scripts->ActorCommand = [Find](const FFormKey& Actor, FName Command, const FFormKey& Arg)

@@ -105,6 +105,13 @@ struct FCEScriptState
 	TMap<FFormKey, TArray<FFormKey>> ReferenceMods;
 	/** Location.SetKeywordData(keyword, value): (location, keyword) -> value. */
 	TMap<TPair<FFormKey, FFormKey>, float> LocationKeywordData;
+	/** Form.SetName: names scripts gave forms (shown instead of the record's FULL). */
+	TMap<FFormKey, FString> FormNames;
+	/** Actor flags scripts set that only matter to systems the engine doesn't have yet (kept so they read back). */
+	TSet<FFormKey> HiddenFromStealthMeter;
+	TMap<FFormKey, bool> AllowPCDialogue;
+	TMap<FFormKey, FFormKey> CombatStyles;
+	TMap<FFormKey, FFormKey> AnimFlavors;
 	TSet<FFormKey> MapMarkers;
 	/** Map markers found (by going near, or AddToMap allowing fast travel): shown in full on the map. */
 	TSet<FFormKey> DiscoveredMarkers;

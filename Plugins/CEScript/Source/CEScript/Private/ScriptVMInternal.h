@@ -29,5 +29,7 @@ namespace CEScript
 		TFunction<void(const FScriptValue&)> OnDone;
 		/** Others waiting for it to finish (WhenStackDone). */
 		TArray<TFunction<void()>> DoneWaiters;
+		/** When it began waiting for another script's OnInit (-1 not waiting): it gives up after a while (two inits waiting on each other). */
+		double InitWaitSince = -1.0;
 	};
 }

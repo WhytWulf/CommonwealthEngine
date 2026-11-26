@@ -401,6 +401,8 @@ private:
 	float HeelTarget() const;
 public:
 	bool IsInConversation() const { return bInConversation; }
+	/** The AI package it's running now (Actor.GetCurrentPackage), null if none. */
+	FFormKey GetCurrentPackageForm() const { return AiPackages.IsValidIndex(ActivePackage) ? AiPackages[ActivePackage].Form : FFormKey(); }
 	/** The height (game units) its worn shoes give it under HHS (0: none, or HHS doesn't apply to it). */
 	float GetWornHeelHeight() const { return bHeelsApply ? WornHeelHeight : 0.f; }
 	/** The attack button pressed and let go, as a left click (the click command). */

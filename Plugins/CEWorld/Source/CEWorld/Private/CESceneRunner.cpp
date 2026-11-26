@@ -106,6 +106,20 @@ FFormKey UCEScriptSubsystem::SceneActor(const FCESceneRun& Run, int32 Alias) con
 	return State->Quests->GetAlias(Run.Record.Quest, Alias);
 }
 
+FFormKey UCEScriptSubsystem::SceneOfActor(const FFormKey& Actor) const
+{
+	if (Actor.IsNull()) return FFormKey();
+	for (const TPair<FFormKey, TSharedPtr<FCESceneRun>>& Run : SceneRuns)
+	{
+		if (!Run.Value || Run.Value->bEnded || Run.Value->bWaiting) continue;
+		for (const FSceneRecord::FActor& A : Run.Value->Record.Actors)
+		{
+			if (SceneActor(*Run.Value, A.Alias) == Actor) return Run.Key;
+		}
+	}
+	return FFormKey();
+}
+
 bool UCEScriptSubsystem::StartScene(const FFormKey& Scene, int32 Phase, bool bForce)
 {
 	if (!EnsureVM() || Scene.IsNull()) return false;

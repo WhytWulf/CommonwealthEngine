@@ -393,10 +393,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	// ---------------------------------------------------------------- where it is: cell, location, display name
 	auto CellOf = [this](const FFormKey& Reference) -> FFormKey
 	{
-		const TSharedPtr<const FCEGameData> Data = GameData();
-		if (!Data) return FFormKey();
-		const FFormKey* At = State->CreatedAt.Find(Reference);
-		return Data->GetDatabase().GetReferenceCell(At ? *At : Reference);
+		return CurrentCellOf(Reference);
 	};
 	V.RegisterNative(Ref, TEXT("GetParentCell"), [this, Self, CellOf](FNativeCall& C) { C.Result = FormValue(CellOf(Self(C)), TEXT("Cell")); });
 	// A cell's location (XLCN), else its worldspace's.
@@ -418,7 +415,9 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	V.RegisterNative(Ref, TEXT("GetDisplayName"), [this, Self, BaseOf](FNativeCall& C)
 	{
 		const TSharedPtr<const FCEGameData> Data = GameData();
-		C.Result = SV::MakeString(Data ? Data->GetDisplayName(BaseOf(Self(C))) : FString());
+		const FString* Given = State->FormNames.Find(Self(C));
+		if (!Given) Given = State->FormNames.Find(BaseOf(Self(C)));
+		C.Result = SV::MakeString(Given ? *Given : Data ? Data->GetDisplayName(BaseOf(Self(C))) : FString());
 	});
 	// ---------------------------------------------------------------- placement
 	auto Where = [this](const FFormKey& Reference) { FPlacement P; LocateReference(Reference, P); return P; };

@@ -246,7 +246,17 @@ FFormKey UCEScriptSubsystem::ReferenceLocation(const FFormKey& Reference)
 		if (!At || At->IsNull()) break;
 		Ref = *At;
 	}
-	const FFormKey Cell = Db.GetReferenceCell(Ref);
+	// An object that's part of a location says so itself (XLRL: settlement workbenches, map markers). Actors are where they are now.
+	if (FormType(Ref) != SmTag("ACHR"))
+	{
+		FRecordData Own;
+		if (ReadRecord(Ref, Own))
+		{
+			const FFormKey L = Own.GetFormKey(SmTag("XLRL"));
+			if (!L.IsNull() && FormType(L) == SmTag("LCTN")) return L;
+		}
+	}
+	const FFormKey Cell = CurrentCellOf(Ref);
 	FRecordData R;
 	if (ReadRecord(Cell, R))
 	{

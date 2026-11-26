@@ -181,7 +181,13 @@ void UCEScriptSubsystem::RegisterFormNatives()
 	// ---------------------------------------------------------------- Form
 	const FName Form(TEXT("Form"));
 	V.RegisterNative(Form, TEXT("GetFormID"), [this, FullFormId](FNativeCall& C) { C.Result = SV::MakeInt(FullFormId(FormOf(C.Self))); });
-	V.RegisterNative(Form, TEXT("GetName"), [this, Data](FNativeCall& C) { C.Result = SV::MakeString(Data->GetDisplayName(FormOf(C.Self))); });
+	V.RegisterNative(Form, TEXT("GetName"), [this, Data](FNativeCall& C)
+	{
+		const FFormKey Me = FormOf(C.Self);
+		const FString* Given = State->FormNames.Find(Me);
+		C.Result = SV::MakeString(Given ? *Given : Data->GetDisplayName(Me));
+	});
+	V.RegisterNative(Form, TEXT("SetName"), [this](FNativeCall& C) { if (C.Args.Num() > 0) State->FormNames.Add(FormOf(C.Self), C.Args[0].AsString()); });
 	V.RegisterNative(Form, TEXT("GetEditorID"), [this](FNativeCall& C) { FRecordData R; C.Result = SV::MakeString(ReadRecord(FormOf(C.Self), R) ? R.GetString(Tag("EDID")) : FString()); });
 	// Keywords: the record's (KWDA) plus scripts' changes on references (see the reference natives).
 	auto FormHasKeyword = [this](const FFormKey& Target, const FFormKey& Keyword)

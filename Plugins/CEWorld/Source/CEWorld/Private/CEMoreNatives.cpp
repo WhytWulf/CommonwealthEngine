@@ -41,6 +41,36 @@ FFormKey UCEScriptSubsystem::LinkedReference(const FFormKey& Reference, const FF
 	return FFormKey();
 }
 
+FFormKey UCEScriptSubsystem::CurrentCellOf(const FFormKey& Reference)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data || !State || Reference.IsNull()) return FFormKey();
+	const FFormDatabase& Db = Data->GetDatabase();
+	// Characters are where they stand now (the player has no placed record at all): the loaded interior they're in, or
+	// the exterior cell under them.
+	FPlacement At;
+	const bool bCharacter = Reference == PlayerReference() || FormType(Reference) == Tag("ACHR") || FormType(ReferenceBase(Reference)) == Tag("NPC_");
+	if (bCharacter && LocateCharacter && LocateCharacter(Reference, At))
+	{
+		FFormKey Interior, World;
+		for (const TPair<FFormKey, TArray<FFormKey>>& Loaded : State->LoadedCells)
+		{
+			const FFormKey W = Db.GetCellWorld(Loaded.Key);
+			if (W.IsNull()) Interior = Loaded.Key;
+			else World = W;
+		}
+		if (!World.IsNull())
+		{
+			const FIntPoint Grid(FMath::FloorToInt(At.Position.X / 4096.f), FMath::FloorToInt(At.Position.Y / 4096.f));
+			const FFormKey Cell = Db.FindExteriorCell(World, Grid);
+			if (!Cell.IsNull()) return Cell;
+		}
+		if (!Interior.IsNull()) return Interior;
+	}
+	const FFormKey* Created = State->CreatedAt.Find(Reference);
+	return Db.GetReferenceCell(Created ? *Created : Reference);
+}
+
 int32 UCEScriptSubsystem::GetFactionReactionOverride(const FFormKey& Faction, const FFormKey& Other) const
 {
 	const int32* Found = State ? State->FactionReactions.Find({ Faction, Other }) : nullptr;
@@ -168,9 +198,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	{
 		const TSharedPtr<const FCEGameData> Data = GameData();
 		if (!Data) return;
-		const FFormKey* At = State->CreatedAt.Find(Self(C));
-		const FFormKey CellKey = Data->GetDatabase().GetReferenceCell(At ? *At : Self(C));
-		C.Result = FormValue(Data->GetDatabase().GetCellWorld(CellKey), TEXT("WorldSpace"));
+		C.Result = FormValue(Data->GetDatabase().GetCellWorld(CurrentCellOf(Self(C))), TEXT("WorldSpace"));
 	});
 	// EnableLinkChain / DisableLinkChain(apKeyword = None): every reference down the chain (not this one).
 	for (const bool bEnable : { true, false })
@@ -403,6 +431,24 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	V.RegisterNative(TEXT("InstanceNamingRules"), TEXT("MergeWith"), [](FNativeCall&) {});
 
 	// ---------------------------------------------------------------- cells and locations
+	// Interior: the CELL's DATA flag 1 (a cell outside any worldspace counts too).
+	V.RegisterNative(Cell, TEXT("IsInterior"), [this, Self](FNativeCall& C)
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		FRecordData R;
+		uint8 Flags = 0;
+		const bool bRead = ReadRecord(Self(C), R) && R.Read(Tag("DATA"), 0, Flags);
+		C.Result = SV::MakeBool((bRead && (Flags & 1)) || (Data && !Self(C).IsNull() && Data->GetDatabase().GetCellWorld(Self(C)).IsNull()));
+	});
+	// Owner (XOWN): an actor base or a faction.
+	auto CellOwner = [this, Self](const FNativeCall& C, const uint32 Want)
+	{
+		FRecordData R;
+		const FFormKey Owner = ReadRecord(Self(C), R) ? R.GetFormKey(Tag("XOWN")) : FFormKey();
+		return !Owner.IsNull() && FormType(Owner) == Want ? Owner : FFormKey();
+	};
+	V.RegisterNative(Cell, TEXT("GetActorOwner"), [this, CellOwner](FNativeCall& C) { C.Result = FormValue(CellOwner(C, Tag("NPC_")), TEXT("ActorBase")); });
+	V.RegisterNative(Cell, TEXT("GetFactionOwner"), [this, CellOwner](FNativeCall& C) { C.Result = FormValue(CellOwner(C, Tag("FACT")), TEXT("Faction")); });
 	V.RegisterNative(Cell, TEXT("IsLoaded"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->LoadedCells.Contains(Self(C))); });
 	V.RegisterNative(Cell, TEXT("IsAttached"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->LoadedCells.Contains(Self(C))); });
 	auto ParentOf = [this](const FFormKey& Loc) { FRecordData R; return ReadRecord(Loc, R) ? R.GetFormKey(Tag("PNAM")) : FFormKey(); };
@@ -573,6 +619,96 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	{
 		const FFormKey A = ArgForm(C, 0), B = ArgForm(C, 1);
 		DistanceWatches.RemoveAll([&](const FDistanceWatch& W) { return W.Listener.Pin() == C.Self && ((W.A == A && W.B == B) || (W.A == B && W.B == A)); });
+	});
+
+	// ---------------------------------------------------------------- weather (the game state's sky; an override stops the climate changing it)
+	const FName Weather(TEXT("Weather")), ActorBase(TEXT("ActorBase"));
+	// ForceActive(abOverride): at once. SetActive(abOverride, abAccelerate): fading in (accelerated = at once).
+	V.RegisterNative(Weather, TEXT("ForceActive"), [this, Self, Bool](FNativeCall& C) { if (SetWeather) SetWeather(Self(C), true, Bool(C, 0, false)); });
+	V.RegisterNative(Weather, TEXT("SetActive"), [this, Self, Bool](FNativeCall& C) { if (SetWeather) SetWeather(Self(C), Bool(C, 1, false), Bool(C, 0, false)); });
+	V.RegisterNative(Weather, TEXT("ReleaseOverride"), [this](FNativeCall& C) { if (SetWeather) SetWeather(FFormKey(), false, false); });
+	V.RegisterNative(Weather, TEXT("GetCurrentWeather"), [this](FNativeCall& C) { C.Result = FormValue(GetWeather ? GetWeather() : FFormKey(), TEXT("Weather")); });
+
+	// ---------------------------------------------------------------- what the actor is doing
+	V.RegisterNative(Actor, TEXT("IsInScene"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(!SceneOfActor(Self(C)).IsNull()); });
+	V.RegisterNative(Ref, TEXT("GetCurrentScene"), [this, Self](FNativeCall& C) { C.Result = FormValue(SceneOfActor(Self(C)), TEXT("Scene")); });
+	V.RegisterNative(Actor, TEXT("GetCurrentPackage"), [this, Self](FNativeCall& C) { C.Result = FormValue(ActorForm ? ActorForm(Self(C), TEXT("CurrentPackage")) : FFormKey(), TEXT("Package")); });
+	V.RegisterNative(Actor, TEXT("IsInIronSights"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(ActorQuery && ActorQuery(Self(C), TEXT("IronSights"), FFormKey())); });
+	// Who it's talking to: an NPC in conversation talks to the player (the only one who starts conversations).
+	V.RegisterNative(Actor, TEXT("GetDialogueTarget"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C);
+		const bool bTalking = Me != PlayerReference() && ActorQuery && ActorQuery(Me, TEXT("Talking"), FFormKey());
+		C.Result = FormValue(bTalking ? PlayerReference() : FFormKey(), TEXT("Actor"));
+	});
+
+	// ---------------------------------------------------------------- flags kept for systems not built yet (stealth meter, combat styles, anim flavors)
+	V.RegisterNative(Actor, TEXT("SetNotShowOnStealthMeter"), Flag(&FCEScriptState::HiddenFromStealthMeter));
+	V.RegisterNative(Actor, TEXT("AllowPCDialogue"), [this, Self, Bool](FNativeCall& C) { State->AllowPCDialogue.Add(Self(C), Bool(C, 0, true)); });
+	V.RegisterNative(Actor, TEXT("SetCombatStyle"), [this, Self](FNativeCall& C) { State->CombatStyles.Add(Self(C), ArgForm(C, 0)); });
+	V.RegisterNative(Actor, TEXT("GetCombatStyle"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey* Set = State->CombatStyles.Find(Self(C));
+		FFormKey Style = Set ? *Set : FFormKey();
+		FRecordData R;
+		if (Style.IsNull() && ReadRecord(ReferenceBase(Self(C)), R)) Style = R.GetFormKey(Tag("ZNAM"));
+		C.Result = FormValue(Style, TEXT("CombatStyle"));
+	});
+	V.RegisterNative(Actor, TEXT("ChangeAnimFlavor"), [this, Self](FNativeCall& C) { State->AnimFlavors.Add(Self(C), ArgForm(C, 0)); });
+
+	// ---------------------------------------------------------------- magic effects: from the spells and abilities scripts gave the actor
+	// (there's no running magic system yet, so effects from hits and potions aren't seen).
+	auto EffectsOf = [this](const FFormKey& Actor)
+	{
+		TArray<FFormKey> Effects;
+		const TSet<FFormKey>* Spells = State->Spells.Find(Actor);
+		if (!Spells) return Effects;
+		for (const FFormKey& Spell : *Spells)
+		{
+			FRecordData R;
+			if (!ReadRecord(Spell, R)) continue;
+			for (int32 i = 0, n = R.Count(Tag("EFID")); i < n; ++i)
+			{
+				uint32 Id = 0;
+				if (R.Read(Tag("EFID"), 0, Id, i) && Id) Effects.AddUnique(R.ResolveFormId(Id));
+			}
+		}
+		return Effects;
+	};
+	V.RegisterNative(Actor, TEXT("HasMagicEffect"), [this, Self, EffectsOf](FNativeCall& C) { C.Result = SV::MakeBool(EffectsOf(Self(C)).Contains(ArgForm(C, 0))); });
+	V.RegisterNative(Actor, TEXT("HasMagicEffectWithKeyword"), [this, Self, EffectsOf](FNativeCall& C)
+	{
+		const FFormKey Keyword = ArgForm(C, 0);
+		bool bHas = false;
+		for (const FFormKey& Effect : EffectsOf(Self(C)))
+		{
+			FRecordData R;
+			if (bHas || Keyword.IsNull() || !ReadRecord(Effect, R)) continue;
+			const TConstArrayView<uint8> K = R.Get(Tag("KWDA"));
+			for (int32 o = 0; o + 4 <= K.Num() && !bHas; o += 4)
+			{
+				uint32 Id;
+				FMemory::Memcpy(&Id, K.GetData() + o, 4);
+				bHas = R.ResolveFormId(Id) == Keyword;
+			}
+		}
+		C.Result = SV::MakeBool(bHas);
+	});
+
+	// ---------------------------------------------------------------- actor bases
+	V.RegisterNative(ActorBase, TEXT("GetUniqueActor"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Base = Self(C);
+		FFormKey Found;
+		if (Base == ReferenceBase(PlayerReference())) Found = PlayerReference();
+		else if (const TConstArrayView<FFormKey> Placed = PlacedActorsOf(Base); Placed.Num() > 0) Found = Placed[0];
+		C.Result = FormValue(Found, TEXT("Actor"));
+	});
+	// GetOutfit(abSleepOutfit): the record's default (DOFT) or sleep outfit (SOFT).
+	V.RegisterNative(ActorBase, TEXT("GetOutfit"), [this, Self, Bool](FNativeCall& C)
+	{
+		FRecordData R;
+		C.Result = FormValue(ReadRecord(Self(C), R) ? R.GetFormKey(Bool(C, 0, false) ? Tag("SOFT") : Tag("DOFT")) : FFormKey(), TEXT("Outfit"));
 	});
 }
 

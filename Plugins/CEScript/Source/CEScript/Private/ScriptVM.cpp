@@ -413,6 +413,7 @@ namespace CEScript
 		if (const FScriptFunction* Init = Class->FindFunction(NameOnInit, I->State))
 		{
 			const uint64 Id = StartStack(I, *Init, {}, nullptr);
+			I->InitStack = Id;
 			if (InitCollector) InitCollector->Add(Id);
 		}
 		return I;
@@ -811,6 +812,28 @@ namespace CEScript
 		Caller.Dest = nullptr;
 	}
 
+	bool FScriptVM::WaitForInit(FStack& S, FScriptInstance* Target)
+	{
+		if (!Target || Target->InitStack == 0 || Target->InitStack == S.Id) return false;
+		const bool bRunning = Stacks.ContainsByPredicate([Id = Target->InitStack](const TUniquePtr<FStack>& Other) { return Other->Id == Id && Other->Status != FStack::EStatus::Done; });
+		if (!bRunning)
+		{
+			Target->InitStack = 0;
+			S.InitWaitSince = -1.0;
+			return false;
+		}
+		if (S.InitWaitSince < 0.0) S.InitWaitSince = Now;
+		if (Now - S.InitWaitSince > 5.0)
+		{
+			S.InitWaitSince = -1.0;
+			return false; // waited long enough (its OnInit is stuck, or waits on this stack's object)
+		}
+		S.Status = FStack::EStatus::Waiting;
+		S.bWakeOnGameTime = false;
+		S.WakeAt = Now + 0.05;
+		return true;
+	}
+
 	void FScriptVM::Run(FStack& S, int32& Budget)
 	{
 		while (S.Status == FStack::EStatus::Ready && !S.Frames.IsEmpty() && Budget > 0)
@@ -882,6 +905,11 @@ namespace CEScript
 			case EPexOp::CallParent:
 			case EPexOp::CallStatic:
 			{
+				if (I.Op == EPexOp::CallMethod)
+				{
+					const FScriptValue T = R(1);
+					if (T.Type == EType::Object && T.Object.Get() != Fr.Self.Get() && WaitForInit(S, T.Object.Get())) continue; // runs this call again once it's done
+				}
 				const int32 DestIndex = I.Op == EPexOp::CallParent ? 1 : 2;
 				TArray<FScriptValue> Args;
 				for (int32 a = I.FirstVarArg; a < O.Num(); ++a) Args.Add(R(a));
@@ -925,6 +953,7 @@ namespace CEScript
 			{
 				const FScriptValue T = R(1);
 				const TSharedPtr<FScriptInstance> Target = T.Type == EType::Object ? T.Object : nullptr;
+				if (Target && Target.Get() != Fr.Self.Get() && WaitForInit(S, Target.Get())) continue;
 				const bool bGet = I.Op == EPexOp::PropGet;
 				const FScriptClass::FProperty* P = Target ? Target->Class->FindProperty(O[0].Name) : nullptr;
 				if (!P)

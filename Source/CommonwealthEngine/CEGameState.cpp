@@ -148,6 +148,13 @@ bool ACEGameState::ForceWeather(const FString& Name, bool bInstant, FString& Out
 	return true;
 }
 
+void ACEGameState::ScriptWeather(const FFormKey& Weather, bool bInstant, bool bOverride)
+{
+	if (!HasAuthority() || Weather.IsNull()) return;
+	bWeatherOverride = bOverride;
+	ChangeWeather(Weather, bInstant);
+}
+
 FString ACEGameState::DescribeSky() const
 {
 	const float Hour = FMath::Fmod(GetGameHour(), 24.f);
@@ -345,7 +352,7 @@ void ACEGameState::Tick(float DeltaSeconds)
 			if (!Next.IsNull()) ChangeWeather(Next, true);
 		}
 		const float ChangeHours = CVarWeatherChangeHours.GetValueOnGameThread();
-		if (Sky.Weather.ToFormKey().IsNull() || (ChangeHours > 0.f && Hour - Sky.WeatherHour >= ChangeHours))
+		if (Sky.Weather.ToFormKey().IsNull() || (!bWeatherOverride && ChangeHours > 0.f && Hour - Sky.WeatherHour >= ChangeHours))
 		{
 			const FFormKey Next = Outside->PickWeather(WeatherRandom.FRand());
 			if (!Next.IsNull() && Next != Sky.Weather.ToFormKey())

@@ -307,6 +307,52 @@ bool FCEScriptLatentTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScriptInitFirstTest, "CommonwealthEngine.Script.VM.CallsWaitForOnInit", ScriptTests::Flags)
+bool FCEScriptInitFirstTest::RunTest(const FString&)
+{
+	FTestVM T;
+	AddScriptObject(T);
+	T.VM.RegisterCoreNatives();
+	// Scriptname Slow: Int Ready. Event OnInit(): Utility.Wait(1.0); Ready = 7. Int Function GetReady(): return Ready.
+	FPexBuilder B;
+	FPexObject& O = B.Object(TEXT("Slow"), TEXT("ScriptObject"));
+	B.Variable(O, TEXT("Ready"), TEXT("Int"));
+	FPexState& S = B.State(O, TEXT(""));
+	FPexFunction& Init = B.Function(S, TEXT("OnInit"));
+	B.Op(Init, EOp::CallStatic, { B.Id(TEXT("Utility")), B.Id(TEXT("Wait")), B.Id(TEXT("::nonevar")) }, { B.F(1.f) });
+	B.Op(Init, EOp::Assign, { B.Id(TEXT("Ready")), B.I(7) });
+	FPexFunction& Get = B.Function(S, TEXT("GetReady"), TEXT("Int"));
+	B.Op(Get, EOp::Return, { B.Id(TEXT("Ready")) });
+	T.Add(B);
+	// Scriptname Asker: Int Got. Function Ask(Slow akOther): Got = akOther.GetReady().
+	FPexBuilder A;
+	FPexObject& AO = A.Object(TEXT("Asker"), TEXT("ScriptObject"));
+	A.Variable(AO, TEXT("Got"), TEXT("Int"));
+	FPexState& AS = A.State(AO, TEXT(""));
+	FPexFunction& Ask = A.Function(AS, TEXT("Ask"));
+	A.Param(Ask, TEXT("akOther"), TEXT("Slow"));
+	A.Op(Ask, EOp::CallMethod, { A.Id(TEXT("GetReady")), A.Id(TEXT("akOther")), A.Id(TEXT("Got")) });
+	T.Add(A);
+
+	TSharedRef<FScriptGameObject> SlowObj = MakeShared<FScriptGameObject>(), AskObj = MakeShared<FScriptGameObject>();
+	SlowObj->NativeClass = AskObj->NativeClass = TEXT("ScriptObject");
+	TSharedPtr<FScriptInstance> SlowI = T.VM.Attach(SlowObj, TEXT("Slow"));
+	TSharedPtr<FScriptInstance> AskI = T.VM.Attach(AskObj, TEXT("Asker"));
+	if (!TestNotNull(TEXT("attached"), SlowI.Get()) || !TestNotNull(TEXT("attached"), AskI.Get())) return false;
+	const int32 Got = AskI->Class->VariableIndex.FindChecked(TEXT("Got"));
+	T.VM.Tick(10.0);
+	T.VM.Call(AskI, TEXT("Ask"), { FScriptValue::MakeObject(SlowI) });
+	T.VM.Tick(10.5);
+	TestEqual(TEXT("the call waits while OnInit hasn't finished"), AskI->Variables[Got].AsInt(), 0);
+	T.VM.Tick(11.1);
+	T.VM.Tick(11.2);
+	T.VM.Tick(11.3);
+	TestEqual(TEXT("then sees what OnInit set"), AskI->Variables[Got].AsInt(), 7);
+	TestEqual(TEXT("all done"), T.VM.NumStacks(), 0);
+	TestFalse(TEXT("no errors"), T.HasError());
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScriptSaveTest, "CommonwealthEngine.Script.VM.SaveAndLoad", ScriptTests::Flags)
 bool FCEScriptSaveTest::RunTest(const FString&)
 {

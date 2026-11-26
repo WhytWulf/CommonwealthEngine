@@ -91,6 +91,8 @@ namespace CEScript
 		/** Variables of the whole class chain, each class's from its VariableBase. */
 		TArray<FScriptValue> Variables;
 		FName State;
+		/** The stack running its OnInit (0 once done): until then other scripts' calls and property access wait, as in Papyrus. */
+		uint64 InitStack = 0;
 	};
 
 	/** A function ready to run: the PEX function plus its pre-resolved operands. */
@@ -283,6 +285,8 @@ namespace CEScript
 		TMap<FName, FClassIssues> IssuesByClass;
 		TMap<uint64, FClassIssues> IssuesByOwner;
 		TArray<TUniquePtr<FStack>> Stacks;
+		/** True if S has to wait before calling into Target: Target's OnInit (on another stack) hasn't finished yet. */
+		bool WaitForInit(FStack& S, FScriptInstance* Target);
 		uint64 NextStackId = 1;
 		TArray<uint64>* InitCollector = nullptr;
 		TArray<uint64>* StartCollector = nullptr;

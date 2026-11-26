@@ -240,6 +240,11 @@ public:
 	void SetTimeScale(float Scale);
 	/** Server: changes the weather (editor ID or "Plugin.esm:ID"), fading over the transition time unless bInstant. */
 	bool ForceWeather(const FString& Name, bool bInstant, FString& OutMessage);
+	/** Server: a script's weather (Weather.ForceActive / SetActive); bOverride keeps it until released (no climate changes). */
+	void ScriptWeather(const FFormKey& Weather, bool bInstant, bool bOverride);
+	/** Server: Weather.ReleaseOverride, the climate picks the weather again. */
+	void ReleaseWeatherOverride() { bWeatherOverride = false; }
+	FFormKey GetCurrentWeather() const { return Sky.Weather.ToFormKey(); }
 	/** Saved games: the clock and weather as they are, and putting them back (server). */
 	void SaveSky(float& OutHour, float& OutTimeScale, FFormKey& OutWeather) const;
 	void RestoreSky(float Hour, float TimeScale, const FFormKey& Weather);
@@ -367,4 +372,5 @@ private:
 	FString PendingWeather;
 	class ACEExteriorActor* FindExterior() const;
 	void ChangeWeather(const FFormKey& Weather, bool bInstant);
+	bool bWeatherOverride = false;
 };

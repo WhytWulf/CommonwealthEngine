@@ -318,6 +318,8 @@ public:
 	/** Starts a scene: it begins once its actors are here (bForce: now, whoever's missing). */
 	bool StartScene(const FFormKey& Scene, int32 Phase = 0, bool bForce = false);
 	void StopScene(const FFormKey& Scene);
+	/** The running scene an actor plays a part in (null if none). */
+	FFormKey SceneOfActor(const FFormKey& Actor) const;
 	FString DescribeScenes() const;
 	/** A reference says a topic's first response that holds; OnDone once it has been said. */
 	void SayTopic(const FFormKey& Speaker, const FFormKey& Topic, const FFormKey& Quest, bool bSilent, TFunction<void()> OnDone);
@@ -532,10 +534,15 @@ public:
 	TFunction<FFormKey(const FFormKey& Actor, FName Query)> ActorForm;
 	/** Set by the game module: scripts tell a character ("DrawWeapon", "UnequipAll", "SetOutfit" Arg outfit). */
 	TFunction<void(const FFormKey& Actor, FName Command, const FFormKey& Arg)> ActorCommand;
+	/** Set by the game module: scripts' weather (Weather null: release the override) and what it is now. */
+	TFunction<void(const FFormKey& Weather, bool bInstant, bool bOverride)> SetWeather;
+	TFunction<FFormKey()> GetWeather;
 	/** A faction's relation to another that scripts set (0 neutral, 1 enemy, 2 ally, 3 friend), -1 if none. */
 	int32 GetFactionReactionOverride(const FFormKey& Faction, const FFormKey& Other) const;
 	/** The player went somewhere else by a load door, fast travel or a script moving them (OnPlayerTeleport). */
 	void NotifyPlayerTeleport();
+	/** The cell a reference is in now: a character's under where it stands (the player has no record), else its record's. */
+	FFormKey CurrentCellOf(const FFormKey& Reference);
 	/** The (host) player pressed or let go of a key (CEWorld::ScanCodeOf): OnKeyDown/Up and OnControlDown/Up to the scripts registered. */
 	void OnPlayerKey(int32 ScanCode, bool bDown);
 
