@@ -258,6 +258,8 @@ public:
 	 */
 	TFunction<bool(const FFormKey& Reference, const FFormKey& Item, int32 Count)> ChangeCharacterInventory;
 	TFunction<int32(const FFormKey& Reference, const FFormKey& Item)> CountCharacterItem;
+	/** The items a character here carries (false if it isn't here). */
+	TFunction<bool(const FFormKey& Reference, TArray<FFormKey>& OutItems)> ListCharacterItems;
 	TFunction<bool(const FFormKey& Reference, FPlacement& Out)> LocateCharacter;
 	TFunction<bool(const FFormKey& Reference, const FPlacement& To)> MoveCharacter;
 	/** MoveTo a reference somewhere else (another cell or worldspace): the player travels there. False: not that case. */
@@ -675,6 +677,14 @@ private:
 	/** The players: input enable layers, menus, camera, idles, image space effects (CEPlayerNatives.cpp). */
 	void RegisterPlayerNatives();
 	void RegisterMoreNatives();
+	/** Script-extender libraries' functions (CELibraryNatives.cpp): Papyrus Common Library, Garden of Eden, Lighthouse. */
+	void RegisterLibraryNatives();
+	/** A reference's keywords as scripts see them (record, base, scripts' changes); set by the reference natives. */
+	TFunction<bool(const FFormKey& Reference, const FFormKey& Keyword)> ReferenceKeywordCheck;
+	bool ReferenceHasKeyword(const FFormKey& Reference, const FFormKey& Keyword) const { return ReferenceKeywordCheck && ReferenceKeywordCheck(Reference, Keyword); }
+	/** Papyrus Common Library translations ($Key -> text, keys lower case), read on first use. */
+	bool bTranslationsLoaded = false;
+	TMap<FString, FString> PclTranslations;
 	/** A reference's linked reference by keyword: what scripts set, else its record's. */
 	FFormKey LinkedReference(const FFormKey& Reference, const FFormKey& Keyword);
 	void TickMoreNatives(float DeltaTime);

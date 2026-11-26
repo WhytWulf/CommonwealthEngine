@@ -112,6 +112,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		}
 		return false;
 	};
+	ReferenceKeywordCheck = HasKeyword;
 	V.RegisterNative(Ref, TEXT("HasKeyword"), [this, Self, HasKeyword](FNativeCall& C) { C.Result = SV::MakeBool(HasKeyword(Self(C), ArgForm(C, 0))); });
 	V.RegisterNative(Ref, TEXT("AddKeyword"), [this, Self](FNativeCall& C)
 	{
@@ -173,6 +174,11 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		const FFormKey Me = Self(C), Item = ArgForm(C, 0);
 		if (Item.IsNull())
 		{
+			if (CountCharacterItem)
+			{
+				const int32 N = CountCharacterItem(Me, FFormKey());
+				if (N >= 0) { C.Result = SV::MakeInt(N); return; }
+			}
 			int32 Total = 0;
 			for (const TPair<FFormKey, int32>& I : Contents(Me)) Total += I.Value;
 			C.Result = SV::MakeInt(Total);

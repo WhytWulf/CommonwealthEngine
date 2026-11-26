@@ -58,6 +58,8 @@ namespace
 	}
 }
 
+void CEScriptDetail::ParseModIni(const FString& Text, TMap<FString, FString>& Out) { ParseIni(Text, Out); }
+
 TMap<FString, FString>& UCEScriptSubsystem::McmSettings(const FString& ModName)
 {
 	if (!State && !EnsureVM())

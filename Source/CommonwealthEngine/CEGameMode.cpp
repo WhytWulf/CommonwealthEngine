@@ -209,6 +209,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (Query == TEXT("Talking")) return Body->IsInConversation();
 			if (Query == TEXT("Equipped")) return Body->IsEquipped(Arg);
 			if (Query == TEXT("IronSights")) return Body->IsAiming();
+			if (Query == TEXT("Jumping")) return Body->GetCharacterMovement() && Body->GetCharacterMovement()->IsFalling();
 			if (Query == TEXT("Hostile")) { const ACECharacter* Other = Find(Arg); return Other && Body->IsHostileTo(*Other); }
 			return false;
 		};
@@ -228,6 +229,31 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (Command == TEXT("DrawWeapon")) Body->SetWeaponDrawn(true);
 			else if (Command == TEXT("UnequipAll")) Body->UnequipAll();
 			else if (Command == TEXT("SetOutfit")) Body->SetOutfit(Arg);
+		};
+		// Scripts' AddItem / RemoveItem / GetItemCount on a character that's here act on its real inventory (others
+		// keep the scripts' own record until they load).
+		Scripts->ChangeCharacterInventory = [Find](const FFormKey& Reference, const FFormKey& Item, int32 Count)
+		{
+			ACECharacter* Body = Find(Reference);
+			if (!Body || !Body->HasAuthority()) return false;
+			if (Count > 0) Body->AddItem(Item, Count);
+			else Body->RemoveItem(Item, -Count);
+			return true;
+		};
+		Scripts->CountCharacterItem = [Find](const FFormKey& Reference, const FFormKey& Item) -> int32
+		{
+			const ACECharacter* Body = Find(Reference);
+			if (!Body) return -1;
+			int32 N = 0;
+			for (const FCEInventoryItem& I : Body->GetInventory()) if (Item.IsNull() || I.Item.ToKey() == Item) N += I.Count;
+			return N;
+		};
+		Scripts->ListCharacterItems = [Find](const FFormKey& Reference, TArray<FFormKey>& Out)
+		{
+			const ACECharacter* Body = Find(Reference);
+			if (!Body) return false;
+			for (const FCEInventoryItem& I : Body->GetInventory()) if (I.Count > 0) Out.AddUnique(I.Item.ToKey());
+			return true;
 		};
 		// Message boxes and the menus scripts open go to the host (the first player): one answer is the game's.
 		auto Host = [WeakWorld]() -> ACEPlayerController*

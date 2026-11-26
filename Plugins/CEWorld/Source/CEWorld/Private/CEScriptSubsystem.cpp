@@ -123,6 +123,7 @@ bool UCEScriptSubsystem::EnsureVM()
 	RegisterSceneNatives();
 	RegisterPlayerNatives();
 	RegisterMoreNatives();
+	RegisterLibraryNatives();
 	// What the core classes declare native and nothing implements: each returns its type's default when called, which
 	// silently breaks whatever script relies on it (Quest.SetCurrentStageID once did, for every quest stage).
 	for (const TCHAR* Class : { TEXT("Quest"), TEXT("Scene"), TEXT("ReferenceAlias"), TEXT("RefCollectionAlias"), TEXT("ObjectReference"), TEXT("Actor"), TEXT("Game"), TEXT("Debug"), TEXT("Utility") })

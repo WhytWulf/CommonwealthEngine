@@ -6,7 +6,7 @@ public class CEWorld : ModuleRules
 	public CEWorld(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "CEData", "CEScript" });
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "Json", "CEData", "CEScript" });
 		PrivateDependencyModuleNames.AddRange(new string[] { "RenderCore", "RHI", "MeshDescription", "StaticMeshDescription", "ProceduralMeshComponent", "Niagara", "AudioMixer", "AudioExtensions" });
 		if (Target.Platform == UnrealTargetPlatform.Win64)
 		{
