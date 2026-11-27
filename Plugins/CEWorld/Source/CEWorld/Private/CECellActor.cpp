@@ -3411,7 +3411,13 @@ const TArray<ACECellActor::FFlammable>& ACECellActor::GetFlammables(const FStrin
 	}
 	bFlammablesBuilt = true;
 	FlammableKeywords = Keywords;
-	Flammables.Reset();
+	Flammables = FindPlacedByModel(Keywords);
+	return Flammables;
+}
+
+TArray<ACECellActor::FFlammable> ACECellActor::FindPlacedByModel(const FString& Keywords) const
+{
+	TArray<FFlammable> Out;
 	TArray<FString> Include, Exclude;
 	{
 		TArray<FString> Words;
@@ -3427,7 +3433,7 @@ const TArray<ACECellActor::FFlammable>& ACECellActor::GetFlammables(const FStrin
 	UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr;
 	if (!Cache || Include.IsEmpty())
 	{
-		return Flammables;
+		return Out;
 	}
 	for (const FCellRenderList::FItem& Item : PlacedItems)
 	{
@@ -3444,9 +3450,9 @@ const TArray<ACECellActor::FFlammable>& ACECellActor::GetFlammables(const FStrin
 			World = CEWorld::ToUnrealTransform(Item.Local) * World;
 		}
 		if (World.ContainsNaN()) continue;
-		Flammables.Add({ Item.Reference, Mesh->GetBounds().GetBox().TransformBy(World) });
+		Out.Add({ Item.Reference, Mesh->GetBounds().GetBox().TransformBy(World) });
 	}
-	return Flammables;
+	return Out;
 }
 
 TArray<FString> ACECellActor::FindWalkThrough(const FVector& Near, double Radius) const

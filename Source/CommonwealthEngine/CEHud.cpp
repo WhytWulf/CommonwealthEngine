@@ -358,7 +358,7 @@ namespace
 		FRecordData Record;
 		FString Error;
 		if (!CEWorld::ReadItem(Data, Item, Info) || !Data.GetDatabase().Read(Item, Record, Error)) return Lines;
-		if (Info.Kind == EItemKind::Weapon && Info.Damage > 0) Lines.Add(FString::Printf(TEXT("DMG %d"), Info.Damage));
+		if (Info.Kind == EItemKind::Weapon && Info.TotalDamage() > 0) Lines.Add(FString::Printf(TEXT("DMG %d"), Info.TotalDamage()));
 		if (Info.Kind == EItemKind::Apparel && Info.ArmorRating > 0) Lines.Add(FString::Printf(TEXT("DR %d"), Info.ArmorRating));
 		// Food and chems: each effect (EFID) with its strength and how long (EFIT: magnitude, area, duration).
 		if (Record.Type == MakeTag("ALCH"))

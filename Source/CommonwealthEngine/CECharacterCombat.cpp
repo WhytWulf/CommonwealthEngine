@@ -3,6 +3,7 @@
 // it); closing in and attacking with its race's attacks; the player's attacks with the equipped weapon. All decided on
 // the server; what everyone sees (health, death, the attack animations) replicates.
 #include "CECharacter.h"
+#include "CEFire.h"
 #include "CEWorld/CEPrintsSubsystem.h"
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CECombatSetup.h"
@@ -193,7 +194,7 @@ void ACECharacter::LoadCombat()
 	Setup->Attacks = Attacks.Attacks.Num() ? Attacks.Attacks : Race.Attacks;
 	Setup->UnarmedWeapon = Race.UnarmedWeapon;
 	FItemRecordInfo Unarmed;
-	if (!Race.UnarmedWeapon.IsNull() && CEWorld::ReadItem(*Data, Race.UnarmedWeapon, Unarmed) && Unarmed.Damage > 0) Setup->UnarmedDamage = float(Unarmed.Damage);
+	if (!Race.UnarmedWeapon.IsNull() && CEWorld::ReadItem(*Data, Race.UnarmedWeapon, Unarmed) && Unarmed.TotalDamage() > 0) Setup->UnarmedDamage = float(Unarmed.TotalDamage());
 	// Health: its own Health value, else its race's, else what the editor worked out.
 	float BaseHealth = CEData::FindValue(Stats.Values, HealthValue(), -1.f);
 	if (BaseHealth <= 0.f) BaseHealth = CEData::FindValue(Race.Values, HealthValue(), -1.f);
@@ -459,7 +460,7 @@ void ACECharacter::LandAttack()
 	if (const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this); Data && !GetEquippedWeapon().IsNull())
 	{
 		FItemRecordInfo Info;
-		if (CEWorld::ReadItem(*Data, GetEquippedWeapon(), Info) && Info.Damage > 0) { Damage = float(Info.Damage); Weapon = GetEquippedWeapon(); }
+		if (CEWorld::ReadItem(*Data, GetEquippedWeapon(), Info) && Info.TotalDamage() > 0) { Damage = float(Info.TotalDamage()); Weapon = GetEquippedWeapon(); }
 	}
 	Target->ApplyDamage(FMath::Max(1.f, Damage * Mult), this, Weapon);
 }
@@ -539,6 +540,42 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	if (Health <= 0.f) Kill(Source);
 	else if (bEssential && Health <= 1.f) { if (!bBleedingOut) EnterBleedout(Source); }
 	else if (IsNpc() && FMath::FRand() < 0.35f && AttackLandsAt < 0.0) PlayGraphEvent(TEXT("hitReactionStart"));
+}
+
+void ACECharacter::SetOnFire(float Seconds, float Dps, ACECharacter* Source)
+{
+	if (!HasAuthority() || bDead || Seconds <= 0.f) return;
+	if (GetCharacterMovement() && GetCharacterMovement()->IsSwimming()) return;
+	const double Now = GetWorld()->GetTimeSeconds();
+	BurnUntil = FMath::Max(BurnUntil, Now + Seconds);
+	BurnDps = FMath::Max(bOnFire ? BurnDps : 0.f, Dps);
+	if (Source) BurnSource = Source;
+	if (bOnFire) return;
+	bOnFire = true;
+	NextBurnTick = Now + 0.5;
+	OnRep_OnFire();
+	if (CVarCombatLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: set alight (%.0f s, %.0f a second)"), *GetScriptReference().ToString(), Seconds, Dps);
+}
+
+void ACECharacter::TickBurning(double Now)
+{
+	const bool bWet = GetCharacterMovement() && GetCharacterMovement()->IsSwimming();
+	if (bDead || bWet || Now >= BurnUntil)
+	{
+		bOnFire = false;
+		OnRep_OnFire();
+		return;
+	}
+	if (Now < NextBurnTick) return;
+	NextBurnTick = Now + 0.5;
+	ApplyDamage(FMath::Max(1.f, BurnDps * 0.5f), BurnSource.Get(), FFormKey());
+	// Burning things set what they brush against alight (dry brush, an oil pool).
+	if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->IgniteNear(GetActorLocation(), 60.f, BurnSource.Get());
+}
+
+void ACECharacter::OnRep_OnFire()
+{
+	if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->ShowBurning(this, bOnFire);
 }
 
 void ACECharacter::Kill(ACECharacter* Killer)
@@ -764,6 +801,36 @@ void ACECharacter::ServerAttack_Implementation()
 		--LoadedRounds;
 		RemoveItem(Weapon.Ammo, 1);
 	}
+	if (bWeapon && Weapon.Animation == EWeaponAnimation::Grenade)
+	{
+		// A grenade or molotov: thrown where they look, one from those carried.
+		CEWorld::FCEWeaponUse Use;
+		if (!CEWorld::DescribeWeaponUse(*Data, GetEquippedWeapon(), Use) || Use.Explosion.IsNull()) return;
+		if (CEWorld::InventoryCount(GetInventory(), GetEquippedWeapon()) <= 0) return;
+		NextServerAttack = Now + 1.0;
+		FVector Eyes = GetActorLocation();
+		FRotator View = GetActorRotation();
+		if (PC) PC->GetPlayerViewPoint(Eyes, View);
+		// Lobbed a little above where they look.
+		const FVector Launch = (View + FRotator(12.0, 0.0, 0.0)).Vector() * FMath::Clamp(Use.Speed, 900.0, 2000.0);
+		const double G = FMath::Max(Use.Gravity, 300.0);
+		const FFormKey Thrown = GetEquippedWeapon();
+		RemoveItem(Thrown, 1);
+		FCombatTactics::FFlight& F = Tactics.Flights.AddDefaulted_GetRef();
+		F.At = Eyes + View.Vector() * 50.0;
+		F.Velocity = Launch;
+		F.Gravity = G;
+		F.Until = Now + 6.0;
+		F.Damage = Use.Damage;
+		F.Weapon = Thrown;
+		F.Explosion = Use.Explosion;
+		F.FuseAt = Use.Fuse > 0.0 ? Now + Use.Fuse : 0.0;
+		PlayGraphEvent(TEXT("throwStart"));
+		if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Weapon.AttackSound.IsNull()) State->PlaySoundForAll(Weapon.AttackSound, nullptr, this);
+		MulticastProjectile(F.At, Launch, float(G), Use.ProjectileModel.IsEmpty() ? Weapon.Model : Use.ProjectileModel, 6.f);
+		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: throws %s"), *Weapon.EditorId);
+		return;
+	}
 	if (!bGun)
 	{
 		// A swing, as soon as the graph takes one (TickMeleeSwing): at once from standing, after this one if swinging.
@@ -778,9 +845,82 @@ void ACECharacter::ServerAttack_Implementation()
 	const FName AttackEvent(TEXT("attackStart"));
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: attack event %s"), *AttackEvent.ToString());
 	PlayGraphEvent(AttackEvent);
+	CEWorld::FCEWeaponUse Use;
+	const bool bUse = Data && bWeapon && CEWorld::DescribeWeaponUse(*Data, GetEquippedWeapon(), Use);
+	if (bUse && Use.bFlame)
+	{
+		PlayerFlame(Use, Now);
+		return;
+	}
 	// The shot as everyone hears it.
 	if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Weapon.AttackSound.IsNull()) State->PlaySoundForAll(Weapon.AttackSound, nullptr, this);
+	if (bUse && Use.bFlies && !Use.Explosion.IsNull())
+	{
+		// A missile, a mini nuke: flies where they look and goes off where it lands.
+		FVector Eyes = GetActorLocation();
+		FRotator View = GetActorRotation();
+		if (PC) PC->GetPlayerViewPoint(Eyes, View);
+		FCombatTactics::FFlight& F = Tactics.Flights.AddDefaulted_GetRef();
+		F.At = Eyes + View.Vector() * 80.0;
+		F.Velocity = View.Vector() * Use.Speed;
+		F.Gravity = Use.Gravity;
+		F.Until = Now + FMath::Max(1.0, Use.Range / Use.Speed);
+		F.Damage = Use.Damage;
+		F.Weapon = Use.Weapon;
+		F.Explosion = Use.Explosion;
+		F.FuseAt = Use.Fuse > 0.0 ? Now + Use.Fuse : 0.0;
+		MulticastProjectile(F.At, F.Velocity, float(F.Gravity), Use.ProjectileModel, float(F.Until - Now));
+		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: launches %s"), *Weapon.EditorId);
+		return;
+	}
 	LandPlayerAttack(true, Weapon, bWeapon);
+}
+
+void ACECharacter::PlayerFlame(const CEWorld::FCEWeaponUse& Use, double Now)
+{
+	ACEPlayerController* PC = Cast<ACEPlayerController>(Controller);
+	FVector Eyes = GetActorLocation();
+	FRotator View = GetActorRotation();
+	if (PC) PC->GetPlayerViewPoint(Eyes, View);
+	const FVector Dir = View.Vector();
+	const FVector Right = FRotationMatrix(View).GetUnitAxis(EAxis::Y);
+	const FVector Muzzle = Eyes + Dir * 60.0 + Right * 12.0 - FVector(0.0, 0.0, 15.0);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEPlayerFlame), false, this);
+	FVector End = Eyes + Dir * FMath::Max(Use.Range, 400.0);
+	FHitResult Wall;
+	if (GetWorld()->LineTraceSingleByChannel(Wall, Eyes, End, ECC_WorldStatic, Params)) End = Wall.ImpactPoint;
+	TArray<FHitResult> InStream;
+	GetWorld()->SweepMultiByObjectType(InStream, Eyes, End, FQuat::Identity, FCollisionObjectQueryParams(ECC_Pawn), FCollisionShape::MakeSphere(45.f), Params);
+	// A second's worth of damage over its moments of fire, to all in the stream; each may catch alight.
+	const float Damage = FMath::Max(1.f, Use.Damage * float(Use.ShotInterval) * 4.f);
+	TSet<ACECharacter*> Burned;
+	for (const FHitResult& H : InStream)
+	{
+		ACECharacter* C = Cast<ACECharacter>(H.GetActor());
+		if (!C || C == this || C->bDead || Burned.Contains(C)) continue;
+		Burned.Add(C);
+		C->ApplyDamage(Damage, this, Use.Weapon);
+		if (FMath::FRand() < 0.08f) C->SetOnFire(5.f, FMath::Max(3.f, Use.Damage * 0.5f), this);
+	}
+	if (UCEFireSystem* Fire = UCEFireSystem::Get(this))
+	{
+		Fire->IgniteNear(End, 120.f, this);
+		if (Wall.bBlockingHit && Wall.ImpactNormal.Z > 0.6 && FMath::FRand() < 0.04f) Fire->StartFire(Wall.ImpactPoint, 90.f, 4.f, 6.f, this, 3);
+	}
+	NextServerAttack = Now + Use.ShotInterval;
+	if (Now - Tactics.LastFlameFx > 0.12)
+	{
+		Tactics.LastFlameFx = Now;
+		MulticastFlame(Muzzle, (End - Muzzle).GetSafeNormal());
+	}
+	if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && Now - Tactics.LastFlameSound > 0.6)
+	{
+		Tactics.LastFlameSound = Now;
+		const FFormKey Sound = !Use.Info.AttackLoopSound.IsNull() ? Use.Info.AttackLoopSound : Use.Info.AttackSound;
+		if (!Sound.IsNull()) State->PlaySoundForAll(Sound, nullptr, this);
+	}
+	if (Log() && (Burned.Num() || Now - Tactics.LastFlameSound < 0.01)) UE_LOG(LogCEWorld, Log, TEXT("Combat player: flames %s (%.0f cm, stopped by %s): %d in it, %.1f each"),
+		*Use.Info.EditorId, FVector::Dist(Eyes, End), Wall.bBlockingHit ? *GetNameSafe(Wall.GetActor()) : TEXT("nothing"), Burned.Num(), Damage);
 }
 
 void ACECharacter::StartMeleeSwing(FName AttackEvent, double Now)
@@ -933,7 +1073,7 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 			bHit = GetWorld()->SweepSingleByObjectType(Hit, Eyes, Eyes + Dir * Range, FQuat::Identity, Objects, FCollisionShape::MakeSphere(25.f), Params);
 		}
 	}
-	const float Damage = bWeapon && Weapon.Damage > 0 ? float(Weapon.Damage) : CombatSetup ? CombatSetup->UnarmedDamage : 4.f;
+	const float Damage = bWeapon && Weapon.TotalDamage() > 0 ? float(Weapon.TotalDamage()) : CombatSetup ? CombatSetup->UnarmedDamage : 4.f;
 	if (bGun)
 	{
 		// The tracer (from a little below and right of the view, where the gun is), and rounds passing those near the line.

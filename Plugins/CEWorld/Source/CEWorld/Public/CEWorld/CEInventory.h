@@ -62,6 +62,11 @@ namespace CEWorld
 		/** Flying rounds: cm/s, gravity (cm/s², downward), and the model that flies. */
 		double Speed = 0.0, Gravity = 0.0;
 		FString ProjectileModel;
+		/** Thrown (a grenade, a molotov): lobbed, it goes off where it lands. */
+		bool bThrown = false;
+		/** What its round does where it lands (EXPL), and its fuse (seconds; 0 on impact). */
+		FFormKey Explosion;
+		double Fuse = 0.0;
 		/** Cm: how far its projectile carries (a flamer's stream ~7 m; a gun's round 140 m). */
 		double Range = 0.0;
 		/** Seconds between shots as an NPC fires it (automatic ones fast), and the rounds a magazine holds. */

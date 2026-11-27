@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "CEFire.h"
 #include "CEWorld/CEInputCodes.h"
 #include "CEData/McmPresets.h"
 #include "CEWorkshopMode.h"
@@ -1735,6 +1736,31 @@ void ACEPlayerController::ServerPlayAnimation_Implementation(const FString& Anim
 	ClientShowMessage(Text);
 }
 
+void ACEPlayerController::bring(const FString& Reference, float Distance)
+{
+	const FFormKey Key = CEData::ParseFormKey(Reference);
+	APawn* Me = GetPawn();
+	if (Key.IsNull() || !Me || !HasAuthority()) return;
+	const FRotator View(0.0, GetControlRotation().Yaw, 0.0);
+	FVector At = Me->GetActorLocation() + View.Vector() * Distance;
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+	{
+		FPlacement Where;
+		Where.Position = CEWorld::ToGamePosition(At);
+		Scripts->SetReferencePlacement(Key, Where);
+	}
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		if (It->GetScriptReference() != Key) continue;
+		FHitResult Floor;
+		if (GetWorld()->LineTraceSingleByChannel(Floor, At + FVector(0, 0, 150), At - FVector(0, 0, 400), ECC_WorldStatic)) It->PlaceFeetAt(Floor.ImpactPoint);
+		else It->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
+		UE_LOG(LogTemp, Log, TEXT("bring: %s to %s"), *Key.ToString(), *At.ToString());
+		return;
+	}
+	UE_LOG(LogTemp, Log, TEXT("bring: %s placed at %s (no character loaded)"), *Key.ToString(), *At.ToString());
+}
+
 void ACEPlayerController::placeatme(const FString& Base, float Distance)
 {
 	const FFormKey Key = CEData::ParseFormKey(Base);
@@ -1747,6 +1773,15 @@ void ACEPlayerController::placeatme(const FString& Base, float Distance)
 	ACECharacter* Npc = nullptr;
 	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
 	{
+		// An explosion goes off there, on the ground.
+		FHitResult Ground;
+		FVector Spot = At;
+		if (GetWorld()->LineTraceSingleByChannel(Ground, At + FVector(0, 0, 100), At - FVector(0, 0, 400), ECC_WorldStatic)) Spot = Ground.ImpactPoint + FVector(0, 0, 10);
+		if (UCEFireSystem* Fire = UCEFireSystem::Get(this); Fire && Fire->Explode(Spot, Key, nullptr, FFormKey()))
+		{
+			UE_LOG(LogTemp, Log, TEXT("placeatme: explosion %s at %s"), *Key.ToString(), *Spot.ToString());
+			return;
+		}
 		const FFormKey Placed = Scripts->PlaceNewReference(Key, UCEScriptSubsystem::PlayerReference());
 		if (!Placed.IsNull())
 		{

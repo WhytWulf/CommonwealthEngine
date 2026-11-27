@@ -3,6 +3,7 @@
 // covering fire while one advances, a flanker, falling back hurt). Creatures and robots keep to their weapon's range.
 #include "CECharacter.h"
 #include "CEGameState.h"
+#include "CEFire.h"
 #include "CECombatSetup.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
@@ -84,7 +85,7 @@ void ACECharacter::KnowWeapons()
 {
 	if (Tactics.WeaponsRevision == InventoryRevision) return;
 	Tactics.WeaponsRevision = InventoryRevision;
-	Tactics.bHasRanged = Tactics.bHasMelee = false;
+	Tactics.bHasRanged = Tactics.bHasMelee = Tactics.bHasThrown = false;
 	const TSharedPtr<const FCEGameData> Data = TacticsGameData(*this);
 	if (!Data) { Tactics.WeaponsRevision = MAX_uint32; return; }
 	float BestRanged = -1.f, BestMelee = -1.f;
@@ -93,7 +94,14 @@ void ACECharacter::KnowWeapons()
 		CEWorld::FCEWeaponUse Use;
 		if (!CEWorld::DescribeWeaponUse(*Data, Item.Item.ToKey(), Use)) continue;
 		const EWeaponAnimation A = Use.Info.Animation;
-		if (A == EWeaponAnimation::Grenade || A == EWeaponAnimation::Mine) continue;
+		if (A == EWeaponAnimation::Mine) continue;
+		if (Use.bThrown)
+		{
+			// Something that goes off (its projectile's explosion): the hardest-hitting one.
+			if (Use.Explosion.IsNull()) continue;
+			if (!Tactics.bHasThrown || Use.Damage > Tactics.Thrown.Damage) { Tactics.Thrown = Use; Tactics.bHasThrown = true; }
+			continue;
+		}
 		if (Use.bRanged)
 		{
 			// Rounds a second times damage: a minigun over a pipe pistol, a flamer over nothing.
@@ -113,6 +121,7 @@ void ACECharacter::KnowWeapons()
 			IsTactician() ? TEXT("fights as people do") : TEXT("keeps to its range"),
 			Tactics.bHasRanged ? *Tactics.Ranged.Info.EditorId : TEXT("-"), Tactics.Ranged.bFlame ? TEXT("flame") : Tactics.Ranged.bFlies ? TEXT("flying rounds") : TEXT("rounds"), Tactics.Ranged.Range,
 			Tactics.Ranged.ShotInterval, Tactics.Ranged.Capacity, Tactics.bHasMelee ? *Tactics.Melee.Info.EditorId : TEXT("-"));
+		if (Tactics.bHasThrown) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: throws %s"), *GetScriptReference().ToString(), *Tactics.Thrown.Info.EditorId);
 	}
 }
 
@@ -191,6 +200,23 @@ void ACECharacter::TickFlights(float DeltaSeconds, double Now)
 		FHitResult Hit;
 		// A little round: whoever it brushes past is hit.
 		const bool bHit = GetWorld()->SweepSingleByObjectType(Hit, F.At, Next, FQuat::Identity, Objects, FCollisionShape::MakeSphere(8.f), Params);
+		if (!F.Explosion.IsNull() && (bHit || Now >= F.Until || (F.FuseAt > 0.0 && Now >= F.FuseAt)))
+		{
+			// A grenade or molotov: it goes off where it lands (a fused one lies there till then).
+			if (bHit && F.FuseAt > Now && Hit.ImpactNormal.Z > 0.5)
+			{
+				F.At = FVector(Hit.ImpactPoint) + FVector(0, 0, 5);
+				F.Velocity = FVector::ZeroVector;
+				F.Gravity = 0.0;
+				F.Until = F.FuseAt;
+				continue;
+			}
+			const FVector Where = bHit ? FVector(Hit.ImpactPoint) + FVector(Hit.ImpactNormal) * 10.0 : F.At;
+			if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->Explode(Where, F.Explosion, this, F.Weapon);
+			if (CombatLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: its %s goes off"), *GetScriptReference().ToString(), *F.Weapon.ToString());
+			Tactics.Flights.RemoveAtSwap(i);
+			continue;
+		}
 		if (bHit || Now >= F.Until)
 		{
 			ACECharacter* Victim = bHit ? Cast<ACECharacter>(Hit.GetActor()) : nullptr;
@@ -383,14 +409,27 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 	FVector End = Muzzle + Dir * Use.Range;
 	if (Use.bFlame)
 	{
-		// The stream: whoever is in it, as far as it reaches (it doesn't go through walls).
-		FCollisionObjectQueryParams Objects;
-		Objects.AddObjectTypesToQuery(ECC_WorldStatic);
-		Objects.AddObjectTypesToQuery(ECC_Pawn);
-		if (GetWorld()->SweepSingleByObjectType(Hit, Muzzle, End, FQuat::Identity, Objects, FCollisionShape::MakeSphere(45.f), Params))
+		// The stream: as far as it reaches, or a wall; whoever is in it up to there (a wide sweep for people only: one
+		// against the world too would stop on the ground in front of it).
+		FHitResult Wall;
+		if (GetWorld()->LineTraceSingleByChannel(Wall, Muzzle, End, ECC_WorldStatic, Params)) End = Wall.ImpactPoint;
+		FCollisionObjectQueryParams Pawns;
+		Pawns.AddObjectTypesToQuery(ECC_Pawn);
+		TArray<FHitResult> InStream;
+		GetWorld()->SweepMultiByObjectType(InStream, Muzzle, End, FQuat::Identity, Pawns, FCollisionShape::MakeSphere(45.f), Params);
+		for (const FHitResult& H : InStream)
 		{
-			Victim = Cast<ACECharacter>(Hit.GetActor());
-			End = Hit.Location;
+			ACECharacter* C = Cast<ACECharacter>(H.GetActor());
+			if (!C || C == this || C->bDead) continue;
+			if (!Victim || C == Target) { Victim = C; Hit = H; }
+		}
+		if (!Victim) Hit = Wall;
+		// Where it splashes: dry brush, oil, gas there catch.
+		if (UCEFireSystem* Fire = UCEFireSystem::Get(this))
+		{
+			Fire->IgniteNear(End, 120.f, this);
+			// Now and then the splash keeps burning a moment on the ground.
+			if (Wall.bBlockingHit && Wall.ImpactNormal.Z > 0.6 && FMath::FRand() < 0.04f) Fire->StartFire(Wall.ImpactPoint, 90.f, 4.f, 6.f, this, 3);
 		}
 		if (Now - Tactics.LastFlameFx > 0.12)
 		{
@@ -447,11 +486,51 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 		// A flamer's damage is a second's worth spread over its moments of fire.
 		const float Damage = Use.bFlame ? Use.Damage * float(Use.ShotInterval) * 4.f : Use.Damage;
 		Victim->ApplyDamage(FMath::Max(1.f, Damage), this, Use.Weapon);
+		// Caught in the flames: a chance each moment of catching alight.
+		if (Use.bFlame && FMath::FRand() < 0.08f) Victim->SetOnFire(5.f, FMath::Max(3.f, Use.Damage * 0.5f), this);
 	}
 	SuppressAlong(this, Muzzle, End, Victim);
 	if (CombatLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: %s %s at %s (%.1f deg spread%s), hits %s"), *GetScriptReference().ToString(), Use.bFlame ? TEXT("flames") : TEXT("fires"),
 		*Use.Info.EditorId, *Target->GetScriptReference().ToString(), Spread, bCovering ? TEXT(", covering fire") : TEXT(""),
 		Victim ? *Victim->GetScriptReference().ToString() : Hit.bBlockingHit ? *GetNameSafe(Hit.GetActor()) : TEXT("nothing"));
+}
+
+bool ACECharacter::TryThrow(ACECharacter* Target, double Now)
+{
+	if (!Tactics.bHasThrown || !Target || Now < Tactics.NextThrow || !HasAuthority()) return false;
+	const CEWorld::FCEWeaponUse& Use = Tactics.Thrown;
+	const FVector From = GetActorLocation() + FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.8);
+	const FVector To = Target->GetActorLocation() - FVector(0, 0, Target->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.8);
+	const double Distance = FVector::Dist2D(From, To);
+	// In reach, not so close it'd catch itself; and not too often (one every 8-15 s, sometimes not at all).
+	Tactics.NextThrow = Now + FMath::FRandRange(8.0, 15.0);
+	if (Distance < 600.0 || Distance > FMath::Min(Use.Range > 0.0 ? Use.Range : 2500.0, 2500.0) || FMath::FRand() > 0.5f) return false;
+	if (FriendInLineOfFire(Target->GetActorLocation(), Target) || !Inventory.ContainsByPredicate([&](const FCEInventoryItem& I) { return I.Item.ToKey() == Use.Weapon && I.Count > 0; })) { Tactics.WeaponsRevision = MAX_uint32; return false; }
+	// A lob: up at 35-45 degrees, fast enough to land at their feet (a little off).
+	const double G = FMath::Max(Use.Gravity, 300.0);
+	const double Angle = FMath::DegreesToRadians(FMath::FRandRange(35.0, 45.0));
+	const double Dz = To.Z - From.Z;
+	const double Denom = 2.0 * FMath::Square(FMath::Cos(Angle)) * (Distance * FMath::Tan(Angle) - Dz);
+	if (Denom <= 1.0) return false;
+	const double Speed = FMath::Min(FMath::Sqrt(G * Distance * Distance / Denom), 3000.0);
+	const FVector Flat = ((To - From) * FVector(1, 1, 0)).GetSafeNormal();
+	const FVector Velocity = FMath::VRandCone(Flat * FMath::Cos(Angle) + FVector(0, 0, FMath::Sin(Angle)), FMath::DegreesToRadians(3.f)) * Speed;
+	RemoveItem(Use.Weapon, 1);
+	FCombatTactics::FFlight& F = Tactics.Flights.AddDefaulted_GetRef();
+	F.At = From;
+	F.Velocity = Velocity;
+	F.Gravity = G;
+	F.Until = Now + 6.0;
+	F.Damage = Use.Damage;
+	F.Weapon = Use.Weapon;
+	F.Explosion = Use.Explosion;
+	F.FuseAt = Use.Fuse > 0.0 ? Now + Use.Fuse : 0.0;
+	PlayGraphEvent(TEXT("throwStart"));
+	if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Use.Info.AttackSound.IsNull()) State->PlaySoundForAll(Use.Info.AttackSound, nullptr, this);
+	MulticastProjectile(From, Velocity, float(G), Use.ProjectileModel.IsEmpty() ? Use.Info.Model : Use.ProjectileModel, 6.f);
+	if (CombatLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: throws %s at %s (%.0f cm)"), *GetScriptReference().ToString(), *Use.Info.EditorId,
+		*Target->GetScriptReference().ToString(), Distance);
+	return true;
 }
 
 const ACECharacter* ACECharacter::FriendInLineOfFire(const FVector& Aim, const ACECharacter* Target) const
@@ -496,6 +575,7 @@ void ACECharacter::TryFire(ACECharacter* Target, const CEWorld::FCEWeaponUse& Us
 		if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: reloads %s"), *GetScriptReference().ToString(), *Use.Info.EditorId);
 		return;
 	}
+	if (!bCovering && TryThrow(Target, Now)) { Tactics.NextShot = Now + 1.2; return; }
 	FireWeapon(Target, Use, Now, bCovering);
 	if (Tactics.Magazine != MAX_int32) --Tactics.Magazine;
 	if (Use.bFlame) { Tactics.NextShot = Now + Use.ShotInterval; return; }

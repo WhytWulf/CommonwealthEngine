@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameMode.h"
+#include "CEFire.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEPlayerController.h"
@@ -346,6 +347,14 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			const IConsoleVariable* Autosave = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Save.Autosave"));
 			if (!Autosave || Autosave->GetInt()) SaveGame(TEXT("Autosave"), true);
+		};
+		Scripts->PlaceExplosion = [this](const FFormKey& Explosion, const FVector3f& Where, const FFormKey& Source)
+		{
+			UCEFireSystem* Fire = UCEFireSystem::Get(this);
+			if (!Fire) return;
+			ACECharacter* By = nullptr;
+			for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It) if (It->GetScriptReference() == Source) { By = *It; break; }
+			Fire->Explode(CEWorld::ToUnrealPosition(Where), Explosion, By, FFormKey());
 		};
 		// The character the host player looks at (within 30 m): LL_FourPlay's crosshair functions.
 		Scripts->CrosshairReference = [Host]() -> FFormKey

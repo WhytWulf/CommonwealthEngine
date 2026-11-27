@@ -167,21 +167,27 @@ bool CEWorld::DescribeWeaponUse(const FCEGameData& Data, const FFormKey& Weapon,
 	if (!ReadItem(Data, Weapon, Out.Info) || Out.Info.Kind != EItemKind::Weapon) return false;
 	ApplyWeaponMods(Data, Out.Info);
 	Out.Weapon = Weapon;
-	Out.Damage = float(Out.Info.Damage);
+	Out.Damage = float(Out.Info.TotalDamage());
 	Out.Capacity = Out.Info.Capacity;
 	Out.bRanged = Out.Info.Animation == EWeaponAnimation::Gun || Out.Info.Animation == EWeaponAnimation::Bow;
-	if (!Out.bRanged) return true;
-	// The round's projectile: how far it goes, and whether it's a flame.
+	Out.bThrown = Out.Info.Animation == EWeaponAnimation::Grenade;
+	if (!Out.bRanged && !Out.bThrown) return true;
+	// The round's projectile (the weapon's own, else its ammo's): how far it goes, whether it's a flame, what it sets off.
 	FItemRecordInfo Ammo;
 	FRecordData Record;
 	FString Error;
 	FProjectileInfo Projectile;
-	if (ReadItem(Data, Out.Info.Ammo, Ammo) && !Ammo.Projectile.IsNull() && Data.GetDatabase().Read(Ammo.Projectile, Record, Error)
-		&& CEData::DecodeProjectile(Record, Projectile))
+	FFormKey ProjectileForm = Out.Info.Projectile;
+	if (ProjectileForm.IsNull() && ReadItem(Data, Out.Info.Ammo, Ammo)) ProjectileForm = Ammo.Projectile;
+	if (!ProjectileForm.IsNull() && Data.GetDatabase().Read(ProjectileForm, Record, Error) && CEData::DecodeProjectile(Record, Projectile))
 	{
+		Out.Explosion = Projectile.Explosion;
+		Out.Fuse = Projectile.Fuse();
 		Out.bFlame = (Projectile.Type & (FProjectileInfo::Flame | FProjectileInfo::Cone)) != 0;
 		Out.Range = Projectile.Range * UnitsToCm;
-		Out.bFlies = !Out.bFlame && (Projectile.Type & (FProjectileInfo::Missile | FProjectileInfo::Lobber | FProjectileInfo::Arrow)) != 0;
+		// (Bullets are "missiles" too, but fast: those are there at once.)
+		Out.bFlies = Out.bThrown || (!Out.bFlame && (Projectile.Type & (FProjectileInfo::Missile | FProjectileInfo::Lobber | FProjectileInfo::Arrow)) != 0
+			&& (Projectile.Speed * UnitsToCm < 12000.0 || !Projectile.Explosion.IsNull()));
 		Out.Speed = FMath::Max(300.0, double(Projectile.Speed) * UnitsToCm);
 		Out.Gravity = FMath::Max(0.f, Projectile.Gravity) * 980.0;
 		Out.ProjectileModel = Projectile.Model;

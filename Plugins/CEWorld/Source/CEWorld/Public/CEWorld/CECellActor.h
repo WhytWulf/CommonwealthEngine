@@ -218,6 +218,8 @@ public:
 	 * excludes). Worked out once per keyword list.
 	 */
 	const TArray<FFlammable>& GetFlammables(const FString& Keywords);
+	/** As GetFlammables, worked out each time (no cache): any placed meshes by model file name. */
+	TArray<FFlammable> FindPlacedByModel(const FString& Keywords) const;
 	/**
 	 * Debugging: placed things near a point big enough to stop a character (knee high and up) that a character-sized
 	 * sweep into passes through, each as "mesh (type ref): why".

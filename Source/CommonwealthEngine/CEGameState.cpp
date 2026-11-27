@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameState.h"
+#include "CEFire.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEPlayerController.h"
@@ -758,4 +759,19 @@ void ACEGameState::ApplyDoors(bool bSnap)
 	{
 		ClientCell->SetDoorOpen(Door.Door.ToFormKey(), Door.bOpen, !bSnap);
 	}
+}
+
+void ACEGameState::MulticastFireStarted_Implementation(int32 Id, FVector_NetQuantize At, float Radius, float Seconds)
+{
+	if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->ShowFire(Id, At, Radius, Seconds);
+}
+
+void ACEGameState::MulticastFireOut_Implementation(int32 Id)
+{
+	if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->HideFire(Id);
+}
+
+void ACEGameState::MulticastExplosion_Implementation(FVector_NetQuantize At, float Radius, bool bFire)
+{
+	if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->ShowExplosion(At, Radius, bFire);
 }

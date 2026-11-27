@@ -39,8 +39,12 @@ struct CEDATA_API FItemRecordInfo
 	int32 Capacity = 0;
 	/** DNAM: the range AI uses it at (game units; the flamer's 100..500) and the pause before a shot. */
 	float MinRange = 0.f, MaxRange = 0.f, AttackDelay = 0.f;
-	/** Ammo: the projectile it fires (DNAM). */
+	/** Ammo: the projectile it fires (DNAM). Weapons: the projectile they fire instead of their ammo's (FNAM; a
+	 *  grenade's, which has no ammo). */
 	FFormKey Projectile;
+	/** Damage of other types (DAMA: energy, fire...; a laser's is all there), on top of Damage. */
+	int32 TypedDamage = 0;
+	int32 TotalDamage() const { return Damage + TypedDamage; }
 	/** DNAM flags (0x8000 automatic, 0x20000 can't drop, 0x80000 embedded...). */
 	uint32 WeaponFlags = 0;
 	/** Sounds (SNDR): picking it up and putting it down (YNAM/ZNAM, any item); a weapon's attack (positional, and the
@@ -80,6 +84,42 @@ struct CEDATA_API FProjectileInfo
 	float Range = 0.f;
 	/** What flies (a bloatfly's maggot, a missile), mesh data path; empty for beams. */
 	FString Model;
+	/** Flags: it explodes (Explosion), and on its timer rather than on impact (a frag grenade; a molotov breaks). */
+	enum : uint16 { Explodes = 0x2, AltTrigger = 0x4 };
+	/** What it does where it lands (EXPL: a grenade's blast, a molotov's fire), and its timer (seconds). */
+	FFormKey Explosion;
+	float ExplosionTimer = 0.f;
+	/** Seconds after it's fired that it goes off (0: when it hits something). */
+	float Fuse() const { return (Flags & AltTrigger) ? ExplosionTimer : 0.f; }
+	/** Its glow in flight (LIGH). */
+	FFormKey Light;
+};
+
+/** An explosion (EXPL DATA): its blast, and what it leaves behind (a molotov's fire hazard). Distances in game units. */
+struct CEDATA_API FExplosionInfo
+{
+	FString EditorId;
+	FString Model;
+	FFormKey Light, Sound, Sound2, ImpactData;
+	/** Placed where it went off: a hazard (HAZD, fire), an object. */
+	FFormKey PlacedObject;
+	FFormKey SpawnProjectile;
+	float Force = 0.f, Damage = 0.f;
+	/** Full damage within the inner radius, falling to none at the outer. */
+	float InnerRadius = 0.f, OuterRadius = 0.f;
+	uint32 Flags = 0;
+};
+
+/** A hazard (HAZD DNAM): an area that hurts (fire left by a molotov, gas) for a while. Distances in game units. */
+struct CEDATA_API FHazardInfo
+{
+	FString EditorId;
+	FString Model;
+	uint32 Limit = 0;
+	float Radius = 0.f, Lifetime = 0.f, TargetInterval = 0.f;
+	uint32 Flags = 0;
+	/** What it does to those in it (SPEL / ENCH), its light and sound. */
+	FFormKey Spell, Light, Sound;
 };
 
 /** One entry of an inventory list (CNTO): an item, or a leveled list to pick from, and how many. */
@@ -126,6 +166,8 @@ namespace CEData
 	/** A record's inventory list (CNTO entries: NPC_, CONT). */
 	CEDATA_API bool DecodeObjectMod(const FRecordData& Record, FObjectModInfo& Out);
 	CEDATA_API bool DecodeProjectile(const FRecordData& Record, FProjectileInfo& Out);
+	CEDATA_API bool DecodeExplosion(const FRecordData& Record, FExplosionInfo& Out);
+	CEDATA_API bool DecodeHazard(const FRecordData& Record, FHazardInfo& Out);
 	/** A weapon's or NPC's object template (OBTE/OBTS): the mods its default combination includes. */
 	CEDATA_API void DecodeDefaultTemplateMods(const FRecordData& Record, TArray<FFormKey>& Out);
 	CEDATA_API void DecodeInventory(const FRecordData& Record, TArray<FInventoryEntry>& Out);

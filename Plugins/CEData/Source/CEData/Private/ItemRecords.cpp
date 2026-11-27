@@ -104,6 +104,16 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 		if (R.Read(D, 63, Value)) Out.Value = int32(Value);
 		uint16 Damage = 0;
 		if (R.Read(D, 67, Damage)) Out.Damage = Damage;
+		// DAMA: (damage type, amount) pairs.
+		const TConstArrayView<uint8> Typed = R.Get(MakeTag("DAMA"));
+		for (int32 o = 0; o + 8 <= Typed.Num(); o += 8)
+		{
+			uint32 Amount = 0;
+			FMemory::Memcpy(&Amount, Typed.GetData() + o + 4, 4);
+			if (Amount < 100000) Out.TypedDamage += int32(Amount);
+		}
+		// FNAM: animation timings, then the projectile count (28) and the projectile it fires instead of its ammo's (29).
+		if (const FFormKey Override = R.GetFormKey(MakeTag("FNAM"), 29); !Override.IsNull()) Out.Projectile = Override;
 		// After the damage: sound level (4 bytes), then the sounds.
 		Out.AttackSound = R.GetFormKey(D, 73);
 		Out.Attack2DSound = R.GetFormKey(D, 77);
@@ -215,7 +225,49 @@ bool CEData::DecodeProjectile(const FRecordData& R, FProjectileInfo& Out)
 	R.Read(D, 4, Out.Gravity);
 	R.Read(D, 8, Out.Speed);
 	R.Read(D, 12, Out.Range);
+	Out.Light = R.GetFormKey(D, 16);
+	R.Read(D, 28, Out.ExplosionTimer);
+	Out.Explosion = R.GetFormKey(D, 32);
 	Out.Model = ItemModelPath(R, MakeTag("MODL"));
+	return true;
+}
+
+bool CEData::DecodeExplosion(const FRecordData& R, FExplosionInfo& Out)
+{
+	if (R.Type != MakeTag("EXPL")) return false;
+	Out = FExplosionInfo();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	Out.Model = ItemModelPath(R, MakeTag("MODL"));
+	const uint32 D = MakeTag("DATA");
+	Out.Light = R.GetFormKey(D, 0);
+	Out.Sound = R.GetFormKey(D, 4);
+	Out.Sound2 = R.GetFormKey(D, 8);
+	Out.ImpactData = R.GetFormKey(D, 12);
+	Out.PlacedObject = R.GetFormKey(D, 16);
+	Out.SpawnProjectile = R.GetFormKey(D, 20);
+	R.Read(D, 24, Out.Force);
+	R.Read(D, 28, Out.Damage);
+	R.Read(D, 32, Out.InnerRadius);
+	R.Read(D, 36, Out.OuterRadius);
+	R.Read(D, 48, Out.Flags);
+	return true;
+}
+
+bool CEData::DecodeHazard(const FRecordData& R, FHazardInfo& Out)
+{
+	if (R.Type != MakeTag("HAZD")) return false;
+	Out = FHazardInfo();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	Out.Model = ItemModelPath(R, MakeTag("MODL"));
+	const uint32 D = MakeTag("DNAM");
+	R.Read(D, 0, Out.Limit);
+	R.Read(D, 4, Out.Radius);
+	R.Read(D, 8, Out.Lifetime);
+	R.Read(D, 16, Out.TargetInterval);
+	R.Read(D, 20, Out.Flags);
+	Out.Spell = R.GetFormKey(D, 24);
+	Out.Light = R.GetFormKey(D, 28);
+	Out.Sound = R.GetFormKey(D, 36);
 	return true;
 }
 

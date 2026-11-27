@@ -495,6 +495,12 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		const FFormKey Base = ArgForm(C, FormArg);
 		if (Base.IsNull()) { C.Result = SV(); return; }
 		const int32 N = FMath::Max(1, Int(C, FormArg + 1, 1));
+		// An explosion goes off there (its reference is only for the script to hold).
+		if (PlaceExplosion && FormType(Base) == CEData::MakeTag("EXPL"))
+		{
+			FPlacement At;
+			if (LocateReference(Self(C), At)) PlaceExplosion(Base, At.Position, Self(C));
+		}
 		FFormKey Last;
 		// As in the game, the caller goes on once the new objects' OnInit has run (scripts read what it sets).
 		TArray<uint64> Inits;

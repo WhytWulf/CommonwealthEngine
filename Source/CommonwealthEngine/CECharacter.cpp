@@ -214,6 +214,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, HealthMax);
 	DOREPLIFETIME(ACECharacter, bDead);
 	DOREPLIFETIME(ACECharacter, bBleedingOut);
+	DOREPLIFETIME(ACECharacter, bOnFire);
 }
 
 void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
@@ -290,6 +291,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 	if (HasAuthority())
 	{
 		// NAF scene actors are held by their scene: no fighting or wandering off.
+		if (bOnFire) TickBurning(Now);
 		const bool bFighting = !NafPart.bActive && TickCombat(DeltaSeconds, Now);
 		if (IsNpc() && !bFighting && !bDead && !NafPart.bActive) TickSandbox(DeltaSeconds);
 	}

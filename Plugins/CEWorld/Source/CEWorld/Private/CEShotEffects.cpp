@@ -112,6 +112,8 @@ void UCEShotEffects::Flame(const UObject* WorldContext, const AActor* Owner, con
 		C->SetWorldLocationAndRotation(From, Facing);
 		if (!C->IsActive()) C->Activate(true);
 		S.Until = Until;
+		S.From = From;
+		S.Dir = Dir.GetSafeNormal();
 		return;
 	}
 	static TWeakObjectPtr<UNiagaraSystem> System;
@@ -124,7 +126,23 @@ void UCEShotEffects::Flame(const UObject* WorldContext, const AActor* Owner, con
 	C->SetWorldLocationAndRotation(From, Facing);
 	C->RegisterComponent();
 	C->Activate(true);
-	Self->Streams.Add({ C, Owner, Until });
+	FStream& S = Self->Streams.AddDefaulted_GetRef();
+	S.Component = C;
+	S.Owner = Owner;
+	S.Until = Until;
+	S.From = From;
+	S.Dir = Dir.GetSafeNormal();
+	S.Phase = FMath::FRand() * 100.f;
+	UPointLightComponent* Light = NewObject<UPointLightComponent>(H);
+	Light->SetIntensityUnits(ELightUnits::Candelas);
+	Light->SetLightColor(FLinearColor(1.f, 0.45f, 0.12f));
+	Light->SetAttenuationRadius(1100.f);
+	Light->SetSourceRadius(60.f);
+	Light->SetCastShadows(false);
+	Light->SetIntensity(0.f);
+	Light->SetupAttachment(H->GetRootComponent());
+	Light->RegisterComponent();
+	S.Light = Light;
 }
 
 void UCEShotEffects::Projectile(const UObject* WorldContext, const AActor* Shooter, const FVector& From, const FVector& Velocity, float Gravity, const FString& Model, float Seconds)
@@ -211,5 +229,15 @@ void UCEShotEffects::Tick(float DeltaTime)
 	{
 		UNiagaraComponent* C = S.Component.Get();
 		if (C && C->IsActive() && Now >= S.Until) C->Deactivate(); // the flames already thrown burn out
+		// Its glow: up quickly while it fires, dying down with the flames after; flickering.
+		const float Want = Now < S.Until ? 1.f : 0.f;
+		S.Glow = FMath::FInterpTo(S.Glow, Want, DeltaTime, Want > S.Glow ? 12.f : 3.f);
+		if (UPointLightComponent* L = S.Light.Get())
+		{
+			const float Flicker = 0.75f + 0.15f * FMath::Sin(float(Now) * 9.f + S.Phase) + 0.1f * FMath::FRand();
+			L->SetWorldLocation(S.From + S.Dir * 250.0);
+			L->SetIntensity(S.Glow * 260.f * Flicker);
+			L->SetVisibility(S.Glow > 0.01f);
+		}
 	}
 }

@@ -280,6 +280,14 @@ public:
 	/** Server: a quest's music (MusicType.Add / Remove) for everyone. */
 	void ChangeMusicForAll(const FFormKey& Music, bool bAdd);
 
+	/** Server -> everyone: fire on the ground (UCEFireSystem), it going out, an explosion. */
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastFireStarted(int32 Id, FVector_NetQuantize At, float Radius, float Seconds);
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastFireOut(int32 Id);
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastExplosion(FVector_NetQuantize At, float Radius, bool bFire);
+
 private:
 	UFUNCTION(NetMulticast, Unreliable)
 	void MulticastSound(FCENetForm Descriptor, FVector Location, bool bPlaced, AActor* Follow, int32 Instance);

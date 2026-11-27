@@ -345,6 +345,10 @@ public:
 	void Kill(ACECharacter* Killer);
 	/** Server: a dead player comes back at full health. */
 	void Revive();
+	/** Server: set alight (a flamer, a molotov, fire on the ground) for Seconds, Dps damage a second; longer if already
+	 *  burning. Water puts it out. Every machine shows the flames and their light (bOnFire replicates). */
+	void SetOnFire(float Seconds, float Dps, ACECharacter* Source);
+	bool IsOnFire() const { return bOnFire; }
 	/**
 	 * Bleedout (essential actors, by their record or a script's SetEssential): at no health they go down instead of dying
 	 * (ActionBleedoutStart; scripts hear OnEnterBleedout), out of the fight, and get up again after a while with some
@@ -450,6 +454,15 @@ private:
 	bool bDead = false;
 	UPROPERTY(Replicated)
 	bool bBleedingOut = false;
+	UPROPERTY(ReplicatedUsing = OnRep_OnFire)
+	bool bOnFire = false;
+	double BurnUntil = 0.0, NextBurnTick = 0.0;
+	float BurnDps = 0.f;
+	TWeakObjectPtr<ACECharacter> BurnSource;
+	UFUNCTION()
+	void OnRep_OnFire();
+	/** Server: burning hurts, and stops (its time up, in water, dead). */
+	void TickBurning(double Now);
 	bool bNoBleedoutRecovery = false;
 	double BleedoutRecoverAt = -1.0;
 	UFUNCTION()
@@ -537,8 +550,15 @@ private:
 			double Gravity = 0.0, Until = 0.0;
 			float Damage = 0.f;
 			FFormKey Weapon;
+			/** Goes off where it lands, or when its fuse runs out (a grenade, a molotov). */
+			FFormKey Explosion;
+			double FuseAt = 0.0;
 		};
 		TArray<FFlight> Flights;
+		/** What it throws (a molotov, a grenade; the best it carries), and when it may throw again. */
+		CEWorld::FCEWeaponUse Thrown;
+		bool bHasThrown = false;
+		double NextThrow = 0.0;
 		/** Whether its race (or itself) is people (ActorTypeNPC, SuperMutant, Synth): -1 not looked up yet. */
 		mutable int8 Tactician = -1;
 	} Tactics;
@@ -552,6 +572,10 @@ private:
 	void Wield(const FFormKey& Weapon);
 	/** One round (or a flamer's moment of fire) at Target; covering fire goes where they were last seen. */
 	void FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse& Use, double Now, bool bCovering);
+	/** Server: the player's flamer, a moment of it (the stream where they look). */
+	void PlayerFlame(const CEWorld::FCEWeaponUse& Use, double Now);
+	/** Server: lobs what it throws (Tactics.Thrown) at Target, if it has one, now is a good time, and it's in reach. */
+	bool TryThrow(ACECharacter* Target, double Now);
 	/** Someone it doesn't fight standing between it and Aim (it holds fire); null if the line is clear. */
 	const ACECharacter* FriendInLineOfFire(const FVector& Aim, const ACECharacter* Target) const;
 	/** Fires when the pace, the magazine and its facing let it; reloads when empty. */

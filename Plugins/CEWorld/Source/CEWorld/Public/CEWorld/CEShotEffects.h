@@ -55,6 +55,10 @@ private:
 		TWeakObjectPtr<UNiagaraComponent> Component;
 		TWeakObjectPtr<const AActor> Owner;
 		double Until = 0.0;
+		/** The stream's orange glow, a little way along it; and where it's pointed. */
+		TWeakObjectPtr<UPointLightComponent> Light;
+		FVector From = FVector::ZeroVector, Dir = FVector::ForwardVector;
+		float Glow = 0.f, Phase = 0.f;
 	};
 	struct FFlying
 	{

@@ -351,6 +351,9 @@ public:
 	TFunction<void()> RequestAutoSave;
 	/** Set by the game module: the reference under the host player's crosshair (LL_FourPlay.LastCrossHairRef). */
 	TFunction<FFormKey()> CrosshairReference;
+	/** A script placed an explosion (PlaceAtMe of an EXPL: a trap going off) at Where (game space), Source the reference
+	 *  it was placed at. The game sets it off. */
+	TFunction<void(const FFormKey& Explosion, const FVector3f& Where, const FFormKey& Source)> PlaceExplosion;
 	/** Set by the game module: whether the host player looks through their own eyes (Game.GetCameraState). */
 	TFunction<bool()> IsFirstPerson;
 	/**
