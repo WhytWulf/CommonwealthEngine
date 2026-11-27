@@ -750,7 +750,7 @@ namespace
 		// Plugin.esm:00ABCD, as the other console commands take forms.
 		FString Plugin, Id;
 		if (Name.Split(TEXT(":"), &Plugin, &Id) && Plugin.Contains(TEXT("."))) return FFormKey(FName(*Plugin), FParse::HexNumber(*Id) & 0xFFFFFF);
-		for (const char* Type : { "WEAP", "ARMO", "ALCH", "AMMO", "MISC", "NOTE", "KEYM", "BOOK" })
+		for (const char* Type : { "WEAP", "ARMO", "ALCH", "AMMO", "MISC", "NOTE", "KEYM", "BOOK", "SPEL", "ENCH", "INGR" })
 		{
 			const uint32 Tag = uint32(uint8(Type[0])) | (uint32(uint8(Type[1])) << 8) | (uint32(uint8(Type[2])) << 16) | (uint32(uint8(Type[3])) << 24);
 			const FFormKey Found = Data.GetDatabase().FindByEditorId(Tag, Name);
@@ -2351,6 +2351,8 @@ static ACECharacter* FindCharacterNamed(ACEPlayerController& PC, const FString& 
 		for (TActorIterator<ACECharacter> It(PC.GetWorld()); It; ++It)
 		{
 			if (!It->IsNpc() || !Data) continue;
+			// Its reference's form id (hex) names it exactly.
+			if (FCString::Strtoui64(*Who, nullptr, 16) == It->GetScriptReference().LocalId && !It->GetScriptReference().IsNull()) return *It;
 			FRecordData R;
 			if (!Data->GetDatabase().Read(It->GetActorBase(), R, Error) || !R.GetString(CEData::MakeTag("EDID")).Contains(Who)) continue;
 			const double D = PC.GetPawn() ? FVector::Dist(It->GetActorLocation(), PC.GetPawn()->GetActorLocation()) : 0.0;
@@ -2393,6 +2395,21 @@ void ACEPlayerController::hurt(const FString& Who, float Damage)
 	ACECharacter* Body = FindCharacterNamed(*this, Who);
 	if (!Body) { UE_LOG(LogCommonwealth, Warning, TEXT("hurt: no %s"), *Who); return; }
 	Body->ApplyDamage(Damage, Cast<ACECharacter>(GetPawn()), FFormKey());
+}
+
+void ACEPlayerController::cast(const FString& Spell, const FString& Who)
+{
+	if (!HasAuthority()) return;
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	const FFormKey Form = Data ? FindItem(*Data, Spell) : FFormKey();
+	if (!Body || Form.IsNull() || !Scripts) { UE_LOG(LogCommonwealth, Warning, TEXT("cast: no %s or %s"), *Spell, *Who); return; }
+	const ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+	const int32 N = Scripts->CastSpell(Form, Me ? Me->GetScriptReference() : FFormKey(), Body->GetScriptReference());
+	UE_LOG(LogCommonwealth, Log, TEXT("cast: %s on %s: %d effects"), *Form.ToString(), *Body->GetScriptReference().ToString(), N);
 }
 
 void ACEPlayerController::kill(const FString& Who)

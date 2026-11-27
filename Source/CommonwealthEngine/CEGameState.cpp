@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameState.h"
 #include "CEFire.h"
+#include "CEDestruction.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEPlayerController.h"
@@ -774,4 +775,9 @@ void ACEGameState::MulticastFireOut_Implementation(int32 Id)
 void ACEGameState::MulticastExplosion_Implementation(FVector_NetQuantize At, float Radius, bool bFire)
 {
 	if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->ShowExplosion(At, Radius, bFire);
+}
+
+void ACEGameState::MulticastDestructionStage_Implementation(FCENetForm Reference, const FString& Model, bool bGone, bool bRestore)
+{
+	if (UCEDestructionSystem* D = UCEDestructionSystem::Get(this)) D->ShowStage(Reference.ToFormKey(), Model, bGone, bRestore);
 }

@@ -32,7 +32,7 @@ public:
 	bool Explode(const FVector& At, const FFormKey& Explosion, ACECharacter* Instigator, const FFormKey& Weapon);
 	/** A fire on the ground at At: Radius cm, burning Seconds, hurting those in it (per second). Generation: how many
 	 *  times removed from what started it (it creeps outward less each time). */
-	void StartFire(const FVector& At, float Radius, float Seconds, float Dps, ACECharacter* Instigator, int32 Generation = 0);
+	void StartFire(const FVector& At, float Radius, float Seconds, float Dps, ACECharacter* Instigator, int32 Generation = 0, const FFormKey& Spell = FFormKey());
 	/** Heat at At reaching Radius cm: fuel there (oil, gas) goes off, dry brush catches. */
 	void IgniteNear(const FVector& At, float Radius, ACECharacter* Instigator);
 	/** Whether At is in a fire now (server). */
@@ -59,6 +59,8 @@ private:
 		double Until = 0.0, NextTick = 0.0, NextSpread = 0.0;
 		int32 Generation = 0;
 		TWeakObjectPtr<ACECharacter> Instigator;
+		/** What it does to those in it (its hazard's spell); none: Dps, and a chance of catching fire. */
+		FFormKey Spell;
 	};
 	TArray<FPatch> Patches;
 	int32 NextId = 1;

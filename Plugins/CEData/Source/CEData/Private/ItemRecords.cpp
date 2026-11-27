@@ -245,6 +245,7 @@ bool CEData::DecodeExplosion(const FRecordData& R, FExplosionInfo& Out)
 	Out.ImpactData = R.GetFormKey(D, 12);
 	Out.PlacedObject = R.GetFormKey(D, 16);
 	Out.SpawnProjectile = R.GetFormKey(D, 20);
+	Out.Enchantment = R.GetFormKey(MakeTag("EITM"));
 	R.Read(D, 24, Out.Force);
 	R.Read(D, 28, Out.Damage);
 	R.Read(D, 32, Out.InnerRadius);
@@ -283,4 +284,107 @@ void CEData::DecodeInventory(const FRecordData& R, TArray<FInventoryEntry>& Out)
 		R.Read(Tag, 4, Entry.Count, i);
 		if (Entry.Count > 0) Out.Add(Entry);
 	}
+}
+
+bool CEData::DecodeDestruction(const FRecordData& R, FDestructionInfo& Out)
+{
+	Out = FDestructionInfo();
+	// The fields in order: DEST (health, stage count, flags), then per stage DSTD, optional DSTA / DMDL, DSTF.
+	FDestructionStage* Stage = nullptr;
+	bool bIn = false;
+	for (const FRecordData::FField& F : R.Fields)
+	{
+		const uint8* B = R.Data.GetData() + F.Offset;
+		if (F.Tag == MakeTag("DEST") && F.Size >= 6)
+		{
+			FMemory::Memcpy(&Out.Health, B, 4);
+			Out.Flags = B[5];
+			bIn = true;
+		}
+		else if (!bIn) continue;
+		else if (F.Tag == MakeTag("DSTD") && F.Size >= 20)
+		{
+			Stage = &Out.Stages.AddDefaulted_GetRef();
+			Stage->HealthPercent = B[0];
+			Stage->Index = B[1];
+			Stage->ModelStage = B[2];
+			Stage->Flags = B[3];
+			FMemory::Memcpy(&Stage->SelfDamagePerSecond, B + 4, 4);
+			uint32 Id = 0;
+			FMemory::Memcpy(&Id, B + 8, 4);
+			Stage->Explosion = Id ? R.ResolveFormId(Id) : FFormKey();
+			FMemory::Memcpy(&Id, B + 12, 4);
+			Stage->Debris = Id ? R.ResolveFormId(Id) : FFormKey();
+			FMemory::Memcpy(&Stage->DebrisCount, B + 16, 4);
+		}
+		else if (Stage && F.Tag == MakeTag("DMDL") && F.Size > 1)
+		{
+			Stage->Model = CEData::MeshDataPath(FString(FCStringAnsi::Strnlen(reinterpret_cast<const ANSICHAR*>(B), F.Size), reinterpret_cast<const ANSICHAR*>(B)));
+		}
+		else if (Stage && F.Tag == MakeTag("DSTA") && F.Size > 1)
+		{
+			Stage->Sequence = FString(FCStringAnsi::Strnlen(reinterpret_cast<const ANSICHAR*>(B), F.Size), reinterpret_cast<const ANSICHAR*>(B));
+		}
+		else if (F.Tag == MakeTag("DSTF")) Stage = nullptr;
+		else if (F.Tag != MakeTag("DAMC") && F.Tag != MakeTag("DMDT") && F.Tag != MakeTag("DMDC") && F.Tag != MakeTag("DMDS")) bIn = Stage != nullptr;
+	}
+	return Out.IsValid();
+}
+
+bool CEData::DecodeMagicEffect(const FRecordData& R, FMagicEffectInfo& Out)
+{
+	if (R.Type != MakeTag("MGEF")) return false;
+	Out = FMagicEffectInfo();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	const uint32 D = MakeTag("DATA");
+	R.Read(D, 0, Out.Flags);
+	Out.AssociatedItem = R.GetFormKey(D, 8);
+	Out.ResistValue = R.GetFormKey(D, 16);
+	Out.HitShader = R.GetFormKey(D, 32);
+	R.Read(D, 60, Out.SecondValueWeight);
+	R.Read(D, 64, Out.Archetype);
+	Out.ActorValue = R.GetFormKey(D, 68);
+	Out.Projectile = R.GetFormKey(D, 72);
+	Out.Explosion = R.GetFormKey(D, 76);
+	R.Read(D, 80, Out.CastingType);
+	R.Read(D, 84, Out.Delivery);
+	Out.SecondActorValue = R.GetFormKey(D, 88);
+	ReadItemForms(R, MakeTag("KWDA"), Out.Keywords);
+	return true;
+}
+
+bool CEData::DecodeSpell(const FRecordData& R, FSpellInfo& Out)
+{
+	Out = FSpellInfo();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	if (R.Type == MakeTag("SPEL"))
+	{
+		R.Read(MakeTag("SPIT"), 8, Out.Type);
+		R.Read(MakeTag("SPIT"), 16, Out.CastingType);
+		R.Read(MakeTag("SPIT"), 20, Out.Delivery);
+	}
+	FEffectItem* Item = nullptr;
+	for (int32 FieldIndex = 0; FieldIndex < R.Fields.Num(); ++FieldIndex)
+	{
+		const FRecordData::FField& F = R.Fields[FieldIndex];
+		const uint8* B = R.Data.GetData() + F.Offset;
+		if (Item) Item->EndField = FieldIndex;
+		if (F.Tag == MakeTag("EFID") && F.Size >= 4)
+		{
+			uint32 Id = 0;
+			FMemory::Memcpy(&Id, B, 4);
+			Item = Id ? &Out.Effects.AddDefaulted_GetRef() : nullptr;
+			if (Item) { Item->Effect = R.ResolveFormId(Id); Item->FirstField = FieldIndex + 1; Item->EndField = FieldIndex + 1; }
+		}
+		else if (Item && F.Tag == MakeTag("EFIT") && F.Size >= 12)
+		{
+			FMemory::Memcpy(&Item->Magnitude, B, 4);
+			FMemory::Memcpy(&Item->Area, B + 4, 4);
+			FMemory::Memcpy(&Item->Duration, B + 8, 4);
+		}
+		else if (Item && F.Tag == MakeTag("CTDA")) Item->bConditional = true;
+		else if (Item && F.Tag != MakeTag("CIS1") && F.Tag != MakeTag("CIS2") && F.Tag != MakeTag("EFIT")) Item = nullptr; // (its list ends)
+	}
+	if (Item) Item->EndField = R.Fields.Num();
+	return Out.Effects.Num() > 0;
 }

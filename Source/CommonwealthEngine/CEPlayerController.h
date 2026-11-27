@@ -180,6 +180,9 @@ public:
 	/** Debug: the player strikes an NPC (by editor id or reference) for Damage, as a hit would (assault, murder). */
 	UFUNCTION(Exec)
 	void hurt(const FString& Who, float Damage = 10.f);
+	/** Debug: casts a spell, enchantment or potion (editor id or form) on someone, from the player (the game's "cast"). */
+	UFUNCTION(Exec)
+	void cast(const FString& Spell, const FString& Who = TEXT("player"));
 	/** Debug: the player's crimes (crime factions, gold, hostility, stolen things); "clear" forgives them all. */
 	UFUNCTION(Exec)
 	void crime(const FString& Command = TEXT(""));

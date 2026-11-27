@@ -220,6 +220,23 @@ public:
 	const TArray<FFlammable>& GetFlammables(const FString& Keywords);
 	/** As GetFlammables, worked out each time (no cache): any placed meshes by model file name. */
 	TArray<FFlammable> FindPlacedByModel(const FString& Keywords) const;
+	/** A drawn placed object (its own, not part of a collection): where, its bounds (Unreal world), its base. */
+	struct FPlacedObject
+	{
+		FFormKey Reference, Base;
+		uint32 BaseType = 0;
+		FTransform World;
+		FBox Box = FBox(ForceInit);
+		FString MeshPath;
+	};
+	/** Every drawn placed object of the cell (not collection parts), in no order. */
+	TArray<FPlacedObject> GetPlacedObjects() const;
+	bool GetPlacedObject(const FFormKey& Reference, FPlacedObject& Out) const;
+	/**
+	 * Destruction: the reference drawn as another model (a car's hulk) with that model's collision; an empty Model
+	 * draws nothing there (blown to pieces). bRestore puts its own model back.
+	 */
+	void SetReferenceModel(const FFormKey& Reference, const FString& Model, bool bRestore = false);
 	/**
 	 * Debugging: placed things near a point big enough to stop a character (knee high and up) that a character-sized
 	 * sweep into passes through, each as "mesh (type ref): why".
@@ -276,6 +293,8 @@ public:
 	 * Hidden in game (not visibility, which the room culling sets).
 	 */
 	void ShowReferences(const TMap<FFormKey, bool>& Shown);
+	/** SetReferenceModel's stand-ins, by reference. */
+	TMap<FFormKey, TWeakObjectPtr<UStaticMeshComponent>> ReplacedModels;
 	/** What collision each hidden component had, to give back. */
 	TMap<TObjectKey<UPrimitiveComponent>, ECollisionEnabled::Type> HiddenCollision;
 private:

@@ -4,6 +4,7 @@
 #include "CECharacter.h"
 #include "CEGameState.h"
 #include "CEFire.h"
+#include "CEDestruction.h"
 #include "CECombatSetup.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
@@ -221,6 +222,7 @@ void ACECharacter::TickFlights(float DeltaSeconds, double Now)
 		{
 			ACECharacter* Victim = bHit ? Cast<ACECharacter>(Hit.GetActor()) : nullptr;
 			if (Victim && !Victim->bDead) Victim->ApplyDamage(FMath::Max(1.f, F.Damage), this, F.Weapon);
+			else if (bHit) if (UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this)) Breaking->DamageAt(Hit, FMath::Max(1.f, F.Damage), this);
 			SuppressAlong(this, F.At - F.Velocity.GetSafeNormal() * 300.0, bHit ? FVector(Hit.ImpactPoint) : Next, Victim);
 			if (CombatLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: its round lands on %s"), *GetScriptReference().ToString(),
 				Victim ? *Victim->GetScriptReference().ToString() : bHit ? *GetNameSafe(Hit.GetActor()) : TEXT("nothing (spent)"));
@@ -481,6 +483,12 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 		if (!Victim && Hit.bBlockingHit && Hit.ImpactNormal.Z > 0.5) MulticastShotMark(Hit.ImpactPoint);
 	}
 	MakeNoise(Use.bFlame ? 0.6f : 1.f);
+	if (!Victim && Hit.bBlockingHit)
+	{
+		// A breakable thing in the way (a car to hide behind) takes the shot.
+		const float Damage = Use.bFlame ? Use.Damage * float(Use.ShotInterval) * 4.f : Use.Damage;
+		if (UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this)) Breaking->DamageAt(Hit, FMath::Max(1.f, Damage), this);
+	}
 	if (Victim && Victim != this && !Victim->bDead)
 	{
 		// A flamer's damage is a second's worth spread over its moments of fire.

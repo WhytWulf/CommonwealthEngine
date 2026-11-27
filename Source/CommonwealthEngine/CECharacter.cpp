@@ -672,6 +672,28 @@ void ACECharacter::SetAppearance(const FCEAppearance& NewAppearance)
 	AppearanceChanged(Previous);
 	CarryWorn();
 	++InventoryRevision;
+	// Enchanted apparel (EITM): its effects while it's worn.
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	UCEWorldSubsystem* WorldData = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString DataError;
+	const TSharedPtr<const FCEGameData> Data = WorldData && WorldData->IsGameDataReady() ? WorldData->GetGameData(DataError) : nullptr;
+	if (!Scripts || !Data) return;
+	auto EnchantmentOf = [&](const FFormKey& Item)
+	{
+		FRecordData R;
+		FString Error;
+		return Data->GetDatabase().Read(Item, R, Error) ? R.GetFormKey(CEData::MakeTag("EITM")) : FFormKey();
+	};
+	for (const FCEFormRef& Was : Previous.Worn)
+	{
+		if (Appearance.Worn.Contains(Was)) continue;
+		if (const FFormKey E = EnchantmentOf(Was.ToKey()); !E.IsNull()) Scripts->DispelSpell(GetScriptReference(), E);
+	}
+	for (const FCEFormRef& Now : Appearance.Worn)
+	{
+		if (Previous.Worn.Contains(Now)) continue;
+		if (const FFormKey E = EnchantmentOf(Now.ToKey()); !E.IsNull()) Scripts->CastSpell(E, GetScriptReference(), GetScriptReference(), 1.f, true);
+	}
 }
 
 void ACECharacter::OnRep_Appearance(const FCEAppearance& Previous)

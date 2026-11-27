@@ -340,7 +340,7 @@ public:
 	 */
 	void SetCorpsePose(const struct FPlacement& Reference, const TArray<struct FPlacement>& Pose);
 	/** Server: takes damage from Source (null: none) with Weapon (null: unarmed); dies at 0. */
-	void ApplyDamage(float Amount, ACECharacter* Source, const FFormKey& Weapon = FFormKey());
+	void ApplyDamage(float Amount, ACECharacter* Source, const FFormKey& Weapon = FFormKey(), bool bOverTime = false);
 	/** Server: dies (Killer may be null). */
 	void Kill(ACECharacter* Killer);
 	/** Server: a dead player comes back at full health. */
@@ -348,7 +348,18 @@ public:
 	/** Server: set alight (a flamer, a molotov, fire on the ground) for Seconds, Dps damage a second; longer if already
 	 *  burning. Water puts it out. Every machine shows the flames and their light (bOnFire replicates). */
 	void SetOnFire(float Seconds, float Dps, ACECharacter* Source);
+	/** Server: flames shown on it for Seconds (0: until stopped; < 0: stop), no harm of their own (a fire effect does that). */
+	void ShowOnFire(float Seconds);
+	/** Server: health back (a stimpak, food), up to its most. */
+	void Heal(float Amount);
 	bool IsOnFire() const { return bOnFire; }
+	/**
+	 * Friendly fire, by the game's rules: a hit from a friend (faction reaction Friend) or an ally (Ally, the same
+	 * side, whom it follows or who follows it) is forgiven while the hits within fFriendHitTimer seconds stay within
+	 * iFriendHit/iAllyHit Combat/NonCombat Allowed (game settings). True if this one is (no anger, no crime). Damage
+	 * over time (burning, a poison: bCount false) isn't a hit: from a friend or ally it's always forgiven.
+	 */
+	bool ForgivesHit(ACECharacter& Source, bool bCount = true);
 	/**
 	 * Bleedout (essential actors, by their record or a script's SetEssential): at no health they go down instead of dying
 	 * (ActionBleedoutStart; scripts hear OnEnterBleedout), out of the fight, and get up again after a while with some
@@ -502,6 +513,9 @@ private:
 	TWeakObjectPtr<ACECharacter> CombatTarget;
 	/** Who hurt it: it fights back whatever its aggression. */
 	TArray<TWeakObjectPtr<ACECharacter>> Attackers;
+	/** Friendly hits taken (ForgivesHit): from whom, how many, the last when. */
+	struct FFriendHits { TWeakObjectPtr<ACECharacter> From; int32 Count = 0; double Last = 0.0; };
+	TArray<FFriendHits> FriendHits;
 	/** Players who attacked this NPC unprovoked (assault): killing it is murder. */
 	TArray<TWeakObjectPtr<ACECharacter>> WrongedBy;
 	/** Whether this NPC would see what Criminal does now (in range, in view, nothing in the way). */

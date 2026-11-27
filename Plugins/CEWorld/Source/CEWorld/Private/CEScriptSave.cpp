@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEScriptState.h"
+#include "CEData/ItemRecords.h"
+#include "CEData/RecordData.h"
+#include "CEData/PluginHeader.h"
 #include "CEScript/ScriptSave.h"
 #include "CEWorld/CEWorldLog.h"
 
@@ -9,7 +12,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 8;
+	constexpr uint32 SubsystemVersion = 9;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -132,6 +135,7 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 		<< S.ClearedLocations << S.EverClearedLocations << S.Stats << S.TextTokens << S.AppliedAliases << S.ReferenceMods << S.LocationKeywordData;
 	Ar << S.FormNames << S.HiddenFromStealthMeter << S.AllowPCDialogue << S.CombatStyles << S.AnimFlavors;
 	Ar << S.HeadPartsAdded << S.HeadPartsRemoved;
+	Ar << S.DestructionDamage << S.DestructionStages;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -296,6 +300,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	}
 	if (Version >= 7) Ar << S.FormNames << S.HiddenFromStealthMeter << S.AllowPCDialogue << S.CombatStyles << S.AnimFlavors;
 	if (Version >= 8) Ar << S.HeadPartsAdded << S.HeadPartsRemoved;
+	if (Version >= 9) Ar << S.DestructionDamage << S.DestructionStages;
 	OnBrokenLightsReset.Broadcast();
 
 	R.ReadVM();
@@ -308,6 +313,24 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	Clock = FMath::Max(Clock, VM->GetTime());
 	UpdateInputLayers();
 	OnWorkshopRestored.Broadcast();
+	// Effects running before belong to the game left; abilities scripts gave take effect again (they last while had).
+	ActiveEffects.Reset();
+	PendingHealth.Reset();
+	MagicListeners.Reset();
+	ActorCauses.Reset();
+	for (const TPair<FFormKey, TSet<FFormKey>>& Had : S.Spells)
+	{
+		for (const FFormKey& Spell : Had.Value)
+		{
+			FRecordData SpellRecord;
+			FSpellInfo Info;
+			if (ReadRecord(Spell, SpellRecord) && SpellRecord.Type == CEData::MakeTag("SPEL") && CEData::DecodeSpell(SpellRecord, Info)
+				&& (Info.Type == FSpellInfo::TypeAbility || Info.Type == FSpellInfo::TypeDisease || Info.Type == FSpellInfo::TypeAddiction))
+			{
+				CastSpell(Spell, Had.Key, Had.Key);
+			}
+		}
+	}
 	// The game's load event, to the player's scripts and aliases and those registered for it (mods re-register here).
 	SendRefEvent(PlayerReference(), TEXT("OnPlayerLoadGame"));
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: loaded %d script objects, %d stacks, %d quests; game hours %.2f"), R.GetObjects().Num(), VM->NumStacks(),

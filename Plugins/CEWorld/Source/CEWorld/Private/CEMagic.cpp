@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: MIT
+// Magic: spells, enchantments, potions and their effects (MGEF), as the game's records describe them. Each effect
+// starts on its target (if its conditions hold), changes actor values by its archetype (value modifiers at once or
+// over their duration, recovering ones put back when they end), runs its scripts as an ActiveMagicEffect, and ends.
+#include "CEScriptState.h"
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEData/Conditions.h"
+#include "CEData/ItemRecords.h"
+#include "CEData/RecordData.h"
+#include "CEData/ScriptData.h"
+#include "CEScript/ScriptVM.h"
+#include "HAL/IConsoleManager.h"
+
+using namespace CEScript;
+using CEScriptDetail::Tag;
+
+namespace
+{
+	using SV = FScriptValue;
+	TAutoConsoleVariable<bool> CVarMagicLog(TEXT("ce.Magic.Log"), false, TEXT("Log spells cast and magic effects starting and ending."));
+	const FFormKey& HealthValue() { static const FFormKey K(FName(TEXT("Fallout4.esm")), 0x0002D4); return K; }
+
+	bool LooksFiery(const FString& Name)
+	{
+		const FString L = Name.ToLower();
+		return L.Contains(TEXT("fire")) || L.Contains(TEXT("flame")) || L.Contains(TEXT("burn")) || L.Contains(TEXT("incendiar")) || L.Contains(TEXT("napalm"));
+	}
+}
+
+int32 UCEScriptSubsystem::CastSpell(const FFormKey& Spell, const FFormKey& Caster, const FFormKey& Target, float Scale, bool bForceConstant)
+{
+	if (!EnsureVM() || Spell.IsNull() || Target.IsNull()) return 0;
+	FRecordData R;
+	FSpellInfo Info;
+	if (!ReadRecord(Spell, R) || !CEData::DecodeSpell(R, Info)) return 0;
+	const bool bConstant = bForceConstant || R.Type == Tag("SPEL") && (Info.Type == FSpellInfo::TypeAbility || Info.Type == FSpellInfo::TypeDisease || Info.Type == FSpellInfo::TypeAddiction);
+	int32 Started = 0;
+	for (const FEffectItem& Item : Info.Effects)
+	{
+		FRecordData ER;
+		FMagicEffectInfo Effect;
+		if (!ReadRecord(Item.Effect, ER) || !CEData::DecodeMagicEffect(ER, Effect)) continue;
+		// The item's conditions (unknown functions: it doesn't apply), then the effect's own (unknown: it does).
+		if (Item.bConditional)
+		{
+			TArray<FCondition> Conditions;
+			CEData::DecodeConditions(R, Item.FirstField, Item.EndField, Conditions);
+			if (!ScriptConditions(Conditions, Target, FFormKey(), false)) continue;
+		}
+		{
+			TArray<FCondition> Conditions;
+			CEData::DecodeConditions(ER, Conditions);
+			if (Conditions.Num() && !ScriptConditions(Conditions, Target, FFormKey(), true)) continue;
+		}
+		// Already running from this spell: an ability isn't had twice; anything else starts over (a hazard's fire
+		// re-applied while one stands in it), not stacking.
+		if (FActiveEffect* Running = ActiveEffects.FindByPredicate([&](const FActiveEffect& A) { return A.Target == Target && A.Spell == Spell && A.Effect == Item.Effect; }))
+		{
+			if (!bConstant) { Running->Elapsed = 0.f; Running->Caster = Caster; }
+			continue;
+		}
+		FActiveEffect& E = ActiveEffects.AddDefaulted_GetRef();
+		E.Id = NextEffectId++;
+		E.Target = Target;
+		E.Caster = Caster;
+		E.Spell = Spell;
+		E.Effect = Item.Effect;
+		E.Archetype = Effect.Archetype;
+		E.Flags = Effect.Flags;
+		E.Value = Effect.ActorValue;
+		E.SecondValue = Effect.SecondActorValue;
+		E.SecondWeight = Effect.SecondValueWeight;
+		E.Magnitude = (Effect.Flags & FMagicEffectInfo::NoMagnitude) ? 0.f : Item.Magnitude * Scale;
+		E.Duration = (Effect.Flags & FMagicEffectInfo::NoDuration) ? 0.f : float(Item.Duration);
+		E.bConstant = bConstant;
+		// Fire: by its name, or the shader it plays on those it hits.
+		E.bFire = LooksFiery(Effect.EditorId) || LooksFiery(Info.EditorId);
+		if (!E.bFire && !Effect.HitShader.IsNull())
+		{
+			FRecordData SR;
+			if (ReadRecord(Effect.HitShader, SR)) E.bFire = LooksFiery(SR.GetString(Tag("EDID")));
+		}
+		// Its scripts, on an ActiveMagicEffect of its own.
+		FScriptData Scripts;
+		if (CEData::DecodeScripts(ER, Scripts) && Scripts.Scripts.Num())
+		{
+			E.Object = MakeShared<FScriptGameObject>();
+			E.Object->HostId = NextHostId++;
+			E.Object->NativeClass = TEXT("ActiveMagicEffect");
+			for (const FScriptAttachment& S : Scripts.Scripts)
+			{
+				if (S.IsRemoved() || S.ScriptName.IsEmpty()) continue;
+				if (VM->Attach(E.Object.ToSharedRef(), FName(*S.ScriptName))) State->PendingProperties.Add({ E.Object, S });
+			}
+			// Their property values (as BindForm sets them).
+			if (!State->bSettingProperties)
+			{
+				State->bSettingProperties = true;
+				while (State->PendingProperties.Num())
+				{
+					const FCEScriptState::FPendingProperties P = State->PendingProperties.Pop(EAllowShrinking::No);
+					const TSharedPtr<FScriptInstance> Instance = VM->InstanceAs(P.Object.ToSharedRef(), FName(*P.Script.ScriptName));
+					if (!Instance) continue;
+					for (const FScriptProperty& Prop : P.Script.Properties)
+					{
+						if (Prop.Flags == 3) continue;
+						const FName PropName(*Prop.Name);
+						FName Type = NAME_None;
+						for (const FScriptClass* Cl = Instance->Class; Cl && Type.IsNone(); Cl = Cl->Parent)
+						{
+							if (const FScriptClass::FProperty* Found = Cl->Properties.Find(PropName)) Type = Found->Pex->Type;
+						}
+						VM->SetPropertyInitial(Instance, PropName, ToValue(Prop.Value, Type));
+					}
+				}
+				State->bSettingProperties = false;
+			}
+		}
+		if (CVarMagicLog.GetValueOnGameThread())
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Magic: %s casts %s on %s: %s (archetype %u, %.1f for %.0f s%s%s%s)"), *Caster.ToString(), *Info.EditorId, *Target.ToString(),
+				*Effect.EditorId, Effect.Archetype, E.Magnitude, E.Duration, E.bConstant ? TEXT(", constant") : TEXT(""), E.bFire ? TEXT(", fire") : TEXT(""),
+				E.Object ? TEXT(", scripted") : TEXT(""));
+		}
+		const int32 Id = E.Id;
+		StartEffect(E);
+		++Started;
+		// (StartEffect's events may have changed the list; an instant effect is over at once.)
+		if (FActiveEffect* Still = ActiveEffects.FindByPredicate([Id](const FActiveEffect& A) { return A.Id == Id; }); Still && !Still->bConstant && Still->Duration <= 0.f)
+		{
+			EndEffect(*Still);
+			ActiveEffects.RemoveAll([Id](const FActiveEffect& A) { return A.Id == Id; });
+		}
+	}
+	return Started;
+}
+
+void UCEScriptSubsystem::ChangeEffectValue(const FActiveEffect& E, const FFormKey& Value, float Delta)
+{
+	if (Value.IsNull() || Delta == 0.f) return;
+	if (Value == HealthValue())
+	{
+		PendingHealth.FindOrAdd({ E.Target, E.Caster }) += Delta;
+		return;
+	}
+	State->Values.FindOrAdd(E.Target).Add(Value, GetActorValue(E.Target, Value) + Delta);
+}
+
+void UCEScriptSubsystem::StartEffect(FActiveEffect& E)
+{
+	const float Sign = (E.Flags & FMagicEffectInfo::Detrimental) ? -1.f : 1.f;
+	const bool bActor = !IsLiveActor || IsLiveActor(E.Target);
+	using A = FMagicEffectInfo::EArchetype;
+	if (bActor)
+	{
+		const FFormKey Value = E.Archetype == A::ValueAndParts && E.Value.IsNull() ? HealthValue() : E.Value;
+		const bool bValues = E.Archetype == A::ValueModifier || E.Archetype == A::ValueAndParts || E.Archetype == A::DualValueModifier
+			|| E.Archetype == A::Absorb || E.Archetype == A::PeakValueModifier || E.Archetype == A::AccumulateMagnitude;
+		E.Value = Value;
+		// For a while, then put back (a buff, a chem): all of it now. At once (no duration): now. Else, over its duration (TickMagic).
+		const bool bRecovers = E.Archetype == A::PeakValueModifier || (E.Flags & FMagicEffectInfo::Recover) || E.bConstant;
+		if (bValues && (bRecovers || E.Duration <= 0.f))
+		{
+			ChangeEffectValue(E, Value, Sign * E.Magnitude);
+			if (E.Archetype == A::DualValueModifier) ChangeEffectValue(E, E.SecondValue, Sign * E.Magnitude * E.SecondWeight);
+			if (E.Archetype == A::Absorb && !E.Caster.IsNull())
+			{
+				FActiveEffect Back = E;
+				Back.Target = E.Caster;
+				ChangeEffectValue(Back, Value, E.Magnitude);
+			}
+			E.Applied = bRecovers ? Sign * E.Magnitude : 0.f;
+		}
+		if (E.bFire && ShowEffectBurning) ShowEffectBurning(E.Target, E.Caster, E.bConstant ? 0.f : FMath::Max(E.Duration, 2.f));
+	}
+	// The target hears of it (unless the effect makes no hit event), and those waiting for it on the target.
+	const SV CasterValue = E.Caster.IsNull() ? SV() : FormValue(E.Caster, TEXT("ObjectReference"));
+	const SV EffectValue = FormValue(E.Effect, TEXT("MagicEffect"));
+	if (!(E.Flags & FMagicEffectInfo::NoHitEvent)) SendRefEvent(E.Target, TEXT("OnMagicEffectApply"), { CasterValue, EffectValue });
+	TArray<FMagicListener> Due;
+	MagicListeners.RemoveAll([&](const FMagicListener& L)
+	{
+		if (!L.Listener.IsValid()) return true;
+		if (L.Target != E.Target) return false;
+		if (!L.Effect.IsNull() && L.Effect != E.Effect && !GetListContents(L.Effect).Contains(E.Effect)) return false;
+		Due.Add(L);
+		return true; // (one-shot, as hit events)
+	});
+	for (const FMagicListener& L : Due)
+	{
+		// OnMagicEffectApply(akTarget, akCaster, akEffect)
+		VM->Call(L.Listener.Pin(), TEXT("OnMagicEffectApply"), { FormValue(E.Target, TEXT("ObjectReference")), CasterValue, EffectValue });
+	}
+	if (E.Object)
+	{
+		VM->SendEvent(E.Object.ToSharedRef(), TEXT("OnEffectStart"), { FormValue(E.Target, TEXT("Actor")), E.Caster.IsNull() ? SV() : FormValue(E.Caster, TEXT("Actor")) });
+	}
+}
+
+void UCEScriptSubsystem::EndEffect(FActiveEffect& E)
+{
+	// A buff wears off.
+	if (E.Applied != 0.f)
+	{
+		ChangeEffectValue(E, E.Value, -E.Applied);
+		if (E.Archetype == FMagicEffectInfo::DualValueModifier) ChangeEffectValue(E, E.SecondValue, -E.Applied * E.SecondWeight);
+		E.Applied = 0.f;
+	}
+	if (E.bFire && ShowEffectBurning && E.bConstant) ShowEffectBurning(E.Target, E.Caster, -1.f);
+	if (E.Object)
+	{
+		VM->SendEvent(E.Object.ToSharedRef(), TEXT("OnEffectFinish"), { FormValue(E.Target, TEXT("Actor")), E.Caster.IsNull() ? SV() : FormValue(E.Caster, TEXT("Actor")) });
+	}
+	if (CVarMagicLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Magic: %s ends on %s"), *E.Effect.ToString(), *E.Target.ToString());
+}
+
+void UCEScriptSubsystem::FlushEffectHealth()
+{
+	TMap<TPair<FFormKey, FFormKey>, float> Due = MoveTemp(PendingHealth);
+	PendingHealth.Reset();
+	for (const TPair<TPair<FFormKey, FFormKey>, float>& H : Due)
+	{
+		if (ChangeActorHealth && H.Value != 0.f) ChangeActorHealth(H.Key.Key, H.Key.Value, H.Value);
+	}
+}
+
+void UCEScriptSubsystem::TickMagic(float DeltaTime)
+{
+	HealthFlushIn -= DeltaTime;
+	// Instant ones at once; over time, every half second.
+	const bool bInstant = PendingHealth.Num() && ActiveEffects.IsEmpty();
+	if (PendingHealth.Num() && (HealthFlushIn <= 0.f || bInstant))
+	{
+		HealthFlushIn = 0.5f;
+		FlushEffectHealth();
+	}
+	if (ActiveEffects.IsEmpty()) return;
+	using A = FMagicEffectInfo::EArchetype;
+	TArray<int32> Over;
+	for (FActiveEffect& E : ActiveEffects)
+	{
+		// The dead lose their effects.
+		if (State->Dead.Contains(E.Target) && E.Target != PlayerReference()) { Over.Add(E.Id); continue; }
+		const float Step = E.bConstant ? DeltaTime : FMath::Min(DeltaTime, FMath::Max(0.f, E.Duration - E.Elapsed));
+		E.Elapsed += DeltaTime;
+		// Over its duration: a second's magnitude each second (fire burning, a stimpak healing).
+		const bool bOverTime = (E.Archetype == A::ValueModifier || E.Archetype == A::ValueAndParts || E.Archetype == A::DualValueModifier || E.Archetype == A::Absorb)
+			&& !(E.Flags & FMagicEffectInfo::Recover) && !E.bConstant && E.Duration > 0.f;
+		if (bOverTime && Step > 0.f && (!IsLiveActor || IsLiveActor(E.Target)))
+		{
+			const float Sign = (E.Flags & FMagicEffectInfo::Detrimental) ? -1.f : 1.f;
+			ChangeEffectValue(E, E.Value, Sign * E.Magnitude * Step);
+			if (E.Archetype == A::DualValueModifier) ChangeEffectValue(E, E.SecondValue, Sign * E.Magnitude * Step * E.SecondWeight);
+			if (E.Archetype == A::Absorb && !E.Caster.IsNull())
+			{
+				FActiveEffect Back = E;
+				Back.Target = E.Caster;
+				ChangeEffectValue(Back, E.Value, E.Magnitude * Step);
+			}
+		}
+		if (!E.bConstant && E.Elapsed >= E.Duration) Over.Add(E.Id);
+	}
+	for (const int32 Id : Over)
+	{
+		const int32 i = ActiveEffects.IndexOfByPredicate([Id](const FActiveEffect& E) { return E.Id == Id; });
+		if (i == INDEX_NONE) continue;
+		FActiveEffect E = ActiveEffects[i];
+		ActiveEffects.RemoveAt(i);
+		EndEffect(E);
+	}
+}
+
+void UCEScriptSubsystem::DispelSpell(const FFormKey& Target, const FFormKey& Spell)
+{
+	TArray<FActiveEffect> Gone;
+	ActiveEffects.RemoveAll([&](const FActiveEffect& E)
+	{
+		if (E.Target != Target || (!Spell.IsNull() && E.Spell != Spell)) return false;
+		Gone.Add(E);
+		return true;
+	});
+	for (FActiveEffect& E : Gone) EndEffect(E);
+}
+
+TArray<FFormKey> UCEScriptSubsystem::ActiveMagicEffectsOn(const FFormKey& Target) const
+{
+	TArray<FFormKey> Out;
+	for (const FActiveEffect& E : ActiveEffects) if (E.Target == Target) Out.AddUnique(E.Effect);
+	return Out;
+}
+
+UCEScriptSubsystem::FActiveEffect* UCEScriptSubsystem::EffectOfInstance(const TSharedPtr<FScriptInstance>& Instance)
+{
+	const TSharedPtr<FScriptGameObject> Owner = Instance ? Instance->Owner.Pin() : nullptr;
+	if (!Owner) return nullptr;
+	return ActiveEffects.FindByPredicate([&](const FActiveEffect& E) { return E.Object == Owner; });
+}
+
+void UCEScriptSubsystem::RegisterMagicNatives()
+{
+	FScriptVM& V = *VM;
+	const FName Spell(TEXT("Spell")), Actor(TEXT("Actor")), Ref(TEXT("ObjectReference")), Effect(TEXT("ActiveMagicEffect")), ScriptObject(TEXT("ScriptObject")),
+		Potion(TEXT("Potion")), Ench(TEXT("Enchantment"));
+	auto Self = [this](const FNativeCall& C) { return FormOf(C.Self); };
+	// akSpell.Cast(akSource, akTarget = None): on the target, else on the source.
+	V.RegisterNative(Spell, TEXT("Cast"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Source = ArgForm(C, 0), Target = ArgForm(C, 1);
+		CastSpell(Self(C), Source, Target.IsNull() ? Source : Target);
+	});
+	// RemoteCast(akSource, akBlameActor, akTarget = None)
+	V.RegisterNative(Spell, TEXT("RemoteCast"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Source = ArgForm(C, 0), Blame = ArgForm(C, 1), Target = ArgForm(C, 2);
+		CastSpell(Self(C), Blame.IsNull() ? Source : Blame, Target.IsNull() ? Source : Target);
+	});
+	V.RegisterNative(Spell, TEXT("IsHostile"), [this, Self](FNativeCall& C)
+	{
+		FRecordData R;
+		FSpellInfo Info;
+		bool bHostile = false;
+		if (ReadRecord(Self(C), R) && CEData::DecodeSpell(R, Info))
+		{
+			for (const FEffectItem& I : Info.Effects)
+			{
+				FRecordData ER;
+				FMagicEffectInfo M;
+				if (ReadRecord(I.Effect, ER) && CEData::DecodeMagicEffect(ER, M) && (M.Flags & FMagicEffectInfo::Hostile)) bHostile = true;
+			}
+		}
+		C.Result = SV::MakeBool(bHostile);
+	});
+	V.RegisterNative(Actor, TEXT("DoCombatSpellApply"), [this, Self](FNativeCall& C) { const FFormKey T = ArgForm(C, 1); CastSpell(ArgForm(C, 0), Self(C), T.IsNull() ? Self(C) : T); });
+	V.RegisterNative(Actor, TEXT("DispelSpell"), [this, Self](FNativeCall& C) { const FFormKey S = ArgForm(C, 0); if (!S.IsNull()) DispelSpell(Self(C), S); C.Result = SV::MakeBool(true); });
+	V.RegisterNative(Actor, TEXT("DispelAllSpells"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C);
+		const TSet<FFormKey>* Abilities = State->Spells.Find(Me);
+		TArray<FActiveEffect> Gone;
+		ActiveEffects.RemoveAll([&](const FActiveEffect& E) { if (E.Target != Me || E.bConstant || (Abilities && Abilities->Contains(E.Spell))) return false; Gone.Add(E); return true; });
+		for (FActiveEffect& E : Gone) EndEffect(E);
+	});
+	// Spells scripts give: abilities take effect (until removed); others are just known.
+	V.RegisterNative(Actor, TEXT("AddSpell"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C), S = ArgForm(C, 0);
+		if (S.IsNull()) { C.Result = SV::MakeBool(false); return; }
+		bool bNew = false;
+		State->Spells.FindOrAdd(Me).Add(S, &bNew);
+		FRecordData R;
+		FSpellInfo Info;
+		if (ReadRecord(S, R) && CEData::DecodeSpell(R, Info) && (Info.Type == FSpellInfo::TypeAbility || Info.Type == FSpellInfo::TypeDisease || Info.Type == FSpellInfo::TypeAddiction))
+		{
+			CastSpell(S, Me, Me);
+		}
+		C.Result = SV::MakeBool(bNew);
+	});
+	V.RegisterNative(Actor, TEXT("RemoveSpell"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C), S = ArgForm(C, 0);
+		const bool bHad = State->Spells.FindOrAdd(Me).Remove(S) > 0;
+		DispelSpell(Me, S);
+		C.Result = SV::MakeBool(bHad);
+	});
+	auto HasEffect = [this](const FFormKey& Me, const FFormKey& M)
+	{
+		if (ActiveEffects.ContainsByPredicate([&](const FActiveEffect& E) { return E.Target == Me && E.Effect == M; })) return true;
+		return false;
+	};
+	V.RegisterNative(Actor, TEXT("HasMagicEffect"), [this, Self, HasEffect](FNativeCall& C) { C.Result = SV::MakeBool(HasEffect(Self(C), ArgForm(C, 0))); });
+	auto HasEffectKeyword = [this](const FFormKey& Me, const FFormKey& Keyword)
+	{
+		if (Keyword.IsNull()) return false;
+		for (const FActiveEffect& E : ActiveEffects)
+		{
+			if (E.Target != Me) continue;
+			FRecordData ER;
+			FMagicEffectInfo M;
+			if (ReadRecord(E.Effect, ER) && CEData::DecodeMagicEffect(ER, M) && M.Keywords.Contains(Keyword)) return true;
+		}
+		return false;
+	};
+	V.RegisterNative(Actor, TEXT("HasMagicEffectWithKeyword"), [this, Self, HasEffectKeyword](FNativeCall& C) { C.Result = SV::MakeBool(HasEffectKeyword(Self(C), ArgForm(C, 0))); });
+	V.RegisterNative(Ref, TEXT("HasEffectKeyword"), [this, Self, HasEffectKeyword](FNativeCall& C) { C.Result = SV::MakeBool(HasEffectKeyword(Self(C), ArgForm(C, 0))); });
+	// Waiting for an effect to land on something (the game's traps: gas set off by fire).
+	V.RegisterNative(ScriptObject, TEXT("RegisterForMagicEffectApplyEvent"), [this](FNativeCall& C)
+	{
+		const FFormKey Target = ArgForm(C, 0);
+		if (Target.IsNull() || !C.Self) return;
+		MagicListeners.Add({ Target, ArgForm(C, 2), C.Self });
+	});
+	V.RegisterNative(ScriptObject, TEXT("UnregisterForMagicEffectApplyEvent"), [this](FNativeCall& C)
+	{
+		const FFormKey Target = ArgForm(C, 0);
+		MagicListeners.RemoveAll([&](const FMagicListener& L) { return L.Listener == C.Self && (Target.IsNull() || L.Target == Target); });
+	});
+	V.RegisterNative(ScriptObject, TEXT("UnregisterForAllMagicEffectApplyEvents"), [this](FNativeCall& C)
+	{
+		MagicListeners.RemoveAll([&](const FMagicListener& L) { return L.Listener == C.Self; });
+	});
+	// The running effect, as its scripts see it.
+	V.RegisterNative(Effect, TEXT("GetTargetActor"), [this](FNativeCall& C) { const FActiveEffect* E = EffectOfInstance(C.Self); C.Result = E ? FormValue(E->Target, TEXT("Actor")) : SV(); });
+	V.RegisterNative(Effect, TEXT("GetCasterActor"), [this](FNativeCall& C) { const FActiveEffect* E = EffectOfInstance(C.Self); C.Result = E && !E->Caster.IsNull() ? FormValue(E->Caster, TEXT("Actor")) : SV(); });
+	V.RegisterNative(Effect, TEXT("GetBaseObject"), [this](FNativeCall& C) { const FActiveEffect* E = EffectOfInstance(C.Self); C.Result = E ? FormValue(E->Effect, TEXT("MagicEffect")) : SV(); });
+	V.RegisterNative(Effect, TEXT("GetMagnitude"), [this](FNativeCall& C) { const FActiveEffect* E = EffectOfInstance(C.Self); C.Result = SV::MakeFloat(E ? E->Magnitude : 0.f); });
+	V.RegisterNative(Effect, TEXT("GetDuration"), [this](FNativeCall& C) { const FActiveEffect* E = EffectOfInstance(C.Self); C.Result = SV::MakeFloat(E ? E->Duration : 0.f); });
+	V.RegisterNative(Effect, TEXT("GetTimeElapsed"), [this](FNativeCall& C) { const FActiveEffect* E = EffectOfInstance(C.Self); C.Result = SV::MakeFloat(E ? E->Elapsed : 0.f); });
+	V.RegisterNative(Effect, TEXT("Dispel"), [this](FNativeCall& C)
+	{
+		FActiveEffect* E = EffectOfInstance(C.Self);
+		if (!E) return;
+		const int32 Id = E->Id;
+		FActiveEffect Gone = *E;
+		ActiveEffects.RemoveAll([Id](const FActiveEffect& A) { return A.Id == Id; });
+		EndEffect(Gone);
+	});
+}

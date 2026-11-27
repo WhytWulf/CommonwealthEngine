@@ -343,6 +343,43 @@ public:
 	TFunction<bool(const FString& Menu)> CloseMenu;
 	/** Whether a script's SetEssential (on the reference, or on its actor base) makes an actor essential. */
 	bool IsScriptEssential(const FFormKey& Reference, const FFormKey& Base) const;
+	// ---- magic (CEMagic.cpp): spells, enchantments, potions; their effects on actors, and effects' scripts
+	/**
+	 * Casts a spell (SPEL), enchantment (ENCH), potion or ingredient on Target: each effect whose conditions hold
+	 * starts (its archetype: health and other values changed, at once or over its duration; its scripts as an
+	 * ActiveMagicEffect hear OnEffectStart / OnEffectFinish; the target hears OnMagicEffectApply). Abilities last until
+	 * dispelled. Returns the effects started. Scale multiplies magnitudes.
+	 */
+	int32 CastSpell(const FFormKey& Spell, const FFormKey& Caster, const FFormKey& Target, float Scale = 1.f, bool bConstant = false);
+	/** Ends a spell's effects on Target (all its effects if Spell is null). */
+	void DispelSpell(const FFormKey& Target, const FFormKey& Spell);
+	/** The magic effects running on Target. */
+	TArray<FFormKey> ActiveMagicEffectsOn(const FFormKey& Target) const;
+	/** Game: an effect changing an actor's health (Delta < 0 hurts; bFire: a fire effect), and showing it burning. */
+	TFunction<void(const FFormKey& Target, const FFormKey& Caster, float Delta)> ChangeActorHealth;
+	TFunction<void(const FFormKey& Target, const FFormKey& Caster, float Seconds)> ShowEffectBurning;
+	/** Game: whether a reference is an actor it has a character for (effects only land on actors). */
+	TFunction<bool(const FFormKey& Reference)> IsLiveActor;
+
+	/** SetActorCause: whom an object's damage is blamed on (a trap set off by someone). */
+	TMap<FFormKey, FFormKey> ActorCauses;
+	/** Made the player's teammate by a script (SetPlayerTeammate: a companion). */
+	bool IsPlayerTeammate(const FFormKey& Reference) const;
+	/** A script's IgnoreFriendlyHits on it. */
+	bool IsIgnoringFriendlyHits(const FFormKey& Reference) const;
+	/**
+	 * Placed objects' destruction (saved): damage taken, and the stage reached as scripts number it (0 intact, then
+	 * the base's DEST stage index + 1). The game's destruction system keeps it.
+	 */
+	void GetDestruction(const FFormKey& Reference, float& OutDamage, int32& OutStage) const;
+	void SetDestruction(const FFormKey& Reference, float Damage, int32 Stage, bool bDestroyed);
+	/** Every damaged reference with its stage (to redraw them as cells load). */
+	TArray<TPair<FFormKey, int32>> GetDestructionStages() const;
+	/** Scripts hear OnDestructionStageChanged(old, new). */
+	void NotifyDestructionStageChanged(const FFormKey& Reference, int32 OldStage, int32 NewStage);
+	/** DamageObject (a script hurting an object, Source the actor it blames: SetActorCause, or none), ClearDestruction. */
+	TFunction<void(const FFormKey& Reference, float Damage, const FFormKey& Source)> DamageReference;
+	TFunction<void(const FFormKey& Reference)> ClearReferenceDestruction;
 	/** An essential actor went down (OnEnterBleedout to it and its aliases). */
 	void NotifyEnterBleedout(const FFormKey& Actor);
 	/** Set by the game module: the level's experience threshold (Game.GetXPForLevel). */
@@ -720,6 +757,35 @@ private:
 	void RegisterLibraryNatives();
 	/** Vanilla, LL_FourPlay, Lighthouse and F4SE UI functions the AAF mods use (CEExtraNatives.cpp). */
 	void RegisterExtraNatives();
+	void RegisterMagicNatives();
+	void TickMagic(float DeltaTime);
+	struct FActiveEffect
+	{
+		int32 Id = 0;
+		FFormKey Target, Caster, Spell, Effect;
+		uint32 Archetype = 0, Flags = 0;
+		FFormKey Value, SecondValue;
+		float SecondWeight = 0.f;
+		float Magnitude = 0.f, Duration = 0.f, Elapsed = 0.f, Applied = 0.f;
+		/** Lasts until dispelled (an ability). */
+		bool bConstant = false;
+		bool bFire = false;
+		TSharedPtr<CEScript::FScriptGameObject> Object;
+	};
+	TArray<FActiveEffect> ActiveEffects;
+	int32 NextEffectId = 1;
+	/** Health effects change, gathered (target, caster) and given to the game twice a second (not every frame). */
+	TMap<TPair<FFormKey, FFormKey>, float> PendingHealth;
+	float HealthFlushIn = 0.f;
+	void FlushEffectHealth();
+	/** RegisterForMagicEffectApplyEvent: target, and the effect (or formlist) it waits for. */
+	struct FMagicListener { FFormKey Target, Effect; TWeakPtr<CEScript::FScriptInstance> Listener; };
+	TArray<FMagicListener> MagicListeners;
+	void StartEffect(FActiveEffect& E);
+	void EndEffect(FActiveEffect& E);
+	/** An effect's value change on its target (Delta added; health through the game). */
+	void ChangeEffectValue(const FActiveEffect& E, const FFormKey& Value, float Delta);
+	FActiveEffect* EffectOfInstance(const TSharedPtr<CEScript::FScriptInstance>& Instance);
 	/** Menus open for the player now (lower case), from OnMenuOpenClose: UI.IsMenuOpen. */
 	TSet<FString> OpenMenus;
 	/** A reference's keywords as scripts see them (record, base, scripts' changes); set by the reference natives. */

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The character's inventory, equipping, and the weapon in its hand.
 #include "CECharacter.h"
+#include "CEWorld/CEScriptSubsystem.h"
 #include "CEGameState.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -59,6 +60,17 @@ bool ACECharacter::EquipItem(const FFormKey& Item, FString* OutError)
 	FItemRecordInfo Info;
 	if (!CEWorld::ReadItem(*Data, Item, Info)) return Fail(FString::Printf(TEXT("%s isn't an item"), *Item.ToString()));
 	if (Info.Kind == EItemKind::Weapon) CEWorld::ApplyWeaponMods(*Data, Info);
+	// Food, drink, chems: used up, their effects on whoever took them.
+	if (Info.Kind == EItemKind::Aid)
+	{
+		UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		if (!Scripts) return Fail(TEXT("no scripts"));
+		RemoveItem(Item, 1);
+		const int32 Effects = Scripts->CastSpell(Item, GetScriptReference(), GetScriptReference());
+		if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Info.PickUpSound.IsNull()) State->PlaySoundForAll(Info.PickUpSound, nullptr, this);
+		UE_LOG(LogCEWorld, Log, TEXT("%s uses %s (%d effects)"), *GetScriptReference().ToString(), *Info.EditorId, Effects);
+		return true;
+	}
 	if (!Info.IsEquippable() || Info.bNonPlayable) return Fail(FString::Printf(TEXT("%s can't be equipped"), *Item.ToString()));
 	if (Info.Kind == EItemKind::Weapon)
 	{

@@ -81,6 +81,9 @@ struct FCEScriptState
 	struct FHitListener { FFormKey Target; FFormKey Aggressor; TWeakPtr<CEScript::FScriptInstance> Listener; };
 	TArray<FHitListener> HitListeners;
 	TSet<FFormKey> Destroyed;
+	/** Placed objects' destruction (DEST): damage taken, and the stage reached (index into the base's stages; -1 none). */
+	TMap<FFormKey, float> DestructionDamage;
+	TMap<FFormKey, int32> DestructionStages;
 	TSet<FFormKey> Deleted;
 	TSet<FFormKey> Essential;
 	TSet<FFormKey> Protected;

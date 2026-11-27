@@ -36,6 +36,54 @@ namespace
 	}
 }
 
+bool UCEScriptSubsystem::IsPlayerTeammate(const FFormKey& Reference) const
+{
+	return State && State->Teammates.Contains(Reference);
+}
+
+bool UCEScriptSubsystem::IsIgnoringFriendlyHits(const FFormKey& Reference) const
+{
+	return State && State->IgnoringFriendlyHits.Contains(Reference);
+}
+
+void UCEScriptSubsystem::GetDestruction(const FFormKey& Reference, float& OutDamage, int32& OutStage) const
+{
+	OutDamage = 0.f;
+	OutStage = 0;
+	if (!State) return;
+	if (const float* D = State->DestructionDamage.Find(Reference)) OutDamage = *D;
+	if (const int32* S = State->DestructionStages.Find(Reference)) OutStage = *S;
+}
+
+void UCEScriptSubsystem::SetDestruction(const FFormKey& Reference, float Damage, int32 Stage, bool bDestroyed)
+{
+	if (!State) return;
+	if (Damage <= 0.f && Stage <= 0)
+	{
+		State->DestructionDamage.Remove(Reference);
+		State->DestructionStages.Remove(Reference);
+	}
+	else
+	{
+		State->DestructionDamage.Add(Reference, Damage);
+		State->DestructionStages.Add(Reference, Stage);
+	}
+	if (bDestroyed) State->Destroyed.Add(Reference); else State->Destroyed.Remove(Reference);
+}
+
+TArray<TPair<FFormKey, int32>> UCEScriptSubsystem::GetDestructionStages() const
+{
+	TArray<TPair<FFormKey, int32>> Out;
+	if (State) for (const TPair<FFormKey, int32>& S : State->DestructionStages) Out.Add(S);
+	return Out;
+}
+
+void UCEScriptSubsystem::NotifyDestructionStageChanged(const FFormKey& Reference, int32 OldStage, int32 NewStage)
+{
+	if (!VM || Reference.IsNull()) return;
+	SendRefEvent(Reference, TEXT("OnDestructionStageChanged"), { SV::MakeInt(OldStage), SV::MakeInt(NewStage) });
+}
+
 bool UCEScriptSubsystem::IsScriptEssential(const FFormKey& Reference, const FFormKey& Base) const
 {
 	return State && (State->Essential.Contains(Reference) || (!Base.IsNull() && State->Essential.Contains(Base)));
@@ -101,6 +149,17 @@ void UCEScriptSubsystem::RegisterExtraNatives()
 	// Nothing here flies or sleeps in a bed's sleep state.
 	V.RegisterNative(Actor, TEXT("IsFlying"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 	V.RegisterNative(Actor, TEXT("GetSleepState"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
+	// Destruction (the game's destruction system does it: DamageReference). SetActorCause names whom it blames.
+	V.RegisterNative(Ref, TEXT("SetActorCause"), [this, Self](FNativeCall& C) { ActorCauses.Add(Self(C), ArgForm(C, 0)); });
+	V.RegisterNative(Ref, TEXT("GetActorCause"), [this, Self](FNativeCall& C) { const FFormKey* A = ActorCauses.Find(Self(C)); C.Result = FormValue(A ? *A : FFormKey(), TEXT("Actor")); });
+	V.RegisterNative(Ref, TEXT("DamageObject"), [this, Self, Float](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C);
+		const FFormKey* Cause = ActorCauses.Find(Me);
+		if (DamageReference) DamageReference(Me, Float(C, 0, 0.f), Cause ? *Cause : FFormKey());
+	});
+	V.RegisterNative(Ref, TEXT("GetCurrentDestructionStage"), [this, Self](FNativeCall& C) { float D; int32 S; GetDestruction(Self(C), D, S); C.Result = SV::MakeInt(S); });
+	V.RegisterNative(Ref, TEXT("ClearDestruction"), [this, Self](FNativeCall& C) { if (ClearReferenceDestruction) ClearReferenceDestruction(Self(C)); else SetDestruction(Self(C), 0.f, 0, false); });
 
 	// ---------------------------------------------------------------- references
 	// GetHeadingAngle(akOther): how far akOther is turned from where this faces, degrees clockwise (-180..180).

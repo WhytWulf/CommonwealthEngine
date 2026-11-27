@@ -348,6 +348,24 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			const IConsoleVariable* Autosave = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Save.Autosave"));
 			if (!Autosave || Autosave->GetInt()) SaveGame(TEXT("Autosave"), true);
 		};
+		// Magic effects on actors (CEMagic.cpp): their health, fire on them.
+		auto CharacterOf = [this](const FFormKey& Reference) -> ACECharacter*
+		{
+			for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It) if (It->GetScriptReference() == Reference) return *It;
+			return nullptr;
+		};
+		Scripts->IsLiveActor = [CharacterOf](const FFormKey& Reference) { return CharacterOf(Reference) != nullptr; };
+		Scripts->ChangeActorHealth = [CharacterOf](const FFormKey& Target, const FFormKey& Caster, float Delta)
+		{
+			ACECharacter* C = CharacterOf(Target);
+			if (!C) return;
+			if (Delta < 0.f) C->ApplyDamage(-Delta, Caster.IsNull() ? nullptr : CharacterOf(Caster), FFormKey(), true);
+			else C->Heal(Delta);
+		};
+		Scripts->ShowEffectBurning = [CharacterOf](const FFormKey& Target, const FFormKey& Caster, float Seconds)
+		{
+			if (ACECharacter* C = CharacterOf(Target)) C->ShowOnFire(Seconds);
+		};
 		Scripts->PlaceExplosion = [this](const FFormKey& Explosion, const FVector3f& Where, const FFormKey& Source)
 		{
 			UCEFireSystem* Fire = UCEFireSystem::Get(this);

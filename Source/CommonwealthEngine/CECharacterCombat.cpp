@@ -4,6 +4,7 @@
 // the server; what everyone sees (health, death, the attack animations) replicates.
 #include "CECharacter.h"
 #include "CEFire.h"
+#include "CEDestruction.h"
 #include "CEWorld/CEPrintsSubsystem.h"
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CECombatSetup.h"
@@ -249,6 +250,54 @@ bool ACECharacter::IsHostileTo(const ACECharacter& Other) const
 	return Aggression == 1 && R == EFactionReaction::Enemy;
 }
 
+bool ACECharacter::ForgivesHit(ACECharacter& Source, bool bCount)
+{
+	if (!CombatSetup || !Source.CombatSetup || bDead)
+	{
+		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: hit by %s, no setup (%d %d)"), *GetScriptReference().ToString(), *Source.GetScriptReference().ToString(), CombatSetup != nullptr, Source.CombatSetup != nullptr);
+		return false;
+	}
+	for (const TWeakObjectPtr<ACECharacter>& A : Attackers) if (A.Get() == &Source) { if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: hit by %s, already against it"), *GetScriptReference().ToString(), *Source.GetScriptReference().ToString()); return false; }
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const EFactionReaction R = Reaction(CombatSetup->Factions, Source.CombatSetup->Factions, Scripts);
+	const bool bFollows = (Activity == EActivity::Follow && FollowTarget.Get() == &Source) || (Source.Activity == EActivity::Follow && Source.FollowTarget.Get() == this);
+	// A player's teammate (a companion) and the players: allies, both ways.
+	const bool bTeammate = Scripts && ((!Source.IsNpc() && Scripts->IsPlayerTeammate(GetScriptReference()))
+		|| (!IsNpc() && Scripts->IsPlayerTeammate(Source.GetScriptReference())));
+	const bool bAlly = bFollows || bTeammate || R == EFactionReaction::Ally;
+	if (!bAlly && R != EFactionReaction::Friend)
+	{
+		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: hit by %s, no friend (reaction %d, activity %d)"), *GetScriptReference().ToString(), *Source.GetScriptReference().ToString(), int32(R), int32(Activity));
+		return false;
+	}
+	// A script's IgnoreFriendlyHits: every one is forgiven. Burning and the like aren't hits.
+	if (!bCount) return true;
+	if (Scripts && Scripts->IsIgnoringFriendlyHits(GetScriptReference()))
+	{
+		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: friendly hit from %s (%s): forgiven, it ignores friendly hits"), *GetScriptReference().ToString(),
+			*Source.GetScriptReference().ToString(), bAlly ? TEXT("ally") : TEXT("friend"));
+		return true;
+	}
+	auto Setting = [Scripts](const TCHAR* Name, float Default) { return Scripts ? Scripts->GetGameSettingFloat(Name, Default) : Default; };
+	const double Now = GetWorld()->GetTimeSeconds();
+	FFriendHits* Hits = FriendHits.FindByPredicate([&](const FFriendHits& H) { return H.From.Get() == &Source; });
+	if (!Hits) { Hits = &FriendHits.AddDefaulted_GetRef(); Hits->From = &Source; }
+	if (Now - Hits->Last > Setting(TEXT("fFriendHitTimer"), 10.f)) Hits->Count = 0;
+	Hits->Last = Now;
+	++Hits->Count;
+	const bool bCombat = CombatTarget.IsValid() || Source.CombatTarget.IsValid();
+	const float Allowed = bAlly
+		? (bCombat ? Setting(TEXT("iAllyHitCombatAllowed"), 1000.f) : Setting(TEXT("iAllyHitNonCombatAllowed"), 3.f))
+		: (bCombat ? Setting(TEXT("iFriendHitCombatAllowed"), 3.f) : Setting(TEXT("iFriendHitNonCombatAllowed"), 0.f));
+	const bool bForgive = Hits->Count <= int32(Allowed);
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: friendly hit %d from %s (%s, %s; %d allowed)%s"), *GetScriptReference().ToString(), Hits->Count,
+		*Source.GetScriptReference().ToString(), bAlly ? TEXT("ally") : TEXT("friend"), bCombat ? TEXT("in combat") : TEXT("out of combat"), int32(Allowed),
+		bForgive ? TEXT(": forgiven") : TEXT(": too many, turns on them"));
+	if (bForgive) return true;
+	FriendHits.RemoveAll([&](const FFriendHits& H) { return H.From.Get() == &Source; });
+	return false;
+}
+
 bool ACECharacter::Helps(const ACECharacter* Other) const
 {
 	if (!Other || Other == this || Other->bDead || !CombatSetup || !Other->CombatSetup) return false;
@@ -465,7 +514,7 @@ void ACECharacter::LandAttack()
 	Target->ApplyDamage(FMath::Max(1.f, Damage * Mult), this, Weapon);
 }
 
-void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKey& Weapon)
+void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKey& Weapon, bool bOverTime)
 {
 	if (!HasAuthority() || bDead || Amount <= 0.f) return;
 	if (!CombatSetup) LoadCombat();
@@ -522,9 +571,26 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	{
 		Scripts->SetActorCurrentValue(GetScriptReference(), HealthValue(), Health);
 		Scripts->NotifyHit(GetScriptReference(), Source ? Source->GetScriptReference() : FFormKey(), Weapon);
+		// An enchanted weapon (EITM): its effects on whoever it strikes.
+		if (!Weapon.IsNull() && Health > 0.f)
+		{
+			FRecordData WR;
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
+			const FFormKey Enchantment = Data && Data->GetDatabase().Read(Weapon, WR, Error) && WR.Type == CEData::MakeTag("WEAP") ? WR.GetFormKey(CEData::MakeTag("EITM")) : FFormKey();
+			if (!Enchantment.IsNull()) Scripts->CastSpell(Enchantment, Source ? Source->GetScriptReference() : FFormKey(), GetScriptReference());
+		}
 	}
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: hit for %.1f by %s, health %.1f/%.1f"), *GetScriptReference().ToString(), Amount,
 		Source ? *Source->GetScriptReference().ToString() : TEXT("nothing"), Health, HealthMax);
+	// A friend's or ally's stray shot (within what the game forgives): it hurts, nothing more.
+	const bool bForgiven = Source && Source != this && IsNpc() && ForgivesHit(*Source, !bOverTime);
+	if (bForgiven)
+	{
+		if (Health <= 0.f) Kill(Source);
+		else if (bEssential && Health <= 1.f) { if (!bBleedingOut) EnterBleedout(Source); }
+		return;
+	}
 	// Unprovoked (a player striking an NPC that wasn't against them): assault; killing it, murder (Kill).
 	const bool bAssault = Source && Source != this && !Source->IsNpc() && IsNpc() && !WrongedBy.Contains(Source) && !IsHostileTo(*Source);
 	if (bAssault)
@@ -557,6 +623,27 @@ void ACECharacter::SetOnFire(float Seconds, float Dps, ACECharacter* Source)
 	if (CVarCombatLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: set alight (%.0f s, %.0f a second)"), *GetScriptReference().ToString(), Seconds, Dps);
 }
 
+void ACECharacter::ShowOnFire(float Seconds)
+{
+	if (!HasAuthority()) return;
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (Seconds < 0.f) { if (BurnDps <= 0.f) BurnUntil = Now; return; }
+	if (bDead) return;
+	BurnUntil = FMath::Max(BurnUntil, Seconds == 0.f ? Now + 1e9 : Now + Seconds);
+	if (bOnFire) return;
+	BurnDps = 0.f;
+	bOnFire = true;
+	NextBurnTick = Now + 0.5;
+	OnRep_OnFire();
+}
+
+void ACECharacter::Heal(float Amount)
+{
+	if (!HasAuthority() || bDead || Amount <= 0.f) return;
+	Health = FMath::Min(HealthMax, Health + Amount);
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->SetActorCurrentValue(GetScriptReference(), HealthValue(), Health);
+}
+
 void ACECharacter::TickBurning(double Now)
 {
 	const bool bWet = GetCharacterMovement() && GetCharacterMovement()->IsSwimming();
@@ -568,7 +655,7 @@ void ACECharacter::TickBurning(double Now)
 	}
 	if (Now < NextBurnTick) return;
 	NextBurnTick = Now + 0.5;
-	ApplyDamage(FMath::Max(1.f, BurnDps * 0.5f), BurnSource.Get(), FFormKey());
+	if (BurnDps > 0.f) ApplyDamage(FMath::Max(1.f, BurnDps * 0.5f), BurnSource.Get(), FFormKey(), true);
 	// Burning things set what they brush against alight (dry brush, an oil pool).
 	if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->IgniteNear(GetActorLocation(), 60.f, BurnSource.Get());
 }
@@ -902,6 +989,10 @@ void ACECharacter::PlayerFlame(const CEWorld::FCEWeaponUse& Use, double Now)
 		C->ApplyDamage(Damage, this, Use.Weapon);
 		if (FMath::FRand() < 0.08f) C->SetOnFire(5.f, FMath::Max(3.f, Use.Damage * 0.5f), this);
 	}
+	if (Wall.bBlockingHit && Burned.IsEmpty())
+	{
+		if (UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this)) Breaking->DamageAt(Wall, Damage, this);
+	}
 	if (UCEFireSystem* Fire = UCEFireSystem::Get(this))
 	{
 		Fire->IgniteNear(End, 120.f, this);
@@ -1085,8 +1176,10 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: %s %s, hits %s"), bGun ? TEXT("fires") : TEXT("swings"),
 		bWeapon ? *Weapon.EditorId : TEXT("fists"), Victim ? *Victim->GetScriptReference().ToString() : bHit && Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("nothing"));
 	if (Victim) Victim->ApplyDamage(Damage, this, bWeapon ? GetEquippedWeapon() : FFormKey());
-	else if (bHit && !BreakLight(&Hit))
+	else if (bHit && Hit.GetActor() && !BreakLight(&Hit))
 	{
+		// Something breakable (a car, a canister): it takes the blow.
+		if (UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this)) Breaking->DamageAt(Hit, Damage, this);
 		// A shot into the ground: a small crater on every machine.
 		if (bGun && Hit.ImpactNormal.Z > 0.5) MulticastShotMark(Hit.ImpactPoint);
 	}

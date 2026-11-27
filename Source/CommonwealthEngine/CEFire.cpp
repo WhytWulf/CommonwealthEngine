@@ -2,6 +2,7 @@
 #include "CEFire.h"
 #include "CECharacter.h"
 #include "CEGameState.h"
+#include "CEDestruction.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Engine/World.h"
@@ -17,6 +18,7 @@
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CEScriptSubsystem.h"
 
 namespace
 {
@@ -135,9 +137,18 @@ bool UCEFireSystem::Explode(const FVector& At, const FFormKey& Explosion, ACECha
 		if (World->LineTraceSingleByChannel(Block, At + FVector(0, 0, 30), C->GetActorLocation(), ECC_WorldStatic, Params)) continue;
 		const float Falloff = D <= Inner ? 1.f : float(1.0 - (D - Inner) / FMath::Max(1.0, double(Outer - Inner)));
 		if (E.Damage > 0.f) C->ApplyDamage(FMath::Max(1.f, E.Damage * Falloff), Instigator, Weapon);
+		if (!E.Enchantment.IsNull())
+		{
+			if (UCEScriptSubsystem* Scripts = World->GetSubsystem<UCEScriptSubsystem>())
+			{
+				Scripts->CastSpell(E.Enchantment, Instigator ? Instigator->GetScriptReference() : FFormKey(), C->GetScriptReference());
+			}
+		}
 		if (bFire && D <= Inner * 1.2) C->SetOnFire(6.f, 6.f, Instigator);
 		++Hurt;
 	}
+	// Breakable things in reach (cars, canisters: they may go up in turn).
+	if (UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this)) Breaking->DamageInRadius(At, Inner, Outer, E.Damage, Instigator);
 	if (ACEGameState* State = World->GetGameState<ACEGameState>())
 	{
 		State->MulticastExplosion(At, Outer, bFire);
@@ -155,7 +166,7 @@ bool UCEFireSystem::Explode(const FVector& At, const FFormKey& Explosion, ACECha
 	if (bHazard)
 	{
 		const float Radius = FMath::Max(Hazard.Radius * float(CEWorld::UnitsToCm), Inner * 0.6f);
-		StartFire(Spot, FMath::Clamp(Radius, 80.f, 400.f), FMath::Max(Hazard.Lifetime, 4.f), 8.f, Instigator, 0);
+		StartFire(Spot, FMath::Clamp(Radius, 80.f, 400.f), FMath::Max(Hazard.Lifetime, 4.f), 8.f, Instigator, 0, Hazard.Spell);
 	}
 	else
 	{
@@ -164,7 +175,7 @@ bool UCEFireSystem::Explode(const FVector& At, const FFormKey& Explosion, ACECha
 	return true;
 }
 
-void UCEFireSystem::StartFire(const FVector& At, float Radius, float Seconds, float Dps, ACECharacter* Instigator, int32 Generation)
+void UCEFireSystem::StartFire(const FVector& At, float Radius, float Seconds, float Dps, ACECharacter* Instigator, int32 Generation, const FFormKey& Spell)
 {
 	UWorld* World = GetWorld();
 	if (!World || World->GetNetMode() == NM_Client) return;
@@ -189,6 +200,7 @@ void UCEFireSystem::StartFire(const FVector& At, float Radius, float Seconds, fl
 	P.NextSpread = Now + 1.0;
 	P.Generation = Generation;
 	P.Instigator = Instigator;
+	P.Spell = Spell;
 	if (ACEGameState* State = World->GetGameState<ACEGameState>()) State->MulticastFireStarted(P.Id, At, Radius, Seconds);
 	if (CVarFireLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Fire: %d starts at %.0f %.0f %.0f (%.0f cm, %.1f s, generation %d)"), P.Id, At.X, At.Y, At.Z, Radius, Seconds, Generation);
 }
@@ -236,6 +248,12 @@ void UCEFireSystem::Ignite(FFuel& F, ACECharacter* Instigator)
 	const float Size = float(FMath::Max(F.Box.GetExtent().X, F.Box.GetExtent().Y));
 	if (CVarFireLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Fire: %s catches (%s)"), *F.Reference.ToString(),
 		F.Kind == FFuel::EKind::Oil ? TEXT("oil") : F.Kind == FFuel::EKind::Gas ? TEXT("gas") : TEXT("brush"));
+	// The game's own traps break by their destruction data (and their scripts set off the fire): as a trap script's
+	// DamageObject(5) does.
+	if (F.Kind != FFuel::EKind::Brush)
+	{
+		if (UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this); Breaking && Breaking->Damage(F.Reference, 5.f, Instigator)) return;
+	}
 	switch (F.Kind)
 	{
 	case FFuel::EKind::Oil:
@@ -279,10 +297,15 @@ void UCEFireSystem::TickServer(double Now)
 				if (C->IsDead()) continue;
 				const FVector Feet = C->GetActorLocation() - FVector(0, 0, C->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
 				if (FVector::Dist2D(Feet, P.At) > P.Radius + C->GetCapsuleComponent()->GetScaledCapsuleRadius() || FMath::Abs(Feet.Z - P.At.Z) > 150.0) continue;
-				C->ApplyDamage(FMath::Max(1.f, P.Dps * 0.3f), P.Instigator.Get(), FFormKey());
+				// The hazard's spell (the game's fire: damage over a few seconds, flames on them), else fire of its own.
+				UCEScriptSubsystem* Scripts = World->GetSubsystem<UCEScriptSubsystem>();
+				if (!P.Spell.IsNull() && Scripts && Scripts->CastSpell(P.Spell, P.Instigator.IsValid() ? P.Instigator->GetScriptReference() : FFormKey(), C->GetScriptReference()) > 0) continue;
+				C->ApplyDamage(FMath::Max(1.f, P.Dps * 0.3f), P.Instigator.Get(), FFormKey(), true);
 				if (FMath::FRand() < 0.2f) C->SetOnFire(5.f, 5.f, P.Instigator.Get());
 			}
 			IgniteNear(P.At, P.Radius, P.Instigator.Get());
+			// What breaks in it burns too (a car in a fire catches).
+			if (UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this)) Breaking->DamageInRadius(P.At, P.Radius, P.Radius * 1.2f, P.Dps * 0.3f, P.Instigator.Get());
 		}
 		if (Now >= P.NextSpread)
 		{

@@ -3455,6 +3455,88 @@ TArray<ACECellActor::FFlammable> ACECellActor::FindPlacedByModel(const FString& 
 	return Out;
 }
 
+TArray<ACECellActor::FPlacedObject> ACECellActor::GetPlacedObjects() const
+{
+	TArray<FPlacedObject> Out;
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr;
+	if (!Cache) return Out;
+	for (const FCellRenderList::FItem& Item : PlacedItems)
+	{
+		if (Item.bHasLocal || Item.MeshPath.IsEmpty() || Item.Reference.IsNull()) continue;
+		const UStaticMesh* Mesh = Cache->FindMesh(Item.MeshPath);
+		if (!Mesh) continue;
+		FPlacedObject& O = Out.AddDefaulted_GetRef();
+		O.Reference = Item.Reference;
+		O.Base = Item.Base;
+		O.BaseType = Item.BaseType;
+		O.World = CEWorld::ToUnrealTransform(Item.Placement);
+		O.Box = Mesh->GetBounds().GetBox().TransformBy(O.World);
+		O.MeshPath = Item.MeshPath;
+	}
+	return Out;
+}
+
+bool ACECellActor::GetPlacedObject(const FFormKey& Reference, FPlacedObject& Out) const
+{
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr;
+	for (const FCellRenderList::FItem& Item : PlacedItems)
+	{
+		if (Item.Reference != Reference || Item.bHasLocal) continue;
+		Out.Reference = Item.Reference;
+		Out.Base = Item.Base;
+		Out.BaseType = Item.BaseType;
+		Out.World = CEWorld::ToUnrealTransform(Item.Placement);
+		const UStaticMesh* Mesh = Cache && !Item.MeshPath.IsEmpty() ? Cache->FindMesh(Item.MeshPath) : nullptr;
+		Out.Box = Mesh ? Mesh->GetBounds().GetBox().TransformBy(Out.World) : FBox(Out.World.GetLocation() - FVector(30), Out.World.GetLocation() + FVector(30));
+		Out.MeshPath = Item.MeshPath;
+		return true;
+	}
+	return false;
+}
+
+void ACECellActor::SetReferenceModel(const FFormKey& Reference, const FString& Model, bool bRestore)
+{
+	if (TWeakObjectPtr<UStaticMeshComponent> Was; ReplacedModels.RemoveAndCopyValue(Reference, Was) && Was.IsValid())
+	{
+		ComponentItems.Remove(Was.Get());
+		Was->DestroyComponent();
+	}
+	if (bRestore)
+	{
+		ShowReferences({ { Reference, true } });
+		return;
+	}
+	FPlacedObject Placed;
+	if (!GetPlacedObject(Reference, Placed)) return;
+	ShowReferences({ { Reference, false } });
+	if (Model.IsEmpty()) return;
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr;
+	if (!Cache) return;
+	UStaticMesh* Mesh = Cache->FindMesh(Model);
+	if (!Mesh)
+	{
+		FCEAssetLoadStats Stats;
+		Cache->LoadMeshes({ Model }, Stats);
+		Mesh = Cache->FindMesh(Model);
+	}
+	if (!Mesh) { UE_LOG(LogCEWorld, Warning, TEXT("Destruction: %s's model %s didn't load"), *Reference.ToString(), *Model); return; }
+	UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+	C->SetStaticMesh(Mesh);
+	C->SetMobility(EComponentMobility::Movable);
+	if (UCEAssetCache::HasCollision(Mesh) || UCEAssetCache::HasSimpleCollision(Mesh)) C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+	else C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	C->SetupAttachment(RootComponent);
+	C->SetWorldTransform(Placed.World);
+	C->RegisterComponent();
+	// (Hits on it are hits on the reference.)
+	const int32 ItemIndex = PlacedItems.IndexOfByPredicate([&](const FCellRenderList::FItem& I) { return I.Reference == Reference && !I.bHasLocal; });
+	if (ItemIndex != INDEX_NONE) ComponentItems.FindOrAdd(C).Add(ItemIndex);
+	ReplacedModels.Add(Reference, C);
+}
+
 TArray<FString> ACECellActor::FindWalkThrough(const FVector& Near, double Radius) const
 {
 	TArray<FString> Out;

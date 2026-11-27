@@ -104,10 +104,76 @@ struct CEDATA_API FExplosionInfo
 	/** Placed where it went off: a hazard (HAZD, fire), an object. */
 	FFormKey PlacedObject;
 	FFormKey SpawnProjectile;
+	/** What it does to those it hits (EITM: an enchantment). */
+	FFormKey Enchantment;
 	float Force = 0.f, Damage = 0.f;
 	/** Full damage within the inner radius, falling to none at the outer. */
 	float InnerRadius = 0.f, OuterRadius = 0.f;
 	uint32 Flags = 0;
+};
+
+/**
+ * How a placed object breaks (DEST on statics, movable statics, activators, misc items...): its health, and stages it
+ * passes through as that falls (a car: smoking, burning, exploding into a hulk).
+ */
+struct CEDATA_API FDestructionStage
+{
+	enum : uint8 { CapDamage = 0x1, Disable = 0x2, Destroy = 0x4, IgnoreExternalDamage = 0x8, BecomesDynamic = 0x10 };
+	/** Entered when health falls to this share (percent) of the whole. */
+	uint8 HealthPercent = 0;
+	uint8 Index = 0, ModelStage = 0, Flags = 0;
+	/** Health it then loses a second by itself (a fire taking hold), in health points. */
+	int32 SelfDamagePerSecond = 0;
+	FFormKey Explosion, Debris;
+	int32 DebrisCount = 0;
+	/** The model it becomes (DMDL; empty: it keeps its look), and its animation sequence (DSTA). */
+	FString Model;
+	FString Sequence;
+};
+struct CEDATA_API FDestructionInfo
+{
+	int32 Health = 0;
+	uint8 Flags = 0;
+	/** In order (highest health first). */
+	TArray<FDestructionStage> Stages;
+	bool IsValid() const { return Health > 0 && Stages.Num() > 0; }
+};
+
+/** A magic effect (MGEF DATA): what it does (its archetype, on which actor value) and how it looks. */
+struct CEDATA_API FMagicEffectInfo
+{
+	enum : uint32 { Hostile = 0x1, Recover = 0x2, Detrimental = 0x4, NoHitEvent = 0x10, NoDuration = 0x200, NoMagnitude = 0x400, HideInUI = 0x8000, Painless = 0x4000000 };
+	/** Archetypes (as the game numbers them). */
+	enum EArchetype : uint32 { ValueModifier = 0, Script = 1, Dispel = 2, Absorb = 4, DualValueModifier = 5, Calm = 6, Demoralize = 7, Frenzy = 8,
+		Invisibility = 11, Light = 12, Paralysis = 21, ValueAndParts = 31, AccumulateMagnitude = 32, Stagger = 33, PeakValueModifier = 34,
+		Cloak = 35, SpawnHazard = 40 };
+	FString EditorId;
+	uint32 Flags = 0;
+	uint32 Archetype = 0;
+	FFormKey ResistValue, ActorValue, SecondActorValue, HitShader, Projectile, Explosion, AssociatedItem;
+	float SecondValueWeight = 0.f;
+	uint32 CastingType = 0, Delivery = 0;
+	TArray<FFormKey> Keywords;
+	bool IsDetrimental() const { return (Flags & Detrimental) != 0; }
+};
+
+/** One effect of a spell, enchantment, potion or ingredient (EFID + EFIT): magnitude, area, seconds. */
+struct CEDATA_API FEffectItem
+{
+	FFormKey Effect;
+	float Magnitude = 0.f;
+	int32 Area = 0, Duration = 0;
+	/** It has conditions (CTDA) deciding when it applies: the record's fields [FirstField, EndField) (DecodeConditions). */
+	bool bConditional = false;
+	int32 FirstField = 0, EndField = 0;
+};
+/** SPEL / ENCH / ALCH / INGR effects, and (SPEL SPIT) the spell's type: 4 an ability (constant, while it's had). */
+struct CEDATA_API FSpellInfo
+{
+	enum : uint32 { TypeSpell = 0, TypeDisease = 1, TypePower = 2, TypeLesserPower = 3, TypeAbility = 4, TypePoison = 5, TypeAddiction = 10 };
+	FString EditorId;
+	uint32 Type = 0, CastingType = 0, Delivery = 0;
+	TArray<FEffectItem> Effects;
 };
 
 /** A hazard (HAZD DNAM): an area that hurts (fire left by a molotov, gas) for a while. Distances in game units. */
@@ -168,6 +234,11 @@ namespace CEData
 	CEDATA_API bool DecodeProjectile(const FRecordData& Record, FProjectileInfo& Out);
 	CEDATA_API bool DecodeExplosion(const FRecordData& Record, FExplosionInfo& Out);
 	CEDATA_API bool DecodeHazard(const FRecordData& Record, FHazardInfo& Out);
+	CEDATA_API bool DecodeMagicEffect(const FRecordData& Record, FMagicEffectInfo& Out);
+	/** A spell's, enchantment's, potion's or ingredient's effects. */
+	CEDATA_API bool DecodeSpell(const FRecordData& Record, FSpellInfo& Out);
+	/** Any record's destruction data (DEST ... DSTF); false if it has none. */
+	CEDATA_API bool DecodeDestruction(const FRecordData& Record, FDestructionInfo& Out);
 	/** A weapon's or NPC's object template (OBTE/OBTS): the mods its default combination includes. */
 	CEDATA_API void DecodeDefaultTemplateMods(const FRecordData& Record, TArray<FFormKey>& Out);
 	CEDATA_API void DecodeInventory(const FRecordData& Record, TArray<FInventoryEntry>& Out);

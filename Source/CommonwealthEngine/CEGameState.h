@@ -287,6 +287,9 @@ public:
 	void MulticastFireOut(int32 Id);
 	UFUNCTION(NetMulticast, Unreliable)
 	void MulticastExplosion(FVector_NetQuantize At, float Radius, bool bFire);
+	/** Server -> everyone: a breakable object's look at its stage (UCEDestructionSystem). */
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastDestructionStage(FCENetForm Reference, const FString& Model, bool bGone, bool bRestore);
 
 private:
 	UFUNCTION(NetMulticast, Unreliable)
