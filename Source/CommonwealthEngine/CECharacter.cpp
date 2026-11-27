@@ -213,6 +213,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, Health);
 	DOREPLIFETIME(ACECharacter, HealthMax);
 	DOREPLIFETIME(ACECharacter, bDead);
+	DOREPLIFETIME(ACECharacter, bBleedingOut);
 }
 
 void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
@@ -3173,7 +3174,7 @@ float ACECharacter::KeyAxis(const FKey& Positive, const FKey& Negative) const
 void ACECharacter::MoveForward(float)
 {
 	const float Amount = KeyAxis(EKeys::W, EKeys::S);
-	if (Amount == 0.f || ScriptBlocks(FCEInputDisabled::Movement))
+	if (Amount == 0.f || ScriptBlocks(FCEInputDisabled::Movement) || bBleedingOut)
 	{
 		return;
 	}
@@ -3196,7 +3197,7 @@ void ACECharacter::MoveForward(float)
 void ACECharacter::MoveRight(float)
 {
 	const float Amount = KeyAxis(EKeys::D, EKeys::A);
-	if (Amount != 0.f && !ScriptBlocks(FCEInputDisabled::Movement))
+	if (Amount != 0.f && !ScriptBlocks(FCEInputDisabled::Movement) && !bBleedingOut)
 	{
 		bVanity = false;
 		AddMovementInput(FRotationMatrix(FRotator(0, Controller->GetControlRotation().Yaw, 0)).GetUnitAxis(EAxis::Y), Amount);

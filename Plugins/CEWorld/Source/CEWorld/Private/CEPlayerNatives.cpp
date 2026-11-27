@@ -236,6 +236,7 @@ void UCEScriptSubsystem::OnMenuOpenClose(const FString& Menu, bool bOpening)
 {
 	if (!VM) return;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: menu %s %s"), *Menu, bOpening ? TEXT("opens") : TEXT("closes"));
+	if (bOpening) OpenMenus.Add(Menu.ToLower()); else OpenMenus.Remove(Menu.ToLower());
 	const TArray<TWeakPtr<FScriptInstance>>* Listeners = MenuListeners.Find(Menu.ToLower());
 	if (!Listeners) return;
 	for (const TWeakPtr<FScriptInstance>& Weak : TArray<TWeakPtr<FScriptInstance>>(*Listeners))

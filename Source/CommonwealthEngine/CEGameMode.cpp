@@ -208,6 +208,8 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (Query == TEXT("Sprinting")) return Body->IsSprintingNow();
 			if (Query == TEXT("Running")) return Speed > 250.0;
 			if (Query == TEXT("Talking")) return Body->IsInConversation();
+			if (Query == TEXT("BleedingOut")) return Body->IsBleedingOut();
+			if (Query == TEXT("NoBleedoutRecovery")) return Body->GetNoBleedoutRecovery();
 			if (Query == TEXT("Equipped")) return Body->IsEquipped(Arg);
 			if (Query == TEXT("IronSights")) return Body->IsAiming();
 			if (Query == TEXT("Jumping")) return Body->GetCharacterMovement() && Body->GetCharacterMovement()->IsFalling();
@@ -245,6 +247,12 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (Command == TEXT("DrawWeapon")) Body->SetWeaponDrawn(true);
 			else if (Command == TEXT("UnequipAll")) Body->UnequipAll();
 			else if (Command == TEXT("SetOutfit")) Body->SetOutfit(Arg);
+			else if (Command == TEXT("NoBleedoutRecovery") || Command == TEXT("BleedoutRecovery"))
+			{
+				// Allowed to recover again while down: it gets up now, as the game's does.
+				Body->SetNoBleedoutRecovery(Command == TEXT("NoBleedoutRecovery"));
+				if (Command == TEXT("BleedoutRecovery") && Body->IsBleedingOut()) Body->EndBleedout();
+			}
 			else if (Command == TEXT("MoveToNearestNavmesh"))
 			{
 				// Onto the nearest walkable point of the loaded cells' navmeshes (within 30 m), feet first.
@@ -326,6 +334,36 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			PC->ClientPlayMovie(Name);
 			return true;
 		};
+		Scripts->CloseMenu = [Host](const FString& Menu)
+		{
+			ACEPlayerController* PC = Host();
+			if (!PC) return false;
+			PC->ClientCloseMenu(Menu);
+			return true;
+		};
+		Scripts->XPForLevel = [WeakWorld](int32 Level) { return ACECharacter::XPForLevel(Level, WeakWorld.IsValid() ? WeakWorld->GetSubsystem<UCEScriptSubsystem>() : nullptr); };
+		Scripts->RequestAutoSave = [this]()
+		{
+			const IConsoleVariable* Autosave = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Save.Autosave"));
+			if (!Autosave || Autosave->GetInt()) SaveGame(TEXT("Autosave"), true);
+		};
+		// The character the host player looks at (within 30 m): LL_FourPlay's crosshair functions.
+		Scripts->CrosshairReference = [Host]() -> FFormKey
+		{
+			ACEPlayerController* PC = Host();
+			ACECharacter* Body = PC ? Cast<ACECharacter>(PC->GetPawn()) : nullptr;
+			if (!Body) return FFormKey();
+			FVector Eye;
+			FRotator View;
+			PC->GetPlayerViewPoint(Eye, View);
+			FHitResult Hit;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(CECrosshair), false, Body);
+			if (!Body->GetWorld()->LineTraceSingleByChannel(Hit, Eye, Eye + View.Vector() * 3000.0, ECC_Visibility, Params)) return FFormKey();
+			const ACECharacter* Other = Cast<ACECharacter>(Hit.GetActor());
+			return Other ? Other->GetScriptReference() : FFormKey();
+		};
+		// Only first person is played (third person is a debug view).
+		Scripts->IsFirstPerson = []() { return true; };
 		Scripts->OpenMenu = [Host](const FString& Menu)
 		{
 			ACEPlayerController* PC = Host();

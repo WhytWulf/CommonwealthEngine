@@ -303,9 +303,11 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 		else if (Value->IsNumeric()) C.Result = SV::MakeFloat(FCString::Atof(**Value));
 		else C.Result = SV::MakeString(*Value);
 	});
-	// LL_FourPlay: not installed (as Garden of Eden and Lighthouse below), but the functions mods call regardless work.
+	// LL_FourPlay: the functions mods call.
 	const FName Llfp(TEXT("LL_FourPlay"));
-	V.RegisterNative(Llfp, TEXT("GetLLFPPluginVersion"), [](FNativeCall& C) { C.Result = SV::MakeFloat(0.f); });
+	// Installed in load orders that ship its scripts (the version their LL_FourPlay script says, 52 in current ones); the
+	// functions mods call are done here (CEExtraNatives.cpp too), so mods that need it (AAF Violate) run.
+	V.RegisterNative(Llfp, TEXT("GetLLFPPluginVersion"), [&V](FNativeCall& C) { C.Result = SV::MakeFloat(V.GetClass(TEXT("LL_FourPlay")) ? 52.f : 0.f); });
 	// Custom config files (Data/F4SE/Plugins/<name>): once a script writes one, its copy in Saved/F4SE/Plugins (begun from
 	// the mod's file) is the file; until then, the mod's.
 	auto ModConfigText = [this](const FString& Name, FString& Out)

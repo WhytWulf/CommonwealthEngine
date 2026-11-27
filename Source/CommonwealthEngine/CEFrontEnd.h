@@ -31,6 +31,8 @@ public:
 	~FCEFrontEnd();
 
 	void Show(EScreen Screen);
+	/** The game's name for the menu a screen stands for ("PipboyMenu"), as scripts know it; empty if none. */
+	static FString GameMenuName(EScreen Screen);
 	void Hide() { Show(EScreen::None); }
 	EScreen GetScreen() const { return Screen; }
 	/** Hosts a new game others can join (a listen server on the settings' port), then character creation. */

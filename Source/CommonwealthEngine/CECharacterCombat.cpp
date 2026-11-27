@@ -321,9 +321,14 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 		if (!IsNpc() && ReviveAt >= 0.0 && Now >= ReviveAt) Revive();
 		return true;
 	}
+	if (bBleedingOut)
+	{
+		if (!bNoBleedoutRecovery && BleedoutRecoverAt >= 0.0 && Now >= BleedoutRecoverAt) EndBleedout();
+		return true;
+	}
 	if (!IsNpc() || !CombatSetup || !CVarCombat.GetValueOnGameThread()) return false;
 	ACECharacter* Target = CombatTarget.Get();
-	if (Target && (Target->bDead || Target->bNoClip)) { SetCombatTarget(nullptr); Target = nullptr; }
+	if (Target && (Target->bDead || Target->bNoClip || Target->bBleedingOut)) { SetCombatTarget(nullptr); Target = nullptr; }
 	// Looking for someone to fight: the players (and anyone who hurt it) within range and in sight.
 	if (Now >= NextDetectAt)
 	{
@@ -335,7 +340,7 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 			double BestDistance = Range;
 			auto Consider = [&](ACECharacter* Other)
 			{
-				if (!Other || Other == this) return;
+				if (!Other || Other == this || Other->bBleedingOut) return;
 				const double D = FVector::Dist(GetActorLocation(), Other->GetActorLocation());
 				// A sneaker is fought only once noticed (CECharacterStealth.cpp).
 				if (D < BestDistance && IsHostileTo(*Other) && CanSee(*Other) && Other->IsDetectedBy(this)) { Best = Other; BestDistance = D; }
@@ -509,6 +514,8 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 		bEssential = Data && Data->GetDatabase().Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x2, GetTypeHash(GetActorReference())), R, Error)
 			&& R.Read(CEData::MakeTag("ACBS"), 0, Flags) && (Flags & 0x2);
 	}
+	// Scripts' SetEssential (on the reference or its actor base) counts too: Violate makes the player essential.
+	if (!bEssential && Scripts) bEssential = Scripts->IsScriptEssential(GetScriptReference(), GetActorBase());
 	Health = FMath::Max(bEssential ? 1.f : 0.f, Health - Amount);
 	if (Scripts)
 	{
@@ -530,6 +537,7 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 		if (IsNpc() && !CombatTarget.IsValid()) SetCombatTarget(Source);
 	}
 	if (Health <= 0.f) Kill(Source);
+	else if (bEssential && Health <= 1.f) { if (!bBleedingOut) EnterBleedout(Source); }
 	else if (IsNpc() && FMath::FRand() < 0.35f && AttackLandsAt < 0.0) PlayGraphEvent(TEXT("hitReactionStart"));
 }
 
@@ -538,6 +546,7 @@ void ACECharacter::Kill(ACECharacter* Killer)
 	if (!HasAuthority() || bDead) return;
 	Health = 0.f;
 	bDead = true;
+	bBleedingOut = false;
 	AttackLandsAt = -1.0;
 	SetCombatTarget(nullptr);
 	if (IsUsingFurniture()) LeaveFurniture();
@@ -558,6 +567,36 @@ void ACECharacter::Kill(ACECharacter* Killer)
 		if (ACEPlayerController* PC = Cast<ACEPlayerController>(Controller)) PC->ClientNotification(TEXT("You died."));
 	}
 	ApplyDeathState();
+}
+
+void ACECharacter::EnterBleedout(ACECharacter* Source)
+{
+	if (!HasAuthority() || bDead || bBleedingOut) return;
+	bBleedingOut = true;
+	BleedoutRecoverAt = GetWorld()->GetTimeSeconds() + 12.0;
+	AttackLandsAt = -1.0;
+	SetCombatTarget(nullptr);
+	GetCharacterMovement()->StopMovementImmediately();
+	PlayAction(TEXT("ActionBleedoutStart"));
+	UE_LOG(LogCEWorld, Log, TEXT("Combat %s: bleeding out (hit by %s)%s"), *GetScriptReference().ToString(),
+		Source ? *Source->GetScriptReference().ToString() : TEXT("nothing"), bNoBleedoutRecovery ? TEXT(", won't recover") : TEXT(""));
+	// Those fighting it leave it be.
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It) if (It->GetCombatTarget() == this) It->SetCombatTarget(nullptr);
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->NotifyEnterBleedout(GetScriptReference());
+}
+
+void ACECharacter::EndBleedout()
+{
+	if (!HasAuthority() || !bBleedingOut) return;
+	bBleedingOut = false;
+	BleedoutRecoverAt = -1.0;
+	if (!bDead)
+	{
+		Health = FMath::Max(Health, HealthMax * 0.3f);
+		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->SetActorCurrentValue(GetScriptReference(), HealthValue(), Health);
+		PlayAction(TEXT("ActionBleedoutStop"));
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Combat %s: gets up from bleeding out"), *GetScriptReference().ToString());
 }
 
 void ACECharacter::Revive()

@@ -392,6 +392,22 @@ void FCEFrontEnd::SetInputForMenu(bool bMenu)
 	}
 }
 
+FString FCEFrontEnd::GameMenuName(EScreen S)
+{
+	switch (S)
+	{
+	case EScreen::PipBoy: return TEXT("PipboyMenu");
+	case EScreen::Container: return TEXT("ContainerMenu");
+	case EScreen::Lockpick: return TEXT("LockpickingMenu");
+	case EScreen::Terminal: return TEXT("TerminalMenu");
+	case EScreen::Pause: return TEXT("PauseMenu");
+	case EScreen::Load: return TEXT("LoadingMenu");
+	case EScreen::Perks: return TEXT("PerkGrid");
+	case EScreen::Dialogue: return TEXT("DialogueMenu");
+	default: return FString();
+	}
+}
+
 void FCEFrontEnd::Show(EScreen NewScreen)
 {
 	if (!Owner.IsValid()) return;
@@ -410,6 +426,12 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 		const FString Menu = MoveTemp(ScriptMenu);
 		ScriptMenu.Reset();
 		Owner->ServerMenuClosed(Menu);
+	}
+	// The game's menus scripts listen for (Pip-Boy, containers...): opened and closed.
+	if (Was != NewScreen && Owner.IsValid())
+	{
+		if (const FString Closed = GameMenuName(Was); !Closed.IsEmpty()) Owner->ServerMenuClosed(Closed);
+		if (const FString Opened = GameMenuName(NewScreen); !Opened.IsEmpty()) Owner->ServerMenuOpened(Opened);
 	}
 	if (Was == EScreen::Terminal && NewScreen != EScreen::Terminal) TerminalPages.Reset();
 	// Leaving the lock (Tab, Esc, or out of pins): the server stops expecting a result; its sounds stop.

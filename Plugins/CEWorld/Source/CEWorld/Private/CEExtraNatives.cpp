@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: MIT
+// Functions the AAF mods' scripts call that nothing did yet (each from its published declaration and the game's
+// documented behaviour): vanilla Actor/ObjectReference/Game/Debug ones, LL_FourPlay's, Lighthouse's actor queries, and
+// F4SE's UI menu functions.
+#include "CEScriptState.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorldLog.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/LoadOrder.h"
+#include "CEData/RecordData.h"
+#include "CEScript/ScriptVM.h"
+
+using namespace CEScript;
+using CEScriptDetail::Tag;
+
+namespace
+{
+	using SV = FScriptValue;
+	using EType = FScriptValue::EType;
+
+	SV ArrayOf(FName ElementType, TArray<SV>&& Items)
+	{
+		TSharedPtr<CEScript::FScriptArray> Out = MakeShared<CEScript::FScriptArray>();
+		Out->ElementType = ElementType;
+		Out->Items = MoveTemp(Items);
+		return SV::MakeArray(Out);
+	}
+
+	/** Degrees into -180..180. */
+	float Wrap180(float Degrees)
+	{
+		Degrees = FMath::Fmod(Degrees + 180.f, 360.f);
+		if (Degrees < 0.f) Degrees += 360.f;
+		return Degrees - 180.f;
+	}
+}
+
+bool UCEScriptSubsystem::IsScriptEssential(const FFormKey& Reference, const FFormKey& Base) const
+{
+	return State && (State->Essential.Contains(Reference) || (!Base.IsNull() && State->Essential.Contains(Base)));
+}
+
+void UCEScriptSubsystem::NotifyEnterBleedout(const FFormKey& Actor)
+{
+	if (!VM || Actor.IsNull()) return;
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s enters bleedout"), *Actor.ToString());
+	SendRefEvent(Actor, TEXT("OnEnterBleedout"));
+}
+
+void UCEScriptSubsystem::RegisterExtraNatives()
+{
+	FScriptVM& V = *VM;
+	const FName Actor(TEXT("Actor")), Ref(TEXT("ObjectReference")), Game(TEXT("Game")), Debug(TEXT("Debug")), UI(TEXT("UI")),
+		Llfp(TEXT("LL_FourPlay")), Lighthouse(TEXT("Lighthouse"));
+	auto Self = [this](const FNativeCall& C) { return FormOf(C.Self); };
+	auto Bool = [](const FNativeCall& C, int32 i, bool Default) { return C.Args.IsValidIndex(i) ? C.Args[i].AsBool() : Default; };
+	auto Int = [](const FNativeCall& C, int32 i, int32 Default) { return C.Args.IsValidIndex(i) ? C.Args[i].AsInt() : Default; };
+	auto Float = [](const FNativeCall& C, int32 i, float Default) { return C.Args.IsValidIndex(i) ? C.Args[i].AsFloat() : Default; };
+	auto Str = [](const FNativeCall& C, int32 i) { return C.Args.IsValidIndex(i) ? C.Args[i].AsString() : FString(); };
+	auto Ask = [this](const FFormKey& Who, FName Query) { return ActorQuery && ActorQuery(Who, Query, FFormKey()); };
+	auto Where = [this](const FFormKey& Reference) { FPlacement P; LocateReference(Reference, P); return P; };
+	// The actor base the reference was made from (created references keep theirs; the player's is 0x7).
+	auto BaseOf = [this](const FFormKey& Reference) -> FFormKey
+	{
+		if (const FFormKey* Created = State->Created.Find(Reference)) return *Created;
+		if (Reference == PlayerReference()) return FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
+		return ReferenceBase(Reference);
+	};
+
+	// ---------------------------------------------------------------- bleedout
+	V.RegisterNative(Actor, TEXT("IsBleedingOut"), [Self, Ask](FNativeCall& C) { C.Result = SV::MakeBool(Ask(Self(C), TEXT("BleedingOut"))); });
+	V.RegisterNative(Actor, TEXT("GetNoBleedoutRecovery"), [Self, Ask](FNativeCall& C) { C.Result = SV::MakeBool(Ask(Self(C), TEXT("NoBleedoutRecovery"))); });
+	V.RegisterNative(Actor, TEXT("SetNoBleedoutRecovery"), [this, Self, Bool](FNativeCall& C)
+	{
+		if (ActorCommand) ActorCommand(Self(C), Bool(C, 0, true) ? FName(TEXT("NoBleedoutRecovery")) : FName(TEXT("BleedoutRecovery")), FFormKey());
+	});
+
+	// ---------------------------------------------------------------- actor questions
+	// Everyone it's fighting: here, its one combat target.
+	V.RegisterNative(Actor, TEXT("GetAllCombatTargets"), [this, Self](FNativeCall& C)
+	{
+		FFormKey Target;
+		TArray<SV> Items;
+		if (CombatStateOf && CombatStateOf(Self(C), &Target) && !Target.IsNull()) Items.Add(FormValue(Target, TEXT("Actor")));
+		C.Result = ArrayOf(TEXT("Actor"), MoveTemp(Items));
+	});
+	// A child: its race's DATA flag 0x4.
+	V.RegisterNative(Actor, TEXT("IsChild"), [this, Self, BaseOf](FNativeCall& C)
+	{
+		FRecordData Npc, Race;
+		uint32 Flags = 0;
+		C.Result = SV::MakeBool(ReadRecord(BaseOf(Self(C)), Npc) && ReadRecord(Npc.GetFormKey(Tag("RNAM")), Race) && Race.Read(Tag("DATA"), 32, Flags) && (Flags & 0x4));
+	});
+	V.RegisterNative(Ref, TEXT("GetVoiceType"), [this, Self, BaseOf](FNativeCall& C)
+	{
+		FRecordData R;
+		C.Result = ReadRecord(BaseOf(Self(C)), R) ? FormValue(R.GetFormKey(Tag("VTCK")), TEXT("VoiceType")) : SV();
+	});
+	V.RegisterNative(Ref, TEXT("IsInDialogueWithPlayer"), [Self, Ask](FNativeCall& C) { C.Result = SV::MakeBool(Ask(Self(C), TEXT("Talking"))); });
+	// Nothing here flies or sleeps in a bed's sleep state.
+	V.RegisterNative(Actor, TEXT("IsFlying"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
+	V.RegisterNative(Actor, TEXT("GetSleepState"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
+
+	// ---------------------------------------------------------------- references
+	// GetHeadingAngle(akOther): how far akOther is turned from where this faces, degrees clockwise (-180..180).
+	V.RegisterNative(Ref, TEXT("GetHeadingAngle"), [this, Self, Where](FNativeCall& C)
+	{
+		const FPlacement Me = Where(Self(C)), Other = Where(ArgForm(C, 0));
+		const FVector2f To(Other.Position.X - Me.Position.X, Other.Position.Y - Me.Position.Y);
+		const float Bearing = FMath::RadiansToDegrees(FMath::Atan2(To.X, To.Y)); // clockwise from north (+Y), as the game's angles
+		C.Result = SV::MakeFloat(Wrap180(Bearing - FMath::RadiansToDegrees(Me.Rotation.Z)));
+	});
+	// HasKeywordInFormlist(list): any keyword of the list.
+	V.RegisterNative(Ref, TEXT("HasKeywordInFormlist"), [this, Self](FNativeCall& C)
+	{
+		bool bHas = false;
+		if (ReferenceKeywordCheck)
+		{
+			for (const FFormKey& K : GetListContents(ArgForm(C, 0))) if (ReferenceKeywordCheck(Self(C), K)) { bHas = true; break; }
+		}
+		C.Result = SV::MakeBool(bHas);
+	});
+	// ResetKeyword(kw): back to what its records say (scripts' AddKeyword / RemoveKeyword undone).
+	V.RegisterNative(Ref, TEXT("ResetKeyword"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey K = ArgForm(C, 0);
+		if (TSet<FFormKey>* Added = State->KeywordsAdded.Find(Self(C))) Added->Remove(K);
+		if (TSet<FFormKey>* Removed = State->KeywordsRemoved.Find(Self(C))) Removed->Remove(K);
+	});
+	// TranslateTo(x, y, z, ax, ay, az, speed, rotation speed): there at once (no glide yet), then OnTranslationComplete.
+	V.RegisterNative(Ref, TEXT("TranslateTo"), [this, Self, Where, Float](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C);
+		FPlacement P = Where(Me);
+		P.Position = FVector3f(Float(C, 0, 0.f), Float(C, 1, 0.f), Float(C, 2, 0.f));
+		P.Rotation = FVector3f(FMath::DegreesToRadians(Float(C, 3, 0.f)), FMath::DegreesToRadians(Float(C, 4, 0.f)), FMath::DegreesToRadians(Float(C, 5, 0.f)));
+		if (!MoveCharacter || !MoveCharacter(Me, P))
+		{
+			State->Moved.Add(Me, P);
+			MoveTriggerIfAny(Me, P);
+		}
+		SendRefEvent(Me, TEXT("OnTranslationComplete"));
+	});
+	V.RegisterNative(Ref, TEXT("StopTranslation"), [](FNativeCall&) {});
+	// GetSafePosition(): where it stands (a placed actor always stands somewhere walkable here).
+	V.RegisterNative(Ref, TEXT("GetSafePosition"), [Self, Where](FNativeCall& C)
+	{
+		const FPlacement P = Where(Self(C));
+		C.Result = ArrayOf(TEXT("Float"), { SV::MakeFloat(P.Position.X), SV::MakeFloat(P.Position.Y), SV::MakeFloat(P.Position.Z) });
+	});
+
+	// ---------------------------------------------------------------- Game / Debug
+	// 0 first person, 8 third person (the game's camera states).
+	V.RegisterNative(Game, TEXT("GetCameraState"), [this](FNativeCall& C) { C.Result = SV::MakeInt(IsFirstPerson && IsFirstPerson() ? 0 : 8); });
+	V.RegisterNative(Game, TEXT("GetXPForLevel"), [this, Int](FNativeCall& C) { C.Result = SV::MakeInt(XPForLevel ? XPForLevel(Int(C, 0, 1)) : 0); });
+	V.RegisterNative(Game, TEXT("RequestAutoSave"), [this](FNativeCall&) { if (RequestAutoSave) RequestAutoSave(); });
+	V.RegisterNative(Debug, TEXT("TraceConditional"), [this, Str, Bool](FNativeCall& C)
+	{
+		if (Bool(C, 1, false)) UE_LOG(LogCEWorld, Log, TEXT("Papyrus: %s"), *Str(C, 0));
+	});
+
+	// ---------------------------------------------------------------- F4SE UI
+	V.RegisterNative(UI, TEXT("IsMenuOpen"), [this, Str](FNativeCall& C) { C.Result = SV::MakeBool(OpenMenus.Contains(Str(C, 0).ToLower())); });
+	V.RegisterNative(UI, TEXT("OpenMenu"), [this, Str](FNativeCall& C) { C.Result = SV::MakeBool(OpenMenu && OpenMenu(Str(C, 0))); });
+	V.RegisterNative(UI, TEXT("CloseMenu"), [this, Str](FNativeCall& C) { C.Result = SV::MakeBool(CloseMenu && CloseMenu(Str(C, 0))); });
+
+	// ---------------------------------------------------------------- LL_FourPlay
+	// The skin it wears under its clothes: the actor base's WNAM, else its race's.
+	V.RegisterNative(Llfp, TEXT("GetActorBaseSkinForm"), [this, BaseOf](FNativeCall& C)
+	{
+		FRecordData Npc, Race;
+		FFormKey Skin;
+		if (ReadRecord(BaseOf(ArgForm(C, 0)), Npc))
+		{
+			Skin = Npc.GetFormKey(Tag("WNAM"));
+			if (Skin.IsNull() && ReadRecord(Npc.GetFormKey(Tag("RNAM")), Race)) Skin = Race.GetFormKey(Tag("WNAM"));
+		}
+		C.Result = FormValue(Skin, TEXT("Form"));
+	});
+	// ResetActorEssential(actor): its essential flag back to its record's (scripts' SetEssential undone).
+	V.RegisterNative(Llfp, TEXT("ResetActorEssential"), [this, BaseOf](FNativeCall& C)
+	{
+		const FFormKey Who = ArgForm(C, 0);
+		State->Essential.Remove(Who);
+		State->Essential.Remove(BaseOf(Who));
+		C.Result = SV::MakeBool(!Who.IsNull());
+	});
+	// The plugin that first defined the form (its id's owner, not the last override).
+	V.RegisterNative(Llfp, TEXT("OriginalPluginName"), [this](FNativeCall& C)
+	{
+		const FFormKey Form = ArgForm(C, 0);
+		C.Result = SV::MakeString(Form.IsNull() ? FString() : Form.Plugin.ToString());
+	});
+	V.RegisterNative(Llfp, TEXT("PrintConsole"), [Str](FNativeCall& C)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Console: %s"), *Str(C, 0));
+		C.Result = SV::MakeBool(true);
+	});
+	// StringSplit(text, delimiter): its parts, empty ones kept.
+	V.RegisterNative(Llfp, TEXT("StringSplit"), [Str](FNativeCall& C)
+	{
+		TArray<FString> Parts;
+		const FString Delim = Str(C, 1);
+		if (Delim.IsEmpty()) Parts.Add(Str(C, 0)); else Str(C, 0).ParseIntoArray(Parts, *Delim, false);
+		TArray<SV> Items;
+		for (FString& P : Parts) Items.Add(SV::MakeString(MoveTemp(P)));
+		C.Result = ArrayOf(TEXT("String"), MoveTemp(Items));
+	});
+
+	// Keywords on a form itself (an armour, a race): every reference of it has them too (HasKeyword).
+	V.RegisterNative(Llfp, TEXT("AddKeywordToForm"), [this](FNativeCall& C)
+	{
+		const FFormKey Form = ArgForm(C, 0), K = ArgForm(C, 1);
+		if (Form.IsNull() || K.IsNull()) { C.Result = SV::MakeBool(false); return; }
+		if (TSet<FFormKey>* Removed = State->KeywordsRemoved.Find(Form)) Removed->Remove(K);
+		State->KeywordsAdded.FindOrAdd(Form).Add(K);
+		C.Result = SV::MakeBool(true);
+	});
+	V.RegisterNative(Llfp, TEXT("DelKeywordFromForm"), [this](FNativeCall& C)
+	{
+		const FFormKey Form = ArgForm(C, 0), K = ArgForm(C, 1);
+		if (Form.IsNull() || K.IsNull()) { C.Result = SV::MakeBool(false); return; }
+		if (TSet<FFormKey>* Added = State->KeywordsAdded.Find(Form)) Added->Remove(K);
+		State->KeywordsRemoved.FindOrAdd(Form).Add(K);
+		C.Result = SV::MakeBool(true);
+	});
+	// StringFind(text, toFind, start): its index, -1 if absent. StringSubstring(text, start, length; 0 = to the end).
+	V.RegisterNative(Llfp, TEXT("StringFind"), [Str, Int](FNativeCall& C)
+	{
+		C.Result = SV::MakeInt(Str(C, 0).Find(Str(C, 1), ESearchCase::CaseSensitive, ESearchDir::FromStart, FMath::Max(0, Int(C, 2, 0))));
+	});
+	V.RegisterNative(Llfp, TEXT("StringSubstring"), [Str, Int](FNativeCall& C)
+	{
+		const FString Text = Str(C, 0);
+		const int32 Start = FMath::Clamp(Int(C, 1, 0), 0, Text.Len()), Len = Int(C, 2, 0);
+		C.Result = SV::MakeString(Len <= 0 ? Text.Mid(Start) : Text.Mid(Start, Len));
+	});
+	// What the player's crosshair is on (the game module traces their view): a character, for now.
+	V.RegisterNative(Llfp, TEXT("LastCrossHairActor"), [this](FNativeCall& C)
+	{
+		const FFormKey Ref = CrosshairReference ? CrosshairReference() : FFormKey();
+		C.Result = Ref.IsNull() || !(Ref == PlayerReference() || FormType(Ref) == Tag("ACHR") || State->Created.Contains(Ref)) ? SV() : FormValue(Ref, TEXT("Actor"));
+	});
+	V.RegisterNative(Llfp, TEXT("LastCrossHairRef"), [this](FNativeCall& C)
+	{
+		const FFormKey Ref = CrosshairReference ? CrosshairReference() : FFormKey();
+		C.Result = Ref.IsNull() ? SV() : FormValue(Ref, TEXT("ObjectReference"));
+	});
+
+	// ---------------------------------------------------------------- Lighthouse actor queries
+	// Actors within aiMaxDistance (game units) of akRef, akRef itself left out.
+	auto ActorsNear = [this, Where](const FFormKey& Center, float Radius, bool bIncludeDead)
+	{
+		TArray<SV> Items;
+		if (!FindActorsNear || Center.IsNull()) return Items;
+		for (const FFormKey& A : FindActorsNear(Where(Center).Position, Radius, bIncludeDead)) if (A != Center) Items.Add(FormValue(A, TEXT("Actor")));
+		return Items;
+	};
+	V.RegisterNative(Lighthouse, TEXT("GetActorsInRange"), [this, ActorsNear, Int, Bool](FNativeCall& C)
+	{
+		C.Result = ArrayOf(TEXT("Actor"), ActorsNear(ArgForm(C, 0), float(Int(C, 1, 0)), Bool(C, 2, false)));
+	});
+	V.RegisterNative(Lighthouse, TEXT("GetActorsHostileToActor"), [this, ActorsNear, Int, Bool](FNativeCall& C)
+	{
+		const FFormKey Me = ArgForm(C, 0);
+		TArray<SV> Hostile;
+		for (SV& A : ActorsNear(Me, float(Int(C, 1, 0)), false))
+		{
+			const FFormKey Other = FormOf(A.Object);
+			if (!Bool(C, 2, false) && Other == PlayerReference()) continue;
+			if (ActorQuery && ActorQuery(Other, TEXT("Hostile"), Me)) Hostile.Add(MoveTemp(A));
+		}
+		C.Result = ArrayOf(TEXT("Actor"), MoveTemp(Hostile));
+	});
+	V.RegisterNative(Lighthouse, TEXT("AreHostileActorsInRange"), [this, ActorsNear, Int](FNativeCall& C)
+	{
+		const FFormKey Me = ArgForm(C, 0);
+		bool bAny = false;
+		for (const SV& A : ActorsNear(Me, float(Int(C, 1, 0)), false))
+		{
+			if (ActorQuery && ActorQuery(FormOf(A.Object), TEXT("Hostile"), Me)) { bAny = true; break; }
+		}
+		C.Result = SV::MakeBool(bAny);
+	});
+	V.RegisterNative(Lighthouse, TEXT("GetActorsTargetingActor"), [this, ActorsNear](FNativeCall& C)
+	{
+		const FFormKey Me = ArgForm(C, 0);
+		TArray<SV> Out;
+		for (SV& A : ActorsNear(Me, 20000.f, false))
+		{
+			FFormKey Target;
+			if (CombatStateOf && CombatStateOf(FormOf(A.Object), &Target) && Target == Me) Out.Add(MoveTemp(A));
+		}
+		C.Result = ArrayOf(TEXT("Actor"), MoveTemp(Out));
+	});
+	V.RegisterNative(Lighthouse, TEXT("IsStaggered"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
+	V.RegisterNative(Lighthouse, TEXT("IsJumping"), [this, Ask](FNativeCall& C) { C.Result = SV::MakeBool(Ask(ArgForm(C, 0), TEXT("Jumping"))); });
+	V.RegisterNative(Lighthouse, TEXT("GetFormEditorID"), [this](FNativeCall& C)
+	{
+		FRecordData R;
+		C.Result = SV::MakeString(ReadRecord(ArgForm(C, 0), R) ? R.GetString(Tag("EDID")) : FString());
+	});
+	V.RegisterNative(Lighthouse, TEXT("IncludesSubstring"), [Str, Bool](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(Str(C, 0).Contains(Str(C, 1), Bool(C, 2, false) ? ESearchCase::CaseSensitive : ESearchCase::IgnoreCase));
+	});
+	V.RegisterNative(Lighthouse, TEXT("IncludesPrefix"), [Str, Bool](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(Str(C, 0).StartsWith(Str(C, 1), Bool(C, 2, false) ? ESearchCase::CaseSensitive : ESearchCase::IgnoreCase));
+	});
+	V.RegisterNative(Lighthouse, TEXT("ToLower"), [Str](FNativeCall& C) { C.Result = SV::MakeString(Str(C, 0).ToLower()); });
+	V.RegisterNative(Lighthouse, TEXT("StringToInt"), [Str](FNativeCall& C) { C.Result = SV::MakeInt(FCString::Atoi(*Str(C, 0))); });
+	V.RegisterNative(Lighthouse, TEXT("RemoveActorFromArray"), [this](FNativeCall& C)
+	{
+		const FFormKey Drop = ArgForm(C, 1);
+		TArray<SV> Items;
+		if (C.Args.Num() && C.Args[0].Type == EType::Array && C.Args[0].Array)
+		{
+			for (const SV& A : C.Args[0].Array->Items) if (FormOf(A.Object) != Drop) Items.Add(A);
+		}
+		C.Result = ArrayOf(TEXT("Actor"), MoveTemp(Items));
+	});
+}

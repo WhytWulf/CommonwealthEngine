@@ -345,6 +345,16 @@ public:
 	void Kill(ACECharacter* Killer);
 	/** Server: a dead player comes back at full health. */
 	void Revive();
+	/**
+	 * Bleedout (essential actors, by their record or a script's SetEssential): at no health they go down instead of dying
+	 * (ActionBleedoutStart; scripts hear OnEnterBleedout), out of the fight, and get up again after a while with some
+	 * health back, unless a script said SetNoBleedoutRecovery. Down, a player can't move.
+	 */
+	bool IsBleedingOut() const { return bBleedingOut; }
+	void EnterBleedout(ACECharacter* Source);
+	void EndBleedout();
+	void SetNoBleedoutRecovery(bool bNo) { bNoBleedoutRecovery = bNo; }
+	bool GetNoBleedoutRecovery() const { return bNoBleedoutRecovery; }
 	/** Server: fights Target (null: stops fighting). */
 	void StartCombatWith(ACECharacter* Target);
 	ACECharacter* GetCombatTarget() const { return CombatTarget.Get(); }
@@ -438,6 +448,10 @@ private:
 	float HealthMax = 100.f;
 	UPROPERTY(ReplicatedUsing = OnRep_Dead)
 	bool bDead = false;
+	UPROPERTY(Replicated)
+	bool bBleedingOut = false;
+	bool bNoBleedoutRecovery = false;
+	double BleedoutRecoverAt = -1.0;
 	UFUNCTION()
 	void OnRep_Dead();
 	/** Every machine: lies the body down (or stands it back up) as bDead says. */

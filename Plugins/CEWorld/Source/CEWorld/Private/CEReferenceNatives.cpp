@@ -100,6 +100,12 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		if (const TSet<FFormKey>* Added = State->KeywordsAdded.Find(Reference); Added && Added->Contains(Keyword)) return true;
 		for (const FFormKey& Form : { Reference, BaseOf(Reference) })
 		{
+			// Keywords scripts put on (or took off) the base form itself (LL_FourPlay.AddKeywordToForm).
+			if (Form != Reference)
+			{
+				if (const TSet<FFormKey>* Removed = State->KeywordsRemoved.Find(Form); Removed && Removed->Contains(Keyword)) return false;
+				if (const TSet<FFormKey>* Added = State->KeywordsAdded.Find(Form); Added && Added->Contains(Keyword)) return true;
+			}
 			FRecordData R;
 			if (!ReadRecord(Form, R)) continue;
 			const TConstArrayView<uint8> K = R.Get(Tag("KWDA"));

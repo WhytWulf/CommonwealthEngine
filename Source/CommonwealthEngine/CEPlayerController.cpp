@@ -1195,6 +1195,16 @@ TOptional<FString> ACEPlayerController::GetMenuValue(const FString& Menu, const 
 	return Hud && IsLocalController() && Menu.Equals(TEXT("HUDMenu"), ESearchCase::IgnoreCase) ? Hud->GetScriptValue(Path) : TOptional<FString>();
 }
 
+void ACEPlayerController::ServerMenuOpened_Implementation(const FString& Menu)
+{
+	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->OnMenuOpenClose(Menu, true);
+}
+
+void ACEPlayerController::ClientCloseMenu_Implementation(const FString& Menu)
+{
+	if (FrontEnd && FCEFrontEnd::GameMenuName(FrontEnd->GetScreen()).Equals(Menu, ESearchCase::IgnoreCase)) FrontEnd->Hide();
+}
+
 void ACEPlayerController::ServerMenuClosed_Implementation(const FString& Menu)
 {
 	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->OnMenuOpenClose(Menu, false);

@@ -339,6 +339,20 @@ public:
 	TFunction<bool(const FCEMessageBox& Box, TFunction<void(int32 Button)> OnChosen)> ShowMessageBox;
 	/** A menu opened or closed for the player (the game's menu names: "LooksMenu", "SPECIALMenu"...): OnMenuOpenCloseEvent. */
 	void OnMenuOpenClose(const FString& Menu, bool bOpening);
+	/** UI.CloseMenu: the game module closes the player's menu by the game's name ("PipboyMenu"); false if it isn't open. */
+	TFunction<bool(const FString& Menu)> CloseMenu;
+	/** Whether a script's SetEssential (on the reference, or on its actor base) makes an actor essential. */
+	bool IsScriptEssential(const FFormKey& Reference, const FFormKey& Base) const;
+	/** An essential actor went down (OnEnterBleedout to it and its aliases). */
+	void NotifyEnterBleedout(const FFormKey& Actor);
+	/** Set by the game module: the level's experience threshold (Game.GetXPForLevel). */
+	TFunction<int32(int32 Level)> XPForLevel;
+	/** Set by the game module: an autosave now (Game.RequestAutoSave). */
+	TFunction<void()> RequestAutoSave;
+	/** Set by the game module: the reference under the host player's crosshair (LL_FourPlay.LastCrossHairRef). */
+	TFunction<FFormKey()> CrosshairReference;
+	/** Set by the game module: whether the host player looks through their own eyes (Game.GetCameraState). */
+	TFunction<bool()> IsFirstPerson;
 	/**
 	 * Set by the game module: opens a game menu scripts ask for (Game.ShowRaceMenu: "LooksMenu"; ShowSPECIALMenu:
 	 * "SPECIALMenu"...) for the player; false if there's none here. Its closing is reported with OnMenuOpenClose.
@@ -701,6 +715,10 @@ private:
 	void RegisterMoreNatives();
 	/** Script-extender libraries' functions (CELibraryNatives.cpp): Papyrus Common Library, Garden of Eden, Lighthouse. */
 	void RegisterLibraryNatives();
+	/** Vanilla, LL_FourPlay, Lighthouse and F4SE UI functions the AAF mods use (CEExtraNatives.cpp). */
+	void RegisterExtraNatives();
+	/** Menus open for the player now (lower case), from OnMenuOpenClose: UI.IsMenuOpen. */
+	TSet<FString> OpenMenus;
 	/** A reference's keywords as scripts see them (record, base, scripts' changes); set by the reference natives. */
 	TFunction<bool(const FFormKey& Reference, const FFormKey& Keyword)> ReferenceKeywordCheck;
 	bool ReferenceHasKeyword(const FFormKey& Reference, const FFormKey& Keyword) const { return ReferenceKeywordCheck && ReferenceKeywordCheck(Reference, Keyword); }

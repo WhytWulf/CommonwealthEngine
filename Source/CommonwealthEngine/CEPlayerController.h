@@ -270,6 +270,12 @@ public:
 	void ServerMovieFinished();
 	UFUNCTION(Server, Reliable)
 	void ServerMenuClosed(const FString& Menu);
+	/** A game menu (by the game's name: "PipboyMenu", "ContainerMenu"...) opened here: scripts hear it. */
+	UFUNCTION(Server, Reliable)
+	void ServerMenuOpened(const FString& Menu);
+	/** Server -> client: a script's UI.CloseMenu: closes that menu if it's the one shown. */
+	UFUNCTION(Client, Reliable)
+	void ClientCloseMenu(const FString& Menu);
 	/** The S.P.E.C.I.A.L. menu's result: the name and the seven values (1-10 each). */
 	UFUNCTION(Server, Reliable)
 	void ServerSetSpecial(const FString& Name, const TArray<uint8>& Values);
