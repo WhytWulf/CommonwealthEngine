@@ -1,0 +1,14 @@
+; Which Fallout 4 the engine plays. Copy to GameData.ini beside CommonwealthEngine.exe and fill in ONE of the sections.
+; Without it the engine looks for the Fallout 4 installed on this PC (Steam or GOG) and plays it with the load order the
+; game itself uses (%LOCALAPPDATA%\Fallout4\plugins.txt) - that covers the plain game and Vortex setups.
+; The command line wins over this file: -CEMo2="<instance>" [-CEMo2Profile="<profile>"] or -CEGame="<Fallout 4 folder>".
+
+; A Mod Organizer 2 setup: the folder holding ModOrganizer.ini.
+[Mo2]
+Instance=
+; The profile to play; empty = the one MO2 has selected.
+Profile=
+
+; Or a game without Mod Organizer 2: the folder Fallout4.exe and Data are in.
+[Game]
+Path=

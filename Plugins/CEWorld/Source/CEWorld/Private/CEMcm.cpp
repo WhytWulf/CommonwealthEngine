@@ -96,7 +96,7 @@ void UCEScriptSubsystem::McmStoreSettings(const FString& ModName, const TArray<T
 	}
 	FString Text;
 	for (const TPair<FString, TArray<FString>>& Section : Sections) Text += TEXT("[") + Section.Key + TEXT("]\n") + FString::Join(Section.Value, TEXT("\n")) + TEXT("\n");
-	FFileHelper::SaveStringToFile(Text, *FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MCM"), TEXT("Settings"), ModName + TEXT(".ini")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	FFileHelper::SaveStringToFile(Text, *FPaths::Combine(FCEGameData::SavedDir(), TEXT("MCM"), TEXT("Settings"), ModName + TEXT(".ini")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 }
 
 void UCEScriptSubsystem::McmSetValue(const FString& ModName, const FMcmControl& Control, const FString& Value)
@@ -234,7 +234,7 @@ void UCEScriptSubsystem::SendExternalEvent(const FString& Event, const TArray<FS
 namespace
 {
 	FString HotkeyKey(const FString& Mod, const FString& Id) { return (Mod + TEXT("|") + Id).ToLower(); }
-	FString SavedKeybindsPath() { return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MCM"), TEXT("Settings"), TEXT("Keybinds.json")); }
+	FString SavedKeybindsPath() { return FPaths::Combine(FCEGameData::SavedDir(), TEXT("MCM"), TEXT("Settings"), TEXT("Keybinds.json")); }
 }
 
 void UCEScriptSubsystem::McmLoadHotkeys()

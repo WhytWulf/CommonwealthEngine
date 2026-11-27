@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CEAssetCache.h"
 #include "RHI.h"
 #include "CEWorld/CEPrintsSubsystem.h"
 #include "CEWorld/CEAudio.h"
@@ -3257,6 +3258,7 @@ UStaticMesh* ACECellActor::BuildSplineMesh(UObject* Outer, const TArray<FCellRen
 	Params.bCommitMeshDescription = false;
 	Params.bMarkPackageDirty = false;
 	Params.bBuildSimpleCollision = false;
+	UCEAssetCache::InitUVDensities(*Mesh);
 	if (!Mesh->BuildFromMeshDescriptions({ &Description }, Params))
 	{
 		++Stats.MeshesFailed;

@@ -1192,7 +1192,11 @@ def make_membrane(name, additive):
     uv = custom(m, -1000, 0, 'return UV * Anim.zw + Time * Anim.xy;', ['UV', 'Anim', 'Time'],
                 output=unreal.CustomMaterialOutputType.CMOT_FLOAT2)
     link(expr(m, unreal.MaterialExpressionTextureCoordinate, -1300, -150), '', uv, 'UV')
-    link(anim, '', uv, 'Anim')
+    # The parameter's plain output is its RGB: append the alpha so the code sees all four (.zw is the repeat).
+    anim4 = expr(m, unreal.MaterialExpressionAppendVector, -1150, 0)
+    link(anim, 'RGB', anim4, 'A')
+    link(anim, 'A', anim4, 'B')
+    link(anim4, '', uv, 'Anim')
     link(expr(m, unreal.MaterialExpressionTime, -1300, 150), '', uv, 'Time')
     tex = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -700, -300, parameter_name='Fill',
                texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)

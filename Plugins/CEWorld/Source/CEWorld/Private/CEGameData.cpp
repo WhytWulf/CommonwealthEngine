@@ -16,6 +16,7 @@
 #include "CEData/RenderRecords.h"
 
 #include "HAL/FileManager.h"
+#include "HAL/PlatformProcess.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
@@ -27,19 +28,85 @@ FCEGameData::FSource FCEGameData::FSource::FromCommandLineOrTestData()
 	FSource Source;
 	FParse::Value(FCommandLine::Get(), TEXT("CEMo2="), Source.Mo2Instance);
 	FParse::Value(FCommandLine::Get(), TEXT("CEMo2Profile="), Source.Mo2Profile);
+	FParse::Value(FCommandLine::Get(), TEXT("CEGame="), Source.GameDir);
 	if (Source.IsSet())
 	{
+		Source.From = TEXT("command line");
 		return Source;
 	}
-	const FString IniPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("TestData"), TEXT("testdata.ini"));
-	if (IFileManager::Get().FileExists(*IniPath))
+	// GameData.ini: beside the executable in a packaged game (the package root), or in the project folder.
+	TArray<FString> Inis = { FPaths::Combine(FPaths::RootDir(), TEXT("GameData.ini")), FPaths::Combine(FPaths::ProjectDir(), TEXT("GameData.ini")),
+		FPaths::Combine(FPaths::ProjectDir(), TEXT("TestData"), TEXT("testdata.ini")) };
+	for (const FString& IniPath : Inis)
 	{
+		if (!IFileManager::Get().FileExists(*IniPath)) continue;
 		FConfigFile Ini;
 		Ini.Read(IniPath);
 		Ini.GetString(TEXT("Mo2"), TEXT("Instance"), Source.Mo2Instance);
 		Ini.GetString(TEXT("Mo2"), TEXT("Profile"), Source.Mo2Profile);
+		Ini.GetString(TEXT("Game"), TEXT("Path"), Source.GameDir);
+		Source.Mo2Instance.TrimStartAndEndInline();
+		Source.GameDir.TrimStartAndEndInline();
+		if (Source.IsSet())
+		{
+			Source.From = FPaths::ConvertRelativePathToFull(IniPath);
+			return Source;
+		}
 	}
+	Source.GameDir = FMo2Instance::FindInstalledGame();
+	if (Source.IsSet()) Source.From = TEXT("the installed game");
 	return Source;
+}
+
+const FString& FCEGameData::SavedDir()
+{
+	static const FString Dir = []
+	{
+		const FSource Source = FSource::FromCommandLineOrTestData();
+		FString Name = TEXT("Fallout4");
+		if (!Source.Mo2Instance.IsEmpty())
+		{
+			FMo2Instance Mo2;
+			FString Error;
+			FString Instance = Source.Mo2Instance;
+			FPaths::NormalizeDirectoryName(Instance);
+			const FString Profile = Source.Open(Mo2, Error) ? Mo2.ProfileName : Source.Mo2Profile;
+			Name = FPaths::GetCleanFilename(Instance) + (Profile.IsEmpty() ? FString() : TEXT("-") + Profile);
+		}
+		Name = FPaths::MakeValidFileName(Name, TCHAR('_')).TrimStartAndEnd();
+		const FString Setups = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Setups"));
+		const FString Out = FPaths::Combine(Setups, Name.IsEmpty() ? FString(TEXT("Default")) : Name);
+		IFileManager& Files = IFileManager::Get();
+		if (!Files.DirectoryExists(*Setups))
+		{
+			// The first setup inherits what older builds kept in Saved itself (copied, never moved).
+			for (const TCHAR* Sub : { TEXT("SaveGames"), TEXT("MCM"), TEXT("F4SE"), TEXT("NAF") })
+			{
+				const FString From = FPaths::Combine(FPaths::ProjectSavedDir(), Sub);
+				if (!Files.DirectoryExists(*From)) continue;
+				const FString To = FPaths::Combine(Out, Sub);
+				Files.IterateDirectoryRecursively(*From, [&](const TCHAR* Path, bool bDir)
+				{
+					if (!bDir)
+					{
+						const FString Rel = FString(Path).RightChop(From.Len());
+						Files.Copy(*(To + Rel), Path, false);
+					}
+					return true;
+				});
+				UE_LOG(LogCEWorld, Log, TEXT("Saved: copied %s into %s"), *FPaths::ConvertRelativePathToFull(From), *FPaths::ConvertRelativePathToFull(To));
+			}
+		}
+		Files.MakeDirectory(*Out, true);
+		UE_LOG(LogCEWorld, Log, TEXT("Saved: this setup's saves and settings are in %s"), *FPaths::ConvertRelativePathToFull(Out));
+		return Out;
+	}();
+	return Dir;
+}
+
+bool FCEGameData::FSource::Open(FMo2Instance& Out, FString& OutError) const
+{
+	return !Mo2Instance.IsEmpty() ? FMo2Instance::Load(Mo2Instance, Mo2Profile, Out, OutError) : FMo2Instance::LoadPlainGame(GameDir, Out, OutError);
 }
 
 TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutError, TFunction<void(const FString&)> OnStatus)
@@ -47,17 +114,19 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 	auto Status = [&OnStatus](const FString& S) { if (OnStatus) OnStatus(S); };
 	if (!Source.IsSet())
 	{
-		OutError = TEXT("No game data configured (use -CEMo2=\"<MO2 instance folder>\" or TestData/testdata.ini)");
+		OutError = TEXT("No Fallout 4 found. Put a GameData.ini beside the game naming your Mod Organizer 2 instance ([Mo2] Instance=) or your game folder ([Game] Path=), or start with -CEMo2=\"<MO2 instance folder>\" or -CEGame=\"<Fallout 4 folder>\".");
 		return nullptr;
 	}
 
 	double Start = FPlatformTime::Seconds();
 	Status(TEXT("Reading the mod list"));
 	FMo2Instance Mo2;
-	if (!FMo2Instance::Load(Source.Mo2Instance, Source.Mo2Profile, Mo2, OutError))
+	if (!Source.Open(Mo2, OutError))
 	{
 		return nullptr;
 	}
+	UE_LOG(LogCEWorld, Log, TEXT("Game data: %s (from %s): game %s, profile %s, %d mods"), Source.Mo2Instance.IsEmpty() ? TEXT("installed game") : *Source.Mo2Instance,
+		*Source.From, *Mo2.GameDir, *Mo2.ProfileName, Mo2.EnabledMods.Num());
 	TSharedRef<FCEGameData> Data = MakeShared<FCEGameData>();
 	const TMap<FString, FString> DataRoot = Mo2.BuildDataRootIndex();
 
@@ -84,8 +153,11 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 	Start = FPlatformTime::Seconds();
 	// The game's defaults (rewritten by every game update) first, then the profile's settings over them.
 	TArray<FString> IniContents;
-	for (const FString& Path : { FPaths::Combine(Mo2.GameDir, TEXT("Fallout4_Default.ini")), FPaths::Combine(Mo2.ProfileDir, TEXT("Fallout4.ini")),
-		FPaths::Combine(Mo2.ProfileDir, TEXT("Fallout4Custom.ini")) })
+	// A profile without its own ini files uses My Games' (MO2's "local settings" off).
+	const FString MyGames = FPaths::Combine(FPlatformProcess::UserDir(), TEXT("My Games"), TEXT("Fallout4"));
+	const FString IniDir = IFileManager::Get().FileExists(*FPaths::Combine(Mo2.ProfileDir, TEXT("Fallout4.ini"))) ? Mo2.ProfileDir : MyGames;
+	for (const FString& Path : { FPaths::Combine(Mo2.GameDir, TEXT("Fallout4_Default.ini")), FPaths::Combine(IniDir, TEXT("Fallout4.ini")),
+		FPaths::Combine(IniDir, TEXT("Fallout4Custom.ini")) })
 	{
 		FString Content;
 		if (FFileHelper::LoadFileToString(Content, *Path))

@@ -1178,6 +1178,7 @@ UStaticMesh* ACEExteriorActor::BuildPrecipitationMesh()
 	Params.bCommitMeshDescription = false;
 	Params.bMarkPackageDirty = false;
 	Params.bBuildSimpleCollision = false;
+	UCEAssetCache::InitUVDensities(*Mesh);
 	if (!Mesh->BuildFromMeshDescriptions({ &Description }, Params))
 	{
 		return nullptr;

@@ -696,6 +696,7 @@ USkeletalMesh* UCEAssetCache::BuildSkeletalMesh(const FCEActorModel& ModelRef, c
 		for (const int32 T : S.Triangles) Indices.Add(uint32(Base + T));
 		Base += S.Positions.Num();
 		SlotMaterials.Add(FSkeletalMaterial(S.Material, FName(*FString::Printf(TEXT("%s_%d"), *S.Shape, s))));
+		if (!FPlatformProperties::HasEditorOnlyData()) SlotMaterials.Last().UVChannelData = FMeshUVChannelInfo(1.f); // cooked: nothing measures it
 	}
 	Lod->StaticVertexBuffers.ColorVertexBuffer.InitFromColorArray(Colors);
 	Lod->SkinWeightVertexBuffer.SetMaxBoneInfluences(4);

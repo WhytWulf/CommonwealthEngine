@@ -220,6 +220,12 @@ public:
 	 * object's water type decides their material (see GetWaterMaterial), so set it per component.
 	 */
 	static bool IsWaterSlot(FName Slot);
+	/**
+	 * Gives a mesh built at run time the texture-streaming data a cooked game can't work out (the editor measures it
+	 * from the mesh; the engine checks it's there). Call before building. Our textures aren't streamed, so a plain
+	 * default does.
+	 */
+	static void InitUVDensities(UStaticMesh& Mesh);
 	/** Mesh-space bounds of a mesh's water surface shapes (invalid when it has none). */
 	FBox GetWaterBounds(const UStaticMesh* Mesh) const;
 	/** Opaque two-sided material for bendable splines (wires, ropes): texture set diffuse and normal, tinted by vertex colour. */

@@ -28,7 +28,7 @@ namespace CEInterface
 			const FCEGameData::FSource Source = FCEGameData::FSource::FromCommandLineOrTestData();
 			FMo2Instance Instance;
 			FString Error;
-			if (Source.IsSet() && FMo2Instance::Load(Source.Mo2Instance, Source.Mo2Profile, Instance, Error))
+			if (Source.IsSet() && Source.Open(Instance, Error))
 			{
 				Candidates.Add(FPaths::Combine(Instance.ProfileDir, TEXT("Fallout4Prefs.ini")));
 			}

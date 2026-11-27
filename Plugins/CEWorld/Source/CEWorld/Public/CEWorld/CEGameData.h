@@ -19,16 +19,31 @@ public:
 		/** Mod Organizer 2 instance folder and profile (empty = the instance's selected one). */
 		FString Mo2Instance;
 		FString Mo2Profile;
+		/** Or a game installed without MO2 (plain, or with Vortex): the folder with Data in it. */
+		FString GameDir;
+		/** Where the choice came from, for the log. */
+		FString From;
 
 		/**
-		 * From the command line (-CEMo2="..." -CEMo2Profile="...") or, for
-		 * development, TestData/testdata.ini [Mo2] Instance/Profile.
+		 * The first of: the command line (-CEMo2="..." [-CEMo2Profile="..."], or -CEGame="..."); GameData.ini next to
+		 * the game (packaged: beside the executable; [Mo2] Instance/Profile or [Game] Path); for development
+		 * TestData/testdata.ini; the Fallout 4 the system has installed.
 		 */
 		static FSource FromCommandLineOrTestData();
-		bool IsSet() const { return !Mo2Instance.IsEmpty(); }
+		bool IsSet() const { return !Mo2Instance.IsEmpty() || !GameDir.IsEmpty(); }
+		/** The setup it names, read (mods, profile, game folder). */
+		bool Open(struct FMo2Instance& Out, FString& OutError) const;
 	};
 
 	/** Any thread. OnStatus (optional) hears each stage as it starts, from the loading thread. */
+	/**
+	 * Where this setup keeps what the player makes (saves, mod settings, scripts' own files): Saved/Setups/<MO2
+	 * instance>-<profile>, or Saved/Setups/Fallout4 for a game without MO2, so one copy of the engine can play several
+	 * modlists without their saves and settings mixing. The first setup to run takes a copy of what an older build kept
+	 * straight in Saved (nothing is moved or deleted). Any thread; worked out once.
+	 */
+	static const FString& SavedDir();
+
 	static TSharedPtr<FCEGameData> Load(const FSource& Source, FString& OutError, TFunction<void(const FString&)> OnStatus = nullptr);
 
 	const FLoadOrder& GetLoadOrder() const { return LoadOrder; }

@@ -8,3 +8,5 @@ DerivedDataCache/
 *.VC.db
 # Bethesda game data must never be committed
 TestData/
+Packaged/
+GameData.ini

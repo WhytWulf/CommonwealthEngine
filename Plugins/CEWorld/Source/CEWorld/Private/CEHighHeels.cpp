@@ -111,7 +111,7 @@ FCEHeelSettings CEWorld::ReadHeelSettings(const FCEGameData& Data)
 	}
 	// The player's changes from the engine's mod settings menu (the game's files are never written).
 	FString Changed;
-	if (FFileHelper::LoadFileToString(Changed, *FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MCM"), TEXT("Settings"), TEXT("FO4HHS.ini")))) ParseSettings(Changed, Settings);
+	if (FFileHelper::LoadFileToString(Changed, *FPaths::Combine(FCEGameData::SavedDir(), TEXT("MCM"), TEXT("Settings"), TEXT("FO4HHS.ini")))) ParseSettings(Changed, Settings);
 	auto Int = [&](const TCHAR* Key, int32 Default)
 	{
 		const FString* V = Settings.Find(Key);

@@ -7,6 +7,11 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "HAL/PlatformMisc.h"
+#include "HAL/PlatformProcess.h"
+#if PLATFORM_WINDOWS
+#include "Windows/WindowsHWrapper.h"
+#endif
 
 namespace
 {
@@ -100,6 +105,7 @@ bool FMo2Instance::Load(const FString& InInstanceDir, const FString& ProfileOver
 		return false;
 	}
 
+	Out.PluginsTxtPath = FPaths::Combine(Out.ProfileDir, TEXT("plugins.txt"));
 	// modlist.txt: highest priority at the top. '+' enabled, '-' disabled, '*' unmanaged (DLC etc.).
 	TArray<FString> Lines;
 	FFileHelper::LoadFileToStringArray(Lines, *FPaths::Combine(Out.ProfileDir, TEXT("modlist.txt")));
@@ -114,6 +120,49 @@ bool FMo2Instance::Load(const FString& InInstanceDir, const FString& ProfileOver
 	return true;
 }
 
+bool FMo2Instance::LoadPlainGame(const FString& InGameDir, FMo2Instance& Out, FString& OutError)
+{
+	Out = FMo2Instance();
+	Out.GameDir = InGameDir;
+	FPaths::NormalizeDirectoryName(Out.GameDir);
+	if (!IFileManager::Get().FileExists(*FPaths::Combine(Out.GameDir, TEXT("Data"), TEXT("Fallout4.esm"))))
+	{
+		OutError = FString::Printf(TEXT("No Data/Fallout4.esm in '%s' (the folder Fallout 4 is installed in)"), *Out.GameDir);
+		return false;
+	}
+	Out.ProfileName = TEXT("(no mod manager)");
+	Out.ProfileDir = FPaths::Combine(FPlatformProcess::UserDir(), TEXT("My Games"), TEXT("Fallout4"));
+	FPaths::NormalizeDirectoryName(Out.ProfileDir);
+	const FString LocalAppData = FPlatformMisc::GetEnvironmentVariable(TEXT("LOCALAPPDATA"));
+	if (!LocalAppData.IsEmpty())
+	{
+		Out.PluginsTxtPath = FPaths::Combine(LocalAppData, TEXT("Fallout4"), TEXT("plugins.txt"));
+	}
+	return true;
+}
+
+FString FMo2Instance::FindInstalledGame()
+{
+	TArray<FString> Candidates;
+#if PLATFORM_WINDOWS
+	struct FKey { const TCHAR* Path; const TCHAR* Value; };
+	for (const FKey& Key : { FKey{ TEXT("SOFTWARE\\WOW6432Node\\Bethesda Softworks\\Fallout4"), TEXT("Installed Path") },
+		FKey{ TEXT("SOFTWARE\\Bethesda Softworks\\Fallout4"), TEXT("Installed Path") },
+		FKey{ TEXT("SOFTWARE\\WOW6432Node\\GOG.com\\Games\\1998527297"), TEXT("path") } })
+	{
+		FString Dir;
+		if (FPlatformMisc::QueryRegKey(HKEY_LOCAL_MACHINE, Key.Path, Key.Value, Dir) && !Dir.IsEmpty()) Candidates.Add(Dir);
+	}
+	Candidates.Add(TEXT("C:/Program Files (x86)/Steam/steamapps/common/Fallout 4"));
+#endif
+	for (FString Dir : Candidates)
+	{
+		FPaths::NormalizeDirectoryName(Dir);
+		if (IFileManager::Get().FileExists(*FPaths::Combine(Dir, TEXT("Data"), TEXT("Fallout4.esm")))) return Dir;
+	}
+	return FString();
+}
+
 FString FMo2Instance::GameDataDir() const
 {
 	return FPaths::Combine(GameDir, TEXT("Data"));
@@ -122,7 +171,7 @@ FString FMo2Instance::GameDataDir() const
 TArray<FString> FMo2Instance::ReadActivePlugins() const
 {
 	FString Content;
-	FFileHelper::LoadFileToString(Content, *FPaths::Combine(ProfileDir, TEXT("plugins.txt")));
+	if (!PluginsTxtPath.IsEmpty()) FFileHelper::LoadFileToString(Content, *PluginsTxtPath);
 	return FLoadOrder::ParsePluginsTxt(Content);
 }
 
@@ -141,7 +190,7 @@ TMap<FString, FString> FMo2Instance::BuildDataIndex() const
 	{
 		Dirs.Add(FPaths::Combine(ModsDir, EnabledMods[i]));
 	}
-	Dirs.Add(OverwriteDir);
+	if (!OverwriteDir.IsEmpty()) Dirs.Add(OverwriteDir);
 
 	TMap<FString, FString> Index;
 	for (const FString& Dir : Dirs)
@@ -173,7 +222,7 @@ TMap<FString, FString> FMo2Instance::BuildDataRootIndex() const
 	{
 		Dirs.Add(FPaths::Combine(ModsDir, EnabledMods[i]));
 	}
-	Dirs.Add(OverwriteDir);
+	if (!OverwriteDir.IsEmpty()) Dirs.Add(OverwriteDir);
 
 	TMap<FString, FString> Index;
 	for (const FString& Dir : Dirs)

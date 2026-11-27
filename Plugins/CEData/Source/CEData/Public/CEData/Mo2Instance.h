@@ -21,6 +21,8 @@ struct CEDATA_API FMo2Instance
 	FString OverwriteDir;
 	/** Enabled mod folder names, highest priority first. */
 	TArray<FString> EnabledMods;
+	/** The load order (plugins.txt): the profile's, or for a plain install the game's own in %LOCALAPPDATA%. */
+	FString PluginsTxtPath;
 
 	/**
 	 * Loads an instance. ProfileOverride may be empty to use the instance's
@@ -28,6 +30,16 @@ struct CEDATA_API FMo2Instance
 	 * mod_directory, overwrite_directory, profiles_directory, gamePath).
 	 */
 	static bool Load(const FString& InstanceDir, const FString& ProfileOverride, FMo2Instance& Out, FString& OutError);
+
+	/**
+	 * A game installed without a mod manager (or with one that deploys into Data, as Vortex does): no mods, the Data
+	 * folder as it is, the load order from %LOCALAPPDATA%/Fallout4/plugins.txt and the ini files from
+	 * Documents/My Games/Fallout4 (ProfileDir). GameDir is the folder with Data in it.
+	 */
+	static bool LoadPlainGame(const FString& GameDir, FMo2Instance& Out, FString& OutError);
+
+	/** Where Fallout 4 is installed (Steam's or GOG's registry entry, else Steam's default folder); empty if not found. */
+	static FString FindInstalledGame();
 
 	FString GameDataDir() const;
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CESaveGame.h"
 #include "CommonwealthEngine.h"
+#include "CEWorld/CEGameData.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -127,7 +128,7 @@ bool FCESaveGame::Read(const FString& Slot, bool bHeaderOnly, FString& OutError)
 
 FString CESave::Directory()
 {
-	return FPaths::ProjectSavedDir() / TEXT("SaveGames") / TEXT("Commonwealth");
+	return FCEGameData::SavedDir() / TEXT("SaveGames") / TEXT("Commonwealth");
 }
 
 FString CESave::PathOf(const FString& Slot)

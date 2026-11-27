@@ -1347,11 +1347,11 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			for (const int32 s : G.Shapes)
 			{
 				const FName Slot = SlotName(P.Surfaces[m][s], s);
-				StaticMaterials.Add(FStaticMaterial(GetMaterial(P.Surfaces[m][s]), Slot, Slot));
+				StaticMaterials.Add(FStaticMaterial(GetMaterial(P.Surfaces[m][s]), Slot));
 			}
 			if (G.bPlaceholder)
 			{
-				StaticMaterials.Add(FStaticMaterial(nullptr, FName(TEXT("Body")), FName(TEXT("Body"))));
+				StaticMaterials.Add(FStaticMaterial(nullptr, FName(TEXT("Body"))));
 			}
 			if (Description.Triangles().Num() == 0)
 			{
@@ -1383,6 +1383,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			}
 			Params.bAllowCpuAccess = bCollision;
 			Mesh->bAllowCPUAccess = bCollision;
+			UCEAssetCache::InitUVDensities(*Mesh);
 			if (!Mesh->BuildFromMeshDescriptions({ &Description }, Params))
 			{
 				++Stats.MeshesFailed;
@@ -1732,6 +1733,15 @@ FBox UCEAssetCache::GetWaterBounds(const UStaticMesh* Mesh) const
 	return Found ? *Found : FBox(ForceInit);
 }
 
+void UCEAssetCache::InitUVDensities(UStaticMesh& Mesh)
+{
+	if (FPlatformProperties::HasEditorOnlyData()) return; // the editor measures them
+	for (FStaticMaterial& M : Mesh.GetStaticMaterials())
+	{
+		if (!M.UVChannelData.IsInitialized()) M.UVChannelData = FMeshUVChannelInfo(1.f);
+	}
+}
+
 bool UCEAssetCache::IsWaterSlot(FName Slot)
 {
 	const FString Name = Slot.ToString();
@@ -1923,7 +1933,7 @@ UStaticMesh* UCEAssetCache::BuildLandscape(const FLandData& Land, float DefaultH
 		const FName Slot(*FString::Printf(TEXT("Q%d"), q));
 		const FPolygonGroupID Group = Description.CreatePolygonGroup();
 		SlotNames[Group] = Slot;
-		StaticMaterials.Add(FStaticMaterial(Material, Slot, Slot));
+		StaticMaterials.Add(FStaticMaterial(Material, Slot));
 
 		// The quadrant's 17 x 17 points (its own vertices, since neighbouring quadrants blend other layers).
 		const int32 Row0 = q >= 2 ? Q - 1 : 0;
@@ -1977,6 +1987,7 @@ UStaticMesh* UCEAssetCache::BuildLandscape(const FLandData& Land, float DefaultH
 	const bool bCollision = CVarCollision.GetValueOnGameThread() != 0;
 	Params.bAllowCpuAccess = bCollision;
 	Mesh->bAllowCPUAccess = bCollision;
+	UCEAssetCache::InitUVDensities(*Mesh);
 	if (!Mesh->BuildFromMeshDescriptions({ &Description }, Params))
 	{
 		++Stats.MeshesFailed;
@@ -2056,12 +2067,13 @@ UStaticMesh* UCEAssetCache::BuildWaterSurface(const TArray<float>& Depths, UMate
 	}
 	if (CVarWaterPlain.GetValueOnGameThread()) Material = UMaterial::GetDefaultMaterial(MD_Surface);
 	UStaticMesh* Mesh = NewObject<UStaticMesh>(this, NAME_None, RF_Transient);
-	Mesh->GetStaticMaterials().Add(FStaticMaterial(Material, TEXT("Water"), TEXT("Water")));
+	Mesh->GetStaticMaterials().Add(FStaticMaterial(Material, TEXT("Water")));
 	UStaticMesh::FBuildMeshDescriptionsParams Params;
 	Params.bFastBuild = true;
 	Params.bCommitMeshDescription = false;
 	Params.bMarkPackageDirty = false;
 	Params.bBuildSimpleCollision = false;
+	UCEAssetCache::InitUVDensities(*Mesh);
 	if (!Mesh->BuildFromMeshDescriptions({ &Description }, Params))
 	{
 		++Stats.MeshesFailed;
@@ -2330,7 +2342,7 @@ static UStaticMesh* BuildMeshFromSections(UObject* Outer, const TArray<FSection>
 		const FName Slot(*FString::Printf(TEXT("S%d"), s));
 		const FPolygonGroupID Group = Description.CreatePolygonGroup();
 		Attributes.GetPolygonGroupMaterialSlotNames()[Group] = Slot;
-		Mesh->GetStaticMaterials().Add(FStaticMaterial(Section.Material ? Section.Material : UMaterial::GetDefaultMaterial(MD_Surface), Slot, Slot));
+		Mesh->GetStaticMaterials().Add(FStaticMaterial(Section.Material ? Section.Material : UMaterial::GetDefaultMaterial(MD_Surface), Slot));
 		TArray<FVertexInstanceID> Instances;
 		Instances.Reserve(Section.Positions.Num());
 		for (int32 v = 0; v < Section.Positions.Num(); ++v)
@@ -2358,6 +2370,7 @@ static UStaticMesh* BuildMeshFromSections(UObject* Outer, const TArray<FSection>
 	Params.bCommitMeshDescription = false;
 	Params.bMarkPackageDirty = false;
 	Params.bBuildSimpleCollision = bCollision;
+	UCEAssetCache::InitUVDensities(*Mesh);
 	if (Triangles == 0 || !Mesh->BuildFromMeshDescriptions({ &Description }, Params)) return nullptr;
 	return Mesh;
 }

@@ -7,9 +7,24 @@ A clean-room, not-for-profit community engine built on Unreal Engine 5.8.4 that 
 - Licence: MIT for engine code (see [LICENSE](LICENSE)); separate tools may be GPL-3.0 (ADR 0002)
 
 ## Building and testing
-- Build: `powershell -ExecutionPolicy Bypass -File Scripts\Build.ps1`
+- Build: `powershell -ExecutionPolicy Bypass -File Scripts\Build.ps1` (the editor; `-Target CommonwealthEngine` builds the standalone game)
 - Tests: `powershell -ExecutionPolicy Bypass -File Scripts\RunTests.ps1`
 - Network smoke test (listen server + remote client, both headless on localhost): `powershell -ExecutionPolicy Bypass -File Scripts\NetTest.ps1 -Scenario basic` (or `-Scenario reject`); `-Scenario door` uses your game data: the joining player loads the host's cell (Vault111Cryo) and sees a door the host opens
+
+## Making a copy to play (packaging)
+`powershell -ExecutionPolicy Bypass -File Scripts\Package.ps1` (add `-Configuration Shipping` for a release build, `-Out <folder>` for somewhere other than `Packaged\`) builds, cooks and stages a standalone game: `Packaged\Windows\CommonwealthEngine.exe`. It needs no editor and carries no game data, so the folder can be copied anywhere. The engine reads Fallout 4 from the player's own setup when it starts, and never runs or loads `Fallout4.exe` or its DLLs. It picks the setup from the first of these that names one:
+
+1. The command line: `-CEMo2="<MO2 instance folder>"` (with `-CEMo2Profile="<profile>"`, or the profile MO2 has selected), or `-CEGame="<Fallout 4 folder>"`.
+2. `GameData.ini` beside `CommonwealthEngine.exe` (copy `GameData.ini.example`): `[Mo2] Instance=` / `Profile=`, or `[Game] Path=`.
+3. `TestData/testdata.ini` (development).
+4. The Fallout 4 installed on the PC (Steam's or GOG's registry entry, else Steam's default folder).
+
+Each kind of setup works:
+- **A Mod Organizer 2 instance**: point `[Mo2] Instance=` at the folder holding its `ModOrganizer.ini`. The engine reads MO2's mod folders in priority order, the profile's `plugins.txt`, and its ini files (or My Games' if the profile has no local settings), the way MO2's virtual file system would show them to the game. MO2 doesn't need to be running.
+- **Any other MO2 setup** works the same way. Use `Profile=` to choose between profiles.
+- **The plain game, or Vortex** (Vortex deploys mods into `Data`): no file is needed if the game is installed in the usual place, otherwise use `[Game] Path=`. The load order comes from `%LOCALAPPDATA%\Fallout4\plugins.txt` and the ini files from `Documents\My Games\Fallout4`.
+
+Saves, mod settings (MCM) and scripts' own files are kept per setup in `Saved\Setups\<instance>-<profile>` (`Saved\Setups\Fallout4` without MO2), so one copy can play several modlists without their saves mixing. The first setup to run gets a copy of anything an older build left straight in `Saved`.
 
 ## Viewing an interior cell
 Loads a cell from your own game data (through your Mod Organizer 2 setup) and drops you in at its entry marker; fly with WASD + mouse.
@@ -19,7 +34,7 @@ Loads a cell from your own game data (through your Mod Organizer 2 setup) and dr
 ```
 
 - Give the full path to the `.uproject` (a bare file name only works from the project folder; otherwise Unreal says "failed to open descriptor file").
-- Add `-CEMo2="D:\Your\MO2 Instance" -CEMo2Profile="Your Profile"` to choose a Mod Organizer 2 setup; without them `TestData/testdata.ini` is used.
+- Add `-CEMo2="D:\Your\MO2 Instance" -CEMo2Profile="Your Profile"` to choose a Mod Organizer 2 setup, or `-CEGame="<Fallout 4 folder>"` for a game without MO2; without them `GameData.ini`, then `TestData/testdata.ini`, then the installed game is used (see Making a copy to play).
 
 - `-CECell=` takes an editor ID (`Vault111Cryo`) or `Plugin.esm:FormID` (`Fallout4.esm:001E47`).
 - `-CEShot=C:\path\shot.png` saves four views from the entry point (`shot_0.png` to `shot_3.png`), logs frame/GPU time and the settled exposure, and quits.

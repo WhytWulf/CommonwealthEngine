@@ -168,7 +168,9 @@ UPhysicsAsset* UCEAssetCache::GetRagdoll(const FString& SkeletonPath, const USke
 			J.SetAngularSwing1Limit(ACM_Limited, Cone);
 			J.SetAngularSwing2Limit(ACM_Limited, Cone);
 		}
-		Template->UpdateProfileInstance();
+#if WITH_EDITOR
+		Template->UpdateProfileInstance(); // editor builds keep a copy of the settings as the default profile
+#endif
 		New->ConstraintSetup.Add(Template);
 		if (bLog)
 		{

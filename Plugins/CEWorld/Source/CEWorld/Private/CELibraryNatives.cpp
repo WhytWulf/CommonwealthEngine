@@ -52,7 +52,7 @@ namespace
 	/** Where scripts' own ini files go (WriteIni): Saved/F4SE, never the game's folders. */
 	FString SavedIniPath(const FString& Name)
 	{
-		return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("F4SE"), FPaths::GetBaseFilename(Name) + TEXT(".ini"));
+		return FPaths::Combine(FCEGameData::SavedDir(), TEXT("F4SE"), FPaths::GetBaseFilename(Name) + TEXT(".ini"));
 	}
 
 	/**
@@ -67,7 +67,7 @@ namespace
 		for (const FString& Part : Parts) if (Part == TEXT("..") || Part.Contains(TEXT(":"))) return FString();
 		return FString::Join(Parts, TEXT("/")).ToLower();
 	}
-	FString SavedPluginConfigPath(const FString& Name) { return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("F4SE"), TEXT("Plugins"), Name); }
+	FString SavedPluginConfigPath(const FString& Name) { return FPaths::Combine(FCEGameData::SavedDir(), TEXT("F4SE"), TEXT("Plugins"), Name); }
 
 	/** An ini section's keys and values in file order (a key given again keeps its place, takes the later value). */
 	void ReadIniSection(const FString& Text, const FString& Section, TArray<FString>& Keys, TArray<FString>& Values)

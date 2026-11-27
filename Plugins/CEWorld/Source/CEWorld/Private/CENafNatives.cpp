@@ -485,7 +485,7 @@ void UCEScriptSubsystem::RegisterNafNatives()
 	V.RegisterNative(Utils, TEXT("SetINISettingToFile"), [](FNativeCall& C)
 	{
 		if (C.Args.Num() < 4) { C.Result = SV::MakeBool(false); return; }
-		const FString File = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("NAF"), FPaths::GetCleanFilename(C.Args[0].AsString()));
+		const FString File = FPaths::Combine(FCEGameData::SavedDir(), TEXT("NAF"), FPaths::GetCleanFilename(C.Args[0].AsString()));
 		GConfig->SetString(*C.Args[1].AsString(), *C.Args[2].AsString(), *C.Args[3].AsString(), File);
 		GConfig->Flush(false, File);
 		C.Result = SV::MakeBool(true);

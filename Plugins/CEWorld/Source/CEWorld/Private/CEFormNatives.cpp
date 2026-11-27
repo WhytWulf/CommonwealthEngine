@@ -86,7 +86,7 @@ TMap<FString, FString>& UCEScriptSubsystem::McmSettings(const FString& ModName)
 		}
 		// Then the player's changes from the mod settings menu (ours: the game's files are never written).
 		FString Text;
-		if (FFileHelper::LoadFileToString(Text, *FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MCM"), TEXT("Settings"), ModName + TEXT(".ini"))))
+		if (FFileHelper::LoadFileToString(Text, *FPaths::Combine(FCEGameData::SavedDir(), TEXT("MCM"), TEXT("Settings"), ModName + TEXT(".ini"))))
 		{
 			TMap<FString, FString> Changed;
 			ParseIni(Text, Changed);
