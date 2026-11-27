@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "CEData/FormKey.h"
+#include "CEData/McmConfig.h"
 #include "CEData/QuestRecords.h"
 #include "CEData/RenderRecords.h"
 #include "CEScript/ScriptVM.h" // TUniquePtr<FScriptVM> needs the full type where UHT generates code
@@ -493,6 +494,14 @@ public:
 	void McmRunAction(const struct FMcmControl& Control, const FString& Value);
 	/** OnMCMMenuOpen / OnMCMMenuClose to the mod's listeners. */
 	void McmMenuEvent(const FString& ModName, bool bOpen);
+	/** MCM hotkeys: a mod's hotkey bound to a key (Windows virtual-key code; modifiers 1 Shift, 2 Ctrl, 4 Alt; 0 code
+	 *  unbinds), saved in Saved/MCM/Settings/Keybinds.json as MCM keeps them. And what's bound (mod, id) -> "code;mods". */
+	void McmSetHotkey(const FString& ModName, const FString& Id, int32 KeyCode, int32 Modifiers);
+	TMap<FString, FString> McmHotkeys(const FString& ModName);
+	/** Runs an MCM action (a control's, a hotkey's) with Value for "{value}". */
+	void McmRunActionOf(const struct FMcmAction& Action, const FString& Value, const FString& Context);
+	/** Game: runs a console command (MCM RunConsoleCommand actions). */
+	TFunction<void(const FString& Command)> RunConsoleCommand;
 	/** The mod's ini settings: its defaults (MCM/Config/<mod>/settings.ini), its MCM/Settings/<mod>.ini, the player's changes. */
 	TMap<FString, FString>& McmSettings(const FString& ModName);
 	/**
@@ -607,6 +616,13 @@ public:
 	/** Set by the game module: scripts' weather (Weather null: release the override) and what it is now. */
 	TFunction<void(const FFormKey& Weather, bool bInstant, bool bOverride)> SetWeather;
 	TFunction<FFormKey()> GetWeather;
+	/** The weather fading out and how far the new one has come (1: done). */
+	TFunction<FFormKey()> GetOutgoingWeather;
+	TFunction<float()> GetWeatherTransition;
+	/** Game.ShakeCamera: the players' views shake (Strength 0..1, Seconds; 0: a moment). */
+	TFunction<void(const FFormKey& Source, float Strength, float Seconds)> ShakeCamera;
+	/** CreateDetectionEvent: Owner makes a noise at Where (sound level 0..100: silent, normal 50, loud 100). */
+	TFunction<void(const FFormKey& Where, const FFormKey& Owner, int32 Level)> DetectionEvent;
 	/** A faction's relation to another that scripts set (0 neutral, 1 enemy, 2 ally, 3 friend), -1 if none. */
 	int32 GetFactionReactionOverride(const FFormKey& Faction, const FFormKey& Other) const;
 	/** The player went somewhere else by a load door, fast travel or a script moving them (OnPlayerTeleport). */
@@ -758,6 +774,8 @@ private:
 	/** Vanilla, LL_FourPlay, Lighthouse and F4SE UI functions the AAF mods use (CEExtraNatives.cpp). */
 	void RegisterExtraNatives();
 	void RegisterMagicNatives();
+	/** Indexes the persistent references once (by base, by what they link to). */
+	void EnsurePersistentIndex();
 	void TickMagic(float DeltaTime);
 	struct FActiveEffect
 	{
@@ -818,6 +836,16 @@ private:
 	TMap<FString, TArray<TWeakPtr<CEScript::FScriptInstance>>> ControlListeners;
 	/** When each key went down (for OnKeyUp's held time). */
 	TMap<int32, double> KeysDown;
+	// MCM hotkeys (CEMcm.cpp)
+	void McmLoadHotkeys();
+	void McmSaveHotkeys();
+	void McmHotkeyKey(int32 Code, bool bDown, float Held);
+	bool bMcmHotkeysLoaded = false;
+	TArray<struct FMcmKeyBinding> McmBindings;
+	/** "mod|id" (lower case) -> its action. */
+	TMap<FString, struct FMcmKeybind> McmHotkeyActions;
+	/** SendEvent hotkeys held down (by key): to hear OnControlUp. */
+	TMap<int32, FString> McmHeld;
 	void TickPlayerNatives();
 	void UpdateInputLayers();
 	struct FInputLayer

@@ -486,22 +486,7 @@ TOptional<TArray<FFormKey>> UCEScriptSubsystem::FindCollectionFill(const FFormKe
 		return TOptional<TArray<FFormKey>>();
 	}
 	const double Start = FPlatformTime::Seconds();
-	if (!State->bPersistentIndex)
-	{
-		State->bPersistentIndex = true;
-		State->PersistentReferences = Data->GetDatabase().GetAllPersistentReferences();
-		TArray<FFormKey> Bases;
-		Bases.SetNum(State->PersistentReferences.Num());
-		ParallelFor(State->PersistentReferences.Num(), [&](int32 i)
-		{
-			FRecordData R;
-			FString E;
-			if (Data->GetDatabase().Read(State->PersistentReferences[i], R, E)) Bases[i] = R.BaseOverride.IsNull() ? R.GetFormKey(Tag("NAME")) : R.BaseOverride;
-		});
-		for (int32 i = 0; i < Bases.Num(); ++i) if (!Bases[i].IsNull()) State->PersistentByBase.FindOrAdd(Bases[i]).Add(State->PersistentReferences[i]);
-		UE_LOG(LogCEWorld, Log, TEXT("Scripts: indexed %d persistent references (%d bases) in %.2f s"), State->PersistentReferences.Num(),
-			State->PersistentByBase.Num(), FPlatformTime::Seconds() - Start);
-	}
+	EnsurePersistentIndex();
 	// Candidates: the loaded references, then the persistent ones; narrowed by a base (GetIsID) or keyword (HasKeyword)
 	// every match must have (an AND condition on the subject).
 	TArray<FFormKey> Candidates;
@@ -543,4 +528,36 @@ TOptional<TArray<FFormKey>> UCEScriptSubsystem::FindCollectionFill(const FFormKe
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: quest %s collection %d (%s): %d of %d candidates (%.2f s)"), *Quest.ToString(), Alias.Id, *Alias.Name,
 		Members.Num(), Seen.Num(), FPlatformTime::Seconds() - Start);
 	return Members;
+}
+
+void UCEScriptSubsystem::EnsurePersistentIndex()
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!State || State->bPersistentIndex || !Data) return;
+	const double Start = FPlatformTime::Seconds();
+	State->bPersistentIndex = true;
+	State->PersistentReferences = Data->GetDatabase().GetAllPersistentReferences();
+	TArray<FFormKey> Bases;
+	TArray<TArray<FFormKey, TInlineAllocator<2>>> Links;
+	Bases.SetNum(State->PersistentReferences.Num());
+	Links.SetNum(State->PersistentReferences.Num());
+	ParallelFor(State->PersistentReferences.Num(), [&](int32 i)
+	{
+		FRecordData R;
+		FString E;
+		if (!Data->GetDatabase().Read(State->PersistentReferences[i], R, E)) return;
+		Bases[i] = R.BaseOverride.IsNull() ? R.GetFormKey(Tag("NAME")) : R.BaseOverride;
+		for (int32 j = 0; j < R.Count(Tag("XLKR")); ++j)
+		{
+			uint32 Target = 0;
+			if (R.Read(Tag("XLKR"), 4, Target, j) && Target) Links[i].Add(R.ResolveFormId(Target));
+		}
+	});
+	for (int32 i = 0; i < Bases.Num(); ++i)
+	{
+		if (!Bases[i].IsNull()) State->PersistentByBase.FindOrAdd(Bases[i]).Add(State->PersistentReferences[i]);
+		for (const FFormKey& T : Links[i]) if (!T.IsNull()) State->PersistentLinkedTo.FindOrAdd(T).AddUnique(State->PersistentReferences[i]);
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: indexed %d persistent references (%d bases, %d link targets) in %.2f s"), State->PersistentReferences.Num(),
+		State->PersistentByBase.Num(), State->PersistentLinkedTo.Num(), FPlatformTime::Seconds() - Start);
 }

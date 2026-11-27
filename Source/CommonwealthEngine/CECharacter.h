@@ -291,6 +291,9 @@ public:
 	bool IsCloaked() const { return bCloaked; }
 	/** Server: a noise was made here now (a shot): those near enough notice a sneaker. */
 	void MakeNoise(float Loudness);
+	/** Owning client: the view shakes (Strength 0..1) for Seconds, fading out (a blast, Game.ShakeCamera). */
+	UFUNCTION(Client, Unreliable)
+	void ClientShakeCamera(float Strength, float Seconds);
 	/** Server: breaks the light a shot or blow that hit here lands on, or Light itself (not null): it goes dark
 	 *  everywhere, in sparks, with the game's sound. False if there was none to break. */
 	bool BreakLight(const FHitResult* Hit, FFormKey Light = FFormKey());
@@ -1056,6 +1059,8 @@ private:
 	void RedrawOverlays();
 	/** Picks the body's animation from how the character moves (idle, walk, jog, sprint, swim, fall). */
 	void UpdateAnimation();
+	float ShakeStrength = 0.f;
+	double ShakeStart = 0.0, ShakeUntil = 0.0;
 	/** First-person camera: the head's position in the actor's frame, smoothed (see CalcCamera). */
 	FVector SmoothedHead = FVector::ZeroVector;
 	bool bHeadTracked = false;

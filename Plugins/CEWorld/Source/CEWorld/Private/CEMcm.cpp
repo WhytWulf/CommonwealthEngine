@@ -4,6 +4,7 @@
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEScriptState.h"
 #include "CEWorld/CEWorldLog.h"
+#include "CEWorld/CEGameData.h"
 #include "CEData/McmConfig.h"
 #include "CEScript/ScriptVM.h"
 #include "Misc/FileHelper.h"
@@ -137,11 +138,23 @@ void UCEScriptSubsystem::McmSetValue(const FString& ModName, const FMcmControl& 
 
 void UCEScriptSubsystem::McmRunAction(const FMcmControl& Control, const FString& Value)
 {
-	if (!Control.bHasAction || !EnsureVM()) return;
-	const FMcmAction& A = Control.Action;
+	if (Control.bHasAction) McmRunActionOf(Control.Action, Value, Control.Id);
+}
+
+void UCEScriptSubsystem::McmRunActionOf(const FMcmAction& A, const FString& Value, const FString& Context)
+{
+	if (!EnsureVM()) return;
 	if (A.Type == TEXT("RunConsoleCommand"))
 	{
-		UE_LOG(LogCEWorld, Warning, TEXT("MCM: console command actions aren't run (%s)"), *A.Command);
+		if (RunConsoleCommand && !A.Command.IsEmpty()) RunConsoleCommand(A.Command);
+		else UE_LOG(LogCEWorld, Warning, TEXT("MCM: console command not run (%s)"), *A.Command);
+		return;
+	}
+	if (A.Type == TEXT("SendEvent"))
+	{
+		// The form's scripts hear OnControlDown(id) now (OnControlUp(id, held) when the key comes up: McmHotkeyKey).
+		const FFormKey Form = ParseMcmForm(A.Form);
+		if (!Form.IsNull()) VM->SendEvent(GetObject(Form), TEXT("OnControlDown"), { FScriptValue::MakeString(Context) });
 		return;
 	}
 	const bool bGlobal = A.Type == TEXT("CallGlobalFunction");
@@ -214,5 +227,113 @@ void UCEScriptSubsystem::SendExternalEvent(const FString& Event, const TArray<FS
 	for (const FCEScriptState::FExternalListener& L : State->ExternalListeners)
 	{
 		if (L.Event == Key) VM->Call(L.Listener.Pin(), L.Callback, Args);
+	}
+}
+
+// ---------------------------------------------------------------- hotkeys
+namespace
+{
+	FString HotkeyKey(const FString& Mod, const FString& Id) { return (Mod + TEXT("|") + Id).ToLower(); }
+	FString SavedKeybindsPath() { return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MCM"), TEXT("Settings"), TEXT("Keybinds.json")); }
+}
+
+void UCEScriptSubsystem::McmLoadHotkeys()
+{
+	if (bMcmHotkeysLoaded) return;
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data) return;
+	bMcmHotkeysLoaded = true;
+	auto ReadText = [&](const FString& Path, FString& Out)
+	{
+		TArray64<uint8> Bytes;
+		FString Error;
+		if (!Data->GetVfs().ReadFile(Path, Bytes, Error)) return false;
+		FFileHelper::BufferToString(Out, Bytes.GetData(), int32(Bytes.Num()));
+		return true;
+	};
+	// What each mod's hotkeys do.
+	for (const FString& Path : Data->GetVfs().FindPaths(TEXT("mcm/config/"), TEXT("/keybinds.json")))
+	{
+		FString Text, Mod, Error;
+		TArray<FMcmKeybind> Keys;
+		if (!ReadText(Path, Text) || !CEData::ReadMcmKeybinds(Text, Mod, Keys, Error))
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("MCM: %s unreadable: %s"), *Path, *Error);
+			continue;
+		}
+		if (Mod.IsEmpty()) Mod = FPaths::GetCleanFilename(FPaths::GetPath(Path)); // (the folder is the mod's name)
+		for (FMcmKeybind& K : Keys) McmHotkeyActions.Add(HotkeyKey(Mod, K.Id), MoveTemp(K));
+	}
+	// The keys bound: ours once saved, else the modlist's.
+	FString Text;
+	if (!FFileHelper::LoadFileToString(Text, *SavedKeybindsPath())) ReadText(TEXT("mcm/settings/keybinds.json"), Text);
+	if (!Text.IsEmpty()) CEData::ReadMcmKeyBindings(Text, McmBindings);
+	int32 Usable = 0;
+	for (const FMcmKeyBinding& B : McmBindings) Usable += McmHotkeyActions.Contains(HotkeyKey(B.ModName, B.Id)) ? 1 : 0;
+	UE_LOG(LogCEWorld, Log, TEXT("MCM: %d hotkeys from mods, %d bound (%d to installed mods)"), McmHotkeyActions.Num(), McmBindings.Num(), Usable);
+}
+
+void UCEScriptSubsystem::McmSaveHotkeys()
+{
+	FFileHelper::SaveStringToFile(CEData::WriteMcmKeyBindings(McmBindings), *SavedKeybindsPath(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+}
+
+void UCEScriptSubsystem::McmSetHotkey(const FString& ModName, const FString& Id, int32 KeyCode, int32 Modifiers)
+{
+	McmLoadHotkeys();
+	McmBindings.RemoveAll([&](const FMcmKeyBinding& B)
+	{
+		// Its old key, and (as MCM does) whatever else had the new one.
+		return (B.ModName.Equals(ModName, ESearchCase::IgnoreCase) && B.Id.Equals(Id, ESearchCase::IgnoreCase))
+			|| (KeyCode > 0 && B.KeyCode == KeyCode && B.Modifiers == Modifiers);
+	});
+	if (KeyCode > 0) McmBindings.Add({ ModName, Id, KeyCode, Modifiers });
+	McmSaveHotkeys();
+	UE_LOG(LogCEWorld, Log, TEXT("MCM %s: hotkey %s = %d;%d"), *ModName, *Id, KeyCode, Modifiers);
+}
+
+TMap<FString, FString> UCEScriptSubsystem::McmHotkeys(const FString& ModName)
+{
+	McmLoadHotkeys();
+	TMap<FString, FString> Out;
+	for (const FMcmKeyBinding& B : McmBindings)
+	{
+		if (B.ModName.Equals(ModName, ESearchCase::IgnoreCase)) Out.Add(B.Id, FString::Printf(TEXT("%d;%d"), B.KeyCode, B.Modifiers));
+	}
+	return Out;
+}
+
+void UCEScriptSubsystem::McmHotkeyKey(int32 Code, bool bDown, float Held)
+{
+	McmLoadHotkeys();
+	if (!bDown)
+	{
+		FString Id;
+		if (McmHeld.RemoveAndCopyValue(Code, Id))
+		{
+			FString Mod, Name;
+			Id.Split(TEXT("|"), &Mod, &Name);
+			if (const FMcmKeybind* K = McmHotkeyActions.Find(Id))
+			{
+				const FFormKey Form = ParseMcmForm(K->Action.Form);
+				if (!Form.IsNull()) VM->SendEvent(GetObject(Form), TEXT("OnControlUp"), { FScriptValue::MakeString(K->Id), FScriptValue::MakeFloat(Held) });
+			}
+		}
+		return;
+	}
+	if (McmBindings.IsEmpty()) return;
+	// The modifiers held (a modifier key itself is just a key).
+	auto Down = [this](int32 A, int32 B) { return KeysDown.Contains(A) || KeysDown.Contains(B); };
+	const bool bModifierKey = Code >= 0xA0 && Code <= 0xA5;
+	const int32 Modifiers = bModifierKey ? 0 : (Down(0xA0, 0xA1) ? 1 : 0) | (Down(0xA2, 0xA3) ? 2 : 0) | (Down(0xA4, 0xA5) ? 4 : 0);
+	for (const FMcmKeyBinding& B : TArray<FMcmKeyBinding>(McmBindings))
+	{
+		if (B.KeyCode != Code || B.Modifiers != Modifiers) continue;
+		const FString Key = HotkeyKey(B.ModName, B.Id);
+		const FMcmKeybind* K = McmHotkeyActions.Find(Key);
+		if (!K) continue; // (a mod the list doesn't have)
+		UE_LOG(LogCEWorld, Log, TEXT("MCM %s: hotkey %s (%s)"), *B.ModName, *B.Id, *K->Action.Type);
+		if (K->Action.Type == TEXT("SendEvent")) McmHeld.Add(Code, Key);
+		McmRunActionOf(K->Action, FString(), K->Id);
 	}
 }

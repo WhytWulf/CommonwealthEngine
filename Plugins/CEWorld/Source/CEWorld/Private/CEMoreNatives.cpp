@@ -161,6 +161,7 @@ void UCEScriptSubsystem::OnPlayerKey(int32 ScanCode, bool bDown)
 		Deliver(ControlListeners.Find(Control.ToLower()), bDown ? TEXT("OnControlDown") : TEXT("OnControlUp"),
 			bDown ? TArray<FScriptValue>{ SV::MakeString(Control) } : TArray<FScriptValue>{ SV::MakeString(Control), SV::MakeFloat(Held) });
 	}
+	McmHotkeyKey(ScanCode, bDown, Held);
 }
 
 void UCEScriptSubsystem::RegisterMoreNatives()
@@ -312,6 +313,9 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		for (const TPair<FFormKey, TArray<FFormKey>>& Cell : State->LoadedCells) Candidates.Append(Cell.Value);
 		for (const TPair<TPair<FFormKey, FFormKey>, FFormKey>& L : State->Links) if (L.Value == Me) Candidates.Add(L.Key.Key);
 		for (const TPair<FFormKey, FFormKey>& Created : State->Created) Candidates.Add(Created.Key);
+		// Persistent ones linked to it, loaded or not (the game always has them).
+		EnsurePersistentIndex();
+		if (const TArray<FFormKey>* Children = State->PersistentLinkedTo.Find(Me)) Candidates.Append(*Children);
 		TArray<FFormKey> Out;
 		for (const FFormKey& R : Candidates)
 		{
@@ -698,6 +702,20 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	V.RegisterNative(Weather, TEXT("SetActive"), [this, Self, Bool](FNativeCall& C) { if (SetWeather) SetWeather(Self(C), Bool(C, 1, false), Bool(C, 0, false)); });
 	V.RegisterNative(Weather, TEXT("ReleaseOverride"), [this](FNativeCall& C) { if (SetWeather) SetWeather(FFormKey(), false, false); });
 	V.RegisterNative(Weather, TEXT("GetCurrentWeather"), [this](FNativeCall& C) { C.Result = FormValue(GetWeather ? GetWeather() : FFormKey(), TEXT("Weather")); });
+	V.RegisterNative(Weather, TEXT("GetOutgoingWeather"), [this](FNativeCall& C) { const FFormKey W = GetOutgoingWeather ? GetOutgoingWeather() : FFormKey(); C.Result = W.IsNull() ? SV() : FormValue(W, TEXT("Weather")); });
+	V.RegisterNative(Weather, TEXT("GetCurrentWeatherTransition"), [this](FNativeCall& C) { C.Result = SV::MakeFloat(GetWeatherTransition ? GetWeatherTransition() : 1.f); });
+	V.RegisterNative(TEXT("Game"), TEXT("ShakeCamera"), [this](FNativeCall& C)
+	{
+		// ShakeCamera(akSource = None, afStrength = 0.5, afDuration = 0.0)
+		const float Strength = C.Args.Num() > 1 ? C.Args[1].AsFloat() : 0.5f;
+		const float Seconds = C.Args.Num() > 2 ? C.Args[2].AsFloat() : 0.f;
+		if (ShakeCamera) ShakeCamera(ArgForm(C, 0), FMath::Clamp(Strength, 0.f, 1.f), Seconds);
+	});
+	V.RegisterNative(Ref, TEXT("CreateDetectionEvent"), [this, Self](FNativeCall& C)
+	{
+		// CreateDetectionEvent(akOwner, aiSoundLevel = 0)
+		if (DetectionEvent) DetectionEvent(Self(C), ArgForm(C, 0), C.Args.Num() > 1 ? C.Args[1].AsInt() : 0);
+	});
 
 	// ---------------------------------------------------------------- what the actor is doing
 	V.RegisterNative(Actor, TEXT("IsInScene"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(!SceneOfActor(Self(C)).IsNull()); });
@@ -784,6 +802,20 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	// ---------------------------------------------------------------- what an actor wears and looks like (F4SE)
 	// GetWornItem(aiSlotIndex, abFirstPerson): the item covering biped slot 30 + index (the skin where nothing does), the
 	// addon (ARMA) the actor's race wears of it and that addon's model for the actor's sex and view.
+	// UnequipItemSlot(aiSlot): what's worn on that biped slot (0-31) comes off.
+	V.RegisterNative(Actor, TEXT("UnequipItemSlot"), [this, Self, Int](FNativeCall& C)
+	{
+		const int32 Slot = Int(C, 0, -1);
+		const FFormKey Me = Self(C);
+		FCEAppearance Look;
+		if (Slot < 0 || Slot > 31 || !ReadAppearance || !EquipCharacterItem || !ReadAppearance(Me, Look)) return;
+		for (const FCEFormRef& Worn : Look.Worn)
+		{
+			FRecordData R;
+			FArmorInfo Armor;
+			if (ReadRecord(Worn.ToKey(), R) && CEData::DecodeArmor(R, Armor) && (Armor.Slots & (1u << Slot))) EquipCharacterItem(Me, Worn.ToKey(), false);
+		}
+	});
 	V.RegisterNative(Actor, TEXT("GetWornItem"), [this, Self, Int, Bool](FNativeCall& C)
 	{
 		C.Result = VM->NewStruct(FName(TEXT("Actor#WornItem")));

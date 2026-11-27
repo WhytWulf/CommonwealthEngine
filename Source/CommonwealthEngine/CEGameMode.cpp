@@ -200,6 +200,19 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			else Sky->ScriptWeather(Weather, bInstant, bOverride);
 		};
 		Scripts->GetWeather = [this]() { const ACEGameState* Sky = GetGameState<ACEGameState>(); return Sky ? Sky->GetCurrentWeather() : FFormKey(); };
+		Scripts->RunConsoleCommand = [this](const FString& Command)
+		{
+			if (APlayerController* PC = GetWorld()->GetFirstPlayerController()) PC->ConsoleCommand(Command);
+		};
+		Scripts->GetOutgoingWeather = [this]() { const ACEGameState* Sky = GetGameState<ACEGameState>(); return Sky ? Sky->GetOutgoingWeather() : FFormKey(); };
+		Scripts->GetWeatherTransition = [this]() { const ACEGameState* Sky = GetGameState<ACEGameState>(); return Sky ? Sky->GetWeatherBlend() : 1.f; };
+		Scripts->ShakeCamera = [this](const FFormKey& Source, float Strength, float Seconds)
+		{
+			for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+			{
+				if (ACECharacter* Body = It->IsValid() ? Cast<ACECharacter>((*It)->GetPawn()) : nullptr) Body->ClientShakeCamera(Strength, Seconds);
+			}
+		};
 		Scripts->ActorQuery = [Find](const FFormKey& Actor, FName Query, const FFormKey& Arg)
 		{
 			const ACECharacter* Body = Find(Actor);
@@ -353,6 +366,11 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It) if (It->GetScriptReference() == Reference) return *It;
 			return nullptr;
+		};
+		// A noise someone made somewhere (a script's detection event): those near hear it as theirs.
+		Scripts->DetectionEvent = [CharacterOf](const FFormKey& Where, const FFormKey& NoiseOwner, int32 Level)
+		{
+			if (ACECharacter* C = CharacterOf(NoiseOwner)) C->MakeNoise(FMath::Clamp(Level / 50.f, 0.f, 2.f));
 		};
 		Scripts->IsLiveActor = [CharacterOf](const FFormKey& Reference) { return CharacterOf(Reference) != nullptr; };
 		Scripts->ChangeActorHealth = [CharacterOf](const FFormKey& Target, const FFormKey& Caster, float Delta)

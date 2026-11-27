@@ -11,6 +11,7 @@
 #include "Misc/DateTime.h"
 #include "Misc/FileHelper.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEInputCodes.h"
 #include "Engine/World.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
@@ -47,6 +48,66 @@ namespace
 				SNew(STextBlock).Text(FText::FromString(Label)).Font(MenuFont(Size)).ColorAndOpacity(Color)
 			];
 	}
+
+	/** "Shift+Ctrl+F2" for a key code and MCM modifiers (1 Shift, 2 Ctrl, 4 Alt); "(none)" for none. */
+	FString HotkeyName(int32 Code, int32 Modifiers)
+	{
+		if (Code <= 0) return TEXT("(none)");
+		const FKey Key = CEWorld::KeyOfScanCode(Code);
+		FString Name = Key.IsValid() ? Key.GetDisplayName().ToString() : FString::Printf(TEXT("key %d"), Code);
+		if (Modifiers & 4) Name = TEXT("Alt+") + Name;
+		if (Modifiers & 2) Name = TEXT("Ctrl+") + Name;
+		if (Modifiers & 1) Name = TEXT("Shift+") + Name;
+		return Name;
+	}
+
+	/** An MCM hotkey's key: click, then press the key to bind (with Shift / Ctrl / Alt held); Escape leaves it. */
+	class SHotkeyBox : public SCompoundWidget
+	{
+	public:
+		SLATE_BEGIN_ARGS(SHotkeyBox) {}
+		SLATE_END_ARGS()
+		void Construct(const FArguments&, TFunction<FString()> InCurrent, TFunction<void(int32, int32)> InBind, bool bEnabled)
+		{
+			Current = MoveTemp(InCurrent);
+			Bind = MoveTemp(InBind);
+			ChildSlot
+			[
+				SNew(SButton).ContentPadding(FMargin(10.f, 3.f)).IsEnabled(bEnabled)
+				.OnClicked_Lambda([this]
+				{
+					bWaiting = true;
+					return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::SetDirectly);
+				})
+				[
+					SNew(STextBlock).Font(MenuFont(13))
+					.ColorAndOpacity_Lambda([this] { return FSlateColor(bWaiting ? MenuSelected : MenuInk); })
+					.Text_Lambda([this] { return FText::FromString(bWaiting ? FString(TEXT("Press a key...")) : Current()); })
+				]
+			];
+		}
+		virtual bool SupportsKeyboardFocus() const override { return true; }
+		virtual void OnFocusLost(const FFocusEvent&) override { bWaiting = false; }
+		virtual FReply OnKeyDown(const FGeometry&, const FKeyEvent& Event) override
+		{
+			if (!bWaiting) return FReply::Unhandled();
+			const FKey Key = Event.GetKey();
+			if (Key == EKeys::Escape) { bWaiting = false; return FReply::Handled(); }
+			// Wait for the key itself while only modifiers are down.
+			if (Key == EKeys::LeftShift || Key == EKeys::RightShift || Key == EKeys::LeftControl || Key == EKeys::RightControl
+				|| Key == EKeys::LeftAlt || Key == EKeys::RightAlt) return FReply::Handled();
+			const int32 Code = CEWorld::ScanCodeOf(Key);
+			if (Code <= 0) return FReply::Handled();
+			const int32 Mods = (Event.IsShiftDown() ? 1 : 0) | (Event.IsControlDown() ? 2 : 0) | (Event.IsAltDown() ? 4 : 0);
+			bWaiting = false;
+			Bind(Code, Mods);
+			return FReply::Handled();
+		}
+	private:
+		TFunction<FString()> Current;
+		TFunction<void(int32, int32)> Bind;
+		bool bWaiting = false;
+	};
 
 	/** One "$Key": the mod's own translations, else the interface's (MCM's usual Interface/Translations files among them). */
 	FString TranslateKey(const FCEGameData* Data, const TMap<FString, FString>* Own, const FString& Key)
@@ -281,13 +342,27 @@ int32 FCEFrontEnd::ApplyMcmPreset(int32 Slot)
 				}
 			}
 		}
-		if (const FMcmPresetNode* Keys = ModNode.Find(TEXT("hot"))) Hotkeys += Keys->Children.Num();
+		// Hotkeys: "code;modifiers" by id.
+		if (const FMcmPresetNode* Keys = ModNode.Find(TEXT("hot")))
+		{
+			const TMap<FString, FString> Bound = Scripts->McmHotkeys(Mod->ModName);
+			for (const FMcmPresetNode& Key : Keys->Children)
+			{
+				FString Code, Mods;
+				if (!Key.Value.Split(TEXT(";"), &Code, &Mods)) Code = Key.Value;
+				const FString* Was = Bound.Find(Key.Key);
+				const FString Now = FString::Printf(TEXT("%d;%d"), FCString::Atoi(*Code), FCString::Atoi(*Mods));
+				if (Was && *Was == Now) { ++Same; continue; }
+				Scripts->McmSetHotkey(Mod->ModName, Key.Key, FCString::Atoi(*Code), FCString::Atoi(*Mods));
+				++Hotkeys;
+			}
+		}
 		if (!LooseIni.IsEmpty()) Scripts->McmStoreSettings(Mod->ModName, LooseIni);
 	}
 	McmPresetStatus = FString::Printf(TEXT("Applied \"%s\": %d settings changed, %d already set%s%s."), *Preset->Name, Changed, Same,
 		*FString::Printf(TEXT("%s%s"), NotInstalled ? *FString::Printf(TEXT(", %d mods not installed"), NotInstalled) : TEXT(""),
 			Obsolete ? *FString::Printf(TEXT(", %d settings the installed mods no longer have"), Obsolete) : TEXT("")),
-		Hotkeys ? *FString::Printf(TEXT(", %d hotkeys not applied (MCM hotkeys aren't supported yet)"), Hotkeys) : TEXT(""));
+		Hotkeys ? *FString::Printf(TEXT(", %d hotkeys bound"), Hotkeys) : TEXT(""));
 	UE_LOG(LogCommonwealth, Log, TEXT("Mod settings: slot %d: %s"), Slot, *McmPresetStatus);
 	return Changed;
 }
@@ -336,6 +411,15 @@ int32 FCEFrontEnd::SaveMcmPreset(int32 Slot, const FString& Name)
 				Leaf->Value = Value;
 				++Values;
 			}
+		}
+		// Its hotkeys, "code;modifiers" by id.
+		for (const TPair<FString, FString>& Bound : Scripts->McmHotkeys(Mod.ModName))
+		{
+			FMcmPresetNode& Leaf = ModNode.FindOrAdd(TEXT("hot")).FindOrAdd(Bound.Key);
+			Leaf.bObject = false;
+			Leaf.bString = true;
+			Leaf.Value = Bound.Value;
+			++Values;
 		}
 		if (!ModNode.Children.IsEmpty()) Preset.Mods.Children.Add(MoveTemp(ModNode));
 	}
@@ -499,9 +583,24 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 						Button(Label, [this, Scripts, C] { if (Scripts.IsValid()) { Scripts->McmRunAction(C, FString()); if (C.bRefreshMenu) Show(EScreen::ModSettings); } }, 13, [bHost] { return bHost; })
 					];
 			}
+			else if (Type == TEXT("hotkey"))
+			{
+				auto Current = [Scripts, ModName, C]
+				{
+					const FString* Bound = nullptr;
+					TMap<FString, FString> All = Scripts.IsValid() ? Scripts->McmHotkeys(ModName) : TMap<FString, FString>();
+					Bound = All.Find(C.Id);
+					FString Code, Mods;
+					return Bound && Bound->Split(TEXT(";"), &Code, &Mods) ? HotkeyName(FCString::Atoi(*Code), FCString::Atoi(*Mods)) : FString(TEXT("(none)"));
+				};
+				auto Bind = [Scripts, ModName, C](int32 Code, int32 Mods) { if (Scripts.IsValid()) Scripts->McmSetHotkey(ModName, C.Id, Code, Mods); };
+				W = Line(SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().AutoWidth().Padding(1.f)[SNew(SHotkeyBox, Current, Bind, bHost)]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(4.f, 1.f)[Button(TEXT("Clear"), [Bind] { Bind(0, 0); }, 12, [bHost] { return bHost; })]);
+			}
 			else
 			{
-				// Hotkeys, positioners and other controls need the game's own key and HUD plumbing.
+				// Positioners and other controls need the game's own HUD plumbing.
 				++Unsupported;
 				W = Line(Text(FString::Printf(TEXT("(%s: not available here)"), *C.Type), 12, MenuDim));
 			}

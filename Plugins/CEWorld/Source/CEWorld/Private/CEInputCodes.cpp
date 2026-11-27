@@ -11,30 +11,29 @@ namespace
 		{
 			TArray<FCodeKey> T;
 			auto Add = [&T](int32 Code, const FKey& Key) { T.Add({ Code, Key }); };
-			Add(0x01, EKeys::Escape);
-			const FKey Digits[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine, EKeys::Zero };
-			for (int32 i = 0; i < 10; ++i) Add(0x02 + i, Digits[i]);
-			Add(0x0C, EKeys::Hyphen); Add(0x0D, EKeys::Equals); Add(0x0E, EKeys::BackSpace); Add(0x0F, EKeys::Tab);
-			const FKey Row1[] = { EKeys::Q, EKeys::W, EKeys::E, EKeys::R, EKeys::T, EKeys::Y, EKeys::U, EKeys::I, EKeys::O, EKeys::P };
-			for (int32 i = 0; i < 10; ++i) Add(0x10 + i, Row1[i]);
-			Add(0x1A, EKeys::LeftBracket); Add(0x1B, EKeys::RightBracket); Add(0x1C, EKeys::Enter); Add(0x1D, EKeys::LeftControl);
-			const FKey Row2[] = { EKeys::A, EKeys::S, EKeys::D, EKeys::F, EKeys::G, EKeys::H, EKeys::J, EKeys::K, EKeys::L };
-			for (int32 i = 0; i < 9; ++i) Add(0x1E + i, Row2[i]);
-			Add(0x27, EKeys::Semicolon); Add(0x28, EKeys::Apostrophe); Add(0x29, EKeys::Tilde); Add(0x2A, EKeys::LeftShift); Add(0x2B, EKeys::Backslash);
-			const FKey Row3[] = { EKeys::Z, EKeys::X, EKeys::C, EKeys::V, EKeys::B, EKeys::N, EKeys::M };
-			for (int32 i = 0; i < 7; ++i) Add(0x2C + i, Row3[i]);
-			Add(0x33, EKeys::Comma); Add(0x34, EKeys::Period); Add(0x35, EKeys::Slash); Add(0x36, EKeys::RightShift); Add(0x37, EKeys::Multiply);
-			Add(0x38, EKeys::LeftAlt); Add(0x39, EKeys::SpaceBar); Add(0x3A, EKeys::CapsLock);
-			const FKey F[] = { EKeys::F1, EKeys::F2, EKeys::F3, EKeys::F4, EKeys::F5, EKeys::F6, EKeys::F7, EKeys::F8, EKeys::F9, EKeys::F10 };
-			for (int32 i = 0; i < 10; ++i) Add(0x3B + i, F[i]);
-			Add(0x45, EKeys::NumLock); Add(0x46, EKeys::ScrollLock);
-			Add(0x47, EKeys::NumPadSeven); Add(0x48, EKeys::NumPadEight); Add(0x49, EKeys::NumPadNine); Add(0x4A, EKeys::Subtract);
-			Add(0x4B, EKeys::NumPadFour); Add(0x4C, EKeys::NumPadFive); Add(0x4D, EKeys::NumPadSix); Add(0x4E, EKeys::Add);
-			Add(0x4F, EKeys::NumPadOne); Add(0x50, EKeys::NumPadTwo); Add(0x51, EKeys::NumPadThree); Add(0x52, EKeys::NumPadZero); Add(0x53, EKeys::Decimal);
-			Add(0x57, EKeys::F11); Add(0x58, EKeys::F12);
-			Add(0x9D, EKeys::RightControl); Add(0xB5, EKeys::Divide); Add(0xB8, EKeys::RightAlt); Add(0xC5, EKeys::Pause);
-			Add(0xC7, EKeys::Home); Add(0xC8, EKeys::Up); Add(0xC9, EKeys::PageUp); Add(0xCB, EKeys::Left); Add(0xCD, EKeys::Right);
-			Add(0xCF, EKeys::End); Add(0xD0, EKeys::Down); Add(0xD1, EKeys::PageDown); Add(0xD2, EKeys::Insert); Add(0xD3, EKeys::Delete);
+			// The keyboard by Windows virtual-key code, as the game's input events and F4SE give them (an MCM binding
+			// of 113 is F2, 84 is T).
+			Add(0x08, EKeys::BackSpace); Add(0x09, EKeys::Tab); Add(0x0D, EKeys::Enter); Add(0x13, EKeys::Pause); Add(0x14, EKeys::CapsLock);
+			Add(0x1B, EKeys::Escape); Add(0x20, EKeys::SpaceBar); Add(0x21, EKeys::PageUp); Add(0x22, EKeys::PageDown); Add(0x23, EKeys::End);
+			Add(0x24, EKeys::Home); Add(0x25, EKeys::Left); Add(0x26, EKeys::Up); Add(0x27, EKeys::Right); Add(0x28, EKeys::Down);
+			Add(0x2D, EKeys::Insert); Add(0x2E, EKeys::Delete);
+			const FKey Digits[] = { EKeys::Zero, EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine };
+			for (int32 i = 0; i < 10; ++i) Add(0x30 + i, Digits[i]);
+			const FKey Letters[] = { EKeys::A, EKeys::B, EKeys::C, EKeys::D, EKeys::E, EKeys::F, EKeys::G, EKeys::H, EKeys::I, EKeys::J, EKeys::K, EKeys::L, EKeys::M,
+				EKeys::N, EKeys::O, EKeys::P, EKeys::Q, EKeys::R, EKeys::S, EKeys::T, EKeys::U, EKeys::V, EKeys::W, EKeys::X, EKeys::Y, EKeys::Z };
+			for (int32 i = 0; i < 26; ++i) Add(0x41 + i, Letters[i]);
+			const FKey Pad[] = { EKeys::NumPadZero, EKeys::NumPadOne, EKeys::NumPadTwo, EKeys::NumPadThree, EKeys::NumPadFour, EKeys::NumPadFive,
+				EKeys::NumPadSix, EKeys::NumPadSeven, EKeys::NumPadEight, EKeys::NumPadNine };
+			for (int32 i = 0; i < 10; ++i) Add(0x60 + i, Pad[i]);
+			Add(0x6A, EKeys::Multiply); Add(0x6B, EKeys::Add); Add(0x6D, EKeys::Subtract); Add(0x6E, EKeys::Decimal); Add(0x6F, EKeys::Divide);
+			const FKey F[] = { EKeys::F1, EKeys::F2, EKeys::F3, EKeys::F4, EKeys::F5, EKeys::F6, EKeys::F7, EKeys::F8, EKeys::F9, EKeys::F10, EKeys::F11, EKeys::F12 };
+			for (int32 i = 0; i < 12; ++i) Add(0x70 + i, F[i]);
+			Add(0x90, EKeys::NumLock); Add(0x91, EKeys::ScrollLock);
+			Add(0xA0, EKeys::LeftShift); Add(0xA1, EKeys::RightShift); Add(0xA2, EKeys::LeftControl); Add(0xA3, EKeys::RightControl);
+			Add(0xA4, EKeys::LeftAlt); Add(0xA5, EKeys::RightAlt);
+			Add(0xBA, EKeys::Semicolon); Add(0xBB, EKeys::Equals); Add(0xBC, EKeys::Comma); Add(0xBD, EKeys::Hyphen); Add(0xBE, EKeys::Period);
+			Add(0xBF, EKeys::Slash); Add(0xC0, EKeys::Tilde); Add(0xDB, EKeys::LeftBracket); Add(0xDC, EKeys::Backslash); Add(0xDD, EKeys::RightBracket);
+			Add(0xDE, EKeys::Apostrophe);
 			// Mouse.
 			Add(256, EKeys::LeftMouseButton); Add(257, EKeys::RightMouseButton); Add(258, EKeys::MiddleMouseButton);
 			Add(259, EKeys::ThumbMouseButton); Add(260, EKeys::ThumbMouseButton2);
@@ -54,13 +53,13 @@ namespace
 	const TArray<TPair<FString, int32>>& Controls()
 	{
 		static const TArray<TPair<FString, int32>> Table = {
-			{ TEXT("Forward"), 0x11 }, { TEXT("Back"), 0x1F }, { TEXT("StrafeLeft"), 0x1E }, { TEXT("StrafeRight"), 0x20 },
-			{ TEXT("Activate"), 0x12 }, { TEXT("ReadyWeapon"), 0x13 }, { TEXT("Reload"), 0x13 }, { TEXT("Jump"), 0x39 }, { TEXT("Sprint"), 0x2A },
-			{ TEXT("Sneak"), 0x1D }, { TEXT("Pipboy"), 0x0F }, { TEXT("Favorites"), 0x21 }, { TEXT("Wait"), 0x14 }, { TEXT("VATS"), 0x10 },
-			{ TEXT("Grenade"), 0x22 }, { TEXT("ZKey"), 0x2C }, { TEXT("Pause"), 0x01 }, { TEXT("Journal"), 0x01 }, { TEXT("QuickSave"), 0x3F },
-			{ TEXT("QuickLoad"), 0x43 }, { TEXT("Run"), 0x3A }, { TEXT("ToggleAlwaysRun"), 0x3A },
-			{ TEXT("PrimaryAttack"), 256 }, { TEXT("SecondaryAttack"), 257 }, { TEXT("Melee"), 0x38 }, { TEXT("NextFavorite"), 264 }, { TEXT("PreviousFavorite"), 265 },
-			{ TEXT("Inventory"), 0x17 }, { TEXT("Console"), 0x29 }, { TEXT("Screenshot"), 0xB7 },
+			{ TEXT("Forward"), 'W' }, { TEXT("Back"), 'S' }, { TEXT("StrafeLeft"), 'A' }, { TEXT("StrafeRight"), 'D' },
+			{ TEXT("Activate"), 'E' }, { TEXT("ReadyWeapon"), 'R' }, { TEXT("Reload"), 'R' }, { TEXT("Jump"), 0x20 }, { TEXT("Sprint"), 0xA0 },
+			{ TEXT("Sneak"), 0xA2 }, { TEXT("Pipboy"), 0x09 }, { TEXT("Favorites"), 'F' }, { TEXT("Wait"), 'T' }, { TEXT("VATS"), 'Q' },
+			{ TEXT("Grenade"), 'G' }, { TEXT("ZKey"), 'Z' }, { TEXT("Pause"), 0x1B }, { TEXT("Journal"), 0x1B }, { TEXT("QuickSave"), 0x74 },
+			{ TEXT("QuickLoad"), 0x78 }, { TEXT("Run"), 0x14 }, { TEXT("ToggleAlwaysRun"), 0x14 },
+			{ TEXT("PrimaryAttack"), 256 }, { TEXT("SecondaryAttack"), 257 }, { TEXT("Melee"), 0xA4 }, { TEXT("NextFavorite"), 264 }, { TEXT("PreviousFavorite"), 265 },
+			{ TEXT("Inventory"), 'I' }, { TEXT("Console"), 0xC0 }, { TEXT("Screenshot"), 0x2C },
 		};
 		return Table;
 	}

@@ -157,6 +157,12 @@ void ACEGameState::ScriptWeather(const FFormKey& Weather, bool bInstant, bool bO
 	ChangeWeather(Weather, bInstant);
 }
 
+float ACEGameState::GetWeatherBlend() const
+{
+	return CVarWeatherTransition.GetValueOnGameThread() > 0.f
+		? FMath::Clamp((float(GetServerWorldTimeSeconds()) - Sky.WeatherStart) / CVarWeatherTransition.GetValueOnGameThread(), 0.f, 1.f) : 1.f;
+}
+
 FString ACEGameState::DescribeSky() const
 {
 	const float Hour = FMath::Fmod(GetGameHour(), 24.f);

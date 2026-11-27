@@ -48,6 +48,66 @@ namespace
 		}
 	}
 
+	/** JSON as mods write it for MCM: line and block comments and trailing commas dropped (MCM reads those). */
+	FString Lenient(const FString& In)
+	{
+		FString Out;
+		Out.Reserve(In.Len());
+		bool bString = false;
+		for (int32 i = 0; i < In.Len(); ++i)
+		{
+			const TCHAR C = In[i];
+			if (bString)
+			{
+				Out.AppendChar(C);
+				if (C == '\\' && i + 1 < In.Len()) Out.AppendChar(In[++i]);
+				else if (C == '"') bString = false;
+				continue;
+			}
+			if (C == '"') { bString = true; Out.AppendChar(C); continue; }
+			if (C == '/' && i + 1 < In.Len() && In[i + 1] == '/') { while (i < In.Len() && In[i] != '\n') ++i; Out.AppendChar('\n'); continue; }
+			if (C == '/' && i + 1 < In.Len() && In[i + 1] == '*')
+			{
+				i += 2;
+				while (i + 1 < In.Len() && !(In[i] == '*' && In[i + 1] == '/')) ++i;
+				++i;
+				continue;
+			}
+			if (C == ']' || C == '}')
+			{
+				// A comma before the close (whitespace between) goes.
+				int32 j = Out.Len() - 1;
+				while (j >= 0 && FChar::IsWhitespace(Out[j])) --j;
+				if (j >= 0 && Out[j] == ',') Out.RemoveAt(j, 1);
+			}
+			Out.AppendChar(C);
+		}
+		return Out;
+	}
+
+	FMcmAction ReadAction(const TSharedPtr<FJsonObject>& A)
+	{
+		FMcmAction Out;
+		Out.Type = Str(A, TEXT("type"));
+		Out.Form = Str(A, TEXT("form"));
+		Out.Script = Str(A, TEXT("scriptName"));
+		if (Out.Script.IsEmpty()) Out.Script = Str(A, TEXT("script"));
+		Out.Function = Str(A, TEXT("function"));
+		Out.Command = Str(A, TEXT("command"));
+		const TArray<TSharedPtr<FJsonValue>>* Params = nullptr;
+		if (A->TryGetArrayField(TEXT("params"), Params))
+		{
+			for (const TSharedPtr<FJsonValue>& P : *Params)
+			{
+				if (!P) continue;
+				if (P->Type == EJson::Number) Out.Params.Add(FString::SanitizeFloat(P->AsNumber(), 0));
+				else if (P->Type == EJson::Boolean) Out.Params.Add(P->AsBool() ? TEXT("true") : TEXT("false"));
+				else Out.Params.Add(P->AsString());
+			}
+		}
+		return Out;
+	}
+
 	FMcmControl ReadControl(const TSharedPtr<FJsonObject>& O)
 	{
 		FMcmControl C;
@@ -81,25 +141,8 @@ namespace
 		const TSharedPtr<FJsonObject>* Action = nullptr;
 		if (O->TryGetObjectField(TEXT("action"), Action) && Action && *Action)
 		{
-			const TSharedPtr<FJsonObject>& A = *Action;
 			C.bHasAction = true;
-			C.Action.Type = Str(A, TEXT("type"));
-			C.Action.Form = Str(A, TEXT("form"));
-			C.Action.Script = Str(A, TEXT("scriptName"));
-			if (C.Action.Script.IsEmpty()) C.Action.Script = Str(A, TEXT("script"));
-			C.Action.Function = Str(A, TEXT("function"));
-			C.Action.Command = Str(A, TEXT("command"));
-			const TArray<TSharedPtr<FJsonValue>>* Params = nullptr;
-			if (A->TryGetArrayField(TEXT("params"), Params))
-			{
-				for (const TSharedPtr<FJsonValue>& P : *Params)
-				{
-					if (!P) continue;
-					if (P->Type == EJson::Number) C.Action.Params.Add(FString::SanitizeFloat(P->AsNumber(), 0));
-					else if (P->Type == EJson::Boolean) C.Action.Params.Add(P->AsBool() ? TEXT("true") : TEXT("false"));
-					else C.Action.Params.Add(P->AsString());
-				}
-			}
+			C.Action = ReadAction(*Action);
 		}
 		return C;
 	}
@@ -121,7 +164,7 @@ namespace
 bool CEData::ReadMcmConfig(const FString& Json, FMcmMod& Out, FString& OutError)
 {
 	TSharedPtr<FJsonObject> Root;
-	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
+	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Lenient(Json));
 	if (!FJsonSerializer::Deserialize(Reader, Root) || !Root)
 	{
 		OutError = Reader->GetErrorMessage();
@@ -209,4 +252,58 @@ TArray<TPair<TCHAR, FString>> CEData::McmActionParams(const TArray<FString>& Par
 		Out.Add({ Type, P });
 	}
 	return Out;
+}
+
+bool CEData::ReadMcmKeybinds(const FString& Json, FString& OutModName, TArray<FMcmKeybind>& Out, FString& OutError)
+{
+	TSharedPtr<FJsonObject> Root;
+	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Lenient(Json));
+	if (!FJsonSerializer::Deserialize(Reader, Root) || !Root) { OutError = Reader->GetErrorMessage(); return false; }
+	OutModName = Str(Root, TEXT("modName"));
+	const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+	if (!Root->TryGetArrayField(TEXT("keybinds"), List)) { OutError = TEXT("no keybinds"); return false; }
+	for (const TSharedPtr<FJsonValue>& V : *List)
+	{
+		const TSharedPtr<FJsonObject> O = V ? V->AsObject() : nullptr;
+		if (!O) continue;
+		FMcmKeybind K;
+		K.Id = Str(O, TEXT("id"));
+		K.Desc = Str(O, TEXT("desc"));
+		const TSharedPtr<FJsonObject>* Action = nullptr;
+		if (O->TryGetObjectField(TEXT("action"), Action) && Action && *Action) K.Action = ReadAction(*Action);
+		if (!K.Id.IsEmpty()) Out.Add(MoveTemp(K));
+	}
+	return true;
+}
+
+bool CEData::ReadMcmKeyBindings(const FString& Json, TArray<FMcmKeyBinding>& Out)
+{
+	TSharedPtr<FJsonObject> Root;
+	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Lenient(Json));
+	const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+	if (!FJsonSerializer::Deserialize(Reader, Root) || !Root || !Root->TryGetArrayField(TEXT("keybinds"), List)) return false;
+	for (const TSharedPtr<FJsonValue>& V : *List)
+	{
+		const TSharedPtr<FJsonObject> O = V ? V->AsObject() : nullptr;
+		if (!O) continue;
+		FMcmKeyBinding B;
+		B.Id = Str(O, TEXT("id"));
+		B.ModName = Str(O, TEXT("modName"));
+		B.KeyCode = int32(Num(O, TEXT("keycode"), 0.f));
+		B.Modifiers = int32(Num(O, TEXT("modifiers"), 0.f));
+		if (!B.Id.IsEmpty() && B.KeyCode > 0) Out.Add(MoveTemp(B));
+	}
+	return true;
+}
+
+FString CEData::WriteMcmKeyBindings(TConstArrayView<FMcmKeyBinding> Bindings)
+{
+	FString Out = TEXT("{\"keybinds\":[");
+	for (int32 i = 0; i < Bindings.Num(); ++i)
+	{
+		const FMcmKeyBinding& B = Bindings[i];
+		Out += FString::Printf(TEXT("%s{\"id\":\"%s\",\"keycode\":%d,\"modName\":\"%s\",\"modifiers\":%d}"), i ? TEXT(",") : TEXT(""),
+			*B.Id.ReplaceCharWithEscapedChar(), B.KeyCode, *B.ModName.ReplaceCharWithEscapedChar(), B.Modifiers);
+	}
+	return Out + TEXT("],\"version\":1}");
 }

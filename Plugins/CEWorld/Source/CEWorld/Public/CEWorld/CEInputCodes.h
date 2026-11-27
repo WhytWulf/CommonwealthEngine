@@ -6,7 +6,7 @@
 
 /**
  * Key codes as script extenders give them to scripts (RegisterForKey, OnKeyDown, Input.GetMappedKey, MCM hotkeys):
- * DirectInput scan codes for the keyboard, 256+ for mouse buttons (256 left, 257 right, 258 middle, 259-263 the rest,
+ * Windows virtual-key codes for the keyboard (what the game's input events carry), 256+ for mouse buttons (256 left, 257 right, 258 middle, 259-263 the rest,
  * 264/265 wheel up/down), 266+ for gamepad buttons. And the game's control names with their default keys.
  */
 namespace CEWorld

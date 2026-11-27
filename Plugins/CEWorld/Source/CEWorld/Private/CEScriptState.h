@@ -145,6 +145,8 @@ struct FCEScriptState
 	/** Persistent placed references by base (quest collections filled by conditions search these). */
 	TMap<FFormKey, TArray<FFormKey>> PersistentByBase;
 	TArray<FFormKey> PersistentReferences;
+	/** Persistent references by what they link to (XLKR): what the game keeps as a reference's linked children. */
+	TMap<FFormKey, TArray<FFormKey>> PersistentLinkedTo;
 	bool bPersistentIndex = false;
 	/** The story manager's nodes (read once), each node's children in order, the event nodes. */
 	TMap<FFormKey, FStoryNode> StoryNodes;

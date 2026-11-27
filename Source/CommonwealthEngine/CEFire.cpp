@@ -149,6 +149,14 @@ bool UCEFireSystem::Explode(const FVector& At, const FFormKey& Explosion, ACECha
 	}
 	// Breakable things in reach (cars, canisters: they may go up in turn).
 	if (UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this)) Breaking->DamageInRadius(At, Inner, Outer, E.Damage, Instigator);
+	// Players near feel it: the view shakes, more the closer (out to a few blast radii).
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		ACECharacter* Body = It->IsValid() ? Cast<ACECharacter>((*It)->GetPawn()) : nullptr;
+		if (!Body) continue;
+		const double D = FVector::Dist(Body->GetActorLocation(), At), Reach = FMath::Max(double(Outer) * 4.0, 800.0);
+		if (D < Reach) Body->ClientShakeCamera(float(FMath::Clamp(1.0 - D / Reach, 0.0, 1.0)) * FMath::Clamp(E.Damage / 100.f, 0.3f, 1.f), 0.6f);
+	}
 	if (ACEGameState* State = World->GetGameState<ACEGameState>())
 	{
 		State->MulticastExplosion(At, Outer, bFire);

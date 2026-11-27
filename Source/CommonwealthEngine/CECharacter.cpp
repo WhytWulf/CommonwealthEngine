@@ -560,6 +560,25 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		OutResult.Location = Chest + Around.Vector() * Distance;
 		OutResult.Rotation = (Chest - OutResult.Location).Rotation();
 	}
+	// A shake: the view jolts about, less as it fades.
+	if (const double Now = GetWorld()->GetTimeSeconds(); Now < ShakeUntil && ShakeStrength > 0.f)
+	{
+		const float Left = float((ShakeUntil - Now) / FMath::Max(0.05, ShakeUntil - ShakeStart));
+		const float T = float(Now) * 31.f;
+		const float Amount = ShakeStrength * Left * 2.5f; // degrees at full strength
+		OutResult.Rotation += FRotator(FMath::PerlinNoise1D(T) * Amount, FMath::PerlinNoise1D(T + 17.3f) * Amount, FMath::PerlinNoise1D(T + 41.7f) * Amount * 0.5f);
+		OutResult.Location += FVector(0.0, 0.0, FMath::PerlinNoise1D(T + 7.1f) * Amount * 1.5f);
+	}
+}
+
+void ACECharacter::ClientShakeCamera_Implementation(float Strength, float Seconds)
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	// The stronger one wins while both last.
+	if (Now < ShakeUntil && ShakeStrength > Strength) return;
+	ShakeStrength = FMath::Clamp(Strength, 0.f, 1.f);
+	ShakeStart = Now;
+	ShakeUntil = Now + FMath::Max(Seconds, 0.4f);
 }
 
 void ACECharacter::InitAsNpc(const FFormKey& Base, const FFormKey& Reference)

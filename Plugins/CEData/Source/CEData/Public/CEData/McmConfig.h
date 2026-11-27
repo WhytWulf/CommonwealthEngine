@@ -67,8 +67,32 @@ struct CEDATA_API FMcmMod
 	TArray<FMcmPage> Pages;
 };
 
+/** A mod's hotkey (MCM/Config/<mod>/keybinds.json): what pressing it does. SendEvent: the form hears OnControlDown /
+ *  OnControlUp with the hotkey's id. */
+struct CEDATA_API FMcmKeybind
+{
+	FString Id;
+	FString Desc;
+	FMcmAction Action;
+};
+
+/** A key bound to a hotkey (MCM/Settings/Keybinds.json): Windows virtual-key code, modifiers 1 Shift, 2 Ctrl, 4 Alt. */
+struct CEDATA_API FMcmKeyBinding
+{
+	FString ModName;
+	FString Id;
+	int32 KeyCode = 0;
+	int32 Modifiers = 0;
+};
+
 namespace CEData
 {
+	/** Reads a mod's keybinds.json. */
+	CEDATA_API bool ReadMcmKeybinds(const FString& Json, FString& OutModName, TArray<FMcmKeybind>& Out, FString& OutError);
+	/** Reads the bound keys (Keybinds.json); and writes them as MCM does. */
+	CEDATA_API bool ReadMcmKeyBindings(const FString& Json, TArray<FMcmKeyBinding>& Out);
+	CEDATA_API FString WriteMcmKeyBindings(TConstArrayView<FMcmKeyBinding> Bindings);
+
 	/** Reads a config.json. False (with a reason) if it isn't one. */
 	CEDATA_API bool ReadMcmConfig(const FString& Json, FMcmMod& Out, FString& OutError);
 

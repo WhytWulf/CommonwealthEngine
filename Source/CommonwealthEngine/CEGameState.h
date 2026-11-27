@@ -245,6 +245,10 @@ public:
 	/** Server: Weather.ReleaseOverride, the climate picks the weather again. */
 	void ReleaseWeatherOverride() { bWeatherOverride = false; }
 	FFormKey GetCurrentWeather() const { return Sky.Weather.ToFormKey(); }
+	/** How far the current weather has faded in (1: fully). */
+	float GetWeatherBlend() const;
+	/** The weather fading out, while one fades in (else null). */
+	FFormKey GetOutgoingWeather() const { return GetWeatherBlend() < 1.f ? Sky.PreviousWeather.ToFormKey() : FFormKey(); }
 	/** Saved games: the clock and weather as they are, and putting them back (server). */
 	void SaveSky(float& OutHour, float& OutTimeScale, FFormKey& OutWeather) const;
 	void RestoreSky(float Hour, float TimeScale, const FFormKey& Weather);

@@ -222,6 +222,26 @@ void UCEScriptSubsystem::RegisterExtraNatives()
 	// ---------------------------------------------------------------- F4SE UI
 	V.RegisterNative(UI, TEXT("IsMenuOpen"), [this, Str](FNativeCall& C) { C.Result = SV::MakeBool(OpenMenus.Contains(Str(C, 0).ToLower())); });
 	V.RegisterNative(UI, TEXT("OpenMenu"), [this, Str](FNativeCall& C) { C.Result = SV::MakeBool(OpenMenu && OpenMenu(Str(C, 0))); });
+	// F4SE custom menus (a mod's own Flash movie as a menu): not hosted here yet (the interface is the engine's own
+	// screens, not an ActionScript player), so none is registered; mods take their no-F4SE path. Said once each.
+	V.RegisterNative(UI, TEXT("RegisterCustomMenu"), [Str](FNativeCall& C)
+	{
+		static TSet<FString> Said;
+		const FString Name = Str(C, 0);
+		bool bNew = false;
+		Said.Add(Name, &bNew);
+		if (bNew) UE_LOG(LogCEWorld, Warning, TEXT("Scripts: custom menu %s (%s) not registered: custom Flash menus aren't supported yet"), *Name, *Str(C, 1));
+		C.Result = SV::MakeBool(false);
+	});
+	V.RegisterNative(UI, TEXT("IsMenuRegistered"), [this, Str](FNativeCall& C)
+	{
+		// The game's own menus are; custom ones aren't (above).
+		static const TSet<FString> Known = { TEXT("hudmenu"), TEXT("pipboymenu"), TEXT("pausemenu"), TEXT("console"), TEXT("loadingmenu"),
+			TEXT("messageboxmenu"), TEXT("dialoguemenu"), TEXT("containermenu"), TEXT("bartermenu"), TEXT("examinemenu"), TEXT("workshopmenu"),
+			TEXT("looksmenu"), TEXT("specialmenu"), TEXT("levelupmenu"), TEXT("terminalmenu"), TEXT("lockpickingmenu"), TEXT("favoritesmenu"),
+			TEXT("cursormenu"), TEXT("fadermenu"), TEXT("vatsmenu"), TEXT("scopemenu"), TEXT("sleepwaitmenu"), TEXT("mainmenu"), TEXT("bookmenu") };
+		C.Result = SV::MakeBool(Known.Contains(Str(C, 0).ToLower()));
+	});
 	V.RegisterNative(UI, TEXT("CloseMenu"), [this, Str](FNativeCall& C) { C.Result = SV::MakeBool(CloseMenu && CloseMenu(Str(C, 0))); });
 
 	// ---------------------------------------------------------------- LL_FourPlay
