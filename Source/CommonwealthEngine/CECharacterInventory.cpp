@@ -59,7 +59,7 @@ bool ACECharacter::EquipItem(const FFormKey& Item, FString* OutError)
 	if (CEWorld::InventoryCount(Inventory, Item) <= 0) return Fail(FString::Printf(TEXT("%s isn't carried"), *Item.ToString()));
 	FItemRecordInfo Info;
 	if (!CEWorld::ReadItem(*Data, Item, Info)) return Fail(FString::Printf(TEXT("%s isn't an item"), *Item.ToString()));
-	if (Info.Kind == EItemKind::Weapon) CEWorld::ApplyWeaponMods(*Data, Info);
+	if (Info.Kind == EItemKind::Weapon) CEWorld::ApplyWeaponMods(*Data, Info, Item == GetEquippedWeapon() ? GetAttachedWeaponMods() : TArray<FFormKey>());
 	// Food, drink, chems: used up, their effects on whoever took them.
 	if (Info.Kind == EItemKind::Aid)
 	{
@@ -104,7 +104,7 @@ void ACECharacter::UnequipItem(const FFormKey& Item)
 		const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
 		FItemRecordInfo Info;
 		if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && Data && CEWorld::ReadItem(*Data, Item, Info)
-			&& (CEWorld::ApplyWeaponMods(*Data, Info), !Info.UnequipSound.IsNull()))
+			&& (CEWorld::ApplyWeaponMods(*Data, Info, GetAttachedWeaponMods()), !Info.UnequipSound.IsNull()))
 		{
 			State->PlaySoundForAll(Info.UnequipSound, nullptr, this);
 		}
@@ -173,6 +173,7 @@ TArray<FString> ACECharacter::WeaponKeywords()
 	FItemRecordInfo Info;
 	if (!Data || !CEWorld::ReadItem(*Data, EquippedWeapon.ToKey(), Info)) return Out;
 	TArray<FFormKey> Keywords = Info.Keywords;
+	CEWorld::AttachMods(*Data, Info.DefaultMods, GetAttachedWeaponMods());
 	// And what its default mods add or take away (property 31, Keywords): the grip, the receiver ("AnimsGripPistol",
 	// "AnimsFP10mm"), which the stance subgraphs, first person's especially, are picked by.
 	CEWorld::ForEachWeaponMod(*Data, Info, [&Keywords](const FObjectModInfo& Mod)
@@ -192,6 +193,30 @@ TArray<FString> ACECharacter::WeaponKeywords()
 	return Out;
 }
 
+TArray<FFormKey> ACECharacter::GetAttachedWeaponMods() const
+{
+	TArray<FFormKey> Out;
+	if (WeaponModsFor.ToKey().IsNull() || WeaponModsFor.ToKey() != EquippedWeapon.ToKey()) return Out;
+	for (const FCEFormRef& Mod : WeaponMods) Out.Add(Mod.ToKey());
+	return Out;
+}
+
+void ACECharacter::AttachWeaponMod(const FFormKey& Mod)
+{
+	if (!HasAuthority()) return;
+	if (WeaponModsFor.ToKey() != EquippedWeapon.ToKey()) WeaponMods.Reset();
+	WeaponModsFor = EquippedWeapon;
+	if (Mod.IsNull()) WeaponMods.Reset();
+	else WeaponMods.AddUnique(FCEFormRef(Mod));
+	bWeaponDirty = true;
+	++InventoryRevision;
+}
+
+void ACECharacter::ServerAttachWeaponMod_Implementation(FCEFormRef Mod)
+{
+	AttachWeaponMod(Mod.ToKey());
+}
+
 void ACECharacter::UpdateWeapon()
 {
 	if (!bWeaponDirty || !HasBody()) return;
@@ -201,16 +226,29 @@ void ACECharacter::UpdateWeapon()
 	if (!Cache || !Data) return;
 	bWeaponDirty = false;
 	const FFormKey Weapon = EquippedWeapon.ToKey();
-	if (Weapon != BuiltWeapon)
+	const TArray<FFormKey> Attached = GetAttachedWeaponMods();
+	// Fitted mods can change the stance (a stock makes a pistol a rifle): the behaviour is set up again.
+	const bool bModsChanged = Weapon == BuiltWeapon && Attached != BuiltWeaponMods;
+	if (Weapon != BuiltWeapon || Attached != BuiltWeaponMods)
 	{
 		for (UStaticMeshComponent* Part : WeaponParts) if (Part) Part->DestroyComponent();
 		WeaponParts.Reset();
 		WeaponLightNodes.Reset();
 		bLightDirty = true;
 		BuiltWeapon = Weapon;
+		BuiltWeaponMods = Attached;
+		// How its sights zoom (the first person's view and scope parts follow it).
+		{
+			FItemRecordInfo Info;
+			const bool bRead = !Weapon.IsNull() && CEWorld::ReadItem(*Data, Weapon, Info);
+			if (bRead) CEWorld::ApplyWeaponMods(*Data, Info, Attached);
+			DrawnZoom = bRead ? Info.Zoom : FWeaponZoom();
+			DrawnSightedSeconds = bRead ? Info.SightedTransitionSeconds : 0.25f;
+			bDrawnBoltAction = bRead && Info.IsBoltAction();
+		}
 		TArray<FCEWeaponPart> Parts;
 		FString Error;
-		if (!Weapon.IsNull() && CEWorld::AssembleWeapon(*Data, Weapon, Parts, Error))
+		if (!Weapon.IsNull() && CEWorld::AssembleWeapon(*Data, Weapon, Parts, Error, Attached))
 		{
 			TArray<FString> Paths;
 			for (const FCEWeaponPart& Part : Parts) Paths.AddUnique(Part.Model);
@@ -246,7 +284,7 @@ void ACECharacter::UpdateWeapon()
 			UE_LOG(LogCEWorld, Warning, TEXT("Weapon %s: %s"), *Weapon.ToString(), *Error);
 		}
 		// The first-person copy, on the first-person hand (none without a weapon).
-		BuildFirstPersonWeapon(WeaponParts.Num() ? Parts : TArray<FCEWeaponPart>(), *Cache);
+		BuildFirstPersonWeapon(WeaponParts.Num() ? Parts : TArray<FCEWeaponPart>(), *Cache, *Data);
 		for (UStaticMeshComponent* Part : WeaponParts)
 		{
 			if (!Part) continue;
@@ -257,8 +295,12 @@ void ACECharacter::UpdateWeapon()
 	const bool bShow = bWeaponDrawn && CVarDrawWeapon.GetValueOnGameThread();
 	for (UStaticMeshComponent* Part : WeaponParts) if (Part) Part->SetVisibility(bShow);
 	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetVisibility(bShow);
+	for (int32 i = 0; i < FirstPersonScopeComponents.Num(); ++i)
+	{
+		if (UStaticMeshComponent* Part = FirstPersonScopeComponents[i]) Part->SetVisibility(bShow && !FirstPersonScopeParts[i].bHidden);
+	}
 	// The behaviour graph follows: the weapon's subgraph while drawn, the movement type while holstered.
-	if (Weapon != BehaviorWeapon || bWeaponDrawn != bBehaviorDrawn) BuildBehavior();
+	if (Weapon != BehaviorWeapon || bWeaponDrawn != bBehaviorDrawn || bModsChanged) BuildBehavior();
 }
 
 void ACECharacter::UnequipAll()

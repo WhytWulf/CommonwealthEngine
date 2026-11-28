@@ -65,6 +65,8 @@ namespace
 	TAutoConsoleVariable<float> CVarFirstPersonScale(TEXT("ce.Camera.FirstPersonScale"), 0.5f,
 		TEXT("First-person arms and weapon are drawn shrunk toward the eye by this much (looks the same; keeps them out of walls)."));
 	TAutoConsoleVariable<int32> CVarFirstPersonDebug(TEXT("ce.Camera.FirstPersonDebug"), 0, TEXT("Debug (bits): 1 first-person arms drawn as ordinary primitives, 4 the weapon too, 2 copies always refresh bones, 8 the owner's body copy follows the body's pose."));
+	TAutoConsoleVariable<float> CVarScopeOffsetScale(TEXT("ce.Camera.ScopeOffsetScale"), 1.f,
+		TEXT("Aiming down sights: the weapon zoom's camera offset times this (0 = none; -1 = the other way)."));
 	TAutoConsoleVariable<float> CVarAimFov(TEXT("ce.Camera.AimFov"), 0.72f, TEXT("Aiming down a gun's sights: the field of view times this."));
 	TAutoConsoleVariable<bool> CVarLookAt(TEXT("ce.AI.LookAt"), true, TEXT("NPCs turn their heads and eyes to a player near them (the behaviour graph's look-at modifiers)."));
 	TAutoConsoleVariable<float> CVarLookAtRange(TEXT("ce.AI.LookAtRange"), 500.f, TEXT("How near (cm) a player must be for an NPC to look at them."));
@@ -209,6 +211,8 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, PlayingShaders);
 	DOREPLIFETIME_CONDITION(ACECharacter, Inventory, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, EquippedWeapon);
+	DOREPLIFETIME(ACECharacter, WeaponMods);
+	DOREPLIFETIME(ACECharacter, WeaponModsFor);
 	DOREPLIFETIME(ACECharacter, bWeaponDrawn);
 	DOREPLIFETIME(ACECharacter, Health);
 	DOREPLIFETIME(ACECharacter, HealthMax);
@@ -376,8 +380,27 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		// Aiming down the sights (guns): the view narrows, easing in and out.
 		const bool bZoom = bAiming && bWeaponDrawn && !bReloading && !IsOutsideView() && IsLocallyControlled()
 			&& !EquippedWeapon.ToKey().IsNull() && bAimIsSights;
-		AimZoom = FMath::FInterpTo(AimZoom, bZoom ? 1.f : 0.f, DeltaTime, 12.f);
-		OutResult.FOV *= FMath::Lerp(1.f, FMath::Clamp(CVarAimFov.GetValueOnGameThread(), 0.2f, 1.f), AimZoom);
+		// Onto the sights in the weapon's sighted transition time (its mods change it), eased.
+		AimProgress = FMath::FInterpConstantTo(AimProgress, bZoom ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(DrawnSightedSeconds, 0.05f));
+		AimZoom = FMath::SmoothStep(0.f, 1.f, AimProgress);
+		// Plain sights narrow the view a little; a scope (its zoom's magnification, 4 = 4x) magnifies the world while
+		// the gun in hand keeps its own field of view: down a see-through scope's tube, the lens shows the zoomed world.
+		const float Base = OutResult.FOV;
+		float Aimed = Base * FMath::Clamp(CVarAimFov.GetValueOnGameThread(), 0.2f, 1.f);
+		if (DrawnZoom.FovMult > 1.f)
+		{
+			const float Scoped = FMath::RadiansToDegrees(2.f * FMath::Atan(FMath::Tan(FMath::DegreesToRadians(0.5f * Base)) / DrawnZoom.FovMult));
+			Aimed = FMath::Min(Aimed, Scoped);
+		}
+		OutResult.FOV = FMath::Lerp(Base, Aimed, AimZoom);
+		// The scope's parts: the lens view comes up as the sights do, and goes as they drop.
+		if (bZoom != bScopeAimed)
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Aim view: %s, field of view %.1f -> %.1f (zoom x%.2f)"), bZoom ? TEXT("sights") : TEXT("lowered"), Base, Aimed, DrawnZoom.FovMult);
+			bScopeAimed = bZoom;
+			PlayScopeSequence(bZoom ? TEXT("scopeStartAiming") : TEXT("scopeInit"));
+		}
+		TickScopeParts(DeltaTime);
 	}
 	// A player in a NAF scene watches it from behind (as NAF's free camera starts).
 	const bool bVanityView = bVanity && IsLocallyControlled() && !bPortrait;
@@ -2465,9 +2488,12 @@ void ACECharacter::BuildFirstPersonBody(const FCEActorLook& Look, UCEAssetCache&
 	for (USkeletalMeshComponent* Part : FirstPersonParts) if (Part) Part->DestroyComponent();
 	for (USkeletalMeshComponent* Part : OwnerBodyParts) if (Part) Part->DestroyComponent();
 	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->DestroyComponent();
+	for (UStaticMeshComponent* Part : FirstPersonScopeComponents) if (Part) Part->DestroyComponent();
 	FirstPersonParts.Reset();
 	OwnerBodyParts.Reset();
 	FirstPersonWeaponParts.Reset();
+	FirstPersonScopeComponents.Reset();
+	FirstPersonScopeParts.Reset();
 	FirstPersonBones.Reset();
 	bFirstPersonShown = false;
 	bPipboyDirty = true;
@@ -2608,17 +2634,33 @@ void ACECharacter::BuildFirstPersonBody(const FCEActorLook& Look, UCEAssetCache&
 		*FString::Join(Look.FirstPersonBody, TEXT(", ")), OwnerBodyParts.Num());
 }
 
-void ACECharacter::BuildFirstPersonWeapon(const TArray<FCEWeaponPart>& Parts, UCEAssetCache& Cache)
+void ACECharacter::BuildFirstPersonWeapon(const TArray<FCEWeaponPart>& Parts, UCEAssetCache& Cache, const FCEGameData& Data)
 {
 	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->DestroyComponent();
+	for (UStaticMeshComponent* Part : FirstPersonScopeComponents) if (Part) Part->DestroyComponent();
 	FirstPersonWeaponParts.Reset();
+	FirstPersonScopeComponents.Reset();
+	FirstPersonScopeParts.Reset();
+	ScopeSequence.Reset();
+	bScopeAimed = false;
 	if (FirstPersonParts.IsEmpty() || !FirstPersonParts[0]) return;
 	USkeletalMeshComponent* Arms = FirstPersonParts[0];
 	const FName Socket = Arms->DoesSocketExist(TEXT("WEAPON")) ? FName(TEXT("WEAPON")) : FName(TEXT("RArm_Hand"));
+	// The game's first-person parts: a mod's "_1" model where there is one (a see-through scope's, with its lens).
+	TArray<FString> Models;
 	for (const FCEWeaponPart& Part : Parts)
 	{
-		UStaticMesh* PartMesh = Cache.FindMesh(Part.Model);
-		if (!PartMesh) continue;
+		Models.Add(CEWorld::FirstPersonPartModel(Data, Part.Model));
+		UE_LOG(LogCEWorld, Log, TEXT("First-person weapon part %s -> %s"), *Part.Model, *Models.Last());
+	}
+	{
+		TArray<FString> Load;
+		for (int32 i = 0; i < Parts.Num(); ++i) if (Models[i] != Parts[i].Model) Load.AddUnique(Models[i]);
+		FCEAssetLoadStats Stats;
+		if (Load.Num()) Cache.LoadMeshes(Load, Stats);
+	}
+	auto Add = [&](UStaticMesh* PartMesh, const FTransform& At, bool bScope)
+	{
 		UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
 		Component->SetStaticMesh(PartMesh);
 		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -2626,10 +2668,78 @@ void ACECharacter::BuildFirstPersonWeapon(const TArray<FCEWeaponPart>& Parts, UC
 		Component->SetOnlyOwnerSee(true);
 		Component->SetFirstPersonPrimitiveType(EFirstPersonPrimitiveType::FirstPerson);
 		Component->SetupAttachment(Arms, Socket);
-		Component->SetRelativeTransform(CEWorld::ToUnrealTransform(Part.Transform.Rotation, Part.Transform.Translation, Part.Transform.Scale));
+		Component->SetRelativeTransform(At);
 		Component->SetHiddenInGame(!bFirstPersonShown);
 		Component->RegisterComponent();
-		FirstPersonWeaponParts.Add(Component);
+		(bScope ? FirstPersonScopeComponents : FirstPersonWeaponParts).Add(Component);
+	};
+	for (int32 i = 0; i < Parts.Num(); ++i)
+	{
+		const FCEWeaponPart& Part = Parts[i];
+		FString Model = Models[i];
+		if (!Cache.FindMesh(Model) && !Cache.FindAnimated(Model)) Model = Part.Model;
+		const FTransform PartAt = CEWorld::ToUnrealTransform(Part.Transform.Rotation, Part.Transform.Translation, Part.Transform.Scale);
+		if (UStaticMesh* PartMesh = Cache.FindMesh(Model)) Add(PartMesh, PartAt, false);
+		// Its nodes switched by its sequences (the plain scope; the lens and reticle seen down it): each its own mesh.
+		const FCEAnimatedModel* Animated = Cache.FindAnimated(Model);
+		if (Model != Part.Model || Animated)
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("First-person weapon part %s: %s, %d switched nodes, %d sequences"), *Model, Cache.FindMesh(Model) ? TEXT("mesh") : TEXT("no mesh"),
+				Animated ? Animated->Parts.Num() : 0, Animated ? Animated->Sequences.Num() : 0);
+		}
+		if (!Animated || Animated->Sequences.IsEmpty()) continue;
+		for (int32 p = 0; p < Animated->Parts.Num(); ++p)
+		{
+			UStaticMesh* SwitchedMesh = Animated->PartMeshes.IsValidIndex(p) ? Animated->PartMeshes[p] : nullptr;
+			if (!SwitchedMesh || (Animated->HiddenParts.IsValidIndex(p) && Animated->HiddenParts[p])) continue;
+			const FNifTransform Local = Animated->PartToMesh(p, nullptr, 0.f);
+			Add(SwitchedMesh, CEWorld::ToUnrealTransform(Local.Rotation, Local.Translation, Local.Scale) * PartAt, true);
+			FirstPersonScopeParts.Add({ Animated, p, Animated->Parts[p].bStartsHidden });
+		}
+	}
+	if (FirstPersonScopeParts.Num())
+	{
+		PlayScopeSequence(TEXT("scopeInit"));
+		UE_LOG(LogCEWorld, Log, TEXT("First-person weapon: %d switched scope parts; zoom x%.2f offset %s, sighted in %.2fs%s"), FirstPersonScopeParts.Num(),
+			DrawnZoom.FovMult, *DrawnZoom.CameraOffset.ToString(), DrawnSightedSeconds, DrawnZoom.bHasScope ? TEXT(", has scope screen") : TEXT(""));
+	}
+}
+
+void ACECharacter::PlayScopeSequence(const FString& Name)
+{
+	if (FirstPersonScopeParts.IsEmpty()) return;
+	ScopeSequence = Name;
+	ScopeTime = 0.f;
+	TickScopeParts(0.f);
+}
+
+void ACECharacter::TickScopeParts(float DeltaTime)
+{
+	if (FirstPersonScopeParts.IsEmpty() || ScopeSequence.IsEmpty()) return;
+	ScopeTime += DeltaTime;
+	static IConsoleVariable* const DrawWeapon = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Weapon.Draw"));
+	const bool bShow = bWeaponDrawn && (!DrawWeapon || DrawWeapon->GetBool());
+	for (int32 i = 0; i < FirstPersonScopeParts.Num(); ++i)
+	{
+		FScopePart& S = FirstPersonScopeParts[i];
+		const FNifSequence* Sequence = S.Model ? S.Model->FindSequence(ScopeSequence) : nullptr;
+		if (!Sequence) continue; // a model without it keeps its last state
+		const float Time = FMath::Clamp(Sequence->StartTime + ScopeTime, Sequence->StartTime, Sequence->StopTime);
+		// Hidden when its own node's keys or any enclosing node's say so.
+		bool bOff = false;
+		for (int32 Node = S.Part; Node != INDEX_NONE && !bOff; Node = S.Model->Parts.IsValidIndex(Node) ? S.Model->Parts[Node].Parent : INDEX_NONE)
+		{
+			for (const FNifTrack& Track : Sequence->Tracks)
+			{
+				if (Track.Part == Node && Track.Visible.Num() && !Track.SampleVisible(Time)) { bOff = true; break; }
+			}
+		}
+		if (bOff == S.bHidden && DeltaTime > 0.f) continue;
+		S.bHidden = bOff;
+		if (UStaticMeshComponent* Component = FirstPersonScopeComponents.IsValidIndex(i) ? FirstPersonScopeComponents[i].Get() : nullptr)
+		{
+			Component->SetVisibility(bShow && !bOff);
+		}
 	}
 }
 
@@ -2783,6 +2893,7 @@ void ACECharacter::ShowFirstPerson(bool bShow)
 	bFirstPersonShown = bShow;
 	for (USkeletalMeshComponent* Part : FirstPersonParts) if (Part) Part->SetHiddenInGame(!bShow);
 	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetHiddenInGame(!bShow);
+	for (UStaticMeshComponent* Part : FirstPersonScopeComponents) if (Part) Part->SetHiddenInGame(!bShow);
 	for (USkeletalMeshComponent* Part : OwnerBodyParts) if (Part) Part->SetHiddenInGame(!bShow);
 	// The body itself: everyone else's, and its shadow (the owner's too).
 	for (int32 i = 0; i < NumBodyOnlyParts && i < BodyParts.Num(); ++i)
@@ -2919,7 +3030,12 @@ void ACECharacter::PlaceFirstPerson(const FMinimalViewInfo& View)
 		Turn = Rest.GetRotation() * CameraPose.GetRotation().Inverse();
 	}
 	FQuat Rotation = View.Rotation.Quaternion() * FRotator(0.0, 90.0, 0.0).Quaternion() * Turn;
-	FVector Location = View.Location - Rotation.RotateVector(Camera);
+	// On the sights, the eye moves by the weapon zoom's camera offset (game units, the rig's frame): z up lifts it to a
+	// scope mounted high; negative y brings the eyepiece toward it (see-through scopes' high-FOV patch: more so, as a
+	// wider view shows the scope smaller).
+	const FVector3f ZoomOffset = DrawnZoom.CameraOffset * CVarScopeOffsetScale.GetValueOnGameThread();
+	const FVector Eye = Camera + CEWorld::ToUnrealPosition(FVector3f(ZoomOffset.X, -ZoomOffset.Y, ZoomOffset.Z)) * AimZoom;
+	FVector Location = View.Location - Rotation.RotateVector(Eye);
 	// The arms hang from the chest, and the eye is held steady: as the body's chest bobs and sways with the stride
 	// (its own clips move little, the body's a lot), the arms move with it about the eye. The chest's slow drift (its
 	// stance, a weapon's pose) is followed, so only the stride's motion shows.

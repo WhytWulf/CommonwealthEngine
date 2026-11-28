@@ -122,6 +122,9 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 		Out.EquipSound = R.GetFormKey(D, 93);
 		Out.UnequipSound = R.GetFormKey(D, 97);
 		if (Out.WeaponFlags & 0x100000) Out.bNonPlayable = true;
+		Out.Zoom.bHasScope = (Out.WeaponFlags & 0x200000) != 0;
+		Out.ZoomData = R.GetFormKey(MakeTag("WZMD"));
+		R.Read(MakeTag("FNAM"), 24, Out.SightedTransitionSeconds);
 		ItemDefaultMods(R, Out.DefaultMods);
 	}
 	else if (R.Type == MakeTag("ARMO"))
@@ -206,6 +209,22 @@ bool CEData::DecodeObjectMod(const FRecordData& R, FObjectModInfo& Out)
 		P.Value2 = U32(At + 16);
 		if ((P.ValueType == 4 || P.ValueType == 6) && P.Value1) P.Form = R.ResolveFormId(P.Value1);
 	}
+	return true;
+}
+
+bool CEData::DecodeZoom(const FRecordData& R, FWeaponZoom& Out)
+{
+	if (R.Type != MakeTag("ZOOM")) return false;
+	const bool bScope = Out.bHasScope;
+	Out = FWeaponZoom();
+	Out.bHasScope = bScope;
+	const uint32 G = MakeTag("GNAM");
+	R.Read(G, 0, Out.FovMult);
+	R.Read(G, 4, Out.Overlay);
+	Out.ImageSpaceModifier = R.GetFormKey(G, 8);
+	R.Read(G, 12, Out.CameraOffset.X);
+	R.Read(G, 16, Out.CameraOffset.Y);
+	R.Read(G, 20, Out.CameraOffset.Z);
 	return true;
 }
 

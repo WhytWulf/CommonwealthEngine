@@ -25,9 +25,20 @@ namespace CEWorld
 	 */
 	/** The weapon's default mods (collections: their first; mods: what they include), each read once, in order. */
 	CEWORLD_API void ForEachWeaponMod(const FCEGameData& Data, const FItemRecordInfo& Weapon, TFunctionRef<void(const FObjectModInfo& Mod)> Visit);
-	/** A weapon as its default mods make it: their sounds in place of the record's. */
-	CEWORLD_API void ApplyWeaponMods(const FCEGameData& Data, FItemRecordInfo& Weapon);
-	CEWORLD_API bool AssembleWeapon(const FCEGameData& Data, const FFormKey& Weapon, TArray<FCEWeaponPart>& OutParts, FString& OutError);
+	/**
+	 * Mods put on a weapon (a scope fitted): each takes the place of the mods there that go on the same attach point
+	 * (a weapon's iron sights), the rest are added.
+	 */
+	CEWORLD_API void AttachMods(const FCEGameData& Data, TArray<FFormKey>& Mods, TConstArrayView<FFormKey> Attached);
+	/**
+	 * A weapon as its default mods (and Attached ones, see AttachMods) make it: their sounds in place of the record's,
+	 * the magazine, the ammo, and the zoom (its ZOOM record, then the mods' zoom properties).
+	 */
+	CEWORLD_API void ApplyWeaponMods(const FCEGameData& Data, FItemRecordInfo& Weapon, TConstArrayView<FFormKey> Attached = {});
+	CEWORLD_API bool AssembleWeapon(const FCEGameData& Data, const FFormKey& Weapon, TArray<FCEWeaponPart>& OutParts, FString& OutError,
+		TConstArrayView<FFormKey> Attached = {});
+	/** The first-person version of a part's model: "<model>_1.nif" where the data has one (the game's convention; see-through scopes' lenses), else the model. */
+	CEWORLD_API FString FirstPersonPartModel(const FCEGameData& Data, const FString& Model);
 
 	/** The same, from already-read connect points (model -> its NIF's points): for tests. */
 	CEWORLD_API void AssembleParts(const FString& Root, const TArray<FString>& ModModels,

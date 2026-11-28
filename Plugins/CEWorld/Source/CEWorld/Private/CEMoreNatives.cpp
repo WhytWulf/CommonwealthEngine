@@ -570,6 +570,8 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	V.RegisterNative(Game, TEXT("IsActivateControlsEnabled"), ControlEnabled(FCEInputDisabled::Activate));
 	V.RegisterNative(Game, TEXT("IsJournalControlsEnabled"), ControlEnabled(FCEInputDisabled::Journal));
 	V.RegisterNative(Game, TEXT("IsVATSControlsEnabled"), ControlEnabled(FCEInputDisabled::VATS));
+	// No VATS here (multiplayer decision): its slow-motion playback never runs.
+	V.RegisterNative(Game, TEXT("IsVATSPlaybackActive"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 	V.RegisterNative(Game, TEXT("IsFavoritesControlsEnabled"), ControlEnabled(FCEInputDisabled::Favorites));
 	V.RegisterNative(Game, TEXT("IsJumpingControlsEnabled"), ControlEnabled(FCEInputDisabled::Jumping));
 	V.RegisterNative(Game, TEXT("IsFastTravelControlsEnabled"), ControlEnabled(FCEInputDisabled::FastTravel));
@@ -722,6 +724,12 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	V.RegisterNative(Ref, TEXT("GetCurrentScene"), [this, Self](FNativeCall& C) { C.Result = FormValue(SceneOfActor(Self(C)), TEXT("Scene")); });
 	V.RegisterNative(Actor, TEXT("GetCurrentPackage"), [this, Self](FNativeCall& C) { C.Result = FormValue(ActorForm ? ActorForm(Self(C), TEXT("CurrentPackage")) : FFormKey(), TEXT("Package")); });
 	V.RegisterNative(Actor, TEXT("IsInIronSights"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(ActorQuery && ActorQuery(Self(C), TEXT("IronSights"), FFormKey())); });
+	// An event for the actor's weapon subgraph (see-through scopes' hold-breath and aim idles): the character's graph
+	// carries its subgraphs, so it goes there.
+	V.RegisterNative(Actor, TEXT("PlaySubGraphAnimation"), [this, Self](FNativeCall& C)
+	{
+		if (C.Args.Num() && PlayGraphEvent) PlayGraphEvent(Self(C), C.Args[0].AsString());
+	});
 	// Who it's talking to: an NPC in conversation talks to the player (the only one who starts conversations).
 	V.RegisterNative(Actor, TEXT("GetDialogueTarget"), [this, Self](FNativeCall& C)
 	{

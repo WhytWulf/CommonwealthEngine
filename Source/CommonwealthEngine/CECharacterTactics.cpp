@@ -179,11 +179,14 @@ void ACECharacter::SuppressAlong(ACECharacter* Shooter, const FVector& From, con
 void ACECharacter::MulticastShot_Implementation(FVector_NetQuantize From, FVector_NetQuantize To)
 {
 	UCEShotEffects::Shot(this, From, To);
+	// Down a see-through scope: its fire sequence (a bolt action's drops out of the lens view while it's worked).
+	if (bScopeAimed && IsLocallyControlled()) PlayScopeSequence(bDrawnBoltAction ? TEXT("scopeRechamber") : TEXT("scopeFire"));
 }
 
 void ACECharacter::MulticastProjectile_Implementation(FVector_NetQuantize From, FVector_NetQuantize Velocity, float Gravity, const FString& Model, float Seconds)
 {
 	UCEShotEffects::Projectile(this, this, From, Velocity, Gravity, Model, Seconds);
+	if (bScopeAimed && IsLocallyControlled()) PlayScopeSequence(bDrawnBoltAction ? TEXT("scopeRechamber") : TEXT("scopeFire"));
 }
 
 void ACECharacter::TickFlights(float DeltaSeconds, double Now)

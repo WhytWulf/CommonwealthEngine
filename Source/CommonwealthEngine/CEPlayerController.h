@@ -402,6 +402,9 @@ public:
 	/** Debug: a weapon's default mods and the properties they set. */
 	UFUNCTION(Exec)
 	void weaponmods(const FString& Weapon);
+	/** Fits an object mod (OMOD editor id or Plugin.esp:id) on the drawn weapon, in place of its own there; "none" takes them off. */
+	UFUNCTION(Exec)
+	void attachmod(const FString& Mod);
 	/** Debug: records of a type (CELL, REFR ..) carrying a field (XOWN ..), with its bytes. */
 	UFUNCTION(Exec)
 	void findfield(const FString& Type, const FString& Field, int32 Max = 20);

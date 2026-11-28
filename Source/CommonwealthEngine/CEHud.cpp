@@ -175,7 +175,9 @@ void FCEHud::UpdateCrosshair(bool bActivate)
 {
 	// The crosshair movie has a clip for every change between states (None_Standard...); hold the settled one.
 	const ACECharacter* Body = Owner.IsValid() ? Cast<ACECharacter>(Owner->GetPawn()) : nullptr;
-	const FString State = bActivate ? TEXT("Activate_Activate") : Body && !Body->GetEquippedWeapon().IsNull() ? TEXT("Standard_Standard") : TEXT("Dot_Dot");
+	// Down the sights the game shows none (no clip has that name: all hidden).
+	const FString State = bActivate ? TEXT("Activate_Activate") : Body && Body->IsAimingDownSights() ? TEXT("None_None")
+		: Body && !Body->GetEquippedWeapon().IsNull() ? TEXT("Standard_Standard") : TEXT("Dot_Dot");
 	if (State == CrosshairState) return;
 	CrosshairState = State;
 	if (FSwfNode* Clips = Find(TEXT("CenterGroup_mc.HUDCrosshair_mc.CrosshairBase_mc.CrosshairClips_mc")))
@@ -469,7 +471,7 @@ void FCEHud::UpdateAmmo()
 	if (!Ammo) return;
 	FItemRecordInfo Weapon;
 	const bool bRead = Body && Data && !Body->GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, Body->GetEquippedWeapon(), Weapon);
-	if (bRead) CEWorld::ApplyWeaponMods(*Data, Weapon);
+	if (bRead) CEWorld::ApplyWeaponMods(*Data, Weapon, Body->GetAttachedWeaponMods());
 	if (!bRead || Weapon.Ammo.IsNull())
 	{
 		Ammo->SetVisible(false);

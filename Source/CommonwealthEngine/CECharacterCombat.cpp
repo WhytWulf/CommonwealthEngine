@@ -857,7 +857,7 @@ void ACECharacter::ServerAttack_Implementation()
 	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
 	FItemRecordInfo Weapon;
 	const bool bWeapon = Data && !GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, GetEquippedWeapon(), Weapon);
-	if (bWeapon) CEWorld::ApplyWeaponMods(*Data, Weapon);
+	if (bWeapon) CEWorld::ApplyWeaponMods(*Data, Weapon, GetAttachedWeaponMods());
 	const bool bGun = bWeapon && Weapon.Animation == EWeaponAnimation::Gun;
 	ACEPlayerController* PC = Cast<ACEPlayerController>(Controller);
 	if (bGun && bReloading) return;
@@ -1070,7 +1070,7 @@ void ACECharacter::LandMeleeSwing()
 	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
 	FItemRecordInfo Weapon;
 	const bool bWeapon = Data && !GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, GetEquippedWeapon(), Weapon);
-	if (bWeapon) CEWorld::ApplyWeaponMods(*Data, Weapon);
+	if (bWeapon) CEWorld::ApplyWeaponMods(*Data, Weapon, GetAttachedWeaponMods());
 	LandPlayerAttack(false, Weapon, bWeapon);
 }
 
@@ -1471,7 +1471,7 @@ bool ACECharacter::ReadDrawnGun(FItemRecordInfo& Out) const
 {
 	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
 	if (!Data || !bWeaponDrawn || GetEquippedWeapon().IsNull() || !CEWorld::ReadItem(*Data, GetEquippedWeapon(), Out)) return false;
-	CEWorld::ApplyWeaponMods(*Data, Out);
+	CEWorld::ApplyWeaponMods(*Data, Out, GetAttachedWeaponMods());
 	return Out.Animation == EWeaponAnimation::Gun;
 }
 
@@ -1585,7 +1585,9 @@ void ACECharacter::ServerSetAiming_Implementation(bool bOn)
 	// the melee graphs' block (the idle tree's sighted idles are the guns' whatever is drawn).
 	const FString Action = bOn ? TEXT("ActionSighted") : TEXT("ActionSightedRelease");
 	const FName Event = bAimIsSights ? ResolveActionEvent(Action) : FName();
-	const FName Fallback = bOn ? (bAimIsSights ? FName(TEXT("sightedStart")) : FName(TEXT("blockStart"))) : (bAimIsSights ? FName(TEXT("sightedStop")) : FName(TEXT("blockStop")));
+	// Nothing picked (a pistol: no third-person sighted idle for it): the first person's own sighted idles' events
+	// (1stPSightedStart / 1stPSightedRelease), which the rifle and the pistol-wrapping gun graphs both take.
+	const FName Fallback = bOn ? (bAimIsSights ? FName(TEXT("rifleSightedStart")) : FName(TEXT("blockStart"))) : (bAimIsSights ? FName(TEXT("rifleSightedEnd")) : FName(TEXT("blockStop")));
 	PlayGraphEvent(Event.IsNone() ? Fallback : Event);
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: %s %s (event %s)"), bOn ? TEXT("aims") : TEXT("lowers"), bAimIsSights ? TEXT("sights") : TEXT("block"),
 		Event.IsNone() ? *Fallback.ToString() : *Event.ToString());

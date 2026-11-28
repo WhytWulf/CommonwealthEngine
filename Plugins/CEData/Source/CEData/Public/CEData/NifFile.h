@@ -135,6 +135,11 @@ struct CEDATA_API FNifPart
 	FNifTransform Rest;
 	/** An art object's attach point: the actor node it hangs from (FNifNode::AttachTo), else empty. */
 	FString AttachTo;
+	/**
+	 * Hidden in the file (the node's hidden flag), shown only by a sequence's visibility keys: a see-through scope's
+	 * lens and reticle, which its "scopeStartAiming" brings up.
+	 */
+	bool bStartsHidden = false;
 };
 
 /** Keyframes for one node in a sequence. Channels without keys keep the node's rest value. */

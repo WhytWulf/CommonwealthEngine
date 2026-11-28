@@ -75,8 +75,78 @@ void CEWorld::ForEachWeaponMod(const FCEGameData& Data, const FItemRecordInfo& W
 	for (const FFormKey& Mod : Weapon.DefaultMods) Expand(Mod, 0);
 }
 
-void CEWorld::ApplyWeaponMods(const FCEGameData& Data, FItemRecordInfo& Weapon)
+void CEWorld::AttachMods(const FCEGameData& Data, TArray<FFormKey>& Mods, TConstArrayView<FFormKey> Attached)
 {
+	if (Attached.IsEmpty()) return;
+	auto PointOf = [&Data](const FFormKey& Mod)
+	{
+		FRecordData Record;
+		FObjectModInfo Info;
+		FString Error;
+		return Data.GetDatabase().Read(Mod, Record, Error) && CEData::DecodeObjectMod(Record, Info) ? Info.AttachPoint : FFormKey();
+	};
+	for (const FFormKey& Mod : Attached)
+	{
+		if (Mod.IsNull() || Mods.Contains(Mod)) continue;
+		if (const FFormKey Point = PointOf(Mod); !Point.IsNull())
+		{
+			Mods.RemoveAll([&](const FFormKey& Other) { return PointOf(Other) == Point; });
+		}
+		Mods.Add(Mod);
+	}
+}
+
+FString CEWorld::FirstPersonPartModel(const FCEGameData& Data, const FString& Model)
+{
+	if (!Model.EndsWith(TEXT(".nif"), ESearchCase::IgnoreCase)) return Model;
+	const FString Candidate = Model.LeftChop(4) + TEXT("_1.nif");
+	return Data.GetVfs().Exists(Candidate) ? Candidate : Model;
+}
+
+void CEWorld::ApplyWeaponMods(const FCEGameData& Data, FItemRecordInfo& Weapon, TConstArrayView<FFormKey> Attached)
+{
+	AttachMods(Data, Weapon.DefaultMods, Attached);
+	// The zoom: the record a mod sets (ZoomData, 67: a scope's) or the weapon's own, then the mods' zoom properties.
+	if (Weapon.Kind == EItemKind::Weapon)
+	{
+		FFormKey ZoomForm = Weapon.ZoomData;
+		ForEachWeaponMod(Data, Weapon, [&](const FObjectModInfo& Mod)
+		{
+			for (const FObjectModInfo::FProperty& P : Mod.Properties)
+			{
+				if (P.Property == 67 && !P.Form.IsNull() && P.Function == 0) ZoomForm = P.Form;
+				if (P.Property == 48 && P.ValueType == 2) Weapon.Zoom.bHasScope = P.Value1 != 0;
+			}
+		});
+		FRecordData ZoomRecord;
+		FString Error;
+		if (!ZoomForm.IsNull() && Data.GetDatabase().Read(ZoomForm, ZoomRecord, Error)) CEData::DecodeZoom(ZoomRecord, Weapon.Zoom);
+		ForEachWeaponMod(Data, Weapon, [&Weapon](const FObjectModInfo& Mod)
+		{
+			for (const FObjectModInfo::FProperty& P : Mod.Properties)
+			{
+				// Float properties: 0 set, 1 multiply and add (by the value's fraction), 2 add.
+				auto Float = [&P](float& Value)
+				{
+					if (P.ValueType != 1) return;
+					float X = 0.f;
+					FMemory::Memcpy(&X, &P.Value1, 4);
+					Value = P.Function == 0 ? X : P.Function == 1 ? Value + Value * X : Value + X;
+				};
+				switch (P.Property)
+				{
+				case 49: Float(Weapon.Zoom.FovMult); break;
+				case 68: if (P.ValueType == 5 || P.ValueType == 0) Weapon.Zoom.Overlay = P.Value1; break;
+				case 69: if (!P.Form.IsNull()) Weapon.Zoom.ImageSpaceModifier = P.Function == 1 ? FFormKey() : P.Form; break;
+				case 70: Float(Weapon.Zoom.CameraOffset.X); break;
+				case 71: Float(Weapon.Zoom.CameraOffset.Y); break;
+				case 72: Float(Weapon.Zoom.CameraOffset.Z); break;
+				case 83: Float(Weapon.SightedTransitionSeconds); break;
+				default: break;
+				}
+			}
+		});
+	}
 	ForEachWeaponMod(Data, Weapon, [&Weapon](const FObjectModInfo& Mod)
 	{
 		for (const FObjectModInfo::FProperty& P : Mod.Properties)
@@ -152,7 +222,8 @@ void CEWorld::ApplyWeaponMods(const FCEGameData& Data, FItemRecordInfo& Weapon)
 	}
 }
 
-bool CEWorld::AssembleWeapon(const FCEGameData& Data, const FFormKey& Weapon, TArray<FCEWeaponPart>& OutParts, FString& OutError)
+bool CEWorld::AssembleWeapon(const FCEGameData& Data, const FFormKey& Weapon, TArray<FCEWeaponPart>& OutParts, FString& OutError,
+	TConstArrayView<FFormKey> Attached)
 {
 	FRecordData Record;
 	FItemRecordInfo Info;
@@ -184,6 +255,7 @@ bool CEWorld::AssembleWeapon(const FCEGameData& Data, const FFormKey& Weapon, TA
 			if (!Include.bOptional) Expand(Include.Mod, Depth + 1);
 		}
 	};
+	AttachMods(Data, Info.DefaultMods, Attached);
 	for (const FFormKey& Mod : Info.DefaultMods) Expand(Mod, 0);
 	TMap<FString, TSharedPtr<FNifMesh>> Read;
 	auto Points = [&](const FString& Model) -> const FNifMesh*

@@ -303,10 +303,16 @@ public:
 	float GetLightLevel();
 	bool IsEquipped(const FFormKey& Item) const;
 	FFormKey GetEquippedWeapon() const { return EquippedWeapon.ToKey(); }
+	/** Mods put on the equipped weapon (a scope fitted; console attachmod), taking the place of its own at their attach points. */
+	TArray<FFormKey> GetAttachedWeaponMods() const;
+	/** Server: fits a mod on the equipped weapon (null: takes them all off again). */
+	void AttachWeaponMod(const FFormKey& Mod);
 	/** The rounds in the drawn gun's magazine (-1: none loaded yet, it fills from what's carried); reloading; aiming. */
 	int32 GetLoadedRounds() const { return LoadedWeapon.ToKey() == EquippedWeapon.ToKey() ? LoadedRounds : -1; }
 	bool IsReloading() const { return bReloading; }
 	bool IsAiming() const { return bAiming; }
+	/** Aiming down a gun's sights (not a melee block). */
+	bool IsAimingDownSights() const { return bAiming && bAimIsSights; }
 	/** Server: plays (Play set) or ends (null) this character's part in a NAF scene. */
 	void SetNafPart(const struct FCENafPlay* Play);
 	bool IsInNafScene() const { return NafPart.bActive; }
@@ -319,6 +325,9 @@ public:
 	/** The owning player's requests. */
 	UFUNCTION(Server, Reliable)
 	void ServerEquipItem(FCEFormRef Item, bool bEquip);
+	/** Fits an object mod on the equipped weapon (null: removes the fitted ones). */
+	UFUNCTION(Server, Reliable)
+	void ServerAttachWeaponMod(FCEFormRef Mod);
 	UFUNCTION(Server, Reliable)
 	void ServerSetWeaponDrawn(bool bDrawn);
 	UFUNCTION(Server, Reliable)
@@ -893,6 +902,11 @@ private:
 	FCEFormRef EquippedWeapon;
 	UPROPERTY(ReplicatedUsing = OnRep_Weapon)
 	bool bWeaponDrawn = false;
+	/** Mods fitted to the weapon WeaponModsFor (see GetAttachedWeaponMods); another weapon equipped has none. */
+	UPROPERTY(ReplicatedUsing = OnRep_Weapon)
+	TArray<FCEFormRef> WeaponMods;
+	UPROPERTY(ReplicatedUsing = OnRep_Weapon)
+	FCEFormRef WeaponModsFor;
 	UFUNCTION()
 	void OnRep_Inventory() { ++InventoryRevision; }
 	UFUNCTION()
@@ -905,6 +919,7 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<class UStaticMeshComponent>> WeaponParts;
 	FFormKey BuiltWeapon;
+	TArray<FFormKey> BuiltWeaponMods;
 	/** What the behaviour graph was set up for: the weapon (null: fists) and whether it was drawn. */
 	FFormKey BehaviorWeapon;
 	bool bBehaviorDrawn = false;
@@ -957,7 +972,27 @@ private:
 	FTransform FirstPersonChestRest;
 	bool bFirstPersonChestRest = false;
 	void BuildFirstPersonBody(const struct FCEActorLook& Look, class UCEAssetCache& Cache, const TArray<TPair<FName, FTransform3f>>& BodyOffsets);
-	void BuildFirstPersonWeapon(const TArray<struct FCEWeaponPart>& Parts, class UCEAssetCache& Cache);
+	void BuildFirstPersonWeapon(const TArray<struct FCEWeaponPart>& Parts, class UCEAssetCache& Cache, const class FCEGameData& Data);
+	/**
+	 * The first-person weapon's switched parts (see-through scopes: the plain scope, and the lens and reticle seen
+	 * when aiming), shown and hidden by the part model's own sequences (scopeInit, scopeStartAiming, scopeFire,
+	 * scopeRechamber) as the player aims and fires.
+	 */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UStaticMeshComponent>> FirstPersonScopeComponents;
+	struct FScopePart { const struct FCEAnimatedModel* Model = nullptr; int32 Part = INDEX_NONE; bool bHidden = false; };
+	/** Parallel to FirstPersonScopeComponents. */
+	TArray<FScopePart> FirstPersonScopeParts;
+	FString ScopeSequence;
+	float ScopeTime = 0.f;
+	bool bScopeAimed = false;
+	/** Plays a sequence on the switched parts (those whose model has it). */
+	void PlayScopeSequence(const FString& Name);
+	void TickScopeParts(float DeltaTime);
+	/** The drawn weapon's zoom (local; read when it's built). */
+	FWeaponZoom DrawnZoom;
+	float DrawnSightedSeconds = 0.25f;
+	bool bDrawnBoltAction = false;
 	/** The Pip-Boy on the arm (players): its parts on the body's PipboyBone, and (PipboyFirst) on the first-person one. */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<class UPrimitiveComponent>> PipboyParts;
@@ -1242,6 +1277,8 @@ private:
 	bool bAiming = false;
 	/** Local: how far the view has zoomed in for aiming (0-1); the aim is down a gun's sights (not a block). */
 	float AimZoom = 0.f;
+	/** Local: AimZoom before easing, moving at the weapon's sighted transition rate. */
+	float AimProgress = 0.f;
 	UPROPERTY(Replicated)
 	bool bAimIsSights = false;
 	/** E: the game's Activate. */

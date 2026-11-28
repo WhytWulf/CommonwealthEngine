@@ -113,6 +113,31 @@ bool FCEItemRecordTest::RunTest(const FString&)
 		CEData::DecodeInventory(FItemRecordBuilder("NPC_").Value("COCT", uint32(2)).Field("CNTO", A).Field("CNTO", B).Done(), Items);
 		TestTrue(TEXT("inventory"), Items.Num() == 2 && Items[0].Item == Key(0x1234) && Items[0].Count == 3 && Items[1].Count == 1);
 	}
+	{
+		// A scope's zoom (ZOOM GNAM): 4x, overlay 16, an image space modifier, the eye 5 units back; and a weapon's
+		// own zoom (WZMD), "Has Scope" flag and sighted transition time (FNAM at 24).
+		TArray<uint8> G;
+		ItemPut(G, 0, 4.f); ItemPut(G, 4, uint32(16)); ItemPut(G, 8, uint32(0x2041B6)); ItemPut(G, 12, 0.f); ItemPut(G, 16, -5.f); ItemPut(G, 20, 0.25f);
+		FWeaponZoom Zoom;
+		Zoom.bHasScope = true;
+		TestTrue(TEXT("zoom decodes"), CEData::DecodeZoom(FItemRecordBuilder("ZOOM").Str("EDID", "ZM_Scope_x4").Field("GNAM", G).Done(), Zoom));
+		TestEqual(TEXT("magnification"), Zoom.FovMult, 4.f);
+		TestEqual(TEXT("overlay"), Zoom.Overlay, 16u);
+		TestTrue(TEXT("image space modifier"), Zoom.ImageSpaceModifier == Key(0x2041B6));
+		TestEqual(TEXT("camera offset"), Zoom.CameraOffset, FVector3f(0.f, -5.f, 0.25f));
+		TestTrue(TEXT("has scope kept"), Zoom.bHasScope);
+		TArray<uint8> D, F;
+		ItemPut(D, 48, uint32(0x600000));
+		ItemPut(D, 120, uint8(0));
+		ItemPut(F, 24, 0.4f);
+		ItemPut(F, 40, uint8(0));
+		FItemRecordInfo Rifle;
+		CEData::DecodeItem(FItemRecordBuilder("WEAP").Field("DNAM", D).Field("FNAM", F).Value("WZMD", uint32(0x1EC01E)).Done(), Rifle);
+		TestTrue(TEXT("weapon zoom record"), Rifle.ZoomData == Key(0x1EC01E));
+		TestTrue(TEXT("has scope flag"), Rifle.Zoom.bHasScope);
+		TestTrue(TEXT("bolt action"), Rifle.IsBoltAction());
+		TestEqual(TEXT("sighted transition"), Rifle.SightedTransitionSeconds, 0.4f);
+	}
 	TestFalse(TEXT("not an item"), CEData::IsItemType(CEData::MakeTag("NPC_")));
 	return true;
 }

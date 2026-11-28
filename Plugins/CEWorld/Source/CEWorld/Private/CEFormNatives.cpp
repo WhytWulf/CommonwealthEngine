@@ -454,6 +454,7 @@ void UCEScriptSubsystem::RegisterFormNatives()
 	V.RegisterNative(Message, TEXT("Show"), ShowMessage);
 	V.RegisterNative(Message, TEXT("ShowAsHelpMessage"), ShowMessage);
 	V.RegisterNative(Message, TEXT("ResetHelpMessage"), [](FNativeCall&) {});
+	V.RegisterNative(Message, TEXT("UnshowAsHelpMessage"), [](FNativeCall&) {});
 	V.RegisterNative(Message, TEXT("ClearHelpMessages"), [](FNativeCall&) {});
 
 	// ---------------------------------------------------------------- F4SE

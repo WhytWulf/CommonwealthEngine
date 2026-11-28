@@ -1412,6 +1412,7 @@ namespace
 				for (const auto& Pair : Tracks)
 				{
 					AnimatedNodes.Add(Pair.Key);
+					if (Pair.Value.Visible.Num()) VisibilityKeyedNodes.Add(Pair.Key);
 				}
 				PendingSequences.Add({ MoveTemp(Sequence), MoveTemp(Tracks) });
 				PendingEmitters.Add(MoveTemp(Emitters));
@@ -1667,7 +1668,9 @@ namespace
 				uint32 Flags = 0;
 				const FNifXform Local = bRoot ? (ReadAvObject(R, Flags), FNifXform()) : ReadAvObject(R, Flags);
 				FNifXform World = Parent.Compose(Local);
-				if (!R.Ok() || (Flags & AV_Hidden) || Name.StartsWith(TEXT("EditorMarker"), ESearchCase::IgnoreCase))
+				// Hidden nodes aren't drawn, unless a sequence's visibility keys show them (they start hidden).
+				const bool bHiddenNode = (Flags & AV_Hidden) != 0;
+				if (!R.Ok() || (bHiddenNode && !VisibilityKeyedNodes.Contains(Name)) || Name.StartsWith(TEXT("EditorMarker"), ESearchCase::IgnoreCase))
 				{
 					return;
 				}
@@ -1675,6 +1678,7 @@ namespace
 				if (AnimatedNodes.Contains(Name))
 				{
 					Part = AddPart(Name, Part, Parent, Local);
+					Out.Parts[Part].bStartsHidden = bHiddenNode;
 					World = FNifXform();
 				}
 				const uint32 NumChildren = R.Get<uint32>();
@@ -2176,6 +2180,8 @@ namespace
 		TArray<FDeferredShape> DeferredSkinned;
 		bool bSplitPass = false;
 		TSet<FString> AnimatedNodes;
+		/** Nodes a sequence shows and hides (NiVisController keys). */
+		TSet<FString> VisibilityKeyedNodes;
 		/** NiBillboardNodes the walk is inside. */
 		int32 BillboardDepth = 0;
 		/** bhkNPCollisionObject body ids and their target nodes. */

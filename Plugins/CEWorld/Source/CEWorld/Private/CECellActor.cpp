@@ -2026,7 +2026,9 @@ void ACECellActor::PoseAnimated(FAnimatedInstance& Instance) const
 				bAny = true;
 			}
 		}
-		if (bAny || Instance.KeyedHidden.Num())
+		// Parts hidden in the file until a sequence shows them: hidden from the start.
+		const bool bStartHidden = Instance.KeyedHidden.IsEmpty() && Instance.Model->Parts.ContainsByPredicate([](const FNifPart& P) { return P.bStartsHidden; });
+		if (bAny || Instance.KeyedHidden.Num() || bStartHidden)
 		{
 			const bool bFirst = Instance.KeyedHidden.IsEmpty();
 			Instance.KeyedHidden.SetNumZeroed(Num);
@@ -2035,7 +2037,8 @@ void ACECellActor::PoseAnimated(FAnimatedInstance& Instance) const
 			Own.SetNumUninitialized(Num);
 			for (int32 p = 0; p < Num; ++p)
 			{
-				Own[p] = Keyed[p] >= 0 ? Keyed[p] == 0 : (!bFirst && Instance.OwnHidden.IsValidIndex(p) && Instance.OwnHidden[p]);
+				Own[p] = Keyed[p] >= 0 ? Keyed[p] == 0
+					: bFirst ? Instance.Model->Parts[p].bStartsHidden : (Instance.OwnHidden.IsValidIndex(p) && Instance.OwnHidden[p]);
 			}
 			Instance.OwnHidden = Own;
 			for (int32 p = 0; p < Num; ++p)

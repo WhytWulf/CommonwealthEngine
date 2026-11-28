@@ -21,6 +21,7 @@
 #include "CEData/LooksMenuPresets.h"
 #include "CEData/LooksMenuOverlays.h"
 #include "CEData/FormDatabase.h"
+#include "CEData/RecordData.h"
 #include "CELoadingScreen.h"
 #include "CEFrontEnd.h"
 #include "CEHud.h"
@@ -2221,6 +2222,29 @@ void ACEPlayerController::scenes(const FString& QuestOrScene, int32 bLines)
 	}
 }
 
+void ACEPlayerController::attachmod(const FString& Mod)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	if (!Body || !Data) return;
+	if (Mod.Equals(TEXT("none"), ESearchCase::IgnoreCase)) { Body->ServerAttachWeaponMod(FCEFormRef()); return; }
+	FFormKey Form;
+	FString Plugin, Id;
+	if (Mod.Split(TEXT(":"), &Plugin, &Id) && Plugin.Contains(TEXT("."))) Form = FFormKey(FName(*Plugin), FParse::HexNumber(*Id) & 0xFFFFFF);
+	else Form = Data->GetDatabase().FindByEditorId(CEData::MakeTag("OMOD"), Mod);
+	FRecordData Record;
+	FObjectModInfo Info;
+	if (Form.IsNull() || !Data->GetDatabase().Read(Form, Record, Error) || !CEData::DecodeObjectMod(Record, Info))
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("attachmod: no object mod %s"), *Mod);
+		return;
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("attachmod: %s (%s) on %s"), *Info.EditorId, *Form.ToString(), *Body->GetEquippedWeapon().ToString());
+	Body->ServerAttachWeaponMod(FCEFormRef(Form));
+}
+
 void ACEPlayerController::weaponmods(const FString& Weapon)
 {
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
@@ -2240,8 +2264,11 @@ void ACEPlayerController::weaponmods(const FString& Weapon)
 			UE_LOG(LogCommonwealth, Log, TEXT("    prop %d type %d fn %d v1 %08X v2 %08X %s"), P.Property, P.ValueType, P.Function, P.Value1, P.Value2, *P.Form.ToString());
 		}
 	});
-	CEWorld::ApplyWeaponMods(*Data, Info);
+	const ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	CEWorld::ApplyWeaponMods(*Data, Info, Body && Body->GetEquippedWeapon() == Key ? Body->GetAttachedWeaponMods() : TArray<FFormKey>());
 	UE_LOG(LogCommonwealth, Log, TEXT("weaponmods %s applied: attack %s 2D %s equip %s unequip %s"), *Weapon, *Info.AttackSound.ToString(), *Info.Attack2DSound.ToString(), *Info.EquipSound.ToString(), *Info.UnequipSound.ToString());
+	UE_LOG(LogCommonwealth, Log, TEXT("weaponmods %s zoom: %s x%.2f overlay %u imagespace %s offset %s, sighted %.2fs%s"), *Weapon, *Info.ZoomData.ToString(), Info.Zoom.FovMult,
+		Info.Zoom.Overlay, *Info.Zoom.ImageSpaceModifier.ToString(), *Info.Zoom.CameraOffset.ToString(), Info.SightedTransitionSeconds, Info.Zoom.bHasScope ? TEXT(", has scope") : TEXT(""));
 }
 
 void ACEPlayerController::findforms(const FString& Type, const FString& Part, int32 Max)

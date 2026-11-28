@@ -13,6 +13,23 @@ enum class EItemKind : uint8 { None, Weapon, Apparel, Aid, Ammo, Misc, Junk, Not
 enum class EWeaponAnimation : uint8 { HandToHand = 0, OneHandSword, OneHandDagger, OneHandAxe, OneHandMace, TwoHandSword, TwoHandAxe, Bow, Staff, Gun, Grenade, Mine };
 
 /**
+ * How a gun's view zooms when aimed (a ZOOM record, then its object mods' zoom properties): the magnification, the
+ * game's 2D scope overlay (scopes that have one), the screen effect, and where the eye sits relative to the sighted
+ * first-person rig (game units: x right, y forward, z up).
+ */
+struct CEDATA_API FWeaponZoom
+{
+	/** Magnification of the world view (4 = 4x); 0 or 1 = the plain sights' own. */
+	float FovMult = 0.f;
+	/** The scope overlay drawn instead of the gun (ZOOM Overlay; weapons with "Has Scope"). */
+	uint32 Overlay = 0;
+	FFormKey ImageSpaceModifier;
+	FVector3f CameraOffset = FVector3f::ZeroVector;
+	/** Has Scope (DNAM flag 0x200000, or the HasScope property): the game shows its scope screen when sighted. */
+	bool bHasScope = false;
+};
+
+/**
  * An item that can be carried (WEAP, ARMO, ALCH, AMMO, MISC, NOTE, KEYM, BOOK): what an inventory shows and what
  * equipping it needs. The name is the record's FULL, which may be a localized string id (FCEGameData resolves names).
  */
@@ -61,6 +78,11 @@ struct CEDATA_API FItemRecordInfo
 	FString FirstPersonModel;
 	/** Mods it comes with by default (its object template's default combination: OMOD forms). */
 	TArray<FFormKey> DefaultMods;
+	/** Its zoom record (WZMD) and how aiming down its sights looks (see FWeaponZoom; ApplyWeaponMods fills it). */
+	FFormKey ZoomData;
+	FWeaponZoom Zoom;
+	/** Seconds the view takes to go onto the sights (FNAM). */
+	float SightedTransitionSeconds = 0.25f;
 
 	// Apparel.
 	/** Biped slots it covers (bit n = slot 30 + n). */
@@ -69,6 +91,7 @@ struct CEDATA_API FItemRecordInfo
 
 	bool IsEquippable() const { return Kind == EItemKind::Weapon || Kind == EItemKind::Apparel; }
 	bool IsAutomatic() const { return (WeaponFlags & 0x8000) != 0; }
+	bool IsBoltAction() const { return (WeaponFlags & 0x400000) != 0; }
 };
 
 /** A projectile (PROJ DNAM): how it flies. Bullets are beams (hitscan), a flamer's stream a flame. */
@@ -237,6 +260,8 @@ namespace CEData
 	CEDATA_API bool DecodeMagicEffect(const FRecordData& Record, FMagicEffectInfo& Out);
 	/** A spell's, enchantment's, potion's or ingredient's effects. */
 	CEDATA_API bool DecodeSpell(const FRecordData& Record, FSpellInfo& Out);
+	/** A zoom record (ZOOM GNAM): magnification, overlay, image space modifier, camera offset. */
+	CEDATA_API bool DecodeZoom(const FRecordData& Record, FWeaponZoom& Out);
 	/** Any record's destruction data (DEST ... DSTF); false if it has none. */
 	CEDATA_API bool DecodeDestruction(const FRecordData& Record, FDestructionInfo& Out);
 	/** A weapon's or NPC's object template (OBTE/OBTS): the mods its default combination includes. */
