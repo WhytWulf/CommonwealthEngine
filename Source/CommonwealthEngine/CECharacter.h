@@ -602,6 +602,8 @@ private:
 	bool CanWitness(const ACECharacter& Criminal) const;
 	FCECrimeRecord& CrimeRecord(const FFormKey& Faction);
 	double NextCrimeTick = 0.0;
+	/** An NPC's swing plays out until its graph's attackStop (or this time): it doesn't walk off or flinch out of it. */
+	double AttackBusyUntil = -1.0;
 	double NextAttackAt = 0.0, AttackLandsAt = -1.0, NextDetectAt = 0.0, ChaseRepathAt = 0.0, LastSeenTarget = 0.0, ReviveAt = -1.0;
 	int32 PendingAttack = INDEX_NONE;
 	TArray<FVector> ChasePath;

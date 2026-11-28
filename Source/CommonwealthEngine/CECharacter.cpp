@@ -106,6 +106,8 @@ namespace
 	TAutoConsoleVariable<float> CVarHeadUp(TEXT("ce.Camera.EyeUp"), 0.f, TEXT("First person: cm above the head bone the camera sits (the bone is at eye height)."));
 	TAutoConsoleVariable<float> CVarLookDownPush(TEXT("ce.Camera.LookDownPush"), 14.f,
 		TEXT("First person: extra cm forward when looking straight down (scaled by how far down), to look at the chest from outside."));
+	TAutoConsoleVariable<bool> CVarHeelsInScenes(TEXT("ce.HighHeels.InScenes"), false,
+		TEXT("Keep high heels' height during NAF/AAF scenes (their animations are made flat-footed, as High Heels System drops it for them)."));
 	TAutoConsoleVariable<float> CVarFlyHeight(TEXT("ce.AI.FlyHeight"), 110.f, TEXT("cm flying creatures (races with a fly movement type) hover above the ground."));
 	TAutoConsoleVariable<float> CVarChestClear(TEXT("ce.Camera.ChestClear"), 14.f,
 		TEXT("First person: looking down, the camera keeps this many cm ahead of the chest's front-most bone (breasts, collar)."));
@@ -773,6 +775,8 @@ float ACECharacter::HeelTarget() const
 	if (!bHeelsApply || !HeelSettings.IsValid() || bHeelStopped || bDead || bRagdoll) return 0.f;
 	if (HeelSettings->bSwimming && GetCharacterMovement() && GetCharacterMovement()->IsSwimming()) return 0.f;
 	if (HeelSettings->DropsIn(IsUsingFurniture(), FurnitureKeywords)) return 0.f;
+	// A scene's animation stands it where the scene says (made flat-footed): lifted, it floats over its partners.
+	if (NafPart.bActive && !CVarHeelsInScenes.GetValueOnGameThread()) return 0.f;
 	const float Height = HeelScriptHeight >= 0.f ? HeelScriptHeight : WornHeelHeight;
 	return Height * float(CEWorld::UnitsToCm);
 }
@@ -2018,6 +2022,14 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	// An attack lands on its swing's hit frame.
 	static const FName HitFrame(TEXT("HitFrame"));
 	if (HasAuthority() && AttackLandsAt >= 0.0 && Raised.Contains(HitFrame)) LandAttack();
+	// Its swing's over (the hit landed first: an attackStop before it is the last swing's, blending out).
+	static const FName AttackStop(TEXT("attackStop"));
+	if (HasAuthority() && AttackBusyUntil >= 0.0 && AttackLandsAt < 0.0 && Raised.Contains(AttackStop))
+	{
+		static IConsoleVariable* CombatLogVar = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Combat.Log"));
+		if (CombatLogVar && CombatLogVar->GetBool()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: swing over (attackStop) after %.2f s"), *GetScriptReference().ToString(), GetWorld()->GetTimeSeconds() - (AttackBusyUntil - 2.0));
+		AttackBusyUntil = -1.0;
+	}
 	if (HasAuthority()) TickMeleeSwing(Raised, GetWorld()->GetTimeSeconds(), B);
 	if (FirstPerson)
 	{

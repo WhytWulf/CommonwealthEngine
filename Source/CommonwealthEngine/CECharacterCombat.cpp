@@ -557,6 +557,13 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 	const float Facing = float(To.Rotation().Yaw);
 	SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), Facing, 540.f * DeltaSeconds), 0.0));
 	if (AttackLandsAt >= 0.0 && Now >= AttackLandsAt) LandAttack(); // the hit frame never came: lands on time
+	if (AttackBusyUntil >= 0.0 && Now >= AttackBusyUntil)
+	{
+		// No attackStop came: over anyway.
+		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: swing over (no attackStop in 2 s)"), *GetScriptReference().ToString());
+		AttackBusyUntil = -1.0;
+	}
+	const bool bSwinging = AttackLandsAt >= 0.0 || AttackBusyUntil >= 0.0;
 	if (Distance > Reach * 0.9)
 	{
 		// Straight at them when there's nothing in the way, else over the navmesh.
@@ -581,26 +588,38 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 				Dir = Dir.GetSafeNormal();
 			}
 		}
-		if (AttackLandsAt < 0.0) AddMovementInput(Dir, 1.f);
+		// (Not mid-swing: walking off cuts its follow-through.)
+		if (!bSwinging) AddMovementInput(Dir, 1.f);
 		return true;
 	}
-	if (Now >= NextAttackAt && AttackLandsAt < 0.0 && FMath::Abs(FRotator::NormalizeAxis(Facing - float(GetActorRotation().Yaw))) < 30.f)
+	if (Now >= NextAttackAt && !bSwinging && FMath::Abs(FRotator::NormalizeAxis(Facing - float(GetActorRotation().Yaw))) < 30.f)
 	{
-		// One of its attacks, by their chances.
+		// One of its attacks, by their chances: of those its graph can play now (the race lists every weapon's: a
+		// ripper's, a club's, a sneak attack's; sent the wrong one, the graph plays part of a swing or none).
 		const TArray<FActorAttack>& Attacks = CombatSetup->Attacks;
+		TArray<int32> Playable;
+		for (int32 i = 0; i < Attacks.Num(); ++i)
+		{
+			if (Behavior && Behavior->WouldAnswer(FName(*Attacks[i].Event))) Playable.Add(i);
+		}
+		const FName Fallback = Behavior && Behavior->WouldAnswer(TEXT("attackStart")) ? FName(TEXT("attackStart")) : NAME_None;
+		// (None now, the last swing still leaving: next tick.)
+		if (Playable.IsEmpty() && Fallback.IsNone() && Behavior) return true;
 		int32 Pick = INDEX_NONE;
 		float Total = 0.f;
-		for (const FActorAttack& A : Attacks) Total += FMath::Max(A.Chance, 0.01f);
+		for (const int32 i : Playable) Total += FMath::Max(Attacks[i].Chance, 0.01f);
 		float Roll = FMath::FRand() * Total;
-		for (int32 i = 0; i < Attacks.Num(); ++i)
+		for (const int32 i : Playable)
 		{
 			Roll -= FMath::Max(Attacks[i].Chance, 0.01f);
 			if (Roll <= 0.f) { Pick = i; break; }
 		}
+		if (Pick == INDEX_NONE && Playable.Num()) Pick = Playable.Last();
 		PendingAttack = Pick;
 		const FName Event = Attacks.IsValidIndex(Pick) ? FName(*Attacks[Pick].Event) : FName(TEXT("attackStart"));
 		PlayGraphEvent(Event);
 		AttackLandsAt = Now + 0.6;
+		AttackBusyUntil = Now + 2.0;
 		NextAttackAt = Now + FMath::FRandRange(1.4f, 2.4f) + (Attacks.IsValidIndex(Pick) ? Attacks[Pick].RecoveryTime * 0.5f : 0.f);
 		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: attacks %s (%s)"), *GetScriptReference().ToString(), *Target->GetScriptReference().ToString(), *Event.ToString());
 	}
@@ -710,7 +729,7 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	}
 	if (Health <= 0.f) Kill(Source);
 	else if (bEssential && Health <= 1.f) { if (!bBleedingOut) EnterBleedout(Source); }
-	else if (IsNpc() && FMath::FRand() < 0.35f && AttackLandsAt < 0.0) PlayGraphEvent(TEXT("hitReactionStart"));
+	else if (IsNpc() && FMath::FRand() < 0.35f && AttackLandsAt < 0.0 && AttackBusyUntil < 0.0) PlayGraphEvent(TEXT("hitReactionStart"));
 }
 
 void ACECharacter::SetOnFire(float Seconds, float Dps, ACECharacter* Source)
@@ -784,6 +803,7 @@ void ACECharacter::Kill(ACECharacter* Killer)
 	bDead = true;
 	bBleedingOut = false;
 	AttackLandsAt = -1.0;
+	AttackBusyUntil = -1.0;
 	SetCombatTarget(nullptr);
 	if (IsUsingFurniture()) LeaveFurniture();
 	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
@@ -812,6 +832,7 @@ void ACECharacter::EnterBleedout(ACECharacter* Source)
 	bBleedingOut = true;
 	BleedoutRecoverAt = GetWorld()->GetTimeSeconds() + 12.0;
 	AttackLandsAt = -1.0;
+	AttackBusyUntil = -1.0;
 	SetCombatTarget(nullptr);
 	GetCharacterMovement()->StopMovementImmediately();
 	PlayAction(TEXT("ActionBleedoutStart"));
