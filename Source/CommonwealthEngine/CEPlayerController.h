@@ -180,6 +180,12 @@ public:
 	/** Debug: the player (or By, a character by editor id or reference) strikes Who for Damage (negative: down to -Damage percent of its health), as a hit would (assault, murder). */
 	UFUNCTION(Exec)
 	void hurt(const FString& Who, float Damage = 10.f, const FString& By = TEXT(""));
+	/** Debug: the player's next hit lands as a critical (until VATS gives one). */
+	UFUNCTION(Exec)
+	void crit();
+	/** Debug: changes Who's actor value (a form: Fallout4.esm:2E1 rads) by Amount, as ModValue. */
+	UFUNCTION(Exec)
+	void modav(const FString& Who, const FString& Value, float Amount);
 	/** Debug: casts a spell, enchantment or potion (editor id or form) on someone, from the player (the game's "cast"). */
 	UFUNCTION(Exec)
 	void cast(const FString& Spell, const FString& Who = TEXT("player"));

@@ -136,6 +136,8 @@ void ACECharacter::LoadCombat()
 			{
 				Setup->Values = Race.Values;
 				Setup->UnarmedWeapon = Race.UnarmedWeapon;
+				Setup->Attacks = Race.Attacks; // its power attacks' multipliers
+				if (Data->GetDatabase().Read(Race.BodyPartData, R, Error)) CEData::DecodeBodyParts(R, Setup->BodyParts);
 				if (!Race.UnarmedWeapon.IsNull() && CEWorld::ReadItem(*Data, Race.UnarmedWeapon, Unarmed) && Unarmed.TotalDamage() > 0) Setup->UnarmedDamage = float(Unarmed.TotalDamage());
 			}
 		}
@@ -203,6 +205,13 @@ void ACECharacter::LoadCombat()
 		}
 	}
 	Setup->Attacks = Attacks.Attacks.Num() ? Attacks.Attacks : Race.Attacks;
+	{
+		// Body parts: its own race's (not the attack race's).
+		FRecordData R;
+		FString Error;
+		FRaceCombatInfo Own;
+		if (Db.Read(Traits.Race, R, Error) && CEData::DecodeRaceCombat(R, Own) && Db.Read(Own.BodyPartData, R, Error)) CEData::DecodeBodyParts(R, Setup->BodyParts);
+	}
 	{
 		FRecordData R;
 		FString Error;
@@ -615,6 +624,8 @@ void ACECharacter::LandAttack()
 	FCEHit Hit;
 	Hit.bMelee = true;
 	Hit.Scale = Mult;
+	// A power attack (its attack data's flag 0x4): Mod Power Attack Damage perks.
+	Hit.bPowerAttack = CombatSetup->Attacks.IsValidIndex(PendingAttack) && (CombatSetup->Attacks[PendingAttack].Flags & 0x4);
 	if (const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this))
 	{
 		FItemRecordInfo Info;
@@ -674,15 +685,6 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	{
 		Scripts->SetActorCurrentValue(GetScriptReference(), HealthValue(), Health);
 		Scripts->NotifyHit(GetScriptReference(), Source ? Source->GetScriptReference() : FFormKey(), Weapon);
-		// An enchanted weapon (EITM): its effects on whoever it strikes.
-		if (!Weapon.IsNull() && Health > 0.f)
-		{
-			FRecordData WR;
-			FString Error;
-			const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
-			const FFormKey Enchantment = Data && Data->GetDatabase().Read(Weapon, WR, Error) && WR.Type == CEData::MakeTag("WEAP") ? WR.GetFormKey(CEData::MakeTag("EITM")) : FFormKey();
-			if (!Enchantment.IsNull()) Scripts->CastSpell(Enchantment, Source ? Source->GetScriptReference() : FFormKey(), GetScriptReference());
-		}
 	}
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: hit for %.1f by %s, health %.1f/%.1f"), *GetScriptReference().ToString(), Amount,
 		Source ? *Source->GetScriptReference().ToString() : TEXT("nothing"), Health, HealthMax);
@@ -743,7 +745,7 @@ void ACECharacter::ShowOnFire(float Seconds)
 void ACECharacter::Heal(float Amount)
 {
 	if (!HasAuthority() || bDead || Amount <= 0.f) return;
-	Health = FMath::Min(HealthMax, Health + Amount);
+	Health = FMath::Min(GetHealthCeiling(), Health + Amount); // not past what radiation leaves
 	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->SetActorCurrentValue(GetScriptReference(), HealthValue(), Health);
 }
 
@@ -918,6 +920,36 @@ void ACECharacter::AttackPressed()
 	}
 	bAttackHeld = true;
 	NextLocalAttack = 0.0;
+	AttackPressedAt = GetWorld()->GetTimeSeconds();
+	bPressSwung = false;
+}
+
+namespace
+{
+	/** Melee in hand (a blade, a club, fists): held, the button power attacks; else it swings on release. */
+	bool HoldsMelee(const ACECharacter& Body, const TSharedPtr<const FCEGameData>& Data)
+	{
+		if (!Body.IsWeaponDrawn()) return false;
+		if (Body.GetEquippedWeapon().IsNull()) return true;
+		FItemRecordInfo Info;
+		return Data && CEWorld::ReadItem(*Data, Body.GetEquippedWeapon(), Info) && Info.Animation != EWeaponAnimation::Gun
+			&& Info.Animation != EWeaponAnimation::Bow && Info.Animation != EWeaponAnimation::Grenade && Info.Animation != EWeaponAnimation::Mine;
+	}
+	constexpr double PowerAttackHold = 0.4;
+}
+
+void ACECharacter::AttackReleased()
+{
+	// A melee press let go before it became a power attack: a normal swing.
+	if (bAttackHeld && !bPressSwung && !bDead && !ScriptBlocks(FCEInputDisabled::Fighting) && HoldsMelee(*this, CombatGameDataOf(*this))) ServerAttack();
+	bAttackHeld = false;
+}
+
+void ACECharacter::ServerPowerAttack_Implementation()
+{
+	bPowerAttackNext = true;
+	ServerAttack_Implementation();
+	bPowerAttackNext = false;
 }
 
 void ACECharacter::ServerSkipLine_Implementation()
@@ -942,6 +974,16 @@ void ACECharacter::TickAttackInput(double Now)
 {
 	if (!bAttackHeld || bDead || Now < NextLocalAttack) return;
 	if (ScriptBlocks(FCEInputDisabled::Fighting)) return;
+	// Melee: held long enough, a power attack (as the game's: hold to power attack); let go sooner, a swing (AttackReleased).
+	if (HoldsMelee(*this, CombatGameDataOf(*this)))
+	{
+		if (!bPressSwung && Now - AttackPressedAt >= PowerAttackHold)
+		{
+			bPressSwung = true;
+			ServerPowerAttack();
+		}
+		return;
+	}
 	// Semi-automatic: once per press; automatic: as fast as the server lets it.
 	bool bAutomatic = false;
 	if (const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this); Data && !GetEquippedWeapon().IsNull())
@@ -980,6 +1022,7 @@ void ACECharacter::ServerAttack_Implementation()
 		if (Carried <= 0)
 		{
 			if (PC) PC->ClientNotification(TEXT("Out of ammo."));
+			if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: %s is out of %s"), *Weapon.EditorId, *Weapon.Ammo.ToString());
 			if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Weapon.AttackFailSound.IsNull()) State->PlaySoundForAll(Weapon.AttackFailSound, nullptr, this);
 			NextServerAttack = Now + 0.5;
 			return;
@@ -1004,7 +1047,7 @@ void ACECharacter::ServerAttack_Implementation()
 	{
 		// A grenade or molotov: thrown where they look, one from those carried.
 		CEWorld::FCEWeaponUse Use;
-		if (!CEWorld::DescribeWeaponUse(*Data, GetEquippedWeapon(), Use) || Use.Explosion.IsNull()) return;
+		if (!CEWorld::DescribeWeaponUse(*Data, GetEquippedWeapon(), Use, GetAttachedWeaponMods()) || Use.Explosion.IsNull()) return;
 		if (CEWorld::InventoryCount(GetInventory(), GetEquippedWeapon()) <= 0) return;
 		NextServerAttack = Now + 1.0;
 		FVector Eyes = GetActorLocation();
@@ -1036,6 +1079,7 @@ void ACECharacter::ServerAttack_Implementation()
 		// A swing, as soon as the graph takes one (TickMeleeSwing): at once from standing, after this one if swinging.
 		if (!Melee.bQueued) Melee.QueuedAt = Now;
 		Melee.bQueued = true;
+		Melee.bPowerQueued |= bPowerAttackNext;
 		if (Log() && Melee.bSwinging) UE_LOG(LogCEWorld, Log, TEXT("Combat player: swing queued"));
 		return;
 	}
@@ -1046,7 +1090,7 @@ void ACECharacter::ServerAttack_Implementation()
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: attack event %s"), *AttackEvent.ToString());
 	PlayGraphEvent(AttackEvent);
 	CEWorld::FCEWeaponUse Use;
-	const bool bUse = Data && bWeapon && CEWorld::DescribeWeaponUse(*Data, GetEquippedWeapon(), Use);
+	const bool bUse = Data && bWeapon && CEWorld::DescribeWeaponUse(*Data, GetEquippedWeapon(), Use, GetAttachedWeaponMods());
 	if (bUse && Use.bFlame)
 	{
 		PlayerFlame(Use, Now);
@@ -1071,7 +1115,12 @@ void ACECharacter::ServerAttack_Implementation()
 		F.Explosion = Use.Explosion;
 		F.FuseAt = Use.Fuse > 0.0 ? Now + Use.Fuse : 0.0;
 		MulticastProjectile(F.At, F.Velocity, float(F.Gravity), Use.ProjectileModel, float(F.Until - Now));
-		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: launches %s"), *Weapon.EditorId);
+		if (Log())
+		{
+			FString Mods;
+			for (const FFormKey& M : GetAttachedWeaponMods()) Mods += M.ToString() + TEXT(" ");
+			UE_LOG(LogCEWorld, Log, TEXT("Combat player: launches %s (explosion %s, projectile %s, mods %s)"), *Weapon.EditorId, *Use.Explosion.ToString(), *Use.Info.Projectile.ToString(), *Mods);
+		}
 		return;
 	}
 	LandPlayerAttack(true, Weapon, bWeapon);
@@ -1134,10 +1183,13 @@ void ACECharacter::PlayerFlame(const CEWorld::FCEWeaponUse& Use, double Now)
 
 void ACECharacter::StartMeleeSwing(FName AttackEvent, double Now)
 {
-	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: attack event %s (%.2f s after the graph could take one)"), *AttackEvent.ToString(), Now - Melee.QueuedAt);
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: attack event %s%s (%.2f s after the graph could take one)"), *AttackEvent.ToString(), Melee.bPowerQueued ? TEXT(" (power attack)") : TEXT(""), Now - Melee.QueuedAt);
 	PlayGraphEvent(AttackEvent);
 	Melee.bSwinging = Melee.bHitPending = Melee.bSoundPending = true;
 	Melee.bQueued = false;
+	Melee.bPower = Melee.bPowerQueued;
+	Melee.Event = AttackEvent;
+	Melee.bPowerQueued = false;
 	Melee.Since = Now;
 }
 
@@ -1152,6 +1204,19 @@ void ACECharacter::TickMeleeSwing(const TArray<FName>& Raised, double Now, const
 		FName Event(TEXT("attackStart"));
 		const FName Picked = ResolveActionEvent(TEXT("ActionRightAttack"));
 		if (!Picked.IsNone()) Event = Picked;
+		// A power attack: the graph's power attack (the action's, else the race's attack data flagged 0x4), if it has one.
+		if (Melee.bPowerQueued)
+		{
+			FName Power = ResolveActionEvent(TEXT("ActionRightPowerAttack"));
+			if ((Power.IsNone() || !Graph.WouldAnswer(Power)) && CombatSetup)
+			{
+				for (const FActorAttack& A : CombatSetup->Attacks)
+				{
+					if ((A.Flags & 0x4) && !A.Event.IsEmpty() && Graph.WouldAnswer(FName(*A.Event))) { Power = FName(*A.Event); break; }
+				}
+			}
+			if (!Power.IsNone() && Graph.WouldAnswer(Power)) Event = Power;
+		}
 		if (Graph.WouldAnswer(Event) || Now - Melee.QueuedAt > 0.75) StartMeleeSwing(Event, Now);
 		return;
 	}
@@ -1189,6 +1254,7 @@ void ACECharacter::LandMeleeSwing()
 	FItemRecordInfo Weapon;
 	const bool bWeapon = Data && !GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, GetEquippedWeapon(), Weapon);
 	if (bWeapon) CEWorld::ApplyWeaponMods(*Data, Weapon, GetAttachedWeaponMods());
+	TGuardValue<bool> Power(bPowerAttackNext, Melee.bPower);
 	LandPlayerAttack(false, Weapon, bWeapon);
 }
 
@@ -1297,6 +1363,29 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 	{
 		FCEHit Strike;
 		Strike.bMelee = !bGun;
+		if (bGun)
+		{
+			const FVector At = bHit ? FVector(Hit.ImpactPoint) : Victim->GetActorLocation();
+			Strike.bHasLine = true;
+			Strike.LineFrom = Eyes;
+			Strike.LineTo = At + Dir * 60.0;
+		}
+		else if (bPowerAttackNext)
+		{
+			// A power attack: the race's power attack multiplier (attack data flagged 0x4), and its perks.
+			// The attack data of the one played; else the most any (non-bash) power attack of its race gives.
+			Strike.bPowerAttack = true;
+			float Best = 0.f;
+			bool bExact = false;
+			for (const FActorAttack& A : CombatSetup ? CombatSetup->Attacks : TArray<FActorAttack>())
+			{
+				if (!(A.Flags & 0x4) || A.DamageMult <= 0.f) continue;
+				if (!bExact && A.Event.Equals(Melee.Event.ToString(), ESearchCase::IgnoreCase)) { Best = A.DamageMult; bExact = true; }
+				else if (!bExact && !(A.Flags & 0x2)) Best = FMath::Max(Best, A.DamageMult);
+			}
+			if (Best > 0.f) Strike.Scale = Best;
+			if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: power attack x%.2f (%d attacks)"), Strike.Scale, CombatSetup ? CombatSetup->Attacks.Num() : -1);
+		}
 		if (bWeapon && Weapon.TotalDamage() > 0)
 		{
 			Strike.Damage = CEWorld::WeaponDamageByType(Weapon);

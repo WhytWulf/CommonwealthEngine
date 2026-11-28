@@ -110,6 +110,28 @@ bool CEData::DecodeRaceCombat(const FRecordData& R, FRaceCombatInfo& Out)
 	Out.UnarmedWeapon = R.GetFormKey(MakeTag("UNWP"));
 	ReadAttacks(R, Out.Attacks);
 	ReadValues(R, Out.Values);
+	Out.BodyPartData = R.GetFormKey(MakeTag("GNAM"));
+	return true;
+}
+
+bool CEData::DecodeBodyParts(const FRecordData& R, TArray<FBodyPartInfo>& Out)
+{
+	if (R.Type != MakeTag("BPTD")) return false;
+	Out.Reset();
+	// Each part: BPTN (name), BPNN (node), BPNT (VATS target), BPND (its data), in that order.
+	const int32 Count = FMath::Min(R.Count(MakeTag("BPNN")), R.Count(MakeTag("BPND")));
+	for (int32 i = 0; i < Count; ++i)
+	{
+		FBodyPartInfo& P = Out.AddDefaulted_GetRef();
+		const TConstArrayView<uint8> Name = R.Get(MakeTag("BPNN"), i);
+		for (const uint8 Ch : Name) { if (!Ch) break; P.Node.AppendChar(TCHAR(Ch)); }
+		const TConstArrayView<uint8> B = R.Get(MakeTag("BPND"), i);
+		P.DamageMult = At<float>(B, 0, 1.f);
+		P.Flags = At<uint8>(B, 64, 0);
+		P.PartType = At<uint8>(B, 65, 0);
+		P.HealthPercent = At<uint8>(B, 66, 0);
+		P.Condition = FormAt(R, B, 67);
+	}
 	return true;
 }
 

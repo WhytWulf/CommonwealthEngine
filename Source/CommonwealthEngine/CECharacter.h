@@ -7,6 +7,7 @@
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEIdleTree.h"
 #include "CEWorld/CEInventory.h"
+#include "CEWorld/CEDamage.h"
 #include "CEWorld/CEPackageRunner.h"
 #include "CEWorld/CENafData.h"
 #include "CEData/CombatRecords.h"
@@ -45,6 +46,13 @@ struct FCEHit
 	bool bOverTime = false;
 	/** A share of a weapon's damage (a flamer's moment of fire, an explosion's falloff): its parts scaled by this. */
 	float Scale = 1.f;
+	/** A power attack (Mod Power Attack Damage perks). */
+	bool bPowerAttack = false;
+	/** A critical hit whatever the odds (VATS's, a console's `crit`). */
+	bool bCritical = false;
+	/** The shot's line (a round, a beam): where on the body it lands (its body part's damage multiplier, limb). */
+	bool bHasLine = false;
+	FVector LineFrom = FVector::ZeroVector, LineTo = FVector::ZeroVector;
 };
 
 UCLASS()
@@ -143,7 +151,7 @@ public:
 	/** Server: experience earned (perks change it: Mod Exp, and Mod Kill Experience for a kill of Victim); levels up. */
 	void AwardXP(float Amount, const ACECharacter* Victim = nullptr);
 	/** Server: an entry point's value for this player (their perks; tab subjects after the owner). */
-	float ApplyPerks(uint8 EntryPoint, float Value, TConstArrayView<FFormKey> Tabs = {}) const;
+	float ApplyPerks(uint8 EntryPoint, float Value, TConstArrayView<FFormKey> Tabs = {}, const TArray<FFormKey>* WeaponKeywords = nullptr) const;
 	/** Conditions about this player answered from the player itself: S.P.E.C.I.A.L., level, perks (unset: ask the scripts). */
 	TOptional<float> OwnConditionValue(const struct FCondition& C) const;
 	/** Whether this player may take a perk rank: its level and its conditions (WhyNot: what's missing). */
@@ -381,6 +389,20 @@ public:
 	/** An actor value as combat reads it: its base (players' S.P.E.C.I.A.L.; NPCs' record or race), plus what scripts,
 	 *  effects and perks changed. */
 	float CombatValue(const FFormKey& Value) const;
+	/** What its equipped weapon and worn apparel give it (their mods and enchantments: legendaries, armour piercing). */
+	const CEWorld::FCEEquipmentEffects& GetEquipmentEffects() const;
+	/** The mods on an item it carries: the workbench's (its equipped weapon) and scripts' (a legendary's). */
+	TArray<FFormKey> ItemModsOf(const FFormKey& Item) const;
+	/** Its own answer to a condition on it (perks' owner conditions): values, worn keywords, what it's doing. */
+	TOptional<float> CombatConditionValue(const struct FCondition& C) const;
+	/** Rads (the Rads actor value): the player's maximum health is less by a thousandth of it per rad. */
+	float GetRads() const { return Rads; }
+	/** Server, players: Rads kept in step with the actor value; health no higher than radiation leaves; 1000 kills. */
+	void TickRadiation();
+	/** Health it can heal up to now (its maximum less what radiation took). */
+	float GetHealthCeiling() const { return FMath::Max(0.f, HealthMax * (1.f - FMath::Clamp(Rads, 0.f, 1000.f) / 1000.f)); }
+	/** The player's next hit lands as a critical (console `crit`, until VATS gives one). */
+	bool bNextHitCritical = false;
 	/** Server: dies (Killer may be null). */
 	void Kill(ACECharacter* Killer);
 	/** Server: a dead player comes back at full health. */
@@ -551,6 +573,12 @@ private:
 	float DeathHeight = 0.f;
 	/** What the records say about how it fights (server; loaded once). */
 	TSharedPtr<struct FCECombatSetup> CombatSetup;
+	/** GetEquipmentEffects's, and what it was worked out for. */
+	mutable TSharedPtr<CEWorld::FCEEquipmentEffects> EquipmentCache;
+	mutable uint64 EquipmentCacheKey = 0;
+	/** The Rads actor value as everyone sees it (the server keeps it in step). */
+	UPROPERTY(Replicated)
+	float Rads = 0.f;
 	/** Its factions as they are now: its records' (CombatSetup), with what scripts and quest aliases changed. */
 	const TArray<FFactionInfo>& CurrentFactions() const;
 	mutable TArray<FFactionInfo> FactionCache;
@@ -693,8 +721,15 @@ private:
 	void SetCombatTarget(ACECharacter* Target);
 	/** The player's attack button: held, automatic weapons keep firing. */
 	void AttackPressed();
-	void AttackReleased() { bAttackHeld = false; }
+	void AttackReleased();
 	bool bAttackHeld = false;
+	/** Melee: when the button went down (held long enough, a power attack), and whether this press has swung yet. */
+	double AttackPressedAt = 0.0;
+	bool bPressSwung = false;
+	/** Server: the attack coming is a power attack. */
+	bool bPowerAttackNext = false;
+	UFUNCTION(Server, Reliable)
+	void ServerPowerAttack();
 	double NextLocalAttack = 0.0, NextServerAttack = 0.0;
 	/**
 	 * The player's melee swing (server), timed by the graph as the game's is: a press waits for the graph to take an attack
@@ -705,6 +740,10 @@ private:
 	struct FMeleeSwing
 	{
 		bool bSwinging = false, bQueued = false, bHitPending = false, bSoundPending = false;
+		/** The queued swing, and the one swinging, are power attacks. */
+		bool bPowerQueued = false, bPower = false;
+		/** The swinging one's graph event (its attack data: a power attack's multiplier). */
+		FName Event;
 		double Since = 0.0, QueuedAt = 0.0;
 	} Melee;
 	void StartMeleeSwing(FName Event, double Now);

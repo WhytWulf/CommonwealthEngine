@@ -77,7 +77,7 @@ namespace CEWorld
 	/** What an actor's parts carry (a robot's arms: its saw, pincer, flamer): part of StartingInventory, and always there. */
 	CEWORLD_API TArray<FCEInventoryItem> BuiltInItems(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed);
 	/** False if Weapon isn't one (its mods applied). */
-	CEWORLD_API bool DescribeWeaponUse(const FCEGameData& Data, const FFormKey& Weapon, FCEWeaponUse& Out);
+	CEWORLD_API bool DescribeWeaponUse(const FCEGameData& Data, const FFormKey& Weapon, FCEWeaponUse& Out, TConstArrayView<FFormKey> Attached = {});
 	/** One inventory entry (an item or leveled list) rolled as RollInventory would. */
 	CEWORLD_API TArray<FCEInventoryItem> RollInventoryEntry(const FCEGameData& Data, const FFormKey& Item, int32 Count, uint32 Seed);
 	CEWORLD_API TArray<FCEInventoryItem> RollEntries(const FCEGameData& Data, const TArray<FInventoryEntry>& Entries, uint32 Seed);

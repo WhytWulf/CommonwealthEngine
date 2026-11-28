@@ -2433,6 +2433,31 @@ void ACEPlayerController::click()
 	Body->ClickAttack();
 }
 
+void ACEPlayerController::modav(const FString& Who, const FString& Value, float Amount)
+{
+	if (!HasAuthority()) return;
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	const FFormKey Form = Data ? FindItem(*Data, Value) : FFormKey();
+	if (!Body || Form.IsNull() || !Scripts) { UE_LOG(LogCommonwealth, Warning, TEXT("modav: no %s or %s"), *Value, *Who); return; }
+	const FFormKey Ref = Body->GetScriptReference();
+	Scripts->SetActorCurrentValue(Ref, Form, Scripts->GetActorValue(Ref, Form) + Amount);
+	UE_LOG(LogCommonwealth, Log, TEXT("modav: %s %s now %.1f"), *Ref.ToString(), *Form.ToString(), Scripts->GetActorValue(Ref, Form));
+}
+
+void ACEPlayerController::crit()
+{
+	if (!HasAuthority()) return;
+	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn()))
+	{
+		Body->bNextHitCritical = true;
+		UE_LOG(LogCommonwealth, Log, TEXT("crit: the next hit is a critical"));
+	}
+}
+
 void ACEPlayerController::hurt(const FString& Who, float Damage, const FString& By)
 {
 	if (!HasAuthority()) return;

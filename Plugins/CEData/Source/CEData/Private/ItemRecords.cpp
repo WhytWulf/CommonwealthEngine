@@ -119,6 +119,9 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 		if (R.Read(D, 67, Damage)) Out.Damage = Damage;
 		ReadDamageTypes(R, Out);
 		for (const TPair<FFormKey, int32>& T : Out.DamageTypes) Out.TypedDamage += T.Value;
+		if (const FFormKey Ench = R.GetFormKey(MakeTag("EITM")); !Ench.IsNull()) Out.Enchantments.Add(Ench);
+		R.Read(MakeTag("CRDT"), 0, Out.CritDamageMult);
+		Out.CritEffect = R.GetFormKey(MakeTag("CRDT"), 8);
 		// FNAM: animation timings, then the projectile count (28) and the projectile it fires instead of its ammo's (29).
 		if (const FFormKey Override = R.GetFormKey(MakeTag("FNAM"), 29); !Override.IsNull()) Out.Projectile = Override;
 		// After the damage: sound level (4 bytes), then the sounds.
@@ -148,6 +151,7 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 		// Resistances to damage types other than physical, and the mods it comes with (armour's materials, linings).
 		ReadDamageTypes(R, Out);
 		ItemDefaultMods(R, Out.DefaultMods);
+		if (const FFormKey Ench = R.GetFormKey(MakeTag("EITM")); !Ench.IsNull()) Out.Enchantments.Add(Ench);
 	}
 	else if (R.Type == MakeTag("ALCH"))
 	{
@@ -372,6 +376,7 @@ bool CEData::DecodeMagicEffect(const FRecordData& R, FMagicEffectInfo& Out)
 	Out.HitShader = R.GetFormKey(D, 32);
 	R.Read(D, 60, Out.SecondValueWeight);
 	R.Read(D, 64, Out.Archetype);
+	Out.Perk = R.GetFormKey(D, 136);
 	Out.ActorValue = R.GetFormKey(D, 68);
 	Out.Projectile = R.GetFormKey(D, 72);
 	Out.Explosion = R.GetFormKey(D, 76);

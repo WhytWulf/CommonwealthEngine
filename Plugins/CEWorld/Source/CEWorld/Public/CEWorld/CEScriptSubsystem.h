@@ -535,6 +535,10 @@ public:
 	void SetActorBaseValue(const FFormKey& Reference, const FFormKey& Value, float Base, bool bIfUnset = false);
 	void SetActorCurrentValue(const FFormKey& Reference, const FFormKey& Value, float Current);
 	bool IsActorDead(const FFormKey& Reference) const;
+	/** Mods scripts fitted to an item someone carries (AttachModToInventoryItem: a legendary's), and a number that
+	 *  changes whenever any do. */
+	TArray<FFormKey> GetItemMods(const FFormKey& Holder, const FFormKey& Item) const;
+	uint32 GetItemModsRevision() const { return ItemModsRevision; }
 	/**
 	 * Containers and other non-character references' inventories (kept in the scripts' state, so saved with it):
 	 * on first use, the base's CNTO with leveled lists rolled (by the reference, so the same each new game).
@@ -577,7 +581,8 @@ public:
 	 * their own S.P.E.C.I.A.L., level and perks). Functions not known count as not holding.
 	 */
 	float ApplyPerkEntryPoint(const FFormKey& Owner, const TSet<FFormKey>& Perks, uint8 EntryPoint, float Value,
-		TConstArrayView<FFormKey> TabSubjects = {}, TFunction<TOptional<float>(const struct FCondition&)> OwnerValue = nullptr);
+		TConstArrayView<FFormKey> TabSubjects = {}, TFunction<TOptional<float>(const struct FCondition&)> OwnerValue = nullptr,
+		TFunction<TOptional<float>(int32 Tab, const struct FCondition&)> TabValue = nullptr);
 	/** Whether conditions hold for an owner, with OwnerValue first (see ApplyPerkEntryPoint); unknown functions as bUnknownHolds. */
 	bool OwnerConditionsHold(TConstArrayView<struct FCondition> Conditions, const FFormKey& Owner, bool bUnknownHolds,
 		const TFunction<TOptional<float>(const struct FCondition&)>& OwnerValue);
@@ -693,6 +698,7 @@ public:
 
 private:
 	uint32 FactionGeneration = 0;
+	uint32 ItemModsRevision = 1;
 	TSet<FFormKey> BrokenLights;
 	void SetEnabledImpl(const FFormKey& Reference, bool bEnabled, bool bHere);
 	bool EnsureVM();

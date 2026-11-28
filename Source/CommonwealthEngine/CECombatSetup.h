@@ -25,5 +25,7 @@ struct FCECombatSetup
 	TArray<TPair<FFormKey, float>> Values;
 	/** NPCs' perks (PRKR, from the template giving its spell list): creatures' and raiders' damage perks. */
 	TSet<FFormKey> Perks;
+	/** Its race's body parts (BPTD): where hits land, their multipliers and limbs. */
+	TArray<FBodyPartInfo> BodyParts;
 	FString EditorId;
 };

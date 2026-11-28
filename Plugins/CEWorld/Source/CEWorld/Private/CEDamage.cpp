@@ -111,3 +111,52 @@ float CEWorld::DefaultDifficultyMult(int32 Difficulty, bool bByPlayer)
 	const int32 D = FMath::Clamp(Difficulty, 0, 6);
 	return bByPlayer ? ByPlayer[D] : ToPlayer[D];
 }
+
+float CEWorld::FCEEquipmentEffects::ValueOf(const FFormKey& Value) const
+{
+	float Sum = 0.f;
+	for (const TPair<FFormKey, float>& V : Values) if (V.Key == Value) Sum += V.Value;
+	return Sum;
+}
+
+float CEWorld::FCEEquipmentEffects::ResistanceTo(const FFormKey& InType) const
+{
+	const FFormKey Type = InType.IsNull() ? PhysicalDamageType() : InType;
+	float Sum = 0.f;
+	for (const TPair<FFormKey, float>& R : Resistances) if (R.Key == Type) Sum += R.Value;
+	return Sum;
+}
+
+TArray<FFormKey> CEWorld::EnchantmentPerks(const FCEGameData& Data, const FFormKey& Enchantment)
+{
+	static FCriticalSection Lock;
+	static TMap<TPair<const FCEGameData*, FFormKey>, TArray<FFormKey>> Known;
+	FScopeLock Guard(&Lock);
+	const TPair<const FCEGameData*, FFormKey> Key(&Data, Enchantment);
+	if (const TArray<FFormKey>* Found = Known.Find(Key)) return *Found;
+	TArray<FFormKey> Perks;
+	FRecordData R;
+	FString Error;
+	FSpellInfo Spell;
+	if (Data.GetDatabase().Read(Enchantment, R, Error) && CEData::DecodeSpell(R, Spell))
+	{
+		for (const FEffectItem& E : Spell.Effects)
+		{
+			FRecordData ER;
+			FMagicEffectInfo Effect;
+			if (Data.GetDatabase().Read(E.Effect, ER, Error) && CEData::DecodeMagicEffect(ER, Effect) && !Effect.Perk.IsNull()) Perks.AddUnique(Effect.Perk);
+		}
+	}
+	Known.Add(Key, Perks);
+	return Perks;
+}
+
+void CEWorld::AddEquipmentEffects(const FCEGameData& Data, const FItemRecordInfo& Item, FCEEquipmentEffects& Out)
+{
+	for (const FFormKey& K : Item.Keywords) Out.Keywords.AddUnique(K);
+	Out.Values.Append(Item.ActorValues);
+	for (const FFormKey& Ench : Item.Enchantments) for (const FFormKey& Perk : EnchantmentPerks(Data, Ench)) Out.Perks.Add(Perk);
+	if (Item.Kind != EItemKind::Apparel) return;
+	if (Item.ArmorRating > 0) Out.Resistances.Emplace(PhysicalDamageType(), float(Item.ArmorRating));
+	for (const TPair<FFormKey, int32>& T : Item.DamageTypes) Out.Resistances.Emplace(T.Key, float(T.Value));
+}

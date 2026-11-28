@@ -22,6 +22,7 @@
 #include "CEWorld/CEShotEffects.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CEScriptSubsystem.h"
 
 namespace
 {
@@ -85,8 +86,11 @@ bool ACECharacter::IsTactician() const
 
 void ACECharacter::KnowWeapons()
 {
-	if (Tactics.WeaponsRevision == InventoryRevision) return;
-	Tactics.WeaponsRevision = InventoryRevision;
+	// (Scripts fitting a mod to one of its weapons, a legendary's, counts as a change.)
+	const UCEScriptSubsystem* ModScripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const uint32 Revision = uint32(InventoryRevision) * 2654435761u + (ModScripts ? ModScripts->GetItemModsRevision() : 0);
+	if (Tactics.WeaponsRevision == Revision) return;
+	Tactics.WeaponsRevision = Revision;
 	Tactics.bHasRanged = Tactics.bHasMelee = Tactics.bHasThrown = false;
 	const TSharedPtr<const FCEGameData> Data = TacticsGameData(*this);
 	if (!Data) { Tactics.WeaponsRevision = MAX_uint32; return; }
@@ -94,7 +98,7 @@ void ACECharacter::KnowWeapons()
 	for (const FCEInventoryItem& Item : Inventory)
 	{
 		CEWorld::FCEWeaponUse Use;
-		if (!CEWorld::DescribeWeaponUse(*Data, Item.Item.ToKey(), Use)) continue;
+		if (!CEWorld::DescribeWeaponUse(*Data, Item.Item.ToKey(), Use, ItemModsOf(Item.Item.ToKey()))) continue;
 		const EWeaponAnimation A = Use.Info.Animation;
 		if (A == EWeaponAnimation::Mine) continue;
 		if (Use.bThrown)
@@ -217,6 +221,19 @@ void ACECharacter::TickFlights(float DeltaSeconds, double Now)
 				continue;
 			}
 			const FVector Where = bHit ? FVector(Hit.ImpactPoint) + FVector(Hit.ImpactNormal) * 10.0 : F.At;
+			// Struck square on: the round's own damage first (an explosive round's bullet; a missile's is little), then
+			// the blast.
+			if (ACECharacter* Struck = bHit ? Cast<ACECharacter>(Hit.GetActor()) : nullptr; Struck && !Struck->bDead && F.Damage > 0.f)
+			{
+				FCEHit Direct;
+				Direct.Damage = F.Typed;
+				if (Direct.Damage.IsEmpty()) Direct.Damage.Emplace(FFormKey(), F.Damage);
+				Direct.Weapon = F.Weapon;
+				Direct.bHasLine = true;
+				Direct.LineFrom = F.At - F.Velocity.GetSafeNormal() * 300.0;
+				Direct.LineTo = FVector(Hit.ImpactPoint) + F.Velocity.GetSafeNormal() * 60.0;
+				Struck->TakeHit(Direct, this);
+			}
 			if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->Explode(Where, F.Explosion, this, F.Weapon);
 			if (CombatLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: its %s goes off"), *GetScriptReference().ToString(), *F.Weapon.ToString());
 			Tactics.Flights.RemoveAtSwap(i);
@@ -231,6 +248,9 @@ void ACECharacter::TickFlights(float DeltaSeconds, double Now)
 				Landed.Damage = F.Typed;
 				if (Landed.Damage.IsEmpty()) Landed.Damage.Emplace(FFormKey(), FMath::Max(1.f, F.Damage));
 				Landed.Weapon = F.Weapon;
+				Landed.bHasLine = bHit;
+				Landed.LineFrom = F.At - F.Velocity.GetSafeNormal() * 300.0;
+				Landed.LineTo = FVector(Hit.ImpactPoint) + F.Velocity.GetSafeNormal() * 60.0;
 				Victim->TakeHit(Landed, this);
 			}
 			else if (bHit) if (UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this)) Breaking->DamageAt(Hit, FMath::Max(1.f, F.Damage), this);
@@ -509,6 +529,12 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 		if (Shot.Damage.IsEmpty()) Shot.Damage.Emplace(FFormKey(), FMath::Max(1.f, Use.Damage));
 		Shot.Weapon = Use.Weapon;
 		Shot.Scale = Use.bFlame ? float(Use.ShotInterval) * 4.f : 1.f;
+		if (!Use.bFlame)
+		{
+			Shot.bHasLine = true;
+			Shot.LineFrom = Muzzle;
+			Shot.LineTo = End + (End - Muzzle).GetSafeNormal() * 60.0;
+		}
 		Victim->TakeHit(Shot, this);
 		// Caught in the flames: a chance each moment of catching alight.
 		if (Use.bFlame && FMath::FRand() < 0.08f) Victim->SetOnFire(5.f, FMath::Max(3.f, Use.Damage * 0.5f), this);

@@ -108,6 +108,9 @@ struct FCEScriptState
 	TMap<FFormKey, TArray<TPair<FFormKey, int32>>> AppliedAliases;
 	/** ObjectReference.AttachMod / RemoveMod: object mods scripts put on placed references. */
 	TMap<FFormKey, TArray<FFormKey>> ReferenceMods;
+	/** ObjectReference.AttachModToInventoryItem: mods fitted to items someone carries (holder -> item -> mods; a
+	 *  legendary's). They go with the item when it moves to another inventory. */
+	TMap<FFormKey, TMap<FFormKey, TArray<FFormKey>>> ItemMods;
 	/** Location.SetKeywordData(keyword, value): (location, keyword) -> value. */
 	TMap<TPair<FFormKey, FFormKey>, float> LocationKeywordData;
 	/** Form.SetName: names scripts gave forms (shown instead of the record's FULL). */

@@ -82,7 +82,8 @@ bool UCEScriptSubsystem::OwnerConditionsHold(TConstArrayView<FCondition> Conditi
 static TAutoConsoleVariable<bool> CVarPerksLog(TEXT("ce.Perks.Log"), false, TEXT("Logs every perk entry point applied: the perk, its function, the value before and after."));
 
 float UCEScriptSubsystem::ApplyPerkEntryPoint(const FFormKey& Owner, const TSet<FFormKey>& Perks, uint8 EntryPoint, float Value,
-	TConstArrayView<FFormKey> TabSubjects, TFunction<TOptional<float>(const FCondition&)> OwnerValue)
+	TConstArrayView<FFormKey> TabSubjects, TFunction<TOptional<float>(const FCondition&)> OwnerValue,
+	TFunction<TOptional<float>(int32 Tab, const FCondition&)> TabValue)
 {
 	struct FMatch { const FPerkRecord::FEffect* Effect; FFormKey Perk; };
 	TArray<FMatch> Matches;
@@ -108,7 +109,13 @@ float UCEScriptSubsystem::ApplyPerkEntryPoint(const FFormKey& Owner, const TSet<
 			else
 			{
 				const FFormKey Subject = TabSubjects.IsValidIndex(Tab - 1) ? TabSubjects[Tab - 1] : FFormKey();
-				bHolds = !Subject.IsNull() && ScriptConditions(E.Tabs[Tab], Subject, FFormKey(), false);
+				// The caller's answers first (an item's instance: its mods' keywords), and EPIsDamageType (736: the
+				// subject is the damage type).
+				bHolds = !Subject.IsNull() && OwnerConditionsHold(E.Tabs[Tab], Subject, false, [&](const FCondition& C) -> TOptional<float>
+				{
+					if (C.Function == 736) return Subject == C.Param1Form ? 1.f : 0.f;
+					return TabValue ? TabValue(Tab, C) : TOptional<float>();
+				});
 			}
 		}
 		if (!bHolds) continue;
@@ -122,7 +129,16 @@ float UCEScriptSubsystem::ApplyPerkEntryPoint(const FFormKey& Owner, const TSet<
 					E.Function, E.Value, WasValue, Value);
 			}
 		};
-		const float ActorValue = E.ParamForm.IsNull() ? 0.f : GetActorValue(Owner, E.ParamForm);
+		// The owner's actor value (its own answer first: what its equipment gives it counts).
+		float ActorValue = 0.f;
+		if (!E.ParamForm.IsNull())
+		{
+			FCondition Ask;
+			Ask.Function = 14;
+			Ask.Param1Form = E.ParamForm;
+			const TOptional<float> Own = OwnerValue ? OwnerValue(Ask) : TOptional<float>();
+			ActorValue = Own.IsSet() ? Own.GetValue() : GetActorValue(Owner, E.ParamForm);
+		}
 		switch (E.Function)
 		{
 		case 1: Value = E.Value; break;                                         // Set Value

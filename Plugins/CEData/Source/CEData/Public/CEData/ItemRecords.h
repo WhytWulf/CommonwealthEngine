@@ -64,6 +64,15 @@ struct CEDATA_API FItemRecordInfo
 	/** DAMA by type (DMGT, amount): a weapon's damage of each type (on top of Damage, which is physical); apparel's
 	 *  resistance to each (on top of ArmorRating, which is against physical). Mods change them (ApplyWeaponMods, ApplyArmorMods). */
 	TArray<TPair<FFormKey, int32>> DamageTypes;
+	/** Enchantments it carries (EITM, and those its mods add: a legendary's): effects on whoever it strikes, or (an
+	 *  effect giving a perk) on whoever wields or wears it. */
+	TArray<FFormKey> Enchantments;
+	/** Actor values its mods give its wielder or wearer (OMOD ActorValues: armour piercing's ArmorPenetration, a
+	 *  legendary's own value). */
+	TArray<TPair<FFormKey, float>> ActorValues;
+	/** Weapons (CRDT, mods' CriticalDamageMult and CritEffect): a critical hit's damage multiplier and its spell. */
+	float CritDamageMult = 2.f;
+	FFormKey CritEffect;
 	int32 TotalDamage() const { return Damage + TypedDamage; }
 	/** DNAM flags (0x8000 automatic, 0x20000 can't drop, 0x80000 embedded...). */
 	uint32 WeaponFlags = 0;
@@ -177,6 +186,8 @@ struct CEDATA_API FMagicEffectInfo
 	uint32 Flags = 0;
 	uint32 Archetype = 0;
 	FFormKey ResistValue, ActorValue, SecondActorValue, HitShader, Projectile, Explosion, AssociatedItem;
+	/** The perk it gives whoever has it (DATA: equipped legendaries' and armour piercing's effects). */
+	FFormKey Perk;
 	float SecondValueWeight = 0.f;
 	uint32 CastingType = 0, Delivery = 0;
 	TArray<FFormKey> Keywords;

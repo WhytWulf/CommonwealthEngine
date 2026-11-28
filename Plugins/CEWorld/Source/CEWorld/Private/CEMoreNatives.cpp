@@ -298,6 +298,22 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		TArray<FFormKey>* Mods = State->ReferenceMods.Find(Self(C));
 		C.Result = SV::MakeBool(Mods && Mods->Remove(ArgForm(C, 0)) > 0);
 	});
+	// Mods on items someone carries (a legendary's: the legendary quest fits one to an actor's weapon or armour).
+	V.RegisterNative(Ref, TEXT("AttachModToInventoryItem"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Item = ArgForm(C, 0), Mod = ArgForm(C, 1);
+		C.Result = SV::MakeBool(!Item.IsNull() && !Mod.IsNull());
+		if (Item.IsNull() || Mod.IsNull()) return;
+		State->ItemMods.FindOrAdd(Self(C)).FindOrAdd(Item).AddUnique(Mod);
+		++ItemModsRevision;
+	});
+	V.RegisterNative(Ref, TEXT("RemoveModFromInventoryItem"), [this, Self](FNativeCall& C)
+	{
+		TMap<FFormKey, TArray<FFormKey>>* Held = State->ItemMods.Find(Self(C));
+		TArray<FFormKey>* Mods = Held ? Held->Find(ArgForm(C, 0)) : nullptr;
+		C.Result = SV::MakeBool(Mods && Mods->Remove(ArgForm(C, 1)) > 0);
+		++ItemModsRevision;
+	});
 	V.RegisterNative(Ref, TEXT("RemoveAllMods"), [this, Self](FNativeCall& C) { State->ReferenceMods.Remove(Self(C)); });
 	V.RegisterNative(Ref, TEXT("GetAllMods"), [this, Self](FNativeCall& C)
 	{

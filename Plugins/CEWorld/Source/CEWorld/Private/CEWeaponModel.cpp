@@ -103,6 +103,29 @@ FString CEWorld::FirstPersonPartModel(const FCEGameData& Data, const FString& Mo
 	return Data.GetVfs().Exists(Candidate) ? Candidate : Model;
 }
 
+namespace
+{
+	/** Mods' form lists (keywords, enchantments): 0 set / 2 add put it on, 1 removes it. */
+	void ChangeForms(TArray<FFormKey>& Forms, const FObjectModInfo::FProperty& P)
+	{
+		if (P.Form.IsNull()) return;
+		if (P.Function == 1) Forms.Remove(P.Form);
+		else Forms.AddUnique(P.Form);
+	}
+	/** Mods' actor values (form + float): 0 set, 1 remove, 2 add. */
+	void ChangeValues(TArray<TPair<FFormKey, float>>& Values, const FObjectModInfo::FProperty& P)
+	{
+		if (P.Form.IsNull() || P.ValueType != 6) return;
+		float X = 0.f;
+		FMemory::Memcpy(&X, &P.Value2, 4);
+		const int32 At = Values.IndexOfByPredicate([&](const TPair<FFormKey, float>& V) { return V.Key == P.Form; });
+		if (P.Function == 1) { if (At != INDEX_NONE) Values.RemoveAt(At); return; }
+		if (At == INDEX_NONE) Values.Emplace(P.Form, X);
+		else if (P.Function == 0) Values[At].Value = X;
+		else Values[At].Value += X;
+	}
+}
+
 void CEWorld::ApplyWeaponMods(const FCEGameData& Data, FItemRecordInfo& Weapon, TConstArrayView<FFormKey> Attached)
 {
 	AttachMods(Data, Weapon.DefaultMods, Attached);
@@ -169,6 +192,18 @@ void CEWorld::ApplyWeaponMods(const FCEGameData& Data, FItemRecordInfo& Weapon, 
 					CEData::ChangeDamageType(Weapon.DamageTypes, P.Form, int32(P.Value2), P.Function);
 					bDamageMods = true;
 				}
+				// What a mod adds to the weapon itself: keywords (31; a legendary's, a grip's), enchantments (65), actor
+				// values for its wielder (94), the critical multiplier (90) and critical effect (62).
+				else if (P.Property == 31) ChangeForms(Weapon.Keywords, P);
+				else if (P.Property == 65) ChangeForms(Weapon.Enchantments, P);
+				else if (P.Property == 94) ChangeValues(Weapon.ActorValues, P);
+				else if (P.Property == 90 && P.ValueType == 1)
+				{
+					float X = 0.f;
+					FMemory::Memcpy(&X, &P.Value1, 4);
+					Weapon.CritDamageMult = P.Function == 0 ? X : P.Function == 1 ? Weapon.CritDamageMult * (1.f + X) : Weapon.CritDamageMult + X;
+				}
+				else if (P.Property == 62 && !P.Form.IsNull()) Weapon.CritEffect = P.Function == 1 ? FFormKey() : P.Form;
 			}
 		});
 		if (bDamageMods)
@@ -328,6 +363,9 @@ void CEWorld::ApplyArmorMods(const FCEGameData& Data, FItemRecordInfo& Armor, TC
 				bRatingMods = true;
 			}
 			else if (P.Property == 9 && !P.Form.IsNull()) CEData::ChangeDamageType(Armor.DamageTypes, P.Form, int32(P.Value2), P.Function);
+			else if (P.Property == 0) ChangeForms(Armor.Enchantments, P);
+			else if (P.Property == 3) ChangeForms(Armor.Keywords, P);
+			else if (P.Property == 10) ChangeValues(Armor.ActorValues, P);
 		}
 	});
 	if (bRatingMods) Armor.ArmorRating = FMath::Max(0, FMath::RoundToInt(Base * (1.f + Percent) + Flat));

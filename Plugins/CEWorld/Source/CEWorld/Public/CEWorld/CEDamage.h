@@ -46,8 +46,28 @@ namespace CEWorld
 
 	/** A weapon's damage by type, its mods applied (ApplyWeaponMods): physical first, then its DAMA types. */
 	CEWORLD_API TArray<TPair<FFormKey, float>> WeaponDamageByType(const FItemRecordInfo& Weapon);
-	/** What worn apparel adds to resisting a type (its mods applied): rating for physical, DAMA for others. */
+	/** What worn apparel adds to resisting a type (its default mods applied): rating for physical, DAMA for others. */
 	CEWORLD_API float WornResistance(const FCEGameData& Data, TConstArrayView<FFormKey> Worn, const FFormKey& Type);
+
+	/**
+	 * What someone's equipment gives them, as the game applies an equipped weapon's and worn apparel's instance data:
+	 * keywords (WornHasKeyword: a legendary's, armour's), actor values (mods' ActorValues: ArmorPenetration, a
+	 * legendary's value), perks (enchantments whose effects give one: legendaries, armour piercing), and the
+	 * resistances worn apparel adds per damage type (physical: their ratings).
+	 */
+	struct CEWORLD_API FCEEquipmentEffects
+	{
+		TArray<FFormKey> Keywords;
+		TArray<TPair<FFormKey, float>> Values;
+		TSet<FFormKey> Perks;
+		TArray<TPair<FFormKey, float>> Resistances;
+		float ValueOf(const FFormKey& Value) const;
+		float ResistanceTo(const FFormKey& Type) const;
+	};
+	/** Adds an item's (its mods applied: ApplyWeaponMods / ApplyArmorMods) to Out; apparel adds its resistances. */
+	CEWORLD_API void AddEquipmentEffects(const FCEGameData& Data, const FItemRecordInfo& Item, FCEEquipmentEffects& Out);
+	/** The perks an enchantment's effects give (MGEF DATA's perk). */
+	CEWORLD_API TArray<FFormKey> EnchantmentPerks(const FCEGameData& Data, const FFormKey& Enchantment);
 
 	/**
 	 * The difficulty (Game.GetDifficulty: 0 very easy, 1 easy, 2 normal, 3 hard, 4 very hard, 5 survival, 6 the

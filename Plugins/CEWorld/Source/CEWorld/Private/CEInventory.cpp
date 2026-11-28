@@ -161,11 +161,11 @@ TArray<FCEInventoryItem> CEWorld::RollEntries(const FCEGameData& Data, const TAr
 	return Items;
 }
 
-bool CEWorld::DescribeWeaponUse(const FCEGameData& Data, const FFormKey& Weapon, FCEWeaponUse& Out)
+bool CEWorld::DescribeWeaponUse(const FCEGameData& Data, const FFormKey& Weapon, FCEWeaponUse& Out, TConstArrayView<FFormKey> Attached)
 {
 	Out = FCEWeaponUse();
 	if (!ReadItem(Data, Weapon, Out.Info) || Out.Info.Kind != EItemKind::Weapon) return false;
-	ApplyWeaponMods(Data, Out.Info);
+	ApplyWeaponMods(Data, Out.Info, Attached);
 	Out.Weapon = Weapon;
 	Out.Damage = float(Out.Info.TotalDamage());
 	Out.Capacity = Out.Info.Capacity;

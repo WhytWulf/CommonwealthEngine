@@ -68,6 +68,24 @@ struct CEDATA_API FRaceCombatInfo
 	FFormKey UnarmedWeapon;
 	TArray<FActorAttack> Attacks;
 	TArray<TPair<FFormKey, float>> Values;
+	/** GNAM: its body parts (BPTD): where a hit lands, and each part's damage multiplier and limb condition. */
+	FFormKey BodyPartData;
+};
+
+/** One body part (BPTD BPNN + BPND): the node it's on, what a hit there does, the limb condition value it wears down. */
+struct CEDATA_API FBodyPartInfo
+{
+	enum : uint8 { Torso = 0, Head1 = 1, Eye = 2, Head2 = 5, Brain = 16, Weapon = 17, Root = 18, COM = 19, Pelvis = 20, Camera = 21, OffsetRoot = 22 };
+	FString Node;
+	float DamageMult = 1.f;
+	uint8 Flags = 0;
+	uint8 PartType = Torso;
+	/** The share of the actor's health the limb has (its condition falls by damage over that). */
+	uint8 HealthPercent = 0;
+	FFormKey Condition;
+	/** Whether a hit can land on it (not the camera, the weapon, roots). */
+	bool IsTarget() const { return PartType != Weapon && PartType != Root && PartType != Camera && PartType != OffsetRoot && PartType != 2 && PartType != 3 && PartType != 4 && PartType != 25 && PartType != COM; }
+	bool IsHead() const { return PartType == Head1 || PartType == Head2 || PartType == Eye || PartType == Brain; }
 };
 
 enum class EFactionReaction : uint8 { Neutral = 0, Enemy = 1, Ally = 2, Friend = 3 };
@@ -118,6 +136,8 @@ namespace CEData
 {
 	CEDATA_API bool DecodeNpcCombat(const FRecordData& Record, FNpcCombatInfo& Out);
 	CEDATA_API bool DecodeRaceCombat(const FRecordData& Record, FRaceCombatInfo& Out);
+	/** A BPTD's parts. */
+	CEDATA_API bool DecodeBodyParts(const FRecordData& Record, TArray<FBodyPartInfo>& Out);
 	CEDATA_API bool DecodeFaction(const FRecordData& Record, FFactionInfo& Out);
 	/**
 	 * XOWN (a reference's or a cell's): its owner (an NPC_ or a FACT) and whether taking it is no crime (the flags

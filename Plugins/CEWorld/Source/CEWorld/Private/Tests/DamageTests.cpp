@@ -2,6 +2,7 @@
 #include "Misc/AutomationTest.h"
 #include "CEWorld/CEDamage.h"
 #include "CEData/ItemRecords.h"
+#include "CEData/CombatRecords.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -50,6 +51,28 @@ bool FCEDamageTest::RunTest(const FString&)
 	TestEqual(TEXT("normal"), CEWorld::DefaultDifficultyMult(2, true), 1.f);
 	TestEqual(TEXT("very hard to player"), CEWorld::DefaultDifficultyMult(4, false), 2.f);
 	TestEqual(TEXT("suffix"), FString(CEWorld::DifficultySuffix(3)), FString(TEXT("H")));
+
+	// What equipment gives: values summed (two mods' ArmorPenetration), resistances by type (null: physical).
+	CEWorld::FCEEquipmentEffects Gear;
+	const FFormKey Penetration(FName(TEXT("Fallout4.esm")), 0x097341);
+	Gear.Values.Emplace(Penetration, 30.f);
+	Gear.Values.Emplace(Penetration, 10.f);
+	Gear.Resistances.Emplace(CEWorld::PhysicalDamageType(), 12.f);
+	Gear.Resistances.Emplace(Energy, 5.f);
+	Gear.Resistances.Emplace(CEWorld::PhysicalDamageType(), 3.f);
+	TestEqual(TEXT("values add"), Gear.ValueOf(Penetration), 40.f);
+	TestEqual(TEXT("physical (null type)"), Gear.ResistanceTo(FFormKey()), 15.f);
+	TestEqual(TEXT("energy"), Gear.ResistanceTo(Energy), 5.f);
+	TestEqual(TEXT("none of fire"), Gear.ResistanceTo(Fire), 0.f);
+
+	// Body parts a hit lands on: limbs and the head, not the eye (look-at), camera, root or weapon.
+	FBodyPartInfo Part;
+	Part.PartType = 1; TestTrue(TEXT("head"), Part.IsTarget());
+	Part.PartType = 10; TestTrue(TEXT("leg"), Part.IsTarget());
+	Part.PartType = 0; TestTrue(TEXT("torso"), Part.IsTarget());
+	Part.PartType = 2; TestFalse(TEXT("eye"), Part.IsTarget());
+	Part.PartType = 21; TestFalse(TEXT("camera"), Part.IsTarget());
+	Part.PartType = 17; TestFalse(TEXT("weapon"), Part.IsTarget());
 	return true;
 }
 

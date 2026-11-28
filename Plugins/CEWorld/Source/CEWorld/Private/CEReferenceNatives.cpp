@@ -623,8 +623,26 @@ void UCEScriptSubsystem::NotifyItemMoved(const FFormKey& Container, const FFormK
 {
 	using SV = CEScript::FScriptValue;
 	if (!State || Container.IsNull() || Count <= 0) return;
+	// A modded item (a legendary) taken from someone keeps its mods with whoever has it now.
+	if (bRemoved && !Other.IsNull())
+	{
+		if (TMap<FFormKey, TArray<FFormKey>>* From = State->ItemMods.Find(Container); From && From->Contains(Item))
+		{
+			TArray<FFormKey>& To = State->ItemMods.FindOrAdd(Other).FindOrAdd(Item);
+			if (To.IsEmpty()) To = (*From)[Item];
+			From->Remove(Item);
+			++ItemModsRevision;
+		}
+	}
 	SendInventoryEvent(Container, bRemoved ? FName(TEXT("OnItemRemoved")) : FName(TEXT("OnItemAdded")), Item,
 		{ FormValue(Item, TEXT("Form")), SV::MakeInt(Count), SV(), FormValue(Other, TEXT("ObjectReference")) });
+}
+
+TArray<FFormKey> UCEScriptSubsystem::GetItemMods(const FFormKey& Holder, const FFormKey& Item) const
+{
+	const TMap<FFormKey, TArray<FFormKey>>* Held = State ? State->ItemMods.Find(Holder) : nullptr;
+	const TArray<FFormKey>* Mods = Held ? Held->Find(Item) : nullptr;
+	return Mods ? *Mods : TArray<FFormKey>();
 }
 
 UCEScriptSubsystem::FLock UCEScriptSubsystem::GetLock(const FFormKey& Reference) const

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The character's inventory, equipping, and the weapon in its hand.
 #include "CECharacter.h"
+#include "CommonwealthEngine.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEGameState.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -196,9 +197,60 @@ TArray<FString> ACECharacter::WeaponKeywords()
 TArray<FFormKey> ACECharacter::GetAttachedWeaponMods() const
 {
 	TArray<FFormKey> Out;
-	if (WeaponModsFor.ToKey().IsNull() || WeaponModsFor.ToKey() != EquippedWeapon.ToKey()) return Out;
-	for (const FCEFormRef& Mod : WeaponMods) Out.Add(Mod.ToKey());
+	if (!WeaponModsFor.ToKey().IsNull() && WeaponModsFor.ToKey() == EquippedWeapon.ToKey())
+	{
+		for (const FCEFormRef& Mod : WeaponMods) Out.Add(Mod.ToKey());
+	}
+	// And what scripts fitted to it (a legendary's).
+	if (const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr; Scripts && !EquippedWeapon.ToKey().IsNull())
+	{
+		for (const FFormKey& Mod : Scripts->GetItemMods(GetScriptReference(), EquippedWeapon.ToKey())) Out.AddUnique(Mod);
+	}
 	return Out;
+}
+
+TArray<FFormKey> ACECharacter::ItemModsOf(const FFormKey& Item) const
+{
+	if (!Item.IsNull() && Item == EquippedWeapon.ToKey()) return GetAttachedWeaponMods();
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	return Scripts ? Scripts->GetItemMods(GetScriptReference(), Item) : TArray<FFormKey>();
+}
+
+const CEWorld::FCEEquipmentEffects& ACECharacter::GetEquipmentEffects() const
+{
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	uint64 Key = (uint64(uint32(InventoryRevision)) << 32) ^ (Scripts ? Scripts->GetItemModsRevision() : 0) ^ (uint64(GetTypeHash(EquippedWeapon.ToKey())) << 7)
+		^ uint64(GetTypeHash(Appearance.Worn.Num()));
+	// (And the workbench's mods on its weapon, and what it wears.)
+	for (const FCEFormRef& Mod : WeaponMods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey());
+	for (const FCEFormRef& Worn : Appearance.Worn) Key = Key * 1099511628211ull + GetTypeHash(Worn.ToKey());
+	if (EquipmentCache && EquipmentCacheKey == Key) return *EquipmentCache;
+	EquipmentCache = MakeShared<CEWorld::FCEEquipmentEffects>();
+	EquipmentCacheKey = Key;
+	const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+	if (!Data) { EquipmentCacheKey = 0; return *EquipmentCache; }
+	FItemRecordInfo Info;
+	if (!EquippedWeapon.ToKey().IsNull() && CEWorld::ReadItem(*Data, EquippedWeapon.ToKey(), Info))
+	{
+		CEWorld::ApplyWeaponMods(*Data, Info, GetAttachedWeaponMods());
+		CEWorld::AddEquipmentEffects(*Data, Info, *EquipmentCache);
+		static IConsoleVariable* CombatLogVar = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Combat.Log"));
+		if (CombatLogVar && CombatLogVar->GetBool())
+		{
+			FString Ench;
+			for (const FFormKey& E : Info.Enchantments) Ench += E.ToString() + TEXT(" ");
+			UE_LOG(LogCommonwealth, Log, TEXT("Equipment %s: %s with enchantments [%s]: %d perks, %d values, %d keywords"), *GetScriptReference().ToString(), *Info.EditorId,
+				*Ench, EquipmentCache->Perks.Num(), EquipmentCache->Values.Num(), EquipmentCache->Keywords.Num());
+		}
+	}
+	for (const FCEFormRef& Worn : Appearance.Worn)
+	{
+		FItemRecordInfo Apparel;
+		if (!CEWorld::ReadItem(*Data, Worn.ToKey(), Apparel) || Apparel.Kind != EItemKind::Apparel) continue;
+		CEWorld::ApplyArmorMods(*Data, Apparel, ItemModsOf(Worn.ToKey()));
+		CEWorld::AddEquipmentEffects(*Data, Apparel, *EquipmentCache);
+	}
+	return *EquipmentCache;
 }
 
 void ACECharacter::AttachWeaponMod(const FFormKey& Mod)

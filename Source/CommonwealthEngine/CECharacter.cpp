@@ -213,6 +213,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, EquippedWeapon);
 	DOREPLIFETIME(ACECharacter, WeaponMods);
 	DOREPLIFETIME(ACECharacter, WeaponModsFor);
+	DOREPLIFETIME(ACECharacter, Rads);
 	DOREPLIFETIME(ACECharacter, bWeaponDrawn);
 	DOREPLIFETIME(ACECharacter, Health);
 	DOREPLIFETIME(ACECharacter, HealthMax);
@@ -296,6 +297,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 	{
 		// NAF scene actors are held by their scene: no fighting or wandering off.
 		if (bOnFire) TickBurning(Now);
+		if (!IsNpc() && !bDead) TickRadiation();
 		const bool bFighting = !NafPart.bActive && TickCombat(DeltaSeconds, Now);
 		if (IsNpc() && !bFighting && !bDead && !NafPart.bActive) TickSandbox(DeltaSeconds);
 	}
@@ -722,21 +724,25 @@ void ACECharacter::SetAppearance(const FCEAppearance& NewAppearance)
 	if (!Scripts || !Data) return;
 	// The host's player changing sex at the mirror: the prologue swaps the spouse beside them.
 	if (!IsNpc() && IsLocallyControlled() && Previous.IsSet() && Previous.bFemale != Appearance.bFemale) Scripts->OnPlayerSexChanged(Appearance.bFemale);
-	auto EnchantmentOf = [&](const FFormKey& Item)
+	// Its own and its mods' (a legendary's); effects that give a perk work through GetEquipmentEffects instead.
+	auto EnchantmentsOf = [&](const FFormKey& Item)
 	{
-		FRecordData R;
-		FString Error;
-		return Data->GetDatabase().Read(Item, R, Error) ? R.GetFormKey(CEData::MakeTag("EITM")) : FFormKey();
+		FItemRecordInfo Info;
+		TArray<FFormKey> Out;
+		if (!CEWorld::ReadItem(*Data, Item, Info) || Info.Kind != EItemKind::Apparel) return Out;
+		CEWorld::ApplyArmorMods(*Data, Info, ItemModsOf(Item));
+		for (const FFormKey& E : Info.Enchantments) if (CEWorld::EnchantmentPerks(*Data, E).IsEmpty()) Out.Add(E);
+		return Out;
 	};
 	for (const FCEFormRef& Was : Previous.Worn)
 	{
 		if (Appearance.Worn.Contains(Was)) continue;
-		if (const FFormKey E = EnchantmentOf(Was.ToKey()); !E.IsNull()) Scripts->DispelSpell(GetScriptReference(), E);
+		for (const FFormKey& E : EnchantmentsOf(Was.ToKey())) Scripts->DispelSpell(GetScriptReference(), E);
 	}
 	for (const FCEFormRef& Now : Appearance.Worn)
 	{
 		if (Previous.Worn.Contains(Now)) continue;
-		if (const FFormKey E = EnchantmentOf(Now.ToKey()); !E.IsNull()) Scripts->CastSpell(E, GetScriptReference(), GetScriptReference(), 1.f, true);
+		for (const FFormKey& E : EnchantmentsOf(Now.ToKey())) Scripts->CastSpell(E, GetScriptReference(), GetScriptReference(), 1.f, true);
 	}
 }
 

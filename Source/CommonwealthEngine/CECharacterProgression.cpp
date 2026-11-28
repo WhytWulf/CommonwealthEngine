@@ -49,33 +49,47 @@ TOptional<float> ACECharacter::OwnConditionValue(const FCondition& C) const
 	{
 	case 14: case 277: // GetValue, GetBaseValue: S.P.E.C.I.A.L.
 		if (IsSpecial(C.Param1Form, Index)) return float(Special.IsValidIndex(Index) ? Special[Index] : 1);
-		return TOptional<float>();
+		return CombatConditionValue(C);
 	case 80: return float(Progression.Level); // GetLevel
-	case 286: return IsSneaking() ? 1.f : 0.f; // IsSneaking (sneak attack perks)
-	case 448: return GetPerkSet().Contains(C.Param1Form) ? 1.f : 0.f; // HasPerk
-	default: return TOptional<float>();
+	case 448: return (GetPerkSet().Contains(C.Param1Form) || GetEquipmentEffects().Perks.Contains(C.Param1Form)) ? 1.f : 0.f; // HasPerk
+	default: return CombatConditionValue(C);
 	}
 }
 
-float ACECharacter::ApplyPerks(uint8 EntryPoint, float Value, TConstArrayView<FFormKey> Tabs) const
+float ACECharacter::ApplyPerks(uint8 EntryPoint, float Value, TConstArrayView<FFormKey> Tabs, const TArray<FFormKey>* WeaponKeywords) const
 {
 	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 	if (!Scripts) return Value;
 	TWeakObjectPtr<const ACECharacter> Self(this);
-	if (IsNpc())
+	// The weapon's instance (its mods' keywords: a pipe gun made a rifle, a legendary's) for conditions on it.
+	TFunction<TOptional<float>(int32, const FCondition&)> TabValue;
+	if (WeaponKeywords)
 	{
-		// Its record's perks and what scripts gave it (AddPerk); conditions on itself read its own values.
-		TSet<FFormKey> Perks = Scripts->GetPerks(GetScriptReference());
-		if (CombatSetup) Perks.Append(CombatSetup->Perks);
-		if (Perks.IsEmpty()) return Value;
-		return Scripts->ApplyPerkEntryPoint(GetScriptReference(), Perks, EntryPoint, Value, Tabs, [Self](const FCondition& C) -> TOptional<float>
+		// The weapon's tab: the subject that is a WEAP record (the others are references: attacker, target).
+		int32 WeaponTab = INDEX_NONE;
+		for (int32 i = 0; i < Tabs.Num() && WeaponTab == INDEX_NONE; ++i)
 		{
-			if (!Self.IsValid() || (C.Function != 14 && C.Function != 277)) return TOptional<float>();
-			return Self->CombatValue(C.Param1Form);
-		});
+			FRecordData R;
+			if (!Tabs[i].IsNull() && Scripts->ReadRecord(Tabs[i], R) && R.Type == CEData::MakeTag("WEAP")) WeaponTab = i + 1;
+		}
+		if (WeaponTab != INDEX_NONE)
+		{
+			const TArray<FFormKey> Keywords = *WeaponKeywords;
+			TabValue = [Keywords, WeaponTab](int32 Tab, const FCondition& C) -> TOptional<float>
+			{
+				if (Tab != WeaponTab || (C.Function != 560 && C.Function != 682)) return TOptional<float>();
+				return Keywords.Contains(C.Param1Form) ? 1.f : 0.f;
+			};
+		}
 	}
-	return Scripts->ApplyPerkEntryPoint(UCEScriptSubsystem::PlayerReference(), GetPerkSet(), EntryPoint, Value, Tabs,
-		[Self](const FCondition& C) { return Self.IsValid() ? Self->OwnConditionValue(C) : TOptional<float>(); });
+	// Its perks: the player's taken ones, an NPC's record's and scripts'; and what its equipment gives (legendaries).
+	TSet<FFormKey> Perks = IsNpc() ? Scripts->GetPerks(GetScriptReference()) : GetPerkSet();
+	if (IsNpc() && CombatSetup) Perks.Append(CombatSetup->Perks);
+	Perks.Append(GetEquipmentEffects().Perks);
+	if (Perks.IsEmpty()) return Value;
+	const FFormKey PerkOwner = IsNpc() ? GetScriptReference() : UCEScriptSubsystem::PlayerReference();
+	return Scripts->ApplyPerkEntryPoint(PerkOwner, Perks, EntryPoint, Value, Tabs,
+		[Self](const FCondition& C) { return Self.IsValid() ? Self->OwnConditionValue(C) : TOptional<float>(); }, TabValue);
 }
 
 bool ACECharacter::PerkRequirementsMet(const FFormKey& Rank, FString* WhyNot) const
