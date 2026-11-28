@@ -216,6 +216,14 @@ public:
 	/** A reference's animation passed a text key / finished a sequence (from the cell's animated objects). */
 	void OnAnimationEvent(const FFormKey& Reference, const FString& Event);
 	/**
+	 * The player's character changed sex (character creation). At the mirror (Game.SetInChargen) the game tells the
+	 * scripts (the player's SwitchesToFemale / SwitchesToMale and ChargenSkeletonReset graph events): the prologue
+	 * swaps the spouse standing beside the player then. Switching back puts the actors those scripts enabled,
+	 * disabled or moved where they were for that sex.
+	 */
+	void OnPlayerSexChanged(bool bFemale);
+	bool IsInCharGen() const { return bInCharGen; }
+	/**
 	 * Placed objects' own behaviour graphs (their model's BSBehaviorGraphExtraData: the cryopod, consoles, the vault
 	 * gear door), run for their events: made when first sent an event or listened to. Send: false if the reference
 	 * has no graph. What they raise reaches scripts as the object's animation events.
@@ -310,6 +318,8 @@ public:
 	TFunction<bool(const TArray<FString>& Prompts, TFunction<void(int32 Choice)> OnChosen)> ShowDialogueChoices;
 	/** A scene's packages for an actor while its action runs (empty: back to its own). */
 	TFunction<void(const FFormKey& Actor, const TArray<FFormKey>& Packages)> SetScenePackages;
+	/** Whether an actor is on its way somewhere its package sends it (a scene's package action lasts until it arrives). */
+	TFunction<bool(const FFormKey& Actor)> IsActorTravelling;
 	/** Actor.EvaluatePackage: the actor picks its package again now, and walks its procedure tree afresh (an ambusher sprung). */
 	TFunction<void(const FFormKey& Actor)> EvaluatePackage;
 
@@ -724,6 +734,13 @@ private:
 	uint64 MovieStack = 0;
 	double MovieStartedAt = -1.0;
 	bool bInPlayBink = false;
+	/** Game.SetInChargen (saving and waiting off): character creation at the mirror. */
+	bool bInCharGen = false;
+	/** References scripts enabled, disabled or moved during character creation. */
+	TSet<FFormKey> CharGenTouched;
+	/** How the actors round the player stood for each sex (0 male, 1 female) when the player last left it. */
+	struct FCharGenActor { bool bDisabled = false; bool bPlaced = false; FPlacement At; };
+	TMap<FFormKey, FCharGenActor> CharGenSides[2];
 	TMap<FFormKey, TSharedPtr<struct FCESceneRun>> SceneRuns;
 	/** Lines being said: who, and what says the next when it's over (a skip calls it early). */
 	struct FActiveLine

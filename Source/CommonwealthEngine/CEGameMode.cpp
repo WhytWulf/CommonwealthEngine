@@ -337,6 +337,11 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			if (ACECharacter* Body = Find(Actor)) Body->SetScenePackages(Packages);
 		};
+		Scripts->IsActorTravelling = [Find](const FFormKey& Actor)
+		{
+			const ACECharacter* Body = Find(Actor);
+			return Body && !Body->IsDead() && Body->IsTravellingForPackage();
+		};
 		Scripts->EvaluatePackage = [Find](const FFormKey& Actor)
 		{
 			if (ACECharacter* Body = Find(Actor)) Body->EvaluatePackageNow();

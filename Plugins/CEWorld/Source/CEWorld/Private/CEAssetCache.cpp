@@ -1471,6 +1471,9 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 				UStaticMesh* PartMesh = M.Groups.IsValidIndex(Part + 1) ? BuildGroup(M.Groups[Part + 1]) : nullptr;
 				Model.HiddenParts.Add(M.Groups.IsValidIndex(Part + 1) && M.Groups[Part + 1].bPlaceholder);
 				Model.PartMeshes.Add(PartMesh);
+				int32 Order = INDEX_NONE;
+				for (const FNifShape& Shape : M.Nif.Shapes) if (Shape.Part == Part) Order = FMath::Max(Order, Shape.DrawOrder);
+				Model.PartDrawOrder.Add(Order);
 				if (PartMesh)
 				{
 					PartMeshes.Add(PartMesh);

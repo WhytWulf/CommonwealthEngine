@@ -137,6 +137,13 @@ void UCEScriptSubsystem::RegisterPlayerNatives()
 		C.bPending = true;
 	});
 	V.RegisterNative(Game, TEXT("ShowSPECIALMenu"), [ShowMenu](FNativeCall&) { ShowMenu(TEXT("SPECIALMenu")); });
+	// SetInChargen(disable saving, disable waiting, show controls-disabled message): the prologue's mirror.
+	V.RegisterNative(Game, TEXT("SetInChargen"), [this](FNativeCall& C)
+	{
+		const bool bWas = bInCharGen;
+		bInCharGen = (C.Args.Num() > 0 && C.Args[0].AsBool()) || (C.Args.Num() > 1 && C.Args[1].AsBool());
+		if (bInCharGen && !bWas) { CharGenTouched.Reset(); CharGenSides[0].Reset(); CharGenSides[1].Reset(); }
+	});
 	V.RegisterNative(Game, TEXT("ShowPipboyPlugin"), [](FNativeCall&) {});
 	V.RegisterNative(TEXT("ScriptObject"), TEXT("RegisterForMenuOpenCloseEvent"), [this](FNativeCall& C)
 	{

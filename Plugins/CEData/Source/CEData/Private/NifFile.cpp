@@ -564,7 +564,8 @@ namespace
 				{
 					return false;
 				}
-				if (Cycle == 0 && ReadFloatRate(Interpolator, OutRate))
+				// Stepped keys are a flipbook the sequence plays frame by frame (see the shape's part track), not a scroll.
+				if (Cycle == 0 && !IsSteppedFloat(Interpolator) && ReadFloatRate(Interpolator, OutRate))
 				{
 					return true;
 				}
@@ -634,6 +635,30 @@ namespace
 		}
 
 		/** Average rate of change (per second) of a NiFloatInterpolator's keys; false if it has fewer than two. */
+		/** A shader float controller's controlled variable (NiTimeController, then interpolator, then the variable); MAX_uint32 if unreadable. */
+		uint32 ShaderControllerVariable(int32 Controller) const
+		{
+			if (!Blocks.IsValidIndex(Controller)) return MAX_uint32;
+			FNifReader R(Bytes, Blocks[Controller].Offset, Blocks[Controller].Offset + Blocks[Controller].Size);
+			R.Skip(4 + 2 + 16 + 4 + 4); // next, flags, frequency / phase / start / stop, target, interpolator
+			const uint32 Variable = R.Get<uint32>();
+			return R.Ok() ? Variable : MAX_uint32;
+		}
+
+		/** Whether a NiFloatInterpolator's keys are stepped (constant keys: a flipbook's frames, not a smooth scroll). */
+		bool IsSteppedFloat(int32 InterpolatorIndex) const
+		{
+			if (!Blocks.IsValidIndex(InterpolatorIndex) || Blocks[InterpolatorIndex].Type != TEXT("NiFloatInterpolator")) return false;
+			FNifReader IR(Bytes, Blocks[InterpolatorIndex].Offset, Blocks[InterpolatorIndex].Offset + Blocks[InterpolatorIndex].Size);
+			IR.Get<float>();
+			const int32 Data = IR.Get<int32>();
+			if (!IR.Ok() || !Blocks.IsValidIndex(Data) || Blocks[Data].Type != TEXT("NiFloatData")) return false;
+			FNifReader R(Bytes, Blocks[Data].Offset, Blocks[Data].Offset + Blocks[Data].Size);
+			const uint32 Num = R.Get<uint32>();
+			const uint32 KeyType = Num > 0 ? R.Get<uint32>() : 0;
+			return R.Ok() && KeyType == 5;
+		}
+
 		bool ReadFloatRate(int32 InterpolatorIndex, float& OutRate) const
 		{
 			FFloatKeys Keys;
@@ -1294,7 +1319,7 @@ namespace
 				for (uint32 i = 0; i < NumBlocks && R.Ok(); ++i)
 				{
 					const int32 Interpolator = R.Get<int32>();
-					R.Get<int32>();    // controller
+					const int32 Controller = R.Get<int32>();
 					R.Get<uint8>();    // priority
 					const FString Node = GetString(R.Get<int32>());
 					R.Get<int32>();    // property type
@@ -1318,6 +1343,22 @@ namespace
 						TPair<FString, FNifTrack>* Existing = Tracks.FindByPredicate([&](const TPair<FString, FNifTrack>& T) { return T.Key == Node; });
 						if (!Existing) Existing = &Tracks.Emplace_GetRef(Node, FNifTrack());
 						Existing->Value.Visible = MoveTemp(Keys);
+						continue;
+					}
+					// A shape's texture offset stepped by the sequence (a TV's picture: frames of an atlas, each news line
+					// its own run of them). The shape is moved to a part of its own so its offset can follow the keys.
+					if (!Node.IsEmpty() && (ControllerType == TEXT("BSEffectShaderPropertyFloatController") || ControllerType == TEXT("BSLightingShaderPropertyFloatController")))
+					{
+						const uint32 Variable = ShaderControllerVariable(Controller);
+						const bool bEffect = ControllerType == TEXT("BSEffectShaderPropertyFloatController");
+						const bool bU = Variable == (bEffect ? 6u : 20u), bV = Variable == (bEffect ? 8u : 22u);
+						if (!bU && !bV) continue;
+						TArray<TPair<float, float>> Keys;
+						ReadFloatKeyList(Interpolator, Keys);
+						if (Keys.IsEmpty()) continue;
+						TPair<FString, FNifTrack>* Existing = Tracks.FindByPredicate([&](const TPair<FString, FNifTrack>& T) { return T.Key == Node; });
+						if (!Existing) Existing = &Tracks.Emplace_GetRef(Node, FNifTrack());
+						(bU ? Existing->Value.UOffset : Existing->Value.VOffset) = MoveTemp(Keys);
 						continue;
 					}
 					if (!Blocks.IsValidIndex(Interpolator) || Blocks[Interpolator].Type != TEXT("NiTransformInterpolator") || Node.IsEmpty())
@@ -1445,6 +1486,35 @@ namespace
 				if (Text.StartsWith(Named)) return Text.Mid(Named.Len());
 			}
 			return FString();
+		}
+
+		/** A block's place among its nearest BSOrderedNode ancestor's children (the branch it's in), or INDEX_NONE. */
+		int32 OrderedDrawIndex(int32 Block) const
+		{
+			int32 Child = Block;
+			for (int32 Depth = 0; Depth < 256; ++Depth)
+			{
+				const int32* Parent = ChildParent.Find(Child);
+				if (!Parent || !Blocks.IsValidIndex(*Parent)) return INDEX_NONE;
+				if (Blocks[*Parent].Type == TEXT("BSOrderedNode"))
+				{
+					FNifReader R(Bytes, Blocks[*Parent].Offset, Blocks[*Parent].Offset + Blocks[*Parent].Size);
+					R.Get<int32>(); // name
+					const uint32 NumExtra = R.Get<uint32>();
+					R.Skip(int64(NumExtra) * 4);
+					R.Get<int32>(); // controller
+					uint32 Flags = 0;
+					ReadAvObject(R, Flags);
+					const uint32 NumChildren = R.Get<uint32>();
+					for (uint32 i = 0; i < NumChildren && R.Ok() && i < 100000; ++i)
+					{
+						if (R.Get<int32>() == Child) return int32(i);
+					}
+					return INDEX_NONE;
+				}
+				Child = *Parent;
+			}
+			return INDEX_NONE;
 		}
 
 		static bool IsNodeType(const FString& T)
@@ -1657,6 +1727,7 @@ namespace
 				World = FNifXform();
 			}
 			Shape.Part = Part;
+			Shape.DrawOrder = OrderedDrawIndex(int32(&B - Blocks.GetData()));
 			R.Skip(16);                                 // bounding sphere
 			const int32 SkinRef = R.Get<int32>();
 			const int32 ShaderRef = R.Get<int32>();
@@ -2154,6 +2225,18 @@ float FNifEmitterTrack::SampleBirthRate(float Time, float Default) const
 		}
 	}
 	return BirthRate.Last().Value;
+}
+
+float FNifTrack::SampleHeld(const TArray<TPair<float, float>>& Keys, float Time)
+{
+	if (Keys.IsEmpty()) return 0.f;
+	float Value = Keys[0].Value;
+	for (const TPair<float, float>& Key : Keys)
+	{
+		if (Key.Key > Time + 1e-4f) break;
+		Value = Key.Value;
+	}
+	return Value;
 }
 
 bool FNifTrack::SampleVisible(float Time) const

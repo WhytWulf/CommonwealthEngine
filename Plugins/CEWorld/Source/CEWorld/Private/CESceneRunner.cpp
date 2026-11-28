@@ -37,6 +37,8 @@ struct FCESceneRun
 		double DoneAt = -1.0;
 		double NextLoopAt = -1.0;
 		bool bBusy = false;
+		/** Package: from when to ask whether its actor has got where it was sent. */
+		double ArrivalCheckFrom = -1.0;
 	};
 	TArray<FActionState> Actions;
 	/** The player's last choice (0 positive, 1 negative, 2 neutral, 3 question), for NPC response actions. */
@@ -195,6 +197,7 @@ void UCEScriptSubsystem::BeginScene(const TSharedPtr<FCESceneRun>& Run)
 		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s gives way to %s (an actor they share)"), *Other->Record.EditorId, *Run->Record.EditorId);
 		EndScene(Other);
 	}
+	if (Run->Record.StageOnBegin >= 0) SetQuestStage(Run->Record.Quest, Run->Record.StageOnBegin);
 	RunSceneFragment(*Run, 0);
 	// Begin fragments may stop it again.
 	if (Run->bEnded) return;
@@ -227,6 +230,7 @@ void UCEScriptSubsystem::EndScene(const TSharedPtr<FCESceneRun>& Run)
 	if (Run->bWaiting) return;
 	if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s ends"), *Run->Record.EditorId);
 	RunSceneFragment(*Run, 1);
+	if (Run->Record.StageOnEnd >= 0) SetQuestStage(Run->Record.Quest, Run->Record.StageOnEnd);
 }
 
 bool UCEScriptSubsystem::IsSceneActionComplete(const FFormKey& Scene, int32 ActionIndex) const
@@ -340,7 +344,14 @@ void UCEScriptSubsystem::StartAction(const TSharedPtr<FCESceneRun>& Run, int32 I
 	}
 	case EAction::Package:
 		if (SetScenePackages && !Actor.IsNull()) SetScenePackages(Actor, A.Packages);
-		St.bDone = true;
+		// Done once its actor has got where the package sends them (the Vault-Tec rep walking over to ring the
+		// doorbell); a package that keeps them where they are (wait, sandbox, sit) is done at once. Four minutes at most.
+		if (IsActorTravelling && !Actor.IsNull())
+		{
+			St.ArrivalCheckFrom = Clock + 0.5;
+			St.DoneAt = Clock + 240.0;
+		}
+		else St.bDone = true;
 		break;
 	case EAction::Timer:
 		// A minimum of 0 means no random range: the timer runs its full length (the mirror scene's 3 s timer must outlast the opening's 0.1 s wait).
@@ -438,6 +449,11 @@ void UCEScriptSubsystem::TickScenes()
 			const FSceneRecord::FAction& A = S.Actions[i];
 			FCESceneRun::FActionState& St = Run->Actions[i];
 			if (!St.bStarted) continue;
+			if (St.ArrivalCheckFrom >= 0.0 && !St.bDone && Clock >= St.ArrivalCheckFrom)
+			{
+				const FFormKey Actor = SceneActor(*Run, A.Alias);
+				if (Actor.IsNull() || !IsActorTravelling || !IsActorTravelling(Actor)) St.bDone = true;
+			}
 			if (St.DoneAt >= 0.0 && Clock >= St.DoneAt && !St.bDone)
 			{
 				St.bDone = true;
@@ -488,6 +504,14 @@ FFormKey UCEScriptSubsystem::PickInfo(const FFormKey& Topic, const FFormKey& Spe
 {
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	if (!Data || Topic.IsNull()) return FFormKey();
+	// The topic's quest's dialogue conditions hold for every line of it (a companion's quest: only they say its lines).
+	FRecordData TopicRecord;
+	const FFormKey TopicQuest = ReadRecord(Topic, TopicRecord) ? TopicRecord.GetFormKey(CEData::MakeTag("QNAM")) : FFormKey();
+	if (const FQuestRecord* Q = TopicQuest.IsNull() ? nullptr : QuestRecord(TopicQuest); Q && Q->Conditions.Num()
+		&& !ScriptConditions(Q->Conditions, Speaker, TopicQuest, bUnknownHolds))
+	{
+		return FFormKey();
+	}
 	TArray<FFormKey> Holding;
 	bool bRandom = false;
 	for (const FFormKey& Info : Data->GetDatabase().GetTopicInfos(Topic))

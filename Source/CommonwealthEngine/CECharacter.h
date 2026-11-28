@@ -715,6 +715,8 @@ private:
 public:
 	/** A scene's packages, run before its own while the scene's action lasts (empty: its own again). */
 	void SetScenePackages(const TArray<FFormKey>& Packages);
+	/** On its way somewhere its package sends it (scenes wait for it to arrive). */
+	bool IsTravellingForPackage() const { return Activity == EActivity::Travel; }
 	/** The game's EvaluatePackage: picks its package again and walks its procedure tree afresh. */
 	void EvaluatePackageNow();
 	/** Takes up the packages its quest aliases give it now (between a scene's and its own). */

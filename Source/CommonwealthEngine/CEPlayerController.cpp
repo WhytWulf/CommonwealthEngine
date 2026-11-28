@@ -110,6 +110,7 @@ namespace
 		virtual const TCHAR* GetDebugName() const override { return TEXT("CEConsoleKey"); }
 	};
 
+static TAutoConsoleVariable<int32> CVarTestAutoDialogue(TEXT("ce.Test.AutoDialogue"), -1, TEXT("Test runs: pick this dialogue choice by itself 1.5 s after the choices show (-1 off)."));
 	TAutoConsoleVariable<float> CVarPipboyLightHold(TEXT("ce.PipboyLight.HoldTime"), 0.4f, TEXT("Seconds Tab is held to switch the Pip-Boy light (a shorter press opens the Pip-Boy)."));
 
 	/** Esc opens and closes the menus, whatever has keyboard focus (the menus themselves take it). */
@@ -1183,7 +1184,13 @@ void ACEPlayerController::pipclick(float X, float Y)
 
 void ACEPlayerController::ClientOpenMenu_Implementation(const FString& Menu)
 {
-	if (!FrontEnd || !FrontEnd->OpenScriptMenu(Menu)) ServerMenuClosed(Menu);
+	if (!FrontEnd || !FrontEnd->OpenScriptMenu(Menu)) { ServerMenuClosed(Menu); return; }
+	// Unattended test runs: the SPECIAL menu is taken as it is after a moment.
+	if (Menu.Equals(TEXT("SPECIALMenu"), ESearchCase::IgnoreCase) && CVarTestAutoDialogue.GetValueOnGameThread() >= 0 && GetWorld())
+	{
+		FTimerHandle Handle;
+		GetWorld()->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [this] { closemenu(); }), 2.f, false);
+	}
 }
 
 void ACEPlayerController::ClientSetMenuValue_Implementation(const FString& Menu, const FString& Path, const FString& Value)
@@ -1279,6 +1286,16 @@ void ACEPlayerController::ClientDialogueChoices_Implementation(int32 Id, const T
 	PendingDialogue = Id;
 	if (FrontEnd) FrontEnd->ShowDialogueChoices(Id, Prompts);
 	else ServerMessageBoxChosen(Id, 0);
+	// Unattended test runs: answer by themselves after a moment.
+	static const IConsoleVariable* Auto = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Test.AutoDialogue"));
+	if (const int32 Pick = Auto ? Auto->GetInt() : -1; Pick >= 0 && GetWorld())
+	{
+		FTimerHandle Handle;
+		GetWorld()->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [this, Id, Pick]
+		{
+			if (PendingDialogue == Id) dialoguepick(Pick);
+		}), 1.5f, false);
+	}
 }
 
 void ACEPlayerController::dialoguepick(int32 Choice)

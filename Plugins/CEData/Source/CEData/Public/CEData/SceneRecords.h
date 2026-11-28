@@ -83,6 +83,10 @@ struct CEDATA_API FSceneRecord
 	FString EditorId;
 	uint32 Flags = 0;
 	FFormKey Quest;
+	/** Parent quest stage set when the whole scene begins / ends (-1 none): the prologue's coffee scene moves the
+	 *  story on (stage 70) as it ends. */
+	int16 StageOnBegin = -1;
+	int16 StageOnEnd = -1;
 	TArray<FPhase> Phases;
 	TArray<FActor> Actors;
 	TArray<FAction> Actions;

@@ -40,6 +40,8 @@ class CEWORLD_API ACECellActor : public AActor
 public:
 	/** The ray tracing scene on only where it's used (hardware Lumen), unless ce.Render.RayTracing says otherwise. */
 	static void UpdateRayTracing(bool bLumen);
+	/** Screen-space ambient occlusion as the game has it (contact shading in corners, under furniture), off under Lumen. */
+	static void ApplyAmbientOcclusion(struct FPostProcessSettings& Settings, bool bLumen);
 	ACECellActor();
 	/** Trigger volumes' collision object type ("Trigger" in DefaultEngine.ini): not world geometry, so traces for walls pass them. */
 	static constexpr ECollisionChannel TriggerChannel = ECC_GameTraceChannel1;
@@ -413,6 +415,8 @@ private:
 		TArray<bool> KeyedHidden;
 		/** What each part's own visibility keys last said (hidden), before its parents are taken into account. */
 		TArray<bool> OwnHidden;
+		/** Texture offsets the sequence's keys last set on parts (by part), so they're only set when they change. */
+		TMap<int32, FVector2f> PartUV;
 		bool bOpen = false;
 		/** Sequence and time the parts are posed at (null = rest pose, i.e. closed). */
 		const struct FNifSequence* Pose = nullptr;

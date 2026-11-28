@@ -435,6 +435,7 @@ bool UCEScriptSubsystem::IsDisabled(const FFormKey& Reference) const
 
 void UCEScriptSubsystem::SetEnabled(const FFormKey& Reference, bool bEnabled)
 {
+	if (bInCharGen) CharGenTouched.Add(Reference);
 	SetEnabledImpl(Reference, bEnabled, true);
 }
 
@@ -703,4 +704,39 @@ void UCEScriptSubsystem::StartGameQuests()
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %d quests, %d start game enabled (%d didn't start: a required alias found nothing), in %.0f ms"), Quests.Num(),
 		ToStart.Num(), Refused, (FPlatformTime::Seconds() - Begin) * 1000.0);
+}
+
+void UCEScriptSubsystem::OnPlayerSexChanged(bool bFemale)
+{
+	if (!bInCharGen) return;
+	const FFormKey Player = PlayerReference();
+	const int32 Left = bFemale ? 0 : 1, Now = bFemale ? 1 : 0;
+	// How things stand for the sex being left: everyone near the player (the first time, before any script has swapped
+	// anyone), and whatever scripts have touched since.
+	TArray<FFormKey> Keys;
+	FPlacement Here;
+	if (FindActorsNear && LocateReference(Player, Here)) Keys = FindActorsNear(Here.Position, 1500.f, false);
+	for (const FFormKey& K : CharGenTouched) Keys.AddUnique(K);
+	for (const TPair<FFormKey, FCharGenActor>& K : CharGenSides[Now]) Keys.AddUnique(K.Key);
+	Keys.Remove(Player);
+	TMap<FFormKey, FCharGenActor>& Was = CharGenSides[Left];
+	for (const FFormKey& K : Keys)
+	{
+		FCharGenActor A;
+		A.bDisabled = IsDisabled(K);
+		A.bPlaced = !A.bDisabled && LocateReference(K, A.At);
+		Was.Add(K, A);
+	}
+	// Back to a sex the player had: the actors scripts changed stand as they did then.
+	int32 Restored = 0;
+	for (const TPair<FFormKey, FCharGenActor>& K : CharGenSides[Now])
+	{
+		if (!CharGenTouched.Contains(K.Key)) continue;
+		if (IsDisabled(K.Key) != K.Value.bDisabled) SetEnabledImpl(K.Key, !K.Value.bDisabled, true);
+		if (K.Value.bPlaced && MoveCharacter) MoveCharacter(K.Key, K.Value.At);
+		++Restored;
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Character creation: player now %s (%d actors kept, %d put back)"), bFemale ? TEXT("female") : TEXT("male"), Keys.Num(), Restored);
+	OnAnimationEvent(Player, bFemale ? TEXT("SwitchesToFemale") : TEXT("SwitchesToMale"));
+	OnAnimationEvent(Player, TEXT("ChargenSkeletonReset"));
 }

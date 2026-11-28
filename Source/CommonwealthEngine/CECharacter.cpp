@@ -697,6 +697,8 @@ void ACECharacter::SetAppearance(const FCEAppearance& NewAppearance)
 	FString DataError;
 	const TSharedPtr<const FCEGameData> Data = WorldData && WorldData->IsGameDataReady() ? WorldData->GetGameData(DataError) : nullptr;
 	if (!Scripts || !Data) return;
+	// The host's player changing sex at the mirror: the prologue swaps the spouse beside them.
+	if (!IsNpc() && IsLocallyControlled() && Previous.IsSet() && Previous.bFemale != Appearance.bFemale) Scripts->OnPlayerSexChanged(Appearance.bFemale);
 	auto EnchantmentOf = [&](const FFormKey& Item)
 	{
 		FRecordData R;
@@ -3951,6 +3953,15 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			}
 			if (Now > SandboxUntil || Now - SandboxProgressTime > 3.0)
 			{
+				// A package's travel stuck short of the spot but inside its radius (someone standing at the crib): there.
+				if (bTravel && Activity == EActivity::Travel && !bForceGreetOnArrival && !bPatrolOnArrival
+					&& FVector::Dist2D(GetActorLocation(), ActivityCentre) <= FMath::Max(ActivityRadius, 150.0))
+				{
+					if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: arrived (inside the package's radius, the last step blocked)"), *ActorReference.ToKey().ToString());
+					Done(0.5f, 1.f);
+					CompleteProcedure();
+					return;
+				}
 				if (bLog)
 				{
 					// What's in the way: a short sweep ahead.

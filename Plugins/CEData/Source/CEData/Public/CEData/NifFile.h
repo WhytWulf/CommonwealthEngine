@@ -146,7 +146,14 @@ struct CEDATA_API FNifTrack
 	TArray<TPair<float, float>> Scales;
 	/** Shown or not over time (NiVisController; held from each key; empty = shown): the Pip-Boy on Vault 111's skeleton goes. */
 	TArray<TPair<float, bool>> Visible;
+	/**
+	 * The part's texture offset over time (shader float controllers' U and V offset; held from each key): a TV's
+	 * picture stepping through the frames of its atlas. Empty: as its material has it.
+	 */
+	TArray<TPair<float, float>> UOffset;
+	TArray<TPair<float, float>> VOffset;
 	bool SampleVisible(float Time) const;
+	static float SampleHeld(const TArray<TPair<float, float>>& Keys, float Time);
 };
 
 /** A named NiControllerSequence of transform tracks ("Open", "Close", "Stage2", "Play01"...). */
@@ -277,6 +284,11 @@ struct CEDATA_API FNifShape
 	FString Name;
 	/** Moving part this shape belongs to (positions in that part's frame), or INDEX_NONE (mesh space). */
 	int32 Part = INDEX_NONE;
+	/**
+	 * Under a BSOrderedNode: its place in that node's children (drawn in that order, later on top: a TV's picture
+	 * layers, its glass over them), 0-based. INDEX_NONE: sorted by distance as usual.
+	 */
+	int32 DrawOrder = INDEX_NONE;
 	TArray<FVector3f> Positions;
 	TArray<FVector3f> Normals;
 	TArray<FVector2f> UVs;

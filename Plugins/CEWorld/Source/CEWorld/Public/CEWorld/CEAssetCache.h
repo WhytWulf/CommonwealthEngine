@@ -142,6 +142,8 @@ struct FCEAnimatedModel
 	TArray<FCESkinnedSection> Skinned;
 	TArray<FNifSequence> Sequences;
 	TArray<UStaticMesh*> PartMeshes;
+	/** Each part's place under a BSOrderedNode (FNifShape::DrawOrder: drawn in that order over each other), or INDEX_NONE. */
+	TArray<int32> PartDrawOrder;
 	/** Havok bodies and joints; shapes and frames are in part frames (see FNifMesh::Physics). */
 	FHavokPhysics Physics;
 	/** The dynamic body that moves a part, if any. */

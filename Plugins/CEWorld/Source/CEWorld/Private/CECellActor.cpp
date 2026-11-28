@@ -143,7 +143,11 @@ namespace
 	TAutoConsoleVariable<int32> CVarAmbientSRGB(TEXT("ce.AmbientSRGB"), 1,
 		TEXT("How to read the cell's ambient and fog colour bytes: 1 = sRGB, decoded to linear like light colours; 0 = plain 0-1 values (brighter, flatter)."));
 	TAutoConsoleVariable<float> CVarAmbientOcclusion(TEXT("ce.AmbientOcclusion"), 1.f,
-		TEXT("Screen-space ambient occlusion strength on the cell ambient (game-style lighting)."));
+		TEXT("Screen-space ambient occlusion strength on the ambient light, 0-1 (game-style lighting)."));
+	TAutoConsoleVariable<float> CVarAmbientOcclusionRadius(TEXT("ce.AmbientOcclusion.Radius"), 120.f,
+		TEXT("Ambient occlusion radius in cm (smaller: tighter contact shading in corners and under things)."));
+	TAutoConsoleVariable<float> CVarAmbientOcclusionPower(TEXT("ce.AmbientOcclusion.Power"), 2.5f,
+		TEXT("Ambient occlusion contrast (higher: darker creases)."));
 	TAutoConsoleVariable<int32> CVarAllShadows(TEXT("ce.AllLightsCastShadows"), 0,
 		TEXT("1 = every light casts shadows, not just the ones the game flags (more shadows, more GPU time)."));
 	TAutoConsoleVariable<int32> CVarDebugMeshes(TEXT("ce.Debug.Meshes"), 0,
@@ -294,6 +298,18 @@ void ACECellActor::UpdateRayTracing(bool bLumen)
 	}
 }
 
+void ACECellActor::ApplyAmbientOcclusion(FPostProcessSettings& S, bool bLumen)
+{
+	S.bOverride_AmbientOcclusionIntensity = S.bOverride_AmbientOcclusionRadius = S.bOverride_AmbientOcclusionPower = true;
+	S.bOverride_AmbientOcclusionQuality = S.bOverride_AmbientOcclusionStaticFraction = S.bOverride_AmbientOcclusionFadeDistance = true;
+	S.AmbientOcclusionIntensity = bLumen ? 0.f : FMath::Clamp(CVarAmbientOcclusion.GetValueOnGameThread(), 0.f, 1.f);
+	S.AmbientOcclusionRadius = FMath::Max(10.f, CVarAmbientOcclusionRadius.GetValueOnGameThread());
+	S.AmbientOcclusionPower = FMath::Clamp(CVarAmbientOcclusionPower.GetValueOnGameThread(), 0.1f, 8.f);
+	S.AmbientOcclusionQuality = 100.f;
+	S.AmbientOcclusionStaticFraction = 1.f;
+	S.AmbientOcclusionFadeDistance = 20000.f;
+}
+
 void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 {
 	const FCellLighting& L = List.Lighting;
@@ -304,7 +320,7 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 	FPostProcessSettings& S = PostProcess->Settings;
 	S.DynamicGlobalIlluminationMethod = bLumen ? EDynamicGlobalIlluminationMethod::Lumen : EDynamicGlobalIlluminationMethod::None;
 	S.ReflectionMethod = bLumen ? EReflectionMethod::Lumen : EReflectionMethod::ScreenSpace;
-	S.AmbientOcclusionIntensity = bLumen ? 0.f : FMath::Clamp(CVarAmbientOcclusion.GetValueOnGameThread(), 0.f, 1.f);
+	ApplyAmbientOcclusion(S, bLumen);
 	if (bLumen)
 	{
 		// Set by code, so the console or command line can still override either.
@@ -1026,6 +1042,8 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 					{
 						Component->SetupAttachment(RootComponent);
 					}
+					// Layers the model orders (a TV's pictures, then its glass): drawn over each other in that order.
+					if (Model->PartDrawOrder.IsValidIndex(p) && Model->PartDrawOrder[p] >= 0) Component->SetTranslucentSortPriority(1 + Model->PartDrawOrder[p]);
 					if (Model->HiddenParts.IsValidIndex(p) && Model->HiddenParts[p])
 					{
 						// Only carries a physics body; what it moves is drawn by the skin.
@@ -2037,12 +2055,51 @@ void ACECellActor::PoseAnimated(FAnimatedInstance& Instance) const
 					}
 					else
 					{
-						// Back: as the rooms have it (the next pass of room culling decides).
+						// Back: as the rooms have it (the next pass of room culling decides); with no rooms to cull by
+						// (exteriors: the pre-war house's TV pictures) there is no such pass, so shown now.
 						KeyedHiddenParts.Remove(TObjectKey<UPrimitiveComponent>(Component));
 						bVisibilityApplied = false;
+						if (CullRooms.Num() == 0) Component->SetVisibility(true);
 					}
 				}
 				Instance.KeyedHidden[p] = bGone;
+			}
+		}
+	}
+	// Texture offsets stepped by the sequence (a TV's picture flipping through its atlas): on that part's own materials.
+	if (Instance.Pose)
+	{
+		for (const FNifTrack& Track : Instance.Pose->Tracks)
+		{
+			if (Track.UOffset.IsEmpty() && Track.VOffset.IsEmpty()) continue;
+			UStaticMeshComponent* Component = Instance.Parts.IsValidIndex(Track.Part) ? Instance.Parts[Track.Part] : nullptr;
+			if (!Component) continue;
+			const FVector2f* Last = Instance.PartUV.Find(Track.Part);
+			FVector2f UV(Last ? Last->X : 0.f, Last ? Last->Y : 0.f);
+			bool bHaveU = Last != nullptr, bHaveV = Last != nullptr;
+			if (Track.UOffset.Num()) { UV.X = FNifTrack::SampleHeld(Track.UOffset, Instance.Time); bHaveU = true; }
+			if (Track.VOffset.Num()) { UV.Y = FNifTrack::SampleHeld(Track.VOffset, Instance.Time); bHaveV = true; }
+			if (Last && Last->Equals(UV, 1e-5f)) continue;
+			for (int32 m = 0; m < Component->GetNumMaterials(); ++m)
+			{
+				UMaterialInterface* Current = Component->GetMaterial(m);
+				UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(Current);
+				// Its own instance (the cached one is shared by every placement of the model).
+				if (!Mid || Mid->GetOuter() != Component) Mid = Current ? Component->CreateDynamicMaterialInstance(m, Current) : nullptr;
+				if (!Mid) continue;
+				FLinearColor Transform(0, 0, 1, 1);
+				Mid->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("UVTransform")), Transform);
+				if (bHaveU) Transform.R = UV.X;
+				if (bHaveV) Transform.G = UV.Y;
+				Mid->SetVectorParameterValue(TEXT("UVTransform"), Transform);
+			}
+			Instance.PartUV.Add(Track.Part, UV);
+			static const IConsoleVariable* GraphLog = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Scripts.LogObjectGraphs"));
+			if (GraphLog && GraphLog->GetBool())
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Animated %s: %s part %d (%s) uv %.4f %.4f, visible %d, hidden in game %d, keyed hidden %d, sort %d"), *Instance.Reference.ToString(),
+					*Instance.Pose->Name, Track.Part, *Instance.Model->Parts[Track.Part].Node, UV.X, UV.Y, Component->IsVisible(), Component->bHiddenInGame,
+					Instance.KeyedHidden.IsValidIndex(Track.Part) && Instance.KeyedHidden[Track.Part], Component->TranslucencySortPriority);
 			}
 		}
 	}

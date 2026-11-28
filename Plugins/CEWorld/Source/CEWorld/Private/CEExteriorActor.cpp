@@ -1739,6 +1739,7 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	// Distance fog, the game's formula (as indoors): amount = max * ((depth - near) / (far - near)) ^ power,
 	// colour from the weather's near fog colour to its far one.
 	FPostProcessSettings& Post = PostProcess->Settings;
+	ACECellActor::ApplyAmbientOcclusion(Post, Post.DynamicGlobalIlluminationMethod == EDynamicGlobalIlluminationMethod::Lumen);
 	if (!FogMaterial)
 	{
 		if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Fog.M_CE_Fog")))

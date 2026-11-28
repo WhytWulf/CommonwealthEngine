@@ -472,6 +472,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		P.Position += FVector3f(Float(C, 1, 0.f), Float(C, 2, 0.f), Float(C, 3, 0.f));
 		if (!Bool(C, 4, true)) P.Rotation = Mine.Rotation;
 		P.Scale = Mine.Scale;
+		if (bInCharGen) CharGenTouched.Add(Self(C));
 		if (MoveToReference && MoveToReference(Self(C), Target, P)) return;
 		Place(Self(C), P);
 		SetEnabled(Self(C), true);

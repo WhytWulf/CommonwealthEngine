@@ -121,6 +121,7 @@ bool CEData::DecodeScene(const FRecordData& R, FSceneRecord& Out)
 			continue;
 		}
 		if (Tag == MakeTag("PNAM")) { if (const uint32 Id = ScnGet<uint32>(B, 0)) Out.Quest = R.ResolveFormId(Id); }
+		else if (Tag == MakeTag("SCQS")) { Out.StageOnBegin = ScnGet<int16>(B, 0, -1); Out.StageOnEnd = ScnGet<int16>(B, 2, -1); }
 	}
 	Flush(R.Fields.Num());
 	return true;
