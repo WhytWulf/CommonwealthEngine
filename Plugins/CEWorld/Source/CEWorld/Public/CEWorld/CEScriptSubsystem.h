@@ -127,6 +127,9 @@ public:
 	bool HasScripts(const FFormKey& Reference) const;
 	/** BlockActivation: the reference's default activation (doors opening, travel) is skipped; OnActivate still runs. */
 	bool IsActivationBlocked(const FFormKey& Reference) const { return Blocked.Contains(Reference); }
+	/** BlockActivation(true, abHideActivateText = true): no prompt, and the player can't activate it at all (MQ101's
+	 *  front door until the doorbell). */
+	bool IsActivationHidden(const FFormKey& Reference) const { return BlockedHidden.Contains(Reference); }
 	/**
 	 * Whether a reference is disabled now: by a script, else as its record (or the world start) has it, and through
 	 * its enable parent chain (XESP; an "opposite" child is enabled while its parent is disabled).
@@ -934,6 +937,7 @@ private:
 	TSet<FFormKey> Bound;
 	TMap<TObjectKey<ACECellActor>, TArray<FFormKey>> CellScripted;
 	TSet<FFormKey> Blocked;
+	TSet<FFormKey> BlockedHidden;
 	/** Activate parents (XAPR) the other way round: parent -> references it activates too. */
 	TMap<FFormKey, TArray<FFormKey>> ActivateChildren;
 	int32 ActivationDepth = 0;

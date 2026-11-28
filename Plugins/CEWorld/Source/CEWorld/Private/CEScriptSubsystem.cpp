@@ -738,7 +738,9 @@ void UCEScriptSubsystem::RegisterGameNatives()
 	});
 	V.RegisterNative(Ref, TEXT("BlockActivation"), [this, Self](FNativeCall& C)
 	{
-		if (C.Args.Num() == 0 || C.Args[0].AsBool()) Blocked.Add(Self(C)); else Blocked.Remove(Self(C));
+		const bool bBlock = C.Args.Num() == 0 || C.Args[0].AsBool();
+		if (bBlock) Blocked.Add(Self(C)); else Blocked.Remove(Self(C));
+		if (bBlock && C.Args.Num() > 1 && C.Args[1].AsBool()) BlockedHidden.Add(Self(C)); else BlockedHidden.Remove(Self(C));
 	});
 	V.RegisterNative(Ref, TEXT("IsActivationBlocked"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(Blocked.Contains(Self(C))); });
 	V.RegisterNative(Ref, TEXT("SetOpen"), [this, Self](FNativeCall& C)

@@ -3574,8 +3574,14 @@ bool ACECharacter::HandleDoorsAhead(const FVector& Feet, double Now, bool bAhead
 				if (D.Key != SandboxOpenedDoors[i]) continue;
 				for (TActorIterator<APawn> P(GetWorld()); P && !bOccupied; ++P) bOccupied = D.Value.ExpandBy(120.0).IsInside(P->GetActorLocation());
 			}
-			if (!bOccupied) It->SetDoorOpen(SandboxOpenedDoors[i], false, true);
+			// Only a door it opened itself: one it found open stays open (the nursery door a script opened and blocked).
+			if (!bOccupied && !SandboxFoundOpenDoors.Contains(SandboxOpenedDoors[i]))
+			{
+				It->SetDoorOpen(SandboxOpenedDoors[i], false, true);
+				if (CVarSandboxLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: closes door %s behind it"), *ActorReference.ToKey().ToString(), *SandboxOpenedDoors[i].ToString());
+			}
 			IgnoreDoorParts(It->GetAnimatedComponents(SandboxOpenedDoors[i]), false);
+			SandboxFoundOpenDoors.Remove(SandboxOpenedDoors[i]);
 			SandboxOpenedDoors.RemoveAt(i);
 		}
 		// Ahead: the route's next 2.5 m crossing a door.
@@ -3601,9 +3607,10 @@ bool ACECharacter::HandleDoorsAhead(const FVector& Feet, double Now, bool bAhead
 			if (*Open || It->SetDoorOpen(Door.Key, true, true))
 			{
 				SandboxOpenedDoors.AddUnique(Door.Key);
+				if (*Open) SandboxFoundOpenDoors.Add(Door.Key);
 				IgnoreDoorParts(It->GetAnimatedComponents(Door.Key), true);
 				if (!*Open) SandboxDoorWaitUntil = Now + 0.8;
-				if (CVarSandboxLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: opens door %s"), *ActorReference.ToKey().ToString(), *Door.Key.ToString());
+				if (CVarSandboxLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: %s door %s"), *ActorReference.ToKey().ToString(), *Open ? TEXT("goes through open") : TEXT("opens"), *Door.Key.ToString());
 			}
 		}
 	}

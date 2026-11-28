@@ -1409,6 +1409,13 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		UE_LOG(LogCommonwealth, Log, TEXT("Activate: nothing in reach"));
 		return;
 	}
+	// Blocked with its activate text hidden: the player can't use it at all (no OnActivate either), as in the game
+	// (MQ101's front door until the doorbell: its alias script would open it to the salesman early).
+	if (const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>(); Scripts && !Result.Reference.IsNull() && Scripts->IsActivationHidden(Result.Reference))
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("Activate: %s can't be used now (blocked by script, prompt hidden)"), *Result.Reference.ToString());
+		return;
+	}
 	UE_LOG(LogCommonwealth, Log, TEXT("Activate: %s"), *Result.Description);
 	// A settlement's workbench: workshop mode (the game's own activation of workbenches).
 	if (ACEPlayerController* Builder = Cast<ACEPlayerController>(Who); Builder && !Result.Reference.IsNull())
