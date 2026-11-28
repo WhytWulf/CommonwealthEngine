@@ -237,7 +237,7 @@ public:
 	void OnAnimationFinished(const FFormKey& Reference, const FString& Sequence);
 
 	/** Plays a named animation on a reference, wherever its cell is; false if it has no such sequence. */
-	bool PlayAnimationOn(const FFormKey& Reference, const FString& Name);
+	bool PlayAnimationOn(const FFormKey& Reference, const FString& Name, bool bLogMissing = true);
 
 	/**
 	 * The game's characters, for natives that read or change how an actor looks (LooksMenu's Overlays and BodyGen
@@ -718,8 +718,10 @@ private:
 	void EnterPhase(const TSharedPtr<struct FCESceneRun>& Run, int32 Phase);
 	void StartAction(const TSharedPtr<struct FCESceneRun>& Run, int32 Index);
 	/** bUnknownHolds: a condition this engine can't evaluate counts as holding (scenes) or not (greetings: a line for a
-	 *  situation we can't see is worse than another). */
-	FFormKey PickInfo(const FFormKey& Topic, const FFormKey& Speaker, const FFormKey& Quest, bool bUnknownHolds = true);
+	 *  situation we can't see is worse than another). Target: who the line is said to (conditions run on the target);
+	 *  unset, those conditions are unknown. */
+	FFormKey PickInfo(const FFormKey& Topic, const FFormKey& Speaker, const FFormKey& Quest, bool bUnknownHolds = true,
+		const FFormKey& Target = FFormKey());
 	const struct FDialogueInfo* DialogueInfo(const FFormKey& Info);
 	FString InfoText(const FFormKey& Info, const struct FRecordText& Text) const;
 	FString InfoPrompt(const FFormKey& Info);
@@ -752,6 +754,8 @@ private:
 	TMap<int32, FActiveLine> ActiveLines;
 	/** Actors greeting the player (talked to, or force-greeting): a conversation until what they say is said. */
 	TMap<FFormKey, int32> Greeting;
+	/** The target of the dialogue line whose conditions are being tested (PickInfo), for conditions run on the target. */
+	FFormKey ConditionTarget;
 	int32 NextLineId = 1;
 	TMap<FFormKey, TSharedPtr<struct FDialogueInfo>> DialogueInfos;
 	TMap<FFormKey, FName> DialogueInfoPlugins;

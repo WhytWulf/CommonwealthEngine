@@ -553,14 +553,14 @@ void UCEScriptSubsystem::OnAnimationFinished(const FFormKey& Reference, const FS
 	}
 }
 
-bool UCEScriptSubsystem::PlayAnimationOn(const FFormKey& Reference, const FString& Name)
+bool UCEScriptSubsystem::PlayAnimationOn(const FFormKey& Reference, const FString& Name, bool bLogMissing)
 {
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
 	{
 		if (It->HasAnimated(Reference))
 		{
 			if (It->PlayAnimation(Reference, Name)) return true;
-			UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s has no animation '%s'"), *Reference.ToString(), *Name);
+			if (bLogMissing) UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s has no animation '%s'"), *Reference.ToString(), *Name);
 			return false;
 		}
 	}
@@ -780,8 +780,11 @@ void UCEScriptSubsystem::RegisterGameNatives()
 		if (PlayOnObjectGraph(Ref, Name)) return true;
 		const bool bGraph = HasObjectGraph(Ref);
 		// Taken by a graph that plays Havok clips (baby Shaun's moods): no NIF sequence to look for.
-		if (bGraph && ObjectGraph(Ref)->KnowsEvent(FName(*Name)) && !ObjectGraph(Ref)->GetActiveAnimation().StartsWith(TEXT("nif:"))) return true;
-		return PlayAnimationOn(Ref, Name) || bGraph;
+		const bool bKnown = bGraph && ObjectGraph(Ref)->KnowsEvent(FName(*Name));
+		if (bKnown && !ObjectGraph(Ref)->GetActiveAnimation().StartsWith(TEXT("nif:"))) return true;
+		// An event the graph lists but no state takes from where it is (the TV's IndianHeadBeep, EndOfTheWorldEnd):
+		// nothing changes, as in the game; a sequence of that name still plays if the model has one.
+		return PlayAnimationOn(Ref, Name, !bKnown) || bGraph;
 	};
 	V.RegisterNative(Ref, TEXT("PlayAnimation"), [Self, Play](FNativeCall& C)
 	{

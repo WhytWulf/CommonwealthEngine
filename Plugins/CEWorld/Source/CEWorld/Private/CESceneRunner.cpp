@@ -500,10 +500,12 @@ void UCEScriptSubsystem::TickScenes()
 	}
 }
 
-FFormKey UCEScriptSubsystem::PickInfo(const FFormKey& Topic, const FFormKey& Speaker, const FFormKey& Quest, bool bUnknownHolds)
+FFormKey UCEScriptSubsystem::PickInfo(const FFormKey& Topic, const FFormKey& Speaker, const FFormKey& Quest, bool bUnknownHolds,
+	const FFormKey& Target)
 {
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	if (!Data || Topic.IsNull()) return FFormKey();
+	TGuardValue<FFormKey> TargetGuard(ConditionTarget, Target);
 	// The topic's quest's dialogue conditions hold for every line of it (a companion's quest: only they say its lines).
 	FRecordData TopicRecord;
 	const FFormKey TopicQuest = ReadRecord(Topic, TopicRecord) ? TopicRecord.GetFormKey(CEData::MakeTag("QNAM")) : FFormKey();
@@ -673,15 +675,35 @@ bool UCEScriptSubsystem::Greet(const FFormKey& Speaker, TFunction<void()> OnDone
 		UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %d greeting topics (%.0f ms)"), GreetingTopics.Num(), (FPlatformTime::Seconds() - Start) * 1000.0);
 	}
 	const FCEQuests* Quests = GetQuests();
+	const FFormKey Player = PlayerReference();
+	// A greeting the player says (the game's player greetings: "Codsworth?" before the coffee): its line names the
+	// player as who says it, and the one spoken to as its target.
+	auto SaidByPlayer = [this](const FFormKey& Info)
+	{
+		const FDialogueInfo* I = DialogueInfo(Info);
+		if (!I) return false;
+		for (const FCondition& C : I->Conditions)
+		{
+			if (C.Function == 72 && C.RunOn == 0 && !C.IsOr() && C.Compare == FCondition::ECompare::Equal && C.Value == 1.f && C.Param1Form.LocalId == 0x7 && C.Param1Form.Plugin == FName(TEXT("Fallout4.esm"))) return true;
+		}
+		return false;
+	};
 	for (const TPair<FFormKey, FFormKey>& G : GreetingTopics)
 	{
 		if (!G.Value.IsNull() && Quests && !Quests->IsRunning(G.Value)) continue;
-		const FFormKey Info = PickInfo(G.Key, Speaker, G.Value, false);
+		FFormKey Says = Speaker;
+		FFormKey Info = PickInfo(G.Key, Speaker, G.Value, false, Player);
+		if (Info.IsNull() && Speaker != Player)
+		{
+			const FFormKey Mine = PickInfo(G.Key, Player, G.Value, false, Speaker);
+			if (!Mine.IsNull() && SaidByPlayer(Mine)) { Info = Mine; Says = Player; }
+		}
 		if (Info.IsNull()) continue;
-		UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s greets with %s (topic %s)"), *Speaker.ToString(), *Info.ToString(), *G.Key.ToString());
+		UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s greets with %s (topic %s%s)"), *Speaker.ToString(), *Info.ToString(), *G.Key.ToString(),
+			Says == Player ? TEXT(", said by the player") : TEXT(""));
 		// Talking with the player while it's said (a scene it starts takes over from there).
 		++Greeting.FindOrAdd(Speaker);
-		SayInfo(Speaker, Info, G.Value, false, [this, Speaker, OnDone = MoveTemp(OnDone)]()
+		SayInfo(Says, Info, G.Value, false, [this, Speaker, OnDone = MoveTemp(OnDone)]()
 		{
 			if (int32* Count = Greeting.Find(Speaker); Count && --*Count <= 0) Greeting.Remove(Speaker);
 			if (OnDone) OnDone();

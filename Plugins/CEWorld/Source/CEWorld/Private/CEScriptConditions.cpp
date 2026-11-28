@@ -101,11 +101,13 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	if (!State) return TOptional<float>();
 	FCEQuests* Quests = State->Quests.Get();
 	auto AliasRef = [&](int32 Id) { return Quests ? Quests->GetAlias(Quest, Id) : FFormKey(); };
-	// Run on: 0 subject, 2 a reference, 5 a quest alias (Param3); others (target, combat target, event data...) unknown.
+	// Run on: 0 subject, 1 the dialogue's target (when known), 2 a reference, 5 a quest alias (Param3); others
+	// (combat target, event data...) unknown.
 	FFormKey Subject;
 	switch (C.RunOn)
 	{
 	case 0: Subject = InSubject; break;
+	case 1: if (ConditionTarget.IsNull()) return TOptional<float>(); Subject = ConditionTarget; break;
 	case 2: Subject = C.Reference; break;
 	case 5: Subject = AliasRef(C.Param3); break;
 	default: return TOptional<float>();
