@@ -236,17 +236,20 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		int32 Out = -2;
 		FRecordData R;
 		if (ReadRecord(BaseOf(Reference), R)) Pairs<int8>(R, Tag("SNAM"), [&](const FFormKey& F, int8 Rank) { if (F == Faction) Out = Rank; });
-		return Out;
+		// Not by its base: an alias holding it may put it in the faction.
+		return Out >= 0 ? Out : AliasFactionRank(Reference, Faction);
 	};
 	V.RegisterNative(Actor, TEXT("GetFactionRank"), [this, Self, Rank](FNativeCall& C) { C.Result = SV::MakeInt(Rank(Self(C), ArgForm(C, 0))); });
 	V.RegisterNative(Actor, TEXT("IsInFaction"), [this, Self, Rank](FNativeCall& C) { C.Result = SV::MakeBool(Rank(Self(C), ArgForm(C, 0)) >= 0); });
-	V.RegisterNative(Actor, TEXT("SetFactionRank"), [this, Self, Int](FNativeCall& C) { State->FactionRanks.FindOrAdd(Self(C)).Add(ArgForm(C, 0), Int(C, 1, 0)); });
+	// (Each change is noted: characters fight by their factions as they now are.)
+	V.RegisterNative(Actor, TEXT("SetFactionRank"), [this, Self, Int](FNativeCall& C) { State->FactionRanks.FindOrAdd(Self(C)).Add(ArgForm(C, 0), Int(C, 1, 0)); NoteFactionChange(); });
 	V.RegisterNative(Actor, TEXT("AddToFaction"), [this, Self, Rank](FNativeCall& C)
 	{
 		if (Rank(Self(C), ArgForm(C, 0)) < 0) State->FactionRanks.FindOrAdd(Self(C)).Add(ArgForm(C, 0), 0);
+		NoteFactionChange();
 	});
-	V.RegisterNative(Actor, TEXT("RemoveFromFaction"), [this, Self](FNativeCall& C) { State->FactionRanks.FindOrAdd(Self(C)).Add(ArgForm(C, 0), -2); });
-	V.RegisterNative(Actor, TEXT("RemoveFromAllFactions"), [this, Self](FNativeCall& C) { State->FactionRanks.Add(Self(C)); });
+	V.RegisterNative(Actor, TEXT("RemoveFromFaction"), [this, Self](FNativeCall& C) { State->FactionRanks.FindOrAdd(Self(C)).Add(ArgForm(C, 0), -2); NoteFactionChange(); });
+	V.RegisterNative(Actor, TEXT("RemoveFromAllFactions"), [this, Self](FNativeCall& C) { State->FactionRanks.Add(Self(C)); NoteFactionChange(); });
 
 	// ---------------------------------------------------------------- perks and spells
 	// Perks: the player's are its character's (the game module's); others' are kept here, from their base's PRKR.

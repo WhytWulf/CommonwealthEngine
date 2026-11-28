@@ -106,6 +106,44 @@ FFormKey UCEScriptSubsystem::ArgForm(const FNativeCall& Call, int32 Index) const
 
 FCEQuests* UCEScriptSubsystem::GetQuests() const { return State ? State->Quests.Get() : nullptr; }
 
+uint32 UCEScriptSubsystem::GetFactionGeneration() const
+{
+	return FactionGeneration + (State && State->Quests ? State->Quests->GetHoldGeneration() : 0);
+}
+
+int32 UCEScriptSubsystem::AliasFactionRank(const FFormKey& Reference, const FFormKey& Faction)
+{
+	FCEQuests* Quests = GetQuests();
+	if (!Quests || Faction.IsNull()) return -2;
+	for (const TPair<FFormKey, int32>& Held : Quests->AliasesHolding(Reference))
+	{
+		const FQuestRecord* Record = Quests->IsRunning(Held.Key) ? QuestRecord(Held.Key) : nullptr;
+		const FQuestRecord::FAlias* Alias = Record ? Record->Aliases.FindByPredicate([&](const FQuestRecord::FAlias& A) { return A.Id == Held.Value; }) : nullptr;
+		if (Alias && Alias->Factions.Contains(Faction)) return 0;
+	}
+	return -2;
+}
+
+void UCEScriptSubsystem::GetFactionChanges(const FFormKey& Reference, TArray<FFormKey>& OutAdded, TArray<FFormKey>& OutRemoved)
+{
+	OutAdded.Reset();
+	OutRemoved.Reset();
+	if (!State) return;
+	if (const TMap<FFormKey, int32>* Set = State->FactionRanks.Find(Reference))
+	{
+		for (const TPair<FFormKey, int32>& F : *Set) (F.Value >= 0 ? OutAdded : OutRemoved).AddUnique(F.Key);
+	}
+	FCEQuests* Quests = GetQuests();
+	if (!Quests) return;
+	for (const TPair<FFormKey, int32>& Held : Quests->AliasesHolding(Reference))
+	{
+		const FQuestRecord* Record = Quests->IsRunning(Held.Key) ? QuestRecord(Held.Key) : nullptr;
+		const FQuestRecord::FAlias* Alias = Record ? Record->Aliases.FindByPredicate([&](const FQuestRecord::FAlias& A) { return A.Id == Held.Value; }) : nullptr;
+		if (!Alias) continue;
+		for (const FFormKey& F : Alias->Factions) if (!OutRemoved.Contains(F)) OutAdded.AddUnique(F);
+	}
+}
+
 const FQuestRecord* UCEScriptSubsystem::QuestRecord(const FFormKey& Quest)
 {
 	if (!State || Quest.IsNull()) return nullptr;

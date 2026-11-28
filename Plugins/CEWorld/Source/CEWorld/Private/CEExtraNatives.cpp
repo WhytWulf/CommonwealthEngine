@@ -125,12 +125,11 @@ void UCEScriptSubsystem::RegisterExtraNatives()
 	});
 
 	// ---------------------------------------------------------------- actor questions
-	// Everyone it's fighting: here, its one combat target.
+	// Everyone it's in combat with: its target and those fighting it (a player's enemies; defeat mods' aggressors).
 	V.RegisterNative(Actor, TEXT("GetAllCombatTargets"), [this, Self](FNativeCall& C)
 	{
-		FFormKey Target;
 		TArray<SV> Items;
-		if (CombatStateOf && CombatStateOf(Self(C), &Target) && !Target.IsNull()) Items.Add(FormValue(Target, TEXT("Actor")));
+		if (CombatTargetsOf) for (const FFormKey& Target : CombatTargetsOf(Self(C))) Items.Add(FormValue(Target, TEXT("Actor")));
 		C.Result = ArrayOf(TEXT("Actor"), MoveTemp(Items));
 	});
 	// A child: its race's DATA flag 0x4.

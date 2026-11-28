@@ -132,6 +132,28 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	};
 	switch (C.Function)
 	{
+	case 1: // GetDistance(reference): game units
+	{
+		FPlacement A, To;
+		if (Param1.IsNull() || !LocateReference(Subject, A) || !LocateReference(Param1, To)) return TOptional<float>();
+		return FVector3f::Dist(A.Position, To.Position);
+	}
+	case 513: // IsCombatTarget(actor): the two are fighting (either has the other as a target)
+		if (!CombatTargetsOf || Param1.IsNull()) return TOptional<float>();
+		return B(CombatTargetsOf(Param1).Contains(Subject) || CombatTargetsOf(Subject).Contains(Param1));
+	case 555: // HasLoaded3D: a character in the world, or a reference of a loaded cell
+	{
+		if (IsLiveActor && IsLiveActor(Subject)) return 1.f;
+		bool bLoaded = false;
+		for (const TPair<TObjectKey<ACECellActor>, TArray<FFormKey>>& P : CellScripted) bLoaded |= P.Value.Contains(Subject);
+		return B(bLoaded);
+	}
+	case 719: // IsHostileToActor(actor)
+		if (!ActorQuery || Param1.IsNull()) return TOptional<float>();
+		return B(ActorQuery(Subject, TEXT("Hostile"), Param1));
+	case 449: // GetFactionRelation(actor): 0 neutral, 1 enemy, 2 ally (friends count as allies here)
+		if (!ActorQuery || Param1.IsNull()) return TOptional<float>();
+		return ActorQuery(Subject, TEXT("FactionEnemy"), Param1) ? 1.f : ActorQuery(Subject, TEXT("FactionAlly"), Param1) ? 2.f : 0.f;
 	case 14: case 277: // GetValue, GetBaseValue
 	{
 		if (C.Function == 14)
@@ -178,6 +200,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 				}
 			}
 		}
+		if (Rank < 0) Rank = AliasFactionRank(Subject, C.Param1Form);
 		return C.Function == 71 ? B(Rank >= 0) : float(Rank);
 	}
 	case 72: return B(Base == C.Param1Form || Subject == C.Param1Form);                  // GetIsID
@@ -456,10 +479,10 @@ TOptional<FFormKey> UCEScriptSubsystem::FindAliasFill(const FFormKey& Quest, con
 	}
 	if (Alias.Kind == EKind::Collection) return TOptional<FFormKey>();
 
-	// References matching the conditions: those loaded, then (unless only in the loaded area) placed actors of the
+	// References matching the conditions: those loaded (the characters in the world, spawned ones too; only those if
+	// actors only), closest to the player first if asked; then (unless only in the loaded area) placed actors of the
 	// bases the conditions name (GetIsID).
-	TArray<FFormKey> Candidates;
-	for (const TPair<FFormKey, TArray<FFormKey>>& Cell : State->LoadedCells) Candidates.Append(Cell.Value);
+	TArray<FFormKey> Candidates = LoadedAliasCandidates(Alias);
 	FFormKey Found = Pick(Candidates);
 	if (Found.IsNull() && !Alias.IsInLoadedArea())
 	{
@@ -472,6 +495,32 @@ TOptional<FFormKey> UCEScriptSubsystem::FindAliasFill(const FFormKey& Quest, con
 		if (Candidates.IsEmpty()) bAnyUnknown = true; // the rest of the world wasn't searched
 	}
 	return Result(Found);
+}
+
+TArray<FFormKey> UCEScriptSubsystem::LoadedAliasCandidates(const FQuestRecord::FAlias& Alias) const
+{
+	TArray<FFormKey> Out;
+	const bool bActorsOnly = (Alias.Flags & 0x40000) != 0;
+	FPlacement Player;
+	const bool bPlayer = LocateReference(PlayerReference(), Player);
+	// The characters in the world (spawned by scripts or placeatme too, which no cell lists).
+	if (FindActorsNear && bPlayer) Out = FindActorsNear(Player.Position, 1.0e9f, (Alias.Flags & 0x10) != 0);
+	if (!bActorsOnly)
+	{
+		for (const TPair<FFormKey, TArray<FFormKey>>& Cell : State->LoadedCells) for (const FFormKey& Ref : Cell.Value) Out.AddUnique(Ref);
+	}
+	// Closest (0x2000): nearest the player first (the first match fills it).
+	if ((Alias.Flags & 0x2000) && bPlayer)
+	{
+		TMap<FFormKey, float> Distance;
+		for (const FFormKey& Ref : Out)
+		{
+			FPlacement At;
+			Distance.Add(Ref, LocateReference(Ref, At) ? FVector3f::DistSquared(At.Position, Player.Position) : TNumericLimits<float>::Max());
+		}
+		Out.StableSort([&Distance](const FFormKey& A, const FFormKey& B) { return Distance[A] < Distance[B]; });
+	}
+	return Out;
 }
 
 TOptional<TArray<FFormKey>> UCEScriptSubsystem::FindCollectionFill(const FFormKey& Quest, const FQuestRecord::FAlias& Alias)
@@ -491,8 +540,7 @@ TOptional<TArray<FFormKey>> UCEScriptSubsystem::FindCollectionFill(const FFormKe
 	EnsurePersistentIndex();
 	// Candidates: the loaded references, then the persistent ones; narrowed by a base (GetIsID) or keyword (HasKeyword)
 	// every match must have (an AND condition on the subject).
-	TArray<FFormKey> Candidates;
-	for (const TPair<FFormKey, TArray<FFormKey>>& Cell : State->LoadedCells) Candidates.Append(Cell.Value);
+	TArray<FFormKey> Candidates = LoadedAliasCandidates(Alias);
 	if (!Alias.IsInLoadedArea())
 	{
 		const FCondition* Narrow = Alias.Conditions.FindByPredicate([](const FCondition& C)

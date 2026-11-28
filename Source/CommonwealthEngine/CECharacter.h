@@ -9,6 +9,7 @@
 #include "CEWorld/CEInventory.h"
 #include "CEWorld/CEPackageRunner.h"
 #include "CEWorld/CENafData.h"
+#include "CEData/CombatRecords.h"
 #include "InputCoreTypes.h"
 #include "CEProgression.h"
 #include "CECharacter.generated.h"
@@ -256,6 +257,8 @@ public:
 	bool IsSprintingNow() const;
 	/** Whether it would fight Other (attacked by it, a crime, faction relations, aggression). */
 	bool IsHostileTo(const ACECharacter& Other) const;
+	/** Its factions' relation to Other's (GetFactionRelation): 0 neutral, 1 enemy, 2 ally or friend. */
+	int32 FactionRelationTo(const ACECharacter& Other) const;
 	/** Server: draws or holsters the weapon (fists if none). */
 	void SetWeaponDrawn(bool bDrawn);
 	/** Players: whether the Pip-Boy is on the arm (see bPipboyHidden). */
@@ -385,6 +388,9 @@ public:
 	/** Server: fights Target (null: stops fighting). */
 	void StartCombatWith(ACECharacter* Target);
 	ACECharacter* GetCombatTarget() const { return CombatTarget.Get(); }
+	/** A player is in combat while a living NPC fights it (the game's player combat state: IsInCombat, and the
+	 *  OnCombatStateChanged defeat mods arm themselves on); Opponent: one of them. */
+	bool IsPlayerInCombat(ACECharacter** Opponent = nullptr) const;
 	/** Who this is to scripts: an NPC's placed reference, or the player. */
 	FFormKey GetScriptReference() const;
 	/** The owning player's attack (the mouse button): fires or swings the equipped weapon, punches without one. */
@@ -520,9 +526,18 @@ private:
 	float DeathHeight = 0.f;
 	/** What the records say about how it fights (server; loaded once). */
 	TSharedPtr<struct FCECombatSetup> CombatSetup;
+	/** Its factions as they are now: its records' (CombatSetup), with what scripts and quest aliases changed. */
+	const TArray<FFactionInfo>& CurrentFactions() const;
+	mutable TArray<FFactionInfo> FactionCache;
+	mutable uint32 FactionCacheGeneration = MAX_uint32;
+	mutable const void* FactionCacheSetup = nullptr;
 	bool bOnPlayerSide = false;
 	void LoadCombat();
 	TWeakObjectPtr<ACECharacter> CombatTarget;
+	/** A player's combat state as last told to scripts. */
+	bool bPlayerInCombat = false;
+	/** A player: tells scripts when it goes into or out of combat (an NPC took it on or gave it up). */
+	void UpdatePlayerCombatState();
 	/** Who hurt it: it fights back whatever its aggression. */
 	TArray<TWeakObjectPtr<ACECharacter>> Attackers;
 	/** Friendly hits taken (ForgivesHit): from whom, how many, the last when. */

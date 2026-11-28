@@ -231,6 +231,7 @@ TArray<TTuple<FFormKey, int32, uint8>> FCEQuests::GetShownObjectives() const
 void FCEQuests::Hold(const FFormKey& Target, const FFormKey& Quest, int32 Alias, bool bOn)
 {
 	if (Target.IsNull()) return;
+	++HoldGeneration;
 	TArray<TPair<FFormKey, int32>>& List = Holders.FindOrAdd(Target);
 	if (bOn) List.AddUnique({ Quest, Alias });
 	else List.Remove({ Quest, Alias });
@@ -324,6 +325,7 @@ FString FCEQuests::DescribeAliases(const FFormKey& Quest) const
 
 void FCEQuests::Serialize(FArchive& Ar)
 {
+	++HoldGeneration;
 	int32 Num = Quests.Num();
 	Ar << Num;
 	if (Ar.IsLoading())

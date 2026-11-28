@@ -230,13 +230,46 @@ void ACECharacter::LoadCombat()
 	}
 }
 
+const TArray<FFactionInfo>& ACECharacter::CurrentFactions() const
+{
+	static const TArray<FFactionInfo> None;
+	if (!CombatSetup) return None;
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Scripts) return CombatSetup->Factions;
+	const uint32 Generation = Scripts->GetFactionGeneration();
+	if (Generation == FactionCacheGeneration && FactionCacheSetup == CombatSetup.Get()) return FactionCache;
+	FactionCacheGeneration = Generation;
+	FactionCacheSetup = CombatSetup.Get();
+	FactionCache = CombatSetup->Factions;
+	TArray<FFormKey> Added, Removed;
+	Scripts->GetFactionChanges(GetScriptReference(), Added, Removed);
+	FactionCache.RemoveAll([&Removed](const FFactionInfo& F) { return Removed.Contains(F.Form); });
+	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
+	for (const FFormKey& Faction : Added)
+	{
+		if (!Data || FactionCache.ContainsByPredicate([&Faction](const FFactionInfo& F) { return F.Form == Faction; })) continue;
+		FRecordData R;
+		FString Error;
+		FFactionInfo Info;
+		if (Data->GetDatabase().Read(Faction, R, Error) && CEData::DecodeFaction(R, Info)) FactionCache.Add(MoveTemp(Info));
+	}
+	return FactionCache;
+}
+
+int32 ACECharacter::FactionRelationTo(const ACECharacter& Other) const
+{
+	if (&Other == this || !CombatSetup || !Other.CombatSetup) return 0;
+	const EFactionReaction R = Reaction(CurrentFactions(), Other.CurrentFactions(), GetWorld()->GetSubsystem<UCEScriptSubsystem>());
+	return R == EFactionReaction::Enemy ? 1 : R == EFactionReaction::Ally || R == EFactionReaction::Friend ? 2 : 0;
+}
+
 bool ACECharacter::IsHostileTo(const ACECharacter& Other) const
 {
 	if (&Other == this || Other.bDead || Other.bNoClip || !CombatSetup || !Other.CombatSetup) return false;
 	for (const TWeakObjectPtr<ACECharacter>& A : Attackers) if (A.Get() == &Other) return true;
 	// A player whose crimes its crime faction (or one of its own) hasn't forgiven.
 	if (IsNpc() && !Other.IsNpc() && Other.IsCrimeEnemyOf(*this)) return true;
-	const EFactionReaction R = Reaction(CombatSetup->Factions, Other.CombatSetup->Factions, GetWorld()->GetSubsystem<UCEScriptSubsystem>());
+	const EFactionReaction R = Reaction(CurrentFactions(), Other.CurrentFactions(), GetWorld()->GetSubsystem<UCEScriptSubsystem>());
 	if (R == EFactionReaction::Ally || R == EFactionReaction::Friend) return false;
 	// Fighting someone it helps (its allies, its friends, whom it follows): it joins in.
 	if (Helps(Other.CombatTarget.Get())) return true;
@@ -259,7 +292,7 @@ bool ACECharacter::ForgivesHit(ACECharacter& Source, bool bCount)
 	}
 	for (const TWeakObjectPtr<ACECharacter>& A : Attackers) if (A.Get() == &Source) { if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: hit by %s, already against it"), *GetScriptReference().ToString(), *Source.GetScriptReference().ToString()); return false; }
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
-	const EFactionReaction R = Reaction(CombatSetup->Factions, Source.CombatSetup->Factions, Scripts);
+	const EFactionReaction R = Reaction(CurrentFactions(), Source.CurrentFactions(), Scripts);
 	const bool bFollows = (Activity == EActivity::Follow && FollowTarget.Get() == &Source) || (Source.Activity == EActivity::Follow && Source.FollowTarget.Get() == this);
 	// A player's teammate (a companion) and the players: allies, both ways.
 	const bool bTeammate = Scripts && ((!Source.IsNpc() && Scripts->IsPlayerTeammate(GetScriptReference()))
@@ -303,7 +336,7 @@ bool ACECharacter::Helps(const ACECharacter* Other) const
 	if (!Other || Other == this || Other->bDead || !CombatSetup || !Other->CombatSetup) return false;
 	if (Activity == EActivity::Follow && FollowTarget.Get() == Other) return true;
 	if (CombatSetup->Assistance == 0) return false;
-	const EFactionReaction R = Reaction(CombatSetup->Factions, Other->CombatSetup->Factions, GetWorld()->GetSubsystem<UCEScriptSubsystem>());
+	const EFactionReaction R = Reaction(CurrentFactions(), Other->CurrentFactions(), GetWorld()->GetSubsystem<UCEScriptSubsystem>());
 	return R == EFactionReaction::Ally || (CombatSetup->Assistance >= 2 && R == EFactionReaction::Friend);
 }
 
@@ -327,7 +360,13 @@ bool ACECharacter::CanSee(const ACECharacter& Other) const
 void ACECharacter::SetCombatTarget(ACECharacter* Target)
 {
 	if (CombatTarget.Get() == Target) return;
+	ACECharacter* Previous = CombatTarget.Get();
 	CombatTarget = Target;
+	if (IsNpc())
+	{
+		if (Previous && !Previous->IsNpc()) Previous->UpdatePlayerCombatState();
+		if (Target && !Target->IsNpc()) Target->UpdatePlayerCombatState();
+	}
 	ChasePath.Reset();
 	ChaseRepathAt = 0.0;
 	if (Target) LastSeenTarget = GetWorld()->GetTimeSeconds();
@@ -351,9 +390,51 @@ void ACECharacter::SetCombatTarget(ACECharacter* Target)
 	}
 }
 
+bool ACECharacter::IsPlayerInCombat(ACECharacter** Opponent) const
+{
+	if (IsNpc() || bDead) return false;
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		if (!It->IsNpc() || It->bDead || It->CombatTarget.Get() != this) continue;
+		if (Opponent) *Opponent = *It;
+		return true;
+	}
+	return false;
+}
+
+void ACECharacter::UpdatePlayerCombatState()
+{
+	if (IsNpc() || !HasAuthority()) return;
+	ACECharacter* Opponent = nullptr;
+	const bool bNow = IsPlayerInCombat(&Opponent);
+	if (bNow == bPlayerInCombat) return;
+	bPlayerInCombat = bNow;
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: player %s combat (%s)"), *GetScriptReference().ToString(), bNow ? TEXT("enters") : TEXT("leaves"), Opponent ? *Opponent->GetScriptReference().ToString() : TEXT("-"));
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+	{
+		Scripts->NotifyCombatState(GetScriptReference(), Opponent ? Opponent->GetScriptReference() : FFormKey(), bNow ? 1 : 0);
+	}
+}
+
 void ACECharacter::StartCombatWith(ACECharacter* Target)
 {
 	if (!HasAuthority() || bDead) return;
+	if (!Target)
+	{
+		// StopCombat / StopCombatAlarm: it drops its fight and what it held against its foe; on a player, everyone
+		// fighting it stops (a surrender, a scene). Hostile factions can still start a new one.
+		if (ACECharacter* Was = CombatTarget.Get()) Attackers.Remove(Was);
+		if (!IsNpc())
+		{
+			for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+			{
+				if (!It->IsNpc() || It->CombatTarget.Get() != this) continue;
+				It->Attackers.Remove(this);
+				It->SetCombatTarget(nullptr);
+			}
+			Attackers.Reset();
+		}
+	}
 	if (Target && !Attackers.Contains(Target)) Attackers.Add(Target);
 	SetCombatTarget(Target);
 }
@@ -688,6 +769,7 @@ void ACECharacter::Kill(ACECharacter* Killer)
 	if (!IsNpc())
 	{
 		ReviveAt = GetWorld()->GetTimeSeconds() + CVarRespawn.GetValueOnGameThread();
+		UpdatePlayerCombatState(); // dead: out of it
 		if (ACEPlayerController* PC = Cast<ACEPlayerController>(Controller)) PC->ClientNotification(TEXT("You died."));
 	}
 	ApplyDeathState();
@@ -728,6 +810,7 @@ void ACECharacter::Revive()
 	if (!HasAuthority() || !bDead) return;
 	bDead = false;
 	ReviveAt = -1.0;
+	if (!IsNpc()) UpdatePlayerCombatState();
 	Health = HealthMax;
 	Attackers.Reset();
 	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())

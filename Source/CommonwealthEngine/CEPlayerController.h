@@ -177,9 +177,9 @@ public:
 	/** Debug: the perk chart's next rank of a perk (editor id or form of its first rank), as the chart would. */
 	UFUNCTION(Exec)
 	void takeperk(const FString& Perk);
-	/** Debug: the player strikes an NPC (by editor id or reference) for Damage, as a hit would (assault, murder). */
+	/** Debug: the player (or By, a character by editor id or reference) strikes Who for Damage (negative: down to -Damage percent of its health), as a hit would (assault, murder). */
 	UFUNCTION(Exec)
-	void hurt(const FString& Who, float Damage = 10.f);
+	void hurt(const FString& Who, float Damage = 10.f, const FString& By = TEXT(""));
 	/** Debug: casts a spell, enchantment or potion (editor id or form) on someone, from the player (the game's "cast"). */
 	UFUNCTION(Exec)
 	void cast(const FString& Spell, const FString& Who = TEXT("player"));

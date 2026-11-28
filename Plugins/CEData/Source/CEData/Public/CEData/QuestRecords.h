@@ -88,6 +88,8 @@ struct CEDATA_API FQuestRecord
 		TArray<FCondition> Conditions;
 		TArray<FFormKey> Keywords;
 		TArray<FFormKey> Packages;
+		/** Factions (ALFC) its reference is in while it holds it (captives, a mod's peaceful aggressors). */
+		TArray<FFormKey> Factions;
 		FRecordText DisplayName;
 		bool IsOptional() const { return (Flags & 0x2) != 0; }
 		/** Find matching reference: only in the loaded area (0x20), the closest (0x2000). */

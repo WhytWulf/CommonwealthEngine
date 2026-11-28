@@ -464,6 +464,14 @@ public:
 
 	/** The quests' state (stages, objectives, aliases); null until scripts run. */
 	FCEQuests* GetQuests() const;
+	/** How scripts and quest aliases change an actor's factions: joined (rank 0 or more; an alias's factions too) and
+	 *  left. Generation goes up with any change (characters rebuild what they fight by). */
+	void GetFactionChanges(const FFormKey& Reference, TArray<FFormKey>& OutAdded, TArray<FFormKey>& OutRemoved);
+	uint32 GetFactionGeneration() const;
+	/** Rank 0 if an alias holding the reference puts it in the faction, else -2 (not a member that way). */
+	int32 AliasFactionRank(const FFormKey& Reference, const FFormKey& Faction);
+	/** Scripts changed a faction membership. */
+	void NoteFactionChange() { ++FactionGeneration; }
 	/** Each script on a form or reference with its variables' values, one line per variable (for the console). */
 	TArray<FString> DescribeScripts(const FFormKey& Form) const;
 	/** A quest's alias scripts and their property values as the record sets them (alias id: script(name=value...)). */
@@ -606,6 +614,8 @@ public:
 	TFunction<void(const FFormKey& Actor, const FFormKey& Target)> OnStartCombat;
 	/** Set by the game module: an actor's combat state (0 none, 1 in combat, 2 searching) and target. */
 	TFunction<int32(const FFormKey& Actor, FFormKey* OutTarget)> CombatStateOf;
+	/** Everyone in combat with the actor: whom it fights and who fights it (GetAllCombatTargets). */
+	TFunction<TArray<FFormKey>(const FFormKey& Actor)> CombatTargetsOf;
 	/** Set by the game module: whether an actor is sneaking, and whether Observer has noticed it (always, if not). */
 	TFunction<bool(const FFormKey& Actor)> IsSneakingOf;
 	TFunction<bool(const FFormKey& Actor, const FFormKey& Observer)> IsDetectedByOf;
@@ -682,6 +692,7 @@ public:
 	CEScript::FScriptVM* GetVM() const { return VM.Get(); }
 
 private:
+	uint32 FactionGeneration = 0;
 	TSet<FFormKey> BrokenLights;
 	void SetEnabledImpl(const FFormKey& Reference, bool bEnabled, bool bHere);
 	bool EnsureVM();
@@ -920,6 +931,9 @@ private:
 	void StartGameQuests();
 	/** Where a reference is (game units): a character's live position, else its placement. */
 	bool LocateReference(const FFormKey& Reference, FPlacement& Out) const;
+	/** A condition-matched alias's first candidates: the characters in the world (only them if the alias is for actors
+	 *  only) and the loaded cells' references, the closest to the player first if the alias asks for the closest. */
+	TArray<FFormKey> LoadedAliasCandidates(const FQuestRecord::FAlias& Alias) const;
 	/** A new reference of Base where At is (PlaceAtMe, create-object aliases), with Base's scripts attached. */
 	FFormKey CreateReference(const FFormKey& Base, const FFormKey& At);
 	/** OnItemAdded / OnItemRemoved: only to scripts with an inventory event filter matching Item, as the game does. */

@@ -83,6 +83,8 @@ public:
 	void ClearCollection(const FFormKey& Quest, int32 Alias);
 	/** The aliases (quest, alias id) holding a reference, in or out of collections (their scripts get its events). */
 	TArray<TPair<FFormKey, int32>> AliasesHolding(const FFormKey& Target) const;
+	/** Goes up whenever an alias takes or lets go of a reference (what depends on aliases knows to look again). */
+	uint32 GetHoldGeneration() const { return HoldGeneration; }
 
 	/** Saves or restores every quest's state (stages, objectives, aliases). */
 	void Serialize(FArchive& Ar);
@@ -113,6 +115,7 @@ private:
 	TMap<FFormKey, FString> Refusals;
 	/** Reference -> the aliases holding it. */
 	TMap<FFormKey, TArray<TPair<FFormKey, int32>>> Holders;
+	uint32 HoldGeneration = 0;
 	/** SetStage re-entered from a fragment: depth guard. */
 	int32 Depth = 0;
 };

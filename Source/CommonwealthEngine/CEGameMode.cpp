@@ -175,10 +175,25 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			if (ACECharacter* Body = Find(Actor)) Body->StartCombatWith(Target.IsNull() ? nullptr : Find(Target));
 		};
+		Scripts->CombatTargetsOf = [WeakWorld, Find](const FFormKey& Actor)
+		{
+			TArray<FFormKey> Out;
+			const ACECharacter* Body = Find(Actor);
+			UWorld* InWorld = WeakWorld.Get();
+			if (!Body || Body->IsDead() || !InWorld) return Out;
+			if (const ACECharacter* Target = Body->GetCombatTarget(); Target && !Target->IsDead()) Out.Add(Target->GetScriptReference());
+			for (TActorIterator<ACECharacter> It(InWorld); It; ++It)
+			{
+				if (*It != Body && !It->IsDead() && It->GetCombatTarget() == Body) Out.AddUnique(It->GetScriptReference());
+			}
+			return Out;
+		};
 		Scripts->CombatStateOf = [Find](const FFormKey& Actor, FFormKey* OutTarget) -> int32
 		{
 			const ACECharacter* Body = Find(Actor);
-			const ACECharacter* Target = Body ? Body->GetCombatTarget() : nullptr;
+			// A player has no target of its own: it's in combat while an NPC fights it.
+			ACECharacter* Opponent = nullptr;
+			const ACECharacter* Target = !Body ? nullptr : Body->IsNpc() ? Body->GetCombatTarget() : Body->IsPlayerInCombat(&Opponent) ? Opponent : nullptr;
 			if (OutTarget) *OutTarget = Target ? Target->GetScriptReference() : FFormKey();
 			return Target ? 1 : 0;
 		};
@@ -228,6 +243,11 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (Query == TEXT("IronSights")) return Body->IsAiming();
 			if (Query == TEXT("Jumping")) return Body->GetCharacterMovement() && Body->GetCharacterMovement()->IsFalling();
 			if (Query == TEXT("Hostile")) { const ACECharacter* Other = Find(Arg); return Other && Body->IsHostileTo(*Other); }
+			if (Query == TEXT("FactionEnemy") || Query == TEXT("FactionAlly"))
+			{
+				const ACECharacter* Other = Find(Arg);
+				return Other && Body->FactionRelationTo(*Other) == (Query == TEXT("FactionEnemy") ? 1 : 2);
+			}
 			if (Query == TEXT("DirectLOS") || Query == TEXT("DetectionLOS"))
 			{
 				// Characters only; within 80 m. Detection: in front of it (a 190 degree view), or within 3 m.

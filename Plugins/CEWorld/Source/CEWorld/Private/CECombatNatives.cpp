@@ -7,9 +7,12 @@
 #include "CEData/RecordData.h"
 #include "CEData/PluginHeader.h"
 #include "CEScript/ScriptVM.h"
+#include "HAL/IConsoleManager.h"
 
 using namespace CEScript;
 using SV = FScriptValue;
+
+static TAutoConsoleVariable<bool> CVarLogHits(TEXT("ce.Scripts.LogHits"), false, TEXT("Log each hit's OnHit listeners (RegisterForHitEvent)."));
 
 float UCEScriptSubsystem::GetActorBaseValue(const FFormKey& Reference, const FFormKey& Value) const
 {
@@ -106,6 +109,12 @@ void UCEScriptSubsystem::NotifyHit(const FFormKey& Target, const FFormKey& Aggre
 		Due.Add(L);
 		return true; // one-shot
 	});
+	if (CVarLogHits.GetValueOnGameThread())
+	{
+		FString Names;
+		for (const FCEScriptState::FHitListener& L : Due) if (const TSharedPtr<FScriptInstance> I = L.Listener.Pin()) Names += (Names.IsEmpty() ? TEXT("") : TEXT(", ")) + I->Class->Name.ToString();
+		UE_LOG(LogCEWorld, Log, TEXT("Hit on %s by %s: OnHit to [%s]"), *Target.ToString(), *Aggressor.ToString(), *Names);
+	}
 	for (const FCEScriptState::FHitListener& L : Due)
 	{
 		// OnHit(akTarget, akAggressor, akSource, akProjectile, abPowerAttack, abSneakAttack, abBashAttack, abHitBlocked, apMaterial)

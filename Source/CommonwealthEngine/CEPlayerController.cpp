@@ -2433,12 +2433,19 @@ void ACEPlayerController::click()
 	Body->ClickAttack();
 }
 
-void ACEPlayerController::hurt(const FString& Who, float Damage)
+void ACEPlayerController::hurt(const FString& Who, float Damage, const FString& By)
 {
 	if (!HasAuthority()) return;
 	ACECharacter* Body = FindCharacterNamed(*this, Who);
-	if (!Body) { UE_LOG(LogCommonwealth, Warning, TEXT("hurt: no %s"), *Who); return; }
-	Body->ApplyDamage(Damage, Cast<ACECharacter>(GetPawn()), FFormKey());
+	// The striker: the player, or the named character (an enemy's hit on the player, for defeat mods' OnHit).
+	ACECharacter* Striker = By.IsEmpty() ? Cast<ACECharacter>(GetPawn()) : FindCharacterNamed(*this, By);
+	if (!Body || !Striker) { UE_LOG(LogCommonwealth, Warning, TEXT("hurt: no %s or %s"), *Who, *By); return; }
+	// Negative: down to that percentage of its health (tests that need it at a given health whatever hit it before).
+	if (Damage < 0.f) Damage = FMath::Max(0.f, Body->GetHealth() + Damage * 0.01f * Body->GetHealthMax());
+	UE_LOG(LogCommonwealth, Log, TEXT("hurt: %s for %.1f by %s"), *Body->GetScriptReference().ToString(), Damage, *Striker->GetScriptReference().ToString());
+	// An NPC striker is fighting whoever it hit, as one that attacked would be.
+	if (Striker->IsNpc() && Striker != Body && Striker->GetCombatTarget() != Body) Striker->StartCombatWith(Body);
+	Body->ApplyDamage(Damage, Striker, FFormKey());
 }
 
 void ACEPlayerController::cast(const FString& Spell, const FString& Who)

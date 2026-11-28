@@ -137,7 +137,7 @@ bool ACECharacter::CommitCrime(ECrimeType Type, const FFormKey& ThingsOwner, ACE
 		if (Victim->CombatSetup)
 		{
 			if (!Victim->CombatSetup->CrimeFaction.IsNull()) CrimeFactions.AddUnique(Victim->CombatSetup->CrimeFaction);
-			for (const FFactionInfo& F : Victim->CombatSetup->Factions) if (F.TracksCrime()) CrimeFactions.AddUnique(F.Form);
+			for (const FFactionInfo& F : Victim->CurrentFactions()) if (F.TracksCrime()) CrimeFactions.AddUnique(F.Form);
 		}
 	}
 	else if (!ThingsOwner.IsNull())
@@ -170,7 +170,7 @@ bool ACECharacter::CommitCrime(ECrimeType Type, const FFormKey& ThingsOwner, ACE
 		if (!W->CombatSetup) W->LoadCombat();
 		if (!W->CombatSetup) continue;
 		bool bCompanion = false, bInOwnerFaction = false, bInCrimeFaction = CrimeFactions.Contains(W->CombatSetup->CrimeFaction);
-		for (const FFactionInfo& F : W->CombatSetup->Factions)
+		for (const FFactionInfo& F : W->CurrentFactions())
 		{
 			bCompanion |= F.EditorId.StartsWith(TEXT("CurrentCompanionFaction")) || F.EditorId.StartsWith(TEXT("CompanionIgnoreCrime"));
 			bInOwnerFaction |= !OwnerFaction.IsNull() && F.Form == OwnerFaction;
@@ -233,7 +233,7 @@ bool ACECharacter::IsCrimeEnemyOf(const ACECharacter& Npc) const
 		if (!R.bEnemy) continue;
 		const FFormKey Faction = R.Faction.ToKey();
 		if (Npc.CombatSetup->CrimeFaction == Faction) return true;
-		for (const FFactionInfo& F : Npc.CombatSetup->Factions) if (F.Form == Faction) return true;
+		for (const FFactionInfo& F : Npc.CurrentFactions()) if (F.Form == Faction) return true;
 	}
 	return false;
 }
@@ -276,7 +276,7 @@ void ACECharacter::SetCrimeEnemy(const FFormKey& Faction, bool bEnemy)
 	{
 		if (!It->IsNpc() || !It->CombatSetup) continue;
 		bool bMember = It->CombatSetup->CrimeFaction == Faction;
-		for (const FFactionInfo& F : It->CombatSetup->Factions) bMember |= F.Form == Faction;
+		for (const FFactionInfo& F : It->CurrentFactions()) bMember |= F.Form == Faction;
 		if (bMember && It->GetCombatTarget() == this) It->SetCombatTarget(nullptr);
 	}
 }

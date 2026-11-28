@@ -221,7 +221,11 @@ void UCEScriptSubsystem::RegisterNafNatives()
 			const TArray<FFormKey> Who = C.Args.Num() ? Actors(C.Args[0]) : TArray<FFormKey>();
 			FString Names;
 			for (const FFormKey& A : Who) Names += (Names.IsEmpty() ? TEXT("") : TEXT(", ")) + A.ToString();
-			UE_LOG(LogCEWorld, Log, TEXT("NAF: StartScene requested for %s (dry run: not started)"), *Names);
+			// Whether a scene would start (actors loaded, not fighting, positions that fit them): only counted.
+			TArray<CENaf::FData::FMatch> Matches;
+			const FString Why = NafScenes.Validate(Who, Settings(C, 1), &Matches);
+			UE_LOG(LogCEWorld, Log, TEXT("NAF: StartScene requested for %s (dry run: not started; %s)"), *Names,
+				Why.IsEmpty() ? *FString::Printf(TEXT("%d positions fit"), Matches.Num()) : *Why);
 			SV Result = VM->NewStruct(TEXT("NAF#StartSceneResult"));
 			if (SV* M = FScriptVM::StructMember(Result, TEXT("successful"))) *M = SV::MakeBool(false);
 			C.Result = Result;
