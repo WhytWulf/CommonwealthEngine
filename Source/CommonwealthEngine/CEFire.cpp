@@ -136,7 +136,15 @@ bool UCEFireSystem::Explode(const FVector& At, const FFormKey& Explosion, ACECha
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEExplosion), false, C);
 		if (World->LineTraceSingleByChannel(Block, At + FVector(0, 0, 30), C->GetActorLocation(), ECC_WorldStatic, Params)) continue;
 		const float Falloff = D <= Inner ? 1.f : float(1.0 - (D - Inner) / FMath::Max(1.0, double(Outer - Inner)));
-		if (E.Damage > 0.f) C->ApplyDamage(FMath::Max(1.f, E.Damage * Falloff), Instigator, Weapon);
+		if (E.Damage > 0.f)
+		{
+			// Explosions are physical (armour stops some), less further out.
+			FCEHit Blast;
+			Blast.Damage.Emplace(FFormKey(), FMath::Max(1.f, E.Damage * Falloff));
+			Blast.Weapon = Weapon;
+			Blast.bExplosion = true;
+			C->TakeHit(Blast, Instigator);
+		}
 		if (!E.Enchantment.IsNull())
 		{
 			if (UCEScriptSubsystem* Scripts = World->GetSubsystem<UCEScriptSubsystem>())
@@ -308,7 +316,10 @@ void UCEFireSystem::TickServer(double Now)
 				// The hazard's spell (the game's fire: damage over a few seconds, flames on them), else fire of its own.
 				UCEScriptSubsystem* Scripts = World->GetSubsystem<UCEScriptSubsystem>();
 				if (!P.Spell.IsNull() && Scripts && Scripts->CastSpell(P.Spell, P.Instigator.IsValid() ? P.Instigator->GetScriptReference() : FFormKey(), C->GetScriptReference()) > 0) continue;
-				C->ApplyDamage(FMath::Max(1.f, P.Dps * 0.3f), P.Instigator.Get(), FFormKey(), true);
+				FCEHit Burn;
+				Burn.Damage.Emplace(FFormKey(FName(TEXT("Fallout4.esm")), 0x060A82), FMath::Max(1.f, P.Dps * 0.3f));
+				Burn.bOverTime = true;
+				C->TakeHit(Burn, P.Instigator.Get());
 				if (FMath::FRand() < 0.2f) C->SetOnFire(5.f, 5.f, P.Instigator.Get());
 			}
 			IgniteNear(P.At, P.Radius, P.Instigator.Get());

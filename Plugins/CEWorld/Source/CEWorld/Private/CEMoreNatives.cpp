@@ -2,6 +2,7 @@
 // Natives the mod audit found missing that are state, a question for the character, or an event: faction relations,
 // actor flags, link chains, loaded cells, cleared locations, tracked stats, distance and teleport events.
 #include "CEScriptState.h"
+#include "CEWorld/CEDamage.h"
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEInventory.h"
@@ -576,7 +577,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	V.RegisterNative(Game, TEXT("IsJumpingControlsEnabled"), ControlEnabled(FCEInputDisabled::Jumping));
 	V.RegisterNative(Game, TEXT("IsFastTravelControlsEnabled"), ControlEnabled(FCEInputDisabled::FastTravel));
 	// Normal difficulty (the game's 2) until there's a difficulty setting.
-	V.RegisterNative(Game, TEXT("GetDifficulty"), [](FNativeCall& C) { C.Result = SV::MakeInt(2); });
+	V.RegisterNative(Game, TEXT("GetDifficulty"), [](FNativeCall& C) { C.Result = SV::MakeInt(CEWorld::GetDifficulty()); });
 	// The model refreshes itself when what it wears or looks like changes.
 	V.RegisterNative(Game, TEXT("UpdateThirdPerson"), [](FNativeCall&) {});
 	// No achievements outside the platform's game.

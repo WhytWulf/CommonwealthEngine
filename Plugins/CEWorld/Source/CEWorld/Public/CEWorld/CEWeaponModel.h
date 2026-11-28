@@ -35,6 +35,8 @@ namespace CEWorld
 	 * the magazine, the ammo, and the zoom (its ZOOM record, then the mods' zoom properties).
 	 */
 	CEWORLD_API void ApplyWeaponMods(const FCEGameData& Data, FItemRecordInfo& Weapon, TConstArrayView<FFormKey> Attached = {});
+	/** Apparel's mods (its default ones, Attached replacing those at the same points): rating and resistances. */
+	CEWORLD_API void ApplyArmorMods(const FCEGameData& Data, FItemRecordInfo& Armor, TConstArrayView<FFormKey> Attached = {});
 	CEWORLD_API bool AssembleWeapon(const FCEGameData& Data, const FFormKey& Weapon, TArray<FCEWeaponPart>& OutParts, FString& OutError,
 		TConstArrayView<FFormKey> Attached = {});
 	/** The first-person version of a part's model: "<model>_1.nif" where the data has one (the game's convention; see-through scopes' lenses), else the model. */

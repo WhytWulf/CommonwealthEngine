@@ -59,8 +59,11 @@ struct CEDATA_API FItemRecordInfo
 	/** Ammo: the projectile it fires (DNAM). Weapons: the projectile they fire instead of their ammo's (FNAM; a
 	 *  grenade's, which has no ammo). */
 	FFormKey Projectile;
-	/** Damage of other types (DAMA: energy, fire...; a laser's is all there), on top of Damage. */
+	/** Damage of other types (DAMA: energy, fire...; a laser's is all there), on top of Damage: their sum. */
 	int32 TypedDamage = 0;
+	/** DAMA by type (DMGT, amount): a weapon's damage of each type (on top of Damage, which is physical); apparel's
+	 *  resistance to each (on top of ArmorRating, which is against physical). Mods change them (ApplyWeaponMods, ApplyArmorMods). */
+	TArray<TPair<FFormKey, int32>> DamageTypes;
 	int32 TotalDamage() const { return Damage + TypedDamage; }
 	/** DNAM flags (0x8000 automatic, 0x20000 can't drop, 0x80000 embedded...). */
 	uint32 WeaponFlags = 0;
@@ -254,6 +257,8 @@ namespace CEData
 	CEDATA_API bool DecodeItem(const FRecordData& Record, FItemRecordInfo& Out);
 	/** A record's inventory list (CNTO entries: NPC_, CONT). */
 	CEDATA_API bool DecodeObjectMod(const FRecordData& Record, FObjectModInfo& Out);
+	/** A mod's change to a (damage type, amount) list (OMOD form+int functions: 0 set, 1 remove, 2 add). */
+	CEDATA_API void ChangeDamageType(TArray<TPair<FFormKey, int32>>& Types, const FFormKey& Type, int32 Amount, uint8 Function);
 	CEDATA_API bool DecodeProjectile(const FRecordData& Record, FProjectileInfo& Out);
 	CEDATA_API bool DecodeExplosion(const FRecordData& Record, FExplosionInfo& Out);
 	CEDATA_API bool DecodeHazard(const FRecordData& Record, FHazardInfo& Out);

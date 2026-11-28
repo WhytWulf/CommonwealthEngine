@@ -31,6 +31,22 @@ class FCEBehaviorRuntime;
  * Character movement that swims in the game's water: Unreal swims only inside a water physics volume, so the
  * character moves itself into one while its body is below the water surface and reports how deep it is.
  */
+/** A hit's damage (ACECharacter::TakeHit): by type (null: physical), what dealt it and how. */
+struct FCEHit
+{
+	TArray<TPair<FFormKey, float>> Damage;
+	/** The weapon (an unarmed attack's too: a race's claws), null if none. */
+	FFormKey Weapon;
+	/** Swung or struck (Strength adds to it), not fired; unarmed: fists or claws. */
+	bool bMelee = false;
+	bool bUnarmed = false;
+	bool bExplosion = false;
+	/** Burning, poison: no sneak attack, no hit reaction. */
+	bool bOverTime = false;
+	/** A share of a weapon's damage (a flamer's moment of fire, an explosion's falloff): its parts scaled by this. */
+	float Scale = 1.f;
+};
+
 UCLASS()
 class COMMONWEALTHENGINE_API UCECharacterMovement : public UCharacterMovementComponent
 {
@@ -354,8 +370,17 @@ public:
 	 * bone's frame. The ragdoll starts from it instead of the standing pose.
 	 */
 	void SetCorpsePose(const struct FPlacement& Reference, const TArray<struct FPlacement>& Pose);
-	/** Server: takes damage from Source (null: none) with Weapon (null: unarmed); dies at 0. */
+	/**
+	 * Server: a hit, its damage worked out as the game does (CECharacterDamage.cpp): the attacker's side (Strength for
+	 * melee, its perks, sneak attacks, difficulty), then each damage type against this one's resistance (its actor
+	 * value plus what it wears; perks that pierce armour), then this one's perks. Then ApplyDamage.
+	 */
+	void TakeHit(const struct FCEHit& Hit, ACECharacter* Source);
+	/** Server: takes damage (already worked out) from Source (null: none) with Weapon (null: unarmed); dies at 0. */
 	void ApplyDamage(float Amount, ACECharacter* Source, const FFormKey& Weapon = FFormKey(), bool bOverTime = false);
+	/** An actor value as combat reads it: its base (players' S.P.E.C.I.A.L.; NPCs' record or race), plus what scripts,
+	 *  effects and perks changed. */
+	float CombatValue(const FFormKey& Value) const;
 	/** Server: dies (Killer may be null). */
 	void Kill(ACECharacter* Killer);
 	/** Server: a dead player comes back at full health. */
@@ -590,6 +615,8 @@ private:
 			FVector At = FVector::ZeroVector, Velocity = FVector::ZeroVector;
 			double Gravity = 0.0, Until = 0.0;
 			float Damage = 0.f;
+			/** Its damage by type (CEWorld::WeaponDamageByType); empty: Damage, physical. */
+			TArray<TPair<FFormKey, float>> Typed;
 			FFormKey Weapon;
 			/** Goes off where it lands, or when its fuse runs out (a grenade, a molotov). */
 			FFormKey Explosion;

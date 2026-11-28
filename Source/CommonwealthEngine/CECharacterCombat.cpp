@@ -11,6 +11,7 @@
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "Engine/CollisionProfile.h"
 #include "CEWorld/CEWeaponModel.h"
+#include "CEWorld/CEDamage.h"
 #include "CEWorld/CEAssetCache.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "CEGameState.h"
@@ -128,6 +129,15 @@ void ACECharacter::LoadCombat()
 			FFactionInfo F;
 			FString Error;
 			if (Data->GetDatabase().Read(PlayerFaction(), R, Error) && CEData::DecodeFaction(R, F)) Setup->Factions.Add(MoveTemp(F));
+			// Fists: the race's unarmed weapon (the human race's, a mod's race's own); its values (resistances some races have).
+			FRaceCombatInfo Race;
+			FItemRecordInfo Unarmed;
+			if (Data->GetDatabase().Read(Appearance.Race.ToKey(), R, Error) && CEData::DecodeRaceCombat(R, Race))
+			{
+				Setup->Values = Race.Values;
+				Setup->UnarmedWeapon = Race.UnarmedWeapon;
+				if (!Race.UnarmedWeapon.IsNull() && CEWorld::ReadItem(*Data, Race.UnarmedWeapon, Unarmed) && Unarmed.TotalDamage() > 0) Setup->UnarmedDamage = float(Unarmed.TotalDamage());
+			}
 		}
 		HealthMax = Setup->BaseHealth;
 		Health = HealthMax;
@@ -193,6 +203,23 @@ void ACECharacter::LoadCombat()
 		}
 	}
 	Setup->Attacks = Attacks.Attacks.Num() ? Attacks.Attacks : Race.Attacks;
+	{
+		FRecordData R;
+		FString Error;
+		if (Db.Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x8, Seed), R, Error) && R.Type == CEData::MakeTag("NPC_"))
+		{
+			for (int32 i = 0; i < R.Count(CEData::MakeTag("PRKR")); ++i)
+			{
+				uint32 Id = 0;
+				if (R.Read(CEData::MakeTag("PRKR"), 0, Id, i) && Id) Setup->Perks.Add(R.ResolveFormId(Id));
+			}
+		}
+	}
+	Setup->Values = Stats.Values;
+	for (const TPair<FFormKey, float>& V : Race.Values)
+	{
+		if (!Setup->Values.ContainsByPredicate([&](const TPair<FFormKey, float>& Own) { return Own.Key == V.Key; })) Setup->Values.Add(V);
+	}
 	Setup->UnarmedWeapon = Race.UnarmedWeapon;
 	FItemRecordInfo Unarmed;
 	if (!Race.UnarmedWeapon.IsNull() && CEWorld::ReadItem(*Data, Race.UnarmedWeapon, Unarmed) && Unarmed.TotalDamage() > 0) Setup->UnarmedDamage = float(Unarmed.TotalDamage());
@@ -584,15 +611,33 @@ void ACECharacter::LandAttack()
 		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: misses (out of reach)"), *GetScriptReference().ToString());
 		return;
 	}
-	// Its weapon if it holds one, else its unarmed attack.
-	float Damage = CombatSetup->UnarmedDamage;
-	FFormKey Weapon = CombatSetup->UnarmedWeapon;
-	if (const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this); Data && !GetEquippedWeapon().IsNull())
+	// Its weapon if it holds one, else its unarmed attack (its race's claws or fists), scaled by the attack's multiplier.
+	FCEHit Hit;
+	Hit.bMelee = true;
+	Hit.Scale = Mult;
+	if (const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this))
 	{
 		FItemRecordInfo Info;
-		if (CEWorld::ReadItem(*Data, GetEquippedWeapon(), Info) && Info.TotalDamage() > 0) { Damage = float(Info.TotalDamage()); Weapon = GetEquippedWeapon(); }
+		if (!GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, GetEquippedWeapon(), Info) && Info.TotalDamage() > 0)
+		{
+			CEWorld::ApplyWeaponMods(*Data, Info);
+			Hit.Damage = CEWorld::WeaponDamageByType(Info);
+			Hit.Weapon = GetEquippedWeapon();
+		}
+		else if (!CombatSetup->UnarmedWeapon.IsNull() && CEWorld::ReadItem(*Data, CombatSetup->UnarmedWeapon, Info) && Info.TotalDamage() > 0)
+		{
+			Hit.Damage = CEWorld::WeaponDamageByType(Info);
+			Hit.Weapon = CombatSetup->UnarmedWeapon;
+			Hit.bUnarmed = true;
+		}
 	}
-	Target->ApplyDamage(FMath::Max(1.f, Damage * Mult), this, Weapon);
+	if (Hit.Damage.IsEmpty())
+	{
+		Hit.Damage.Emplace(FFormKey(), CombatSetup->UnarmedDamage);
+		Hit.Weapon = CombatSetup->UnarmedWeapon;
+		Hit.bUnarmed = true;
+	}
+	Target->TakeHit(Hit, this);
 }
 
 void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKey& Weapon, bool bOverTime)
@@ -611,29 +656,6 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 		}
 	}
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
-	// Perks: the attacker's (Mod Weapon Attack Damage: the weapon, the target), the victim's (Mod Incoming Weapon Damage:
-	// the attacker, its weapon).
-	if (Source && Source != this && !Source->IsNpc())
-	{
-		const FFormKey Tabs[] = { Weapon, GetScriptReference() };
-		Amount = Source->ApplyPerks(uint8(EPerkEntryPoint::ModWeaponAttackDamage), Amount, Tabs);
-	}
-	if (!IsNpc())
-	{
-		const FFormKey Tabs[] = { Source ? Source->GetScriptReference() : FFormKey(), Weapon };
-		Amount = ApplyPerks(uint8(EPerkEntryPoint::ModIncomingWeaponDamage), Amount, Tabs);
-	}
-	if (Amount <= 0.f) return;
-	// A sneak attack (struck by a sneaker it hadn't noticed): double, and it knows something is there.
-	if (Source && Source != this && Source->IsSneaking() && !Source->IsDetectedBy(this))
-	{
-		Amount *= 2.f;
-		Source->Alert(this, 0.6f);
-		if (!Source->IsNpc())
-		{
-			if (ACEPlayerController* SourcePC = Cast<ACEPlayerController>(Source->GetController())) SourcePC->ClientNotification(TEXT("Sneak attack!"));
-		}
-	}
 	// Essential actors are knocked down, never killed: they keep 1.
 	bool bEssential = false;
 	if (IsNpc() && Scripts)
@@ -736,7 +758,14 @@ void ACECharacter::TickBurning(double Now)
 	}
 	if (Now < NextBurnTick) return;
 	NextBurnTick = Now + 0.5;
-	if (BurnDps > 0.f) ApplyDamage(FMath::Max(1.f, BurnDps * 0.5f), BurnSource.Get(), FFormKey(), true);
+	if (BurnDps > 0.f)
+	{
+		// Fire damage (resisted by fire resistance), half a second's worth.
+		FCEHit Burn;
+		Burn.Damage.Emplace(FFormKey(FName(TEXT("Fallout4.esm")), 0x060A82), FMath::Max(1.f, BurnDps * 0.5f));
+		Burn.bOverTime = true;
+		TakeHit(Burn, BurnSource.Get());
+	}
 	// Burning things set what they brush against alight (dry brush, an oil pool).
 	if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->IgniteNear(GetActorLocation(), 60.f, BurnSource.Get());
 }
@@ -992,6 +1021,7 @@ void ACECharacter::ServerAttack_Implementation()
 		F.Gravity = G;
 		F.Until = Now + 6.0;
 		F.Damage = Use.Damage;
+		F.Typed = CEWorld::WeaponDamageByType(Use.Info);
 		F.Weapon = Thrown;
 		F.Explosion = Use.Explosion;
 		F.FuseAt = Use.Fuse > 0.0 ? Now + Use.Fuse : 0.0;
@@ -1036,6 +1066,7 @@ void ACECharacter::ServerAttack_Implementation()
 		F.Gravity = Use.Gravity;
 		F.Until = Now + FMath::Max(1.0, Use.Range / Use.Speed);
 		F.Damage = Use.Damage;
+		F.Typed = CEWorld::WeaponDamageByType(Use.Info);
 		F.Weapon = Use.Weapon;
 		F.Explosion = Use.Explosion;
 		F.FuseAt = Use.Fuse > 0.0 ? Now + Use.Fuse : 0.0;
@@ -1063,13 +1094,17 @@ void ACECharacter::PlayerFlame(const CEWorld::FCEWeaponUse& Use, double Now)
 	GetWorld()->SweepMultiByObjectType(InStream, Eyes, End, FQuat::Identity, FCollisionObjectQueryParams(ECC_Pawn), FCollisionShape::MakeSphere(45.f), Params);
 	// A second's worth of damage over its moments of fire, to all in the stream; each may catch alight.
 	const float Damage = FMath::Max(1.f, Use.Damage * float(Use.ShotInterval) * 4.f);
+	FCEHit FlameHit;
+	FlameHit.Damage = CEWorld::WeaponDamageByType(Use.Info);
+	FlameHit.Weapon = Use.Weapon;
+	FlameHit.Scale = float(Use.ShotInterval) * 4.f;
 	TSet<ACECharacter*> Burned;
 	for (const FHitResult& H : InStream)
 	{
 		ACECharacter* C = Cast<ACECharacter>(H.GetActor());
 		if (!C || C == this || C->bDead || Burned.Contains(C)) continue;
 		Burned.Add(C);
-		C->ApplyDamage(Damage, this, Use.Weapon);
+		C->TakeHit(FlameHit, this);
 		if (FMath::FRand() < 0.08f) C->SetOnFire(5.f, FMath::Max(3.f, Use.Damage * 0.5f), this);
 	}
 	if (Wall.bBlockingHit && Burned.IsEmpty())
@@ -1258,7 +1293,31 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 	}
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: %s %s, hits %s"), bGun ? TEXT("fires") : TEXT("swings"),
 		bWeapon ? *Weapon.EditorId : TEXT("fists"), Victim ? *Victim->GetScriptReference().ToString() : bHit && Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("nothing"));
-	if (Victim) Victim->ApplyDamage(Damage, this, bWeapon ? GetEquippedWeapon() : FFormKey());
+	if (Victim)
+	{
+		FCEHit Strike;
+		Strike.bMelee = !bGun;
+		if (bWeapon && Weapon.TotalDamage() > 0)
+		{
+			Strike.Damage = CEWorld::WeaponDamageByType(Weapon);
+			Strike.Weapon = GetEquippedWeapon();
+		}
+		else
+		{
+			// Fists: the race's unarmed weapon, its damage by type.
+			FItemRecordInfo Fists;
+			const TSharedPtr<const FCEGameData> FistData = CombatGameDataOf(*this);
+			if (CombatSetup && FistData && !CombatSetup->UnarmedWeapon.IsNull() && CEWorld::ReadItem(*FistData, CombatSetup->UnarmedWeapon, Fists) && Fists.TotalDamage() > 0)
+			{
+				Strike.Damage = CEWorld::WeaponDamageByType(Fists);
+				Strike.Weapon = CombatSetup->UnarmedWeapon;
+			}
+			else Strike.Damage.Emplace(FFormKey(), Damage);
+			Strike.bUnarmed = true;
+			Strike.bMelee = true;
+		}
+		Victim->TakeHit(Strike, this);
+	}
 	else if (bHit && Hit.GetActor() && !BreakLight(&Hit))
 	{
 		// Something breakable (a car, a canister): it takes the blow.

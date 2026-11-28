@@ -38,6 +38,19 @@ namespace
 	 * OBTS: include count, property count (u32 each), level min/max (u8 + pad each), parent index (s16), default (u8),
 	 * keywords (u8 count + form ids), two u8, then includes of 7 bytes (mod, attach point, optional, don't use all).
 	 */
+	/** DAMA: (damage type, amount) pairs. */
+	void ReadDamageTypes(const FRecordData& R, FItemRecordInfo& Out)
+	{
+		const TConstArrayView<uint8> Typed = R.Get(MakeTag("DAMA"));
+		for (int32 o = 0; o + 8 <= Typed.Num(); o += 8)
+		{
+			uint32 Type = 0, Amount = 0;
+			FMemory::Memcpy(&Type, Typed.GetData() + o, 4);
+			FMemory::Memcpy(&Amount, Typed.GetData() + o + 4, 4);
+			if (Type && Amount < 100000) Out.DamageTypes.Emplace(R.ResolveFormId(Type), int32(Amount));
+		}
+	}
+
 	void ItemDefaultMods(const FRecordData& R, TArray<FFormKey>& Out)
 	{
 		const uint32 Tag = MakeTag("OBTS");
@@ -104,14 +117,8 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 		if (R.Read(D, 63, Value)) Out.Value = int32(Value);
 		uint16 Damage = 0;
 		if (R.Read(D, 67, Damage)) Out.Damage = Damage;
-		// DAMA: (damage type, amount) pairs.
-		const TConstArrayView<uint8> Typed = R.Get(MakeTag("DAMA"));
-		for (int32 o = 0; o + 8 <= Typed.Num(); o += 8)
-		{
-			uint32 Amount = 0;
-			FMemory::Memcpy(&Amount, Typed.GetData() + o + 4, 4);
-			if (Amount < 100000) Out.TypedDamage += int32(Amount);
-		}
+		ReadDamageTypes(R, Out);
+		for (const TPair<FFormKey, int32>& T : Out.DamageTypes) Out.TypedDamage += T.Value;
 		// FNAM: animation timings, then the projectile count (28) and the projectile it fires instead of its ammo's (29).
 		if (const FFormKey Override = R.GetFormKey(MakeTag("FNAM"), 29); !Override.IsNull()) Out.Projectile = Override;
 		// After the damage: sound level (4 bytes), then the sounds.
@@ -138,6 +145,9 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 		R.Read(MakeTag("DATA"), 4, Out.Weight);
 		uint16 Rating = 0;
 		if (R.Read(MakeTag("FNAM"), 0, Rating)) Out.ArmorRating = Rating;
+		// Resistances to damage types other than physical, and the mods it comes with (armour's materials, linings).
+		ReadDamageTypes(R, Out);
+		ItemDefaultMods(R, Out.DefaultMods);
 	}
 	else if (R.Type == MakeTag("ALCH"))
 	{
@@ -406,4 +416,17 @@ bool CEData::DecodeSpell(const FRecordData& R, FSpellInfo& Out)
 	}
 	if (Item) Item->EndField = R.Fields.Num();
 	return Out.Effects.Num() > 0;
+}
+
+void CEData::ChangeDamageType(TArray<TPair<FFormKey, int32>>& Types, const FFormKey& Type, int32 Amount, uint8 Function)
+{
+	const int32 At = Types.IndexOfByPredicate([&](const TPair<FFormKey, int32>& T) { return T.Key == Type; });
+	if (Function == 1)
+	{
+		if (At != INDEX_NONE) Types.RemoveAt(At);
+		return;
+	}
+	if (At == INDEX_NONE) Types.Emplace(Type, Amount);
+	else if (Function == 0) Types[At].Value = Amount;
+	else Types[At].Value += Amount;
 }

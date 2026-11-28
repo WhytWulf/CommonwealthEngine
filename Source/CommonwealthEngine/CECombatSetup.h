@@ -21,5 +21,9 @@ struct FCECombatSetup
 	FFormKey UnarmedWeapon;
 	float UnarmedDamage = 2.f;
 	float BaseHealth = 50.f;
+	/** Its actor values (PRPS: its own, then its race's): S.P.E.C.I.A.L., resistances, damage multipliers. */
+	TArray<TPair<FFormKey, float>> Values;
+	/** NPCs' perks (PRKR, from the template giving its spell list): creatures' and raiders' damage perks. */
+	TSet<FFormKey> Perks;
 	FString EditorId;
 };

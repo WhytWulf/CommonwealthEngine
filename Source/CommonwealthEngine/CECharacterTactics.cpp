@@ -2,6 +2,7 @@
 // NPCs fighting with their weapons: guns and flamers fired, melee weapons swung up close; people fight as squads (cover,
 // covering fire while one advances, a flanker, falling back hurt). Creatures and robots keep to their weapon's range.
 #include "CECharacter.h"
+#include "CEWorld/CEDamage.h"
 #include "CEGameState.h"
 #include "CEFire.h"
 #include "CEDestruction.h"
@@ -224,7 +225,14 @@ void ACECharacter::TickFlights(float DeltaSeconds, double Now)
 		if (bHit || Now >= F.Until)
 		{
 			ACECharacter* Victim = bHit ? Cast<ACECharacter>(Hit.GetActor()) : nullptr;
-			if (Victim && !Victim->bDead) Victim->ApplyDamage(FMath::Max(1.f, F.Damage), this, F.Weapon);
+			if (Victim && !Victim->bDead)
+			{
+				FCEHit Landed;
+				Landed.Damage = F.Typed;
+				if (Landed.Damage.IsEmpty()) Landed.Damage.Emplace(FFormKey(), FMath::Max(1.f, F.Damage));
+				Landed.Weapon = F.Weapon;
+				Victim->TakeHit(Landed, this);
+			}
 			else if (bHit) if (UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this)) Breaking->DamageAt(Hit, FMath::Max(1.f, F.Damage), this);
 			SuppressAlong(this, F.At - F.Velocity.GetSafeNormal() * 300.0, bHit ? FVector(Hit.ImpactPoint) : Next, Victim);
 			if (CombatLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: its round lands on %s"), *GetScriptReference().ToString(),
@@ -460,6 +468,7 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 		F.Gravity = Use.Gravity;
 		F.Until = Now + Use.Range / Use.Speed;
 		F.Damage = Use.Damage;
+		F.Typed = CEWorld::WeaponDamageByType(Use.Info);
 		F.Weapon = Use.Weapon;
 		PlayGraphEvent(TEXT("attackStart"));
 		if (State && !Use.Info.AttackSound.IsNull()) State->PlaySoundForAll(Use.Info.AttackSound, nullptr, this);
@@ -495,8 +504,12 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 	if (Victim && Victim != this && !Victim->bDead)
 	{
 		// A flamer's damage is a second's worth spread over its moments of fire.
-		const float Damage = Use.bFlame ? Use.Damage * float(Use.ShotInterval) * 4.f : Use.Damage;
-		Victim->ApplyDamage(FMath::Max(1.f, Damage), this, Use.Weapon);
+		FCEHit Shot;
+		Shot.Damage = CEWorld::WeaponDamageByType(Use.Info);
+		if (Shot.Damage.IsEmpty()) Shot.Damage.Emplace(FFormKey(), FMath::Max(1.f, Use.Damage));
+		Shot.Weapon = Use.Weapon;
+		Shot.Scale = Use.bFlame ? float(Use.ShotInterval) * 4.f : 1.f;
+		Victim->TakeHit(Shot, this);
 		// Caught in the flames: a chance each moment of catching alight.
 		if (Use.bFlame && FMath::FRand() < 0.08f) Victim->SetOnFire(5.f, FMath::Max(3.f, Use.Damage * 0.5f), this);
 	}
@@ -533,6 +546,7 @@ bool ACECharacter::TryThrow(ACECharacter* Target, double Now)
 	F.Gravity = G;
 	F.Until = Now + 6.0;
 	F.Damage = Use.Damage;
+	F.Typed = CEWorld::WeaponDamageByType(Use.Info);
 	F.Weapon = Use.Weapon;
 	F.Explosion = Use.Explosion;
 	F.FuseAt = Use.Fuse > 0.0 ? Now + Use.Fuse : 0.0;

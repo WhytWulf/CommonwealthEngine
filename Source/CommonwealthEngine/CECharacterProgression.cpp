@@ -7,6 +7,7 @@
 #include "CommonwealthEngine.h"
 #include "Engine/World.h"
 #include "CEData/Conditions.h"
+#include "CECombatSetup.h"
 #include "CEData/PerkRecords.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
@@ -59,8 +60,20 @@ TOptional<float> ACECharacter::OwnConditionValue(const FCondition& C) const
 float ACECharacter::ApplyPerks(uint8 EntryPoint, float Value, TConstArrayView<FFormKey> Tabs) const
 {
 	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
-	if (!Scripts || IsNpc()) return Value;
+	if (!Scripts) return Value;
 	TWeakObjectPtr<const ACECharacter> Self(this);
+	if (IsNpc())
+	{
+		// Its record's perks and what scripts gave it (AddPerk); conditions on itself read its own values.
+		TSet<FFormKey> Perks = Scripts->GetPerks(GetScriptReference());
+		if (CombatSetup) Perks.Append(CombatSetup->Perks);
+		if (Perks.IsEmpty()) return Value;
+		return Scripts->ApplyPerkEntryPoint(GetScriptReference(), Perks, EntryPoint, Value, Tabs, [Self](const FCondition& C) -> TOptional<float>
+		{
+			if (!Self.IsValid() || (C.Function != 14 && C.Function != 277)) return TOptional<float>();
+			return Self->CombatValue(C.Param1Form);
+		});
+	}
 	return Scripts->ApplyPerkEntryPoint(UCEScriptSubsystem::PlayerReference(), GetPerkSet(), EntryPoint, Value, Tabs,
 		[Self](const FCondition& C) { return Self.IsValid() ? Self->OwnConditionValue(C) : TOptional<float>(); });
 }

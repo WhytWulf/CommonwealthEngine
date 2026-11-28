@@ -147,6 +147,37 @@ void CEWorld::ApplyWeaponMods(const FCEGameData& Data, FItemRecordInfo& Weapon, 
 			}
 		});
 	}
+	// Damage: AttackDamage (28, a float: set, or percentages of the base that add up, or a flat amount) and
+	// DamageTypeValues (77: a damage type's amount set, removed or added).
+	if (Weapon.Kind == EItemKind::Weapon)
+	{
+		float Base = float(Weapon.Damage), Percent = 0.f, Flat = 0.f;
+		bool bDamageMods = false;
+		ForEachWeaponMod(Data, Weapon, [&](const FObjectModInfo& Mod)
+		{
+			for (const FObjectModInfo::FProperty& P : Mod.Properties)
+			{
+				if (P.Property == 28 && P.ValueType == 1)
+				{
+					float X = 0.f;
+					FMemory::Memcpy(&X, &P.Value1, 4);
+					if (P.Function == 0) Base = X; else if (P.Function == 1) Percent += X; else Flat += X;
+					bDamageMods = true;
+				}
+				else if (P.Property == 77 && !P.Form.IsNull())
+				{
+					CEData::ChangeDamageType(Weapon.DamageTypes, P.Form, int32(P.Value2), P.Function);
+					bDamageMods = true;
+				}
+			}
+		});
+		if (bDamageMods)
+		{
+			Weapon.Damage = FMath::Max(0, FMath::RoundToInt(Base * (1.f + Percent) + Flat));
+			Weapon.TypedDamage = 0;
+			for (const TPair<FFormKey, int32>& T : Weapon.DamageTypes) Weapon.TypedDamage += T.Value;
+		}
+	}
 	ForEachWeaponMod(Data, Weapon, [&Weapon](const FObjectModInfo& Mod)
 	{
 		for (const FObjectModInfo::FProperty& P : Mod.Properties)
@@ -275,4 +306,29 @@ bool CEWorld::AssembleWeapon(const FCEGameData& Data, const FFormKey& Weapon, TA
 	OutParts.Reset();
 	AssembleParts(Info.Model, ModModels, Points, OutParts);
 	return OutParts.Num() > 0;
+}
+
+void CEWorld::ApplyArmorMods(const FCEGameData& Data, FItemRecordInfo& Armor, TConstArrayView<FFormKey> Attached)
+{
+	if (Armor.Kind != EItemKind::Apparel) return;
+	AttachMods(Data, Armor.DefaultMods, Attached);
+	// Rating (6: set, percentages of the base that add up, or a flat amount; an int or a float) and DamageTypeValue
+	// (9: a resistance set, removed or added).
+	float Base = float(Armor.ArmorRating), Percent = 0.f, Flat = 0.f;
+	bool bRatingMods = false;
+	ForEachWeaponMod(Data, Armor, [&](const FObjectModInfo& Mod)
+	{
+		for (const FObjectModInfo::FProperty& P : Mod.Properties)
+		{
+			if (P.Property == 6 && (P.ValueType == 0 || P.ValueType == 1))
+			{
+				float X = float(int32(P.Value1));
+				if (P.ValueType == 1) FMemory::Memcpy(&X, &P.Value1, 4);
+				if (P.Function == 0) Base = X; else if (P.Function == 1) Percent += X; else Flat += X;
+				bRatingMods = true;
+			}
+			else if (P.Property == 9 && !P.Form.IsNull()) CEData::ChangeDamageType(Armor.DamageTypes, P.Form, int32(P.Value2), P.Function);
+		}
+	});
+	if (bRatingMods) Armor.ArmorRating = FMath::Max(0, FMath::RoundToInt(Base * (1.f + Percent) + Flat));
 }
