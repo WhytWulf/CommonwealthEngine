@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameMode.h"
+#include "CESettings.h"
 #include "CEFire.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEScriptSubsystem.h"
@@ -740,6 +741,14 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 
 void ACEGameMode::StartPlay()
 {
+	// What to play: asked on the setup screen (the data waits for it), else as the settings say. Before the actors'
+	// BeginPlay (Super), so the player's front end sees which.
+	if (UCEWorldSubsystem* WorldData = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>(); WorldData && !WorldData->HasBegunLoad())
+	{
+		const bool bAsk = FCESettings::ShouldAskSetup();
+		WorldData->HoldLoad(bAsk);
+		if (!bAsk) FCESettings::ChooseSetupFromSettings();
+	}
 	Super::StartPlay();
 
 	FString CellName;

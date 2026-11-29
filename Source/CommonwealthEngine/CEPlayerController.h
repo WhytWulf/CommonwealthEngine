@@ -456,6 +456,9 @@ public:
 	void fw(const FString& Weather);
 	UFUNCTION(Exec)
 	void sw(const FString& Weather);
+	/** setup mods|base: the setup screen's choice (the mod list or the game alone), then the data loads. */
+	UFUNCTION(Exec)
+	void setup(const FString& Which);
 	/** worldweather [climate|winter|gloom|storms]: the game world's weather setting (host), or what it is. */
 	UFUNCTION(Exec)
 	void worldweather(const FString& Mode);

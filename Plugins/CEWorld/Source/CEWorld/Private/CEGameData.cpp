@@ -58,13 +58,77 @@ FCEGameData::FSource FCEGameData::FSource::FromCommandLineOrTestData()
 	return Source;
 }
 
-const FString& FCEGameData::SavedDir()
+namespace
 {
-	static const FString Dir = []
+	FCriticalSection ChosenLock;
+	TOptional<FCEGameData::FSource> Chosen;
+}
+
+FCEGameData::FSource FCEGameData::FSource::Current()
+{
 	{
-		const FSource Source = FSource::FromCommandLineOrTestData();
+		FScopeLock Lock(&ChosenLock);
+		if (Chosen) return *Chosen;
+	}
+	return FromCommandLineOrTestData();
+}
+
+void FCEGameData::FSource::Choose(const FSource& Source)
+{
+	FScopeLock Lock(&ChosenLock);
+	Chosen = Source;
+}
+
+bool FCEGameData::FSource::IsChosen()
+{
+	FScopeLock Lock(&ChosenLock);
+	return Chosen.IsSet();
+}
+
+bool FCEGameData::FSource::FromCommandLine()
+{
+	FString Unused;
+	return FParse::Value(FCommandLine::Get(), TEXT("CEMo2="), Unused) || FParse::Value(FCommandLine::Get(), TEXT("CEGame="), Unused);
+}
+
+FCEGameData::FSource FCEGameData::FSource::BaseGame() const
+{
+	FSource Out;
+	Out.bBaseGameOnly = true;
+	Out.From = From;
+	if (!GameDir.IsEmpty())
+	{
+		Out.GameDir = GameDir;
+		return Out;
+	}
+	FMo2Instance Mo2;
+	FString Error;
+	if (Open(Mo2, Error)) Out.GameDir = Mo2.GameDir;
+	return Out;
+}
+
+FString FCEGameData::SavedDir()
+{
+	return SavedDirFor(FSource::Current());
+}
+
+FString FCEGameData::SavedDirFor(const FSource& Source)
+{
+	// Worked out once per source (the setup screen may choose one after something asked).
+	static FCriticalSection Lock;
+	static TMap<FString, FString> Dirs;
+	const FString Key = Source.Mo2Instance + TEXT("|") + Source.Mo2Profile + TEXT("|") + Source.GameDir + (Source.bBaseGameOnly ? TEXT("|base") : TEXT(""));
+	FScopeLock Scope(&Lock);
+	if (const FString* Found = Dirs.Find(Key)) return *Found;
+	const FString Dir = [&Source]
+	{
 		FString Name = TEXT("Fallout4");
-		if (!Source.Mo2Instance.IsEmpty())
+		if (Source.bBaseGameOnly)
+		{
+			// The game alone: its own saves, apart from any modlist's (plain installs already use "Fallout4").
+			Name = TEXT("Fallout4");
+		}
+		else if (!Source.Mo2Instance.IsEmpty())
 		{
 			FMo2Instance Mo2;
 			FString Error;
@@ -101,12 +165,13 @@ const FString& FCEGameData::SavedDir()
 		UE_LOG(LogCEWorld, Log, TEXT("Saved: this setup's saves and settings are in %s"), *FPaths::ConvertRelativePathToFull(Out));
 		return Out;
 	}();
+	Dirs.Add(Key, Dir);
 	return Dir;
 }
 
 bool FCEGameData::FSource::Open(FMo2Instance& Out, FString& OutError) const
 {
-	return !Mo2Instance.IsEmpty() ? FMo2Instance::Load(Mo2Instance, Mo2Profile, Out, OutError) : FMo2Instance::LoadPlainGame(GameDir, Out, OutError);
+	return !Mo2Instance.IsEmpty() && !bBaseGameOnly ? FMo2Instance::Load(Mo2Instance, Mo2Profile, Out, OutError) : FMo2Instance::LoadPlainGame(GameDir, Out, OutError);
 }
 
 TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutError, TFunction<void(const FString&)> OnStatus)
@@ -133,7 +198,8 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 	Status(TEXT("Reading the load order"));
 	TArray<FString> Implicit = FLoadOrder::BaseGamePlugins();
 	Implicit.Append(Mo2.ReadCccPlugins());
-	Data->LoadOrder = FLoadOrder::Build(Implicit, Mo2.ReadActivePlugins(), [&](const FString& Name, FPluginHeader& Out, FString& Err)
+	// The base game alone: only the plugins the game always loads (and Creation Club's), whatever plugins.txt lists.
+	Data->LoadOrder = FLoadOrder::Build(Implicit, Source.bBaseGameOnly ? TArray<FString>() : Mo2.ReadActivePlugins(), [&](const FString& Name, FPluginHeader& Out, FString& Err)
 	{
 		const FString* Path = DataRoot.Find(Name.ToLower());
 		if (!Path)

@@ -8,7 +8,7 @@
 
 void UCEWorldSubsystem::BeginLoadGameData()
 {
-	if (bTriedLoad)
+	if (bTriedLoad || bHoldLoad)
 	{
 		return;
 	}
@@ -25,7 +25,8 @@ void UCEWorldSubsystem::BeginLoadGameData()
 		}
 		CEData::SetStartDisabled(Disabled);
 	}
-	const FCEGameData::FSource Source = FCEGameData::FSource::FromCommandLineOrTestData();
+	// The setup screen's choice, if it made one.
+	const FCEGameData::FSource Source = FCEGameData::FSource::Current();
 	LoadTask = Async(EAsyncExecution::Thread, [this, Source]()
 	{
 		FString Error;
@@ -66,6 +67,11 @@ FString UCEWorldSubsystem::GetLoadStatus() const
 TSharedPtr<const FCEGameData> UCEWorldSubsystem::GetGameData(FString& OutError)
 {
 	BeginLoadGameData();
+	if (!bTriedLoad)
+	{
+		OutError = TEXT("Choose what to play first");
+		return nullptr;
+	}
 	if (LoadTask.IsValid())
 	{
 		// Done in the background, or needed now: wait for it.

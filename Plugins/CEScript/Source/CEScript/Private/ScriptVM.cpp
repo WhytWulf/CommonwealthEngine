@@ -224,6 +224,20 @@ namespace CEScript
 		return ByClass && ByClass->Contains(Function);
 	}
 
+	TArray<FString> FScriptVM::ImplementedNativeNames() const
+	{
+		TArray<FString> Out;
+		for (const TPair<FName, TMap<FName, TSharedPtr<FNativeFunction>>>& Class : Natives)
+		{
+			for (const TPair<FName, TSharedPtr<FNativeFunction>>& Function : Class.Value)
+			{
+				Out.Add((Class.Key.ToString() + TEXT(".") + Function.Key.ToString()).ToLower());
+			}
+		}
+		Out.Sort();
+		return Out;
+	}
+
 	int32 FScriptVM::NumNatives() const
 	{
 		int32 N = 0;

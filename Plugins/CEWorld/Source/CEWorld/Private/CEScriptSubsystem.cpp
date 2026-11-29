@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEModCheck.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CEScriptState.h"
@@ -136,6 +137,8 @@ bool UCEScriptSubsystem::EnsureVM()
 		for (FName N : Missing) List += (List.IsEmpty() ? TEXT("") : TEXT(", ")) + N.ToString();
 		UE_LOG(LogCEWorld, Log, TEXT("Scripts: %d %s natives not implemented: %s"), Missing.Num(), Class, *List);
 	}
+	// What this build implements, for the mod check before a game data load (FCEModCheck) to read.
+	FFileHelper::SaveStringToFile(FString::Join(VM->ImplementedNativeNames(), TEXT("\n")), *FCEModCheck::ImplementedNativesFile());
 	return true;
 }
 

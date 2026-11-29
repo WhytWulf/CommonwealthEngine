@@ -5,6 +5,9 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "CEWorld/CEGameData.h"
 
 namespace
 {
@@ -31,6 +34,9 @@ FCESettings& FCESettings::Get()
 		int32 WorldWeather = 0;
 		GConfig->GetInt(Section, TEXT("WorldWeather"), WorldWeather, GGameUserSettingsIni);
 		Settings.WorldWeather = uint8(FMath::Clamp(WorldWeather, 0, 3));
+		int32 StartWith = 0;
+		GConfig->GetInt(Section, TEXT("StartWith"), StartWith, GGameUserSettingsIni);
+		Settings.StartWith = uint8(FMath::Clamp(StartWith, 0, 2));
 		Settings.HostPort = FMath::Clamp(Settings.HostPort, 1, 65535);
 		Settings.FieldOfView = FMath::Clamp(Settings.FieldOfView, 50.f, 130.f);
 		Settings.MouseSensitivity = FMath::Clamp(Settings.MouseSensitivity, 0.05f, 10.f);
@@ -53,6 +59,7 @@ void FCESettings::Save() const
 	GConfig->SetFloat(Section, TEXT("VoiceVolume"), VoiceVolume, GGameUserSettingsIni);
 	GConfig->SetFloat(Section, TEXT("EffectsVolume"), EffectsVolume, GGameUserSettingsIni);
 	GConfig->SetInt(Section, TEXT("WorldWeather"), WorldWeather, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("StartWith"), StartWith, GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 }
 
@@ -74,4 +81,27 @@ FString& FCESettings::LastNetworkError()
 {
 	static FString Error;
 	return Error;
+}
+
+bool FCESettings::ShouldAskSetup()
+{
+	using FSource = FCEGameData::FSource;
+	if (FSource::IsChosen() || FSource::FromCommandLine() || Get().StartWith != 0) return false;
+	const TCHAR* Line = FCommandLine::Get();
+	// Tests of the setup screen itself (-CEAskSetup, with -CERun driving it through "setup mods|base").
+	if (FParse::Param(Line, TEXT("CEAskSetup"))) return FSource::FromCommandLineOrTestData().IsSet();
+	for (const TCHAR* Scripted : { TEXT("-CERun="), TEXT("-CELoad="), TEXT("-CECell="), TEXT("-CEWorldSpace="), TEXT("-CENoSetup") })
+	{
+		if (FCString::Stristr(Line, Scripted)) return false;
+	}
+	// Nothing to choose from without a game.
+	return FSource::FromCommandLineOrTestData().IsSet();
+}
+
+void FCESettings::ChooseSetupFromSettings()
+{
+	using FSource = FCEGameData::FSource;
+	if (FSource::IsChosen() || FSource::FromCommandLine() || Get().StartWith != 2) return;
+	const FSource Base = FSource::FromCommandLineOrTestData().BaseGame();
+	if (Base.IsSet()) FSource::Choose(Base);
 }

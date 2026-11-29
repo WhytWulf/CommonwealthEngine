@@ -30,7 +30,19 @@ public:
 		 * TestData/testdata.ini; the Fallout 4 the system has installed.
 		 */
 		static FSource FromCommandLineOrTestData();
+		/** The source chosen for this run (Choose), else FromCommandLineOrTestData. Any thread. */
+		static FSource Current();
+		/** Use this source for the rest of the run (the setup screen's choice); before the game data starts loading. */
+		static void Choose(const FSource& Source);
+		static bool IsChosen();
+		/** The same setup's game alone: its game folder, the base game, official add-ons and Creation Club content,
+		 * no mods and no plugins.txt. Empty if this has no game folder to go on. */
+		FSource BaseGame() const;
+		/** Whether the command line named the setup (-CEMo2= / -CEGame=). */
+		static bool FromCommandLine();
 		bool IsSet() const { return !Mo2Instance.IsEmpty() || !GameDir.IsEmpty(); }
+		/** No mods: the base game, its add-ons and Creation Club plugins only (from GameDir). */
+		bool bBaseGameOnly = false;
 		/** The setup it names, read (mods, profile, game folder). */
 		bool Open(struct FMo2Instance& Out, FString& OutError) const;
 	};
@@ -42,7 +54,9 @@ public:
 	 * modlists without their saves and settings mixing. The first setup to run takes a copy of what an older build kept
 	 * straight in Saved (nothing is moved or deleted). Any thread; worked out once.
 	 */
-	static const FString& SavedDir();
+	static FString SavedDir();
+	/** The same for a given source (SavedDir is the current source's). */
+	static FString SavedDirFor(const FSource& Source);
 
 	static TSharedPtr<FCEGameData> Load(const FSource& Source, FString& OutError, TFunction<void(const FString&)> OnStatus = nullptr);
 

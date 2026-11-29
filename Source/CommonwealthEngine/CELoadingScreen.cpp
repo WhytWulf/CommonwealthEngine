@@ -32,6 +32,10 @@ FString FCELoadingScreen::WhatIsLoading(UWorld* World, const FVector& Location)
 	{
 		return FString();
 	}
+	if (Data->IsLoadHeld())
+	{
+		return FString(); // the setup screen is asking what to load
+	}
 	if (!Data->IsGameDataReady())
 	{
 		const FString Step = Data->GetLoadStatus();

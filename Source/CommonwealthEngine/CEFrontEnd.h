@@ -25,7 +25,7 @@ class FCEFrontEnd
 {
 	friend class FCEWorkshopMode;
 public:
-	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue, Special, Container, Lockpick, Perks };
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue, Special, Container, Lockpick, Perks, Setup };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
 	~FCEFrontEnd();
@@ -99,8 +99,22 @@ public:
 	/** Every mod's current values into a slot (0: a new one) under Name; the slot, or 0 if they can't be read here. */
 	int32 SaveMcmPreset(int32 Slot, const FString& Name);
 
+	/** The setup screen's choice (tests: "mods" or "base"): what to play, then the data loads and the main menu shows. */
+	void PlaySetup(bool bBaseGame, bool bRemember = false);
+
 private:
 	TSharedRef<SWidget> BuildMainMenu();
+	/** Before the game data loads: the mod list (each mod checked, FCEModCheck) or the game alone. */
+	TSharedRef<SWidget> BuildSetup();
+	void TickSetup();
+	void FillSetupList();
+	struct FSetupCheck;
+	TSharedPtr<FSetupCheck> SetupCheck;
+	TSharedPtr<class SVerticalBox> SetupList;
+	bool bSetupListFilled = false;
+	bool bSetupBaseGame = false;
+	bool bSetupRemember = false;
+	bool bSetupAllMods = false;
 	TSharedRef<SWidget> BuildPause();
 	TSharedRef<SWidget> BuildCharGen();
 	TSharedRef<SWidget> BuildMultiplayer();

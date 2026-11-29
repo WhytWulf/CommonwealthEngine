@@ -234,7 +234,9 @@ void ACEPlayerController::BeginPlay()
 	}
 	else if (!bScripted && !bStartCell)
 	{
-		FrontEnd->Show(FCEFrontEnd::EScreen::MainMenu);
+		// The setup screen first when what to play hasn't been chosen (the game data waits for it).
+		const UCEWorldSubsystem* WorldData = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FrontEnd->Show(WorldData && WorldData->IsLoadHeld() ? FCEFrontEnd::EScreen::Setup : FCEFrontEnd::EScreen::MainMenu);
 	}
 	FCESettings::Get().Apply(GetWorld());
 	// Why a game couldn't be joined or ended (shown on the menus).
@@ -547,7 +549,7 @@ void ACEPlayerController::modaudit(const FString& Only)
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	if (!Scripts) return;
-	UE_LOG(LogCommonwealth, Log, TEXT("modaudit: %s"), *Scripts->AuditMods(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("ModAudit.txt")), Only));
+	UE_LOG(LogCommonwealth, Log, TEXT("modaudit: %s"), *Scripts->AuditMods(FPaths::Combine(FCEGameData::SavedDir(), TEXT("ModAudit.txt")), Only));
 }
 
 namespace
@@ -899,6 +901,7 @@ void ACEPlayerController::ToggleMenu()
 	{
 	case FCEFrontEnd::EScreen::None: FrontEnd->Show(FCEFrontEnd::EScreen::Pause); break;
 	case FCEFrontEnd::EScreen::MainMenu: break; // nowhere to go back to
+	case FCEFrontEnd::EScreen::Setup: break;
 	case FCEFrontEnd::EScreen::Multiplayer:
 	case FCEFrontEnd::EScreen::Load:
 	case FCEFrontEnd::EScreen::Settings: FrontEnd->Back(); break;
@@ -912,6 +915,11 @@ void ACEPlayerController::timescale(float Scale) { ServerSkyCommand(TEXT("timesc
 void ACEPlayerController::fw(const FString& Weather) { ServerSkyCommand(TEXT("fw"), Weather); }
 void ACEPlayerController::sw(const FString& Weather) { ServerSkyCommand(TEXT("sw"), Weather); }
 void ACEPlayerController::weather() { ServerSkyCommand(TEXT("weather"), FString()); }
+void ACEPlayerController::setup(const FString& Which)
+{
+	if (FrontEnd) FrontEnd->PlaySetup(Which.TrimStartAndEnd().Equals(TEXT("base"), ESearchCase::IgnoreCase));
+}
+
 void ACEPlayerController::worldweather(const FString& Mode) { ServerSkyCommand(TEXT("worldweather"), Mode); }
 void ACEPlayerController::pos()
 {

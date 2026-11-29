@@ -21,6 +21,11 @@ public:
 
 	/** Starts loading the game data in the background (no-op if loading or loaded). GetGameData waits for it. */
 	void BeginLoadGameData();
+	/** Whether BeginLoadGameData has been called. */
+	bool HasBegunLoad() const { return bTriedLoad; }
+	/** While held (the setup screen hasn't chosen what to play), nothing starts the load and GetGameData returns null. */
+	void HoldLoad(bool bHold) { bHoldLoad = bHold; }
+	bool IsLoadHeld() const { return bHoldLoad && !bTriedLoad; }
 	/** Whether the data is loaded (or failed): GetGameData won't block. */
 	bool IsGameDataReady() const { return bTriedLoad && (!LoadTask.IsValid() || LoadTask.IsReady()); }
 	virtual void Deinitialize() override;
@@ -37,6 +42,7 @@ private:
 	TSharedPtr<const FCEGameData> GameData;
 	FString LoadError;
 	bool bTriedLoad = false;
+	bool bHoldLoad = false;
 	TFuture<TSharedPtr<FCEGameData>> LoadTask;
 	mutable FCriticalSection StatusLock;
 	FString Status;

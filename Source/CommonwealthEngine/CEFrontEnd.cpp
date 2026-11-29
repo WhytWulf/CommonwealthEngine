@@ -26,6 +26,9 @@
 #include "CommonwealthEngine.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CEModCheck.h"
+#include "Async/Async.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
@@ -346,8 +349,20 @@ TSharedRef<SWidget> FCEFrontEnd::BuildMovie()
 		];
 }
 
+/** The mod check running in the background for the setup screen (shared with its thread). */
+struct FCEFrontEnd::FSetupCheck
+{
+	FCEGameData::FSource Source;
+	TAtomic<bool> Cancel{ false };
+	TAtomic<int32> Done{ 0 };
+	TAtomic<int32> Total{ 0 };
+	TAtomic<bool> bFinished{ false };
+	FCEModCheck Result;
+};
+
 FCEFrontEnd::~FCEFrontEnd()
 {
+	if (SetupCheck) SetupCheck->Cancel = true;
 	SkipMovie();
 	StopMenuMovie();
 	if (Widget && Viewport.IsValid()) Viewport->RemoveViewportWidgetContent(Widget.ToSharedRef());
@@ -504,17 +519,19 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	case EScreen::Container: Widget = BuildContainer(); break;
 	case EScreen::Lockpick: Widget = BuildLockpick(); break;
 	case EScreen::Perks: Widget = BuildPerkChart(); break;
+	case EScreen::Setup: Widget = BuildSetup(); break;
 	default: break;
 	}
 	Viewport = View;
 	View->AddViewportWidgetContent(Widget.ToSharedRef(), 20);
 	SetInputForMenu(true);
-	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie"), TEXT("dialogue"), TEXT("special"), TEXT("container"), TEXT("lockpick"), TEXT("perks") };
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie"), TEXT("dialogue"), TEXT("special"), TEXT("container"), TEXT("lockpick"), TEXT("perks"), TEXT("setup") };
 	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), Names[uint8(NewScreen)]);
 }
 
 void FCEFrontEnd::Tick(float DeltaSeconds)
 {
+	if (Screen == EScreen::Setup) TickSetup();
 	// The main menu's moving backdrop, once the data (and so the video's file) is known.
 	if (Screen == EScreen::MainMenu && !bMenuMovieTried && GetData())
 	{
@@ -1408,6 +1425,10 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 			ACEGameState* State = Who.IsValid() && Who->GetWorld() ? Who->GetWorld()->GetGameState<ACEGameState>() : nullptr;
 			if (State && State->HasAuthority()) State->SetWorldWeather(uint8(i));
 		}, Width, false));
+	// What to play at start (next time): ask on the setup screen, or go straight to the mod list or the game alone.
+	Row(ChoiceRow(TEXT("At start"), [] { return 3; }, [&Settings] { return int32(Settings.StartWith); },
+		[](int32 i) { return FString(i == 0 ? TEXT("Ask: mod list or the game alone") : i == 1 ? TEXT("The mod list") : TEXT("Fallout 4 alone (no mods)")); },
+		[&Settings](int32 i) { Settings.StartWith = uint8(i); }, Width, false));
 
 	Body->AddSlot().AutoHeight()[Heading(TEXT("View and controls"))];
 	Row(ChoiceRow(TEXT("Field of view"), [] { return 15; }, [&Settings] { return FMath::Clamp(FMath::RoundToInt((Settings.FieldOfView - 60.f) / 5.f), 0, 14); },
@@ -1520,4 +1541,204 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSpecial()
 				]
 			]
 		];
+}
+
+namespace
+{
+	FLinearColor SetupStatusColor(FCEModCheck::EStatus Status)
+	{
+		switch (Status)
+		{
+		case FCEModCheck::EStatus::Ok: return Ink;
+		case FCEModCheck::EStatus::BuiltIn: return FLinearColor(0.55f, 0.8f, 0.95f);
+		case FCEModCheck::EStatus::NotNeeded: return Dim;
+		case FCEModCheck::EStatus::Partial: return FLinearColor(0.95f, 0.78f, 0.35f);
+		case FCEModCheck::EStatus::Unsupported: return FLinearColor(0.95f, 0.5f, 0.3f);
+		default: return FLinearColor(1.f, 0.3f, 0.28f);
+		}
+	}
+}
+
+void FCEFrontEnd::PlaySetup(bool bBaseGame, bool bRemember)
+{
+	UGameInstance* Instance = Owner.IsValid() ? Owner->GetGameInstance() : nullptr;
+	UCEWorldSubsystem* World = Instance ? Instance->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	if (!World || World->HasBegunLoad()) return;
+	if (SetupCheck) SetupCheck->Cancel = true;
+	const FCEGameData::FSource Mods = SetupCheck ? SetupCheck->Source : FCEGameData::FSource::FromCommandLineOrTestData();
+	const FCEGameData::FSource Chosen = bBaseGame ? Mods.BaseGame() : Mods;
+	if (!Chosen.IsSet()) return;
+	FCEGameData::FSource::Choose(Chosen);
+	if (bRemember)
+	{
+		FCESettings& Settings = FCESettings::Get();
+		Settings.StartWith = bBaseGame ? 2 : 1;
+		Settings.Save();
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("Setup: playing %s%s"), bBaseGame ? TEXT("the game alone from ") : TEXT("the mod list "),
+		*(bBaseGame ? Chosen.GameDir : Chosen.Mo2Instance.IsEmpty() ? Chosen.GameDir : Chosen.Mo2Instance + TEXT(" ") + Chosen.Mo2Profile));
+	World->HoldLoad(false);
+	World->BeginLoadGameData();
+	Show(EScreen::MainMenu);
+}
+
+TSharedRef<SWidget> FCEFrontEnd::BuildSetup()
+{
+	if (!SetupCheck)
+	{
+		// Check the mod list while the player looks (seconds; the full load waits for the choice).
+		SetupCheck = MakeShared<FSetupCheck>();
+		SetupCheck->Source = FCEGameData::FSource::FromCommandLineOrTestData();
+		TSharedPtr<FSetupCheck> Check = SetupCheck;
+		Async(EAsyncExecution::Thread, [Check]
+		{
+			Check->Result = FCEModCheck::Run(Check->Source, [Check](int32 Done, int32 Total) { Check->Done = Done; Check->Total = Total; }, &Check->Cancel);
+			Check->bFinished = true;
+		});
+	}
+	bSetupListFilled = false;
+	TSharedPtr<FSetupCheck> Check = SetupCheck;
+	const bool bHasMods = !Check->Source.Mo2Instance.IsEmpty();
+	const FString GameDir = Check->Source.BaseGame().GameDir;
+
+	auto Summary = [Check]
+	{
+		if (!Check->bFinished)
+		{
+			return FText::FromString(Check->Total ? FString::Printf(TEXT("Checking mods: %d of %d"), int32(Check->Done), int32(Check->Total)) : FString(TEXT("Reading the mod list...")));
+		}
+		const FCEModCheck& R = Check->Result;
+		if (!R.Error.IsEmpty()) return FText::FromString(R.Error);
+		using S = FCEModCheck::EStatus;
+		FString Text = FString::Printf(TEXT("%d mods, %d plugins:  %d work,  %d built in,  %d not needed,  %d partly work,  %d not supported,  %d problems"),
+			R.Mods.Num(), R.ActivePlugins, R.Count(S::Ok), R.Count(S::BuiltIn), R.Count(S::NotNeeded), R.Count(S::Partial), R.Count(S::Unsupported), R.Count(S::Problem));
+		if (R.LoadOrderProblems.Num()) Text += FString::Printf(TEXT("\n%d load order problems: %s"), R.LoadOrderProblems.Num(), *FString::Join(R.LoadOrderProblems, TEXT("; ")));
+		if (!R.bNativesKnown) Text += TEXT("\nScript functions are checked once a game has been started with this build.");
+		return FText::FromString(Text);
+	};
+	auto Choice = [this](bool bBase, const FString& Title, TFunction<FText()> Sub)
+	{
+		return SNew(SBox).WidthOverride(420.f).Padding(0.f, 6.f)
+			[
+				SNew(SButton)
+				.ContentPadding(FMargin(16.f, 10.f))
+				.ButtonColorAndOpacity_Lambda([this, bBase] { return bSetupBaseGame == bBase ? FLinearColor(0.45f, 0.65f, 0.4f) : FLinearColor(0.25f, 0.28f, 0.24f); })
+				.OnHovered_Lambda([] { PlayUISound(TEXT("UIMenuFocus")); })
+				.OnClicked_Lambda([this, bBase] { PlayUISound(TEXT("UIMenuPrevNext")); bSetupBaseGame = bBase; return FReply::Handled(); })
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(Title)).Font(Font(18))]
+					+ SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text_Lambda([Sub] { return Sub(); }).Font(Font(11)).AutoWrapText(true)]
+				]
+			];
+	};
+	if (!bHasMods) bSetupBaseGame = false;
+	SAssignNew(SetupList, SVerticalBox);
+	return SNew(SBorder)
+		.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+		.BorderBackgroundColor(FLinearColor(0.012f, 0.016f, 0.012f, 1.f))
+		.Padding(60.f, 40.f)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 40.f, 0.f)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 4.f)[SNew(STextBlock).Text(FText::FromString(TEXT("COMMONWEALTH"))).Font(Font(44, "Bold")).ColorAndOpacity(Ink)]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 30.f)[Label(TEXT("WHAT TO PLAY"), 18, Dim)]
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					Choice(false, bHasMods ? TEXT("The mod list") : TEXT("Fallout 4"), [Check, bHasMods]
+					{
+						if (!bHasMods) return FText::FromString(TEXT("The game as installed"));
+						return FText::FromString(Check->bFinished && Check->Result.Error.IsEmpty() ? Check->Result.SetupName
+							: FPaths::GetCleanFilename(Check->Source.Mo2Instance) + (Check->Source.Mo2Profile.IsEmpty() ? FString() : TEXT(", profile ") + Check->Source.Mo2Profile));
+					})
+				]
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					SNew(SBox).Visibility(bHasMods && !GameDir.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed)
+					[
+						Choice(true, TEXT("Fallout 4 alone"), [] { return FText::FromString(TEXT("The base game, its add-ons and Creation Club content, no mods (its own saves)")); })
+					]
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 14.f, 0.f, 10.f)
+				[
+					SNew(SCheckBox)
+					.IsChecked_Lambda([this] { return bSetupRemember ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+					.OnCheckStateChanged_Lambda([this](ECheckBoxState State) { bSetupRemember = State == ECheckBoxState::Checked; })
+					[
+						Label(TEXT("Don't ask again (Settings > Game world > At start changes it)"), 12, Dim)
+					]
+				]
+				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Play"), [this] { PlaySetup(bSetupBaseGame, bSetupRemember); })]
+				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Quit"), [this] { if (Owner.IsValid()) Owner->ConsoleCommand(TEXT("quit")); })]
+			]
+			+ SHorizontalBox::Slot().FillWidth(1.f)
+			[
+				SNew(SOverlay)
+				+ SOverlay::Slot()
+				[
+					SNew(SVerticalBox)
+					.Visibility_Lambda([this, bHasMods] { return bHasMods && !bSetupBaseGame ? EVisibility::Visible : EVisibility::Collapsed; })
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[Label(TEXT("HOW EACH MOD WORKS HERE"), 16, Dim)]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[SNew(STextBlock).Text_Lambda(Summary).Font(Font(12)).ColorAndOpacity(Ink).AutoWrapText(true)]
+					+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0.f, 0.f, 0.f, 8.f)
+					[
+						SNew(SButton)
+						.ContentPadding(FMargin(8.f, 2.f))
+						.OnClicked_Lambda([this] { bSetupAllMods = !bSetupAllMods; FillSetupList(); return FReply::Handled(); })
+						[
+							SNew(STextBlock).Text_Lambda([this] { return FText::FromString(bSetupAllMods ? TEXT("Show only mods that don't fully work") : TEXT("Show every mod")); }).Font(Font(12))
+						]
+					]
+					+ SVerticalBox::Slot().FillHeight(1.f)[SNew(SScrollBox) + SScrollBox::Slot()[SetupList.ToSharedRef()]]
+				]
+				+ SOverlay::Slot().VAlign(VAlign_Top)
+				[
+					SNew(SVerticalBox)
+					.Visibility_Lambda([this, bHasMods] { return bHasMods && !bSetupBaseGame ? EVisibility::Collapsed : EVisibility::Visible; })
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)[Label(TEXT("FALLOUT 4 ALONE"), 16, Dim)]
+					+ SVerticalBox::Slot().AutoHeight()
+					[
+						SNew(STextBlock).Font(Font(12)).ColorAndOpacity(Ink).AutoWrapText(true)
+						.Text(FText::FromString(FString::Printf(TEXT("Plays the game in %s with only what the game itself loads: Fallout4.esm, the official add-ons and the Creation Club content it lists. No mod's plugins, archives or loose files. Its saves and settings are kept apart from the mod list's."), *GameDir)))
+					]
+				]
+			]
+		];
+}
+
+void FCEFrontEnd::TickSetup()
+{
+	if (!bSetupListFilled && SetupCheck && SetupCheck->bFinished) FillSetupList();
+}
+
+void FCEFrontEnd::FillSetupList()
+{
+	if (!SetupList || !SetupCheck || !SetupCheck->bFinished) return;
+	bSetupListFilled = true;
+	SetupList->ClearChildren();
+	using S = FCEModCheck::EStatus;
+	int32 Shown = 0;
+	for (const FCEModCheck::FMod& Mod : SetupCheck->Result.Mods)
+	{
+		const bool bFine = Mod.Status == S::Ok || Mod.Status == S::BuiltIn || Mod.Status == S::NotNeeded;
+		if (!bSetupAllMods && bFine && !Mod.bAuditIssues) continue;
+		++Shown;
+		SetupList->AddSlot().AutoHeight().Padding(0.f, 1.f)
+		[
+			SNew(SHorizontalBox)
+			.ToolTipText(FText::FromString(Mod.Name + TEXT("\n") + Mod.Note))
+			+ SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(110.f)[Label(FCEModCheck::StatusName(Mod.Status), 12, SetupStatusColor(Mod.Status))]]
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				SNew(SBox).WidthOverride(330.f)[SNew(STextBlock).Text(FText::FromString(Mod.Name)).Font(Font(12)).ColorAndOpacity(Ink).OverflowPolicy(ETextOverflowPolicy::Ellipsis)]
+			]
+			+ SHorizontalBox::Slot().FillWidth(1.f).Padding(8.f, 0.f, 0.f, 0.f)
+			[
+				SNew(STextBlock).Text(FText::FromString(Mod.Note)).Font(Font(11)).ColorAndOpacity(Dim).OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+			]
+		];
+	}
+	if (!Shown) SetupList->AddSlot().AutoHeight()[Label(bSetupAllMods ? TEXT("No mods enabled.") : TEXT("Every mod works here."), 12, Dim)];
 }
