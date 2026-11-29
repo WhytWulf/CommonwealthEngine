@@ -426,6 +426,8 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 		const FString Menu = MoveTemp(ScriptMenu);
 		ScriptMenu.Reset();
 		Owner->ServerMenuClosed(Menu);
+		// The boxes the script showed meanwhile (Start Me Up's next question) come up now.
+		if (!IsMessageBoxOpen() && !QueuedBoxes.IsEmpty()) ShowNextMessageBox();
 	}
 	// The game's menus scripts listen for (Pip-Boy, containers...): opened and closed.
 	if (Was != NewScreen && Owner.IsValid())
@@ -637,7 +639,9 @@ void FCEFrontEnd::ShowNextMessageBox()
 	BoxWidget.Reset();
 	MessageBoxId = INDEX_NONE;
 	UGameViewportClient* View = Owner.IsValid() && Owner->GetWorld() ? Owner->GetWorld()->GetGameViewport() : nullptr;
-	if (QueuedBoxes.IsEmpty() || !View)
+	// A menu a script opened (SPECIAL, the looks menu) is up: its message boxes wait until it closes, as in the game,
+	// instead of covering it and taking its input.
+	if (QueuedBoxes.IsEmpty() || !View || !ScriptMenu.IsEmpty())
 	{
 		SetInputForMenu(Screen != EScreen::None);
 		return;
