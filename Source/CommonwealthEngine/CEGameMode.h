@@ -104,7 +104,7 @@ private:
 	/** The first surface straight below a point (or the point itself if there's none). */
 	FVector GroundBelow(const FVector& Location) const;
 	/** Load door travel: XTEL's destination door's cell, arriving at Arrival. Only interiors load so far. */
-	bool TravelThroughDoor(const FFormKey& DestinationDoor, const FPlacement& Arrival, FString& OutError);
+	bool TravelThroughDoor(const FFormKey& DestinationDoor, const FPlacement& Arrival, FString& OutError, const FFormKey& InCell = FFormKey());
 	/** Teleports every player: feet at Floor (or eyes at Floor when bEyes), facing Rotation. */
 	void PlacePlayers(const FVector& Location, const FRotator& Rotation, bool bEyes, bool bFree);
 	void TickScreenshot();
@@ -144,7 +144,7 @@ private:
 	/** Scripts' open message boxes: id -> what to do with the button chosen. */
 	TMap<int32, TFunction<void(int32)>> MessageBoxes;
 	int32 NextMessageBoxId = 1;
-	struct FPendingTravel { FFormKey Door; FPlacement Arrival; int32 Frames = 0; };
+	struct FPendingTravel { FFormKey Door; FPlacement Arrival; int32 Frames = 0; FFormKey Cell; };
 	TOptional<FPendingTravel> PendingTravel;
 	/** What waits for the player to arrive (a script sat them in furniture where they're going). */
 	TArray<TFunction<void()>> AfterTravel;

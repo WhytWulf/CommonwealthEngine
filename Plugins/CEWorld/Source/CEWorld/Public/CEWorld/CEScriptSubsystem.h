@@ -753,6 +753,8 @@ private:
 	void OnQuestStartedForScenes(const FFormKey& Quest, bool bStarted);
 	/** Actors a script moved to another cell (MoveTo): where they are now (until the game is saved and loaded). */
 	TMap<FFormKey, FFormKey> MovedCells;
+	/** References a script moved outside, into a worldspace other than their record's (a start mod's marker): -> world. */
+	TMap<FFormKey, FFormKey> MovedWorlds;
 	uint64 MovieStack = 0;
 	double MovieStartedAt = -1.0;
 	bool bInPlayBink = false;

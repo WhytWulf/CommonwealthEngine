@@ -72,6 +72,14 @@ FFormKey UCEScriptSubsystem::CurrentCellOf(const FFormKey& Reference)
 		}
 		if (!Interior.IsNull()) return Interior;
 	}
+	// Moved by a script (MoveTo): where it went, not where its record puts it.
+	if (const FFormKey* Interior = MovedCells.Find(Reference)) return *Interior;
+	if (const FFormKey* World = MovedWorlds.Find(Reference))
+	{
+		const FPlacement* Moved = State->Moved.Find(Reference);
+		const FFormKey Cell = Moved ? Db.FindExteriorCell(*World, FIntPoint(FMath::FloorToInt(Moved->Position.X / 4096.f), FMath::FloorToInt(Moved->Position.Y / 4096.f))) : FFormKey();
+		if (!Cell.IsNull()) return Cell;
+	}
 	const FFormKey* Created = State->CreatedAt.Find(Reference);
 	return Db.GetReferenceCell(Created ? *Created : Reference);
 }

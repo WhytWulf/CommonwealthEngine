@@ -31,7 +31,7 @@ namespace
 	/** Survival mode's damage multipliers (1.5 and 2 unless it changes them). */
 	const FFormKey OutgoingDamageMultValue = Av(0x849);
 	const FFormKey IncomingDamageMultValue = Av(0x84A);
-	constexpr uint32 FirstSpecial = 0x2C2;
+	constexpr uint32 FirstSpecialValue = 0x2C2;
 
 	// Perk entry points (FO4's numbering) used here beyond EPerkEntryPoint's.
 	enum : uint8
@@ -81,9 +81,9 @@ float ACECharacter::CombatValue(const FFormKey& Value) const
 	// What scripts, effects and abilities changed (their current value over their base), and what its equipment
 	// gives (armour piercing's ArmorPenetration, a legendary's value).
 	const float Changed = (Scripts ? Scripts->GetActorValue(Me, Value) - Scripts->GetActorBaseValue(Me, Value) : 0.f) + GetEquipmentEffects().ValueOf(Value);
-	if (!IsNpc() && Value.Plugin == FName(TEXT("Fallout4.esm")) && Value.LocalId >= FirstSpecial && Value.LocalId < FirstSpecial + 7)
+	if (!IsNpc() && Value.Plugin == FName(TEXT("Fallout4.esm")) && Value.LocalId >= FirstSpecialValue && Value.LocalId < FirstSpecialValue + 7)
 	{
-		const int32 Index = int32(Value.LocalId - FirstSpecial);
+		const int32 Index = int32(Value.LocalId - FirstSpecialValue);
 		return float(Special.IsValidIndex(Index) ? Special[Index] : 1) + Changed;
 	}
 	if (CombatSetup)

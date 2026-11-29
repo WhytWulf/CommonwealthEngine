@@ -482,15 +482,20 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		// Into another cell: the world spawns an actor there from now on.
 		if (const TSharedPtr<const FCEGameData> Data = GameData())
 		{
-			const FFormKey Cell = Data->GetDatabase().GetReferenceCell(Target);
-			// (Interiors only: outside, where an actor is shown follows its position.)
-			if (!Cell.IsNull() && Data->GetDatabase().GetCellWorld(Cell).IsNull()) MovedCells.Add(Self(C), Cell);
+			// Where the target is now (a marker a script moved earlier is there, not in its record's cell).
+			const FFormKey Cell = CurrentCellOf(Target);
+			const FFormKey World = Cell.IsNull() ? FFormKey() : Data->GetDatabase().GetCellWorld(Cell);
+			// (Interiors by cell: outside, where an actor is shown follows its position, so only the worldspace.)
+			if (!Cell.IsNull() && World.IsNull()) MovedCells.Add(Self(C), Cell);
 			else MovedCells.Remove(Self(C));
+			const FFormKey Home = Data->GetDatabase().GetReferenceCell(Self(C));
+			if (!World.IsNull() && (Home.IsNull() || Data->GetDatabase().GetCellWorld(Home) != World)) MovedWorlds.Add(Self(C), World);
+			else MovedWorlds.Remove(Self(C));
 		}
 	};
 	V.RegisterNative(Ref, TEXT("MoveTo"), MoveTo);
 	V.RegisterNative(Ref, TEXT("MoveToNode"), [this, Self, Where, Place](FNativeCall& C) { Place(Self(C), Where(ArgForm(C, 0))); });
-	V.RegisterNative(Ref, TEXT("MoveToMyEditorLocation"), [this, Self](FNativeCall& C) { State->Moved.Remove(Self(C)); });
+	V.RegisterNative(Ref, TEXT("MoveToMyEditorLocation"), [this, Self](FNativeCall& C) { State->Moved.Remove(Self(C)); MovedCells.Remove(Self(C)); MovedWorlds.Remove(Self(C)); });
 	// PlaceAtMe(form, count, persistent, initially disabled, delete when able): a new reference of that base where this
 	// one is. It exists for scripts (values, inventory, aliases, events); the world draws it once cells take runtime
 	// references.

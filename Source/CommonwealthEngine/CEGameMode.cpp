@@ -654,14 +654,16 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			FString Error;
 			const TSharedPtr<const FCEGameData> Data = Mode->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
 			if (!Data) return false;
-			const FFormKey Cell = Data->GetDatabase().GetReferenceCell(Target);
+			// The cell the target is in now: a start mod moves its marker out to the chosen start before sending the player.
+			UCEScriptSubsystem* Scripts = Mode->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			const FFormKey Cell = Scripts ? Scripts->CurrentCellOf(Target) : Data->GetDatabase().GetReferenceCell(Target);
 			if (Cell.IsNull()) return false;
 			const FFormKey World = Data->GetDatabase().GetCellWorld(Cell);
 			const bool bHere = World.IsNull() ? (Mode->CellActor && Mode->CellActor->GetCell() == Cell) : (Mode->Exterior && Mode->Exterior->GetWorldSpace() == World);
 			if (bHere) return false;
 			// Somewhere else: there, as through a load door (next frame: the script that asked is still running).
 			UE_LOG(LogCommonwealth, Log, TEXT("MoveTo: the player goes to %s (cell %s)"), *Target.ToString(), *Cell.ToString());
-			Mode->PendingTravel = FPendingTravel{ Target, To, 0 };
+			Mode->PendingTravel = FPendingTravel{ Target, To, 0, Cell };
 			return true;
 		};
 		Scripts->ActorBaseOf = [Find](const FFormKey& Reference)
@@ -980,7 +982,7 @@ void ACEGameMode::TickPendingLoads()
 			if (APlayerCameraManager* Camera = It->IsValid() ? (*It)->PlayerCameraManager : nullptr) Camera->StopCameraFade();
 		}
 		FString Error;
-		if (!TravelThroughDoor(Travel.Door, Travel.Arrival, Error))
+		if (!TravelThroughDoor(Travel.Door, Travel.Arrival, Error, Travel.Cell))
 		{
 			UE_LOG(LogCommonwealth, Warning, TEXT("Load door: %s"), *Error);
 		}
@@ -1253,7 +1255,7 @@ void ACEGameMode::PlacePlayers(const FVector& Location, const FRotator& Rotation
 	}
 }
 
-bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlacement& Arrival, FString& OutError)
+bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlacement& Arrival, FString& OutError, const FFormKey& InCell)
 {
 	PendingArrival.Reset();
 	UCEWorldSubsystem* Subsystem = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
@@ -1263,7 +1265,7 @@ bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlac
 		return false;
 	}
 	const FFormDatabase& Database = Data->GetDatabase();
-	const FFormKey Cell = Database.GetReferenceCell(DestinationDoor);
+	const FFormKey Cell = InCell.IsNull() ? Database.GetReferenceCell(DestinationDoor) : InCell;
 	FRecordData Record;
 	FCellInfo Info;
 	if (Cell.IsNull() || !Database.Read(Cell, Record, OutError) || !CEData::DecodeCell(Record, Info))

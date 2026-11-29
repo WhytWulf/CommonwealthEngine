@@ -320,10 +320,13 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 			FRecordData Record;
 			FPlacedReference Placed;
 			// (Disabled ones too: a script may enable them; their events wait until it does.)
-			if (Data->GetDatabase().Read(Ref, Record, Error) && CEData::DecodeReference(Record, Placed) && Placed.PrimitiveType == 1
+			// (A script moved it elsewhere: there instead; within this cell: where it put it.)
+			const bool bMovedAway = (MovedCells.Contains(Ref) || MovedWorlds.Contains(Ref)) && CurrentCellOf(Ref) != Cell->GetCell();
+			if (!bMovedAway && Data->GetDatabase().Read(Ref, Record, Error) && CEData::DecodeReference(Record, Placed) && Placed.PrimitiveType == 1
 				&& !Placed.bDeleted)
 			{
-				Cell->AddTriggerVolume(Ref, Placed.Placement, Placed.PrimitiveExtents);
+				const FPlacement* Moved = State ? State->Moved.Find(Ref) : nullptr;
+				Cell->AddTriggerVolume(Ref, Moved ? *Moved : Placed.Placement, Placed.PrimitiveExtents);
 				++NumTriggers;
 			}
 			// OnLoad is the reference's 3D loading: a disabled one hears it when a script enables it (SetEnabled).
@@ -334,6 +337,26 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 		{
 			// Only its aliases' scripts listen (Vault 111's klaxon lights start spinning from their alias's OnLoad).
 			SendRefEvent(Ref, TEXT("OnLoad"));
+		}
+	}
+	// Triggers a script moved here from another cell (a start mod's markers at the chosen start).
+	if (State)
+	{
+		TArray<FFormKey> Arrived;
+		for (const TMap<FFormKey, FFormKey>* Map : { &MovedCells, &MovedWorlds })
+		{
+			for (const TPair<FFormKey, FFormKey>& Moved : *Map)
+			{
+				if (!References.Contains(Moved.Key) && CurrentCellOf(Moved.Key) == Cell->GetCell()) Arrived.AddUnique(Moved.Key);
+			}
+		}
+		for (const FFormKey& Ref : Arrived)
+		{
+			const FPlacement* At = State->Moved.Find(Ref);
+			const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Ref);
+			if (!At || !Obj || !(*Obj)->Scripts.Num()) continue;
+			MoveTriggerIfAny(Ref, *At);
+			++NumTriggers;
 		}
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: cell %s has %d scripted references, %d trigger volumes (bound in %.1f ms)"), *Cell->GetCell().ToString(), Scripted.Num(), NumTriggers,
