@@ -108,6 +108,14 @@ static TAutoConsoleVariable<float> CVarUnderwaterBrightness(TEXT("ce.Water.Under
 	TEXT("Brightness of the water's own colour under the surface, against the outdoor far fog. Tuned by eye."));
 static TAutoConsoleVariable<float> CVarWaterClarityUnder(TEXT("ce.Water.UnderwaterClarity"), 1.f,
 	TEXT("Scales how far you see under water (1 = the type's visibility: ocean 20 m, clearest 40 m)."));
+static TAutoConsoleVariable<float> CVarGloomSight(TEXT("ce.World.GloomSight"), 3000.f,
+	TEXT("Fog Gloom world weather: game units at which the fog is complete and nobody sees further."));
+static TAutoConsoleVariable<float> CVarGloomFogFar(TEXT("ce.World.GloomFogFar"), 15000.f,
+	TEXT("Fog Gloom world weather: weathers whose day fog ends within this (game units) count as fog weathers."));
+static TAutoConsoleVariable<float> CVarGloomBrightness(TEXT("ce.World.GloomBrightness"), 0.45f,
+	TEXT("Fog Gloom world weather: the fog's colour times this (a dim murk rather than a white glare)."));
+static TAutoConsoleVariable<float> CVarWinterBare(TEXT("ce.World.WinterBare"), 0.85f,
+	TEXT("Winter Wonderland world weather: share of leaves and ground plants gone (0..1)."));
 static TAutoConsoleVariable<float> CVarFogBrightness(TEXT("ce.Sky.FogBrightness"), 1.f, TEXT("Outdoor fog colours (the weather's near and far fog colours) times this; keep near ce.Sky.Brightness so the horizon meets the sky."));
 
 namespace
@@ -1015,6 +1023,184 @@ FFormKey ACEExteriorActor::PickWeather(float Random) const
 	return Climate.Weathers.IsValidIndex(Index) ? Climate.Weathers[Index].Weather : FFormKey();
 }
 
+const TCHAR* WorldWeatherName(ECEWorldWeather Mode)
+{
+	switch (Mode)
+	{
+	case ECEWorldWeather::Winter: return TEXT("Winter Wonderland");
+	case ECEWorldWeather::Gloom: return TEXT("Fog Gloom");
+	case ECEWorldWeather::Storms: return TEXT("Rain and Storms");
+	default: return TEXT("Climate");
+	}
+}
+
+ECEWorldWeather ParseWorldWeather(const FString& Text)
+{
+	if (Text.Contains(TEXT("winter")) || Text.Contains(TEXT("snow")) || Text == TEXT("1")) return ECEWorldWeather::Winter;
+	if (Text.Contains(TEXT("gloom")) || Text.Contains(TEXT("fog")) || Text == TEXT("2")) return ECEWorldWeather::Gloom;
+	if (Text.Contains(TEXT("storm")) || Text.Contains(TEXT("rain")) || Text == TEXT("3")) return ECEWorldWeather::Storms;
+	return ECEWorldWeather::Climate;
+}
+
+namespace
+{
+	/** Weathers made for one place or event (radiation storms, quest memories, DLC lands, tests): not for every day. */
+	bool IsSpecialWeather(const FString& EditorId)
+	{
+		static const TCHAR* Words[] = { TEXT("Rad"), TEXT("MQ"), TEXT("VR"), TEXT("Test"), TEXT("Interior"), TEXT("Memory"), TEXT("Prewar"),
+			TEXT("PreWar"), TEXT("Institute"), TEXT("Glowing"), TEXT("Fire"), TEXT("Dust"), TEXT("Ash"), TEXT("Nuka"), TEXT("DLC0") };
+		for (const TCHAR* Word : Words) if (EditorId.Contains(Word, ESearchCase::CaseSensitive)) return true;
+		return false;
+	}
+
+	bool IsRealSnow(const FPrecipitation& P)
+	{
+		return P.Type == FPrecipitation::EType::Snow && !P.EditorId.Contains(TEXT("Ash")) && !P.EditorId.Contains(TEXT("Dust"));
+	}
+}
+
+bool ACEExteriorActor::FitsWorldWeather(ECEWorldWeather Mode, const FFormKey& Form)
+{
+	if (Mode == ECEWorldWeather::Climate) return true;
+	const FWeather* W = GetWeather(Form);
+	if (!W) return false;
+	const FPrecipitationType* P = W->Precipitation.IsNull() ? nullptr : GetPrecipitation(W->Precipitation);
+	const bool bSnow = P && IsRealSnow(P->Data);
+	const bool bRain = P && P->Data.Type == FPrecipitation::EType::Rain && !P->Data.EditorId.Contains(TEXT("Dust"));
+	if (IsSpecialWeather(W->EditorId)) return false;
+	switch (Mode)
+	{
+	case ECEWorldWeather::Winter: return bSnow;
+	case ECEWorldWeather::Storms: return bRain;
+	case ECEWorldWeather::Gloom:
+	{
+		// Grey fog: radiation fogs are tinted (and mods rename them, so the name can't tell).
+		const FColor FogColor = W->Colors[int32(EWeatherColor::FogFar)][int32(EWeatherTime::Day)];
+		const FLinearColor Hsv = FLinearColor(FogColor).LinearRGBToHSV();
+		// ...and light: a grey murk by day, not a black one (night-only and cave weathers).
+		const FColor Sky = W->Colors[int32(EWeatherColor::SkyUpper)][int32(EWeatherTime::Day)];
+		return !bSnow && !bRain && W->DayFog.Far <= CVarGloomFogFar.GetValueOnGameThread() && Hsv.G < 0.35f && Hsv.B > 0.03f
+			&& FLinearColor(Sky).GetLuminance() > 0.015f;
+	}
+	default: return true;
+	}
+}
+
+bool ACEExteriorActor::IsStoryWeather(const FFormKey& Form)
+{
+	const FWeather* W = GetWeather(Form);
+	return W && IsSpecialWeather(W->EditorId);
+}
+
+FFormKey ACEExteriorActor::PickWorldWeather(ECEWorldWeather Mode, float Random)
+{
+	if (Mode == ECEWorldWeather::Climate) return PickWeather(Random);
+	const TArray<FFormKey> Fit = WorldWeatherChoices(Mode);
+	return Fit.IsEmpty() ? FFormKey() : Fit[FMath::Clamp(int32(Random * Fit.Num()), 0, Fit.Num() - 1)];
+}
+
+bool ACEExteriorActor::IsWorldWeatherChoice(ECEWorldWeather Mode, const FFormKey& Weather)
+{
+	if (Mode == ECEWorldWeather::Climate) return true;
+	const TArray<FFormKey> Fit = WorldWeatherChoices(Mode);
+	return Fit.IsEmpty() || Fit.Contains(Weather);
+}
+
+TArray<FFormKey> ACEExteriorActor::WorldWeatherChoices(ECEWorldWeather Mode)
+{
+	if (Mode == ECEWorldWeather::Climate) return {};
+	// The climate's own first (made for this land), else the load order's.
+	TArray<FFormKey> Fit;
+	for (const FClimate::FEntry& Entry : Climate.Weathers)
+	{
+		if (FitsWorldWeather(Mode, Entry.Weather)) Fit.AddUnique(Entry.Weather);
+	}
+	if (Fit.IsEmpty())
+	{
+		TArray<FFormKey>* Cached = WorldWeatherCandidates.Find(uint8(Mode));
+		if (!Cached)
+		{
+			Cached = &WorldWeatherCandidates.Add(uint8(Mode));
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+			if (Data)
+			{
+				for (const FFormKey& Form : Data->GetDatabase().GetFormsOfType(CEData::MakeTag("WTHR")))
+				{
+					if (FitsWorldWeather(Mode, Form)) Cached->Add(Form);
+				}
+			}
+			FString Names;
+			for (const FFormKey& Form : *Cached) Names += FString::Printf(TEXT(" %s(%s, fog %.0f)"), *GetWeather(Form)->EditorId, *Form.ToString(), GetWeather(Form)->DayFog.Far);
+			UE_LOG(LogCEWorld, Log, TEXT("World weather %s: %d weathers in the load order fit (none in this climate):%s"), WorldWeatherName(Mode), Cached->Num(), *Names);
+		}
+		Fit = *Cached;
+	}
+	if (Fit.IsEmpty() && Mode == ECEWorldWeather::Gloom)
+	{
+		// No fog weather anywhere: the climate's calmest, foggiest (the setting thickens the fog itself).
+		for (const FClimate::FEntry& Entry : Climate.Weathers)
+		{
+			const FWeather* W = GetWeather(Entry.Weather);
+			if (W && !IsSpecialWeather(W->EditorId) && !(W->Flags & (FWeather::Rainy | FWeather::Snow | FWeather::Thunder)) && W->Precipitation.IsNull())
+			{
+				Fit.Add(Entry.Weather);
+			}
+		}
+	}
+	if (Mode == ECEWorldWeather::Gloom && !Fit.IsEmpty())
+	{
+		// The thickest fogs.
+		Fit.Sort([this](const FFormKey& A, const FFormKey& B) { return GetWeather(A)->DayFog.Far < GetWeather(B)->DayFog.Far; });
+		Fit.SetNum(FMath::Min(Fit.Num(), 3));
+	}
+	return Fit;
+}
+
+FFormKey ACEExteriorActor::FindFallbackSnow()
+{
+	if (FallbackSnow.IsSet()) return FallbackSnow.GetValue();
+	FallbackSnow = FFormKey();
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+	if (!Data) return FFormKey();
+	for (const FFormKey& Form : Data->GetDatabase().GetFormsOfType(CEData::MakeTag("SPGD")))
+	{
+		FRecordData R;
+		FPrecipitation P;
+		if (Data->GetDatabase().Read(Form, R, Error) && CEData::DecodePrecipitation(R, P) && IsRealSnow(P))
+		{
+			FallbackSnow = Form;
+			break;
+		}
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("World weather: snow particles for weathers without their own: %s"),
+		FallbackSnow->IsNull() ? TEXT("none in the load order (snow lies, none falls)") : *FallbackSnow->ToString());
+	return FallbackSnow.GetValue();
+}
+
+void ACEExteriorActor::ApplyWorldLook()
+{
+	if (!WeatherCollection)
+	{
+		WeatherCollection = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/CEWorld/Materials/MPC_CE_Weather.MPC_CE_Weather"));
+	}
+	UMaterialParameterCollectionInstance* Instance = WeatherCollection ? GetWorld()->GetParameterCollectionInstance(WeatherCollection) : nullptr;
+	if (!Instance) return;
+	// (bare trees, thinned ground plants, ice on water, frost on what's left), each 0..1.
+	FLinearColor Look(0, 0, 0, 0);
+	if (WorldWeather == ECEWorldWeather::Winter)
+	{
+		const float Bare = FMath::Clamp(CVarWinterBare.GetValueOnGameThread(), 0.f, 1.f);
+		Look = FLinearColor(Bare, Bare, 1.f, 1.f);
+	}
+	else if (WorldWeather == ECEWorldWeather::Gloom)
+	{
+		Look = FLinearColor(1.f, 0.f, 0.f, 0.f);
+	}
+	Instance->SetVectorParameterValue(TEXT("World"), Look);
+}
+
 bool ACEExteriorActor::ClimateHas(const FFormKey& Weather) const
 {
 	for (const auto& Entry : Climate.Weathers) if (Entry.Weather == Weather) return true;
@@ -1278,7 +1464,20 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 {
 	float Amounts[2];
 	CEData::PrecipitationAmounts(Previous, Current, SkyBlend, Amounts[1], Amounts[0]);
-	const FFormKey Forms[2] = { Current.Precipitation, Previous ? Previous->Precipitation : FFormKey() };
+	FFormKey Forms[2] = { Current.Precipitation, Previous ? Previous->Precipitation : FFormKey() };
+	// Winter over a weather without snow of its own (the base game has none): snow falls in its place.
+	if (WorldWeather == ECEWorldWeather::Winter)
+	{
+		for (int32 w = 0; w < 2; ++w)
+		{
+			const FPrecipitationType* Own = Forms[w].IsNull() ? nullptr : GetPrecipitation(Forms[w]);
+			if (Own && IsRealSnow(Own->Data)) continue;
+			const FFormKey Snow = FindFallbackSnow();
+			if (Snow.IsNull()) break;
+			Forms[w] = Snow;
+			if (w == 0) Amounts[0] = FMath::Max(Amounts[0], Previous ? SkyBlend : 1.f);
+		}
+	}
 	const float Winds[2] = { Current.WindSpeed, Previous ? Previous->WindSpeed : 0.f };
 	const float WindDirs[2] = { Current.WindDirection, Previous ? Previous->WindDirection : 0.f };
 	if (!CVarPrecipitation.GetValueOnGameThread())
@@ -1447,10 +1646,13 @@ void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, const FLinear
 	// snows and melts after (rain melts it faster).
 	const float Dt = GetWorld()->GetDeltaSeconds();
 	SnowfallNow = CVarSurfaceWeather.GetValueOnGameThread() ? Snow : 0.f;
+	// Winter: the snow lies everywhere, all the time.
+	if (WorldWeather == ECEWorldWeather::Winter) SurfaceSnow = 1.f;
 	SurfaceWet = FMath::Clamp(SurfaceWet + (Rain > 0.f ? Rain * Dt / FMath::Max(1.f, CVarWetSeconds.GetValueOnGameThread())
 		: -Dt / FMath::Max(1.f, CVarDrySeconds.GetValueOnGameThread())), 0.f, 1.f);
 	SurfaceSnow = FMath::Clamp(SurfaceSnow + (Snow > 0.f ? Snow * Dt / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread())
 		: -Dt * (1.f + 3.f * Rain) / FMath::Max(1.f, CVarMeltSeconds.GetValueOnGameThread())), 0.f, 1.f);
+	if (WorldWeather == ECEWorldWeather::Winter) SurfaceSnow = 1.f;
 	// The lying snow keeps the wind it fell in: while it snows, the drift turns toward the wind now (new snow over the
 	// old), as fast as the cover builds; it stays as it was once the snow stops. Forced cover takes the wind now.
 	const float WetOverride = CVarWetOverride.GetValueOnGameThread(), SnowOverride = CVarSnowOverride.GetValueOnGameThread();
@@ -1553,7 +1755,9 @@ void ACEExteriorActor::ApplyWind(const FVector& Camera, const FWeather& Current,
 	if (Direction.IsNearlyZero()) Direction = FVector2D(1, 0);
 	const float Override = CVarWindOverride.GetValueOnGameThread();
 	// Capped: past about one and a half times full wind the bend model stops looking like bending.
-	const float Strength = FMath::Clamp((Override >= 0.f ? Override : Speed) * CVarWindStrength.GetValueOnGameThread(), CVarWindMin.GetValueOnGameThread(), 1.5f);
+	float Strength = FMath::Clamp((Override >= 0.f ? Override : Speed) * CVarWindStrength.GetValueOnGameThread(), CVarWindMin.GetValueOnGameThread(), 1.5f);
+	// Gloom: dead still air.
+	if (WorldWeather == ECEWorldWeather::Gloom) Strength = 0.f;
 	WindNow = Direction;
 	WindNowStrength = Strength;
 	SetWind(Direction, Strength, Camera);
@@ -1588,7 +1792,9 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	const float SunPeak = FMath::Max3(Sunlight.R, Sunlight.G, Sunlight.B);
 	const float HorizonFade = FMath::SmoothStep(0.f, 0.04f, FMath::Abs(LightGame.Z));
 	Sun->SetLightColor(SunPeak > 0.f ? Sunlight / SunPeak : FLinearColor::White, false);
-	Sun->SetIntensity(CVarSunLux.GetValueOnGameThread() * SunPeak * HorizonFade);
+	// Gloom: the sun is only a brightness in the murk (no hard shadows).
+	const float Murk = WorldWeather == ECEWorldWeather::Gloom ? 0.2f : 1.f;
+	Sun->SetIntensity(CVarSunLux.GetValueOnGameThread() * SunPeak * HorizonFade * Murk);
 
 	// Lightning: from the shared clock (server time), so everyone sees the same flashes.
 	float Flash = 0.f;
@@ -1704,6 +1910,7 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 
 	UpdatePrecipitation(Camera, *Current, bFading ? Previous : nullptr, Sample);
 	ApplyWind(Camera, *Current, bFading ? Previous : nullptr, SkyBlend);
+	ApplyWorldLook();
 	{
 		// Fire weather (as much as the current weather has faded in, and the last has yet to fade out).
 		float FireAmount = UCEWildfireComponent::IsFireWeather(Current->EditorId) ? (bFading ? SkyBlend : 1.f) : 0.f;
@@ -1752,13 +1959,32 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	{
 		const float FogScale = CVarFogDensity.GetValueOnGameThread();
 		const float FogBright = CVarFogBrightness.GetValueOnGameThread();
-		const float Near = Sample.Fog.Near * CEWorld::UnitsToCm;
+		float Near = Sample.Fog.Near * CEWorld::UnitsToCm;
+		float Far = FMath::Max(Near + 100.f, float(Sample.Fog.Far * CEWorld::UnitsToCm) / FMath::Max(FogScale, 0.01f));
+		float Max = FogScale > 0.f ? FMath::Clamp(Sample.Fog.Max, 0.f, 1.f) : 0.f;
+		SightLimit = TNumericLimits<float>::Max();
+		if (WorldWeather == ECEWorldWeather::Gloom)
+		{
+			// Gloom: the fog closes in at a stone's throw, whatever the weather says, and sight ends there.
+			const float Sight = FMath::Max(500.f, CVarGloomSight.GetValueOnGameThread());
+			SightLimit = Sight;
+			Far = FMath::Min(Far, Sight * float(CEWorld::UnitsToCm));
+			Near = FMath::Min(Near, Far * 0.05f);
+			Max = 1.f;
+		}
 		FogMaterial->SetScalarParameterValue(TEXT("FogNear"), Near);
-		FogMaterial->SetScalarParameterValue(TEXT("FogFar"), FMath::Max(Near + 100.f, float(Sample.Fog.Far * CEWorld::UnitsToCm) / FMath::Max(FogScale, 0.01f)));
-		FogMaterial->SetScalarParameterValue(TEXT("FogPower"), FMath::Max(Sample.Fog.Power, 0.01f));
-		FogMaterial->SetScalarParameterValue(TEXT("FogMax"), FogScale > 0.f ? FMath::Clamp(Sample.Fog.Max, 0.f, 1.f) : 0.f);
-		FogMaterial->SetVectorParameterValue(TEXT("FogNearColor"), Color(EWeatherColor::FogNear) * FogBright);
-		FogMaterial->SetVectorParameterValue(TEXT("FogFarColor"), Color(EWeatherColor::FogFar) * FogBright);
+		FogMaterial->SetScalarParameterValue(TEXT("FogFar"), Far);
+		const bool bGloom = WorldWeather == ECEWorldWeather::Gloom;
+		// Gloom: thickening steadily with distance (near things stay plain), and a dim grey, not a glare.
+		FogMaterial->SetScalarParameterValue(TEXT("FogPower"), bGloom ? FMath::Max(Sample.Fog.Power, 1.4f) : FMath::Max(Sample.Fog.Power, 0.01f));
+		FogMaterial->SetScalarParameterValue(TEXT("FogMax"), Max);
+		// Gloom: the sky is lost in it too.
+		FogMaterial->SetScalarParameterValue(TEXT("SkyFog"), WorldWeather == ECEWorldWeather::Gloom ? 1.f : 0.f);
+		const float Dim = bGloom ? CVarGloomBrightness.GetValueOnGameThread() : 1.f;
+		// (Gloom: grey, whatever tint the weather's fog has.)
+		auto Murky = [bGloom](const FLinearColor& C) { return bGloom ? FMath::Lerp(C, FLinearColor(C.GetLuminance(), C.GetLuminance(), C.GetLuminance(), C.A), 0.85f) : C; };
+		FogMaterial->SetVectorParameterValue(TEXT("FogNearColor"), Murky(Color(EWeatherColor::FogNear)) * FogBright * Dim);
+		FogMaterial->SetVectorParameterValue(TEXT("FogFarColor"), Murky(Color(EWeatherColor::FogFar)) * FogBright * Dim);
 	}
 
 	// Underwater: when the camera is below the loaded cell water it stands in, the water type's underwater fog

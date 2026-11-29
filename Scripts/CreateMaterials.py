@@ -108,7 +108,8 @@ def save(asset):
     unreal.log('CreateMaterials: saved ' + path)
 
 
-def custom(m, x, y, code, inputs, output=unreal.CustomMaterialOutputType.CMOT_FLOAT3):
+def custom(m, x, y, code, inputs, output=unreal.CustomMaterialOutputType.CMOT_FLOAT3, links=None):
+    """A Custom HLSL node; Links: {input name: node} connected at once (else link them after)."""
     node = expr(m, unreal.MaterialExpressionCustom, x, y, code=code, output_type=output)
     ins = []
     for name in inputs:
@@ -116,6 +117,8 @@ def custom(m, x, y, code, inputs, output=unreal.CustomMaterialOutputType.CMOT_FL
         ci.set_editor_property('input_name', name)
         ins.append(ci)
     node.set_editor_property('inputs', ins)
+    for name, source in (links or {}).items():
+        link(source, '', node, name)
     return node
 
 
@@ -166,6 +169,15 @@ float2 dir = Wind.xy; float s = Wind.z;
 float2 wp = P.xy + Cam.xy;
 // Gust and sway phases from the object's origin, so a whole tree bends together (per-vertex phases shear trunks).
 float2 op = O.xy + Cam.xy;
+// The world weather setting: leaves (flutter, W.y) gone from that share of trees (swaying meshes, W.x) and of ground
+// plants, chosen per object; gone = folded into the object's origin (no triangles left to draw or shadow).
+float bare = W.x > 0.001 ? World.x : World.y;
+if (W.y > 0.001 && bare > 0.0)
+{
+    float2 cell = floor((O.xy + Cam.xy) / 50.0);
+    float h = frac(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453);
+    if (h < bare) return Base + (O - P);
+}
 const float k = 6.2831853 / 204800.0;
 float ph1 = (op.x * 97.0 + op.y * 61.0) * k;
 float ph2 = (op.x * 23.0 - op.y * 41.0) * k;
@@ -207,19 +219,20 @@ def weather_collection():
     xy unit, strength 0..1, unused); SkyCapture = the top-down roof depth
     capture round the camera (centre x, y, width, capture height; cm, absolute; width 0 = none); Splash0-3 = recent
     splashes on water (x, y, surface z, start time in world seconds); Prints = the print map's window (centre x, y,
-    width of the map in cm, 1 when drawn; see UCEPrintsSubsystem)."""
+    width of the map in cm, 1 when drawn; see UCEPrintsSubsystem); World = the world weather setting's look (share of
+    trees bare of leaves, share of ground plants gone, ice on water, frost; 0..1, see ACEExteriorActor::ApplyWorldLook)."""
     mpc = unreal.load_asset('%s/MPC_CE_Weather' % FOLDER) or unreal.AssetToolsHelpers.get_asset_tools().create_asset(
         'MPC_CE_Weather', FOLDER, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
     # Parameters already there are kept as they are (materials find them by their ids: new ids would leave every
     # material not regenerated in this run failing to compile).
     have = {str(v.get_editor_property('parameter_name')): v for v in mpc.get_editor_property('vector_parameters')}
     params = []
-    for name in ('Surface', 'SkyCapture', 'Splash0', 'Splash1', 'Splash2', 'Splash3', 'Drift', 'Prints'):
+    for name in ('Surface', 'SkyCapture', 'Splash0', 'Splash1', 'Splash2', 'Splash3', 'Drift', 'Prints', 'World'):
         v = have.get(name)
         if v is None:
             v = unreal.CollectionVectorParameter()
             v.set_editor_property('parameter_name', name)
-            v.set_editor_property('default_value', unreal.LinearColor(0, 0, 0, -100))
+            v.set_editor_property('default_value', unreal.LinearColor(0, 0, 0, 0 if name == 'World' else -100))
         params.append(v)
     mpc.set_editor_property('vector_parameters', params)
     save(mpc)
@@ -504,7 +517,10 @@ def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False,
 
 def add_wind(m, base):
     """Wind WPO on top of Base (the existing world position offset)."""
-    node = custom(m, -300, 900, WIND, ['Base', 'W', 'P', 'O', 'N', 'Wind', 'Cam', 'Time'])
+    node = custom(m, -300, 900, WIND, ['Base', 'W', 'P', 'O', 'N', 'Wind', 'Cam', 'Time', 'World'])
+    world = expr(m, unreal.MaterialExpressionCollectionParameter, -600, 1500, collection=WEATHER_MPC)
+    world.set_editor_property('parameter_name', 'World')
+    link(world, '', node, 'World')
     # The object's (instance's) origin in camera-relative (translated world) space.
     origin = expr(m, unreal.MaterialExpressionTransformPosition, -600, 1050,
                   transform_source_type=unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_LOCAL,
@@ -882,7 +898,8 @@ def make(name, blend, two_sided, lod=False, wind=False, skin=False, eye=False):
 
 
 FOG = """float d = SceneDepth;
-if (d > 1e7) return Scene.rgb; // nothing drawn here (void outside the cell)
+// Nothing drawn here (sky, or the void outside a cell): only a world weather's murk (SkyFog) covers it.
+if (d > 1e7) return lerp(Scene.rgb, FarColor.rgb, SkyFog);
 float t = saturate((d - Near) / max(Far - Near, 1.0));
 float f = pow(t, Power) * MaxAmount;
 float3 c = lerp(NearColor.rgb, FarColor.rgb, t);
@@ -1068,7 +1085,8 @@ def make_fog():
     m = fresh('M_CE_Fog', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('material_domain', unreal.MaterialDomain.MD_POST_PROCESS)
     m.set_editor_property('blendable_location', unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_DOF)
-    node = custom(m, -300, 0, FOG, ['Scene', 'SceneDepth', 'Near', 'Far', 'Power', 'MaxAmount', 'NearColor', 'FarColor'])
+    node = custom(m, -300, 0, FOG, ['Scene', 'SceneDepth', 'Near', 'Far', 'Power', 'MaxAmount', 'NearColor', 'FarColor', 'SkyFog'])
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 400, parameter_name='SkyFog', default_value=0.0), '', node, 'SkyFog')
     scene = expr(m, unreal.MaterialExpressionSceneTexture, -700, -200,
                  scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
     depth = expr(m, unreal.MaterialExpressionSceneDepth, -700, -50)
@@ -1495,6 +1513,16 @@ def make_sky():
     save(m)
 
 
+ICE_COLOR = 'float3(0.55, 0.62, 0.68)'
+
+
+def ice_amount(m, x, y):
+    """How frozen water is (MPC_CE_Weather World.z, the world weather's Winter), a float node."""
+    c = expr(m, unreal.MaterialExpressionCollectionParameter, x - 200, y, collection=WEATHER_MPC)
+    c.set_editor_property('parameter_name', 'World')
+    return custom(m, x, y, 'return saturate(W.z);', ['W'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1, links={'W': c})
+
+
 def make_water(name='M_CE_Water', lod=False):
     m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER)
@@ -1540,8 +1568,11 @@ def make_water(name='M_CE_Water', lod=False):
             link(t, 'RGB', normal, 'N%d' % (i + 1))
         link(strength, '', normal, 'Strength')
         MEL.connect_material_property(normal, '', unreal.MaterialProperty.MP_NORMAL)
-        MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -300, 300, r=0.04), '', unreal.MaterialProperty.MP_ROUGHNESS)
-        MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant3Vector, -300, 400, constant=unreal.LinearColor(0, 0, 0, 1)), '', unreal.MaterialProperty.MP_BASE_COLOR)
+        # Ice (the world weather's Winter): an opaque pale layer over the far water too.
+        ice = ice_amount(m, -600, 300)
+        MEL.connect_material_property(custom(m, -300, 300, 'return lerp(0.04, 0.3, I);', ['I'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1, links={'I': ice}), '', unreal.MaterialProperty.MP_ROUGHNESS)
+        MEL.connect_material_property(custom(m, -300, 400, 'return I * ICE_COLOR;'.replace('ICE_COLOR', ICE_COLOR), ['I'], links={'I': ice}), '', unreal.MaterialProperty.MP_BASE_COLOR)
+        MEL.connect_material_property(ice, '', unreal.MaterialProperty.MP_OPACITY)
     else:
         # Waves, shore and crest foam (cell water: a grid with the depth in TexCoord1.x).
         m.set_editor_property('tangent_space_normal', False)
@@ -1558,7 +1589,9 @@ def make_water(name='M_CE_Water', lod=False):
         link(expr(m, unreal.MaterialExpressionWorldPosition, -1200, 1200), '', wpo, 'P')
         for pin_name, node in (('Depth', depth), ('Wind', wind), ('Amp', amp), ('Time', time)):
             link(node, '', wpo, pin_name)
-        MEL.connect_material_property(wpo, '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+        ice = ice_amount(m, -800, 1900)
+        # Frozen water lies still.
+        MEL.connect_material_property(custom(m, -300, 1300, 'return W * (1.0 - I);', ['W', 'I'], links={'W': wpo, 'I': ice}), '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
         pix = custom(m, -300, 0, WAVES_PIXEL, ['P', 'Depth', 'Wind', 'Amp', 'Time', 'N1', 'N2', 'Strength', 'FoamDepth', 'Foam',
                                                'Rain', 'Sp0', 'Sp1', 'Sp2', 'Sp3'],
                      output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
@@ -1577,18 +1610,16 @@ def make_water(name='M_CE_Water', lod=False):
         foam = expr(m, unreal.MaterialExpressionComponentMask, 0, 100, r=False, g=False, b=False, a=True)
         link(pix, '', n, '')
         link(pix, '', foam, '')
-        MEL.connect_material_property(n, '', unreal.MaterialProperty.MP_NORMAL)
+        # Ice (the world weather's Winter): the surface flattens and turns to an opaque pale layer.
+        MEL.connect_material_property(custom(m, 200, -100, 'return normalize(lerp(N, float3(0, 0, 1), I * 0.85));', ['N', 'I'], links={'N': n, 'I': ice}),
+                                      '', unreal.MaterialProperty.MP_NORMAL)
         # Foam: an opaque, rough, white layer over the water (single-layer water blends to it by Opacity).
-        color = expr(m, unreal.MaterialExpressionMultiply, 200, 200)
-        link(foam, '', color, 'A')
-        link(expr(m, unreal.MaterialExpressionConstant3Vector, 0, 250, constant=unreal.LinearColor(0.75, 0.75, 0.72, 1)), '', color, 'B')
-        MEL.connect_material_property(color, '', unreal.MaterialProperty.MP_BASE_COLOR)
-        rough = expr(m, unreal.MaterialExpressionLinearInterpolate, 200, 350)
-        link(expr(m, unreal.MaterialExpressionConstant, 0, 350, r=0.04), '', rough, 'A')
-        link(expr(m, unreal.MaterialExpressionConstant, 0, 400, r=0.7), '', rough, 'B')
-        link(foam, '', rough, 'Alpha')
-        MEL.connect_material_property(rough, '', unreal.MaterialProperty.MP_ROUGHNESS)
-        MEL.connect_material_property(foam, '', unreal.MaterialProperty.MP_OPACITY)
+        MEL.connect_material_property(custom(m, 200, 200, 'return lerp(F * float3(0.75, 0.75, 0.72), ICE_COLOR, I);'.replace('ICE_COLOR', ICE_COLOR),
+                                             ['F', 'I'], links={'F': foam, 'I': ice}), '', unreal.MaterialProperty.MP_BASE_COLOR)
+        MEL.connect_material_property(custom(m, 200, 350, 'return lerp(lerp(0.04, 0.7, F), 0.3, I);', ['F', 'I'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+                                             links={'F': foam, 'I': ice}), '', unreal.MaterialProperty.MP_ROUGHNESS)
+        MEL.connect_material_property(custom(m, 200, 450, 'return max(F, I);', ['F', 'I'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+                                             links={'F': foam, 'I': ice}), '', unreal.MaterialProperty.MP_OPACITY)
     out = expr(m, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, 0, 600)
     # Optics from the water type: Extinction (per metre, from its fog depth: the bottom fades out over it), the deep
     # colour as the water's own colour (albedo, so dark types stay dark), and SurfaceOpacity (its shallow alpha) clouding

@@ -67,6 +67,8 @@ struct FCESaveGame
 	float Hour = 10.f;
 	float TimeScale = 20.f;
 	FFormKey Weather;
+	/** The world weather setting (ECEWorldWeather); saves before version 4 have none (the player's setting then). */
+	TOptional<uint8> WorldWeather;
 	TArray<FCESavedCharacter> Players;
 	TArray<FCESavedCharacter> Npcs;
 	/** UCEScriptSubsystem::SaveState. */

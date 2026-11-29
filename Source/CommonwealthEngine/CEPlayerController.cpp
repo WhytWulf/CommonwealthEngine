@@ -912,6 +912,7 @@ void ACEPlayerController::timescale(float Scale) { ServerSkyCommand(TEXT("timesc
 void ACEPlayerController::fw(const FString& Weather) { ServerSkyCommand(TEXT("fw"), Weather); }
 void ACEPlayerController::sw(const FString& Weather) { ServerSkyCommand(TEXT("sw"), Weather); }
 void ACEPlayerController::weather() { ServerSkyCommand(TEXT("weather"), FString()); }
+void ACEPlayerController::worldweather(const FString& Mode) { ServerSkyCommand(TEXT("worldweather"), Mode); }
 void ACEPlayerController::pos()
 {
 	const APawn* Body = GetPawn();
@@ -970,6 +971,11 @@ void ACEPlayerController::ServerSkyCommand_Implementation(const FString& Command
 	{
 		State->SetTimeScale(FCString::Atof(*Argument));
 		Message = State->DescribeSky();
+	}
+	else if (Command == TEXT("worldweather"))
+	{
+		if (!Argument.TrimStartAndEnd().IsEmpty()) State->SetWorldWeather(uint8(ParseWorldWeather(Argument.TrimStartAndEnd().ToLower())));
+		Message = FString::Printf(TEXT("World weather: %s; %s"), WorldWeatherName(ECEWorldWeather(State->GetWorldWeather())), *State->DescribeSky());
 	}
 	else if (Command == TEXT("fw") || Command == TEXT("sw"))
 	{

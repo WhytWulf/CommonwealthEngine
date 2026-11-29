@@ -67,6 +67,9 @@ struct FCENetSky
 	/** Game hour Weather came, to time the next change. */
 	UPROPERTY()
 	float WeatherHour = 0.f;
+	/** The game world's weather setting (ECEWorldWeather): the host's, shown to everyone. */
+	UPROPERTY()
+	uint8 WorldWeather = 0;
 };
 
 /** Something built in a settlement (UCEWorkshopSubsystem's model), as it replicates: placed in game units. */
@@ -252,6 +255,11 @@ public:
 	/** Saved games: the clock and weather as they are, and putting them back (server). */
 	void SaveSky(float& OutHour, float& OutTimeScale, FFormKey& OutWeather) const;
 	void RestoreSky(float Hour, float TimeScale, const FFormKey& Weather);
+	/** The world weather setting (ECEWorldWeather as a byte, for the save and the menus). Server sets it. */
+	uint8 GetWorldWeather() const { return Sky.WorldWeather; }
+	/** How far anyone sees outside now, game units (the Fog Gloom setting's fog); unlimited otherwise and indoors. */
+	float GetSightLimit() const { return SightLimit; }
+	void SetWorldWeather(uint8 Mode);
 	/** "10:32, weather CommonwealthClear (fading in 40%), timescale 20". */
 	FString DescribeSky() const;
 
@@ -388,4 +396,5 @@ private:
 	class ACEExteriorActor* FindExterior() const;
 	void ChangeWeather(const FFormKey& Weather, bool bInstant);
 	bool bWeatherOverride = false;
+	float SightLimit = TNumericLimits<float>::Max();
 };

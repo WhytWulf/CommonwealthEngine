@@ -456,6 +456,9 @@ public:
 	void fw(const FString& Weather);
 	UFUNCTION(Exec)
 	void sw(const FString& Weather);
+	/** worldweather [climate|winter|gloom|storms]: the game world's weather setting (host), or what it is. */
+	UFUNCTION(Exec)
+	void worldweather(const FString& Mode);
 	UFUNCTION(Exec)
 	void weather();
 	/** The game's travel commands: `coc <cell>` (interior; an exterior cell's editor ID goes outside), `cow <worldspace> <x> <y>`. */

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameState.h"
+#include "CESettings.h"
 #include "CEFire.h"
 #include "CEDestruction.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
@@ -50,6 +51,10 @@ void ACEGameState::BeginPlay()
 	{
 		StartWorkshopReplication();
 		StartWorldReplication();
+		// A new game takes the host's world weather setting (a loaded one, what it was saved with: RestoreSky).
+		Sky.WorldWeather = FCESettings::Get().WorldWeather;
+		FString WorldWeather;
+		if (FParse::Value(FCommandLine::Get(), TEXT("CEWorldWeather="), WorldWeather)) Sky.WorldWeather = uint8(ParseWorldWeather(WorldWeather.ToLower()));
 		float Value;
 		if (FParse::Value(FCommandLine::Get(), TEXT("CEHour="), Value))
 		{
@@ -83,6 +88,15 @@ void ACEGameState::SaveSky(float& OutHour, float& OutTimeScale, FFormKey& OutWea
 	OutHour = GetGameHour();
 	OutTimeScale = Sky.TimeScale;
 	OutWeather = Sky.Weather.ToFormKey();
+}
+
+void ACEGameState::SetWorldWeather(uint8 Mode)
+{
+	if (!HasAuthority()) return;
+	Mode = Mode < uint8(ECEWorldWeather::Num) ? Mode : 0;
+	if (Sky.WorldWeather == Mode) return;
+	Sky.WorldWeather = Mode;
+	UE_LOG(LogCommonwealth, Log, TEXT("World weather: %s"), WorldWeatherName(ECEWorldWeather(Mode)));
 }
 
 void ACEGameState::RestoreSky(float Hour, float TimeScale, const FFormKey& Weather)
@@ -153,6 +167,14 @@ bool ACEGameState::ForceWeather(const FString& Name, bool bInstant, FString& Out
 void ACEGameState::ScriptWeather(const FFormKey& Weather, bool bInstant, bool bOverride)
 {
 	if (!HasAuthority() || Weather.IsNull()) return;
+	// The world weather setting outranks a mod's weather system (NAC picks its own all game), not a story's weather.
+	const ECEWorldWeather Mode = ECEWorldWeather(Sky.WorldWeather);
+	if (ACEExteriorActor* Outside = FindExterior(); Outside && Mode != ECEWorldWeather::Climate && !Outside->IsStoryWeather(Weather)
+		&& !Outside->IsWorldWeatherChoice(Mode, Weather))
+	{
+		UE_LOG(LogCommonwealth, Verbose, TEXT("Weather: a script's %s set aside (world weather %s)"), *Outside->GetWeatherName(Weather), WorldWeatherName(Mode));
+		return;
+	}
 	bWeatherOverride = bOverride;
 	ChangeWeather(Weather, bInstant);
 }
@@ -333,11 +355,14 @@ void ACEGameState::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	TickSoundWaits();
 	ACEExteriorActor* Outside = FindExterior();
+	SightLimit = Outside ? Outside->GetSightLimit() : TNumericLimits<float>::Max();
 	if (!Outside)
 	{
 		return;
 	}
 	const float Hour = GetGameHour();
+	const ECEWorldWeather WorldMode = ECEWorldWeather(Sky.WorldWeather);
+	Outside->SetWorldWeather(WorldMode);
 	if (HasAuthority())
 	{
 		if (!PendingWeather.IsEmpty())
@@ -356,13 +381,22 @@ void ACEGameState::Tick(float DeltaSeconds)
 		WeatherSpace = Space;
 		if (bNewSpace && !Sky.Weather.ToFormKey().IsNull() && !Outside->ClimateHas(Sky.Weather.ToFormKey()))
 		{
-			const FFormKey Next = Outside->PickWeather(WeatherRandom.FRand());
+			const FFormKey Next = Outside->PickWorldWeather(WorldMode, WeatherRandom.FRand());
 			if (!Next.IsNull()) ChangeWeather(Next, true);
 		}
-		const float ChangeHours = CVarWeatherChangeHours.GetValueOnGameThread();
-		if (Sky.Weather.ToFormKey().IsNull() || (!bWeatherOverride && ChangeHours > 0.f && Hour - Sky.WeatherHour >= ChangeHours))
+		// The world weather setting: a weather of its kind whenever the one now isn't (a script's own stays).
+		if (WorldMode != ECEWorldWeather::Climate && !Sky.Weather.ToFormKey().IsNull() && !Outside->IsWorldWeatherChoice(WorldMode, Sky.Weather.ToFormKey())
+			&& !(bWeatherOverride && Outside->IsStoryWeather(Sky.Weather.ToFormKey())))
 		{
-			const FFormKey Next = Outside->PickWeather(WeatherRandom.FRand());
+			const FFormKey Next = Outside->PickWorldWeather(WorldMode, WeatherRandom.FRand());
+			if (!Next.IsNull() && Next != Sky.Weather.ToFormKey()) ChangeWeather(Next, false);
+		}
+		const float ChangeHours = CVarWeatherChangeHours.GetValueOnGameThread();
+		const bool bHeld = bWeatherOverride && (WorldMode == ECEWorldWeather::Climate || Outside->IsStoryWeather(Sky.Weather.ToFormKey()));
+		if (Sky.Weather.ToFormKey().IsNull() || (!bHeld && ChangeHours > 0.f && Hour - Sky.WeatherHour >= ChangeHours))
+		{
+			FFormKey Next = Outside->PickWorldWeather(WorldMode, WeatherRandom.FRand());
+			if (Next.IsNull()) Next = Outside->PickWeather(WeatherRandom.FRand());
 			if (!Next.IsNull() && Next != Sky.Weather.ToFormKey())
 			{
 				ChangeWeather(Next, Sky.Weather.ToFormKey().IsNull());

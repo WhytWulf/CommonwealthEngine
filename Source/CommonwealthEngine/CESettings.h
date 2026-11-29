@@ -23,6 +23,8 @@ struct FCESettings
 	float MusicVolume = 1.f;
 	float VoiceVolume = 1.f;
 	float EffectsVolume = 1.f;
+	/** The game world's weather for games this player hosts (ECEWorldWeather: 0 the climate's, 1 winter, 2 fog gloom, 3 storms). */
+	uint8 WorldWeather = 0;
 
 	/** The settings (read on first use). */
 	static FCESettings& Get();

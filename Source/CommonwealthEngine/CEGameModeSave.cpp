@@ -70,7 +70,11 @@ FString ACEGameMode::SaveGame(const FString& InSlot, bool bAutosave)
 	Save.Place = Exterior ? Exterior->GetWorldSpace() : CellActor->GetCell();
 	Save.Header.Location = Data->GetDisplayName(Save.Place);
 	for (const FLoadOrder::FEntry& Plugin : Data->GetLoadOrder().GetEntries()) Save.Header.Plugins.Add(Plugin.Name.ToString());
-	if (const ACEGameState* State = GetGameState<ACEGameState>()) State->SaveSky(Save.Hour, Save.TimeScale, Save.Weather);
+	if (const ACEGameState* State = GetGameState<ACEGameState>())
+	{
+		State->SaveSky(Save.Hour, Save.TimeScale, Save.Weather);
+		Save.WorldWeather = State->GetWorldWeather();
+	}
 	Save.Header.GameHour = Save.Hour;
 
 	// The players, the host first.
@@ -162,7 +166,11 @@ void ACEGameMode::BeginLoadedGame(const FString& Slot)
 	{
 		if (!Scripts->LoadState(Save.Scripts, Error)) { Fail(FString::Printf(TEXT("scripts: %s"), *Error)); return; }
 	}
-	if (ACEGameState* State = GetGameState<ACEGameState>()) State->RestoreSky(Save.Hour, Save.TimeScale, Save.Weather);
+	if (ACEGameState* State = GetGameState<ACEGameState>())
+	{
+		State->RestoreSky(Save.Hour, Save.TimeScale, Save.Weather);
+		if (Save.WorldWeather.IsSet()) State->SetWorldWeather(*Save.WorldWeather);
+	}
 
 	const FCESavedCharacter& Host = Save.Players[0];
 	if (Save.bExterior)

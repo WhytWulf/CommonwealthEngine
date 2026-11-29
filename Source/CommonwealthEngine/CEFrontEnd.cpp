@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEFrontEnd.h"
+#include "CEGameState.h"
+#include "CEWorld/CEExteriorActor.h"
 #include "CELockpickRig.h"
 #include "CEUI/CEMovie.h"
 #include "HAL/FileManager.h"
@@ -1394,6 +1396,18 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 			[](int32 i) { return FString::Printf(TEXT("%.0f%%"), Scales[i]); },
 			[Video, ApplyVideo](int32 i) { Video->SetResolutionScaleValueEx(Scales[i]); ApplyVideo(); }, Width, false));
 	}
+
+	Body->AddSlot().AutoHeight()[Heading(TEXT("Game world"))];
+	// The host's: for games this player starts or hosts (saved with each game); changing it in a game this player
+	// hosts changes that game's weather too.
+	Row(ChoiceRow(TEXT("Weather"), [] { return int32(ECEWorldWeather::Num); }, [&Settings] { return int32(Settings.WorldWeather); },
+		[](int32 i) { return FString(WorldWeatherName(ECEWorldWeather(i))); },
+		[&Settings, Who](int32 i)
+		{
+			Settings.WorldWeather = uint8(i);
+			ACEGameState* State = Who.IsValid() && Who->GetWorld() ? Who->GetWorld()->GetGameState<ACEGameState>() : nullptr;
+			if (State && State->HasAuthority()) State->SetWorldWeather(uint8(i));
+		}, Width, false));
 
 	Body->AddSlot().AutoHeight()[Heading(TEXT("View and controls"))];
 	Row(ChoiceRow(TEXT("Field of view"), [] { return 15; }, [&Settings] { return FMath::Clamp(FMath::RoundToInt((Settings.FieldOfView - 60.f) / 5.f), 0, 14); },

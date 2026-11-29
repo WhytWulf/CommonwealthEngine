@@ -378,6 +378,9 @@ bool ACECharacter::Helps(const ACECharacter* Other) const
 
 bool ACECharacter::CanSee(const ACECharacter& Other) const
 {
+	// Not through the world weather's fog (Fog Gloom).
+	if (const ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && State->GetSightLimit() < TNumericLimits<float>::Max()
+		&& FVector::Dist(GetActorLocation(), Other.GetActorLocation()) > State->GetSightLimit() * CEWorld::UnitsToCm) return false;
 	const float MyHalf = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
 	const FVector Eyes = GetActorLocation() + FVector(0.0, 0.0, MyHalf * 0.7);
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(CECombatSight), false, this);

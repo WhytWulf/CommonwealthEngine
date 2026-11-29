@@ -28,6 +28,9 @@ FCESettings& FCESettings::Get()
 		GConfig->GetFloat(Section, TEXT("MusicVolume"), Settings.MusicVolume, GGameUserSettingsIni);
 		GConfig->GetFloat(Section, TEXT("VoiceVolume"), Settings.VoiceVolume, GGameUserSettingsIni);
 		GConfig->GetFloat(Section, TEXT("EffectsVolume"), Settings.EffectsVolume, GGameUserSettingsIni);
+		int32 WorldWeather = 0;
+		GConfig->GetInt(Section, TEXT("WorldWeather"), WorldWeather, GGameUserSettingsIni);
+		Settings.WorldWeather = uint8(FMath::Clamp(WorldWeather, 0, 3));
 		Settings.HostPort = FMath::Clamp(Settings.HostPort, 1, 65535);
 		Settings.FieldOfView = FMath::Clamp(Settings.FieldOfView, 50.f, 130.f);
 		Settings.MouseSensitivity = FMath::Clamp(Settings.MouseSensitivity, 0.05f, 10.f);
@@ -49,6 +52,7 @@ void FCESettings::Save() const
 	GConfig->SetFloat(Section, TEXT("MusicVolume"), MusicVolume, GGameUserSettingsIni);
 	GConfig->SetFloat(Section, TEXT("VoiceVolume"), VoiceVolume, GGameUserSettingsIni);
 	GConfig->SetFloat(Section, TEXT("EffectsVolume"), EffectsVolume, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("WorldWeather"), WorldWeather, GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 }
 

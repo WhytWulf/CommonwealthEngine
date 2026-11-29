@@ -22,6 +22,15 @@ class UExponentialHeightFogComponent;
 class UPostProcessComponent;
 
 /**
+ * The game world's weather setting (the host's, for everyone): the climate's own, or always one kind outside.
+ * Winter: snow weathers only, lying snow everywhere, little green left, water frozen. Gloom: thick fog, bare trees,
+ * still air, short sight. Storms: rain and thunderstorms.
+ */
+enum class ECEWorldWeather : uint8 { Climate = 0, Winter = 1, Gloom = 2, Storms = 3, Num = 4 };
+CEWORLD_API const TCHAR* WorldWeatherName(ECEWorldWeather Mode);
+CEWORLD_API ECEWorldWeather ParseWorldWeather(const FString& Text);
+
+/**
  * An exterior worldspace (the Commonwealth...): the grid cells around the viewer, each an
  * ACECellActor with its terrain and references, plus the sky, sun, fog and exposure they share.
  *
@@ -72,6 +81,25 @@ public:
 	void SetSky(float Hour, const FFormKey& Weather, const FFormKey& Previous, float Blend);
 	/** A weather from the worldspace's climate, by chance (Random in [0, 1)); null if it has none. */
 	FFormKey PickWeather(float Random) const;
+	/** The world weather setting: what SetSky's weathers are drawn with (snow cover, bare trees, fog...). */
+	void SetWorldWeather(ECEWorldWeather Mode) { WorldWeather = Mode; }
+	ECEWorldWeather GetWorldWeather() const { return WorldWeather; }
+	/** Whether a weather is of the setting's kind (always for Climate). */
+	bool FitsWorldWeather(ECEWorldWeather Mode, const FFormKey& Weather);
+	/** A weather made for a story moment or place (quest memories, radiation storms, tests): scripts keep it whatever the setting. */
+	bool IsStoryWeather(const FFormKey& Weather);
+	/**
+	 * A weather of the setting's kind, by chance: the climate's own that fit, else any in the load order that fit
+	 * (not radiation storms or quest weathers); for Gloom the thickest fog. Null if none fit (Winter in the base game:
+	 * its weathers have no snow) - then the climate's, with snow added over it.
+	 */
+	FFormKey PickWorldWeather(ECEWorldWeather Mode, float Random);
+	/** The weathers PickWorldWeather draws from now (empty: none, the climate's go on). */
+	TArray<FFormKey> WorldWeatherChoices(ECEWorldWeather Mode);
+	/** Whether the setting is content with this weather (always for Climate, and when it has no choices of its own). */
+	bool IsWorldWeatherChoice(ECEWorldWeather Mode, const FFormKey& Weather);
+	/** How far one can see through the setting's weather now, game units (fog): unlimited unless Gloom. */
+	float GetSightLimit() const { return SightLimit; }
 	/** Cells or distant LOD still being built: what they asked for is held only by name until their components exist. */
 	bool IsStreaming() const { return !Loading.IsEmpty() || !LodLoads.IsEmpty(); }
 	/** Whether the climate here has that weather among its own. */
@@ -182,6 +210,14 @@ private:
 	float SurfaceSnow = 0.f;
 	/** Snow falling now (0..1; not ash), for what gathers on characters. */
 	float SnowfallNow = 0.f;
+	ECEWorldWeather WorldWeather = ECEWorldWeather::Climate;
+	float SightLimit = TNumericLimits<float>::Max();
+	/** The load order's weathers by kind (filled on first use), and a snow particle type for Winter over others. */
+	TMap<uint8, TArray<FFormKey>> WorldWeatherCandidates;
+	TOptional<FFormKey> FallbackSnow;
+	FFormKey FindFallbackSnow();
+	/** The setting's look on materials (MPC_CE_Weather World: bare trees, thinned ground plants, ice, frost). */
+	void ApplyWorldLook();
 	/** The wind now (direction it blows towards, Unreal xy; strength 0..1.5), and the wind the lying snow fell in. */
 	FVector2D WindNow = FVector2D(1, 0);
 	float WindNowStrength = 0.f;

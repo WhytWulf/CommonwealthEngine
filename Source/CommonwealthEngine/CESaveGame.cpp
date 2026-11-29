@@ -12,7 +12,7 @@
 namespace
 {
 	constexpr uint32 Magic = 0x47534543; // "CESG"
-	constexpr uint32 Version = 3;
+	constexpr uint32 Version = 4;
 	const TCHAR* Extension = TEXT(".cesave");
 
 	/** A USTRUCT by its properties (tagged: fields added later read as their defaults), names as text. */
@@ -74,6 +74,8 @@ bool FCESaveGame::Write(FString& OutError) const
 	}
 	TArray<uint8> ScriptBytes = Scripts;
 	Ar << ScriptBytes;
+	uint8 World = WorldWeather.Get(0);
+	Ar << World;
 
 	const FString Path = CESave::PathOf(Header.Slot);
 	// Written beside, then moved over the old one: a crash mid-save leaves the last good save.
@@ -122,6 +124,12 @@ bool FCESaveGame::Read(const FString& Slot, bool bHeaderOnly, FString& OutError)
 		for (FCESavedCharacter& C : *List) C.Serialize(Ar, V);
 	}
 	Ar << Scripts;
+	if (V >= 4)
+	{
+		uint8 World = 0;
+		Ar << World;
+		WorldWeather = World;
+	}
 	if (Ar.IsError()) { OutError = TEXT("damaged save (cut short)"); return false; }
 	return true;
 }
