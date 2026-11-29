@@ -31,6 +31,8 @@ struct FCESettings
 	uint8 LevelsFrom = 0;
 	/** Encounter zones take the players' level again on every visit (else: locked from the first, as the game does). */
 	bool bZoneLevelsFollow = false;
+	/** Games this player hosts: props that leave no hole when gone (furniture, set dressing, clutter) break apart. */
+	bool bBreakableProps = true;
 
 	/** The settings (read on first use). */
 	static FCESettings& Get();

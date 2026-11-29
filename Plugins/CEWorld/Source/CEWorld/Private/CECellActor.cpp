@@ -3599,6 +3599,12 @@ void ACECellActor::SetReferenceModel(const FFormKey& Reference, const FString& M
 	ReplacedModels.Add(Reference, C);
 }
 
+void ACECellActor::AddReferenceComponent(UPrimitiveComponent* Component, const FFormKey& Reference)
+{
+	const int32 ItemIndex = PlacedItems.IndexOfByPredicate([&](const FCellRenderList::FItem& I) { return I.Reference == Reference && !I.bHasLocal; });
+	if (Component && ItemIndex != INDEX_NONE) ComponentItems.FindOrAdd(Component).Add(ItemIndex);
+}
+
 TArray<FString> ACECellActor::FindWalkThrough(const FVector& Near, double Radius) const
 {
 	TArray<FString> Out;

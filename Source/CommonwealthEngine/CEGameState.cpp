@@ -425,6 +425,7 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, WorldEnables);
 	DOREPLIFETIME(ACEGameState, WorldAnimations);
 	DOREPLIFETIME(ACEGameState, BrokenLights);
+	DOREPLIFETIME(ACEGameState, BrokenProps);
 }
 
 // ---------------------------------------------------------------- the world as the host's scripts have it
@@ -815,6 +816,24 @@ void ACEGameState::MulticastFireOut_Implementation(int32 Id)
 void ACEGameState::MulticastExplosion_Implementation(FVector_NetQuantize At, float Radius, bool bFire)
 {
 	if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->ShowExplosion(At, Radius, bFire);
+}
+
+void ACEGameState::SetBrokenProp(const FCEBrokenProp& Prop)
+{
+	if (FCEBrokenProp* Have = BrokenProps.FindByPredicate([&](const FCEBrokenProp& P) { return P.Reference == Prop.Reference; })) *Have = Prop;
+	else BrokenProps.Add(Prop);
+	OnRep_BrokenProps(); // (the server draws them too)
+}
+
+void ACEGameState::RemoveBrokenProps(const TSet<FFormKey>& References)
+{
+	if (BrokenProps.RemoveAll([&](const FCEBrokenProp& P) { return References.Contains(P.Reference.ToFormKey()); }) > 0) OnRep_BrokenProps();
+}
+
+void ACEGameState::OnRep_BrokenProps()
+{
+	if (GetNetMode() == NM_DedicatedServer) return;
+	if (UCEDestructionSystem* D = UCEDestructionSystem::Get(this)) D->ApplyProps(BrokenProps);
 }
 
 void ACEGameState::MulticastDestructionStage_Implementation(FCENetForm Reference, const FString& Model, bool bGone, bool bRestore)

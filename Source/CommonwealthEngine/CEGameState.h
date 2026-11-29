@@ -213,6 +213,26 @@ struct TStructOpsTypeTraits<FCENetAnimations> : public TStructOpsTypeTraitsBase2
  * The host loads cells (ACEGameMode); remote players load the same cell from their own game data
  * when Cell replicates, and play door animations as Doors changes.
  */
+/** A placed prop broken by damage (UCEDestructionSystem's breakable props): how far, and where it was hit. */
+USTRUCT()
+struct FCEBrokenProp
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCENetForm Reference;
+	/** 1: a piece knocked off; 2: broken apart. */
+	UPROPERTY()
+	uint8 Stage = 0;
+	UPROPERTY()
+	FVector_NetQuantize Impact = FVector::ZeroVector;
+	UPROPERTY()
+	FVector_NetQuantizeNormal Direction = FVector::ForwardVector;
+	/** The cuts' seed: every machine breaks it the same way. */
+	UPROPERTY()
+	int32 Seed = 0;
+};
+
 UCLASS()
 class COMMONWEALTHENGINE_API ACEGameState : public AGameStateBase
 {
@@ -379,6 +399,17 @@ private:
 	UPROPERTY(Replicated)
 	FCENetAnimations WorldAnimations;
 	/** Lights shot out (session-wide, as WorldEnables). */
+public:
+	/** Server: a prop broken further (added or updated), or props whole again (players left: their cells unloaded). */
+	void SetBrokenProp(const FCEBrokenProp& Prop);
+	void RemoveBrokenProps(const TSet<FFormKey>& References);
+	const TArray<FCEBrokenProp>& GetBrokenProps() const { return BrokenProps; }
+private:
+	UPROPERTY(ReplicatedUsing = OnRep_BrokenProps)
+	TArray<FCEBrokenProp> BrokenProps;
+	UFUNCTION()
+	void OnRep_BrokenProps();
+
 	UPROPERTY(ReplicatedUsing = OnRep_BrokenLights)
 	TArray<FCENetForm> BrokenLights;
 	UFUNCTION()

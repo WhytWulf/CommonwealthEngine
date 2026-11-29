@@ -37,6 +37,7 @@ static TAutoConsoleVariable<int32> CVarPrologue(TEXT("ce.Prologue"), 1,
 #include "GameFramework/Pawn.h"
 #include "CECharacter.h"
 #include "CECrime.h"
+#include "CEDestruction.h"
 #include "CEData/CombatRecords.h"
 #include "CEData/ItemRecords.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -2110,6 +2111,33 @@ void ACEGameMode::TickNetTest()
 		if (bNetTestSawRemoteJoin && NetTestDoorTime == 0 && Server->NumJoined() == 1)
 		{
 			Finish(CellActor && CellActor->IsDoorOpen(Door).Get(false), TEXT("remote player joined and left; door open on the host"));
+		}
+	}
+	else if (NetTest == TEXT("server_prop"))
+	{
+		// Once the remote player has joined (and has the cell), break a vault chair (Vault111Cryo 0B0F3B); pass when
+		// that player has seen it broken (they leave) and the host draws it broken too.
+		const FFormKey Chair(TEXT("Fallout4.esm"), 0x0B0F3B);
+		UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this);
+		if (!bNetTestSawRemoteJoin && Server->NumJoined() >= 2)
+		{
+			bNetTestSawRemoteJoin = true;
+			NetTestDoorTime = FPlatformTime::Seconds() + 5.0;
+		}
+		if (NetTestDoorTime > 0 && FPlatformTime::Seconds() > NetTestDoorTime)
+		{
+			NetTestDoorTime = 0;
+			const bool bBroke = Breaking && Breaking->DamageProp(Chair, 10000.f, FVector::ZeroVector, FVector(0, 0, -1));
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: breaking %s: %s"), *Chair.ToString(), bBroke ? TEXT("yes") : TEXT("no"));
+			if (!bBroke)
+			{
+				Finish(false, TEXT("chair not breakable (is -CECell=Vault111Cryo set?)"));
+				return;
+			}
+		}
+		if (bNetTestSawRemoteJoin && NetTestDoorTime == 0 && Server->NumJoined() == 1)
+		{
+			Finish(Breaking && Breaking->GetShownPropStage(Chair) == 2, TEXT("remote player joined and left; chair broken on the host"));
 		}
 	}
 	else if (NetTest == TEXT("server_sneak"))

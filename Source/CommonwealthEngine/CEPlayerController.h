@@ -456,6 +456,9 @@ public:
 	void fw(const FString& Weather);
 	UFUNCTION(Exec)
 	void sw(const FString& Weather);
+	/** blast [damage] [radius cm]: (host, testing) a blast where the view points: breakable things and props take it. */
+	UFUNCTION(Exec)
+	void blast(float Damage = 150.f, float Radius = 250.f);
 	/** setup mods|base: the setup screen's choice (the mod list or the game alone), then the data loads. */
 	UFUNCTION(Exec)
 	void setup(const FString& Which);

@@ -18,6 +18,7 @@
 #include "CESaveGame.h"
 #include "Components/CapsuleComponent.h"
 #include "CESettings.h"
+#include "CEDestruction.h"
 #include "CEData/LooksMenuPresets.h"
 #include "CEData/LooksMenuOverlays.h"
 #include "CEData/FormDatabase.h"
@@ -915,6 +916,28 @@ void ACEPlayerController::timescale(float Scale) { ServerSkyCommand(TEXT("timesc
 void ACEPlayerController::fw(const FString& Weather) { ServerSkyCommand(TEXT("fw"), Weather); }
 void ACEPlayerController::sw(const FString& Weather) { ServerSkyCommand(TEXT("sw"), Weather); }
 void ACEPlayerController::weather() { ServerSkyCommand(TEXT("weather"), FString()); }
+void ACEPlayerController::blast(float Damage, float Radius)
+{
+	if (!HasAuthority()) { ClientMessage(TEXT("blast: the host's")); return; }
+	FVector From;
+	FRotator Facing;
+	GetPlayerViewPoint(From, Facing);
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEBlastCommand), false, GetPawn());
+	if (!GetWorld()->LineTraceSingleByChannel(Hit, From, From + Facing.Vector() * 5000.0, ECC_Visibility, Params))
+	{
+		// Nothing in view (the sky): where the player stands.
+		Hit = FHitResult();
+		Hit.ImpactPoint = Hit.Location = GetPawn() ? GetPawn()->GetActorLocation() : From;
+	}
+	UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this);
+	if (!Breaking) return;
+	Breaking->DamageAt(Hit, Damage, Cast<ACECharacter>(GetPawn()));
+	Breaking->DamageInRadius(Hit.ImpactPoint, Radius * 0.4f, Radius, Damage, Cast<ACECharacter>(GetPawn()));
+	ClientMessage(FString::Printf(TEXT("blast: %.0f at %s"), Damage, *Hit.ImpactPoint.ToCompactString()));
+	UE_LOG(LogCommonwealth, Log, TEXT("blast: %.0f (radius %.0f) at %s on %s"), Damage, Radius, *Hit.ImpactPoint.ToCompactString(), *GetNameSafe(Hit.GetActor()));
+}
+
 void ACEPlayerController::setup(const FString& Which)
 {
 	if (FrontEnd) FrontEnd->PlaySetup(Which.TrimStartAndEnd().Equals(TEXT("base"), ESearchCase::IgnoreCase));
@@ -1580,6 +1603,19 @@ void ACEPlayerController::TickNetTest()
 					return;
 				}
 			}
+		}
+		return;
+	}
+	if (NetTest == TEXT("client_prop"))
+	{
+		// The chair the host breaks is in the replicated list and drawn in pieces here.
+		const FFormKey Chair(TEXT("Fallout4.esm"), 0x0B0F3B);
+		const ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
+		const UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this);
+		const bool bListed = State && State->GetBrokenProps().ContainsByPredicate([&](const FCEBrokenProp& P) { return P.Reference.ToFormKey() == Chair && P.Stage == 2; });
+		if (bListed && Breaking && Breaking->GetShownPropStage(Chair) == 2)
+		{
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("chair %s broken by the host, drawn in pieces here"), *Chair.ToString()));
 		}
 		return;
 	}

@@ -41,6 +41,7 @@ FCESettings& FCESettings::Get()
 		GConfig->GetInt(Section, TEXT("LevelsFrom"), LevelsFrom, GGameUserSettingsIni);
 		Settings.LevelsFrom = uint8(FMath::Clamp(LevelsFrom, 0, 2));
 		GConfig->GetBool(Section, TEXT("ZoneLevelsFollow"), Settings.bZoneLevelsFollow, GGameUserSettingsIni);
+		GConfig->GetBool(Section, TEXT("BreakableProps"), Settings.bBreakableProps, GGameUserSettingsIni);
 		Settings.HostPort = FMath::Clamp(Settings.HostPort, 1, 65535);
 		Settings.FieldOfView = FMath::Clamp(Settings.FieldOfView, 50.f, 130.f);
 		Settings.MouseSensitivity = FMath::Clamp(Settings.MouseSensitivity, 0.05f, 10.f);
@@ -66,6 +67,7 @@ void FCESettings::Save() const
 	GConfig->SetInt(Section, TEXT("StartWith"), StartWith, GGameUserSettingsIni);
 	GConfig->SetInt(Section, TEXT("LevelsFrom"), LevelsFrom, GGameUserSettingsIni);
 	GConfig->SetBool(Section, TEXT("ZoneLevelsFollow"), bZoneLevelsFollow, GGameUserSettingsIni);
+	GConfig->SetBool(Section, TEXT("BreakableProps"), bBreakableProps, GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 }
 

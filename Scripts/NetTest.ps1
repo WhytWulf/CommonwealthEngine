@@ -1,8 +1,8 @@
 # Two-process network smoke test: a headless listen server (with the host's own
 # player) and a headless remote client on localhost.
-# Usage: powershell -ExecutionPolicy Bypass -File Scripts\NetTest.ps1 [-Scenario basic|reject|door|sneak]
+# Usage: powershell -ExecutionPolicy Bypass -File Scripts\NetTest.ps1 [-Scenario basic|reject|door|sneak|prop]
 # 'door' needs the real game data (TestData config): both sides load Vault111Cryo and the host opens a door.
-param([ValidateSet('basic', 'reject', 'door', 'sneak')][string]$Scenario = 'basic', [int]$Port = 17777)
+param([ValidateSet('basic', 'reject', 'door', 'sneak', 'prop')][string]$Scenario = 'basic', [int]$Port = 17777)
 $ErrorActionPreference = 'Stop'
 $Engine = 'C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 $Project = (Join-Path $PSScriptRoot '..\CommonwealthEngine.uproject' | Resolve-Path).Path
@@ -22,6 +22,12 @@ if ($Scenario -eq 'basic') {
     # The host sneaks unnoticed, is noticed, then takes the Pip-Boy; the client watches its body.
     $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server_sneak', '-CECell=Vault111Cryo', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
     $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client_sneak', '-CEPlayerName=Friend', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ClientLog`""
+    $ClientMarker = 'CE_NETTEST_CLIENT_PASS'
+    $ServerMarker = 'CE_NETTEST_SERVER_PASS'
+} elseif ($Scenario -eq 'prop') {
+    # The host breaks a vault chair after the client joins; the client sees it in pieces.
+    $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server_prop', '-CECell=Vault111Cryo', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
+    $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client_prop', '-CEPlayerName=Friend', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ClientLog`""
     $ClientMarker = 'CE_NETTEST_CLIENT_PASS'
     $ServerMarker = 'CE_NETTEST_SERVER_PASS'
 } elseif ($Scenario -eq 'door') {

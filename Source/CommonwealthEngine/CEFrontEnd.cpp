@@ -1433,6 +1433,9 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 	Row(ChoiceRow(TEXT("Zone levels"), [] { return 2; }, [&Settings] { return Settings.bZoneLevelsFollow ? 1 : 0; },
 		[](int32 i) { return FString(i ? TEXT("Follow the players each visit") : TEXT("Set on the first visit (original)")); },
 		[&Settings](int32 i) { Settings.bZoneLevelsFollow = i != 0; }, Width, false));
+	Row(ChoiceRow(TEXT("Breakable props"), [] { return 2; }, [&Settings] { return Settings.bBreakableProps ? 1 : 0; },
+		[](int32 i) { return FString(i ? TEXT("On: furniture and clutter break apart (whole again once everyone leaves)") : TEXT("Off: only what the game breaks")); },
+		[&Settings](int32 i) { Settings.bBreakableProps = i != 0; }, Width, false));
 	// What to play at start (next time): ask on the setup screen, or go straight to the mod list or the game alone.
 	Row(ChoiceRow(TEXT("At start"), [] { return 3; }, [&Settings] { return int32(Settings.StartWith); },
 		[](int32 i) { return FString(i == 0 ? TEXT("Ask: mod list or the game alone") : i == 1 ? TEXT("The mod list") : TEXT("Fallout 4 alone (no mods)")); },

@@ -239,6 +239,8 @@ public:
 	 * draws nothing there (blown to pieces). bRestore puts its own model back.
 	 */
 	void SetReferenceModel(const FFormKey& Reference, const FString& Model, bool bRestore = false);
+	/** A component drawn for a reference (a broken prop's remaining piece): hits on it are hits on the reference. */
+	void AddReferenceComponent(UPrimitiveComponent* Component, const FFormKey& Reference);
 	/**
 	 * Debugging: placed things near a point big enough to stop a character (knee high and up) that a character-sized
 	 * sweep into passes through, each as "mesh (type ref): why".

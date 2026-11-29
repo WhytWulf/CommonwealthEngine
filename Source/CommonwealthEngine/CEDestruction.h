@@ -5,10 +5,13 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "CEData/FormKey.h"
 #include "CEWorld/CECellActor.h"
+#include "CEGameState.h"
 #include "CEDestruction.generated.h"
 
 class ACECharacter;
 struct FDestructionInfo;
+class UPrimitiveComponent;
+class UProceduralMeshComponent;
 
 /**
  * Breakable placed objects, by their bases' destruction data (DEST): cars, gas canisters, the game's oil and gas traps,
@@ -36,9 +39,26 @@ public:
 	/** Whether the base has destruction data. */
 	bool IsBreakable(const FFormKey& Base);
 
+	/**
+	 * Breakable props (Settings > Game world > Breakable props): any placed prop without destruction data whose going
+	 * leaves no hole into nothing (furniture, set dressing, clutter: not architecture, landscape, doors, scripted things;
+	 * ce.Destructo.*). Health from its size; half of it knocks a piece off where it was hit, all of it breaks it into
+	 * pieces that fall. The server keeps the damage; ACEGameState::BrokenProps tells everyone. Not saved: a prop is whole
+	 * again once no player has its cell loaded. False if it isn't breakable.
+	 */
+	bool DamageProp(const FFormKey& Reference, float Amount, const FVector& At, const FVector& Direction);
+
 	// ---- every machine
 	/** Draws a reference as its stage has it: Model (empty: its own), hidden, or restored. */
 	void ShowStage(const FFormKey& Reference, const FString& Model, bool bHidden, bool bRestore);
+	/** Draws the broken props as the list has them (new breaks, props whole again). */
+	void ApplyProps(const TArray<FCEBrokenProp>& Props);
+	/** The stage a prop is drawn at here (0: whole, or not drawn yet). */
+	uint8 GetShownPropStage(const FFormKey& Reference) const
+	{
+		const FPropLook* Look = PropLooks.Find(Reference);
+		return Look && Look->bShown ? Look->Stage : 0;
+	}
 
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
@@ -65,4 +85,29 @@ private:
 	struct FShown { FString Model; bool bHidden = false; };
 	TMap<FFormKey, FShown> Shown;
 	double NextDrawCheck = 0.0;
+
+	// Breakable props.
+	bool IsPropBreakable(const ACECellActor::FPlacedObject& Object);
+	float PropHealth(const ACECellActor::FPlacedObject& Object) const;
+	const TArray<ACECellActor::FPlacedObject>& PropsOf(ACECellActor& Cell);
+	void TickProps(double Now);
+	TMap<FFormKey, bool> PropEligible;
+	TMap<TWeakObjectPtr<ACECellActor>, TArray<ACECellActor::FPlacedObject>> PropsByCell;
+	/** Server: damage taken by props not yet whole again. */
+	TMap<FFormKey, float> PropDamage;
+	struct FPropLook
+	{
+		uint8 Stage = 0;
+		bool bShown = false;
+		TWeakObjectPtr<ACECellActor> Cell;
+		TArray<TWeakObjectPtr<UProceduralMeshComponent>> Pieces;
+		/** When the falling pieces stop being simulated (they stay where they lie). */
+		double SettleAt = 0.0;
+	};
+	TMap<FFormKey, FPropLook> PropLooks;
+	TMap<FFormKey, int32> PropIndex;
+	TArray<FCEBrokenProp> PropList;
+	bool ShowProp(const FCEBrokenProp& Prop, FPropLook& Look);
+	void ClearPropLook(const FFormKey& Reference, FPropLook& Look, bool bRestore);
+	double NextPropCheck = 0.0;
 };

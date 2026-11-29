@@ -3,6 +3,7 @@
 #include "CECharacter.h"
 #include "CEFire.h"
 #include "CEGameState.h"
+#include "CESettings.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
@@ -168,7 +169,11 @@ bool UCEDestructionSystem::DamageAt(const FHitResult& Hit, float Amount, ACEChar
 	const ACECellActor* Cell = Cast<ACECellActor>(Hit.GetActor());
 	if (!Cell) return false;
 	const FFormKey Reference = Cell->ReferenceAt(Hit);
-	return !Reference.IsNull() && Damage(Reference, Amount, Source);
+	if (Reference.IsNull()) return false;
+	if (Damage(Reference, Amount, Source)) return true;
+	// No destruction data: a breakable prop, maybe (broken along the shot).
+	const FVector Along = (Hit.TraceEnd - Hit.TraceStart).GetSafeNormal();
+	return DamageProp(Reference, Amount, Hit.ImpactPoint, Along.IsNearlyZero() ? -Hit.ImpactNormal : Along);
 }
 
 const TArray<ACECellActor::FPlacedObject>& UCEDestructionSystem::BreakablesOf(ACECellActor& Cell)
@@ -198,8 +203,29 @@ void UCEDestructionSystem::DamageInRadius(const FVector& At, float Inner, float 
 			Hits.Emplace(O.Reference, Amount * Falloff);
 		}
 	}
+	// Breakable props too, thrown away from it.
+	TArray<TTuple<FFormKey, float, FVector>> PropHits;
+	if (FCESettings::Get().bBreakableProps)
+	{
+		for (TActorIterator<ACECellActor> It(World); It; ++It)
+		{
+			for (const ACECellActor::FPlacedObject& O : PropsOf(**It))
+			{
+				const double D = FMath::Sqrt(O.Box.ComputeSquaredDistanceToPoint(At));
+				if (D > Outer) continue;
+				FHitResult Block;
+				FCollisionQueryParams Params(SCENE_QUERY_STAT(CEBlastProp), false);
+				// (Only the world's walls shield it: not characters, not loose things.)
+				if (World->LineTraceSingleByChannel(Block, At, O.Box.GetCenter(), ECC_WorldStatic, Params) && Block.GetActor() != *It
+					&& Cast<ACECellActor>(Block.GetActor())) continue;
+				const float Falloff = D <= Inner ? 1.f : float(1.0 - (D - Inner) / FMath::Max(1.0, double(Outer - Inner)));
+				PropHits.Emplace(O.Reference, Amount * Falloff, O.Box.GetCenter());
+			}
+		}
+	}
 	// (Applied after: a blast setting off another changes the lists.)
 	for (const TPair<FFormKey, float>& H : Hits) Damage(H.Key, H.Value, Source);
+	for (const TTuple<FFormKey, float, FVector>& H : PropHits) DamageProp(H.Get<0>(), H.Get<1>(), H.Get<2>(), (H.Get<2>() - At).GetSafeNormal());
 }
 
 void UCEDestructionSystem::Clear(const FFormKey& Reference)
@@ -220,6 +246,7 @@ void UCEDestructionSystem::Tick(float DeltaTime)
 	const double Now = World->GetTimeSeconds();
 	const bool bServer = World->GetNetMode() != NM_Client;
 	UCEScriptSubsystem* Scripts = World->GetSubsystem<UCEScriptSubsystem>();
+	TickProps(Now);
 	if (bServer && Scripts && !Scripts->DamageReference)
 	{
 		TWeakObjectPtr<UCEDestructionSystem> Self(this);
