@@ -247,6 +247,12 @@ public:
 	 * reference (its leveled pick and look are seeded from it). Server, before the first tick.
 	 */
 	void InitAsNpc(const FFormKey& Base, const FFormKey& Reference);
+	/** NPCs, before InitAsNpc: the level its leveled list picks by, and its own (FCELeveling). */
+	void SetLevels(int32 InListLevel, int32 InActorLevel) { ListLevel = FMath::Max(1, InListLevel); NpcLevel = FMath::Max(1, InActorLevel); }
+	/** What its leveled base picks by (the same on every machine, so its looks and keywords agree). */
+	int32 GetListLevel() const { return ListLevel; }
+	/** Its level: an NPC's from its record and where it stands, a player's from their progression. */
+	int32 GetActorLevel() const { return IsNpc() ? NpcLevel : FMath::Max(1, Progression.Level); }
 	/** Built in a settlement (a turret): on the player's side whatever its record's factions (set before spawning finishes). */
 	void SetOnPlayerSide(bool bOn) { bOnPlayerSide = bOn; }
 	bool IsOnPlayerSide() const { return bOnPlayerSide; }
@@ -873,6 +879,10 @@ private:
 	FCEFormRef ActorBase;
 	UPROPERTY(Replicated)
 	FCEFormRef ActorReference;
+	UPROPERTY(Replicated)
+	int32 ListLevel = 1;
+	UPROPERTY(Replicated)
+	int32 NpcLevel = 1;
 	/** The NPC_ giving this actor's keywords (templates and leveled lists followed), and their editor IDs. */
 	FFormKey KeywordNpc;
 	TArray<FString> ActorKeywords;

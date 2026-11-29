@@ -326,6 +326,47 @@ struct CEDATA_API FLeveledList
 	uint8 Flags = 0;
 	/** LVLD: percent chance the list gives nothing at all. */
 	uint8 ChanceNone = 0;
+
+	/**
+	 * The entries a pick at Level chooses among, as the game picks: those at or below it, only the highest such level
+	 * unless the list calculates from all levels (0x1). None below it: an actor list (bLowestIfNone) still gives its
+	 * lowest entries (something has to stand there), an item list gives nothing.
+	 */
+	TArray<const FEntry*> Eligible(int32 Level, bool bLowestIfNone) const
+	{
+		TArray<const FEntry*> Out;
+		int32 Lowest = MAX_int32, Highest = -1;
+		for (const FEntry& E : Entries)
+		{
+			Lowest = FMath::Min<int32>(Lowest, E.Level);
+			if (E.Level <= Level) Highest = FMath::Max<int32>(Highest, E.Level);
+		}
+		if (Highest < 0)
+		{
+			if (!bLowestIfNone) return Out;
+			Highest = Lowest;
+			Level = Lowest;
+		}
+		for (const FEntry& E : Entries)
+		{
+			if (E.Level <= Level && ((Flags & 0x1) || E.Level == Highest)) Out.Add(&E);
+		}
+		return Out;
+	}
+};
+
+/** An encounter zone (ECZN): the level range of what's leveled in the cells and references that name it. */
+struct FEncounterZoneInfo
+{
+	FFormKey Owner;
+	FFormKey Location;
+	int32 MinLevel = 0;
+	/** 0: no maximum. */
+	int32 MaxLevel = 0;
+	/** 0x1 never resets, 0x2 match the player below the minimum, 0x4 no combat boundary, 0x8 workshop. */
+	uint8 Flags = 0;
+	bool NeverResets() const { return (Flags & 0x1) != 0; }
+	bool MatchesPlayerBelowMin() const { return (Flags & 0x2) != 0; }
 };
 
 /**
@@ -399,6 +440,7 @@ namespace CEData
 	CEDATA_API bool DecodeFormList(const FRecordData& Record, TArray<FFormKey>& Out);
 	CEDATA_API bool DecodeNpc(const FRecordData& Record, FNpcInfo& Out);
 	CEDATA_API bool DecodeLeveledList(const FRecordData& Record, FLeveledList& Out);
+	CEDATA_API bool DecodeEncounterZone(const FRecordData& Record, FEncounterZoneInfo& Out);
 	CEDATA_API bool DecodeIdleMarker(const FRecordData& Record, FIdleMarkerInfo& Out);
 	/** An outfit (OTFT): its items (INAM: armour or leveled item lists). */
 	CEDATA_API bool DecodeOutfit(const FRecordData& Record, TArray<FFormKey>& OutItems);

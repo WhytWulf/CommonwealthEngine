@@ -152,7 +152,7 @@ void ACECharacter::LoadCombat()
 	{
 		FRecordData R;
 		FString Error;
-		return Db.Read(CEWorld::ResolveNpc(*Data, GetActorBase(), Part, Seed), R, Error) && CEData::DecodeNpcCombat(R, Out);
+		return Db.Read(CEWorld::ResolveNpc(*Data, GetActorBase(), Part, Seed, GetListLevel()), R, Error) && CEData::DecodeNpcCombat(R, Out);
 	};
 	// Each part from the template that supplies it (ACBS template flags): stats 0x2, factions 0x4, AI data 0x10, attacks 0x800.
 	FNpcCombatInfo Stats, Factions, Ai, Attacks, Traits;
@@ -164,7 +164,7 @@ void ACECharacter::LoadCombat()
 	{
 		FRecordData R;
 		FString Error;
-		if (Db.Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x1, Seed), R, Error)) Setup->EditorId = R.GetString(CEData::MakeTag("EDID"));
+		if (Db.Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x1, Seed, GetListLevel()), R, Error)) Setup->EditorId = R.GetString(CEData::MakeTag("EDID"));
 	}
 	Setup->Aggression = Ai.Aggression;
 	Setup->Assistance = Ai.Assistance;
@@ -215,7 +215,7 @@ void ACECharacter::LoadCombat()
 	{
 		FRecordData R;
 		FString Error;
-		if (Db.Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x8, Seed), R, Error) && R.Type == CEData::MakeTag("NPC_"))
+		if (Db.Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x8, Seed, GetListLevel()), R, Error) && R.Type == CEData::MakeTag("NPC_"))
 		{
 			for (int32 i = 0; i < R.Count(CEData::MakeTag("PRKR")); ++i)
 			{
@@ -236,6 +236,12 @@ void ACECharacter::LoadCombat()
 	float BaseHealth = CEData::FindValue(Stats.Values, HealthValue(), -1.f);
 	if (BaseHealth <= 0.f) BaseHealth = CEData::FindValue(Race.Values, HealthValue(), -1.f);
 	if (BaseHealth <= 0.f) BaseHealth = Stats.CalculatedHealth > 0 ? float(Stats.CalculatedHealth) : 50.f;
+	// One whose level follows the player's (and whose record doesn't fix its health) gets more for each level.
+	if (Stats.bPcLevelMult && CEData::FindValue(Stats.Values, HealthValue(), -1.f) <= 0.f)
+	{
+		const float PerLevel = Scripts ? Scripts->GetGameSettingFloat(TEXT("fNPCHealthLevelBonus"), 5.f) : 5.f;
+		BaseHealth += PerLevel * float(GetActorLevel() - 1);
+	}
 	Setup->BaseHealth = BaseHealth;
 	if (Scripts)
 	{
@@ -697,7 +703,7 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 		const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
 		FString Error;
 		uint32 Flags = 0;
-		bEssential = Data && Data->GetDatabase().Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x2, GetTypeHash(GetActorReference())), R, Error)
+		bEssential = Data && Data->GetDatabase().Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x2, GetTypeHash(GetActorReference()), GetListLevel()), R, Error)
 			&& R.Read(CEData::MakeTag("ACBS"), 0, Flags) && (Flags & 0x2);
 	}
 	// Scripts' SetEssential (on the reference or its actor base) counts too: Violate makes the player essential.
@@ -1680,29 +1686,17 @@ FTransform ACECharacter::DeathFallTransform() const
 
 float ACECharacter::KillExperience(int32 PlayerLevel) const
 {
-	// Its level (ACBS: flags, XP offset, level; a level that follows the player's is a thousandth multiplier, kept
-	// within its calc min / max), then more the higher it is: an approximation of the game's (fXPModBase, fXPModMult).
+	// Its level (FCELeveling: its record's, or a multiple of where it stands'), plus its XP offset (ACBS), then more the
+	// higher it is: an approximation of the game's (fXPModBase, fXPModMult).
 	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
 	FRecordData R;
 	FString Error;
-	uint32 Flags = 0;
-	int16 Offset = 0, Level = 1, Min = 0, Max = 0;
-	if (Data && Data->GetDatabase().Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x2, GetTypeHash(GetActorReference())), R, Error))
+	int16 Offset = 0;
+	if (Data && Data->GetDatabase().Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x2, GetTypeHash(GetActorReference()), GetListLevel()), R, Error))
 	{
-		const uint32 Acbs = CEData::MakeTag("ACBS");
-		R.Read(Acbs, 0, Flags);
-		R.Read(Acbs, 4, Offset);
-		R.Read(Acbs, 6, Level);
-		R.Read(Acbs, 8, Min);
-		R.Read(Acbs, 10, Max);
+		R.Read(CEData::MakeTag("ACBS"), 4, Offset);
 	}
-	float Effective = float(FMath::Max<int16>(1, Level));
-	if (Flags & 0x80)
-	{
-		Effective = FMath::RoundToFloat(PlayerLevel * Level / 1000.f);
-		Effective = FMath::Max(Effective, float(FMath::Max<int16>(1, Min)));
-		if (Max > 0) Effective = FMath::Min(Effective, float(Max));
-	}
+	const float Effective = float(IsNpc() ? GetActorLevel() : FMath::Max(1, PlayerLevel));
 	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	const float Base = Scripts ? Scripts->GetGameSettingFloat(TEXT("fXPModBase"), 1.f) : 1.f;
 	const float Mult = Scripts ? Scripts->GetGameSettingFloat(TEXT("fXPModMult"), 0.03f) : 0.03f;

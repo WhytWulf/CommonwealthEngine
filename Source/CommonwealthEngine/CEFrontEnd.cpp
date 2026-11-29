@@ -1425,6 +1425,14 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 			ACEGameState* State = Who.IsValid() && Who->GetWorld() ? Who->GetWorld()->GetGameState<ACEGameState>() : nullptr;
 			if (State && State->HasAuthority()) State->SetWorldWeather(uint8(i));
 		}, Width, false));
+	// Level scaling (the host's): whose level the enemies and loot of games this player hosts scale to, and whether a
+	// place keeps the level it had at the first visit (as the game does) or takes the players' again each visit.
+	Row(ChoiceRow(TEXT("Enemy levels from"), [] { return 3; }, [&Settings] { return int32(Settings.LevelsFrom); },
+		[](int32 i) { return FString(i == 0 ? TEXT("The host's level") : i == 1 ? TEXT("The highest player's level") : TEXT("The players' average level")); },
+		[&Settings](int32 i) { Settings.LevelsFrom = uint8(i); }, Width, false));
+	Row(ChoiceRow(TEXT("Zone levels"), [] { return 2; }, [&Settings] { return Settings.bZoneLevelsFollow ? 1 : 0; },
+		[](int32 i) { return FString(i ? TEXT("Follow the players each visit") : TEXT("Set on the first visit (original)")); },
+		[&Settings](int32 i) { Settings.bZoneLevelsFollow = i != 0; }, Width, false));
 	// What to play at start (next time): ask on the setup screen, or go straight to the mod list or the game alone.
 	Row(ChoiceRow(TEXT("At start"), [] { return 3; }, [&Settings] { return int32(Settings.StartWith); },
 		[](int32 i) { return FString(i == 0 ? TEXT("Ask: mod list or the game alone") : i == 1 ? TEXT("The mod list") : TEXT("Fallout 4 alone (no mods)")); },

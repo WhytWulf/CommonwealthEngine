@@ -322,6 +322,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		// ACBS: flags (4), XP offset (2), level (2). (A placed reference reads its base's.) The player's is its character's.
 		const FFormKey Me = Self(C);
 		if (Me == PlayerReference() && GetPlayerLevel) { C.Result = SV::MakeInt(GetPlayerLevel()); return; }
+		if (const int32 Loaded = GetActorLevel ? GetActorLevel(Me) : 0; Loaded > 0) { C.Result = SV::MakeInt(Loaded); return; }
 		FFormKey Base = State->Created.Contains(Me) ? State->Created[Me] : ReferenceBase(Me);
 		if (Base.IsNull()) Base = Me;
 		if (ReadRecord(Base, R)) R.Read(Tag("ACBS"), 6, Level);

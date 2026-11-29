@@ -350,15 +350,15 @@ namespace CEWorld
 	 * flag; 0 for the base itself): leveled lists pick an entry (by Seed, at level 1), templates are followed. Null if
 	 * nothing resolves.
 	 */
-	CEWORLD_API FFormKey ResolveNpc(const FCEGameData& Data, const FFormKey& Base, uint16 Part, uint32 Seed);
+	CEWORLD_API FFormKey ResolveNpc(const FCEGameData& Data, const FFormKey& Base, uint16 Part, uint32 Seed, int32 Level = 1);
 	/**
 	 * An actor base's look (the player's default before character creation is the Player NPC_): race, sex, face and
 	 * body from its traits template if it uses one; it wears its default outfit (from its inventory template). Seed picks from leveled lists, so a placed actor looks the same
 	 * every time.
 	 */
 	/** An outfit's (OTFT) armour, leveled entries picked by Seed. */
-	CEWORLD_API TArray<FFormKey> OutfitItems(const FCEGameData& Data, const FFormKey& Outfit, uint32 Seed = 0);
-	CEWORLD_API FCEAppearance AppearanceOf(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed = 0);
+	CEWORLD_API TArray<FFormKey> OutfitItems(const FCEGameData& Data, const FFormKey& Outfit, uint32 Seed = 0, int32 Level = 0);
+	CEWORLD_API FCEAppearance AppearanceOf(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed = 0, int32 Level = 1);
 	/** The models an appearance draws. False (and OutError) if its race can't be read. */
 	CEWORLD_API bool ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearance, FCEActorLook& Out, FString& OutError);
 }

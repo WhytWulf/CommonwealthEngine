@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CELeveling.h"
 #include "GameFramework/GameModeBase.h"
 #include "CESim/Protocol.h"
 #include "CESim/SimServer.h"
@@ -90,6 +91,12 @@ private:
 	/** Server: characters for the loaded cells' placed actors (spawned as cells load, removed as they unload). */
 	void TickActors();
 	TMap<FFormKey, TWeakObjectPtr<class ACECharacter>> PlacedCharacters;
+public:
+	/** Before an NPC is built (InitAsNpc): its levels from where it stands (FCELeveling). */
+	void LevelNpc(class ACECharacter& Character, const FFormKey& Base, const FFormKey& Reference, const FFormKey& Cell);
+	FCELeveling& GetLeveling() { return Leveling; }
+private:
+	FCELeveling Leveling;
 	/** Where built actors (turrets) were last placed (see TickActors): moved since, their characters follow. */
 	TMap<FFormKey, FPlacement> BuiltActorPlacements;
 	double NextActorSync = 0.0;

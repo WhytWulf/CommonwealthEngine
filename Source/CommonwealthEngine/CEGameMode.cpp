@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameMode.h"
 #include "CESettings.h"
+#include "CELeveling.h"
 #include "CEFire.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEScriptSubsystem.h"
@@ -139,6 +140,11 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			const ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference());
 			return Body ? Body->GetProgression().Level : 1;
+		};
+		Scripts->GetActorLevel = [Find](const FFormKey& Reference)
+		{
+			const ACECharacter* Body = Find(Reference);
+			return Body ? Body->GetActorLevel() : 0;
 		};
 		Scripts->GetPlayerCrimeGold = [Find](const FFormKey& Faction, int32 Kind)
 		{
@@ -739,6 +745,20 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		NetTest.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(", net test '%s'"), *NetTest));
 }
 
+void ACEGameMode::LevelNpc(ACECharacter& Character, const FFormKey& Base, const FFormKey& Reference, const FFormKey& Cell)
+{
+	UCEWorldSubsystem* WorldData = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = WorldData ? WorldData->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	const FFormKey Zone = FCELeveling::ZoneOf(*Data, Reference, Cell);
+	const int32 ZoneLevel = Leveling.ZoneLevel(*Data, Zone, GetWorld());
+	const int32 ListLevel = FCELeveling::ListLevel(*Data, Reference, ZoneLevel, GetWorld());
+	const int32 ActorLevel = FCELeveling::ActorLevel(*Data, Base, GetTypeHash(Reference), ListLevel, ZoneLevel);
+	Character.SetLevels(ListLevel, ActorLevel);
+	UE_LOG(LogCommonwealth, Verbose, TEXT("Leveling: %s (%s): zone level %d, list level %d, level %d"), *Reference.ToString(), *Base.ToString(), ZoneLevel, ListLevel, ActorLevel);
+}
+
 void ACEGameMode::StartPlay()
 {
 	// What to play: asked on the setup screen (the data waits for it), else as the settings say. Before the actors'
@@ -784,6 +804,7 @@ void ACEGameMode::StartPlay()
 
 void ACEGameMode::NewGame(const FString& CellName)
 {
+	Leveling.Zones.Reset(); // a new world: no place has been leveled yet
 	if (CVarPrologue.GetValueOnGameThread() && CellName.IsEmpty())
 	{
 		if (!CellActor && !Exterior)
@@ -1854,7 +1875,7 @@ void ACEGameMode::TickActors()
 	if (!WorldData || !WorldData->IsGameDataReady()) return;
 
 	// What the loaded cells place, nearest a player first, up to the limit.
-	struct FWanted { const FCellRenderList::FActor* Actor; double Distance; };
+	struct FWanted { const FCellRenderList::FActor* Actor; double Distance; FFormKey Cell; };
 	TArray<FWanted> Wanted;
 	TArray<FVector> Players;
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
@@ -1934,7 +1955,7 @@ void ACEGameMode::TickActors()
 		const FVector At = CEWorld::ToUnrealPosition(Actor.Placement.Position);
 		double Nearest = Players.IsEmpty() ? 0.0 : TNumericLimits<double>::Max();
 		for (const FVector& P : Players) Nearest = FMath::Min(Nearest, FVector::DistSquared(P, At));
-		Wanted.Add({ &Actor, Nearest });
+		Wanted.Add({ &Actor, Nearest, Cell });
 	};
 	for (const FCellRenderList::FActor& Actor : Arrived) Consider(Actor, FFormKey());
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
@@ -1964,6 +1985,7 @@ void ACEGameMode::TickActors()
 		ACECharacter* Character = GetWorld()->SpawnActor<ACECharacter>(DefaultPawnClass ? *DefaultPawnClass : ACECharacter::StaticClass(),
 			Place.GetLocation(), Facing, Params);
 		if (!Character) continue;
+		LevelNpc(*Character, Actor.Base, Actor.Reference, W.Cell);
 		Character->InitAsNpc(Actor.Base, Actor.Reference);
 		Character->SetOnPlayerSide(Built.Contains(Actor.Reference));
 		Character->FinishSpawning(FTransform(Facing, Place.GetLocation()));

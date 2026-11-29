@@ -120,7 +120,7 @@ namespace
 	}
 }
 
-FFormKey CEWorld::ResolveNpc(const FCEGameData& Data, const FFormKey& Base, uint16 Part, uint32 Seed)
+FFormKey CEWorld::ResolveNpc(const FCEGameData& Data, const FFormKey& Base, uint16 Part, uint32 Seed, int32 Level)
 {
 	FFormKey At = Base;
 	for (int32 Depth = 0; Depth < 16 && !At.IsNull(); ++Depth)
@@ -130,20 +130,13 @@ FFormKey CEWorld::ResolveNpc(const FCEGameData& Data, const FFormKey& Base, uint
 		if (!Data.GetDatabase().Read(At, Record, Error)) return FFormKey();
 		if (Record.Type == CEData::MakeTag("LVLN"))
 		{
-			// The game picks by the player's level: entries up to it (the highest such, or any of them for "all levels").
+			// The game picks by the level of where it stands (its encounter zone's, scaled by the reference's level
+			// modifier): entries up to it (the highest such, or any of them for "all levels").
 			FLeveledList List;
 			if (!CEData::DecodeLeveledList(Record, List) || List.Entries.IsEmpty()) return FFormKey();
-			constexpr uint16 Level = 1;
-			uint16 Lowest = MAX_uint16, Highest = 0;
-			for (const FLeveledList::FEntry& E : List.Entries) Lowest = FMath::Min(Lowest, E.Level);
-			const uint16 Cap = FMath::Max(Level, Lowest);
-			for (const FLeveledList::FEntry& E : List.Entries) if (E.Level <= Cap) Highest = FMath::Max(Highest, E.Level);
-			TArray<FFormKey> Choices;
-			for (const FLeveledList::FEntry& E : List.Entries)
-			{
-				if (E.Level <= Cap && ((List.Flags & 0x1) || E.Level == Highest)) Choices.Add(E.Form);
-			}
-			At = Choices[int32(Seed % uint32(Choices.Num()))];
+			const TArray<const FLeveledList::FEntry*> Choices = List.Eligible(FMath::Max(1, Level), true);
+			if (Choices.IsEmpty()) return FFormKey();
+			At = Choices[int32(Seed % uint32(Choices.Num()))]->Form;
 			Seed = Seed * 1103515245u + 12345u;
 			continue;
 		}
@@ -156,11 +149,11 @@ FFormKey CEWorld::ResolveNpc(const FCEGameData& Data, const FFormKey& Base, uint
 	return FFormKey();
 }
 
-FCEAppearance CEWorld::AppearanceOf(const FCEGameData& Data, const FFormKey& Base, uint32 Seed)
+FCEAppearance CEWorld::AppearanceOf(const FCEGameData& Data, const FFormKey& Base, uint32 Seed, int32 Level)
 {
 	FCEAppearance Out;
 	FNpcInfo Info;
-	const FFormKey Npc = ResolveNpc(Data, Base, FNpcInfo::UseTraits, Seed);
+	const FFormKey Npc = ResolveNpc(Data, Base, FNpcInfo::UseTraits, Seed, Level);
 	if (ReadAs(Data, Npc, Info, &CEData::DecodeNpc))
 	{
 		Out.Race = Info.Race;
@@ -202,14 +195,14 @@ FCEAppearance CEWorld::AppearanceOf(const FCEGameData& Data, const FFormKey& Bas
 	}
 	// The default outfit: the inventory template's (leveled items pick one entry, by the same seed).
 	FNpcInfo Dresser;
-	if (ReadAs(Data, ResolveNpc(Data, Base, FNpcInfo::UseInventory, Seed), Dresser, &CEData::DecodeNpc) && !Dresser.DefaultOutfit.IsNull())
+	if (ReadAs(Data, ResolveNpc(Data, Base, FNpcInfo::UseInventory, Seed, Level), Dresser, &CEData::DecodeNpc) && !Dresser.DefaultOutfit.IsNull())
 	{
-		for (const FFormKey& Item : CEWorld::OutfitItems(Data, Dresser.DefaultOutfit, Seed)) Out.Worn.Add(Item);
+		for (const FFormKey& Item : CEWorld::OutfitItems(Data, Dresser.DefaultOutfit, Seed, Level)) Out.Worn.Add(Item);
 	}
 	return Out;
 }
 
-TArray<FFormKey> CEWorld::OutfitItems(const FCEGameData& Data, const FFormKey& Outfit, uint32 Seed)
+TArray<FFormKey> CEWorld::OutfitItems(const FCEGameData& Data, const FFormKey& Outfit, uint32 Seed, int32 Level)
 {
 	TArray<FFormKey> Out;
 	FRecordData Record;
@@ -226,7 +219,13 @@ TArray<FFormKey> CEWorld::OutfitItems(const FCEGameData& Data, const FFormKey& O
 			if (ItemRecord.Type == CEData::MakeTag("ARMO")) break;
 			FLeveledList List;
 			if (!CEData::DecodeLeveledList(ItemRecord, List) || List.Entries.IsEmpty()) { Item = FFormKey(); break; }
-			Item = List.Entries[int32(Pick % uint32(List.Entries.Num()))].Form;
+			if (Level > 0)
+			{
+				// By the wearer's level (its eligible entries; none below it: the lowest, so it's still dressed).
+				const TArray<const FLeveledList::FEntry*> Choices = List.Eligible(Level, true);
+				Item = Choices.Num() ? Choices[int32(Pick % uint32(Choices.Num()))]->Form : FFormKey();
+			}
+			else Item = List.Entries[int32(Pick % uint32(List.Entries.Num()))].Form;
 			Pick = Pick * 1103515245u + 12345u;
 		}
 		if (!Item.IsNull()) Out.Add(Item);

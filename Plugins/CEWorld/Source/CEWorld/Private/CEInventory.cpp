@@ -67,15 +67,15 @@ bool CEWorld::ReadItem(const FCEGameData& Data, const FFormKey& Item, FItemRecor
 	return !Item.IsNull() && Data.GetDatabase().Read(Item, Record, Error) && CEData::DecodeItem(Record, Out);
 }
 
-TArray<FCEInventoryItem> CEWorld::StartingInventory(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed)
+TArray<FCEInventoryItem> CEWorld::StartingInventory(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed, int32 Level)
 {
-	const FFormKey Source = CEWorld::ResolveNpc(Data, Npc, FNpcInfo::UseInventory, Seed);
-	TArray<FCEInventoryItem> Items = Source.IsNull() ? TArray<FCEInventoryItem>() : RollInventory(Data, Source, Seed);
-	for (const FCEInventoryItem& Part : BuiltInItems(Data, Npc, Seed)) AddToInventory(Items, Part.Item.ToKey(), Part.Count);
+	const FFormKey Source = CEWorld::ResolveNpc(Data, Npc, FNpcInfo::UseInventory, Seed, FMath::Max(1, Level));
+	TArray<FCEInventoryItem> Items = Source.IsNull() ? TArray<FCEInventoryItem>() : RollInventory(Data, Source, Seed, Level);
+	for (const FCEInventoryItem& Part : BuiltInItems(Data, Npc, Seed, Level)) AddToInventory(Items, Part.Item.ToKey(), Part.Count);
 	return Items;
 }
 
-TArray<FCEInventoryItem> CEWorld::BuiltInItems(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed)
+TArray<FCEInventoryItem> CEWorld::BuiltInItems(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed, int32 Level)
 {
 	TArray<FCEInventoryItem> Items;
 	// A robot's parts (its object template's mods, as its body is built from) carry what they add to the actor: an arm
@@ -83,7 +83,7 @@ TArray<FCEInventoryItem> CEWorld::BuiltInItems(const FCEGameData& Data, const FF
 	FRecordData Record;
 	FString Error;
 	FNpcInfo Info;
-	const FFormKey Traits = CEWorld::ResolveNpc(Data, Npc, FNpcInfo::UseTraits, Seed);
+	const FFormKey Traits = CEWorld::ResolveNpc(Data, Npc, FNpcInfo::UseTraits, Seed, FMath::Max(1, Level));
 	if (!Traits.IsNull() && Data.GetDatabase().Read(Traits, Record, Error) && CEData::DecodeNpc(Record, Info))
 	{
 		for (const FFormKey& Mod : Info.TemplateMods)
@@ -94,7 +94,7 @@ TArray<FCEInventoryItem> CEWorld::BuiltInItems(const FCEGameData& Data, const FF
 			for (const FObjectModInfo::FProperty& P : ModInfo.Properties)
 			{
 				if (P.Property != 1 || P.ValueType != 4 || P.Function != 2 || P.Form.IsNull()) continue;
-				TArray<FCEInventoryItem> Given = RollInventoryEntry(Data, P.Form, FMath::Max<int32>(1, int32(P.Value2)), Seed);
+				TArray<FCEInventoryItem> Given = RollInventoryEntry(Data, P.Form, FMath::Max<int32>(1, int32(P.Value2)), Seed, Level);
 				for (const FCEInventoryItem& G : Given) AddToInventory(Items, G.Item.ToKey(), G.Count);
 			}
 		}
@@ -102,25 +102,25 @@ TArray<FCEInventoryItem> CEWorld::BuiltInItems(const FCEGameData& Data, const FF
 	return Items;
 }
 
-TArray<FCEInventoryItem> CEWorld::RollInventory(const FCEGameData& Data, const FFormKey& Form, uint32 Seed)
+TArray<FCEInventoryItem> CEWorld::RollInventory(const FCEGameData& Data, const FFormKey& Form, uint32 Seed, int32 Level)
 {
 	FRecordData Record;
 	FString Error;
 	if (Form.IsNull() || !Data.GetDatabase().Read(Form, Record, Error)) return TArray<FCEInventoryItem>();
 	TArray<FInventoryEntry> Entries;
 	CEData::DecodeInventory(Record, Entries);
-	return RollEntries(Data, Entries, Seed);
+	return RollEntries(Data, Entries, Seed, Level);
 }
 
-TArray<FCEInventoryItem> CEWorld::RollInventoryEntry(const FCEGameData& Data, const FFormKey& Item, int32 Count, uint32 Seed)
+TArray<FCEInventoryItem> CEWorld::RollInventoryEntry(const FCEGameData& Data, const FFormKey& Item, int32 Count, uint32 Seed, int32 Level)
 {
 	FInventoryEntry Entry;
 	Entry.Item = Item;
 	Entry.Count = Count;
-	return RollEntries(Data, { Entry }, Seed);
+	return RollEntries(Data, { Entry }, Seed, Level);
 }
 
-TArray<FCEInventoryItem> CEWorld::RollEntries(const FCEGameData& Data, const TArray<FInventoryEntry>& Entries, uint32 Seed)
+TArray<FCEInventoryItem> CEWorld::RollEntries(const FCEGameData& Data, const TArray<FInventoryEntry>& Entries, uint32 Seed, int32 Level)
 {
 	TArray<FCEInventoryItem> Items;
 	uint32 Pick = Seed * 2654435761u + 1;
@@ -146,11 +146,8 @@ TArray<FCEInventoryItem> CEWorld::RollEntries(const FCEGameData& Data, const TAr
 				for (const FLeveledList::FEntry& Entry : List.Entries) Give(Entry);
 				return;
 			}
-			// Level 1: entries at the lowest level there is (as actors' looks pick).
-			uint16 Lowest = MAX_uint16;
-			for (const FLeveledList::FEntry& Entry : List.Entries) Lowest = FMath::Min(Lowest, Entry.Level);
-			TArray<const FLeveledList::FEntry*> Choices;
-			for (const FLeveledList::FEntry& Entry : List.Entries) if (Entry.Level <= FMath::Max<uint16>(1, Lowest)) Choices.Add(&Entry);
+			// By level (the game's pick: entries up to it; none: nothing). No level known: the lowest entries.
+			const TArray<const FLeveledList::FEntry*> Choices = List.Eligible(Level > 0 ? Level : 0, Level <= 0);
 			if (Choices.IsEmpty()) return;
 			Give(*Choices[int32(Roll(uint32(Choices.Num())))]);
 			return;

@@ -48,7 +48,7 @@ void ACECharacter::LoadPackages()
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
 	if (!Data) return;
 	// The packages come from a template when the NPC says so (and that may be a leveled list: the same pick as its looks).
-	const FFormKey Npc = CEWorld::ResolveNpc(*Data, ActorBase.ToKey(), FNpcInfo::UseAIPackages, GetTypeHash(ActorReference.ToKey()));
+	const FFormKey Npc = CEWorld::ResolveNpc(*Data, ActorBase.ToKey(), FNpcInfo::UseAIPackages, GetTypeHash(ActorReference.ToKey()), GetListLevel());
 	FRecordData Record;
 	FNpcInfo Info;
 	if (!Data->GetDatabase().Read(Npc, Record, Error) || !CEData::DecodeNpc(Record, Info)) return;
@@ -62,7 +62,7 @@ void ACECharacter::LoadPackages()
 	// Then its default package list (DPLT, from the template when it says so): what it falls back on when none of its
 	// own applies - the game's master package (ambushers sit in their ambush furniture, patrollers patrol, the rest
 	// sandbox). Nested lists are followed.
-	const FFormKey ListNpc = CEWorld::ResolveNpc(*Data, ActorBase.ToKey(), FNpcInfo::UseDefaultPackageList, GetTypeHash(ActorReference.ToKey()));
+	const FFormKey ListNpc = CEWorld::ResolveNpc(*Data, ActorBase.ToKey(), FNpcInfo::UseDefaultPackageList, GetTypeHash(ActorReference.ToKey()), GetListLevel());
 	FRecordData ListRecord;
 	FNpcInfo ListInfo;
 	if (Data->GetDatabase().Read(ListNpc, ListRecord, Error) && CEData::DecodeNpc(ListRecord, ListInfo) && !ListInfo.DefaultPackageList.IsNull())

@@ -1833,6 +1833,7 @@ void ACEPlayerController::placeatme(const FString& Base, float Distance)
 		Params.bDeferConstruction = true;
 		Npc = GetWorld()->SpawnActor<ACECharacter>(ACECharacter::StaticClass(), At, Facing, Params);
 		if (!Npc) return;
+		if (ACEGameMode* Mode = GetWorld()->GetAuthGameMode<ACEGameMode>()) Mode->LevelNpc(*Npc, Key, FFormKey(), FFormKey());
 		Npc->InitAsNpc(Key, FFormKey());
 		Npc->FinishSpawning(FTransform(Facing, At));
 	}

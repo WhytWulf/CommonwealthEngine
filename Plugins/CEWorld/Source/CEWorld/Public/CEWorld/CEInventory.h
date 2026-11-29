@@ -41,12 +41,12 @@ namespace CEWorld
 	 * What an actor base carries to begin with: its (inventory template's) CNTO entries, leveled item lists picked by
 	 * Seed (all of a "use all" list), and what it wears. Only item forms are kept.
 	 */
-	CEWORLD_API TArray<FCEInventoryItem> StartingInventory(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed);
+	CEWORLD_API TArray<FCEInventoryItem> StartingInventory(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed, int32 Level = 0);
 	/**
 	 * A record's own inventory list (CNTO: an NPC_ or a container, CONT) rolled: leveled item lists picked by Seed
 	 * (all of a "use all" list), their chances of nothing rolled too. Only item forms are kept.
 	 */
-	CEWORLD_API TArray<FCEInventoryItem> RollInventory(const FCEGameData& Data, const FFormKey& Form, uint32 Seed);
+	CEWORLD_API TArray<FCEInventoryItem> RollInventory(const FCEGameData& Data, const FFormKey& Form, uint32 Seed, int32 Level = 0);
 	/** How a weapon is fought with (an NPC's choice of weapon, its range and rate of fire). */
 	struct FCEWeaponUse
 	{
@@ -75,10 +75,11 @@ namespace CEWorld
 		float Damage = 0.f;
 	};
 	/** What an actor's parts carry (a robot's arms: its saw, pincer, flamer): part of StartingInventory, and always there. */
-	CEWORLD_API TArray<FCEInventoryItem> BuiltInItems(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed);
+	CEWORLD_API TArray<FCEInventoryItem> BuiltInItems(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed, int32 Level = 0);
 	/** False if Weapon isn't one (its mods applied). */
 	CEWORLD_API bool DescribeWeaponUse(const FCEGameData& Data, const FFormKey& Weapon, FCEWeaponUse& Out, TConstArrayView<FFormKey> Attached = {});
 	/** One inventory entry (an item or leveled list) rolled as RollInventory would. */
-	CEWORLD_API TArray<FCEInventoryItem> RollInventoryEntry(const FCEGameData& Data, const FFormKey& Item, int32 Count, uint32 Seed);
-	CEWORLD_API TArray<FCEInventoryItem> RollEntries(const FCEGameData& Data, const TArray<FInventoryEntry>& Entries, uint32 Seed);
+	CEWORLD_API TArray<FCEInventoryItem> RollInventoryEntry(const FCEGameData& Data, const FFormKey& Item, int32 Count, uint32 Seed, int32 Level = 0);
+	/** Level: what leveled lists pick by (the actor's, or the encounter zone's for a container); 0 = their lowest entries. */
+	CEWORLD_API TArray<FCEInventoryItem> RollEntries(const FCEGameData& Data, const TArray<FInventoryEntry>& Entries, uint32 Seed, int32 Level = 0);
 }

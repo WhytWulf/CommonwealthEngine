@@ -205,6 +205,8 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, IdleSerial);
 	DOREPLIFETIME(ACECharacter, FurnitureBase);
 	DOREPLIFETIME(ACECharacter, ActorBase);
+	DOREPLIFETIME(ACECharacter, ListLevel);
+	DOREPLIFETIME(ACECharacter, NpcLevel);
 	DOREPLIFETIME(ACECharacter, ActorReference);
 	DOREPLIFETIME(ACECharacter, FurnitureMarker);
 	DOREPLIFETIME(ACECharacter, FurnitureSerial);
@@ -623,9 +625,9 @@ void ACECharacter::InitAsNpc(const FFormKey& Base, const FFormKey& Reference)
 	FString Error;
 	if (const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr)
 	{
-		SetAppearance(CEWorld::AppearanceOf(*Data, Base, GetTypeHash(Reference)));
+		SetAppearance(CEWorld::AppearanceOf(*Data, Base, GetTypeHash(Reference), ListLevel));
 		// What it carries: its inventory list, plus what it wears; its first weapon equipped (holstered).
-		for (const FCEInventoryItem& Item : CEWorld::StartingInventory(*Data, Base, GetTypeHash(Reference))) AddItem(Item.Item.ToKey(), Item.Count);
+		for (const FCEInventoryItem& Item : CEWorld::StartingInventory(*Data, Base, GetTypeHash(Reference), NpcLevel)) AddItem(Item.Item.ToKey(), Item.Count);
 		// (Playable first; else its own: a robot's arms, a creature's built-in weapon.)
 		for (const bool bPlayable : { true, false })
 		{
@@ -672,7 +674,7 @@ void ACECharacter::ResolveActorKeywords()
 	}
 	else if (Data)
 	{
-		KeywordNpc = CEWorld::ResolveNpc(*Data, ActorBase.ToKey(), FNpcInfo::UseKeywords, GetTypeHash(ActorReference.ToKey()));
+		KeywordNpc = CEWorld::ResolveNpc(*Data, ActorBase.ToKey(), FNpcInfo::UseKeywords, GetTypeHash(ActorReference.ToKey()), GetListLevel());
 		FRecordData Record;
 		FNpcInfo Npc;
 		if (Data->GetDatabase().Read(KeywordNpc, Record, Error) && CEData::DecodeNpc(Record, Npc))
@@ -1736,7 +1738,7 @@ FString ACECharacter::GetDisplayName(const FCEGameData& Data) const
 	{
 		FRecordData Record;
 		FString Error;
-		const FFormKey Npc = CEWorld::ResolveNpc(Data, GetActorBase(), Part, Seed);
+		const FFormKey Npc = CEWorld::ResolveNpc(Data, GetActorBase(), Part, Seed, GetListLevel());
 		if (Npc.IsNull() || !Data.GetDatabase().Read(Npc, Record, Error)) continue;
 		const FString Name = Data.GetText(Record, CEData::MakeTag("FULL"));
 		if (!Name.IsEmpty()) return Name;

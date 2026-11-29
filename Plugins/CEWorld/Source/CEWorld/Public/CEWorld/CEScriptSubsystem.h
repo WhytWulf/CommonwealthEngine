@@ -596,6 +596,8 @@ public:
 	TFunction<bool(TSet<FFormKey>& Out)> GetPlayerPerks;
 	TFunction<void(const FFormKey& Perk, bool bAdd)> ChangePlayerPerk;
 	TFunction<int32()> GetPlayerLevel;
+	/** A loaded actor's level (0: not loaded: its base's is used). */
+	TFunction<int32(const FFormKey& Reference)> GetActorLevel;
 	TFunction<void(int32 Amount)> RewardPlayerXP;
 	/**
 	 * The player's standing with a crime faction (Faction.GetCrimeGold, ModCrimeGold, SetPlayerEnemy...): the game's,

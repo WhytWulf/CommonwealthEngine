@@ -58,6 +58,14 @@ struct FCESaveHeader
 	FString Describe() const;
 };
 
+/** An encounter zone's level (FCELeveling). */
+struct FCESavedZone
+{
+	FFormKey Zone;
+	int32 Level = 1;
+	float LastHour = 0.f;
+};
+
 struct FCESaveGame
 {
 	FCESaveHeader Header;
@@ -69,6 +77,8 @@ struct FCESaveGame
 	FFormKey Weather;
 	/** The world weather setting (ECEWorldWeather); saves before version 4 have none (the player's setting then). */
 	TOptional<uint8> WorldWeather;
+	/** Encounter zones' levels (version 5). */
+	TArray<FCESavedZone> ZoneLevels;
 	TArray<FCESavedCharacter> Players;
 	TArray<FCESavedCharacter> Npcs;
 	/** UCEScriptSubsystem::SaveState. */

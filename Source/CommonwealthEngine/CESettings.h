@@ -27,6 +27,10 @@ struct FCESettings
 	uint8 WorldWeather = 0;
 	/** What to play at start: 0 ask (the setup screen), 1 the mod list, 2 the game alone (no mods). */
 	uint8 StartWith = 0;
+	/** Games this player hosts: the level enemies and loot scale to: 0 the host's, 1 the highest player's, 2 the average. */
+	uint8 LevelsFrom = 0;
+	/** Encounter zones take the players' level again on every visit (else: locked from the first, as the game does). */
+	bool bZoneLevelsFollow = false;
 
 	/** The settings (read on first use). */
 	static FCESettings& Get();

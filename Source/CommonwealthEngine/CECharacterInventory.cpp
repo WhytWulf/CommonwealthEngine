@@ -368,7 +368,7 @@ void ACECharacter::SetOutfit(const FFormKey& Outfit)
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
 	if (!Data || Outfit.IsNull()) return;
-	const TArray<FFormKey> Items = CEWorld::OutfitItems(*Data, Outfit, GetTypeHash(GetScriptReference()));
+	const TArray<FFormKey> Items = CEWorld::OutfitItems(*Data, Outfit, GetTypeHash(GetScriptReference()), IsNpc() ? GetActorLevel() : 0);
 	TArray<FCEFormRef> Worn = Appearance.Worn;
 	for (const FCEFormRef& Item : Worn) UnequipItem(Item.ToKey());
 	for (const FFormKey& Item : Items)

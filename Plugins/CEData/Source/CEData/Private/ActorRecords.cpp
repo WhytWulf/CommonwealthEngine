@@ -483,6 +483,25 @@ bool CEData::DecodeOutfit(const FRecordData& R, TArray<FFormKey>& OutItems)
 	return true;
 }
 
+bool CEData::DecodeEncounterZone(const FRecordData& R, FEncounterZoneInfo& Out)
+{
+	if (R.Type != MakeTag("ECZN")) return false;
+	Out = FEncounterZoneInfo();
+	// DATA: owner, location (form ids), rank (i8), min level (i8), flags (u8), max level (i8).
+	uint32 Owner = 0, Location = 0;
+	int8 Min = 0, Max = 0;
+	R.Read(MakeTag("DATA"), 0, Owner);
+	R.Read(MakeTag("DATA"), 4, Location);
+	R.Read(MakeTag("DATA"), 9, Min);
+	R.Read(MakeTag("DATA"), 10, Out.Flags);
+	R.Read(MakeTag("DATA"), 11, Max);
+	if (Owner) Out.Owner = R.ResolveFormId(Owner);
+	if (Location) Out.Location = R.ResolveFormId(Location);
+	Out.MinLevel = FMath::Max<int32>(0, Min);
+	Out.MaxLevel = FMath::Max<int32>(0, Max);
+	return true;
+}
+
 bool CEData::DecodeLeveledList(const FRecordData& R, FLeveledList& Out)
 {
 	if (R.Type != MakeTag("LVLN") && R.Type != MakeTag("LVLI")) return false;
