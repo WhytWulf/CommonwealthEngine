@@ -215,6 +215,9 @@ private:
 	/** Drifts of snow or sand (CEDrifts.h), from the cover and the wind it came in. */
 	TSharedPtr<class FCEDrifts> Drifts;
 	float DriftAmount = 0.f;
+	/** How much of the sky the fog hides this frame (0..1) and that fog's far colour: what the ambient from above is. */
+	float AmbientSkyFog = 0.f;
+	FLinearColor AmbientFogColor = FLinearColor::Black;
 	bool bDriftSand = false;
 	/** The sand storm's own blown sand (a particle type of ours: the game has none), and its streak texture. */
 	UPROPERTY(Transient)

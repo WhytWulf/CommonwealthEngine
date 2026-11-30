@@ -64,6 +64,12 @@ static TAutoConsoleVariable<float> CVarSunLux(TEXT("ce.Sky.SunIntensity"), PI,
 	TEXT("Sun (and moon) intensity for a full-white weather sunlight colour (lux). Pi matches the game's scale (it doesn't divide by pi, Unreal does), ")
 	TEXT("which the weathers' image-space exposure ranges assume."));
 static TAutoConsoleVariable<float> CVarSkyBrightness(TEXT("ce.Sky.Brightness"), 1.f, TEXT("Sky dome brightness: weather sky colours times this."));
+static TAutoConsoleVariable<bool> CVarLowerHemisphere(TEXT("ce.Sky.LowerHemisphere"), true,
+	TEXT("The ambient cube's lower faces light things from below (false: black, as Unreal's sky light defaults to)."));
+static TAutoConsoleVariable<float> CVarFogAmbient(TEXT("ce.Sky.FogAmbient"), 0.6f,
+	TEXT("In a whiteout, gloom or sand storm, the ambient from above is the fog's colour times this, as much as the fog hides the sky (0: the weather's own)."));
+static TAutoConsoleVariable<float> CVarGroundBounce(TEXT("ce.Sky.GroundBounce"), 1.f,
+	TEXT("Light reflected off snow or sand cover onto characters and things from below and the sides (0: the weather's own ambient only)."));
 static TAutoConsoleVariable<float> CVarSkyAmbient(TEXT("ce.Sky.AmbientScale"), 1.f, TEXT("Outdoor directional ambient (weather DALC colours) times this."));
 static TAutoConsoleVariable<float> CVarCloudScale(TEXT("ce.Sky.CloudScale"), 0.3f, TEXT("Cloud texture repeats across the sky overhead (smaller = bigger clouds)."));
 static TAutoConsoleVariable<bool> CVarPrecipitation(TEXT("ce.Precip"), true, TEXT("Draw rain and snow."));
@@ -164,6 +170,8 @@ ACEExteriorActor::ACEExteriorActor()
 	SkyLight->SetMobility(EComponentMobility::Movable);
 	SkyLight->SourceType = SLS_SpecifiedCubemap;
 	SkyLight->CubemapResolution = 16;
+	// The ambient from below is the ground's bounce (the cube's lower faces): not blacked out.
+	SkyLight->bLowerHemisphereIsBlack = false;
 	Fog = CreateDefaultSubobject<UExponentialHeightFogComponent>(TEXT("Fog"));
 	Fog->SetupAttachment(RootComponent);
 	Fog->SetFogDensity(0.002f);
@@ -2152,6 +2160,8 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 		};
 		FogMaterial->SetVectorParameterValue(TEXT("FogNearColor"), Murky(Color(EWeatherColor::FogNear)) * FogBright * Dim);
 		FogMaterial->SetVectorParameterValue(TEXT("FogFarColor"), Murky(Color(EWeatherColor::FogFar)) * FogBright * Dim);
+		AmbientSkyFog = bGloom ? 1.f : (bSandStorm ? 0.85f : SnowSky);
+		AmbientFogColor = Murky(Color(EWeatherColor::FogFar)) * FogBright * Dim;
 	}
 
 	// Underwater: when the camera is below the loaded cell water it stands in, the water type's underwater fog
@@ -2236,6 +2246,52 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	for (int32 Face = 0; Face < 6; ++Face)
 	{
 		Faces[CEWorld::ToUnrealFace(Face)] = Sample.DirectionalAmbient[Face] * AmbientScale;
+	}
+	// In a whiteout or a storm the sky seen is the fog: the light from above (and the sides, less) is its colour, not
+	// the weather's clear-sky ambient (characters stood dark under a bright white or ochre sky).
+	if (const float FogAmbient = CVarFogAmbient.GetValueOnGameThread(); FogAmbient > 0.f && AmbientSkyFog > 0.f)
+	{
+		const FLinearColor Seen = AmbientFogColor * FogAmbient;
+		const float T = FMath::Clamp(AmbientSkyFog, 0.f, 1.f);
+		const FLinearColor Up = Faces[4];
+		Faces[4] = FMath::Lerp(Up, FLinearColor(FMath::Max(Up.R, Seen.R), FMath::Max(Up.G, Seen.G), FMath::Max(Up.B, Seen.B)), T);
+		for (int32 Side = 0; Side < 4; ++Side)
+		{
+			const FLinearColor S = Faces[Side];
+			Faces[Side] = FMath::Lerp(S, FLinearColor(FMath::Max(S.R, Seen.R * 0.8f), FMath::Max(S.G, Seen.G * 0.8f), FMath::Max(S.B, Seen.B * 0.8f)), T * 0.7f);
+		}
+	}
+	// Bounce off the ground's cover: the weather's ambient from below was made for bare ground, so in snow or sand
+	// (a world weather's especially) characters stood dark over a bright floor. The cover's light is the sun's on it
+	// (the light's illuminance is pi x its colour, a matte floor gives back albedo / pi of it) and the sky's, times its
+	// albedo; it lights from below, and from the sides as much as they see of the ground.
+	if (const float Bounce = CVarGroundBounce.GetValueOnGameThread(); Bounce > 0.f)
+	{
+		const FLinearColor Sky = (Faces[4] * 2.f + Faces[0] + Faces[1] + Faces[2] + Faces[3]) / 6.f;
+		const FLinearColor OnGround = Sunlight * (HorizonFade * Murk * FMath::Max(LightGame.Z, 0.f)) + Sky;
+		const float Snow = FMath::Clamp(DriftAmount > 0.f && !bDriftSand ? FMath::Max(DriftAmount, SnowfallNow) : SnowfallNow, 0.f, 1.f);
+		const float Sand = bDriftSand ? FMath::Clamp(DriftAmount, 0.f, 1.f) : 0.f;
+		const FLinearColor Albedo = FLinearColor(0.8f, 0.82f, 0.86f) * Snow + FLinearColor(0.62f, 0.45f, 0.26f) * Sand;
+		const float Share = FMath::Max(Snow, Sand);
+		if (Share > 0.f)
+		{
+			const FLinearColor Ground = OnGround * Albedo * Bounce;
+			const FLinearColor Down = Faces[5];
+			// The cover's colour, at least as bright as the weather's own light from below (its data already brightens it
+			// for an open floor, but grey: sand gave no ochre).
+			const float Lum = FMath::Max(Ground.GetLuminance(), Down.GetLuminance());
+			const FLinearColor Cover = Ground.GetLuminance() > 1e-4f ? Ground * (Lum / Ground.GetLuminance()) : Down;
+			Faces[5] = Down * (1.f - Share) + Cover * Share;
+			// The sides see half the ground.
+			for (int32 Side = 0; Side < 4; ++Side) Faces[Side] = FMath::Lerp(Faces[Side], (Faces[Side] + Faces[5]) * 0.5f, Share * Bounce * 0.6f);
+		}
+	}
+	for (FLinearColor& F : Faces) F.A = 1.f;
+	if (SkyLight->bLowerHemisphereIsBlack == CVarLowerHemisphere.GetValueOnGameThread())
+	{
+		SkyLight->bLowerHemisphereIsBlack = !CVarLowerHemisphere.GetValueOnGameThread();
+		bChanged = true;
+		LastAmbientTime = 0.0;
 	}
 	for (int32 Face = 0; Face < 6 && !bChanged; ++Face)
 	{
