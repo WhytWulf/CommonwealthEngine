@@ -44,8 +44,9 @@ public:
 
 private:
 	/** Raised: flat but well above the terrain (a roof, a car's, a deck, a platform): no drift starts there, but banks
-	 *  beside it slope down onto it rather than end in a cliff. */
-	enum : uint8 { Nothing = 0, Ground = 1, Steep = 2, Barred = 3, Raised = 4 };
+	 *  beside it slope down onto it rather than end in a cliff. Covered: under a roof with room to stand beneath (a
+	 *  porch, a shelter): Top is the floor there, Over the roof; no snow falls there, a bank slopes down to it. */
+	enum : uint8 { Nothing = 0, Ground = 1, Steep = 2, Barred = 3, Raised = 4, Covered = 5 };
 	struct FField
 	{
 		TArray<float> Depth; // cm at full amount, Verts x Verts
@@ -56,6 +57,7 @@ private:
 		TWeakObjectPtr<ACECellActor> Actor;
 		TArray<float> Top;    // cm, Unreal z; Verts x Verts
 		TArray<uint8> Kind;
+		TArray<float> Over;   // cm, the roof over a Covered sample (-FLT_MAX elsewhere)
 		int32 Rows = 0;       // sampled so far
 		bool bSampledFrozen = false;
 		bool IsSampled() const { return Rows >= Verts; }

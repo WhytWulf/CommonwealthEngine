@@ -29,6 +29,8 @@ namespace
 	TAutoConsoleVariable<int32> CVarDriftDetail(TEXT("ce.Drifts.Detail"), 2, TEXT("Drawn squares to a sample's (1-4): finer, smoothly curved drift surfaces (collision stays on the samples)."));
 	TAutoConsoleVariable<float> CVarDriftFillSlope(TEXT("ce.Drifts.FillSlope"), 0.45f, TEXT("Snow round narrow buried things (logs, kerbs): its slope from them, in rise per sample square (lower: rounder humps)."));
 	TAutoConsoleVariable<float> CVarDriftFillMax(TEXT("ce.Drifts.FillMax"), 45.f, TEXT("Snow round narrow buried things: at most this much (cm) is added to bury them smoothly (0: off)."));
+	TAutoConsoleVariable<float> CVarDriftCoverRoom(TEXT("ce.Drifts.CoverRoom"), 150.f, TEXT("A roof with at least this much room (cm) under it is a shelter: banks beside it slope down to its floor, none piles against its edge."));
+	TAutoConsoleVariable<float> CVarDriftRound(TEXT("ce.Drifts.Round"), 10.f, TEXT("Smoothing passes over a drift's depth (more: rounder crests and edges)."));
 	TAutoConsoleVariable<float> CVarDriftDoor(TEXT("ce.Drifts.DoorClear"), 250.f, TEXT("No drift within this many cm of a door."));
 
 	constexpr int32 DN = FCEDrifts::Squares;
@@ -61,11 +63,13 @@ namespace
 	{
 		TArray<float> Top;
 		TArray<uint8> Kind;
+		TArray<float> Over;
 		FIntPoint Origin; // global sample index of working (0, 0)
 		FVector2f Wind;   // direction blown, in sample axes (game x, game y)
 		int32 Sides = 3;
 		float MaxDepth = 180.f;
 		float Slope = 0.6f;
+		int32 RoundPasses = 10;
 	};
 }
 
@@ -94,6 +98,7 @@ void FCEDrifts::Sample(const FIntPoint& Grid, FCell& Cell, double Deadline)
 	{
 		Cell.Top.Init(0.f, DV * DV);
 		Cell.Kind.Init(Nothing, DV * DV);
+		Cell.Over.Init(-FLT_MAX, DV * DV);
 		Cell.Rows = 0;
 	}
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEDrifts), false);
@@ -139,6 +144,26 @@ void FCEDrifts::Sample(const FIntPoint& Grid, FCell& Cell, double Deadline)
 			{
 				Kind = Kind == Ground ? Raised : Steep;
 			}
+			// A roof with room to stand under it (a porch, a shelter, a canopy): the floor beneath is what a bank beside it
+			// meets (it ran up to the roof's edge in a cliff); the roof still shelters, as a wall would. (Under a roof
+			// the trace starts a hand's width down, past its thickness; inside a wall's top it starts in the wall and
+			// that's no roof.)
+			Cell.Over[k] = -FLT_MAX;
+			for (const double Below : { 25.0, 45.0 })
+			{
+				FHitResult Floor;
+				const FVector Start(At.X, At.Y, Hit.ImpactPoint.Z - Below);
+				if (World->LineTraceSingleByObjectType(Floor, Start, Start - FVector(0, 0, 3000.0), Objects, Params) && !Floor.bStartPenetrating && Floor.Distance > 1.0
+					&& Floor.ImpactNormal.Z >= 0.6 && Hit.ImpactPoint.Z - Floor.ImpactPoint.Z >= CVarDriftCoverRoom.GetValueOnGameThread()
+					&& !World->OverlapAnyTestByObjectType(Start, FQuat::Identity, Objects, FCollisionShape::MakeSphere(2.f), Params))
+				{
+					Cell.Over[k] = float(Hit.ImpactPoint.Z);
+					Hit = Floor;
+					Cell.Top[k] = float(Floor.ImpactPoint.Z);
+					Kind = Covered;
+					break;
+				}
+			}
 			double Surface = 0.0;
 			const FWaterType* Type = nullptr;
 			if (Actor->FindWaterAt(Hit.ImpactPoint + FVector(0, 0, 1), Surface, Type)) Kind = Barred;
@@ -171,6 +196,7 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 	FDriftInput In;
 	In.Top.Init(0.f, DW * DW);
 	In.Kind.Init(Nothing, DW * DW);
+	In.Over.Init(-FLT_MAX, DW * DW);
 	In.Origin = FIntPoint(Grid.X * DN - DriftMargin, Grid.Y * DN - DriftMargin);
 	// Unreal y is game -y; samples run along game x and y.
 	In.Wind = FVector2f(float(Wind.X), float(-Wind.Y)).GetSafeNormal();
@@ -178,6 +204,7 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 	In.MaxDepth = FMath::Max(0.f, CVarDriftMax.GetValueOnGameThread()) * (bSand ? 0.85f : 1.f);
 	// Loose snow stands at about 30 degrees and more when packed by the wind, dry sand about 33 (as steep).
 	In.Slope = bSand ? 0.62f : 0.65f;
+	In.RoundPasses = FMath::Clamp(FMath::RoundToInt32(CVarDriftRound.GetValueOnGameThread()), 0, DriftRelax);
 	const FCell* Near[3][3];
 	for (int32 y = 0; y < 3; ++y) for (int32 x = 0; x < 3; ++x)
 	{
@@ -202,6 +229,7 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 			if (!From) continue;
 			In.Top[y * DW + x] = From->Top[cy * DV + cx];
 			In.Kind[y * DW + x] = From->Kind[cy * DV + cx];
+			In.Over[y * DW + x] = From->Over.Num() == DV * DV ? From->Over[cy * DV + cx] : -FLT_MAX;
 		}
 	}
 	Cell.PendingKey = Key;
@@ -211,6 +239,8 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 	{
 		auto Idx = [](int32 x, int32 y) { return y * DW + x; };
 		auto Known = [&In, &Idx](int32 x, int32 y) { return x >= 0 && y >= 0 && x < DW && y < DW && In.Kind[Idx(x, y)] != Nothing; };
+		// How high what's there stands, as the wind meets it (a shelter's roof, not its floor).
+		auto Height = [&In](int32 k) { return In.Kind[k] == Covered ? In.Over[k] : In.Top[k]; };
 		// Faces: where the snow's way is stopped - a steep surface, or a step up from a neighbour (a wall's top, a car's).
 		TArray<uint8> Face;
 		Face.Init(0, DW * DW);
@@ -222,7 +252,7 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 			const int32 Off[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 			for (const auto& O : Off)
 			{
-				if (Known(x + O[0], y + O[1]) && In.Top[k] - In.Top[Idx(x + O[0], y + O[1])] > 35.f) bFace = true;
+				if (Known(x + O[0], y + O[1]) && Height(k) - Height(Idx(x + O[0], y + O[1])) > 35.f) bFace = true;
 			}
 			Face[k] = bFace;
 		}
@@ -235,12 +265,12 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 			const int32 px = FMath::RoundToInt32(P.X), py = FMath::RoundToInt32(P.Y);
 			if (!Known(px, py)) { bStop = true; return 0.f; }
 			if (!Face[Idx(px, py)]) return 0.f;
-			float Low = In.Top[Idx(px, py)];
+			float Low = Height(Idx(px, py));
 			for (const float s : { -1.5f, 1.5f })
 			{
 				const FVector2f Q = P + Perp * s;
 				const int32 qx = FMath::RoundToInt32(Q.X), qy = FMath::RoundToInt32(Q.Y);
-				Low = Known(qx, qy) ? FMath::Min(Low, In.Top[Idx(qx, qy)]) : Low;
+				Low = Known(qx, qy) ? FMath::Min(Low, Height(Idx(qx, qy))) : Low;
 			}
 			return Low - Base;
 		};
@@ -292,7 +322,7 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 				const int32 gx = In.Origin.X + x, gy = In.Origin.Y + y;
 				D *= 0.7f + 0.6f * (0.7f * DriftNoise(gx, gy, 16) + 0.3f * DriftNoise(gx + 101, gy - 77, 5));
 				// Eased into the deepest (a hard cap left long flat tops).
-				const float Knee = 0.6f * In.MaxDepth, Room = In.MaxDepth - Knee;
+				const float Knee = 0.4f * In.MaxDepth, Room = In.MaxDepth - Knee;
 				Depth[k] = D <= Knee ? D : Knee + Room * FMath::Tanh((D - Knee) / FMath::Max(Room, 1.f));
 			}
 		}
@@ -323,7 +353,7 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 		}
 		// Smoothed (over the snow, not into walls): a few passes, so a bank's crest and its edges round off.
 		TArray<float> Smooth = Depth;
-		for (int32 Pass = 0; Pass < 5; ++Pass)
+		for (int32 Pass = 0; Pass < In.RoundPasses; ++Pass)
 		{
 			for (int32 y = From + 1; y + 1 < To; ++y) for (int32 x = From + 1; x + 1 < To; ++x)
 			{
@@ -333,7 +363,7 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 				for (int32 dy = -1; dy <= 1; ++dy) for (int32 dx = -1; dx <= 1; ++dx)
 				{
 					const int32 n = Idx(x + dx, y + dy);
-					if ((In.Kind[n] != Ground && In.Kind[n] != Barred && In.Kind[n] != Raised) || In.Top[n] > In.Top[k] + 35.f) continue;
+					if ((In.Kind[n] != Ground && In.Kind[n] != Barred && In.Kind[n] != Raised && In.Kind[n] != Covered) || In.Top[n] > In.Top[k] + 35.f) continue;
 					const float Wt = (dx == 0 && dy == 0) ? 2.f : 1.f;
 					Sum += Depth[n] * Wt; Weight += Wt;
 				}
@@ -449,7 +479,7 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 		// Rounded: the snow's own heights and the slopes laid over lower things, averaged with what's round them (bare
 		// ground stays at the ground, and where something taller stands the snow still meets it).
 		{
-			auto Keep = [&](int32 k) { return Z[k] == -FLT_MAX || (D[k] <= 1.f && (Cell.Kind[k] == Ground || Cell.Kind[k] == Barred || Cell.Top[k] >= Z[k] - 4.f)); };
+			auto Keep = [&](int32 k) { return Z[k] == -FLT_MAX || (D[k] <= 1.f && (Cell.Kind[k] == Ground || Cell.Kind[k] == Barred || Cell.Kind[k] == Covered || Cell.Top[k] >= Z[k] - 4.f)); };
 			TArray<float> Next;
 			for (int32 Pass = 0; Pass < 4; ++Pass)
 			{
