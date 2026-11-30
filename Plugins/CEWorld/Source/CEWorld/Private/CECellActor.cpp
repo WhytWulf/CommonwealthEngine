@@ -936,6 +936,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			{
 				ItemMesh = Grown;
 				++NumGrownPlants;
+				UE_LOG(LogCEWorld, Verbose, TEXT("Grown plant at %s: %s"), *Item.Reference.ToString(), *Item.MeshPath);
 			}
 		}
 		const FHavokBody* FreeBody = ItemMesh && CVarFreeBodies.GetValueOnGameThread() && IsHavokable(Item.BaseType) && UCEAssetCache::HasSimpleCollision(ItemMesh)

@@ -593,7 +593,10 @@ TMap<FFormKey, int32>& UCEScriptSubsystem::ReferenceContents(const FFormKey& Ref
 	const FFormKey Base = Created ? *Created : ReadRecord(Reference, R) ? R.GetFormKey(CEData::MakeTag("NAME")) : FFormKey();
 	if (const TSharedPtr<const FCEGameData> Data = GameData(); Data && !Base.IsNull())
 	{
-		for (const FCEInventoryItem& Item : CEWorld::RollInventory(*Data, Base, GetTypeHash(Reference))) Items.FindOrAdd(Item.Item.ToKey()) += Item.Count;
+		// Leveled contents by the place's level (its encounter zone's), as the game rolls them.
+		const int32 Level = GetContentsLevel ? GetContentsLevel(Reference, CurrentCellOf(Reference)) : 0;
+		for (const FCEInventoryItem& Item : CEWorld::RollInventory(*Data, Base, GetTypeHash(Reference), Level)) Items.FindOrAdd(Item.Item.ToKey()) += Item.Count;
+		UE_LOG(LogCEWorld, Verbose, TEXT("Contents of %s (%s) rolled at level %d: %d kinds"), *Reference.ToString(), *Base.ToString(), Level, Items.Num());
 	}
 	return Items;
 }

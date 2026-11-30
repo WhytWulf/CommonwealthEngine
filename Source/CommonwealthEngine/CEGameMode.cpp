@@ -147,6 +147,15 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			const ACECharacter* Body = Find(Reference);
 			return Body ? Body->GetActorLevel() : 0;
 		};
+		Scripts->GetContentsLevel = [WeakMode = TWeakObjectPtr<ACEGameMode>(this)](const FFormKey& Reference, const FFormKey& Cell)
+		{
+			ACEGameMode* Mode = WeakMode.Get();
+			UCEWorldSubsystem* WorldData = Mode && Mode->GetGameInstance() ? Mode->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = WorldData ? WorldData->GetGameData(Error) : nullptr;
+			if (!Data) return 0;
+			return Mode->Leveling.ZoneLevel(*Data, FCELeveling::ZoneOf(*Data, Reference, Cell), Mode->GetWorld());
+		};
 		Scripts->GetPlayerCrimeGold = [Find](const FFormKey& Faction, int32 Kind)
 		{
 			const ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference());
