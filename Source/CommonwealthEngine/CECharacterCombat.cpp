@@ -167,6 +167,7 @@ void ACECharacter::LoadCombat()
 		if (Db.Read(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x1, Seed, GetListLevel()), R, Error)) Setup->EditorId = R.GetString(CEData::MakeTag("EDID"));
 	}
 	Setup->Aggression = Ai.Aggression;
+	Setup->Confidence = Ai.Confidence;
 	Setup->Assistance = Ai.Assistance;
 	Setup->bAggroRadius = Ai.bAggroRadius;
 	Setup->AggroRadius = Ai.bAggroRadius ? Units(FMath::Max(Ai.AttackRadius, Ai.WarnAttackRadius)) : 0.0;
@@ -266,8 +267,8 @@ void ACECharacter::LoadCombat()
 	{
 		FString FactionNames;
 		for (const FFactionInfo& F : Setup->Factions) FactionNames += F.EditorId + TEXT(" ");
-		UE_LOG(LogCEWorld, Log, TEXT("Combat %s (%s): health %.0f/%.0f, aggression %d, assistance %d, aggro radius %.0f, %d attacks, unarmed %.0f, factions %s"),
-			*Me.ToString(), *Setup->EditorId, Health, HealthMax, Setup->Aggression, Setup->Assistance, Setup->AggroRadius / CEWorld::UnitsToCm, Setup->Attacks.Num(),
+		UE_LOG(LogCEWorld, Log, TEXT("Combat %s (%s): health %.0f/%.0f, aggression %d, confidence %d, assistance %d, aggro radius %.0f, %d attacks, unarmed %.0f, factions %s"),
+			*Me.ToString(), *Setup->EditorId, Health, HealthMax, Setup->Aggression, Setup->Confidence, Setup->Assistance, Setup->AggroRadius / CEWorld::UnitsToCm, Setup->Attacks.Num(),
 			Setup->UnarmedDamage, *FactionNames);
 	}
 }
@@ -416,7 +417,15 @@ void ACECharacter::SetCombatTarget(ACECharacter* Target)
 	}
 	ChasePath.Reset();
 	ChaseRepathAt = 0.0;
+	bFleeing = false;
+	FleeSafeSince = -1.0;
 	if (Target) LastSeenTarget = GetWorld()->GetTimeSeconds();
+	// The fight over: a creature leaves its combat stance (weapUnequip, where its graph has one).
+	if (!Target && bCombatStance)
+	{
+		bCombatStance = false;
+		if (Behavior && Behavior->WouldAnswer(TEXT("weapUnequip"))) PlayGraphEvent(TEXT("weapUnequip"));
+	}
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: target %s"), *GetScriptReference().ToString(), Target ? *Target->GetScriptReference().ToString() : TEXT("none"));
 	if (IsNpc())
 	{
@@ -563,10 +572,35 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 		SetCombatTarget(Better);
 		Target = Better;
 	}
+	// The timid run (a deer from a hunter; the cautious once badly hurt).
+	if (WantsToFlee(*Target))
+	{
+		TickFlee(DeltaSeconds, Now, Target);
+		return true;
+	}
+	if (bFleeing)
+	{
+		bFleeing = false;
+		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: stops running, turns on %s"), *GetScriptReference().ToString(), *Target->GetScriptReference().ToString());
+	}
 	// Creatures stalk unseen before they strike (CECharacterAmbush.cpp).
 	if (TickLurk(DeltaSeconds, Now, Target)) return true;
 	// Its guns, flamers and squad tactics; the rest of this is hand to hand.
 	if (TickWeaponCombat(DeltaSeconds, Now, Target)) return true;
+	// Creatures' graphs take attacks only in their combat stance, which weapEquip starts (a dog's, a radstag's: they
+	// have no weapon to draw). While none of its attacks would play and that would, it's sent.
+	if (Behavior && Now >= NextStanceAt)
+	{
+		NextStanceAt = Now + 0.5;
+		bool bCanAttack = Behavior->WouldAnswer(TEXT("attackStart"));
+		for (int32 i = 0; i < CombatSetup->Attacks.Num() && !bCanAttack; ++i) bCanAttack = Behavior->WouldAnswer(FName(*CombatSetup->Attacks[i].Event));
+		if (!bCanAttack && Behavior->WouldAnswer(TEXT("weapEquip")))
+		{
+			if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: into its combat stance (weapEquip)"), *GetScriptReference().ToString());
+			PlayGraphEvent(TEXT("weapEquip"));
+			bCombatStance = true;
+		}
+	}
 
 	// Close in, face them, attack.
 	const FVector Me = GetActorLocation(), Them = Target->GetActorLocation();
@@ -584,6 +618,15 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 		AttackBusyUntil = -1.0;
 	}
 	const bool bSwinging = AttackLandsAt >= 0.0 || AttackBusyUntil >= 0.0;
+	if (Log() && Now >= NextMeleeLogAt)
+	{
+		NextMeleeLogAt = Now + 2.0;
+		int32 Answers = 0;
+		for (const FActorAttack& A : CombatSetup->Attacks) Answers += Behavior && Behavior->WouldAnswer(FName(*A.Event)) ? 1 : 0;
+		UE_LOG(LogCEWorld, Log, TEXT("Combat %s: melee on %s: %.0f cm (reach %.0f), facing off %.0f, swinging %d, next in %.1f s, graph answers %d of %d attacks%s, speed %.0f"),
+			*GetScriptReference().ToString(), *Target->GetScriptReference().ToString(), Distance, Reach, FMath::Abs(FRotator::NormalizeAxis(Facing - float(GetActorRotation().Yaw))),
+			bSwinging ? 1 : 0, NextAttackAt - Now, Answers, CombatSetup->Attacks.Num(), Behavior && Behavior->WouldAnswer(TEXT("attackStart")) ? TEXT(" (and attackStart)") : TEXT(""), GetVelocity().Size2D());
+	}
 	if (Distance > Reach * 0.9)
 	{
 		// Straight at them when there's nothing in the way, else over the navmesh.

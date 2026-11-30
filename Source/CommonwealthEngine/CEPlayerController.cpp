@@ -944,6 +944,20 @@ void ACEPlayerController::setup(const FString& Which)
 }
 
 void ACEPlayerController::worldweather(const FString& Mode) { ServerSkyCommand(TEXT("worldweather"), Mode); }
+void ACEPlayerController::FOV(float World)
+{
+	FCESettings& Settings = FCESettings::Get();
+	IConsoleVariable* Arms = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Camera.FirstPersonFOV"));
+	if (World > 0.f)
+	{
+		Settings.FieldOfView = FMath::Clamp(World, 50.f, 130.f);
+		Settings.Save();
+	}
+	const FString Text = FString::Printf(TEXT("fov: world %.0f, first person (arms, weapon) %.0f"), Settings.FieldOfView, Arms ? Arms->GetFloat() : 0.f);
+	UE_LOG(LogCommonwealth, Log, TEXT("%s"), *Text);
+	ClientMessage(Text);
+}
+
 void ACEPlayerController::pos()
 {
 	const APawn* Body = GetPawn();

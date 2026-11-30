@@ -618,7 +618,10 @@ private:
 	double NextCrimeTick = 0.0;
 	/** An NPC's swing plays out until its graph's attackStop (or this time): it doesn't walk off or flinch out of it. */
 	double AttackBusyUntil = -1.0;
-	double NextAttackAt = 0.0, AttackLandsAt = -1.0, NextDetectAt = 0.0, ChaseRepathAt = 0.0, LastSeenTarget = 0.0, ReviveAt = -1.0;
+	double NextAttackAt = 0.0, AttackLandsAt = -1.0, NextDetectAt = 0.0, ChaseRepathAt = 0.0, LastSeenTarget = 0.0, ReviveAt = -1.0, NextMeleeLogAt = 0.0, NextStanceAt = 0.0, FleeSafeSince = -1.0, FleeStuckSince = -1.0, FightCorneredUntil = 0.0;
+	bool bFleeing = false;
+	/** We sent its graph weapEquip (a creature's combat stance): weapUnequip when the fight's over. */
+	bool bCombatStance = false;
 	int32 PendingAttack = INDEX_NONE;
 	TArray<FVector> ChasePath;
 	int32 ChaseIndex = 0;
@@ -692,6 +695,10 @@ public:
 	bool IsAmbusher() const;
 	/** Server, with a target: stalks it (a shimmer to players who haven't spotted it) till close, seen or hurt. True while it does. */
 	bool TickLurk(float DeltaSeconds, double Now, ACECharacter* Target);
+	/** Whether it runs from this fight (its confidence and how hurt it is). */
+	bool WantsToFlee(const ACECharacter& Target) const;
+	/** Runs from its foe over the navmesh; well clear and left alone a while, it lets the fight go. */
+	void TickFlee(float DeltaSeconds, double Now, ACECharacter* Target);
 	/** Server: stops stalking and strikes, and the pack stalking with it. */
 	void Spring(const TCHAR* Why);
 	/** Server: whom a tactician fights when several players are about (the exposed, the isolated, the less fought). */
@@ -1292,7 +1299,7 @@ private:
 	bool bForceGreetOnArrival = false;
 	/** Walking to a patrol's start: on arrival it patrols (wanders round it) rather than finishing the procedure. */
 	bool bPatrolOnArrival = false;
-	TWeakObjectPtr<ACECharacter> FindForceGreetTarget(const struct FPackageTarget* Target) const;
+	TWeakObjectPtr<ACECharacter> FindForceGreetTarget(const struct FPackageTarget* Target, const FFormKey& Quest) const;
 	void StartForceGreet();
 	float BehaviorYaw = 0.f, BehaviorTurn = 0.f, BehaviorDirection = 0.f, BehaviorLogTime = 0.f;
 	/** Walk, jog and run: how fast the actor's forward clips travel (game units / s), and which one it's in. */

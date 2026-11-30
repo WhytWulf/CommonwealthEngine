@@ -381,7 +381,7 @@ void ACECharacter::SetUpActivity()
 		{
 			// Up to whom it's to talk to (the player: the nearest one), then a greeting; the procedure's done when
 			// it's said.
-			ForceGreetTarget = FindForceGreetTarget(Target);
+			ForceGreetTarget = FindForceGreetTarget(Target, P.OwnerQuest);
 			if (!ForceGreetTarget.IsValid())
 			{
 				PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
@@ -421,7 +421,7 @@ void ACECharacter::SetUpActivity()
 		else if (Name == TEXT("Follow") || Name == TEXT("Escort") || Name == TEXT("Accompany") || Name == TEXT("FollowTo"))
 		{
 			// After whom it follows (the player: the nearest one), keeping near them, hurrying when left behind.
-			FollowTarget = FindForceGreetTarget(Target);
+			FollowTarget = FindForceGreetTarget(Target, P.OwnerQuest);
 			if (!FollowTarget.IsValid())
 			{
 				Activity = EActivity::Wait;
@@ -496,12 +496,37 @@ bool ACECharacter::SnapIntoActivityTarget()
 	return true;
 }
 
-TWeakObjectPtr<ACECharacter> ACECharacter::FindForceGreetTarget(const FPackageTarget* Target) const
+TWeakObjectPtr<ACECharacter> ACECharacter::FindForceGreetTarget(const FPackageTarget* Target, const FFormKey& Quest) const
 {
-	// A placed actor it names, else (the player, or nothing said) the nearest player.
-	if (Target && Target->Type == FPackageTarget::Reference && !Target->Form.IsNull() && Target->Form != FFormKey(FName(TEXT("Fallout4.esm")), 0x14))
+	// Whom it names: a placed actor, its linked reference (a herd's leader), what a quest alias holds. The players
+	// only when it names the player or nobody: someone named who isn't about is followed by nobody (a radstag whose
+	// herd leader is gone doesn't take up with the player instead).
+	const FFormKey Player(FName(TEXT("Fallout4.esm")), 0x14);
+	FFormKey Named;
+	if (Target)
 	{
-		for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It) if (It->GetActorReference() == Target->Form) return *It;
+		switch (Target->Type)
+		{
+		case FPackageTarget::Reference: Named = Target->Form; break;
+		case FPackageTarget::LinkedReference: Named = GetLinkedReference(Target->Form); if (Named.IsNull()) return nullptr; break;
+		case FPackageTarget::RefAlias:
+		{
+			const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			Named = Scripts ? Scripts->GetAliasReference(Quest, int32(Target->Value)) : FFormKey();
+			if (Named.IsNull()) return nullptr;
+			break;
+		}
+		case FPackageTarget::None: break;
+		default: return nullptr; // (an object of a kind, a keyword, itself: not someone to follow)
+		}
+	}
+	if (!Named.IsNull() && Named != Player)
+	{
+		for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+		{
+			if (*It != this && (It->GetActorReference() == Named || It->GetScriptReference() == Named)) return It->IsDead() ? nullptr : *It;
+		}
+		return nullptr;
 	}
 	ACECharacter* Best = nullptr;
 	double BestDistance = TNumericLimits<double>::Max();

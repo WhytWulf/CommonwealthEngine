@@ -482,6 +482,9 @@ public:
 	/** The game's travel commands: `coc <cell>` (interior; an exterior cell's editor ID goes outside), `cow <worldspace> <x> <y>`. */
 	UFUNCTION(Exec)
 	void coc(const FString& Cell);
+	/** fov <degrees>: the camera's field of view (horizontal, kept in the settings, as Settings > Field of view);
+	 *  0 shows it. The arms and weapon have their own: ce.Camera.FirstPersonFOV. */
+	virtual void FOV(float NewFOV) override;
 	/** Where the player is (game units, and Unreal cm), like the game's getpos. */
 	UFUNCTION(Exec)
 	void pos();

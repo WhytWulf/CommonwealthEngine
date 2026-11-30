@@ -12,6 +12,7 @@
 // and is seen by all, once close, when its prey has spotted it, when hurt or after a while; the pack stalking the same
 // prey strikes with it.
 #include "CECharacter.h"
+#include "CECombatSetup.h"
 #include "CESettings.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
@@ -26,6 +27,7 @@
 #include "CEWorld/CENavigation.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CEScriptSubsystem.h"
 
 namespace
 {
@@ -36,6 +38,7 @@ namespace
 	TAutoConsoleVariable<bool> CVarAmbush(TEXT("ce.Combat.Ambush"), true, TEXT("Creatures and feral ghouls stalk unseen before they strike (with the Creature ambushes setting)."));
 	TAutoConsoleVariable<float> CVarSpotPerPoint(TEXT("ce.Combat.AmbushSpotPerPoint"), 450.f,
 		TEXT("How far (cm) a stalker can be spotted per Perception point above 3."));
+	TAutoConsoleVariable<bool> CVarFlee(TEXT("ce.Combat.Flee"), true, TEXT("The timid run from fights (cowardly NPCs and creatures always, cautious ones once badly hurt)."));
 	TAutoConsoleVariable<bool> CVarAmbushLog(TEXT("ce.Combat.LogAmbush"), false, TEXT("Logs stalking, spotting and springing, party sizes and target choices."));
 
 	constexpr int32 PerceptionIndex = 1;
@@ -333,4 +336,89 @@ bool ACECharacter::FindReinforcementSpot(FVector& OutFeet) const
 	}
 	if (bFallback) OutFeet = Fallback;
 	return bFallback;
+}
+
+bool ACECharacter::WantsToFlee(const ACECharacter& Target) const
+{
+	if (!CombatSetup || !CVarFlee.GetValueOnGameThread() || !IsNpc() || &Target == this) return false;
+	// Companions and the players' followers stand by them (a herd animal following its leader still bolts).
+	if (Activity == EActivity::Follow && FollowTarget.IsValid() && !FollowTarget->IsNpc()) return false;
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>(); Scripts && Scripts->IsPlayerTeammate(GetScriptReference())) return false;
+	// Cornered (its foe on it and it can't get away): it turns and fights for a while.
+	if (GetWorld()->GetTimeSeconds() < FightCorneredUntil) return false;
+	const float Left = HealthMax > 0.f ? Health / HealthMax : 1.f;
+	switch (CombatSetup->Confidence)
+	{
+	case 0: return true;
+	case 1: return Left < 0.5f;
+	default: return false;
+	}
+}
+
+void ACECharacter::TickFlee(float DeltaSeconds, double Now, ACECharacter* Target)
+{
+	const FVector Me = GetActorLocation(), Them = Target->GetActorLocation();
+	const double Distance = FVector::Dist2D(Me, Them);
+	if (!bFleeing)
+	{
+		bFleeing = true;
+		FleeSafeSince = -1.0;
+		FleeStuckSince = -1.0;
+		ChasePath.Reset();
+		ChaseRepathAt = 0.0;
+		if (bLurking) Spring(TEXT("runs instead"));
+		if (AmbushLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: runs from %s (%.0f cm; confidence %d, health %.0f/%.0f)"), *GetScriptReference().ToString(),
+			*Target->GetScriptReference().ToString(), Distance, CombatSetup ? CombatSetup->Confidence : -1, Health, HealthMax);
+	}
+	// Well clear: it watches from there, and once left alone a while lets the fight go.
+	constexpr double SafeDistance = 4000.0;
+	if (Distance > SafeDistance)
+	{
+		if (FleeSafeSince < 0.0) FleeSafeSince = Now;
+		const FVector Look = Them - Me;
+		SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Look.Rotation().Yaw), 180.f * DeltaSeconds), 0.0));
+		if (Now - FleeSafeSince > 8.0)
+		{
+			if (AmbushLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: safe from %s, lets it go"), *GetScriptReference().ToString(), *Target->GetScriptReference().ToString());
+			Attackers.Remove(Target);
+			SetCombatTarget(nullptr);
+			NextDetectAt = Now + 6.0;
+		}
+		return;
+	}
+	FleeSafeSince = -1.0;
+	FVector Away = (Me - Them).GetSafeNormal2D();
+	if (Away.IsNearlyZero()) Away = -GetActorForwardVector().GetSafeNormal2D();
+	const FVector MyFeet = Me - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	if (Now >= ChaseRepathAt)
+	{
+		// A spot well away over the navmesh: straight away from them, else off to either side.
+		ChaseRepathAt = Now + 1.0;
+		ChasePath.Reset();
+		ChaseIndex = 0;
+		for (const float Turn : { 0.f, 35.f, -35.f, 70.f, -70.f, 110.f, -110.f })
+		{
+			if (PlanRoute(MyFeet + Away.RotateAngleAxis(Turn, FVector::UpVector) * 1500.0, ChasePath) && ChasePath.Num()) break;
+			ChasePath.Reset();
+		}
+	}
+	while (ChasePath.IsValidIndex(ChaseIndex) && FVector::Dist2D(MyFeet, ChasePath[ChaseIndex]) < 45.0) ++ChaseIndex;
+	FVector Dir = ChasePath.IsValidIndex(ChaseIndex) ? ChasePath[ChaseIndex] - MyFeet : Away;
+	Dir.Z = 0.0;
+	Dir = Dir.GetSafeNormal();
+	if (Dir.IsNearlyZero()) Dir = Away;
+	SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Dir.Rotation().Yaw), 540.f * DeltaSeconds), 0.0));
+	AddMovementInput(Dir, 1.f);
+	// Pinned (its foe on it and it isn't getting anywhere): it fights back a while.
+	const double Reach = GetCapsuleComponent()->GetScaledCapsuleRadius() + Target->GetCapsuleComponent()->GetScaledCapsuleRadius() + 60.0;
+	if (Distance < Reach && GetVelocity().Size2D() < 40.0)
+	{
+		if (FleeStuckSince < 0.0) FleeStuckSince = Now;
+		if (Now - FleeStuckSince > 1.5)
+		{
+			FightCorneredUntil = Now + 5.0;
+			if (AmbushLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: cornered by %s, fights back"), *GetScriptReference().ToString(), *Target->GetScriptReference().ToString());
+		}
+	}
+	else FleeStuckSince = -1.0;
 }

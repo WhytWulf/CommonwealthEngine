@@ -26,6 +26,8 @@ namespace
 	TAutoConsoleVariable<float> CVarDriftSink(TEXT("ce.Drifts.Sink"), 12.f, TEXT("How far feet sink into a drift, cm (its collision lies this far under the surface)."));
 	TAutoConsoleVariable<float> CVarDriftWalkSlope(TEXT("ce.Drifts.WalkSlope"), 38.f, TEXT("Steepest a drift's collision gets, degrees (below the walkable limit, so no bank is a wall)."));
 	TAutoConsoleVariable<int32> CVarDriftDetail(TEXT("ce.Drifts.Detail"), 2, TEXT("Drawn squares to a sample's (1-4): finer, smoothly curved drift surfaces (collision stays on the samples)."));
+	TAutoConsoleVariable<float> CVarDriftFillSlope(TEXT("ce.Drifts.FillSlope"), 0.45f, TEXT("Snow round narrow buried things (logs, kerbs): its slope from them, in rise per sample square (lower: rounder humps)."));
+	TAutoConsoleVariable<float> CVarDriftFillMax(TEXT("ce.Drifts.FillMax"), 45.f, TEXT("Snow round narrow buried things: at most this much (cm) is added to bury them smoothly (0: off)."));
 	TAutoConsoleVariable<float> CVarDriftDoor(TEXT("ce.Drifts.DoorClear"), 250.f, TEXT("No drift within this many cm of a door."));
 
 	constexpr int32 DN = FCEDrifts::Squares;
@@ -414,12 +416,41 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 				if (!bChanged) break;
 			}
 		}
+		// Snow buries narrow things (a fallen log, a kerb, a low wall's top) rather than draping them in a crest: beside
+		// snow lying higher, snow-covered ground rises to no steeper than ce.Drifts.FillSlope from it (by at most
+		// ce.Drifts.FillMax), so the log is a smooth hump in the bank.
+		{
+			const float Gentle = float(DriftStep) * FMath::Clamp(CVarDriftFillSlope.GetValueOnGameThread(), 0.05f, 2.f);
+			const float FillMax = FMath::Max(0.f, CVarDriftFillMax.GetValueOnGameThread()) * Amount;
+			const TArray<float> Start = Z;
+			for (int32 Pass = 0; Pass < 8 && FillMax > 0.f; ++Pass)
+			{
+				bool bChanged = false;
+				for (int32 j = 0; j < DV; ++j) for (int32 i = 0; i < DV; ++i)
+				{
+					const int32 k = j * DV + i;
+					if (D[k] <= 1.f || Z[k] == -FLT_MAX || Cell.Kind[k] != Ground) continue;
+					float Want = Z[k];
+					for (int32 dy = -1; dy <= 1; ++dy) for (int32 dx = -1; dx <= 1; ++dx)
+					{
+						const int32 x = i + dx, y = j + dy;
+						if ((dx == 0 && dy == 0) || x < 0 || y < 0 || x >= DV || y >= DV) continue;
+						const int32 n = y * DV + x;
+						if (D[n] <= 1.f || Z[n] == -FLT_MAX) continue;
+						Want = FMath::Max(Want, Z[n] - Gentle * ((dx != 0 && dy != 0) ? UE_SQRT_2 : 1.f));
+					}
+					Want = FMath::Min(Want, Start[k] + FillMax);
+					if (Want > Z[k] + 0.5f) { Z[k] = Want; bChanged = true; }
+				}
+				if (!bChanged) break;
+			}
+		}
 		// Rounded: the snow's own heights and the slopes laid over lower things, averaged with what's round them (bare
 		// ground stays at the ground, and where something taller stands the snow still meets it).
 		{
 			auto Keep = [&](int32 k) { return Z[k] == -FLT_MAX || (D[k] <= 1.f && (Cell.Kind[k] == Ground || Cell.Kind[k] == Barred || Cell.Top[k] >= Z[k] - 4.f)); };
 			TArray<float> Next;
-			for (int32 Pass = 0; Pass < 3; ++Pass)
+			for (int32 Pass = 0; Pass < 4; ++Pass)
 			{
 				Next = Z;
 				for (int32 j = 1; j + 1 < DV; ++j) for (int32 i = 1; i + 1 < DV; ++i)

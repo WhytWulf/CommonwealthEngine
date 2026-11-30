@@ -2415,17 +2415,27 @@ void ACECharacter::BuildBody()
 	};
 	TArray<TPair<USkeletalMeshComponent*, uint32>> SkinParts; // part and its biped slots (bit 2 for head parts)
 	TArray<TPair<USkeletalMeshComponent*, const FCETextureSwap*>> Swaps; // texture sets for parts' skin
-	for (int32 i = 0; i < Look.Body.Num(); ++i)
+	// Head gear (slots 30-32 hair/head, 46 headband, 47 eyes, 48 beard, 49 mouth) that covers nothing of the body
+	// (33-45): a whole suit with its hood stays, or the arms would go with it.
+	auto IsHeadGear = [&Look](int32 i)
+	{
+		constexpr uint32 HeadSlots = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 16) | (1u << 17) | (1u << 18) | (1u << 19);
+		constexpr uint32 BodySlotMask = ((1u << 16) - 1u) & ~((1u << 3) - 1u);
+		const uint32 Slots = Look.BodySlots.IsValidIndex(i) ? Look.BodySlots[i] : 0u;
+		return (Slots & HeadSlots) && !(Slots & BodySlotMask);
+	};
+	// The rest of the body first: the first part built leads the pose, and head gear mustn't (it's hidden from its
+	// wearer, which would freeze everything that follows it).
+	TArray<int32> Order;
+	for (int32 i = 0; i < Look.Body.Num(); ++i) if (!IsHeadGear(i)) Order.Add(i);
+	for (int32 i = 0; i < Look.Body.Num(); ++i) if (IsHeadGear(i)) Order.Add(i);
+	for (const int32 i : Order)
 	{
 		USkeletalMeshComponent* Part = Add(Look.Body[i], false);
 		if (!Part) continue;
 		const uint32 Slots = Look.BodySlots.IsValidIndex(i) ? Look.BodySlots[i] : 0u;
 		SkinParts.Emplace(Part, Slots);
-		// Head gear (slots 30-32 hair/head, 46 headband, 47 eyes, 48 beard, 49 mouth) that covers nothing of the
-		// body (33-45): a whole suit with its hood stays, or the arms would go with it.
-		constexpr uint32 HeadSlots = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 16) | (1u << 17) | (1u << 18) | (1u << 19);
-		constexpr uint32 BodySlotMask = ((1u << 16) - 1u) & ~((1u << 3) - 1u);
-		if ((Slots & HeadSlots) && !(Slots & BodySlotMask) && Part != Leader)
+		if (IsHeadGear(i) && Part != Leader)
 		{
 			Part->SetOwnerNoSee(!bOwnHeadShown);
 			Part->bCastHiddenShadow = true;
@@ -4300,7 +4310,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 FString ACECharacter::DescribeGraphTree(bool bFirstPerson) const
 {
 	const FCEBehaviorRuntime* Graph = bFirstPerson ? FirstPerson.Get() : Behavior.Get();
-	return Graph ? Graph->DescribeTree() : FString(TEXT("(no graph)"));
+	return Graph ? Graph->DescribeTree() + TEXT("\nTransitions:") + Graph->DescribeTransitions() : FString(TEXT("(no graph)"));
 }
 
 FString ACECharacter::DescribeGraphEvents(const FString& Filter) const

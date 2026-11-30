@@ -122,6 +122,10 @@ static TAutoConsoleVariable<float> CVarSandWind(TEXT("ce.World.SandWind"), 1800.
 static TAutoConsoleVariable<float> CVarSandParticles(TEXT("ce.World.SandParticles"), 18.f, TEXT("Sand Storm: density of the blown sand (as a weather's precipitation density)."));
 static TAutoConsoleVariable<float> CVarWinterBare(TEXT("ce.World.WinterBare"), 0.85f,
 	TEXT("Winter Wonderland world weather: share of leaves and ground plants gone (0..1)."));
+static TAutoConsoleVariable<float> CVarSnowSkyFog(TEXT("ce.Sky.SnowSkyFog"), 0.85f,
+	TEXT("While snow falls, how far the sky takes the fog's colour (times the snowfall and the fog's strength; 1: the sky is the fog)."));
+static TAutoConsoleVariable<float> CVarHazeClearFar(TEXT("ce.Sky.HazeClearFar"), 180000.f,
+	TEXT("Horizon haze: fogs ending this far (game units) or further leave the sky low down alone; nearer ones blend it into the fog."));
 static TAutoConsoleVariable<float> CVarFogBrightness(TEXT("ce.Sky.FogBrightness"), 1.f, TEXT("Outdoor fog colours (the weather's near and far fog colours) times this; keep near ce.Sky.Brightness so the horizon meets the sky."));
 
 namespace
@@ -2129,8 +2133,15 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 		// Gloom: thickening steadily with distance (near things stay plain), and a dim grey, not a glare.
 		FogMaterial->SetScalarParameterValue(TEXT("FogPower"), bGloom ? FMath::Max(Sample.Fog.Power, 1.4f) : (bSandStorm ? 0.8f : FMath::Max(Sample.Fog.Power, 0.01f)));
 		FogMaterial->SetScalarParameterValue(TEXT("FogMax"), Max);
-		// Gloom: the sky is lost in it too.
-		FogMaterial->SetScalarParameterValue(TEXT("SkyFog"), bGloom ? 1.f : (bSandStorm ? 0.85f : 0.f));
+		// Gloom: the sky is lost in it too. Falling snow hides the sky the same way, more the heavier it falls (a
+		// whiteout's sky is its fog's colour).
+		const float SnowSky = FMath::Clamp(SnowfallNow, 0.f, 1.f) * CVarSnowSkyFog.GetValueOnGameThread() * Max;
+		FogMaterial->SetScalarParameterValue(TEXT("SkyFog"), bGloom ? 1.f : (bSandStorm ? 0.85f : SnowSky));
+		// Low in the sky, as thick as the fog the farthest ground has: the horizon meets the land in one colour
+		// (thinner fogs reach the sky less: none by ce.Sky.HazeClearFar).
+		const float ClearFar = FMath::Max(CVarHazeClearFar.GetValueOnGameThread(), 1000.f) * float(CEWorld::UnitsToCm);
+		const float Thick = FMath::Clamp((ClearFar - Far) / (ClearFar * 0.8f), 0.f, 1.f);
+		FogMaterial->SetScalarParameterValue(TEXT("HorizonHaze"), bGloom || bSandStorm ? 1.f : Max * Thick);
 		const float Dim = bGloom ? CVarGloomBrightness.GetValueOnGameThread() : (bSandStorm ? CVarSandBrightness.GetValueOnGameThread() : 1.f);
 		// (Gloom: grey, whatever tint the weather's fog has; sand: ochre, as bright as the weather's fog.)
 		auto Murky = [bGloom, bSandStorm](const FLinearColor& C)

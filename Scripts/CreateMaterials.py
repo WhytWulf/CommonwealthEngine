@@ -901,8 +901,15 @@ def make(name, blend, two_sided, lod=False, wind=False, skin=False, eye=False):
 
 
 FOG = """float d = SceneDepth;
-// Nothing drawn here (sky, or the void outside a cell): only a world weather's murk (SkyFog) covers it.
-if (d > 1e7) return lerp(Scene.rgb, FarColor.rgb, SkyFog);
+// Nothing drawn here (sky, or the void outside a cell): a world weather's murk or falling snow (SkyFog) covers it,
+// and low down the haze as thick as the farthest ground's fog (HorizonHaze), thinning upwards, so land and sky meet in
+// one colour.
+if (d > 1e7)
+{
+    float up = normalize(Rel).z;
+    float haze = HorizonHaze * (1.0 - smoothstep(-0.02, 0.3, up));
+    return lerp(Scene.rgb, FarColor.rgb, saturate(max(SkyFog, haze)));
+}
 float t = saturate((d - Near) / max(Far - Near, 1.0));
 float f = pow(t, Power) * MaxAmount;
 float3 c = lerp(NearColor.rgb, FarColor.rgb, t);
@@ -1088,8 +1095,11 @@ def make_fog():
     m = fresh('M_CE_Fog', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('material_domain', unreal.MaterialDomain.MD_POST_PROCESS)
     m.set_editor_property('blendable_location', unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_DOF)
-    node = custom(m, -300, 0, FOG, ['Scene', 'SceneDepth', 'Near', 'Far', 'Power', 'MaxAmount', 'NearColor', 'FarColor', 'SkyFog'])
+    node = custom(m, -300, 0, FOG, ['Scene', 'SceneDepth', 'Near', 'Far', 'Power', 'MaxAmount', 'NearColor', 'FarColor', 'SkyFog', 'HorizonHaze', 'Rel'])
     link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 400, parameter_name='SkyFog', default_value=0.0), '', node, 'SkyFog')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 480, parameter_name='HorizonHaze', default_value=0.0), '', node, 'HorizonHaze')
+    link(expr(m, unreal.MaterialExpressionWorldPosition, -700, 560,
+              world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE), '', node, 'Rel')
     scene = expr(m, unreal.MaterialExpressionSceneTexture, -700, -200,
                  scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
     depth = expr(m, unreal.MaterialExpressionSceneDepth, -700, -50)

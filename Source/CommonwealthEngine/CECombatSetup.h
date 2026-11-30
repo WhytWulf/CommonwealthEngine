@@ -8,6 +8,8 @@
 struct FCECombatSetup
 {
 	uint8 Aggression = 0;
+	/** 0 cowardly (keeps away from any fight), 1 cautious (runs when hurt), 2 average, 3 brave, 4 foolhardy. */
+	uint8 Confidence = 2;
 	/** 0 helps nobody, 1 helps allies, 2 helps friends and allies (fights whoever is fighting them). */
 	uint8 Assistance = 0;
 	bool bAggroRadius = false;
