@@ -251,6 +251,13 @@ void ACECharacter::UpdateCloak()
 		if (CVarShimmerAll.GetValueOnGameThread()) bWant = true;
 		else if (Viewer && Viewer != this && !IsLocallyControlled()) bWant = CVarStealth.GetValueOnGameThread() && !SpottedBy.Contains(Viewer);
 	}
+	else if (bLurking && IsNpc() && !bDead && CVarShimmer.GetValueOnGameThread())
+	{
+		// A creature stalking: a shimmer to players who haven't spotted it (CECharacterAmbush.cpp).
+		const APlayerController* Local = GetWorld()->GetFirstPlayerController();
+		const ACECharacter* Viewer = Local ? Cast<ACECharacter>(Local->GetPawn()) : nullptr;
+		bWant = CVarShimmerAll.GetValueOnGameThread() || (Viewer && !SpottedBy.Contains(Viewer));
+	}
 	if (!bWant && !bCloaked) return;
 	auto IsCloakMaterial = [this](UMaterialInterface* M)
 	{

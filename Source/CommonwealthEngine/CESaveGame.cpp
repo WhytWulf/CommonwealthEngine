@@ -12,7 +12,7 @@
 namespace
 {
 	constexpr uint32 Magic = 0x47534543; // "CESG"
-	constexpr uint32 Version = 5;
+	constexpr uint32 Version = 6;
 	const TCHAR* Extension = TEXT(".cesave");
 
 	/** A USTRUCT by its properties (tagged: fields added later read as their defaults), names as text. */
@@ -79,6 +79,8 @@ bool FCESaveGame::Write(FString& OutError) const
 	int32 NumZones = ZoneLevels.Num();
 	Ar << NumZones;
 	for (FCESavedZone Z : ZoneLevels) Ar << Z.Zone << Z.Level << Z.LastHour;
+	TArray<FFormKey> Sent = Reinforcements;
+	Ar << Sent;
 
 	const FString Path = CESave::PathOf(Header.Slot);
 	// Written beside, then moved over the old one: a crash mid-save leaves the last good save.
@@ -140,6 +142,11 @@ bool FCESaveGame::Read(const FString& Slot, bool bHeaderOnly, FString& OutError)
 		if (NumZones < 0 || NumZones > 1000000) { OutError = TEXT("damaged save"); return false; }
 		ZoneLevels.SetNum(NumZones);
 		for (FCESavedZone& Z : ZoneLevels) Ar << Z.Zone << Z.Level << Z.LastHour;
+	}
+	if (V >= 6)
+	{
+		Ar << Reinforcements;
+		if (Reinforcements.Num() > 100000) { OutError = TEXT("damaged save"); return false; }
 	}
 	if (Ar.IsError()) { OutError = TEXT("damaged save (cut short)"); return false; }
 	return true;

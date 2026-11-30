@@ -1829,6 +1829,7 @@ void ACEGameMode::Tick(float DeltaSeconds)
 	}
 	TickPendingLoads();
 	TickActors();
+	TickReinforcements();
 	TickScreenshot();
 	TickScript();
 	TickMapMarkers();
@@ -2002,6 +2003,12 @@ void ACEGameMode::TickActors()
 				Actor.RagdollPose.Num());
 		}
 		PlacedCharacters.Add(Actor.Reference, Character);
+		// Reinforcements arrive fighting.
+		if (TWeakObjectPtr<ACECharacter> Foe; ReinforcementTargets.RemoveAndCopyValue(Actor.Reference, Foe) && Foe.IsValid() && !Character->IsDead())
+		{
+			Reinforced.Add(Character);
+			Character->StartCombatWith(Foe.Get());
+		}
 		// Effect shaders scripts started on it before it was here (OnLoad can run first).
 		if (const UCEScriptSubsystem* ShaderScripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
 		{

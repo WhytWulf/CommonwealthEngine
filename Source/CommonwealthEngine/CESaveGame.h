@@ -79,6 +79,8 @@ struct FCESaveGame
 	TOptional<uint8> WorldWeather;
 	/** Encounter zones' levels (version 5). */
 	TArray<FCESavedZone> ZoneLevels;
+	/** Reinforcements still about (version 6): they go once no player is near. */
+	TArray<FFormKey> Reinforcements;
 	TArray<FCESavedCharacter> Players;
 	TArray<FCESavedCharacter> Npcs;
 	/** UCEScriptSubsystem::SaveState. */

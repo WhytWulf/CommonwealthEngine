@@ -406,6 +406,8 @@ void ACECharacter::SetCombatTarget(ACECharacter* Target)
 {
 	if (CombatTarget.Get() == Target) return;
 	ACECharacter* Previous = CombatTarget.Get();
+	// Stalking is for one prey: a new one (or none) and it's out in the open.
+	if (bLurking) { bLurking = false; SpottedBy.Reset(); LurkNotice.Reset(); }
 	CombatTarget = Target;
 	if (IsNpc())
 	{
@@ -440,7 +442,8 @@ bool ACECharacter::IsPlayerInCombat(ACECharacter** Opponent) const
 	if (IsNpc() || bDead) return false;
 	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
 	{
-		if (!It->IsNpc() || It->bDead || It->CombatTarget.Get() != this) continue;
+		// (A creature stalking them unseen isn't a fight yet.)
+		if (!It->IsNpc() || It->bDead || It->bLurking || It->CombatTarget.Get() != this) continue;
 		if (Opponent) *Opponent = *It;
 		return true;
 	}
@@ -554,6 +557,14 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 		}
 	}
 	if (!Target) return false;
+	// With several players about, people pick their foe (the exposed, the isolated, the less fought).
+	if (ACECharacter* Better = RethinkTarget(Target, Now); Better && Better != Target)
+	{
+		SetCombatTarget(Better);
+		Target = Better;
+	}
+	// Creatures stalk unseen before they strike (CECharacterAmbush.cpp).
+	if (TickLurk(DeltaSeconds, Now, Target)) return true;
 	// Its guns, flamers and squad tactics; the rest of this is hand to hand.
 	if (TickWeaponCombat(DeltaSeconds, Now, Target)) return true;
 
@@ -684,6 +695,9 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	if (!HasAuthority() || bDead || Amount <= 0.f) return;
 	if (!CombatSetup) LoadCombat();
 	if (!IsNpc() && CVarGodMode.GetValueOnGameThread()) return;
+	// Hurt while stalking: it strikes. Players' hits do less with more players about (party scaling).
+	if (bLurking && Source && Source != this) Spring(TEXT("hurt"));
+	if (IsNpc() && Source && !Source->IsNpc()) Amount *= PartyDamageScale();
 	// Blocking (the right button with a melee weapon or fists): blows from in front, within arm's reach, land weaker.
 	if (bAiming && !bAimIsSights && Source && Source != this)
 	{

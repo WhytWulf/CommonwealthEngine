@@ -665,12 +665,46 @@ private:
 		double NextThrow = 0.0;
 		/** Whether its race (or itself) is people (ActorTypeNPC, SuperMutant, Synth): -1 not looked up yet. */
 		mutable int8 Tactician = -1;
+		/** Flushing a foe out of cover: when it last threw for that; squadmates watch the spot (fire as they break) till then. */
+		double LastFlushAt = -100.0, FlushWatchUntil = 0.0;
 	} Tactics;
 	/** True while it fights with its weapons here (else the melee code goes on: no gun, or the foe is in its face). */
 	bool TickWeaponCombat(float DeltaSeconds, double Now, ACECharacter* Target);
 	void TickTactician(float DeltaSeconds, double Now, ACECharacter* Target, const CEWorld::FCEWeaponUse& Use, double Distance, bool bSees);
+public:
 	/** Whether it fights as people do (cover, squads, flanking): humans, ghouls, super mutants, synths with a gun. */
 	bool IsTactician() const;
+
+	// ---- Party scaling and ambushes (CECharacterAmbush.cpp)
+	/** Server: how many players fight near here (1 alone, or with scaling off). Enemies grow tougher, more and smarter with it. */
+	int32 PartySize() const;
+	/** Server: what a player's hit does to this NPC, for the party near it (1 alone). */
+	float PartyDamageScale() const;
+	/** Whether it stalks its prey unseen before it strikes: creatures, animals, feral ghouls (not people, robots or turrets), hand to hand. */
+	bool IsAmbusher() const;
+	/** Server, with a target: stalks it (a shimmer to players who haven't spotted it) till close, seen or hurt. True while it does. */
+	bool TickLurk(float DeltaSeconds, double Now, ACECharacter* Target);
+	/** Server: stops stalking and strikes, and the pack stalking with it. */
+	void Spring(const TCHAR* Why);
+	/** Server: whom a tactician fights when several players are about (the exposed, the isolated, the less fought). */
+	ACECharacter* RethinkTarget(ACECharacter* Current, double Now);
+public:
+	/** Server: where its reinforcements come from: a navmesh spot behind it (away from the players), out of their sight, with a way to it. */
+	bool FindReinforcementSpot(FVector& OutFeet) const;
+	/** Whether it may be sent for again (reinforcements): a leveled actor, or an NPC who isn't unique. */
+	bool IsGeneric() const;
+private:
+	/** Whether it's stalking unseen (every machine: drawn as a shimmer to players who haven't spotted it). */
+	bool IsLurking() const { return bLurking; }
+	UPROPERTY(Replicated)
+	bool bLurking = false;
+	double LurkSince = 0.0, NextLurkSpot = 0.0, NextRethink = 0.0;
+	mutable double PartyAt = -10.0;
+	mutable int32 PartyCached = 1;
+	TWeakObjectPtr<ACECharacter> LurkTarget;
+	/** Players noticing it as it stalks: how far (1: spotted). */
+	TMap<TWeakObjectPtr<ACECharacter>, float> LurkNotice;
+	mutable int8 Ambusher = -1;
 	void KnowWeapons();
 	/** In hand (an NPC's own: robots' built-in arms too, which players can't equip). */
 	void Wield(const FFormKey& Weapon);
@@ -679,7 +713,7 @@ private:
 	/** Server: the player's flamer, a moment of it (the stream where they look). */
 	void PlayerFlame(const CEWorld::FCEWeaponUse& Use, double Now);
 	/** Server: lobs what it throws (Tactics.Thrown) at Target, if it has one, now is a good time, and it's in reach. */
-	bool TryThrow(ACECharacter* Target, double Now);
+	bool TryThrow(ACECharacter* Target, double Now, const FVector* FlushAt = nullptr);
 	/** Someone it doesn't fight standing between it and Aim (it holds fire); null if the line is clear. */
 	const ACECharacter* FriendInLineOfFire(const FVector& Aim, const ACECharacter* Target) const;
 	/** Fires when the pace, the magazine and its facing let it; reloads when empty. */

@@ -33,6 +33,10 @@ struct FCESettings
 	bool bZoneLevelsFollow = false;
 	/** Games this player hosts: props that leave no hole when gone (furniture, set dressing, clutter) break apart. */
 	bool bBreakableProps = true;
+	/** Games this player hosts: enemies grow tougher, call reinforcements and coordinate more with more players near. */
+	bool bPartyScaling = true;
+	/** Creatures and feral ghouls stalk unseen (a shimmer) before they strike; players with high Perception spot them. */
+	bool bCreatureAmbush = true;
 
 	/** The settings (read on first use). */
 	static FCESettings& Get();

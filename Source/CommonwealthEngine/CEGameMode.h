@@ -95,7 +95,17 @@ public:
 	/** Before an NPC is built (InitAsNpc): its levels from where it stands (FCELeveling). */
 	void LevelNpc(class ACECharacter& Character, const FFormKey& Base, const FFormKey& Reference, const FFormKey& Cell);
 	FCELeveling& GetLeveling() { return Leveling; }
+	/** References of the reinforcements still about (CEReinforcements.cpp), for saves. */
+	const TArray<FFormKey>& GetReinforcements() const { return Reinforcements; }
+	void SetReinforcements(const TArray<FFormKey>& List) { Reinforcements = List; }
 private:
+	/** Server: squads fighting two or more players send for more of their own (from behind them, out of sight); those
+	 *  leave again once no player is near. */
+	void TickReinforcements();
+	TArray<FFormKey> Reinforcements;
+	TMap<FFormKey, TWeakObjectPtr<class ACECharacter>> ReinforcementTargets;
+	TSet<TWeakObjectPtr<class ACECharacter>> Reinforced;
+	double NextReinforceCheck = 0.0;
 	FCELeveling Leveling;
 	/** Where built actors (turrets) were last placed (see TickActors): moved since, their characters follow. */
 	TMap<FFormKey, FPlacement> BuiltActorPlacements;

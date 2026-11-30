@@ -545,17 +545,19 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 		Victim ? *Victim->GetScriptReference().ToString() : Hit.bBlockingHit ? *GetNameSafe(Hit.GetActor()) : TEXT("nothing"));
 }
 
-bool ACECharacter::TryThrow(ACECharacter* Target, double Now)
+bool ACECharacter::TryThrow(ACECharacter* Target, double Now, const FVector* FlushAt)
 {
 	if (!Tactics.bHasThrown || !Target || Now < Tactics.NextThrow || !HasAuthority()) return false;
 	const CEWorld::FCEWeaponUse& Use = Tactics.Thrown;
 	const FVector From = GetActorLocation() + FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.8);
-	const FVector To = Target->GetActorLocation() - FVector(0, 0, Target->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.8);
+	// At their feet; flushing them out, just behind the cover they went to ground at.
+	const FVector To = FlushAt ? *FlushAt : Target->GetActorLocation() - FVector(0, 0, Target->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.8);
 	const double Distance = FVector::Dist2D(From, To);
-	// In reach, not so close it'd catch itself; and not too often (one every 8-15 s, sometimes not at all).
-	Tactics.NextThrow = Now + FMath::FRandRange(8.0, 15.0);
-	if (Distance < 600.0 || Distance > FMath::Min(Use.Range > 0.0 ? Use.Range : 2500.0, 2500.0) || FMath::FRand() > 0.5f) return false;
-	if (FriendInLineOfFire(Target->GetActorLocation(), Target) || !Inventory.ContainsByPredicate([&](const FCEInventoryItem& I) { return I.Item.ToKey() == Use.Weapon && I.Count > 0; })) { Tactics.WeaponsRevision = MAX_uint32; return false; }
+	// In reach, not so close it'd catch itself; and not too often (one every 8-15 s, sooner against a bigger party,
+	// sometimes not at all; a flush is meant).
+	Tactics.NextThrow = Now + FMath::FRandRange(8.0, 15.0) / (1.0 + 0.3 * (PartySize() - 1));
+	if (Distance < (FlushAt ? 500.0 : 600.0) || Distance > FMath::Min(Use.Range > 0.0 ? Use.Range : 2500.0, 2500.0) || (!FlushAt && FMath::FRand() > 0.5f)) return false;
+	if (FriendInLineOfFire(FlushAt ? To : Target->GetActorLocation(), Target) || !Inventory.ContainsByPredicate([&](const FCEInventoryItem& I) { return I.Item.ToKey() == Use.Weapon && I.Count > 0; })) { Tactics.WeaponsRevision = MAX_uint32; return false; }
 	// A lob: up at 35-45 degrees, fast enough to land at their feet (a little off).
 	const double G = FMath::Max(Use.Gravity, 300.0);
 	const double Angle = FMath::DegreesToRadians(FMath::FRandRange(35.0, 45.0));
@@ -579,8 +581,8 @@ bool ACECharacter::TryThrow(ACECharacter* Target, double Now)
 	PlayGraphEvent(TEXT("throwStart"));
 	if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Use.Info.AttackSound.IsNull()) State->PlaySoundForAll(Use.Info.AttackSound, nullptr, this);
 	MulticastProjectile(From, Velocity, float(G), Use.ProjectileModel.IsEmpty() ? Use.Info.Model : Use.ProjectileModel, 6.f);
-	if (CombatLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: throws %s at %s (%.0f cm)"), *GetScriptReference().ToString(), *Use.Info.EditorId,
-		*Target->GetScriptReference().ToString(), Distance);
+	if (CombatLog() || TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: throws %s at %s (%.0f cm%s)"), *GetScriptReference().ToString(), *Use.Info.EditorId,
+		*Target->GetScriptReference().ToString(), Distance, FlushAt ? TEXT(", to flush them out of cover") : TEXT(""));
 	return true;
 }
 
@@ -705,6 +707,15 @@ void ACECharacter::TickTactician(float DeltaSeconds, double Now, ACECharacter* T
 	const double Ideal = FMath::Clamp(Use.Range * 0.4, 900.0, 2500.0);
 	TArray<ACECharacter*> Squad;
 	GatherSquad(Target, Squad);
+	// The squad calls out what it sees: where the foe was last seen by any of them.
+	for (const ACECharacter* M : Squad)
+	{
+		if (M->Tactics.Against.Get() == Target && M->Tactics.TargetSeenTime > Tactics.TargetSeenTime)
+		{
+			Tactics.TargetSeenAt = M->Tactics.TargetSeenAt;
+			Tactics.TargetSeenTime = M->Tactics.TargetSeenTime;
+		}
+	}
 	bool bSquadMoving = false;
 	int32 SquadShooting = 0;
 	for (const ACECharacter* M : Squad)
@@ -738,6 +749,25 @@ void ACECharacter::TickTactician(float DeltaSeconds, double Now, ACECharacter* T
 		}
 		return;
 	}
+	// They've gone to ground (seen moments ago, not now): a grenade behind their cover, one from the squad at a time,
+	// and the rest watch the spot to cut them down as they break.
+	const double Unseen = Now - Tactics.TargetSeenTime;
+	if (!bSees && Tactics.bHasThrown && Unseen > 1.5 && Unseen < 15.0 && Now >= Tactics.NextThrow
+		&& !Squad.ContainsByPredicate([Now](const ACECharacter* M) { return Now - M->Tactics.LastFlushAt < 7.0; }))
+	{
+		const FVector Feet = Tactics.TargetSeenAt - FVector(0.0, 0.0, Target->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+		const FVector Beyond = Feet + (Feet - GetActorLocation()).GetSafeNormal2D() * 90.0;
+		if (TryThrow(Target, Now, &Beyond))
+		{
+			Tactics.LastFlushAt = Now;
+			for (ACECharacter* M : Squad)
+			{
+				M->Tactics.FlushWatchUntil = Now + 5.0;
+				M->Tactics.HideUntil = FMath::Min(M->Tactics.HideUntil, Now + 1.0);
+			}
+			return;
+		}
+	}
 	const bool bHurt = GetHealth() < GetHealthMax() * 0.3f;
 	if (Tactics.State == EState::InCover)
 	{
@@ -753,7 +783,7 @@ void ACECharacter::TickTactician(float DeltaSeconds, double Now, ACECharacter* T
 				return;
 			}
 		}
-		const bool bCoveringFire = bSquadMoving && !bSees;
+		const bool bCoveringFire = (bSquadMoving || Now < Tactics.FlushWatchUntil) && !bSees;
 		if (!Tactics.bPeeking)
 		{
 			CrouchForCover(true);
@@ -775,6 +805,8 @@ void ACECharacter::TickTactician(float DeltaSeconds, double Now, ACECharacter* T
 		{
 			CrouchForCover(false);
 			if (bSees || bCoveringFire || (bSquadMoving && Now - Tactics.TargetSeenTime < 6.0)) TryFire(Target, Use, Now, !bSees);
+			// Watching a flushed foe's cover: up till they break (or the moment passes).
+			if (Now < Tactics.FlushWatchUntil && !bSees) Tactics.PeekUntil = FMath::Max(Tactics.PeekUntil, Now + 0.3);
 			if (Now >= Tactics.PeekUntil || (Tactics.Suppression > 1.6f && !bSquadMoving))
 			{
 				Tactics.bPeeking = false;
@@ -799,14 +831,18 @@ void ACECharacter::TickTactician(float DeltaSeconds, double Now, ACECharacter* T
 		TArray<ACECharacter*> All = Squad;
 		All.Add(this);
 		All.Sort([](const ACECharacter& A, const ACECharacter& B) { return A.GetUniqueID() < B.GetUniqueID(); });
-		const bool bFlanker = All.Num() >= 2 && All[1] == this;
-		if (bFlanker && !bSquadMoving && Now - Tactics.FightSince > 6.0 && Target->GetVelocity().Size2D() < 150.0)
+		// (Against three or more players, a squad of four or more sends two, one round each side.)
+		const int32 Flankers = PartySize() >= 3 && All.Num() >= 4 ? 2 : 1;
+		const int32 MyIndex = All.IndexOfByKey(this);
+		const bool bFlanker = All.Num() >= 2 && MyIndex >= 1 && MyIndex <= Flankers;
+		if (bFlanker && (!bSquadMoving || Flankers > 1) && Now - Tactics.FightSince > 6.0 && Target->GetVelocity().Size2D() < 150.0)
 		{
 			FVector Mean = FVector::ZeroVector;
 			for (const ACECharacter* M : All) Mean += M->GetActorLocation();
 			Mean /= All.Num();
 			const FVector From = (Mean - Them).GetSafeNormal2D();
-			const FVector SideDir = FVector::CrossProduct(From, FVector::UpVector) * ((GetUniqueID() & 1) ? 1.0 : -1.0);
+			const bool bLeft = Flankers > 1 ? MyIndex == 1 : (GetUniqueID() & 1) != 0;
+			const FVector SideDir = FVector::CrossProduct(From, FVector::UpVector) * (bLeft ? 1.0 : -1.0);
 			FCoverQuery Q;
 			Q.FlankDir = (SideDir * 0.85 + From * 0.15).GetSafeNormal();
 			Q.Centre = Them + Q.FlankDir * FMath::Min(Distance * 0.75, Ideal);
@@ -868,4 +904,5 @@ void ACECharacter::TickTactician(float DeltaSeconds, double Now, ACECharacter* T
 		StepAlong();
 	}
 	if (bSees && Distance <= Use.Range) TryFire(Target, Use, Now, false);
+	else if (!bSees && Now < Tactics.FlushWatchUntil) TryFire(Target, Use, Now, true);
 }

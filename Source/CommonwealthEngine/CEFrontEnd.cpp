@@ -1436,6 +1436,12 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 	Row(ChoiceRow(TEXT("Breakable props"), [] { return 2; }, [&Settings] { return Settings.bBreakableProps ? 1 : 0; },
 		[](int32 i) { return FString(i ? TEXT("On: furniture and clutter break apart (whole again once everyone leaves)") : TEXT("Off: only what the game breaks")); },
 		[&Settings](int32 i) { Settings.bBreakableProps = i != 0; }, Width, false));
+	Row(ChoiceRow(TEXT("Enemies and party size"), [] { return 2; }, [&Settings] { return Settings.bPartyScaling ? 1 : 0; },
+		[](int32 i) { return FString(i ? TEXT("Scale: tougher, reinforced and better coordinated with more players") : TEXT("Off: the same for any party")); },
+		[&Settings](int32 i) { Settings.bPartyScaling = i != 0; }, Width, false));
+	Row(ChoiceRow(TEXT("Creature ambushes"), [] { return 2; }, [&Settings] { return Settings.bCreatureAmbush ? 1 : 0; },
+		[](int32 i) { return FString(i ? TEXT("On: creatures stalk as a shimmer; high Perception spots them") : TEXT("Off: they charge on sight")); },
+		[&Settings](int32 i) { Settings.bCreatureAmbush = i != 0; }, Width, false));
 	// What to play at start (next time): ask on the setup screen, or go straight to the mod list or the game alone.
 	Row(ChoiceRow(TEXT("At start"), [] { return 3; }, [&Settings] { return int32(Settings.StartWith); },
 		[](int32 i) { return FString(i == 0 ? TEXT("Ask: mod list or the game alone") : i == 1 ? TEXT("The mod list") : TEXT("Fallout 4 alone (no mods)")); },
