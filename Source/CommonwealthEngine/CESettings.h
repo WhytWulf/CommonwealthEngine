@@ -37,6 +37,8 @@ struct FCESettings
 	bool bPartyScaling = true;
 	/** Creatures and feral ghouls stalk unseen (a shimmer) before they strike; players with high Perception spot them. */
 	bool bCreatureAmbush = true;
+	/** Trees and bushes grown in Unreal in place of the game's (how this player sees them): 0 off, 1 around Sanctuary, 2 everywhere. */
+	uint8 GrownPlants = 1;
 
 	/** The settings (read on first use). */
 	static FCESettings& Get();

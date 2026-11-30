@@ -437,6 +437,8 @@ struct FCECellPrep
 	TSharedPtr<FCENavGraph> Navigation;
 	int32 NavmeshesFailed = 0;
 	bool bExterior = false;
+	/** Trees and bushes here are grown (UCEAssetCache::GetGrownPlant), not the game's models. */
+	bool bGrowPlants = false;
 	bool bHasGrid = false;
 	FIntPoint Grid = FIntPoint::ZeroValue;
 	float DefaultLandHeight = 0.f;
@@ -448,6 +450,24 @@ struct FCECellPrep
 	TMap<FFormKey, FWaterType> PlacedWater;
 	TSharedPtr<FCEPreparedAssets> Assets;
 };
+
+/** A cell around Sanctuary: named for it, or in a location (or one inside a location) named for it. */
+static bool IsSanctuaryCell(const FFormDatabase& Db, const FFormKey& Cell)
+{
+	FRecordData R;
+	FString Error;
+	if (!Db.Read(Cell, R, Error)) return false;
+	if (R.GetString(CEData::MakeTag("EDID")).Contains(TEXT("Sanctuary"))) return true;
+	FFormKey Location = R.GetFormKey(CEData::MakeTag("XLCN"));
+	for (int32 Depth = 0; Depth < 8 && !Location.IsNull(); ++Depth)
+	{
+		FRecordData L;
+		if (!Db.Read(Location, L, Error)) return false;
+		if (L.GetString(CEData::MakeTag("EDID")).Contains(TEXT("Sanctuary"))) return true;
+		Location = L.GetFormKey(CEData::MakeTag("PNAM"));
+	}
+	return false;
+}
 
 TSharedRef<FCECellPrep> ACECellActor::PrepareCell(const TSharedRef<const FCEGameData>& Data, const UCEAssetCache& Cache, const FFormKey& Cell,
 	const FExteriorOptions* Exterior)
@@ -462,6 +482,11 @@ TSharedRef<FCECellPrep> ACECellActor::PrepareCell(const TSharedRef<const FCEGame
 		return Prep;
 	}
 	Prep->ListTime = FPlatformTime::Seconds() - Start;
+	// Grown trees and bushes (ce.Trees.Grown): everywhere, or around Sanctuary.
+	{
+		const int32 GrowMode = UCEAssetCache::GetGrownPlantsMode();
+		Prep->bGrowPlants = GrowMode >= 2 || (GrowMode == 1 && IsSanctuaryCell(Data->GetDatabase(), Cell));
+	}
 
 	// Where actors walk: the cell's own navmeshes, as the data (and mods) left them.
 	Prep->Navigation = MakeShared<FCENavGraph>();
@@ -878,7 +903,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	Animated.Reset();
 	Doors.Reset();
 	TMap<FFormKey, int32> AnimatedByReference;
-	int32 NumShadowLights = 0, NumSpotLights = 0, NumBadTransforms = 0, NumWaterSurfaces = 0;
+	int32 NumShadowLights = 0, NumSpotLights = 0, NumBadTransforms = 0, NumWaterSurfaces = 0, NumGrownPlants = 0;
 	Navigation = Prep.Navigation;
 	if (Navigation && Navigation->NumNavmeshes())
 	{
@@ -904,7 +929,15 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			++NumBadTransforms;
 			continue;
 		}
-		UStaticMesh* const ItemMesh = Item.MeshPath.IsEmpty() || IsSkippedForDebugging(Item.MeshPath) ? nullptr : Cache->FindMesh(Item.MeshPath);
+		UStaticMesh* ItemMesh = Item.MeshPath.IsEmpty() || IsSkippedForDebugging(Item.MeshPath) ? nullptr : Cache->FindMesh(Item.MeshPath);
+		if (ItemMesh && Prep.bGrowPlants && !Item.bIsLight && !Item.bHasLocal)
+		{
+			if (UStaticMesh* Grown = Cache->GetGrownPlant(Item.BaseType, Item.MeshPath, ItemMesh, GetTypeHash(Item.Reference)))
+			{
+				ItemMesh = Grown;
+				++NumGrownPlants;
+			}
+		}
 		const FHavokBody* FreeBody = ItemMesh && CVarFreeBodies.GetValueOnGameThread() && IsHavokable(Item.BaseType) && UCEAssetCache::HasSimpleCollision(ItemMesh)
 			? Cache->FindFreeBody(Item.MeshPath) : nullptr;
 		if (FreeBody)
@@ -1474,6 +1507,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		}
 	}
 
+	if (Prep.bGrowPlants) UE_LOG(LogCEWorld, Log, TEXT("Grown plants: %d trees and bushes grown in place of the game's"), NumGrownPlants);
 	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows); %d items skipped for non-finite or zero-scale placement; %d non-finite vertices; %d decal shapes, %d refraction shapes (%d skipped), %d shapes hidden at rest; %d glowing materials; %d rooms, %d portals; %d meshes with collision (%.2f s), %d as their Havok shapes; %d swaying in the wind; %d placed water surfaces (%d water types)"),
 		Lights.Num(), NumSpotLights, NumShadowLights, NumBadTransforms, LoadStats.NonFiniteVertices, LoadStats.DecalShapes, LoadStats.RefractionShapes,
 		LoadStats.RefractionShapesSkipped, LoadStats.HiddenShapes, LoadStats.EmissiveMaterials, CullRooms.Num(), CullPortals.Num(),

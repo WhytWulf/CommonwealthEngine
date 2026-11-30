@@ -173,6 +173,15 @@ struct FCEParticleModel
 	TArray<FNifSequence> Sequences;
 };
 
+/** One model's grown plants, one per shape (UCEAssetCache::GetGrownPlant). */
+USTRUCT()
+struct FCEGrownPlantList
+{
+	GENERATED_BODY()
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMesh>> Meshes;
+};
+
 UCLASS()
 class CEWORLD_API UCEAssetCache : public UObject
 {
@@ -248,6 +257,18 @@ public:
 
 	/** Null if the mesh failed to load or was never requested. */
 	UStaticMesh* FindMesh(const FString& MeshPath) const;
+	/**
+	 * Grown plants (CEGrownPlants.cpp): where trees and bushes are grown in Unreal in place of the game's models
+	 * (ce.Trees.Grown: 0 nowhere, 1 around Sanctuary, 2 everywhere); any thread.
+	 */
+	static int32 GetGrownPlantsMode();
+	/** Whether a placed object's model (base record type, mesh data path) is a tree or bush that's grown; any thread. */
+	static bool IsGrowable(uint32 BaseType, const FString& MeshPath);
+	/**
+	 * A tree or bush grown to fill about the space Original (the game's model, loaded) fills; Seed picks one of a few
+	 * shapes. Kept. Null when the model isn't one that's grown (or lies down, or is tiny).
+	 */
+	UStaticMesh* GetGrownPlant(uint32 BaseType, const FString& MeshPath, UStaticMesh* Original, uint32 Seed);
 	/** How a built mesh's collision was decided (Havok layers, solid or not), for the inspect command. */
 	FString DescribeCollision(const FString& MeshPath) const { const FString* Found = CollisionNotes.Find(MeshPath); return Found ? *Found : FString(TEXT("not built")); }
 	/** The moving parts of a mesh with Open/Close animations (doors, container lids); null for static meshes. */
@@ -476,6 +497,13 @@ public:
 	bool IsWindMesh(const UStaticMesh* Mesh) const { return WindMeshes.Contains(Mesh); }
 private:
 	TSet<TObjectKey<UStaticMesh>> WindMeshes;
+	/** Grown plants by model path, one per shape; their painted leaf materials by kind and colours; painted bark. */
+	UPROPERTY(Transient)
+	TMap<FString, FCEGrownPlantList> GrownPlants;
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<UMaterialInterface>> GrownLeaves;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> GrownBark;
 	/** When each cached object was last handed out (seconds, platform time). */
 	mutable TMap<TObjectKey<UObject>, double> LastUse;
 	void Touch(const UObject* Object) const { if (Object) LastUse.Add(Object, FPlatformTime::Seconds()); }

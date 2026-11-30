@@ -1414,6 +1414,11 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 			[Video, ApplyVideo](int32 i) { Video->SetResolutionScaleValueEx(Scales[i]); ApplyVideo(); }, Width, false));
 	}
 
+	// Trees and bushes grown in Unreal (each player's own view; cells loaded after the change).
+	Row(ChoiceRow(TEXT("Unreal-grown trees"), [] { return 3; }, [&Settings] { return int32(Settings.GrownPlants); },
+		[](int32 i) { return FString(i == 0 ? TEXT("Off: the game's trees and bushes") : i == 1 ? TEXT("Around Sanctuary") : TEXT("Everywhere")); },
+		[&Settings, Who](int32 i) { Settings.GrownPlants = uint8(i); Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); }, Width, false));
+
 	Body->AddSlot().AutoHeight()[Heading(TEXT("Game world"))];
 	// The host's: for games this player starts or hosts (saved with each game); changing it in a game this player
 	// hosts changes that game's weather too.

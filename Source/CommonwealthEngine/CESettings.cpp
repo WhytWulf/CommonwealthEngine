@@ -7,6 +7,7 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "HAL/IConsoleManager.h"
 #include "CEWorld/CEGameData.h"
 
 namespace
@@ -44,6 +45,9 @@ FCESettings& FCESettings::Get()
 		GConfig->GetBool(Section, TEXT("BreakableProps"), Settings.bBreakableProps, GGameUserSettingsIni);
 		GConfig->GetBool(Section, TEXT("PartyScaling"), Settings.bPartyScaling, GGameUserSettingsIni);
 		GConfig->GetBool(Section, TEXT("CreatureAmbush"), Settings.bCreatureAmbush, GGameUserSettingsIni);
+		int32 GrownPlants = 1;
+		GConfig->GetInt(Section, TEXT("GrownPlants"), GrownPlants, GGameUserSettingsIni);
+		Settings.GrownPlants = uint8(FMath::Clamp(GrownPlants, 0, 2));
 		Settings.HostPort = FMath::Clamp(Settings.HostPort, 1, 65535);
 		Settings.FieldOfView = FMath::Clamp(Settings.FieldOfView, 50.f, 130.f);
 		Settings.MouseSensitivity = FMath::Clamp(Settings.MouseSensitivity, 0.05f, 10.f);
@@ -72,11 +76,14 @@ void FCESettings::Save() const
 	GConfig->SetBool(Section, TEXT("BreakableProps"), bBreakableProps, GGameUserSettingsIni);
 	GConfig->SetBool(Section, TEXT("PartyScaling"), bPartyScaling, GGameUserSettingsIni);
 	GConfig->SetBool(Section, TEXT("CreatureAmbush"), bCreatureAmbush, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("GrownPlants"), GrownPlants, GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 }
 
 void FCESettings::Apply(UWorld* World) const
 {
+	// (Below the console and command line: a test's own ce.Trees.Grown wins.)
+	if (IConsoleVariable* Grown = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Trees.Grown"))) Grown->Set(int32(GrownPlants), ECVF_SetByGameSetting);
 	if (World)
 	{
 		if (FAudioDeviceHandle Audio = World->GetAudioDevice()) Audio->SetTransientPrimaryVolume(MasterVolume);
