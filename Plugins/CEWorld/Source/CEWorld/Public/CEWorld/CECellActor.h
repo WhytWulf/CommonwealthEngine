@@ -121,6 +121,8 @@ public:
 	static void GetLightBreakEffect(const UWorld* World, FString& OutModel, FFormKey& OutSound);
 	/** What a trace hit, if it's one of this cell's objects: reference, base, plugin, mesh, collision (the inspect command). */
 	FString Describe(const FHitResult& Hit) const;
+	/** For the console: a moving reference's parts, where each is now (game units) and whether it collides. */
+	TArray<FString> DescribeAnimatedParts(const FFormKey& Reference) const;
 
 	/** Opens or closes a door or lid by reference (animated, or jumping straight to the end pose). False if it has no moving parts. */
 	bool SetDoorOpen(const FFormKey& Reference, bool bOpen, bool bAnimate);
@@ -150,6 +152,8 @@ public:
 	bool PoseParts(const FFormKey& Reference, const TMap<FName, FTransform>& Locals);
 	/** An animated object's parts (its moving nodes), for logs. */
 	TArray<FString> GetPartNames(const FFormKey& Reference) const;
+	/** The sequence a script or the world start last posed a moving reference with (empty: none, or its own idle). */
+	FString GetScriptedSequence(const FFormKey& Reference) const;
 	/** The reference's animation sequences with their lengths, e.g. "Stage2 (43.3 s)"; empty if it has none here. */
 	TArray<FString> GetAnimationNames(const FFormKey& Reference) const;
 	const FFormKey& GetCell() const { return LoadedCell; }

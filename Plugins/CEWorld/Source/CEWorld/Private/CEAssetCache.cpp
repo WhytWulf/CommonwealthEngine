@@ -671,7 +671,11 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 			const FSurface& Sf = Surfaces[s];
 			// See-through surfaces aren't solid (glass is drawn apart, cobwebs blend), except cut-outs that also blend:
 			// chain-link, grates, mesh fences stop a character as in the game.
-			const bool bSolid = !Sf.bEffect && !Sf.bDecal && !Sf.bRefraction && (!Sf.bAlphaBlend || Sf.bAlphaTest) && !Sf.bWater;
+			// A shadow blocker (a box that keeps sunlight out of a shaft or room) only shades: Vault 111's entrance has one
+			// round the lift shaft, its top just under the opening; solid (its own Havok not read), it held the rider up
+			// as the lift went down.
+			const bool bShadowBlocker = Shape.Name.StartsWith(TEXT("ShadowBlocker"), ESearchCase::IgnoreCase);
+			const bool bSolid = !Sf.bEffect && !Sf.bDecal && !Sf.bRefraction && (!Sf.bAlphaBlend || Sf.bAlphaTest) && !Sf.bWater && !bShadowBlocker;
 			const bool bFoliage = Sf.bAlphaTest && (IsFoliagePath(Shape.Shader.MaterialPath) || IsFoliagePath(Sf.Diffuse));
 			Out.SlotCollides.Add(bSolid && !(bFoliage && CVarFoliageNotSolid.GetValueOnAnyThread()));
 			Out.SlotFoliage.Add(bSolid && bFoliage);

@@ -148,6 +148,8 @@ public:
 	float SwapBlendDuration = 0.25f;
 	/** Active state path, e.g. "RootBehavior/RaiderRoot > MTRoot_SM/Locomotion > ...", for logs. */
 	FString DescribeActive() const;
+	/** The active generators as a tree (class, name, blend flags, child weights, bone weights), one line each, for logs. */
+	FString DescribeTree() const;
 	/** Every event the loaded graphs know (for logs and for picking an event a graph answers to). */
 	TArray<FName> KnownEvents() const
 	{

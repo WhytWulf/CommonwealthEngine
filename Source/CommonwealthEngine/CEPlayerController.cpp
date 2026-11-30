@@ -1997,7 +1997,8 @@ void ACEPlayerController::inspect()
 		if (FVector::Dist(Who->GetActorLocation(), Eyes) > 6000.0) continue;
 		const double Feet = Who->GetActorLocation().Z - Who->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
 		FHitResult Floor;
-		FCollisionQueryParams FloorParams(SCENE_QUERY_STAT(CEInspect), false, Who);
+		FCollisionQueryParams FloorParams(SCENE_QUERY_STAT(CEInspect), true, Who);
+		FloorParams.bReturnFaceIndex = true;
 		const bool bFloor = GetWorld()->LineTraceSingleByObjectType(Floor, Who->GetActorLocation(), Who->GetActorLocation() - FVector(0, 0, 400),
 			FCollisionObjectQueryParams(ECC_WorldStatic), FloorParams);
 		const USkeletalMeshComponent* Body = Who->GetMesh();
@@ -2005,7 +2006,35 @@ void ACEPlayerController::inspect()
 		UE_LOG(LogTemp, Log, TEXT("inspect height: %s%s head %.1f over feet, feet %.1f over floor, mesh scale %.3f, view %.1f over feet"), *Who->GetName(),
 			Who == GetPawn() ? TEXT(" (you)") : TEXT(""), bHead ? Body->GetBoneLocation(TEXT("Head")).Z - Feet : -1.0,
 			bFloor ? Feet - Floor.ImpactPoint.Z : -1.0, Body ? Body->GetComponentScale().Z : 0.0, Who == GetPawn() ? Eyes.Z - Feet : 0.0);
-		if (Who == GetPawn()) UE_LOG(LogTemp, Log, TEXT("inspect behaviour: %s"), *Who->DescribeBehavior());
+		if (Who == GetPawn())
+		{
+			UE_LOG(LogTemp, Log, TEXT("inspect mesh: relative %s, head in component %s, bones %d, anim %s, visible %d owner-no-see %d, tick option %d, ticked %d"),
+				Body ? *Body->GetRelativeLocation().ToCompactString() : TEXT("-"), bHead ? *Body->GetSocketTransform(TEXT("Head"), RTS_Component).GetLocation().ToCompactString() : TEXT("-"),
+				Body ? Body->GetComponentSpaceTransforms().Num() : 0, Body && Body->GetAnimInstance() ? *Body->GetAnimInstance()->GetClass()->GetName() : TEXT("none"),
+				Body ? Body->IsVisible() : 0, Body ? Body->bOwnerNoSee : 0, Body ? int32(Body->VisibilityBasedAnimTickOption) : -1, Body ? Body->PoseTickedThisFrame() : 0);
+			UE_LOG(LogTemp, Log, TEXT("inspect crouch: crouched %d, wants %d, capsule half %.1f, base offset %s"), Who->bIsCrouched ? 1 : 0, Who->GetCharacterMovement()->bWantsToCrouch ? 1 : 0,
+				Who->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(), *Who->GetBaseTranslationOffset().ToCompactString());
+			UE_LOG(LogTemp, Log, TEXT("inspect behaviour: %s"), *Who->DescribeBehavior());
+			// What the feet are on (and what the movement rides with: a lift's moving part, or nothing).
+			FString FloorAbout = bFloor && Floor.GetComponent() ? Floor.GetComponent()->GetName() : FString(TEXT("nothing"));
+			for (TActorIterator<ACECellActor> CellIt(GetWorld()); CellIt && bFloor; ++CellIt)
+			{
+				const FString About = CellIt->Describe(Floor);
+				if (!About.IsEmpty()) { FloorAbout = About; break; }
+			}
+			int32 Section = -1;
+			const UMaterialInterface* FloorMaterial = bFloor && Floor.GetComponent() && Floor.FaceIndex >= 0 ? Floor.GetComponent()->GetMaterialFromCollisionFaceIndex(Floor.FaceIndex, Section) : nullptr;
+			FName Slot;
+			if (const UStaticMeshComponent* SM = bFloor ? Cast<UStaticMeshComponent>(Floor.GetComponent()) : nullptr)
+			{
+				if (SM->GetStaticMesh() && SM->GetStaticMesh()->GetStaticMaterials().IsValidIndex(Section)) Slot = SM->GetStaticMesh()->GetStaticMaterials()[Section].MaterialSlotName;
+			}
+			UE_LOG(LogTemp, Log, TEXT("inspect floor hit: z %.1f, face %d, section %d (slot %s), material %s; you at %s cm (game %.0f %.0f)"), bFloor ? Floor.ImpactPoint.Z : 0.0, bFloor ? Floor.FaceIndex : -1, Section,
+				*Slot.ToString(), FloorMaterial ? *FloorMaterial->GetName() : TEXT("-"), *Who->GetActorLocation().ToString(), Who->GetActorLocation().X * 0.7, -Who->GetActorLocation().Y * 0.7);
+			const UPrimitiveComponent* Base = Who->GetMovementBase();
+			UE_LOG(LogTemp, Log, TEXT("inspect floor: %s (%s); movement base %s (%s)"), *FloorAbout, bFloor && Floor.GetComponent() ? *Floor.GetComponent()->GetName() : TEXT("-"),
+				Base ? *Base->GetName() : TEXT("none"), Base ? (Base->Mobility == EComponentMobility::Movable ? TEXT("movable") : TEXT("static")) : TEXT("-"));
+		}
 	}
 	ClientMessage(Text);
 	if (GEngine)
@@ -2473,6 +2502,13 @@ void ACEPlayerController::graphevents(const FString& Who, const FString& Filter)
 }
 
 
+void ACEPlayerController::graphtree(const FString& Who, int32 FirstPerson)
+{
+	ACECharacter* Best = FindCharacterNamed(*this, Who);
+	if (!Best) { UE_LOG(LogCommonwealth, Warning, TEXT("graphtree: no %s"), *Who); return; }
+	UE_LOG(LogCommonwealth, Log, TEXT("graphtree %s:%s"), *Who, *Best->DescribeGraphTree(FirstPerson != 0));
+}
+
 void ACEPlayerController::attack(int32 Count)
 {
 	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
@@ -2593,6 +2629,106 @@ void ACEPlayerController::ClientLoadedCharacter_Implementation()
 {
 	bCharGenWhenReady = false;
 	if (FrontEnd && FrontEnd->GetScreen() == FCEFrontEnd::EScreen::CharGen) FrontEnd->Hide();
+}
+
+void ACEPlayerController::animparts(const FString& Reference)
+{
+	const FFormKey Key = CEData::ParseFormKey(Reference);
+	int32 N = 0;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		for (const FString& Line : It->DescribeAnimatedParts(Key))
+		{
+			UE_LOG(LogTemp, Log, TEXT("animparts %s: %s"), *Key.ToString(), *Line);
+			++N;
+		}
+	}
+	if (N == 0) UE_LOG(LogTemp, Log, TEXT("animparts %s: no moving parts loaded"), *Key.ToString());
+}
+
+void ACEPlayerController::traceat(float X, float Y, float Z)
+{
+	const FVector Top(X / 0.7, -Y / 0.7, Z / 0.7);
+	TArray<FHitResult> Hits;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CETraceAt), true, GetPawn());
+	Params.bReturnFaceIndex = true;
+	// Overlap-style multi trace: each component once, top down.
+	FVector From = Top;
+	for (int32 i = 0; i < 12; ++i)
+	{
+		FHitResult Hit;
+		if (!GetWorld()->LineTraceSingleByChannel(Hit, From, Top - FVector(0, 0, 2000), ECC_Pawn, Params)) break;
+		Hits.Add(Hit);
+		Params.AddIgnoredComponent(Hit.GetComponent());
+		From = Hit.ImpactPoint + FVector(0, 0, 1);
+	}
+	UE_LOG(LogTemp, Log, TEXT("traceat %.0f %.0f from %.0f: %d surfaces"), X, Y, Z, Hits.Num());
+	for (const FHitResult& Hit : Hits)
+	{
+		FString About = Hit.GetComponent() ? Hit.GetComponent()->GetName() : FString(TEXT("?"));
+		for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+		{
+			const FString D = It->Describe(Hit);
+			if (!D.IsEmpty()) { About = D.Left(320); break; }
+		}
+		int32 Section = -1;
+		if (Hit.GetComponent() && Hit.FaceIndex >= 0) Hit.GetComponent()->GetMaterialFromCollisionFaceIndex(Hit.FaceIndex, Section);
+		UE_LOG(LogTemp, Log, TEXT("  game z %.0f: %s [%s, section %d, %s]"), Hit.ImpactPoint.Z * 0.7, *About, Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("-"), Section,
+			Hit.GetComponent() && Hit.GetComponent()->Mobility == EComponentMobility::Movable ? TEXT("movable") : TEXT("static"));
+	}
+}
+
+void ACEPlayerController::nifshapes(const FString& Path)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	TArray64<uint8> Bytes;
+	FNifMesh Mesh;
+	if (!Data->GetVfs().ReadFile(Path, Bytes, Error) || !CEData::ReadNif(Bytes, Mesh, Error))
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("nifshapes %s: %s"), *Path, *Error);
+		return;
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("nifshapes %s: %d shapes, %d parts"), *Path, Mesh.Shapes.Num(), Mesh.Parts.Num());
+	for (int32 i = 0; i < Mesh.Shapes.Num(); ++i)
+	{
+		const FNifShape& S = Mesh.Shapes[i];
+		FBox3f Box(ForceInit);
+		for (const FVector3f& V : S.Positions) Box += V;
+		// Whether its triangles cover the middle of its own footprint (a lid, not a ring).
+		const FVector2f Mid(Box.GetCenter().X, Box.GetCenter().Y);
+		bool bCovers = false;
+		for (int32 t = 0; t + 2 < S.Indices.Num() && !bCovers; t += 3)
+		{
+			if (!S.Positions.IsValidIndex(S.Indices[t]) || !S.Positions.IsValidIndex(S.Indices[t + 1]) || !S.Positions.IsValidIndex(S.Indices[t + 2])) continue;
+			const FVector2f A(S.Positions[S.Indices[t]]), B(S.Positions[S.Indices[t + 1]]), C(S.Positions[S.Indices[t + 2]]);
+			const float D1 = FVector2f::CrossProduct(B - A, Mid - A), D2 = FVector2f::CrossProduct(C - B, Mid - B), D3 = FVector2f::CrossProduct(A - C, Mid - C);
+			bCovers = (D1 >= 0 && D2 >= 0 && D3 >= 0) || (D1 <= 0 && D2 <= 0 && D3 <= 0);
+		}
+		UE_LOG(LogCommonwealth, Log, TEXT("  shape %d '%s' part %d: %d triangles, x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f, %s%s%s"), i, *S.Name, S.Part, S.Indices.Num() / 3,
+			Box.Min.X, Box.Max.X, Box.Min.Y, Box.Max.Y, Box.Min.Z, Box.Max.Z, *S.Shader.MaterialPath, S.Shader.bEffect ? TEXT(" (effect)") : TEXT(""),
+			bCovers ? TEXT(", covers its middle") : TEXT(""));
+	}
+	for (int32 p = 0; p < Mesh.Parts.Num(); ++p)
+	{
+		const FNifPart& Part = Mesh.Parts[p];
+		UE_LOG(LogCommonwealth, Log, TEXT("  part %d '%s' (parent %d): rest at %s"), p, *Part.Node, Part.Parent, *FVector3f(Part.Rest.Translation).ToString());
+	}
+	// Each sequence: how long, and where the parts it moves start and end (translations).
+	for (const FNifSequence& Q : Mesh.Sequences)
+	{
+		FString Moves;
+		for (const FNifTrack& T : Q.Tracks)
+		{
+			if (T.Translations.Num() < 1 || !Mesh.Parts.IsValidIndex(T.Part)) continue;
+			const FVector3f A = T.Translations[0].Value, B = T.Translations.Last().Value;
+			if (A.Equals(B, 0.5f) && A.Equals(Mesh.Parts[T.Part].Rest.Translation, 0.5f)) continue; // (held at rest)
+			Moves += FString::Printf(TEXT(" [%s z %.0f->%.0f]"), *Mesh.Parts[T.Part].Node, A.Z, B.Z);
+		}
+		UE_LOG(LogCommonwealth, Log, TEXT("  sequence '%s' %.2f..%.2f s, %d tracks:%s"), *Q.Name, Q.StartTime, Q.StopTime, Q.Tracks.Num(), *Moves);
+	}
 }
 
 void ACEPlayerController::nifphysics(const FString& Path)

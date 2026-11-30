@@ -97,6 +97,34 @@ FCEBehaviorRuntime* UCEScriptSubsystem::ObjectGraph(const FFormKey& Reference)
 		return nullptr;
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Object graph for %s: %s -> %s"), *Reference.ToString(), *Project, *Character->BehaviorFilename);
+	// Already posed by a sequence (the opening left the Vault 111 lift up, at Stage5; a script played one before the
+	// graph was wanted): the graph starts in the state that plays it, done, not in its start state, or the next event
+	// finds no way out of the start (and the model snaps back to the start's pose). Stage graphs name their events
+	// after their sequences.
+	ACECellActor* PosedIn = FindCellActor(Reference);
+	const FString Posed = PosedIn ? PosedIn->GetScriptedSequence(Reference) : FString();
+	Runtime->Update(0.f);
+	if (!Posed.IsEmpty() && !Runtime->GetActiveAnimation().Mid(4).TrimStartAndEnd().Equals(Posed, ESearchCase::IgnoreCase))
+	{
+		bool bReached = false;
+		for (const FName& Event : Runtime->KnownEvents())
+		{
+			if (!Event.ToString().Equals(Posed, ESearchCase::IgnoreCase)) continue;
+			Runtime->SendEvent(Event);
+			Runtime->Update(0.f);
+			bReached = Runtime->GetActiveAnimation().Mid(4).TrimStartAndEnd().Equals(Posed, ESearchCase::IgnoreCase);
+			break;
+		}
+		if (bReached)
+		{
+			const FNifSequence* S = Sequences->FindByPredicate([&](const FNifSequence& Q) { return Q.Name.Equals(Posed, ESearchCase::IgnoreCase); });
+			Runtime->Update(S ? FMath::Max(S->StopTime - S->StartTime, 0.f) + 0.05f : 0.05f);
+			Runtime->TakeEmitted(); // (long since raised)
+			ObjectGraphLooks.Add(Reference, Runtime->GetActiveAnimation()); // already shown
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Object graph %s: posed at %s before its graph ran: %s"), *Reference.ToString(), *Posed,
+			bReached ? *FString::Printf(TEXT("graph moved on to %s"), *Runtime->DescribeActive()) : TEXT("no event of that name reaches it; graph starts at its start"));
+	}
 	ObjectGraphs[Reference] = Runtime;
 	return Runtime.Get();
 }

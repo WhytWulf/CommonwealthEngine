@@ -19,10 +19,15 @@ namespace
 	TAutoConsoleVariable<float> CVarRagdollAngularDamping(TEXT("ce.Ragdoll.AngularDamping"), 0.6f, TEXT("Least angular damping of ragdoll bodies: joints settle instead of wobbling."));
 	TAutoConsoleVariable<bool> CVarRagdollLog(TEXT("ce.Ragdoll.Log"), false, TEXT("Logs each ragdoll's bodies and joints as they're built."));
 
-	/** Havok body frame (mesh space, game units) as an Unreal transform in component space. */
-	FTransform BodyTransform(const FHavokBody& B)
+	/**
+	 * The frame a body's shapes and joint frames are in, in component space. ReadNif has already put them in the frame
+	 * of the body's moving part (its node's) or, a skeleton's bones being no parts, in mesh space through the bone's node
+	 * (the body info's own placement is a centre of mass, not where its joints meet): applying that placement again put
+	 * every limb's pivot a metre from its parent's and the solver tore creatures apart.
+	 */
+	FTransform BodyTransform(const FHavokBody& B, const TArray<FTransform>& BoneSpace, int32 Bone)
 	{
-		return CEWorld::ToUnrealTransform(B.Rotation, B.Position, 1.f);
+		return B.Part != INDEX_NONE && BoneSpace.IsValidIndex(Bone) ? BoneSpace[Bone] : FTransform::Identity;
 	}
 
 	/** A joint side's frame (pivot, main axis, reference axis) in its body's frame, as an Unreal transform. */
@@ -80,7 +85,7 @@ UPhysicsAsset* UCEAssetCache::GetRagdoll(const FString& SkeletonPath, const USke
 		const int32 Bone = B.Node.IsEmpty() ? INDEX_NONE : Ref.FindRawBoneIndex(FName(*B.Node));
 		if (Bone == INDEX_NONE || !B.bDynamic || B.Convexes.Num() == 0) continue;
 		if (New->FindBodyIndex(FName(*B.Node)) != INDEX_NONE) continue; // two bodies on one bone: the first
-		BodyInBone[b] = BodyTransform(B) * BoneSpace[Bone].Inverse();
+		BodyInBone[b] = BodyTransform(B, BoneSpace, Bone) * BoneSpace[Bone].Inverse();
 		USkeletalBodySetup* Setup = NewObject<USkeletalBodySetup>(New, NAME_None, RF_Transient);
 		Setup->BoneName = FName(*B.Node);
 		Setup->PhysicsType = PhysType_Default;

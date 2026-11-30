@@ -363,6 +363,9 @@ public:
 	/** Debug: logs the behaviour graph events (containing Filter) of the nearest character whose base editor ID contains Who ("player": the player). */
 	UFUNCTION(Exec)
 	void graphevents(const FString& Who, const FString& Filter = TEXT(""));
+	/** A character's active graph tree (fp 1: the player's first-person graph). */
+	UFUNCTION(Exec)
+	void graphtree(const FString& Who, int32 FirstPerson = 0);
 	/** The attack button, Count times (for test runs): fires or swings what's equipped. */
 	UFUNCTION(Exec)
 	void attack(int32 Count = 1);
@@ -388,6 +391,15 @@ public:
 	/** Lists a mesh's Havok bodies (the node each moves, shape pieces, mass) and joints. */
 	UFUNCTION(Exec)
 	void nifphysics(const FString& Path);
+	/** Lists a model's drawn shapes: name, part, triangles, bounds, material (what collides when its Havok can't be read). */
+	UFUNCTION(Exec)
+	void nifshapes(const FString& Path);
+	/** Every solid surface straight down through game X Y (from Z, 20 m deep): what each is, top first. */
+	UFUNCTION(Exec)
+	void traceat(float X, float Y, float Z);
+	/** A moving reference's parts (a lift, a door): where each is now. */
+	UFUNCTION(Exec)
+	void animparts(const FString& Reference);
 	/** Debug: lists data files (archives + loose) under a prefix with a suffix: counts by extension, then the first Max paths. */
 	/** Debug: plays a sound: a SNDR editor ID or form ("Plugin.esm:hex"), or a data path (sound/... or music/...); "at" = 3D in front of you. */
 	UFUNCTION(Exec)

@@ -861,6 +861,11 @@ void UCEScriptSubsystem::RegisterGameNatives()
 		});
 	}
 	V.RegisterNative(Ref, TEXT("WaitFor3DLoad"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
+	// Teleports: our MoveTo loads where it goes itself (behind the loading screen), so the far side is always "ready".
+	// Scripts poll this before moving the player (a trap's "while !IsTeleportAreaLoaded() Wait(0.1)"): false held them
+	// faded to black for ever.
+	V.RegisterNative(Ref, TEXT("PreloadTargetArea"), [](FNativeCall&) {});
+	V.RegisterNative(Ref, TEXT("IsTeleportAreaLoaded"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
 
 	// From the reference's record.
 	auto ReadRef = [this](const FFormKey& Form, FRecordData& Out)

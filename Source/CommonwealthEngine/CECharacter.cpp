@@ -72,6 +72,7 @@ namespace
 	TAutoConsoleVariable<float> CVarLookAtRange(TEXT("ce.AI.LookAtRange"), 500.f, TEXT("How near (cm) a player must be for an NPC to look at them."));
 	TAutoConsoleVariable<bool> CVarLookAtLog(TEXT("ce.AI.LookAtLog"), false, TEXT("Log the bones NPCs turn to look at the player (each second)."));
 	TAutoConsoleVariable<float> CVarFirstPersonBob(TEXT("ce.Camera.FirstPersonBob"), 1.f, TEXT("How much the first-person arms bob and sway with the body's chest as it walks and runs (0 = held still at the eye)."));
+	TAutoConsoleVariable<float> CVarFallDelay(TEXT("ce.Anim.FallDelay"), 0.3f, TEXT("Seconds off the ground (not jumping) before the graphs are told of a fall."));
 	TAutoConsoleVariable<bool> CVarFirstPersonCameraBone(TEXT("ce.Camera.FirstPersonCameraBone"), true, TEXT("First-person arms follow their rig's Camera node as animations turn it (the view stays put; the arms move)."));
 	TAutoConsoleVariable<bool> CVarFirstPersonFurnitureCamera(TEXT("ce.Camera.FirstPersonFurnitureCamera"), true, TEXT("In furniture only the first person animates, look through the first-person rig's animated Camera node (as the game does)."));
 	TAutoConsoleVariable<bool> CVarFirstPersonLog(TEXT("ce.Camera.FirstPersonLog"), false, TEXT("Log where the first-person arms are placed (each second)."));
@@ -420,6 +421,14 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 	if (!bHeadView && bFirstPersonShown) ShowFirstPerson(false);
 	if (bHeadView)
 	{
+		// The view hangs from the body's head, and the body is hidden from its owner: an unrendered mesh's bones are
+		// never worked out (only its shadow draws it, and where it casts none, at first or under no shadowing light, the
+		// head is at the mesh's origin and the view on the floor). The viewer's own body always works them out.
+		if (GetMesh()->VisibilityBasedAnimTickOption != EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones)
+		{
+			GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+			GetMesh()->RefreshBoneTransforms();
+		}
 		// Position only: the head's place in the actor's (yaw-only) frame, low-pass filtered so the gait's bob and
 		// sway don't reach the view; the view's rotation is the player's alone. Leans and crouches still carry it.
 		const FTransform Frame(FRotator(0.0, GetActorRotation().Yaw, 0.0), GetActorLocation());
@@ -1869,7 +1878,11 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 
 	// Events on changes of state, as the game's movement sends them.
 	const bool bSwimming = Move->IsSwimming();
-	const bool bFalling = Move->IsFalling() && !bNoClip;
+	// Off the ground: a jump at once; a drop only once it lasts (stepping off a kerb, or put down a hand's width above
+	// the floor on arriving somewhere, is no fall: a fall and landing there was the "jump" a player saw on spawning).
+	const bool bAirborne = Move->IsFalling() && !bNoClip;
+	AirborneFor = bAirborne ? AirborneFor + FMath::Min(DeltaSeconds, 0.05f) : 0.f; // (a loading hitch is one frame, not a fall)
+	const bool bFalling = bAirborne && (bBehaviorFalling || Velocity.Z > 100.0 || AirborneFor >= CVarFallDelay.GetValueOnGameThread());
 	const bool bMoving = Speed > (bBehaviorMoving ? 5.f : 15.f);
 	const bool bSprinting = bMoving && Speed > (bBehaviorSprinting ? 380.f : 420.f);
 	B.SetInt(TEXT("iSyncIdleLocomotion"), bMoving ? 1 : 0);
@@ -1898,8 +1911,10 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		const FName Land(bMoving ? TEXT("jumpLandToRun") : TEXT("jumpLand"));
 		auto InAir = [](const FCEBehaviorRuntime& G)
 		{
+			// (Already landing is landed: told again, the landing starts over each frame and never plays.)
 			const FString Active = G.DescribeActive();
-			return Active.Contains(TEXT("jump"), ESearchCase::IgnoreCase) || Active.Contains(TEXT("fall"), ESearchCase::IgnoreCase);
+			return (Active.Contains(TEXT("jump"), ESearchCase::IgnoreCase) || Active.Contains(TEXT("fall"), ESearchCase::IgnoreCase))
+				&& !Active.Contains(TEXT("land"), ESearchCase::IgnoreCase);
 		};
 		if (InAir(B) && B.WouldAnswer(Land)) B.SendEvent(Land);
 		else if (FirstPerson && InAir(*FirstPerson) && FirstPerson->WouldAnswer(Land)) FirstPerson->SendEvent(Land);
@@ -4268,6 +4283,12 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 	}
 }
 
+
+FString ACECharacter::DescribeGraphTree(bool bFirstPerson) const
+{
+	const FCEBehaviorRuntime* Graph = bFirstPerson ? FirstPerson.Get() : Behavior.Get();
+	return Graph ? Graph->DescribeTree() : FString(TEXT("(no graph)"));
+}
 
 FString ACECharacter::DescribeGraphEvents(const FString& Filter) const
 {

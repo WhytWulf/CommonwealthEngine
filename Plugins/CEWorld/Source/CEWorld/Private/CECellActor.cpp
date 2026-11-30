@@ -2261,6 +2261,12 @@ TArray<FString> ACECellActor::GetPartNames(const FFormKey& Reference) const
 	return Names;
 }
 
+FString ACECellActor::GetScriptedSequence(const FFormKey& Reference) const
+{
+	const FAnimatedInstance* Instance = Animated.FindByPredicate([&](const FAnimatedInstance& A) { return A.Reference == Reference; });
+	return Instance && Instance->bScripted && Instance->Pose ? Instance->Pose->Name : FString();
+}
+
 bool ACECellActor::PoseParts(const FFormKey& Reference, const TMap<FName, FTransform>& Locals)
 {
 	FAnimatedInstance* Instance = Animated.FindByPredicate([&](const FAnimatedInstance& A) { return A.Reference == Reference; });
@@ -3244,6 +3250,29 @@ TArray<FBox> ACECellActor::GetDoorBoxes() const
 	return Out;
 }
 
+TArray<FString> ACECellActor::DescribeAnimatedParts(const FFormKey& Reference) const
+{
+	TArray<FString> Lines;
+	for (const FAnimatedInstance& A : Animated)
+	{
+		if (A.Reference != Reference || !A.Model) continue;
+		for (int32 p = 0; p < A.Parts.Num() && p < A.Model->Parts.Num(); ++p)
+		{
+			const UStaticMeshComponent* C = A.Parts[p];
+			if (!C)
+			{
+				Lines.Add(FString::Printf(TEXT("part %d '%s': nothing drawn"), p, *A.Model->Parts[p].Node));
+				continue;
+			}
+			const FBox Box = C->Bounds.GetBox();
+			Lines.Add(FString::Printf(TEXT("part %d '%s': at game %.0f %.0f %.0f, rot %s, bounds z %.0f..%.0f, %s"), p, *A.Model->Parts[p].Node,
+				C->GetComponentLocation().X * 0.7, -C->GetComponentLocation().Y * 0.7, C->GetComponentLocation().Z * 0.7, *C->GetComponentRotation().ToString(),
+				Box.Min.Z * 0.7, Box.Max.Z * 0.7, C->IsCollisionEnabled() ? TEXT("solid") : TEXT("not solid")));
+		}
+	}
+	return Lines;
+}
+
 FString ACECellActor::Describe(const FHitResult& Hit) const
 {
 	const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
@@ -3267,8 +3296,15 @@ FString ACECellActor::Describe(const FHitResult& Hit) const
 	}
 	FString Type = TEXT("????");
 	for (int32 c = 0; c < 4; ++c) Type[c] = TCHAR((Item.BaseType >> (8 * c)) & 0xFF);
-	return FString::Printf(TEXT("ref %s (last changed by %s) in cell %s, base %s %s (from %s), mesh %s, collision %s"), *Item.Reference.ToString(), *RefPlugin,
-		*LoadedCell.ToString(), *Type, *Item.Base.ToString(), *BasePlugin, *Item.MeshPath,
+	// A moving part (a lift's floor, a hatch): which node of the model.
+	FString PartNote;
+	for (const FAnimatedInstance& A : Animated)
+	{
+		const int32 p = A.Parts.IndexOfByKey(Hit.GetComponent());
+		if (p != INDEX_NONE && A.Model && A.Model->Parts.IsValidIndex(p)) { PartNote = FString::Printf(TEXT(", moving part %d '%s'"), p, *A.Model->Parts[p].Node); break; }
+	}
+	return FString::Printf(TEXT("ref %s (last changed by %s) in cell %s, base %s %s (from %s), mesh %s%s, collision %s"), *Item.Reference.ToString(), *RefPlugin,
+		*LoadedCell.ToString(), *Type, *Item.Base.ToString(), *BasePlugin, *Item.MeshPath, *PartNote,
 		Subsystem ? *Subsystem->GetAssetCache()->DescribeCollision(Item.MeshPath) : TEXT("?"));
 }
 

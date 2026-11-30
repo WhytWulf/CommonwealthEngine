@@ -312,6 +312,9 @@ float FCEBehaviorRuntime::Duration(FRef R)
 		}
 		// User-controlled clips (time set by a variable, e.g. the camera pitch offset) don't play, so don't sync.
 		if (N.Mode == 2) return 0.f;
+		// Nor do one-shots (a stance's transition, an attack): only cycles keep step with each other; a synced blend
+		// would stretch a 1 s stand-to-sneak over the 9.5 s camera idle beside it.
+		if (N.Mode == 0) return 0.f;
 		const float Length = S.Clip ? FMath::Max(0.f, S.Clip->Duration - N.CropStart - N.CropEnd) : 0.f;
 		const float Speed = FMath::Abs(Bound(R, N.Bindings, TEXT("playbackSpeed"), N.PlaybackSpeed));
 		return Speed > KINDA_SMALL_NUMBER ? Length / Speed : 0.f;
@@ -966,6 +969,40 @@ int32 FCEBehaviorRuntime::Build(FRef R, FCEBehaviorPose& Out) const
 		return Children.Num() ? Build(Children[0], Out) : RefPose();
 	}
 	}
+}
+
+FString FCEBehaviorRuntime::DescribeTree() const
+{
+	FString Out;
+	if (Graphs.Num() == 0) return Out;
+	TFunction<void(FRef, int32)> Visit = [&](FRef R, int32 Depth)
+	{
+		if (Depth > 40) return;
+		const FHkbNode& N = Node(R);
+		const FNodeState& S = State(R);
+		FString Line = FString::Printf(TEXT("\n%s%s '%s'"), *FString::ChrN(Depth * 2, TEXT(' ')), *N.Class, *N.Name);
+		if (N.Type == EHkbNodeType::Clip) Line += FString::Printf(TEXT(" %s mode %d at %.2f/%.2f%s"), *FPaths::GetBaseFilename(N.Animation), N.Mode, S.Time, S.Clip ? S.Clip->Duration : 0.f,
+			S.Clip && S.Clip->IsAdditive() ? TEXT(" (additive)") : TEXT(""));
+		if (N.Type == EHkbNodeType::Blender)
+		{
+			TArray<float> W;
+			ChildWeights(R, W);
+			Line += FString::Printf(TEXT(" flags %d weights"), N.BlenderFlags);
+			for (int32 i = 0; i < W.Num(); ++i) Line += FString::Printf(TEXT(" %.2f%s"), W[i], N.Children.IsValidIndex(i) && N.Children[i].BoneWeights.Num() ? TEXT("(bw)") : TEXT(""));
+		}
+		if (N.Type == EHkbNodeType::Layers)
+		{
+			Line += TEXT(" layers");
+			for (int32 i = 0; i < N.Children.Num(); ++i) Line += FString::Printf(TEXT(" %.2f%s"), S.LayerWeight.IsValidIndex(i) ? S.LayerWeight[i] : -1.f, N.Children[i].BoneWeights.Num() ? TEXT("(bw)") : TEXT(""));
+		}
+		if (N.Type == EHkbNodeType::StateMachine && N.States.IsValidIndex(S.State)) Line += TEXT(" -> ") + N.States[S.State].Name;
+		Out += Line;
+		TArray<FRef> Children;
+		Active(R, Children);
+		for (const FRef C : Children) Visit(C, Depth + 1);
+	};
+	Visit({ 0, Graphs[0].Data->Root }, 0);
+	return Out;
 }
 
 void FCEBehaviorRuntime::BuildPose(FCEBehaviorPose& Out) const

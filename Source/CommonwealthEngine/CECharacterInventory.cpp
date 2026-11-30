@@ -11,9 +11,11 @@
 #include "HAL/IConsoleManager.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/ItemRecords.h"
+#include "CEData/RenderRecords.h"
 #include "CEWorld/CEAssetCache.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CEInventory.h"
 #include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
@@ -33,8 +35,28 @@ namespace
 void ACECharacter::AddItem(const FFormKey& Item, int32 Count)
 {
 	if (!HasAuthority() || Item.IsNull() || Count <= 0) return;
+	// A leveled item list (a start's "plenty of gear" kit, a reward list) is rolled here, at this character's level:
+	// what it gives goes in, not the list itself.
+	const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+	const FFormDatabase::FLocation* Where = Data ? Data->GetDatabase().Find(Item) : nullptr;
+	if (Where && Where->Type == CEData::MakeTag("LVLI"))
+	{
+		const uint32 Seed = HashCombine(GetTypeHash(Item), uint32(FPlatformTime::Cycles()));
+		const TArray<FCEInventoryItem> Rolled = CEWorld::RollInventoryEntry(*Data, Item, Count, Seed, GetActorLevel());
+		for (const FCEInventoryItem& R : Rolled) CEWorld::AddToInventory(Inventory, R.Item.ToKey(), R.Count);
+		UE_LOG(LogCEWorld, Log, TEXT("%s: leveled list %s gives %d kinds of item"), *GetScriptReference().ToString(), *Item.ToString(), Rolled.Num());
+		++InventoryRevision;
+		return;
+	}
 	CEWorld::AddToInventory(Inventory, Item, Count);
 	++InventoryRevision;
+}
+
+const FFormKey& ACECharacter::PipboyItem()
+{
+	// The game's Pip-Boy: an armour, but worn by the engine (ShowPipboy), not drawn as apparel.
+	static const FFormKey Pipboy = CEData::ParseFormKey(TEXT("Fallout4.esm:021B3B"));
+	return Pipboy;
 }
 
 int32 ACECharacter::RemoveItem(const FFormKey& Item, int32 Count)
@@ -48,6 +70,7 @@ int32 ACECharacter::RemoveItem(const FFormKey& Item, int32 Count)
 
 bool ACECharacter::IsEquipped(const FFormKey& Item) const
 {
+	if (!Item.IsNull() && Item == PipboyItem()) return HasPipboy();
 	return !Item.IsNull() && (EquippedWeapon.ToKey() == Item || Appearance.Worn.Contains(FCEFormRef(Item)));
 }
 
@@ -58,6 +81,13 @@ bool ACECharacter::EquipItem(const FFormKey& Item, FString* OutError)
 	const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
 	if (!Data) return Fail(TEXT("no game data"));
 	if (CEWorld::InventoryCount(Inventory, Item) <= 0) return Fail(FString::Printf(TEXT("%s isn't carried"), *Item.ToString()));
+	// Equipping the Pip-Boy (a start mod handing it over) straps it on the arm.
+	if (Item == PipboyItem())
+	{
+		if (IsNpc()) return Fail(TEXT("only players wear the Pip-Boy"));
+		SetPipboyHidden(false);
+		return true;
+	}
 	FItemRecordInfo Info;
 	if (!CEWorld::ReadItem(*Data, Item, Info)) return Fail(FString::Printf(TEXT("%s isn't an item"), *Item.ToString()));
 	if (Info.Kind == EItemKind::Weapon) CEWorld::ApplyWeaponMods(*Data, Info, Item == GetEquippedWeapon() ? GetAttachedWeaponMods() : TArray<FFormKey>());
@@ -100,6 +130,11 @@ bool ACECharacter::EquipItem(const FFormKey& Item, FString* OutError)
 void ACECharacter::UnequipItem(const FFormKey& Item)
 {
 	if (!HasAuthority() || Item.IsNull()) return;
+	if (Item == PipboyItem())
+	{
+		if (!IsNpc()) SetPipboyHidden(true);
+		return;
+	}
 	if (EquippedWeapon.ToKey() == Item)
 	{
 		const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);

@@ -331,6 +331,20 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			else Body->RemoveItem(Item, -Count);
 			return true;
 		};
+		// Scripts' EquipItem / UnequipItem (a start mod dressing the player, handing over the Pip-Boy): the real thing.
+		Scripts->EquipCharacterItem = [Find](const FFormKey& Reference, const FFormKey& Item, bool bEquip)
+		{
+			ACECharacter* Body = Find(Reference);
+			if (!Body || !Body->HasAuthority()) return false;
+			if (!bEquip)
+			{
+				Body->UnequipItem(Item);
+				return true;
+			}
+			FString Error;
+			if (!Body->EquipItem(Item, &Error)) UE_LOG(LogCommonwealth, Log, TEXT("Scripts: %s can't equip %s: %s"), *Reference.ToString(), *Item.ToString(), *Error);
+			return true;
+		};
 		Scripts->CountCharacterItem = [Find](const FFormKey& Reference, const FFormKey& Item) -> int32
 		{
 			const ACECharacter* Body = Find(Reference);

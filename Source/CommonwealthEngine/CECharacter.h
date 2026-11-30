@@ -116,6 +116,10 @@ public:
 
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInput) override;
 	virtual void Tick(float DeltaSeconds) override;
+	/** Sneaking keeps the capsule's size; the body is placed by UpdateBody, not moved by Unreal's crouch (which puts the
+	 *  mesh where the class default has it: at the capsule's middle, 91 cm up, until the next crouch). */
+	virtual void OnStartCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust) override;
+	virtual void OnEndCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust) override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	virtual void CalcCamera(float DeltaTime, struct FMinimalViewInfo& OutResult) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
@@ -128,6 +132,8 @@ public:
 	FString DescribeBehavior() const;
 	/** The behaviour graphs' events containing Filter (for logs). */
 	FString DescribeGraphEvents(const FString& Filter) const;
+	/** The body's (or first-person) graph's active tree, for the console. */
+	FString DescribeGraphTree(bool bFirstPerson) const;
 
 	/** Water surface Z (cm) over the character's position, if it stands in loaded cell water. */
 	TOptional<double> WaterSurface() const;
@@ -277,6 +283,8 @@ public:
 	int32 RemoveItem(const FFormKey& Item, int32 Count = 1);
 	/** Server: equips a carried item (apparel goes on, replacing what shares its slots; a weapon is equipped and drawn). */
 	bool EquipItem(const FFormKey& Item, FString* OutError = nullptr);
+	/** The game's Pip-Boy item (Fallout4.esm:021B3B): equipping it puts it on a player's arm. */
+	static const FFormKey& PipboyItem();
 	/** Server: takes a worn item off, or unequips the weapon. */
 	void UnequipItem(const FFormKey& Item);
 	/** Takes off everything worn and holsters the weapon away (Actor.UnequipAll). */
@@ -1268,6 +1276,8 @@ private:
 	void FitCapsuleToSkeleton(const FString& Skeleton, bool bFlying);
 	/** Seconds after landing in which a graph still in its jump or fall state is told again that it landed. */
 	float LandRetry = 0.f;
+	/** Seconds off the ground (a short drop is no fall: see UpdateAnimation). */
+	float AirborneFor = 0.f;
 	/** When a walking NPC held at a low edge may next be lifted onto it. */
 	double StepAssistAt = 0.0;
 	/** The packages its quest aliases gave it (in AiPackages after the scene's), as forms and how many resolved. */

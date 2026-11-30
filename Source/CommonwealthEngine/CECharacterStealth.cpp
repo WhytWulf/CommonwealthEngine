@@ -45,6 +45,18 @@ void ACECharacter::SneakPressed()
 	SetSneaking(!GetCharacterMovement()->bWantsToCrouch);
 }
 
+void ACECharacter::OnStartCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust)
+{
+	RecalculateBaseEyeHeight();
+	K2_OnStartCrouch(HalfHeightAdjust, ScaledHalfHeightAdjust);
+}
+
+void ACECharacter::OnEndCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust)
+{
+	RecalculateBaseEyeHeight();
+	K2_OnEndCrouch(HalfHeightAdjust, ScaledHalfHeightAdjust);
+}
+
 void ACECharacter::SetSneaking(bool bOn)
 {
 	// The owner's wish travels to the server with its moves (Unreal's crouch flag); NPCs crouch on the server.
