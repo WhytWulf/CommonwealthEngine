@@ -25,6 +25,8 @@
 #include "Engine/SkyLight.h"
 #include "Engine/Light.h"
 #include "EngineUtils.h"
+#include "GameFramework/Character.h"
+#include "Components/CapsuleComponent.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
@@ -3427,8 +3429,85 @@ bool ACECellActor::HasWaterAt(const FVector& Location) const
 	return Depth > 0.f;
 }
 
+void ACECellActor::SetWaterFrozen(bool bFrozen)
+{
+	if (bFrozen == bWaterFrozen) return;
+	if (bFrozen && GetWorld())
+	{
+		// Anyone in the water as it freezes ends up on the ice, not in it (the server moves them; clients follow).
+		for (TActorIterator<ACharacter> It(GetWorld()); It; ++It)
+		{
+			ACharacter* Who = *It;
+			if (!Who->HasAuthority() || !Who->GetCapsuleComponent()) continue;
+			const double Half = Who->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+			const FVector Feet = Who->GetActorLocation() - FVector(0, 0, Half);
+			double Surface = 0.0;
+			const FWaterType* Type = nullptr;
+			if (!FindWaterAt(Feet, Surface, Type)) continue;
+			Who->SetActorLocation(FVector(Feet.X, Feet.Y, Surface + Half + 5.0), false, nullptr, ETeleportType::TeleportPhysics);
+			UE_LOG(LogCEWorld, Log, TEXT("Ice: %s lifted onto the ice (was %.0f cm under)"), *Who->GetName(), Surface - Feet.Z);
+		}
+	}
+	bWaterFrozen = bFrozen;
+	if (bFrozen && !bIceBuilt)
+	{
+		bIceBuilt = true;
+		constexpr double Thickness = 30.0; // cm, below the surface
+		auto AddIce = [this](const FTransform& Transform, const FVector& Extent)
+		{
+			UBoxComponent* Box = NewObject<UBoxComponent>(this);
+			Box->SetBoxExtent(Extent, false);
+			Box->SetMobility(EComponentMobility::Static);
+			Box->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+			Box->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Box->SetHiddenInGame(true);
+			Box->SetupAttachment(RootComponent);
+			Box->SetWorldTransform(Transform);
+			Box->RegisterComponent();
+			IceBoxes.Add(Box);
+		};
+		// The cell's water: a box per run of wet quads along each row (the quads the water mesh draws).
+		if (WaterHeightCm.IsSet() && WaterDepths.Num() == FLandData::Size * FLandData::Size)
+		{
+			constexpr int32 N = FLandData::Size;
+			const double Z = WaterHeightCm.GetValue() - Thickness * 0.5;
+			for (int32 r = 0; r + 1 < N; ++r)
+			{
+				for (int32 c = 0; c + 1 < N;)
+				{
+					if (!CEData::IsWaterQuadWet(WaterDepths, r, c, 48.f)) { ++c; continue; }
+					int32 End = c;
+					while (End + 1 < N - 1 && CEData::IsWaterQuadWet(WaterDepths, r, End + 1, 48.f)) ++End;
+					const FVector A = CEWorld::ToUnrealPosition(FVector3f(WaterOrigin.X + c * FLandData::Spacing, WaterOrigin.Y + r * FLandData::Spacing, 0.f));
+					const FVector B = CEWorld::ToUnrealPosition(FVector3f(WaterOrigin.X + (End + 1) * FLandData::Spacing, WaterOrigin.Y + (r + 1) * FLandData::Spacing, 0.f));
+					const FVector Min(FMath::Min(A.X, B.X), FMath::Min(A.Y, B.Y), Z), Max(FMath::Max(A.X, B.X), FMath::Max(A.Y, B.Y), Z);
+					AddIce(FTransform((Min + Max) * 0.5), FVector((Max.X - Min.X) * 0.5, (Max.Y - Min.Y) * 0.5, Thickness * 0.5));
+					c = End + 1;
+				}
+			}
+		}
+		// Placed water (ponds, creeks): a slab under each surface, in its own frame.
+		for (const FPlacedWaterSurface& W : PlacedWaterSurfaces)
+		{
+			const FVector Scale = W.Transform.GetScale3D().GetAbs();
+			const double LocalThickness = Thickness / FMath::Max(Scale.Z, 0.01);
+			const FVector Centre(W.LocalBox.GetCenter().X, W.LocalBox.GetCenter().Y, W.LocalBox.Max.Z - LocalThickness * 0.5);
+			FTransform T = W.Transform;
+			T.SetLocation(W.Transform.TransformPosition(Centre));
+			AddIce(T, FVector(W.LocalBox.GetExtent().X, W.LocalBox.GetExtent().Y, LocalThickness * 0.5));
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Ice: %s frozen over with %d slabs"), *GetName(), IceBoxes.Num());
+	}
+	for (UBoxComponent* Box : IceBoxes)
+	{
+		if (Box) Box->SetCollisionEnabled(bFrozen ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+	}
+}
+
 bool ACECellActor::FindWaterAt(const FVector& Location, double& OutSurface, const FWaterType*& OutType, double MaxDepth) const
 {
+	// Frozen: ice, not water (nothing to swim in or under).
+	if (bWaterFrozen) return false;
 	bool bFound = false;
 	if (const TOptional<double> Cell = WaterSurfaceAt(Location); Cell.IsSet() && Location.Z < Cell.GetValue())
 	{

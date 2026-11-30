@@ -332,7 +332,15 @@ private:
 		FWaterType Type;
 	};
 	TArray<FPlacedWaterSurface> PlacedWaterSurfaces;
+	/** Frozen (the world weather's Winter): solid ice over the water (made on first freeze), and no water to swim in. */
+	bool bWaterFrozen = false;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UBoxComponent>> IceBoxes;
+	bool bIceBuilt = false;
 public:
+	/** Freezes (or thaws) the cell's water: walkable ice at the surface, no swimming. Cheap when unchanged. */
+	void SetWaterFrozen(bool bFrozen);
+	bool IsWaterFrozen() const { return bWaterFrozen; }
 	const TOptional<double>& GetWaterHeight() const { return WaterHeightCm; }
 	/** The cell water's type (colours, fog, flow); meaningful when GetWaterHeight is set. */
 	const FWaterType& GetWaterType() const { return WaterType; }

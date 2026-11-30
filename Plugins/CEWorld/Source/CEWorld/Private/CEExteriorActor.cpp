@@ -1199,6 +1199,12 @@ void ACEExteriorActor::ApplyWorldLook()
 		Look = FLinearColor(1.f, 0.f, 0.f, 0.f);
 	}
 	Instance->SetVectorParameterValue(TEXT("World"), Look);
+	// The ice the look shows is solid underfoot.
+	const bool bFrozen = Look.B >= 0.5f;
+	for (const TPair<FIntPoint, TObjectPtr<ACECellActor>>& Cell : Cells)
+	{
+		if (Cell.Value) Cell.Value->SetWaterFrozen(bFrozen);
+	}
 }
 
 bool ACEExteriorActor::ClimateHas(const FFormKey& Weather) const
