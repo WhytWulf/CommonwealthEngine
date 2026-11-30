@@ -804,9 +804,11 @@ TSharedPtr<const FCEAnimClip> UCEAssetCache::GetAnimation(const FString& Animati
 	if (const FString Dump = CVarDumpClip.GetValueOnGameThread(); !Dump.IsEmpty() && AnimationPath.Contains(Dump))
 	{
 		// The first frame of each track against the skeleton's rest pose (game space, bone-local).
-		for (int32 t = 0; t < Anim.NumTracks && t < 12; ++t)
+		// (The first dozen, and every helper bone: "_skin" ones a body's weighted to.)
+		for (int32 t = 0; t < Anim.NumTracks; ++t)
 		{
 			const int32 Bone = Anim.TrackToBone[t];
+			if (t >= 12 && !(Skeleton->Bones.IsValidIndex(Bone) && Skeleton->Bones[Bone].EndsWith(TEXT("_skin")))) continue;
 			const FTransform3f& F = Anim.Pose(0, t);
 			const FTransform3f Rest = Skeleton->ReferencePose.IsValidIndex(Bone) ? Skeleton->ReferencePose[Bone] : FTransform3f::Identity;
 			const FTransform3f& Mid = Anim.Pose(Anim.NumFrames / 2, t);

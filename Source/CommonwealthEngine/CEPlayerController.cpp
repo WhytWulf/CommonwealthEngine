@@ -2641,6 +2641,25 @@ void ACEPlayerController::lookatnpc(const FString& Who)
 		Bones += FString::Printf(TEXT(" %s=%.0f"), *Body->GetMesh()->GetBoneName(b).ToString(), Body->GetMesh()->GetBoneTransform(b, FTransform::Identity).GetLocation().Z);
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("lookatnpc %s: bone heights%s"), *Who, *Bones);
+	// The spine to the head (where a body's torso and head hang), each mesh's own: position and scale.
+	TArray<USkeletalMeshComponent*> Parts;
+	Body->GetComponents(Parts);
+	for (const USkeletalMeshComponent* Part : Parts)
+	{
+		if (!Part->GetSkeletalMeshAsset()) continue;
+		FString Chain;
+		for (int32 b = 0; b < Part->GetNumBones(); ++b)
+		{
+			const FString Name = Part->GetBoneName(b).ToString();
+			if (!Name.Contains(TEXT("Spine")) && !Name.Contains(TEXT("Chest")) && !Name.Contains(TEXT("Neck")) && !Name.Equals(TEXT("HEAD"), ESearchCase::IgnoreCase) && !Name.Contains(TEXT("Hunch"))) continue;
+			const FTransform T = Part->GetBoneTransform(b, FTransform::Identity);
+			const TArray<FTransform>& Rest = Part->GetSkeletalMeshAsset()->GetRefSkeleton().GetRefBonePose();
+			Chain += FString::Printf(TEXT(" %s=(%s s%.2f rest s%.2f)"), *Name, *T.GetLocation().ToCompactString(), T.GetScale3D().GetMax(),
+				Rest.IsValidIndex(b) ? Rest[b].GetScale3D().GetMax() : -1.0);
+		}
+		UE_LOG(LogCommonwealth, Log, TEXT("lookatnpc %s: %s (%d bones, leader %s):%s"), *Who, *GetNameSafe(Part->GetSkeletalMeshAsset()), Part->GetNumBones(),
+			*GetNameSafe(Part->LeaderPoseComponent.Get()), *Chain);
+	}
 	// What hangs from its bones (held objects, art objects), and how high above its feet.
 	TArray<UStaticMeshComponent*> Held;
 	Body->GetComponents(Held);

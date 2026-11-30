@@ -378,7 +378,9 @@ bool CEData::DecodeNpc(const FRecordData& R, FNpcInfo& Out)
 		if (R.Read(MakeTag("PNAM"), 0, Id, i) && Id != 0) Out.HeadParts.Add(R.ResolveFormId(Id));
 	}
 	FVector3f W;
-	if (R.Read(MakeTag("MWGT"), 0, W)) Out.Weights = W;
+	// (Creatures' records say FLT_MAX for each: no body shape. Kept at the default then.)
+	if (R.Read(MakeTag("MWGT"), 0, W) && FMath::IsFinite(W.X) && FMath::IsFinite(W.Y) && FMath::IsFinite(W.Z)
+		&& FMath::Abs(W.X) < 100.f && FMath::Abs(W.Y) < 100.f && FMath::Abs(W.Z) < 100.f) Out.Weights = W;
 	R.Read(MakeTag("ACBS"), 14, Out.TemplateFlags);
 	CEData::DecodeDefaultTemplateMods(R, Out.TemplateMods);
 	Out.DefaultTemplate = R.GetFormKey(MakeTag("TPLT"));

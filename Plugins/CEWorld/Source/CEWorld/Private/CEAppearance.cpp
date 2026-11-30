@@ -284,9 +284,11 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	};
 	// Body shape: the race's bone scales for the weights (normalised: they're a point in the thin-muscular-large triangle).
 	{
+		// (No usable shape, as creatures' "unset" FLT_MAX: the race's default.)
 		FVector3f W = Appearance.Weights.ComponentMax(FVector3f::ZeroVector);
+		if (!(W.X < 100.f && W.Y < 100.f && W.Z < 100.f)) W = RaceInfo.DefaultWeights[Appearance.bFemale ? 1 : 0].ComponentMax(FVector3f::ZeroVector);
 		const float Sum = W.X + W.Y + W.Z;
-		W = Sum > 1e-4f ? W / Sum : FVector3f(1.f / 3.f);
+		W = Sum > 1e-4f && Sum < 300.f ? W / Sum : FVector3f(1.f / 3.f);
 		for (const FRaceBoneScale& Scale : RaceInfo.BoneScales[Appearance.bFemale ? 1 : 0])
 		{
 			Out.BoneScales.Emplace(Scale.Bone, Scale.For(W));
