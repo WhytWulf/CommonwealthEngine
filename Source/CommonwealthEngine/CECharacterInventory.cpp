@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The character's inventory, equipping, and the weapon in its hand.
+#include "CEWorld/CEBehaviorRuntime.h"
 #include "CECharacter.h"
 #include "CommonwealthEngine.h"
 #include "CEWorld/CEScriptSubsystem.h"
@@ -22,6 +23,8 @@
 
 namespace
 {
+	TAutoConsoleVariable<bool> CVarDrawAnimsLog(TEXT("ce.Anim.DrawHolsterLog"), false, TEXT("Log holstering's graph checks."));
+	TAutoConsoleVariable<bool> CVarDrawAnims(TEXT("ce.Anim.DrawHolster"), true, TEXT("Characters play their weapon's draw and holster clips (else the stance just changes)."));
 	TAutoConsoleVariable<bool> CVarDrawWeapon(TEXT("ce.Weapon.Draw"), true, TEXT("Show the equipped weapon in the hand while it's drawn."));
 
 	TSharedPtr<const FCEGameData> GameDataOf(const AActor& Actor)
@@ -379,7 +382,39 @@ void ACECharacter::UpdateWeapon()
 			Part->SetOwnerNoSee(bFirstPersonShown);
 		}
 	}
-	const bool bShow = bWeaponDrawn && CVarDrawWeapon.GetValueOnGameThread();
+	const double Now = GetWorld()->GetTimeSeconds();
+	// Holstering: as the game does it, the drawn graph plays the weapon's unequip clip (unEquip; first person's and the
+	// body's) and the stance changes once it's put away (its weaponSheathe), or at once if neither graph takes it.
+	static const FName UnEquip(TEXT("unEquip"));
+	if (!bWeaponDrawn && bBehaviorDrawn && Weapon == BehaviorWeapon && !bModsChanged && Behavior && !bHolstering && !bHolsterDone && CVarDrawAnims.GetValueOnGameThread())
+	{
+		const bool bBody = Behavior->WouldAnswer(UnEquip), bFirst = FirstPerson.IsValid() && FirstPerson->WouldAnswer(UnEquip);
+		if (CVarDrawAnimsLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Holster %s: unEquip body %d first person %d"), *GetName(), int32(bBody), int32(bFirst));
+		if (bBody || bFirst)
+		{
+			Behavior->SendEvent(UnEquip);
+			bHolstering = true;
+			HolsterStartedAt = Now;
+			HolsterUntil = Now + 2.2;
+			HolsterSheathedAt = -1.0;
+		}
+	}
+	if (bHolstering && !bHolsterDone && !bWeaponDrawn)
+	{
+		bWeaponDirty = true; // looked at each frame until it's put away
+		const bool bVisible = HolsterSheathedAt < 0.0 && CVarDrawWeapon.GetValueOnGameThread();
+		for (UStaticMeshComponent* Part : WeaponParts) if (Part) Part->SetVisibility(bVisible);
+		for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetVisibility(bVisible);
+		return;
+	}
+	bHolstering = bHolsterDone = false;
+	bool bShow = bWeaponDrawn && CVarDrawWeapon.GetValueOnGameThread();
+	// Drawing: hidden until the hand reaches it (the draw clip's weaponDraw), or a moment if the clip has none.
+	if (bDrawPending && bWeaponDrawn)
+	{
+		if (Now < DrawShowAt) { bShow = false; bWeaponDirty = true; }
+		else bDrawPending = false;
+	}
 	for (UStaticMeshComponent* Part : WeaponParts) if (Part) Part->SetVisibility(bShow);
 	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetVisibility(bShow);
 	for (int32 i = 0; i < FirstPersonScopeComponents.Num(); ++i)
@@ -387,7 +422,22 @@ void ACECharacter::UpdateWeapon()
 		if (UStaticMeshComponent* Part = FirstPersonScopeComponents[i]) Part->SetVisibility(bShow && !FirstPersonScopeParts[i].bHidden);
 	}
 	// The behaviour graph follows: the weapon's subgraph while drawn, the movement type while holstered.
-	if (Weapon != BehaviorWeapon || bWeaponDrawn != bBehaviorDrawn || bModsChanged) BuildBehavior();
+	if (Weapon != BehaviorWeapon || bWeaponDrawn != bBehaviorDrawn || bModsChanged)
+	{
+		const bool bDrawing = bWeaponDrawn && !bBehaviorDrawn && Behavior.IsValid();
+		BuildBehavior();
+		// Drawn from holstered: the weapon graph's equip clip (the hand takes it from the holster).
+		static const FName WeapEquip(TEXT("weapEquip"));
+		if (bDrawing && Behavior && CVarDrawAnims.GetValueOnGameThread() && Behavior->WouldAnswer(WeapEquip))
+		{
+			Behavior->SendEvent(WeapEquip);
+			bDrawPending = true;
+			DrawShowAt = Now + 0.6;
+			bWeaponDirty = true;
+			for (UStaticMeshComponent* Part : WeaponParts) if (Part) Part->SetVisibility(false);
+			for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetVisibility(false);
+		}
+	}
 }
 
 void ACECharacter::UnequipAll()

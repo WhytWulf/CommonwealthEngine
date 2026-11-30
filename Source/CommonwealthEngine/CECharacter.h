@@ -1065,6 +1065,16 @@ private:
 	/** What the behaviour graph was set up for: the weapon (null: fists) and whether it was drawn. */
 	FFormKey BehaviorWeapon;
 	bool bBehaviorDrawn = false;
+	/** Drawing (until the clip's weaponDraw, when the hand has it: the weapon shows) and holstering (the drawn graph's
+	 *  unequip clip plays before the stance changes; past its weaponSheathe the weapon's hidden), each with a deadline
+	 *  for graphs without them. */
+	bool bDrawPending = false;
+	bool bHolstering = false;
+	bool bHolsterDone = false;
+	double DrawShowAt = 0.0;
+	double HolsterUntil = 0.0;
+	double HolsterSheathedAt = -1.0;
+	double HolsterStartedAt = 0.0;
 	/** Builds the weapon's model when it changed, shows it while drawn, and switches the behaviour to match. */
 	void UpdateWeapon();
 	/** The equipped weapon's keywords' editor IDs (behaviour target keywords); empty for fists. */

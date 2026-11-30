@@ -75,6 +75,8 @@ namespace
 	TAutoConsoleVariable<float> CVarFallDelay(TEXT("ce.Anim.FallDelay"), 0.3f, TEXT("Seconds off the ground (not jumping) before the graphs are told of a fall."));
 	TAutoConsoleVariable<bool> CVarFirstPersonCameraBone(TEXT("ce.Camera.FirstPersonCameraBone"), true, TEXT("First-person arms follow their rig's Camera node as animations turn it (the view stays put; the arms move)."));
 	TAutoConsoleVariable<bool> CVarFirstPersonFurnitureCamera(TEXT("ce.Camera.FirstPersonFurnitureCamera"), true, TEXT("In furniture only the first person animates, look through the first-person rig's animated Camera node (as the game does)."));
+	TAutoConsoleVariable<bool> CVarLogOverlays(TEXT("ce.Body.LogOverlays"), false, TEXT("Log each overlay (LooksMenu) drawn on a character."));
+	TAutoConsoleVariable<int32> CVarSkipOverlay(TEXT("ce.Body.SkipOverlay"), -1, TEXT("Debug: leave out the overlay with this index (see ce.Body.LogOverlays)."));
 	TAutoConsoleVariable<bool> CVarFirstPersonLog(TEXT("ce.Camera.FirstPersonLog"), false, TEXT("Log where the first-person arms are placed (each second)."));
 	TAutoConsoleVariable<bool> CVarDrawBody(TEXT("ce.Player.Body"), true, TEXT("Draw characters' bodies (from their appearance)."));
 	TAutoConsoleVariable<bool> CVarFaceBones(TEXT("ce.Face.Bones"), true, TEXT("Sculpted faces move their face bones (off: the head as modelled). Takes effect when the body is rebuilt."));
@@ -2033,6 +2035,22 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 
 	const TArray<FName> Raised = B.TakeEmitted();
 	ForwardGraphEvents(Raised);
+	{
+		// Draw and holster clips: the hand has the weapon (shown) / has put it away (hidden, the stance changes soon after).
+		static const FName WeaponDraw(TEXT("weaponDraw")), WeaponSheathe(TEXT("weaponSheathe"));
+		const double Now = GetWorld()->GetTimeSeconds();
+		if (bDrawPending && Raised.Contains(WeaponDraw)) { DrawShowAt = Now; bWeaponDirty = true; }
+		if (bHolstering)
+		{
+			if (HolsterSheathedAt < 0.0 && Raised.Contains(WeaponSheathe)) HolsterSheathedAt = Now;
+			// (First person's clip raises it in its own graph: that's looked for where its events are taken.)
+			if ((HolsterSheathedAt >= 0.0 && Now - HolsterSheathedAt > 0.3) || Now > HolsterUntil)
+			{
+				bHolsterDone = true;
+				bWeaponDirty = true;
+			}
+		}
+	}
 	if (bReloading && HasAuthority()) TickWeaponHandling(GetWorld()->GetTimeSeconds(), &Raised);
 	HandlePipboyEvents(Raised);
 	HandleAnimObjectEvents(Raised, false);
@@ -2158,6 +2176,12 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		}
 		// What only the first-person graph says (its furniture, the Pip-Boy); the rest the body's graph says too.
 		TArray<FName> FirstRaised = FirstPerson->TakeEmitted();
+		static const FName FirstSheathe(TEXT("weaponSheathe"));
+		if (bHolstering && HolsterSheathedAt < 0.0 && FirstRaised.Contains(FirstSheathe))
+		{
+			HolsterSheathedAt = GetWorld()->GetTimeSeconds();
+			bWeaponDirty = true;
+		}
 		HandleAnimObjectEvents(FirstRaised, true);
 		if (FirstRaised.Num() && CVarBehaviorLog.GetValueOnGameThread() > 1)
 		{
@@ -3255,9 +3279,16 @@ void ACECharacter::DrawOverlays(const FCEActorLook& Look, UCEAssetCache& Cache, 
 	// with the overlay's material. Head overlays lie on the face; others on the skin of the parts covering their slot.
 	USkeletalMeshComponent* Leader = GetMesh();
 	int32 Drawn = 0;
-	for (const FCEOverlayDraw& Overlay : Look.Overlays)
+	for (int32 Index = 0; Index < Look.Overlays.Num(); ++Index)
 	{
+		const FCEOverlayDraw& Overlay = Look.Overlays[Index];
+		if (CVarSkipOverlay.GetValueOnGameThread() == Index) continue;
 		UMaterialInterface* Material = Cache.GetOverlayMaterial(Overlay.Material);
+		if (CVarLogOverlays.GetValueOnGameThread())
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Body: %s overlay %d: %s slot %d tint %s offset %s scale %s -> %s"), *GetName(), Index, *Overlay.Material, Overlay.Slot,
+				*Overlay.Tint.ToString(), *Overlay.Offset.ToString(), *Overlay.Scale.ToString(), Material ? *Material->GetPathName() : TEXT("none"));
+		}
 		if (!Material) continue;
 		// This character's settings for it, on its own copy.
 		const bool bTinted = Overlay.Tint.A > 0.f;
