@@ -104,6 +104,21 @@ const TCHAR* CEWorld::DifficultySuffix(int32 Difficulty)
 	return Suffixes[FMath::Clamp(Difficulty, 0, 6)];
 }
 
+bool CEWorld::BuiltInGameSetting(const FString& Name, float& Out)
+{
+	for (const bool bBy : { true, false })
+	{
+		const FString Prefix = bBy ? TEXT("fDiffMultHPByPC") : TEXT("fDiffMultHPToPC");
+		if (!Name.StartsWith(Prefix, ESearchCase::IgnoreCase)) continue;
+		const FString Suffix = Name.Mid(Prefix.Len());
+		for (int32 d = 0; d <= 6; ++d)
+		{
+			if (Suffix.Equals(DifficultySuffix(d), ESearchCase::IgnoreCase)) { Out = DefaultDifficultyMult(d, bBy); return true; }
+		}
+	}
+	return false;
+}
+
 float CEWorld::DefaultDifficultyMult(int32 Difficulty, bool bByPlayer)
 {
 	static const float ByPlayer[] = { 2.f, 1.5f, 1.f, 0.75f, 0.5f, 0.5f, 1.f };

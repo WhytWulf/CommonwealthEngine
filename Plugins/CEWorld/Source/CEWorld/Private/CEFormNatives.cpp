@@ -6,6 +6,7 @@
 // Actor.pex... with versions declaring more natives). Nothing of F4SE is loaded: each declaration is matched here by
 // class and name, as any other native, so scripts written for F4SE run where their natives are implemented, and get
 // the declared type's default (logged once) where they aren't. A load order without F4SE has no such declarations.
+#include "CEWorld/CEDamage.h"
 #include "CEScriptState.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
@@ -157,7 +158,7 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		}
 		const FFormKey Form = Data->GetDatabase().FindByEditorId(Tag("GMST"), Name);
 		FRecordData R;
-		if (!ReadRecord(Form, R)) return false;
+		if (!ReadRecord(Form, R)) return CEWorld::BuiltInGameSetting(Name, Out);
 		const TConstArrayView<uint8> Value = R.Get(Tag("DATA"));
 		const TCHAR Kind = Name.IsEmpty() ? 0 : FChar::ToLower(Name[0]);
 		if (Kind == 's' && OutString) { *OutString = Data->GetText(R, Tag("DATA")); return true; }
@@ -171,7 +172,20 @@ void UCEScriptSubsystem::RegisterFormNatives()
 	V.RegisterNative(Game, TEXT("GetGameSettingString"), [Setting](FNativeCall& C) { float F = 0.f; FString S; if (C.Args.Num()) Setting(C.Args[0].AsString(), F, &S); C.Result = SV::MakeString(S); });
 	for (const TCHAR* Name : { TEXT("SetGameSettingFloat"), TEXT("SetGameSettingInt"), TEXT("SetGameSettingBool") })
 	{
-		V.RegisterNative(Game, Name, [this](FNativeCall& C) { if (C.Args.Num() >= 2) State->GameSettings.Add(C.Args[0].AsString().ToLower(), C.Args[1].AsFloat()); });
+		V.RegisterNative(Game, Name, [this](FNativeCall& C)
+		{
+			if (C.Args.Num() < 2) return;
+			const FString Key = C.Args[0].AsString();
+			// (A difficulty multiplier of 0 is what a script that read one from us before they had their built-in
+			// values wrote back: nobody's damage would count. Refused.)
+			float BuiltIn = 0.f;
+			if (C.Args[1].AsFloat() == 0.f && CEWorld::BuiltInGameSetting(Key, BuiltIn))
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s set to 0 refused (the game's own is %.2f)"), *Key, BuiltIn);
+				return;
+			}
+			State->GameSettings.Add(Key.ToLower(), C.Args[1].AsFloat());
+		});
 	}
 	V.RegisterNative(Game, TEXT("RewardPlayerXP"), [this](FNativeCall& C)
 	{
@@ -380,15 +394,32 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		const FFormKey Me = FormOf(C.Self);
 		FString Text = ReadRecord(Me, R) ? Data->GetText(R, Tag("DESC")) : FString();
 		if (Text.IsEmpty()) Text = Data->GetDisplayName(Me);
-		// %.0f and friends take the call's numbers.
-		for (int32 i = 0; i < C.Args.Num(); ++i)
+		// %.0f and friends take the call's numbers, in turn, at their precision; %% is a percent sign.
 		{
-			int32 At = Text.Find(TEXT("%"));
-			if (At == INDEX_NONE) break;
-			int32 End = At + 1;
-			while (End < Text.Len() && !FChar::IsAlpha(Text[End])) ++End;
-			if (End >= Text.Len()) break;
-			Text = Text.Left(At) + FString::SanitizeFloat(C.Args[i].AsFloat(), 0) + Text.Mid(End + 1);
+			FString Out;
+			int32 Next = 0;
+			for (int32 p = 0; p < Text.Len(); ++p)
+			{
+				if (Text[p] != TEXT('%')) { Out.AppendChar(Text[p]); continue; }
+				if (p + 1 < Text.Len() && Text[p + 1] == TEXT('%')) { Out.AppendChar(TEXT('%')); ++p; continue; }
+				int32 End = p + 1, Precision = -1;
+				while (End < Text.Len() && (FChar::IsDigit(Text[End]) || Text[End] == TEXT('-') || Text[End] == TEXT('+') || Text[End] == TEXT(' '))) ++End;
+				if (End < Text.Len() && Text[End] == TEXT('.'))
+				{
+					int32 Digits = End + 1;
+					while (Digits < Text.Len() && FChar::IsDigit(Text[Digits])) ++Digits;
+					Precision = FCString::Atoi(*Text.Mid(End + 1, Digits - End - 1));
+					End = Digits;
+				}
+				if (End >= Text.Len() || !FChar::IsAlpha(Text[End])) { Out.AppendChar(Text[p]); continue; }
+				const float V = C.Args.IsValidIndex(Next) ? C.Args[Next].AsFloat() : 0.f;
+				++Next;
+				const TCHAR Kind = FChar::ToLower(Text[End]);
+				if (Kind == TEXT('d') || Kind == TEXT('i') || Kind == TEXT('u')) Out += FString::Printf(TEXT("%d"), FMath::RoundToInt(V));
+				else Out += FString::Printf(TEXT("%.*f"), FMath::Clamp(Precision < 0 ? 6 : Precision, 0, 9), V);
+				p = End;
+			}
+			Text = MoveTemp(Out);
 		}
 		// Its quest's alias names, globals and script-set tokens (<Alias=...>, <Global=...>, <Token.Name=...>).
 		Text = ExpandQuestText(R.GetFormKey(Tag("QNAM")), Text);

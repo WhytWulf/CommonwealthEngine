@@ -77,4 +77,7 @@ namespace CEWorld
 	CEWORLD_API int32 GetDifficulty();
 	CEWORLD_API const TCHAR* DifficultySuffix(int32 Difficulty);
 	CEWORLD_API float DefaultDifficultyMult(int32 Difficulty, bool bByPlayer);
+	/** Game settings the engine has built in but no data file carries (the difficulty multipliers fDiffMultHPByPC* and
+	 *  fDiffMultHPToPC*): true and their value for those (a script asking gets what the game would give, not 0). */
+	CEWORLD_API bool BuiltInGameSetting(const FString& Name, float& Out);
 }

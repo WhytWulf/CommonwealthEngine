@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "CEWorld/CEDamage.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEScriptState.h"
 #include "CEData/ItemRecords.h"
@@ -256,6 +257,12 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 		<< S.Inventories << S.FactionRanks << S.Perks << S.Spells << S.Links << S.LockLevels << S.Locked << S.Dead << S.Destroyed << S.Deleted
 		<< S.Essential << S.Protected << S.Teammates << S.MapMarkers << S.Moved << S.Created << S.CreatedAt << S.NextCreated << S.NextSoundId
 		<< S.GameSettings << S.Journal << S.QuestLog;
+	// Difficulty multipliers a script set to 0 (from the 0 we gave before they had their built-in values) are dropped.
+	for (auto It = S.GameSettings.CreateIterator(); It; ++It)
+	{
+		float BuiltIn = 0.f;
+		if (It->Value == 0.f && CEWorld::BuiltInGameSetting(It->Key, BuiltIn)) It.RemoveCurrent();
+	}
 	int32 NumFilters = 0;
 	Ar << NumFilters;
 	for (int32 i = 0; i < NumFilters && !Ar.IsError(); ++i)

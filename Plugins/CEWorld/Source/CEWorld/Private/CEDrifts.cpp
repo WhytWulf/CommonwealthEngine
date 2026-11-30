@@ -25,6 +25,7 @@ namespace
 	TAutoConsoleVariable<float> CVarDriftSampleMs(TEXT("ce.Drifts.SampleMs"), 2.f, TEXT("Milliseconds a frame spent sampling cells for drifts."));
 	TAutoConsoleVariable<float> CVarDriftSink(TEXT("ce.Drifts.Sink"), 12.f, TEXT("How far feet sink into a drift, cm (its collision lies this far under the surface)."));
 	TAutoConsoleVariable<float> CVarDriftWalkSlope(TEXT("ce.Drifts.WalkSlope"), 38.f, TEXT("Steepest a drift's collision gets, degrees (below the walkable limit, so no bank is a wall)."));
+	TAutoConsoleVariable<bool> CVarDriftHalfSquares(TEXT("ce.Drifts.HalfSquares"), true, TEXT("Where a bank ends at a wall or step, the half square over its three snowy corners is drawn (an edge along the diagonal, not a staircase)."));
 	TAutoConsoleVariable<int32> CVarDriftDetail(TEXT("ce.Drifts.Detail"), 2, TEXT("Drawn squares to a sample's (1-4): finer, smoothly curved drift surfaces (collision stays on the samples)."));
 	TAutoConsoleVariable<float> CVarDriftFillSlope(TEXT("ce.Drifts.FillSlope"), 0.45f, TEXT("Snow round narrow buried things (logs, kerbs): its slope from them, in rise per sample square (lower: rounder humps)."));
 	TAutoConsoleVariable<float> CVarDriftFillMax(TEXT("ce.Drifts.FillMax"), 45.f, TEXT("Snow round narrow buried things: at most this much (cm) is added to bury them smoothly (0: off)."));
@@ -582,8 +583,12 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 				bool bAny = false, bAll = true;
 				float Low = FLT_MAX, High = -FLT_MAX;
 				for (const int32 q : k) { bAny |= D[q] > 3.f; bAll &= Z[q] > -FLT_MAX; Low = FMath::Min(Low, Z[q]); High = FMath::Max(High, Z[q]); }
-				if (!bAny || !bAll) continue;
+				int32 NumMissing = 0;
+				for (const int32 q : k) NumMissing += Z[q] == -FLT_MAX ? 1 : 0;
+				// (One corner with nothing under it: the half over the other three is drawn below.)
+				if (!bAny || NumMissing > 1) continue;
 				// Solid wherever there's snow (cut down to a walkable slope, it never makes a wall to be stuck on).
+				if (bAll)
 				{
 					const int32 a = SolidVertex(i, j), b = SolidVertex(i + 1, j), c = SolidVertex(i + 1, j + 1), d = SolidVertex(i, j + 1);
 					Tri(SolidTriangles, SolidPositions, a, b, c, FVector::UpVector);
@@ -591,7 +596,69 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 				}
 				// (A square spanning more than this isn't snow: something taller than the bank stands in it. Snow over
 				// lower things was sloped above to under a square's rise a square.)
-				if (High - Low > float(DriftStep) * 2.f) continue;
+				if (High - Low > float(DriftStep) * 2.f || !bAll)
+				{
+					if (!CVarDriftHalfSquares.GetValueOnAnyThread()) continue;
+					// One corner far off the other three (on the wall's top, or down past its foot): the half of the
+					// square the three span is still snow, so the bank's edge runs along the diagonal instead of
+					// stepping square by square in a zigzag.
+					int32 Odd = INDEX_NONE;
+					for (int32 c = 0; c < 4 && Odd == INDEX_NONE; ++c)
+					{
+						float L = FLT_MAX, H = -FLT_MAX;
+						bool bSnow = false;
+						for (int32 e = 1; e < 4; ++e) { const int32 q = k[(c + e) % 4]; L = FMath::Min(L, Z[q]); H = FMath::Max(H, Z[q]); bSnow |= D[q] > 3.f; }
+						if (bSnow && H - L <= float(DriftStep) * 2.f) Odd = c;
+					}
+					if (Odd == INDEX_NONE) continue;
+					// The odd corner as the plane through the other three would have it, for the heights inside.
+					float C[4] = { Z[k[0]], Z[k[1]], Z[k[2]], Z[k[3]] };
+					C[Odd] = C[(Odd + 1) % 4] + C[(Odd + 3) % 4] - C[(Odd + 2) % 4];
+					const FVector Lo = SamplePosition(Grid, i, j), Hi = SamplePosition(Grid, i + 1, j + 1);
+					auto HalfVertex = [&](int32 a, int32 b) -> int32
+					{
+						// On the square's own edges (shared with its neighbours) as everywhere; inside it, flat over the three.
+						// (Not on the two edges meeting at the odd corner: their shared points are pulled toward it.)
+						const bool bShared = (b == 0 && Odd != 0 && Odd != 1) || (a == N && Odd != 1 && Odd != 2)
+							|| (b == N && Odd != 2 && Odd != 3) || (a == 0 && Odd != 3 && Odd != 0)
+							|| (a == N && b == 0 && Odd != 1) || (a == N && b == N && Odd != 2) || (a == 0 && b == N && Odd != 3);
+						if (bShared) return Vertex(i * N + a, j * N + b);
+						const float Tx = float(a) / N, Ty = float(b) / N;
+						const float H = FMath::Lerp(FMath::Lerp(C[0], C[1], Tx), FMath::Lerp(C[3], C[2], Tx), Ty);
+						const FVector At(FMath::Lerp(Lo.X, Hi.X, double(Tx)), FMath::Lerp(Lo.Y, Hi.Y, double(Ty)), double(H));
+						const int32 Index = Positions.Add(At);
+						UVs.Add(FVector2D(At.X, At.Y) / 100.0);
+						const float Dp = FMath::Lerp(FMath::Lerp(D[k[0]], D[k[1]], Tx), FMath::Lerp(D[k[3]], D[k[2]], Tx), Ty);
+						Colors.Add(FColor(uint8(FMath::Clamp(FMath::RoundToInt32(FMath::Max(Dp, 0.f) / 2.f), 0, 255)), 0, 0, 255));
+						FineAt.Add(FIntPoint(i * N + a, j * N + b));
+						return Index;
+					};
+					// Corners: 0 (0,0), 1 (1,0), 2 (1,1), 3 (0,1); which fine squares lie on the three's side, and which
+					// the diagonal halves.
+					for (int32 b = 0; b < N; ++b) for (int32 a = 0; a < N; ++a)
+					{
+						const bool bInside = Odd == 0 ? a + b >= N : Odd == 2 ? a + b <= N - 2 : Odd == 1 ? b > a : a > b;
+						const bool bHalf = (Odd == 0 || Odd == 2) ? a + b == N - 1 : a == b;
+						if (!bInside && !bHalf) continue;
+						const int32 v0 = HalfVertex(a, b), v1 = HalfVertex(a + 1, b), v2 = HalfVertex(a + 1, b + 1), v3 = HalfVertex(a, b + 1);
+						if (bInside)
+						{
+							Tri(Triangles, Positions, v0, v1, v2, FVector::UpVector);
+							Tri(Triangles, Positions, v0, v2, v3, FVector::UpVector);
+							Edge(v0, v1, v2); Edge(v1, v2, v0); Edge(v2, v3, v0); Edge(v3, v0, v2);
+							continue;
+						}
+						// The half on the three's side of the diagonal.
+						int32 t[3];
+						if (Odd == 0) { t[0] = v1; t[1] = v2; t[2] = v3; }
+						else if (Odd == 2) { t[0] = v0; t[1] = v1; t[2] = v3; }
+						else if (Odd == 1) { t[0] = v0; t[1] = v2; t[2] = v3; }
+						else { t[0] = v0; t[1] = v1; t[2] = v2; }
+						Tri(Triangles, Positions, t[0], t[1], t[2], FVector::UpVector);
+						Edge(t[0], t[1], t[2]); Edge(t[1], t[2], t[0]); Edge(t[2], t[0], t[1]);
+					}
+					continue;
+				}
 				for (int32 b = 0; b < N; ++b) for (int32 a = 0; a < N; ++a)
 				{
 					const int32 I = i * N + a, J = j * N + b;
@@ -624,9 +691,19 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 			if (A >= Drawn || B >= Drawn) continue;
 			auto Bottom = [&](int32 V)
 			{
+				// Down to the lowest ground or top beside it (so no edge is seen from under, even over a step), at
+				// most 3 m.
 				const FIntPoint P = FineAt[V];
-				const int32 k = FMath::Clamp(FMath::RoundToInt32(float(P.Y) / N), 0, DV - 1) * DV + FMath::Clamp(FMath::RoundToInt32(float(P.X) / N), 0, DV - 1);
-				return Cell.Kind[k] == Ground || Cell.Kind[k] == Raised ? FMath::Min(Positions[V].Z, double(Cell.Top[k])) - 15.0 : Positions[V].Z - 80.0;
+				const int32 i0 = FMath::Clamp(P.X / N, 0, DV - 1), j0 = FMath::Clamp(P.Y / N, 0, DV - 1);
+				double Low = Positions[V].Z - 80.0;
+				for (int32 dj = -1; dj <= 2; ++dj) for (int32 di = -1; di <= 2; ++di)
+				{
+					const int32 x = i0 + di, y = j0 + dj;
+					if (x < 0 || y < 0 || x >= DV || y >= DV) continue;
+					const int32 q = y * DV + x;
+					if (Cell.Kind[q] != Nothing) Low = FMath::Min(Low, double(Cell.Top[q]) - 15.0);
+				}
+				return FMath::Max(Low, Positions[V].Z - 300.0);
 			};
 			const double Ba = Bottom(A), Bb = Bottom(B);
 			if (Positions[A].Z - Ba < 6.0 && Positions[B].Z - Bb < 6.0) continue;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Perks: their records, who has which, and entry points (what a perk changes about a value the game computes).
+#include "CEWorld/CEDamage.h"
 #include "Misc/ScopeExit.h"
 #include "HAL/IConsoleManager.h"
 #include "CEScriptState.h"
@@ -171,7 +172,11 @@ float UCEScriptSubsystem::GetGameSettingFloat(const FString& Name, float Default
 	if (const float* Set = State ? State->GameSettings.Find(Name.ToLower()) : nullptr) return *Set;
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	FRecordData R;
-	if (!Data || Name.IsEmpty() || !ReadRecord(Data->GetDatabase().FindByEditorId(Tag("GMST"), Name), R)) return Default;
+	if (!Data || Name.IsEmpty() || !ReadRecord(Data->GetDatabase().FindByEditorId(Tag("GMST"), Name), R))
+	{
+		float BuiltIn = Default;
+		return CEWorld::BuiltInGameSetting(Name, BuiltIn) ? BuiltIn : Default;
+	}
 	const TCHAR Kind = FChar::ToLower(Name[0]);
 	if (Kind == 'f') { float F = Default; R.Read(Tag("DATA"), 0, F); return F; }
 	int32 I = int32(Default);
