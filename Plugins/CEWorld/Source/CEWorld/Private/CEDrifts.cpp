@@ -6,7 +6,12 @@
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEExteriorActor.h"
 #include "CEWorld/CEWorldLog.h"
+#include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
@@ -18,6 +23,8 @@ namespace
 	TAutoConsoleVariable<float> CVarDriftMax(TEXT("ce.Drifts.MaxDepth"), 180.f, TEXT("Deepest drift, cm."));
 	TAutoConsoleVariable<int32> CVarDriftRadius(TEXT("ce.Drifts.Radius"), 2, TEXT("Drifts in the cells this many each way round the player."));
 	TAutoConsoleVariable<float> CVarDriftSampleMs(TEXT("ce.Drifts.SampleMs"), 2.f, TEXT("Milliseconds a frame spent sampling cells for drifts."));
+	TAutoConsoleVariable<float> CVarDriftSink(TEXT("ce.Drifts.Sink"), 12.f, TEXT("How far feet sink into a drift, cm (its collision lies this far under the surface)."));
+	TAutoConsoleVariable<float> CVarDriftWalkSlope(TEXT("ce.Drifts.WalkSlope"), 38.f, TEXT("Steepest a drift's collision gets, degrees (below the walkable limit, so no bank is a wall)."));
 	TAutoConsoleVariable<float> CVarDriftDoor(TEXT("ce.Drifts.DoorClear"), 250.f, TEXT("No drift within this many cm of a door."));
 
 	constexpr int32 DN = FCEDrifts::Squares;
@@ -99,7 +106,21 @@ void FCEDrifts::Sample(const FIntPoint& Grid, FCell& Cell, double Deadline)
 			const FVector At = SamplePosition(Grid, i, j);
 			FHitResult Hit;
 			const int32 k = j * DV + i;
-			if (!World->LineTraceSingleByObjectType(Hit, FVector(At.X, At.Y, 500000.0), FVector(At.X, At.Y, -500000.0), Objects, Params))
+			bool bHit = World->LineTraceSingleByObjectType(Hit, FVector(At.X, At.Y, 500000.0), FVector(At.X, At.Y, -500000.0), Objects, Params);
+			// Through trees: a crown isn't a wall the snow piles on or a roof it lies on (banks were left hanging in the
+			// branches); the ground under it is what counts.
+			const ACECellActor* By = bHit ? Cast<ACECellActor>(Hit.GetActor()) : nullptr;
+			if (By && By->IsTreeAt(Hit))
+			{
+				FCollisionQueryParams Through = Params;
+				for (int32 Tries = 0; bHit && By && By->IsTreeAt(Hit) && Tries < 6; ++Tries)
+				{
+					Through.AddIgnoredComponent(Hit.GetComponent());
+					bHit = World->LineTraceSingleByObjectType(Hit, FVector(At.X, At.Y, Hit.ImpactPoint.Z + 1.0), FVector(At.X, At.Y, -500000.0), Objects, Through);
+					By = bHit ? Cast<ACECellActor>(Hit.GetActor()) : nullptr;
+				}
+			}
+			if (!bHit)
 			{
 				Cell.Kind[k] = Nothing;
 				continue;
@@ -294,21 +315,25 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 				}
 			}
 		}
-		// Smoothed (over the snow, not into walls).
+		// Smoothed (over the snow, not into walls): a few passes, so a bank's crest and its edges round off.
 		TArray<float> Smooth = Depth;
-		for (int32 y = From + 1; y + 1 < To; ++y) for (int32 x = From + 1; x + 1 < To; ++x)
+		for (int32 Pass = 0; Pass < 3; ++Pass)
 		{
-			const int32 k = Idx(x, y);
-			if (In.Kind[k] != Ground) continue;
-			float Sum = 0.f, Weight = 0.f;
-			for (int32 dy = -1; dy <= 1; ++dy) for (int32 dx = -1; dx <= 1; ++dx)
+			for (int32 y = From + 1; y + 1 < To; ++y) for (int32 x = From + 1; x + 1 < To; ++x)
 			{
-				const int32 n = Idx(x + dx, y + dy);
-				if ((In.Kind[n] != Ground && In.Kind[n] != Barred) || In.Top[n] > In.Top[k] + 35.f) continue;
-				const float Wt = (dx == 0 && dy == 0) ? 2.f : 1.f;
-				Sum += Depth[n] * Wt; Weight += Wt;
+				const int32 k = Idx(x, y);
+				if (In.Kind[k] != Ground) continue;
+				float Sum = 0.f, Weight = 0.f;
+				for (int32 dy = -1; dy <= 1; ++dy) for (int32 dx = -1; dx <= 1; ++dx)
+				{
+					const int32 n = Idx(x + dx, y + dy);
+					if ((In.Kind[n] != Ground && In.Kind[n] != Barred) || In.Top[n] > In.Top[k] + 35.f) continue;
+					const float Wt = (dx == 0 && dy == 0) ? 2.f : 1.f;
+					Sum += Depth[n] * Wt; Weight += Wt;
+				}
+				Smooth[k] = Weight > 0.f ? Sum / Weight : Depth[k];
 			}
-			Smooth[k] = Weight > 0.f ? Sum / Weight : Depth[k];
+			Depth = Smooth;
 		}
 		FField Out;
 		Out.Key = Key;
@@ -326,10 +351,14 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 	Cell.BuiltAmount = Amount;
 	Cell.BuiltKey = Cell.Field.Key;
 	Cell.bBuiltSand = bSand;
-	TArray<FVector> Positions;
-	TArray<int32> Triangles;
+	Cell.Solid.Reset();
+	// Drawn: the surface, and skirts down from its open edges (a bank cut off by something in it was a sheet seen
+	// from under). Solid: the same banks a little lower (feet sink in), smoothed and never steeper than one walks up.
+	TArray<FVector> Positions, SolidPositions;
+	TArray<int32> Triangles, SolidTriangles;
 	TArray<FVector> Normals;
 	TArray<FVector2D> UVs;
+	TArray<FColor> Colors;
 	TArray<FProcMeshTangent> Tangents;
 	if (Amount > 0.02f && Cell.Field.Depth.Num() == DV * DV)
 	{
@@ -359,6 +388,59 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 			else if (Best > -FLT_MAX && (Cell.Top[k] > Best || Cell.Kind[k] == Steep)) Z[k] = Best;
 			else Z[k] = Cell.Top[k] - 4.f;
 		}
+		// Snow laid over something lower than the bank (a car, a low wall's top) ends in a slope down to the bare ground
+		// beside it, not a cliff; where the thing stands higher than the snow it's hidden inside it and left be.
+		{
+			const float Steepest = float(DriftStep) * 1.7f;
+			for (int32 Pass = 0; Pass < 6; ++Pass)
+			{
+				bool bChanged = false;
+				for (int32 j = 0; j < DV; ++j) for (int32 i = 0; i < DV; ++i)
+				{
+					const int32 k = j * DV + i;
+					if (D[k] > 1.f || Z[k] == -FLT_MAX || (Cell.Kind[k] != Nothing && Cell.Top[k] >= Z[k] - 4.f)) continue;
+					for (int32 dy = -1; dy <= 1; ++dy) for (int32 dx = -1; dx <= 1; ++dx)
+					{
+						const int32 x = i + dx, y = j + dy;
+						if ((dx == 0 && dy == 0) || x < 0 || y < 0 || x >= DV || y >= DV || Z[y * DV + x] == -FLT_MAX) continue;
+						const int32 n = y * DV + x;
+						const float Limit = Z[n] + Steepest * ((dx != 0 && dy != 0) ? UE_SQRT_2 : 1.f);
+						if (Z[k] > Limit) { Z[k] = Limit; bChanged = true; }
+					}
+				}
+				if (!bChanged) break;
+			}
+		}
+		// The solid surface: Sink under the drawn one, then cut down until no step between samples rises more than a
+		// walkable slope (only ever lowered: what's left is ground or the thing standing there).
+		const float S = float(DriftStep);
+		const float Sink = FMath::Max(0.f, CVarDriftSink.GetValueOnGameThread());
+		const float MaxRise = S * FMath::Tan(FMath::DegreesToRadians(FMath::Clamp(CVarDriftWalkSlope.GetValueOnGameThread(), 5.f, 60.f)));
+		TArray<float> Solid = Z;
+		for (int32 k = 0; k < DV * DV; ++k)
+		{
+			if (Solid[k] > -FLT_MAX && D[k] > 1.f) Solid[k] -= FMath::Min(Sink, D[k]);
+		}
+		for (int32 Pass = 0; Pass < 12; ++Pass)
+		{
+			const bool bBack = Pass & 1;
+			bool bChanged = false;
+			for (int32 jj = 0; jj < DV; ++jj) for (int32 ii = 0; ii < DV; ++ii)
+			{
+				const int32 i = bBack ? DV - 1 - ii : ii, j = bBack ? DV - 1 - jj : jj;
+				const int32 k = j * DV + i;
+				if (Solid[k] == -FLT_MAX) continue;
+				const int32 Off[8][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { -1, -1 }, { 1, -1 }, { -1, 1 } };
+				for (int32 o = 0; o < 8; ++o)
+				{
+					const int32 x = i + Off[o][0], y = j + Off[o][1];
+					if (x < 0 || y < 0 || x >= DV || y >= DV || Solid[y * DV + x] == -FLT_MAX) continue;
+					const float Limit = Solid[y * DV + x] + MaxRise * (o < 4 ? 1.f : UE_SQRT_2);
+					if (Solid[k] > Limit) { Solid[k] = Limit; bChanged = true; }
+				}
+			}
+			if (!bChanged) break;
+		}
 		TArray<int32> Index;
 		Index.Init(INDEX_NONE, DV * DV);
 		auto Vertex = [&](int32 i, int32 j) -> int32
@@ -369,8 +451,36 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 				const FVector At = SamplePosition(Grid, i, j);
 				Index[k] = Positions.Add(FVector(At.X, At.Y, Z[k]));
 				UVs.Add(FVector2D(At.X, At.Y) / 100.0);
+				// The snow's depth for the material (cm / 510 in red): how far a wader can press it down.
+				Colors.Add(FColor(uint8(FMath::Clamp(FMath::RoundToInt32(FMath::Max(D[k], 0.f) / 2.f), 0, 255)), 0, 0, 255));
 			}
 			return Index[k];
+		};
+		TArray<int32> SolidIndex;
+		SolidIndex.Init(INDEX_NONE, DV * DV);
+		auto SolidVertex = [&](int32 i, int32 j) -> int32
+		{
+			const int32 k = j * DV + i;
+			if (SolidIndex[k] == INDEX_NONE)
+			{
+				const FVector At = SamplePosition(Grid, i, j);
+				SolidIndex[k] = SolidPositions.Add(FVector(At.X, At.Y, Solid[k]));
+			}
+			return SolidIndex[k];
+		};
+		// Facing up (front faces wind the other way round from Unreal's cross product).
+		auto Tri = [](TArray<int32>& Out, const TArray<FVector>& P, int32 A, int32 B, int32 C, const FVector& Facing)
+		{
+			if (FVector::DotProduct(FVector::CrossProduct(P[B] - P[A], P[C] - P[A]), Facing) > 0.0) Swap(B, C);
+			Out.Append({ A, B, C });
+		};
+		// Open edges of the drawn surface: (a, b) -> the square's other corner, to know which way is out.
+		TMap<uint64, TPair<FIntVector, int32>> Edges;
+		auto Edge = [&](int32 A, int32 B, int32 Other)
+		{
+			const uint64 Key = (uint64(FMath::Min(A, B)) << 32) | uint64(FMath::Max(A, B));
+			if (TPair<FIntVector, int32>* Seen = Edges.Find(Key)) ++Seen->Value;
+			else Edges.Add(Key, TPair<FIntVector, int32>(FIntVector(A, B, Other), 1));
 		};
 		for (int32 j = 0; j < DN; ++j)
 		{
@@ -380,17 +490,20 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 				bool bAny = false, bAll = true;
 				float Low = FLT_MAX, High = -FLT_MAX;
 				for (const int32 q : k) { bAny |= D[q] > 3.f; bAll &= Z[q] > -FLT_MAX; Low = FMath::Min(Low, Z[q]); High = FMath::Max(High, Z[q]); }
-				// (A square spanning more than a metre isn't snow: something tall stands in it.)
-				if (!bAny || !bAll || High - Low > 100.f) continue;
-				const int32 a = Vertex(i, j), b = Vertex(i + 1, j), c = Vertex(i + 1, j + 1), d = Vertex(i, j + 1);
-				// Facing up (front faces wind the other way round from Unreal's cross product).
-				auto Tri = [&](int32 A, int32 B, int32 C)
+				if (!bAny || !bAll) continue;
+				// Solid wherever there's snow (cut down to a walkable slope, it never makes a wall to be stuck on).
 				{
-					if (FVector::DotProduct(FVector::CrossProduct(Positions[B] - Positions[A], Positions[C] - Positions[A]), FVector::UpVector) > 0.0) Swap(B, C);
-					Triangles.Append({ A, B, C });
-				};
-				Tri(a, b, c);
-				Tri(a, c, d);
+					const int32 a = SolidVertex(i, j), b = SolidVertex(i + 1, j), c = SolidVertex(i + 1, j + 1), d = SolidVertex(i, j + 1);
+					Tri(SolidTriangles, SolidPositions, a, b, c, FVector::UpVector);
+					Tri(SolidTriangles, SolidPositions, a, c, d, FVector::UpVector);
+				}
+				// (A square spanning more than this isn't snow: something taller than the bank stands in it. Snow over
+				// lower things was sloped above to at most 1.7 squares' rise a square, 2.4 across.)
+				if (High - Low > float(DriftStep) * 2.6f) continue;
+				const int32 a = Vertex(i, j), b = Vertex(i + 1, j), c = Vertex(i + 1, j + 1), d = Vertex(i, j + 1);
+				Tri(Triangles, Positions, a, b, c, FVector::UpVector);
+				Tri(Triangles, Positions, a, c, d, FVector::UpVector);
+				Edge(a, b, c); Edge(b, c, a); Edge(c, d, a); Edge(d, a, c);
 			}
 		}
 		// Normals from the surface round each vertex.
@@ -403,12 +516,45 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 			for (int32 e = 0; e < 3; ++e) Normals[Triangles[t + e]] += Nrm;
 		}
 		for (FVector& Nrm : Normals) Nrm = Nrm.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+		// Skirts: from each open edge straight down, under the ground (or into what stands there).
+		TArray<int32> SampleOf;
+		SampleOf.SetNumUninitialized(Positions.Num());
+		for (int32 k = 0; k < DV * DV; ++k) if (Index[k] != INDEX_NONE) SampleOf[Index[k]] = k;
+		for (const TPair<uint64, TPair<FIntVector, int32>>& Pair : Edges)
+		{
+			if (Pair.Value.Value != 1) continue;
+			const int32 A = Pair.Value.Key.X, B = Pair.Value.Key.Y, C = Pair.Value.Key.Z;
+			auto Bottom = [&](int32 V)
+			{
+				const int32 k = SampleOf[V];
+				return Cell.Kind[k] == Ground ? FMath::Min(Positions[V].Z, double(Cell.Top[k])) - 15.0 : Positions[V].Z - 80.0;
+			};
+			const double Ba = Bottom(A), Bb = Bottom(B);
+			if (Positions[A].Z - Ba < 6.0 && Positions[B].Z - Bb < 6.0) continue;
+			FVector Out = FVector::CrossProduct(Positions[B] - Positions[A], FVector::UpVector).GetSafeNormal2D();
+			if (FVector::DotProduct(Out, Positions[C] - Positions[A]) > 0.0) Out = -Out;
+			const int32 First = Positions.Num();
+			for (const TPair<int32, double>& Corner : { TPair<int32, double>(A, Positions[A].Z), TPair<int32, double>(B, Positions[B].Z), TPair<int32, double>(B, Bb), TPair<int32, double>(A, Ba) })
+			{
+				const FVector From = Positions[Corner.Key];
+				const FVector2D Uv = UVs[Corner.Key];
+				Positions.Add(FVector(From.X, From.Y, Corner.Value));
+				UVs.Add(Uv);
+				Colors.Add(FColor(0, 0, 0, 255));
+				Normals.Add(Out);
+			}
+			Tri(Triangles, Positions, First, First + 1, First + 2, Out);
+			Tri(Triangles, Positions, First, First + 2, First + 3, Out);
+		}
 		Tangents.Init(FProcMeshTangent(1, 0, 0), Positions.Num());
+		Cell.Solid = MoveTemp(Solid);
+		for (int32 k = 0; k < DV * DV; ++k) if (SolidIndex[k] == INDEX_NONE) Cell.Solid[k] = -FLT_MAX;
 	}
 	Cell.Triangles = Triangles.Num() / 3;
 	if (Triangles.IsEmpty())
 	{
 		if (Mesh) { Mesh->DestroyComponent(); Cell.Mesh.Reset(); }
+		Cell.Solid.Reset();
 		return;
 	}
 	if (!Mesh)
@@ -434,8 +580,83 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 			UE_LOG(LogCEWorld, Error, TEXT("Drifts: base material M_CE_Drift missing - run Scripts\\CreateMaterials.ps1"));
 		}
 	}
-	Mesh->CreateMeshSection(0, Positions, Triangles, Normals, UVs, TArray<FColor>(), Tangents, true);
+	Mesh->CreateMeshSection(0, Positions, Triangles, Normals, UVs, Colors, Tangents, false);
+	// The solid surface: collides, never drawn.
+	TArray<FVector> SolidNormals;
+	SolidNormals.Init(FVector::UpVector, SolidPositions.Num());
+	Mesh->CreateMeshSection(1, SolidPositions, SolidTriangles, SolidNormals, TArray<FVector2D>(), TArray<FColor>(), TArray<FProcMeshTangent>(), true);
+	Mesh->SetMeshSectionVisible(1, false);
+	// Waded hollows reach further than the mesh's own bounds by up to their depth: nothing to widen.
 	if (Material.IsValid()) Mesh->SetMaterial(0, Material.Get());
+}
+
+float FCEDrifts::SolidHeight(const FIntPoint& Grid, const FCell& Cell, const FVector& At) const
+{
+	if (Cell.Solid.Num() != DV * DV) return -FLT_MAX;
+	const FVector3f Game = CEWorld::ToGamePosition(At);
+	const double S = FFormDatabase::CellSize / DN;
+	const double U = (Game.X - Grid.X * FFormDatabase::CellSize) / S, V = (Game.Y - Grid.Y * FFormDatabase::CellSize) / S;
+	const int32 i = FMath::FloorToInt32(U), j = FMath::FloorToInt32(V);
+	if (i < 0 || j < 0 || i >= DN || j >= DN) return -FLT_MAX;
+	const float Fx = float(U - i), Fy = float(V - j);
+	const float H[4] = { Cell.Solid[j * DV + i], Cell.Solid[j * DV + i + 1], Cell.Solid[(j + 1) * DV + i], Cell.Solid[(j + 1) * DV + i + 1] };
+	for (const float h : H) if (h == -FLT_MAX) return -FLT_MAX;
+	return FMath::Lerp(FMath::Lerp(H[0], H[1], Fx), FMath::Lerp(H[2], H[3], Fx), Fy);
+}
+
+void FCEDrifts::LiftOut(const FIntPoint& Grid, const FCell& Cell)
+{
+	ACEExteriorActor* Outside = Owner.Get();
+	UWorld* World = Outside ? Outside->GetWorld() : nullptr;
+	if (!World) return;
+	// A bank grown (or rebuilt) round someone standing there: up onto it, not shut inside.
+	for (TActorIterator<ACharacter> It(World); It; ++It)
+	{
+		ACharacter* Body = *It;
+		if (!Body->HasAuthority() && !Body->IsLocallyControlled()) continue;
+		const UCapsuleComponent* Capsule = Body->GetCapsuleComponent();
+		if (!Capsule || !Body->GetActorEnableCollision() || Body->GetCharacterMovement() == nullptr || !Body->GetCharacterMovement()->IsMovingOnGround()) continue;
+		const FVector At = Body->GetActorLocation();
+		const double Feet = At.Z - Capsule->GetScaledCapsuleHalfHeight();
+		const float Surface = SolidHeight(Grid, Cell, At);
+		if (Surface == -FLT_MAX || Feet >= Surface - 2.0 || Feet < Surface - 2.0 * Capsule->GetScaledCapsuleHalfHeight()) continue;
+		Body->SetActorLocation(At + FVector(0, 0, Surface - Feet + 2.0), false, nullptr, ETeleportType::TeleportPhysics);
+		UE_LOG(LogCEWorld, Log, TEXT("Drifts: %s lifted %.0f cm out of a bank"), *Body->GetName(), Surface - Feet);
+	}
+}
+
+void FCEDrifts::UpdateWaders()
+{
+	UMaterialInstanceDynamic* Mid = Material.Get();
+	ACEExteriorActor* Outside = Owner.Get();
+	UWorld* World = Outside ? Outside->GetWorld() : nullptr;
+	if (!Mid || !World) return;
+	FVector View = FVector::ZeroVector;
+	if (APlayerController* Viewer = World->GetFirstPlayerController())
+	{
+		FRotator Rot;
+		Viewer->GetPlayerViewPoint(View, Rot);
+	}
+	// The nearest few within reach of the view press hollows; everyone works out their own (it's only drawn).
+	TArray<TPair<double, FVector4f>> Near;
+	for (TActorIterator<ACharacter> It(World); It; ++It)
+	{
+		const ACharacter* Body = *It;
+		const UCapsuleComponent* Capsule = Body->GetCapsuleComponent();
+		if (!Capsule || Body->IsHidden()) continue;
+		const FVector At = Body->GetActorLocation();
+		const double Distance = FVector::DistSquared(At, View);
+		if (Distance > FMath::Square(4000.0)) continue;
+		const double Feet = At.Z - Capsule->GetScaledCapsuleHalfHeight();
+		Near.Emplace(Distance, FVector4f(float(At.X), float(At.Y), float(Feet), float(FMath::Max(45.0, Capsule->GetScaledCapsuleRadius() * 2.4))));
+	}
+	Near.Sort([](const TPair<double, FVector4f>& A, const TPair<double, FVector4f>& B) { return A.Key < B.Key; });
+	static const FName Names[8] = { TEXT("Push0"), TEXT("Push1"), TEXT("Push2"), TEXT("Push3"), TEXT("Push4"), TEXT("Push5"), TEXT("Push6"), TEXT("Push7") };
+	for (int32 n = 0; n < 8; ++n)
+	{
+		const FVector4f P = Near.IsValidIndex(n) ? Near[n].Value : FVector4f(0, 0, 0, 0);
+		Mid->SetVectorParameterValue(Names[n], FLinearColor(P.X, P.Y, P.Z, P.W));
+	}
 }
 
 void FCEDrifts::Clear()
@@ -532,12 +753,14 @@ void FCEDrifts::Update(const TMap<FIntPoint, TObjectPtr<ACECellActor>>& Cells, c
 		{
 			const double B0 = FPlatformTime::Seconds();
 			Build(Grid, Cell, Quantized, bSand);
+			LiftOut(Grid, Cell);
 			bBuilt = true;
 			const double BuildMs = (FPlatformTime::Seconds() - B0) * 1000.0;
 			if (BuildMs > 20.0) UE_LOG(LogCEWorld, Log, TEXT("Drifts: cell (%d, %d) took %.0f ms to build"), Grid.X, Grid.Y, BuildMs);
 			UE_LOG(LogCEWorld, Verbose, TEXT("Drifts: cell (%d, %d) %s x %.2f, %d triangles"), Grid.X, Grid.Y, bSand ? TEXT("sand") : TEXT("snow"), Quantized, Cell.Triangles);
 		}
 	}
+	UpdateWaders();
 	// Cells out of range drop their meshes (the samples stay while the cell's loaded).
 	for (TPair<FIntPoint, FCell>& Pair : Data)
 	{

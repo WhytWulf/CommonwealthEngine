@@ -68,6 +68,8 @@ private:
 		bool bBuiltSand = false;
 		TWeakObjectPtr<UProceduralMeshComponent> Mesh;
 		int32 Triangles = 0;
+		/** The built collision's height (cm, Unreal z) at each sample, -FLT_MAX where there's none. */
+		TArray<float> Solid;
 	};
 	TMap<FIntPoint, FCell> Data;
 	TWeakObjectPtr<ACEExteriorActor> Owner;
@@ -78,4 +80,10 @@ private:
 	void StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const FVector2D& Wind, bool bSand);
 	void Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSand);
 	FVector SamplePosition(const FIntPoint& Grid, int32 i, int32 j) const;
+	/** The collision's height under a point in the cell (-FLT_MAX: none there). */
+	float SolidHeight(const FIntPoint& Grid, const FCell& Cell, const FVector& At) const;
+	/** Moves anyone a rebuilt bank would have shut inside up onto it. */
+	void LiftOut(const FIntPoint& Grid, const FCell& Cell);
+	/** Tells the material where the nearest characters stand (the hollows they press). */
+	void UpdateWaders();
 };

@@ -3232,6 +3232,15 @@ FFormKey ACECellActor::ReferenceAt(const FHitResult& Hit) const
 	return PlacedItems[(*Items)[Instance]].Reference;
 }
 
+bool ACECellActor::IsTreeAt(const FHitResult& Hit) const
+{
+	const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
+	const int32 Instance = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent()) ? Hit.Item : 0;
+	if (!Items || !Items->IsValidIndex(Instance) || !PlacedItems.IsValidIndex((*Items)[Instance])) return false;
+	const FCellRenderList::FItem& Item = PlacedItems[(*Items)[Instance]];
+	return Item.BaseType == CEData::MakeTag("TREE") || Item.MeshPath.Contains(TEXT("landscape/trees/"));
+}
+
 TArray<TPair<FFormKey, FBox>> ACECellActor::FindDoorsNear(const FVector& Point, double Radius) const
 {
 	TArray<TPair<FFormKey, FBox>> Out;

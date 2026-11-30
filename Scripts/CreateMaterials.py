@@ -1743,9 +1743,37 @@ return normalize(float3(g.x, -g.y, 1.0));
 """
 
 
+DRIFT_WPO = r"""
+// Whoever wades through a drift presses it down round them (FCEDrifts lays its collision a little under the surface,
+// so feet sink in; this shapes the hollow round each one). Pn = (x, y, feet z, radius); radius 0: none. The vertex
+// colour's red is the snow's depth there (cm / 510), so a hollow never goes deeper than the snow.
+float depth = Col.r * 510.0;
+float4 q[8] = { P0, P1, P2, P3, P4, P5, P6, P7 };
+float dip = 0.0;
+for (int i = 0; i < 8; i++)
+{
+    if (q[i].w <= 0.0) continue;
+    float d = length(P.xy - q[i].xy);
+    float near = 1.0 - smoothstep(q[i].w * 0.35, q[i].w, d);
+    float level = 1.0 - smoothstep(70.0, 170.0, abs(P.z - q[i].z));
+    float want = clamp(P.z - (q[i].z - 4.0), 0.0, min(depth * 0.85, 50.0));
+    dip = max(dip, want * near * level);
+}
+return float3(0, 0, -dip);
+"""
+
+
 def make_drift():
     m = fresh('M_CE_Drift', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('used_with_static_lighting', False)
+    wpo = custom(m, -300, 700, DRIFT_WPO, ['P', 'Col', 'P0', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7'])
+    link(expr(m, unreal.MaterialExpressionWorldPosition, -800, 700), '', wpo, 'P')
+    link(expr(m, unreal.MaterialExpressionVertexColor, -800, 750), '', wpo, 'Col')
+    for i in range(8):
+        v = expr(m, unreal.MaterialExpressionVectorParameter, -800, 800 + 50 * i, parameter_name='Push%d' % i,
+                 default_value=unreal.LinearColor(0, 0, 0, 0))
+        link(v, 'RGBA', wpo, 'P%d' % i)
+    MEL.connect_material_property(wpo, '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
     outs = []
     for mode, y in ((0, -300), (1, 0), (2, 300)):
         node = custom(m, -300, y, DRIFT, ['P', 'N', 'S', 'Drift', 'Pr', 'PrC', 'Mode'])
