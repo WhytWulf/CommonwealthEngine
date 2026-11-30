@@ -276,6 +276,9 @@ FString UCEAssetCache::AssembleActorParts(const FString& SkeletonPath, TArray<FS
 				Added.Local = Inverse(Out->Nodes[Parent].World).Then(Added.World);
 				Index.Add(Name, Out->Nodes.Num() - 1);
 			}
+			// (Offering points can move the list Point is in.)
+			const FString PointName = Point ? Point->Name : FString(TEXT("the origin"));
+			Point = nullptr;
 			// The points it offers.
 			for (const FNifConnectPoint& P : M->ConnectParents)
 			{
@@ -309,7 +312,7 @@ FString UCEAssetCache::AssembleActorParts(const FString& SkeletonPath, TArray<FS
 			ActorModels.Add(Placed[i], MoveTemp(Copy));
 			FBox3f Bounds(ForceInit);
 			for (const FCEActorSection& S : ActorModels[Placed[i]]->Sections) for (const FVector3f& V : S.Positions) Bounds += V;
-			UE_LOG(LogCEWorld, Verbose, TEXT("Assembly: %s on %s (slot %s), placed %s, bounds %s"), *Parts[i], Point ? *Point->Name : TEXT("the origin"), Slot.IsEmpty() ? TEXT("-") : *Slot,
+			UE_LOG(LogCEWorld, Verbose, TEXT("Assembly: %s on %s (slot %s), placed %s, bounds %s"), *Parts[i], *PointName, Slot.IsEmpty() ? TEXT("-") : *Slot,
 				*ToUnreal(Placement).GetLocation().ToString(), *Bounds.ToString());
 		}
 		if (!bProgress) break;

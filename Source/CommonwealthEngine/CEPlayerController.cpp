@@ -973,6 +973,14 @@ void ACEPlayerController::pos()
 	ClientMessage(Text);
 }
 
+void ACEPlayerController::drifts()
+{
+	FString Text = TEXT("Drifts: not outside");
+	for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It) Text = It->DescribeDrifts();
+	UE_LOG(LogCommonwealth, Log, TEXT("%s"), *Text);
+	ClientMessage(Text);
+}
+
 void ACEPlayerController::coc(const FString& Cell) { ServerSkyCommand(TEXT("coc"), Cell); }
 void ACEPlayerController::cow(const FString& World, int32 X, int32 Y) { ServerSkyCommand(TEXT("cow"), FString::Printf(TEXT("%s %d %d"), *World, X, Y)); }
 

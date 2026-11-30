@@ -3237,6 +3237,13 @@ TArray<TPair<FFormKey, FBox>> ACECellActor::FindDoorsNear(const FVector& Point, 
 	return Out;
 }
 
+TArray<FBox> ACECellActor::GetDoorBoxes() const
+{
+	TArray<FBox> Out;
+	for (const FDoorTarget& Door : Doors) Out.Add(Door.Box);
+	return Out;
+}
+
 FString ACECellActor::Describe(const FHitResult& Hit) const
 {
 	const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());

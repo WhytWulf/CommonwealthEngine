@@ -128,6 +128,10 @@ public:
 	TOptional<bool> IsDoorOpen(const FFormKey& Reference) const;
 	/** Doors that swing (not load doors) whose bounds come within Radius of Point: reference and bounds. */
 	TArray<TPair<FFormKey, FBox>> FindDoorsNear(const FVector& Point, double Radius) const;
+	/** Every door's bounds (load doors' too): what mustn't be blocked (drifts). */
+	TArray<FBox> GetDoorBoxes() const;
+	/** The cell's terrain (exteriors; null indoors). */
+	UPrimitiveComponent* GetLandscape() const { return Landscape; }
 	/** A door's (or any animated object's) moving pieces, for an actor to pass through as it walks the doorway. */
 	TArray<UPrimitiveComponent*> GetAnimatedComponents(const FFormKey& Reference) const;
 	/** Whether this cell has the reference as an animated object (moving parts). */

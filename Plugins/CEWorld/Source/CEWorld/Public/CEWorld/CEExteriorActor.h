@@ -26,7 +26,7 @@ class UPostProcessComponent;
  * Winter: snow weathers only, lying snow everywhere, little green left, water frozen. Gloom: thick fog, bare trees,
  * still air, short sight. Storms: rain and thunderstorms.
  */
-enum class ECEWorldWeather : uint8 { Climate = 0, Winter = 1, Gloom = 2, Storms = 3, Num = 4 };
+enum class ECEWorldWeather : uint8 { Climate = 0, Winter = 1, Gloom = 2, Storms = 3, Sand = 4, Num = 5 };
 CEWORLD_API const TCHAR* WorldWeatherName(ECEWorldWeather Mode);
 CEWORLD_API ECEWorldWeather ParseWorldWeather(const FString& Text);
 
@@ -110,6 +110,8 @@ public:
 	/** Editor ID of a weather (empty if it isn't one). */
 	FString GetWeatherName(const FFormKey& Weather);
 
+	/** For the console: the drifts built round the player. */
+	FString DescribeDrifts() const;
 	/** Grid square (game units / 4096) of an Unreal-space position. */
 	static FIntPoint GridAt(const FVector& Location);
 
@@ -208,6 +210,16 @@ private:
 	TObjectPtr<class UMaterialParameterCollection> WeatherCollection;
 	float SurfaceWet = 0.f;
 	float SurfaceSnow = 0.f;
+	/** Sand lying (0..1): blown in by sand storms (and dust weathers), blown off again after. */
+	float SurfaceSand = 0.f;
+	/** Drifts of snow or sand (CEDrifts.h), from the cover and the wind it came in. */
+	TSharedPtr<class FCEDrifts> Drifts;
+	float DriftAmount = 0.f;
+	bool bDriftSand = false;
+	/** The sand storm's own blown sand (a particle type of ours: the game has none), and its streak texture. */
+	UPROPERTY(Transient)
+	TObjectPtr<class UTexture2D> SandTexture;
+	UTexture2D* GetSandTexture();
 	/** Snow falling now (0..1; not ash), for what gathers on characters. */
 	float SnowfallNow = 0.f;
 	ECEWorldWeather WorldWeather = ECEWorldWeather::Climate;
@@ -223,7 +235,7 @@ private:
 	float WindNowStrength = 0.f;
 	FVector2D SnowDrift = FVector2D(1, 0);
 	float SnowDriftStrength = 0.f;
-	void ApplySurfaceWeather(float Rain, float Snow, const FLinearColor& OcclusionInfo, bool bOcclusion, const FVector& Camera);
+	void ApplySurfaceWeather(float Rain, float Snow, float Sand, const FLinearColor& OcclusionInfo, bool bOcclusion, const FVector& Camera);
 public:
 	/** Rings on the water from something entering or moving through it (world position at the surface). */
 	static void AddSplash(UWorld* World, const FVector& Location);

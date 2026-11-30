@@ -215,7 +215,7 @@ WIND_MPC = None
 
 
 def weather_collection():
-    """MPC_CE_Weather: Surface = (wetness, snow cover, rain, unused) 0..1; Drift = (direction the lying snow was blown,
+    """MPC_CE_Weather: Surface = (wetness, snow cover, rain, sand cover) 0..1; Drift = (direction the lying snow was blown,
     xy unit, strength 0..1, unused); SkyCapture = the top-down roof depth
     capture round the camera (centre x, y, width, capture height; cm, absolute; width 0 = none); Splash0-3 = recent
     splashes on water (x, y, surface z, start time in world seconds); Prints = the print map's window (centre x, y,
@@ -349,11 +349,14 @@ float reach = max(smoothstep(0.55, 0.85, up), smoothstep(0.25, 0.75, windward) *
 // Characters carry their own snow (custom primitive data 0 = 1 + their cover, see ACECharacter::UpdateSnow): it
 // gathered where they stood and shakes off as they move, so the ground's cover and the roof over them now don't apply.
 float own = Own;
-float cover = own > 0.5 ? own - 1.0 : S.y;
+// Sand (S.w, sand storms) lies as snow does; fresh snow lies over it.
+float sandy = saturate(S.w * (1.0 - S.y) / max(S.y + S.w * (1.0 - S.y), 1e-3));
+float cover = own > 0.5 ? own - 1.0 : max(S.y, S.w);
 float shelter = own > 0.5 ? 1.0 : open;
 float snow = saturate(cover * 1.4 * reach - 0.4 + (n - 0.5) * 0.3) * shelter;
 // Foliage (leaf cards face up whatever the leaf does): clumps of snow, not white trees.
 snow *= lerp(1.0, 0.6 * smoothstep(0.45, 0.65, w.noise(P.xy / 22.0 + P.z / 31.0)), Fol);
+snow *= 1.0 - 0.7 * sandy * Fol; // leaves shed sand: only a dusting
 // Water: soaked surfaces, rivulets and beads on sloped faces, puddles and ripples on flat ground.
 float dry = 1.0 - snow;
 float wet = S.x * open * lerp(0.4, 1.0, up) * dry;
@@ -441,10 +444,10 @@ r = lerp(r, 0.02, puddle);
 // Prints in wet ground: darker where pressed, water standing in the deepest while it rains.
 c *= lerp(1.0, 0.55, saturate(mudPrint));
 r = lerp(r, 0.06, saturate(mudPrint * 2.0 - 1.0) * saturate(S.z + S.x * 0.5));
-c = lerp(c, float3(0.82, 0.84, 0.88), snow);
-r = lerp(r, 0.65, snow);
-// Prints in snow: packed and in shadow at the bottom (a little blue, as snow is in its own shade).
-c = lerp(c, c * float3(0.5, 0.56, 0.68), saturate(snowPrint));
+c = lerp(c, lerp(float3(0.82, 0.84, 0.88), float3(0.62, 0.49, 0.32) * (0.85 + 0.3 * n), sandy), snow);
+r = lerp(r, lerp(0.65, 0.92, sandy), snow);
+// Prints in snow: packed and in shadow at the bottom (a little blue, as snow is in its own shade; sand just darker).
+c = lerp(c, c * lerp(float3(0.5, 0.56, 0.68), float3(0.7, 0.64, 0.58), sandy), saturate(snowPrint));
 c *= 1.0 + 0.06 * saturate(-snowPrint * 3.0); // the rim pushed up catches a little more light
 return float4(c, r);"""
 
@@ -1698,6 +1701,74 @@ return float4(t.rgb * Light, t.a * Alpha * fade);
 """
 
 
+DRIFT = r"""
+// Drifts (FCEDrifts): banks of snow, or sand in a sand storm (S.w over S.y). Wind-packed snow with a soft sheen;
+// sand in ripples across the wind it came in (Drift.xy), a few centimetres apart. Prints press in as on the ground.
+struct FD
+{
+    float hash(float2 i) { return frac(sin(dot(i, float2(12.9898, 78.233))) * 43758.5453); }
+    float noise(float2 q)
+    {
+        float2 i = floor(q), f = frac(q);
+        f = f * f * (3.0 - 2.0 * f);
+        return lerp(lerp(hash(i), hash(i + float2(1, 0)), f.x), lerp(hash(i + float2(0, 1)), hash(i + float2(1, 1)), f.x), f.y);
+    }
+};
+FD d;
+float sandy = saturate(S.w * (1.0 - S.y) / max(S.y + S.w * (1.0 - S.y), 1e-3));
+float n = 0.6 * d.noise(P.xy / 90.0) + 0.4 * d.noise(P.xy / 23.0 + 7.1);
+float2 wd = normalize(Drift.xy + float2(1e-4, 0));
+float along = dot(P.xy, wd), across = dot(P.xy, float2(-wd.y, wd.x));
+float wob = (d.noise(float2(across / 60.0, along / 200.0)) - 0.5) * 40.0;
+float phase = (along + wob) / 9.0 * 6.2831853;
+float rip = sin(phase);
+float fw = length(fwidth(P));
+float fine = 1.0 - smoothstep(1.0, 4.0, fw);
+float printWin = PrC.w > 0.5 ? 1.0 - smoothstep(PrC.z * 0.38, PrC.z * 0.46, max(abs(P.x - PrC.x), abs(P.y - PrC.y))) : 0.0;
+float pressed = printWin > 0.0 ? Texture2DSampleLevel(Pr, PrSampler, P.xy / max(PrC.z, 1.0), 0).r * printWin * smoothstep(0.5, 0.8, N.z) : 0.0;
+if (Mode < 0.5)
+{
+    float3 snowC = float3(0.82, 0.84, 0.88) * (0.95 + 0.08 * n);
+    float3 sandC = float3(0.62, 0.49, 0.32) * (0.85 + 0.3 * n);
+    float3 c = lerp(snowC, sandC, sandy);
+    c *= 1.0 + sandy * 0.07 * rip * fine;
+    c = lerp(c, c * lerp(float3(0.5, 0.56, 0.68), float3(0.7, 0.64, 0.58), sandy), saturate(pressed));
+    return float3(c);
+}
+if (Mode < 1.5) return float3(lerp(0.6, 0.92, sandy), 0, 0);
+// Normal (tangent space: tangent along world x, so near enough world x and y): ripples' slopes, a little lumpiness.
+float2 g = wd * cos(phase) * 0.35 * sandy * fine;
+g += (float2(d.noise(P.xy / 31.0 + 3.3), d.noise(P.xy / 31.0 + 9.7)) - 0.5) * 0.12;
+return normalize(float3(g.x, -g.y, 1.0));
+"""
+
+
+def make_drift():
+    m = fresh('M_CE_Drift', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('used_with_static_lighting', False)
+    outs = []
+    for mode, y in ((0, -300), (1, 0), (2, 300)):
+        node = custom(m, -300, y, DRIFT, ['P', 'N', 'S', 'Drift', 'Pr', 'PrC', 'Mode'])
+        link(expr(m, unreal.MaterialExpressionWorldPosition, -800, y), '', node, 'P')
+        link(expr(m, unreal.MaterialExpressionVertexNormalWS, -800, y + 50), '', node, 'N')
+        for pin, name, dy in (('S', 'Surface', 100), ('Drift', 'Drift', 150), ('PrC', 'Prints', 200)):
+            c = expr(m, unreal.MaterialExpressionCollectionParameter, -800, y + dy, collection=WEATHER_MPC)
+            c.set_editor_property('parameter_name', name)
+            link(c, '', node, pin)
+        link(expr(m, unreal.MaterialExpressionTextureObject, -800, y + 250, texture=PRINTS), '', node, 'Pr')
+        link(expr(m, unreal.MaterialExpressionConstant, -800, y + 280, r=float(mode)), '', node, 'Mode')
+        outs.append(node)
+    MEL.connect_material_property(outs[0], '', unreal.MaterialProperty.MP_BASE_COLOR)
+    rough = expr(m, unreal.MaterialExpressionComponentMask, 0, 0, r=True, g=False, b=False, a=False)
+    link(outs[1], '', rough, '')
+    MEL.connect_material_property(rough, '', unreal.MaterialProperty.MP_ROUGHNESS)
+    MEL.connect_material_property(outs[2], '', unreal.MaterialProperty.MP_NORMAL)
+    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, 0, 200, r=0.35), '', unreal.MaterialProperty.MP_SPECULAR)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 def make_precip():
     m = fresh('M_CE_Precip', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
@@ -2037,6 +2108,7 @@ CALLS = [
     "make_water('M_CE_LodWater', lod=True)",
     'make_sky()',
     'make_precip()',
+    'make_drift()',
     'make_tint_layer()',
     'make_overlay()',
     "make_particle('M_CE_Fire', True)",

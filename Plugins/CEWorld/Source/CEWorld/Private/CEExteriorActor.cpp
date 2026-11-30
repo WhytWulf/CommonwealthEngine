@@ -2,6 +2,7 @@
 #include "CEWorld/CEExteriorActor.h"
 #include "CEWorld/CEAudio.h"
 #include "CEWorld/CEWildfire.h"
+#include "CEDrifts.h"
 #include "TextureResource.h"
 #include "StaticMeshResources.h"
 #include "Engine/StaticMesh.h"
@@ -114,6 +115,11 @@ static TAutoConsoleVariable<float> CVarGloomFogFar(TEXT("ce.World.GloomFogFar"),
 	TEXT("Fog Gloom world weather: weathers whose day fog ends within this (game units) count as fog weathers."));
 static TAutoConsoleVariable<float> CVarGloomBrightness(TEXT("ce.World.GloomBrightness"), 0.45f,
 	TEXT("Fog Gloom world weather: the fog's colour times this (a dim murk rather than a white glare)."));
+static TAutoConsoleVariable<float> CVarSandSight(TEXT("ce.World.SandSight"), 5000.f,
+	TEXT("Sand Storm: how far one sees through the blown sand, game units."));
+static TAutoConsoleVariable<float> CVarSandBrightness(TEXT("ce.World.SandBrightness"), 0.8f, TEXT("Sand Storm: brightness of the sand haze."));
+static TAutoConsoleVariable<float> CVarSandWind(TEXT("ce.World.SandWind"), 1800.f, TEXT("Sand Storm: how fast the blown sand flies, cm per second."));
+static TAutoConsoleVariable<float> CVarSandParticles(TEXT("ce.World.SandParticles"), 18.f, TEXT("Sand Storm: density of the blown sand (as a weather's precipitation density)."));
 static TAutoConsoleVariable<float> CVarWinterBare(TEXT("ce.World.WinterBare"), 0.85f,
 	TEXT("Winter Wonderland world weather: share of leaves and ground plants gone (0..1)."));
 static TAutoConsoleVariable<float> CVarFogBrightness(TEXT("ce.Sky.FogBrightness"), 1.f, TEXT("Outdoor fog colours (the weather's near and far fog colours) times this; keep near ce.Sky.Brightness so the horizon meets the sky."));
@@ -527,6 +533,47 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 		ContinueLod(FMath::Max(T1 + Budget, FPlatformTime::Seconds() + (Focus ? 0.01 : 0.001)));
 	}
 	FlushLodMask();
+	if (!Focus)
+	{
+		if (!Drifts) Drifts = MakeShared<FCEDrifts>(this);
+		// The weather's wind now, not the lying snow's remembered one: everyone in a session has the same weather, so
+		// the same drifts to walk on (each machine builds its own).
+		Drifts->Update(Cells, Center, DriftAmount, bDriftSand, WindNow);
+	}
+}
+
+FString ACEExteriorActor::DescribeDrifts() const
+{
+	return Drifts ? Drifts->Describe() : FString(TEXT("Drifts: none"));
+}
+
+UTexture2D* ACEExteriorActor::GetSandTexture()
+{
+	if (SandTexture) return SandTexture;
+	// A grain's streak: bright at its head, fading along its tail, soft across; a few specks either side (grit).
+	constexpr int32 TW = 16, TH = 64;
+	UTexture2D* Texture = UTexture2D::CreateTransient(TW, TH, PF_B8G8R8A8);
+	if (!Texture) return nullptr;
+	Texture->SRGB = true;
+	FColor* Pixels = static_cast<FColor*>(Texture->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE));
+	FRandomStream Random(7);
+	for (int32 y = 0; y < TH; ++y)
+	{
+		for (int32 x = 0; x < TW; ++x)
+		{
+			const float u = (x + 0.5f) / TW * 2.f - 1.f, v = (y + 0.5f) / TH;
+			const float Across = FMath::Exp(-u * u * 9.f);
+			const float Along = FMath::Pow(1.f - v, 1.5f) * FMath::SmoothStep(0.f, 0.08f, v);
+			float A = Across * Along;
+			if (Random.FRand() < 0.04f) A = FMath::Max(A, 0.5f * Random.FRand());
+			const float Shade = 0.85f + 0.15f * Random.FRand();
+			Pixels[y * TW + x] = FColor(uint8(225 * Shade), uint8(190 * Shade), uint8(140 * Shade), uint8(FMath::Clamp(A, 0.f, 1.f) * 255.f));
+		}
+	}
+	Texture->GetPlatformData()->Mips[0].BulkData.Unlock();
+	Texture->UpdateResource();
+	SandTexture = Texture;
+	return Texture;
 }
 
 void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
@@ -537,7 +584,8 @@ void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
 	}
 	WeatherSoundHandles.Reset();
 	SetWind(FVector2D(1, 0), 0.f, FVector::ZeroVector); // still air indoors
-	SurfaceWet = SurfaceSnow = 0.f;
+	SurfaceWet = SurfaceSnow = SurfaceSand = 0.f;
+	Drifts.Reset();
 	if (UMaterialParameterCollectionInstance* Instance = WeatherCollection ? GetWorld()->GetParameterCollectionInstance(WeatherCollection) : nullptr)
 	{
 		Instance->SetVectorParameterValue(TEXT("Surface"), FLinearColor::Transparent); // dry indoors
@@ -1030,6 +1078,7 @@ const TCHAR* WorldWeatherName(ECEWorldWeather Mode)
 	case ECEWorldWeather::Winter: return TEXT("Winter Wonderland");
 	case ECEWorldWeather::Gloom: return TEXT("Fog Gloom");
 	case ECEWorldWeather::Storms: return TEXT("Rain and Storms");
+	case ECEWorldWeather::Sand: return TEXT("Sand Storms");
 	default: return TEXT("Climate");
 	}
 }
@@ -1038,6 +1087,7 @@ ECEWorldWeather ParseWorldWeather(const FString& Text)
 {
 	if (Text.Contains(TEXT("winter")) || Text.Contains(TEXT("snow")) || Text == TEXT("1")) return ECEWorldWeather::Winter;
 	if (Text.Contains(TEXT("gloom")) || Text.Contains(TEXT("fog")) || Text == TEXT("2")) return ECEWorldWeather::Gloom;
+	if (Text.Contains(TEXT("sand")) || Text.Contains(TEXT("dust")) || Text == TEXT("4")) return ECEWorldWeather::Sand;
 	if (Text.Contains(TEXT("storm")) || Text.Contains(TEXT("rain")) || Text == TEXT("3")) return ECEWorldWeather::Storms;
 	return ECEWorldWeather::Climate;
 }
@@ -1057,6 +1107,18 @@ namespace
 	{
 		return P.Type == FPrecipitation::EType::Snow && !P.EditorId.Contains(TEXT("Ash")) && !P.EditorId.Contains(TEXT("Dust"));
 	}
+
+	bool IsDustName(const FString& EditorId)
+	{
+		return EditorId.Contains(TEXT("Dust")) || EditorId.Contains(TEXT("Sand"));
+	}
+
+	/** Our own blown sand for Sand Storms, as a precipitation type (no plugin has this name). */
+	const FFormKey& SandParticles()
+	{
+		static const FFormKey Key(FName(TEXT("CommonwealthEngine:Sand")), 1);
+		return Key;
+	}
 }
 
 bool ACEExteriorActor::FitsWorldWeather(ECEWorldWeather Mode, const FFormKey& Form)
@@ -1067,6 +1129,13 @@ bool ACEExteriorActor::FitsWorldWeather(ECEWorldWeather Mode, const FFormKey& Fo
 	const FPrecipitationType* P = W->Precipitation.IsNull() ? nullptr : GetPrecipitation(W->Precipitation);
 	const bool bSnow = P && IsRealSnow(P->Data);
 	const bool bRain = P && P->Data.Type == FPrecipitation::EType::Rain && !P->Data.EditorId.Contains(TEXT("Dust"));
+	// Sand storms: dust weathers (a mod's, or a DLC's), radiation and story ones aside.
+	if (Mode == ECEWorldWeather::Sand)
+	{
+		const bool bDusty = IsDustName(W->EditorId) || (P && IsDustName(P->Data.EditorId));
+		return bDusty && !bSnow && !W->EditorId.Contains(TEXT("Rad"), ESearchCase::CaseSensitive) && !W->EditorId.Contains(TEXT("MQ"), ESearchCase::CaseSensitive)
+			&& !W->EditorId.Contains(TEXT("Test"), ESearchCase::CaseSensitive) && !W->EditorId.Contains(TEXT("Interior"), ESearchCase::CaseSensitive);
+	}
 	if (IsSpecialWeather(W->EditorId)) return false;
 	switch (Mode)
 	{
@@ -1148,6 +1217,21 @@ TArray<FFormKey> ACEExteriorActor::WorldWeatherChoices(ECEWorldWeather Mode)
 			}
 		}
 	}
+	if (Fit.IsEmpty() && Mode == ECEWorldWeather::Sand)
+	{
+		// No dust weather anywhere (the base game's Commonwealth has none): the climate's dry, clear weathers, the
+		// windiest first (the setting brings the sand itself).
+		for (const FClimate::FEntry& Entry : Climate.Weathers)
+		{
+			const FWeather* W = GetWeather(Entry.Weather);
+			if (W && !IsSpecialWeather(W->EditorId) && !(W->Flags & (FWeather::Rainy | FWeather::Snow | FWeather::Thunder)) && W->Precipitation.IsNull())
+			{
+				Fit.AddUnique(Entry.Weather);
+			}
+		}
+		Fit.Sort([this](const FFormKey& A, const FFormKey& B) { return GetWeather(A)->WindSpeed > GetWeather(B)->WindSpeed; });
+		Fit.SetNum(FMath::Min(Fit.Num(), 3));
+	}
 	if (Mode == ECEWorldWeather::Gloom && !Fit.IsEmpty())
 	{
 		// The thickest fogs.
@@ -1197,6 +1281,11 @@ void ACEExteriorActor::ApplyWorldLook()
 	else if (WorldWeather == ECEWorldWeather::Gloom)
 	{
 		Look = FLinearColor(1.f, 0.f, 0.f, 0.f);
+	}
+	else if (WorldWeather == ECEWorldWeather::Sand)
+	{
+		// Dust bowl: half the trees stripped, the ground plants thinned.
+		Look = FLinearColor(0.5f, 0.6f, 0.f, 0.f);
 	}
 	Instance->SetVectorParameterValue(TEXT("World"), Look);
 	// The ice the look shows is solid underfoot.
@@ -1300,6 +1389,21 @@ const ACEExteriorActor::FPrecipitationType* ACEExteriorActor::GetPrecipitation(c
 		return Found->GetPtrOrNull();
 	}
 	TOptional<FPrecipitationType>& Entry = Precipitations.Add(Form);
+	if (Form == SandParticles())
+	{
+		// Grit on the wind: short streaks flying flat, a dense cloud of them (texture: GetSandTexture).
+		FPrecipitationType Sand;
+		Sand.Data.EditorId = TEXT("CESandStorm");
+		Sand.Data.Type = FPrecipitation::EType::Rain;
+		Sand.Data.Gravity = 60.f;
+		Sand.Data.SwirlMin = 5.f;
+		Sand.Data.SwirlMax = 25.f;
+		Sand.Data.RotationVelocity = 90.f;
+		Sand.Data.BoxSize = 900.f;
+		Sand.Data.Density = 18.f;
+		Entry = MoveTemp(Sand);
+		return Entry.GetPtrOrNull();
+	}
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
 	FRecordData Record;
@@ -1484,6 +1588,12 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 			if (w == 0) Amounts[0] = FMath::Max(Amounts[0], Previous ? SkyBlend : 1.f);
 		}
 	}
+	// Sand storms: our blown sand in the current weather's place.
+	if (WorldWeather == ECEWorldWeather::Sand)
+	{
+		Forms[0] = SandParticles();
+		Amounts[0] = 1.f;
+	}
 	const float Winds[2] = { Current.WindSpeed, Previous ? Previous->WindSpeed : 0.f };
 	const float WindDirs[2] = { Current.WindDirection, Previous ? Previous->WindDirection : 0.f };
 	if (!CVarPrecipitation.GetValueOnGameThread())
@@ -1529,26 +1639,30 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 	// The roof capture also tells surfaces where they're sheltered, so it keeps going while they're wet or snowy.
 	const bool bOcclusion = (bAny || SurfaceWet > 0.005f || SurfaceSnow > 0.005f) && UpdatePrecipitationOcclusion(Camera, OcclusionInfo);
 	{
-		float Rain = 0.f, Snow = 0.f;
+		float Rain = 0.f, Snow = 0.f, Sand = 0.f;
 		for (int32 w = 0; w < 2; ++w)
 		{
 			const FPrecipitationType* Type = Slot[w] == INDEX_NONE ? nullptr : GetPrecipitation(Forms[w]);
 			if (Type && Amounts[w] > 0.001f)
 			{
-				// Snow weathers' particles are snow; ash (also drawn as flakes) and dust (drawn as rain) neither wet nor settle.
+				// Snow weathers' particles are snow; ash (also drawn as flakes) neither wets nor settles; dust and sand
+				// (drawn as rain) settle as sand.
 				const bool bSnowType = Type->Data.Type == FPrecipitation::EType::Snow;
-				const bool bAsh = Type->Data.EditorId.Contains(TEXT("Ash")) || Type->Data.EditorId.Contains(TEXT("Dust"));
-				if (bSnowType && !bAsh) Snow = FMath::Max(Snow, Amounts[w]);
-				if (!bSnowType) Rain = FMath::Max(Rain, Amounts[w]);
+				const bool bDust = IsDustName(Type->Data.EditorId) || Forms[w] == SandParticles();
+				const bool bAsh = Type->Data.EditorId.Contains(TEXT("Ash"));
+				if (bDust) Sand = FMath::Max(Sand, Amounts[w]);
+				else if (bSnowType && !bAsh) Snow = FMath::Max(Snow, Amounts[w]);
+				else if (!bSnowType) Rain = FMath::Max(Rain, Amounts[w]);
 			}
 		}
-		ApplySurfaceWeather(Rain, Snow, OcclusionInfo, bOcclusion, Camera);
+		ApplySurfaceWeather(Rain, Snow, Sand, OcclusionInfo, bOcclusion, Camera);
 	}
 	for (int32 w = 0; w < 2; ++w)
 	{
 		const int32 l = Slot[w];
 		const FPrecipitationType* Type = l == INDEX_NONE ? nullptr : GetPrecipitation(Forms[w]);
-		UTexture2D* Texture = Type ? Cache->FindTexture(Type->Texture) : nullptr;
+		const bool bSandLayer = Forms[w] == SandParticles();
+		UTexture2D* Texture = bSandLayer ? GetSandTexture() : (Type ? Cache->FindTexture(Type->Texture) : nullptr);
 		if (!Texture)
 		{
 			continue;
@@ -1590,10 +1704,17 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 		// Drift with the wind (game heading, 0 north, clockwise; game north is Unreal -Y).
 		const double WindDir = FMath::DegreesToRadians(WindDirs[w]);
 		const double Wind = Winds[w] * CVarPrecipWind.GetValueOnGameThread() * CEWorld::UnitsToCm;
-		const FVector Fall(FMath::Sin(WindDir) * Wind, -FMath::Cos(WindDir) * Wind, -P.Gravity * CEWorld::UnitsToCm);
-		const FVector2f Size = bSnow
+		FVector Fall(FMath::Sin(WindDir) * Wind, -FMath::Cos(WindDir) * Wind, -P.Gravity * CEWorld::UnitsToCm);
+		FVector2f Size = bSnow
 			? FVector2f(P.SizeX, P.SizeY) * CEWorld::UnitsToCm * CVarPrecipFlake.GetValueOnGameThread()
 			: FVector2f(P.SizeX * CEWorld::UnitsToCm * CVarPrecipRainWidth.GetValueOnGameThread(), P.SizeY * P.Gravity * CVarPrecipStreak.GetValueOnGameThread() * CEWorld::UnitsToCm);
+		if (bSandLayer)
+		{
+			// Flat along the wind now, fast, a little gravity: grains streaking past (about a frame's travel long).
+			const double Speed = CVarSandWind.GetValueOnGameThread();
+			Fall = FVector(WindNow.X * Speed, WindNow.Y * Speed, -P.Gravity * CEWorld::UnitsToCm);
+			Size = FVector2f(0.6f, FMath::Clamp(float(Speed) / 100.f, 6.f, 40.f));
+		}
 
 		// Each cascade is the same box scaled up: as many particles in a bigger box, so its shell adds about as many on
 		// screen as the near one does; flakes grow with the square root of the scale so distant ones still read.
@@ -1614,7 +1735,8 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 			M->SetScalarParameterValue(TEXT("Snow"), bSnow ? 1.f : 0.f);
 			M->SetVectorParameterValue(TEXT("Swirl"), FLinearColor(P.SwirlMin * CEWorld::UnitsToCm, P.SwirlMax * CEWorld::UnitsToCm,
 				FMath::DegreesToRadians(P.RotationVelocity), 0));
-			M->SetScalarParameterValue(TEXT("Count"), FMath::Clamp(P.Density * CVarPrecipCount.GetValueOnGameThread() / MaxPrecipitation, 0.f, 1.f));
+			const float Density = bSandLayer ? CVarSandParticles.GetValueOnGameThread() : P.Density;
+			M->SetScalarParameterValue(TEXT("Count"), FMath::Clamp(Density * CVarPrecipCount.GetValueOnGameThread() / MaxPrecipitation, 0.f, 1.f));
 			M->SetVectorParameterValue(TEXT("Size"), FLinearColor(Size.X * SizeScale, Size.Y * (bSnow ? SizeScale : 1.f), 0, 0));
 			M->SetVectorParameterValue(TEXT("SubUV"), FLinearColor(P.SubTexturesX, P.SubTexturesY, 0, 0));
 			M->SetVectorParameterValue(TEXT("Light"), Light);
@@ -1646,7 +1768,7 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 	}
 }
 
-void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, const FLinearColor& OcclusionInfo, bool bOcclusion, const FVector& Camera)
+void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, float Sand, const FLinearColor& OcclusionInfo, bool bOcclusion, const FVector& Camera)
 {
 	// Our model (the game keeps no wetness state we know of): soak while it rains, dry after; snow builds while it
 	// snows and melts after (rain melts it faster).
@@ -1659,6 +1781,13 @@ void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, const FLinear
 	SurfaceSnow = FMath::Clamp(SurfaceSnow + (Snow > 0.f ? Snow * Dt / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread())
 		: -Dt * (1.f + 3.f * Rain) / FMath::Max(1.f, CVarMeltSeconds.GetValueOnGameThread())), 0.f, 1.f);
 	if (WorldWeather == ECEWorldWeather::Winter) SurfaceSnow = 1.f;
+	// Sand: blown in as fast as snow settles, blown off (or washed off) as slowly as snow melts; a sand storm's lies all
+	// the time.
+	SurfaceSand = FMath::Clamp(SurfaceSand + (Sand > 0.f ? Sand * Dt / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread())
+		: -Dt * (1.f + 3.f * Rain) / FMath::Max(1.f, CVarMeltSeconds.GetValueOnGameThread())), 0.f, 1.f);
+	// The settings' own cover lies alone: winter's snow buries any sand, a sand storm scours the snow away.
+	if (WorldWeather == ECEWorldWeather::Sand) { SurfaceSand = 1.f; SurfaceSnow = 0.f; }
+	if (WorldWeather == ECEWorldWeather::Winter) SurfaceSand = 0.f;
 	// The lying snow keeps the wind it fell in: while it snows, the drift turns toward the wind now (new snow over the
 	// old), as fast as the cover builds; it stays as it was once the snow stops. Forced cover takes the wind now.
 	const float WetOverride = CVarWetOverride.GetValueOnGameThread(), SnowOverride = CVarSnowOverride.GetValueOnGameThread();
@@ -1668,9 +1797,9 @@ void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, const FLinear
 		SnowDrift = WindNow;
 		SnowDriftStrength = Strength;
 	}
-	else if (Snow > 0.f)
+	else if (Snow > 0.f || Sand > 0.f)
 	{
-		const float Rate = FMath::Clamp(Snow * Dt * 3.f / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread()), 0.f, 1.f);
+		const float Rate = FMath::Clamp(FMath::Max(Snow, Sand) * Dt * 3.f / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread()), 0.f, 1.f);
 		SnowDrift = FMath::Lerp(SnowDrift, WindNow, Rate).GetSafeNormal();
 		if (SnowDrift.IsNearlyZero()) SnowDrift = WindNow;
 		SnowDriftStrength = FMath::Lerp(SnowDriftStrength, Strength, Rate);
@@ -1693,10 +1822,14 @@ void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, const FLinear
 	if (GetWorld()->GetTimeSeconds() >= NextLog)
 	{
 		NextLog = GetWorld()->GetTimeSeconds() + 10.0;
-		UE_LOG(LogCEWorld, Verbose, TEXT("Surface weather: wet %.2f, snow %.2f, rain %.2f; drift (%.2f, %.2f) x %.2f; roof capture %s"), Wet, Cover,
-			RainOverride >= 0.f ? RainOverride : Rain, SnowDrift.X, SnowDrift.Y, SnowDriftStrength, bOcclusion ? TEXT("on") : TEXT("off"));
+		UE_LOG(LogCEWorld, Verbose, TEXT("Surface weather: wet %.2f, snow %.2f, sand %.2f, rain %.2f; drift (%.2f, %.2f) x %.2f; roof capture %s"), Wet, Cover,
+			SurfaceSand, RainOverride >= 0.f ? RainOverride : Rain, SnowDrift.X, SnowDrift.Y, SnowDriftStrength, bOcclusion ? TEXT("on") : TEXT("off"));
 	}
-	Instance->SetVectorParameterValue(TEXT("Surface"), FLinearColor(Wet, Cover, bOn ? (RainOverride >= 0.f ? RainOverride : Rain) : 0.f, 0));
+	const float SandCover = bOn ? SurfaceSand : 0.f;
+	Instance->SetVectorParameterValue(TEXT("Surface"), FLinearColor(Wet, Cover, bOn ? (RainOverride >= 0.f ? RainOverride : Rain) : 0.f, SandCover));
+	// Drifts: as deep as the cover is full.
+	DriftAmount = FMath::Max(Cover, SandCover);
+	bDriftSand = SandCover * (1.f - Cover) > Cover;
 	// The capture in absolute world space (OcclusionInfo is camera-relative: centre offset xy, width, top height).
 	Instance->SetVectorParameterValue(TEXT("SkyCapture"), bOcclusion
 		? FLinearColor(Camera.X + OcclusionInfo.R, Camera.Y + OcclusionInfo.G, OcclusionInfo.B, Camera.Z + OcclusionInfo.A)
@@ -1764,6 +1897,8 @@ void ACEExteriorActor::ApplyWind(const FVector& Camera, const FWeather& Current,
 	float Strength = FMath::Clamp((Override >= 0.f ? Override : Speed) * CVarWindStrength.GetValueOnGameThread(), CVarWindMin.GetValueOnGameThread(), 1.5f);
 	// Gloom: dead still air.
 	if (WorldWeather == ECEWorldWeather::Gloom) Strength = 0.f;
+	// Sand storms: a gale.
+	if (WorldWeather == ECEWorldWeather::Sand) Strength = FMath::Max(Strength, 1.1f);
 	WindNow = Direction;
 	WindNowStrength = Strength;
 	SetWind(Direction, Strength, Camera);
@@ -1799,7 +1934,7 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	const float HorizonFade = FMath::SmoothStep(0.f, 0.04f, FMath::Abs(LightGame.Z));
 	Sun->SetLightColor(SunPeak > 0.f ? Sunlight / SunPeak : FLinearColor::White, false);
 	// Gloom: the sun is only a brightness in the murk (no hard shadows).
-	const float Murk = WorldWeather == ECEWorldWeather::Gloom ? 0.2f : 1.f;
+	const float Murk = WorldWeather == ECEWorldWeather::Gloom ? 0.2f : (WorldWeather == ECEWorldWeather::Sand ? 0.45f : 1.f);
 	Sun->SetIntensity(CVarSunLux.GetValueOnGameThread() * SunPeak * HorizonFade * Murk);
 
 	// Lightning: from the shared clock (server time), so everyone sees the same flashes.
@@ -1978,17 +2113,32 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 			Near = FMath::Min(Near, Far * 0.05f);
 			Max = 1.f;
 		}
+		const bool bSandStorm = WorldWeather == ECEWorldWeather::Sand;
+		if (bSandStorm)
+		{
+			// Sand storm: a brown wall a stone's throw or two off.
+			const float Sight = FMath::Max(500.f, CVarSandSight.GetValueOnGameThread());
+			SightLimit = Sight;
+			Far = FMath::Min(Far, Sight * float(CEWorld::UnitsToCm));
+			Near = FMath::Min(Near, Far * 0.02f);
+			Max = 1.f;
+		}
 		FogMaterial->SetScalarParameterValue(TEXT("FogNear"), Near);
 		FogMaterial->SetScalarParameterValue(TEXT("FogFar"), Far);
 		const bool bGloom = WorldWeather == ECEWorldWeather::Gloom;
 		// Gloom: thickening steadily with distance (near things stay plain), and a dim grey, not a glare.
-		FogMaterial->SetScalarParameterValue(TEXT("FogPower"), bGloom ? FMath::Max(Sample.Fog.Power, 1.4f) : FMath::Max(Sample.Fog.Power, 0.01f));
+		FogMaterial->SetScalarParameterValue(TEXT("FogPower"), bGloom ? FMath::Max(Sample.Fog.Power, 1.4f) : (bSandStorm ? 0.8f : FMath::Max(Sample.Fog.Power, 0.01f)));
 		FogMaterial->SetScalarParameterValue(TEXT("FogMax"), Max);
 		// Gloom: the sky is lost in it too.
-		FogMaterial->SetScalarParameterValue(TEXT("SkyFog"), WorldWeather == ECEWorldWeather::Gloom ? 1.f : 0.f);
-		const float Dim = bGloom ? CVarGloomBrightness.GetValueOnGameThread() : 1.f;
-		// (Gloom: grey, whatever tint the weather's fog has.)
-		auto Murky = [bGloom](const FLinearColor& C) { return bGloom ? FMath::Lerp(C, FLinearColor(C.GetLuminance(), C.GetLuminance(), C.GetLuminance(), C.A), 0.85f) : C; };
+		FogMaterial->SetScalarParameterValue(TEXT("SkyFog"), bGloom ? 1.f : (bSandStorm ? 0.85f : 0.f));
+		const float Dim = bGloom ? CVarGloomBrightness.GetValueOnGameThread() : (bSandStorm ? CVarSandBrightness.GetValueOnGameThread() : 1.f);
+		// (Gloom: grey, whatever tint the weather's fog has; sand: ochre, as bright as the weather's fog.)
+		auto Murky = [bGloom, bSandStorm](const FLinearColor& C)
+		{
+			const float L = C.GetLuminance();
+			if (bSandStorm) return FLinearColor(0.62f, 0.45f, 0.26f, C.A) * (L / 0.47f);
+			return bGloom ? FMath::Lerp(C, FLinearColor(L, L, L, C.A), 0.85f) : C;
+		};
 		FogMaterial->SetVectorParameterValue(TEXT("FogNearColor"), Murky(Color(EWeatherColor::FogNear)) * FogBright * Dim);
 		FogMaterial->SetVectorParameterValue(TEXT("FogFarColor"), Murky(Color(EWeatherColor::FogFar)) * FogBright * Dim);
 	}

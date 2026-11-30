@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CESettings.h"
 #include "CEWorld/CEAudio.h"
+#include "CEWorld/CEExteriorActor.h"
 #include "AudioDevice.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -34,7 +35,7 @@ FCESettings& FCESettings::Get()
 		GConfig->GetFloat(Section, TEXT("EffectsVolume"), Settings.EffectsVolume, GGameUserSettingsIni);
 		int32 WorldWeather = 0;
 		GConfig->GetInt(Section, TEXT("WorldWeather"), WorldWeather, GGameUserSettingsIni);
-		Settings.WorldWeather = uint8(FMath::Clamp(WorldWeather, 0, 3));
+		Settings.WorldWeather = uint8(FMath::Clamp(WorldWeather, 0, int32(ECEWorldWeather::Num) - 1));
 		int32 StartWith = 0;
 		GConfig->GetInt(Section, TEXT("StartWith"), StartWith, GGameUserSettingsIni);
 		Settings.StartWith = uint8(FMath::Clamp(StartWith, 0, 2));

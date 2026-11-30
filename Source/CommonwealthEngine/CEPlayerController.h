@@ -473,6 +473,9 @@ public:
 	/** Where the player is (game units, and Unreal cm), like the game's getpos. */
 	UFUNCTION(Exec)
 	void pos();
+	/** The drifts built round the player (cells, depth, triangles). */
+	UFUNCTION(Exec)
+	void drifts();
 	UFUNCTION(Exec)
 	void cow(const FString& World, int32 X, int32 Y);
 	/** Server: runs a sky command (see above) and tells this player the result. */
