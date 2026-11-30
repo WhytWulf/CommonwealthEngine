@@ -43,7 +43,9 @@ public:
 	static constexpr int32 Verts = Squares + 1;
 
 private:
-	enum : uint8 { Nothing = 0, Ground = 1, Steep = 2, Barred = 3 };
+	/** Raised: flat but well above the terrain (a roof, a car's, a deck, a platform): no drift starts there, but banks
+	 *  beside it slope down onto it rather than end in a cliff. */
+	enum : uint8 { Nothing = 0, Ground = 1, Steep = 2, Barred = 3, Raised = 4 };
 	struct FField
 	{
 		TArray<float> Depth; // cm at full amount, Verts x Verts

@@ -25,6 +25,7 @@ namespace
 	TAutoConsoleVariable<float> CVarDriftSampleMs(TEXT("ce.Drifts.SampleMs"), 2.f, TEXT("Milliseconds a frame spent sampling cells for drifts."));
 	TAutoConsoleVariable<float> CVarDriftSink(TEXT("ce.Drifts.Sink"), 12.f, TEXT("How far feet sink into a drift, cm (its collision lies this far under the surface)."));
 	TAutoConsoleVariable<float> CVarDriftWalkSlope(TEXT("ce.Drifts.WalkSlope"), 38.f, TEXT("Steepest a drift's collision gets, degrees (below the walkable limit, so no bank is a wall)."));
+	TAutoConsoleVariable<int32> CVarDriftDetail(TEXT("ce.Drifts.Detail"), 2, TEXT("Drawn squares to a sample's (1-4): finer, smoothly curved drift surfaces (collision stays on the samples)."));
 	TAutoConsoleVariable<float> CVarDriftDoor(TEXT("ce.Drifts.DoorClear"), 250.f, TEXT("No drift within this many cm of a door."));
 
 	constexpr int32 DN = FCEDrifts::Squares;
@@ -133,7 +134,7 @@ void FCEDrifts::Sample(const FIntPoint& Grid, FCell& Cell, double Deadline)
 			if (Landscape && Landscape->LineTraceComponent(Land, FVector(At.X, At.Y, 500000.0), FVector(At.X, At.Y, -500000.0), Params)
 				&& Hit.ImpactPoint.Z - Land.ImpactPoint.Z > 60.0)
 			{
-				Kind = Steep;
+				Kind = Kind == Ground ? Raised : Steep;
 			}
 			double Surface = 0.0;
 			const FWaterType* Type = nullptr;
@@ -287,7 +288,9 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 				// Not all alike: deeper and shallower along a bank.
 				const int32 gx = In.Origin.X + x, gy = In.Origin.Y + y;
 				D *= 0.7f + 0.6f * (0.7f * DriftNoise(gx, gy, 16) + 0.3f * DriftNoise(gx + 101, gy - 77, 5));
-				Depth[k] = FMath::Min(D, In.MaxDepth);
+				// Eased into the deepest (a hard cap left long flat tops).
+				const float Knee = 0.6f * In.MaxDepth, Room = In.MaxDepth - Knee;
+				Depth[k] = D <= Knee ? D : Knee + Room * FMath::Tanh((D - Knee) / FMath::Max(Room, 1.f));
 			}
 		}
 		// No steeper than it stands: each sample no higher than its neighbours' snow plus the slope (doors, water and the
@@ -308,7 +311,7 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 					for (const auto& O : Off)
 					{
 						const int32 n = Idx(x + O[0], y + O[1]);
-						if (!Known(x + O[0], y + O[1]) || In.Kind[n] == Steep || (In.Kind[n] == Ground && Face[n] && In.Top[n] > In.Top[k] + 35.f)) continue;
+						if (!Known(x + O[0], y + O[1]) || In.Kind[n] == Steep || ((In.Kind[n] == Ground || In.Kind[n] == Raised) && Face[n] && In.Top[n] > In.Top[k] + 35.f)) continue;
 						const float Limit = In.Top[n] + Depth[n] + Rise1 - In.Top[k];
 						if (Depth[k] > Limit) Depth[k] = FMath::Max(0.f, Limit);
 					}
@@ -317,7 +320,7 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 		}
 		// Smoothed (over the snow, not into walls): a few passes, so a bank's crest and its edges round off.
 		TArray<float> Smooth = Depth;
-		for (int32 Pass = 0; Pass < 3; ++Pass)
+		for (int32 Pass = 0; Pass < 5; ++Pass)
 		{
 			for (int32 y = From + 1; y + 1 < To; ++y) for (int32 x = From + 1; x + 1 < To; ++x)
 			{
@@ -327,7 +330,7 @@ void FCEDrifts::StartField(const FIntPoint& Grid, FCell& Cell, uint32 Key, const
 				for (int32 dy = -1; dy <= 1; ++dy) for (int32 dx = -1; dx <= 1; ++dx)
 				{
 					const int32 n = Idx(x + dx, y + dy);
-					if ((In.Kind[n] != Ground && In.Kind[n] != Barred) || In.Top[n] > In.Top[k] + 35.f) continue;
+					if ((In.Kind[n] != Ground && In.Kind[n] != Barred && In.Kind[n] != Raised) || In.Top[n] > In.Top[k] + 35.f) continue;
 					const float Wt = (dx == 0 && dy == 0) ? 2.f : 1.f;
 					Sum += Depth[n] * Wt; Weight += Wt;
 				}
@@ -385,13 +388,13 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 			// (Something standing in the snow - higher than it, or lower and buried - meets it at its surface; open
 			// ground, doorways and water at a bank's edge take the bank down under the ground.)
 			if (Cell.Kind[k] == Nothing) Z[k] = Best;
-			else if (Best > -FLT_MAX && (Cell.Top[k] > Best || Cell.Kind[k] == Steep)) Z[k] = Best;
+			else if (Best > -FLT_MAX && (Cell.Top[k] > Best || Cell.Kind[k] == Steep || Cell.Kind[k] == Raised)) Z[k] = Best;
 			else Z[k] = Cell.Top[k] - 4.f;
 		}
 		// Snow laid over something lower than the bank (a car, a low wall's top) ends in a slope down to the bare ground
 		// beside it, not a cliff; where the thing stands higher than the snow it's hidden inside it and left be.
 		{
-			const float Steepest = float(DriftStep) * 1.7f;
+			const float Steepest = float(DriftStep) * 0.9f;
 			for (int32 Pass = 0; Pass < 6; ++Pass)
 			{
 				bool bChanged = false;
@@ -409,6 +412,32 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 					}
 				}
 				if (!bChanged) break;
+			}
+		}
+		// Rounded: the snow's own heights and the slopes laid over lower things, averaged with what's round them (bare
+		// ground stays at the ground, and where something taller stands the snow still meets it).
+		{
+			auto Keep = [&](int32 k) { return Z[k] == -FLT_MAX || (D[k] <= 1.f && (Cell.Kind[k] == Ground || Cell.Kind[k] == Barred || Cell.Top[k] >= Z[k] - 4.f)); };
+			TArray<float> Next;
+			for (int32 Pass = 0; Pass < 3; ++Pass)
+			{
+				Next = Z;
+				for (int32 j = 1; j + 1 < DV; ++j) for (int32 i = 1; i + 1 < DV; ++i)
+				{
+					const int32 k = j * DV + i;
+					if (Keep(k)) continue;
+					float Sum = 2.f * Z[k], Weight = 2.f;
+					for (int32 dy = -1; dy <= 1; ++dy) for (int32 dx = -1; dx <= 1; ++dx)
+					{
+						const int32 n = (j + dy) * DV + i + dx;
+						if ((dx == 0 && dy == 0) || Z[n] == -FLT_MAX) continue;
+						const float Wt = (dx != 0 && dy != 0) ? 0.7f : 1.f;
+						Sum += Z[n] * Wt; Weight += Wt;
+					}
+					// Never below the ground it lies on.
+					Next[k] = FMath::Max(Sum / Weight, Cell.Kind[k] == Nothing ? -FLT_MAX : Cell.Top[k] - 4.f);
+				}
+				Z = Next;
 			}
 		}
 		// The solid surface: Sink under the drawn one, then cut down until no step between samples rises more than a
@@ -441,21 +470,6 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 			}
 			if (!bChanged) break;
 		}
-		TArray<int32> Index;
-		Index.Init(INDEX_NONE, DV * DV);
-		auto Vertex = [&](int32 i, int32 j) -> int32
-		{
-			const int32 k = j * DV + i;
-			if (Index[k] == INDEX_NONE)
-			{
-				const FVector At = SamplePosition(Grid, i, j);
-				Index[k] = Positions.Add(FVector(At.X, At.Y, Z[k]));
-				UVs.Add(FVector2D(At.X, At.Y) / 100.0);
-				// The snow's depth for the material (cm / 510 in red): how far a wader can press it down.
-				Colors.Add(FColor(uint8(FMath::Clamp(FMath::RoundToInt32(FMath::Max(D[k], 0.f) / 2.f), 0, 255)), 0, 0, 255));
-			}
-			return Index[k];
-		};
 		TArray<int32> SolidIndex;
 		SolidIndex.Init(INDEX_NONE, DV * DV);
 		auto SolidVertex = [&](int32 i, int32 j) -> int32
@@ -473,6 +487,53 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 		{
 			if (FVector::DotProduct(FVector::CrossProduct(P[B] - P[A], P[C] - P[A]), Facing) > 0.0) Swap(B, C);
 			Out.Append({ A, B, C });
+		};
+		// The drawn surface is finer than the samples (ce.Drifts.Detail squares to a sample's), its heights a smooth curve
+		// through them (Catmull-Rom, kept within the four round each point so a curve never overshoots into a bump).
+		const int32 N = FMath::Clamp(CVarDriftDetail.GetValueOnGameThread(), 1, 4);
+		const int32 FV = DN * N + 1;
+		auto ZAt = [&](int32 i, int32 j, float Fallback)
+		{
+			i = FMath::Clamp(i, 0, DV - 1); j = FMath::Clamp(j, 0, DV - 1);
+			const float V = Z[j * DV + i];
+			return V == -FLT_MAX ? Fallback : V;
+		};
+		auto Curve = [](float P0, float P1, float P2, float P3, float T)
+		{
+			return P1 + 0.5f * T * (P2 - P0 + T * (2.f * P0 - 5.f * P1 + 4.f * P2 - P3 + T * (3.f * (P1 - P2) + P3 - P0)));
+		};
+		auto Height = [&](int32 i, int32 j, float Tx, float Ty) -> float
+		{
+			// i, j: the square's low corner (its four corners all have a height).
+			const float C00 = Z[j * DV + i], C10 = Z[j * DV + FMath::Min(i + 1, DV - 1)], C01 = Z[FMath::Min(j + 1, DV - 1) * DV + i], C11 = Z[FMath::Min(j + 1, DV - 1) * DV + FMath::Min(i + 1, DV - 1)];
+			const float Bilinear = FMath::Lerp(FMath::Lerp(C00, C10, Tx), FMath::Lerp(C01, C11, Tx), Ty);
+			if (N == 1) return Bilinear;
+			float Rows[4];
+			for (int32 r = 0; r < 4; ++r)
+			{
+				const int32 y = j - 1 + r;
+				Rows[r] = Curve(ZAt(i - 1, y, Bilinear), ZAt(i, y, Bilinear), ZAt(i + 1, y, Bilinear), ZAt(i + 2, y, Bilinear), Tx);
+			}
+			const float H = Curve(Rows[0], Rows[1], Rows[2], Rows[3], Ty);
+			return FMath::Clamp(H, FMath::Min(FMath::Min(C00, C10), FMath::Min(C01, C11)), FMath::Max(FMath::Max(C00, C10), FMath::Max(C01, C11)));
+		};
+		TMap<int32, int32> Fine; // fine vertex (J * FV + I) -> index
+		TArray<FIntPoint> FineAt; // per drawn vertex: its fine grid point
+		auto Vertex = [&](int32 I, int32 J) -> int32
+		{
+			if (const int32* Found = Fine.Find(J * FV + I)) return *Found;
+			const int32 i = FMath::Min(I / N, DN - 1), j = FMath::Min(J / N, DN - 1);
+			const float Tx = float(I - i * N) / N, Ty = float(J - j * N) / N;
+			const FVector A = SamplePosition(Grid, i, j), B = SamplePosition(Grid, i + 1, j + 1);
+			const FVector At(FMath::Lerp(A.X, B.X, double(Tx)), FMath::Lerp(A.Y, B.Y, double(Ty)), double(Height(i, j, Tx, Ty)));
+			const int32 Index = Positions.Add(At);
+			UVs.Add(FVector2D(At.X, At.Y) / 100.0);
+			// The snow's depth for the material (cm / 510 in red): how far a wader can press it down.
+			const float Dp = FMath::Lerp(FMath::Lerp(D[j * DV + i], D[j * DV + i + 1], Tx), FMath::Lerp(D[(j + 1) * DV + i], D[(j + 1) * DV + i + 1], Tx), Ty);
+			Colors.Add(FColor(uint8(FMath::Clamp(FMath::RoundToInt32(FMath::Max(Dp, 0.f) / 2.f), 0, 255)), 0, 0, 255));
+			FineAt.Add(FIntPoint(I, J));
+			Fine.Add(J * FV + I, Index);
+			return Index;
 		};
 		// Open edges of the drawn surface: (a, b) -> the square's other corner, to know which way is out.
 		TMap<uint64, TPair<FIntVector, int32>> Edges;
@@ -498,12 +559,19 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 					Tri(SolidTriangles, SolidPositions, a, c, d, FVector::UpVector);
 				}
 				// (A square spanning more than this isn't snow: something taller than the bank stands in it. Snow over
-				// lower things was sloped above to at most 1.7 squares' rise a square, 2.4 across.)
-				if (High - Low > float(DriftStep) * 2.6f) continue;
-				const int32 a = Vertex(i, j), b = Vertex(i + 1, j), c = Vertex(i + 1, j + 1), d = Vertex(i, j + 1);
-				Tri(Triangles, Positions, a, b, c, FVector::UpVector);
-				Tri(Triangles, Positions, a, c, d, FVector::UpVector);
-				Edge(a, b, c); Edge(b, c, a); Edge(c, d, a); Edge(d, a, c);
+				// lower things was sloped above to under a square's rise a square.)
+				if (High - Low > float(DriftStep) * 2.f) continue;
+				for (int32 b = 0; b < N; ++b) for (int32 a = 0; a < N; ++a)
+				{
+					const int32 I = i * N + a, J = j * N + b;
+					const int32 v0 = Vertex(I, J), v1 = Vertex(I + 1, J), v2 = Vertex(I + 1, J + 1), v3 = Vertex(I, J + 1);
+					// Split along the lower diagonal (a fold follows the snow rather than cutting across a crest).
+					const bool bOther = FMath::Abs(Positions[v0].Z - Positions[v2].Z) > FMath::Abs(Positions[v1].Z - Positions[v3].Z);
+					const int32 p = bOther ? v1 : v0, q = bOther ? v2 : v1, r = bOther ? v3 : v2, s = bOther ? v0 : v3;
+					Tri(Triangles, Positions, p, q, r, FVector::UpVector);
+					Tri(Triangles, Positions, p, r, s, FVector::UpVector);
+					Edge(p, q, r); Edge(q, r, p); Edge(r, s, p); Edge(s, p, r);
+				}
 			}
 		}
 		// Normals from the surface round each vertex.
@@ -517,29 +585,31 @@ void FCEDrifts::Build(const FIntPoint& Grid, FCell& Cell, float Amount, bool bSa
 		}
 		for (FVector& Nrm : Normals) Nrm = Nrm.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
 		// Skirts: from each open edge straight down, under the ground (or into what stands there).
-		TArray<int32> SampleOf;
-		SampleOf.SetNumUninitialized(Positions.Num());
-		for (int32 k = 0; k < DV * DV; ++k) if (Index[k] != INDEX_NONE) SampleOf[Index[k]] = k;
+		const int32 Drawn = Positions.Num();
 		for (const TPair<uint64, TPair<FIntVector, int32>>& Pair : Edges)
 		{
 			if (Pair.Value.Value != 1) continue;
 			const int32 A = Pair.Value.Key.X, B = Pair.Value.Key.Y, C = Pair.Value.Key.Z;
+			if (A >= Drawn || B >= Drawn) continue;
 			auto Bottom = [&](int32 V)
 			{
-				const int32 k = SampleOf[V];
-				return Cell.Kind[k] == Ground ? FMath::Min(Positions[V].Z, double(Cell.Top[k])) - 15.0 : Positions[V].Z - 80.0;
+				const FIntPoint P = FineAt[V];
+				const int32 k = FMath::Clamp(FMath::RoundToInt32(float(P.Y) / N), 0, DV - 1) * DV + FMath::Clamp(FMath::RoundToInt32(float(P.X) / N), 0, DV - 1);
+				return Cell.Kind[k] == Ground || Cell.Kind[k] == Raised ? FMath::Min(Positions[V].Z, double(Cell.Top[k])) - 15.0 : Positions[V].Z - 80.0;
 			};
 			const double Ba = Bottom(A), Bb = Bottom(B);
 			if (Positions[A].Z - Ba < 6.0 && Positions[B].Z - Bb < 6.0) continue;
 			FVector Out = FVector::CrossProduct(Positions[B] - Positions[A], FVector::UpVector).GetSafeNormal2D();
 			if (FVector::DotProduct(Out, Positions[C] - Positions[A]) > 0.0) Out = -Out;
 			const int32 First = Positions.Num();
-			for (const TPair<int32, double>& Corner : { TPair<int32, double>(A, Positions[A].Z), TPair<int32, double>(B, Positions[B].Z), TPair<int32, double>(B, Bb), TPair<int32, double>(A, Ba) })
+			const FVector Pa = Positions[A], Pb = Positions[B];
+			const FVector2D Ua = UVs[A], Ub = UVs[B];
+			const FVector Corners[4] = { Pa, Pb, FVector(Pb.X, Pb.Y, Bb), FVector(Pa.X, Pa.Y, Ba) };
+			const FVector2D CornerUVs[4] = { Ua, Ub, Ub, Ua };
+			for (int32 c = 0; c < 4; ++c)
 			{
-				const FVector From = Positions[Corner.Key];
-				const FVector2D Uv = UVs[Corner.Key];
-				Positions.Add(FVector(From.X, From.Y, Corner.Value));
-				UVs.Add(Uv);
+				Positions.Add(Corners[c]);
+				UVs.Add(CornerUVs[c]);
 				Colors.Add(FColor(0, 0, 0, 255));
 				Normals.Add(Out);
 			}

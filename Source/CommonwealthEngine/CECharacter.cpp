@@ -2329,6 +2329,7 @@ void ACECharacter::BuildBody()
 		if (Part && Part != GetMesh()) Part->DestroyComponent();
 	}
 	BodyParts.Reset();
+	HeadWornParts.Reset();
 	OverlayLayers.Reset();
 	OverlaySkinParts.Reset();
 	GetMesh()->SetSkeletalMesh(nullptr);
@@ -2418,7 +2419,19 @@ void ACECharacter::BuildBody()
 	{
 		USkeletalMeshComponent* Part = Add(Look.Body[i], false);
 		if (!Part) continue;
-		SkinParts.Emplace(Part, Look.BodySlots.IsValidIndex(i) ? Look.BodySlots[i] : 0u);
+		const uint32 Slots = Look.BodySlots.IsValidIndex(i) ? Look.BodySlots[i] : 0u;
+		SkinParts.Emplace(Part, Slots);
+		// Head gear (slots 30-32 hair/head, 46 headband, 47 eyes, 48 beard, 49 mouth) that covers nothing of the
+		// body (33-45): a whole suit with its hood stays, or the arms would go with it.
+		constexpr uint32 HeadSlots = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 16) | (1u << 17) | (1u << 18) | (1u << 19);
+		constexpr uint32 BodySlotMask = ((1u << 16) - 1u) & ~((1u << 3) - 1u);
+		if ((Slots & HeadSlots) && !(Slots & BodySlotMask) && Part != Leader)
+		{
+			Part->SetOwnerNoSee(!bOwnHeadShown);
+			Part->bCastHiddenShadow = true;
+			HeadWornParts.Add(Part);
+			UE_LOG(LogCEWorld, Log, TEXT("Body %s: %s worn on the head (slots %x): unseen by its owner in first person"), *GetName(), *Look.Body[i], Slots);
+		}
 		if (Look.BodySkinTextures.IsValidIndex(i) && !Look.BodySkinTextures[i].IsEmpty()) Swaps.Emplace(Part, &Look.BodySkinTextures[i]);
 	}
 	NumBodyOnlyParts = BodyParts.Num();
@@ -2636,7 +2649,7 @@ void ACECharacter::BuildFirstPersonBody(const FCEActorLook& Look, UCEAssetCache&
 	for (int32 i = 0; i < NumBodyOnlyParts && i < BodyParts.Num(); ++i)
 	{
 		USkeletalMeshComponent* Source = BodyParts[i];
-		if (!Source || !Source->GetSkeletalMeshAsset()) continue;
+		if (!Source || !Source->GetSkeletalMeshAsset() || HeadWornParts.Contains(Source)) continue;
 		USkeletalMeshComponent* Copy = NewObject<USkeletalMeshComponent>(this);
 		Copy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		Copy->SetCastShadow(false);
@@ -2936,7 +2949,7 @@ void ACECharacter::ShowFirstPerson(bool bShow)
 	{
 		if (!BodyParts[i]) continue;
 		BodyParts[i]->bCastHiddenShadow = true;
-		BodyParts[i]->SetOwnerNoSee(bShow);
+		BodyParts[i]->SetOwnerNoSee(bShow || (!bOwnHeadShown && HeadWornParts.Contains(BodyParts[i])));
 	}
 	for (UStaticMeshComponent* Part : WeaponParts)
 	{
@@ -4433,10 +4446,14 @@ void ACECharacter::ShowOwnHead(bool bShow)
 {
 	if (bShow == bOwnHeadShown) return;
 	bOwnHeadShown = bShow;
-	// Head parts are the ones that cast a hidden shadow.
-	for (USkeletalMeshComponent* Part : BodyParts)
+	// The head's parts and what's worn on it (the body's own parts follow the first person arms instead).
+	for (int32 i = NumBodyOnlyParts; i < BodyParts.Num(); ++i)
 	{
-		if (Part && Part->bCastHiddenShadow) Part->SetOwnerNoSee(!bShow);
+		if (BodyParts[i]) BodyParts[i]->SetOwnerNoSee(!bShow);
+	}
+	for (USkeletalMeshComponent* Part : HeadWornParts)
+	{
+		if (Part) Part->SetOwnerNoSee(!bShow || bFirstPersonShown);
 	}
 }
 

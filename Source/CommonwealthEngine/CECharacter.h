@@ -1084,6 +1084,10 @@ private:
 	TArray<TObjectPtr<class USkeletalMeshComponent>> BodyParts;
 	/** How many of BodyParts are the body (the rest are head parts). */
 	int32 NumBodyOnlyParts = 0;
+	/** Of the body's parts, what's worn on the head only (hats, helmets, glasses, masks): hidden from its owner in first
+	 *  person like the head, its shadow kept. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class USkeletalMeshComponent>> HeadWornParts;
 	/**
 	 * First person, as the game draws it (the local player): the arms and what's worn on them on the first-person skeleton,
 	 * posed by the first-person graph, placed at the view and drawn with the first-person field of view; the first leads.
