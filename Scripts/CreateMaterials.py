@@ -174,7 +174,9 @@ float2 op = O.xy + Cam.xy;
 float bare = W.x > 0.001 ? World.x : World.y;
 if (W.y > 0.001 && bare > 0.0)
 {
-    float2 cell = floor((O.xy + Cam.xy) / 50.0);
+    // (From the object's own world position: camera-relative plus the camera's lagged a frame behind the view, and a
+    // plant near a cell's edge flipped leafy/bare every step the player took.)
+    float2 cell = floor(OW.xy / 50.0);
     float h = frac(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453);
     if (h < bare) return Base + (O - P);
 }
@@ -520,7 +522,7 @@ def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False,
 
 def add_wind(m, base):
     """Wind WPO on top of Base (the existing world position offset)."""
-    node = custom(m, -300, 900, WIND, ['Base', 'W', 'P', 'O', 'N', 'Wind', 'Cam', 'Time', 'World'])
+    node = custom(m, -300, 900, WIND, ['Base', 'W', 'P', 'O', 'N', 'Wind', 'Cam', 'Time', 'World', 'OW'])
     world = expr(m, unreal.MaterialExpressionCollectionParameter, -600, 1500, collection=WEATHER_MPC)
     world.set_editor_property('parameter_name', 'World')
     link(world, '', node, 'World')
@@ -530,6 +532,12 @@ def add_wind(m, base):
                   transform_type=unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_TRANSLATED_WORLD)
     link(expr(m, unreal.MaterialExpressionConstant3Vector, -800, 1050, constant=unreal.LinearColor(0, 0, 0, 1)), '', origin, '')
     link(origin, '', node, 'O')
+    # The same origin in absolute world space (for choices that must not move with the camera).
+    origin_world = expr(m, unreal.MaterialExpressionTransformPosition, -600, 1600,
+                        transform_source_type=unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_LOCAL,
+                        transform_type=unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_WORLD)
+    link(expr(m, unreal.MaterialExpressionConstant3Vector, -800, 1600, constant=unreal.LinearColor(0, 0, 0, 1)), '', origin_world, '')
+    link(origin_world, '', node, 'OW')
     link(base, '', node, 'Base')
     link(expr(m, unreal.MaterialExpressionTextureCoordinate, -600, 900, coordinate_index=1), '', node, 'W')
     link(expr(m, unreal.MaterialExpressionWorldPosition, -600, 1000,

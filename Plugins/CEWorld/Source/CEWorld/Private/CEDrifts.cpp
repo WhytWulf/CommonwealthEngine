@@ -941,6 +941,9 @@ void FCEDrifts::Update(const TMap<FIntPoint, TObjectPtr<ACECellActor>>& Cells, c
 		{
 			if (!Cell.Pending.IsReady()) continue;
 			Cell.Field = Cell.Pending.Get();
+			// Built again even under the same key: a field worked out again once a neighbour was sampled has banks
+			// across the border the old mesh lacked (it kept a wall where the neighbour's samples were unknown).
+			Cell.BuiltKey = 0;
 			Cell.bPending = false;
 		}
 		const uint16 Seen = SampledNeighbours(Grid);
@@ -993,6 +996,29 @@ FString FCEDrifts::Describe() const
 		Out += FString::Printf(TEXT("\n  (%d, %d): sampled %d/%d rows, field %s, deepest %.0f cm, built x %.2f %s, %d triangles"), Pair.Key.X, Pair.Key.Y,
 			C.Rows, DV, C.bPending ? TEXT("working") : (C.Field.Key ? TEXT("ready") : TEXT("none")), Deepest, C.BuiltAmount, C.bBuiltSand ? TEXT("sand") : TEXT("snow"), C.Triangles);
 		Total += C.Triangles;
+	}
+	// Along the player's view (ground only): each sample's kind, top, field depth and built collision, for looking into a
+	// bank that came out wrong.
+	const UWorld* World = Owner.IsValid() ? Owner->GetWorld() : nullptr;
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (const APawn* Pawn = PC ? PC->GetPawn() : nullptr)
+	{
+		const FVector Forward = FVector(PC->GetControlRotation().Vector().X, PC->GetControlRotation().Vector().Y, 0.0).GetSafeNormal();
+		Out += TEXT("\n  along the view (m: kind top depth solid over):");
+		static const TCHAR* Kinds[] = { TEXT("none"), TEXT("ground"), TEXT("steep"), TEXT("barred"), TEXT("raised"), TEXT("covered") };
+		for (int32 Step = 0; Step <= 24; ++Step)
+		{
+			const FVector At = Pawn->GetActorLocation() + Forward * (Step * 40.0);
+			const FVector3f Game = CEWorld::ToGamePosition(At);
+			const FIntPoint Grid(FMath::FloorToInt32(Game.X / FFormDatabase::CellSize), FMath::FloorToInt32(Game.Y / FFormDatabase::CellSize));
+			const FCell* C = Data.Find(Grid);
+			if (!C || !C->IsSampled()) continue;
+			const double S = FFormDatabase::CellSize / DN;
+			const int32 i = FMath::Clamp(FMath::RoundToInt32((Game.X - Grid.X * FFormDatabase::CellSize) / S), 0, DN), j = FMath::Clamp(FMath::RoundToInt32((Game.Y - Grid.Y * FFormDatabase::CellSize) / S), 0, DN);
+			const int32 k = j * DV + i;
+			Out += FString::Printf(TEXT("\n    %.1f: %s top %.0f depth %.0f solid %.0f over %.0f"), Step * 0.4, Kinds[FMath::Min<int32>(C->Kind[k], 5)], C->Top[k],
+				C->Field.Depth.IsValidIndex(k) ? C->Field.Depth[k] : -1.f, C->Solid.IsValidIndex(k) ? C->Solid[k] : -1.f, C->Over.IsValidIndex(k) ? C->Over[k] : -1.f);
+		}
 	}
 	return FString::Printf(TEXT("Drifts: %d cells, %d triangles%s"), Data.Num(), Total, *Out);
 }
