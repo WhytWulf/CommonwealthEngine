@@ -221,25 +221,56 @@ void UCEScriptSubsystem::RegisterExtraNatives()
 	// ---------------------------------------------------------------- F4SE UI
 	V.RegisterNative(UI, TEXT("IsMenuOpen"), [this, Str](FNativeCall& C) { C.Result = SV::MakeBool(OpenMenus.Contains(Str(C, 0).ToLower())); });
 	V.RegisterNative(UI, TEXT("OpenMenu"), [this, Str](FNativeCall& C) { C.Result = SV::MakeBool(OpenMenu && OpenMenu(Str(C, 0))); });
-	// F4SE custom menus (a mod's own Flash movie as a menu): not hosted here yet (the interface is the engine's own
-	// screens, not an ActionScript player), so none is registered; mods take their no-F4SE path. Said once each.
-	V.RegisterNative(UI, TEXT("RegisterCustomMenu"), [Str](FNativeCall& C)
+	// F4SE custom menus: a mod's own Flash movie as a menu (RegisterCustomMenu(name, path, root, MenuData)), shown by the
+	// game module's ActionScript player when opened.
+	V.RegisterNative(UI, TEXT("RegisterCustomMenu"), [this, Str](FNativeCall& C)
 	{
-		static TSet<FString> Said;
-		const FString Name = Str(C, 0);
-		bool bNew = false;
-		Said.Add(Name, &bNew);
-		if (bNew) UE_LOG(LogCEWorld, Warning, TEXT("Scripts: custom menu %s (%s) not registered: custom Flash menus aren't supported yet"), *Name, *Str(C, 1));
+		FCustomMenu M;
+		M.Name = Str(C, 0);
+		M.Path = Str(C, 1);
+		M.Root = Str(C, 2);
+		if (C.Args.IsValidIndex(3) && C.Args[3].Type == SV::EType::Struct && C.Args[3].Struct && C.Args[3].Struct->Def)
+		{
+			const CEScript::FScriptStruct& D = *C.Args[3].Struct;
+			auto Member = [&D](const TCHAR* Name, int32 Default)
+			{
+				for (const TPair<FName, int32>& P : D.Def->MemberIndex)
+				{
+					if (P.Key.ToString().Equals(Name, ESearchCase::IgnoreCase) && D.Members.IsValidIndex(P.Value)) return D.Members[P.Value].AsInt();
+				}
+				return Default;
+			};
+			M.MenuFlags = Member(TEXT("menuFlags"), 0);
+			M.MovieFlags = Member(TEXT("movieFlags"), 0);
+			M.ExtendedFlags = Member(TEXT("extendedFlags"), 0);
+			M.Depth = Member(TEXT("depth"), 6);
+		}
+		if (M.Name.IsEmpty() || M.Path.IsEmpty()) { C.Result = SV::MakeBool(false); return; }
+		const bool bNew = !CustomMenus.Contains(M.Name.ToLower());
+		if (bNew) UE_LOG(LogCEWorld, Log, TEXT("Scripts: custom menu %s registered (%s, flags 0x%x, depth %d)"), *M.Name, *M.Path, M.MenuFlags, M.Depth);
+		CustomMenus.Add(M.Name.ToLower(), M);
+		C.Result = SV::MakeBool(true);
+	});
+	V.RegisterNative(UI, TEXT("Invoke"), [this, Str](FNativeCall& C)
+	{
+		TArray<SV> Args;
+		if (C.Args.IsValidIndex(2) && C.Args[2].Type == SV::EType::Array && C.Args[2].Array) Args = C.Args[2].Array->Items;
+		const TOptional<SV> R = InvokeMenu ? InvokeMenu(Str(C, 0), Str(C, 1), Args) : TOptional<SV>();
+		if (R) C.Result = *R;
+	});
+	V.RegisterNative(UI, TEXT("Load"), [Str](FNativeCall& C)
+	{
+		UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: UI.Load %s into %s not done"), *Str(C, 2), *Str(C, 0));
 		C.Result = SV::MakeBool(false);
 	});
 	V.RegisterNative(UI, TEXT("IsMenuRegistered"), [this, Str](FNativeCall& C)
 	{
-		// The game's own menus are; custom ones aren't (above).
+		// The game's own menus and custom ones registered.
 		static const TSet<FString> Known = { TEXT("hudmenu"), TEXT("pipboymenu"), TEXT("pausemenu"), TEXT("console"), TEXT("loadingmenu"),
 			TEXT("messageboxmenu"), TEXT("dialoguemenu"), TEXT("containermenu"), TEXT("bartermenu"), TEXT("examinemenu"), TEXT("workshopmenu"),
 			TEXT("looksmenu"), TEXT("specialmenu"), TEXT("levelupmenu"), TEXT("terminalmenu"), TEXT("lockpickingmenu"), TEXT("favoritesmenu"),
 			TEXT("cursormenu"), TEXT("fadermenu"), TEXT("vatsmenu"), TEXT("scopemenu"), TEXT("sleepwaitmenu"), TEXT("mainmenu"), TEXT("bookmenu") };
-		C.Result = SV::MakeBool(Known.Contains(Str(C, 0).ToLower()));
+		C.Result = SV::MakeBool(Known.Contains(Str(C, 0).ToLower()) || CustomMenus.Contains(Str(C, 0).ToLower()));
 	});
 	V.RegisterNative(UI, TEXT("CloseMenu"), [this, Str](FNativeCall& C) { C.Result = SV::MakeBool(CloseMenu && CloseMenu(Str(C, 0))); });
 

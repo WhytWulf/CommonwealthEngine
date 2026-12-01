@@ -417,6 +417,24 @@ public:
 	/** Scripts' UI.Set / UI.Get (F4SE) on the host's menus by instance path ("root1.A.B.visible"); the game module's. */
 	TFunction<bool(const FString& Menu, const FString& Path, const FString& Value)> SetMenuValue;
 	TFunction<TOptional<FString>(const FString& Menu, const FString& Path)> GetMenuValue;
+	/** A mod's own Flash menu (F4SE UI.RegisterCustomMenu): its movie (Data/Interface/<Path>.swf) and the menu's flags. */
+	struct FCustomMenu
+	{
+		FString Name;
+		FString Path;
+		FString Root;
+		int32 MenuFlags = 0, MovieFlags = 0, ExtendedFlags = 0, Depth = 6;
+	};
+	/** A custom menu registered by that name (any case); null if none. */
+	const FCustomMenu* FindCustomMenu(const FString& Name) const { return CustomMenus.Find(Name.ToLower()); }
+	/** Scripts' UI.Get / Set / Invoke on a custom menu the host shows (the game module's); unset when it isn't open. */
+	TFunction<TOptional<CEScript::FScriptValue>(const FString& Menu, const FString& Path)> GetMenuVar;
+	TFunction<bool(const FString& Menu, const FString& Path, const CEScript::FScriptValue& Value)> SetMenuVar;
+	TFunction<TOptional<CEScript::FScriptValue>(const FString& Menu, const FString& Path, const TArray<CEScript::FScriptValue>& Args)> InvokeMenu;
+	/** A global function of a script (a menu's CallGlobalFunctionNoWait), run when the VM gets to it. */
+	void CallGlobalFunction(const FString& Script, const FString& Function, TArray<CEScript::FScriptValue> Args);
+	/** A form value's id as the game numbers it (load index in the top byte); 0 if it isn't a form. */
+	int32 FullFormIdOf(const CEScript::FScriptValue& Value) const;
 	/** The player's video ended (or was skipped): the script that played it carries on, and scenes run again. */
 	void OnMovieFinished();
 	/** A script's video is playing: the game waits for it (scenes hold). */
@@ -853,6 +871,8 @@ private:
 	FActiveEffect* EffectOfInstance(const TSharedPtr<CEScript::FScriptInstance>& Instance);
 	/** Menus open for the player now (lower case), from OnMenuOpenClose: UI.IsMenuOpen. */
 	TSet<FString> OpenMenus;
+	/** Custom menus mods registered (lower-case name). */
+	TMap<FString, FCustomMenu> CustomMenus;
 	/** A reference's keywords as scripts see them (record, base, scripts' changes); set by the reference natives. */
 	TFunction<bool(const FFormKey& Reference, const FFormKey& Keyword)> ReferenceKeywordCheck;
 	bool ReferenceHasKeyword(const FFormKey& Reference, const FFormKey& Keyword) const { return ReferenceKeywordCheck && ReferenceKeywordCheck(Reference, Keyword); }

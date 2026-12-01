@@ -55,9 +55,11 @@ namespace CEUI
 	class CEUI_API SSwfView : public SLeafWidget
 	{
 	public:
-		SLATE_BEGIN_ARGS(SSwfView) {}
+		SLATE_BEGIN_ARGS(SSwfView) : _TickRoot(true) {}
 			SLATE_ARGUMENT(TSharedPtr<FSwfLibrary>, Library)
 			SLATE_ARGUMENT(TSharedPtr<FSwfNode>, Root)
+			/** Plays the root's timelines (off when a script player runs the movie). */
+			SLATE_ARGUMENT(bool, TickRoot)
 		SLATE_END_ARGS()
 
 		void Construct(const FArguments& InArgs);
@@ -95,6 +97,7 @@ namespace CEUI
 		void LayoutText(const FSwfNode& Node, TArray<FGlyphRun>& Out, float* OutWidth = nullptr, float* OutBottom = nullptr) const;
 
 		TSharedPtr<FSwfLibrary> Library;
+		bool bTickRoot = true;
 		TSharedPtr<FSwfNode> Root;
 		TSharedPtr<FSwfTextureCache> Cache;
 		FLinearColor Tint = FLinearColor::White;

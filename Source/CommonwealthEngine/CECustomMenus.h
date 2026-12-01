@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CEScript/ScriptVM.h"
+
+class ACEPlayerController;
+
+/**
+ * Mods' own Flash menus (F4SE UI.RegisterCustomMenu) shown for the local player: each its movie run by the ActionScript
+ * player (CEUI::As3::FMoviePlayer) and drawn over the game, with the `f4se` code object F4SE gives menus
+ * (SendExternalEvent, CallGlobalFunctionNoWait, GetDirectoryListing...). Menus that use the cursor take the mouse and
+ * keys while open; a menu that doesn't hear Escape closes on it.
+ */
+class FCECustomMenus
+{
+public:
+	explicit FCECustomMenus(ACEPlayerController* InOwner);
+	~FCECustomMenus();
+
+	/** Shows a registered menu (its path as registered: "AnimatedTentaclesMenu", "WheelMenu/WheelMenu"). */
+	bool Open(const FString& Name, const FString& Path, int32 MenuFlags, int32 Depth);
+	bool Close(const FString& Name);
+	void CloseAll();
+	bool IsOpen(const FString& Name) const;
+	/** A menu open now takes the keys and mouse. */
+	bool TakesInput() const;
+	/** Debug: a key down and up on a menu. */
+	void DebugKey(const FString& Name, int32 KeyCode);
+
+	// Papyrus UI.Get / Set / Invoke.
+	TOptional<CEScript::FScriptValue> Get(const FString& Menu, const FString& Path);
+	bool Set(const FString& Menu, const FString& Path, const CEScript::FScriptValue& Value);
+	TOptional<CEScript::FScriptValue> Invoke(const FString& Menu, const FString& Path, const TArray<CEScript::FScriptValue>& Args);
+
+	struct FMenu;
+private:
+	FMenu* Find(const FString& Name) const;
+	void UpdateInput();
+	void MakeCodeObject(FMenu& Menu);
+
+	TWeakObjectPtr<ACEPlayerController> Owner;
+	TArray<TSharedPtr<FMenu>> Menus;
+	bool bHadInput = false;
+};

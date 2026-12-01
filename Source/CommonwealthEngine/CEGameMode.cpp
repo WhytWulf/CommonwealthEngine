@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameMode.h"
+#include "CECustomMenus.h"
 #include "CESettings.h"
 #include "CELeveling.h"
 #include "CEFire.h"
@@ -465,9 +466,15 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		};
 		// Only first person is played (third person is a debug view).
 		Scripts->IsFirstPerson = []() { return true; };
-		Scripts->OpenMenu = [Host](const FString& Menu)
+		const TWeakObjectPtr<UCEScriptSubsystem> WeakScripts = Scripts;
+		Scripts->OpenMenu = [Host, WeakScripts](const FString& Menu)
 		{
 			ACEPlayerController* PC = Host();
+			if (const UCEScriptSubsystem::FCustomMenu* Custom = PC && WeakScripts.IsValid() ? WeakScripts->FindCustomMenu(Menu) : nullptr)
+			{
+				PC->ClientOpenCustomMenu(Custom->Name, Custom->Path, Custom->MenuFlags, Custom->Depth);
+				return true;
+			}
 			if (!PC || !(Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase) || Menu.Equals(TEXT("SPECIALMenu"), ESearchCase::IgnoreCase))) return false;
 			PC->ClientOpenMenu(Menu);
 			return true;
@@ -478,6 +485,27 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (!PC || !Menu.Equals(TEXT("HUDMenu"), ESearchCase::IgnoreCase)) return false;
 			PC->ClientSetMenuValue(Menu, Path, Value);
 			return true;
+		};
+		// Custom menus are the host's own (scripts run there): their values straight from its player.
+		auto LocalMenus = [Host]() -> FCECustomMenus*
+		{
+			ACEPlayerController* PC = Host();
+			return PC && PC->IsLocalController() ? PC->GetCustomMenus() : nullptr;
+		};
+		Scripts->GetMenuVar = [LocalMenus](const FString& Menu, const FString& Path)
+		{
+			FCECustomMenus* Menus = LocalMenus();
+			return Menus ? Menus->Get(Menu, Path) : TOptional<CEScript::FScriptValue>();
+		};
+		Scripts->SetMenuVar = [LocalMenus](const FString& Menu, const FString& Path, const CEScript::FScriptValue& Value)
+		{
+			FCECustomMenus* Menus = LocalMenus();
+			return Menus && Menus->Set(Menu, Path, Value);
+		};
+		Scripts->InvokeMenu = [LocalMenus](const FString& Menu, const FString& Path, const TArray<CEScript::FScriptValue>& Args)
+		{
+			FCECustomMenus* Menus = LocalMenus();
+			return Menus ? Menus->Invoke(Menu, Path, Args) : TOptional<CEScript::FScriptValue>();
 		};
 		Scripts->GetMenuValue = [Host](const FString& Menu, const FString& Path)
 		{

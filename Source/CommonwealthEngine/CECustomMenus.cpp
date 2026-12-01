@@ -1,0 +1,531 @@
+// SPDX-License-Identifier: MIT
+#include "CECustomMenus.h"
+
+#include "CEData/DataVfs.h"
+#include "CEInterface.h"
+#include "CEPlayerController.h"
+#include "CEFrontEnd.h"
+#include "CEUI/As3Player.h"
+#include "CEUI/SwfView.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "CommonwealthEngine.h"
+#include "Containers/Ticker.h"
+#include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Widgets/SCompoundWidget.h"
+
+using namespace CEUI::As3;
+using CEScript::FScriptValue;
+
+namespace
+{
+	// The game's menu flags (F4SE MenuData.menuFlags).
+	constexpr int32 FlagPausesGame = 0x01, FlagUsesCursor = 0x04, FlagUsesMenuContext = 0x08, FlagModal = 0x10;
+
+	TSharedPtr<const FCEGameData> DataOf(const ACEPlayerController* PC)
+	{
+		UGameInstance* Instance = PC ? PC->GetGameInstance() : nullptr;
+		UCEWorldSubsystem* World = Instance ? Instance->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		return World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	}
+
+	UCEScriptSubsystem* ScriptsOf(const ACEPlayerController* PC)
+	{
+		return PC && PC->GetWorld() && PC->HasAuthority() ? PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	}
+
+	/** Runs on the game thread's next tick (out of the movie's script, as F4SE queues these for Papyrus). */
+	void Later(TFunction<void()> Work)
+	{
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Work = MoveTemp(Work)](float) { Work(); return false; }));
+	}
+
+	FString MoviePath(FString Path)
+	{
+		Path.ReplaceInline(TEXT("\\"), TEXT("/"));
+		if (!Path.EndsWith(TEXT(".swf"), ESearchCase::IgnoreCase)) Path += TEXT(".swf");
+		if (!Path.StartsWith(TEXT("Interface/"), ESearchCase::IgnoreCase)) Path = TEXT("Interface/") + Path;
+		return Path;
+	}
+
+	// ---------------------------------------------------------------------------------------- values both ways
+
+	FValue ToFlash(FVm& Vm, const FScriptValue& V, const UCEScriptSubsystem* Scripts)
+	{
+		using EType = FScriptValue::EType;
+		switch (V.Type)
+		{
+		case EType::Int: return FValue::Int(V.Int);
+		case EType::Float: return FValue::Number(V.Float);
+		case EType::Bool: return FValue::Bool(V.Bool);
+		case EType::String: return FValue::String(V.String);
+		case EType::Object: return FValue::Int(Scripts ? Scripts->FullFormIdOf(V) : 0);
+		case EType::Array:
+		{
+			TArray<FValue> Items;
+			if (V.Array) for (const FScriptValue& I : V.Array->Items) Items.Add(ToFlash(Vm, I, Scripts));
+			return FValue::Object(Vm.NewArray(Items));
+		}
+		case EType::Struct:
+		{
+			FObject* O = Vm.NewObject();
+			if (V.Struct && V.Struct->Def)
+			{
+				for (const TPair<FName, int32>& M : V.Struct->Def->MemberIndex)
+				{
+					if (V.Struct->Members.IsValidIndex(M.Value)) Vm.Set(FValue::Object(O), M.Key.ToString(), ToFlash(Vm, V.Struct->Members[M.Value], Scripts));
+				}
+			}
+			return FValue::Object(O);
+		}
+		default: return FValue::Undefined();
+		}
+	}
+
+	FScriptValue ToScript(FVm& Vm, const FValue& V, int32 Depth = 0)
+	{
+		switch (V.Type)
+		{
+		case EType::Boolean: return FScriptValue::MakeBool(V.B);
+		case EType::Int: return FScriptValue::MakeInt(V.I);
+		case EType::Number:
+		{
+			const double D = V.Num();
+			// Whole numbers are what menus send as ids and counts; Papyrus casts them to a Float parameter.
+			if (FMath::IsFinite(D) && D == FMath::FloorToDouble(D) && FMath::Abs(D) <= 2147483647.0) return FScriptValue::MakeInt(int32(D));
+			return FScriptValue::MakeFloat(float(D));
+		}
+		case EType::String: return FScriptValue::MakeString(V.S);
+		case EType::Object:
+		{
+			FObject* O = V.AsObject();
+			if (O && O->Kind == EKind::Array && Depth < 8)
+			{
+				TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+				A->ElementType = TEXT("Var");
+				for (const FValue& I : static_cast<FArray*>(O)->Items) A->Items.Add(ToScript(Vm, I, Depth + 1));
+				return FScriptValue::MakeArray(A);
+			}
+			const FString Text = Vm.ToString(V);
+			Vm.ReportError(TEXT("menu value"));
+			return FScriptValue::MakeString(Text);
+		}
+		default: return FScriptValue();
+		}
+	}
+
+	const FValue& ArgOf(TArrayView<const FValue> Args, int32 i) { static const FValue None; return Args.IsValidIndex(i) ? Args[i] : None; }
+}
+
+// ------------------------------------------------------------------------------------------------ the menu's widget
+
+struct FCECustomMenus::FMenu
+{
+	FString Name;
+	int32 Flags = 0;
+	int32 Depth = 6;
+	TUniquePtr<FMoviePlayer> Player;
+	TSharedPtr<CEUI::SSwfView> View;
+	TSharedPtr<SWidget> Widget;
+	bool TakesInput() const { return (Flags & (FlagUsesCursor | FlagUsesMenuContext | FlagModal)) != 0; }
+};
+
+namespace
+{
+	/** The movie's view, passing the mouse and keys to its player and ticking it. */
+	class SCECustomMenu : public SCompoundWidget
+	{
+	public:
+		SLATE_BEGIN_ARGS(SCECustomMenu) {}
+			SLATE_ARGUMENT(TSharedPtr<CEUI::SSwfView>, View)
+		SLATE_END_ARGS()
+
+		TWeakPtr<FCECustomMenus::FMenu> Menu;
+		TFunction<void()> OnUnheardEscape;
+
+		void Construct(const FArguments& InArgs)
+		{
+			View = InArgs._View;
+			ChildSlot[View.ToSharedRef()];
+		}
+
+		virtual void Tick(const FGeometry& Geometry, const double Time, const float Delta) override
+		{
+			SCompoundWidget::Tick(Geometry, Time, Delta);
+			if (FMoviePlayer* P = Player()) P->Tick(FMath::Min(Delta, 0.25f));
+		}
+		virtual bool SupportsKeyboardFocus() const override { return true; }
+
+		virtual FReply OnMouseMove(const FGeometry&, const FPointerEvent& Event) override
+		{
+			FMoviePlayer* P = Player();
+			if (!P) return FReply::Unhandled();
+			P->MouseMove(View->AbsoluteToStage(Event.GetScreenSpacePosition()));
+			return FReply::Handled();
+		}
+		virtual FReply OnMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& Event) override
+		{
+			FMoviePlayer* P = Player();
+			if (!P) return FReply::Unhandled();
+			if (Event.GetEffectingButton() == EKeys::LeftMouseButton)
+			{
+				P->MouseMove(View->AbsoluteToStage(Event.GetScreenSpacePosition()));
+				P->MouseButton(true);
+			}
+			return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::Mouse);
+		}
+		virtual FReply OnMouseButtonUp(const FGeometry&, const FPointerEvent& Event) override
+		{
+			FMoviePlayer* P = Player();
+			if (!P) return FReply::Unhandled();
+			if (Event.GetEffectingButton() == EKeys::LeftMouseButton) P->MouseButton(false);
+			return FReply::Handled();
+		}
+		virtual FReply OnMouseWheel(const FGeometry&, const FPointerEvent& Event) override
+		{
+			FMoviePlayer* P = Player();
+			if (!P) return FReply::Unhandled();
+			P->MouseWheel(Event.GetWheelDelta());
+			return FReply::Handled();
+		}
+		virtual FReply OnKeyDown(const FGeometry&, const FKeyEvent& Event) override
+		{
+			FMoviePlayer* P = Player();
+			if (!P) return FReply::Unhandled();
+			const bool bHeard = P->KeyDown(Event.GetKeyCode(), Event.GetCharacter(), Event.IsShiftDown(), Event.IsControlDown(), Event.IsAltDown());
+			if (!bHeard && Event.GetKey() == EKeys::Escape && !Event.IsRepeat() && OnUnheardEscape) OnUnheardEscape();
+			return FReply::Handled();
+		}
+		virtual FReply OnKeyUp(const FGeometry&, const FKeyEvent& Event) override
+		{
+			FMoviePlayer* P = Player();
+			if (!P) return FReply::Unhandled();
+			P->KeyUp(Event.GetKeyCode(), Event.GetCharacter(), Event.IsShiftDown(), Event.IsControlDown(), Event.IsAltDown());
+			return FReply::Handled();
+		}
+		virtual FReply OnKeyChar(const FGeometry&, const FCharacterEvent& Event) override
+		{
+			FMoviePlayer* P = Player();
+			if (!P) return FReply::Unhandled();
+			P->TextInput(FString::Chr(Event.GetCharacter()));
+			return FReply::Handled();
+		}
+
+	private:
+		FMoviePlayer* Player() const
+		{
+			const TSharedPtr<FCECustomMenus::FMenu> M = Menu.Pin();
+			return M ? M->Player.Get() : nullptr;
+		}
+		TSharedPtr<CEUI::SSwfView> View;
+	};
+}
+
+// ------------------------------------------------------------------------------------------------ menus
+
+FCECustomMenus::FCECustomMenus(ACEPlayerController* InOwner) : Owner(InOwner) {}
+
+FCECustomMenus::~FCECustomMenus()
+{
+	CloseAll();
+}
+
+FCECustomMenus::FMenu* FCECustomMenus::Find(const FString& Name) const
+{
+	for (const TSharedPtr<FMenu>& M : Menus) if (M->Name.Equals(Name, ESearchCase::IgnoreCase)) return M.Get();
+	return nullptr;
+}
+
+bool FCECustomMenus::IsOpen(const FString& Name) const { return Find(Name) != nullptr; }
+
+bool FCECustomMenus::TakesInput() const
+{
+	for (const TSharedPtr<FMenu>& M : Menus) if (M->TakesInput()) return true;
+	return false;
+}
+
+void FCECustomMenus::DebugKey(const FString& Name, int32 KeyCode)
+{
+	FMenu* M = Find(Name);
+	if (!M) return;
+	const bool bHeard = M->Player->KeyDown(KeyCode, 0, false, false, false);
+	M->Player->KeyUp(KeyCode, 0, false, false, false);
+	UE_LOG(LogCommonwealth, Log, TEXT("custommenukey: %s %d %s"), *Name, KeyCode, bHeard ? TEXT("heard") : TEXT("not heard"));
+}
+
+bool FCECustomMenus::Open(const FString& Name, const FString& Path, int32 MenuFlags, int32 Depth)
+{
+	ACEPlayerController* PC = Owner.Get();
+	if (!PC || IsOpen(Name)) return IsOpen(Name);
+	const TSharedPtr<CEUI::FSwfLibrary> Library = CEInterface::GetLibrary(PC->GetGameInstance());
+	const FString File = MoviePath(Path);
+	const TSharedPtr<const CEUI::FSwfMovie> Movie = Library ? Library->Load(File) : nullptr;
+	UGameViewportClient* Viewport = PC->GetWorld() ? PC->GetWorld()->GetGameViewport() : nullptr;
+	if (!Movie || !Viewport)
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("Custom menu %s: no movie %s"), *Name, *File);
+		return false;
+	}
+
+	const TSharedPtr<FMenu> Menu = MakeShared<FMenu>();
+	Menu->Name = Name;
+	Menu->Flags = MenuFlags;
+	Menu->Depth = Depth;
+	const TWeakPtr<FMenu> WeakMenu = Menu;
+	const TWeakPtr<const FCEGameData> WeakData = DataOf(PC);
+	const TWeakPtr<CEUI::FSwfLibrary> WeakLibrary = Library;
+
+	FMoviePlayer::FCallbacks Callbacks;
+	Callbacks.ReadFile = [WeakData](const FString& FilePath, TArray<uint8>& Out)
+	{
+		const TSharedPtr<const FCEGameData> Data = WeakData.Pin();
+		TArray64<uint8> Bytes;
+		FString Error;
+		if (!Data || !Data->GetVfs().ReadFile(FilePath, Bytes, Error) || Bytes.Num() > MAX_int32) return false;
+		Out = TArray<uint8>(Bytes.GetData(), int32(Bytes.Num()));
+		return true;
+	};
+	Callbacks.LoadMovie = [WeakLibrary](const FString& MovieFile) -> TSharedPtr<const CEUI::FSwfMovie>
+	{
+		const TSharedPtr<CEUI::FSwfLibrary> L = WeakLibrary.Pin();
+		return L ? L->Load(MovieFile) : nullptr;
+	};
+	Callbacks.MeasureText = [WeakMenu](const CEUI::FSwfNode& Text)
+	{
+		const TSharedPtr<FMenu> M = WeakMenu.Pin();
+		return M && M->View ? FVector2f(M->View->MeasureText(Text), M->View->MeasureTextBottom(Text)) : FVector2f::ZeroVector;
+	};
+	Callbacks.Trace = [Name](const FString& Text) { UE_LOG(LogCommonwealth, Log, TEXT("Flash %s: %s"), *Name, *Text); };
+	Callbacks.Warn = [Name](const FString& Text) { UE_LOG(LogCommonwealth, Warning, TEXT("Flash %s: %s"), *Name, *Text); };
+
+	Menu->Player = MakeUnique<FMoviePlayer>(Movie, MoveTemp(Callbacks));
+	FString Error;
+	if (!Menu->Player->Start(Error))
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("Custom menu %s (%s) didn't start: %s"), *Name, *File, *Error);
+		return false;
+	}
+	if (!Error.IsEmpty()) UE_LOG(LogCommonwealth, Warning, TEXT("Custom menu %s: %s"), *Name, *Error);
+
+	Menu->View = SNew(CEUI::SSwfView).Library(Library).Root(Menu->Player->GetStageNode()).TickRoot(false);
+	TSharedRef<SCECustomMenu> Widget = SNew(SCECustomMenu).View(Menu->View);
+	Widget->Menu = Menu;
+	const TWeakObjectPtr<ACEPlayerController> WeakPC = PC;
+	Widget->OnUnheardEscape = [WeakPC, Name]()
+	{
+		// After the key's handling (closing removes the widget hearing it).
+		Later([WeakPC, Name]()
+		{
+			if (WeakPC.IsValid() && WeakPC->GetCustomMenus() && WeakPC->GetCustomMenus()->Close(Name)) WeakPC->ServerMenuClosed(Name);
+		});
+	};
+	Widget->SetVisibility(Menu->TakesInput() ? EVisibility::Visible : EVisibility::HitTestInvisible);
+	Menu->Widget = Widget;
+	Menus.Add(Menu);
+	MakeCodeObject(*Menu);
+
+	Viewport->AddViewportWidgetContent(Widget, 10 + FMath::Clamp(Depth, 0, 9));
+	UpdateInput();
+	UE_LOG(LogCommonwealth, Log, TEXT("Custom menu %s open (%s, flags 0x%x%s)"), *Name, *File, MenuFlags, (MenuFlags & FlagPausesGame) ? TEXT(", would pause") : TEXT(""));
+	return true;
+}
+
+bool FCECustomMenus::Close(const FString& Name)
+{
+	const int32 Index = Menus.IndexOfByPredicate([&](const TSharedPtr<FMenu>& M) { return M->Name.Equals(Name, ESearchCase::IgnoreCase); });
+	if (Index == INDEX_NONE) return false;
+	TSharedPtr<FMenu> Menu = Menus[Index];
+	Menus.RemoveAt(Index);
+	ACEPlayerController* PC = Owner.Get();
+	UGameViewportClient* Viewport = PC && PC->GetWorld() ? PC->GetWorld()->GetGameViewport() : nullptr;
+	if (Viewport && Menu->Widget) Viewport->RemoveViewportWidgetContent(Menu->Widget.ToSharedRef());
+	// The player may be running the script that closed it (UI.CloseMenu from an event it sent): let it go next tick.
+	Later([Menu]() mutable { Menu.Reset(); });
+	UpdateInput();
+	UE_LOG(LogCommonwealth, Log, TEXT("Custom menu %s closed"), *Name);
+	return true;
+}
+
+void FCECustomMenus::CloseAll()
+{
+	while (Menus.Num()) Close(Menus.Last()->Name);
+}
+
+void FCECustomMenus::UpdateInput()
+{
+	ACEPlayerController* PC = Owner.Get();
+	if (!PC) return;
+	TSharedPtr<FMenu> Top;
+	for (const TSharedPtr<FMenu>& M : Menus) if (M->TakesInput() && (!Top || M->Depth >= Top->Depth)) Top = M;
+	const FCEFrontEnd* FrontEnd = PC->GetFrontEnd();
+	const bool bFrontEnd = FrontEnd && FrontEnd->GetScreen() != FCEFrontEnd::EScreen::None;
+	if (Top)
+	{
+		if (!bHadInput)
+		{
+			PC->SetIgnoreMoveInput(true);
+			PC->SetIgnoreLookInput(true);
+		}
+		bHadInput = true;
+		PC->SetShowMouseCursor((Top->Flags & FlagUsesCursor) != 0);
+		FInputModeUIOnly Mode;
+		Mode.SetWidgetToFocus(Top->Widget);
+		Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+		PC->SetInputMode(Mode);
+	}
+	else if (bHadInput)
+	{
+		bHadInput = false;
+		if (bFrontEnd) return;
+		PC->SetShowMouseCursor(false);
+		PC->SetInputMode(FInputModeGameOnly());
+		PC->ResetIgnoreMoveInput();
+		PC->ResetIgnoreLookInput();
+	}
+}
+
+// ------------------------------------------------------------------------------------------------ F4SE's code object
+
+void FCECustomMenus::MakeCodeObject(FMenu& Menu)
+{
+	FMoviePlayer& Player = *Menu.Player;
+	FVm& Vm = Player.GetVm();
+	const TWeakObjectPtr<ACEPlayerController> WeakPC = Owner;
+	const FString MenuName = Menu.Name;
+	FObject* Code = Vm.NewObject();
+	Vm.Root(Code);
+	const FValue CodeValue = FValue::Object(Code);
+	auto Method = [&Vm, &CodeValue](const TCHAR* Name, FNative Native) { Vm.Set(CodeValue, Name, FValue::Object(Vm.NewNative(Name, MoveTemp(Native)))); };
+
+	// SendExternalEvent(name, ...): Papyrus scripts registered for it (RegisterForExternalEvent) hear it.
+	Method(TEXT("SendExternalEvent"), [WeakPC](FVm& V, const FValue&, TArrayView<const FValue> Args)
+	{
+		const FString Event = V.ToString(ArgOf(Args, 0));
+		TArray<FScriptValue> Values;
+		for (int32 i = 1; i < Args.Num(); ++i) Values.Add(ToScript(V, Args[i]));
+		Later([WeakPC, Event, Values = MoveTemp(Values)]()
+		{
+			if (UCEScriptSubsystem* Scripts = ScriptsOf(WeakPC.Get())) Scripts->SendExternalEvent(Event, Values);
+		});
+		return FValue::Undefined();
+	});
+	// CallGlobalFunctionNoWait(script, function, ...).
+	Method(TEXT("CallGlobalFunctionNoWait"), [WeakPC](FVm& V, const FValue&, TArrayView<const FValue> Args)
+	{
+		const FString Script = V.ToString(ArgOf(Args, 0)), Function = V.ToString(ArgOf(Args, 1));
+		TArray<FScriptValue> Values;
+		for (int32 i = 2; i < Args.Num(); ++i) Values.Add(ToScript(V, Args[i]));
+		Later([WeakPC, Script, Function, Values = MoveTemp(Values)]() mutable
+		{
+			if (UCEScriptSubsystem* Scripts = ScriptsOf(WeakPC.Get())) Scripts->CallGlobalFunction(Script, Function, MoveTemp(Values));
+		});
+		return FValue::Bool(true);
+	});
+	Method(TEXT("CallFunctionNoWait"), [MenuName](FVm&, const FValue&, TArrayView<const FValue>)
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("Flash %s: CallFunctionNoWait (on a form's script) isn't done yet"), *MenuName);
+		return FValue::Bool(false);
+	});
+	Method(TEXT("AllowTextInput"), [](FVm&, const FValue&, TArrayView<const FValue>) { return FValue::Bool(true); });
+	Method(TEXT("MountImage"), [](FVm&, const FValue&, TArrayView<const FValue>) { return FValue::Bool(true); });
+	Method(TEXT("UnmountImage"), [](FVm&, const FValue&, TArrayView<const FValue>) { return FValue::Bool(true); });
+	// GetDirectoryListing(path, match = "*", recursive = false): the files (loose or archived) under a Data folder.
+	Method(TEXT("GetDirectoryListing"), [WeakPC](FVm& V, const FValue&, TArrayView<const FValue> Args)
+	{
+		FString Dir = V.ToString(ArgOf(Args, 0)).Replace(TEXT("\\"), TEXT("/"));
+		if (Dir.StartsWith(TEXT("Data/"), ESearchCase::IgnoreCase)) Dir.RightChopInline(5);
+		if (!Dir.IsEmpty() && !Dir.EndsWith(TEXT("/"))) Dir += TEXT("/");
+		FString Match = Args.Num() > 1 && !ArgOf(Args, 1).IsNullish() ? V.ToString(ArgOf(Args, 1)) : TEXT("*");
+		const bool bRecursive = Args.Num() > 2 && FVm::ToBoolean(ArgOf(Args, 2));
+		FString Suffix = Match;
+		if (Suffix.StartsWith(TEXT("*"))) Suffix.RightChopInline(1);
+		TArray<FValue> Items;
+		TSet<FString> Folders;
+		const TSharedPtr<const FCEGameData> Data = DataOf(WeakPC.Get());
+		if (Data)
+		{
+			for (const FString& Found : Data->GetVfs().FindPaths(Dir.ToLower(), Suffix.ToLower()))
+			{
+				FString Rest = Found.Mid(Dir.Len());
+				int32 Slash;
+				const bool bDeeper = Rest.FindChar('/', Slash);
+				if (bDeeper && !bRecursive)
+				{
+					const FString Folder = Rest.Left(Slash);
+					bool bSeen = false;
+					Folders.Add(Folder, &bSeen);
+					if (bSeen) continue;
+					FObject* O = V.NewObject();
+					V.Set(FValue::Object(O), TEXT("name"), FValue::String(Folder));
+					V.Set(FValue::Object(O), TEXT("nativePath"), FValue::String(TEXT("Data/") + Dir + Folder));
+					V.Set(FValue::Object(O), TEXT("directory"), FValue::Bool(true));
+					Items.Add(FValue::Object(O));
+					continue;
+				}
+				FObject* O = V.NewObject();
+				int32 LastSlash;
+				const FString FileName = Rest.FindLastChar('/', LastSlash) ? Rest.Mid(LastSlash + 1) : Rest;
+				V.Set(FValue::Object(O), TEXT("name"), FValue::String(FileName));
+				V.Set(FValue::Object(O), TEXT("nativePath"), FValue::String(TEXT("Data/") + Found));
+				V.Set(FValue::Object(O), TEXT("directory"), FValue::Bool(false));
+				V.Set(FValue::Object(O), TEXT("lastModified"), FValue::Number(0));
+				V.Set(FValue::Object(O), TEXT("creationTime"), FValue::Number(0));
+				Items.Add(FValue::Object(O));
+			}
+		}
+		return FValue::Object(V.NewArray(Items));
+	});
+	// The F4SE version menus check for (0.6.23: the one for the game version load orders are built on).
+	FObject* Version = Vm.NewObject();
+	Vm.Set(FValue::Object(Version), TEXT("major"), FValue::Int(0));
+	Vm.Set(FValue::Object(Version), TEXT("minor"), FValue::Int(6));
+	Vm.Set(FValue::Object(Version), TEXT("beta"), FValue::Int(23));
+	Vm.Set(FValue::Object(Version), TEXT("releaseIdx"), FValue::Int(0));
+	Vm.Set(CodeValue, TEXT("version"), FValue::Object(Version));
+	// Plugins' own objects (a DLL's functions) aren't here: menus see none and take their path without it.
+	Vm.Set(CodeValue, TEXT("plugins"), FValue::Object(Vm.NewObject()));
+	Vm.ReportError(TEXT("f4se object"));
+
+	// root.f4se (on dynamic roots), then root.onF4SEObjCreated(code) as F4SE calls it.
+	const FValue Root = Player.GetRoot();
+	Vm.Set(Root, TEXT("f4se"), CodeValue);
+	if (Vm.HasError()) Vm.TakeError();
+	const FValue Created = Vm.Get(Root, TEXT("onF4SEObjCreated"));
+	if (Vm.HasError()) Vm.TakeError();
+	if (Created.IsObject())
+	{
+		const FValue Arg[] = { CodeValue };
+		Player.CallScript(Created, Root, Arg, TEXT("onF4SEObjCreated"));
+	}
+}
+
+// ------------------------------------------------------------------------------------------------ Papyrus UI.*
+
+TOptional<FScriptValue> FCECustomMenus::Get(const FString& MenuName, const FString& Path)
+{
+	FMenu* M = Find(MenuName);
+	if (!M) return {};
+	const FValue V = M->Player->GetPath(Path);
+	return ToScript(M->Player->GetVm(), V);
+}
+
+bool FCECustomMenus::Set(const FString& MenuName, const FString& Path, const FScriptValue& Value)
+{
+	FMenu* M = Find(MenuName);
+	return M && M->Player->SetPath(Path, ToFlash(M->Player->GetVm(), Value, ScriptsOf(Owner.Get())));
+}
+
+TOptional<FScriptValue> FCECustomMenus::Invoke(const FString& MenuName, const FString& Path, const TArray<FScriptValue>& Args)
+{
+	FMenu* M = Find(MenuName);
+	if (!M) return {};
+	FVm& Vm = M->Player->GetVm();
+	const UCEScriptSubsystem* Scripts = ScriptsOf(Owner.Get());
+	TArray<FValue> Values;
+	for (const FScriptValue& A : Args) Values.Add(ToFlash(Vm, A, Scripts));
+	return ToScript(Vm, M->Player->InvokePath(Path, Values));
+}

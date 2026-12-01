@@ -99,7 +99,7 @@ namespace CEUI
 		SY = FMath::Min(SY, 4000.f / FMath::Max(1.f, Extent.Y));
 		int32 IX, IY;
 		const float QX = Quantize(SX, 8.f, IX), QY = Quantize(SY, 8.f, IY);
-		const uint64 Hash = (uint64(PointerHash(&Shape)) << 20) ^ (uint64(IX & 0x3FF) << 10) ^ uint64(IY & 0x3FF);
+		const uint64 Hash = (uint64(HashCombine(PointerHash(&Shape), Shape.Generation)) << 20) ^ (uint64(IX & 0x3FF) << 10) ^ uint64(IY & 0x3FF);
 		return Make(Hash, &Movie, Shape, FSwfMatrix::Scale(QX, QY), false);
 	}
 
@@ -143,12 +143,14 @@ namespace CEUI
 		bool bShadow = false;
 		FVector2f ShadowOffset = FVector2f::ZeroVector;
 		FLinearColor ShadowColor = FLinearColor::Black;
+		bool bInMask = false;
 	};
 
 	void SSwfView::Construct(const FArguments& InArgs)
 	{
 		Library = InArgs._Library;
 		Root = InArgs._Root;
+		bTickRoot = InArgs._TickRoot;
 		Cache = MakeShared<FSwfTextureCache>();
 		SetCanTick(true);
 	}
@@ -160,7 +162,7 @@ namespace CEUI
 
 	void SSwfView::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
 	{
-		if (Root) Root->Tick(InDeltaTime);
+		if (Root && bTickRoot) Root->Tick(InDeltaTime);
 		if (Cache) Cache->EndFrame();
 	}
 
@@ -210,8 +212,22 @@ namespace CEUI
 
 	void SSwfView::PaintNode(FPaintContext& Context, const FSwfNode& Node, const FSwfMatrix& Parent, const FSwfColorTransform& ParentColor) const
 	{
-		if (!Node.IsVisible())
+		if (!Node.IsVisible() || Node.bIsMask)
 		{
+			return;
+		}
+		// A script's mask: drawn inside the mask's area (its bounds).
+		if (const TSharedPtr<FSwfNode> Mask = Node.Mask.Pin(); Mask && !Context.bInMask)
+		{
+			const FBox2f Box = Mask->GetLocalBounds(true);
+			const FSwfMatrix ToLocal = Context.ToLocal * Mask->GetConcatenatedMatrix();
+			auto Abs = [&](float X, float Y) { return FVector2f(Context.Geometry.LocalToAbsolute(FVector2f(ToLocal.Transform(FVector2f(X, Y))))); };
+			if (!Box.bIsValid) return;
+			Context.Out.PushClip(FSlateClippingZone(Abs(Box.Min.X, Box.Min.Y), Abs(Box.Max.X, Box.Min.Y), Abs(Box.Min.X, Box.Max.Y), Abs(Box.Max.X, Box.Max.Y)));
+			Context.bInMask = true;
+			PaintNode(Context, Node, Parent, ParentColor);
+			Context.bInMask = false;
+			Context.Out.PopClip();
 			return;
 		}
 		const FSwfMatrix M = Parent * Node.GetMatrix();
@@ -252,6 +268,7 @@ namespace CEUI
 			}
 		}
 		const FSwfMovie& Movie = Node.GetMovie();
+		if (Node.Drawn && Node.Drawn->Paths.Num()) PaintShape(Context, Movie, *Node.Drawn, M, Cx);
 		switch (Node.GetType())
 		{
 		case ESwfCharacter::Shape:
@@ -356,7 +373,7 @@ namespace CEUI
 	void SSwfView::LayoutText(const FSwfNode& Node, TArray<FGlyphRun>& Out, float* OutWidth, float* OutBottom) const
 	{
 		const FSwfMovie& Movie = Node.GetMovie();
-		const FSwfEditText& Def = Movie.EditTexts[Node.GetCharacterIndex()];
+		const FSwfEditText& Def = *Node.GetEditText();
 		TArray<FSwfTextRun> Runs;
 		if (Node.IsHtml())
 		{
@@ -509,7 +526,7 @@ namespace CEUI
 		LayoutText(Node, Glyphs);
 		if (Glyphs.Num() == 0) return;
 		// Text stays inside its field, as Flash draws it (fields that size themselves grow instead).
-		const FSwfEditText& Def = Node.GetMovie().EditTexts[Node.GetCharacterIndex()];
+		const FSwfEditText& Def = *Node.GetEditText();
 		const bool bClip = !Def.bAutoSize && !Node.IsAutoSize() && Def.Bounds.bIsValid;
 		if (bClip)
 		{

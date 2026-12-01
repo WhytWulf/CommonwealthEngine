@@ -771,8 +771,22 @@ namespace CEUI
 					for (int32 i = 0; i < Count && !R.bError; ++i)
 					{
 						const uint16 Id = R.U16();
-						Movie.Classes.Add(R.String(), Id);
+						const FString Name = R.String();
+						if (Id == 0 && Code == 76) Movie.DocumentClass = Name;
+						else Movie.Classes.Add(Name, Id);
 					}
+					break;
+				}
+				case 72: case 82: // DoABC (82: flags and a name first)
+				{
+					FSwfMovie::FAbcBlock Block;
+					if (Code == 82)
+					{
+						R.U32();
+						Block.Name = R.String();
+					}
+					Block.Bytes = TArray<uint8>(Data.GetData() + R.Pos, int32(R.End - R.Pos));
+					Movie.Abc.Add(MoveTemp(Block));
 					break;
 				}
 				case 57: case 71:

@@ -286,6 +286,11 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 	// F4SE UI.Set(menu, path, value) / UI.Get(menu, path): the parts of the HUD movie mods show, hide or fade.
 	V.RegisterNative(TEXT("UI"), TEXT("Set"), [this, Str](FNativeCall& C)
 	{
+		if (SetMenuVar && FindCustomMenu(Str(C, 0)))
+		{
+			C.Result = SV::MakeBool(SetMenuVar(Str(C, 0), Str(C, 1), C.Args.IsValidIndex(2) ? C.Args[2] : SV()));
+			return;
+		}
 		FString Value;
 		if (C.Args.IsValidIndex(2))
 		{
@@ -297,6 +302,11 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 	});
 	V.RegisterNative(TEXT("UI"), TEXT("Get"), [this, Str](FNativeCall& C)
 	{
+		if (GetMenuVar && FindCustomMenu(Str(C, 0)))
+		{
+			if (const TOptional<SV> R = GetMenuVar(Str(C, 0), Str(C, 1))) C.Result = *R;
+			return;
+		}
 		const TOptional<FString> Value = GetMenuValue ? GetMenuValue(Str(C, 0), Str(C, 1)) : TOptional<FString>();
 		if (!Value) return;
 		if (*Value == TEXT("true") || *Value == TEXT("false")) C.Result = SV::MakeBool(*Value == TEXT("true"));

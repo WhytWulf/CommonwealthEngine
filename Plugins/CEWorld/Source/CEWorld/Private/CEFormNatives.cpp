@@ -613,3 +613,26 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		});
 	}
 }
+
+void UCEScriptSubsystem::CallGlobalFunction(const FString& Script, const FString& Function, TArray<FScriptValue> Args)
+{
+	if (!EnsureVM() || Script.IsEmpty() || Function.IsEmpty()) return;
+	const FScriptClass* Class = VM->GetClass(FName(*Script));
+	if (!Class || !Class->FindFunction(FName(*Function), NAME_None))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Scripts: no global function %s.%s (a menu called it)"), *Script, *Function);
+		return;
+	}
+	VM->Call(nullptr, FName(*Function), MoveTemp(Args), FName(*Script));
+}
+
+int32 UCEScriptSubsystem::FullFormIdOf(const FScriptValue& Value) const
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	const FFormKey Form = Value.Type == FScriptValue::EType::Object ? FormOf(Value.Object) : FFormKey();
+	if (!Data || Form.IsNull()) return 0;
+	const FLoadOrder::FEntry* Entry = Data->GetLoadOrder().Find(Form.Plugin);
+	if (!Entry) return int32(Form.LocalId);
+	if (Entry->LightIndex != INDEX_NONE) return int32(0xFE000000u | (uint32(Entry->LightIndex) << 12) | (Form.LocalId & 0xFFF));
+	return int32((uint32(FMath::Max(Entry->FullIndex, 0)) << 24) | (Form.LocalId & 0xFFFFFF));
+}

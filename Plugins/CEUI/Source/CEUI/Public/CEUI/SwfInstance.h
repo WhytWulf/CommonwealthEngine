@@ -17,6 +17,41 @@ namespace CEUI
 	class CEUI_API FSwfNode : public TSharedFromThis<FSwfNode>
 	{
 	public:
+		/**
+		 * A script runtime (CEUI/As3.h) told what the timelines do: a child placed or dropped (it binds objects to them),
+		 * a sprite on a new frame (its frame script). Children inherit their parent's host.
+		 */
+		struct IHost
+		{
+			virtual ~IHost() = default;
+			virtual void OnPlaced(FSwfNode& Parent, FSwfNode& Child) {}
+			virtual void OnRemoved(FSwfNode& Parent, FSwfNode& Child) {}
+			virtual void OnFrame(FSwfNode& Node) {}
+		};
+		IHost* Host = nullptr;
+		~FSwfNode();
+		/** The node a parent kept for a child, for a script holding the child alone. */
+		TSharedPtr<FSwfNode> GetChildRef(const FSwfNode* Child) const;
+		/** The script object for this node (the runtime's; opaque here). */
+		void* ScriptObject = nullptr;
+		/** An empty node of a kind, made by a script (new Sprite(), new TextField(), new Shape()). */
+		static TSharedPtr<FSwfNode> CreateEmpty(const TSharedPtr<const FSwfMovie>& Movie, ESwfCharacter Type);
+		/** What a script drew (its Graphics), under its children. */
+		TSharedPtr<FSwfShape> Drawn;
+		/** A text field's definition: the movie's, or its own once a script made or changed it. */
+		const FSwfEditText* GetEditText() const;
+		FSwfEditText& EditTextForWrite();
+		/** A mask a script set (the node's drawn only inside the mask's area; the mask isn't drawn). */
+		TWeakPtr<FSwfNode> Mask;
+		bool bIsMask = false;
+		/** Takes a child out of the list (a timeline child a script removed stays out until its timeline places it anew). */
+		void Detach(FSwfNode* Child);
+		/** Moves a child to an index in the list (the drawing order). */
+		void SetChildIndex(FSwfNode* Child, int32 Index);
+		/** Adds a child at an index of the list (INDEX_NONE: on top). */
+		FSwfNode* InsertChild(const TSharedPtr<FSwfNode>& Child, int32 Index);
+		void SetName(const FString& InName) { Name = InName; }
+		bool IsTimelineChild() const { return !bAdded; }
 		/** A display object for a character of a movie (0: the movie's main timeline). */
 		static TSharedPtr<FSwfNode> Create(const TSharedPtr<const FSwfMovie>& Movie, uint16 Character);
 		/** A linkage-class symbol of a movie ("InvListEntry"), or null. */
@@ -111,7 +146,11 @@ namespace CEUI
 		int32 Index = INDEX_NONE;
 		FString Name;
 		int32 Depth = 0;
+		int32 TimelineDepth = 0;
 		uint16 ClipDepth = 0;
+		/** Timeline children scripts removed (depth << 16 | frame placed). */
+		TSet<uint32> Removed;
+		TSharedPtr<FSwfEditText> OwnText;
 		/** The frame it was placed on (to tell a re-placed object from the one before). */
 		int32 PlacedFrame = INDEX_NONE;
 		bool bAdded = false;

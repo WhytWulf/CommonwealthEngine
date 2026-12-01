@@ -25,6 +25,7 @@
 #include "CEData/RecordData.h"
 #include "CELoadingScreen.h"
 #include "CEFrontEnd.h"
+#include "CECustomMenus.h"
 #include "CEHud.h"
 #include "CEUI/SwfInstance.h"
 #include "CEUI/SwfLibrary.h"
@@ -132,6 +133,7 @@ static TAutoConsoleVariable<int32> CVarTestAutoDialogue(TEXT("ce.Test.AutoDialog
 		virtual bool HandleKeyUpEvent(FSlateApplication&, const FKeyEvent& Event) override
 		{
 			if (Event.GetKey() != EKeys::Tab || TabDownAt < 0.0) return false;
+			if (Owner.IsValid() && Owner->GetCustomMenus() && Owner->GetCustomMenus()->TakesInput()) { TabDownAt = -1.0; return false; }
 			// A tap: the Pip-Boy, on release (as the game: a hold was the light).
 			TabDownAt = -1.0;
 			if (!bTabHeld && Owner.IsValid()) Owner->TogglePipBoy();
@@ -139,6 +141,7 @@ static TAutoConsoleVariable<int32> CVarTestAutoDialogue(TEXT("ce.Test.AutoDialog
 		}
 		virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
 		{
+			if (Owner.IsValid() && Owner->GetCustomMenus() && Owner->GetCustomMenus()->TakesInput()) return false;
 			const bool bTab = Event.GetKey() == EKeys::Tab;
 			if (bTab && Event.IsRepeat() && TabDownAt >= 0.0) return true;
 			// F5 quicksave, F9 quickload (from play: not over the menus).
@@ -190,6 +193,7 @@ void ACEPlayerController::EndPlay(const EEndPlayReason::Type Reason)
 	ConsoleKey.Reset();
 	MenuKey.Reset();
 	Workshop.Reset();
+	CustomMenus.Reset();
 	Hud.Reset();
 	FrontEnd.Reset();
 	Super::EndPlay(Reason);
@@ -214,6 +218,7 @@ void ACEPlayerController::BeginPlay()
 	}
 	FrontEnd = MakeUnique<FCEFrontEnd>(this);
 	Hud = MakeUnique<FCEHud>(this);
+	CustomMenus = MakeUnique<FCECustomMenus>(this);
 	Workshop = MakeUnique<FCEWorkshopMode>(this);
 	// Started without a cell: the main menu (the game data loads behind it). A player joining someone's game makes
 	// their character once they're in. Scripted runs (tests) skip both.
@@ -1237,6 +1242,33 @@ void ACEPlayerController::msgbox(int32 Index)
 	if (!FrontEnd || !FrontEnd->ChooseMessageBoxButton(Index)) UE_LOG(LogCommonwealth, Log, TEXT("msgbox: no message box open with a button %d"), Index);
 }
 
+void ACEPlayerController::custommenu(const FString& Name, const FString& Path, int32 Flags)
+{
+	if (!CustomMenus) return;
+	if (Name.Equals(TEXT("close"), ESearchCase::IgnoreCase))
+	{
+		if (CustomMenus->Close(Path)) ServerMenuClosed(Path);
+		return;
+	}
+	UCEScriptSubsystem* Scripts = HasAuthority() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (Path.IsEmpty() && Scripts && Scripts->FindCustomMenu(Name) && Scripts->OpenMenu)
+	{
+		Scripts->OpenMenu(Name);
+		return;
+	}
+	if (Path.IsEmpty())
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("custommenu: %s isn't registered (give its movie's path)"), *Name);
+		return;
+	}
+	if (CustomMenus->Open(Name, Path, Flags, 6)) ServerMenuOpened(Name);
+}
+
+void ACEPlayerController::custommenukey(const FString& Name, int32 KeyCode)
+{
+	if (CustomMenus) CustomMenus->DebugKey(Name, KeyCode);
+}
+
 void ACEPlayerController::pipclick(float X, float Y)
 {
 	if (FrontEnd) FrontEnd->PipClickAt(X, Y);
@@ -1251,6 +1283,12 @@ void ACEPlayerController::ClientOpenMenu_Implementation(const FString& Menu)
 		FTimerHandle Handle;
 		GetWorld()->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [this] { closemenu(); }), 2.f, false);
 	}
+}
+
+void ACEPlayerController::ClientOpenCustomMenu_Implementation(const FString& Menu, const FString& Path, int32 MenuFlags, int32 Depth)
+{
+	if (CustomMenus && CustomMenus->Open(Menu, Path, MenuFlags, Depth)) ServerMenuOpened(Menu);
+	else ServerMenuClosed(Menu);
 }
 
 void ACEPlayerController::ClientSetMenuValue_Implementation(const FString& Menu, const FString& Path, const FString& Value)
@@ -1270,6 +1308,7 @@ void ACEPlayerController::ServerMenuOpened_Implementation(const FString& Menu)
 
 void ACEPlayerController::ClientCloseMenu_Implementation(const FString& Menu)
 {
+	if (CustomMenus && CustomMenus->Close(Menu)) { ServerMenuClosed(Menu); return; }
 	if (FrontEnd && FCEFrontEnd::GameMenuName(FrontEnd->GetScreen()).Equals(Menu, ESearchCase::IgnoreCase)) FrontEnd->Hide();
 }
 

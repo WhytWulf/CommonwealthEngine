@@ -114,6 +114,8 @@ namespace CEUI
 	struct FSwfShape
 	{
 		FBox2f Bounds = FBox2f(ForceInit);
+		/** Shapes drawn by scripts: a new number each time (the texture cache tells versions apart by it). */
+		uint32 Generation = 0;
 		TArray<FSwfFill> Fills;
 		TArray<FSwfLine> Lines;
 		TArray<FSwfPath> Paths;
@@ -259,6 +261,11 @@ namespace CEUI
 		TMap<uint16, FSwfImport> Imports;
 		/** Font names (lower case, with " bold" / " italic") to font characters. */
 		TMap<FString, uint16> FontNames;
+
+		/** ActionScript 3 bytecode (DoABC blocks, in file order) and the main timeline's class (none: a plain one). */
+		struct FAbcBlock { FString Name; TArray<uint8> Bytes; };
+		TArray<FAbcBlock> Abc;
+		FString DocumentClass;
 	};
 
 	/**

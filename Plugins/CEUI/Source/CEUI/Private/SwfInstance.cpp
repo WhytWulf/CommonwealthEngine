@@ -38,6 +38,104 @@ namespace CEUI
 		return Node;
 	}
 
+	FSwfNode::~FSwfNode()
+	{
+		for (const TSharedPtr<FSwfNode>& C : Children)
+		{
+			if (C && C->Parent == this) C->Parent = nullptr;
+		}
+	}
+
+	TSharedPtr<FSwfNode> FSwfNode::GetChildRef(const FSwfNode* Child) const
+	{
+		for (const TSharedPtr<FSwfNode>& C : Children) if (C.Get() == Child) return C;
+		return nullptr;
+	}
+
+	TSharedPtr<FSwfNode> FSwfNode::CreateEmpty(const TSharedPtr<const FSwfMovie>& InMovie, ESwfCharacter InType)
+	{
+		if (!InMovie) return nullptr;
+		TSharedPtr<FSwfNode> Node = MakeShared<FSwfNode>();
+		Node->Movie = InMovie;
+		Node->Character = 0xFFFF;
+		Node->Type = InType;
+		if (InType == ESwfCharacter::EditText)
+		{
+			Node->OwnText = MakeShared<FSwfEditText>();
+			Node->OwnText->Bounds = FBox2f(FVector2f(0.f, 0.f), FVector2f(100.f, 100.f));
+			Node->OwnText->Height = 12.f;
+			Node->OwnText->Color = FLinearColor::Black;
+			Node->OwnText->FontClass = TEXT("$MAIN_Font");
+		}
+		return Node;
+	}
+
+	const FSwfEditText* FSwfNode::GetEditText() const
+	{
+		if (OwnText) return OwnText.Get();
+		return Type == ESwfCharacter::EditText && Movie->EditTexts.IsValidIndex(Index) ? &Movie->EditTexts[Index] : nullptr;
+	}
+
+	FSwfEditText& FSwfNode::EditTextForWrite()
+	{
+		if (!OwnText)
+		{
+			OwnText = MakeShared<FSwfEditText>();
+			if (Type == ESwfCharacter::EditText && Movie->EditTexts.IsValidIndex(Index)) *OwnText = Movie->EditTexts[Index];
+		}
+		return *OwnText;
+	}
+
+	void FSwfNode::Detach(FSwfNode* Child)
+	{
+		if (!Child) return;
+		if (!Child->bAdded) Removed.Add((uint32(Child->TimelineDepth) << 16) | uint32(Child->PlacedFrame & 0xFFFF));
+		Children.RemoveAll([Child](const TSharedPtr<FSwfNode>& C) { return C.Get() == Child; });
+		if (Child->Parent == this) Child->Parent = nullptr;
+	}
+
+	FSwfNode* FSwfNode::InsertChild(const TSharedPtr<FSwfNode>& Child, int32 At)
+	{
+		if (!Child) return nullptr;
+		if (At == INDEX_NONE || At >= Children.Num())
+		{
+			int32 Top = 0;
+			for (const TSharedPtr<FSwfNode>& C : Children) Top = FMath::Max(Top, C->Depth + 1);
+			Child->Depth = Top;
+			Children.Add(Child);
+		}
+		else
+		{
+			At = FMath::Max(0, At);
+			Child->Depth = Children[At]->Depth;
+			for (int32 i = At; i < Children.Num(); ++i) ++Children[i]->Depth;
+			Children.Insert(Child, At);
+		}
+		Child->bAdded = true;
+		Child->Parent = this;
+		if (!Child->Host) Child->Host = Host;
+		return Child.Get();
+	}
+
+	void FSwfNode::SetChildIndex(FSwfNode* Child, int32 At)
+	{
+		const int32 From = Children.IndexOfByPredicate([Child](const TSharedPtr<FSwfNode>& C) { return C.Get() == Child; });
+		if (From == INDEX_NONE) return;
+		TSharedPtr<FSwfNode> Keep = Children[From];
+		Children.RemoveAt(From);
+		At = FMath::Clamp(At, 0, Children.Num());
+		Children.Insert(Keep, At);
+		// Depths follow the new order (kept increasing).
+		int32 D = Children.Num() ? Children[0]->Depth : 0;
+		for (int32 i = 0; i < Children.Num(); ++i)
+		{
+			if (i > 0 && Children[i]->Depth <= D) Children[i]->Depth = D + 1;
+			else if (i == At && i > 0) Children[i]->Depth = FMath::Max(Children[i - 1]->Depth + 1, Children[i]->Depth);
+			D = Children[i]->Depth;
+		}
+		if (At == 0 && Children.Num() > 1 && Children[0]->Depth >= Children[1]->Depth) Children[0]->Depth = Children[1]->Depth - 1;
+	}
+
 	TSharedPtr<FSwfNode> FSwfNode::CreateClass(const TSharedPtr<const FSwfMovie>& InMovie, const FString& ClassName)
 	{
 		const uint16 Id = InMovie ? InMovie->FindClass(ClassName) : 0;
@@ -81,6 +179,7 @@ namespace CEUI
 		Child->Depth = InDepth;
 		Child->bAdded = true;
 		Child->Parent = this;
+		if (!Child->Host) Child->Host = Host;
 		int32 At = 0;
 		while (At < Children.Num() && Children[At]->Depth <= InDepth) ++At;
 		Children.Insert(Child, At);
@@ -177,6 +276,7 @@ namespace CEUI
 			int32 PlacedFrame = 0;
 		};
 		TSortedMap<uint16, FState> State;
+		const TArray<TSharedPtr<FSwfNode>> Before = Children;
 		for (int32 F = 0; F <= TargetFrame && F < Timeline->Frames.Num(); ++F)
 		{
 			for (const FSwfPlace& P : Timeline->Frames[F])
@@ -213,10 +313,11 @@ namespace CEUI
 		for (const TPair<uint16, FState>& Pair : State)
 		{
 			const FSwfPlace& P = Pair.Value.Place;
+			if (Removed.Contains((uint32(Pair.Key) << 16) | uint32(Pair.Value.PlacedFrame & 0xFFFF))) continue;
 			TSharedPtr<FSwfNode> Node;
 			for (const TSharedPtr<FSwfNode>& C : Children)
 			{
-				if (!C->bAdded && C->Depth == Pair.Key && C->PlacedFrame == Pair.Value.PlacedFrame && C->Character == P.Character)
+				if (!C->bAdded && C->TimelineDepth == Pair.Key && C->PlacedFrame == Pair.Value.PlacedFrame && C->Character == P.Character)
 				{
 					Node = C;
 					break;
@@ -226,7 +327,9 @@ namespace CEUI
 			{
 				Node = Create(Movie, P.Character);
 				if (!Node) continue;
+				Node->Host = Host;
 				Node->Depth = Pair.Key;
+				Node->TimelineDepth = Pair.Key;
 				Node->PlacedFrame = Pair.Value.PlacedFrame;
 				Node->Name = P.Name;
 			}
@@ -246,6 +349,20 @@ namespace CEUI
 		}
 		Next.StableSort([](const TSharedPtr<FSwfNode>& A, const TSharedPtr<FSwfNode>& B) { return A->Depth < B->Depth; });
 		Children = MoveTemp(Next);
+		if (Host)
+		{
+			// (Kept alive while the host runs scripts that may change the list.)
+			for (const TSharedPtr<FSwfNode>& Old : Before)
+			{
+				if (!Old->bAdded && !Children.Contains(Old)) Host->OnRemoved(*this, *Old);
+			}
+			const TArray<TSharedPtr<FSwfNode>> Now = Children;
+			for (const TSharedPtr<FSwfNode>& C : Now)
+			{
+				if (!Before.Contains(C)) Host->OnPlaced(*this, *C);
+			}
+			Host->OnFrame(*this);
+		}
 	}
 
 	FSwfMatrix FSwfNode::GetConcatenatedMatrix() const
@@ -288,15 +405,16 @@ namespace CEUI
 	{
 		FBox2f Box(ForceInit);
 		if (Image) return FBox2f(FVector2f::ZeroVector, ImageSize);
+		if (Drawn && Drawn->Bounds.bIsValid) Box += Drawn->Bounds;
 		switch (Type)
 		{
-		case ESwfCharacter::Shape: return Movie->Shapes[Index].Bounds;
-		case ESwfCharacter::EditText: return Movie->EditTexts[Index].Bounds;
+		case ESwfCharacter::Shape: if (Movie->Shapes.IsValidIndex(Index)) Box += Movie->Shapes[Index].Bounds; return Box;
+		case ESwfCharacter::EditText: { const FSwfEditText* T = GetEditText(); return T ? T->Bounds : Box; }
 		case ESwfCharacter::StaticText: return Movie->StaticTexts[Index].Matrix.TransformBox(Movie->StaticTexts[Index].Bounds);
 		case ESwfCharacter::Sprite:
 			for (const TSharedPtr<FSwfNode>& C : Children)
 			{
-				if ((!C->bVisible && !bAll) || C->ClipDepth > 0) continue;
+				if ((!C->bVisible && !bAll) || C->ClipDepth > 0 || C->bIsMask) continue;
 				const FBox2f Child = C->GetLocalBounds(bAll);
 				if (Child.bIsValid) Box += C->Matrix.TransformBox(Child);
 			}

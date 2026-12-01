@@ -8,6 +8,7 @@
 #include "CELoadingScreen.h"
 #include "CEFrontEnd.h"
 #include "CEHud.h"
+#include "CECustomMenus.h"
 #include "CEWorkshopMode.h"
 #include "CEJournal.h"
 #include "CETerminal.h"
@@ -266,6 +267,9 @@ public:
 	/** Server -> client: a game menu a script opened ("LooksMenu"); its closing goes back with ServerMenuClosed. */
 	UFUNCTION(Client, Reliable)
 	void ClientOpenMenu(const FString& Menu);
+	/** Server -> client: a mod's custom menu (UI.OpenMenu of one registered): its movie path and flags. */
+	UFUNCTION(Client, Reliable)
+	void ClientOpenCustomMenu(const FString& Menu, const FString& Path, int32 MenuFlags, int32 Depth);
 	/** Server -> client: a script's UI.Set on one of the player's menus (the HUD: FCEHud::SetScriptValue). */
 	UFUNCTION(Client, Reliable)
 	void ClientSetMenuValue(const FString& Menu, const FString& Path, const FString& Value);
@@ -301,6 +305,12 @@ public:
 	/** Clicks the open Pip-Boy at a fraction of the screen (0-1), as the mouse would. */
 	UFUNCTION(Exec)
 	void pipclick(float X, float Y);
+	/** Debug: opens a mod's custom menu (registered by its scripts, else Path's movie: "WheelMenu/WheelMenu"); "close Name" closes it. */
+	UFUNCTION(Exec)
+	void custommenu(const FString& Name, const FString& Path = TEXT(""), int32 Flags = 4);
+	/** Debug: a key (Windows virtual-key code) pressed and let go on the custom menus. */
+	UFUNCTION(Exec)
+	void custommenukey(const FString& Name, int32 KeyCode);
 	/** Picks the open terminal's Nth visible line (0 first); termback backs out (Tab). */
 	UFUNCTION(Exec)
 	void termpick(int32 Row);
@@ -662,6 +672,8 @@ public:
 	/** Esc: the pause menu, or back out of the open one. */
 	void ToggleMenu();
 	class FCEFrontEnd* GetFrontEnd() const { return FrontEnd.Get(); }
+	/** Mods' own Flash menus open here (F4SE custom menus). */
+	class FCECustomMenus* GetCustomMenus() const { return CustomMenus.Get(); }
 
 	/** Console lines for our settings ("ce.Something 1") go to the console variables directly: the engine's own "CE"
 	 *  command (custom events) would otherwise take them, since "ce." reads as that command. */
@@ -707,6 +719,7 @@ private:
 	TUniquePtr<class FCELoadingScreen> LoadingScreen;
 	TUniquePtr<class FCEFrontEnd> FrontEnd;
 	TUniquePtr<class FCEHud> Hud;
+	TUniquePtr<class FCECustomMenus> CustomMenus;
 	TUniquePtr<class FCEWorkshopMode> Workshop;
 	int32 PendingDialogue = -1;
 	FCEJournal Journal;
