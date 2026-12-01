@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameMode.h"
+#include "HAL/IConsoleManager.h"
 #include "CECustomMenus.h"
 #include "CESettings.h"
 #include "CELeveling.h"
@@ -465,7 +466,12 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			return Other ? Other->GetScriptReference() : FFormKey();
 		};
 		// Only first person is played (third person is a debug view).
-		Scripts->IsFirstPerson = []() { return true; };
+		// First person, unless the debug camera sits behind the character.
+		Scripts->IsFirstPerson = []()
+		{
+			const IConsoleVariable* Third = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Debug.ThirdPerson"));
+			return !Third || Third->GetFloat() <= 0.f;
+		};
 		const TWeakObjectPtr<UCEScriptSubsystem> WeakScripts = Scripts;
 		Scripts->OpenMenu = [Host, WeakScripts](const FString& Menu)
 		{

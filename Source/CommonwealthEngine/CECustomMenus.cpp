@@ -209,6 +209,18 @@ namespace
 			FMoviePlayer* P = Player();
 			if (!P) return FReply::Unhandled();
 			if (Event.GetEffectingButton() == EKeys::LeftMouseButton) P->MouseButton(false);
+			else if (Event.GetEffectingButton() == EKeys::RightMouseButton)
+			{
+				// Flash has no right click of its own: mods' plugins call the menu's handler for it (Fast AddItem Menu,
+				// Ultimate Outfit Menu).
+				P->MouseMove(View->AbsoluteToStage(Event.GetScreenSpacePosition()));
+				FVm& Vm = P->GetVm();
+				const FValue Root = P->GetPath(TEXT("root1"));
+				for (const TCHAR* Handler : { TEXT("requestRightClickProcess"), TEXT("requestFileAndItemCheck") })
+				{
+					if (Root.IsObject() && Vm.Has(Root, Handler)) { Vm.CallMethod(Root, Handler, {}); Vm.ReportError(TEXT("right click")); break; }
+				}
+			}
 			return FReply::Handled();
 		}
 		virtual FReply OnMouseWheel(const FGeometry&, const FPointerEvent& Event) override

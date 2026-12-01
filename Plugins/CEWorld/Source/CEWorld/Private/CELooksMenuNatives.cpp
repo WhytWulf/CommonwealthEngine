@@ -280,6 +280,13 @@ bool UCEScriptSubsystem::CallGlobalFromConsole(const FString& Function, const TA
 		else if (T.Equals(TEXT("Float"), ESearchCase::IgnoreCase)) Values.Add(FScriptValue::MakeFloat(FCString::Atof(*Text)));
 		else if (T.Equals(TEXT("Bool"), ESearchCase::IgnoreCase)) Values.Add(FScriptValue::MakeBool(Text.ToBool()));
 		else if (T.Equals(TEXT("String"), ESearchCase::IgnoreCase)) Values.Add(FScriptValue::MakeString(Text));
+		else if (T.Equals(TEXT("Var"), ESearchCase::IgnoreCase))
+		{
+			// A Var: a number, true/false, else the text.
+			if (Text.IsNumeric()) Values.Add(Text.Contains(TEXT(".")) ? FScriptValue::MakeFloat(FCString::Atof(*Text)) : FScriptValue::MakeInt(int32(FCString::Atoi64(*Text))));
+			else if (Text.Equals(TEXT("true"), ESearchCase::IgnoreCase) || Text.Equals(TEXT("false"), ESearchCase::IgnoreCase)) Values.Add(FScriptValue::MakeBool(Text.ToBool()));
+			else Values.Add(FScriptValue::MakeString(Text));
+		}
 		else
 		{
 			FFormKey Form = UCEScriptSubsystem::PlayerReference();

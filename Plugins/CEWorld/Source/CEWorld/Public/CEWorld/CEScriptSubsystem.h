@@ -288,6 +288,8 @@ public:
 	TFunction<bool(const FFormKey& Reference, const FString& Event)> PlayGraphEvent;
 	/** Text the player should see (Debug.Notification, Message.Show, objectives); set by the game module. */
 	TFunction<void(const FString& Text)> ShowNotification;
+	/** Whether the (host) player plays with a gamepad (Game.UsingGamepad). */
+	TFunction<bool()> UsingGamepad;
 	/** The references a quest's objective points at now (what its target aliases hold). */
 	TArray<FFormKey> GetObjectiveTargets(const FFormKey& Quest, int32 Objective);
 	/** Map markers: shown on the map (AddToMap, or seen from near enough), and found (been near, or fast travel allowed). */

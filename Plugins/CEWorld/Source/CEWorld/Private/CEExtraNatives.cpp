@@ -210,6 +210,7 @@ void UCEScriptSubsystem::RegisterExtraNatives()
 
 	// ---------------------------------------------------------------- Game / Debug
 	// 0 first person, 8 third person (the game's camera states).
+	V.RegisterNative(Game, TEXT("UsingGamepad"), [this](FNativeCall& C) { C.Result = SV::MakeBool(UsingGamepad && UsingGamepad()); });
 	V.RegisterNative(Game, TEXT("GetCameraState"), [this](FNativeCall& C) { C.Result = SV::MakeInt(IsFirstPerson && IsFirstPerson() ? 0 : 8); });
 	V.RegisterNative(Game, TEXT("GetXPForLevel"), [this, Int](FNativeCall& C) { C.Result = SV::MakeInt(XPForLevel ? XPForLevel(Int(C, 0, 1)) : 0); });
 	V.RegisterNative(Game, TEXT("RequestAutoSave"), [this](FNativeCall&) { if (RequestAutoSave) RequestAutoSave(); });

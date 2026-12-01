@@ -604,10 +604,26 @@ namespace CEUI::As3
 					}
 					return;
 				}
-				// Text (UTF-8, byte order mark dropped).
-				int32 Skip = Bytes.Num() >= 3 && Bytes[0] == 0xEF && Bytes[1] == 0xBB && Bytes[2] == 0xBF ? 3 : 0;
-				FUTF8ToTCHAR Text(reinterpret_cast<const ANSICHAR*>(Bytes.GetData() + Skip), Bytes.Num() - Skip);
-				O->Slots[DataSlot] = FValue::String(FString(Text.Length(), Text.Get()));
+				// Text: UTF-8, or UTF-16 when it starts with that byte order mark (as Flash reads it; the game's
+				// translation files are UTF-16).
+				FString Decoded;
+				if (Bytes.Num() >= 2 && ((Bytes[0] == 0xFF && Bytes[1] == 0xFE) || (Bytes[0] == 0xFE && Bytes[1] == 0xFF)))
+				{
+					const bool bBig = Bytes[0] == 0xFE;
+					Decoded.Reserve(Bytes.Num() / 2);
+					for (int32 i = 2; i + 1 < Bytes.Num(); i += 2)
+					{
+						const uint16 Unit = bBig ? uint16(Bytes[i] << 8 | Bytes[i + 1]) : uint16(Bytes[i] | Bytes[i + 1] << 8);
+						Decoded.AppendChar(TCHAR(Unit));
+					}
+				}
+				else
+				{
+					const int32 Skip = Bytes.Num() >= 3 && Bytes[0] == 0xEF && Bytes[1] == 0xBB && Bytes[2] == 0xBF ? 3 : 0;
+					FUTF8ToTCHAR Text(reinterpret_cast<const ANSICHAR*>(Bytes.GetData() + Skip), Bytes.Num() - Skip);
+					Decoded = FString(Text.Length(), Text.Get());
+				}
+				O->Slots[DataSlot] = FValue::String(MoveTemp(Decoded));
 				O->Slots[LoadedSlot] = FValue::Int(Bytes.Num());
 				O->Slots[TotalSlot] = FValue::Int(Bytes.Num());
 				S.DispatchSimple(O, TEXT("open"));

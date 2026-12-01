@@ -12,6 +12,8 @@
 #include "CEData/ItemRecords.h"
 #include "CEData/LoadOrder.h"
 #include "CEData/RecordData.h"
+#include "CEData/RenderRecords.h"
+#include "Algo/Reverse.h"
 #include "CEScript/ScriptVM.h"
 
 using namespace CEScript;
@@ -34,6 +36,8 @@ struct FCEModMenuState
 		/** The menu's item types: 1 guns, 2 melee, 3 grenades and mines, 4 ammo, 5 apparel, 6 aid, 7 misc and junk,
 		 *  8 weapon mods, 9 apparel mods, 10 other mods, 11 books and magazines, 12 holotapes, 13 keys. */
 		int32 Type = 0;
+		/** Apparel: the biped slots it covers (bit n = slot 30 + n). */
+		uint32 Slots = 0;
 	};
 	struct FAimPlugin
 	{
@@ -45,6 +49,22 @@ struct FCEModMenuState
 	bool bAimBuilt = false;
 	TArray<FAimPlugin> AimPlugins;
 	int32 AimSelected = INDEX_NONE;
+
+	// ---- Ultimate Outfit Menu
+	/** Who is being dressed (the player, or the NPC in front of them). */
+	FFormKey OcmTarget;
+	/** checkFrontNPC's answer, kept for openOutfitMenu. */
+	FFormKey OcmFrontNpc;
+	/** The plugins with apparel (indexes into AimPlugins) and which the search looks in. */
+	TArray<int32> OcmFiles;
+	TSet<int32> OcmInactive;
+	/** The target's apparel as listed (the menu's stack address is the index). */
+	TArray<FFormKey> OcmOwned;
+	/** Apparel given to try on from the search (taken back by "unequip searched"). */
+	TSet<FFormKey> OcmTried;
+	/** The last search's results. */
+	TArray<int32> OcmSearchPlugin;
+	TArray<FFormKey> OcmSearch;
 };
 
 namespace
@@ -103,6 +123,7 @@ namespace
 				if (!Db.Read(Form, R, Error) || !CEData::DecodeItem(R, Info) || Info.bNonPlayable) continue;
 				FCEModMenuState::FAimItem Item;
 				Item.Form = Form;
+				Item.Slots = Info.Slots;
 				Item.Name = Data.GetText(R, Tag("FULL")).TrimStartAndEnd();
 				if (Item.Name.IsEmpty()) continue;
 				switch (Info.Kind)
@@ -301,4 +322,313 @@ void UCEScriptSubsystem::RegisterModMenuNatives()
 		Invoke(AimMenu, TEXT("root1.showHoverInfo"), { SV::MakeString(Item.Plugin.ToString()), SV::MakeString(R.GetString(Tag("EDID"))) });
 	});
 	V.RegisterNative(Aim, TEXT("rightClickItemBox"), [](FNativeCall&) {});
+
+	// ---------------------------------------------------------------- Ultimate Outfit Menu (OutfitChangeMenu.dll)
+	// The menu: on the left the target's apparel (click to wear or take off), on the right a search of every apparel
+	// item in the game by slot (click to try on, right click to keep), with the plugins it searches chosen in a list.
+	// Its functions take no arguments: what was clicked is read from the menu (root.clickOutfitFormID...).
+	const FName Ocm(TEXT("OCM_outfitMenu_F4SE"));
+	const TCHAR* OcmMenu = TEXT("OCM_outfitChangeMenu");
+	auto Global = [this](const TCHAR* EditorId, float Default)
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const FFormKey Form = Data ? Data->GetDatabase().FindByEditorId(Tag("GLOB"), EditorId) : FFormKey();
+		return Form.IsNull() ? Default : GlobalValue(Form);
+	};
+	auto MenuInt = [this](const TCHAR* Menu, const TCHAR* Path, int32 Default) -> int32
+	{
+		const TOptional<SV> V = GetMenuVar ? GetMenuVar(Menu, Path) : TOptional<SV>();
+		if (!V) return Default;
+		return V->Type == SV::EType::Float ? int32(V->AsFloat()) : V->AsInt();
+	};
+	auto RuntimeId = [this](const FFormKey& Form) -> int32
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		return Data ? int32(Data->GetLoadOrder().ToRuntimeId(Form)) : 0;
+	};
+	auto FromRuntime = [this](int32 Id) -> FFormKey
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		return Data ? Data->GetLoadOrder().FromRuntimeId(uint32(Id)) : FFormKey();
+	};
+	// Apparel's slots (0 if it isn't playable apparel).
+	auto SlotsOf = [this](const FFormKey& Item) -> uint32
+	{
+		FRecordData R;
+		FItemRecordInfo Info;
+		if (!ReadRecord(Item, R) || !CEData::DecodeItem(R, Info) || Info.Kind != EItemKind::Apparel || Info.bNonPlayable) return 0;
+		return Info.Slots ? Info.Slots : 0x80000000u;
+	};
+	auto Wearing = [this](const FFormKey& Item) { return ActorQuery && ActorQuery(ModMenuState().OcmTarget, TEXT("Equipped"), Item); };
+	auto WornSlots = [this, SlotsOf, Wearing]() -> uint32
+	{
+		uint32 Mask = 0;
+		for (const FFormKey& Item : ModMenuState().OcmOwned) if (Wearing(Item)) Mask |= SlotsOf(Item);
+		return Mask;
+	};
+	// The target's apparel into the left list: name, form id, stack address, worn; then the slots worn.
+	auto OcmShowOwned = [this, Invoke, OcmMenu, SlotsOf, Wearing, WornSlots, RuntimeId]()
+	{
+		FCEModMenuState& S = ModMenuState();
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		if (!Data) return;
+		TArray<FFormKey> Items;
+		if (!ListCharacterItems || !ListCharacterItems(S.OcmTarget, Items)) Items.Reset();
+		S.OcmOwned.Reset();
+		for (const FFormKey& Item : Items) if (SlotsOf(Item)) S.OcmOwned.Add(Item);
+		S.OcmOwned.Sort([&Data](const FFormKey& A, const FFormKey& B) { return Data->GetDisplayName(A) < Data->GetDisplayName(B); });
+		TArray<SV> Flat;
+		for (int32 i = 0; i < S.OcmOwned.Num(); ++i)
+		{
+			Flat.Append({ SV::MakeString(Data->GetDisplayName(S.OcmOwned[i])), SV::MakeInt(RuntimeId(S.OcmOwned[i])), SV::MakeInt(i), SV::MakeBool(Wearing(S.OcmOwned[i])) });
+		}
+		Flat.Add(SV::MakeInt(int32(WornSlots())));
+		Invoke(OcmMenu, TEXT("root1.populateOutfitDatas"), MoveTemp(Flat));
+	};
+	// Worn marks after a change: stack address and worn for each, then the slots worn.
+	auto OcmMarks = [this, Invoke, OcmMenu, Wearing, WornSlots]()
+	{
+		FCEModMenuState& S = ModMenuState();
+		TArray<SV> Flat;
+		for (int32 i = 0; i < S.OcmOwned.Num(); ++i) Flat.Append({ SV::MakeInt(i), SV::MakeBool(Wearing(S.OcmOwned[i])) });
+		Flat.Add(SV::MakeInt(int32(WornSlots())));
+		Invoke(OcmMenu, TEXT("root1.allEquipMarkerChange"), MoveTemp(Flat));
+	};
+	auto OcmWear = [this](const FFormKey& Item, bool bWear)
+	{
+		const FFormKey Target = ModMenuState().OcmTarget;
+		if (!EquipCharacterItem || Item.IsNull() || Target.IsNull()) return;
+		if (bWear && CountCharacterItem && CountCharacterItem(Target, Item) <= 0 && ChangeCharacterInventory) ChangeCharacterInventory(Target, Item, 1);
+		EquipCharacterItem(Target, Item, bWear);
+	};
+	auto OcmFiles = [this, Invoke, OcmMenu, AimData]()
+	{
+		FCEModMenuState* S = AimData();
+		if (!S) return;
+		S->OcmFiles.Reset();
+		TArray<SV> Flat;
+		for (int32 i = 0; i < S->AimPlugins.Num(); ++i)
+		{
+			int32 N = 0;
+			for (const FCEModMenuState::FAimItem& Item : S->AimPlugins[i].Items) N += Item.Type == 5;
+			if (!N) continue;
+			S->OcmFiles.Add(i);
+			Flat.Append({ SV::MakeInt(i), SV::MakeString(S->AimPlugins[i].Name.ToString()), SV::MakeInt(N), SV::MakeBool(!S->OcmInactive.Contains(i)) });
+		}
+		Invoke(OcmMenu, TEXT("root1.parentFiles.populateFiles"), MoveTemp(Flat));
+	};
+	V.RegisterNative(Ocm, TEXT("checkExternalEventRegistered"), [Listening](FNativeCall& C) { C.Result = SV::MakeBool(Listening(TEXT("OCM_OUTFIT_CLICK"))); });
+	// The NPC the player faces (closest within a few metres, in front), for dressing them.
+	V.RegisterNative(Ocm, TEXT("checkFrontNPC"), [this](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> Out = MakeShared<CEScript::FScriptArray>();
+		Out->ElementType = TEXT("Actor");
+		FCEModMenuState& S = ModMenuState();
+		S.OcmFrontNpc = FFormKey();
+		const FFormKey Player = PlayerReference();
+		FFormKey Best = CrosshairReference ? CrosshairReference() : FFormKey();
+		FPlacement Me;
+		if ((Best.IsNull() || !IsLiveActor || !IsLiveActor(Best)) && LocateReference(Player, Me) && FindActorsNear)
+		{
+			Best = FFormKey();
+			const FVector2f Facing(FMath::Sin(Me.Rotation.Z), FMath::Cos(Me.Rotation.Z));
+			float BestScore = TNumericLimits<float>::Max();
+			for (const FFormKey& Other : FindActorsNear(Me.Position, 350.f, false))
+			{
+				FPlacement At;
+				if (Other == Player || !LocateReference(Other, At)) continue;
+				const FVector2f To(At.Position.X - Me.Position.X, At.Position.Y - Me.Position.Y);
+				const float Distance = To.Size();
+				if (Distance < 1.f || FVector2f::DotProduct(To / Distance, Facing) < 0.5f) continue;
+				if (Distance < BestScore) { BestScore = Distance; Best = Other; }
+			}
+		}
+		if (!Best.IsNull() && Best != Player)
+		{
+			S.OcmFrontNpc = Best;
+			Out->Items.Add(FormValue(Best, TEXT("Actor")));
+		}
+		C.Result = SV::MakeArray(Out);
+	});
+	V.RegisterNative(Ocm, TEXT("openOutfitMenu"), [this, Invoke, OcmMenu, Global, OcmFiles, OcmShowOwned](FNativeCall& C)
+	{
+		FCEModMenuState& S = ModMenuState();
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		// gOCM_processMenu: 1 the player, 2 the NPC checkFrontNPC found.
+		const bool bPlayer = int32(Global(TEXT("gOCM_processMenu"), 1.f)) != 2 || S.OcmFrontNpc.IsNull();
+		S.OcmTarget = bPlayer ? PlayerReference() : S.OcmFrontNpc;
+		S.OcmTried.Reset();
+		const FFormKey Base = ReferenceBase(S.OcmTarget);
+		const FString* Given = State->FormNames.Find(S.OcmTarget);
+		const FString Name = Given ? *Given : Data ? Data->GetDisplayName(Base.IsNull() ? S.OcmTarget : Base) : FString();
+		// Language, search order, camera Y / Z inverted, file order, is the player, the NPC's name, AI stopped, camera speed.
+		Invoke(OcmMenu, TEXT("root1.swfVariableInit"), { SV::MakeString(TEXT("en")), SV::MakeInt(int32(Global(TEXT("OCM_searchSortingType"), 0.f))),
+			SV::MakeInt(int32(Global(TEXT("gOCM_invertCameraY"), 0.f))), SV::MakeInt(int32(Global(TEXT("gOCM_invertCameraZ"), 0.f))),
+			SV::MakeInt(int32(Global(TEXT("OCM_fileSortingType"), 0.f))), SV::MakeBool(bPlayer), SV::MakeString(Name),
+			SV::MakeInt(int32(Global(TEXT("gUOM_StopAI"), 0.f))), SV::MakeFloat(Global(TEXT("gUOM_CameraSpeedMult"), 1.f)) });
+		OcmFiles();
+		OcmShowOwned();
+		C.Result = SV::MakeBool(true);
+	});
+	// Closing: what was tried on from the search and taken off again goes (the menu says so); what's worn stays.
+	V.RegisterNative(Ocm, TEXT("closeOutfitMenu"), [this, Wearing](FNativeCall&)
+	{
+		FCEModMenuState& S = ModMenuState();
+		for (const FFormKey& Item : S.OcmTried)
+		{
+			if (!Wearing(Item) && ChangeCharacterInventory) ChangeCharacterInventory(S.OcmTarget, Item, -1);
+		}
+		S.OcmTarget = S.OcmFrontNpc = FFormKey();
+		S.OcmTried.Reset();
+		S.OcmSearch.Reset();
+	});
+	// A plugin ticked or unticked for the search.
+	V.RegisterNative(Ocm, TEXT("fileClick"), [this, MenuInt, OcmMenu](FNativeCall&)
+	{
+		FCEModMenuState& S = ModMenuState();
+		const int32 Index = MenuInt(OcmMenu, TEXT("root1.fileBoxIndex"), INDEX_NONE);
+		const TOptional<SV> Active = GetMenuVar ? GetMenuVar(OcmMenu, TEXT("root1.fileBoxActive")) : TOptional<SV>();
+		if (Index == INDEX_NONE || !Active) return;
+		if (Active->AsBool()) S.OcmInactive.Remove(Index); else S.OcmInactive.Add(Index);
+	});
+	// 0 all ticked, 1 none (the menu shows those itself), 2 the game's own ticked, 3 untick them.
+	V.RegisterNative(Ocm, TEXT("fileButton"), [this, MenuInt, OcmMenu, Invoke](FNativeCall&)
+	{
+		FCEModMenuState& S = ModMenuState();
+		const int32 Button = MenuInt(OcmMenu, TEXT("root1.fileButtonSelectValue"), -1);
+		for (int32 i : S.OcmFiles)
+		{
+			bool bActive;
+			if (Button == 0 || Button == 1) bActive = Button == 0;
+			else if ((Button == 2 || Button == 3) && S.AimPlugins[i].bBaseGame)
+			{
+				bActive = Button == 2;
+				Invoke(OcmMenu, TEXT("root1.parentFiles.fileSelectOrRelease"), { SV::MakeInt(i), SV::MakeBool(bActive) });
+			}
+			else continue;
+			if (bActive) S.OcmInactive.Remove(i); else S.OcmInactive.Add(i);
+		}
+	});
+	// Something of the target's clicked: worn or taken off.
+	V.RegisterNative(Ocm, TEXT("onOutfitClick"), [this, MenuInt, OcmMenu, OcmWear, Wearing, OcmMarks](FNativeCall&)
+	{
+		FCEModMenuState& S = ModMenuState();
+		const int32 Address = MenuInt(OcmMenu, TEXT("root1.clickOutfitStackAddress"), INDEX_NONE);
+		if (!S.OcmOwned.IsValidIndex(Address)) return;
+		const FFormKey Item = S.OcmOwned[Address];
+		OcmWear(Item, !Wearing(Item));
+		OcmMarks();
+	});
+	// Hover: plugin, form id, its slots and the slots worn; over something not worn, what wearing it would take off.
+	V.RegisterNative(Ocm, TEXT("hoverInfo"), [this, MenuInt, OcmMenu, Invoke, FromRuntime, SlotsOf, Wearing, WornSlots](FNativeCall&)
+	{
+		FCEModMenuState& S = ModMenuState();
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const int32 Id = MenuInt(OcmMenu, TEXT("root1.hoverFormID"), 0);
+		const FFormKey Item = FromRuntime(Id);
+		if (!Data || Item.IsNull()) return;
+		const uint32 Slots = SlotsOf(Item);
+		Invoke(OcmMenu, TEXT("root1.showHoverInfo"), { SV::MakeString(Item.Plugin.ToString()), SV::MakeInt(Id), SV::MakeInt(int32(Slots)), SV::MakeInt(int32(WornSlots())) });
+		if (Wearing(Item)) return;
+		TArray<SV> Off;
+		for (const FFormKey& Other : S.OcmOwned) if (Other != Item && Wearing(Other) && (SlotsOf(Other) & Slots)) Off.Add(SV::MakeString(Data->GetDisplayName(Other)));
+		Invoke(OcmMenu, TEXT("root1.setAlreadyEquippedText"), MoveTemp(Off));
+	});
+	// The search: apparel in the ticked plugins covering any slot asked for (all if none) and none of those excluded,
+	// in the order chosen (0 plugin order, 1 reversed, 2 random).
+	V.RegisterNative(Ocm, TEXT("searchRun"), [this, Invoke, OcmMenu, AimData, Global, RuntimeId](FNativeCall&)
+	{
+		FCEModMenuState* S = AimData();
+		if (!S) return;
+		uint32 Want = 0, Exclude = 0;
+		if (InvokeMenu)
+		{
+			const TOptional<SV> Flags = InvokeMenu(OcmMenu, TEXT("root1.searchSlotContainer.getSlotFlags"), {});
+			if (Flags && Flags->Type == SV::EType::Array && Flags->Array && Flags->Array->Items.Num() >= 2)
+			{
+				Want = uint32(Flags->Array->Items[0].AsInt());
+				Exclude = uint32(Flags->Array->Items[1].AsInt());
+			}
+		}
+		S->OcmSearch.Reset();
+		TArray<TPair<FString, FFormKey>> Found;
+		for (int32 i : S->OcmFiles)
+		{
+			if (S->OcmInactive.Contains(i)) continue;
+			for (const FCEModMenuState::FAimItem& Item : S->AimPlugins[i].Items)
+			{
+				if (Item.Type != 5 || (Want && !(Item.Slots & Want)) || (Item.Slots & Exclude)) continue;
+				Found.Add({ Item.Name, Item.Form });
+			}
+		}
+		const int32 Order = int32(Global(TEXT("OCM_searchSortingType"), 0.f));
+		if (Order == 1) Algo::Reverse(Found);
+		else if (Order == 2) for (int32 i = Found.Num() - 1; i > 0; --i) Found.Swap(i, FMath::RandRange(0, i));
+		TArray<SV> Flat;
+		for (const TPair<FString, FFormKey>& F : Found)
+		{
+			S->OcmSearch.Add(F.Value);
+			Flat.Append({ SV::MakeString(F.Key), SV::MakeInt(RuntimeId(F.Value)) });
+		}
+		Invoke(OcmMenu, TEXT("root1.populateSearchOutfitDatas"), MoveTemp(Flat));
+	});
+	// A search result clicked: tried on (given if the target hasn't one).
+	V.RegisterNative(Ocm, TEXT("clickSearchOutfit"), [this, MenuInt, OcmMenu, FromRuntime, OcmWear, OcmShowOwned](FNativeCall&)
+	{
+		FCEModMenuState& S = ModMenuState();
+		const FFormKey Item = FromRuntime(MenuInt(OcmMenu, TEXT("root1.searchClickOutfitFormID"), 0));
+		if (Item.IsNull()) return;
+		if (!CountCharacterItem || CountCharacterItem(S.OcmTarget, Item) <= 0) S.OcmTried.Add(Item);
+		OcmWear(Item, true);
+		OcmShowOwned();
+	});
+	// Right click on a search result: the target keeps it.
+	V.RegisterNative(Ocm, TEXT("addSearchOutfit"), [this, FromRuntime, OcmShowOwned](FNativeCall& C)
+	{
+		FCEModMenuState& S = ModMenuState();
+		const FFormKey Item = C.Args.Num() ? FromRuntime(C.Args[0].AsInt()) : FFormKey();
+		if (Item.IsNull()) return;
+		if (!S.OcmTried.Remove(Item) && ChangeCharacterInventory) ChangeCharacterInventory(S.OcmTarget, Item, 1);
+		OcmShowOwned();
+	});
+	// Random: from the search, one piece after another that doesn't share a slot with what was picked, tried on.
+	V.RegisterNative(Ocm, TEXT("searchRandom"), [this, SlotsOf, OcmWear, OcmShowOwned](FNativeCall&)
+	{
+		FCEModMenuState& S = ModMenuState();
+		TArray<FFormKey> Pool = S.OcmSearch;
+		for (int32 i = Pool.Num() - 1; i > 0; --i) Pool.Swap(i, FMath::RandRange(0, i));
+		uint32 Taken = 0;
+		for (const FFormKey& Item : Pool)
+		{
+			const uint32 Slots = SlotsOf(Item);
+			if (!Slots || (Slots & Taken)) continue;
+			Taken |= Slots;
+			if (!CountCharacterItem || CountCharacterItem(S.OcmTarget, Item) <= 0) S.OcmTried.Add(Item);
+			OcmWear(Item, true);
+		}
+		OcmShowOwned();
+	});
+	// Take back what was only tried on.
+	V.RegisterNative(Ocm, TEXT("searchAllUnequip"), [this, OcmWear, OcmShowOwned](FNativeCall&)
+	{
+		FCEModMenuState& S = ModMenuState();
+		for (const FFormKey& Item : S.OcmTried)
+		{
+			OcmWear(Item, false);
+			if (ChangeCharacterInventory) ChangeCharacterInventory(S.OcmTarget, Item, -1);
+		}
+		S.OcmTried.Reset();
+		OcmShowOwned();
+	});
+	V.RegisterNative(Ocm, TEXT("menuAllUnequip"), [this, Wearing, OcmWear, OcmMarks](FNativeCall&)
+	{
+		for (const FFormKey& Item : TArray<FFormKey>(ModMenuState().OcmOwned)) if (Wearing(Item)) OcmWear(Item, false);
+		OcmMarks();
+	});
+	// Camera zoom on the wheel, search by name (the game's text box), the confirm box and the log export aren't done:
+	// the menu works without them.
+	for (const TCHAR* Name : { TEXT("cameraWheel"), TEXT("openSearchbyNameWindow"), TEXT("openSearchConfirm"), TEXT("exportLog") })
+	{
+		V.RegisterNative(Ocm, Name, [Name](FNativeCall&) { UE_LOG(LogCEWorld, Verbose, TEXT("Ultimate Outfit Menu: %s not done"), Name); });
+	}
 }
