@@ -313,6 +313,29 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 		else if (Value->IsNumeric()) C.Result = SV::MakeFloat(FCString::Atof(**Value));
 		else C.Result = SV::MakeString(*Value);
 	});
+	// SUP F4SE files: "Data/..." paths read through the load order's files (a file a DLL would have written isn't there,
+	// and mods take their defaults, as without that DLL).
+	auto DataFile = [this](FString Path, FString& Out)
+	{
+		Path.ReplaceInline(TEXT("\\"), TEXT("/"));
+		if (Path.StartsWith(TEXT("data/"), ESearchCase::IgnoreCase)) Path.RightChopInline(5);
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		TArray64<uint8> Bytes;
+		FString Error;
+		if (Path.IsEmpty() || Path.Contains(TEXT("..")) || !Data || !Data->GetVfs().ReadFile(Path.ToLower(), Bytes, Error)) return false;
+		FFileHelper::BufferToString(Out, Bytes.GetData(), int32(Bytes.Num()));
+		return true;
+	};
+	const FName SupF4se(TEXT("SUP_F4SE"));
+	V.RegisterNative(SupF4se, TEXT("FileExists"), [DataFile, Str](FNativeCall& C) { FString Text; C.Result = SV::MakeInt(DataFile(Str(C, 0), Text) ? 1 : 0); });
+	V.RegisterNative(SupF4se, TEXT("ReadINIStringFromFile"), [DataFile, Str](FNativeCall& C)
+	{
+		FString Text;
+		TArray<FString> Keys, Values;
+		if (DataFile(Str(C, 0), Text)) ReadIniSection(Text, Str(C, 1), Keys, Values);
+		const int32 At = Keys.IndexOfByPredicate([Key = Str(C, 2)](const FString& K) { return K.Equals(Key, ESearchCase::IgnoreCase); });
+		C.Result = SV::MakeString(At == INDEX_NONE ? FString() : Values[At]);
+	});
 	// LL_FourPlay: the functions mods call.
 	const FName Llfp(TEXT("LL_FourPlay"));
 	// Installed in load orders that ship its scripts (the version their LL_FourPlay script says, 52 in current ones); the

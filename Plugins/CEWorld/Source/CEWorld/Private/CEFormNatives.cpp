@@ -520,7 +520,9 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		const FString Name = C.Args.Num() ? C.Args[0].AsString().ToLower() : FString();
 		static TSet<FString> Asked;
 		if (!Asked.Contains(Name)) { Asked.Add(Name); UE_LOG(LogCEWorld, Log, TEXT("Scripts: F4SE.GetPluginVersion(\"%s\") asked"), *Name); }
-		C.Result = SV::MakeInt(Name == TEXT("mcm") ? 1 : 0);
+		// F4SE answers -1 for a plugin that isn't loaded (mods test "!= -1"): only the ones the engine does itself are.
+		static const TSet<FString> Done = { TEXT("mcm"), TEXT("f4mcm"), TEXT("f4ee"), TEXT("naf"), TEXT("nativeanimationframework"), TEXT("hhs") };
+		C.Result = SV::MakeInt(Name == TEXT("mcm") ? 1 : Done.Contains(Name) ? 0 : -1);
 	});
 	// SUP F4SE (a utility F4SE plugin): whether a plugin DLL is loaded, as scripts check before using one. True only
 	// for the F4SE plugins the engine does itself (NAF, MCM, Garden of Eden/F4EE's LooksMenu, High Heels).

@@ -558,6 +558,15 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		V.RegisterNative(Ref, Pos[Axis], [Self, Where, Axis](FNativeCall& C) { C.Result = SV::MakeFloat(Where(Self(C)).Position[Axis]); });
 		V.RegisterNative(Ref, Ang[Axis], [Self, Where, Axis](FNativeCall& C) { C.Result = SV::MakeFloat(FMath::RadiansToDegrees(Where(Self(C)).Rotation[Axis])); });
 	}
+	// A radio transmitter: how far the player is from it (game units).
+	V.RegisterNative(Ref, TEXT("GetTransmitterDistance"), [this, Self, Where](FNativeCall& C)
+	{
+		C.Result = SV::MakeFloat(FVector3f::Dist(Where(Self(C)).Position, Where(PlayerReference()).Position));
+	});
+	// (Favors, asking a companion to use something, aren't in the engine: nothing to allow or stop.)
+	V.RegisterNative(Ref, TEXT("SetNoFavorAllowed"), [](FNativeCall&) {});
+	// The Pip-Boy radio doesn't play stations yet: it's off.
+	V.RegisterNative(TEXT("Game"), TEXT("IsPlayerRadioOn"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 	V.RegisterNative(Ref, TEXT("GetDistance"), [this, Self, Where](FNativeCall& C)
 	{
 		C.Result = SV::MakeFloat(FVector3f::Dist(Where(Self(C)).Position, Where(ArgForm(C, 0)).Position));
