@@ -347,6 +347,25 @@ public:
 	/** Mods put on the equipped weapon (a scope fitted; console attachmod), taking the place of its own at their attach points. */
 	/** Scroll Zoom (ScrollZoom.dll): the mouse wheel steps a scope's magnification while aiming (its ScrollZoom.ini). */
 	void StepScopeZoom(float Direction);
+	/** Action points (the local player's, CECharacterSteady.cpp): 60 + 10 per Agility as the game's fAVDActionPoints*
+	 *  say, restored at fActionPointsRestoreRate a second; sprinting and holding breath on a scope spend them. */
+	float GetActionPoints() const { return ActionPoints; }
+	float GetActionPointsMax() const;
+	/** Shift: sprint, or hold breath while looking down a scope. */
+	void SprintPressed();
+	void SprintReleased();
+	float ActionPoints = -1.f;
+	/** Holding breath on a scope (Shift): still, spending AP; out of AP, the scope shakes harder for a while. */
+	bool bHoldingBreath = false;
+	bool bSprintHeld = false;
+	double OutOfBreathUntil = 0.0;
+	double SwayTime = 0.0;
+	FFormKey StabilityWeapon;
+	float WeaponStability = 1.f;
+	void TickActionPoints(float DeltaSeconds);
+	/** How far the scope's view drifts now (pitch, yaw degrees): the weapon's aim model stability, crouching,
+	 *  crippled arms, held breath. */
+	FRotator ScopeSway(float DeltaSeconds);
 	/** Dismemberment (CECharacterGore.cpp): a body part (index into its race's parts) cut off, or blown apart: its bones
 	 *  hidden on everything drawn, its gore model put on, its debris thrown. Server; everyone sees it. */
 	void Dismember(int32 PartIndex, bool bExplode);
@@ -1452,8 +1471,6 @@ private:
 	bool ScriptBlocks(uint32 Control) const;
 	void Turn(float Value);
 	void LookUp(float Value);
-	void SprintPressed() { SetSprint(true); }
-	void SprintReleased() { SetSprint(false); }
 	void SetSprint(bool bOn);
 	void JumpOrRise();
 	/** Local player: repeats the attack while the button's held with an automatic weapon. */

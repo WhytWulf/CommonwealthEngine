@@ -2980,6 +2980,16 @@ void ACEPlayerController::dismember(const FString& Who, const FString& Part, int
 	if (!Body || !Body->DismemberByName(Part, Explode != 0)) UE_LOG(LogCommonwealth, Warning, TEXT("dismember: no %s %s"), *Who, *Part);
 }
 
+void ACEPlayerController::holdbreath(int32 bOn)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (!Body) return;
+	if (bOn) Body->SprintPressed(); else Body->SprintReleased();
+	const FRotator Sway = Body->ScopeSway(0.f);
+	UE_LOG(LogCommonwealth, Log, TEXT("holdbreath %d: holding %d, AP %.1f of %.0f, sway %.3f/%.3f deg, stability %.2f"), bOn, Body->bHoldingBreath ? 1 : 0,
+		Body->GetActionPoints(), Body->GetActionPointsMax(), Sway.Pitch, Sway.Yaw, Body->WeaponStability);
+}
+
 void ACEPlayerController::wheel(int32 Steps)
 {
 	ACECharacter* Body = Cast<ACECharacter>(GetPawn());

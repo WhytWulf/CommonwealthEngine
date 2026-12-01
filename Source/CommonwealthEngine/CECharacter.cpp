@@ -355,6 +355,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 		if (IsNpc() && !bFighting && !bDead && !NafPart.bActive) TickSandbox(DeltaSeconds);
 	}
 	if (Controller && IsLocallyControlled()) TickAttackInput(Now);
+	if (Controller && IsLocallyControlled() && !IsNpc()) TickActionPoints(DeltaSeconds);
 	TickWeaponHandling(Now);
 	if (Controller && IsLocallyControlled() && !bDead)
 	{
@@ -499,6 +500,9 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 			Aimed = FMath::Min(Aimed, Scoped);
 		}
 		OutResult.FOV = FMath::Lerp(Base, Aimed, AimZoom);
+		// A scope drifts with the breath; held breath steadies it (see ScopeSway).
+		if (bScopeAimed && Magnification > 1.f) OutResult.Rotation += ScopeSway(DeltaTime) * AimZoom;
+		else bHoldingBreath = false;
 		// The scope's parts: the lens view comes up as the sights do, and goes as they drop.
 		if (bZoom != bScopeAimed)
 		{
@@ -1932,6 +1936,7 @@ TOptional<float> ACECharacter::BodyConditionValue(const FCondition& C)
 		// Limb conditions and action points aren't modelled: full. Health as combat has it; the rest (aggression, which
 		// an ambusher's script raises when it's sprung; suspicion...) as scripts set them.
 		const FString& Value = EditorIdOf(C.Param1Form);
+		if (Value == TEXT("ActionPoints") && ActionPoints >= 0.f) return ActionPoints;
 		if (Value.EndsWith(TEXT("Condition")) || Value == TEXT("ActionPoints")) return 100.f;
 		if (Value == TEXT("Health")) return Health;
 		const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;

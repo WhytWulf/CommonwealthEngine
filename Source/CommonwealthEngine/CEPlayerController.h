@@ -443,6 +443,9 @@ public:
 	/** Debug: the mouse wheel turned Steps notches (up positive): a scope's Scroll Zoom. */
 	UFUNCTION(Exec)
 	void wheel(int32 Steps = 1);
+	/** Debug: Shift held (1) or let go (0): holding breath on a scope, else sprinting. Logs AP and the scope's sway. */
+	UFUNCTION(Exec)
+	void holdbreath(int32 bOn = 1);
 	/** Debug: cuts off (or with Explode 1 bursts) the nearest NPC Who's body part (Head1, LeftArm1, ... or a node). */
 	UFUNCTION(Exec)
 	void dismember(const FString& Who, const FString& Part, int32 Explode = 0);

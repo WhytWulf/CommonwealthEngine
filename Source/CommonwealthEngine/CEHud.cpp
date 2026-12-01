@@ -141,7 +141,7 @@ void FCEHud::UpdateMeters()
 	};
 	const ACECharacter* Body = Owner.IsValid() ? Cast<ACECharacter>(Owner->GetPawn()) : nullptr;
 	SetMeter(TEXT("LeftMeters_mc.HPMeter_mc"), Body && Body->GetHealthMax() > 0.f ? Body->GetHealth() / Body->GetHealthMax() : 1.f, TEXT("HP"));
-	SetMeter(TEXT("RightMeters_mc.ActionPointMeter_mc"), 1.f, TEXT("AP"));
+	SetMeter(TEXT("RightMeters_mc.ActionPointMeter_mc"), Body && Body->GetActionPoints() >= 0.f && Body->GetActionPointsMax() > 0.f ? Body->GetActionPoints() / Body->GetActionPointsMax() : 1.f, TEXT("AP"));
 	// Radiation: the HP bar's red end (the game's RadsBar_mc, where the movie has one) over the health it took.
 	if (FSwfNode* RadBar = Find(TEXT("LeftMeters_mc.HPMeter_mc.RadsBar_mc")))
 	{
