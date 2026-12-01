@@ -405,7 +405,7 @@ public:
 	void lookat(float X, float Y, float Z);
 	/** Aims the view at the nearest NPC whose base editor ID contains Who (at its body, wherever that lies). */
 	UFUNCTION(Exec)
-	void lookatnpc(const FString& Who);
+	void lookatnpc(const FString& Who, const FString& Bone = TEXT(""));
 	/** Opens a mod's settings page (its MCM name; empty: the list of mods). */
 	UFUNCTION(Exec)
 	void mcm(const FString& ModName, int32 Page = 0);

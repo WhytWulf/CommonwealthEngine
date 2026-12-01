@@ -2865,14 +2865,15 @@ void ACEPlayerController::nifphysics(const FString& Path)
 	}
 }
 
-void ACEPlayerController::lookatnpc(const FString& Who)
+void ACEPlayerController::lookatnpc(const FString& Who, const FString& Bone)
 {
 	ACECharacter* Body = FindCharacterNamed(*this, Who);
 	if (!Body) { UE_LOG(LogCommonwealth, Warning, TEXT("lookatnpc: no %s"), *Who); return; }
 	FVector From;
 	FRotator Unused;
 	GetPlayerViewPoint(From, Unused);
-	const FVector To = Body->GetMesh()->Bounds.Origin;
+	// At a bone if one's named (a head, for headshots), else the middle of the body.
+	const FVector To = !Bone.IsEmpty() && Body->GetMesh()->GetBoneIndex(FName(*Bone)) != INDEX_NONE ? Body->GetMesh()->GetBoneLocation(FName(*Bone)) : Body->GetMesh()->Bounds.Origin;
 	SetControlRotation((To - From).Rotation());
 	UE_LOG(LogCommonwealth, Log, TEXT("lookatnpc %s (%s): %.0f cm away, body at %s bounds %s, actor at %s, furniture %d"), *Who, *Body->GetActorReference().ToString(), FVector::Dist(To, From), *To.ToCompactString(), *Body->GetMesh()->Bounds.BoxExtent.ToString(), *Body->GetActorLocation().ToCompactString(), Body->IsUsingFurniture() ? 1 : 0);
 	// How high its skeleton holds it (the top of the hierarchy, in the mesh's space).

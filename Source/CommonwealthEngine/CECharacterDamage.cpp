@@ -11,6 +11,9 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "CEData/Conditions.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/RecordData.h"
+#include "CEData/ActorRecords.h"
 #include "CEData/ItemRecords.h"
 #include "CEData/PerkRecords.h"
 #include "CEWorld/CEDamage.h"
@@ -55,6 +58,56 @@ namespace
 	}
 
 	/** The body part a shot's line passes nearest (its node's bone), of those a hit can land on; null: none known. */
+	/** Deadeye (Deadeye.dll, its Deadeye.esp's race and ammo lists, its Deadeye.ini): one-shot headshots by race tier
+	 *  against ammo tier (a helmet raises the tier), shotguns up close, criticals a tier up, and head destruction (a
+	 *  head already crippled dies to the next head hit). The rules follow the mod's description and ini. */
+	struct FCEDeadeye
+	{
+		bool bOn = false;
+		TMap<FString, int32> Ini;
+		TSet<FFormKey> Races[6]; // weak, moderate, strong, powerful, robot, ignore
+		TSet<FFormKey> AmmoModerate, AmmoStrong;
+		int32 Int(const TCHAR* Key, int32 Default) const { const int32* V = Ini.Find(Key); return V ? *V : Default; }
+		bool Flag(const TCHAR* Key, bool bDefault) const { return Int(Key, bDefault ? 1 : 0) != 0; }
+	};
+
+	const FCEDeadeye& DeadeyeOf(const TSharedPtr<const FCEGameData>& DataPtr)
+	{
+		const FCEGameData& Data = *DataPtr;
+		// Game thread only (hits are dealt there); rebuilt when the game data changes.
+		static TWeakPtr<const FCEGameData> For;
+		static TSharedPtr<FCEDeadeye> Cached;
+		if (Cached && For.Pin() == DataPtr) return *Cached;
+		Cached = MakeShared<FCEDeadeye>();
+		For = DataPtr;
+		if (!Data.HasF4sePlugin(TEXT("Deadeye.dll"))) return *Cached;
+		auto List = [&Data](const TCHAR* EditorId, TSet<FFormKey>& Out)
+		{
+			const FFormKey Key = Data.GetDatabase().FindByEditorId(CEData::MakeTag("FLST"), EditorId);
+			FRecordData R;
+			FString Error;
+			TArray<FFormKey> Forms;
+			if (Key.IsNull() || !Data.GetDatabase().Read(Key, R, Error) || !CEData::DecodeFormList(R, Forms)) return false;
+			Out.Append(Forms);
+			return true;
+		};
+		static const TCHAR* RaceLists[] = { TEXT("Deadeye_Race_Weak"), TEXT("Deadeye_Race_Moderate"), TEXT("Deadeye_Race_Strong"), TEXT("Deadeye_Race_Powerful"),
+			TEXT("Deadeye_Race_Robot"), TEXT("Deadeye_Race_Ignore") };
+		bool bAny = false;
+		for (int32 I = 0; I < 6; ++I) bAny |= List(RaceLists[I], Cached->Races[I]);
+		List(TEXT("Deadeye_Ammo_Moderate"), Cached->AmmoModerate);
+		List(TEXT("Deadeye_Ammo_Strong"), Cached->AmmoStrong);
+		for (const TPair<FString, FString>& Pair : Data.ReadF4sePluginIni(TEXT("Deadeye.ini")))
+		{
+			FString Key = Pair.Key;
+			if (Key.RemoveFromStart(TEXT("settings."))) Cached->Ini.Add(Key, FCString::Atoi(*Pair.Value));
+		}
+		Cached->bOn = bAny && Cached->Flag(TEXT("ienable"), true);
+		UE_LOG(LogCEWorld, Log, TEXT("Deadeye: %s (%d weak, %d moderate, %d strong, %d powerful, %d robot races)"), Cached->bOn ? TEXT("on") : TEXT("off"),
+			Cached->Races[0].Num(), Cached->Races[1].Num(), Cached->Races[2].Num(), Cached->Races[3].Num(), Cached->Races[4].Num());
+		return *Cached;
+	}
+
 	const FBodyPartInfo* PartStruck(const ACECharacter& Victim, const TArray<FBodyPartInfo>& Parts, const FVector& From, const FVector& To)
 	{
 		const USkeletalMeshComponent* Mesh = Victim.GetMesh();
@@ -309,6 +362,71 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 	{
 		Scripts->SetActorCurrentValue(Me, RadsValue, Scripts->GetActorValue(Me, RadsValue) + RadsTaken);
 		TickRadiation();
+	}
+	// Deadeye: a deadly headshot (see FCEDeadeye).
+	if (bAttacker && bWeapon && Part && Part->IsHead() && HealthDamage > 0.f && Data && (IsNpc() || DeadeyeOf(Data).Flag(TEXT("iplayerheadshot"), false)))
+	{
+		const FCEDeadeye& Dead = DeadeyeOf(Data);
+		const FFormKey Race = Appearance.Race.ToKey();
+		int32 Tier = -1;
+		for (int32 I = 0; I < 5; ++I) if (Dead.Races[I].Contains(Race)) { Tier = I; break; }
+		auto Has = [&Weapon](uint32 Id) { return Weapon.Keywords.Contains(FFormKey(FName(TEXT("Fallout4.esm")), Id)); };
+		const bool bEnergy = Has(0x092A84) || Has(0x092A85);
+		const bool bBallistic = !bEnergy && Has(0x092A86);
+		const bool bShotgun = Has(0x226454), bGauss = Has(0x226456);
+		if (Dead.bOn && !Dead.Races[5].Contains(Race) && (bEnergy || bBallistic))
+		{
+			if (Tier < 0 && Dead.Flag(bEnergy ? TEXT("iallownonegroupedracesasweakenergy") : TEXT("iallownonegroupedracesasweakballistic"), true)) Tier = 0;
+			const bool bRobot = Tier == 4, bPowerful = Tier == 3;
+			// A helmet (slot 30) rated over the threshold against this weapon's kind puts a race a tier up.
+			bool bHelmet = false;
+			if (Dead.Flag(TEXT("ihelmetprotection"), true))
+			{
+				for (const FCEFormRef& Apparel : Appearance.Worn)
+				{
+					FItemRecordInfo Item;
+					if (!CEWorld::ReadItem(*Data, Apparel.ToKey(), Item) || !(Item.Slots & 1)) continue;
+					int32 Rating = Item.ArmorRating;
+					if (bEnergy)
+					{
+						Rating = 0;
+						for (const TPair<FFormKey, int32>& T : Item.DamageTypes) if (T.Key == FFormKey(FName(TEXT("Fallout4.esm")), 0x060A81)) Rating += T.Value;
+					}
+					bHelmet |= Rating >= Dead.Int(bEnergy ? TEXT("ihelmetthresholdenergy") : TEXT("ihelmetthresholdrating"), 7);
+				}
+			}
+			const int32 RaceTier = Tier + (bHelmet && Tier < 3 ? 1 : 0);
+			int32 AmmoTier = Dead.AmmoStrong.Contains(Weapon.Ammo) ? 2 : Dead.AmmoModerate.Contains(Weapon.Ammo) ? 1 : 0;
+			if (bCrit && Dead.Flag(TEXT("icriticalheadshots"), true) && (!bPowerful || Dead.Flag(TEXT("icriticalheadshotsallowpowerful"), false))) ++AmmoTier;
+			const TCHAR* Kind = bEnergy ? TEXT("energy") : TEXT("ballistic");
+			bool bKill = false;
+			FString Why;
+			// One shot.
+			if (Tier >= 0 && !bRobot && Dead.Flag(*FString::Printf(TEXT("iheadshot%s"), Kind), true)
+				&& (!bPowerful || Dead.Flag(*FString::Printf(TEXT("iheadshot%sallowpowerful"), Kind), false)))
+			{
+				const float Range = Hit.bHasLine ? FVector::Dist(Hit.LineFrom, GetActorLocation()) : 0.f;
+				bKill = bPowerful ? AmmoTier >= 3 || (AmmoTier >= 2 && !bHelmet) : AmmoTier >= RaceTier;
+				if (!bKill && bShotgun && Hit.bHasLine) bKill = (RaceTier == 0 && Range <= 800.f) || (RaceTier == 1 && Range <= 330.f);
+				// A helmet still saves its wearer now and then.
+				if (bKill && bHelmet && FMath::RandRange(0, 99) < Dead.Int(TEXT("iheadshotprotectedchance"), 15)) bKill = false;
+				if (bKill) Why = TEXT("headshot");
+			}
+			// Head destruction: the head was already crippled.
+			if (!bKill && !Part->Condition.IsNull() && Scripts && Scripts->GetActorValue(Me, Part->Condition) <= 0.f
+				&& Dead.Flag(*FString::Printf(TEXT("iheaddestruction%s"), Kind), !bBallistic)
+				&& (!bPowerful || Dead.Flag(*FString::Printf(TEXT("iheaddestruction%sallowpowerful"), Kind), false))
+				&& (!bRobot || bEnergy || (bGauss ? Dead.Flag(TEXT("iheaddestructionballisticgaussallowrobots"), true) : Dead.Flag(TEXT("iheaddestructionballisticallowrobots"), false))))
+			{
+				bKill = true;
+				Why = TEXT("head destroyed");
+			}
+			if (bKill)
+			{
+				HealthDamage = FMath::Max(HealthDamage, Health + 1.f);
+				if (DamageLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: Deadeye %s (race tier %d%s, ammo tier %d)"), *Me.ToString(), *Why, Tier, bHelmet ? TEXT(" +helmet") : TEXT(""), AmmoTier);
+			}
+		}
 	}
 	// The limb struck: its condition (the part's actor value, 100 whole) wears down by the damage over its share of
 	// health; at 0 it's crippled (perks: Mod Outgoing / Incoming Limb Damage; players' fCombatPlayerLimbDamageMult).
