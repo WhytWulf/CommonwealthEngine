@@ -431,8 +431,14 @@ public:
 	TFunction<TOptional<CEScript::FScriptValue>(const FString& Menu, const FString& Path)> GetMenuVar;
 	TFunction<bool(const FString& Menu, const FString& Path, const CEScript::FScriptValue& Value)> SetMenuVar;
 	TFunction<TOptional<CEScript::FScriptValue>(const FString& Menu, const FString& Path, const TArray<CEScript::FScriptValue>& Args)> InvokeMenu;
+	/** UI.Load: a movie (Interface/...) loaded into the display object at Source in an open menu; Done(success, the
+	 *  loaded movie's path) once it has. False if it can't start (Done isn't called then). */
+	TFunction<bool(const FString& Menu, const FString& Source, const FString& Asset, TFunction<void(bool, const FString&)> Done)> LoadIntoMenu;
 	/** A global function of a script (a menu's CallGlobalFunctionNoWait), run when the VM gets to it. */
 	void CallGlobalFunction(const FString& Script, const FString& Function, TArray<CEScript::FScriptValue> Args);
+	/** Calls a function on a form's script (runtime form id; Script empty = whichever of its scripts has it), as F4SE's
+	 *  CallFunctionNoWait does for menus. False if the form or function isn't there. */
+	bool CallFormFunction(uint32 FormId, const FString& Script, const FString& Function, TArray<CEScript::FScriptValue> Args);
 	/** A form value's id as the game numbers it (load index in the top byte); 0 if it isn't a form. */
 	int32 FullFormIdOf(const CEScript::FScriptValue& Value) const;
 	/** The player's video ended (or was skipped): the script that played it carries on, and scenes run again. */
@@ -840,6 +846,10 @@ private:
 	void RegisterLibraryNatives();
 	/** Vanilla, LL_FourPlay, Lighthouse and F4SE UI functions the AAF mods use (CEExtraNatives.cpp). */
 	void RegisterExtraNatives();
+	/** Mods' own F4SE plugins behind their Flash menus (Fast AddItem Menu...), done here (CEModMenuNatives.cpp). */
+	void RegisterModMenuNatives();
+	struct FCEModMenuState& ModMenuState();
+	TSharedPtr<struct FCEModMenuState> ModMenus;
 	void RegisterMagicNatives();
 	/** Indexes the persistent references once (by base, by what they link to). */
 	void EnsurePersistentIndex();

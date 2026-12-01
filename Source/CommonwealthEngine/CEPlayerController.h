@@ -612,6 +612,9 @@ public:
 	/** Calls a global Papyrus function, as the game's console does: cgf "Class.Function" args... (server). */
 	UFUNCTION(Exec)
 	void cgf(const FString& Function, const FString& A1 = TEXT(""), const FString& A2 = TEXT(""), const FString& A3 = TEXT(""), const FString& A4 = TEXT(""), const FString& A5 = TEXT(""));
+	/** Calls a function of a form's script as an MCM hotkey does: cqf "Plugin.esp|id" Function [args] (server). */
+	UFUNCTION(Exec)
+	void cqf(const FString& Form, const FString& Function, const FString& A1 = TEXT(""), const FString& A2 = TEXT(""), const FString& A3 = TEXT(""));
 	/** Sets the player's LooksMenu skin override by key or id ("none": the race's skin). */
 	UFUNCTION(Exec)
 	void skin(const FString& Id);

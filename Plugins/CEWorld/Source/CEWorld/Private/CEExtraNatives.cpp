@@ -258,10 +258,22 @@ void UCEScriptSubsystem::RegisterExtraNatives()
 		const TOptional<SV> R = InvokeMenu ? InvokeMenu(Str(C, 0), Str(C, 1), Args) : TOptional<SV>();
 		if (R) C.Result = *R;
 	});
-	V.RegisterNative(UI, TEXT("Load"), [Str](FNativeCall& C)
+	// UI.Load(menu, sourceVar, assetPath, receiver, callback): the movie loaded into sourceVar, then
+	// receiver.callback(success, menu, sourceVar, destVar, assetPath).
+	V.RegisterNative(UI, TEXT("Load"), [this, Str](FNativeCall& C)
 	{
-		UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: UI.Load %s into %s not done"), *Str(C, 2), *Str(C, 0));
-		C.Result = SV::MakeBool(false);
+		const FString Menu = Str(C, 0), Source = Str(C, 1), Asset = Str(C, 2), Callback = Str(C, 4);
+		const TWeakPtr<FScriptInstance> Receiver = C.Args.IsValidIndex(3) && C.Args[3].Type == SV::EType::Object ? C.Args[3].Object : nullptr;
+		TWeakObjectPtr<UCEScriptSubsystem> WeakThis(this);
+		const bool bStarted = LoadIntoMenu && LoadIntoMenu(Menu, Source, Asset, [WeakThis, Receiver, Callback, Menu, Source, Asset](bool bOk, const FString& Dest)
+		{
+			UCEScriptSubsystem* Self = WeakThis.Get();
+			const TSharedPtr<FScriptInstance> To = Receiver.Pin();
+			if (!Self || !Self->VM || !To || Callback.IsEmpty()) return;
+			Self->VM->Call(To, FName(*Callback), { SV::MakeBool(bOk), SV::MakeString(Menu), SV::MakeString(Source), SV::MakeString(Dest), SV::MakeString(Asset) });
+		});
+		if (!bStarted) UE_LOG(LogCEWorld, Log, TEXT("Scripts: UI.Load %s into %s.%s: no such menu or target"), *Asset, *Menu, *Source);
+		C.Result = SV::MakeBool(bStarted);
 	});
 	V.RegisterNative(UI, TEXT("IsMenuRegistered"), [this, Str](FNativeCall& C)
 	{

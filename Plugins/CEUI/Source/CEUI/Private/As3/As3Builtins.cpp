@@ -24,7 +24,7 @@ namespace CEUI::As3
 			return INDEX_NONE;
 		}
 		using FArgs = TArrayView<const FValue>;
-		const FValue& Arg(FArgs Args, int32 i) { static const FValue None; return Args.IsValidIndex(i) ? Args[i] : None; }
+		const FValue& BArg(FArgs Args, int32 i) { static const FValue None; return Args.IsValidIndex(i) ? Args[i] : None; }
 		FArray* AsArray(const FValue& V) { FObject* O = V.AsObject(); return O && O->Kind == EKind::Array ? static_cast<FArray*>(O) : nullptr; }
 		double NaN() { return std::numeric_limits<double>::quiet_NaN(); }
 
@@ -345,7 +345,7 @@ namespace CEUI::As3
 		V.DefineMethod(Obj, TEXT("hasOwnProperty"), [this](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			FRuntimeName N;
-			N.Key = Arg(Args, 0);
+			N.Key = BArg(Args, 0);
 			N.bHasKey = true;
 			N.Name = Vm.Atom(Vm.ToString(N.Key));
 			N.NsSet.Add(Vm.PublicNs);
@@ -356,10 +356,10 @@ namespace CEUI::As3
 			FObject* O = This.AsObject();
 			if (FArray* A = AsArray(This))
 			{
-				const double I = Vm.ToNumber(Arg(Args, 0));
+				const double I = Vm.ToNumber(BArg(Args, 0));
 				if (I >= 0 && I < A->Items.Num() && I == FMath::FloorToDouble(I)) return FValue::Bool(true);
 			}
-			return FValue::Bool(O && O->FindDynamic(Vm.Atom(Vm.ToString(Arg(Args, 0)))));
+			return FValue::Bool(O && O->FindDynamic(Vm.Atom(Vm.ToString(BArg(Args, 0)))));
 		});
 		V.DefineMethod(Obj, TEXT("setPropertyIsEnumerable"), [](FVm&, const FValue&, FArgs) { return FValue(); });
 		V.DefineMethod(Obj, TEXT("isPrototypeOf"), [](FVm&, const FValue&, FArgs) { return FValue::Bool(false); });
@@ -383,12 +383,12 @@ namespace CEUI::As3
 		});
 		V.DefineMethod(V.FunctionClass, TEXT("call"), [](FVm& Vm, const FValue& This, FArgs Args)
 		{
-			return Vm.Call(This, Arg(Args, 0), Args.Num() > 1 ? Args.Slice(1, Args.Num() - 1) : FArgs());
+			return Vm.Call(This, BArg(Args, 0), Args.Num() > 1 ? Args.Slice(1, Args.Num() - 1) : FArgs());
 		});
 		V.DefineMethod(V.FunctionClass, TEXT("apply"), [](FVm& Vm, const FValue& This, FArgs Args)
 		{
-			FArray* A = AsArray(Arg(Args, 1));
-			return Vm.Call(This, Arg(Args, 0), A ? FArgs(A->Items) : FArgs());
+			FArray* A = AsArray(BArg(Args, 1));
+			return Vm.Call(This, BArg(Args, 0), A ? FArgs(A->Items) : FArgs());
 		});
 		V.DefineGetter(V.FunctionClass, TEXT("length"), [](FVm&, const FValue& This, FArgs)
 		{
@@ -415,7 +415,7 @@ namespace CEUI::As3
 		auto Converter = [&V](FClass* C, FNative Fn) { C->Call = V.NewNative(C->Name, MoveTemp(Fn)); };
 		V.BooleanClass = V.DefineClass(TEXT(""), TEXT("Boolean"), Obj);
 		V.BooleanClass->Primitive = ESlotType::Boolean;
-		Converter(V.BooleanClass, [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Bool(Vm.ToBoolean(Arg(Args, 0))); });
+		Converter(V.BooleanClass, [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Bool(Vm.ToBoolean(BArg(Args, 0))); });
 		V.DefineMethod(V.BooleanClass, TEXT("toString"), [](FVm& Vm, const FValue& This, FArgs) { return FValue::String(Vm.ToString(This)); });
 		V.DefineMethod(V.BooleanClass, TEXT("valueOf"), [](FVm&, const FValue& This, FArgs) { return This; });
 
@@ -425,14 +425,14 @@ namespace CEUI::As3
 		Converter(Num, [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Number(Args.Num() ? Vm.ToNumber(Args[0]) : 0.0); });
 		V.DefineMethod(Num, TEXT("toString"), [](FVm& Vm, const FValue& This, FArgs Args)
 		{
-			const int32 Radix = Arg(Args, 0).IsUndefined() ? 10 : Vm.ToInt(Arg(Args, 0));
+			const int32 Radix = BArg(Args, 0).IsUndefined() ? 10 : Vm.ToInt(BArg(Args, 0));
 			return FValue::String(FVm::NumberToString(Vm.ToNumber(This), Radix));
 		});
 		V.DefineMethod(Num, TEXT("valueOf"), [](FVm& Vm, const FValue& This, FArgs) { return FValue::Number(Vm.ToNumber(This)); });
 		V.DefineMethod(Num, TEXT("toFixed"), [](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			const double D = Vm.ToNumber(This);
-			const int32 Digits = FMath::Clamp(Vm.ToInt(Arg(Args, 0)), 0, 20);
+			const int32 Digits = FMath::Clamp(Vm.ToInt(BArg(Args, 0)), 0, 20);
 			if (!FMath::IsFinite(D) || FMath::Abs(D) >= 1e21) return FValue::String(FVm::NumberToString(D));
 			FString S = FString::Printf(TEXT("%.*f"), Digits, D);
 			if (S.StartsWith(TEXT("-")) && FCString::Atod(*S) == 0.0) S.RightChopInline(1);
@@ -441,13 +441,13 @@ namespace CEUI::As3
 		V.DefineMethod(Num, TEXT("toPrecision"), [](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			const double D = Vm.ToNumber(This);
-			if (Arg(Args, 0).IsUndefined()) return FValue::String(FVm::NumberToString(D));
-			const int32 P = FMath::Clamp(Vm.ToInt(Arg(Args, 0)), 1, 21);
+			if (BArg(Args, 0).IsUndefined()) return FValue::String(FVm::NumberToString(D));
+			const int32 P = FMath::Clamp(Vm.ToInt(BArg(Args, 0)), 1, 21);
 			return FValue::String(FString::Printf(TEXT("%.*g"), P, D));
 		});
 		V.DefineMethod(Num, TEXT("toExponential"), [](FVm& Vm, const FValue& This, FArgs Args)
 		{
-			return FValue::String(FString::Printf(TEXT("%.*e"), FMath::Clamp(Vm.ToInt(Arg(Args, 0)), 0, 20), Vm.ToNumber(This)));
+			return FValue::String(FString::Printf(TEXT("%.*e"), FMath::Clamp(Vm.ToInt(BArg(Args, 0)), 0, 20), Vm.ToNumber(This)));
 		});
 		V.DefineStaticConst(Num, TEXT("MAX_VALUE"), FValue::Number(DBL_MAX));
 		V.DefineStaticConst(Num, TEXT("MIN_VALUE"), FValue::Number(4.9406564584124654e-324));
@@ -458,13 +458,13 @@ namespace CEUI::As3
 		V.IntClass = V.DefineClass(TEXT(""), TEXT("int"), Obj);
 		V.IntClass->Instance = Num->Instance;
 		V.IntClass->Primitive = ESlotType::Int;
-		Converter(V.IntClass, [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Int(Vm.ToInt(Arg(Args, 0))); });
+		Converter(V.IntClass, [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Int(Vm.ToInt(BArg(Args, 0))); });
 		V.DefineStaticConst(V.IntClass, TEXT("MAX_VALUE"), FValue::Int(MAX_int32));
 		V.DefineStaticConst(V.IntClass, TEXT("MIN_VALUE"), FValue::Int(MIN_int32));
 		V.UIntClass = V.DefineClass(TEXT(""), TEXT("uint"), Obj);
 		V.UIntClass->Instance = Num->Instance;
 		V.UIntClass->Primitive = ESlotType::UInt;
-		Converter(V.UIntClass, [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Number(double(Vm.ToUInt(Arg(Args, 0)))); });
+		Converter(V.UIntClass, [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Number(double(Vm.ToUInt(BArg(Args, 0)))); });
 		V.DefineStaticConst(V.UIntClass, TEXT("MAX_VALUE"), FValue::Number(4294967295.0));
 		V.DefineStaticConst(V.UIntClass, TEXT("MIN_VALUE"), FValue::Int(0));
 
@@ -480,13 +480,13 @@ namespace CEUI::As3
 		V.DefineMethod(Str, TEXT("charAt"), [S](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			const FString T = S(Vm, This);
-			const int32 I = Vm.ToInt(Arg(Args, 0));
+			const int32 I = Vm.ToInt(BArg(Args, 0));
 			return FValue::String(I >= 0 && I < T.Len() ? FString::Chr(T[I]) : FString());
 		});
 		V.DefineMethod(Str, TEXT("charCodeAt"), [S](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			const FString T = S(Vm, This);
-			const int32 I = Vm.ToInt(Arg(Args, 0));
+			const int32 I = Vm.ToInt(BArg(Args, 0));
 			return I >= 0 && I < T.Len() ? FValue::Int(int32(T[I])) : FValue::Number(NaN());
 		});
 		V.DefineMethod(Str, TEXT("concat"), [S](FVm& Vm, const FValue& This, FArgs Args)
@@ -498,15 +498,15 @@ namespace CEUI::As3
 		V.DefineMethod(Str, TEXT("indexOf"), [S](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			const FString T = S(Vm, This);
-			const FString Find = Vm.ToString(Arg(Args, 0));
-			const int32 From = FMath::Clamp(Vm.ToInt(Arg(Args, 1)), 0, T.Len());
+			const FString Find = Vm.ToString(BArg(Args, 0));
+			const int32 From = FMath::Clamp(Vm.ToInt(BArg(Args, 1)), 0, T.Len());
 			return FValue::Int(FindFrom(T, Find, From));
 		});
 		V.DefineMethod(Str, TEXT("lastIndexOf"), [S](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			const FString T = S(Vm, This);
-			const FString Find = Vm.ToString(Arg(Args, 0));
-			int32 From = Arg(Args, 1).IsUndefined() ? T.Len() : FMath::Clamp(Vm.ToInt(Arg(Args, 1)), 0, T.Len());
+			const FString Find = Vm.ToString(BArg(Args, 0));
+			int32 From = BArg(Args, 1).IsUndefined() ? T.Len() : FMath::Clamp(Vm.ToInt(BArg(Args, 1)), 0, T.Len());
 			for (int32 i = FMath::Min(From, T.Len() - Find.Len()); i >= 0; --i)
 			{
 				if (FCString::Strncmp(*T + i, *Find, Find.Len()) == 0) return FValue::Int(i);
@@ -515,13 +515,13 @@ namespace CEUI::As3
 		});
 		V.DefineMethod(Str, TEXT("localeCompare"), [S](FVm& Vm, const FValue& This, FArgs Args)
 		{
-			return FValue::Int(FMath::Clamp(S(Vm, This).Compare(Vm.ToString(Arg(Args, 0)), ESearchCase::CaseSensitive), -1, 1));
+			return FValue::Int(FMath::Clamp(S(Vm, This).Compare(Vm.ToString(BArg(Args, 0)), ESearchCase::CaseSensitive), -1, 1));
 		});
 		V.DefineMethod(Str, TEXT("slice"), [S](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			const FString T = S(Vm, This);
-			const int32 A = RelIndex(Vm, Arg(Args, 0), T.Len(), 0);
-			const int32 B = RelIndex(Vm, Arg(Args, 1), T.Len(), T.Len());
+			const int32 A = RelIndex(Vm, BArg(Args, 0), T.Len(), 0);
+			const int32 B = RelIndex(Vm, BArg(Args, 1), T.Len(), T.Len());
 			return FValue::String(B > A ? T.Mid(A, B - A) : FString());
 		});
 		V.DefineMethod(Str, TEXT("substring"), [S](FVm& Vm, const FValue& This, FArgs Args)
@@ -533,15 +533,15 @@ namespace CEUI::As3
 				const double D = Vm.ToNumber(X);
 				return FMath::IsNaN(D) ? 0 : int32(FMath::Clamp(D, 0.0, double(T.Len())));
 			};
-			int32 A = Clamp(Arg(Args, 0), 0), B = Clamp(Arg(Args, 1), T.Len());
+			int32 A = Clamp(BArg(Args, 0), 0), B = Clamp(BArg(Args, 1), T.Len());
 			if (A > B) Swap(A, B);
 			return FValue::String(T.Mid(A, B - A));
 		});
 		V.DefineMethod(Str, TEXT("substr"), [S](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			const FString T = S(Vm, This);
-			const int32 A = RelIndex(Vm, Arg(Args, 0), T.Len(), 0);
-			const int32 Len = Arg(Args, 1).IsUndefined() ? T.Len() - A : FMath::Max(0, Vm.ToInt(Arg(Args, 1)));
+			const int32 A = RelIndex(Vm, BArg(Args, 0), T.Len(), 0);
+			const int32 Len = BArg(Args, 1).IsUndefined() ? T.Len() - A : FMath::Max(0, Vm.ToInt(BArg(Args, 1)));
 			return FValue::String(T.Mid(A, Len));
 		});
 		V.DefineMethod(Str, TEXT("toLowerCase"), [S](FVm& Vm, const FValue& This, FArgs) { return FValue::String(S(Vm, This).ToLower()); });
@@ -551,10 +551,10 @@ namespace CEUI::As3
 		V.DefineMethod(Str, TEXT("split"), [S](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			const FString T = S(Vm, This);
-			const uint32 Limit = Arg(Args, 1).IsUndefined() ? MAX_uint32 : Vm.ToUInt(Arg(Args, 1));
+			const uint32 Limit = BArg(Args, 1).IsUndefined() ? MAX_uint32 : Vm.ToUInt(BArg(Args, 1));
 			FArray* Out = Vm.NewArray();
-			if (Arg(Args, 0).IsUndefined()) { Out->Items.Add(FValue::String(T)); return FValue::Object(Out); }
-			if (FRegExp* Re = AsRegExp(Arg(Args, 0)))
+			if (BArg(Args, 0).IsUndefined()) { Out->Items.Add(FValue::String(T)); return FValue::Object(Out); }
+			if (FRegExp* Re = AsRegExp(BArg(Args, 0)))
 			{
 				int32 Pos = 0, Last = 0;
 				FMatch M;
@@ -569,7 +569,7 @@ namespace CEUI::As3
 				if (uint32(Out->Items.Num()) < Limit) Out->Items.Add(FValue::String(T.Mid(Last)));
 				return FValue::Object(Out);
 			}
-			const FString Sep = Vm.ToString(Arg(Args, 0));
+			const FString Sep = Vm.ToString(BArg(Args, 0));
 			if (Sep.IsEmpty())
 			{
 				for (int32 i = 0; i < T.Len() && uint32(Out->Items.Num()) < Limit; ++i) Out->Items.Add(FValue::String(FString::Chr(T[i])));
@@ -588,8 +588,8 @@ namespace CEUI::As3
 		V.DefineMethod(Str, TEXT("replace"), [S](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			const FString T = S(Vm, This);
-			const FValue Pattern = Arg(Args, 0);
-			const FValue With = Arg(Args, 1);
+			const FValue Pattern = BArg(Args, 0);
+			const FValue With = BArg(Args, 1);
 			const bool bFunction = With.IsObject() && With.O->Kind == EKind::Function;
 			auto Replacement = [&](const FMatch& M) -> FString
 			{
@@ -626,13 +626,13 @@ namespace CEUI::As3
 		V.DefineMethod(Str, TEXT("search"), [S](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			const FString T = S(Vm, This);
-			if (FRegExp* Re = AsRegExp(Arg(Args, 0))) { FMatch M; return FValue::Int(FindMatch(*Re, T, 0, M) ? M.Start : -1); }
-			return FValue::Int(T.Find(Vm.ToString(Arg(Args, 0)), ESearchCase::CaseSensitive));
+			if (FRegExp* Re = AsRegExp(BArg(Args, 0))) { FMatch M; return FValue::Int(FindMatch(*Re, T, 0, M) ? M.Start : -1); }
+			return FValue::Int(T.Find(Vm.ToString(BArg(Args, 0)), ESearchCase::CaseSensitive));
 		});
 		V.DefineMethod(Str, TEXT("match"), [S](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			const FString T = S(Vm, This);
-			FRegExp* Re = AsRegExp(Arg(Args, 0));
+			FRegExp* Re = AsRegExp(BArg(Args, 0));
 			if (!Re) return FValue::Null();
 			FMatch M;
 			if (!Re->bGlobal)
@@ -692,7 +692,7 @@ namespace CEUI::As3
 			{
 				if (FArray* A = AsArray(This))
 				{
-					const uint32 N = Vm.ToUInt(Arg(Args, 0));
+					const uint32 N = Vm.ToUInt(BArg(Args, 0));
 					if (N > 50000000) { Vm.ThrowError(TEXT("RangeError"), TEXT("Error #1005: Array index is not a positive integer."), 1005); return FValue(); }
 					A->Items.SetNum(int32(N));
 				}
@@ -731,7 +731,7 @@ namespace CEUI::As3
 			FArray* A = AsArray(This);
 			if (!A) return FValue();
 			const int32 Len = A->Items.Num();
-			const int32 Start = RelIndex(Vm, Arg(Args, 0), Len, 0);
+			const int32 Start = RelIndex(Vm, BArg(Args, 0), Len, 0);
 			const int32 Count = Args.Num() < 2 ? Len - Start : FMath::Clamp(Vm.ToInt(Args[1]), 0, Len - Start);
 			FArray* Removed = Vm.NewArray();
 			Removed->Items = TArray<FValue>(A->Items.GetData() + Start, Count);
@@ -744,8 +744,8 @@ namespace CEUI::As3
 			FArray* A = AsArray(This);
 			if (!A) return FValue();
 			const int32 Len = A->Items.Num();
-			const int32 B = RelIndex(Vm, Arg(Args, 0), Len, 0);
-			const int32 E = RelIndex(Vm, Arg(Args, 1), Len, Len);
+			const int32 B = RelIndex(Vm, BArg(Args, 0), Len, 0);
+			const int32 E = RelIndex(Vm, BArg(Args, 1), Len, Len);
 			FArray* Out = Vm.New<FArray>(A->Class);
 			Out->bVector = A->bVector;
 			Out->ElementType = A->ElementType;
@@ -767,7 +767,7 @@ namespace CEUI::As3
 		V.DefineMethod(Arr, TEXT("join"), [this](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			FArray* A = AsArray(This);
-			return A ? ArrayJoin(A, Arg(Args, 0).IsUndefined() ? FString(TEXT(",")) : Vm.ToString(Args[0])) : FValue::String(FString());
+			return A ? ArrayJoin(A, BArg(Args, 0).IsUndefined() ? FString(TEXT(",")) : Vm.ToString(Args[0])) : FValue::String(FString());
 		});
 		V.DefineMethod(Arr, TEXT("toString"), [this](FVm&, const FValue& This, FArgs)
 		{
@@ -778,15 +778,15 @@ namespace CEUI::As3
 		{
 			FArray* A = AsArray(This);
 			if (!A) return FValue::Int(-1);
-			for (int32 i = FMath::Max(0, Vm.ToInt(Arg(Args, 1))); i < A->Items.Num(); ++i) if (Vm.StrictEquals(A->Items[i], Arg(Args, 0))) return FValue::Int(i);
+			for (int32 i = FMath::Max(0, Vm.ToInt(BArg(Args, 1))); i < A->Items.Num(); ++i) if (Vm.StrictEquals(A->Items[i], BArg(Args, 0))) return FValue::Int(i);
 			return FValue::Int(-1);
 		});
 		V.DefineMethod(Arr, TEXT("lastIndexOf"), [](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			FArray* A = AsArray(This);
 			if (!A) return FValue::Int(-1);
-			const int32 From = Arg(Args, 1).IsUndefined() ? A->Items.Num() - 1 : FMath::Min(Vm.ToInt(Args[1]), A->Items.Num() - 1);
-			for (int32 i = From; i >= 0; --i) if (Vm.StrictEquals(A->Items[i], Arg(Args, 0))) return FValue::Int(i);
+			const int32 From = BArg(Args, 1).IsUndefined() ? A->Items.Num() - 1 : FMath::Min(Vm.ToInt(Args[1]), A->Items.Num() - 1);
+			for (int32 i = From; i >= 0; --i) if (Vm.StrictEquals(A->Items[i], BArg(Args, 0))) return FValue::Int(i);
 			return FValue::Int(-1);
 		});
 		V.DefineMethod(Arr, TEXT("reverse"), [](FVm&, const FValue& This, FArgs)
@@ -798,8 +798,8 @@ namespace CEUI::As3
 		{
 			FArray* A = AsArray(This);
 			if (!A) return;
-			const FValue Fn = Arg(Args, 0);
-			const FValue ThisArg = Arg(Args, 1);
+			const FValue Fn = BArg(Args, 0);
+			const FValue ThisArg = BArg(Args, 1);
 			for (int32 i = 0; i < A->Items.Num(); ++i)
 			{
 				const FValue Item = A->Items[i];
@@ -889,11 +889,11 @@ namespace CEUI::As3
 			if (!A) return FValue();
 			TArray<FString> Fields;
 			TArray<int32> FieldFlags;
-			if (FArray* F = AsArray(Arg(Args, 0))) for (const FValue& X : F->Items) Fields.Add(Vm.ToString(X));
-			else Fields.Add(Vm.ToString(Arg(Args, 0)));
+			if (FArray* F = AsArray(BArg(Args, 0))) for (const FValue& X : F->Items) Fields.Add(Vm.ToString(X));
+			else Fields.Add(Vm.ToString(BArg(Args, 0)));
 			int32 Flags = 0;
-			if (FArray* F = AsArray(Arg(Args, 1))) for (const FValue& X : F->Items) FieldFlags.Add(Vm.ToInt(X));
-			else Flags = Vm.ToInt(Arg(Args, 1));
+			if (FArray* F = AsArray(BArg(Args, 1))) for (const FValue& X : F->Items) FieldFlags.Add(Vm.ToInt(X));
+			else Flags = Vm.ToInt(BArg(Args, 1));
 			return SortItems(Vm, A, [&](const FValue& X, const FValue& Y)
 			{
 				for (int32 f = 0; f < Fields.Num(); ++f)
@@ -921,7 +921,7 @@ namespace CEUI::As3
 		{
 			if (FArray* A = AsArray(This))
 			{
-				A->Items.SetNum(FMath::Clamp(Vm.ToInt(Arg(Args, 0)), 0, 50000000));
+				A->Items.SetNum(FMath::Clamp(Vm.ToInt(BArg(Args, 0)), 0, 50000000));
 				const FValue Zero = A->ElementType == ESlotType::Int || A->ElementType == ESlotType::UInt ? FValue::Int(0)
 					: A->ElementType == ESlotType::Number ? FValue::Number(0) : A->ElementType == ESlotType::Boolean ? FValue::Bool(false) : FValue::Null();
 				for (FValue& X : A->Items) X = Zero;
@@ -932,7 +932,7 @@ namespace CEUI::As3
 		Converter(V.VectorObjectClass, [](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			FObject* C = This.AsObject();
-			FArray* From = AsArray(Arg(Args, 0));
+			FArray* From = AsArray(BArg(Args, 0));
 			FArray* Out = static_cast<FArray*>(Vm.Construct(C && C->Kind == EKind::Class ? static_cast<FClass*>(C) : Vm.VectorObjectClass));
 			if (Out && From) for (const FValue& X : From->Items) Out->Items.Add(Out->bVector ? Vm.Coerce(X, Out->ElementType) : X);
 			return FValue::Object(Out);
@@ -945,7 +945,7 @@ namespace CEUI::As3
 		FClass* MathClass = V.DefineClass(TEXT(""), TEXT("Math"), Obj);
 		auto Unary = [&V, MathClass](const TCHAR* Name, double (*Fn)(double))
 		{
-			V.DefineStaticMethod(MathClass, Name, [Fn](FVm& Vm, const FValue&, FArgs Args) { return FValue::Number(Fn(Vm.ToNumber(Arg(Args, 0)))); });
+			V.DefineStaticMethod(MathClass, Name, [Fn](FVm& Vm, const FValue&, FArgs Args) { return FValue::Number(Fn(Vm.ToNumber(BArg(Args, 0)))); });
 		};
 		Unary(TEXT("abs"), [](double X) { return std::fabs(X); });
 		Unary(TEXT("acos"), [](double X) { return std::acos(X); });
@@ -960,8 +960,8 @@ namespace CEUI::As3
 		Unary(TEXT("sin"), [](double X) { return std::sin(X); });
 		Unary(TEXT("sqrt"), [](double X) { return std::sqrt(X); });
 		Unary(TEXT("tan"), [](double X) { return std::tan(X); });
-		V.DefineStaticMethod(MathClass, TEXT("atan2"), [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Number(std::atan2(Vm.ToNumber(Arg(Args, 0)), Vm.ToNumber(Arg(Args, 1)))); });
-		V.DefineStaticMethod(MathClass, TEXT("pow"), [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Number(std::pow(Vm.ToNumber(Arg(Args, 0)), Vm.ToNumber(Arg(Args, 1)))); });
+		V.DefineStaticMethod(MathClass, TEXT("atan2"), [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Number(std::atan2(Vm.ToNumber(BArg(Args, 0)), Vm.ToNumber(BArg(Args, 1)))); });
+		V.DefineStaticMethod(MathClass, TEXT("pow"), [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Number(std::pow(Vm.ToNumber(BArg(Args, 0)), Vm.ToNumber(BArg(Args, 1)))); });
 		V.DefineStaticMethod(MathClass, TEXT("random"), [](FVm&, const FValue&, FArgs) { return FValue::Number(FMath::FRand() * 0.99999999); });
 		V.DefineStaticMethod(MathClass, TEXT("max"), [](FVm& Vm, const FValue&, FArgs Args)
 		{
@@ -992,8 +992,8 @@ namespace CEUI::As3
 		V.DefineField(V.ErrorClass, TEXT("errorID"), FValue::Int(0), ESlotType::Int);
 		auto ErrorInit = [](FVm& Vm, const FValue& This, FArgs Args)
 		{
-			if (!Arg(Args, 0).IsUndefined()) Vm.Set(This, TEXT("message"), FValue::String(Vm.ToString(Args[0])));
-			if (!Arg(Args, 1).IsUndefined()) Vm.Set(This, TEXT("errorID"), FValue::Int(Vm.ToInt(Args[1])));
+			if (!BArg(Args, 0).IsUndefined()) Vm.Set(This, TEXT("message"), FValue::String(Vm.ToString(Args[0])));
+			if (!BArg(Args, 1).IsUndefined()) Vm.Set(This, TEXT("errorID"), FValue::Int(Vm.ToInt(Args[1])));
 			// Its class's name (a script's own error subclass names itself in its constructor).
 			if (FObject* O = This.AsObject()) if (O->Class && O->Class->bNative) Vm.Set(This, TEXT("name"), FValue::String(O->Class->Name));
 			return FValue();
@@ -1033,9 +1033,9 @@ namespace CEUI::As3
 		{
 			FRegExp* Re = AsRegExp(This);
 			if (!Re) return FValue();
-			if (FRegExp* From = AsRegExp(Arg(Args, 0))) { *Re = *From; return FValue(); }
-			Re->Source = Arg(Args, 0).IsUndefined() ? FString() : Vm.ToString(Args[0]);
-			const FString Flags = Arg(Args, 1).IsUndefined() ? FString() : Vm.ToString(Args[1]);
+			if (FRegExp* From = AsRegExp(BArg(Args, 0))) { *Re = *From; return FValue(); }
+			Re->Source = BArg(Args, 0).IsUndefined() ? FString() : Vm.ToString(Args[0]);
+			const FString Flags = BArg(Args, 1).IsUndefined() ? FString() : Vm.ToString(Args[1]);
 			Re->bGlobal = Flags.Contains(TEXT("g"), ESearchCase::CaseSensitive);
 			Re->bIgnoreCase = Flags.Contains(TEXT("i"), ESearchCase::CaseSensitive);
 			Re->bMultiline = Flags.Contains(TEXT("m"), ESearchCase::CaseSensitive);
@@ -1058,7 +1058,7 @@ namespace CEUI::As3
 			FRegExp* Re = AsRegExp(This);
 			FObject* O = This.AsObject();
 			if (!Re || !O) return FValue::Null();
-			const FString T = Vm.ToString(Arg(Args, 0));
+			const FString T = Vm.ToString(BArg(Args, 0));
 			const int32 From = Re->bGlobal ? Vm.ToInt(O->Slots[LastIndexSlot]) : 0;
 			FMatch M;
 			if (From > T.Len() || !FindMatch(*Re, T, From, M))
@@ -1115,7 +1115,7 @@ namespace CEUI::As3
 		};
 		V.DefineMethod(V.DateClass, TEXT("getTime"), [TimeSlot](FVm&, const FValue& This, FArgs) { FObject* O = This.AsObject(); return O ? O->Slots[TimeSlot] : FValue(); });
 		V.DefineMethod(V.DateClass, TEXT("valueOf"), [TimeSlot](FVm&, const FValue& This, FArgs) { FObject* O = This.AsObject(); return O ? O->Slots[TimeSlot] : FValue(); });
-		V.DefineMethod(V.DateClass, TEXT("setTime"), [TimeSlot](FVm& Vm, const FValue& This, FArgs Args) { if (FObject* O = This.AsObject()) O->Slots[TimeSlot] = FValue::Number(Vm.ToNumber(Arg(Args, 0))); return FValue(); });
+		V.DefineMethod(V.DateClass, TEXT("setTime"), [TimeSlot](FVm& Vm, const FValue& This, FArgs Args) { if (FObject* O = This.AsObject()) O->Slots[TimeSlot] = FValue::Number(Vm.ToNumber(BArg(Args, 0))); return FValue(); });
 		struct FDatePart { const TCHAR* Name; int32 (*Get)(const FDateTime&); };
 		const FDatePart Parts[] = {
 			{ TEXT("FullYear"), [](const FDateTime& D) { return D.GetYear(); } },
@@ -1140,20 +1140,20 @@ namespace CEUI::As3
 		FClass* Json = V.DefineClass(TEXT(""), TEXT("JSON"), Obj);
 		V.DefineStaticMethod(Json, TEXT("parse"), [](FVm& Vm, const FValue&, FArgs Args)
 		{
-			const FString Text = Vm.ToString(Arg(Args, 0));
+			const FString Text = Vm.ToString(BArg(Args, 0));
 			FJsonParser P{ Vm, Text };
 			const FValue R = P.Value();
 			if (P.bError) { Vm.ThrowError(TEXT("SyntaxError"), TEXT("Error #1132: Invalid JSON parse input."), 1132); return FValue(); }
 			return R;
 		});
-		V.DefineStaticMethod(Json, TEXT("stringify"), [](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(JsonStringify(Vm, Arg(Args, 0), 0)); });
+		V.DefineStaticMethod(Json, TEXT("stringify"), [](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(JsonStringify(Vm, BArg(Args, 0), 0)); });
 
 		// ---------------------------------------------------------------- Dictionary (flash.utils)
 		V.DictionaryClass = V.DefineClass(TEXT("flash.utils"), TEXT("Dictionary"), Obj, [](FVm& Vm, FClass* C) -> FObject* { return Vm.New<FDictionary>(C); }, true);
 		V.SetConstructor(V.DictionaryClass, [](FVm& Vm, const FValue& This, FArgs Args)
 		{
 			FObject* O = This.AsObject();
-			if (O && O->Kind == EKind::Dictionary) static_cast<FDictionary*>(O)->bWeakKeys = Vm.ToBoolean(Arg(Args, 0));
+			if (O && O->Kind == EKind::Dictionary) static_cast<FDictionary*>(O)->bWeakKeys = Vm.ToBoolean(BArg(Args, 0));
 			return FValue();
 		});
 
@@ -1168,12 +1168,12 @@ namespace CEUI::As3
 			if (Vm.Host.Trace) Vm.Host.Trace(FString::Join(Parts, TEXT(" ")));
 			return FValue();
 		});
-		V.DefineFunction(TEXT(""), TEXT("isNaN"), [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Bool(FMath::IsNaN(Vm.ToNumber(Arg(Args, 0)))); });
-		V.DefineFunction(TEXT(""), TEXT("isFinite"), [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Bool(FMath::IsFinite(Vm.ToNumber(Arg(Args, 0)))); });
+		V.DefineFunction(TEXT(""), TEXT("isNaN"), [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Bool(FMath::IsNaN(Vm.ToNumber(BArg(Args, 0)))); });
+		V.DefineFunction(TEXT(""), TEXT("isFinite"), [](FVm& Vm, const FValue&, FArgs Args) { return FValue::Bool(FMath::IsFinite(Vm.ToNumber(BArg(Args, 0)))); });
 		V.DefineFunction(TEXT(""), TEXT("parseInt"), [](FVm& Vm, const FValue&, FArgs Args)
 		{
-			FString T = Vm.ToString(Arg(Args, 0)).TrimStartAndEnd();
-			int32 Radix = Arg(Args, 1).IsUndefined() ? 0 : Vm.ToInt(Args[1]);
+			FString T = Vm.ToString(BArg(Args, 0)).TrimStartAndEnd();
+			int32 Radix = BArg(Args, 1).IsUndefined() ? 0 : Vm.ToInt(Args[1]);
 			bool bNeg = false;
 			if (T.StartsWith(TEXT("-")) || T.StartsWith(TEXT("+"))) { bNeg = T[0] == '-'; T.RightChopInline(1); }
 			if ((Radix == 0 || Radix == 16) && (T.StartsWith(TEXT("0x")) || T.StartsWith(TEXT("0X")))) { T.RightChopInline(2); Radix = 16; }
@@ -1196,7 +1196,7 @@ namespace CEUI::As3
 		});
 		V.DefineFunction(TEXT(""), TEXT("parseFloat"), [](FVm& Vm, const FValue&, FArgs Args)
 		{
-			const FString T = Vm.ToString(Arg(Args, 0)).TrimStart();
+			const FString T = Vm.ToString(BArg(Args, 0)).TrimStart();
 			int32 i = 0;
 			if (i < T.Len() && (T[i] == '-' || T[i] == '+')) ++i;
 			if (T.Mid(i).StartsWith(TEXT("Infinity"))) return FValue::Number(T[0] == '-' ? -INFINITY : INFINITY);
@@ -1246,19 +1246,19 @@ namespace CEUI::As3
 			FUTF8ToTCHAR Back(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), Bytes.Num());
 			return FString(Back.Length(), Back.Get());
 		};
-		V.DefineFunction(TEXT(""), TEXT("encodeURIComponent"), [Escape](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(Escape(Vm.ToString(Arg(Args, 0)), TEXT("-_.!~*'()"))); });
-		V.DefineFunction(TEXT(""), TEXT("encodeURI"), [Escape](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(Escape(Vm.ToString(Arg(Args, 0)), TEXT("-_.!~*'();/?:@&=+$,#"))); });
-		V.DefineFunction(TEXT(""), TEXT("escape"), [Escape](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(Escape(Vm.ToString(Arg(Args, 0)), TEXT("@-_.*+/"))); });
-		V.DefineFunction(TEXT(""), TEXT("decodeURIComponent"), [Unescape](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(Unescape(Vm.ToString(Arg(Args, 0)))); });
-		V.DefineFunction(TEXT(""), TEXT("decodeURI"), [Unescape](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(Unescape(Vm.ToString(Arg(Args, 0)))); });
-		V.DefineFunction(TEXT(""), TEXT("unescape"), [Unescape](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(Unescape(Vm.ToString(Arg(Args, 0)))); });
+		V.DefineFunction(TEXT(""), TEXT("encodeURIComponent"), [Escape](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(Escape(Vm.ToString(BArg(Args, 0)), TEXT("-_.!~*'()"))); });
+		V.DefineFunction(TEXT(""), TEXT("encodeURI"), [Escape](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(Escape(Vm.ToString(BArg(Args, 0)), TEXT("-_.!~*'();/?:@&=+$,#"))); });
+		V.DefineFunction(TEXT(""), TEXT("escape"), [Escape](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(Escape(Vm.ToString(BArg(Args, 0)), TEXT("@-_.*+/"))); });
+		V.DefineFunction(TEXT(""), TEXT("decodeURIComponent"), [Unescape](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(Unescape(Vm.ToString(BArg(Args, 0)))); });
+		V.DefineFunction(TEXT(""), TEXT("decodeURI"), [Unescape](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(Unescape(Vm.ToString(BArg(Args, 0)))); });
+		V.DefineFunction(TEXT(""), TEXT("unescape"), [Unescape](FVm& Vm, const FValue&, FArgs Args) { return FValue::String(Unescape(Vm.ToString(BArg(Args, 0)))); });
 		V.DefineFunction(TEXT(""), TEXT("isXMLName"), [](FVm&, const FValue&, FArgs) { return FValue::Bool(false); });
 
 		// flash.utils functions that need no display list.
 		V.DefineFunction(TEXT("flash.utils"), TEXT("getTimer"), [](FVm& Vm, const FValue&, FArgs) { return FValue::Int(Vm.GetTimer()); });
 		V.DefineFunction(TEXT("flash.utils"), TEXT("getQualifiedClassName"), [](FVm& Vm, const FValue&, FArgs Args)
 		{
-			const FValue X = Arg(Args, 0);
+			const FValue X = BArg(Args, 0);
 			FObject* O = X.AsObject();
 			if (O && O->Kind == EKind::Class) return FValue::String(static_cast<FClass*>(O)->QualifiedName());
 			if (X.Type == EType::Int) return FValue::String(TEXT("int"));
@@ -1267,14 +1267,14 @@ namespace CEUI::As3
 		});
 		V.DefineFunction(TEXT("flash.utils"), TEXT("getQualifiedSuperclassName"), [](FVm& Vm, const FValue&, FArgs Args)
 		{
-			FObject* O = Arg(Args, 0).AsObject();
-			FClass* C = O && O->Kind == EKind::Class ? static_cast<FClass*>(O) : Vm.ClassOf(Arg(Args, 0));
+			FObject* O = BArg(Args, 0).AsObject();
+			FClass* C = O && O->Kind == EKind::Class ? static_cast<FClass*>(O) : Vm.ClassOf(BArg(Args, 0));
 			return C && C->Super ? FValue::String(C->Super->QualifiedName()) : FValue::Null();
 		});
 		V.DefineFunction(TEXT("flash.utils"), TEXT("getDefinitionByName"), [](FVm& Vm, const FValue&, FArgs Args)
 		{
 			FValue Out;
-			const FString Name = Vm.ToString(Arg(Args, 0));
+			const FString Name = Vm.ToString(BArg(Args, 0));
 			if (!Vm.FindGlobal(Name, Out)) Vm.ThrowError(TEXT("ReferenceError"), FString::Printf(TEXT("Error #1065: Variable %s is not defined."), *Name), 1065);
 			return Out;
 		});

@@ -626,6 +626,24 @@ void UCEScriptSubsystem::CallGlobalFunction(const FString& Script, const FString
 	VM->Call(nullptr, FName(*Function), MoveTemp(Args), FName(*Script));
 }
 
+bool UCEScriptSubsystem::CallFormFunction(uint32 FormId, const FString& Script, const FString& Function, TArray<FScriptValue> Args)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!EnsureVM() || !Data || Function.IsEmpty()) return false;
+	const FFormKey Form = Data->GetLoadOrder().FromRuntimeId(FormId);
+	if (Form.IsNull() || !Data->GetDatabase().Find(Form)) return false;
+	const FName Name(*Function);
+	for (const TSharedPtr<FScriptInstance>& Instance : GetObject(Form)->Scripts)
+	{
+		if (!Instance || !Instance->Class || (!Script.IsEmpty() && !Instance->Class->IsA(FName(*Script)))) continue;
+		if (!Instance->Class->FindFunction(Name, Instance->State)) continue;
+		VM->Call(Instance, Name, MoveTemp(Args));
+		return true;
+	}
+	UE_LOG(LogCEWorld, Warning, TEXT("Scripts: %s has no function %s%s%s (a menu called it)"), *Form.ToString(), *Script, Script.IsEmpty() ? TEXT("") : TEXT("."), *Function);
+	return false;
+}
+
 int32 UCEScriptSubsystem::FullFormIdOf(const FScriptValue& Value) const
 {
 	const TSharedPtr<const FCEGameData> Data = GameData();

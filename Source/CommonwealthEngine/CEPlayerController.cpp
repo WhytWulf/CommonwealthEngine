@@ -55,6 +55,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEData/McmConfig.h"
 #include "GameFramework/PlayerState.h"
 #include "CEWorld/CEQuests.h"
 #include "CEGameState.h"
@@ -669,6 +670,19 @@ void ACEPlayerController::cgf(const FString& Function, const FString& A1, const 
 	TArray<FString> Args = { A1, A2, A3, A4, A5 };
 	while (Args.Num() && Args.Last().IsEmpty()) Args.Pop();
 	if (!Scripts || !Scripts->CallGlobalFromConsole(Function, Args)) UE_LOG(LogCommonwealth, Warning, TEXT("cgf: no global function %s"), *Function);
+}
+
+void ACEPlayerController::cqf(const FString& Form, const FString& Function, const FString& A1, const FString& A2, const FString& A3)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	FMcmAction Action;
+	Action.Type = TEXT("CallFunction");
+	// "Plugin.esp:id" too (the console's own separator).
+	Action.Form = Form.Replace(TEXT(":"), TEXT("|"));
+	Action.Function = Function;
+	for (const FString& A : { A1, A2, A3 }) if (!A.IsEmpty()) Action.Params.Add(A);
+	Scripts->McmRunActionOf(Action, FString(), TEXT("cqf"));
 }
 
 void ACEPlayerController::skin(const FString& Id)

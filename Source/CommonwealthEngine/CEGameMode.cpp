@@ -507,6 +507,11 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			FCECustomMenus* Menus = LocalMenus();
 			return Menus ? Menus->Invoke(Menu, Path, Args) : TOptional<CEScript::FScriptValue>();
 		};
+		Scripts->LoadIntoMenu = [LocalMenus](const FString& Menu, const FString& Source, const FString& Asset, TFunction<void(bool, const FString&)> Done)
+		{
+			FCECustomMenus* Menus = LocalMenus();
+			return Menus && Menus->Load(Menu, Source, Asset, MoveTemp(Done));
+		};
 		Scripts->GetMenuValue = [Host](const FString& Menu, const FString& Path)
 		{
 			const ACEPlayerController* PC = Host();

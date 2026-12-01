@@ -121,6 +121,8 @@ namespace
 			const double D = V.Num();
 			// Whole numbers are what menus send as ids and counts; Papyrus casts them to a Float parameter.
 			if (FMath::IsFinite(D) && D == FMath::FloorToDouble(D) && FMath::Abs(D) <= 2147483647.0) return FScriptValue::MakeInt(int32(D));
+			// Form ids above 0x7FFFFFFF (light plugins' 0xFE...) come as uints: Papyrus has them as negative Ints.
+			if (FMath::IsFinite(D) && D == FMath::FloorToDouble(D) && D > 0.0 && D <= 4294967295.0) return FScriptValue::MakeInt(int32(uint32(D)));
 			return FScriptValue::MakeFloat(float(D));
 		}
 		case EType::String: return FScriptValue::MakeString(V.S);
@@ -451,10 +453,41 @@ void FCECustomMenus::MakeCodeObject(FMenu& Menu)
 		});
 		return FValue::Bool(true);
 	});
-	Method(TEXT("CallFunctionNoWait"), [MenuName](FVm&, const FValue&, TArrayView<const FValue>)
+	// CallFunctionNoWait(form, script, function, args...): a function of a form's script. The form as menus have it
+	// (its form id, or an object carrying one: formID / formId / __formID__), the arguments either listed or in one array.
+	Method(TEXT("CallFunctionNoWait"), [WeakPC, MenuName](FVm& V, const FValue&, TArrayView<const FValue> Args)
 	{
-		UE_LOG(LogCommonwealth, Warning, TEXT("Flash %s: CallFunctionNoWait (on a form's script) isn't done yet"), *MenuName);
-		return FValue::Bool(false);
+		const FValue& Form = ArgOf(Args, 0);
+		double Id = 0.0;
+		if (FObject* O = Form.AsObject())
+		{
+			for (const TCHAR* Key : { TEXT("formID"), TEXT("formId"), TEXT("__formID__"), TEXT("FormID") })
+			{
+				const FValue F = V.Get(Form, Key);
+				if (!F.IsNullish()) { Id = V.ToNumber(F); break; }
+			}
+		}
+		else Id = V.ToNumber(Form);
+		const FString Script = V.ToString(ArgOf(Args, 1)), Function = V.ToString(ArgOf(Args, 2));
+		TArray<FScriptValue> Values;
+		FObject* Listed = ArgOf(Args, 3).AsObject();
+		if (Args.Num() == 4 && Listed && Listed->Kind == EKind::Array)
+		{
+			for (const FValue& I : static_cast<FArray*>(Listed)->Items) Values.Add(ToScript(V, I));
+		}
+		else for (int32 i = 3; i < Args.Num(); ++i) Values.Add(ToScript(V, Args[i]));
+		if (!FMath::IsFinite(Id) || Id == 0.0 || Function.IsEmpty())
+		{
+			UE_LOG(LogCommonwealth, Warning, TEXT("Flash %s: CallFunctionNoWait without a form or function"), *MenuName);
+			return FValue::Bool(false);
+		}
+		const uint32 FormId = Id < 0.0 ? uint32(int32(Id)) : uint32(Id);
+		if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Custom menu -> CallFunctionNoWait %08X %s.%s (%d args)"), FormId, *Script, *Function, Values.Num());
+		Later([WeakPC, FormId, Script, Function, Values = MoveTemp(Values)]() mutable
+		{
+			if (UCEScriptSubsystem* Scripts = ScriptsOf(WeakPC.Get())) Scripts->CallFormFunction(FormId, Script, Function, MoveTemp(Values));
+		});
+		return FValue::Bool(true);
 	});
 	Method(TEXT("AllowTextInput"), [](FVm&, const FValue&, TArrayView<const FValue>) { return FValue::Bool(true); });
 	Method(TEXT("MountImage"), [](FVm&, const FValue&, TArrayView<const FValue>) { return FValue::Bool(true); });
@@ -545,6 +578,43 @@ bool FCECustomMenus::Set(const FString& MenuName, const FString& Path, const FSc
 	FMenu* M = Find(MenuName);
 	if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("UI.Set %s %s = %s%s"), *MenuName, *Path, *Value.AsString(), M ? TEXT("") : TEXT(" (not open)"));
 	return M && M->Player->SetPath(Path, ToFlash(M->Player->GetVm(), Value, ScriptsOf(Owner.Get())));
+}
+
+bool FCECustomMenus::Load(const FString& MenuName, const FString& Source, const FString& Asset, TFunction<void(bool, const FString&)> Done)
+{
+	FMenu* M = Find(MenuName);
+	if (!M) return false;
+	FVm& Vm = M->Player->GetVm();
+	const FValue Target = M->Player->GetPath(Source);
+	FClass* LoaderClass = Vm.FindClass(TEXT("flash.display.Loader"));
+	FClass* RequestClass = Vm.FindClass(TEXT("flash.net.URLRequest"));
+	if (!Target.IsObject() || !LoaderClass || !RequestClass || !Vm.Has(Target, TEXT("addChild"))) return false;
+	static int32 Loads = 0;
+	const FString Name = FString::Printf(TEXT("f4seLoad%d"), ++Loads);
+	FObject* Loader = Vm.Construct(LoaderClass);
+	if (!Loader) { Vm.ReportError(TEXT("UI.Load")); return false; }
+	const FValue L = FValue::Object(Loader);
+	Vm.Set(L, TEXT("name"), FValue::String(Name));
+	Vm.CallMethod(Target, TEXT("addChild"), { L });
+	// The loaded movie, by its loader's name under the target (".content" is what was loaded).
+	const FString Dest = Source + TEXT(".") + Name + TEXT(".content");
+	TSharedRef<TFunction<void(bool, const FString&)>> Once = MakeShared<TFunction<void(bool, const FString&)>>(MoveTemp(Done));
+	auto Listener = [&Vm, Once, Dest](bool bOk)
+	{
+		return FValue::Object(Vm.NewNative(bOk ? TEXT("onLoaded") : TEXT("onLoadFailed"), [Once, Dest, bOk](FVm&, const FValue&, TArrayView<const FValue>)
+		{
+			if (*Once) { TFunction<void(bool, const FString&)> F = MoveTemp(*Once); *Once = nullptr; F(bOk, bOk ? Dest : FString()); }
+			return FValue();
+		}));
+	};
+	const FValue Info = Vm.Get(L, TEXT("contentLoaderInfo"));
+	Vm.CallMethod(Info, TEXT("addEventListener"), { FValue::String(TEXT("complete")), Listener(true) });
+	Vm.CallMethod(Info, TEXT("addEventListener"), { FValue::String(TEXT("ioError")), Listener(false) });
+	FObject* Request = Vm.Construct(RequestClass, { FValue::String(Asset) });
+	Vm.CallMethod(L, TEXT("load"), { FValue::Object(Request) });
+	Vm.ReportError(TEXT("UI.Load"));
+	if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("UI.Load %s into %s.%s"), *Asset, *MenuName, *Source);
+	return true;
 }
 
 TOptional<FScriptValue> FCECustomMenus::Invoke(const FString& MenuName, const FString& Path, const TArray<FScriptValue>& Args)

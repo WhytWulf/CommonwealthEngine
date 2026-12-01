@@ -32,6 +32,8 @@ public:
 	TOptional<CEScript::FScriptValue> Get(const FString& Menu, const FString& Path);
 	bool Set(const FString& Menu, const FString& Path, const CEScript::FScriptValue& Value);
 	TOptional<CEScript::FScriptValue> Invoke(const FString& Menu, const FString& Path, const TArray<CEScript::FScriptValue>& Args);
+	/** UI.Load: a movie loaded into the display object at Source; Done(success, its path) when it has. */
+	bool Load(const FString& Menu, const FString& Source, const FString& Asset, TFunction<void(bool, const FString&)> Done);
 
 	struct FMenu;
 private:

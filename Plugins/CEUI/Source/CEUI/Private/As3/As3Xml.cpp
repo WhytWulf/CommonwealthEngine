@@ -11,7 +11,7 @@ namespace CEUI::As3
 	namespace
 	{
 		using FArgs = TArrayView<const FValue>;
-		const FValue& Arg(FArgs Args, int32 i) { static const FValue None; return Args.IsValidIndex(i) ? Args[i] : None; }
+		const FValue& XArg(FArgs Args, int32 i) { static const FValue None; return Args.IsValidIndex(i) ? Args[i] : None; }
 
 		struct FXmlSettings
 		{
@@ -753,7 +753,7 @@ namespace CEUI::As3
 			{
 				FObject* O = This.AsObject();
 				if (!O) return FValue();
-				FObject* First = Arg(A, 0).AsObject();
+				FObject* First = XArg(A, 0).AsObject();
 				if (A.Num() <= 1 && First && First->Class == Set.QNameClass) { O->Slots[Set.QUri] = First->Slots[Set.QUri]; O->Slots[Set.QLocal] = First->Slots[Set.QLocal]; }
 				else if (A.Num() <= 1) O->Slots[Set.QLocal] = FValue::String(A.Num() ? V.ToString(A[0]) : FString());
 				else
@@ -780,12 +780,12 @@ namespace CEUI::As3
 
 			Vm.SetConstructor(Xml, [](FVm& V, const FValue& This, FArgs A)
 			{
-				if (FObject* O = This.AsObject(); O && O->Kind == EKind::Xml) static_cast<FXml*>(O)->Node = ToNode(V, Arg(A, 0));
+				if (FObject* O = This.AsObject(); O && O->Kind == EKind::Xml) static_cast<FXml*>(O)->Node = ToNode(V, XArg(A, 0));
 				return FValue();
 			});
 			Xml->Call = Vm.NewNative(TEXT("XML"), [](FVm& V, const FValue&, FArgs A)
 			{
-				const FValue& X = Arg(A, 0);
+				const FValue& X = XArg(A, 0);
 				if (FObject* O = X.AsObject(); O && O->Kind == EKind::Xml) return X;
 				const FXmlRef N = ToNode(V, X);
 				return N ? Wrap(V, N) : FValue();
@@ -799,12 +799,12 @@ namespace CEUI::As3
 			};
 			Vm.SetConstructor(List, [ListFrom](FVm& V, const FValue& This, FArgs A)
 			{
-				if (FObject* O = This.AsObject(); O && O->Kind == EKind::XmlList) ListFrom(V, Arg(A, 0), static_cast<FXmlList*>(O)->Items);
+				if (FObject* O = This.AsObject(); O && O->Kind == EKind::XmlList) ListFrom(V, XArg(A, 0), static_cast<FXmlList*>(O)->Items);
 				return FValue();
 			});
 			List->Call = Vm.NewNative(TEXT("XMLList"), [ListFrom](FVm& V, const FValue&, FArgs A)
 			{
-				const FValue& X = Arg(A, 0);
+				const FValue& X = XArg(A, 0);
 				if (FObject* O = X.AsObject(); O && O->Kind == EKind::XmlList) return X;
 				TArray<FXmlRef> Items;
 				ListFrom(V, X, Items);
@@ -815,18 +815,18 @@ namespace CEUI::As3
 			auto Flag = [&Vm, Xml](const TCHAR* Name, bool FXmlSettings::* Field)
 			{
 				Vm.DefineStaticProperty(Xml, Name, [Field](FVm& V, const FValue&, FArgs) { return FValue::Bool(Settings(V).*Field); },
-					[Field](FVm& V, const FValue&, FArgs A) { Settings(V).*Field = FVm::ToBoolean(Arg(A, 0)); return FValue(); });
+					[Field](FVm& V, const FValue&, FArgs A) { Settings(V).*Field = FVm::ToBoolean(XArg(A, 0)); return FValue(); });
 			};
 			Flag(TEXT("ignoreWhitespace"), &FXmlSettings::bIgnoreWhitespace);
 			Flag(TEXT("ignoreComments"), &FXmlSettings::bIgnoreComments);
 			Flag(TEXT("ignoreProcessingInstructions"), &FXmlSettings::bIgnoreInstructions);
 			Flag(TEXT("prettyPrinting"), &FXmlSettings::bPrettyPrinting);
 			Vm.DefineStaticProperty(Xml, TEXT("prettyIndent"), [](FVm& V, const FValue&, FArgs) { return FValue::Int(Settings(V).PrettyIndent); },
-				[](FVm& V, const FValue&, FArgs A) { Settings(V).PrettyIndent = FMath::Clamp(V.ToInt(Arg(A, 0)), 0, 16); return FValue(); });
+				[](FVm& V, const FValue&, FArgs A) { Settings(V).PrettyIndent = FMath::Clamp(V.ToInt(XArg(A, 0)), 0, 16); return FValue(); });
 			Vm.DefineStaticMethod(Xml, TEXT("setSettings"), [](FVm& V, const FValue&, FArgs A)
 			{
 				FXmlSettings& S = Settings(V);
-				const FValue& O = Arg(A, 0);
+				const FValue& O = XArg(A, 0);
 				if (!O.IsObject()) { S.bIgnoreWhitespace = S.bIgnoreComments = S.bIgnoreInstructions = S.bPrettyPrinting = true; S.PrettyIndent = 2; return FValue(); }
 				auto B = [&](const TCHAR* N, bool& Out) { const FValue X = V.Get(O, N); if (X.IsBool()) Out = X.B; };
 				B(TEXT("ignoreWhitespace"), S.bIgnoreWhitespace);
@@ -898,12 +898,12 @@ namespace CEUI::As3
 			{
 				TArray<FXmlRef> Out;
 				uint32 Index;
-				FRuntimeName R; R.Key = Arg(A, 0); R.bHasKey = true;
+				FRuntimeName R; R.Key = XArg(A, 0); R.bHasKey = true;
 				if (R.IsIndex(Index))
 				{
 					for (const FXmlRef& N : Nodes(This)) if (N->Children.IsValidIndex(int32(Index))) Out.Add(N->Children[int32(Index)]);
 				}
-				else Select(Nodes(This), NameArg(V, Arg(A, 0), false), Out);
+				else Select(Nodes(This), NameArg(V, XArg(A, 0), false), Out);
 				return FValue::Object(NewList(V, MoveTemp(Out)));
 			});
 			Both(TEXT("elements"), [Nodes, NameArg](FVm& V, const FValue& This, FArgs A)
@@ -920,7 +920,7 @@ namespace CEUI::As3
 			Both(TEXT("attribute"), [Nodes, NameArg](FVm& V, const FValue& This, FArgs A)
 			{
 				TArray<FXmlRef> Out;
-				Select(Nodes(This), NameArg(V, Arg(A, 0), true), Out);
+				Select(Nodes(This), NameArg(V, XArg(A, 0), true), Out);
 				return FValue::Object(NewList(V, MoveTemp(Out)));
 			});
 			Both(TEXT("attributes"), [Nodes](FVm& V, const FValue& This, FArgs)
@@ -977,7 +977,7 @@ namespace CEUI::As3
 			Both(TEXT("contains"), [](FVm& V, const FValue& This, FArgs A)
 			{
 				FObject* O = This.AsObject();
-				FObject* Other = Arg(A, 0).AsObject();
+				FObject* Other = XArg(A, 0).AsObject();
 				if (!O || !Other || (Other->Kind != EKind::Xml && Other->Kind != EKind::XmlList)) return FValue::Bool(false);
 				for (int32 i = 0; i < Count(O); ++i)
 				{
@@ -1036,13 +1036,13 @@ namespace CEUI::As3
 			Both(TEXT("appendChild"), [](FVm& V, const FValue& This, FArgs A)
 			{
 				const FXmlRef E = Single(V, This, TEXT("appendChild"));
-				if (E && E->Kind == EXml::Element) { TArray<FXmlRef> New; ContentFrom(V, Arg(A, 0), E, New); E->Children.Append(New); }
+				if (E && E->Kind == EXml::Element) { TArray<FXmlRef> New; ContentFrom(V, XArg(A, 0), E, New); E->Children.Append(New); }
 				return This;
 			});
 			Both(TEXT("prependChild"), [](FVm& V, const FValue& This, FArgs A)
 			{
 				const FXmlRef E = Single(V, This, TEXT("prependChild"));
-				if (E && E->Kind == EXml::Element) { TArray<FXmlRef> New; ContentFrom(V, Arg(A, 0), E, New); E->Children.Insert(New, 0); }
+				if (E && E->Kind == EXml::Element) { TArray<FXmlRef> New; ContentFrom(V, XArg(A, 0), E, New); E->Children.Insert(New, 0); }
 				return This;
 			});
 			auto InsertNear = [](FVm& V, const FValue& This, FArgs A, bool bAfter)
@@ -1050,12 +1050,12 @@ namespace CEUI::As3
 				const FXmlRef E = Single(V, This, bAfter ? TEXT("insertChildAfter") : TEXT("insertChildBefore"));
 				if (!E || E->Kind != EXml::Element) return FValue::Undefined();
 				TArray<FXmlRef> Ref;
-				NodesOf(Arg(A, 0), Ref);
-				int32 At = Arg(A, 0).IsNull() ? (bAfter ? 0 : E->Children.Num()) : (Ref.Num() ? E->Children.IndexOfByKey(Ref[0]) : INDEX_NONE);
+				NodesOf(XArg(A, 0), Ref);
+				int32 At = XArg(A, 0).IsNull() ? (bAfter ? 0 : E->Children.Num()) : (Ref.Num() ? E->Children.IndexOfByKey(Ref[0]) : INDEX_NONE);
 				if (At == INDEX_NONE) return FValue::Undefined();
-				if (bAfter && !Arg(A, 0).IsNull()) ++At;
+				if (bAfter && !XArg(A, 0).IsNull()) ++At;
 				TArray<FXmlRef> New;
-				ContentFrom(V, Arg(A, 1), E, New);
+				ContentFrom(V, XArg(A, 1), E, New);
 				E->Children.Insert(New, At);
 				return This;
 			};
@@ -1064,7 +1064,7 @@ namespace CEUI::As3
 			Both(TEXT("setChildren"), [](FVm& V, const FValue& This, FArgs A)
 			{
 				const FXmlRef E = Single(V, This, TEXT("setChildren"));
-				if (E && E->Kind == EXml::Element) SetChildren(V, E, Arg(A, 0));
+				if (E && E->Kind == EXml::Element) SetChildren(V, E, XArg(A, 0));
 				return This;
 			});
 			Both(TEXT("replace"), [NameArg](FVm& V, const FValue& This, FArgs A)
@@ -1072,16 +1072,16 @@ namespace CEUI::As3
 				const FXmlRef E = Single(V, This, TEXT("replace"));
 				if (!E || E->Kind != EXml::Element) return This;
 				uint32 Index;
-				FRuntimeName R; R.Key = Arg(A, 0); R.bHasKey = true;
+				FRuntimeName R; R.Key = XArg(A, 0); R.bHasKey = true;
 				TArray<FXmlRef> New;
-				ContentFrom(V, Arg(A, 1), E, New);
+				ContentFrom(V, XArg(A, 1), E, New);
 				if (R.IsIndex(Index))
 				{
 					if (E->Children.IsValidIndex(int32(Index))) { E->Children.RemoveAt(int32(Index)); E->Children.Insert(New, int32(Index)); }
 					else E->Children.Append(New);
 					return This;
 				}
-				const FXmlName N = NameArg(V, Arg(A, 0), false);
+				const FXmlName N = NameArg(V, XArg(A, 0), false);
 				int32 First = INDEX_NONE;
 				for (int32 i = E->Children.Num() - 1; i >= 0; --i)
 				{
@@ -1095,28 +1095,28 @@ namespace CEUI::As3
 			Both(TEXT("setName"), [](FVm& V, const FValue& This, FArgs A)
 			{
 				const FXmlRef E = Single(V, This, TEXT("setName"));
-				FObject* Q = Arg(A, 0).AsObject();
+				FObject* Q = XArg(A, 0).AsObject();
 				const FXmlSettings& S = Settings(V);
-				if (E) E->Name = Q && Q->Class == S.QNameClass ? V.ToString(Q->Slots[S.QLocal]) : V.ToString(Arg(A, 0));
+				if (E) E->Name = Q && Q->Class == S.QNameClass ? V.ToString(Q->Slots[S.QLocal]) : V.ToString(XArg(A, 0));
 				return FValue();
 			});
 			Both(TEXT("setLocalName"), [](FVm& V, const FValue& This, FArgs A)
 			{
-				if (const FXmlRef E = Single(V, This, TEXT("setLocalName"))) E->Name = V.ToString(Arg(A, 0));
+				if (const FXmlRef E = Single(V, This, TEXT("setLocalName"))) E->Name = V.ToString(XArg(A, 0));
 				return FValue();
 			});
 			Both(TEXT("hasOwnProperty"), [](FVm& V, const FValue& This, FArgs A)
 			{
 				FObject* O = This.AsObject();
 				if (!O) return FValue::Bool(false);
-				FRuntimeName N; N.Key = Arg(A, 0); N.bHasKey = true;
-				if (Arg(A, 0).IsString()) N.Name = V.Atom(Arg(A, 0).S);
+				FRuntimeName N; N.Key = XArg(A, 0); N.bHasKey = true;
+				if (XArg(A, 0).IsString()) N.Name = V.Atom(XArg(A, 0).S);
 				return FValue::Bool(Has(V, O, N));
 			});
 			Both(TEXT("propertyIsEnumerable"), [](FVm& V, const FValue& This, FArgs A)
 			{
 				FObject* O = This.AsObject();
-				FRuntimeName N; N.Key = Arg(A, 0); N.bHasKey = true;
+				FRuntimeName N; N.Key = XArg(A, 0); N.bHasKey = true;
 				uint32 Index;
 				return FValue::Bool(O && N.IsIndex(Index) && int32(Index) < Count(O));
 			});

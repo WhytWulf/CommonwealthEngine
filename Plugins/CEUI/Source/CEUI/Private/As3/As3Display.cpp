@@ -1524,7 +1524,7 @@ namespace CEUI::As3
 		Prop(Vm, Tf, TEXT("text"), [PlainText](FVm&, FDisplay& D) { return FValue::String(PlainText(D)); },
 			[SetText](FVm& V, FDisplay& D, const FValue& X)
 			{
-				if (X.IsNull()) { V.ThrowError(TEXT("TypeError"), TEXT("Error #2007: Parameter text must be non-null."), 2007); return; }
+				if (X.IsNull()) { V.ThrowError(TEXT("TypeError"), FString::Printf(TEXT("Error #2007: Parameter text must be non-null (%s)."), *D.Node->GetName()), 2007); return; }
 				SetText(D, V.ToString(X), false);
 			});
 		Prop(Vm, Tf, TEXT("htmlText"), [](FVm&, FDisplay& D) { return FValue::String(D.Node->GetText()); },
