@@ -102,6 +102,10 @@ private:
 	void Map(FPlaying& Playing, const FReferenceSkeleton& RefSkeleton);
 	bool Pose(FPlaying& Playing, FPoseContext& Output);
 	bool EvaluateAnimation(FPoseContext& Output);
+	/** The behaviour pose last shown (local, by compact bone), and the one being faded out from after a jump. */
+	TArray<FTransform> LastPose, PoseSnapshot;
+	float SnapTime = 0.f, SnapLeft = 0.f;
+	uint32 SeenPoseBlendRequest = 0;
 	/** Body shape and face sculpt (see UCEAnimInstance::SetBoneOffsets), mapped to compact bones for the skeleton it was built for. */
 	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;
 	TSharedPtr<const FCELookAtPose> LookAt;
@@ -147,6 +151,9 @@ public:
 	 * the behaviour skeleton's bones, which the pose's bone weights index.
 	 */
 	void SetBehaviorPose(TSharedPtr<const FCEBehaviorPose> Pose, TSharedPtr<const TArray<FName>> Bones) { BehaviorPose = MoveTemp(Pose); BehaviorBones = MoveTemp(Bones); }
+	/** The pose about to jump (a graph rebuilt, a transition cutting into a blend): fade from the one shown now over
+	 *  Seconds, and hold it meanwhile if no behaviour pose comes (a graph being built). */
+	void RequestPoseBlend(float Seconds) { PoseBlendSeconds = Seconds; ++PoseBlendRequest; }
 	/**
 	 * Body shape and face sculpt, applied to these bones' local transforms after animating: translation added (parent
 	 * space), rotation applied on top, scale multiplied. A bone listed twice gets both. Empty: none.
@@ -176,6 +183,8 @@ private:
 	/** Bumped by each Play, so the proxy notices a replay of the same clip. */
 	uint32 Request = 0;
 	float PlayRate = 1.f;
+	uint32 PoseBlendRequest = 0;
+	float PoseBlendSeconds = 0.f;
 	TSharedPtr<const FCEBehaviorPose> BehaviorPose;
 	TSharedPtr<const TArray<FName>> BehaviorBones;
 	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;

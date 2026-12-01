@@ -125,6 +125,8 @@ namespace
 	TAutoConsoleVariable<bool> CVarSandboxLog(TEXT("ce.AI.Log"), false, TEXT("Log NPCs' sandbox choices."));
 	TAutoConsoleVariable<float> CVarHeadMaxLag(TEXT("ce.Camera.HeadMaxLag"), 4.f,
 		TEXT("First person: the most cm the smoothed camera may trail the head (sitting down, leaning), so it never ends up behind the face."));
+	TAutoConsoleVariable<float> CVarHeadSmoothUpFast(TEXT("ce.Camera.HeadSmoothUpFast"), 0.12f,
+		TEXT("Seconds the first-person eye takes to follow a big change of the head's height (sneaking, standing up): the slow filter is for the gait's bob only."));
 	TAutoConsoleVariable<float> CVarHeadSmoothFurniture(TEXT("ce.Camera.HeadSmoothFurniture"), 0.04f,
 		TEXT("First person: seconds the camera takes to follow the head while getting into, using or leaving furniture (no gait to filter)."));
 	TAutoConsoleVariable<float> CVarFirstPersonBack(TEXT("ce.Player.FirstPersonBodyBack"), 0.f,
@@ -144,9 +146,11 @@ namespace
 	constexpr float CapsuleRadius = 34.f;
 	constexpr float CapsuleHalfHeight = 91.f;
 	constexpr float EyesAboveFeet = 170.f;
-	constexpr float WalkSpeed = 420.f;   // the game's default run
-	constexpr float SprintSpeed = 680.f;
-	constexpr float SneakSpeed = 230.f;  // the game's sneaking run
+	// Until the game's movement types are read (LoadMovementSpeeds): Player_Default_MT's run and sprint (373 and 500
+	// units/s) and NPC_Sneaking's run (205), the speeds the run and sneak clips travel at.
+	constexpr float WalkSpeed = 533.f;   // the game's default run
+	constexpr float SprintSpeed = 714.f;
+	constexpr float SneakSpeed = 293.f;  // the game's sneaking run
 	constexpr float FlySpeed = 900.f;
 	constexpr float FlySprintSpeed = 2400.f;
 	// Swimming: slower than walking; buoyant enough to float with the eyes just above the surface.
@@ -458,7 +462,11 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 			const bool bFurniture = FurnitureState != EFurnitureState::None;
 			const float Furniture = CVarHeadSmoothFurniture.GetValueOnGameThread();
 			const double Across = 1.0 - FMath::Exp(-DeltaTime / FMath::Max(0.005f, bFurniture ? Furniture : CVarHeadSmooth.GetValueOnGameThread()));
-			const double Up = 1.0 - FMath::Exp(-DeltaTime / FMath::Max(0.005f, bFurniture ? Furniture : CVarHeadSmoothUp.GetValueOnGameThread()));
+			// Up and down: the bob (a few cm) filtered slowly; a bigger change (sneaking down, standing up) followed fast.
+			const float Off = float(FMath::Abs(Head.Z - SmoothedHead.Z));
+			const float Big = FMath::Clamp((Off - 6.f) / 10.f, 0.f, 1.f); // (a run's bob stays under 6 cm)
+			const float UpTime = FMath::Lerp(CVarHeadSmoothUp.GetValueOnGameThread(), CVarHeadSmoothUpFast.GetValueOnGameThread(), Big);
+			const double Up = 1.0 - FMath::Exp(-DeltaTime / FMath::Max(0.005f, bFurniture ? Furniture : UpTime));
 			SmoothedHead.X += (Head.X - SmoothedHead.X) * Across;
 			SmoothedHead.Y += (Head.Y - SmoothedHead.Y) * Across;
 			SmoothedHead.Z += (Head.Z - SmoothedHead.Z) * Up;
@@ -951,11 +959,19 @@ void ACECharacter::BuildBehavior()
 {
 	Behavior.Reset();
 	BehaviorBones.Reset();
-	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(GetMesh()->GetAnimInstance())) Anim->SetBehaviorPose(nullptr, nullptr);
+	SeenBodyJumps = 0;
+	// The new graph starts from its first state: the body fades there from the pose it had (a rebuild on equipping,
+	// undressing or getting up was a snap, and a frame of rest pose while the graph was built).
+	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(GetMesh()->GetAnimInstance()))
+	{
+		Anim->RequestPoseBlend(0.3f);
+		Anim->SetBehaviorPose(nullptr, nullptr);
+	}
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
 	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (Data) LoadMovementSpeeds(*Data);
 	if (!Data || !Cache || BodySkeleton.IsEmpty() || !CVarBehavior.GetValueOnGameThread()) return;
 
 	// Players: the player archetype, relaxed (movement type) or unarmed (the weapon role with fists' keywords).
@@ -1249,6 +1265,11 @@ bool ACECharacter::EnsureFirstPersonGraph()
 	Runtime->SetBool(TEXT("IsPlayer"), true);
 	Runtime->SetInt(TEXT("iIsPlayer"), 1);
 	Runtime->SetSwapGraph(FirstPersonSubgraph);
+	if (FirstPerson.IsValid() && FirstPersonParts.Num() && FirstPersonParts[0])
+	{
+		if (UCEAnimInstance* Arms = Cast<UCEAnimInstance>(FirstPersonParts[0]->GetAnimInstance())) Arms->RequestPoseBlend(0.2f);
+	}
+	SeenFirstPersonJumps = 0;
 	FirstPerson = Runtime;
 	UE_LOG(LogCEWorld, Log, TEXT("Behaviour: first person %s, subgraph %s"), *Character->BehaviorFilename, *FirstPersonSubgraph);
 	return true;
@@ -1899,9 +1920,15 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	}
 	GetMesh()->SetRelativeLocationAndRotation(MeshAt, FRotator(0.0, 90.0 + BodyYaw, 0.0));
 
+	{
+		// Round the shortest way (a quarter turn from ahead to the right, not three quarters through behind).
+		const float Delta = FMath::Fmod(BehaviorDirection - DirectionShown + 1.5f, 1.f) - 0.5f;
+		DirectionShown = FMath::Fmod(DirectionShown + Delta * float(1.0 - FMath::Exp(-DeltaSeconds * 12.0)) + 1.f, 1.f);
+		SpeedShown = DeltaSeconds > 0.f ? FMath::FInterpTo(SpeedShown, Speed, DeltaSeconds, 8.f) : Speed;
+	}
 	B.SetFloat(TEXT("Speed"), Speed);
-	B.SetFloat(TEXT("SpeedSmoothed"), Speed);
-	B.SetFloat(TEXT("Direction"), bTurnToTravel ? 0.f : BehaviorDirection);
+	B.SetFloat(TEXT("SpeedSmoothed"), SpeedShown);
+	B.SetFloat(TEXT("Direction"), bTurnToTravel ? 0.f : DirectionShown);
 	B.SetFloat(TEXT("TurnDeltaSmoothed"), BehaviorTurn);
 
 	// Events on changes of state, as the game's movement sends them.
@@ -2049,6 +2076,15 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 
 	UpdateNafPart(B);
 	B.Update(DeltaSeconds);
+	if (B.GetDiscontinuities() != SeenBodyJumps)
+	{
+		SeenBodyJumps = B.GetDiscontinuities();
+		Anim.RequestPoseBlend(0.2f);
+		if (bFirstPersonShown && OwnerBodyParts.Num() && OwnerBodyParts[0])
+		{
+			if (UCEAnimInstance* Owned = Cast<UCEAnimInstance>(OwnerBodyParts[0]->GetAnimInstance())) Owned->RequestPoseBlend(0.2f);
+		}
+	}
 	TSharedRef<FCEBehaviorPose> Pose = MakeShared<FCEBehaviorPose>();
 	B.BuildPose(*Pose);
 	Anim.SetBehaviorPose(Pose, BehaviorBones);
@@ -2118,6 +2154,11 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		{
 			if (UCEAnimInstance* Arms = Cast<UCEAnimInstance>(FirstPersonParts[0]->GetAnimInstance()))
 			{
+				if (FirstPerson->GetDiscontinuities() != SeenFirstPersonJumps)
+				{
+					SeenFirstPersonJumps = FirstPerson->GetDiscontinuities();
+					Arms->RequestPoseBlend(0.15f);
+				}
 				TSharedRef<FCEBehaviorPose> FirstPose = MakeShared<FCEBehaviorPose>();
 				FirstPerson->BuildPose(*FirstPose);
 				Arms->SetBehaviorPose(FirstPose, FirstPersonBones);
@@ -3546,14 +3587,38 @@ void ACECharacter::JumpOrRise()
 bool ACECharacter::IsSprintingNow() const
 {
 	const UCharacterMovementComponent* Move = GetCharacterMovement();
-	return Move && Move->MaxWalkSpeed >= SprintSpeed && GetVelocity().Size2D() > WalkSpeed * 1.05f;
+	return Move && Move->MaxWalkSpeed >= SprintCm && GetVelocity().Size2D() > RunCm * 1.05f;
+}
+
+void ACECharacter::LoadMovementSpeeds(const FCEGameData& Data)
+{
+	// The game's movement types (MOVT SPED: per direction left, right, forward, back, each standing / walk / run /
+	// sprint, game units a second): the player's default for running and sprinting, NPC_Sneaking for sneaking (the
+	// game has no player sneak type of its own). The winning records, so mods that change them count.
+	auto Forward = [&Data](uint32 Id, int32 Column, float Default)
+	{
+		FRecordData R;
+		FString Error;
+		float V = 0.f;
+		if (Data.GetDatabase().Read(FFormKey(FName(TEXT("Fallout4.esm")), Id), R, Error) && R.Read(CEData::MakeTag("SPED"), (8 + Column) * 4, V) && V > 10.f)
+		{
+			return float(V * CEWorld::UnitsToCm);
+		}
+		return Default;
+	};
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	const bool bSprintingNow = Move->MaxWalkSpeed > RunCm + 1.f;
+	RunCm = Forward(0x0A02B9, 2, WalkSpeed);
+	SprintCm = FMath::Max(Forward(0x0A02B9, 3, SprintSpeed), RunCm);
+	Move->MaxWalkSpeedCrouched = Forward(0x018A58, 2, SneakSpeed);
+	Move->MaxWalkSpeed = bSprintingNow ? SprintCm : RunCm;
 }
 
 void ACECharacter::SetSprint(bool bOn)
 {
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	if (bOn && Move->bWantsToCrouch) UnCrouch(); // sprinting stands up, as in the game
-	Move->MaxWalkSpeed = bOn ? SprintSpeed : WalkSpeed;
+	Move->MaxWalkSpeed = bOn ? SprintCm : RunCm;
 	Move->MaxFlySpeed = bOn ? FlySprintSpeed : FlySpeed;
 	Move->MaxSwimSpeed = bOn ? SwimSprintSpeed : SwimSpeed;
 }
@@ -4074,7 +4139,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 		{
 			FVector ToGo = StepAsideTo - GetActorLocation();
 			ToGo.Z = 0.0;
-			if (ToGo.Size() > 15.0) AddMovementInput(ToGo.GetSafeNormal(), 0.28f);
+			if (ToGo.Size() > 15.0) AddMovementInput(ToGo.GetSafeNormal(), PaceInput(0.28f));
 			else StepAsideUntil = FMath::Min(StepAsideUntil, Now + 1.5); // there: hold a moment while they pass
 			return;
 		}
@@ -4306,7 +4371,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			float Pace = bGoing ? TravelPace : 0.28f;
 			if (bLastLeg && Distance < 60.0) Pace = 0.18f;
 			else if (bLastLeg && bGoing && Distance < 200.0) Pace = FMath::Min(Pace, 0.4f);
-			AddMovementInput(Dir, Pace);
+			AddMovementInput(Dir, PaceInput(Pace));
 			if (Activity == EActivity::Follow && FollowTarget.IsValid())
 			{
 				// Whom it follows moved on: after them, from here.

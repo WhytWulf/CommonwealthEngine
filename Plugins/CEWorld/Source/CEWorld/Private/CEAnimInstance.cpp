@@ -78,6 +78,16 @@ void FCEAnimInstanceProxy::PreUpdate(UAnimInstance* InAnimInstance, float DeltaS
 		}
 	}
 	Behavior = Instance->BehaviorPose;
+	if (Instance->PoseBlendRequest != SeenPoseBlendRequest)
+	{
+		SeenPoseBlendRequest = Instance->PoseBlendRequest;
+		if (LastPose.Num() && Instance->PoseBlendSeconds > 0.f)
+		{
+			// (A fade already going on starts from where it's got to: the last pose shown includes it.)
+			PoseSnapshot = LastPose;
+			SnapTime = SnapLeft = Instance->PoseBlendSeconds;
+		}
+	}
 	if (BehaviorBones != Instance->BehaviorBones)
 	{
 		BehaviorBones = Instance->BehaviorBones;
@@ -107,6 +117,8 @@ void FCEAnimInstanceProxy::Update(float DeltaSeconds)
 	Advance(Previous);
 	BlendLeft = FMath::Max(0.f, BlendLeft - DeltaSeconds);
 	if (BlendLeft <= 0.f) Previous = FPlaying();
+	SnapLeft = FMath::Max(0.f, SnapLeft - DeltaSeconds);
+	if (SnapLeft <= 0.f) PoseSnapshot.Reset();
 }
 
 void FCEAnimInstanceProxy::Map(FPlaying& Playing, const FReferenceSkeleton& RefSkeleton)
@@ -460,9 +472,31 @@ bool FCEAnimInstanceProxy::EvaluateAnimation(FPoseContext& Output)
 		Ref.SetNum(Output.Pose.GetNumBones());
 		for (const FCompactPoseBoneIndex Index : Output.Pose.ForEachBoneIndex()) Ref[Index.GetInt()] = Output.Pose[Index];
 		EvaluateBehavior(Behavior->Root, Bones, Ref, Pose, Animated, 0);
+		// After a jump: from the pose shown before it, eased.
+		if (SnapLeft > 0.f && SnapTime > 0.f && PoseSnapshot.Num() == Pose.Num())
+		{
+			const float L = FMath::Clamp(SnapLeft / SnapTime, 0.f, 1.f);
+			const double Old = double(L * L * (3.f - 2.f * L));
+			for (int32 i = 0; i < Pose.Num(); ++i)
+			{
+				FTransform& To = Pose[i];
+				const FTransform& From = PoseSnapshot[i];
+				To.SetTranslation(FMath::Lerp(To.GetTranslation(), From.GetTranslation(), Old));
+				To.SetRotation(FQuat::Slerp(To.GetRotation(), From.GetRotation(), Old));
+				To.SetScale3D(FMath::Lerp(To.GetScale3D(), From.GetScale3D(), Old));
+			}
+		}
 		for (const FCompactPoseBoneIndex Index : Output.Pose.ForEachBoneIndex()) Output.Pose[Index] = Pose[Index.GetInt()];
+		LastPose = MoveTemp(Pose);
 		return true;
 	}
+	// No behaviour pose for a moment (the graph being rebuilt): the last one holds while the fade lasts, not the rest pose.
+	if (SnapLeft > 0.f && PoseSnapshot.Num() == Output.Pose.GetNumBones())
+	{
+		for (const FCompactPoseBoneIndex Index : Output.Pose.ForEachBoneIndex()) Output.Pose[Index] = PoseSnapshot[Index.GetInt()];
+		return true;
+	}
+	LastPose.Reset();
 	if (!Pose(Current, Output)) return true; // rest pose
 	if (Previous.Clip.IsValid() && BlendTime > 0.f && BlendLeft > 0.f)
 	{

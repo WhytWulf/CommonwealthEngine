@@ -200,7 +200,7 @@ bool ACECharacter::TickLurk(float DeltaSeconds, double Now, ACECharacter* Target
 	if (!Dir.IsNearlyZero())
 	{
 		SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Dir.Rotation().Yaw), 300.f * DeltaSeconds), 0.0));
-		AddMovementInput(Dir, 0.4f);
+		AddMovementInput(Dir, PaceInput(0.4f));
 	}
 	return true;
 }

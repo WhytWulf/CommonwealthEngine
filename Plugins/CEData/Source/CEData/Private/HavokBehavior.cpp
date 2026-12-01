@@ -193,6 +193,9 @@ namespace
 				{
 					Tr.BlendDuration = P.Get<float>(Effect + EffectDuration);
 					Tr.BlendFlags = P.Get<int16>(Effect + EffectFlags);
+					// (flags, then endMode and blendCurve, a byte each.)
+					const int8 Curve = P.Get<int8>(Effect + EffectFlags + 3);
+					Tr.BlendCurve = Curve >= 0 && Curve <= 3 ? Curve : 0;
 				}
 				const int32 Condition = P.Pointer(T + 40);
 				if (Condition != INDEX_NONE) Tr.Condition = P.String(Condition + ConditionText);

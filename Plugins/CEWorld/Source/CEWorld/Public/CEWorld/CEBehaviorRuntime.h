@@ -127,6 +127,9 @@ public:
 	 * in place of the graph's placeholder clip); null for the placeholder. Taken when such a clip next starts.
 	 */
 	void SetDynamicAnimation(TSharedPtr<const FCEAnimClip> Clip) { DynamicAnimation = MoveTemp(Clip); }
+	/** Counts the times the pose jumped rather than blended (a transition cutting into one still blending, a graph swap
+	 *  over one still fading): whoever shows the pose cross-fades from the last one shown when it changes. */
+	uint32 GetDiscontinuities() const { return Discontinuities; }
 	/** Is a dynamic animation generator's clip playing (an idle under way)? Its clip, length and time if so. */
 	bool GetPlayingDynamicClip(TSharedPtr<const FCEAnimClip>& OutClip, float& OutTime) const;
 	/** Puts the playing dynamic animation at a time (seconds; NAF scenes keep their actors' clips in step). False if none plays. */
@@ -190,6 +193,8 @@ private:
 		int32 State = INDEX_NONE;
 		int32 FromState = INDEX_NONE;
 		float BlendTime = 0.f, BlendLeft = 0.f;
+		/** The transition's blend curve (FHkbTransition::BlendCurve). */
+		int8 BlendCurve = 0;
 		/** PoseSerial when State was entered: equal to the current one, no pose has shown it, so nothing blends out of it. */
 		int32 StateSince = -1;
 		/** PoseSerial of the update that last advanced it: a node several parents share (a robot's idle clip under its
@@ -233,6 +238,7 @@ private:
 	float SwapBlendTime = 0.f, SwapBlendLeft = 0.f;
 	/** Counts updates; a state entered in the current one hasn't been shown in a pose yet (see FNodeState::StateSince). */
 	int32 PoseSerial = 0;
+	uint32 Discontinuities = 0;
 	FString RootPath;
 	TMap<FName, double> Values;
 	TMap<FString, TArray<float>> CharacterBoneWeights;

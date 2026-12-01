@@ -61,6 +61,8 @@ struct CEDATA_API FHkbTransition
 	float BlendDuration = 0.f;
 	/** Blending effect flags (2 = sync the generators). */
 	int16 BlendFlags = 0;
+	/** Its blend curve: 0 smooth (ease in and out), 1 linear, 2 linear to smooth, 3 smooth to linear. */
+	int8 BlendCurve = 0;
 	/** Condition, if any (hkbExpressionCondition / hkbStringCondition text). */
 	FString Condition;
 	/** Trigger interval: the transition may only fire between EnterEvent/EnterTime and ExitEvent/ExitTime. */

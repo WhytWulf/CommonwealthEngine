@@ -140,6 +140,7 @@ void FCEBehaviorRuntime::SetSwapGraph(const FString& DataPath)
 	if (Old != INDEX_NONE && Old != SwapGraph) Deactivate({ Old, Graphs[Old].Data->Root });
 	if (Old != INDEX_NONE && Old != SwapGraph && SwapBlendDuration > 0.f)
 	{
+		if (PreviousSwapGraph != INDEX_NONE && SwapBlendLeft > 0.f) ++Discontinuities; // the one fading out is dropped
 		PreviousSwapGraph = Old;
 		SwapBlendTime = SwapBlendLeft = SwapBlendDuration;
 	}
@@ -631,9 +632,12 @@ bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
 			// No blend out of a state no pose has shown yet (entered this update, e.g. a graph's start state the
 			// event that activated it leaves at once): blending from it would flash a pose that was never there.
 			const bool bShown = S.StateSince != PoseSerial;
+			// Cutting into a blend still going: the mix shown so far is dropped for the old state alone (a pop).
+			if (bShown && S.FromState != INDEX_NONE && S.BlendLeft > 0.f && OldGenerator != NewGenerator) ++Discontinuities;
 			const bool bBlend = bShown && T.BlendDuration > 0.f && OldGenerator != NewGenerator && OldGenerator != INDEX_NONE;
 			S.FromState = bBlend ? Old : INDEX_NONE;
 			S.BlendTime = S.BlendLeft = bBlend ? T.BlendDuration : 0.f;
+			S.BlendCurve = T.BlendCurve;
 			if (!bBlend && OldGenerator != NewGenerator && OldGenerator != INDEX_NONE) Deactivate({ R.Graph, OldGenerator });
 			S.State = To;
 			S.StateSince = PoseSerial;
@@ -917,7 +921,10 @@ int32 FCEBehaviorRuntime::Build(FRef R, FCEBehaviorPose& Out) const
 		if (!N.States.IsValidIndex(S.State) || N.States[S.State].Generator == INDEX_NONE) return RefPose();
 		const FRef Current{ R.Graph, N.States[S.State].Generator };
 		if (!N.States.IsValidIndex(S.FromState) || N.States[S.FromState].Generator == INDEX_NONE || S.BlendTime <= 0.f) return Build(Current, Out);
-		const float Old = FMath::Clamp(S.BlendLeft / S.BlendTime, 0.f, 1.f);
+		// Havok's blend curves over the transition's progress (smooth, the default, eases in and out).
+		const float T = 1.f - FMath::Clamp(S.BlendLeft / S.BlendTime, 0.f, 1.f);
+		const float In = S.BlendCurve == 1 ? T : S.BlendCurve == 2 ? 1.f - FMath::Square(1.f - T) : S.BlendCurve == 3 ? T * T : T * T * (3.f - 2.f * T);
+		const float Old = 1.f - In;
 		return Combine(EKind::Blend, { { Current, 1.f - Old, nullptr }, { FRef{ R.Graph, N.States[S.FromState].Generator }, Old, nullptr } });
 	}
 	case EHkbNodeType::Blender:
@@ -954,7 +961,8 @@ int32 FCEBehaviorRuntime::Build(FRef R, FCEBehaviorPose& Out) const
 			if (!Graphs.IsValidIndex(SwapGraph)) return RefPose();
 			const FRef Current{ SwapGraph, Graphs[SwapGraph].Data->Root };
 			if (!Graphs.IsValidIndex(PreviousSwapGraph) || SwapBlendLeft <= 0.f || SwapBlendTime <= 0.f) return Build(Current, Out);
-			const float Old = FMath::Clamp(SwapBlendLeft / SwapBlendTime, 0.f, 1.f);
+			const float Linear = FMath::Clamp(SwapBlendLeft / SwapBlendTime, 0.f, 1.f);
+			const float Old = Linear * Linear * (3.f - 2.f * Linear); // eased
 			return Combine(EKind::Blend, { { Current, 1.f - Old, nullptr }, { FRef{ PreviousSwapGraph, Graphs[PreviousSwapGraph].Data->Root }, Old, nullptr } });
 		}
 		return N.Child != INDEX_NONE ? Build({ R.Graph, N.Child }, Out) : RefPose();

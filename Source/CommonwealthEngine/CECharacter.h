@@ -1274,7 +1274,18 @@ private:
 	float VanityShown = 0.f;
 	/** A NAF scene's free camera (the player's own, in the scene): the mouse turns it round the scene, the movement
 	 *  keys (and E/Q, space/C) carry it about. Starts behind the player each scene. */
+	/** Run and sprint speeds (cm/s), the game's movement types' (LoadMovementSpeeds); sneaking is MaxWalkSpeedCrouched. */
+	float RunCm = 533.f, SprintCm = 714.f;
+	void LoadMovementSpeeds(const class FCEGameData& Data);
+	/** NPC paces are tuned as fractions of a 420 cm/s run (0.28: the walk clip's speed): the input scale for one now
+	 *  the run is the game's own; a full run (1) stays the run. */
+	float PaceInput(float Pace) const { return Pace >= 1.f ? 1.f : FMath::Min(1.f, Pace * 420.f / FMath::Max(RunCm, 1.f)); }
+	/** Direction (a fraction of a turn) and speed as the graph is given them: eased, so a change of keys turns the
+	 *  legs' directional blend round rather than snapping it, and the smoothed speed is smooth. */
+	float DirectionShown = 0.f, SpeedShown = 0.f;
 	bool bSceneCam = false;
+	/** The graphs' jump counts last seen (FCEBehaviorRuntime::GetDiscontinuities): the pose cross-fades on a change. */
+	uint32 SeenBodyJumps = 0, SeenFirstPersonJumps = 0;
 	float SceneCamYaw = 0.f, SceneCamPitch = -10.f;
 	FVector SceneCamOffset = FVector::ZeroVector;
 	bool IsSceneCamera() const;
