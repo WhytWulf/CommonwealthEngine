@@ -5,6 +5,30 @@
 #include "CEData/DataVfs.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/LoadOrder.h"
+#include "CEData/RecordFilter.h"
+#include "HAL/CriticalSection.h"
+
+/** What scripts have added to leveled lists (LeveledItem/LeveledActor.AddForm), laid into the lists as they are read,
+ *  so every spawn and loot roll draws from them. Set from the game thread, read from any. */
+class CEWORLD_API FCELeveledInjections : public IRecordFilter
+{
+public:
+	struct FEntry
+	{
+		FFormKey Form;
+		int32 Level = 1;
+		int32 Count = 1;
+		friend FArchive& operator<<(FArchive& Ar, FEntry& E) { return Ar << E.Form << E.Level << E.Count; }
+	};
+	void Set(const TMap<FFormKey, TArray<FEntry>>& Lists);
+	/** Unleveled World's UnlevelInjections: what scripts add comes in at level 1. */
+	bool bUnlevel = false;
+	virtual void Apply(const FFormDatabase& Database, FRecordData& Record) const override;
+
+private:
+	mutable FCriticalSection Lock;
+	TSharedPtr<const TMap<FFormKey, TArray<FEntry>>> Lists;
+};
 
 /**
  * Everything read from the player's install that the world needs: load
@@ -63,6 +87,13 @@ public:
 	const FLoadOrder& GetLoadOrder() const { return LoadOrder; }
 	const FFormDatabase& GetDatabase() const { return Database; }
 	const FDataVfs& GetVfs() const { return Vfs; }
+	/** Whether an F4SE plugin is installed (Data/F4SE/Plugins/<Dll>). What a DLL mod does that the engine has built in
+	 *  is done only when its DLL is there, as in the game. */
+	bool HasF4sePlugin(const FString& Dll) const;
+	/** A DLL mod's ini (Data/F4SE/Plugins/<File>) as "section.key" (lower case) -> value; empty if it has none. */
+	TMap<FString, FString> ReadF4sePluginIni(const FString& File) const;
+	/** Scripts' leveled list additions (kept by the script subsystem, which sets them here). */
+	FCELeveledInjections& GetLeveledInjections() const { return *LeveledInjections; }
 	/** The game's own Data folder (under the mods), for files read by path that a mod's version can't stand in for. */
 	const FString& GetGameDataDir() const { return GameDataDir; }
 	/** The idle trees (every IDLE read and ordered), built on first use. */
@@ -124,8 +155,11 @@ private:
 	mutable TSharedPtr<TMap<FString, FString>> Translations;
 	/** The loaded plugin a LooksMenu folder is named for (its name as loaded), or None. */
 	FName LoadedPlugin(const FString& Folder) const;
+	mutable FCriticalSection PluginIniLock;
+	mutable TMap<FString, TMap<FString, FString>> PluginInis;
 	mutable FCriticalSection IdleTreeLock;
 	mutable TSharedPtr<class FCEIdleTree> IdleTree;
+	TSharedRef<FCELeveledInjections> LeveledInjections = MakeShared<FCELeveledInjections>();
 	FLoadOrder LoadOrder;
 	FFormDatabase Database;
 	FDataVfs Vfs;

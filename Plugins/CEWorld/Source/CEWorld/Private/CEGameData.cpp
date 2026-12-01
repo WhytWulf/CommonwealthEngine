@@ -3,6 +3,8 @@
 #include "CEData/BaseObjectSwap.h"
 #include "CEData/RecordPatcher.h"
 #include "CEData/SpidDistributor.h"
+#include "CEData/RecordFilter.h"
+#include "CEData/RecordEdit.h"
 #include "CEData/FaceBoneRegions.h"
 #include "CEData/LooksMenuOverlays.h"
 #include "CEData/LooksMenuBody.h"
@@ -174,6 +176,42 @@ FString FCEGameData::SavedDirFor(const FSource& Source)
 bool FCEGameData::FSource::Open(FMo2Instance& Out, FString& OutError) const
 {
 	return !Mo2Instance.IsEmpty() && !bBaseGameOnly ? FMo2Instance::Load(Mo2Instance, Mo2Profile, Out, OutError) : FMo2Instance::LoadPlainGame(GameDir, Out, OutError);
+}
+
+namespace
+{
+	/** Unleveled World (GLXRM_UnleveledWorld.dll): leveled item and NPC lists' entries all from level 1, encounter zones
+	 *  from level 1 and/or up to 127, as its ini says. */
+	class FUnleveledWorld : public IRecordFilter
+	{
+	public:
+		bool bItems = true, bCharacters = true, bZoneMin = false, bZoneMax = true;
+
+		virtual void Apply(const FFormDatabase&, FRecordData& R) const override
+		{
+			using CEData::MakeTag;
+			if ((bItems && R.Type == MakeTag("LVLI")) || (bCharacters && R.Type == MakeTag("LVLN")))
+			{
+				// LVLO: level (u16) first.
+				for (const FRecordData::FField& F : R.Fields)
+				{
+					if (F.Tag != MakeTag("LVLO") || F.Size < 2) continue;
+					const uint16 One = 1;
+					FMemory::Memcpy(R.Data.GetData() + F.Offset, &One, 2);
+				}
+			}
+			else if (R.Type == MakeTag("ECZN") && (bZoneMin || bZoneMax))
+			{
+				// DATA: owner, location, rank (i8), min level (i8, 9), flags (u8), max level (i8, 11).
+				for (const FRecordData::FField& F : R.Fields)
+				{
+					if (F.Tag != MakeTag("DATA") || F.Size < 12) continue;
+					if (bZoneMin) R.Data[F.Offset + 9] = 1;
+					if (bZoneMax) R.Data[F.Offset + 11] = 127;
+				}
+			}
+		}
+	};
 }
 
 TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutError, TFunction<void(const FString&)> OnStatus)
@@ -373,6 +411,23 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 		}
 	}
 
+	if (Data->HasF4sePlugin(TEXT("GLXRM_UnleveledWorld.dll")))
+	{
+		const TMap<FString, FString> Ini = Data->ReadF4sePluginIni(TEXT("GLXRM_UnleveledWorld.ini"));
+		auto Flag = [&Ini](const TCHAR* Key, bool bDefault) { const FString* V = Ini.Find(FString(TEXT("general.")) + Key); return V ? V->ToBool() : bDefault; };
+		TSharedRef<FUnleveledWorld> Unleveled = MakeShared<FUnleveledWorld>();
+		Unleveled->bItems = Flag(TEXT("unlevelitems"), true);
+		Unleveled->bCharacters = Flag(TEXT("unlevelcharacters"), true);
+		Unleveled->bZoneMin = Flag(TEXT("unlevelzoneminlevel"), false);
+		Unleveled->bZoneMax = Flag(TEXT("unlevelzonemaxlevel"), true);
+		Data->LeveledInjections->bUnlevel = Flag(TEXT("unlevelinjections"), true);
+		UE_LOG(LogCEWorld, Log, TEXT("Unleveled World: items %d, characters %d, script injections %d, zone min %d, zone max %d"), Unleveled->bItems, Unleveled->bCharacters,
+			Data->LeveledInjections->bUnlevel, Unleveled->bZoneMin, Unleveled->bZoneMax);
+		Data->Database.AddRecordFilter(Unleveled);
+	}
+	// What scripts add to leveled lists, after everything else (Unleveled World flattens them by its own setting).
+	Data->Database.AddRecordFilter(Data->LeveledInjections);
+
 	// Everything left out or read in part, so a broken load order explains itself instead of failing.
 	for (const FLoadOrderIssue& Issue : Data->LoadOrder.GetIssues())
 	{
@@ -399,6 +454,80 @@ const FCEIdleTree& FCEGameData::GetIdleTree() const
 		IdleTree = Tree;
 	}
 	return *IdleTree;
+}
+
+void FCELeveledInjections::Set(const TMap<FFormKey, TArray<FEntry>>& InLists)
+{
+	TSharedPtr<const TMap<FFormKey, TArray<FEntry>>> Copy;
+	if (!InLists.IsEmpty()) Copy = MakeShared<const TMap<FFormKey, TArray<FEntry>>>(InLists);
+	FScopeLock Guard(&Lock);
+	Lists = MoveTemp(Copy);
+}
+
+void FCELeveledInjections::Apply(const FFormDatabase&, FRecordData& R) const
+{
+	using CEData::MakeTag;
+	if (R.Type != MakeTag("LVLI") && R.Type != MakeTag("LVLN")) return;
+	TSharedPtr<const TMap<FFormKey, TArray<FEntry>>> Snapshot;
+	{
+		FScopeLock Guard(&Lock);
+		Snapshot = Lists;
+	}
+	const TArray<FEntry>* Added = Snapshot ? Snapshot->Find(R.Form) : nullptr;
+	if (!Added || Added->IsEmpty()) return;
+	FRecordEdit E(R);
+	for (const FEntry& Entry : *Added)
+	{
+		if (E.Num(MakeTag("LVLO")) >= 255) break;
+		const uint32 Id = E.Encode(Entry.Form);
+		if (!Id) continue;
+		// LVLO: level (u16), 2 unused, the form, count (u16), chance none (u8), 1 unused.
+		TArray<uint8> B;
+		B.SetNumZeroed(12);
+		const uint16 Level = uint16(bUnlevel ? 1 : FMath::Clamp(Entry.Level, 1, 0xFFFF));
+		const uint16 Count = uint16(FMath::Clamp(Entry.Count, 1, 0xFFFF));
+		FMemory::Memcpy(B.GetData(), &Level, 2);
+		FMemory::Memcpy(B.GetData() + 4, &Id, 4);
+		FMemory::Memcpy(B.GetData() + 8, &Count, 2);
+		E.Fields.Insert(TPair<uint32, TArray<uint8>>(MakeTag("LVLO"), MoveTemp(B)), E.InsertAfterLast(MakeTag("LVLO"), MakeTag("COED")));
+		E.bChanged = true;
+	}
+	if (E.bChanged) E.SetCount(MakeTag("LLCT"), MakeTag("LVLO"), 1);
+	E.Commit();
+}
+
+bool FCEGameData::HasF4sePlugin(const FString& Dll) const
+{
+	return Vfs.Exists(TEXT("f4se/plugins/") + Dll);
+}
+
+TMap<FString, FString> FCEGameData::ReadF4sePluginIni(const FString& File) const
+{
+	FScopeLock Guard(&PluginIniLock);
+	if (const TMap<FString, FString>* Cached = PluginInis.Find(File.ToLower())) return *Cached;
+	TMap<FString, FString>& Out = PluginInis.Add(File.ToLower());
+	TArray64<uint8> Bytes;
+	FString Error;
+	if (!Vfs.ReadFile(TEXT("f4se/plugins/") + File, Bytes, Error)) return Out;
+	FUTF8ToTCHAR Text(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), int32(Bytes.Num()));
+	TArray<FString> Lines;
+	FString(Text.Length(), Text.Get()).ParseIntoArrayLines(Lines);
+	FString Section;
+	for (FString Line : Lines)
+	{
+		Line.RemoveFromStart(TEXT("\xFEFF"));
+		Line.TrimStartAndEndInline();
+		if (Line.IsEmpty() || Line.StartsWith(TEXT(";")) || Line.StartsWith(TEXT("#"))) continue;
+		if (Line.StartsWith(TEXT("[")) && Line.EndsWith(TEXT("]"))) { Section = Line.Mid(1, Line.Len() - 2).TrimStartAndEnd().ToLower(); continue; }
+		FString Key, Value;
+		if (!Line.Split(TEXT("="), &Key, &Value)) continue;
+		int32 Comment;
+		if (Value.FindChar(TEXT(';'), Comment)) Value.LeftInline(Comment);
+		Value.TrimStartAndEndInline();
+		Value.TrimQuotesInline();
+		Out.Add(Section + TEXT(".") + Key.TrimStartAndEnd().ToLower(), Value);
+	}
+	return Out;
 }
 
 FString FCEGameData::GetText(const FRecordData& Record, uint32 Tag) const

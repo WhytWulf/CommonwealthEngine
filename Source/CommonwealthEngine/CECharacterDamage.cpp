@@ -158,6 +158,7 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 	// ---- the attacker's side: everything that scales what it deals
 	float Mult = 1.f;
 	bool bSneak = false, bCrit = false;
+	float SneakMult = 1.f;
 	FString Factors;
 	auto Note = [&Factors](const TCHAR* What, float By) { if (By != 1.f) Factors += FString::Printf(TEXT(" %s x%.2f"), What, By); };
 	auto ScaleBy = [&](uint8 EntryPoint, const TCHAR* What)
@@ -201,6 +202,7 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 			Mult *= Sneak;
 			Note(TEXT("sneak"), Sneak);
 			bSneak = true;
+			SneakMult = Sneak;
 		}
 		// A critical: one asked for (VATS's, `crit`), else the chance perks and chems give (Mod My Critical Hit Chance on
 		// the attacker, Mod Enemy Critical Hit Chance on this one; percent). Its damage: the weapon's critical multiplier
@@ -288,12 +290,21 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 			bSneak ? TEXT(" (sneak attack)") : TEXT(""), *Detail, HealthDamage, RadsTaken);
 	}
 	ACEPlayerController* SourcePC = bAttacker && !Source->IsNpc() ? Cast<ACEPlayerController>(Source->GetController()) : nullptr;
+	// The game's notices for the attacker (its sSuccessfulSneakAttack* and sCriticalStrike texts), unless No Attack
+	// Messages (GLXRM_NoAttackMessages.dll) is installed.
+	if (SourcePC && (bSneak || bCrit) && Scripts)
+	{
+		const TSharedPtr<const FCEGameData> Game = Scripts->GameData();
+		if (Game && Game->HasF4sePlugin(TEXT("GLXRM_NoAttackMessages.dll"))) SourcePC = nullptr;
+	}
+	auto Text = [Scripts](const TCHAR* Name, const TCHAR* Fallback) { const FString T = Scripts ? Scripts->GetGameSettingString(Name) : FString(); return T.IsEmpty() ? FString(Fallback) : T; };
 	if (bSneak)
 	{
 		Source->Alert(this, 0.6f);
-		if (SourcePC) SourcePC->ClientNotification(TEXT("Sneak attack!"));
+		if (SourcePC) SourcePC->ClientNotification(FString::Printf(TEXT("%s %.1f%s"), *Text(TEXT("sSuccessfulSneakAttackMain"), TEXT("Sneak attack!")), SneakMult,
+			*Text(TEXT("sSuccessfulSneakAttackEnd"), TEXT("x damage"))));
 	}
-	if (bCrit && SourcePC) SourcePC->ClientNotification(TEXT("Critical hit!"));
+	if (bCrit && SourcePC) SourcePC->ClientNotification(Text(TEXT("sCriticalStrike"), TEXT("Critical hit!")));
 	if (RadsTaken > 0.f && Scripts)
 	{
 		Scripts->SetActorCurrentValue(Me, RadsValue, Scripts->GetActorValue(Me, RadsValue) + RadsTaken);

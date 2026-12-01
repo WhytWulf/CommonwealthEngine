@@ -342,8 +342,29 @@ bool ACECharacter::ForgivesHit(ACECharacter& Source, bool bCount)
 	// A player's teammate (a companion) and the players: allies, both ways.
 	const bool bTeammate = Scripts && ((!Source.IsNpc() && Scripts->IsPlayerTeammate(GetScriptReference()))
 		|| (!IsNpc() && Scripts->IsPlayerTeammate(Source.GetScriptReference())));
-	const bool bAlly = bFollows || bTeammate || R == EFactionReaction::Ally;
-	if (!bAlly && R != EFactionReaction::Friend)
+	bool bAlly = bFollows || bTeammate || R == EFactionReaction::Ally;
+	bool bFriend = R == EFactionReaction::Friend;
+	// Simple Offence Suppression (po3_SimpleOffenceSuppressionF4.dll): a neutral one the player hits counts as a friend
+	// (or an ally, by its ini) for that, so a stray bullet doesn't turn it at once; creatures by its ini.
+	if (!bAlly && !bFriend && R == EFactionReaction::Neutral && !Source.IsNpc() && Scripts)
+	{
+		const TSharedPtr<const FCEGameData> Data = Scripts->GameData();
+		if (Data && Data->HasF4sePlugin(TEXT("po3_SimpleOffenceSuppressionF4.dll")))
+		{
+			const TMap<FString, FString> Ini = Data->ReadF4sePluginIni(TEXT("po3_SimpleOffenceSuppression.ini"));
+			auto Value = [&Ini](const TCHAR* Key, const TCHAR* Default) { const FString* V = Ini.Find(FString(TEXT("settings.")) + Key); return V ? *V : FString(Default); };
+			const bool bCombatNow = CombatTarget.IsValid() || Source.CombatTarget.IsValid();
+			const bool bCreature = !IsTactician();
+			if (!(bCreature && Value(TEXT("bdisablecreatureoffencesuppression"), TEXT("true")).ToBool())
+				&& (!Value(TEXT("bonlycombat"), TEXT("false")).ToBool() || bCombatNow))
+			{
+				if (Value(TEXT("bignorefriendlyfire"), TEXT("false")).ToBool()) return true;
+				if (FCString::Atoi(*Value(TEXT("isuppressionmode"), TEXT("0"))) == 1) bAlly = true;
+				else bFriend = true;
+			}
+		}
+	}
+	if (!bAlly && !bFriend)
 	{
 		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: hit by %s, no friend (reaction %d, activity %d)"), *GetScriptReference().ToString(), *Source.GetScriptReference().ToString(), int32(R), int32(Activity));
 		return false;

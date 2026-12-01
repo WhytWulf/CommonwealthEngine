@@ -379,11 +379,24 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		for (const FFormKey& F : ListForms(FormOf(C.Self))) Array->Items.Add(FormValue(F, TEXT("Form")));
 		C.Result = SV::MakeArray(Array);
 	});
-	// Leveled lists: what scripts add is kept (nothing draws from leveled lists yet).
+	// Leveled lists: what scripts add (form, level, count) is laid into the list wherever it's read (spawns, loot).
 	for (const TCHAR* Leveled : { TEXT("LeveledItem"), TEXT("LeveledActor") })
 	{
-		V.RegisterNative(Leveled, TEXT("AddForm"), [this](FNativeCall& C) { if (!ArgForm(C, 0).IsNull()) State->ListAdded.FindOrAdd(FormOf(C.Self)).Add(ArgForm(C, 0)); });
-		V.RegisterNative(Leveled, TEXT("Revert"), [this](FNativeCall& C) { State->ListAdded.Remove(FormOf(C.Self)); });
+		V.RegisterNative(Leveled, TEXT("AddForm"), [this](FNativeCall& C)
+		{
+			const FFormKey Form = ArgForm(C, 0);
+			if (Form.IsNull()) return;
+			FCELeveledInjections::FEntry Entry;
+			Entry.Form = Form;
+			Entry.Level = C.Args.Num() > 1 ? FMath::Max(1, C.Args[1].AsInt()) : 1;
+			Entry.Count = C.Args.Num() > 2 ? FMath::Max(1, C.Args[2].AsInt()) : 1;
+			State->LeveledAdded.FindOrAdd(FormOf(C.Self)).Add(Entry);
+			State->PushLeveledAdded();
+		});
+		V.RegisterNative(Leveled, TEXT("Revert"), [this](FNativeCall& C)
+		{
+			if (State->LeveledAdded.Remove(FormOf(C.Self))) State->PushLeveledAdded();
+		});
 	}
 
 	// ---------------------------------------------------------------- Message: a notification, or a message box the player answers

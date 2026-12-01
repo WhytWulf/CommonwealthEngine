@@ -10,6 +10,7 @@
 #include "CEScript/ScriptVM.h"
 #include "CEWorld/CEQuests.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEGameData.h"
 
 class FCEGameData;
 
@@ -57,6 +58,10 @@ struct FCEScriptState
 
 	TMap<FFormKey, float> Globals;
 	TMap<FFormKey, TArray<FFormKey>> ListAdded;
+	/** Leveled lists: what LeveledItem/LeveledActor.AddForm added (level, count), laid into them as they're read. */
+	TMap<FFormKey, TArray<FCELeveledInjections::FEntry>> LeveledAdded;
+	/** Hands LeveledAdded to the game data's record reading (after it changes, a load, a new game). */
+	void PushLeveledAdded() const { if (Data) Data->GetLeveledInjections().Set(LeveledAdded); }
 	/** Actor values on references: current values, and base values set by scripts. */
 	TMap<FFormKey, TMap<FFormKey, float>> Values;
 	TMap<FFormKey, TMap<FFormKey, float>> BaseValues;

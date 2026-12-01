@@ -12,6 +12,7 @@
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEGameData.h"
 
 namespace
 {
@@ -195,6 +196,37 @@ void ACECharacter::SetProgression(const FCEProgression& In)
 	UpdatePlayerHealth();
 }
 
+namespace
+{
+	/** Perk points a level gives. PerkPointsPerLevel (pppl.dll): its pppl.ini's "level = points" lines (the closest
+	 *  lower level's applies; fractions add up over the levels), 2 a level without one. Otherwise the game's one. */
+	int32 PerkPointsForLevel(const FCEGameData* Data, int32 Level)
+	{
+		if (!Data || Level < 2 || !Data->HasF4sePlugin(TEXT("pppl.dll"))) return 1;
+		TArray<TPair<int32, float>> Steps;
+		for (const TPair<FString, FString>& Pair : Data->ReadF4sePluginIni(TEXT("pppl.ini")))
+		{
+			FString Key = Pair.Key;
+			if (!Key.RemoveFromStart(TEXT("points.")) || !Key.IsNumeric()) continue;
+			Steps.Emplace(FCString::Atoi(*Key), FMath::Clamp(FCString::Atof(*Pair.Value), 0.f, 255.f));
+		}
+		if (Steps.IsEmpty()) Steps.Emplace(2, 2.f);
+		Steps.Sort([](const TPair<int32, float>& A, const TPair<int32, float>& B) { return A.Key < B.Key; });
+		auto Total = [&Steps](int32 UpTo)
+		{
+			double Sum = 0.0;
+			for (int32 L = 2; L <= UpTo; ++L)
+			{
+				float Rate = 0.f;
+				for (const TPair<int32, float>& Step : Steps) if (Step.Key <= L) Rate = Step.Value;
+				Sum += Rate;
+			}
+			return int32(FMath::FloorToDouble(Sum + 1e-6));
+		};
+		return Total(Level) - Total(Level - 1);
+	}
+}
+
 void ACECharacter::AwardXP(float Amount, const ACECharacter* Victim)
 {
 	if (!HasAuthority() || IsNpc() || Amount <= 0.f) return;
@@ -212,7 +244,7 @@ void ACECharacter::AwardXP(float Amount, const ACECharacter* Victim)
 	while (Progression.Level < 1000 && Progression.XP >= XPForLevel(Progression.Level + 1, Scripts))
 	{
 		++Progression.Level;
-		++Progression.PerkPoints;
+		Progression.PerkPoints += PerkPointsForLevel(Scripts ? Scripts->GameData().Get() : nullptr, Progression.Level);
 		++Levels;
 	}
 	++ProgressionRevision;

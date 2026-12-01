@@ -3,7 +3,7 @@
 #include "CEData/FormDatabase.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
-#include "RecordEdit.h"
+#include "CEData/RecordEdit.h"
 
 using CEData::MakeTag;
 

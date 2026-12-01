@@ -13,7 +13,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 14;
+	constexpr uint32 SubsystemVersion = 15;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -142,6 +142,7 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	Ar << S.ShownOutfits;
 	Ar << S.PluginValues;
 	Ar << S.InContainer;
+	Ar << S.LeveledAdded;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -319,6 +320,20 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	if (Version >= 12) Ar << S.ShownOutfits;
 	if (Version >= 13) Ar << S.PluginValues;
 	if (Version >= 14) Ar << S.InContainer;
+	if (Version >= 15) Ar << S.LeveledAdded;
+	else if (State->Data)
+	{
+		// Older saves kept leveled list additions with the form lists', without level or count.
+		for (auto It = S.ListAdded.CreateIterator(); It; ++It)
+		{
+			const FFormDatabase::FLocation* Location = State->Data->GetDatabase().Find(It.Key());
+			if (!Location || (Location->Type != CEData::MakeTag("LVLI") && Location->Type != CEData::MakeTag("LVLN"))) continue;
+			TArray<FCELeveledInjections::FEntry>& Into = S.LeveledAdded.FindOrAdd(It.Key());
+			for (const FFormKey& Form : It.Value()) { FCELeveledInjections::FEntry E; E.Form = Form; Into.Add(E); }
+			It.RemoveCurrent();
+		}
+	}
+	State->PushLeveledAdded();
 	++ItemModsRevision;
 	OnBrokenLightsReset.Broadcast();
 

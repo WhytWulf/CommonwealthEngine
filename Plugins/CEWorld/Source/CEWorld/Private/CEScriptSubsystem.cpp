@@ -111,6 +111,7 @@ bool UCEScriptSubsystem::EnsureVM()
 	VM->RegisterCoreNatives();
 	if (!State) State = MakeShared<FCEScriptState>();
 	State->Data = Data;
+	State->PushLeveledAdded();
 	RegisterGameNatives();
 	RegisterLooksMenuNatives();
 	RegisterHighHeelsNatives();

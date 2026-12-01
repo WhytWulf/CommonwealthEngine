@@ -397,7 +397,16 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 	// Distance fog: amount = FogMax * ((depth - near) / (far - near)) ^ FogPower, colour from near to far.
 	S.WeightedBlendables.Array.Reset();
 	Fog = nullptr;
-	if (CVarFog.GetValueOnGameThread() && L.FogMax > 0.f && L.FogFar > L.FogNear)
+	// No Interior Fog (GLXRM_NoInteriorFog.dll): interiors (and their lighting templates) without distance fog.
+	bool bNoInteriorFog = false;
+	if (List.Cell.bInterior)
+	{
+		FString DataError;
+		UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		const TSharedPtr<const FCEGameData> Data = Subsystem ? Subsystem->GetGameData(DataError) : nullptr;
+		bNoInteriorFog = Data && Data->HasF4sePlugin(TEXT("GLXRM_NoInteriorFog.dll"));
+	}
+	if (CVarFog.GetValueOnGameThread() && !bNoInteriorFog && L.FogMax > 0.f && L.FogFar > L.FogNear)
 	{
 		if (UMaterialInterface* FogMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Fog.M_CE_Fog")))
 		{
