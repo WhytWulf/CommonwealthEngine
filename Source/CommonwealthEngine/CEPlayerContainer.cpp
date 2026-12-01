@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Searching corpses, the server's side: what the player has open, what's in it, taking and storing.
+#include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEPlayerController.h"
 #include "CEWorld/CEAudio.h"
 #include "HAL/IConsoleManager.h"
@@ -346,12 +347,34 @@ void ACEPlayerController::containers(float Radius)
 	UE_LOG(LogCommonwealth, Log, TEXT("containers: %d within %.0f cm"), Found.Num(), Radius);
 }
 
+void ACEPlayerController::dropitem(const FString& Item, int32 Count)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (!Body) return;
+	const FFormKey Form = CEData::ParseFormKey(Item);
+	if (Form.IsNull()) { UE_LOG(LogCommonwealth, Warning, TEXT("dropitem: no item %s"), *Item); return; }
+	Body->ServerDropItem(FCEFormRef(Form), Count);
+}
+
 void ACEPlayerController::lookatref(const FString& Reference, float Up)
 {
 	const FFormKey Key = CEData::ParseFormKey(Reference);
 	FTransform At;
 	bool bFound = false;
 	for (TActorIterator<ACECellActor> It(GetWorld()); It && !bFound; ++It) bFound = It->FindReference(Key, At);
+	// Built or dropped things ("dropped": the last thing dropped).
+	if (UCEWorkshopSubsystem* Ws = !bFound ? GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr)
+	{
+		const FCEWorkshopItem* Item = nullptr;
+		if (Reference.Equals(TEXT("dropped"), ESearchCase::IgnoreCase))
+		{
+			const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			for (const auto& Pair : Ws->GetItems()) if (Scripts && Scripts->GetDroppedCount(Pair.Key) > 0) Item = &Pair.Value;
+			UE_LOG(LogCommonwealth, Log, TEXT("lookatref: dropped %s"), Item ? *Item->Reference.ToString() : TEXT("none"));
+		}
+		else Item = Ws->GetItems().Find(Key);
+		if (Item) { At = CEWorld::ToUnrealTransform(Item->Placement); bFound = true; }
+	}
 	if (!bFound) { UE_LOG(LogCommonwealth, Warning, TEXT("lookatref: no %s"), *Reference); return; }
 	FVector From;
 	FRotator Unused;

@@ -163,6 +163,11 @@ public:
 	 * linked to its workbench (WorkshopItemKeyword) and announced to both (OnWorkshopObjectPlaced). Kept in the save.
 	 */
 	FFormKey WorkshopPlace(const FFormKey& Base, const FPlacement& Placement, const FFormKey& Workbench);
+	/** Something dropped (Count of the item Base) lying at Placement: a new reference, kept like built things (no
+	 *  workbench) until it's picked up. */
+	FFormKey PlaceDroppedItem(const FFormKey& Base, int32 Count, const FPlacement& Placement);
+	/** How many a dropped reference is (0 if it isn't one). */
+	int32 GetDroppedCount(const FFormKey& Reference) const;
 	/** Moved (OnWorkshopObjectMoved). */
 	void WorkshopMove(const FFormKey& Reference, const FPlacement& Placement);
 	/** Stored or scrapped: something built is gone; a reference of the world's is scrapped for good (disabled, and

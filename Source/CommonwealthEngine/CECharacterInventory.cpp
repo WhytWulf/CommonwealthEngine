@@ -20,6 +20,9 @@
 #include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "Components/CapsuleComponent.h"
+#include "CEWorld/CEWorkshop.h"
+#include "CEWorld/CEWorkshopSubsystem.h"
 
 namespace
 {
@@ -187,8 +190,23 @@ void ACECharacter::ServerSetWeaponDrawn_Implementation(bool bDrawn)
 
 void ACECharacter::ServerDropItem_Implementation(FCEFormRef Item, int32 Count)
 {
-	// Dropped things don't appear in the world yet: they're just gone.
-	RemoveItem(Item.ToKey(), FMath::Clamp(Count, 1, 1000000));
+	// Out of the inventory and onto the ground in front (the Pip-Boy, quest items the game won't let go of, stay).
+	const FFormKey Form = Item.ToKey();
+	if (Form.IsNull() || Form == PipboyItem()) return;
+	const int32 Taken = RemoveItem(Form, FMath::Clamp(Count, 1, 1000000));
+	UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
+	if (Taken <= 0 || !Ws) return;
+	// (A little to one side or the other each time, so things dropped together don't lie inside each other.)
+	const FVector Ahead = GetActorLocation() + GetActorForwardVector() * FMath::FRandRange(55.0, 85.0) + GetActorRightVector() * FMath::FRandRange(-30.0, 30.0);
+	FVector Ground = Ahead - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEDropItem), false, this);
+	if (GetWorld()->LineTraceSingleByChannel(Hit, Ahead + FVector(0.0, 0.0, 50.0), Ahead - FVector(0.0, 0.0, 400.0), ECC_Visibility, Params)) Ground = Hit.ImpactPoint;
+	FPlacement At;
+	At.Position = CEWorld::ToGamePosition(Ground + FVector(0.0, 0.0, 2.0));
+	At.Rotation = FVector3f(0.f, 0.f, CEWorkshop::HeadingFromYaw(GetActorRotation().Yaw));
+	Ws->HostDrop(Form, Taken, At);
+	PlayItemSound(Form, false);
 }
 
 void ACECharacter::ToggleWeapon()

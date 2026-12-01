@@ -10,6 +10,7 @@
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -199,6 +200,27 @@ const TArray<UCEWorkshopSubsystem::FPart>& UCEWorkshopSubsystem::PartsOf(const F
 			if (UStaticMesh* Mesh = Cache->BuildPosedMesh(Path)) Parts.Add({ Mesh, FTransform::Identity, FString() });
 		}
 		if (Parts.IsEmpty()) UE_LOG(LogCEWorld, Log, TEXT("Workshop: actor %s has no model to show (%d paths)"), *Base.ToString(), Paths.Num());
+		return Parts;
+	}
+	// A weapon: its parts as its default mods assemble it, laid on its side.
+	if (TypeOf(Base) == MakeTag("WEAP"))
+	{
+		TArray<FCEWeaponPart> Weapon;
+		if (CEWorld::AssembleWeapon(*Data, Base, Weapon, Error))
+		{
+			TArray<FString> Paths;
+			for (const FCEWeaponPart& Part : Weapon) Paths.AddUnique(Part.Model);
+			FCEAssetLoadStats Stats;
+			Cache->LoadMeshes(Paths, Stats);
+			const FTransform OnSide(FRotator(0.0, 0.0, 90.0), FVector(0.0, 0.0, 4.0));
+			for (const FCEWeaponPart& Part : Weapon)
+			{
+				if (UStaticMesh* Mesh = Cache->FindMesh(Part.Model))
+				{
+					Parts.Add({ Mesh, CEWorld::ToUnrealTransform(Part.Transform.Rotation, Part.Transform.Translation, Part.Transform.Scale) * OnSide, Part.Model });
+				}
+			}
+		}
 		return Parts;
 	}
 	auto Decode = [&](const FFormKey& Form, FBaseObject& Out)
@@ -395,6 +417,18 @@ FFormKey UCEWorkshopSubsystem::HostBuild(const FFormKey& Base, const FPlacement&
 	const FFormKey Ref = Scripts->WorkshopPlace(Base, Placement, Workbench);
 	if (Ref.IsNull()) return Ref;
 	const FCEWorkshopItem Item{ Ref, Base, Workbench, Placement };
+	SetItem(Item);
+	OnItemChanged.Broadcast(Item, false);
+	return Ref;
+}
+
+FFormKey UCEWorkshopSubsystem::HostDrop(const FFormKey& Base, int32 Count, const FPlacement& Placement)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return FFormKey();
+	const FFormKey Ref = Scripts->PlaceDroppedItem(Base, Count, Placement);
+	if (Ref.IsNull()) return Ref;
+	const FCEWorkshopItem Item{ Ref, Base, FFormKey(), Placement };
 	SetItem(Item);
 	OnItemChanged.Broadcast(Item, false);
 	return Ref;
@@ -945,7 +979,22 @@ FFormKey UCEWorkshopSubsystem::ItemAlong(const FVector& Start, const FVector& Di
 		if (FVector::DistSquared(At.GetLocation(), Start) > FMath::Square(Reach + 500.0)) continue;
 		// Only things that are used (a built shack's box mustn't take what's activated inside it).
 		const uint32 Type = TypeOf(Item.Base);
-		if (Type != MakeTag("FURN") && Type != MakeTag("DOOR") && Type != MakeTag("CONT") && Type != MakeTag("ACTI")) continue;
+		// (Or something dropped, to be picked up: a little bigger, small things being hard to point at.)
+		const bool bDropped = Item.Workbench.IsNull();
+		if (!bDropped && Type != MakeTag("FURN") && Type != MakeTag("DOOR") && Type != MakeTag("CONT") && Type != MakeTag("ACTI")) continue;
+		if (bDropped)
+		{
+			// Picked up when the view passes near it (its middle, within its size or 25 cm).
+			const FBox Box = LocalBoundsOf(Item.Base);
+			const FVector Centre = At.TransformPosition(Box.IsValid ? Box.GetCenter() : FVector::ZeroVector);
+			const double Radius = FMath::Max(25.0, Box.IsValid ? Box.GetExtent().Size() : 0.0);
+			const double Along = FVector::DotProduct(Centre - Start, Direction);
+			if (Along < 0.0 || Along > Reach + Radius) continue;
+			if (FVector::Dist(Start + Direction * Along, Centre) > Radius || Along >= Nearest + Radius) continue;
+			Nearest = FMath::Min(Nearest, Along);
+			Best = Item.Reference;
+			continue;
+		}
 		const FBox Local = LocalBoundsOf(Item.Base);
 		if (!Local.IsValid) continue;
 		const FVector From = At.InverseTransformPosition(Start), To = At.InverseTransformPosition(Start + Direction * Reach);

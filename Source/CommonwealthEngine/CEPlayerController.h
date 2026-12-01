@@ -272,6 +272,9 @@ public:
 	UFUNCTION(Exec)
 	void containers(float Radius = 2000.f);
 	/** Debug: turn the view to a placed reference (Up cm above its origin). */
+	/** Drops Count of an item from the player's inventory onto the ground in front, as the Pip-Boy's drop does. */
+	UFUNCTION(Exec)
+	void dropitem(const FString& Item, int32 Count = 1);
 	UFUNCTION(Exec)
 	void lookatref(const FString& Reference, float Up = 30.f);
 	/** Debug: a key for the open menu (container menu: E, R, A, D, W, S, Tab). */

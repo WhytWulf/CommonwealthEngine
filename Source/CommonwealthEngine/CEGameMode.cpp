@@ -1487,6 +1487,20 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		{
 			const uint32 Type = Ws->TypeOf(Item->Base);
 			UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			// Something dropped: picked up again.
+			if (const int32 Dropped = Scripts && Item->Workbench.IsNull() ? Scripts->GetDroppedCount(Built) : 0)
+			{
+				if (ACECharacter* Taker = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr)
+				{
+					const FFormKey Base = Item->Base;
+					Taker->AddItem(Base, Dropped);
+					Taker->PlayItemSound(Base, true);
+					if (ACEPlayerController* PC = Cast<ACEPlayerController>(Who)) PC->NoteAcquired(Base);
+					Ws->HostRemove(Built);
+					UE_LOG(LogCommonwealth, Log, TEXT("Activate: picked up %d of %s (%s)"), Dropped, *Base.ToString(), *Built.ToString());
+				}
+				return;
+			}
 			if (Scripts) Scripts->OnActivated(Built, UCEScriptSubsystem::PlayerReference());
 			if (Type == CEData::MakeTag("DOOR"))
 			{

@@ -210,6 +210,8 @@ struct FCEScriptState
 	TMap<FFormKey, FCEHeelOverride> HeelOverrides;
 	/** Settlements: what was built (reference -> its workbench) and references of the world scrapped. */
 	TMap<FFormKey, FFormKey> WorkshopPlaced;
+	/** Dropped items lying in the world (among WorkshopPlaced, no workbench): how many each is. */
+	TMap<FFormKey, int32> DroppedCounts;
 	TSet<FFormKey> WorkshopRemoved;
 	/** Wires built (a wire's reference -> the two things it joins). */
 	TMap<FFormKey, TPair<FFormKey, FFormKey>> WorkshopWires;

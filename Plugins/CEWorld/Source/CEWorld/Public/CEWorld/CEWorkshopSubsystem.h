@@ -137,6 +137,8 @@ public:
 	FFormKey HostWire(const FFormKey& From, const FFormKey& To, const FFormKey& Workbench);
 	/** Builds Base (placed at Placement) for a workbench: a new reference, drawn and announced. */
 	FFormKey HostBuild(const FFormKey& Base, const FPlacement& Placement, const FFormKey& Workbench);
+	/** Count of an item dropped at Placement: drawn, saved and sent to everyone as built things are, until picked up. */
+	FFormKey HostDrop(const FFormKey& Item, int32 Count, const FPlacement& Placement);
 	void HostMove(const FFormKey& Reference, const FPlacement& Placement);
 	/** Stores something built, or scraps a reference of the world. */
 	void HostRemove(const FFormKey& Reference);

@@ -39,6 +39,22 @@ FFormKey UCEScriptSubsystem::WorkshopPlace(const FFormKey& Base, const FPlacemen
 	return Ref;
 }
 
+FFormKey UCEScriptSubsystem::PlaceDroppedItem(const FFormKey& Base, int32 Count, const FPlacement& Placement)
+{
+	if (!State || Base.IsNull() || Count <= 0) return FFormKey();
+	const FFormKey Ref = CreateReference(Base, FFormKey());
+	State->Moved.Add(Ref, Placement);
+	State->WorkshopPlaced.Add(Ref, FFormKey());
+	State->DroppedCounts.Add(Ref, Count);
+	UE_LOG(LogCEWorld, Log, TEXT("Dropped %d of %s as %s at %s"), Count, *Base.ToString(), *Ref.ToString(), *FVector(Placement.Position).ToCompactString());
+	return Ref;
+}
+
+int32 UCEScriptSubsystem::GetDroppedCount(const FFormKey& Reference) const
+{
+	return State ? State->DroppedCounts.FindRef(Reference) : 0;
+}
+
 FFormKey UCEScriptSubsystem::WorkshopPlaceWire(const FFormKey& Base, const FPlacement& Placement, const FFormKey& Workbench, const FFormKey& From, const FFormKey& To)
 {
 	const FFormKey Ref = WorkshopPlace(Base, Placement, Workbench);
@@ -64,7 +80,8 @@ void UCEScriptSubsystem::WorkshopRemove(const FFormKey& Reference)
 	if (const FFormKey* Workbench = State->WorkshopPlaced.Find(Reference))
 	{
 		const FFormKey Bench = *Workbench;
-		if (EnsureVM()) SendRefEvent(Bench, TEXT("OnWorkshopObjectDestroyed"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(Reference), TEXT("ObjectReference"))) });
+		State->DroppedCounts.Remove(Reference);
+		if (!Bench.IsNull() && EnsureVM()) SendRefEvent(Bench, TEXT("OnWorkshopObjectDestroyed"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(Reference), TEXT("ObjectReference"))) });
 		State->WorkshopPlaced.Remove(Reference);
 		State->WorkshopWires.Remove(Reference);
 		State->Moved.Remove(Reference);

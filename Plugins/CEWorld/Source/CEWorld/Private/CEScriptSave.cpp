@@ -13,7 +13,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 15;
+	constexpr uint32 SubsystemVersion = 16;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -143,6 +143,7 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	Ar << S.PluginValues;
 	Ar << S.InContainer;
 	Ar << S.LeveledAdded;
+	Ar << S.DroppedCounts;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -321,6 +322,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	if (Version >= 13) Ar << S.PluginValues;
 	if (Version >= 14) Ar << S.InContainer;
 	if (Version >= 15) Ar << S.LeveledAdded;
+	if (Version >= 16) Ar << S.DroppedCounts;
 	else if (State->Data)
 	{
 		// Older saves kept leveled list additions with the form lists', without level or count.
