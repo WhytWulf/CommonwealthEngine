@@ -206,6 +206,9 @@ public:
 	TMulticastDelegate<void(const FFormKey& Reference, const FString& Sequence)> OnObjectAnimation;
 	/** Host: a door or lid opened or closed in a loaded cell (by a player, a script or a character). */
 	TMulticastDelegate<void(const FFormKey& Reference, bool bOpen)> OnDoorChanged;
+	/** How a door (or lid) was left, if anyone has opened or shut it this game (set by the game state; saved with the game):
+	 *  cells and settlements show it so as they load. */
+	TFunction<TOptional<bool>(const FFormKey& Reference)> SavedDoorState;
 	/** Remote players: the sequence each object last played on the host, and when it started (HostClock's seconds),
 	 *  so a cell loaded later shows it as far along as it is there. */
 	struct FHostAnimation { FString Sequence; double Start = 0.0; };

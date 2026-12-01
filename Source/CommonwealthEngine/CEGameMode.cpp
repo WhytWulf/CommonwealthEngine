@@ -873,6 +873,7 @@ void ACEGameMode::StartPlay()
 void ACEGameMode::NewGame(const FString& CellName)
 {
 	Leveling.Zones.Reset(); // a new world: no place has been leveled yet
+	if (ACEGameState* State = GetGameState<ACEGameState>()) State->RestoreDoors({}); // nor any door touched
 	if (CVarPrologue.GetValueOnGameThread() && CellName.IsEmpty())
 	{
 		if (!CellActor && !Exterior)
@@ -1311,7 +1312,10 @@ FVector ACEGameMode::GroundBelow(const FVector& Location) const
 
 bool ACEGameMode::SetDoorOpen(const FFormKey& Door, bool bOpen)
 {
-	if (!CellActor || !CellActor->SetDoorOpen(Door, bOpen, true))
+	// The interior, or whichever exterior cell has it.
+	bool bFound = false;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It && !bFound; ++It) bFound = It->SetDoorOpen(Door, bOpen, true);
+	if (!bFound)
 	{
 		return false;
 	}

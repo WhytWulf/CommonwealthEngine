@@ -81,6 +81,8 @@ struct FCESaveGame
 	TArray<FCESavedZone> ZoneLevels;
 	/** Reinforcements still about (version 6): they go once no player is near. */
 	TArray<FFormKey> Reinforcements;
+	/** Doors and lids opened or shut, as they were left (version 7). */
+	TArray<TPair<FFormKey, bool>> Doors;
 	TArray<FCESavedCharacter> Players;
 	TArray<FCESavedCharacter> Npcs;
 	/** UCEScriptSubsystem::SaveState. */

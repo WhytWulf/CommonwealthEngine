@@ -43,6 +43,17 @@ void ACEGameState::BeginPlay()
 	WorkshopScrapped.bScrapped = true;
 	WorldEnables.Owner = this;
 	WorldAnimations.Owner = this;
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+	{
+		Scripts->SavedDoorState = [Weak = TWeakObjectPtr<ACEGameState>(this)](const FFormKey& Door) -> TOptional<bool>
+		{
+			const ACEGameState* State = Weak.Get();
+			if (!State) return {};
+			const FCENetForm Key(Door);
+			const FCENetDoor* Found = State->Doors.FindByPredicate([&](const FCENetDoor& D) { return D.Door == Key; });
+			return Found ? TOptional<bool>(Found->bOpen) : TOptional<bool>();
+		};
+	}
 	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>(); Scripts && !HasAuthority())
 	{
 		Scripts->HostClock = [Weak = TWeakObjectPtr<ACEGameState>(this)] { return Weak.IsValid() ? Weak->GetServerWorldTimeSeconds() : 0.0; };
@@ -675,14 +686,13 @@ void ACEGameState::SetCell(const FFormKey& InCell)
 {
 	Cell = FCENetForm(InCell);
 	Exterior = FCENetForm();
-	Doors.Reset();
+	// (Doors stay: they're every door anyone has opened or shut this game, wherever it is.)
 }
 
 void ACEGameState::SetExterior(const FFormKey& World)
 {
 	Cell = FCENetForm();
 	Exterior = FCENetForm(World);
-	Doors.Reset();
 }
 
 void ACEGameState::OnRep_Exterior()
@@ -792,14 +802,27 @@ void ACEGameState::ApplyDoors(bool bSnap)
 	{
 		for (const FCENetDoor& Door : Doors) Ws->SetDoorOpen(Door.Door.ToFormKey(), Door.bOpen, !bSnap);
 	}
-	// Doors can arrive before the cell; OnRep_Cell applies them once it loads.
-	if (!ClientCell || ClientCell->GetCell() != Cell.ToFormKey())
+	// Every loaded cell (an interior, or the exterior's cells); cells loading later pose theirs as they finish.
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
 	{
-		return;
+		if (bSnap) { It->ApplySavedDoors(); continue; }
+		for (const FCENetDoor& Door : Doors) It->SetDoorOpen(Door.Door.ToFormKey(), Door.bOpen, true);
 	}
-	for (const FCENetDoor& Door : Doors)
+}
+
+void ACEGameState::SaveDoors(TArray<TPair<FFormKey, bool>>& Out) const
+{
+	for (const FCENetDoor& Door : Doors) Out.Emplace(Door.Door.ToFormKey(), Door.bOpen);
+}
+
+void ACEGameState::RestoreDoors(const TArray<TPair<FFormKey, bool>>& Saved)
+{
+	Doors.Reset();
+	for (const TPair<FFormKey, bool>& D : Saved)
 	{
-		ClientCell->SetDoorOpen(Door.Door.ToFormKey(), Door.bOpen, !bSnap);
+		FCENetDoor& Door = Doors.AddDefaulted_GetRef();
+		Door.Door = FCENetForm(D.Key);
+		Door.bOpen = D.Value;
 	}
 }
 

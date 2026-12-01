@@ -248,6 +248,9 @@ public:
 	void SetExterior(const FFormKey& World);
 	/** Server: a door or lid changed. */
 	void SetDoor(const FFormKey& Door, bool bOpen);
+	/** Server: every door anyone opened or shut this game (saved with it), and back from a save (before its cell loads). */
+	void SaveDoors(TArray<TPair<FFormKey, bool>>& Out) const;
+	void RestoreDoors(const TArray<TPair<FFormKey, bool>>& Saved);
 	/** Server: a lock changed (players' HUDs show it); clients: a lock as it is now, if it changed this session. */
 	void SetLocked(const FFormKey& Reference, bool bLocked);
 	TOptional<bool> GetLockChange(const FFormKey& Reference) const;

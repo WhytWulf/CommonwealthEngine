@@ -350,6 +350,9 @@ public:
 	/** Debug: logs a custom menu's value by its dotted path (root1.x.y). */
 	UFUNCTION(Exec)
 	void custommenuget(const FString& Name, const FString& Path);
+	/** Debug: opens (1) or shuts (0) a door or lid by reference, or "nearest" to the player. */
+	UFUNCTION(Exec)
+	void setopen(const FString& Reference, int32 bOpen = 1);
 	/** Picks the open terminal's Nth visible line (0 first); termback backs out (Tab). */
 	UFUNCTION(Exec)
 	void termpick(int32 Row);

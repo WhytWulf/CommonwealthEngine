@@ -1527,7 +1527,45 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	{
 		UE_LOG(LogCEWorld, Warning, TEXT("  %s"), *Error);
 	}
+	ApplySavedDoors();
 	return true;
+}
+
+FFormKey ACECellActor::NearestDoor(const FVector& Point, double& OutDistance) const
+{
+	FFormKey Best;
+	OutDistance = TNumericLimits<double>::Max();
+	for (const FAnimatedInstance& Instance : Animated)
+	{
+		if (!Instance.Model || !Instance.Model->FindSequence(TEXT("Open"))) continue;
+		const double D = FVector::Dist(Instance.World.GetLocation(), Point);
+		if (D < OutDistance) { OutDistance = D; Best = Instance.Reference; }
+	}
+	return Best;
+}
+
+void ACECellActor::ApplySavedDoors()
+{
+	// Doors as they were left (this game, or the save's), not as the data places them; no swing, and scripts don't
+	// hear OnOpen/OnClose for it (nobody opened anything just now).
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Scripts || !Scripts->SavedDoorState) return;
+	int32 Changed = 0;
+	for (FAnimatedInstance& Instance : Animated)
+	{
+		const TOptional<bool> Saved = Scripts->SavedDoorState(Instance.Reference);
+		if (!Saved.IsSet() || *Saved == Instance.bOpen) continue;
+		const FNifSequence* Open = Instance.Model ? Instance.Model->FindSequence(TEXT("Open")) : nullptr;
+		if (*Saved && !Open) continue;
+		Instance.bOpen = *Saved;
+		Instance.bPlaying = false;
+		Instance.bReverse = false;
+		Instance.Pose = *Saved ? Open : nullptr;
+		Instance.Time = *Saved ? Open->StopTime : 0.f;
+		PoseAnimated(Instance);
+		++Changed;
+	}
+	if (Changed) UE_LOG(LogCEWorld, Log, TEXT("Cell %s: %d doors as they were left"), *GetCell().ToString(), Changed);
 }
 
 bool ACECellActor::GetEntryPoint(FVector& OutLocation, FRotator& OutRotation) const

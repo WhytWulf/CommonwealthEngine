@@ -314,8 +314,16 @@ void UCEWorkshopSubsystem::Draw(const FCEWorkshopItem& Item)
 		const FPrimitiveInstanceId Id = Batch->AddInstanceById(Part.Local * At, /*bWorldSpace*/ true);
 		Mine.Emplace(Batch.Get(), Id.Id);
 	}
-	// Drawn again (moved, or arrived): an open door stays open.
+	// Drawn again (moved, or arrived): an open door stays open; drawn for the first time (a loaded game): as it was left.
 	if (const FDoor* Door = Doors.Find(Item.Reference); Door && (Door->bOpen || Door->bPlaying)) PoseDoor(Item.Reference, *Door);
+	else if (!Door)
+	{
+		const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		if (const TOptional<bool> Saved = Scripts && Scripts->SavedDoorState ? Scripts->SavedDoorState(Item.Reference) : TOptional<bool>(); Saved.Get(false))
+		{
+			SetDoorOpen(Item.Reference, true, false);
+		}
+	}
 }
 
 void UCEWorkshopSubsystem::Undraw(const FFormKey& Reference)

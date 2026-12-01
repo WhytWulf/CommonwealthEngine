@@ -128,6 +128,10 @@ public:
 
 	/** Opens or closes a door or lid by reference (animated, or jumping straight to the end pose). False if it has no moving parts. */
 	bool SetDoorOpen(const FFormKey& Reference, bool bOpen, bool bAnimate);
+	/** Poses doors and lids as UCEScriptSubsystem::SavedDoorState says they were left (no swing, no script events). */
+	void ApplySavedDoors();
+	/** (Debugging) the door or lid nearest a point (game world space), and how far it is; null if there's none. */
+	FFormKey NearestDoor(const FVector& Point, double& OutDistance) const;
 	/** Whether a door or lid is open (or opening); unset for objects without moving parts. */
 	TOptional<bool> IsDoorOpen(const FFormKey& Reference) const;
 	/** Doors that swing (not load doors) whose bounds come within Radius of Point: reference and bounds. */

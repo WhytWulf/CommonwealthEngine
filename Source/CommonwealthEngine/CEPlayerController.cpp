@@ -1293,6 +1293,26 @@ void ACEPlayerController::custommenuget(const FString& Name, const FString& Path
 	if (CustomMenus) CustomMenus->DebugGet(Name, Path);
 }
 
+void ACEPlayerController::setopen(const FString& Reference, int32 bOpen)
+{
+	FFormKey Key;
+	if (Reference.Equals(TEXT("nearest"), ESearchCase::IgnoreCase))
+	{
+		const APawn* Me = GetPawn();
+		double Best = TNumericLimits<double>::Max();
+		for (TActorIterator<ACECellActor> It(GetWorld()); It && Me; ++It)
+		{
+			double D = 0;
+			const FFormKey Found = It->NearestDoor(Me->GetActorLocation(), D);
+			if (!Found.IsNull() && D < Best) { Best = D; Key = Found; }
+		}
+	}
+	else Key = CEData::ParseFormKey(Reference);
+	ACEGameMode* Mode = GetWorld()->GetAuthGameMode<ACEGameMode>();
+	const bool bDone = Mode && !Key.IsNull() && Mode->SetDoorOpen(Key, bOpen != 0);
+	UE_LOG(LogCommonwealth, Log, TEXT("setopen: %s %s: %s"), *Key.ToString(), bOpen ? TEXT("open") : TEXT("shut"), bDone ? TEXT("done") : TEXT("no such door here"));
+}
+
 void ACEPlayerController::pipclick(float X, float Y)
 {
 	if (FrontEnd) FrontEnd->PipClickAt(X, Y);
