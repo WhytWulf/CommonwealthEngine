@@ -20,6 +20,9 @@
  */
 namespace CEScript
 {
+	/** A saved instance reference's script index meaning "not in its object's list; its class name follows". */
+	constexpr int32 DetachedScript = -2;
+
 	class CESCRIPT_API FScriptSaveWriter
 	{
 	public:
@@ -78,6 +81,8 @@ namespace CEScript
 		const TArray<uint8>& Bytes;
 		FMemoryReader Reader;
 		TArray<TSharedPtr<FScriptGameObject>> Objects;
+		/** Detached instances made so far (by object index). */
+		TMap<int32, TSharedPtr<FScriptInstance>> Detached;
 		TMap<int32, FScriptValue> Shared;
 		bool bValid = true;
 		FString Error;

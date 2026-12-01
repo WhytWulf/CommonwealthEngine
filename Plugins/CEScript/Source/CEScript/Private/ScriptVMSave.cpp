@@ -39,9 +39,18 @@ namespace CEScript
 	{
 		const TSharedPtr<FScriptGameObject> Owner = Instance ? Instance->Owner.Pin() : nullptr;
 		int32 Script = Owner ? Owner->Scripts.IndexOfByKey(Instance) : INDEX_NONE;
+		// An instance its object doesn't list (an input layer: only the scripts holding it keep it): by its class, made
+		// again on loading (once per object, so everything holding it holds the same one).
+		const bool bDetached = Owner && Script == INDEX_NONE && Instance->Class;
+		if (bDetached) Script = DetachedScript;
 		int32 Object = Script != INDEX_NONE ? ObjectIndex(Owner) : INDEX_NONE;
 		Writer << Object;
 		if (Object != INDEX_NONE) Writer << Script;
+		if (bDetached)
+		{
+			FString Class = Instance->Class->Name.ToString();
+			Writer << Class;
+		}
 	}
 
 	void FScriptSaveWriter::WriteValue(const FScriptValue& Value)
@@ -295,6 +304,20 @@ namespace CEScript
 		Reader << Object;
 		if (Object == INDEX_NONE) return nullptr;
 		Reader << Script;
+		if (Script == DetachedScript)
+		{
+			FString Class;
+			Reader << Class;
+			if (!Objects.IsValidIndex(Object)) return nullptr;
+			if (const TSharedPtr<FScriptInstance>* Made = Detached.Find(Object)) return *Made;
+			const FScriptClass* C = VM.GetClass(FName(*Class));
+			if (!C) return nullptr;
+			const TSharedRef<FScriptGameObject> Owner = Objects[Object].ToSharedRef();
+			const TSharedPtr<FScriptInstance> I = VM.NewInstance(C, Owner);
+			Owner->Scripts.Remove(I); // detached again
+			Detached.Add(Object, I);
+			return I;
+		}
 		if (!Objects.IsValidIndex(Object) || !Objects[Object]->Scripts.IsValidIndex(Script)) return nullptr;
 		return Objects[Object]->Scripts[Script];
 	}

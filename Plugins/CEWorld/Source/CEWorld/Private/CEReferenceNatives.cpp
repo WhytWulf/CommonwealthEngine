@@ -154,9 +154,72 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		const int32* N = Contents(Reference).Find(Item);
 		return N ? *N : 0;
 	};
-	V.RegisterNative(Ref, TEXT("AddItem"), [this, Self, Int, Bool, Change](FNativeCall& C)
+	// References in containers (AddItem of a reference): the reference itself goes in, out of the world, and the holder
+	// counts one of its base item.
+	auto IsLooseReference = [this](const FFormKey& Key)
+	{
+		if (Key.IsNull() || Key == PlayerReference()) return false;
+		if (const FFormKey* Base = State->Created.Find(Key))
+		{
+			const uint32 T = FormType(*Base);
+			return T != Tag("NPC_") && T != Tag("LVLN");
+		}
+		return FormType(Key) == Tag("REFR");
+	};
+	auto TakeOut = [this, BaseOf, Change](const FFormKey& Reference) -> FFormKey
+	{
+		FFormKey Old;
+		if (const FFormKey* In = State->InContainer.Find(Reference))
+		{
+			Old = *In;
+			State->InContainer.Remove(Reference);
+			Change(Old, BaseOf(Reference), -1);
+		}
+		return Old;
+	};
+	auto PutIn = [this, BaseOf, Change, TakeOut](const FFormKey& Reference, const FFormKey& To) -> FFormKey
+	{
+		const FFormKey Old = TakeOut(Reference);
+		if (Old.IsNull()) SetEnabled(Reference, false); // out of the world (IsDisabled still says no: see below)
+		State->InContainer.Add(Reference, To);
+		Change(To, BaseOf(Reference), 1);
+		SendRefEvent(Reference, TEXT("OnContainerChanged"), { FormValue(To, TEXT("ObjectReference")), FormValue(Old, TEXT("ObjectReference")) });
+		return Old;
+	};
+	// The references of a base item a container holds (moved along when that item is).
+	auto HeldOf = [this, BaseOf](const FFormKey& Holder, const FFormKey& Base)
+	{
+		TArray<FFormKey> Out;
+		for (const TPair<FFormKey, FFormKey>& P : State->InContainer) if (P.Value == Holder && (Base.IsNull() || BaseOf(P.Key) == Base)) Out.Add(P.Key);
+		return Out;
+	};
+	auto Discard = [this, TakeOut](const FFormKey& Reference)
+	{
+		TakeOut(Reference);
+		State->Deleted.Add(Reference);
+		SetEnabled(Reference, false);
+	};
+	V.RegisterNative(Ref, TEXT("GetContainer"), [this, Self, BaseOf, Count](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C);
+		const FFormKey* In = State->InContainer.Find(Me);
+		// (Taken out some way scripts didn't see, a player's transfer: nobody holds it now.)
+		if (In && Count(*In, BaseOf(Me)) <= 0) { State->InContainer.Remove(Me); In = nullptr; }
+		C.Result = FormValue(In ? *In : FFormKey(), TEXT("ObjectReference"));
+	});
+	V.RegisterNative(Ref, TEXT("AddItem"), [this, Self, Int, Bool, Change, IsLooseReference, PutIn, BaseOf](FNativeCall& C)
 	{
 		const FFormKey Item = ArgForm(C, 0);
+		if (IsLooseReference(Item))
+		{
+			const FFormKey Me = Self(C);
+			if (const FFormKey* In = State->InContainer.Find(Item); In && *In == Me) return;
+			const FFormKey From = PutIn(Item, Me);
+			const FFormKey Base = BaseOf(Item);
+			SendInventoryEvent(Me, TEXT("OnItemAdded"), Base, { FormValue(Base, TEXT("Form")), SV::MakeInt(1), FormValue(Item, TEXT("ObjectReference")), FormValue(From, TEXT("ObjectReference")) });
+			if (!From.IsNull()) SendInventoryEvent(From, TEXT("OnItemRemoved"), Base, { FormValue(Base, TEXT("Form")), SV::MakeInt(1), FormValue(Item, TEXT("ObjectReference")), FormValue(Me, TEXT("ObjectReference")) });
+			return;
+		}
 		const int32 N = Change(Self(C), Item, FMath::Max(1, Int(C, 1, 1)));
 		if (N > 0 && Self(C) == PlayerReference() && !Bool(C, 2, false) && ShowNotification)
 		{
@@ -166,14 +229,32 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		}
 		SendInventoryEvent(Self(C), TEXT("OnItemAdded"), Item, { FormValue(Item, TEXT("Form")), SV::MakeInt(N), SV(), SV() });
 	});
-	V.RegisterNative(Ref, TEXT("RemoveItem"), [this, Self, Int, Change, Count](FNativeCall& C)
+	V.RegisterNative(Ref, TEXT("RemoveItem"), [this, Self, Int, Change, Count, IsLooseReference, PutIn, Discard, HeldOf, BaseOf](FNativeCall& C)
 	{
 		const FFormKey Me = Self(C), Item = ArgForm(C, 0), To = ArgForm(C, 3);
+		if (IsLooseReference(Item))
+		{
+			// That very reference: on to the other container, else out of the game.
+			if (const FFormKey* In = State->InContainer.Find(Item); !In || *In != Me) return;
+			if (!To.IsNull()) PutIn(Item, To); else Discard(Item);
+			const FFormKey Base = BaseOf(Item);
+			SendInventoryEvent(Me, TEXT("OnItemRemoved"), Base, { FormValue(Base, TEXT("Form")), SV::MakeInt(1), FormValue(Item, TEXT("ObjectReference")), FormValue(To, TEXT("ObjectReference")) });
+			if (!To.IsNull()) SendInventoryEvent(To, TEXT("OnItemAdded"), Base, { FormValue(Base, TEXT("Form")), SV::MakeInt(1), FormValue(Item, TEXT("ObjectReference")), FormValue(Me, TEXT("ObjectReference")) });
+			return;
+		}
 		const int32 Want = Int(C, 1, 1);
 		const int32 N = FMath::Min(Want < 0 ? Count(Me, Item) : Want, Count(Me, Item));
 		if (N <= 0) return;
-		Change(Me, Item, -N);
-		if (!To.IsNull()) Change(To, Item, N);
+		// References of that item it holds go first, as themselves.
+		int32 Left = N;
+		for (const FFormKey& Held : HeldOf(Me, Item))
+		{
+			if (Left <= 0) break;
+			if (!To.IsNull()) PutIn(Held, To); else Discard(Held);
+			--Left;
+		}
+		Change(Me, Item, -Left);
+		if (!To.IsNull()) Change(To, Item, Left);
 		SendInventoryEvent(Me, TEXT("OnItemRemoved"), Item, { FormValue(Item, TEXT("Form")), SV::MakeInt(N), SV(), FormValue(To, TEXT("ObjectReference")) });
 		if (!To.IsNull()) SendInventoryEvent(To, TEXT("OnItemAdded"), Item, { FormValue(Item, TEXT("Form")), SV::MakeInt(N), SV(), FormValue(Me, TEXT("ObjectReference")) });
 	});
@@ -210,9 +291,13 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		}
 		C.Result = SV::MakeInt(Count(Me, Item));
 	});
-	V.RegisterNative(Ref, TEXT("RemoveAllItems"), [this, Self, Change, Contents](FNativeCall& C)
+	V.RegisterNative(Ref, TEXT("RemoveAllItems"), [this, Self, Change, Contents, HeldOf, PutIn, Discard](FNativeCall& C)
 	{
 		const FFormKey Me = Self(C), To = ArgForm(C, 0);
+		for (const FFormKey& Held : HeldOf(Me, FFormKey()))
+		{
+			if (!To.IsNull()) PutIn(Held, To); else Discard(Held);
+		}
 		const TMap<FFormKey, int32> Items = Contents(Me);
 		for (const TPair<FFormKey, int32>& I : Items)
 		{
@@ -352,8 +437,14 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	{
 		if (Bool(C, 0, true)) State->Destroyed.Add(Self(C)); else State->Destroyed.Remove(Self(C));
 	});
-	V.RegisterNative(Ref, TEXT("Delete"), [this, Self](FNativeCall& C)
+	V.RegisterNative(Ref, TEXT("Delete"), [this, Self, BaseOf, Change](FNativeCall& C)
 	{
+		// Out of whatever holds it, too.
+		if (const FFormKey* In = State->InContainer.Find(Self(C)))
+		{
+			Change(*In, BaseOf(Self(C)), -1);
+			State->InContainer.Remove(Self(C));
+		}
 		State->Deleted.Add(Self(C));
 		SetEnabled(Self(C), false);
 	});
@@ -484,7 +575,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		Place(Self(C), P);
 	});
 	// MoveTo(target, offset x, y, z, match rotation): the target's placement plus the offset.
-	auto MoveTo = [this, Self, Where, Place, Float, Bool](FNativeCall& C)
+	auto MoveTo = [this, Self, Where, Place, Float, Bool, BaseOf, Change](FNativeCall& C)
 	{
 		const FFormKey Target = ArgForm(C, 0);
 		if (Target.IsNull()) return;
@@ -494,6 +585,12 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		if (!Bool(C, 4, true)) P.Rotation = Mine.Rotation;
 		P.Scale = Mine.Scale;
 		if (bInCharGen) CharGenTouched.Add(Self(C));
+		if (const FFormKey* In = State->InContainer.Find(Self(C)))
+		{
+			// Out of the container it was in, into the world.
+			Change(*In, BaseOf(Self(C)), -1);
+			State->InContainer.Remove(Self(C));
+		}
 		if (MoveToReference && MoveToReference(Self(C), Target, P)) return;
 		Place(Self(C), P);
 		SetEnabled(Self(C), true);
@@ -512,6 +609,53 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		}
 	};
 	V.RegisterNative(Ref, TEXT("MoveTo"), MoveTo);
+	// Drop(silent): out of whoever holds it, onto the ground where they are.
+	auto DropHeld = [this, Where, Place, BaseOf, Change](const FFormKey& Held) -> bool
+	{
+		const FFormKey* In = State->InContainer.Find(Held);
+		if (!In) return false;
+		const FFormKey Holder = *In;
+		State->InContainer.Remove(Held);
+		const FFormKey Base = BaseOf(Held);
+		Change(Holder, Base, -1);
+		FPlacement P = Where(Holder);
+		P.Position.Z += 20.f;
+		Place(Held, P);
+		SetEnabled(Held, true);
+		SendRefEvent(Held, TEXT("OnContainerChanged"), { SV(), FormValue(Holder, TEXT("ObjectReference")) });
+		SendInventoryEvent(Holder, TEXT("OnItemRemoved"), Base, { FormValue(Base, TEXT("Form")), SV::MakeInt(1), FormValue(Held, TEXT("ObjectReference")), SV() });
+		return true;
+	};
+	V.RegisterNative(Ref, TEXT("Drop"), [this, Self, DropHeld](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C);
+		C.Result = DropHeld(Me) ? FormValue(Me, TEXT("ObjectReference")) : SV();
+	});
+	// DropObject(item, count): its references of that item first, then new ones made of the rest.
+	V.RegisterNative(Ref, TEXT("DropObject"), [this, Self, Int, Count, Change, HeldOf, DropHeld, IsLooseReference](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C), Item = ArgForm(C, 0);
+		FFormKey Last;
+		if (IsLooseReference(Item))
+		{
+			if (DropHeld(Item)) Last = Item;
+			C.Result = FormValue(Last, TEXT("ObjectReference"));
+			return;
+		}
+		int32 Left = FMath::Min(FMath::Max(1, Int(C, 1, 1)), Count(Me, Item));
+		for (const FFormKey& Held : HeldOf(Me, Item))
+		{
+			if (Left <= 0) break;
+			if (DropHeld(Held)) { Last = Held; --Left; }
+		}
+		if (Left > 0)
+		{
+			Change(Me, Item, -Left);
+			for (int32 i = 0; i < FMath::Min(Left, 16); ++i) Last = CreateReference(Item, Me); // (a stack drops as a few)
+			SendInventoryEvent(Me, TEXT("OnItemRemoved"), Item, { FormValue(Item, TEXT("Form")), SV::MakeInt(Left), FormValue(Last, TEXT("ObjectReference")), SV() });
+		}
+		C.Result = FormValue(Last, TEXT("ObjectReference"));
+	});
 	V.RegisterNative(Ref, TEXT("MoveToNode"), [this, Self, Where, Place](FNativeCall& C) { Place(Self(C), Where(ArgForm(C, 0))); });
 	V.RegisterNative(Ref, TEXT("MoveToMyEditorLocation"), [this, Self](FNativeCall& C) { State->Moved.Remove(Self(C)); MovedCells.Remove(Self(C)); MovedWorlds.Remove(Self(C)); });
 	// PlaceAtMe(form, count, persistent, initially disabled, delete when able): a new reference of that base where this

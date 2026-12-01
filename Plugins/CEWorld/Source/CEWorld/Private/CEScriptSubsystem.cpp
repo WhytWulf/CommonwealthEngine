@@ -798,8 +798,9 @@ void UCEScriptSubsystem::RegisterGameNatives()
 	// Enable / disable: tracked (scripts read it back); hiding the object isn't wired to the renderer yet.
 	V.RegisterNative(Ref, TEXT("Enable"), [this, Self](FNativeCall& C) { SetEnabled(Self(C), true); });
 	V.RegisterNative(Ref, TEXT("Disable"), [this, Self](FNativeCall& C) { SetEnabled(Self(C), false); });
-	V.RegisterNative(Ref, TEXT("IsDisabled"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(IsDisabled(Self(C))); });
-	V.RegisterNative(Ref, TEXT("IsEnabled"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(!IsDisabled(Self(C))); });
+	// (A reference in a container is out of the world but not disabled.)
+	V.RegisterNative(Ref, TEXT("IsDisabled"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(IsDisabled(Self(C)) && !State->InContainer.Contains(Self(C))); });
+	V.RegisterNative(Ref, TEXT("IsEnabled"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(!IsDisabled(Self(C)) || State->InContainer.Contains(Self(C))); });
 
 	// Animation (NIF sequences by name; behaviour graph events with the same name as a sequence).
 	// A character's (or furniture in use's) behaviour graph takes it as an event; anything else plays its NIF sequence.

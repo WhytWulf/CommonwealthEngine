@@ -85,6 +85,9 @@ struct FCEScriptState
 	TMap<FFormKey, float> DestructionDamage;
 	TMap<FFormKey, int32> DestructionStages;
 	TSet<FFormKey> Deleted;
+	/** References put into a container or inventory (AddItem of a reference): who holds each. They keep their scripts
+	 *  and come back out as themselves (Drop, RemoveItem to elsewhere); the holder counts one of their base item. */
+	TMap<FFormKey, FFormKey> InContainer;
 	TSet<FFormKey> Essential;
 	TSet<FFormKey> Protected;
 	TSet<FFormKey> Teammates;
