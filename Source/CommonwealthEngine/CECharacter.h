@@ -347,6 +347,27 @@ public:
 	/** Mods put on the equipped weapon (a scope fitted; console attachmod), taking the place of its own at their attach points. */
 	/** Scroll Zoom (ScrollZoom.dll): the mouse wheel steps a scope's magnification while aiming (its ScrollZoom.ini). */
 	void StepScopeZoom(float Direction);
+	/** Dismemberment (CECharacterGore.cpp): a body part (index into its race's parts) cut off, or blown apart: its bones
+	 *  hidden on everything drawn, its gore model put on, its debris thrown. Server; everyone sees it. */
+	void Dismember(int32 PartIndex, bool bExplode);
+	/** By part type ("Head1", "LeftArm1"...: Actor.Dismember's names) or node name; false if it has none such. */
+	bool DismemberByName(const FString& Part, bool bExplode);
+	/** A killing blow on Part: cut off or burst by the part's data and chances. */
+	bool MaybeDismemberOnDeath(const struct FBodyPartInfo* Part, bool bExplosion, float Damage, uint8 WeaponOnHit = 0);
+	/** Dynamic Dismember System (DynamicDismemberSystem.dll, its ini and lists): what a hit breaking a limb does. -1
+	 *  if it isn't installed (the game's rules then), 0 nothing, 1 cut off, 2 burst; bOutKills: a head destroyed kills. */
+	int32 DynamicDismemberOutcome(const struct FBodyPartInfo& Part, const struct FCEHit& Hit, const struct FItemRecordInfo* Weapon, bool bCrit, bool bLimbBroken, bool& bOutKills) const;
+	/** DDS after the hit: the part taken (alive or dead, per its ini and lists), bleeding started. */
+	void ApplyDynamicDismember(int32 PartIndex, int32 Outcome, ACECharacter* Source);
+	/** Parts taken (index, 0x80: burst), in order. */
+	UPROPERTY(ReplicatedUsing = OnRep_Dismembered)
+	TArray<uint8> Dismembered;
+	UFUNCTION()
+	void OnRep_Dismembered();
+	void ShowDismember(uint8 Entry);
+	int32 DismemberedShown = 0;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UPrimitiveComponent>> GoreParts;
 	/** The magnification Scroll Zoom left the scope at (0: the scope's own); set again each time the sights come up. */
 	float ScopeMagnification = 0.f;
 	TArray<FFormKey> GetAttachedWeaponMods() const;

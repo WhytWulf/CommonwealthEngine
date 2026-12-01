@@ -230,6 +230,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACECharacter, bNoClip);
+	DOREPLIFETIME(ACECharacter, Dismembered);
 	DOREPLIFETIME(ACECharacter, bLurking);
 	DOREPLIFETIME(ACECharacter, bPipboyHidden);
 	DOREPLIFETIME(ACECharacter, bPipboyLight);

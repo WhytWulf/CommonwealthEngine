@@ -83,6 +83,20 @@ struct CEDATA_API FBodyPartInfo
 	/** The share of the actor's health the limb has (its condition falls by damage over that). */
 	uint8 HealthPercent = 0;
 	FFormKey Condition;
+	/** Dismemberment (BPND): Severable (0x1), Explodable (0x8), Explodable - Absolute Chance (0x40). */
+	enum : uint8 { FlagSeverable = 0x1, FlagExplodable = 0x8, FlagAbsoluteChance = 0x40 };
+	/** Debris (DEBR) and explosion (EXPL) when blown off or cut off, and the debris scale. */
+	FFormKey ExplodeDebris, ExplodeExplosion, SeverDebris, SeverExplosion;
+	float ExplodeDebrisScale = 1.f, SeverDebrisScale = 1.f;
+	/** Percent chances: the part bursting (Explodable - Explosion Chance), being cut off while alive (Non-Lethal). */
+	uint8 ExplodeChance = 0;
+	uint8 NonLethalChance = 0;
+	/** NAM1: the gore model put where the part was (its meat cap). */
+	FString GoreModel;
+	bool CanSever() const { return (Flags & FlagSeverable) != 0; }
+	bool CanExplode() const { return (Flags & FlagExplodable) != 0; }
+	/** A limb or head (what dismemberment takes): not the torso, root, camera... */
+	bool IsLimb() const { return PartType == Head1 || PartType == Head2 || (PartType >= 6 && PartType <= 15) || PartType == 23 || PartType == 24; }
 	/** Whether a hit can land on it (not the camera, the weapon, roots). */
 	bool IsTarget() const { return PartType != Weapon && PartType != Root && PartType != Camera && PartType != OffsetRoot && PartType != 2 && PartType != 3 && PartType != 4 && PartType != 25 && PartType != COM; }
 	bool IsHead() const { return PartType == Head1 || PartType == Head2 || PartType == Eye || PartType == Brain; }
@@ -138,6 +152,8 @@ namespace CEData
 	CEDATA_API bool DecodeRaceCombat(const FRecordData& Record, FRaceCombatInfo& Out);
 	/** A BPTD's parts. */
 	CEDATA_API bool DecodeBodyParts(const FRecordData& Record, TArray<FBodyPartInfo>& Out);
+	/** Debris (DEBR): its models (DATA: chance percent, model path), each a piece thrown when something bursts. */
+	CEDATA_API bool DecodeDebris(const FRecordData& Record, TArray<TPair<uint8, FString>>& OutModels);
 	CEDATA_API bool DecodeFaction(const FRecordData& Record, FFactionInfo& Out);
 	/**
 	 * XOWN (a reference's or a cell's): its owner (an NPC_ or a FACT) and whether taking it is no crime (the flags

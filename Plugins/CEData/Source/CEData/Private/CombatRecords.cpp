@@ -131,6 +131,33 @@ bool CEData::DecodeBodyParts(const FRecordData& R, TArray<FBodyPartInfo>& Out)
 		P.PartType = At<uint8>(B, 65, 0);
 		P.HealthPercent = At<uint8>(B, 66, 0);
 		P.Condition = FormAt(R, B, 67);
+		P.ExplodeDebris = FormAt(R, B, 4);
+		P.ExplodeExplosion = FormAt(R, B, 8);
+		P.ExplodeDebrisScale = At<float>(B, 12, 1.f);
+		P.SeverDebris = FormAt(R, B, 16);
+		P.SeverExplosion = FormAt(R, B, 20);
+		P.SeverDebrisScale = At<float>(B, 24, 1.f);
+		P.ExplodeChance = At<uint8>(B, 72, 0);
+		P.NonLethalChance = At<uint8>(B, 73, 0);
+		if (i < R.Count(MakeTag("NAM1")))
+		{
+			for (const uint8 Ch : R.Get(MakeTag("NAM1"), i)) { if (!Ch) break; P.GoreModel.AppendChar(TCHAR(Ch)); }
+		}
+	}
+	return true;
+}
+
+bool CEData::DecodeDebris(const FRecordData& R, TArray<TPair<uint8, FString>>& Out)
+{
+	if (R.Type != MakeTag("DEBR")) return false;
+	Out.Reset();
+	for (int32 i = 0; i < R.Count(MakeTag("DATA")); ++i)
+	{
+		const TConstArrayView<uint8> B = R.Get(MakeTag("DATA"), i);
+		if (B.Num() < 3) continue;
+		FString Model;
+		for (int32 c = 1; c < B.Num() && B[c]; ++c) Model.AppendChar(TCHAR(B[c]));
+		if (!Model.IsEmpty()) Out.Emplace(B[0], Model);
 	}
 	return true;
 }

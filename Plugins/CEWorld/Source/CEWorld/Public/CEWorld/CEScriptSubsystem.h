@@ -168,6 +168,8 @@ public:
 	FFormKey PlaceDroppedItem(const FFormKey& Base, int32 Count, const FPlacement& Placement);
 	/** How many a dropped reference is (0 if it isn't one). */
 	int32 GetDroppedCount(const FFormKey& Reference) const;
+	/** Whether a reference (or its base, its race, what it wears) has a keyword, as HasKeyword asks. */
+	bool HasKeyword(const FFormKey& Reference, const FFormKey& Keyword) const { return ReferenceHasKeyword(Reference, Keyword); }
 	/** Moved (OnWorkshopObjectMoved). */
 	void WorkshopMove(const FFormKey& Reference, const FPlacement& Placement);
 	/** Stored or scrapped: something built is gone; a reference of the world's is scrapped for good (disabled, and

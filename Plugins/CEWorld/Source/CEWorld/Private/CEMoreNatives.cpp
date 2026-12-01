@@ -235,6 +235,13 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	auto Tell = [this, Self](FName Command) { return [this, Self, Command](FNativeCall& C) { if (ActorCommand) ActorCommand(Self(C), Command, ArgForm(C, 0)); }; };
 	V.RegisterNative(Actor, TEXT("DrawWeapon"), Tell(TEXT("DrawWeapon")));
 	V.RegisterNative(Actor, TEXT("UnequipAll"), Tell(TEXT("UnequipAll")));
+	// Dismember(asBodyPart, abForceExplode, abForceDismember, abForceBloodyMess): the part cut off, or burst if forced.
+	V.RegisterNative(Actor, TEXT("Dismember"), [this, Self](FNativeCall& C)
+	{
+		if (!ActorCommand || C.Args.IsEmpty()) return;
+		const bool bExplode = (C.Args.Num() > 1 && C.Args[1].AsBool()) || (C.Args.Num() > 3 && C.Args[3].AsBool());
+		ActorCommand(Self(C), FName(*FString::Printf(TEXT("Dismember %s %d"), *C.Args[0].AsString().Replace(TEXT(" "), TEXT("")), bExplode ? 1 : 0)), FFormKey());
+	});
 	V.RegisterNative(Actor, TEXT("SetOutfit"), [this, Self](FNativeCall& C)
 	{
 		// SetOutfit(akOutfit, abSleepOutfit): the sleep outfit isn't worn in bed here, so only the day outfit changes clothes.

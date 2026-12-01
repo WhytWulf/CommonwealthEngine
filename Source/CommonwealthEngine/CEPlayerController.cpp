@@ -2974,6 +2974,12 @@ void ACEPlayerController::naf(const FString& Command, const FString& Arg, const 
 	else UE_LOG(LogCommonwealth, Warning, TEXT("naf: info | start <position> [who] | stop | idle <clip> [who] | idlestop [who]"));
 }
 
+void ACEPlayerController::dismember(const FString& Who, const FString& Part, int32 Explode)
+{
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	if (!Body || !Body->DismemberByName(Part, Explode != 0)) UE_LOG(LogCommonwealth, Warning, TEXT("dismember: no %s %s"), *Who, *Part);
+}
+
 void ACEPlayerController::wheel(int32 Steps)
 {
 	ACECharacter* Body = Cast<ACECharacter>(GetPawn());

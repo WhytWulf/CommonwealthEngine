@@ -298,6 +298,13 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			ACECharacter* Body = Find(Actor);
 			if (!Body) return;
 			if (Command == TEXT("DrawWeapon")) Body->SetWeaponDrawn(true);
+			else if (Command.ToString().StartsWith(TEXT("Dismember ")))
+			{
+				// "Dismember <part> <explode 0/1>" (Actor.Dismember).
+				TArray<FString> Words;
+				Command.ToString().ParseIntoArrayWS(Words);
+				if (Words.Num() >= 2) Body->DismemberByName(Words[1], Words.Num() > 2 && Words[2] == TEXT("1"));
+			}
 			else if (Command == TEXT("UnequipAll")) Body->UnequipAll();
 			else if (Command == TEXT("SetOutfit")) Body->SetOutfit(Arg);
 			else if (Command == TEXT("NoBleedoutRecovery") || Command == TEXT("BleedoutRecovery"))

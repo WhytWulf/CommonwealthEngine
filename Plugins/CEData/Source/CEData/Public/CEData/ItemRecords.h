@@ -76,6 +76,8 @@ struct CEDATA_API FItemRecordInfo
 	int32 TotalDamage() const { return Damage + TypedDamage; }
 	/** DNAM flags (0x8000 automatic, 0x20000 can't drop, 0x80000 embedded...). */
 	uint32 WeaponFlags = 0;
+	/** DNAM On Hit: 0 the normal dismember / explode rules, 1 dismember only, 2 explode only, 3 neither. */
+	uint8 OnHit = 0;
 	/** Sounds (SNDR): picking it up and putting it down (YNAM/ZNAM, any item); a weapon's attack (positional, and the
 	 *  2D one its wielder hears), attack loop (automatic), dry fire, equip and unequip (DNAM). */
 	FFormKey PickUpSound;

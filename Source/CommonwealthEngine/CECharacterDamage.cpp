@@ -364,6 +364,7 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 		TickRadiation();
 	}
 	// Deadeye: a deadly headshot (see FCEDeadeye).
+	bool bDeadeyeBurst = false;
 	if (bAttacker && bWeapon && Part && Part->IsHead() && HealthDamage > 0.f && Data && (IsNpc() || DeadeyeOf(Data).Flag(TEXT("iplayerheadshot"), false)))
 	{
 		const FCEDeadeye& Dead = DeadeyeOf(Data);
@@ -424,12 +425,17 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 			if (bKill)
 			{
 				HealthDamage = FMath::Max(HealthDamage, Health + 1.f);
+				// Its dismember effect (iDismember): head destruction always; headshots by lasers, strong rounds on weak
+				// races, shotguns up close.
+				bDeadeyeBurst = Dead.Flag(TEXT("idismember"), true) && Part->CanSever()
+					&& (Why != TEXT("headshot") || bEnergy || (AmmoTier >= 2 && Tier == 0) || bShotgun);
 				if (DamageLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: Deadeye %s (race tier %d%s, ammo tier %d)"), *Me.ToString(), *Why, Tier, bHelmet ? TEXT(" +helmet") : TEXT(""), AmmoTier);
 			}
 		}
 	}
 	// The limb struck: its condition (the part's actor value, 100 whole) wears down by the damage over its share of
 	// health; at 0 it's crippled (perks: Mod Outgoing / Incoming Limb Damage; players' fCombatPlayerLimbDamageMult).
+	bool bLimbBroken = false;
 	if (Part && !Part->Condition.IsNull() && Part->HealthPercent > 0 && HealthDamage > 0.f && Scripts && HealthMax > 0.f)
 	{
 		float Limb = HealthDamage * (IsNpc() ? 1.f : Setting(TEXT("fCombatPlayerLimbDamageMult"), 1.f));
@@ -438,6 +444,7 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 		const float Was = Scripts->GetActorValue(Me, Part->Condition);
 		const float Now = FMath::Max(0.f, Was - Limb * 100.f / (HealthMax * Part->HealthPercent / 100.f));
 		Scripts->SetActorCurrentValue(Me, Part->Condition, Now);
+		bLimbBroken = Now <= 0.f;
 		if (Was > 0.f && Now <= 0.f)
 		{
 			if (DamageLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: %s crippled"), *Me.ToString(), *Part->Node);
@@ -447,8 +454,24 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 			}
 		}
 	}
+	// Dynamic Dismember System, if installed: what breaking this limb does (a destroyed head can kill).
+	int32 DdsOutcome = -1;
+	if (Part && bAttacker)
+	{
+		bool bKills = false;
+		DdsOutcome = DynamicDismemberOutcome(*Part, Hit, bWeapon ? &Weapon : nullptr, bCrit, bLimbBroken, bKills);
+		if (bKills) HealthDamage = FMath::Max(HealthDamage, Health + 1.f);
+	}
 	// Even a hit armour stops entirely is a hit (it angers, scripts hear of it).
 	ApplyDamage(FMath::Max(HealthDamage, 0.01f), Source, Hit.Weapon, Hit.bOverTime);
+	// A killing blow: Deadeye's burst head, else the part maybe cut off or blown apart.
+	if (Part && CombatSetup)
+	{
+		const int32 PartIndex = int32(Part - CombatSetup->BodyParts.GetData());
+		if (bDead && bDeadeyeBurst) Dismember(PartIndex, true);
+		else if (DdsOutcome >= 0) ApplyDynamicDismember(PartIndex, DdsOutcome, Source);
+		else if (bDead) MaybeDismemberOnDeath(Part, Hit.bExplosion, HealthDamage, bWeapon ? Weapon.OnHit : 0);
+	}
 	if (bDead || !Scripts || !bWeapon) return;
 	// The weapon's enchantments (its own, its mods': a legendary's explosive or freezing rounds) on whoever it strikes;
 	// those that give a perk work through the wielder's perks instead. A critical's effect too.

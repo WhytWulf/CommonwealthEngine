@@ -443,6 +443,9 @@ public:
 	/** Debug: the mouse wheel turned Steps notches (up positive): a scope's Scroll Zoom. */
 	UFUNCTION(Exec)
 	void wheel(int32 Steps = 1);
+	/** Debug: cuts off (or with Explode 1 bursts) the nearest NPC Who's body part (Head1, LeftArm1, ... or a node). */
+	UFUNCTION(Exec)
+	void dismember(const FString& Who, const FString& Part, int32 Explode = 0);
 	/** Debug: logs a record's fields ("Plugin.esm:hex" or "TYPE:EditorId", e.g. NPC_:LvlRadroach), each as hex. */
 	UFUNCTION(Exec)
 	void dumprecord(const FString& Form);

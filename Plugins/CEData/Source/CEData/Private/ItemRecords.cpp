@@ -108,6 +108,8 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 		R.Read(D, 20, Out.MaxRange);
 		R.Read(D, 24, Out.AttackDelay);
 		R.Read(D, 48, Out.WeaponFlags);
+		uint32 OnHit = 0;
+		if (R.Read(D, 36, OnHit)) Out.OnHit = uint8(FMath::Min<uint32>(OnHit, 3));
 		uint16 Capacity = 0;
 		if (R.Read(D, 52, Capacity)) Out.Capacity = Capacity;
 		uint8 Animation = 0;
