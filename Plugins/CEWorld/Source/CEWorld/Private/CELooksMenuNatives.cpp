@@ -293,7 +293,8 @@ bool UCEScriptSubsystem::CallGlobalFromConsole(const FString& Function, const TA
 			if (!Text.Equals(TEXT("player"), ESearchCase::IgnoreCase))
 			{
 				FString Plugin, Id;
-				Form = Text.Split(TEXT("|"), &Plugin, &Id) ? FFormKey(FName(*Plugin), FParse::HexNumber(*Id)) : FFormKey();
+				// ("Plugin.esp|id", or the console's own "Plugin.esp:id".)
+				Form = Text.Split(TEXT("|"), &Plugin, &Id) || Text.Split(TEXT(":"), &Plugin, &Id, ESearchCase::IgnoreCase, ESearchDir::FromEnd) ? FFormKey(FName(*Plugin), FParse::HexNumber(*Id)) : FFormKey();
 			}
 			Values.Add(Form.IsNull() ? FScriptValue() : FScriptValue::MakeObject(VM->InstanceAs(GetObject(Form), Type)));
 		}

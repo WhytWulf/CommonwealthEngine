@@ -339,6 +339,7 @@ FCEModMenuState& UCEScriptSubsystem::ModMenuState()
 void UCEScriptSubsystem::RegisterModMenuNatives()
 {
 	FScriptVM& V = *VM;
+	RegisterChsNatives();
 	auto Invoke = [this](const TCHAR* Menu, const TCHAR* Path, TArray<SV> Args)
 	{
 		if (InvokeMenu) InvokeMenu(Menu, Path, Args);

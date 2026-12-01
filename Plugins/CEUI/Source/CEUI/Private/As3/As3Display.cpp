@@ -143,7 +143,11 @@ namespace CEUI::As3
 		}
 		switch (N.GetType())
 		{
-		case ESwfCharacter::Sprite: return MovieClip;
+		case ESwfCharacter::Sprite:
+		{
+			const FSwfTimeline* Timeline = N.GetMovie().FindTimeline(N.GetCharacter());
+			return Timeline && Timeline->bButton ? SimpleButton : MovieClip;
+		}
 		case ESwfCharacter::Button: return SimpleButton;
 		case ESwfCharacter::EditText: return TextField;
 		case ESwfCharacter::StaticText: return StaticText;
@@ -435,6 +439,55 @@ namespace CEUI::As3
 			return N.GetType() == ESwfCharacter::Sprite || N.GetType() == ESwfCharacter::EditText || N.GetType() == ESwfCharacter::Button;
 		}
 
+		/** Whether a shape's own geometry is under a point (shape space): inside one of its fills (crossings counted per
+		 *  fill style, as edges bound the styles either side of them) or on one of its strokes. Flash tests shapes by
+		 *  what they draw, so an outline doesn't catch clicks meant for what's inside it. */
+		bool ShapeContains(const FSwfShape& Shape, const FVector2f& P)
+		{
+			if (!Shape.Bounds.bIsValid || !Shape.Bounds.ExpandBy(8.f).IsInsideOrOn(P)) return false;
+			if (Shape.Paths.IsEmpty()) return Shape.Bounds.IsInsideOrOn(P);
+			TMap<int32, int32> Parity;
+			bool bStroke = false;
+			for (const FSwfPath& Path : Shape.Paths)
+			{
+				const bool bFill = Path.Fill0 != INDEX_NONE || Path.Fill1 != INDEX_NONE;
+				const float Half = Shape.Lines.IsValidIndex(Path.Line) ? FMath::Max(Shape.Lines[Path.Line].Width * 0.5f, 1.f) : -1.f;
+				auto Segment = [&](const FVector2f& A, const FVector2f& B)
+				{
+					if (bFill && (A.Y > P.Y) != (B.Y > P.Y))
+					{
+						const float X = A.X + (P.Y - A.Y) * (B.X - A.X) / (B.Y - A.Y);
+						if (X > P.X)
+						{
+							if (Path.Fill0 != INDEX_NONE) Parity.FindOrAdd(Path.Fill0) ^= 1;
+							if (Path.Fill1 != INDEX_NONE) Parity.FindOrAdd(Path.Fill1) ^= 1;
+						}
+					}
+					if (Half >= 0.f && !bStroke)
+					{
+						const FVector2f AB = B - A;
+						const float T = AB.SizeSquared() > 0.f ? FMath::Clamp(FVector2f::DotProduct(P - A, AB) / AB.SizeSquared(), 0.f, 1.f) : 0.f;
+						bStroke = FVector2f::Distance(P, A + AB * T) <= Half;
+					}
+				};
+				for (const FSwfEdge& E : Path.Edges)
+				{
+					if (!E.bCurve) { Segment(E.From, E.To); continue; }
+					FVector2f Prev = E.From;
+					for (int32 i = 1; i <= 8; ++i)
+					{
+						const float T = i / 8.f;
+						const FVector2f Q = (1 - T) * (1 - T) * E.From + 2 * (1 - T) * T * E.Control + T * T * E.To;
+						Segment(Prev, Q);
+						Prev = Q;
+					}
+				}
+			}
+			if (bStroke) return true;
+			for (const TPair<int32, int32>& F : Parity) if (F.Value) return true;
+			return false;
+		}
+
 		/** The topmost leaf under a point (stage space), and the nodes down to it. */
 		bool HitPath(const FSwfNode& N, const FSwfMatrix& ParentM, const FVector2f& P, TArray<const FSwfNode*>& Path)
 		{
@@ -454,12 +507,24 @@ namespace CEUI::As3
 			{
 				if (HitPath(*Kids[i], M, P, Path)) return true;
 			}
-			// Itself: what it draws (shape, text, picture, drawing).
+			// Itself: what it draws (shape, text, picture, drawing); not if it's mouseEnabled = false (a button's label
+			// text: the mouse goes through to what's under it).
+			if (O && !O->bMouseEnabled)
+			{
+				Path.Pop();
+				return false;
+			}
 			bool bHit = false;
-			if (N.Drawn && N.Drawn->Bounds.bIsValid && N.Drawn->Bounds.IsInsideOrOn(Local)) bHit = true;
+			if (N.Drawn && ShapeContains(*N.Drawn, Local)) bHit = true;
 			switch (N.GetType())
 			{
-			case ESwfCharacter::Shape: case ESwfCharacter::EditText: case ESwfCharacter::StaticText:
+			case ESwfCharacter::Shape:
+			{
+				const TArray<FSwfShape>& Shapes = N.GetMovie().Shapes;
+				bHit |= Shapes.IsValidIndex(N.GetCharacterIndex()) && ShapeContains(Shapes[N.GetCharacterIndex()], Local);
+				break;
+			}
+			case ESwfCharacter::EditText: case ESwfCharacter::StaticText:
 			{
 				const FBox2f B = N.GetLocalBounds(true);
 				bHit |= B.bIsValid && B.IsInsideOrOn(Local);
@@ -474,6 +539,19 @@ namespace CEUI::As3
 			Path.Pop();
 			return false;
 		}
+	}
+
+	FString FMoviePlayer::FState::DescribeHitPath(const FVector2f& StagePoint)
+	{
+		TArray<const FSwfNode*> Path;
+		if (!Player.StageNode || !HitPath(*Player.StageNode, FSwfMatrix(), StagePoint, Path)) return TEXT("nothing");
+		FString Out;
+		for (const FSwfNode* N : Path)
+		{
+			const FDisplay* O = static_cast<const FDisplay*>(N->ScriptObject);
+			Out += FString::Printf(TEXT(" / %d:%s#%d%s"), int32(N->GetType()), *N->GetName(), N->GetCharacterIndex(), O && !O->bMouseEnabled ? TEXT("(no mouse)") : TEXT(""));
+		}
+		return Out;
 	}
 
 	FDisplay* FMoviePlayer::FState::HitTest(const FVector2f& StagePoint)
@@ -594,10 +672,13 @@ namespace CEUI::As3
 		void ApplyAutoSize(FMoviePlayer::FState& S, FDisplay& D)
 		{
 			if (D.AutoSize == TEXT("none") || !D.Node->IsText()) return;
-			const FVector2f Size = MeasureText(S, D) + FVector2f(4.f, 4.f);
+			const FVector2f Measured = MeasureText(S, D);
+			const FVector2f Size = Measured + FVector2f(4.f, 4.f);
 			FSwfEditText& T = D.Node->EditTextForWrite();
 			if (!T.Bounds.bIsValid) T.Bounds = FBox2f(FVector2f::ZeroVector, FVector2f::ZeroVector);
-			if (!T.bWordWrap)
+			// (No text yet: the width it was given stays, as the field sizes itself to text it gets later; a field
+			// given a width, then autoSize, then wordWrap and its text, keeps that width.)
+			if (!T.bWordWrap && Measured.X > 0.f)
 			{
 				if (D.AutoSize == TEXT("right")) T.Bounds.Min.X = T.Bounds.Max.X - Size.X;
 				else if (D.AutoSize == TEXT("center"))
@@ -1519,11 +1600,17 @@ namespace CEUI::As3
 		auto SetText = [&S](FDisplay& D, const FString& Text, bool bHtml)
 		{
 			FString T = Text;
+			if (!bHtml && S.Callbacks().Translate && T.TrimStart().StartsWith(TEXT("$"))) T = S.Callbacks().Translate(T);
 			if (!bHtml) T.ReplaceInline(TEXT("\n"), TEXT("\r"));
 			D.Node->SetText(T, bHtml);
 			ApplyAutoSize(S, D);
 		};
-		auto PlainText = [](FDisplay& D) { return D.Node->IsHtml() ? StripHtml(D.Node->GetText()) : D.Node->GetText(); };
+		// (Text a movie placed as "$KEY" reads back translated, as text scripts set does.)
+		auto PlainText = [&S](FDisplay& D)
+		{
+			const FString T = D.Node->IsHtml() ? StripHtml(D.Node->GetText()) : D.Node->GetText();
+			return S.Callbacks().Translate && T.TrimStart().StartsWith(TEXT("$")) ? S.Callbacks().Translate(T) : T;
+		};
 		Prop(Vm, Tf, TEXT("text"), [PlainText](FVm&, FDisplay& D) { return FValue::String(PlainText(D)); },
 			[SetText](FVm& V, FDisplay& D, const FValue& X)
 			{

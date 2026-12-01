@@ -26,6 +26,8 @@ namespace CEUI::As3
 			TFunction<TSharedPtr<FSwfNode>(const FString& Path, const TSharedPtr<const FSwfMovie>& Owner)> LoadImage;
 			/** How big a text field's text is laid out (its own space). */
 			TFunction<FVector2f(const FSwfNode& Text)> MeasureText;
+			/** "$KEY" text to its translation (Scaleform translates text as scripts set it, so they read it back translated). */
+			TFunction<FString(const FString& Text)> Translate;
 			TFunction<void(const FString&)> Trace;
 			TFunction<void(const FString&)> Warn;
 		};

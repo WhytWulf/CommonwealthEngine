@@ -280,6 +280,8 @@ namespace CEUI::As3
 		FScriptError TakeError();
 		/** Logs and clears a pending error (what scripts do at the top of an event: the host carries on). */
 		bool ReportError(const TCHAR* Context);
+		/** (Debugging) the script functions running now, innermost first. */
+		FString DescribeCallStack() const;
 		void Throw(const FValue& Value);
 		void ThrowError(const TCHAR* ClassName, const FString& Message, int32 Id = 0);
 

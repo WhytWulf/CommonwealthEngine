@@ -755,9 +755,15 @@ bool UCEScriptSubsystem::BreakLight(const FFormKey& Reference)
 	return true;
 }
 
+TSharedPtr<FCEBarterDeal> UCEScriptSubsystem::BarterDealFor(const FFormKey& Vendor) const
+{
+	return BarterDeal && !Vendor.IsNull() && !BarterDeal->SellerBase.IsNull() && ReferenceBase(Vendor) == BarterDeal->SellerBase ? BarterDeal : nullptr;
+}
+
 FFormKey UCEScriptSubsystem::GetVendorFaction(const FFormKey& Actor)
 {
 	if (Actor.IsNull()) return FFormKey();
+	if (const TSharedPtr<FCEBarterDeal> Deal = BarterDealFor(Actor)) return Deal->Faction;
 	TArray<FFormKey> Factions;
 	const TMap<FFormKey, int32>* Changed = State->FactionRanks.Find(Actor);
 	if (Changed)

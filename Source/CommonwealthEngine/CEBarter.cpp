@@ -152,6 +152,16 @@ namespace
 		const float Sell = FMath::Min3(float(Value) / Factor * SellMult, float(Value) * SellCeiling, Buy);
 		return FMath::Max(0, FMath::RoundToInt(Sell));
 	}
+
+	/** The same through a plugin's deal (its price multipliers; selling never pays more than buying costs). */
+	int32 DealPrice(const ACECharacter& Player, const UCEScriptSubsystem& Scripts, const FFormKey& Vendor, const FCEBarterDeal* Deal, const FFormKey& Item, int32 Value, bool bBuying)
+	{
+		const int32 Price = PriceFor(Player, Scripts, Vendor, Item, Value, bBuying);
+		if (!Deal) return Price;
+		if (bBuying) return FMath::Max(1, FMath::RoundToInt(float(Price) * Deal->BuyMult));
+		const int32 Buy = FMath::Max(1, FMath::RoundToInt(float(PriceFor(Player, Scripts, Vendor, Item, Value, true)) * Deal->BuyMult));
+		return FMath::Min(Buy, FMath::Max(0, FMath::RoundToInt(float(Price) * Deal->SellMult)));
+	}
 }
 
 bool ACEPlayerController::StartBarter(const FFormKey& Vendor, const FFormKey& Faction)
@@ -162,6 +172,7 @@ bool ACEPlayerController::StartBarter(const FFormKey& Vendor, const FFormKey& Fa
 	BarterVendor = Vendor;
 	BarterFaction = Faction;
 	BarterChest = Rules.Chest;
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) BarterDealInUse = Scripts->BarterDealFor(Vendor);
 	++BarterSession;
 	UE_LOG(LogCommonwealth, Log, TEXT("Barter: %s trades with %s (faction %s, chest %s)"), *GetName(), *Vendor.ToString(), *Faction.ToString(), *Rules.Chest.ToString());
 	SendBarter();
@@ -184,17 +195,18 @@ void ACEPlayerController::SendBarter()
 		if (Key == BarterCaps) { VendorCaps += Entry.Count; continue; }
 		FItemRecordInfo Info;
 		if (!CEWorld::ReadItem(*Data, Key, Info) || Info.bNonPlayable) continue;
-		Stock.Add(BarterItem(Entry.Item, Entry.Count, PriceFor(*Me, *Scripts, BarterVendor, Key, Info.Value, true)));
+		Stock.Add(BarterItem(Entry.Item, Entry.Count, DealPrice(*Me, *Scripts, BarterVendor, BarterDealInUse.Get(), Key, Info.Value, true)));
 	}
 	for (const FCEInventoryItem& Entry : Me->GetInventory())
 	{
 		const FFormKey Key = Entry.Item.ToKey();
 		FItemRecordInfo Info;
-		if (Entry.Count <= 0 || !CEWorld::ReadItem(*Data, Key, Info) || !Deals(Rules, Key, Info)) continue;
-		Sell.Add(BarterItem(Entry.Item, Entry.Count, PriceFor(*Me, *Scripts, BarterVendor, Key, Info.Value, false)));
+		if (Entry.Count <= 0 || (BarterDealInUse && BarterDealInUse->bNoSelling) || !CEWorld::ReadItem(*Data, Key, Info) || !Deals(Rules, Key, Info)) continue;
+		Sell.Add(BarterItem(Entry.Item, Entry.Count, DealPrice(*Me, *Scripts, BarterVendor, BarterDealInUse.Get(), Key, Info.Value, false)));
 	}
 	// Its name: its base's (a placed reference's own name would be its editor id).
-	FString Name;
+	FString Name = BarterDealInUse ? BarterDealInUse->Name : FString();
+	if (Name.IsEmpty())
 	{
 		FRecordData R;
 		FString Error;
@@ -216,19 +228,22 @@ void ACEPlayerController::ServerBarterTrade_Implementation(int32 Session, const 
 	const TArray<FCEInventoryItem> ChestItems = Scripts->GetReferenceItems(BarterChest);
 	auto ChestCount = [&ChestItems](const FFormKey& Item) { return CEWorld::InventoryCount(ChestItems, Item); };
 	int64 Delta = 0; // caps to the player
+	int64 Earned = 0;
 	for (const FCEBarterItem& B : Buy)
 	{
 		FItemRecordInfo Info;
 		const FFormKey Key = B.Item.ToKey();
 		if (B.Count <= 0 || Key == BarterCaps || ChestCount(Key) < B.Count || !CEWorld::ReadItem(*Data, Key, Info)) return;
-		Delta -= int64(PriceFor(*Me, *Scripts, BarterVendor, Key, Info.Value, true)) * B.Count;
+		Delta -= int64(DealPrice(*Me, *Scripts, BarterVendor, BarterDealInUse.Get(), Key, Info.Value, true)) * B.Count;
 	}
 	for (const FCEBarterItem& S : Sell)
 	{
 		FItemRecordInfo Info;
 		const FFormKey Key = S.Item.ToKey();
-		if (S.Count <= 0 || CEWorld::InventoryCount(Me->GetInventory(), Key) < S.Count || !CEWorld::ReadItem(*Data, Key, Info) || !Deals(Rules, Key, Info)) return;
-		Delta += int64(PriceFor(*Me, *Scripts, BarterVendor, Key, Info.Value, false)) * S.Count;
+		if (S.Count <= 0 || (BarterDealInUse && BarterDealInUse->bNoSelling) || CEWorld::InventoryCount(Me->GetInventory(), Key) < S.Count || !CEWorld::ReadItem(*Data, Key, Info) || !Deals(Rules, Key, Info)) return;
+		const int64 Got = int64(DealPrice(*Me, *Scripts, BarterVendor, BarterDealInUse.Get(), Key, Info.Value, false)) * S.Count;
+		Delta += Got;
+		Earned += Got;
 	}
 	const int32 PlayerCaps = CEWorld::InventoryCount(Me->GetInventory(), BarterCaps);
 	const int32 VendorCaps = ChestCount(BarterCaps);
@@ -247,8 +262,12 @@ void ACEPlayerController::ServerBarterTrade_Implementation(int32 Session, const 
 	for (const FCEBarterItem& B : Buy)
 	{
 		const FFormKey Key = B.Item.ToKey();
-		const int32 Moved = -Scripts->ChangeReferenceItem(BarterChest, Key, -B.Count);
-		if (Moved > 0) { Me->AddItem(Key, Moved); NoteAcquired(Key); }
+		// (ChangeReferenceItem answers how many moved, either way.)
+		const int32 Moved = Scripts->ChangeReferenceItem(BarterChest, Key, -B.Count);
+		if (Moved <= 0) continue;
+		// (A deal may deliver it elsewhere: a shop terminal's paid-items box.)
+		if (BarterDealInUse && !BarterDealInUse->DeliverTo.IsNull()) Scripts->ChangeReferenceItem(BarterDealInUse->DeliverTo, Key, Moved);
+		else { Me->AddItem(Key, Moved); NoteAcquired(Key); }
 	}
 	if (Delta > 0)
 	{
@@ -262,6 +281,8 @@ void ACEPlayerController::ServerBarterTrade_Implementation(int32 Session, const 
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("Barter: %s bought %d and sold %d kinds of things, %+lld caps"), *GetName(), Buy.Num(), Sell.Num(), Delta);
 	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this)) Audio->PlayEditorId(Delta >= 0 ? TEXT("UIBarterSell") : TEXT("UIBarterBuy"));
+	if (BarterDealInUse && BarterDealInUse->OnTrade) BarterDealInUse->OnTrade(Earned - Delta, Earned);
+	for (const auto& Told : Scripts->OnBarterTraded) if (Told.Value) Told.Value(BarterVendor, BarterFaction);
 	SendBarter();
 }
 
@@ -269,7 +290,14 @@ void ACEPlayerController::ServerEndBarter_Implementation(int32 Session)
 {
 	if (Session != BarterSession || BarterChest.IsNull()) return;
 	BarterVendor = BarterFaction = BarterChest = FFormKey();
-	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->OnMenuOpenClose(BarterMenuName, false);
+	const TSharedPtr<FCEBarterDeal> Deal = MoveTemp(BarterDealInUse);
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (Scripts) Scripts->OnMenuOpenClose(BarterMenuName, false);
+	if (Deal)
+	{
+		if (Scripts && Scripts->BarterDeal == Deal) Scripts->BarterDeal.Reset();
+		if (Deal->OnClose) Deal->OnClose();
+	}
 }
 
 void ACEPlayerController::barter(const FString& Reference)

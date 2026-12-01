@@ -113,6 +113,8 @@ struct FCEScriptState
 	TMap<FFormKey, TMap<FFormKey, TArray<FFormKey>>> ItemMods;
 	/** Fallout 4 Outfit System: the outfit (by name) each character shows instead of what they wear. */
 	TMap<FFormKey, FString> ShownOutfits;
+	/** What mods' own F4SE plugins (done engine-side) keep in their co-save, by key ("CHS.Day"...). */
+	TMap<FString, FString> PluginValues;
 	/** Location.SetKeywordData(keyword, value): (location, keyword) -> value. */
 	TMap<TPair<FFormKey, FFormKey>, float> LocationKeywordData;
 	/** Form.SetName: names scripts gave forms (shown instead of the record's FULL). */

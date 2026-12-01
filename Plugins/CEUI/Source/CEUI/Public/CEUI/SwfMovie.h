@@ -212,6 +212,8 @@ namespace CEUI
 		int32 FrameCount = 1;
 		TArray<TArray<FSwfPlace>> Frames;
 		TMap<FString, int32> Labels;
+		/** A button (DefineButton2) kept as a one-frame timeline of its up state: a SimpleButton to scripts. */
+		bool bButton = false;
 
 		int32 FindLabel(const FString& Label) const { const int32* F = Labels.Find(Label); return F ? *F : INDEX_NONE; }
 	};

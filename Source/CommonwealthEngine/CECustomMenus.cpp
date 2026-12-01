@@ -315,6 +315,14 @@ void FCECustomMenus::DebugClick(const FString& Name, float X, float Y, int32 Mod
 	UE_LOG(LogCommonwealth, Log, TEXT("custommenuclick: %s %.0f %.0f%s"), *Name, X, Y, bRight ? TEXT(" (right)") : TEXT(""));
 }
 
+void FCECustomMenus::DebugGet(const FString& Name, const FString& Path)
+{
+	FMenu* M = Find(Name);
+	if (!M) return;
+	FMoviePlayer& P = *M->Player;
+	UE_LOG(LogCommonwealth, Log, TEXT("custommenuget: %s %s = %s"), *Name, *Path, *P.GetVm().ToString(P.GetPath(Path)));
+}
+
 void FCECustomMenus::DebugKey(const FString& Name, int32 KeyCode)
 {
 	FMenu* M = Find(Name);
@@ -365,6 +373,11 @@ bool FCECustomMenus::Open(const FString& Name, const FString& Path, int32 MenuFl
 	{
 		const TSharedPtr<FMenu> M = WeakMenu.Pin();
 		return M && M->View ? FVector2f(M->View->MeasureText(Text), M->View->MeasureTextBottom(Text)) : FVector2f::ZeroVector;
+	};
+	Callbacks.Translate = [WeakLibrary](const FString& Text)
+	{
+		const TSharedPtr<CEUI::FSwfLibrary> L = WeakLibrary.Pin();
+		return L ? L->Translate(Text) : Text;
 	};
 	Callbacks.Trace = [Name](const FString& Text) { UE_LOG(LogCommonwealth, Log, TEXT("Flash %s: %s"), *Name, *Text); };
 	Callbacks.Warn = [Name](const FString& Text) { UE_LOG(LogCommonwealth, Warning, TEXT("Flash %s: %s"), *Name, *Text); };

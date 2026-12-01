@@ -46,6 +46,26 @@ struct FCEMessageBox
  * What the players can't do while scripts' input enable layers say so (InputEnableLayer.DisablePlayerControls...):
  * a control is off while any live layer turns it off.
  */
+/**
+ * A trade a mod's own plugin arranges (Commonwealth Home Shopping's shop terminal): the next barter with a SellerBase
+ * character trades as Faction's vendor (its chest, what it buys), prices times BuyMult / SellMult, and what the player
+ * buys goes to DeliverTo instead of their pockets when that's set.
+ */
+struct FCEBarterDeal
+{
+	FFormKey SellerBase;
+	FFormKey Faction;
+	/** The name the barter menu shows (the vendor stood in for), else the seller's. */
+	FString Name;
+	float BuyMult = 1.f, SellMult = 1.f;
+	/** The vendor buys nothing (custom orders). */
+	bool bNoSelling = false;
+	FFormKey DeliverTo;
+	/** After each trade: caps the player paid for what they bought and got for what they sold. */
+	TFunction<void(int64 Paid, int64 Earned)> OnTrade;
+	TFunction<void()> OnClose;
+};
+
 struct FCEInputDisabled
 {
 	enum : uint32
@@ -421,6 +441,11 @@ public:
 	TFunction<bool(const FString& Menu)> OpenMenu;
 	/** Set by the game module: Actor.ShowBarterMenu, trading with Vendor from its vendor faction's chest (false: can't show it). */
 	TFunction<bool(const FFormKey& Vendor, const FFormKey& Faction)> OpenBarter;
+	/** The deal a plugin arranged for the next barter (see FCEBarterDeal), and the one for a vendor if it's theirs. */
+	TSharedPtr<FCEBarterDeal> BarterDeal;
+	TSharedPtr<FCEBarterDeal> BarterDealFor(const FFormKey& Vendor) const;
+	/** Plugins told of every trade made (the vendor and the faction it traded as), by plugin. */
+	TMap<FName, TFunction<void(const FFormKey& Vendor, const FFormKey& Faction)>> OnBarterTraded;
 	/** Game.PlayBink: a video ("Intro.bk2", under Data/Video) full screen for the player. */
 	TFunction<bool(const FString& Name)> PlayMovie;
 	/** Scripts' UI.Set / UI.Get (F4SE) on the host's menus by instance path ("root1.A.B.visible"); the game module's. */
@@ -872,6 +897,8 @@ private:
 	void RegisterExtraNatives();
 	/** Mods' own F4SE plugins behind their Flash menus (Fast AddItem Menu...), done here (CEModMenuNatives.cpp). */
 	void RegisterModMenuNatives();
+	/** Commonwealth Home Shopping's plugin (CEChsNatives.cpp). */
+	void RegisterChsNatives();
 	struct FCEModMenuState& ModMenuState();
 	TSharedPtr<struct FCEModMenuState> ModMenus;
 	void RegisterMagicNatives();

@@ -808,6 +808,7 @@ namespace CEUI
 					const uint16 ActionOffset = R.U16();
 					(void)ActionOffset;
 					FSwfTimeline Button;
+					Button.bButton = true;
 					Button.Frames.AddDefaulted();
 					while (!R.bError)
 					{

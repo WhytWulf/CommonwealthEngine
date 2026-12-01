@@ -347,6 +347,9 @@ public:
 	/** Debug: a click on a custom menu at a point of its stage (its own pixels: 1280 x 720 for most); Right 1 right clicks, 2 only logs what's there. */
 	UFUNCTION(Exec)
 	void custommenuclick(const FString& Name, float X, float Y, int32 Right = 0);
+	/** Debug: logs a custom menu's value by its dotted path (root1.x.y). */
+	UFUNCTION(Exec)
+	void custommenuget(const FString& Name, const FString& Path);
 	/** Picks the open terminal's Nth visible line (0 first); termback backs out (Tab). */
 	UFUNCTION(Exec)
 	void termpick(int32 Row);
@@ -783,6 +786,8 @@ private:
 	void SendBarter();
 	FFormKey BarterVendor, BarterFaction, BarterChest;
 	int32 BarterSession = 0;
+	/** A plugin's deal this trade runs under (FCEBarterDeal), if any. */
+	TSharedPtr<struct FCEBarterDeal> BarterDealInUse;
 	// ... and the client's: the menu, what's offered each way.
 	void OpenBarterMenu();
 	void RefreshBarterMenu();

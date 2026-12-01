@@ -1288,6 +1288,11 @@ void ACEPlayerController::custommenuclick(const FString& Name, float X, float Y,
 	if (CustomMenus) CustomMenus->DebugClick(Name, X, Y, Right);
 }
 
+void ACEPlayerController::custommenuget(const FString& Name, const FString& Path)
+{
+	if (CustomMenus) CustomMenus->DebugGet(Name, Path);
+}
+
 void ACEPlayerController::pipclick(float X, float Y)
 {
 	if (FrontEnd) FrontEnd->PipClickAt(X, Y);

@@ -429,6 +429,17 @@ namespace CEUI::As3
 		}
 	}
 
+	FString FVm::DescribeCallStack() const
+	{
+		FString Out;
+		for (int32 i = ImplPtr->CallStack.Num() - 1; i >= 0; --i)
+		{
+			const FFunction* F = ImplPtr->CallStack[i];
+			Out += TEXT(" < ") + (F && !F->Name.IsEmpty() ? F->Name : FString(TEXT("<anonymous>")));
+		}
+		return Out;
+	}
+
 	void FVm::ThrowError(const TCHAR* ClassName, const FString& Message, int32 Id)
 	{
 		if (bError) return;

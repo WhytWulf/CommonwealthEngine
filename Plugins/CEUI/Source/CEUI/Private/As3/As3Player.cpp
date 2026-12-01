@@ -322,7 +322,7 @@ namespace CEUI::As3
 			const FString Part = FString::Printf(TEXT("%s %s"), D && D->Class ? *D->Class->Name : TEXT("?"), *N->GetName());
 			Out = Out.IsEmpty() ? Part : Part + TEXT(" > ") + Out;
 		}
-		return Out;
+		return Out + TEXT("; path") + S.DescribeHitPath(StagePosition);
 	}
 
 	void FMoviePlayer::MouseWheel(float Delta)

@@ -137,6 +137,8 @@ namespace CEUI::As3
 		void RunFrameScripts();
 		void UpdateFrameListener(FDisplay* Object);
 		FDisplay* HitTest(const FVector2f& StagePoint);
+		/** (Debugging) every node down to the leaf under a point: type, name, character. */
+		FString DescribeHitPath(const FVector2f& StagePoint);
 
 		FVm& Vm() { return Player.GetVm(); }
 		const FMoviePlayer::FCallbacks& Callbacks() const;

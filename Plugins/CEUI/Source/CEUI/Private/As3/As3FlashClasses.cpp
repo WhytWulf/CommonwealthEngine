@@ -597,6 +597,7 @@ namespace CEUI::As3
 				}
 				if (!bFound)
 				{
+					if (S.Callbacks().Warn) S.Callbacks().Warn(FString::Printf(TEXT("URLLoader: %s not found"), *Path));
 					if (FObject* E = S.NewEvent(S.IOErrorEvent, TEXT("ioError")))
 					{
 						Vm.Set(FValue::Object(E), TEXT("text"), FValue::String(FString::Printf(TEXT("Error #2032: Stream Error. URL: %s"), *Url)));
