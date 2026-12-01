@@ -56,6 +56,8 @@ public:
 	bool Read(const FFormKey& Form, FRecordData& Out, FString& OutError) const;
 	/** Base Object Swapper rules every placed reference read goes through (set once, while loading). */
 	void SetBaseObjectSwapper(TSharedPtr<const class FBaseObjectSwapper> Swapper) { BaseSwapper = MoveTemp(Swapper); }
+	/** RobCo Patcher rules every record read goes through (set once, while loading). */
+	void SetRecordPatcher(TSharedPtr<const class FRecordPatcher> Patcher) { RecordPatcher = MoveTemp(Patcher); }
 
 	/**
 	 * Placed references (REFR, ACHR, projectiles...) whose winning record sits
@@ -129,6 +131,7 @@ public:
 
 private:
 	TSharedPtr<const class FBaseObjectSwapper> BaseSwapper;
+	TSharedPtr<const class FRecordPatcher> RecordPatcher;
 	struct FPluginFile
 	{
 		FString Path;

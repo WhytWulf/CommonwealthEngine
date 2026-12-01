@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEGameData.h"
 #include "CEData/BaseObjectSwap.h"
+#include "CEData/RecordPatcher.h"
 #include "CEData/FaceBoneRegions.h"
 #include "CEData/LooksMenuOverlays.h"
 #include "CEData/LooksMenuBody.h"
@@ -284,6 +285,63 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 			UE_LOG(LogCEWorld, Log, TEXT("Base object swaps: %d of %d rules from %d files apply (%d lines skipped)"), Swapper->NumRules(), Rules.Num(), Files, Problems.Num());
 			for (int32 i = 0; i < FMath::Min(Problems.Num(), 20); ++i) UE_LOG(LogCEWorld, Verbose, TEXT("Base object swaps: %s"), *Problems[i]);
 			if (!Swapper->IsEmpty()) Data->Database.SetBaseObjectSwapper(Swapper);
+		}
+	}
+
+	// RobCo Patcher configs (F4SE/Plugins/RobCo_Patcher/<kind>/*.ini, read in path order): records changed as they are
+	// read. Only when the patcher itself is installed, as in the game; its own ini can switch kinds off.
+	if (Data->Vfs.Exists(TEXT("f4se/plugins/robco_patcher.dll")))
+	{
+		auto ReadText = [&Data](const FString& Path, FString& Out)
+		{
+			TArray64<uint8> Bytes;
+			FString Error;
+			if (!Data->Vfs.ReadFile(Path, Bytes, Error)) return false;
+			FUTF8ToTCHAR Text(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), int32(Bytes.Num()));
+			Out = FString(Text.Length(), Text.Get());
+			return true;
+		};
+		TSet<FString> Disabled;
+		FString Settings;
+		if (ReadText(TEXT("f4se/plugins/robco_patcher.ini"), Settings))
+		{
+			TArray<FString> Lines;
+			Settings.ParseIntoArrayLines(Lines);
+			for (const FString& Line : Lines)
+			{
+				FString Key, Value;
+				if (!Line.Split(TEXT("="), &Key, &Value)) continue;
+				Key.TrimStartAndEndInline();
+				if (Key.StartsWith(TEXT("iEnable"), ESearchCase::IgnoreCase) && Key.EndsWith(TEXT("Patching"), ESearchCase::IgnoreCase) && FCString::Atoi(*Value.TrimStartAndEnd()) == 0)
+				{
+					Disabled.Add(Key.Mid(7, Key.Len() - 7 - 8).ToLower());
+				}
+			}
+		}
+		const FString Prefix = TEXT("f4se/plugins/robco_patcher/");
+		TArray<FRobCoRule> Rules;
+		TArray<FString> Problems;
+		int32 Files = 0;
+		for (const FString& Path : Data->Vfs.FindPaths(Prefix, TEXT(".ini")))
+		{
+			const FString Rest = Path.Mid(Prefix.Len());
+			FString Type;
+			if (int32 Slash; Rest.FindChar(TEXT('/'), Slash)) Type = Rest.Left(Slash);
+			if (Rest.EndsWith(TEXT("example.ini"))) continue;
+			FString Text;
+			if (!ReadText(Path, Text)) continue;
+			TArray<FRobCoRule> FileRules = CEData::ParseRobCoIni(Text, Type, Path, &Problems);
+			FileRules.RemoveAll([&Disabled](const FRobCoRule& R) { return Disabled.Contains(R.Type.ToLower()); });
+			Rules.Append(MoveTemp(FileRules));
+			++Files;
+		}
+		if (Rules.Num())
+		{
+			TSharedRef<FRecordPatcher> Patcher = MakeShared<FRecordPatcher>();
+			Patcher->Build(Data->Database, Rules, &Problems);
+			UE_LOG(LogCEWorld, Log, TEXT("RobCo Patcher: %d of %d rules from %d files apply (%d notes)"), Patcher->NumRules(), Rules.Num(), Files, Problems.Num());
+			for (int32 i = 0; i < FMath::Min(Problems.Num(), 40); ++i) UE_LOG(LogCEWorld, Log, TEXT("RobCo Patcher: %s"), *Problems[i]);
+			if (!Patcher->IsEmpty()) Data->Database.SetRecordPatcher(Patcher);
 		}
 	}
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEData/FormDatabase.h"
 #include "CEData/BaseObjectSwap.h"
+#include "CEData/RecordPatcher.h"
 #include "CEData/DataPath.h"
 #include "CEData/LoadOrder.h"
 #include "CEData/PluginScanner.h"
@@ -192,6 +193,7 @@ bool FFormDatabase::Read(const FFormKey& Form, FRecordData& Out, FString& OutErr
 	{
 		Out.BaseOverride = BaseSwapper->Swap(*this, Out, Out.GetFormKey(CEData::MakeTag("NAME")));
 	}
+	if (RecordPatcher) RecordPatcher->Apply(Out);
 	return true;
 }
 
