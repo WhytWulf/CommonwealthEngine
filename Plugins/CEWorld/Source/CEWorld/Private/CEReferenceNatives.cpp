@@ -274,18 +274,19 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		V.RegisterNative(Actor, Name, [this, Self](FNativeCall& C)
 		{
 			const FFormKey Me = Self(C);
-			if (Me == PlayerReference() || State->Dead.Contains(Me)) return;
+			if (State->Dead.Contains(Me)) return;
 			const FFormKey Killer = C.Args.Num() && C.Args[0].Object ? ArgForm(C, 0) : FFormKey();
 			// The game kills the character (which reports back through SetActorDead); with none loaded, just the state.
 			if (OnKillActor) OnKillActor(Me, Killer);
-			if (!State->Dead.Contains(Me)) SetActorDead(Me, true, Killer);
+			// (The player is never marked dead in the script state: a dead player gets up again.)
+			if (Me != PlayerReference() && !State->Dead.Contains(Me)) SetActorDead(Me, true, Killer);
 		});
 	}
 	V.RegisterNative(Actor, TEXT("Resurrect"), [this, Self](FNativeCall& C) { State->Dead.Remove(Self(C)); });
 	// Essential: scripts' setting, else the actor base's ACBS flag 0x2.
 	auto IsEssential = [this, BaseOf](const FFormKey& Reference)
 	{
-		if (State->Essential.Contains(Reference)) return true;
+		if (IsScriptEssential(Reference, BaseOf(Reference))) return true;
 		FRecordData R;
 		uint32 Flags = 0;
 		return ReadRecord(BaseOf(Reference), R) && R.Read(Tag("ACBS"), 0, Flags) && (Flags & 0x2);

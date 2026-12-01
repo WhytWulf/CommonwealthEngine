@@ -51,6 +51,8 @@ namespace
 	TAutoConsoleVariable<bool> CVarGodMode(TEXT("ce.Combat.God"), false, TEXT("Players take no damage (the game's tgm)."));
 	TAutoConsoleVariable<float> CVarDetect(TEXT("ce.Combat.DetectRange"), 2000.f, TEXT("How far (game units) aggressive NPCs notice those they'd fight."));
 	TAutoConsoleVariable<float> CVarRespawn(TEXT("ce.Combat.RespawnSeconds"), 6.f, TEXT("A dead player gets up again after this long (no saves to load yet)."));
+	TAutoConsoleVariable<float> CVarReviveGrace(TEXT("ce.Combat.ReviveGraceSeconds"), 5.f,
+		TEXT("A player just up again can't be hurt, and enemies leave them be, for this long (else whoever killed them kills them again at once)."));
 
 	bool Log() { return CVarCombatLog.GetValueOnGameThread(); }
 	double Units(double GameUnits) { return GameUnits * CEWorld::UnitsToCm; }
@@ -516,7 +518,7 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 	}
 	if (!IsNpc() || !CombatSetup || !CVarCombat.GetValueOnGameThread()) return false;
 	ACECharacter* Target = CombatTarget.Get();
-	if (Target && (Target->bDead || Target->bNoClip || Target->bBleedingOut)) { SetCombatTarget(nullptr); Target = nullptr; }
+	if (Target && (Target->bDead || Target->bNoClip || Target->bBleedingOut || Now < Target->ReviveGraceUntil)) { SetCombatTarget(nullptr); Target = nullptr; }
 	// Looking for someone to fight: the players (and anyone who hurt it) within range and in sight.
 	if (Now >= NextDetectAt)
 	{
@@ -528,7 +530,7 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 			double BestDistance = Range;
 			auto Consider = [&](ACECharacter* Other)
 			{
-				if (!Other || Other == this || Other->bBleedingOut) return;
+				if (!Other || Other == this || Other->bBleedingOut || Now < Other->ReviveGraceUntil) return;
 				const double D = FVector::Dist(GetActorLocation(), Other->GetActorLocation());
 				// A sneaker is fought only once noticed (CECharacterStealth.cpp).
 				if (D < BestDistance && IsHostileTo(*Other) && CanSee(*Other) && Other->IsDetectedBy(this)) { Best = Other; BestDistance = D; }
@@ -738,6 +740,7 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	if (!HasAuthority() || bDead || Amount <= 0.f) return;
 	if (!CombatSetup) LoadCombat();
 	if (!IsNpc() && CVarGodMode.GetValueOnGameThread()) return;
+	if (GetWorld()->GetTimeSeconds() < ReviveGraceUntil) return; // just up again
 	// Hurt while stalking: it strikes. Players' hits do less with more players about (party scaling).
 	if (bLurking && Source && Source != this) Spring(TEXT("hurt"));
 	if (IsNpc() && Source && !Source->IsNpc()) Amount *= PartyDamageScale();
@@ -765,6 +768,8 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	}
 	// Scripts' SetEssential (on the reference or its actor base) counts too: Violate makes the player essential.
 	if (!bEssential && Scripts) bEssential = Scripts->IsScriptEssential(GetScriptReference(), GetActorBase());
+	// Protected ones only a player can kill: anything else knocks them down.
+	if (!bEssential && Scripts && !(Source && !Source->IsNpc())) bEssential = Scripts->IsScriptProtected(GetScriptReference(), GetActorBase());
 	Health = FMath::Max(bEssential ? 1.f : 0.f, Health - Amount);
 	if (Scripts)
 	{
@@ -870,6 +875,9 @@ void ACECharacter::Kill(ACECharacter* Killer)
 	bBleedingOut = false;
 	AttackLandsAt = -1.0;
 	AttackBusyUntil = -1.0;
+	// A swing asked for as they fell isn't kept for when they're up again.
+	Melee.bQueued = Melee.bPowerQueued = false;
+	bAttackHeld = false;
 	SetCombatTarget(nullptr);
 	if (IsUsingFurniture()) LeaveFurniture();
 	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
@@ -899,6 +907,7 @@ void ACECharacter::EnterBleedout(ACECharacter* Source)
 	BleedoutRecoverAt = GetWorld()->GetTimeSeconds() + 12.0;
 	AttackLandsAt = -1.0;
 	AttackBusyUntil = -1.0;
+	Melee.bQueued = Melee.bPowerQueued = false;
 	SetCombatTarget(nullptr);
 	GetCharacterMovement()->StopMovementImmediately();
 	PlayAction(TEXT("ActionBleedoutStart"));
@@ -928,7 +937,12 @@ void ACECharacter::Revive()
 	if (!HasAuthority() || !bDead) return;
 	bDead = false;
 	ReviveAt = -1.0;
-	if (!IsNpc()) UpdatePlayerCombatState();
+	if (!IsNpc())
+	{
+		ReviveGraceUntil = GetWorld()->GetTimeSeconds() + CVarReviveGrace.GetValueOnGameThread();
+		for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It) if (It->GetCombatTarget() == this) It->SetCombatTarget(nullptr);
+		UpdatePlayerCombatState();
+	}
 	Health = HealthMax;
 	Attackers.Reset();
 	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
@@ -1059,7 +1073,7 @@ void ACECharacter::ServerSkipLine_Implementation()
 
 void ACECharacter::TickAttackInput(double Now)
 {
-	if (!bAttackHeld || bDead || Now < NextLocalAttack) return;
+	if (!bAttackHeld || bDead || bBleedingOut || Now < NextLocalAttack) return;
 	if (ScriptBlocks(FCEInputDisabled::Fighting)) return;
 	// Melee: held long enough, a power attack (as the game's: hold to power attack); let go sooner, a swing (AttackReleased).
 	if (HoldsMelee(*this, CombatGameDataOf(*this)))
@@ -1086,7 +1100,7 @@ void ACECharacter::TickAttackInput(double Now)
 void ACECharacter::ServerAttack_Implementation()
 {
 	const double Now = GetWorld()->GetTimeSeconds();
-	if (bDead || Now < NextServerAttack || IsUsingFurniture()) return;
+	if (bDead || bBleedingOut || Now < NextServerAttack || IsUsingFurniture()) return;
 	if (!CombatSetup) LoadCombat();
 	// Weapon away: the first press draws it.
 	if (!bWeaponDrawn)
@@ -1284,7 +1298,7 @@ void ACECharacter::TickMeleeSwing(const TArray<FName>& Raised, double Now, const
 {
 	if (!Melee.bSwinging)
 	{
-		if (!Melee.bQueued || bDead) { Melee.bQueued = false; return; }
+		if (!Melee.bQueued || bDead || bBleedingOut) { Melee.bQueued = false; return; }
 		// The attack as the game's action picks it for what's in hand (a swing for a club, a jab for fists);
 		// attackStart (what most melee graphs answer to) if no idle under the action fits. Sent once the graph would
 		// take it; a graph that never does still gets it (and the blow lands on time).

@@ -618,7 +618,7 @@ private:
 	double NextCrimeTick = 0.0;
 	/** An NPC's swing plays out until its graph's attackStop (or this time): it doesn't walk off or flinch out of it. */
 	double AttackBusyUntil = -1.0;
-	double NextAttackAt = 0.0, AttackLandsAt = -1.0, NextDetectAt = 0.0, ChaseRepathAt = 0.0, LastSeenTarget = 0.0, ReviveAt = -1.0, NextMeleeLogAt = 0.0, NextStanceAt = 0.0, FleeSafeSince = -1.0, FleeStuckSince = -1.0, FightCorneredUntil = 0.0;
+	double NextAttackAt = 0.0, AttackLandsAt = -1.0, NextDetectAt = 0.0, ChaseRepathAt = 0.0, LastSeenTarget = 0.0, ReviveAt = -1.0, ReviveGraceUntil = -1.0, NextMeleeLogAt = 0.0, NextStanceAt = 0.0, FleeSafeSince = -1.0, FleeStuckSince = -1.0, FightCorneredUntil = 0.0;
 	bool bFleeing = false;
 	/** We sent its graph weapEquip (a creature's combat stance): weapUnequip when the fight's over. */
 	bool bCombatStance = false;
@@ -1272,6 +1272,13 @@ private:
 	float VanityYaw = 180.f, VanityPitch = -10.f, VanityDistance = 260.f;
 	/** The vanity camera's distance after walls (eased, so it doesn't jump in and out). */
 	float VanityShown = 0.f;
+	/** A NAF scene's free camera (the player's own, in the scene): the mouse turns it round the scene, the movement
+	 *  keys (and E/Q, space/C) carry it about. Starts behind the player each scene. */
+	bool bSceneCam = false;
+	float SceneCamYaw = 0.f, SceneCamPitch = -10.f;
+	FVector SceneCamOffset = FVector::ZeroVector;
+	bool IsSceneCamera() const;
+	void MoveSceneCamera(const FVector& Local);
 	bool bPortraitFace = true;
 	float PortraitYaw = 0.f;
 	/** Smoothed: the camera glides between face and body. */

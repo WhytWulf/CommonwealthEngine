@@ -124,6 +124,20 @@ int32 UCEScriptSubsystem::AliasFactionRank(const FFormKey& Reference, const FFor
 	return -2;
 }
 
+uint32 UCEScriptSubsystem::AliasFlagsOf(const FFormKey& Reference)
+{
+	FCEQuests* Quests = GetQuests();
+	if (!Quests || Reference.IsNull()) return 0;
+	uint32 Flags = 0;
+	for (const TPair<FFormKey, int32>& Held : Quests->AliasesHolding(Reference))
+	{
+		const FQuestRecord* Record = Quests->IsRunning(Held.Key) ? QuestRecord(Held.Key) : nullptr;
+		const FQuestRecord::FAlias* Alias = Record ? Record->Aliases.FindByPredicate([&](const FQuestRecord::FAlias& A) { return A.Id == Held.Value; }) : nullptr;
+		if (Alias) Flags |= Alias->Flags;
+	}
+	return Flags;
+}
+
 void UCEScriptSubsystem::GetFactionChanges(const FFormKey& Reference, TArray<FFormKey>& OutAdded, TArray<FFormKey>& OutRemoved)
 {
 	OutAdded.Reset();

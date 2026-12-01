@@ -343,6 +343,11 @@ void ACECharacter::Turn(float Value)
 		VanityYaw = FMath::UnwindDegrees(VanityYaw + Value * FCESettings::Get().MouseSensitivity);
 		return;
 	}
+	if (IsSceneCamera())
+	{
+		SceneCamYaw = FMath::UnwindDegrees(SceneCamYaw + Value * FCESettings::Get().MouseSensitivity);
+		return;
+	}
 	if (ScriptBlocks(FCEInputDisabled::Looking)) return;
 	AddControllerYawInput(Value * FCESettings::Get().MouseSensitivity);
 }
@@ -353,6 +358,11 @@ void ACECharacter::LookUp(float Value)
 	if (bVanity)
 	{
 		VanityPitch = FMath::Clamp(VanityPitch + (Settings.bInvertY ? -Value : Value) * Settings.MouseSensitivity, -70.f, 60.f);
+		return;
+	}
+	if (IsSceneCamera())
+	{
+		SceneCamPitch = FMath::Clamp(SceneCamPitch + (Settings.bInvertY ? Value : -Value) * Settings.MouseSensitivity, -80.f, 80.f);
 		return;
 	}
 	if (ScriptBlocks(FCEInputDisabled::Looking)) return;
@@ -593,7 +603,23 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		OutResult.Rotation = Around;
 		return;
 	}
-	if (Distance > 0.f)
+	// A NAF scene: the free camera, started behind the player as the fixed view below would be.
+	const bool bSceneView = NafPart.bActive && IsLocallyControlled() && Distance > 0.f;
+	if (bSceneView != bSceneCam)
+	{
+		bSceneCam = bSceneView;
+		SceneCamYaw = FMath::UnwindDegrees(GetActorRotation().Yaw + CVarThirdPersonYaw.GetValueOnGameThread() + 180.f);
+		SceneCamPitch = -10.f;
+		SceneCamOffset = FVector::ZeroVector;
+	}
+	if (bSceneView)
+	{
+		const FVector Focus = GetActorLocation() + FVector(0.0, 0.0, 30.0) + SceneCamOffset;
+		const FRotator View(SceneCamPitch, SceneCamYaw, 0.0);
+		OutResult.Location = Focus - View.Vector() * Distance;
+		OutResult.Rotation = View;
+	}
+	else if (Distance > 0.f)
 	{
 		// Looks at the chest from Distance away, level, at an angle round the character.
 		const FVector Chest = GetActorLocation() + FVector(0.0, 0.0, 30.0);
@@ -3425,6 +3451,11 @@ float ACECharacter::KeyAxis(const FKey& Positive, const FKey& Negative) const
 void ACECharacter::MoveForward(float)
 {
 	const float Amount = KeyAxis(EKeys::W, EKeys::S);
+	if (Amount != 0.f && IsSceneCamera())
+	{
+		MoveSceneCamera(FVector(Amount, 0.0, 0.0));
+		return;
+	}
 	if (Amount == 0.f || ScriptBlocks(FCEInputDisabled::Movement) || bBleedingOut)
 	{
 		return;
@@ -3448,6 +3479,11 @@ void ACECharacter::MoveForward(float)
 void ACECharacter::MoveRight(float)
 {
 	const float Amount = KeyAxis(EKeys::D, EKeys::A);
+	if (Amount != 0.f && IsSceneCamera())
+	{
+		MoveSceneCamera(FVector(0.0, Amount, 0.0));
+		return;
+	}
 	if (Amount != 0.f && !ScriptBlocks(FCEInputDisabled::Movement) && !bBleedingOut)
 	{
 		bVanity = false;
@@ -3455,8 +3491,27 @@ void ACECharacter::MoveRight(float)
 	}
 }
 
+bool ACECharacter::IsSceneCamera() const
+{
+	return bSceneCam && NafPart.bActive && IsLocallyControlled() && !bVanity;
+}
+
+void ACECharacter::MoveSceneCamera(const FVector& Local)
+{
+	// Along the view (forward flies where it looks), 3 m a second, kept within 15 m of the player.
+	const FRotator View(SceneCamPitch, SceneCamYaw, 0.0);
+	const FVector Move = (View.RotateVector(FVector(Local.X, Local.Y, 0.0)) + FVector(0.0, 0.0, Local.Z)) * 300.0 * GetWorld()->GetDeltaSeconds();
+	SceneCamOffset = (SceneCamOffset + Move).GetClampedToMaxSize(1500.0);
+}
+
 void ACECharacter::MoveUp(float)
 {
+	if (IsSceneCamera())
+	{
+		const float Up = FMath::Clamp(KeyAxis(EKeys::E, EKeys::Q) + KeyAxis(EKeys::SpaceBar, EKeys::C), -1.f, 1.f);
+		if (Up != 0.f) MoveSceneCamera(FVector(0.0, 0.0, Up));
+		return;
+	}
 	if (!bNoClip && !GetCharacterMovement()->IsSwimming())
 	{
 		return;

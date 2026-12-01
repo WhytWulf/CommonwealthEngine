@@ -295,7 +295,13 @@ void FCEFrontEnd::PipSetTab(int32 Tab, int32 SubTab)
 					Body->Play();
 					if (FSwfNode* Head = Body->GetChild(TEXT("Head_mc")))
 					{
-						if (FSwfNode* Face = Head->AddChild(FSwfNode::Create(PipLibrary->Load(TEXT("Interface/Components/ConditionClips/Condition_Head.swf")), 0), TEXT("Head"))) Face->Play();
+						// The head's frames aren't an animation: each is a condition (the game shows frame HeadFlags + 1 and
+						// stops there). Played, it flicked through them all; the plain one (frame 1) until conditions are shown.
+						if (FSwfNode* Face = Head->AddChild(FSwfNode::Create(PipLibrary->Load(TEXT("Interface/Components/ConditionClips/Condition_Head.swf")), 0), TEXT("Head")))
+						{
+							Face->GotoFrame(0);
+							Face->Stop();
+						}
 					}
 				}
 			}
@@ -467,9 +473,9 @@ void FCEFrontEnd::RefreshPipBoy()
 		const TCHAR* Label = PipTab == EPipTab::Stat ? TEXT("StatsPage") : PipTab == EPipTab::Inv ? Categories[FMath::Clamp(PipSubTab[1], 0, 5)].BottomLabel : TEXT("DataPage");
 		Bottom->GotoLabel(Label);
 		auto Set = [Bottom](const TCHAR* Name, const FString& Text) { if (FSwfNode* F = Bottom->GetChild(Name)) F->SetText(Text); };
-		// Health, AP and experience aren't tracked yet: full, full, none.
-		Set(TEXT("HP_tf"), TEXT("HP 100/100"));
-		Set(TEXT("LVL_tf"), TEXT("LEVEL 1"));
+		// Health and level are the character's (as the HUD shows them); AP isn't used yet: full.
+		Set(TEXT("HP_tf"), Body ? FString::Printf(TEXT("HP %d/%d"), FMath::CeilToInt(Body->GetHealth()), FMath::RoundToInt(Body->GetHealthMax())) : FString(TEXT("HP 100/100")));
+		Set(TEXT("LVL_tf"), FString::Printf(TEXT("LEVEL %d"), Body ? Body->GetProgression().Level : 1));
 		Set(TEXT("AP_tf"), TEXT("AP 70/70"));
 		Set(TEXT("Weight_tf"), FString::Printf(TEXT("%.0f/200"), Weight));
 		Set(TEXT("Caps_tf"), FString::FromInt(Body ? CEWorld::InventoryCount(Body->GetInventory(), Caps) : 0));

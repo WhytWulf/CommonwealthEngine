@@ -357,8 +357,13 @@ public:
 	void OnMenuOpenClose(const FString& Menu, bool bOpening);
 	/** UI.CloseMenu: the game module closes the player's menu by the game's name ("PipboyMenu"); false if it isn't open. */
 	TFunction<bool(const FString& Menu)> CloseMenu;
-	/** Whether a script's SetEssential (on the reference, or on its actor base) makes an actor essential. */
+	/** Whether a script's SetEssential (on the reference, or on its actor base) or an alias holding it (running quest,
+	 *  alias flag Essential) makes an actor essential. */
 	bool IsScriptEssential(const FFormKey& Reference, const FFormKey& Base) const;
+	/** Protected (only the player may kill it): a script's SetProtected, or an alias flagged Protected holding it. */
+	bool IsScriptProtected(const FFormKey& Reference, const FFormKey& Base) const;
+	/** The flags (ALST FNAM) of every alias of a running quest that holds the reference, together. */
+	uint32 AliasFlagsOf(const FFormKey& Reference);
 	// ---- magic (CEMagic.cpp): spells, enchantments, potions; their effects on actors, and effects' scripts
 	/**
 	 * Casts a spell (SPEL), enchantment (ENCH), potion or ingredient on Target: each effect whose conditions hold

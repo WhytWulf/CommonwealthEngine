@@ -86,7 +86,17 @@ void UCEScriptSubsystem::NotifyDestructionStageChanged(const FFormKey& Reference
 
 bool UCEScriptSubsystem::IsScriptEssential(const FFormKey& Reference, const FFormKey& Base) const
 {
-	return State && (State->Essential.Contains(Reference) || (!Base.IsNull() && State->Essential.Contains(Base)));
+	if (!State) return false;
+	if (State->Essential.Contains(Reference) || (!Base.IsNull() && State->Essential.Contains(Base))) return true;
+	// Quest aliases flagged Essential (0x40) keep what fills them alive while the quest runs (Violate's player alias).
+	return (const_cast<UCEScriptSubsystem*>(this)->AliasFlagsOf(Reference) & 0x40) != 0;
+}
+
+bool UCEScriptSubsystem::IsScriptProtected(const FFormKey& Reference, const FFormKey& Base) const
+{
+	if (!State) return false;
+	if (State->Protected.Contains(Reference) || (!Base.IsNull() && State->Protected.Contains(Base))) return true;
+	return (const_cast<UCEScriptSubsystem*>(this)->AliasFlagsOf(Reference) & 0x400) != 0;
 }
 
 void UCEScriptSubsystem::NotifyEnterBleedout(const FFormKey& Actor)
