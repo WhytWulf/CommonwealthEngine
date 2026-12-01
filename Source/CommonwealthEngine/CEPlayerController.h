@@ -16,6 +16,20 @@
 #include "CEWorld/CEWorkshop.h"
 #include "CEPlayerController.generated.h"
 
+/** An item in a trade: what there is of it and its price each (caps; the server works prices out, the client shows them). */
+USTRUCT()
+struct FCEBarterItem
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCEFormRef Item;
+	UPROPERTY()
+	int32 Count = 0;
+	UPROPERTY()
+	int32 Price = 0;
+};
+
 /** Something on the Pip-Boy's world map, as the server sends it to a player. */
 USTRUCT()
 struct FCEMapPin
@@ -223,6 +237,25 @@ public:
 	void ServerTakeAll();
 	UFUNCTION(Server, Reliable)
 	void ServerCloseContainer();
+
+	// ---------------------------------------------------------------- bartering (CEBarter.cpp)
+	/** Server: trading with Vendor from its vendor faction's chest (Actor.ShowBarterMenu). */
+	bool StartBarter(const FFormKey& Vendor, const FFormKey& Faction);
+	/** Server -> client: a trade (an id per opening; 0 closes it): the vendor's stock with what each costs, what the
+	 *  vendor pays for each of the player's things it buys, and its caps. */
+	UFUNCTION(Client, Reliable)
+	void ClientShowBarter(int32 Session, const FString& VendorName, const TArray<FCEBarterItem>& VendorItems, const TArray<FCEBarterItem>& SellPrices, int32 VendorCaps);
+	/** Client -> server: the trade as offered (prices are worked out again there). */
+	UFUNCTION(Server, Reliable)
+	void ServerBarterTrade(int32 Session, const TArray<FCEBarterItem>& Buy, const TArray<FCEBarterItem>& Sell);
+	UFUNCTION(Server, Reliable)
+	void ServerEndBarter(int32 Session);
+	/** Debug: trade with a placed actor (form key or editor id), as its dialogue would. */
+	UFUNCTION(Exec)
+	void barter(const FString& Reference);
+	/** Debug: in the barter menu, move a row across (side 0 the player's, 1 the vendor's), accept (R), reset (T). */
+	UFUNCTION(Exec)
+	void barterkey(const FString& Action, int32 Side = 0, int32 Index = 0, int32 Count = 1);
 	/** Debug: searches a placed actor (form key) wherever it is, as if activated. */
 	UFUNCTION(Exec)
 	void search(const FString& Reference);
@@ -745,4 +778,25 @@ private:
 	bool bNetTestDenied = false;
 	int64 NetTestDeniedCurrent = 0;
 	TArray<FCEMapPin> MapPins;
+
+	// Bartering: the server's side of a trade...
+	void SendBarter();
+	FFormKey BarterVendor, BarterFaction, BarterChest;
+	int32 BarterSession = 0;
+	// ... and the client's: the menu, what's offered each way.
+	void OpenBarterMenu();
+	void RefreshBarterMenu();
+	void BarterTransfer(int32 Index, int32 Count, bool bFromVendor);
+	void BarterAccept();
+	void BarterReset();
+	void CloseBarterMenu(bool bTellServer);
+	int32 BarterDelta() const;
+	int32 BarterPrice(const FFormKey& Item, bool bBuying) const;
+	int32 ShownBarterSession = 0;
+	FString BarterVendorName;
+	TArray<FCEBarterItem> BarterStock;
+	TMap<FFormKey, int32> BarterSellPrices;
+	int32 BarterVendorCaps = 0;
+	TMap<FFormKey, int32> BarterBuying, BarterSelling;
+	TArray<FFormKey> BarterPlayerRows, BarterVendorRows;
 };

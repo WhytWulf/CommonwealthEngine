@@ -397,7 +397,7 @@ namespace CEUI
 		for (FSwfTextRun& Run : Runs)
 		{
 			FString Text = Run.Text;
-			if (Text.StartsWith(TEXT("$"))) Text = Library->Translate(Text);
+			if (Text.TrimStart().StartsWith(TEXT("$"))) Text = Library->Translate(Text);
 			const FSwfLibrary::FFontRef Ref = Library->FindFont(Movie, Def.Font, Def.FontClass, Run.Face, Run.bBold);
 			if (!Ref) continue;
 			const FSwfFont& Font = *Ref.Font;

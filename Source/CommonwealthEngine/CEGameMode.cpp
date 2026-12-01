@@ -485,6 +485,11 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			PC->ClientOpenMenu(Menu);
 			return true;
 		};
+		Scripts->OpenBarter = [Host](const FFormKey& Vendor, const FFormKey& Faction)
+		{
+			ACEPlayerController* PC = Host();
+			return PC && PC->StartBarter(Vendor, Faction);
+		};
 		Scripts->SetMenuValue = [Host](const FString& Menu, const FString& Path, const FString& Value)
 		{
 			ACEPlayerController* PC = Host();

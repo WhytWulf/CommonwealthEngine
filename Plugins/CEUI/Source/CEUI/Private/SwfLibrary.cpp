@@ -165,11 +165,12 @@ namespace CEUI
 
 	FString FSwfLibrary::Translate(const FString& Text) const
 	{
-		if (!Text.StartsWith(TEXT("$")))
+		// (Keys may come with spaces around them: " $INVENTORY".)
+		const FString Key = Text.TrimStartAndEnd();
+		if (!Key.StartsWith(TEXT("$")))
 		{
 			return Text;
 		}
-		const FString Key = Text.TrimEnd();
 		const FString* Found = Translations.Find(Key);
 		if (!Found) Found = Translations.Find(Key.ToLower());
 		return Found ? *Found : Text;

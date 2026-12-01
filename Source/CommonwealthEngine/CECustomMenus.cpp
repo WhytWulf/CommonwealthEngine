@@ -157,6 +157,8 @@ struct FCECustomMenus::FMenu
 	TUniquePtr<FMoviePlayer> Player;
 	TSharedPtr<CEUI::SSwfView> View;
 	TSharedPtr<SWidget> Widget;
+	TFunction<bool(const FKey&)> KeyHook;
+	TFunction<void()> OnClose;
 	bool TakesInput() const { return (Flags & (FlagUsesCursor | FlagUsesMenuContext | FlagModal)) != 0; }
 };
 
@@ -234,6 +236,7 @@ namespace
 		{
 			FMoviePlayer* P = Player();
 			if (!P) return FReply::Unhandled();
+			if (const TSharedPtr<FCECustomMenus::FMenu> M = Menu.Pin(); M && M->KeyHook && !Event.IsRepeat() && M->KeyHook(Event.GetKey())) return FReply::Handled();
 			const bool bHeard = P->KeyDown(Event.GetKeyCode(), Event.GetCharacter(), Event.IsShiftDown(), Event.IsControlDown(), Event.IsAltDown());
 			if (!bHeard && Event.GetKey() == EKeys::Escape && !Event.IsRepeat() && OnUnheardEscape) OnUnheardEscape();
 			return FReply::Handled();
@@ -404,6 +407,7 @@ bool FCECustomMenus::Close(const FString& Name)
 	if (Index == INDEX_NONE) return false;
 	TSharedPtr<FMenu> Menu = Menus[Index];
 	Menus.RemoveAt(Index);
+	if (TFunction<void()> OnClose = MoveTemp(Menu->OnClose)) OnClose();
 	ACEPlayerController* PC = Owner.Get();
 	UGameViewportClient* Viewport = PC && PC->GetWorld() ? PC->GetWorld()->GetGameViewport() : nullptr;
 	if (Viewport && Menu->Widget) Viewport->RemoveViewportWidgetContent(Menu->Widget.ToSharedRef());
@@ -708,4 +712,20 @@ TOptional<FScriptValue> FCECustomMenus::Invoke(const FString& MenuName, const FS
 	TArray<FValue> Values;
 	for (const FScriptValue& A : Args) Values.Add(ToFlash(Vm, A, Scripts));
 	return ToScript(Vm, M->Player->InvokePath(Path, Values));
+}
+
+FMoviePlayer* FCECustomMenus::GetPlayer(const FString& Name) const
+{
+	const FMenu* M = Find(Name);
+	return M ? M->Player.Get() : nullptr;
+}
+
+void FCECustomMenus::SetKeyHook(const FString& Name, TFunction<bool(const FKey&)> Hook)
+{
+	if (FMenu* M = Find(Name)) M->KeyHook = MoveTemp(Hook);
+}
+
+void FCECustomMenus::SetOnClose(const FString& Name, TFunction<void()> OnClose)
+{
+	if (FMenu* M = Find(Name)) M->OnClose = MoveTemp(OnClose);
 }

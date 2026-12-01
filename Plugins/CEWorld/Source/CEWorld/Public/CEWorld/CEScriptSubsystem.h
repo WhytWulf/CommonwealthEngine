@@ -419,6 +419,8 @@ public:
 	 * "SPECIALMenu"...) for the player; false if there's none here. Its closing is reported with OnMenuOpenClose.
 	 */
 	TFunction<bool(const FString& Menu)> OpenMenu;
+	/** Set by the game module: Actor.ShowBarterMenu, trading with Vendor from its vendor faction's chest (false: can't show it). */
+	TFunction<bool(const FFormKey& Vendor, const FFormKey& Faction)> OpenBarter;
 	/** Game.PlayBink: a video ("Intro.bk2", under Data/Video) full screen for the player. */
 	TFunction<bool(const FString& Name)> PlayMovie;
 	/** Scripts' UI.Set / UI.Get (F4SE) on the host's menus by instance path ("root1.A.B.visible"); the game module's. */
@@ -512,6 +514,8 @@ public:
 	uint32 GetFactionGeneration() const;
 	/** Rank 0 if an alias holding the reference puts it in the faction, else -2 (not a member that way). */
 	int32 AliasFactionRank(const FFormKey& Reference, const FFormKey& Faction);
+	/** The vendor faction an actor trades for: the first faction it's in (by its base or scripts) with a vendor chest (VENC). */
+	FFormKey GetVendorFaction(const FFormKey& Actor);
 	/** Scripts changed a faction membership. */
 	void NoteFactionChange() { ++FactionGeneration; }
 	/** Each script on a form or reference with its variables' values, one line per variable (for the console). */

@@ -5,6 +5,7 @@
 #include "CEScript/ScriptVM.h"
 
 class ACEPlayerController;
+namespace CEUI::As3 { class FMoviePlayer; }
 
 /**
  * Mods' own Flash menus (F4SE UI.RegisterCustomMenu) shown for the local player: each its movie run by the ActionScript
@@ -36,6 +37,12 @@ public:
 	TOptional<CEScript::FScriptValue> Invoke(const FString& Menu, const FString& Path, const TArray<CEScript::FScriptValue>& Args);
 	/** UI.Load: a movie loaded into the display object at Source; Done(success, its path) when it has. */
 	bool Load(const FString& Menu, const FString& Source, const FString& Asset, TFunction<void(bool, const FString&)> Done);
+
+	/** The game's own menus run this way (the barter menu): an open menu's movie, keys it takes before the movie
+	 *  (true: handled), and what to do when it closes (however it's closed). */
+	CEUI::As3::FMoviePlayer* GetPlayer(const FString& Name) const;
+	void SetKeyHook(const FString& Name, TFunction<bool(const FKey&)> Hook);
+	void SetOnClose(const FString& Name, TFunction<void()> OnClose);
 
 	struct FMenu;
 private:

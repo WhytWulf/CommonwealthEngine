@@ -26,11 +26,13 @@ namespace
 		for (int32 i = 0; i < R.Count(Field); ++i)
 		{
 			const TConstArrayView<uint8> B = R.Get(Field, i);
-			if (B.Num() < 8) continue;
+			// (NPC_ SNAM is 5 bytes in Fallout 4: the faction and an int8 rank; CNTO and PRPS are 8.)
+			constexpr int32 ValueSize = sizeof(TValue) <= 4 ? int32(sizeof(TValue)) : 4;
+			if (B.Num() < 4 + ValueSize) continue;
 			uint32 Id = 0;
 			TValue Value{};
 			FMemory::Memcpy(&Id, B.GetData(), 4);
-			FMemory::Memcpy(&Value, B.GetData() + 4, sizeof(TValue) <= 4 ? sizeof(TValue) : 4);
+			FMemory::Memcpy(&Value, B.GetData() + 4, ValueSize);
 			if (Id) Visit(R.ResolveFormId(Id), Value);
 		}
 	}
@@ -249,6 +251,20 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		NoteFactionChange();
 	});
 	V.RegisterNative(Actor, TEXT("RemoveFromFaction"), [this, Self](FNativeCall& C) { State->FactionRanks.FindOrAdd(Self(C)).Add(ArgForm(C, 0), -2); NoteFactionChange(); });
+	// ShowBarterMenu: trading with this actor from its vendor faction's chest (the game's vendors' dialogue calls it).
+	V.RegisterNative(Actor, TEXT("ShowBarterMenu"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Vendor = Self(C);
+		const FFormKey Faction = GetVendorFaction(Vendor);
+		if (!Faction.IsNull() && OpenBarter && OpenBarter(Vendor, Faction))
+		{
+			OnMenuOpenClose(TEXT("BarterMenu"), true);
+			return;
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s has no vendor faction to trade from; the barter menu opens and closes"), *Vendor.ToString());
+		PendingMenuEvents.Add({ TEXT("BarterMenu"), true });
+		PendingMenuEvents.Add({ TEXT("BarterMenu"), false });
+	});
 	V.RegisterNative(Actor, TEXT("RemoveFromAllFactions"), [this, Self](FNativeCall& C) { State->FactionRanks.Add(Self(C)); NoteFactionChange(); });
 
 	// ---------------------------------------------------------------- perks and spells
@@ -737,4 +753,39 @@ bool UCEScriptSubsystem::BreakLight(const FFormKey& Reference)
 	UE_LOG(LogCEWorld, Log, TEXT("Light %s broken"), *Reference.ToString());
 	OnLightBroken.Broadcast(Reference);
 	return true;
+}
+
+FFormKey UCEScriptSubsystem::GetVendorFaction(const FFormKey& Actor)
+{
+	if (Actor.IsNull()) return FFormKey();
+	TArray<FFormKey> Factions;
+	const TMap<FFormKey, int32>* Changed = State->FactionRanks.Find(Actor);
+	if (Changed)
+	{
+		for (const TPair<FFormKey, int32>& F : *Changed) if (F.Value >= 0) Factions.AddUnique(F.Key);
+	}
+	// Its base's factions (SNAM), unless a script took it out of one.
+	FFormKey Base;
+	if (const FFormKey* Created = State->Created.Find(Actor)) Base = *Created;
+	else
+	{
+		FRecordData R;
+		if (ReadRecord(Actor, R)) Base = R.GetFormKey(Tag("NAME"));
+	}
+	FRecordData BaseRecord;
+	if (!Base.IsNull() && ReadRecord(Base, BaseRecord))
+	{
+		Pairs<int8>(BaseRecord, Tag("SNAM"), [&](const FFormKey& F, int8 Rank)
+		{
+			const int32* Now = Changed ? Changed->Find(F) : nullptr;
+			if ((Now ? *Now : int32(Rank)) >= 0) Factions.AddUnique(F);
+		});
+	}
+	for (const FFormKey& F : Factions)
+	{
+		FRecordData R;
+		if (ReadRecord(F, R) && R.Type == Tag("FACT") && !R.GetFormKey(Tag("VENC")).IsNull()) return F;
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s (base %s) is in %d factions, none a vendor's"), *Actor.ToString(), *Base.ToString(), Factions.Num());
+	return FFormKey();
 }
