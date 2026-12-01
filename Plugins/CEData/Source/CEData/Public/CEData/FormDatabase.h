@@ -56,8 +56,8 @@ public:
 	bool Read(const FFormKey& Form, FRecordData& Out, FString& OutError) const;
 	/** Base Object Swapper rules every placed reference read goes through (set once, while loading). */
 	void SetBaseObjectSwapper(TSharedPtr<const class FBaseObjectSwapper> Swapper) { BaseSwapper = MoveTemp(Swapper); }
-	/** RobCo Patcher rules every record read goes through (set once, while loading). */
-	void SetRecordPatcher(TSharedPtr<const class FRecordPatcher> Patcher) { RecordPatcher = MoveTemp(Patcher); }
+	/** Something every record read goes through, after the ones added before it (added while loading). */
+	void AddRecordFilter(TSharedPtr<const class IRecordFilter> Filter) { if (Filter) RecordFilters.Add(MoveTemp(Filter)); }
 
 	/**
 	 * Placed references (REFR, ACHR, projectiles...) whose winning record sits
@@ -131,7 +131,7 @@ public:
 
 private:
 	TSharedPtr<const class FBaseObjectSwapper> BaseSwapper;
-	TSharedPtr<const class FRecordPatcher> RecordPatcher;
+	TArray<TSharedPtr<const class IRecordFilter>> RecordFilters;
 	struct FPluginFile
 	{
 		FString Path;

@@ -101,7 +101,7 @@ bool FCERobCoApplyTest::RunTest(const FString&)
 	FRecordPatcher Patcher;
 	Patcher.Build(Db, Rules, &Problems);
 	TestEqual(TEXT("rules kept (the one naming a missing plugin dropped)"), Patcher.NumRules(), 5);
-	Db.SetRecordPatcher(MakeShared<FRecordPatcher>(MoveTemp(Patcher)));
+	Db.AddRecordFilter(MakeShared<FRecordPatcher>(MoveTemp(Patcher)));
 
 	const FName B(TEXT("Base.esm")), M(TEXT("Mod.esp"));
 	auto Keywords = [](const FRecordData& R)

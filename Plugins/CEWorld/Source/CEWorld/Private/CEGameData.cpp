@@ -2,6 +2,7 @@
 #include "CEWorld/CEGameData.h"
 #include "CEData/BaseObjectSwap.h"
 #include "CEData/RecordPatcher.h"
+#include "CEData/SpidDistributor.h"
 #include "CEData/FaceBoneRegions.h"
 #include "CEData/LooksMenuOverlays.h"
 #include "CEData/LooksMenuBody.h"
@@ -341,7 +342,34 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 			Patcher->Build(Data->Database, Rules, &Problems);
 			UE_LOG(LogCEWorld, Log, TEXT("RobCo Patcher: %d of %d rules from %d files apply (%d notes)"), Patcher->NumRules(), Rules.Num(), Files, Problems.Num());
 			for (int32 i = 0; i < FMath::Min(Problems.Num(), 40); ++i) UE_LOG(LogCEWorld, Log, TEXT("RobCo Patcher: %s"), *Problems[i]);
-			if (!Patcher->IsEmpty()) Data->Database.SetRecordPatcher(Patcher);
+			if (!Patcher->IsEmpty()) Data->Database.AddRecordFilter(Patcher);
+		}
+	}
+
+	// Spell Perk Item Distributor files (Data/*_DISTR.ini, read in name order): NPCs get spells, perks, items, outfits,
+	// keywords and factions as their records are read. Only when the distributor itself is installed, as in the game.
+	if (Data->Vfs.Exists(TEXT("f4se/plugins/po3_spellperkitemdistributorf4.dll")))
+	{
+		TArray<FSpidRule> Rules;
+		TArray<FString> Problems;
+		int32 Files = 0;
+		for (const FString& Path : Data->Vfs.FindPaths(TEXT(""), TEXT("_distr.ini")))
+		{
+			if (Path.Contains(TEXT("/"))) continue;
+			TArray64<uint8> Bytes;
+			FString Error;
+			if (!Data->Vfs.ReadFile(Path, Bytes, Error)) continue;
+			FUTF8ToTCHAR Text(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), int32(Bytes.Num()));
+			Rules.Append(CEData::ParseSpidIni(FString(Text.Length(), Text.Get()), Path, &Problems));
+			++Files;
+		}
+		if (Rules.Num())
+		{
+			TSharedRef<FSpidDistributor> Distributor = MakeShared<FSpidDistributor>();
+			Distributor->Build(Data->Database, Rules, &Problems);
+			UE_LOG(LogCEWorld, Log, TEXT("Spell Perk Item Distributor: %d of %d lines from %d files apply (%d notes)"), Distributor->NumRules(), Rules.Num(), Files, Problems.Num());
+			for (int32 i = 0; i < FMath::Min(Problems.Num(), 40); ++i) UE_LOG(LogCEWorld, Log, TEXT("Spell Perk Item Distributor: %s"), *Problems[i]);
+			if (!Distributor->IsEmpty()) Data->Database.AddRecordFilter(Distributor);
 		}
 	}
 

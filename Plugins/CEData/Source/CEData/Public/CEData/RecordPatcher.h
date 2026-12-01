@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "CEData/FormKey.h"
+#include "CEData/RecordFilter.h"
 
 class FFormDatabase;
 struct FRecordData;
@@ -39,7 +40,7 @@ namespace CEData
  * The RobCo Patcher configs of a load order, applied to records as they are read: every system reading a patched
  * armour, leveled list or race sees it as the patcher left it. Thread-safe after Build.
  */
-class CEDATA_API FRecordPatcher
+class CEDATA_API FRecordPatcher : public IRecordFilter
 {
 public:
 	/** Resolves the rules' forms (rules and entries naming forms that aren't loaded are dropped). */
@@ -47,7 +48,7 @@ public:
 	bool IsEmpty() const { return Rules.IsEmpty(); }
 	int32 NumRules() const { return Rules.Num(); }
 	/** Changes a record read from its plugin the way the rules that pick it say. */
-	void Apply(FRecordData& Record) const;
+	virtual void Apply(const FFormDatabase& Database, FRecordData& Record) const override;
 
 	enum class EOp : uint8
 	{
