@@ -662,7 +662,9 @@ bool UCEScriptSubsystem::DefaultActivate(const FFormKey& Reference, bool bByPlay
 
 void UCEScriptSubsystem::Flush()
 {
-	if (VM) VM->RunUntilIdle(1000000);
+	// Only what's ready now: skipping waits by moving the clock would spin a mod's wait-and-retry loop (Stop, Wait 0.03,
+	// Start) thousands of times in one frame.
+	if (VM) VM->RunReady(200000);
 }
 
 void UCEScriptSubsystem::Tick(float DeltaTime)
@@ -678,6 +680,12 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 		StartGameQuests();
 		TArray<TFunction<void()>> Held = MoveTemp(HeldEvents);
 		for (TFunction<void()>& Event : Held) Event();
+	}
+	if (bPlayerLoadGamePending && (bPlayerCharacterRestored || Clock - PlayerLoadGameSince > 30.0))
+	{
+		bPlayerLoadGamePending = false;
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: OnPlayerLoadGame (%.1f s after the load)"), Clock - PlayerLoadGameSince);
+		SendRefEvent(PlayerReference(), TEXT("OnPlayerLoadGame"));
 	}
 	VM->Tick(Clock, FMath::Max(1000, CVarScriptBudget.GetValueOnGameThread()));
 	TickObjectGraphs(DeltaTime);

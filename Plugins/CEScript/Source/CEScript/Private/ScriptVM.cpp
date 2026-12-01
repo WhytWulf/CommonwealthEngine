@@ -1227,6 +1227,17 @@ namespace CEScript
 		}
 	}
 
+	void FScriptVM::RunReady(int32 MaxInstructions)
+	{
+		int32 Left = MaxInstructions;
+		while (Left > 0)
+		{
+			const int32 Ran = Tick(Now, Left);
+			if (Ran == 0) break;
+			Left -= Ran;
+		}
+	}
+
 	void FScriptVM::RunUntilIdle(int32 MaxInstructions)
 	{
 		int32 Left = MaxInstructions;

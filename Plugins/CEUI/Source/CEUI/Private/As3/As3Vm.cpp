@@ -572,6 +572,7 @@ namespace CEUI::As3
 	{
 		FObject* Obj = V.AsObject();
 		if (!Obj) return V;
+		if (Xml::Is(Obj)) return FValue::String(Xml::ToString(*this, Obj));
 		if (Obj->Kind == EKind::Date) bPreferString = true;
 		const TCHAR* First = bPreferString ? TEXT("toString") : TEXT("valueOf");
 		const TCHAR* Second = bPreferString ? TEXT("valueOf") : TEXT("toString");
@@ -665,7 +666,7 @@ namespace CEUI::As3
 		case EType::Boolean: return TEXT("boolean");
 		case EType::Int: case EType::Number: return TEXT("number");
 		case EType::String: return TEXT("string");
-		default: return V.O->Kind == EKind::Function ? TEXT("function") : TEXT("object");
+		default: return V.O->Kind == EKind::Function ? TEXT("function") : Xml::Is(V.O) ? TEXT("xml") : TEXT("object");
 		}
 	}
 
@@ -681,6 +682,7 @@ namespace CEUI::As3
 		case EType::Object:
 		{
 			if (A.O == B.O) return true;
+			if (A.O->Kind == EKind::Xml && B.O->Kind == EKind::Xml) return Xml::SameNode(A.O, B.O);
 			// Method closures of one method on one receiver are one function.
 			if (A.O->Kind == EKind::Function && B.O->Kind == EKind::Function)
 			{
@@ -699,6 +701,7 @@ namespace CEUI::As3
 		if (A.IsNullish() && B.IsNullish()) return true;
 		if (A.IsNullish() || B.IsNullish()) return false;
 		if (A.Type == B.Type || (A.IsNumber() && B.IsNumber())) return StrictEquals(A, B);
+		if (A.IsObject() && B.IsObject() && Xml::Is(A.O) && Xml::Is(B.O)) return Xml::Equals(*this, A.O, B.O);
 		if (A.IsObject() && B.IsObject()) return StrictEquals(A, B);
 		if (A.IsObject()) { const FValue P = ToPrimitive(A); return !bError && LooseEquals(P, B); }
 		if (B.IsObject()) { const FValue P = ToPrimitive(B); return !bError && LooseEquals(A, P); }
@@ -1046,6 +1049,16 @@ namespace CEUI::As3
 			const FArray* A = static_cast<FArray*>(Obj);
 			return A->Items.IsValidIndex(int32(Index)) ? A->Items[int32(Index)] : FValue();
 		}
+		if (Xml::Is(Obj))
+		{
+			// Children by name, except a method's name with no such child (x.toString as a value).
+			if (!Name.bAttribute && !Name.IsIndex(Index))
+			{
+				const FBinding* B = FindBinding(Obj->Traits, Name);
+				if (B && !Xml::HasChild(Vm, Obj, Name)) return ReadBinding(Object, Obj, *B);
+			}
+			return Xml::Get(Vm, Obj, Name);
+		}
 		if (Obj && Obj->Kind == EKind::Dictionary && Name.bHasKey)
 		{
 			const FValue* V = static_cast<FDictionary*>(Obj)->Find(Vm, Name.Key);
@@ -1097,6 +1110,7 @@ namespace CEUI::As3
 		}
 		FObject* Obj = Object.AsObject();
 		if (!Obj) return; // primitives take no properties
+		if (Xml::Is(Obj)) { Xml::Set(Vm, Obj, Name, Value); return; }
 		uint32 Index;
 		if (Obj->Kind == EKind::Array && Name.IsIndex(Index))
 		{
@@ -1128,6 +1142,7 @@ namespace CEUI::As3
 	{
 		FObject* Obj = Object.AsObject();
 		uint32 Index;
+		if (Xml::Is(Obj)) return Xml::Has(Vm, Obj, Name);
 		if (Obj && Obj->Kind == EKind::Array && Name.IsIndex(Index)) return int32(Index) < static_cast<FArray*>(Obj)->Items.Num();
 		if (Obj && Obj->Kind == EKind::Dictionary && Name.bHasKey) return static_cast<FDictionary*>(Obj)->Find(Vm, Name.Key) != nullptr;
 		FObject* Holder = nullptr;
@@ -1140,6 +1155,7 @@ namespace CEUI::As3
 	{
 		FObject* Obj = Object.AsObject();
 		if (!Obj) return false;
+		if (Xml::Is(Obj)) return Xml::Delete(Vm, Obj, Name);
 		uint32 Index;
 		if (Obj->Kind == EKind::Array && Name.IsIndex(Index))
 		{
@@ -1201,6 +1217,7 @@ namespace CEUI::As3
 	{
 		FObject* Obj = Object.AsObject();
 		if (!Obj) return 0;
+		if (Xml::Is(Obj)) return Index < Xml::Count(Obj) ? Index + 1 : 0;
 		int32 Count = 0;
 		if (Obj->Kind == EKind::Array) Count = static_cast<FArray*>(Obj)->Items.Num();
 		if (Obj->Kind == EKind::Dictionary)
@@ -1219,6 +1236,7 @@ namespace CEUI::As3
 		FObject* Obj = Object.AsObject();
 		if (!Obj || Index <= 0) return FValue();
 		const int32 i = Index - 1;
+		if (Xml::Is(Obj)) return FValue::String(FString::FromInt(i));
 		if (Obj->Kind == EKind::Array)
 		{
 			const int32 Count = static_cast<FArray*>(Obj)->Items.Num();
@@ -1240,6 +1258,7 @@ namespace CEUI::As3
 		FObject* Obj = Object.AsObject();
 		if (!Obj || Index <= 0) return FValue();
 		const int32 i = Index - 1;
+		if (Xml::Is(Obj)) return Xml::ItemAt(Vm, Obj, i);
 		if (Obj->Kind == EKind::Array)
 		{
 			const FArray* A = static_cast<FArray*>(Obj);

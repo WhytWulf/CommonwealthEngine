@@ -714,6 +714,8 @@ public:
 	bool LoadState(const TArray<uint8>& Bytes, FString& OutError);
 	/** The player's reference (PlayerRef). */
 	static FFormKey PlayerReference();
+	/** The game module put the (host) player's saved character back (inventory and all): OnPlayerLoadGame can go out. */
+	void OnPlayerCharacterRestored() { bPlayerCharacterRestored = true; }
 	/** For tests and the console: runs scripts until idle. */
 	void Flush();
 	CEScript::FScriptVM* GetVM() const { return VM.Get(); }
@@ -1021,6 +1023,10 @@ private:
 	double Clock = 0.0;
 	uint64 NextHostId = 1;
 	bool bGameQuestsStarted = false;
+	/** A game was loaded: OnPlayerLoadGame goes out once the player's character is in the world (its inventory there). */
+	bool bPlayerLoadGamePending = false;
+	bool bPlayerCharacterRestored = false;
+	double PlayerLoadGameSince = 0.0;
 	/** Player-driven events (activation, triggers) from before the start-game quests started: run after, in order, as
 	 *  in the game, where those quests are running before the world is. */
 	TArray<TFunction<void()>> HeldEvents;

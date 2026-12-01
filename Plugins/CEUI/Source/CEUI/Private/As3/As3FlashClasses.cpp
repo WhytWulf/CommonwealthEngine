@@ -842,25 +842,6 @@ namespace CEUI::As3
 		}
 		Vm.DefineStaticMethod(GamePad, TEXT("supportsAnalogEvents"), [](FVm&, const FValue&, FArgs) { return FValue::Bool(false); });
 
-		// ---------------------------------------------------------------- XML (not yet parsed: objects that read empty)
-		FClass* Xml = Vm.DefineClass(TEXT(""), TEXT("XML"), Vm.ObjectClass, nullptr, true);
-		const int32 XmlText = Vm.DefineField(Xml, TEXT("$text"), FValue::String(FString()), ESlotType::String);
-		Vm.SetConstructor(Xml, [XmlText](FVm& V, const FValue& This, FArgs A) { if (FObject* O = This.AsObject()) O->Slots[XmlText] = FValue::String(V.ToString(Arg(A, 0))); return FValue(); });
-		Vm.DefineMethod(Xml, TEXT("toString"), [XmlText](FVm&, const FValue& This, FArgs) { FObject* O = This.AsObject(); return O ? O->Slots[XmlText] : FValue::String(FString()); });
-		Vm.DefineMethod(Xml, TEXT("toXMLString"), [XmlText](FVm&, const FValue& This, FArgs) { FObject* O = This.AsObject(); return O ? O->Slots[XmlText] : FValue::String(FString()); });
-		for (const TCHAR* Name : { TEXT("children"), TEXT("elements"), TEXT("attributes"), TEXT("child"), TEXT("attribute"), TEXT("descendants") })
-		{
-			Vm.DefineMethod(Xml, Name, [](FVm& V, const FValue&, FArgs) { return FValue::Object(V.NewArray()); });
-		}
-		Vm.DefineMethod(Xml, TEXT("length"), [](FVm&, const FValue&, FArgs) { return FValue::Int(1); });
-		Vm.DefineMethod(Xml, TEXT("name"), [](FVm&, const FValue&, FArgs) { return FValue::Null(); });
-		Vm.DefineMethod(Xml, TEXT("localName"), [](FVm&, const FValue&, FArgs) { return FValue::Null(); });
-		Vm.DefineStaticProperty(Xml, TEXT("ignoreWhitespace"), [](FVm&, const FValue&, FArgs) { return FValue::Bool(true); }, [](FVm&, const FValue&, FArgs) { return FValue(); });
-		Vm.DefineStaticProperty(Xml, TEXT("ignoreComments"), [](FVm&, const FValue&, FArgs) { return FValue::Bool(true); }, [](FVm&, const FValue&, FArgs) { return FValue(); });
-		Vm.DefineStaticProperty(Xml, TEXT("prettyPrinting"), [](FVm&, const FValue&, FArgs) { return FValue::Bool(true); }, [](FVm&, const FValue&, FArgs) { return FValue(); });
-		FClass* XmlList = Vm.DefineClass(TEXT(""), TEXT("XMLList"), Vm.ObjectClass, nullptr, true);
-		Vm.DefineMethod(XmlList, TEXT("length"), [](FVm&, const FValue&, FArgs) { return FValue::Int(0); });
-		Vm.DefineMethod(XmlList, TEXT("toString"), [](FVm&, const FValue&, FArgs) { return FValue::String(FString()); });
 		Vm.DefineClass(TEXT("flash.xml"), TEXT("XMLDocument"), Vm.ObjectClass, nullptr, true);
 	}
 

@@ -419,10 +419,13 @@ namespace CEUI::As3
 				break;
 			}
 			case 0x59: // getdescendants (E4X)
-				ReadName(U30());
-				Pop();
-				Vm.ThrowError(TEXT("TypeError"), TEXT("XML descendants aren't supported."));
+			{
+				const FRuntimeName N = ReadName(U30());
+				const FValue O = Pop();
+				if (Xml::Is(O.AsObject())) Push(Xml::Descendants(Vm, O.AsObject(), N));
+				else Vm.ThrowError(TEXT("TypeError"), FString::Printf(TEXT("Error #1016: Descendants operator (..) not supported on type %s."), *Vm.TypeOf(O)), 1016);
 				break;
+			}
 			case 0x5A: // newcatch
 			{
 				const int32 Index = U30();
@@ -508,7 +511,13 @@ namespace CEUI::As3
 			case 0x6E: { const int32 S = U30() - 1; FObject* G = OuterGlobal().AsObject(); Push(G && G->Slots.IsValidIndex(S) ? G->Slots[S] : FValue()); break; }
 			case 0x6F: { const int32 S = U30() - 1; const FValue V = Pop(); FObject* G = OuterGlobal().AsObject(); if (G && G->Slots.IsValidIndex(S)) G->Slots[S] = V; break; }
 			case 0x70: Push(FValue::String(Vm.ToString(Pop()))); break;           // convert_s
-			case 0x71: case 0x72: Push(FValue::String(Vm.ToString(Pop()))); break; // esc_xelem, esc_xattr
+			case 0x71: case 0x72: // esc_xelem, esc_xattr
+			{
+				const FValue X = Pop();
+				if (Op == 0x71 && Xml::Is(X.AsObject())) Push(FValue::String(Xml::ToXmlString(Vm, X.AsObject())));
+				else Push(FValue::String(Xml::Escape(Vm.ToString(X), Op == 0x72)));
+				break;
+			}
 			case 0x73: case 0x83: Push(FValue::Int(Vm.ToInt(Pop()))); break;
 			case 0x74: case 0x88: Push(FValue::Number(double(Vm.ToUInt(Pop())))); break;
 			case 0x75: case 0x84: Push(FValue::Number(Vm.ToNumber(Pop()))); break;
@@ -520,7 +529,12 @@ namespace CEUI::As3
 				Push(V);
 				break;
 			}
-			case 0x78: break; // checkfilter
+			case 0x78: // checkfilter
+				if (Stack.Num() && !Xml::Is(Stack.Last().AsObject()))
+				{
+					Vm.ThrowError(TEXT("TypeError"), TEXT("Error #1123: Filter operator not supported on this type."), 1123);
+				}
+				break;
 			case 0x80: // coerce
 			{
 				const int32 Index = U30();

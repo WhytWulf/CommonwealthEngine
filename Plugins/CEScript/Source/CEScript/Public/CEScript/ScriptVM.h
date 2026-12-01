@@ -239,6 +239,8 @@ namespace CEScript
 		TArray<uint64>* CollectStarted(TArray<uint64>* Into) { TArray<uint64>* Was = StartCollector; StartCollector = Into; return Was; }
 		/** Runs until nothing is runnable (tests); waits are skipped by advancing the clock. */
 		void RunUntilIdle(int32 MaxInstructions = 10000000);
+		/** Runs what is ready now, without moving the clock (waits stay waiting): for live play. */
+		void RunReady(int32 MaxInstructions = 200000);
 
 		int32 NumStacks() const { return Stacks.Num(); }
 		double GetTime() const { return Now; }

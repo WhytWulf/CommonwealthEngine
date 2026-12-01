@@ -1261,7 +1261,7 @@ void ACEPlayerController::custommenu(const FString& Name, const FString& Path, i
 		UE_LOG(LogCommonwealth, Warning, TEXT("custommenu: %s isn't registered (give its movie's path)"), *Name);
 		return;
 	}
-	if (CustomMenus->Open(Name, Path, Flags, 6)) ServerMenuOpened(Name);
+	ClientOpenCustomMenu(Name, Path, Flags, 6);
 }
 
 void ACEPlayerController::custommenukey(const FString& Name, int32 KeyCode)

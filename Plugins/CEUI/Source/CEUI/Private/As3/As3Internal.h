@@ -147,6 +147,56 @@ namespace CEUI::As3
 		FActivation() : FObject(EKind::Activation) {}
 	};
 
+	/** An E4X node (As3Xml.cpp): elements, text, attributes, comments, processing instructions. */
+	struct FXmlNode
+	{
+		enum class EKind : uint8 { Element, Text, Attribute, Comment, Instruction };
+		EKind Kind = EKind::Element;
+		FString Name, Uri, Value;
+		TArray<TSharedPtr<FXmlNode>> Attributes, Children;
+		TWeakPtr<FXmlNode> Parent;
+	};
+	using FXmlRef = TSharedPtr<FXmlNode>;
+
+	/** An XML object: one node. */
+	class FXml : public FObject
+	{
+	public:
+		FXml() : FObject(EKind::Xml) {}
+		FXmlRef Node;
+	};
+
+	/** An XMLList: nodes, and where a missing one would go when assigned (x.missing = v). */
+	class FXmlList : public FObject
+	{
+	public:
+		FXmlList() : FObject(EKind::XmlList) {}
+		TArray<FXmlRef> Items;
+		TWeakPtr<FXmlNode> TargetParent;
+		FString TargetName;
+		bool bTargetAttribute = false;
+	};
+
+	/** E4X behind property access (As3Xml.cpp). */
+	namespace Xml
+	{
+		inline bool Is(const FObject* O) { return O && (O->Kind == EKind::Xml || O->Kind == EKind::XmlList); }
+		bool HasChild(FVm& Vm, FObject* Obj, const FRuntimeName& Name);
+		FValue Get(FVm& Vm, FObject* Obj, const FRuntimeName& Name);
+		void Set(FVm& Vm, FObject* Obj, const FRuntimeName& Name, const FValue& Value);
+		bool Has(FVm& Vm, FObject* Obj, const FRuntimeName& Name);
+		bool Delete(FVm& Vm, FObject* Obj, const FRuntimeName& Name);
+		FValue Descendants(FVm& Vm, FObject* Obj, const FRuntimeName& Name);
+		FString ToString(FVm& Vm, FObject* Obj);
+		FString ToXmlString(FVm& Vm, FObject* Obj);
+		FString Escape(const FString& Text, bool bAttribute);
+		bool SameNode(FObject* A, FObject* B);
+		bool Equals(FVm& Vm, FObject* A, FObject* B);
+		int32 Count(FObject* Obj);
+		FValue ItemAt(FVm& Vm, FObject* Obj, int32 Index);
+		void Define(FVm& Vm);
+	}
+
 	struct FVm::FImpl
 	{
 		FVm& Vm;

@@ -409,7 +409,7 @@ namespace CEUI::As3
 		});
 
 		V.NamespaceClass = V.DefineClass(TEXT(""), TEXT("Namespace"), Obj);
-		V.DefineClass(TEXT(""), TEXT("QName"), Obj);
+		Xml::Define(V);
 
 		// ---------------------------------------------------------------- Boolean, Number, int, uint
 		auto Converter = [&V](FClass* C, FNative Fn) { C->Call = V.NewNative(C->Name, MoveTemp(Fn)); };

@@ -345,7 +345,11 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 		}
 	}
 	// The game's load event, to the player's scripts and aliases and those registered for it (mods re-register here).
-	SendRefEvent(PlayerReference(), TEXT("OnPlayerLoadGame"));
+	// Sent once the player's character is in the world (Tick), as the game sends it with the player loaded: mods read
+	// the inventory there.
+	bPlayerLoadGamePending = true;
+	bPlayerCharacterRestored = false;
+	PlayerLoadGameSince = Clock;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: loaded %d script objects, %d stacks, %d quests; game hours %.2f"), R.GetObjects().Num(), VM->NumStacks(),
 		S.Quests ? [&S] { int32 N = 0; S.Quests->ForEachQuest([&N](const FFormKey&) { ++N; }); return N; }() : 0, VM->GetGameHours());
 	return true;

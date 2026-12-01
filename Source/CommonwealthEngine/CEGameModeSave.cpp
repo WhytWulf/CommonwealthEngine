@@ -226,6 +226,10 @@ void ACEGameMode::TickLoadedPlayers()
 		}
 		Body->RestoreFrom(Saved);
 		if (ACEPlayerController* Player = Cast<ACEPlayerController>(PC)) Player->ClientLoadedCharacter();
+		if (PC->IsLocalController())
+		{
+			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->OnPlayerCharacterRestored();
+		}
 		UE_LOG(LogCommonwealth, Log, TEXT("Load: %s's character is back (%d items, health %.0f/%.0f)"), *(PC->IsLocalController() ? LoadedHostName : Name),
 			Saved.Inventory.Num(), Saved.Health, Saved.HealthMax);
 	}

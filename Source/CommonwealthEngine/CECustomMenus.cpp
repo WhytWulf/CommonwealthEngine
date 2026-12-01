@@ -12,6 +12,7 @@
 #include "CEWorld/CEWorldSubsystem.h"
 #include "CommonwealthEngine.h"
 #include "Containers/Ticker.h"
+#include "HAL/IConsoleManager.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Framework/Application/SlateApplication.h"
@@ -22,6 +23,9 @@ using CEScript::FScriptValue;
 
 namespace
 {
+	TAutoConsoleVariable<int32> CVarTrace(TEXT("ce.UI.TraceCustomMenus"), 0,
+		TEXT("Logs what passes between scripts and mods' custom menus (UI.Get/Set/Invoke, external events, global calls)."));
+
 	// The game's menu flags (F4SE MenuData.menuFlags).
 	constexpr int32 FlagPausesGame = 0x01, FlagUsesCursor = 0x04, FlagUsesMenuContext = 0x08, FlagModal = 0x10;
 
@@ -66,21 +70,41 @@ namespace
 		case EType::Object: return FValue::Int(Scripts ? Scripts->FullFormIdOf(V) : 0);
 		case EType::Array:
 		{
+			// As F4SE gives arrays to menus: structs (and arrays) in them each as {__var__: value}.
 			TArray<FValue> Items;
-			if (V.Array) for (const FScriptValue& I : V.Array->Items) Items.Add(ToFlash(Vm, I, Scripts));
+			if (V.Array)
+			{
+				for (const FScriptValue& I : V.Array->Items)
+				{
+					const FValue Item = ToFlash(Vm, I, Scripts);
+					if (I.Type == EType::Struct || I.Type == EType::Array)
+					{
+						FObject* Wrapper = Vm.NewObject();
+						Vm.Set(FValue::Object(Wrapper), TEXT("__var__"), Item);
+						Items.Add(FValue::Object(Wrapper));
+					}
+					else Items.Add(Item);
+				}
+			}
 			return FValue::Object(Vm.NewArray(Items));
 		}
 		case EType::Struct:
 		{
-			FObject* O = Vm.NewObject();
+			// As F4SE gives structs: {__struct__: {__type__: "Script#Struct", __data__: {member: value...}}}.
+			FObject* Data = Vm.NewObject();
+			FObject* Inner = Vm.NewObject();
+			FObject* Outer = Vm.NewObject();
 			if (V.Struct && V.Struct->Def)
 			{
 				for (const TPair<FName, int32>& M : V.Struct->Def->MemberIndex)
 				{
-					if (V.Struct->Members.IsValidIndex(M.Value)) Vm.Set(FValue::Object(O), M.Key.ToString(), ToFlash(Vm, V.Struct->Members[M.Value], Scripts));
+					if (V.Struct->Members.IsValidIndex(M.Value)) Vm.Set(FValue::Object(Data), M.Key.ToString(), ToFlash(Vm, V.Struct->Members[M.Value], Scripts));
 				}
+				Vm.Set(FValue::Object(Inner), TEXT("__type__"), FValue::String(V.Struct->Def->Name.ToString()));
 			}
-			return FValue::Object(O);
+			Vm.Set(FValue::Object(Inner), TEXT("__data__"), FValue::Object(Data));
+			Vm.Set(FValue::Object(Outer), TEXT("__struct__"), FValue::Object(Inner));
+			return FValue::Object(Outer);
 		}
 		default: return FValue::Undefined();
 		}
@@ -407,6 +431,7 @@ void FCECustomMenus::MakeCodeObject(FMenu& Menu)
 		const FString Event = V.ToString(ArgOf(Args, 0));
 		TArray<FScriptValue> Values;
 		for (int32 i = 1; i < Args.Num(); ++i) Values.Add(ToScript(V, Args[i]));
+		if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Custom menu -> SendExternalEvent %s (%d args)"), *Event, Values.Num());
 		Later([WeakPC, Event, Values = MoveTemp(Values)]()
 		{
 			if (UCEScriptSubsystem* Scripts = ScriptsOf(WeakPC.Get())) Scripts->SendExternalEvent(Event, Values);
@@ -419,6 +444,7 @@ void FCECustomMenus::MakeCodeObject(FMenu& Menu)
 		const FString Script = V.ToString(ArgOf(Args, 0)), Function = V.ToString(ArgOf(Args, 1));
 		TArray<FScriptValue> Values;
 		for (int32 i = 2; i < Args.Num(); ++i) Values.Add(ToScript(V, Args[i]));
+		if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Custom menu -> CallGlobalFunctionNoWait %s.%s (%d args)"), *Script, *Function, Values.Num());
 		Later([WeakPC, Script, Function, Values = MoveTemp(Values)]() mutable
 		{
 			if (UCEScriptSubsystem* Scripts = ScriptsOf(WeakPC.Get())) Scripts->CallGlobalFunction(Script, Function, MoveTemp(Values));
@@ -510,18 +536,21 @@ TOptional<FScriptValue> FCECustomMenus::Get(const FString& MenuName, const FStri
 	FMenu* M = Find(MenuName);
 	if (!M) return {};
 	const FValue V = M->Player->GetPath(Path);
+	if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("UI.Get %s %s = %s"), *MenuName, *Path, *M->Player->GetVm().ToString(V));
 	return ToScript(M->Player->GetVm(), V);
 }
 
 bool FCECustomMenus::Set(const FString& MenuName, const FString& Path, const FScriptValue& Value)
 {
 	FMenu* M = Find(MenuName);
+	if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("UI.Set %s %s = %s%s"), *MenuName, *Path, *Value.AsString(), M ? TEXT("") : TEXT(" (not open)"));
 	return M && M->Player->SetPath(Path, ToFlash(M->Player->GetVm(), Value, ScriptsOf(Owner.Get())));
 }
 
 TOptional<FScriptValue> FCECustomMenus::Invoke(const FString& MenuName, const FString& Path, const TArray<FScriptValue>& Args)
 {
 	FMenu* M = Find(MenuName);
+	if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("UI.Invoke %s %s (%d args)%s"), *MenuName, *Path, Args.Num(), M ? TEXT("") : TEXT(" (not open)"));
 	if (!M) return {};
 	FVm& Vm = M->Player->GetVm();
 	const UCEScriptSubsystem* Scripts = ScriptsOf(Owner.Get());

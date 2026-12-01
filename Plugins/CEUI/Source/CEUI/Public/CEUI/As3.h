@@ -74,7 +74,7 @@ namespace CEUI::As3
 
 	enum class EKind : uint8
 	{
-		Plain, Array, Function, Class, Dictionary, Namespace, Dispatcher, Display, Error, Date, RegExp, Native, Activation
+		Plain, Array, Function, Class, Dictionary, Namespace, Dispatcher, Display, Error, Date, RegExp, Native, Activation, Xml, XmlList
 	};
 
 	/** Namespace kinds (as resolved: Namespace and PackageNamespace are one kind). */
