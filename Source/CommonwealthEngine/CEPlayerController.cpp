@@ -1283,6 +1283,11 @@ void ACEPlayerController::custommenukey(const FString& Name, int32 KeyCode)
 	if (CustomMenus) CustomMenus->DebugKey(Name, KeyCode);
 }
 
+void ACEPlayerController::custommenuclick(const FString& Name, float X, float Y, int32 Right)
+{
+	if (CustomMenus) CustomMenus->DebugClick(Name, X, Y, Right);
+}
+
 void ACEPlayerController::pipclick(float X, float Y)
 {
 	if (FrontEnd) FrontEnd->PipClickAt(X, Y);

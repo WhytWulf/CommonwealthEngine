@@ -161,6 +161,19 @@ namespace CEUI::As3
 		}
 		if (FrameClock > 1.f) FrameClock = 0.f;
 
+		// stage.invalidate(): "render" to those listening, once, before the frame is drawn.
+		if (S.bRenderRequested)
+		{
+			S.bRenderRequested = false;
+			const TArray<FDisplay*> Listeners = S.FrameListeners;
+			for (FDisplay* D : Listeners)
+			{
+				if (!HasListeners(D, TEXT("render"))) continue;
+				if (FObject* E = S.NewEvent(S.Event, TEXT("render"))) S.Dispatch(D, FValue::Object(E));
+			}
+			S.RunFrameScripts();
+		}
+
 		if (Vm->AllocatedSinceCollect() > 20000)
 		{
 			Vm->Collect([this](FVm& V)
@@ -295,6 +308,21 @@ namespace CEUI::As3
 			S.Pressed = nullptr;
 		}
 		S.RunFrameScripts();
+	}
+
+	FString FMoviePlayer::DescribeHit(const FVector2f& StagePosition)
+	{
+		FState& S = *StatePtr;
+		FDisplay* Hit = S.Root ? S.HitTest(StagePosition) : nullptr;
+		if (!Hit || !Hit->Node) return TEXT("nothing");
+		FString Out;
+		for (const FSwfNode* N = Hit->Node.Get(); N; N = N->GetParent())
+		{
+			const FDisplay* D = static_cast<const FDisplay*>(N->ScriptObject);
+			const FString Part = FString::Printf(TEXT("%s %s"), D && D->Class ? *D->Class->Name : TEXT("?"), *N->GetName());
+			Out = Out.IsEmpty() ? Part : Part + TEXT(" > ") + Out;
+		}
+		return Out;
 	}
 
 	void FMoviePlayer::MouseWheel(float Delta)

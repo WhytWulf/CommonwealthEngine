@@ -95,6 +95,9 @@ namespace CEUI::As3
 
 		/** Objects with frame listeners (enterFrame...), kept alive and told every frame. */
 		TArray<FDisplay*> FrameListeners;
+		/** stage.invalidate() was called: "render" goes to its listeners before the movie is next drawn (the stock
+		 *  components draw themselves then). */
+		bool bRenderRequested = false;
 		struct FPendingScript { FDisplay* Object; int32 Frame; };
 		TArray<FPendingScript> PendingScripts;
 		/** Timers and setTimeout/setInterval calls. */

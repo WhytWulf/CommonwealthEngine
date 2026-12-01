@@ -436,6 +436,17 @@ public:
 	/** UI.Load: a movie (Interface/...) loaded into the display object at Source in an open menu; Done(success, the
 	 *  loaded movie's path) once it has. False if it can't start (Done isn't called then). */
 	TFunction<bool(const FString& Menu, const FString& Source, const FString& Asset, TFunction<void(bool, const FString&)> Done)> LoadIntoMenu;
+	/**
+	 * A mod DLL's object for menus (f4se.plugins.<Name>: Fallout 4 Outfit System's), done by the engine: the methods it
+	 * has, and a call to one (run there and then, as the menu waits for the answer). An answer that's an array whose
+	 * element type is "__object__" is given to the menu as an object of key, value pairs.
+	 */
+	struct FMenuPlugin
+	{
+		TArray<FString> Methods;
+		TFunction<CEScript::FScriptValue(const FString& Method, const TArray<CEScript::FScriptValue>& Args)> Call;
+	};
+	TMap<FString, FMenuPlugin> MenuPlugins;
 	/** A global function of a script (a menu's CallGlobalFunctionNoWait), run when the VM gets to it. */
 	void CallGlobalFunction(const FString& Script, const FString& Function, TArray<CEScript::FScriptValue> Args);
 	/** Calls a function on a form's script (runtime form id; Script empty = whichever of its scripts has it), as F4SE's
@@ -693,6 +704,8 @@ public:
 	 */
 	bool ApplyScriptLook(const FFormKey& Reference, struct FCEAppearance& Look) const;
 	FFormKey ScriptOutfitOf(const FFormKey& Reference) const;
+	/** The outfit Fallout 4 Outfit System shows on a character (by its saved choice) put on its look; true if it changed. */
+	bool ApplyShownOutfit(const FFormKey& Reference, struct FCEAppearance& Look) const;
 	/** Puts a head part (HDPT) on a look in place of the one of its kind, or takes it off; false if nothing changed. */
 	bool ChangeHeadPartOf(struct FCEAppearance& Look, const FFormKey& Part, bool bRemove) const;
 	/** The (host) player pressed or let go of a key (CEWorld::ScanCodeOf): OnKeyDown/Up and OnControlDown/Up to the scripts registered. */

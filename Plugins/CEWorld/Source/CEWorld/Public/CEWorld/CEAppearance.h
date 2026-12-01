@@ -155,6 +155,20 @@ struct CEWORLD_API FCEAppearance
 	/** Worn armour and clothes (ARMO): they replace the skin wherever their slots cover it. */
 	UPROPERTY()
 	TArray<FCEFormRef> Worn;
+	/**
+	 * An outfit shown in place of what's worn (an outfit system's look, as Fallout 4 Outfit System gives): when
+	 * bShowOutfit, these are drawn instead of Worn, which still counts for everything else. Worn items listed in
+	 * OutfitAlwaysShown show anyway (taking their slots first); with bOutfitOverWorn, worn pieces on slots the outfit
+	 * leaves free show too.
+	 */
+	UPROPERTY()
+	bool bShowOutfit = false;
+	UPROPERTY()
+	bool bOutfitOverWorn = false;
+	UPROPERTY()
+	TArray<FCEFormRef> ShownOutfit;
+	UPROPERTY()
+	TArray<FCEFormRef> OutfitAlwaysShown;
 	/** Parts built on (OMOD, with what they include): a robot's body is these, its race has no skin. */
 	UPROPERTY()
 	TArray<FCEFormRef> Parts;
@@ -255,7 +269,8 @@ struct CEWORLD_API FCEAppearance
 	{
 		return A.Race == B.Race && A.bFemale == B.bFemale && A.HeadParts == B.HeadParts && A.Weights.Equals(B.Weights) && A.Worn == B.Worn && A.Parts == B.Parts
 			&& A.HairColor == B.HairColor && A.FaceTextures == B.FaceTextures && A.FaceGen == B.FaceGen && A.Morphs == B.Morphs && A.FaceRegions == B.FaceRegions && A.Tints == B.Tints && A.Overlays == B.Overlays
-			&& A.BodyMorphs == B.BodyMorphs && A.Skin == B.Skin;
+			&& A.BodyMorphs == B.BodyMorphs && A.Skin == B.Skin && A.bShowOutfit == B.bShowOutfit && A.bOutfitOverWorn == B.bOutfitOverWorn
+			&& A.ShownOutfit == B.ShownOutfit && A.OutfitAlwaysShown == B.OutfitAlwaysShown;
 	}
 };
 

@@ -118,6 +118,7 @@ bool UCEScriptSubsystem::ApplyScriptLook(const FFormKey& Reference, FCEAppearanc
 	{
 		for (const FFormKey& Part : *Added) bChanged |= ChangeHeadPartOf(Look, Part, false);
 	}
+	bChanged |= ApplyShownOutfit(Reference, Look);
 	return bChanged;
 }
 

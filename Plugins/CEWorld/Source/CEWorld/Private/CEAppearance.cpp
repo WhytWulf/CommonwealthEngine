@@ -338,7 +338,14 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		}
 		Covered |= Armor.Slots;
 	};
-	for (const FCEFormRef& WornRef : Appearance.Worn) Wear(WornRef.ToKey());
+	if (Appearance.bShowOutfit)
+	{
+		// An outfit shown instead: what must always show, the outfit, then (if it goes over them) the worn pieces.
+		for (const FCEFormRef& WornRef : Appearance.Worn) if (Appearance.OutfitAlwaysShown.Contains(WornRef)) Wear(WornRef.ToKey());
+		for (const FCEFormRef& Shown : Appearance.ShownOutfit) Wear(Shown.ToKey());
+		if (Appearance.bOutfitOverWorn) for (const FCEFormRef& WornRef : Appearance.Worn) Wear(WornRef.ToKey());
+	}
+	else for (const FCEFormRef& WornRef : Appearance.Worn) Wear(WornRef.ToKey());
 	// Then the naked body where nothing covers it: the race's skin armour, each addon that fits the race.
 	FArmorInfo Skin;
 	const FFormKey OverrideSkin = SkinOverride ? CEData::ParseLooksForm(SkinOverride->Skin) : FFormKey();

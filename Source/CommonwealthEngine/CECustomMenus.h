@@ -27,6 +27,8 @@ public:
 	bool TakesInput() const;
 	/** Debug: a key down and up on a menu. */
 	void DebugKey(const FString& Name, int32 KeyCode);
+	/** Debug: a click on a menu at a point of its stage (Mode 1: a right click; 2: only say what's there). */
+	void DebugClick(const FString& Name, float X, float Y, int32 Mode);
 
 	// Papyrus UI.Get / Set / Invoke.
 	TOptional<CEScript::FScriptValue> Get(const FString& Menu, const FString& Path);

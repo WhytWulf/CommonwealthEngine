@@ -13,7 +13,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 11;
+	constexpr uint32 SubsystemVersion = 12;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -139,6 +139,7 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	Ar << S.DestructionDamage << S.DestructionStages;
 	Ar << BlockedHidden;
 	Ar << S.ItemMods;
+	Ar << S.ShownOutfits;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -313,6 +314,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	BlockedHidden.Reset();
 	if (Version >= 10) Ar << BlockedHidden;
 	if (Version >= 11) Ar << S.ItemMods;
+	if (Version >= 12) Ar << S.ShownOutfits;
 	++ItemModsRevision;
 	OnBrokenLightsReset.Broadcast();
 

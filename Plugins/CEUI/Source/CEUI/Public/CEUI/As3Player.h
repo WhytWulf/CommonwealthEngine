@@ -55,6 +55,8 @@ namespace CEUI::As3
 		/** Text typed into the focused input field. */
 		void TextInput(const FString& Text);
 		FVector2f GetMousePosition() const { return Mouse; }
+		/** Debug: what the mouse would hit at a stage point, from the stage down ("Class name > ..."). */
+		FString DescribeHit(const FVector2f& StagePosition);
 
 		/** A value by path from the root ("root.Menu_mc.Title_tf.text", "Menu_mc.List"); Papyrus UI.Get. */
 		FValue GetPath(const FString& Path);

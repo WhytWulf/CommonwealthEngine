@@ -286,6 +286,32 @@ bool FCECustomMenus::TakesInput() const
 	return false;
 }
 
+void FCECustomMenus::DebugClick(const FString& Name, float X, float Y, int32 Mode)
+{
+	FMenu* M = Find(Name);
+	if (!M) return;
+	FMoviePlayer& P = *M->Player;
+	UE_LOG(LogCommonwealth, Log, TEXT("custommenuclick: %.0f %.0f hits %s"), X, Y, *P.DescribeHit(FVector2f(X, Y)));
+	if (Mode == 2) return;
+	P.MouseMove(FVector2f(X, Y));
+	const bool bRight = Mode == 1;
+	if (bRight)
+	{
+		FVm& Vm = P.GetVm();
+		const FValue Root = P.GetPath(TEXT("root1"));
+		for (const TCHAR* Handler : { TEXT("requestRightClickProcess"), TEXT("requestFileAndItemCheck") })
+		{
+			if (Root.IsObject() && Vm.Has(Root, Handler)) { Vm.CallMethod(Root, Handler, {}); Vm.ReportError(TEXT("right click")); break; }
+		}
+	}
+	else
+	{
+		P.MouseButton(true);
+		P.MouseButton(false);
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("custommenuclick: %s %.0f %.0f%s"), *Name, X, Y, bRight ? TEXT(" (right)") : TEXT(""));
+}
+
 void FCECustomMenus::DebugKey(const FString& Name, int32 KeyCode)
 {
 	FMenu* M = Find(Name);
@@ -557,8 +583,51 @@ void FCECustomMenus::MakeCodeObject(FMenu& Menu)
 	Vm.Set(FValue::Object(Version), TEXT("beta"), FValue::Int(23));
 	Vm.Set(FValue::Object(Version), TEXT("releaseIdx"), FValue::Int(0));
 	Vm.Set(CodeValue, TEXT("version"), FValue::Object(Version));
-	// Plugins' own objects (a DLL's functions) aren't here: menus see none and take their path without it.
-	Vm.Set(CodeValue, TEXT("plugins"), FValue::Object(Vm.NewObject()));
+	// Plugins' own objects (a DLL's functions): those the engine does (UCEScriptSubsystem::MenuPlugins); for the others
+	// menus see none and take their path without it.
+	FObject* Plugins = Vm.NewObject();
+	if (UCEScriptSubsystem* Scripts = ScriptsOf(WeakPC.Get()))
+	{
+		for (const TPair<FString, UCEScriptSubsystem::FMenuPlugin>& P : Scripts->MenuPlugins)
+		{
+			FObject* Object = Vm.NewObject();
+			const FString PluginName = P.Key;
+			for (const FString& M : P.Value.Methods)
+			{
+				Vm.Set(FValue::Object(Object), M, FValue::Object(Vm.NewNative(*M, [WeakPC, PluginName, M](FVm& V, const FValue&, TArrayView<const FValue> Args)
+				{
+					UCEScriptSubsystem* S = ScriptsOf(WeakPC.Get());
+					const UCEScriptSubsystem::FMenuPlugin* Found = S ? S->MenuPlugins.Find(PluginName) : nullptr;
+					if (!Found || !Found->Call) return FValue::Undefined();
+					TArray<FScriptValue> Values;
+					for (const FValue& A : Args) Values.Add(ToScript(V, A));
+					if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Custom menu -> %s.%s (%d args)"), *PluginName, *M, Values.Num());
+					const FScriptValue R = Found->Call(M, Values);
+					// Answers as objects: key, value pairs ("__object__"), or a list's items ({label: text}, "__labels__").
+					if (R.Type == FScriptValue::EType::Array && R.Array && R.Array->ElementType == TEXT("__object__"))
+					{
+						FObject* O = V.NewObject();
+						for (int32 i = 0; i + 1 < R.Array->Items.Num(); i += 2) V.Set(FValue::Object(O), R.Array->Items[i].AsString(), ToFlash(V, R.Array->Items[i + 1], S));
+						return FValue::Object(O);
+					}
+					if (R.Type == FScriptValue::EType::Array && R.Array && R.Array->ElementType == TEXT("__labels__"))
+					{
+						TArray<FValue> Items;
+						for (const FScriptValue& I : R.Array->Items)
+						{
+							FObject* O = V.NewObject();
+							V.Set(FValue::Object(O), TEXT("label"), FValue::String(I.AsString()));
+							Items.Add(FValue::Object(O));
+						}
+						return FValue::Object(V.NewArray(Items));
+					}
+					return ToFlash(V, R, S);
+				})));
+			}
+			Vm.Set(FValue::Object(Plugins), PluginName, FValue::Object(Object));
+		}
+	}
+	Vm.Set(CodeValue, TEXT("plugins"), FValue::Object(Plugins));
 	Vm.ReportError(TEXT("f4se object"));
 
 	// root.f4se (on dynamic roots), then root.onF4SEObjCreated(code) as F4SE calls it.

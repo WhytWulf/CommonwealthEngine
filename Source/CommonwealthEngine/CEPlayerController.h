@@ -311,6 +311,9 @@ public:
 	/** Debug: a key (Windows virtual-key code) pressed and let go on the custom menus. */
 	UFUNCTION(Exec)
 	void custommenukey(const FString& Name, int32 KeyCode);
+	/** Debug: a click on a custom menu at a point of its stage (its own pixels: 1280 x 720 for most); Right 1 right clicks, 2 only logs what's there. */
+	UFUNCTION(Exec)
+	void custommenuclick(const FString& Name, float X, float Y, int32 Right = 0);
 	/** Picks the open terminal's Nth visible line (0 first); termback backs out (Tab). */
 	UFUNCTION(Exec)
 	void termpick(int32 Row);

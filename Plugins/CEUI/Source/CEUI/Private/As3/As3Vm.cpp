@@ -1677,15 +1677,23 @@ namespace CEUI::As3
 			}
 		}
 		ApplyTraits(File, I.Traits, *C->Instance, C->Scope, C, false, nullptr);
-		// (A method overriding a base's protected one replaced only one alias: keep the aliases pointing at it.)
-		if (Base && Base->ProtectedNs != INDEX_NONE && C->ProtectedNs != INDEX_NONE)
+		// (A method overriding an ancestor's protected one replaced only this class's alias: point every ancestor's
+		// protected name at it too, so their own code calls the override: UIComponent's constructor calling configUI
+		// reaches LabelButton's past BaseButton.)
+		if (Base && C->ProtectedNs != INDEX_NONE)
 		{
+			TArray<int32, TInlineAllocator<8>> Ancestors;
+			for (const FClass* K = Base; K; K = K->Super) if (K->ProtectedNs != INDEX_NONE) Ancestors.Add(K->ProtectedNs);
 			for (auto& E : C->Instance->Bindings)
 			{
-				FBinding* Own = nullptr;
-				FBinding* Inherited = nullptr;
-				for (FBinding& B : E.Value) { if (B.Ns == C->ProtectedNs) Own = &B; if (B.Ns == Base->ProtectedNs) Inherited = &B; }
-				if (Own && Inherited) *Inherited = FBinding{ Base->ProtectedNs, Own->Kind, Own->Slot, Own->Method, Own->Getter, Own->Setter };
+				const FBinding* Own = nullptr;
+				for (const FBinding& B : E.Value) if (B.Ns == C->ProtectedNs) Own = &B;
+				if (!Own) continue;
+				const FBinding Copy = *Own;
+				for (FBinding& B : E.Value)
+				{
+					if (B.Ns != C->ProtectedNs && Ancestors.Contains(B.Ns)) B = FBinding{ B.Ns, Copy.Kind, Copy.Slot, Copy.Method, Copy.Getter, Copy.Setter };
+				}
 			}
 		}
 

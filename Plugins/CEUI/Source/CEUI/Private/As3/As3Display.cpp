@@ -114,6 +114,9 @@ namespace CEUI::As3
 		D->Node = Node;
 		Node->ScriptObject = D;
 		Vm().Adopt(D, C);
+		// A symbol whose class is a Sprite (not a MovieClip) has no timeline to play: it shows its first frame only
+		// (the stock components keep their skins on a second frame that's never seen).
+		if (Node->GetFrameCount() > 1 && !Is(C, MovieClip)) { Node->GotoFrame(0); Node->Stop(); }
 		if (Node->IsText())
 		{
 			if (const FSwfEditText* T = Node->GetEditText())
@@ -1507,7 +1510,7 @@ namespace CEUI::As3
 		Prop(Vm, St, TEXT("color"), [](FVm&, FDisplay& D) { return FValue::Number(double(RgbOf(D.Node->GetMovie().Background))); }, [](FVm&, FDisplay&, const FValue&) {});
 		Prop(Vm, St, TEXT("fullScreenWidth"), [](FVm&, FDisplay& D) { return FValue::Number(D.Node->GetMovie().StageSize.X); });
 		Prop(Vm, St, TEXT("fullScreenHeight"), [](FVm&, FDisplay& D) { return FValue::Number(D.Node->GetMovie().StageSize.Y); });
-		Method(Vm, St, TEXT("invalidate"), [](FVm&, FDisplay&, FArgs) { return FValue(); });
+		Method(Vm, St, TEXT("invalidate"), [&S](FVm&, FDisplay&, FArgs) { S.bRenderRequested = true; return FValue(); });
 		Method(Vm, St, TEXT("isFocusInaccessible"), [](FVm&, FDisplay&, FArgs) { return FValue::Bool(false); });
 
 		// ---------------------------------------------------------------- TextField
