@@ -344,6 +344,12 @@ namespace
 			{
 				N.Type = EHkbNodeType::Passthrough;
 				N.Child = Node(P.Pointer(Object + BSChild));
+				if (Class == TEXT("BSiStateTaggingGenerator"))
+				{
+					// pDefaultGenerator, then iStateToSetAs and iPriority.
+					N.StateToSetAs = P.Get<int32>(Object + BSChild + 8);
+					N.StatePriority = P.Get<int32>(Object + BSChild + 12);
+				}
 			}
 			else if (Class == TEXT("BGSGamebryoSequenceGenerator"))
 			{

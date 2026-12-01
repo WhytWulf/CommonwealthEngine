@@ -159,6 +159,44 @@ namespace
 	constexpr float Buoyancy = 1.3f; // floats at ~77% under: eyes ~30 cm above the water
 	// Swim once this much of the body is under (wading below that).
 	constexpr float SwimImmersion = 0.62f;
+
+	/** A movement type (MOVT): its graph variable (iState_<MNAM>) and forward walk / run / sprint speeds, cm/s. */
+	struct FCEMoveType
+	{
+		FName StateVariable;
+		FString EditorId;
+		float Walk = 0.f, Run = 0.f, Sprint = 0.f;
+	};
+
+	/** Every movement type in the load order (the winning records), read once per game data. */
+	const TArray<FCEMoveType>& MovementTypes(const FCEGameData& Data)
+	{
+		static const FCEGameData* ReadFor = nullptr;
+		static TArray<FCEMoveType> Types;
+		if (ReadFor == &Data) return Types;
+		ReadFor = &Data;
+		Types.Reset();
+		const uint32 MOVT = CEData::MakeTag("MOVT");
+		for (const FFormKey& Key : Data.GetDatabase().GetFormsOfType(MOVT))
+		{
+			FRecordData R;
+			FString Error;
+			if (!Data.GetDatabase().Read(Key, R, Error)) continue;
+			const FString Name = R.GetString(CEData::MakeTag("MNAM"));
+			const FString EditorId = R.GetString(CEData::MakeTag("EDID"));
+			if (Name.IsEmpty()) continue;
+			FCEMoveType& T = Types.AddDefaulted_GetRef();
+			T.StateVariable = FName(*(TEXT("iState_") + Name));
+			T.EditorId = EditorId;
+			float V = 0.f;
+			// SPED: left, right, forward, back, each standing / walk / run / sprint (game units a second).
+			if (R.Read(CEData::MakeTag("SPED"), 9 * 4, V)) T.Walk = float(V * CEWorld::UnitsToCm);
+			if (R.Read(CEData::MakeTag("SPED"), 10 * 4, V)) T.Run = float(V * CEWorld::UnitsToCm);
+			if (R.Read(CEData::MakeTag("SPED"), 11 * 4, V)) T.Sprint = float(V * CEWorld::UnitsToCm);
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Movement types: %d"), Types.Num());
+		return Types;
+	}
 }
 
 ACECharacter::ACECharacter(const FObjectInitializer& ObjectInitializer)
@@ -1087,7 +1125,8 @@ void ACECharacter::BuildBehavior()
 	}
 	Behavior = Runtime;
 	BehaviorBones = Cache->GetAnimationBones(BodySkeleton);
-	bBehaviorMoving = bBehaviorSprinting = bBehaviorFalling = bBehaviorSwimming = false;
+	// A new graph starts standing: a sneaker tells it again (it stood up and the key had to be pressed twice).
+	bBehaviorMoving = bBehaviorSprinting = bBehaviorFalling = bBehaviorSwimming = bBehaviorSneaking = false;
 	BehaviorYaw = float(GetActorRotation().Yaw);
 	Gait = WeaponGait = 0;
 	BodyYaw = 0.f;
@@ -1271,6 +1310,7 @@ bool ACECharacter::EnsureFirstPersonGraph()
 	}
 	SeenFirstPersonJumps = 0;
 	FirstPerson = Runtime;
+	FirstMoveTag = INDEX_NONE;
 	UE_LOG(LogCEWorld, Log, TEXT("Behaviour: first person %s, subgraph %s"), *Character->BehaviorFilename, *FirstPersonSubgraph);
 	return true;
 }
@@ -1993,16 +2033,26 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 			bBehaviorSneaking = bSneak;
 			SneakRetry = bSneak ? 2.f : 0.f;
 		}
-		else if (bSneak && SneakRetry > 0.f)
+		else if (bSneak)
 		{
-			// Sent while the graph was busy (mid-draw, landing): told again until it's in its sneak state.
-			SneakRetry -= DeltaSeconds;
+			// Sent while a graph was busy (mid-draw, landing), or a graph rebuilt or knocked out of its sneak states
+			// since (the body stood while still sneaking): each is told again until it's in its sneak state. Right after
+			// the change every quarter second; after that twice a second, only while nothing else is going on (no swing,
+			// jump, idle, draw or holster, which have states of their own).
+			SneakRetry = FMath::Max(0.f, SneakRetry - DeltaSeconds);
 			SneakCheck -= DeltaSeconds;
-			if (SneakCheck <= 0.f)
+			const bool bQuiet = !Melee.bSwinging && !bFalling && !bIdleActive && !bDrawPending && !bHolstering && AttackBusyUntil < 0.0 && !bCrouchForFurniture;
+			if (SneakCheck <= 0.f && (SneakRetry > 0.f || bQuiet))
 			{
-				SneakCheck = 0.25f;
-				if (!B.DescribeActive().Contains(TEXT("sneak"), ESearchCase::IgnoreCase)) B.SendEvent(TEXT("sneakStart"));
-				else SneakRetry = 0.f;
+				SneakCheck = SneakRetry > 0.f ? 0.25f : 0.5f;
+				auto Resend = [](FCEBehaviorRuntime& G, const TCHAR* Who)
+				{
+					if (G.DescribeActive().Contains(TEXT("sneak"), ESearchCase::IgnoreCase) || !G.WouldAnswer(TEXT("sneakStart"))) return;
+					UE_LOG(LogCEWorld, Log, TEXT("Behaviour: %s graph out of sneak while sneaking: sneakStart again"), Who);
+					G.SendEvent(TEXT("sneakStart"));
+				};
+				Resend(B, TEXT("body"));
+				if (FirstPerson) Resend(*FirstPerson, TEXT("first person"));
 			}
 		}
 	}
@@ -2087,6 +2137,19 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	}
 	TSharedRef<FCEBehaviorPose> Pose = MakeShared<FCEBehaviorPose>();
 	B.BuildPose(*Pose);
+	BodyMoveTag = Pose->TaggedState;
+	{
+		// The first person's tag wins (the game's player moves by it); standing still the graphs tag nothing, and the
+		// type last moved with stays (no flip back to the default for the first step).
+		const bool bFirst = FirstPerson && FirstMoveTag != INDEX_NONE;
+		const int32 Tag = bFirst ? FirstMoveTag : BodyMoveTag;
+		const bool bStill = GetVelocity().Size2D() < 10.f;
+		if (Tag != ShownMoveState && (Tag != INDEX_NONE || !bStill))
+		{
+			ShownMoveState = Tag;
+			ApplyMovementState(Tag, bFirst ? FirstPerson.Get() : &B);
+		}
+	}
 	Anim.SetBehaviorPose(Pose, BehaviorBones);
 	UpdateLookAt(B, Anim, DeltaSeconds);
 	if (bFirstPersonShown && OwnerBodyParts.Num() && OwnerBodyParts[0])
@@ -2150,6 +2213,14 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		}
 		FirstPerson->SetSyncPhase(Phase);
 		FirstPerson->Update(DeltaSeconds);
+		if (!bFirstPersonShown && (FirstMoveTagCheck -= DeltaSeconds) <= 0.f)
+		{
+			// Third person: the arms' pose isn't built; their movement tag is looked at four times a second.
+			FirstMoveTagCheck = 0.25f;
+			FCEBehaviorPose Probe;
+			FirstPerson->BuildPose(Probe);
+			FirstMoveTag = Probe.TaggedState;
+		}
 		if (bFirstPersonShown && FirstPersonParts.Num() && FirstPersonParts[0])
 		{
 			if (UCEAnimInstance* Arms = Cast<UCEAnimInstance>(FirstPersonParts[0]->GetAnimInstance()))
@@ -2161,6 +2232,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 				}
 				TSharedRef<FCEBehaviorPose> FirstPose = MakeShared<FCEBehaviorPose>();
 				FirstPerson->BuildPose(*FirstPose);
+				FirstMoveTag = FirstPose->TaggedState;
 				Arms->SetBehaviorPose(FirstPose, FirstPersonBones);
 				// ce.Anim.Log 2: the clips the arms play, twice a second.
 				static double FirstLeavesAt = 0.0;
@@ -2300,6 +2372,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		for (const FName& E : Raised) Events += TEXT(" ") + E.ToString();
 		UE_LOG(LogCEWorld, Log, TEXT("Behaviour: speed %.0f dir %.2f turn %.0f | %s |%s | raised:%s"), Speed, BehaviorDirection, BehaviorTurn,
 			*B.DescribeActive(), *Leaves, *Events);
+		UE_LOG(LogCEWorld, Log, TEXT("Behaviour: movement states:%s"), *B.DescribeValues(TEXT("State")));
 	}
 }
 
@@ -2415,6 +2488,10 @@ void ACECharacter::BuildBody()
 		Body->SetPhysicsAsset(nullptr, true);
 		bRagdoll = false;
 	}
+	// What the body shows now, for the new one to fade from (a new mesh is a new animation instance, which would
+	// start from rest for a frame: the pop on changing clothes).
+	TArray<TPair<FName, FTransform>> ShownPose;
+	if (UCEAnimInstance* Old = GetMesh()->GetSkeletalMeshAsset() ? Cast<UCEAnimInstance>(GetMesh()->GetAnimInstance()) : nullptr) ShownPose = Old->GetShownPose();
 	for (USkeletalMeshComponent* Part : BodyParts)
 	{
 		if (Part && Part != GetMesh()) Part->DestroyComponent();
@@ -2538,6 +2615,8 @@ void ACECharacter::BuildBody()
 	NumBodyOnlyParts = BodyParts.Num();
 	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance()))
 	{
+		if (ShownPose.Num()) UE_LOG(LogCEWorld, Log, TEXT("Body %s: rebuilt, fading from the pose shown (%d bones)"), *GetName(), ShownPose.Num());
+		Anim->CarryPose(MoveTemp(ShownPose), 0.25f);
 		TArray<TPair<FName, FTransform3f>> Offsets;
 		for (const TPair<FName, FVector3f>& Scale : Look.BoneScales) Offsets.Emplace(Scale.Key, FTransform3f(FQuat4f::Identity, FVector3f::ZeroVector, Scale.Value));
 		if (CVarFaceBones.GetValueOnGameThread()) Offsets.Append(Look.FaceBones);
@@ -2635,6 +2714,8 @@ void ACECharacter::BuildBody()
 
 void ACECharacter::BuildFirstPersonBody(const FCEActorLook& Look, UCEAssetCache& Cache, const TArray<TPair<FName, FTransform3f>>& BodyOffsets)
 {
+	TArray<TPair<FName, FTransform>> ShownArms;
+	if (UCEAnimInstance* Old = FirstPersonParts.Num() && FirstPersonParts[0] ? Cast<UCEAnimInstance>(FirstPersonParts[0]->GetAnimInstance()) : nullptr) ShownArms = Old->GetShownPose();
 	for (USkeletalMeshComponent* Part : FirstPersonParts) if (Part) Part->DestroyComponent();
 	for (USkeletalMeshComponent* Part : OwnerBodyParts) if (Part) Part->DestroyComponent();
 	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->DestroyComponent();
@@ -2709,6 +2790,7 @@ void ACECharacter::BuildFirstPersonBody(const FCEActorLook& Look, UCEAssetCache&
 	FirstPersonBones = Cache.GetAnimationBones(FirstPersonMeshSkeleton);
 	// The rig's origin moved up to its Camera node: the first-person scale (ce.Camera.FirstPersonScale) shrinks a
 	// skinned part about its origin, which at the feet would pull the arms down out of view.
+	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance())) Anim->CarryPose(MoveTemp(ShownArms), 0.2f);
 	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance()); Anim && Leader->GetSkeletalMeshAsset())
 	{
 		const FReferenceSkeleton& RefSkeleton = Leader->GetSkeletalMeshAsset()->GetRefSkeleton();
@@ -3608,10 +3690,54 @@ void ACECharacter::LoadMovementSpeeds(const FCEGameData& Data)
 	};
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	const bool bSprintingNow = Move->MaxWalkSpeed > RunCm + 1.f;
-	RunCm = Forward(0x0A02B9, 2, WalkSpeed);
-	SprintCm = FMath::Max(Forward(0x0A02B9, 3, SprintSpeed), RunCm);
-	Move->MaxWalkSpeedCrouched = Forward(0x018A58, 2, SneakSpeed);
+	RunCm = DefaultRunCm = Forward(0x0A02B9, 2, WalkSpeed);
+	SprintCm = DefaultSprintCm = FMath::Max(Forward(0x0A02B9, 3, SprintSpeed), RunCm);
+	Move->MaxWalkSpeedCrouched = DefaultSneakCm = Forward(0x018A58, 2, SneakSpeed);
 	Move->MaxWalkSpeed = bSprintingNow ? SprintCm : RunCm;
+	ShownMoveState = MIN_int32; // the graph's tag is looked at afresh
+}
+
+void ACECharacter::ApplyMovementState(int32 State, const FCEBehaviorRuntime* Graph)
+{
+	// The game's movement type is the one whose graph variable iState_<name> holds the state the graph tags its pose
+	// with (BSiStateTaggingGenerator): a knife out runs at Player_Melee_MT's speed, sneaking at NPC_Sneaking's...
+	const FCEMoveType* Type = nullptr;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	if (Data && Graph && State != INDEX_NONE)
+	{
+		for (const FCEMoveType& T : MovementTypes(*Data))
+		{
+			if (T.Run > 10.f && Graph->Has(T.StateVariable) && FMath::RoundToInt(Graph->Get(T.StateVariable)) == State) { Type = &T; break; }
+		}
+	}
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	const bool bSprintingNow = Move->MaxWalkSpeed > RunCm + 1.f;
+	if (Type)
+	{
+		// Sneaking types set the sneaking speed; the rest the run and sprint (sneaking keeps the last sneak speed).
+		if (IsSneaking()) Move->MaxWalkSpeedCrouched = FMath::Max(Type->Run, 100.f);
+		else
+		{
+			RunCm = Type->Run;
+			SprintCm = FMath::Max(Type->Sprint, Type->Run);
+		}
+	}
+	else
+	{
+		RunCm = DefaultRunCm;
+		SprintCm = DefaultSprintCm;
+		Move->MaxWalkSpeedCrouched = DefaultSneakCm;
+	}
+	Move->MaxWalkSpeed = bSprintingNow ? SprintCm : RunCm;
+	const FString Name = Type ? Type->EditorId : FString(TEXT("default"));
+	if (Name != ShownMoveType && !IsNpc())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Movement: %s (state %d): run %.0f, sprint %.0f, sneak %.0f units/s"), *Name, State,
+			RunCm / CEWorld::UnitsToCm, SprintCm / CEWorld::UnitsToCm, Move->MaxWalkSpeedCrouched / CEWorld::UnitsToCm);
+	}
+	ShownMoveType = Name;
 }
 
 void ACECharacter::SetSprint(bool bOn)

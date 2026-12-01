@@ -88,6 +88,13 @@ void FCEAnimInstanceProxy::PreUpdate(UAnimInstance* InAnimInstance, float DeltaS
 			SnapTime = SnapLeft = Instance->PoseBlendSeconds;
 		}
 	}
+	if (Instance->CarryRequest != SeenCarryRequest)
+	{
+		SeenCarryRequest = Instance->CarryRequest;
+		PendingCarry = Instance->CarriedPose;
+		PoseSnapshot.Reset();
+		SnapTime = SnapLeft = Instance->CarrySeconds;
+	}
 	if (BehaviorBones != Instance->BehaviorBones)
 	{
 		BehaviorBones = Instance->BehaviorBones;
@@ -118,7 +125,11 @@ void FCEAnimInstanceProxy::Update(float DeltaSeconds)
 	BlendLeft = FMath::Max(0.f, BlendLeft - DeltaSeconds);
 	if (BlendLeft <= 0.f) Previous = FPlaying();
 	SnapLeft = FMath::Max(0.f, SnapLeft - DeltaSeconds);
-	if (SnapLeft <= 0.f) PoseSnapshot.Reset();
+	if (SnapLeft <= 0.f)
+	{
+		PoseSnapshot.Reset();
+		PendingCarry.Reset();
+	}
 }
 
 void FCEAnimInstanceProxy::Map(FPlaying& Playing, const FReferenceSkeleton& RefSkeleton)
@@ -462,6 +473,23 @@ bool FCEAnimInstanceProxy::Evaluate(FPoseContext& Output)
 
 bool FCEAnimInstanceProxy::EvaluateAnimation(FPoseContext& Output)
 {
+	if (PendingCarry.IsValid())
+	{
+		// The pose carried over, onto this skeleton's bones (the rest of them from rest).
+		Output.ResetToRefPose();
+		const FBoneContainer& Bones = Output.Pose.GetBoneContainer();
+		const FReferenceSkeleton& RefSkeleton = Bones.GetReferenceSkeleton();
+		PoseSnapshot.SetNum(Output.Pose.GetNumBones());
+		for (const FCompactPoseBoneIndex Index : Output.Pose.ForEachBoneIndex()) PoseSnapshot[Index.GetInt()] = Output.Pose[Index];
+		for (const TPair<FName, FTransform>& Bone : *PendingCarry)
+		{
+			const int32 Mesh = RefSkeleton.FindBoneIndex(Bone.Key);
+			if (Mesh == INDEX_NONE) continue;
+			const FCompactPoseBoneIndex Compact = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
+			if (Compact.IsValid()) PoseSnapshot[Compact.GetInt()] = Bone.Value;
+		}
+		PendingCarry.Reset();
+	}
 	if (Behavior.IsValid() && Behavior->Nodes.IsValidIndex(Behavior->Root))
 	{
 		Output.ResetToRefPose();
@@ -513,4 +541,22 @@ bool FCEAnimInstanceProxy::EvaluateAnimation(FPoseContext& Output)
 		}
 	}
 	return true;
+}
+
+TArray<TPair<FName, FTransform>> UCEAnimInstance::GetShownPose()
+{
+	TArray<TPair<FName, FTransform>> Out;
+	FCEAnimInstanceProxy& Proxy = GetProxyOnGameThread<FCEAnimInstanceProxy>();
+	const FBoneContainer& Bones = Proxy.GetRequiredBones();
+	// Mid-fade (or holding through a rebuild), what's shown includes the snapshot: the last pose has it blended in.
+	const TArray<FTransform>& Shown = Proxy.LastPose.Num() ? Proxy.LastPose : Proxy.PoseSnapshot;
+	if (!Bones.IsValid() || Shown.Num() != Bones.GetCompactPoseNumBones()) return Out;
+	const FReferenceSkeleton& RefSkeleton = Bones.GetReferenceSkeleton();
+	Out.Reserve(Shown.Num());
+	for (int32 i = 0; i < Shown.Num(); ++i)
+	{
+		const FMeshPoseBoneIndex Mesh = Bones.MakeMeshPoseIndex(FCompactPoseBoneIndex(i));
+		if (RefSkeleton.IsValidIndex(Mesh.GetInt())) Out.Emplace(RefSkeleton.GetBoneName(Mesh.GetInt()), Shown[i]);
+	}
+	return Out;
 }

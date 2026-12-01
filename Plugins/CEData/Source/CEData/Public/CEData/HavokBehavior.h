@@ -137,6 +137,8 @@ struct CEDATA_API FHkbNode
 	TArray<FHkbState> States;
 	TArray<FHkbTransition> WildcardTransitions;
 	int32 StartState = 0;
+	/** BSiStateTaggingGenerator: the movement state it tags (iStateToSetAs, often bound to an iState_ variable) and its priority. */
+	int32 StateToSetAs = 0, StatePriority = 0;
 	uint8 SelfTransitionMode = 0;
 
 	// Clips: the animation path relative to the project's folder ("Animations\\...hkt": the game's files are .hkx).

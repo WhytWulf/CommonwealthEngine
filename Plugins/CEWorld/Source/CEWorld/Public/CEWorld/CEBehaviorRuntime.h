@@ -41,6 +41,10 @@ struct CEWORLD_API FCEBehaviorPose
 	TArray<FInput> Inputs;
 	TArray<TArray<float>> BoneWeights;
 	int32 Root = INDEX_NONE;
+	/** The movement state the pose's graphs tag it with (the highest-priority BSiStateTaggingGenerator in it: its
+	 *  iStateToSetAs, matched by the game against the graph's iState_<movement type name> variables); none if untagged. */
+	int32 TaggedState = INDEX_NONE;
+	int32 TaggedPriority = MIN_int32;
 
 	/** Clips in the pose with their overall weight (for tests and debugging). */
 	TArray<TPair<FString, float>> Leaves() const;
@@ -121,6 +125,14 @@ public:
 	static constexpr float HeldBlockAt = 0.3f;
 	static bool IsLocomotionClip(const FString& Path);
 	double Get(FName Variable) const { const double* V = Values.Find(Variable); return V ? *V : 0.0; }
+	bool Has(FName Variable) const { return Values.Contains(Variable); }
+	/** Every variable and its value now (debugging; Filter: a substring of the name). */
+	FString DescribeValues(const FString& Filter) const
+	{
+		FString Out;
+		for (const TPair<FName, double>& V : Values) if (V.Key.ToString().Contains(Filter)) Out += FString::Printf(TEXT(" %s=%g"), *V.Key.ToString(), V.Value);
+		return Out;
+	}
 
 	/**
 	 * The animation dynamic animation generators play (DynamicAnimationTaggingGenerator: the clip an idle record names,

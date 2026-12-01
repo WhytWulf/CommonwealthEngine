@@ -70,6 +70,7 @@ struct CEWORLD_API FCEAnimInstanceProxy : public FAnimInstanceProxy
 	virtual bool Evaluate(FPoseContext& Output) override;
 
 private:
+	friend class UCEAnimInstance;
 	struct FPlaying
 	{
 		TSharedPtr<const FCEAnimClip> Clip;
@@ -106,6 +107,9 @@ private:
 	TArray<FTransform> LastPose, PoseSnapshot;
 	float SnapTime = 0.f, SnapLeft = 0.f;
 	uint32 SeenPoseBlendRequest = 0;
+	/** A pose carried over from the instance this one replaced (by bone name): made the snapshot once bones are known. */
+	TSharedPtr<const TArray<TPair<FName, FTransform>>> PendingCarry;
+	uint32 SeenCarryRequest = 0;
 	/** Body shape and face sculpt (see UCEAnimInstance::SetBoneOffsets), mapped to compact bones for the skeleton it was built for. */
 	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;
 	TSharedPtr<const FCELookAtPose> LookAt;
@@ -154,6 +158,17 @@ public:
 	/** The pose about to jump (a graph rebuilt, a transition cutting into a blend): fade from the one shown now over
 	 *  Seconds, and hold it meanwhile if no behaviour pose comes (a graph being built). */
 	void RequestPoseBlend(float Seconds) { PoseBlendSeconds = Seconds; ++PoseBlendRequest; }
+	/** The behaviour pose shown now (local transforms by bone name, before body shape offsets); empty if none. */
+	TArray<TPair<FName, FTransform>> GetShownPose();
+	/** Start from a pose shown by the instance this one replaces (the body rebuilt for an outfit change), fading
+	 *  from it over Seconds; bones it lacks start from rest. */
+	void CarryPose(TArray<TPair<FName, FTransform>> Pose, float Seconds)
+	{
+		if (Pose.IsEmpty()) return;
+		CarriedPose = MakeShared<const TArray<TPair<FName, FTransform>>>(MoveTemp(Pose));
+		CarrySeconds = Seconds;
+		++CarryRequest;
+	}
 	/**
 	 * Body shape and face sculpt, applied to these bones' local transforms after animating: translation added (parent
 	 * space), rotation applied on top, scale multiplied. A bone listed twice gets both. Empty: none.
@@ -185,6 +200,9 @@ private:
 	float PlayRate = 1.f;
 	uint32 PoseBlendRequest = 0;
 	float PoseBlendSeconds = 0.f;
+	TSharedPtr<const TArray<TPair<FName, FTransform>>> CarriedPose;
+	float CarrySeconds = 0.f;
+	uint32 CarryRequest = 0;
 	TSharedPtr<const FCEBehaviorPose> BehaviorPose;
 	TSharedPtr<const TArray<FName>> BehaviorBones;
 	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;

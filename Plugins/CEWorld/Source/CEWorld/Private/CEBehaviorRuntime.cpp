@@ -956,6 +956,11 @@ int32 FCEBehaviorRuntime::Build(FRef R, FCEBehaviorPose& Out) const
 		return Parts.Num() ? Combine(EKind::Layers, Parts) : RefPose();
 	}
 	case EHkbNodeType::Passthrough:
+		if (N.Class == TEXT("BSiStateTaggingGenerator") && N.StatePriority > Out.TaggedPriority)
+		{
+			Out.TaggedPriority = N.StatePriority;
+			Out.TaggedState = FMath::RoundToInt(Bound(R, N.Bindings, TEXT("iStateToSetAs"), float(N.StateToSetAs)));
+		}
 		if (N.Child == INDEX_NONE && N.Class == TEXT("BSBehaviorGraphSwapGenerator"))
 		{
 			if (!Graphs.IsValidIndex(SwapGraph)) return RefPose();
