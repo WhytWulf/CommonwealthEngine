@@ -292,6 +292,8 @@ void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Pressed, this, &ACECharacter::SprintPressed);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Released, this, &ACECharacter::SprintReleased);
 	PlayerInput->BindKey(EKeys::LeftControl, IE_Pressed, this, &ACECharacter::SneakPressed);
+	PlayerInput->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &ACECharacter::ScopeZoomIn);
+	PlayerInput->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &ACECharacter::ScopeZoomOut);
 }
 
 void ACECharacter::Tick(float DeltaSeconds)
@@ -434,6 +436,44 @@ bool ACECharacter::IsOutsideView() const
 	return CVarThirdPerson.GetValueOnGameThread() > 0.f || (bVanity && IsLocallyControlled());
 }
 
+void ACECharacter::ScopeZoomIn() { StepScopeZoom(1.f); }
+void ACECharacter::ScopeZoomOut() { StepScopeZoom(-1.f); }
+
+void ACECharacter::StepScopeZoom(float Direction)
+{
+	// Only a scope (magnifying at least fMinFovMult) on the sights, and not one a listed mod rules out.
+	if (!IsLocallyControlled() || DrawnZoom.FovMult <= 1.f) return;
+	if (Direction != 0.f && !bScopeAimed) return;
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	const TSharedPtr<const FCEGameData> Data = Scripts ? Scripts->GameData() : nullptr;
+	if (!Data || !Data->HasF4sePlugin(TEXT("ScrollZoom.dll"))) return;
+	const TMap<FString, FString> Ini = Data->ReadF4sePluginIni(TEXT("ScrollZoom.ini"));
+	auto Num = [&Ini](const TCHAR* Key, float Default) { const FString* V = Ini.Find(FString(TEXT("general.")) + Key); return V && !V->IsEmpty() ? FCString::Atof(**V) : Default; };
+	const float Max = DrawnZoom.FovMult;
+	if (Max < Num(TEXT("fminfovmult"), 3.f)) return;
+	if (const FString* Excluded = Ini.Find(TEXT("general.sexcludedomods")))
+	{
+		TArray<FString> Parts;
+		Excluded->ParseIntoArray(Parts, TEXT(","));
+		const TArray<FFormKey> Mods = GetAttachedWeaponMods();
+		for (const FString& Part : Parts)
+		{
+			FString Plugin, Id;
+			if (!Part.TrimStartAndEnd().Split(TEXT(":"), &Plugin, &Id)) continue;
+			if (Mods.Contains(FFormKey(FName(*Plugin), uint32(FCString::Strtoui64(*Id, nullptr, 16)) & 0xFFFFFF))) return;
+		}
+	}
+	const float Min = FMath::Max(1.f, Max * FMath::Clamp(Num(TEXT("fminzoomratio"), 0.5f), 0.f, 1.f));
+	if (Direction == 0.f)
+	{
+		const int32 Start = int32(Num(TEXT("istartzoom"), 1.f));
+		ScopeMagnification = Start <= 0 ? Min : Start >= 2 ? Max : 0.5f * (Min + Max);
+		return;
+	}
+	const float Now = ScopeMagnification > 1.f ? ScopeMagnification : Max;
+	ScopeMagnification = FMath::Clamp(Now + Direction * Num(TEXT("fstepsize"), 0.5f), Min, Max);
+}
+
 void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 {
 	Super::CalcCamera(DeltaTime, OutResult);
@@ -449,9 +489,12 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		// the gun in hand keeps its own field of view: down a see-through scope's tube, the lens shows the zoomed world.
 		const float Base = OutResult.FOV;
 		float Aimed = Base * FMath::Clamp(CVarAimFov.GetValueOnGameThread(), 0.2f, 1.f);
-		if (DrawnZoom.FovMult > 1.f)
+		if (bZoom != bScopeAimed) ScopeMagnification = 0.f;
+		if (bZoom && !bScopeAimed) StepScopeZoom(0.f); // Scroll Zoom's starting magnification
+		const float Magnification = ScopeMagnification > 1.f ? ScopeMagnification : DrawnZoom.FovMult;
+		if (Magnification > 1.f)
 		{
-			const float Scoped = FMath::RadiansToDegrees(2.f * FMath::Atan(FMath::Tan(FMath::DegreesToRadians(0.5f * Base)) / DrawnZoom.FovMult));
+			const float Scoped = FMath::RadiansToDegrees(2.f * FMath::Atan(FMath::Tan(FMath::DegreesToRadians(0.5f * Base)) / Magnification));
 			Aimed = FMath::Min(Aimed, Scoped);
 		}
 		OutResult.FOV = FMath::Lerp(Base, Aimed, AimZoom);

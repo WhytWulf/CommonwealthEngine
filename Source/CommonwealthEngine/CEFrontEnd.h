@@ -357,6 +357,8 @@ public:
 		int32 Pins = 0;
 		/** The player's perks: pins never break (Locksmith's last rank). */
 		bool bUnbreakable = false;
+		/** Remember Lockpick Angle (RememberPickAngleUpdated.dll): a new pick goes in where the broken one was, not upright. */
+		bool bRememberAngle = false;
 	};
 	const FLockpick& GetLockpick() const { return Lock; }
 private:

@@ -345,6 +345,10 @@ public:
 	bool IsEquipped(const FFormKey& Item) const;
 	FFormKey GetEquippedWeapon() const { return EquippedWeapon.ToKey(); }
 	/** Mods put on the equipped weapon (a scope fitted; console attachmod), taking the place of its own at their attach points. */
+	/** Scroll Zoom (ScrollZoom.dll): the mouse wheel steps a scope's magnification while aiming (its ScrollZoom.ini). */
+	void StepScopeZoom(float Direction);
+	/** The magnification Scroll Zoom left the scope at (0: the scope's own); set again each time the sights come up. */
+	float ScopeMagnification = 0.f;
 	TArray<FFormKey> GetAttachedWeaponMods() const;
 	/** Server: fits a mod on the equipped weapon (null: takes them all off again). */
 	void AttachWeaponMod(const FFormKey& Mod);
@@ -1440,6 +1444,8 @@ private:
 	bool bReloadKeyUsed = false;
 	/** Right button: aim down the sights with a gun, block with anything else (the game's ActionSighted). */
 	void AimPressed();
+	void ScopeZoomIn();
+	void ScopeZoomOut();
 	void AimReleased();
 	UFUNCTION(Server, Reliable)
 	void ServerReload();

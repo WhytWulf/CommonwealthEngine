@@ -2974,6 +2974,14 @@ void ACEPlayerController::naf(const FString& Command, const FString& Arg, const 
 	else UE_LOG(LogCommonwealth, Warning, TEXT("naf: info | start <position> [who] | stop | idle <clip> [who] | idlestop [who]"));
 }
 
+void ACEPlayerController::wheel(int32 Steps)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (!Body) return;
+	for (int32 I = 0; I < FMath::Abs(Steps); ++I) Body->StepScopeZoom(Steps > 0 ? 1.f : -1.f);
+	UE_LOG(LogCommonwealth, Log, TEXT("wheel %d: scope magnification %.2f"), Steps, Body->ScopeMagnification);
+}
+
 void ACEPlayerController::aim(int32 bOn)
 {
 	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->ConsoleAim(bOn != 0);

@@ -192,6 +192,7 @@ void FCEFrontEnd::ShowLockpick(const FCEFormRef& Reference, int32 Level, float S
 	Lock.bUnbreakable = bUnbreakable;
 	Lock.Pins = LockpickPins();
 	const UCEScriptSubsystem* Scripts = Owner.IsValid() ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (const TSharedPtr<const FCEGameData> Data = Scripts ? Scripts->GameData() : nullptr) Lock.bRememberAngle = Data->HasF4sePlugin(TEXT("RememberPickAngleUpdated.dll"));
 	Lock.LevelName = Scripts ? Scripts->GetLockLevelName(Level) : FString(LevelName(Level));
 	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get())) Audio->PlayEditorId(TEXT("UILockpickingEnter"));
 	// The game's 3D lock, at the view's size (the flat drawing if its models can't be had).
@@ -319,6 +320,7 @@ void FCEFrontEnd::TickLockpick(float DeltaSeconds)
 				if (Owner.IsValid()) Owner->ServerLockpickResult(FCEFormRef(Lock.Reference), false, false);
 				Lock.Pins = FMath::Max(0, Lock.Pins - 1);
 				Lock.Health = 1.f;
+				if (!Lock.bRememberAngle) Lock.Pick = 0.f;
 				Lock.Held.Reset();
 				Lock.TestTurn = 0.f;
 				Lock.Strain = 0.f;
