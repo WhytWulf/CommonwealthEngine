@@ -1207,7 +1207,7 @@ void ACECharacter::ServerAttack_Implementation()
 	}
 	// Fire rate: the weapon's speed (automatic ones fast).
 	const float Speed = bWeapon ? FMath::Max(Weapon.Speed, 0.2f) : 1.f;
-	NextServerAttack = Now + (Weapon.IsAutomatic() ? 0.09 : 0.25) / Speed;
+	NextServerAttack = Now + (bWeapon ? CEWorld::PlayerShotInterval(Weapon) : 0.25 / Speed);
 	const FName AttackEvent(TEXT("attackStart"));
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: attack event %s"), *AttackEvent.ToString());
 	PlayGraphEvent(AttackEvent);

@@ -76,6 +76,9 @@ namespace CEWorld
 	};
 	/** What an actor's parts carry (a robot's arms: its saw, pincer, flamer): part of StartingInventory, and always there. */
 	CEWORLD_API TArray<FCEInventoryItem> BuiltInItems(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed, int32 Level = 0);
+	/** Seconds between a player's shots with a weapon (its mods applied): automatic ones held, others as fast as they
+	 *  can be fired; the Pip-Boy's fire rate shows it. */
+	inline double PlayerShotInterval(const FItemRecordInfo& Weapon) { return (Weapon.IsAutomatic() ? 0.09 : 0.25) / FMath::Max(double(Weapon.Speed), 0.2); }
 	/** False if Weapon isn't one (its mods applied). */
 	CEWORLD_API bool DescribeWeaponUse(const FCEGameData& Data, const FFormKey& Weapon, FCEWeaponUse& Out, TConstArrayView<FFormKey> Attached = {});
 	/** One inventory entry (an item or leveled list) rolled as RollInventory would. */

@@ -12,6 +12,7 @@
 #include "CEWorld/CEAssetCache.h"
 #include "CEWorld/CEExteriorActor.h"
 #include "CEWorld/CEInventory.h"
+#include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CECoordinates.h"
@@ -644,6 +645,14 @@ void FCEFrontEnd::RefreshPipBoy()
 			{
 				CardRows.Emplace(TEXT("$dmg"), FString::FromInt(Item->Damage));
 				if (!Item->Ammo.IsNull()) CardRows.Emplace(CEInterface::WithoutTags(Data->GetDisplayName(Item->Ammo)), FString::FromInt(CEWorld::InventoryCount(Body->GetInventory(), Item->Ammo)));
+				// Fire rate: shots in 10 seconds as the game shows it, or a minute's with Fire Rate Shows RPM.
+				if (Item->Animation == EWeaponAnimation::Gun)
+				{
+					FItemRecordInfo Fitted = *Item;
+					if (Body->IsEquipped(PipSelected)) CEWorld::ApplyWeaponMods(*Data, Fitted, Body->GetAttachedWeaponMods());
+					const double Per = Data->HasF4sePlugin(TEXT("GLXRM_FireRateShowsRPM.dll")) ? 60.0 : 10.0;
+					CardRows.Emplace(TEXT("$ROF"), FString::FromInt(FMath::RoundToInt(Per / CEWorld::PlayerShotInterval(Fitted))));
+				}
 				if (Item->Capacity > 0) CardRows.Emplace(TEXT("Capacity"), FString::FromInt(Item->Capacity));
 			}
 			else if (Item->Kind == EItemKind::Apparel)
