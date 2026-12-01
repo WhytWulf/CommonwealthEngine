@@ -354,6 +354,8 @@ public:
 	/** Shift: sprint, or hold breath while looking down a scope. */
 	void SprintPressed();
 	void SprintReleased();
+	/** T: wait (seated) or sleep (in bed), through the controller. */
+	void WaitPressed();
 	float ActionPoints = -1.f;
 	/** Holding breath on a scope (Shift): still, spending AP; out of AP, the scope shakes harder for a while. */
 	bool bHoldingBreath = false;
@@ -455,6 +457,12 @@ public:
 	TOptional<float> CombatConditionValue(const struct FCondition& C) const;
 	/** Rads (the Rads actor value): the player's maximum health is less by a thousandth of it per rad. */
 	float GetRads() const { return Rads; }
+	/** Server: when it last lost health, and last took rads (waiting isn't allowed just after either). */
+	double LastDamagedTime = -100.0;
+	double LastIrradiatedTime = -100.0;
+	/** Sitting or lying in furniture (the game lets the player wait there), and whether it's a bed (to sleep). */
+	bool IsSeatedInFurniture() const { return FurnitureState == EFurnitureState::Seated; }
+	bool IsInBed() const;
 	/** Server, players: Rads kept in step with the actor value; health no higher than radiation leaves; 1000 kills. */
 	void TickRadiation();
 	/** Health it can heal up to now (its maximum less what radiation took). */

@@ -238,6 +238,29 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerCloseContainer();
 
+	// ---------------------------------------------------------------- sleeping and waiting (CESleepWait.cpp)
+	/** T: the wait menu while seated, the sleep menu in a bed (as the game allows). */
+	void WaitPressed();
+	/** Baka Wait Anywhere's hotkey: the wait menu anywhere, as its MCM switches allow. */
+	void WaitAnywhere();
+	void OpenSleepWaitMenu(bool bSleep, bool bAnywhere);
+	/** Why resting isn't allowed now (the game's message), or empty. */
+	FString RestBlockedReason(bool bSleep, bool bAnywhere) const;
+	/** Rest the hours the menu shows (Hours < 0) or these; the clock runs on an hour at a time. */
+	void SleepWaitAccept(int32 Hours);
+	void CloseSleepWaitMenu();
+	/** Client -> server: resting begins (bStart) or ends after Hours (the scripts' clock, sleep/wait events, healing). */
+	UFUNCTION(Server, Reliable)
+	void ServerRest(int32 Hours, bool bSleep, bool bStart, bool bInterrupted = false);
+	/** Client -> server: an hour of resting passes on the world's clock. */
+	UFUNCTION(Server, Reliable)
+	void ServerPassRestHour(bool bSleep);
+	/** Debug: the wait (0) or sleep (1) menu, anywhere; rest that many hours in it (-1: what it shows). */
+	UFUNCTION(Exec)
+	void waitmenu(int32 bSleep = 0);
+	UFUNCTION(Exec)
+	void waitaccept(int32 Hours = -1);
+
 	// ---------------------------------------------------------------- bartering (CEBarter.cpp)
 	/** Server: trading with Vendor from its vendor faction's chest (Actor.ShowBarterMenu). */
 	bool StartBarter(const FFormKey& Vendor, const FFormKey& Faction);
@@ -804,6 +827,12 @@ private:
 	/** A plugin's deal this trade runs under (FCEBarterDeal), if any. */
 	TSharedPtr<struct FCEBarterDeal> BarterDealInUse;
 	// ... and the client's: the menu, what's offered each way.
+	void RefreshSleepWaitClock();
+	void TickRest();
+	void StopRest(bool bInterrupted);
+	bool bRestSleeping = false;
+	int32 RestHoursLeft = 0, RestHoursDone = 0;
+	FTimerHandle RestTimer;
 	void OpenBarterMenu();
 	void RefreshBarterMenu();
 	void BarterTransfer(int32 Index, int32 Count, bool bFromVendor);

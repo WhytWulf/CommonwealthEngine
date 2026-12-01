@@ -262,6 +262,8 @@ public:
 	float GetGameHour() const;
 	/** Server: jumps the clock to an hour of the current day (0..24), or the next day's if bNextDay. */
 	void SetGameHour(float Hour);
+	/** Server: the clock moves on (waiting, sleeping). */
+	void PassHours(float Hours);
 	/** Server: game seconds per real second. */
 	void SetTimeScale(float Scale);
 	/** Server: changes the weather (editor ID or "Plugin.esm:ID"), fading over the transition time unless bInstant. */

@@ -740,6 +740,11 @@ public:
 	int32 GetFactionReactionOverride(const FFormKey& Faction, const FFormKey& Other) const;
 	/** The player went somewhere else by a load door, fast travel or a script moving them (OnPlayerTeleport). */
 	void NotifyPlayerTeleport();
+	/** The player rests: the scripts' clock moves on Hours, with OnPlayerSleepStart/Stop or OnPlayerWaitStart/Stop
+	 *  around it (bStart: the start event, with the end it's to be; else the stop, then the time passing first). */
+	void NotifyPlayerRest(bool bStart, bool bSleep, double Hours, bool bInterrupted, const FFormKey& Bed);
+	/** Baka Wait Anywhere's BakaWaitAnywhere.Wait() (its hotkey): the game asks for the wait menu. */
+	TFunction<void()> WaitAnywhere;
 	/** The cell a reference is in now: a character's under where it stands (the player has no record), else its record's. */
 	FFormKey CurrentCellOf(const FFormKey& Reference);
 	/**

@@ -753,6 +753,11 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			ACECharacter* Body = Find(Reference);
 			return Body ? Body->GetActorBase() : FFormKey();
 		};
+		Scripts->WaitAnywhere = [WeakMode]()
+		{
+			ACEPlayerController* PC = WeakMode.IsValid() ? Cast<ACEPlayerController>(WeakMode->GetWorld()->GetFirstPlayerController()) : nullptr;
+			if (PC) PC->WaitAnywhere();
+		};
 		Scripts->UseFurniture = [Find, WeakMode](const FFormKey& Actor, const FFormKey& Furniture)
 		{
 			// The player on the way somewhere (a script's MoveTo or door just before): in it once there.

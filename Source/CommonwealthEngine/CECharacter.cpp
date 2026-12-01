@@ -293,6 +293,7 @@ void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Pressed, this, &ACECharacter::SprintPressed);
 	PlayerInput->BindKey(EKeys::LeftShift, IE_Released, this, &ACECharacter::SprintReleased);
 	PlayerInput->BindKey(EKeys::LeftControl, IE_Pressed, this, &ACECharacter::SneakPressed);
+	PlayerInput->BindKey(EKeys::T, IE_Pressed, this, &ACECharacter::WaitPressed);
 	PlayerInput->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &ACECharacter::ScopeZoomIn);
 	PlayerInput->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &ACECharacter::ScopeZoomOut);
 }

@@ -166,7 +166,9 @@ void ACECharacter::TickRadiation()
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	if (!Scripts) return;
-	Rads = FMath::Max(0.f, Scripts->GetActorValue(GetScriptReference(), RadsValue));
+	const float NewRads = FMath::Max(0.f, Scripts->GetActorValue(GetScriptReference(), RadsValue));
+	if (NewRads > Rads) LastIrradiatedTime = GetWorld()->GetTimeSeconds();
+	Rads = NewRads;
 	if (Rads >= 1000.f)
 	{
 		Health = 0.f;

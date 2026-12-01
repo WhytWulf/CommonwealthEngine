@@ -94,6 +94,12 @@ void ACEGameState::SetGameHour(float Hour)
 	Sky.WeatherHour = FMath::Min(Sky.WeatherHour, Sky.Hour);
 }
 
+void ACEGameState::PassHours(float Hours)
+{
+	Sky.Hour = GetGameHour() + FMath::Max(Hours, 0.f);
+	Sky.SyncTime = GetServerWorldTimeSeconds();
+}
+
 void ACEGameState::SaveSky(float& OutHour, float& OutTimeScale, FFormKey& OutWeather) const
 {
 	OutHour = GetGameHour();

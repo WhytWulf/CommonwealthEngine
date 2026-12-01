@@ -762,6 +762,7 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	if (!CombatSetup) LoadCombat();
 	if (!IsNpc() && CVarGodMode.GetValueOnGameThread()) return;
 	if (GetWorld()->GetTimeSeconds() < ReviveGraceUntil) return; // just up again
+	LastDamagedTime = GetWorld()->GetTimeSeconds();
 	// Hurt while stalking: it strikes. Players' hits do less with more players about (party scaling).
 	if (bLurking && Source && Source != this) Spring(TEXT("hurt"));
 	if (IsNpc() && Source && !Source->IsNpc()) Amount *= PartyDamageScale();

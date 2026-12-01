@@ -150,6 +150,22 @@ void UCEScriptSubsystem::NotifyPlayerTeleport()
 	SendGameEvent(TEXT("PlayerTeleport"), TEXT("OnPlayerTeleport"), {});
 }
 
+void UCEScriptSubsystem::NotifyPlayerRest(bool bStart, bool bSleep, double Hours, bool bInterrupted, const FFormKey& Bed)
+{
+	if (!VM) return;
+	// (Game time in days, as GetCurrentGameTime gives it.)
+	const double Now = VM->GetGameHours() / 24.0;
+	if (bStart)
+	{
+		if (bSleep) SendGameEvent(TEXT("PlayerSleep"), TEXT("OnPlayerSleepStart"), { SV::MakeFloat(float(Now)), SV::MakeFloat(float(Now + Hours / 24.0)), FormValue(Bed, TEXT("ObjectReference")) });
+		else SendGameEvent(TEXT("PlayerWait"), TEXT("OnPlayerWaitStart"), { SV::MakeFloat(float(Now)), SV::MakeFloat(float(Now + Hours / 24.0)) });
+		return;
+	}
+	VM->SetGameHours(VM->GetGameHours() + FMath::Max(Hours, 0.0));
+	if (bSleep) SendGameEvent(TEXT("PlayerSleep"), TEXT("OnPlayerSleepStop"), { SV::MakeBool(bInterrupted), FormValue(Bed, TEXT("ObjectReference")) });
+	else SendGameEvent(TEXT("PlayerWait"), TEXT("OnPlayerWaitStop"), { SV::MakeBool(bInterrupted) });
+}
+
 void UCEScriptSubsystem::OnPlayerKey(int32 ScanCode, bool bDown)
 {
 	if (!VM || ScanCode <= 0) return;
@@ -644,8 +660,13 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	});
 
 	// ---------------------------------------------------------------- game events by registration
-	// Teleports fire (NotifyPlayerTeleport); sleeping, waiting, tutorials, camera states and radiation damage don't happen
-	// here yet, so those registrations wait for events that don't come (as in a game where the player never sleeps).
+	// Teleports fire (NotifyPlayerTeleport), sleeping and waiting (NotifyPlayerRest); tutorials, camera states and
+	// radiation damage don't happen here yet, so those registrations wait for events that don't come.
+	// Baka Wait Anywhere (BakaWaitAnywhere.dll): its hotkey's global Wait() opens the wait menu, its MCM globals say where.
+	if (const TSharedPtr<const FCEGameData> Baka = GameData(); Baka && Baka->HasF4sePlugin(TEXT("BakaWaitAnywhere.dll")))
+	{
+		V.RegisterNative(TEXT("BakaWaitAnywhere"), TEXT("Wait"), [this](FNativeCall&) { if (WaitAnywhere) WaitAnywhere(); });
+	}
 	for (const TCHAR* Name : { TEXT("PlayerTeleport"), TEXT("PlayerSleep"), TEXT("PlayerWait"), TEXT("TutorialEvent"), TEXT("CameraState"),
 		TEXT("RadiationDamageEvent"), TEXT("MagicEffectApplyEvent") })
 	{
