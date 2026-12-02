@@ -13,7 +13,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 16;
+	constexpr uint32 SubsystemVersion = 17;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -334,6 +334,37 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 			for (const FFormKey& Form : It.Value()) { FCELeveledInjections::FEntry E; E.Form = Form; Into.Add(E); }
 			It.RemoveCurrent();
 		}
+	}
+	if (Version < 17)
+	{
+		// Saves from before PlaceActorAtMe was read right: it took the level modifier (4 by default) for a count and
+		// made four actors where the script asked for one, three of which nothing ever held (Workshop Framework's
+		// start-up check left settlers by Sanctuary's workbench each session). The script kept the last of each four.
+		TArray<TPair<uint32, FFormKey>> Runtime;
+		for (const TPair<FFormKey, FFormKey>& C : S.Created) Runtime.Emplace(C.Key.LocalId, C.Key);
+		Runtime.Sort([](const TPair<uint32, FFormKey>& A, const TPair<uint32, FFormKey>& B) { return A.Key < B.Key; });
+		int32 Dropped = 0;
+		for (int32 i = 0; i + 3 < Runtime.Num(); )
+		{
+			const FFormKey& First = Runtime[i].Value;
+			const FFormKey Base = S.Created[First];
+			const FFormKey* At = S.CreatedAt.Find(First);
+			FRecordData BaseRecord;
+			bool bRun = ReadRecord(Base, BaseRecord) && (BaseRecord.Type == CEData::MakeTag("NPC_") || BaseRecord.Type == CEData::MakeTag("LVLN"));
+			for (int32 k = 1; bRun && k < 4; ++k)
+			{
+				const FFormKey& Next = Runtime[i + k].Value;
+				const FFormKey* NextAt = S.CreatedAt.Find(Next);
+				bRun = Runtime[i + k].Key == Runtime[i].Key + uint32(k) && S.Created[Next] == Base && (At ? NextAt && *NextAt == *At : !NextAt);
+			}
+			if (!bRun) { ++i; continue; }
+			for (int32 k = 0; k < 3; ++k)
+			{
+				if (!S.Deleted.Contains(Runtime[i + k].Value)) { S.Deleted.Add(Runtime[i + k].Value); ++Dropped; }
+			}
+			i += 4;
+		}
+		if (Dropped) UE_LOG(LogCEWorld, Log, TEXT("Save: %d actors an old PlaceActorAtMe made too many of removed"), Dropped);
 	}
 	State->PushLeveledAdded();
 	++ItemModsRevision;

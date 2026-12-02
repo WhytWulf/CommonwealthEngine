@@ -670,11 +670,12 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	// PlaceAtMe(form, count, persistent, initially disabled, delete when able): a new reference of that base where this
 	// one is. It exists for scripts (values, inventory, aliases, events); the world draws it once cells take runtime
 	// references.
-	auto PlaceAt = [this, Self, Int, Bool](FNativeCall& C, int32 FormArg, int32 DisabledArg)
+	auto PlaceAt = [this, Self, Int, Bool](FNativeCall& C, int32 FormArg, int32 CountArg, int32 DisabledArg)
 	{
 		const FFormKey Base = ArgForm(C, FormArg);
 		if (Base.IsNull()) { C.Result = SV(); return; }
-		const int32 N = FMath::Max(1, Int(C, FormArg + 1, 1));
+		// (PlaceActorAtMe has no count: its second argument is the level modifier, 4 by default.)
+		const int32 N = CountArg < 0 ? 1 : FMath::Max(1, Int(C, CountArg, 1));
 		// An explosion goes off there (its reference is only for the script to hold).
 		if (PlaceExplosion && FormType(Base) == CEData::MakeTag("EXPL"))
 		{
@@ -692,7 +693,19 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		}
 		C.Result = FormValue(Last, TEXT("ObjectReference"));
 		VM->CollectInits(nullptr);
-		UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: %s places %d of %s (%s), %d OnInit"), *Self(C).ToString(), N, *Base.ToString(), *Last.ToString(), Inits.Num());
+		{
+			// Actors placed are worth knowing about (who made the settler, the ambush): at Log level.
+			const uint32 Type = FormType(Base);
+			const bool bActor = Type == CEData::MakeTag("NPC_") || Type == CEData::MakeTag("LVLN");
+			if (bActor)
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s places %d of actor %s (%s), %d OnInit"), *Self(C).ToString(), N, *Base.ToString(), *Last.ToString(), Inits.Num());
+			}
+			else
+			{
+				UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: %s places %d of %s (%s), %d OnInit"), *Self(C).ToString(), N, *Base.ToString(), *Last.ToString(), Inits.Num());
+			}
+		}
 		if (Inits.IsEmpty() || !C.StackId) return;
 		struct FWait { int32 Left = 0; bool bPending = false; SV Result; };
 		const TSharedRef<FWait> Wait = MakeShared<FWait>();
@@ -710,9 +723,9 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		Wait->bPending = Wait->Left > 0;
 		C.bPending = Wait->bPending;
 	};
-	V.RegisterNative(Ref, TEXT("PlaceAtMe"), [PlaceAt](FNativeCall& C) { PlaceAt(C, 0, 3); });
-	V.RegisterNative(Ref, TEXT("PlaceActorAtMe"), [PlaceAt](FNativeCall& C) { PlaceAt(C, 0, -1); });
-	V.RegisterNative(Ref, TEXT("PlaceAtNode"), [PlaceAt](FNativeCall& C) { PlaceAt(C, 1, 4); });
+	V.RegisterNative(Ref, TEXT("PlaceAtMe"), [PlaceAt](FNativeCall& C) { PlaceAt(C, 0, 1, 3); });
+	V.RegisterNative(Ref, TEXT("PlaceActorAtMe"), [PlaceAt](FNativeCall& C) { PlaceAt(C, 0, -1, -1); });
+	V.RegisterNative(Ref, TEXT("PlaceAtNode"), [PlaceAt](FNativeCall& C) { PlaceAt(C, 1, 2, 4); });
 
 	// ---------------------------------------------------------------- enable / disable without waiting, scale
 	V.RegisterNative(Ref, TEXT("EnableNoWait"), [this, Self](FNativeCall& C) { SetEnabled(Self(C), true); });

@@ -32,7 +32,7 @@ namespace
 	TAutoConsoleVariable<bool> CVarGrassShadows(TEXT("ce.Grass.Shadows"), false, TEXT("Ground grass casts shadows (costly)."));
 	TAutoConsoleVariable<bool> CVarGrassLog(TEXT("ce.Grass.Log"), false, TEXT("Logs ground grass built per cell."));
 
-	bool HasAny(const FString& S, std::initializer_list<const TCHAR*> Words)
+	bool GrassHasAny(const FString& S, std::initializer_list<const TCHAR*> Words)
 	{
 		for (const TCHAR* W : Words) if (S.Contains(W)) return true;
 		return false;
@@ -42,18 +42,18 @@ namespace
 	void GrassColors(const FGrassInfo& G, FLinearColor& Base, FLinearColor& Tip)
 	{
 		const FString N = (G.EditorId + TEXT(" ") + G.Model).ToLower();
-		if (HasAny(N, { TEXT("dried"), TEXT("dry"), TEXT("dead"), TEXT("blasted"), TEXT("hill"), TEXT("valley"), TEXT("cracked"), TEXT("mud"), TEXT("bent"),
+		if (GrassHasAny(N, { TEXT("dried"), TEXT("dry"), TEXT("dead"), TEXT("blasted"), TEXT("hill"), TEXT("valley"), TEXT("cracked"), TEXT("mud"), TEXT("bent"),
 			TEXT("wheat"), TEXT("straw"), TEXT("glowing"), TEXT("sand"), TEXT("desert"), TEXT("shrub") }))
 		{
 			Base = FLinearColor(0.20f, 0.16f, 0.09f);
 			Tip = FLinearColor(0.52f, 0.44f, 0.27f);
 		}
-		else if (HasAny(N, { TEXT("marsh"), TEXT("swamp"), TEXT("bog"), TEXT("reed") }))
+		else if (GrassHasAny(N, { TEXT("marsh"), TEXT("swamp"), TEXT("bog"), TEXT("reed") }))
 		{
 			Base = FLinearColor(0.10f, 0.11f, 0.05f);
 			Tip = FLinearColor(0.34f, 0.36f, 0.17f);
 		}
-		else if (HasAny(N, { TEXT("beach"), TEXT("coast"), TEXT("dune") }))
+		else if (GrassHasAny(N, { TEXT("beach"), TEXT("coast"), TEXT("dune") }))
 		{
 			Base = FLinearColor(0.17f, 0.17f, 0.10f);
 			Tip = FLinearColor(0.48f, 0.47f, 0.30f);
@@ -120,12 +120,12 @@ int32 CEWorld::GroundGrassStyle()
 bool CEWorld::IsGrassBlades(const FGrassInfo& Grass)
 {
 	const FString N = (Grass.EditorId + TEXT(" ") + Grass.Model).ToLower();
-	if (HasAny(N, { TEXT("rubble"), TEXT("rock"), TEXT("twig"), TEXT("debris"), TEXT("oyster"), TEXT("trash"), TEXT("pebble"), TEXT("gravel"), TEXT("leaves"),
+	if (GrassHasAny(N, { TEXT("rubble"), TEXT("rock"), TEXT("twig"), TEXT("debris"), TEXT("oyster"), TEXT("trash"), TEXT("pebble"), TEXT("gravel"), TEXT("leaves"),
 		TEXT("leaf"), TEXT("litter"), TEXT("bone"), TEXT("brick"), TEXT("hightech"), TEXT("flower"), TEXT("mushroom"), TEXT("fern"), TEXT("asphalt"), TEXT("grassphalt") }))
 	{
 		return false;
 	}
-	return HasAny(N, { TEXT("grass"), TEXT("reed"), TEXT("weed"), TEXT("wheat") });
+	return GrassHasAny(N, { TEXT("grass"), TEXT("reed"), TEXT("weed"), TEXT("wheat") });
 }
 
 UStaticMesh* UCEAssetCache::GetGrassClump(const FGrassInfo& Grass, int32 Variant)
@@ -365,8 +365,7 @@ void ACEExteriorActor::BuildGroundGrass(const FCEGroundCover& Cover, TArray<TWea
 		H->SetCastShadow(CVarGrassShadows.GetValueOnGameThread());
 		H->SetCullDistances(int32(Reach * 0.8f), int32(Reach));
 		H->bAffectDistanceFieldLighting = false;
-		H->SetupAttachment(RootComponent);
-		H->SetAbsolute(true, true, true);
+		// Not attached: static, where the actor's root moves (placed in world space anyway).
 		H->RegisterComponent();
 		H->AddInstances(P.Value, false, true);
 		GrassComponents.Add(H);

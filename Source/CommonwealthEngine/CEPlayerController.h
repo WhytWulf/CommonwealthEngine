@@ -93,6 +93,11 @@ public:
 	/** Client -> server: workshop mode wanted where the player stands (V held); entered if they're in a build area. */
 	UFUNCTION(Server, Reliable)
 	void ServerWorkshopHere();
+	/** Client -> server: a workbench's inventory opened as a container (its rollover's R) Transfer). */
+	UFUNCTION(Server, Reliable)
+	void ServerWorkshopTransfer(FCEFormRef Workbench);
+	/** The settlement workbench in the rollover now (set by the HUD; null: none): R transfers instead of reloading. */
+	FFormKey RolloverWorkbench;
 	/** Server: sends a workbench's stock to this player. */
 	void ServerWorkshopStockFor(const FFormKey& Workbench);
 	/** Server: the workbench whose workshop mode Who may use (its build area holds them), else null. */

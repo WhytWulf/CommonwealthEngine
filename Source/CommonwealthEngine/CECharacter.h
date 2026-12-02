@@ -1315,7 +1315,7 @@ private:
 	/** The Pip-Boy light's lights now (CECharacterLight.cpp), and where each follows: 0 wrist, 1 head, 2 weapon (Local: on its WEAPON node). */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<class ULocalLightComponent>> CarriedLights;
-	struct FCarriedLightAt { uint8 Kind = 0; FTransform Local; TWeakObjectPtr<class UTexture2D> Gobo; float TanHalf = 0.f; int32 Frames = 0; };
+	struct FCarriedLightAt { uint8 Kind = 0; FTransform Local; TWeakObjectPtr<class UTexture2D> Gobo; float TanHalf = 0.f; int32 Frames = 0; bool bPatternSet = false; float FullIntensity = 0.f; double WarmUntil = 0.0; };
 	TArray<FCarriedLightAt> CarriedLightsAt;
 	/** The weapon's add-on nodes (index, on the WEAPON node), from its parts' models; the worn models (for helmet lamps). */
 	TArray<TPair<int32, FTransform>> WeaponLightNodes;

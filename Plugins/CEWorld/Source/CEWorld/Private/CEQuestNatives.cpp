@@ -67,7 +67,9 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 		if (!Alias.CreateObject.IsNull())
 		{
 			const FFormKey At = Alias.CreateAtAlias != INDEX_NONE ? State->Quests->GetAlias(Quest, Alias.CreateAtAlias) : FFormKey();
-			return CreateReference(Alias.CreateObject, At);
+			const FFormKey Made = CreateReference(Alias.CreateObject, At);
+			UE_LOG(LogCEWorld, Log, TEXT("Quests: %s alias %d creates %s (%s) at %s"), *Quest.ToString(), Alias.Id, *Alias.CreateObject.ToString(), *Made.ToString(), *At.ToString());
+			return Made;
 		}
 		// Searches: near another alias, a location's ref type, conditions.
 		return FindAliasFill(Quest, Alias);

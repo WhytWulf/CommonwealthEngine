@@ -70,6 +70,8 @@ private:
 	/** The compass letters (N, E, S, W) and their bearings. */
 	TArray<TPair<CEUI::FSwfNode*, float>> Directions;
 	CEUI::FSwfNode* RolloverHint = nullptr;
+	/** A workbench's second hint: R) Transfer. */
+	CEUI::FSwfNode* TransferHint = nullptr;
 	FString CrosshairState;
 	FString RolloverText;
 	TArray<CEUI::FSwfNode*> ItemCardRows;

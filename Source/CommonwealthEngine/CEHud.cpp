@@ -89,16 +89,25 @@ bool FCEHud::Init()
 	// The rollover's button hint: one BSButtonHint in its bar.
 	if (FSwfNode* Bar = Find(TEXT("CenterGroup_mc.RolloverWidget_mc.ButtonHintBar_mc")))
 	{
-		RolloverHint = Bar->AddChild(FSwfNode::CreateClass(Movie, TEXT("Shared.AS3.BSButtonHint")), TEXT("Hint"));
-		if (RolloverHint)
+		auto MakeHint = [&](const TCHAR* Name, const TCHAR* Key)
 		{
-			if (FSwfNode* Second = RolloverHint->GetChild(TEXT("SecondaryIconHolderInstance"))) Second->SetVisible(false);
+			FSwfNode* Hint = Bar->AddChild(FSwfNode::CreateClass(Movie, TEXT("Shared.AS3.BSButtonHint")), Name);
+			if (!Hint) return Hint;
+			if (FSwfNode* Second = Hint->GetChild(TEXT("SecondaryIconHolderInstance"))) Second->SetVisible(false);
 			// On a keyboard the game shows the key's name in the text font: "E)".
-			if (FSwfNode* Icon = RolloverHint->Find(TEXT("IconHolderInstance.IconAnimInstance.Icon_tf")))
+			if (FSwfNode* Icon = Hint->Find(TEXT("IconHolderInstance.IconAnimInstance.Icon_tf")))
 			{
 				Icon->SetAutoSize(true);
-				Icon->SetText(TEXT("<font face=\"$MAIN_Font_Bold\">E)</font>"), true);
+				Icon->SetText(FString::Printf(TEXT("<font face=\"$MAIN_Font_Bold\">%s)</font>"), Key), true);
 			}
+			return Hint;
+		};
+		RolloverHint = MakeHint(TEXT("Hint"), TEXT("E"));
+		TransferHint = MakeHint(TEXT("TransferHint"), TEXT("R"));
+		if (TransferHint)
+		{
+			if (FSwfNode* Label = TransferHint->GetChild(TEXT("textField_tf"))) { Label->SetAutoSize(true); const FString Said = Library->Translate(TEXT("$TRANSFER")); Label->SetText(Said.StartsWith(TEXT("$")) ? FString(TEXT("Transfer")) : Said); }
+			TransferHint->SetVisible(false);
 		}
 	}
 	// The notifications' holders (the movie hides them until there's something to show).
@@ -225,6 +234,8 @@ bool FCEHud::UpdateRollover()
 	FString Name, Verb;
 	FFormKey CardItem;
 	bool bSteal = false;
+	// A settlement's workbench: Workshop, and R) Transfer.
+	FFormKey Workbench;
 	FString CardError;
 	UCEWorldSubsystem* CardWorld = PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
 	const TSharedPtr<const FCEGameData> CardData = CardWorld ? CardWorld->GetGameData(CardError) : nullptr;
@@ -285,6 +296,14 @@ bool FCEHud::UpdateRollover()
 				else if (Type == MakeTag("WEAP") || Type == MakeTag("ARMO") || Type == MakeTag("ALCH") || Type == MakeTag("AMMO") || Type == MakeTag("MISC")
 					|| Type == MakeTag("BOOK") || Type == MakeTag("NOTE") || Type == MakeTag("KEYM")) Verb = TEXT("Take");
 				if (!Verb.IsEmpty()) Name = Data->GetDisplayName(Base);
+				if (Workshops && Workshops->GetWorkshop(Reference))
+				{
+					Workbench = Reference;
+					const UCEScriptSubsystem* Scripts = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+					const FString Said = Scripts ? Scripts->GetGameSettingString(TEXT("sWorkshop")) : FString();
+					Verb = Said.IsEmpty() ? FString(TEXT("Workshop")) : Said;
+					if (Name.IsEmpty()) Name = Verb;
+				}
 				if (const ACEGameState* State = PC->GetWorld()->GetGameState<ACEGameState>(); State && !Verb.IsEmpty())
 				{
 					const FString Given = State->GivenNameOf(Reference, Base);
@@ -353,8 +372,9 @@ bool FCEHud::UpdateRollover()
 	}
 	Widget->SetVisible(bShow);
 	ShowItemCard(CardData.Get(), bShow ? CardItem : FFormKey());
+	PC->RolloverWorkbench = bShow ? Workbench : FFormKey();
 	if (!bShow) return false;
-	const FString Text = Name + TEXT("|") + Verb + (bSteal ? TEXT("|steal") : TEXT(""));
+	const FString Text = Name + TEXT("|") + Verb + (bSteal ? TEXT("|steal") : TEXT("")) + (Workbench.IsNull() ? TEXT("") : TEXT("|bench"));
 	if (Text != RolloverText)
 	{
 		RolloverText = Text;
@@ -363,6 +383,7 @@ bool FCEHud::UpdateRollover()
 		if (RolloverHint)
 		{
 			if (FSwfNode* Label = RolloverHint->GetChild(TEXT("textField_tf"))) { Label->SetAutoSize(true); Label->SetText(Verb); Label->SetTextColor(Red); }
+			if (TransferHint) TransferHint->SetVisible(!Workbench.IsNull());
 			LayoutRolloverHint();
 		}
 	}
@@ -475,13 +496,24 @@ void FCEHud::LayoutRolloverHint()
 	// The game's script lays the bar out: the key, its action beside it, brackets round both, centred under the name.
 	// Without it every piece sits at the bar's origin (and the empty brackets look like a second crosshair).
 	FSwfNode* Bar = RolloverHint ? RolloverHint->GetParent() : nullptr;
-	FSwfNode* Icon = RolloverHint ? RolloverHint->Find(TEXT("IconHolderInstance.IconAnimInstance.Icon_tf")) : nullptr;
-	FSwfNode* Label = RolloverHint ? RolloverHint->GetChild(TEXT("textField_tf")) : nullptr;
-	if (!Bar || !Icon || !Label || !View) return;
-	const float IconWidth = View->MeasureText(*Icon) + 10.f;
-	Label->SetPosition(FVector2f(IconWidth, Label->GetTimelineMatrix().TY));
-	const float Total = IconWidth + View->MeasureText(*Label) + 6.f;
-	RolloverHint->SetPosition(FVector2f(-Total * 0.5f, 0.f));
+	if (!Bar || !View) return;
+	// Each shown hint: its key, its action beside it; the hints side by side, spaced.
+	TArray<TPair<FSwfNode*, float>, TInlineAllocator<2>> Shown;
+	for (FSwfNode* Hint : { RolloverHint, TransferHint })
+	{
+		FSwfNode* Icon = Hint ? Hint->Find(TEXT("IconHolderInstance.IconAnimInstance.Icon_tf")) : nullptr;
+		FSwfNode* Label = Hint ? Hint->GetChild(TEXT("textField_tf")) : nullptr;
+		if (!Icon || !Label || (Hint != RolloverHint && !Hint->IsVisible())) continue;
+		const float IconWidth = View->MeasureText(*Icon) + 10.f;
+		Label->SetPosition(FVector2f(IconWidth, Label->GetTimelineMatrix().TY));
+		Shown.Emplace(Hint, IconWidth + View->MeasureText(*Label) + 6.f);
+	}
+	if (Shown.IsEmpty()) return;
+	constexpr float Gap = 24.f;
+	float Total = Gap * (Shown.Num() - 1);
+	for (const TPair<FSwfNode*, float>& S : Shown) Total += S.Value;
+	float X = -Total * 0.5f;
+	for (const TPair<FSwfNode*, float>& S : Shown) { S.Key->SetPosition(FVector2f(X, 0.f)); X += S.Value + Gap; }
 	if (FSwfNode* L = Bar->GetChild(TEXT("ButtonBracket_Left_mc"))) L->SetPosition(FVector2f(-Total * 0.5f - 14.f, L->GetTimelineMatrix().TY));
 	if (FSwfNode* R = Bar->GetChild(TEXT("ButtonBracket_Right_mc"))) R->SetPosition(FVector2f(Total * 0.5f + 6.f, R->GetTimelineMatrix().TY));
 }

@@ -74,6 +74,18 @@ void ACEPlayerController::ServerWorkshopHere_Implementation()
 	ServerWorkshopStockFor(W->Workbench);
 }
 
+void ACEPlayerController::ServerWorkshopTransfer_Implementation(FCEFormRef Workbench)
+{
+	const FFormKey Bench = Workbench.ToKey();
+	const CEWorkshop::FWorkshop* W = WorkshopFor(GetPawn(), Bench);
+	FFormKey Base;
+	FTransform At;
+	if (!W || !FindWorldReference(GetWorld(), Bench, Base, At)) return;
+	// The workbench's own inventory (what building takes from and scrapping fills), as any container's.
+	OpenContainer(Bench, Base, At.GetLocation());
+	UE_LOG(LogCommonwealth, Log, TEXT("Workshop: %s transfers with %s"), *GetName(), *Bench.ToString());
+}
+
 void ACEPlayerController::ServerWorkshopStockFor(const FFormKey& Workbench)
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();

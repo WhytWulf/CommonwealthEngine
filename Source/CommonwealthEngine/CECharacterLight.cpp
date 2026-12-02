@@ -48,6 +48,10 @@ namespace
 		return Material.Get();
 	}
 
+	/** Whether a beam pattern has been drawn yet this session: the first is drawn without it for a few frames (the
+	 *  whole cone shows, then narrows), so it starts unseen-dim. */
+	bool bPatternDrawnOnce = false;
+
 	enum : uint8 { Wrist = 0, Head = 1, Weapon = 2 };
 	/** LIGH DATA flags (as the cell's lights read them): spots, shadowed kinds, negative. */
 	constexpr uint32 SpotFlags = 0x400 | 0x4000, ShadowFlags = 0x400 | 0x800 | 0x1000, NegativeFlag = 0x4;
@@ -118,6 +122,8 @@ void ACECharacter::ServerSetPipboyLight_Implementation(bool bOn)
 void ACECharacter::UpdateCarriedLights()
 {
 	const bool bWant = bPipboyLight && HasBody();
+	// The player's beam pattern loads (and its shaders compile) before the light's first use.
+	if (!bWant && IsLocallyControlled() && !IsNpc() && CVarGobo.GetValueOnGameThread()) GoboMaterial();
 	// Rebuilt when what gives the light changes: on/off, the weapon (and whether it's drawn), what's worn.
 	const uint32 Key = HashCombine(GetTypeHash(BuiltWeapon), (bWeaponDrawn ? 1u : 0u) | (bWant ? 2u : 0u) | (CVarCarried.GetValueOnGameThread() ? 4u : 0u));
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
@@ -262,22 +268,40 @@ void ACECharacter::UpdateCarriedLights()
 		ULocalLightComponent* Light = CarriedLights[i];
 		if (!Light) continue;
 		FCarriedLightAt& At = CarriedLightsAt[i];
-		// Dark until its beam pattern is in (it'd show wide, then narrow), or a few seconds without it.
-		if (At.Gobo.IsValid() && At.Frames > 180)
+		// Dark until its beam pattern is in: its texture, then (set as the light function) the renderer's pipeline for it,
+		// which the first use in a session compiles - drawn before that, the beam shows its whole cone, then narrows.
+		// Ten seconds without it: shown anyway (the pattern still goes on when it's in).
+		if (At.Gobo.IsValid() && At.Frames == 600 && !Light->IsVisible())
 		{
-			At.Gobo.Reset();
 			Light->SetVisibility(true);
-			UE_LOG(LogCEWorld, Log, TEXT("Pip-Boy light: %s beam pattern not loaded, shown without it"), *GetName());
+			UE_LOG(LogCEWorld, Log, TEXT("Pip-Boy light: %s beam pattern not ready yet (%s), shown without it"), *GetName(), At.bPatternSet ? TEXT("compiling") : TEXT("texture loading"));
 		}
-		if (UTexture2D* Gobo = At.Gobo.Get(); Gobo && Gobo->GetResource() && Gobo->IsFullyStreamedIn())
+		if (UTexture2D* Gobo = At.Gobo.Get(); Gobo && !At.bPatternSet && Gobo->GetResource() && Gobo->IsFullyStreamedIn())
 		{
 			UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GoboMaterial(), Light);
 			Mid->SetTextureParameterValue(TEXT("Gobo"), Gobo);
 			Mid->SetScalarParameterValue(TEXT("TanHalf"), At.TanHalf);
 			Light->SetLightFunctionMaterial(Mid);
+			At.bPatternSet = true;
+		}
+		if (At.bPatternSet && At.Gobo.IsValid())
+		{
+			// The session's first: drawn dim a moment (the renderer's first frames of a light function don't apply it).
+			if (!bPatternDrawnOnce)
+			{
+				At.FullIntensity = Light->Intensity;
+				Light->SetIntensity(At.FullIntensity * 0.001f);
+				At.WarmUntil = GetWorld()->GetTimeSeconds() + 0.5;
+			}
 			Light->SetVisibility(true);
 			At.Gobo.Reset();
-			UE_LOG(LogCEWorld, Verbose, TEXT("Pip-Boy light: %s beam pattern on after %d frames"), *GetName(), At.Frames);
+			UE_LOG(LogCEWorld, Log, TEXT("Pip-Boy light: %s beam pattern on after %d frames%s"), *GetName(), At.Frames, bPatternDrawnOnce ? TEXT("") : TEXT(" (first: dim a moment)"));
+		}
+		if (At.WarmUntil > 0.0 && GetWorld()->GetTimeSeconds() >= At.WarmUntil)
+		{
+			Light->SetIntensity(At.FullIntensity);
+			At.WarmUntil = 0.0;
+			bPatternDrawnOnce = true;
 		}
 		FTransform Bone = GetActorTransform();
 		FVector Where = GetActorLocation() + FVector(0, 0, 50);
@@ -304,7 +328,10 @@ void ACECharacter::UpdateCarriedLights()
 		FRotator EyeAim;
 		GetActorEyesViewPoint(Eye, EyeAim);
 		const FVector Target = Eye + Ahead * 800.0;
-		Light->SetWorldLocationAndRotation(Where, At.Kind == Weapon ? Aim : (Target - Where).Rotation());
+		// Rolled with the view (not to the world's up): looking straight up, a direction alone leaves the roll to the
+		// wrist's offset, and the beam pattern spun a quarter turn between 80 and 90 degrees.
+		const FRotator Beam = At.Kind == Weapon ? Aim : FRotationMatrix::MakeFromXZ(Target - Where, FRotationMatrix(Aim).GetUnitAxis(EAxis::Z)).Rotator();
+		Light->SetWorldLocationAndRotation(Where, Beam);
 		if (++At.Frames == 1 || At.Frames == 90)
 		{
 			UE_LOG(LogCEWorld, Verbose, TEXT("Pip-Boy light: %s kind %d at %s (actor %s), aim %s"), *GetName(), At.Kind, *Where.ToString(), *GetActorLocation().ToString(), *Aim.ToString());

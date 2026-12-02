@@ -144,6 +144,10 @@ FFormKey CEWorld::ResolveNpc(const FCEGameData& Data, const FFormKey& Base, uint
 		if (!CEData::DecodeNpc(Record, Npc)) return FFormKey();
 		const FFormKey Template = Part ? Npc.TemplateFor(Part) : FFormKey();
 		if (Template.IsNull()) return At;
+		// A template that isn't an actor (vanilla settlers' inventory entry points at a form that doesn't exist):
+		// the NPC's own (its own outfit) rather than none.
+		FRecordData Next;
+		if (!Data.GetDatabase().Read(Template, Next, Error) || (Next.Type != CEData::MakeTag("NPC_") && Next.Type != CEData::MakeTag("LVLN"))) return At;
 		At = Template;
 	}
 	return FFormKey();

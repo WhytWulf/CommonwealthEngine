@@ -1834,6 +1834,12 @@ void ACECharacter::ReloadReleased()
 	if (!IsLocallyControlled() || ReloadPressedAt < 0.0) return;
 	ReloadPressedAt = -1.0;
 	if (bReloadKeyUsed) return;
+	// At a settlement's workbench: Transfer (its inventory), as the game's R there.
+	if (ACEPlayerController* Pc = Cast<ACEPlayerController>(GetController()); Pc && !Pc->RolloverWorkbench.IsNull())
+	{
+		Pc->ServerWorkshopTransfer(FCEFormRef(Pc->RolloverWorkbench));
+		return;
+	}
 	// A tap: draw a holstered weapon, else reload.
 	if (!bWeaponDrawn) ToggleWeapon();
 	else ServerReload();
