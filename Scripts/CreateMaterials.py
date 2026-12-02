@@ -184,7 +184,10 @@ const float k = 6.2831853 / 204800.0;
 float ph1 = (op.x * 97.0 + op.y * 61.0) * k;
 float ph2 = (op.x * 23.0 - op.y * 41.0) * k;
 float gust = pow(saturate(sin(ph1 + Time * 1.2) * 0.5 + 0.5), 3.0);
-float lean = s * (0.5 + 0.5 * gust) + s * 0.12 * sin(Time * 1.7 + ph2 * 9.0);
+// Lean: the wind's gain (Wind.w, from the weather: a storm bends plants well over downwind), held to a bend a plant
+// can make (no more than about its own reach x 2.2).
+float g = Wind.w > 0.0 ? Wind.w : 1.0;
+float lean = min(s * g, 2.2) * (0.55 + 0.45 * gust) + s * 0.12 * sin(Time * 1.7 + ph2 * 9.0);
 float side = s * 0.15 * sin(Time * 1.3 + ph2 * 13.0);
 float3 off = float3(dir * lean + float2(-dir.y, dir.x) * side, 0.0) * W.x;
 // Bend, not shear: tips drop as they swing out (keeps the trunk's length roughly).

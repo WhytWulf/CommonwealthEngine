@@ -225,6 +225,20 @@ private:
 	UTexture2D* GetSandTexture();
 	/** Snow falling now (0..1; not ash), for what gathers on characters. */
 	float SnowfallNow = 0.f;
+	/** Rain and blown sand/dust falling now (0..1), and how foggy the weather's own fog is (0..1): the fog clouds'. */
+	float RainfallNow = 0.f;
+	float SandfallNow = 0.f;
+	float FogWeatherThickness = 0.f;
+	/** Volumetric fog (CEWeatherFog.cpp): the cloud rolled in so far, and the drifting banks. */
+	void UpdateVolumetricFog(const FVector& Camera, bool bGloom, bool bSand, const FLinearColor& FogColor, float DeltaSeconds);
+	void HideVolumetricFog();
+	float FogCloud = 0.f;
+	float FogTime = 0.f;
+	float FogLogAt = -100.f;
+	struct FFogBank { FVector At = FVector::ZeroVector; float Size = 30.f, Life = -1.f, Age = 0.f, Strength = 1.f; };
+	TArray<FFogBank> FogBankState;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class ULocalFogVolumeComponent>> FogBanks;
 	ECEWorldWeather WorldWeather = ECEWorldWeather::Climate;
 	float SightLimit = TNumericLimits<float>::Max();
 	/** The load order's weathers by kind (filled on first use), and a snow particle type for Winter over others. */

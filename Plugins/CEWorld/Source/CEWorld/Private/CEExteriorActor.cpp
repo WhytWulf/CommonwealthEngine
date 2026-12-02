@@ -103,6 +103,8 @@ static TAutoConsoleVariable<float> CVarLightningForce(TEXT("ce.Lightning.Force")
 	TEXT("Testing: hold a flash at this brightness (0..1) in any weather, from the north-west; -1 = off."));
 static TAutoConsoleVariable<float> CVarLightningInterval(TEXT("ce.Lightning.IntervalScale"), 1.f, TEXT("Scales the time between flashes."));
 static TAutoConsoleVariable<float> CVarWindStrength(TEXT("ce.Wind.Strength"), 1.f, TEXT("Tree and plant sway: the weather's wind speed (0..1) times this."));
+static TAutoConsoleVariable<float> CVarWindLean(TEXT("ce.Wind.Lean"), 1.8f,
+	TEXT("How far trees and plants lean downwind for their sway (1: the old, slight lean; stronger winds lean more on top)."));
 static TAutoConsoleVariable<float> CVarWindMin(TEXT("ce.Wind.Min"), 0.08f, TEXT("Least sway outdoors, so plants never stand perfectly still."));
 static TAutoConsoleVariable<float> CVarWindOverride(TEXT("ce.Wind.Override"), -1.f, TEXT("Testing: use this wind speed (0..1) instead of the weather's; -1 = off."));
 static TAutoConsoleVariable<float> CVarCloudSpeed(TEXT("ce.Sky.CloudSpeed"), 1.f, TEXT("Cloud drift: the weather's layer speeds times this."));
@@ -498,6 +500,7 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	if (WorldForm.IsNull())
 	{
+		HideVolumetricFog();
 		return;
 	}
 	const APlayerController* Controller = GetWorld()->GetFirstPlayerController();
@@ -1667,6 +1670,8 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 				else if (!bSnowType) Rain = FMath::Max(Rain, Amounts[w]);
 			}
 		}
+		RainfallNow = Rain;
+		SandfallNow = Sand;
 		ApplySurfaceWeather(Rain, Snow, Sand, OcclusionInfo, bOcclusion, Camera);
 	}
 	for (int32 w = 0; w < 2; ++w)
@@ -1884,7 +1889,9 @@ void ACEExteriorActor::SetWind(const FVector2D& Direction, float Strength, const
 	{
 		return;
 	}
-	Instance->SetVectorParameterValue(TEXT("Wind"), FLinearColor(Direction.X, Direction.Y, Strength, 0));
+	// w: how far plants lean downwind for their sway (more in a gale than a breeze; see the wind material).
+	const float Lean = FMath::Max(0.f, CVarWindLean.GetValueOnGameThread()) * (1.f + 0.6f * FMath::Clamp(Strength - 0.5f, 0.f, 1.f));
+	Instance->SetVectorParameterValue(TEXT("Wind"), FLinearColor(Direction.X, Direction.Y, Strength, Lean));
 	// The camera's position modulo the gust pattern's period (whole wave numbers in the material), kept small for precision.
 	constexpr double Period = 204800.0;
 	Instance->SetVectorParameterValue(TEXT("WindCamera"), FLinearColor(FMath::Fmod(Camera.X, Period), FMath::Fmod(Camera.Y, Period), 0, 0));
@@ -2162,6 +2169,9 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 		FogMaterial->SetVectorParameterValue(TEXT("FogFarColor"), Murky(Color(EWeatherColor::FogFar)) * FogBright * Dim);
 		AmbientSkyFog = bGloom ? 1.f : (bSandStorm ? 0.85f : SnowSky);
 		AmbientFogColor = Murky(Color(EWeatherColor::FogFar)) * FogBright * Dim;
+		// The weather's own fog, as a cloud: full at a stone's throw, none past ce.Sky.HazeClearFar.
+		FogWeatherThickness = Max * FMath::Clamp((ClearFar - Far) / (ClearFar * 0.9f), 0.f, 1.f);
+		UpdateVolumetricFog(Camera, bGloom, bSandStorm, Murky(Color(EWeatherColor::FogNear)) * FogBright * Dim, GetWorld()->GetDeltaSeconds());
 	}
 
 	// Underwater: when the camera is below the loaded cell water it stands in, the water type's underwater fog

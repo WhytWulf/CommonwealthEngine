@@ -124,7 +124,7 @@ namespace
 	TAutoConsoleVariable<bool> CVarLogSurfaces(TEXT("ce.LogSurfaces"), false,
 		TEXT("Log every mesh shape's material file, textures and blend flags as meshes load."));
 	TAutoConsoleVariable<bool> CVarWind(TEXT("ce.Wind"), true, TEXT("Trees and plants sway in the wind. Applies to newly loaded meshes."));
-	TAutoConsoleVariable<float> CVarWindDeadStiffness(TEXT("ce.Wind.DeadTrees"), 0.3f,
+	TAutoConsoleVariable<float> CVarWindDeadStiffness(TEXT("ce.Wind.DeadTrees"), 0.5f,
 		TEXT("Sway of dead and burnt trees relative to living ones. Applies to newly loaded meshes."));
 	TAutoConsoleVariable<float> CVarWindFlatRatio(TEXT("ce.Wind.FlatRatio"), 0.15f, TEXT("Meshes less tall than this times their width lie on the ground and get no wind. Applies to newly loaded meshes."));
 	TAutoConsoleVariable<float> CVarWindFlutter(TEXT("ce.Wind.Flutter"), 2.5f, TEXT("Leaf flutter, cm at full wind. Applies to newly loaded meshes."));
