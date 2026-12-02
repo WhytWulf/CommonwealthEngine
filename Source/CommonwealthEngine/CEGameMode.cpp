@@ -298,6 +298,11 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			ACECharacter* Body = Find(Actor);
 			if (!Body) return;
 			if (Command == TEXT("DrawWeapon")) Body->SetWeaponDrawn(true);
+			else if (Command == TEXT("OpenInventory"))
+			{
+				// The host's trade with it (scripts' menus are the local player's).
+				if (ACEPlayerController* PC = Cast<ACEPlayerController>(Body->GetWorld()->GetFirstPlayerController())) PC->OpenContainer(Body, true);
+			}
 			else if (Command.ToString().StartsWith(TEXT("Dismember ")))
 			{
 				// "Dismember <part> <explode 0/1>" (Actor.Dismember).

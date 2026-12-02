@@ -69,7 +69,11 @@ int32 ACECharacter::RemoveItem(const FFormKey& Item, int32 Count)
 {
 	if (!HasAuthority()) return 0;
 	const int32 Taken = CEWorld::RemoveFromInventory(Inventory, Item, Count);
-	if (Taken && CEWorld::InventoryCount(Inventory, Item) == 0) UnequipItem(Item);
+	if (Taken && CEWorld::InventoryCount(Inventory, Item) == 0)
+	{
+		UnequipItem(Item);
+		OutfitPieces.Remove(Item);
+	}
 	++InventoryRevision;
 	return Taken;
 }
@@ -219,7 +223,12 @@ void ACECharacter::CarryWorn()
 	if (!HasAuthority()) return;
 	for (const FCEFormRef& Worn : Appearance.Worn)
 	{
-		if (CEWorld::InventoryCount(Inventory, Worn.ToKey()) == 0) CEWorld::AddToInventory(Inventory, Worn.ToKey(), 1);
+		if (CEWorld::InventoryCount(Inventory, Worn.ToKey()) == 0)
+		{
+			CEWorld::AddToInventory(Inventory, Worn.ToKey(), 1);
+			// Dressed in it, not given it: its outfit (the game keeps those out of a living actor's trade).
+			OutfitPieces.AddUnique(Worn.ToKey());
+		}
 	}
 }
 

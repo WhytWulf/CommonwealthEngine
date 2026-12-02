@@ -40,10 +40,11 @@ namespace
 	}
 }
 
-bool ACEPlayerController::CanSearch(const ACECharacter& Container) const
+bool ACEPlayerController::CanSearch(const ACECharacter& Container, bool bLiving) const
 {
 	const APawn* Me = GetPawn();
-	if (!Me || &Container == Me || !Container.IsDead()) return false;
+	// The living only through their trade (Actor.OpenInventory).
+	if (!Me || &Container == Me || (!Container.IsDead() && !bLiving)) return false;
 	// Where the body lies (a ragdoll leaves its actor where it stood).
 	const FVector Body = Container.GetMesh() && Container.GetMesh()->GetSkeletalMeshAsset() ? Container.GetMesh()->Bounds.Origin : Container.GetActorLocation();
 	return FVector::Dist(Body, Me->GetActorLocation()) <= SearchRange;
@@ -59,7 +60,24 @@ bool ACEPlayerController::InSearchRange() const
 		return Me && !(Scripts && Scripts->IsDisabled(OpenedBox)) && FVector::Dist(OpenedBoxAt, Me->GetActorLocation()) <= SearchRange;
 	}
 	const ACECharacter* Body = OpenedBody.Get();
-	return Body && CanSearch(*Body);
+	return Body && CanSearch(*Body, bOpenedLiving);
+}
+
+bool ACEPlayerController::ShowsOutfitOf(const ACECharacter& Body) const
+{
+	// The game lists a body's outfit (what it was dressed in) once it's dead; while it lives its trade hides it, unless
+	// Show All Armors and Outfits (ShowAllArmorsAndOutfits.dll) is installed.
+	if (Body.IsDead()) return true;
+	const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
+	return Data && Data->HasF4sePlugin(TEXT("ShowAllArmorsAndOutfits.dll"));
+}
+
+TArray<FFormKey> ACEPlayerController::OutfitPiecesOf(const ACECharacter& Body) const
+{
+	// Its outfit's pieces it's wearing (ones that can't be taken, not playable, stay hidden either way).
+	TArray<FFormKey> Pieces;
+	for (const FFormKey& Piece : Body.OutfitPieces) if (Body.IsEquipped(Piece)) Pieces.AddUnique(Piece);
+	return Pieces;
 }
 
 FFormKey ACEPlayerController::OpenedReference() const
@@ -77,7 +95,14 @@ TArray<FCEInventoryItem> ACEPlayerController::OpenedItems() const
 		return Scripts ? Scripts->GetReferenceItems(OpenedBox) : TArray<FCEInventoryItem>();
 	}
 	const ACECharacter* Body = OpenedBody.Get();
-	return Body ? Body->GetInventory() : TArray<FCEInventoryItem>();
+	if (!Body) return TArray<FCEInventoryItem>();
+	TArray<FCEInventoryItem> Items = Body->GetInventory();
+	if (!ShowsOutfitOf(*Body))
+	{
+		const TArray<FFormKey> Pieces = OutfitPiecesOf(*Body);
+		Items.RemoveAll([&Pieces](const FCEInventoryItem& I) { return Pieces.Contains(I.Item.ToKey()); });
+	}
+	return Items;
 }
 
 int64 ACEPlayerController::OpenedRevision() const
@@ -123,6 +148,8 @@ int32 ACEPlayerController::MoveOpened(const FFormKey& Item, int32 Count, bool bT
 	}
 	else if (Body)
 	{
+		// (A living actor's hidden outfit can't be taken through its trade.)
+		if (bTake && !ShowsOutfitOf(*Body) && OutfitPiecesOf(*Body).Contains(Item)) return 0;
 		ACECharacter* From = bTake ? Body : Me;
 		ACECharacter* To = bTake ? Me : Body;
 		Moved = From->RemoveItem(Item, Count);
@@ -138,16 +165,17 @@ int32 ACEPlayerController::MoveOpened(const FFormKey& Item, int32 Count, bool bT
 	return Moved;
 }
 
-void ACEPlayerController::OpenContainer(ACECharacter* Container)
+void ACEPlayerController::OpenContainer(ACECharacter* Container, bool bLiving)
 {
-	if (!HasAuthority() || !Container || !CanSearch(*Container)) return;
+	if (!HasAuthority() || !Container || !CanSearch(*Container, bLiving)) return;
 	ReleaseOpened();
 	OpenedBody = Container;
+	bOpenedLiving = bLiving;
 	OpenedBox = OpenedBoxBase = FFormKey();
 	static int32 Openings = 0;
 	OpenedId = ++Openings;
 	SentContainerRevision = -1;
-	UE_LOG(LogCommonwealth, Log, TEXT("Search: %s opens %s (%d items)"), *GetName(), *Container->GetScriptReference().ToString(), Container->GetInventory().Num());
+	UE_LOG(LogCommonwealth, Log, TEXT("Search: %s opens %s%s (%d kinds, %d outfit pieces worn)"), *GetName(), *Container->GetScriptReference().ToString(), bLiving ? TEXT(" alive") : TEXT(""), OpenedItems().Num(), OutfitPiecesOf(*Container).Num());
 	SendContainer();
 }
 
@@ -265,6 +293,7 @@ void ACEPlayerController::ReleaseOpened()
 	const FFormKey Box = OpenedBox;
 	OpenedId = 0;
 	OpenedBody.Reset();
+	bOpenedLiving = false;
 	OpenedBox = OpenedBoxBase = FFormKey();
 	if (Box.IsNull()) return;
 	// Its lid shuts, unless someone else is still in it.

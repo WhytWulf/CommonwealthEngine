@@ -258,6 +258,13 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		const bool bExplode = (C.Args.Num() > 1 && C.Args[1].AsBool()) || (C.Args.Num() > 3 && C.Args[3].AsBool());
 		ActorCommand(Self(C), FName(*FString::Printf(TEXT("Dismember %s %d"), *C.Args[0].AsString().Replace(TEXT(" "), TEXT("")), bExplode ? 1 : 0)), FFormKey());
 	});
+	// OpenInventory(abForceOpen): a teammate's trade (any actor's if forced), as companions' and settlers' Trade topics open it.
+	V.RegisterNative(Actor, TEXT("OpenInventory"), [this, Self, Bool](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C);
+		if (!ActorCommand || (!Bool(C, 0, false) && !IsPlayerTeammate(Me))) return;
+		ActorCommand(Me, FName(TEXT("OpenInventory")), FFormKey());
+	});
 	V.RegisterNative(Actor, TEXT("SetOutfit"), [this, Self](FNativeCall& C)
 	{
 		// SetOutfit(akOutfit, abSleepOutfit): the sleep outfit isn't worn in bed here, so only the day outfit changes clothes.

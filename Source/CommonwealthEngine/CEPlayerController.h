@@ -225,7 +225,8 @@ public:
 	 * by the scripts' state) for this player; what's in it goes to the client (the container menu) now and whenever
 	 * it changes, until it's closed or the player walks away.
 	 */
-	void OpenContainer(class ACECharacter* Container);
+	/** A body searched, or (bLiving) a living NPC's trade (Actor.OpenInventory: companions, settlers). */
+	void OpenContainer(class ACECharacter* Container, bool bLiving = false);
 	void OpenContainer(const FFormKey& Reference, const FFormKey& Base, const FVector& Location);
 	/** Server -> client: the open container (an id per opening; 0 closes the menu), its name and contents. */
 	UFUNCTION(Client, Reliable)
@@ -251,6 +252,9 @@ public:
 	/** Console: setname for a reference given by form key. */
 	UFUNCTION(Exec)
 	void setnameof(const FString& Reference, const FString& Name = TEXT(""));
+	/** Debug: a living NPC's trade (Actor.OpenInventory, forced). */
+	UFUNCTION(Exec)
+	void openinventory(const FString& Who);
 	/** Debug: rename an item the player carries (by form key), as the Pip-Boy's T does. */
 	UFUNCTION(Exec)
 	void renameitem(const FString& Item, const FString& Name = TEXT(""));
@@ -801,7 +805,11 @@ private:
 	/** Forgets what's open (a placed container's lid shuts if nobody else has it open). */
 	void ReleaseOpened();
 	void SendContainer();
-	bool CanSearch(const class ACECharacter& Container) const;
+	bool CanSearch(const class ACECharacter& Container, bool bLiving = false) const;
+	bool bOpenedLiving = false;
+	/** Whether a body's outfit pieces (worn, not carried) are listed to take, and which they are. */
+	bool ShowsOutfitOf(const class ACECharacter& Body) const;
+	TArray<FFormKey> OutfitPiecesOf(const class ACECharacter& Body) const;
 	bool InSearchRange() const;
 	TArray<FCEInventoryItem> OpenedItems() const;
 	int64 OpenedRevision() const;

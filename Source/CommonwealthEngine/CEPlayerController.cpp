@@ -3031,3 +3031,10 @@ void ACEPlayerController::TickClientScript()
 	}
 	if (QuitAfter > 0 && Now > QuitAfter) FPlatformMisc::RequestExit(false, TEXT("CEQuitAfter"));
 }
+
+void ACEPlayerController::openinventory(const FString& Who)
+{
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	if (!Body) { UE_LOG(LogCommonwealth, Warning, TEXT("openinventory: no %s"), *Who); return; }
+	OpenContainer(Body, true);
+}

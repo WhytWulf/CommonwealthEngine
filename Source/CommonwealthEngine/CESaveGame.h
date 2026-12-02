@@ -37,6 +37,8 @@ struct FCESavedCharacter
 	bool bPipboyHidden = false;
 	/** Players: names they gave things they carry (from version 8). */
 	TArray<FCEGivenName> ItemNames;
+	/** NPCs: the carried items that are their outfit (from version 9). */
+	TArray<FFormKey> OutfitPieces;
 	/**
 	 * Not saved: whether a restore puts it back where it was. A save's characters are; NPCs remembered as their cell
 	 * unloaded only if dead (the living go back to their placements, or where scripts moved them).

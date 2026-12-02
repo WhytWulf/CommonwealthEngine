@@ -1142,6 +1142,10 @@ private:
 	TArray<FString> WeaponKeywords();
 	/** Server: every worn item is also carried. */
 	void CarryWorn();
+public:
+	/** Server: carried items it was dressed in (its outfit), not given: hidden from its trade while it lives. */
+	TArray<FFormKey> OutfitPieces;
+private:
 
 	UPROPERTY(ReplicatedUsing = OnRep_Appearance)
 	FCEAppearance Appearance;

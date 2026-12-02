@@ -12,7 +12,7 @@
 namespace
 {
 	constexpr uint32 Magic = 0x47534543; // "CESG"
-	constexpr uint32 Version = 8;
+	constexpr uint32 Version = 9;
 	const TCHAR* Extension = TEXT(".cesave");
 
 	/** A USTRUCT by its properties (tagged: fields added later read as their defaults), names as text. */
@@ -53,6 +53,7 @@ void FCESavedCharacter::Serialize(FArchive& Ar, uint32 FileVersion)
 		if (Ar.IsLoading()) ItemNames.SetNum(FMath::Clamp(Named, 0, 100000));
 		for (FCEGivenName& N : ItemNames) SerializeStruct(Ar, N);
 	}
+	if (FileVersion >= 9) Ar << OutfitPieces;
 }
 
 FString FCESaveHeader::Describe() const
@@ -237,6 +238,7 @@ void ACECharacter::SaveTo(FCESavedCharacter& Out) const
 	Out.bHasAppearance = !IsNpc();
 	if (Out.bHasAppearance) Out.Appearance = Appearance;
 	Out.Inventory = Inventory;
+	Out.OutfitPieces = OutfitPieces;
 	Out.Weapon = EquippedWeapon.ToKey();
 	Out.bWeaponDrawn = bWeaponDrawn;
 	Out.Health = Health;
@@ -273,6 +275,7 @@ void ACECharacter::RestoreFrom(const FCESavedCharacter& In)
 	if (!IsNpc()) SetPipboyHidden(In.bPipboyHidden);
 	Inventory = In.Inventory;
 	if (!IsNpc()) ItemNames = In.ItemNames;
+	OutfitPieces = In.OutfitPieces;
 	// Built into its body (a robot's arms' weapons): there whatever the save says (saves before parts carried them).
 	if (IsNpc())
 	{
