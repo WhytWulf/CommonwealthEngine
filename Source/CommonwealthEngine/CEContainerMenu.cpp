@@ -327,6 +327,7 @@ bool FCEFrontEnd::ContainerKey(const FKeyEvent& Event)
 bool FCEFrontEnd::MenuKey(const FKey& Key)
 {
 	if (Screen == EScreen::Perks && Key.IsValid()) return PerkChartKey(Key);
+	if (Screen == EScreen::PipBoy && Key.IsValid()) return PipKey(FKeyEvent(Key, FModifierKeysState(), 0, false, 0, 0));
 	if (Screen != EScreen::Container || !Key.IsValid()) return false;
 	return ContainerKey(FKeyEvent(Key, FModifierKeysState(), 0, false, 0, 0));
 }

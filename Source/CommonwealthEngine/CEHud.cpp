@@ -228,7 +228,14 @@ bool FCEHud::UpdateRollover()
 	FString CardError;
 	UCEWorldSubsystem* CardWorld = PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
 	const TSharedPtr<const FCEGameData> CardData = CardWorld ? CardWorld->GetGameData(CardError) : nullptr;
-	const bool bHit = PC->GetWorld()->LineTraceSingleByChannel(Hit, Eyes, Eyes + Look.Vector() * Reach, ECC_Visibility, Params);
+	bool bHit = PC->GetWorld()->LineTraceSingleByChannel(Hit, Eyes, Eyes + Look.Vector() * Reach, ECC_Visibility, Params);
+	// Characters answer the Pawn channel (their capsules ignore Visibility): one nearer than the wall is what's looked at.
+	if (FHitResult PawnHit; PC->GetWorld()->LineTraceSingleByChannel(PawnHit, Eyes, Eyes + Look.Vector() * Reach, ECC_Pawn, Params)
+		&& Cast<ACECharacter>(PawnHit.GetActor()) && (!bHit || PawnHit.Distance <= Hit.Distance + 1.f))
+	{
+		Hit = PawnHit;
+		bHit = true;
+	}
 	// Built things without collision (chairs, lamps) are found by their bounds, as activation finds them.
 	UCEWorkshopSubsystem* Workshops = PC->GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
 	const FFormKey BuiltLooked = Workshops ? Workshops->ItemAlong(Eyes, Look.Vector(), Reach, &Hit) : FFormKey();
@@ -255,6 +262,11 @@ bool FCEHud::UpdateRollover()
 				else if (Type == CEData::MakeTag("CONT")) Verb = Library->Translate(TEXT("$Search"));
 				else if (Type == CEData::MakeTag("ACTI")) Verb = Library->Translate(TEXT("$Activate"));
 				if (!Verb.IsEmpty()) Name = CEInterface::WithoutTags(Data->GetDisplayName(Item->Base));
+				if (const ACEGameState* State = PC->GetWorld()->GetGameState<ACEGameState>(); State && !Verb.IsEmpty())
+				{
+					const FString Given = State->GivenNameOf(Reference, Item->Base);
+					if (!Given.IsEmpty()) Name = Given;
+				}
 			}
 		}
 		else if (const ACECellActor* Cell = Cast<ACECellActor>(Hit.GetActor()); Cell && Data)
@@ -273,6 +285,11 @@ bool FCEHud::UpdateRollover()
 				else if (Type == MakeTag("WEAP") || Type == MakeTag("ARMO") || Type == MakeTag("ALCH") || Type == MakeTag("AMMO") || Type == MakeTag("MISC")
 					|| Type == MakeTag("BOOK") || Type == MakeTag("NOTE") || Type == MakeTag("KEYM")) Verb = TEXT("Take");
 				if (!Verb.IsEmpty()) Name = Data->GetDisplayName(Base);
+				if (const ACEGameState* State = PC->GetWorld()->GetGameState<ACEGameState>(); State && !Verb.IsEmpty())
+				{
+					const FString Given = State->GivenNameOf(Reference, Base);
+					if (!Given.IsEmpty()) Name = Given;
+				}
 				if (Verb == TEXT("Take"))
 				{
 					Name = CEInterface::WithoutTags(Name);

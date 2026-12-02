@@ -94,6 +94,18 @@ void ACEGameState::SetGameHour(float Hour)
 	Sky.WeatherHour = FMath::Min(Sky.WeatherHour, Sky.Hour);
 }
 
+FString ACEGameState::GivenNameOf(const FFormKey& Reference, const FFormKey& Base) const
+{
+	const FCEGivenName* Found = nullptr;
+	for (const FCEGivenName& N : GivenNames)
+	{
+		const FFormKey Key = N.Form.ToKey();
+		if (!Reference.IsNull() && Key == Reference) return N.Name;
+		if (!Base.IsNull() && Key == Base) Found = &N;
+	}
+	return Found ? Found->Name : FString();
+}
+
 void ACEGameState::PassHours(float Hours)
 {
 	Sky.Hour = GetGameHour() + FMath::Max(Hours, 0.f);
@@ -371,6 +383,26 @@ void ACEGameState::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	TickSoundWaits();
+	// Server: the names scripts and players gave things, for everyone's HUD (twice a second; they rarely change).
+	if (HasAuthority() && GetWorld()->GetTimeSeconds() >= NextGivenNamesCheck)
+	{
+		NextGivenNamesCheck = GetWorld()->GetTimeSeconds() + 0.5;
+		if (const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+		{
+			const TMap<FFormKey, FString>& Names = Scripts->GetGivenNames();
+			bool bSame = Names.Num() == GivenNames.Num();
+			for (int32 i = 0; bSame && i < GivenNames.Num(); ++i)
+			{
+				const FString* Now = Names.Find(GivenNames[i].Form.ToKey());
+				bSame = Now && *Now == GivenNames[i].Name;
+			}
+			if (!bSame)
+			{
+				GivenNames.Reset();
+				for (const TPair<FFormKey, FString>& N : Names) GivenNames.Add({ FCEFormRef(N.Key), N.Value });
+			}
+		}
+	}
 	ACEExteriorActor* Outside = FindExterior();
 	SightLimit = Outside ? Outside->GetSightLimit() : TNumericLimits<float>::Max();
 	if (!Outside)
@@ -435,6 +467,7 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, Cell);
 	DOREPLIFETIME(ACEGameState, Doors);
 	DOREPLIFETIME(ACEGameState, Locks);
+	DOREPLIFETIME(ACEGameState, GivenNames);
 	DOREPLIFETIME(ACEGameState, Exterior);
 	DOREPLIFETIME(ACEGameState, Sky);
 	DOREPLIFETIME(ACEGameState, WorkshopBuilt);

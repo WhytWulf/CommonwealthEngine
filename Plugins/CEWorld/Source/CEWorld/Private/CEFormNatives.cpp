@@ -98,6 +98,25 @@ TMap<FString, FString>& UCEScriptSubsystem::McmSettings(const FString& ModName)
 	return *Settings;
 }
 
+void UCEScriptSubsystem::SetGivenName(const FFormKey& Form, const FString& Name)
+{
+	if (Form.IsNull() || !State) return;
+	if (Name.IsEmpty()) State->FormNames.Remove(Form);
+	else State->FormNames.Add(Form, Name);
+}
+
+FString UCEScriptSubsystem::GetGivenName(const FFormKey& Form) const
+{
+	const FString* Given = State ? State->FormNames.Find(Form) : nullptr;
+	return Given ? *Given : FString();
+}
+
+const TMap<FFormKey, FString>& UCEScriptSubsystem::GetGivenNames() const
+{
+	static const TMap<FFormKey, FString> None;
+	return State ? State->FormNames : None;
+}
+
 void UCEScriptSubsystem::RegisterFormNatives()
 {
 	FScriptVM& V = *VM;
@@ -203,7 +222,23 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		const FString* Given = State->FormNames.Find(Me);
 		C.Result = SV::MakeString(Given ? *Given : Data->GetDisplayName(Me));
 	});
-	V.RegisterNative(Form, TEXT("SetName"), [this](FNativeCall& C) { if (C.Args.Num() > 0) State->FormNames.Add(FormOf(C.Self), C.Args[0].AsString()); });
+	V.RegisterNative(Form, TEXT("SetName"), [this](FNativeCall& C) { if (C.Args.Num() > 0) SetGivenName(FormOf(C.Self), C.Args[0].AsString()); });
+	// Rename Anything (rename_anything.dll): a reference's own name, set or taken off (an empty name), never its base's.
+	if (Data && Data->HasF4sePlugin(TEXT("rename_anything.dll")))
+	{
+		V.RegisterNative(TEXT("RenameAnything"), TEXT("GetRefName"), [this, Data](FNativeCall& C)
+		{
+			const FFormKey Ref = ArgForm(C, 0);
+			const FString Given = GetGivenName(Ref);
+			C.Result = SV::MakeString(!Given.IsEmpty() ? Given : Data->GetDisplayName(ReferenceBase(Ref)));
+		});
+		V.RegisterNative(TEXT("RenameAnything"), TEXT("SetRefName"), [this](FNativeCall& C)
+		{
+			const FFormKey Ref = ArgForm(C, 0);
+			if (!Ref.IsNull()) SetGivenName(Ref, C.Args.Num() > 1 ? C.Args[1].AsString() : FString());
+			C.Result = SV::MakeBool(!Ref.IsNull());
+		});
+	}
 	// F4SE biped slot masks (Armor, ArmorAddon, Race: BOD2's first word; bit n = slot 30 + n).
 	auto SlotMaskOf = [this](const FFormKey& F) -> int32
 	{

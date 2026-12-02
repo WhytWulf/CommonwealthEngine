@@ -109,7 +109,7 @@ void ACEPlayerController::OpenSleepWaitMenu(bool bSleep, bool bAnywhere)
 	if (!Blocked.IsEmpty())
 	{
 		UE_LOG(LogCommonwealth, Log, TEXT("Wait: not now (%s)"), *Blocked);
-		ClientShowMessage(Blocked);
+		ClientNotification(Blocked);
 		return;
 	}
 	if (!CustomMenus->Open(SleepWaitMenuName, SleepWaitMenuName, 0x04 | 0x08, 6)) return;

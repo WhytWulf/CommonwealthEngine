@@ -238,6 +238,23 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerCloseContainer();
 
+	// ---------------------------------------------------------------- Rename Anything (CERename.cpp)
+	/** Rename Anything (rename_anything.dll) is installed: the Pip-Boy renames items, setname anything. */
+	bool CanRenameAnything() const;
+	/** What's under the crosshair (a character, something built or placed), out to 20 m; its base too. */
+	FFormKey LookedAtReference(FFormKey* OutBase = nullptr) const;
+	/** Console (Rename Anything): setname "new name" on what's under the crosshair; no name restores the original.
+	 *  (Typed as setname, which ProcessConsoleExec routes here: APlayerController has its own SetName.) */
+	UFUNCTION(Exec)
+	void renameref(const FString& Name = TEXT(""));
+	virtual bool ProcessConsoleExec(const TCHAR* Cmd, FOutputDevice& Ar, UObject* Executor) override;
+	/** Console: setname for a reference given by form key. */
+	UFUNCTION(Exec)
+	void setnameof(const FString& Reference, const FString& Name = TEXT(""));
+	/** Debug: rename an item the player carries (by form key), as the Pip-Boy's T does. */
+	UFUNCTION(Exec)
+	void renameitem(const FString& Item, const FString& Name = TEXT(""));
+
 	// ---------------------------------------------------------------- sleeping and waiting (CESleepWait.cpp)
 	/** T: the wait menu while seated, the sleep menu in a bed (as the game allows). */
 	void WaitPressed();

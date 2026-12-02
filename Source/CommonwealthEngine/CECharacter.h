@@ -268,7 +268,7 @@ public:
 	const FFormKey GetActorBase() const { return ActorBase.ToKey(); }
 	/** The name the game shows for it (the HUD, its corpse): its own, else its templates' ("LvlBloatflyAggro512" is a
 	 *  Bloatfly through its leveled list); empty if none has one. */
-	FString GetDisplayName(const class FCEGameData& Data) const;
+	FString GetDisplayName(const class FCEGameData& Data, bool bGivenName = true) const;
 
 	/**
 	 * Inventory (CECharacterInventory.cpp). The server owns it; it replicates to the owning player only, while what
@@ -1092,6 +1092,15 @@ private:
 
 	UPROPERTY(ReplicatedUsing = OnRep_Inventory)
 	TArray<FCEInventoryItem> Inventory;
+public:
+	/** Players: names they gave the things they carry (Rename Anything; by kind of item, the inventory being so kept). */
+	UPROPERTY(Replicated)
+	TArray<FCEGivenName> ItemNames;
+	FString ItemNameOf(const FFormKey& Item) const;
+	/** Owning player: name (or with an empty name, unname) a kind of item it carries. */
+	UFUNCTION(Server, Reliable)
+	void ServerRenameItem(const FCEFormRef& Item, const FString& Name);
+private:
 	UPROPERTY(ReplicatedUsing = OnRep_Weapon)
 	FCEFormRef EquippedWeapon;
 	UPROPERTY(ReplicatedUsing = OnRep_Weapon)

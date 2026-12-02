@@ -436,7 +436,7 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 	V.RegisterNative(Llfp, TEXT("ObjectReferenceSetSimpleDisplayName"), [this, Str](FNativeCall& C)
 	{
 		const FFormKey Ref = ArgForm(C, 0);
-		if (!Ref.IsNull()) State->FormNames.Add(Ref, Str(C, 1));
+		if (!Ref.IsNull()) SetGivenName(Ref, Str(C, 1));
 		C.Result = SV::MakeBool(!Ref.IsNull());
 	});
 

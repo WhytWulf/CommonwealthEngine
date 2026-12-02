@@ -238,6 +238,13 @@ private:
 	/** The sub page shown on each page (INV: the category). */
 	int32 PipSubTab[5] = { 0, 0, 0, 0, 0 };
 	FFormKey PipSelected;
+	/** Rename Anything: the name box over the Pip-Boy (T on an item). */
+	void PipStartRename();
+	void PipEndRename();
+	TSharedPtr<class SOverlay> PipOverlay;
+	TWeakPtr<SWidget> PipInput;
+	TSharedPtr<SWidget> PipRenamePanel;
+	TSharedPtr<class SEditableTextBox> PipRenameBox;
 	/** The first list row shown (or SPECIAL's selected row). */
 	int32 PipScroll = 0;
 	/** The quest page's objectives: scrolled by the wheel over them (when more than fit), for which quest, how many. */

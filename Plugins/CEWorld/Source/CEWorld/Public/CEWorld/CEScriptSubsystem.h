@@ -743,6 +743,11 @@ public:
 	/** The player rests: the scripts' clock moves on Hours, with OnPlayerSleepStart/Stop or OnPlayerWaitStart/Stop
 	 *  around it (bStart: the start event, with the end it's to be; else the stop, then the time passing first). */
 	void NotifyPlayerRest(bool bStart, bool bSleep, double Hours, bool bInterrupted, const FFormKey& Bed);
+	/** Names scripts (Form.SetName) or the player (Rename Anything's setname) gave forms and references: empty
+	 *  takes the name back off. Kept in the save; the game state shows them to everyone. */
+	void SetGivenName(const FFormKey& Form, const FString& Name);
+	FString GetGivenName(const FFormKey& Form) const;
+	const TMap<FFormKey, FString>& GetGivenNames() const;
 	/** Baka Wait Anywhere's BakaWaitAnywhere.Wait() (its hotkey): the game asks for the wait menu. */
 	TFunction<void()> WaitAnywhere;
 	/** The cell a reference is in now: a character's under where it stands (the player has no record), else its record's. */

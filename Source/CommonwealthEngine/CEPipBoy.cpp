@@ -30,6 +30,10 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/SOverlay.h"
+#include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/Text/STextBlock.h"
 
 using namespace CEUI;
 
@@ -235,10 +239,11 @@ TSharedRef<SWidget> FCEFrontEnd::BuildPipBoy()
 	PipView->SetTint(CEInterface::GetPipBoyColor());
 	TSharedRef<SPipBoyInput> Input = SNew(SPipBoyInput)
 		[
-			SNew(SOverlay)
+			SAssignNew(PipOverlay, SOverlay)
 			+ SOverlay::Slot()[ SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, 0.93f)) ]
 			+ SOverlay::Slot()[ PipView.ToSharedRef() ]
 		];
+	PipInput = Input;
 	Input->OnKey = [this](const FKeyEvent& Event) { return PipKey(Event); };
 	Input->OnPointer = [this](const FVector2D& At, bool bClick) { PipPointer(At, bClick); };
 	Input->OnWheel = [this](float Delta, const FVector2D& At) { PipWheel(Delta, At); };
@@ -583,7 +588,8 @@ void FCEFrontEnd::RefreshPipBoy()
 			const FFormKey Key = Entry.Item.ToKey();
 			const FItemRecordInfo* Record = ItemInfo(Key);
 			if (!Record || CategoryOf(Record->Kind) != Kind || Record->bNonPlayable) continue;
-			FString Name = Data->GetDisplayName(Key);
+			FString Name = Body->ItemNameOf(Key);
+			if (Name.IsEmpty()) Name = Data->GetDisplayName(Key);
 			if (Name.IsEmpty()) Name = Key.ToString();
 			PipRows.Add({ Key, Name, Entry.Count, Body->IsEquipped(Key) });
 		}
@@ -676,6 +682,8 @@ void FCEFrontEnd::RefreshPipBoy()
 	TArray<TPair<FString, FString>> Hints;
 	if (Item && Item->IsEquippable() && !Item->bNonPlayable) Hints.Emplace(TEXT("E"), Body && Body->IsEquipped(PipSelected) ? TEXT("$UNEQUIP") : TEXT("$EQUIP"));
 	if (Item) Hints.Emplace(TEXT("R"), TEXT("$DROP"));
+	// Rename Anything: T renames (as on its Inspect screen).
+	if (Item && Owner.IsValid() && Owner->CanRenameAnything()) Hints.Emplace(TEXT("T"), TEXT("$RENAME"));
 	PipSetHints(Hints);
 }
 
@@ -777,6 +785,11 @@ bool FCEFrontEnd::PipKey(const FKeyEvent& Event)
 	if (Key == EKeys::W || Key == EKeys::Up) { PipMoveSelection(-1); return true; }
 	if (Key == EKeys::S || Key == EKeys::Down) { PipMoveSelection(1); return true; }
 	if (Key == EKeys::E || Key == EKeys::Enter || Key == EKeys::SpaceBar) { PipUse(); return true; }
+	if (Key == EKeys::T && PipTab == EPipTab::Inv && !PipSelected.IsNull() && Owner.IsValid() && Owner->CanRenameAnything())
+	{
+		PipStartRename();
+		return true;
+	}
 	if (Key == EKeys::R && PipTab == EPipTab::Inv)
 	{
 		if (ACECharacter* Body = GetBody(); Body && !PipSelected.IsNull()) Body->ServerDropItem(FCEFormRef(PipSelected), 1);
@@ -1097,4 +1110,59 @@ void FCEFrontEnd::PipRefreshQuests()
 void FCEFrontEnd::OnMapPins()
 {
 	if (PipRoot && PipTab == EPipTab::Map) PipRefreshMap();
+}
+
+void FCEFrontEnd::PipStartRename()
+{
+	ACECharacter* Body = GetBody();
+	UCEWorldSubsystem* World = Owner.IsValid() ? Owner->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Body || !Data || !PipOverlay.IsValid() || PipRenameBox.IsValid()) return;
+	const FFormKey Item = PipSelected;
+	FString Current = Body->ItemNameOf(Item);
+	if (Current.IsEmpty()) Current = Data->GetDisplayName(Item);
+	const FLinearColor Ink = CEInterface::GetPipBoyColor();
+	TSharedPtr<SWidget> Panel;
+	PipOverlay->AddSlot().HAlign(HAlign_Center).VAlign(VAlign_Center)
+	[
+		SAssignNew(Panel, SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, 0.95f)).Padding(16.f)
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)
+			[
+				SNew(STextBlock).Text(FText::FromString(TEXT("RENAME  (Enter: accept, Esc: cancel, empty: original name)"))).ColorAndOpacity(Ink)
+				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+			]
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				SNew(SBox).WidthOverride(520.f)
+				[
+					SAssignNew(PipRenameBox, SEditableTextBox).Text(FText::FromString(Current)).Font(FCoreStyle::GetDefaultFontStyle("Regular", 16))
+					.SelectAllTextWhenFocused(true).ClearKeyboardFocusOnCommit(false)
+					.OnTextCommitted_Lambda([this, Item](const FText& Text, ETextCommit::Type How)
+					{
+						if (How == ETextCommit::OnEnter)
+						{
+							if (ACECharacter* Me = GetBody()) Me->ServerRenameItem(FCEFormRef(Item), Text.ToString());
+							PipEndRename();
+						}
+						else if (How == ETextCommit::OnCleared) PipEndRename();
+					})
+				]
+			]
+		]
+	];
+	PipRenamePanel = Panel;
+	FSlateApplication::Get().SetKeyboardFocus(PipRenameBox, EFocusCause::SetDirectly);
+}
+
+void FCEFrontEnd::PipEndRename()
+{
+	if (PipOverlay.IsValid() && PipRenamePanel.IsValid()) PipOverlay->RemoveSlot(PipRenamePanel.ToSharedRef());
+	PipRenamePanel.Reset();
+	PipRenameBox.Reset();
+	if (const TSharedPtr<SWidget> Input = PipInput.Pin()) FSlateApplication::Get().SetKeyboardFocus(Input, EFocusCause::SetDirectly);
+	PipRevision = -1;
+	RefreshPipBoy();
 }

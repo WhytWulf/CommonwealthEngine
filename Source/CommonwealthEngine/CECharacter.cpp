@@ -30,6 +30,7 @@
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CENafScenes.h"
 #include "GameFramework/GameStateBase.h"
+#include "CEGameState.h"
 #include "CEData/HavokBehavior.h"
 #include "CEData/DataVfs.h"
 #include "CEData/NifFile.h"
@@ -231,6 +232,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACECharacter, bNoClip);
 	DOREPLIFETIME(ACECharacter, Dismembered);
+	DOREPLIFETIME_CONDITION(ACECharacter, ItemNames, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, bLurking);
 	DOREPLIFETIME(ACECharacter, bPipboyHidden);
 	DOREPLIFETIME(ACECharacter, bPipboyLight);
@@ -1878,8 +1880,14 @@ TSharedPtr<const FCEAnimClip> ACECharacter::LoadIdleAnimation(const FString& Ani
 	return Cache->GetAnimation(Files[ConditionRandom.RandRange(0, Files.Num() - 1)], BodySkeleton);
 }
 
-FString ACECharacter::GetDisplayName(const FCEGameData& Data) const
+FString ACECharacter::GetDisplayName(const FCEGameData& Data, bool bGivenName) const
 {
+	// A name scripts or the player gave it (Actor.SetName, Rename Anything's setname) first.
+	if (const ACEGameState* State = bGivenName && GetWorld() ? GetWorld()->GetGameState<ACEGameState>() : nullptr)
+	{
+		const FString Given = State->GivenNameOf(GetActorReference(), IsNpc() ? GetActorBase() : FFormKey());
+		if (!Given.IsEmpty()) return Given;
+	}
 	// The name is base data: from the template when the NPC uses its base data (the same pick as its looks).
 	const uint32 Seed = GetTypeHash(GetActorReference());
 	for (const uint16 Part : { uint16(FNpcInfo::UseBaseData), uint16(FNpcInfo::UseTraits), uint16(0) })

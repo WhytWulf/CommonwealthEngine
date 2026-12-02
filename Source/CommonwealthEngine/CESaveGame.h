@@ -35,6 +35,8 @@ struct FCESavedCharacter
 	FCEProgression Progression;
 	/** Players: the Pip-Boy isn't on the arm yet (from version 3). */
 	bool bPipboyHidden = false;
+	/** Players: names they gave things they carry (from version 8). */
+	TArray<FCEGivenName> ItemNames;
 	/**
 	 * Not saved: whether a restore puts it back where it was. A save's characters are; NPCs remembered as their cell
 	 * unloaded only if dead (the living go back to their placements, or where scripts moved them).

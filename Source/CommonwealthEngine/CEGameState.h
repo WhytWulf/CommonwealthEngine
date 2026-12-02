@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/GameStateBase.h"
 #include "CEData/FormKey.h"
+#include "CEWorld/CEInventory.h"
 #include "Net/Serialization/FastArraySerializer.h"
 #include "CEGameState.generated.h"
 
@@ -262,6 +263,10 @@ public:
 	float GetGameHour() const;
 	/** Server: jumps the clock to an hour of the current day (0..24), or the next day's if bNextDay. */
 	void SetGameHour(float Hour);
+	/** Names scripts or the player gave forms and references (mirrored from the scripts' state by the server). */
+		/** A reference's given name, else its base's, else empty. */
+	FString GivenNameOf(const FFormKey& Reference, const FFormKey& Base = FFormKey()) const;
+	double NextGivenNamesCheck = 0.0;
 	/** Server: the clock moves on (waiting, sleeping). */
 	void PassHours(float Hours);
 	/** Server: game seconds per real second. */
@@ -368,6 +373,8 @@ private:
 	UPROPERTY(ReplicatedUsing = OnRep_Exterior)
 	FCENetForm Exterior;
 
+	UPROPERTY(Replicated)
+	TArray<FCEGivenName> GivenNames;
 	/** Locks unlocked or locked since the session started (bOpen: locked). */
 	UPROPERTY(Replicated)
 	TArray<FCENetDoor> Locks;

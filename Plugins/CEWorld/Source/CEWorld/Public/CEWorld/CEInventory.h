@@ -20,6 +20,18 @@ struct CEWORLD_API FCEInventoryItem
 	int32 Count = 0;
 };
 
+/** A name given to a form or reference (Form.SetName, Rename Anything), or by a player to an item they carry. */
+USTRUCT()
+struct CEWORLD_API FCEGivenName
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCEFormRef Form;
+	UPROPERTY()
+	FString Name;
+};
+
 namespace CEWorld
 {
 	/** Adds Count of Item; returns how many there are now. */
