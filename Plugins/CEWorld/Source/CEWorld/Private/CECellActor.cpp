@@ -2699,6 +2699,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 		}
 		const FFormKey Lid = Animated.IsValidIndex(Index) ? Animated[Index].Reference : FFormKey();
 		double BestMiss = 50.0;
+		double BoxMiss = 0.0; // looked at directly (or its lid): 0
 		for (int32 i = 0; i < PlacedItems.Num() && Box == INDEX_NONE; ++i)
 		{
 			const FCellRenderList::FItem& Item = PlacedItems[i];
@@ -2727,6 +2728,30 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 				}
 			}
 			Box = Nearest;
+			BoxMiss = BestMiss;
+		}
+		// An item lying by it (on a shelf, by a box): looked at directly, or nearer the line of sight than a container
+		// that's only near it, it's what's taken (the box won before, always).
+		if (Box != INDEX_NONE && BoxMiss > 0.0)
+		{
+			bool bItemNearer = false;
+			if (bHit)
+			{
+				const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
+				const int32 Instance = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent()) ? Hit.Item : 0;
+				const int32 HitItem = Items && Items->IsValidIndex(Instance) ? (*Items)[Instance] : INDEX_NONE;
+				bItemNearer = PlacedItems.IsValidIndex(HitItem) && IsPickupType(PlacedItems[HitItem].BaseType) && !PlacedItems[HitItem].bHasLocal;
+			}
+			for (int32 i = 0; i < PlacedItems.Num() && !bItemNearer; ++i)
+			{
+				const FCellRenderList::FItem& Item = PlacedItems[i];
+				if (!IsPickupType(Item.BaseType) || Item.bHasLocal || (Scripts && Scripts->IsDisabled(Item.Reference))) continue;
+				const FVector Where = CEWorld::ToUnrealPosition(Item.Placement.Position) + FVector(0.0, 0.0, 5.0);
+				const double Along = (Where - Start) | Direction;
+				if (Along < 0.0 || Along > Limit + 30.0) continue;
+				bItemNearer = FVector::Dist(Start + Direction * Along, Where) < FMath::Min(BoxMiss, 30.0);
+			}
+			if (bItemNearer) Box = INDEX_NONE;
 		}
 		if (Box != INDEX_NONE && !(Scripts && Scripts->IsDisabled(PlacedItems[Box].Reference)))
 		{

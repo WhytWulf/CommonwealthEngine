@@ -1957,6 +1957,15 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	// Gloom: the sun is only a brightness in the murk (no hard shadows).
 	const float Murk = WorldWeather == ECEWorldWeather::Gloom ? 0.2f : (WorldWeather == ECEWorldWeather::Sand ? 0.45f : 1.f);
 	Sun->SetIntensity(CVarSunLux.GetValueOnGameThread() * SunPeak * HorizonFade * Murk);
+	// The sun through the weather, by its kind: overcast, rain and snow let no beams through to the fog (its shadows
+	// there drew dark streaks from poles and buildings across a grey sky).
+	auto Through = [](const FWeather& W)
+	{
+		if (W.Flags & (FWeather::Rainy | FWeather::Snow)) return 0.1f;
+		if (W.Flags & FWeather::Cloudy) return 0.2f;
+		return 1.f;
+	};
+	SunThrough = (bFading ? FMath::Lerp(Through(*Previous), Through(*Current), SkyBlend) : Through(*Current)) * Murk;
 
 	// Lightning: from the shared clock (server time), so everyone sees the same flashes.
 	float Flash = 0.f;

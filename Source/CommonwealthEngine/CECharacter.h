@@ -875,6 +875,9 @@ private:
 		bool bSwinging = false, bQueued = false, bHitPending = false, bSoundPending = false;
 		/** The queued swing, and the one swinging, are power attacks. */
 		bool bPowerQueued = false, bPower = false;
+		/** This body's graph has taken an attack (then a swing waits for it, never forced: forced, the graph ignored it
+		 *  and the blow landed, swing sound and all, with no animation). */
+		bool bGraphTakes = false;
 		/** The swinging one's graph event (its attack data: a power attack's multiplier). */
 		FName Event;
 		double Since = 0.0, QueuedAt = 0.0;

@@ -232,6 +232,8 @@ private:
 	/** Volumetric fog (CEWeatherFog.cpp): the cloud rolled in so far, and the drifting banks. */
 	void UpdateVolumetricFog(const FVector& Camera, bool bGloom, bool bSand, const FLinearColor& FogColor, float DeltaSeconds);
 	void HideVolumetricFog();
+	/** How much the sun shines through the weather (1 clear, low overcast): its light shafts in the fog. */
+	float SunThrough = 1.f;
 	/** Ground grass (CEGroundGrass.cpp): built a cell at a time near the camera from the cells' ground cover. */
 	void UpdateGroundGrass(const FVector& Camera);
 	void BuildGroundGrass(const struct FCEGroundCover& Cover, TArray<TWeakObjectPtr<class UHierarchicalInstancedStaticMeshComponent>>& Out);

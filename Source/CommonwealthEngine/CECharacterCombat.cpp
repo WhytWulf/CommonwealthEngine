@@ -1340,7 +1340,18 @@ void ACECharacter::TickMeleeSwing(const TArray<FName>& Raised, double Now, const
 			}
 			if (!Power.IsNone() && Graph.WouldAnswer(Power)) Event = Power;
 		}
-		if (Graph.WouldAnswer(Event) || Now - Melee.QueuedAt > 0.75) StartMeleeSwing(Event, Now);
+		if (Graph.WouldAnswer(Event))
+		{
+			Melee.bGraphTakes = true;
+			StartMeleeSwing(Event, Now);
+		}
+		else if (!Melee.bGraphTakes && Now - Melee.QueuedAt > 0.75) StartMeleeSwing(Event, Now); // a graph without attacks
+		else if (Melee.bGraphTakes && Now - Melee.QueuedAt > 1.2)
+		{
+			// Busy too long (staggered, mid-move): the press is dropped rather than swung late.
+			Melee.bQueued = Melee.bPowerQueued = false;
+			if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: swing dropped (graph busy %.2f s)"), Now - Melee.QueuedAt);
+		}
 		return;
 	}
 	static const FName WeaponSwing(TEXT("weaponSwing")), HitFrame(TEXT("HitFrame")), Stop(TEXT("attackStop"));

@@ -82,7 +82,7 @@ void ACEExteriorActor::UpdateVolumetricFog(const FVector& Camera, bool bGloom, b
 	Fog->SetFogInscatteringColor(FogColor);
 	Fog->SetFogMaxOpacity(FMath::Clamp(0.6f + Cloud * 0.4f, 0.f, 1.f));
 	// Light shafts: the sun scattering in it (more in a thin haze than a whiteout, where the light is everywhere).
-	if (Sun) Sun->SetVolumetricScatteringIntensity(CVarShafts.GetValueOnGameThread() * (1.f + 0.5f * (1.f - FMath::Clamp(Cloud, 0.f, 1.f))));
+	if (Sun) Sun->SetVolumetricScatteringIntensity(CVarShafts.GetValueOnGameThread() * SunThrough * (1.f + 0.5f * (1.f - FMath::Clamp(Cloud, 0.f, 1.f))));
 
 	// Banks: volumes drifting on the wind around the camera; one that has drifted out of the ring comes back upwind,
 	// each swelling and thinning over its own life, so the cloud comes and goes as it passes.
