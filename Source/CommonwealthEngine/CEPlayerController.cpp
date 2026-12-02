@@ -3038,3 +3038,8 @@ void ACEPlayerController::openinventory(const FString& Who)
 	if (!Body) { UE_LOG(LogCommonwealth, Warning, TEXT("openinventory: no %s"), *Who); return; }
 	OpenContainer(Body, true);
 }
+
+void ACEPlayerController::pipuse(const FString& Item)
+{
+	if (FrontEnd) FrontEnd->PipUseItem(CEData::ParseFormKey(Item));
+}

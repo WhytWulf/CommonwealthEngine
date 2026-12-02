@@ -233,6 +233,8 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, bNoClip);
 	DOREPLIFETIME(ACECharacter, Dismembered);
 	DOREPLIFETIME_CONDITION(ACECharacter, ItemNames, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ACECharacter, ReadNotes, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ACECharacter, MarkedNotes, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, bLurking);
 	DOREPLIFETIME(ACECharacter, bPipboyHidden);
 	DOREPLIFETIME(ACECharacter, bPipboyLight);

@@ -39,6 +39,8 @@ struct FCESavedCharacter
 	TArray<FCEGivenName> ItemNames;
 	/** NPCs: the carried items that are their outfit (from version 9). */
 	TArray<FFormKey> OutfitPieces;
+	/** Players: notes read and marked (from version 10). */
+	TArray<FFormKey> ReadNotes, MarkedNotes;
 	/**
 	 * Not saved: whether a restore puts it back where it was. A save's characters are; NPCs remembered as their cell
 	 * unloaded only if dead (the living go back to their placements, or where scripts moved them).

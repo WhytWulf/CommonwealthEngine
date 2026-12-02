@@ -28,6 +28,8 @@ public:
 	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue, Special, Container, Lockpick, Perks, Setup };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
+	/** Debug: select an item on INV (its page) and use it as E would. */
+	void PipUseItem(const FFormKey& Item) { PipSelected = Item; PipUse(); }
 	~FCEFrontEnd();
 
 	void Show(EScreen Screen);
@@ -240,6 +242,17 @@ private:
 	FFormKey PipSelected;
 	/** Rename Anything: the name box over the Pip-Boy (T on an item). */
 	void PipStartRename();
+	/** Reading a note or book (E on it): its text over the Pip-Boy; W/S scroll, E/Tab/Esc close. */
+	void PipRead(const FFormKey& Item);
+	void PipEndRead();
+	TSharedPtr<SWidget> PipReadPanel;
+	TSharedPtr<class SScrollBox> PipReadScroll;
+	/** A holotape (E on it): its sound played here, its scene or terminal by the server. */
+	void PipPlayHolotape(const FFormKey& Item);
+	/** Unread Notes (UnreadNotes.dll): its ini's settings, and the item's state there (0 unread, 1 read, 2 marked). */
+	struct FUnreadNotes { bool bOn = false; float Brightness = 0.5f; FString Suffix, MarkSuffix; FKey Toggle, Mark; };
+	FUnreadNotes UnreadNotesSettings() const;
+	uint8 NoteState(const FFormKey& Item) const;
 	void PipEndRename();
 	TSharedPtr<class SOverlay> PipOverlay;
 	TWeakPtr<SWidget> PipInput;

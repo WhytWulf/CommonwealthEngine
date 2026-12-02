@@ -562,7 +562,7 @@ void FCEFrontEnd::Tick(float DeltaSeconds)
 	if (Screen == EScreen::PipBoy)
 	{
 		// The inventory replicates whenever the server changes it: show what's there now.
-		if (const ACECharacter* Body = GetBody(); Body && Body->GetInventoryRevision() != PipRevision) RefreshPipBoy();
+		if (const ACECharacter* Body = GetBody(); Body && Body->GetPipRevision() != PipRevision) RefreshPipBoy();
 		return;
 	}
 	if (Screen == EScreen::Perks)

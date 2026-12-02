@@ -1097,6 +1097,26 @@ public:
 	UPROPERTY(Replicated)
 	TArray<FCEGivenName> ItemNames;
 	FString ItemNameOf(const FFormKey& Item) const;
+	/** What the Pip-Boy's lists show changed: the inventory, item names, notes' read states. */
+	int32 GetPipRevision() const
+	{
+		uint32 Hash = GetTypeHash(int32(GetInventoryRevision()));
+		for (const FCEGivenName& N : ItemNames) Hash = HashCombine(Hash, GetTypeHash(N.Name));
+		for (const FCEFormRef& N : ReadNotes) Hash = HashCombine(Hash, GetTypeHash(N.ToKey()));
+		for (const FCEFormRef& N : MarkedNotes) Hash = HashCombine(Hash, GetTypeHash(N.ToKey()) ^ 0x9E3779B9u);
+		return int32(Hash & 0x7FFFFFFF);
+	}
+	/** Players: notes and holotapes read through the Pip-Boy, and ones marked to keep bright (Unread Notes). */
+	UPROPERTY(Replicated)
+	TArray<FCEFormRef> ReadNotes;
+	UPROPERTY(Replicated)
+	TArray<FCEFormRef> MarkedNotes;
+	/** Owning player: an item's state: 0 unread, 1 read, 2 marked. */
+	UFUNCTION(Server, Reliable)
+	void ServerSetNoteState(const FCEFormRef& Item, uint8 State);
+	/** Owning player: play a holotape's scene or terminal (the server's part of it). */
+	UFUNCTION(Server, Reliable)
+	void ServerPlayHolotape(const FCEFormRef& Item);
 	/** Owning player: name (or with an empty name, unname) a kind of item it carries. */
 	UFUNCTION(Server, Reliable)
 	void ServerRenameItem(const FCEFormRef& Item, const FString& Name);

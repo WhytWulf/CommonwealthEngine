@@ -12,7 +12,7 @@
 namespace
 {
 	constexpr uint32 Magic = 0x47534543; // "CESG"
-	constexpr uint32 Version = 9;
+	constexpr uint32 Version = 10;
 	const TCHAR* Extension = TEXT(".cesave");
 
 	/** A USTRUCT by its properties (tagged: fields added later read as their defaults), names as text. */
@@ -54,6 +54,7 @@ void FCESavedCharacter::Serialize(FArchive& Ar, uint32 FileVersion)
 		for (FCEGivenName& N : ItemNames) SerializeStruct(Ar, N);
 	}
 	if (FileVersion >= 9) Ar << OutfitPieces;
+	if (FileVersion >= 10) Ar << ReadNotes << MarkedNotes;
 }
 
 FString FCESaveHeader::Describe() const
@@ -249,6 +250,8 @@ void ACECharacter::SaveTo(FCESavedCharacter& Out) const
 		Out.Progression = Progression;
 		Out.bPipboyHidden = bPipboyHidden;
 		Out.ItemNames = ItemNames;
+		for (const FCEFormRef& N : ReadNotes) Out.ReadNotes.Add(N.ToKey());
+		for (const FCEFormRef& N : MarkedNotes) Out.MarkedNotes.Add(N.ToKey());
 	}
 }
 
@@ -274,7 +277,14 @@ void ACECharacter::RestoreFrom(const FCESavedCharacter& In)
 	}
 	if (!IsNpc()) SetPipboyHidden(In.bPipboyHidden);
 	Inventory = In.Inventory;
-	if (!IsNpc()) ItemNames = In.ItemNames;
+	if (!IsNpc())
+	{
+		ItemNames = In.ItemNames;
+		ReadNotes.Reset();
+		MarkedNotes.Reset();
+		for (const FFormKey& N : In.ReadNotes) ReadNotes.Add(FCEFormRef(N));
+		for (const FFormKey& N : In.MarkedNotes) MarkedNotes.Add(FCEFormRef(N));
+	}
 	OutfitPieces = In.OutfitPieces;
 	// Built into its body (a robot's arms' weapons): there whatever the save says (saves before parts carried them).
 	if (IsNpc())

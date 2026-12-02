@@ -30,6 +30,8 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/SOverlay.h"
+#include "Widgets/Layout/SScrollBox.h"
+#include "CEWorld/CEInputCodes.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
@@ -369,7 +371,7 @@ void FCEFrontEnd::RefreshPipBoy()
 	if (!PipRoot || !PipView) return;
 	ACECharacter* Body = GetBody();
 	const TSharedPtr<const FCEGameData> Data = GetData();
-	PipRevision = Body ? Body->GetInventoryRevision() : -1;
+	PipRevision = Body ? Body->GetPipRevision() : -1;
 	const int32 Tab = int32(PipTab);
 	const FPage& Info = PageInfo(Tab);
 
@@ -605,6 +607,7 @@ void FCEFrontEnd::RefreshPipBoy()
 	if (FSwfNode* List = PipPage->GetChild(TEXT("List_mc")))
 	{
 		List->RemoveAddedChildren();
+		const FUnreadNotes Unread = UnreadNotesSettings();
 		for (int32 i = PipScroll; i < PipRows.Num() && i < PipScroll + RowsShown; ++i)
 		{
 			const FPipRow& R = PipRows[i];
@@ -614,8 +617,12 @@ void FCEFrontEnd::RefreshPipBoy()
 			const bool bSel = i == Selected;
 			if (FSwfNode* T = Row->GetChild(TEXT("textField")))
 			{
-				T->SetText(R.Count > 1 ? FString::Printf(TEXT("%s (%d)"), *R.Name, R.Count) : R.Name);
+				// Unread Notes: read ones dimmed with its suffix, marked ones bright with theirs.
+				const uint8 NoteNow = Unread.bOn ? NoteState(R.Item) : 0;
+				const FString Shown = NoteNow == 1 ? R.Name + TEXT(" ") + Unread.Suffix : NoteNow == 2 ? R.Name + TEXT(" ") + Unread.MarkSuffix : R.Name;
+				T->SetText(R.Count > 1 ? FString::Printf(TEXT("%s (%d)"), *Shown, R.Count) : Shown);
 				T->SetTextColor(Highlighted(bSel));
+				if (NoteNow == 1 && !bSel) Row->SetAlpha(Unread.Brightness);
 			}
 			// The highlight is placed see-through; selecting a row shows it (as the list's script does).
 			if (FSwfNode* B = Row->GetChild(TEXT("border"))) { B->SetVisible(bSel); B->SetAlpha(1.f); }
@@ -681,6 +688,8 @@ void FCEFrontEnd::RefreshPipBoy()
 	}
 	TArray<TPair<FString, FString>> Hints;
 	if (Item && Item->IsEquippable() && !Item->bNonPlayable) Hints.Emplace(TEXT("E"), Body && Body->IsEquipped(PipSelected) ? TEXT("$UNEQUIP") : TEXT("$EQUIP"));
+	if (Item && Item->Kind == EItemKind::Book) Hints.Emplace(TEXT("E"), TEXT("$READ"));
+	if (Item && Item->Kind == EItemKind::Note) Hints.Emplace(TEXT("E"), TEXT("$PLAY"));
 	if (Item) Hints.Emplace(TEXT("R"), TEXT("$DROP"));
 	// Rename Anything: T renames (as on its Inspect screen).
 	if (Item && Owner.IsValid() && Owner->CanRenameAnything()) Hints.Emplace(TEXT("T"), TEXT("$RENAME"));
@@ -757,14 +766,49 @@ void FCEFrontEnd::PipUse()
 {
 	ACECharacter* Body = GetBody();
 	const FItemRecordInfo* Item = PipSelected.IsNull() ? nullptr : ItemInfo(PipSelected);
-	if (!Body || !Item || PipTab != EPipTab::Inv) return;
+	if (!Body || !Item || PipTab != EPipTab::Inv)
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy: nothing to use (%s, item %d, tab %d)"), *PipSelected.ToString(), Item ? 1 : 0, int32(PipTab));
+		return;
+	}
 	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get())) Audio->PlayEditorId(TEXT("UIPipBoyOKPress"));
+	if (Item->Kind == EItemKind::Book || Item->Kind == EItemKind::Note)
+	{
+		// Read or played: Unread Notes marks it read (not one marked to stay bright).
+		if (UnreadNotesSettings().bOn && NoteState(PipSelected) == 0) Body->ServerSetNoteState(FCEFormRef(PipSelected), 1);
+		if (Item->Kind == EItemKind::Book) PipRead(PipSelected); else PipPlayHolotape(PipSelected);
+		return;
+	}
 	if (Item->IsEquippable() && !Item->bNonPlayable) Body->ServerEquipItem(FCEFormRef(PipSelected), !Body->IsEquipped(PipSelected));
 }
 
 bool FCEFrontEnd::PipKey(const FKeyEvent& Event)
 {
 	const FKey Key = Event.GetKey();
+	// Reading: the text scrolls; E, Tab or Esc puts it away.
+	if (PipReadPanel.IsValid())
+	{
+		if (PipReadScroll.IsValid() && (Key == EKeys::W || Key == EKeys::Up || Key == EKeys::S || Key == EKeys::Down))
+		{
+			const float Step = (Key == EKeys::W || Key == EKeys::Up) ? -60.f : 60.f;
+			PipReadScroll->SetScrollOffset(FMath::Max(0.f, PipReadScroll->GetScrollOffset() + Step));
+		}
+		else if (Key == EKeys::E || Key == EKeys::Enter || Key == EKeys::Tab || Key == EKeys::Escape || Key == EKeys::SpaceBar) PipEndRead();
+		return true;
+	}
+	// Unread Notes' keys: read / unread, and marked (kept bright).
+	if (PipTab == EPipTab::Inv && !PipSelected.IsNull())
+	{
+		const FUnreadNotes Unread = UnreadNotesSettings();
+		ACECharacter* Body = GetBody();
+		if (Unread.bOn && Body && ((Unread.Toggle.IsValid() && Key == Unread.Toggle) || (Unread.Mark.IsValid() && Key == Unread.Mark)))
+		{
+			const uint8 Now = NoteState(PipSelected);
+			const uint8 Next = Key == Unread.Mark ? (Now == 2 ? 0 : 2) : (Now == 1 ? 0 : 1);
+			Body->ServerSetNoteState(FCEFormRef(PipSelected), Next);
+			return true;
+		}
+	}
 	const int32 Tab = int32(PipTab);
 	const int32 SubCount = PipTab == EPipTab::Inv ? int32(UE_ARRAY_COUNT(Categories)) : PageInfo(Tab).SubTabs.Num();
 	// Q / E (or Page Up / Down) for the pages, A / D (or the arrows) for the sub pages, W / S (or the arrows, the
@@ -1165,4 +1209,123 @@ void FCEFrontEnd::PipEndRename()
 	if (const TSharedPtr<SWidget> Input = PipInput.Pin()) FSlateApplication::Get().SetKeyboardFocus(Input, EFocusCause::SetDirectly);
 	PipRevision = -1;
 	RefreshPipBoy();
+}
+
+FCEFrontEnd::FUnreadNotes FCEFrontEnd::UnreadNotesSettings() const
+{
+	FUnreadNotes Out;
+	UCEWorldSubsystem* World = Owner.IsValid() ? Owner->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data || !Data->HasF4sePlugin(TEXT("UnreadNotes.dll"))) return Out;
+	Out.bOn = true;
+	// Its ini (made on its first run with these defaults): [Display] iReadBrightness, sSuffix, sMarkSuffix; [Input] keys.
+	const TMap<FString, FString> Ini = Data->ReadF4sePluginIni(TEXT("UnreadNotes.ini"));
+	auto Get = [&Ini](const TCHAR* Key, const TCHAR* Default) { const FString* V = Ini.Find(Key); return V ? *V : FString(Default); };
+	Out.Brightness = FMath::Clamp(FCString::Atoi(*Get(TEXT("display.ireadbrightness"), TEXT("50"))), 0, 100) / 100.f;
+	Out.Suffix = Get(TEXT("display.ssuffix"), TEXT("(Read)"));
+	Out.MarkSuffix = Get(TEXT("display.smarksuffix"), TEXT("(*)"));
+	const int32 Toggle = FCString::Atoi(*Get(TEXT("input.itogglekey"), TEXT("0"))), Mark = FCString::Atoi(*Get(TEXT("input.imarkkey"), TEXT("0")));
+	if (Toggle > 0) Out.Toggle = CEWorld::KeyOfScanCode(Toggle);
+	if (Mark > 0) Out.Mark = CEWorld::KeyOfScanCode(Mark);
+	return Out;
+}
+
+uint8 FCEFrontEnd::NoteState(const FFormKey& Item) const
+{
+	const ACECharacter* Body = GetBody();
+	if (!Body) return 0;
+	return Body->MarkedNotes.Contains(FCEFormRef(Item)) ? 2 : Body->ReadNotes.Contains(FCEFormRef(Item)) ? 1 : 0;
+}
+
+void FCEFrontEnd::PipRead(const FFormKey& Item)
+{
+	UCEWorldSubsystem* World = Owner.IsValid() ? Owner->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	FRecordData R;
+	if (!Data || !PipOverlay.IsValid() || PipReadPanel.IsValid() || !Data->GetDatabase().Read(Item, R, Error)) return;
+	// The book's text (DESC), its markup flattened: paragraphs and page breaks become blank lines.
+	FString Text = Data->GetText(R, CEData::MakeTag("DESC"));
+	Text.ReplaceInline(TEXT("[pagebreak]"), TEXT("\n\n"), ESearchCase::IgnoreCase);
+	Text.ReplaceInline(TEXT("<br>"), TEXT("\n"), ESearchCase::IgnoreCase);
+	Text.ReplaceInline(TEXT("</p>"), TEXT("\n"), ESearchCase::IgnoreCase);
+	// (Every tag out, quoted attributes and all: <font face='$HandwrittenFont'>.)
+	FString Plain;
+	Plain.Reserve(Text.Len());
+	for (int32 i = 0, Depth = 0; i < Text.Len(); ++i)
+	{
+		if (Text[i] == TEXT('<')) ++Depth;
+		else if (Text[i] == TEXT('>') && Depth > 0) --Depth;
+		else if (Depth == 0) Plain.AppendChar(Text[i]);
+	}
+	Text = MoveTemp(Plain);
+	Text.ReplaceInline(TEXT("&lt;"), TEXT("<"));
+	Text.ReplaceInline(TEXT("&gt;"), TEXT(">"));
+	Text.ReplaceInline(TEXT("&amp;"), TEXT("&"));
+	Text.ReplaceInline(TEXT("\r"), TEXT(""));
+	Text.TrimStartAndEndInline();
+	if (Text.IsEmpty()) Text = TEXT("(Nothing written.)");
+	const FLinearColor Ink = CEInterface::GetPipBoyColor();
+	FString Title = GetBody() ? GetBody()->ItemNameOf(Item) : FString();
+	if (Title.IsEmpty()) Title = CEInterface::WithoutTags(Data->GetDisplayName(Item));
+	TSharedPtr<SWidget> Panel;
+	PipOverlay->AddSlot().HAlign(HAlign_Center).VAlign(VAlign_Center)
+	[
+		SAssignNew(Panel, SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, 0.96f)).Padding(20.f)
+		[
+			SNew(SBox).WidthOverride(760.f).HeightOverride(520.f)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 10.f)
+				[
+					SNew(STextBlock).Text(FText::FromString(Title)).ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 20))
+				]
+				+ SVerticalBox::Slot().FillHeight(1.f)
+				[
+					SAssignNew(PipReadScroll, SScrollBox)
+					+ SScrollBox::Slot()
+					[
+						SNew(STextBlock).Text(FText::FromString(Text)).ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Regular", 15)).AutoWrapText(true)
+					]
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 10.f, 0.f, 0.f)
+				[
+					SNew(STextBlock).Text(FText::FromString(TEXT("W/S scroll    E/Tab close"))).ColorAndOpacity(Ink * 0.7f).Font(FCoreStyle::GetDefaultFontStyle("Regular", 12))
+				]
+			]
+		]
+	];
+	PipReadPanel = Panel;
+	UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy: reading %s (%d characters)"), *Item.ToString(), Text.Len());
+}
+
+void FCEFrontEnd::PipEndRead()
+{
+	if (PipOverlay.IsValid() && PipReadPanel.IsValid()) PipOverlay->RemoveSlot(PipReadPanel.ToSharedRef());
+	PipReadPanel.Reset();
+	PipReadScroll.Reset();
+	PipRevision = -1;
+	RefreshPipBoy();
+}
+
+void FCEFrontEnd::PipPlayHolotape(const FFormKey& Item)
+{
+	ACECharacter* Body = GetBody();
+	UCEWorldSubsystem* World = Owner.IsValid() ? Owner->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	FRecordData R;
+	if (!Body || !Data || !Data->GetDatabase().Read(Item, R, Error)) return;
+	uint8 Type = 0;
+	R.Read(CEData::MakeTag("DNAM"), 0, Type);
+	const FFormKey Target = R.GetFormKey(CEData::MakeTag("SNAM"));
+	UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy: holotape %s (type %d, %s)"), *Item.ToString(), Type, *Target.ToString());
+	if (Type == 0)
+	{
+		// A recording: played here, through the Pip-Boy.
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get()); Audio && !Target.IsNull()) Audio->Play2D(Target);
+	}
+	else if (Type == 1 || Type == 3) Body->ServerPlayHolotape(FCEFormRef(Item));
+	else if (Owner.IsValid()) Owner->ClientNotification(TEXT("This holotape's program can't run here."));
 }

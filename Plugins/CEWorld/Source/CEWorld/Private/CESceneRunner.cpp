@@ -125,7 +125,14 @@ FFormKey UCEScriptSubsystem::SceneOfActor(const FFormKey& Actor) const
 bool UCEScriptSubsystem::StartScene(const FFormKey& Scene, int32 Phase, bool bForce)
 {
 	if (!EnsureVM() || Scene.IsNull()) return false;
-	if (const TSharedPtr<FCESceneRun>* Running = SceneRuns.Find(Scene); Running && !(*Running)->bEnded) return false;
+	if (const TSharedPtr<FCESceneRun>* Running = SceneRuns.Find(Scene); Running && !(*Running)->bEnded)
+	{
+		// Waiting for its actors: forcing it (a holotape played) begins it now.
+		if (!bForce || !(*Running)->bWaiting) return false;
+		const TSharedPtr<FCESceneRun> Waiting = *Running;
+		BeginScene(Waiting);
+		return true;
+	}
 	FRecordData R;
 	TSharedPtr<FCESceneRun> Run = MakeShared<FCESceneRun>();
 	Run->Scene = Scene;
