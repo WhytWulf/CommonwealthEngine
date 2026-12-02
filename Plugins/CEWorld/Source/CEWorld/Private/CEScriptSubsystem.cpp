@@ -125,6 +125,7 @@ bool UCEScriptSubsystem::EnsureVM()
 	RegisterSceneNatives();
 	RegisterPlayerNatives();
 	RegisterMoreNatives();
+	RegisterQuestFlowNatives();
 	RegisterLibraryNatives();
 	RegisterExtraNatives();
 	RegisterModMenuNatives();
@@ -504,6 +505,7 @@ void UCEScriptSubsystem::OnTerminalItem(const FFormKey& Terminal, int32 ItemId, 
 
 void UCEScriptSubsystem::OnTriggerEnter(const FFormKey& Trigger, const FFormKey& Actor)
 {
+	NoteTriggerOccupant(Trigger, Actor, true);
 	if (!EnsureVM() || IsDisabled(Trigger)) return;
 	if (!bGameQuestsStarted) { HeldEvents.Add([this, Trigger, Actor] { OnTriggerEnter(Trigger, Actor); }); return; }
 	if (UE_LOG_ACTIVE(LogCEWorld, Log))
@@ -521,6 +523,7 @@ void UCEScriptSubsystem::OnTriggerEnter(const FFormKey& Trigger, const FFormKey&
 
 void UCEScriptSubsystem::OnTriggerLeave(const FFormKey& Trigger, const FFormKey& Actor)
 {
+	NoteTriggerOccupant(Trigger, Actor, false);
 	if (!VM || IsDisabled(Trigger)) return;
 	if (!bGameQuestsStarted) { HeldEvents.Add([this, Trigger, Actor] { OnTriggerLeave(Trigger, Actor); }); return; }
 	SendRefEvent(Trigger, TEXT("OnTriggerLeave"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(Actor), TEXT("ObjectReference"))) });
@@ -675,6 +678,7 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 	VM->SetTraceFilter(CVarScriptTrace.GetValueOnGameThread());
 	VM->SetOpTraceFilter(CVarScriptOpTrace.GetValueOnGameThread());
 	Clock += DeltaTime;
+	if (QuestSweep) TickQuestSweep();
 	// Game time runs at the game's default timescale (20) until the world clock drives it.
 	VM->SetGameHours(VM->GetGameHours() + DeltaTime * 20.0 / 3600.0);
 	if (!bGameQuestsStarted)

@@ -208,3 +208,24 @@ TArray<CEModCrafting::FSlot> CEModCrafting::SlotsOf(const FCEGameData& Data, con
 	}
 	return Out;
 }
+
+TArray<FFormKey> CEModCrafting::ItemKeywords(const FCEGameData& Data, const FCatalog& Catalog, const FFormKey& Item, TConstArrayView<FFormKey> Chosen)
+{
+	FRecordData R;
+	FString Error;
+	TArray<FFormKey> Out;
+	if (Data.GetDatabase().Read(Item, R, Error)) Out = ModFormIds(R, MakeTag("KWDA"));
+	for (const FFormKey& Mod : FittedMods(Data, Item, Chosen))
+	{
+		const FMod* M = Catalog.FindMod(Mod);
+		if (!M) continue;
+		for (const FObjectModInfo::FProperty& P : M->Info.Properties)
+		{
+			if (P.Form.IsNull()) continue;
+			FRecordData K;
+			if (!Data.GetDatabase().Read(P.Form, K, Error) || K.Type != MakeTag("KYWD")) continue;
+			if (P.Function == 1) Out.Remove(P.Form); else Out.AddUnique(P.Form);
+		}
+	}
+	return Out;
+}

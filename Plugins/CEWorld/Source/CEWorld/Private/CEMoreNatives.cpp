@@ -401,6 +401,24 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		for (const FFormKey& R : LinkedToMe(Self(C), Keyword, Keyword.IsNull())) A->Items.Add(FormValue(R, TEXT("ObjectReference")));
 		C.Result = SV::MakeArray(A);
 	});
+	// GetActorsLinkedToMe(apLinkKeyword, apExcludeKeyword) / CountActorsLinkedToMe: the characters among them.
+	auto ActorsLinked = [this, LinkedToMe](const FFormKey& Me, const FFormKey& Keyword)
+	{
+		TArray<FFormKey> Out;
+		for (const FFormKey& R : LinkedToMe(Me, Keyword, Keyword.IsNull()))
+		{
+			const FFormKey* Made = State->Created.Find(R);
+			if (FormType(R) == Tag("ACHR") || (Made && FormType(*Made) == Tag("NPC_"))) Out.Add(R);
+		}
+		return Out;
+	};
+	V.RegisterNative(Ref, TEXT("GetActorsLinkedToMe"), [this, Self, ActorsLinked](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeArray(TEXT("Actor"));
+		for (const FFormKey& R : ActorsLinked(Self(C), ArgForm(C, 0))) A->Items.Add(FormValue(R, TEXT("Actor")));
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Ref, TEXT("CountActorsLinkedToMe"), [this, Self, ActorsLinked](FNativeCall& C) { C.Result = SV::MakeInt(ActorsLinked(Self(C), ArgForm(C, 0)).Num()); });
 	V.RegisterNative(Ref, TEXT("CountRefsLinkedToMe"), [Self, LinkedToMe](FNativeCall& C)
 	{
 		C.Result = SV::MakeInt(LinkedToMe(Self(C), FFormKey(), true).Num());

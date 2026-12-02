@@ -121,6 +121,7 @@ void ACEPlayerController::SendModBench()
 	for (const TPair<FFormKey, int32>& Item : Carried)
 	{
 		if (!CEModCrafting::IsForBench(*Data, Item.Key, CEModCrafting::EBench(ModBenchType))) continue;
+		Scripts->SetConditionItemKeywords(CEModCrafting::ItemKeywords(*Data, *Catalog, Item.Key, Me->CraftedModsOf(Item.Key)));
 		for (const CEModCrafting::FSlot& Slot : CEModCrafting::SlotsOf(*Data, *Catalog, Item.Key, Me->CraftedModsOf(Item.Key), [&Carried](const FFormKey& L) { return Carried.Contains(L); }))
 		{
 			for (const FFormKey& Mod : Slot.Options)
@@ -137,6 +138,7 @@ void ACEPlayerController::SendModBench()
 			}
 		}
 	}
+	Scripts->SetConditionItemKeywords({});
 	ClientShowModBench(ModBenchSession, ModBenchType, Stock, Locked, Needs);
 }
 
@@ -170,7 +172,9 @@ void ACEPlayerController::ServerCraftMod_Implementation(int32 Session, FCEFormRe
 		const CEModCrafting::FRecipe* Recipe = nullptr;
 		if (const TArray<CEModCrafting::FRecipe>* Recipes = Catalog->Recipes.Find(Mod))
 		{
+			Scripts->SetConditionItemKeywords(CEModCrafting::ItemKeywords(*Data, *Catalog, Item, Chosen));
 			for (const CEModCrafting::FRecipe& R : *Recipes) if (R.Conditions.IsEmpty() || Scripts->PlayerConditionsHold(R.Conditions)) { Recipe = &R; break; }
+			Scripts->SetConditionItemKeywords({});
 		}
 		if (!Recipe) { ClientNotification(TEXT("You don't meet the requirements")); return; }
 		if (Recipe->Components.Num())

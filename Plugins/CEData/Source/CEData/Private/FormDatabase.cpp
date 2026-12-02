@@ -69,7 +69,8 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 			// what they don't have from the version before: remember the versions.
 			Location.bPartial = (Info.Flags & FRecordData::FlagPartialForm) && (Info.Type == CEData::MakeTag("QUST") || Info.Type == CEData::MakeTag("DIAL")
 				|| Info.Type == CEData::MakeTag("CELL") || Info.Type == CEData::MakeTag("WRLD"));
-			if (const FLocation* Previous = Locations.Find(Info.Form); Previous && (Location.bPartial || PartialHistory.Contains(Info.Form)))
+			// Locations too: their reference lists (LCPR, LCSR...) are the master's, overrides adding theirs (ACxx).
+			if (const FLocation* Previous = Locations.Find(Info.Form); Previous && (Location.bPartial || PartialHistory.Contains(Info.Form) || Info.Type == CEData::MakeTag("LCTN")))
 			{
 				TArray<FLocation>& History = PartialHistory.FindOrAdd(Info.Form);
 				if (History.IsEmpty()) History.Add(*Previous);
@@ -156,6 +157,20 @@ bool FFormDatabase::ReadLocation(const FLocation& Location, FRecordData& Out, FS
 		}
 	}
 	return FRecordData::ReadAt(*File.Reader, Location.Offset, File.Name, File.Masters, Out, OutError);
+}
+
+TArray<FRecordData> FFormDatabase::ReadAllVersions(const FFormKey& Form) const
+{
+	TArray<FRecordData> Out;
+	FString Error;
+	if (const TArray<FLocation>* History = PartialHistory.Find(Form))
+	{
+		for (const FLocation& L : *History) { FRecordData R; if (ReadLocation(L, R, Error)) Out.Add(MoveTemp(R)); }
+		return Out;
+	}
+	FRecordData R;
+	if (const FLocation* L = Locations.Find(Form); L && ReadLocation(*L, R, Error)) Out.Add(MoveTemp(R));
+	return Out;
 }
 
 bool FFormDatabase::Read(const FFormKey& Form, FRecordData& Out, FString& OutError) const

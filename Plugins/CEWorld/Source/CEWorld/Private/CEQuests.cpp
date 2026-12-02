@@ -25,6 +25,7 @@ bool FCEQuests::Start(const FFormKey& Quest)
 		}
 		if (!Host.FillAlias) continue;
 		const TOptional<FFormKey> Filled = Host.FillAlias(Quest, Alias);
+		if (!Filled.IsSet()) UnknownFills.FindOrAdd(Quest).AddUnique(Alias.Name);
 		if (Filled.IsSet() && !Filled->IsNull())
 		{
 			ForceAlias(Quest, Alias.Id, *Filled);

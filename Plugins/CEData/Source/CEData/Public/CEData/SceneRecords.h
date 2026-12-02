@@ -133,6 +133,8 @@ struct CEDATA_API FDialogueInfo
 	/** The parent quest's stage set as the line starts / ends (TIQS; -1 none, signed). */
 	int32 StageOnBegin = -1;
 	int32 StageOnEnd = -1;
+	/** A speech challenge on saying it (INCC): 0 none, 1 easy, 2 medium, 3 hard, 4 always succeeds, 5..7 repeatable easy..hard. */
+	uint8 Challenge = 0;
 };
 
 namespace CEData

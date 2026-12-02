@@ -117,8 +117,8 @@ void UCEWorkshopSubsystem::FindBenches()
 	FString Error;
 	for (const FFormKey& Location : Db.GetFormsOfType(MakeTag("LCTN")))
 	{
-		FRecordData R;
-		if (!Db.Read(Location, R, Error)) continue;
+		// Every version: an override that doesn't repeat the master's lists keeps them.
+		for (const FRecordData& R : Db.ReadAllVersions(Location))
 		for (int32 f = 0; f < R.Count(MakeTag("LCSR")); ++f)
 		{
 			const TConstArrayView<uint8> B = R.Get(MakeTag("LCSR"), f);

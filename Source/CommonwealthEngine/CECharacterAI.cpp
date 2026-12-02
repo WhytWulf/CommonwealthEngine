@@ -164,6 +164,22 @@ void ACECharacter::SetScenePackages(const TArray<FFormKey>& Packages)
 	if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: %d scene packages"), *ActorReference.ToKey().ToString(), ScenePackageCount);
 }
 
+bool ACECharacter::MoveToPackageLocation()
+{
+	if (!AiPackages.IsValidIndex(ActivePackage)) return false;
+	const FPackageInfo& P = AiPackages[ActivePackage];
+	for (const FPackageInput& In : P.Inputs)
+	{
+		FVector Centre;
+		double Radius = 0.0;
+		if (In.Location.Type == FPackageLocation::None || !ResolveLocation(In.Location, Centre, Radius, P.OwnerQuest)) continue;
+		const double HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+		TeleportTo(Centre + FVector(0.0, 0.0, HalfHeight + 2.0), GetActorRotation());
+		return true;
+	}
+	return false;
+}
+
 bool ACECharacter::ResolveLocation(const FPackageLocation& L, FVector& OutCentre, double& OutRadius, const FFormKey& Quest) const
 {
 	OutRadius = L.Radius > 0 ? L.Radius * CEWorld::UnitsToCm : DefaultRadius();

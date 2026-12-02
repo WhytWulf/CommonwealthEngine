@@ -507,6 +507,11 @@ public:
 	void EndBleedout();
 	void SetNoBleedoutRecovery(bool bNo) { bNoBleedoutRecovery = bNo; }
 	bool GetNoBleedoutRecovery() const { return bNoBleedoutRecovery; }
+	/** Scripts' EnableAI(false): it stays put (no packages, no fighting) until switched on again; still animates. */
+	void SetScriptAI(bool bOn) { bScriptAIOff = !bOn; }
+	bool IsScriptAIOff() const { return bScriptAIOff; }
+	/** Scripts' SetLookAt: it looks at Who (a character, its eyes) or at Where; neither: back to its own choice. */
+	void SetScriptLookAt(AActor* Who, const FVector& Where) { ScriptLookAtActor = Who; ScriptLookAtPoint = Where; }
 	/** Server: fights Target (null: stops fighting). */
 	void StartCombatWith(ACECharacter* Target);
 	ACECharacter* GetCombatTarget() const { return CombatTarget.Get(); }
@@ -580,6 +585,12 @@ public:
 	bool IsInConversation() const { return bInConversation; }
 	/** The AI package it's running now (Actor.GetCurrentPackage), null if none. */
 	FFormKey GetCurrentPackageForm() const { return AiPackages.IsValidIndex(ActivePackage) ? AiPackages[ActivePackage].Form : FFormKey(); }
+	/** Actor.MoveToPackageLocation: straight to where its current package happens (its first location input). */
+	bool MoveToPackageLocation();
+	/** A condition's value as this body knows it (unset: the scripts' conditions answer), for surveys. */
+	TOptional<float> SurveyConditionValue(const struct FCondition& Condition) { return BodyConditionValue(Condition); }
+	/** Running from a fight now. */
+	bool IsFleeingNow() const { return bFleeing; }
 	/** The height (game units) its worn shoes give it under HHS (0: none, or HHS doesn't apply to it). */
 	float GetWornHeelHeight() const { return bHeelsApply ? WornHeelHeight : 0.f; }
 	/** The attack button pressed and let go, as a left click (the click command). */
@@ -1378,6 +1389,9 @@ private:
 	/** First-person camera: the head's position in the actor's frame, smoothed (see CalcCamera). */
 	FVector SmoothedHead = FVector::ZeroVector;
 	bool bHeadTracked = false;
+	bool bScriptAIOff = false;
+	TWeakObjectPtr<AActor> ScriptLookAtActor;
+	FVector ScriptLookAtPoint = FVector::ZeroVector;
 	/** Dead: its materials' scrolling (wing blur) stopped. */
 	bool bMaterialsStilled = false;
 	/** Its race flies: the body hovers above the capsule's feet. */

@@ -299,6 +299,12 @@ bool FCEHud::UpdateRollover()
 				else if (Type == MakeTag("WEAP") || Type == MakeTag("ARMO") || Type == MakeTag("ALCH") || Type == MakeTag("AMMO") || Type == MakeTag("MISC")
 					|| Type == MakeTag("BOOK") || Type == MakeTag("NOTE") || Type == MakeTag("KEYM")) Verb = TEXT("Take");
 				if (!Verb.IsEmpty()) Name = Data->GetDisplayName(Base);
+				// A script's own word for it (SetActivateTextOverride).
+				if (const UCEScriptSubsystem* Said = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+				{
+					const FString Over = Said->GetActivateTextOverride(Reference);
+					if (!Over.IsEmpty()) { Verb = Over; if (Name.IsEmpty()) Name = Data->GetDisplayName(Base); }
+				}
 				if (Workshops && Workshops->GetWorkshop(Reference))
 				{
 					Workbench = Reference;

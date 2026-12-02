@@ -77,6 +77,9 @@ namespace CEModCrafting
 	/** Whether an item's kind belongs at a bench (weapons at the weapons bench, apparel at the armour bench). */
 	CEWORLD_API bool IsForBench(const FCEGameData& Data, const FFormKey& Item, EBench Bench);
 
+	/** An item's keywords with its mods fitted (its own KWDA, and keywords its mods add): ModdedItemHasKeyword's. */
+	CEWORLD_API TArray<FFormKey> ItemKeywords(const FCEGameData& Data, const FCatalog& Catalog, const FFormKey& Item, TConstArrayView<FFormKey> Chosen);
+
 	/** Chosen with Mod put in (replacing what was at its attach point): what a player's choices become. */
 	CEWORLD_API TArray<FFormKey> WithMod(const FCEGameData& Data, TConstArrayView<FFormKey> Chosen, const FFormKey& Mod);
 }

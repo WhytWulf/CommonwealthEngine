@@ -42,6 +42,7 @@ static TAutoConsoleVariable<int32> CVarPrologue(TEXT("ce.Prologue"), 1,
 #include "CEDestruction.h"
 #include "CEData/CombatRecords.h"
 #include "CEData/ItemRecords.h"
+#include "CEData/Conditions.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "UnrealClient.h"
@@ -279,6 +280,77 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			}
 			return false;
 		};
+		// Conditions on a character in the world: its own state, as the game's body answers them.
+		Scripts->ActorCondition = [Find, WeakWorld](const FFormKey& Actor, const FCondition& C) -> TOptional<float>
+		{
+			ACECharacter* Body = Find(Actor);
+			if (!Body) return {};
+			auto B = [](bool b) { return b ? 1.f : 0.f; };
+			UWorld* World = WeakWorld.Get();
+			// What it wears (each item's record), for the worn-keyword and slot functions (the data looked up only then).
+			auto ForWorn = [&](TFunctionRef<void(const FRecordData&)> Visit)
+			{
+				UCEWorldSubsystem* Worlds = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+				FString Error;
+				const TSharedPtr<const FCEGameData> Data = Worlds ? Worlds->GetGameData(Error) : nullptr;
+				if (!Data) return;
+				for (const FCEFormRef& W : Body->GetAppearance().Worn)
+				{
+					FRecordData R;
+					if (Data->GetDatabase().Read(W.ToKey(), R, Error)) Visit(R);
+				}
+			};
+			auto HasKeyword = [](const FRecordData& R, const FFormKey& K)
+			{
+				const TConstArrayView<uint8> Kw = R.Get(CEData::MakeTag("KWDA"));
+				for (int32 o = 0; o + 4 <= Kw.Num(); o += 4) { uint32 Id = 0; FMemory::Memcpy(&Id, Kw.GetData() + o, 4); if (Id && R.ResolveFormId(Id) == K) return true; }
+				return false;
+			};
+			const double Speed = Body->GetVelocity().Size2D();
+			switch (C.Function)
+			{
+			case 682: { bool b = false; ForWorn([&](const FRecordData& R) { b |= HasKeyword(R, C.Param1Form); }); return B(b); }   // WornHasKeyword
+			case 722: { int32 n = 0; ForWorn([&](const FRecordData& R) { n += HasKeyword(R, C.Param1Form) ? 1 : 0; }); return float(n); } // WornApparelHasKeywordCount
+			case 776:                                                                                                               // WornCoversBipedSlot(slot 30..61)
+			{
+				const int32 Slot = int32(C.Param1) - 30;
+				bool b = false;
+				if (Slot >= 0 && Slot < 32) ForWorn([&](const FRecordData& R) { uint32 Mask = 0; if (R.Read(CEData::MakeTag("BOD2"), 0, Mask)) b |= (Mask & (1u << Slot)) != 0; });
+				return B(b);
+			}
+			case 182:                                                                                                               // GetEquipped(item or form list)
+			{
+				if (Body->IsEquipped(C.Param1Form)) return 1.f;
+				UCEScriptSubsystem* Scripts = World ? World->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+				if (Scripts) for (const FFormKey& I : Scripts->GetListContents(C.Param1Form)) if (Body->IsEquipped(I)) return 1.f;
+				return 0.f;
+			}
+			case 263: return B(Body->IsWeaponDrawn());                                     // IsWeaponOut
+			case 141: case 249: return B(Body->IsInConversation());                        // IsTalking, IsInDialogueWithPlayer
+			case 25: return B(Speed > 10.0);                                               // IsMoving
+			case 568: return B(Body->IsSprintingNow());                                    // IsSprinting
+			case 704: return B(Speed > 10.0 && Body->IsNpc());                             // IsPathing
+			case 623: case 683: return float(Speed / CEWorld::UnitsToCm);        // GetMovementSpeed, GetPathingCurrentSpeed (game units)
+			case 49: return Body->IsInBed() ? 3.f : 0.f;                                   // GetSleeping (3: asleep)
+			case 580: return B(Body->IsBleedingOut());                                     // IsBleedingOut
+			case 329: return B(Body->IsFleeingNow());                                      // IsFleeing
+			case 773: return B(Body->IsAiming());                                          // GetInIronSights
+			case 430: return Body->GetHealthMax() > 0.f ? Body->GetHealth() / Body->GetHealthMax() : 0.f; // GetHealthPercentage
+			case 640:                                                                      // GetValuePercent(health)
+			{
+				static const FFormKey Health(FName(TEXT("Fallout4.esm")), 0x2D4);
+				if (C.Param1Form != Health) return {};
+				return Body->GetHealthMax() > 0.f ? Body->GetHealth() / Body->GetHealthMax() : 0.f;
+			}
+			case 27:                                                                       // GetLineOfSight(reference)
+			{
+				const ACECharacter* Other = Find(C.Param1Form);
+				return Other ? B(Other != Body && Body->HasLineOfSightTo(*Other)) : TOptional<float>();
+			}
+			case 769: return 0.f;                                                          // IsOverEncumbered (no encumbrance here)
+			default: return {};
+			}
+		};
 		Scripts->ReferenceOfActor = [](const AActor* Actor)
 		{
 			const ACECharacter* Body = Cast<ACECharacter>(Actor);
@@ -309,6 +381,37 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				TArray<FString> Words;
 				Command.ToString().ParseIntoArrayWS(Words);
 				if (Words.Num() >= 2) Body->DismemberByName(Words[1], Words.Num() > 2 && Words[2] == TEXT("1"));
+			}
+			else if (Command == TEXT("EnableAI") || Command == TEXT("DisableAI")) Body->SetScriptAI(Command == TEXT("EnableAI"));
+			else if (Command == TEXT("LookAt"))
+			{
+				// At a character (its eyes), else at where the reference is; nothing: its own choice again.
+				FVector Point = FVector::ZeroVector;
+				ACECharacter* Who = Arg.IsNull() ? nullptr : Find(Arg);
+				UCEScriptSubsystem* Scripts = Body->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+				FPlacement At;
+				if (!Who && !Arg.IsNull() && Scripts && Scripts->FindReference(Arg, At)) Point = CEWorld::ToUnrealPosition(At.Position);
+				Body->SetScriptLookAt(Who, Point);
+			}
+			else if (Command == TEXT("ResetHealth")) Body->Heal(Body->GetHealthMax());
+			else if (Command == TEXT("MoveToPackageLocation")) Body->MoveToPackageLocation();
+			else if (Command.ToString().StartsWith(TEXT("Action "))) Body->PlayAction(Command.ToString().Mid(7)); // PlayIdleAction
+			else if (Command == TEXT("Sneak")) Body->SetSneaking(true);
+			else if (Command.ToString().StartsWith(TEXT("PushAway ")))
+			{
+				// "PushAway <source> <magnitude>": thrown away from the source, harder the bigger.
+				TArray<FString> Words;
+				Command.ToString().ParseIntoArrayWS(Words);
+				const float Magnitude = Words.Num() > 2 ? FCString::Atof(*Words[2]) : 1.f;
+				FVector From = Body->GetActorLocation() - Body->GetActorForwardVector() * 100.0;
+				if (const ACECharacter* Source = Find(Arg)) From = Source->GetActorLocation();
+				else if (UCEScriptSubsystem* Scripts = Body->GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+				{
+					FPlacement At;
+					if (Scripts->FindReference(Arg, At)) From = CEWorld::ToUnrealPosition(At.Position);
+				}
+				const FVector Away = (Body->GetActorLocation() - From).GetSafeNormal2D();
+				Body->LaunchCharacter(Away * FMath::Clamp(Magnitude, 0.f, 20.f) * 120.0 + FVector(0.0, 0.0, 150.0 + Magnitude * 20.0), true, true);
 			}
 			else if (Command == TEXT("UnequipAll")) Body->UnequipAll();
 			else if (Command == TEXT("SetOutfit")) Body->SetOutfit(Arg);
@@ -561,6 +664,60 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		Scripts->PlayEffectShader = [Find](const FFormKey& Reference, const FFormKey& Shader, float Seconds)
 		{
 			if (ACECharacter* Body = Find(Reference)) Body->PlayEffectShader(Shader, Seconds);
+		};
+		Scripts->ShowTerminal = [this, WeakWorld](const FFormKey& Terminal)
+		{
+			UWorld* World = WeakWorld.Get();
+			if (World) OpenTerminal(Cast<ACEPlayerController>(World->GetFirstPlayerController()), FFormKey(), Terminal);
+		};
+		Scripts->FireWeaponFrom = [Find, WeakWorld](const FFormKey& Source, const FFormKey& Weapon, const FFormKey& Ammo)
+		{
+			UWorld* World = WeakWorld.Get();
+			UCEWorldSubsystem* Worlds = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+			UCEScriptSubsystem* Scripts = World ? World->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = Worlds ? Worlds->GetGameData(Error) : nullptr;
+			if (!Data || !Scripts) return;
+			// From: a character's eyes the way it looks, else the reference along its facing.
+			FVector From, Dir;
+			ACECharacter* Shooter = Find(Source);
+			if (Shooter)
+			{
+				FRotator View;
+				Shooter->GetActorEyesViewPoint(From, View);
+				Dir = View.Vector();
+			}
+			else
+			{
+				FPlacement At;
+				if (!Scripts->FindReference(Source, At)) return;
+				From = CEWorld::ToUnrealPosition(At.Position);
+				Dir = CEWorld::ToUnrealRotation(At.Rotation).GetForwardVector();
+			}
+			// What it fires: the weapon's projectile, else its ammo's (the given ammo first).
+			FItemRecordInfo W, A;
+			CEWorld::ReadItem(*Data, Weapon, W);
+			FFormKey Projectile = W.Projectile;
+			const FFormKey AmmoForm = Ammo.IsNull() ? W.Ammo : Ammo;
+			if (Projectile.IsNull() && !AmmoForm.IsNull() && CEWorld::ReadItem(*Data, AmmoForm, A)) Projectile = A.Projectile;
+			FProjectileInfo P;
+			FRecordData PR;
+			const bool bProjectile = !Projectile.IsNull() && Data->GetDatabase().Read(Projectile, PR, Error) && CEData::DecodeProjectile(PR, P);
+			// Where it lands (100 m at most).
+			FHitResult Hit;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(ScriptWeaponFire), false, Shooter);
+			const FVector End = From + Dir * 10000.0;
+			const bool bHit = World->LineTraceSingleByChannel(Hit, From + Dir * 30.0, End, ECC_Visibility, Params);
+			const FVector Impact = bHit ? Hit.ImpactPoint : End;
+			if (bProjectile && !P.Explosion.IsNull())
+			{
+				if (UCEFireSystem* Fire = UCEFireSystem::Get(World)) Fire->Explode(Impact, P.Explosion, Shooter, Weapon);
+			}
+			else if (ACECharacter* Victim = bHit ? Cast<ACECharacter>(Hit.GetActor()) : nullptr)
+			{
+				Victim->ApplyDamage(float(W.Damage + W.TypedDamage), Shooter, Weapon);
+			}
+			UE_LOG(LogCommonwealth, Log, TEXT("Scripts: %s fires %s (projectile %s) at %s"), *Source.ToString(), *Weapon.ToString(), *Projectile.ToString(), *Impact.ToString());
 		};
 		Scripts->PlayCharacterIdle = [Find, WeakWorld](const FFormKey& Reference, const FFormKey& Idle)
 		{

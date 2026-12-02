@@ -357,8 +357,10 @@ void ACECharacter::Tick(float DeltaSeconds)
 		// NAF scene actors are held by their scene: no fighting or wandering off.
 		if (bOnFire) TickBurning(Now);
 		if (!IsNpc() && !bDead) TickRadiation();
-		const bool bFighting = !NafPart.bActive && TickCombat(DeltaSeconds, Now);
-		if (IsNpc() && !bFighting && !bDead && !NafPart.bActive) TickSandbox(DeltaSeconds);
+		// A script switched its AI off (EnableAI(false)): it stands as it is.
+		const bool bThinks = !NafPart.bActive && !(IsNpc() && bScriptAIOff);
+		const bool bFighting = bThinks && TickCombat(DeltaSeconds, Now);
+		if (IsNpc() && !bFighting && !bDead && bThinks) TickSandbox(DeltaSeconds);
 	}
 	if (Controller && IsLocallyControlled()) TickAttackInput(Now);
 	if (Controller && IsLocallyControlled() && !IsNpc()) TickActionPoints(DeltaSeconds);
@@ -3240,7 +3242,14 @@ void ACECharacter::UpdateLookAt(const FCEBehaviorRuntime& Graph, UCEAnimInstance
 	const TArray<FCELookAtBone> Bones = IsNpc() && !bDead && CVarLookAt.GetValueOnGameThread() ? Graph.GetLookAtBones() : TArray<FCELookAtBone>();
 	FVector Target = FVector::ZeroVector;
 	bool bTarget = false;
-	if (Bones.Num())
+	// A script's look-at wins (SetLookAt: a scene's speaker turning to whom it talks to).
+	if (Bones.Num() && (ScriptLookAtActor.IsValid() || !ScriptLookAtPoint.IsZero()))
+	{
+		const APawn* Pawn = Cast<APawn>(ScriptLookAtActor.Get());
+		Target = Pawn ? Pawn->GetPawnViewLocation() : ScriptLookAtActor.IsValid() ? ScriptLookAtActor->GetActorLocation() : ScriptLookAtPoint;
+		bTarget = true;
+	}
+	else if (Bones.Num())
 	{
 		double Best = CVarLookAtRange.GetValueOnGameThread();
 		const FVector Forward = GetActorForwardVector();

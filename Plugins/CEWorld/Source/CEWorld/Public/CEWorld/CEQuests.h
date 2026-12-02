@@ -59,6 +59,7 @@ public:
 	int32 GetStarts(const FFormKey& Quest) const { const FState* S = Find(Quest); return S ? S->Starts : 0; }
 	/** The required alias that last kept the quest from starting (empty: none did). */
 	FString GetRefusal(const FFormKey& Quest) const { const FString* R = Refusals.Find(Quest); return R ? *R : FString(); }
+	const TArray<FString>* GetUnknownFills(const FFormKey& Quest) const { return UnknownFills.Find(Quest); }
 	bool IsFailed(const FFormKey& Quest) const;
 	void CompleteQuest(const FFormKey& Quest);
 	void FailQuest(const FFormKey& Quest);
@@ -113,6 +114,8 @@ private:
 	FHost Host;
 	TMap<FFormKey, FState> Quests;
 	TMap<FFormKey, FString> Refusals;
+	/** Aliases whose fill couldn't be worked out here (left empty, the quest started anyway), by quest. */
+	TMap<FFormKey, TArray<FString>> UnknownFills;
 	/** Reference -> the aliases holding it. */
 	TMap<FFormKey, TArray<TPair<FFormKey, int32>>> Holders;
 	uint32 HoldGeneration = 0;

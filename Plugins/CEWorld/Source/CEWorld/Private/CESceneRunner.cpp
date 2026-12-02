@@ -710,6 +710,7 @@ bool UCEScriptSubsystem::Greet(const FFormKey& Speaker, TFunction<void()> OnDone
 			Says == Player ? TEXT(", said by the player") : TEXT(""));
 		// Talking with the player while it's said (a scene it starts takes over from there).
 		++Greeting.FindOrAdd(Speaker);
+		if (State && Speaker != Player) State->RefFlags.FindOrAdd(TEXT("TalkedToPC")).Add(Speaker); // GetTalkedToPC
 		SayInfo(Says, Info, G.Value, false, [this, Speaker, OnDone = MoveTemp(OnDone)]()
 		{
 			if (int32* Count = Greeting.Find(Speaker); Count && --*Count <= 0) Greeting.Remove(Speaker);
@@ -721,6 +722,30 @@ bool UCEScriptSubsystem::Greet(const FFormKey& Speaker, TFunction<void()> OnDone
 	return false;
 }
 
+void UCEScriptSubsystem::RollSpeechChallenge(const FFormKey& Info, const FFormKey& Speaker)
+{
+	const FDialogueInfo* I = DialogueInfo(Info);
+	if (!I || I->Challenge == 0) return;
+	// Charisma against the difficulty (the game's colours: yellow, orange, red), perks raising the chance.
+	static const FFormKey Charisma(FName(TEXT("Fallout4.esm")), 0x2C5);
+	const float Cha = GetActorValue(PlayerReference(), Charisma);
+	const int32 Level = I->Challenge == 4 ? 0 : ((I->Challenge - 1) % 4) + 1; // 1 easy, 2 medium, 3 hard
+	float Chance = 1.f;
+	if (Level == 1) Chance = 0.35f + 0.08f * Cha;
+	else if (Level == 2) Chance = 0.15f + 0.07f * Cha;
+	else if (Level == 3) Chance = 0.02f + 0.06f * Cha;
+	if (State)
+	{
+		const TSet<FFormKey>* Perks = State->Perks.Find(PlayerReference());
+		if (Perks) Chance = ApplyPerkEntryPoint(PlayerReference(), *Perks, 95, Chance * 100.f, {}, nullptr, nullptr) / 100.f; // Mod Charisma Challenge Chance
+	}
+	const bool bPassed = FMath::FRand() < FMath::Clamp(Chance, 0.f, 1.f);
+	SpeechChallengeResults.Add(PlayerReference(), bPassed ? 1 : 0);
+	if (!Speaker.IsNull()) SpeechChallengeResults.Add(Speaker, bPassed ? 1 : 0);
+	UE_LOG(LogCEWorld, Log, TEXT("Dialogue: speech challenge %s (level %d, charisma %.0f, chance %.0f%%): %s"), *I->EditorId, Level, Cha, Chance * 100.f,
+		bPassed ? TEXT("passed") : TEXT("failed"));
+}
+
 void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, const FFormKey& InQuest, bool bSilent, TFunction<void()> OnDone)
 {
 	const FDialogueInfo* I = DialogueInfo(Info);
@@ -729,6 +754,8 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 		if (OnDone) OnDone();
 		return;
 	}
+	// The player's line carrying a speech challenge: rolled now, for the answer's conditions.
+	if (Speaker == PlayerReference() && I->Challenge) RollSpeechChallenge(Info, FFormKey());
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	// The quest owning the topic (for stages), unless the caller knows it.
 	FFormKey Quest = InQuest;

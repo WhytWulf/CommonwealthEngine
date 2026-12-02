@@ -159,6 +159,8 @@ struct FCEScriptState
 	bool bActorIndex = false;
 	/** Persistent placed references by base (quest collections filled by conditions search these). */
 	TMap<FFormKey, TArray<FFormKey>> PersistentByBase;
+	/** Persistent references whose base has a keyword, by keyword (built on first ask; not saved). */
+	TMap<FFormKey, TArray<FFormKey>> PersistentByKeyword;
 	TArray<FFormKey> PersistentReferences;
 	/** Persistent references by what they link to (XLKR): what the game keeps as a reference's linked children. */
 	TMap<FFormKey, TArray<FFormKey>> PersistentLinkedTo;
@@ -219,4 +221,19 @@ struct FCEScriptState
 	TArray<FFormKey> Journal;
 	/** Each quest's journal text (its latest stage's log entry). */
 	TMap<FFormKey, FString> QuestLog;
+	/** Small per-reference script state, by what it is (saved as is): forms (an owner set by SetActorOwner, a killer,
+	 *  an animation archetype...), flags (AI switched off, doing a favour, harvested...) and text (activate text). */
+	TMap<FName, TMap<FFormKey, FFormKey>> RefForms;
+	TMap<FName, TSet<FFormKey>> RefFlags;
+	TMap<FName, TMap<FFormKey, FString>> RefTexts;
+	/** Location links scripts made (AddLinkedLocation) and unmade, by keyword: (location, keyword) -> linked. */
+	TMap<TPair<FFormKey, FFormKey>, TArray<FFormKey>> LocationLinks;
+	/** Relationship ranks scripts set (SetRelationshipRank), each way: (actor base, other base) -> rank. */
+	TMap<TPair<FFormKey, FFormKey>, int32> RelationshipRanks;
+	/** Topics by keyword (DIAL KNAM: custom topics SayCustom picks from), built on first use; not saved. */
+	TMap<FFormKey, TArray<FFormKey>> CustomTopics;
+	bool bCustomTopics = false;
+	/** Packages run by quests' aliases (ALPC) -> the quest, built on first use; not saved. */
+	TMap<FFormKey, FFormKey> PackageQuests;
+	bool bPackageQuests = false;
 };

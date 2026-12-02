@@ -185,6 +185,8 @@ public:
 	bool IsWorkshopPlaced(const FFormKey& Reference) const;
 	/** Whether conditions on the player hold (a recipe's perks and quest progress); unknown functions hold. */
 	bool PlayerConditionsHold(TConstArrayView<struct FCondition> Conditions);
+	/** The item a recipe is judged for (a workbench's: ModdedItemHasKeyword reads its keywords); unset after. */
+	void SetConditionItemKeywords(TOptional<TArray<FFormKey>> Keywords) { ConditionItemKeywords = MoveTemp(Keywords); }
 	/** A form list's entries as the game has them now (its record's, then scripts' AddForm). */
 	TArray<FFormKey> GetListContents(const FFormKey& List) const;
 	/** Fires once the workshop state was read from a save (so what's drawn can be rebuilt). */
@@ -245,6 +247,10 @@ public:
 	/** A character walked into / out of a trigger volume: sends OnTriggerEnter / OnTriggerLeave(akActionRef). */
 	void OnTriggerEnter(const FFormKey& Trigger, const FFormKey& Actor);
 	void OnTriggerLeave(const FFormKey& Trigger, const FFormKey& Actor);
+	/** Who's inside a trigger (kept for GetTriggerObjectCount, whether its scripts are told yet or not). */
+	void NoteTriggerOccupant(const FFormKey& Trigger, const FFormKey& Actor, bool bInside);
+	/** A script's SetActivateTextOverride for a reference (the rollover's verb), else empty. */
+	FString GetActivateTextOverride(const FFormKey& Reference) const;
 
 	/** A reference's animation passed a text key / finished a sequence (from the cell's animated objects). */
 	void OnAnimationEvent(const FFormKey& Reference, const FString& Event);
@@ -431,6 +437,14 @@ public:
 	/** DamageObject (a script hurting an object, Source the actor it blames: SetActorCause, or none), ClearDestruction. */
 	TFunction<void(const FFormKey& Reference, float Damage, const FFormKey& Source)> DamageReference;
 	TFunction<void(const FFormKey& Reference)> ClearReferenceDestruction;
+	/** Weapon.Fire(akSource, akAmmo): one shot of Weapon from Source (a reference: along its facing; a character: at what
+	 *  it faces), its projectile's explosion where it lands, else the weapon's damage to a character it hits. */
+	TFunction<void(const FFormKey& Source, const FFormKey& Weapon, const FFormKey& Ammo)> FireWeaponFrom;
+	/** Terminal.ShowOnPipboy: the terminal's menu on the host's Pip-Boy (as a holotape's). */
+	TFunction<void(const FFormKey& Terminal)> ShowTerminal;
+	/** A character in the world's own state for a condition (weapon out, worn keywords, health, movement...): unset if it
+	 *  isn't here or the function isn't one the body answers. Conditions ask this first. */
+	TFunction<TOptional<float>(const FFormKey& Actor, const struct FCondition& Condition)> ActorCondition;
 	/** An essential actor went down (OnEnterBleedout to it and its aliases). */
 	void NotifyEnterBleedout(const FFormKey& Actor);
 	/** Set by the game module: the level's experience threshold (Game.GetXPForLevel). */
@@ -774,7 +788,19 @@ public:
 	 */
 	FString SurveyNatives(const FString& Path);
 	/** Every quest's alias fill methods, alias fields and flags, and the condition functions quests use; to Path. */
+	/**
+	 * Quest sweep (questsweep): every quest of a plugin started in turn (one each half second), its errors and missing
+	 * natives caught from the log while it runs, then stopped; a report of which wouldn't start (and why), which threw
+	 * errors and which had aliases that couldn't be worked out. For a throwaway session: it changes the world.
+	 */
+	void StartQuestSweep(const FString& Plugin, int32 First, int32 Count, const FString& ReportPath);
+	void TickQuestSweep();
+	TSharedPtr<struct FCEQuestSweep> QuestSweep;
 	FString SurveyQuests(const FString& Path);
+	/** Every condition in the load order (dialogue, packages, scenes, quests, perks, idles, recipes, effects, terminals,
+	 *  messages) by function: how often each is used, and whether it's answered here (by Body for a character, then the
+	 *  scripts' conditions) for a sample of its uses on Subject. Written to Path; returns the summary. */
+	FString SurveyConditions(const FString& Path, const FFormKey& Subject, TFunction<TOptional<float>(const FCondition&)> Body);
 	/** The mod audit (CEModAudit.cpp): per plugin in load order, written to Path; Only filters by plugin name. Returns the summary. */
 	FString AuditMods(const FString& Path, const FString& Only);
 	/** Natives called this session without an implementation, with call counts, most first. */
@@ -877,6 +903,11 @@ private:
 	TMap<FFormKey, int32> Greeting;
 	/** The target of the dialogue line whose conditions are being tested (PickInfo), for conditions run on the target. */
 	FFormKey ConditionTarget;
+	/** Speech challenges' results (INFO INCC): by the speaker the player challenged (and the player), 1 passed 0 failed. */
+	TMap<FFormKey, int32> SpeechChallengeResults;
+	TOptional<TArray<FFormKey>> ConditionItemKeywords;
+	/** The player says Info to Speaker: a speech challenge on it is rolled (charisma against its difficulty) and kept. */
+	void RollSpeechChallenge(const FFormKey& Info, const FFormKey& Speaker);
 	int32 NextLineId = 1;
 	TMap<FFormKey, TSharedPtr<struct FDialogueInfo>> DialogueInfos;
 	TMap<FFormKey, FName> DialogueInfoPlugins;
@@ -911,6 +942,11 @@ private:
 	/** The players: input enable layers, menus, camera, idles, image space effects (CEPlayerNatives.cpp). */
 	void RegisterPlayerNatives();
 	void RegisterMoreNatives();
+	void RegisterQuestFlowNatives();
+	/** Characters inside each trigger now (GetTriggerObjectCount), as overlaps begin and end. */
+	TMap<FFormKey, TSet<FFormKey>> TriggerOccupants;
+	/** How many of Component an item is (1: the component itself; a misc item's CVPA count). */
+	int32 ComponentsIn(const FFormKey& Item, const FFormKey& Component);
 	/** Script-extender libraries' functions (CELibraryNatives.cpp): Papyrus Common Library, Garden of Eden, Lighthouse. */
 	void RegisterLibraryNatives();
 	/** Vanilla, LL_FourPlay, Lighthouse and F4SE UI functions the AAF mods use (CEExtraNatives.cpp). */

@@ -708,6 +708,13 @@ public:
 	/** Alias fills and condition functions every quest uses (Saved/QuestSurvey.txt). */
 	UFUNCTION(Exec)
 	void questsurvey();
+	/** Every condition in the load order by function: used how often, answered here or not (Saved/ConditionSurvey.txt). */
+	UFUNCTION(Exec)
+	void conditionsurvey();
+	/** questsweep <plugin> [first] [count]: every quest of the plugin started in turn, a report in Saved/QuestSweep.txt
+	 *  (a throwaway session: it changes the world). */
+	UFUNCTION(Exec)
+	void questsweep(const FString& Plugin, int32 First = 0, int32 Count = 0);
 	/** Per plugin in load order: masters, start-up quests running, scripts missing, script errors (Saved/ModAudit.txt). */
 	UFUNCTION(Exec)
 	void modaudit(const FString& Only = TEXT(""));

@@ -534,6 +534,30 @@ void ACEPlayerController::scriptsurvey()
 	for (const FString& Line : Lines) UE_LOG(LogCommonwealth, Log, TEXT("scriptsurvey: %s"), *Line);
 }
 
+void ACEPlayerController::questsweep(const FString& Plugin, int32 First, int32 Count)
+{
+	UCEScriptSubsystem* Scripts = HasAuthority() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (Scripts) Scripts->StartQuestSweep(Plugin == TEXT("*") ? FString() : Plugin, First, Count, FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("QuestSweep.txt")));
+}
+
+void ACEPlayerController::conditionsurvey()
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (!Scripts || !Body) return;
+	// The subject: the nearest other character (an NPC speaking to the player), else the player.
+	double Best = TNumericLimits<double>::Max();
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		if (*It == GetPawn() || It->GetScriptReference().IsNull() || It->IsDead()) continue;
+		if (const double D = FVector::DistSquared(It->GetActorLocation(), GetPawn()->GetActorLocation()); D < Best) { Best = D; Body = *It; }
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("conditionsurvey: subject %s"), *Body->GetScriptReference().ToString());
+	const FString Summary = Scripts->SurveyConditions(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("ConditionSurvey.txt")), Body->GetScriptReference(),
+		[Body](const FCondition& C) { return Body->SurveyConditionValue(C); });
+	UE_LOG(LogCommonwealth, Log, TEXT("conditionsurvey: %s"), *Summary);
+}
+
 void ACEPlayerController::questsurvey()
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();

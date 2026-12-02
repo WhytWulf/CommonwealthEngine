@@ -665,6 +665,21 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		}
 		C.Result = FormValue(Last, TEXT("ObjectReference"));
 	});
+	// DropFirstObject(abInitiallyDisabled): one of the first thing it holds, dropped.
+	V.RegisterNative(Ref, TEXT("DropFirstObject"), [this, Self, Bool, Change](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C);
+		FFormKey First;
+		TArray<FFormKey> Held;
+		if (ListCharacterItems && ListCharacterItems(Me, Held)) { if (Held.Num()) First = Held[0]; }
+		else for (const TPair<FFormKey, int32>& Item : ReferenceContents(Me)) if (Item.Value > 0) { First = Item.Key; break; }
+		if (First.IsNull()) { C.Result = SV(); return; }
+		Change(Me, First, -1);
+		const FFormKey Made = CreateReference(First, Me);
+		if (Bool(C, 0, false)) SetEnabled(Made, false);
+		SendInventoryEvent(Me, TEXT("OnItemRemoved"), First, { FormValue(First, TEXT("Form")), SV::MakeInt(1), FormValue(Made, TEXT("ObjectReference")), SV() });
+		C.Result = FormValue(Made, TEXT("ObjectReference"));
+	});
 	V.RegisterNative(Ref, TEXT("MoveToNode"), [this, Self, Where, Place](FNativeCall& C) { Place(Self(C), Where(ArgForm(C, 0))); });
 	V.RegisterNative(Ref, TEXT("MoveToMyEditorLocation"), [this, Self](FNativeCall& C) { State->Moved.Remove(Self(C)); MovedCells.Remove(Self(C)); MovedWorlds.Remove(Self(C)); });
 	// PlaceAtMe(form, count, persistent, initially disabled, delete when able): a new reference of that base where this
@@ -736,7 +751,13 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	// ---------------------------------------------------------------- races (RNAM of the actor base)
 	auto RaceOf = [this](const FFormKey& Base) { FRecordData R; return ReadRecord(Base, R) ? R.GetFormKey(Tag("RNAM")) : FFormKey(); };
 	V.RegisterNative(TEXT("ActorBase"), TEXT("GetRace"), [this, Self, RaceOf](FNativeCall& C) { C.Result = FormValue(RaceOf(Self(C)), TEXT("Race")); });
-	V.RegisterNative(Actor, TEXT("GetRace"), [this, Self, BaseOf, RaceOf](FNativeCall& C) { C.Result = FormValue(RaceOf(BaseOf(Self(C))), TEXT("Race")); });
+	// (SetRace's, else its base's.)
+	V.RegisterNative(Actor, TEXT("GetRace"), [this, Self, BaseOf, RaceOf](FNativeCall& C)
+	{
+		const TMap<FFormKey, FFormKey>* Set = State->RefForms.Find(TEXT("Race"));
+		const FFormKey* Race = Set ? Set->Find(Self(C)) : nullptr;
+		C.Result = FormValue(Race ? *Race : RaceOf(BaseOf(Self(C))), TEXT("Race"));
+	});
 	V.RegisterNative(Actor, TEXT("SetEssential"), [this, Self, Bool](FNativeCall& C) { if (Bool(C, 0, true)) State->Essential.Add(Self(C)); else State->Essential.Remove(Self(C)); });
 	V.RegisterNative(Actor, TEXT("SetProtected"), [this, Self, Bool](FNativeCall& C) { if (Bool(C, 0, true)) State->Protected.Add(Self(C)); else State->Protected.Remove(Self(C)); });
 	V.RegisterNative(Actor, TEXT("WornHasKeyword"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });

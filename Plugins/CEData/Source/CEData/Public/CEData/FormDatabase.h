@@ -54,6 +54,8 @@ public:
 
 	/** Reads the winning record of a form. A placed reference comes with its swapped base (SetBaseObjectSwapper). */
 	bool Read(const FFormKey& Form, FRecordData& Out, FString& OutError) const;
+	/** Every version of a form kept (in load order: forms with partial overrides, locations), else just the winning one. */
+	TArray<FRecordData> ReadAllVersions(const FFormKey& Form) const;
 	/** Base Object Swapper rules every placed reference read goes through (set once, while loading). */
 	void SetBaseObjectSwapper(TSharedPtr<const class FBaseObjectSwapper> Swapper) { BaseSwapper = MoveTemp(Swapper); }
 	/** Something every record read goes through, after the ones added before it (added while loading). */
