@@ -269,6 +269,9 @@ public:
 	 * shapes. Kept. Null when the model isn't one that's grown (or lies down, or is tiny).
 	 */
 	UStaticMesh* GetGrownPlant(uint32 BaseType, const FString& MeshPath, UStaticMesh* Original, uint32 Seed);
+	/** Ground grass (CEGroundGrass.cpp): a clump of Unreal-grown blades the size of the grass's model, coloured by
+	 *  its kind; a few variants (Variant) differ in shape and shade. Kept. */
+	UStaticMesh* GetGrassClump(const struct FGrassInfo& Grass, int32 Variant);
 	/** How a built mesh's collision was decided (Havok layers, solid or not), for the inspect command. */
 	FString DescribeCollision(const FString& MeshPath) const { const FString* Found = CollisionNotes.Find(MeshPath); return Found ? *Found : FString(TEXT("not built")); }
 	/** The moving parts of a mesh with Open/Close animations (doors, container lids); null for static meshes. */
@@ -497,6 +500,8 @@ public:
 	bool IsWindMesh(const UStaticMesh* Mesh) const { return WindMeshes.Contains(Mesh); }
 private:
 	TSet<TObjectKey<UStaticMesh>> WindMeshes;
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<UStaticMesh>> GrassClumps;
 	/** Grown plants by model path, one per shape; their painted leaf materials by kind and colours; painted bark. */
 	UPROPERTY(Transient)
 	TMap<FString, FCEGrownPlantList> GrownPlants;

@@ -53,8 +53,31 @@ struct CEDATA_API FLandTexture
 	FString Material;
 };
 
+/** A grass (GRAS): what a land texture scatters over the ground where it's painted (its LTEX GNAM list). */
+struct CEDATA_API FGrassInfo
+{
+	FFormKey Form;
+	FString EditorId;
+	/** Its model ("meshes/..."). */
+	FString Model;
+	/** OBND, game units. */
+	FVector3f BoundsMin = FVector3f::ZeroVector, BoundsMax = FVector3f::ZeroVector;
+	/** DATA: density (0..100), slope limits (degrees), water distance (units) and its rule (0..7: above/below/either,
+	 *  at least/at most), position jitter (units), height and colour variation (fractions), wave period, flags
+	 *  (0x1 vertex lighting, 0x2 uniform scaling, 0x4 fit to slope). */
+	uint8 Density = 30, MinSlope = 0, MaxSlope = 90;
+	uint16 UnitsFromWater = 0;
+	uint32 WaterRule = 0;
+	float PositionRange = 32.f, HeightRange = 0.2f, ColorRange = 0.5f, WavePeriod = 10.f;
+	uint8 Flags = 0;
+};
+
 namespace CEData
 {
+	/** Decodes a GRAS record. */
+	CEDATA_API bool DecodeGrass(const FRecordData& Record, FGrassInfo& Out);
+	/** A land texture's grasses (LTEX GNAM), in order. */
+	CEDATA_API TArray<FFormKey> ReadLandTextureGrasses(const FFormDatabase& Database, const FFormKey& LandTexture);
 	CEDATA_API bool DecodeLand(const FRecordData& Record, FLandData& Out);
 	/**
 	 * Water depth over each land point (FLandData::Size squared, game units): WaterHeight minus the ground, negative

@@ -501,6 +501,7 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 	if (WorldForm.IsNull())
 	{
 		HideVolumetricFog();
+		if (GrassComponents.Num()) ClearGroundGrass();
 		return;
 	}
 	const APlayerController* Controller = GetWorld()->GetFirstPlayerController();
@@ -509,6 +510,7 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 		return;
 	}
 	ApplySky(Controller->PlayerCameraManager->GetCameraLocation());
+	UpdateGroundGrass(Controller->PlayerCameraManager->GetCameraLocation());
 	UpdateSunWater(Controller->PlayerCameraManager->GetCameraLocation());
 	const float HitchMs = CVarHitchLog.GetValueOnGameThread();
 	if (HitchMs > 0.f && !Focus && DeltaSeconds * 1000.f > HitchMs && GetWorld()->GetTimeSeconds() > 2.0)

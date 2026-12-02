@@ -4,6 +4,7 @@
 #include "CEData/FormDatabase.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
+#include "CEData/RenderRecords.h"
 
 using CEData::MakeTag;
 
@@ -159,4 +160,43 @@ bool CEData::IsWaterQuadWet(const TArray<float>& Depths, int32 Row, int32 Column
 	}
 	const int32 i = Row * N + Column;
 	return FMath::Max(FMath::Max(Depths[i], Depths[i + 1]), FMath::Max(Depths[i + N], Depths[i + N + 1])) > -Margin;
+}
+
+bool CEData::DecodeGrass(const FRecordData& R, FGrassInfo& Out)
+{
+	if (R.Type != MakeTag("GRAS")) return false;
+	Out = FGrassInfo();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	const FString Model = R.GetString(MakeTag("MODL"));
+	Out.Model = Model.IsEmpty() ? FString() : MeshDataPath(Model);
+	int16 B[6] = { 0, 0, 0, 0, 0, 0 };
+	for (int32 i = 0; i < 6; ++i) R.Read(MakeTag("OBND"), i * 2, B[i]);
+	Out.BoundsMin = FVector3f(B[0], B[1], B[2]);
+	Out.BoundsMax = FVector3f(B[3], B[4], B[5]);
+	const uint32 Data = MakeTag("DATA");
+	R.Read(Data, 0, Out.Density);
+	R.Read(Data, 1, Out.MinSlope);
+	R.Read(Data, 2, Out.MaxSlope);
+	R.Read(Data, 4, Out.UnitsFromWater);
+	R.Read(Data, 8, Out.WaterRule);
+	R.Read(Data, 12, Out.PositionRange);
+	R.Read(Data, 16, Out.HeightRange);
+	R.Read(Data, 20, Out.ColorRange);
+	R.Read(Data, 24, Out.WavePeriod);
+	R.Read(Data, 28, Out.Flags);
+	return true;
+}
+
+TArray<FFormKey> CEData::ReadLandTextureGrasses(const FFormDatabase& Database, const FFormKey& LandTexture)
+{
+	TArray<FFormKey> Out;
+	FRecordData Ltex;
+	FString Error;
+	if (LandTexture.IsNull() || !Database.Read(LandTexture, Ltex, Error) || Ltex.Type != MakeTag("LTEX")) return Out;
+	for (int32 i = 0; i < Ltex.Count(MakeTag("GNAM")); ++i)
+	{
+		uint32 Id = 0;
+		if (Ltex.Read(MakeTag("GNAM"), 0, Id, i) && Id) Out.Add(Ltex.ResolveFormId(Id));
+	}
+	return Out;
 }

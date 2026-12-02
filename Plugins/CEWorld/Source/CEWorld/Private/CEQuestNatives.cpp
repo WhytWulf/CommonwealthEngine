@@ -399,14 +399,14 @@ bool UCEScriptSubsystem::StartQuest(const FFormKey& Quest)
 
 static FString DescribePropertyValue(const FScriptPropertyValue& V)
 {
-	using EType = FScriptPropertyValue::EType;
+	using EPropType = FScriptPropertyValue::EType;
 	switch (V.Type)
 	{
-	case EType::Object: return V.Alias >= 0 ? FString::Printf(TEXT("%s.alias%d"), *V.Form.ToString(), V.Alias) : V.Form.ToString();
-	case EType::String: return TEXT("'") + V.String + TEXT("'");
-	case EType::Int: return FString::FromInt(V.Int);
-	case EType::Float: return FString::SanitizeFloat(V.Float);
-	case EType::Bool: return V.Bool ? TEXT("true") : TEXT("false");
+	case EPropType::Object: return V.Alias >= 0 ? FString::Printf(TEXT("%s.alias%d"), *V.Form.ToString(), V.Alias) : V.Form.ToString();
+	case EPropType::String: return TEXT("'") + V.String + TEXT("'");
+	case EPropType::Int: return FString::FromInt(V.Int);
+	case EPropType::Float: return FString::SanitizeFloat(V.Float);
+	case EPropType::Bool: return V.Bool ? TEXT("true") : TEXT("false");
 	default:
 	{
 		if (!FScriptPropertyValue::IsArray(V.Type)) return TEXT("?");

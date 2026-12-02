@@ -140,6 +140,8 @@ public:
 	TArray<FBox> GetDoorBoxes() const;
 	/** The cell's terrain (exteriors; null indoors). */
 	UPrimitiveComponent* GetLandscape() const { return Landscape; }
+	/** What its ground grows (exterior cells with grass; null otherwise). */
+	TSharedPtr<const struct FCEGroundCover> GetGroundCover() const { return GroundCover; }
 	/** A door's (or any animated object's) moving pieces, for an actor to pass through as it walks the doorway. */
 	TArray<UPrimitiveComponent*> GetAnimatedComponents(const FFormKey& Reference) const;
 	/** Whether this cell has the reference as an animated object (moving parts). */
@@ -330,6 +332,7 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMeshComponent> Landscape;
+	TSharedPtr<const struct FCEGroundCover> GroundCover;
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMeshComponent> Water;
 	/** World Z of the water surface (cm), when the cell has water. */

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CEGroundGrass.h"
 #include "CEWorld/CEAssetCache.h"
 #include "RHI.h"
 #include "CEWorld/CEPrintsSubsystem.h"
@@ -454,6 +455,8 @@ struct FCECellPrep
 	FIntPoint Grid = FIntPoint::ZeroValue;
 	float DefaultLandHeight = 0.f;
 	FLandData Land;
+	/** Each land texture's grasses (ground grass, CEGroundGrass.cpp). */
+	TMap<FFormKey, TArray<FGrassInfo>> Grasses;
 	bool bHasWater = false;
 	float WaterHeight = 0.f;
 	FWaterType Water;
@@ -544,6 +547,25 @@ TSharedRef<FCECellPrep> ACECellActor::PrepareCell(const TSharedRef<const FCEGame
 			const TPair<FString, FString> Paths = Cache.ReadLandTexturePaths(Texture);
 			LandColor.Add(Paths.Key);
 			LandNormal.Add(Paths.Value);
+		}
+		// Ground grass: each texture's grasses; the game's models it uses load with the cell's.
+		if (const int32 GrassStyle = CEWorld::GroundGrassStyle(); GrassStyle > 0)
+		{
+			for (const FFormKey& Texture : LandTextures)
+			{
+				TArray<FGrassInfo> Found;
+				for (const FFormKey& G : CEData::ReadLandTextureGrasses(Data->GetDatabase(), Texture))
+				{
+					FRecordData GrassRecord;
+					FString GrassError;
+					FGrassInfo Info;
+					if (!Data->GetDatabase().Read(G, GrassRecord, GrassError) || !CEData::DecodeGrass(GrassRecord, Info)) continue;
+					Info.Form = G;
+					if (!Info.Model.IsEmpty() && (GrassStyle == 2 || !CEWorld::IsGrassBlades(Info))) MeshPaths.AddUnique(Info.Model);
+					Found.Add(MoveTemp(Info));
+				}
+				if (Found.Num()) Prep->Grasses.Add(Texture, MoveTemp(Found));
+			}
 		}
 		// Water: the cell's own height and type, or the worldspace's.
 		const FCellInfo& Info = Prep->List.Cell;
@@ -1252,6 +1274,18 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Landscape->RegisterComponent();
 			Bounds += Landscape->Bounds.GetBox();
 		}
+	}
+	// What the ground grows (ground grass, built near the player by the exterior).
+	if (Prep.bExterior && Prep.bHasGrid && Prep.Grasses.Num())
+	{
+		TSharedPtr<FCEGroundCover> Cover = MakeShared<FCEGroundCover>();
+		Cover->Land = Prep.Land;
+		Cover->DefaultHeight = Prep.DefaultLandHeight;
+		Cover->Grid = Grid;
+		Cover->bWater = Prep.bHasWater;
+		Cover->WaterHeight = Prep.WaterHeight;
+		Cover->Grasses = Prep.Grasses;
+		GroundCover = Cover;
 	}
 	// Water: the land grid at the water height, with the depth at each point (waves calm and foam gathers towards
 	// the shore); dry quads are left out and the terrain hides the rest where the ground is higher.

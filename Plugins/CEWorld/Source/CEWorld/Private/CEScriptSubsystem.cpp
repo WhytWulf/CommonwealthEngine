@@ -192,10 +192,10 @@ FFormKey UCEScriptSubsystem::FormOf(const TSharedPtr<FScriptInstance>& Instance)
 
 FScriptValue UCEScriptSubsystem::ToValue(const FScriptPropertyValue& V, FName Type)
 {
-	using EType = FScriptPropertyValue::EType;
+	using EPropType = FScriptPropertyValue::EType;
 	switch (V.Type)
 	{
-	case EType::Object:
+	case EPropType::Object:
 		if (V.Form.IsNull()) return FScriptValue();
 		// A quest alias (Form is the quest).
 		if (V.Alias >= 0 && State)
@@ -205,13 +205,13 @@ FScriptValue UCEScriptSubsystem::ToValue(const FScriptPropertyValue& V, FName Ty
 		}
 		if (V.Alias >= 0) return FScriptValue();
 		return FormValue(V.Form, Type);
-	case EType::String: return FScriptValue::MakeString(V.String);
-	case EType::Int: return FScriptValue::MakeInt(V.Int);
-	case EType::Float: return FScriptValue::MakeFloat(V.Float);
-	case EType::Bool: return FScriptValue::MakeBool(V.Bool);
+	case EPropType::String: return FScriptValue::MakeString(V.String);
+	case EPropType::Int: return FScriptValue::MakeInt(V.Int);
+	case EPropType::Float: return FScriptValue::MakeFloat(V.Float);
+	case EPropType::Bool: return FScriptValue::MakeBool(V.Bool);
 	default: break;
 	}
-	if (V.Type == EType::Struct)
+	if (V.Type == EPropType::Struct)
 	{
 		// A struct property (Script#Struct): a new struct with the record's members set over the script's defaults.
 		FScriptValue St = VM ? VM->NewStruct(Type) : FScriptValue();
@@ -225,7 +225,7 @@ FScriptValue UCEScriptSubsystem::ToValue(const FScriptPropertyValue& V, FName Ty
 		}
 		return St;
 	}
-	if (FScriptPropertyValue::IsArray(V.Type) && V.Type != EType::VariableArray)
+	if (FScriptPropertyValue::IsArray(V.Type) && V.Type != EPropType::VariableArray)
 	{
 		TSharedPtr<CEScript::FScriptArray> Array = MakeShared<CEScript::FScriptArray>();
 		const FString TypeString = Type.ToString();
