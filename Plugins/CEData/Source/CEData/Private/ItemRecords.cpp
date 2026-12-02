@@ -199,6 +199,16 @@ bool CEData::DecodeObjectMod(const FRecordData& R, FObjectModInfo& Out)
 	Out.EditorId = R.GetString(MakeTag("EDID"));
 	Out.Model = ItemModelPath(R, MakeTag("MODL"));
 	Out.bCollection = (R.Flags & 0x80) != 0; // the record's Mod Collection flag
+	Out.LooseMod = R.GetFormKey(MakeTag("LNAM"));
+	{
+		const TConstArrayView<uint8> Targets = R.Get(MakeTag("MNAM"));
+		for (int32 i = 0; i + 4 <= Targets.Num(); i += 4)
+		{
+			uint32 Id = 0;
+			FMemory::Memcpy(&Id, Targets.GetData() + i, 4);
+			if (Id) Out.TargetKeywords.Add(R.ResolveFormId(Id));
+		}
+	}
 	// DATA: include count, property count (u32), two bools, form type (u32), max rank, tier offset (u8), attach point,
 	// attach parent slots (u32 count + ids), items (u32 count + 8 bytes each), then includes of 7 bytes.
 	const TConstArrayView<uint8> B = R.Get(MakeTag("DATA"));
@@ -207,6 +217,11 @@ bool CEData::DecodeObjectMod(const FRecordData& R, FObjectModInfo& Out)
 	const uint32 Includes = U32(0);
 	if (const uint32 Point = U32(16)) Out.AttachPoint = R.ResolveFormId(Point);
 	int64 At = 20;
+	Out.FormType = U32(10);
+	for (uint32 i = 0, N = U32(At); i < N && At + 8 + i * 4 <= B.Num(); ++i)
+	{
+		if (const uint32 Slot = U32(At + 4 + i * 4)) Out.AttachParentSlots.Add(R.ResolveFormId(Slot));
+	}
 	At += 4 + int64(U32(At)) * 4;
 	At += 4 + int64(U32(At)) * 8;
 	for (uint32 i = 0; i < Includes && At + 7 <= B.Num(); ++i, At += 7)

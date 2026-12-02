@@ -193,6 +193,17 @@ namespace CEUI::As3
 			SetN(T, Geo(V).Rect, 0, RX(V, T) - DX); SetN(T, Geo(V).Rect, 1, RY(V, T) - DY); SetN(T, Geo(V).Rect, 2, RW(V, T) + 2 * DX); SetN(T, Geo(V).Rect, 3, RH(V, T) + 2 * DY);
 			return FValue();
 		});
+		Vm.DefineMethod(Rc, TEXT("inflatePoint"), [RX, RY, RW, RH](FVm& V, const FValue& T, FArgs A)
+		{
+			const double DX = Field(V, Arg(A, 0), TEXT("x")), DY = Field(V, Arg(A, 0), TEXT("y"));
+			SetN(T, Geo(V).Rect, 0, RX(V, T) - DX); SetN(T, Geo(V).Rect, 1, RY(V, T) - DY); SetN(T, Geo(V).Rect, 2, RW(V, T) + 2 * DX); SetN(T, Geo(V).Rect, 3, RH(V, T) + 2 * DY);
+			return FValue();
+		});
+		Vm.DefineMethod(Rc, TEXT("offsetPoint"), [RX, RY](FVm& V, const FValue& T, FArgs A)
+		{
+			SetN(T, Geo(V).Rect, 0, RX(V, T) + Field(V, Arg(A, 0), TEXT("x"))); SetN(T, Geo(V).Rect, 1, RY(V, T) + Field(V, Arg(A, 0), TEXT("y")));
+			return FValue();
+		});
 		Vm.DefineMethod(Rc, TEXT("equals"), [Box](FVm& V, const FValue& T, FArgs A) { return FValue::Bool(Box(V, T) == Box(V, Arg(A, 0))); });
 		Vm.DefineMethod(Rc, TEXT("toString"), [RX, RY, RW, RH](FVm& V, const FValue& T, FArgs)
 		{

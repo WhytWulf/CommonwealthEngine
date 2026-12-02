@@ -12,7 +12,7 @@
 namespace
 {
 	constexpr uint32 Magic = 0x47534543; // "CESG"
-	constexpr uint32 Version = 10;
+	constexpr uint32 Version = 11;
 	const TCHAR* Extension = TEXT(".cesave");
 
 	/** A USTRUCT by its properties (tagged: fields added later read as their defaults), names as text. */
@@ -55,6 +55,13 @@ void FCESavedCharacter::Serialize(FArchive& Ar, uint32 FileVersion)
 	}
 	if (FileVersion >= 9) Ar << OutfitPieces;
 	if (FileVersion >= 10) Ar << ReadNotes << MarkedNotes;
+	if (FileVersion >= 11)
+	{
+		int32 Modded = CraftedMods.Num();
+		Ar << Modded;
+		if (Ar.IsLoading()) CraftedMods.SetNum(FMath::Clamp(Modded, 0, 100000));
+		for (FCEItemMods& M : CraftedMods) SerializeStruct(Ar, M);
+	}
 }
 
 FString FCESaveHeader::Describe() const
@@ -250,6 +257,7 @@ void ACECharacter::SaveTo(FCESavedCharacter& Out) const
 		Out.Progression = Progression;
 		Out.bPipboyHidden = bPipboyHidden;
 		Out.ItemNames = ItemNames;
+		Out.CraftedMods = CraftedMods;
 		for (const FCEFormRef& N : ReadNotes) Out.ReadNotes.Add(N.ToKey());
 		for (const FCEFormRef& N : MarkedNotes) Out.MarkedNotes.Add(N.ToKey());
 	}
@@ -280,6 +288,7 @@ void ACECharacter::RestoreFrom(const FCESavedCharacter& In)
 	if (!IsNpc())
 	{
 		ItemNames = In.ItemNames;
+		RestoreCraftedMods(In.CraftedMods);
 		ReadNotes.Reset();
 		MarkedNotes.Reset();
 		for (const FFormKey& N : In.ReadNotes) ReadNotes.Add(FCEFormRef(N));

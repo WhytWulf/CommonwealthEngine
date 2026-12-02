@@ -268,6 +268,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, EquippedWeapon);
 	DOREPLIFETIME(ACECharacter, WeaponMods);
 	DOREPLIFETIME(ACECharacter, WeaponModsFor);
+	DOREPLIFETIME(ACECharacter, CraftedMods);
 	DOREPLIFETIME(ACECharacter, Rads);
 	DOREPLIFETIME(ACECharacter, bWeaponDrawn);
 	DOREPLIFETIME(ACECharacter, Health);

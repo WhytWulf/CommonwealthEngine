@@ -921,7 +921,13 @@ namespace CEUI::As3
 	FValue FVm::Construct(const FValue& ClassValue, TArrayView<const FValue> Args)
 	{
 		FObject* Obj = ClassValue.AsObject();
-		if (Obj && Obj->Kind == EKind::Class) return FValue::Object(Construct(static_cast<FClass*>(Obj), Args));
+		if (Obj && Obj->Kind == EKind::Class)
+		{
+			// new String() / Number / Boolean / int / uint: the value itself, as the converter makes it ("", 0, false).
+			FClass* C = static_cast<FClass*>(Obj);
+			if (C->Call && C->Primitive != ESlotType::Object && C->Primitive != ESlotType::Any) return ImplPtr->Invoke(C->Call, FValue::Object(C), Args);
+			return FValue::Object(Construct(C, Args));
+		}
 		if (Obj && Obj->Kind == EKind::Function)
 		{
 			// new on a plain function: an object it initializes.

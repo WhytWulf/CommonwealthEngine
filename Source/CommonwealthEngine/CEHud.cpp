@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEHud.h"
+#include "CEWorld/CEModCrafting.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEWeaponModel.h"
 #include "CECrime.h"
@@ -269,6 +270,7 @@ bool FCEHud::UpdateRollover()
 			{
 				const uint32 Type = Ws->TypeOf(Item->Base);
 				if (Type == CEData::MakeTag("DOOR") && Ws->IsDoorOpen(Reference).IsSet()) Verb = Ws->IsDoorOpen(Reference).GetValue() ? TEXT("Close") : TEXT("Open");
+				else if (Type == CEData::MakeTag("FURN") && CEModCrafting::BenchType(*Data, Item->Base) != CEModCrafting::EBench::None) Verb = Library->Translate(TEXT("$Activate"));
 				else if (Type == CEData::MakeTag("FURN") && !IsFurnitureTaken(PC, Reference)) Verb = Library->Translate(TEXT("$Sit"));
 				else if (Type == CEData::MakeTag("CONT")) Verb = Library->Translate(TEXT("$Search"));
 				else if (Type == CEData::MakeTag("ACTI")) Verb = Library->Translate(TEXT("$Activate"));
@@ -291,6 +293,7 @@ bool FCEHud::UpdateRollover()
 				using CEData::MakeTag;
 				if (Type == MakeTag("DOOR")) Verb = TEXT("Open");
 				else if (Type == MakeTag("CONT")) Verb = Library->Translate(TEXT("$Search"));
+				else if (Type == MakeTag("FURN") && CEModCrafting::BenchType(*Data, Base) != CEModCrafting::EBench::None) Verb = Library->Translate(TEXT("$Activate"));
 				else if (Type == MakeTag("FURN") && !IsFurnitureTaken(PC, Reference)) Verb = Library->Translate(TEXT("$Sit"));
 				else if (Type == MakeTag("ACTI") || Type == MakeTag("TERM")) Verb = Library->Translate(TEXT("$Activate"));
 				else if (Type == MakeTag("WEAP") || Type == MakeTag("ARMO") || Type == MakeTag("ALCH") || Type == MakeTag("AMMO") || Type == MakeTag("MISC")

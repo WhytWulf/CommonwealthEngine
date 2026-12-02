@@ -261,7 +261,8 @@ TArray<FString> ACECharacter::WeaponKeywords()
 
 TArray<FFormKey> ACECharacter::GetAttachedWeaponMods() const
 {
-	TArray<FFormKey> Out;
+	// What workbenches fitted first, then the console's (attachmod), then scripts' (each over the one before).
+	TArray<FFormKey> Out = CraftedModsOf(EquippedWeapon.ToKey());
 	if (!WeaponModsFor.ToKey().IsNull() && WeaponModsFor.ToKey() == EquippedWeapon.ToKey())
 	{
 		for (const FCEFormRef& Mod : WeaponMods) Out.Add(Mod.ToKey());
@@ -278,7 +279,37 @@ TArray<FFormKey> ACECharacter::ItemModsOf(const FFormKey& Item) const
 {
 	if (!Item.IsNull() && Item == EquippedWeapon.ToKey()) return GetAttachedWeaponMods();
 	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
-	return Scripts ? Scripts->GetItemMods(GetScriptReference(), Item) : TArray<FFormKey>();
+	TArray<FFormKey> Out = CraftedModsOf(Item);
+	if (Scripts) for (const FFormKey& Mod : Scripts->GetItemMods(GetScriptReference(), Item)) Out.AddUnique(Mod);
+	return Out;
+}
+
+TArray<FFormKey> ACECharacter::CraftedModsOf(const FFormKey& Item) const
+{
+	TArray<FFormKey> Out;
+	if (Item.IsNull()) return Out;
+	for (const FCEItemMods& Set : CraftedMods)
+	{
+		if (Set.Item.ToKey() != Item) continue;
+		for (const FCEFormRef& Mod : Set.Mods) Out.Add(Mod.ToKey());
+		break;
+	}
+	return Out;
+}
+
+void ACECharacter::SetCraftedMods(const FFormKey& Item, TConstArrayView<FFormKey> Mods)
+{
+	if (!HasAuthority() || Item.IsNull()) return;
+	// (Kinds of item no longer carried lose theirs.)
+	CraftedMods.RemoveAll([this, &Item](const FCEItemMods& Set) { return Set.Item.ToKey() == Item || CEWorld::InventoryCount(Inventory, Set.Item.ToKey()) <= 0; });
+	if (Mods.Num())
+	{
+		FCEItemMods& Set = CraftedMods.AddDefaulted_GetRef();
+		Set.Item = FCEFormRef(Item);
+		for (const FFormKey& Mod : Mods) Set.Mods.Add(FCEFormRef(Mod));
+	}
+	bWeaponDirty = true;
+	++InventoryRevision;
 }
 
 const CEWorld::FCEEquipmentEffects& ACECharacter::GetEquipmentEffects() const
@@ -288,6 +319,7 @@ const CEWorld::FCEEquipmentEffects& ACECharacter::GetEquipmentEffects() const
 		^ uint64(GetTypeHash(Appearance.Worn.Num()));
 	// (And the workbench's mods on its weapon, and what it wears.)
 	for (const FCEFormRef& Mod : WeaponMods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey());
+	for (const FCEItemMods& Set : CraftedMods) for (const FCEFormRef& Mod : Set.Mods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey()) + GetTypeHash(Set.Item.ToKey());
 	for (const FCEFormRef& Worn : Appearance.Worn) Key = Key * 1099511628211ull + GetTypeHash(Worn.ToKey());
 	if (EquipmentCache && EquipmentCacheKey == Key) return *EquipmentCache;
 	EquipmentCache = MakeShared<CEWorld::FCEEquipmentEffects>();

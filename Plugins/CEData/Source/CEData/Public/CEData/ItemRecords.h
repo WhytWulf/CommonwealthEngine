@@ -238,6 +238,14 @@ struct CEDATA_API FObjectModInfo
 	/** A mod collection: Includes are alternatives (one of them applies), not additions. */
 	bool bCollection = false;
 	FFormKey AttachPoint;
+	/** The slots it opens for further mods (attach parent slot keywords, as an item's APPR). */
+	TArray<FFormKey> AttachParentSlots;
+	/** What it's for (DATA form type: WEAP, ARMO, NPC_; 0 none). */
+	uint32 FormType = 0;
+	/** The items it fits: any having one of these keywords (MNAM). */
+	TArray<FFormKey> TargetKeywords;
+	/** Its loose mod: the item taking it off gives back and fitting it uses up (LNAM). */
+	FFormKey LooseMod;
 	TArray<FInclude> Includes;
 	/** What it changes on the item (DATA properties): a property id (weapons: 52 AttackSound, 53 AttackSound2D, 54
 	 *  AttackLoop, 55 AttackFailSound, 57 EquipSound, 58 UnEquipSound, 61 Ammo...), how, and the value. Form values are

@@ -41,6 +41,8 @@ struct FCESavedCharacter
 	TArray<FFormKey> OutfitPieces;
 	/** Players: notes read and marked (from version 10). */
 	TArray<FFormKey> ReadNotes, MarkedNotes;
+	/** Players: mods fitted at workbenches (from version 11). */
+	TArray<FCEItemMods> CraftedMods;
 	/**
 	 * Not saved: whether a restore puts it back where it was. A save's characters are; NPCs remembered as their cell
 	 * unloaded only if dead (the living go back to their placements, or where scripts moved them).

@@ -1124,6 +1124,11 @@ public:
 	UPROPERTY(Replicated)
 	TArray<FCEGivenName> ItemNames;
 	FString ItemNameOf(const FFormKey& Item) const;
+	/** Workbench mods: what's been fitted to a kind of item (over its defaults), and (server) setting them. */
+	TArray<FFormKey> CraftedModsOf(const FFormKey& Item) const;
+	void SetCraftedMods(const FFormKey& Item, TConstArrayView<FFormKey> Mods);
+	const TArray<FCEItemMods>& GetCraftedMods() const { return CraftedMods; }
+	void RestoreCraftedMods(const TArray<FCEItemMods>& Mods) { CraftedMods = Mods; bWeaponDirty = true; ++InventoryRevision; }
 	/** What the Pip-Boy's lists show changed: the inventory, item names, notes' read states. */
 	int32 GetPipRevision() const
 	{
@@ -1157,6 +1162,9 @@ private:
 	TArray<FCEFormRef> WeaponMods;
 	UPROPERTY(ReplicatedUsing = OnRep_Weapon)
 	FCEFormRef WeaponModsFor;
+	/** Mods fitted at workbenches, by kind of item (CEModBench.cpp; saved). */
+	UPROPERTY(ReplicatedUsing = OnRep_Weapon)
+	TArray<FCEItemMods> CraftedMods;
 	UFUNCTION()
 	void OnRep_Inventory() { ++InventoryRevision; }
 	UFUNCTION()

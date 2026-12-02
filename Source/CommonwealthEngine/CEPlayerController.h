@@ -293,6 +293,26 @@ public:
 	UFUNCTION(Exec)
 	void waitaccept(int32 Hours = -1);
 
+	// ---------------------------------------------------------------- weapon and armour workbenches (CEModBench.cpp)
+	/** Server: the player uses furniture Base (placed as Reference at Where): a weapons or armour workbench opens its
+	 *  menu (true); anything else is left to the caller. */
+	bool StartModBench(const FFormKey& Reference, const FFormKey& Base, const FVector& Where);
+	/** Server -> client: a workbench's menu (an id per opening; 0 closes it): its type (WBDT), the components its
+	 *  settlement's workbench holds, and the mods the player can't make yet with what each needs (perks). */
+	UFUNCTION(Client, Reliable)
+	void ClientShowModBench(int32 Session, uint8 Bench, const TArray<FCEInventoryItem>& Stock, const TArray<FCEFormRef>& Locked, const TArray<FString>& LockedNeeds);
+	/** Client -> server: fit Mod to the player's Item (made from its recipe, or its loose mod used). */
+	UFUNCTION(Server, Reliable)
+	void ServerCraftMod(int32 Session, FCEFormRef Item, FCEFormRef Mod);
+	UFUNCTION(Server, Reliable)
+	void ServerEndModBench(int32 Session);
+	/** Debug: a weapons (0) or armour (1) workbench's menu, anywhere. */
+	UFUNCTION(Exec)
+	void modbench(int32 bArmor = 0);
+	/** Debug: the open workbench menu: "item i", "slot i", "mod i" select; "build", "close"; "dump" logs it all. */
+	UFUNCTION(Exec)
+	void modbenchkey(const FString& Action, int32 Index = 0);
+
 	// ---------------------------------------------------------------- bartering (CEBarter.cpp)
 	/** Server: trading with Vendor from its vendor faction's chest (Actor.ShowBarterMenu). */
 	bool StartBarter(const FFormKey& Vendor, const FFormKey& Faction);
@@ -869,6 +889,31 @@ private:
 	bool bRestSleeping = false;
 	int32 RestHoursLeft = 0, RestHoursDone = 0;
 	FTimerHandle RestTimer;
+	// Workbenches: the server's side...
+	void SendModBench();
+	int32 ModBenchSession = 0;
+	FFormKey ModBenchReference, ModBenchWorkbench;
+	FVector ModBenchWhere = FVector::ZeroVector;
+	uint8 ModBenchType = 0;
+	// ... and the client's: the menu, and where it is in it.
+	void OpenModMenu();
+	void RefreshModMenu();
+	void ModMenuSelectItem(int32 Index);
+	void ModMenuFillMods(int32 SlotIndex);
+	void ModMenuFillRequirements();
+	bool ModMenuCanBuild() const;
+	void ModMenuBuild();
+	void ModMenuEnsureSelection();
+	void CloseModMenu(bool bTellServer);
+	int32 ShownModBench = 0;
+	uint8 ShownModBenchType = 0;
+	TMap<FFormKey, int32> ModBenchStock;
+	TMap<FFormKey, FString> ModBenchLocked;
+	TArray<FFormKey> ModMenuItems;
+	int32 ModMenuItem = INDEX_NONE, ModMenuSlot = INDEX_NONE, ModMenuMod = INDEX_NONE;
+	double ModMenuInventoryMode = 0.0;
+	TArray<FFormKey> ModMenuSlotPoints;
+	TArray<FFormKey> ModMenuOptions;
 	void OpenBarterMenu();
 	void RefreshBarterMenu();
 	void BarterTransfer(int32 Index, int32 Count, bool bFromVendor);

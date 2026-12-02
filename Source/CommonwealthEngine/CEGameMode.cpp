@@ -1531,6 +1531,8 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 			}
 			if (Type == CEData::MakeTag("FURN"))
 			{
+				// A weapons or armour workbench: its menu.
+				if (ACEPlayerController* Crafter = Cast<ACEPlayerController>(Who); Crafter && Crafter->StartModBench(Built, Item->Base, CEWorld::ToUnrealPosition(Item->Placement.Position))) return;
 				ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr;
 				for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
 				{
@@ -1653,6 +1655,7 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 	}
 	if (!Result.FurnitureBase.IsNull())
 	{
+		if (ACEPlayerController* Crafter = Cast<ACEPlayerController>(Who); Crafter && Crafter->StartModBench(Result.Reference, Result.FurnitureBase, Result.FurnitureTransform.GetLocation())) return;
 		ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr;
 		const ACECharacter* Taken = nullptr;
 		for (TActorIterator<ACECharacter> It(GetWorld()); It && !Result.Reference.IsNull() && !Taken; ++It)

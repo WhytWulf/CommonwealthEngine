@@ -32,6 +32,18 @@ struct CEWORLD_API FCEGivenName
 	FString Name;
 };
 
+/** The mods a player fitted to a kind of item they carry at a workbench (over its default mods, by attach point). */
+USTRUCT()
+struct CEWORLD_API FCEItemMods
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCEFormRef Item;
+	UPROPERTY()
+	TArray<FCEFormRef> Mods;
+};
+
 namespace CEWorld
 {
 	/** Adds Count of Item; returns how many there are now. */
