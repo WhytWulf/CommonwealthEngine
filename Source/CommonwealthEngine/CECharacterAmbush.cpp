@@ -70,7 +70,7 @@ namespace
 
 int32 ACECharacter::PartySize() const
 {
-	if (!FCESettings::Get().bPartyScaling) return 1;
+	if (!FCEGameModifiers::Of(GetWorld()).bPartyScaling) return 1;
 	if (const int32 Forced = CVarPartySize.GetValueOnGameThread(); Forced > 0) return Forced;
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (Now - PartyAt < 2.0) return PartyCached;
@@ -91,7 +91,7 @@ float ACECharacter::PartyDamageScale() const
 
 bool ACECharacter::IsAmbusher() const
 {
-	if (!IsNpc() || !CVarAmbush.GetValueOnGameThread() || !FCESettings::Get().bCreatureAmbush || IsTactician()) return false;
+	if (!IsNpc() || !CVarAmbush.GetValueOnGameThread() || !FCEGameModifiers::Of(GetWorld()).bCreatureAmbush || IsTactician()) return false;
 	// Those with a gun or a spit keep to its range instead.
 	if (Tactics.bHasRanged) return false;
 	if (Ambusher >= 0) return Ambusher != 0;

@@ -205,7 +205,7 @@ void UCEDestructionSystem::DamageInRadius(const FVector& At, float Inner, float 
 	}
 	// Breakable props too, thrown away from it.
 	TArray<TTuple<FFormKey, float, FVector>> PropHits;
-	if (FCESettings::Get().bBreakableProps)
+	if (FCEGameModifiers::Of(World).bBreakableProps)
 	{
 		for (TActorIterator<ACECellActor> It(World); It; ++It)
 		{

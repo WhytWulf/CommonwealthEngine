@@ -5,6 +5,7 @@
 #include "GameFramework/GameStateBase.h"
 #include "CEData/FormKey.h"
 #include "CEWorld/CEInventory.h"
+#include "CEGameModifiers.h"
 #include "Net/Serialization/FastArraySerializer.h"
 #include "CEGameState.generated.h"
 
@@ -290,6 +291,10 @@ public:
 	/** How far anyone sees outside now, game units (the Fog Gloom setting's fog); unlimited otherwise and indoors. */
 	float GetSightLimit() const { return SightLimit; }
 	void SetWorldWeather(uint8 Mode);
+	/** The rules this game was started with (the New Game screen's; the host's in multiplayer). */
+	const FCEGameModifiers& GetModifiers() const { return Modifiers; }
+	/** Server: a new game's rules, or a loaded game's. */
+	void SetModifiers(const FCEGameModifiers& To);
 	/** "10:32, weather CommonwealthClear (fading in 40%), timescale 20". */
 	FString DescribeSky() const;
 
@@ -397,6 +402,8 @@ private:
 
 	UPROPERTY(Replicated)
 	FCENetSky Sky;
+	UPROPERTY(Replicated)
+	FCEGameModifiers Modifiers;
 
 	UPROPERTY(Replicated)
 	FCENetWorkshop WorkshopBuilt;

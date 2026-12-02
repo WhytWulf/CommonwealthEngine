@@ -54,7 +54,7 @@ void ACEGameMode::TickReinforcements()
 		UE_LOG(LogCommonwealth, Log, TEXT("Reinforcements: %s gone (no player near)"), *Ref.ToString());
 	}
 	for (auto It = Reinforced.CreateIterator(); It; ++It) if (!It->IsValid()) It.RemoveCurrent();
-	if (!FCESettings::Get().bPartyScaling || CVarMaxReinforcements.GetValueOnGameThread() <= 0) return;
+	if (!FCEGameModifiers::Of(GetWorld()).bPartyScaling || CVarMaxReinforcements.GetValueOnGameThread() <= 0) return;
 
 	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
 	{

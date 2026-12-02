@@ -62,10 +62,9 @@ void ACEGameState::BeginPlay()
 	{
 		StartWorkshopReplication();
 		StartWorldReplication();
-		// A new game takes the host's world weather setting (a loaded one, what it was saved with: RestoreSky).
-		Sky.WorldWeather = FCESettings::Get().WorldWeather;
-		FString WorldWeather;
-		if (FParse::Value(FCommandLine::Get(), TEXT("CEWorldWeather="), WorldWeather)) Sky.WorldWeather = uint8(ParseWorldWeather(WorldWeather.ToLower()));
+		// A new game's rules until a game starts (ACEGameMode::NewGame) or loads (what it was saved with).
+		Modifiers = FCEGameModifiers::ForNewGame();
+		Sky.WorldWeather = Modifiers.WorldWeather;
 		float Value;
 		if (FParse::Value(FCommandLine::Get(), TEXT("CEHour="), Value))
 		{
@@ -123,9 +122,41 @@ void ACEGameState::SetWorldWeather(uint8 Mode)
 {
 	if (!HasAuthority()) return;
 	Mode = Mode < uint8(ECEWorldWeather::Num) ? Mode : 0;
+	Modifiers.WorldWeather = Mode;
 	if (Sky.WorldWeather == Mode) return;
 	Sky.WorldWeather = Mode;
 	UE_LOG(LogCommonwealth, Log, TEXT("World weather: %s"), WorldWeatherName(ECEWorldWeather(Mode)));
+}
+
+void ACEGameState::SetModifiers(const FCEGameModifiers& To)
+{
+	if (!HasAuthority()) return;
+	Modifiers = To;
+	Modifiers.WorldWeather = Sky.WorldWeather;
+	SetWorldWeather(To.WorldWeather);
+	UE_LOG(LogCommonwealth, Log, TEXT("Game modifiers: %s"), *Modifiers.Describe());
+}
+
+const FCEGameModifiers& FCEGameModifiers::Of(const UWorld* World)
+{
+	const ACEGameState* State = World ? World->GetGameState<ACEGameState>() : nullptr;
+	return State ? State->GetModifiers() : FCESettings::Get().NewGame;
+}
+
+FCEGameModifiers FCEGameModifiers::ForNewGame()
+{
+	FCEGameModifiers Out = FCESettings::Get().NewGame;
+	FString WorldWeather;
+	if (FParse::Value(FCommandLine::Get(), TEXT("CEWorldWeather="), WorldWeather)) Out.WorldWeather = uint8(ParseWorldWeather(WorldWeather.ToLower()));
+	return Out;
+}
+
+FString FCEGameModifiers::Describe() const
+{
+	static const TCHAR* Levels[] = { TEXT("the host's"), TEXT("the highest player's"), TEXT("the average") };
+	return FString::Printf(TEXT("weather %s, levels from %s, zones %s, breakable props %s, party scaling %s, creature ambushes %s"),
+		WorldWeatherName(ECEWorldWeather(WorldWeather)), Levels[FMath::Min<int32>(LevelsFrom, 2)], bZoneLevelsFollow ? TEXT("follow") : TEXT("locked"),
+		bBreakableProps ? TEXT("on") : TEXT("off"), bPartyScaling ? TEXT("on") : TEXT("off"), bCreatureAmbush ? TEXT("on") : TEXT("off"));
 }
 
 void ACEGameState::RestoreSky(float Hour, float TimeScale, const FFormKey& Weather)
@@ -470,6 +501,7 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, GivenNames);
 	DOREPLIFETIME(ACEGameState, Exterior);
 	DOREPLIFETIME(ACEGameState, Sky);
+	DOREPLIFETIME(ACEGameState, Modifiers);
 	DOREPLIFETIME(ACEGameState, WorkshopBuilt);
 	DOREPLIFETIME(ACEGameState, WorkshopScrapped);
 	DOREPLIFETIME(ACEGameState, WorldEnables);

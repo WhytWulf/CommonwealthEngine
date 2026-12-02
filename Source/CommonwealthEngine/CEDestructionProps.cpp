@@ -156,7 +156,7 @@ const TArray<ACECellActor::FPlacedObject>& UCEDestructionSystem::PropsOf(ACECell
 bool UCEDestructionSystem::DamageProp(const FFormKey& Reference, float Amount, const FVector& At, const FVector& Direction)
 {
 	UWorld* World = GetWorld();
-	if (!World || World->GetNetMode() == NM_Client || Amount <= 0.f || !FCESettings::Get().bBreakableProps) return false;
+	if (!World || World->GetNetMode() == NM_Client || Amount <= 0.f || !FCEGameModifiers::Of(World).bBreakableProps) return false;
 	ACECellActor* Cell = nullptr;
 	ACECellActor::FPlacedObject Placed;
 	if (!Find(Reference, Cell, Placed) || !IsPropBreakable(Placed)) return false;

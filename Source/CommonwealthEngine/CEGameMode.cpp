@@ -890,7 +890,11 @@ void ACEGameMode::StartPlay()
 void ACEGameMode::NewGame(const FString& CellName)
 {
 	Leveling.Zones.Reset(); // a new world: no place has been leveled yet
-	if (ACEGameState* State = GetGameState<ACEGameState>()) State->RestoreDoors({}); // nor any door touched
+	if (ACEGameState* State = GetGameState<ACEGameState>())
+	{
+		State->RestoreDoors({}); // nor any door touched
+		State->SetModifiers(FCEGameModifiers::ForNewGame()); // and the rules chosen for it (the New Game screen's)
+	}
 	if (CVarPrologue.GetValueOnGameThread() && CellName.IsEmpty())
 	{
 		if (!CellActor && !Exterior)

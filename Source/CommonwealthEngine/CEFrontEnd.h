@@ -25,7 +25,7 @@ class FCEFrontEnd
 {
 	friend class FCEWorkshopMode;
 public:
-	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue, Special, Container, Lockpick, Perks, Setup };
+	enum class EScreen : uint8 { None, MainMenu, CharGen, Pause, Multiplayer, Settings, PipBoy, Terminal, ModSettings, Load, Movie, Dialogue, Special, Container, Lockpick, Perks, Setup, NewGame };
 
 	explicit FCEFrontEnd(ACEPlayerController* InOwner) : Owner(InOwner) {}
 	/** Debug: select an item on INV (its page) and use it as E would. */
@@ -121,6 +121,10 @@ private:
 	TSharedRef<SWidget> BuildCharGen();
 	TSharedRef<SWidget> BuildMultiplayer();
 	TSharedRef<SWidget> BuildSettings();
+	/** The New Game screen: the game's modifiers (FCEGameModifiers), then Start (single player) or Host (bNewGameHosts). */
+	TSharedRef<SWidget> BuildNewGame();
+	bool bNewGameHosts = false;
+	EScreen NewGameBackTo = EScreen::MainMenu;
 	TSharedRef<SWidget> BuildMessageBox();
 	/** Saved games to load, newest first (from the main menu or the pause menu). */
 	TSharedRef<SWidget> BuildLoad();

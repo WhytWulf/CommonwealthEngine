@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CEGameModifiers.h"
 
 /**
  * The player's own settings that aren't Unreal's video settings (those are UGameUserSettings): name, multiplayer
@@ -23,20 +24,10 @@ struct FCESettings
 	float MusicVolume = 1.f;
 	float VoiceVolume = 1.f;
 	float EffectsVolume = 1.f;
-	/** The game world's weather for games this player hosts (ECEWorldWeather: 0 the climate's, 1 winter, 2 fog gloom, 3 storms). */
-	uint8 WorldWeather = 0;
 	/** What to play at start: 0 ask (the setup screen), 1 the mod list, 2 the game alone (no mods). */
 	uint8 StartWith = 0;
-	/** Games this player hosts: the level enemies and loot scale to: 0 the host's, 1 the highest player's, 2 the average. */
-	uint8 LevelsFrom = 0;
-	/** Encounter zones take the players' level again on every visit (else: locked from the first, as the game does). */
-	bool bZoneLevelsFollow = false;
-	/** Games this player hosts: props that leave no hole when gone (furniture, set dressing, clutter) break apart. */
-	bool bBreakableProps = true;
-	/** Games this player hosts: enemies grow tougher, call reinforcements and coordinate more with more players near. */
-	bool bPartyScaling = true;
-	/** Creatures and feral ghouls stalk unseen (a shimmer) before they strike; players with high Perception spot them. */
-	bool bCreatureAmbush = true;
+	/** What the next new game starts with (the New Game screen's last choices). */
+	FCEGameModifiers NewGame;
 	/** Trees and bushes grown in Unreal in place of the game's (how this player sees them): 0 off, 1 around Sanctuary, 2 everywhere. */
 	uint8 GrownPlants = 1;
 

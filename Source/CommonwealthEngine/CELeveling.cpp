@@ -47,7 +47,7 @@ int32 FCELeveling::PlayersLevel(const UWorld* World)
 		Sum += Level;
 		++Count;
 	}
-	switch (FCESettings::Get().LevelsFrom)
+	switch (FCEGameModifiers::Of(World).LevelsFrom)
 	{
 	case 1: return Highest;
 	case 2: return Count ? FMath::Max(1, FMath::RoundToInt(float(Sum) / Count)) : 1;
@@ -73,7 +73,7 @@ int32 FCELeveling::ZoneLevel(const FCEGameData& Data, const FFormKey& Zone, cons
 	const float ResetHours = Gmst(World, TEXT("iHoursToRespawnCell"), 168.f);
 	FZone* Have = Zones.Find(Zone);
 	// A new visit to a zone that follows the players (an hour since it was last used), or one left long enough to reset.
-	const bool bFollow = FCESettings::Get().bZoneLevelsFollow;
+	const bool bFollow = FCEGameModifiers::Of(World).bZoneLevelsFollow;
 	if (Have && (bFollow ? Hour - Have->LastHour > 1.f : !Info.NeverResets() && Hour - Have->LastHour > ResetHours)) Have = nullptr;
 	if (!Have)
 	{

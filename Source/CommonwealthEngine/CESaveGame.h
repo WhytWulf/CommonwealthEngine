@@ -6,6 +6,7 @@
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEInventory.h"
 #include "CEProgression.h"
+#include "CEGameModifiers.h"
 
 /**
  * Saved games (the host's): where everyone is, the time and weather, each player's character (by player name, so
@@ -91,6 +92,8 @@ struct FCESaveGame
 	TArray<FFormKey> Reinforcements;
 	/** Doors and lids opened or shut, as they were left (version 7). */
 	TArray<TPair<FFormKey, bool>> Doors;
+	/** The rules the game was started with (version 12; older saves: the weather above, the rest the next new game's). */
+	TOptional<FCEGameModifiers> Modifiers;
 	TArray<FCESavedCharacter> Players;
 	TArray<FCESavedCharacter> Npcs;
 	/** UCEScriptSubsystem::SaveState. */

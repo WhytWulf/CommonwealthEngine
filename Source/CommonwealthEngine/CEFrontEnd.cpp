@@ -495,7 +495,7 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 		}
 		if (Audio && NewScreen == EScreen::Pause) Audio->PlayEditorId(TEXT("UIMenuPauseEnter"));
 	}
-	if (NewScreen != EScreen::MainMenu && NewScreen != EScreen::Settings && NewScreen != EScreen::Multiplayer && NewScreen != EScreen::Load) StopMenuMovie();
+	if (NewScreen != EScreen::MainMenu && NewScreen != EScreen::Settings && NewScreen != EScreen::Multiplayer && NewScreen != EScreen::Load && NewScreen != EScreen::NewGame) StopMenuMovie();
 	if (NewScreen == EScreen::None || !View)
 	{
 		Screen = EScreen::None;
@@ -509,6 +509,7 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	case EScreen::CharGen: Widget = BuildCharGen(); break;
 	case EScreen::Multiplayer: Widget = BuildMultiplayer(); break;
 	case EScreen::Settings: Widget = BuildSettings(); break;
+	case EScreen::NewGame: Widget = BuildNewGame(); break;
 	case EScreen::PipBoy: Widget = BuildPipBoy(); break;
 	case EScreen::Terminal: Widget = BuildTerminal(); break;
 	case EScreen::ModSettings: Widget = BuildModSettings(); break;
@@ -625,7 +626,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildMainMenu()
 				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 40.f)[Label(TEXT("ENGINE"), 18, Dim)]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Continue"), [this, Who] { if (Who.IsValid()) { Hide(); Who->load(FString()); } },
 					[Ready] { return Ready() && !CESave::List().IsEmpty(); }, TEXT("No saved games yet (or the game data is still loading)"))]
-				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("New"), [Who] { if (Who.IsValid()) Who->NewGame(); }, Ready, TEXT("Waiting for the game data to load"))]
+				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("New"), [this] { bNewGameHosts = false; BackTo = EScreen::MainMenu; Show(EScreen::NewGame); }, Ready, TEXT("Waiting for the game data to load"))]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Load"), [this] { BackTo = EScreen::MainMenu; Show(EScreen::Load); },
 					[Ready] { return Ready() && !CESave::List().IsEmpty(); }, TEXT("No saved games yet (or the game data is still loading)"))]
 				+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Multiplayer"), [this] { BackTo = EScreen::MainMenu; Show(EScreen::Multiplayer); }, Ready, TEXT("Waiting for the game data to load"))]
@@ -1347,7 +1348,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildMultiplayer()
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[TextRow(TEXT("Port"), Port,
 			[&Settings](const FString& T) { if (T.IsNumeric()) Settings.HostPort = FMath::Clamp(FCString::Atoi(*T), 1, 65535); }, TEXT("7777"))]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[Hint(TEXT("Others join you at your address and this port (forward it on your router to play over the internet)."))]
-		+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Host a new game"), [this] { HostGame(); },
+		+ SVerticalBox::Slot().AutoHeight()[MenuButton(TEXT("Host a new game"), [this] { bNewGameHosts = true; NewGameBackTo = BackTo; BackTo = EScreen::Multiplayer; Show(EScreen::NewGame); },
 			[Who] { return Who.IsValid() && Who->GetNetMode() != NM_Client; }, TEXT("Leave the game you joined first"))]
 		+ SVerticalBox::Slot().AutoHeight()[Heading(TEXT("Join"))]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f)[TextRow(TEXT("Address"), [&Settings] { return Settings.JoinAddress; },
@@ -1360,6 +1361,51 @@ TSharedRef<SWidget> FCEFrontEnd::BuildMultiplayer()
 			SNew(STextBlock).Text_Lambda([] { return FText::FromString(FCESettings::LastNetworkError()); }).Font(Font(12)).ColorAndOpacity(FLinearColor(0.9f, 0.5f, 0.35f))
 		];
 	return Panel(TEXT("MULTIPLAYER"), Body, [this] { Back(); });
+}
+
+TSharedRef<SWidget> FCEFrontEnd::BuildNewGame()
+{
+	TWeakObjectPtr<ACEPlayerController> Who = Owner;
+	FCEGameModifiers& Rules = FCESettings::Get().NewGame;
+	TSharedRef<SVerticalBox> Body = SNew(SVerticalBox);
+	constexpr float Width = 170.f;
+	auto Row = [&Body](TSharedRef<SWidget> Widget) { Body->AddSlot().AutoHeight().Padding(0.f, 2.f)[Widget]; };
+	auto OnOff = [&](const TCHAR* Name, bool FCEGameModifiers::* Field, const TCHAR* On, const TCHAR* Off)
+	{
+		Row(ChoiceRow(Name, [] { return 2; }, [&Rules, Field] { return Rules.*Field ? 1 : 0; },
+			[On, Off](int32 i) { return FString(i ? On : Off); }, [&Rules, Field](int32 i) { Rules.*Field = i != 0; }, Width, false));
+	};
+
+	Body->AddSlot().AutoHeight().Padding(0.f, 0.f, 0.f, 6.f)[Hint(bNewGameHosts
+		? TEXT("How this game plays, for everyone who joins. It keeps these for good: they're saved with it.")
+		: TEXT("How this game plays. It keeps these for good: they're saved with it."))];
+
+	Body->AddSlot().AutoHeight()[Heading(TEXT("Weather"))];
+	Row(ChoiceRow(TEXT("World weather"), [] { return int32(ECEWorldWeather::Num); }, [&Rules] { return int32(Rules.WorldWeather); },
+		[](int32 i) { return FString(WorldWeatherName(ECEWorldWeather(i))); },
+		[&Rules](int32 i) { Rules.WorldWeather = uint8(i); }, Width, false));
+	Body->AddSlot().AutoHeight().Padding(0.f, 2.f)[Hint(TEXT("Climate: the game's own weathers. Winter Wonderland: snow that drifts and builds up. Fog Gloom: thick fog, short sight. "
+		"Rain and Storms: rain and thunderstorms. Sand Storms: dust storms and drifting sand. The story's own weathers still come when a quest calls for them."))];
+
+	Body->AddSlot().AutoHeight()[Heading(TEXT("Enemies"))];
+	Row(ChoiceRow(TEXT("Enemy levels from"), [] { return 3; }, [&Rules] { return int32(Rules.LevelsFrom); },
+		[](int32 i) { return FString(i == 0 ? TEXT("The host's level") : i == 1 ? TEXT("The highest player's level") : TEXT("The players' average level")); },
+		[&Rules](int32 i) { Rules.LevelsFrom = uint8(i); }, Width, false));
+	OnOff(TEXT("Zone levels"), &FCEGameModifiers::bZoneLevelsFollow, TEXT("Follow the players each visit"), TEXT("Set on the first visit (original)"));
+	OnOff(TEXT("Enemies and party size"), &FCEGameModifiers::bPartyScaling, TEXT("Scale: tougher, reinforced and better coordinated with more players"), TEXT("Off: the same for any party"));
+	OnOff(TEXT("Creature ambushes"), &FCEGameModifiers::bCreatureAmbush, TEXT("On: creatures stalk as a shimmer; high Perception spots them"), TEXT("Off: they charge on sight"));
+
+	Body->AddSlot().AutoHeight()[Heading(TEXT("World"))];
+	OnOff(TEXT("Breakable props"), &FCEGameModifiers::bBreakableProps, TEXT("On: furniture and clutter break apart (whole again once everyone leaves)"), TEXT("Off: only what the game breaks"));
+
+	Body->AddSlot().AutoHeight().Padding(0.f, 14.f, 0.f, 0.f)[MenuButton(bNewGameHosts ? TEXT("Host") : TEXT("Start"), [this, Who]
+	{
+		FCESettings::Get().Save();
+		UE_LOG(LogCommonwealth, Log, TEXT("Front end: new game (%s): %s"), bNewGameHosts ? TEXT("hosting") : TEXT("single player"), *FCESettings::Get().NewGame.Describe());
+		if (bNewGameHosts) HostGame();
+		else if (Who.IsValid()) Who->NewGame();
+	}, [this, Who] { return GetData().IsValid() && (!bNewGameHosts || (Who.IsValid() && Who->GetNetMode() != NM_Client)); }, TEXT("Waiting for the game data to load"))];
+	return Panel(TEXT("NEW GAME"), Body, [this] { Back(); });
 }
 
 TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
@@ -1419,34 +1465,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 		[](int32 i) { return FString(i == 0 ? TEXT("Off: the game's trees and bushes") : i == 1 ? TEXT("Around Sanctuary") : TEXT("Everywhere")); },
 		[&Settings, Who](int32 i) { Settings.GrownPlants = uint8(i); Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); }, Width, false));
 
-	Body->AddSlot().AutoHeight()[Heading(TEXT("Game world"))];
-	// The host's: for games this player starts or hosts (saved with each game); changing it in a game this player
-	// hosts changes that game's weather too.
-	Row(ChoiceRow(TEXT("Weather"), [] { return int32(ECEWorldWeather::Num); }, [&Settings] { return int32(Settings.WorldWeather); },
-		[](int32 i) { return FString(WorldWeatherName(ECEWorldWeather(i))); },
-		[&Settings, Who](int32 i)
-		{
-			Settings.WorldWeather = uint8(i);
-			ACEGameState* State = Who.IsValid() && Who->GetWorld() ? Who->GetWorld()->GetGameState<ACEGameState>() : nullptr;
-			if (State && State->HasAuthority()) State->SetWorldWeather(uint8(i));
-		}, Width, false));
-	// Level scaling (the host's): whose level the enemies and loot of games this player hosts scale to, and whether a
-	// place keeps the level it had at the first visit (as the game does) or takes the players' again each visit.
-	Row(ChoiceRow(TEXT("Enemy levels from"), [] { return 3; }, [&Settings] { return int32(Settings.LevelsFrom); },
-		[](int32 i) { return FString(i == 0 ? TEXT("The host's level") : i == 1 ? TEXT("The highest player's level") : TEXT("The players' average level")); },
-		[&Settings](int32 i) { Settings.LevelsFrom = uint8(i); }, Width, false));
-	Row(ChoiceRow(TEXT("Zone levels"), [] { return 2; }, [&Settings] { return Settings.bZoneLevelsFollow ? 1 : 0; },
-		[](int32 i) { return FString(i ? TEXT("Follow the players each visit") : TEXT("Set on the first visit (original)")); },
-		[&Settings](int32 i) { Settings.bZoneLevelsFollow = i != 0; }, Width, false));
-	Row(ChoiceRow(TEXT("Breakable props"), [] { return 2; }, [&Settings] { return Settings.bBreakableProps ? 1 : 0; },
-		[](int32 i) { return FString(i ? TEXT("On: furniture and clutter break apart (whole again once everyone leaves)") : TEXT("Off: only what the game breaks")); },
-		[&Settings](int32 i) { Settings.bBreakableProps = i != 0; }, Width, false));
-	Row(ChoiceRow(TEXT("Enemies and party size"), [] { return 2; }, [&Settings] { return Settings.bPartyScaling ? 1 : 0; },
-		[](int32 i) { return FString(i ? TEXT("Scale: tougher, reinforced and better coordinated with more players") : TEXT("Off: the same for any party")); },
-		[&Settings](int32 i) { Settings.bPartyScaling = i != 0; }, Width, false));
-	Row(ChoiceRow(TEXT("Creature ambushes"), [] { return 2; }, [&Settings] { return Settings.bCreatureAmbush ? 1 : 0; },
-		[](int32 i) { return FString(i ? TEXT("On: creatures stalk as a shimmer; high Perception spots them") : TEXT("Off: they charge on sight")); },
-		[&Settings](int32 i) { Settings.bCreatureAmbush = i != 0; }, Width, false));
+	Body->AddSlot().AutoHeight()[Heading(TEXT("Start up"))];
 	// What to play at start (next time): ask on the setup screen, or go straight to the mod list or the game alone.
 	Row(ChoiceRow(TEXT("At start"), [] { return 3; }, [&Settings] { return int32(Settings.StartWith); },
 		[](int32 i) { return FString(i == 0 ? TEXT("Ask: mod list or the game alone") : i == 1 ? TEXT("The mod list") : TEXT("Fallout 4 alone (no mods)")); },
@@ -1484,7 +1503,10 @@ void FCEFrontEnd::Back()
 {
 	FCESettings::Get().Save();
 	if (Screen == EScreen::Settings && GEngine && GEngine->GetGameUserSettings()) GEngine->GetGameUserSettings()->SaveSettings();
+	const EScreen From = Screen;
 	Show(BackTo);
+	// Hosting's New Game went back to the Multiplayer screen, which goes back where it came from.
+	if (From == EScreen::NewGame && bNewGameHosts) BackTo = NewGameBackTo;
 }
 
 TSharedRef<SWidget> FCEFrontEnd::BuildSpecial()

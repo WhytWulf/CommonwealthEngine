@@ -923,6 +923,7 @@ void ACEPlayerController::ToggleMenu()
 	case FCEFrontEnd::EScreen::MainMenu: break; // nowhere to go back to
 	case FCEFrontEnd::EScreen::Setup: break;
 	case FCEFrontEnd::EScreen::Multiplayer:
+	case FCEFrontEnd::EScreen::NewGame:
 	case FCEFrontEnd::EScreen::Load:
 	case FCEFrontEnd::EScreen::Settings: FrontEnd->Back(); break;
 	case FCEFrontEnd::EScreen::ModSettings: FrontEnd->ModSettingsBack(); break;

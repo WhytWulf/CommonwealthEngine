@@ -75,6 +75,7 @@ FString ACEGameMode::SaveGame(const FString& InSlot, bool bAutosave)
 		State->SaveSky(Save.Hour, Save.TimeScale, Save.Weather);
 		State->SaveDoors(Save.Doors);
 		Save.WorldWeather = State->GetWorldWeather();
+		Save.Modifiers = State->GetModifiers();
 	}
 	for (const TPair<FFormKey, FCELeveling::FZone>& Z : Leveling.Zones) Save.ZoneLevels.Add({ Z.Key, Z.Value.Level, Z.Value.LastHour });
 	Save.Reinforcements = Reinforcements;
@@ -174,6 +175,7 @@ void ACEGameMode::BeginLoadedGame(const FString& Slot)
 		State->RestoreSky(Save.Hour, Save.TimeScale, Save.Weather);
 		State->RestoreDoors(Save.Doors);
 		if (Save.WorldWeather.IsSet()) State->SetWorldWeather(*Save.WorldWeather);
+		if (Save.Modifiers.IsSet()) State->SetModifiers(*Save.Modifiers);
 	}
 	Leveling.Zones.Reset();
 	for (const FCESavedZone& Z : Save.ZoneLevels) Leveling.Zones.Add(Z.Zone, { Z.Level, Z.LastHour });
