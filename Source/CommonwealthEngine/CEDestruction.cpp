@@ -26,7 +26,7 @@ namespace
 		FString Error;
 		return W && W->IsGameDataReady() ? W->GetGameData(Error) : nullptr;
 	}
-	bool Log() { return CVarDestructionLog.GetValueOnGameThread(); }
+	bool DestructionLog() { return CVarDestructionLog.GetValueOnGameThread(); }
 }
 
 UCEDestructionSystem* UCEDestructionSystem::Get(const UObject* WorldContext)
@@ -139,7 +139,7 @@ bool UCEDestructionSystem::Damage(const FFormKey& Reference, float Amount, ACECh
 		if (Next.Flags & FDestructionStage::CapDamage) Taken = FMath::Min(Taken, Threshold);
 		bDestroyed |= (Next.Flags & FDestructionStage::Destroy) != 0;
 		const FVector Center = Placed.Box.IsValid ? Placed.Box.GetCenter() : Placed.World.GetLocation();
-		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Destruction: %s stage %d -> %d (%.0f/%.0f damage)%s%s%s"), *Reference.ToString(), Old, Stage, Taken, Health,
+		if (DestructionLog()) UE_LOG(LogCEWorld, Log, TEXT("Destruction: %s stage %d -> %d (%.0f/%.0f damage)%s%s%s"), *Reference.ToString(), Old, Stage, Taken, Health,
 			Next.Explosion.IsNull() ? TEXT("") : TEXT(", explodes"), Next.Model.IsEmpty() ? TEXT("") : *(TEXT(", becomes ") + Next.Model),
 			(Next.Flags & FDestructionStage::Disable) ? TEXT(", gone") : TEXT(""));
 		// Its look, its self damage (a fire taking hold, burning down to the blast), scripts told, then its blast.

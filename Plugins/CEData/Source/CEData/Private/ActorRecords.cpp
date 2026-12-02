@@ -200,10 +200,17 @@ bool CEData::DecodeArmor(const FRecordData& R, FArmorInfo& Out)
 	Out.EditorId = R.GetString(MakeTag("EDID"));
 	R.Read(MakeTag("BOD2"), 0, Out.Slots);
 	// Armatures: INDX (addon index) then MODL (the ARMA form).
+	const bool bIndexed = R.Count(MakeTag("INDX")) == R.Count(MakeTag("MODL"));
 	for (int32 i = 0; i < R.Count(MakeTag("MODL")); ++i)
 	{
 		uint32 Id = 0;
-		if (R.Read(MakeTag("MODL"), 0, Id, i) && Id != 0) Out.Addons.Add(R.ResolveFormId(Id));
+		uint16 Index = 0;
+		if (bIndexed) R.Read(MakeTag("INDX"), 0, Index, i);
+		if (R.Read(MakeTag("MODL"), 0, Id, i) && Id != 0)
+		{
+			Out.Addons.Add(R.ResolveFormId(Id));
+			Out.AddonIndices.Add(Index);
+		}
 	}
 	return true;
 }

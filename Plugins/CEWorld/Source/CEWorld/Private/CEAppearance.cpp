@@ -209,27 +209,38 @@ TArray<FFormKey> CEWorld::OutfitItems(const FCEGameData& Data, const FFormKey& O
 	FString Error;
 	TArray<FFormKey> Items;
 	if (!Data.GetDatabase().Read(Outfit, Record, Error) || !CEData::DecodeOutfit(Record, Items)) return Out;
+	// Leveled lists as the game resolves them: a list flagged "use all" gives every entry (an outfit's top, bottom,
+	// boots, hat lists, which clothing mods add to); otherwise one pick at the wearer's level. The list's and each
+	// entry's chance of none are rolled (seeded: the same NPC dresses the same each time).
 	uint32 Pick = Seed ^ 0x9E3779B9u;
-	for (FFormKey Item : Items)
+	auto Next = [&Pick]() { Pick = Pick * 1103515245u + 12345u; return (Pick >> 8) % 100u; };
+	TFunction<void(const FFormKey&, int32)> Resolve = [&](const FFormKey& Item, int32 Depth)
 	{
-		for (int32 Depth = 0; Depth < 8 && !Item.IsNull(); ++Depth)
+		if (Item.IsNull() || Depth > 8) return;
+		FRecordData ItemRecord;
+		if (!Data.GetDatabase().Read(Item, ItemRecord, Error)) return;
+		if (ItemRecord.Type == CEData::MakeTag("ARMO")) { Out.AddUnique(Item); return; }
+		FLeveledList List;
+		if (!CEData::DecodeLeveledList(ItemRecord, List) || List.Entries.IsEmpty()) return;
+		if (List.ChanceNone > 0 && Next() < List.ChanceNone) return;
+		if (List.Flags & 0x4)
 		{
-			FRecordData ItemRecord;
-			if (!Data.GetDatabase().Read(Item, ItemRecord, Error)) { Item = FFormKey(); break; }
-			if (ItemRecord.Type == CEData::MakeTag("ARMO")) break;
-			FLeveledList List;
-			if (!CEData::DecodeLeveledList(ItemRecord, List) || List.Entries.IsEmpty()) { Item = FFormKey(); break; }
-			if (Level > 0)
+			for (const FLeveledList::FEntry& E : List.Entries)
 			{
-				// By the wearer's level (its eligible entries; none below it: the lowest, so it's still dressed).
-				const TArray<const FLeveledList::FEntry*> Choices = List.Eligible(Level, true);
-				Item = Choices.Num() ? Choices[int32(Pick % uint32(Choices.Num()))]->Form : FFormKey();
+				if (Level > 0 && E.Level > Level) continue;
+				if (E.ChanceNone > 0 && Next() < E.ChanceNone) continue;
+				Resolve(E.Form, Depth + 1);
 			}
-			else Item = List.Entries[int32(Pick % uint32(List.Entries.Num()))].Form;
-			Pick = Pick * 1103515245u + 12345u;
+			return;
 		}
-		if (!Item.IsNull()) Out.Add(Item);
-	}
+		const TArray<const FLeveledList::FEntry*> Choices = List.Eligible(Level > 0 ? Level : MAX_int32, true);
+		if (Choices.IsEmpty()) return;
+		Next();
+		const FLeveledList::FEntry* Chosen = Choices[int32((Pick >> 4) % uint32(Choices.Num()))];
+		if (Chosen->ChanceNone > 0 && Next() < Chosen->ChanceNone) return;
+		Resolve(Chosen->Form, Depth + 1);
+	};
+	for (const FFormKey& Item : Items) Resolve(Item, 0);
 	return Out;
 }
 
@@ -327,12 +338,21 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	auto Wear = [&](const FFormKey& Item)
 	{
 		FArmorInfo Armor;
-		if (!ReadAs(Data, Item, Armor, &CEData::DecodeArmor) || (Armor.Slots & Covered)) return;
-		for (const FFormKey& AddonKey : Armor.Addons)
+		if (!ReadAs(Data, Item, Armor, &CEData::DecodeArmor) || (Armor.Slots & Covered))
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Wear %s: not armour, or its slots 0x%x already covered"), *Item.ToString(), Armor.Slots);
+			return;
+		}
+		for (const FFormKey& AddonKey : Armor.AddonsFor(0))
 		{
 			FArmorAddonInfo Addon;
-			if (!ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) || !Addon.FitsRace(Race)) continue;
+			if (!ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) || !Addon.FitsRace(Race))
+			{
+				UE_LOG(LogCEWorld, Verbose, TEXT("Wear %s: addon %s doesn't fit race %s"), *Item.ToString(), *AddonKey.ToString(), *Race.ToString());
+				continue;
+			}
 			const FString& Model = Addon.Models.For(Appearance.bFemale);
+			UE_LOG(LogCEWorld, Verbose, TEXT("Wear %s: addon %s model '%s'"), *Item.ToString(), *AddonKey.ToString(), *Model);
 			if (!Model.IsEmpty() && !Out.Body.Contains(Model)) AddBody(Model, Addon);
 			AddArt(Addon);
 		}

@@ -187,6 +187,20 @@ struct CEDATA_API FArmorInfo
 	uint32 Slots = 0;
 	/** Addons (ARMA), in the order the record lists them. */
 	TArray<FFormKey> Addons;
+	/** Each addon's index (INDX): the variants of one piece (light, mid, heavy) share a slot; an instance wears one index. */
+	TArray<uint16> AddonIndices;
+
+	/** The addons an instance with this addon index wears (the lowest index there is, if none has it). */
+	TArray<FFormKey> AddonsFor(uint16 Index = 0) const
+	{
+		TArray<FFormKey> Out;
+		if (AddonIndices.Num() != Addons.Num()) return Addons;
+		uint16 Use = MAX_uint16;
+		for (const uint16 I : AddonIndices) if (I == Index) { Use = Index; break; }
+		if (Use == MAX_uint16) for (const uint16 I : AddonIndices) Use = FMath::Min(Use, I);
+		for (int32 i = 0; i < Addons.Num(); ++i) if (AddonIndices[i] == Use) Out.Add(Addons[i]);
+		return Out;
+	}
 };
 
 struct CEDATA_API FArmorAddonInfo
