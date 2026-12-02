@@ -252,6 +252,9 @@ public:
 	/** Console: setname for a reference given by form key. */
 	UFUNCTION(Exec)
 	void setnameof(const FString& Reference, const FString& Name = TEXT(""));
+	/** Debug: put a character (reference) on the line of sight, Distance cm ahead (ballistics tests). */
+	UFUNCTION(Exec)
+	void placeinline(const FString& Reference, float Distance);
 	/** Debug: in the open Pip-Boy, select an item (form key) and use it (E: equip, read, play). */
 	UFUNCTION(Exec)
 	void pipuse(const FString& Item);

@@ -1472,10 +1472,14 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 		}
 	}
 	const float Damage = bWeapon && Weapon.TotalDamage() > 0 ? float(Weapon.TotalDamage()) : CombatSetup ? CombatSetup->UnarmedDamage : 4.f;
+	// Commonwealth Ballistics: on through what it struck, by its caliber and their material.
+	TArray<FCEShotThrough> Through;
+	FVector ShotEnd = bHit ? FVector(Hit.ImpactPoint) : Eyes + Dir * Units(8000.0);
+	if (bGun && bHit && bWeapon) ShotEnd = ShotThrough(Eyes, Dir, Units(8000.0), Hit, PenetrationPower(Weapon), Through);
 	if (bGun)
 	{
 		// The tracer (from a little below and right of the view, where the gun is), and rounds passing those near the line.
-		const FVector End = bHit ? FVector(Hit.ImpactPoint) : Eyes + Dir * Units(8000.0);
+		const FVector End = ShotEnd;
 		const FVector Right = FRotationMatrix(View).GetUnitAxis(EAxis::Y);
 		MulticastShot(Eyes + Dir * 60.0 + Right * 12.0 - FVector(0.0, 0.0, 10.0), End);
 		SuppressAlong(this, Eyes, End, Victim);
@@ -1530,7 +1534,8 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 		}
 		Victim->TakeHit(Strike, this);
 	}
-	else if (bHit && Hit.GetActor() && !BreakLight(&Hit))
+	if (!Through.IsEmpty()) ApplyShotThrough(Through, Eyes, Dir, Weapon, GetEquippedWeapon());
+	if (!Victim && bHit && Hit.GetActor() && !BreakLight(&Hit))
 	{
 		// Something breakable (a car, a canister): it takes the blow.
 		if (UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this)) Breaking->DamageAt(Hit, Damage, this);

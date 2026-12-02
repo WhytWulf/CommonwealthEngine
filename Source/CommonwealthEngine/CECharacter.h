@@ -55,6 +55,15 @@ struct FCEHit
 	FVector LineFrom = FVector::ZeroVector, LineTo = FVector::ZeroVector;
 };
 
+/** One a round went on to hit after going through something (Commonwealth Ballistics). */
+struct FCEShotThrough
+{
+	TWeakObjectPtr<class ACECharacter> Who;
+	float Scale = 1.f;
+	FVector At = FVector::ZeroVector;
+	bool bThroughCover = false;
+};
+
 UCLASS()
 class COMMONWEALTHENGINE_API UCECharacterMovement : public UCharacterMovementComponent
 {
@@ -698,6 +707,8 @@ private:
 		bool bPeeking = false, bCrouched = false;
 		/** The cover it holds or heads for (feet), and the route there. */
 		FVector Cover = FVector::ZeroVector;
+		/** Cover a shot came through (Commonwealth Ballistics): not taken again. */
+		FVector UnsafeCover = FVector::ZeroVector;
 		TArray<FVector> Path;
 		int32 PathIndex = 0;
 		/** Where the foe was last seen (covering fire goes there when they're out of sight). */
@@ -800,6 +811,19 @@ private:
 	bool FindCoverSpot(const ACECharacter& Target, const FCoverQuery& Query, FVector& OutFeet);
 	/** Whether a crouched body at Feet is hidden from Target's eyes by something solid close by. */
 	bool CoverHides(const ACECharacter& Target, const FVector& Feet) const;
+public:
+	// Commonwealth Ballistics (CEBallistics.cpp)
+	/** How far this weapon's rounds go through things (cm of wood; 0: not at all, or the mod isn't installed). */
+	float PenetrationPower(const FItemRecordInfo& Weapon) const;
+	/** Cm of wood each cm of this body is worth to a round. */
+	float BodyResistance() const;
+	bool RoundGoesThrough(const FHitResult& Wall, const FVector& Dir, float Power) const;
+	/** On from where a shot first struck: who else it goes through and at what share of its damage; where it stops. */
+	FVector ShotThrough(const FVector& From, const FVector& Dir, double Range, const FHitResult& First, float Power, TArray<struct FCEShotThrough>& Out) const;
+	void ApplyShotThrough(const TArray<struct FCEShotThrough>& Through, const FVector& From, const FVector& Dir, const FItemRecordInfo& Weapon, const FFormKey& WeaponKey);
+	void ShotThroughCover();
+	bool CoverStopsRounds(const ACECharacter& Target, const FHitResult& Wall, const FVector& Dir) const;
+private:
 	/** Heads for Spot (feet): plans the route; false if there's none. */
 	bool HeadFor(const FVector& Spot, double Now);
 	/** Follows the route; false once there (or lost). */

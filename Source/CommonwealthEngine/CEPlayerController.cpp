@@ -3043,3 +3043,20 @@ void ACEPlayerController::pipuse(const FString& Item)
 {
 	if (FrontEnd) FrontEnd->PipUseItem(CEData::ParseFormKey(Item));
 }
+
+void ACEPlayerController::placeinline(const FString& Reference, float Distance)
+{
+	FVector Eyes;
+	FRotator View;
+	GetPlayerViewPoint(Eyes, View);
+	if (ACECharacter* It = FindCharacterNamed(*this, Reference))
+	{
+		const FFormKey Key = It->GetScriptReference();
+		const FVector Flat = FVector(View.Vector().X, View.Vector().Y, 0.0).GetSafeNormal();
+		const FVector At = FVector(Eyes.X, Eyes.Y, GetPawn() ? GetPawn()->GetActorLocation().Z : Eyes.Z) + Flat * Distance;
+		It->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
+		It->SetActorRotation(FRotator(0.0, View.Yaw + 180.0, 0.0));
+		UE_LOG(LogCommonwealth, Log, TEXT("placeinline: %s at %s"), *Key.ToString(), *At.ToCompactString());
+		return;
+	}
+}

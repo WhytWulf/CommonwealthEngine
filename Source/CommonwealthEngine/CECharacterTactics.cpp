@@ -293,8 +293,8 @@ bool ACECharacter::CoverHides(const ACECharacter& Target, const FVector& Feet) c
 	Params.AddIgnoredActor(this);
 	FHitResult Hit;
 	if (!GetWorld()->LineTraceSingleByObjectType(Hit, Eyes, Chest, FCollisionObjectQueryParams(ECC_WorldStatic), Params)) return false;
-	// Something close in front of it, not a ridge by the foe.
-	return FVector::Dist(Hit.ImpactPoint, Chest) < 260.0;
+	// Something close in front of it, not a ridge by the foe; and (Commonwealth Ballistics) not what their rounds go through.
+	return FVector::Dist(Hit.ImpactPoint, Chest) < 260.0 && CoverStopsRounds(Target, Hit, (Chest - Eyes).GetSafeNormal());
 }
 
 bool ACECharacter::FindCoverSpot(const ACECharacter& Target, const FCoverQuery& Q, FVector& OutFeet)
@@ -310,6 +310,7 @@ bool ACECharacter::FindCoverSpot(const ACECharacter& Target, const FCoverQuery& 
 	}
 	// Spots others hold or head for.
 	TArray<FVector> Taken;
+	if (!Tactics.UnsafeCover.IsZero()) Taken.Add(Tactics.UnsafeCover);
 	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
 	{
 		const ACECharacter* Other = *It;
@@ -439,6 +440,7 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(CENpcShot), false, this);
 	FHitResult Hit;
 	ACECharacter* Victim = nullptr;
+	TArray<FCEShotThrough> Through;
 	FVector End = Muzzle + Dir * Use.Range;
 	if (Use.bFlame)
 	{
@@ -508,6 +510,8 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 		{
 			Victim = Cast<ACECharacter>(Hit.GetActor());
 			End = Hit.ImpactPoint;
+			// Commonwealth Ballistics: on through what it struck (not with playerOnlyPenetration).
+			End = ShotThrough(Muzzle, Dir, Use.Range, Hit, PenetrationPower(Use.Info), Through);
 		}
 		PlayGraphEvent(TEXT("attackStart"));
 		if (State && !Use.Info.AttackSound.IsNull()) State->PlaySoundForAll(Use.Info.AttackSound, nullptr, this);
@@ -539,6 +543,7 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 		// Caught in the flames: a chance each moment of catching alight.
 		if (Use.bFlame && FMath::FRand() < 0.08f) Victim->SetOnFire(5.f, FMath::Max(3.f, Use.Damage * 0.5f), this);
 	}
+	if (!Through.IsEmpty()) ApplyShotThrough(Through, Muzzle, Dir, Use.Info, Use.Weapon);
 	SuppressAlong(this, Muzzle, End, Victim);
 	if (CombatLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: %s %s at %s (%.1f deg spread%s), hits %s"), *GetScriptReference().ToString(), Use.bFlame ? TEXT("flames") : TEXT("fires"),
 		*Use.Info.EditorId, *Target->GetScriptReference().ToString(), Spread, bCovering ? TEXT(", covering fire") : TEXT(""),
