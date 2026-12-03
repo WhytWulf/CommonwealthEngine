@@ -2606,6 +2606,11 @@ static ACECharacter* FindCharacterNamed(ACEPlayerController& PC, const FString& 
 {
 	ACECharacter* Best = nullptr;
 	if (Who.Equals(TEXT("player"), ESearchCase::IgnoreCase)) Best = Cast<ACECharacter>(PC.GetPawn());
+	// "other": another player's body (multiplayer tests).
+	else if (Who.Equals(TEXT("other"), ESearchCase::IgnoreCase))
+	{
+		for (TActorIterator<ACECharacter> It(PC.GetWorld()); It; ++It) if (!It->IsNpc() && *It != PC.GetPawn()) return *It;
+	}
 	else
 	{
 		UCEWorldSubsystem* World = PC.GetGameInstance() ? PC.GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
@@ -2960,6 +2965,18 @@ void ACEPlayerController::nifphysics(const FString& Path)
 		UE_LOG(LogCommonwealth, Log, TEXT("  constraint %s: %d -> %d, cone %.2f twist %.2f..%.2f, pivotA %s pivotB %s"), *C.Class, C.BodyA, C.BodyB,
 			C.ConeAngle, C.MinAngle, C.MaxAngle, *C.PivotA.ToString(), *C.PivotB.ToString());
 	}
+}
+
+void ACEPlayerController::placeother(float Distance)
+{
+	APawn* Me = GetPawn();
+	ACECharacter* Other = Me && HasAuthority() ? FindCharacterNamed(*this, TEXT("other")) : nullptr;
+	if (!Other) { UE_LOG(LogCommonwealth, Warning, TEXT("placeother: no other player (host only)")); return; }
+	const FVector Ahead = FRotator(0.0, GetControlRotation().Yaw, 0.0).Vector();
+	const FVector At = Me->GetActorLocation() + Ahead * Distance;
+	Other->SetActorLocationAndRotation(At, (-Ahead).Rotation(), false, nullptr, ETeleportType::TeleportPhysics);
+	if (AController* Them = Other->GetController()) Them->ClientSetRotation((-Ahead).Rotation());
+	UE_LOG(LogCommonwealth, Log, TEXT("placeother: %s at %s"), *Other->GetName(), *At.ToCompactString());
 }
 
 void ACEPlayerController::lookatnpc(const FString& Who, const FString& Bone)

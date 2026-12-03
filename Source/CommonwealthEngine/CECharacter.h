@@ -1269,6 +1269,8 @@ private:
 	/** The overlay layers drawn (also in BodyParts), and the skin parts they were drawn on (each with its biped slots). */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<class USkeletalMeshComponent>> OverlayLayers;
+	/** Parallel to OverlayLayers: the skin part each lies on (a body layer is seen by its owner when that part is). */
+	TArray<TWeakObjectPtr<USkeletalMeshComponent>> OverlaySources;
 	TArray<TPair<TWeakObjectPtr<USkeletalMeshComponent>, uint32>> OverlaySkinParts;
 	/** Body (the character's own mesh, which leads the pose) and the parts following it (hands, head parts). */
 	UPROPERTY(Transient)
@@ -1285,6 +1287,8 @@ private:
 	 */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<class USkeletalMeshComponent>> FirstPersonParts;
+	/** Parallel to FirstPersonParts: the biped slots each covers (for overlays). */
+	TArray<uint32> FirstPersonPartSlots;
 	/** The held weapon on the first-person hand. */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<class UStaticMeshComponent>> FirstPersonWeaponParts;

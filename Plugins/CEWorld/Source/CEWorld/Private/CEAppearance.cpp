@@ -325,6 +325,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		{
 			Out.FirstPersonBody.Add(First);
 			Out.FirstPersonSkinTextures.Add(TextureSwapOf(Data, Addon.SkinTexture[Sex]));
+			Out.FirstPersonSlots.Add(Addon.Slots);
 		}
 	};
 

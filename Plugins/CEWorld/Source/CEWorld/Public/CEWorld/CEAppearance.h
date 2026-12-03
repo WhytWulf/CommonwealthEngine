@@ -321,6 +321,8 @@ struct CEWORLD_API FCEActorLook
 	 *  models, on the first-person skeleton), with their skin textures. */
 	TArray<FString> FirstPersonBody;
 	TArray<FCETextureSwap> FirstPersonSkinTextures;
+	/** Parallel to FirstPersonBody: the biped slots each covers (as BodySlots; overlays on the first-person arms). */
+	TArray<uint32> FirstPersonSlots;
 	/** Art objects what's worn shows on the body (armour addons' ONAM: Mr. Handy's thruster flame): their models, hung
 	 *  from the skeleton's nodes their AttachT names. */
 	TArray<FString> ArtObjects;

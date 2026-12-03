@@ -101,7 +101,7 @@ namespace
 	TAutoConsoleVariable<bool> CVarAnimate(TEXT("ce.Player.Animate"), true, TEXT("Animate characters' bodies (off: the rest pose)."));
 	TAutoConsoleVariable<bool> CVarBehavior(TEXT("ce.Anim.Behavior"), true,
 		TEXT("Run the game's behaviour graphs on bodies (off: a simple clip picker by speed and direction). Takes effect when the body is rebuilt."));
-	TAutoConsoleVariable<int32> CVarPlayerStance(TEXT("ce.Anim.PlayerStance"), 2,
+	TAutoConsoleVariable<int32> CVarPlayerStance(TEXT("ce.Anim.PlayerStance"), 1,
 		TEXT("Players' behaviour: 0 holstered (movement type; the body turns toward travel), 1 fists up (8-way), 2 fists lowered (relaxed; 8-way sidesteps). Takes effect when the body is rebuilt."));
 	TAutoConsoleVariable<int32> CVarBehaviorLog(TEXT("ce.Anim.Log"), 0, TEXT("Log the player's behaviour graph: active states and the events it raises (1: twice a second and on events, 2: every frame, 3: every frame for NPCs too)."));
 	TAutoConsoleVariable<bool> CVarHeadCamera(TEXT("ce.Camera.FollowHead"), true,
@@ -2791,13 +2791,18 @@ void ACECharacter::BuildBody()
 		}
 	}
 	ApplySkin(Look, *Cache, SkinParts);
-	DrawOverlays(Look, *Cache, SkinParts);
-	for (const TPair<USkeletalMeshComponent*, uint32>& P : SkinParts) OverlaySkinParts.Emplace(P.Key, P.Value);
 	{
 		TArray<TPair<FName, FTransform3f>> BodyOffsets;
 		for (const TPair<FName, FVector3f>& Scale : Look.BoneScales) BodyOffsets.Emplace(Scale.Key, FTransform3f(FQuat4f::Identity, FVector3f::ZeroVector, Scale.Value));
 		BuildFirstPersonBody(Look, *Cache, BodyOffsets);
 	}
+	// Overlays (bruises, tattoos) on the body, and on the first-person arms where they cover the same slots.
+	for (int32 i = 0; i < FirstPersonParts.Num(); ++i)
+	{
+		if (FirstPersonParts[i]) SkinParts.Emplace(FirstPersonParts[i], FirstPersonPartSlots.IsValidIndex(i) ? FirstPersonPartSlots[i] : 0u);
+	}
+	DrawOverlays(Look, *Cache, SkinParts);
+	for (const TPair<USkeletalMeshComponent*, uint32>& P : SkinParts) OverlaySkinParts.Emplace(P.Key, P.Value);
 	BuildArtObjects(Look, *Cache);
 	BuildBehavior();
 	BuiltWeapon = FFormKey();
@@ -2816,6 +2821,7 @@ void ACECharacter::BuildFirstPersonBody(const FCEActorLook& Look, UCEAssetCache&
 	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->DestroyComponent();
 	for (UStaticMeshComponent* Part : FirstPersonScopeComponents) if (Part) Part->DestroyComponent();
 	FirstPersonParts.Reset();
+	FirstPersonPartSlots.Reset();
 	OwnerBodyParts.Reset();
 	FirstPersonWeaponParts.Reset();
 	FirstPersonScopeComponents.Reset();
@@ -2878,6 +2884,7 @@ void ACECharacter::BuildFirstPersonBody(const FCEActorLook& Look, UCEAssetCache&
 		Part->SetHiddenInGame(true);
 		Part->RegisterComponent();
 		FirstPersonParts.Add(Part);
+		FirstPersonPartSlots.Add(Look.FirstPersonSlots.IsValidIndex(i) ? Look.FirstPersonSlots[i] : 0u);
 		SkinParts.Emplace(Part, 0u);
 		if (Look.FirstPersonSkinTextures.IsValidIndex(i) && !Look.FirstPersonSkinTextures[i].IsEmpty()) Swaps.Emplace(Part, &Look.FirstPersonSkinTextures[i]);
 	}
@@ -3229,6 +3236,16 @@ void ACECharacter::ShowFirstPerson(bool bShow)
 		BodyParts[i]->bCastHiddenShadow = true;
 		BodyParts[i]->SetOwnerNoSee(bShow || (!bOwnHeadShown && HeadWornParts.Contains(BodyParts[i])));
 	}
+	// Overlays: a body layer is seen by its owner when its part is (made while the arms were hidden, a bruise hung in
+	// front of the first-person view where the body's arm was); the arms' layers show with the arms.
+	for (int32 i = 0; i < OverlayLayers.Num(); ++i)
+	{
+		USkeletalMeshComponent* Layer = OverlayLayers[i];
+		USkeletalMeshComponent* Source = OverlaySources.IsValidIndex(i) ? OverlaySources[i].Get() : nullptr;
+		if (!Layer || !Source) continue;
+		if (FirstPersonParts.Contains(Source)) Layer->SetHiddenInGame(!bShow);
+		else Layer->SetOwnerNoSee(Source->bOwnerNoSee);
+	}
 	for (UStaticMeshComponent* Part : WeaponParts)
 	{
 		if (!Part) continue;
@@ -3526,6 +3543,7 @@ void ACECharacter::DrawOverlays(const FCEActorLook& Look, UCEAssetCache& Cache, 
 		Layer->DestroyComponent();
 	}
 	OverlayLayers.Reset();
+	OverlaySources.Reset();
 	// Overlays (tattoos...): a copy of each skin part in their slot, following its pose, drawing only its skin sections
 	// with the overlay's material. Head overlays lie on the face; others on the skin of the parts covering their slot.
 	USkeletalMeshComponent* Leader = GetMesh();
@@ -3576,22 +3594,33 @@ void ACECharacter::DrawOverlays(const FCEActorLook& Look, UCEAssetCache& Cache, 
 			bool bAny = false;
 			for (const FSkelMeshRenderSection& Section : Sections) bAny |= IsSkin(Section.MaterialIndex);
 			if (!bAny) continue;
+			// The first-person arms' layers follow the arms (seen only by their owner, while the arms are shown).
+			const bool bFirstPerson = FirstPersonParts.Contains(P.Key);
+			USkeletalMeshComponent* Follow = bFirstPerson ? FirstPersonParts[0].Get() : Leader;
+			if (!Follow) continue;
 			USkeletalMeshComponent* Layer = NewObject<USkeletalMeshComponent>(this);
-			Layer->SetupAttachment(Leader);
+			Layer->SetupAttachment(Follow);
 			Layer->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			Layer->SetCastShadow(false);
 			Layer->SetSkeletalMeshAsset(PartMesh);
+			if (bFirstPerson)
+			{
+				Layer->SetOnlyOwnerSee(true);
+				Layer->SetFirstPersonPrimitiveType(EFirstPersonPrimitiveType::FirstPerson);
+				Layer->SetHiddenInGame(!bFirstPersonShown);
+			}
 			Layer->RegisterComponent();
-			Layer->SetLeaderPoseComponent(Leader);
-			Layer->SetOwnerNoSee(P.Key->bOwnerNoSee);
+			Layer->SetLeaderPoseComponent(Follow);
+			if (!bFirstPerson) Layer->SetOwnerNoSee(P.Key->bOwnerNoSee);
 			for (int32 i = 0; i < Sections.Num(); ++i)
 			{
 				const bool bSkin = IsSkin(Sections[i].MaterialIndex);
 				if (bSkin) Layer->SetMaterial(Sections[i].MaterialIndex, Material);
 				Layer->ShowMaterialSection(Sections[i].MaterialIndex, i, bSkin, 0);
 			}
-			BodyParts.Add(Layer);
+			if (!bFirstPerson) BodyParts.Add(Layer);
 			OverlayLayers.Add(Layer);
+			OverlaySources.Add(P.Key);
 			++Drawn;
 		}
 	}

@@ -485,6 +485,11 @@ void ACECharacter::UpdateWeapon()
 	{
 		const bool bDrawing = bWeaponDrawn && !bBehaviorDrawn && Behavior.IsValid();
 		BuildBehavior();
+		if (CVarDrawAnimsLog.GetValueOnGameThread())
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Stance %s: drawn %d weapon %s relaxed fists %d graph %d (local %d, authority %d)"), *GetName(), int32(bWeaponDrawn),
+				*Weapon.ToString(), int32(bRelaxedFists), int32(Behavior.IsValid()), int32(IsLocallyControlled()), int32(HasAuthority()));
+		}
 		// Drawn from holstered: the weapon graph's equip clip (the hand takes it from the holster).
 		static const FName WeapEquip(TEXT("weapEquip"));
 		if (bDrawing && Behavior && CVarDrawAnims.GetValueOnGameThread() && Behavior->WouldAnswer(WeapEquip))
