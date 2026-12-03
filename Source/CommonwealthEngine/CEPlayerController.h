@@ -648,6 +648,9 @@ public:
 	void worldweather(const FString& Mode);
 	UFUNCTION(Exec)
 	void weather();
+	/** Logs the climate's weathers' god rays (GDRY): how strong each one's light shafts are. */
+	UFUNCTION(Exec)
+	void godrayssurvey();
 	/** The game's travel commands: `coc <cell>` (interior; an exterior cell's editor ID goes outside), `cow <worldspace> <x> <y>`. */
 	UFUNCTION(Exec)
 	void coc(const FString& Cell);

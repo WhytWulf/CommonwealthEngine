@@ -96,6 +96,8 @@ struct CEDATA_API FWeather
 	FFormKey Precipitation;
 	FCloudLayer Clouds[NumCloudLayers];
 	FFormKey ImageSpaces[NumTimes];
+	/** God rays (WGDR -> GDRY) for each time of day, as ImageSpaces; null where the weather names none. */
+	FFormKey GodRays[NumTimes];
 	/** SNAM: what it sounds like (a SNDR or SOUN), by kind: 0 default, 1 precipitation, 2 wind, 3 thunder. */
 	struct FSound
 	{
@@ -106,6 +108,23 @@ struct CEDATA_API FWeather
 };
 
 /** Shader particle geometry (SPGD): precipitation drawn in a box that follows the camera. Game units. */
+/** A god rays record (GDRY): how the sun's light scatters in the air for a weather and time of day. Colours linear. */
+struct CEDATA_API FGodRays
+{
+	FString EditorId;
+	FLinearColor BackColor = FLinearColor::White;
+	FLinearColor ForwardColor = FLinearColor::White;
+	FLinearColor AirColor = FLinearColor::White;
+	float Intensity = 1.f;
+	float AirScale = 3.f;
+	float BackScale = 2.f;
+	float ForwardScale = 4.f;
+	float BackPhase = 0.f;
+	float ForwardPhase = 0.75f;
+	/** Blends towards To by T (0..1), every field. */
+	FGodRays Lerp(const FGodRays& To, float T) const;
+};
+
 struct CEDATA_API FPrecipitation
 {
 	enum class EType : uint8 { Rain = 0, Snow = 1 };
@@ -150,6 +169,9 @@ namespace CEData
 	/** A global variable's value (GLOB FLTV). */
 	CEDATA_API bool DecodeGlobal(const FRecordData& Record, float& Out);
 	CEDATA_API bool DecodePrecipitation(const FRecordData& Record, FPrecipitation& Out);
+	/** A GDRY record's DATA (15 floats: back colour, forward colour, intensity, air/back/forward scales, back phase,
+	 *  air colour, forward phase). */
+	CEDATA_API bool DecodeGodRays(const FRecordData& Record, FGodRays& Out);
 	/**
 	 * How much of each weather's precipitation shows Blend (0..1) of the way through a transition from Previous to
 	 * Current: the new one fades in from its fade-in point to the end, the old one fades out up to its fade-out point.

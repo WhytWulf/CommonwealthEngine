@@ -58,6 +58,8 @@ static TAutoConsoleVariable<int32> CVarLodObjectMinLevel(TEXT("ce.Lod.ObjectMinL
 	TEXT("Finest object LOD level drawn (4 or 8). Level-4 object chunks are very dense (about 190k triangles each with the usual LOD packs), ")
 	TEXT("so by default the nearest ring draws the level-8 objects instead."));
 
+static TAutoConsoleVariable<float> CVarGodRaysReference(TEXT("ce.Sky.GodRaysReference"), 1.f,
+	TEXT("A weather's god rays (GDRY) intensity that gives full light shafts (ce.Sky.LightShafts); others scale from it."));
 static TAutoConsoleVariable<float> CVarSunTilt(TEXT("ce.Sky.SunTilt"), 30.f,
 	TEXT("Degrees the sun's midday position leans south of straight up (not in the game data; Boston's latitude would be about 42)."));
 static TAutoConsoleVariable<float> CVarSunLux(TEXT("ce.Sky.SunIntensity"), PI,
@@ -1047,6 +1049,63 @@ FImageSpace ACEExteriorActor::WeatherImageSpace(const FWeather& Weather)
 	return Out;
 }
 
+// godrayssurvey: each of the climate's weathers, its kind and its god rays by day and night (the light shafts' scale).
+void ACEExteriorActor::SurveyGodRays()
+{
+	const float Hour = SkyHour;
+	for (const FClimate::FEntry& Entry : Climate.Weathers)
+	{
+		const FWeather* W = GetWeather(Entry.Weather);
+		if (!W) continue;
+		FString Line = FString::Printf(TEXT("%s (%s%s%s%s, chance %d):"), *W->EditorId, (W->Flags & FWeather::Pleasant) ? TEXT("pleasant ") : TEXT(""),
+			(W->Flags & FWeather::Cloudy) ? TEXT("cloudy ") : TEXT(""), (W->Flags & FWeather::Rainy) ? TEXT("rainy ") : TEXT(""), (W->Flags & FWeather::Snow) ? TEXT("snow") : TEXT(""), Entry.Chance);
+		for (const float H : { 13.f, 1.f })
+		{
+			SkyHour = H;
+			FGodRays Rays;
+			Line += WeatherGodRays(*W, Rays) ? FString::Printf(TEXT(" %02.0fh %s %.2f phase %.2f"), H, *Rays.EditorId, Rays.Intensity, Rays.ForwardPhase) : FString::Printf(TEXT(" %02.0fh none"), H);
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("God rays survey: %s"), *Line);
+	}
+	SkyHour = Hour;
+}
+
+bool ACEExteriorActor::WeatherGodRays(const FWeather& Weather, FGodRays& Out)
+{
+	auto Get = [&](EWeatherTime Time) -> const FGodRays*
+	{
+		const FFormKey Form = Weather.GodRays[int32(Time)];
+		if (Form.IsNull()) return nullptr;
+		TOptional<FGodRays>* Found = GodRaysCache.Find(Form);
+		if (!Found)
+		{
+			Found = &GodRaysCache.Add(Form);
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+			FRecordData Record;
+			FGodRays Rays;
+			if (Data && Data->GetDatabase().Read(Form, Record, Error) && CEData::DecodeGodRays(Record, Rays))
+			{
+				*Found = Rays;
+				UE_LOG(LogCEWorld, Log, TEXT("Weather god rays %s: intensity %.2f, air %s x%.2f, forward %s x%.2f phase %.2f, back %s x%.2f phase %.2f"),
+					*Rays.EditorId, Rays.Intensity, *Rays.AirColor.ToString(), Rays.AirScale, *Rays.ForwardColor.ToString(), Rays.ForwardScale, Rays.ForwardPhase,
+					*Rays.BackColor.ToString(), Rays.BackScale, Rays.BackPhase);
+			}
+		}
+		return Found->IsSet() ? &Found->GetValue() : nullptr;
+	};
+	EWeatherTime A, B;
+	float T;
+	CEData::WeatherTimeBlend(Climate, SkyHour, A, B, T);
+	const FGodRays* From = Get(A);
+	const FGodRays* To = T > 0.f && B != A ? Get(B) : From;
+	if (!From && !To) return false;
+	if (!From) From = To;
+	if (!To) To = From;
+	Out = From->Lerp(*To, T);
+	return true;
+}
+
 void ACEExteriorActor::RequestSkyTextures(const FWeather& Weather)
 {
 	TArray<FString> Paths;
@@ -1965,7 +2024,24 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 		if (W.Flags & FWeather::Cloudy) return 0.2f;
 		return 1.f;
 	};
-	SunThrough = (bFading ? FMath::Lerp(Through(*Previous), Through(*Current), SkyBlend) : Through(*Current)) * Murk;
+	// The weather's own god rays (GDRY: what NAC and other weather mods set) say how strong and what colour the beams
+	// are; a weather naming none falls back on its kind.
+	FGodRays CurrentRays, PreviousRays;
+	const bool bCurrentRays = WeatherGodRays(*Current, CurrentRays);
+	const bool bPreviousRays = bFading && WeatherGodRays(*Previous, PreviousRays);
+	const float Reference = FMath::Max(CVarGodRaysReference.GetValueOnGameThread(), 0.01f);
+	auto Strength = [&](const FWeather& W, bool bRays, const FGodRays& Rays)
+	{
+		return bRays ? FMath::Clamp(Rays.Intensity / Reference, 0.f, 2.f) : Through(W);
+	};
+	const float CurrentStrength = Strength(*Current, bCurrentRays, CurrentRays);
+	SunThrough = (bFading ? FMath::Lerp(Strength(*Previous, bPreviousRays, PreviousRays), CurrentStrength, SkyBlend) : CurrentStrength) * Murk;
+	bSkyGodRays = bCurrentRays || bPreviousRays;
+	if (bSkyGodRays)
+	{
+		SkyGodRays = !bFading || !bPreviousRays ? (bCurrentRays ? CurrentRays : PreviousRays)
+			: (bCurrentRays ? PreviousRays.Lerp(CurrentRays, SkyBlend) : PreviousRays);
+	}
 
 	// Lightning: from the shared clock (server time), so everyone sees the same flashes.
 	float Flash = 0.f;

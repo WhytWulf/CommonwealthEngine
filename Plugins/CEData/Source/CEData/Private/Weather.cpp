@@ -73,6 +73,42 @@ bool CEData::DecodeGlobal(const FRecordData& R, float& Out)
 	return R.Type == MakeTag("GLOB") && R.Read(MakeTag("FLTV"), 0, Out);
 }
 
+bool CEData::DecodeGodRays(const FRecordData& R, FGodRays& Out)
+{
+	if (R.Type != MakeTag("GDRY")) return false;
+	Out = FGodRays();
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	const TConstArrayView<uint8> D = R.Get(MakeTag("DATA"));
+	if (D.Num() < 15 * 4) return false;
+	auto F = [&](int32 i, float Default) { return ReadFloat(D, i * 4, Default); };
+	auto Color = [&](int32 i) { return FLinearColor(F(i, 1.f), F(i + 1, 1.f), F(i + 2, 1.f)); };
+	Out.BackColor = Color(0);
+	Out.ForwardColor = Color(3);
+	Out.Intensity = F(6, 1.f);
+	Out.AirScale = F(7, 3.f);
+	Out.BackScale = F(8, 2.f);
+	Out.ForwardScale = F(9, 4.f);
+	Out.BackPhase = F(10, 0.f);
+	Out.AirColor = Color(11);
+	Out.ForwardPhase = F(14, 0.75f);
+	return true;
+}
+
+FGodRays FGodRays::Lerp(const FGodRays& To, float T) const
+{
+	FGodRays Out = *this;
+	Out.BackColor = FMath::Lerp(BackColor, To.BackColor, T);
+	Out.ForwardColor = FMath::Lerp(ForwardColor, To.ForwardColor, T);
+	Out.AirColor = FMath::Lerp(AirColor, To.AirColor, T);
+	Out.Intensity = FMath::Lerp(Intensity, To.Intensity, T);
+	Out.AirScale = FMath::Lerp(AirScale, To.AirScale, T);
+	Out.BackScale = FMath::Lerp(BackScale, To.BackScale, T);
+	Out.ForwardScale = FMath::Lerp(ForwardScale, To.ForwardScale, T);
+	Out.BackPhase = FMath::Lerp(BackPhase, To.BackPhase, T);
+	Out.ForwardPhase = FMath::Lerp(ForwardPhase, To.ForwardPhase, T);
+	return Out;
+}
+
 bool CEData::DecodePrecipitation(const FRecordData& R, FPrecipitation& Out)
 {
 	Out = FPrecipitation();
@@ -309,6 +345,7 @@ bool CEData::DecodeWeather(const FRecordData& R, FWeather& Out)
 	for (int32 t = 0; t < FWeather::NumTimes; ++t)
 	{
 		Out.ImageSpaces[t] = R.GetFormKey(MakeTag("IMSP"), t * 4);
+		if (R.Get(MakeTag("WGDR")).Num() >= (t + 1) * 4) Out.GodRays[t] = R.GetFormKey(MakeTag("WGDR"), t * 4);
 	}
 	return true;
 }

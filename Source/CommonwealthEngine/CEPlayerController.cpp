@@ -960,6 +960,10 @@ void ACEPlayerController::timescale(float Scale) { ServerSkyCommand(TEXT("timesc
 void ACEPlayerController::fw(const FString& Weather) { ServerSkyCommand(TEXT("fw"), Weather); }
 void ACEPlayerController::sw(const FString& Weather) { ServerSkyCommand(TEXT("sw"), Weather); }
 void ACEPlayerController::weather() { ServerSkyCommand(TEXT("weather"), FString()); }
+void ACEPlayerController::godrayssurvey()
+{
+	for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It) It->SurveyGodRays();
+}
 void ACEPlayerController::blast(float Damage, float Radius)
 {
 	if (!HasAuthority()) { ClientMessage(TEXT("blast: the host's")); return; }

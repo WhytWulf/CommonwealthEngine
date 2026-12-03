@@ -27,6 +27,8 @@ namespace
 	TAutoConsoleVariable<float> CVarShafts(TEXT("ce.Sky.LightShafts"), 1.f, TEXT("Sun and moon light scattered in the fog (light shafts) times this."));
 	TAutoConsoleVariable<float> CVarFogAlbedo(TEXT("ce.Sky.VolumetricAlbedo"), 3.f,
 		TEXT("How much light the volumetric fog gives back: the weather's fog colour's brightness times this (capped at 1)."));
+	TAutoConsoleVariable<bool> CVarGodRaysColor(TEXT("ce.Sky.GodRaysColor"), true,
+		TEXT("The weather's god rays (GDRY) colour the fog's light shafts and set how they gather round the sun."));
 	TAutoConsoleVariable<bool> CVarFogLog(TEXT("ce.Sky.FogLog"), false, TEXT("Logs the volumetric fog's state every few seconds."));
 
 	constexpr int32 BankCount = 8;
@@ -76,9 +78,19 @@ void ACEExteriorActor::UpdateVolumetricFog(const FVector& Camera, bool bGloom, b
 	// mustn't glow white in the sun.)
 	const float Lum = FMath::Max(FogColor.GetLuminance(), 0.001f);
 	const FLinearColor Tint = (FogColor / FMath::Max3(FogColor.R, FogColor.G, FMath::Max(FogColor.B, 0.001f))).GetClamped(0.f, 1.f);
-	const FLinearColor Albedo = (Tint * FMath::Clamp(Lum * CVarFogAlbedo.GetValueOnGameThread(), 0.05f, 1.f)).CopyWithNewOpacity(1.f);
+	FLinearColor Albedo = (Tint * FMath::Clamp(Lum * CVarFogAlbedo.GetValueOnGameThread(), 0.05f, 1.f)).CopyWithNewOpacity(1.f);
+	float Phase = bSand ? 0.6f : 0.35f;
+	// The weather's god rays: the beams' colour (the air's and the forward scatter's, as their scales weigh them) tints
+	// what the fog gives back, and their forward phase is how tightly the light gathers round the sun.
+	if (bSkyGodRays && CVarGodRaysColor.GetValueOnGameThread())
+	{
+		const FLinearColor Beam = SkyGodRays.AirColor * SkyGodRays.AirScale + SkyGodRays.ForwardColor * SkyGodRays.ForwardScale;
+		const float Peak = FMath::Max3(Beam.R, Beam.G, Beam.B);
+		if (Peak > 0.001f) Albedo = (Albedo * (Beam / Peak)).CopyWithNewOpacity(1.f);
+		if (!bSand) Phase = FMath::Clamp(SkyGodRays.ForwardPhase, 0.f, 0.9f);
+	}
 	Fog->SetVolumetricFogAlbedo(Albedo.ToFColor(false));
-	Fog->SetVolumetricFogScatteringDistribution(bSand ? 0.6f : 0.35f);
+	Fog->SetVolumetricFogScatteringDistribution(Phase);
 	Fog->SetFogInscatteringColor(FogColor);
 	Fog->SetFogMaxOpacity(FMath::Clamp(0.6f + Cloud * 0.4f, 0.f, 1.f));
 	// Light shafts: the sun scattering in it (more in a thin haze than a whiteout, where the light is everywhere).
@@ -143,5 +155,7 @@ void ACEExteriorActor::UpdateVolumetricFog(const FVector& Camera, bool bGloom, b
 		FogLogAt = FogTime;
 		UE_LOG(LogTemp, Log, TEXT("Volumetric fog: target %.2f, now %.2f (gust %.2f), density %.4f, colour %s, wind %.2f%s%s"), Target, FogCloud, Gust, Density,
 			*FogColor.ToString(), WindNowStrength, bGloom ? TEXT(", gloom") : TEXT(""), bSand ? TEXT(", sand") : TEXT(""));
+		UE_LOG(LogTemp, Log, TEXT("Volumetric fog: shafts %.2f (sun through %.2f), god rays %s intensity %.2f phase %.2f"),
+			Sun ? Sun->VolumetricScatteringIntensity : 0.f, SunThrough, bSkyGodRays ? *SkyGodRays.EditorId : TEXT("none"), SkyGodRays.Intensity, SkyGodRays.ForwardPhase);
 	}
 }

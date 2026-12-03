@@ -273,6 +273,16 @@ private:
 	TMap<FFormKey, TOptional<FImageSpace>> ImageSpaces;
 	/** The weather's image space at the current hour (blended between its time slots). */
 	FImageSpace WeatherImageSpace(const FWeather& Weather);
+	/** The weather's god rays at the sky's hour (its GDRY records, blended between times of day); false if it names none. */
+	bool WeatherGodRays(const FWeather& Weather, FGodRays& Out);
+public:
+	/** Logs the climate's weathers' god rays (ce.Sky.GodRaysSurvey). */
+	void SurveyGodRays();
+private:
+	TMap<FFormKey, TOptional<FGodRays>> GodRaysCache;
+	/** The god rays now (blended through a weather transition), when the weathers name them: the fog's light shafts. */
+	FGodRays SkyGodRays;
+	bool bSkyGodRays = false;
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> FogMaterial;
 	/** The underwater fog (M_CE_Underwater), weighted 1 while the camera is below a cell's water surface. */
