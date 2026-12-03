@@ -1961,7 +1961,17 @@ void ACEPlayerController::bring(const FString& Reference, float Distance)
 
 void ACEPlayerController::placeatme(const FString& Base, float Distance)
 {
-	const FFormKey Key = CEData::ParseFormKey(Base);
+	FFormKey Key = CEData::ParseFormKey(Base);
+	if (Key.IsNull())
+	{
+		// An editor ID: an actor base (NPC_) first, else anything placeable by that name.
+		UCEWorldSubsystem* WorldData = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		if (const TSharedPtr<const FCEGameData> Data = WorldData ? WorldData->GetGameData(Error) : nullptr)
+		{
+			Key = Data->GetDatabase().FindByEditorId(CEData::MakeTag("NPC_"), Base);
+		}
+	}
 	APawn* Me = GetPawn();
 	if (Key.IsNull() || !Me || !HasAuthority()) { UE_LOG(LogTemp, Warning, TEXT("placeatme: bad base %s"), *Base); return; }
 	const FRotator View(0.0, GetControlRotation().Yaw, 0.0);
@@ -2614,6 +2624,68 @@ static ACECharacter* FindCharacterNamed(ACEPlayerController& PC, const FString& 
 		}
 	}
 	return Best;
+}
+
+void ACEPlayerController::knockdown(const FString& Who, float Speed)
+{
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	if (!Body) { UE_LOG(LogCommonwealth, Warning, TEXT("knockdown: no %s"), *Who); return; }
+	Body->KnockDown((-Body->GetActorForwardVector() + FVector(0.0, 0.0, 0.5)).GetSafeNormal() * Speed);
+}
+
+void ACEPlayerController::watchpose(const FString& Who, float Seconds)
+{
+	if (ACECharacter* Body = FindCharacterNamed(*this, Who)) Body->WatchPose(Seconds);
+	else UE_LOG(LogCommonwealth, Warning, TEXT("watchpose: no %s"), *Who);
+}
+
+void ACEPlayerController::setessential(const FString& Who, int32 bOn)
+{
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (Body && Scripts) Scripts->SetScriptEssential(Body->GetScriptReference(), bOn != 0);
+	else UE_LOG(LogCommonwealth, Warning, TEXT("setessential: no %s"), *Who);
+}
+
+void ACEPlayerController::usebed(const FString& Who)
+{
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Body || !Data) { UE_LOG(LogCommonwealth, Warning, TEXT("usebed: no %s"), *Who); return; }
+	FFormKey Best;
+	double BestDistance = 20000.0;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		for (const ACECellActor::FUsable& U : It->FindUsables(Body->GetActorLocation(), 20000.0))
+		{
+			if (U.BaseType != CEData::MakeTag("FURN")) continue;
+			FRecordData R;
+			if (!Data->GetDatabase().Read(U.Base, R, Error)) continue;
+			const FString Id = R.GetString(CEData::MakeTag("EDID"));
+			if (!(Id.Contains(TEXT("Bed")) || Id.Contains(TEXT("Sleep")))) continue;
+			const double D = FVector::Dist(U.Transform.GetLocation(), Body->GetActorLocation());
+			if (D < BestDistance) { BestDistance = D; Best = U.Reference; }
+		}
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("usebed: %s -> %s (%.0f cm)"), *Who, *Best.ToString(), BestDistance);
+	if (!Best.IsNull()) Body->UseFurnitureReference(Best);
+}
+
+void ACEPlayerController::standup(const FString& Who)
+{
+	if (ACECharacter* Body = FindCharacterNamed(*this, Who)) Body->LeaveFurniture();
+}
+
+void ACEPlayerController::blastat(const FString& Who, const FString& Explosion, float Distance)
+{
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	UCEFireSystem* Fire = UCEFireSystem::Get(this);
+	const FFormKey Form = Fire ? Fire->ExplosionNamed(*Explosion) : FFormKey();
+	if (!Body || Form.IsNull()) { UE_LOG(LogCommonwealth, Warning, TEXT("blastat: no %s or no explosion %s"), *Who, *Explosion); return; }
+	const FVector At = Body->GetActorLocation() + Body->GetActorForwardVector() * Distance - FVector(0.0, 0.0, 60.0);
+	Fire->Explode(At, Form, Cast<ACECharacter>(GetPawn()), FFormKey());
 }
 
 void ACEPlayerController::graphevents(const FString& Who, const FString& Filter)

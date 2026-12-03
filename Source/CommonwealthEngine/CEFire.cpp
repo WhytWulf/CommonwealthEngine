@@ -22,6 +22,7 @@
 
 namespace
 {
+	TAutoConsoleVariable<bool> CVarBlastKnockdown(TEXT("ce.Fire.Knockdown"), true, TEXT("Explosions throw characters off their feet (by the explosion's force and knockdown flags) or stagger them."));
 	TAutoConsoleVariable<bool> CVarFireLog(TEXT("ce.Fire.Log"), false, TEXT("Log explosions, fires starting, spreading and catching."));
 	TAutoConsoleVariable<int32> CVarFireMaxPatches(TEXT("ce.Fire.MaxPatches"), 32, TEXT("Most fires on the ground at once (they stop spreading past it)."));
 	TAutoConsoleVariable<float> CVarFireSpread(TEXT("ce.Fire.SpreadChance"), 0.12f, TEXT("Chance a second that a fire on the ground creeps out to a new spot."));
@@ -153,6 +154,24 @@ bool UCEFireSystem::Explode(const FVector& At, const FFormKey& Explosion, ACECha
 			}
 		}
 		if (bFire && D <= Inner * 1.2) C->SetOnFire(6.f, 6.f, Instigator);
+		// Thrown about: off its feet if the explosion always knocks down, or by chance with its force (less further out,
+		// less for big bodies); else rocked back. Corpses are flung too.
+		if (CVarBlastKnockdown.GetValueOnGameThread() && Falloff > 0.1f)
+		{
+			const float Force = E.Force > 0.f ? E.Force : E.Damage;
+			const double Size = FMath::Max(40.0, double(C->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
+			const float Resist = float(FMath::Clamp(FMath::Square(Size / 90.0), 0.5, 6.0));
+			FVector Away = C->GetActorLocation() - At;
+			Away.Z = 0.0;
+			Away = (Away.GetSafeNormal() + FVector(0.0, 0.0, 0.5)).GetSafeNormal();
+			const float Speed = FMath::Clamp(Force * Falloff * 6.f / Resist, 250.f, 1100.f);
+			const bool bAlways = (E.Flags & 0x4) != 0, bFormula = (E.Flags & 0x8) != 0;
+			const float Chance = bAlways ? 1.f : FMath::Clamp(Force * Falloff / (150.f * Resist), 0.f, bFormula ? 0.95f : 0.6f);
+			if (C->IsDead() || FMath::FRand() < Chance) C->KnockDown(Away * Speed);
+			else C->Stagger(At, FMath::Clamp(Force * Falloff / (100.f * Resist), 0.15f, 1.f));
+			if (CVarFireLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Fire: %s throws %s (force %.0f, falloff %.2f, resist %.1f, chance %.2f, flags 0x%x)"),
+				*E.EditorId, *C->GetScriptReference().ToString(), Force, Falloff, Resist, Chance, E.Flags);
+		}
 		++Hurt;
 	}
 	// Breakable things in reach (cars, canisters: they may go up in turn).

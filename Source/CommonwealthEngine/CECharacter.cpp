@@ -329,6 +329,8 @@ void ACECharacter::Tick(float DeltaSeconds)
 	UpdateSnow(DeltaSeconds);
 	UpdateConsciousLoop();
 	if (bDead && DeathFall >= 0.f) DeathFall = FMath::Min(1.f, DeathFall + DeltaSeconds / 0.7f);
+	if (bKnockedDown || bGettingUp) TickKnockdown(DeltaSeconds);
+	if (PoseWatch > 0.f) TickPoseWatch(DeltaSeconds);
 	PushBodies(DeltaSeconds);
 	UpdateBody();
 	UpdateWeapon();
@@ -525,7 +527,7 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 	const float Distance = bVanityView ? VanityDistance
 		: NafPart.bActive ? FMath::Max(CVarThirdPerson.GetValueOnGameThread(), 300.f) : CVarThirdPerson.GetValueOnGameThread();
 	// The own head is hidden only from the first-person view (its shadow stays): any view from outside shows it.
-	ShowOwnHead(Distance > 0.f || bPortrait || CVarSeeOwnHead.GetValueOnGameThread());
+	ShowOwnHead(Distance > 0.f || bPortrait || bRagdoll || CVarSeeOwnHead.GetValueOnGameThread());
 	static const FName HeadBone(TEXT("Head"));
 	const bool bHeadView = Distance <= 0.f && CVarHeadCamera.GetValueOnGameThread() && GetMesh()->GetSkeletalMeshAsset() && GetMesh()->GetBoneIndex(HeadBone) != INDEX_NONE;
 	if (!bHeadView && bFirstPersonShown) ShowFirstPerson(false);
@@ -609,7 +611,7 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		}
 		OutResult.Location = Frame.TransformPosition(EyeAt);
 		// The game's first person: its arms (and weapon) at the eye with their own field of view.
-		const bool bArms = !bPortrait && !bDead && !bRagdoll && IsLocallyControlled() && FirstPersonParts.Num() > 0 && CVarFirstPersonArms.GetValueOnGameThread();
+		const bool bArms = !bPortrait && !bDead && !bRagdoll && !bGettingUp && IsLocallyControlled() && FirstPersonParts.Num() > 0 && CVarFirstPersonArms.GetValueOnGameThread();
 		if (bArms != bFirstPersonShown) ShowFirstPerson(bArms);
 		if (bArms)
 		{
@@ -649,6 +651,34 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 				*GetMesh()->GetRelativeLocation().ToCompactString(), int32(FurnitureState));
 			UE_LOG(LogTemp, Log, TEXT("camera: head %s smoothed %s eye %s neck %s chest %s pitch %.0f body yaw %.0f actor yaw %.0f"), *Head.ToCompactString(), *SmoothedHead.ToCompactString(),
 				*Eye.ToCompactString(), *At(TEXT("Neck")).ToCompactString(), *At(TEXT("Chest")).ToCompactString(), OutResult.Rotation.Pitch, BodyYaw, GetActorRotation().Yaw);
+		}
+	}
+	if (IsLocallyControlled() && !bPortrait)
+	{
+		// Limp (knocked down, or dead): the view stands back from the body, round it at the player's angle, this side of
+		// walls; getting up, it eases back to the eyes.
+		if (bRagdoll)
+		{
+			const FVector Body = GetMesh()->Bounds.Origin + FVector(0.0, 0.0, 30.0);
+			const FVector Back = -OutResult.Rotation.Vector();
+			double Room = 260.0;
+			FHitResult Hit;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(CERagdollCamera), false, this);
+			if (GetWorld()->SweepSingleByChannel(Hit, Body, Body + Back * Room, FQuat::Identity, ECC_Camera, FCollisionShape::MakeSphere(12.f), Params))
+			{
+				Room = FMath::Max(20.0, Hit.Distance - 5.0);
+			}
+			const FVector Want = Body + Back * Room;
+			RagdollViewAt = RagdollViewBlend <= 0.f || DeltaTime <= 0.f ? Want : FMath::VInterpTo(RagdollViewAt, Want, DeltaTime, 8.f);
+			RagdollViewBlend = 1.f;
+			OutResult.Location = RagdollViewAt;
+			return;
+		}
+		if (RagdollViewBlend > 0.f)
+		{
+			RagdollViewBlend = FMath::Max(0.f, RagdollViewBlend - DeltaTime / 0.8f);
+			const float A = FMath::SmoothStep(0.f, 1.f, RagdollViewBlend);
+			OutResult.Location = FMath::Lerp(OutResult.Location, RagdollViewAt, double(A));
 		}
 	}
 	if (bPortrait && GetMesh()->GetSkeletalMeshAsset())
@@ -2223,6 +2253,8 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 
 	const TArray<FName> Raised = B.TakeEmitted();
 	ForwardGraphEvents(Raised);
+	// The get-up clip near its end asks the game to pick the graph's state again: back to its usual one.
+	if (bGettingUp && Raised.Contains(FName(TEXT("ReevaluateGraphState")))) EndGetUp();
 	{
 		// Draw and holster clips: the hand has the weapon (shown) / has put it away (hidden, the stance changes soon after).
 		static const FName WeaponDraw(TEXT("weaponDraw")), WeaponSheathe(TEXT("weaponSheathe"));
@@ -3649,7 +3681,7 @@ void ACECharacter::MoveForward(float)
 		MoveSceneCamera(FVector(Amount, 0.0, 0.0));
 		return;
 	}
-	if (Amount == 0.f || ScriptBlocks(FCEInputDisabled::Movement) || bBleedingOut)
+	if (Amount == 0.f || ScriptBlocks(FCEInputDisabled::Movement) || bBleedingOut || IsKnockedDown())
 	{
 		return;
 	}
@@ -3677,7 +3709,7 @@ void ACECharacter::MoveRight(float)
 		MoveSceneCamera(FVector(0.0, Amount, 0.0));
 		return;
 	}
-	if (Amount != 0.f && !ScriptBlocks(FCEInputDisabled::Movement) && !bBleedingOut)
+	if (Amount != 0.f && !ScriptBlocks(FCEInputDisabled::Movement) && !bBleedingOut && !IsKnockedDown())
 	{
 		bVanity = false;
 		AddMovementInput(FRotationMatrix(FRotator(0, Controller->GetControlRotation().Yaw, 0)).GetUnitAxis(EAxis::Y), Amount);
@@ -3730,7 +3762,7 @@ void ACECharacter::Activate()
 
 void ACECharacter::JumpOrRise()
 {
-	if (!bNoClip && !bDead && !ScriptBlocks(FCEInputDisabled::Movement | FCEInputDisabled::Jumping))
+	if (!bNoClip && !bDead && !IsKnockedDown() && !ScriptBlocks(FCEInputDisabled::Movement | FCEInputDisabled::Jumping))
 	{
 		Jump();
 	}
@@ -4561,7 +4593,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 				}
 			}
 			const float Yaw = float(Dir.Rotation().Yaw);
-			SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), Yaw, 360.f * DeltaSeconds), 0.0));
+			SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), Yaw, 360.f * FMath::Min(DeltaSeconds, 0.05f)), 0.0));
 			// Walk (sandboxing), or the package's pace on the way somewhere; slowing for the last few steps.
 			const bool bGoing = bTravel && (Activity == EActivity::Travel || Activity == EActivity::Follow);
 			float Pace = bGoing ? TravelPace : 0.28f;
@@ -4603,7 +4635,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 		const float Facing = float(GetActorRotation().Yaw);
 		if (FMath::Abs(FRotator::NormalizeAxis(SandboxStandYaw - Facing)) > 5.f)
 		{
-			SetActorRotation(FRotator(0.0, FMath::FixedTurn(Facing, SandboxStandYaw, 270.f * DeltaSeconds), 0.0));
+			SetActorRotation(FRotator(0.0, FMath::FixedTurn(Facing, SandboxStandYaw, 270.f * FMath::Min(DeltaSeconds, 0.05f)), 0.0));
 			return;
 		}
 		Sandbox = ESandbox::Using;

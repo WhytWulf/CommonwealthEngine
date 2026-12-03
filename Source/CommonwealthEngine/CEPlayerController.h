@@ -493,6 +493,23 @@ public:
 	/** Debug: logs the behaviour graph events (containing Filter) of the nearest character whose base editor ID contains Who ("player": the player). */
 	UFUNCTION(Exec)
 	void graphevents(const FString& Who, const FString& Filter = TEXT(""));
+	/** Debug: knocks the nearest character named Who ("player": the player) off its feet, flung backwards at Speed cm/s. */
+	UFUNCTION(Exec)
+	void knockdown(const FString& Who, float Speed = 500.f);
+	/** Debug: logs, each frame for Seconds, how far Who's bones move (pops show as one big jump). */
+	UFUNCTION(Exec)
+	void watchpose(const FString& Who, float Seconds = 6.f);
+	/** Debug: makes Who essential (down and bleeding out at no health, not dead). */
+	UFUNCTION(Exec)
+	void setessential(const FString& Who, int32 bOn = 1);
+	/** Debug: Who lies down in the nearest bed (within 200 m); standup gets them out of whatever furniture they're in. */
+	UFUNCTION(Exec)
+	void usebed(const FString& Who);
+	UFUNCTION(Exec)
+	void standup(const FString& Who);
+	/** Debug: sets off an explosion (EXPL editor ID) a couple of metres in front of Who, as if thrown by the player. */
+	UFUNCTION(Exec)
+	void blastat(const FString& Who, const FString& Explosion, float Distance = 200.f);
 	/** A character's active graph tree (fp 1: the player's first-person graph). */
 	UFUNCTION(Exec)
 	void graphtree(const FString& Who, int32 FirstPerson = 0);

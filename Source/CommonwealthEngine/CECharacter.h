@@ -482,6 +482,15 @@ public:
 	void Kill(ACECharacter* Killer);
 	/** Server: a dead player comes back at full health. */
 	void Revive();
+	/**
+	 * Server: thrown off its feet (a blast, a script's PushActorAway): limp in its ragdoll, flung at Velocity (cm/s),
+	 * until it comes to rest, then up again through its graph's get-up (the clip fitting how it lies). Every machine.
+	 */
+	void KnockDown(const FVector& Velocity);
+	/** Server: rocked back by a push from From (Strength 0..1: a small stagger to a large one) without falling. */
+	void Stagger(const FVector& From, float Strength);
+	/** Down from a knock (limp) or getting back up. */
+	bool IsKnockedDown() const { return bKnockedDown || bGettingUp; }
 	/** Server: set alight (a flamer, a molotov, fire on the ground) for Seconds, Dps damage a second; longer if already
 	 *  burning. Water puts it out. Every machine shows the flames and their light (bOnFire replicates). */
 	void SetOnFire(float Seconds, float Dps, ACECharacter* Source);
@@ -654,6 +663,40 @@ private:
 	/** Hands the body to its ragdoll; false if its skeleton has none. */
 	bool StartRagdoll();
 	void StopRagdoll();
+	/** Knocked down: limp, how long, how long it's lain still (server decides when it gets up). */
+	bool bKnockedDown = false;
+	float KnockTime = 0.f, KnockStill = 0.f;
+	/** Getting up through the graph's get-up state (back to the graph's usual state when its clip asks, or in time). */
+	bool bGettingUp = false;
+	float GetUpTime = 0.f, GetUpLength = 0.f;
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastKnockDown(FVector_NetQuantize10 Velocity);
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastGetUp();
+	/** Every machine: limp, flung. */
+	void BeginKnockDown(const FVector& Velocity);
+	/**
+	 * Every machine: out of the ragdoll and up. The get-up clip whose first frame fits how the body lies (face up or
+	 * down) is picked, the actor put where that clip lies the body as it is (its pelvis on the ragdoll's, turned to match),
+	 * and the pose fades from the ragdoll's into the clip. Without a get-up in the graph, just the fade. False if not limp.
+	 */
+	bool GetUpFromRagdoll();
+	void TickKnockdown(float DeltaSeconds);
+	/** Every machine: the get-up is done; the graph goes back to its usual state. */
+	void EndGetUp();
+	/** Debug (watchpose): seconds left logging how far the body's bones move each frame (a pop is one big jump). */
+	float PoseWatch = 0.f;
+	TArray<FVector> PoseWatchLast;
+	double PoseWatchYaw = 0.0;
+	void TickPoseWatch(float DeltaSeconds);
+public:
+	void WatchPose(float Seconds) { PoseWatch = Seconds; PoseWatchLast.Reset(); }
+private:
+	/** The owner's view while limp (round the body), and easing back to the eyes after. */
+	FVector RagdollViewAt = FVector::ZeroVector;
+	float RagdollViewBlend = 0.f;
+	/** The body's bones' world transforms now (for a pose to fade from), by mesh bone index. */
+	TArray<FTransform> CaptureBoneWorld() const;
 	FTransform MeshStanding;
 	/** The body's standing height (cm) when it died: tall bodies topple, low ones roll onto their backs. */
 	float DeathHeight = 0.f;

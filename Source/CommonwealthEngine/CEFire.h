@@ -30,6 +30,8 @@ public:
 	/** An explosion (EXPL) at At (Unreal world): its damage, its light and sound, and what it leaves (fire). False if
 	 *  Explosion isn't one. */
 	bool Explode(const FVector& At, const FFormKey& Explosion, ACECharacter* Instigator, const FFormKey& Weapon);
+	/** An explosion record by editor ID (null if none). */
+	FFormKey ExplosionNamed(const TCHAR* EditorId) const;
 	/** A fire on the ground at At: Radius cm, burning Seconds, hurting those in it (per second). Generation: how many
 	 *  times removed from what started it (it creeps outward less each time). */
 	void StartFire(const FVector& At, float Radius, float Seconds, float Dps, ACECharacter* Instigator, int32 Generation = 0, const FFormKey& Spell = FFormKey());
@@ -77,7 +79,6 @@ private:
 	TMap<TWeakObjectPtr<ACECellActor>, TArray<FFuel>> Fuel;
 	TArray<FFuel>& FuelOf(ACECellActor& Cell);
 	void Ignite(FFuel& F, ACECharacter* Instigator);
-	FFormKey ExplosionNamed(const TCHAR* EditorId) const;
 
 	// ---- visuals
 	struct FFlames

@@ -92,6 +92,13 @@ bool UCEScriptSubsystem::IsScriptEssential(const FFormKey& Reference, const FFor
 	return (const_cast<UCEScriptSubsystem*>(this)->AliasFlagsOf(Reference) & 0x40) != 0;
 }
 
+void UCEScriptSubsystem::SetScriptEssential(const FFormKey& Reference, bool bEssential)
+{
+	if (!State) return;
+	if (bEssential) State->Essential.Add(Reference);
+	else State->Essential.Remove(Reference);
+}
+
 bool UCEScriptSubsystem::IsScriptProtected(const FFormKey& Reference, const FFormKey& Base) const
 {
 	if (!State) return false;

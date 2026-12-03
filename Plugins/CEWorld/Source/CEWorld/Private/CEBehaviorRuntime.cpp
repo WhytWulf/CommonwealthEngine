@@ -351,6 +351,19 @@ void FCEBehaviorRuntime::ChildWeights(FRef R, TArray<float>& Out) const
 	const FNodeState& S = State(R);
 	Out.Init(0.f, N.Children.Num());
 	if (N.Children.Num() == 0) return;
+	if (N.bPoseMatching)
+	{
+		// One child, the one fitting the pose the body lies in (the owner says which); else the first.
+		int32 Pick = 0;
+		for (int32 i = 0; i < N.Children.Num() && !PoseMatchClip.IsEmpty(); ++i)
+		{
+			if (N.Children[i].Generator == INDEX_NONE) continue;
+			const FHkbNode& C = Node({ R.Graph, N.Children[i].Generator });
+			if (C.Type == EHkbNodeType::Clip && C.Animation.Equals(PoseMatchClip, ESearchCase::IgnoreCase)) { Pick = i; break; }
+		}
+		Out[Pick] = 1.f;
+		return;
+	}
 	if (!(N.BlenderFlags & BlendParametric))
 	{
 		for (int32 i = 0; i < N.Children.Num(); ++i) Out[i] = FMath::Max(0.f, Bound(R, N.Children[i].Bindings, TEXT("weight"), N.Children[i].Weight));
@@ -459,6 +472,8 @@ void FCEBehaviorRuntime::Activate(FRef R)
 		if (S.ClipEpoch != FolderEpoch) S.bClipLoaded = false; // the folders changed since it last looked
 		Duration(R); // loads the clip
 		S.Time = N.StartTime;
+		// The pose-matched get-up, from the moment fitting the body's pose.
+		if (PoseMatchStart > 0.f && !PoseMatchClip.IsEmpty() && N.Animation.Equals(PoseMatchClip, ESearchCase::IgnoreCase)) S.Time = PoseMatchStart;
 		return;
 	case EHkbNodeType::StateMachine:
 	{
@@ -1132,4 +1147,92 @@ FString FCEBehaviorRuntime::DescribeActive() const
 	FString Out;
 	if (Graphs.Num()) Describe({ 0, Graphs[0].Data->Root }, Out);
 	return Out;
+}
+
+bool FCEBehaviorRuntime::FindStateNamed(const FString& StateName, FRef& OutMachine, int32& OutState) const
+{
+	if (Graphs.Num() == 0) return false;
+	const TArray<FHkbNode>& Nodes = Graphs[0].Data->Nodes;
+	for (int32 n = 0; n < Nodes.Num(); ++n)
+	{
+		if (Nodes[n].Type != EHkbNodeType::StateMachine) continue;
+		const int32 Index = Nodes[n].States.IndexOfByPredicate([&](const FHkbState& St) { return St.Name.Equals(StateName, ESearchCase::IgnoreCase); });
+		if (Index == INDEX_NONE) continue;
+		OutMachine = { 0, n };
+		OutState = Index;
+		return true;
+	}
+	return false;
+}
+
+void FCEBehaviorRuntime::SwitchState(FRef R, int32 To)
+{
+	const FHkbNode& N = Node(R);
+	FNodeState& S = State(R);
+	if (!N.States.IsValidIndex(To)) return;
+	if (S.FromState != INDEX_NONE && N.States.IsValidIndex(S.FromState) && N.States[S.FromState].Generator != INDEX_NONE) Deactivate({ R.Graph, N.States[S.FromState].Generator });
+	S.FromState = INDEX_NONE;
+	S.BlendLeft = 0.f;
+	if (N.States.IsValidIndex(S.State))
+	{
+		const FHkbState& Old = N.States[S.State];
+		for (int32 e = 0; e < Old.ExitEvents.Num(); ++e) Raise(R.Graph, Old.ExitEvents[e], PayloadAt(Old.ExitPayloads, e));
+		if (Old.Generator != INDEX_NONE) Deactivate({ R.Graph, Old.Generator });
+	}
+	S.State = To;
+	S.StateSince = PoseSerial;
+	const FHkbState& New = N.States[To];
+	if (New.Generator != INDEX_NONE) Activate({ R.Graph, New.Generator });
+	for (int32 e = 0; e < New.EnterEvents.Num(); ++e) Raise(R.Graph, New.EnterEvents[e], PayloadAt(New.EnterPayloads, e));
+}
+
+bool FCEBehaviorRuntime::ForceState(const FString& StateName)
+{
+	FRef Machine{ 0, 0 };
+	int32 To = INDEX_NONE;
+	if (!FindStateNamed(StateName, Machine, To) || !State(Machine).bActive) return false;
+	SwitchState(Machine, To);
+	return true;
+}
+
+bool FCEBehaviorRuntime::ForceStartStateOf(const FString& StateName)
+{
+	FRef Machine{ 0, 0 };
+	int32 Named = INDEX_NONE;
+	if (!FindStateNamed(StateName, Machine, Named) || !State(Machine).bActive) return false;
+	const FHkbNode& N = Node(Machine);
+	int32 Start = N.States.IndexOfByPredicate([&](const FHkbState& St) { return St.Id == N.StartState; });
+	if (Start == INDEX_NONE) Start = 0;
+	if (State(Machine).State != Start) SwitchState(Machine, Start);
+	return true;
+}
+
+TArray<FString> FCEBehaviorRuntime::PoseMatchClipsUnder(const FString& StateName) const
+{
+	TArray<FString> Out;
+	FRef Machine{ 0, 0 };
+	int32 Index = INDEX_NONE;
+	if (!FindStateNamed(StateName, Machine, Index)) return Out;
+	// Every generator under the state (whatever is active), into the pose matchers' clips.
+	TSet<int32> Seen;
+	TArray<int32> Open{ Node(Machine).States[Index].Generator };
+	while (Open.Num())
+	{
+		const int32 At = Open.Pop();
+		if (At == INDEX_NONE || Seen.Contains(At)) continue;
+		Seen.Add(At);
+		const FHkbNode& N = Node({ 0, At });
+		if (N.Child != INDEX_NONE) Open.Add(N.Child);
+		for (const FHkbState& St : N.States) Open.Add(St.Generator);
+		for (const FHkbChild& C : N.Children)
+		{
+			Open.Add(C.Generator);
+			if (!N.bPoseMatching || C.Generator == INDEX_NONE) continue;
+			const FHkbNode& Clip = Node({ 0, C.Generator });
+			if (Clip.Type == EHkbNodeType::Clip && !Clip.Animation.IsEmpty()) Out.AddUnique(Clip.Animation);
+		}
+	}
+	// The state's pose matchers also pick death poses (a body going limp for good): getting up, only the get-ups.
+	TArray<FString> GetUps = Out.FilterByPredicate([](const FString& A) { return A.Contains(TEXT("GetUp")) || A.Contains(TEXT("Get_Up")); });
+	return GetUps.Num() ? GetUps : Out;
 }

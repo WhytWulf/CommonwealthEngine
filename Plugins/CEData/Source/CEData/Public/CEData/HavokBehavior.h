@@ -168,6 +168,8 @@ struct CEDATA_API FHkbNode
 	/** 1 sync, 4 smooth weights, 8 keep zero-weight children active, 16 parametric, 32 cyclic parametric. */
 	int16 BlenderFlags = 0;
 	bool bSubtractLastChild = false;
+	/** hkbPoseMatchingGenerator: one child plays, the one whose start best fits the pose the body is in (getting up from a ragdoll). */
+	bool bPoseMatching = false;
 	float TransitionDuration = 0.f;
 	int32 FreezeEvent = INDEX_NONE, CrossBlendEvent = INDEX_NONE;
 

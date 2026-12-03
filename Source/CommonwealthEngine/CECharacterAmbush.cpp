@@ -199,7 +199,7 @@ bool ACECharacter::TickLurk(float DeltaSeconds, double Now, ACECharacter* Target
 	Dir = Dir.GetSafeNormal();
 	if (!Dir.IsNearlyZero())
 	{
-		SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Dir.Rotation().Yaw), 300.f * DeltaSeconds), 0.0));
+		SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Dir.Rotation().Yaw), 300.f * FMath::Min(DeltaSeconds, 0.05f)), 0.0));
 		AddMovementInput(Dir, PaceInput(0.4f));
 	}
 	return true;
@@ -376,7 +376,7 @@ void ACECharacter::TickFlee(float DeltaSeconds, double Now, ACECharacter* Target
 	{
 		if (FleeSafeSince < 0.0) FleeSafeSince = Now;
 		const FVector Look = Them - Me;
-		SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Look.Rotation().Yaw), 180.f * DeltaSeconds), 0.0));
+		SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Look.Rotation().Yaw), 180.f * FMath::Min(DeltaSeconds, 0.05f)), 0.0));
 		if (Now - FleeSafeSince > 8.0)
 		{
 			if (AmbushLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: safe from %s, lets it go"), *GetScriptReference().ToString(), *Target->GetScriptReference().ToString());
@@ -407,7 +407,7 @@ void ACECharacter::TickFlee(float DeltaSeconds, double Now, ACECharacter* Target
 	Dir.Z = 0.0;
 	Dir = Dir.GetSafeNormal();
 	if (Dir.IsNearlyZero()) Dir = Away;
-	SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Dir.Rotation().Yaw), 540.f * DeltaSeconds), 0.0));
+	SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Dir.Rotation().Yaw), 540.f * FMath::Min(DeltaSeconds, 0.05f)), 0.0));
 	AddMovementInput(Dir, 1.f);
 	// Pinned (its foe on it and it isn't getting anywhere): it fights back a while.
 	const double Reach = GetCapsuleComponent()->GetScaledCapsuleRadius() + Target->GetCapsuleComponent()->GetScaledCapsuleRadius() + 60.0;

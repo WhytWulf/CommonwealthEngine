@@ -269,6 +269,7 @@ namespace
 				N.MaxCyclicBlendParameter = P.Get<float>(Object + BlenderMaxCyclic);
 				N.BlenderFlags = P.Get<int16>(Object + BlenderFlags);
 				N.bSubtractLastChild = P.Get<uint8>(Object + BlenderSubtractLast) != 0;
+				N.bPoseMatching = Class == TEXT("hkbPoseMatchingGenerator");
 				for (const int32 C : PointerArray(Object + BlenderChildren))
 				{
 					if (C == INDEX_NONE) continue;

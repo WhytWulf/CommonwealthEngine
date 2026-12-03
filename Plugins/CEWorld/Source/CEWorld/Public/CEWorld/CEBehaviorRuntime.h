@@ -147,6 +147,24 @@ public:
 	/** Puts the playing dynamic animation at a time (seconds; NAF scenes keep their actors' clips in step). False if none plays. */
 	bool SetDynamicClipTime(float Time);
 
+	/**
+	 * Getting up from a ragdoll: the graph's pose-matching generators (hkbPoseMatchingGenerator: face-up and face-down
+	 * get-ups) play the child clip with this animation (as the graph names it), chosen by whoever knows the pose the
+	 * body lies in, from StartTime (seconds: partway, a body already half sitting up); empty (or none matching) plays the first.
+	 */
+	void SetPoseMatchClip(const FString& Animation, float StartTime = 0.f) { PoseMatchClip = Animation; PoseMatchStart = StartTime; }
+	/** The clips pose-matching generators under the state of that name may play (each once, as the graph names them). */
+	TArray<FString> PoseMatchClipsUnder(const FString& StateName) const;
+	/** A clip as the graph names it, through the owner's loader (null if missing). */
+	TSharedPtr<const FCEAnimClip> LoadClip(const FString& Animation) const { return Hooks.LoadClip ? Hooks.LoadClip(Animation) : nullptr; }
+	/**
+	 * Switches an active state machine of the root graph straight to its state of this name (the game puts the root in
+	 * its ragdoll / get-up state itself; no event leads there). A cut: the caller fades the pose. False if none has it.
+	 */
+	bool ForceState(const FString& StateName);
+	/** The state machine holding the state of this name goes back to its start state (the game "re-evaluating" the graph). */
+	bool ForceStartStateOf(const FString& StateName);
+
 	/** Queues an event for the next Update. */
 	void SendEvent(FName Event) { Queue.Add(Event); if (Follower) Follower->SendEvent(Event); }
 	/** Handles queued events (and the ones they cause), then advances time. */
@@ -260,6 +278,12 @@ private:
 	TArray<FName> Queue;
 	bool bHoldingBlock = false;
 	TSharedPtr<const FCEAnimClip> DynamicAnimation;
+	FString PoseMatchClip;
+	float PoseMatchStart = 0.f;
+	/** Puts a state machine in one of its states (by index), as a cut, raising the exit and enter events. */
+	void SwitchState(FRef Machine, int32 To);
+	/** Finds the state machine of the root graph with a state of this name, and the state's index. */
+	bool FindStateNamed(const FString& StateName, FRef& OutMachine, int32& OutState) const;
 	void RaiseName(FName Event) { if (!Withheld(Event)) Queue.Add(Event); Emitted.Add(Event); }
 	/** While the player holds the block, the graph's own blockStop (its block clip's end) doesn't end it. */
 	bool Withheld(FName Event) const { static const FName BlockStop(TEXT("blockStop")); return bHoldingBlock && Event == BlockStop; }

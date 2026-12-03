@@ -7,6 +7,7 @@
 #include "CEDestruction.h"
 #include "CEWorld/CEPrintsSubsystem.h"
 #include "CEWorld/CEBehaviorRuntime.h"
+#include "CEWorld/CEAnimInstance.h"
 #include "CECombatSetup.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "Engine/CollisionProfile.h"
@@ -537,6 +538,8 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 		if (!bNoBleedoutRecovery && BleedoutRecoverAt >= 0.0 && Now >= BleedoutRecoverAt) EndBleedout();
 		return true;
 	}
+	// Thrown down or getting up: nothing else until on its feet.
+	if (IsKnockedDown()) return true;
 	if (!IsNpc() || !CombatSetup || !CVarCombat.GetValueOnGameThread()) return false;
 	ACECharacter* Target = CombatTarget.Get();
 	if (Target && (Target->bDead || Target->bNoClip || Target->bBleedingOut || Now < Target->ReviveGraceUntil)) { SetCombatTarget(nullptr); Target = nullptr; }
@@ -632,7 +635,7 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 	const double Distance = To.Size();
 	const double Reach = GetCapsuleComponent()->GetScaledCapsuleRadius() + Target->GetCapsuleComponent()->GetScaledCapsuleRadius() + 45.0;
 	const float Facing = float(To.Rotation().Yaw);
-	SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), Facing, 540.f * DeltaSeconds), 0.0));
+	SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), Facing, 540.f * FMath::Min(DeltaSeconds, 0.05f)), 0.0));
 	if (AttackLandsAt >= 0.0 && Now >= AttackLandsAt) LandAttack(); // the hit frame never came: lands on time
 	if (AttackBusyUntil >= 0.0 && Now >= AttackBusyUntil)
 	{
@@ -987,13 +990,14 @@ void ACECharacter::ApplyDeathState()
 	UCapsuleComponent* Capsule = GetCapsuleComponent();
 	if (bDead)
 	{
+		bKnockedDown = bGettingUp = false; // limp for good
 		// A corpse: still, nothing walks into it or shoots it, the body plays its death.
 		GetCharacterMovement()->StopMovementImmediately();
 		GetCharacterMovement()->DisableMovement();
 		Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 		Capsule->SetCollisionObjectType(ECC_PhysicsBody);
 		EndIdle(false);
-		MeshStanding = GetMesh()->GetRelativeTransform();
+		if (!bRagdoll) MeshStanding = GetMesh()->GetRelativeTransform(); // (already limp: kept from before it fell)
 		DeathHeight = GetMesh()->Bounds.BoxExtent.Z * 2.f;
 		if (!StartRagdoll())
 		{
@@ -1012,13 +1016,14 @@ void ACECharacter::ApplyDeathState()
 	}
 	else
 	{
-		StopRagdoll();
 		if (DeathFall >= 0.f) GetMesh()->SetRelativeTransform(MeshStanding);
 		DeathFall = -1.f;
 		Capsule->SetCollisionObjectType(ECC_Pawn);
 		Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
-		GetCharacterMovement()->SetMovementMode(MOVE_Walking);
 		BuildBehavior(); // up again: the graph starts over
+		// Up from where the body lies, through the graph's get-up (not a snap back to where it stood).
+		if (!GetUpFromRagdoll()) StopRagdoll();
+		GetCharacterMovement()->SetMovementMode(MOVE_Walking);
 	}
 }
 
@@ -1766,6 +1771,298 @@ void ACECharacter::StopRagdoll()
 	Body->bPauseAnims = false;
 	Body->SetRelativeTransform(MeshStanding);
 	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+}
+
+namespace
+{
+	/** The root graph's state the game puts a ragdolled body in, getting it up again (humans' and creatures' root behaviours). */
+	const TCHAR* const GetUpStateName = TEXT("RagdollAndGetUp");
+
+	/** A bone's transform in the mesh's space at a clip's time: its tracks where it has them, the rest pose elsewhere. */
+	FTransform ClipModelTransform(const FCEAnimClip& Clip, const FReferenceSkeleton& Ref, int32 Bone, float Time)
+	{
+		FTransform Out = FTransform::Identity;
+		for (int32 b = Bone; b != INDEX_NONE; b = Ref.GetParentIndex(b))
+		{
+			const int32 Track = Clip.TrackBones.IndexOfByKey(Ref.GetBoneName(b));
+			Out = Out * (Track != INDEX_NONE ? Clip.Sample(Track, Time) : Ref.GetRefBonePose()[b]);
+		}
+		return Out;
+	}
+}
+
+void ACECharacter::KnockDown(const FVector& Velocity)
+{
+	if (!HasAuthority() || bKnockedDown) return;
+	if (NafPart.bActive || (!bDead && FurnitureState != EFurnitureState::None))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Knockdown %s: stays put (%s)"), *GetScriptReference().ToString(), NafPart.bActive ? TEXT("in a scene") : TEXT("in furniture"));
+		return;
+	}
+	MulticastKnockDown(Velocity);
+}
+
+void ACECharacter::MulticastKnockDown_Implementation(FVector_NetQuantize10 Velocity)
+{
+	// A corpse: flung where it lies.
+	if (bDead)
+	{
+		if (bRagdoll) GetMesh()->SetAllPhysicsLinearVelocity(Velocity, true);
+		return;
+	}
+	BeginKnockDown(Velocity);
+}
+
+void ACECharacter::BeginKnockDown(const FVector& Velocity)
+{
+	if (bDead || bKnockedDown) return;
+	if (bGettingUp) EndGetUp(); // knocked again on the way up
+	EndIdle(false);
+	if (!bRagdoll) MeshStanding = GetMesh()->GetRelativeTransform();
+	if (!StartRagdoll())
+	{
+		// No ragdoll for its skeleton: thrown, on its feet.
+		LaunchCharacter(Velocity * 0.4, true, true);
+		UE_LOG(LogCEWorld, Log, TEXT("Knockdown %s: no ragdoll for %s, thrown on its feet"), *GetScriptReference().ToString(), *MeshSkeleton);
+		return;
+	}
+	GetCharacterMovement()->StopMovementImmediately();
+	GetCharacterMovement()->DisableMovement();
+	// Thrown harder high up than at the feet: it tips back as it goes, rather than flying upright like a board.
+	{
+		USkeletalMeshComponent* Body = GetMesh();
+		const double Feet = GetActorLocation().Z - GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+		const double Tall = FMath::Max(50.0, 2.0 * GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+		for (int32 b = 0; b < Body->GetNumBones(); ++b)
+		{
+			const FName Bone = Body->GetBoneName(b);
+			if (!Body->GetBodyInstance(Bone)) continue;
+			const double Up = FMath::Clamp((Body->GetBoneLocation(Bone).Z - Feet) / Tall, 0.0, 1.0);
+			Body->SetPhysicsLinearVelocity(Velocity * (0.45 + 0.9 * Up), true, Bone);
+		}
+	}
+	bKnockedDown = true;
+	KnockTime = KnockStill = 0.f;
+	UE_LOG(LogCEWorld, Log, TEXT("Knockdown %s: thrown at %.0f cm/s"), *GetScriptReference().ToString(), Velocity.Size());
+}
+
+void ACECharacter::MulticastGetUp_Implementation()
+{
+	if (bKnockedDown && !bDead)
+	{
+		bKnockedDown = false;
+		if (!GetUpFromRagdoll()) StopRagdoll();
+		GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+	}
+}
+
+void ACECharacter::TickKnockdown(float DeltaSeconds)
+{
+	if (bKnockedDown)
+	{
+		KnockTime += DeltaSeconds;
+		if (!HasAuthority()) return;
+		// Up once it has lain still a moment (the body's root part barely moving), or after a while whatever.
+		const USkeletalMeshComponent* Body = GetMesh();
+		FName Root = NAME_None;
+		for (int32 b = 0; b < Body->GetNumBones() && Root.IsNone(); ++b) if (Body->GetBodyInstance(Body->GetBoneName(b))) Root = Body->GetBoneName(b);
+		const double Speed = Root.IsNone() ? 0.0 : Body->GetPhysicsLinearVelocity(Root).Size();
+		KnockStill = Speed < 30.0 ? KnockStill + DeltaSeconds : 0.f;
+		if ((KnockTime > 1.5f && KnockStill > 0.5f) || KnockTime > 8.f) MulticastGetUp();
+		return;
+	}
+	if (bGettingUp)
+	{
+		GetUpTime += DeltaSeconds;
+		if (GetUpTime > FMath::Max(GetUpLength, 0.5f) + 1.f) EndGetUp(); // the clip never asked: up anyway
+	}
+}
+
+TArray<FTransform> ACECharacter::CaptureBoneWorld() const
+{
+	TArray<FTransform> Out;
+	const USkeletalMeshComponent* Body = GetMesh();
+	Out.SetNum(Body->GetNumBones());
+	for (int32 b = 0; b < Out.Num(); ++b) Out[b] = Body->GetBoneTransform(b);
+	return Out;
+}
+
+bool ACECharacter::GetUpFromRagdoll()
+{
+	if (!bRagdoll) return false;
+	USkeletalMeshComponent* Body = GetMesh();
+	const USkeletalMesh* Asset = Body->GetSkeletalMeshAsset();
+	if (!Asset) return false;
+	const FReferenceSkeleton& Ref = Asset->GetRefSkeleton();
+	const TArray<FTransform> World = CaptureBoneWorld();
+	if (World.Num() != Ref.GetNum()) return false;
+	// The ragdoll's root part (the pelvis): what's matched.
+	int32 Pelvis = INDEX_NONE;
+	for (int32 b = 0; b < Ref.GetNum() && Pelvis == INDEX_NONE; ++b) if (Body->GetBodyInstance(Ref.GetBoneName(b))) Pelvis = b;
+	if (Pelvis == INDEX_NONE) return false;
+
+	// The get-up whose first frame lies the pelvis as the ragdoll's lies (face up or down: how its axes point up and
+	// down, whatever way it faces), and the turn that lines it up.
+	const FQuat Lying = World[Pelvis].GetRotation();
+	const int32 HeadBone = Ref.FindBoneIndex(TEXT("Head"));
+	const double LyingHead = HeadBone != INDEX_NONE ? World[HeadBone].GetLocation().Z - World[Pelvis].GetLocation().Z : 0.0;
+	FString Clip;
+	double Best = TNumericLimits<double>::Max(), Yaw = GetActorRotation().Yaw;
+	FTransform Rest = FTransform::Identity;
+	for (int32 b = Pelvis; b != INDEX_NONE; b = Ref.GetParentIndex(b)) Rest = Rest * Ref.GetRefBonePose()[b];
+	FVector PelvisInActor = MeshStanding.TransformPosition(Rest.GetLocation());
+	float ClipLength = 0.f, ClipStart = 0.f;
+	if (Behavior.IsValid())
+	{
+		for (const FString& Candidate : Behavior->PoseMatchClipsUnder(GetUpStateName))
+		{
+			const TSharedPtr<const FCEAnimClip> Anim = Behavior->LoadClip(Candidate);
+			if (!Anim.IsValid() || Anim->NumFrames == 0) continue;
+			// Through its first part (a body slumped half up against a wall starts partway): how its pelvis lies and how
+			// high its head is over it, against the ragdoll's; starting at the beginning is preferred a little.
+			for (float T = 0.f; T <= Anim->Duration * 0.6f; T += 0.05f)
+			{
+				const FTransform InActor = ClipModelTransform(*Anim, Ref, Pelvis, T) * MeshStanding;
+				const FQuat Start = InActor.GetRotation();
+				double Score = 0.3 * T, Cross = 0.0, Dot = 0.0;
+				for (const FVector& Axis : { FVector::ForwardVector, FVector::RightVector, FVector::UpVector })
+				{
+					const FVector A = Start.RotateVector(Axis), B = Lying.RotateVector(Axis);
+					Score += FMath::Square(A.Z - B.Z);
+					Cross += A.X * B.Y - A.Y * B.X;
+					Dot += A.X * B.X + A.Y * B.Y;
+				}
+				if (HeadBone != INDEX_NONE)
+				{
+					const double Head = (ClipModelTransform(*Anim, Ref, HeadBone, T) * MeshStanding).GetLocation().Z - InActor.GetLocation().Z;
+					Score += FMath::Square((Head - LyingHead) / 40.0);
+				}
+				if (Score >= Best) continue;
+				Best = Score;
+				Clip = Candidate;
+				ClipStart = T;
+				Yaw = FMath::RadiansToDegrees(FMath::Atan2(Cross, Dot));
+				PelvisInActor = InActor.GetLocation();
+				ClipLength = Anim->Duration - T;
+			}
+		}
+	}
+	// Where the actor stands so that clip's pelvis is the ragdoll's: over it, its feet on the ground beneath.
+	const FRotator Facing(0.0, Yaw, 0.0);
+	const FVector PelvisAt = World[Pelvis].GetLocation();
+	FVector At = PelvisAt - Facing.RotateVector(FVector(PelvisInActor.X, PelvisInActor.Y, 0.0));
+	const double HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	FHitResult Ground;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEGetUpGround), false, this);
+	At.Z = GetWorld()->LineTraceSingleByChannel(Ground, PelvisAt + FVector(0.0, 0.0, 30.0), PelvisAt - FVector(0.0, 0.0, 300.0), ECC_WorldStatic, Params)
+		? Ground.ImpactPoint.Z + HalfHeight + 2.0 : PelvisAt.Z - PelvisInActor.Z;
+	GetWorld()->FindTeleportSpot(this, At, Facing);
+
+	StopRagdoll();
+	SetActorLocationAndRotation(At, Facing, false, nullptr, ETeleportType::TeleportPhysics);
+	if (Controller && IsLocallyControlled() && !IsNpc())
+	{
+		FRotator View = Controller->GetControlRotation();
+		View.Yaw = Yaw;
+		Controller->SetControlRotation(View);
+	}
+	bHeadTracked = false;
+
+	// The pose to fade from: the ragdoll's, in the body's new place.
+	const FTransform Component = Body->GetComponentTransform();
+	TArray<FTransform> InComponent;
+	InComponent.SetNum(World.Num());
+	for (int32 b = 0; b < World.Num(); ++b) InComponent[b] = World[b].GetRelativeTransform(Component);
+	TArray<TPair<FName, FTransform>> Pose;
+	Pose.Reserve(World.Num());
+	for (int32 b = 0; b < World.Num(); ++b)
+	{
+		const int32 Parent = Ref.GetParentIndex(b);
+		FTransform Local = Parent == INDEX_NONE ? InComponent[b] : InComponent[b].GetRelativeTransform(InComponent[Parent]);
+		Local.NormalizeRotation();
+		Pose.Emplace(Ref.GetBoneName(b), Local);
+	}
+	const bool bGraph = Behavior.IsValid() && !Clip.IsEmpty() && Behavior->ForceState(GetUpStateName);
+	if (bGraph)
+	{
+		Behavior->SetInt(TEXT("iGetUpType"), 1); // the get-up pose matcher (0 reanimate, 2 into swimming)
+		Behavior->SetPoseMatchClip(Clip, ClipStart);
+		Behavior->SendEvent(TEXT("GetUpStart"));
+		bGettingUp = true;
+		GetUpTime = 0.f;
+		GetUpLength = ClipLength;
+	}
+	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Body->GetAnimInstance())) Anim->CarryPose(MoveTemp(Pose), bGraph ? 0.35f : 0.6f);
+	UE_LOG(LogCEWorld, Log, TEXT("Knockdown %s: gets up %s (%s from %.2f s, fit %.2f, head %.0f cm over the pelvis) at %s yaw %.0f"), *GetScriptReference().ToString(),
+		bGraph ? TEXT("through its graph") : TEXT("by a fade"), Clip.IsEmpty() ? TEXT("no get-up clip") : *FPaths::GetBaseFilename(Clip), ClipStart,
+		Best < TNumericLimits<double>::Max() ? Best : -1.0, LyingHead, *At.ToCompactString(), Yaw);
+	return true;
+}
+
+void ACECharacter::TickPoseWatch(float DeltaSeconds)
+{
+	PoseWatch -= DeltaSeconds;
+	const TArray<FTransform> World = CaptureBoneWorld();
+	// The bones' movement this frame, less the actor's own (walking carries every bone): the largest, and where.
+	const FVector Carried = GetVelocity() * DeltaSeconds;
+	double Jump = 0.0;
+	int32 Worst = INDEX_NONE;
+	if (PoseWatchLast.Num() == World.Num())
+	{
+		for (int32 b = 0; b < World.Num(); ++b)
+		{
+			// Not the skeleton's helpers (the camera, its target, the bumper, weapon and anim-object nodes): nothing shows them.
+			const FString Name = GetMesh()->GetBoneName(b).ToString();
+			if (Name.StartsWith(TEXT("Cam")) || Name.StartsWith(TEXT("CharacterBumper")) || Name.StartsWith(TEXT("Weapon")) || Name.StartsWith(TEXT("AnimObject"))) continue;
+			const double D = FVector::Dist(World[b].GetLocation() - Carried, PoseWatchLast[b]);
+			if (D > Jump) { Jump = D; Worst = b; }
+		}
+	}
+	PoseWatchLast.SetNum(World.Num());
+	for (int32 b = 0; b < World.Num(); ++b) PoseWatchLast[b] = World[b].GetLocation();
+	const double Yaw = GetActorRotation().Yaw, Turned = FMath::Abs(FRotator::NormalizeAxis(Yaw - PoseWatchYaw));
+	PoseWatchYaw = Yaw;
+	const int32 Head = GetMesh()->GetBoneIndex(TEXT("Head"));
+	const TCHAR* Phase = bKnockedDown ? TEXT("limp") : bGettingUp ? TEXT("getting up") : bBleedingOut ? TEXT("bleeding out") : bDead ? TEXT("dead")
+		: FurnitureState != EFurnitureState::None ? TEXT("furniture") : TEXT("up");
+	UE_LOG(LogCEWorld, Log, TEXT("Pose %s: %s, dt %.3f, largest move %.1f cm (%s), turned %.1f, head %.0f cm over feet, clip %s"), *GetScriptReference().ToString(), Phase, DeltaSeconds, Jump,
+		Worst != INDEX_NONE ? *GetMesh()->GetBoneName(Worst).ToString() : TEXT("-"), Turned,
+		Head != INDEX_NONE && World.IsValidIndex(Head) ? World[Head].GetLocation().Z - (GetActorLocation().Z - GetCapsuleComponent()->GetScaledCapsuleHalfHeight()) : -1.0,
+		Behavior.IsValid() ? *FPaths::GetBaseFilename(Behavior->GetActiveAnimation()) : TEXT("-"));
+}
+
+void ACECharacter::EndGetUp()
+{
+	if (!bGettingUp) return;
+	bGettingUp = false;
+	if (Behavior.IsValid()) Behavior->ForceStartStateOf(GetUpStateName);
+	// The get-up ends crouched: the rest of the way up is the fade into the graph's usual pose.
+	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(GetMesh()->GetAnimInstance())) Anim->RequestPoseBlend(0.5f);
+	if (Behavior.IsValid()) Behavior->SetPoseMatchClip(FString());
+	// Down and out still (an essential at no health): back into its bleed-out.
+	if (HasAuthority() && bBleedingOut) PlayAction(TEXT("ActionBleedoutStart"));
+	UE_LOG(LogCEWorld, Log, TEXT("Knockdown %s: on its feet (%.2f s)"), *GetScriptReference().ToString(), GetUpTime);
+}
+
+void ACECharacter::Stagger(const FVector& From, float Strength)
+{
+	if (!HasAuthority() || bDead || IsKnockedDown() || bBleedingOut || !Behavior.IsValid() || FurnitureState != EFurnitureState::None) return;
+	// Which way it's pushed, as the body faces, and how hard: the graph's stagger for that, the nearest it has.
+	const FVector Away = (GetActorLocation() - From).GetSafeNormal2D();
+	const double Ahead = FVector::DotProduct(Away, GetActorForwardVector()), Side = FVector::DotProduct(Away, GetActorRightVector());
+	const TCHAR* Dir = Ahead <= -0.5 ? TEXT("Back") : Ahead >= 0.5 ? TEXT("Forward") : Side > 0.0 ? TEXT("Right") : TEXT("Left");
+	const TCHAR* Size = Strength < 0.34f ? TEXT("Small") : Strength < 0.67f ? TEXT("Medium") : TEXT("Large");
+	const TArray<FString> Wanted = {
+		FString::Printf(TEXT("MT_stagger%s%s"), Dir, Size), FString::Printf(TEXT("MT_stagger%sMedium"), Dir), FString::Printf(TEXT("MT_staggerBack%s"), Size),
+		TEXT("MT_staggerBackMedium"), FString::Printf(TEXT("Stagger%s"), Size), TEXT("StaggerMedium"), TEXT("StaggerSmall"), TEXT("staggerStart") };
+	for (const FString& Event : Wanted)
+	{
+		if (!Behavior->WouldAnswer(FName(*Event))) continue;
+		MulticastGraphEvent(FName(*Event));
+		LaunchCharacter(Away * 250.0 * FMath::Clamp(Strength, 0.f, 1.f), true, false);
+		UE_LOG(LogCEWorld, Log, TEXT("Knockdown %s: staggers (%s, %.2f)"), *GetScriptReference().ToString(), *Event, Strength);
+		return;
+	}
 }
 
 FTransform ACECharacter::DeathFallTransform() const

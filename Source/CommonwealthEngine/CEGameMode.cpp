@@ -410,16 +410,17 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 					FPlacement At;
 					if (Scripts->FindReference(Arg, At)) From = CEWorld::ToUnrealPosition(At.Position);
 				}
+				// As the game's: off its feet into its ragdoll (even at no magnitude), thrown harder the bigger; up again after.
 				const FVector Away = (Body->GetActorLocation() - From).GetSafeNormal2D();
-				Body->LaunchCharacter(Away * FMath::Clamp(Magnitude, 0.f, 20.f) * 120.0 + FVector(0.0, 0.0, 150.0 + Magnitude * 20.0), true, true);
+				Body->KnockDown(Away * FMath::Clamp(Magnitude, 0.f, 20.f) * 90.0 + FVector(0.0, 0.0, 150.0 + FMath::Clamp(Magnitude, 0.f, 20.f) * 20.0));
 			}
 			else if (Command == TEXT("UnequipAll")) Body->UnequipAll();
 			else if (Command == TEXT("SetOutfit")) Body->SetOutfit(Arg);
 			else if (Command == TEXT("NoBleedoutRecovery") || Command == TEXT("BleedoutRecovery"))
 			{
-				// Allowed to recover again while down: it gets up now, as the game's does.
+				// Allowed to recover again while down: it gets up once its time down is over (at once if that has passed);
+				// scripts clear it as the bleed-out starts (a companion out of combat), which isn't a call to stand.
 				Body->SetNoBleedoutRecovery(Command == TEXT("NoBleedoutRecovery"));
-				if (Command == TEXT("BleedoutRecovery") && Body->IsBleedingOut()) Body->EndBleedout();
 			}
 			else if (Command == TEXT("MoveToNearestNavmesh"))
 			{

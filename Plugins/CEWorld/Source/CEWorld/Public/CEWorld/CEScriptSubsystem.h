@@ -396,6 +396,8 @@ public:
 	/** Whether a script's SetEssential (on the reference, or on its actor base) or an alias holding it (running quest,
 	 *  alias flag Essential) makes an actor essential. */
 	bool IsScriptEssential(const FFormKey& Reference, const FFormKey& Base) const;
+	/** Debug: marks a reference essential (as its script's SetEssential would). */
+	void SetScriptEssential(const FFormKey& Reference, bool bEssential);
 	/** Protected (only the player may kill it): a script's SetProtected, or an alias flagged Protected holding it. */
 	bool IsScriptProtected(const FFormKey& Reference, const FFormKey& Base) const;
 	/** The flags (ALST FNAM) of every alias of a running quest that holds the reference, together. */

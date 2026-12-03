@@ -684,7 +684,7 @@ bool ACECharacter::TickWeaponCombat(float DeltaSeconds, double Now, ACECharacter
 	if (!IsWeaponDrawn()) SetWeaponDrawn(true);
 	// Face them (or where they were).
 	const FVector Look = (bSees ? Them : Tactics.TargetSeenAt) - Me;
-	SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Look.Rotation().Yaw), 420.f * DeltaSeconds), 0.0));
+	SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Look.Rotation().Yaw), 420.f * FMath::Min(DeltaSeconds, 0.05f)), 0.0));
 	if (IsTactician() && !Use.bFlame)
 	{
 		TickTactician(DeltaSeconds, Now, Target, Use, Distance, bSees);
