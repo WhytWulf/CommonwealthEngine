@@ -16,8 +16,12 @@ class FCEGameData;
  */
 namespace CEModCrafting
 {
-	/** The bench types (WBDT). */
-	enum class EBench : uint8 { None = 0, Weapons = 2, Armor = 7 };
+	/** The bench types (WBDT): Alchemy is the chemistry station and cooking (by its keywords); CreateObject is a
+	 *  scripted bench making things the same way. */
+	enum class EBench : uint8 { None = 0, CreateObject = 1, Weapons = 2, Alchemy = 5, Armor = 7 };
+
+	/** Whether a bench makes things from recipes (chemistry, cooking) rather than modifying what's carried. */
+	inline bool IsCraftingBench(EBench Bench) { return Bench == EBench::Alchemy || Bench == EBench::CreateObject; }
 
 	struct FRecipe
 	{
@@ -26,6 +30,11 @@ namespace CEModCrafting
 		TArray<TPair<FFormKey, int32>> Components;
 		TArray<FCondition> Conditions;
 		int32 Priority = 0;
+		/** Recipes made at a chemistry station / cooking (not mods): the bench keyword (BNAM), the menu categories
+		 *  (FNAM keywords) and how many it makes (INTV). */
+		FFormKey Workbench;
+		TArray<FFormKey> Categories;
+		int32 Count = 1;
 	};
 
 	struct FMod
@@ -44,6 +53,10 @@ namespace CEModCrafting
 		TMap<FFormKey, TArray<FFormKey>> ByPoint;
 		/** The recipes making each mod. */
 		TMap<FFormKey, TArray<FRecipe>> Recipes;
+		/** Recipes for anything else (chems, food, grenades...), by the workbench keyword they're made at. */
+		TMap<FFormKey, TArray<FRecipe>> ByWorkbench;
+		/** A recipe by its form (either kind). */
+		TMap<FFormKey, const FRecipe*> RecipeForms;
 		/** Loose mod item -> the mod. */
 		TMap<FFormKey, FFormKey> ModOfLoose;
 		const FMod* FindMod(const FFormKey& Mod) const { return Mods.Find(Mod); }
@@ -53,8 +66,11 @@ namespace CEModCrafting
 	/** The catalog for Data (built on first use, kept while Data is). */
 	CEWORLD_API TSharedRef<const FCatalog> GetCatalog(const FCEGameData& Data);
 
-	/** A furniture base's bench type (None: not a weapons or armour workbench). */
+	/** A furniture base's bench type (None: not a workbench this handles). */
 	CEWORLD_API EBench BenchType(const FCEGameData& Data, const FFormKey& Furniture);
+
+	/** The recipes a crafting bench (furniture base) makes: those whose workbench keyword the furniture has. */
+	CEWORLD_API TArray<const FRecipe*> RecipesAt(const FCEGameData& Data, const FCatalog& Catalog, const FFormKey& Furniture);
 
 	/** One slot of an item: its attach point, its name, the mod in it now (null: nothing) and what could go there. */
 	struct FSlot

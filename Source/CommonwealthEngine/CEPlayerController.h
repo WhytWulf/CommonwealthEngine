@@ -306,6 +306,16 @@ public:
 	void ServerCraftMod(int32 Session, FCEFormRef Item, FCEFormRef Mod);
 	UFUNCTION(Server, Reliable)
 	void ServerEndModBench(int32 Session);
+	/** Server -> client: a chemistry station's / cooking's menu (CECraftBench.cpp): the recipes shown, with what each
+	 *  still needs (empty: the player may make it; else the perks it takes). */
+	UFUNCTION(Client, Reliable)
+	void ClientShowCraftBench(int32 Session, uint8 Bench, const TArray<FCEInventoryItem>& Stock, const TArray<FCEFormRef>& Recipes, const TArray<FString>& Needs);
+	/** Client -> server: make Recipe Times times at the open crafting bench. */
+	UFUNCTION(Server, Reliable)
+	void ServerCraftRecipe(int32 Session, FCEFormRef Recipe, int32 Times);
+	/** Debug: a chemistry station's (0) or cooking's (1) menu, anywhere. */
+	UFUNCTION(Exec)
+	void craftbench(int32 bCooking = 0);
 	/** Debug: a weapons (0) or armour (1) workbench's menu, anywhere. */
 	UFUNCTION(Exec)
 	void modbench(int32 bArmor = 0);
@@ -919,6 +929,10 @@ private:
 	FFormKey ModBenchReference, ModBenchWorkbench;
 	FVector ModBenchWhere = FVector::ZeroVector;
 	uint8 ModBenchType = 0;
+	FFormKey ModBenchBase;
+	/** Paid from the bench's settlement workbench first, then what Me carries (junk broken down as needed). */
+	bool PayBenchComponents(class ACECharacter& Me, const TArray<TPair<FFormKey, int32>>& Components);
+	void SendCraftBench();
 	// ... and the client's: the menu, and where it is in it.
 	void OpenModMenu();
 	void RefreshModMenu();
@@ -938,6 +952,16 @@ private:
 	double ModMenuInventoryMode = 0.0;
 	TArray<FFormKey> ModMenuSlotPoints;
 	TArray<FFormKey> ModMenuOptions;
+	// A crafting bench's menu (the same ExamineMenu, in its cooking mode): its recipes by category.
+	bool IsCraftMenu() const;
+	void RefreshCraftMenu(bool bOpening);
+	void CraftMenuFillRecipes(int32 CategoryIndex);
+	void CraftMenuFillRequirements();
+	bool CraftMenuCanBuild() const;
+	void CraftMenuBuild();
+	TMap<FFormKey, FString> CraftRecipes;
+	TArray<FFormKey> CraftCategories;
+	FTimerHandle CraftListWatch;
 	void OpenBarterMenu();
 	void RefreshBarterMenu();
 	void BarterTransfer(int32 Index, int32 Count, bool bFromVendor);

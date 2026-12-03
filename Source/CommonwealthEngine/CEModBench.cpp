@@ -88,6 +88,7 @@ bool ACEPlayerController::StartModBench(const FFormKey& Reference, const FFormKe
 	ModBenchReference = Reference;
 	ModBenchWhere = Where;
 	ModBenchType = uint8(Bench);
+	ModBenchBase = Base;
 	// Its settlement's components, when it stands in one.
 	ModBenchWorkbench = FFormKey();
 	if (UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>())
@@ -95,9 +96,10 @@ bool ACEPlayerController::StartModBench(const FFormKey& Reference, const FFormKe
 		if (const CEWorkshop::FWorkshop* W = Ws->FindWorkshopAt(Where)) ModBenchWorkbench = W->Workbench;
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("Workbench: %s uses %s (%s bench, settlement workbench %s)"), *GetName(), *Reference.ToString(),
-		Bench == CEModCrafting::EBench::Weapons ? TEXT("weapons") : TEXT("armour"), *ModBenchWorkbench.ToString());
+		Bench == CEModCrafting::EBench::Weapons ? TEXT("weapons") : Bench == CEModCrafting::EBench::Armor ? TEXT("armour") : TEXT("crafting"), *ModBenchWorkbench.ToString());
 	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->OnMenuOpenClose(ExamineMenuName, true);
-	SendModBench();
+	if (CEModCrafting::IsCraftingBench(Bench)) SendCraftBench();
+	else SendModBench();
 	return true;
 }
 
@@ -177,51 +179,58 @@ void ACEPlayerController::ServerCraftMod_Implementation(int32 Session, FCEFormRe
 			Scripts->SetConditionItemKeywords({});
 		}
 		if (!Recipe) { ClientNotification(TEXT("You don't meet the requirements")); return; }
-		if (Recipe->Components.Num())
-		{
-			// From the settlement's workbench first, then what the player carries (junk broken down as needed).
-			TMap<FFormKey, int32> Empty;
-			TMap<FFormKey, int32>& Bench = ModBenchWorkbench.IsNull() ? Empty : Scripts->ReferenceContents(ModBenchWorkbench);
-			TMap<FFormKey, int32> Stock = Bench;
-			for (const TPair<FFormKey, int32>& C : Carried) Stock.FindOrAdd(C.Key) += C.Value;
-			const TMap<FFormKey, int32> Before = Stock;
-			UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
-			const CEWorkshop::FCatalog* Junk = Ws ? Ws->GetCatalog() : nullptr;
-			bool bPaid = false;
-			if (Junk) bPaid = CEWorkshop::Pay(*Junk, Stock, Recipe->Components);
-			else
-			{
-				bPaid = true;
-				for (const TPair<FFormKey, int32>& C : Recipe->Components) bPaid &= Stock.FindRef(C.Key) >= C.Value;
-				if (bPaid) for (const TPair<FFormKey, int32>& C : Recipe->Components) Stock.FindOrAdd(C.Key) -= C.Value;
-			}
-			if (!bPaid) { ClientNotification(TEXT("Not enough components")); return; }
-			for (const TPair<FFormKey, int32>& Was : Before)
-			{
-				int32 Used = Was.Value - Stock.FindRef(Was.Key);
-				if (Used <= 0) continue;
-				int32& InBench = Bench.FindOrAdd(Was.Key);
-				const int32 FromBench = FMath::Min(InBench, Used);
-				InBench -= FromBench;
-				if (InBench <= 0) Bench.Remove(Was.Key);
-				Used -= FromBench;
-				if (Used > 0) Me->RemoveItem(Was.Key, Used);
-			}
-			// Junk broken down: what wasn't needed goes to the workbench (or back to the player, with none).
-			for (const TPair<FFormKey, int32>& Now : Stock)
-			{
-				const int32 Extra = Now.Value - Before.FindRef(Now.Key);
-				if (Extra <= 0) continue;
-				if (ModBenchWorkbench.IsNull()) Me->AddItem(Now.Key, Extra);
-				else Bench.FindOrAdd(Now.Key) += Extra;
-			}
-		}
+		if (Recipe->Components.Num() && !PayBenchComponents(*Me, Recipe->Components)) { ClientNotification(TEXT("Not enough components")); return; }
 	}
 	// What came off comes back as its loose mod.
 	if (const CEModCrafting::FMod* Old = Catalog->FindMod(Slot->Current); Old && !Old->Info.LooseMod.IsNull()) Me->AddItem(Old->Info.LooseMod, 1);
 	Me->SetCraftedMods(Item, CEModCrafting::WithMod(*Data, Chosen, Mod));
 	UE_LOG(LogCommonwealth, Log, TEXT("Workbench: %s fits %s (%s) to %s in place of %s"), *GetName(), *M->Name, *Mod.ToString(), *Item.ToString(), *Slot->Current.ToString());
 	SendModBench();
+}
+
+bool ACEPlayerController::PayBenchComponents(ACECharacter& Me, const TArray<TPair<FFormKey, int32>>& Components)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return false;
+	if (Components.IsEmpty()) return true;
+	const TMap<FFormKey, int32> Carried = CarriedStock(Me);
+	// From the settlement's workbench first, then what the player carries (junk broken down as needed).
+	TMap<FFormKey, int32> Empty;
+	TMap<FFormKey, int32>& Bench = ModBenchWorkbench.IsNull() ? Empty : Scripts->ReferenceContents(ModBenchWorkbench);
+	TMap<FFormKey, int32> Stock = Bench;
+	for (const TPair<FFormKey, int32>& C : Carried) Stock.FindOrAdd(C.Key) += C.Value;
+	const TMap<FFormKey, int32> Before = Stock;
+	UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
+	const CEWorkshop::FCatalog* Junk = Ws ? Ws->GetCatalog() : nullptr;
+	bool bPaid = false;
+	if (Junk) bPaid = CEWorkshop::Pay(*Junk, Stock, Components);
+	else
+	{
+		bPaid = true;
+		for (const TPair<FFormKey, int32>& C : Components) bPaid &= Stock.FindRef(C.Key) >= C.Value;
+		if (bPaid) for (const TPair<FFormKey, int32>& C : Components) Stock.FindOrAdd(C.Key) -= C.Value;
+	}
+	if (!bPaid) return false;
+	for (const TPair<FFormKey, int32>& Was : Before)
+	{
+		int32 Used = Was.Value - Stock.FindRef(Was.Key);
+		if (Used <= 0) continue;
+		int32& InBench = Bench.FindOrAdd(Was.Key);
+		const int32 FromBench = FMath::Min(InBench, Used);
+		InBench -= FromBench;
+		if (InBench <= 0) Bench.Remove(Was.Key);
+		Used -= FromBench;
+		if (Used > 0) Me.RemoveItem(Was.Key, Used);
+	}
+	// Junk broken down: what wasn't needed goes to the workbench (or back to the player, with none).
+	for (const TPair<FFormKey, int32>& Now : Stock)
+	{
+		const int32 Extra = Now.Value - Before.FindRef(Now.Key);
+		if (Extra <= 0) continue;
+		if (ModBenchWorkbench.IsNull()) Me.AddItem(Now.Key, Extra);
+		else Bench.FindOrAdd(Now.Key) += Extra;
+	}
+	return true;
 }
 
 void ACEPlayerController::ServerEndModBench_Implementation(int32 Session)
@@ -315,7 +324,7 @@ void ACEPlayerController::OpenModMenu()
 		int32 Index = V.ToInt(V.Get(V.Get(M, TEXT("InventoryListObject")), TEXT("selectedIndex")));
 		if (Index < 0) Index = V.ToInt(V.Get(V.Get(V.Get(M, TEXT("InventoryBase_mc")), TEXT("InventoryList_mc")), TEXT("selectedIndex")));
 		// (Now: the menu looks at the slots straight after.)
-		Weak->ModMenuSelectItem(Index);
+		if (!Weak->IsCraftMenu()) Weak->ModMenuSelectItem(Index);
 		return FValue::Undefined();
 	});
 	Method(TEXT("FillModPartArray"), [Weak, Arg](FVm& V, const FValue&, TArrayView<const FValue> Args)
@@ -325,7 +334,8 @@ void ACEPlayerController::OpenModMenu()
 		if (!Pl) return FValue::Undefined();
 		const FValue M = ExamineMenuOf(*Pl);
 		const int32 Slot = V.ToInt(V.Get(V.Get(M, TEXT("ModSlotListObject")), TEXT("selectedIndex")));
-		Weak->ModMenuFillMods(Slot);
+		if (Weak->IsCraftMenu()) Weak->CraftMenuFillRecipes(Slot);
+		else Weak->ModMenuFillMods(Slot);
 		return FValue::Undefined();
 	});
 	Method(TEXT("SwitchMod"), [Weak, Arg](FVm& V, const FValue&, TArrayView<const FValue> Args)
@@ -335,13 +345,13 @@ void ACEPlayerController::OpenModMenu()
 	});
 	Method(TEXT("UpdateRequirements"), [Weak](FVm&, const FValue&, TArrayView<const FValue>)
 	{
-		if (Weak.IsValid()) Weak->ModMenuFillRequirements();
+		if (Weak.IsValid()) { if (Weak->IsCraftMenu()) Weak->CraftMenuFillRequirements(); else Weak->ModMenuFillRequirements(); }
 		return FValue::Undefined();
 	});
-	Method(TEXT("CheckRequirements"), [Weak](FVm&, const FValue&, TArrayView<const FValue>) { return FValue::Bool(Weak.IsValid() && Weak->ModMenuCanBuild()); });
+	Method(TEXT("CheckRequirements"), [Weak](FVm&, const FValue&, TArrayView<const FValue>) { return FValue::Bool(Weak.IsValid() && (Weak->IsCraftMenu() ? Weak->CraftMenuCanBuild() : Weak->ModMenuCanBuild())); });
 	for (const TCHAR* Build : { TEXT("StartBuildConfirm"), TEXT("ConfirmBuild") })
 	{
-		Method(Build, [Soon](FVm&, const FValue&, TArrayView<const FValue>) { Soon([](ACEPlayerController& PC) { PC.ModMenuBuild(); }); return FValue::Undefined(); });
+		Method(Build, [Soon](FVm&, const FValue&, TArrayView<const FValue>) { Soon([](ACEPlayerController& PC) { if (PC.IsCraftMenu()) PC.CraftMenuBuild(); else PC.ModMenuBuild(); }); return FValue::Undefined(); });
 	}
 	Method(TEXT("HideMenu"), [Soon](FVm&, const FValue&, TArrayView<const FValue>) { Soon([](ACEPlayerController& PC) { PC.CloseModMenu(true); }); return FValue::Undefined(); });
 	Method(TEXT("PlaySound"), [Weak, Arg](FVm& V, const FValue&, TArrayView<const FValue> Args)
@@ -381,6 +391,7 @@ void ACEPlayerController::OpenModMenu()
 		// (E presses the chosen row, as Enter: the menu's onItemPressed modifies, picks a slot, builds.)
 		if (Key == EKeys::E || Key == EKeys::Enter)
 		{
+			// (Recipes: the list's press doesn't reach the menu in its cooking mode - its button, as a click does.)
 			Player->KeyDown(13, 13, false, false, false);
 			Player->KeyUp(13, 13, false, false, false);
 			PC->ModMenuEnsureSelection();
@@ -422,6 +433,14 @@ void ACEPlayerController::OpenModMenu()
 		Vm.Set(Vm.Get(Menu, ListName), TEXT("filterer"), Filter);
 		Vm.ReportError(ListName);
 	}
+	if (IsCraftMenu())
+	{
+		// Recipes by category: the menu's cooking mode (the game's chemistry station and cooking alike).
+		Vm.CallMethod(Menu, TEXT("CookingMode"), {}, true);
+		Vm.ReportError(TEXT("crafting CookingMode"));
+		RefreshCraftMenu(true);
+		return;
+	}
 	RefreshModMenu();
 }
 
@@ -431,6 +450,7 @@ void ACEPlayerController::RefreshModMenu()
 	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
 	const TSharedPtr<const FCEGameData> Data = ModBenchData(*this);
 	if (!P || !Me || !Data) return;
+	if (IsCraftMenu()) { RefreshCraftMenu(false); return; }
 	FVm& Vm = P->GetVm();
 	const FValue Menu = ExamineMenuOf(*P);
 	const TSharedRef<const CEModCrafting::FCatalog> Catalog = CEModCrafting::GetCatalog(*Data);
@@ -748,7 +768,12 @@ void ACEPlayerController::modbenchkey(const FString& Action, int32 Index)
 	else if (Action.Equals(TEXT("mod"), ESearchCase::IgnoreCase)) { ModMenuMod = Index; ModMenuFillRequirements(); }
 	else if (Action.Equals(TEXT("build"), ESearchCase::IgnoreCase)) ModMenuBuild();
 	else if (Action.Equals(TEXT("close"), ESearchCase::IgnoreCase)) CloseModMenu(true);
-	else if (P && Action.Equals(TEXT("enter"), ESearchCase::IgnoreCase)) { P->KeyDown(13, 13, false, false, false); P->KeyUp(13, 13, false, false, false); ModMenuEnsureSelection(); }
+	else if (P && Action.Equals(TEXT("enter"), ESearchCase::IgnoreCase))
+	{
+		P->KeyDown(13, 13, false, false, false);
+		P->KeyUp(13, 13, false, false, false);
+		ModMenuEnsureSelection();
+	}
 	else if (P && (Action.Equals(TEXT("down"), ESearchCase::IgnoreCase) || Action.Equals(TEXT("up"), ESearchCase::IgnoreCase)))
 	{
 		const int32 Code = Action.Equals(TEXT("down"), ESearchCase::IgnoreCase) ? 40 : 38;
@@ -773,7 +798,16 @@ void ACEPlayerController::modbenchkey(const FString& Action, int32 Index)
 	{
 		FVm& V = P->GetVm();
 		const FValue Menu = ExamineMenuOf(*P);
-		Mode = FString::Printf(TEXT("mode %s, lists inv %s slots %s mods %s reqs %s"), *V.ToString(V.Get(Menu, TEXT("eMode"))),
+		const FValue LeftList = V.Get(V.Get(Menu, TEXT("InventoryBase_mc")), TEXT("InventoryList_mc"));
+		const FValue Focus = V.Get(V.Get(Menu, TEXT("stage")), TEXT("focus"));
+		const FValue SlotsObj = V.Get(Menu, TEXT("ModSlotListObject"));
+		const FValue SlotsClip = V.Get(SlotsObj, TEXT("list"));
+		Mode = FString::Printf(TEXT("left list %s entries, filter %s, first flag %s; slots obj active %s on %s; "), *V.ToString(V.Get(V.Get(LeftList, TEXT("entryList")), TEXT("length"))),
+			*V.ToString(V.Get(V.Get(LeftList, TEXT("filterer")), TEXT("itemFilter"))), *V.ToString(V.Get(V.Get(V.Get(LeftList, TEXT("entryList")), TEXT("0")), TEXT("filterFlag"))),
+			*V.ToString(V.Get(SlotsObj, TEXT("_active"))), SlotsClip.IsObject() ? *(V.ToString(V.Get(SlotsClip, TEXT("name"))) + TEXT(" with ") + V.ToString(V.Get(V.Get(SlotsClip, TEXT("entryList")), TEXT("length")))) : TEXT("none"));
+		Mode += FString::Printf(TEXT("left list sel %s (slots obj sel %s), focus %s; "), *V.ToString(V.Get(LeftList, TEXT("selectedIndex"))),
+			*V.ToString(V.Get(V.Get(Menu, TEXT("ModSlotListObject")), TEXT("selectedIndex"))), Focus.IsObject() ? *V.ToString(V.Get(Focus, TEXT("name"))) : TEXT("none"));
+		Mode += FString::Printf(TEXT("mode %s, lists inv %s slots %s mods %s reqs %s"), *V.ToString(V.Get(Menu, TEXT("eMode"))),
 			*V.ToString(V.Get(V.Get(V.Get(Menu, TEXT("InventoryListObject")), TEXT("entryList")), TEXT("length"))),
 			*V.ToString(V.Get(V.Get(V.Get(Menu, TEXT("ModSlotListObject")), TEXT("entryList")), TEXT("length"))),
 			*V.ToString(V.Get(V.Get(V.Get(Menu, TEXT("ModListObject")), TEXT("entryList")), TEXT("length"))),
@@ -781,7 +815,10 @@ void ACEPlayerController::modbenchkey(const FString& Action, int32 Index)
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("modbenchkey %s %d: session %d, item %d/%d, slot %d, mod %d/%d, can build %d; %s"), *Action, Index, ShownModBench, ModMenuItem, ModMenuItems.Num(),
 		ModMenuSlot, ModMenuMod, ModMenuOptions.Num(), ModMenuCanBuild() ? 1 : 0, *Mode);
-	if (const CEModCrafting::FRecipe* Recipe = ModMenuOptions.IsValidIndex(ModMenuMod) ? Catalog->FirstRecipe(ModMenuOptions[ModMenuMod]) : nullptr)
+	const CEModCrafting::FRecipe* const* Crafted = IsCraftMenu() && ModMenuOptions.IsValidIndex(ModMenuMod) ? Catalog->RecipeForms.Find(ModMenuOptions[ModMenuMod]) : nullptr;
+	if (Crafted) UE_LOG(LogCommonwealth, Log, TEXT("  crafting: category %s, recipe makes %s x%d, can build %d"), CraftCategories.IsValidIndex(ModMenuSlot) ? *CraftCategories[ModMenuSlot].ToString() : TEXT("-"),
+		*Data->GetDisplayName((*Crafted)->Mod), (*Crafted)->Count, CraftMenuCanBuild() ? 1 : 0);
+	if (const CEModCrafting::FRecipe* Recipe = Crafted ? *Crafted : ModMenuOptions.IsValidIndex(ModMenuMod) ? Catalog->FirstRecipe(ModMenuOptions[ModMenuMod]) : nullptr)
 	{
 		FString Parts;
 		for (const TPair<FFormKey, int32>& C : Recipe->Components)

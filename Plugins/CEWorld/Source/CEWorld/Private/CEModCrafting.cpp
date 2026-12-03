@@ -56,7 +56,10 @@ namespace
 			FRecordData R;
 			if (!Db.Read(Form, R, Error)) continue;
 			const FFormKey Created = R.GetFormKey(MakeTag("CNAM"));
-			if (Created.IsNull() || !C->Mods.Contains(Created)) continue;
+			if (Created.IsNull()) continue;
+			const bool bMod = C->Mods.Contains(Created);
+			const FFormKey Workbench = R.GetFormKey(MakeTag("BNAM"));
+			if (!bMod && Workbench.IsNull()) continue;
 			CEModCrafting::FRecipe Recipe;
 			Recipe.Recipe = Form;
 			Recipe.Mod = Created;
@@ -69,12 +72,26 @@ namespace
 				if (Id && Count) Recipe.Components.Emplace(R.ResolveFormId(Id), int32(Count));
 			}
 			CEData::DecodeConditions(R, Recipe.Conditions);
-			uint16 Priority = 0;
+			uint16 Priority = 0, Count = 1;
 			R.Read(MakeTag("INTV"), 2, Priority);
+			if (R.Get(MakeTag("INTV")).Num() >= 2) R.Read(MakeTag("INTV"), 0, Count);
 			Recipe.Priority = Priority;
-			C->Recipes.FindOrAdd(Created).Add(MoveTemp(Recipe));
+			Recipe.Count = FMath::Max<int32>(Count, 1);
+			Recipe.Workbench = Workbench;
+			const TConstArrayView<uint8> Cats = R.Get(MakeTag("FNAM"));
+			for (int32 i = 0; i + 4 <= Cats.Num(); i += 4)
+			{
+				uint32 Id = 0;
+				FMemory::Memcpy(&Id, Cats.GetData() + i, 4);
+				if (Id) Recipe.Categories.Add(R.ResolveFormId(Id));
+			}
+			if (bMod) C->Recipes.FindOrAdd(Created).Add(MoveTemp(Recipe));
+			else C->ByWorkbench.FindOrAdd(Workbench).Add(MoveTemp(Recipe));
 		}
-		UE_LOG(LogCEWorld, Log, TEXT("Mod crafting: %d mods, %d with recipes, %d attach points (%.0f ms)"), C->Mods.Num(), C->Recipes.Num(), C->ByPoint.Num(),
+		// (The arrays are done growing: pointers to their recipes hold.)
+		for (TPair<FFormKey, TArray<CEModCrafting::FRecipe>>& L : C->Recipes) for (const CEModCrafting::FRecipe& R : L.Value) C->RecipeForms.Add(R.Recipe, &R);
+		for (TPair<FFormKey, TArray<CEModCrafting::FRecipe>>& L : C->ByWorkbench) for (const CEModCrafting::FRecipe& R : L.Value) C->RecipeForms.Add(R.Recipe, &R);
+		UE_LOG(LogCEWorld, Log, TEXT("Mod crafting: %d mods, %d with recipes, %d attach points, %d crafting bench keywords (%.0f ms)"), C->Mods.Num(), C->Recipes.Num(), C->ByPoint.Num(), C->ByWorkbench.Num(),
 			(FPlatformTime::Seconds() - Start) * 1000.0);
 		return C;
 	}
@@ -112,7 +129,33 @@ CEModCrafting::EBench CEModCrafting::BenchType(const FCEGameData& Data, const FF
 	if (Furniture.IsNull() || !Data.GetDatabase().Read(Furniture, R, Error) || R.Type != MakeTag("FURN")) return EBench::None;
 	const TConstArrayView<uint8> B = R.Get(MakeTag("WBDT"));
 	if (B.IsEmpty()) return EBench::None;
-	return B[0] == uint8(EBench::Weapons) ? EBench::Weapons : B[0] == uint8(EBench::Armor) ? EBench::Armor : EBench::None;
+	switch (B[0])
+	{
+	case uint8(EBench::Weapons): return EBench::Weapons;
+	case uint8(EBench::Armor): return EBench::Armor;
+	case uint8(EBench::Alchemy): return EBench::Alchemy;
+	case uint8(EBench::CreateObject): return EBench::CreateObject;
+	default: return EBench::None;
+	}
+}
+
+TArray<const CEModCrafting::FRecipe*> CEModCrafting::RecipesAt(const FCEGameData& Data, const FCatalog& Catalog, const FFormKey& Furniture)
+{
+	TArray<const FRecipe*> Out;
+	FRecordData R;
+	FString Error;
+	if (Furniture.IsNull() || !Data.GetDatabase().Read(Furniture, R, Error)) return Out;
+	const TConstArrayView<uint8> K = R.Get(MakeTag("KWDA"));
+	for (int32 i = 0; i + 4 <= K.Num(); i += 4)
+	{
+		uint32 Id = 0;
+		FMemory::Memcpy(&Id, K.GetData() + i, 4);
+		if (const TArray<FRecipe>* At = Id ? Catalog.ByWorkbench.Find(R.ResolveFormId(Id)) : nullptr)
+		{
+			for (const FRecipe& Recipe : *At) Out.AddUnique(&Recipe);
+		}
+	}
+	return Out;
 }
 
 bool CEModCrafting::IsForBench(const FCEGameData& Data, const FFormKey& Item, EBench Bench)
