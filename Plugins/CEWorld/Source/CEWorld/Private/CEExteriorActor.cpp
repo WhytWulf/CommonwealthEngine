@@ -2154,6 +2154,13 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 		SkyMaterial->SetVectorParameterValue(TEXT("CloudSpeed23"), FLinearColor(Speeds[2].X, Speeds[2].Y, Speeds[3].X, Speeds[3].Y));
 		SkyMaterial->SetScalarParameterValue(TEXT("CloudScale"), CVarCloudScale.GetValueOnGameThread());
 	}
+	// Unreal's sky (the Sky setting): the atmosphere and volumetric clouds from the same weather values.
+	{
+		const float Bright = CVarSkyBrightness.GetValueOnGameThread() * (1.f + Flash * CVarLightningSky.GetValueOnGameThread());
+		const float CurrentCover = WeatherCloudCover(*Current, CurrentSample);
+		const float Cover = bFading ? FMath::Lerp(WeatherCloudCover(*Previous, PreviousSample), CurrentCover, SkyBlend) : CurrentCover;
+		UpdateUnrealSky(Sample, Bright, Cover, FMath::Clamp(FMath::Max(RainfallNow, SnowfallNow), 0.f, 1.f));
+	}
 
 	UpdatePrecipitation(Camera, *Current, bFading ? Previous : nullptr, Sample);
 	ApplyWind(Camera, *Current, bFading ? Previous : nullptr, SkyBlend);

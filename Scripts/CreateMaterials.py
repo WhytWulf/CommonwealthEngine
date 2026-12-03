@@ -1537,6 +1537,61 @@ def make_sky():
     save(m)
 
 
+# Over Unreal's sky atmosphere: the weather's cloud layers and stars only, see-through elsewhere (the atmosphere draws
+# the sky's colour and the sun). Returns the colour (not premultiplied) and coverage; CloudOpacity scales the layers
+# (low under volumetric clouds, which then make most of the cloud).
+SKY_OVER = """float3 v = -normalize(V);
+float up = v.z;
+float3 c = 0;
+float a = 0;
+float3 p = floor(v * 400);
+float h = frac(sin(dot(p, float3(12.9898, 78.233, 45.164))) * 43758.5453);
+float star = step(0.9985, h) * Night * saturate(up * 8);
+c = Stars * 3; a = saturate(star * dot(Stars, 1.0 / 3.0) * 3);
+float fade = saturate(up * 5);
+float2 base = v.xy / max(up + 0.25, 0.05) * CloudScale;
+float4 t; float k;
+t = Texture2DSample(C0, C0Sampler, base + Time * S01.xy); k = saturate(t.a * K0.a * fade * Opacity); c = lerp(c, t.rgb * K0.rgb, k / max(a + k - a * k, 1e-4)); a = a + k - a * k;
+t = Texture2DSample(C1, C1Sampler, base + Time * S01.zw); k = saturate(t.a * K1.a * fade * Opacity); c = lerp(c, t.rgb * K1.rgb, k / max(a + k - a * k, 1e-4)); a = a + k - a * k;
+t = Texture2DSample(C2, C2Sampler, base + Time * S23.xy); k = saturate(t.a * K2.a * fade * Opacity); c = lerp(c, t.rgb * K2.rgb, k / max(a + k - a * k, 1e-4)); a = a + k - a * k;
+t = Texture2DSample(C3, C3Sampler, base + Time * S23.zw); k = saturate(t.a * K3.a * fade * Opacity); c = lerp(c, t.rgb * K3.rgb, k / max(a + k - a * k, 1e-4)); a = a + k - a * k;
+return float4(c, a);"""
+
+
+def make_sky_over():
+    m = fresh('M_CE_SkyOver', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_TRANSLUCENT)
+    m.set_editor_property('two_sided', True)
+    # The dome is the sky itself: no distance fog or cloud fog over it.
+    m.set_editor_property('use_translucency_vertex_fog', False)
+    code = custom(m, -300, 0, SKY_OVER, ['V', 'Stars', 'Night', 'C0', 'C1', 'C2', 'C3', 'K0', 'K1', 'K2', 'K3', 'S01', 'S23', 'Time',
+                                         'CloudScale', 'Opacity'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    link(expr(m, unreal.MaterialExpressionCameraVectorWS, -700, -200), '', code, 'V')
+    link(expr(m, unreal.MaterialExpressionVectorParameter, -700, -100, parameter_name='StarColor',
+              default_value=unreal.LinearColor(0.5, 0.5, 0.5, 1)), '', code, 'Stars')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 0, parameter_name='Night', default_value=0.0), '', code, 'Night')
+    for i in range(4):
+        link(expr(m, unreal.MaterialExpressionTextureObjectParameter, -1000, 100 + 120 * i, parameter_name='Cloud%d' % i, texture=MASKS), '', code, 'C%d' % i)
+        link(expr(m, unreal.MaterialExpressionVectorParameter, -700, 100 + 120 * i, parameter_name='CloudColor%d' % i,
+                  default_value=unreal.LinearColor(1, 1, 1, 0)), 'RGBA', code, 'K%d' % i)
+    for i, name in enumerate(('CloudSpeed01', 'CloudSpeed23')):
+        link(expr(m, unreal.MaterialExpressionVectorParameter, -700, 600 + 120 * i, parameter_name=name,
+                  default_value=unreal.LinearColor(0, 0, 0, 0)), 'RGBA', code, 'S%s' % name[-2:])
+    link(expr(m, unreal.MaterialExpressionTime, -700, 850), '', code, 'Time')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 950, parameter_name='CloudScale', default_value=0.3), '', code, 'CloudScale')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 1050, parameter_name='CloudOpacity', default_value=1.0), '', code, 'Opacity')
+    rgb = expr(m, unreal.MaterialExpressionComponentMask, 0, -100, r=True, g=True, b=True, a=False)
+    alpha = expr(m, unreal.MaterialExpressionComponentMask, 0, 100, r=False, g=False, b=False, a=True)
+    link(code, '', rgb, '')
+    link(code, '', alpha, '')
+    MEL.connect_material_property(rgb, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.connect_material_property(alpha, '', unreal.MaterialProperty.MP_OPACITY)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 ICE_COLOR = 'float3(0.55, 0.62, 0.68)'
 
 
@@ -2156,6 +2211,7 @@ CALLS = [
     'make_water()',
     "make_water('M_CE_LodWater', lod=True)",
     'make_sky()',
+    'make_sky_over()',
     'make_precip()',
     'make_drift()',
     'make_tint_layer()',

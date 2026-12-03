@@ -30,6 +30,8 @@ struct FCESettings
 	FCEGameModifiers NewGame;
 	/** Trees and bushes grown in Unreal in place of the game's (how this player sees them): 0 off, 1 around Sanctuary, 2 everywhere. */
 	uint8 GrownPlants = 1;
+	/** The outdoor sky: 0 the game's sky dome, 1 Unreal's sky atmosphere under the weather's painted clouds, 2 that and Unreal's volumetric clouds. */
+	uint8 Sky = 1;
 
 	/** The settings (read on first use). */
 	static FCESettings& Get();

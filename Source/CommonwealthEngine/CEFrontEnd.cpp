@@ -1464,6 +1464,10 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 	Row(ChoiceRow(TEXT("Unreal-grown trees"), [] { return 3; }, [&Settings] { return int32(Settings.GrownPlants); },
 		[](int32 i) { return FString(i == 0 ? TEXT("Off: the game's trees and bushes") : i == 1 ? TEXT("Around Sanctuary") : TEXT("Everywhere")); },
 		[&Settings, Who](int32 i) { Settings.GrownPlants = uint8(i); Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); }, Width, false));
+	// The sky: the game's dome, or Unreal's atmosphere (and clouds) following the weather records.
+	Row(ChoiceRow(TEXT("Sky"), [] { return 3; }, [&Settings] { return int32(Settings.Sky); },
+		[](int32 i) { return FString(i == 0 ? TEXT("The game's sky") : i == 1 ? TEXT("Unreal sky, the weather's clouds") : TEXT("Unreal sky and volumetric clouds (costly)")); },
+		[&Settings, Who](int32 i) { Settings.Sky = uint8(i); Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); }, Width, false));
 
 	Body->AddSlot().AutoHeight()[Heading(TEXT("Start up"))];
 	// What to play at start (next time): ask on the setup screen, or go straight to the mod list or the game alone.

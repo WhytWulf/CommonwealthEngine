@@ -491,6 +491,9 @@ public:
 	/** Debug: turn the view to a game-space point. */
 	UFUNCTION(Exec)
 	void lookat(float X, float Y, float Z);
+	/** Tests: turns the view to Yaw/Pitch (degrees), first moving the body Forward cm along Yaw (out from under a roof). */
+	UFUNCTION(Exec)
+	void view(float Yaw, float Pitch, float Forward = 0.f);
 	/** Aims the view at the nearest NPC whose base editor ID contains Who (at its body, wherever that lies). */
 	UFUNCTION(Exec)
 	void lookatnpc(const FString& Who, const FString& Bone = TEXT(""));

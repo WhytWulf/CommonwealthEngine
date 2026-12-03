@@ -2079,6 +2079,16 @@ void ACEPlayerController::setpos(float X, float Y, float Z, float Yaw, float Pit
 	UE_LOG(LogTemp, Log, TEXT("setpos: %s"), *At.ToString());
 }
 
+void ACEPlayerController::view(float Yaw, float Pitch, float Forward)
+{
+	if (APawn* Me = GetPawn(); Me && Forward != 0.f)
+	{
+		Me->SetActorLocation(Me->GetActorLocation() + FRotator(0.0, Yaw, 0.0).Vector() * Forward, true, nullptr, ETeleportType::TeleportPhysics);
+	}
+	SetControlRotation(FRotator(Pitch, Yaw, 0.0));
+	UE_LOG(LogCommonwealth, Log, TEXT("view: yaw %.0f pitch %.0f at %s"), Yaw, Pitch, GetPawn() ? *GetPawn()->GetActorLocation().ToCompactString() : TEXT("-"));
+}
+
 void ACEPlayerController::lookat(float X, float Y, float Z)
 {
 	FVector From;

@@ -49,6 +49,9 @@ FCESettings& FCESettings::Get()
 		int32 GrownPlants = 1;
 		GConfig->GetInt(Section, TEXT("GrownPlants"), GrownPlants, GGameUserSettingsIni);
 		Settings.GrownPlants = uint8(FMath::Clamp(GrownPlants, 0, 2));
+		int32 Sky = 1;
+		GConfig->GetInt(Section, TEXT("Sky"), Sky, GGameUserSettingsIni);
+		Settings.Sky = uint8(FMath::Clamp(Sky, 0, 2));
 		Settings.HostPort = FMath::Clamp(Settings.HostPort, 1, 65535);
 		Settings.FieldOfView = FMath::Clamp(Settings.FieldOfView, 50.f, 130.f);
 		Settings.MouseSensitivity = FMath::Clamp(Settings.MouseSensitivity, 0.05f, 10.f);
@@ -78,6 +81,7 @@ void FCESettings::Save() const
 	GConfig->SetBool(Section, TEXT("PartyScaling"), NewGame.bPartyScaling, GGameUserSettingsIni);
 	GConfig->SetBool(Section, TEXT("CreatureAmbush"), NewGame.bCreatureAmbush, GGameUserSettingsIni);
 	GConfig->SetInt(Section, TEXT("GrownPlants"), GrownPlants, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("Sky"), Sky, GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 }
 
@@ -85,6 +89,7 @@ void FCESettings::Apply(UWorld* World) const
 {
 	// (Below the console and command line: a test's own ce.Trees.Grown wins.)
 	if (IConsoleVariable* Grown = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Trees.Grown"))) Grown->Set(int32(GrownPlants), ECVF_SetByGameSetting);
+	if (IConsoleVariable* SkyMode = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Sky.Mode"))) SkyMode->Set(int32(Sky), ECVF_SetByGameSetting);
 	if (World)
 	{
 		if (FAudioDeviceHandle Audio = World->GetAudioDevice()) Audio->SetTransientPrimaryVolume(MasterVolume);

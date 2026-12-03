@@ -343,6 +343,25 @@ private:
 	TObjectPtr<UStaticMeshComponent> SkyDome;
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> SkyMaterial;
+	/** Unreal's sky (CESkyAtmosphere.cpp, ce.Sky.Mode 1-2): the atmosphere, the dome's clouds-only material over it,
+	 *  volumetric clouds and their material. Made when first wanted. */
+	UPROPERTY(Transient)
+	TObjectPtr<class USkyAtmosphereComponent> Atmosphere;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> SkyOverMaterial;
+	UPROPERTY(Transient)
+	TObjectPtr<class UVolumetricCloudComponent> CloudVolume;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> CloudMaterial;
+	float CloudCoverageNow = 0.4f;
+	double UnrealSkyLogAt = -100.0;
+	void UpdateUnrealSky(const FWeatherSample& Sample, float Bright, float Coverage, float Rain);
+	/** How much of the sky a weather's clouds cover now (0..1): its painted layers, floored or capped by its kind. */
+	static float WeatherCloudCover(const FWeather& Weather, const FWeatherSample& Sample);
+public:
+	/** The Sky setting (ce.Sky.Mode): 0 the game's dome, 1 Unreal's atmosphere, 2 and volumetric clouds. */
+	static int32 UnrealSkyMode();
+private:
 	UPROPERTY(Transient)
 	TObjectPtr<UTextureCube> AmbientCube;
 	UPROPERTY(VisibleAnywhere)
