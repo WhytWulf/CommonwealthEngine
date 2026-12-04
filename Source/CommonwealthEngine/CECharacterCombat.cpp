@@ -46,6 +46,7 @@ namespace
 {
 	TAutoConsoleVariable<float> CVarSkipLineRange(TEXT("ce.SkipLineRange"), 2000.f,
 		TEXT("Attack with no weapon drawn skips a line said this near (cm), as in conversations; 0: only in conversations."));
+	TAutoConsoleVariable<bool> CVarActorAbilities(TEXT("ce.Combat.ActorAbilities"), true, TEXT("NPCs get their race's and spell list's abilities (constant spells) when they load."));
 	TAutoConsoleVariable<float> CVarBlockDamage(TEXT("ce.Combat.BlockDamage"), 0.35f, TEXT("Blocking: the share of a blow from in front that still lands."));
 	TAutoConsoleVariable<bool> CVarCombat(TEXT("ce.Combat"), true, TEXT("NPCs fight (detect, chase, attack); off: they leave everyone be."));
 	TAutoConsoleVariable<bool> CVarCombatLog(TEXT("ce.Combat.Log"), false, TEXT("Logs combat: setups, targets, attacks, hits, deaths."));
@@ -265,6 +266,36 @@ void ACECharacter::LoadCombat()
 	else
 	{
 		HealthMax = Health = BaseHealth;
+	}
+	// Its abilities (constant spells: its race's and its own spell list's, what RobCo Patcher and SPID add there), as
+	// the game puts them on an actor when it loads. Their effects run (a script effect's script too); a spell already
+	// on it isn't added twice.
+	if (HasAuthority() && Scripts && CVarActorAbilities.GetValueOnGameThread())
+	{
+		TArray<FFormKey> Spells;
+		auto Collect = [&](const FFormKey& Form)
+		{
+			FRecordData R;
+			FString Error;
+			if (Form.IsNull() || !Db.Read(Form, R, Error)) return;
+			for (int32 i = 0; i < R.Count(CEData::MakeTag("SPLO")); ++i)
+			{
+				uint32 Id = 0;
+				if (R.Read(CEData::MakeTag("SPLO"), 0, Id, i) && Id) Spells.AddUnique(R.ResolveFormId(Id));
+			}
+		};
+		Collect(Traits.Race);
+		Collect(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x8, Seed, GetListLevel())); // its spell list's template
+		int32 Cast = 0;
+		for (const FFormKey& Spell : Spells)
+		{
+			FRecordData R;
+			FString Error;
+			FSpellInfo Info;
+			if (!Db.Read(Spell, R, Error) || R.Type != CEData::MakeTag("SPEL") || !CEData::DecodeSpell(R, Info) || Info.Type != FSpellInfo::TypeAbility) continue;
+			Cast += Scripts->CastSpell(Spell, Me, Me) > 0 ? 1 : 0;
+		}
+		if (Log() && Cast) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: %d abilities on it"), *Me.ToString(), Cast);
 	}
 	if (Log())
 	{
@@ -681,7 +712,7 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 		if (!bSwinging) AddMovementInput(Dir, 1.f);
 		return true;
 	}
-	if (Now >= NextAttackAt && !bSwinging && FMath::Abs(FRotator::NormalizeAxis(Facing - float(GetActorRotation().Yaw))) < 30.f)
+	if (Now >= NextAttackAt && !bSwinging && NpcBlockUntil < 0.0 && FMath::Abs(FRotator::NormalizeAxis(Facing - float(GetActorRotation().Yaw))) < 30.f)
 	{
 		// One of its attacks, by their chances: of those its graph can play now (the race lists every weapon's: a
 		// ripper's, a club's, a sneak attack's; sent the wrong one, the graph plays part of a swing or none).
@@ -709,6 +740,7 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 		PlayGraphEvent(Event);
 		AttackLandsAt = Now + 0.6;
 		AttackBusyUntil = Now + 2.0;
+		Target->NotifyIncomingMelee(this, AttackLandsAt);
 		NextAttackAt = Now + FMath::FRandRange(1.4f, 2.4f) + (Attacks.IsValidIndex(Pick) ? Attacks[Pick].RecoveryTime * 0.5f : 0.f);
 		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: attacks %s (%s)"), *GetScriptReference().ToString(), *Target->GetScriptReference().ToString(), *Event.ToString());
 	}
@@ -770,7 +802,7 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	if (bLurking && Source && Source != this) Spring(TEXT("hurt"));
 	if (IsNpc() && Source && !Source->IsNpc()) Amount *= PartyDamageScale();
 	// Blocking (the right button with a melee weapon or fists): blows from in front, within arm's reach, land weaker.
-	if (bAiming && !bAimIsSights && Source && Source != this)
+	if (bAiming && !bAimIsSights && Source && Source != this && !BlockingOverhaulActive())
 	{
 		const FVector To = Source->GetActorLocation() - GetActorLocation();
 		if (To.Size2D() < 300.0 && FVector::DotProduct(To.GetSafeNormal2D(), GetActorForwardVector().GetSafeNormal2D()) > 0.3)
@@ -1319,6 +1351,7 @@ void ACECharacter::StartMeleeSwing(FName AttackEvent, double Now)
 	Melee.Event = AttackEvent;
 	Melee.bPowerQueued = false;
 	Melee.Since = Now;
+	if (HasAuthority()) NotifyMeleeSwing(Now + 0.4);
 }
 
 void ACECharacter::TickMeleeSwing(const TArray<FName>& Raised, double Now, const FCEBehaviorRuntime& Graph)

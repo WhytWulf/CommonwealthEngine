@@ -274,7 +274,13 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 		if (const TSet<FFormKey>* Added = State->KeywordsAdded.Find(Subject); Added && Added->Contains(C.Param1Form)) return 1.f;
 		FRecordData R;
 		if (ReadRecord(Subject, R) && ListHas(R, Tag("KWDA"), C.Param1Form)) return 1.f;
-		return B(ReadBase(R) && ListHas(R, Tag("KWDA"), C.Param1Form));
+		if (!ReadBase(R)) return 0.f;
+		if (ListHas(R, Tag("KWDA"), C.Param1Form)) return 1.f;
+		// An actor has its race's keywords too (what RobCo Patcher's race keywordsToAdd and creature tiers rely on).
+		if (R.Type != Tag("NPC_")) return 0.f;
+		const FFormKey Race = R.GetFormKey(Tag("RNAM"));
+		FRecordData RaceRecord;
+		return B(!Race.IsNull() && ReadRecord(Race, RaceRecord) && ListHas(RaceRecord, Tag("KWDA"), C.Param1Form));
 	}
 	case 561: return B(RefInfo(*this, *State, Subject).RefTypes.Contains(C.Param1Form));  // HasRefType
 	case 562: { FRecordData R; return B(ReadRecord(LocationOf(Subject), R) && ListHas(R, Tag("KWDA"), C.Param1Form)); } // LocationHasKeyword

@@ -79,6 +79,12 @@ void ACECharacter::TickActionPoints(float DeltaSeconds)
 	if (Spend > 0.f) ActionPoints = FMath::Max(0.f, ActionPoints - Spend * DeltaSeconds);
 	else ActionPoints = FMath::Min(Max, ActionPoints + Gmst(Scripts, TEXT("fActionPointsRestoreRate"), 4.f) * DeltaSeconds);
 	ActionPoints = FMath::Min(ActionPoints, Max);
+	// A remote player's: the server judges their blocks by it.
+	if (!HasAuthority() && GetWorld()->GetTimeSeconds() >= NextActionPointsReport)
+	{
+		NextActionPointsReport = GetWorld()->GetTimeSeconds() + 0.25;
+		ServerReportActionPoints(ActionPoints);
+	}
 	if (ActionPoints <= 0.f)
 	{
 		// Out of breath: the scope shakes harder for a few seconds; out of AP: no more sprinting.

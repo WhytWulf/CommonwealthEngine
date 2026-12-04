@@ -150,7 +150,8 @@ TOptional<float> ACECharacter::CombatConditionValue(const FCondition& C) const
 {
 	switch (C.Function)
 	{
-	case 14: case 277: return CombatValue(C.Param1Form); // GetValue, GetBaseValue
+	case 14: if (IsActionPointsValue(C.Param1Form)) return ActionPointsNow(); return CombatValue(C.Param1Form); // GetValue
+	case 277: return IsActionPointsValue(C.Param1Form) ? GetActionPointsMax() : CombatValue(C.Param1Form); // GetBaseValue
 	case 682: return GetEquipmentEffects().Keywords.Contains(C.Param1Form) ? 1.f : 0.f; // WornHasKeyword (a legendary's)
 	case 286: return IsSneaking() ? 1.f : 0.f; // IsSneaking
 	case 25: return GetVelocity().Size2D() > 10.0 ? 1.f : 0.f; // IsMoving
@@ -464,6 +465,8 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 		DdsOutcome = DynamicDismemberOutcome(*Part, Hit, bWeapon ? &Weapon : nullptr, bCrit, bLimbBroken, bKills);
 		if (bKills) HealthDamage = FMath::Max(HealthDamage, Health + 1.f);
 	}
+	// A blow struck into a block: Blocking Overhaul's AP cost and recoil (its perk lessened the damage above).
+	if (bAttacker) ResolveBlockedBlow(Hit, Source);
 	// Even a hit armour stops entirely is a hit (it angers, scripts hear of it).
 	ApplyDamage(FMath::Max(HealthDamage, 0.01f), Source, Hit.Weapon, Hit.bOverTime);
 	// A killing blow: Deadeye's burst head, else the part maybe cut off or blown apart.

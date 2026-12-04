@@ -110,12 +110,24 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 			}
 			FRecordData R;
 			if (!ReadRecord(Form, R)) continue;
-			const TConstArrayView<uint8> K = R.Get(Tag("KWDA"));
-			for (int32 o = 0; o + 4 <= K.Num(); o += 4)
+			auto Listed = [&Keyword](const FRecordData& Record)
 			{
-				uint32 Id;
-				FMemory::Memcpy(&Id, K.GetData() + o, 4);
-				if (R.ResolveFormId(Id) == Keyword) return true;
+				const TConstArrayView<uint8> K = Record.Get(Tag("KWDA"));
+				for (int32 o = 0; o + 4 <= K.Num(); o += 4)
+				{
+					uint32 Id;
+					FMemory::Memcpy(&Id, K.GetData() + o, 4);
+					if (Record.ResolveFormId(Id) == Keyword) return true;
+				}
+				return false;
+			};
+			if (Listed(R)) return true;
+			// An actor has its race's keywords too.
+			if (Form != Reference && R.Type == Tag("NPC_"))
+			{
+				const FFormKey Race = R.GetFormKey(Tag("RNAM"));
+				FRecordData RaceRecord;
+				if (!Race.IsNull() && ReadRecord(Race, RaceRecord) && Listed(RaceRecord)) return true;
 			}
 		}
 		return false;

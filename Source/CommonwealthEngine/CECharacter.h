@@ -365,6 +365,30 @@ public:
 	void SprintReleased();
 	/** T: wait (seated) or sleep (in bed), through the controller. */
 	void WaitPressed();
+	/** Blocking (CEBlocking.cpp). Action points now: the local player's as ticked, a remote player's as their machine
+	 *  last reported, an NPC's restored since it last spent some. */
+	float ActionPointsNow() const;
+	static bool IsActionPointsValue(const FFormKey& Value);
+	/** Server: spends action points (holding a block); a remote player's machine is told. */
+	void SpendActionPoints(float Amount);
+	/** Server: a melee blow from Attacker lands about LandsAt: an NPC that can block may raise it. */
+	void NotifyIncomingMelee(ACECharacter* Attacker, double LandsAt);
+	/** Server: this one swings (a player): the one ahead within reach may block. */
+	void NotifyMeleeSwing(double LandsAt);
+	/** Server: a melee blow struck it while it blocked: Blocking Overhaul's AP cost and recoil. */
+	void ResolveBlockedBlow(const FCEHit& Hit, ACECharacter* Source);
+	/** Whether Blocking Overhaul's rules are on (its DLL and plugin, its Alternative Blocking setting). */
+	bool BlockingOverhaulActive() const;
+	/** Debug (strike): a melee blow on Target with what this one holds, else its unarmed attack. */
+	void DebugMeleeStrike(ACECharacter* Target, bool bPower);
+	void TickNpcBlock(double Now);
+	double ActionPointsStamp = 0.0;
+	double NpcBlockUntil = -1.0;
+	double NextActionPointsReport = 0.0;
+	UFUNCTION(Server, Unreliable)
+	void ServerReportActionPoints(float Value);
+	UFUNCTION(Client, Reliable)
+	void ClientSpendActionPoints(float Amount);
 	float ActionPoints = -1.f;
 	/** Holding breath on a scope (Shift): still, spending AP; out of AP, the scope shakes harder for a while. */
 	bool bHoldingBreath = false;

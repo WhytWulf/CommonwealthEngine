@@ -366,6 +366,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 	}
 	if (Controller && IsLocallyControlled()) TickAttackInput(Now);
 	if (Controller && IsLocallyControlled() && !IsNpc()) TickActionPoints(DeltaSeconds);
+	if (HasAuthority() && NpcBlockUntil >= 0.0) TickNpcBlock(GetWorld()->GetTimeSeconds());
 	TickWeaponHandling(Now);
 	if (Controller && IsLocallyControlled() && !bDead)
 	{
@@ -1980,8 +1981,8 @@ TOptional<float> ACECharacter::BodyConditionValue(const FCondition& C)
 		// Limb conditions and action points aren't modelled: full. Health as combat has it; the rest (aggression, which
 		// an ambusher's script raises when it's sprung; suspicion...) as scripts set them.
 		const FString& Value = EditorIdOf(C.Param1Form);
-		if (Value == TEXT("ActionPoints") && ActionPoints >= 0.f) return ActionPoints;
-		if (Value.EndsWith(TEXT("Condition")) || Value == TEXT("ActionPoints")) return 100.f;
+		if (Value == TEXT("ActionPoints")) return ActionPointsNow();
+		if (Value.EndsWith(TEXT("Condition"))) return 100.f;
 		if (Value == TEXT("Health")) return Health;
 		const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 		const float V = Scripts ? Scripts->GetActorValue(GetScriptReference(), C.Param1Form) : 0.f;

@@ -200,6 +200,10 @@ public:
 	/** Debug: the player (or By, a character by editor id or reference) strikes Who for Damage (negative: down to -Damage percent of its health), as a hit would (assault, murder). */
 	UFUNCTION(Exec)
 	void hurt(const FString& Who, float Damage = 10.f, const FString& By = TEXT(""));
+	/** Debug: By (a character by editor id or reference) lands a melee blow on Who with what it holds (its claws, fists),
+	 *  a power attack if Power, through the whole hit (perks, blocks). */
+	UFUNCTION(Exec)
+	void strike(const FString& Who, const FString& By, int32 Power = 0);
 	/** Debug: the player's next hit lands as a critical (until VATS gives one). */
 	UFUNCTION(Exec)
 	void crit();

@@ -2781,6 +2781,16 @@ void ACEPlayerController::hurt(const FString& Who, float Damage, const FString& 
 	Body->ApplyDamage(Damage, Striker, FFormKey());
 }
 
+void ACEPlayerController::strike(const FString& Who, const FString& By, int32 Power)
+{
+	if (!HasAuthority()) return;
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	ACECharacter* Striker = FindCharacterNamed(*this, By);
+	if (!Body || !Striker) { UE_LOG(LogCommonwealth, Warning, TEXT("strike: no %s or %s"), *Who, *By); return; }
+	UE_LOG(LogCommonwealth, Log, TEXT("strike: %s by %s%s"), *Body->GetScriptReference().ToString(), *Striker->GetScriptReference().ToString(), Power ? TEXT(" (power attack)") : TEXT(""));
+	Striker->DebugMeleeStrike(Body, Power != 0);
+}
+
 void ACEPlayerController::cast(const FString& Spell, const FString& Who)
 {
 	if (!HasAuthority()) return;
