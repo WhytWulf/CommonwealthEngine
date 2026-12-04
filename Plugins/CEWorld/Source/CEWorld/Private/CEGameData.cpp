@@ -521,6 +521,38 @@ TMap<FString, FString> FCEGameData::ReadF4sePluginIni(const FString& File) const
 	return Out;
 }
 
+bool FCEGameData::IsBulletCountedReload(const FFormKey& Weapon) const
+{
+	FScopeLock Guard(&PluginIniLock);
+	if (!BulletCountedWeapons)
+	{
+		BulletCountedWeapons.Emplace();
+		if (HasF4sePlugin(TEXT("BulletCountedReload.dll")))
+		{
+			for (const FString& Path : Vfs.FindPaths(TEXT("bcr/"), TEXT(".ini")))
+			{
+				// BCR/DLCCoast.esm.ini: DLCCoast.esm's weapons.
+				FString Plugin = FPaths::GetCleanFilename(Path);
+				Plugin.RemoveFromEnd(TEXT(".ini"), ESearchCase::IgnoreCase);
+				TArray64<uint8> Bytes;
+				FString Error;
+				if (!LoadOrder.Find(FName(*Plugin)) || !Vfs.ReadFile(Path, Bytes, Error)) continue;
+				FUTF8ToTCHAR Text(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), int32(Bytes.Num()));
+				TMap<FString, FString> Ini;
+				ParseIni(FString(Text.Length(), Text.Get()), Ini);
+				for (const TPair<FString, FString>& Entry : Ini)
+				{
+					if (!Entry.Key.StartsWith(TEXT("weapons."))) continue;
+					const FFormKey Form(FName(*Plugin), uint32(FParse::HexNumber(*Entry.Value)) & 0xFFFFFF);
+					if (Database.Find(Form)) BulletCountedWeapons->Add(Form);
+				}
+			}
+			UE_LOG(LogCEWorld, Log, TEXT("Bullet Counted Reload: %d weapons"), BulletCountedWeapons->Num());
+		}
+	}
+	return BulletCountedWeapons->Contains(Weapon);
+}
+
 void FCEGameData::ParseIni(const FString& Text, TMap<FString, FString>& Out)
 {
 	TArray<FString> Lines;

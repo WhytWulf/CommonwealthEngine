@@ -1175,7 +1175,12 @@ void ACECharacter::ServerAttack_Implementation()
 	if (bWeapon) CEWorld::ApplyWeaponMods(*Data, Weapon, GetAttachedWeaponMods());
 	const bool bGun = bWeapon && Weapon.Animation == EWeaponAnimation::Gun;
 	ACEPlayerController* PC = Cast<ACEPlayerController>(Controller);
-	if (bGun && bReloading) return;
+	// Reloading: a gun that loads a round at a time (Bullet Counted Reload) with one in stops to fire; others wait.
+	if (bGun && bReloading)
+	{
+		if (!bBulletCountedReload || GetLoadedRounds() <= 0) return;
+		EndReload(true, TEXT("fired"));
+	}
 	MakeNoise(bGun ? 1.f : 0.25f); // heard by those near (a sneaker gives themself away)
 	if (bGun && !Weapon.Ammo.IsNull())
 	{
@@ -2208,13 +2213,23 @@ bool ACECharacter::StartReload()
 	}
 	if (bAiming) ServerSetAiming_Implementation(false);
 	bReloading = true;
+	// Bullet Counted Reload: each reloadComplete in the clip puts one round in (the magazine as it is, a new gun's empty).
+	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
+	bBulletCountedReload = Data && Data->IsBulletCountedReload(GetEquippedWeapon());
+	ReloadRoundsThisPass = 0;
+	if (bBulletCountedReload && LoadedWeapon.ToKey() != GetEquippedWeapon())
+	{
+		LoadedWeapon = EquippedWeapon;
+		LoadedRounds = 0;
+	}
 	// The graph's reload (ActionReload, as the idle tree picks it for this weapon); it says when it's done. If it never
 	// does (a graph without one), the magazine fills after a while.
 	const FName Event = ResolveActionEvent(TEXT("ActionReload"));
 	PlayGraphEvent(Event.IsNone() ? FName(TEXT("reloadStart")) : Event);
 	const float Speed = FMath::Max(Gun.Speed, 0.2f);
 	ReloadEnds = GetWorld()->GetTimeSeconds() + 6.0 / Speed;
-	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: reload %s (event %s), %d loaded of %d, %d carried"), *Gun.EditorId, Event.IsNone() ? TEXT("reloadStart") : *Event.ToString(), Loaded, Capacity, Carried);
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: reload %s (event %s%s), %d loaded of %d, %d carried"), *Gun.EditorId, Event.IsNone() ? TEXT("reloadStart") : *Event.ToString(),
+		bBulletCountedReload ? TEXT(", a round at a time") : TEXT(""), Loaded, Capacity, Carried);
 	return true;
 }
 
@@ -2232,6 +2247,11 @@ void ACECharacter::TickWeaponHandling(double Now, const TArray<FName>* Raised)
 	if (!bWeaponDrawn || bDead)
 	{
 		bReloading = false;
+		return;
+	}
+	if (bBulletCountedReload)
+	{
+		TickBulletCountedReload(Now, Raised);
 		return;
 	}
 	bool bDone = Now >= ReloadEnds;
@@ -2257,6 +2277,72 @@ void ACECharacter::TickWeaponHandling(double Now, const TArray<FName>* Raised)
 		LoadedRounds = FMath::Min(FMath::Max(1, Gun.Capacity), CEWorld::InventoryCount(GetInventory(), Gun.Ammo));
 		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: reloaded, %d in the magazine"), LoadedRounds);
 	}
+}
+
+void ACECharacter::TickBulletCountedReload(double Now, const TArray<FName>* Raised)
+{
+	FItemRecordInfo Gun;
+	if (!ReadDrawnGun(Gun) || Gun.Ammo.IsNull())
+	{
+		EndReload(true, TEXT("no gun"));
+		return;
+	}
+	const int32 Capacity = FMath::Max(1, Gun.Capacity);
+	const int32 Carried = CEWorld::InventoryCount(GetInventory(), Gun.Ammo);
+	const float Speed = FMath::Max(Gun.Speed, 0.2f);
+	bool bClipEnded = false;
+	if (Raised)
+	{
+		for (const FName& E : *Raised)
+		{
+			const FString S = E.ToString();
+			if (S.Equals(TEXT("reloadComplete"), ESearchCase::IgnoreCase))
+			{
+				LoadedWeapon = EquippedWeapon;
+				LoadedRounds = FMath::Min3(LoadedRounds + 1, Capacity, Carried);
+				++ReloadRoundsThisPass;
+				ReloadEnds = Now + 6.0 / Speed;
+				if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: a round in, %d of %d"), LoadedRounds, Capacity);
+				if (LoadedRounds >= Capacity || LoadedRounds >= Carried)
+				{
+					EndReload(true, TEXT("full"));
+					return;
+				}
+			}
+			else if (S.Contains(TEXT("reloadEnd"), ESearchCase::IgnoreCase) || S.Equals(TEXT("ReloadStateExit"), ESearchCase::IgnoreCase)) bClipEnded = true;
+		}
+	}
+	if (bClipEnded)
+	{
+		// Its clip loads fewer than it holds: again, while that put rounds in (a clip with no marks fills it, as others).
+		if (ReloadRoundsThisPass > 0 && LoadedRounds < FMath::Min(Capacity, Carried))
+		{
+			ReloadRoundsThisPass = 0;
+			const FName Event = ResolveActionEvent(TEXT("ActionReload"));
+			PlayGraphEvent(Event.IsNone() ? FName(TEXT("reloadStart")) : Event);
+			ReloadEnds = Now + 6.0 / Speed;
+			if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: reload again, %d of %d"), LoadedRounds, Capacity);
+			return;
+		}
+		if (ReloadRoundsThisPass == 0) LoadedRounds = FMath::Min(Capacity, Carried);
+		EndReload(false, TEXT("clip ended"));
+		return;
+	}
+	if (Now >= ReloadEnds)
+	{
+		if (ReloadRoundsThisPass == 0) LoadedRounds = FMath::Min(Capacity, Carried);
+		EndReload(true, TEXT("timed out"));
+	}
+}
+
+void ACECharacter::EndReload(bool bStopClip, const TCHAR* Why)
+{
+	if (!bReloading) return;
+	bReloading = false;
+	LoadedWeapon = EquippedWeapon;
+	// The graph leaves its reload as at the clip's end.
+	if (bStopClip) PlayGraphEvent(TEXT("reloadEnd"));
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: reload ends (%s), %d in the magazine"), Why, LoadedRounds);
 }
 
 void ACECharacter::AimPressed()

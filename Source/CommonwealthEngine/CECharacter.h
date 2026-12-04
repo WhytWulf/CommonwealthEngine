@@ -1676,6 +1676,12 @@ private:
 	UPROPERTY(Replicated)
 	bool bReloading = false;
 	double ReloadEnds = 0.0;
+	/** This reload loads a round at a time (Bullet Counted Reload); rounds put in since its clip (re)started. */
+	bool bBulletCountedReload = false;
+	int32 ReloadRoundsThisPass = 0;
+	void TickBulletCountedReload(double Now, const TArray<FName>* Raised);
+	/** Ends a reload with the magazine as it is; bStopClip: the graph's reload is cut short (reloadEnd). */
+	void EndReload(bool bStopClip, const TCHAR* Why);
 	UPROPERTY(Replicated)
 	bool bAiming = false;
 	/** Local: how far the view has zoomed in for aiming (0-1); the aim is down a gun's sights (not a block). */

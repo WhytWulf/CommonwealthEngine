@@ -92,6 +92,9 @@ public:
 	bool HasF4sePlugin(const FString& Dll) const;
 	/** A DLL mod's ini (Data/F4SE/Plugins/<File>) as "section.key" (lower case) -> value; empty if it has none. */
 	TMap<FString, FString> ReadF4sePluginIni(const FString& File) const;
+	/** Bullet Counted Reload (BulletCountedReload.dll): whether a weapon loads a round at a time, each of its reload's
+	 *  reloadComplete marks one round in. Its list is every BCR/<Plugin>.ini's [Weapons] form IDs (in that plugin). */
+	bool IsBulletCountedReload(const FFormKey& Weapon) const;
 	/** The game's own settings (Fallout4_Default.ini, then the profile's Fallout4.ini, Fallout4Prefs.ini and
 	 *  Fallout4Custom.ini over it): "section.key" in lower case ("display.fdefaultworldfov"). */
 	float GetGameIniFloat(const FString& Key, float Default) const { const FString* V = GameIni.Find(Key); return V && !V->IsEmpty() ? FCString::Atof(**V) : Default; }
@@ -162,6 +165,7 @@ private:
 	FName LoadedPlugin(const FString& Folder) const;
 	mutable FCriticalSection PluginIniLock;
 	mutable TMap<FString, TMap<FString, FString>> PluginInis;
+	mutable TOptional<TSet<FFormKey>> BulletCountedWeapons;
 	TMap<FString, FString> GameIni;
 	mutable FCriticalSection IdleTreeLock;
 	mutable TSharedPtr<class FCEIdleTree> IdleTree;
