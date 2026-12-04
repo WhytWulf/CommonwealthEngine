@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The character's inventory, equipping, and the weapon in its hand.
+#include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CECharacter.h"
 #include "CommonwealthEngine.h"
@@ -112,7 +113,8 @@ bool ACECharacter::EquipItem(const FFormKey& Item, FString* OutError)
 		UE_LOG(LogCEWorld, Log, TEXT("%s uses %s (%d effects)"), *GetScriptReference().ToString(), *Info.EditorId, Effects);
 		return true;
 	}
-	if (!Info.IsEquippable() || Info.bNonPlayable) return Fail(FString::Printf(TEXT("%s can't be equipped"), *Item.ToString()));
+	// A power armour frame is non-playable (never in the Pip-Boy) but worn while in one.
+	if (!Info.IsEquippable() || (Info.bNonPlayable && !CEWorld::IsPowerArmorFrame(*Data, Item))) return Fail(FString::Printf(TEXT("%s can't be equipped"), *Item.ToString()));
 	if (Info.Kind == EItemKind::Weapon)
 	{
 		EquippedWeapon = FCEFormRef(Item);

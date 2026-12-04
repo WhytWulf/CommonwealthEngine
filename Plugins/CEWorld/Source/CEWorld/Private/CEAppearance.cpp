@@ -248,16 +248,58 @@ TArray<FFormKey> CEWorld::OutfitItems(const FCEGameData& Data, const FFormKey& O
 	return Out;
 }
 
+namespace
+{
+	/** Whether an item's record has a keyword (by editor ID, looked up once per data set). */
+	bool HasKeywordNamed(const FCEGameData& Data, const FFormKey& Item, const TCHAR* Keyword)
+	{
+		const FFormDatabase& Db = Data.GetDatabase();
+		const FFormKey Wanted = Db.FindByEditorId(CEData::MakeTag("KYWD"), Keyword);
+		FRecordData R;
+		FString Error;
+		if (Wanted.IsNull() || Item.IsNull() || !Db.Read(Item, R, Error)) return false;
+		const TConstArrayView<uint8> K = R.Get(CEData::MakeTag("KWDA"));
+		for (int32 i = 0; i + 4 <= K.Num(); i += 4)
+		{
+			uint32 Id;
+			FMemory::Memcpy(&Id, K.GetData() + i, 4);
+			if (R.ResolveFormId(Id) == Wanted) return true;
+		}
+		return false;
+	}
+}
+
+bool CEWorld::IsPowerArmorItem(const FCEGameData& Data, const FFormKey& Item) { return HasKeywordNamed(Data, Item, TEXT("ArmorTypePower")); }
+bool CEWorld::IsPowerArmorFurniture(const FCEGameData& Data, const FFormKey& Furniture) { return HasKeywordNamed(Data, Furniture, TEXT("FurnitureTypePowerArmor")); }
+bool CEWorld::IsPowerArmorFrame(const FCEGameData& Data, const FFormKey& Item) { return HasKeywordNamed(Data, Item, TEXT("isPowerArmorFrame")); }
+
+FFormKey CEWorld::BodyRaceOf(const FCEGameData& Data, const FCEAppearance& Appearance)
+{
+	for (const FCEFormRef& Worn : Appearance.Worn)
+	{
+		if (!IsPowerArmorFrame(Data, Worn.ToKey())) continue;
+		const FFormKey Frame = Data.GetDatabase().FindByEditorId(CEData::MakeTag("RACE"), TEXT("PowerArmorRace"));
+		if (!Frame.IsNull()) return Frame;
+	}
+	return Appearance.Race.ToKey();
+}
+
 bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearance, FCEActorLook& Out, FString& OutError)
 {
 	Out = FCEActorLook();
 	const FFormKey Race = Appearance.Race.ToKey();
+	// In power armour: built on the frame's race (skeleton, shape), the wearer's own race still choosing what they wear.
+	const FFormKey BodyRace = BodyRaceOf(Data, Appearance);
 	FRaceInfo RaceInfo;
-	if (!ReadAs(Data, Race, RaceInfo, &CEData::DecodeRace))
+	if (!ReadAs(Data, BodyRace, RaceInfo, &CEData::DecodeRace))
 	{
-		OutError = FString::Printf(TEXT("race %s can't be read"), *Race.ToString());
+		OutError = FString::Printf(TEXT("race %s can't be read"), *BodyRace.ToString());
 		return false;
 	}
+	FRaceInfo OwnRaceInfo;
+	if (BodyRace != Race && !ReadAs(Data, Race, OwnRaceInfo, &CEData::DecodeRace)) OwnRaceInfo = RaceInfo;
+	const FRaceInfo& WearerRace = BodyRace != Race ? OwnRaceInfo : RaceInfo;
+	auto Fits = [&](const FArmorAddonInfo& Addon) { return Addon.FitsRace(Race) || (BodyRace != Race && Addon.FitsRace(BodyRace)); };
 	Out.Skeleton = Appearance.bFemale && !RaceInfo.FemaleSkeleton.IsEmpty() ? RaceInfo.FemaleSkeleton : RaceInfo.MaleSkeleton;
 	Out.AnimationSkeleton = Out.Skeleton;
 	Out.bFlies = RaceInfo.bFlies;
@@ -265,7 +307,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	bool bFaceBones = false;
 	if (Appearance.FaceRegions.Num())
 	{
-		const TSharedPtr<const TArray<FFaceRegion>> Regions = Data.GetFaceRegions(RaceInfo.EditorId, Appearance.bFemale);
+		const TSharedPtr<const TArray<FFaceRegion>> Regions = Data.GetFaceRegions(WearerRace.EditorId, Appearance.bFemale);
 		const FString Base = FPaths::GetPath(Out.Skeleton) / FPaths::GetBaseFilename(Out.Skeleton);
 		FString FaceSkeleton = Base + (Appearance.bFemale ? TEXT("_female_facebones.nif") : TEXT("_facebones.nif"));
 		if (!Data.GetVfs().Exists(FaceSkeleton)) FaceSkeleton = Base + TEXT("_facebones.nif");
@@ -351,7 +393,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		for (const FFormKey& AddonKey : Armor.AddonsFor(0))
 		{
 			FArmorAddonInfo Addon;
-			if (!ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) || !Addon.FitsRace(Race))
+			if (!ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) || !Fits(Addon))
 			{
 				UE_LOG(LogCEWorld, Verbose, TEXT("Wear %s: addon %s doesn't fit race %s"), *Item.ToString(), *AddonKey.ToString(), *Race.ToString());
 				continue;
@@ -361,7 +403,27 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			if (!Model.IsEmpty() && !Out.Body.Contains(Model)) AddBody(Model, Addon);
 			AddArt(Addon);
 		}
-		Covered |= Armor.Slots;
+		// A power armour piece's plating is its mods' models (PA_T45_Torso: PA_T45_Body.nif), its addon only the
+		// mount (ArmorPABody.nif): its default combination's (the pieces' own mods aren't carried here yet).
+		const bool bPowerArmor = IsPowerArmorItem(Data, Item);
+		if (bPowerArmor)
+		{
+			FRecordData Record;
+			FString ModError;
+			TArray<FFormKey> Mods;
+			if (Data.GetDatabase().Read(Item, Record, ModError)) CEData::DecodeDefaultTemplateMods(Record, Mods);
+			// On the piece's slots (a helmet's plating is head gear: unseen by its wearer in first person).
+			FArmorAddonInfo Plating;
+			Plating.Slots = Armor.Slots;
+			for (const FFormKey& ModKey : Mods)
+			{
+				FObjectModInfo Mod;
+				if (ReadAs(Data, ModKey, Mod, &CEData::DecodeObjectMod) && !Mod.Model.IsEmpty() && !Out.Body.Contains(Mod.Model)) AddBody(Mod.Model, Plating);
+			}
+		}
+		// Power armour goes over the wearer, not instead of what they wear (their clothes show inside the frame); a
+		// helmet still hides hair.
+		Covered |= bPowerArmor ? (Armor.Slots & ((1u << 0) | (1u << 1))) : Armor.Slots;
 	};
 	if (Appearance.bShowOutfit)
 	{
@@ -374,7 +436,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	// Then the naked body where nothing covers it: the race's skin armour, each addon that fits the race.
 	FArmorInfo Skin;
 	const FFormKey OverrideSkin = SkinOverride ? CEData::ParseLooksForm(SkinOverride->Skin) : FFormKey();
-	if ((!OverrideSkin.IsNull() && ReadAs(Data, OverrideSkin, Skin, &CEData::DecodeArmor)) || ReadAs(Data, RaceInfo.Skin, Skin, &CEData::DecodeArmor))
+	if ((!OverrideSkin.IsNull() && ReadAs(Data, OverrideSkin, Skin, &CEData::DecodeArmor)) || ReadAs(Data, WearerRace.Skin, Skin, &CEData::DecodeArmor))
 	{
 		for (const FFormKey& AddonKey : Skin.Addons)
 		{
@@ -454,7 +516,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	};
 	// Only races with a face take head parts (DATA flag 0x2, "FaceGen head"): some dogs' records list a human mouth,
 	// which the game ignores (here it hung in the air above them, with no head bone to follow).
-	if (RaceInfo.Flags & 0x2)
+	if (WearerRace.Flags & 0x2)
 	{
 		for (const FCEFormRef& Part : Appearance.HeadParts) AddPart(Part.ToKey(), 0, false);
 	}
@@ -462,7 +524,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	for (const FCEMorphValue& M : Appearance.Morphs)
 	{
 		bool bFound = false;
-		for (const FRaceMorphGroup& Group : RaceInfo.MorphGroups[Appearance.bFemale ? 1 : 0])
+		for (const FRaceMorphGroup& Group : WearerRace.MorphGroups[Appearance.bFemale ? 1 : 0])
 		{
 			for (const FRaceMorphPreset& Preset : Group.Presets)
 			{
@@ -474,7 +536,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			if (bFound) break;
 		}
 		if (bFound) continue;
-		for (const FRaceMorphSlider& Slider : RaceInfo.MorphSliders)
+		for (const FRaceMorphSlider& Slider : WearerRace.MorphSliders)
 		{
 			if (Slider.Id != M.Key) continue;
 			const FString& Morph = M.Value < 0.f ? Slider.Minus : Slider.Plus;
@@ -488,7 +550,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 		TPair<FString, float>* Sum = Out.BodyMorphs.FindByPredicate([&](const TPair<FString, float>& P) { return P.Key.Equals(M.Name, ESearchCase::IgnoreCase); });
 		if (Sum) Sum->Value += M.Value; else Out.BodyMorphs.Emplace(M.Name, M.Value);
 	}
-	ResolveTints(Data, RaceInfo, Appearance, Out);
+	ResolveTints(Data, WearerRace, Appearance, Out);
 	// An NPC's baked face (the game draws these rather than its tint layers): the face texture with its tints in it.
 	if (!Appearance.FaceGen.IsNull() && Out.HeadTextures.IsValidIndex(FaceIndex))
 	{

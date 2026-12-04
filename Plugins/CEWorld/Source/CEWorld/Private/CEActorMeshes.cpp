@@ -852,7 +852,13 @@ TSharedPtr<const FCEAnimClip> UCEAssetCache::GetAnimation(const FString& Animati
 
 const FHavokSkeleton& UCEAssetCache::AnimationSkeleton(const FString& SkeletonPath)
 {
-	const FString HkxPath = FPaths::ChangeExtension(SkeletonPath, TEXT("hkx"));
+	FString HkxPath = FPaths::ChangeExtension(SkeletonPath, TEXT("hkx"));
+	// A face-bones skeleton (skeleton_facebones.nif) animates as its plain one: only the NIF has the extra face bones.
+	if (!GameData->GetVfs().Exists(HkxPath))
+	{
+		const FString Plain = HkxPath.Replace(TEXT("_female_facebones."), TEXT(".")).Replace(TEXT("_facebones."), TEXT("."));
+		if (Plain != HkxPath && GameData->GetVfs().Exists(Plain)) HkxPath = Plain;
+	}
 	TSharedPtr<const FHavokSkeleton>& Skeleton = AnimationSkeletons.FindOrAdd(HkxPath);
 	if (!Skeleton)
 	{

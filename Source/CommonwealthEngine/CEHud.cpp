@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEHud.h"
+#include "CEWorld/CEAppearance.h"
 #include "CECustomMenus.h"
 #include "CEWorld/CEModCrafting.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
@@ -303,6 +304,7 @@ bool FCEHud::UpdateRollover()
 				using CEData::MakeTag;
 				if (Type == MakeTag("DOOR")) Verb = TEXT("Open");
 				else if (Type == MakeTag("CONT")) Verb = Library->Translate(TEXT("$Search"));
+				else if (Type == MakeTag("FURN") && CEWorld::IsPowerArmorFurniture(*Data, Base)) Verb = TEXT("Enter");
 				else if (Type == MakeTag("FURN") && CEModCrafting::BenchType(*Data, Base) != CEModCrafting::EBench::None) Verb = Library->Translate(TEXT("$Activate"));
 				else if (Type == MakeTag("FURN") && !IsFurnitureTaken(PC, Reference)) Verb = Library->Translate(TEXT("$Sit"));
 				else if (Type == MakeTag("ACTI") || Type == MakeTag("TERM")) Verb = Library->Translate(TEXT("$Activate"));

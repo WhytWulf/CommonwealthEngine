@@ -711,6 +711,14 @@ public:
 	/** The game's Activate (E): use the door or lid in front of the player. Start and direction are the player's view. */
 	UFUNCTION(Server, Reliable)
 	void ServerActivate(FVector_NetQuantize Start, FVector_NetQuantizeNormal Direction);
+	/** Activating a power armour frame (FURN, FurnitureTypePowerArmor): in it. False if it isn't one. */
+	bool EnterPowerArmor(const FFormKey& Reference, const FFormKey& Base);
+	/** Out of the power armour worn (the frame left standing where they were, they a step behind it). */
+	UFUNCTION(Server, Reliable)
+	void ServerExitPowerArmor();
+	/** Test: into the nearest power armour frame within Range cm (as activating it), or out of the one worn. */
+	UFUNCTION(Exec)
+	void powerarmor(int32 bIn = 1, float Range = 2000.f);
 
 	/** The main menu's New: the server loads the new game's start cell (ce.NewGameCell); character creation follows. Also a console command. */
 	UFUNCTION(Exec)

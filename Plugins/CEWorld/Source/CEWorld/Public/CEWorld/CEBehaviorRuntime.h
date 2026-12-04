@@ -248,6 +248,8 @@ private:
 	struct FGraph
 	{
 		TSharedPtr<const FHavokBehaviorGraph> Data;
+		/** The file it was read from. */
+		FString Path;
 		TArray<FNodeState> States;
 		TArray<FName> Events;
 		TArray<FName> Variables;

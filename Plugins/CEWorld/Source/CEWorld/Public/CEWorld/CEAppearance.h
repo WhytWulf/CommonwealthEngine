@@ -376,6 +376,17 @@ namespace CEWorld
 	/** An outfit's (OTFT) armour, leveled entries picked by Seed. */
 	CEWORLD_API TArray<FFormKey> OutfitItems(const FCEGameData& Data, const FFormKey& Outfit, uint32 Seed = 0, int32 Level = 0);
 	CEWORLD_API FCEAppearance AppearanceOf(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed = 0, int32 Level = 1);
+	/**
+	 * The race the body is built on: a power armour frame's wearer stands in the frame (PowerArmorRace: its skeleton,
+	 * behaviour and first-person rig), keeping their own race for everything else; otherwise the actor's race.
+	 */
+	CEWORLD_API FFormKey BodyRaceOf(const FCEGameData& Data, const FCEAppearance& Appearance);
+	/** Whether an item is power armour (keyword ArmorTypePower: a frame or a piece). */
+	CEWORLD_API bool IsPowerArmorItem(const FCEGameData& Data, const FFormKey& Item);
+	/** Whether a furniture base is a power armour frame standing in the world (keyword FurnitureTypePowerArmor). */
+	CEWORLD_API bool IsPowerArmorFurniture(const FCEGameData& Data, const FFormKey& Furniture);
+	/** Whether an item is a power armour frame (keyword isPowerArmorFrame). */
+	CEWORLD_API bool IsPowerArmorFrame(const FCEGameData& Data, const FFormKey& Item);
 	/** The models an appearance draws. False (and OutError) if its race can't be read. */
 	CEWORLD_API bool ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearance, FCEActorLook& Out, FString& OutError);
 }

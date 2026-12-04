@@ -1829,6 +1829,8 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 	}
 	if (!Result.FurnitureBase.IsNull())
 	{
+		// A power armour frame: stepped into.
+		if (ACEPlayerController* Wearer = Cast<ACEPlayerController>(Who); Wearer && Wearer->EnterPowerArmor(Result.Reference, Result.FurnitureBase)) return;
 		if (ACEPlayerController* Crafter = Cast<ACEPlayerController>(Who); Crafter && Crafter->StartModBench(Result.Reference, Result.FurnitureBase, Result.FurnitureTransform.GetLocation())) return;
 		ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr;
 		const ACECharacter* Taken = nullptr;

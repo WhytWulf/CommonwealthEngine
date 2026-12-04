@@ -4,6 +4,7 @@
 // look-at, locations' links, relationship ranks, item and record questions. Most answer from the records with what
 // scripts changed on top (FCEScriptState::RefForms / RefFlags / RefTexts); a few ask the character (ActorCommand).
 #include "CEScriptState.h"
+#include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
@@ -534,51 +535,14 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 	V.RegisterNative(Ref, TEXT("MakeTransmitterRepeater"), [](FNativeCall&) {});
 
 	// ---------------------------------------------------------------- power armor: NPCs in and out
-	// SwitchToPowerArmor(akPowerArmor): it climbs in (the frame's pieces worn, the frame gone from the world);
-	// None: it gets out, the frame (with the pieces) standing where it is.
 	auto ChangeItem = [this](const FFormKey& Holder, const FFormKey& Item, int32 Count)
 	{
 		if (ChangeCharacterInventory && ChangeCharacterInventory(Holder, Item, Count)) return;
 		ChangeReferenceItem(Holder, Item, Count);
 	};
-	V.RegisterNative(Actor, TEXT("SwitchToPowerArmor"), [this, Self, Forms, ChangeItem](FNativeCall& C)
-	{
-		const FFormKey Me = Self(C), Frame = ArgForm(C, 0);
-		TMap<FFormKey, FFormKey>& InArmor = Forms(TEXT("PowerArmor"));
-		// The pieces it wears from a frame: piece -> frame (one of each).
-		TMap<FFormKey, FFormKey>& Worn = Forms(*FString::Printf(TEXT("PowerArmorWorn %s"), *Me.ToString()));
-		if (const FFormKey Old = InArmor.FindRef(Me); !Old.IsNull())
-		{
-			// Out of the one it's in: the pieces back in the frame, the frame where it stands.
-			for (auto It = Worn.CreateIterator(); It; ++It)
-			{
-				if (It.Value() != Old) continue;
-				const FFormKey Piece = It.Key();
-				if (EquipCharacterItem) EquipCharacterItem(Me, Piece, false);
-				ChangeItem(Me, Piece, -1);
-				ChangeReferenceItem(Old, Piece, 1);
-				It.RemoveCurrent();
-			}
-			FPlacement At;
-			if (LocateReference(Me, At)) SetReferencePlacement(Old, At);
-			SetEnabled(Old, true);
-			InArmor.Remove(Me);
-			UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s out of power armor %s"), *Me.ToString(), *Old.ToString());
-		}
-		if (Frame.IsNull()) return;
-		TArray<FFormKey> Pieces;
-		for (const TPair<FFormKey, int32>& I : ReferenceContents(Frame)) if (I.Value > 0 && FormType(I.Key) == Tag("ARMO")) Pieces.Add(I.Key);
-		for (const FFormKey& Piece : Pieces)
-		{
-			ChangeReferenceItem(Frame, Piece, -1);
-			ChangeItem(Me, Piece, 1);
-			if (EquipCharacterItem) EquipCharacterItem(Me, Piece, true);
-			Worn.Add(Piece, Frame);
-		}
-		SetEnabled(Frame, false);
-		InArmor.Add(Me, Frame);
-		UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s into power armor %s (%d pieces)"), *Me.ToString(), *Frame.ToString(), Pieces.Num());
-	});
+	// SwitchToPowerArmor(akPowerArmor): in (None: out); see UCEScriptSubsystem::SwitchPowerArmor.
+	V.RegisterNative(Actor, TEXT("SwitchToPowerArmor"), [this, Self](FNativeCall& C) { SwitchPowerArmor(Self(C), ArgForm(C, 0)); });
+	V.RegisterNative(Actor, TEXT("IsInPowerArmor"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(!PowerArmorOf(Self(C)).IsNull()); });
 
 	// ---------------------------------------------------------------- packages, idles, workshops
 	// Package.GetOwningQuest: its owner quest (QNAM), else the quest whose alias runs it (ALPC).
@@ -769,4 +733,125 @@ int32 UCEScriptSubsystem::ComponentsIn(const FFormKey& Item, const FFormKey& Com
 		if (Id && R.ResolveFormId(Id) == Component) Total += int32(Count);
 	}
 	return Total;
+}
+
+FFormKey UCEScriptSubsystem::PowerArmorOf(const FFormKey& Actor) const
+{
+	const TMap<FFormKey, FFormKey>* InArmor = State ? State->RefForms.Find(FName(TEXT("PowerArmor"))) : nullptr;
+	return InArmor ? InArmor->FindRef(Actor) : FFormKey();
+}
+
+FFormKey UCEScriptSubsystem::PowerArmorFrameArmor(const FFormKey& Furniture) const
+{
+	// The frame armour a frame (FURN) is worn as: the one sharing its "usePowerArmorFrame..." keyword (a BoS or raider
+	// frame), else the plain frame (ArmorPoweredFrame), else any.
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data) return FFormKey();
+	const FFormDatabase& Db = Data->GetDatabase();
+	auto Keywords = [&](const FFormKey& Form)
+	{
+		TArray<FFormKey> Out;
+		FRecordData R;
+		FString Error;
+		if (!Db.Read(Form, R, Error)) return Out;
+		const TConstArrayView<uint8> K = R.Get(Tag("KWDA"));
+		for (int32 i = 0; i + 4 <= K.Num(); i += 4)
+		{
+			uint32 Id;
+			FMemory::Memcpy(&Id, K.GetData() + i, 4);
+			Out.Add(R.ResolveFormId(Id));
+		}
+		return Out;
+	};
+	TArray<FFormKey> Wanted;
+	for (const FFormKey& K : Keywords(Furniture))
+	{
+		FRecordData R;
+		FString Error;
+		if (Db.Read(K, R, Error) && R.GetString(Tag("EDID")).StartsWith(TEXT("usePowerArmorFrame"))) Wanted.Add(K);
+	}
+	FFormKey Plain, Any;
+	for (const FFormKey& Armor : Db.GetFormsOfType(Tag("ARMO")))
+	{
+		if (!CEWorld::IsPowerArmorFrame(*Data, Armor)) continue;
+		const TArray<FFormKey> Has = Keywords(Armor);
+		for (const FFormKey& K : Wanted) if (Has.Contains(K)) return Armor;
+		FRecordData R;
+		FString Error;
+		if (Plain.IsNull() && Db.Read(Armor, R, Error) && R.GetString(Tag("EDID")).Equals(TEXT("ArmorPoweredFrame"), ESearchCase::IgnoreCase)) Plain = Armor;
+		if (Any.IsNull()) Any = Armor;
+	}
+	return !Plain.IsNull() ? Plain : Any;
+}
+
+void UCEScriptSubsystem::SwitchPowerArmor(const FFormKey& Me, const FFormKey& Frame)
+{
+	// In: the frame's pieces worn (one of each slot), the frame itself worn as its frame armour (the body then stands in
+	// it: CEWorld::BodyRaceOf), the frame gone from the world. Out (Frame null): the pieces back in the frame, which stands
+	// where the wearer was.
+	if (!State || Me.IsNull()) return;
+	auto ChangeItem = [this](const FFormKey& Holder, const FFormKey& Item, int32 Count)
+	{
+		if (ChangeCharacterInventory && ChangeCharacterInventory(Holder, Item, Count)) return;
+		ChangeReferenceItem(Holder, Item, Count);
+	};
+	TMap<FFormKey, FFormKey>& InArmor = State->RefForms.FindOrAdd(FName(TEXT("PowerArmor")));
+	TMap<FFormKey, FFormKey>& FrameArmor = State->RefForms.FindOrAdd(FName(TEXT("PowerArmorFrameArmor")));
+	// The pieces it wears from a frame: piece -> frame (one of each).
+	TMap<FFormKey, FFormKey>& Worn = State->RefForms.FindOrAdd(FName(*FString::Printf(TEXT("PowerArmorWorn %s"), *Me.ToString())));
+	if (const FFormKey Old = InArmor.FindRef(Me); !Old.IsNull())
+	{
+		if (Old == Frame) return;
+		for (auto It = Worn.CreateIterator(); It; ++It)
+		{
+			if (It.Value() != Old) continue;
+			const FFormKey Piece = It.Key();
+			if (EquipCharacterItem) EquipCharacterItem(Me, Piece, false);
+			ChangeItem(Me, Piece, -1);
+			ChangeReferenceItem(Old, Piece, 1);
+			It.RemoveCurrent();
+		}
+		if (const FFormKey Armor = FrameArmor.FindRef(Me); !Armor.IsNull())
+		{
+			if (EquipCharacterItem) EquipCharacterItem(Me, Armor, false);
+			ChangeItem(Me, Armor, -1);
+			FrameArmor.Remove(Me);
+		}
+		FPlacement At;
+		if (LocateReference(Me, At)) SetReferencePlacement(Old, At);
+		SetEnabled(Old, true);
+		InArmor.Remove(Me);
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s out of power armor %s"), *Me.ToString(), *Old.ToString());
+	}
+	if (Frame.IsNull()) return;
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	TArray<FFormKey> Pieces;
+	uint32 Slots = 0;
+	for (const TPair<FFormKey, int32>& I : ReferenceContents(Frame))
+	{
+		if (I.Value <= 0 || FormType(I.Key) != Tag("ARMO") || (Data && !CEWorld::IsPowerArmorItem(*Data, I.Key))) continue;
+		FRecordData R;
+		const TConstArrayView<uint8> Bod = ReadRecord(I.Key, R) ? R.Get(Tag("BOD2")) : TConstArrayView<uint8>();
+		uint32 S = 0;
+		if (Bod.Num() >= 4) FMemory::Memcpy(&S, Bod.GetData(), 4);
+		if (S & Slots) continue;
+		Slots |= S;
+		Pieces.Add(I.Key);
+	}
+	for (const FFormKey& Piece : Pieces)
+	{
+		ChangeReferenceItem(Frame, Piece, -1);
+		ChangeItem(Me, Piece, 1);
+		if (EquipCharacterItem) EquipCharacterItem(Me, Piece, true);
+		Worn.Add(Piece, Frame);
+	}
+	if (const FFormKey Armor = PowerArmorFrameArmor(ReferenceBase(Frame)); !Armor.IsNull())
+	{
+		ChangeItem(Me, Armor, 1);
+		if (EquipCharacterItem) EquipCharacterItem(Me, Armor, true);
+		FrameArmor.Add(Me, Armor);
+	}
+	SetEnabled(Frame, false);
+	InArmor.Add(Me, Frame);
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s into power armor %s (%d pieces, frame armour %s)"), *Me.ToString(), *Frame.ToString(), Pieces.Num(), *FrameArmor.FindRef(Me).ToString());
 }

@@ -545,6 +545,15 @@ public:
 	TSharedPtr<const FCEGameData> GameData() const;
 	/** See GetReferenceItems. */
 	TMap<FFormKey, int32>& ReferenceContents(const FFormKey& Reference);
+	/**
+	 * An actor into a power armour frame (a FURN reference: its pieces and frame armour worn, the frame gone from the
+	 * world), or out of the one it's in (Frame null: the pieces back in it, standing where the actor is). Script state, so saved.
+	 */
+	void SwitchPowerArmor(const FFormKey& Actor, const FFormKey& Frame);
+	/** The frame (FURN reference) an actor is in; null if none. */
+	FFormKey PowerArmorOf(const FFormKey& Actor) const;
+	/** The frame armour (ARMO, isPowerArmorFrame) a frame furniture base is worn as. */
+	FFormKey PowerArmorFrameArmor(const FFormKey& Furniture) const;
 	TMap<FFormKey, uint32> ReferenceItemRevisions;
 	bool ReadRecord(const FFormKey& Form, FRecordData& Out) const;
 	/** An actor base's sex (1 = female): the player's (reference or base) is the one chosen at character creation, others their ACBS flag. */

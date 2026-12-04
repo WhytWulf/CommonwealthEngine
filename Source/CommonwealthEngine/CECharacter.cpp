@@ -298,6 +298,7 @@ void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 	PlayerInput->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ACECharacter::JumpOrRise);
 	PlayerInput->BindKey(EKeys::SpaceBar, IE_Released, this, &ACECharacter::StopJumping2);
 	PlayerInput->BindKey(EKeys::E, IE_Pressed, this, &ACECharacter::Activate);
+	PlayerInput->BindKey(EKeys::E, IE_Released, this, &ACECharacter::ActivateReleased);
 	PlayerInput->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ACECharacter::AttackPressed);
 	PlayerInput->BindKey(EKeys::LeftMouseButton, IE_Released, this, &ACECharacter::AttackReleased);
 	PlayerInput->BindKey(EKeys::R, IE_Pressed, this, &ACECharacter::ReloadPressed);
@@ -3837,8 +3838,26 @@ void ACECharacter::MoveUp(float)
 	}
 }
 
+bool ACECharacter::IsInPowerArmor() const
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	return Data && Appearance.IsSet() && CEWorld::BodyRaceOf(*Data, Appearance) != Appearance.Race.ToKey();
+}
+
+void ACECharacter::ActivateReleased()
+{
+	const double Held = ActivatePressedAt >= 0.0 ? GetWorld()->GetTimeSeconds() - ActivatePressedAt : 0.0;
+	ActivatePressedAt = -1.0;
+	static IConsoleVariable* HoldVar = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.PowerArmor.ExitHold"));
+	if (bDead || Held < (HoldVar ? HoldVar->GetFloat() : 0.6f) || !IsInPowerArmor()) return;
+	if (ACEPlayerController* PC = Cast<ACEPlayerController>(Controller)) PC->ServerExitPowerArmor();
+}
+
 void ACECharacter::Activate()
 {
+	ActivatePressedAt = GetWorld()->GetTimeSeconds();
 	if (bDead || ScriptBlocks(FCEInputDisabled::Activate)) return;
 	if (ACEPlayerController* PC = Cast<ACEPlayerController>(Controller))
 	{

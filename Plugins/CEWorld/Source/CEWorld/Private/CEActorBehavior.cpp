@@ -73,7 +73,9 @@ bool CEWorld::ResolveBehavior(const FCEGameData& Data, const FCEAppearance& Appe
 		return !Key.IsNull() && Db.Read(Key, Record, Error) && CEData::DecodeRace(Record, Race);
 	};
 	FRaceInfo Race;
-	if (!ReadRace(Appearance.Race.ToKey(), Race))
+	// In power armour, the frame's race's graphs (BodyRaceOf).
+	const FFormKey BodyRace = BodyRaceOf(Data, Appearance);
+	if (!ReadRace(BodyRace, Race))
 	{
 		OutError = TEXT("race can't be read");
 		return false;
@@ -91,7 +93,7 @@ bool CEWorld::ResolveBehavior(const FCEGameData& Data, const FCEAppearance& Appe
 	FRaceInfo Template;
 	Subgraphs = !Race.SubgraphTemplateRace.IsNull() && ReadRace(Race.SubgraphTemplateRace, Template) ? Template.Subgraphs : Race.Subgraphs;
 	// Then what additive races add to the race holding them (the template, else the race itself).
-	const FFormKey Holder = !Race.SubgraphTemplateRace.IsNull() ? Race.SubgraphTemplateRace : Appearance.Race.ToKey();
+	const FFormKey Holder = !Race.SubgraphTemplateRace.IsNull() ? Race.SubgraphTemplateRace : BodyRace;
 	for (const FFormKey& AdditiveKey : AdditiveRacesFor(Db, Holder))
 	{
 		FRaceInfo Additive;

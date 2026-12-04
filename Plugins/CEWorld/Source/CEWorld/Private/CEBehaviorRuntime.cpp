@@ -89,6 +89,7 @@ int32 FCEBehaviorRuntime::AddGraph(const FString& DataPath, const FString& Key)
 	const int32 Index = Graphs.AddDefaulted();
 	FGraph& G = Graphs[Index];
 	G.Data = Data;
+	G.Path = DataPath;
 	G.States.SetNum(Data->Nodes.Num());
 	for (int32 i = 0; i < Data->Events.Num(); ++i)
 	{
@@ -551,6 +552,18 @@ void FCEBehaviorRuntime::Activate(FRef R)
 		{
 			const FString Path = NormalisePath(Project + N.BehaviorName);
 			S.Graph = AddGraph(Path, FString::Printf(TEXT("%s#%d:%d"), *Path, R.Graph, R.Node));
+			// Not in this project: in the referencing graph's own (power armour runs the character folder's weapon
+			// wrappers, whose "Behaviors\WeaponBehavior.hkx" is the character's).
+			if (S.Graph == INDEX_NONE && Graphs.IsValidIndex(R.Graph))
+			{
+				const FString& From = Graphs[R.Graph].Path;
+				const int32 At = From.Find(TEXT("/behaviors/"), ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+				if (At != INDEX_NONE)
+				{
+					const FString Other = NormalisePath(From.Left(At + 1) + N.BehaviorName);
+					if (Other != Path) S.Graph = AddGraph(Other, FString::Printf(TEXT("%s#%d:%d"), *Other, R.Graph, R.Node));
+				}
+			}
 		}
 		break;
 	default:

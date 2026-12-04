@@ -1686,6 +1686,13 @@ private:
 	bool bAimIsSights = false;
 	/** E: the game's Activate. */
 	void Activate();
+	/** E let go: held long enough in power armour, out of it (as the game's hold-to-exit). */
+	void ActivateReleased();
+	double ActivatePressedAt = -1.0;
+public:
+	/** Wearing a power armour frame (the body stands in it). */
+	bool IsInPowerArmor() const;
+private:
 	/** R: draw or holster the weapon. */
 	void ToggleWeapon();
 	void StopJumping2() { StopJumping(); }
