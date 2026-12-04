@@ -177,6 +177,8 @@ void FCEAnimInstanceProxy::MapBehavior(const FBoneContainer& Bones)
 
 namespace
 {
+	TAutoConsoleVariable<FString> CVarSkipAdditive(TEXT("ce.Anim.SkipAdditive"), TEXT(""), TEXT("Debug: leave out additive clips whose file name contains this."));
+	TAutoConsoleVariable<bool> CVarLogAdditive(TEXT("ce.Anim.LogAdditive"), false, TEXT("Debug: log each additive clip laid over a pose, its mode and the biggest change it makes."));
 	TAutoConsoleVariable<bool> CVarAdditiveClips(TEXT("ce.Anim.AdditiveClips"), true, TEXT("Lay additive clips (the binding's blend hint) over the pose; off: leave them out."));
 
 	/** Lays an additive clip's change over a pose, by Weight (0..1). */
@@ -280,7 +282,29 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 		// In a pose (not itself additive), additive inputs are laid over what the others make, by their weight.
 		auto LayAdditive = [&](const FCEBehaviorPose::FInput& In, uint8 Mode)
 		{
+			const FCEBehaviorPose::FNode& Laid = Behavior->Nodes[In.Node];
+			const FString Skip = CVarSkipAdditive.GetValueOnAnyThread();
+			if (!Skip.IsEmpty() && Laid.Kind == FCEBehaviorPose::EKind::Clip && Laid.Clip && FPaths::GetBaseFilename(Laid.Clip->Path).Contains(Skip)) return;
 			EvaluateBehavior(In.Node, Bones, Ref, Input, InputAnimated, Depth + 1);
+			if (CVarLogAdditive.GetValueOnAnyThread())
+			{
+				double Most = 0.0;
+				TArray<TPair<double, int32>> Turns;
+				for (int32 b = 0; b < NumBones; ++b)
+				{
+					if (!InputAnimated[b]) continue;
+					Most = FMath::Max(Most, Input[b].GetTranslation().Size());
+					Turns.Emplace(FMath::RadiansToDegrees(Input[b].GetRotation().GetNormalized().GetAngle()), b);
+				}
+				Turns.Sort([](const TPair<double, int32>& A, const TPair<double, int32>& B) { return A.Key > B.Key; });
+				FString Top;
+				for (int32 i = 0; i < Turns.Num() && i < 5; ++i)
+				{
+					const FCompactPoseBoneIndex Compact(Turns[i].Value);
+					Top += FString::Printf(TEXT(" %s %.1f° (move %.2f)"), *Bones.GetReferenceSkeleton().GetBoneName(Bones.MakeMeshPoseIndex(Compact).GetInt()).ToString(), Turns[i].Key, Input[Turns[i].Value].GetTranslation().Size());
+				}
+				UE_LOG(LogCEWorld, Log, TEXT("Additive: %s mode %d, biggest move %.2f; most turned:%s"), Laid.Kind == FCEBehaviorPose::EKind::Clip && Laid.Clip ? *FPaths::GetBaseFilename(Laid.Clip->Path) : TEXT("(blend)"), Mode, Most, *Top);
+			}
 			for (int32 b = 0; b < NumBones; ++b)
 			{
 				const float Alpha = InputAnimated[b] ? FMath::Clamp(BoneWeight(In, b), 0.f, 1.f) : 0.f;

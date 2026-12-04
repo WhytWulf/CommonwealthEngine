@@ -53,7 +53,7 @@ FCESettings& FCESettings::Get()
 		GConfig->GetInt(Section, TEXT("Sky"), Sky, GGameUserSettingsIni);
 		Settings.Sky = uint8(FMath::Clamp(Sky, 0, 2));
 		Settings.HostPort = FMath::Clamp(Settings.HostPort, 1, 65535);
-		Settings.FieldOfView = FMath::Clamp(Settings.FieldOfView, 50.f, 130.f);
+		Settings.FieldOfView = Settings.FieldOfView <= 0.f ? 0.f : FMath::Clamp(Settings.FieldOfView, 50.f, 130.f);
 		Settings.MouseSensitivity = FMath::Clamp(Settings.MouseSensitivity, 0.05f, 10.f);
 		Settings.MasterVolume = FMath::Clamp(Settings.MasterVolume, 0.f, 1.f);
 	}

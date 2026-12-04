@@ -92,6 +92,11 @@ public:
 	bool HasF4sePlugin(const FString& Dll) const;
 	/** A DLL mod's ini (Data/F4SE/Plugins/<File>) as "section.key" (lower case) -> value; empty if it has none. */
 	TMap<FString, FString> ReadF4sePluginIni(const FString& File) const;
+	/** The game's own settings (Fallout4_Default.ini, then the profile's Fallout4.ini, Fallout4Prefs.ini and
+	 *  Fallout4Custom.ini over it): "section.key" in lower case ("display.fdefaultworldfov"). */
+	float GetGameIniFloat(const FString& Key, float Default) const { const FString* V = GameIni.Find(Key); return V && !V->IsEmpty() ? FCString::Atof(**V) : Default; }
+	/** An ini file's text as "section.key" (lower case) -> value, later keys over earlier ones. */
+	static void ParseIni(const FString& Text, TMap<FString, FString>& Out);
 	/** Scripts' leveled list additions (kept by the script subsystem, which sets them here). */
 	FCELeveledInjections& GetLeveledInjections() const { return *LeveledInjections; }
 	/** The game's own Data folder (under the mods), for files read by path that a mod's version can't stand in for. */
@@ -157,6 +162,7 @@ private:
 	FName LoadedPlugin(const FString& Folder) const;
 	mutable FCriticalSection PluginIniLock;
 	mutable TMap<FString, TMap<FString, FString>> PluginInis;
+	TMap<FString, FString> GameIni;
 	mutable FCriticalSection IdleTreeLock;
 	mutable TSharedPtr<class FCEIdleTree> IdleTree;
 	TSharedRef<FCELeveledInjections> LeveledInjections = MakeShared<FCELeveledInjections>();

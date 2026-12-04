@@ -304,6 +304,12 @@ private:
 	void ChildWeights(FRef R, TArray<float>& Out) const;
 
 	void Activate(FRef R);
+	/** The nodes running under R (it included), by RefKey. */
+	void CollectActive(FRef R, TSet<uint64>& Out) const;
+	/** Stops R and what runs under it, but for the nodes in Keep (and what's under them). */
+	void DeactivateExcept(FRef R, const TSet<uint64>& Keep);
+	/** A synced state machine's state, into its sync variable (its twins start there). */
+	void WriteSync(FRef R);
 	void Deactivate(FRef R);
 	/** Modifiers (under modifier generators): started and stopped with them, and the events that switch them. */
 	void ActivateModifier(FRef M);

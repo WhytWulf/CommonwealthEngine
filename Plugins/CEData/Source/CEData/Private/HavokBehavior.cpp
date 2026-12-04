@@ -23,7 +23,7 @@ namespace
 	constexpr int32 StringsEvents = 16, StringsVariables = 48, StringsCharacterProperties = 64;
 	constexpr int32 ValueSetWords = 16, ValueSetVariants = 48;
 	// hkbStateMachine.
-	constexpr int32 MachineStartState = 168, MachineSelfTransitionMode = 199, MachineStates = 208, MachineWildcards = 224;
+	constexpr int32 MachineStartState = 168, MachineSyncVariable = 188, MachineStartStateMode = 198, MachineSelfTransitionMode = 199, MachineStates = 208, MachineWildcards = 224;
 	// hkbStateMachineStateInfo.
 	constexpr int32 StateEnterEvents = 64, StateExitEvents = 72, StateTransitions = 80, StateGenerator = 88, StateName = 96;
 	constexpr int32 StateId = 104, StateProbability = 108, StateEnable = 112;
@@ -221,6 +221,8 @@ namespace
 				N.Type = EHkbNodeType::StateMachine;
 				N.StartState = P.Get<int32>(Object + MachineStartState);
 				N.SelfTransitionMode = P.Get<uint8>(Object + MachineSelfTransitionMode);
+				N.SyncVariable = P.Get<int32>(Object + MachineSyncVariable);
+				N.StartStateMode = P.Get<uint8>(Object + MachineStartStateMode);
 				for (const int32 S : PointerArray(Object + MachineStates))
 				{
 					if (S == INDEX_NONE) continue;

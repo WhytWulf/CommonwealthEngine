@@ -407,6 +407,10 @@ public:
 	/** How far the scope's view drifts now (pitch, yaw degrees): the weapon's aim model stability, crouching,
 	 *  crippled arms, held breath. */
 	FRotator ScopeSway(float DeltaSeconds);
+	/** The weapon's aim model stability, with crouching and crippled arms (higher: steadier). */
+	float AimStability();
+	/** How much of the sights' idle wobble animation shows (0..1). */
+	float SightsWobble();
 	/** Dismemberment (CECharacterGore.cpp): a body part (index into its race's parts) cut off, or blown apart: its bones
 	 *  hidden on everything drawn, its gore model put on, its debris thrown. Server; everyone sees it. */
 	void Dismember(int32 PartIndex, bool bExplode);

@@ -15,7 +15,8 @@ struct FCESettings
 	FString JoinAddress = TEXT("127.0.0.1:7777");
 	int32 HostPort = 7777;
 	/** Horizontal field of view in first person (degrees). */
-	float FieldOfView = 90.f;
+	/** Horizontal degrees; 0: the game's own (fDefaultWorldFOV from its ini files, a 4:3 screen's, widened to this one). */
+	float FieldOfView = 0.f;
 	float MouseSensitivity = 1.f;
 	bool bInvertY = false;
 	/** 0-1. */

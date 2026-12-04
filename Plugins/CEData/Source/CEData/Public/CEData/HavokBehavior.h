@@ -137,6 +137,10 @@ struct CEDATA_API FHkbNode
 	TArray<FHkbState> States;
 	TArray<FHkbTransition> WildcardTransitions;
 	int32 StartState = 0;
+	/** State machines kept in step (Standing's and Sneaking's copies of the same weapon states): the variable each
+	 *  writes its state's id to (-1 none), and the start mode (0 its start state, 1 the synced variable's, 2 random, 3 chooser). */
+	int32 SyncVariable = INDEX_NONE;
+	uint8 StartStateMode = 0;
 	/** BSiStateTaggingGenerator: the movement state it tags (iStateToSetAs, often bound to an iState_ variable) and its priority. */
 	int32 StateToSetAs = 0, StatePriority = 0;
 	uint8 SelfTransitionMode = 0;

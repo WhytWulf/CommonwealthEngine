@@ -1479,9 +1479,9 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 		[&Settings](int32 i) { Settings.StartWith = uint8(i); }, Width, false));
 
 	Body->AddSlot().AutoHeight()[Heading(TEXT("View and controls"))];
-	Row(ChoiceRow(TEXT("Field of view"), [] { return 15; }, [&Settings] { return FMath::Clamp(FMath::RoundToInt((Settings.FieldOfView - 60.f) / 5.f), 0, 14); },
-		[](int32 i) { return FString::Printf(TEXT("%d°"), 60 + i * 5); },
-		[&Settings](int32 i) { Settings.FieldOfView = 60.f + i * 5.f; }, Width, false));
+	Row(ChoiceRow(TEXT("Field of view"), [] { return 16; }, [&Settings] { return Settings.FieldOfView <= 0.f ? 0 : FMath::Clamp(FMath::RoundToInt((Settings.FieldOfView - 60.f) / 5.f), 0, 14) + 1; },
+		[](int32 i) { return i == 0 ? FString(TEXT("The game's (Fallout4.ini)")) : FString::Printf(TEXT("%d°"), 60 + (i - 1) * 5); },
+		[&Settings](int32 i) { Settings.FieldOfView = i == 0 ? 0.f : 60.f + (i - 1) * 5.f; }, Width, false));
 	Row(ChoiceRow(TEXT("Mouse sensitivity"), [] { return 30; }, [&Settings] { return FMath::Clamp(FMath::RoundToInt(Settings.MouseSensitivity * 10.f) - 1, 0, 29); },
 		[](int32 i) { return FString::Printf(TEXT("%.1f"), (i + 1) / 10.f); },
 		[&Settings](int32 i) { Settings.MouseSensitivity = (i + 1) / 10.f; }, Width, false));

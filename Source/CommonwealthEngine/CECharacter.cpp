@@ -62,13 +62,20 @@ namespace
 		TEXT("Most force (newtons) a walking character puts on a body it walks into; 0 = none."));
 	TAutoConsoleVariable<bool> CVarFirstPersonArms(TEXT("ce.Camera.FirstPersonArms"), true,
 		TEXT("First person as the game draws it: the first-person arms (and held weapon) at the view with their own field of view, the body's own arms hidden from its owner."));
-	TAutoConsoleVariable<float> CVarFirstPersonFov(TEXT("ce.Camera.FirstPersonFOV"), 80.f, TEXT("Field of view the first-person arms and weapon are drawn with, as the game gives it (fDefault1stPersonFOV: horizontal on a 4:3 screen, widened for wider ones)."));
+	TAutoConsoleVariable<float> CVarFirstPersonFov(TEXT("ce.Camera.FirstPersonFOV"), 0.f, TEXT("Field of view the first-person arms and weapon are drawn with, as the game gives it (horizontal on a 4:3 screen, widened for wider ones); 0: the game's fDefault1stPersonFOV."));
 	TAutoConsoleVariable<float> CVarFirstPersonScale(TEXT("ce.Camera.FirstPersonScale"), 0.5f,
 		TEXT("First-person arms and weapon are drawn shrunk toward the eye by this much (looks the same; keeps them out of walls)."));
 	TAutoConsoleVariable<int32> CVarFirstPersonDebug(TEXT("ce.Camera.FirstPersonDebug"), 0, TEXT("Debug (bits): 1 first-person arms drawn as ordinary primitives, 4 the weapon too, 2 copies always refresh bones, 8 the owner's body copy follows the body's pose."));
 	TAutoConsoleVariable<float> CVarScopeOffsetScale(TEXT("ce.Camera.ScopeOffsetScale"), 1.f,
 		TEXT("Aiming down sights: the weapon zoom's camera offset times this (0 = none; -1 = the other way)."));
-	TAutoConsoleVariable<float> CVarAimFov(TEXT("ce.Camera.AimFov"), 0.72f, TEXT("Aiming down a gun's sights: the field of view times this."));
+	TAutoConsoleVariable<float> CVarAimFov(TEXT("ce.Camera.AimFov"), 0.8f, TEXT("Aiming down a gun's sights when its zoom data gives no magnification: the field of view times this."));
+
+	/** A game field of view (horizontal on a 4:3 screen, as its ini files give it) for a screen of this shape. */
+	float WidenedFov(float FourByThree, double Aspect)
+	{
+		const double Half = FMath::DegreesToRadians(0.5 * FMath::Clamp(FourByThree, 20.f, 150.f));
+		return float(FMath::RadiansToDegrees(2.0 * FMath::Atan(FMath::Tan(Half) * 0.75 * Aspect)));
+	}
 	TAutoConsoleVariable<bool> CVarLookAt(TEXT("ce.AI.LookAt"), true, TEXT("NPCs turn their heads and eyes to a player near them (the behaviour graph's look-at modifiers)."));
 	TAutoConsoleVariable<float> CVarLookAtRange(TEXT("ce.AI.LookAtRange"), 500.f, TEXT("How near (cm) a player must be for an NPC to look at them."));
 	TAutoConsoleVariable<bool> CVarLookAtLog(TEXT("ce.AI.LookAtLog"), false, TEXT("Log the bones NPCs turn to look at the player (each second)."));
@@ -490,7 +497,19 @@ void ACECharacter::StepScopeZoom(float Direction)
 void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 {
 	Super::CalcCamera(DeltaTime, OutResult);
-	OutResult.FOV = FCESettings::Get().FieldOfView; // character creation's portrait sets its own below
+	// The view's shape: the game's fields of view are a 4:3 screen's, wider screens see more at the sides.
+	double Aspect = 16.0 / 9.0;
+	if (const APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		int32 X = 0, Y = 0;
+		PC->GetViewportSize(X, Y);
+		if (X > 0 && Y > 0) Aspect = double(X) / double(Y);
+	}
+	const UCEScriptSubsystem* FovScripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	const TSharedPtr<const FCEGameData> FovData = FovScripts ? FovScripts->GameData() : nullptr;
+	// The settings' choice, or the game's own (fDefaultWorldFOV); character creation's portrait sets its own below.
+	OutResult.FOV = FCESettings::Get().FieldOfView > 0.f ? FCESettings::Get().FieldOfView
+		: WidenedFov(FovData ? FovData->GetGameIniFloat(TEXT("display.fdefaultworldfov"), 70.f) : 70.f, Aspect);
 	{
 		// Aiming down the sights (guns): the view narrows, easing in and out.
 		const bool bZoom = bAiming && bWeaponDrawn && !bReloading && !IsOutsideView() && IsLocallyControlled()
@@ -500,20 +519,22 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		AimZoom = FMath::SmoothStep(0.f, 1.f, AimProgress);
 		// Plain sights narrow the view a little; a scope (its zoom's magnification, 4 = 4x) magnifies the world while
 		// the gun in hand keeps its own field of view: down a see-through scope's tube, the lens shows the zoomed world.
+		// The game's way: the weapon's zoom data (its FOV mult, 1.25 for most iron sights, 4 for a 4x scope) magnifies
+		// the view, iron sights as much as scopes.
 		const float Base = OutResult.FOV;
 		float Aimed = Base * FMath::Clamp(CVarAimFov.GetValueOnGameThread(), 0.2f, 1.f);
 		if (bZoom != bScopeAimed) ScopeMagnification = 0.f;
 		if (bZoom && !bScopeAimed) StepScopeZoom(0.f); // Scroll Zoom's starting magnification
 		const float Magnification = ScopeMagnification > 1.f ? ScopeMagnification : DrawnZoom.FovMult;
-		if (Magnification > 1.f)
+		if (Magnification > 0.f)
 		{
-			const float Scoped = FMath::RadiansToDegrees(2.f * FMath::Atan(FMath::Tan(FMath::DegreesToRadians(0.5f * Base)) / Magnification));
-			Aimed = FMath::Min(Aimed, Scoped);
+			Aimed = FMath::RadiansToDegrees(2.f * FMath::Atan(FMath::Tan(FMath::DegreesToRadians(0.5f * Base)) / FMath::Max(Magnification, 1.f)));
 		}
 		OutResult.FOV = FMath::Lerp(Base, Aimed, AimZoom);
-		// A scope drifts with the breath; held breath steadies it (see ScopeSway).
-		if (bScopeAimed && Magnification > 1.f) OutResult.Rotation += ScopeSway(DeltaTime) * AimZoom;
-		else bHoldingBreath = false;
+		// A scope (not iron sights: the game sways only scopes) drifts with the breath; held breath steadies it.
+		// Iron sights too can be steadied (held breath stills their wobble).
+		if (bScopeAimed && DrawnZoom.bHasScope && Magnification > 1.f) OutResult.Rotation += ScopeSway(DeltaTime) * AimZoom;
+		if (!bZoom) bHoldingBreath = false;
 		// The scope's parts: the lens view comes up as the sights do, and goes as they drop.
 		if (bZoom != bScopeAimed)
 		{
@@ -622,16 +643,10 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 			for (USkeletalMeshComponent* Part : OwnerBodyParts) if (Part) Part->SetVisibility(!bAnimatedView);
 			if (!bAnimatedView || !ViewThroughFirstPersonCamera(OutResult)) PlaceFirstPerson(OutResult);
 			OutResult.bUseFirstPersonParameters = true;
-			// The game's FOVs are a 4:3 screen's; wider screens see more at the sides with the same height.
-			double Aspect = 16.0 / 9.0;
-			if (const APlayerController* PC = Cast<APlayerController>(GetController()))
-			{
-				int32 X = 0, Y = 0;
-				PC->GetViewportSize(X, Y);
-				if (X > 0 && Y > 0) Aspect = double(X) / double(Y);
-			}
-			const double Half = FMath::DegreesToRadians(0.5 * FMath::Clamp(CVarFirstPersonFov.GetValueOnGameThread(), 20.f, 150.f));
-			OutResult.FirstPersonFOV = float(FMath::RadiansToDegrees(2.0 * FMath::Atan(FMath::Tan(Half) * 0.75 * Aspect)));
+			// The arms and weapon: the game's fDefault1stPersonFOV (or the console's choice), widened as the world's is.
+			const float ArmsFov = CVarFirstPersonFov.GetValueOnGameThread() > 0.f ? CVarFirstPersonFov.GetValueOnGameThread()
+				: FovData ? FovData->GetGameIniFloat(TEXT("display.fdefault1stpersonfov"), 80.f) : 80.f;
+			OutResult.FirstPersonFOV = WidenedFov(ArmsFov, Aspect);
 			OutResult.FirstPersonScale = FMath::Clamp(CVarFirstPersonScale.GetValueOnGameThread(), 0.05f, 1.f);
 		}
 		if (CVarPhysicsLogCamera.GetValueOnGameThread())
@@ -2064,6 +2079,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	B.SetFloat(TEXT("SpeedSmoothed"), SpeedShown);
 	B.SetFloat(TEXT("Direction"), bTurnToTravel ? 0.f : DirectionShown);
 	B.SetFloat(TEXT("TurnDeltaSmoothed"), BehaviorTurn);
+	B.SetFloat(TEXT("AimWobble"), SightsWobble());
 
 	// Events on changes of state, as the game's movement sends them.
 	const bool bSwimming = Move->IsSwimming();
@@ -3437,6 +3453,23 @@ void ACECharacter::PlaceFirstPerson(const FMinimalViewInfo& View)
 		for (UStaticMeshComponent* Part : FirstPersonWeaponParts)
 		{
 			if (Part) Part->SetFirstPersonPrimitiveType((Debug & 4) ? EFirstPersonPrimitiveType::None : EFirstPersonPrimitiveType::FirstPerson);
+		}
+	}
+	// 3: the rig's bone chains (once).
+	static bool bChainsLogged = false;
+	if (CVarFirstPersonLog.GetValueOnGameThread() == 3 && !bChainsLogged && Arms->GetSkeletalMeshAsset())
+	{
+		bChainsLogged = true;
+		const FReferenceSkeleton& Skel = Arms->GetSkeletalMeshAsset()->GetRefSkeleton();
+		for (const TCHAR* Start : { TEXT("Camera"), TEXT("WEAPON"), TEXT("RArm_Hand"), TEXT("COM") })
+		{
+			FString Chain;
+			for (int32 b = Skel.FindBoneIndex(Start); b != INDEX_NONE; b = Skel.GetParentIndex(b))
+			{
+				const FTransform C = Arms->GetBoneTransform(b, FTransform::Identity);
+				Chain += FString::Printf(TEXT(" < %s %s"), *Skel.GetBoneName(b).ToString(), *C.GetLocation().ToCompactString());
+			}
+			UE_LOG(LogCEWorld, Log, TEXT("First person chain:%s"), *Chain);
 		}
 	}
 	// 2: the weapon's place in view every frame (shaking).

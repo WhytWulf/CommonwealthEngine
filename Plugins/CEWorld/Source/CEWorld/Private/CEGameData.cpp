@@ -271,6 +271,13 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 			IniContents.Add(Content);
 		}
 	}
+	// The game's settings, as the game layers them (the field of view, ...).
+	for (const FString& Path : { FPaths::Combine(Mo2.GameDir, TEXT("Fallout4_Default.ini")), FPaths::Combine(IniDir, TEXT("Fallout4.ini")),
+		FPaths::Combine(IniDir, TEXT("Fallout4Prefs.ini")), FPaths::Combine(IniDir, TEXT("Fallout4Custom.ini")) })
+	{
+		FString Content;
+		if (FFileHelper::LoadFileToString(Content, *Path)) ParseIni(Content, Data->GameIni);
+	}
 	int32 Failed = 0;
 	Status(TEXT("Opening archives"));
 	TArray<FString> Archives = CEData::GetArchiveLoadList(IniContents, Data->LoadOrder, [&](const FString& Name) { return DataRoot.Contains(Name.ToLower()); });
@@ -510,8 +517,14 @@ TMap<FString, FString> FCEGameData::ReadF4sePluginIni(const FString& File) const
 	FString Error;
 	if (!Vfs.ReadFile(TEXT("f4se/plugins/") + File, Bytes, Error)) return Out;
 	FUTF8ToTCHAR Text(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), int32(Bytes.Num()));
+	ParseIni(FString(Text.Length(), Text.Get()), Out);
+	return Out;
+}
+
+void FCEGameData::ParseIni(const FString& Text, TMap<FString, FString>& Out)
+{
 	TArray<FString> Lines;
-	FString(Text.Length(), Text.Get()).ParseIntoArrayLines(Lines);
+	Text.ParseIntoArrayLines(Lines);
 	FString Section;
 	for (FString Line : Lines)
 	{
@@ -527,7 +540,6 @@ TMap<FString, FString> FCEGameData::ReadF4sePluginIni(const FString& File) const
 		Value.TrimQuotesInline();
 		Out.Add(Section + TEXT(".") + Key.TrimStartAndEnd().ToLower(), Value);
 	}
-	return Out;
 }
 
 FString FCEGameData::GetText(const FRecordData& Record, uint32 Tag) const

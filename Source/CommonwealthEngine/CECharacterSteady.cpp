@@ -19,6 +19,8 @@ namespace
 {
 	TAutoConsoleVariable<float> CVarScopeSway(TEXT("ce.Aim.ScopeSway"), 0.35f,
 		TEXT("Degrees a scope drifts at aim model stability 1 (less with steadier weapons; 0: none)."));
+	TAutoConsoleVariable<float> CVarSightsWobble(TEXT("ce.Aim.SightsWobble"), 0.3f,
+		TEXT("How much of the sights' idle wobble animation plays at aim model stability 1 (less with steadier weapons; 0: none, 1: all)."));
 	TAutoConsoleVariable<float> CVarHoldBreathDrain(TEXT("ce.Aim.HoldBreathDrain"), 12.f, TEXT("AP a second holding breath on a scope spends."));
 
 	TSharedPtr<const FCEGameData> SteadyDataOf(const AActor& Actor)
@@ -40,7 +42,7 @@ float ACECharacter::GetActionPointsMax() const
 void ACECharacter::SprintPressed()
 {
 	bSprintHeld = true;
-	// On a scope, Shift holds the breath instead (not with none left).
+	// On the sights, Shift holds the breath instead (not with none left).
 	if (bScopeAimed && ActionPoints > 0.f && GetWorld()->GetTimeSeconds() >= OutOfBreathUntil) { bHoldingBreath = true; return; }
 	if (ActionPoints == 0.f) return; // too tired to sprint
 	SetSprint(true);
@@ -94,9 +96,8 @@ void ACECharacter::TickActionPoints(float DeltaSeconds)
 	}
 }
 
-FRotator ACECharacter::ScopeSway(float DeltaSeconds)
+float ACECharacter::AimStability()
 {
-	SwayTime += DeltaSeconds;
 	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 	// The weapon's aim model (WAMD -> AMDL DNAM: base stability, the last float).
 	const FFormKey Weapon = GetEquippedWeapon();
@@ -130,7 +131,23 @@ FRotator ACECharacter::ScopeSway(float DeltaSeconds)
 			}
 		}
 	}
-	float Amount = CVarScopeSway.GetValueOnGameThread() / FMath::Max(Stability, 0.05f);
+	return FMath::Max(Stability, 0.05f);
+}
+
+float ACECharacter::SightsWobble()
+{
+	// The sights' idle wobble (the graph's WPNIdleSightedWobble, by AimWobble): as much as the weapon is unsteady;
+	// held breath all but stills it, running out of it shakes it the more.
+	float Weight = FMath::Clamp(CVarSightsWobble.GetValueOnGameThread() / AimStability(), 0.f, 1.f);
+	if (bHoldingBreath) Weight *= 0.1f;
+	else if (GetWorld()->GetTimeSeconds() < OutOfBreathUntil) Weight = FMath::Min(1.f, Weight * 2.f);
+	return Weight;
+}
+
+FRotator ACECharacter::ScopeSway(float DeltaSeconds)
+{
+	SwayTime += DeltaSeconds;
+	float Amount = CVarScopeSway.GetValueOnGameThread() / AimStability();
 	if (bHoldingBreath) Amount *= 0.05f;
 	else if (GetWorld()->GetTimeSeconds() < OutOfBreathUntil) Amount *= 2.f;
 	// A slow figure of eight, as breathing moves a rifle.

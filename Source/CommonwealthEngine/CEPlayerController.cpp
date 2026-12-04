@@ -996,12 +996,14 @@ void ACEPlayerController::FOV(float World)
 {
 	FCESettings& Settings = FCESettings::Get();
 	IConsoleVariable* Arms = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Camera.FirstPersonFOV"));
-	if (World > 0.f)
+	// fov <degrees> sets it; fov -1 goes back to the game's own (its ini files); fov alone shows it.
+	if (World != 0.f)
 	{
-		Settings.FieldOfView = FMath::Clamp(World, 50.f, 130.f);
+		Settings.FieldOfView = World < 0.f ? 0.f : FMath::Clamp(World, 50.f, 130.f);
 		Settings.Save();
 	}
-	const FString Text = FString::Printf(TEXT("fov: world %.0f, first person (arms, weapon) %.0f"), Settings.FieldOfView, Arms ? Arms->GetFloat() : 0.f);
+	const FString Text = FString::Printf(TEXT("fov: world %s, first person (arms, weapon) %s"), Settings.FieldOfView > 0.f ? *FString::Printf(TEXT("%.0f"), Settings.FieldOfView) : TEXT("the game's"),
+		Arms && Arms->GetFloat() > 0.f ? *FString::Printf(TEXT("%.0f"), Arms->GetFloat()) : TEXT("the game's"));
 	UE_LOG(LogCommonwealth, Log, TEXT("%s"), *Text);
 	ClientMessage(Text);
 }
@@ -3127,8 +3129,8 @@ void ACEPlayerController::holdbreath(int32 bOn)
 	if (!Body) return;
 	if (bOn) Body->SprintPressed(); else Body->SprintReleased();
 	const FRotator Sway = Body->ScopeSway(0.f);
-	UE_LOG(LogCommonwealth, Log, TEXT("holdbreath %d: holding %d, AP %.1f of %.0f, sway %.3f/%.3f deg, stability %.2f"), bOn, Body->bHoldingBreath ? 1 : 0,
-		Body->GetActionPoints(), Body->GetActionPointsMax(), Sway.Pitch, Sway.Yaw, Body->WeaponStability);
+	UE_LOG(LogCommonwealth, Log, TEXT("holdbreath %d: holding %d, AP %.1f of %.0f, sway %.3f/%.3f deg, stability %.2f, sights wobble %.2f"), bOn, Body->bHoldingBreath ? 1 : 0,
+		Body->GetActionPoints(), Body->GetActionPointsMax(), Sway.Pitch, Sway.Yaw, Body->WeaponStability, Body->SightsWobble());
 }
 
 void ACEPlayerController::wheel(int32 Steps)

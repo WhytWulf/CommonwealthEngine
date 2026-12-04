@@ -457,6 +457,36 @@ void FCEBehaviorRuntime::Active(FRef R, TArray<FRef>& Out) const
 	}
 }
 
+namespace
+{
+	/** During a transition: the nodes the old state had running, which the new state takes on as they are (Havok
+	 *  keeps a node shared by both going: Standing's and Sneaking's weapon states are one EquipBehavior). */
+	thread_local const TSet<uint64>* KeepRunning = nullptr;
+	uint64 RefKey(int32 Graph, int32 Node) { return (uint64(uint32(Graph)) << 32) | uint32(Node); }
+}
+
+void FCEBehaviorRuntime::CollectActive(FRef R, TSet<uint64>& Out) const
+{
+	if (R.Node == INDEX_NONE || !State(R).bActive) return;
+	bool bAlready = false;
+	Out.Add(RefKey(R.Graph, R.Node), &bAlready);
+	if (bAlready) return;
+	TArray<FRef> Children;
+	Active(R, Children);
+	for (const FRef C : Children) CollectActive(C, Out);
+}
+
+void FCEBehaviorRuntime::DeactivateExcept(FRef R, const TSet<uint64>& Keep)
+{
+	if (R.Node == INDEX_NONE || Keep.Contains(RefKey(R.Graph, R.Node))) return;
+	TArray<FRef> Children;
+	Active(R, Children);
+	const FHkbNode& N = Node(R);
+	if (N.Type == EHkbNodeType::ModifierGenerator && N.Modifier != INDEX_NONE) DeactivateModifier({ R.Graph, N.Modifier });
+	State(R).bActive = false;
+	for (const FRef C : Children) DeactivateExcept(C, Keep);
+}
+
 void FCEBehaviorRuntime::Activate(FRef R)
 {
 	static thread_local int32 Depth = 0;
@@ -464,6 +494,7 @@ void FCEBehaviorRuntime::Activate(FRef R)
 	TGuardValue<int32> Guard(Depth, Depth + 1);
 	const FHkbNode& N = Node(R);
 	FNodeState& S = State(R);
+	if (KeepRunning && S.bActive && KeepRunning->Contains(RefKey(R.Graph, R.Node))) return;
 	S.bActive = true;
 	switch (N.Type)
 	{
@@ -481,8 +512,18 @@ void FCEBehaviorRuntime::Activate(FRef R)
 		// iMeleeState: ready or relaxed).
 		int32 Start = FMath::RoundToInt(Bound(R, N.Bindings, TEXT("startStateId"), float(N.StartState)));
 		Start = FMath::RoundToInt(Bound(R, N.Bindings, TEXT("currentStateId"), float(Start)));
+		// Synced: where its twin was (sneaking keeps the sights, the fire state, the idle the standing copy had).
+		if (N.StartStateMode == 1 && Graphs[R.Graph].Variables.IsValidIndex(N.SyncVariable))
+		{
+			if (const double* Synced = Values.Find(Graphs[R.Graph].Variables[N.SyncVariable]))
+			{
+				const int32 Id = FMath::RoundToInt(*Synced);
+				if (N.States.ContainsByPredicate([Id](const FHkbState& St) { return St.Id == Id; })) Start = Id;
+			}
+		}
 		S.State = N.States.IndexOfByPredicate([&](const FHkbState& St) { return St.Id == Start; });
 		if (S.State == INDEX_NONE && N.States.Num()) S.State = 0;
+		WriteSync(R);
 		S.StateSince = PoseSerial;
 		S.FromState = INDEX_NONE;
 		S.BlendLeft = 0.f;
@@ -650,9 +691,12 @@ bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
 			const int32 Old = S.State;
 			for (int32 e = 0; e < N.States[Old].ExitEvents.Num(); ++e) Raise(R.Graph, N.States[Old].ExitEvents[e], PayloadAt(N.States[Old].ExitPayloads, e));
 			const int32 OldGenerator = N.States[Old].Generator, NewGenerator = N.States[To].Generator;
+			// What the old state has running: whatever the new state shares carries on rather than starting over.
+			TSet<uint64> Running;
+			if (OldGenerator != NewGenerator && OldGenerator != INDEX_NONE) CollectActive({ R.Graph, OldGenerator }, Running);
 			if (S.FromState != INDEX_NONE && S.FromState != To && N.States[S.FromState].Generator != NewGenerator)
 			{
-				Deactivate({ R.Graph, N.States[S.FromState].Generator });
+				DeactivateExcept({ R.Graph, N.States[S.FromState].Generator }, Running);
 			}
 			// No blend out of a state no pose has shown yet (entered this update, e.g. a graph's start state the
 			// event that activated it leaves at once): blending from it would flash a pose that was never there.
@@ -663,12 +707,15 @@ bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
 			S.FromState = bBlend ? Old : INDEX_NONE;
 			S.BlendTime = S.BlendLeft = bBlend ? T.BlendDuration : 0.f;
 			S.BlendCurve = T.BlendCurve;
-			if (!bBlend && OldGenerator != NewGenerator && OldGenerator != INDEX_NONE) Deactivate({ R.Graph, OldGenerator });
 			S.State = To;
+			WriteSync(R);
 			S.StateSince = PoseSerial;
 			if (NewGenerator != INDEX_NONE)
 			{
-				Activate({ R.Graph, NewGenerator });
+				{
+					TGuardValue<const TSet<uint64>*> Keep(KeepRunning, &Running);
+					Activate({ R.Graph, NewGenerator });
+				}
 				const FHkbNode& Target = Node({ R.Graph, NewGenerator });
 				if (T.Flags & TransitionToNestedValid && Target.Type == EHkbNodeType::StateMachine)
 				{
@@ -677,9 +724,17 @@ bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
 					if (NestedIndex != INDEX_NONE && NestedIndex != Nested.State)
 					{
 						Nested.State = NestedIndex;
+						WriteSync({ R.Graph, NewGenerator });
 						if (Target.States[NestedIndex].Generator != INDEX_NONE) Activate({ R.Graph, Target.States[NestedIndex].Generator });
 					}
 				}
+			}
+			// Cut: the old state stops, but for what the new one took on.
+			if (!bBlend && OldGenerator != NewGenerator && OldGenerator != INDEX_NONE)
+			{
+				TSet<uint64> Reached;
+				if (NewGenerator != INDEX_NONE) CollectActive({ R.Graph, NewGenerator }, Reached);
+				DeactivateExcept({ R.Graph, OldGenerator }, Reached);
 			}
 			for (int32 e = 0; e < N.States[To].EnterEvents.Num(); ++e) Raise(R.Graph, N.States[To].EnterEvents[e], PayloadAt(N.States[To].EnterPayloads, e));
 			return true;
@@ -783,7 +838,13 @@ void FCEBehaviorRuntime::Advance(FRef R, float Dt)
 			S.BlendLeft -= Dt;
 			if (S.BlendLeft <= 0.f)
 			{
-				if (N.States[S.FromState].Generator != INDEX_NONE) Deactivate({ R.Graph, N.States[S.FromState].Generator });
+				if (N.States[S.FromState].Generator != INDEX_NONE)
+				{
+					// Blended out: it stops, but for what the state now showing shares with it.
+					TSet<uint64> Reached;
+					if (N.States.IsValidIndex(S.State) && N.States[S.State].Generator != INDEX_NONE) CollectActive({ R.Graph, N.States[S.State].Generator }, Reached);
+					DeactivateExcept({ R.Graph, N.States[S.FromState].Generator }, Reached);
+				}
 				S.FromState = INDEX_NONE;
 			}
 		}
@@ -1033,7 +1094,29 @@ FString FCEBehaviorRuntime::DescribeTree() const
 			Line += TEXT(" layers");
 			for (int32 i = 0; i < N.Children.Num(); ++i) Line += FString::Printf(TEXT(" %.2f%s"), S.LayerWeight.IsValidIndex(i) ? S.LayerWeight[i] : -1.f, N.Children[i].BoneWeights.Num() ? TEXT("(bw)") : TEXT(""));
 		}
+		for (const FHkbBinding& B : N.Bindings)
+		{
+			if (B.bCharacterProperty || !Graphs[R.Graph].Variables.IsValidIndex(B.Variable)) continue;
+			const FName Var = Graphs[R.Graph].Variables[B.Variable];
+			const double* V = Values.Find(Var);
+			Line += FString::Printf(TEXT(" {%s=%s %.2f}"), *B.MemberPath, *Var.ToString(), V ? *V : 0.0);
+		}
+		for (int32 c = 0; c < N.Children.Num(); ++c)
+		{
+			for (const FHkbBinding& B : N.Children[c].Bindings)
+			{
+				if (B.bCharacterProperty || !Graphs[R.Graph].Variables.IsValidIndex(B.Variable)) continue;
+				const FName Var = Graphs[R.Graph].Variables[B.Variable];
+				const double* V = Values.Find(Var);
+				Line += FString::Printf(TEXT(" {child %d %s=%s %.2f}"), c, *B.MemberPath, *Var.ToString(), V ? *V : 0.0);
+			}
+		}
 		if (N.Type == EHkbNodeType::StateMachine && N.States.IsValidIndex(S.State)) Line += TEXT(" -> ") + N.States[S.State].Name;
+		if (N.Type == EHkbNodeType::StateMachine && (N.SyncVariable != INDEX_NONE || N.StartStateMode))
+		{
+			Line += FString::Printf(TEXT(" (start mode %d, sync %s, start %d)"), N.StartStateMode,
+				Graphs[R.Graph].Variables.IsValidIndex(N.SyncVariable) ? *Graphs[R.Graph].Variables[N.SyncVariable].ToString() : *FString::FromInt(N.SyncVariable), N.StartState);
+		}
 		Out += Line;
 		TArray<FRef> Children;
 		Active(R, Children);
@@ -1177,6 +1260,14 @@ bool FCEBehaviorRuntime::FindStateNamed(const FString& StateName, FRef& OutMachi
 	return false;
 }
 
+void FCEBehaviorRuntime::WriteSync(FRef R)
+{
+	const FHkbNode& N = Node(R);
+	const FNodeState& S = State(R);
+	if (!Graphs[R.Graph].Variables.IsValidIndex(N.SyncVariable) || !N.States.IsValidIndex(S.State)) return;
+	Values.Add(Graphs[R.Graph].Variables[N.SyncVariable], double(N.States[S.State].Id));
+}
+
 void FCEBehaviorRuntime::SwitchState(FRef R, int32 To)
 {
 	const FHkbNode& N = Node(R);
@@ -1192,6 +1283,7 @@ void FCEBehaviorRuntime::SwitchState(FRef R, int32 To)
 		if (Old.Generator != INDEX_NONE) Deactivate({ R.Graph, Old.Generator });
 	}
 	S.State = To;
+	WriteSync(R);
 	S.StateSince = PoseSerial;
 	const FHkbState& New = N.States[To];
 	if (New.Generator != INDEX_NONE) Activate({ R.Graph, New.Generator });
