@@ -2926,6 +2926,34 @@ void ACEPlayerController::animparts(const FString& Reference)
 	if (N == 0) UE_LOG(LogTemp, Log, TEXT("animparts %s: no moving parts loaded"), *Key.ToString());
 }
 
+void ACEPlayerController::traceahead(float Distance)
+{
+	APawn* Me = GetPawn();
+	if (!Me) return;
+	const FVector Feet = Me->GetActorLocation() - FVector(0, 0, Me->GetSimpleCollisionHalfHeight());
+	const FVector Ahead = FRotator(0, GetControlRotation().Yaw, 0).Vector();
+	UE_LOG(LogTemp, Log, TEXT("traceahead from game %.0f %.0f %.0f yaw %.0f"), Feet.X * 0.7, -Feet.Y * 0.7, Feet.Z * 0.7, GetControlRotation().Yaw);
+	for (const float Up : { 20.f, 50.f, 90.f, 140.f, 180.f })
+	{
+		for (const float Side : { -30.f, 0.f, 30.f })
+		{
+			const FVector From = Feet + FVector(0, 0, Up) + FVector(-Ahead.Y, Ahead.X, 0) * Side;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(CETraceAhead), true, Me);
+			FHitResult Hit;
+			if (!GetWorld()->LineTraceSingleByChannel(Hit, From, From + Ahead * Distance, ECC_Pawn, Params)) continue;
+			FString About;
+			for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+			{
+				About = It->Describe(Hit);
+				if (!About.IsEmpty()) break;
+			}
+			UE_LOG(LogTemp, Log, TEXT("  up %.0f side %.0f: %.0f cm: %s [%s on %s, %s, visible %d]"), Up, Side, Hit.Distance, *About.Left(320),
+				Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("-"), Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("-"),
+				Hit.GetComponent() ? *Hit.GetComponent()->GetClass()->GetName() : TEXT("-"), Hit.GetComponent() ? int32(Hit.GetComponent()->IsVisible()) : -1);
+		}
+	}
+}
+
 void ACEPlayerController::traceat(float X, float Y, float Z)
 {
 	const FVector Top(X / 0.7, -Y / 0.7, Z / 0.7);

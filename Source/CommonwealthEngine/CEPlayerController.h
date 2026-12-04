@@ -588,6 +588,9 @@ public:
 	UFUNCTION(Exec)
 	void nifshapes(const FString& Path);
 	/** Every solid surface straight down through game X Y (from Z, 20 m deep): what each is, top first. */
+	/** Debug: what blocks the player straight ahead (to Distance cm), traced at several heights: each thing named. */
+	UFUNCTION(Exec)
+	void traceahead(float Distance = 300.f);
 	UFUNCTION(Exec)
 	void traceat(float X, float Y, float Z);
 	/** A moving reference's parts (a lift, a door): where each is now. */

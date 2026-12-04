@@ -657,6 +657,33 @@ bool UCEAssetCache::IsGrowable(uint32 BaseType, const FString& MeshPath)
 	return Classify(BaseType, MeshPath.ToLower(), P);
 }
 
+namespace
+{
+	/**
+	 * A bush that keeps the game's model: one it made solid (a hedge, a shrub wall: a species or grown bush in its place
+	 * left it solid where nothing was seen, or let it be walked through), or one a plant grown round its foot wouldn't
+	 * cover (long, or off its pivot).
+	 */
+	bool KeepsOwnBush(const UStaticMesh& Original, const FString& MeshPath)
+	{
+		const FBox Bounds = Original.GetBounds().GetBox();
+		const FVector Size = Bounds.GetSize();
+		if (UCEAssetCache::HasSimpleCollision(&Original) || UCEAssetCache::HasCollision(&Original))
+		{
+			if (CVarFoliageLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Foliage: %s kept as the game's (solid)"), *MeshPath);
+			return true;
+		}
+		const double Wide = FMath::Max(Size.X, Size.Y), Narrow = FMath::Max(1.0, FMath::Min(Size.X, Size.Y));
+		const double Off = FVector2D(Bounds.GetCenter().X, Bounds.GetCenter().Y).Size();
+		const bool bKeep = Wide > 1.6 * Narrow || Off > 0.25 * Wide;
+		if (bKeep && CVarFoliageLog.GetValueOnGameThread())
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Foliage: %s kept as the game's (%.0f x %.0f, %.0f off its pivot)"), *MeshPath, Size.X, Size.Y, Off);
+		}
+		return bKeep;
+	}
+}
+
 UStaticMesh* UCEAssetCache::GetGrownPlant(uint32 BaseType, const FString& MeshPath, UStaticMesh* Original, uint32 Seed)
 {
 	FProfile P;
@@ -671,6 +698,7 @@ UStaticMesh* UCEAssetCache::GetGrownPlant(uint32 BaseType, const FString& MeshPa
 	const FVector Size = Bounds.GetSize();
 	// Lying down (wider than tall) or too small to be worth it.
 	if (Size.Z < 40.0 || ((P.Form != EForm::Bush && P.Form != EForm::DeadBush) && Size.Z < 0.6 * FMath::Max(Size.X, Size.Y))) return nullptr;
+	if ((P.Form == EForm::Bush || P.Form == EForm::DeadBush) && KeepsOwnBush(*Original, MeshPath)) return nullptr;
 
 	FBuilder B;
 	B.MinZ = float(Bounds.Min.Z);
@@ -891,6 +919,7 @@ USkeletalMesh* UCEAssetCache::GetFoliageSpecies(uint32 BaseType, const FString& 
 	const FVector Size = Bounds.GetSize();
 	// As GetGrownPlant: not lying down, not tiny.
 	if (Size.Z < 40.0 || ((P.Form != EForm::Bush && P.Form != EForm::DeadBush) && Size.Z < 0.6 * FMath::Max(Size.X, Size.Y))) return nullptr;
+	if ((P.Form == EForm::Bush || P.Form == EForm::DeadBush) && KeepsOwnBush(*Original, MeshPath)) return nullptr;
 
 	// Every machine picks the same (the reference's hash), so nothing is sent.
 	FRandomStream Random(int32(Seed ^ 0x5eed5eedu));
