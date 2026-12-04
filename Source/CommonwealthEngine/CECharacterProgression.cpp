@@ -227,9 +227,9 @@ namespace
 	}
 }
 
-void ACECharacter::AwardXP(float Amount, const ACECharacter* Victim)
+int32 ACECharacter::AwardXP(float Amount, const ACECharacter* Victim)
 {
-	if (!HasAuthority() || IsNpc() || Amount <= 0.f) return;
+	if (!HasAuthority() || IsNpc() || Amount <= 0.f) return 0;
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	Amount = ApplyPerks(uint8(EPerkEntryPoint::ModExperience), Amount);
 	if (Victim)
@@ -238,7 +238,7 @@ void ACECharacter::AwardXP(float Amount, const ACECharacter* Victim)
 		Amount = ApplyPerks(uint8(EPerkEntryPoint::ModKillExperience), Amount, Tabs);
 	}
 	const int32 Gained = FMath::Max(0, FMath::RoundToInt(Amount));
-	if (Gained <= 0) return;
+	if (Gained <= 0) return 0;
 	Progression.XP += Gained;
 	int32 Levels = 0;
 	while (Progression.Level < 1000 && Progression.XP >= XPForLevel(Progression.Level + 1, Scripts))
@@ -252,4 +252,5 @@ void ACECharacter::AwardXP(float Amount, const ACECharacter* Victim)
 	ACEPlayerController* PC = Cast<ACEPlayerController>(GetController());
 	if (PC) PC->ClientXPGained(Gained, Levels > 0 ? Progression.Level : 0);
 	if (Levels > 0) UpdatePlayerHealth();
+	return Gained;
 }

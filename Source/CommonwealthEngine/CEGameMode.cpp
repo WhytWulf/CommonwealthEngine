@@ -1644,6 +1644,8 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		}
 		if (Body && !Body->IsDead() && Body != Who->GetPawn() && !Body->GetActorReference().IsNull())
 		{
+			// Sneaking up on someone: their pockets instead.
+			if (Searcher->StartPickpocket(Body)) return;
 			UE_LOG(LogCommonwealth, Log, TEXT("Activate: talking to %s"), *Body->GetActorReference().ToString());
 			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
 			{
@@ -1794,7 +1796,10 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 				if (OwnData && CECrime::IsStealing(GetWorld(), *OwnData, Result.Reference, &Own))
 				{
 					User->NoteStolen(Result.PickupBase, Own.Owner, Result.PickupCount);
-					User->CommitCrime(ECrimeType::Steal, Own.Owner, nullptr, CEWorld::ReadItem(*OwnData, Result.PickupBase, Info) ? Info.Value * Result.PickupCount : 0);
+					if (!User->CommitCrime(ECrimeType::Steal, Own.Owner, nullptr, CEWorld::ReadItem(*OwnData, Result.PickupBase, Info) ? Info.Value * Result.PickupCount : 0))
+					{
+						User->RewardTheft(Result.PickupBase, Result.PickupCount, false); // Slick Fingers
+					}
 				}
 			}
 			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->SetEnabled(Result.Reference, false);

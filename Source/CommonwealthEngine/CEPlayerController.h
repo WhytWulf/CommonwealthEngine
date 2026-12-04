@@ -239,7 +239,7 @@ public:
 	void OpenContainer(const FFormKey& Reference, const FFormKey& Base, const FVector& Location);
 	/** Server -> client: the open container (an id per opening; 0 closes the menu), its name and contents. */
 	UFUNCTION(Client, Reliable)
-	void ClientShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned);
+	void ClientShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned, const TArray<int32>& Chances);
 	/** Moves up to Count of an item between the player and the open container (bTake: to the player). */
 	UFUNCTION(Server, Reliable)
 	void ServerTransferItem(FCEFormRef Item, int32 Count, bool bTake);
@@ -348,6 +348,12 @@ public:
 	/** Debug: searches a placed actor (form key) wherever it is, as if activated. */
 	UFUNCTION(Exec)
 	void search(const FString& Reference);
+	/** Debug: pickpockets someone (FindCharacterNamed) as if activated while sneaking; then lists each thing's chance. */
+	UFUNCTION(Exec)
+	void pickpocket(const FString& Who);
+	/** Debug: takes (or, Put 1, slips in) Count of an item through the open container menu. */
+	UFUNCTION(Exec)
+	void containertake(const FString& Item, int32 Count = 1, int32 Put = 0);
 	/** Debug: a placed actor's skeleton as a tree; bones its ragdoll simulates are marked, and each body part's bones counted. */
 	UFUNCTION(Exec)
 	void bonetree(const FString& Reference);
@@ -885,6 +891,15 @@ private:
 	void SendContainer();
 	bool CanSearch(const class ACECharacter& Container, bool bLiving = false) const;
 	bool bOpenedLiving = false;
+	/** Pickpocketing the opened one (CETheft.cpp): each take or plant a roll; worn things aren't listed. */
+	bool bOpenedPickpocket = false;
+	int32 PickpocketChance(const FFormKey& Item, int32 Count) const;
+	/** The roll for moving Count of Item; caught: the menu shuts, a crime against them. */
+	bool RollPickpocket(const FFormKey& Item, int32 Count, bool bTake);
+public:
+	/** Server: activated while sneaking: pickpocket Target (false: not someone who can be). */
+	bool StartPickpocket(class ACECharacter* Target);
+private:
 	/** Whether a body's outfit pieces (worn, not carried) are listed to take, and which they are. */
 	bool ShowsOutfitOf(const class ACECharacter& Body) const;
 	TArray<FFormKey> OutfitPiecesOf(const class ACECharacter& Body) const;

@@ -75,9 +75,12 @@ namespace
 	}
 }
 
-void FCEFrontEnd::ShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned)
+void FCEFrontEnd::ShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned, const TArray<int32>& Chances)
 {
 	bLootOwned = bOwned;
+	// Pickpocketing: each thing's chance, beside its name.
+	LootChances.Reset();
+	for (int32 i = 0; i < Items.Num() && i < Chances.Num(); ++i) LootChances.Add(Items[i].Item.ToKey(), Chances[i]);
 	if (Id == 0)
 	{
 		// The server closed it (the player walked off, the body's gone).
@@ -198,7 +201,9 @@ void FCEFrontEnd::RefreshContainer()
 			const bool bSel = Side == LootSide && i == Selected;
 			if (FSwfNode* T = Row->GetChild(TEXT("textField")))
 			{
-				T->SetText(R.Count > 1 ? FString::Printf(TEXT("%s (%d)"), *R.Name, R.Count) : R.Name);
+				FString Text = R.Count > 1 ? FString::Printf(TEXT("%s (%d)"), *R.Name, R.Count) : R.Name;
+				if (const int32* Chance = Side == 1 ? LootChances.Find(R.Item) : nullptr) Text += FString::Printf(TEXT("  [%d%%]"), *Chance);
+				T->SetText(Text);
 				T->SetTextColor(LootHighlighted(bSel));
 			}
 			if (FSwfNode* B = Row->GetChild(TEXT("border"))) { B->SetVisible(bSel); B->SetAlpha(1.f); }

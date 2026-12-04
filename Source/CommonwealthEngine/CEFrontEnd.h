@@ -58,7 +58,8 @@ public:
 	 * The container menu (CEContainerMenu.cpp), from the server: a searched body's or container's name and contents
 	 * (Id: one per opening). Opens the menu, refreshes it, or (Id 0) closes it.
 	 */
-	void ShowContainer(int32 Id, const FString& Name, const TArray<struct FCEInventoryItem>& Items, const TArray<struct FCEFormRef>& Equipped, bool bOwned = false);
+	void ShowContainer(int32 Id, const FString& Name, const TArray<struct FCEInventoryItem>& Items, const TArray<struct FCEFormRef>& Equipped, bool bOwned = false,
+		const TArray<int32>& Chances = TArray<int32>());
 	/**
 	 * Lockpicking (CELockpickScreen.cpp): the lock and a bobby pin. The mouse moves the pick, A/D (or the left button)
 	 * turn the lock; it turns all the way only with the pick near the sweet spot, otherwise it sticks and the pick
@@ -297,6 +298,8 @@ private:
 	FString LootName;
 	TArray<struct FCEInventoryItem> LootItems;
 	TArray<struct FCEFormRef> LootEquipped;
+	/** Pickpocketing: each listed thing's chance (percent), shown beside it. */
+	TMap<FFormKey, int32> LootChances;
 	/** Someone else's: taking is stealing. */
 	bool bLootOwned = false;
 	// The perk chart (CEPerkChart.cpp).

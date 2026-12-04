@@ -97,6 +97,8 @@ TArray<FCEInventoryItem> ACEPlayerController::OpenedItems() const
 	const ACECharacter* Body = OpenedBody.Get();
 	if (!Body) return TArray<FCEInventoryItem>();
 	TArray<FCEInventoryItem> Items = Body->GetInventory();
+	// Pickpocketing: what they wear or hold isn't to be had.
+	if (bOpenedPickpocket) Items.RemoveAll([Body](const FCEInventoryItem& I) { return Body->IsEquipped(I.Item.ToKey()); });
 	if (!ShowsOutfitOf(*Body))
 	{
 		const TArray<FFormKey> Pieces = OutfitPiecesOf(*Body);
@@ -137,7 +139,7 @@ int32 ACEPlayerController::MoveOpened(const FFormKey& Item, int32 Count, bool bT
 			if (Moved > 0 && Data && CECrime::IsStealing(GetWorld(), *Data, OpenedBox, &Own))
 			{
 				Me->NoteStolen(Item, Own.Owner, Moved);
-				Me->CommitCrime(ECrimeType::Steal, Own.Owner, nullptr, CEWorld::ReadItem(*Data, Item, Info) ? Info.Value * Moved : 0);
+				if (!Me->CommitCrime(ECrimeType::Steal, Own.Owner, nullptr, CEWorld::ReadItem(*Data, Item, Info) ? Info.Value * Moved : 0)) Me->RewardTheft(Item, Moved, false);
 			}
 		}
 		else
@@ -204,7 +206,7 @@ void ACEPlayerController::CloseOpenedContainer(const TCHAR* Why)
 	if (OpenedId == 0) return;
 	UE_LOG(LogCommonwealth, Log, TEXT("Search: %s closes %s (%s)"), *GetName(), *OpenedReference().ToString(), Why);
 	ReleaseOpened();
-	ClientShowContainer(0, FString(), {}, {}, false);
+	ClientShowContainer(0, FString(), {}, {}, false, {});
 }
 
 void ACEPlayerController::SendContainer()
@@ -228,8 +230,11 @@ void ACEPlayerController::SendContainer()
 	}
 	if (Name.IsEmpty()) Name = TEXT("$CONTAINER");
 	// Someone else's: the menu says Steal (in red) rather than Take.
-	const bool bOwned = !Body && Data && CECrime::IsStealing(GetWorld(), *Data, OpenedBox);
-	ClientShowContainer(OpenedId, Name, Items, Equipped, bOwned);
+	const bool bOwned = bOpenedPickpocket || (!Body && Data && CECrime::IsStealing(GetWorld(), *Data, OpenedBox));
+	// Pickpocketing: each thing's chance (all of its stack), beside it.
+	TArray<int32> Chances;
+	if (bOpenedPickpocket) for (const FCEInventoryItem& Entry : Items) Chances.Add(PickpocketChance(Entry.Item.ToKey(), Entry.Count));
+	ClientShowContainer(OpenedId, Name, Items, Equipped, bOwned, Chances);
 }
 
 void ACEPlayerController::TickContainer()
@@ -258,8 +263,15 @@ void ACEPlayerController::ServerTransferItem_Implementation(FCEFormRef Item, int
 	const FFormKey Key = Item.ToKey();
 	FItemRecordInfo Info;
 	if (!CEWorld::ReadItem(*Data, Key, Info) || Info.bNonPlayable) return;
+	if (bOpenedPickpocket && !RollPickpocket(Key, FMath::Clamp(Count, 1, 1000000), bTake)) return;
+	ACECharacter* Mark = bOpenedPickpocket ? OpenedBody.Get() : nullptr;
 	const int32 Moved = MoveOpened(Key, FMath::Clamp(Count, 1, 1000000), bTake);
 	if (Moved <= 0) return;
+	if (Mark && bTake)
+	{
+		Me->NoteStolen(Key, Mark->GetActorBase(), Moved);
+		Me->RewardTheft(Key, Moved, true);
+	}
 	Me->PlayItemSound(Key, bTake);
 	UE_LOG(LogCommonwealth, Log, TEXT("Search: %s %s %d %s"), *GetName(), bTake ? TEXT("takes") : TEXT("stores"), Moved, *Key.ToString());
 	SendContainer();
@@ -269,7 +281,7 @@ void ACEPlayerController::ServerTakeAll_Implementation()
 {
 	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
 	const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
-	if (!Me || !Data || !InSearchRange()) return;
+	if (!Me || !Data || !InSearchRange() || bOpenedPickpocket) return; // (pickpocketing: one thing at a time)
 	int32 Kinds = 0;
 	for (const FCEInventoryItem& Entry : OpenedItems())
 	{
@@ -294,6 +306,7 @@ void ACEPlayerController::ReleaseOpened()
 	OpenedId = 0;
 	OpenedBody.Reset();
 	bOpenedLiving = false;
+	bOpenedPickpocket = false;
 	OpenedBox = OpenedBoxBase = FFormKey();
 	if (Box.IsNull()) return;
 	// Its lid shuts, unless someone else is still in it.
@@ -314,9 +327,9 @@ void ACEPlayerController::ReleaseOpened()
 	}
 }
 
-void ACEPlayerController::ClientShowContainer_Implementation(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned)
+void ACEPlayerController::ClientShowContainer_Implementation(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned, const TArray<int32>& Chances)
 {
-	if (FrontEnd) FrontEnd->ShowContainer(Id, Name, Items, Equipped, bOwned);
+	if (FrontEnd) FrontEnd->ShowContainer(Id, Name, Items, Equipped, bOwned, Chances);
 }
 
 void ACEPlayerController::search(const FString& Reference)

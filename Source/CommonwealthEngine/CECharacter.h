@@ -164,7 +164,7 @@ public:
 	/** The experience a level takes in all (the game's iXPBase and iXPBumpBase: 200 for level 2, 475 for 3...). */
 	static int32 XPForLevel(int32 Level, const class UCEScriptSubsystem* Scripts);
 	/** Server: experience earned (perks change it: Mod Exp, and Mod Kill Experience for a kill of Victim); levels up. */
-	void AwardXP(float Amount, const ACECharacter* Victim = nullptr);
+	int32 AwardXP(float Amount, const ACECharacter* Victim = nullptr);
 	/** Server: an entry point's value for this player (their perks; tab subjects after the owner). */
 	float ApplyPerks(uint8 EntryPoint, float Value, TConstArrayView<FFormKey> Tabs = {}, const TArray<FFormKey>* WeaponKeywords = nullptr) const;
 	/** Conditions about this player answered from the player itself: S.P.E.C.I.A.L., level, perks (unset: ask the scripts). */
@@ -200,6 +200,12 @@ public:
 	void SetCrimeEnemy(const FFormKey& Faction, bool bEnemy);
 	/** Server: stolen things now carried (from whom). */
 	void NoteStolen(const FFormKey& Item, const FFormKey& From, int32 Count);
+	/** Server: experience for something stolen (or pickpocketed) and not caught: Slick Fingers (CETheft.cpp). */
+	void RewardTheft(const FFormKey& Item, int32 Count, bool bPickpocket);
+	/** Whether it's following the player as a companion (CurrentCompanionFaction). */
+	bool IsPlayerCompanion() const;
+	/** Server: until when (world seconds) it won't let a pickpocket who failed on it try again. */
+	double PickpocketLockedUntil = 0.0;
 	/** Server: lets off factions whose time is up (ce.Crime.ForgiveDays). */
 	void TickCrime();
 	/** The owning player's choice (character creation): the server checks it and applies it. */

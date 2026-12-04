@@ -3198,3 +3198,24 @@ void ACEPlayerController::placeinline(const FString& Reference, float Distance)
 		return;
 	}
 }
+
+void ACEPlayerController::pickpocket(const FString& Who)
+{
+	ACECharacter* Target = FindCharacterNamed(*this, Who);
+	if (!Target || !StartPickpocket(Target))
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("pickpocket: can't pickpocket %s (sneaking? hostile? companion?)"), *Who);
+		return;
+	}
+	for (const FCEInventoryItem& Entry : OpenedItems())
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("pickpocket:   %d x %s: %d%%"), Entry.Count, *Entry.Item.ToKey().ToString(), PickpocketChance(Entry.Item.ToKey(), Entry.Count));
+	}
+}
+
+void ACEPlayerController::containertake(const FString& Item, int32 Count, int32 Put)
+{
+	const FFormKey Key = CEData::ParseFormKey(Item);
+	if (Key.IsNull()) return;
+	ServerTransferItem(FCEFormRef(Key), Count, Put == 0);
+}
