@@ -46,7 +46,7 @@ FCESettings& FCESettings::Get()
 		GConfig->GetBool(Section, TEXT("BreakableProps"), Settings.NewGame.bBreakableProps, GGameUserSettingsIni);
 		GConfig->GetBool(Section, TEXT("PartyScaling"), Settings.NewGame.bPartyScaling, GGameUserSettingsIni);
 		GConfig->GetBool(Section, TEXT("CreatureAmbush"), Settings.NewGame.bCreatureAmbush, GGameUserSettingsIni);
-		int32 GrownPlants = 1;
+		int32 GrownPlants = 2;
 		GConfig->GetInt(Section, TEXT("GrownPlants"), GrownPlants, GGameUserSettingsIni);
 		Settings.GrownPlants = uint8(FMath::Clamp(GrownPlants, 0, 2));
 		int32 Sky = 1;

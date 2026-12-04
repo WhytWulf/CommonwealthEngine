@@ -29,7 +29,7 @@ struct FCESettings
 	/** What the next new game starts with (the New Game screen's last choices). */
 	FCEGameModifiers NewGame;
 	/** Trees and bushes grown in Unreal in place of the game's (how this player sees them): 0 off, 1 around Sanctuary, 2 everywhere. */
-	uint8 GrownPlants = 1;
+	uint8 GrownPlants = 2;
 	/** The outdoor sky: 0 the game's sky dome, 1 Unreal's sky atmosphere under the weather's painted clouds, 2 that and Unreal's volumetric clouds. */
 	uint8 Sky = 1;
 

@@ -31,7 +31,7 @@
 
 namespace
 {
-	TAutoConsoleVariable<int32> CVarGrown(TEXT("ce.Trees.Grown"), 1,
+	TAutoConsoleVariable<int32> CVarGrown(TEXT("ce.Trees.Grown"), 2,
 		TEXT("Trees and bushes grown in Unreal in place of the game's models: 0 off, 1 around Sanctuary, 2 everywhere. Applies to cells loaded after."));
 	TAutoConsoleVariable<int32> CVarGrownVariants(TEXT("ce.Trees.Variants"), 3, TEXT("Grown shapes per model (references pick one)."));
 	TAutoConsoleVariable<bool> CVarNaniteFoliage(TEXT("ce.Trees.NaniteFoliage"), true,
