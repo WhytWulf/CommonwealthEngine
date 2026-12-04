@@ -276,10 +276,10 @@ void ACEGameState::MulticastSound_Implementation(FCENetForm Descriptor, FVector 
 }
 
 void ACEGameState::SpeakForAll(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, const FVector* Location,
-	const FFormKey& OutputModel, const FFormKey& SpeakerForm)
+	const FFormKey& OutputModel, const FFormKey& SpeakerForm, bool bToPlayer)
 {
 	if (HasAuthority()) MulticastSpeak(VoicePath, Speaker, Subtitle, Seconds, Follow, Location ? *Location : FVector::ZeroVector, Location != nullptr, FCENetForm(OutputModel),
-		FCENetForm(SpeakerForm));
+		FCENetForm(SpeakerForm), bToPlayer);
 }
 
 void ACEGameState::StopSpeakingForAll(const FFormKey& SpeakerForm)
@@ -307,7 +307,8 @@ bool ACEGameState::IsLineBeingSaidNear(const FVector& Where, float Radius, TArra
 
 void ACEGameState::MulticastStopSpeaking_Implementation(FCENetForm SpeakerForm)
 {
-	HeardLines.Remove(SpeakerForm.ToFormKey());
+	FHeardLine Heard;
+	HeardLines.RemoveAndCopyValue(SpeakerForm.ToFormKey(), Heard);
 	int32 Handle = 0;
 	if (LocalVoices.RemoveAndCopyValue(SpeakerForm.ToFormKey(), Handle) && Handle)
 	{
@@ -316,12 +317,14 @@ void ACEGameState::MulticastStopSpeaking_Implementation(FCENetForm SpeakerForm)
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
 	{
 		ACEPlayerController* PC = Cast<ACEPlayerController>(It->Get());
-		if (PC && PC->IsLocalController()) PC->HideSubtitle();
+		if (!PC || !PC->IsLocalController()) continue;
+		PC->HideSubtitle();
+		if (AActor* Speaker = Heard.Follow.Get()) PC->HideFloatingSubtitle(Speaker);
 	}
 }
 
 void ACEGameState::MulticastSpeak_Implementation(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, FVector Location, bool bPlaced,
-	FCENetForm OutputModel, FCENetForm SpeakerForm)
+	FCENetForm OutputModel, FCENetForm SpeakerForm, bool bToPlayer)
 {
 	USceneComponent* Attach = Follow ? Follow->GetRootComponent() : nullptr;
 	const FVector Where = Attach ? Attach->GetComponentLocation() + FVector(0, 0, 60) : Location;
@@ -341,6 +344,8 @@ void ACEGameState::MulticastSpeak_Implementation(const FString& VoicePath, const
 		if (!PC || !PC->IsLocalController()) continue;
 		const APawn* Pawn = PC->GetPawn();
 		if ((Attach || bPlaced) && Pawn && FVector::Dist(Pawn->GetActorLocation(), Where) > 2500.f) continue;
+		// Overheard (not said to the player) by someone there: over their head, with Floating Subtitles.
+		if (!bToPlayer && Follow && Follow != Pawn && PC->ShowFloatingSubtitle(Follow, Speaker, Subtitle, Seconds)) continue;
 		PC->ShowSubtitle(Speaker, Subtitle, Seconds);
 	}
 }

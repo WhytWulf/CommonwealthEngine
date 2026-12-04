@@ -2812,6 +2812,16 @@ void ACEPlayerController::strike(const FString& Who, const FString& By, int32 Po
 	Striker->DebugMeleeStrike(Body, Power != 0);
 }
 
+void ACEPlayerController::saytest(const FString& Who, const FString& Text, float Seconds)
+{
+	if (!HasAuthority()) return;
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
+	if (!Body || !State) { UE_LOG(LogCommonwealth, Warning, TEXT("saytest: no %s"), *Who); return; }
+	UE_LOG(LogCommonwealth, Log, TEXT("saytest: %s at %.0f cm"), *Body->GetScriptReference().ToString(), GetPawn() ? FVector::Dist(GetPawn()->GetActorLocation(), Body->GetActorLocation()) : 0.0);
+	State->SpeakForAll(FString(), TEXT("Test Speaker"), Text.Replace(TEXT("_"), TEXT(" ")), Seconds, Body, nullptr, FFormKey(), Body->GetScriptReference(), false);
+}
+
 void ACEPlayerController::shotat(const FString& Who, const FString& Weapon, int32 Shots, float Height)
 {
 	if (!HasAuthority()) return;

@@ -125,6 +125,8 @@ struct FCESpokenLine
 	float Seconds = 0.f;
 	/** The line's audio output override (INFO ONAM, a SOPM), if any. */
 	FFormKey OutputModel;
+	/** Said in the player's conversation (a greeting, a dialogue scene with their choices), not overheard. */
+	bool bToPlayer = false;
 };
 
 UCLASS()
@@ -348,6 +350,8 @@ public:
 	TFunction<void(const FFormKey& Speaker)> StopSpeaking;
 	/** Whether the player is in a conversation: a scene offering them dialogue choices is playing. */
 	bool IsPlayerInConversation() const;
+	/** Who's in the player's conversation now: the player, whoever's greeting them, the actors of dialogue scenes offering choices. */
+	TSet<FFormKey> PlayerConversationActors() const;
 	/** The player clicked through: the lines being said in their conversation (theirs, and those of the actors in the
 	 *  scene with them) end now and the next follows. False if none was being said. */
 	bool SkipConversationLine();

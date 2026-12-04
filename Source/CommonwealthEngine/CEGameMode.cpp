@@ -849,7 +849,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			}
 			if (Body)
 			{
-				State->SpeakForAll(Line.VoicePath, Name, Line.Subtitle, Line.Seconds, Body, nullptr, Line.OutputModel, Line.Speaker);
+				State->SpeakForAll(Line.VoicePath, Name, Line.Subtitle, Line.Seconds, Body, nullptr, Line.OutputModel, Line.Speaker, Line.bToPlayer);
 				return;
 			}
 			FPlacement At;

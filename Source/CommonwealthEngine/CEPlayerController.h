@@ -135,6 +135,11 @@ public:
 	void HideSubtitle();
 	/** A spoken line's subtitle on this player's HUD. */
 	void ShowSubtitle(const FString& Speaker, const FString& Text, float Seconds);
+	/** Floating Subtitles (po3_FloatingSubtitlesF4.dll): a line over its speaker's head. False if it isn't installed. */
+	bool ShowFloatingSubtitle(AActor* Speaker, const FString& Name, const FString& Text, float Seconds);
+	/** The speaker's floating line gone (cut short). */
+	void HideFloatingSubtitle(AActor* Speaker);
+	TSharedPtr<class SCEFloatingSubtitles> FloatingSubtitles;
 	/** Server -> client: the player's dialogue choices (the pick goes back with ServerMessageBoxChosen). */
 	UFUNCTION(Client, Reliable)
 	void ClientDialogueChoices(int32 Id, const TArray<FString>& Prompts);
@@ -205,6 +210,9 @@ public:
 	UFUNCTION(Exec)
 	void strike(const FString& Who, const FString& By, int32 Power = 0);
 	/** Test: Shots rounds of Weapon (form or editor ID) at Who from 3 m in front, Height cm above its feet (no shooter). */
+	/** Test: the nearest Who (as strike's) says Text, overheard (not to the player), for Seconds. */
+	UFUNCTION(Exec)
+	void saytest(const FString& Who, const FString& Text, float Seconds = 4.f);
 	UFUNCTION(Exec)
 	void shotat(const FString& Who, const FString& Weapon, int32 Shots = 1, float Height = 120.f);
 	/** Debug: the player's next hit lands as a critical (until VATS gives one). */

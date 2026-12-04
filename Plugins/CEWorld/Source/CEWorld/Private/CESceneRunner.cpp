@@ -840,6 +840,7 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 			Line.Subtitle = L.Text;
 			Line.Seconds = L.Seconds;
 			Line.OutputModel = OutputModel;
+			Line.bToPlayer = PlayerConversationActors().Contains(Speaker);
 			SpeakLine(Line);
 		}
 		// Heard out (or skipped: SkipConversationLine runs the next early and drops this).
@@ -888,7 +889,7 @@ bool UCEScriptSubsystem::IsPlayerInConversation() const
 	return false;
 }
 
-bool UCEScriptSubsystem::SkipConversationLine()
+TSet<FFormKey> UCEScriptSubsystem::PlayerConversationActors() const
 {
 	// Who's in the conversation: the player and the actors of the scenes offering them choices.
 	TSet<FFormKey> Talking;
@@ -904,6 +905,12 @@ bool UCEScriptSubsystem::SkipConversationLine()
 			if (!Actor.IsNull()) Talking.Add(Actor);
 		}
 	}
+	return Talking;
+}
+
+bool UCEScriptSubsystem::SkipConversationLine()
+{
+	const TSet<FFormKey> Talking = PlayerConversationActors();
 	return SkipLines([&Talking](const FFormKey& Speaker) { return Talking.Contains(Speaker); });
 }
 

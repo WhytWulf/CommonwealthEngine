@@ -319,7 +319,7 @@ public:
 	void SetSoundVolumeForAll(int32 Instance, float Volume);
 	/** Server: a spoken line for everyone: the voice from the speaker (or a place), the subtitle near it. */
 	void SpeakForAll(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, const FVector* Location,
-		const FFormKey& OutputModel = FFormKey(), const FFormKey& SpeakerForm = FFormKey());
+		const FFormKey& OutputModel = FFormKey(), const FFormKey& SpeakerForm = FFormKey(), bool bToPlayer = true);
 	/** Whether a line is being said within Radius of Where now (as heard here); OutSpeakers: who's saying them. */
 	bool IsLineBeingSaidNear(const FVector& Where, float Radius, TArray<FFormKey>* OutSpeakers = nullptr) const;
 	/** Server: a speaker's line cut short (skipped) for everyone: its voice stops, its subtitle goes. */
@@ -349,7 +349,7 @@ private:
 	void MulticastMusic(FCENetForm Music, bool bAdd);
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastSpeak(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, FVector Location, bool bPlaced,
-		FCENetForm OutputModel, FCENetForm SpeakerForm);
+		FCENetForm OutputModel, FCENetForm SpeakerForm, bool bToPlayer);
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastStopSpeaking(FCENetForm SpeakerForm);
 	/** Lines being said, as heard here: until when, and from where. */
