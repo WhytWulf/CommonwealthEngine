@@ -95,7 +95,7 @@ void UCEWildfireComponent::Update(const FVector& Camera, float Amount, const FVe
 	{
 		NextScan = Time + 1.0;
 		LastScan = Camera;
-		struct FCandidate { FFormKey Reference; FBox Box; double DistSq; };
+		struct FCandidate { FFormKey Reference; FBox Box; double DistSq; ACECellActor* Cell; };
 		TArray<FCandidate> Want;
 		if (bOn && !bLoadFailed)
 		{
@@ -109,7 +109,7 @@ void UCEWildfireComponent::Update(const FVector& Camera, float Amount, const FVe
 					const double DistSq = FVector::DistSquared2D(Thing.Box.GetCenter(), Camera);
 					if (DistSq <= RadiusSq && ShouldBurn(Thing.Reference, GameHours, Amount))
 					{
-						Want.Add({ Thing.Reference, Thing.Box, DistSq });
+						Want.Add({ Thing.Reference, Thing.Box, DistSq, Cell.Value.Get() });
 					}
 				}
 			}
@@ -129,7 +129,7 @@ void UCEWildfireComponent::Update(const FVector& Camera, float Amount, const FVe
 		{
 			if (!Burning.ContainsByPredicate([&](const FCEBurning& B) { return B.Reference == C.Reference; }))
 			{
-				Ignite(C.Reference, C.Box);
+				Ignite(C.Reference, C.Box, C.Cell);
 			}
 		}
 		// Lights for the nearest fires only.
@@ -162,8 +162,10 @@ void UCEWildfireComponent::Update(const FVector& Camera, float Amount, const FVe
 	UpdateEmbers(Camera, bOn && !bLoadFailed && CVarFireEmbers.GetValueOnGameThread());
 }
 
-void UCEWildfireComponent::Ignite(const FFormKey& Reference, const FBox& Box)
+void UCEWildfireComponent::Ignite(const FFormKey& Reference, const FBox& Box, ACECellActor* Cell)
 {
+	// A Megaplants (foliage species) tree drawn there burns to a charred snag.
+	if (Cell) Cell->SetFoliageCharred(Reference);
 	FCEBurning& Item = Burning.AddDefaulted_GetRef();
 	Item.Reference = Reference;
 	FRandomStream Random(int32(StableHash(Reference, 0xF14E)));

@@ -1368,7 +1368,12 @@ void ACEExteriorActor::ApplyWorldLook()
 	const bool bFrozen = Look.B >= 0.5f;
 	for (const TPair<FIntPoint, TObjectPtr<ACECellActor>>& Cell : Cells)
 	{
-		if (Cell.Value) Cell.Value->SetWaterFrozen(bFrozen);
+		if (Cell.Value)
+		{
+			Cell.Value->SetWaterFrozen(bFrozen);
+			// Foliage species (Megaplants) lose their leaves as the game's trees do.
+			Cell.Value->SetFoliageBare(Look.R);
+		}
 	}
 }
 

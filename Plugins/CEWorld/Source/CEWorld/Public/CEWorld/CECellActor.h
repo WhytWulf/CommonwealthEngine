@@ -209,6 +209,37 @@ private:
 	/** Nanite foliage species drawn for trees and bushes (UCEAssetCache::GetFoliageSpecies), one per species. */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<class UInstancedSkinnedMeshComponent>> FoliageComponents;
+	/** Each foliage species instance (kept so the world weather can strip or restore leaves: SetFoliageBare). */
+	struct FFoliagePlacement
+	{
+		class USkeletalMesh* Species = nullptr; // kept alive by the asset cache
+		UMaterialInterface* Leaves = nullptr;
+		FTransform World;
+		/** 0..1 from the reference (the same on every machine): bare when below the bare share. */
+		float Pick = 0.f;
+		FFormKey Reference;
+		bool bLeafy = false;
+		/** Fire weather set it alight: leaves gone, bark charred (until the cell unloads). */
+		bool bCharred = false;
+	};
+	enum class EFoliageLook : uint8 { Leafy, Bare, Charred };
+	EFoliageLook GetFoliageLook(const FFoliagePlacement& Placement) const;
+	void RebuildFoliage();
+	TArray<FFoliagePlacement> FoliagePlacements;
+	/** Components by (species, other leaves, look); also in FoliageComponents. */
+	TMap<TTuple<class USkeletalMesh*, UMaterialInterface*, uint8>, class UInstancedSkinnedMeshComponent*> FoliageByKey;
+	float FoliageBare = 0.f;
+	bool bFoliageRegistered = false;
+	class UInstancedSkinnedMeshComponent* GetFoliageComponent(class USkeletalMesh* Species, UMaterialInterface* Leaves, EFoliageLook Look);
+public:
+	/** The world weather's share of trees and bushes bare of leaves (MPC_CE_Weather World.x): foliage species follow. */
+	void SetFoliageBare(float Bare);
+	/** A placed tree or bush has caught fire (UCEWildfireComponent): its foliage species burns to a charred snag. */
+	void SetFoliageCharred(const FFormKey& Reference);
+	/** A placed reference's hash that's the same on every machine and in every session (FFormKey's own hash isn't:
+	 *  its plugin is an FName). */
+	static uint32 StableReferenceHash(const FFormKey& Reference);
+private:
 	/** For Describe: the placed items, and which item each component instance came from. */
 	TArray<FCellRenderList::FItem> PlacedItems;
 	TArray<FCellRenderList::FActor> PlacedActors;

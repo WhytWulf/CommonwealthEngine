@@ -277,7 +277,13 @@ public:
 	 * grown plant or the game's model stays).
 	 */
 	class USkeletalMesh* GetFoliageSpecies(uint32 BaseType, const FString& MeshPath, UStaticMesh* Original, uint32 Seed, FTransform& OutFit,
-		UMaterialInterface*& OutLeaves);
+		UMaterialInterface*& OutLeaves, bool& bOutLeafy);
+	/** Put on a foliage species' leaf slots for bare trees (the world weather's winter): nothing drawn. */
+	UMaterialInterface* GetHiddenLeaves();
+	/** Put on a foliage species' other slots (bark, branches) once fire has burnt it. */
+	UMaterialInterface* GetCharredBark();
+	/** Whether a foliage species' material slot is leaves (or needles, flowers): what bare trees lose. */
+	static bool IsFoliageLeafSlot(const UMaterialInterface* Material);
 	/** The Dynamic Wind plugin's sway for foliage species (null without the plugin). Kept. */
 	class UTransformProviderData* GetFoliageWind();
 	/** Feeds the weather's wind (direction on the ground, 0..1+ strength) to the Dynamic Wind plugin round Center. */
@@ -530,6 +536,10 @@ private:
 	TObjectPtr<class UTransformProviderData> FoliageWind;
 
 	bool bFoliageWindTried = false;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> HiddenLeaves;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> CharredBark;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UMaterialInterface>> GrownLeaves;
 	UPROPERTY(Transient)

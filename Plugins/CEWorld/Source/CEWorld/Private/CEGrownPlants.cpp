@@ -801,9 +801,10 @@ namespace
 }
 
 USkeletalMesh* UCEAssetCache::GetFoliageSpecies(uint32 BaseType, const FString& MeshPath, UStaticMesh* Original, uint32 Seed, FTransform& OutFit,
-	UMaterialInterface*& OutLeaves)
+	UMaterialInterface*& OutLeaves, bool& bOutLeafy)
 {
 	OutLeaves = nullptr;
+	bOutLeafy = false;
 	if (!CVarNaniteFoliage.GetValueOnGameThread() || !Original) return nullptr;
 	FProfile P;
 	if (!Classify(BaseType, MeshPath.ToLower(), P)) return nullptr;
@@ -872,6 +873,9 @@ USkeletalMesh* UCEAssetCache::GetFoliageSpecies(uint32 BaseType, const FString& 
 		Prefer([bEvergreen](const FString& N) { return bEvergreen ? HasAny(N, { TEXT("huckleberry"), TEXT("oak") }) : HasAny(N, { TEXT("bilberry"), TEXT("heather"), TEXT("lingonberry") }); });
 	}
 	if (Choices.Num() == 0) return nullptr;
+	// What loses its leaves in a bare world (winter): broadleaves and bushes; conifers keep their needles, dead trees
+	// have nothing to lose.
+	bOutLeafy = P.Form == EForm::Broadleaf || P.Form == EForm::Bush || (P.Form == EForm::DeadBush && FoliageSpecies[int32(EForm::Bush)].Num() > 0);
 	// The game's pines are pines and its spruces and cedars spruces, where there are both.
 	if (P.Form == EForm::Conifer)
 	{
@@ -985,4 +989,31 @@ void UCEAssetCache::UpdateFoliageLook(UWorld* World, float Wetness)
 	Instance->SetScalarParameterValue(TEXT("Season Strength"), CVarFoliageSeason.GetValueOnGameThread());
 	Instance->SetScalarParameterValue(TEXT("Health"), CVarFoliageHealth.GetValueOnGameThread());
 	Instance->SetScalarParameterValue(TEXT("Global Wetness"), FMath::Clamp(Wetness, 0.f, 1.f));
+}
+
+UMaterialInterface* UCEAssetCache::GetHiddenLeaves()
+{
+	if (!HiddenLeaves)
+	{
+		HiddenLeaves = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_FoliageHidden.M_CE_FoliageHidden"));
+		if (!HiddenLeaves) UE_LOG(LogCEWorld, Warning, TEXT("M_CE_FoliageHidden missing - run Scripts\\CreateMaterials.ps1 (foliage species won't go bare)"));
+	}
+	return HiddenLeaves;
+}
+
+bool UCEAssetCache::IsFoliageLeafSlot(const UMaterialInterface* Material)
+{
+	if (!Material) return false;
+	const FString N = Material->GetName().ToLower();
+	return !N.Contains(TEXT("bark")) && HasAny(N, { TEXT("foliage"), TEXT("leaf"), TEXT("leaves"), TEXT("needle"), TEXT("flower"), TEXT("blossom") });
+}
+
+UMaterialInterface* UCEAssetCache::GetCharredBark()
+{
+	if (!CharredBark)
+	{
+		CharredBark = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_FoliageCharred.M_CE_FoliageCharred"));
+		if (!CharredBark) UE_LOG(LogCEWorld, Warning, TEXT("M_CE_FoliageCharred missing - run Scripts\\CreateMaterials.ps1 (burnt foliage species keep their bark)"));
+	}
+	return CharredBark;
 }

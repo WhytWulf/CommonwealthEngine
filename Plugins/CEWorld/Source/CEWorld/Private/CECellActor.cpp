@@ -37,6 +37,9 @@
 #include "Components/InstancedSkinnedMeshComponent.h"
 #include "Animation/TransformProviderData.h"
 #include "Engine/SkeletalMesh.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Misc/Crc.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/SkyLightComponent.h"
@@ -937,7 +940,15 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	// Batched by mesh, rooms, and water type (placed water meshes are shared by many types).
 	TMap<TTuple<UStaticMesh*, uint64, FFormKey, bool>, UInstancedStaticMeshComponent*> ByMesh;
 	// Nanite foliage species standing in for trees and bushes, one component per species.
-	TMap<TPair<USkeletalMesh*, UMaterialInterface*>, UInstancedSkinnedMeshComponent*> ByFoliage;
+	// The world weather's bare trees as the cell is built (it may change later: SetFoliageBare).
+	if (UMaterialParameterCollection* Look = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/CEWorld/Materials/MPC_CE_Weather.MPC_CE_Weather")))
+	{
+		FLinearColor Value;
+		if (UMaterialParameterCollectionInstance* Instance = GetWorld()->GetParameterCollectionInstance(Look); Instance && Instance->GetVectorParameterValue(FName(TEXT("World")), Value))
+		{
+			FoliageBare = Value.R;
+		}
+	}
 	Animated.Reset();
 	Doors.Reset();
 	TMap<FFormKey, int32> AnimatedByReference;
@@ -975,32 +986,18 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		{
 			FTransform Fit;
 			UMaterialInterface* Leaves = nullptr;
-			if (USkeletalMesh* Species = Cache->GetFoliageSpecies(Item.BaseType, Item.MeshPath, ItemMesh, GetTypeHash(Item.Reference), Fit, Leaves))
+			bool bLeafy = false;
+			const uint32 Seed = StableReferenceHash(Item.Reference);
+			if (USkeletalMesh* Species = Cache->GetFoliageSpecies(Item.BaseType, Item.MeshPath, ItemMesh, Seed, Fit, Leaves, bLeafy))
 			{
-				UInstancedSkinnedMeshComponent*& Foliage = ByFoliage.FindOrAdd({ Species, Leaves });
-				if (!Foliage)
-				{
-					Foliage = NewObject<UInstancedSkinnedMeshComponent>(this);
-					Foliage->SetMobility(EComponentMobility::Static);
-					Foliage->SetSkinnedAsset(Species);
-					// Other leaves (dry ones for brambles): on the species' leaf slots.
-					if (Leaves)
-					{
-						const TArray<FSkeletalMaterial>& Slots = Species->GetMaterials();
-						for (int32 Slot = 0; Slot < Slots.Num(); ++Slot)
-						{
-							const UMaterialInterface* M = Slots[Slot].MaterialInterface;
-							if (M && M->GetName().Contains(TEXT("Foliage"))) Foliage->SetMaterial(Slot, Leaves);
-						}
-					}
-					if (UTransformProviderData* Wind = Cache->GetFoliageWind()) Foliage->SetTransformProvider(Wind);
-					Foliage->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-					// As the game's plants: rain and snow get through (see below).
-					Foliage->bHiddenInSceneCapture = true;
-					Foliage->SetupAttachment(RootComponent);
-					FoliageComponents.Add(Foliage);
-				}
-				Foliage->AddInstance(Fit * World, 0, /*bWorldSpace*/ true);
+				FFoliagePlacement& Placement = FoliagePlacements.AddDefaulted_GetRef();
+				Placement.Species = Species;
+				Placement.Leaves = Leaves;
+				Placement.World = Fit * World;
+				Placement.Pick = float((Seed * 2654435761u) >> 8) / float(1 << 24);
+				Placement.bLeafy = bLeafy;
+				Placement.Reference = Item.Reference;
+				GetFoliageComponent(Species, Leaves, GetFoliageLook(Placement))->AddInstance(Placement.World, 0, /*bWorldSpace*/ true);
 				bFoliageHidden = true;
 				++NumGrownPlants;
 			}
@@ -1376,6 +1373,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	{
 		Component->RegisterComponent();
 	}
+	bFoliageRegistered = true;
 	int32 NumLifted = 0;
 	for (const TPair<UStaticMeshComponent*, FString>& Free : FreeComponents)
 	{
@@ -4082,4 +4080,81 @@ void ACECellActor::OnAutoDoorOverlap(UPrimitiveComponent* Component, AActor* Oth
 	if (Scripts->IsDisabled(Door.Reference)) return;
 	UE_LOG(LogCEWorld, Log, TEXT("Automatic load door %s: through to %s"), *Door.Reference.ToString(), *Door.TeleportDoor.ToString());
 	Scripts->TravelThrough(Door.Reference, Door.TeleportDoor, Door.TeleportPlacement);
+}
+
+uint32 ACECellActor::StableReferenceHash(const FFormKey& Reference)
+{
+	uint32 H = FCrc::StrCrc32(*Reference.Plugin.ToString().ToLower());
+	H = HashCombine(H, Reference.LocalId);
+	H ^= H >> 16; H *= 0x7feb352du; H ^= H >> 15; H *= 0x846ca68bu; H ^= H >> 16;
+	return H;
+}
+
+ACECellActor::EFoliageLook ACECellActor::GetFoliageLook(const FFoliagePlacement& Placement) const
+{
+	if (Placement.bCharred) return EFoliageLook::Charred;
+	return Placement.bLeafy && Placement.Pick < FoliageBare ? EFoliageLook::Bare : EFoliageLook::Leafy;
+}
+
+UInstancedSkinnedMeshComponent* ACECellActor::GetFoliageComponent(USkeletalMesh* Species, UMaterialInterface* Leaves, EFoliageLook Look)
+{
+	UInstancedSkinnedMeshComponent*& Foliage = FoliageByKey.FindOrAdd({ Species, Leaves, uint8(Look) });
+	if (Foliage) return Foliage;
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr;
+	Foliage = NewObject<UInstancedSkinnedMeshComponent>(this);
+	Foliage->SetMobility(EComponentMobility::Static);
+	Foliage->SetSkinnedAsset(Species);
+	// Other leaves on the species' leaf slots: none at all for a bare or burnt tree, else the given ones (if any);
+	// charcoal for a burnt one's bark and branches.
+	UMaterialInterface* OnLeaves = Look != EFoliageLook::Leafy && Cache ? Cache->GetHiddenLeaves() : Leaves;
+	UMaterialInterface* OnBark = Look == EFoliageLook::Charred && Cache ? Cache->GetCharredBark() : nullptr;
+	const TArray<FSkeletalMaterial>& Slots = Species->GetMaterials();
+	for (int32 Slot = 0; Slot < Slots.Num(); ++Slot)
+	{
+		UMaterialInterface* Replace = UCEAssetCache::IsFoliageLeafSlot(Slots[Slot].MaterialInterface) ? OnLeaves : OnBark;
+		if (Replace) Foliage->SetMaterial(Slot, Replace);
+	}
+	if (UTransformProviderData* Wind = Cache ? Cache->GetFoliageWind() : nullptr) Foliage->SetTransformProvider(Wind);
+	Foliage->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	// As the game's plants: rain and snow get through (the sky capture would take canopies for roofs).
+	Foliage->bHiddenInSceneCapture = true;
+	Foliage->SetupAttachment(RootComponent);
+	FoliageComponents.Add(Foliage);
+	if (bFoliageRegistered) Foliage->RegisterComponent();
+	return Foliage;
+}
+
+void ACECellActor::SetFoliageBare(float Bare)
+{
+	if (FMath::IsNearlyEqual(Bare, FoliageBare)) return;
+	FoliageBare = Bare;
+	RebuildFoliage();
+}
+
+void ACECellActor::SetFoliageCharred(const FFormKey& Reference)
+{
+	bool bChanged = false;
+	for (FFoliagePlacement& Placement : FoliagePlacements)
+	{
+		if (Placement.Reference == Reference && !Placement.bCharred)
+		{
+			Placement.bCharred = true;
+			bChanged = true;
+		}
+	}
+	if (bChanged) RebuildFoliage();
+}
+
+void ACECellActor::RebuildFoliage()
+{
+	// (A cell has a few dozen; instances are cheap to re-add, and each look has its own component.)
+	for (UInstancedSkinnedMeshComponent* Component : FoliageComponents)
+	{
+		if (Component) Component->ClearInstances();
+	}
+	for (const FFoliagePlacement& Placement : FoliagePlacements)
+	{
+		GetFoliageComponent(Placement.Species, Placement.Leaves, GetFoliageLook(Placement))->AddInstance(Placement.World, 0, /*bWorldSpace*/ true);
+	}
 }

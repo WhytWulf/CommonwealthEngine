@@ -1592,6 +1592,67 @@ def make_sky_over():
     save(m)
 
 
+# Leaves gone: put on a foliage species' (Megaplants') leaf slots for the world weather's bare trees (masked, nothing
+# kept: Nanite draws none of those triangles, and they cast no shadow).
+def make_foliage_hidden():
+    m = fresh('M_CE_FoliageHidden', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_MASKED)
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property('two_sided', True)
+    m.set_editor_property('used_with_skeletal_mesh', True)
+    m.set_editor_property('used_with_static_lighting', False)
+    for prop in ('used_with_nanite', 'used_with_instanced_static_meshes', 'used_with_voxels'):
+        try: m.set_editor_property(prop, True)
+        except Exception: pass
+    zero = expr(m, unreal.MaterialExpressionConstant, -300, 0, r=0.0)
+    MEL.connect_material_property(zero, '', unreal.MaterialProperty.MP_OPACITY_MASK)
+    MEL.recompile_material(m)
+    save(m)
+
+
+# Burnt: put on a foliage species' (Megaplants') bark and branch slots once fire weather has set it alight (its leaves
+# get M_CE_FoliageHidden): charcoal, cracked with a faint glow of embers that fades with height.
+def make_foliage_charred():
+    m = fresh('M_CE_FoliageCharred', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_OPAQUE)
+    m.set_editor_property('used_with_skeletal_mesh', True)
+    m.set_editor_property('used_with_static_lighting', False)
+    for prop in ('used_with_nanite', 'used_with_instanced_static_meshes', 'used_with_voxels'):
+        try: m.set_editor_property(prop, True)
+        except Exception: pass
+    pos = expr(m, unreal.MaterialExpressionWorldPosition, -700, 0)
+    obj = expr(m, unreal.MaterialExpressionObjectPositionWS, -700, 150)
+    time = expr(m, unreal.MaterialExpressionTime, -700, 300)
+    code = expr(m, unreal.MaterialExpressionCustom, -350, 0,
+        output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT4,
+        code=r"""float3 p = P / 37.0;
+float n = frac(sin(dot(floor(p), float3(12.9898, 78.233, 37.719))) * 43758.5453);
+float m = frac(sin(dot(floor(p * 3.1), float3(39.346, 11.135, 83.155))) * 24634.6345);
+float crack = step(0.9, n * 0.6 + m * 0.4);
+float low = saturate(1.0 - (P.z - O.z) / 300.0);
+float flicker = 0.6 + 0.4 * sin(T * 3.0 + n * 40.0);
+float glow = crack * low * flicker * 6.0;
+return float4(0.018 + 0.02 * m, glow, 0, 0);""")
+    ins = []
+    for name in ('P', 'O', 'T'):
+        i = unreal.CustomInput(); i.set_editor_property('input_name', name); ins.append(i)
+    code.set_editor_property('inputs', ins)
+    link(pos, '', code, 'P'); link(obj, '', code, 'O'); link(time, '', code, 'T')
+    base = expr(m, unreal.MaterialExpressionComponentMask, 0, -100, r=True, g=False, b=False, a=False)
+    glow = expr(m, unreal.MaterialExpressionComponentMask, 0, 100, r=False, g=True, b=False, a=False)
+    link(code, '', base, ''); link(code, '', glow, '')
+    ember = expr(m, unreal.MaterialExpressionConstant3Vector, 0, 250, constant=unreal.LinearColor(1.0, 0.32, 0.06, 1.0))
+    emis = expr(m, unreal.MaterialExpressionMultiply, 200, 150)
+    link(glow, '', emis, 'A'); link(ember, '', emis, 'B')
+    rough = expr(m, unreal.MaterialExpressionConstant, 200, 0, r=0.95)
+    MEL.connect_material_property(base, '', unreal.MaterialProperty.MP_BASE_COLOR)
+    MEL.connect_material_property(rough, '', unreal.MaterialProperty.MP_ROUGHNESS)
+    MEL.connect_material_property(emis, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 ICE_COLOR = 'float3(0.55, 0.62, 0.68)'
 
 
@@ -2212,6 +2273,8 @@ CALLS = [
     "make_water('M_CE_LodWater', lod=True)",
     'make_sky()',
     'make_sky_over()',
+    'make_foliage_hidden()',
+    'make_foliage_charred()',
     'make_precip()',
     'make_drift()',
     'make_tint_layer()',

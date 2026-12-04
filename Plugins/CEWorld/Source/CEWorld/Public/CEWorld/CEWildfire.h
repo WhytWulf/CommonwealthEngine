@@ -55,7 +55,7 @@ public:
 	int32 NumBurning() const { return Burning.Num(); }
 
 private:
-	void Ignite(const FFormKey& Reference, const FBox& Box);
+	void Ignite(const FFormKey& Reference, const FBox& Box, ACECellActor* Cell);
 	void Extinguish(FCEBurning& Item);
 	void UpdateEmbers(const FVector& Camera, bool bOn);
 
