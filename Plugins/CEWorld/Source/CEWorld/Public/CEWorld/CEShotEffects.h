@@ -3,7 +3,11 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "CEData/FormKey.h"
 #include "CEShotEffects.generated.h"
+
+struct FHitResult;
+class UDecalComponent;
 
 class UStaticMeshComponent;
 class UPointLightComponent;
@@ -12,7 +16,8 @@ class UMaterialInstanceDynamic;
 
 /**
  * What shooting looks like, on each machine for itself (cosmetic; the server's multicasts say what was fired): a
- * round's tracer streaking from the muzzle to where it stopped, the muzzle's flash, a flamer's stream of fire.
+ * round's tracer streaking from the muzzle to where it stopped, the muzzle's flash, a flamer's stream of fire, and
+ * where a round strikes: its mark, sound and puff (the weapon's impact data set, by the surface struck).
  * Pooled: a firefight reuses a handful of components rather than spawning actors.
  */
 UCLASS()
@@ -31,6 +36,15 @@ public:
 	 * it hits; this is how it looks on the way.
 	 */
 	static void Projectile(const UObject* WorldContext, const AActor* Shooter, const FVector& From, const FVector& Velocity, float Gravity, const FString& Model, float Seconds);
+
+	/**
+	 * Server: the impact (IPCT) a round from Weapon makes on what Hit struck: the weapon's impact data set (INAM; else
+	 * the game's BulletImpactSet), its entry for the surface's material. With no collision materials, the surface is
+	 * guessed from the texture it's drawn with (concrete, metal, wood, dirt...). Null: none.
+	 */
+	static FFormKey FindImpact(const UObject* WorldContext, const FFormKey& Weapon, const FHitResult& Hit);
+	/** Each machine: an impact's mark (a decal of its texture set), sound and a puff of dust or sparks, at Where facing Normal. */
+	static void Impact(const UObject* WorldContext, const FVector& Where, const FVector& Normal, const FFormKey& Impact);
 
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
@@ -76,4 +90,29 @@ private:
 	TArray<FFlash> Flashes;
 	TArray<TWeakObjectPtr<UPointLightComponent>> FreeFlashes;
 	TArray<FStream> Streams;
+
+	/** An impact as shown: its decal's material (null: no mark), size range (cm), sound and puff. */
+	struct FImpactLook
+	{
+		TWeakObjectPtr<UMaterialInstanceDynamic> Decal;
+		FVector2f Width = FVector2f(6.f, 9.f), Height = FVector2f(6.f, 9.f);
+		FFormKey Sound;
+		/** 0 none, 1 dust, 2 sparks. */
+		uint8 Puff = 1;
+	};
+	TMap<FFormKey, FImpactLook> ImpactLooks;
+	/** An impact data set's entries: the material's editor ID (lower case) and its impact. */
+	TMap<FFormKey, TArray<TPair<FString, FFormKey>>> ImpactSets;
+	const FImpactLook& LookOf(const FFormKey& Impact);
+	/** The marks, oldest first (no more than ce.Fx.ImpactDecals). */
+	TArray<TWeakObjectPtr<UDecalComponent>> Decals;
+	struct FPuff
+	{
+		TWeakObjectPtr<UNiagaraComponent> Component;
+		double StopAt = 0.0, RemoveAt = 0.0;
+	};
+	TArray<FPuff> Puffs;
+	/** Keeps the decal materials (and their textures) loaded. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMaterialInstanceDynamic>> KeptDecalMaterials;
 };

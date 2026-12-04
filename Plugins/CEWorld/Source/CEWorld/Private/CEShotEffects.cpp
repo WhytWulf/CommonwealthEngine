@@ -1,10 +1,21 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEShotEffects.h"
+#include "Components/DecalComponent.h"
 #include "Components/PointLightComponent.h"
+#include "Engine/HitResult.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/NifFile.h"
+#include "CEData/RecordData.h"
+#include "CEWorld/CEAudio.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldLog.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/PlayerController.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Materials/MaterialInterface.h"
 #include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
@@ -21,6 +32,268 @@ namespace
 	constexpr double FlashSeconds = 0.05;
 	const TCHAR* const TracerMaterialPath = TEXT("/CEWorld/Materials/M_CE_Tracer.M_CE_Tracer");
 	const TCHAR* const FlamerSystemPath = TEXT("/CEWorld/Effects/NS_CE_Flamer.NS_CE_Flamer");
+	const TCHAR* const DecalMaterialPath = TEXT("/CEWorld/Materials/M_CE_Decal.M_CE_Decal");
+	const TCHAR* const DustSystemPath = TEXT("/CEWorld/Effects/NS_CE_ImpactDust.NS_CE_ImpactDust");
+	const TCHAR* const SparksSystemPath = TEXT("/CEWorld/Effects/NS_CE_ImpactSparks.NS_CE_ImpactSparks");
+	TAutoConsoleVariable<int32> CVarImpactDecals(TEXT("ce.Fx.ImpactDecals"), 150, TEXT("Most bullet holes and other impact marks kept (the oldest go first; 0: none)."));
+	TAutoConsoleVariable<float> CVarImpactDecalSeconds(TEXT("ce.Fx.ImpactDecalSeconds"), 300.f, TEXT("Seconds an impact mark stays before it fades."));
+	TAutoConsoleVariable<float> CVarImpactDecalScale(TEXT("ce.Fx.ImpactDecalScale"), 1.f, TEXT("Impact marks' size, times the game's."));
+	TAutoConsoleVariable<float> CVarImpactPuffScale(TEXT("ce.Fx.ImpactPuffScale"), 1.f, TEXT("Impact puffs' (dust, sparks) size."));
+	TAutoConsoleVariable<float> CVarImpactPuffSeconds(TEXT("ce.Fx.ImpactPuffSeconds"), 0.06f, TEXT("How long an impact puff spawns for."));
+	TAutoConsoleVariable<FString> CVarImpactPuffSystem(TEXT("ce.Fx.ImpactPuffSystem"), TEXT(""), TEXT("Debug: the Niagara system impacts puff instead (object path)."));
+	TAutoConsoleVariable<bool> CVarImpactLog(TEXT("ce.Fx.ImpactLog"), false, TEXT("Log each impact: the surface guessed, the impact chosen and what it shows."));
+	TAutoConsoleVariable<FString> CVarImpactSurface(TEXT("ce.Fx.ImpactSurface"), TEXT(""), TEXT("Debug: every impact on this surface (a material editor ID part: Concrete, Metal, Wood, Dirt...)."));
+
+	TSharedPtr<const FCEGameData> ShotData(const UWorld* World, UCEAssetCache** OutCache = nullptr)
+	{
+		UCEWorldSubsystem* WorldData = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		if (OutCache) *OutCache = WorldData ? WorldData->GetAssetCache() : nullptr;
+		FString Error;
+		return WorldData && WorldData->IsGameDataReady() ? WorldData->GetGameData(Error) : nullptr;
+	}
+
+	/**
+	 * What a surface is, by the name of the texture it's drawn with: material editor ID parts to look for, best first
+	 * (an impact set lists the game's root materials, material_stone, material_metal, material_wood, material_dirt..., and
+	 * some of their kinds).
+	 */
+	TArray<FString> SurfaceGuess(const FString& TexturePath, bool bGround)
+	{
+		const FString T = TexturePath.ToLower();
+		auto Any = [&T](std::initializer_list<const TCHAR*> Words) { for (const TCHAR* W : Words) if (T.Contains(W)) return true; return false; };
+		if (Any({ TEXT("glass"), TEXT("window") })) return { TEXT("glass") };
+		if (Any({ TEXT("water") })) return { TEXT("water") };
+		if (Any({ TEXT("metal"), TEXT("steel"), TEXT("iron"), TEXT("rust"), TEXT("car"), TEXT("vehicle"), TEXT("pipe"), TEXT("girder"), TEXT("vault"),
+			TEXT("tin"), TEXT("chrome"), TEXT("locker"), TEXT("container") }))
+		{
+			return { TEXT("metal") };
+		}
+		if (Any({ TEXT("wood"), TEXT("plank"), TEXT("board"), TEXT("bark"), TEXT("tree"), TEXT("log"), TEXT("crate"), TEXT("fence"), TEXT("furniture") }))
+		{
+			return { TEXT("wood") };
+		}
+		if (Any({ TEXT("fabric"), TEXT("cloth"), TEXT("carpet"), TEXT("rug"), TEXT("mattress"), TEXT("couch"), TEXT("sofa"), TEXT("curtain") })) return { TEXT("cloth"), TEXT("fabric") };
+		if (Any({ TEXT("paper"), TEXT("cardboard"), TEXT("book") })) return { TEXT("paper"), TEXT("cloth") };
+		if (Any({ TEXT("plastic") })) return { TEXT("plastic") };
+		if (Any({ TEXT("brick") })) return { TEXT("brick"), TEXT("stone") };
+		if (Any({ TEXT("tile") })) return { TEXT("tile"), TEXT("stone") };
+		if (Any({ TEXT("rock"), TEXT("stone"), TEXT("cliff"), TEXT("boulder"), TEXT("marble") })) return { TEXT("stone") };
+		if (Any({ TEXT("concrete"), TEXT("asphalt"), TEXT("road"), TEXT("sidewalk"), TEXT("pavement"), TEXT("curb"), TEXT("cinder") })) return { TEXT("concrete"), TEXT("stone") };
+		if (Any({ TEXT("dirt"), TEXT("mud"), TEXT("ground"), TEXT("soil"), TEXT("sand"), TEXT("gravel"), TEXT("grass"), TEXT("leaf"), TEXT("leaves"),
+			TEXT("moss"), TEXT("forest"), TEXT("earth"), TEXT("landscape") }))
+		{
+			return { TEXT("dirt") };
+		}
+		return bGround ? TArray<FString>{ TEXT("dirt"), TEXT("stone") } : TArray<FString>{ TEXT("stone") };
+	}
+
+	/** The diffuse texture a component draws with where Hit struck it (a land quad's base one), else none. */
+	UTexture* StruckTexture(const FHitResult& Hit)
+	{
+		UPrimitiveComponent* C = Hit.GetComponent();
+		if (!C) return nullptr;
+		UMaterialInterface* M = nullptr;
+		if (Hit.FaceIndex >= 0)
+		{
+			int32 Section = 0;
+			M = C->GetMaterialFromCollisionFaceIndex(Hit.FaceIndex, Section);
+		}
+		if (!M) M = C->GetMaterial(0);
+		UTexture* Texture = nullptr;
+		if (M && !M->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("Diffuse")), Texture)) M->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("Diffuse0")), Texture);
+		return Texture;
+	}
+}
+
+FFormKey UCEShotEffects::FindImpact(const UObject* WorldContext, const FFormKey& Weapon, const FHitResult& Hit)
+{
+	UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
+	UCEShotEffects* Self = World ? World->GetSubsystem<UCEShotEffects>() : nullptr;
+	UCEAssetCache* Cache = nullptr;
+	const TSharedPtr<const FCEGameData> Data = ShotData(World, &Cache);
+	if (!Self || !Data || !Hit.bBlockingHit) return FFormKey();
+	const FFormDatabase& Db = Data->GetDatabase();
+	FRecordData R;
+	FString Error;
+	FFormKey Set = !Weapon.IsNull() && Db.Read(Weapon, R, Error) && R.Type == CEData::MakeTag("WEAP") ? R.GetFormKey(CEData::MakeTag("INAM")) : FFormKey();
+	if (Set.IsNull())
+	{
+		static FFormKey Default;
+		if (Default.IsNull()) Default = Db.FindByEditorId(CEData::MakeTag("IPDS"), TEXT("BulletImpactSet"));
+		Set = Default;
+	}
+	if (Set.IsNull()) return FFormKey();
+	TArray<TPair<FString, FFormKey>>* Entries = Self->ImpactSets.Find(Set);
+	if (!Entries)
+	{
+		Entries = &Self->ImpactSets.Add(Set);
+		FRecordData S;
+		if (Db.Read(Set, S, Error) && S.Type == CEData::MakeTag("IPDS"))
+		{
+			for (int32 p = 0, n = S.Count(CEData::MakeTag("PNAM")); p < n; ++p)
+			{
+				const TConstArrayView<uint8> Pair = S.Get(CEData::MakeTag("PNAM"), p);
+				if (Pair.Num() < 8) continue;
+				uint32 MatId = 0, ImpactId = 0;
+				FMemory::Memcpy(&MatId, Pair.GetData(), 4);
+				FMemory::Memcpy(&ImpactId, Pair.GetData() + 4, 4);
+				FRecordData M;
+				const FString Name = Db.Read(S.ResolveFormId(MatId), M, Error) ? M.GetString(CEData::MakeTag("EDID")).ToLower() : FString();
+				Entries->Emplace(Name, S.ResolveFormId(ImpactId));
+				if (CVarImpactLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Impact set %s: %s (%s) -> %s"), *Set.ToString(), *Name, *S.ResolveFormId(MatId).ToString(), *S.ResolveFormId(ImpactId).ToString());
+			}
+		}
+	}
+	if (Entries->IsEmpty()) return FFormKey();
+	// The surface.
+	const FString Forced = CVarImpactSurface.GetValueOnGameThread().ToLower();
+	const FString Texture = Cache ? Cache->FindTexturePath(StruckTexture(Hit)) : FString();
+	const bool bGround = Hit.ImpactNormal.Z > 0.7 && Texture.IsEmpty();
+	const TArray<FString> Want = Forced.IsEmpty() ? SurfaceGuess(Texture, bGround) : TArray<FString>{ Forced };
+	const TPair<FString, FFormKey>* Pick = nullptr;
+	for (const FString& W : Want)
+	{
+		// The root material (material_metal), else the shortest kind naming it that isn't a creature's (not
+		// materialactormetal).
+		Pick = Entries->FindByPredicate([&W](const TPair<FString, FFormKey>& E) { return E.Key == TEXT("material_") + W; });
+		for (const TPair<FString, FFormKey>& E : *Entries)
+		{
+			if (Pick && Pick->Key == TEXT("material_") + W) break;
+			if (E.Key.Contains(W) && !E.Key.Contains(TEXT("actor")) && !E.Key.Contains(TEXT("organic")) && (!Pick || E.Key.Len() < Pick->Key.Len())) Pick = &E;
+		}
+		if (Pick) break;
+	}
+	if (!Pick) Pick = Entries->FindByPredicate([](const TPair<FString, FFormKey>& E) { return E.Key == TEXT("material_stone"); });
+	if (!Pick) Pick = &(*Entries)[0];
+	if (CVarImpactLog.GetValueOnGameThread())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Impact: %s on %s (texture %s, wanted %s): %s -> %s"), *Set.ToString(), Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("?"),
+			*Texture, *FString::Join(Want, TEXT("/")), *Pick->Key, *Pick->Value.ToString());
+	}
+	return Pick->Value;
+}
+
+const UCEShotEffects::FImpactLook& UCEShotEffects::LookOf(const FFormKey& Impact)
+{
+	if (const FImpactLook* Known = ImpactLooks.Find(Impact)) return *Known;
+	FImpactLook& L = ImpactLooks.Add(Impact);
+	UCEAssetCache* Cache = nullptr;
+	const TSharedPtr<const FCEGameData> Data = ShotData(GetWorld(), &Cache);
+	if (!Data || !Cache) return L;
+	const FFormDatabase& Db = Data->GetDatabase();
+	FRecordData R;
+	FString Error;
+	if (!Db.Read(Impact, R, Error) || R.Type != CEData::MakeTag("IPCT")) return L;
+	L.Sound = R.GetFormKey(CEData::MakeTag("SNAM"));
+	const FString Model = R.GetString(CEData::MakeTag("MODL")).ToLower();
+	L.Puff = Model.IsEmpty() || Model.Contains(TEXT("water")) || Model.Contains(TEXT("flesh")) || Model.Contains(TEXT("blood")) ? 0
+		: Model.Contains(TEXT("metal")) || Model.Contains(TEXT("spark")) ? 2 : 1;
+	// Decal sizes: the impact's (DODT: min/max width, min/max height), else its texture set's.
+	auto Sizes = [&L](const FRecordData& From)
+	{
+		float V[4] = {};
+		if (!From.Read(CEData::MakeTag("DODT"), 0, V[0]) || !From.Read(CEData::MakeTag("DODT"), 4, V[1]) || !From.Read(CEData::MakeTag("DODT"), 8, V[2])
+			|| !From.Read(CEData::MakeTag("DODT"), 12, V[3]) || V[1] <= 0.f || V[3] <= 0.f) return false;
+		// Game units, then centimetres.
+		L.Width = FVector2f(V[0], V[1]) * 1.4285714f;
+		L.Height = FVector2f(V[2], V[3]) * 1.4285714f;
+		return true;
+	};
+	const bool bSized = Sizes(R);
+	FRecordData Set;
+	if (!Db.Read(R.GetFormKey(CEData::MakeTag("DNAM")), Set, Error) || Set.Type != CEData::MakeTag("TXST")) return L;
+	if (!bSized) Sizes(Set);
+	const FString Diffuse = CEData::TextureDataPath(Set.GetString(CEData::MakeTag("TX00")));
+	const FString Normal = CEData::TextureDataPath(Set.GetString(CEData::MakeTag("TX01")));
+	if (Diffuse.IsEmpty()) return L;
+	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, DecalMaterialPath);
+	if (!Base) return L;
+	if (!Cache->FindTexture(Diffuse) || (!Normal.IsEmpty() && !Cache->FindTexture(Normal)))
+	{
+		FCEAssetLoadStats Stats;
+		Cache->LoadTextures({ Diffuse }, Normal.IsEmpty() ? TArray<FString>() : TArray<FString>{ Normal }, Stats);
+	}
+	UTexture2D* D = Cache->FindTexture(Diffuse);
+	if (!D) return L;
+	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, this);
+	Mid->SetTextureParameterValue(TEXT("Diffuse"), D);
+	if (UTexture2D* N = Normal.IsEmpty() ? nullptr : Cache->FindTexture(Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), N);
+	KeptDecalMaterials.Add(Mid);
+	L.Decal = Mid;
+	if (CVarImpactLog.GetValueOnGameThread())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Impact %s: decal %s (%s, format %s, %dx%d), %.0f-%.0f x %.0f-%.0f cm, sound %s, puff %d"), *Impact.ToString(), *Diffuse, *Normal,
+			GetPixelFormatString(D->GetPixelFormat()), D->GetSizeX(), D->GetSizeY(), L.Width.X, L.Width.Y, L.Height.X, L.Height.Y, *L.Sound.ToString(), L.Puff);
+	}
+	return L;
+}
+
+void UCEShotEffects::Impact(const UObject* WorldContext, const FVector& Where, const FVector& Normal, const FFormKey& Impact)
+{
+	UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
+	UCEShotEffects* Self = World ? World->GetSubsystem<UCEShotEffects>() : nullptr;
+	if (CVarImpactLog.GetValueOnAnyThread()) UE_LOG(LogCEWorld, Log, TEXT("Impact shown: %s at %s"), *Impact.ToString(), *Where.ToCompactString());
+	if (!Self || World->GetNetMode() == NM_DedicatedServer || Impact.IsNull()) return;
+	AActor* H = Self->GetHolder();
+	if (!H) return;
+	const FImpactLook& L = Self->LookOf(Impact);
+	const FVector N = Normal.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+	const double Now = World->GetTimeSeconds();
+	// The mark: projected into the surface (the decal's +X), turned at random about it.
+	const int32 MaxDecals = CVarImpactDecals.GetValueOnGameThread();
+	if (UMaterialInstanceDynamic* Mid = L.Decal.Get(); Mid && MaxDecals > 0)
+	{
+		while (Self->Decals.Num() >= MaxDecals)
+		{
+			if (UDecalComponent* Old = Self->Decals[0].Get()) Old->DestroyComponent();
+			Self->Decals.RemoveAt(0);
+		}
+		UDecalComponent* Decal = NewObject<UDecalComponent>(H);
+		Decal->SetDecalMaterial(Mid);
+		const float Scale = CVarImpactDecalScale.GetValueOnGameThread();
+		const float W = FMath::FRandRange(L.Width.X, L.Width.Y) * Scale, Ht = FMath::FRandRange(L.Height.X, L.Height.Y) * Scale;
+		Decal->DecalSize = FVector(6.0, W * 0.5, Ht * 0.5);
+		Decal->SetFadeScreenSize(0.002f);
+		Decal->SetupAttachment(H->GetRootComponent());
+		const FQuat Facing = FRotationMatrix::MakeFromX(-N).ToQuat() * FQuat(FVector::ForwardVector, FMath::FRandRange(0.0, UE_TWO_PI));
+		Decal->SetWorldLocationAndRotation(Where, Facing);
+		Decal->RegisterComponent();
+		Decal->SetFadeOut(CVarImpactDecalSeconds.GetValueOnGameThread(), 4.f, false);
+		Self->Decals.Add(Decal);
+		if (CVarImpactLog.GetValueOnGameThread())
+		{
+			const APlayerController* PC = World->GetFirstPlayerController();
+			const FVector Eye = PC && PC->PlayerCameraManager ? PC->PlayerCameraManager->GetCameraLocation() : FVector::ZeroVector;
+			UE_LOG(LogCEWorld, Log, TEXT("Impact mark at %s normal %s, %.0f x %.0f cm, %.0f cm from the eye"), *Where.ToCompactString(), *N.ToCompactString(), W, Ht, FVector::Dist(Eye, Where));
+		}
+	}
+	if (!L.Sound.IsNull())
+	{
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(World)) Audio->Play(L.Sound, Where);
+	}
+	// A puff off the surface: a moment's spawning, then it settles.
+	if (L.Puff)
+	{
+		static TWeakObjectPtr<UNiagaraSystem> Dust, Sparks;
+		TWeakObjectPtr<UNiagaraSystem>& Wanted = L.Puff == 2 ? Sparks : Dust;
+		if (!Wanted.IsValid()) Wanted = LoadObject<UNiagaraSystem>(nullptr, L.Puff == 2 ? SparksSystemPath : DustSystemPath);
+		if (!Wanted.IsValid() && CVarImpactLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Warning, TEXT("Impact puff: no %s"), L.Puff == 2 ? SparksSystemPath : DustSystemPath);
+		UNiagaraSystem* Override = nullptr;
+		if (const FString O = CVarImpactPuffSystem.GetValueOnGameThread(); !O.IsEmpty()) Override = LoadObject<UNiagaraSystem>(nullptr, *O);
+		if (UNiagaraSystem* System = Override ? Override : Wanted.Get())
+		{
+			UNiagaraComponent* C = NewObject<UNiagaraComponent>(H);
+			C->SetAsset(System);
+			C->SetAutoDestroy(false);
+			C->SetupAttachment(H->GetRootComponent());
+			C->SetWorldLocationAndRotation(Where + N * 2.0, FRotationMatrix::MakeFromZ(N).Rotator());
+			C->SetWorldScale3D(FVector(CVarImpactPuffScale.GetValueOnGameThread()));
+			C->RegisterComponent();
+			C->Activate(true);
+			Self->Puffs.Add({ C, Now + CVarImpactPuffSeconds.GetValueOnGameThread(), Now + 2.5 });
+			if (CVarImpactLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Impact puff %s at %s: active %d, visible %d"), *System->GetName(), *C->GetComponentLocation().ToCompactString(), C->IsActive() ? 1 : 0, C->IsVisible() ? 1 : 0);
+		}
+	}
 }
 
 void UCEShotEffects::Deinitialize()
@@ -217,6 +490,14 @@ void UCEShotEffects::Tick(float DeltaTime)
 		// The engine's cylinder: 100 cm tall along Z, 100 cm across.
 		Mesh->SetWorldTransform(FTransform(FRotationMatrix::MakeFromZ(Dir).ToQuat(), T.From + Dir * ((A + B) * 0.5), FVector(0.018, 0.018, (B - A) / 100.0)));
 		Mesh->SetVisibility(true);
+	}
+	for (int32 i = Puffs.Num() - 1; i >= 0; --i)
+	{
+		UNiagaraComponent* C = Puffs[i].Component.Get();
+		if (C && Now >= Puffs[i].StopAt && C->IsActive()) C->Deactivate();
+		if (C && Now < Puffs[i].RemoveAt) continue;
+		if (C) C->DestroyComponent();
+		Puffs.RemoveAtSwap(i);
 	}
 	for (int32 i = Flashes.Num() - 1; i >= 0; --i)
 	{

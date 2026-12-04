@@ -212,6 +212,8 @@ public:
 		const TArray<FString>& LinearTextures = {});
 	/** Null if the texture failed to load or was never requested. */
 	UTexture2D* FindTexture(const FString& Path) const;
+	/** The path a loaded texture was loaded from (empty if it isn't one of ours). Slow: a search of them all. */
+	FString FindTexturePath(const UTexture* Texture) const;
 	/** Base material for exterior terrain (M_CE_Landscape). */
 	UMaterialInterface* GetLandscapeMaterial();
 	/**

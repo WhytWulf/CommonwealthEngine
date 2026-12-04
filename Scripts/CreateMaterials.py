@@ -626,6 +626,28 @@ OVERLAY_OPACITY = """float inside = all(UV >= 0) && all(UV <= 1) ? 1 : 0;
 return D.a * Tint.a * inside;"""
 
 
+def make_decal():
+    """M_CE_Decal: impact marks (bullet holes): a deferred decal of a texture set's diffuse (its alpha the mark's
+    shape) and normal."""
+    m = fresh('M_CE_Decal', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('material_domain', unreal.MaterialDomain.MD_DEFERRED_DECAL)
+    m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_TRANSLUCENT)
+    diffuse = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, -200, parameter_name='Diffuse',
+                   texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+    normal = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, 150, parameter_name='Normal',
+                  texture=NORMAL, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+    opacity = expr(m, unreal.MaterialExpressionMultiply, -250, 0)
+    link(diffuse, 'A', opacity, 'A')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -600, 450, parameter_name='Opacity', default_value=1.0), '', opacity, 'B')
+    MEL.connect_material_property(diffuse, 'RGB', unreal.MaterialProperty.MP_BASE_COLOR)
+    MEL.connect_material_property(opacity, '', unreal.MaterialProperty.MP_OPACITY)
+    MEL.connect_material_property(normal, 'RGB', unreal.MaterialProperty.MP_NORMAL)
+    MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -250, 250, r=0.75), '', unreal.MaterialProperty.MP_ROUGHNESS)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 def make_overlay():
     m = fresh('M_CE_Overlay', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_TRANSLUCENT)
@@ -2279,6 +2301,7 @@ CALLS = [
     'make_drift()',
     'make_tint_layer()',
     'make_overlay()',
+    'make_decal()',
     "make_particle('M_CE_Fire', True)",
     "make_particle('M_CE_Smoke', False)",
     "make_membrane('M_CE_Membrane', True)",

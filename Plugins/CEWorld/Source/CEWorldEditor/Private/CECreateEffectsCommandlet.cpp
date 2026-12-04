@@ -382,6 +382,71 @@ namespace
 		return BuildSystem(TEXT("NS_CE_Flamer"), { Smoke, Flames });
 	}
 
+	/**
+	 * Where a round strikes: a puff of dust, or sparks off metal, along local +Z (the component is turned to the
+	 * surface's normal). Spawned for a moment, then left to settle.
+	 */
+	bool BuildImpacts()
+	{
+		FEmitterSpec Dust;
+		Dust.Name = TEXT("Dust");
+		Dust.Rate = 350.f;
+		Dust.Lifetime = { 0.5f, 1.2f };
+		Dust.ColorA = FLinearColor(0.55f, 0.5f, 0.44f, 0.6f);
+		Dust.ColorB = FLinearColor(0.7f, 0.65f, 0.58f, 0.8f);
+		Dust.Size = { 10.f, 22.f };
+		Dust.SphereRadius = 2.f;
+		Dust.Speed = { 60.f, 260.f };
+		Dust.ConeAngle = 35.f;
+		Dust.Lift = -120.f;
+		Dust.Drag = 3.f;
+		Dust.ColorScale = { FLinearColor(1, 1, 1, 1), FLinearColor(1, 1, 1, 0.6f), FLinearColor(1, 1, 1, 0) };
+		Dust.SizeScale = { 1.f, 2.2f, 3.2f };
+		Dust.Material = SmokeMaterial;
+		Dust.bSortByDistance = true;
+		Dust.Bounds = FBox(FVector(-150, -150, -100), FVector(150, 150, 250));
+
+		FEmitterSpec Chips;
+		Chips.Name = TEXT("Chips");
+		Chips.Rate = 250.f;
+		Chips.Lifetime = { 0.3f, 0.7f };
+		Chips.ColorA = FLinearColor(0.2f, 0.18f, 0.15f, 1.f);
+		Chips.ColorB = FLinearColor(0.35f, 0.32f, 0.28f, 1.f);
+		Chips.Size = { 0.6f, 1.4f };
+		Chips.SphereRadius = 1.f;
+		Chips.Speed = { 250.f, 600.f };
+		Chips.ConeAngle = 45.f;
+		Chips.Lift = -980.f;
+		Chips.Drag = 0.5f;
+		Chips.Material = SmokeMaterial;
+		Chips.Bounds = FBox(FVector(-250, -250, -250), FVector(250, 250, 300));
+		if (!BuildSystem(TEXT("NS_CE_ImpactDust"), { Dust, Chips })) return false;
+
+		FEmitterSpec Sparks;
+		Sparks.Name = TEXT("Sparks");
+		Sparks.Rate = 400.f;
+		Sparks.Lifetime = { 0.12f, 0.35f };
+		Sparks.ColorA = FLinearColor(16.f, 8.f, 2.f, 1.f);
+		Sparks.ColorB = FLinearColor(12.f, 5.f, 1.f, 1.f);
+		Sparks.Size = { 0.5f, 1.3f };
+		Sparks.SphereRadius = 1.f;
+		Sparks.Speed = { 400.f, 1000.f };
+		Sparks.ConeAngle = 55.f;
+		Sparks.Lift = -980.f;
+		Sparks.Drag = 1.f;
+		Sparks.ColorScale = { FLinearColor(1, 1, 1, 1), FLinearColor(1, 0.6f, 0.3f, 0.8f), FLinearColor(1, 0.3f, 0.1f, 0) };
+		Sparks.Material = FireMaterial;
+		Sparks.Bounds = FBox(FVector(-300, -300, -300), FVector(300, 300, 300));
+
+		FEmitterSpec Smoke = Dust;
+		Smoke.Name = TEXT("Smoke");
+		Smoke.Rate = 120.f;
+		Smoke.ColorA = FLinearColor(0.5f, 0.49f, 0.47f, 0.35f);
+		Smoke.ColorB = FLinearColor(0.62f, 0.6f, 0.58f, 0.5f);
+		Smoke.Size = { 6.f, 12.f };
+		return BuildSystem(TEXT("NS_CE_ImpactSparks"), { Smoke, Sparks });
+	}
+
 	/** Embers on the wind through a firestorm: a 50 m box of drifting sparks (local +X downwind). */
 	bool BuildEmbers()
 	{
@@ -425,6 +490,6 @@ int32 UCECreateEffectsCommandlet::Main(const FString& Params)
 		}
 		return 0;
 	}
-	const bool bOk = BuildFire() && BuildEmbers() && BuildFlamer();
+	const bool bOk = BuildFire() && BuildEmbers() && BuildFlamer() && BuildImpacts();
 	return bOk ? 0 : 1;
 }

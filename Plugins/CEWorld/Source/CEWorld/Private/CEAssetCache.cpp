@@ -474,6 +474,16 @@ UTexture2D* UCEAssetCache::FindTexture(const FString& Path) const
 	return Found ? Found->Get() : nullptr;
 }
 
+FString UCEAssetCache::FindTexturePath(const UTexture* Texture) const
+{
+	if (!Texture) return FString();
+	for (const TPair<FString, TObjectPtr<UTexture2D>>& T : Textures)
+	{
+		if (T.Value.Get() == Texture) return T.Key;
+	}
+	return FString();
+}
+
 UMaterialInterface* UCEAssetCache::GetBaseMaterial(EVariant Variant)
 {
 	if (BaseMaterials.Num() == 0)

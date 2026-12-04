@@ -6,6 +6,7 @@
 #include "CEFire.h"
 #include "CEDestruction.h"
 #include "CEWorld/CEPrintsSubsystem.h"
+#include "CEWorld/CEShotEffects.h"
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CEWorld/CEAnimInstance.h"
 #include "CECombatSetup.h"
@@ -1588,8 +1589,8 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 	{
 		// Something breakable (a car, a canister): it takes the blow.
 		if (UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this)) Breaking->DamageAt(Hit, Damage, this);
-		// A shot into the ground: a small crater on every machine.
-		if (bGun && Hit.ImpactNormal.Z > 0.5) MulticastShotMark(Hit.ImpactPoint);
+		// Where it struck: its mark, sound and puff (and in the ground, a small crater) on every machine.
+		if (bGun) MulticastShotImpact(Hit.ImpactPoint, Hit.ImpactNormal, UCEShotEffects::FindImpact(this, GetEquippedWeapon(), Hit));
 	}
 }
 
@@ -1616,8 +1617,10 @@ bool ACECharacter::BreakLight(const FHitResult* Hit, FFormKey Light)
 	return true;
 }
 
-void ACECharacter::MulticastShotMark_Implementation(FVector_NetQuantize Where)
+void ACECharacter::MulticastShotImpact_Implementation(FVector_NetQuantize Where, FVector_NetQuantizeNormal Normal, FCEFormRef Impact)
 {
+	UCEShotEffects::Impact(this, Where, Normal, Impact.ToKey());
+	if (Normal.Z <= 0.5) return;
 	FCEPrint Print;
 	Print.Shape = ECEPrintShape::Round;
 	Print.Location = Where;

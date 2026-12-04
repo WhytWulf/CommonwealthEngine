@@ -1130,9 +1130,9 @@ private:
 	void ServerLeaveFurniture();
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastGraphEvent(FName Event);
-	/** A shot that hit the ground (prints: a small crater where it struck). */
+	/** A shot that struck something solid: its impact (IPCT: mark, sound, puff) and, in the ground, a small crater. */
 	UFUNCTION(NetMulticast, Unreliable)
-	void MulticastShotMark(FVector_NetQuantize Where);
+	void MulticastShotImpact(FVector_NetQuantize Where, FVector_NetQuantizeNormal Normal, FCEFormRef Impact);
 	/** Graph events from scripts waiting for the furniture graph (sent the tick after a use starts). */
 	TArray<FName> PendingGraphEvents;
 	FFormKey FurnitureReference;
