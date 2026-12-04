@@ -94,7 +94,8 @@ private:
 	/** An impact as shown: its decal's material (null: no mark), size range (cm), sound and puff. */
 	struct FImpactLook
 	{
-		TWeakObjectPtr<UMaterialInstanceDynamic> Decal;
+		/** One per cell of the texture (a 2x2 sheet of marks unless its decal data says no subtextures); one is picked per mark. */
+		TArray<TWeakObjectPtr<UMaterialInstanceDynamic>, TInlineAllocator<4>> Decals;
 		FVector2f Width = FVector2f(6.f, 9.f), Height = FVector2f(6.f, 9.f);
 		FFormKey Sound;
 		/** 0 none, 1 dust, 2 sparks. */

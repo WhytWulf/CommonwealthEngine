@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEHud.h"
+#include "CECustomMenus.h"
 #include "CEWorld/CEModCrafting.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEWeaponModel.h"
@@ -194,7 +195,8 @@ void FCEHud::UpdateCrosshair(bool bActivate)
 	// The crosshair movie has a clip for every change between states (None_Standard...); hold the settled one.
 	const ACECharacter* Body = Owner.IsValid() ? Cast<ACECharacter>(Owner->GetPawn()) : nullptr;
 	// Down the sights the game shows none (no clip has that name: all hidden).
-	const FString State = bActivate ? TEXT("Activate_Activate") : Body && Body->IsAimingDownSights() ? TEXT("None_None")
+	const bool bMenu = Owner->GetCustomMenus() && Owner->GetCustomMenus()->TakesInput();
+	const FString State = bMenu ? TEXT("None_None") : bActivate ? TEXT("Activate_Activate") : Body && Body->IsAimingDownSights() ? TEXT("None_None")
 		: Body && !Body->GetEquippedWeapon().IsNull() ? TEXT("Standard_Standard") : TEXT("Dot_Dot");
 	if (State == CrosshairState) return;
 	CrosshairState = State;
@@ -225,6 +227,14 @@ bool FCEHud::UpdateRollover()
 	FSwfNode* Widget = Find(TEXT("CenterGroup_mc.RolloverWidget_mc"));
 	ACEPlayerController* PC = Owner.Get();
 	if (!Widget || !PC) return false;
+	// Under a menu (a workbench, barter, a mod's menu) nothing in the world is looked at.
+	if (PC->GetCustomMenus() && PC->GetCustomMenus()->TakesInput())
+	{
+		Widget->SetVisible(false);
+		ShowItemCard(nullptr, FFormKey());
+		PC->RolloverWorkbench = FFormKey();
+		return false;
+	}
 	FVector Eyes;
 	FRotator Look;
 	PC->GetPlayerViewPoint(Eyes, Look);

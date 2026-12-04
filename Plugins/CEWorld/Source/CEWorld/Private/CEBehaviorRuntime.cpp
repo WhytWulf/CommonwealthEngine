@@ -1088,6 +1088,11 @@ FString FCEBehaviorRuntime::DescribeTree() const
 			ChildWeights(R, W);
 			Line += FString::Printf(TEXT(" flags %d weights"), N.BlenderFlags);
 			for (int32 i = 0; i < W.Num(); ++i) Line += FString::Printf(TEXT(" %.2f%s"), W[i], N.Children.IsValidIndex(i) && N.Children[i].BoneWeights.Num() ? TEXT("(bw)") : TEXT(""));
+			if (N.BlenderFlags & BlendParametric)
+			{
+				Line += TEXT(" at");
+				for (const auto& C : N.Children) Line += FString::Printf(TEXT(" %.2f"), C.Weight);
+			}
 		}
 		if (N.Type == EHkbNodeType::Layers)
 		{
@@ -1123,6 +1128,13 @@ FString FCEBehaviorRuntime::DescribeTree() const
 		for (const FRef C : Children) Visit(C, Depth + 1);
 	};
 	Visit({ 0, Graphs[0].Data->Root }, 0);
+	// What the graphs read that nothing sets (they keep their start values).
+	TSet<FName> Unset;
+	for (const FGraph& G : Graphs) for (const FName& V : G.Variables) if (!Written.Contains(V)) Unset.Add(V);
+	TArray<FName> List = Unset.Array();
+	List.Sort(FNameLexicalLess());
+	Out += TEXT("\nNever set:");
+	for (const FName& V : List) Out += TEXT(" ") + V.ToString();
 	return Out;
 }
 

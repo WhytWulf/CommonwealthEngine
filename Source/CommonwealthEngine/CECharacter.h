@@ -1555,6 +1555,8 @@ private:
 	TWeakObjectPtr<ACECharacter> FindForceGreetTarget(const struct FPackageTarget* Target, const FFormKey& Quest) const;
 	void StartForceGreet();
 	float BehaviorYaw = 0.f, BehaviorTurn = 0.f, BehaviorDirection = 0.f, BehaviorLogTime = 0.f;
+	/** The look's turn and pitch rates (degrees a second), damped, for the graphs' look-offset blends (the arms lag a turn). */
+	float BehaviorPitch = 0.f, BehaviorTurnDamped = 0.f, BehaviorPitchDamped = 0.f;
 	/** Walk, jog and run: how fast the actor's forward clips travel (game units / s), and which one it's in. */
 	float GaitSpeeds[3] = { 80.f, 200.f, 370.f };
 	int32 Gait = 0;

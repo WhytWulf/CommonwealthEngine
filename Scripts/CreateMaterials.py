@@ -636,6 +636,14 @@ def make_decal():
                    texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
     normal = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, 150, parameter_name='Normal',
                   texture=NORMAL, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+    # One cell of the texture: the game's decal textures are sheets of 2x2 marks, one picked per mark (SubUV: the
+    # cell's scale in xy, its offset in zw; the whole texture by default).
+    uv = custom(m, -900, 0, 'return UV * Sub.xy + Sub.zw;', ['UV', 'Sub'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+    link(expr(m, unreal.MaterialExpressionTextureCoordinate, -1100, 0), '', uv, 'UV')
+    link(expr(m, unreal.MaterialExpressionVectorParameter, -1100, 150, parameter_name='SubUV',
+              default_value=unreal.LinearColor(1, 1, 0, 0)), 'RGBA', uv, 'Sub')
+    link(uv, '', diffuse, 'UVs')
+    link(uv, '', normal, 'UVs')
     opacity = expr(m, unreal.MaterialExpressionMultiply, -250, 0)
     link(diffuse, 'A', opacity, 'A')
     link(expr(m, unreal.MaterialExpressionScalarParameter, -600, 450, parameter_name='Opacity', default_value=1.0), '', opacity, 'B')

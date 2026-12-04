@@ -79,7 +79,9 @@ namespace
 	TAutoConsoleVariable<bool> CVarLookAt(TEXT("ce.AI.LookAt"), true, TEXT("NPCs turn their heads and eyes to a player near them (the behaviour graph's look-at modifiers)."));
 	TAutoConsoleVariable<float> CVarLookAtRange(TEXT("ce.AI.LookAtRange"), 500.f, TEXT("How near (cm) a player must be for an NPC to look at them."));
 	TAutoConsoleVariable<bool> CVarLookAtLog(TEXT("ce.AI.LookAtLog"), false, TEXT("Log the bones NPCs turn to look at the player (each second)."));
-	TAutoConsoleVariable<float> CVarFirstPersonBob(TEXT("ce.Camera.FirstPersonBob"), 1.f, TEXT("How much the first-person arms bob and sway with the body's chest as it walks and runs (0 = held still at the eye)."));
+	TAutoConsoleVariable<float> CVarLookSway(TEXT("ce.Camera.LookSway"), 0.35f, TEXT("How much the weapon trails the view as it turns (scales the turn rate the graphs' look-offset blends see; 0 = none). Negative flips it."));
+	TAutoConsoleVariable<float> CVarLookSwayDamp(TEXT("ce.Camera.LookSwayDamp"), 6.f, TEXT("How quickly the weapon's trail behind a turn follows the turn rate (per second)."));
+	TAutoConsoleVariable<float> CVarFirstPersonBob(TEXT("ce.Camera.FirstPersonBob"), 0.f, TEXT("How much the first-person arms bob and sway with the body's chest as it walks and runs (0 = held still at the eye)."));
 	TAutoConsoleVariable<float> CVarFallDelay(TEXT("ce.Anim.FallDelay"), 0.3f, TEXT("Seconds off the ground (not jumping) before the graphs are told of a fall."));
 	TAutoConsoleVariable<bool> CVarFirstPersonCameraBone(TEXT("ce.Camera.FirstPersonCameraBone"), true, TEXT("First-person arms follow their rig's Camera node as animations turn it (the view stays put; the arms move)."));
 	TAutoConsoleVariable<bool> CVarFirstPersonFurnitureCamera(TEXT("ce.Camera.FirstPersonFurnitureCamera"), true, TEXT("In furniture only the first person animates, look through the first-person rig's animated Camera node (as the game does)."));
@@ -2041,6 +2043,17 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	const float TurnRate = DeltaSeconds > 0.f ? -FMath::FindDeltaAngleDegrees(BehaviorYaw, Yaw) / DeltaSeconds : 0.f;
 	BehaviorYaw = Yaw;
 	BehaviorTurn = FMath::FInterpTo(BehaviorTurn, FMath::Clamp(TurnRate, -360.f, 360.f), DeltaSeconds, 6.f);
+	// The look's (the aim's pitch too), damped: the weapon trails a turn and settles after it (the graphs' look-offset
+	// blends run -800..800). Positive: turning right, looking down (the game's angles: a right turn plays its
+	// WPNTurnRight additive, the weapon trailing to the left).
+	{
+		const float Pitch = float(FRotator::NormalizeAxis(GetBaseAimRotation().Pitch));
+		const float PitchRate = DeltaSeconds > 0.f ? -FMath::FindDeltaAngleDegrees(BehaviorPitch, Pitch) / DeltaSeconds : 0.f;
+		BehaviorPitch = Pitch;
+		const float Damp = CVarLookSwayDamp.GetValueOnGameThread(), Gain = CVarLookSway.GetValueOnGameThread();
+		BehaviorTurnDamped = FMath::FInterpTo(BehaviorTurnDamped, FMath::Clamp(-TurnRate * Gain, -800.f, 800.f), DeltaSeconds, Damp);
+		BehaviorPitchDamped = FMath::FInterpTo(BehaviorPitchDamped, FMath::Clamp(PitchRate * Gain, -800.f, 800.f), DeltaSeconds, Damp);
+	}
 
 	// Movement-type graphs (relaxed, swimming) have forward clips only: the body turns toward where it's going, and
 	// going backwards it faces forward and plays them in reverse. Standing, it faces the way the player does.
@@ -2079,6 +2092,10 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	B.SetFloat(TEXT("SpeedSmoothed"), SpeedShown);
 	B.SetFloat(TEXT("Direction"), bTurnToTravel ? 0.f : DirectionShown);
 	B.SetFloat(TEXT("TurnDeltaSmoothed"), BehaviorTurn);
+	B.SetFloat(TEXT("TurnDeltaSmoothedDamped"), BehaviorTurnDamped);
+	B.SetFloat(TEXT("PitchDeltaSmoothedDamped"), BehaviorPitchDamped);
+	// The arms' walk-to-run blend (slow walk, walk, run at 0, 50 and 200 units a second).
+	B.SetFloat(TEXT("FirstPersonSpeedSmoothed"), SpeedShown);
 	B.SetFloat(TEXT("AimWobble"), SightsWobble());
 
 	// Events on changes of state, as the game's movement sends them.

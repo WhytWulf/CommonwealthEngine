@@ -634,6 +634,11 @@ public:
 	void jump();
 	/** Degrees from facing the test walk goes (0 forward, 90 right, 180 back). */
 	float AutoWalkDirection = 0.f;
+	/** Turns the view steadily for Seconds (degrees a second; yaw + right, pitch + up), as a mouse would; for testing. */
+	UFUNCTION(Exec)
+	void turn(float Seconds, float YawRate, float PitchRate = 0.f);
+	double AutoTurnUntil = 0.0;
+	FVector2f AutoTurnRate = FVector2f::ZeroVector;
 	/** Shoves the physics object under the crosshair (a hinged gate, a swing) away at Speed cm/s; for testing joints. */
 	UFUNCTION(Exec)
 	void poke(float Speed = 300.f);

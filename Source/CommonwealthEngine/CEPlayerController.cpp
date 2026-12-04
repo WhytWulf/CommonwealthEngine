@@ -1596,9 +1596,22 @@ void ACEPlayerController::walk(float Seconds, float Direction)
 	AutoWalkDirection = Direction;
 }
 
+void ACEPlayerController::turn(float Seconds, float YawRate, float PitchRate)
+{
+	AutoTurnUntil = GetWorld()->GetTimeSeconds() + Seconds;
+	AutoTurnRate = FVector2f(YawRate, PitchRate);
+}
+
 void ACEPlayerController::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (GetWorld()->GetTimeSeconds() < AutoTurnUntil)
+	{
+		FRotator R = GetControlRotation();
+		R.Yaw += AutoTurnRate.X * DeltaSeconds;
+		R.Pitch = FMath::ClampAngle(R.Pitch + AutoTurnRate.Y * DeltaSeconds, -80.f, 80.f);
+		SetControlRotation(R);
+	}
 	if (HasAuthority()) TickContainer();
 	if (APawn* Walker = GetPawn(); Walker && GetWorld()->GetTimeSeconds() < AutoWalkUntil)
 	{

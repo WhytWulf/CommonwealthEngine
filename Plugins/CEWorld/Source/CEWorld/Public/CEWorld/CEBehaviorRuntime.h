@@ -101,9 +101,9 @@ public:
 	 */
 	bool IsGraphActive(const FString& AnyPath) const;
 
-	void SetFloat(FName Variable, float Value) { Values.Add(Variable, Value); if (Follower) Follower->SetFloat(Variable, Value); }
-	void SetInt(FName Variable, int32 Value) { Values.Add(Variable, double(Value)); if (Follower) Follower->SetInt(Variable, Value); }
-	void SetBool(FName Variable, bool bValue) { Values.Add(Variable, bValue ? 1.0 : 0.0); if (Follower) Follower->SetBool(Variable, bValue); }
+	void SetFloat(FName Variable, float Value) { Values.Add(Variable, Value); Written.Add(Variable); if (Follower) Follower->SetFloat(Variable, Value); }
+	void SetInt(FName Variable, int32 Value) { Values.Add(Variable, double(Value)); Written.Add(Variable); if (Follower) Follower->SetInt(Variable, Value); }
+	void SetBool(FName Variable, bool bValue) { Values.Add(Variable, bValue ? 1.0 : 0.0); Written.Add(Variable); if (Follower) Follower->SetBool(Variable, bValue); }
 	/**
 	 * Another graph told what this one is (the player's first-person graph, which the game drives with the same
 	 * variables and events as the body's): each variable set and event sent here goes to it too. Null: none.
@@ -271,6 +271,8 @@ private:
 	uint32 Discontinuities = 0;
 	FString RootPath;
 	TMap<FName, double> Values;
+	/** The variables the game's side has set (the rest keep their graphs' start values): for graphtree. */
+	TSet<FName> Written;
 	TMap<FString, TArray<float>> CharacterBoneWeights;
 	TMap<FString, int32> CharacterProperties;
 	/** A child's bone weights: its own, or the character property it's bound to. */

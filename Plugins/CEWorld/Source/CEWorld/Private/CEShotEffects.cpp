@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEShotEffects.h"
+#include "CEData/MaterialFile.h"
 #include "Components/DecalComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Engine/HitResult.h"
@@ -189,7 +190,9 @@ const UCEShotEffects::FImpactLook& UCEShotEffects::LookOf(const FFormKey& Impact
 	L.Puff = Model.IsEmpty() || Model.Contains(TEXT("water")) || Model.Contains(TEXT("flesh")) || Model.Contains(TEXT("blood")) ? 0
 		: Model.Contains(TEXT("metal")) || Model.Contains(TEXT("spark")) ? 2 : 1;
 	// Decal sizes: the impact's (DODT: min/max width, min/max height), else its texture set's.
-	auto Sizes = [&L](const FRecordData& From)
+	// (Then depth, shininess, parallax scale, passes, and flags at 29: 8 no subtextures.)
+	bool bSubTextures = true;
+	auto Sizes = [&L, &bSubTextures](const FRecordData& From)
 	{
 		float V[4] = {};
 		if (!From.Read(CEData::MakeTag("DODT"), 0, V[0]) || !From.Read(CEData::MakeTag("DODT"), 4, V[1]) || !From.Read(CEData::MakeTag("DODT"), 8, V[2])
@@ -197,33 +200,55 @@ const UCEShotEffects::FImpactLook& UCEShotEffects::LookOf(const FFormKey& Impact
 		// Game units, then centimetres.
 		L.Width = FVector2f(V[0], V[1]) * 1.4285714f;
 		L.Height = FVector2f(V[2], V[3]) * 1.4285714f;
+		uint8 Flags = 0;
+		if (From.Read(CEData::MakeTag("DODT"), 29, Flags)) bSubTextures = (Flags & 0x08) == 0;
 		return true;
 	};
 	const bool bSized = Sizes(R);
 	FRecordData Set;
-	if (!Db.Read(R.GetFormKey(CEData::MakeTag("DNAM")), Set, Error) || Set.Type != CEData::MakeTag("TXST")) return L;
+	auto NoDecal = [&](const TCHAR* Why)
+	{
+		if (CVarImpactLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Impact %s: no mark (%s)"), *Impact.ToString(), Why);
+	};
+	if (!Db.Read(R.GetFormKey(CEData::MakeTag("DNAM")), Set, Error) || Set.Type != CEData::MakeTag("TXST")) { NoDecal(TEXT("no texture set")); return L; }
 	if (!bSized) Sizes(Set);
-	const FString Diffuse = CEData::TextureDataPath(Set.GetString(CEData::MakeTag("TX00")));
-	const FString Normal = CEData::TextureDataPath(Set.GetString(CEData::MakeTag("TX01")));
-	if (Diffuse.IsEmpty()) return L;
+	FString Diffuse = CEData::TextureDataPath(Set.GetString(CEData::MakeTag("TX00")));
+	FString Normal = CEData::TextureDataPath(Set.GetString(CEData::MakeTag("TX01")));
+	// Texture sets that name a material (MNAM, metal's): its textures.
+	if (const FString Material = Set.GetString(CEData::MakeTag("MNAM")); Diffuse.IsEmpty() && !Material.IsEmpty())
+	{
+		TArray64<uint8> Bytes;
+		FMaterialFile File;
+		if (Data->GetVfs().ReadFile(CEData::MaterialDataPath(Material), Bytes, Error) && CEData::ReadMaterialFile(Bytes, File, Error))
+		{
+			Diffuse = File.Diffuse;
+			Normal = File.Normal;
+		}
+	}
+	if (Diffuse.IsEmpty()) { NoDecal(TEXT("no diffuse")); return L; }
 	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, DecalMaterialPath);
-	if (!Base) return L;
+	if (!Base) { NoDecal(TEXT("no decal material")); return L; }
 	if (!Cache->FindTexture(Diffuse) || (!Normal.IsEmpty() && !Cache->FindTexture(Normal)))
 	{
 		FCEAssetLoadStats Stats;
 		Cache->LoadTextures({ Diffuse }, Normal.IsEmpty() ? TArray<FString>() : TArray<FString>{ Normal }, Stats);
 	}
 	UTexture2D* D = Cache->FindTexture(Diffuse);
-	if (!D) return L;
-	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, this);
-	Mid->SetTextureParameterValue(TEXT("Diffuse"), D);
-	if (UTexture2D* N = Normal.IsEmpty() ? nullptr : Cache->FindTexture(Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), N);
-	KeptDecalMaterials.Add(Mid);
-	L.Decal = Mid;
+	if (!D) { NoDecal(*(Diffuse + TEXT(" didn't load"))); return L; }
+	UTexture2D* N = Normal.IsEmpty() ? nullptr : Cache->FindTexture(Normal);
+	for (int32 Cell = 0; Cell < (bSubTextures ? 4 : 1); ++Cell)
+	{
+		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, this);
+		Mid->SetTextureParameterValue(TEXT("Diffuse"), D);
+		if (N) Mid->SetTextureParameterValue(TEXT("Normal"), N);
+		if (bSubTextures) Mid->SetVectorParameterValue(TEXT("SubUV"), FLinearColor(0.5f, 0.5f, 0.5f * (Cell % 2), 0.5f * (Cell / 2)));
+		KeptDecalMaterials.Add(Mid);
+		L.Decals.Add(Mid);
+	}
 	if (CVarImpactLog.GetValueOnGameThread())
 	{
-		UE_LOG(LogCEWorld, Log, TEXT("Impact %s: decal %s (%s, format %s, %dx%d), %.0f-%.0f x %.0f-%.0f cm, sound %s, puff %d"), *Impact.ToString(), *Diffuse, *Normal,
-			GetPixelFormatString(D->GetPixelFormat()), D->GetSizeX(), D->GetSizeY(), L.Width.X, L.Width.Y, L.Height.X, L.Height.Y, *L.Sound.ToString(), L.Puff);
+		UE_LOG(LogCEWorld, Log, TEXT("Impact %s: decal %s (%s, format %s, %dx%d, %d cells), %.0f-%.0f x %.0f-%.0f cm, sound %s, puff %d"), *Impact.ToString(), *Diffuse, *Normal,
+			GetPixelFormatString(D->GetPixelFormat()), D->GetSizeX(), D->GetSizeY(), L.Decals.Num(), L.Width.X, L.Width.Y, L.Height.X, L.Height.Y, *L.Sound.ToString(), L.Puff);
 	}
 	return L;
 }
@@ -241,7 +266,7 @@ void UCEShotEffects::Impact(const UObject* WorldContext, const FVector& Where, c
 	const double Now = World->GetTimeSeconds();
 	// The mark: projected into the surface (the decal's +X), turned at random about it.
 	const int32 MaxDecals = CVarImpactDecals.GetValueOnGameThread();
-	if (UMaterialInstanceDynamic* Mid = L.Decal.Get(); Mid && MaxDecals > 0)
+	if (UMaterialInstanceDynamic* Mid = L.Decals.IsEmpty() ? nullptr : L.Decals[FMath::RandRange(0, L.Decals.Num() - 1)].Get(); Mid && MaxDecals > 0)
 	{
 		while (Self->Decals.Num() >= MaxDecals)
 		{
