@@ -51,14 +51,14 @@ void ACECharacter::RewardTheft(const FFormKey& Item, int32 Count, bool bPickpock
 	FItemRecordInfo Info;
 	if (!CEWorld::ReadItem(*Data, Item, Info)) return;
 	// Its kind's base, and a share of what it's worth; no more than the most one theft gives.
-	const FString Section = bPickpocket ? TEXT("pickpocket.") : TEXT("steal.");
+	const FString IniSection = bPickpocket ? TEXT("pickpocket.") : TEXT("steal.");
 	const FString Kind = bPickpocket ? TEXT("pickpocket") : TEXT("steal");
 	float Base;
-	if (Info.Kind == EItemKind::Ammo) Base = Num(*(Section + TEXT("iexperience") + Kind + TEXT("ammobase")), bPickpocket ? 5.f : 1.f);
-	else if (Info.Kind == EItemKind::Weapon || Info.Kind == EItemKind::Apparel) Base = Num(*(Section + TEXT("iexperience") + Kind + TEXT("weaparmobase")), bPickpocket ? 60.f : 15.f);
-	else Base = Num(*(Section + TEXT("iexperience") + Kind + TEXT("base")), bPickpocket ? 20.f : 5.f);
-	const float Mult = Num(*(Section + TEXT("fvalue") + Kind + TEXT("multiplier")), 0.25f);
-	const float Max = Num(*(Section + TEXT("iexperience") + Kind + TEXT("max")), bPickpocket ? 300.f : 200.f);
+	if (Info.Kind == EItemKind::Ammo) Base = Num(*(IniSection + TEXT("iexperience") + Kind + TEXT("ammobase")), bPickpocket ? 5.f : 1.f);
+	else if (Info.Kind == EItemKind::Weapon || Info.Kind == EItemKind::Apparel) Base = Num(*(IniSection + TEXT("iexperience") + Kind + TEXT("weaparmobase")), bPickpocket ? 60.f : 15.f);
+	else Base = Num(*(IniSection + TEXT("iexperience") + Kind + TEXT("base")), bPickpocket ? 20.f : 5.f);
+	const float Mult = Num(*(IniSection + TEXT("fvalue") + Kind + TEXT("multiplier")), 0.25f);
+	const float Max = Num(*(IniSection + TEXT("iexperience") + Kind + TEXT("max")), bPickpocket ? 300.f : 200.f);
 	const int32 Xp = FMath::RoundToInt(FMath::Min(Max, Base + float(Info.Value) * Count * Mult));
 	if (Xp <= 0) return;
 	UE_LOG(LogCommonwealth, Log, TEXT("Slick Fingers: %s %d %s: %d XP"), bPickpocket ? TEXT("pickpocketed") : TEXT("stole"), Count, *Info.EditorId, Xp);

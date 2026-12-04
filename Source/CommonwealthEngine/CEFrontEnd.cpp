@@ -45,6 +45,7 @@
 
 namespace
 {
+	TAutoConsoleVariable<bool> CVarMenuTiming(TEXT("ce.UI.MenuTiming"), false, TEXT("Log how long each menu takes to build and show, and the menu-open scripts after it."));
 	TAutoConsoleVariable<bool> CVarCharGenBody(TEXT("ce.CharGen.Body"), false, TEXT("Character creation opens on the whole body rather than the face."));
 	const FLinearColor Ink(0.86f, 0.93f, 0.80f);
 	const FLinearColor Dim(0.45f, 0.52f, 0.42f);
@@ -502,6 +503,7 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 		SetInputForMenu(IsMessageBoxOpen());
 		return;
 	}
+	const double BuildStart = FPlatformTime::Seconds();
 	switch (NewScreen)
 	{
 	case EScreen::MainMenu: Widget = BuildMainMenu(); break;
@@ -526,6 +528,7 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	Viewport = View;
 	View->AddViewportWidgetContent(Widget.ToSharedRef(), 20);
 	SetInputForMenu(true);
+	if (CVarMenuTiming.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Menu timing: screen %d built in %.1f ms"), int32(NewScreen), (FPlatformTime::Seconds() - BuildStart) * 1000.0);
 	static const TCHAR* Names[] = { TEXT("none"), TEXT("main menu"), TEXT("character creation"), TEXT("pause menu"), TEXT("multiplayer"), TEXT("settings"), TEXT("pip-boy"), TEXT("terminal"), TEXT("mod settings"), TEXT("load"), TEXT("movie"), TEXT("dialogue"), TEXT("special"), TEXT("container"), TEXT("lockpick"), TEXT("perks"), TEXT("setup") };
 	UE_LOG(LogCommonwealth, Log, TEXT("Front end: %s"), Names[uint8(NewScreen)]);
 }

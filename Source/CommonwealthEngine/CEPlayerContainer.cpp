@@ -4,6 +4,7 @@
 #include "CEPlayerController.h"
 #include "CEWorld/CEAudio.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/ScopeExit.h"
 #include "CECharacter.h"
 #include "CECrime.h"
 #include "CEData/CombatRecords.h"
@@ -212,6 +213,12 @@ void ACEPlayerController::CloseOpenedContainer(const TCHAR* Why)
 void ACEPlayerController::SendContainer()
 {
 	if (OpenedId == 0) return;
+	const double Start = FPlatformTime::Seconds();
+	ON_SCOPE_EXIT
+	{
+		static const IConsoleVariable* Timing = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.UI.MenuTiming"));
+		if (Timing && Timing->GetBool()) UE_LOG(LogCommonwealth, Log, TEXT("Menu timing: container contents sent in %.1f ms"), (FPlatformTime::Seconds() - Start) * 1000.0);
+	};
 	SentContainerRevision = OpenedRevision();
 	const TArray<FCEInventoryItem> Items = OpenedItems();
 	TArray<FCEFormRef> Equipped;

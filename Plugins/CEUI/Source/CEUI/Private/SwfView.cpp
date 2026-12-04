@@ -3,6 +3,8 @@
 
 #include "CEUI/SwfRaster.h"
 #include "Engine/Texture2D.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/ScopeExit.h"
 #include "Rendering/DrawElements.h"
 #include "Styling/SlateBrush.h"
 #include "TextureResource.h"
@@ -11,6 +13,10 @@ namespace CEUI
 {
 	namespace
 	{
+		/** This frame's rasterizing (ce.UI.MenuTiming logs a paint that spent long on it). */
+		double MakeSeconds = 0.0, RasterSeconds = 0.0;
+		int32 MakeCount = 0;
+
 		/** Eighth-octave steps (sixteenth for glyphs) so nearby scales share a texture. */
 		float Quantize(float Scale, float Steps, int32& OutIndex)
 		{
@@ -40,8 +46,12 @@ namespace CEUI
 		{
 			return nullptr;
 		}
+		const double MakeStart = FPlatformTime::Seconds();
+		ON_SCOPE_EXIT { MakeSeconds += FPlatformTime::Seconds() - MakeStart; ++MakeCount; };
 		FSwfImage Image;
-		if (!RasterizeShape(Shape, Raster, Movie, Image, bGlyph, 4096))
+		const bool bRasterized = RasterizeShape(Shape, Raster, Movie, Image, bGlyph, 4096);
+		RasterSeconds += FPlatformTime::Seconds() - MakeStart;
+		if (!bRasterized)
 		{
 			Empty.Add(Hash);
 			return nullptr;
@@ -201,6 +211,19 @@ namespace CEUI
 		{
 			return LayerId;
 		}
+		const double PaintStart = FPlatformTime::Seconds();
+		MakeSeconds = RasterSeconds = 0.0;
+		MakeCount = 0;
+		ON_SCOPE_EXIT
+		{
+			static const IConsoleVariable* Timing = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.UI.MenuTiming"));
+			const double Ms = (FPlatformTime::Seconds() - PaintStart) * 1000.0;
+			if (Timing && Timing->GetBool() && Ms > 5.0)
+			{
+				UE_LOG(LogCEUI, Log, TEXT("Menu timing: %s painted in %.1f ms (%d new textures in %.1f ms, rasterizing %.1f ms; %d cached)"),
+					*Root->GetName(), Ms, MakeCount, MakeSeconds * 1000.0, RasterSeconds * 1000.0, Cache ? Cache->Num() : 0);
+			}
+		};
 		FPaintContext Context{ AllottedGeometry, OutDrawElements, LayerId, AllottedGeometry.Scale, StageToLocal(FVector2f(AllottedGeometry.GetLocalSize())) };
 		FSwfColorTransform Base;
 		Base.Mul = Tint;

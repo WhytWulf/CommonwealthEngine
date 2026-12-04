@@ -1376,7 +1376,10 @@ TOptional<FString> ACEPlayerController::GetMenuValue(const FString& Menu, const 
 
 void ACEPlayerController::ServerMenuOpened_Implementation(const FString& Menu)
 {
+	const double Start = FPlatformTime::Seconds();
 	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->OnMenuOpenClose(Menu, true);
+	static const IConsoleVariable* Timing = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.UI.MenuTiming"));
+	if (Timing && Timing->GetBool()) UE_LOG(LogCommonwealth, Log, TEXT("Menu timing: %s opened: scripts told in %.1f ms"), *Menu, (FPlatformTime::Seconds() - Start) * 1000.0);
 }
 
 void ACEPlayerController::ClientCloseMenu_Implementation(const FString& Menu)

@@ -162,6 +162,8 @@ struct FCEScriptState
 	/** Persistent references whose base has a keyword, by keyword (built on first ask; not saved). */
 	TMap<FFormKey, TArray<FFormKey>> PersistentByKeyword;
 	TArray<FFormKey> PersistentReferences;
+	/** The persistent references that are actors (ACHR): what an actors-only alias (0x40000) searches. */
+	TArray<FFormKey> PersistentActors;
 	/** Persistent references by what they link to (XLKR): what the game keeps as a reference's linked children. */
 	TMap<FFormKey, TArray<FFormKey>> PersistentLinkedTo;
 	bool bPersistentIndex = false;

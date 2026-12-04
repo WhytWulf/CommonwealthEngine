@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameMode.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/ScopeExit.h"
 #include "CECustomMenus.h"
 #include "CESettings.h"
 #include "CELeveling.h"
@@ -1592,6 +1593,12 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 	{
 		return;
 	}
+	const double TimingStart = FPlatformTime::Seconds();
+	ON_SCOPE_EXIT
+	{
+		static const IConsoleVariable* Timing = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.UI.MenuTiming"));
+		if (Timing && Timing->GetBool()) UE_LOG(LogCommonwealth, Log, TEXT("Menu timing: activation took %.1f ms"), (FPlatformTime::Seconds() - TimingStart) * 1000.0);
+	};
 	// Using furniture, E gets up.
 	if (ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr; User && User->IsUsingFurniture())
 	{

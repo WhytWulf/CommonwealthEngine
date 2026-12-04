@@ -889,7 +889,9 @@ TOptional<TArray<FFormKey>> UCEScriptSubsystem::FindCollectionFill(const FFormKe
 		}
 		else
 		{
-			Candidates.Append(State->PersistentReferences);
+			// Actors only (0x40000): not every door, marker and container in the game (KZEB_TeammateScan, refilled
+			// whenever a menu opens, took half a second over 140,000 of them).
+			Candidates.Append((Alias.Flags & 0x40000) ? State->PersistentActors : State->PersistentReferences);
 		}
 	}
 	TArray<FFormKey> Members;
@@ -919,12 +921,15 @@ void UCEScriptSubsystem::EnsurePersistentIndex()
 	TArray<TArray<FFormKey, TInlineAllocator<2>>> Links;
 	Bases.SetNum(State->PersistentReferences.Num());
 	Links.SetNum(State->PersistentReferences.Num());
+	TArray<bool> IsActor;
+	IsActor.SetNumZeroed(State->PersistentReferences.Num());
 	ParallelFor(State->PersistentReferences.Num(), [&](int32 i)
 	{
 		FRecordData R;
 		FString E;
 		if (!Data->GetDatabase().Read(State->PersistentReferences[i], R, E)) return;
 		Bases[i] = R.BaseOverride.IsNull() ? R.GetFormKey(Tag("NAME")) : R.BaseOverride;
+		IsActor[i] = R.Type == Tag("ACHR");
 		for (int32 j = 0; j < R.Count(Tag("XLKR")); ++j)
 		{
 			uint32 Target = 0;
@@ -934,8 +939,9 @@ void UCEScriptSubsystem::EnsurePersistentIndex()
 	for (int32 i = 0; i < Bases.Num(); ++i)
 	{
 		if (!Bases[i].IsNull()) State->PersistentByBase.FindOrAdd(Bases[i]).Add(State->PersistentReferences[i]);
+		if (IsActor[i]) State->PersistentActors.Add(State->PersistentReferences[i]);
 		for (const FFormKey& T : Links[i]) if (!T.IsNull()) State->PersistentLinkedTo.FindOrAdd(T).AddUnique(State->PersistentReferences[i]);
 	}
-	UE_LOG(LogCEWorld, Log, TEXT("Scripts: indexed %d persistent references (%d bases, %d link targets) in %.2f s"), State->PersistentReferences.Num(),
-		State->PersistentByBase.Num(), State->PersistentLinkedTo.Num(), FPlatformTime::Seconds() - Start);
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: indexed %d persistent references (%d actors, %d bases, %d link targets) in %.2f s"), State->PersistentReferences.Num(),
+		State->PersistentActors.Num(), State->PersistentByBase.Num(), State->PersistentLinkedTo.Num(), FPlatformTime::Seconds() - Start);
 }
