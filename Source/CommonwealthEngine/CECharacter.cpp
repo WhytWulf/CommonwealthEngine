@@ -78,7 +78,7 @@ namespace
 	TAutoConsoleVariable<bool> CVarFirstPersonFurnitureCamera(TEXT("ce.Camera.FirstPersonFurnitureCamera"), true, TEXT("In furniture only the first person animates, look through the first-person rig's animated Camera node (as the game does)."));
 	TAutoConsoleVariable<bool> CVarLogOverlays(TEXT("ce.Body.LogOverlays"), false, TEXT("Log each overlay (LooksMenu) drawn on a character."));
 	TAutoConsoleVariable<int32> CVarSkipOverlay(TEXT("ce.Body.SkipOverlay"), -1, TEXT("Debug: leave out the overlay with this index (see ce.Body.LogOverlays)."));
-	TAutoConsoleVariable<bool> CVarFirstPersonLog(TEXT("ce.Camera.FirstPersonLog"), false, TEXT("Log where the first-person arms are placed (each second)."));
+	TAutoConsoleVariable<int32> CVarFirstPersonLog(TEXT("ce.Camera.FirstPersonLog"), 0, TEXT("Log where the first-person arms are placed: 1 each second, 2 the weapon every frame."));
 	TAutoConsoleVariable<bool> CVarDrawBody(TEXT("ce.Player.Body"), true, TEXT("Draw characters' bodies (from their appearance)."));
 	TAutoConsoleVariable<bool> CVarFaceBones(TEXT("ce.Face.Bones"), true, TEXT("Sculpted faces move their face bones (off: the head as modelled). Takes effect when the body is rebuilt."));
 	TAutoConsoleVariable<float> CVarPortraitLight(TEXT("ce.CharGen.Light"), 6.f, TEXT("Character creation: the light on the character (candelas; 0 none)."));
@@ -3439,8 +3439,17 @@ void ACECharacter::PlaceFirstPerson(const FMinimalViewInfo& View)
 			if (Part) Part->SetFirstPersonPrimitiveType((Debug & 4) ? EFirstPersonPrimitiveType::None : EFirstPersonPrimitiveType::FirstPerson);
 		}
 	}
+	// 2: the weapon's place in view every frame (shaking).
+	if (CVarFirstPersonLog.GetValueOnGameThread() == 2 && Arms->DoesSocketExist(TEXT("WEAPON")))
+	{
+		const FTransform W = Arms->GetSocketTransform(TEXT("WEAPON"));
+		const FVector At = View.Rotation.UnrotateVector(W.GetLocation() - View.Location);
+		const FVector Fwd = View.Rotation.UnrotateVector(W.GetUnitAxis(EAxis::Y));
+		UE_LOG(LogCEWorld, Log, TEXT("FPW %.2f %.2f %.2f | %.3f %.3f %.3f | view %s | arms %s"), At.X, At.Y, At.Z, Fwd.X, Fwd.Y, Fwd.Z,
+			*View.Location.ToCompactString(), *View.Rotation.UnrotateVector(Arms->GetComponentLocation() - View.Location).ToCompactString());
+	}
 	static double LastLog = 0.0;
-	if (CVarFirstPersonLog.GetValueOnGameThread() && FPlatformTime::Seconds() - LastLog > 1.0)
+	if (CVarFirstPersonLog.GetValueOnGameThread() == 1 && FPlatformTime::Seconds() - LastLog > 1.0)
 	{
 		LastLog = FPlatformTime::Seconds();
 		const int32 Hand = Arms->GetBoneIndex(TEXT("RArm_Hand"));

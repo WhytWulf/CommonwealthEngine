@@ -5,7 +5,7 @@
 namespace
 {
 	// hkbStateMachineTransitionInfo flags.
-	constexpr int16 TransitionDisabled = 32, TransitionAllowSelfFromAny = 512, TransitionToNestedValid = 8192;
+	constexpr int16 TransitionDisabled = 32, TransitionAllowSelfFromAny = 512, TransitionFromNestedValid = 4096, TransitionToNestedValid = 8192;
 	// hkbBlenderGenerator flags.
 	constexpr int16 BlendSync = 1, BlendParametric = 16, BlendCyclic = 32;
 	constexpr int32 MaxGraphDepth = 64;
@@ -629,6 +629,16 @@ bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
 		{
 			if (T.Flags & TransitionDisabled || EventName(R.Graph, T.Event) != Event || !Condition(T.Condition)) return false;
 			if (bWildcard && T.ToState == N.States[S.State].Id && !(T.Flags & TransitionAllowSelfFromAny)) return false;
+			// Only from one state of the state machine inside this one (sighted idle -> hip idle, sighted auto fire ->
+			// hip auto fire: the same event out of the sighted state, each for its own nested state).
+			if (!bWildcard && (T.Flags & TransitionFromNestedValid))
+			{
+				const int32 Inner = N.States[S.State].Generator;
+				if (Inner == INDEX_NONE || Node({ R.Graph, Inner }).Type != EHkbNodeType::StateMachine) return false;
+				const FHkbNode& InnerNode = Node({ R.Graph, Inner });
+				const int32 InnerState = State({ R.Graph, Inner }).State;
+				if (!InnerNode.States.IsValidIndex(InnerState) || InnerNode.States[InnerState].Id != T.FromNestedState) return false;
+			}
 			return N.States.ContainsByPredicate([&](const FHkbState& St) { return St.Id == T.ToState; });
 		};
 		const FHkbTransition* Fire = N.States[S.State].Transitions.FindByPredicate([&](const FHkbTransition& T) { return Matches(T, false); });
@@ -1114,10 +1124,12 @@ FString FCEBehaviorRuntime::DescribeTransitions() const
 			auto Name = [&](int32 Id) { const FHkbState* St = N.States.FindByPredicate([Id](const FHkbState& X) { return X.Id == Id; }); return St ? St->Name : FString(TEXT("?")); };
 			Out += FString::Printf(TEXT("\n  %s/%s:"), *N.Name, *N.States[S.State].Name);
 			for (const FHkbTransition& T : N.States[S.State].Transitions)
-				Out += FString::Printf(TEXT(" [%s -> %s%s%s]"), *EventName(R.Graph, T.Event).ToString(), *Name(T.ToState), T.Condition.IsEmpty() ? TEXT("") : TEXT(" if "), *T.Condition);
+				Out += FString::Printf(TEXT(" [%s -> %s%s%s%s%s]"), *EventName(R.Graph, T.Event).ToString(), *Name(T.ToState), T.Condition.IsEmpty() ? TEXT("") : TEXT(" if "), *T.Condition,
+					(T.Flags & TransitionFromNestedValid) ? *FString::Printf(TEXT(" from nested %d"), T.FromNestedState) : TEXT(""), T.BlendDuration > 0.f ? *FString::Printf(TEXT(" blend %.2f"), T.BlendDuration) : TEXT(""));
 			Out += TEXT(" | any:");
 			for (const FHkbTransition& T : N.WildcardTransitions)
-				Out += FString::Printf(TEXT(" [%s -> %s%s%s]"), *EventName(R.Graph, T.Event).ToString(), *Name(T.ToState), T.Condition.IsEmpty() ? TEXT("") : TEXT(" if "), *T.Condition);
+				Out += FString::Printf(TEXT(" [%s -> %s%s%s%s%s]"), *EventName(R.Graph, T.Event).ToString(), *Name(T.ToState), T.Condition.IsEmpty() ? TEXT("") : TEXT(" if "), *T.Condition,
+					(T.Flags & TransitionFromNestedValid) ? *FString::Printf(TEXT(" from nested %d"), T.FromNestedState) : TEXT(""), T.BlendDuration > 0.f ? *FString::Printf(TEXT(" blend %.2f"), T.BlendDuration) : TEXT(""));
 		}
 		TArray<FRef> Children;
 		Active(R, Children);
