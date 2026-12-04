@@ -269,6 +269,22 @@ public:
 	 * shapes. Kept. Null when the model isn't one that's grown (or lies down, or is tiny).
 	 */
 	UStaticMesh* GetGrownPlant(uint32 BaseType, const FString& MeshPath, UStaticMesh* Original, uint32 Seed);
+	/**
+	 * Nanite foliage (CEGrownPlants.cpp, ce.Trees.NaniteFoliage): an Unreal plant species (a Megaplants or Procedural
+	 * Vegetation Editor plant in the project: a skeletal mesh with Nanite foliage) of the tree or bush's kind, and OutFit
+	 * (in Original's own space) so it stands where Original stands and is about as tall; Seed picks among species and
+	 * turns it; OutLeaves, other leaves for its leaf slots (none yet). Null when there's no species of that kind (the
+	 * grown plant or the game's model stays).
+	 */
+	class USkeletalMesh* GetFoliageSpecies(uint32 BaseType, const FString& MeshPath, UStaticMesh* Original, uint32 Seed, FTransform& OutFit,
+		UMaterialInterface*& OutLeaves);
+	/** The Dynamic Wind plugin's sway for foliage species (null without the plugin). Kept. */
+	class UTransformProviderData* GetFoliageWind();
+	/** Feeds the weather's wind (direction on the ground, 0..1+ strength) to the Dynamic Wind plugin round Center. */
+	static void UpdateFoliageWind(UWorld* World, const FVector& Center, const FVector2D& Direction, float Strength);
+	/** The foliage species' look over the whole world (Unreal's foliage parameter collection): the Commonwealth's
+	 *  autumn and poor health, wet in the rain. */
+	static void UpdateFoliageLook(UWorld* World, float Wetness);
 	/** Ground grass (CEGroundGrass.cpp): a clump of Unreal-grown blades the size of the grass's model, coloured by
 	 *  its kind; a few variants (Variant) differ in shape and shade. Kept. */
 	UStaticMesh* GetGrassClump(const struct FGrassInfo& Grass, int32 Variant);
@@ -505,6 +521,15 @@ private:
 	/** Grown plants by model path, one per shape; their painted leaf materials by kind and colours; painted bark. */
 	UPROPERTY(Transient)
 	TMap<FString, FCEGrownPlantList> GrownPlants;
+	/** Foliage species found in the project (asset paths by kind, scanned once) and those loaded. */
+	TArray<FSoftObjectPath> FoliageSpecies[5];
+	bool bFoliageScanned = false;
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<class USkeletalMesh>> LoadedFoliage;
+	UPROPERTY(Transient)
+	TObjectPtr<class UTransformProviderData> FoliageWind;
+
+	bool bFoliageWindTried = false;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UMaterialInterface>> GrownLeaves;
 	UPROPERTY(Transient)

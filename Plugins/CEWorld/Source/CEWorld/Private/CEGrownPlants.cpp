@@ -19,12 +19,28 @@
 #include "HAL/IConsoleManager.h"
 #include "Misc/Paths.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "Animation/TransformProviderData.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "Engine/SkeletalMesh.h"
+#include "AssetCompilingManager.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
+#include "Engine/World.h"
+#include "Subsystems/WorldSubsystem.h"
 
 namespace
 {
 	TAutoConsoleVariable<int32> CVarGrown(TEXT("ce.Trees.Grown"), 1,
 		TEXT("Trees and bushes grown in Unreal in place of the game's models: 0 off, 1 around Sanctuary, 2 everywhere. Applies to cells loaded after."));
 	TAutoConsoleVariable<int32> CVarGrownVariants(TEXT("ce.Trees.Variants"), 3, TEXT("Grown shapes per model (references pick one)."));
+	TAutoConsoleVariable<bool> CVarNaniteFoliage(TEXT("ce.Trees.NaniteFoliage"), true,
+		TEXT("Where trees and bushes are grown (ce.Trees.Grown): use Unreal plant species with Nanite foliage (Megaplants, Procedural Vegetation Editor plants) found in the project, where there's one of the kind. Applies to cells loaded after."));
+	TAutoConsoleVariable<float> CVarFoliageSeason(TEXT("ce.Trees.FoliageSeason"), 1.f,
+		TEXT("Foliage species' autumn (Unreal's foliage parameter collection's Season Strength): the Commonwealth's maples turn."));
+	TAutoConsoleVariable<float> CVarFoliageHealth(TEXT("ce.Trees.FoliageHealth"), 1.f,
+		TEXT("Foliage species' health (the collection's Health; 10 lush, lower browner and sicker)."));
+	TAutoConsoleVariable<bool> CVarFoliageLog(TEXT("ce.Trees.FoliageLog"), false, TEXT("Logs the foliage species found and picked."));
 	TAutoConsoleVariable<float> CVarGrownLeaves(TEXT("ce.Trees.LeafDensity"), 1.f, TEXT("Grown plants' leaf cards, times. Applies to plants grown after."));
 
 	enum class EForm : uint8 { Broadleaf, Conifer, Dead, Bush, DeadBush };
@@ -752,4 +768,221 @@ UStaticMesh* UCEAssetCache::GetGrownPlant(uint32 BaseType, const FString& MeshPa
 	UE_LOG(LogCEWorld, Log, TEXT("Grown plant %s (%d of %d): form %d, %.0f cm tall, %d triangles, %d leaf cards"), *MeshPath, Variant + 1, NumVariants,
 		int32(P.Form), H, B.NumTris(), Growth.Cards);
 	return Mesh;
+}
+
+// Nanite foliage species ------------------------------------------------------------------------------------------------
+
+namespace
+{
+	/** A plant species' kind (EForm) by its asset's name and folder; -1 for parts of plants and plants that aren't trees or bushes. */
+	int32 SpeciesKind(const FString& AssetName, const FString& PackagePath)
+	{
+		const FString N = AssetName.ToLower(), P = PackagePath.ToLower();
+		// Parts (twigs, leaves, branches the plants are assembled from), previews, and the ground plants.
+		if (N.StartsWith(TEXT("sk_")) || N.StartsWith(TEXT("skm_")) || P.Contains(TEXT("/instances")) || HasAny(N, { TEXT("twig"), TEXT("leaf_0"),
+			TEXT("tip_cluster"), TEXT("branch"), TEXT("mannequin"), TEXT("viewport"), TEXT("_lod"), TEXT("debug") })) return -1;
+		if (HasAny(N, { TEXT("dead"), TEXT("snag"), TEXT("burnt"), TEXT("bare") })) return int32(EForm::Dead);
+		// Shrubs (a low berry bush is one, though Megaplants call it a plant).
+		if (HasAny(N, { TEXT("shrub"), TEXT("bush"), TEXT("bilberry"), TEXT("heather"), TEXT("lingonberry"), TEXT("huckleberry"), TEXT("blueberry"),
+			TEXT("hazel"), TEXT("hedge"), TEXT("sapling") })) return int32(EForm::Bush);
+		if (HasAny(N, { TEXT("fern"), TEXT("nettle"), TEXT("anemone"), TEXT("balsam"), TEXT("bamboo"), TEXT("tropical"), TEXT("grass"), TEXT("plant_"),
+			TEXT("flower"), TEXT("bracken"), TEXT("weed") })) return -1;
+		if (HasAny(N, { TEXT("pine"), TEXT("spruce"), TEXT("conifer"), TEXT("fir"), TEXT("juniper"), TEXT("cypress"), TEXT("cedar"), TEXT("larch"),
+			TEXT("hemlock") })) return int32(EForm::Conifer);
+		return int32(EForm::Broadleaf);
+	}
+
+	/** Where plant species are looked for: Megaplants (wherever Fab put them), the Procedural Vegetation Editor's plants, our own. */
+	bool IsSpeciesFolder(const FString& PackagePath)
+	{
+		const FString P = PackagePath.ToLower();
+		return HasAny(P, { TEXT("megaplant"), TEXT("/proceduralvegetationeditor/"), TEXT("/ceplants"), TEXT("/pve") });
+	}
+}
+
+USkeletalMesh* UCEAssetCache::GetFoliageSpecies(uint32 BaseType, const FString& MeshPath, UStaticMesh* Original, uint32 Seed, FTransform& OutFit,
+	UMaterialInterface*& OutLeaves)
+{
+	OutLeaves = nullptr;
+	if (!CVarNaniteFoliage.GetValueOnGameThread() || !Original) return nullptr;
+	FProfile P;
+	if (!Classify(BaseType, MeshPath.ToLower(), P)) return nullptr;
+	if (!bFoliageScanned)
+	{
+		bFoliageScanned = true;
+		TArray<FAssetData> Assets;
+		IAssetRegistry::GetChecked().GetAssetsByClass(USkeletalMesh::StaticClass()->GetClassPathName(), Assets, true);
+		for (const FAssetData& Asset : Assets)
+		{
+			const FString Path = Asset.PackagePath.ToString();
+			if (!IsSpeciesFolder(Path)) continue;
+			const int32 Kind = SpeciesKind(Asset.AssetName.ToString(), Path);
+			if (Kind < 0) continue;
+			FoliageSpecies[Kind].Add(Asset.GetSoftObjectPath());
+			UE_LOG(LogCEWorld, Log, TEXT("Foliage species: %s (%s)"), *Asset.GetSoftObjectPath().ToString(),
+				Kind == int32(EForm::Dead) ? TEXT("dead tree") : Kind == int32(EForm::Bush) ? TEXT("bush") : Kind == int32(EForm::Conifer) ? TEXT("conifer") : TEXT("broadleaf"));
+		}
+		// Where Megaplants have a kind, the Procedural Vegetation Editor's sample plants step aside.
+		for (TArray<FSoftObjectPath>& List : FoliageSpecies)
+		{
+			const bool bAnyMegaplant = List.ContainsByPredicate([](const FSoftObjectPath& P) { return P.ToString().Contains(TEXT("megaplant")); });
+			if (bAnyMegaplant) List.RemoveAll([](const FSoftObjectPath& P) { return !P.ToString().Contains(TEXT("megaplant")); });
+		}
+		for (TArray<FSoftObjectPath>& List : FoliageSpecies) List.Sort([](const FSoftObjectPath& A, const FSoftObjectPath& B) { return A.ToString() < B.ToString(); });
+		// All loaded now (the first cell with plants, behind the loading screen), not one by one as cells stream in. In
+		// the editor a loaded mesh is still fetched from the derived data cache (built once by -run=CEWarmFoliage):
+		// waited for here, quick when it's there.
+		const double Start = FPlatformTime::Seconds();
+		TArray<UObject*> Loaded;
+		for (TArray<FSoftObjectPath>& List : FoliageSpecies)
+		{
+			for (const FSoftObjectPath& Path : List)
+			{
+				if (USkeletalMesh* Mesh = Cast<USkeletalMesh>(Path.TryLoad()))
+				{
+					LoadedFoliage.Add(Path.ToString(), Mesh);
+					Loaded.Add(Mesh);
+				}
+			}
+		}
+#if WITH_EDITOR
+		FAssetCompilingManager::Get().FinishCompilationForObjects(Loaded);
+#endif
+		UE_LOG(LogCEWorld, Log, TEXT("Foliage: %d species loaded in %.1f s"), Loaded.Num(), FPlatformTime::Seconds() - Start);
+	}
+	// The kind's species; narrowed to the likeliest where there's a choice: the game's maples (most of its trees, and
+	// saplings) are maples, which turn with the season and poor health; other broadleaves the rest. Brambles and dead
+	// shrubs are berry bushes and heather (which brown with poor health); holly, privet and hedges stay evergreen.
+	const FString Name = FPaths::GetBaseFilename(MeshPath).ToLower();
+	TArray<FSoftObjectPath> Choices = FoliageSpecies[P.Form == EForm::DeadBush ? int32(EForm::Bush) : int32(P.Form)];
+	if (P.Form == EForm::DeadBush && Choices.Num() == 0) Choices = FoliageSpecies[int32(EForm::Dead)];
+	auto Prefer = [&Choices](TFunctionRef<bool(const FString&)> Test)
+	{
+		TArray<FSoftObjectPath> Matching = Choices.FilterByPredicate([&Test](const FSoftObjectPath& S) { return Test(S.GetAssetName().ToLower()); });
+		if (Matching.Num()) Choices = MoveTemp(Matching);
+	};
+	if (P.Form == EForm::Broadleaf)
+	{
+		const bool bMaple = Name.Contains(TEXT("maple")) || Name.Contains(TEXT("sapling"));
+		Prefer([bMaple](const FString& N) { return N.Contains(TEXT("maple")) == bMaple; });
+	}
+	else if (P.Form == EForm::Bush || P.Form == EForm::DeadBush)
+	{
+		const bool bEvergreen = HasAny(Name, { TEXT("holly"), TEXT("privet"), TEXT("hedge"), TEXT("boxwood"), TEXT("juniper") });
+		Prefer([bEvergreen](const FString& N) { return bEvergreen ? HasAny(N, { TEXT("huckleberry"), TEXT("oak") }) : HasAny(N, { TEXT("bilberry"), TEXT("heather"), TEXT("lingonberry") }); });
+	}
+	if (Choices.Num() == 0) return nullptr;
+	// The game's pines are pines and its spruces and cedars spruces, where there are both.
+	if (P.Form == EForm::Conifer)
+	{
+		TArray<FSoftObjectPath> Matching = Choices.FilterByPredicate([&P](const FSoftObjectPath& S)
+		{
+			const FString N = S.GetAssetName().ToLower();
+			return P.bPine ? N.Contains(TEXT("pine")) : (N.Contains(TEXT("spruce")) || N.Contains(TEXT("fir")) || N.Contains(TEXT("cedar")));
+		});
+		if (Matching.Num()) Choices = MoveTemp(Matching);
+	}
+
+	const FBox Bounds = Original->GetBounds().GetBox();
+	const FVector Size = Bounds.GetSize();
+	// As GetGrownPlant: not lying down, not tiny.
+	if (Size.Z < 40.0 || ((P.Form != EForm::Bush && P.Form != EForm::DeadBush) && Size.Z < 0.6 * FMath::Max(Size.X, Size.Y))) return nullptr;
+
+	// Every machine picks the same (the reference's hash), so nothing is sent.
+	FRandomStream Random(int32(Seed ^ 0x5eed5eedu));
+	const FSoftObjectPath& Pick = Choices[Random.RandRange(0, Choices.Num() - 1)];
+	TObjectPtr<USkeletalMesh>& Mesh = LoadedFoliage.FindOrAdd(Pick.ToString());
+	if (!Mesh)
+	{
+		Mesh = Cast<USkeletalMesh>(Pick.TryLoad());
+		if (!Mesh) return nullptr;
+#if WITH_EDITOR
+		if (Mesh->IsCompiling())
+		{
+			// Not built yet (run -run=CEWarmFoliage): the game's own plants until it is, rather than waiting on it.
+			UE_LOG(LogCEWorld, Warning, TEXT("Foliage species %s is still being built; run the CEWarmFoliage commandlet"), *Pick.ToString());
+		}
+#endif
+		UE_LOG(LogCEWorld, Log, TEXT("Foliage species loaded: %s (%s)"), *Pick.ToString(), Mesh->IsNaniteEnabled() ? TEXT("Nanite") : TEXT("not Nanite"));
+	}
+#if WITH_EDITOR
+	if (Mesh->IsCompiling()) return nullptr;
+#endif
+	const FBox Species = Mesh->GetImportedBounds().GetBox();
+	if (!Species.IsValid || Species.GetSize().Z < 1.0) return nullptr;
+	// As tall as the game's (a little varied), standing at its foot: the species' pivot is its trunk's base.
+	const double Scale = FMath::Clamp(Size.Z / Species.GetSize().Z * Random.FRandRange(0.9f, 1.1f), 0.15, 6.0);
+	const double Sink = 8.0 + 0.02 * Size.Z;
+	OutFit = FTransform(FRotator(0.0, Random.FRandRange(0.f, 360.f), 0.0), FVector(0.0, 0.0, Bounds.Min.Z - Species.Min.Z * Scale - Sink), FVector(Scale));
+	if (CVarFoliageLog.GetValueOnGameThread())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Foliage: %s -> %s, scale %.2f"), *MeshPath, *Pick.GetAssetName(), Scale);
+	}
+	return Mesh;
+}
+
+UTransformProviderData* UCEAssetCache::GetFoliageWind()
+{
+	if (!bFoliageWindTried)
+	{
+		bFoliageWindTried = true;
+		// The Dynamic Wind plugin's, found by name (it's optional: without it foliage stands still).
+		if (UClass* Class = FindObject<UClass>(nullptr, TEXT("/Script/DynamicWind.DynamicWindData")))
+		{
+			FoliageWind = NewObject<UTransformProviderData>(this, Class, NAME_None, RF_Transient);
+		}
+		else
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Foliage: the Dynamic Wind plugin isn't enabled; foliage species won't sway"));
+		}
+	}
+	return FoliageWind;
+}
+
+void UCEAssetCache::UpdateFoliageWind(UWorld* World, const FVector& Center, const FVector2D& Direction, float Strength)
+{
+	UClass* Class = World ? FindObject<UClass>(nullptr, TEXT("/Script/DynamicWind.DynamicWindSubsystem")) : nullptr;
+	if (!World || !Class || !Class->IsChildOf(UWorldSubsystem::StaticClass())) return;
+	UWorldSubsystem* Subsystem = World->GetSubsystemBase(TSubclassOf<UWorldSubsystem>(Class));
+	UFunction* Function = Subsystem ? Subsystem->FindFunction(TEXT("UpdateWindParameters")) : nullptr;
+	FStructProperty* Param = Function ? CastField<FStructProperty>(Function->FindPropertyByName(TEXT("Parameters"))) : nullptr;
+	if (!Param) return;
+	// Called by reflection (the plugin is optional); the parameters start as the plugin's defaults.
+	uint8* Buffer = static_cast<uint8*>(FMemory_Alloca_Aligned(Function->ParmsSize, Function->GetMinAlignment()));
+	FMemory::Memzero(Buffer, Function->ParmsSize);
+	for (TFieldIterator<FProperty> It(Function); It && It->HasAnyPropertyFlags(CPF_Parm); ++It) It->InitializeValue_InContainer(Buffer);
+	void* Parameters = Param->ContainerPtrToValuePtr<void>(Buffer);
+	auto SetVector = [&](const TCHAR* Name, const FVector& V)
+	{
+		if (FStructProperty* P = CastField<FStructProperty>(Param->Struct->FindPropertyByName(Name)); P && P->Struct == TBaseStructure<FVector>::Get())
+			*P->ContainerPtrToValuePtr<FVector>(Parameters) = V;
+	};
+	auto SetFloat = [&](const TCHAR* Name, float V)
+	{
+		if (FFloatProperty* P = CastField<FFloatProperty>(Param->Struct->FindPropertyByName(Name))) *P->ContainerPtrToValuePtr<float>(Parameters) = V;
+	};
+	SetVector(TEXT("SimulationCenter"), Center);
+	SetVector(TEXT("WindDirection"), FVector(Direction.X, Direction.Y, 0.0));
+	// Game wind 1 ~ a brisk 15 m/s (the plugin's default); never quite still.
+	SetFloat(TEXT("WindSpeed"), 15.f * FMath::Max(Strength, 0.05f));
+	SetFloat(TEXT("WindAmplitude"), FMath::Clamp(0.15f + Strength, 0.15f, 1.6f));
+	Subsystem->ProcessEvent(Function, Buffer);
+	for (TFieldIterator<FProperty> It(Function); It && It->HasAnyPropertyFlags(CPF_Parm); ++It) It->DestroyValue_InContainer(Buffer);
+}
+
+void UCEAssetCache::UpdateFoliageLook(UWorld* World, float Wetness)
+{
+	if (!World) return;
+	UMaterialParameterCollection* Collection = LoadObject<UMaterialParameterCollection>(nullptr,
+		TEXT("/ProceduralVegetationEditor/SampleAssets/Materials/MaterialFunctions/MPC_GlobalFoliageActor.MPC_GlobalFoliageActor"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	UMaterialParameterCollectionInstance* Instance = Collection ? World->GetParameterCollectionInstance(Collection) : nullptr;
+	if (CVarFoliageLog.GetValueOnGameThread())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Foliage look: collection %s, instance %s, season %.2f, health %.2f, wet %.2f"), Collection ? TEXT("found") : TEXT("missing"),
+			Instance ? TEXT("ok") : TEXT("none"), CVarFoliageSeason.GetValueOnGameThread(), CVarFoliageHealth.GetValueOnGameThread(), Wetness);
+	}
+	if (!Instance) return;
+	Instance->SetScalarParameterValue(TEXT("Season Strength"), CVarFoliageSeason.GetValueOnGameThread());
+	Instance->SetScalarParameterValue(TEXT("Health"), CVarFoliageHealth.GetValueOnGameThread());
+	Instance->SetScalarParameterValue(TEXT("Global Wetness"), FMath::Clamp(Wetness, 0.f, 1.f));
 }

@@ -10,3 +10,5 @@ DerivedDataCache/
 TestData/
 Packaged/
 GameData.ini
+# Fab / Megaplants content (each developer adds it from Fab; licensed, large)
+Content/Megaplant_Library/

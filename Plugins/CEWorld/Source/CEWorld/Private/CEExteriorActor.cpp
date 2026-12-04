@@ -1982,6 +1982,8 @@ void ACEExteriorActor::ApplyWind(const FVector& Camera, const FWeather& Current,
 	WindNow = Direction;
 	WindNowStrength = Strength;
 	SetWind(Direction, Strength, Camera);
+	UCEAssetCache::UpdateFoliageWind(GetWorld(), Camera, Direction, Strength);
+	UCEAssetCache::UpdateFoliageLook(GetWorld(), RainfallNow);
 }
 
 void ACEExteriorActor::ApplySky(const FVector& Camera)

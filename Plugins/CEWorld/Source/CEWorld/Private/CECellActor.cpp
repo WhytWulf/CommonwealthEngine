@@ -34,6 +34,9 @@
 #include "CEData/RenderRecords.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/InstancedSkinnedMeshComponent.h"
+#include "Animation/TransformProviderData.h"
+#include "Engine/SkeletalMesh.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/SkyLightComponent.h"
@@ -932,7 +935,9 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		}
 	}
 	// Batched by mesh, rooms, and water type (placed water meshes are shared by many types).
-	TMap<TTuple<UStaticMesh*, uint64, FFormKey>, UInstancedStaticMeshComponent*> ByMesh;
+	TMap<TTuple<UStaticMesh*, uint64, FFormKey, bool>, UInstancedStaticMeshComponent*> ByMesh;
+	// Nanite foliage species standing in for trees and bushes, one component per species.
+	TMap<TPair<USkeletalMesh*, UMaterialInterface*>, UInstancedSkinnedMeshComponent*> ByFoliage;
 	Animated.Reset();
 	Doors.Reset();
 	TMap<FFormKey, int32> AnimatedByReference;
@@ -963,7 +968,44 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			continue;
 		}
 		UStaticMesh* ItemMesh = Item.MeshPath.IsEmpty() || IsSkippedForDebugging(Item.MeshPath) ? nullptr : Cache->FindMesh(Item.MeshPath);
+		// A Nanite foliage species drawn in its place: the game's model stays, unseen, for collision (and for what asks
+		// whether a tree is there: drifts, fires).
+		bool bFoliageHidden = false;
 		if (ItemMesh && Prep.bGrowPlants && !Item.bIsLight && !Item.bHasLocal)
+		{
+			FTransform Fit;
+			UMaterialInterface* Leaves = nullptr;
+			if (USkeletalMesh* Species = Cache->GetFoliageSpecies(Item.BaseType, Item.MeshPath, ItemMesh, GetTypeHash(Item.Reference), Fit, Leaves))
+			{
+				UInstancedSkinnedMeshComponent*& Foliage = ByFoliage.FindOrAdd({ Species, Leaves });
+				if (!Foliage)
+				{
+					Foliage = NewObject<UInstancedSkinnedMeshComponent>(this);
+					Foliage->SetMobility(EComponentMobility::Static);
+					Foliage->SetSkinnedAsset(Species);
+					// Other leaves (dry ones for brambles): on the species' leaf slots.
+					if (Leaves)
+					{
+						const TArray<FSkeletalMaterial>& Slots = Species->GetMaterials();
+						for (int32 Slot = 0; Slot < Slots.Num(); ++Slot)
+						{
+							const UMaterialInterface* M = Slots[Slot].MaterialInterface;
+							if (M && M->GetName().Contains(TEXT("Foliage"))) Foliage->SetMaterial(Slot, Leaves);
+						}
+					}
+					if (UTransformProviderData* Wind = Cache->GetFoliageWind()) Foliage->SetTransformProvider(Wind);
+					Foliage->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+					// As the game's plants: rain and snow get through (see below).
+					Foliage->bHiddenInSceneCapture = true;
+					Foliage->SetupAttachment(RootComponent);
+					FoliageComponents.Add(Foliage);
+				}
+				Foliage->AddInstance(Fit * World, 0, /*bWorldSpace*/ true);
+				bFoliageHidden = true;
+				++NumGrownPlants;
+			}
+		}
+		if (ItemMesh && Prep.bGrowPlants && !Item.bIsLight && !Item.bHasLocal && !bFoliageHidden)
 		{
 			if (UStaticMesh* Grown = Cache->GetGrownPlant(Item.BaseType, Item.MeshPath, ItemMesh, GetTypeHash(Item.Reference)))
 			{
@@ -995,7 +1037,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			const FBox InstanceBox = Mesh->GetBounds().GetBox().TransformBy(World);
 			const uint64 Rooms = RoomMask(InstanceBox);
 			const FWaterType* PlacedWater = Prep.PlacedWater.Find(Item.WaterType);
-			UInstancedStaticMeshComponent*& Component = ByMesh.FindOrAdd({ Mesh, Rooms, PlacedWater ? Item.WaterType : FFormKey() });
+			UInstancedStaticMeshComponent*& Component = ByMesh.FindOrAdd({ Mesh, Rooms, PlacedWater ? Item.WaterType : FFormKey(), bFoliageHidden });
 			if (!Component)
 			{
 				Component = NewObject<UInstancedStaticMeshComponent>(this);
@@ -1007,6 +1049,11 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 				// Rain and snow get through trees and plants (the sky capture, top down, would take canopies for roofs and
 				// leave bare, blocky patches under every tree).
 				Component->bHiddenInSceneCapture = Cache->IsWindMesh(Mesh);
+				if (bFoliageHidden)
+				{
+					Component->SetHiddenInGame(true);
+					Component->SetCastShadow(false);
+				}
 				if (DebugMeshes != 0)
 				{
 					for (int32 Slot = 0; Slot < Component->GetNumMaterials(); ++Slot)
@@ -1322,6 +1369,10 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		}
 	}
 	for (UStaticMeshComponent* Component : MeshComponents)
+	{
+		Component->RegisterComponent();
+	}
+	for (UInstancedSkinnedMeshComponent* Component : FoliageComponents)
 	{
 		Component->RegisterComponent();
 	}

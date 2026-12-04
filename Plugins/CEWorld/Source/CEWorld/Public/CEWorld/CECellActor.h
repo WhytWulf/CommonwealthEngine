@@ -206,6 +206,9 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> MeshComponents;
+	/** Nanite foliage species drawn for trees and bushes (UCEAssetCache::GetFoliageSpecies), one per species. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UInstancedSkinnedMeshComponent>> FoliageComponents;
 	/** For Describe: the placed items, and which item each component instance came from. */
 	TArray<FCellRenderList::FItem> PlacedItems;
 	TArray<FCellRenderList::FActor> PlacedActors;
