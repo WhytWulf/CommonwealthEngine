@@ -318,7 +318,7 @@ const CEWorld::FCEEquipmentEffects& ACECharacter::GetEquipmentEffects() const
 {
 	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 	uint64 Key = (uint64(uint32(InventoryRevision)) << 32) ^ (Scripts ? Scripts->GetItemModsRevision() : 0) ^ (uint64(GetTypeHash(EquippedWeapon.ToKey())) << 7)
-		^ uint64(GetTypeHash(Appearance.Worn.Num()));
+		^ uint64(GetTypeHash(Appearance.Worn.Num())) ^ (uint64(uint32(PowerArmorConditionRevision)) << 48);
 	// (And the workbench's mods on its weapon, and what it wears.)
 	for (const FCEFormRef& Mod : WeaponMods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey());
 	for (const FCEItemMods& Set : CraftedMods) for (const FCEFormRef& Mod : Set.Mods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey()) + GetTypeHash(Set.Item.ToKey());
@@ -346,6 +346,7 @@ const CEWorld::FCEEquipmentEffects& ACECharacter::GetEquipmentEffects() const
 	{
 		FItemRecordInfo Apparel;
 		if (!CEWorld::ReadItem(*Data, Worn.ToKey(), Apparel) || Apparel.Kind != EItemKind::Apparel) continue;
+		if (IsPowerArmorPieceBroken(Worn.ToKey())) continue; // a broken power armour piece protects nothing
 		CEWorld::ApplyArmorMods(*Data, Apparel, ItemModsOf(Worn.ToKey()));
 		CEWorld::AddEquipmentEffects(*Data, Apparel, *EquipmentCache);
 	}

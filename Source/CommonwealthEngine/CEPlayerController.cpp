@@ -51,6 +51,9 @@
 #include "CECharacter.h"
 #include "CEGameMode.h"
 #include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEDamage.h"
+#include "CEWorld/CEInventory.h"
+#include "CEData/ItemRecords.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "CEWorld/CECellActor.h"
@@ -2807,6 +2810,32 @@ void ACEPlayerController::strike(const FString& Who, const FString& By, int32 Po
 	if (!Body || !Striker) { UE_LOG(LogCommonwealth, Warning, TEXT("strike: no %s or %s"), *Who, *By); return; }
 	UE_LOG(LogCommonwealth, Log, TEXT("strike: %s by %s%s"), *Body->GetScriptReference().ToString(), *Striker->GetScriptReference().ToString(), Power ? TEXT(" (power attack)") : TEXT(""));
 	Striker->DebugMeleeStrike(Body, Power != 0);
+}
+
+void ACEPlayerController::shotat(const FString& Who, const FString& Weapon, int32 Shots, float Height)
+{
+	if (!HasAuthority()) return;
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	const FFormKey Form = Data ? FindItem(*Data, Weapon) : FFormKey();
+	FItemRecordInfo Info;
+	if (!Body || Form.IsNull() || !CEWorld::ReadItem(*Data, Form, Info) || Info.Kind != EItemKind::Weapon) { UE_LOG(LogCommonwealth, Warning, TEXT("shotat: no %s or weapon %s"), *Who, *Weapon); return; }
+	const FVector Feet = Body->GetActorLocation() - FVector(0, 0, Body->GetSimpleCollisionHalfHeight());
+	const FVector Target = Feet + FVector(0, 0, Height);
+	FCEHit Hit;
+	Hit.Damage = CEWorld::WeaponDamageByType(Info);
+	Hit.Weapon = Form;
+	Hit.bHasLine = true;
+	Hit.LineFrom = Target + Body->GetActorForwardVector() * 300.0;
+	Hit.LineTo = Target - Body->GetActorForwardVector() * 50.0;
+	for (int32 i = 0; i < Shots; ++i)
+	{
+		const float Before = Body->GetHealth();
+		Body->TakeHit(Hit, nullptr);
+		UE_LOG(LogCommonwealth, Log, TEXT("shotat: %s with %s: health %.1f -> %.1f"), *Body->GetScriptReference().ToString(), *Info.EditorId, Before, Body->GetHealth());
+	}
 }
 
 void ACEPlayerController::cast(const FString& Spell, const FString& Who)

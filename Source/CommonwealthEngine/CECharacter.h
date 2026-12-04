@@ -1692,6 +1692,24 @@ private:
 public:
 	/** Wearing a power armour frame (the body stands in it). */
 	bool IsInPowerArmor() const;
+	/** A worn power armour piece: its slots (BOD2) and whole health (DATA). */
+	struct FPowerArmorPiece { FFormKey Item; uint32 Slots = 0; float MaxHealth = 0.f; };
+	TArray<FPowerArmorPiece> WornPowerArmorPieces() const;
+	/** What a worn piece's health is kept on: the frame worn, else this one. */
+	FFormKey PowerArmorHolder() const;
+	float PowerArmorPieceHealth(const FPowerArmorPiece& Piece) const;
+	/** A worn piece at no health: no armour from it (the game's broken piece). */
+	bool IsPowerArmorPieceBroken(const FFormKey& Item) const;
+	/**
+	 * A hit on someone in power armour, once its damage to them is known: the struck piece (or, with no place struck,
+	 * every piece) wears down by it, and with Bastion (Bastion.dll) the armour shields them: nothing gets through while
+	 * no piece is broken but what penetrates (its lists' rounds and launchers, a share by tier). The damage left.
+	 */
+	float PowerArmorTakeHit(float HealthDamage, const struct FBodyPartInfo* Part, const struct FItemRecordInfo* Weapon);
+	/** Bastion's Other Damage Shielding: fire, poison, acid and radiation kept out while every piece is over 25%. */
+	bool PowerArmorBlocksDamageType(const FFormKey& Type, const FString& SettingName) const;
+	/** Bumped when a piece breaks or is mended (the equipment effects' cache key). */
+	int32 PowerArmorConditionRevision = 0;
 private:
 	/** R: draw or holster the weapon. */
 	void ToggleWeapon();

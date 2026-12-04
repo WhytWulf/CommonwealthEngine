@@ -204,6 +204,9 @@ public:
 	 *  a power attack if Power, through the whole hit (perks, blocks). */
 	UFUNCTION(Exec)
 	void strike(const FString& Who, const FString& By, int32 Power = 0);
+	/** Test: Shots rounds of Weapon (form or editor ID) at Who from 3 m in front, Height cm above its feet (no shooter). */
+	UFUNCTION(Exec)
+	void shotat(const FString& Who, const FString& Weapon, int32 Shots = 1, float Height = 120.f);
 	/** Debug: the player's next hit lands as a critical (until VATS gives one). */
 	UFUNCTION(Exec)
 	void crit();

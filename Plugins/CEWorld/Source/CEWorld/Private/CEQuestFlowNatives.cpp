@@ -855,3 +855,16 @@ void UCEScriptSubsystem::SwitchPowerArmor(const FFormKey& Me, const FFormKey& Fr
 	InArmor.Add(Me, Frame);
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s into power armor %s (%d pieces, frame armour %s)"), *Me.ToString(), *Frame.ToString(), Pieces.Num(), *FrameArmor.FindRef(Me).ToString());
 }
+
+float UCEScriptSubsystem::GetPowerArmorPieceHealth(const FFormKey& Holder, const FFormKey& Piece, float Max) const
+{
+	// (Under the holder's values, keyed by the piece: an armour form is never an actor value.)
+	const TMap<FFormKey, float>* Held = State ? State->Values.Find(Holder) : nullptr;
+	const float* Health = Held ? Held->Find(Piece) : nullptr;
+	return Health ? FMath::Min(*Health, Max) : Max;
+}
+
+void UCEScriptSubsystem::SetPowerArmorPieceHealth(const FFormKey& Holder, const FFormKey& Piece, float Health)
+{
+	if (State && !Holder.IsNull() && !Piece.IsNull()) State->Values.FindOrAdd(Holder).Add(Piece, FMath::Max(0.f, Health));
+}

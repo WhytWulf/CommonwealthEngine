@@ -550,6 +550,10 @@ public:
 	 * world), or out of the one it's in (Frame null: the pieces back in it, standing where the actor is). Script state, so saved.
 	 */
 	void SwitchPowerArmor(const FFormKey& Actor, const FFormKey& Frame);
+	/** A power armour piece's health, kept on what holds it (its frame, or the actor wearing it without one): Max if
+	 *  it's never been hurt. Script state, so saved. */
+	float GetPowerArmorPieceHealth(const FFormKey& Holder, const FFormKey& Piece, float Max) const;
+	void SetPowerArmorPieceHealth(const FFormKey& Holder, const FFormKey& Piece, float Health);
 	/** The frame (FURN reference) an actor is in; null if none. */
 	FFormKey PowerArmorOf(const FFormKey& Actor) const;
 	/** The frame armour (ARMO, isPowerArmorFrame) a frame furniture base is worn as. */

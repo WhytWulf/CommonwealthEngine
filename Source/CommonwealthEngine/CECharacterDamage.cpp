@@ -332,6 +332,8 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 		// This one's perks on the type (Mod Typed Incoming Weapon Damage, tabs: the attacker, the weapon, the type).
 		const FFormKey TypedIncomingTabs[] = { Attacker, Hit.Weapon, Type.Type };
 		Through = FMath::Max(0.f, ApplyPerks(EpTypedIncomingDamage, Through, TypedIncomingTabs));
+		// Power armour keeping a type out entirely (Bastion's Other Damage Shielding).
+		if (Through > 0.f && PowerArmorBlocksDamageType(Type.Type, N)) Through = 0.f;
 		// Radiation gives a player rads; others (who keep none) lose health to it.
 		if (Type.bRadiation && !IsNpc()) RadsTaken += Through; else HealthDamage += Through;
 		if (DamageLog()) Detail += FString::Printf(TEXT(" %s %.1f vs %.0f -> %.1f;"), *N, Dealt, Resist, Through);
@@ -339,6 +341,13 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 	// This one's perks (Mod Incoming Weapon Damage, tabs: the attacker, the weapon; explosions their own).
 	if (HealthDamage > 0.f) HealthDamage = FMath::Max(0.f, ApplyPerks(uint8(EPerkEntryPoint::ModIncomingWeaponDamage), HealthDamage, IncomingTabs));
 	if (Hit.bExplosion && HealthDamage > 0.f) HealthDamage = FMath::Max(0.f, ApplyPerks(EpIncomingExplosionDamage, HealthDamage, IncomingTabs));
+	// Power armour: the piece struck wears down; Bastion's shielding.
+	{
+		// (Penetration goes by the weapon fired even with no one firing it: a trap's, a test's.)
+		FItemRecordInfo Fired;
+		const FItemRecordInfo* ByWeapon = bWeapon ? &Weapon : Data && !Hit.Weapon.IsNull() && CEWorld::ReadItem(*Data, Hit.Weapon, Fired) && Fired.Kind == EItemKind::Weapon ? &Fired : nullptr;
+		HealthDamage = PowerArmorTakeHit(HealthDamage, Part, ByWeapon);
+	}
 	if (DamageLog())
 	{
 		UE_LOG(LogCEWorld, Log, TEXT("Combat %s: struck by %s with %s: %.1f base x%.2f (%s)%s%s -> %.1f health, %.1f rads"), *Me.ToString(),
