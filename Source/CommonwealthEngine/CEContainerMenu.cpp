@@ -230,15 +230,10 @@ void FCEFrontEnd::RefreshContainer()
 	if (FSwfNode* Header = MenuClip->Find(TEXT("PlayerInventory_mc.PlayerListHeader.textField"))) Header->SetText(TEXT("$INVENTORY"));
 	if (FSwfNode* Header = MenuClip->Find(TEXT("ContainerInventory_mc.ContainerListHeader.textField"))) Header->SetText(LootName);
 	// The player's carry weight and caps under their list.
-	float Weight = 0.f;
-	if (Body)
+	if (FSwfNode* W = MenuClip->Find(TEXT("PlayerInventory_mc.PlayerWeight_tf")))
 	{
-		for (const FCEInventoryItem& Entry : Body->GetInventory())
-		{
-			if (const FItemRecordInfo* Item = ItemInfo(Entry.Item.ToKey())) Weight += Item->Weight * Entry.Count;
-		}
+		W->SetText(Body ? FString::Printf(TEXT("%.0f/%.0f"), Body->GetCarriedWeight(), Body->GetCarryCapacity()) : FString());
 	}
-	if (FSwfNode* W = MenuClip->Find(TEXT("PlayerInventory_mc.PlayerWeight_tf"))) W->SetText(FString::Printf(TEXT("%.0f/200"), Weight));
 	if (FSwfNode* C = MenuClip->Find(TEXT("PlayerInventory_mc.PlayerCaps_tf"))) C->SetText(FString::FromInt(Body ? CEWorld::InventoryCount(Body->GetInventory(), LootCaps) : 0));
 
 	// The item card for what's picked out.

@@ -2,6 +2,7 @@
 // Action points, and a scope's sway: holding breath steadies it at the cost of AP.
 
 #include "CECharacter.h"
+#include "CEPlayerController.h"
 #include "CECombatSetup.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -45,6 +46,16 @@ void ACECharacter::SprintPressed()
 	// On the sights, Shift holds the breath instead (not with none left).
 	if (bScopeAimed && ActionPoints > 0.f && GetWorld()->GetTimeSeconds() >= OutOfBreathUntil) { bHoldingBreath = true; return; }
 	if (ActionPoints == 0.f) return; // too tired to sprint
+	// Carrying too much: no sprinting (said each time it's tried, as the game does).
+	if (bOverEncumbered)
+	{
+		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		const FString Text = Scripts ? Scripts->GetGameSettingString(TEXT("sOverEncumbered")) : FString();
+		if (ACEPlayerController* PC = Cast<ACEPlayerController>(GetController()))
+		{
+			PC->ClientNotification(Text.IsEmpty() || Text == TEXT("?") ? TEXT("You are carrying too much to be able to run.") : Text);
+		}
+	}
 	SetSprint(true);
 }
 

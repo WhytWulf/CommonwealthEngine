@@ -236,6 +236,11 @@ void ACEPlayerController::SendContainer()
 		if (!Given.IsEmpty()) Name = Given;
 	}
 	if (Name.IsEmpty()) Name = TEXT("$CONTAINER");
+	// A companion's: what they carry of what they can, by their name (the game's companion transfer shows it).
+	if (Body && !Body->IsDead() && !bOpenedPickpocket && Body->IsPlayerCompanion())
+	{
+		Name += FString::Printf(TEXT("  %.0f/%.0f"), Body->GetCarriedWeight(), Body->GetCarryCapacity());
+	}
 	// Someone else's: the menu says Steal (in red) rather than Take.
 	const bool bOwned = bOpenedPickpocket || (!Body && Data && CECrime::IsStealing(GetWorld(), *Data, OpenedBox));
 	// Pickpocketing: each thing's chance (all of its stack), beside it.

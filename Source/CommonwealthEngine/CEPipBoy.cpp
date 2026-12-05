@@ -468,24 +468,16 @@ void FCEFrontEnd::RefreshPipBoy()
 	}
 
 	// Totals for the bottom bar.
-	float Weight = 0.f;
-	if (Body)
-	{
-		for (const FCEInventoryItem& Entry : Body->GetInventory())
-		{
-			if (const FItemRecordInfo* Item = ItemInfo(Entry.Item.ToKey())) Weight += Item->Weight * Entry.Count;
-		}
-	}
 	if (FSwfNode* Bottom = PipRoot->Find(TEXT("Menu_mc.BottomBar_mc.Info_mc")))
 	{
 		const TCHAR* Label = PipTab == EPipTab::Stat ? TEXT("StatsPage") : PipTab == EPipTab::Inv ? Categories[FMath::Clamp(PipSubTab[1], 0, 5)].BottomLabel : TEXT("DataPage");
 		Bottom->GotoLabel(Label);
 		auto Set = [Bottom](const TCHAR* Name, const FString& Text) { if (FSwfNode* F = Bottom->GetChild(Name)) F->SetText(Text); };
-		// Health and level are the character's (as the HUD shows them); AP isn't used yet: full.
+		// Health, level, AP and carry weight are the character's (as the HUD shows them).
 		Set(TEXT("HP_tf"), Body ? FString::Printf(TEXT("HP %d/%d"), FMath::CeilToInt(Body->GetHealth()), FMath::RoundToInt(Body->GetHealthMax())) : FString(TEXT("HP 100/100")));
 		Set(TEXT("LVL_tf"), FString::Printf(TEXT("LEVEL %d"), Body ? Body->GetProgression().Level : 1));
-		Set(TEXT("AP_tf"), TEXT("AP 70/70"));
-		Set(TEXT("Weight_tf"), FString::Printf(TEXT("%.0f/200"), Weight));
+		Set(TEXT("AP_tf"), Body ? FString::Printf(TEXT("AP %d/%d"), FMath::FloorToInt(Body->GetActionPoints()), FMath::RoundToInt(Body->GetActionPointsMax())) : FString(TEXT("AP 70/70")));
+		Set(TEXT("Weight_tf"), Body ? FString::Printf(TEXT("%.0f/%.0f"), Body->GetCarriedWeight(), Body->GetCarryCapacity()) : FString(TEXT("0/200")));
 		Set(TEXT("Caps_tf"), FString::FromInt(Body ? CEWorld::InventoryCount(Body->GetInventory(), Caps) : 0));
 		const ACEGameState* State = Owner.IsValid() && Owner->GetWorld() ? Owner->GetWorld()->GetGameState<ACEGameState>() : nullptr;
 		const float Hour = State ? State->GetGameHour() : 10.f;

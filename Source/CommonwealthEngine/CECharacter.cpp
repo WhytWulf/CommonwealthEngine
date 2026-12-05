@@ -376,6 +376,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 	}
 	if (Controller && IsLocallyControlled()) TickAttackInput(Now);
 	if (Controller && IsLocallyControlled() && !IsNpc()) TickActionPoints(DeltaSeconds);
+	if (!IsNpc() && (HasAuthority() || IsLocallyControlled()) && GetWorld()->GetTimeSeconds() >= NextEncumbranceCheck) TickEncumbrance();
 	if (HasAuthority() && NpcBlockUntil >= 0.0) TickNpcBlock(GetWorld()->GetTimeSeconds());
 	TickWeaponHandling(Now);
 	if (Controller && IsLocallyControlled() && !bDead)
@@ -3900,10 +3901,11 @@ void ACECharacter::LoadMovementSpeeds(const FCEGameData& Data)
 	};
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	const bool bSprintingNow = Move->MaxWalkSpeed > RunCm + 1.f;
+	WalkCm = DefaultWalkCm = Forward(0x0A02B9, 1, WalkCm);
 	RunCm = DefaultRunCm = Forward(0x0A02B9, 2, WalkSpeed);
 	SprintCm = DefaultSprintCm = FMath::Max(Forward(0x0A02B9, 3, SprintSpeed), RunCm);
 	Move->MaxWalkSpeedCrouched = DefaultSneakCm = Forward(0x018A58, 2, SneakSpeed);
-	Move->MaxWalkSpeed = bSprintingNow ? SprintCm : RunCm;
+	Move->MaxWalkSpeed = GaitCm(bSprintingNow);
 	ShownMoveState = MIN_int32; // the graph's tag is looked at afresh
 }
 
@@ -3932,15 +3934,17 @@ void ACECharacter::ApplyMovementState(int32 State, const FCEBehaviorRuntime* Gra
 		{
 			RunCm = Type->Run;
 			SprintCm = FMath::Max(Type->Sprint, Type->Run);
+			WalkCm = Type->Walk > 10.f ? FMath::Min(Type->Walk, Type->Run) : DefaultWalkCm;
 		}
 	}
 	else
 	{
 		RunCm = DefaultRunCm;
 		SprintCm = DefaultSprintCm;
+		WalkCm = DefaultWalkCm;
 		Move->MaxWalkSpeedCrouched = DefaultSneakCm;
 	}
-	Move->MaxWalkSpeed = bSprintingNow ? SprintCm : RunCm;
+	Move->MaxWalkSpeed = GaitCm(bSprintingNow);
 	const FString Name = Type ? Type->EditorId : FString(TEXT("default"));
 	if (Name != ShownMoveType && !IsNpc())
 	{
@@ -3954,7 +3958,7 @@ void ACECharacter::SetSprint(bool bOn)
 {
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	if (bOn && Move->bWantsToCrouch) UnCrouch(); // sprinting stands up, as in the game
-	Move->MaxWalkSpeed = bOn ? SprintCm : RunCm;
+	Move->MaxWalkSpeed = GaitCm(bOn);
 	Move->MaxFlySpeed = bOn ? FlySprintSpeed : FlySpeed;
 	Move->MaxSwimSpeed = bOn ? SwimSprintSpeed : SwimSpeed;
 }

@@ -540,12 +540,7 @@ void ACEPlayerController::RefreshBarterMenu()
 
 	const int32 Delta = BarterDelta();
 	const int32 PlayerCaps = CEWorld::InventoryCount(Me->GetInventory(), BarterCaps);
-	float Weight = 0.f;
-	for (const FCEInventoryItem& Entry : Me->GetInventory())
-	{
-		FItemRecordInfo Info;
-		if (CEWorld::ReadItem(*Data, Entry.Item.ToKey(), Info)) Weight += Info.Weight * Entry.Count;
-	}
+	const float Weight = Me->GetCarriedWeight();
 	auto Call = [&Vm, &Root](const TCHAR* Function, TArrayView<const FValue> Args)
 	{
 		Vm.CallMethod(Root, Function, Args, true);
@@ -553,7 +548,7 @@ void ACEPlayerController::RefreshBarterMenu()
 	};
 	const FValue Info[] = { FValue::String(BarterVendorName), FValue::Number(0) };
 	Call(TEXT("SetContainerInfo"), Info);
-	const FValue PlayerSide[] = { FValue::Bool(false), FValue::Number(FMath::RoundToInt(Weight)), FValue::Number(200), FValue::Number(PlayerCaps), FValue::Number(Delta) };
+	const FValue PlayerSide[] = { FValue::Bool(false), FValue::Number(FMath::RoundToInt(Weight)), FValue::Number(FMath::RoundToInt(Me->GetCarryCapacity())), FValue::Number(PlayerCaps), FValue::Number(Delta) };
 	Call(TEXT("UpdateEncumbranceAndCaps"), PlayerSide);
 	const FValue VendorSide[] = { FValue::Bool(true), FValue::Number(0), FValue::Number(0), FValue::Number(BarterVendorCaps), FValue::Number(-Delta) };
 	Call(TEXT("UpdateEncumbranceAndCaps"), VendorSide);

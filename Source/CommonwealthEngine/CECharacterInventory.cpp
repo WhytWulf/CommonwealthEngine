@@ -23,6 +23,7 @@
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "Components/CapsuleComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "CEWorld/CEWorkshop.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 
@@ -546,5 +547,57 @@ void ACECharacter::SetOutfit(const FFormKey& Outfit)
 	{
 		if (!Inventory.ContainsByPredicate([&Item](const FCEInventoryItem& I) { return I.Item.ToKey() == Item; })) AddItem(Item, 1);
 		EquipItem(Item);
+	}
+}
+
+float ACECharacter::GetCarriedWeight() const
+{
+	const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+	if (!Data) return 0.f;
+	float Weight = 0.f;
+	for (const FCEInventoryItem& Entry : Inventory)
+	{
+		const FFormKey Form = Entry.Item.ToKey();
+		float* Each = ItemWeights.Find(Form);
+		if (!Each)
+		{
+			FItemRecordInfo Info;
+			Each = &ItemWeights.Add(Form, CEWorld::ReadItem(*Data, Form, Info) ? FMath::Max(0.f, Info.Weight) : 0.f);
+		}
+		Weight += *Each * Entry.Count;
+	}
+	return Weight;
+}
+
+float ACECharacter::GetCarryCapacity() const
+{
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	const float Base = Scripts ? Scripts->GetGameSettingFloat(TEXT("fAVDCarryWeightBase"), 200.f) : 200.f;
+	const float Mult = Scripts ? Scripts->GetGameSettingFloat(TEXT("fAVDCarryWeightMult"), 10.f) : 10.f;
+	const float Strength = CombatValue(FFormKey(FName(TEXT("Fallout4.esm")), 0x2C2));
+	// (CombatValue of CarryWeight itself: what's been added to it, over its base.)
+	const FFormKey CarryWeight(FName(TEXT("Fallout4.esm")), 0x2DC);
+	const float Added = Scripts ? Scripts->GetActorValue(GetScriptReference(), CarryWeight) - Scripts->GetActorBaseValue(GetScriptReference(), CarryWeight) : 0.f;
+	return FMath::Max(0.f, Base + Mult * Strength + Added + GetEquipmentEffects().ValueOf(CarryWeight));
+}
+
+void ACECharacter::TickEncumbrance()
+{
+	NextEncumbranceCheck = GetWorld()->GetTimeSeconds() + 0.5;
+	const bool bOver = GetCarriedWeight() > GetCarryCapacity();
+	if (bOver == bOverEncumbered) return;
+	bOverEncumbered = bOver;
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	Move->MaxWalkSpeed = GaitCm(Move->MaxWalkSpeed > RunCm + 1.f || bSprintHeld);
+	UE_LOG(LogCommonwealth, Log, TEXT("Carry weight: %.0f / %.0f: %s"), GetCarriedWeight(), GetCarryCapacity(), bOver ? TEXT("over-encumbered") : TEXT("can run again"));
+	// Told once, as it happens (the server tells the owner).
+	if (bOver && HasAuthority())
+	{
+		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		const FString Text = Scripts ? Scripts->GetGameSettingString(TEXT("sOverEncumbered")) : FString();
+		if (ACEPlayerController* PC = Cast<ACEPlayerController>(GetController()))
+		{
+			PC->ClientNotification(Text.IsEmpty() || Text == TEXT("?") ? TEXT("You are carrying too much to be able to run.") : Text);
+		}
 	}
 }

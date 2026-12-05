@@ -1605,8 +1605,9 @@ void ACEPlayerController::sprint(int32 On)
 	if (!Body) return;
 	if (On == 1) Body->SprintPressed();
 	else if (On == 0) Body->SprintReleased();
-	UE_LOG(LogCommonwealth, Log, TEXT("sprint: AP %.1f / %.0f, sprinting %d, in the air %d"), Body->GetActionPoints(), Body->GetActionPointsMax(),
-		Body->IsSprintingNow() ? 1 : 0, Body->GetCharacterMovement()->IsFalling() ? 1 : 0);
+	UE_LOG(LogCommonwealth, Log, TEXT("sprint: AP %.1f / %.0f, sprinting %d, in the air %d, speed %.0f (max %.0f), carrying %.0f / %.0f"), Body->GetActionPoints(),
+		Body->GetActionPointsMax(), Body->IsSprintingNow() ? 1 : 0, Body->GetCharacterMovement()->IsFalling() ? 1 : 0, Body->GetVelocity().Size2D(),
+		Body->GetCharacterMovement()->MaxWalkSpeed, Body->GetCarriedWeight(), Body->GetCarryCapacity());
 }
 
 void ACEPlayerController::turn(float Seconds, float YawRate, float PitchRate)

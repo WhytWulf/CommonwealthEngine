@@ -348,7 +348,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				const ACECharacter* Other = Find(C.Param1Form);
 				return Other ? B(Other != Body && Body->HasLineOfSightTo(*Other)) : TOptional<float>();
 			}
-			case 769: return 0.f;                                                          // IsOverEncumbered (no encumbrance here)
+			case 769: return B(Body->IsOverEncumbered());                                  // IsOverEncumbered
 			default: return {};
 			}
 		};

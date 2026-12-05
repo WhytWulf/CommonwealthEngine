@@ -366,6 +366,12 @@ public:
 	 *  say, restored at fActionPointsRestoreRate a second; sprinting and holding breath on a scope spend them. */
 	float GetActionPoints() const { return ActionPoints; }
 	float GetActionPointsMax() const;
+	/** Carry weight (CECharacterInventory.cpp): what everything carried weighs (worn things too), and how much can be:
+	 *  the CarryWeight value, fAVDCarryWeightBase + fAVDCarryWeightMult per Strength with what perks, effects and
+	 *  equipment add. Over it a player can only walk (no running or sprinting), as in the game. */
+	float GetCarriedWeight() const;
+	float GetCarryCapacity() const;
+	bool IsOverEncumbered() const { return bOverEncumbered; }
 	/** Shift: sprint, or hold breath while looking down a scope. */
 	void SprintPressed();
 	void SprintReleased();
@@ -1490,9 +1496,17 @@ private:
 	/** A NAF scene's free camera (the player's own, in the scene): the mouse turns it round the scene, the movement
 	 *  keys (and E/Q, space/C) carry it about. Starts behind the player each scene. */
 	/** Run and sprint speeds (cm/s), the game's movement types' (LoadMovementSpeeds); sneaking is MaxWalkSpeedCrouched. */
-	float RunCm = 533.f, SprintCm = 714.f;
+	float RunCm = 533.f, SprintCm = 714.f, WalkCm = 183.f;
+	/** The ground speed for running or sprinting now: a walk when carrying too much. */
+	float GaitCm(bool bSprint) const { return bOverEncumbered ? WalkCm : bSprint ? SprintCm : RunCm; }
+	/** Over capacity (server and owning machine each work it out from the inventory, every half second). */
+	bool bOverEncumbered = false;
+	double NextEncumbranceCheck = 0.0;
+	void TickEncumbrance();
+	/** Items' weights, read once each. */
+	mutable TMap<FFormKey, float> ItemWeights;
 	/** Untagged (no movement state in the graph): the player's default movement type and NPC_Sneaking. */
-	float DefaultRunCm = 533.f, DefaultSprintCm = 714.f, DefaultSneakCm = 293.f;
+	float DefaultRunCm = 533.f, DefaultSprintCm = 714.f, DefaultSneakCm = 293.f, DefaultWalkCm = 183.f;
 	/** The movement state the graph last tagged its pose with (INDEX_NONE: none), and the type it picked. */
 	int32 ShownMoveState = MIN_int32;
 	FString ShownMoveType;
