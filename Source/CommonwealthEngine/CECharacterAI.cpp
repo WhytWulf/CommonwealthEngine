@@ -407,6 +407,7 @@ void ACECharacter::SetUpActivity()
 		const FString& Name = B->Procedure;
 		bForceGreetOnArrival = false;
 		bPatrolOnArrival = false;
+		GuardPost.bActive = false;
 		// The package's preferred speed (0 walk, 1 jog, 2 run, 3 fast walk) for getting where it's going.
 		static constexpr float Paces[4] = { 0.28f, 0.65f, 1.f, 0.42f };
 		TravelPace = Paces[FMath::Min<int32>(P.Speed, 3)];
@@ -522,11 +523,13 @@ void ACECharacter::SetUpActivity()
 		}
 		else if (Name == TEXT("GuardArea"))
 		{
-			// Keeps about the area it guards.
+			// Keeps about the area it guards, warning off (then attacking) those who come in.
 			Activity = EActivity::Sandbox;
+			SetUpGuardPost(P);
 		}
 		else if (Name == TEXT("Guard") || Name == TEXT("HoldPosition"))
 		{
+			if (Name == TEXT("Guard")) SetUpGuardPost(P);
 			// To its post, then stays there (until the package changes).
 			if (Location && FVector::Dist2D(GetActorLocation(), ActivityCentre) > 150.0)
 			{

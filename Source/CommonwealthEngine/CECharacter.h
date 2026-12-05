@@ -864,6 +864,24 @@ public:
 	 * fight on. Improved Combat AI Search (ImprovedCombatAISearch.dll) narrows who does, by its ini. True while going.
 	 */
 	bool TickCombatSearch(float DeltaSeconds, double Now, ACECharacter* Target);
+	/** A Guard / GuardArea package's post: who it's wary of, and how near they may come (warned, then attacked). */
+	struct FGuardPost
+	{
+		bool bActive = false;
+		/** Warned from here (Warn From Location, else its post); the attack zone's own centre. */
+		FVector WarnAt = FVector::ZeroVector, AttackAt = FVector::ZeroVector;
+		double WarnRadius = 0.0, AttackRadius = 0.0;
+		/** Suspicious Of (a selector): unset, any player. */
+		FPackageTarget Suspicious;
+		bool bHasSuspicious = false;
+		FFormKey Quest;
+		/** Warnings each trespasser has had, and when the next may be. */
+		TMap<TWeakObjectPtr<ACECharacter>, int32> Warned;
+		double NextWarnAt = 0.0, NextCheckAt = 0.0;
+	} GuardPost;
+	void SetUpGuardPost(const struct FPackageInfo& P);
+	void TickGuardPost(double Now);
+	bool IsSuspiciousOf(const ACECharacter& Other) const;
 	/** Whether it's stopped getting nearer its route's next point (1.5 s); Detour then puts a way round in front of it. */
 	bool IsStuckOnRoute(double Now);
 	/** A clear sidestep (a capsule's sweep) round what blocks the route, put in as its next point. False if none. */
