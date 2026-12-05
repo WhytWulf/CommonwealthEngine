@@ -580,26 +580,35 @@ FString UCEScriptSubsystem::InfoPrompt(const FFormKey& Info)
 	return Lines && Lines->Responses.Num() ? InfoText(Source, Lines->Responses[0].Text) : FString();
 }
 
-FString UCEScriptSubsystem::VoiceTypeOf(const FFormKey& Speaker)
+FFormKey UCEScriptSubsystem::VoiceTypeFormOf(const FFormKey& Speaker)
 {
 	const TSharedPtr<const FCEGameData> Data = GameData();
-	if (!Data) return FString();
+	if (!Data || Speaker.IsNull()) return FFormKey();
+	FFormKey Base = ActorBaseOf ? ActorBaseOf(Speaker) : FFormKey();
+	FRecordData R;
+	if (Base.IsNull() && ReadRecord(Speaker, R)) Base = R.GetFormKey(CEData::MakeTag("NAME"));
+	// (A base itself asked about: its own.)
+	if (Base.IsNull()) Base = Speaker;
+	// A levelled list or a template's traits: the actor it came out as (as its body was made).
+	const FFormKey Npc = CEWorld::ResolveNpc(*Data, Base, FNpcInfo::UseTraits, GetTypeHash(Speaker));
+	FRecordData NpcRecord;
+	if (!ReadRecord(Npc.IsNull() ? Base : Npc, NpcRecord)) return FFormKey();
+	FFormKey VoiceType = NpcRecord.GetFormKey(CEData::MakeTag("VTCK"));
+	// Furniture, activators and talking activators (the radio, the TV) carry theirs too.
+	if (VoiceType.IsNull()) VoiceType = NpcRecord.GetFormKey(CEData::MakeTag("VNAM"));
+	return VoiceType;
+}
+
+FString UCEScriptSubsystem::VoiceTypeOf(const FFormKey& Speaker)
+{
 	if (Speaker == PlayerReference())
 	{
 		FCEAppearance Look;
 		const bool bFemale = ReadAppearance && ReadAppearance(Speaker, Look) && Look.bFemale;
 		return bFemale ? TEXT("PlayerVoiceFemale01") : TEXT("PlayerVoiceMale01");
 	}
-	FFormKey Base = ActorBaseOf ? ActorBaseOf(Speaker) : FFormKey();
-	FRecordData R;
-	if (Base.IsNull() && ReadRecord(Speaker, R)) Base = R.GetFormKey(CEData::MakeTag("NAME"));
-	if (Base.IsNull()) return FString();
-	const FFormKey Npc = CEWorld::ResolveNpc(*Data, Base, FNpcInfo::UseTraits, GetTypeHash(Speaker));
-	FRecordData NpcRecord, Voice;
-	if (!ReadRecord(Npc.IsNull() ? Base : Npc, NpcRecord)) return FString();
-	FFormKey VoiceType = NpcRecord.GetFormKey(CEData::MakeTag("VTCK"));
-	// Furniture, activators and talking activators (the radio, the TV) carry theirs too.
-	if (VoiceType.IsNull()) VoiceType = NpcRecord.GetFormKey(CEData::MakeTag("VNAM"));
+	const FFormKey VoiceType = VoiceTypeFormOf(Speaker);
+	FRecordData Voice;
 	return !VoiceType.IsNull() && ReadRecord(VoiceType, Voice) ? Voice.GetString(CEData::MakeTag("EDID")) : FString();
 }
 
@@ -777,6 +786,38 @@ bool UCEScriptSubsystem::SayBark(const FFormKey& Speaker, uint32 Subtype, const 
 		UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s says %s %s (topic %s)"), *Speaker.ToString(), ANSI_TO_TCHAR(Name), *Info.ToString(), *T.Key.ToString());
 		SayInfo(Speaker, Info, T.Value, false, nullptr);
 		return true;
+	}
+	if (UE_LOG_ACTIVE(LogCEWorld, VeryVerbose))
+	{
+		int32 Running = 0;
+		for (const TPair<FFormKey, FFormKey>& T : *Topics) Running += (T.Value.IsNull() || !Quests || Quests->IsRunning(T.Value)) ? 1 : 0;
+		UE_LOG(LogCEWorld, VeryVerbose, TEXT("Dialogue: %s: none of %d topics of that subtype (%d of running quests) holds"), *Speaker.ToString(), Topics->Num(), Running);
+		// Which conditions stand in the way (by function: failed, unknown), over the running quests' lines.
+		TMap<int32, int32> Failed, Unknown;
+		TGuardValue<FFormKey> TargetGuard(ConditionTarget, Target);
+		for (const TPair<FFormKey, FFormKey>& T : *Topics)
+		{
+			if (!T.Value.IsNull() && Quests && !Quests->IsRunning(T.Value)) continue;
+			for (const FFormKey& Info : Data->GetDatabase().GetTopicInfos(T.Key))
+			{
+				const FDialogueInfo* I = DialogueInfo(Info);
+				if (!I) continue;
+				for (const FCondition& C : I->Conditions)
+				{
+					const TOptional<float> V = ScriptCondition(C, Speaker, T.Value);
+					if (!V.IsSet()) ++Unknown.FindOrAdd(C.Function);
+					else if (!C.UsesGlobal() && !C.Test(*V, C.Value)) ++Failed.FindOrAdd(C.Function);
+				}
+			}
+		}
+		Failed.ValueSort(TGreater<int32>());
+		Unknown.ValueSort(TGreater<int32>());
+		FString F, U;
+		int32 n = 0;
+		for (const TPair<int32, int32>& P : Failed) { if (n++ < 12) F += FString::Printf(TEXT(" %d:%d"), P.Key, P.Value); }
+		n = 0;
+		for (const TPair<int32, int32>& P : Unknown) { if (n++ < 12) U += FString::Printf(TEXT(" %d:%d"), P.Key, P.Value); }
+		UE_LOG(LogCEWorld, VeryVerbose, TEXT("Dialogue: %s: failing functions%s; unknown%s"), *Speaker.ToString(), *F, *U);
 	}
 	return false;
 }

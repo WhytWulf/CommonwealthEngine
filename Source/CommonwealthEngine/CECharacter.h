@@ -894,6 +894,9 @@ public:
 	/** Attacking (a swing, a shot): ATCK now and then (fCombatSpeakAttackChance, fCombatDialogueAttackMinElapsedTime). */
 	void BarkAttack(ACECharacter* Target);
 	double LastBarkAt = -1000.0;
+	/** A passer-by greeted now and then (HELO): the player near, in sight, not in a fight or conversation. */
+	void TickHello(double Now);
+	double NextHelloAt = 0.0, NextHelloCheckAt = 0.0;
 	double NextTauntAt = 0.0;
 	struct FCombatSearch
 	{

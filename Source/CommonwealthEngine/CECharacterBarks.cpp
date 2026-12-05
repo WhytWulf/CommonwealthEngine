@@ -6,11 +6,16 @@
 #include "CommonwealthEngine.h"
 #include "CECharacter.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorldLog.h"
 
 namespace
 {
+	TAutoConsoleVariable<float> CVarHelloDistance(TEXT("ce.AI.HelloDistance"), 400.f, TEXT("How near (cm) a player passes for people to say hello (HELO); 0: never."));
+	/** Anyone's last hello: one at a time about the player. */
+	double GLastHelloAt = -1000.0;
 	TAutoConsoleVariable<bool> CVarCombatBarks(TEXT("ce.Combat.Barks"), true, TEXT("People say combat lines (spotting, attacking, hit, taunts, fleeing, dying)."));
 }
 
@@ -49,4 +54,33 @@ void ACECharacter::BarkAttack(ACECharacter* Target)
 	if (!Scripts || !Target) return;
 	Bark(TEXT("ATCK"), Target, Scripts->GetGameSettingFloat(TEXT("fCombatSpeakAttackChance"), 0.6f),
 		Scripts->GetGameSettingFloat(TEXT("fCombatDialogueAttackMinElapsedTime"), 5.f));
+}
+
+void ACECharacter::TickHello(double Now)
+{
+	if (!HasAuthority() || !IsNpc() || bDead || Now < NextHelloCheckAt) return;
+	NextHelloCheckAt = Now + 0.5 + FMath::FRand() * 0.25;
+	const float Distance = CVarHelloDistance.GetValueOnGameThread();
+	if (GLastHelloAt > Now) GLastHelloAt = -1000.0; // (a new world's clock)
+	if (Distance <= 0.f || Now < NextHelloAt || Now - GLastHelloAt < 4.0 || CombatTarget.IsValid() || IsUsingFurniture() || bBleedingOut) return;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts || Scripts->IsPlayerInConversation() || Scripts->IsSpeaking(GetScriptReference())) return;
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		ACECharacter* Player = *It;
+		if (Player->IsNpc() || Player->IsDead() || IsHostileTo(*Player)) continue;
+		if (FVector::Dist(Player->GetActorLocation(), GetActorLocation()) > Distance) continue;
+		// In sight, and noticed (not a sneaker unseen).
+		const bool bSees = CanSee(*Player), bDetected = Player->IsDetectedBy(this);
+		if (!bSees || !bDetected)
+		{
+			UE_LOG(LogCEWorld, VeryVerbose, TEXT("Dialogue: %s doesn't greet %s (sees %d, noticed %d)"), *GetScriptReference().ToString(), *Player->GetScriptReference().ToString(), bSees ? 1 : 0, bDetected ? 1 : 0);
+			continue;
+		}
+		// Not each time they pass (fAIHelloTimer between).
+		NextHelloAt = Now + Scripts->GetGameSettingFloat(TEXT("fAIHelloTimer"), 30.f) * FMath::FRandRange(1.f, 2.f);
+		if (Bark(TEXT("HELO"), Player)) GLastHelloAt = Now;
+		else UE_LOG(LogCEWorld, Verbose, TEXT("Dialogue: %s has no hello for %s"), *GetScriptReference().ToString(), *Player->GetScriptReference().ToString());
+		return;
+	}
 }

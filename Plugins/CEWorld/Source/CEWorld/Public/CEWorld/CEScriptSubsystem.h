@@ -904,6 +904,8 @@ private:
 	const struct FDialogueInfo* DialogueInfo(const FFormKey& Info);
 	FString InfoText(const FFormKey& Info, const struct FRecordText& Text) const;
 	FString InfoPrompt(const FFormKey& Info);
+	/** Its voice type (VTCK): an actor's, through its levelled list and template to the one it came out as. */
+	FFormKey VoiceTypeFormOf(const FFormKey& Speaker);
 	FString VoiceTypeOf(const FFormKey& Speaker);
 	float VoiceSeconds(const FString& Path, const FString& Text) const;
 	void SayInfo(const FFormKey& Speaker, const FFormKey& Info, const FFormKey& Quest, bool bSilent, TFunction<void()> OnDone);

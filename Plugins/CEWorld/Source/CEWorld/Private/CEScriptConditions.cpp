@@ -261,9 +261,14 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	case 359: case 565: return B(Within(LocationOf(Subject), C.Param1Form));              // GetInCurrentLoc, GetIsEditorLocation
 	case 426:                                                                             // GetIsVoiceType (a type or a list of them)
 	{
-		FRecordData R;
-		if (!ReadBase(R)) return 0.f;
-		const FFormKey Voice = R.GetFormKey(Tag("VTCK"));
+		// (The actor it came out as: a levelled list has none of its own.)
+		FFormKey Voice = Subject.IsNull() ? FFormKey() : VoiceTypeFormOf(Subject);
+		if (Voice.IsNull())
+		{
+			FRecordData R;
+			if (!ReadBase(R)) return 0.f;
+			Voice = R.GetFormKey(Tag("VTCK"));
+		}
 		if (Voice == C.Param1Form) return 1.f;
 		FRecordData L;
 		return B(ReadRecord(C.Param1Form, L) && L.Type == Tag("FLST") && [&] { for (int32 i = 0; i < L.Count(Tag("LNAM")); ++i) { uint32 Id = 0; if (L.Read(Tag("LNAM"), 0, Id, i) && L.ResolveFormId(Id) == Voice) return true; } return false; }());

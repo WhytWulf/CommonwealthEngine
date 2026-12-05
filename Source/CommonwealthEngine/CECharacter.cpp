@@ -4462,6 +4462,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 	}
 	TickPackages(Now);
 	if (GuardPost.bActive) TickGuardPost(Now);
+	TickHello(Now);
 	if (Activity == EActivity::Shoot && Sandbox != ESandbox::Walking)
 	{
 		TickPackageShooting(DeltaSeconds, Now);
