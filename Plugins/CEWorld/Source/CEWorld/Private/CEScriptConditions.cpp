@@ -144,14 +144,24 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	auto WeatherFlags = [&]() -> uint8 { FRecordData W; uint8 F = 0; if (GetWeather && ReadRecord(GetWeather(), W)) W.Read(Tag("DATA"), 11, F); return F; };
 	auto ActorFlags = [&]() -> uint32 { FRecordData R; uint32 F = 0; if (ReadBase(R) && R.Type == Tag("NPC_")) R.Read(Tag("ACBS"), 0, F); return F; };
 	// A reference's location: its cell's (XLCN), else its worldspace's; a location is its own.
-	auto LocationOf = [&](const FFormKey& Ref) -> FFormKey { return ReferenceLocation(Ref); };
+	// (While a story event runs, where its people are is worked out once: its nodes ask again and again.)
+	auto LocationOf = [&](const FFormKey& Ref) -> FFormKey
+	{
+		if (!StoryEvent) return ReferenceLocation(Ref);
+		if (const FFormKey* Known = StoryEventLocations.Find(Ref)) return *Known;
+		return StoryEventLocations.Add(Ref, ReferenceLocation(Ref));
+	};
 	auto Within = [&](FFormKey At, const FFormKey& Want)
 	{
 		for (int32 Depth = 0; !At.IsNull() && Depth < 16; ++Depth)
 		{
 			if (At == Want) return true;
+			// (A location's parent, read once.)
+			if (const FFormKey* Parent = State->LocationParents.Find(At)) { At = *Parent; continue; }
 			FRecordData R;
-			At = ReadRecord(At, R) ? R.GetFormKey(Tag("PNAM")) : FFormKey();
+			const FFormKey Parent = ReadRecord(At, R) ? R.GetFormKey(Tag("PNAM")) : FFormKey();
+			State->LocationParents.Add(At, Parent);
+			At = Parent;
 		}
 		return false;
 	};

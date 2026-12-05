@@ -973,6 +973,9 @@ private:
 	/** Runs a story manager event through the tree: true if it started a quest. */
 	bool SendStoryEvent(const struct FCEStoryEvent& Event);
 	bool RunStoryNode(const FFormKey& Node);
+	/** Whether the quest's required aliases filled from the event being run could be (each a reference of the event's
+	 *  that matches its conditions, different ones unless they allow reuse). */
+	bool EventAliasesCanFill(const struct FQuestRecord& Record, const FFormKey& Quest);
 	void BuildStoryTree();
 	/** A reference's location as the game has it: its cell's (XLCN), else for an exterior the location whose cells
 	 *  (LCEC) hold its grid cell, else its worldspace's. A location is its own. */
@@ -981,6 +984,8 @@ private:
 	TOptional<float> StoryEventCondition(const struct FCondition& C, const FFormKey& Quest);
 	/** The event a story manager run is starting quests for (their event aliases fill from it). */
 	const struct FCEStoryEvent* StoryEvent = nullptr;
+	/** Where the references asked about are, while a story event runs (its conditions ask often). */
+	TMap<FFormKey, FFormKey> StoryEventLocations;
 	/** References and actors: values, keywords, inventory, factions, placement (CEReferenceNatives.cpp). */
 	void RegisterReferenceNatives();
 	/** The players: input enable layers, menus, camera, idles, image space effects (CEPlayerNatives.cpp). */

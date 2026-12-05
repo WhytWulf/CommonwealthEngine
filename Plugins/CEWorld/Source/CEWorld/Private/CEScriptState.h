@@ -183,6 +183,10 @@ struct FCEScriptState
 	TMap<TPair<FFormKey, FFormKey>, double> StoryQuestRun;
 	/** When each dialogue response was last said, in game hours (its say once and hours until it's said again). */
 	TMap<FFormKey, double> InfosSaid;
+	/** Each actor's voice type as it came out (levelled lists and templates followed once; not saved). */
+	TMap<FFormKey, FFormKey> VoiceTypes;
+	/** Locations' parents (PNAM), read once. */
+	TMap<FFormKey, FFormKey> LocationParents;
 	/** What alias searches and conditions read of a reference, read once. */
 	struct FRefInfo
 	{

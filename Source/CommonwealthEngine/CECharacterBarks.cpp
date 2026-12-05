@@ -131,13 +131,16 @@ void ACECharacter::TickSocial(double Now)
 		if (D <= Radius && Other->CanSocialize()) Near.Emplace(D, Other);
 	}
 	Near.Sort([](const TPair<float, ACECharacter*>& A, const TPair<float, ACECharacter*>& B) { return A.Key < B.Key; });
+	const double Started = FPlatformTime::Seconds();
 	for (int32 i = 0; i < FMath::Min(3, Near.Num()); ++i)
 	{
 		if (Scripts->SendActorStoryEvent(CEData::MakeTag("ADIA"), GetScriptReference(), Near[i].Value->GetScriptReference()))
 		{
-			UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s strikes up a conversation with %s"), *GetScriptReference().ToString(), *Near[i].Value->GetScriptReference().ToString());
+			UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s strikes up a conversation with %s (%.1f ms)"), *GetScriptReference().ToString(),
+				*Near[i].Value->GetScriptReference().ToString(), (FPlatformTime::Seconds() - Started) * 1000.0);
 			return;
 		}
 	}
-	UE_LOG(LogCEWorld, VeryVerbose, TEXT("Dialogue: %s has nothing to talk about with %d near"), *GetScriptReference().ToString(), Near.Num());
+	const double Ms = (FPlatformTime::Seconds() - Started) * 1000.0;
+	if (Ms > 10.0) UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s has nothing to talk about with %d near (%.1f ms)"), *GetScriptReference().ToString(), Near.Num(), Ms);
 }

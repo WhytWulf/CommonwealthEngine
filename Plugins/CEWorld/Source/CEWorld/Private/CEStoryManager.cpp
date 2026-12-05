@@ -84,6 +84,7 @@ bool UCEScriptSubsystem::SendStoryEvent(const FCEStoryEvent& Event)
 	BuildStoryTree();
 	if (!State || !State->Quests) return false;
 	TGuardValue<const FCEStoryEvent*> Guard(StoryEvent, &Event);
+	StoryEventLocations.Reset();
 	UE_LOG(LogCEWorld, Verbose, TEXT("Story manager: %s event"), *TypeName(Event.Type));
 	bool bStarted = false;
 	for (const FFormKey& Root : State->StoryEventNodes)
@@ -154,6 +155,12 @@ bool UCEScriptSubsystem::RunStoryNode(const FFormKey& Id)
 			UE_LOG(LogCEWorld, Verbose, TEXT("Story manager: %s's event conditions don't hold"), *Record->EditorId);
 			continue;
 		}
+		// (Cheaply first: whether its aliases from the event can be filled at all; starting a quest is dear.)
+		if (!EventAliasesCanFill(*Record, Q.Quest))
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Story manager: %s's event aliases can't be filled"), *Record->EditorId);
+			continue;
+		}
 		// A quest the story manager starts again starts afresh (stages, objectives, aliases).
 		Quests.Reset(Q.Quest);
 		BindForm(Q.Quest);
@@ -170,6 +177,55 @@ bool UCEScriptSubsystem::RunStoryNode(const FFormKey& Id)
 	if (Started == 0) return false;
 	State->StoryNodeRun.Add(Id, Now);
 	return !Node->SharesEvent();
+}
+
+bool UCEScriptSubsystem::EventAliasesCanFill(const FQuestRecord& Record, const FFormKey& Quest)
+{
+	if (!StoryEvent) return true;
+	// The event's references, for aliases that name no member (each takes one that matches its conditions).
+	TArray<FFormKey> Refs;
+	for (const TPair<uint16, FFormKey>& M : StoryEvent->Forms)
+	{
+		const uint32 Type = FormType(M.Value);
+		if (!M.Value.IsNull() && Type != SmTag("LCTN") && Type != SmTag("KYWD")) Refs.Add(M.Value);
+	}
+	// Each required unnamed alias's possible references (a condition not known here counts as holding).
+	TArray<TArray<int32>> Choices;
+	TArray<bool> Reuse;
+	for (const FQuestRecord::FAlias& Alias : Record.Aliases)
+	{
+		if (!Alias.bFromEvent || Alias.IsOptional()) continue;
+		if (const FFormKey* Member = StoryEvent->Forms.Find(Alias.EventMember))
+		{
+			if (Member->IsNull()) return false;
+			continue;
+		}
+		TArray<int32>& Can = Choices.AddDefaulted_GetRef();
+		Reuse.Add((Alias.Flags & 0x8) != 0);
+		for (int32 i = 0; i < Refs.Num(); ++i)
+		{
+			if (State->Deleted.Contains(Refs[i]) || (!(Alias.Flags & 0x10) && State->Dead.Contains(Refs[i]))) continue;
+			if (ScriptConditions(Alias.Conditions, Refs[i], Quest, true)) Can.Add(i);
+		}
+		if (Can.IsEmpty()) return false;
+	}
+	// Each a different reference (unless it allows reuse): a few aliases, a few references, so all ways are tried.
+	TArray<bool> Used;
+	Used.SetNumZeroed(Refs.Num());
+	TFunction<bool(int32)> Assign = [&](int32 k) -> bool
+	{
+		if (k == Choices.Num()) return true;
+		for (const int32 i : Choices[k])
+		{
+			if (Used[i] && !Reuse[k]) continue;
+			const bool bWas = Used[i];
+			Used[i] = true;
+			if (Assign(k + 1)) return true;
+			Used[i] = bWas;
+		}
+		return false;
+	};
+	return Assign(0);
 }
 
 TOptional<float> UCEScriptSubsystem::StoryEventCondition(const FCondition& C, const FFormKey& Quest)

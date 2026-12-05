@@ -589,7 +589,17 @@ FFormKey UCEScriptSubsystem::VoiceTypeFormOf(const FFormKey& Speaker)
 {
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	if (!Data || Speaker.IsNull()) return FFormKey();
+	// A script's override (SetOverrideVoiceType), else what it came out as (worked out once while it's in the world).
+	if (State)
+	{
+		if (const TMap<FFormKey, FFormKey>* Overrides = State->RefForms.Find(TEXT("VoiceType")))
+		{
+			if (const FFormKey* Voice = Overrides->Find(Speaker)) return *Voice;
+		}
+		if (const FFormKey* Known = State->VoiceTypes.Find(Speaker)) return *Known;
+	}
 	FFormKey Base = ActorBaseOf ? ActorBaseOf(Speaker) : FFormKey();
+	const bool bInWorld = !Base.IsNull();
 	FRecordData R;
 	if (Base.IsNull() && ReadRecord(Speaker, R)) Base = R.GetFormKey(CEData::MakeTag("NAME"));
 	// (A base itself asked about: its own.)
@@ -601,6 +611,7 @@ FFormKey UCEScriptSubsystem::VoiceTypeFormOf(const FFormKey& Speaker)
 	FFormKey VoiceType = NpcRecord.GetFormKey(CEData::MakeTag("VTCK"));
 	// Furniture, activators and talking activators (the radio, the TV) carry theirs too.
 	if (VoiceType.IsNull()) VoiceType = NpcRecord.GetFormKey(CEData::MakeTag("VNAM"));
+	if (State && bInWorld) State->VoiceTypes.Add(Speaker, VoiceType);
 	return VoiceType;
 }
 
