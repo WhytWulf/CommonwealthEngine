@@ -62,6 +62,8 @@
 #include "GameFramework/PlayerState.h"
 #include "CEWorld/CEQuests.h"
 #include "CEGameState.h"
+#include "CEData/Packages.h"
+#include "Misc/FileHelper.h"
 #include "CENetConfig.h"
 #include "CommonwealthEngine.h"
 
@@ -567,6 +569,141 @@ void ACEPlayerController::questsurvey()
 	if (!Scripts) return;
 	const FString Summary = Scripts->SurveyQuests(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("QuestSurvey.txt")));
 	UE_LOG(LogCommonwealth, Log, TEXT("questsurvey: written (%d characters)"), Summary.Len());
+}
+
+void ACEPlayerController::packagesurvey()
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const TSharedPtr<const FCEGameData> Data = Scripts ? Scripts->GameData() : nullptr;
+	if (!Data) return;
+	const FFormDatabase& Db = Data->GetDatabase();
+	const double Start = FPlatformTime::Seconds();
+	// Who uses each package: NPCs' package lists (PKID), quest aliases' (ALPC).
+	TMap<FFormKey, int32> NpcUses, AliasUses;
+	auto CountRefs = [&Db](uint32 Type, uint32 Tag, TMap<FFormKey, int32>& Out)
+	{
+		for (const FFormKey& Key : Db.GetFormsOfType(Type))
+		{
+			FRecordData R;
+			FString Error;
+			if (!Db.Read(Key, R, Error)) continue;
+			for (int32 i = 0, N = R.Count(Tag); i < N; ++i)
+			{
+				uint32 Id = 0;
+				if (R.Read(Tag, 0, Id, i)) ++Out.FindOrAdd(R.ResolveFormId(Id));
+			}
+		}
+	};
+	CountRefs(CEData::MakeTag("NPC_"), CEData::MakeTag("PKID"), NpcUses);
+	CountRefs(CEData::MakeTag("QUST"), CEData::MakeTag("ALPC"), AliasUses);
+	struct FRow { int32 Packages = 0, Npcs = 0, Aliases = 0; TArray<FString> Examples; TSet<FString> Inputs; };
+	TMap<FString, FRow> Rows;
+	int32 Total = 0;
+	for (const FFormKey& Key : Db.GetFormsOfType(CEData::MakeTag("PACK")))
+	{
+		FPackageInfo P;
+		if (!CEData::ResolvePackage(Db, Key, P) || P.Type != 18) continue;
+		++Total;
+		TSet<FString> Seen;
+		for (const FPackageBranch& B : P.Tree)
+		{
+			if (!B.IsProcedure()) continue;
+			Seen.Add(B.Procedure);
+			for (const int32 In : B.Inputs)
+			{
+				const FString* InName = P.InputNames.Find(In);
+				const FPackageInput* Input = P.FindInput(In);
+				Rows.FindOrAdd(B.Procedure).Inputs.Add(FString::Printf(TEXT("%s:%s"), InName ? **InName : TEXT("?"), Input ? *Input->Type : TEXT("?")));
+			}
+		}
+		for (const FString& Name : Seen)
+		{
+			FRow& Row = Rows.FindOrAdd(Name);
+			++Row.Packages;
+			Row.Npcs += NpcUses.FindRef(Key);
+			Row.Aliases += AliasUses.FindRef(Key);
+			if (Row.Examples.Num() < 4 && (NpcUses.FindRef(Key) || AliasUses.FindRef(Key))) Row.Examples.Add(P.EditorId);
+		}
+	}
+	static const TSet<FString> Done = { TEXT("Sandbox"), TEXT("Patrol"), TEXT("Travel"), TEXT("ForceGreet"), TEXT("Sit"), TEXT("Sleep"), TEXT("UseIdleMarker"),
+		TEXT("Follow"), TEXT("Escort"), TEXT("Accompany"), TEXT("FollowTo"), TEXT("UnlockDoors"), TEXT("LockDoors"), TEXT("Headtrack"), TEXT("KeepAnEyeOn"), TEXT("Wait") };
+	Rows.ValueSort([](const FRow& A, const FRow& B) { return A.Npcs + A.Aliases != B.Npcs + B.Aliases ? A.Npcs + A.Aliases > B.Npcs + B.Aliases : A.Packages > B.Packages; });
+	FString Out = FString::Printf(TEXT("%d packages (%.1f s). procedure: packages, NPC uses, alias uses, done here; examples\n"), Total, FPlatformTime::Seconds() - Start);
+	for (const TPair<FString, FRow>& R : Rows)
+	{
+		Out += FString::Printf(TEXT("%-20s %5d %6d %5d  %s  %s\n"), *R.Key, R.Value.Packages, R.Value.Npcs, R.Value.Aliases, Done.Contains(R.Key) ? TEXT("yes") : TEXT("NO "),
+			*FString::Join(R.Value.Examples, TEXT(", ")));
+		Out += TEXT("      inputs: ") + FString::Join(R.Value.Inputs.Array(), TEXT(", ")) + TEXT("\n");
+	}
+	FFileHelper::SaveStringToFile(Out, *FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("PackageSurvey.txt")));
+	UE_LOG(LogCommonwealth, Log, TEXT("packagesurvey: %d packages, %d procedures"), Total, Rows.Num());
+}
+
+void ACEPlayerController::npcproc(const FString& Who, const FString& Procedure, const FString& Target, const FString& Values)
+{
+	ACECharacter* Npc = nullptr;
+	const FFormKey WhoKey = CEData::ParseFormKey(Who);
+	double Best = TNumericLimits<double>::Max();
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		if (!It->IsNpc() || It->IsDead()) continue;
+		if (!WhoKey.IsNull()) { if (It->GetActorReference() == WhoKey || It->GetScriptReference() == WhoKey) { Npc = *It; break; } continue; }
+		const double D = GetPawn() ? FVector::DistSquared(It->GetActorLocation(), GetPawn()->GetActorLocation()) : 0.0;
+		if (D < Best) { Best = D; Npc = *It; }
+	}
+	if (!Npc) { UE_LOG(LogCommonwealth, Warning, TEXT("npcproc: no NPC %s"), *Who); return; }
+	FPackageInfo P;
+	P.EditorId = TEXT("Debug_") + Procedure;
+	FPackageBranch& Root = P.Tree.AddDefaulted_GetRef();
+	Root.Type = TEXT("Sequence");
+	Root.ChildCount = 1;
+	FPackageBranch& Step = P.Tree.AddDefaulted_GetRef();
+	Step.Type = TEXT("Procedure");
+	Step.Procedure = Procedure;
+	auto AddInput = [&P, &Step](const FString& Name, const FString& Type) -> FPackageInput&
+	{
+		FPackageInput& In = P.Inputs.AddDefaulted_GetRef();
+		In.Index = P.Inputs.Num() - 1;
+		In.Type = Type;
+		P.InputNames.Add(In.Index, Name);
+		Step.Inputs.Add(In.Index);
+		return In;
+	};
+	// Whom or what it acts on: a reference (the nearest other NPC for "near"), or the player (an empty target means
+	// the player to these procedures).
+	if (!Target.Equals(TEXT("none"), ESearchCase::IgnoreCase))
+	{
+		FPackageInput& In = AddInput(TEXT("Target"), TEXT("SingleRef"));
+		In.Target.Type = FPackageTarget::Reference;
+		if (Target.Equals(TEXT("player"), ESearchCase::IgnoreCase)) In.Target.Form = FFormKey(FName(TEXT("Fallout4.esm")), 0x14);
+		else if (Target.Equals(TEXT("near"), ESearchCase::IgnoreCase))
+		{
+			double Near = TNumericLimits<double>::Max();
+			for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+			{
+				if (*It == Npc || !It->IsNpc() || It->IsDead()) continue;
+				const double D = FVector::DistSquared(It->GetActorLocation(), Npc->GetActorLocation());
+				if (D < Near) { Near = D; In.Target.Form = It->GetScriptReference(); }
+			}
+		}
+		else In.Target.Form = CEData::ParseFormKey(Target);
+	}
+	FPackageInput& Where = AddInput(TEXT("Location"), TEXT("Location"));
+	Where.Location.Type = FPackageLocation::NearSelf;
+	Where.Location.Radius = 300;
+	TArray<FString> Pairs;
+	Values.ParseIntoArray(Pairs, TEXT(","));
+	for (const FString& Pair : Pairs)
+	{
+		FString Name, Value;
+		if (!Pair.Split(TEXT("="), &Name, &Value)) continue;
+		const bool bFloat = Value.Contains(TEXT("."));
+		FPackageInput& In = AddInput(Name.Replace(TEXT("_"), TEXT(" ")), bFloat ? TEXT("Float") : TEXT("Int"));
+		In.Number = FCString::Atof(*Value);
+		In.Integer = FCString::Atoi(*Value);
+	}
+	Npc->DebugRunPackage(P);
+	UE_LOG(LogCommonwealth, Log, TEXT("npcproc: %s runs %s at %s (%d inputs)"), *Npc->GetScriptReference().ToString(), *Procedure, *Target, P.Inputs.Num());
 }
 
 bool ACEPlayerController::InputKey(const FInputKeyEventArgs& Params)

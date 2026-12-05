@@ -4461,6 +4461,11 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 		SandboxUntil = Now + SandboxRandom.FRandRange(3.f, 15.f);
 	}
 	TickPackages(Now);
+	if (Activity == EActivity::Shoot && Sandbox != ESandbox::Walking)
+	{
+		TickPackageShooting(DeltaSeconds, Now);
+		return;
+	}
 	const bool bLog = CVarSandboxLog.GetValueOnGameThread();
 	auto Done = [&](float MinWait, float MaxWait)
 	{
@@ -4632,7 +4637,8 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 				{
 					if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: arrived (inside the package's radius, the last step blocked)"), *ActorReference.ToKey().ToString());
 					Done(0.5f, 1.f);
-					CompleteProcedure();
+					if (ArriveThen != EArrive::Complete) ArriveForPackage();
+					else CompleteProcedure();
 					return;
 				}
 				if (bLog)
@@ -4740,6 +4746,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: arrived"), *ActorReference.ToKey().ToString());
 			Done(0.5f, 1.f);
 			if (bPatrolOnArrival) SetUpActivity(); // at the patrol's start: patrol
+			else if (ArriveThen != EArrive::Complete) ArriveForPackage();
 			else CompleteProcedure();
 			return;
 		}

@@ -784,6 +784,17 @@ public:
 	/** Alias fills and condition functions every quest uses (Saved/QuestSurvey.txt). */
 	UFUNCTION(Exec)
 	void questsurvey();
+	/** Every package procedure in the load order: in how many packages, used by how many NPCs and quest aliases, and
+	 *  whether the AI carries it out (Saved/PackageSurvey.txt). */
+	UFUNCTION(Exec)
+	void packagesurvey();
+	/**
+	 * Debug: `npcproc <npc|near> <Procedure> [target: player|near|<reference>|none] [name=value,name=value]` gives an NPC
+	 * a package of one procedure (Flee, UseWeapon, Activate, Guard, Range, Eat...), its target that, its location round
+	 * itself, the named numbers and flags its inputs ("Volleys To Fire=2,Do No Damage?=1").
+	 */
+	UFUNCTION(Exec)
+	void npcproc(const FString& Who, const FString& Procedure, const FString& Target = TEXT("player"), const FString& Values = TEXT(""));
 	/** Every condition in the load order by function: used how often, answered here or not (Saved/ConditionSurvey.txt). */
 	UFUNCTION(Exec)
 	void conditionsurvey();

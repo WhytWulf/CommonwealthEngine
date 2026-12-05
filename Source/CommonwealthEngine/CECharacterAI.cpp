@@ -19,6 +19,10 @@
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
 #include "CEData/Weather.h"
+#include "CEWorld/CEAppearance.h"
+#include "CEWorld/CEDamage.h"
+#include "CEWorld/CEInventory.h"
+#include "CEWorld/CEShotEffects.h"
 
 namespace
 {
@@ -116,6 +120,26 @@ bool ACECharacter::FindPlacedReference(const FFormKey& Reference, FTransform& Ou
 		if (It->FindReference(Reference, OutTransform, OutBase, OutType)) return true;
 	}
 	return false;
+}
+
+bool ACECharacter::FindPackageReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase, uint32* OutType) const
+{
+	if (FindPlacedReference(Reference, OutTransform, OutBase, OutType)) return true;
+	// One made or put down since (a frame the player stepped out of, something dropped): where the scripts have it.
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	FPlacement At;
+	if (!Scripts || Reference.IsNull() || Scripts->IsDisabled(Reference) || !Scripts->FindReference(Reference, At)) return false;
+	OutTransform = FTransform(CEWorld::ToUnrealPosition(At.Position));
+	const FFormKey Base = Scripts->ReferenceBase(Reference);
+	if (OutBase) *OutBase = Base;
+	if (OutType)
+	{
+		const TSharedPtr<const FCEGameData> Data = Scripts->GameData();
+		FRecordData R;
+		FString Error;
+		*OutType = Data && Data->GetDatabase().Read(Base, R, Error) ? R.Type : 0;
+	}
+	return true;
 }
 
 void ACECharacter::RefreshAliasPackages()
@@ -287,6 +311,12 @@ void ACECharacter::TickPackages(double Now)
 		}
 	}
 	if (SetUpProcedure != (ActivePackage == INDEX_NONE ? -1 : PackageRunner.GetCurrent())) SetUpActivity();
+	// A procedure that lasts a while (a meal): over.
+	else if (ProcedureEndsAt > 0.0 && Now >= ProcedureEndsAt)
+	{
+		ProcedureEndsAt = 0.0;
+		CompleteProcedure();
+	}
 }
 
 void ACECharacter::EvaluatePackageNow()
@@ -296,6 +326,15 @@ void ACECharacter::EvaluatePackageNow()
 	// conditions no longer hold (an ambusher whose aggression went up) gives way to the next.
 	PackageCheckAt = 0.0;
 	ActivePackage = -2;
+}
+
+void ACECharacter::DebugRunPackage(const FPackageInfo& Package)
+{
+	if (!bPackagesLoaded) LoadPackages();
+	AiPackages.Insert(Package, 0);
+	++ScenePackageCount;
+	ActivePackage = -2;
+	PackageCheckAt = 0.0;
 }
 
 void ACECharacter::CompleteProcedure()
@@ -321,6 +360,10 @@ void ACECharacter::SetUpActivity()
 		ActivityTargets.Reset();
 		ActivityTargetBase = FFormKey();
 		bActivityStays = false;
+		ArriveThen = EArrive::Complete;
+		ProcedureEndsAt = 0.0;
+		bKeepSeat = false;
+		ActivateTarget = FFormKey();
 		if (ActivePackage == INDEX_NONE)
 		{
 			SetUpProcedure = -1;
@@ -351,6 +394,16 @@ void ACECharacter::SetUpActivity()
 			const FPackageInput* In = P.FindInput(Name);
 			return In ? In->Integer != 0 : bDefault;
 		};
+		// A number input, by the first of its names the package has (templates name the same thing differently).
+		auto Number = [&](std::initializer_list<const TCHAR*> Names, float Default)
+		{
+			for (const TCHAR* N : Names)
+			{
+				if (const FPackageInput* In = P.FindInput(FString(N))) return In->Type == TEXT("Float") ? In->Number : float(In->Integer);
+			}
+			return Default;
+		};
+		const double Now = GetWorld()->GetTimeSeconds();
 		const FString& Name = B->Procedure;
 		bForceGreetOnArrival = false;
 		bPatrolOnArrival = false;
@@ -446,9 +499,160 @@ void ACECharacter::SetUpActivity()
 			Activity = EActivity::Follow;
 			FollowNear = 250.0;
 		}
+		else if (Name == TEXT("Find"))
+		{
+			// What it finds (chairs, beds, food, markers) isn't handed to the steps after it: they look for themselves.
+			PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+			continue;
+		}
+		else if (Name == TEXT("Eat"))
+		{
+			// A meal: where it sat down, else somewhere to sit within the place (or about it); done after a while.
+			ProcedureEndsAt = Now + SandboxRandom.FRandRange(25.f, 50.f);
+			if (FurnitureState == EFurnitureState::Seated)
+			{
+				Activity = EActivity::Wait;
+				bKeepSeat = true;
+			}
+			else
+			{
+				Activity = EActivity::Sandbox;
+				bAllowIdleMarkers = false;
+			}
+		}
+		else if (Name == TEXT("GuardArea"))
+		{
+			// Keeps about the area it guards.
+			Activity = EActivity::Sandbox;
+		}
+		else if (Name == TEXT("Guard") || Name == TEXT("HoldPosition"))
+		{
+			// To its post, then stays there (until the package changes).
+			if (Location && FVector::Dist2D(GetActorLocation(), ActivityCentre) > 150.0)
+			{
+				Activity = EActivity::Travel;
+				ActivityRadius = 100.0;
+				ArriveThen = EArrive::Hold;
+			}
+			else Activity = EActivity::Wait;
+		}
+		else if (Name == TEXT("Range"))
+		{
+			// Keeps within range of whom it ranges about (a caravan's leader).
+			FollowTarget = FindForceGreetTarget(Target, P.OwnerQuest);
+			if (!FollowTarget.IsValid())
+			{
+				Activity = EActivity::Wait;
+				break;
+			}
+			Activity = EActivity::Follow;
+			FollowNear = FMath::Clamp(double(Number({ TEXT("Max Radius"), TEXT("Range radius"), TEXT("Max Distance") }, 300.f)) * CEWorld::UnitsToCm, 200.0, 2000.0);
+		}
+		else if (Name == TEXT("Activate"))
+		{
+			// Up to what it's to use, then uses it.
+			if (Target && Target->Type == FPackageTarget::Reference) ActivateTarget = Target->Form;
+			else if (Target && Target->Type == FPackageTarget::LinkedReference) ActivateTarget = GetLinkedReference(Target->Form);
+			else if (Target && Target->Type == FPackageTarget::RefAlias)
+			{
+				const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+				ActivateTarget = Scripts ? Scripts->GetAliasReference(P.OwnerQuest, int32(Target->Value)) : FFormKey();
+			}
+			FTransform Where;
+			if (ActivateTarget.IsNull() || !FindPackageReference(ActivateTarget, Where))
+			{
+				PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+				continue;
+			}
+			ActivityCentre = Where.GetLocation();
+			ActivityRadius = 100.0;
+			if (FVector::Dist2D(GetActorLocation(), ActivityCentre) <= 170.0)
+			{
+				ActivateForPackage(ActivateTarget);
+				PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+				continue;
+			}
+			Activity = EActivity::Travel;
+			ArriveThen = EArrive::Activate;
+		}
+		else if (Name == TEXT("Flee"))
+		{
+			// Away from what it flees (somewhere it names, else a good way off directly away), running; it stays there.
+			const FPackageInput* From = P.FindInput(TEXT("Flee From Ref"));
+			if (!From) From = P.FindInput(TEXT("Move Away From Ref"));
+			const ACECharacter* Threat = From ? FindForceGreetTarget(&From->Target, P.OwnerQuest).Get() : CombatTarget.Get();
+			if (!Threat) Threat = FindForceGreetTarget(nullptr, P.OwnerQuest).Get();
+			const FPackageInput* To = P.FindInput(TEXT("Flee To Location"));
+			FVector Centre;
+			double Radius = 0.0;
+			if (To && To->Location.Type != FPackageLocation::None && ResolveLocation(To->Location, Centre, Radius, P.OwnerQuest))
+			{
+				ActivityCentre = Centre;
+				ActivityRadius = FMath::Max(Radius, 150.0);
+			}
+			else
+			{
+				const double Far = FMath::Clamp(double(Number({ TEXT("Distance to Flee"), TEXT("FleeDist") }, 1500.f)) * CEWorld::UnitsToCm, 600.0, 6000.0);
+				FVector Away = Threat ? (GetActorLocation() - Threat->GetActorLocation()).GetSafeNormal2D() : GetActorForwardVector();
+				if (Away.IsNearlyZero()) Away = GetActorForwardVector();
+				// Straight away if there's a way there, else the nearest heading off that line (and nearer) there is.
+				ActivityCentre = GetActorLocation() + Away * Far;
+				bool bFound = false;
+				for (const double Scale : { 1.0, 0.6 })
+				{
+					for (const float Turn : { 0.f, 30.f, -30.f, 60.f, -60.f, 90.f, -90.f })
+					{
+						const FVector Spot = GetActorLocation() + Away.RotateAngleAxis(Turn, FVector::UpVector) * Far * Scale;
+						TArray<FVector> Route;
+						if (PlanRoute(Spot, Route)) { ActivityCentre = Spot; bFound = true; break; }
+					}
+					if (bFound) break;
+				}
+				ActivityRadius = 300.0;
+			}
+			TravelPace = 1.f;
+			Activity = EActivity::Travel;
+			ArriveThen = EArrive::Hold;
+		}
+		else if (Name == TEXT("UseWeapon"))
+		{
+			// Shoots at its target (the package's: a person, or a placed thing), in volleys, from where it names.
+			FPackageShooting& S = PackageShooting;
+			S = FPackageShooting();
+			for (const int32 Index : B->Inputs)
+			{
+				const FPackageInput* In = P.FindInput(Index);
+				const FString* InName = P.InputNames.Find(Index);
+				if (!In || In->Target.Type == FPackageTarget::None || (InName && (InName->Contains(TEXT("Weapon")) || InName->StartsWith(TEXT("self"))))) continue;
+				if (ACECharacter* Who = FindForceGreetTarget(&In->Target, P.OwnerQuest).Get(); Who && Who != this) { S.Victim = Who; break; }
+				FTransform Where;
+				if (In->Target.Type == FPackageTarget::Reference && FindPackageReference(In->Target.Form, Where)) { S.Placed = In->Target.Form; S.At = Where.GetLocation(); break; }
+			}
+			if (!S.Victim.IsValid() && S.Placed.IsNull())
+			{
+				PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+				continue;
+			}
+			const int32 Volleys = FMath::RoundToInt(Number({ TEXT("Volleys To Fire"), TEXT("VolleysToFire") }, 0.f));
+			S.VolleysLeft = Volleys > 0 ? Volleys : MAX_int32;
+			S.ShotsMin = FMath::Max(1, FMath::RoundToInt(Number({ TEXT("Volley Shots Min"), TEXT("VolleyShotsMin") }, 1.f)));
+			S.ShotsMax = FMath::Max(S.ShotsMin, FMath::RoundToInt(Number({ TEXT("Volley Shots Max"), TEXT("VolleyShotsMax") }, 3.f)));
+			S.WaitMin = FMath::Max(0.2f, Number({ TEXT("Volley Wait Min"), TEXT("VolleyWaitMin") }, 1.f));
+			S.WaitMax = FMath::Max(S.WaitMin, Number({ TEXT("Volley Wait Max"), TEXT("VolleyWaitMax") }, 3.f));
+			S.bHarmless = Flag(TEXT("Do No Damage?"), false);
+			S.bAimOnly = Flag(TEXT("Aim Without Firing?"), false);
+			S.bAlwaysHit = Flag(TEXT("Always Hit?"), false) || Flag(TEXT("AlwaysHit"), false);
+			S.NextShot = Now + SandboxRandom.FRandRange(0.5f, 1.5f);
+			if (Location && FVector::Dist2D(GetActorLocation(), ActivityCentre) > FMath::Max(ActivityRadius, 150.0))
+			{
+				Activity = EActivity::Travel;
+				ArriveThen = EArrive::Shoot;
+			}
+			else Activity = EActivity::Shoot;
+		}
 		else
 		{
-			// Not modelled yet (patrol, guard, eat, weapons...): stand where it is.
+			// Not modelled yet (vertibirds' Hover and Orbit, Acquire): stand where it is.
 			Activity = EActivity::Wait;
 		}
 		break;
@@ -458,7 +662,7 @@ void ACECharacter::SetUpActivity()
 	{
 		// Drop what it was doing for the new activity (a seat it may keep if it's still what it's for).
 		if (Sandbox == ESandbox::Walking) { Sandbox = ESandbox::Waiting; SandboxTarget = FFormKey(); }
-		if (Sandbox == ESandbox::Using && !(Activity == EActivity::Sandbox && Was == EActivity::Sandbox))
+		if (Sandbox == ESandbox::Using && !bKeepSeat && !(Activity == EActivity::Sandbox && Was == EActivity::Sandbox))
 		{
 			if (SandboxType == CEData::MakeTag("FURN")) { if (FurnitureState == EFurnitureState::Seated) LeaveFurniture(); }
 			else { PlayIdle(FString()); Sandbox = ESandbox::Waiting; SandboxTarget = FFormKey(); }
@@ -578,10 +782,140 @@ void ACECharacter::StartForceGreet()
 FString ACECharacter::DescribeActivity() const
 {
 	const FPackageBranch* B = ActivePackage != INDEX_NONE ? PackageRunner.GetCurrentProcedure() : nullptr;
-	const TCHAR* Names[] = { TEXT("sandbox"), TEXT("travel"), TEXT("use target"), TEXT("wait"), TEXT("follow") };
+	const TCHAR* Names[] = { TEXT("sandbox"), TEXT("travel"), TEXT("use target"), TEXT("wait"), TEXT("follow"), TEXT("shoot") };
 	return FString::Printf(TEXT("%s%s%s: %s round (%.0f %.0f) within %.0f cm, pace %.2f%s%s"),
 		ActivePackage != INDEX_NONE ? *AiPackages[ActivePackage].EditorId : TEXT("default"), B ? TEXT(" / ") : TEXT(""), B ? *B->Procedure : TEXT(""),
 		Names[int32(Activity)], ActivityCentre.X / CEWorld::UnitsToCm, -ActivityCentre.Y / CEWorld::UnitsToCm, ActivityRadius, TravelPace,
 		ActivityTargets.Num() ? *FString::Printf(TEXT(", target %s"), *ActivityTargets[0].ToString()) : TEXT(""),
 		ActivityTargetBase.IsNull() ? TEXT("") : *FString::Printf(TEXT(", any %s"), *ActivityTargetBase.ToString()));
+}
+
+void ACECharacter::ArriveForPackage()
+{
+	const EArrive What = ArriveThen;
+	ArriveThen = EArrive::Complete;
+	switch (What)
+	{
+	case EArrive::Hold:
+		// At its post (or far enough away): stays.
+		Activity = EActivity::Wait;
+		if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: holds here"), *ActorReference.ToKey().ToString());
+		break;
+	case EArrive::Activate:
+		ActivateForPackage(ActivateTarget);
+		CompleteProcedure();
+		break;
+	case EArrive::Shoot:
+		Activity = EActivity::Shoot;
+		break;
+	default:
+		CompleteProcedure();
+		break;
+	}
+}
+
+void ACECharacter::ActivateForPackage(const FFormKey& Reference)
+{
+	if (Reference.IsNull() || bDead) return;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const TSharedPtr<const FCEGameData> Data = Scripts ? Scripts->GameData() : nullptr;
+	FTransform Where;
+	FFormKey Base;
+	uint32 Type = 0;
+	FindPackageReference(Reference, Where, &Base, &Type);
+	// Its scripts hear it (as when the player uses it).
+	if (Scripts) Scripts->OnActivated(Reference, GetScriptReference());
+	if (Type == CEData::MakeTag("FURN"))
+	{
+		// A power armour frame: into it; other furniture: used.
+		if (Data && CEWorld::IsPowerArmorFurniture(*Data, Base))
+		{
+			if (!IsInPowerArmor() && Scripts)
+			{
+				if (IsWeaponDrawn()) SetWeaponDrawn(false);
+				Scripts->SwitchPowerArmor(GetScriptReference(), Reference);
+			}
+		}
+		else UseFurnitureReference(Reference);
+	}
+	if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: activates %s (%s)"), *ActorReference.ToKey().ToString(), *Reference.ToString(), *Base.ToString());
+}
+
+void ACECharacter::TickPackageShooting(float DeltaSeconds, double Now)
+{
+	FPackageShooting& S = PackageShooting;
+	ACECharacter* Victim = S.Victim.Get();
+	if (Victim && Victim->IsDead()) Victim = nullptr;
+	if (!Victim && S.Placed.IsNull())
+	{
+		Activity = EActivity::Wait;
+		CompleteProcedure();
+		return;
+	}
+	const FVector Aim = Victim ? Victim->GetActorLocation() + FVector(0.0, 0.0, Victim->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.3) : S.At;
+	// Gun out, facing it.
+	KnowWeapons();
+	if (Tactics.bHasRanged) Wield(Tactics.Ranged.Weapon);
+	if (!IsWeaponDrawn()) SetWeaponDrawn(true);
+	const FVector Look = Aim - GetActorLocation();
+	SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Look.Rotation().Yaw), 300.f * FMath::Min(DeltaSeconds, 0.05f)), 0.0));
+	if (S.bAimOnly || !Tactics.bHasRanged || Now < S.NextShot) return;
+	if (FMath::Abs(FRotator::NormalizeAxis(float(Look.Rotation().Yaw) - float(GetActorRotation().Yaw))) > 15.f) return;
+	if (S.ShotsLeft <= 0)
+	{
+		if (S.VolleysLeft <= 0)
+		{
+			// Its volleys fired: on with the package.
+			Activity = EActivity::Wait;
+			CompleteProcedure();
+			return;
+		}
+		if (S.VolleysLeft != MAX_int32) --S.VolleysLeft;
+		S.ShotsLeft = FMath::RandRange(S.ShotsMin, S.ShotsMax);
+	}
+	FirePackageShot(Aim, Victim);
+	--S.ShotsLeft;
+	S.NextShot = Now + (S.ShotsLeft > 0 ? FMath::Max(Tactics.Ranged.ShotInterval, 0.12) : double(FMath::FRandRange(S.WaitMin, S.WaitMax)));
+}
+
+void ACECharacter::FirePackageShot(const FVector& Aim, ACECharacter* Victim)
+{
+	const CEWorld::FCEWeaponUse& Use = Tactics.Ranged;
+	const FVector Muzzle = GetActorLocation() + FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.5)
+		+ GetActorForwardVector() * (GetCapsuleComponent()->GetScaledCapsuleRadius() + 25.0);
+	const FVector Dir = PackageShooting.bAlwaysHit ? (Aim - Muzzle).GetSafeNormal() : FMath::VRandCone((Aim - Muzzle).GetSafeNormal(), FMath::DegreesToRadians(1.5f));
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEPackageShot), false, this);
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+	Objects.AddObjectTypesToQuery(ECC_Pawn);
+	FHitResult Hit;
+	FVector End = Muzzle + Dir * FMath::Max(Use.Range, FVector::Dist(Muzzle, Aim) + 100.0);
+	ACECharacter* Struck = nullptr;
+	if (GetWorld()->LineTraceSingleByObjectType(Hit, Muzzle, End, Objects, Params))
+	{
+		End = Hit.ImpactPoint;
+		Struck = Cast<ACECharacter>(Hit.GetActor());
+	}
+	if (PackageShooting.bAlwaysHit && Victim) Struck = Victim;
+	PlayGraphEvent(TEXT("attackStart"));
+	if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Use.Info.AttackSound.IsNull()) State->PlaySoundForAll(Use.Info.AttackSound, nullptr, this);
+	MulticastShot(Muzzle, End);
+	if (!Struck && Hit.bBlockingHit) MulticastShotImpact(Hit.ImpactPoint, Hit.ImpactNormal, UCEShotEffects::FindImpact(this, GetEquippedWeapon(), Hit));
+	MakeNoise(1.f);
+	// Practice, a show, a warning shot: harmless when the package says so.
+	if (Struck && Struck != this && !Struck->IsDead() && !PackageShooting.bHarmless)
+	{
+		FCEHit Shot;
+		Shot.Damage = CEWorld::WeaponDamageByType(Use.Info);
+		if (Shot.Damage.IsEmpty()) Shot.Damage.Emplace(FFormKey(), FMath::Max(1.f, Use.Damage));
+		Shot.Weapon = Use.Weapon;
+		Shot.bHasLine = true;
+		Shot.LineFrom = Muzzle;
+		Shot.LineTo = End + Dir * 60.0;
+		Struck->TakeHit(Shot, this);
+	}
+	if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: package shot with %s at %s, hits %s%s"), *ActorReference.ToKey().ToString(), *Use.Info.EditorId,
+		Victim ? *Victim->GetScriptReference().ToString() : *PackageShooting.Placed.ToString(), Struck ? *Struck->GetScriptReference().ToString() : *GetNameSafe(Hit.GetActor()),
+		PackageShooting.bHarmless ? TEXT(" (no damage)") : TEXT(""));
 }

@@ -1040,6 +1040,8 @@ public:
 	bool IsTravellingForPackage() const { return Activity == EActivity::Travel; }
 	/** The game's EvaluatePackage: picks its package again and walks its procedure tree afresh. */
 	void EvaluatePackageNow();
+	/** Debug: runs a package of its own before all others (npcproc builds one for a single procedure). */
+	void DebugRunPackage(const FPackageInfo& Package);
 	/** Takes up the packages its quest aliases give it now (between a scene's and its own). */
 	void RefreshAliasPackages();
 private:
@@ -1050,7 +1052,39 @@ private:
 	/** The procedure (tree node) the activity was set up for; -2 for none yet. */
 	int32 SetUpProcedure = -2;
 	FVector PackageStartLocation = FVector::ZeroVector;
-	enum class EActivity : uint8 { Sandbox, Travel, UseTarget, Wait, Follow };
+	enum class EActivity : uint8 { Sandbox, Travel, UseTarget, Wait, Follow, Shoot };
+	/** What a package's travel does on arriving (besides going on with the package): stays there (Guard, HoldPosition,
+	 *  Flee), activates its target (Activate), or starts shooting (UseWeapon). */
+	enum class EArrive : uint8 { Complete, Hold, Activate, Shoot };
+	EArrive ArriveThen = EArrive::Complete;
+	/** A procedure that lasts a while (Eat): done at this time (0: when it's done otherwise). */
+	double ProcedureEndsAt = 0.0;
+	/** Keeps the seat it's in through this procedure (eating where it sat down). */
+	bool bKeepSeat = false;
+	/** Activate: the reference it goes to use. */
+	FFormKey ActivateTarget;
+	/** UseWeapon: at whom or what, and how (volleys of shots, the waits between, no damage, aim only, always hit). */
+	struct FPackageShooting
+	{
+		TWeakObjectPtr<ACECharacter> Victim;
+		FFormKey Placed;
+		FVector At = FVector::ZeroVector;
+		int32 VolleysLeft = 0;
+		int32 ShotsMin = 1, ShotsMax = 1, ShotsLeft = 0;
+		float WaitMin = 1.f, WaitMax = 3.f;
+		bool bHarmless = false, bAimOnly = false, bAlwaysHit = false;
+		double NextShot = 0.0;
+	} PackageShooting;
+	/** Arrived where a package's travel was going: whatever it was to do there. */
+	void ArriveForPackage();
+	/** Where a reference a package names is: placed in a loaded cell, or (made or put down since) where the scripts have it. */
+	bool FindPackageReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase = nullptr, uint32* OutType = nullptr) const;
+	/** Activate: uses (or gets into, a power armour frame) the reference. */
+	void ActivateForPackage(const FFormKey& Reference);
+	/** UseWeapon: faces its target and fires its volleys. */
+	void TickPackageShooting(float DeltaSeconds, double Now);
+	/** A package's shot (UseWeapon): the drawn gun fired at a point, harmless if the package says so. */
+	void FirePackageShot(const FVector& Aim, ACECharacter* Victim);
 	EActivity Activity = EActivity::Sandbox;
 	/** Movement input while travelling for its package (its preferred speed: walk, fast walk, jog, run). */
 	float TravelPace = 0.28f;
