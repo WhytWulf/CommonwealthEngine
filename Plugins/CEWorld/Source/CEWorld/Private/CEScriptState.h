@@ -181,6 +181,8 @@ struct FCEScriptState
 	/** When a node (and a node's quest) last started something, in game hours (for HNAM / RNAM). */
 	TMap<FFormKey, double> StoryNodeRun;
 	TMap<TPair<FFormKey, FFormKey>, double> StoryQuestRun;
+	/** When each dialogue response was last said, in game hours (its say once and hours until it's said again). */
+	TMap<FFormKey, double> InfosSaid;
 	/** What alias searches and conditions read of a reference, read once. */
 	struct FRefInfo
 	{

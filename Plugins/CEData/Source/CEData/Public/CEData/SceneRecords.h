@@ -118,6 +118,8 @@ struct CEDATA_API FDialogueInfo
 	};
 	FString EditorId;
 	uint16 Flags = 0;
+	/** Game hours before it's said again (ENAM, 0: any time; up to a day). */
+	float ResetHours = 0.f;
 	/** Another response whose lines (and voice files) this one uses. */
 	FFormKey Shared;
 	FFormKey Group;

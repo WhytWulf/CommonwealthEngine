@@ -84,6 +84,7 @@ bool UCEScriptSubsystem::SendStoryEvent(const FCEStoryEvent& Event)
 	BuildStoryTree();
 	if (!State || !State->Quests) return false;
 	TGuardValue<const FCEStoryEvent*> Guard(StoryEvent, &Event);
+	UE_LOG(LogCEWorld, Verbose, TEXT("Story manager: %s event"), *TypeName(Event.Type));
 	bool bStarted = false;
 	for (const FFormKey& Root : State->StoryEventNodes)
 	{
@@ -97,12 +98,27 @@ bool UCEScriptSubsystem::SendStoryEvent(const FCEStoryEvent& Event)
 	return bStarted;
 }
 
+bool UCEScriptSubsystem::SendActorStoryEvent(uint32 Type, const FFormKey& Actor1, const FFormKey& Actor2)
+{
+	if (Actor1.IsNull()) return false;
+	FCEStoryEvent Event;
+	Event.Type = Type;
+	Event.Forms.Add(StoryMember("L1"), ReferenceLocation(Actor1));
+	Event.Forms.Add(StoryMember("R1"), Actor1);
+	Event.Forms.Add(StoryMember("R2"), Actor2);
+	return SendStoryEvent(Event);
+}
+
 bool UCEScriptSubsystem::RunStoryNode(const FFormKey& Id)
 {
 	const FStoryNode* Node = State->StoryNodes.Find(Id);
 	if (!Node) return false;
 	// Story manager conditions run on the player; ones this engine can't evaluate don't hold.
-	if (!ScriptConditions(Node->Conditions, PlayerReference(), FFormKey(), false)) return false;
+	if (!ScriptConditions(Node->Conditions, PlayerReference(), FFormKey(), false))
+	{
+		UE_LOG(LogCEWorld, Verbose, TEXT("Story manager: %s's conditions don't hold"), *Node->EditorId);
+		return false;
+	}
 	const double Now = VM ? VM->GetGameHours() : 0.0;
 	if (Node->HoursUntilReset > 0.f)
 	{
@@ -133,11 +149,19 @@ bool UCEScriptSubsystem::RunStoryNode(const FFormKey& Id)
 		}
 		const FQuestRecord* Record = QuestRecord(Q.Quest);
 		if (!Record || (Record->EventType && Record->EventType != StoryEvent->Type)) continue;
-		if (!ScriptConditions(Record->EventConditions, PlayerReference(), Q.Quest, false)) continue;
+		if (!ScriptConditions(Record->EventConditions, PlayerReference(), Q.Quest, false))
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Story manager: %s's event conditions don't hold"), *Record->EditorId);
+			continue;
+		}
 		// A quest the story manager starts again starts afresh (stages, objectives, aliases).
 		Quests.Reset(Q.Quest);
 		BindForm(Q.Quest);
-		if (!Quests.Start(Q.Quest)) continue;
+		if (!Quests.Start(Q.Quest))
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Story manager: %s doesn't start (its aliases don't fill)"), *Record->EditorId);
+			continue;
+		}
 		UE_LOG(LogCEWorld, Log, TEXT("Story manager: %s event starts %s (%s) from %s"), *TypeName(StoryEvent->Type), *Q.Quest.ToString(),
 			*Record->EditorId, *Node->EditorId);
 		State->StoryQuestRun.Add({ Id, Q.Quest }, Now);

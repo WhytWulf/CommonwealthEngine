@@ -527,6 +527,11 @@ FFormKey UCEScriptSubsystem::PickInfo(const FFormKey& Topic, const FFormKey& Spe
 	{
 		const FDialogueInfo* I = DialogueInfo(Info);
 		if (!I || I->Responses.IsEmpty() && I->Shared.IsNull() && I->Prompt.IsEmpty()) continue;
+		// Said once already, or too lately to say again.
+		if (const double* Said = State ? State->InfosSaid.Find(Info) : nullptr)
+		{
+			if ((I->Flags & FDialogueInfo::SayOnce) || (I->ResetHours > 0.f && VM && VM->GetGameHours() < *Said + I->ResetHours)) continue;
+		}
 		if (!ScriptConditions(I->Conditions, Speaker, Quest, bUnknownHolds)) continue;
 		// In an info group (GNAM): the group's conditions hold for all of it.
 		if (const FDialogueInfo* Group = I->Group.IsNull() ? nullptr : DialogueInfo(I->Group); Group && !ScriptConditions(Group->Conditions, Speaker, Quest, bUnknownHolds)) continue;
@@ -856,6 +861,7 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 	}
 	// The player's line carrying a speech challenge: rolled now, for the answer's conditions.
 	if (Speaker == PlayerReference() && I->Challenge) RollSpeechChallenge(Info, FFormKey());
+	if (State && VM) State->InfosSaid.Add(Info, VM->GetGameHours());
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	// The quest owning the topic (for stages), unless the caller knows it.
 	FFormKey Quest = InQuest;

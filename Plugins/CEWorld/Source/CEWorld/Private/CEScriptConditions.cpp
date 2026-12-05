@@ -102,8 +102,8 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	if (!State) return TOptional<float>();
 	FCEQuests* Quests = State->Quests.Get();
 	auto AliasRef = [&](int32 Id) { return Quests ? Quests->GetAlias(Quest, Id) : FFormKey(); };
-	// Run on: 0 subject, 1 the dialogue's target (when known), 2 a reference, 5 a quest alias (Param3); others
-	// (combat target, event data...) unknown.
+	// Run on: 0 subject, 1 the dialogue's target (when known), 2 a reference, 5 a quest alias (Param3), 7 the story
+	// event's data (Param3 names the member); others (combat target...) unknown.
 	FFormKey Subject;
 	switch (C.RunOn)
 	{
@@ -112,6 +112,13 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	case 2: Subject = C.Reference; break;
 	case 5: Subject = AliasRef(C.Param3); break;
 	case 4: Subject = LinkedReference(InSubject, FFormKey()); break; // its linked reference
+	case 7:                                                          // event data: the story event's member (Param3: 'R1'...)
+	{
+		const FFormKey* Member = StoryEvent ? StoryEvent->Forms.Find(uint16(uint32(C.Param3) & 0xFFFF)) : nullptr;
+		if (!Member) return TOptional<float>();
+		Subject = *Member;
+		break;
+	}
 	default: return TOptional<float>();
 	}
 	if (C.Flags & 0x10) return TOptional<float>(); // swap subject and target
@@ -219,6 +226,9 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 			}
 		}
 		if (Rank < 0) Rank = AliasFactionRank(Subject, C.Param1Form);
+		// (A levelled actor's factions are those of what it came out as: its body knows them.)
+		const bool bSetByScript = State->FactionRanks.Contains(Subject) && State->FactionRanks[Subject].Contains(C.Param1Form);
+		if (Rank < 0 && !bSetByScript && ActorQuery && !Subject.IsNull() && ActorQuery(Subject, TEXT("InFaction"), C.Param1Form)) Rank = 0;
 		return C.Function == 71 ? B(Rank >= 0) : float(Rank);
 	}
 	case 72: return B(Base == C.Param1Form || Subject == C.Param1Form);                  // GetIsID
@@ -650,6 +660,27 @@ TOptional<FFormKey> UCEScriptSubsystem::FindAliasFill(const FFormKey& Quest, con
 		if (Found.IsNull() && bAnyUnknown) return TOptional<FFormKey>();
 		return Found;
 	};
+
+	// From the story manager's event, no member named: the event's references (not its location or keyword), the
+	// first that matches (two people talking: each part goes to the one with its voice).
+	if (Alias.bFromEvent)
+	{
+		if (!StoryEvent) return TOptional<FFormKey>();
+		TArray<FFormKey> Candidates;
+		for (const TPair<uint16, FFormKey>& M : StoryEvent->Forms)
+		{
+			const uint32 Type = FormType(M.Value);
+			if (!M.Value.IsNull() && Type != Tag("LCTN") && Type != Tag("KYWD")) Candidates.Add(M.Value);
+		}
+		const FFormKey Found = Pick(Candidates);
+		if (UE_LOG_ACTIVE(LogCEWorld, Verbose))
+		{
+			FString Who;
+			for (const FFormKey& C : Candidates) Who += FString::Printf(TEXT(" %s (voice %s)"), *C.ToString(), *VoiceTypeFormOf(C).ToString());
+			UE_LOG(LogCEWorld, Verbose, TEXT("Quests: %s alias %d from the event:%s -> %s"), *Quest.ToString(), Alias.Id, *Who, *Found.ToString());
+		}
+		return Result(Found);
+	}
 
 	// Near another alias's reference: references it links to, and that link to it (in its cell).
 	if (Alias.NearAlias != INDEX_NONE)

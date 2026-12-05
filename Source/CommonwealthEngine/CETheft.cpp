@@ -40,6 +40,11 @@ bool ACECharacter::IsPlayerCompanion() const
 	return false;
 }
 
+bool ACECharacter::IsInFaction(const FFormKey& Faction) const
+{
+	return CurrentFactions().ContainsByPredicate([&Faction](const FFactionInfo& F) { return F.Form == Faction; });
+}
+
 void ACECharacter::RewardTheft(const FFormKey& Item, int32 Count, bool bPickpocket)
 {
 	if (!HasAuthority() || IsNpc() || Count <= 0) return;

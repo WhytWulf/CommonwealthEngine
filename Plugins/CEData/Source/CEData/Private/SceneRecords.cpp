@@ -149,7 +149,12 @@ bool CEData::DecodeDialogueInfo(const FRecordData& R, bool bLocalized, FDialogue
 			ConditionsFrom = INDEX_NONE;
 		}
 		if (Tag == MakeTag("EDID")) Out.EditorId = ScnText(B);
-		else if (Tag == MakeTag("ENAM")) Out.Flags = ScnGet<uint16>(B, 0);
+		else if (Tag == MakeTag("ENAM"))
+		{
+			Out.Flags = ScnGet<uint16>(B, 0);
+			// (Hours as a share of a day in 16 bits.)
+			if (B.Num() >= 4) Out.ResetHours = float(ScnGet<uint16>(B, 2)) * 24.f / 65535.f;
+		}
 		else if (Tag == MakeTag("DNAM")) Out.Shared = Form();
 		else if (Tag == MakeTag("GNAM")) Out.Group = Form();
 		else if (Tag == MakeTag("TRDA"))

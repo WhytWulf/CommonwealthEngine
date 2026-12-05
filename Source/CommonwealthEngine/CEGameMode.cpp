@@ -264,6 +264,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (Query == TEXT("IronSights")) return Body->IsAiming();
 			if (Query == TEXT("Jumping")) return Body->GetCharacterMovement() && Body->GetCharacterMovement()->IsFalling();
 			if (Query == TEXT("Hostile")) { const ACECharacter* Other = Find(Arg); return Other && Body->IsHostileTo(*Other); }
+			if (Query == TEXT("InFaction")) return Body->IsInFaction(Arg);
 			if (Query == TEXT("FactionEnemy") || Query == TEXT("FactionAlly"))
 			{
 				const ACECharacter* Other = Find(Arg);

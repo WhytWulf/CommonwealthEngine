@@ -395,6 +395,11 @@ public:
 	bool SayBark(const FFormKey& Speaker, uint32 Subtype, const FFormKey& Target = FFormKey());
 	/** Whether Speaker is saying a line now. */
 	bool IsSpeaking(const FFormKey& Speaker) const;
+	/**
+	 * A story manager event between two actors (Type: 'ADIA' two people near each other might talk, 'AHEL' one said
+	 * hello to the other): Actor1, Actor2 and Actor1's location as its data. True if it started a quest.
+	 */
+	bool SendActorStoryEvent(uint32 Type, const FFormKey& Actor1, const FFormKey& Actor2);
 	/** Where a reference is (game units): a character's live position, else its placement. */
 	bool FindReference(const FFormKey& Reference, FPlacement& Out) const { return LocateReference(Reference, Out); }
 	/**

@@ -204,6 +204,8 @@ public:
 	void RewardTheft(const FFormKey& Item, int32 Count, bool bPickpocket);
 	/** Whether it's following the player as a companion (CurrentCompanionFaction). */
 	bool IsPlayerCompanion() const;
+	/** In a faction now (its own, as levelled, and as scripts have changed them). */
+	bool IsInFaction(const FFormKey& Faction) const;
 	/** Server: until when (world seconds) it won't let a pickpocket who failed on it try again. */
 	double PickpocketLockedUntil = 0.0;
 	/** Server: lets off factions whose time is up (ce.Crime.ForgiveDays). */
@@ -896,7 +898,11 @@ public:
 	double LastBarkAt = -1000.0;
 	/** A passer-by greeted now and then (HELO): the player near, in sight, not in a fight or conversation. */
 	void TickHello(double Now);
-	double NextHelloAt = 0.0, NextHelloCheckAt = 0.0;
+	/** Now and then, striking up a conversation with someone near (the story manager's Actor Dialogue event). */
+	void TickSocial(double Now);
+	/** Free to be in a conversation: alive, out of a fight, not a companion, in no scene, not talking. */
+	bool CanSocialize() const;
+	double NextHelloAt = 0.0, NextHelloCheckAt = 0.0, NextSocialAt = 0.0;
 	double NextTauntAt = 0.0;
 	struct FCombatSearch
 	{

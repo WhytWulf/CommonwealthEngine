@@ -44,8 +44,9 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 		{
 			// The story manager's event that is starting the quest (none: started some other way, can't tell).
 			if (!StoryEvent) return TOptional<FFormKey>();
+			// (No member named: whichever of the event's references matches the alias's conditions.)
 			const FFormKey* Member = StoryEvent->Forms.Find(Alias.EventMember);
-			return Member ? *Member : FFormKey();
+			return Member ? *Member : FindAliasFill(Quest, Alias);
 		}
 		if (!Alias.ForcedReference.IsNull()) return Alias.ForcedReference;
 		if (!Alias.SpecificLocation.IsNull()) return Alias.SpecificLocation;

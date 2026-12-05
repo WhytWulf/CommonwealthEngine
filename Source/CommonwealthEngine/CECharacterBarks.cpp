@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT
 // What people say in a fight: spotting a foe (NOTC), attacking (ATCK), being hit (HIT_), taunts (TAUT), running (FLEE),
 // dying (DETH), the fight over (COTN). Each a line of that dialogue subtype that holds for them (their voice, faction,
-// quest conditions), at the game's chances and gaps (fCombatSpeak*, fCombatDialogue*).
+// quest conditions), at the game's chances and gaps (fCombatSpeak*, fCombatDialogue*). Out of a fight: hellos as a
+// player passes (HELO), and people near each other striking up a conversation (the story manager's Actor Dialogue
+// event, whose quests' scenes are the conversations; fAISocial*).
 
 #include "CommonwealthEngine.h"
 #include "CECharacter.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
+#include "CEData/PluginHeader.h"
+#include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorldLog.h"
 
@@ -16,6 +20,10 @@ namespace
 	TAutoConsoleVariable<float> CVarHelloDistance(TEXT("ce.AI.HelloDistance"), 400.f, TEXT("How near (cm) a player passes for people to say hello (HELO); 0: never."));
 	/** Anyone's last hello: one at a time about the player. */
 	double GLastHelloAt = -1000.0;
+	TAutoConsoleVariable<bool> CVarConversations(TEXT("ce.AI.Conversations"), true, TEXT("People near each other strike up conversations (the story manager's Actor Dialogue event)."));
+	TAutoConsoleVariable<float> CVarConversationGap(TEXT("ce.AI.ConversationGap"), 10.f, TEXT("Least seconds between anyone's tries at starting a conversation."));
+	/** Anyone's last try at a conversation. */
+	double GLastSocialAt = -1000.0;
 	TAutoConsoleVariable<bool> CVarCombatBarks(TEXT("ce.Combat.Barks"), true, TEXT("People say combat lines (spotting, attacking, hit, taunts, fleeing, dying)."));
 }
 
@@ -79,8 +87,57 @@ void ACECharacter::TickHello(double Now)
 		}
 		// Not each time they pass (fAIHelloTimer between).
 		NextHelloAt = Now + Scripts->GetGameSettingFloat(TEXT("fAIHelloTimer"), 30.f) * FMath::FRandRange(1.f, 2.f);
-		if (Bark(TEXT("HELO"), Player)) GLastHelloAt = Now;
+		if (Bark(TEXT("HELO"), Player))
+		{
+			GLastHelloAt = Now;
+			// (The story manager hears of it: Actor Hello, the greeter and the greeted.)
+			Scripts->SendActorStoryEvent(CEData::MakeTag("AHEL"), GetScriptReference(), Player->GetScriptReference());
+		}
 		else UE_LOG(LogCEWorld, Verbose, TEXT("Dialogue: %s has no hello for %s"), *GetScriptReference().ToString(), *Player->GetScriptReference().ToString());
 		return;
 	}
+}
+
+bool ACECharacter::CanSocialize() const
+{
+	if (!IsNpc() || bDead || bBleedingOut || CombatTarget.IsValid() || IsPlayerCompanion() || GetScriptReference().IsNull()) return false;
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	return Scripts && Scripts->SceneOfActor(GetScriptReference()).IsNull() && !Scripts->IsSpeaking(GetScriptReference())
+		&& !Scripts->PlayerConversationActors().Contains(GetScriptReference());
+}
+
+void ACECharacter::TickSocial(double Now)
+{
+	if (!HasAuthority() || !IsNpc() || !CVarConversations.GetValueOnGameThread()) return;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	auto G = [Scripts](const TCHAR* Name, float Default) { return Scripts->GetGameSettingFloat(Name, Default); };
+	// Each by its own timer (fAISocialTimerForConversations*), the first some way into it.
+	const float Min = G(TEXT("fAISocialTimerForConversationsMin"), 45.f), Max = FMath::Max(Min, G(TEXT("fAISocialTimerForConversationsMax"), 90.f));
+	if (NextSocialAt <= 0.0) { NextSocialAt = Now + FMath::FRandRange(0.25f, 1.f) * FMath::FRandRange(Min, Max); return; }
+	if (GLastSocialAt > Now) GLastSocialAt = -1000.0; // (a new world's clock)
+	if (Now < NextSocialAt || Now - GLastSocialAt < CVarConversationGap.GetValueOnGameThread()) return;
+	NextSocialAt = Now + FMath::FRandRange(Min, Max);
+	if (!CanSocialize() || FMath::FRand() * 100.f >= G(TEXT("fAISocialchanceForConversation"), 100.f)) return;
+	GLastSocialAt = Now;
+	// Whoever's near (fAISocialRadiusToTriggerConversation, game units) and free to talk, the nearest first.
+	const float Radius = G(TEXT("fAISocialRadiusToTriggerConversation"), 1500.f) * float(CEWorld::UnitsToCm);
+	TArray<TPair<float, ACECharacter*>> Near;
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		ACECharacter* Other = *It;
+		if (Other == this || IsHostileTo(*Other)) continue;
+		const float D = FVector::Dist(Other->GetActorLocation(), GetActorLocation());
+		if (D <= Radius && Other->CanSocialize()) Near.Emplace(D, Other);
+	}
+	Near.Sort([](const TPair<float, ACECharacter*>& A, const TPair<float, ACECharacter*>& B) { return A.Key < B.Key; });
+	for (int32 i = 0; i < FMath::Min(3, Near.Num()); ++i)
+	{
+		if (Scripts->SendActorStoryEvent(CEData::MakeTag("ADIA"), GetScriptReference(), Near[i].Value->GetScriptReference()))
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s strikes up a conversation with %s"), *GetScriptReference().ToString(), *Near[i].Value->GetScriptReference().ToString());
+			return;
+		}
+	}
+	UE_LOG(LogCEWorld, VeryVerbose, TEXT("Dialogue: %s has nothing to talk about with %d near"), *GetScriptReference().ToString(), Near.Num());
 }
