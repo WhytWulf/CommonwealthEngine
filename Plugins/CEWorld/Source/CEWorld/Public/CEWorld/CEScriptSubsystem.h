@@ -754,6 +754,9 @@ public:
 	/** References scripts created (PlaceAtMe, PlaceActorAtMe) whose base is an actor (NPC_, LVLN), still enabled and not
 	 *  deleted: reference -> base. The game module spawns their characters where they were put (GetMovedPlacement). */
 	TArray<TPair<FFormKey, FFormKey>> GetCreatedActors() const;
+	/** References scripts made or moved that are in the world now (enabled, not deleted, not in a container): each with
+	 *  its base and where it is (game units). A frame someone stepped out of, something placed at a marker. */
+	void ForEachLooseReference(TFunctionRef<void(const FFormKey& Reference, const FFormKey& Base, const FPlacement& At)> Visit) const;
 	/** A script-created actor's character was spawned (OnLoad) or removed (OnUnload). Others: nothing. */
 	void NotifyCreatedActorLoaded(const FFormKey& Reference, bool bLoaded);
 	/** Puts a reference somewhere (as a script's SetPosition would, for one with no character yet). */

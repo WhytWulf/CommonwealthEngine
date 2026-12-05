@@ -257,6 +257,8 @@ public:
 	};
 	/** The cell's usable objects within Radius (cm) of Near; furniture whose scripts block activation is left out. */
 	TArray<FUsable> FindUsables(const FVector& Near, double Radius) const;
+	/** The cell's placed things of a base type (WEAP: guns lying about) within Radius (cm) of Near, still in the world. */
+	TArray<FUsable> FindPlacedOfType(const FVector& Near, double Radius, uint32 BaseType) const;
 
 	/** A placed object fire can take hold on (a dead tree, stump, log, leaf pile, dead brush). */
 	struct FFlammable

@@ -852,6 +852,21 @@ public:
 	bool IsAmbusher() const;
 	/** Server, with a target: stalks it (a shimmer to players who haven't spotted it) till close, seen or hurt. True while it does. */
 	bool TickLurk(float DeltaSeconds, double Now, ACECharacter* Target);
+	/**
+	 * In a fight (CECharacterSearch.cpp), people look about them, as the game's do: one with no weapon for a gun or
+	 * blade lying near, anyone not in power armour for an empty frame near. They go and take it (into the frame), then
+	 * fight on. Improved Combat AI Search (ImprovedCombatAISearch.dll) narrows who does, by its ini. True while going.
+	 */
+	bool TickCombatSearch(float DeltaSeconds, double Now, ACECharacter* Target);
+	struct FCombatSearch
+	{
+		FFormKey Goal, Base;
+		bool bArmor = false, bDropped = false;
+		FVector At = FVector::ZeroVector;
+		double NextLook = 0.0, GiveUpAt = 0.0;
+		/** Things it tried and couldn't reach, until when. */
+		TMap<FFormKey, double> Unreachable;
+	} CombatSearch;
 	/** Whether it runs from this fight (its confidence and how hurt it is). */
 	bool WantsToFlee(const ACECharacter& Target) const;
 	/** Runs from its foe over the navmesh; well clear and left alone a while, it lets the fight go. */

@@ -641,6 +641,8 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 		bFleeing = false;
 		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: stops running, turns on %s"), *GetScriptReference().ToString(), *Target->GetScriptReference().ToString());
 	}
+	// Unarmed, or a frame of power armour near: goes to take it first (CECharacterSearch.cpp).
+	if (TickCombatSearch(DeltaSeconds, Now, Target)) return true;
 	// Creatures stalk unseen before they strike (CECharacterAmbush.cpp).
 	if (TickLurk(DeltaSeconds, Now, Target)) return true;
 	// Its guns, flamers and squad tactics; the rest of this is hand to hand.

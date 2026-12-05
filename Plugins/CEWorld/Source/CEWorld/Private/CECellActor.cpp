@@ -3786,6 +3786,22 @@ TArray<ACECellActor::FUsable> ACECellActor::FindUsables(const FVector& Near, dou
 }
 
 
+TArray<ACECellActor::FUsable> ACECellActor::FindPlacedOfType(const FVector& Near, double Radius, uint32 BaseType) const
+{
+	TArray<FUsable> Out;
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	for (const FCellRenderList::FItem& Item : PlacedItems)
+	{
+		if (Item.BaseType != BaseType || Item.bHasLocal) continue;
+		const FTransform Transform = CEWorld::ToUnrealTransform(Item.Placement);
+		if (FVector::DistSquared(Transform.GetLocation(), Near) > Radius * Radius) continue;
+		// Taken (picked up references are disabled), or kept from being used.
+		if (Scripts && (Scripts->IsDisabled(Item.Reference) || Scripts->IsActivationBlocked(Item.Reference))) continue;
+		Out.Add({ Item.Reference, Item.Base, Item.BaseType, Transform });
+	}
+	return Out;
+}
+
 const TArray<ACECellActor::FFlammable>& ACECellActor::GetFlammables(const FString& Keywords)
 {
 	if (bFlammablesBuilt && FlammableKeywords == Keywords)

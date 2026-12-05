@@ -159,6 +159,22 @@ bool UCEScriptSubsystem::IsQuestItemCarried(const FFormKey& Holder, const FFormK
 	return bQuestItem;
 }
 
+void UCEScriptSubsystem::ForEachLooseReference(TFunctionRef<void(const FFormKey& Reference, const FFormKey& Base, const FPlacement& At)> Visit) const
+{
+	if (!State) return;
+	TSet<FFormKey> Seen;
+	auto Offer = [&](const FFormKey& Reference)
+	{
+		if (Seen.Contains(Reference) || IsDisabled(Reference) || State->Deleted.Contains(Reference) || State->InContainer.Contains(Reference)) return;
+		Seen.Add(Reference);
+		FPlacement At;
+		if (!FindReference(Reference, At)) return;
+		Visit(Reference, ReferenceBase(Reference), At);
+	};
+	for (const TPair<FFormKey, FFormKey>& C : State->Created) Offer(C.Key);
+	for (const TPair<FFormKey, FPlacement>& M : State->Moved) Offer(M.Key);
+}
+
 void UCEScriptSubsystem::GetFactionChanges(const FFormKey& Reference, TArray<FFormKey>& OutAdded, TArray<FFormKey>& OutRemoved)
 {
 	OutAdded.Reset();
