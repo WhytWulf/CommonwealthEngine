@@ -646,6 +646,9 @@ public:
 	/** Jumps once (as the jump key does); for testing without key presses. */
 	UFUNCTION(Exec)
 	void jump();
+	/** Sprint held (1) or let go (0), as the sprint key; -1 just logs the AP left (and whether in the air). For testing. */
+	UFUNCTION(Exec)
+	void sprint(int32 On = 1);
 	/** Degrees from facing the test walk goes (0 forward, 90 right, 180 back). */
 	float AutoWalkDirection = 0.f;
 	/** Turns the view steadily for Seconds (degrees a second; yaw + right, pitch + up), as a mouse would; for testing. */

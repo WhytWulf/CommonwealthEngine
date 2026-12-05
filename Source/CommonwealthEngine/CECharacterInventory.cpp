@@ -6,6 +6,7 @@
 #include "CommonwealthEngine.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEGameState.h"
+#include "CEPlayerController.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/GameInstance.h"
@@ -199,6 +200,24 @@ void ACECharacter::ServerDropItem_Implementation(FCEFormRef Item, int32 Count)
 	// Out of the inventory and onto the ground in front (the Pip-Boy, quest items the game won't let go of, stay).
 	const FFormKey Form = Item.ToKey();
 	if (Form.IsNull() || Form == PipboyItem()) return;
+	// Keys and a running quest's items stay, as in the game; Drop Quest Items and Keys (DropQuestItemsAndKeys.dll)
+	// lets them go.
+	if (const TSharedPtr<const FCEGameData> Data = GameDataOf(*this); Data && !Data->HasF4sePlugin(TEXT("DropQuestItemsAndKeys.dll")))
+	{
+		UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		FItemRecordInfo Info;
+		const bool bKey = CEWorld::ReadItem(*Data, Form, Info) && Info.Kind == EItemKind::Key;
+		if (bKey || (Scripts && Scripts->IsQuestItemCarried(GetScriptReference(), Form)))
+		{
+			const FString Text = Scripts ? Scripts->GetGameSettingString(bKey ? TEXT("sNoKeyDropWarning") : TEXT("sDropQuestItemWarning")) : FString();
+			UE_LOG(LogCommonwealth, Log, TEXT("Drop: %s kept (%s)"), *Form.ToString(), bKey ? TEXT("a key") : TEXT("a quest item"));
+			if (ACEPlayerController* PC = Cast<ACEPlayerController>(GetController()))
+			{
+				PC->ClientNotification(Text.IsEmpty() || Text == TEXT("?") ? (bKey ? TEXT("You cannot drop keys.") : TEXT("You cannot drop quest items.")) : Text);
+			}
+			return;
+		}
+	}
 	const int32 Taken = RemoveItem(Form, FMath::Clamp(Count, 1, 1000000));
 	UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
 	if (Taken <= 0 || !Ws) return;

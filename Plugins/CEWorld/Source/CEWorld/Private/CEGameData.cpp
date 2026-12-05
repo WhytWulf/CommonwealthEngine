@@ -20,6 +20,7 @@
 #include "CEData/RenderRecords.h"
 
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
@@ -503,8 +504,21 @@ void FCELeveledInjections::Apply(const FFormDatabase&, FRecordData& R) const
 	E.Commit();
 }
 
+namespace
+{
+	TAutoConsoleVariable<FString> CVarWithoutDlls(TEXT("ce.Mods.WithoutDlls"), TEXT(""),
+		TEXT("Debug: F4SE plugin DLLs (comma separated) the engine acts as if absent, to see the game's way without their mods."));
+}
+
 bool FCEGameData::HasF4sePlugin(const FString& Dll) const
 {
+	const FString Without = CVarWithoutDlls.GetValueOnAnyThread();
+	if (!Without.IsEmpty())
+	{
+		TArray<FString> Names;
+		Without.ParseIntoArray(Names, TEXT(","));
+		for (const FString& N : Names) if (N.TrimStartAndEnd().Equals(Dll, ESearchCase::IgnoreCase)) return false;
+	}
 	return Vfs.Exists(TEXT("f4se/plugins/") + Dll);
 }
 

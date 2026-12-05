@@ -61,7 +61,16 @@ void ACECharacter::TickActionPoints(float DeltaSeconds)
 	const float Max = GetActionPointsMax();
 	if (ActionPoints < 0.f) ActionPoints = Max;
 	float Spend = 0.f;
-	if (IsSprintingNow()) Spend += Gmst(Scripts, TEXT("fSprintActionPointsDrainMult"), 12.f);
+	// Sprinting drains AP, in the air after a sprint jump too as in the game; Sprint Jump AP Fix
+	// (GLXRM_SprintJumpAPFix.dll) stops it there (nor does any come back until the feet are down).
+	bool bHold = false;
+	if (IsSprintingNow())
+	{
+		const UCharacterMovementComponent* Move = GetCharacterMovement();
+		const TSharedPtr<const FCEGameData> Data = Move && Move->IsFalling() ? SteadyDataOf(*this) : nullptr;
+		if (Data && Data->HasF4sePlugin(TEXT("GLXRM_SprintJumpAPFix.dll"))) bHold = true;
+		else Spend += Gmst(Scripts, TEXT("fSprintActionPointsDrainMult"), 12.f);
+	}
 	if (bHoldingBreath)
 	{
 		float Drain = CVarHoldBreathDrain.GetValueOnGameThread();
@@ -78,7 +87,8 @@ void ACECharacter::TickActionPoints(float DeltaSeconds)
 		}
 		Spend += Drain;
 	}
-	if (Spend > 0.f) ActionPoints = FMath::Max(0.f, ActionPoints - Spend * DeltaSeconds);
+	if (bHold && Spend <= 0.f) {}
+	else if (Spend > 0.f) ActionPoints = FMath::Max(0.f, ActionPoints - Spend * DeltaSeconds);
 	else ActionPoints = FMath::Min(Max, ActionPoints + Gmst(Scripts, TEXT("fActionPointsRestoreRate"), 4.f) * DeltaSeconds);
 	ActionPoints = FMath::Min(ActionPoints, Max);
 	// A remote player's: the server judges their blocks by it.

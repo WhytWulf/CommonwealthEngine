@@ -138,6 +138,27 @@ uint32 UCEScriptSubsystem::AliasFlagsOf(const FFormKey& Reference)
 	return Flags;
 }
 
+bool UCEScriptSubsystem::IsQuestItemCarried(const FFormKey& Holder, const FFormKey& Base)
+{
+	FCEQuests* Quests = GetQuests();
+	if (!Quests || !State || Base.IsNull()) return false;
+	bool bQuestItem = false;
+	Quests->ForEachHeld([&](const FFormKey& Target, const TArray<TPair<FFormKey, int32>>& By)
+	{
+		if (bQuestItem || ReferenceBase(Target) != Base) return;
+		// Carried: put in that inventory, or taken from the world (picked up references are disabled, held by no one).
+		const FFormKey* In = State->InContainer.Find(Target);
+		if (In ? *In != Holder : !IsDisabled(Target)) return;
+		for (const TPair<FFormKey, int32>& Held : By)
+		{
+			const FQuestRecord* Record = Quests->IsRunning(Held.Key) ? QuestRecord(Held.Key) : nullptr;
+			const FQuestRecord::FAlias* Alias = Record ? Record->Aliases.FindByPredicate([&](const FQuestRecord::FAlias& A) { return A.Id == Held.Value; }) : nullptr;
+			if (Alias && (Alias->Flags & 0x4)) { bQuestItem = true; return; }
+		}
+	});
+	return bQuestItem;
+}
+
 void UCEScriptSubsystem::GetFactionChanges(const FFormKey& Reference, TArray<FFormKey>& OutAdded, TArray<FFormKey>& OutRemoved)
 {
 	OutAdded.Reset();

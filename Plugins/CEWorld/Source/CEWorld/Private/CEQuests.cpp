@@ -300,6 +300,11 @@ TArray<TPair<FFormKey, int32>> FCEQuests::AliasesHolding(const FFormKey& Target)
 	return List ? *List : TArray<TPair<FFormKey, int32>>();
 }
 
+void FCEQuests::ForEachHeld(TFunctionRef<void(const FFormKey& Target, const TArray<TPair<FFormKey, int32>>& By)> Visit) const
+{
+	for (const TPair<FFormKey, TArray<TPair<FFormKey, int32>>>& H : Holders) Visit(H.Key, H.Value);
+}
+
 void FCEQuests::ForEachQuest(TFunctionRef<void(const FFormKey&)> Visit) const
 {
 	for (const TPair<FFormKey, FState>& Q : Quests) Visit(Q.Key);

@@ -84,6 +84,8 @@ public:
 	void ClearCollection(const FFormKey& Quest, int32 Alias);
 	/** The aliases (quest, alias id) holding a reference, in or out of collections (their scripts get its events). */
 	TArray<TPair<FFormKey, int32>> AliasesHolding(const FFormKey& Target) const;
+	/** Every reference some alias holds, with the aliases (quest, alias id) holding it. */
+	void ForEachHeld(TFunctionRef<void(const FFormKey& Target, const TArray<TPair<FFormKey, int32>>& By)> Visit) const;
 	/** Goes up whenever an alias takes or lets go of a reference (what depends on aliases knows to look again). */
 	uint32 GetHoldGeneration() const { return HoldGeneration; }
 

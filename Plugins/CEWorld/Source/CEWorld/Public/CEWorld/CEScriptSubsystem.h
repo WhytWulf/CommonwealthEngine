@@ -406,6 +406,9 @@ public:
 	bool IsScriptProtected(const FFormKey& Reference, const FFormKey& Base) const;
 	/** The flags (ALST FNAM) of every alias of a running quest that holds the reference, together. */
 	uint32 AliasFlagsOf(const FFormKey& Reference);
+	/** Whether an item someone carries is a quest's (the game won't let it be dropped): a running quest's alias flagged
+	 *  Quest Object holds a reference of that base which is in their inventory (put there, or picked up). */
+	bool IsQuestItemCarried(const FFormKey& Holder, const FFormKey& Base);
 	// ---- magic (CEMagic.cpp): spells, enchantments, potions; their effects on actors, and effects' scripts
 	/**
 	 * Casts a spell (SPEL), enchantment (ENCH), potion or ingredient on Target: each effect whose conditions hold

@@ -1599,6 +1599,16 @@ void ACEPlayerController::walk(float Seconds, float Direction)
 	AutoWalkDirection = Direction;
 }
 
+void ACEPlayerController::sprint(int32 On)
+{
+	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+	if (!Body) return;
+	if (On == 1) Body->SprintPressed();
+	else if (On == 0) Body->SprintReleased();
+	UE_LOG(LogCommonwealth, Log, TEXT("sprint: AP %.1f / %.0f, sprinting %d, in the air %d"), Body->GetActionPoints(), Body->GetActionPointsMax(),
+		Body->IsSprintingNow() ? 1 : 0, Body->GetCharacterMovement()->IsFalling() ? 1 : 0);
+}
+
 void ACEPlayerController::turn(float Seconds, float YawRate, float PitchRate)
 {
 	AutoTurnUntil = GetWorld()->GetTimeSeconds() + Seconds;
