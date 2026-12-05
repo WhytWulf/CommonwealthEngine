@@ -311,6 +311,8 @@ bool ACECharacter::FindCoverSpot(const ACECharacter& Target, const FCoverQuery& 
 	// Spots others hold or head for.
 	TArray<FVector> Taken;
 	if (!Tactics.UnsafeCover.IsZero()) Taken.Add(Tactics.UnsafeCover);
+	Tactics.BadCover.RemoveAll([this](const TPair<FVector, double>& B) { return B.Value < GetWorld()->GetTimeSeconds(); });
+	for (const TPair<FVector, double>& B : Tactics.BadCover) Taken.Add(B.Key);
 	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
 	{
 		const ACECharacter* Other = *It;
@@ -398,6 +400,7 @@ bool ACECharacter::HeadFor(const FVector& Spot, double Now)
 {
 	Tactics.Path.Reset();
 	Tactics.PathIndex = 0;
+	Tactics.Detours = 0;
 	if (!PlanRoute(Spot, Tactics.Path)) return false;
 	Tactics.Cover = Spot;
 	return true;
@@ -415,6 +418,53 @@ bool ACECharacter::StepAlong()
 	Dir.Z = 0.0;
 	AddMovementInput(Dir.GetSafeNormal(), 1.f);
 	return true;
+}
+
+bool ACECharacter::IsStuckOnRoute(double Now)
+{
+	if (!Tactics.Path.IsValidIndex(Tactics.PathIndex)) return false;
+	// Measured while it's on its way (a pause between, in cover or shooting, starts it over).
+	const FVector Me = GetActorLocation();
+	if (Now - Tactics.LastStuckCheck > 0.5 || FVector::Dist2D(Me, Tactics.ProgressAt3) > 30.0)
+	{
+		Tactics.ProgressAt3 = Me;
+		Tactics.ProgressAt = Now;
+	}
+	Tactics.LastStuckCheck = Now;
+	return Now - Tactics.ProgressAt > 1.5;
+}
+
+bool ACECharacter::DetourOnRoute(double Now)
+{
+	if (!Tactics.Path.IsValidIndex(Tactics.PathIndex) || Tactics.Detours >= 3) return false;
+	const UCapsuleComponent* Capsule = GetCapsuleComponent();
+	const FVector Me = GetActorLocation();
+	const FVector Next = Tactics.Path[Tactics.PathIndex];
+	const FVector Ahead = (Next - Me).GetSafeNormal2D();
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CECombatDetour), false, this);
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight() * 0.8f);
+	// Side steps, the nearer to the way on first; from the step, the next point must be clear as well.
+	for (const double Angle : { 50.0, -50.0, 80.0, -80.0, 115.0, -115.0 })
+	{
+		for (const double Length : { 250.0, 450.0 })
+		{
+			const FVector Step = Me + Ahead.RotateAngleAxis(Angle, FVector::UpVector) * Length + FVector(0.0, 0.0, 20.0);
+			FHitResult Hit;
+			if (GetWorld()->SweepSingleByChannel(Hit, Me + FVector(0.0, 0.0, 20.0), Step, FQuat::Identity, ECC_Pawn, Shape, Params)) continue;
+			const FVector NextUp = Next + FVector(0.0, 0.0, Capsule->GetScaledCapsuleHalfHeight() + 20.0);
+			if (GetWorld()->SweepSingleByChannel(Hit, Step, NextUp, FQuat::Identity, ECC_Pawn, Shape, Params)) continue;
+			// Ground under it (not a drop).
+			if (!GetWorld()->LineTraceSingleByChannel(Hit, Step, Step - FVector(0.0, 0.0, Capsule->GetScaledCapsuleHalfHeight() + 150.0), ECC_Visibility, Params)) continue;
+			Tactics.Path.Insert(Hit.Location, Tactics.PathIndex);
+			Tactics.ProgressAt = Now;
+			// (A chase keeps it rather than routing afresh into the same wall.)
+			ChaseRepathAt = FMath::Max(ChaseRepathAt, Now + 3.0);
+			++Tactics.Detours;
+			if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: blocked on its way, steps round (%.0f deg, %.0f cm)"), *GetScriptReference().ToString(), Angle, Length);
+			return true;
+		}
+	}
+	return false;
 }
 
 void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse& Use, double Now, bool bCovering)
@@ -545,6 +595,7 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 	}
 	if (!Through.IsEmpty()) ApplyShotThrough(Through, Muzzle, Dir, Use.Info, Use.Weapon);
 	SuppressAlong(this, Muzzle, End, Victim);
+	if (!bCovering) BarkAttack(Target);
 	if (CombatLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: %s %s at %s (%.1f deg spread%s), hits %s"), *GetScriptReference().ToString(), Use.bFlame ? TEXT("flames") : TEXT("fires"),
 		*Use.Info.EditorId, *Target->GetScriptReference().ToString(), Spread, bCovering ? TEXT(", covering fire") : TEXT(""),
 		Victim ? *Victim->GetScriptReference().ToString() : Hit.bBlockingHit ? *GetNameSafe(Hit.GetActor()) : TEXT("nothing"));
@@ -613,7 +664,11 @@ void ACECharacter::TryFire(ACECharacter* Target, const CEWorld::FCEWeaponUse& Us
 	if (Now < Tactics.NextShot || (Tactics.ReloadEnds >= 0.0 && Now < Tactics.ReloadEnds)) return;
 	if (Tactics.ReloadEnds >= 0.0) { Tactics.ReloadEnds = -1.0; Tactics.Magazine = FMath::Max(1, Use.Capacity); }
 	const FVector To = (bCovering ? Tactics.TargetSeenAt : Target->GetActorLocation()) - GetActorLocation();
-	if (FMath::Abs(FRotator::NormalizeAxis(float(To.Rotation().Yaw) - float(GetActorRotation().Yaw))) > 20.f) return;
+	if (FMath::Abs(FRotator::NormalizeAxis(float(To.Rotation().Yaw) - float(GetActorRotation().Yaw))) > 20.f)
+	{
+		if (TacticsLog()) UE_LOG(LogCEWorld, VeryVerbose, TEXT("Combat %s: not facing them (%.0f deg off)"), *GetScriptReference().ToString(), FRotator::NormalizeAxis(float(To.Rotation().Yaw) - float(GetActorRotation().Yaw)));
+		return;
+	}
 	if (Tactics.Magazine < 0) Tactics.Magazine = Use.Capacity > 0 ? Use.Capacity : MAX_int32;
 	// A friend in the line of fire: holds it (and sidesteps to get a clear line).
 	if (const ACECharacter* Friend = FriendInLineOfFire(bCovering ? Tactics.TargetSeenAt : Target->GetActorLocation(), Target))
@@ -677,6 +732,8 @@ bool ACECharacter::TickWeaponCombat(float DeltaSeconds, double Now, ACECharacter
 		if (Tactics.bCrouched) CrouchForCover(false);
 		if (Tactics.bHasMelee) Wield(Tactics.Melee.Weapon);
 		else if (Tactics.bHasRanged && !Tactics.Ranged.bFlame) Wield(Tactics.Ranged.Weapon); // a gun's butt
+		// Drawn (its graph takes swings only with the weapon out).
+		if ((Tactics.bHasMelee || Tactics.bHasRanged) && !IsWeaponDrawn()) SetWeaponDrawn(true);
 		return false;
 	}
 	const CEWorld::FCEWeaponUse& Use = Tactics.Ranged;
@@ -743,6 +800,19 @@ void ACECharacter::TickTactician(float DeltaSeconds, double Now, ACECharacter* T
 				Tactics.Path.IsValidIndex(Tactics.PathIndex) ? FVector::Dist2D(Feet, Tactics.Path[Tactics.PathIndex]) : -1.0,
 				Tactics.Path.IsValidIndex(Tactics.PathIndex) ? Tactics.Path[Tactics.PathIndex].Z - Feet.Z : 0.0,
 				FVector::Dist2D(Feet, Tactics.Cover), GetVelocity().Size2D(), GetCharacterMovement()->GetMaxSpeed(), int32(GetCharacterMovement()->MovementMode.GetValue()));
+		}
+		// Stuck (pressing against a ledge or clutter the route doesn't know of): a way round, else that spot's no good
+		// for a while.
+		if (bGoing && IsStuckOnRoute(Now) && !DetourOnRoute(Now))
+		{
+			if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: stuck on the way (%s), gives it up"), *GetScriptReference().ToString(), StateName(uint8(Tactics.State)));
+			if (Tactics.State == EState::ToCover) Tactics.BadCover.Emplace(Tactics.Cover, Now + 30.0);
+			Tactics.Path.Reset();
+			Tactics.PathIndex = 0;
+			SetTacticsState(EState::Engage, Now);
+			Tactics.NextCoverSearch = Now + 3.0;
+			ChaseRepathAt = Now + 3.0;
+			return;
 		}
 		// Runs for it; snaps a shot off now and then on the way.
 		if (bSees && Distance <= Use.Range && FMath::FRand() < 0.35f) TryFire(Target, Use, Now, false);
@@ -904,8 +974,11 @@ void ACECharacter::TickTactician(float DeltaSeconds, double Now, ACECharacter* T
 		if (Now >= ChaseRepathAt || !Tactics.Path.IsValidIndex(Tactics.PathIndex))
 		{
 			ChaseRepathAt = Now + 1.0;
-			HeadFor(Tactics.TargetSeenAt - FVector(0.0, 0.0, Target->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()), Now);
+			const bool bRoute = HeadFor(Tactics.TargetSeenAt - FVector(0.0, 0.0, Target->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()), Now);
+			if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: closes in on where it last saw them (%.0f cm off, %s, %d points, speed %.0f)"), *GetScriptReference().ToString(),
+				FVector::Dist2D(GetActorLocation(), Tactics.TargetSeenAt), bRoute ? TEXT("route") : TEXT("no route"), Tactics.Path.Num(), GetVelocity().Size2D());
 		}
+		if (IsStuckOnRoute(Now) && !DetourOnRoute(Now)) ChaseRepathAt = Now + 2.0;
 		StepAlong();
 	}
 	if (bSees && Distance <= Use.Range) TryFire(Target, Use, Now, false);

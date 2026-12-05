@@ -386,6 +386,15 @@ public:
 	 * running quest, highest priority first, with a response that holds for it. False if it has none (OnDone not called).
 	 */
 	bool Greet(const FFormKey& Speaker, TFunction<void()> OnDone);
+	/**
+	 * A line of a dialogue subtype (DIAL SNAM: HELO hello, NOTC into combat, ATCK attacking, HIT_ hit, DETH dying, FLEE,
+	 * TAUT, COTN combat over, TRES trespass...), said by Speaker to Target out of conversation: the first topic of that
+	 * subtype (running quests' first, by priority) with a response that holds for them. False if none (or Speaker is
+	 * already saying something).
+	 */
+	bool SayBark(const FFormKey& Speaker, uint32 Subtype, const FFormKey& Target = FFormKey());
+	/** Whether Speaker is saying a line now. */
+	bool IsSpeaking(const FFormKey& Speaker) const;
 	/** Where a reference is (game units): a character's live position, else its placement. */
 	bool FindReference(const FFormKey& Reference, FPlacement& Out) const { return LocateReference(Reference, Out); }
 	/**
@@ -938,6 +947,9 @@ private:
 	TMap<FFormKey, FName> DialogueInfoPlugins;
 	/** Greeting topics (topic, its quest), highest priority first; read on the first greeting. */
 	TArray<TPair<FFormKey, FFormKey>> GreetingTopics;
+	/** Topics (topic, quest) by subtype, best first, for SayBark. */
+	TMap<uint32, TArray<TPair<FFormKey, FFormKey>>> BarkTopics;
+	bool bBarksIndexed = false;
 	bool bGreetingsIndexed = false;
 	/** A line's voice file by its file name ("0001f0f9_1.fuz"), whatever voice type folder it's in, per plugin (built on first use). */
 	TMap<FName, TMap<FString, FString>> VoiceFilesByName;

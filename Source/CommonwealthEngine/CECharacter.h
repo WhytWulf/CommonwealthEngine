@@ -803,6 +803,12 @@ private:
 		FVector Cover = FVector::ZeroVector;
 		/** Cover a shot came through (Commonwealth Ballistics): not taken again. */
 		FVector UnsafeCover = FVector::ZeroVector;
+		/** Cover it couldn't get to (stuck on the way: a ledge, clutter): not tried again till then. */
+		TArray<TPair<FVector, double>> BadCover;
+		/** Getting on along its route: the nearest it's been to the next point, and when it last got nearer. */
+		FVector ProgressAt3 = FVector::ZeroVector;
+		double ProgressAt = 0.0, LastStuckCheck = -100.0;
+		int32 Detours = 0;
 		TArray<FVector> Path;
 		int32 PathIndex = 0;
 		/** Where the foe was last seen (covering fire goes there when they're out of sight). */
@@ -858,6 +864,19 @@ public:
 	 * fight on. Improved Combat AI Search (ImprovedCombatAISearch.dll) narrows who does, by its ini. True while going.
 	 */
 	bool TickCombatSearch(float DeltaSeconds, double Now, ACECharacter* Target);
+	/** Whether it's stopped getting nearer its route's next point (1.5 s); Detour then puts a way round in front of it. */
+	bool IsStuckOnRoute(double Now);
+	/** A clear sidestep (a capsule's sweep) round what blocks the route, put in as its next point. False if none. */
+	bool DetourOnRoute(double Now);
+	/** A combat line of a dialogue subtype (NOTC, ATCK, HIT_, DETH, FLEE, TAUT, COTN...) to Target, at Chance, no sooner than
+	 *  MinGap seconds after this one's last line (the game's fCombatSpeak* and fCombatDialogue* settings). True if said. */
+	bool Bark(const TCHAR* Subtype, ACECharacter* Target, float Chance = 1.f, float MinGap = 0.f);
+	/** Taunts now and then in a fight (TAUT). */
+	void TickCombatBarks(double Now, ACECharacter* Target);
+	/** Attacking (a swing, a shot): ATCK now and then (fCombatSpeakAttackChance, fCombatDialogueAttackMinElapsedTime). */
+	void BarkAttack(ACECharacter* Target);
+	double LastBarkAt = -1000.0;
+	double NextTauntAt = 0.0;
 	struct FCombatSearch
 	{
 		FFormKey Goal, Base;

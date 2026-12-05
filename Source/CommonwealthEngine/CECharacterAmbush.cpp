@@ -363,6 +363,7 @@ void ACECharacter::TickFlee(float DeltaSeconds, double Now, ACECharacter* Target
 	{
 		bFleeing = true;
 		FleeSafeSince = -1.0;
+		Bark(TEXT("FLEE"), Target, 1.f, 2.f);
 		FleeStuckSince = -1.0;
 		ChasePath.Reset();
 		ChaseRepathAt = 0.0;

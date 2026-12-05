@@ -722,6 +722,65 @@ bool UCEScriptSubsystem::Greet(const FFormKey& Speaker, TFunction<void()> OnDone
 	return false;
 }
 
+bool UCEScriptSubsystem::IsSpeaking(const FFormKey& Speaker) const
+{
+	for (const TPair<int32, FActiveLine>& L : ActiveLines)
+	{
+		if (L.Value.Speaker == Speaker && GetWorld()->GetTimerManager().IsTimerActive(L.Value.Timer)) return true;
+	}
+	return false;
+}
+
+bool UCEScriptSubsystem::SayBark(const FFormKey& Speaker, uint32 Subtype, const FFormKey& Target)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data || Speaker.IsNull() || IsSpeaking(Speaker)) return false;
+	if (!bBarksIndexed)
+	{
+		bBarksIndexed = true;
+		const double Start = FPlatformTime::Seconds();
+		struct FBark { FFormKey Topic, Quest; float Priority = 50.f; int32 QuestPriority = 0; };
+		TMap<uint32, TArray<FBark>> Found;
+		// (Scenes', custom and greeting topics are said otherwise.)
+		const uint32 Skip[] = { CEData::MakeTag("SCEN"), CEData::MakeTag("CUST"), CEData::MakeTag("GREE") };
+		for (const FFormKey& Topic : Data->GetDatabase().GetFormsOfType(CEData::MakeTag("DIAL")))
+		{
+			if (Data->GetDatabase().GetTopicInfos(Topic).IsEmpty()) continue;
+			FRecordData R;
+			uint32 Type = 0;
+			if (!ReadRecord(Topic, R) || !R.Read(CEData::MakeTag("SNAM"), 0, Type) || Type == Skip[0] || Type == Skip[1] || Type == Skip[2]) continue;
+			FBark& B = Found.FindOrAdd(Type).AddDefaulted_GetRef();
+			B.Topic = Topic;
+			B.Quest = R.GetFormKey(CEData::MakeTag("QNAM"));
+			R.Read(CEData::MakeTag("PNAM"), 0, B.Priority);
+			if (const FQuestRecord* Q = B.Quest.IsNull() ? nullptr : QuestRecord(B.Quest)) B.QuestPriority = Q->Priority;
+		}
+		int32 Count = 0;
+		for (TPair<uint32, TArray<FBark>>& Pair : Found)
+		{
+			Pair.Value.StableSort([](const FBark& A, const FBark& B) { return A.QuestPriority != B.QuestPriority ? A.QuestPriority > B.QuestPriority : A.Priority > B.Priority; });
+			TArray<TPair<FFormKey, FFormKey>>& Out = BarkTopics.Add(Pair.Key);
+			for (const FBark& B : Pair.Value) Out.Emplace(B.Topic, B.Quest);
+			Count += Out.Num();
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %d bark topics of %d subtypes (%.0f ms)"), Count, BarkTopics.Num(), (FPlatformTime::Seconds() - Start) * 1000.0);
+	}
+	const TArray<TPair<FFormKey, FFormKey>>* Topics = BarkTopics.Find(Subtype);
+	if (!Topics) return false;
+	const FCEQuests* Quests = GetQuests();
+	for (const TPair<FFormKey, FFormKey>& T : *Topics)
+	{
+		if (!T.Value.IsNull() && Quests && !Quests->IsRunning(T.Value)) continue;
+		const FFormKey Info = PickInfo(T.Key, Speaker, T.Value, false, Target);
+		if (Info.IsNull()) continue;
+		const ANSICHAR Name[5] = { ANSICHAR(Subtype & 0xFF), ANSICHAR((Subtype >> 8) & 0xFF), ANSICHAR((Subtype >> 16) & 0xFF), ANSICHAR(Subtype >> 24), 0 };
+		UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s says %s %s (topic %s)"), *Speaker.ToString(), ANSI_TO_TCHAR(Name), *Info.ToString(), *T.Key.ToString());
+		SayInfo(Speaker, Info, T.Value, false, nullptr);
+		return true;
+	}
+	return false;
+}
+
 void UCEScriptSubsystem::RollSpeechChallenge(const FFormKey& Info, const FFormKey& Speaker)
 {
 	const FDialogueInfo* I = DialogueInfo(Info);

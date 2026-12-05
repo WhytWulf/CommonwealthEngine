@@ -483,6 +483,12 @@ void ACECharacter::SetCombatTarget(ACECharacter* Target)
 		if (Behavior && Behavior->WouldAnswer(TEXT("weapUnequip"))) PlayGraphEvent(TEXT("weapUnequip"));
 	}
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: target %s"), *GetScriptReference().ToString(), Target ? *Target->GetScriptReference().ToString() : TEXT("none"));
+	// Into a fight (spotting them), or out of one with the foe down or gone.
+	if (IsNpc() && !bDead)
+	{
+		if (Target && !Previous) { Bark(TEXT("NOTC"), Target); NextTauntAt = 0.0; }
+		else if (!Target && Previous) Bark(TEXT("COTN"), Previous, 1.f, 2.f);
+	}
 	if (IsNpc())
 	{
 		// The fight over (or a new one): up from cover, plans dropped.
@@ -641,6 +647,7 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 		bFleeing = false;
 		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: stops running, turns on %s"), *GetScriptReference().ToString(), *Target->GetScriptReference().ToString());
 	}
+	TickCombatBarks(Now, Target);
 	// Unarmed, or a frame of power armour near: goes to take it first (CECharacterSearch.cpp).
 	if (TickCombatSearch(DeltaSeconds, Now, Target)) return true;
 	// Creatures stalk unseen before they strike (CECharacterAmbush.cpp).
@@ -683,9 +690,9 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 		NextMeleeLogAt = Now + 2.0;
 		int32 Answers = 0;
 		for (const FActorAttack& A : CombatSetup->Attacks) Answers += Behavior && Behavior->WouldAnswer(FName(*A.Event)) ? 1 : 0;
-		UE_LOG(LogCEWorld, Log, TEXT("Combat %s: melee on %s: %.0f cm (reach %.0f), facing off %.0f, swinging %d, next in %.1f s, graph answers %d of %d attacks%s, speed %.0f"),
+		UE_LOG(LogCEWorld, Log, TEXT("Combat %s: melee on %s: %.0f cm (reach %.0f), facing off %.0f, swinging %d, next in %.1f s, graph answers %d of %d attacks%s, drawn %d, speed %.0f"),
 			*GetScriptReference().ToString(), *Target->GetScriptReference().ToString(), Distance, Reach, FMath::Abs(FRotator::NormalizeAxis(Facing - float(GetActorRotation().Yaw))),
-			bSwinging ? 1 : 0, NextAttackAt - Now, Answers, CombatSetup->Attacks.Num(), Behavior && Behavior->WouldAnswer(TEXT("attackStart")) ? TEXT(" (and attackStart)") : TEXT(""), GetVelocity().Size2D());
+			bSwinging ? 1 : 0, NextAttackAt - Now, Answers, CombatSetup->Attacks.Num(), Behavior && Behavior->WouldAnswer(TEXT("attackStart")) ? TEXT(" (and attackStart)") : TEXT(""), IsWeaponDrawn() ? 1 : 0, GetVelocity().Size2D());
 	}
 	if (Distance > Reach * 0.9)
 	{
@@ -725,7 +732,8 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 		{
 			if (Behavior && Behavior->WouldAnswer(FName(*Attacks[i].Event))) Playable.Add(i);
 		}
-		const FName Fallback = Behavior && Behavior->WouldAnswer(TEXT("attackStart")) ? FName(TEXT("attackStart")) : NAME_None;
+		// People swing as the player does (attackStart with the weapon out), whatever the graph's state says it takes.
+		const FName Fallback = (Behavior && Behavior->WouldAnswer(TEXT("attackStart"))) || (IsTactician() && IsWeaponDrawn()) ? FName(TEXT("attackStart")) : NAME_None;
 		// (None now, the last swing still leaving: next tick.)
 		if (Playable.IsEmpty() && Fallback.IsNone() && Behavior) return true;
 		int32 Pick = INDEX_NONE;
@@ -746,6 +754,7 @@ bool ACECharacter::TickCombat(float DeltaSeconds, double Now)
 		Target->NotifyIncomingMelee(this, AttackLandsAt);
 		NextAttackAt = Now + FMath::FRandRange(1.4f, 2.4f) + (Attacks.IsValidIndex(Pick) ? Attacks[Pick].RecoveryTime * 0.5f : 0.f);
 		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: attacks %s (%s)"), *GetScriptReference().ToString(), *Target->GetScriptReference().ToString(), *Event.ToString());
+		BarkAttack(Target);
 	}
 	return true;
 }
@@ -838,6 +847,11 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	}
 	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: hit for %.1f by %s, health %.1f/%.1f"), *GetScriptReference().ToString(), Amount,
 		Source ? *Source->GetScriptReference().ToString() : TEXT("nothing"), Health, HealthMax);
+	// A hard hit (a share of their health) now and then draws a cry.
+	if (IsNpc() && Health > 0.f && Scripts && Amount >= Scripts->GetGameSettingFloat(TEXT("fCombatSpeakHitThreshold"), 0.2f) * FMath::Max(HealthMax, 1.f))
+	{
+		Bark(TEXT("HIT_"), Source, Scripts->GetGameSettingFloat(TEXT("fCombatSpeakHitChance"), 0.3f), 1.f);
+	}
 	// A friend's or ally's stray shot (within what the game forgives): it hurts, nothing more.
 	const bool bForgiven = Source && Source != this && IsNpc() && ForgivesHit(*Source, !bOverTime);
 	if (bForgiven)
@@ -933,6 +947,7 @@ void ACECharacter::Kill(ACECharacter* Killer)
 	Health = 0.f;
 	bDead = true;
 	bBleedingOut = false;
+	Bark(TEXT("DETH"), Killer);
 	AttackLandsAt = -1.0;
 	AttackBusyUntil = -1.0;
 	// A swing asked for as they fell isn't kept for when they're up again.
