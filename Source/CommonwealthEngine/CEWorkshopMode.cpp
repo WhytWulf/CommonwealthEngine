@@ -188,9 +188,9 @@ struct FCEPlaceSettings
 			{ TEXT("globalMoveOff"), TEXT("Object movement set relative to player") }, { TEXT("globalMoveOn"), TEXT("Object movement set relative to global axis") },
 			{ TEXT("paramsSaved"), TEXT("Object parameters stored") } };
 		const TMap<FString, FString> Ini = Data.ReadF4sePluginIni(TEXT("place.ini"));
-		auto Value = [&Ini](const TCHAR* Section, const TCHAR* Key) -> FString
+		auto Value = [&Ini](const TCHAR* Group, const TCHAR* Key) -> FString
 		{
-			const FString* V = Ini.Find(FString::Printf(TEXT("%s.%s"), Section, *FString(Key).ToLower()));
+			const FString* V = Ini.Find(FString::Printf(TEXT("%s.%s"), Group, *FString(Key).ToLower()));
 			return V ? V->TrimStartAndEnd() : FString();
 		};
 		auto Flag = [&Value](const TCHAR* Key)

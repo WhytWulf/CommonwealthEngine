@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The Pip-Boy (Tab): the game's own Pip-Boy movies (Interface/PipboyMenu.swf and its pages), driven from here.
 #include "CEFrontEnd.h"
+#include "CEPipBoyTabs.h"
 #include "CEWorld/CEAudio.h"
 #include "CECharacter.h"
 #include "CEGameState.h"
@@ -257,7 +258,7 @@ void FCEFrontEnd::PipSetTab(int32 Tab, int32 SubTab)
 {
 	if (!PipRoot) return;
 	Tab = (Tab + 5) % 5;
-	const int32 SubCount = Tab == 1 ? UE_ARRAY_COUNT(Categories) : PageInfo(Tab).SubTabs.Num();
+	const int32 SubCount = PipSubCount(Tab);
 	SubTab = SubCount > 0 ? (SubTab + SubCount) % SubCount : 0;
 	const bool bNewPage = !PipPage || int32(PipTab) != Tab;
 	if (PipPage && (bNewPage || PipSubTab[Tab] != SubTab))
@@ -411,6 +412,7 @@ void FCEFrontEnd::RefreshPipBoy()
 	else
 	{
 		for (const TCHAR* Name : Info.SubTabs) SubNames.Add(Name);
+		if (Data) for (const CEPipBoyTabs::FTab* Extra : CEPipBoyTabs::TabsFor(*Data, Tab)) SubNames.Add(Extra->Name);
 	}
 	if (FSwfNode* Tabs = PipRoot->Find(TEXT("Menu_mc.Header_mc.TabHeader_mc")))
 	{
@@ -504,6 +506,13 @@ void FCEFrontEnd::RefreshPipBoy()
 		const int32 Sub = PipSubTab[0];
 		const TCHAR* TabClips[] = { TEXT("StatusTab_mc"), TEXT("SPECIALTab_mc"), TEXT("PerksTab_mc") };
 		for (int32 i = 0; i < 3; ++i) if (FSwfNode* Clip = PipPage->GetChild(TabClips[i])) Clip->SetVisible(i == Sub);
+		if (FSwfNode* Extra = PipPage->GetChild(TEXT("PipboyTabs"))) Extra->SetVisible(PipExtraTab() != nullptr);
+		if (const CEPipBoyTabs::FTab* Extra = PipExtraTab())
+		{
+			PipRefreshExtraTab(*Extra);
+			PipSetHints({});
+			return;
+		}
 		if (FSwfNode* Status = PipPage->GetChild(TEXT("StatusTab_mc")))
 		{
 			// The name the player chose; alone without one, not the machine's name Unreal gives.
@@ -562,6 +571,8 @@ void FCEFrontEnd::RefreshPipBoy()
 	{
 		const TCHAR* TabClips[] = { TEXT("QuestsTab_mc"), TEXT("WorkshopsTab_mc"), TEXT("StatsTab_mc") };
 		for (int32 i = 0; i < 3; ++i) if (FSwfNode* Clip = PipPage->GetChild(TabClips[i])) Clip->SetVisible(i == PipSubTab[2]);
+		if (FSwfNode* Extra = PipPage->GetChild(TEXT("PipboyTabs"))) Extra->SetVisible(PipExtraTab() != nullptr);
+		if (const CEPipBoyTabs::FTab* Extra = PipExtraTab()) PipRefreshExtraTab(*Extra);
 		if (PipSubTab[2] == 0) PipRefreshQuests();
 		PipSetHints({});
 		return;
@@ -688,11 +699,116 @@ void FCEFrontEnd::RefreshPipBoy()
 	PipSetHints(Hints);
 }
 
+int32 FCEFrontEnd::PipSubCount(int32 Tab) const
+{
+	if (Tab == 1) return UE_ARRAY_COUNT(Categories);
+	const TSharedPtr<const FCEGameData> Data = GetData();
+	return PageInfo(Tab).SubTabs.Num() + (Data && (Tab == 0 || Tab == 2) ? CEPipBoyTabs::TabsFor(*Data, Tab).Num() : 0);
+}
+
+const CEPipBoyTabs::FTab* FCEFrontEnd::PipExtraTab() const
+{
+	const int32 Tab = int32(PipTab);
+	const TSharedPtr<const FCEGameData> Data = GetData();
+	if (!Data || (Tab != 0 && Tab != 2)) return nullptr;
+	const TArray<const CEPipBoyTabs::FTab*> Extra = CEPipBoyTabs::TabsFor(*Data, Tab);
+	const int32 At = PipSubTab[Tab] - PageInfo(Tab).SubTabs.Num();
+	return Extra.IsValidIndex(At) ? Extra[At] : nullptr;
+}
+
+void FCEFrontEnd::PipRefreshExtraTab(const CEPipBoyTabs::FTab& Tab)
+{
+	const TSharedPtr<const FCEGameData> Data = GetData();
+	if (!PipPage || !Data) return;
+	// The Perks tab's layout: the STAT page's movie laid over the page (its own Perks tab left alone), only that tab showing.
+	FSwfNode* Clip = nullptr;
+	{
+		FSwfNode* Holder = PipPage->GetChild(TEXT("PipboyTabs"));
+		if (!Holder)
+		{
+			if (const TSharedPtr<const FSwfMovie> Stats = PipLibrary->Load(PageInfo(0).Movie)) Holder = PipPage->AddChild(FSwfNode::Create(Stats, 0), TEXT("PipboyTabs"));
+			if (Holder)
+			{
+				for (const TSharedPtr<FSwfNode>& Child : Holder->GetChildren()) Child->SetVisible(Child->GetName() == TEXT("PerksTab_mc"));
+				for (const TCHAR* Path : { TEXT("PerksTab_mc.List_mc.border"), TEXT("PerksTab_mc.List_mc.ScrollUp"), TEXT("PerksTab_mc.List_mc.ScrollDown") })
+				{
+					if (FSwfNode* Node = Holder->Find(Path)) Node->SetVisible(false);
+				}
+			}
+		}
+		if (Holder) Holder->SetVisible(true);
+		Clip = Holder ? Holder->GetChild(TEXT("PerksTab_mc")) : nullptr;
+	}
+	if (!Clip) return;
+	Clip->SetVisible(true);
+	// Values: the host's scripts (actor values and globals live there).
+	const UCEScriptSubsystem* Scripts = Owner.IsValid() && Owner->HasAuthority() ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	const TArray<CEPipBoyTabs::FRow> ExtraRows = CEPipBoyTabs::RowsOf(*Data, Tab, [Scripts](const FFormKey& Form, bool bActorValue)
+	{
+		if (!Scripts) return 0.f;
+		return bActorValue ? Scripts->GetActorValue(UCEScriptSubsystem::PlayerReference(), Form) : Scripts->GlobalValue(Form);
+	});
+	PipExtraRows = ExtraRows.Num();
+	const int32 Selected = FMath::Clamp(PipScroll, 0, FMath::Max(0, ExtraRows.Num() - 1));
+	if (FSwfNode* List = Clip->GetChild(TEXT("List_mc")))
+	{
+		List->RemoveAddedChildren();
+		// A window of the list around the chosen row.
+		const int32 Top = FMath::Clamp(Selected - RowsShown / 2, 0, FMath::Max(0, ExtraRows.Num() - RowsShown));
+		for (int32 i = Top; i < FMath::Min(ExtraRows.Num(), Top + RowsShown); ++i)
+		{
+			FSwfNode* Row = List->AddChild(FSwfNode::CreateClass(Clip->GetMovieRef(), TEXT("SPECIALListEntry")), FString::Printf(TEXT("Row%d"), i));
+			if (!Row) break;
+			Row->SetPosition(FVector2f(0.f, (i - Top) * RowHeight));
+			// (A marked entry - new, say - shows a dot before it, as the mod's own list does.)
+			if (FSwfNode* T = Row->GetChild(TEXT("textField"))) { T->SetText(ExtraRows[i].bMarked ? TEXT("• ") + ExtraRows[i].Text : ExtraRows[i].Text); T->SetTextColor(Highlighted(i == Selected)); }
+			if (FSwfNode* V = Row->GetChild(TEXT("Value_tf"))) { V->SetText(ExtraRows[i].Value); V->SetTextColor(Highlighted(i == Selected)); }
+			if (FSwfNode* B = Row->GetChild(TEXT("border"))) { B->SetVisible(i == Selected); B->SetAlpha(1.f); }
+		}
+		if (FSwfNode* Up = List->GetChild(TEXT("ScrollUp"))) Up->SetVisible(Top > 0);
+		if (FSwfNode* Down = List->GetChild(TEXT("ScrollDown"))) Down->SetVisible(Top + RowsShown < ExtraRows.Num());
+	}
+	const CEPipBoyTabs::FRow* Row = ExtraRows.IsValidIndex(Selected) ? &ExtraRows[Selected] : nullptr;
+	if (FSwfNode* Description = Clip->GetChild(TEXT("Description_tf")))
+	{
+		Description->SetVisible(!Tab.bListOnly);
+		Description->SetText(Row ? Row->Description : FString());
+	}
+	if (FSwfNode* Stars = Clip->GetChild(TEXT("StarHolder_mc"))) Stars->SetVisible(false);
+	if (FSwfNode* Picture = Clip->GetChild(TEXT("VBHolder_mc")))
+	{
+		Picture->SetVisible(!Tab.bListOnly);
+		// The same picture kept (its animation runs on), a new one loaded for another row.
+		const FString Want = Row ? Row->Picture : FString();
+		FSwfNode* Shown = Picture->GetChild(TEXT("Picture"));
+		if (!Shown || PipExtraPicture != Want)
+		{
+			Picture->RemoveAddedChildren();
+			PipExtraPicture = Want;
+			if (const TSharedPtr<const FSwfMovie> Movie = Want.IsEmpty() ? nullptr : PipLibrary->Load(Want))
+			{
+				if (FSwfNode* Boy = Picture->AddChild(FSwfNode::Create(Movie, 0), TEXT("Picture"))) Boy->Play();
+			}
+		}
+	}
+}
+
 void FCEFrontEnd::PipMoveSelection(int32 Delta)
 {
 	if (PipTab == EPipTab::Stat && PipSubTab[0] == 1)
 	{
 		PipScroll = FMath::Clamp(PipScroll + Delta, 0, 6);
+		RefreshPipBoy();
+		return;
+	}
+	if (PipExtraTab())
+	{
+		const int32 Was = PipScroll;
+		PipScroll = FMath::Clamp(PipScroll + Delta, 0, FMath::Max(0, PipExtraRows - 1));
+		if (PipScroll != Was)
+		{
+			if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get())) Audio->PlayEditorId(Delta < 0 ? TEXT("UIPipBoyRotaryVerticalUp") : TEXT("UIPipBoyRotaryVerticalDown"));
+		}
 		RefreshPipBoy();
 		return;
 	}
@@ -802,7 +918,7 @@ bool FCEFrontEnd::PipKey(const FKeyEvent& Event)
 		}
 	}
 	const int32 Tab = int32(PipTab);
-	const int32 SubCount = PipTab == EPipTab::Inv ? int32(UE_ARRAY_COUNT(Categories)) : PageInfo(Tab).SubTabs.Num();
+	const int32 SubCount = PipSubCount(Tab);
 	// Q / E (or Page Up / Down) for the pages, A / D (or the arrows) for the sub pages, W / S (or the arrows, the
 	// wheel) along lists; E or Enter uses the item on INV, R drops it.
 	if (Key == EKeys::Q || Key == EKeys::PageUp) { PipSetTab(Tab - 1, PipSubTab[(Tab + 4) % 5]); return true; }

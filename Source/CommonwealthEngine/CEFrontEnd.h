@@ -21,6 +21,8 @@ namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; class FSwfMo
  * camera onto the player (ACECharacter::SetPortrait) and sends each change to the server as the new appearance, so
  * everyone sees it as it's made.
  */
+namespace CEPipBoyTabs { struct FTab; }
+
 class FCEFrontEnd
 {
 	friend class FCEWorkshopMode;
@@ -201,6 +203,14 @@ public:
 private:
 	/** DATA > QUESTS: the journal's quests, the selected one's description and objectives. */
 	void PipRefreshQuests();
+	/** A page's sub pages: its own, then any Pipboy Tabs add (see CEPipBoyTabs). */
+	int32 PipSubCount(int32 Tab) const;
+	/** A Pipboy Tabs tab on the page shown (its sub page past the page's own), else null. */
+	const struct CEPipBoyTabs::FTab* PipExtraTab() const;
+	/** Draws a Pipboy Tabs tab in the Perks tab's layout (a list, the chosen row's description and picture). */
+	void PipRefreshExtraTab(const CEPipBoyTabs::FTab& Tab);
+	int32 PipExtraRows = 0;
+	FString PipExtraPicture;
 	/** An item's record, decoded once. */
 	const FItemRecordInfo* ItemInfo(const FFormKey& Item);
 
