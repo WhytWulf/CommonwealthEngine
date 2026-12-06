@@ -639,6 +639,34 @@ void ACEPlayerController::packagesurvey()
 	UE_LOG(LogCommonwealth, Log, TEXT("packagesurvey: %d packages, %d procedures"), Total, Rows.Num());
 }
 
+void ACEPlayerController::npcpack(const FString& Who, const FString& Package)
+{
+	ACECharacter* Npc = nullptr;
+	const FFormKey WhoKey = CEData::ParseFormKey(Who);
+	double Best = TNumericLimits<double>::Max();
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		if (!It->IsNpc() || It->IsDead()) continue;
+		if (!WhoKey.IsNull()) { if (It->GetActorReference() == WhoKey || It->GetScriptReference() == WhoKey) { Npc = *It; break; } continue; }
+		const double D = GetPawn() ? FVector::DistSquared(It->GetActorLocation(), GetPawn()->GetActorLocation()) : 0.0;
+		if (D < Best) { Best = D; Npc = *It; }
+	}
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const TSharedPtr<const FCEGameData> Data = Scripts ? Scripts->GameData() : nullptr;
+	if (!Npc || !Data) { UE_LOG(LogCommonwealth, Warning, TEXT("npcpack: no NPC %s"), *Who); return; }
+	FFormKey Form = CEData::ParseFormKey(Package);
+	if (Form.IsNull()) Form = Data->GetDatabase().FindByEditorId(CEData::MakeTag("PACK"), Package);
+	FPackageInfo P;
+	FString Why;
+	if (Form.IsNull() || !CEData::ResolvePackage(Data->GetDatabase(), Form, P, &Why))
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("npcpack: no package %s %s"), *Package, *Why);
+		return;
+	}
+	Npc->DebugRunPackage(P);
+	UE_LOG(LogCommonwealth, Log, TEXT("npcpack: %s runs %s (%d steps)"), *Npc->GetScriptReference().ToString(), *P.EditorId, P.Tree.Num());
+}
+
 void ACEPlayerController::npcproc(const FString& Who, const FString& Procedure, const FString& Target, const FString& Values)
 {
 	ACECharacter* Npc = nullptr;

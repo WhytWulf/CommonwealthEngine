@@ -251,3 +251,34 @@ bool ACECharacter::TickCombatSearch(float DeltaSeconds, double Now, ACECharacter
 	}
 	return true;
 }
+
+bool ACECharacter::TakeForPackage(const FFormKey& Reference)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (Reference.IsNull() || bDead || !Scripts) return false;
+	UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
+	const bool bDropped = Ws && Ws->GetItems().Contains(Reference);
+	if (!bDropped && Scripts->IsDisabled(Reference)) return false;
+	FTransform Where;
+	FFormKey Base;
+	uint32 Type = 0;
+	if (!FindPackageReference(Reference, Where, &Base, &Type) || Base.IsNull()) return false;
+	// Things that go in a pocket; not furniture, doors, people.
+	static const uint32 Items[] = { CEData::MakeTag("WEAP"), CEData::MakeTag("ARMO"), CEData::MakeTag("MISC"), CEData::MakeTag("ALCH"),
+		CEData::MakeTag("AMMO"), CEData::MakeTag("BOOK"), CEData::MakeTag("KEYM"), CEData::MakeTag("NOTE"), CEData::MakeTag("INGR") };
+	bool bItem = false;
+	for (const uint32 T : Items) bItem |= Type == T;
+	if (!bItem) return false;
+	int32 Count = 1;
+	if (bDropped)
+	{
+		Count = FMath::Max(1, Scripts->GetDroppedCount(Reference));
+		Ws->HostRemove(Reference);
+	}
+	else Scripts->SetEnabled(Reference, false);
+	AddItem(Base, Count);
+	PlayItemSound(Base, true);
+	if (Type == CEData::MakeTag("WEAP")) KnowWeapons();
+	UE_LOG(LogCEWorld, Log, TEXT("AI %s: acquires %d x %s (%s)"), *GetScriptReference().ToString(), Count, *Base.ToString(), *Reference.ToString());
+	return true;
+}

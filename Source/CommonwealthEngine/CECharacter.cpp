@@ -4128,6 +4128,24 @@ void ACECharacter::PlaceEyesAt(const FVector& Eyes)
 	SetActorLocation(Eyes - FVector(0, 0, BaseEyeHeight), false, nullptr, ETeleportType::TeleportPhysics);
 }
 
+int32 ACECharacter::FurnitureKind(const FFurnitureInfo& Furniture)
+{
+	auto IsAny = [&](const FString& Name, std::initializer_list<const TCHAR*> Words)
+	{
+		for (const TCHAR* W : Words) if (Name.Contains(W)) return true;
+		return false;
+	};
+	bool bBed = IsAny(Furniture.EditorId, { TEXT("Bed"), TEXT("Sleep") });
+	for (const FFormKey& Keyword : Furniture.Keywords) bBed |= IsAny(EditorIdOf(Keyword), { TEXT("Bed"), TEXT("Sleep") });
+	if (bBed) return 1;
+	if (IsAny(Furniture.EditorId, { TEXT("Broom"), TEXT("Bartender"), TEXT("Workbench"), TEXT("Terminal") })) return 2;
+	for (const FFormKey& Keyword : Furniture.Keywords)
+	{
+		if (IsAny(EditorIdOf(Keyword), { TEXT("Workbench"), TEXT("Crafting") })) return 2;
+	}
+	return 0;
+}
+
 bool ACECharacter::SandboxApproach(const FFormKey& Base, uint32 Type, const FTransform& Transform, FVector& OutFeet, float& OutYaw)
 {
 	if (Type == CEData::MakeTag("IDLM"))
@@ -4145,36 +4163,39 @@ bool ACECharacter::SandboxApproach(const FFormKey& Base, uint32 Type, const FTra
 	if (!Data || !Data->GetDatabase().Read(Base, Record, Error) || !CEData::DecodeFurniture(Record, Furniture)) return false;
 	// Somewhere to sit and pass the time: not beds (sleeping is for packages and the time of day) nor work stations
 	// (brooms, bars, workbenches: their own graphs and props), nor marker-less pieces (newspapers: NIF markers, later).
-	auto IsAny = [&](const FString& Name, std::initializer_list<const TCHAR*> Words)
-	{
-		for (const TCHAR* W : Words) if (Name.Contains(W)) return true;
-		return false;
-	};
 	// A package that names what to use gets that, whatever kind it is (the cryo dead sleep in their pods).
 	const bool bNamed = ActivityTargets.Num() > 0 && Activity == EActivity::UseTarget;
 	if (!bNamed)
 	{
-		bool bBed = IsAny(Furniture.EditorId, { TEXT("Bed"), TEXT("Sleep") });
-		for (const FFormKey& Keyword : Furniture.Keywords) bBed |= IsAny(EditorIdOf(Keyword), { TEXT("Bed"), TEXT("Sleep") });
+		const int32 Kind = FurnitureKind(Furniture);
 		// Beds only when a package says to sleep (and then only beds).
-		if (bBed && !bAllowBeds) return false;
-		if (!bBed && bAllowBeds && Activity == EActivity::UseTarget) return false; // to sleep, a bed
-		if (IsAny(Furniture.EditorId, { TEXT("Broom"), TEXT("Bartender"), TEXT("Workbench"), TEXT("Terminal") })) return false;
-		for (const FFormKey& Keyword : Furniture.Keywords)
-		{
-			if (IsAny(EditorIdOf(Keyword), { TEXT("Workbench"), TEXT("Crafting") })) return false;
-		}
+		if (Kind == 1 && !bAllowBeds) return false;
+		if (Kind != 1 && bAllowBeds && Activity == EActivity::UseTarget) return false; // to sleep, a bed
+		if (Kind == 2) return false;
 	}
 	for (int32 i = 0; i < Furniture.Markers.Num(); ++i)
 	{
 		const FFurnitureMarker& M = Furniture.Markers[i];
-		// Entered from the front (a stand-up start; walk-in sides: later).
 		if (!Furniture.IsMarkerActive(i) || !(M.EntryTypes & 0x1)) continue;
 		FTransform Marker = FTransform(FRotator(0.0, FMath::RadiansToDegrees(double(M.Heading)) - 90.0, 0.0), CEWorld::ToUnrealPosition(M.Offset)) * Transform;
 		// Standing in front of the seat, facing away from it as the sit-down starts.
 		OutFeet = Marker.GetLocation() + Marker.GetRotation().GetForwardVector() * 45.0;
 		OutFeet.Z = Transform.GetLocation().Z;
 		OutYaw = float(Marker.Rotator().Yaw);
+		return true;
+	}
+	// None entered from the front (beds: got into from a side): beside it on a side it's entered from, facing it.
+	// (Unreal's right of the marker is the game's right too: both the facing and the side are mirrored.)
+	for (int32 i = 0; i < Furniture.Markers.Num(); ++i)
+	{
+		const FFurnitureMarker& M = Furniture.Markers[i];
+		if (!Furniture.IsMarkerActive(i) || !(M.EntryTypes & 0xE)) continue;
+		const FTransform Marker = FTransform(FRotator(0.0, FMath::RadiansToDegrees(double(M.Heading)) - 90.0, 0.0), CEWorld::ToUnrealPosition(M.Offset)) * Transform;
+		const FVector Right = Marker.GetRotation().GetRightVector(), Forward = Marker.GetRotation().GetForwardVector();
+		const FVector Side = (M.EntryTypes & 0x4) ? Right * 70.0 : (M.EntryTypes & 0x8) ? -Right * 70.0 : -Forward * 70.0;
+		OutFeet = Marker.GetLocation() + Side;
+		OutFeet.Z = Transform.GetLocation().Z;
+		OutYaw = float((-Side).Rotation().Yaw);
 		return true;
 	}
 	return false;
@@ -4467,6 +4488,11 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 	if (Activity == EActivity::Shoot && Sandbox != ESandbox::Walking)
 	{
 		TickPackageShooting(DeltaSeconds, Now);
+		return;
+	}
+	if (Activity == EActivity::Fly)
+	{
+		TickPackageFlight(DeltaSeconds, Now);
 		return;
 	}
 	const bool bLog = CVarSandboxLog.GetValueOnGameThread();

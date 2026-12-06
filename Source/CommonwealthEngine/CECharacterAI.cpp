@@ -300,6 +300,7 @@ void ACECharacter::TickPackages(double Now)
 		{
 			ActivePackage = Chosen;
 			PackageStartLocation = GetActorLocation();
+			FoundLists.Reset();
 			if (Chosen != INDEX_NONE) PackageRunner.Start(AiPackages[Chosen], [this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
 			else PackageRunner.Reset();
 			SetUpProcedure = -2;
@@ -389,6 +390,29 @@ void ACECharacter::SetUpActivity()
 			if (!Target && In->Target.Type != FPackageTarget::None) Target = &In->Target;
 		}
 		if (Location) ResolveLocation(*Location, ActivityCentre, ActivityRadius, P.OwnerQuest);
+		// An object list (what an earlier Find found, or what this one fills).
+		int32 ListInput = INDEX_NONE;
+		for (const int32 Index : B->Inputs)
+		{
+			if (const FPackageInput* In = P.FindInput(Index); In && In->Type == TEXT("ObjectList")) { ListInput = Index; break; }
+		}
+		const TArray<FFormKey>* Found = ListInput != INDEX_NONE && B->Procedure != TEXT("Find") ? FoundLists.Find(ListInput) : nullptr;
+		// A place to go or keep about that's what was found (the nearest of it), when nothing else says where.
+		FVector FoundAt = FVector::ZeroVector;
+		bool bFoundPlace = false;
+		if (Found && Found->Num())
+		{
+			FTransform Where;
+			for (const FFormKey& Ref : *Found)
+			{
+				if (FindPackageReference(Ref, Where)) { FoundAt = Where.GetLocation(); bFoundPlace = true; break; }
+			}
+		}
+		if (!Location && bFoundPlace)
+		{
+			ActivityCentre = FoundAt;
+			ActivityRadius = 300.0;
+		}
 		auto Flag = [&](const TCHAR* Name, bool bDefault)
 		{
 			const FPackageInput* In = P.FindInput(Name);
@@ -439,7 +463,7 @@ void ACECharacter::SetUpActivity()
 		}
 		else if (Name == TEXT("Travel"))
 		{
-			if (!Location || FVector::Dist2D(GetActorLocation(), ActivityCentre) <= FMath::Max(ActivityRadius, 150.0))
+			if ((!Location && !bFoundPlace) || FVector::Dist2D(GetActorLocation(), ActivityCentre) <= FMath::Max(ActivityRadius, 150.0))
 			{
 				// Already there (or nowhere to go).
 				PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
@@ -477,7 +501,17 @@ void ACECharacter::SetUpActivity()
 			bAllowBeds = Name == TEXT("Sleep");
 			bAllowSitting = Name != TEXT("UseIdleMarker");
 			bAllowIdleMarkers = Name == TEXT("UseIdleMarker");
-			if (Target && Target->Type == FPackageTarget::Reference && !Target->Form.IsNull()) ActivityTargets.Add(Target->Form);
+			if (Found)
+			{
+				// What its Find found (beds, chairs, markers): any free one of them; nothing found, on to the next.
+				if (Found->IsEmpty())
+				{
+					PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+					continue;
+				}
+				ActivityTargets = *Found;
+			}
+			else if (Target && Target->Type == FPackageTarget::Reference && !Target->Form.IsNull()) ActivityTargets.Add(Target->Form);
 			else if (Target && Target->Type == FPackageTarget::LinkedReference)
 			{
 				// Its own linked reference (keyworded or not): the cryo dead's own pods.
@@ -502,7 +536,24 @@ void ACECharacter::SetUpActivity()
 		}
 		else if (Name == TEXT("Find"))
 		{
-			// What it finds (chairs, beds, food, markers) isn't handed to the steps after it: they look for themselves.
+			// What it finds (chairs, beds, markers within its location) fills its object list, for the steps after it.
+			if (ListInput != INDEX_NONE)
+			{
+				bool bRandom = false;
+				for (const int32 Index : B->Inputs)
+				{
+					const FPackageInput* In = P.FindInput(Index);
+					const FString* InName = P.InputNames.Find(Index);
+					if (In && In->Type == TEXT("Bool") && InName && InName->Contains(TEXT("Random"))) bRandom |= In->Integer != 0;
+				}
+				TArray<FFormKey> List = Target ? FindForPackage(*Target, bRandom) : TArray<FFormKey>();
+				if (AILog())
+				{
+					UE_LOG(LogCEWorld, Log, TEXT("AI %s: finds %d (selector type %d value %u%s) within %.0f cm"), *ActorReference.ToKey().ToString(), List.Num(),
+						Target ? Target->Type : -1, Target ? Target->Value : 0u, Target && !Target->Form.IsNull() ? *(TEXT(" ") + Target->Form.ToString()) : TEXT(""), ActivityRadius);
+				}
+				FoundLists.Add(ListInput, MoveTemp(List));
+			}
 			PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
 			continue;
 		}
@@ -554,7 +605,8 @@ void ACECharacter::SetUpActivity()
 		else if (Name == TEXT("Activate"))
 		{
 			// Up to what it's to use, then uses it.
-			if (Target && Target->Type == FPackageTarget::Reference) ActivateTarget = Target->Form;
+			if (Found) ActivateTarget = Found->Num() ? (*Found)[0] : FFormKey();
+			else if (Target && Target->Type == FPackageTarget::Reference) ActivateTarget = Target->Form;
 			else if (Target && Target->Type == FPackageTarget::LinkedReference) ActivateTarget = GetLinkedReference(Target->Form);
 			else if (Target && Target->Type == FPackageTarget::RefAlias)
 			{
@@ -577,6 +629,34 @@ void ACECharacter::SetUpActivity()
 			}
 			Activity = EActivity::Travel;
 			ArriveThen = EArrive::Activate;
+		}
+		else if (Name == TEXT("Acquire"))
+		{
+			// Up to the item it's to get (a reference, an alias's, or what a Find found), then picks it up.
+			if (Found) ActivateTarget = Found->Num() ? (*Found)[0] : FFormKey();
+			else if (Target && Target->Type == FPackageTarget::Reference) ActivateTarget = Target->Form;
+			else if (Target && Target->Type == FPackageTarget::LinkedReference) ActivateTarget = GetLinkedReference(Target->Form);
+			else if (Target && Target->Type == FPackageTarget::RefAlias)
+			{
+				const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+				ActivateTarget = Scripts ? Scripts->GetAliasReference(P.OwnerQuest, int32(Target->Value)) : FFormKey();
+			}
+			FTransform Where;
+			if (ActivateTarget.IsNull() || !FindPackageReference(ActivateTarget, Where))
+			{
+				PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+				continue;
+			}
+			ActivityCentre = Where.GetLocation();
+			ActivityRadius = 80.0;
+			if (FVector::Dist2D(GetActorLocation(), ActivityCentre) <= 140.0)
+			{
+				TakeForPackage(ActivateTarget);
+				PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+				continue;
+			}
+			Activity = EActivity::Travel;
+			ArriveThen = EArrive::Acquire;
 		}
 		else if (Name == TEXT("Flee"))
 		{
@@ -653,12 +733,37 @@ void ACECharacter::SetUpActivity()
 			}
 			else Activity = EActivity::Shoot;
 		}
+		else if (Name == TEXT("Hover") || Name == TEXT("Orbit"))
+		{
+			// Up into the air over its location (where the package started, if none), then holds there or circles it.
+			FPackageFlight& F = PackageFlight;
+			F.Centre = Location ? ActivityCentre : PackageStartLocation;
+			F.Height = FMath::Clamp(double(Number({ TEXT("Height"), TEXT("HoverHeight") }, 1000.f)) * CEWorld::UnitsToCm, 300.0, 20000.0);
+			F.Radius = 0.0;
+			F.bThere = false;
+			F.StartedAt = Now;
+			if (Name == TEXT("Orbit"))
+			{
+				const double Inner = Number({ TEXT("InnerRadius") }, 1500.f), Outer = Number({ TEXT("OuterRadius") }, 2500.f);
+				F.Radius = FMath::Clamp(0.5 * (Inner + FMath::Max(Inner, Outer)) * CEWorld::UnitsToCm, 1000.0, 20000.0);
+				F.Turn = Number({ TEXT("Rotate") }, 0.f) < 0.f ? -1.0 : 1.0;
+				const FVector From = GetActorLocation() - F.Centre;
+				F.Angle = FMath::Atan2(From.Y, From.X);
+			}
+			Activity = EActivity::Fly;
+		}
 		else
 		{
-			// Not modelled yet (vertibirds' Hover and Orbit, Acquire): stand where it is.
+			// Not modelled: stand where it is.
 			Activity = EActivity::Wait;
 		}
 		break;
+	}
+	// Done flying: down under its own weight (the game lands it with its own animations; not read yet).
+	if (Was == EActivity::Fly && Activity != EActivity::Fly && GetCharacterMovement()->MovementMode == MOVE_Flying)
+	{
+		GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+		if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: comes down"), *ActorReference.ToKey().ToString());
 	}
 	const bool bChanged = Was != Activity || WasTargets != ActivityTargets || WasBase != ActivityTargetBase || Activity == EActivity::Travel;
 	if (bChanged)
@@ -785,7 +890,7 @@ void ACECharacter::StartForceGreet()
 FString ACECharacter::DescribeActivity() const
 {
 	const FPackageBranch* B = ActivePackage != INDEX_NONE ? PackageRunner.GetCurrentProcedure() : nullptr;
-	const TCHAR* Names[] = { TEXT("sandbox"), TEXT("travel"), TEXT("use target"), TEXT("wait"), TEXT("follow"), TEXT("shoot") };
+	const TCHAR* Names[] = { TEXT("sandbox"), TEXT("travel"), TEXT("use target"), TEXT("wait"), TEXT("follow"), TEXT("shoot"), TEXT("fly") };
 	return FString::Printf(TEXT("%s%s%s: %s round (%.0f %.0f) within %.0f cm, pace %.2f%s%s"),
 		ActivePackage != INDEX_NONE ? *AiPackages[ActivePackage].EditorId : TEXT("default"), B ? TEXT(" / ") : TEXT(""), B ? *B->Procedure : TEXT(""),
 		Names[int32(Activity)], ActivityCentre.X / CEWorld::UnitsToCm, -ActivityCentre.Y / CEWorld::UnitsToCm, ActivityRadius, TravelPace,
@@ -806,6 +911,10 @@ void ACECharacter::ArriveForPackage()
 		break;
 	case EArrive::Activate:
 		ActivateForPackage(ActivateTarget);
+		CompleteProcedure();
+		break;
+	case EArrive::Acquire:
+		TakeForPackage(ActivateTarget);
 		CompleteProcedure();
 		break;
 	case EArrive::Shoot:
@@ -921,4 +1030,117 @@ void ACECharacter::FirePackageShot(const FVector& Aim, ACECharacter* Victim)
 	if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: package shot with %s at %s, hits %s%s"), *ActorReference.ToKey().ToString(), *Use.Info.EditorId,
 		Victim ? *Victim->GetScriptReference().ToString() : *PackageShooting.Placed.ToString(), Struck ? *Struck->GetScriptReference().ToString() : *GetNameSafe(Hit.GetActor()),
 		PackageShooting.bHarmless ? TEXT(" (no damage)") : TEXT(""));
+}
+
+TArray<FFormKey> ACECharacter::FindForPackage(const FPackageTarget& Target, bool bRandomize)
+{
+	TArray<FFormKey> Found;
+	if (Target.Type == FPackageTarget::Reference)
+	{
+		if (!Target.Form.IsNull()) Found.Add(Target.Form);
+		return Found;
+	}
+	if (Target.Type == FPackageTarget::LinkedReference)
+	{
+		const FFormKey Linked = GetLinkedReference(Target.Form);
+		if (!Linked.IsNull()) Found.Add(Linked);
+		return Found;
+	}
+	if (Target.Type != FPackageTarget::ObjectId && Target.Type != FPackageTarget::ObjectType && Target.Type != FPackageTarget::Keyword) return Found;
+	// Object types (the editor's list): 10 furniture, 26 beds, 27 chairs. Others (food, weapons, headtrack markers)
+	// aren't looked for: nothing after a Find uses them yet.
+	static constexpr uint32 AnyFurniture = 10, Beds = 26, Chairs = 27;
+	if (Target.Type == FPackageTarget::ObjectType && Target.Value != AnyFurniture && Target.Value != Beds && Target.Value != Chairs) return Found;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return Found;
+	TArray<ACECellActor::FUsable> Candidates;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) Candidates.Append(It->FindUsables(ActivityCentre, FMath::Max(ActivityRadius, 300.0)));
+	const FVector Here = GetActorLocation();
+	Candidates.Sort([&Here](const ACECellActor::FUsable& A, const ACECellActor::FUsable& B)
+	{
+		return FVector::DistSquared(A.Transform.GetLocation(), Here) < FVector::DistSquared(B.Transform.GetLocation(), Here);
+	});
+	TMap<FFormKey, bool> Matches;
+	for (const ACECellActor::FUsable& U : Candidates)
+	{
+		bool* Known = Matches.Find(U.Base);
+		if (!Known)
+		{
+			bool bMatch = false;
+			if (Target.Type == FPackageTarget::ObjectId) bMatch = U.Base == Target.Form;
+			else if (U.BaseType == CEData::MakeTag("FURN"))
+			{
+				FRecordData Record;
+				FFurnitureInfo Furniture;
+				if (Data->GetDatabase().Read(U.Base, Record, Error) && CEData::DecodeFurniture(Record, Furniture))
+				{
+					if (Target.Type == FPackageTarget::Keyword) bMatch = Furniture.Keywords.Contains(Target.Form);
+					else
+					{
+						const int32 Kind = FurnitureKind(Furniture);
+						bMatch = Target.Value == AnyFurniture || (Target.Value == Beds && Kind == 1) || (Target.Value == Chairs && Kind == 0);
+					}
+				}
+			}
+			Known = &Matches.Add(U.Base, bMatch);
+		}
+		if (*Known) Found.AddUnique(U.Reference);
+		if (Found.Num() >= 24) break;
+	}
+	if (bRandomize)
+	{
+		for (int32 i = Found.Num() - 1; i > 0; --i) Found.Swap(i, SandboxRandom.RandRange(0, i));
+	}
+	return Found;
+}
+
+void ACECharacter::TickPackageFlight(float DeltaSeconds, double Now)
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (bDead) return;
+	if (Move->MovementMode != MOVE_Flying)
+	{
+		Move->SetMovementMode(MOVE_Flying);
+		Move->MaxFlySpeed = 1800.f;
+		Move->BrakingDecelerationFlying = 600.f;
+		if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: takes to the air (%s %.0f cm up, radius %.0f)"), *ActorReference.ToKey().ToString(),
+			PackageFlight.Radius > 0.0 ? TEXT("orbit") : TEXT("hover"), PackageFlight.Height, PackageFlight.Radius);
+	}
+	FPackageFlight& F = PackageFlight;
+	const FVector Over = F.Centre + FVector(0.0, 0.0, F.Height);
+	FVector Goal = Over;
+	FVector Face;
+	if (F.Radius > 0.0)
+	{
+		// Round the circle at about cruising speed, a point a little ahead of it along the way; out to it first.
+		const FVector Here = GetActorLocation();
+		const double Off = FVector::Dist2D(Here, Over);
+		if (FMath::Abs(Off - F.Radius) < 0.25 * F.Radius) F.Angle += F.Turn * double(DeltaSeconds) * 1200.0 / F.Radius;
+		else F.Angle = FMath::Atan2(Here.Y - Over.Y, Here.X - Over.X);
+		const double Lead = F.Angle + F.Turn * 0.35;
+		Goal = Over + FVector(FMath::Cos(Lead), FMath::Sin(Lead), 0.0) * F.Radius;
+		// The open side toward what it circles (the gunner's door: its left).
+		Face = (Over - Here).GetSafeNormal2D().RotateAngleAxis(F.Turn > 0.0 ? 90.0 : -90.0, FVector::UpVector);
+	}
+	FVector ToGo = Goal - GetActorLocation();
+	const double Dist = ToGo.Size();
+	if (F.Radius <= 0.0) Face = ToGo.Size2D() > 300.0 ? ToGo.GetSafeNormal2D() : GetActorForwardVector();
+	// There: over the spot, or on the circle at its height.
+	const bool bOnStation = F.Radius > 0.0
+		? FMath::Abs(FVector::Dist2D(GetActorLocation(), Over) - F.Radius) < 150.0 && FMath::Abs(GetActorLocation().Z - Over.Z) < 100.0
+		: Dist < 80.0;
+	if (!F.bThere && (bOnStation || Now > F.StartedAt + 15.0))
+	{
+		F.bThere = true;
+		if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: %s, %.0f cm over its spot%s"), *ActorReference.ToKey().ToString(),
+			F.Radius > 0.0 ? TEXT("circling") : TEXT("hovering"), GetActorLocation().Z - F.Centre.Z, bOnStation ? TEXT("") : TEXT(" (held back)"));
+	}
+	// Slows as it comes over the spot; holds once there.
+	if (Dist > 60.0) AddMovementInput(ToGo / Dist, float(FMath::Clamp(Dist / 800.0, 0.15, 1.0)));
+	if (!Face.IsNearlyZero())
+	{
+		SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Face.Rotation().Yaw), 45.f * FMath::Min(DeltaSeconds, 0.1f)), 0.0));
+	}
 }

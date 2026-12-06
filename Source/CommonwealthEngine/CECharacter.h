@@ -18,6 +18,7 @@
 enum class ECrimeType : uint8;
 
 class FCEBehaviorRuntime;
+struct FFurnitureInfo;
 
 /**
  * The player's body: a human-sized capsule that walks, jumps and collides with the level.
@@ -1113,10 +1114,10 @@ private:
 	/** The procedure (tree node) the activity was set up for; -2 for none yet. */
 	int32 SetUpProcedure = -2;
 	FVector PackageStartLocation = FVector::ZeroVector;
-	enum class EActivity : uint8 { Sandbox, Travel, UseTarget, Wait, Follow, Shoot };
+	enum class EActivity : uint8 { Sandbox, Travel, UseTarget, Wait, Follow, Shoot, Fly };
 	/** What a package's travel does on arriving (besides going on with the package): stays there (Guard, HoldPosition,
 	 *  Flee), activates its target (Activate), or starts shooting (UseWeapon). */
-	enum class EArrive : uint8 { Complete, Hold, Activate, Shoot };
+	enum class EArrive : uint8 { Complete, Hold, Activate, Shoot, Acquire };
 	EArrive ArriveThen = EArrive::Complete;
 	/** A procedure that lasts a while (Eat): done at this time (0: when it's done otherwise). */
 	double ProcedureEndsAt = 0.0;
@@ -1142,6 +1143,17 @@ private:
 	bool FindPackageReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase = nullptr, uint32* OutType = nullptr) const;
 	/** Activate: uses (or gets into, a power armour frame) the reference. */
 	void ActivateForPackage(const FFormKey& Reference);
+	/** Acquire: picks up the item lying there (placed or dropped) into its inventory; false if it isn't an item still there. */
+	bool TakeForPackage(const FFormKey& Reference);
+	/** Hover / Orbit (vertibirds): flies to a point Height above its location and holds there, or circles it at Radius. */
+	struct FPackageFlight
+	{
+		FVector Centre = FVector::ZeroVector;
+		double Height = 0.0, Radius = 0.0, Angle = 0.0, Turn = 1.0;
+		bool bThere = false;
+		double StartedAt = 0.0;
+	} PackageFlight;
+	void TickPackageFlight(float DeltaSeconds, double Now);
 	/** UseWeapon: faces its target and fires its volleys. */
 	void TickPackageShooting(float DeltaSeconds, double Now);
 	/** A package's shot (UseWeapon): the drawn gun fired at a point, harmless if the package says so. */
@@ -1158,6 +1170,12 @@ private:
 	/** UseTarget: these references, or any of this base; and whether it stays there (sitting, sleeping) rather than moving on. */
 	TArray<FFormKey> ActivityTargets;
 	FFormKey ActivityTargetBase;
+	/** Find: what it found, by the ObjectList input it fills (read by the procedures after it); cleared with each new package. */
+	TMap<int32, TArray<FFormKey>> FoundLists;
+	/** Find: the loaded references its target selector picks out within the activity's area, nearest first (or shuffled). */
+	TArray<FFormKey> FindForPackage(const FPackageTarget& Target, bool bRandomize);
+	/** A piece of furniture: 1 a bed, 2 a work station (brooms, bars, benches, terminals), 0 somewhere to sit. */
+	int32 FurnitureKind(const FFurnitureInfo& Furniture);
 	bool bActivityStays = false;
 	/** The first activity since it was placed has been set up (and it was put straight into its furniture, if any). */
 	bool bFirstActivitySet = false;
