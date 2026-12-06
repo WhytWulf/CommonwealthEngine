@@ -1609,6 +1609,13 @@ private:
 	/** First-person camera: the head's position in the actor's frame, smoothed (see CalcCamera). */
 	FVector SmoothedHead = FVector::ZeroVector;
 	bool bHeadTracked = false;
+	/** 0 standing, 1 on the move: how loosely the first-person view follows the body's head. */
+	float HeadMovingBlend = 0.f;
+	/** The first-person arms' walk/run phase: the body's, but never jumping when the body changes clips. */
+	float ArmsSyncPhase = -1.f;
+	float ArmsSyncLeader = -1.f;
+	float ArmsSyncRate = 0.f;
+	FString ArmsSyncClip;
 	bool bScriptAIOff = false;
 	TWeakObjectPtr<AActor> ScriptLookAtActor;
 	FVector ScriptLookAtPoint = FVector::ZeroVector;

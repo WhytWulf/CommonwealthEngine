@@ -87,7 +87,7 @@ namespace
 	TAutoConsoleVariable<bool> CVarFirstPersonFurnitureCamera(TEXT("ce.Camera.FirstPersonFurnitureCamera"), true, TEXT("In furniture only the first person animates, look through the first-person rig's animated Camera node (as the game does)."));
 	TAutoConsoleVariable<bool> CVarLogOverlays(TEXT("ce.Body.LogOverlays"), false, TEXT("Log each overlay (LooksMenu) drawn on a character."));
 	TAutoConsoleVariable<int32> CVarSkipOverlay(TEXT("ce.Body.SkipOverlay"), -1, TEXT("Debug: leave out the overlay with this index (see ce.Body.LogOverlays)."));
-	TAutoConsoleVariable<int32> CVarFirstPersonLog(TEXT("ce.Camera.FirstPersonLog"), 0, TEXT("Log where the first-person arms are placed: 1 each second, 2 the weapon every frame."));
+	TAutoConsoleVariable<int32> CVarFirstPersonLog(TEXT("ce.Camera.FirstPersonLog"), 0, TEXT("Log where the first-person arms are placed: 1 each second, 2 the weapon every frame, 3 the eye, arms and walk-cycle phase every frame (FPFRAME/FPPHASE)."));
 	TAutoConsoleVariable<bool> CVarDrawBody(TEXT("ce.Player.Body"), true, TEXT("Draw characters' bodies (from their appearance)."));
 	TAutoConsoleVariable<bool> CVarFaceBones(TEXT("ce.Face.Bones"), true, TEXT("Sculpted faces move their face bones (off: the head as modelled). Takes effect when the body is rebuilt."));
 	TAutoConsoleVariable<float> CVarPortraitLight(TEXT("ce.CharGen.Light"), 6.f, TEXT("Character creation: the light on the character (candelas; 0 none)."));
@@ -126,6 +126,14 @@ namespace
 		TEXT("First person: looking down, the camera keeps this many cm ahead of the chest's front-most bone (breasts, collar)."));
 	TAutoConsoleVariable<float> CVarHeadSmooth(TEXT("ce.Camera.HeadSmooth"), 0.2f,
 		TEXT("First person: seconds the camera takes to follow the head sideways/forwards (filters stride sway)."));
+	TAutoConsoleVariable<float> CVarHeadSmoothMoving(TEXT("ce.Camera.HeadSmoothMoving"), 1.2f,
+		TEXT("First person, on the move: seconds the camera takes to follow the head sideways/forwards. The body's strafe and run clips carry the head 20 cm about as they change over; the view drifts after it, never lurches."));
+	TAutoConsoleVariable<float> CVarHeadMaxSideMoving(TEXT("ce.Camera.HeadMaxSideMoving"), 30.f,
+		TEXT("First person, on the move: the most cm the camera may be off the head sideways or ahead of it (behind it, HeadMaxLag still holds)."));
+	TAutoConsoleVariable<float> CVarHeadMaxBehindMoving(TEXT("ce.Camera.HeadMaxBehindMoving"), 8.f,
+		TEXT("First person, on the move: the most cm the camera may trail behind the head (the run's forward bob; the eye sits EyeForward ahead of it)."));
+	TAutoConsoleVariable<float> CVarArmsPhaseCatchUp(TEXT("ce.Anim.ArmsPhaseCatchUp"), 0.5f,
+		TEXT("Seconds the first-person arms' walk/run cycle takes to come back into step with the body's after the body changes clips (it never jumps)."));
 	TAutoConsoleVariable<float> CVarHeadSmoothUp(TEXT("ce.Camera.HeadSmoothUp"), 1.0f,
 		TEXT("First person: seconds the camera takes to follow the head up/down (filters the walking bob)."));
 	TAutoConsoleVariable<bool> CVarSandbox(TEXT("ce.AI.Sandbox"), true,
@@ -586,7 +594,14 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 			// Smoothing filters the gait's bob and sway; in furniture the clips move the head on purpose, so follow closely.
 			const bool bFurniture = FurnitureState != EFurnitureState::None;
 			const float Furniture = CVarHeadSmoothFurniture.GetValueOnGameThread();
-			const double Across = 1.0 - FMath::Exp(-DeltaTime / FMath::Max(0.005f, bFurniture ? Furniture : CVarHeadSmooth.GetValueOnGameThread()));
+			// On the move the body's clips swing the head about (strafing changes over between run-sideways and
+			// backpedal-sideways clips, the head 20 cm apart): the view follows slowly, as the game's own camera,
+			// which doesn't hang from the body at all, never moves with it.
+			// Eased in and out over half a second, so stopping doesn't snap the view back onto the head.
+			const bool bMovingView = !bFurniture && GetVelocity().Size2D() > 50.f;
+			HeadMovingBlend = bFurniture ? 0.f : FMath::FInterpConstantTo(HeadMovingBlend, bMovingView ? 1.f : 0.f, DeltaTime, 2.f);
+			const float AcrossTime = bFurniture ? Furniture : FMath::Lerp(CVarHeadSmooth.GetValueOnGameThread(), CVarHeadSmoothMoving.GetValueOnGameThread(), HeadMovingBlend);
+			const double Across = 1.0 - FMath::Exp(-DeltaTime / FMath::Max(0.005f, AcrossTime));
 			// Up and down: the bob (a few cm) filtered slowly; a bigger change (sneaking down, standing up) followed fast.
 			const float Off = float(FMath::Abs(Head.Z - SmoothedHead.Z));
 			const float Big = FMath::Clamp((Off - 6.f) / 10.f, 0.f, 1.f); // (a run's bob stays under 6 cm)
@@ -599,7 +614,20 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 			const double MaxLag = FMath::Max(0.f, CVarHeadMaxLag.GetValueOnGameThread());
 			const FVector Lag = SmoothedHead - Head;
 			const FVector2D Flat(Lag.X, Lag.Y);
-			if (Flat.Size() > MaxLag)
+			if (HeadMovingBlend > 0.f)
+			{
+				// Sideways and ahead it may trail further; behind the face, no more than standing.
+				const FVector2D Fwd = FVector2D(FRotator(0.0, BodyYaw, 0.0).Vector());
+				const FVector2D Side(-Fwd.Y, Fwd.X);
+				const double MaxSide = FMath::Lerp(MaxLag, FMath::Max(MaxLag, double(CVarHeadMaxSideMoving.GetValueOnGameThread())), double(HeadMovingBlend));
+				const double MaxBehind = FMath::Lerp(MaxLag, FMath::Max(MaxLag, double(CVarHeadMaxBehindMoving.GetValueOnGameThread())), double(HeadMovingBlend));
+				const double Ahead = FMath::Clamp(FVector2D::DotProduct(Flat, Fwd), -MaxBehind, MaxSide);
+				const double Aside = FMath::Clamp(FVector2D::DotProduct(Flat, Side), -MaxSide, MaxSide);
+				const FVector2D Clamped = Fwd * Ahead + Side * Aside;
+				SmoothedHead.X = Head.X + Clamped.X;
+				SmoothedHead.Y = Head.Y + Clamped.Y;
+			}
+			else if (Flat.Size() > MaxLag)
 			{
 				const FVector2D Clamped = Flat.GetSafeNormal() * MaxLag;
 				SmoothedHead.X = Head.X + Clamped.X;
@@ -2344,9 +2372,10 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	{
 		// The arms' walk and run cycles follow the legs': the phase of the body's strongest locomotion clip.
 		float Phase = -1.f;
+		float Best = 0.f;
+		FString PhaseClip;
 		if (bMoving)
 		{
-			float Best = 0.f;
 			const TArray<TPair<FString, float>> Leaves = Pose->Leaves();
 			for (const FCEBehaviorPose::FNode& Node : Pose->Nodes)
 			{
@@ -2357,9 +2386,38 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 				if (Weight <= Best) continue;
 				Best = Weight;
 				Phase = FMath::Fmod(FMath::Max(0.f, Node.Time), Node.Clip->Duration) / Node.Clip->Duration;
+				PhaseClip = Node.Clip->Path;
 			}
 		}
-		FirstPerson->SetSyncPhase(Phase);
+		// The arms keep their own cycle going at the body's pace: when the body changes clips (walk to run, run-right to
+		// backpedal-right) its phase jumps, and the arms' would with it; they ease back into step instead.
+		float ArmsPhase = -1.f;
+		if (Phase >= 0.f)
+		{
+			auto Wrap = [](float P) { return P - FMath::FloorToFloat(P); };
+			auto Diff = [](float A, float B) { float D = A - B; D -= FMath::RoundToFloat(D); return D; }; // A - B in [-0.5, 0.5]
+			if (ArmsSyncPhase < 0.f) ArmsSyncPhase = Phase;
+			else
+			{
+				if (PhaseClip == ArmsSyncClip && ArmsSyncLeader >= 0.f) ArmsSyncRate = Diff(Phase, ArmsSyncLeader) / FMath::Max(DeltaSeconds, 1e-3f);
+				ArmsSyncPhase = Wrap(ArmsSyncPhase + ArmsSyncRate * DeltaSeconds);
+				const float CatchUp = FMath::Max(0.01f, CVarArmsPhaseCatchUp.GetValueOnGameThread());
+				ArmsSyncPhase = Wrap(ArmsSyncPhase + Diff(Phase, ArmsSyncPhase) * FMath::Min(1.f, DeltaSeconds / CatchUp));
+			}
+			ArmsSyncLeader = Phase;
+			ArmsSyncClip = PhaseClip;
+			ArmsPhase = ArmsSyncPhase;
+		}
+		else
+		{
+			ArmsSyncPhase = ArmsSyncLeader = -1.f;
+			ArmsSyncRate = 0.f;
+		}
+		if (CVarFirstPersonLog.GetValueOnGameThread() == 3 && IsLocallyControlled())
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("FPPHASE t=%.4f phase=%.3f arms=%.3f weight=%.2f clip=%s"), GetWorld()->GetTimeSeconds(), Phase, ArmsPhase, Best, *FPaths::GetBaseFilename(PhaseClip));
+		}
+		FirstPerson->SetSyncPhase(ArmsPhase);
 		FirstPerson->Update(DeltaSeconds);
 		if (!bFirstPersonShown && (FirstMoveTagCheck -= DeltaSeconds) <= 0.f)
 		{
@@ -3484,6 +3542,16 @@ void ACECharacter::PlaceFirstPerson(const FMinimalViewInfo& View)
 		Location = View.Location + Sway.RotateVector(Location - View.Location) + Offset;
 	}
 	Arms->SetWorldLocationAndRotation(Location, Rotation);
+	if (CVarFirstPersonLog.GetValueOnGameThread() == 3)
+	{
+		// Every frame: the eye in the actor's frame, and the arms' place and turn relative to the view.
+		const FTransform Frame(FRotator(0.0, GetActorRotation().Yaw, 0.0), GetActorLocation());
+		const FVector EyeLocal = Frame.InverseTransformPosition(View.Location);
+		const FVector ArmsInView = View.Rotation.UnrotateVector(Location - View.Location);
+		const FRotator ArmsTurn = (View.Rotation.Quaternion().Inverse() * Rotation).Rotator();
+		UE_LOG(LogCEWorld, Log, TEXT("FPFRAME t=%.4f eye=%.2f,%.2f,%.2f arms=%.2f,%.2f,%.2f turn=%.2f,%.2f,%.2f bodyyaw=%.1f speed=%.0f"), GetWorld()->GetTimeSeconds(),
+			EyeLocal.X, EyeLocal.Y, EyeLocal.Z, ArmsInView.X, ArmsInView.Y, ArmsInView.Z, ArmsTurn.Pitch, ArmsTurn.Yaw, ArmsTurn.Roll, BodyYaw, GetVelocity().Size2D());
+	}
 	static int32 AppliedDebug = 0;
 	if (const int32 Debug = CVarFirstPersonDebug.GetValueOnGameThread(); Debug != AppliedDebug)
 	{
