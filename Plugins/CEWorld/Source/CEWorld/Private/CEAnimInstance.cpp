@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEAnimInstance.h"
+#include "TwoBoneIK.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CEWorld/CEWorldLog.h"
@@ -55,6 +56,7 @@ void FCEAnimInstanceProxy::PreUpdate(UAnimInstance* InAnimInstance, float DeltaS
 	PlayRate = Instance->PlayRate;
 	BoneScales = Instance->BoneScales;
 	LookAt = Instance->LookAt;
+	LeftHandIK = Instance->LeftHandIK;
 	BoneRotations = Instance->BoneRotations;
 	Springs = CVarSpringBones.GetValueOnGameThread() ? Instance->Springs : nullptr;
 	LastDelta = DeltaSeconds;
@@ -95,9 +97,10 @@ void FCEAnimInstanceProxy::PreUpdate(UAnimInstance* InAnimInstance, float DeltaS
 		PoseSnapshot.Reset();
 		SnapTime = SnapLeft = Instance->CarrySeconds;
 	}
-	if (BehaviorBones != Instance->BehaviorBones)
+	if (BehaviorBones != Instance->BehaviorBones || IKTargetChain != Instance->IKTargetChain)
 	{
 		BehaviorBones = Instance->BehaviorBones;
+		IKTargetChain = Instance->IKTargetChain;
 		BehaviorMappedFor = nullptr;
 	}
 	if (Instance->Request != SeenRequest)
@@ -173,6 +176,28 @@ void FCEAnimInstanceProxy::MapBehavior(const FBoneContainer& Bones)
 		const int32 Mesh = Bones.MakeMeshPoseIndex(FCompactPoseBoneIndex(i)).GetInt();
 		CompactToBehaviorBone[i] = BehaviorBones->IndexOfByKey(RefSkeleton.GetBoneName(Mesh));
 	}
+	// The IK target and its ancestors the mesh hasn't, under the nearest one it has: extra slots after the compact bones.
+	NumCompactMapped = NumBones;
+	ExtraBones.Reset();
+	ExtraLocals.Reset();
+	if (IKTargetChain.IsValid() && BehaviorBones)
+	{
+		int32 Anchor = INDEX_NONE, AnchorAt = INDEX_NONE;
+		for (int32 i = 0; i < IKTargetChain->Names.Num() && Anchor == INDEX_NONE; ++i)
+		{
+			const int32 Mesh = RefSkeleton.FindBoneIndex(IKTargetChain->Names[i]);
+			const FCompactPoseBoneIndex Compact = Mesh == INDEX_NONE ? FCompactPoseBoneIndex(INDEX_NONE) : Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
+			if (Compact.IsValid()) { Anchor = Compact.GetInt(); AnchorAt = i; }
+		}
+		for (int32 i = AnchorAt - 1; Anchor != INDEX_NONE && i >= 0; --i)
+		{
+			FExtraBone& E = ExtraBones.AddDefaulted_GetRef();
+			E.Name = IKTargetChain->Names[i];
+			E.Parent = ExtraBones.Num() == 1 ? Anchor : -2 - (ExtraBones.Num() - 2);
+			E.Rest = IKTargetChain->Rest[i];
+			CompactToBehaviorBone.Add(BehaviorBones->IndexOfByKey(E.Name));
+		}
+	}
 }
 
 namespace
@@ -242,7 +267,7 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 	{
 		if (!N.Clip || N.Clip->NumFrames == 0) return;
 		TArray<int32>* Map = ClipMaps.Find(N.Clip.Get());
-		if (!Map)
+		if (!Map || Map->Num() != NumBones)
 		{
 			Map = &ClipMaps.Add(N.Clip.Get());
 			Map->Init(INDEX_NONE, NumBones);
@@ -257,6 +282,12 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 				}
 				const FCompactPoseBoneIndex Compact = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
 				if (Compact.IsValid() && Compact.GetInt() < NumBones) (*Map)[Compact.GetInt()] = Track;
+			}
+			// The extra slots (bones the mesh hasn't), by name.
+			for (int32 e = 0; e < ExtraBones.Num() && NumCompactMapped + e < NumBones; ++e)
+			{
+				const int32 Track = N.Clip->TrackBones.IndexOfByKey(ExtraBones[e].Name);
+				if (Track != INDEX_NONE) (*Map)[NumCompactMapped + e] = Track;
 			}
 		}
 		for (int32 b = 0; b < NumBones; ++b)
@@ -300,6 +331,7 @@ void FCEAnimInstanceProxy::EvaluateBehavior(int32 Index, const FBoneContainer& B
 				FString Top;
 				for (int32 i = 0; i < Turns.Num() && i < 5; ++i)
 				{
+					if (Turns[i].Value >= NumCompactMapped) continue;
 					const FCompactPoseBoneIndex Compact(Turns[i].Value);
 					Top += FString::Printf(TEXT(" %s %.1f° (move %.2f)"), *Bones.GetReferenceSkeleton().GetBoneName(Bones.MakeMeshPoseIndex(Compact).GetInt()).ToString(), Turns[i].Key, Input[Turns[i].Value].GetTranslation().Size());
 				}
@@ -425,6 +457,67 @@ void FCEAnimInstanceProxy::ApplyLookAt(FPoseContext& Output) const
 	}
 }
 
+void FCEAnimInstanceProxy::ApplyLeftHandIK(FPoseContext& Output) const
+{
+	// The game's hand IK: the weapon's assembly pose puts WeaponIKTargetL where that gun's foregrip is, and the left arm
+	// (upper arm, forearm, hand) is bent to reach it, the elbow bending the way the animation has it, the hand turned to
+	// the target's orientation.
+	const FBoneContainer& Bones = Output.Pose.GetBoneContainer();
+	const FReferenceSkeleton& Ref = Bones.GetReferenceSkeleton();
+	auto Find = [&](const TCHAR* Name)
+	{
+		const int32 Mesh = Ref.FindBoneIndex(FName(Name));
+		return Mesh == INDEX_NONE ? FCompactPoseBoneIndex(INDEX_NONE) : Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
+	};
+	const FCompactPoseBoneIndex Upper = Find(TEXT("LArm_UpperArm")), Fore = Find(TEXT("LArm_ForeArm1")), Hand = Find(TEXT("LArm_Hand"));
+	if (!Upper.IsValid() || !Fore.IsValid() || !Hand.IsValid()) return;
+	FCSPose<FCompactPose> CS;
+	CS.InitPose(Output.Pose);
+	// The target: the mesh's own bone if it has one, else built up from the extra slots the graph's pose carried.
+	FTransform TargetCS;
+	const FCompactPoseBoneIndex Target = Find(TEXT("WeaponIKTargetL"));
+	if (Target.IsValid()) TargetCS = CS.GetComponentSpaceTransform(Target);
+	else
+	{
+		if (ExtraLocals.Num() != ExtraBones.Num() || ExtraBones.IsEmpty() || ExtraBones.Last().Name != FName(TEXT("WeaponIKTargetL"))) return;
+		TArray<FTransform, TInlineAllocator<8>> ExtraCS;
+		for (int32 e = 0; e < ExtraBones.Num(); ++e)
+		{
+			const int32 P = ExtraBones[e].Parent;
+			const FTransform Parent = P >= 0 ? CS.GetComponentSpaceTransform(FCompactPoseBoneIndex(P)) : ExtraCS[-2 - P];
+			ExtraCS.Add(ExtraLocals[e] * Parent);
+		}
+		TargetCS = ExtraCS.Last();
+	}
+	FTransform UpperCS = CS.GetComponentSpaceTransform(Upper), ForeCS = CS.GetComponentSpaceTransform(Fore), HandCS = CS.GetComponentSpaceTransform(Hand);
+	static const IConsoleVariable* IKLog = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Anim.LeftHandIKLog"));
+	static int32 LogCount = 0;
+	if (IKLog && IKLog->GetBool() && (++LogCount % 120) == 0)
+	{
+		const FCompactPoseBoneIndex Weapon = Find(TEXT("Weapon"));
+		const FVector InWeapon = Weapon.IsValid() ? CS.GetComponentSpaceTransform(Weapon).InverseTransformPosition(TargetCS.GetLocation()) : FVector::ZeroVector;
+		const FVector HandInWeapon = Weapon.IsValid() ? CS.GetComponentSpaceTransform(Weapon).InverseTransformPosition(HandCS.GetLocation()) : FVector::ZeroVector;
+		UE_LOG(LogCEWorld, Log, TEXT("Hand IK: weight %.2f, hand %.1f cm from the target; target in weapon space %s, hand %s"), LeftHandIK,
+			FVector::Dist(TargetCS.GetLocation(), HandCS.GetLocation()), *InWeapon.ToCompactString(), *HandInWeapon.ToCompactString());
+	}
+	// A target that isn't near the hand isn't a grip (a clip that doesn't place it): left as it is.
+	if (FVector::Dist(TargetCS.GetLocation(), HandCS.GetLocation()) > 60.0) return;
+	const FVector Root = UpperCS.GetLocation(), Elbow = ForeCS.GetLocation(), Wrist = HandCS.GetLocation();
+	const FVector Bend = Elbow + (Elbow - 0.5 * (Root + Wrist));
+	const FVector Goal = FMath::Lerp(Wrist, TargetCS.GetLocation(), double(LeftHandIK));
+	const FQuat HandGoal = FQuat::Slerp(HandCS.GetRotation(), TargetCS.GetRotation(), double(LeftHandIK));
+	AnimationCore::SolveTwoBoneIK(UpperCS, ForeCS, HandCS, Bend, Goal, false, 1.0, 1.0);
+	HandCS.SetLocation(Goal);
+	HandCS.SetRotation(HandGoal.GetNormalized());
+	// Parents first; each bone's children keep their own local pose (the forearm twists follow the forearm).
+	TArray<FBoneTransform> Solved;
+	Solved.Emplace(Upper, UpperCS);
+	Solved.Emplace(Fore, ForeCS);
+	Solved.Emplace(Hand, HandCS);
+	CS.SafeSetCSBoneTransforms(Solved);
+	FCSPose<FCompactPose>::ConvertComponentPosesToLocalPoses(MoveTemp(CS), Output.Pose);
+}
+
 bool FCEAnimInstanceProxy::Evaluate(FPoseContext& Output)
 {
 	if (bFollow)
@@ -462,6 +555,7 @@ bool FCEAnimInstanceProxy::Evaluate(FPoseContext& Output)
 		for (const TPair<int32, FQuat>& R : CompactBoneRotations) Output.Pose[FCompactPoseBoneIndex(R.Key)].SetRotation(R.Value);
 	}
 	if (LookAt.IsValid() && LookAt->Bones.Num()) ApplyLookAt(Output);
+	if (LeftHandIK > 0.001f) ApplyLeftHandIK(Output);
 	if (BoneScales.IsValid() && BoneScales->Num())
 	{
 		const FBoneContainer& Bones = Output.Pose.GetBoneContainer();
@@ -523,7 +617,18 @@ bool FCEAnimInstanceProxy::EvaluateAnimation(FPoseContext& Output)
 		TArray<bool> Animated;
 		Ref.SetNum(Output.Pose.GetNumBones());
 		for (const FCompactPoseBoneIndex Index : Output.Pose.ForEachBoneIndex()) Ref[Index.GetInt()] = Output.Pose[Index];
+		const int32 NumCompact = Ref.Num();
+		const bool bExtras = ExtraBones.Num() && NumCompactMapped == NumCompact;
+		if (bExtras) for (const FExtraBone& E : ExtraBones) Ref.Add(E.Rest);
 		EvaluateBehavior(Behavior->Root, Bones, Ref, Pose, Animated, 0);
+		// The extra slots kept apart (for the hand IK); the mesh's own bones are the pose.
+		if (bExtras && Pose.Num() == Ref.Num())
+		{
+			ExtraLocals.SetNum(ExtraBones.Num());
+			for (int32 e = 0; e < ExtraBones.Num(); ++e) ExtraLocals[e] = Pose[NumCompact + e];
+		}
+		else ExtraLocals.Reset();
+		Pose.SetNum(NumCompact);
 		// After a jump: from the pose shown before it, eased.
 		if (SnapLeft > 0.f && SnapTime > 0.f && PoseSnapshot.Num() == Pose.Num())
 		{

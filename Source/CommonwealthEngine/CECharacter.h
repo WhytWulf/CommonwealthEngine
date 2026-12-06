@@ -1681,6 +1681,11 @@ private:
 	TMap<FName, float> LookAtWeights;
 	FVector LastLookAtTarget = FVector::ZeroVector;
 	void UpdateLookAt(const class FCEBehaviorRuntime& Graph, class UCEAnimInstance& Anim, float DeltaSeconds);
+	/** The graph's left-hand IK (on a gun's foregrip), eased in and out. */
+	void UpdateLeftHandIK(const class FCEBehaviorRuntime& Graph, class UCEAnimInstance& Anim, float DeltaSeconds);
+	float LeftHandIKWeight = 0.f;
+	/** The animation skeleton's WeaponIKTargetL and its ancestors (the body mesh hasn't them). */
+	TSharedPtr<const struct FCEBoneChain> IKTargetChain;
 	/** What the behaviour was last told, to send events on changes. */
 	bool bBehaviorMoving = false, bBehaviorSprinting = false, bBehaviorFalling = false, bBehaviorSwimming = false;
 	/** Sizes the capsule from the skeleton's bounding box (creatures); people keep the standard one. Keeps the feet where they are. */

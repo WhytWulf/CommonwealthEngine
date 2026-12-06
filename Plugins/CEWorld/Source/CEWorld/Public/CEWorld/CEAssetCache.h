@@ -368,6 +368,8 @@ public:
 	static bool IsSoftGround(const FString& Diffuse);
 	/** The bone names of the animation skeleton beside a skeleton.nif (what behaviour bone weights index). */
 	TSharedPtr<const TArray<FName>> GetAnimationBones(const FString& SkeletonPath);
+	/** A bone of that animation skeleton and its ancestors, with rest transforms (null if it hasn't the bone). */
+	TSharedPtr<const struct FCEBoneChain> GetBoneChain(const FString& SkeletonPath, FName Bone);
 	/** A behaviour graph file (data path), read on first use. Null (logged once) on failure. */
 	TSharedPtr<const FHavokBehaviorGraph> GetBehaviorGraph(const FString& DataPath);
 	/** A behaviour project's character (project data path): its root behaviour and bone weight properties. */
@@ -505,6 +507,7 @@ private:
 	TMap<FString, TSharedPtr<const FCEAnimClip>> Animations;
 	TMap<FString, TSharedPtr<const FHavokSkeleton>> AnimationSkeletons;
 	TMap<FString, TSharedPtr<const TArray<FName>>> AnimationBones;
+	TMap<FString, TSharedPtr<const struct FCEBoneChain>> BoneChains;
 	TMap<FString, TSharedPtr<const FHavokBehaviorGraph>> BehaviorGraphs;
 	TMap<FString, TSharedPtr<const FHavokCharacter>> BehaviorCharacters;
 	const FHavokSkeleton& AnimationSkeleton(const FString& SkeletonPath);

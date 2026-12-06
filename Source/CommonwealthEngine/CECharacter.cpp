@@ -141,6 +141,9 @@ namespace
 		TEXT("First person: seconds the camera takes to follow the head while getting into, using or leaving furniture (no gait to filter)."));
 	TAutoConsoleVariable<float> CVarFirstPersonBack(TEXT("ce.Player.FirstPersonBodyBack"), 0.f,
 		TEXT("In first person your own body is drawn this many cm behind where it stands, so the eyes are in front of the neck."));
+	TAutoConsoleVariable<bool> CVarLeftHandIK(TEXT("ce.Anim.LeftHandIK"), true, TEXT("The left hand is put on a held gun's grip (its WeaponIKTargetL) while the graph's hand IK is on."));
+	TAutoConsoleVariable<bool> CVarLeftHandIKLog(TEXT("ce.Anim.LeftHandIKLog"), false, TEXT("Logs the left hand going onto and off a gun's grip."));
+	TAutoConsoleVariable<bool> CVarLogClipPaths(TEXT("ce.Anim.LogClipPaths"), false, TEXT("Logs where each body behaviour clip is found (its folder) as it first loads."));
 	TAutoConsoleVariable<float> CVarThirdPerson(TEXT("ce.Debug.ThirdPerson"), 0.f,
 		TEXT("Camera this many cm behind the character (0 = first person), turned by ce.Debug.ThirdPersonYaw degrees round it."));
 	TAutoConsoleVariable<float> CVarThirdPersonYaw(TEXT("ce.Debug.ThirdPersonYaw"), 180.f, TEXT("Where the debug third-person camera sits round the character (0 = in front, looking at its face; 180 = behind it)."));
@@ -1103,6 +1106,7 @@ void ACECharacter::BuildBehavior()
 {
 	Behavior.Reset();
 	BehaviorBones.Reset();
+	IKTargetChain.Reset();
 	SeenBodyJumps = 0;
 	// The new graph starts from its first state: the body fades there from the pose it had (a rebuild on equipping,
 	// undressing or getting up was a snap, and a frame of rest pose while the graph was built).
@@ -1177,7 +1181,16 @@ void ACECharacter::BuildBehavior()
 			UE_LOG(LogCEWorld, Verbose, TEXT("Behaviour clip %s: not found"), *Name);
 			return nullptr;
 		}
-		return WeakCache->GetAnimation(Path, Skeleton);
+		static const IConsoleVariable* ClipLog = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Anim.LogClipPaths"));
+		TSharedPtr<const FCEAnimClip> Clip = WeakCache->GetAnimation(Path, Skeleton);
+		if (ClipLog && ClipLog->GetBool())
+		{
+			FString Bones;
+			if (Clip) for (const FName& B : Clip->TrackBones) Bones += B.ToString() + TEXT(" ");
+			UE_LOG(LogCEWorld, Log, TEXT("Behaviour clip %s -> %s (additive %d, %d tracks: %s)"), *Name, *Path, Clip ? int32(Clip->AdditiveMode) : -1,
+				Clip ? Clip->TrackBones.Num() : 0, *Bones.Left(1500));
+		}
+		return Clip;
 	};
 	// How fast the walk, jog and run clips travel: gaits change half way between them, and play at the actor's speed.
 	const TCHAR* GaitClips[3] = { TEXT("Animations\\WalkForward.hkt"), TEXT("Animations\\JogForward.hkt"), TEXT("Animations\\RunForward.hkt") };
@@ -1231,6 +1244,7 @@ void ACECharacter::BuildBehavior()
 	}
 	Behavior = Runtime;
 	BehaviorBones = Cache->GetAnimationBones(BodySkeleton);
+	IKTargetChain = Cache->GetBoneChain(BodySkeleton, TEXT("WeaponIKTargetL"));
 	// A new graph starts standing: a sneaker tells it again (it stood up and the key had to be pressed twice).
 	bBehaviorMoving = bBehaviorSprinting = bBehaviorFalling = bBehaviorSwimming = bBehaviorSneaking = false;
 	BehaviorYaw = float(GetActorRotation().Yaw);
@@ -1239,6 +1253,7 @@ void ACECharacter::BuildBehavior()
 	bBodyReversed = false;
 	UE_LOG(LogCEWorld, Log, TEXT("Behaviour: %s -> %s, subgraph %s (%d animation folders); walk / jog / run %.0f / %.0f / %.0f units/s"), *Setup.Project,
 		*Character->BehaviorFilename, *Setup.Subgraph, Setup.AnimationFolders.Num(), GaitSpeeds[0], GaitSpeeds[1], GaitSpeeds[2]);
+	if (!IsNpc()) UE_LOG(LogCEWorld, Log, TEXT("Behaviour: player folders %s"), *FString::Join(Setup.AnimationFolders, TEXT(", ")));
 }
 
 void ACECharacter::PlayIdle(const FString& EditorId)
@@ -2280,7 +2295,9 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		}
 	}
 	Anim.SetBehaviorPose(Pose, BehaviorBones);
+	Anim.SetIKTargetChain(IKTargetChain);
 	UpdateLookAt(B, Anim, DeltaSeconds);
+	UpdateLeftHandIK(B, Anim, DeltaSeconds);
 	if (bFirstPersonShown && OwnerBodyParts.Num() && OwnerBodyParts[0])
 	{
 		if (UCEAnimInstance* Owned = Cast<UCEAnimInstance>(OwnerBodyParts[0]->GetAnimInstance())) Owned->SetBehaviorPose(Pose, BehaviorBones);
@@ -3318,6 +3335,20 @@ bool ACECharacter::ViewThroughFirstPersonCamera(FMinimalViewInfo& View)
 			Control != INDEX_NONE ? *Arms->GetBoneSpaceTransforms()[Control].ToString() : TEXT("-"));
 	}
 	return true;
+}
+
+void ACECharacter::UpdateLeftHandIK(const FCEBehaviorRuntime& Graph, UCEAnimInstance& Anim, float DeltaSeconds)
+{
+	// The graph switches the left hand's IK on while a gun is held in both hands (off for reloads, holstering, a
+	// one-handed pose): the hand eases onto the gun's grip and off it again.
+	const bool bOn = CVarLeftHandIK.GetValueOnGameThread() && !bDead && Graph.Get(TEXT("LeftHandIKOn")) > 0.5;
+	const float Was = LeftHandIKWeight;
+	LeftHandIKWeight = FMath::FInterpConstantTo(LeftHandIKWeight, bOn ? 1.f : 0.f, DeltaSeconds, 5.f);
+	if (CVarLeftHandIKLog.GetValueOnGameThread() && (Was > 0.f) != (LeftHandIKWeight > 0.f))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Hand IK %s: left hand %s"), *GetName(), LeftHandIKWeight > 0.f ? TEXT("onto the grip") : TEXT("off it"));
+	}
+	Anim.SetLeftHandIK(LeftHandIKWeight);
 }
 
 void ACECharacter::UpdateLookAt(const FCEBehaviorRuntime& Graph, UCEAnimInstance& Anim, float DeltaSeconds)

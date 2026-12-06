@@ -9,6 +9,17 @@
 
 struct FCEBehaviorPose;
 
+/**
+ * A bone of the animation skeleton and its ancestors to the root (Names[0] the bone, Names[i + 1] Names[i]'s parent),
+ * with their rest transforms (bone-local, Unreal space): the graph animates bones a mesh hasn't (a gun's hand IK
+ * targets), carried through the pose from the nearest one it has.
+ */
+struct CEWORLD_API FCEBoneChain
+{
+	TArray<FName> Names;
+	TArray<FTransform> Rest;
+};
+
 /** An animation ready to play on our skeletal meshes: each track's bone-local transform per frame, in Unreal space. */
 struct CEWORLD_API FCEAnimClip
 {
@@ -88,6 +99,13 @@ private:
 	/** Per clip: compact bone -> track; compact bone -> behaviour skeleton bone (for bone weights). */
 	TMap<const FCEAnimClip*, TArray<int32>> ClipMaps;
 	TArray<int32> CompactToBehaviorBone;
+	/** Bones the mesh hasn't, evaluated after the compact ones (parents first): each one's parent (a compact bone, or
+	 *  an earlier extra as -2 - its index), rest transform, and its last evaluated local transform. */
+	TSharedPtr<const FCEBoneChain> IKTargetChain;
+	struct FExtraBone { FName Name; int32 Parent = INDEX_NONE; FTransform Rest; };
+	TArray<FExtraBone> ExtraBones;
+	TArray<FTransform> ExtraLocals;
+	int32 NumCompactMapped = 0;
 	const void* BehaviorMappedFor = nullptr;
 	int32 BehaviorMappedBones = 0;
 	void MapBehavior(const FBoneContainer& Bones);
@@ -114,6 +132,9 @@ private:
 	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;
 	TSharedPtr<const FCELookAtPose> LookAt;
 	void ApplyLookAt(FPoseContext& Output) const;
+	/** Left-hand IK (the graph's LeftHandIKOn): the left arm bent so the hand is on the weapon's WeaponIKTargetL. */
+	float LeftHandIK = 0.f;
+	void ApplyLeftHandIK(FPoseContext& Output) const;
 	TSharedPtr<const TArray<TPair<FName, FQuat>>> BoneRotations;
 	TArray<TPair<int32, FQuat>> CompactBoneRotations;
 	const void* RotationsMappedList = nullptr;
@@ -176,6 +197,10 @@ public:
 	void SetBoneOffsets(TArray<TPair<FName, FTransform3f>> Offsets) { BoneScales = MakeShared<const TArray<TPair<FName, FTransform3f>>>(MoveTemp(Offsets)); }
 	/** Head, spine and eyes turned towards a point after animating (null: none). */
 	void SetLookAt(TSharedPtr<const FCELookAtPose> Pose) { LookAt = MoveTemp(Pose); }
+	/** How far (0-1) the left hand is pulled onto the held weapon's grip (its WeaponIKTargetL bone). */
+	void SetLeftHandIK(float Weight) { LeftHandIK = Weight; }
+	/** The left hand IK target's bone chain in the animation skeleton (WeaponIKTargetL to the root). */
+	void SetIKTargetChain(TSharedPtr<const FCEBoneChain> Chain) { IKTargetChain = MoveTemp(Chain); }
 	/** These bones' local rotations replaced after animating (another rig's clip laid over the arms); null: none. */
 	void SetBoneRotations(TSharedPtr<const TArray<TPair<FName, FQuat>>> Rotations) { BoneRotations = MoveTemp(Rotations); }
 	/** Bones that lag, bounce and swing on top of the pose (null: none). */
@@ -210,4 +235,6 @@ private:
 	TSharedPtr<const TArray<TPair<FName, FQuat>>> BoneRotations;
 	TSharedPtr<const FCESpringBoneSet> Springs;
 	TWeakObjectPtr<class USkeletalMeshComponent> FollowLeader;
+	float LeftHandIK = 0.f;
+	TSharedPtr<const FCEBoneChain> IKTargetChain;
 };

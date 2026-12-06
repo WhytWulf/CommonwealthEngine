@@ -41,7 +41,7 @@ namespace
 	TAutoConsoleVariable<bool> CVarFlee(TEXT("ce.Combat.Flee"), true, TEXT("The timid run from fights (cowardly NPCs and creatures always, cautious ones once badly hurt)."));
 	TAutoConsoleVariable<bool> CVarAmbushLog(TEXT("ce.Combat.LogAmbush"), false, TEXT("Logs stalking, spotting and springing, party sizes and target choices."));
 
-	constexpr int32 PerceptionIndex = 1;
+	constexpr int32 AmbushPerceptionIndex = 1;
 	constexpr double PartyRadius = 8000.0;
 
 	bool AmbushLog()
@@ -153,7 +153,7 @@ bool ACECharacter::TickLurk(float DeltaSeconds, double Now, ACECharacter* Target
 		for (ACECharacter* P : All)
 		{
 			float& Notice = LurkNotice.FindOrAdd(P);
-			const float Perception = P->GetSpecial().IsValidIndex(PerceptionIndex) ? float(P->GetSpecial()[PerceptionIndex]) : 5.f;
+			const float Perception = P->GetSpecial().IsValidIndex(AmbushPerceptionIndex) ? float(P->GetSpecial()[AmbushPerceptionIndex]) : 5.f;
 			const double Range = 250.0 + FMath::Max(0.f, Perception - 3.f) * CVarSpotPerPoint.GetValueOnGameThread();
 			const FVector To = Me - P->GetActorLocation();
 			const double D = To.Size();

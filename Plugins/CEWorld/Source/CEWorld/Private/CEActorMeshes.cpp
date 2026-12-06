@@ -888,6 +888,29 @@ TSharedPtr<const TArray<FName>> UCEAssetCache::GetAnimationBones(const FString& 
 	return Bones;
 }
 
+TSharedPtr<const FCEBoneChain> UCEAssetCache::GetBoneChain(const FString& SkeletonPath, FName Bone)
+{
+	check(IsInGameThread());
+	const FString Key = SkeletonPath + TEXT("|") + Bone.ToString();
+	if (const TSharedPtr<const FCEBoneChain>* Found = BoneChains.Find(Key)) return *Found;
+	TSharedPtr<const FCEBoneChain>& Slot = BoneChains.Add(Key);
+	const FHavokSkeleton& Skeleton = AnimationSkeleton(SkeletonPath);
+	int32 At = Skeleton.Bones.IndexOfByKey(Bone.ToString());
+	if (At == INDEX_NONE) return nullptr;
+	TSharedRef<FCEBoneChain> Chain = MakeShared<FCEBoneChain>();
+	for (int32 Guard = 0; At != INDEX_NONE && Guard < 256; ++Guard)
+	{
+		Chain->Names.Add(FName(*Skeleton.Bones[At]));
+		const FTransform3f T = Skeleton.ReferencePose.IsValidIndex(At) ? Skeleton.ReferencePose[At] : FTransform3f::Identity;
+		FTransform U = CEWorld::ToUnrealTransform(T.GetRotation(), T.GetTranslation(), 1.f);
+		U.SetScale3D(FVector(T.GetScale3D()));
+		Chain->Rest.Add(U);
+		At = Skeleton.Parents.IsValidIndex(At) ? Skeleton.Parents[At] : INDEX_NONE;
+	}
+	Slot = Chain;
+	return Slot;
+}
+
 TSharedPtr<const FHavokBehaviorGraph> UCEAssetCache::GetBehaviorGraph(const FString& DataPath)
 {
 	check(IsInGameThread());
