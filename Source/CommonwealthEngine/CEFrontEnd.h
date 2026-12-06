@@ -482,7 +482,7 @@ private:
 	float CharGenZoom = 1.f;
 	/** Looks Menu Temp Scroll's scroll bar (its MCM look), kept while the list shows it. */
 	TUniquePtr<struct FScrollBarStyle> CharGenScrollStyle;
-	float CharGenScrollWidth = 0.f;
+	float CharGenScrollWidth = 0.f, CharGenScrollMinHeight = 20.f;
 	bool bCharGenScrollStyled = false;
 	FMargin CharGenScrollPadding;
 	void LoadCharGenScrollStyle();

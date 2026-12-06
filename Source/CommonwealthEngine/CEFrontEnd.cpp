@@ -42,6 +42,7 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/SLeafWidget.h"
 #include "Widgets/Layout/SScrollBar.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
@@ -937,6 +938,98 @@ void FCEFrontEnd::ApplyPreset(int32 Index)
 
 namespace CEFrontEndCharGen
 {
+	/**
+	 * Looks Menu Temp Scroll's bar beside a scroll box: its thumb as long as the share of the list in view, but never
+	 * shorter than the mod's minimum (Slate's own bar adds its minimum on top instead). Drag it, or click the track.
+	 */
+	class STempScrollBar : public SLeafWidget
+	{
+	public:
+		SLATE_BEGIN_ARGS(STempScrollBar) {}
+			SLATE_ARGUMENT(const FScrollBarStyle*, Style)
+			SLATE_ARGUMENT(float, Width)
+			SLATE_ARGUMENT(float, MinHeight)
+		SLATE_END_ARGS()
+		void Construct(const FArguments& Args, const TSharedRef<SScrollBox>& InBox)
+		{
+			Box = InBox;
+			Style = Args._Style;
+			Width = Args._Width;
+			MinHeight = Args._MinHeight;
+		}
+		virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D(Width, 0.0); }
+		virtual int32 OnPaint(const FPaintArgs&, const FGeometry& Geometry, const FSlateRect&, FSlateWindowElementList& Out, int32 Layer, const FWidgetStyle& InStyle, bool bParentEnabled) const override
+		{
+			float Top, Height;
+			if (!Thumb(Geometry, Top, Height) || !Style) return Layer;
+			const FSlateBrush& Brush = bDragging ? Style->DraggedThumbImage : bHoverThumb ? Style->HoveredThumbImage : Style->NormalThumbImage;
+			FSlateDrawElement::MakeBox(Out, Layer, Geometry.ToPaintGeometry(FVector2f(Geometry.GetLocalSize().X, Height), FSlateLayoutTransform(FVector2f(0.f, Top))),
+				&Brush, ShouldBeEnabled(bParentEnabled) ? ESlateDrawEffect::None : ESlateDrawEffect::DisabledEffect, InStyle.GetColorAndOpacityTint() * Brush.GetTint(InStyle));
+			return Layer + 1;
+		}
+		virtual FReply OnMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& Event) override
+		{
+			float Top, Height;
+			if (Event.GetEffectingButton() != EKeys::LeftMouseButton || !Thumb(Geometry, Top, Height)) return FReply::Unhandled();
+			const float Y = Geometry.AbsoluteToLocal(Event.GetScreenSpacePosition()).Y;
+			// On the thumb: held where it was taken; on the track: the thumb's middle jumps there.
+			Grab = (Y >= Top && Y <= Top + Height) ? Y - Top : Height * 0.5f;
+			bDragging = true;
+			ScrollTo(Geometry, Y);
+			return FReply::Handled().CaptureMouse(SharedThis(this));
+		}
+		virtual FReply OnMouseButtonUp(const FGeometry&, const FPointerEvent& Event) override
+		{
+			if (!bDragging || Event.GetEffectingButton() != EKeys::LeftMouseButton) return FReply::Unhandled();
+			bDragging = false;
+			return FReply::Handled().ReleaseMouseCapture();
+		}
+		virtual FReply OnMouseMove(const FGeometry& Geometry, const FPointerEvent& Event) override
+		{
+			const float Y = Geometry.AbsoluteToLocal(Event.GetScreenSpacePosition()).Y;
+			float Top, Height;
+			bHoverThumb = Thumb(Geometry, Top, Height) && Y >= Top && Y <= Top + Height;
+			if (!bDragging) return FReply::Unhandled();
+			ScrollTo(Geometry, Y);
+			return FReply::Handled();
+		}
+		virtual void OnMouseLeave(const FPointerEvent&) override { bHoverThumb = false; }
+		virtual FReply OnMouseWheel(const FGeometry& Geometry, const FPointerEvent& Event) override
+		{
+			const TSharedPtr<SScrollBox> B = Box.Pin();
+			if (!B) return FReply::Unhandled();
+			B->SetScrollOffset(FMath::Clamp(B->GetScrollOffset() - Event.GetWheelDelta() * 48.f, 0.f, B->GetScrollOffsetOfEnd()));
+			return FReply::Handled();
+		}
+	private:
+		/** Where the thumb is (local), false with nothing to scroll. */
+		bool Thumb(const FGeometry& Geometry, float& OutTop, float& OutHeight) const
+		{
+			const TSharedPtr<SScrollBox> B = Box.Pin();
+			const float Track = Geometry.GetLocalSize().Y;
+			if (!B || Track <= 0.f) return false;
+			const float Fraction = FMath::Clamp(B->GetViewFraction(), 0.f, 1.f);
+			OutHeight = FMath::Min(Track, FMath::Max(MinHeight, Fraction * Track));
+			const float End = B->GetScrollOffsetOfEnd();
+			const float At = End > 0.f ? FMath::Clamp(B->GetScrollOffset() / End, 0.f, 1.f) : 0.f;
+			OutTop = At * (Track - OutHeight);
+			return true;
+		}
+		void ScrollTo(const FGeometry& Geometry, float Y)
+		{
+			const TSharedPtr<SScrollBox> B = Box.Pin();
+			float Top, Height;
+			if (!B || !Thumb(Geometry, Top, Height)) return;
+			const float Room = Geometry.GetLocalSize().Y - Height;
+			const float At = Room > 0.f ? FMath::Clamp((Y - Grab) / Room, 0.f, 1.f) : 0.f;
+			B->SetScrollOffset(At * B->GetScrollOffsetOfEnd());
+		}
+		TWeakPtr<SScrollBox> Box;
+		const FScrollBarStyle* Style = nullptr;
+		float Width = 20.f, MinHeight = 20.f, Grab = 0.f;
+		bool bDragging = false, bHoverThumb = false;
+	};
+
 	/** The screen behind character creation's panel: mouse drags and the wheel over it (Looksmenu Player Rotation). */
 	class SCharGenDragArea : public SCompoundWidget
 	{
@@ -1086,6 +1179,7 @@ void FCEFrontEnd::LoadCharGenScrollStyle()
 	Edge.A = FMath::Clamp(Num(TEXT("fBorderOpacity"), 0.5f), 0.f, 1.f);
 	const float Border = FMath::Clamp(Num(TEXT("fBorderThickness"), 5.f), 0.f, 10.f);
 	CharGenScrollWidth = FMath::Clamp(Num(TEXT("fScrollWidth"), 20.f), 2.f, 60.f);
+	CharGenScrollMinHeight = FMath::Clamp(Num(TEXT("fScrollMinHeight"), 20.f), 2.f, 400.f);
 	// Its position: how far in from the list's edge (negative: the other way, as far as the panel allows).
 	const float X = FMath::Clamp(Num(TEXT("fOffsetX"), 20.f), -100.f, 100.f), Y = FMath::Clamp(Num(TEXT("fOffsetY"), 20.f), -100.f, 100.f);
 	CharGenScrollPadding = FMargin(FMath::Max(0.f, X) * 0.5f, FMath::Max(0.f, Y) * 0.5f, FMath::Max(0.f, -X) * 0.5f, FMath::Max(0.f, -Y) * 0.5f);
@@ -1096,8 +1190,7 @@ void FCEFrontEnd::LoadCharGenScrollStyle()
 	const FSlateRoundedBoxBrush Thumb(Bar.CopyWithNewOpacity(0.8f), 2.f, Edge, Border * 0.5f);
 	const FSlateRoundedBoxBrush Hovered(Bar, 2.f, Edge, Border * 0.5f);
 	CharGenScrollStyle->SetThickness(CharGenScrollWidth).SetNormalThumbImage(Thumb).SetHoveredThumbImage(Hovered).SetDraggedThumbImage(Hovered);
-	// (The mod's minimum bar height has no counterpart: the bar keeps Slate's own minimum.)
-	UE_LOG(LogCommonwealth, Log, TEXT("Looks Menu Temp Scroll: bar %.0f wide, colour %s, border %.0f"), CharGenScrollWidth, *Bar.ToFColor(true).ToHex(), Border);
+	UE_LOG(LogCommonwealth, Log, TEXT("Looks Menu Temp Scroll: bar %.0f wide (at least %.0f long), colour %s, border %.0f"), CharGenScrollWidth, CharGenScrollMinHeight, *Bar.ToFColor(true).ToHex(), Border);
 }
 
 TSharedRef<SWidget> FCEFrontEnd::BuildCharGen()
@@ -1117,9 +1210,10 @@ TSharedRef<SWidget> FCEFrontEnd::BuildCharGen()
 	TSharedRef<SWidget> RowScroll = SNullWidget::NullWidget;
 	if (bCharGenScrollStyled)
 	{
-		TSharedRef<SScrollBar> Bar = SNew(SScrollBar).Style(CharGenScrollStyle.Get()).Thickness(FVector2D(CharGenScrollWidth, CharGenScrollWidth)).AlwaysShowScrollbar(true);
+		TSharedRef<SScrollBox> Box = SNew(SScrollBox).ScrollBarVisibility(EVisibility::Collapsed) + SScrollBox::Slot()[Rows.ToSharedRef()];
+		TSharedRef<SWidget> Bar = SNew(CEFrontEndCharGen::STempScrollBar, Box).Style(CharGenScrollStyle.Get()).Width(CharGenScrollWidth).MinHeight(CharGenScrollMinHeight);
 		RowScroll = SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().FillWidth(1.f)[SNew(SScrollBox).ExternalScrollbar(Bar) + SScrollBox::Slot()[Rows.ToSharedRef()]]
+			+ SHorizontalBox::Slot().FillWidth(1.f)[Box]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(CharGenScrollPadding)[Bar];
 	}
 	else RowScroll = SNew(SScrollBox) + SScrollBox::Slot()[Rows.ToSharedRef()];
