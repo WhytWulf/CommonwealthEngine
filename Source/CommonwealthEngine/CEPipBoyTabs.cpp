@@ -92,6 +92,37 @@ namespace
 			UE_LOG(LogCommonwealth, Log, TEXT("Pipboy Tabs: %s \"%s\" (type %d) on the %s page"), *Tab.Id, *Tab.Name, Tab.Type, Tab.Page == 0 ? TEXT("STAT") : TEXT("DATA"));
 			C.Tabs.Add(MoveTemp(Tab));
 		}
+		// LevelUpMenuEx's skills, where a mod gives it some: the page Pipboy Tabs keeps type 0 for, first on STAT.
+		if (Data.HasF4sePlugin(TEXT("PRKF.dll")))
+		{
+			CEPipBoyTabs::FTab Skills;
+			Skills.Id = TEXT("PBT_SKILLS");
+			Skills.Type = 0;
+			Skills.Page = 0;
+			TArray<FString> Prkf = Data.GetVfs().FindPaths(TEXT("prkf/"), TEXT(".ini"));
+			Prkf.Sort();
+			for (const FString& File : Prkf)
+			{
+				TArray64<uint8> Bytes;
+				FString Error, Text;
+				if (!Data.GetVfs().ReadFile(File, Bytes, Error) || Bytes.IsEmpty()) continue;
+				FFileHelper::BufferToString(Text, Bytes.GetData(), int32(Bytes.Num()));
+				TMap<FString, FString> Ini;
+				FCEGameData::ParseIni(Text, Ini);
+				const FString* List = Ini.Find(TEXT("main.skillslist"));
+				const FFormKey Key = List ? ParseForm(*List) : FFormKey();
+				if (Key.IsNull()) continue;
+				if (Skills.First.IsNull()) Skills.First = Key; else Skills.MoreFirst.AddUnique(Key);
+				if (const FString* Max = Ini.Find(TEXT("main.overridemaxskillsvalue"))) Skills.FixedMax = FMath::Max(Skills.FixedMax, FCString::Atoi(**Max));
+			}
+			if (!Skills.First.IsNull())
+			{
+				const FString Name = Data.Translate(TEXT("$PBT_SKILLS"));
+				Skills.Name = Name.StartsWith(TEXT("$")) ? FString(TEXT("SKILLS")) : Name;
+				UE_LOG(LogCommonwealth, Log, TEXT("Pipboy Tabs: LevelUpMenuEx skills tab (%d lists) on the STAT page"), 1 + Skills.MoreFirst.Num());
+				C.Tabs.Insert(MoveTemp(Skills), 0);
+			}
+		}
 		return C.Tabs;
 	}
 
@@ -131,7 +162,9 @@ TArray<CEPipBoyTabs::FRow> CEPipBoyTabs::RowsOf(const FCEGameData& Data, const F
 {
 	TArray<FRow> Rows;
 	const FFormDatabase& Db = Data.GetDatabase();
-	const TArray<FFormKey> First = ListOf(Db, Tab.First), Second = ListOf(Db, Tab.Second), Filter = ListOf(Db, Tab.Filter), Max = ListOf(Db, Tab.MaxValues);
+	TArray<FFormKey> First = ListOf(Db, Tab.First);
+	for (const FFormKey& More : Tab.MoreFirst) First.Append(ListOf(Db, More));
+	const TArray<FFormKey> Second = ListOf(Db, Tab.Second), Filter = ListOf(Db, Tab.Filter), Max = ListOf(Db, Tab.MaxValues);
 	const uint32 Avif = CEData::MakeTag("AVIF"), Glob = CEData::MakeTag("GLOB");
 	auto Value = [&Db, &ValueOf, Avif, Glob](const FFormKey& Form, bool& bHas)
 	{
@@ -176,7 +209,8 @@ TArray<CEPipBoyTabs::FRow> CEPipBoyTabs::RowsOf(const FCEGameData& Data, const F
 			{
 				bool bHasMax = false;
 				const float M = Max.IsValidIndex(i) ? Value(Max[i], bHasMax) : 0.f;
-				Row.Value = bHasMax ? FString::Printf(TEXT("%s/%s"), *Number(V), *Number(M)) : Number(V);
+				Row.Value = bHasMax ? FString::Printf(TEXT("%s/%s"), *Number(V), *Number(M))
+					: Tab.FixedMax > 0 ? FString::Printf(TEXT("%s/%d"), *Number(V), Tab.FixedMax) : Number(V);
 			}
 		}
 		// Its Vault Boy, by the entry's editor ID, where the mod put one.

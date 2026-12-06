@@ -13,7 +13,8 @@ class FCEGameData;
  *
  * Tab types: 1, forms (an AVIF its name, description and the player's value; a GLOB its value, its text and
  * description from SecondList's entry at the same place); 2, the same with the value shown as StringArray's entry;
- * 3, notes (messages: a list and their text). FilterList (actor values or globals, entry for entry): 0 hides an
+ * 3, notes (messages: a list and their text). Type 0 is the SKILLS tab Pipboy Tabs makes itself for LevelUpMenuEx
+ * (PRKF.dll): the skills (AVIFs) PRKF/*.ini SkillsList names, the player's values (out of overrideMaxSkillsValue if set). FilterList (actor values or globals, entry for entry): 0 hides an
  * entry, 2 marks it. MaxValueList shows "value/max"; Precision the decimals.
  */
 namespace CEPipBoyTabs
@@ -25,6 +26,10 @@ namespace CEPipBoyTabs
 		int32 Type = 1;
 		bool bListOnly = false;
 		FFormKey First, Second, Filter, MaxValues;
+		/** Further lists read as FirstList, after it (the skills tab: every PRKF file's SkillsList). */
+		TArray<FFormKey> MoreFirst;
+		/** A maximum shown after every value ("value/max"), 0 for none. */
+		int32 FixedMax = 0;
 		TArray<FString> Strings;
 		int32 Precision = -1;
 	};
