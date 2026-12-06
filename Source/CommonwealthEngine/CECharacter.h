@@ -901,6 +901,8 @@ public:
 	double LastBarkAt = -1000.0;
 	/** A passer-by greeted now and then (HELO): the player near, in sight, not in a fight or conversation. */
 	void TickHello(double Now);
+	/** To Your Face (ToYourFaceFO4.dll): how far aside of the player's facing (degrees) someone may be to say a passing hello; 0: anywhere. */
+	static float HelloFacingCone(const class UCEScriptSubsystem& Scripts);
 	/** Now and then, striking up a conversation with someone near (the story manager's Actor Dialogue event). */
 	void TickSocial(double Now);
 	/** Free to be in a conversation: alive, out of a fight, not a companion, in no scene, not talking. */

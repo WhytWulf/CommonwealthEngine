@@ -12,11 +12,13 @@
 #include "HAL/IConsoleManager.h"
 #include "CEData/PluginHeader.h"
 #include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorldLog.h"
 
 namespace
 {
+	TAutoConsoleVariable<bool> CVarHelloLog(TEXT("ce.AI.HelloLog"), false, TEXT("Log passing hellos, and those To Your Face holds back."));
 	TAutoConsoleVariable<float> CVarHelloDistance(TEXT("ce.AI.HelloDistance"), 400.f, TEXT("How near (cm) a player passes for people to say hello (HELO); 0: never."));
 	/** Anyone's last hello: one at a time about the player. */
 	double GLastHelloAt = -1000.0;
@@ -64,6 +66,19 @@ void ACECharacter::BarkAttack(ACECharacter* Target)
 		Scripts->GetGameSettingFloat(TEXT("fCombatDialogueAttackMinElapsedTime"), 5.f));
 }
 
+float ACECharacter::HelloFacingCone(const UCEScriptSubsystem& Scripts)
+{
+	// ToYourFaceFO4.dll present: its MaxDeviationAngle (an INI beside it if one's there, else 20); 0: no such rule.
+	const TSharedPtr<const FCEGameData> Data = Scripts.GameData();
+	if (!Data || !Data->HasF4sePlugin(TEXT("ToYourFaceFO4.dll"))) return 0.f;
+	float Angle = 20.f;
+	for (const TPair<FString, FString>& KV : Data->ReadF4sePluginIni(TEXT("ToYourFaceFO4.ini")))
+	{
+		if (KV.Key.EndsWith(TEXT("maxdeviationangle")) && !KV.Value.IsEmpty()) Angle = FCString::Atof(*KV.Value);
+	}
+	return FMath::Clamp(Angle, 1.f, 180.f);
+}
+
 void ACECharacter::TickHello(double Now)
 {
 	if (!HasAuthority() || !IsNpc() || bDead || Now < NextHelloCheckAt) return;
@@ -85,10 +100,29 @@ void ACECharacter::TickHello(double Now)
 			UE_LOG(LogCEWorld, VeryVerbose, TEXT("Dialogue: %s doesn't greet %s (sees %d, noticed %d)"), *GetScriptReference().ToString(), *Player->GetScriptReference().ToString(), bSees ? 1 : 0, bDetected ? 1 : 0);
 			continue;
 		}
+		// To Your Face (ToYourFaceFO4.dll): only someone in front of the player, within MaxDeviationAngle (20) of where
+		// they face, says a passing hello.
+		if (const float Cone = HelloFacingCone(*Scripts); Cone > 0.f)
+		{
+			const FVector To = (GetActorLocation() - Player->GetActorLocation()).GetSafeNormal2D();
+			const FVector Facing = FRotator(0.0, Player->GetControlRotation().Yaw, 0.0).Vector();
+			const double Off = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(To, Facing), -1.0, 1.0)));
+			if (Off > Cone)
+			{
+				if (CVarHelloLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Hello: %s holds back to %s (%.0f deg aside of where they face, To Your Face %.0f)"), *GetScriptReference().ToString(), *Player->GetScriptReference().ToString(), Off, Cone);
+				continue;
+			}
+		}
 		// Not each time they pass (fAIHelloTimer between).
 		NextHelloAt = Now + Scripts->GetGameSettingFloat(TEXT("fAIHelloTimer"), 30.f) * FMath::FRandRange(1.f, 2.f);
 		if (Bark(TEXT("HELO"), Player))
 		{
+			if (CVarHelloLog.GetValueOnGameThread())
+			{
+				const FVector To = (GetActorLocation() - Player->GetActorLocation()).GetSafeNormal2D();
+				const double Off = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(To, FRotator(0.0, Player->GetControlRotation().Yaw, 0.0).Vector()), -1.0, 1.0)));
+				UE_LOG(LogCEWorld, Log, TEXT("Hello: %s greets %s (%.0f deg aside of where they face)"), *GetScriptReference().ToString(), *Player->GetScriptReference().ToString(), Off);
+			}
 			GLastHelloAt = Now;
 			// (The story manager hears of it: Actor Hello, the greeter and the greeted.)
 			Scripts->SendActorStoryEvent(CEData::MakeTag("AHEL"), GetScriptReference(), Player->GetScriptReference());
