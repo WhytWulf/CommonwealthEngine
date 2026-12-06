@@ -1440,7 +1440,33 @@ bool ACECharacter::EnsureFirstPersonGraph()
 			Reported.Add(Name);
 			UE_LOG(LogCEWorld, Log, TEXT("Behaviour clip (first person) %s: not found in %s"), *Name, *FString::Join(*Folders, TEXT(", ")));
 		}
-		return Path.IsEmpty() ? nullptr : WeakCache->GetAnimation(Path, Skeleton);
+		static const IConsoleVariable* ClipLog = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Anim.LogClipPaths"));
+		TSharedPtr<const FCEAnimClip> Clip = Path.IsEmpty() ? nullptr : WeakCache->GetAnimation(Path, Skeleton);
+		if (Clip && ClipLog && ClipLog->GetBool())
+		{
+			// How much each track moves over the clip (bone-local): the biggest movers.
+			TArray<TPair<double, FString>> Movers;
+			const int32 NumTracks = Clip->TrackBones.Num();
+			for (int32 t = 0; t < NumTracks && Clip->NumFrames > 0; ++t)
+			{
+				FBox Box(ForceInit);
+				double Turn = 0.0;
+				const FQuat First = Clip->Frames[t].GetRotation();
+				for (int32 f = 0; f < Clip->NumFrames; ++f)
+				{
+					const FTransform& T = Clip->Frames[f * NumTracks + t];
+					Box += T.GetTranslation();
+					Turn = FMath::Max(Turn, FMath::RadiansToDegrees(double(First.AngularDistance(T.GetRotation()))));
+				}
+				const double Move = Box.GetSize().Size();
+				Movers.Emplace(Move + Turn, FString::Printf(TEXT("%s(%.1fcm %.1fdeg)"), *Clip->TrackBones[t].ToString(), Move, Turn));
+			}
+			Movers.Sort([](const TPair<double, FString>& A, const TPair<double, FString>& B) { return A.Key > B.Key; });
+			FString Top;
+			for (int32 i = 0; i < Movers.Num() && i < 8; ++i) Top += TEXT(" ") + Movers[i].Value;
+			UE_LOG(LogCEWorld, Log, TEXT("Behaviour clip (first person) %s -> %s (%d frames, %.2f s, additive %d):%s"), *Name, *Path, Clip->NumFrames, Clip->Duration, int32(Clip->AdditiveMode), *Top);
+		}
+		return Clip;
 	};
 	TSharedPtr<FCEBehaviorRuntime> Runtime = MakeShared<FCEBehaviorRuntime>();
 	Runtime->SetCharacterBoneWeights(Character->PropertyBoneWeights);
@@ -2374,6 +2400,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		float Phase = -1.f;
 		float Best = 0.f;
 		FString PhaseClip;
+		float PhaseDuration = 0.f;
 		if (bMoving)
 		{
 			const TArray<TPair<FString, float>> Leaves = Pose->Leaves();
@@ -2387,6 +2414,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 				Best = Weight;
 				Phase = FMath::Fmod(FMath::Max(0.f, Node.Time), Node.Clip->Duration) / Node.Clip->Duration;
 				PhaseClip = Node.Clip->Path;
+				PhaseDuration = Node.Clip->Duration;
 			}
 		}
 		// The arms keep their own cycle going at the body's pace: when the body changes clips (walk to run, run-right to
@@ -2417,7 +2445,7 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		{
 			UE_LOG(LogCEWorld, Log, TEXT("FPPHASE t=%.4f phase=%.3f arms=%.3f weight=%.2f clip=%s"), GetWorld()->GetTimeSeconds(), Phase, ArmsPhase, Best, *FPaths::GetBaseFilename(PhaseClip));
 		}
-		FirstPerson->SetSyncPhase(ArmsPhase);
+		FirstPerson->SetSyncPhase(ArmsPhase, PhaseDuration);
 		FirstPerson->Update(DeltaSeconds);
 		if (!bFirstPersonShown && (FirstMoveTagCheck -= DeltaSeconds) <= 0.f)
 		{
@@ -2440,6 +2468,37 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 				FirstPerson->BuildPose(*FirstPose);
 				FirstMoveTag = FirstPose->TaggedState;
 				Arms->SetBehaviorPose(FirstPose, FirstPersonBones);
+				if (CVarFirstPersonLog.GetValueOnGameThread() == 3 && IsLocallyControlled())
+				{
+					// Every frame: the arms' strongest clips and where the gun is in view.
+					TArray<TPair<FString, float>> Leaves = FirstPose->Leaves();
+					Leaves.Sort([](const TPair<FString, float>& A, const TPair<FString, float>& B) { return A.Value > B.Value; });
+					FString Top;
+					for (int32 i = 0; i < Leaves.Num() && i < 3; ++i) Top += FString::Printf(TEXT(" %s=%.2f"), *FPaths::GetBaseFilename(Leaves[i].Key), Leaves[i].Value);
+					FVector Gun = FVector::ZeroVector;
+					FRotator GunTurn = FRotator::ZeroRotator;
+					if (const APlayerController* PC = Cast<APlayerController>(GetController()); PC && PC->PlayerCameraManager && Arms->GetOwningComponent()->DoesSocketExist(TEXT("WEAPON")))
+					{
+						const FQuat View = PC->PlayerCameraManager->GetCameraRotation().Quaternion();
+						const FTransform Socket = Arms->GetOwningComponent()->GetSocketTransform(TEXT("WEAPON"));
+						Gun = View.UnrotateVector(Socket.GetLocation() - PC->PlayerCameraManager->GetCameraLocation());
+						GunTurn = (View.Inverse() * Socket.GetRotation()).Rotator();
+					}
+					{
+						// The rig's own (component-space) motion: its Camera node and its weapon node, as authored.
+						USkeletalMeshComponent* Rig = FirstPersonParts[0];
+						const int32 CamBone = Rig->GetBoneIndex(TEXT("Camera")), WpnBone = Rig->GetBoneIndex(TEXT("Weapon"));
+						if (CamBone != INDEX_NONE && WpnBone != INDEX_NONE)
+						{
+							const FTransform C = Rig->GetBoneTransform(CamBone, FTransform::Identity), W = Rig->GetBoneTransform(WpnBone, FTransform::Identity);
+							const FRotator CR = C.Rotator(), WR = W.Rotator();
+							UE_LOG(LogCEWorld, Log, TEXT("FPRIG t=%.4f cam=%.2f,%.2f,%.2f camrot=%.2f,%.2f,%.2f wpn=%.2f,%.2f,%.2f wpnrot=%.2f,%.2f,%.2f"), GetWorld()->GetTimeSeconds(),
+								C.GetLocation().X, C.GetLocation().Y, C.GetLocation().Z, CR.Pitch, CR.Yaw, CR.Roll, W.GetLocation().X, W.GetLocation().Y, W.GetLocation().Z, WR.Pitch, WR.Yaw, WR.Roll);
+						}
+					}
+					UE_LOG(LogCEWorld, Log, TEXT("FPARMS t=%.4f gun=%.2f,%.2f,%.2f rot=%.2f,%.2f,%.2f jumps=%d%s | %s"), GetWorld()->GetTimeSeconds(), Gun.X, Gun.Y, Gun.Z,
+						GunTurn.Pitch, GunTurn.Yaw, GunTurn.Roll, FirstPerson->GetDiscontinuities(), *Top, *FirstPerson->DescribeActive());
+				}
 				// ce.Anim.Log 2: the clips the arms play, twice a second.
 				static double FirstLeavesAt = 0.0;
 				if (CVarBehaviorLog.GetValueOnGameThread() > 1 && IsLocallyControlled() && FPlatformTime::Seconds() - FirstLeavesAt > 0.5)

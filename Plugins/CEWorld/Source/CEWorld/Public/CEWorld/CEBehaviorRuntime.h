@@ -118,7 +118,13 @@ public:
 	 * Where its leader's walk or run cycle is (0..1), or -1 when it isn't moving. The first-person graph's locomotion
 	 * clips are user-controlled with nothing bound to them: the game keeps them in step with the body's legs.
 	 */
-	void SetSyncPhase(float Phase) { SyncPhase = Phase; }
+	void SetSyncPhase(float Phase, float LeaderDuration = 0.f) { SyncPhase = Phase; SyncLeaderDuration = LeaderDuration; }
+	/**
+	 * A clip's time kept in step with the leader's cycle: a clip several of the leader's strides long (a gun's 3 s run
+	 * holding four of the body's 0.7 s strides) goes through one of its strides per leader cycle, the one nearest where
+	 * it is, not all of itself at four times its speed.
+	 */
+	float SyncedTime(float Length, float Before, float Dt) const;
 	/** Whether a clip is a walk, run, jog or sprint cycle (by its file name), the ones SetSyncPhase keeps in step. */
 	/** A first-person block clip (held at HeldBlockAt seconds, the top of its swing, while the player blocks). */
 	static bool IsHeldBlockClip(const FString& Path);
@@ -210,6 +216,7 @@ private:
 	int32 FolderEpoch = 0;
 	TSharedPtr<FCEBehaviorRuntime> Follower;
 	float SyncPhase = -1.f;
+	float SyncLeaderDuration = 0.f;
 	struct FNodeState
 	{
 		bool bActive = false;

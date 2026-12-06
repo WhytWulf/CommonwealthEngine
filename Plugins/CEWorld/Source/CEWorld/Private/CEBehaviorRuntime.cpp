@@ -798,8 +798,12 @@ void FCEBehaviorRuntime::Advance(FRef R, float Dt)
 		{
 			const bool bBound = N.Bindings.ContainsByPredicate([](const FHkbBinding& B) { return B.MemberPath == TEXT("userControlledTimeFraction"); });
 			// Nothing drives it but the game: a locomotion clip kept in step with the leader's (the body's) cycle.
-			const float Fraction = !bBound && SyncPhase >= 0.f && S.Clip && !S.Clip->IsAdditive() ? SyncPhase
-				: Bound(R, N.Bindings, TEXT("userControlledTimeFraction"), 0.f);
+			if (!bBound && SyncPhase >= 0.f && S.Clip && !S.Clip->IsAdditive())
+			{
+				S.Time = SyncedTime(Length, S.Time, Dt);
+				return;
+			}
+			const float Fraction = Bound(R, N.Bindings, TEXT("userControlledTimeFraction"), 0.f);
 			S.Time = FMath::Clamp(Fraction, 0.f, 1.f) * Length;
 			return;
 		}
@@ -812,7 +816,7 @@ void FCEBehaviorRuntime::Advance(FRef R, float Dt)
 		{
 			// A walk or run cycle kept in step with the leader's legs (the first-person arms' with the body's): the game
 			// syncs them, and at their own rate (the guns' 0.2) a stride takes seconds and the arms look frozen.
-			After = FMath::Clamp(SyncPhase, 0.f, 1.f) * Length;
+			After = SyncedTime(Length, Before, Dt);
 			bWrapped = After < Before - Length * 0.5f;
 		}
 		else if (bLoop)
@@ -1364,4 +1368,31 @@ TArray<FString> FCEBehaviorRuntime::PoseMatchClipsUnder(const FString& StateName
 	// The state's pose matchers also pick death poses (a body going limp for good): getting up, only the get-ups.
 	TArray<FString> GetUps = Out.FilterByPredicate([](const FString& A) { return A.Contains(TEXT("GetUp")) || A.Contains(TEXT("Get_Up")); });
 	return GetUps.Num() ? GetUps : Out;
+}
+
+float FCEBehaviorRuntime::SyncedTime(float Length, float Before, float Dt) const
+{
+	const float Phase = FMath::Clamp(SyncPhase, 0.f, 1.f);
+	if (SyncLeaderDuration <= 0.f || Length <= 0.f) return Phase * Length;
+	// How many of the leader's cycles the clip holds (at least one).
+	const int32 Cycles = FMath::Clamp(FMath::RoundToInt(Length / SyncLeaderDuration), 1, 16);
+	// The cycle nearest where the clip is (it moves on a little each frame, so this follows on round the clip).
+	const float At = Length > 0.f ? FMath::Clamp(Before / Length, 0.f, 1.f) : 0.f;
+	float Best = Phase / Cycles, BestDist = 2.f;
+	for (int32 k = 0; k < Cycles; ++k)
+	{
+		const float Candidate = (k + Phase) / Cycles;
+		float D = FMath::Abs(Candidate - At);
+		D = FMath::Min(D, 1.f - D);
+		if (D < BestDist) { BestDist = D; Best = Candidate; }
+	}
+	// Played on at the pace that keeps step, the gap to that place eased out: never a jump (the leader changing
+	// clips, walk to run, changes how many of its cycles the clip holds and so where in the clip that is).
+	const float Rate = Length / (Cycles * SyncLeaderDuration);
+	const float Expected = Before + Dt * Rate;
+	float Gap = Best * Length - Expected;
+	Gap -= Length * FMath::RoundToFloat(Gap / Length);
+	float After = Expected + Gap * FMath::Min(1.f, Dt / 0.25f);
+	After -= Length * FMath::FloorToFloat(After / Length);
+	return After;
 }
