@@ -205,6 +205,14 @@ private:
 	void PipRefreshQuests();
 	/** A page's sub pages: its own, then any Pipboy Tabs add (see CEPipBoyTabs). */
 	int32 PipSubCount(int32 Tab) const;
+	/**
+	 * How the Pip-Boy shows: the game's (the world blurred, the screen's dark behind the menu), or with Baka Fullscreen
+	 * Pip-Boy (BakaFullscreenPipboy.dll, enabled in its MCM, and in power armour if it says only then) its settings:
+	 * blur, a black backdrop (all over or just behind the menu) and its alpha, the menu's offset and scale, colour.
+	 */
+	struct FPipLook { bool bBaka = false; float Blur = 0.f, Black = 0.f, BlackBehindMenu = 0.f, Scale = 1.f; FVector2D Offset = FVector2D::ZeroVector; bool bColour = true; };
+	FPipLook PipLook() const;
+	float PipLookUnit() const;
 	/** A Pipboy Tabs tab on the page shown (its sub page past the page's own), else null. */
 	const struct CEPipBoyTabs::FTab* PipExtraTab() const;
 	/** Draws a Pipboy Tabs tab in the Perks tab's layout (a list, the chosen row's description and picture). */

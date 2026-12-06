@@ -12,7 +12,7 @@
 
 namespace
 {
-	TAutoConsoleVariable<bool> CVarShowAll(TEXT("ce.PipBoy.TabsShowAll"), false, TEXT("Debug: Pipboy Tabs lists show every entry, their filters ignored."));
+	TAutoConsoleVariable<bool> CVarPipTabsShowAll(TEXT("ce.PipBoy.TabsShowAll"), false, TEXT("Debug: Pipboy Tabs lists show every entry, their filters ignored."));
 
 	FString Language()
 	{
@@ -149,7 +149,7 @@ TArray<CEPipBoyTabs::FRow> CEPipBoyTabs::RowsOf(const FCEGameData& Data, const F
 		// Hidden until its flag says otherwise (undiscovered factions, mutations not had).
 		bool bHasFilter = false;
 		const float Flag = Filter.IsValidIndex(i) ? Value(Filter[i], bHasFilter) : 1.f;
-		if (bHasFilter && FMath::RoundToInt(Flag) == 0 && !CVarShowAll.GetValueOnGameThread()) continue;
+		if (bHasFilter && FMath::RoundToInt(Flag) == 0 && !CVarPipTabsShowAll.GetValueOnGameThread()) continue;
 		FRow Row;
 		Row.bMarked = bHasFilter && FMath::RoundToInt(Flag) == 2;
 		const FString EditorId = EditorIdOf(R);

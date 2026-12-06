@@ -35,6 +35,9 @@
 #include "CEWorld/CEInputCodes.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SBackgroundBlur.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/Engine.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 
@@ -225,6 +228,44 @@ const FItemRecordInfo* FCEFrontEnd::ItemInfo(const FFormKey& Item)
 	return Added.Kind == EItemKind::None ? nullptr : &Added;
 }
 
+FCEFrontEnd::FPipLook FCEFrontEnd::PipLook() const
+{
+	FPipLook Look;
+	// The game's: the world blurred behind, the Pip-Boy's own dark screen under the menu.
+	Look.Blur = 12.f;
+	Look.Black = 0.8f;
+	const TSharedPtr<const FCEGameData> Data = GetData();
+	UCEScriptSubsystem* Scripts = Owner.IsValid() ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Data || !Scripts || !Data->HasF4sePlugin(TEXT("BakaFullscreenPipboy.dll"))) return Look;
+	// Baka Fullscreen Pip-Boy: its MCM settings (its defaults, the player's changes).
+	const TMap<FString, FString>& Ini = Scripts->McmSettings(TEXT("BakaFullscreenPipboy"));
+	auto Num = [&Ini](const TCHAR* Key, float Default) { const FString* V = Ini.Find(FString(Key).ToLower() + TEXT(":pipboy")); return V && !V->IsEmpty() ? FCString::Atof(**V) : Default; };
+	auto Flag = [&Num](const TCHAR* Key, bool Default) { return Num(Key, Default ? 1.f : 0.f) != 0.f; };
+	if (!Flag(TEXT("bEnable"), true)) return Look;
+	const ACECharacter* Body = GetBody();
+	const bool bArmoured = Body && Body->IsInPowerArmor();
+	if (Flag(TEXT("bPowerArmorOnly"), false) && !bArmoured) return Look;
+	Look.bBaka = true;
+	Look.Blur = Flag(TEXT("bBackgroundBlur"), true) ? 12.f : 0.f;
+	const float Alpha = FMath::Clamp(Num(TEXT("fBackgroundAlpha"), 1.f), 0.f, 1.f);
+	const bool bBlack = Flag(TEXT("bBackground"), false), bSmall = Flag(TEXT("bBackgroundSmall"), false);
+	Look.Black = bBlack && !bSmall ? Alpha : 0.f;
+	Look.BlackBehindMenu = bBlack && bSmall ? Alpha : 0.f;
+	Look.Scale = FMath::Clamp(Num(TEXT("fPipboyMenuScale"), 1.f), 0.1f, 2.f);
+	Look.Offset = FVector2D(Num(TEXT("fPipboyMenuX"), 0.f), Num(TEXT("fPipboyMenuY"), 0.f));
+	Look.bColour = Flag(bArmoured ? TEXT("bUseColorPA") : TEXT("bUseColor"), true);
+	return Look;
+}
+
+float FCEFrontEnd::PipLookUnit() const
+{
+	// Slate units per pixel of a 1280x720 screen.
+	FVector2D Size(1280.0, 720.0);
+	if (GEngine && GEngine->GameViewport) GEngine->GameViewport->GetViewportSize(Size);
+	const float Dpi = FSlateApplication::IsInitialized() ? FSlateApplication::Get().GetApplicationScale() : 1.f;
+	return float(Size.Y / 720.0) / FMath::Max(0.01f, Dpi);
+}
+
 TSharedRef<SWidget> FCEFrontEnd::BuildPipBoy()
 {
 	PipRevision = -1;
@@ -239,13 +280,28 @@ TSharedRef<SWidget> FCEFrontEnd::BuildPipBoy()
 		return SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, 0.8f));
 	}
 	PipView = SNew(SSwfView).Library(PipLibrary).Root(PipRoot);
-	PipView->SetTint(CEInterface::GetPipBoyColor());
+	const FPipLook Look = PipLook();
+	PipView->SetTint(Look.bColour ? CEInterface::GetPipBoyColor() : FLinearColor::White);
+	auto Black = [](float Alpha) { return SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, Alpha)); };
+	// The menu where Baka Fullscreen Pip-Boy puts it (its offsets are in a 1280x720 screen's pixels).
+	TSharedRef<SWidget> MenuArea = SNew(SOverlay)
+		+ SOverlay::Slot()[ Look.BlackBehindMenu > 0.f ? StaticCastSharedRef<SWidget>(Black(Look.BlackBehindMenu)) : SNullWidget::NullWidget ]
+		+ SOverlay::Slot()[ PipView.ToSharedRef() ];
+	if (Look.Scale != 1.f || Look.Offset != FVector2D::ZeroVector)
+	{
+		MenuArea->SetRenderTransformPivot(FVector2D(0.5, 0.5));
+		MenuArea->SetRenderTransform(FSlateRenderTransform(FScale2D(Look.Scale), Look.Offset * PipLookUnit()));
+	}
 	TSharedRef<SPipBoyInput> Input = SNew(SPipBoyInput)
 		[
 			SAssignNew(PipOverlay, SOverlay)
-			+ SOverlay::Slot()[ SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, 0.93f)) ]
-			+ SOverlay::Slot()[ PipView.ToSharedRef() ]
+			+ SOverlay::Slot()[ Look.Blur > 0.f ? StaticCastSharedRef<SWidget>(SNew(SBackgroundBlur).BlurStrength(Look.Blur)) : SNullWidget::NullWidget ]
+			+ SOverlay::Slot()[ Look.Black > 0.f ? StaticCastSharedRef<SWidget>(Black(Look.Black)) : SNullWidget::NullWidget ]
+			+ SOverlay::Slot()[ MenuArea ]
 		];
+	UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy: %s; blur %.0f, black %.2f (behind the menu %.2f), menu at %s x%.2f, %s"),
+		Look.bBaka ? TEXT("Baka Fullscreen Pip-Boy's settings") : TEXT("the game's look"), Look.Blur, Look.Black, Look.BlackBehindMenu,
+		*Look.Offset.ToString(), Look.Scale, Look.bColour ? TEXT("Pip-Boy colour") : TEXT("uncoloured"));
 	PipInput = Input;
 	Input->OnKey = [this](const FKeyEvent& Event) { return PipKey(Event); };
 	Input->OnPointer = [this](const FVector2D& At, bool bClick) { PipPointer(At, bClick); };
