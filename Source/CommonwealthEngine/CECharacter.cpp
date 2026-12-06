@@ -742,9 +742,10 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		const FVector Face = GetMesh()->GetBoneIndex(HeadBone) != INDEX_NONE ? GetMesh()->GetBoneLocation(HeadBone) + FVector(0.0, 0.0, 3.0)
 			: GetActorLocation() + FVector(0.0, 0.0, 70.0);
 		const FVector Whole = FMath::Lerp(Feet, Face, 0.55);
-		const FVector Target = FMath::Lerp(Whole, Face, double(PortraitBlend));
-		const double Away = FMath::Lerp(520.0, 62.0, double(PortraitBlend)); // FOV is horizontal: whole body needs room
 		const FRotator Around(0.0, GetActorRotation().Yaw + BodyYaw + PortraitYaw, 0.0);
+		// (Moved and zoomed by Looksmenu Player Rotation's mouse controls; none otherwise.)
+		const FVector Target = FMath::Lerp(Whole, Face, double(PortraitBlend)) + FRotator(0.0, Around.Yaw - 90.0, 0.0).Vector() * PortraitPan.X + FVector(0.0, 0.0, PortraitPan.Y);
+		const double Away = FMath::Lerp(520.0, 62.0, double(PortraitBlend)) * FMath::Clamp(double(PortraitZoom), 0.2, 3.0); // FOV is horizontal: whole body needs room
 		const FVector Wanted = Target + Around.Vector() * Away + FVector(0.0, 0.0, FMath::Lerp(10.0, 2.0, double(PortraitBlend)));
 		OutResult.Location = Wanted;
 		OutResult.FOV = 40.f;

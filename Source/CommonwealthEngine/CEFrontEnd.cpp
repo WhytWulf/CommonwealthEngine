@@ -34,10 +34,15 @@
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Styling/CoreStyle.h"
+#include "Styling/AppStyle.h"
+#include "Styling/SlateTypes.h"
+#include "InputCoreTypes.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Layout/SScrollBar.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
@@ -437,7 +442,12 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	Rows.Reset();
 	const EScreen Was = Screen;
 	Screen = NewScreen;
-	if (ACECharacter* Body = GetBody(); Body && Was == EScreen::CharGen && NewScreen != EScreen::CharGen) Body->SetPortrait(false);
+	if (ACECharacter* Body = GetBody(); Body && Was == EScreen::CharGen && NewScreen != EScreen::CharGen)
+	{
+		Body->SetPortrait(false);
+		Body->SetPortraitView(FVector2D::ZeroVector, 1.f);
+	}
+	if (Was == EScreen::CharGen && NewScreen != EScreen::CharGen) bCharGenNewGame = false;
 	// A menu a script opened is done with: the script hears it closed (the race menu at Vault 111's lift asks again).
 	if (!ScriptMenu.IsEmpty() && Was == ScriptMenuScreen && NewScreen != ScriptMenuScreen)
 	{
@@ -586,6 +596,7 @@ void FCEFrontEnd::Tick(float DeltaSeconds)
 	if (!Body) return;
 	if (Turning != 0.f) Yaw = FMath::UnwindDegrees(Yaw + Turning * 90.f * DeltaSeconds);
 	Body->SetPortrait(true, bFace, Yaw);
+	Body->SetPortraitView(CharGenPan, CharGenZoom);
 }
 
 TSharedRef<SWidget> FCEFrontEnd::BuildMainMenu()
@@ -850,6 +861,171 @@ void FCEFrontEnd::ApplyPreset(int32 Index)
 	Apply();
 }
 
+namespace CEFrontEndCharGen
+{
+	/** The screen behind character creation's panel: mouse drags and the wheel over it (Looksmenu Player Rotation). */
+	class SCharGenDragArea : public SCompoundWidget
+	{
+	public:
+		using FOnDrag = TFunction<void(const FKey&, const FVector2D&, const FModifierKeysState&)>;
+		using FOnWheel = TFunction<void(float, const FModifierKeysState&)>;
+		using FOnKey = TFunction<bool(const FKey&, const FModifierKeysState&)>;
+		SLATE_BEGIN_ARGS(SCharGenDragArea) {}
+		SLATE_END_ARGS()
+		void Construct(const FArguments&, FOnDrag InDrag, FOnWheel InWheel, FOnKey InKey)
+		{
+			OnDrag = MoveTemp(InDrag);
+			OnWheel = MoveTemp(InWheel);
+			OnKey = MoveTemp(InKey);
+			SetVisibility(EVisibility::Visible);
+		}
+		virtual bool SupportsKeyboardFocus() const override { return true; }
+		virtual FReply OnMouseButtonDown(const FGeometry&, const FPointerEvent& Event) override
+		{
+			Held = Event.GetEffectingButton();
+			return FReply::Handled().CaptureMouse(SharedThis(this)).SetUserFocus(SharedThis(this), EFocusCause::Mouse);
+		}
+		virtual FReply OnMouseButtonUp(const FGeometry&, const FPointerEvent& Event) override
+		{
+			if (Event.GetEffectingButton() == Held) Held = FKey();
+			return HasMouseCapture() && !Held.IsValid() ? FReply::Handled().ReleaseMouseCapture() : FReply::Handled();
+		}
+		virtual FReply OnMouseMove(const FGeometry&, const FPointerEvent& Event) override
+		{
+			if (!HasMouseCapture() || !Held.IsValid()) return FReply::Unhandled();
+			if (OnDrag) OnDrag(Held, Event.GetCursorDelta(), Event.GetModifierKeys());
+			return FReply::Handled();
+		}
+		virtual FReply OnMouseWheel(const FGeometry&, const FPointerEvent& Event) override
+		{
+			if (OnWheel) OnWheel(Event.GetWheelDelta(), Event.GetModifierKeys());
+			return FReply::Handled();
+		}
+		virtual FReply OnKeyDown(const FGeometry&, const FKeyEvent& Event) override
+		{
+			return OnKey && OnKey(Event.GetKey(), Event.GetModifierKeys()) ? FReply::Handled() : FReply::Unhandled();
+		}
+	private:
+		FOnDrag OnDrag;
+		FOnWheel OnWheel;
+		FOnKey OnKey;
+		FKey Held;
+	};
+
+	bool Holding(int32 Hold, const FModifierKeysState& Mods)
+	{
+		return Hold == 0 || (Hold == 1 && Mods.IsShiftDown()) || (Hold == 2 && Mods.IsControlDown()) || (Hold == 3 && Mods.IsAltDown());
+	}
+
+	/** The mod's mouse numbers, as its description has the defaults (0 rotates with the right button, 1 moves with the left). */
+	FKey MouseButtonOf(int32 Code)
+	{
+		switch (Code)
+		{
+		case 0: return EKeys::RightMouseButton;
+		case 1: return EKeys::LeftMouseButton;
+		case 2: return EKeys::MiddleMouseButton;
+		default: return FKey();
+		}
+	}
+
+	/** "00FFFFFF" / "FFFFFF": a colour (a zero alpha byte meaning none given). */
+	FLinearColor HexColour(const FString& Text, const FLinearColor& Default)
+	{
+		FString Hex = Text.TrimStartAndEnd();
+		Hex.RemoveFromStart(TEXT("0x"));
+		Hex.RemoveFromStart(TEXT("#"));
+		if (Hex.IsEmpty() || Hex.Len() > 8) return Default;
+		const uint32 V = uint32(FCString::Strtoui64(*Hex, nullptr, 16));
+		const uint8 A = Hex.Len() > 6 ? uint8(V >> 24) : 0;
+		return FLinearColor(FColor(uint8(V >> 16), uint8(V >> 8), uint8(V), A ? A : 255));
+	}
+}
+
+FCEFrontEnd::FCharGenDrag FCEFrontEnd::CharGenDrag() const
+{
+	FCharGenDrag Drag;
+	const TSharedPtr<const FCEGameData> Data = GetData();
+	if (!Data || !Data->HasF4sePlugin(TEXT("LooksmenuPlayerRotation.dll"))) return Drag;
+	const TMap<FString, FString> Ini = Data->ReadF4sePluginIni(TEXT("LooksmenuPlayerRotation.ini"));
+	auto Num = [&Ini](const TCHAR* Key, float Default)
+	{
+		const FString* V = Ini.Find(FString(Key).ToLower());
+		return V && !V->IsEmpty() ? (V->TrimStartAndEnd().Equals(TEXT("true"), ESearchCase::IgnoreCase) ? 1.f : FCString::Atof(**V)) : Default;
+	};
+	if (Num(TEXT("patches.bDisabledInNewGame"), 1.f) != 0.f && bCharGenNewGame) return Drag;
+	Drag.bOn = true;
+	Drag.Sensitivity = FMath::Clamp(Num(TEXT("main.fSensitivity"), 0.1f), 0.01f, 2.f);
+	Drag.Rotate = CEFrontEndCharGen::MouseButtonOf(int32(Num(TEXT("keys.iKeyRotate"), 0.f)));
+	Drag.LeftRight = CEFrontEndCharGen::MouseButtonOf(int32(Num(TEXT("keys.iKeyLeftRight"), 1.f)));
+	Drag.UpDown = CEFrontEndCharGen::MouseButtonOf(int32(Num(TEXT("keys.iKeyUpDown"), 1.f)));
+	// Keys are Windows key codes; the hold key is one of shift, control or alt (left, right or either).
+	const int32 Hold = int32(Num(TEXT("keys.iKeyActivate"), 160.f));
+	Drag.Hold = (Hold == 16 || Hold == 160 || Hold == 161) ? 1 : (Hold == 17 || Hold == 162 || Hold == 163) ? 2 : (Hold == 18 || Hold == 164 || Hold == 165) ? 3 : 0;
+	const int32 Reset = int32(Num(TEXT("keys.iKeyReposCharacter"), 8.f));
+	Drag.Reset = Reset == 8 ? EKeys::BackSpace : FInputKeyManager::Get().GetKeyFromCodes(uint32(Reset), 0);
+	// (The game's wheel codes: 2048 up, 2304 down.)
+	Drag.bWheelZoom = int32(Num(TEXT("keys.iKeyZoomIn"), 2048.f)) >= 2048 || int32(Num(TEXT("keys.iKeyZoomOut"), 2304.f)) >= 2048;
+	return Drag;
+}
+
+void FCEFrontEnd::CharGenDragBy(const FKey& Button, const FVector2D& Delta, bool bHolding)
+{
+	const FCharGenDrag Drag = CharGenDrag();
+	if (!Drag.bOn || !bHolding || Screen != EScreen::CharGen) return;
+	const float Scale = Drag.Sensitivity * 10.f;
+	if (Button == Drag.Rotate) Yaw = FMath::UnwindDegrees(Yaw - Delta.X * Scale * 0.5f);
+	if (Button == Drag.LeftRight) CharGenPan.X = FMath::Clamp(CharGenPan.X + Delta.X * Scale * 0.25f * CharGenZoom, -150.0, 150.0);
+	if (Button == Drag.UpDown) CharGenPan.Y = FMath::Clamp(CharGenPan.Y - Delta.Y * Scale * 0.25f * CharGenZoom, -120.0, 120.0);
+}
+
+void FCEFrontEnd::CharGenWheel(float Wheel, bool bHolding)
+{
+	const FCharGenDrag Drag = CharGenDrag();
+	if (!Drag.bOn || !Drag.bWheelZoom || !bHolding || Wheel == 0.f || Screen != EScreen::CharGen) return;
+	CharGenZoom = FMath::Clamp(CharGenZoom * (Wheel > 0.f ? 0.9f : 1.f / 0.9f), 0.3f, 2.5f);
+}
+
+bool FCEFrontEnd::CharGenKey(const FKey& Key, bool bShift)
+{
+	// (Putting the character back is the key alone, as the mod has it.)
+	const FCharGenDrag Drag = CharGenDrag();
+	if (!Drag.bOn || Key != Drag.Reset || bShift || Screen != EScreen::CharGen) return false;
+	CharGenPan = FVector2D::ZeroVector;
+	CharGenZoom = 1.f;
+	Yaw = 0.f;
+	return true;
+}
+
+void FCEFrontEnd::LoadCharGenScrollStyle()
+{
+	bCharGenScrollStyled = false;
+	const TSharedPtr<const FCEGameData> Data = GetData();
+	UCEScriptSubsystem* Scripts = Owner.IsValid() ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Data || !Scripts || !Data->HasF4sePlugin(TEXT("LooksMenuTempScroll.dll"))) return;
+	// Looks Menu Temp Scroll: its MCM settings (its defaults, the player's changes).
+	const TMap<FString, FString>& Ini = Scripts->McmSettings(TEXT("LooksMenuTempScroll"));
+	auto Text = [&Ini](const TCHAR* Key) { const FString* V = Ini.Find(FString(Key).ToLower() + TEXT(":main")); return V ? *V : FString(); };
+	auto Num = [&Text](const TCHAR* Key, float Default) { const FString V = Text(Key); return V.IsEmpty() ? Default : FCString::Atof(*V); };
+	const FLinearColor Bar = CEFrontEndCharGen::HexColour(Text(TEXT("sScrollColor")), FLinearColor::White);
+	FLinearColor Edge = CEFrontEndCharGen::HexColour(Text(TEXT("sBorderColor")), FLinearColor::Black);
+	Edge.A = FMath::Clamp(Num(TEXT("fBorderOpacity"), 0.5f), 0.f, 1.f);
+	const float Border = FMath::Clamp(Num(TEXT("fBorderThickness"), 5.f), 0.f, 10.f);
+	CharGenScrollWidth = FMath::Clamp(Num(TEXT("fScrollWidth"), 20.f), 2.f, 60.f);
+	// Its position: how far in from the list's edge (negative: the other way, as far as the panel allows).
+	const float X = FMath::Clamp(Num(TEXT("fOffsetX"), 20.f), -100.f, 100.f), Y = FMath::Clamp(Num(TEXT("fOffsetY"), 20.f), -100.f, 100.f);
+	CharGenScrollPadding = FMargin(FMath::Max(0.f, X) * 0.5f, FMath::Max(0.f, Y) * 0.5f, FMath::Max(0.f, -X) * 0.5f, FMath::Max(0.f, -Y) * 0.5f);
+	// (Made once and changed in place: a list built before still points at it.)
+	if (!CharGenScrollStyle) CharGenScrollStyle = MakeUnique<FScrollBarStyle>();
+	*CharGenScrollStyle = FAppStyle::Get().GetWidgetStyle<FScrollBarStyle>("ScrollBar");
+	bCharGenScrollStyled = true;
+	const FSlateRoundedBoxBrush Thumb(Bar.CopyWithNewOpacity(0.8f), 2.f, Edge, Border * 0.5f);
+	const FSlateRoundedBoxBrush Hovered(Bar, 2.f, Edge, Border * 0.5f);
+	CharGenScrollStyle->SetThickness(CharGenScrollWidth).SetNormalThumbImage(Thumb).SetHoveredThumbImage(Hovered).SetDraggedThumbImage(Hovered);
+	// (The mod's minimum bar height has no counterpart: the bar keeps Slate's own minimum.)
+	UE_LOG(LogCommonwealth, Log, TEXT("Looks Menu Temp Scroll: bar %.0f wide, colour %s, border %.0f"), CharGenScrollWidth, *Bar.ToFColor(true).ToHex(), Border);
+}
+
 TSharedRef<SWidget> FCEFrontEnd::BuildCharGen()
 {
 	if (ACECharacter* Body = GetBody()) Working = Body->GetAppearance();
@@ -860,7 +1036,31 @@ TSharedRef<SWidget> FCEFrontEnd::BuildCharGen()
 	Rows = SNew(SVerticalBox);
 	RefreshCharGenRows();
 	auto Toggle = [this](bool bWantFace) { bFace = bWantFace; };
+	CharGenPan = FVector2D::ZeroVector;
+	CharGenZoom = 1.f;
+	LoadCharGenScrollStyle();
+	// Looks Menu Temp Scroll: the list's bar drawn its way (its own bar, beside the list); else Slate's.
+	TSharedRef<SWidget> RowScroll = SNullWidget::NullWidget;
+	if (bCharGenScrollStyled)
+	{
+		TSharedRef<SScrollBar> Bar = SNew(SScrollBar).Style(CharGenScrollStyle.Get()).Thickness(FVector2D(CharGenScrollWidth, CharGenScrollWidth)).AlwaysShowScrollbar(true);
+		RowScroll = SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.f)[SNew(SScrollBox).ExternalScrollbar(Bar) + SScrollBox::Slot()[Rows.ToSharedRef()]]
+			+ SHorizontalBox::Slot().AutoWidth().Padding(CharGenScrollPadding)[Bar];
+	}
+	else RowScroll = SNew(SScrollBox) + SScrollBox::Slot()[Rows.ToSharedRef()];
+	// Looksmenu Player Rotation: the screen beside the panel takes the drags.
+	const FCharGenDrag Drag = CharGenDrag();
+	TSharedRef<SWidget> Behind = SNullWidget::NullWidget;
+	if (Drag.bOn)
+	{
+		Behind = SNew(CEFrontEndCharGen::SCharGenDragArea,
+			[this, Drag](const FKey& Button, const FVector2D& Delta, const FModifierKeysState& Mods) { CharGenDragBy(Button, Delta, CEFrontEndCharGen::Holding(Drag.Hold, Mods)); },
+			[this, Drag](float Wheel, const FModifierKeysState& Mods) { CharGenWheel(Wheel, CEFrontEndCharGen::Holding(Drag.Hold, Mods)); },
+			[this](const FKey& Key, const FModifierKeysState& Mods) { return CharGenKey(Key, Mods.IsShiftDown()); });
+	}
 	return SNew(SOverlay)
+		+ SOverlay::Slot().HAlign(HAlign_Fill).VAlign(VAlign_Fill)[Behind]
 		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Fill).Padding(24.f)
 		[
 			SNew(SBorder)
@@ -872,10 +1072,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildCharGen()
 				[
 					SNew(SVerticalBox)
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 12.f)[Label(TEXT("CHARACTER"), 24)]
-					+ SVerticalBox::Slot().FillHeight(1.f)
-					[
-						SNew(SScrollBox) + SScrollBox::Slot()[Rows.ToSharedRef()]
-					]
+					+ SVerticalBox::Slot().FillHeight(1.f)[RowScroll]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 12.f, 0.f, 0.f)
 					[
 						SNew(SHorizontalBox)

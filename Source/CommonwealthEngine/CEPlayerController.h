@@ -754,6 +754,10 @@ public:
 	/** The game's ShowRaceMenu: character creation, on the player as they are. */
 	UFUNCTION(Exec)
 	void showracemenu();
+	/** Debug: Looksmenu Player Rotation in character creation - a drag (rmb/lmb, pixels) with its key held, or "wheel" n
+	 *  (+ in), or "reset"; logs the view. */
+	UFUNCTION(Exec)
+	void chargendrag(const FString& What, float X = 0.f, float Y = 0.f);
 	/** Sets the player's body shape (thin, muscular, large; normalised), as character creation's sliders do. */
 	UFUNCTION(Exec)
 	void bodyshape(float Thin, float Muscular, float Large);

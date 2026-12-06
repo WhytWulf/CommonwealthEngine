@@ -222,6 +222,8 @@ public:
 	 * turned Yaw degrees round it, with its own head shown and a light on it.
 	 */
 	void SetPortrait(bool bOn, bool bFace = true, float Yaw = 0.f);
+	/** Character creation's view moved (cm right and up of what it looks at) and brought nearer (<1) or further. */
+	void SetPortraitView(FVector2D Pan, float Zoom) { PortraitPan = Pan; PortraitZoom = Zoom; }
 	/**
 	 * The vanity camera (V tapped): the view swings round the player at a distance, the mouse turning it round them and
 	 * the wheel bringing it nearer or further; moving, or V again, goes back to the view before. Local to this player.
@@ -1685,6 +1687,8 @@ private:
 	void MoveSceneCamera(const FVector& Local);
 	bool bPortraitFace = true;
 	float PortraitYaw = 0.f;
+	FVector2D PortraitPan = FVector2D::ZeroVector;
+	float PortraitZoom = 1.f;
 	/** Smoothed: the camera glides between face and body. */
 	float PortraitBlend = 1.f;
 	UPROPERTY(Transient)

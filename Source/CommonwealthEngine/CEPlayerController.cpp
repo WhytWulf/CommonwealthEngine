@@ -346,6 +346,15 @@ void ACEPlayerController::ServerNewGame_Implementation()
 	}
 }
 
+void ACEPlayerController::chargendrag(const FString& What, float X, float Y)
+{
+	if (!FrontEnd) return;
+	if (What.Equals(TEXT("wheel"), ESearchCase::IgnoreCase)) FrontEnd->CharGenWheel(X, true);
+	else if (What.Equals(TEXT("reset"), ESearchCase::IgnoreCase)) FrontEnd->CharGenKey(EKeys::BackSpace, false);
+	else FrontEnd->CharGenDragBy(What.Equals(TEXT("lmb"), ESearchCase::IgnoreCase) ? EKeys::LeftMouseButton : EKeys::RightMouseButton, FVector2D(X, Y), true);
+	UE_LOG(LogCommonwealth, Log, TEXT("chargendrag %s: yaw %.1f, pan %s, zoom %.2f"), *What, FrontEnd->GetCharGenYaw(), *FrontEnd->GetCharGenPan().ToString(), FrontEnd->GetCharGenZoom());
+}
+
 void ACEPlayerController::showracemenu()
 {
 	if (FrontEnd) FrontEnd->Show(FCEFrontEnd::EScreen::CharGen);
@@ -1860,6 +1869,7 @@ void ACEPlayerController::Tick(float DeltaSeconds)
 			if (bCharGenWhenReady && bArea && Body && Body->HasBody() && !LoadingScreen->IsVisible() && FPlatformTime::Seconds() - CharGenRequested > 1.0)
 			{
 				bCharGenWhenReady = false;
+				FrontEnd->bCharGenNewGame = true;
 				FrontEnd->Show(FCEFrontEnd::EScreen::CharGen);
 			}
 			FrontEnd->Tick(DeltaSeconds);

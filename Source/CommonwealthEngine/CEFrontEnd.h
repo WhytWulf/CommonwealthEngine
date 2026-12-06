@@ -88,6 +88,16 @@ public:
 	void TerminalBack();
 	/** Opens a game menu for a script ("LooksMenu": character creation); false if there's none. Closing it tells the server. */
 	bool OpenScriptMenu(const FString& Menu);
+	/** Character creation is a new game's (not the barber's or a script's later): Looksmenu Player Rotation can be off there. */
+	bool bCharGenNewGame = false;
+	/** Looksmenu Player Rotation's controls (nothing without it): a drag with a mouse button, the wheel (bHolding: its
+	 *  hold key is down), its put-back key. */
+	void CharGenDragBy(const FKey& Button, const FVector2D& Delta, bool bHolding);
+	void CharGenWheel(float Wheel, bool bHolding);
+	bool CharGenKey(const FKey& Key, bool bShift);
+	FVector2D GetCharGenPan() const { return CharGenPan; }
+	float GetCharGenZoom() const { return CharGenZoom; }
+	float GetCharGenYaw() const { return Yaw; }
 	/** Esc on the mod settings screen: from a mod's pages back to the list of mods, from the list back to the pause menu. */
 	void ModSettingsBack();
 	/** For tests and the console (mcm command): opens a mod's settings (by its MCM name), on a page. */
@@ -447,5 +457,25 @@ private:
 	TArray<FCEFormRef> TakenOff;
 	bool bFace = true;
 	float Yaw = 0.f;
+	/** Looksmenu Player Rotation (LooksmenuPlayerRotation.dll and its .ini): drags over the character turn, move and
+	 *  zoom the view while its key is held. Off without the DLL. */
+	struct FCharGenDrag
+	{
+		bool bOn = false;
+		float Sensitivity = 0.1f;
+		FKey Rotate, LeftRight, UpDown, Reset;
+		/** The key to hold: 0 none, 1 shift, 2 control, 3 alt. */
+		int32 Hold = 1;
+		bool bWheelZoom = true;
+	};
+	FCharGenDrag CharGenDrag() const;
+	FVector2D CharGenPan = FVector2D::ZeroVector;
+	float CharGenZoom = 1.f;
+	/** Looks Menu Temp Scroll's scroll bar (its MCM look), kept while the list shows it. */
+	TUniquePtr<struct FScrollBarStyle> CharGenScrollStyle;
+	float CharGenScrollWidth = 0.f;
+	bool bCharGenScrollStyled = false;
+	FMargin CharGenScrollPadding;
+	void LoadCharGenScrollStyle();
 	float Turning = 0.f;
 };
