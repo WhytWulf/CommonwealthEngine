@@ -551,6 +551,8 @@ public:
 	 * over time (burning, a poison: bCount false) isn't a hit: from a friend or ally it's always forgiven.
 	 */
 	bool ForgivesHit(ACECharacter& Source, bool bCount = true);
+	/** On Other's side: their factions' reaction Ally or Friend, one following the other, or a player and their teammate. */
+	bool IsOnSideOf(const ACECharacter& Other) const;
 	/**
 	 * Bleedout (essential actors, by their record or a script's SetEssential): at no health they go down instead of dying
 	 * (ActionBleedoutStart; scripts hear OnEnterBleedout), out of the fight, and get up again after a while with some

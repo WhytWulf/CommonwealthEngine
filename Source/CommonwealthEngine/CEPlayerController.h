@@ -553,9 +553,9 @@ public:
 	void usebed(const FString& Who);
 	UFUNCTION(Exec)
 	void standup(const FString& Who);
-	/** Debug: sets off an explosion (EXPL editor ID) a couple of metres in front of Who, as if thrown by the player. */
+	/** Debug: sets off an explosion (EXPL editor ID) Distance in front of Who, as if thrown by the player (or By: another). */
 	UFUNCTION(Exec)
-	void blastat(const FString& Who, const FString& Explosion, float Distance = 200.f);
+	void blastat(const FString& Who, const FString& Explosion, float Distance = 200.f, const FString& By = TEXT(""));
 	/** A character's active graph tree (fp 1: the player's first-person graph). */
 	UFUNCTION(Exec)
 	void graphtree(const FString& Who, int32 FirstPerson = 0);

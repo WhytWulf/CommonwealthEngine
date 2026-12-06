@@ -23,7 +23,7 @@
 namespace
 {
 	TAutoConsoleVariable<bool> CVarBlastKnockdown(TEXT("ce.Fire.Knockdown"), true, TEXT("Explosions throw characters off their feet (by the explosion's force and knockdown flags) or stagger them."));
-	TAutoConsoleVariable<bool> CVarFireLog(TEXT("ce.Fire.Log"), false, TEXT("Log explosions, fires starting, spreading and catching."));
+	TAutoConsoleVariable<int32> CVarFireLog(TEXT("ce.Fire.Log"), 0, TEXT("Log explosions, fires starting, spreading and catching (2: also everyone near a blast)."));
 	TAutoConsoleVariable<int32> CVarFireMaxPatches(TEXT("ce.Fire.MaxPatches"), 32, TEXT("Most fires on the ground at once (they stop spreading past it)."));
 	TAutoConsoleVariable<float> CVarFireSpread(TEXT("ce.Fire.SpreadChance"), 0.12f, TEXT("Chance a second that a fire on the ground creeps out to a new spot."));
 	TAutoConsoleVariable<float> CVarFireBrushChance(TEXT("ce.Fire.BrushChance"), 0.06f, TEXT("Chance each touch of flame (about three a second) sets dry brush alight."));
@@ -125,17 +125,30 @@ bool UCEFireSystem::Explode(const FVector& At, const FFormKey& Explosion, ACECha
 	const bool bHazard = !E.PlacedObject.IsNull() && Data->GetDatabase().Read(E.PlacedObject, PlacedRecord, Error) && CEData::DecodeHazard(PlacedRecord, Hazard);
 	const bool bFire = IsFireExplosion(E, bHazard ? Hazard.EditorId : FString());
 	const float Inner = FMath::Max(E.InnerRadius, 10.f) * float(CEWorld::UnitsToCm), Outer = FMath::Max(E.OuterRadius, E.InnerRadius + 10.f) * float(CEWorld::UnitsToCm);
-	// Those it reaches (nothing solid in the way): full damage within the inner radius, none past the outer.
-	int32 Hurt = 0;
+	// Those it reaches (nothing solid in the way): full damage within the inner radius, none past the outer. An NPC's
+	// blast spares its own side (the game's way; not with GLXRM_FriendlyFire.dll, whose point is that it doesn't).
+	const bool bSparesSide = Instigator && Instigator->IsNpc() && !Data->HasF4sePlugin(TEXT("GLXRM_FriendlyFire.dll"));
+	int32 Hurt = 0, Spared = 0;
 	for (TActorIterator<ACECharacter> It(World); It; ++It)
 	{
 		ACECharacter* C = *It;
+		if (CVarFireLog.GetValueOnGameThread() > 1 && FVector::Dist(C->GetActorLocation(), At) <= Outer * 2.f)
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Fire: near the blast: %s, %.0f cm%s%s"), *C->GetScriptReference().ToString(), FVector::Dist(C->GetActorLocation(), At),
+				C->IsDead() ? TEXT(", dead") : TEXT(""), Instigator && C != Instigator && C->IsOnSideOf(*Instigator) ? TEXT(", the thrower's side") : TEXT(""));
+		}
 		if (C->IsDead()) continue;
+		if (bSparesSide && C != Instigator && C->IsOnSideOf(*Instigator) && FVector::Dist(C->GetActorLocation(), At) <= Outer) { ++Spared; continue; }
 		const double D = FVector::Dist(C->GetActorLocation(), At);
 		if (D > Outer) continue;
 		FHitResult Block;
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEExplosion), false, C);
-		if (World->LineTraceSingleByChannel(Block, At + FVector(0, 0, 30), C->GetActorLocation(), ECC_WorldStatic, Params)) continue;
+		// (Walls and the ground shield; other bodies don't: a character's capsule answers the world-static channel too.)
+		if (World->LineTraceSingleByObjectType(Block, At + FVector(0, 0, 30), C->GetActorLocation(), FCollisionObjectQueryParams(ECC_WorldStatic), Params))
+		{
+			if (CVarFireLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Fire: %s shielded from the blast by %s"), *C->GetScriptReference().ToString(), *GetNameSafe(Block.GetComponent()));
+			continue;
+		}
 		const float Falloff = D <= Inner ? 1.f : float(1.0 - (D - Inner) / FMath::Max(1.0, double(Outer - Inner)));
 		if (E.Damage > 0.f)
 		{
@@ -189,8 +202,8 @@ bool UCEFireSystem::Explode(const FVector& At, const FFormKey& Explosion, ACECha
 		State->MulticastExplosion(At, Outer, bFire);
 		if (!E.Sound.IsNull()) State->PlaySoundForAll(E.Sound, &At, nullptr);
 	}
-	if (CVarFireLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Fire: %s goes off at %.0f %.0f %.0f (%.0f damage, %.0f..%.0f cm, %d reached)%s%s"),
-		*E.EditorId, At.X, At.Y, At.Z, E.Damage, Inner, Outer, Hurt, bFire ? TEXT(", fiery") : TEXT(""), bHazard ? *(TEXT(", leaves ") + Hazard.EditorId) : TEXT(""));
+	if (CVarFireLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Fire: %s goes off at %.0f %.0f %.0f (%.0f damage, %.0f..%.0f cm, %d reached, %d of the thrower's side spared)%s%s"),
+		*E.EditorId, At.X, At.Y, At.Z, E.Damage, Inner, Outer, Hurt, Spared, bFire ? TEXT(", fiery") : TEXT(""), bHazard ? *(TEXT(", leaves ") + Hazard.EditorId) : TEXT(""));
 	if (!bFire) return true;
 	IgniteNear(At, Outer * 0.6f, Instigator);
 	// What it leaves: its fire hazard (the game's radius is small; the fire covers the blast's heart), else a flash of flame.

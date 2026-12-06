@@ -361,6 +361,16 @@ bool ACECharacter::IsHostileTo(const ACECharacter& Other) const
 	return Aggression == 1 && R == EFactionReaction::Enemy;
 }
 
+bool ACECharacter::IsOnSideOf(const ACECharacter& Other) const
+{
+	if (&Other == this) return true;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const EFactionReaction R = Reaction(CurrentFactions(), Other.CurrentFactions(), Scripts);
+	if (R == EFactionReaction::Ally || R == EFactionReaction::Friend) return true;
+	if ((Activity == EActivity::Follow && FollowTarget.Get() == &Other) || (Other.Activity == EActivity::Follow && Other.FollowTarget.Get() == this)) return true;
+	return Scripts && ((!Other.IsNpc() && Scripts->IsPlayerTeammate(GetScriptReference())) || (!IsNpc() && Scripts->IsPlayerTeammate(Other.GetScriptReference())));
+}
+
 bool ACECharacter::ForgivesHit(ACECharacter& Source, bool bCount)
 {
 	if (!CombatSetup || !Source.CombatSetup || bDead)

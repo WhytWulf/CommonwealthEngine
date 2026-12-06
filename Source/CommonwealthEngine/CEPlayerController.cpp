@@ -2918,14 +2918,16 @@ void ACEPlayerController::standup(const FString& Who)
 	if (ACECharacter* Body = FindCharacterNamed(*this, Who)) Body->LeaveFurniture();
 }
 
-void ACEPlayerController::blastat(const FString& Who, const FString& Explosion, float Distance)
+void ACEPlayerController::blastat(const FString& Who, const FString& Explosion, float Distance, const FString& By)
 {
 	ACECharacter* Body = FindCharacterNamed(*this, Who);
 	UCEFireSystem* Fire = UCEFireSystem::Get(this);
 	const FFormKey Form = Fire ? Fire->ExplosionNamed(*Explosion) : FFormKey();
 	if (!Body || Form.IsNull()) { UE_LOG(LogCommonwealth, Warning, TEXT("blastat: no %s or no explosion %s"), *Who, *Explosion); return; }
 	const FVector At = Body->GetActorLocation() + Body->GetActorForwardVector() * Distance - FVector(0.0, 0.0, 60.0);
-	Fire->Explode(At, Form, Cast<ACECharacter>(GetPawn()), FFormKey());
+	ACECharacter* Thrower = By.IsEmpty() ? Cast<ACECharacter>(GetPawn()) : FindCharacterNamed(*this, By);
+	if (Thrower && Thrower != Body) UE_LOG(LogCommonwealth, Log, TEXT("blastat: thrown by %s, %s its side"), *Thrower->GetScriptReference().ToString(), Body->IsOnSideOf(*Thrower) ? TEXT("on") : TEXT("not on"));
+	Fire->Explode(At, Form, Thrower, FFormKey());
 }
 
 void ACEPlayerController::graphevents(const FString& Who, const FString& Filter)
