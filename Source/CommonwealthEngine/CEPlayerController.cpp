@@ -1651,6 +1651,12 @@ void ACEPlayerController::ClientDialogueChoices_Implementation(int32 Id, const T
 	}
 }
 
+void ACEPlayerController::infoprompt(const FString& Info)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (Scripts) UE_LOG(LogCommonwealth, Log, TEXT("infoprompt %s: \"%s\""), *Info, *Scripts->DialoguePromptOf(CEData::ParseFormKey(Info)));
+}
+
 void ACEPlayerController::dialoguepick(int32 Choice)
 {
 	if (PendingDialogue < 0) return;

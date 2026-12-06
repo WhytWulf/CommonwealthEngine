@@ -149,6 +149,9 @@ public:
 	/** Debug: picks a dialogue choice (0 positive, 1 negative, 2 neutral, 3 question). */
 	UFUNCTION(Exec)
 	void dialoguepick(int32 Choice);
+	/** Debug: what the dialogue menu would show for a player response (INFO): its prompt, or with XDI its whole line. */
+	UFUNCTION(Exec)
+	void infoprompt(const FString& Info);
 	/** Debug: closes the open menu screen as its Done/Back would (character creation, the Pip-Boy...). */
 	UFUNCTION(Exec)
 	void closemenu();

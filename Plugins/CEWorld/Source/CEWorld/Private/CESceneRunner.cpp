@@ -578,11 +578,24 @@ FString UCEScriptSubsystem::InfoPrompt(const FFormKey& Info)
 {
 	const FDialogueInfo* I = DialogueInfo(Info);
 	if (!I) return FString();
-	if (!I->Prompt.IsEmpty()) return InfoText(Info, I->Prompt);
-	// No prompt: the line itself.
+	// Extended Dialogue Interface (XDI.dll) shows the whole line the player will say, not the prompt.
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	const bool bFullText = Data && Data->HasF4sePlugin(TEXT("XDI.dll"));
+	if (!I->Prompt.IsEmpty() && !bFullText) return InfoText(Info, I->Prompt);
+	// No prompt (or XDI): the line itself.
 	const FFormKey Source = I->Shared.IsNull() ? Info : I->Shared;
 	const FDialogueInfo* Lines = DialogueInfo(Source);
-	return Lines && Lines->Responses.Num() ? InfoText(Source, Lines->Responses[0].Text) : FString();
+	if (!Lines || Lines->Responses.IsEmpty()) return I->Prompt.IsEmpty() ? FString() : InfoText(Info, I->Prompt);
+	if (!bFullText) return InfoText(Source, Lines->Responses[0].Text);
+	FString Full;
+	for (const auto& R : Lines->Responses)
+	{
+		const FString Line = InfoText(Source, R.Text).TrimStartAndEnd();
+		if (Line.IsEmpty()) continue;
+		if (!Full.IsEmpty()) Full += TEXT(" ");
+		Full += Line;
+	}
+	return Full.IsEmpty() && !I->Prompt.IsEmpty() ? InfoText(Info, I->Prompt) : Full;
 }
 
 FFormKey UCEScriptSubsystem::VoiceTypeFormOf(const FFormKey& Speaker)

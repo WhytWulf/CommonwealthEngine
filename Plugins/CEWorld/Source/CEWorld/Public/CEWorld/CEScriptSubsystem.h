@@ -620,6 +620,8 @@ public:
 	FString ExpandQuestText(const FFormKey& Quest, const FString& Text) const;
 	/** A global variable's value (scripts' changes, else the record's). */
 	float GlobalValue(const FFormKey& Global) const;
+	/** What the dialogue menu shows for a player response (INFO): its prompt, or with XDI the whole line. */
+	FString DialoguePromptOf(const FFormKey& Info) { return InfoPrompt(Info); }
 	/** A reference's base object (runtime references included). */
 	FFormKey ReferenceBase(const FFormKey& Reference) const;
 
