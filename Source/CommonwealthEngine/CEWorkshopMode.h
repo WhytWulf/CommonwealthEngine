@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "CEData/FormKey.h"
+#include "CEData/RenderRecords.h"
 #include "CEWorld/CEInventory.h"
 #include "CEWorld/CEWorkshop.h"
 #include "Framework/Application/IInputProcessor.h"
@@ -136,6 +137,28 @@ private:
 	double RatingsAt = -1.0;
 	FFormKey RatingsExtra;
 	TMap<const CEUI::FSwfNode*, FString> RatingTemplates;
+
+	// ---------------------------------------------------------------- the game's placing rules, or Place Everywhere's
+	/**
+	 * Place Everywhere (place.dll, its place.ini) when installed; null without it. Without it the game's rules: what's
+	 * held turns red sitting inside something else, snapping is always on, and nothing leaves the build area. With it:
+	 * its mode (F8 if togglable) lifts the "inside something" rule; F1/F2/F3 toggle snap points / setting down on the
+	 * ground / the grid; F5 freezes the out-of-workshop timeout (things moved may leave the area); the numpad moves,
+	 * scales and turns what's outlined (Ctrl the axis, ,/. turn), Backspace undoes, '=' remembers and 0-7 apply.
+	 */
+	TSharedPtr<const struct FCEPlaceSettings> PlaceEverywhere;
+	bool bPlaceOn = false, bGround = true, bGrid = true, bTimeoutFrozen = false, bGlobalMove = false;
+	int32 RotateStep = 0, MoveStep = 0, ScaleStep = 0, Axis = 2;
+	struct FAdjusted { FFormKey Reference; FPlacement Before; };
+	TArray<FAdjusted> Undo;
+	TOptional<FPlacement> Remembered;
+	void LoadPlace();
+	/** The game's rule: held at At, it would sit inside something (other than what it stands on or snaps to). */
+	bool HeldOverlaps(const FTransform& At) const;
+	bool OnPlaceKey(const FKey& Key);
+	/** Changes the outlined thing's placement (and remembers how it was, for undo). */
+	void Adjust(const FFormKey& Reference, const FPlacement& To);
+	void Note(const TCHAR* Message, const FString& Arg = FString()) const;
 
 	TSharedPtr<IInputProcessor> Keys;
 	friend class FCEWorkshopKeys;

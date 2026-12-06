@@ -83,7 +83,10 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerWorkshopBuild(FCEFormRef Recipe, FCEFormRef Workbench, FVector Location, float Yaw);
 	UFUNCTION(Server, Reliable)
-	void ServerWorkshopMove(FCEFormRef Reference, FCEFormRef Workbench, FVector Location, float Yaw);
+	void ServerWorkshopMove(FCEFormRef Reference, FCEFormRef Workbench, FVector Location, float Yaw, bool bAnywhere);
+	/** Place Everywhere's precise moves: a built thing's whole placement (game units, radians), host-checked. */
+	UFUNCTION(Server, Reliable)
+	void ServerWorkshopAdjust(FCEFormRef Reference, FCEFormRef Workbench, FVector GamePosition, FVector GameRotation, float Scale, bool bAnywhere);
 	/** Client -> server: a wire between two things built (T in workshop mode). */
 	UFUNCTION(Server, Reliable)
 	void ServerWorkshopWire(FCEFormRef From, FCEFormRef To, FCEFormRef Workbench);
@@ -101,7 +104,7 @@ public:
 	/** Server: sends a workbench's stock to this player. */
 	void ServerWorkshopStockFor(const FFormKey& Workbench);
 	/** Server: the workbench whose workshop mode Who may use (its build area holds them), else null. */
-	static const CEWorkshop::FWorkshop* WorkshopFor(APawn* Who, const FFormKey& Workbench);
+	static const CEWorkshop::FWorkshop* WorkshopFor(APawn* Who, const FFormKey& Workbench, double Slack = 1500.0);
 	class FCEWorkshopMode* GetWorkshopMode() const { return Workshop.Get(); }
 	/** Scripted test steps on a client (-CEClientRun). */
 	void TickClientScript();

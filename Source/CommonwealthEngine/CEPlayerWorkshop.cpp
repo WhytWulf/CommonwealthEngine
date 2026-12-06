@@ -23,6 +23,13 @@ namespace
 {
 	UCEWorkshopSubsystem* WorkshopOf(const UObject* Context) { return Context && Context->GetWorld() ? Context->GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr; }
 
+	bool HasPlaceEverywhere(UWorld* World)
+	{
+		const UCEScriptSubsystem* Scripts = World ? World->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		const TSharedPtr<const FCEGameData> Data = Scripts ? Scripts->GameData() : nullptr;
+		return Data && Data->HasF4sePlugin(TEXT("place.dll"));
+	}
+
 	FPlacement PlacementFor(const FVector& Location, float Yaw)
 	{
 		FPlacement P;
@@ -52,12 +59,12 @@ namespace
 	}
 }
 
-const CEWorkshop::FWorkshop* ACEPlayerController::WorkshopFor(APawn* Who, const FFormKey& Workbench)
+const CEWorkshop::FWorkshop* ACEPlayerController::WorkshopFor(APawn* Who, const FFormKey& Workbench, double Slack)
 {
 	UCEWorkshopSubsystem* Ws = WorkshopOf(Who);
 	const CEWorkshop::FWorkshop* W = Ws && !Workbench.IsNull() ? Ws->GetWorkshop(Workbench) : nullptr;
 	// In its build area, or close to its workbench (some workbenches stand at the area's edge).
-	if (!W || !Who || (!W->Contains(Who->GetActorLocation()) && FVector::Dist(Who->GetActorLocation(), W->Location) > 1500.0)) return nullptr;
+	if (!W || !Who || (!W->Contains(Who->GetActorLocation()) && FVector::Dist(Who->GetActorLocation(), W->Location) > Slack)) return nullptr;
 	return W;
 }
 
@@ -146,13 +153,39 @@ void ACEPlayerController::ServerWorkshopBuild_Implementation(FCEFormRef Recipe, 
 	ServerWorkshopStockFor(W->Workbench);
 }
 
-void ACEPlayerController::ServerWorkshopMove_Implementation(FCEFormRef Reference, FCEFormRef Workbench, FVector Location, float Yaw)
+void ACEPlayerController::ServerWorkshopMove_Implementation(FCEFormRef Reference, FCEFormRef Workbench, FVector Location, float Yaw, bool bAnywhere)
 {
 	UCEWorkshopSubsystem* Ws = WorkshopOf(this);
-	const CEWorkshop::FWorkshop* W = WorkshopFor(GetPawn(), Workbench.ToKey());
+	// Out of the build area only with Place Everywhere's timeout frozen (and its DLL here, not just the client's word).
+	const bool bOutside = bAnywhere && HasPlaceEverywhere(GetWorld());
+	const CEWorkshop::FWorkshop* W = WorkshopFor(GetPawn(), Workbench.ToKey(), bOutside ? 20000.0 : 1500.0);
 	const FCEWorkshopItem* Item = Ws ? Ws->GetItems().Find(Reference.ToKey()) : nullptr;
-	if (!W || !Item || Item->Workbench != W->Workbench || !W->Contains(Location)) { ClientNotification(TEXT("You can't move that there")); return; }
-	Ws->HostMove(Reference.ToKey(), PlacementFor(Location, Yaw));
+	if (!W || !Item || Item->Workbench != W->Workbench || (!bOutside && !W->Contains(Location))) { ClientNotification(TEXT("You can't move that there")); return; }
+	// Turned about its height; any tilt and size it was given (Place Everywhere) kept.
+	FPlacement P = PlacementFor(Location, Yaw);
+	P.Rotation.X = Item->Placement.Rotation.X;
+	P.Rotation.Y = Item->Placement.Rotation.Y;
+	P.Scale = Item->Placement.Scale;
+	Ws->HostMove(Reference.ToKey(), P);
+}
+
+void ACEPlayerController::ServerWorkshopAdjust_Implementation(FCEFormRef Reference, FCEFormRef Workbench, FVector GamePosition, FVector GameRotation, float Scale, bool bAnywhere)
+{
+	// Place Everywhere's numpad: only where its DLL is installed.
+	UCEWorkshopSubsystem* Ws = WorkshopOf(this);
+	if (!HasPlaceEverywhere(GetWorld()) || !Ws) return;
+	const CEWorkshop::FWorkshop* W = WorkshopFor(GetPawn(), Workbench.ToKey(), bAnywhere ? 20000.0 : 1500.0);
+	const FCEWorkshopItem* Item = Ws->GetItems().Find(Reference.ToKey());
+	FPlacement P;
+	P.Position = FVector3f(GamePosition);
+	P.Rotation = FVector3f(GameRotation);
+	P.Scale = FMath::Clamp(Scale, 0.01f, 100.f);
+	if (!W || !Item || Item->IsWire() || Item->Workbench != W->Workbench || (!bAnywhere && !W->Contains(CEWorld::ToUnrealPosition(P.Position))))
+	{
+		ClientNotification(TEXT("You can't move that there"));
+		return;
+	}
+	Ws->HostMove(Reference.ToKey(), P);
 }
 
 void ACEPlayerController::ServerWorkshopWire_Implementation(FCEFormRef From, FCEFormRef To, FCEFormRef Workbench)
@@ -224,8 +257,9 @@ void ACEPlayerController::workshop(const FString& Command, const FString& Arg)
 		if (!Ws) return;
 		for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems())
 		{
-			UE_LOG(LogCommonwealth, Log, TEXT("workshop dump: built %s (%s) at %s for %s"), *I.Key.ToString(), *I.Value.Base.ToString(),
-				*CEWorld::ToUnrealPosition(I.Value.Placement.Position).ToCompactString(), *I.Value.Workbench.ToString());
+			UE_LOG(LogCommonwealth, Log, TEXT("workshop dump: built %s (%s) at %s rot %s scale %.2f for %s"), *I.Key.ToString(), *I.Value.Base.ToString(),
+				*CEWorld::ToUnrealPosition(I.Value.Placement.Position).ToCompactString(), *FVector(I.Value.Placement.Rotation).ToCompactString(), I.Value.Placement.Scale,
+				*I.Value.Workbench.ToString());
 		}
 		UE_LOG(LogCommonwealth, Log, TEXT("workshop dump: %d built, %d scrapped"), Ws->GetItems().Num(), Ws->NumScrapped());
 		TArray<FString> Lines;

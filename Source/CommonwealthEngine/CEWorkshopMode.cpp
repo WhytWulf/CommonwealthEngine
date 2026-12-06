@@ -16,6 +16,8 @@
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorkshop.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
+#include "Engine/OverlapResult.h"
+#include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "Components/StaticMeshComponent.h"
 #include "Camera/PlayerCameraManager.h"
@@ -32,7 +34,7 @@ using namespace CEUI;
 
 static TAutoConsoleVariable<float> CVarWireReach(TEXT("ce.Workshop.WireReach"), 3000.f, TEXT("The longest wire (cm) workshop mode lets you run."));
 static TAutoConsoleVariable<float> CVarSnapReach(TEXT("ce.Workshop.SnapReach"), 150.f, TEXT("How close (cm) a held piece's snap point must come to a built piece's to join it."));
-static TAutoConsoleVariable<int32> CVarWorkshopLog(TEXT("ce.Workshop.Log"), 0, TEXT("1: log workshop mode's keys, picks and placements."));
+static TAutoConsoleVariable<int32> CVarWorkshopLog(TEXT("ce.Workshop.Log"), 0, TEXT("1: log workshop mode's keys, picks and placements; 2: where what's held is, each second; 3: what it sits inside, each frame."));
 
 namespace
 {
@@ -127,6 +129,121 @@ FFormKey FCEWorkshopMode::PictureOf(const FEntry& Entry) const
 	return FFormKey();
 }
 
+/** Place Everywhere's place.ini (its defaults where a line is left commented out, as the file ships). */
+struct FCEPlaceSettings
+{
+	int32 Togglable = 0;
+	bool bTimeoutFrozen = false, bSnapDisabled = false, bGroundDisabled = false, bGlobalMove = false;
+	TArray<float> RotateSteps = { 0.1f, 0.5f, 1.f, 5.f, 15.f, 45.f, 90.f }, MoveSteps = { 0.1f, 0.5f, 1.f, 5.f, 10.f, 50.f, 100.f }, ScaleSteps = { 1.f, 5.f, 10.f, 25.f, 50.f };
+	int32 RotateIdx = 3, MoveIdx = 3, ScaleIdx = 3;
+	/** Its key names (lower case) to Windows virtual-key codes. */
+	TMap<FString, int32> Keys;
+	TMap<FString, FString> Messages;
+
+	bool Is(const TCHAR* Name, const FKey& Key) const
+	{
+		const int32* Vk = Keys.Find(FString(Name).ToLower());
+		if (!Vk) return false;
+		// The plain modifier codes stand for either side.
+		if (*Vk == 0x10) return Key == EKeys::LeftShift || Key == EKeys::RightShift;
+		if (*Vk == 0x11) return Key == EKeys::LeftControl || Key == EKeys::RightControl;
+		if (*Vk == 0x12) return Key == EKeys::LeftAlt || Key == EKeys::RightAlt;
+		return KeyOf(*Vk) == Key;
+	}
+	/** A Windows virtual-key code as a key (the punctuation, digits and letters by hand: the engine maps those from characters). */
+	static FKey KeyOf(int32 Vk)
+	{
+		static const TMap<int32, FKey> Oem = {
+			{ 0xBA, EKeys::Semicolon }, { 0xBB, EKeys::Equals }, { 0xBC, EKeys::Comma }, { 0xBD, EKeys::Hyphen }, { 0xBE, EKeys::Period }, { 0xBF, EKeys::Slash },
+			{ 0xC0, EKeys::Tilde }, { 0xDB, EKeys::LeftBracket }, { 0xDC, EKeys::Backslash }, { 0xDD, EKeys::RightBracket }, { 0xDE, EKeys::Apostrophe },
+			{ 0x30, EKeys::Zero }, { 0x31, EKeys::One }, { 0x32, EKeys::Two }, { 0x33, EKeys::Three }, { 0x34, EKeys::Four }, { 0x35, EKeys::Five },
+			{ 0x36, EKeys::Six }, { 0x37, EKeys::Seven }, { 0x38, EKeys::Eight }, { 0x39, EKeys::Nine } };
+		if (const FKey* K = Oem.Find(Vk)) return *K;
+		if (Vk >= 0x41 && Vk <= 0x5A) return FKey(FName(FString::Chr(TCHAR(Vk))));
+		return FInputKeyManager::Get().GetKeyFromCodes(Vk, 0);
+	}
+	FString Message(const TCHAR* Name) const { const FString* M = Messages.Find(FString(Name).ToLower()); return M ? *M : FString(); }
+
+	static TSharedPtr<const FCEPlaceSettings> Load(const FCEGameData& Data)
+	{
+		if (!Data.HasF4sePlugin(TEXT("place.dll"))) return nullptr;
+		TSharedRef<FCEPlaceSettings> S = MakeShared<FCEPlaceSettings>();
+		static const TCHAR* const DefaultKeys[][2] = {
+			{ TEXT("main"), TEXT("0x77") }, { TEXT("snap"), TEXT("0x70") }, { TEXT("ground"), TEXT("0x71") }, { TEXT("workshopSnap"), TEXT("0x72") },
+			{ TEXT("timeoutFreeze"), TEXT("0x74") }, { TEXT("rotateStepMinus"), TEXT("0x6D") }, { TEXT("rotateStepPlus"), TEXT("0x6B") },
+			{ TEXT("resetAngles"), TEXT("0x60") }, { TEXT("changeRotateAxis"), TEXT("0x11") }, { TEXT("moveDown"), TEXT("0x62") }, { TEXT("moveUp"), TEXT("0x68") },
+			{ TEXT("moveLeft"), TEXT("0x64") }, { TEXT("moveRight"), TEXT("0x66") }, { TEXT("moveBack"), TEXT("0x67") }, { TEXT("moveForth"), TEXT("0x69") },
+			{ TEXT("moveStepMinus"), TEXT("0x6F") }, { TEXT("moveStepPlus"), TEXT("0x6A") }, { TEXT("scaleStepMinus"), TEXT("0x22") }, { TEXT("scaleStepPlus"), TEXT("0x21") },
+			{ TEXT("scaleDown"), TEXT("0x61") }, { TEXT("scaleUp"), TEXT("0x63") }, { TEXT("scaleReset"), TEXT("0x6E") }, { TEXT("undo"), TEXT("0x08") },
+			{ TEXT("copyState"), TEXT("0xBB") }, { TEXT("copyPosX"), TEXT("0x31") }, { TEXT("copyPosY"), TEXT("0x32") }, { TEXT("copyPosZ"), TEXT("0x33") },
+			{ TEXT("copyAngleX"), TEXT("0x34") }, { TEXT("copyAngleY"), TEXT("0x35") }, { TEXT("copyAngleZ"), TEXT("0x36") }, { TEXT("copyScale"), TEXT("0x37") },
+			{ TEXT("copyAll"), TEXT("0x30") }, { TEXT("rotateLeft"), TEXT("0xBC") }, { TEXT("rotateRight"), TEXT("0xBE") }, { TEXT("globalMoveToggle"), TEXT("0xA4") } };
+		static const TCHAR* const DefaultMessages[][2] = {
+			{ TEXT("snapOn"), TEXT("Object snap on") }, { TEXT("snapOff"), TEXT("Object snap off") }, { TEXT("groundOn"), TEXT("Surface snap on") },
+			{ TEXT("groundOff"), TEXT("Surface snap off") }, { TEXT("workshopOn"), TEXT("Workshop grid snap on") }, { TEXT("workshopOff"), TEXT("Workshop grid snap off") },
+			{ TEXT("freezeOn"), TEXT("Workshop timeout off") }, { TEXT("freezeOff"), TEXT("Workshop timeout on") }, { TEXT("placeOn"), TEXT("Place everywhere mode on") },
+			{ TEXT("placeOff"), TEXT("Place everywhere mode off") }, { TEXT("rotateStepChange"), TEXT("Angle step changed to %0.1f") },
+			{ TEXT("moveStepChange"), TEXT("Angle step changed to %0.1f") }, { TEXT("scaleStepChange"), TEXT("Scale step changed to %d%%") },
+			{ TEXT("axisChange"), TEXT("Axis changed to %c") }, { TEXT("scaleChange"), TEXT("Scale set to %d%%") },
+			{ TEXT("globalMoveOff"), TEXT("Object movement set relative to player") }, { TEXT("globalMoveOn"), TEXT("Object movement set relative to global axis") },
+			{ TEXT("paramsSaved"), TEXT("Object parameters stored") } };
+		const TMap<FString, FString> Ini = Data.ReadF4sePluginIni(TEXT("place.ini"));
+		auto Value = [&Ini](const TCHAR* Section, const TCHAR* Key) -> FString
+		{
+			const FString* V = Ini.Find(FString::Printf(TEXT("%s.%s"), Section, *FString(Key).ToLower()));
+			return V ? V->TrimStartAndEnd() : FString();
+		};
+		auto Flag = [&Value](const TCHAR* Key)
+		{
+			const FString V = Value(TEXT("main"), Key).ToLower();
+			return V == TEXT("on") || V == TEXT("1") || V == TEXT("true");
+		};
+		if (const FString T = Value(TEXT("main"), TEXT("togglable")); !T.IsEmpty()) S->Togglable = FCString::Atoi(*T);
+		S->bTimeoutFrozen = Flag(TEXT("timeoutFrozen"));
+		S->bSnapDisabled = Flag(TEXT("snapDisabled"));
+		S->bGroundDisabled = Flag(TEXT("groundDisabled"));
+		S->bGlobalMove = Flag(TEXT("globalMove"));
+		auto Steps = [&Value](const TCHAR* Key, TArray<float>& Out)
+		{
+			// Read up to the first thing that isn't a number.
+			const FString V = Value(TEXT("steps"), Key);
+			if (V.IsEmpty()) return;
+			TArray<FString> Parts;
+			V.ParseIntoArrayWS(Parts);
+			TArray<float> Read;
+			for (const FString& P : Parts)
+			{
+				if (!P.IsNumeric()) break;
+				Read.Add(FCString::Atof(*P));
+			}
+			if (Read.Num()) Out = MoveTemp(Read);
+		};
+		Steps(TEXT("rotateSteps"), S->RotateSteps);
+		Steps(TEXT("moveSteps"), S->MoveSteps);
+		Steps(TEXT("scaleSteps"), S->ScaleSteps);
+		auto Index = [&Value](const TCHAR* Key, const TArray<float>& Of, int32& Out)
+		{
+			const FString V = Value(TEXT("steps"), Key);
+			if (!V.IsEmpty()) Out = FCString::Atoi(*V);
+			if (!Of.IsValidIndex(Out)) Out = Of.IsValidIndex(3) ? 3 : 0;
+		};
+		Index(TEXT("rotateStepIdx"), S->RotateSteps, S->RotateIdx);
+		Index(TEXT("moveStepIdx"), S->MoveSteps, S->MoveIdx);
+		Index(TEXT("scaleStepIdx"), S->ScaleSteps, S->ScaleIdx);
+		for (const auto& K : DefaultKeys)
+		{
+			const FString V = Value(TEXT("keys"), K[0]);
+			S->Keys.Add(FString(K[0]).ToLower(), FCString::Strtoi(V.IsEmpty() ? K[1] : *V, nullptr, 0));
+		}
+		for (const auto& M : DefaultMessages)
+		{
+			const FString V = Value(TEXT("messages"), M[0]);
+			S->Messages.Add(FString(M[0]).ToLower(), V.IsEmpty() ? FString(M[1]) : V);
+		}
+		return S;
+	}
+};
+
 void FCEWorkshopMode::Enter(const FFormKey& InWorkbench)
 {
 	if (bActive && Workbench == InWorkbench) return;
@@ -135,8 +252,216 @@ void FCEWorkshopMode::Enter(const FFormKey& InWorkbench)
 	Path.Reset();
 	Selected = 0;
 	Held = EHeld::None;
-	UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: %s"), *Workbench.ToString());
+	LoadPlace();
+	UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: %s%s"), *Workbench.ToString(), PlaceEverywhere ? (bPlaceOn ? TEXT(" (Place Everywhere on)") : TEXT(" (Place Everywhere off)")) : TEXT(""));
 	Refresh();
+}
+
+void FCEWorkshopMode::LoadPlace()
+{
+	const UCEScriptSubsystem* Scripts = Owner.IsValid() ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	const TSharedPtr<const FCEGameData> Data = Scripts ? Scripts->GameData() : nullptr;
+	const bool bFirst = !PlaceEverywhere.IsValid();
+	PlaceEverywhere = Data ? FCEPlaceSettings::Load(*Data) : nullptr;
+	if (!PlaceEverywhere)
+	{
+		// The game's own rules.
+		bPlaceOn = false;
+		bSnap = bGround = bGrid = true;
+		bTimeoutFrozen = bGlobalMove = false;
+		return;
+	}
+	if (!bFirst) return; // (toggles kept from one visit to the next, as the DLL keeps them for the session)
+	bPlaceOn = PlaceEverywhere->Togglable != 2;
+	bSnap = !PlaceEverywhere->bSnapDisabled;
+	bGround = !PlaceEverywhere->bGroundDisabled;
+	bGrid = true;
+	bTimeoutFrozen = PlaceEverywhere->bTimeoutFrozen;
+	bGlobalMove = PlaceEverywhere->bGlobalMove;
+	RotateStep = PlaceEverywhere->RotateIdx;
+	MoveStep = PlaceEverywhere->MoveIdx;
+	ScaleStep = PlaceEverywhere->ScaleIdx;
+}
+
+void FCEWorkshopMode::Note(const TCHAR* Message, const FString& Arg) const
+{
+	if (!PlaceEverywhere || !Owner.IsValid()) return;
+	FString Text = PlaceEverywhere->Message(Message);
+	if (Text.IsEmpty()) return;
+	// Its printf-style messages: the one number (or axis letter) they carry.
+	Text = Text.Replace(TEXT("%0.1f"), *Arg).Replace(TEXT("%d"), *Arg).Replace(TEXT("%c"), *Arg).Replace(TEXT("%%"), TEXT("%"));
+	Owner->ClientNotification(Text);
+	if (CVarWorkshopLog.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: Place Everywhere: %s"), *Text);
+}
+
+bool FCEWorkshopMode::HeldOverlaps(const FTransform& At) const
+{
+	ACEPlayerController* PC = Owner.Get();
+	UWorld* World = PC ? PC->GetWorld() : nullptr;
+	UCEWorkshopSubsystem* Ws = WorkshopOf(PC);
+	if (!World || !Ws) return false;
+	const FBox Local = Ws->LocalBoundsOf(HeldBase);
+	if (!Local.IsValid) return false;
+	// Its box drawn in a little all round (and more from below): touching a neighbour, standing on a floor, or an edge
+	// joined at a snap point isn't sitting inside it.
+	FVector Extent = Local.GetExtent(), Centre = Local.GetCenter();
+	const FVector Inset(FMath::Max(Extent.X * 0.2, 8.0), FMath::Max(Extent.Y * 0.2, 8.0), FMath::Max(Extent.Z * 0.2, 8.0));
+	Extent -= Inset;
+	Extent.Z -= 10.0;
+	Centre.Z += 10.0;
+	if (Extent.X < 2.0 || Extent.Y < 2.0 || Extent.Z < 2.0) return false;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEWorkshopOverlap), false, PC->GetPawn());
+	if (Ghost.IsValid()) Params.AddIgnoredActor(Ghost.Get());
+	if (Mark.IsValid()) Params.AddIgnoredActor(Mark.Get());
+	TArray<FOverlapResult> Overlaps;
+	World->OverlapMultiByChannel(Overlaps, At.TransformPosition(Centre), At.GetRotation(), ECC_Visibility, FCollisionShape::MakeBox(Extent), Params);
+	for (const FOverlapResult& O : Overlaps)
+	{
+		UPrimitiveComponent* C = O.GetComponent();
+		if (!C || !O.bBlockingHit) continue;
+		// The ground (the game sinks things into it freely), and what's held itself (moving a thing built).
+		if (const ACECellActor* Cell = Cast<ACECellActor>(C->GetOwner()); Cell && Cell->GetLandscape() == C) continue;
+		FHitResult H;
+		H.Component = C;
+		H.Item = O.ItemIndex;
+		if (!HeldReference.IsNull() && Ws->ItemAt(H) == HeldReference) continue;
+		if (CVarWorkshopLog.GetValueOnGameThread() >= 3)
+		{
+			UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: held sits inside %s (%s)"), *C->GetName(), C->GetOwner() ? *C->GetOwner()->GetName() : TEXT("-"));
+		}
+		return true;
+	}
+	return false;
+}
+
+void FCEWorkshopMode::Adjust(const FFormKey& Reference, const FPlacement& To)
+{
+	ACEPlayerController* PC = Owner.Get();
+	UCEWorkshopSubsystem* Ws = WorkshopOf(PC);
+	const FCEWorkshopItem* Item = Ws ? Ws->GetItems().Find(Reference) : nullptr;
+	if (!PC || !Item) return;
+	Undo.Add({ Reference, Item->Placement });
+	if (Undo.Num() > 10) Undo.RemoveAt(0);
+	PC->ServerWorkshopAdjust(FCEFormRef(Reference), FCEFormRef(Workbench), FVector(To.Position), FVector(To.Rotation), To.Scale, bTimeoutFrozen);
+	if (CVarWorkshopLog.GetValueOnGameThread())
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: adjust %s to %s rot %s scale %.2f"), *Reference.ToString(), *FVector(To.Position).ToCompactString(),
+			*FVector(To.Rotation).ToCompactString(), To.Scale);
+	}
+}
+
+bool FCEWorkshopMode::OnPlaceKey(const FKey& Key)
+{
+	// Place Everywhere's keys (place.ini [keys]); false: not one of them (or no Place Everywhere).
+	if (!PlaceEverywhere) return false;
+	const FCEPlaceSettings& S = *PlaceEverywhere;
+	auto Toggle = [this](bool& Flag, const TCHAR* On, const TCHAR* Off)
+	{
+		Flag = !Flag;
+		Note(Flag ? On : Off);
+		return true;
+	};
+	if (S.Togglable != 0 && S.Is(TEXT("main"), Key)) return Toggle(bPlaceOn, TEXT("placeOn"), TEXT("placeOff"));
+	if (S.Is(TEXT("snap"), Key)) return Toggle(bSnap, TEXT("snapOn"), TEXT("snapOff"));
+	if (S.Is(TEXT("ground"), Key)) return Toggle(bGround, TEXT("groundOn"), TEXT("groundOff"));
+	if (S.Is(TEXT("workshopSnap"), Key)) return Toggle(bGrid, TEXT("workshopOn"), TEXT("workshopOff"));
+	if (S.Is(TEXT("timeoutFreeze"), Key)) return Toggle(bTimeoutFrozen, TEXT("freezeOn"), TEXT("freezeOff"));
+	if (S.Is(TEXT("globalMoveToggle"), Key)) return Toggle(bGlobalMove, TEXT("globalMoveOn"), TEXT("globalMoveOff"));
+	auto StepChange = [this](int32& Idx, const TArray<float>& Of, int32 By, const TCHAR* Message, bool bWhole)
+	{
+		Idx = FMath::Clamp(Idx + By, 0, Of.Num() - 1);
+		Note(Message, bWhole ? FString::FromInt(FMath::RoundToInt(Of[Idx])) : FString::Printf(TEXT("%.1f"), Of[Idx]));
+		return true;
+	};
+	if (S.Is(TEXT("rotateStepMinus"), Key)) return StepChange(RotateStep, S.RotateSteps, -1, TEXT("rotateStepChange"), false);
+	if (S.Is(TEXT("rotateStepPlus"), Key)) return StepChange(RotateStep, S.RotateSteps, 1, TEXT("rotateStepChange"), false);
+	if (S.Is(TEXT("moveStepMinus"), Key)) return StepChange(MoveStep, S.MoveSteps, -1, TEXT("moveStepChange"), false);
+	if (S.Is(TEXT("moveStepPlus"), Key)) return StepChange(MoveStep, S.MoveSteps, 1, TEXT("moveStepChange"), false);
+	if (S.Is(TEXT("scaleStepMinus"), Key)) return StepChange(ScaleStep, S.ScaleSteps, -1, TEXT("scaleStepChange"), true);
+	if (S.Is(TEXT("scaleStepPlus"), Key)) return StepChange(ScaleStep, S.ScaleSteps, 1, TEXT("scaleStepChange"), true);
+	if (S.Is(TEXT("changeRotateAxis"), Key))
+	{
+		Axis = (Axis + 1) % 3;
+		Note(TEXT("axisChange"), Axis == 0 ? TEXT("X") : Axis == 1 ? TEXT("Y") : TEXT("Z"));
+		return true;
+	}
+	if (S.Is(TEXT("undo"), Key))
+	{
+		if (Undo.IsEmpty()) return true;
+		const FAdjusted Last = Undo.Pop();
+		if (ACEPlayerController* PC = Owner.Get())
+		{
+			PC->ServerWorkshopAdjust(FCEFormRef(Last.Reference), FCEFormRef(Workbench), FVector(Last.Before.Position), FVector(Last.Before.Rotation), Last.Before.Scale, true);
+		}
+		return true;
+	}
+	// The rest work on what's outlined (looked at, not picked up).
+	static const TCHAR* const OnOutlined[] = { TEXT("copyState"), TEXT("resetAngles"), TEXT("moveDown"), TEXT("moveUp"), TEXT("moveLeft"), TEXT("moveRight"),
+		TEXT("moveBack"), TEXT("moveForth"), TEXT("scaleDown"), TEXT("scaleUp"), TEXT("scaleReset"), TEXT("rotateLeft"), TEXT("rotateRight"), TEXT("copyPosX"),
+		TEXT("copyPosY"), TEXT("copyPosZ"), TEXT("copyAngleX"), TEXT("copyAngleY"), TEXT("copyAngleZ"), TEXT("copyScale"), TEXT("copyAll") };
+	bool bAny = false;
+	for (const TCHAR* Name : OnOutlined) bAny |= S.Is(Name, Key);
+	if (!bAny) return false;
+	UCEWorkshopSubsystem* Ws = WorkshopOf(Owner.Get());
+	const FCEWorkshopItem* Item = Held == EHeld::None && bLookedBuilt && Ws ? Ws->GetItems().Find(Looked) : nullptr;
+	if (!Item || Item->IsWire()) return true;
+	FPlacement P = Item->Placement;
+	if (S.Is(TEXT("copyState"), Key))
+	{
+		Remembered = P;
+		Note(TEXT("paramsSaved"));
+		return true;
+	}
+	const float Move = S.MoveSteps[MoveStep], TurnBy = FMath::DegreesToRadians(S.RotateSteps[RotateStep]), Scale = S.ScaleSteps[ScaleStep] / 100.f;
+	// Moves: up and down always; the rest along the player's facing (or the world's axes).
+	FVector Along = FVector::ZeroVector;
+	if (S.Is(TEXT("moveUp"), Key)) Along.Z = 1.0;
+	else if (S.Is(TEXT("moveDown"), Key)) Along.Z = -1.0;
+	else if (S.Is(TEXT("moveRight"), Key)) Along.X = 1.0;
+	else if (S.Is(TEXT("moveLeft"), Key)) Along.X = -1.0;
+	else if (S.Is(TEXT("moveForth"), Key)) Along.Y = 1.0;
+	else if (S.Is(TEXT("moveBack"), Key)) Along.Y = -1.0;
+	if (!Along.IsZero())
+	{
+		FVector3f Delta(0.f, 0.f, float(Along.Z));
+		if (Along.Z == 0.0)
+		{
+			if (bGlobalMove) Delta = FVector3f(float(Along.X), float(Along.Y), 0.f);
+			else if (ACEPlayerController* PC = Owner.Get())
+			{
+				// The player's forward and right, turned into game space (which mirrors Unreal's Y).
+				const FVector Dir = FRotator(0.0, PC->GetControlRotation().Yaw, 0.0).RotateVector(FVector(Along.Y, Along.X, 0.0));
+				Delta = FVector3f(float(Dir.X), float(-Dir.Y), 0.f);
+			}
+		}
+		P.Position += Delta * Move;
+	}
+	else if (S.Is(TEXT("rotateLeft"), Key) || S.Is(TEXT("rotateRight"), Key))
+	{
+		const float By = S.Is(TEXT("rotateRight"), Key) ? TurnBy : -TurnBy;
+		(Axis == 0 ? P.Rotation.X : Axis == 1 ? P.Rotation.Y : P.Rotation.Z) += By;
+	}
+	else if (S.Is(TEXT("resetAngles"), Key)) P.Rotation.X = P.Rotation.Y = 0.f;
+	else if (S.Is(TEXT("scaleUp"), Key) || S.Is(TEXT("scaleDown"), Key) || S.Is(TEXT("scaleReset"), Key))
+	{
+		P.Scale = S.Is(TEXT("scaleReset"), Key) ? 1.f : FMath::Max(0.01f, P.Scale + (S.Is(TEXT("scaleUp"), Key) ? Scale : -Scale));
+		Note(TEXT("scaleChange"), FString::FromInt(FMath::RoundToInt(P.Scale * 100.f)));
+	}
+	else if (Remembered.IsSet())
+	{
+		const FPlacement& R = *Remembered;
+		const bool bAll = S.Is(TEXT("copyAll"), Key);
+		if (bAll || S.Is(TEXT("copyPosX"), Key)) P.Position.X = R.Position.X;
+		if (bAll || S.Is(TEXT("copyPosY"), Key)) P.Position.Y = R.Position.Y;
+		if (bAll || S.Is(TEXT("copyPosZ"), Key)) P.Position.Z = R.Position.Z;
+		if (bAll || S.Is(TEXT("copyAngleX"), Key)) P.Rotation.X = R.Rotation.X;
+		if (bAll || S.Is(TEXT("copyAngleY"), Key)) P.Rotation.Y = R.Rotation.Y;
+		if (bAll || S.Is(TEXT("copyAngleZ"), Key)) P.Rotation.Z = R.Rotation.Z;
+		if (bAll || S.Is(TEXT("copyScale"), Key)) P.Scale = R.Scale;
+	}
+	else return true;
+	Adjust(Item->Reference, P);
+	return true;
 }
 
 void FCEWorkshopMode::Exit()
@@ -219,7 +544,7 @@ void FCEWorkshopMode::Place()
 		// Ready to build another of the same, as the game does.
 		return;
 	}
-	PC->ServerWorkshopMove(FCEFormRef(HeldReference), FCEFormRef(Workbench), HeldLocation, float(HeldYaw));
+	PC->ServerWorkshopMove(FCEFormRef(HeldReference), FCEFormRef(Workbench), HeldLocation, float(HeldYaw), PlaceEverywhere.IsValid() && bTimeoutFrozen);
 	Drop();
 }
 
@@ -267,7 +592,7 @@ void FCEWorkshopMode::Snap(FVector& Location, double& Yaw) const
 	UCEWorkshopSubsystem* Ws = WorkshopOf(Owner.Get());
 	if (!Ws || !bSnap) return;
 	bPointSnapped = SnapToPoints(Location, Yaw);
-	if (bPointSnapped) return;
+	if (bPointSnapped || !bGrid) return;
 	// No snap points (or none near): the nearest built thing of the same kind, on its grid.
 	// The nearest built thing of the same kind, within its own size or so.
 	const FCEWorkshopItem* Best = nullptr;
@@ -322,7 +647,7 @@ void FCEWorkshopMode::UpdateHeld(float DeltaSeconds)
 	FHitResult Hit;
 	if (World->LineTraceSingleByChannel(Hit, Eyes, Out, ECC_Visibility, Params)) Out = Hit.ImpactPoint;
 	FHitResult Floor;
-	if (World->LineTraceSingleByChannel(Floor, Out + FVector(0, 0, 150.0), Out - FVector(0, 0, 2000.0), ECC_Visibility, Params)) Out = Floor.ImpactPoint;
+	if (bGround && World->LineTraceSingleByChannel(Floor, Out + FVector(0, 0, 150.0), Out - FVector(0, 0, 2000.0), ECC_Visibility, Params)) Out = Floor.ImpactPoint;
 	// Resting where the game sets it down: its "P-WS-Origin" point if it has one (a foundation's pillar foot), else
 	// its lowest point (a floor stands on the ground, not half in it).
 	double Bottom = 0.0;
@@ -338,7 +663,10 @@ void FCEWorkshopMode::UpdateHeld(float DeltaSeconds)
 	HeldYaw = FRotator::NormalizeAxis(ViewRot.Yaw + 180.0 + Turn);
 	Snap(HeldLocation, HeldYaw);
 	const CEWorkshop::FWorkshop* W = Workshop();
-	bHeldValid = W && W->Contains(HeldLocation);
+	// In the build area (or, Place Everywhere's timeout frozen, a thing built taken out of it), and - the game's rule,
+	// lifted by Place Everywhere's mode - not sitting inside something.
+	bHeldValid = W && (W->Contains(HeldLocation) || (PlaceEverywhere.IsValid() && bTimeoutFrozen && Held == EHeld::Existing))
+		&& (bPlaceOn || !HeldOverlaps(FTransform(FRotator(0.0, HeldYaw, 0.0), HeldLocation)));
 	ShowParts(Ghost, GhostBase, HeldBase, FTransform(FRotator(0.0, HeldYaw, 0.0), HeldLocation), false, GhostTint);
 	if (UMaterialInstanceDynamic* Tint = GhostTint.Get()) Tint->SetVectorParameterValue(TEXT("Color"), bHeldValid ? Valid : Invalid);
 	static double LastLog = 0.0;
@@ -631,8 +959,13 @@ bool FCEWorkshopMode::OnKey(const FKey& Key, bool bDown)
 			if (Held == EHeld::Existing && PC) PC->ServerWorkshopRemove(FCEFormRef(HeldReference), FCEFormRef(Workbench));
 			Drop();
 		}
-		else if (Key == EKeys::F1) bSnap = !bSnap;
+		else if (OnPlaceKey(Key)) {}
 		else return false;
+		return true;
+	}
+	if (OnPlaceKey(Key))
+	{
+		Refresh();
 		return true;
 	}
 	if (Key == EKeys::Left || Key == EKeys::Right)
@@ -687,7 +1020,9 @@ void FCEWorkshopMode::Tick(float DeltaSeconds)
 	ACEPlayerController* PC = Owner.Get();
 	const CEWorkshop::FWorkshop* W = Workshop();
 	// Walked out of the settlement (or it's gone): workshop mode ends.
-	if (!PC || !W || !PC->GetPawn() || (!W->Contains(PC->GetPawn()->GetActorLocation()) && FVector::Dist(PC->GetPawn()->GetActorLocation(), W->Location) > 2000.0))
+	// (Place Everywhere's timeout frozen: not while carrying something out.)
+	const bool bStay = PlaceEverywhere.IsValid() && bTimeoutFrozen && Held == EHeld::Existing;
+	if (!PC || !W || !PC->GetPawn() || (!bStay && !W->Contains(PC->GetPawn()->GetActorLocation()) && FVector::Dist(PC->GetPawn()->GetActorLocation(), W->Location) > 2000.0))
 	{
 		Exit();
 		return;
