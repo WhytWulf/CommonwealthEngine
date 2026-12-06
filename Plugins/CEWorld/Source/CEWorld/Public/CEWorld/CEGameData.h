@@ -23,6 +23,8 @@ public:
 	void Set(const TMap<FFormKey, TArray<FEntry>>& Lists);
 	/** Unleveled World's UnlevelInjections: what scripts add comes in at level 1. */
 	bool bUnlevel = false;
+	/** The most entries a list may have: the game's 255 (more crash it), or none with Mentats' leveled list fix. */
+	int32 MaxEntries = 255;
 	virtual void Apply(const FFormDatabase& Database, FRecordData& Record) const override;
 
 private:
@@ -92,6 +94,9 @@ public:
 	bool HasF4sePlugin(const FString& Dll) const;
 	/** A DLL mod's ini (Data/F4SE/Plugins/<File>) as "section.key" (lower case) -> value; empty if it has none. */
 	TMap<FString, FString> ReadF4sePluginIni(const FString& File) const;
+	/** How many entries a leveled list may grow to by patching: 255, the game's limit, unless Mentats (MentatsF4SE.dll,
+	 *  its bLeveledListCrashFix on) lets lists past it. */
+	int32 MaxLeveledEntries() const;
 	/** Bullet Counted Reload (BulletCountedReload.dll): whether a weapon loads a round at a time, each of its reload's
 	 *  reloadComplete marks one round in. Its list is every BCR/<Plugin>.ini's [Weapons] form IDs (in that plugin). */
 	bool IsBulletCountedReload(const FFormKey& Weapon) const;

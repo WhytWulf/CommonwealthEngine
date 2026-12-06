@@ -385,6 +385,7 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 		if (Rules.Num())
 		{
 			TSharedRef<FRecordPatcher> Patcher = MakeShared<FRecordPatcher>();
+			Patcher->MaxLeveledEntries = Data->MaxLeveledEntries();
 			Patcher->Build(Data->Database, Rules, &Problems);
 			UE_LOG(LogCEWorld, Log, TEXT("RobCo Patcher: %d of %d rules from %d files apply (%d notes)"), Patcher->NumRules(), Rules.Num(), Files, Problems.Num());
 			for (int32 i = 0; i < FMath::Min(Problems.Num(), 40); ++i) UE_LOG(LogCEWorld, Log, TEXT("RobCo Patcher: %s"), *Problems[i]);
@@ -434,6 +435,8 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 		Data->Database.AddRecordFilter(Unleveled);
 	}
 	// What scripts add to leveled lists, after everything else (Unleveled World flattens them by its own setting).
+	Data->LeveledInjections->MaxEntries = Data->MaxLeveledEntries();
+	if (Data->LeveledInjections->MaxEntries > 255) UE_LOG(LogCEWorld, Log, TEXT("Leveled lists: Mentats' leveled list fix is on, so patching may take lists past 255 entries"));
 	Data->Database.AddRecordFilter(Data->LeveledInjections);
 
 	// Everything left out or read in part, so a broken load order explains itself instead of failing.
@@ -486,7 +489,7 @@ void FCELeveledInjections::Apply(const FFormDatabase&, FRecordData& R) const
 	FRecordEdit E(R);
 	for (const FEntry& Entry : *Added)
 	{
-		if (E.Num(MakeTag("LVLO")) >= 255) break;
+		if (E.Num(MakeTag("LVLO")) >= MaxEntries) break;
 		const uint32 Id = E.Encode(Entry.Form);
 		if (!Id) continue;
 		// LVLO: level (u16), 2 unused, the form, count (u16), chance none (u8), 1 unused.
@@ -508,6 +511,14 @@ namespace
 {
 	TAutoConsoleVariable<FString> CVarWithoutDlls(TEXT("ce.Mods.WithoutDlls"), TEXT(""),
 		TEXT("Debug: F4SE plugin DLLs (comma separated) the engine acts as if absent, to see the game's way without their mods."));
+}
+
+int32 FCEGameData::MaxLeveledEntries() const
+{
+	if (!HasF4sePlugin(TEXT("MentatsF4SE.dll"))) return 255;
+	const TMap<FString, FString> Toml = ReadF4sePluginIni(TEXT("MentatsF4SE.toml"));
+	const FString* Fix = Toml.Find(TEXT("fixes.bleveledlistcrashfix"));
+	return Fix && Fix->TrimStartAndEnd().Equals(TEXT("false"), ESearchCase::IgnoreCase) ? 255 : TNumericLimits<int32>::Max();
 }
 
 bool FCEGameData::HasF4sePlugin(const FString& Dll) const

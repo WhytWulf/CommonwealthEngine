@@ -484,7 +484,7 @@ void FRecordPatcher::Apply(const FFormDatabase&, FRecordData& R) const
 				if (R.Type != MakeTag("LVLI") && R.Type != MakeTag("LVLN")) break;
 				for (const FEntry& Entry : Op.Entries)
 				{
-					if (E.Num(MakeTag("LVLO")) >= 255) break;
+					if (E.Num(MakeTag("LVLO")) >= MaxLeveledEntries) break;
 					const uint32 Id = E.Encode(Entry.Form);
 					if (!Id) continue;
 					// LVLO: level (u16), 2 unused, the form, count (u16), chance none (u8), 1 unused.

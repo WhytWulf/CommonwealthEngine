@@ -46,6 +46,8 @@ public:
 	/** Resolves the rules' forms (rules and entries naming forms that aren't loaded are dropped). */
 	void Build(const FFormDatabase& Database, const TArray<FRobCoRule>& Rules, TArray<FString>* OutProblems = nullptr);
 	bool IsEmpty() const { return Rules.IsEmpty(); }
+	/** The most entries a leveled list may grow to (the game's 255 unless an engine fix lifts it). */
+	int32 MaxLeveledEntries = 255;
 	int32 NumRules() const { return Rules.Num(); }
 	/** Changes a record read from its plugin the way the rules that pick it say. */
 	virtual void Apply(const FFormDatabase& Database, FRecordData& Record) const override;
