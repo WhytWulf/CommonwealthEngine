@@ -370,6 +370,8 @@ public:
 
 	/** What a quest alias holds now (null if empty). */
 	FFormKey GetAliasReference(const FFormKey& Quest, int32 Alias) const;
+	/** A reference's linked reference by keyword (null: the unkeyworded link): what scripts set, else its record's. */
+	FFormKey LinkedReference(const FFormKey& Reference, const FFormKey& Keyword);
 	/** The packages an actor's quest aliases give it (running quests, the highest priority first). */
 	TArray<FFormKey> GetAliasPackages(const FFormKey& Actor);
 	/** Scenes (CESceneRunner.cpp). */
@@ -1047,8 +1049,6 @@ private:
 	/** Papyrus Common Library translations ($Key -> text, keys lower case), read on first use. */
 	bool bTranslationsLoaded = false;
 	TMap<FString, FString> PclTranslations;
-	/** A reference's linked reference by keyword: what scripts set, else its record's. */
-	FFormKey LinkedReference(const FFormKey& Reference, const FFormKey& Keyword);
 	void TickMoreNatives(float DeltaTime);
 	/** Script objects registered for a game event (RegisterForPlayerTeleport...), by registration name. */
 	TMap<FName, TArray<TWeakPtr<CEScript::FScriptInstance>>> GameEventListeners;

@@ -4373,6 +4373,7 @@ bool ACECharacter::PickSandboxTarget()
 		if (!PlanRoute(Feet, Path)) { ++NumBlocked; continue; }
 		SandboxPath = MoveTemp(Path);
 		SandboxPathIndex = 0;
+		SandboxDetours = 0;
 		SandboxTarget = Usable.Reference;
 		SandboxBase = Usable.Base;
 		SandboxType = Usable.BaseType;
@@ -4542,6 +4543,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			}
 			SandboxPath = MoveTemp(Path);
 			SandboxPathIndex = 0;
+			SandboxDetours = 0;
 			SandboxTarget = FFormKey();
 			SandboxBase = FFormKey();
 			SandboxType = 0;
@@ -4632,9 +4634,14 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 				Objects.AddObjectTypesToQuery(ECC_WorldStatic);
 				Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
 				FHitResult Low;
-				// What's at the feet ahead: a thin sweep just above the floor.
-				const FVector Shin = Feet + FVector(0.0, 0.0, 8.0);
-				if (!Ahead.IsZero() && GetWorld()->SweepSingleByObjectType(Low, Shin, Shin + Ahead * (R + 30.0), FQuat::Identity, Objects, FCollisionShape::MakeSphere(6.f), Params))
+				// What's at the feet ahead: a thin sweep just above the floor (higher for a pile whose foot is set back).
+				bool bLow = false;
+				for (const double Up : { 8.0, 25.0, 42.0 })
+				{
+					const FVector Shin = Feet + FVector(0.0, 0.0, Up);
+					if (!Ahead.IsZero() && GetWorld()->SweepSingleByObjectType(Low, Shin, Shin + Ahead * (R + 30.0), FQuat::Identity, Objects, FCollisionShape::MakeSphere(6.f), Params)) { bLow = true; break; }
+				}
+				if (bLow)
 				{
 					// The top of it: down from above, just past where it was met.
 					FHitResult Top;
@@ -4661,13 +4668,34 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			if (Now > SandboxUntil || Now - SandboxProgressTime > 3.0)
 			{
 				// A package's travel stuck short of the spot but inside its radius (someone standing at the crib): there.
-				if (bTravel && Activity == EActivity::Travel && !bForceGreetOnArrival && !bPatrolOnArrival
+				if (bTravel && Activity == EActivity::Travel && !bForceGreetOnArrival
 					&& FVector::Dist2D(GetActorLocation(), ActivityCentre) <= FMath::Max(ActivityRadius, 150.0))
 				{
 					if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: arrived (inside the package's radius, the last step blocked)"), *ActorReference.ToKey().ToString());
 					Done(0.5f, 1.f);
 					if (ArriveThen != EArrive::Complete) ArriveForPackage();
 					else CompleteProcedure();
+					return;
+				}
+				// Held up by something the route doesn't know about (clutter, a mod's additions): a side step round it.
+				// (The corner it was making for may be on the thing itself: one a little further on, past it, will do.)
+				FVector Step;
+				int32 Rejoin = INDEX_NONE;
+				if (Now - SandboxProgressTime > 3.0 && SandboxDetours < 3)
+				{
+					for (int32 i = SandboxPathIndex; i < FMath::Min(SandboxPath.Num(), SandboxPathIndex + 4) && Rejoin == INDEX_NONE; ++i)
+					{
+						if (FindDetour(SandboxPath[i], Step)) Rejoin = i;
+					}
+				}
+				if (Rejoin != INDEX_NONE)
+				{
+					SandboxPath.RemoveAt(SandboxPathIndex, Rejoin - SandboxPathIndex);
+					SandboxPath.Insert(Step, SandboxPathIndex);
+					++SandboxDetours;
+					SandboxProgressTime = Now;
+					SandboxBestDistance = TNumericLimits<double>::Max();
+					if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: blocked on its way, steps round"), *ActorReference.ToKey().ToString());
 					return;
 				}
 				if (bLog)
@@ -4698,6 +4726,14 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 					UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: couldn't reach %s (corner %d of %d, %.0f cm to it, %.0f to the spot; blocked by %s at %.0f cm up)"),
 						*ActorReference.ToKey().ToString(), *SandboxTarget.ToString(), SandboxPathIndex + 1, SandboxPath.Num(), FVector::Dist2D(Feet, Corner), Distance,
 						*What, bHit ? Hit.ImpactPoint.Z - Feet.Z : 0.0);
+				}
+				if (bTravel && Activity == EActivity::Travel && ArriveThen == EArrive::Patrol)
+				{
+					// A patrol point it can't get to (something put in the way): on to the next one.
+					Done(0.5f, 1.f);
+					ArriveThen = EArrive::Complete;
+					ContinuePatrol();
+					return;
 				}
 				SandboxUnreachable.Add(SandboxTarget, Now + 180.0);
 				Done(10.f, 20.f);
@@ -4774,8 +4810,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			// Arrived: on with the package.
 			if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: arrived"), *ActorReference.ToKey().ToString());
 			Done(0.5f, 1.f);
-			if (bPatrolOnArrival) SetUpActivity(); // at the patrol's start: patrol
-			else if (ArriveThen != EArrive::Complete) ArriveForPackage();
+			if (ArriveThen != EArrive::Complete) ArriveForPackage();
 			else CompleteProcedure();
 			return;
 		}

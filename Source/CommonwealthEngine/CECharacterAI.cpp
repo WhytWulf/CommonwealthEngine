@@ -313,6 +313,10 @@ void ACECharacter::TickPackages(double Now)
 	}
 	if (SetUpProcedure != (ActivePackage == INDEX_NONE ? -1 : PackageRunner.GetCurrent())) SetUpActivity();
 	// A procedure that lasts a while (a meal): over.
+	else if (PackagePatrol.ResumeAt > 0.0 && Now >= PackagePatrol.ResumeAt && PackagePatrol.Package == ActivePackage && PackagePatrol.Node == SetUpProcedure)
+	{
+		ContinuePatrol();
+	}
 	else if (ProcedureEndsAt > 0.0 && Now >= ProcedureEndsAt)
 	{
 		ProcedureEndsAt = 0.0;
@@ -430,7 +434,6 @@ void ACECharacter::SetUpActivity()
 		const double Now = GetWorld()->GetTimeSeconds();
 		const FString& Name = B->Procedure;
 		bForceGreetOnArrival = false;
-		bPatrolOnArrival = false;
 		GuardPost.bActive = false;
 		// The package's preferred speed (0 walk, 1 jog, 2 run, 3 fast walk) for getting where it's going.
 		static constexpr float Paces[4] = { 0.28f, 0.65f, 1.f, 0.42f };
@@ -440,22 +443,66 @@ void ACECharacter::SetUpActivity()
 			PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
 			continue;
 		}
-		if (Name == TEXT("Sandbox") || Name == TEXT("Patrol"))
+		bool bPatrols = false;
+		if (Name == TEXT("Patrol"))
 		{
-			// A patrol starts at its marker (its target, a single reference): there first, then round it. (Following
-			// the markers' linked chain isn't modelled yet.)
-			FTransform Start;
-			if (Name == TEXT("Patrol") && Target && Target->Type == FPackageTarget::Reference && !Target->Form.IsNull() && FindPlacedReference(Target->Form, Start))
+			// From its first marker (its target) along the markers' chain of links, waiting at each as long as it says
+			// (idle markers) or the package's default; round again if repeatable, else on with the package at the end.
+			FPackagePatrol& Pt = PackagePatrol;
+			UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			if (Pt.Package != ActivePackage || Pt.Node != SetUpProcedure || Pt.Point.IsNull())
 			{
-				ActivityCentre = Start.GetLocation();
-				ActivityRadius = 400.0;
-				if (FVector::Dist2D(GetActorLocation(), ActivityCentre) > ActivityRadius)
+				Pt = FPackagePatrol();
+				Pt.Package = ActivePackage;
+				Pt.Node = SetUpProcedure;
+				if (Target && Target->Type == FPackageTarget::Reference) Pt.Start = Target->Form;
+				else if (Target && Target->Type == FPackageTarget::LinkedReference)
+				{
+					Pt.Start = Scripts ? Scripts->LinkedReference(ActorReference.ToKey(), Target->Form) : FFormKey();
+					if (Pt.Start.IsNull()) Pt.Start = GetLinkedReference(Target->Form);
+				}
+				else if (Target && Target->Type == FPackageTarget::RefAlias && Scripts) Pt.Start = Scripts->GetAliasReference(P.OwnerQuest, int32(Target->Value));
+				Pt.bRepeat = Flag(TEXT("Repeatable?"), Flag(TEXT("Patrol Repeatable?"), Flag(TEXT("Patrol Repeatable"), Flag(TEXT("Repeatable"), Flag(TEXT("Patrol: Repeatable?"), true)))));
+				Pt.DefaultWait = Number({ TEXT("Default Wait Time"), TEXT("Patrol Default Wait Time"), TEXT("Patrol: Default Wait Time"), TEXT("Default Wait Time (seconds)"), TEXT("Patrol Wait Time") }, 0.f);
+				Pt.PointRadius = FMath::Clamp(double(Number({ TEXT("Patrol Point Radius"), TEXT("Patrol Radius"), TEXT("Point Radius"), TEXT("PointRadius"), TEXT("Patrol: Point Radius"), TEXT("Patrol: Radius") }, 64.f)) * CEWorld::UnitsToCm, 60.0, 400.0);
+				Pt.Point = Pt.Start;
+				// Joining it part way: at the nearest of its markers.
+				const bool bNearest = Flag(TEXT("Start At Nearest?"), Flag(TEXT("Patrol Start At Nearest?"), Flag(TEXT("Patrol StartAtNearestPoint"), Flag(TEXT("StartAtNearest"), Flag(TEXT("Patrol: Start At Nearest?"), false)))));
+				if (bNearest && Scripts && !Pt.Start.IsNull())
+				{
+					double Best = TNumericLimits<double>::Max();
+					TSet<FFormKey> Seen;
+					for (FFormKey At = Pt.Start; !At.IsNull() && !Seen.Contains(At) && Seen.Num() < 64; At = Scripts->LinkedReference(At, FFormKey()))
+					{
+						Seen.Add(At);
+						FTransform W;
+						if (!FindPackageReference(At, W)) continue;
+						const double D = FVector::DistSquared(W.GetLocation(), GetActorLocation());
+						if (D < Best) { Best = D; Pt.Point = At; }
+					}
+				}
+				if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: patrols from %s (%s, waits %.1f s)"), *ActorReference.ToKey().ToString(), *Pt.Point.ToString(),
+					Pt.bRepeat ? TEXT("repeating") : TEXT("once"), Pt.DefaultWait);
+			}
+			FTransform W;
+			if (!Pt.Point.IsNull() && FindPackageReference(Pt.Point, W))
+			{
+				bPatrols = true;
+				ActivityCentre = W.GetLocation();
+				ActivityRadius = Pt.PointRadius;
+				if (Pt.ResumeAt > 0.0) Activity = EActivity::Wait; // waiting at a marker
+				else
 				{
 					Activity = EActivity::Travel;
-					bPatrolOnArrival = true;
-					break;
+					ArriveThen = EArrive::Patrol;
 				}
 			}
+			else Pt.Point = FFormKey();
+		}
+		if (bPatrols) {}
+		else if (Name == TEXT("Sandbox") || Name == TEXT("Patrol"))
+		{
+			// (A patrol whose markers aren't loaded: about where it is.)
 			Activity = EActivity::Sandbox;
 			bAllowSitting = Flag(TEXT("Allow Sitting"), true);
 			bAllowIdleMarkers = Flag(TEXT("Allow Idle Markers"), true);
@@ -913,6 +960,9 @@ void ACECharacter::ArriveForPackage()
 		ActivateForPackage(ActivateTarget);
 		CompleteProcedure();
 		break;
+	case EArrive::Patrol:
+		ArriveAtPatrolPoint();
+		break;
 	case EArrive::Acquire:
 		TakeForPackage(ActivateTarget);
 		CompleteProcedure();
@@ -1143,4 +1193,56 @@ void ACECharacter::TickPackageFlight(float DeltaSeconds, double Now)
 	{
 		SetActorRotation(FRotator(0.0, FMath::FixedTurn(float(GetActorRotation().Yaw), float(Face.Rotation().Yaw), 45.f * FMath::Min(DeltaSeconds, 0.1f)), 0.0));
 	}
+}
+
+void ACECharacter::ArriveAtPatrolPoint()
+{
+	FPackagePatrol& Pt = PackagePatrol;
+	float Wait = Pt.DefaultWait;
+	FTransform Where;
+	FFormKey Base;
+	uint32 Type = 0;
+	if (FindPackageReference(Pt.Point, Where, &Base, &Type) && Type == CEData::MakeTag("IDLM"))
+	{
+		// An idle marker: its own time there (IDLT), facing the way it does (placed things face +Y).
+		UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+		FRecordData R;
+		float Timer = 0.f;
+		if (Data && Data->GetDatabase().Read(Base, R, Error) && R.Read(CEData::MakeTag("IDLT"), 0, Timer) && Timer > 0.f) Wait = Timer;
+		SetActorRotation(FRotator(0.0, Where.Rotator().Yaw - 90.0, 0.0));
+	}
+	if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: at patrol point %s, waits %.1f s"), *ActorReference.ToKey().ToString(), *Pt.Point.ToString(), Wait);
+	if (Wait > 0.05f)
+	{
+		Activity = EActivity::Wait;
+		Pt.ResumeAt = GetWorld()->GetTimeSeconds() + Wait;
+		return;
+	}
+	ContinuePatrol();
+}
+
+void ACECharacter::ContinuePatrol()
+{
+	FPackagePatrol& Pt = PackagePatrol;
+	Pt.ResumeAt = 0.0;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Next = Scripts ? Scripts->LinkedReference(Pt.Point, FFormKey()) : FFormKey();
+	Pt.Visited.Add(Pt.Point);
+	if (!Next.IsNull() && !Pt.Visited.Contains(Next)) Pt.Point = Next;
+	else if (Pt.bRepeat)
+	{
+		// Round again: on round a loop, or back to the first marker from the end of a line.
+		Pt.Point = Next.IsNull() ? Pt.Start : Next;
+		Pt.Visited.Reset();
+	}
+	else
+	{
+		if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: patrol done"), *ActorReference.ToKey().ToString());
+		Pt.Point = FFormKey();
+		CompleteProcedure();
+		return;
+	}
+	SetUpActivity();
 }

@@ -437,16 +437,29 @@ bool ACECharacter::IsStuckOnRoute(double Now)
 bool ACECharacter::DetourOnRoute(double Now)
 {
 	if (!Tactics.Path.IsValidIndex(Tactics.PathIndex) || Tactics.Detours >= 3) return false;
+	double Angle = 0.0, Length = 0.0;
+	FVector Step;
+	if (!FindDetour(Tactics.Path[Tactics.PathIndex], Step, &Angle, &Length)) return false;
+	Tactics.Path.Insert(Step, Tactics.PathIndex);
+	Tactics.ProgressAt = Now;
+	// (A chase keeps it rather than routing afresh into the same wall.)
+	ChaseRepathAt = FMath::Max(ChaseRepathAt, Now + 3.0);
+	++Tactics.Detours;
+	if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: blocked on its way, steps round (%.0f deg, %.0f cm)"), *GetScriptReference().ToString(), Angle, Length);
+	return true;
+}
+
+bool ACECharacter::FindDetour(const FVector& Next, FVector& OutStep, double* OutAngle, double* OutLength) const
+{
 	const UCapsuleComponent* Capsule = GetCapsuleComponent();
 	const FVector Me = GetActorLocation();
-	const FVector Next = Tactics.Path[Tactics.PathIndex];
 	const FVector Ahead = (Next - Me).GetSafeNormal2D();
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(CECombatDetour), false, this);
 	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight() * 0.8f);
 	// Side steps, the nearer to the way on first; from the step, the next point must be clear as well.
 	for (const double Angle : { 50.0, -50.0, 80.0, -80.0, 115.0, -115.0 })
 	{
-		for (const double Length : { 250.0, 450.0 })
+		for (const double Length : { 130.0, 250.0, 450.0 })
 		{
 			const FVector Step = Me + Ahead.RotateAngleAxis(Angle, FVector::UpVector) * Length + FVector(0.0, 0.0, 20.0);
 			FHitResult Hit;
@@ -455,12 +468,9 @@ bool ACECharacter::DetourOnRoute(double Now)
 			if (GetWorld()->SweepSingleByChannel(Hit, Step, NextUp, FQuat::Identity, ECC_Pawn, Shape, Params)) continue;
 			// Ground under it (not a drop).
 			if (!GetWorld()->LineTraceSingleByChannel(Hit, Step, Step - FVector(0.0, 0.0, Capsule->GetScaledCapsuleHalfHeight() + 150.0), ECC_Visibility, Params)) continue;
-			Tactics.Path.Insert(Hit.Location, Tactics.PathIndex);
-			Tactics.ProgressAt = Now;
-			// (A chase keeps it rather than routing afresh into the same wall.)
-			ChaseRepathAt = FMath::Max(ChaseRepathAt, Now + 3.0);
-			++Tactics.Detours;
-			if (TacticsLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: blocked on its way, steps round (%.0f deg, %.0f cm)"), *GetScriptReference().ToString(), Angle, Length);
+			OutStep = Hit.Location;
+			if (OutAngle) *OutAngle = Angle;
+			if (OutLength) *OutLength = Length;
 			return true;
 		}
 	}

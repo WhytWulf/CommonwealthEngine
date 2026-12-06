@@ -889,6 +889,8 @@ public:
 	bool IsStuckOnRoute(double Now);
 	/** A clear sidestep (a capsule's sweep) round what blocks the route, put in as its next point. False if none. */
 	bool DetourOnRoute(double Now);
+	/** A side step round what blocks the way to Next (feet height on the ground), from which Next is clear; false if none. */
+	bool FindDetour(const FVector& Next, FVector& OutStep, double* OutAngle = nullptr, double* OutLength = nullptr) const;
 	/** A combat line of a dialogue subtype (NOTC, ATCK, HIT_, DETH, FLEE, TAUT, COTN...) to Target, at Chance, no sooner than
 	 *  MinGap seconds after this one's last line (the game's fCombatSpeak* and fCombatDialogue* settings). True if said. */
 	bool Bark(const TCHAR* Subtype, ACECharacter* Target, float Chance = 1.f, float MinGap = 0.f);
@@ -1066,6 +1068,8 @@ private:
 	/** The route there (navmesh corners, then the spot); PathIndex the corner it's heading for. */
 	TArray<FVector> SandboxPath;
 	int32 SandboxPathIndex = 0;
+	/** Side steps taken round things in the way on the current route. */
+	int32 SandboxDetours = 0;
 	/** A route over the loaded cells' navmeshes (feet to feet); false if none have one that connects them. */
 	bool FindNavPath(const FVector& FromFeet, const FVector& ToFeet, TArray<FVector>& OutPath) const;
 	/** Opens closed doors the route ahead goes through (true while one is still swinging open: wait); closes ones left behind. */
@@ -1117,7 +1121,7 @@ private:
 	enum class EActivity : uint8 { Sandbox, Travel, UseTarget, Wait, Follow, Shoot, Fly };
 	/** What a package's travel does on arriving (besides going on with the package): stays there (Guard, HoldPosition,
 	 *  Flee), activates its target (Activate), or starts shooting (UseWeapon). */
-	enum class EArrive : uint8 { Complete, Hold, Activate, Shoot, Acquire };
+	enum class EArrive : uint8 { Complete, Hold, Activate, Shoot, Acquire, Patrol };
 	EArrive ArriveThen = EArrive::Complete;
 	/** A procedure that lasts a while (Eat): done at this time (0: when it's done otherwise). */
 	double ProcedureEndsAt = 0.0;
@@ -1145,6 +1149,22 @@ private:
 	void ActivateForPackage(const FFormKey& Reference);
 	/** Acquire: picks up the item lying there (placed or dropped) into its inventory; false if it isn't an item still there. */
 	bool TakeForPackage(const FFormKey& Reference);
+	/** Patrol: the marker it's heading for along its chain of linked markers, and how it carries on. */
+	struct FPackagePatrol
+	{
+		int32 Package = INDEX_NONE, Node = INDEX_NONE;
+		FFormKey Start, Point;
+		TSet<FFormKey> Visited;
+		bool bRepeat = true;
+		float DefaultWait = 0.f;
+		double PointRadius = 90.0;
+		/** Waiting at a marker until then (0: not waiting). */
+		double ResumeAt = 0.0;
+	} PackagePatrol;
+	/** At a patrol marker: waits there as long as it says, then on to the next. */
+	void ArriveAtPatrolPoint();
+	/** On to the patrol's next marker (round again, or the package's next step, at the end). */
+	void ContinuePatrol();
 	/** Hover / Orbit (vertibirds): flies to a point Height above its location and holds there, or circles it at Radius. */
 	struct FPackageFlight
 	{
@@ -1677,8 +1697,6 @@ private:
 	/** ForceGreet: whom to talk to, and whether reaching them (a travel) starts the greeting. */
 	TWeakObjectPtr<ACECharacter> ForceGreetTarget;
 	bool bForceGreetOnArrival = false;
-	/** Walking to a patrol's start: on arrival it patrols (wanders round it) rather than finishing the procedure. */
-	bool bPatrolOnArrival = false;
 	TWeakObjectPtr<ACECharacter> FindForceGreetTarget(const struct FPackageTarget* Target, const FFormKey& Quest) const;
 	void StartForceGreet();
 	float BehaviorYaw = 0.f, BehaviorTurn = 0.f, BehaviorDirection = 0.f, BehaviorLogTime = 0.f;

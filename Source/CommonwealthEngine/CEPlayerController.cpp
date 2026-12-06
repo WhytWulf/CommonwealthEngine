@@ -626,7 +626,9 @@ void ACEPlayerController::packagesurvey()
 		}
 	}
 	static const TSet<FString> Done = { TEXT("Sandbox"), TEXT("Patrol"), TEXT("Travel"), TEXT("ForceGreet"), TEXT("Sit"), TEXT("Sleep"), TEXT("UseIdleMarker"),
-		TEXT("Follow"), TEXT("Escort"), TEXT("Accompany"), TEXT("FollowTo"), TEXT("UnlockDoors"), TEXT("LockDoors"), TEXT("Headtrack"), TEXT("KeepAnEyeOn"), TEXT("Wait") };
+		TEXT("Follow"), TEXT("Escort"), TEXT("Accompany"), TEXT("FollowTo"), TEXT("UnlockDoors"), TEXT("LockDoors"), TEXT("Headtrack"), TEXT("KeepAnEyeOn"), TEXT("Wait"),
+		TEXT("Eat"), TEXT("Find"), TEXT("UseWeapon"), TEXT("Guard"), TEXT("GuardArea"), TEXT("HoldPosition"), TEXT("Range"), TEXT("Activate"), TEXT("Flee"),
+		TEXT("Acquire"), TEXT("Hover"), TEXT("Orbit") };
 	Rows.ValueSort([](const FRow& A, const FRow& B) { return A.Npcs + A.Aliases != B.Npcs + B.Aliases ? A.Npcs + A.Aliases > B.Npcs + B.Aliases : A.Packages > B.Packages; });
 	FString Out = FString::Printf(TEXT("%d packages (%.1f s). procedure: packages, NPC uses, alias uses, done here; examples\n"), Total, FPlatformTime::Seconds() - Start);
 	for (const TPair<FString, FRow>& R : Rows)
