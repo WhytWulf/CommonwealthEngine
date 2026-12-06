@@ -403,7 +403,10 @@ void ACEPlayerController::OpenModMenu()
 		});
 		return FValue::Undefined();
 	});
-	for (const TCHAR* Quiet : { TEXT("ShowItem"), TEXT("RemoveHighlight"), TEXT("SendTutorialEvent"), TEXT("ZoomIn"), TEXT("ZoomOut"),
+	// The 3D item's zoom (CEItemPreview.cpp).
+	Method(TEXT("ZoomIn"), [Weak](FVm&, const FValue&, TArrayView<const FValue>) { if (Weak.IsValid()) Weak->PreviewZoom = FMath::Max(0.5f, Weak->PreviewZoom * 0.85f); return FValue::Undefined(); });
+	Method(TEXT("ZoomOut"), [Weak](FVm&, const FValue&, TArrayView<const FValue>) { if (Weak.IsValid()) Weak->PreviewZoom = FMath::Min(1.6f, Weak->PreviewZoom / 0.85f); return FValue::Undefined(); });
+	for (const TCHAR* Quiet : { TEXT("ShowItem"), TEXT("RemoveHighlight"), TEXT("SendTutorialEvent"),
 		TEXT("StartRotate"), TEXT("EndRotate"), TEXT("SetName"), TEXT("ScrapItem"), TEXT("ToggleItemEquipped"), TEXT("OnBuildFailed"),
 		TEXT("StartItemSelection"), TEXT("RepairSelectedItem"), TEXT("SetItemSelectValuesForComponents"), TEXT("ItemSelect"), TEXT("onAcceptPress"), TEXT("onCancelPress") })
 	{

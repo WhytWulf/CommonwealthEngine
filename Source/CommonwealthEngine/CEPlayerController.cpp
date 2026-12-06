@@ -1807,6 +1807,7 @@ void ACEPlayerController::turn(float Seconds, float YawRate, float PitchRate)
 void ACEPlayerController::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	TickItemPreview(DeltaSeconds);
 	if (GetWorld()->GetTimeSeconds() < AutoTurnUntil)
 	{
 		FRotator R = GetControlRotation();

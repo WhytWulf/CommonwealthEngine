@@ -222,6 +222,9 @@ public:
 	 * turned Yaw degrees round it, with its own head shown and a light on it.
 	 */
 	void SetPortrait(bool bOn, bool bFace = true, float Yaw = 0.f);
+	/** A menu shows something in the world where the first-person arms and weapon would be (a workbench's item): hidden meanwhile. */
+	bool bHideFirstPersonForMenu = false;
+	void SetHideFirstPersonForMenu(bool bHide) { if (bHide != bHideFirstPersonForMenu) { bHideFirstPersonForMenu = bHide; ShowFirstPerson(bFirstPersonShown); } }
 	/** Character creation's view moved (cm right and up of what it looks at) and brought nearer (<1) or further. */
 	void SetPortraitView(FVector2D Pan, float Zoom) { PortraitPan = Pan; PortraitZoom = Zoom; }
 	/**

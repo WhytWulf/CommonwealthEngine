@@ -3397,9 +3397,11 @@ void ACECharacter::ShowPipboy()
 void ACECharacter::ShowFirstPerson(bool bShow)
 {
 	bFirstPersonShown = bShow;
-	for (USkeletalMeshComponent* Part : FirstPersonParts) if (Part) Part->SetHiddenInGame(!bShow);
-	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetHiddenInGame(!bShow);
-	for (UStaticMeshComponent* Part : FirstPersonScopeComponents) if (Part) Part->SetHiddenInGame(!bShow);
+	// (A menu showing something where they'd be hides the arms and weapon; the view stays the first person's.)
+	const bool bArmsSeen = bShow && !bHideFirstPersonForMenu;
+	for (USkeletalMeshComponent* Part : FirstPersonParts) if (Part) Part->SetHiddenInGame(!bArmsSeen);
+	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetHiddenInGame(!bArmsSeen);
+	for (UStaticMeshComponent* Part : FirstPersonScopeComponents) if (Part) Part->SetHiddenInGame(!bArmsSeen);
 	for (USkeletalMeshComponent* Part : OwnerBodyParts) if (Part) Part->SetHiddenInGame(!bShow);
 	// The body itself: everyone else's, and its shadow (the owner's too).
 	for (int32 i = 0; i < NumBodyOnlyParts && i < BodyParts.Num(); ++i)

@@ -1041,6 +1041,13 @@ private:
 	TArray<FFormKey> ModMenuOptions;
 	// A crafting bench's menu (the same ExamineMenu, in its cooking mode): its recipes by category.
 	bool IsCraftMenu() const;
+	/** The workbench's item in 3D before the camera (CEItemPreview.cpp): local, rebuilt as the item or mod looked at changes. */
+	void TickItemPreview(float DeltaSeconds);
+	void ClearItemPreview();
+	TWeakObjectPtr<AActor> ItemPreview;
+	FFormKey PreviewItem;
+	TArray<FFormKey> PreviewMods;
+	float PreviewYaw = 0.f, PreviewZoom = 1.f, PreviewScale = 1.f;
 	void RefreshCraftMenu(bool bOpening);
 	void CraftMenuFillRecipes(int32 CategoryIndex);
 	void CraftMenuFillRequirements();
