@@ -1879,6 +1879,22 @@ void ACEPlayerController::Tick(float DeltaSeconds)
 		if (!HasAuthority()) TickClientScript();
 		if (Hud)
 		{
+			// The dialogue menu keeps the subtitles; XDI's choices move them by its fSubtitlesX/Y.
+			const bool bDialogue = FrontEnd && FrontEnd->GetScreen() == FCEFrontEnd::EScreen::Dialogue;
+			if (bDialogue != Hud->IsDialogueMode())
+			{
+				FVector2f Offset = FVector2f::ZeroVector;
+				if (bDialogue && FrontEnd->IsXdiDialogue())
+				{
+					if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+					{
+						const TMap<FString, FString> Ini = Scripts->McmSettings(TEXT("XDI"));
+						if (const FString* X = Ini.Find(TEXT("fsubtitlesx:dialoguemenu"))) Offset.X = FCString::Atof(**X);
+						if (const FString* Y = Ini.Find(TEXT("fsubtitlesy:dialoguemenu"))) Offset.Y = FCString::Atof(**Y);
+					}
+				}
+				Hud->SetDialogueMode(bDialogue, Offset);
+			}
 			Hud->Tick(DeltaSeconds, (!FrontEnd || FrontEnd->GetScreen() == FCEFrontEnd::EScreen::None) && !LoadingScreen->IsVisible());
 		}
 	}

@@ -160,6 +160,10 @@ private:
 	/** Extended Dialogue Interface's list (its MCM settings: numbers, hotkeys, dimmed lines said, icons, brackets...). */
 	TSharedRef<SWidget> BuildXdiDialogue();
 	TArray<uint8> DialogueFlags;
+public:
+	/** The dialogue shown is XDI's list (its choices came with flags). */
+	bool IsXdiDialogue() const { return !DialogueFlags.IsEmpty(); }
+private:
 	int32 DialogueSelected = 0;
 	/** Game.ShowSPECIALMenu: the name and the seven S.P.E.C.I.A.L. values (each from 1, 21 points to spend, 10 at most). */
 	TSharedRef<SWidget> BuildSpecial();

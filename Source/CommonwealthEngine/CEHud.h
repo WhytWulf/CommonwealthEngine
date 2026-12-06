@@ -21,6 +21,12 @@ public:
 
 	/** bShown: false while a menu or the loading screen covers the view. */
 	void Tick(float DeltaSeconds, bool bShown);
+	/**
+	 * The dialogue menu's HUD: only the subtitles stay (the game keeps what's said up while a reply is chosen), moved by
+	 * Offset (stage units; XDI's fSubtitlesX/Y through the game's SetSubtitlePosition). Off puts everything back.
+	 */
+	void SetDialogueMode(bool bOn, const FVector2f& Offset = FVector2f::ZeroVector);
+	bool IsDialogueMode() const { return bDialogueMode; }
 	const TSharedPtr<CEUI::FSwfNode>& GetRoot() const { return Root; }
 	/** A line in the top-left messages (Debug.Notification, "X added"): the movie's HUDMessageItem, queued. */
 	void PushMessage(const FString& Text);
@@ -80,6 +86,10 @@ private:
 
 	TArray<FString> PendingMessages;
 	double SubtitleUntil = 0.0;
+	bool bDialogueMode = false;
+	/** What dialogue mode hid (to show again) and where the subtitles were. */
+	TArray<TWeakPtr<CEUI::FSwfNode>> DialogueHidden;
+	FVector2f SubtitleHome = FVector2f::ZeroVector;
 	TArray<FCEQuestNotice> PendingQuests;
 	TArray<CEUI::FSwfNode*> MessageItems;
 	TArray<CEUI::FSwfNode*> ObjectiveItems;

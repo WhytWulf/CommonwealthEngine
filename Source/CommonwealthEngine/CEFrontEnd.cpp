@@ -357,11 +357,12 @@ TSharedRef<SWidget> FCEFrontEnd::BuildXdiDialogue()
 			return false;
 		})
 		[
-			SNew(SBox).HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(0.f, 0.f, 0.f, 120.f)
+			// (Clear of the subtitles below it, which the dialogue menu keeps up.)
+			SNew(SBox).HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(0.f, 0.f, 0.f, 240.f)
 			[
 				SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, bShade ? 0.55f : 0.f)).Padding(12.f)
 				[
-					SNew(SBox).WidthOverride(820.f).MaxDesiredHeight(420.f)
+					SNew(SBox).WidthOverride(820.f).MaxDesiredHeight(380.f)
 					[
 						SNew(SScrollBox) + SScrollBox::Slot()[List]
 					]
@@ -402,7 +403,8 @@ TSharedRef<SWidget> FCEFrontEnd::BuildDialogue()
 			return true;
 		})
 		[
-			SNew(SBox).HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(0.f, 0.f, 0.f, 150.f)
+			// (Clear of the subtitles below, which the dialogue menu keeps up.)
+			SNew(SBox).HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(0.f, 0.f, 0.f, 300.f)
 			[
 				SNew(SVerticalBox)
 				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(4.f)[Choice(3, TEXT("[W]"))]

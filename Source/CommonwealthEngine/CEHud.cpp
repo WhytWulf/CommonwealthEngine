@@ -584,9 +584,9 @@ void FCEHud::Tick(float DeltaSeconds, bool bShown)
 		Viewport = Client;
 		bAdded = true;
 	}
-	const bool bVisible = bShown && CVarHud.GetValueOnGameThread() != 0 && Owner->GetPawn() != nullptr;
+	const bool bVisible = (bShown || bDialogueMode) && CVarHud.GetValueOnGameThread() != 0 && Owner->GetPawn() != nullptr;
 	View->SetVisibility(bVisible ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
-	UpdateNotifications(DeltaSeconds, bVisible);
+	if (!bDialogueMode) UpdateNotifications(DeltaSeconds, bVisible);
 	if (SubtitleUntil > 0.0 && FPlatformTime::Seconds() > SubtitleUntil)
 	{
 		SubtitleUntil = 0.0;
@@ -594,6 +594,7 @@ void FCEHud::Tick(float DeltaSeconds, bool bShown)
 	}
 	if (!bVisible) return;
 	Anchor();
+	if (bDialogueMode) return;
 	UpdateMeters();
 	UpdateAmmo();
 	// Bearing: 0 north (the game's +Y, Unreal's -Y), 90 east.
@@ -660,6 +661,37 @@ TOptional<FString> FCEHud::GetScriptValue(const FString& Path)
 	if (Property.Equals(TEXT("alpha"), ESearchCase::IgnoreCase)) return FString::SanitizeFloat(Node->GetAlpha());
 	if (Property.Equals(TEXT("_alpha"), ESearchCase::IgnoreCase)) return FString::SanitizeFloat(Node->GetAlpha() * 100.f);
 	return {};
+}
+
+void FCEHud::SetDialogueMode(bool bOn, const FVector2f& Offset)
+{
+	if (!Init()) return;
+	FSwfNode* Group = Find(TEXT("BottomCenterGroup_mc"));
+	FSwfNode* Clip = Find(TEXT("BottomCenterGroup_mc.SubtitleText_mc"));
+	if (bOn && !bDialogueMode)
+	{
+		if (Clip) SubtitleHome = Clip->GetPosition();
+		// Everything else shown is hidden, remembered to show again.
+		auto HideOthers = [this](FSwfNode* Parent, FSwfNode* Keep)
+		{
+			if (!Parent) return;
+			for (const TSharedPtr<FSwfNode>& Child : Parent->GetChildren())
+			{
+				if (!Child || Child.Get() == Keep || !Child->IsVisible()) continue;
+				Child->SetVisible(false);
+				DialogueHidden.Add(Child);
+			}
+		};
+		HideOthers(Root.Get(), Group);
+		HideOthers(Group, Clip);
+	}
+	else if (!bOn && bDialogueMode)
+	{
+		for (const TWeakPtr<FSwfNode>& Was : DialogueHidden) if (const TSharedPtr<FSwfNode> N = Was.Pin()) N->SetVisible(true);
+		DialogueHidden.Reset();
+	}
+	if (Clip && (bOn || bDialogueMode)) Clip->SetPosition(SubtitleHome + (bOn ? Offset : FVector2f::ZeroVector));
+	bDialogueMode = bOn;
 }
 
 void FCEHud::HideSubtitle()
