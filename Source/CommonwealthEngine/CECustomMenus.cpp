@@ -738,6 +738,15 @@ void FCECustomMenus::SetKeyHook(const FString& Name, TFunction<bool(const FKey&)
 	if (FMenu* M = Find(Name)) M->KeyHook = MoveTemp(Hook);
 }
 
+bool FCECustomMenus::PressKey(const FKey& Key)
+{
+	for (int32 i = Menus.Num() - 1; i >= 0; --i)
+	{
+		if (Menus[i]->KeyHook) return Menus[i]->KeyHook(Key);
+	}
+	return false;
+}
+
 void FCECustomMenus::SetOnClose(const FString& Name, TFunction<void()> OnClose)
 {
 	if (FMenu* M = Find(Name)) M->OnClose = MoveTemp(OnClose);

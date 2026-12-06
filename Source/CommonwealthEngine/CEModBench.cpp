@@ -141,7 +141,7 @@ void ACEPlayerController::SendModBench()
 		}
 	}
 	Scripts->SetConditionItemKeywords({});
-	ClientShowModBench(ModBenchSession, ModBenchType, Stock, Locked, Needs);
+	ClientShowModBench(ModBenchSession, ModBenchType, Stock, Locked, Needs, !ModBenchWorkbench.IsNull());
 }
 
 void ACEPlayerController::ServerCraftMod_Implementation(int32 Session, FCEFormRef ItemRef, FCEFormRef ModRef)
@@ -233,6 +233,30 @@ bool ACEPlayerController::PayBenchComponents(ACECharacter& Me, const TArray<TPai
 	return true;
 }
 
+void ACEPlayerController::ServerStoreAllJunk_Implementation(int32 Session)
+{
+	const TSharedPtr<const FCEGameData> Data = ModBenchData(*this);
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+	if (!Data || !Scripts || !Me || Session != ModBenchSession || Session == 0 || ModBenchWorkbench.IsNull()) return;
+	if (!ModBenchReference.IsNull() && FVector::Dist(Me->GetActorLocation(), ModBenchWhere) > ModBenchReach) { ClientNotification(TEXT("Too far from the workbench")); return; }
+	// Every piece of junk the player carries goes into the settlement's workbench.
+	TMap<FFormKey, int32>& Bench = Scripts->ReferenceContents(ModBenchWorkbench);
+	int32 Stored = 0;
+	for (const TPair<FFormKey, int32>& C : CarriedStock(*Me))
+	{
+		FItemRecordInfo Info;
+		if (!CEWorld::ReadItem(*Data, C.Key, Info) || Info.Kind != EItemKind::Junk) continue;
+		const int32 Removed = Me->RemoveItem(C.Key, C.Value);
+		if (Removed <= 0) continue;
+		Bench.FindOrAdd(C.Key) += Removed;
+		Stored += Removed;
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("Workbench: %s stored %d junk in %s"), *GetName(), Stored, *ModBenchWorkbench.ToString());
+	if (Stored > 0) ClientNotification(FString::Printf(TEXT("%d junk stored in the workshop"), Stored));
+	SendModBench();
+}
+
 void ACEPlayerController::ServerEndModBench_Implementation(int32 Session)
 {
 	if (Session != ModBenchSession || Session == 0) return;
@@ -260,8 +284,9 @@ void ACEPlayerController::modbench(int32 bArmor)
 
 // ------------------------------------------------------------------------------------------------ client: the menu
 
-void ACEPlayerController::ClientShowModBench_Implementation(int32 Session, uint8 Bench, const TArray<FCEInventoryItem>& Stock, const TArray<FCEFormRef>& Locked, const TArray<FString>& LockedNeeds)
+void ACEPlayerController::ClientShowModBench_Implementation(int32 Session, uint8 Bench, const TArray<FCEInventoryItem>& Stock, const TArray<FCEFormRef>& Locked, const TArray<FString>& LockedNeeds, bool bCanStoreJunk)
 {
+	bModBenchCanStoreJunk = bCanStoreJunk;
 	if (Session == 0) { CloseModMenu(false); return; }
 	const bool bNew = Session != ShownModBench;
 	ShownModBench = Session;
@@ -353,6 +378,12 @@ void ACEPlayerController::OpenModMenu()
 	{
 		Method(Build, [Soon](FVm&, const FValue&, TArrayView<const FValue>) { Soon([](ACEPlayerController& PC) { if (PC.IsCraftMenu()) PC.CraftMenuBuild(); else PC.ModMenuBuild(); }); return FValue::Undefined(); });
 	}
+	// Store All Junk (the menu's alternate button, R).
+	Method(TEXT("OnAlternateButton"), [Weak](FVm&, const FValue&, TArrayView<const FValue>)
+	{
+		if (Weak.IsValid() && Weak->bModBenchCanStoreJunk && !Weak->IsCraftMenu()) Weak->ServerStoreAllJunk(Weak->ShownModBench);
+		return FValue::Undefined();
+	});
 	Method(TEXT("HideMenu"), [Soon](FVm&, const FValue&, TArrayView<const FValue>) { Soon([](ACEPlayerController& PC) { PC.CloseModMenu(true); }); return FValue::Undefined(); });
 	Method(TEXT("PlaySound"), [Weak, Arg](FVm& V, const FValue&, TArrayView<const FValue> Args)
 	{
@@ -373,7 +404,7 @@ void ACEPlayerController::OpenModMenu()
 		return FValue::Undefined();
 	});
 	for (const TCHAR* Quiet : { TEXT("ShowItem"), TEXT("RemoveHighlight"), TEXT("SendTutorialEvent"), TEXT("ZoomIn"), TEXT("ZoomOut"),
-		TEXT("StartRotate"), TEXT("EndRotate"), TEXT("SetName"), TEXT("ScrapItem"), TEXT("ToggleItemEquipped"), TEXT("OnBuildFailed"), TEXT("OnAlternateButton"),
+		TEXT("StartRotate"), TEXT("EndRotate"), TEXT("SetName"), TEXT("ScrapItem"), TEXT("ToggleItemEquipped"), TEXT("OnBuildFailed"),
 		TEXT("StartItemSelection"), TEXT("RepairSelectedItem"), TEXT("SetItemSelectValuesForComponents"), TEXT("ItemSelect"), TEXT("onAcceptPress"), TEXT("onCancelPress") })
 	{
 		Method(Quiet, [](FVm&, const FValue&, TArrayView<const FValue>) { return FValue::Undefined(); });
@@ -405,6 +436,11 @@ void ACEPlayerController::OpenModMenu()
 			Player->KeyUp(Code, Code, false, false, false);
 			return true;
 		}
+		if (Key == EKeys::R)
+		{
+			if (PC->bModBenchCanStoreJunk && !PC->IsCraftMenu()) PC->ServerStoreAllJunk(PC->ShownModBench);
+			return true;
+		}
 		const TCHAR* Event = Key == EKeys::Tab || Key == EKeys::Escape ? TEXT("Cancel") : nullptr;
 		if (!Event) return Key == EKeys::A || Key == EKeys::D; // (rotating the item: there's none shown)
 		FVm& V = Player->GetVm();
@@ -420,6 +456,21 @@ void ACEPlayerController::OpenModMenu()
 		Weak->ServerEndModBench(Weak->ShownModBench);
 		Weak->ShownModBench = 0;
 	});
+	// Keyboard and mouse (PlatformChangeEvent.PLATFORM_PC_KB_MOUSE): its button hints show PC keys, not a pad's.
+	{
+		const FValue Args[] = { FValue::Int(0), FValue::Bool(false) };
+		Vm.CallMethod(Menu, TEXT("SetPlatform"), Args, true);
+		Vm.ReportError(TEXT("workbench SetPlatform"));
+	}
+	// In a settlement the game offers Store All Junk on the alternate button.
+	if (!IsCraftMenu())
+	{
+		const TSharedPtr<const FCEGameData> D = ModBenchData(*this);
+		Vm.Set(Menu, TEXT("alternateButtonText"), FValue::String(D ? D->Translate(TEXT("$StoreAllJunk")) : FString(TEXT("STORE ALL JUNK"))));
+		Vm.Set(Menu, TEXT("alternateTextEnabled"), FValue::Bool(bModBenchCanStoreJunk));
+		// (No scrapping here - that's workshop mode's; R is Store All Junk.)
+		Vm.Set(Menu, TEXT("showScrapButton"), FValue::Bool(false));
+	}
 	// The menu registers its lists itself (vanilla: when the game asks it to).
 	Vm.CallMethod(Menu, TEXT("RegisterComponents"), {}, true);
 	Vm.ReportError(TEXT("workbench RegisterComponents"));

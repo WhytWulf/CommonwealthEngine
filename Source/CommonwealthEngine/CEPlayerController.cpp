@@ -26,6 +26,7 @@
 #include "CELoadingScreen.h"
 #include "CEFrontEnd.h"
 #include "CECustomMenus.h"
+#include "CEUI/As3Player.h"
 #include "CEHud.h"
 #include "CEUI/SwfInstance.h"
 #include "CEUI/SwfLibrary.h"
@@ -1382,6 +1383,11 @@ void ACEPlayerController::uitree(const FString& Which, const FString& Path, int3
 		if (const TSharedPtr<const CEUI::FSwfMovie> Movie = Library ? Library->Load(Which.Mid(6)) : nullptr) Root = CEUI::FSwfNode::Create(Movie, 0);
 	}
 	else if (Which.Equals(TEXT("container"), ESearchCase::IgnoreCase)) Root = FrontEnd ? FrontEnd->GetContainerRoot() : nullptr;
+	else if (Which.StartsWith(TEXT("custom:")))
+	{
+		// An open custom (Flash) menu's stage, by name: "custom:ExamineMenu".
+		if (CEUI::As3::FMoviePlayer* Movie = CustomMenus ? CustomMenus->GetPlayer(Which.Mid(7)) : nullptr) Root = Movie->GetStageNode();
+	}
 	else Root = Which.Equals(TEXT("hud"), ESearchCase::IgnoreCase) ? (Hud ? Hud->GetRoot() : nullptr) : (FrontEnd ? FrontEnd->GetPipBoyRoot() : nullptr);
 	// "classes": the movie's linkage class names.
 	if (Root && Path.Equals(TEXT("classes"), ESearchCase::IgnoreCase))

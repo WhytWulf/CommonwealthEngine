@@ -724,6 +724,9 @@ const TMap<FString, FString>& FCEGameData::GetTranslations() const
 	const FString Suffix = FString::Printf(TEXT("_%s.txt"), *Language.ToLower());
 	TArray<FString> Paths = Vfs.FindPaths(TEXT("interface/translations/"), Suffix);
 	Paths.Sort();
+	// The game's own interface strings first (interface/translate_en.txt: $StoreAllJunk and the rest), mods' after.
+	const FString Own = FString::Printf(TEXT("interface/translate%s"), *Suffix);
+	if (Vfs.Exists(Own)) Paths.Insert(Own, 0);
 	for (const FString& Path : Paths)
 	{
 		TArray64<uint8> Bytes;

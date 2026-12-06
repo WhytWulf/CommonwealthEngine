@@ -44,6 +44,8 @@ public:
 	 *  (true: handled), and what to do when it closes (however it's closed). */
 	CEUI::As3::FMoviePlayer* GetPlayer(const FString& Name) const;
 	void SetKeyHook(const FString& Name, TFunction<bool(const FKey&)> Hook);
+	/** A key pressed in the newest open menu with a key hook (as the keyboard would; debug scripts). */
+	bool PressKey(const FKey& Key);
 	void SetOnClose(const FString& Name, TFunction<void()> OnClose);
 
 	struct FMenu;

@@ -315,7 +315,10 @@ public:
 	/** Server -> client: a workbench's menu (an id per opening; 0 closes it): its type (WBDT), the components its
 	 *  settlement's workbench holds, and the mods the player can't make yet with what each needs (perks). */
 	UFUNCTION(Client, Reliable)
-	void ClientShowModBench(int32 Session, uint8 Bench, const TArray<FCEInventoryItem>& Stock, const TArray<FCEFormRef>& Locked, const TArray<FString>& LockedNeeds);
+	void ClientShowModBench(int32 Session, uint8 Bench, const TArray<FCEInventoryItem>& Stock, const TArray<FCEFormRef>& Locked, const TArray<FString>& LockedNeeds, bool bCanStoreJunk);
+	/** Client -> server: the open workbench's Store All Junk (R): the player's junk into its settlement's workbench. */
+	UFUNCTION(Server, Reliable)
+	void ServerStoreAllJunk(int32 Session);
 	/** Client -> server: fit Mod to the player's Item (made from its recipe, or its loose mod used). */
 	UFUNCTION(Server, Reliable)
 	void ServerCraftMod(int32 Session, FCEFormRef Item, FCEFormRef Mod);
@@ -1018,6 +1021,8 @@ private:
 	int32 ShownModBench = 0;
 	uint8 ShownModBenchType = 0;
 	TMap<FFormKey, int32> ModBenchStock;
+	/** The open bench stands in a settlement: Store All Junk is offered. */
+	bool bModBenchCanStoreJunk = false;
 	TMap<FFormKey, FString> ModBenchLocked;
 	TArray<FFormKey> ModMenuItems;
 	int32 ModMenuItem = INDEX_NONE, ModMenuSlot = INDEX_NONE, ModMenuMod = INDEX_NONE;

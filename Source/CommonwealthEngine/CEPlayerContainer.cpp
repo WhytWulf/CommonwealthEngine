@@ -2,6 +2,7 @@
 // Searching corpses, the server's side: what the player has open, what's in it, taking and storing.
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEPlayerController.h"
+#include "CECustomMenus.h"
 #include "CEWorld/CEAudio.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/ScopeExit.h"
@@ -443,7 +444,9 @@ void ACEPlayerController::lookatref(const FString& Reference, float Up)
 
 void ACEPlayerController::menukey(const FString& Key)
 {
-	if (FrontEnd && !FrontEnd->MenuKey(FKey(*Key))) UE_LOG(LogCommonwealth, Log, TEXT("menukey: %s not taken"), *Key);
+	if (FrontEnd && FrontEnd->MenuKey(FKey(*Key))) return;
+	if (CustomMenus && CustomMenus->PressKey(FKey(*Key))) return;
+	UE_LOG(LogCommonwealth, Log, TEXT("menukey: %s not taken"), *Key);
 }
 
 void ACEPlayerController::bonetree(const FString& Reference)
