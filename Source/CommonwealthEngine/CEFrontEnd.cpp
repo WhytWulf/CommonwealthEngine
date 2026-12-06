@@ -281,11 +281,18 @@ void FCEFrontEnd::StopMenuMovie()
 	}
 }
 
-void FCEFrontEnd::ShowDialogueChoices(int32 Id, const TArray<FString>& Prompts)
+void FCEFrontEnd::ShowDialogueChoices(int32 Id, const TArray<FString>& Prompts, const TArray<uint8>& Flags)
 {
 	DialogueId = Id;
 	DialoguePrompts = Prompts;
-	DialoguePrompts.SetNum(4);
+	DialogueFlags = Flags;
+	DialogueSelected = 0;
+	const bool bList = Flags.Num() == Prompts.Num() && Flags.ContainsByPredicate([](uint8 F) { return (F & 0x4) != 0; });
+	if (!bList)
+	{
+		DialogueFlags.Reset();
+		DialoguePrompts.SetNum(4);
+	}
 	Show(EScreen::Dialogue);
 }
 
@@ -299,8 +306,73 @@ void FCEFrontEnd::ChooseDialogue(int32 Choice)
 	if (Owner.IsValid()) Owner->ServerMessageBoxChosen(Id, Choice);
 }
 
+TSharedRef<SWidget> FCEFrontEnd::BuildXdiDialogue()
+{
+	// XDI's settings (its defaults, the player's changes).
+	UCEScriptSubsystem* Scripts = Owner.IsValid() ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	TMap<FString, FString> Ini;
+	if (Scripts) Ini = Scripts->McmSettings(TEXT("XDI"));
+	auto Flag = [&Ini](const TCHAR* Key, bool Default) { const FString* V = Ini.Find(FString(Key).ToLower() + TEXT(":dialoguemenu")); return V && !V->IsEmpty() ? FCString::Atoi(**V) != 0 : Default; };
+	const bool bWrap = Flag(TEXT("bWrapText"), true), bDim = Flag(TEXT("bDimSpokenOptions"), true), bIcons = Flag(TEXT("bShowIcons"), true);
+	const bool bQuestion = Flag(TEXT("bShowQuestionIcon"), true), bNumbers = Flag(TEXT("bShowOptionNumbers"), false), bHotkeys = Flag(TEXT("bEnableOptionHotkeys"), true);
+	const bool bBrackets = Flag(TEXT("bShowBrackets"), true), bShade = Flag(TEXT("bShowShadedBackground"), true);
+	TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
+	for (int32 i = 0; i < DialoguePrompts.Num(); ++i)
+	{
+		const uint8 F = DialogueFlags.IsValidIndex(i) ? DialogueFlags[i] : 0;
+		FString Text = DialoguePrompts[i];
+		// Without brackets: a "[Persuade]" or "[STR 6+]" tag in front goes.
+		if (!bBrackets) { while (Text.StartsWith(TEXT("[")) && Text.Contains(TEXT("]"))) { Text = Text.Mid(Text.Find(TEXT("]")) + 1).TrimStart(); } }
+		if (bNumbers) Text = FString::Printf(TEXT("%d. %s"), i + 1, *Text);
+		const bool bSaid = bDim && (F & 0x1);
+		// The game's categories, coloured: positive, negative, neutral, question.
+		static const FLinearColor CategoryColours[4] = { FLinearColor(0.35f, 0.8f, 0.35f), FLinearColor(0.85f, 0.3f, 0.25f), FLinearColor(0.6f, 0.6f, 0.6f), FLinearColor(0.35f, 0.6f, 0.95f) };
+		TSharedRef<SHorizontalBox> Row = SNew(SHorizontalBox);
+		if (bIcons) Row->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 8.f, 0.f)
+			[SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(CategoryColours[(F >> 4) & 3]).Padding(FMargin(3.f, 7.f))];
+		Row->AddSlot().FillWidth(1.f).VAlign(VAlign_Center)
+		[
+			SNew(STextBlock).Text(FText::FromString(Text)).Font(Font(16)).AutoWrapText(bWrap).OverflowPolicy(bWrap ? ETextOverflowPolicy::Clip : ETextOverflowPolicy::Ellipsis)
+			.ColorAndOpacity_Lambda([this, i, bSaid] { return FSlateColor(i == DialogueSelected ? FLinearColor(1.f, 0.85f, 0.4f) : bSaid ? FLinearColor(0.5f, 0.5f, 0.5f) : FLinearColor::White); })
+		];
+		if (bQuestion && (F & 0x2)) Row->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(8.f, 0.f, 0.f, 0.f)
+			[SNew(STextBlock).Text(FText::FromString(TEXT("?"))).Font(Font(16, "Bold")).ColorAndOpacity(FLinearColor(0.35f, 0.6f, 0.95f))];
+		List->AddSlot().AutoHeight().Padding(2.f)
+		[
+			SNew(SButton).ButtonColorAndOpacity(FLinearColor::Transparent).ContentPadding(FMargin(10.f, 4.f))
+			.OnHovered_Lambda([this, i] { if (DialogueSelected != i) { DialogueSelected = i; PlayUISound(TEXT("UIMenuFocus")); } })
+			.OnClicked_Lambda([this, i] { ChooseDialogue(i); return FReply::Handled(); })
+			[Row]
+		];
+	}
+	return SNew(FrontEndMovie::SKeyCatcher, [this, bHotkeys](const FKey& Key)
+		{
+			const int32 Count = DialoguePrompts.Num();
+			if (Count == 0) return false;
+			if (Key == EKeys::W || Key == EKeys::Up) { DialogueSelected = (DialogueSelected + Count - 1) % Count; PlayUISound(TEXT("UIMenuFocus")); return true; }
+			if (Key == EKeys::S || Key == EKeys::Down) { DialogueSelected = (DialogueSelected + 1) % Count; PlayUISound(TEXT("UIMenuFocus")); return true; }
+			if (Key == EKeys::E || Key == EKeys::Enter) { ChooseDialogue(DialogueSelected); return true; }
+			static const FKey Numbers[9] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine };
+			for (int32 n = 0; n < 9 && bHotkeys; ++n) if (Key == Numbers[n] && n < Count) { ChooseDialogue(n); return true; }
+			return false;
+		})
+		[
+			SNew(SBox).HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(0.f, 0.f, 0.f, 120.f)
+			[
+				SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, bShade ? 0.55f : 0.f)).Padding(12.f)
+				[
+					SNew(SBox).WidthOverride(820.f).MaxDesiredHeight(420.f)
+					[
+						SNew(SScrollBox) + SScrollBox::Slot()[List]
+					]
+				]
+			]
+		];
+}
+
 TSharedRef<SWidget> FCEFrontEnd::BuildDialogue()
 {
+	if (!DialogueFlags.IsEmpty()) return BuildXdiDialogue();
 	// As the game lays them out: question up, negative left, neutral right, positive down.
 	auto Choice = [this](int32 Index, const TCHAR* Key) -> TSharedRef<SWidget>
 	{

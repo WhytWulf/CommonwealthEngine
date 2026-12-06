@@ -90,6 +90,8 @@ struct CEDATA_API FSceneRecord
 	TArray<FPhase> Phases;
 	TArray<FActor> Actors;
 	TArray<FAction> Actions;
+	/** KWDA (XDI's keyword marks a scene whose player topics hold any number of choices). */
+	TArray<FFormKey> Keywords;
 };
 
 /** A dialogue response (INFO): conditions for saying it, its lines (each a voice file and subtitle), and what it does. */

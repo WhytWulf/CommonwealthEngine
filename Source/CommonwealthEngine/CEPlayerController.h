@@ -145,7 +145,7 @@ public:
 	TSharedPtr<class SCEFloatingSubtitles> FloatingSubtitles;
 	/** Server -> client: the player's dialogue choices (the pick goes back with ServerMessageBoxChosen). */
 	UFUNCTION(Client, Reliable)
-	void ClientDialogueChoices(int32 Id, const TArray<FString>& Prompts);
+	void ClientDialogueChoices(int32 Id, const TArray<FString>& Prompts, const TArray<uint8>& Flags);
 	/** Debug: picks a dialogue choice (0 positive, 1 negative, 2 neutral, 3 question). */
 	UFUNCTION(Exec)
 	void dialoguepick(int32 Choice);

@@ -147,7 +147,8 @@ public:
 	 *  false returned, if it can't play). */
 	bool PlayMovie(const FString& Name, TFunction<void()> OnDone);
 	/** The player's dialogue choices (positive, negative, neutral, question; empty ones not offered). */
-	void ShowDialogueChoices(int32 Id, const TArray<FString>& Prompts);
+	/** Flags (see UCEScriptSubsystem::ShowDialogueChoices): with XDI's, a list of any length instead of the four. */
+	void ShowDialogueChoices(int32 Id, const TArray<FString>& Prompts, const TArray<uint8>& Flags = {});
 	void ChooseDialogue(int32 Choice);
 	void SkipMovie();
 private:
@@ -156,6 +157,10 @@ private:
 	void StopMenuMovie();
 	TWeakObjectPtr<class UCEMovie> FullMovie;
 	TSharedRef<SWidget> BuildDialogue();
+	/** Extended Dialogue Interface's list (its MCM settings: numbers, hotkeys, dimmed lines said, icons, brackets...). */
+	TSharedRef<SWidget> BuildXdiDialogue();
+	TArray<uint8> DialogueFlags;
+	int32 DialogueSelected = 0;
 	/** Game.ShowSPECIALMenu: the name and the seven S.P.E.C.I.A.L. values (each from 1, 21 points to spend, 10 at most). */
 	TSharedRef<SWidget> BuildSpecial();
 	TArray<int32> SpecialValues;

@@ -43,6 +43,10 @@ struct FCESceneRun
 	TArray<FActionState> Actions;
 	/** The player's last choice (0 positive, 1 negative, 2 neutral, 3 question), for NPC response actions. */
 	int32 LastChoice = 0;
+	/** XDI: the chosen line's row in its topic, and where the next line's row starts (the NPC rows it answers with). */
+	int32 LastChoiceRow = -1, LastChoiceRowEnd = -1;
+	/** A line's scene link into this scene: the phase it goes on to when the one running is done (-1: the next). */
+	int32 JumpToPhase = -1;
 	double PhaseStartedAt = 0.0;
 	bool bEnded = false;
 	/** Started but waiting for its actors (it begins once they're all here). */
@@ -366,6 +370,11 @@ void UCEScriptSubsystem::StartAction(const TSharedPtr<FCESceneRun>& Run, int32 I
 		break;
 	case EAction::PlayerDialogue:
 	{
+		if (IsXdiScene(Run->Record))
+		{
+			StartXdiChoices(Run, Index, Actor, Done);
+			break;
+		}
 		// The player's choices: each topic's first response that holds, its prompt shown.
 		TArray<FString> Prompts;
 		TArray<FFormKey> Infos;
@@ -392,6 +401,7 @@ void UCEScriptSubsystem::StartAction(const TSharedPtr<FCESceneRun>& Run, int32 I
 			if (!R || R->bEnded) return;
 			if (!Infos.IsValidIndex(Choice) || Infos[Choice].IsNull()) Choice = Infos.IndexOfByPredicate([](const FFormKey& K) { return !K.IsNull(); });
 			R->LastChoice = Choice;
+			R->LastChoiceRow = R->LastChoiceRowEnd = -1;
 			const FSceneRecord::FAction& Act = R->Record.Actions[Index];
 			if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s: player chose %d"), *R->Record.EditorId, Choice);
 			const FFormKey Answer = Act.NpcTopics[Choice];
@@ -402,7 +412,7 @@ void UCEScriptSubsystem::StartAction(const TSharedPtr<FCESceneRun>& Run, int32 I
 				else SayTopic(Actor, Answer, Quest, false, Done);
 			});
 		};
-		if (!ShowDialogueChoices || !ShowDialogueChoices(Prompts, Chosen)) Chosen(0);
+		if (!ShowDialogueChoices || !ShowDialogueChoices(Prompts, {}, Chosen)) Chosen(0);
 		break;
 	}
 	case EAction::NpcResponseDialogue:
@@ -414,6 +424,14 @@ void UCEScriptSubsystem::StartAction(const TSharedPtr<FCESceneRun>& Run, int32 I
 			break;
 		}
 		St.bBusy = true;
+		// XDI: the answer on the chosen line's row.
+		if (Run->LastChoiceRow >= 0)
+		{
+			const FFormKey Answer = PickRowInfo(Topic, Run->LastChoiceRow, Run->LastChoiceRowEnd, Actor, Run->Record.Quest);
+			if (Answer.IsNull()) Done();
+			else SayInfo(Actor, Answer, Run->Record.Quest, false, Done);
+			break;
+		}
 		SayTopic(Actor, Topic, Run->Record.Quest, false, Done);
 		break;
 	}
@@ -503,8 +521,137 @@ void UCEScriptSubsystem::TickScenes()
 		RunPhaseFragment(*Run, Phase, 1);
 		if (P.StageOnCompletion >= 0) SetQuestStage(S.Quest, P.StageOnCompletion);
 		if (Run->bEnded || Run->Phase != Phase) continue;
-		EnterPhase(Run, Phase + 1);
+		const int32 Next = Run->JumpToPhase >= 0 ? Run->JumpToPhase : Phase + 1;
+		Run->JumpToPhase = -1;
+		EnterPhase(Run, Next);
 	}
+}
+
+bool UCEScriptSubsystem::InfoHolds(const FFormKey& Info, const FFormKey& Speaker, const FFormKey& Quest, bool bUnknownHolds, const FFormKey& Target)
+{
+	TGuardValue<FFormKey> TargetGuard(ConditionTarget, Target.IsNull() ? ConditionTarget : Target);
+	const FDialogueInfo* I = DialogueInfo(Info);
+	if (!I || I->Responses.IsEmpty() && I->Shared.IsNull() && I->Prompt.IsEmpty()) return false;
+	// Said once already, or too lately to say again.
+	if (const double* Said = State ? State->InfosSaid.Find(Info) : nullptr)
+	{
+		if ((I->Flags & FDialogueInfo::SayOnce) || (I->ResetHours > 0.f && VM && VM->GetGameHours() < *Said + I->ResetHours)) return false;
+	}
+	if (!ScriptConditions(I->Conditions, Speaker, Quest, bUnknownHolds)) return false;
+	// In an info group (GNAM): the group's conditions hold for all of it.
+	if (const FDialogueInfo* Group = I->Group.IsNull() ? nullptr : DialogueInfo(I->Group); Group && !ScriptConditions(Group->Conditions, Speaker, Quest, bUnknownHolds)) return false;
+	return true;
+}
+
+bool UCEScriptSubsystem::IsXdiScene(const FSceneRecord& Scene) const
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	return Data && Data->HasF4sePlugin(TEXT("XDI.dll")) && Scene.Keywords.Contains(FFormKey(FName(TEXT("XDI.esm")), 0x800));
+}
+
+FFormKey UCEScriptSubsystem::PickRowInfo(const FFormKey& Topic, int32 Row, int32 RowEnd, const FFormKey& Speaker, const FFormKey& Quest)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data || Topic.IsNull() || Row < 0) return FFormKey();
+	const TConstArrayView<FFormKey> Rows = Data->GetDatabase().GetTopicInfos(Topic);
+	// The first that holds from the line's row up to the next line's (a speech check's success, then its failure).
+	const int32 End = RowEnd > Row ? FMath::Min(RowEnd, Rows.Num()) : Rows.Num();
+	for (int32 r = Row; r < End; ++r) if (InfoHolds(Rows[r], Speaker, Quest, true, PlayerReference())) return Rows[r];
+	return FFormKey();
+}
+
+void UCEScriptSubsystem::StartXdiChoices(const TSharedPtr<FCESceneRun>& Run, int32 Index, const FFormKey& Actor, TFunction<void()> Done)
+{
+	// Extended Dialogue Interface: every line of every category's player topic that holds is a choice, in their
+	// order; a blank line only keeps rows lined up with the NPC's answers (row for row in the matching topic).
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	const FSceneRecord::FAction& A = Run->Record.Actions[Index];
+	struct FOption { int32 Category = 0, Row = 0, RowEnd = -1; FFormKey Info; };
+	TArray<FOption> Options;
+	TArray<FString> Prompts;
+	TArray<uint8> Flags;
+	for (int32 c = 0; c < 4 && Data; ++c)
+	{
+		const TConstArrayView<FFormKey> Rows = Data->GetDatabase().GetTopicInfos(A.PlayerTopics[c]);
+		auto IsBlank = [this](const FFormKey& Info)
+		{
+			const FDialogueInfo* I = DialogueInfo(Info);
+			return !I || (I->Prompt.IsEmpty() && I->Responses.IsEmpty() && I->Shared.IsNull());
+		};
+		for (int32 r = 0; r < Rows.Num(); ++r)
+		{
+			if (IsBlank(Rows[r]) || !InfoHolds(Rows[r], PlayerReference(), Run->Record.Quest, true)) continue;
+			FOption O;
+			O.Category = c;
+			O.Row = r;
+			for (int32 n = r + 1; n < Rows.Num() && O.RowEnd < 0; ++n) if (!IsBlank(Rows[n])) O.RowEnd = n;
+			O.Info = Rows[r];
+			FString Prompt = InfoPrompt(O.Info);
+			if (Prompt.IsEmpty()) Prompt = TEXT("...");
+			// Flags: said before; its answer leads back into this scene (a question to come back from); the category.
+			uint8 F = 0x4 | uint8(c << 4);
+			if (State && State->InfosSaid.Contains(O.Info)) F |= 0x1;
+			const FFormKey Answer = PickRowInfo(A.NpcTopics[c], r, O.RowEnd, Actor, Run->Record.Quest);
+			for (const FFormKey& Linked : { O.Info, Answer })
+			{
+				const FDialogueInfo* L = Linked.IsNull() ? nullptr : DialogueInfo(Linked);
+				if (L && L->StartScene == Run->Scene && ScenePhaseIndex(Run->Record, L->StartScenePhase) <= Run->Phase) F |= 0x2;
+			}
+			Options.Add(O);
+			Prompts.Add(MoveTemp(Prompt));
+			Flags.Add(F);
+		}
+	}
+	FCESceneRun::FActionState& St = Run->Actions[Index];
+	if (Options.IsEmpty())
+	{
+		St.bDone = true;
+		return;
+	}
+	if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s: XDI, %d choices"), *Run->Record.EditorId, Options.Num());
+	St.bBusy = true;
+	const TWeakPtr<FCESceneRun> Weak = Run;
+	auto Chosen = [this, Weak, Index, Options, Actor, Done](int32 Choice)
+	{
+		const TSharedPtr<FCESceneRun> R = Weak.Pin();
+		if (!R || R->bEnded) return;
+		const FOption O = Options[FMath::Clamp(Choice, 0, Options.Num() - 1)];
+		R->LastChoice = O.Category;
+		R->LastChoiceRow = O.Row;
+		R->LastChoiceRowEnd = O.RowEnd;
+		const FFormKey Quest = R->Record.Quest;
+		const FFormKey Answer = PickRowInfo(R->Record.Actions[Index].NpcTopics[O.Category], O.Row, O.RowEnd, Actor, Quest);
+		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s: player chose %s (category %d, row %d), answered by %s"), *R->Record.EditorId, *O.Info.ToString(), O.Category, O.Row, *Answer.ToString());
+		SayInfo(PlayerReference(), O.Info, Quest, false, [this, Answer, Actor, Quest, Done]()
+		{
+			if (Answer.IsNull() || Actor.IsNull()) Done();
+			else SayInfo(Actor, Answer, Quest, false, Done);
+		});
+	};
+	if (!ShowDialogueChoices || !ShowDialogueChoices(Prompts, Flags, Chosen)) Chosen(0);
+}
+
+void UCEScriptSubsystem::FollowSceneLink(const FFormKey& Scene, const FString& PhaseName)
+{
+	// Into a scene running (a branch of the conversation): it goes on to that phase once the one it's in is done.
+	if (const TSharedPtr<FCESceneRun>* Running = SceneRuns.Find(Scene); Running && !(*Running)->bEnded && !(*Running)->bWaiting)
+	{
+		(*Running)->JumpToPhase = ScenePhaseIndex((*Running)->Record, PhaseName);
+		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s: on to phase %d (%s)"), *(*Running)->Record.EditorId, (*Running)->JumpToPhase, *PhaseName);
+		return;
+	}
+	int32 Phase = 0;
+	FRecordData R;
+	FSceneRecord Record;
+	if (!PhaseName.IsEmpty() && ReadRecord(Scene, R) && CEData::DecodeScene(R, Record)) Phase = ScenePhaseIndex(Record, PhaseName);
+	StartScene(Scene, Phase);
+}
+
+int32 UCEScriptSubsystem::ScenePhaseIndex(const FSceneRecord& Scene, const FString& Name)
+{
+	if (Name.IsEmpty()) return 0;
+	const int32 Found = Scene.Phases.IndexOfByPredicate([&Name](const FSceneRecord::FPhase& P) { return P.Name.Equals(Name, ESearchCase::IgnoreCase); });
+	return Found == INDEX_NONE ? 0 : Found;
 }
 
 FFormKey UCEScriptSubsystem::PickInfo(const FFormKey& Topic, const FFormKey& Speaker, const FFormKey& Quest, bool bUnknownHolds,
@@ -525,16 +672,8 @@ FFormKey UCEScriptSubsystem::PickInfo(const FFormKey& Topic, const FFormKey& Spe
 	bool bRandom = false;
 	for (const FFormKey& Info : Data->GetDatabase().GetTopicInfos(Topic))
 	{
+		if (!InfoHolds(Info, Speaker, Quest, bUnknownHolds)) continue;
 		const FDialogueInfo* I = DialogueInfo(Info);
-		if (!I || I->Responses.IsEmpty() && I->Shared.IsNull() && I->Prompt.IsEmpty()) continue;
-		// Said once already, or too lately to say again.
-		if (const double* Said = State ? State->InfosSaid.Find(Info) : nullptr)
-		{
-			if ((I->Flags & FDialogueInfo::SayOnce) || (I->ResetHours > 0.f && VM && VM->GetGameHours() < *Said + I->ResetHours)) continue;
-		}
-		if (!ScriptConditions(I->Conditions, Speaker, Quest, bUnknownHolds)) continue;
-		// In an info group (GNAM): the group's conditions hold for all of it.
-		if (const FDialogueInfo* Group = I->Group.IsNull() ? nullptr : DialogueInfo(I->Group); Group && !ScriptConditions(Group->Conditions, Speaker, Quest, bUnknownHolds)) continue;
 		if (I->Flags & FDialogueInfo::Random)
 		{
 			bRandom = true;
@@ -940,7 +1079,7 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 	{
 		RunInfoFragment(1);
 		if (Copy.StageOnEnd > 0) SetQuestStage(Quest, Copy.StageOnEnd);
-		if (!Copy.StartScene.IsNull()) StartScene(Copy.StartScene, 0);
+		if (!Copy.StartScene.IsNull()) FollowSceneLink(Copy.StartScene, Copy.StartScenePhase);
 		if (OnDone) OnDone();
 	};
 	if (Said.IsEmpty())

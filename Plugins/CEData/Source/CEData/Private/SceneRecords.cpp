@@ -53,6 +53,11 @@ bool CEData::DecodeScene(const FRecordData& R, FSceneRecord& Out)
 		}
 		Flush(i);
 		if (Tag == MakeTag("EDID")) { Out.EditorId = ScnText(B); continue; }
+		if (Tag == MakeTag("KWDA"))
+		{
+			for (int32 k = 0; k + 4 <= B.Num(); k += 4) if (const uint32 Id = ScnGet<uint32>(B, k)) Out.Keywords.Add(R.ResolveFormId(Id));
+			continue;
+		}
 		if (Section == ESection::Header && Tag == MakeTag("FNAM")) { Out.Flags = ScnGet<uint32>(B, 0); continue; }
 		if (Tag == MakeTag("HNAM"))
 		{

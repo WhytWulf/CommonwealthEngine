@@ -1642,11 +1642,11 @@ void ACEPlayerController::HideSubtitle()
 	if (Hud) Hud->HideSubtitle();
 }
 
-void ACEPlayerController::ClientDialogueChoices_Implementation(int32 Id, const TArray<FString>& Prompts)
+void ACEPlayerController::ClientDialogueChoices_Implementation(int32 Id, const TArray<FString>& Prompts, const TArray<uint8>& Flags)
 {
 	UE_LOG(LogCommonwealth, Log, TEXT("Dialogue choices %d: %s"), Id, *FString::Join(Prompts, TEXT(" | ")));
 	PendingDialogue = Id;
-	if (FrontEnd) FrontEnd->ShowDialogueChoices(Id, Prompts);
+	if (FrontEnd) FrontEnd->ShowDialogueChoices(Id, Prompts, Flags);
 	else ServerMessageBoxChosen(Id, 0);
 	// Unattended test runs: answer by themselves after a moment.
 	static const IConsoleVariable* Auto = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Test.AutoDialogue"));

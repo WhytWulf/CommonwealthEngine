@@ -495,13 +495,13 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			PC->ClientMessageBox(Id, Box.Title, Box.Text, Box.Buttons);
 			return true;
 		};
-		Scripts->ShowDialogueChoices = [this, Host](const TArray<FString>& Prompts, TFunction<void(int32)> OnChosen)
+		Scripts->ShowDialogueChoices = [this, Host](const TArray<FString>& Prompts, const TArray<uint8>& Flags, TFunction<void(int32)> OnChosen)
 		{
 			ACEPlayerController* PC = Host();
 			if (!PC) return false;
 			const int32 Id = NextMessageBoxId++;
 			MessageBoxes.Add(Id, MoveTemp(OnChosen));
-			PC->ClientDialogueChoices(Id, Prompts);
+			PC->ClientDialogueChoices(Id, Prompts, Flags);
 			return true;
 		};
 		Scripts->SetScenePackages = [Find](const FFormKey& Actor, const TArray<FFormKey>& Packages)

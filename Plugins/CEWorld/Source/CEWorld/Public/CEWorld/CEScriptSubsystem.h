@@ -360,7 +360,8 @@ public:
 	bool SkipLines(TFunctionRef<bool(const FFormKey& Speaker)> Which);
 	/** The player's dialogue choices (positive, negative, neutral, question; empty = not offered); OnChosen with the
 	 *  index picked. False if it can't be shown (the first is taken). */
-	TFunction<bool(const TArray<FString>& Prompts, TFunction<void(int32 Choice)> OnChosen)> ShowDialogueChoices;
+	/** Flags (one each, or none: the game's four): 1 said before, 2 leads back into the scene, 4 XDI's list, bits 4-5 its category. */
+	TFunction<bool(const TArray<FString>& Prompts, const TArray<uint8>& Flags, TFunction<void(int32 Choice)> OnChosen)> ShowDialogueChoices;
 	/** A scene's packages for an actor while its action runs (empty: back to its own). */
 	TFunction<void(const FFormKey& Actor, const TArray<FFormKey>& Packages)> SetScenePackages;
 	/** Whether an actor is on its way somewhere its package sends it (a scene's package action lasts until it arrives). */
@@ -911,6 +912,16 @@ private:
 	FFormKey PickInfo(const FFormKey& Topic, const FFormKey& Speaker, const FFormKey& Quest, bool bUnknownHolds = true,
 		const FFormKey& Target = FFormKey());
 	const struct FDialogueInfo* DialogueInfo(const FFormKey& Info);
+	/** A line can be said now: not said once already (or too lately), its and its group's conditions holding. */
+	bool InfoHolds(const FFormKey& Info, const FFormKey& Speaker, const FFormKey& Quest, bool bUnknownHolds = true, const FFormKey& Target = FFormKey());
+	/** Extended Dialogue Interface: its keyword on the scene, and XDI.dll there. */
+	bool IsXdiScene(const struct FSceneRecord& Scene) const;
+	/** XDI: the first line that holds in a topic's rows [Row, RowEnd) (RowEnd < 0: to the end). */
+	FFormKey PickRowInfo(const FFormKey& Topic, int32 Row, int32 RowEnd, const FFormKey& Speaker, const FFormKey& Quest);
+	void StartXdiChoices(const TSharedPtr<struct FCESceneRun>& Run, int32 Index, const FFormKey& Actor, TFunction<void()> Done);
+	static int32 ScenePhaseIndex(const struct FSceneRecord& Scene, const FString& Name);
+	/** A line's scene link (TSCE, its phase by name): into the scene if it's running, else starting it there. */
+	void FollowSceneLink(const FFormKey& Scene, const FString& PhaseName);
 	FString InfoText(const FFormKey& Info, const struct FRecordText& Text) const;
 	FString InfoPrompt(const FFormKey& Info);
 	/** Its voice type (VTCK): an actor's, through its levelled list and template to the one it came out as. */
