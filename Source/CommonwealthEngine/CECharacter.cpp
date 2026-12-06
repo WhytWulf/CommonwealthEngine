@@ -243,7 +243,7 @@ ACECharacter::ACECharacter(const FObjectInitializer& ObjectInitializer)
 	// lowers the body (and the eye, which follows the head).
 	Move->GetNavAgentPropertiesRef().bCanCrouch = true;
 	Move->SetCrouchedHalfHeight(CapsuleHalfHeight);
-	Move->MaxWalkSpeedCrouched = SneakSpeed;
+	Move->MaxWalkSpeedCrouched = SneakBaseCm = SneakSpeed;
 	CrouchedEyeHeight = BaseEyeHeight;
 }
 
@@ -251,6 +251,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACECharacter, bNoClip);
+	DOREPLIFETIME(ACECharacter, SpeedMultValue);
 	DOREPLIFETIME(ACECharacter, Dismembered);
 	DOREPLIFETIME_CONDITION(ACECharacter, ItemNames, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ACECharacter, ReadNotes, COND_OwnerOnly);
@@ -4038,7 +4039,7 @@ void ACECharacter::JumpOrRise()
 bool ACECharacter::IsSprintingNow() const
 {
 	const UCharacterMovementComponent* Move = GetCharacterMovement();
-	return Move && Move->MaxWalkSpeed >= SprintCm && GetVelocity().Size2D() > RunCm * 1.05f;
+	return Move && bSprintGait && GetVelocity().Size2D() > FMath::Min(RunCm * 1.05f, GaitCm(true) * 0.9f);
 }
 
 void ACECharacter::LoadMovementSpeeds(const FCEGameData& Data)
@@ -4058,12 +4059,12 @@ void ACECharacter::LoadMovementSpeeds(const FCEGameData& Data)
 		return Default;
 	};
 	UCharacterMovementComponent* Move = GetCharacterMovement();
-	const bool bSprintingNow = Move->MaxWalkSpeed > RunCm + 1.f;
+	const bool bSprintingNow = bSprintGait;
 	WalkCm = DefaultWalkCm = Forward(0x0A02B9, 1, WalkCm);
 	RunCm = DefaultRunCm = Forward(0x0A02B9, 2, WalkSpeed);
 	SprintCm = DefaultSprintCm = FMath::Max(Forward(0x0A02B9, 3, SprintSpeed), RunCm);
-	Move->MaxWalkSpeedCrouched = DefaultSneakCm = Forward(0x018A58, 2, SneakSpeed);
-	Move->MaxWalkSpeed = GaitCm(bSprintingNow);
+	SneakBaseCm = DefaultSneakCm = Forward(0x018A58, 2, SneakSpeed);
+	SetGait(bSprintingNow);
 	ShownMoveState = MIN_int32; // the graph's tag is looked at afresh
 }
 
@@ -4083,11 +4084,11 @@ void ACECharacter::ApplyMovementState(int32 State, const FCEBehaviorRuntime* Gra
 		}
 	}
 	UCharacterMovementComponent* Move = GetCharacterMovement();
-	const bool bSprintingNow = Move->MaxWalkSpeed > RunCm + 1.f;
+	const bool bSprintingNow = bSprintGait;
 	if (Type)
 	{
 		// Sneaking types set the sneaking speed; the rest the run and sprint (sneaking keeps the last sneak speed).
-		if (IsSneaking()) Move->MaxWalkSpeedCrouched = FMath::Max(Type->Run, 100.f);
+		if (IsSneaking()) SneakBaseCm = FMath::Max(Type->Run, 100.f);
 		else
 		{
 			RunCm = Type->Run;
@@ -4100,9 +4101,9 @@ void ACECharacter::ApplyMovementState(int32 State, const FCEBehaviorRuntime* Gra
 		RunCm = DefaultRunCm;
 		SprintCm = DefaultSprintCm;
 		WalkCm = DefaultWalkCm;
-		Move->MaxWalkSpeedCrouched = DefaultSneakCm;
+		SneakBaseCm = DefaultSneakCm;
 	}
-	Move->MaxWalkSpeed = GaitCm(bSprintingNow);
+	SetGait(bSprintingNow);
 	const FString Name = Type ? Type->EditorId : FString(TEXT("default"));
 	if (Name != ShownMoveType && !IsNpc())
 	{
@@ -4112,11 +4113,46 @@ void ACECharacter::ApplyMovementState(int32 State, const FCEBehaviorRuntime* Gra
 	ShownMoveType = Name;
 }
 
+void ACECharacter::SetGait(bool bSprint)
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	bSprintGait = bSprint;
+	Move->MaxWalkSpeed = GaitCm(bSprint);
+	Move->MaxWalkSpeedCrouched = SneakBaseCm * SpeedScale;
+}
+
+void ACECharacter::UpdateSpeedMult()
+{
+	// The server: what scripts, effects and equipment made of it (the game's base is 100).
+	if (HasAuthority())
+	{
+		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		const FFormKey SpeedMult(FName(TEXT("Fallout4.esm")), 0x2DA);
+		const float Changed = (Scripts ? Scripts->GetActorValue(GetScriptReference(), SpeedMult) - Scripts->GetActorBaseValue(GetScriptReference(), SpeedMult) : 0.f)
+			+ GetEquipmentEffects().ValueOf(SpeedMult);
+		SpeedMultValue = FMath::Clamp(100.f + Changed, 10.f, 500.f);
+	}
+	const float Scale = SpeedMultValue / 100.f;
+	// Sprinting: with SprintSpeedController.dll always; without, the game's way - not in third person. (Which view a
+	// remote player has isn't sent, so theirs gets the first-person rule on both machines, keeping them agreed.)
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	const bool bFixed = Data && Data->HasF4sePlugin(TEXT("SprintSpeedController.dll"));
+	const bool bViewKnown = IsLocallyControlled() && HasAuthority();
+	const float Sprint = bFixed || !bViewKnown || bFirstPersonShown ? Scale : 1.f;
+	if (Scale == SpeedScale && Sprint == SprintScale) return;
+	SpeedScale = Scale;
+	SprintScale = Sprint;
+	SetGait(bSprintGait);
+	UE_LOG(LogCEWorld, Log, TEXT("Movement: SpeedMult %.0f (sprint x%.2f%s)"), SpeedMultValue, SprintScale, bFixed ? TEXT(", SprintSpeedController") : TEXT(""));
+}
+
 void ACECharacter::SetSprint(bool bOn)
 {
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	if (bOn && Move->bWantsToCrouch) UnCrouch(); // sprinting stands up, as in the game
-	Move->MaxWalkSpeed = GaitCm(bOn);
+	SetGait(bOn);
 	Move->MaxFlySpeed = bOn ? FlySprintSpeed : FlySpeed;
 	Move->MaxSwimSpeed = bOn ? SwimSprintSpeed : SwimSpeed;
 }

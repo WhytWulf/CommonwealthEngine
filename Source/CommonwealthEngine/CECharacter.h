@@ -1640,7 +1640,19 @@ private:
 	/** Run and sprint speeds (cm/s), the game's movement types' (LoadMovementSpeeds); sneaking is MaxWalkSpeedCrouched. */
 	float RunCm = 533.f, SprintCm = 714.f, WalkCm = 183.f;
 	/** The ground speed for running or sprinting now: a walk when carrying too much. */
-	float GaitCm(bool bSprint) const { return bOverEncumbered ? WalkCm : bSprint ? SprintCm : RunCm; }
+	float GaitCm(bool bSprint) const { return bOverEncumbered ? WalkCm * SpeedScale : bSprint ? SprintCm * SprintScale : RunCm * SpeedScale; }
+	/** Sets the walking speed for a gait (and the sneaking speed), SpeedMult applied. */
+	void SetGait(bool bSprint);
+	bool bSprintGait = false;
+	/** The SpeedMult actor value (100: as the movement type says), worked out by the server and sent to all. The game
+	 *  applies it to walking, running and sneaking, but in third person not to sprinting; 3rd Person Behavior Fixes
+	 *  (SprintSpeedController.dll) applies it there too. */
+	UPROPERTY(Replicated)
+	float SpeedMultValue = 100.f;
+	float SpeedScale = 1.f, SprintScale = 1.f;
+	/** The sneaking speed before SpeedMult. */
+	float SneakBaseCm = 293.f;
+	void UpdateSpeedMult();
 	/** Over capacity (server and owning machine each work it out from the inventory, every half second). */
 	bool bOverEncumbered = false;
 	double NextEncumbranceCheck = 0.0;

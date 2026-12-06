@@ -584,11 +584,11 @@ float ACECharacter::GetCarryCapacity() const
 void ACECharacter::TickEncumbrance()
 {
 	NextEncumbranceCheck = GetWorld()->GetTimeSeconds() + 0.5;
+	UpdateSpeedMult();
 	const bool bOver = GetCarriedWeight() > GetCarryCapacity();
 	if (bOver == bOverEncumbered) return;
 	bOverEncumbered = bOver;
-	UCharacterMovementComponent* Move = GetCharacterMovement();
-	Move->MaxWalkSpeed = GaitCm(Move->MaxWalkSpeed > RunCm + 1.f || bSprintHeld);
+	SetGait(bSprintGait || bSprintHeld);
 	UE_LOG(LogCommonwealth, Log, TEXT("Carry weight: %.0f / %.0f: %s"), GetCarriedWeight(), GetCarryCapacity(), bOver ? TEXT("over-encumbered") : TEXT("can run again"));
 	// Told once, as it happens (the server tells the owner).
 	if (bOver && HasAuthority())
