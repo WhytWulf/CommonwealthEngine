@@ -622,6 +622,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 			const FFormKey Cell = CurrentCellOf(Target);
 			const FFormKey World = Cell.IsNull() ? FFormKey() : Data->GetDatabase().GetCellWorld(Cell);
 			// (Interiors by cell: outside, where an actor is shown follows its position, so only the worldspace.)
+			NotePlacedIn(Self(C), Target);
 			if (!Cell.IsNull() && World.IsNull()) MovedCells.Add(Self(C), Cell);
 			else MovedCells.Remove(Self(C));
 			const FFormKey Home = Data->GetDatabase().GetReferenceCell(Self(C));

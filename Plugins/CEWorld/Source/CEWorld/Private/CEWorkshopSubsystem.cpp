@@ -464,6 +464,50 @@ void UCEWorkshopSubsystem::HostRemove(const FFormKey& Reference)
 	OnScrappedChanged.Broadcast(Reference, true);
 }
 
+void UCEWorkshopSubsystem::HostSyncScriptPlaced(TConstArrayView<FCEWorkshopItem> Wanted)
+{
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	if (!Data) return;
+	auto IsMarkerBase = [&](const FFormKey& Base)
+	{
+		if (const bool* Known = MarkerBases.Find(Base)) return *Known;
+		FRecordData R;
+		FBaseObject Object;
+		FString Error;
+		// (Critters - crows, fish, insects - fly and swim by their own scripts and graphs: not drawn frozen.)
+		const bool bMarker = !Data->GetDatabase().Read(Base, R, Error) || !CEData::DecodeBaseObject(R, Object) || CEData::IsMarker(Object)
+			|| (Object.Model.IsEmpty() && Object.Parts.IsEmpty()) || CEData::MeshDataPath(Object.Model).StartsWith(TEXT("meshes/critters/"));
+		MarkerBases.Add(Base, bMarker);
+		return bMarker;
+	};
+	TSet<FFormKey> Now;
+	for (const FCEWorkshopItem& W : Wanted)
+	{
+		const FCEWorkshopItem* Have = Items.Find(W.Reference);
+		if (Have && !ScriptPlaced.Contains(W.Reference)) continue; // built or dropped: the workshop's own
+		if (IsMarkerBase(W.Base)) continue;
+		Now.Add(W.Reference);
+		if (Have && Have->Base == W.Base && Have->Placement.Position.Equals(W.Placement.Position, 0.5f) && Have->Placement.Rotation.Equals(W.Placement.Rotation, 1e-3f)) continue;
+		FCEWorkshopItem Item = W;
+		Item.Workbench = FFormKey();
+		SetItem(Item);
+		ScriptPlaced.Add(W.Reference);
+		OnItemChanged.Broadcast(Item, false);
+		UE_LOG(LogCEWorld, Log, TEXT("Workshop: drawing %s (%s) a script placed at %s"), *W.Reference.ToString(), *W.Base.ToString(), *FVector(W.Placement.Position).ToCompactString());
+	}
+	for (const FFormKey& Ref : ScriptPlaced.Array())
+	{
+		if (Now.Contains(Ref)) continue;
+		ScriptPlaced.Remove(Ref);
+		if (const FCEWorkshopItem* Item = Items.Find(Ref))
+		{
+			const FCEWorkshopItem Copy = *Item;
+			RemoveItem(Ref);
+			OnItemChanged.Broadcast(Copy, true);
+		}
+	}
+}
+
 void UCEWorkshopSubsystem::SyncFromScripts()
 {
 	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
@@ -471,6 +515,7 @@ void UCEWorkshopSubsystem::SyncFromScripts()
 	TArray<FFormKey> Built;
 	Items.GenerateKeyArray(Built);
 	for (const FFormKey& Ref : Built) RemoveItem(Ref);
+	ScriptPlaced.Reset();
 	for (const FFormKey& Ref : Scrapped.Array()) SetScrapped(Ref, false);
 	for (const UCEScriptSubsystem::FWorkshopPlaced& P : Scripts->GetWorkshopPlaced()) SetItem({ P.Reference, P.Base, P.Workbench, P.Placement, P.WireFrom, P.WireTo });
 	for (const FFormKey& Ref : Scripts->GetWorkshopRemoved()) SetScrapped(Ref, true);

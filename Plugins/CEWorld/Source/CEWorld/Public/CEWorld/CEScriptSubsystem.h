@@ -773,6 +773,10 @@ public:
 	/** References scripts created (PlaceAtMe, PlaceActorAtMe) whose base is an actor (NPC_, LVLN), still enabled and not
 	 *  deleted: reference -> base. The game module spawns their characters where they were put (GetMovedPlacement). */
 	TArray<TPair<FFormKey, FFormKey>> GetCreatedActors() const;
+	/** References scripts created whose base isn't an actor (PlaceAtMe of furniture, a prop, a flag), in the world now
+	 *  (enabled, not deleted, not in a container, not a workshop build or a dropped item): reference, base, placement. */
+	struct FCreatedObject { FFormKey Reference; FFormKey Base; FPlacement Placement; FFormKey Space; /** Interior cell, or worldspace. */ };
+	TArray<FCreatedObject> GetCreatedObjects() const;
 	/** References scripts made or moved that are in the world now (enabled, not deleted, not in a container): each with
 	 *  its base and where it is (game units). A frame someone stepped out of, something placed at a marker. */
 	void ForEachLooseReference(TFunctionRef<void(const FFormKey& Reference, const FFormKey& Base, const FPlacement& At)> Visit) const;
@@ -1151,6 +1155,8 @@ private:
 	TArray<FFormKey> LoadedAliasCandidates(const FQuestRecord::FAlias& Alias) const;
 	/** A new reference of Base where At is (PlaceAtMe, create-object aliases), with Base's scripts attached. */
 	FFormKey CreateReference(const FFormKey& Base, const FFormKey& At);
+	/** A created reference is now where At is (made or moved there): its space (PlacedIn). */
+	void NotePlacedIn(const FFormKey& Reference, const FFormKey& At);
 	/** OnItemAdded / OnItemRemoved: only to scripts with an inventory event filter matching Item, as the game does. */
 	void SendInventoryEvent(const FFormKey& Reference, FName Event, const FFormKey& Item, TArray<CEScript::FScriptValue> Args);
 	ACECellActor* FindCellActor(const FFormKey& Reference) const;

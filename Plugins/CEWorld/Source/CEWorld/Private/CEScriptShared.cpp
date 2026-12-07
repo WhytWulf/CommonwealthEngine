@@ -570,6 +570,37 @@ void UCEScriptSubsystem::SetEnabledImpl(const FFormKey& Reference, bool bEnabled
 	}
 }
 
+TArray<UCEScriptSubsystem::FCreatedObject> UCEScriptSubsystem::GetCreatedObjects() const
+{
+	TArray<FCreatedObject> Out;
+	if (!State) return Out;
+	for (const TPair<FFormKey, FFormKey>& Created : State->Created)
+	{
+		if (State->Deleted.Contains(Created.Key) || State->InContainer.Contains(Created.Key) || State->WorkshopPlaced.Contains(Created.Key) || IsDisabled(Created.Key)) continue;
+		FRecordData R;
+		if (!ReadRecord(Created.Value, R) || R.Type == CEData::MakeTag("NPC_") || R.Type == CEData::MakeTag("LVLN")) continue;
+		// Its space: as noted when made or moved (older saves: its creator's record's cell).
+		FFormKey Space;
+		if (const FFormKey* In = State->PlacedIn.Find(Created.Key)) Space = *In;
+		else if (const FFormKey* At = State->CreatedAt.Find(Created.Key); At && ReferenceBase(*At) != FFormKey() && *At != PlayerReference())
+		{
+			if (const TSharedPtr<const FCEGameData> Data = GameData())
+			{
+				Space = Data->GetDatabase().GetReferenceCell(*At);
+				const FFormKey World = Space.IsNull() ? FFormKey() : Data->GetDatabase().GetCellWorld(Space);
+				if (!World.IsNull()) Space = World;
+			}
+		}
+		if (Space.IsNull()) continue;
+		FCreatedObject& O = Out.AddDefaulted_GetRef();
+		O.Reference = Created.Key;
+		O.Base = Created.Value;
+		O.Space = Space;
+		if (!GetMovedPlacement(Created.Key, O.Placement)) Out.Pop();
+	}
+	return Out;
+}
+
 TArray<TPair<FFormKey, FFormKey>> UCEScriptSubsystem::GetCreatedActors() const
 {
 	TArray<TPair<FFormKey, FFormKey>> Out;
@@ -595,6 +626,16 @@ void UCEScriptSubsystem::SetReferencePlacement(const FFormKey& Reference, const 
 	if (State) State->Moved.Add(Reference, To);
 }
 
+void UCEScriptSubsystem::NotePlacedIn(const FFormKey& Reference, const FFormKey& At)
+{
+	if (!State || !State->Created.Contains(Reference)) return;
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	const FFormKey Cell = At.IsNull() || !Data ? FFormKey() : CurrentCellOf(At);
+	const FFormKey World = Cell.IsNull() ? FFormKey() : Data->GetDatabase().GetCellWorld(Cell);
+	if (Cell.IsNull()) State->PlacedIn.Remove(Reference);
+	else State->PlacedIn.Add(Reference, World.IsNull() ? Cell : World);
+}
+
 FFormKey UCEScriptSubsystem::CreateReference(const FFormKey& Base, const FFormKey& At)
 {
 	if (!State || Base.IsNull()) return FFormKey();
@@ -603,6 +644,7 @@ FFormKey UCEScriptSubsystem::CreateReference(const FFormKey& Base, const FFormKe
 	FPlacement Where;
 	if (!At.IsNull() && LocateReference(At, Where)) State->Moved.Add(Created, Where);
 	if (!At.IsNull()) State->CreatedAt.Add(Created, At);
+	NotePlacedIn(Created, At);
 	BindForm(Created);
 	if (const FPlacement* Placed = State->Moved.Find(Created)) MoveTriggerIfAny(Created, *Placed);
 	return Created;

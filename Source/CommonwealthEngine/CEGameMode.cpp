@@ -2209,6 +2209,27 @@ void ACEGameMode::TickActors()
 			Arrived.Add(Actor);
 		}
 	}
+	// Things scripts placed that aren't actors (furniture, props, flags): drawn by the workshop, near a player.
+	if (UCEWorkshopSubsystem* Ws = Scripts ? GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr)
+	{
+		TArray<FCEWorkshopItem> Placed;
+		// In a loaded interior, or out in a loaded worldspace near a player.
+		TSet<FFormKey> Spaces = LoadedCells;
+		FString Error;
+		if (const TSharedPtr<const FCEGameData> Data = WorldData->GetGameData(Error))
+		{
+			for (const FFormKey& Cell : LoadedCells) if (const FFormKey World = Data->GetDatabase().GetCellWorld(Cell); !World.IsNull()) Spaces.Add(World);
+		}
+		for (const UCEScriptSubsystem::FCreatedObject& O : Scripts->GetCreatedObjects())
+		{
+			if (!Spaces.Contains(O.Space)) continue;
+			const FVector At = CEWorld::ToUnrealPosition(O.Placement.Position);
+			bool bNear = false;
+			for (const FVector& P : Players) bNear |= FVector::DistSquared(P, At) < FMath::Square(20000.0);
+			if (bNear) Placed.Add({ O.Reference, O.Base, FFormKey(), O.Placement });
+		}
+		Ws->HostSyncScriptPlaced(Placed);
+	}
 	// Actors built in settlements (turrets): placed like the rest, where the workshop has them.
 	TMap<FFormKey, FPlacement> Built;
 	if (UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>())

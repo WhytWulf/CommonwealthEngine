@@ -147,6 +147,8 @@ struct FCEScriptState
 	TMap<FFormKey, FFormKey> Created;
 	/** Where each was created (the reference it was placed at: its cell and location are that one's). */
 	TMap<FFormKey, FFormKey> CreatedAt;
+	/** The space each created reference is in now: its interior cell, or the worldspace it's out in. */
+	TMap<FFormKey, FFormKey> PlacedIn;
 	uint32 NextCreated = 1;
 	/** Inventory event filters per script ((object, script class) -> forms; a null form matches every item). */
 	TMap<TPair<uint64, FName>, TArray<FFormKey>> InventoryFilters;

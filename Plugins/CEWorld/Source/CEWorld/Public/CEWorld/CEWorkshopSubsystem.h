@@ -142,6 +142,13 @@ public:
 	void HostMove(const FFormKey& Reference, const FPlacement& Placement);
 	/** Stores something built, or scraps a reference of the world. */
 	void HostRemove(const FFormKey& Reference);
+	/**
+	 * Things scripts placed (PlaceAtMe of anything but an actor) that are near a player now: drawn, activatable and sent
+	 * to everyone as built things are (no workbench); ones no longer wanted (gone, disabled, far) taken away. Markers
+	 * aren't drawn. The scripts' state keeps them (saved), not the workshop.
+	 */
+	void HostSyncScriptPlaced(TConstArrayView<FCEWorkshopItem> Wanted);
+	bool IsScriptPlaced(const FFormKey& Reference) const { return ScriptPlaced.Contains(Reference); }
 	/** The model from the scripts' state (after loading a game). */
 	void SyncFromScripts();
 	/** The host's model changed (for replication): an item (bGone: removed), or a reference scrapped / unscrapped. */
@@ -152,6 +159,8 @@ public:
 private:
 	TMap<FFormKey, FCEWorkshopItem> Items;
 	TSet<FFormKey> Scrapped;
+	TSet<FFormKey> ScriptPlaced;
+	TMap<FFormKey, bool> MarkerBases;
 	TSharedPtr<const CEWorkshop::FCatalog> Catalog;
 	struct FBench { FFormKey Workbench; FFormKey World; FVector Location; bool bRead = false; CEWorkshop::FWorkshop Workshop; };
 	TArray<FBench> Benches;
