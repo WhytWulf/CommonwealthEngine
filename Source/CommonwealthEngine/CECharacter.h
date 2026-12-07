@@ -1814,7 +1814,8 @@ private:
 	void BuildBehavior();
 	void UpdateBehavior(class UCEAnimInstance& Anim, float DeltaSeconds);
 	/** Secondary motion (CESpringBones.h): the body physics config's springs on the body, cloth chains on worn parts. */
-	void SetUpSpringBones(const TSharedPtr<const class FCEGameData>& Data, const FString& RaceId, USkeletalMeshComponent* Leader);
+	void SetUpSpringBones(const TSharedPtr<const class FCEGameData>& Data, const FString& RaceId, USkeletalMeshComponent* Leader,
+		const TMap<USkeletalMeshComponent*, FString>& PartModels, class UCEAssetCache& Cache);
 
 	UFUNCTION()
 	void OnRep_NoClip() { ApplyNoClip(); }

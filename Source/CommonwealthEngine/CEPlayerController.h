@@ -912,7 +912,7 @@ public:
 	/** Tests: presses a key (an Unreal key name: Tab, E...) through Slate, as if typed, and lets it go after Hold seconds. */
 	UFUNCTION(Exec)
 	void presskey(const FString& Key, float Hold = 0.1f);
-	/** Swaps the player's head part of a kind (HDPT type: 2 eyes, 3 hair...) for Part ("Plugin.esp|id"), or "none". */
+	/** Swaps the player's head part of a kind (HDPT type: 2 eyes, 3 hair...) for Part ("Plugin.esp|id" or "Plugin.esp:id"), or "none". */
 	UFUNCTION(Exec)
 	void headpart(int32 Type, const FString& Part);
 	/** Takes off everything the player wears. */

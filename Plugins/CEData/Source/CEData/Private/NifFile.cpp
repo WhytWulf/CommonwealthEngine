@@ -2,6 +2,7 @@
 #include "CEData/NifFile.h"
 #include "HAL/IConsoleManager.h"
 #include "CEData/DataPath.h"
+#include "HavokCloth.h"
 #include "Algo/BinarySearch.h"
 #include "Math/RandomStream.h"
 
@@ -251,6 +252,19 @@ namespace
 					const FString Value = GetString(E.Get<int32>());
 					if (E.Ok() && Name == TEXT("BODYTRI") && !Value.IsEmpty()) Out.BodyTri = Value;
 				}
+				if (Block.Type == TEXT("BSClothExtraData"))
+				{
+					// The packfile's size, then the Havok cloth packfile: what the cloth collides with.
+					FNifReader E(Bytes, Block.Offset, Block.Offset + Block.Size);
+					const uint32 Size = E.Get<uint32>();
+					const int64 ClothAt = Block.Offset + 4;
+					FString Error;
+					if (E.Ok() && Size > 64 && ClothAt + Size <= Block.Offset + Block.Size && ClothAt + Size <= Bytes.Num()
+						&& !CEData::Havok::ReadClothColliders(TConstArrayView<uint8>(Bytes.GetData() + ClothAt, int32(Size)), Out.ClothColliders, Error))
+					{
+						Out.SkippedBlocks.FindOrAdd(TEXT("BSClothExtraData (") + Error + TEXT(")"))++;
+					}
+				}
 				if (Block.Type == TEXT("BSBound"))
 				{
 					// Name, centre, half extents.
@@ -352,6 +366,24 @@ namespace
 			}
 			ResolveTracks();
 			ResolvePhysics();
+			// Cloth colliders' nodes: the one the collidable is named for ("Collidable_LLeg_Thigh_skin001"), else the
+			// node nearest its frame ("Collidable_Neck_Low_skin001" sits on Neck_skin).
+			for (FNifClothCollider& C : Out.ClothColliders)
+			{
+				FString Base = C.Name;
+				Base.RemoveFromStart(TEXT("Collidable_"), ESearchCase::IgnoreCase);
+				while (Base.Len() && FChar::IsDigit(Base[Base.Len() - 1])) Base.LeftChopInline(1);
+				const FNifNode* Named = Out.Nodes.FindByPredicate([&](const FNifNode& N) { return N.Name.Equals(Base, ESearchCase::IgnoreCase); });
+				const FNifNode* Nearest = Named;
+				float Best = TNumericLimits<float>::Max();
+				for (const FNifNode& N : Out.Nodes)
+				{
+					if (Named || N.Parent == INDEX_NONE) continue;
+					const float D = FVector3f::DistSquared(N.World.Translation, C.Origin);
+					if (D < Best) { Best = D; Nearest = &N; }
+				}
+				if (Nearest) C.Node = Nearest->Name;
+			}
 			for (const FPendingConnect& P : PendingConnects)
 			{
 				FNifConnectPoint Point = P.Point;

@@ -1075,7 +1075,10 @@ void ACEPlayerController::headpart(int32 Type, const FString& Part)
 	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
 	if (!Body || !Data) return;
 	FCEAppearance Look = Body->GetAppearance();
-	CEWorld::SetHeadPart(*Data, Look, uint8(Type), Part == TEXT("none") ? FFormKey() : CEData::ParseLooksForm(Part));
+	// "Plugin.esp|id", or "Plugin.esp:id" (scripted runs split commands at '|').
+	FString Form = Part;
+	if (!Form.Contains(TEXT("|"))) Form.ReplaceInline(TEXT(":"), TEXT("|"));
+	CEWorld::SetHeadPart(*Data, Look, uint8(Type), Part == TEXT("none") ? FFormKey() : CEData::ParseLooksForm(Form));
 	Body->ServerSetAppearance(Look);
 }
 

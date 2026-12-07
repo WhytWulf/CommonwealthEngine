@@ -2828,6 +2828,7 @@ void ACECharacter::BuildBody()
 	Leader->SetRelativeLocationAndRotation(FVector(0.0, 0.0, -GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()), FRotator(0.0, 90.0, 0.0));
 	Leader->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	bOwnHeadShown = bOwnHeadShown || bPortrait || CVarSeeOwnHead.GetValueOnGameThread();
+	TMap<USkeletalMeshComponent*, FString> PartModels; // each part's model (its cloth colliders)
 	auto Add = [&](const FString& Path, bool bHead, const FString& MorphFile = FString()) -> USkeletalMeshComponent*
 	{
 		// Body sliders move the body and whatever's worn over it (models built with them have a body morph file).
@@ -2856,6 +2857,7 @@ void ACECharacter::BuildBody()
 		Part->SetOwnerNoSee(bHead && !bOwnHeadShown);
 		Part->bCastHiddenShadow = bHead;
 		BodyParts.Add(Part);
+		PartModels.Add(Part, Path);
 		return Part;
 	};
 	TArray<TPair<USkeletalMeshComponent*, uint32>> SkinParts; // part and its biped slots (bit 2 for head parts)
@@ -2904,7 +2906,6 @@ void ACECharacter::BuildBody()
 		}
 		Anim->SetBoneOffsets(MoveTemp(Offsets));
 	}
-	SetUpSpringBones(Data, RaceId, Leader);
 	TArray<USkeletalMeshComponent*> HairParts;
 	for (int32 i = 0; i < Look.Head.Num(); ++i)
 	{
@@ -2917,6 +2918,8 @@ void ACECharacter::BuildBody()
 		else if (Part) SkinParts.Emplace(Part, 1u << 2);
 		if (Part && Look.HeadTextures.IsValidIndex(i) && !Look.HeadTextures[i].IsEmpty()) Swaps.Emplace(Part, &Look.HeadTextures[i]);
 	}
+	// Swinging cloth and hair (physics hairstyles' bone chains) once every part is there.
+	SetUpSpringBones(Data, RaceId, Leader, PartModels, *Cache);
 	// Texture sets (a skin armour's skin textures, a head part's own, a skin override's): on the skin materials, before
 	// the face tint is drawn over the diffuse.
 	if (Swaps.Num())
@@ -5272,8 +5275,18 @@ namespace
 	}
 }
 
-void ACECharacter::SetUpSpringBones(const TSharedPtr<const FCEGameData>& Data, const FString& RaceId, USkeletalMeshComponent* Leader)
+void ACECharacter::SetUpSpringBones(const TSharedPtr<const FCEGameData>& Data, const FString& RaceId, USkeletalMeshComponent* Leader,
+	const TMap<USkeletalMeshComponent*, FString>& PartModels, UCEAssetCache& Cache)
 {
+	// A part's cloth colliders (from its model's cloth data), on the bones its skeleton has.
+	auto AddColliders = [&](USkeletalMeshComponent* Part, FCESpringBoneSet& Set)
+	{
+		const FString* Path = PartModels.Find(Part);
+		const FCEActorModel* Model = Path ? Cache.FindActorModel(*Path) : nullptr;
+		if (!Model || Model->ClothColliders.IsEmpty()) return;
+		CEWorld::AddClothColliders(Model->ClothColliders, Model->Nodes, Part->GetSkeletalMeshAsset()->GetRefSkeleton(), Set);
+		UE_LOG(LogCEWorld, Log, TEXT("Spring bones: %s %s keeps out of %d of its %d cloth colliders"), *GetName(), **Path, Set.Colliders.Num(), Model->ClothColliders.Num());
+	};
 	if (!Data || !Leader || !Leader->GetSkeletalMeshAsset()) return;
 	const FReferenceSkeleton& LeaderSkeleton = Leader->GetSkeletalMeshAsset()->GetRefSkeleton();
 	// The leading mesh (the body, or what's worn over it when that comes first): the config's bones for this actor
@@ -5297,6 +5310,7 @@ void ACECharacter::SetUpSpringBones(const TSharedPtr<const FCEGameData>& Data, c
 	if (Body->Bones.Num() > BodySprings)
 	{
 		UE_LOG(LogCEWorld, Log, TEXT("Spring bones: %s %s swings %d cloth bones"), *GetName(), *GetNameSafe(Leader->GetSkeletalMeshAsset()), Body->Bones.Num() - BodySprings);
+		AddColliders(Leader, Body.Get());
 	}
 	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance())) Anim->SetSpringBones(Body->Bones.Num() ? TSharedPtr<const FCESpringBoneSet>(Body) : nullptr);
 	// Worn parts with cloth bone chains of their own: posed after the body, their chains swinging.
@@ -5306,6 +5320,7 @@ void ACECharacter::SetUpSpringBones(const TSharedPtr<const FCEGameData>& Data, c
 		TSharedRef<FCESpringBoneSet> Cloth = MakeShared<FCESpringBoneSet>();
 		CEWorld::AddClothChains(Part->GetSkeletalMeshAsset()->GetRefSkeleton(), &LeaderSkeleton, Cloth.Get());
 		if (Cloth->Bones.IsEmpty()) continue;
+		AddColliders(Part, Cloth.Get());
 		Part->SetLeaderPoseComponent(nullptr);
 		Part->SetAnimInstanceClass(UCEAnimInstance::StaticClass());
 		Part->AddTickPrerequisiteComponent(Leader);

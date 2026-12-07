@@ -325,6 +325,22 @@ struct CEDATA_API FNifConnectPoint
 	FString Node;
 };
 
+/**
+ * A body part cloth keeps out of (BSClothExtraData's Havok cloth collidables: a coat's legs, physics hair's head and
+ * neck): a capsule, its radius growing from Start to End. Mesh space, game units.
+ */
+struct CEDATA_API FNifClothCollider
+{
+	FString Name;
+	/** The node it moves with: the one its name gives ("Collidable_Head001": HEAD), else the nearest to its frame. */
+	FString Node;
+	FVector3f Origin = FVector3f::ZeroVector;
+	FVector3f Start = FVector3f::ZeroVector;
+	FVector3f End = FVector3f::ZeroVector;
+	float StartRadius = 0.f;
+	float EndRadius = 0.f;
+};
+
 struct CEDATA_API FNifMesh
 {
 	TArray<FNifShape> Shapes;
@@ -347,6 +363,8 @@ struct CEDATA_API FNifMesh
 	static FNifTransform PartToMesh(TConstArrayView<FNifPart> Parts, int32 Part, const FNifSequence* Sequence, float Time);
 	/** Block types seen but not drawn (for diagnostics), with counts. */
 	TMap<FString, int32> SkippedBlocks;
+	/** What its cloth (BSClothExtraData) collides with; empty without cloth. */
+	TArray<FNifClothCollider> ClothColliders;
 	/** The body morph file (BodySlide .tri, "BODYTRI" extra data) as written, relative to Meshes; empty if none. */
 	FString BodyTri;
 	/** The object's own behaviour graph (BSBehaviorGraphExtraData: a project, relative to Meshes); empty if none. */

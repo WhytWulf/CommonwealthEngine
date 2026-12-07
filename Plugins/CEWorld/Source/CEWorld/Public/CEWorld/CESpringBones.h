@@ -4,6 +4,8 @@
 #include "CoreMinimal.h"
 #include "BonePose.h"
 
+struct FNifClothCollider;
+struct FNifNode;
 struct FOcbpConfig;
 struct FReferenceSkeleton;
 
@@ -35,10 +37,21 @@ struct CEWORLD_API FCESpringBone
 	int32 ChainParent = INDEX_NONE;
 };
 
+/** A capsule on a bone that swinging rows stay out of (a coat's legs, the head under physics hair). Bone frame, cm. */
+struct CEWORLD_API FCESpringCollider
+{
+	FName Bone;
+	FVector3f Start = FVector3f::ZeroVector;
+	FVector3f End = FVector3f::ZeroVector;
+	float StartRadius = 0.f;
+	float EndRadius = 0.f;
+};
+
 struct CEWORLD_API FCESpringBoneSet
 {
 	/** Chain parents come before their rows. */
 	TArray<FCESpringBone> Bones;
+	TArray<FCESpringCollider> Colliders;
 };
 
 namespace CEWorld
@@ -50,11 +63,17 @@ namespace CEWorld
 	 */
 	CEWORLD_API void AddOcbpSprings(const TArray<TPair<FString, TMap<FString, float>>>& Bones, const FReferenceSkeleton& Skeleton, FCESpringBoneSet& Out);
 	/**
-	 * Cloth bone chains in a model's skeleton: CLOTH_* bones numbered _001, _002... grouped by the rest of the name, each
-	 * row hanging from the nearest row above it in its group (a row with none above is the chain's top). Only bones the
-	 * leader's skeleton doesn't have (Leader null: all).
+	 * Cloth bone chains in a model's skeleton: bones named for cloth and numbered (coats' CLOTH_BN_COAT_A_001, _002...,
+	 * physics hair's Hair_L_Cloth00, 01...) grouped by the rest of the name, each row hanging from the nearest row above
+	 * it in its group (a row with none above is the chain's top). Only bones the leader's skeleton doesn't have (Leader
+	 * null: all).
 	 */
 	CEWORLD_API void AddClothChains(const FReferenceSkeleton& Skeleton, const FReferenceSkeleton* Leader, FCESpringBoneSet& Out);
+	/**
+	 * The model's cloth colliders (FNifMesh::ClothColliders) on bones the skeleton has, in their bones' frames: Nodes are
+	 * the model's own (where it places those bones).
+	 */
+	CEWORLD_API void AddClothColliders(TConstArrayView<FNifClothCollider> Colliders, TConstArrayView<FNifNode> Nodes, const FReferenceSkeleton& Skeleton, FCESpringBoneSet& Out);
 }
 
 /** The springs' state, stepped on the animation thread each time the pose is evaluated. */
@@ -73,6 +92,7 @@ private:
 	};
 	TArray<FPoint> Points;
 	TArray<int32> Compact;
+	TArray<int32> ColliderCompact;
 	const void* MappedSet = nullptr;
 	const void* MappedSkeleton = nullptr;
 	int32 MappedBones = 0;
@@ -81,4 +101,5 @@ private:
 	double MaxTrail = 0.0;
 	FName MaxBone;
 	int32 Degenerate = 0;
+	int32 Contacts = 0;
 };

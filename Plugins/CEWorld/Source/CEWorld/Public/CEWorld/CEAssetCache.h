@@ -129,6 +129,8 @@ struct FCEActorModel
 	/** Points other parts attach to ("P-...") and those this attaches by ("C-..."): robots are built of parts. */
 	TArray<FNifConnectPoint> ConnectParents;
 	TArray<FString> ConnectChildren;
+	/** What its cloth bones keep out of (hair: the head and neck; coats: the legs). */
+	TArray<FNifClothCollider> ClothColliders;
 };
 
 /** Moving parts of a mesh (FNifMesh::Parts) with a mesh per part (null where a part has nothing drawable). */

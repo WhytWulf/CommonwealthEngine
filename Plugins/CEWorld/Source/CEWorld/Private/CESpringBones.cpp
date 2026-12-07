@@ -3,6 +3,7 @@
 // Our own model, driven by the configs' settings as data; nothing of the game's or a plugin's simulation is used.
 #include "CEWorld/CESpringBones.h"
 #include "CEWorld/CECoordinates.h"
+#include "CEData/NifFile.h"
 #include "HAL/IConsoleManager.h"
 #include "ReferenceSkeleton.h"
 #include "CEWorld/CEWorldLog.h"
@@ -15,6 +16,8 @@ static TAutoConsoleVariable<float> CVarClothStiffness(TEXT("ce.Physics.ClothStif
 static TAutoConsoleVariable<float> CVarClothDamping(TEXT("ce.Physics.ClothDamping"), 5.f, TEXT("Cloth chains: velocity damping (1/s)."));
 static TAutoConsoleVariable<float> CVarClothMaxOffset(TEXT("ce.Physics.ClothMaxOffset"), 15.f, TEXT("Cloth chains: furthest a row trails its animated place (cm)."));
 static TAutoConsoleVariable<bool> CVarSpringLog(TEXT("ce.Physics.SpringLog"), false, TEXT("Logs each second how far springs trail (cm)."));
+static TAutoConsoleVariable<bool> CVarClothCollision(TEXT("ce.Physics.ClothCollision"), true, TEXT("Cloth chains keep out of the capsules their model's cloth data puts on the body (coats' legs, physics hair's head)."));
+static TAutoConsoleVariable<float> CVarClothMargin(TEXT("ce.Physics.ClothMargin"), 1.f, TEXT("Cloth chains: how far (cm) a row stays off a collider's surface."));
 static TAutoConsoleVariable<float> CVarClothGravity(TEXT("ce.Physics.ClothGravity"), 0.f, TEXT("Cloth chains: downward pull beyond the animated drape (cm/s²)."));
 
 namespace
@@ -77,11 +80,16 @@ void CEWorld::AddClothChains(const FReferenceSkeleton& Skeleton, const FReferenc
 	{
 		const FName Name = Skeleton.GetBoneName(i);
 		const FString S = Name.ToString();
-		if (!S.StartsWith(TEXT("CLOTH_"), ESearchCase::IgnoreCase) || (Leader && Leader->FindBoneIndex(Name) != INDEX_NONE)) continue;
-		int32 Under;
-		if (!S.FindLastChar('_', Under) || Under + 1 >= S.Len() || !S.Mid(Under + 1).IsNumeric()) continue;
+		if (!S.Contains(TEXT("cloth"), ESearchCase::IgnoreCase) || (Leader && Leader->FindBoneIndex(Name) != INDEX_NONE)) continue;
+		// The number at the end (after an underscore or not), the group the rest.
+		int32 Digits = S.Len();
+		while (Digits > 0 && FChar::IsDigit(S[Digits - 1])) --Digits;
+		if (Digits == S.Len() || Digits == 0) continue;
+		FString Group = S.Left(Digits);
+		Group.RemoveFromEnd(TEXT("_"));
+		if (Group.IsEmpty()) continue;
 		if (Rest.IsEmpty()) Rest = RefComponentSpace(Skeleton);
-		Groups.FindOrAdd(S.Left(Under).ToLower()).Add({ i, FCString::Atoi(*S.Mid(Under + 1)), Rest[i].GetLocation() });
+		Groups.FindOrAdd(Group.ToLower()).Add({ i, FCString::Atoi(*S.Mid(Digits)), Rest[i].GetLocation() });
 	}
 	const float Stiffness = CVarClothStiffness.GetValueOnAnyThread();
 	const float Damping = CVarClothDamping.GetValueOnAnyThread();
@@ -117,6 +125,26 @@ void CEWorld::AddClothChains(const FReferenceSkeleton& Skeleton, const FReferenc
 	}
 }
 
+void CEWorld::AddClothColliders(TConstArrayView<FNifClothCollider> Colliders, TConstArrayView<FNifNode> Nodes, const FReferenceSkeleton& Skeleton, FCESpringBoneSet& Out)
+{
+	for (const FNifClothCollider& C : Colliders)
+	{
+		const FName Bone(*C.Node);
+		const FNifNode* Node = Nodes.FindByPredicate([&](const FNifNode& N) { return N.Name == C.Node; });
+		if (!Node || Skeleton.FindBoneIndex(Bone) == INDEX_NONE) continue;
+		// In the bone's frame as the model places it; the model's units to ours.
+		const FTransform BoneWorld = CEWorld::ToUnrealTransform(Node->World.Rotation, Node->World.Translation, Node->World.Scale);
+		FCESpringCollider S;
+		S.Bone = Bone;
+		S.Start = FVector3f(BoneWorld.InverseTransformPosition(CEWorld::ToUnrealPosition(C.Start)));
+		S.End = FVector3f(BoneWorld.InverseTransformPosition(CEWorld::ToUnrealPosition(C.End)));
+		const float Scale = float(CEWorld::UnitsToCm) / FMath::Max(Node->World.Scale, 0.01f);
+		S.StartRadius = C.StartRadius * Scale;
+		S.EndRadius = C.EndRadius * Scale;
+		Out.Colliders.Add(S);
+	}
+}
+
 void FCESpringSim::Apply(const FCESpringBoneSet& Set, FCompactPose& Pose, const FTransform& ComponentToWorld, float DeltaSeconds)
 {
 	if (Set.Bones.IsEmpty()) return;
@@ -134,6 +162,13 @@ void FCESpringSim::Apply(const FCESpringBoneSet& Set, FCompactPose& Pose, const 
 			const int32 Mesh = Ref.FindBoneIndex(Set.Bones[k].Bone);
 			const FCompactPoseBoneIndex C = Mesh == INDEX_NONE ? FCompactPoseBoneIndex(INDEX_NONE) : Container.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
 			if (C.IsValid()) Compact[k] = C.GetInt();
+		}
+		ColliderCompact.Init(INDEX_NONE, Set.Colliders.Num());
+		for (int32 c = 0; c < Set.Colliders.Num(); ++c)
+		{
+			const int32 Mesh = Ref.FindBoneIndex(Set.Colliders[c].Bone);
+			const FCompactPoseBoneIndex C = Mesh == INDEX_NONE ? FCompactPoseBoneIndex(INDEX_NONE) : Container.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
+			if (C.IsValid()) ColliderCompact[c] = C.GetInt();
 		}
 		Points.Reset();
 		Points.SetNum(Set.Bones.Num());
@@ -207,8 +242,53 @@ void FCESpringSim::Apply(const FCESpringBoneSet& Set, FCompactPose& Pose, const 
 		ComponentSpace[i] = Parent.IsValid() ? Local * ComponentSpace[Parent.GetInt()] : Local;
 	}
 
-	// Cloth rows, top rows first: each trails its place, hangs its link's length from the row above, and turns its
-	// cloth from the animated link's direction to the simulated one.
+	// The colliders where the body is now (world space).
+	struct FCapsule { FVector A, B; double RadiusA, RadiusB; };
+	TArray<FCapsule, TInlineAllocator<8>> Capsules;
+	if (CVarClothCollision.GetValueOnAnyThread())
+	{
+		for (int32 c = 0; c < Set.Colliders.Num(); ++c)
+		{
+			if (ColliderCompact[c] == INDEX_NONE) continue;
+			const FCESpringCollider& C = Set.Colliders[c];
+			const FTransform World = ComponentSpace[ColliderCompact[c]] * ComponentToWorld;
+			const double Scale = World.GetMaximumAxisScale();
+			Capsules.Add({ World.TransformPosition(FVector(C.Start)), World.TransformPosition(FVector(C.End)), C.StartRadius * Scale, C.EndRadius * Scale });
+		}
+	}
+	const double Margin = CVarClothMargin.GetValueOnAnyThread();
+	// Out of every capsule the animated place (Target) is outside of: one the animation itself puts the cloth in is the
+	// animation's to answer for, and pushing against it would only shake.
+	auto PushOut = [&Capsules, Margin](FVector& Position, const FVector& Target)
+	{
+		bool bMoved = false;
+		for (const FCapsule& C : Capsules)
+		{
+			auto Closest = [&C](const FVector& P, double& OutRadius)
+			{
+				const FVector AB = C.B - C.A;
+				const double Length2 = AB.SizeSquared();
+				const double T = Length2 > 1e-6 ? FMath::Clamp(FVector::DotProduct(P - C.A, AB) / Length2, 0.0, 1.0) : 0.0;
+				OutRadius = FMath::Lerp(C.RadiusA, C.RadiusB, T);
+				return C.A + AB * T;
+			};
+			double TargetRadius;
+			if (FVector::Dist(Target, Closest(Target, TargetRadius)) < TargetRadius) continue;
+			double Radius;
+			const FVector Axis = Closest(Position, Radius);
+			Radius += Margin;
+			const FVector Out = Position - Axis;
+			const double Distance = Out.Size();
+			if (Distance >= Radius) continue;
+			const FVector Direction = Distance > 1e-4 ? Out / Distance : (Target - Axis).GetSafeNormal();
+			Position = Axis + Direction * Radius;
+			bMoved = true;
+		}
+		return bMoved;
+	};
+
+	// Cloth rows, top rows first: each trails its place, hangs its link's length from the row above (kept out of the
+	// colliders), and turns its cloth from the animated link's direction to the simulated one.
 	for (int32 k = 0; k < Set.Bones.Num(); ++k)
 	{
 		const FCESpringBone& B = Set.Bones[k];
@@ -234,6 +314,15 @@ void FCESpringSim::Apply(const FCESpringBoneSet& Set, FCompactPose& Pose, const 
 		if (Length < 1e-3 || Link.Size() < 1e-3) { ++Degenerate; continue; }
 		Link = Link.GetSafeNormal() * Length;
 		P.Position = Above.Position + Link;
+		if (Capsules.Num() && PushOut(P.Position, Target))
+		{
+			// Back to its link's length, swung around the row above, and out again if that put it back in.
+			Link = (P.Position - Above.Position).GetSafeNormal() * Length;
+			P.Position = Above.Position + Link;
+			PushOut(P.Position, Target);
+			Link = P.Position - Above.Position;
+			++Contacts;
+		}
 		const FVector Along = Link.GetSafeNormal();
 		P.Velocity -= Along * FVector::DotProduct(P.Velocity, Along);
 		const FQuat Swing = FQuat::FindBetweenVectors(AnimLink, Link);
@@ -253,6 +342,8 @@ void FCESpringSim::Apply(const FCESpringBoneSet& Set, FCompactPose& Pose, const 
 	{
 		UE_LOG(LogCEWorld, Log, TEXT("Spring bones: %d bones, furthest trail %.1f cm (%s)"), Set.Bones.Num(), MaxTrail, *MaxBone.ToString());
 		if (Degenerate) UE_LOG(LogCEWorld, Log, TEXT("Spring bones: %d degenerate links"), Degenerate);
+		if (Set.Colliders.Num()) UE_LOG(LogCEWorld, Log, TEXT("Spring bones: %d colliders, %d contacts"), Capsules.Num(), Contacts);
+		Contacts = 0;
 		LogClock = 0.f;
 		MaxTrail = 0.f;
 		Degenerate = 0;
