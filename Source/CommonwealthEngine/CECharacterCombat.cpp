@@ -2216,6 +2216,12 @@ void ACECharacter::ReloadReleased()
 		Pc->ServerWorkshopTransfer(FCEFormRef(Pc->RolloverWorkbench));
 		return;
 	}
+	// A perk's activate choice on what's looked at (Collect, Eat...).
+	if (ACEPlayerController* Pc = Cast<ACEPlayerController>(GetController()); Pc && !Pc->RolloverPerk.IsNull())
+	{
+		Pc->ServerPerkActivate(FCEFormRef(Pc->RolloverPerkTarget), FCEFormRef(Pc->RolloverPerk), Pc->RolloverPerkEntry);
+		return;
+	}
 	// A tap: draw a holstered weapon, else reload.
 	if (!bWeaponDrawn) ToggleWeapon();
 	else ServerReload();

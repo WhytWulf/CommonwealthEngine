@@ -878,6 +878,17 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			if (ACEGameState* State = WeakMode.IsValid() ? WeakMode->GetGameState<ACEGameState>() : nullptr) State->ChangeMusicForAll(Music, bAdd);
 		};
+		Scripts->FindGround = [World = TWeakObjectPtr<UWorld>(GetWorld())](FVector3f& Position)
+		{
+			UWorld* W = World.Get();
+			if (!W) return false;
+			const FVector At = CEWorld::ToUnrealPosition(Position);
+			FHitResult Hit;
+			FCollisionQueryParams Params(TEXT("CEFindGround"), false);
+			if (!W->LineTraceSingleByChannel(Hit, At + FVector(0, 0, 150), At - FVector(0, 0, 400), ECC_WorldStatic, Params)) return false;
+			Position.Z = CEWorld::ToGamePosition(Hit.ImpactPoint).Z;
+			return true;
+		};
 		Scripts->LocateCharacter = [Find](const FFormKey& Reference, FPlacement& Out)
 		{
 			ACECharacter* Body = Find(Reference);

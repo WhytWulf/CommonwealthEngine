@@ -66,14 +66,14 @@ FCEGameData::FSource FCEGameData::FSource::FromCommandLineOrTestData()
 namespace
 {
 	FCriticalSection ChosenLock;
-	TOptional<FCEGameData::FSource> Chosen;
+	TOptional<FCEGameData::FSource> ChosenSource;
 }
 
 FCEGameData::FSource FCEGameData::FSource::Current()
 {
 	{
 		FScopeLock Lock(&ChosenLock);
-		if (Chosen) return *Chosen;
+		if (ChosenSource) return *ChosenSource;
 	}
 	return FromCommandLineOrTestData();
 }
@@ -81,13 +81,13 @@ FCEGameData::FSource FCEGameData::FSource::Current()
 void FCEGameData::FSource::Choose(const FSource& Source)
 {
 	FScopeLock Lock(&ChosenLock);
-	Chosen = Source;
+	ChosenSource = Source;
 }
 
 bool FCEGameData::FSource::IsChosen()
 {
 	FScopeLock Lock(&ChosenLock);
-	return Chosen.IsSet();
+	return ChosenSource.IsSet();
 }
 
 bool FCEGameData::FSource::FromCommandLine()

@@ -189,6 +189,8 @@ void ACECharacter::ServerEquipItem_Implementation(FCEFormRef Item, bool bEquip)
 	{
 		UnequipItem(Item.ToKey());
 	}
+	// Something carried as itself (a reference a script put in the pack): its scripts hear it.
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->EquipHeldReference(GetScriptReference(), Item.ToKey(), bEquip);
 }
 
 void ACECharacter::ServerSetWeaponDrawn_Implementation(bool bDrawn)
@@ -218,6 +220,12 @@ void ACECharacter::ServerDropItem_Implementation(FCEFormRef Item, int32 Count)
 			}
 			return;
 		}
+	}
+	// What's carried as itself (a reference a script put in the pack) goes down as itself.
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+	{
+		while (Count > 0 && Scripts->DropHeldReference(GetScriptReference(), Form)) --Count;
+		if (Count <= 0) return;
 	}
 	const int32 Taken = RemoveItem(Form, FMath::Clamp(Count, 1, 1000000));
 	UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();

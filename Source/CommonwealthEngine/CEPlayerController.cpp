@@ -1370,6 +1370,28 @@ void ACEPlayerController::ServerActivate_Implementation(FVector_NetQuantize Star
 	}
 }
 
+void ACEPlayerController::perkchoices(const FString& Reference, int32 Choose)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Target = Reference.Equals(TEXT("placed"), ESearchCase::IgnoreCase) ? LastPlaced : CEData::ParseFormKey(Reference);
+	if (!Scripts || Target.IsNull()) { UE_LOG(LogCommonwealth, Warning, TEXT("perkchoices: no reference %s"), *Reference); return; }
+	const TArray<UCEScriptSubsystem::FPerkActivateChoice> Choices = Scripts->GetPerkActivateChoices(UCEScriptSubsystem::PlayerReference(), Target);
+	for (int32 i = 0; i < Choices.Num(); ++i)
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("perkchoices: %d '%s' (perk %s entry %d, flags %d)"), i, *Choices[i].Label, *Choices[i].Perk.ToString(), Choices[i].EntryId, Choices[i].Flags);
+	}
+	if (Choices.IsEmpty()) UE_LOG(LogCommonwealth, Log, TEXT("perkchoices: none on %s"), *Target.ToString());
+	if (Choices.IsValidIndex(Choose)) ServerPerkActivate(FCEFormRef(Target), FCEFormRef(Choices[Choose].Perk), Choices[Choose].EntryId);
+}
+
+void ACEPlayerController::ServerPerkActivate_Implementation(FCEFormRef Target, FCEFormRef Perk, int32 EntryId)
+{
+	// (Perks and their conditions are the scripts' player's: the host's own.)
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts || !IsLocalController() || EntryId < 0 || EntryId > MAX_uint16) return;
+	Scripts->RunPerkActivateChoice(UCEScriptSubsystem::PlayerReference(), Target.ToKey(), Perk.ToKey(), uint16(EntryId));
+}
+
 void ACEPlayerController::ServerReceiveFrame_Implementation(const TArray<uint8>& Frame)
 {
 	if (ACEGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<ACEGameMode>() : nullptr)
@@ -2259,6 +2281,7 @@ void ACEPlayerController::placeatme(const FString& Base, float Distance, float H
 			Where.Position = CEWorld::ToGamePosition((Ground.bBlockingHit ? Ground.ImpactPoint : At) + FVector(0, 0, Height));
 			Where.Rotation = FVector3f(0.f, 0.f, FMath::DegreesToRadians(-(Facing.Yaw + 90.0)));
 			Scripts->SetReferencePlacement(Placed, Where);
+			LastPlaced = Placed;
 			UE_LOG(LogTemp, Log, TEXT("placeatme: %s placed as %s at %s"), *Key.ToString(), *Placed.ToString(), *At.ToString());
 			return;
 		}

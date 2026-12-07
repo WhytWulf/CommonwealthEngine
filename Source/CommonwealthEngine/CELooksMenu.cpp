@@ -46,7 +46,7 @@ static TAutoConsoleVariable<FString> CVarCharGenCursor(TEXT("ce.CharGen.Cursor")
 namespace
 {
 	const TCHAR* LooksMenuName = TEXT("LooksMenu");
-	constexpr double None = 4294967295.0;
+	constexpr double NoIndex = 4294967295.0;
 	/** The movie's list kinds (AST_*). */
 	enum : int32 { AstHair = 0, AstHairColor = 1, AstBeard = 2, AstEyes = 3, AstExtras = 4, AstColor = 5, AstMorphs = 6 };
 	/** Its modes (eMode). */
@@ -188,7 +188,7 @@ bool FCEFrontEnd::OpenLooksMovie()
 	{
 		FCEFrontEnd* F = Live();
 		FArray* List = AsArray(Arg(Args, 0));
-		if (!F || !List) return FValue::Number(None);
+		if (!F || !List) return FValue::Number(NoIndex);
 		const int32 Feature = V.ToInt(Arg(Args, 1));
 		const uint32 Id = ArgUint(V, Args, 2);
 		F->LooksFeature = Feature;
@@ -274,7 +274,7 @@ bool FCEFrontEnd::OpenLooksMovie()
 			break;
 		default: break;
 		}
-		return FValue::Number(Selected == INDEX_NONE ? None : double(Selected));
+		return FValue::Number(Selected == INDEX_NONE ? NoIndex : double(Selected));
 	});
 	Method(Code, TEXT("ChangeHairStyle"), [Live, Changed](FVm& V, const FValue&, TArrayView<const FValue> Args)
 	{
@@ -886,7 +886,7 @@ void FCEFrontEnd::LooksSyncRegions(bool bRebuild)
 		const FCEFaceRegion Now = Working.GetFaceRegion(R.Id);
 		const FCECharGenFaceGroup* Group = Options.FaceGroups.IsValidIndex(R.FaceGroup) ? &Options.FaceGroups[R.FaceGroup] : nullptr;
 		const int32 Preset = Group ? CEWorld::GetFacePreset(*Group, Working) : INDEX_NONE;
-		Vm.Set(O, TEXT("presetIndex"), FValue::Number(Preset == INDEX_NONE ? None : double(Preset)));
+		Vm.Set(O, TEXT("presetIndex"), FValue::Number(Preset == INDEX_NONE ? NoIndex : double(Preset)));
 		Vm.Set(O, TEXT("presetIntensity"), FValue::Number(Group && Preset != INDEX_NONE ? Working.GetMorph(Group->Keys[Preset]) : 1.0));
 		if (bRebuild)
 		{

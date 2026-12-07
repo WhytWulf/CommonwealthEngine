@@ -995,3 +995,42 @@ FFormKey UCEScriptSubsystem::GetVendorFaction(const FFormKey& Actor)
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s (base %s) is in %d factions, none a vendor's"), *Actor.ToString(), *Base.ToString(), Factions.Num());
 	return FFormKey();
 }
+
+FFormKey UCEScriptSubsystem::HeldReferenceOf(const FFormKey& Holder, const FFormKey& Base) const
+{
+	if (!State || Holder.IsNull() || Base.IsNull()) return FFormKey();
+	for (const TPair<FFormKey, FFormKey>& P : State->InContainer)
+	{
+		if (P.Value != Holder || State->Deleted.Contains(P.Key)) continue;
+		const FFormKey* Made = State->Created.Find(P.Key);
+		if ((Made ? *Made : ReferenceBase(P.Key)) == Base) return P.Key;
+	}
+	return FFormKey();
+}
+
+bool UCEScriptSubsystem::DropHeldReference(const FFormKey& Holder, const FFormKey& Base)
+{
+	// (As ObjectReference.Drop of it: out of the pack at once, at the holder's feet, its scripts told.)
+	const FFormKey Held = HeldReferenceOf(Holder, Base);
+	if (Held.IsNull()) return false;
+	State->InContainer.Remove(Held);
+	if (!ChangeCharacterInventory || !ChangeCharacterInventory(Holder, Base, -1)) ChangeReferenceItem(Holder, Base, -1);
+	FPlacement At;
+	if (LocateReference(Holder, At))
+	{
+		if (!FindGround || !FindGround(At.Position)) At.Position.Z += 20.f;
+		SetReferencePlacement(Held, At);
+	}
+	SetEnabled(Held, true);
+	SendRefEvent(Held, TEXT("OnContainerChanged"), { FScriptValue(), FormValue(Holder, TEXT("ObjectReference")) });
+	SendInventoryEvent(Holder, TEXT("OnItemRemoved"), Base, { FormValue(Base, TEXT("Form")), FScriptValue::MakeInt(1), FormValue(Held, TEXT("ObjectReference")), FScriptValue() });
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s dropped %s (carried as itself)"), *Holder.ToString(), *Held.ToString());
+	return true;
+}
+
+void UCEScriptSubsystem::EquipHeldReference(const FFormKey& Holder, const FFormKey& Base, bool bEquip)
+{
+	const FFormKey Held = HeldReferenceOf(Holder, Base);
+	if (Held.IsNull()) return;
+	SendRefEvent(Held, bEquip ? FName(TEXT("OnEquipped")) : FName(TEXT("OnUnequipped")), { FormValue(Holder, TEXT("Actor")) });
+}

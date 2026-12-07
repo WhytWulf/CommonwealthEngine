@@ -558,7 +558,22 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 		const FFormKey Owner = State->RefForms.FindOrAdd(TEXT("Owner")).FindRef(Subject);
 		FRecordData R;
 		const FFormKey Data = Owner.IsNull() && ReadRecord(Subject, R) ? R.GetFormKey(Tag("XOWN")) : Owner;
+		// No form asked about (mods' "free to take" checks): unowned, or the player's.
+		if (C.Param1Form.IsNull())
+		{
+			static const FName Game(TEXT("Fallout4.esm"));
+			return B(Data.IsNull() || Data == FFormKey(Game, 0x7) || Data == FFormKey(Game, 0x1C21C));
+		}
 		return B(!Data.IsNull() && Data == C.Param1Form);
+	}
+	case 659:                                                                             // HasVMScript("name" in CIS1)
+	{
+		if (Subject.IsNull() || C.StringParam1.IsEmpty() || !EnsureVM()) return TOptional<float>();
+		const TSharedRef<FScriptGameObject> Obj = GetObject(Subject);
+		return B(Obj->Scripts.ContainsByPredicate([&C](const TSharedPtr<FScriptInstance>& I)
+		{
+			return I && I->Class && I->Class->Name.ToString().Equals(C.StringParam1, ESearchCase::IgnoreCase);
+		}));
 	}
 	case 162: return B(ActorForm && ActorForm(Subject, TEXT("Furniture")) == Param1);    // IsCurrentFurnitureRef
 	case 130: return B(State->Dead.Contains(Subject));                                    // GetDying (as dead)

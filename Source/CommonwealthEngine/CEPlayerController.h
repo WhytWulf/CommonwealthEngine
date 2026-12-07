@@ -101,6 +101,17 @@ public:
 	void ServerWorkshopTransfer(FCEFormRef Workbench);
 	/** The settlement workbench in the rollover now (set by the HUD; null: none): R transfers instead of reloading. */
 	FFormKey RolloverWorkbench;
+	/** A perk's activate choice in the rollover now (set by the HUD; null perk: none): R takes it instead of reloading. */
+	FFormKey RolloverPerkTarget, RolloverPerk;
+	int32 RolloverPerkEntry = 0;
+	/** Test (host): the activate choices the player's perks offer on a reference; Choose (0-based) takes one. */
+	UFUNCTION(Exec)
+	void perkchoices(const FString& Reference, int32 Choose = -1);
+	/** The reference placeatme last made ("placed" in test commands). */
+	FFormKey LastPlaced;
+	/** Client -> server: a perk's activate choice taken on Target (the host asks its conditions again). */
+	UFUNCTION(Server, Reliable)
+	void ServerPerkActivate(FCEFormRef Target, FCEFormRef Perk, int32 EntryId);
 	/** Server: sends a workbench's stock to this player. */
 	void ServerWorkshopStockFor(const FFormKey& Workbench);
 	/** Server: the workbench whose workshop mode Who may use (its build area holds them), else null. */

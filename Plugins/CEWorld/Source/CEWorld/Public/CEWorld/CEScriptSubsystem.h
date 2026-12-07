@@ -307,6 +307,8 @@ public:
 	 * they are and moving them (game units), and equipping. Other references keep their state here.
 	 */
 	TFunction<bool(const FFormKey& Reference, const FFormKey& Item, int32 Count)> ChangeCharacterInventory;
+	/** The ground under a game-space point (within a few metres up or down): Z moved onto it. False if none. */
+	TFunction<bool(FVector3f& Position)> FindGround;
 	TFunction<int32(const FFormKey& Reference, const FFormKey& Item)> CountCharacterItem;
 	/** The items a character here carries (false if it isn't here). */
 	TFunction<bool(const FFormKey& Reference, TArray<FFormKey>& OutItems)> ListCharacterItems;
@@ -625,6 +627,13 @@ public:
 	FString DialoguePromptOf(const FFormKey& Info) { return InfoPrompt(Info); }
 	/** A reference's base object (runtime references included). */
 	FFormKey ReferenceBase(const FFormKey& Reference) const;
+	/** A reference of Base that Holder carries as itself (AddItem of a reference), else null. */
+	FFormKey HeldReferenceOf(const FFormKey& Holder, const FFormKey& Base) const;
+	/** Holder dropped one of Base from their inventory: a reference of it they carry goes down as itself (its scripts
+	 *  hear it leave: OnContainerChanged). False if they carry none (the item drops as a new one). */
+	bool DropHeldReference(const FFormKey& Holder, const FFormKey& Base);
+	/** Holder equipped (or took off) Base: a reference of it they carry hears it (OnEquipped / OnUnequipped). */
+	void EquipHeldReference(const FFormKey& Holder, const FFormKey& Base, bool bEquip);
 
 	/** Set by the game module: takes the players through a load door (to TeleportDoor's cell, at Arrival). */
 	TFunction<void(const FFormKey& Door, const FFormKey& TeleportDoor, const struct FPlacement& Arrival)> TravelThrough;
@@ -722,6 +731,19 @@ public:
 	/** Whether conditions hold for an owner, with OwnerValue first (see ApplyPerkEntryPoint); unknown functions as bUnknownHolds. */
 	bool OwnerConditionsHold(TConstArrayView<struct FCondition> Conditions, const FFormKey& Owner, bool bUnknownHolds,
 		const TFunction<TOptional<float>(const struct FCondition&)>& OwnerValue);
+	/** An activate choice a perk adds (entry point Activate, function Add Activate Choice): its label, and its entry. */
+	struct FPerkActivateChoice
+	{
+		FFormKey Perk;
+		uint16 EntryId = 0;
+		FString Label;
+		/** 1 run immediately, 2 replace the default activation. */
+		uint16 Flags = 0;
+	};
+	/** The activate choices Actor's perks offer on Target now (tab 0 conditions on the actor, tab 1 on the target). */
+	TArray<FPerkActivateChoice> GetPerkActivateChoices(const FFormKey& Actor, const FFormKey& Target);
+	/** Runs one of them (its conditions asked again): the perk's fragment for the entry, given the target and the actor. */
+	bool RunPerkActivateChoice(const FFormKey& Actor, const FFormKey& Target, const FFormKey& Perk, uint16 EntryId);
 	/** A perk's description (DESC), as the game shows it. */
 	FString GetPerkDescription(const FFormKey& Perk) const;
 	/**
@@ -730,6 +752,8 @@ public:
 	 * the player); RewardPlayerXP gives experience (Game.RewardPlayerXP: every player).
 	 */
 	TFunction<bool(TSet<FFormKey>& Out)> GetPlayerPerks;
+	/** Perks mods' own F4SE plugins (done engine-side) give the player while they're installed (not saved with them). */
+	TSet<FFormKey> PluginPlayerPerks;
 	TFunction<void(const FFormKey& Perk, bool bAdd)> ChangePlayerPerk;
 	TFunction<int32()> GetPlayerLevel;
 	/** A loaded actor's level (0: not loaded: its base's is used). */
@@ -885,6 +909,7 @@ private:
 	/** LooksMenu's natives (Overlays, BodyGen), on the characters' appearance; see CELooksMenuNatives.cpp. */
 	void RegisterLooksMenuNatives();
 	/** High Heels System's natives (HHS); see CEHighHeelsNatives.cpp. */
+	void RegisterBakaPasNatives();
 	void RegisterHighHeelsNatives();
 	/** NAF's natives (NAF, NAFBridge, NAF_Utils) on the engine's NAF scenes; see CENafNatives.cpp. */
 	void RegisterNafNatives();

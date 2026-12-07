@@ -22,6 +22,8 @@ enum class EPerkEntryPoint : uint8
 	ModKillExperience = 82,
 	ModLockpickingCrimeChance = 86,
 	ModPickpocketChance = 56,
+	/** Function 9 (add activate choice): an extra way to activate what the conditions' target tab allows. */
+	Activate = 14,
 };
 
 /**
@@ -50,6 +52,12 @@ struct CEDATA_API FPerkRecord
 		float Value2 = 0.f;
 		/** A form parameter (actor value, spell, leveled item). */
 		FFormKey ParamForm;
+		/** EPFB: the entry's own number (its script fragment is the perk's fragment with this index). */
+		uint16 EntryId = 0;
+		/** EPF2 (the record field's index; the game data reads its text, a string id in localized plugins): an
+		 *  activate choice's label. EPF3: its flags (1 run immediately, 2 replace the default activation). */
+		int32 LabelField = INDEX_NONE;
+		uint16 ActivateFlags = 0;
 	};
 
 	FString EditorId;

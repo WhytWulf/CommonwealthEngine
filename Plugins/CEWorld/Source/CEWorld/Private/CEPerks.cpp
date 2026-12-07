@@ -10,6 +10,8 @@
 #include "CEData/Conditions.h"
 #include "CEData/PerkRecords.h"
 #include "CEData/RecordData.h"
+#include "CEData/ScriptData.h"
+#include "CEScript/ScriptVM.h"
 
 using CEScriptDetail::Tag;
 
@@ -31,7 +33,7 @@ const FPerkRecord* UCEScriptSubsystem::GetPerkRecord(const FFormKey& Perk) const
 TSet<FFormKey> UCEScriptSubsystem::GetPerks(const FFormKey& Actor) const
 {
 	TSet<FFormKey> Out;
-	if (Actor == PlayerReference() && GetPlayerPerks && GetPlayerPerks(Out)) return Out;
+	if (Actor == PlayerReference() && GetPlayerPerks && GetPlayerPerks(Out)) { Out.Append(PluginPlayerPerks); return Out; }
 	if (!State || Actor.IsNull()) return Out;
 	if (!State->PerksSeeded.Contains(Actor))
 	{
@@ -156,6 +158,60 @@ float UCEScriptSubsystem::ApplyPerkEntryPoint(const FFormKey& Owner, const TSet<
 		}
 	}
 	return Value;
+}
+
+TArray<UCEScriptSubsystem::FPerkActivateChoice> UCEScriptSubsystem::GetPerkActivateChoices(const FFormKey& Actor, const FFormKey& Target)
+{
+	TArray<FPerkActivateChoice> Out;
+	if (Actor.IsNull() || Target.IsNull() || !State) return Out;
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	for (const FFormKey& Perk : GetPerks(Actor))
+	{
+		const FPerkRecord* Record = GetPerkRecord(Perk);
+		if (!Record) continue;
+		for (const FPerkRecord::FEffect& E : Record->Effects)
+		{
+			if (E.Type != 2 || E.EntryPoint != uint8(EPerkEntryPoint::Activate) || E.Function != 9) continue;
+			bool bHolds = true;
+			for (int32 Tab = 0; Tab < E.Tabs.Num() && bHolds; ++Tab)
+			{
+				if (E.Tabs[Tab].Num()) bHolds = ScriptConditions(E.Tabs[Tab], Tab == 0 ? Actor : Target, FFormKey(), false);
+			}
+			if (!bHolds) continue;
+			FPerkActivateChoice& C = Out.AddDefaulted_GetRef();
+			C.Perk = Perk;
+			C.EntryId = E.EntryId;
+			C.Flags = E.ActivateFlags;
+			FRecordData R;
+			if (Data && E.LabelField != INDEX_NONE && ReadRecord(Perk, R)) C.Label = Data->GetFieldText(R, E.LabelField);
+		}
+	}
+	return Out;
+}
+
+bool UCEScriptSubsystem::RunPerkActivateChoice(const FFormKey& Actor, const FFormKey& Target, const FFormKey& Perk, uint16 EntryId)
+{
+	if (!GetPerkActivateChoices(Actor, Target).ContainsByPredicate([&](const FPerkActivateChoice& C) { return C.Perk == Perk && C.EntryId == EntryId; }))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Perk activate: %s entry %d no longer offered on %s"), *Perk.ToString(), EntryId, *Target.ToString());
+		return false;
+	}
+	FRecordData R;
+	FScriptData Scripts;
+	if (!EnsureVM() || !ReadRecord(Perk, R) || !CEData::DecodeScripts(R, Scripts)) return false;
+	const FScriptFragment* Fragment = Scripts.Fragments.FindByPredicate([EntryId](const FScriptFragment& F) { return F.Index == EntryId; });
+	if (!Fragment)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Perk activate: %s entry %d has no fragment"), *Perk.ToString(), EntryId);
+		return false;
+	}
+	BindForm(Perk);
+	const FString Script = Fragment->ScriptName.IsEmpty() ? Scripts.FragmentScript.ScriptName : Fragment->ScriptName;
+	const TSharedPtr<CEScript::FScriptInstance> Instance = VM->InstanceAs(GetObject(Perk), FName(*Script));
+	if (!Instance) return false;
+	UE_LOG(LogCEWorld, Log, TEXT("Perk activate: %s %s.%s on %s"), *Perk.ToString(), *Script, *Fragment->Function, *Target.ToString());
+	VM->Call(Instance, FName(*Fragment->Function), { FormValue(Target, TEXT("ObjectReference")), FormValue(Actor, TEXT("Actor")) });
+	return true;
 }
 
 FString UCEScriptSubsystem::GetPerkDescription(const FFormKey& Perk) const

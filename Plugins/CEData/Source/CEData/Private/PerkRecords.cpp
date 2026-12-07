@@ -101,6 +101,21 @@ bool CEData::DecodePerk(const FRecordData& R, FPerkRecord& Out)
 				CloseTab(i);
 				E.ParamType = Bytes(F)[0];
 			}
+			else if (F.Tag == MakeTag("EPFB") && F.Size >= 2)
+			{
+				CloseTab(i);
+				FMemory::Memcpy(&E.EntryId, Bytes(F), 2);
+			}
+			else if (F.Tag == MakeTag("EPF2"))
+			{
+				CloseTab(i);
+				E.LabelField = i;
+			}
+			else if (F.Tag == MakeTag("EPF3") && F.Size >= 2)
+			{
+				CloseTab(i);
+				FMemory::Memcpy(&E.ActivateFlags, Bytes(F), 2);
+			}
 			else if (F.Tag == Epfd)
 			{
 				CloseTab(i);

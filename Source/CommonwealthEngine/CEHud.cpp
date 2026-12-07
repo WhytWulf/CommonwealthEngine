@@ -234,6 +234,7 @@ bool FCEHud::UpdateRollover()
 		Widget->SetVisible(false);
 		ShowItemCard(nullptr, FFormKey());
 		PC->RolloverWorkbench = FFormKey();
+		PC->RolloverPerk = FFormKey();
 		return false;
 	}
 	FVector Eyes;
@@ -248,6 +249,8 @@ bool FCEHud::UpdateRollover()
 	bool bSteal = false;
 	// A settlement's workbench: Workshop, and R) Transfer.
 	FFormKey Workbench;
+	// What's looked at as a reference (for perks' activate choices).
+	FFormKey Looked;
 	FString CardError;
 	UCEWorldSubsystem* CardWorld = PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
 	const TSharedPtr<const FCEGameData> CardData = CardWorld ? CardWorld->GetGameData(CardError) : nullptr;
@@ -272,11 +275,13 @@ bool FCEHud::UpdateRollover()
 		{
 			Name = Who->GetDisplayName(*Data);
 			Verb = Who->IsDead() ? Library->Translate(TEXT("$Search")) : FString(TEXT("Talk"));
+			Looked = Who->GetActorReference();
 		}
 		else if (UCEWorkshopSubsystem* Ws = Workshops; Ws && Data && !BuiltLooked.IsNull())
 		{
 			// Something built: a door opens or closes, furniture is sat in (as the game's own).
 			const FFormKey Reference = BuiltLooked;
+			Looked = Reference;
 			if (const FCEWorkshopItem* Item = Ws->GetItems().Find(Reference))
 			{
 				const uint32 Type = Ws->TypeOf(Item->Base);
@@ -296,6 +301,7 @@ bool FCEHud::UpdateRollover()
 		else if (const ACECellActor* Cell = Cast<ACECellActor>(Hit.GetActor()); Cell && Data)
 		{
 			const FFormKey Reference = Cell->ReferenceAt(Hit);
+			Looked = Reference;
 			FTransform Unused;
 			FFormKey Base;
 			uint32 Type = 0;
@@ -386,6 +392,23 @@ bool FCEHud::UpdateRollover()
 		}
 	}
 	const bool bShow = !Name.IsEmpty() && !Verb.IsEmpty();
+	// A perk's activate choice there (the host's: perks and their conditions are the scripts'), on R.
+	FString PerkLabel;
+	PC->RolloverPerk = FFormKey();
+	if (bShow && Workbench.IsNull() && !Looked.IsNull() && PC->HasAuthority() && PC->IsLocalController())
+	{
+		if (UCEScriptSubsystem* Scripts = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+		{
+			for (const UCEScriptSubsystem::FPerkActivateChoice& C : Scripts->GetPerkActivateChoices(UCEScriptSubsystem::PlayerReference(), Looked))
+			{
+				PC->RolloverPerkTarget = Looked;
+				PC->RolloverPerk = C.Perk;
+				PC->RolloverPerkEntry = C.EntryId;
+				PerkLabel = C.Label.IsEmpty() ? Library->Translate(TEXT("$Activate")) : Library->Translate(C.Label);
+				break;
+			}
+		}
+	}
 	if (Hit.GetActor() != RolloverLogged.Get() && UE_LOG_ACTIVE(LogCommonwealth, Verbose))
 	{
 		RolloverLogged = Hit.GetActor();
@@ -395,7 +418,7 @@ bool FCEHud::UpdateRollover()
 	ShowItemCard(CardData.Get(), bShow ? CardItem : FFormKey());
 	PC->RolloverWorkbench = bShow ? Workbench : FFormKey();
 	if (!bShow) return false;
-	const FString Text = Name + TEXT("|") + Verb + (bSteal ? TEXT("|steal") : TEXT("")) + (Workbench.IsNull() ? TEXT("") : TEXT("|bench"));
+	const FString Text = Name + TEXT("|") + Verb + (bSteal ? TEXT("|steal") : TEXT("")) + (Workbench.IsNull() ? TEXT("") : TEXT("|bench")) + TEXT("|") + PerkLabel;
 	if (Text != RolloverText)
 	{
 		RolloverText = Text;
@@ -404,7 +427,16 @@ bool FCEHud::UpdateRollover()
 		if (RolloverHint)
 		{
 			if (FSwfNode* Label = RolloverHint->GetChild(TEXT("textField_tf"))) { Label->SetAutoSize(true); Label->SetText(Verb); Label->SetTextColor(Red); }
-			if (TransferHint) TransferHint->SetVisible(!Workbench.IsNull());
+			if (TransferHint)
+			{
+				// R: the workbench's Transfer, or a perk's choice.
+				if (FSwfNode* Label = TransferHint->GetChild(TEXT("textField_tf")))
+				{
+					const FString Said = Library->Translate(TEXT("$TRANSFER"));
+					Label->SetText(!PerkLabel.IsEmpty() ? PerkLabel : Said.StartsWith(TEXT("$")) ? FString(TEXT("Transfer")) : Said);
+				}
+				TransferHint->SetVisible(!Workbench.IsNull() || !PerkLabel.IsEmpty());
+			}
 			LayoutRolloverHint();
 		}
 	}
