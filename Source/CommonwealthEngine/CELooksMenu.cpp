@@ -1036,7 +1036,7 @@ int32 FCEFrontEnd::LooksPick(const FVector2f& Cursor, const FVector2f& StageSize
 	int32 Behind = 0;
 	for (const TPair<FName, FTransform>& Rest : LooksFaceRest)
 	{
-		const FVector World = (Rest.Value * Head).GetLocation();
+		const FVector World = LooksFaceBoneAt(*Mesh, Rest.Key, Rest.Value, Head);
 		if (FVector::DotProduct((World - Head.GetLocation()).GetSafeNormal(), Forward) > 0.3) { ++Behind; continue; }
 		FVector2D Shown;
 		if (!UGameplayStatics::ProjectWorldToScreen(PC, World, Shown, true)) continue;
@@ -1055,6 +1055,13 @@ int32 FCEFrontEnd::LooksPick(const FVector2f& Cursor, const FVector2f& StageSize
 		UE_LOG(LogCommonwealth, Warning, TEXT("LooksMenu: no face bones to pick (%d known, %d facing away)"), LooksFaceRest.Num(), Behind);
 	}
 	return CEWorld::PickFaceRegion(Options.SculptRegions, Distances, Reach);
+}
+
+FVector FCEFrontEnd::LooksFaceBoneAt(const USkeletalMeshComponent& Mesh, const FName& Bone, const FTransform& Rest, const FTransform& Head) const
+{
+	const FName Live(*(TEXT("skin_") + Bone.ToString()));
+	if (Mesh.GetBoneIndex(Live) != INDEX_NONE) return Mesh.GetSocketLocation(Live);
+	return (Rest * Head).GetLocation();
 }
 
 void FCEFrontEnd::LooksBuildFaceRest()
@@ -1122,7 +1129,7 @@ void FCEFrontEnd::LooksShowHighlight(int32 Region)
 	{
 		const FTransform* Rest = LooksFaceRest.Find(Bone);
 		if (!Rest || Lit >= 16) continue;
-		const FVector At = (*Rest * Head).GetLocation();
+		const FVector At = LooksFaceBoneAt(*Mesh, Bone, *Rest, Head);
 		Mid->SetVectorParameterValue(*FString::Printf(TEXT("P%d"), Lit++), FLinearColor(float(At.X), float(At.Y), float(At.Z), Radius));
 	}
 	for (int32 i = Lit; i < 16; ++i) Mid->SetVectorParameterValue(*FString::Printf(TEXT("P%d"), i), FLinearColor(0.f, 0.f, 0.f, 0.f));

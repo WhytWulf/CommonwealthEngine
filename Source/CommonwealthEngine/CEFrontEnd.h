@@ -574,6 +574,9 @@ private:
 	TMap<FName, FTransform> LooksFaceRest;
 	bool bLooksFaceRestTried = false;
 	void LooksBuildFaceRest();
+	/** Where a face bone (as the regions name it) is now: the body's own bone when it has the face bones (a sculpted
+	 *  face, so it follows the sculpting), else its rest place on the head bone (Head: that bone's world transform). */
+	FVector LooksFaceBoneAt(const class USkeletalMeshComponent& Mesh, const FName& Bone, const FTransform& Rest, const FTransform& Head) const;
 	/** The region under a cursor at Cursor (stage units, the stage StageSize filling the view as SSwfView lays it),
 	 *  INDEX_NONE if none in Reach (stage units): the face bones as the camera sees them. */
 	int32 LooksPick(const FVector2f& Cursor, const FVector2f& StageSize, float Reach) const;
