@@ -46,6 +46,14 @@ bool CEData::ParseFaceRegions(const FString& Json, TArray<FFaceRegion>& Out, FSt
 		Region.Id = uint32(int64(Id));
 		R->TryGetStringField(TEXT("Name"), Region.Name);
 		R->TryGetBoolField(TEXT("IsNeckRegion"), Region.bNeck);
+		R->TryGetStringField(TEXT("AssociatedMorphGroup"), Region.MorphGroup);
+		R->TryGetStringField(TEXT("AssociatedHeadPartType"), Region.HeadPartType);
+		R->TryGetStringField(TEXT("AssociatedTintGroup"), Region.TintGroup);
+		const TArray<TSharedPtr<FJsonValue>>* Sliders = nullptr;
+		if (R->TryGetArrayField(TEXT("AssociatedMorphSliders"), Sliders))
+		{
+			for (const TSharedPtr<FJsonValue>& S : *Sliders) if (S) Region.MorphSliders.Add(uint32(int64(S->AsNumber())));
+		}
 		const TArray<TSharedPtr<FJsonValue>>* Bones = nullptr;
 		if (!R->TryGetArrayField(TEXT("BonesA"), Bones)) continue;
 		for (const TSharedPtr<FJsonValue>& B : *Bones)

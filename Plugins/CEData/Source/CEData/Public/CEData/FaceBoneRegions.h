@@ -23,6 +23,13 @@ struct CEDATA_API FFaceRegion
 	FString Name;
 	TArray<FFaceRegionBone> Bones;
 	bool bNeck = false;
+	/** What character creation ties to it: the race's morph group whose presets are its types ("Nose"), the race's
+	 *  morph sliders it moves (MSID ids; "Eyelids - Top"), the head part it colours ("Eyes"), the tint group it
+	 *  colours ("Brows"). Empty when there's none. */
+	FString MorphGroup;
+	TArray<uint32> MorphSliders;
+	FString HeadPartType;
+	FString TintGroup;
 };
 
 /** A region's setting (NPC_ FMRS): position, rotation (each axis -1..1) and scale (-1..1). */

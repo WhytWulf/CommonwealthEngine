@@ -176,12 +176,22 @@ namespace CEUI
 		if (Cache) Cache->EndFrame();
 	}
 
+	/**
+	 * Scaleform's showAll: the whole stage on screen, as large as fits, centred. Usually that's fit to the height (a 16:9
+	 * movie on a 16:9 or wider screen); a stage wider than the screen (the ultrawide interface mods' 1720x720 movies on
+	 * 16:9) is fit to the width instead, rather than losing its sides.
+	 */
+	static float FitScale(const FVector2f& Size, const FVector2f& Stage)
+	{
+		return FMath::Min(Size.Y / FMath::Max(1.f, Stage.Y), Size.X / FMath::Max(1.f, Stage.X));
+	}
+
 	FSwfMatrix SSwfView::StageToLocal(const FVector2f& LocalSize) const
 	{
 		const FVector2f Stage = Root ? Root->GetMovie().StageSize : FVector2f(1280.f, 720.f);
-		const float Scale = LocalSize.Y / FMath::Max(1.f, Stage.Y);
+		const float Scale = FitScale(LocalSize, Stage);
 		ExtraWidth = Scale > 0.f ? LocalSize.X / Scale - Stage.X : 0.f;
-		return FSwfMatrix::Translation((LocalSize.X - Stage.X * Scale) * 0.5f, 0.f) * FSwfMatrix::Scale(Scale, Scale);
+		return FSwfMatrix::Translation((LocalSize.X - Stage.X * Scale) * 0.5f, (LocalSize.Y - Stage.Y * Scale) * 0.5f) * FSwfMatrix::Scale(Scale, Scale);
 	}
 
 	FVector2f SSwfView::AbsoluteToStage(const FVector2D& Absolute) const
@@ -193,9 +203,9 @@ namespace CEUI
 		const FVector2f Local = FVector2f(Geometry.AbsoluteToLocal(Absolute));
 		const FVector2f Size = FVector2f(Geometry.GetLocalSize());
 		const FVector2f Stage = Root ? Root->GetMovie().StageSize : FVector2f(1280.f, 720.f);
-		const float Scale = Size.Y / FMath::Max(1.f, Stage.Y);
+		const float Scale = FitScale(Size, Stage);
 		if (Scale <= 0.f) return FVector2f::ZeroVector;
-		return FVector2f((Local.X - (Size.X - Stage.X * Scale) * 0.5f) / Scale, Local.Y / Scale);
+		return FVector2f((Local.X - (Size.X - Stage.X * Scale) * 0.5f) / Scale, (Local.Y - (Size.Y - Stage.Y * Scale) * 0.5f) / Scale);
 	}
 
 	FBox2f SSwfView::GetStageBounds(const FSwfNode& Node) const

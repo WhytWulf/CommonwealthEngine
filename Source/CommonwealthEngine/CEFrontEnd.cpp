@@ -53,6 +53,7 @@ namespace
 {
 	TAutoConsoleVariable<bool> CVarMenuTiming(TEXT("ce.UI.MenuTiming"), false, TEXT("Log how long each menu takes to build and show, and the menu-open scripts after it."));
 	TAutoConsoleVariable<bool> CVarCharGenBody(TEXT("ce.CharGen.Body"), false, TEXT("Character creation opens on the whole body rather than the face."));
+	TAutoConsoleVariable<bool> CVarCharGenMovie(TEXT("ce.CharGen.Movie"), true, TEXT("Character creation shows the game's own menu (Interface/LooksMenu.swf) rather than the engine's list."));
 	const FLinearColor Ink(0.86f, 0.93f, 0.80f);
 	const FLinearColor Dim(0.45f, 0.52f, 0.42f);
 
@@ -523,6 +524,7 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 		Body->SetPortraitView(FVector2D::ZeroVector, 1.f);
 	}
 	if (Was == EScreen::CharGen && NewScreen != EScreen::CharGen) bCharGenNewGame = false;
+	if (Was == EScreen::CharGen && bLooksMovie) CloseLooksMovie();
 	// A menu a script opened is done with: the script hears it closed (the race menu at Vault 111's lift asks again).
 	if (!ScriptMenu.IsEmpty() && Was == ScriptMenuScreen && NewScreen != ScriptMenuScreen)
 	{
@@ -673,6 +675,9 @@ void FCEFrontEnd::Tick(float DeltaSeconds)
 		if (const ACECharacter* Body = GetBody(); Body && Body->GetInventoryRevision() != LootRevision) RefreshContainer();
 		return;
 	}
+	if (Screen != EScreen::CharGen) return;
+	if (bLooksMovie) TickLooksMovie(DeltaSeconds);
+	// (Done in the menu closes it: no portrait view after that.)
 	if (Screen != EScreen::CharGen) return;
 	ACECharacter* Body = GetBody();
 	if (!Body) return;
@@ -1207,6 +1212,10 @@ TSharedRef<SWidget> FCEFrontEnd::BuildCharGen()
 	bOptionsValid = false;
 	PresetIndex = -1;
 	UpdateOptions();
+	CharGenPan = FVector2D::ZeroVector;
+	CharGenZoom = 1.f;
+	// The game's own menu when its movie runs; else the list.
+	if (CVarCharGenMovie.GetValueOnGameThread() && OpenLooksMovie()) return SNew(SBox);
 	Rows = SNew(SVerticalBox);
 	RefreshCharGenRows();
 	auto Toggle = [this](bool bWantFace) { bFace = bWantFace; };

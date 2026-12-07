@@ -1487,6 +1487,8 @@ namespace CEUI::As3
 		C->Allocate = VectorObjectClass->Allocate;
 		C->Init = VectorObjectClass->Init;
 		C->Prototype = VectorObjectClass->Prototype;
+		// Called as a function it converts (Vector.<String>(["a", "b"])), as Vector.<*> does.
+		C->Call = VectorObjectClass->Call;
 		C->bNative = true;
 		C->VectorOf = Element;
 		I.Vectors.Add(Element, C);

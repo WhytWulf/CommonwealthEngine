@@ -34,6 +34,11 @@ namespace CEUI
 		/** "$KEY" to the translated text (unchanged when not a known key). */
 		FString Translate(const FString& Text) const;
 		bool HasTranslations() const { return Translations.Num() > 0; }
+		/** More "$KEY" strings (mods' Interface/Translations files, which the game reads after its own); they win. */
+		void AddTranslations(const TMap<FString, FString>& More)
+		{
+			for (const TPair<FString, FString>& T : More) { Translations.Add(T.Key, T.Value); Translations.Add(T.Key.ToLower(), T.Value); }
+		}
 
 	private:
 		FFontRef FindFace(const FString& Face, bool bBold) const;

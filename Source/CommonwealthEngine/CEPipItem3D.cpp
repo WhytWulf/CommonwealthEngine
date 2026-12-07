@@ -173,14 +173,14 @@ int32 SCEPipItem3D::OnPaint(const FPaintArgs& Args, const FGeometry& Geometry, c
 {
 	const FSlateBrush* Picture = Brush ? Brush() : nullptr;
 	if (!Picture) return LayerId;
-	// The frame the numbers are fractions of: the widget, or the stage fit to its height and centred.
+	// The frame the numbers are fractions of: the widget, or the stage fit whole and centred.
 	const FVector2f Local = FVector2f(Geometry.GetLocalSize());
 	FVector2f Origin(0.f, 0.f), Frame = Local;
 	if (StageSize.X > 0.f && StageSize.Y > 0.f)
 	{
-		const float Scale = Local.Y / StageSize.Y;
+		const float Scale = FMath::Min(Local.Y / StageSize.Y, Local.X / StageSize.X);
 		Frame = StageSize * Scale;
-		Origin = FVector2f((Local.X - Frame.X) * 0.5f, 0.f);
+		Origin = (Local - Frame) * 0.5f;
 	}
 	const float Side = Height * Frame.Y;
 	const FVector2f Middle = Origin + FVector2f(float(At.X) * Frame.X, float(At.Y) * Frame.Y);

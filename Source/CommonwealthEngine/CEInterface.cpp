@@ -89,6 +89,7 @@ namespace CEInterface
 		FString Language = TEXT("en");
 		FParse::Value(FCommandLine::Get(), TEXT("CELanguage="), Language);
 		Library->LoadInterfaceConfig(Language);
+		Library->AddTranslations(Data->GetTranslations());
 		return Library;
 	}
 

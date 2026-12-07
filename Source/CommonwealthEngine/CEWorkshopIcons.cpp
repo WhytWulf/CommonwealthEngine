@@ -164,8 +164,9 @@ int32 SCEWorkshopRow::OnPaint(const FPaintArgs&, const FGeometry& Geometry, cons
 	int32 LayerId, const FWidgetStyle& Style, bool) const
 {
 	const FVector2f Size = FVector2f(Geometry.GetLocalSize());
-	const float Scale = Size.Y / FMath::Max(1.f, StageSize.Y);
-	const FVector2f Offset((Size.X - StageSize.X * Scale) * 0.5f, 0.f);
+	// As SSwfView lays the stage: whole, as large as fits, centred.
+	const float Scale = FMath::Min(Size.Y / FMath::Max(1.f, StageSize.Y), Size.X / FMath::Max(1.f, StageSize.X));
+	const FVector2f Offset((Size.X - StageSize.X * Scale) * 0.5f, (Size.Y - StageSize.Y * Scale) * 0.5f);
 	for (const FPicture& P : Pictures)
 	{
 		if (!P.Brush) continue;

@@ -37,6 +37,14 @@ struct CEWORLD_API FCECharGenSculptRegion
 	uint32 Id = 0;
 	FString Name;
 	bool bAxis[7] = {};
+	/** Its types: the index of the face group (FCECharGenOptions::FaceGroups) whose presets it takes, else INDEX_NONE. */
+	int32 FaceGroup = INDEX_NONE;
+	/** The face sliders it moves (FCECharGenSlider::Key). */
+	TArray<uint32> Sliders;
+	/** The head part kind it colours (EHeadPartType: 2 eyes), else -1. */
+	int32 HeadPart = -1;
+	/** The tint group it colours (an index in FCECharGenOptions::TintGroups), else INDEX_NONE (the skin tone). */
+	int32 TintGroup = INDEX_NONE;
 };
 
 /** A colour a tint option can take: its template index (FCETint::Template), name and colour (sRGB). */

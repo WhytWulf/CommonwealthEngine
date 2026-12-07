@@ -77,6 +77,8 @@ FCECharGenOptions CEWorld::CharGenOptions(const FCEGameData& Data, const FFormKe
 		}
 		if (G.Keys.IsEmpty()) Out.FaceGroups.Pop();
 	}
+	// (In the file's order, as the game lists them; the tint groups they colour are found once those are read.)
+	TArray<FString> RegionTintGroups;
 	if (const TSharedPtr<const TArray<FFaceRegion>> Regions = Data.GetFaceRegions(RaceInfo.EditorId, bFemale))
 	{
 		for (const FFaceRegion& Region : *Regions)
@@ -84,6 +86,14 @@ FCECharGenOptions CEWorld::CharGenOptions(const FCEGameData& Data, const FFormKe
 			FCECharGenSculptRegion& R = Out.SculptRegions.AddDefaulted_GetRef();
 			R.Id = Region.Id;
 			R.Name = Region.Name.Replace(TEXT("  "), TEXT(" "));
+			R.FaceGroup = Region.MorphGroup.IsEmpty() ? INDEX_NONE : Out.FaceGroups.IndexOfByPredicate([&](const FCECharGenFaceGroup& G) { return G.Name.Equals(Region.MorphGroup, ESearchCase::IgnoreCase); });
+			for (const uint32 Slider : Region.MorphSliders)
+			{
+				if (RaceInfo.MorphSliders.ContainsByPredicate([Slider](const FRaceMorphSlider& S) { return S.Id == Slider; })) R.Sliders.Add(Slider);
+			}
+			R.HeadPart = Region.HeadPartType.Equals(TEXT("Eyes"), ESearchCase::IgnoreCase) ? 2 : Region.HeadPartType.Equals(TEXT("Hair"), ESearchCase::IgnoreCase) ? 3
+				: Region.HeadPartType.Equals(TEXT("FacialHair"), ESearchCase::IgnoreCase) ? 4 : -1;
+			RegionTintGroups.Add(Region.TintGroup);
 			for (const FFaceRegionBone& B : Region.Bones)
 			{
 				for (int32 a = 0; a < 3; ++a)
@@ -94,7 +104,6 @@ FCECharGenOptions CEWorld::CharGenOptions(const FCEGameData& Data, const FFormKe
 				}
 			}
 		}
-		Out.SculptRegions.Sort([](const FCECharGenSculptRegion& A, const FCECharGenSculptRegion& B) { return A.Name < B.Name; });
 	}
 	// Tint groups, skin tone first; names from the race's plugin (localized) or the option's texture.
 	for (const FRaceTintGroup& Group : RaceInfo.TintGroups[Sex])
@@ -128,6 +137,11 @@ FCECharGenOptions CEWorld::CharGenOptions(const FCEGameData& Data, const FFormKe
 		if (G.Options.IsEmpty()) continue;
 		if (G.Name.IsEmpty()) G.Name = bSkin ? TEXT("Skin tone") : G.Options[0].Name;
 		if (bSkin) Out.TintGroups.Insert(MoveTemp(G), 0); else Out.TintGroups.Add(MoveTemp(G));
+	}
+	for (int32 i = 0; i < Out.SculptRegions.Num() && i < RegionTintGroups.Num(); ++i)
+	{
+		if (RegionTintGroups[i].IsEmpty()) continue;
+		Out.SculptRegions[i].TintGroup = Out.TintGroups.IndexOfByPredicate([&](const FCECharGenTintGroup& G) { return G.Name.Equals(RegionTintGroups[i], ESearchCase::IgnoreCase); });
 	}
 	for (const FLooksOverlay& O : Data.GetLooksOverlays())
 	{

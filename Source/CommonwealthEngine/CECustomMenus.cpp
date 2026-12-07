@@ -742,7 +742,17 @@ bool FCECustomMenus::PressKey(const FKey& Key)
 {
 	for (int32 i = Menus.Num() - 1; i >= 0; --i)
 	{
-		if (Menus[i]->KeyHook) return Menus[i]->KeyHook(Key);
+		if (!Menus[i]->KeyHook) continue;
+		if (Menus[i]->KeyHook(Key)) return true;
+		// Not the hook's: the movie hears it, as from the keyboard.
+		FMoviePlayer* P = GetPlayer(Menus[i]->Name);
+		const uint32* KeyCode = nullptr;
+		const uint32* CharCode = nullptr;
+		FInputKeyManager::Get().GetCodesFromKey(Key, KeyCode, CharCode);
+		if (!P || !KeyCode) return false;
+		const bool bHeard = P->KeyDown(*KeyCode, CharCode ? *CharCode : 0, false, false, false);
+		P->KeyUp(*KeyCode, CharCode ? *CharCode : 0, false, false, false);
+		return bHeard;
 	}
 	return false;
 }

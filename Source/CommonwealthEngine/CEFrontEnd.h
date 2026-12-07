@@ -531,4 +531,34 @@ private:
 	FMargin CharGenScrollPadding;
 	void LoadCharGenScrollStyle();
 	float Turning = 0.f;
+
+	// Character creation as the game shows it: its Interface/LooksMenu.swf (LooksMenu's, with its body sliders,
+	// overlays, skins and presets) run by the ActionScript player, its calls answered from Working (CELooksMenu.cpp).
+	// Without the movie, the list above (BuildCharGen).
+	bool OpenLooksMovie();
+	void CloseLooksMovie();
+	void TickLooksMovie(float DeltaSeconds);
+	/** The face regions the movie lists (FacialBoneRegions), made or brought up to date with Working. */
+	void LooksSyncRegions(bool bRebuild);
+	void LooksSetWeightPoint();
+	bool LooksKey(const FKey& Key);
+	int32 LooksMode() const;
+	void LooksOptionsChanged();
+	bool bLooksMovie = false;
+	bool bLooksClosing = false;
+	/** Working changed: sent to the server at most this often (sculpting drags change it every frame). */
+	bool bLooksDirty = false;
+	double LooksSentAt = 0.0;
+	/** What an undo point saved (CreateUndoPoint; UndoLastAction goes back to it). */
+	FCEAppearance LooksUndo;
+	/** The region the colour, type and intensity calls are for (SetCurrentBoneRegionID). */
+	uint32 LooksRegion = MAX_uint32;
+	/** The kind of list GetFeatureData last filled (AST_*), and for which region or extras group. */
+	int32 LooksFeature = 7;
+	uint32 LooksFeatureId = MAX_uint32;
+	/** The extras categories: tint groups (indices in Options.TintGroups) neither the skin tone nor a region's. */
+	TArray<int32> LooksExtras;
+	/** A detail shown for a moment (SetDetailIntensity's temporary form): which, and how it was before. */
+	int32 LooksTempGroup = INDEX_NONE, LooksTempOption = INDEX_NONE;
+	TOptional<FCETint> LooksTempWas;
 };

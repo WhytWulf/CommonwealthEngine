@@ -55,7 +55,7 @@ private:
 
 /**
  * The INV item's picture laid over the Pip-Boy: its middle at At, Height tall, both as fractions of this widget's
- * size (the screen, Baka's way), or of the menu's stage fit to the height and centred (StageSize set; as SSwfView).
+ * size (the screen, Baka's way), or of the menu's stage fit whole and centred (StageSize set; as SSwfView).
  */
 class SCEPipItem3D : public SLeafWidget
 {

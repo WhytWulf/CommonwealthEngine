@@ -1188,9 +1188,11 @@ namespace CEUI::As3
 		Prop(Vm, Do, TEXT("stage"), [&S](FVm&, FDisplay& D) { return S.IsOnStage(D.Node.Get()) ? FValue::Object(S.Stage) : FValue::Null(); });
 		Prop(Vm, Do, TEXT("root"), [&S](FVm&, FDisplay& D)
 		{
-			if (S.IsOnStage(D.Node.Get())) return FValue::Object(S.Root);
+			if (S.Root && S.IsOnStage(D.Node.Get())) return FValue::Object(S.Root);
+			// (The main timeline's children are made while it is: until it's done, it's the topmost under the stage.)
+			const FSwfNode* StageNode = S.Player.GetStageNode().Get();
 			FSwfNode* Top = D.Node.Get();
-			while (Top->GetParent()) Top = Top->GetParent();
+			while (Top->GetParent() && Top->GetParent() != StageNode) Top = Top->GetParent();
 			return FValue::Object(S.ObjectFor(Top));
 		});
 		Prop(Vm, Do, TEXT("mouseX"), [&S](FVm&, FDisplay& D) { return FValue::Number(D.Node->GetConcatenatedMatrix().Inverse().Transform(S.Player.GetMousePosition()).X); });
@@ -1463,11 +1465,9 @@ namespace CEUI::As3
 			{
 				Target = D.Node->FindLabel(Frame.S);
 				if (Target == INDEX_NONE && Frame.S.IsNumeric()) Target = FCString::Atoi(*Frame.S) - 1;
-				if (Target == INDEX_NONE)
-				{
-					V.ThrowError(TEXT("ArgumentError"), FString::Printf(TEXT("Error #2109: Frame label %s not found in scene %s."), *Frame.S, TEXT("Scene 1")), 2109);
-					return;
-				}
+				// A label the clip hasn't: Flash throws (#2109), the game's Scaleform carries on where it was. Menus rely on
+				// that (CLIK's Slider goes to "default", which LooksMenu's slider has no frame for).
+				if (Target == INDEX_NONE) return;
 			}
 			else Target = V.ToInt(Frame) - 1;
 			if (bPlay) D.Node->Play(); else D.Node->Stop();
