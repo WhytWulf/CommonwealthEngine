@@ -5279,6 +5279,21 @@ void ACECharacter::SetUpSpringBones(const TSharedPtr<const FCEGameData>& Data, c
 	const TMap<USkeletalMeshComponent*, FString>& PartModels, UCEAssetCache& Cache)
 {
 	// A part's cloth colliders (from its model's cloth data), on the bones its skeleton has.
+	// A part's authored cloth, if it has any (what the game simulates); else its cloth bones swing as chains.
+	auto AddClothOf = [&](USkeletalMeshComponent* Part, const FReferenceSkeleton* LeaderSkeleton, FCESpringBoneSet& Set)
+	{
+		const FString* Path = PartModels.Find(Part);
+		const FCEActorModel* Model = Path ? Cache.FindActorModel(*Path) : nullptr;
+		const FReferenceSkeleton& Skeleton = Part->GetSkeletalMeshAsset()->GetRefSkeleton();
+		int32 Moved = 0;
+		for (const FNifCloth& Cloth : Model ? Model->Cloth : TArray<FNifCloth>()) Moved += CEWorld::AddCloth(Cloth, Model->Nodes, Model->Bones, Skeleton, Set);
+		if (Moved)
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Spring bones: %s %s simulates its cloth (%d bones)"), *GetName(), **Path, Moved);
+			return;
+		}
+		CEWorld::AddClothChains(Skeleton, LeaderSkeleton, Set);
+	};
 	auto AddColliders = [&](USkeletalMeshComponent* Part, FCESpringBoneSet& Set)
 	{
 		const FString* Path = PartModels.Find(Part);
@@ -5306,20 +5321,20 @@ void ACECharacter::SetUpSpringBones(const TSharedPtr<const FCEGameData>& Data, c
 		if (Body->Bones.Num()) UE_LOG(LogCEWorld, Verbose, TEXT("Spring bones: %s body %d%s"), *GetName(), Body->Bones.Num(), bArmored ? TEXT(" (armoured)") : TEXT(""));
 	}
 	const int32 BodySprings = Body->Bones.Num();
-	CEWorld::AddClothChains(LeaderSkeleton, nullptr, Body.Get());
-	if (Body->Bones.Num() > BodySprings)
+	AddClothOf(Leader, nullptr, Body.Get());
+	if (Body->Bones.Num() > BodySprings || Body->Cloth.Num())
 	{
 		UE_LOG(LogCEWorld, Log, TEXT("Spring bones: %s %s swings %d cloth bones"), *GetName(), *GetNameSafe(Leader->GetSkeletalMeshAsset()), Body->Bones.Num() - BodySprings);
 		AddColliders(Leader, Body.Get());
 	}
-	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance())) Anim->SetSpringBones(Body->Bones.Num() ? TSharedPtr<const FCESpringBoneSet>(Body) : nullptr);
+	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance())) Anim->SetSpringBones(!Body->IsEmpty() ? TSharedPtr<const FCESpringBoneSet>(Body) : nullptr);
 	// Worn parts with cloth bone chains of their own: posed after the body, their chains swinging.
 	for (USkeletalMeshComponent* Part : BodyParts)
 	{
 		if (!Part || Part == Leader || !Part->GetSkeletalMeshAsset()) continue;
 		TSharedRef<FCESpringBoneSet> Cloth = MakeShared<FCESpringBoneSet>();
-		CEWorld::AddClothChains(Part->GetSkeletalMeshAsset()->GetRefSkeleton(), &LeaderSkeleton, Cloth.Get());
-		if (Cloth->Bones.IsEmpty()) continue;
+		AddClothOf(Part, &LeaderSkeleton, Cloth.Get());
+		if (Cloth->IsEmpty()) continue;
 		AddColliders(Part, Cloth.Get());
 		Part->SetLeaderPoseComponent(nullptr);
 		Part->SetAnimInstanceClass(UCEAnimInstance::StaticClass());

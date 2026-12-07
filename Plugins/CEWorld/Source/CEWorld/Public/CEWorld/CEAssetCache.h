@@ -131,6 +131,8 @@ struct FCEActorModel
 	TArray<FString> ConnectChildren;
 	/** What its cloth bones keep out of (hair: the head and neck; coats: the legs). */
 	TArray<FNifClothCollider> ClothColliders;
+	/** Its cloth simulation(s), as authored (FNifMesh::Cloth). */
+	TArray<FNifCloth> Cloth;
 };
 
 /** Moving parts of a mesh (FNifMesh::Parts) with a mesh per part (null where a part has nothing drawable). */

@@ -341,6 +341,32 @@ struct CEDATA_API FNifClothCollider
 	float EndRadius = 0.f;
 };
 
+/**
+ * A model's cloth as the game simulates it (BSClothExtraData's Havok cloth): particles linked into a mesh, some fixed
+ * to the body, the rest free within reach of where the body would carry them; the bones the cloth moves each ride on
+ * one of its triangles. Mesh space, game units.
+ */
+struct CEDATA_API FNifCloth
+{
+	/** A body bone carrying a particle: its rest place in that bone's frame, and the bone's share. */
+	struct FCarrier { FString Bone; FVector3f Local = FVector3f::ZeroVector; float Weight = 0.f; };
+	/** Carriers: where the body takes it (the game's skinned reference mesh); empty if the data didn't say. */
+	struct FParticle { FVector3f Rest = FVector3f::ZeroVector; float InvMass = 1.f; float Radius = 0.f; TArray<FCarrier, TInlineAllocator<4>> Carriers; };
+	/** Kept at Rest length; MinLength below it it may shrink to (Rest: rigid; 0: stretch-limiting only). */
+	struct FLink { uint16 A = 0, B = 0; float Rest = 0.f, MinLength = 0.f, Stiffness = 1.f; };
+	/** How far a particle may stray from where the body carries it: in all, and along the cloth's normal outward and inward (MinNormal, negative). */
+	struct FRange { uint16 Particle = 0; float MaxDistance = 0.f, MaxNormal = 0.f, MinNormal = 0.f; };
+	/** A bone the cloth moves, on the triangle whose first index is Triangles[Corner]. */
+	struct FBone { FString Name; int32 Corner = 0; };
+	TArray<FParticle> Particles;
+	TArray<FLink> Links;
+	TArray<FRange> Ranges;
+	float RangeStiffness = 1.f;
+	TArray<uint16> Triangles;
+	TArray<FBone> Bones;
+	FVector3f Gravity = FVector3f(0.f, 0.f, -686.7f);
+};
+
 struct CEDATA_API FNifMesh
 {
 	TArray<FNifShape> Shapes;
@@ -363,6 +389,8 @@ struct CEDATA_API FNifMesh
 	static FNifTransform PartToMesh(TConstArrayView<FNifPart> Parts, int32 Part, const FNifSequence* Sequence, float Time);
 	/** Block types seen but not drawn (for diagnostics), with counts. */
 	TMap<FString, int32> SkippedBlocks;
+	/** Its cloth (BSClothExtraData), if it has any and it could be read. */
+	TArray<FNifCloth> Cloth;
 	/** What its cloth (BSClothExtraData) collides with; empty without cloth. */
 	TArray<FNifClothCollider> ClothColliders;
 	/** The body morph file (BodySlide .tri, "BODYTRI" extra data) as written, relative to Meshes; empty if none. */

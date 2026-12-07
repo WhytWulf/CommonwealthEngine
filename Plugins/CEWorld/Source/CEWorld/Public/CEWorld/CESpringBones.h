@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "BonePose.h"
 
+struct FNifCloth;
 struct FNifClothCollider;
 struct FNifNode;
 struct FOcbpConfig;
@@ -47,11 +48,47 @@ struct CEWORLD_API FCESpringCollider
 	float EndRadius = 0.f;
 };
 
+/**
+ * A model's authored cloth (FNifCloth) ready to simulate: particles in cm, each carried by up to two body bones (where
+ * the body would take it), linked, kept within reach of where they're carried; the bones it moves each ride a triangle.
+ */
+struct CEWORLD_API FCEClothMesh
+{
+	struct FParticle
+	{
+		float InvMass = 1.f;
+		float Radius = 0.f;
+		/** How far it may stray from where the body carries it (cm), negative: any distance. */
+		float MaxDistance = -1.f;
+		/** How far along its normal, outward and inward (negative), it may stray (cm). */
+		float MaxNormal = 0.f, MinNormal = 0.f;
+		/** Its rest normal (pointing away from the body) in its first carrying bone's frame. */
+		FVector3f LocalNormal = FVector3f::UpVector;
+		static constexpr int32 MaxCarriers = 4;
+		FName Bones[MaxCarriers];
+		float Weights[MaxCarriers] = { 1.f, 0.f, 0.f, 0.f };
+		/** Its rest place in each carrying bone's frame. */
+		FVector3f Local[MaxCarriers] = { FVector3f::ZeroVector, FVector3f::ZeroVector, FVector3f::ZeroVector, FVector3f::ZeroVector };
+	};
+	struct FLink { int32 A = 0, B = 0; float Rest = 0.f, MinLength = 0.f, Stiffness = 1.f; };
+	/** A bone it moves: its rest transform relative to the frame of the triangle starting at Triangles[Corner]. */
+	struct FBone { FName Name; int32 Corner = 0; FTransform Local; };
+	TArray<FParticle> Particles;
+	TArray<FLink> Links;
+	TArray<int32> Triangles;
+	TArray<FBone> Bones;
+	float RangeStiffness = 1.f;
+	/** Downward pull (cm/s²). */
+	float Gravity = 980.f;
+};
+
 struct CEWORLD_API FCESpringBoneSet
 {
 	/** Chain parents come before their rows. */
 	TArray<FCESpringBone> Bones;
 	TArray<FCESpringCollider> Colliders;
+	TArray<FCEClothMesh> Cloth;
+	bool IsEmpty() const { return Bones.IsEmpty() && Cloth.IsEmpty(); }
 };
 
 namespace CEWorld
@@ -73,6 +110,12 @@ namespace CEWorld
 	 * The model's cloth colliders (FNifMesh::ClothColliders) on bones the skeleton has, in their bones' frames: Nodes are
 	 * the model's own (where it places those bones).
 	 */
+	/**
+	 * A model's authored cloth (FNifCloth: what the game simulates) on the skeleton: its particles carried by the body
+	 * bones the cloth data gives them, else by the nearest of the model's own body bones (SkinBones, not the ones the
+	 * cloth moves); Nodes the model's (its bones' rest places). Returns how many bones it moves (0: none it can, or ce.Physics.AuthoredCloth is off).
+	 */
+	CEWORLD_API int32 AddCloth(const FNifCloth& Cloth, TConstArrayView<FNifNode> Nodes, TConstArrayView<FString> SkinBones, const FReferenceSkeleton& Skeleton, FCESpringBoneSet& Out);
 	CEWORLD_API void AddClothColliders(TConstArrayView<FNifClothCollider> Colliders, TConstArrayView<FNifNode> Nodes, const FReferenceSkeleton& Skeleton, FCESpringBoneSet& Out);
 }
 
@@ -93,6 +136,17 @@ private:
 	TArray<FPoint> Points;
 	TArray<int32> Compact;
 	TArray<int32> ColliderCompact;
+	struct FClothState
+	{
+		TArray<FVector> Position, Previous, Carried, CarriedBefore, Normal;
+		/** Per particle, its carrying bones' compact indices (MaxCarriers each, INDEX_NONE: none). */
+		TArray<int32> Carriers;
+		/** The moved bones' compact indices, and their order (parents first). */
+		TArray<int32> BoneCompact;
+		TArray<int32> BoneOrder;
+		bool bStarted = false;
+	};
+	TArray<FClothState> Cloths;
 	const void* MappedSet = nullptr;
 	const void* MappedSkeleton = nullptr;
 	int32 MappedBones = 0;

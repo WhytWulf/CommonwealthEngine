@@ -264,6 +264,12 @@ namespace
 					{
 						Out.SkippedBlocks.FindOrAdd(TEXT("BSClothExtraData (") + Error + TEXT(")"))++;
 					}
+					FNifCloth Cloth;
+					if (E.Ok() && Size > 64 && ClothAt + Size <= Block.Offset + Block.Size && ClothAt + Size <= Bytes.Num())
+					{
+						if (CEData::Havok::ReadCloth(TConstArrayView<uint8>(Bytes.GetData() + ClothAt, int32(Size)), Cloth, Error)) Out.Cloth.Add(MoveTemp(Cloth));
+						else Out.SkippedBlocks.FindOrAdd(TEXT("BSClothExtraData simulation (") + Error + TEXT(")"))++;
+					}
 				}
 				if (Block.Type == TEXT("BSBound"))
 				{

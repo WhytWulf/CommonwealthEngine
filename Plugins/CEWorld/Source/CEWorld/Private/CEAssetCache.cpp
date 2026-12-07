@@ -1286,6 +1286,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			Actor->ConnectParents = M.Nif.ConnectParents;
 			Actor->ConnectChildren = M.Nif.ConnectChildren;
 			Actor->ClothColliders = M.Nif.ClothColliders;
+			Actor->Cloth = M.Nif.Cloth;
 			if (!M.Nif.BodyTri.IsEmpty()) Actor->BodyTri = CEData::MeshDataPath(M.Nif.BodyTri);
 			if (M.Groups.Num() > 0)
 			{
