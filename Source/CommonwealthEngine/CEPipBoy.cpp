@@ -799,6 +799,17 @@ void FCEFrontEnd::RefreshPipBoy()
 			{
 				if (FSwfNode* N = Row->GetChild(Icon)) N->SetVisible(false);
 			}
+			// A favourite's star (dark on the highlight, as the equipped marker).
+			if (FSwfNode* Fav = Row->GetChild(TEXT("FavIcon_mc")); Fav && Body && Body->FavoriteSlotOf(R.Item) != INDEX_NONE)
+			{
+				Fav->SetVisible(true);
+				if (bSel)
+				{
+					FSwfColorTransform Dark;
+					Dark.Mul = FLinearColor(0.f, 0.f, 0.f, 1.f);
+					Fav->SetColorTransform(Dark);
+				}
+			}
 		}
 		if (FSwfNode* Up = List->GetChild(TEXT("ScrollUp"))) Up->SetVisible(PipScroll > 0);
 		if (FSwfNode* Down = List->GetChild(TEXT("ScrollDown"))) Down->SetVisible(PipScroll + RowsShown < PipRows.Num());
@@ -849,6 +860,10 @@ void FCEFrontEnd::RefreshPipBoy()
 	if (Item && Item->Kind == EItemKind::Book) Hints.Emplace(TEXT("E"), TEXT("$READ"));
 	if (Item && Item->Kind == EItemKind::Note) Hints.Emplace(TEXT("E"), TEXT("$PLAY"));
 	if (Item) Hints.Emplace(TEXT("R"), TEXT("$DROP"));
+	if (Item && !Item->bNonPlayable && (Item->Kind == EItemKind::Weapon || Item->Kind == EItemKind::Apparel || Item->Kind == EItemKind::Aid))
+	{
+		Hints.Emplace(TEXT("F"), Body && Body->FavoriteSlotOf(PipSelected) != INDEX_NONE ? TEXT("UNFAVORITE") : TEXT("FAVORITE"));
+	}
 	// Rename Anything: T renames (as on its Inspect screen).
 	if (Item && Owner.IsValid() && Owner->CanRenameAnything()) Hints.Emplace(TEXT("T"), TEXT("$RENAME"));
 	PipSetHints(Hints);
@@ -1102,6 +1117,30 @@ bool FCEFrontEnd::PipKey(const FKeyEvent& Event)
 	{
 		PipStartRename();
 		return true;
+	}
+	// Favourites: F marks the item (the first free slot) or unmarks it; a quick key (1-9, 0, -, =) puts it in that slot.
+	if (PipTab == EPipTab::Inv && !PipSelected.IsNull())
+	{
+		static const FKey QuickKeys[ACECharacter::FavoriteSlots] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six,
+			EKeys::Seven, EKeys::Eight, EKeys::Nine, EKeys::Zero, EKeys::Hyphen, EKeys::Equals };
+		int32 Slot = INDEX_NONE;
+		for (int32 i = 0; i < ACECharacter::FavoriteSlots; ++i) if (Key == QuickKeys[i]) Slot = i;
+		const FItemRecordInfo* Info = ItemInfo(PipSelected);
+		ACECharacter* Body = GetBody();
+		const bool bCan = Info && !Info->bNonPlayable && (Info->Kind == EItemKind::Weapon || Info->Kind == EItemKind::Apparel || Info->Kind == EItemKind::Aid);
+		if (Body && bCan && (Key == EKeys::F || Slot != INDEX_NONE))
+		{
+			const int32 Now = Body->FavoriteSlotOf(PipSelected);
+			if (Key == EKeys::F && Now != INDEX_NONE) Body->ServerSetFavorite(Now, FCEFormRef());
+			else
+			{
+				if (Slot == INDEX_NONE) Slot = Body->FreeFavoriteSlot();
+				if (Slot == INDEX_NONE) Slot = 0; // all full: the first one goes
+				Body->ServerSetFavorite(Slot, FCEFormRef(PipSelected));
+			}
+			if (UCEAudioSubsystem* Sound = UCEAudioSubsystem::Get(Owner.Get())) Sound->PlayEditorId(TEXT("UIPipBoyFavoriteToggle"));
+			return true;
+		}
 	}
 	if (Key == EKeys::R && PipTab == EPipTab::Inv)
 	{

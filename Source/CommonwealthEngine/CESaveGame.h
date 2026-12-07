@@ -42,6 +42,8 @@ struct FCESavedCharacter
 	TArray<FFormKey> OutfitPieces;
 	/** Players: notes read and marked (from version 10). */
 	TArray<FFormKey> ReadNotes, MarkedNotes;
+	/** Players: favourites by slot, null where empty (from version 13). */
+	TArray<FFormKey> Favorites;
 	/** Players: mods fitted at workbenches (from version 11). */
 	TArray<FCEItemMods> CraftedMods;
 	/**

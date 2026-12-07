@@ -12,7 +12,7 @@
 namespace
 {
 	constexpr uint32 Magic = 0x47534543; // "CESG"
-	constexpr uint32 Version = 12;
+	constexpr uint32 Version = 13;
 	const TCHAR* Extension = TEXT(".cesave");
 
 	/** A USTRUCT by its properties (tagged: fields added later read as their defaults), names as text. */
@@ -62,6 +62,7 @@ void FCESavedCharacter::Serialize(FArchive& Ar, uint32 FileVersion)
 		if (Ar.IsLoading()) CraftedMods.SetNum(FMath::Clamp(Modded, 0, 100000));
 		for (FCEItemMods& M : CraftedMods) SerializeStruct(Ar, M);
 	}
+	if (FileVersion >= 13) Ar << Favorites;
 }
 
 FString FCESaveHeader::Describe() const
@@ -269,6 +270,7 @@ void ACECharacter::SaveTo(FCESavedCharacter& Out) const
 		Out.CraftedMods = CraftedMods;
 		for (const FCEFormRef& N : ReadNotes) Out.ReadNotes.Add(N.ToKey());
 		for (const FCEFormRef& N : MarkedNotes) Out.MarkedNotes.Add(N.ToKey());
+		for (const FCEFormRef& N : Favorites) Out.Favorites.Add(N.ToKey());
 	}
 }
 
@@ -302,6 +304,8 @@ void ACECharacter::RestoreFrom(const FCESavedCharacter& In)
 		MarkedNotes.Reset();
 		for (const FFormKey& N : In.ReadNotes) ReadNotes.Add(FCEFormRef(N));
 		for (const FFormKey& N : In.MarkedNotes) MarkedNotes.Add(FCEFormRef(N));
+		Favorites.Reset();
+		for (const FFormKey& N : In.Favorites) Favorites.Add(FCEFormRef(N));
 	}
 	OutfitPieces = In.OutfitPieces;
 	// Built into its body (a robot's arms' weapons): there whatever the save says (saves before parts carried them).

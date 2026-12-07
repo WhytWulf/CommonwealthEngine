@@ -1409,6 +1409,7 @@ public:
 		for (const FCEGivenName& N : ItemNames) Hash = HashCombine(Hash, GetTypeHash(N.Name));
 		for (const FCEFormRef& N : ReadNotes) Hash = HashCombine(Hash, GetTypeHash(N.ToKey()));
 		for (const FCEFormRef& N : MarkedNotes) Hash = HashCombine(Hash, GetTypeHash(N.ToKey()) ^ 0x9E3779B9u);
+		for (const FCEFormRef& N : Favorites) Hash = HashCombine(Hash, GetTypeHash(N.ToKey()) ^ 0x7F4A7C15u);
 		return int32(Hash & 0x7FFFFFFF);
 	}
 	/** Players: notes and holotapes read through the Pip-Boy, and ones marked to keep bright (Unread Notes). */
@@ -1419,6 +1420,20 @@ public:
 	/** Owning player: an item's state: 0 unread, 1 read, 2 marked. */
 	UFUNCTION(Server, Reliable)
 	void ServerSetNoteState(const FCEFormRef& Item, uint8 State);
+
+	// ---------------------------------------------------------------- Favourites (CEFavorites.cpp)
+	static constexpr int32 FavoriteSlots = 12;
+	/** Players: the favourites, one item a slot (quick keys 1-9, 0, -, =); null where empty. */
+	UPROPERTY(Replicated)
+	TArray<FCEFormRef> Favorites;
+	/** The slot an item is a favourite in, else INDEX_NONE. */
+	int32 FavoriteSlotOf(const FFormKey& Item) const;
+	FFormKey FavoriteAt(int32 Slot) const;
+	/** The first free slot, else INDEX_NONE. */
+	int32 FreeFavoriteSlot() const;
+	/** Owning player: Item made the favourite in Slot (out of any other slot); null clears the slot. */
+	UFUNCTION(Server, Reliable)
+	void ServerSetFavorite(int32 Slot, const FCEFormRef& Item);
 	/** Owning player: play a holotape's scene or terminal (the server's part of it). */
 	UFUNCTION(Server, Reliable)
 	void ServerPlayHolotape(const FCEFormRef& Item);

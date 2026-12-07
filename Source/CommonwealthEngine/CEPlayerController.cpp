@@ -758,6 +758,7 @@ void ACEPlayerController::npcproc(const FString& Who, const FString& Procedure, 
 
 bool ACEPlayerController::InputKey(const FInputKeyEventArgs& Params)
 {
+	if (Params.Event == IE_Pressed && IsLocalController() && FavoritesKey(Params.Key)) return true;
 	const bool bHandled = Super::InputKey(Params);
 	if ((Params.Event == IE_Pressed || Params.Event == IE_Released) && IsLocalController() && HasAuthority())
 	{

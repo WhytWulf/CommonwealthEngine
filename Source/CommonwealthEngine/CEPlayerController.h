@@ -276,6 +276,27 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerCloseContainer();
 
+	// ---------------------------------------------------------------- Favourites (CEFavorites.cpp)
+	/** In play: F opens the favourites, 1-9, 0, -, = use them. True if the key was theirs. */
+	bool FavoritesKey(const FKey& Key);
+	/** Uses (equips, or with ToggleEquip takes off) the favourite in Slot (0-11). */
+	void UseQuickkey(int32 Slot);
+	void OpenFavoritesMenu();
+	void RefreshFavoritesMenu();
+	void CloseFavoritesMenu();
+	/** ToggleEquip (ToggleEquip.dll): a quick key on what's worn or drawn takes it off. */
+	bool CanToggleEquip() const;
+	/** Test: Item (editor id or Plugin:id) the favourite in Slot (0-11; -1 the first free). */
+	UFUNCTION(Exec)
+	void favorite(const FString& Item, int32 Slot = -1);
+	/** Test: the quick key for Slot (0-11). */
+	UFUNCTION(Exec)
+	void quickkey(int32 Slot);
+	/** Test: the favourites menu; IconBase >= 0 shows icon frames IconBase.. in its slots (to see which is which). */
+	UFUNCTION(Exec)
+	void favmenu(int32 IconBase = -1);
+	int32 FavIconTest = -1;
+
 	// ---------------------------------------------------------------- Rename Anything (CERename.cpp)
 	/** Rename Anything (rename_anything.dll) is installed: the Pip-Boy renames items, setname anything. */
 	bool CanRenameAnything() const;
