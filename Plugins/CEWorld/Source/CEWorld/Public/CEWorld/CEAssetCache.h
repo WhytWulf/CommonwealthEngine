@@ -507,8 +507,10 @@ private:
 	TMap<FString, TArray<FNifMesh::FAddOnNode>> AddOnNodes;
 	/** Meshes with water surface shapes: those shapes' bounds (mesh space). Weak keys: meshes come and go with cells. */
 	TMap<TWeakObjectPtr<const UStaticMesh>, FBox> WaterBounds;
-	/** Paths LoadActorModels is loading, and what it kept. */
+	/** Paths LoadActorModels is loading, and what it kept. (Requests are read by cells' preparation on worker threads,
+	 *  written on the game thread: under ActorRequestsLock.) */
 	TSet<FString> ActorRequests;
+	mutable FRWLock ActorRequestsLock;
 	TMap<FString, TUniquePtr<FCEActorModel>> ActorModels;
 	/** AssembleActorParts' results: the assembled skeleton's key -> the placed parts. */
 	TMap<FString, TArray<FString>> AssembledParts;

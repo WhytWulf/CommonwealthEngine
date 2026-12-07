@@ -577,4 +577,10 @@ private:
 	/** The region under a cursor at Cursor (stage units, the stage StageSize filling the view as SSwfView lays it),
 	 *  INDEX_NONE if none in Reach (stage units): the face bones as the camera sees them. */
 	int32 LooksPick(const FVector2f& Cursor, const FVector2f& StageSize, float Reach) const;
+	/** The face region lit on the head (M_CE_FaceHighlight over its bones; made when first wanted). */
+	TWeakObjectPtr<class UMaterialInstanceDynamic> LooksHighlight;
+	/** The region last lit choosing one (an Id): sculpting goes on showing it. */
+	uint32 LooksLitId = MAX_uint32;
+	/** Lights Region (an index in Options.SculptRegions) on the face, where its bones are now; INDEX_NONE: none. */
+	void LooksShowHighlight(int32 Region);
 };

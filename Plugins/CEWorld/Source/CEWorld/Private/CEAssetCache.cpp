@@ -843,7 +843,12 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 		TArray64<uint8> Bytes;
 		if (Vfs.ReadFile(M.Path, Bytes, M.Error))
 		{
-			M.bOk = CEData::ReadNif(Bytes, M.Nif, M.Error, ActorRequests.Contains(M.Path));
+			bool bActor = false;
+			{
+				FReadScopeLock Lock(ActorRequestsLock);
+				bActor = ActorRequests.Contains(M.Path);
+			}
+			M.bOk = CEData::ReadNif(Bytes, M.Nif, M.Error, bActor);
 		}
 	});
 
@@ -1086,13 +1091,17 @@ void UCEAssetCache::LoadActorModels(const TArray<FString>& Paths, FCEAssetLoadSt
 	for (const FString& Path : Paths)
 	{
 		if (Path.IsEmpty() || ActorModels.Contains(Path)) continue;
-		ActorRequests.Add(Path);
+		{
+			FWriteScopeLock Lock(ActorRequestsLock);
+			ActorRequests.Add(Path);
+		}
 		Missing.Add(Path);
 		FWriteScopeLock Lock(KnownLock);
 		Known.Remove(Path); // read again, keeping what actors need
 	}
 	if (Missing.Num() == 0) return;
 	LoadMeshes(Missing, Stats);
+	FWriteScopeLock Lock(ActorRequestsLock);
 	for (const FString& Path : Missing) ActorRequests.Remove(Path);
 }
 

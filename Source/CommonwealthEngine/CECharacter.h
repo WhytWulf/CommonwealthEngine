@@ -256,6 +256,9 @@ public:
 	 * turned Yaw degrees round it, with its own head shown and a light on it.
 	 */
 	void SetPortrait(bool bOn, bool bFace = true, float Yaw = 0.f);
+	/** Draws Material over the head's skin parts (face, eyes; not hair): character creation's lit face region. Null takes
+	 *  it off (the effect shader's membrane, if one is playing, comes back). */
+	void SetHeadHighlight(class UMaterialInterface* Material);
 	/** A menu shows something in the world where the first-person arms and weapon would be (a workbench's item): hidden meanwhile. */
 	bool bHideFirstPersonForMenu = false;
 	void SetHideFirstPersonForMenu(bool bHide) { if (bHide != bHideFirstPersonForMenu) { bHideFirstPersonForMenu = bHide; ShowFirstPerson(bFirstPersonShown); } }

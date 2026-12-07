@@ -31,10 +31,15 @@
 #include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
+#include "Materials/MaterialInstanceDynamic.h"
 
 using namespace CEUI::As3;
 
 static TAutoConsoleVariable<bool> CVarCharGenPickDebug(TEXT("ce.CharGen.PickDebug"), false, TEXT("Character creation: draws the face bones the mouse picks regions by, and logs a few."));
+static TAutoConsoleVariable<float> CVarCharGenHighlightRadius(TEXT("ce.CharGen.HighlightRadius"), 2.6f,
+	TEXT("Character creation: how far (cm) the lit face region spreads around each of its bones (0: not lit)."));
+static TAutoConsoleVariable<float> CVarCharGenHighlightStrength(TEXT("ce.CharGen.HighlightStrength"), 0.3f,
+	TEXT("Character creation: how strongly the lit face region shows (0-1; taken when the menu next lights one)."));
 static TAutoConsoleVariable<FString> CVarCharGenCursor(TEXT("ce.CharGen.Cursor"), TEXT(""),
 	TEXT("Character creation's cursor at \"x,y\" (0-1 across and down the menu) instead of the mouse; \"x,y,1\" with the left button held (tests)."));
 
@@ -146,6 +151,7 @@ bool FCEFrontEnd::OpenLooksMovie()
 	bLooksClosing = false;
 	bLooksFaceRestTried = false;
 	LooksHover = INDEX_NONE;
+	LooksLitId = MAX_uint32;
 	bLooksDragging = false;
 	LooksUndo = Working;
 	LooksTempGroup = LooksTempOption = INDEX_NONE;
@@ -851,6 +857,7 @@ bool FCEFrontEnd::OpenLooksMovie()
 void FCEFrontEnd::CloseLooksMovie()
 {
 	if (!bLooksMovie) return;
+	LooksShowHighlight(INDEX_NONE);
 	bLooksMovie = false;
 	if (bLooksDirty) { Apply(); bLooksDirty = false; }
 	if (FCECustomMenus* Menus = Owner.IsValid() ? Owner->GetCustomMenus() : nullptr) Menus->Close(LooksMenuName);
@@ -1082,6 +1089,46 @@ void FCEFrontEnd::LooksBuildFaceRest()
 	UE_LOG(LogCommonwealth, Log, TEXT("LooksMenu: %d of %d face bones placed from %s"), LooksFaceRest.Num(), Wanted.Num(), *Skeleton);
 }
 
+void FCEFrontEnd::LooksShowHighlight(int32 Region)
+{
+	ACECharacter* Body = GetBody();
+	if (!Body) return;
+	USkeletalMeshComponent* Mesh = Body->GetMesh();
+	const float Radius = CVarCharGenHighlightRadius.GetValueOnGameThread();
+	if (!Options.SculptRegions.IsValidIndex(Region) || !Mesh || Radius <= 0.f || Mesh->GetBoneIndex(TEXT("Head")) == INDEX_NONE)
+	{
+		Body->SetHeadHighlight(nullptr);
+		return;
+	}
+	UMaterialInstanceDynamic* Mid = LooksHighlight.Get();
+	if (!Mid)
+	{
+		UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_FaceHighlight.M_CE_FaceHighlight"));
+		if (!Base)
+		{
+			static bool bTold = false;
+			if (!bTold) UE_LOG(LogCommonwealth, Warning, TEXT("LooksMenu: M_CE_FaceHighlight is missing (run Scripts/CreateMaterials.ps1 -Only make_face_highlight)"));
+			bTold = true;
+			return;
+		}
+		Mid = UMaterialInstanceDynamic::Create(Base, Body);
+		Mid->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.75f, 1.f, 0.8f, CVarCharGenHighlightStrength.GetValueOnGameThread()));
+		LooksHighlight = Mid;
+	}
+	// Each of the region's bones where it is on the head now (as picking places them), the glow around it.
+	const FTransform Head = Mesh->GetSocketTransform(TEXT("Head"), RTS_World);
+	int32 Lit = 0;
+	for (const FName& Bone : Options.SculptRegions[Region].Bones)
+	{
+		const FTransform* Rest = LooksFaceRest.Find(Bone);
+		if (!Rest || Lit >= 16) continue;
+		const FVector At = (*Rest * Head).GetLocation();
+		Mid->SetVectorParameterValue(*FString::Printf(TEXT("P%d"), Lit++), FLinearColor(float(At.X), float(At.Y), float(At.Z), Radius));
+	}
+	for (int32 i = Lit; i < 16; ++i) Mid->SetVectorParameterValue(*FString::Printf(TEXT("P%d"), i), FLinearColor(0.f, 0.f, 0.f, 0.f));
+	Body->SetHeadHighlight(Lit ? Mid : nullptr);
+}
+
 void FCEFrontEnd::TickLooksMovie(float DeltaSeconds)
 {
 	FMoviePlayer* P = LooksPlayer(Owner.Get());
@@ -1146,6 +1193,17 @@ void FCEFrontEnd::TickLooksMovie(float DeltaSeconds)
 			}
 		}
 		else LooksHover = INDEX_NONE;
+		// Lit on the face: the region pointed at, else the one the movie has chosen (picked in its list, or being sculpted).
+		uint32 LitId = MAX_uint32;
+		if (Mode == ModeFace && EditMode != 2)
+		{
+			LitId = Options.SculptRegions.IsValidIndex(LooksHover) ? Options.SculptRegions[LooksHover].Id : LooksRegion;
+			LooksLitId = LitId;
+		}
+		else if (Mode == ModeSculpt) LitId = LooksRegion != MAX_uint32 ? LooksRegion : LooksLitId;
+		const int32 Lit = LitId == MAX_uint32 ? INDEX_NONE : Options.SculptRegions.IndexOfByPredicate([LitId](const FCECharGenSculptRegion& R) { return R.Id == LitId; });
+		if (Lit != INDEX_NONE && !bLooksFaceRestTried) LooksBuildFaceRest();
+		LooksShowHighlight(Lit);
 	}
 	// Sculpting by dragging: the cursor's movement (a fifth of the stage's height across the whole range).
 	if (bLooksDragging)

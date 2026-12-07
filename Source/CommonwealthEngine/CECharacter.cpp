@@ -918,6 +918,18 @@ void ACECharacter::ResolveActorKeywords()
 	if (Appearance.bFemale) ActorKeywords.Add(TEXT("Female"));
 }
 
+void ACECharacter::SetHeadHighlight(UMaterialInterface* Material)
+{
+	UMaterialInterface* Want = Material ? Material : ShaderOverlay.Get();
+	for (const TPair<TWeakObjectPtr<USkeletalMeshComponent>, uint32>& P : OverlaySkinParts)
+	{
+		USkeletalMeshComponent* Part = P.Key.Get();
+		if (!Part || !(P.Value & (1u << 2)) || Part->GetOverlayMaterial() == Want) continue;
+		Part->SetOverlayMaterial(Want);
+		UE_LOG(LogCEWorld, Verbose, TEXT("Body %s: head highlight %s on %s"), *GetName(), *GetNameSafe(Want), *GetNameSafe(Part->GetSkeletalMeshAsset()));
+	}
+}
+
 void ACECharacter::SetPortrait(bool bOn, bool bFace, float Yaw)
 {
 	const bool bWas = bPortrait;

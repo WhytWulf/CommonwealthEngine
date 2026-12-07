@@ -2200,6 +2200,51 @@ def make_workshop_ghost():
     save(m)
 
 
+FACE_HIGHLIGHT = '''
+// Character creation: the face region chosen, lit on the head (an overlay): a soft glow around each of its bones
+// (P0-P15: world position, radius in w; radius 0 unused), gently pulsing.
+float4 P[16] = { P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15 };
+float best = 0;
+for (int i = 0; i < 16; ++i)
+{
+    if (P[i].w <= 0) continue;
+    best = max(best, saturate(1.0 - distance(W, P[i].xyz) / P[i].w));
+}
+best = best * best * (3.0 - 2.0 * best);
+float pulse = 0.8 + 0.2 * sin(T * 4.0);
+return float4(Color.rgb, best * Color.a * pulse);
+'''
+
+
+def make_face_highlight():
+    """M_CE_FaceHighlight: character creation's lit face region (an overlay on the head): P0-P15 (bones), Color (rgb, a)."""
+    m = fresh('M_CE_FaceHighlight', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property('blend_mode', B.BLEND_TRANSLUCENT)
+    m.set_editor_property('used_with_skeletal_mesh', True)
+    m.set_editor_property('used_with_morph_targets', True)
+    names = ['P%d' % i for i in range(16)]
+    node = custom(m, -300, 0, FACE_HIGHLIGHT, ['W', 'T', 'Color'] + names, output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    link(expr(m, unreal.MaterialExpressionWorldPosition, -700, -200), '', node, 'W')
+    link(expr(m, unreal.MaterialExpressionTime, -700, -100), '', node, 'T')
+    color = expr(m, unreal.MaterialExpressionVectorParameter, -700, 0, parameter_name='Color',
+                 default_value=unreal.LinearColor(0.75, 1.0, 0.8, 0.45))
+    link(color, 'RGBA', node, 'Color')
+    for i, n in enumerate(names):
+        p = expr(m, unreal.MaterialExpressionVectorParameter, -700, 100 + i * 60, parameter_name=n,
+                 default_value=unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
+        link(p, 'RGBA', node, n)
+    rgb = expr(m, unreal.MaterialExpressionComponentMask, 0, -50, r=True, g=True, b=True, a=False)
+    a = expr(m, unreal.MaterialExpressionComponentMask, 0, 50, r=False, g=False, b=False, a=True)
+    link(node, '', rgb, '')
+    link(node, '', a, '')
+    MEL.connect_material_property(rgb, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.connect_material_property(a, '', unreal.MaterialProperty.MP_OPACITY)
+    MEL.layout_material_expressions(m)
+    MEL.recompile_material(m)
+    save(m)
+
+
 WIND_MPC = wind_collection()
 WEATHER_MPC = weather_collection()
 PORES = make_pore_texture()
@@ -2303,6 +2348,7 @@ CALLS = [
     'make_print_materials()',
     'make_workshop_ghost()',
     'make_workshop_icon()',
+    'make_face_highlight()',
     'make_water()',
     "make_water('M_CE_LodWater', lod=True)",
     'make_sky()',
