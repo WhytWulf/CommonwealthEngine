@@ -9,6 +9,7 @@
 #include "CEUI/SwfInstance.h"
 #include "CEUI/SwfLibrary.h"
 #include "CEUI/SwfView.h"
+#include "CEData/PerkRecords.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
 #include "CEWorld/CECellActor.h"
@@ -1116,6 +1117,43 @@ void FCEWorkshopMode::Command(const FString& Cmd, const FString& Arg)
 		for (const FString& P : Parts) { Selected = FCString::Atoi(*P); Key(EKeys::Down); }
 	}
 	else if (Cmd == TEXT("pick")) { Selected = FCString::Atoi(*Arg); Refresh(); }
+	else if (Cmd == TEXT("find"))
+	{
+		// Tests: the menu opened at a recipe, by name ("perk": the first needing a perk); its menu path logged.
+		const CEWorkshop::FCatalog* C = Catalog();
+		const CEWorkshop::FWorkshop* W = Workshop();
+		if (!C) return;
+		auto Wanted = [&](const CEWorkshop::FRecipe& R)
+		{
+			if (Arg.Equals(TEXT("perk"), ESearchCase::IgnoreCase)) return R.Conditions.ContainsByPredicate([](const FCondition& X) { return X.Function == 448; });
+			return R.Name.Contains(Arg);
+		};
+		TArray<int32> Trail;
+		TFunction<bool(const CEWorkshop::FMenuNode&)> Search = [&](const CEWorkshop::FMenuNode& N) -> bool
+		{
+			int32 Row = 0;
+			for (const CEWorkshop::FMenuNode& Child : N.Children) Row += Child.IsEmpty() ? 0 : 1;
+			for (int32 R : N.Recipes)
+			{
+				if (!C->IsForWorkshop(C->Recipes[R], W && W->bInterior)) continue;
+				if (Wanted(C->Recipes[R])) { Selected = Row; return true; }
+				++Row;
+			}
+			for (int32 i = 0; i < N.Children.Num(); ++i)
+			{
+				Trail.Push(i);
+				if (Search(N.Children[i])) return true;
+				Trail.Pop();
+			}
+			return false;
+		};
+		if (!Search(C->Root)) { UE_LOG(LogCommonwealth, Warning, TEXT("workshop find: no recipe %s"), *Arg); return; }
+		Path = Trail;
+		FString Where;
+		for (int32 i : Path) Where += FString::Printf(TEXT("%d,"), i);
+		UE_LOG(LogCommonwealth, Log, TEXT("workshop find: %s at menu %s pick %d"), *GetRow()[Selected].Name, *Where, Selected);
+		Refresh();
+	}
 	else if (Cmd == TEXT("build"))
 	{
 		// The pick, whatever is looked at (E would move that instead); or place what's held.
@@ -1363,6 +1401,16 @@ void FCEWorkshopMode::Refresh()
 			RequirementNodes.Add(Added);
 		}
 	}
+	// The perks it needs (HasPerk(rank) == 1 among its conditions), as the game's two perk panels show them.
+	TArray<FFormKey> Perks;
+	if (Recipe && (Looked.IsNull() || Held != EHeld::None))
+	{
+		for (const FCondition& Cond : Recipe->Conditions)
+		{
+			if (Cond.Function == 448 && !Cond.Param1Form.IsNull() && Cond.Test(1.f, Cond.Value) && !Cond.Test(0.f, Cond.Value)) Perks.AddUnique(Cond.Param1Form);
+		}
+	}
+	RefreshPerks(Perks);
 	// How many of the pick this settlement has.
 	int32 BuiltHere = 0;
 	if (Recipe) if (UCEWorkshopSubsystem* Ws = WorkshopOf(PC)) for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems()) BuiltHere += I.Value.Workbench == Workbench && I.Value.Base == Recipe->Created ? 1 : 0;
@@ -1534,4 +1582,83 @@ bool FCEWorkshopKeys::HandleMouseWheelOrGestureEvent(FSlateApplication&, const F
 		return true;
 	}
 	return M && M->OnWheel(Event.GetWheelDelta());
+}
+
+void FCEWorkshopMode::RefreshPerks(const TArray<FFormKey>& Perks)
+{
+	ACEPlayerController* PC = Owner.Get();
+	UCEWorldSubsystem* World = PC ? PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	const ACECharacter* Me = PC ? Cast<ACECharacter>(PC->GetPawn()) : nullptr;
+	const TSet<FFormKey> HeldPerks = Me ? Me->GetPerkSet() : TSet<FFormKey>();
+	auto Decode = [&](const FFormKey& Perk, FPerkRecord& Out)
+	{
+		FRecordData R;
+		return Data && Data->GetDatabase().Read(Perk, R, Error) && CEData::DecodePerk(R, Out);
+	};
+	for (int32 p = 0; p < 2; ++p)
+	{
+		FSwfNode* Panel = Root ? Root->Find(*FString::Printf(TEXT("WorkshopBase_mc.PerkPanel%d_mc"), p)) : nullptr;
+		if (!Panel) continue;
+		FPerkRecord Rank;
+		const bool bShow = Perks.IsValidIndex(p) && Decode(Perks[p], Rank);
+		Panel->SetVisible(bShow);
+		if (!bShow) { PerkShown[p] = FFormKey(); continue; }
+		const FFormKey Perk = Perks[p];
+		// Its rank: ranks chain by NNAM (rings in the game's data, lowest level first); a plain chain counts back from NumRanks.
+		TArray<TPair<FFormKey, int32>> Ring;
+		bool bRing = false;
+		for (FFormKey At = Perk; !At.IsNull() && Ring.Num() < 32;)
+		{
+			FPerkRecord R;
+			if (!Decode(At, R)) break;
+			Ring.Emplace(At, R.Level);
+			if (R.Next == Perk) { bRing = true; break; }
+			At = R.Next;
+			if (Ring.ContainsByPredicate([&](const TPair<FFormKey, int32>& X) { return X.Key == At; })) break;
+		}
+		int32 RankNumber = 1;
+		if (bRing)
+		{
+			Ring.StableSort([](const TPair<FFormKey, int32>& A, const TPair<FFormKey, int32>& B) { return A.Value < B.Value; });
+			RankNumber = 1 + Ring.IndexOfByPredicate([&](const TPair<FFormKey, int32>& X) { return X.Key == Perk; });
+		}
+		else RankNumber = FMath::Max(1, int32(Rank.NumRanks) - (Ring.Num() - 1));
+		FString Name = CEInterface::WithoutTags(Data->GetDisplayName(Perk)).TrimStartAndEnd().ToUpper();
+		if (Rank.NumRanks > 1 || RankNumber > 1) Name += FString::Printf(TEXT(" %d"), RankNumber);
+		if (FSwfNode* T = Panel->Find(TEXT("PerkName_tf"))) T->SetText(Name);
+		if (FSwfNode* T = Panel->Find(TEXT("Requires_tf"))) T->SetText(Data->Translate(TEXT("$REQUIRES")));
+		if (FSwfNode* Lock = Panel->Find(TEXT("PerkLock_mc"))) Lock->SetVisible(!HeldPerks.Contains(Perk));
+		// Its Vault Boy: the perk's own movie, else the game's by the rank's id, else the default (as the perk chart).
+		if (PerkShown[p] != Perk && Library)
+		{
+			PerkShown[p] = Perk;
+			if (FSwfNode* Holder = Panel->Find(TEXT("PerkLoaderClip_mc")))
+			{
+				Holder->RemoveAddedChildren();
+				TArray<FString> Tries;
+				if (!Rank.Swf.IsEmpty()) Tries.Add(Rank.Swf.StartsWith(TEXT("Interface"), ESearchCase::IgnoreCase) ? Rank.Swf : TEXT("Interface/") + Rank.Swf);
+				Tries.Add(FString::Printf(TEXT("Interface/Components/VaultBoys/Perks/PerkClip_%x.swf"), Perk.LocalId));
+				Tries.Add(TEXT("Interface/Components/VaultBoys/Perks/PerkClip_Default.swf"));
+				for (const FString& Try : Tries)
+				{
+					const TSharedPtr<const FSwfMovie> Movie = Library->Load(Try.Replace(TEXT("\\"), TEXT("/")));
+					if (!Movie) continue;
+					if (FSwfNode* Clip = Holder->AddChild(FSwfNode::Create(Movie, 0), TEXT("VaultBoy")))
+					{
+						// Fit between the panel's "requires" line and the perk's name (panel 0..130 across, 18..96 down;
+						// the holder sits at -10,8 in it), centred.
+						const FBox2f B = Clip->GetLocalBounds(true);
+						const FVector2f Room(110.f, 76.f), Middle(75.f, 49.f);
+						const float Fit = B.bIsValid && B.GetSize().X > 1.f && B.GetSize().Y > 1.f ? FMath::Min(Room.X / B.GetSize().X, Room.Y / B.GetSize().Y) : 0.25f;
+						Clip->SetScale(Fit, Fit);
+						if (B.bIsValid) Clip->SetPosition(Middle - B.GetCenter() * Fit);
+						Clip->Play();
+					}
+					break;
+				}
+			}
+		}
+	}
 }

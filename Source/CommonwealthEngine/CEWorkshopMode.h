@@ -133,6 +133,10 @@ private:
 	int32 IconsShown = 0;
 	FFormKey PictureOf(const FEntry& Entry) const;
 	TArray<CEUI::FSwfNode*> RequirementNodes;
+	/** The perk panels (the game's two): the pick's perks (HasPerk conditions), each its rank, picture, and a lock if not held. */
+	void RefreshPerks(const TArray<FFormKey>& Perks);
+	/** Perk ranks shown in each panel (to reload a picture only when it changes). */
+	FFormKey PerkShown[2];
 	/** The ratings bar (see UCEWorkshopSubsystem::RatingsOf), counted at most twice a second. */
 	void RefreshRatings();
 	CEWorkshop::FRatings Ratings;
