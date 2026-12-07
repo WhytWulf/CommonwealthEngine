@@ -690,6 +690,46 @@ FVector UCEWorkshopSubsystem::WireAttachPoint(const FFormKey& Reference)
 	return Box.IsValid ? At.TransformPosition(FVector(Box.GetCenter().X, Box.GetCenter().Y, Box.Max.Z)) : At.GetLocation();
 }
 
+bool UCEWorkshopSubsystem::WireCurve(const FFormKey& Wire, TArray<FVector>& OutPoints, int32 Segments) const
+{
+	OutPoints.Reset();
+	const FCEWorkshopItem* Item = Items.Find(Wire);
+	if (!Item || !Item->IsWire() || !Items.Contains(Item->WireFrom) || !Items.Contains(Item->WireTo)) return false;
+	// As DrawWire hangs it: a parabola Slack x span x ce.Splines.Sag below the straight line at its middle.
+	UCEWorkshopSubsystem* Self = const_cast<UCEWorkshopSubsystem*>(this);
+	const FVector A = Self->WireAttachPoint(Item->WireFrom), B = Self->WireAttachPoint(Item->WireTo);
+	static IConsoleVariable* SagScale = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Splines.Sag"));
+	const double Sag = 0.04 * FVector::Dist(A, B) * (SagScale ? SagScale->GetFloat() : 1.f);
+	Segments = FMath::Max(Segments, 1);
+	for (int32 i = 0; i <= Segments; ++i)
+	{
+		const double T = double(i) / Segments;
+		OutPoints.Add(FMath::Lerp(A, B, T) - FVector(0, 0, 4.0 * Sag * T * (1.0 - T)));
+	}
+	return true;
+}
+
+FFormKey UCEWorkshopSubsystem::WireAlong(const FVector& Start, const FVector& Direction, const FFormKey& Workbench, double& Nearest, double Tolerance) const
+{
+	FFormKey Best;
+	TArray<FVector> Points;
+	for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Items)
+	{
+		if (!Pair.Value.IsWire() || Pair.Value.Workbench != Workbench || !WireCurve(Pair.Key, Points)) continue;
+		for (int32 i = 0; i + 1 < Points.Num(); ++i)
+		{
+			// Closest approach of the view ray to this piece of the wire.
+			FVector OnRay, OnWire;
+			FMath::SegmentDistToSegmentSafe(Start, Start + Direction * Nearest, Points[i], Points[i + 1], OnRay, OnWire);
+			const double Along = FVector::Dist(Start, OnRay);
+			if (Along >= Nearest || FVector::Dist(OnRay, OnWire) > Tolerance + Along * 0.01) continue;
+			Nearest = Along;
+			Best = Pair.Key;
+		}
+	}
+	return Best;
+}
+
 void UCEWorkshopSubsystem::DrawWire(const FCEWorkshopItem& Wire)
 {
 	if (TWeakObjectPtr<UStaticMeshComponent> Old; WireComponents.RemoveAndCopyValue(Wire.Reference, Old) && Old.IsValid()) Old->DestroyComponent();

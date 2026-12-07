@@ -67,6 +67,7 @@ FCEWorkshopMode::~FCEWorkshopMode()
 	if (Keys && FSlateApplication::IsInitialized()) FSlateApplication::Get().UnregisterInputPreProcessor(Keys);
 	HideActor(Ghost);
 	HideActor(Mark);
+	HideActor(WireMark);
 	if (View && Viewport.IsValid() && bShown) Viewport->RemoveViewportWidgetContent(View.ToSharedRef());
 	if (RowView && Viewport.IsValid()) Viewport->RemoveViewportWidgetContent(RowView.ToSharedRef());
 }
@@ -471,6 +472,7 @@ void FCEWorkshopMode::Exit()
 	Drop();
 	StopWire();
 	HideActor(Mark);
+	HideActor(WireMark);
 	Looked = FFormKey();
 	if (Root) Root->SetVisible(false);
 	if (RowView) RowView->Pictures.Reset();
@@ -748,6 +750,19 @@ void FCEWorkshopMode::UpdateLooked()
 				At = ItemAt;
 			}
 		}
+		// Wires (thin, without collision): the one the aim passes close to, before anything else it crosses.
+		{
+			double WireNearest = FMath::Min(Nearest, FVector::Dist(Eyes, RayEnd) + 30.0);
+			const FFormKey Wire = Ws->WireAlong(Eyes, ViewRot.Vector(), Workbench, WireNearest);
+			if (!Wire.IsNull())
+			{
+				const FCEWorkshopItem& Item = Ws->GetItems()[Wire];
+				Now = Wire;
+				NowBase = Item.Base;
+				bNowBuilt = true;
+				At = CEWorld::ToUnrealTransform(Item.Placement);
+			}
+		}
 		if (Now.IsNull() && bHit && W->Contains(Hit.ImpactPoint))
 		{
 			Now = Ws->ItemAt(Hit);
@@ -771,7 +786,15 @@ void FCEWorkshopMode::UpdateLooked()
 	Looked = Now;
 	LookedBase = NowBase;
 	bLookedBuilt = bNowBuilt;
+	const FCEWorkshopItem* LookedItem = bLookedBuilt && Ws ? Ws->GetItems().Find(Looked) : nullptr;
+	if (!LookedItem || !LookedItem->IsWire()) HideActor(WireMark);
 	if (Looked.IsNull()) HideActor(Mark);
+	else if (LookedItem && LookedItem->IsWire())
+	{
+		// A wire: outlined along its curve.
+		HideActor(Mark);
+		if (bChanged || !WireMark.IsValid()) ShowWireMark(Looked);
+	}
 	else if (bChanged || !Mark.IsValid())
 	{
 		MarkReference = FFormKey();
@@ -903,6 +926,41 @@ void FCEWorkshopMode::UpdateWire()
 	const double Length = FMath::Max(Along.Size(), 1.0);
 	WireGhost->SetActorTransform(FTransform(FRotationMatrix::MakeFromZ(Along.GetSafeNormal()).ToQuat(), (Start + End) * 0.5, FVector(0.03, 0.03, Length / 100.0)));
 	if (UMaterialInstanceDynamic* Tint = WireTint.Get()) Tint->SetVectorParameterValue(TEXT("Color"), bWireValid ? Valid : Invalid);
+}
+
+void FCEWorkshopMode::ShowWireMark(const FFormKey& Wire)
+{
+	HideActor(WireMark);
+	ACEPlayerController* PC = Owner.Get();
+	UCEWorkshopSubsystem* Ws = WorkshopOf(PC);
+	TArray<FVector> Points;
+	if (!PC || !Ws || !Ws->WireCurve(Wire, Points, 12)) return;
+	UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	UMaterialInterface* GhostMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_WorkshopGhost.M_CE_WorkshopGhost"));
+	if (!Cylinder) return;
+	FActorSpawnParameters Spawn;
+	Spawn.ObjectFlags |= RF_Transient;
+	AActor* A = PC->GetWorld()->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Spawn);
+	USceneComponent* Holder = NewObject<USceneComponent>(A);
+	A->SetRootComponent(Holder);
+	Holder->RegisterComponent();
+	UMaterialInstanceDynamic* Mid = GhostMaterial ? UMaterialInstanceDynamic::Create(GhostMaterial, A) : nullptr;
+	if (Mid) Mid->SetVectorParameterValue(TEXT("Color"), Built);
+	for (int32 i = 0; i + 1 < Points.Num(); ++i)
+	{
+		// The engine's cylinder: 100 cm across and tall, along Z, centred; a little thicker than the wire.
+		const FVector Along = Points[i + 1] - Points[i];
+		UStaticMeshComponent* M = NewObject<UStaticMeshComponent>(A);
+		M->SetStaticMesh(Cylinder);
+		M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		M->SetCastShadow(false);
+		if (Mid) M->SetMaterial(0, Mid);
+		M->SetupAttachment(Holder);
+		M->RegisterComponent();
+		M->SetWorldTransform(FTransform(FRotationMatrix::MakeFromZ(Along.GetSafeNormal()).ToQuat(), (Points[i] + Points[i + 1]) * 0.5,
+			FVector(0.04, 0.04, FMath::Max(Along.Size(), 1.0) / 100.0)));
+	}
+	WireMark = A;
 }
 
 void FCEWorkshopMode::StopWire()
@@ -1074,8 +1132,20 @@ void FCEWorkshopMode::Command(const FString& Cmd, const FString& Arg)
 		ACEPlayerController* PC = Owner.Get();
 		if (!Ws || !PC) return;
 		TArray<const FCEWorkshopItem*> Things;
-		for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems()) if (!I.Value.IsWire()) Things.Add(&I.Value);
+		// ("wire": the newest wire, at the middle of its curve.)
+		const bool bWire = Arg.Equals(TEXT("wire"), ESearchCase::IgnoreCase);
+		for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems()) if (I.Value.IsWire() == bWire) Things.Add(&I.Value);
 		Things.Sort([](const FCEWorkshopItem& A, const FCEWorkshopItem& B) { return A.Reference.LocalId < B.Reference.LocalId; });
+		if (bWire)
+		{
+			TArray<FVector> Points;
+			if (Things.IsEmpty() || !Ws->WireCurve(Things.Last()->Reference, Points, 2)) return;
+			FVector WireEyes;
+			FRotator WireView;
+			PC->GetPlayerViewPoint(WireEyes, WireView);
+			PC->SetControlRotation((Points[1] - WireEyes).Rotation());
+			return;
+		}
 		const int32 Index = Things.Num() + FCString::Atoi(*Arg);
 		if (!Things.IsValidIndex(Index)) return;
 		FBox Box(ForceInit);

@@ -93,6 +93,9 @@ private:
 	/** A wire being run from this (null: none). */
 	FFormKey WireFrom;
 	TWeakObjectPtr<AActor> WireGhost;
+	/** The wire looked at, outlined along its curve. */
+	TWeakObjectPtr<AActor> WireMark;
+	void ShowWireMark(const FFormKey& Wire);
 	TWeakObjectPtr<UMaterialInstanceDynamic> WireTint;
 	bool bWireValid = false;
 	/** Whether what's looked at can take the wire now held (or start one). */

@@ -123,6 +123,13 @@ public:
 	bool IsPowered(const FFormKey& Reference) const { return Powered.Contains(Reference); }
 	/** Where a wire attaches to something built (its "P-WS-Snap" point, else the top of its bounds), Unreal space. */
 	FVector WireAttachPoint(const FFormKey& Reference);
+	/** A wire as it hangs (the curve it's drawn along), Segments + 1 points from end to end; false if it isn't one. */
+	bool WireCurve(const FFormKey& Wire, TArray<FVector>& OutPoints, int32 Segments = 16) const;
+	/**
+	 * The wire of Workbench the view (Start, unit Direction) passes nearest, within Tolerance cm (plus a little per metre
+	 * away) and before Nearest cm along the view (lowered to it); null if none.
+	 */
+	FFormKey WireAlong(const FVector& Start, const FVector& Direction, const FFormKey& Workbench, double& Nearest, double Tolerance = 8.0) const;
 	/** Wires on something built. */
 	TArray<FFormKey> WiresOn(const FFormKey& Reference) const;
 	/** Something built gained or lost power. */
