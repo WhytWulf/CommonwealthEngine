@@ -622,7 +622,11 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 
 void FCEFrontEnd::Tick(float DeltaSeconds)
 {
-	if (Screen == EScreen::PipBoy) PipWristDraw(DeltaSeconds);
+	if (Screen == EScreen::PipBoy)
+	{
+		PipItemTick(DeltaSeconds);
+		PipWristDraw(DeltaSeconds);
+	}
 	if (Screen == EScreen::Setup) TickSetup();
 	// The main menu's moving backdrop, once the data (and so the video's file) is known.
 	if (Screen == EScreen::MainMenu && !bMenuMovieTried && GetData())

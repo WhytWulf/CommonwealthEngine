@@ -792,7 +792,7 @@ public:
 	/** Wears (1) or takes off (0) a skin overlay, by name or key, spaces ignored (the first match). */
 	UFUNCTION(Exec)
 	void skinoverlay(const FString& Name, int32 bOn = 1);
-	/** Front end: opens a screen (main, pause, multiplayer, settings, chargen, pipboy [page 0-4] [sub page]). */
+	/** Front end: opens a screen (main, pause, multiplayer, settings, chargen, pipboy [page 0-4] [sub page], mods, terminal: a sample page). */
 	UFUNCTION(Exec)
 	void openmenu(const FString& Screen, int32 Page = -1, int32 SubPage = 0);
 	/** Hosts a new game on the settings' port (as the multiplayer screen's button does). */

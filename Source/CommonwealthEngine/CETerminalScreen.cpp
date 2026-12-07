@@ -176,6 +176,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildTerminal()
 		}
 	}
 	const FString Hints = Page.Text.IsEmpty() ? TEXT("[Enter] Select     [Tab] Back") : TEXT("[Enter] / [Tab] Back");
+	TSharedPtr<SBox> TerminalBox;
 	TSharedRef<STerminalInput> Input = SNew(STerminalInput)
 		[
 			SNew(SBorder)
@@ -183,7 +184,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildTerminal()
 			.BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, 0.6f))
 			.HAlign(HAlign_Center).VAlign(VAlign_Center)
 			[
-				SNew(SBox).WidthOverride(960.f).HeightOverride(640.f)
+				SAssignNew(TerminalBox, SBox).WidthOverride(960.f).HeightOverride(640.f)
 				[
 					SNew(SBorder)
 					.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
@@ -203,5 +204,11 @@ TSharedRef<SWidget> FCEFrontEnd::BuildTerminal()
 			]
 		];
 	Input->OnKey = [this](const FKeyEvent& Event) { return TerminalKey(Event); };
+	// Baka Fullscreen Pip-Boy's terminal placement (counted from its defaults, which centre the game's terminal).
+	if (const FPipLook Look = PipLook(); Look.bBaka && (Look.TerminalScale != 1.f || Look.TerminalOffset != FVector2D::ZeroVector))
+	{
+		TerminalBox->SetRenderTransformPivot(FVector2D(0.5, 0.5));
+		TerminalBox->SetRenderTransform(FSlateRenderTransform(FScale2D(Look.TerminalScale), Look.TerminalOffset * PipLookUnit()));
+	}
 	return Input;
 }

@@ -516,6 +516,16 @@ void ACEPlayerController::openmenu(const FString& Screen, int32 Page, int32 SubP
 	if (!FrontEnd) return;
 	using E = FCEFrontEnd::EScreen;
 	if (Screen == TEXT("mods")) { FrontEnd->ShowModSettings(FString(), 0); return; }
+	if (Screen == TEXT("terminal"))
+	{
+		// Debug: a sample page, to see the terminal screen's look.
+		FCETerminalPage Sample;
+		Sample.Header = TEXT("ROBCO INDUSTRIES (TM) TERMLINK PROTOCOL");
+		Sample.Body = TEXT("Debug page.");
+		Sample.Items = { TEXT("First entry"), TEXT("Second entry") };
+		FrontEnd->ShowTerminalPage(Sample);
+		return;
+	}
 	const E Which = Screen == TEXT("main") ? E::MainMenu : Screen == TEXT("pause") ? E::Pause : Screen == TEXT("multiplayer") ? E::Multiplayer
 		: Screen == TEXT("settings") ? E::Settings : Screen == TEXT("chargen") ? E::CharGen : Screen == TEXT("pipboy") ? E::PipBoy : E::None;
 	FrontEnd->Show(Which);

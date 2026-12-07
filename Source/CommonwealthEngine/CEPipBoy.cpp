@@ -2,6 +2,8 @@
 // The Pip-Boy (Tab): the game's own Pip-Boy movies (Interface/PipboyMenu.swf and its pages), driven from here.
 #include "CEFrontEnd.h"
 #include "CEPipBoyTabs.h"
+#include "CEPipItem3D.h"
+#include "HAL/IConsoleManager.h"
 #include "CEWorld/CEAudio.h"
 #include "CECharacter.h"
 #include "CEGameState.h"
@@ -42,6 +44,8 @@
 #include "Widgets/Text/STextBlock.h"
 
 using namespace CEUI;
+
+static TAutoConsoleVariable<bool> CVarPipItem3D(TEXT("ce.PipBoy.Item3D"), true, TEXT("The Pip-Boy INV page shows the chosen item in 3D."));
 
 namespace
 {
@@ -253,8 +257,74 @@ FCEFrontEnd::FPipLook FCEFrontEnd::PipLook() const
 	Look.BlackBehindMenu = bBlack && bSmall ? Alpha : 0.f;
 	Look.Scale = FMath::Clamp(Num(TEXT("fPipboyMenuScale"), 1.f), 0.1f, 2.f);
 	Look.Offset = FVector2D(Num(TEXT("fPipboyMenuX"), 0.f), Num(TEXT("fPipboyMenuY"), 0.f));
+	Look.BackgroundScale = FMath::Clamp(Num(TEXT("fPipboyBackgroundScale"), 1.f), 0.1f, 2.f);
+	Look.BackgroundOffset = FVector2D(Num(TEXT("fPipboyBackgroundX"), 0.f), Num(TEXT("fPipboyBackgroundY"), 0.f));
+	// The terminal: Baka's numbers move the game's terminal movie (drawn at the stage's left) to the middle at its
+	// defaults (135, 0, x0.92); ours is in the middle already, so they count from those.
+	Look.TerminalScale = FMath::Clamp(Num(TEXT("fTerminalMenuScale"), 0.92f) / 0.92f, 0.1f, 2.f);
+	Look.TerminalOffset = FVector2D(Num(TEXT("fTerminalMenuX"), 135.f) - 135.f, Num(TEXT("fTerminalMenuY"), 0.f));
+	Look.bItemOnScreen = true;
+	Look.ItemAt = FVector2D(FMath::Clamp(Num(TEXT("fPipboy3DItemScreenPosX"), 0.68f), 0.f, 1.f), FMath::Clamp(Num(TEXT("fPipboy3DItemScreenPosY"), 0.28f), 0.f, 1.f));
+	Look.ItemScale = FMath::Clamp(Num(TEXT("fPipboy3DItemScale"), 0.6f), 0.05f, 3.f);
 	Look.bColour = Flag(bArmoured ? TEXT("bUseColorPA") : TEXT("bUseColor"), true);
 	return Look;
+}
+
+TSharedRef<SWidget> FCEFrontEnd::PipItemWidget(const FPipLook& Look, bool bOnScreen)
+{
+	PipItemView = SNew(SCEPipItem3D);
+	PipItemView->Brush = [this]() { return PipItem3D && PipTab == EPipTab::Inv && !PipReadPanel.IsValid() ? PipItem3D->GetBrush() : nullptr; };
+	if (bOnScreen)
+	{
+		// Baka's: the middle at its fractions of the screen; its scale against the game's own size.
+		PipItemView->At = Look.ItemAt;
+		PipItemView->Height = 0.5f * Look.ItemScale;
+	}
+	else
+	{
+		PipItemView->StageSize = PipRoot ? PipRoot->GetMovie().StageSize : FVector2f(876.f, 700.f);
+	}
+	PipItemView->bMono = Look.bColour || bPipWristShown || PipWristWanted();
+	PipItemView->Tint = PipItemView->bMono ? CEInterface::GetPipBoyColor() : FLinearColor::White;
+	return PipItemView.ToSharedRef();
+}
+
+void FCEFrontEnd::PipItemTick(float DeltaSeconds)
+{
+	if (!PipItemView || !Owner.IsValid() || !CVarPipItem3D.GetValueOnGameThread()) return;
+	ACECharacter* Body = GetBody();
+	const TSharedPtr<const FCEGameData> Data = GetData();
+	UCEWorldSubsystem* World = Owner->GetGameInstance() ? Owner->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (!Body || !Data || !Cache) return;
+	if (!PipItem3D) PipItem3D = MakeShared<FCEPipItem3D>(Owner->GetGameInstance());
+	const FFormKey Item = PipTab == EPipTab::Inv && !PipReadPanel.IsValid() ? PipSelected : FFormKey();
+	PipItem3D->SetMono(PipItemView->bMono);
+	PipItem3D->Tick(*Data, *Cache, Item, Item.IsNull() ? TArray<FFormKey>() : Body->CraftedModsOf(Item), DeltaSeconds);
+}
+
+TSharedRef<SWidget> FCEFrontEnd::PipBackdrop(bool bSmall, float Alpha)
+{
+	// The full one for the screen's shape (16:10, 16:9, 21:9), as Baka picks it.
+	FVector2D Size(1280.0, 720.0);
+	if (GEngine && GEngine->GameViewport) GEngine->GameViewport->GetViewportSize(Size);
+	const double Aspect = Size.X / FMath::Max(1.0, Size.Y);
+	const TCHAR* Name = bSmall ? TEXT("Interface/PipboyBackgroundMenuSmall.swf")
+		: Aspect > 2.0 ? TEXT("Interface/PipboyBackgroundMenu21x9.swf") : Aspect < 1.7 ? TEXT("Interface/PipboyBackgroundMenu16x10.swf") : TEXT("Interface/PipboyBackgroundMenu.swf");
+	const TSharedPtr<const FSwfMovie> Movie = PipLibrary ? PipLibrary->Load(Name) : nullptr;
+	if (!Movie && !bSmall && PipLibrary)
+	{
+		if (const TSharedPtr<const FSwfMovie> Plain = PipLibrary->Load(TEXT("Interface/PipboyBackgroundMenu.swf"))) return PipBackdropView(Plain, Alpha);
+	}
+	if (Movie) return PipBackdropView(Movie, Alpha);
+	return SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, Alpha));
+}
+
+TSharedRef<SWidget> FCEFrontEnd::PipBackdropView(const TSharedPtr<const FSwfMovie>& Movie, float Alpha)
+{
+	TSharedRef<SSwfView> View = SNew(SSwfView).Library(PipLibrary).Root(FSwfNode::Create(Movie, 0));
+	View->SetTint(FLinearColor(0.f, 0.f, 0.f, Alpha));
+	return View;
 }
 
 float FCEFrontEnd::PipLookUnit() const
@@ -292,26 +362,41 @@ TSharedRef<SWidget> FCEFrontEnd::BuildPipBoy()
 		WristInput->OnKey = [this](const FKeyEvent& Event) { return PipKey(Event); };
 		WristInput->OnWheel = [this](float Delta, const FVector2D& At) { PipWheel(Delta, At); };
 		PipSetTab(int32(PipTab), PipSubTab[int32(PipTab)]);
-		PipWristBegin(PipView.ToSharedRef());
+		// The item in 3D on the screen with the menu, where the game puts it.
+		PipWristBegin(SNew(SOverlay) + SOverlay::Slot()[ PipView.ToSharedRef() ] + SOverlay::Slot()[ PipItemWidget(Look, false) ]);
 		return WristInput;
 	}
 	PipView->SetTint(Look.bColour ? CEInterface::GetPipBoyColor() : FLinearColor::White);
 	auto Black = [](float Alpha) { return SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, Alpha)); };
 	// The menu where Baka Fullscreen Pip-Boy puts it (its offsets are in a 1280x720 screen's pixels).
-	TSharedRef<SWidget> MenuArea = SNew(SOverlay)
-		+ SOverlay::Slot()[ Look.BlackBehindMenu > 0.f ? StaticCastSharedRef<SWidget>(Black(Look.BlackBehindMenu)) : SNullWidget::NullWidget ]
-		+ SOverlay::Slot()[ PipView.ToSharedRef() ];
+	// The INV item in 3D: where Baka says on the screen, else in the menu's frame (moved and scaled with it).
+	TSharedRef<SWidget> MenuArea = SNew(SOverlay) + SOverlay::Slot()[ PipView.ToSharedRef() ]
+		+ SOverlay::Slot()[ Look.bItemOnScreen ? SNullWidget::NullWidget : PipItemWidget(Look, false) ];
 	if (Look.Scale != 1.f || Look.Offset != FVector2D::ZeroVector)
 	{
 		MenuArea->SetRenderTransformPivot(FVector2D(0.5, 0.5));
 		MenuArea->SetRenderTransform(FSlateRenderTransform(FScale2D(Look.Scale), Look.Offset * PipLookUnit()));
 	}
+	// Baka's backdrop: all over (Black), or the menu's size behind it where its own numbers put it.
+	TSharedRef<SWidget> Backdrop = SNullWidget::NullWidget;
+	if (Look.BlackBehindMenu > 0.f)
+	{
+		Backdrop = PipBackdrop(true, Look.BlackBehindMenu);
+		Backdrop->SetRenderTransformPivot(FVector2D(0.5, 0.5));
+		Backdrop->SetRenderTransform(FSlateRenderTransform(FScale2D(Look.BackgroundScale), Look.BackgroundOffset * PipLookUnit()));
+	}
+	else if (Look.bBaka && Look.Black > 0.f)
+	{
+		Backdrop = PipBackdrop(false, Look.Black);
+	}
 	TSharedRef<SPipBoyInput> Input = SNew(SPipBoyInput)
 		[
 			SAssignNew(PipOverlay, SOverlay)
 			+ SOverlay::Slot()[ Look.Blur > 0.f ? StaticCastSharedRef<SWidget>(SNew(SBackgroundBlur).BlurStrength(Look.Blur)) : SNullWidget::NullWidget ]
-			+ SOverlay::Slot()[ Look.Black > 0.f ? StaticCastSharedRef<SWidget>(Black(Look.Black)) : SNullWidget::NullWidget ]
+			+ SOverlay::Slot()[ !Look.bBaka && Look.Black > 0.f ? StaticCastSharedRef<SWidget>(Black(Look.Black)) : SNullWidget::NullWidget ]
+			+ SOverlay::Slot()[ Backdrop ]
 			+ SOverlay::Slot()[ MenuArea ]
+			+ SOverlay::Slot()[ Look.bItemOnScreen ? PipItemWidget(Look, true) : SNullWidget::NullWidget ]
 		];
 	UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy: %s; blur %.0f, black %.2f (behind the menu %.2f), menu at %s x%.2f, %s"),
 		Look.bBaka ? TEXT("Baka Fullscreen Pip-Boy's settings") : TEXT("the game's look"), Look.Blur, Look.Black, Look.BlackBehindMenu,

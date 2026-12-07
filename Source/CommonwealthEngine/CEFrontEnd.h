@@ -228,10 +228,29 @@ private:
 	/**
 	 * How the Pip-Boy shows: the game's (the world blurred, the screen's dark behind the menu), or with Baka Fullscreen
 	 * Pip-Boy (BakaFullscreenPipboy.dll, enabled in its MCM, and in power armour if it says only then) its settings:
-	 * blur, a black backdrop (all over or just behind the menu) and its alpha, the menu's offset and scale, colour.
+	 * blur, a black backdrop (all over or just behind the menu, its own offset and scale) and its alpha, the menu's
+	 * offset and scale, colour; the terminal's offset and scale; the INV item's place on the screen and size.
 	 */
-	struct FPipLook { bool bBaka = false; float Blur = 0.f, Black = 0.f, BlackBehindMenu = 0.f, Scale = 1.f; FVector2D Offset = FVector2D::ZeroVector; bool bColour = true; };
+	struct FPipLook
+	{
+		bool bBaka = false;
+		float Blur = 0.f, Black = 0.f, BlackBehindMenu = 0.f, Scale = 1.f;
+		FVector2D Offset = FVector2D::ZeroVector;
+		float BackgroundScale = 1.f;
+		FVector2D BackgroundOffset = FVector2D::ZeroVector;
+		float TerminalScale = 1.f;
+		FVector2D TerminalOffset = FVector2D::ZeroVector;
+		/** The INV item: its middle (0..1 across and down the screen; Baka's) and size, else in the menu's frame. */
+		bool bItemOnScreen = false;
+		FVector2D ItemAt = FVector2D(0.74, 0.36);
+		float ItemScale = 1.f;
+		bool bColour = true;
+	};
 	FPipLook PipLook() const;
+	/** Baka Fullscreen Pip-Boy's backdrop movie (Interface/PipboyBackgroundMenu*.swf: a plain fill it colours and
+	 *  places), black at Alpha, or a black fill if there's none; bSmall: the one the menu's size. */
+	TSharedRef<SWidget> PipBackdrop(bool bSmall, float Alpha);
+	TSharedRef<SWidget> PipBackdropView(const TSharedPtr<const CEUI::FSwfMovie>& Movie, float Alpha);
 	float PipLookUnit() const;
 	/** A Pipboy Tabs tab on the page shown (its sub page past the page's own), else null. */
 	const struct CEPipBoyTabs::FTab* PipExtraTab() const;
@@ -323,6 +342,11 @@ private:
 	void PipWristEnd();
 	void PipWristDraw(float DeltaSeconds);
 	bool bPipWristShown = false;
+	/** The INV page's item in 3D (CEPipItem3D): its renderer (kept while the game runs) and where it's drawn. */
+	TSharedPtr<class FCEPipItem3D> PipItem3D;
+	TSharedPtr<class SCEPipItem3D> PipItemView;
+	TSharedRef<SWidget> PipItemWidget(const FPipLook& Look, bool bOnScreen);
+	void PipItemTick(float DeltaSeconds);
 	FVector2D PipWristSize = FVector2D(876.0, 700.0);
 	TSharedPtr<class FWidgetRenderer> PipRenderer;
 	TStrongObjectPtr<class UTextureRenderTarget2D> PipTarget;

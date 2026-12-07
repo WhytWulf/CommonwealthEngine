@@ -2212,12 +2212,14 @@ WORKSHOP_ICON = '''
 // nothing was drawn.
 float3 c = Icon.rgb * Exposure;
 c = c / (1.0 + c * 0.35);
+// Mono: its brightness alone (the Pip-Boy's item, coloured by the menu's tint).
+c = lerp(c, dot(c, float3(0.299, 0.587, 0.114)).xxx * 1.6, saturate(Mono));
 return float4(saturate(c), saturate(1.0 - Icon.a));
 '''
 
 
 def make_workshop_icon():
-    """M_CE_WorkshopIcon: draws a workshop item's rendered picture (Icon: a scene capture target) in the menu row."""
+    """M_CE_WorkshopIcon: draws a rendered picture (Icon: a scene capture target) in a menu: a workshop row's, the Pip-Boy's item (Mono)."""
     m = fresh('M_CE_WorkshopIcon', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('material_domain', unreal.MaterialDomain.MD_UI)
     m.set_editor_property('blend_mode', B.BLEND_TRANSLUCENT)
@@ -2225,9 +2227,11 @@ def make_workshop_icon():
     tex = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -700, 0, parameter_name='Icon',
                texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
     exposure = expr(m, unreal.MaterialExpressionScalarParameter, -700, 250, parameter_name='Exposure', default_value=1.0)
-    node = custom(m, -300, 0, WORKSHOP_ICON, ['Icon', 'Exposure'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    mono = expr(m, unreal.MaterialExpressionScalarParameter, -700, 350, parameter_name='Mono', default_value=0.0)
+    node = custom(m, -300, 0, WORKSHOP_ICON, ['Icon', 'Exposure', 'Mono'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
     link(tex, 'RGBA', node, 'Icon')
     link(exposure, '', node, 'Exposure')
+    link(mono, '', node, 'Mono')
     rgb = expr(m, unreal.MaterialExpressionComponentMask, 0, -50, r=True, g=True, b=True, a=False)
     a = expr(m, unreal.MaterialExpressionComponentMask, 0, 50, r=False, g=False, b=False, a=True)
     link(node, '', rgb, '')
