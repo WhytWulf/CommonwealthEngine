@@ -808,6 +808,8 @@ public:
 	const TMap<FFormKey, FString>& GetGivenNames() const;
 	/** Baka Wait Anywhere's BakaWaitAnywhere.Wait() (its hotkey): the game asks for the wait menu. */
 	TFunction<void()> WaitAnywhere;
+	/** Baka Fullscreen Pip-Boy's BakaFullscreenPipboy.ToggleQuickBoy() (its hotkey): full screen and the wrist swap. */
+	TFunction<void()> ToggleQuickBoy;
 	/** The cell a reference is in now: a character's under where it stands (the player has no record), else its record's. */
 	FFormKey CurrentCellOf(const FFormKey& Reference);
 	/**

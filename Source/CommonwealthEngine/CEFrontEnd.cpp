@@ -564,6 +564,8 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 		LootRoot.Reset();
 		LootView.Reset();
 	}
+	// The Pip-Boy on the wrist goes down with the menu.
+	if (Was == EScreen::PipBoy && NewScreen != EScreen::PipBoy) PipWristEnd();
 	// The Pip-Boy coming up and going down (and its hum while it's up); the pause menu's chime.
 	if (Was != NewScreen)
 	{
@@ -620,6 +622,7 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 
 void FCEFrontEnd::Tick(float DeltaSeconds)
 {
+	if (Screen == EScreen::PipBoy) PipWristDraw(DeltaSeconds);
 	if (Screen == EScreen::Setup) TickSetup();
 	// The main menu's moving backdrop, once the data (and so the video's file) is known.
 	if (Screen == EScreen::MainMenu && !bMenuMovieTried && GetData())

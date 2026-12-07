@@ -2962,6 +2962,31 @@ void ACEPlayerController::graphtree(const FString& Who, int32 FirstPerson)
 	UE_LOG(LogCommonwealth, Log, TEXT("graphtree %s:%s"), *Who, *Best->DescribeGraphTree(FirstPerson != 0));
 }
 
+void ACEPlayerController::fpevent(const FString& Events)
+{
+	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->SendFirstPersonEvents(Events);
+}
+
+void ACEPlayerController::fppipboy(int32 bIn)
+{
+	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->SwapFirstPersonPipboy(bIn != 0);
+}
+
+void ACEPlayerController::ToggleQuickBoy()
+{
+	if (FrontEnd) FrontEnd->ToggleQuickBoy();
+}
+
+void ACEPlayerController::quickboy()
+{
+	ToggleQuickBoy();
+}
+
+void ACEPlayerController::pipwristdump()
+{
+	if (FrontEnd) FrontEnd->DumpPipWrist(FPaths::ProjectSavedDir() / TEXT("PipWrist.png"));
+}
+
 void ACEPlayerController::attack(int32 Count)
 {
 	ACECharacter* Body = Cast<ACECharacter>(GetPawn());

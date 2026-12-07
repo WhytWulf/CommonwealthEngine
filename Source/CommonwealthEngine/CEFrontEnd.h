@@ -4,6 +4,7 @@
 #include "CEData/McmConfig.h"
 #include "CoreMinimal.h"
 #include "UObject/StrongObjectPtr.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "CEWorld/CECharGen.h"
 #include "CEData/ItemRecords.h"
 #include "CETerminal.h"
@@ -316,6 +317,25 @@ private:
 	/** The page movie under the menu's root. */
 	CEUI::FSwfNode* PipPage = nullptr;
 	TSharedPtr<CEUI::SSwfView> PipView;
+	/** The Pip-Boy on the wrist (CEPipBoyWrist.cpp): the menu drawn into a texture on the model's screen. */
+	bool PipWristWanted() const;
+	void PipWristBegin(const TSharedRef<SWidget>& Menu);
+	void PipWristEnd();
+	void PipWristDraw(float DeltaSeconds);
+	bool bPipWristShown = false;
+	FVector2D PipWristSize = FVector2D(876.0, 700.0);
+	TSharedPtr<class FWidgetRenderer> PipRenderer;
+	TStrongObjectPtr<class UTextureRenderTarget2D> PipTarget;
+	TSharedPtr<SWidget> PipWristWidget;
+	/** Baka Fullscreen Pip-Boy's Quick-Boy: its key (MCM) swaps full screen and the wrist; kept until swapped back. */
+	bool bQuickBoy = false;
+	bool QuickBoyEnabled() const;
+	FKey QuickBoyKey() const;
+public:
+	void ToggleQuickBoy();
+	/** Debug: the wrist screen's texture as a PNG. */
+	void DumpPipWrist(const FString& Path) const;
+private:
 	struct FPipRow { FFormKey Item; FString Name; int32 Count = 0; bool bEquipped = false; };
 	TArray<FPipRow> PipRows;
 	TArray<FPipRow> LootRows[2];

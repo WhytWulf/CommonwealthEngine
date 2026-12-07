@@ -692,6 +692,12 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	{
 		V.RegisterNative(TEXT("BakaWaitAnywhere"), TEXT("Wait"), [this](FNativeCall&) { if (WaitAnywhere) WaitAnywhere(); });
 	}
+	// Baka Fullscreen Pip-Boy (BakaFullscreenPipboy.dll): its Quick-Boy hotkey's global; its settings are read as used.
+	if (const TSharedPtr<const FCEGameData> Baka = GameData(); Baka && Baka->HasF4sePlugin(TEXT("BakaFullscreenPipboy.dll")))
+	{
+		V.RegisterNative(TEXT("BakaFullscreenPipboy"), TEXT("ToggleQuickBoy"), [this](FNativeCall&) { if (ToggleQuickBoy) ToggleQuickBoy(); });
+		V.RegisterNative(TEXT("BakaFullscreenPipboy"), TEXT("UpdateSettings"), [](FNativeCall&) {});
+	}
 	for (const TCHAR* Name : { TEXT("PlayerTeleport"), TEXT("PlayerSleep"), TEXT("PlayerWait"), TEXT("TutorialEvent"), TEXT("CameraState"),
 		TEXT("RadiationDamageEvent"), TEXT("MagicEffectApplyEvent") })
 	{

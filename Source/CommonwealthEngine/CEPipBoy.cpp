@@ -281,6 +281,20 @@ TSharedRef<SWidget> FCEFrontEnd::BuildPipBoy()
 	}
 	PipView = SNew(SSwfView).Library(PipLibrary).Root(PipRoot);
 	const FPipLook Look = PipLook();
+	// On the wrist (the game's way, or Baka's Quick-Boy): the menu goes on the Pip-Boy's screen, the world stays in view.
+	const bool bWrist = PipWristWanted();
+	if (!bWrist) PipWristEnd();
+	if (bWrist)
+	{
+		PipView->SetTint(CEInterface::GetPipBoyColor());
+		TSharedRef<SPipBoyInput> WristInput = SNew(SPipBoyInput)[ SAssignNew(PipOverlay, SOverlay) ];
+		PipInput = WristInput;
+		WristInput->OnKey = [this](const FKeyEvent& Event) { return PipKey(Event); };
+		WristInput->OnWheel = [this](float Delta, const FVector2D& At) { PipWheel(Delta, At); };
+		PipSetTab(int32(PipTab), PipSubTab[int32(PipTab)]);
+		PipWristBegin(PipView.ToSharedRef());
+		return WristInput;
+	}
 	PipView->SetTint(Look.bColour ? CEInterface::GetPipBoyColor() : FLinearColor::White);
 	auto Black = [](float Alpha) { return SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, Alpha)); };
 	// The menu where Baka Fullscreen Pip-Boy puts it (its offsets are in a 1280x720 screen's pixels).
@@ -949,6 +963,12 @@ void FCEFrontEnd::PipUse()
 bool FCEFrontEnd::PipKey(const FKeyEvent& Event)
 {
 	const FKey Key = Event.GetKey();
+	// Baka's Quick-Boy key: the other way (full screen or the wrist) at once.
+	if (const FKey Quick = QuickBoyKey(); Quick.IsValid() && Key == Quick)
+	{
+		ToggleQuickBoy();
+		return true;
+	}
 	// Reading: the text scrolls; E, Tab or Esc puts it away.
 	if (PipReadPanel.IsValid())
 	{

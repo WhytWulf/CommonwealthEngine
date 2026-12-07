@@ -407,6 +407,8 @@ public:
 
 	/** Largest texture dimension uploaded; bigger textures drop their top mips. */
 	int32 MaxTextureSize = 2048;
+	/** The plain opaque base material (Diffuse, Glow, Emissive...), for surfaces drawn into at run time (the Pip-Boy's screen). */
+	UMaterialInterface* GetOpaqueBaseMaterial(bool bTwoSided = false);
 
 private:
 	/** Cooks collision from the sections whose slots collide (the render triangles). */

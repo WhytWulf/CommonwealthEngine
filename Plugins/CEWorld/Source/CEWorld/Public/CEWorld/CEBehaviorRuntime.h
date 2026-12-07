@@ -206,6 +206,8 @@ public:
 	FString GetActiveAnimation() const;
 	/** The active state machines' ways out of their current states (for logs). */
 	FString DescribeTransitions() const;
+	/** Debug: every transition in every loaded graph taken on Event (active or not): machine/state -> target, condition. */
+	FString DescribeEventUses(FName Event) const;
 	/**
 	 * Would the event, sent now, take one of the active state machines somewhere (a transition out of its state, or a
 	 * wildcard one)? An attack sent while the graph is still leaving the last one does nothing.

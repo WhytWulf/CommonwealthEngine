@@ -63,6 +63,7 @@ namespace
 	TAutoConsoleVariable<bool> CVarFirstPersonArms(TEXT("ce.Camera.FirstPersonArms"), true,
 		TEXT("First person as the game draws it: the first-person arms (and held weapon) at the view with their own field of view, the body's own arms hidden from its owner."));
 	TAutoConsoleVariable<float> CVarFirstPersonFov(TEXT("ce.Camera.FirstPersonFOV"), 0.f, TEXT("Field of view the first-person arms and weapon are drawn with, as the game gives it (horizontal on a 4:3 screen, widened for wider ones); 0: the game's fDefault1stPersonFOV."));
+	TAutoConsoleVariable<float> CVarPipboyWristFov(TEXT("ce.PipBoy.WristFOV"), 20.f, TEXT("Field of view (as the game's first-person one: horizontal on 4:3) while the Pip-Boy on the wrist is raised."));
 	TAutoConsoleVariable<float> CVarFirstPersonScale(TEXT("ce.Camera.FirstPersonScale"), 0.5f,
 		TEXT("First-person arms and weapon are drawn shrunk toward the eye by this much (looks the same; keeps them out of walls)."));
 	TAutoConsoleVariable<int32> CVarFirstPersonDebug(TEXT("ce.Camera.FirstPersonDebug"), 0, TEXT("Debug (bits): 1 first-person arms drawn as ordinary primitives, 4 the weapon too, 2 copies always refresh bones, 8 the owner's body copy follows the body's pose."));
@@ -675,7 +676,7 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		{
 			// Furniture only the first person animates (the cryopod, the Pip-Boy pickup, the Pip-Boy plug-in): the game
 			// looks through the rig's Camera node as the animation moves it, the rig standing at the furniture.
-			const bool bAnimatedView = bFirstPersonFurniture && FurnitureState != EFurnitureState::None && CVarFirstPersonFurnitureCamera.GetValueOnGameThread();
+			const bool bAnimatedView = (bFirstPersonPipboyGraph || (bFirstPersonFurniture && FurnitureState != EFurnitureState::None)) && CVarFirstPersonFurnitureCamera.GetValueOnGameThread();
 			for (USkeletalMeshComponent* Part : OwnerBodyParts) if (Part) Part->SetVisibility(!bAnimatedView);
 			if (!bAnimatedView || !ViewThroughFirstPersonCamera(OutResult)) PlaceFirstPerson(OutResult);
 			OutResult.bUseFirstPersonParameters = true;
@@ -683,6 +684,15 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 			const float ArmsFov = CVarFirstPersonFov.GetValueOnGameThread() > 0.f ? CVarFirstPersonFov.GetValueOnGameThread()
 				: FovData ? FovData->GetGameIniFloat(TEXT("display.fdefault1stpersonfov"), 80.f) : 80.f;
 			OutResult.FirstPersonFOV = WidenedFov(ArmsFov, Aspect);
+			// The Pip-Boy raised: the view closes in on it (the world with it).
+			PipboyZoom = FMath::FInterpConstantTo(PipboyZoom, bPipboyRaised ? 1.f : 0.f, GetWorld()->GetDeltaSeconds(), 2.5f);
+			if (PipboyZoom > 0.f)
+			{
+				const float Wrist = WidenedFov(FMath::Clamp(CVarPipboyWristFov.GetValueOnGameThread(), 10.f, 120.f), Aspect);
+				const float Ease = FMath::InterpEaseInOut(0.f, 1.f, PipboyZoom, 2.f);
+				OutResult.FirstPersonFOV = FMath::Lerp(OutResult.FirstPersonFOV, Wrist, Ease);
+				OutResult.FOV = FMath::Lerp(OutResult.FOV, Wrist, Ease);
+			}
 			OutResult.FirstPersonScale = FMath::Clamp(CVarFirstPersonScale.GetValueOnGameThread(), 0.05f, 1.f);
 		}
 		if (CVarPhysicsLogCamera.GetValueOnGameThread())
@@ -3310,7 +3320,9 @@ void ACECharacter::UpdatePipboy()
 		FCEAssetLoadStats Stats;
 		Cache->LoadActorModels({ Path, Skeleton }, Stats);
 		const FCEActorModel* Actor = Cache->FindActorModel(Path);
-		USkeletalMesh* Mesh = Actor && Actor->Sections.Num() ? Cache->GetSkeletalMesh(Path, Skeleton) : nullptr;
+		// (First person: always its pieces on the bone - its shapes hang off its own nodes, which the arms' skeleton
+		// lacks, so skinned to it they went nowhere to be seen; and its screen is a piece of its own to draw on.)
+		USkeletalMesh* Mesh = !bFirst && Actor && Actor->Sections.Num() ? Cache->GetSkeletalMesh(Path, Skeleton) : nullptr;
 		if (!Mesh)
 		{
 			// Rigid (the game's own Pip-Boy models): its pieces as they rest, on the bone.
@@ -3320,6 +3332,8 @@ void ACECharacter::UpdatePipboy()
 				UE_LOG(LogCEWorld, Log, TEXT("Pip-Boy %s: %s has no PipboyBone"), *Path, *Skeleton);
 				return false;
 			}
+			// (Loaded as a mesh here: unless something else had loaded it already, it wasn't, and the Pip-Boy went undrawn.)
+			Cache->LoadMeshes({ Path }, Stats);
 			TArray<TPair<UStaticMesh*, FTransform>> Pieces;
 			if (UStaticMesh* Whole = Cache->FindMesh(Path)) Pieces.Emplace(Whole, FTransform::Identity);
 			if (const FCEAnimatedModel* Model = Cache->FindAnimated(Path))
@@ -3373,6 +3387,12 @@ void ACECharacter::UpdatePipboy()
 	PipboyFirst.Reset();
 	const bool bThird = Attach(Third, GetMesh(), MeshSkeleton, false);
 	const bool bFirstDrawn = Attach(First, FirstPersonParts.Num() ? FirstPersonParts[0].Get() : nullptr, FirstPersonMeshSkeleton, true);
+	PipboyFirstModel = First;
+	bPipboyScreenSearched = false;
+	PipboyScreenPart.Reset();
+	PipboyScreenSlot = INDEX_NONE;
+	PipboyScreenCovers.Reset();
+	PipboyScreenOriginal = nullptr;
 	UE_LOG(LogCEWorld, Log, TEXT("Pip-Boy on %s: %s (%s), first person %s (%s)%s"), *GetName(), *Third, bThird ? TEXT("drawn") : TEXT("not drawn"),
 		*First, bFirstDrawn ? TEXT("drawn") : TEXT("not drawn"), HasPipboy() ? TEXT("") : TEXT(", off the arm for now"));
 	ShowPipboy();
@@ -3399,9 +3419,11 @@ void ACECharacter::ShowFirstPerson(bool bShow)
 	bFirstPersonShown = bShow;
 	// (A menu showing something where they'd be hides the arms and weapon; the view stays the first person's.)
 	const bool bArmsSeen = bShow && !bHideFirstPersonForMenu;
+	// (The Pip-Boy raised: the weapon's put away meanwhile, as the game's.)
+	const bool bWeaponSeen = bArmsSeen && !bFirstPersonPipboyGraph;
 	for (USkeletalMeshComponent* Part : FirstPersonParts) if (Part) Part->SetHiddenInGame(!bArmsSeen);
-	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetHiddenInGame(!bArmsSeen);
-	for (UStaticMeshComponent* Part : FirstPersonScopeComponents) if (Part) Part->SetHiddenInGame(!bArmsSeen);
+	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetHiddenInGame(!bWeaponSeen);
+	for (UStaticMeshComponent* Part : FirstPersonScopeComponents) if (Part) Part->SetHiddenInGame(!bWeaponSeen);
 	for (USkeletalMeshComponent* Part : OwnerBodyParts) if (Part) Part->SetHiddenInGame(!bShow);
 	// The body itself: everyone else's, and its shadow (the owner's too).
 	for (int32 i = 0; i < NumBodyOnlyParts && i < BodyParts.Num(); ++i)
@@ -5294,4 +5316,71 @@ void ACECharacter::SetUpSpringBones(const TSharedPtr<const FCEGameData>& Data, c
 		}
 		UE_LOG(LogCEWorld, Log, TEXT("Spring bones: %s %s swings %d cloth bones"), *GetName(), *GetNameSafe(Part->GetSkeletalMeshAsset()), Cloth->Bones.Num());
 	}
+}
+
+void ACECharacter::SendFirstPersonEvents(const FString& Events)
+{
+	if (!FirstPerson) { UE_LOG(LogCEWorld, Warning, TEXT("fpevent: no first-person graph")); return; }
+	// "@event": where any loaded graph takes it.
+	if (Events.StartsWith(TEXT("@")))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("fpevent uses of %s:%s"), *Events.Mid(1), *FirstPerson->DescribeEventUses(FName(*Events.Mid(1))));
+		return;
+	}
+	// "!filter": the active state machines' ways out (lines containing filter).
+	if (Events.StartsWith(TEXT("!")))
+	{
+		TArray<FString> Lines;
+		FirstPerson->DescribeTransitions().ParseIntoArrayLines(Lines);
+		for (const FString& L : Lines) if (L.Contains(Events.Mid(1))) UE_LOG(LogCEWorld, Log, TEXT("fpevent way: %s"), *L);
+		return;
+	}
+	// "?filter": the events it knows (containing filter).
+	if (Events.StartsWith(TEXT("?")))
+	{
+		TArray<FName> Known = FirstPerson->KnownEvents();
+		Known.Sort(FNameLexicalLess());
+		FString Out;
+		for (const FName& E : Known) if (E.ToString().Contains(Events.Mid(1))) Out += E.ToString() + TEXT(" ");
+		UE_LOG(LogCEWorld, Log, TEXT("fpevent known: %s"), *Out);
+		return;
+	}
+	TArray<FString> Names;
+	Events.ParseIntoArray(Names, TEXT(","));
+	for (const FString& Name : Names)
+	{
+		const FName Event(*Name.TrimStartAndEnd());
+		UE_LOG(LogCEWorld, Log, TEXT("fpevent %s: %s"), *Event.ToString(), FirstPerson->WouldAnswer(Event) ? TEXT("answered") : TEXT("not answered"));
+		FirstPerson->SendEvent(Event);
+	}
+}
+
+bool ACECharacter::SwapFirstPersonPipboy(bool bIn)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString DataError;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(DataError) : nullptr;
+	if (!Data || IsNpc() || !EnsureFirstPersonGraph()) return false;
+	if (!bIn)
+	{
+		FirstPerson->SetSwapGraph(FirstPersonSubgraph);
+		*FirstPersonFolders = FirstPersonDefaultFolders;
+		bFirstPersonPipboyGraph = false;
+		ShowFirstPerson(bFirstPersonShown);
+		UE_LOG(LogCEWorld, Log, TEXT("Pip-Boy: first-person subgraph back to %s"), *FirstPersonSubgraph);
+		return true;
+	}
+	FCEActorBehavior Setup;
+	FString Error;
+	if (!CEWorld::ResolveBehavior(*Data, Appearance, ActorKeywords, {}, FRaceSubgraph::ERole::Pipboy, true, Setup, Error))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Pip-Boy: no first-person Pip-Boy subgraph: %s"), *Error);
+		return false;
+	}
+	*FirstPersonFolders = Setup.AnimationFolders;
+	FirstPerson->SetSwapGraph(Setup.Subgraph);
+	bFirstPersonPipboyGraph = true;
+	ShowFirstPerson(bFirstPersonShown);
+	UE_LOG(LogCEWorld, Log, TEXT("Pip-Boy: first-person subgraph %s (folders %s)"), *Setup.Subgraph, *FString::Join(Setup.AnimationFolders, TEXT(", ")));
+	return true;
 }

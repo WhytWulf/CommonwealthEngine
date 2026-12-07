@@ -559,6 +559,19 @@ public:
 	/** A character's active graph tree (fp 1: the player's first-person graph). */
 	UFUNCTION(Exec)
 	void graphtree(const FString& Who, int32 FirstPerson = 0);
+	/** Debug: sends events (comma separated) to the player's first-person graph, logging which it answers. */
+	UFUNCTION(Exec)
+	void fpevent(const FString& Events);
+	UFUNCTION(Exec)
+	void fppipboy(int32 bIn);
+	/** Baka's Quick-Boy key (its hotkey's script global): the Pip-Boy menu full screen or on the wrist. */
+	void ToggleQuickBoy();
+	/** Debug: as the Quick-Boy key. */
+	UFUNCTION(Exec)
+	void quickboy();
+	/** Debug: writes the wrist Pip-Boy's screen texture to Saved/PipWrist.png. */
+	UFUNCTION(Exec)
+	void pipwristdump();
 	/** The attack button, Count times (for test runs): fires or swings what's equipped. */
 	UFUNCTION(Exec)
 	void attack(int32 Count = 1);

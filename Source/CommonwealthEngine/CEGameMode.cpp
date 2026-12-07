@@ -918,6 +918,11 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			ACECharacter* Body = Find(Reference);
 			return Body ? Body->GetActorBase() : FFormKey();
 		};
+		Scripts->ToggleQuickBoy = [WeakMode]()
+		{
+			ACEPlayerController* PC = WeakMode.IsValid() ? Cast<ACEPlayerController>(WeakMode->GetWorld()->GetFirstPlayerController()) : nullptr;
+			if (PC) PC->ToggleQuickBoy();
+		};
 		Scripts->WaitAnywhere = [WeakMode]()
 		{
 			ACEPlayerController* PC = WeakMode.IsValid() ? Cast<ACEPlayerController>(WeakMode->GetWorld()->GetFirstPlayerController()) : nullptr;

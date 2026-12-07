@@ -1250,6 +1250,29 @@ FString FCEBehaviorRuntime::DescribeTransitions() const
 	return Out;
 }
 
+FString FCEBehaviorRuntime::DescribeEventUses(FName Event) const
+{
+	FString Out;
+	for (int32 g = 0; g < Graphs.Num(); ++g)
+	{
+		if (!Graphs[g].Data) continue;
+		for (const FHkbNode& N : Graphs[g].Data->Nodes)
+		{
+			if (N.Type != EHkbNodeType::StateMachine) continue;
+			auto Name = [&](int32 Id) { const FHkbState* St = N.States.FindByPredicate([Id](const FHkbState& X) { return X.Id == Id; }); return St ? St->Name : FString(TEXT("?")); };
+			auto Add = [&](const FString& From, const FHkbTransition& T)
+			{
+				if (EventName(g, T.Event) != Event) return;
+				Out += FString::Printf(TEXT("\n  [%s] %s/%s -> %s%s%s"), *FPaths::GetBaseFilename(Graphs[g].Path), *N.Name, *From, *Name(T.ToState),
+					T.Condition.IsEmpty() ? TEXT("") : TEXT(" if "), *T.Condition);
+			};
+			for (const FHkbState& St : N.States) for (const FHkbTransition& T : St.Transitions) Add(St.Name, T);
+			for (const FHkbTransition& T : N.WildcardTransitions) Add(TEXT("*"), T);
+		}
+	}
+	return Out;
+}
+
 FString FCEBehaviorRuntime::GetActiveAnimation() const
 {
 	if (Graphs.Num() == 0) return FString();

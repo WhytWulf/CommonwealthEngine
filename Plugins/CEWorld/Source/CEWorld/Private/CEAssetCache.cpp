@@ -484,6 +484,11 @@ FString UCEAssetCache::FindTexturePath(const UTexture* Texture) const
 	return FString();
 }
 
+UMaterialInterface* UCEAssetCache::GetOpaqueBaseMaterial(bool bTwoSided)
+{
+	return GetBaseMaterial(bTwoSided ? EVariant::OpaqueTwoSided : EVariant::Opaque);
+}
+
 UMaterialInterface* UCEAssetCache::GetBaseMaterial(EVariant Variant)
 {
 	if (BaseMaterials.Num() == 0)

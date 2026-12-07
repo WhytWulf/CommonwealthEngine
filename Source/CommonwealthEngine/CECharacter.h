@@ -144,6 +144,40 @@ public:
 	FString DescribeGraphEvents(const FString& Filter) const;
 	/** The body's (or first-person) graph's active tree, for the console. */
 	FString DescribeGraphTree(bool bFirstPerson) const;
+	/** Debug: sends Events (comma separated) to the first-person graph, logging which it would answer first. */
+	void SendFirstPersonEvents(const FString& Events);
+	/**
+	 * The Pip-Boy on the wrist (CEPipBoyWrist.cpp; local players): the race's first-person Pip-Boy subgraph raises
+	 * the arm (g_pipboyOpen) and the view goes through the rig's camera, zoomed in (ce.PipBoy.WristFOV); lowering plays
+	 * pipboyClose, then the usual graph comes back. The weapon is put away meanwhile.
+	 */
+	void RaisePipboy(bool bUp);
+	bool IsPipboyRaised() const { return bPipboyRaised; }
+	/** The first-person Pip-Boy's screen (its model's Screen:0) shows Texture, glowing; null: its own again. */
+	void SetPipboyScreen(class UTexture* Texture);
+	/** Whether the first-person Pip-Boy has a screen to show the menu on (a mod may replace the model with none). */
+	bool HasPipboyScreen();
+	/** Swaps the race's first-person Pip-Boy subgraph in (or the usual one back). */
+	bool SwapFirstPersonPipboy(bool bIn);
+	bool bFirstPersonPipboyGraph = false;
+private:
+	bool bPipboyRaised = false;
+	/** 0..1: how far the view has zoomed to the raised Pip-Boy. */
+	float PipboyZoom = 0.f;
+	uint32 PipboyLowerSerial = 0;
+	/** The first-person Pip-Boy's model, and its screen: the part and its material slot (found once per build). */
+	FString PipboyFirstModel;
+	TWeakObjectPtr<class UStaticMeshComponent> PipboyScreenPart;
+	int32 PipboyScreenSlot = INDEX_NONE;
+	/** Slots over the screen made plain while the menu's on it (the Stealth Boy's layer), and their own materials. */
+	UPROPERTY(Transient)
+	TMap<int32, TObjectPtr<class UMaterialInterface>> PipboyScreenCovers;
+	bool bPipboyScreenSearched = false;
+	UPROPERTY(Transient)
+	TObjectPtr<class UMaterialInterface> PipboyScreenOriginal;
+	UPROPERTY(Transient)
+	TObjectPtr<class UMaterialInstanceDynamic> PipboyScreenMaterial;
+public:
 
 	/** Water surface Z (cm) over the character's position, if it stands in loaded cell water. */
 	TOptional<double> WaterSurface() const;
