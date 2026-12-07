@@ -818,8 +818,57 @@ const TArray<FLooksPreset>& FCEGameData::GetLooksPresets() const
 		else UE_LOG(LogCEWorld, Warning, TEXT("Preset %s: %s"), *Path, *Error);
 	}
 	LooksPresets->Sort([](const FLooksPreset& A, const FLooksPreset& B) { return A.Name < B.Name; });
-	UE_LOG(LogCEWorld, Log, TEXT("LooksMenu presets: %d"), LooksPresets->Num());
+	// The player's own, saved in character creation.
+	int32 Own = 0;
+	TArray<FString> Files;
+	const FString Dir = UserLooksPresetsDir();
+	IFileManager::Get().FindFiles(Files, *(Dir / TEXT("*.json")), true, false);
+	Files.Sort();
+	for (const FString& File : Files)
+	{
+		FString Json, Error;
+		FLooksPreset Preset;
+		if (!FFileHelper::LoadFileToString(Json, *(Dir / File)) || !CEData::ParseLooksPreset(Json, FPaths::GetBaseFilename(File), Preset, Error))
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Preset %s: %s"), *(Dir / File), *Error);
+			continue;
+		}
+		FLooksPreset* Same = LooksPresets->FindByPredicate([&](const FLooksPreset& P) { return P.Name.Equals(Preset.Name, ESearchCase::IgnoreCase); });
+		if (Same) *Same = MoveTemp(Preset);
+		else LooksPresets->Add(MoveTemp(Preset));
+		++Own;
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("LooksMenu presets: %d (%d saved here)"), LooksPresets->Num(), Own);
 	return *LooksPresets;
+}
+
+FString FCEGameData::UserLooksPresetsDir()
+{
+	return FPaths::Combine(SavedDir(), TEXT("F4SE"), TEXT("Plugins"), TEXT("F4EE"), TEXT("Presets"));
+}
+
+int32 FCEGameData::SaveLooksPreset(const FLooksPreset& In, FString& OutError) const
+{
+	FLooksPreset Preset = In;
+	Preset.Name = FPaths::MakeValidFileName(Preset.Name.TrimStartAndEnd(), TCHAR('_'));
+	if (Preset.Name.IsEmpty() || Preset.Name.StartsWith(TEXT(".")))
+	{
+		OutError = TEXT("no name");
+		return INDEX_NONE;
+	}
+	const FString Path = UserLooksPresetsDir() / (Preset.Name + TEXT(".json"));
+	if (!FFileHelper::SaveStringToFile(CEData::WriteLooksPreset(Preset), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	{
+		OutError = FString::Printf(TEXT("couldn't write %s"), *Path);
+		return INDEX_NONE;
+	}
+	GetLooksPresets();
+	FScopeLock Lock(&OverlaysLock);
+	int32 Index = LooksPresets->IndexOfByPredicate([&](const FLooksPreset& P) { return P.Name.Equals(Preset.Name, ESearchCase::IgnoreCase); });
+	if (Index == INDEX_NONE) Index = LooksPresets->Add(MoveTemp(Preset));
+	else (*LooksPresets)[Index] = MoveTemp(Preset);
+	UE_LOG(LogCEWorld, Log, TEXT("LooksMenu: saved preset %s"), *FPaths::ConvertRelativePathToFull(Path));
+	return Index;
 }
 
 const FBodyGen& FCEGameData::GetBodyGen() const

@@ -13,6 +13,15 @@ namespace CEUI::As3
 	 * the root, on a stage. The host ticks it, gives it input (stage coordinates, Flash key codes) and draws the stage
 	 * node (SSwfView). Its frames run at the movie's frame rate: enterFrame, playheads, frame scripts, exitFrame.
 	 */
+	/**
+	 * Typing at the end of a text field's text (where the caret is): an HTML field's text ends before its closing
+	 * tags ("<p align="center">Name</p>"), so its markup and format stay. Insert is added (escaped), or with
+	 * bBackspace the last character taken off.
+	 */
+	CEUI_API FString EditFieldEnd(const FString& Text, bool bHtml, const FString& Insert, bool bBackspace);
+	/** A field's text length, markup aside (an entity is one character). */
+	CEUI_API int32 FieldTextLength(const FString& Text, bool bHtml);
+
 	class CEUI_API FMoviePlayer : public FSwfNode::IHost
 	{
 	public:

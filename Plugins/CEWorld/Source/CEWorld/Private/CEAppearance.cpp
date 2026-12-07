@@ -284,6 +284,18 @@ FFormKey CEWorld::BodyRaceOf(const FCEGameData& Data, const FCEAppearance& Appea
 	return Appearance.Race.ToKey();
 }
 
+FString CEWorld::FaceBonesSkeleton(const FCEGameData& Data, const FString& Skeleton, bool bFemale)
+{
+	if (Skeleton.IsEmpty()) return FString();
+	const FString Base = FPaths::GetPath(Skeleton) / FPaths::GetBaseFilename(Skeleton);
+	if (Base.EndsWith(TEXT("_facebones"), ESearchCase::IgnoreCase)) return Skeleton;
+	for (const TCHAR* Suffix : { bFemale ? TEXT("_female_facebones.nif") : TEXT("_facebones.nif"), TEXT("_facebones.nif") })
+	{
+		if (Data.GetVfs().Exists(Base + Suffix)) return Base + Suffix;
+	}
+	return FString();
+}
+
 bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearance, FCEActorLook& Out, FString& OutError)
 {
 	Out = FCEActorLook();
@@ -308,10 +320,8 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	if (Appearance.FaceRegions.Num())
 	{
 		const TSharedPtr<const TArray<FFaceRegion>> Regions = Data.GetFaceRegions(WearerRace.EditorId, Appearance.bFemale);
-		const FString Base = FPaths::GetPath(Out.Skeleton) / FPaths::GetBaseFilename(Out.Skeleton);
-		FString FaceSkeleton = Base + (Appearance.bFemale ? TEXT("_female_facebones.nif") : TEXT("_facebones.nif"));
-		if (!Data.GetVfs().Exists(FaceSkeleton)) FaceSkeleton = Base + TEXT("_facebones.nif");
-		if (Regions && Data.GetVfs().Exists(FaceSkeleton))
+		const FString FaceSkeleton = FaceBonesSkeleton(Data, Out.Skeleton, Appearance.bFemale);
+		if (Regions && !FaceSkeleton.IsEmpty())
 		{
 			bFaceBones = true;
 			Out.Skeleton = FaceSkeleton;

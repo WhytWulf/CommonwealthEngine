@@ -561,4 +561,20 @@ private:
 	/** A detail shown for a moment (SetDetailIntensity's temporary form): which, and how it was before. */
 	int32 LooksTempGroup = INDEX_NONE, LooksTempOption = INDEX_NONE;
 	TOptional<FCETint> LooksTempWas;
+	/** The face region under the cursor (an index in Options.SculptRegions, or INDEX_NONE), as the movie was told. */
+	int32 LooksHover = INDEX_NONE;
+	/** The cursor (stage units) and whether it's over the face (not the movie's panel), this frame. */
+	FVector2f LooksCursor = FVector2f::ZeroVector;
+	bool bLooksCursorOnFace = false;
+	/** A left-button drag sculpting (from the face, in sculpt mode): where the cursor was last frame. */
+	bool bLooksDragging = false;
+	FVector2f LooksDragFrom = FVector2f::ZeroVector;
+	/** Where each face bone is relative to the head bone at rest (the race's face-bones skeleton; Unreal space):
+	 *  picking places them on the head as it is, whether or not the head is a sculpted (face-bones) one. */
+	TMap<FName, FTransform> LooksFaceRest;
+	bool bLooksFaceRestTried = false;
+	void LooksBuildFaceRest();
+	/** The region under a cursor at Cursor (stage units, the stage StageSize filling the view as SSwfView lays it),
+	 *  INDEX_NONE if none in Reach (stage units): the face bones as the camera sees them. */
+	int32 LooksPick(const FVector2f& Cursor, const FVector2f& StageSize, float Reach) const;
 };

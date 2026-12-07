@@ -369,6 +369,61 @@ namespace CEUI::As3
 		}
 	}
 
+	/**
+	 * Typing at the end of a field's text (the caret is always there): an HTML field's text ends before its closing
+	 * tags ("<p align="center">Name</p>"), so its markup and format stay as they are. Insert is added (escaped),
+	 * or with bBackspace the last character taken off.
+	 */
+	FString EditFieldEnd(const FString& Text, bool bHtml, const FString& Insert, bool bBackspace)
+	{
+		if (!bHtml)
+		{
+			FString Out = Text;
+			if (bBackspace) { if (Out.Len()) Out.LeftChopInline(1); }
+			else Out += Insert;
+			return Out;
+		}
+		// Where the trailing closing tags start.
+		int32 End = Text.Len();
+		while (End > 0 && Text[End - 1] == TCHAR('>'))
+		{
+			const int32 Open = Text.Left(End).Find(TEXT("<"), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+			if (Open == INDEX_NONE || Open + 1 >= End || Text[Open + 1] != TCHAR('/')) break;
+			End = Open;
+		}
+		FString Head = Text.Left(End);
+		const FString Tail = Text.Mid(End);
+		if (bBackspace)
+		{
+			const int32 Amp = Head.Find(TEXT("&"), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+			if (Head.EndsWith(TEXT(";")) && Amp != INDEX_NONE && Head.Len() - Amp <= 8) Head.LeftInline(Amp);
+			else if (Head.Len() && !Head.EndsWith(TEXT(">"))) Head.LeftChopInline(1);
+		}
+		else
+		{
+			Head += Insert.Replace(TEXT("&"), TEXT("&amp;")).Replace(TEXT("<"), TEXT("&lt;")).Replace(TEXT(">"), TEXT("&gt;"));
+		}
+		return Head + Tail;
+	}
+
+	/** A field's text length, markup aside (an entity is one character). */
+	int32 FieldTextLength(const FString& Text, bool bHtml)
+	{
+		if (!bHtml) return Text.Len();
+		int32 N = 0;
+		bool bTag = false, bEntity = false;
+		for (const TCHAR C : Text)
+		{
+			if (bTag) { bTag = C != TCHAR('>'); continue; }
+			if (C == TCHAR('<')) { bTag = true; continue; }
+			if (bEntity) { bEntity = C != TCHAR(';'); continue; }
+			if (C == TCHAR('&')) bEntity = true;
+			++N;
+		}
+		return N;
+	}
+	
+
 	bool FMoviePlayer::KeyDown(uint32 KeyCode, uint32 CharCode, bool bShift, bool bCtrl, bool bAlt)
 	{
 		FState& S = *StatePtr;
@@ -377,12 +432,13 @@ namespace CEUI::As3
 		if (FDisplay* F = InputField(S))
 		{
 			FString Text = F->Node->GetText();
+			const bool bHtml = F->Node->IsHtml();
 			bool bChange = false;
-			if (KeyCode == 8 && Text.Len()) { Text.LeftChopInline(1); bChange = true; }
-			else if (KeyCode == 13 && F->Node->GetEditText() && F->Node->GetEditText()->bMultiline) { Text += TEXT("\r"); bChange = true; }
+			if (KeyCode == 8 && Text.Len()) { Text = EditFieldEnd(Text, bHtml, FString(), true); bChange = true; }
+			else if (KeyCode == 13 && F->Node->GetEditText() && F->Node->GetEditText()->bMultiline) { Text = EditFieldEnd(Text, bHtml, TEXT("\r"), false); bChange = true; }
 			if (bChange)
 			{
-				F->Node->SetText(Text, false);
+				F->Node->SetText(Text, bHtml);
 				F->Caret = Text.Len();
 				Changed(S, F);
 			}
@@ -406,13 +462,13 @@ namespace CEUI::As3
 		for (const TCHAR C : Text)
 		{
 			if (C < 32) continue;
-			if (F->MaxChars > 0 && F->Node->GetText().Len() >= F->MaxChars) break;
+			if (F->MaxChars > 0 && FieldTextLength(F->Node->GetText(), F->Node->IsHtml()) >= F->MaxChars) break;
 			if (FObject* E = S.NewEvent(S.TextEvent, TEXT("textInput"), true, true))
 			{
 				Vm->Set(FValue::Object(E), TEXT("text"), FValue::String(FString::Chr(C)));
 				if (!S.Dispatch(F, FValue::Object(E))) continue;
 			}
-			F->Node->SetText(F->Node->GetText() + C, false);
+			F->Node->SetText(EditFieldEnd(F->Node->GetText(), F->Node->IsHtml(), FString::Chr(C), false), F->Node->IsHtml());
 			F->Caret = F->Node->GetText().Len();
 			Changed(S, F);
 		}

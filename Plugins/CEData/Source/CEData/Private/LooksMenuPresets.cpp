@@ -3,6 +3,8 @@
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "Policies/PrettyJsonPrintPolicy.h"
 
 FFormKey CEData::ParseLooksForm(const FString& Text)
 {
@@ -206,4 +208,86 @@ bool CEData::ParseLooksSkins(const FString& Json, const FString& Plugin, TArray<
 		Out.Add(MoveTemp(Skin));
 	}
 	return true;
+}
+
+FString CEData::LooksFormText(const FFormKey& Form)
+{
+	return FString::Printf(TEXT("%s|%06X"), *Form.Plugin.ToString(), Form.LocalId & 0xFFFFFF);
+}
+
+FString CEData::WriteLooksPreset(const FLooksPreset& Preset)
+{
+	auto Numbers = [](TConstArrayView<float> Values)
+	{
+		TArray<TSharedPtr<FJsonValue>> Out;
+		for (const float V : Values) Out.Add(MakeShared<FJsonValueNumber>(V));
+		return Out;
+	};
+	const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+	Root->SetNumberField(TEXT("Gender"), Preset.Gender);
+	if (!Preset.HairColor.IsNull()) Root->SetStringField(TEXT("HairColor"), LooksFormText(Preset.HairColor));
+	TArray<TSharedPtr<FJsonValue>> Parts;
+	for (const FFormKey& Part : Preset.HeadParts) Parts.Add(MakeShared<FJsonValueString>(LooksFormText(Part)));
+	Root->SetArrayField(TEXT("HeadParts"), Parts);
+	// Face morphs: presets and sliders by their key, regions by id (hex, as the game's files), each position,
+	// rotation, scale and a trailing 0.
+	const TSharedRef<FJsonObject> Morphs = MakeShared<FJsonObject>();
+	const TSharedRef<FJsonObject> Presets = MakeShared<FJsonObject>();
+	for (const TPair<uint32, float>& M : Preset.Morphs) Presets->SetNumberField(FString::Printf(TEXT("%08X"), M.Key), M.Value);
+	const TSharedRef<FJsonObject> Regions = MakeShared<FJsonObject>();
+	for (const TPair<uint32, TArray<float>>& R : Preset.Regions)
+	{
+		TArray<float> Values = R.Value;
+		Values.SetNumZeroed(8);
+		Regions->SetArrayField(FString::Printf(TEXT("%X"), R.Key), Numbers(Values));
+	}
+	Morphs->SetObjectField(TEXT("Presets"), Presets);
+	Morphs->SetObjectField(TEXT("Regions"), Regions);
+	Root->SetObjectField(TEXT("Morphs"), Morphs);
+	// Tints by option index, in their order; coloured ones with their template and colour (red lowest).
+	const TSharedRef<FJsonObject> Tints = MakeShared<FJsonObject>();
+	TArray<TSharedPtr<FJsonValue>> Order;
+	for (const FLooksPresetTint& T : Preset.Tints)
+	{
+		const FString Key = FString::Printf(TEXT("%X"), T.Index);
+		const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+		O->SetNumberField(TEXT("Type"), T.Type);
+		O->SetNumberField(TEXT("Percent"), T.Percent);
+		if (T.Type == 1)
+		{
+			O->SetNumberField(TEXT("ColorID"), T.ColorId);
+			O->SetNumberField(TEXT("Color"), double(uint32(T.Color.R) | (uint32(T.Color.G) << 8) | (uint32(T.Color.B) << 16)));
+		}
+		Tints->SetObjectField(Key, O);
+		Order.Add(MakeShared<FJsonValueString>(Key));
+	}
+	Root->SetArrayField(TEXT("TintOrder"), Order);
+	Root->SetObjectField(TEXT("Tints"), Tints);
+	if (Preset.bHasWeight) Root->SetArrayField(TEXT("Weight"), Numbers({ Preset.Weight.X, Preset.Weight.Y, Preset.Weight.Z }));
+	if (Preset.bHasBodyMorphs)
+	{
+		const TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
+		for (const TPair<FString, float>& M : Preset.BodyMorphs) Body->SetNumberField(M.Key, M.Value);
+		Root->SetObjectField(TEXT("BodyMorphs"), Body);
+	}
+	if (Preset.bHasOverlays)
+	{
+		TArray<TSharedPtr<FJsonValue>> List;
+		for (const FLooksPresetOverlay& O : Preset.Overlays)
+		{
+			const TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+			J->SetStringField(TEXT("template"), O.Template);
+			J->SetNumberField(TEXT("priority"), O.Priority);
+			J->SetArrayField(TEXT("tint"), Numbers({ O.Tint.R, O.Tint.G, O.Tint.B, O.Tint.A }));
+			J->SetArrayField(TEXT("offsetUV"), Numbers({ O.Offset.X, O.Offset.Y }));
+			J->SetArrayField(TEXT("scaleUV"), Numbers({ O.Scale.X, O.Scale.Y }));
+			List.Add(MakeShared<FJsonValueObject>(J));
+		}
+		Root->SetArrayField(TEXT("Overlays"), List);
+	}
+	if (!Preset.Skin.IsEmpty()) Root->SetStringField(TEXT("Skin"), Preset.Skin);
+	FString Out;
+	const TSharedRef<TJsonWriter<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TPrettyJsonPrintPolicy<TCHAR>>::Create(&Out);
+	FJsonSerializer::Serialize(Root, Writer);
+	return Out;
 }

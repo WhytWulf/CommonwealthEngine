@@ -28,6 +28,7 @@ public:
 	bool TakesInput() const;
 	/** Debug: a key down and up on a menu. */
 	void DebugKey(const FString& Name, int32 KeyCode);
+	void DebugText(const FString& Name, const FString& Text);
 	/** Debug: logs a value of a custom menu's movie by its dotted path ("root1.x.y"). */
 	void DebugGet(const FString& Name, const FString& Path);
 	/** Debug: a click on a menu at a point of its stage (Mode 1: a right click; 2: only say what's there). */

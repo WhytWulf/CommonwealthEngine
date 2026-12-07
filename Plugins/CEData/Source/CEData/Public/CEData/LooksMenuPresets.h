@@ -94,4 +94,9 @@ namespace CEData
 	CEDATA_API bool ParseLooksPreset(const FString& Json, const FString& Name, FLooksPreset& Out, FString& OutError);
 	/** "Plugin.esp|1A2B" as a form key (null if it isn't one). */
 	CEDATA_API FFormKey ParseLooksForm(const FString& Text);
+	/** A form key as presets write it: "Fallout4.esm|01EEBB". */
+	CEDATA_API FString LooksFormText(const FFormKey& Form);
+	/** A preset as LooksMenu writes its files (what ParseLooksPreset reads back): the parts a preset has, Weight,
+	 *  BodyMorphs and Overlays where set, Skin when there's one. */
+	CEDATA_API FString WriteLooksPreset(const FLooksPreset& Preset);
 }

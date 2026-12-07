@@ -91,4 +91,78 @@ bool FCELooksMenuSkinsTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCELooksMenuPresetWriteTest, "CommonwealthEngine.Data.LooksMenuPresetWrite",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FCELooksMenuPresetWriteTest::RunTest(const FString&)
+{
+	// What WriteLooksPreset writes, ParseLooksPreset reads back the same.
+	FLooksPreset In;
+	In.Gender = 0;
+	In.HeadParts = { FFormKey(TEXT("Fallout4.esm"), 0x1EEBB), FFormKey(TEXT("Lots More Male Hairstyles.esp"), 0x845) };
+	In.HairColor = FFormKey(TEXT("Fallout4.esm"), 0x19EE5F);
+	In.Morphs = { { 0x36EF34A0u, 1.f }, { 0x36EF35D3u, -0.5f } };
+	In.Regions.Emplace(0x186A0u, TArray<float>{ 0.25f, -1.f, 0.5f, 0.f, 0.1f, 0.f, 0.75f });
+	FLooksPresetTint Colour;
+	Colour.Index = 0x616;
+	Colour.Percent = 52.f;
+	Colour.ColorId = 1658;
+	Colour.Color = FColor(0x74, 0x43, 0x62);
+	FLooksPresetTint Texture;
+	Texture.Index = 0x4AB;
+	Texture.Type = 2;
+	In.Tints = { Colour, Texture };
+	In.bHasWeight = true;
+	In.Weight = FVector3f(0.5f, 0.25f, 0.25f);
+	In.bHasBodyMorphs = true;
+	In.BodyMorphs = { { TEXT("Waist"), 0.5f }, { TEXT("FG-BellySize"), -0.25f } };
+	In.bHasOverlays = true;
+	FLooksPresetOverlay Overlay;
+	Overlay.Template = TEXT("ws_freckles");
+	Overlay.Priority = 3;
+	Overlay.Tint = FLinearColor(1.f, 0.5f, 0.f, 0.25f);
+	Overlay.Offset = FVector2f(0.f, -0.01f);
+	Overlay.Scale = FVector2f(1.5f, 1.f);
+	In.Overlays.Add(Overlay);
+	In.Skin = TEXT("Skins.esp|Tanned");
+
+	const FString Json = CEData::WriteLooksPreset(In);
+	TestTrue(TEXT("forms as presets write them"), Json.Contains(TEXT("\"Fallout4.esm|01EEBB\"")));
+	TestTrue(TEXT("region ids in hex"), Json.Contains(TEXT("\"186A0\"")));
+	FLooksPreset Out;
+	FString Error;
+	if (!TestTrue(TEXT("reads back"), CEData::ParseLooksPreset(Json, TEXT("Mine"), Out, Error))) { AddError(Error); return false; }
+	TestEqual(TEXT("name"), Out.Name, FString(TEXT("Mine")));
+	TestEqual(TEXT("gender"), Out.Gender, 0);
+	TestTrue(TEXT("head parts"), Out.HeadParts == In.HeadParts);
+	TestTrue(TEXT("hair colour"), Out.HairColor == In.HairColor);
+	TestEqual(TEXT("morphs"), Out.Morphs.Num(), 2);
+	for (const TPair<uint32, float>& M : In.Morphs)
+	{
+		const TPair<uint32, float>* Found = Out.Morphs.FindByPredicate([&](const TPair<uint32, float>& O) { return O.Key == M.Key; });
+		TestTrue(FString::Printf(TEXT("morph %08X"), M.Key), Found && FMath::IsNearlyEqual(Found->Value, M.Value));
+	}
+	if (TestEqual(TEXT("regions"), Out.Regions.Num(), 1))
+	{
+		TestEqual(TEXT("region id"), Out.Regions[0].Key, 0x186A0u);
+		for (int32 i = 0; i < 7; ++i) TestTrue(FString::Printf(TEXT("region value %d"), i), FMath::IsNearlyEqual(Out.Regions[0].Value[i], In.Regions[0].Value[i]));
+	}
+	if (TestEqual(TEXT("tints"), Out.Tints.Num(), 2))
+	{
+		const FLooksPresetTint* C = Out.Tints.FindByPredicate([](const FLooksPresetTint& T) { return T.Index == 0x616; });
+		TestTrue(TEXT("coloured tint"), C && C->Type == 1 && C->ColorId == 1658 && C->Color == Colour.Color && FMath::IsNearlyEqual(C->Percent, 52.f));
+		const FLooksPresetTint* T = Out.Tints.FindByPredicate([](const FLooksPresetTint& T) { return T.Index == 0x4AB; });
+		TestTrue(TEXT("texture tint"), T && T->Type == 2);
+	}
+	TestTrue(TEXT("weight"), Out.bHasWeight && Out.Weight.Equals(In.Weight));
+	TestTrue(TEXT("body morphs"), Out.bHasBodyMorphs && Out.BodyMorphs.Num() == 2);
+	if (TestTrue(TEXT("overlays"), Out.bHasOverlays && Out.Overlays.Num() == 1))
+	{
+		const FLooksPresetOverlay& O = Out.Overlays[0];
+		TestTrue(TEXT("overlay"), O.Template == Overlay.Template && O.Priority == 3 && O.Tint.Equals(Overlay.Tint) && O.Offset.Equals(Overlay.Offset) && O.Scale.Equals(Overlay.Scale));
+	}
+	TestEqual(TEXT("skin"), Out.Skin, In.Skin);
+	return true;
+}
+
 #endif

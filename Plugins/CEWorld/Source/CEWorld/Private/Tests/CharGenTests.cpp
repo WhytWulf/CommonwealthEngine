@@ -4,6 +4,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "CEWorld/CECharGen.h"
+#include "CEData/LooksMenuPresets.h"
 #include "CEWorld/CEGameData.h"
 #include "Misc/AutomationTest.h"
 
@@ -114,6 +115,23 @@ bool FCECharGenRealTest::RunTest(const FString&)
 					{
 						return B.Key == TEXT("bone_C_Nose") && !B.Value.GetTranslation().IsNearlyZero() && !B.Value.GetScale3D().Equals(FVector3f(1.f));
 					}));
+					// Saved as a LooksMenu preset and loaded back: the same face.
+					{
+						FCEAppearance Saved = Sculpted;
+						Saved.Weights = FVector3f(0.5f, 0.3f, 0.2f);
+						Saved.SetBodyMorph(TEXT("Waist"), 0.4f);
+						FLooksPreset AsPreset;
+						FString ParseError;
+						TestTrue(TEXT("preset file reads back"), CEData::ParseLooksPreset(CEData::WriteLooksPreset(CEWorld::MakeLooksPreset(Saved, TEXT("Test"))), TEXT("Test"), AsPreset, ParseError));
+						FCEAppearance Loaded = CEWorld::ApplyLooksPreset(*Data, Face, AsPreset);
+						TestTrue(TEXT("preset: head parts"), Loaded.HeadParts == Saved.HeadParts);
+						TestTrue(TEXT("preset: hair colour"), Loaded.HairColor == Saved.HairColor);
+						TestTrue(TEXT("preset: sculpt"), Loaded.FaceRegions == Saved.FaceRegions);
+						TestEqual(TEXT("preset: morphs"), Loaded.Morphs.Num(), Saved.Morphs.Num());
+						TestTrue(TEXT("preset: tints"), Loaded.Tints.Num() == Saved.Tints.Num());
+						TestTrue(TEXT("preset: weight"), Loaded.Weights.Equals(Saved.Weights));
+						TestTrue(TEXT("preset: body morphs"), FMath::IsNearlyEqual(Loaded.GetBodyMorph(TEXT("Waist")), 0.4f));
+					}
 				}
 				TestTrue(TEXT("a head part has chargen morphs"), Look.HeadMorphFiles.ContainsByPredicate([](const FString& F) { return F.EndsWith(TEXT(".tri")); }));
 			}
@@ -127,6 +145,39 @@ bool FCECharGenRealTest::RunTest(const FString&)
 			}
 		}
 	}
+	return true;
+}
+
+/** Picking a face region with the mouse: the nearest bone a region moves, then the region moving fewest bones. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEFacePickTest, "CommonwealthEngine.World.FacePick",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FCEFacePickTest::RunTest(const FString&)
+{
+	auto Region = [](const TCHAR* Name, std::initializer_list<const TCHAR*> Bones)
+	{
+		FCECharGenSculptRegion R;
+		R.Name = Name;
+		for (const TCHAR* B : Bones) R.Bones.Add(FName(B));
+		return R;
+	};
+	const TArray<FCECharGenSculptRegion> Regions = {
+		Region(TEXT("Mouth - Corners"), { TEXT("bone_L_MouthBot"), TEXT("bone_L_MouthCorner"), TEXT("bone_R_MouthCorner") }),
+		Region(TEXT("Mouth - Bottom"), { TEXT("bone_L_MouthBot"), TEXT("bone_R_MouthBot") }),
+		Region(TEXT("Lips Scale"), { TEXT("bone_L_MouthBot"), TEXT("bone_R_MouthBot") }),
+		Region(TEXT(" "), { TEXT("bone_C_Chin") }),
+		Region(TEXT("Nose - Tip"), { TEXT("bone_C_Nose") }),
+	};
+	TMap<FName, float> D;
+	D.Add(TEXT("bone_L_MouthBot"), 4.f);
+	D.Add(TEXT("bone_C_Nose"), 30.f);
+	TestEqual(TEXT("fewest bones, first of equals"), CEWorld::PickFaceRegion(Regions, D, 50.f), 1);
+	D.Add(TEXT("bone_L_MouthCorner"), 2.f);
+	TestEqual(TEXT("nearest bone"), CEWorld::PickFaceRegion(Regions, D, 50.f), 0);
+	D.Add(TEXT("bone_C_Chin"), 1.f);
+	TestEqual(TEXT("bones only unnamed regions move don't count"), CEWorld::PickFaceRegion(Regions, D, 50.f), 0);
+	TestEqual(TEXT("nothing in reach"), CEWorld::PickFaceRegion(Regions, D, 1.5f), INDEX_NONE);
+	TestEqual(TEXT("no bones"), CEWorld::PickFaceRegion(Regions, TMap<FName, float>(), 50.f), INDEX_NONE);
 	return true;
 }
 

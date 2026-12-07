@@ -96,6 +96,7 @@ FCECharGenOptions CEWorld::CharGenOptions(const FCEGameData& Data, const FFormKe
 			RegionTintGroups.Add(Region.TintGroup);
 			for (const FFaceRegionBone& B : Region.Bones)
 			{
+				R.Bones.AddUnique(B.Bone);
 				for (int32 a = 0; a < 3; ++a)
 				{
 					R.bAxis[a] |= B.MinPosition[a] != 0.f || B.MaxPosition[a] != 0.f;
@@ -341,6 +342,72 @@ FCEAppearance CEWorld::ApplyLooksPreset(const FCEGameData& Data, const FCEAppear
 		}
 	}
 	return Out;
+}
+
+int32 CEWorld::PickFaceRegion(TConstArrayView<FCECharGenSculptRegion> Regions, const TMap<FName, float>& Distances, float MaxDistance)
+{
+	// (Only bones some listed region moves.)
+	TSet<FName> Moved;
+	for (const FCECharGenSculptRegion& R : Regions) if (!R.Name.TrimStartAndEnd().IsEmpty()) Moved.Append(R.Bones);
+	FName Nearest;
+	float Best = MaxDistance;
+	for (const TPair<FName, float>& D : Distances)
+	{
+		if (D.Value <= Best && Moved.Contains(D.Key)) { Best = D.Value; Nearest = D.Key; }
+	}
+	if (Nearest.IsNone()) return INDEX_NONE;
+	int32 Pick = INDEX_NONE;
+	for (int32 i = 0; i < Regions.Num(); ++i)
+	{
+		const FCECharGenSculptRegion& R = Regions[i];
+		if (R.Name.TrimStartAndEnd().IsEmpty() || !R.Bones.Contains(Nearest)) continue;
+		if (Pick == INDEX_NONE || R.Bones.Num() < Regions[Pick].Bones.Num()) Pick = i;
+	}
+	return Pick;
+}
+
+FLooksPreset CEWorld::MakeLooksPreset(const FCEAppearance& A, const FString& Name)
+{
+	FLooksPreset P;
+	P.Name = Name;
+	P.Gender = A.bFemale ? 1 : 0;
+	for (const FCEFormRef& Part : A.HeadParts) if (!Part.IsNull()) P.HeadParts.Add(Part.ToKey());
+	if (!A.HairColor.IsNull()) P.HairColor = A.HairColor.ToKey();
+	for (const FCEMorphValue& M : A.Morphs) P.Morphs.Emplace(M.Key, M.Value);
+	for (const FCEFaceRegion& R : A.FaceRegions)
+	{
+		P.Regions.Emplace(R.Id, TArray<float>{ R.Position.X, R.Position.Y, R.Position.Z, R.Rotation.X, R.Rotation.Y, R.Rotation.Z, R.Scale });
+	}
+	for (const FCETint& T : A.Tints)
+	{
+		FLooksPresetTint Tint;
+		Tint.Index = T.Index;
+		Tint.Percent = T.Value * 100.f;
+		// A texture layer (no template, no colour) is type 2; anything coloured type 1.
+		Tint.Type = T.Template < 0 && T.Color == FColor::White ? 2 : 1;
+		Tint.ColorId = T.Template;
+		Tint.Color = T.Color;
+		P.Tints.Add(Tint);
+	}
+	P.bHasWeight = true;
+	P.Weight = A.Weights;
+	P.bHasBodyMorphs = true;
+	for (const FCEBodyMorph& M : A.BodyMorphs) if (M.Keyword.IsNull()) P.BodyMorphs.Emplace(M.Name, M.Value);
+	P.bHasOverlays = true;
+	for (const FCEOverlay& O : A.Overlays)
+	{
+		// Stored as "<plugin>|<id>"; presets name the id.
+		FLooksPresetOverlay Overlay;
+		FString Plugin;
+		if (!O.Key.Split(TEXT("|"), &Plugin, &Overlay.Template)) Overlay.Template = O.Key;
+		Overlay.Priority = O.Priority;
+		Overlay.Tint = O.Tint;
+		Overlay.Offset = O.Offset;
+		Overlay.Scale = O.Scale;
+		P.Overlays.Add(MoveTemp(Overlay));
+	}
+	P.Skin = A.Skin;
+	return P;
 }
 
 void CEWorld::SetFacePreset(const FCECharGenFaceGroup& Group, FCEAppearance& Appearance, int32 Preset)

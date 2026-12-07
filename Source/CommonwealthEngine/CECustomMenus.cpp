@@ -202,6 +202,11 @@ namespace
 			if (Event.GetEffectingButton() == EKeys::LeftMouseButton)
 			{
 				P->MouseMove(View->AbsoluteToStage(Event.GetScreenSpacePosition()));
+				// (The menu's host may take the click: LooksMenu's on the face, outside the movie.)
+				if (const TSharedPtr<FCECustomMenus::FMenu> M = Menu.Pin(); M && M->KeyHook && M->KeyHook(EKeys::LeftMouseButton))
+				{
+					return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::Mouse);
+				}
 				P->MouseButton(true);
 			}
 			return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::Mouse);
@@ -229,6 +234,11 @@ namespace
 		{
 			FMoviePlayer* P = Player();
 			if (!P) return FReply::Unhandled();
+			if (const TSharedPtr<FCECustomMenus::FMenu> M = Menu.Pin();
+				M && M->KeyHook && Event.GetWheelDelta() != 0.f && M->KeyHook(Event.GetWheelDelta() > 0.f ? EKeys::MouseScrollUp : EKeys::MouseScrollDown))
+			{
+				return FReply::Handled();
+			}
 			P->MouseWheel(Event.GetWheelDelta());
 			return FReply::Handled();
 		}
@@ -330,6 +340,14 @@ void FCECustomMenus::DebugKey(const FString& Name, int32 KeyCode)
 	const bool bHeard = M->Player->KeyDown(KeyCode, 0, false, false, false);
 	M->Player->KeyUp(KeyCode, 0, false, false, false);
 	UE_LOG(LogCommonwealth, Log, TEXT("custommenukey: %s %d %s"), *Name, KeyCode, bHeard ? TEXT("heard") : TEXT("not heard"));
+}
+
+void FCECustomMenus::DebugText(const FString& Name, const FString& Text)
+{
+	FMenu* M = Find(Name);
+	if (!M) return;
+	for (const TCHAR C : Text) M->Player->TextInput(FString::Chr(C));
+	UE_LOG(LogCommonwealth, Log, TEXT("custommenutext: %s '%s'"), *Name, *Text);
 }
 
 bool FCECustomMenus::Open(const FString& Name, const FString& Path, int32 MenuFlags, int32 Depth)

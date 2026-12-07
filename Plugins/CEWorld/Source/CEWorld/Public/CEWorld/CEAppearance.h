@@ -389,4 +389,7 @@ namespace CEWorld
 	CEWORLD_API bool IsPowerArmorFrame(const FCEGameData& Data, const FFormKey& Item);
 	/** The models an appearance draws. False (and OutError) if its race can't be read. */
 	CEWORLD_API bool ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearance, FCEActorLook& Out, FString& OutError);
+	/** A skeleton's face-bones variant ("..._female_facebones.nif", else "..._facebones.nif"; data path), empty if
+	 *  the data has none. What face sculpting poses (ResolveLook uses it once a face is sculpted). */
+	CEWORLD_API FString FaceBonesSkeleton(const FCEGameData& Data, const FString& Skeleton, bool bFemale);
 }

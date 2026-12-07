@@ -45,6 +45,8 @@ struct CEWORLD_API FCECharGenSculptRegion
 	int32 HeadPart = -1;
 	/** The tint group it colours (an index in FCECharGenOptions::TintGroups), else INDEX_NONE (the skin tone). */
 	int32 TintGroup = INDEX_NONE;
+	/** The face bones it moves (where it is on the face, for picking it with the mouse). */
+	TArray<FName> Bones;
 };
 
 /** A colour a tint option can take: its template index (FCETint::Template), name and colour (sRGB). */
@@ -129,8 +131,16 @@ namespace CEWorld
 	 * sculpt, tints, body shape and sliders, overlays. Forms and overlays from mods this machine lacks are skipped.
 	 */
 	CEWORLD_API FCEAppearance ApplyLooksPreset(const FCEGameData& Data, const FCEAppearance& Current, const FLooksPreset& Preset);
+	/** The other way: an appearance as a LooksMenu preset named Name (what ApplyLooksPreset gives back the same). */
+	CEWORLD_API FLooksPreset MakeLooksPreset(const FCEAppearance& Appearance, const FString& Name);
 	/** Swaps in a head part: replaces the current part of its kind (or adds it); a null Part removes that kind. */
 	CEWORLD_API void SetHeadPart(const FCEGameData& Data, FCEAppearance& Appearance, uint8 Type, const FFormKey& Part);
+	/**
+	 * The sculpt region under the cursor: of the face bones in reach (Distances: bone to its distance from the cursor,
+	 * those facing the camera only), the nearest within MaxDistance, then of the regions moving it the one moving
+	 * fewest bones ("Mouth - Bottom" rather than "Mouth - Corners"), the first listed of equals. INDEX_NONE if none.
+	 */
+	CEWORLD_API int32 PickFaceRegion(TConstArrayView<FCECharGenSculptRegion> Regions, const TMap<FName, float>& Distances, float MaxDistance);
 	/** Picks a face group's preset (INDEX_NONE: none), clearing the group's others. */
 	CEWORLD_API void SetFacePreset(const FCECharGenFaceGroup& Group, FCEAppearance& Appearance, int32 Preset);
 	/** The face group's preset that's set, or INDEX_NONE. */

@@ -140,8 +140,17 @@ public:
 	const TArray<struct FLooksSkin>& GetLooksSkins() const;
 	/** A skin override by FLooksSkin::Key, or by its id alone (as presets name them); null if there's none. */
 	const struct FLooksSkin* FindLooksSkin(const FString& KeyOrId) const;
-	/** Every LooksMenu preset (F4SE/Plugins/F4EE/Presets/*.json), by name. */
+	/** Every LooksMenu preset (F4SE/Plugins/F4EE/Presets/*.json), by name, then the player's own (UserLooksPresetsDir;
+	 *  one named as a mod's stands in for it). */
 	const TArray<struct FLooksPreset>& GetLooksPresets() const;
+	/** Where presets saved in character creation go: this setup's Saved/Setups/<setup>/F4SE/Plugins/F4EE/Presets/
+	 *  (the game data folder is never written). */
+	static FString UserLooksPresetsDir();
+	/**
+	 * Writes a preset there as <Name>.json (the name made a valid file name) and lists it: in place of one of the same
+	 * name, else last (other presets keep their index). Its index in GetLooksPresets, or INDEX_NONE and OutError.
+	 */
+	int32 SaveLooksPreset(const struct FLooksPreset& Preset, FString& OutError) const;
 	/** BodyGen's templates and rules from loaded plugins' folders (F4SE/Plugins/F4EE/BodyGen/<plugin>/), in load order. */
 	const struct FBodyGen& GetBodyGen() const;
 	/** The interface translation files ("$key" to text), all merged as the game's interface sees them. */

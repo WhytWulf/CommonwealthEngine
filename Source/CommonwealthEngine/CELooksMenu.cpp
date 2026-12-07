@@ -18,9 +18,25 @@
 #include "CEUI/SwfMovie.h"
 #include "CEWorld/CECharGen.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEWorld/CEAppearance.h"
+#include "CEWorld/CEAssetCache.h"
 #include "Misc/Paths.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/Engine.h"
+#include "Framework/Application/SlateApplication.h"
+#include "HAL/IConsoleManager.h"
+#include "Kismet/GameplayStatics.h"
+#include "DrawDebugHelpers.h"
 
 using namespace CEUI::As3;
+
+static TAutoConsoleVariable<bool> CVarCharGenPickDebug(TEXT("ce.CharGen.PickDebug"), false, TEXT("Character creation: draws the face bones the mouse picks regions by, and logs a few."));
+static TAutoConsoleVariable<FString> CVarCharGenCursor(TEXT("ce.CharGen.Cursor"), TEXT(""),
+	TEXT("Character creation's cursor at \"x,y\" (0-1 across and down the menu) instead of the mouse; \"x,y,1\" with the left button held (tests)."));
 
 namespace
 {
@@ -106,6 +122,7 @@ void FCEFrontEnd::LooksOptionsChanged()
 {
 	// What's offered follows race and sex.
 	bOptionsValid = false;
+	bLooksFaceRestTried = false;
 	UpdateOptions();
 	LooksExtras.Reset();
 	TSet<int32> Regions;
@@ -127,6 +144,9 @@ bool FCEFrontEnd::OpenLooksMovie()
 	}
 	bLooksMovie = true;
 	bLooksClosing = false;
+	bLooksFaceRestTried = false;
+	LooksHover = INDEX_NONE;
+	bLooksDragging = false;
 	LooksUndo = Working;
 	LooksTempGroup = LooksTempOption = INDEX_NONE;
 	LooksTempWas.Reset();
@@ -760,10 +780,30 @@ bool FCEFrontEnd::OpenLooksMovie()
 		F->LooksSetWeightPoint();
 		return FValue::Undefined();
 	});
-	Method(F4ee, TEXT("SavePreset"), [](FVm& V, const FValue&, TArrayView<const FValue> Args)
+	// Saving: the character as it is now, as a preset file in this setup's Saved folder (the name typed is the file's;
+	// the movie lists the folder again after).
+	Method(F4ee, TEXT("SavePreset"), [Live](FVm& V, const FValue&, TArrayView<const FValue> Args)
 	{
-		UE_LOG(LogCommonwealth, Warning, TEXT("LooksMenu: saving presets (%s) isn't done yet"), *V.ToString(Arg(Args, 0)));
-		return FValue::Undefined();
+		FCEFrontEnd* F = Live();
+		const TSharedPtr<const FCEGameData> D = F ? F->GetData() : nullptr;
+		if (!D) return FValue::Bool(false);
+		const FString Name = FPaths::GetBaseFilename(V.ToString(Arg(Args, 0)));
+		FString Error;
+		const int32 Index = D->SaveLooksPreset(CEWorld::MakeLooksPreset(F->Working, Name), Error);
+		if (Index == INDEX_NONE)
+		{
+			UE_LOG(LogCommonwealth, Warning, TEXT("LooksMenu: couldn't save preset '%s': %s"), *Name, *Error);
+			return FValue::Bool(false);
+		}
+		const FString Saved = D->GetLooksPresets()[Index].Name;
+		TArray<TPair<FString, int32>>& List = F->Options.LooksPresets;
+		if (!List.ContainsByPredicate([&](const TPair<FString, int32>& P) { return P.Value == Index; }))
+		{
+			List.Emplace(Saved, Index);
+			List.Sort([](const TPair<FString, int32>& A, const TPair<FString, int32>& B) { return A.Key < B.Key; });
+		}
+		F->LooksPresetIndex = List.IndexOfByPredicate([&](const TPair<FString, int32>& P) { return P.Value == Index; });
+		return FValue::Bool(true);
 	});
 	// What it sends once a change has settled: the character as it is now goes to the server.
 	for (const TCHAR* Update : { TEXT("UpdateBodyMorphs"), TEXT("UpdateOverlays"), TEXT("UpdateSkinOverride") })
@@ -919,6 +959,22 @@ bool FCEFrontEnd::LooksKey(const FKey& Key)
 			if (Vm.HasError()) Vm.TakeError();
 		}
 	};
+	// The mouse on the face (not the panel): a click in the face picks the region under it to sculpt (as Accept);
+	// in sculpting, a drag moves it (TickLooksMovie) and the wheel slides it in and out.
+	if (Key == EKeys::LeftMouseButton)
+	{
+		if (!bLooksCursorOnFace) return false;
+		if (Mode == ModeFace && LooksHover != INDEX_NONE) { Event(TEXT("Accept")); return true; }
+		if (Mode == ModeSculpt) { bLooksDragging = true; LooksDragFrom = LooksCursor; return true; }
+		return false;
+	}
+	if (Key == EKeys::MouseScrollUp || Key == EKeys::MouseScrollDown)
+	{
+		if (Mode != ModeSculpt) return false;
+		Vm.CallMethod(Menu, TEXT("SculptModeMouseWheel"), { FValue::Number(Key == EKeys::MouseScrollUp ? 1.0 : -1.0) }, true);
+		if (Vm.HasError()) Vm.ReportError(TEXT("LooksMenu wheel"));
+		return true;
+	}
 	const bool bSliders = Mode == ModeBodyAdvanced || Mode == ModeOverlay || Mode == ModeOverlayTransform || Mode == ModeCustomColor;
 	// Enter is Done, and confirms a list's pick (the list hears the key); Escape and Tab back out (the menu never closes
 	// on them: Done does that).
@@ -952,6 +1008,80 @@ bool FCEFrontEnd::LooksKey(const FKey& Key)
 	return false;
 }
 
+int32 FCEFrontEnd::LooksPick(const FVector2f& Cursor, const FVector2f& StageSize, float Reach) const
+{
+	ACEPlayerController* PC = Owner.Get();
+	const ACECharacter* Body = GetBody();
+	USkeletalMeshComponent* Mesh = Body ? Body->GetMesh() : nullptr;
+	if (!PC || !Mesh || !PC->PlayerCameraManager || !GEngine || !GEngine->GameViewport || StageSize.X <= 0.f || StageSize.Y <= 0.f) return INDEX_NONE;
+	if (Mesh->GetBoneIndex(TEXT("Head")) == INDEX_NONE) return INDEX_NONE;
+	// The stage on the screen as SSwfView lays it: whole, as large as fits, centred.
+	FVector2D ViewSize;
+	GEngine->GameViewport->GetViewportSize(ViewSize);
+	const FVector2f View(ViewSize);
+	const float Scale = FMath::Min(View.X / StageSize.X, View.Y / StageSize.Y);
+	if (Scale <= 0.f) return INDEX_NONE;
+	const FVector2f At = (View - StageSize * Scale) * 0.5f + Cursor * Scale;
+	const FVector Forward = PC->PlayerCameraManager->GetCameraRotation().Vector();
+	const FTransform Head = Mesh->GetSocketTransform(TEXT("Head"), RTS_World);
+	// Each face bone the regions move, where it shows, if it's on the side of the head facing the camera.
+	TMap<FName, float> Distances;
+	int32 Behind = 0;
+	for (const TPair<FName, FTransform>& Rest : LooksFaceRest)
+	{
+		const FVector World = (Rest.Value * Head).GetLocation();
+		if (FVector::DotProduct((World - Head.GetLocation()).GetSafeNormal(), Forward) > 0.3) { ++Behind; continue; }
+		FVector2D Shown;
+		if (!UGameplayStatics::ProjectWorldToScreen(PC, World, Shown, true)) continue;
+		Distances.Add(Rest.Key, FVector2f::Distance(FVector2f(Shown), At) / Scale);
+		if (CVarCharGenPickDebug.GetValueOnGameThread())
+		{
+			DrawDebugPoint(PC->GetWorld(), World, 6.f, FColor::Green, false, 0.f, SDPG_Foreground);
+			static const FName Logged[] = { TEXT("bone_C_Nose"), TEXT("bone_C_MouthTop"), TEXT("bone_C_Chin"), TEXT("bone_L_Eye"), TEXT("bone_C_ForeheadMid") };
+			for (const FName& L : Logged) if (Rest.Key == L) UE_LOG(LogCommonwealth, Log, TEXT("LooksMenu pick: %s at %s (cursor %s)"), *L.ToString(), *Shown.ToString(), *At.ToString());
+		}
+	}
+	static bool bTold = false;
+	if (Distances.IsEmpty() && !bTold)
+	{
+		bTold = true;
+		UE_LOG(LogCommonwealth, Warning, TEXT("LooksMenu: no face bones to pick (%d known, %d facing away)"), LooksFaceRest.Num(), Behind);
+	}
+	return CEWorld::PickFaceRegion(Options.SculptRegions, Distances, Reach);
+}
+
+void FCEFrontEnd::LooksBuildFaceRest()
+{
+	bLooksFaceRestTried = true;
+	LooksFaceRest.Reset();
+	const TSharedPtr<const FCEGameData> Data = GetData();
+	UCEWorldSubsystem* World = Owner.IsValid() && Owner->GetGameInstance() ? Owner->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (!Data || !Cache) return;
+	FCEActorLook Look;
+	FString Error;
+	if (!CEWorld::ResolveLook(*Data, Working, Look, Error)) return;
+	const FString Skeleton = CEWorld::FaceBonesSkeleton(*Data, Look.Skeleton, Working.bFemale);
+	if (Skeleton.IsEmpty()) return;
+	FCEAssetLoadStats Stats;
+	Cache->LoadActorModels({ Skeleton }, Stats);
+	const FCEActorModel* Model = Cache->FindActorModel(Skeleton);
+	if (!Model) return;
+	auto ToUnreal = [](const FNifTransform& T) { return CEWorld::ToUnrealTransform(T.Rotation, T.Translation, T.Scale); };
+	const FNifNode* HeadNode = Model->Nodes.FindByPredicate([](const FNifNode& N) { return N.Name.Equals(TEXT("Head"), ESearchCase::IgnoreCase); });
+	if (!HeadNode) return;
+	const FTransform Head = ToUnreal(HeadNode->World);
+	TSet<FName> Wanted;
+	for (const FCECharGenSculptRegion& R : Options.SculptRegions) Wanted.Append(R.Bones);
+	// (The skeleton's nodes are "skin_bone_C_Nose" where the regions say "bone_C_Nose".)
+	for (const FNifNode& N : Model->Nodes)
+	{
+		const FName Name(N.Name.StartsWith(TEXT("skin_"), ESearchCase::IgnoreCase) ? *N.Name.RightChop(5) : *N.Name);
+		if (Wanted.Contains(Name) && !LooksFaceRest.Contains(Name)) LooksFaceRest.Add(Name, ToUnreal(N.World).GetRelativeTransform(Head));
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("LooksMenu: %d of %d face bones placed from %s"), LooksFaceRest.Num(), Wanted.Num(), *Skeleton);
+}
+
 void FCEFrontEnd::TickLooksMovie(float DeltaSeconds)
 {
 	FMoviePlayer* P = LooksPlayer(Owner.Get());
@@ -964,16 +1094,75 @@ void FCEFrontEnd::TickLooksMovie(float DeltaSeconds)
 	}
 	FVm& Vm = P->GetVm();
 	const FValue Menu = LooksMenuOf(*P);
-	// The cursor follows the mouse (the movie hides it over its panel).
+	// The cursor follows the mouse (the movie hides it over its panel); ce.CharGen.Cursor puts it somewhere (tests).
 	const FVector2f Stage = P->GetMovie()->StageSize;
+	const int32 Mode = LooksMode();
+	bool bHeld = FSlateApplication::IsInitialized() && FSlateApplication::Get().GetPressedMouseButtons().Contains(EKeys::LeftMouseButton);
 	if (Stage.X > 0.f && Stage.Y > 0.f)
 	{
-		const FVector2f M = P->GetMousePosition();
+		FVector2f M = P->GetMousePosition();
+		TArray<FString> Forced;
+		CVarCharGenCursor.GetValueOnGameThread().ParseIntoArray(Forced, TEXT(","));
+		if (Forced.Num() >= 2)
+		{
+			M = FVector2f(FCString::Atof(*Forced[0]) * Stage.X, FCString::Atof(*Forced[1]) * Stage.Y);
+			bHeld = Forced.Num() >= 3 && FCString::Atoi(*Forced[2]) != 0;
+		}
 		Vm.CallMethod(Menu, TEXT("SetCursorPosition"), { FValue::Number(M.X / Stage.X), FValue::Number(M.Y / Stage.Y) }, true);
 		if (Vm.HasError()) Vm.TakeError();
+		LooksCursor = M;
+		// On the face: not over the panel (where the list has the mouse) nor the button hints.
+		const bool bWasOnFace = bLooksCursorOnFace;
+		bLooksCursorOnFace = true;
+		for (const TCHAR* Part : { TEXT("FeaturePanel_mc"), TEXT("ButtonHintBar_mc"), TEXT("WeightTriangle_mc") })
+		{
+			// (The weight triangle is the body's, there but faded out otherwise.)
+			if (FCString::Strcmp(Part, TEXT("WeightTriangle_mc")) == 0 && Mode != ModeBody) continue;
+			const FValue Clip = Vm.Get(Menu, Part);
+			if (!Clip.IsObject() || !Vm.ToBoolean(Vm.Get(Clip, TEXT("visible"))) || Vm.ToNumber(Vm.Get(Clip, TEXT("alpha"))) <= 0.0) continue;
+			const FValue Hit = Vm.CallMethod(Clip, TEXT("hitTestPoint"), { FValue::Number(M.X), FValue::Number(M.Y), FValue::Bool(false) }, true);
+			if (Vm.HasError()) Vm.TakeError();
+			else if (Vm.ToBoolean(Hit)) bLooksCursorOnFace = false;
+		}
+		if (bWasOnFace != bLooksCursorOnFace) UE_LOG(LogCommonwealth, Verbose, TEXT("LooksMenu: cursor %s"), bLooksCursorOnFace ? TEXT("on the face") : TEXT("over the menu"));
+		// Picking: in the face's mode the region under the cursor is the one chosen (the movie keeps the last one when
+		// the cursor leaves the face). Not for the barber's chair (hair alone).
+		const int32 EditMode = Vm.ToInt(Vm.Get(Menu, TEXT("editMode")));
+		if (Vm.HasError()) Vm.TakeError();
+		if (Mode == ModeFace && EditMode != 2)
+		{
+			if (!bLooksFaceRestTried) LooksBuildFaceRest();
+			const double Radius = Vm.ToNumber(Vm.Get(Menu, TEXT("cursorRadius")));
+			if (Vm.HasError()) Vm.TakeError();
+			const float Reach = FMath::Max(40.f, float(Radius) * 3.f);
+			const int32 Hover = bLooksCursorOnFace ? LooksPick(M, Stage, Reach) : INDEX_NONE;
+			if (Hover != LooksHover)
+			{
+				LooksHover = Hover;
+				UE_LOG(LogCommonwealth, Verbose, TEXT("LooksMenu: pointing at %s"), Options.SculptRegions.IsValidIndex(Hover) ? *Options.SculptRegions[Hover].Name : TEXT("nothing"));
+				const double Id = Options.SculptRegions.IsValidIndex(Hover) ? double(Options.SculptRegions[Hover].Id) : double(MAX_uint32);
+				Vm.Set(Menu, TEXT("currentBoneRegionID"), FValue::Number(Id));
+				if (Vm.HasError()) Vm.ReportError(TEXT("LooksMenu pick"));
+			}
+		}
+		else LooksHover = INDEX_NONE;
+	}
+	// Sculpting by dragging: the cursor's movement (a fifth of the stage's height across the whole range).
+	if (bLooksDragging)
+	{
+		if (!bHeld || Mode != ModeSculpt) bLooksDragging = false;
+		else
+		{
+			const FVector2f Delta = (LooksCursor - LooksDragFrom) / FMath::Max(1.f, Stage.Y / 36.f);
+			LooksDragFrom = LooksCursor;
+			if (!Delta.IsNearlyZero())
+			{
+				Vm.CallMethod(Menu, TEXT("SculptModeLStickMouse"), { FValue::Number(Delta.X), FValue::Number(Delta.Y) }, true);
+				if (Vm.HasError()) Vm.ReportError(TEXT("LooksMenu drag"));
+			}
+		}
 	}
 	// The view: the face while it's being worked on, else the whole body.
-	const int32 Mode = LooksMode();
 	if (Mode == ModeFace || Mode == ModeSculpt || Mode == ModeHair || Mode == ModeFeature || Mode == ModeCategory || Mode == ModeCustomColor) bFace = true;
 	else if (Mode == ModeBody || (Mode >= ModeBodyAdvanced && Mode <= ModeSkin)) bFace = false;
 	// Changes go to the server now and then (a drag changes them every frame).
