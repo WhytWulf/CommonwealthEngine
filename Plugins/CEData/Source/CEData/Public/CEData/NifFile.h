@@ -80,6 +80,17 @@ struct CEDATA_API FNifShader
 	 * water stream switched off. Unset when nothing holds the value or it varies over time.
 	 */
 	TOptional<float> HeldAlpha;
+	/**
+	 * An effect shape whose glow (emissive multiple) the model's sequences set: each sequence's level ("On" 1,
+	 * "Off"/"UnpoweredOff"... 0 on a workshop bulb). Empty if nothing switches it.
+	 */
+	TArray<TPair<FString, float>> GlowByState;
+	/** The level GlowByState gives State (case-insensitive), unset if it doesn't name it. */
+	TOptional<float> GlowIn(const FString& State) const
+	{
+		for (const TPair<FString, float>& S : GlowByState) if (S.Key.Equals(State, ESearchCase::IgnoreCase)) return S.Value;
+		return TOptional<float>();
+	}
 	TOptional<float> HeldRefraction;
 	/** Looping UV offset animation, in UV units per second (0 = still). */
 	FVector2f UVScroll = FVector2f::ZeroVector;

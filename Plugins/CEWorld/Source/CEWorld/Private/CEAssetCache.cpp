@@ -115,6 +115,8 @@ namespace
 
 	enum class ETextureRole : uint8 { Color, Normal, Linear };
 
+static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"), true,
+	TEXT("Glow shapes a model's states switch (workshop bulbs' halos) drawn as a mesh of their own, shown while the thing is lit."));
 	TAutoConsoleVariable<bool> CVarSkinShading(TEXT("ce.Skin.Shading"), true,
 		TEXT("Actor skin with light scattered under it (M_CE_Skin, Subsurface Profile) and glossy eyes (M_CE_Eye); off: drawn as any surface. For meshes loaded after."));
 	TAutoConsoleVariable<float> CVarSkinWrinkles(TEXT("ce.Skin.Wrinkles"), 0.35f, TEXT("How much of the face's wrinkle normal map shows (0-1)."));
@@ -166,6 +168,8 @@ namespace
 		TArray<FNifSkinWeights> Skin;
 		/** Nothing drawn: one triangle of the part's physics body so it can carry that body. */
 		bool bPlaceholder = false;
+		/** The glow shapes the model's states switch (FNifShader::GlowByState), drawn only while lit: no collision. */
+		bool bGlow = false;
 		/** Mesh-space group with skinned shapes (FNifShape::Bones): their bones, and each vertex's weights by vertex id. */
 		TArray<FString> BoneNames;
 		TArray<FCEBoneWeights> BoneWeights;
@@ -193,7 +197,12 @@ namespace
 		TArray<FPreparedGroup> Groups;
 		/** A tree or plant: the whole mesh sways from its base. */
 		bool bWindMesh = false;
+		/** Its switched glow shapes (see FPreparedGroup::bGlow), if it has any. */
+		TOptional<FPreparedGroup> Glow;
 	};
+
+	/** An effect shape with no texture whose glow the model's states switch (a workshop bulb's halo). */
+	static bool IsSwitchedGlow(const FNifShape& Shape) { return Shape.Shader.bEffect && Shape.Shader.GlowByState.Num() > 0 && Shape.Part == INDEX_NONE; }
 
 	struct FPreparedTexture
 	{
@@ -569,11 +578,16 @@ static FName SlotName(const FSurface& Surface, int32 Shape)
 	return FName(*FString::Printf(TEXT("%s%d"), Surface.bWater ? TEXT("W") : TEXT("S"), Shape));
 }
 
-static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces, int32 Part, FPreparedGroup& Out, bool bSkinnedGroup = false)
+static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces, int32 Part, FPreparedGroup& Out, bool bSkinnedGroup = false, bool bGlowGroup = false)
 {
 	Out.Part = Part;
 	Out.bSkinned = bSkinnedGroup;
-	auto InGroup = [&](const FNifShape& Shape) { return Shape.Part == Part && (Shape.Skin.Num() > 0) == bSkinnedGroup; };
+	Out.bGlow = bGlowGroup;
+	auto InGroup = [&](const FNifShape& Shape)
+	{
+		if (bGlowGroup) return IsSwitchedGlow(Shape) && Shape.Skin.Num() == 0;
+		return Shape.Part == Part && (Shape.Skin.Num() > 0) == bSkinnedGroup && !(IsSwitchedGlow(Shape) && CVarSwitchedGlow.GetValueOnAnyThread());
+	};
 	FMeshDescription& Description = Out.Description;
 	FStaticMeshAttributes Attributes(Description);
 	Attributes.Register();
@@ -635,7 +649,7 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 		{
 			continue;
 		}
-		if (Shape.Shader.bEffect && !Surfaces[s].bLodWater && (!CVarEffects.GetValueOnAnyThread() || Surfaces[s].Diffuse.IsEmpty()))
+		if (Shape.Shader.bEffect && !Surfaces[s].bLodWater && (!CVarEffects.GetValueOnAnyThread() || (Surfaces[s].Diffuse.IsEmpty() && !bGlowGroup)))
 		{
 			if (CVarLogSurfaces.GetValueOnAnyThread())
 			{
@@ -1037,6 +1051,10 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 		{
 			PrepareGroup(M, P->Surfaces[i], INDEX_NONE, M.Groups.AddDefaulted_GetRef(), true);
 		}
+		if (CVarSwitchedGlow.GetValueOnAnyThread() && M.Nif.Shapes.ContainsByPredicate([](const FNifShape& S) { return IsSwitchedGlow(S); }))
+		{
+			PrepareGroup(M, P->Surfaces[i], INDEX_NONE, M.Glow.Emplace(), false, true);
+		}
 	});
 
 	// 5. Textures: read and decode.
@@ -1183,6 +1201,13 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		}
 		if (IsSoftGround(Surface.Diffuse)) Mid->SetScalarParameterValue(TEXT("SoftGround"), 1.f);
 		if (UTexture2D* T = FindTexture(Surface.Diffuse)) Mid->SetTextureParameterValue(TEXT("Diffuse"), T);
+		else if (Surface.bEffect && Surface.Diffuse.IsEmpty())
+		{
+			// An effect with no texture (a bulb's halo): its colour alone.
+			static TWeakObjectPtr<UTexture2D> White;
+			if (!White.IsValid()) White = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture"));
+			if (White.IsValid()) Mid->SetTextureParameterValue(TEXT("Diffuse"), White.Get());
+		}
 		else if (!Surface.Diffuse.IsEmpty() && !FailedTextures.Contains(Surface.Diffuse))
 		{
 			// Asked for, not failed, yet not here (let go before the mesh using it was built): drawn white this time;
@@ -1414,6 +1439,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			{
 				WaterBounds.Add(Mesh, FBox(G.WaterBox));
 			}
+			if (G.bGlow) return Mesh; // light only: nothing to collide with
 			const FHavokBody* PhysicsBody = G.Part == INDEX_NONE ? nullptr : M.Nif.Physics.Bodies.FindByPredicate(
 				[&G](const FHavokBody& B) { return B.bDynamic && B.Part == G.Part && B.Convexes.Num() > 0; });
 			const FHavokBody* FreeBody = G.Part == INDEX_NONE && M.Nif.Parts.Num() == 0 && CVarCollision.GetValueOnGameThread() ? FreeBodyOf(M.Nif) : nullptr;
@@ -1469,6 +1495,19 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			return Mesh;
 		};
 		UStaticMesh* const Static = M.Groups.Num() > 0 ? BuildGroup(M.Groups[0]) : nullptr;
+		if (M.Glow.IsSet())
+		{
+			if (UStaticMesh* Glow = BuildGroup(*M.Glow))
+			{
+				FCESwitchedGlow& Entry = GlowMeshes.Add(M.Path);
+				Entry.Mesh = Glow;
+				for (const FNifShape& Shape : M.Nif.Shapes)
+				{
+					if (!IsSwitchedGlow(Shape)) continue;
+					for (const TPair<FString, float>& S : Shape.Shader.GlowByState) Entry.States.FindOrAdd(S.Key) = FMath::Max(Entry.States.FindRef(S.Key), S.Value);
+				}
+			}
+		}
 		if (M.Nif.ConnectParents.Num() > 0) ConnectPoints.Add(M.Path, M.Nif.ConnectParents);
 		if (M.Nif.AddOnNodes.Num() > 0) AddOnNodes.Add(M.Path, M.Nif.AddOnNodes);
 		if (M.Nif.Parts.Num() > 0)

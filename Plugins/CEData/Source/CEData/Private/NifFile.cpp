@@ -472,6 +472,22 @@ namespace
 							++Shader.NumScrollControllers;
 						}
 					}
+					else if (bEffect && Variable == 0 && bBlend)
+					{
+						// Glow switched by the model's states (a workshop bulb's On / Off / Unpowered...): each
+						// sequence's level.
+						for (int32 Start = 0, Sequence = -1; Start < Blocks.Num(); Start = Sequence + 1)
+						{
+							uint32 Cycle = 0;
+							float SequenceFrequency = 1.f;
+							const int32 Source = FindSequenceInterpolator(Index, Start, Cycle, SequenceFrequency, &Sequence);
+							if (Source < 0 || Sequence < 0) break;
+							FFloatKeys Keys;
+							FNifReader SR(Bytes, Blocks[Sequence].Offset, Blocks[Sequence].Offset + Blocks[Sequence].Size);
+							const FString Name = GetString(SR.Get<int32>());
+							if (!Name.IsEmpty() && ReadFloatKeys(Source, Keys)) Shader.GlowByState.Emplace(Name, Keys.Last);
+						}
+					}
 					else if (Variable == AlphaVariable || Variable == RefractionVariable)
 					{
 						// A value held constant in the resting animation replaces the static one.

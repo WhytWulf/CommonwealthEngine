@@ -255,8 +255,12 @@ const TArray<UCEWorkshopSubsystem::FPart>& UCEWorkshopSubsystem::PartsOf(const F
 	const bool bWhole = Wanted.Num() && (Cache->FindMesh(Wanted[0].Key) || Cache->FindAnimated(Wanted[0].Key));
 	TArray<TPair<int32, FTransform>>& AddOns = AddOnCache.FindOrAdd(Base);
 	AddOns.Reset();
+	TArray<FGlowPart>& Glows = GlowCache.FindOrAdd(Base);
+	Glows.Reset();
 	for (const auto& W : bWhole || FromParts.IsEmpty() ? Wanted : FromParts)
 	{
+		// Its states' glow (a bulb's halo): drawn only while it's lit.
+		if (const FCESwitchedGlow* Glow = Cache->FindSwitchedGlow(W.Key); Glow && Glow->Mesh) Glows.Add({ Glow->Mesh.Get(), W.Value, Glow->IsLitIn(TEXT("On")) });
 		if (UStaticMesh* Mesh = Cache->FindMesh(W.Key)) Parts.Add({ Mesh, W.Value, W.Key });
 		if (const TArray<FNifMesh::FAddOnNode>* Nodes = Cache->FindAddOnNodes(W.Key))
 		{
@@ -356,6 +360,10 @@ void UCEWorkshopSubsystem::Undraw(const FFormKey& Reference)
 		for (const TWeakObjectPtr<ULocalLightComponent>& L : Lit) if (L.IsValid()) L->DestroyComponent();
 	}
 	bPowerDirty = true;
+	if (TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>> Glow; GlowDrawn.RemoveAndCopyValue(Reference, Glow))
+	{
+		for (const auto& D : Glow) if (UInstancedStaticMeshComponent* C = D.Key.Get()) C->RemoveInstanceById(FPrimitiveInstanceId{ D.Value });
+	}
 	TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>> Mine;
 	if (!Drawn.RemoveAndCopyValue(Reference, Mine)) return;
 	for (const auto& D : Mine)
@@ -743,8 +751,10 @@ void UCEWorkshopSubsystem::UpdatePower()
 	// Lights: on while powered, or always if the thing needs no power (a lamp on its own oil).
 	for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Items)
 	{
-		if (Pair.Value.IsWire() || !Drawn.Contains(Pair.Key) || LightsOf(Pair.Value.Base).IsEmpty()) continue;
-		SetLit(Pair.Value, !PowerTraitsOf(Pair.Value.Base).bNeedsPower || Powered.Contains(Pair.Key));
+		if (Pair.Value.IsWire() || !Drawn.Contains(Pair.Key)) continue;
+		const bool bLit = !PowerTraitsOf(Pair.Value.Base).bNeedsPower || Powered.Contains(Pair.Key);
+		if (!LightsOf(Pair.Value.Base).IsEmpty()) SetLit(Pair.Value, bLit);
+		if (!GlowsOf(Pair.Value.Base).IsEmpty()) SetGlow(Pair.Value, bLit);
 	}
 	for (const FFormKey& R : Lost) OnPowerChanged.Broadcast(R, false);
 	for (const FFormKey& R : Gained) OnPowerChanged.Broadcast(R, true);
@@ -808,9 +818,26 @@ const TArray<UCEWorkshopSubsystem::FAddOnLight>& UCEWorkshopSubsystem::LightsOf(
 	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
 	if (!Data) return None;
 	TArray<FAddOnLight>& Lights = LightCache.Add(Base);
-	if (!AddOns || AddOns->IsEmpty()) return Lights;
 	const FFormDatabase& Db = Data->GetDatabase();
 	FString Error;
+	// A light itself (a hanging bulb is a LIGH with a model): its light where the model hangs it (P-AttachLight), else
+	// at its origin.
+	{
+		FRecordData R;
+		FBaseObject Self;
+		if (Db.Read(Base, R, Error) && CEData::DecodeBaseObject(R, Self) && Self.bIsLight && Self.Light.Radius > 0)
+		{
+			FTransform Local = FTransform::Identity;
+			UCEAssetCache* Cache = CacheOf(GetWorld());
+			const TArray<FNifConnectPoint>* Points = Cache && !Self.Model.IsEmpty() ? Cache->FindConnectPoints(CEData::MeshDataPath(Self.Model)) : nullptr;
+			for (const FNifConnectPoint& P : Points ? *Points : TArray<FNifConnectPoint>())
+			{
+				if (P.Name.Equals(TEXT("P-AttachLight"), ESearchCase::IgnoreCase)) { Local = CEWorld::ToUnrealTransform(P.Transform.Rotation, P.Transform.Translation, 1.f); break; }
+			}
+			Lights.Add({ Local, Self.Light });
+		}
+	}
+	if (!AddOns || AddOns->IsEmpty()) return Lights;
 	BuildAddOnIndex();
 	for (const TPair<int32, FTransform>& A : *AddOns)
 	{
@@ -852,6 +879,39 @@ bool UCEWorkshopSubsystem::LightOfAddOn(int32 Index, FLightInfo& Out)
 	if (!LightForm || !Data || !Data->GetDatabase().Read(*LightForm, R, Error) || !CEData::DecodeBaseObject(R, Light) || !Light.bIsLight || Light.Light.Radius == 0) return false;
 	Out = Light.Light;
 	return true;
+}
+
+void UCEWorkshopSubsystem::SetGlow(const FCEWorkshopItem& Item, bool bLit)
+{
+	if (!bLit)
+	{
+		if (TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>> Glow; GlowDrawn.RemoveAndCopyValue(Item.Reference, Glow))
+		{
+			for (const auto& D : Glow) if (UInstancedStaticMeshComponent* C = D.Key.Get()) C->RemoveInstanceById(FPrimitiveInstanceId{ D.Value });
+		}
+		return;
+	}
+	if (GlowDrawn.Contains(Item.Reference) || !EnsureHolder()) return;
+	const FTransform At = CEWorld::ToUnrealTransform(Item.Placement);
+	TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>>& Mine = GlowDrawn.Add(Item.Reference);
+	for (const FGlowPart& G : GlowsOf(Item.Base))
+	{
+		UStaticMesh* Mesh = G.Mesh.Get();
+		if (!Mesh || !G.bLitWhenOn) continue;
+		TObjectPtr<UInstancedStaticMeshComponent>& Batch = Batches.FindOrAdd(Mesh);
+		if (!Batch)
+		{
+			Batch = NewObject<UInstancedStaticMeshComponent>(Holder);
+			Batch->SetMobility(EComponentMobility::Movable);
+			Batch->SetStaticMesh(Mesh);
+			Batch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Batch->SetCastShadow(false);
+			Batch->SetupAttachment(Holder->GetRootComponent());
+			Batch->RegisterComponent();
+		}
+		Mine.Emplace(Batch.Get(), Batch->AddInstanceById(G.Local * At, true).Id);
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %s glows (%d glow meshes)"), *Item.Reference.ToString(), Mine.Num());
 }
 
 void UCEWorkshopSubsystem::SetLit(const FCEWorkshopItem& Item, bool bLit)

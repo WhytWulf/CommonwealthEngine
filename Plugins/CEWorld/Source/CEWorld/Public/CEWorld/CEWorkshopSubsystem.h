@@ -196,6 +196,13 @@ private:
 	/** Lights lit on built things (components of Holder). */
 	TMap<FFormKey, TArray<TWeakObjectPtr<class ULocalLightComponent>>> LitLights;
 	void SetLit(const FCEWorkshopItem& Item, bool bLit);
+	/** Glow its model's states switch (a bulb's halo), per base: the mesh, where it sits, lit in the "On" state. */
+	struct FGlowPart { TWeakObjectPtr<UStaticMesh> Mesh; FTransform Local; bool bLitWhenOn = true; };
+	TMap<FFormKey, TArray<FGlowPart>> GlowCache;
+	const TArray<FGlowPart>& GlowsOf(const FFormKey& Base) { PartsOf(Base); static const TArray<FGlowPart> None; const TArray<FGlowPart>* G = GlowCache.Find(Base); return G ? *G : None; }
+	/** Glow instances shown per item (as Drawn). */
+	TMap<FFormKey, TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>>> GlowDrawn;
+	void SetGlow(const FCEWorkshopItem& Item, bool bLit);
 	AActor* EnsureHolder();
 	TMap<FFormKey, FPowerTraits> PowerCache;
 	TSet<FFormKey> Powered;

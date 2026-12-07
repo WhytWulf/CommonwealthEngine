@@ -2214,7 +2214,7 @@ void ACEPlayerController::bring(const FString& Reference, float Distance)
 	UE_LOG(LogTemp, Log, TEXT("bring: %s placed at %s (no character loaded)"), *Key.ToString(), *At.ToString());
 }
 
-void ACEPlayerController::placeatme(const FString& Base, float Distance)
+void ACEPlayerController::placeatme(const FString& Base, float Distance, float Height)
 {
 	FFormKey Key = CEData::ParseFormKey(Base);
 	if (Key.IsNull())
@@ -2250,7 +2250,8 @@ void ACEPlayerController::placeatme(const FString& Base, float Distance)
 		{
 			// Its character comes with the next placement pass, in front of the player (game space faces +Y: a quarter turn).
 			FPlacement Where;
-			Where.Position = CEWorld::ToGamePosition(Ground.bBlockingHit ? Ground.ImpactPoint : At); // on the floor, as at a ref's feet
+			// On the floor, as at a ref's feet (Height cm above it: a hanging lamp).
+			Where.Position = CEWorld::ToGamePosition((Ground.bBlockingHit ? Ground.ImpactPoint : At) + FVector(0, 0, Height));
 			Where.Rotation = FVector3f(0.f, 0.f, FMath::DegreesToRadians(-(Facing.Yaw + 90.0)));
 			Scripts->SetReferencePlacement(Placed, Where);
 			UE_LOG(LogTemp, Log, TEXT("placeatme: %s placed as %s at %s"), *Key.ToString(), *Placed.ToString(), *At.ToString());

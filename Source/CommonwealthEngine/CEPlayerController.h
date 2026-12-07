@@ -499,7 +499,7 @@ public:
 	void inspect();
 	/** Spawns an NPC (base form "Fallout4.esm:019FD9") Distance cm in front of you, facing you (server). */
 	UFUNCTION(Exec)
-	void placeatme(const FString& Base, float Distance = 150.f);
+	void placeatme(const FString& Base, float Distance = 150.f, float Height = 0.f);
 	/** Debugging: moves a reference ("Fallout4.esm:01CA7D", Codsworth) Distance cm in front of you (its character too). */
 	UFUNCTION(Exec)
 	void bring(const FString& Reference, float Distance = 300.f);

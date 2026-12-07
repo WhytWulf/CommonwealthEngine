@@ -177,6 +177,24 @@ struct FCEParticleModel
 	TArray<FNifSequence> Sequences;
 };
 
+/** A model's glow shapes its states switch (UCEAssetCache::FindSwitchedGlow): a mesh of them, and each state's level. */
+USTRUCT()
+struct FCESwitchedGlow
+{
+	GENERATED_BODY()
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> Mesh;
+	/** State (sequence name: On, Off, UnpoweredOff...) -> glow level (0 dark). */
+	TMap<FString, float> States;
+	/** Whether the model glows in State (unknown states: lit if any state is). */
+	bool IsLitIn(const FString& State) const
+	{
+		for (const TPair<FString, float>& S : States) if (S.Key.Equals(State, ESearchCase::IgnoreCase)) return S.Value > 0.01f;
+		for (const TPair<FString, float>& S : States) if (S.Value > 0.01f) return true;
+		return false;
+	}
+};
+
 /** One model's grown plants, one per shape (UCEAssetCache::GetGrownPlant). */
 USTRUCT()
 struct FCEGrownPlantList
@@ -263,6 +281,8 @@ public:
 
 	/** Null if the mesh failed to load or was never requested. */
 	UStaticMesh* FindMesh(const FString& MeshPath) const;
+	/** A model's glow its states switch (a workshop bulb's halo; see FNifShader::GlowByState), null if it has none. */
+	const FCESwitchedGlow* FindSwitchedGlow(const FString& MeshPath) const { return GlowMeshes.Find(MeshPath); }
 	/**
 	 * Grown plants (CEGrownPlants.cpp): where trees and bushes are grown in Unreal in place of the game's models
 	 * (ce.Trees.Grown: 0 nowhere, 1 around Sanctuary, 2 everywhere); any thread.
@@ -442,6 +462,8 @@ private:
 	TMap<FString, TObjectPtr<UMaterialInterface>> WaterMaterials;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UStaticMesh>> PosedMeshes;
+	UPROPERTY(Transient)
+	TMap<FString, FCESwitchedGlow> GlowMeshes;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UMaterialInterface>> SplineMaterials;
 	TMap<TObjectKey<UMaterialInterface>, uint8> SkinFlags;

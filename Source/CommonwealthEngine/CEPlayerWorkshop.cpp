@@ -250,6 +250,19 @@ void ACEPlayerController::workshop(const FString& Command, const FString& Arg)
 		else UE_LOG(LogCommonwealth, Warning, TEXT("workshop enter: not at %s"), *Arg);
 		return;
 	}
+	if (Command.Equals(TEXT("wirelast"), ESearchCase::IgnoreCase))
+	{
+		// Tests (host): a wire between the two newest things built or placed.
+		UCEWorkshopSubsystem* Ws = WorkshopOf(this);
+		if (!Ws || !HasAuthority()) return;
+		TArray<const FCEWorkshopItem*> Things;
+		for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems()) if (!I.Value.IsWire()) Things.Add(&I.Value);
+		Things.Sort([](const FCEWorkshopItem& A, const FCEWorkshopItem& B) { return A.Reference.LocalId < B.Reference.LocalId; });
+		if (Things.Num() < 2) return;
+		const FFormKey Wire = Ws->HostWire(Things.Last(1)->Reference, Things.Last()->Reference, Things.Last()->Workbench);
+		UE_LOG(LogCommonwealth, Log, TEXT("workshop wirelast: %s - %s: %s"), *Things.Last(1)->Reference.ToString(), *Things.Last()->Reference.ToString(), *Wire.ToString());
+		return;
+	}
 	if (Command.Equals(TEXT("dump"), ESearchCase::IgnoreCase))
 	{
 		// What this machine has built and scrapped, and how it's drawn (works on clients, in or out of workshop mode).
