@@ -156,6 +156,14 @@ public:
 	 */
 	void HostSyncScriptPlaced(TConstArrayView<FCEWorkshopItem> Wanted);
 	bool IsScriptPlaced(const FFormKey& Reference) const { return ScriptPlaced.Contains(Reference); }
+	/**
+	 * Host: script additions (AddForm) to the form lists the build menu reads, against the records. Re-read by
+	 * HostRefreshListAdditions, which rebuilds the menu if they changed (a mod added its menu after it was first made).
+	 */
+	const TMap<FFormKey, TArray<FFormKey>>& GetListAdditions() const { return ListAdditions; }
+	void HostRefreshListAdditions();
+	/** Client: the host's additions (ACEGameState::WorkshopLists); the menu is made again with them. */
+	void SetRemoteListAdditions(TMap<FFormKey, TArray<FFormKey>>&& Lists);
 	/** The model from the scripts' state (after loading a game). */
 	void SyncFromScripts();
 	/** The host's model changed (for replication): an item (bGone: removed), or a reference scrapped / unscrapped. */
@@ -169,6 +177,14 @@ private:
 	TSet<FFormKey> ScriptPlaced;
 	TMap<FFormKey, bool> MarkerBases;
 	TSharedPtr<const CEWorkshop::FCatalog> Catalog;
+	/** Lists the menu was made from; additions to them (host: the scripts'; client: the host's, bRemoteLists). */
+	TSet<FFormKey> CatalogLists;
+	TMap<FFormKey, TArray<FFormKey>> ListAdditions;
+	bool bRemoteLists = false;
+	TArray<FFormKey> RecordListContents(const FFormKey& List) const;
+	TMap<FFormKey, TArray<FFormKey>> ComputeListAdditions() const;
+	/** Adds Now's to ListAdditions; whether any were new. */
+	bool MergeListAdditions(const TMap<FFormKey, TArray<FFormKey>>& Now);
 	struct FBench { FFormKey Workbench; FFormKey World; FVector Location; bool bRead = false; CEWorkshop::FWorkshop Workshop; };
 	TArray<FBench> Benches;
 	bool bBenchesFound = false;

@@ -439,6 +439,23 @@ void ACEGameState::Tick(float DeltaSeconds)
 			}
 		}
 	}
+	// Server, with players joined: script additions to the build menu's lists (every 5 s; set at quest starts, rarely later).
+	if (HasAuthority() && PlayerArray.Num() > 1 && GetWorld()->GetTimeSeconds() >= NextWorkshopListsCheck)
+	{
+		NextWorkshopListsCheck = GetWorld()->GetTimeSeconds() + 5.0;
+		if (UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>(); Ws && Ws->GetCatalog())
+		{
+			Ws->HostRefreshListAdditions();
+			TArray<FCENetListAddition> Now;
+			for (const TPair<FFormKey, TArray<FFormKey>>& L : Ws->GetListAdditions())
+			{
+				FCENetListAddition& A = Now.AddDefaulted_GetRef();
+				A.List = FCENetForm(L.Key);
+				for (const FFormKey& F : L.Value) A.Added.Add(FCENetForm(F));
+			}
+			if (Now != WorkshopLists) WorkshopLists = MoveTemp(Now);
+		}
+	}
 	ACEExteriorActor* Outside = FindExterior();
 	SightLimit = Outside ? Outside->GetSightLimit() : TNumericLimits<float>::Max();
 	if (!Outside)
@@ -504,6 +521,7 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, Doors);
 	DOREPLIFETIME(ACEGameState, Locks);
 	DOREPLIFETIME(ACEGameState, GivenNames);
+	DOREPLIFETIME(ACEGameState, WorkshopLists);
 	DOREPLIFETIME(ACEGameState, Exterior);
 	DOREPLIFETIME(ACEGameState, Sky);
 	DOREPLIFETIME(ACEGameState, Modifiers);
@@ -938,4 +956,17 @@ void ACEGameState::OnRep_BrokenProps()
 void ACEGameState::MulticastDestructionStage_Implementation(FCENetForm Reference, const FString& Model, bool bGone, bool bRestore)
 {
 	if (UCEDestructionSystem* D = UCEDestructionSystem::Get(this)) D->ShowStage(Reference.ToFormKey(), Model, bGone, bRestore);
+}
+
+void ACEGameState::OnRep_WorkshopLists()
+{
+	UCEWorkshopSubsystem* Ws = GetWorld() ? GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr;
+	if (!Ws) return;
+	TMap<FFormKey, TArray<FFormKey>> Lists;
+	for (const FCENetListAddition& A : WorkshopLists)
+	{
+		TArray<FFormKey>& Into = Lists.Add(A.List.ToFormKey());
+		for (const FCENetForm& F : A.Added) Into.Add(F.ToFormKey());
+	}
+	Ws->SetRemoteListAdditions(MoveTemp(Lists));
 }

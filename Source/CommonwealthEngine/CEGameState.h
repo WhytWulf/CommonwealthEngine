@@ -28,6 +28,19 @@ struct FCENetForm
 	bool operator==(const FCENetForm& Other) const { return Plugin == Other.Plugin && Id == Other.Id; }
 };
 
+/** Forms the host's scripts added to a form list the build menu reads (AddForm: mods' workshop menus and recipes). */
+USTRUCT()
+struct FCENetListAddition
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCENetForm List;
+	UPROPERTY()
+	TArray<FCENetForm> Added;
+	bool operator==(const FCENetListAddition& Other) const { return List == Other.List && Added == Other.Added; }
+};
+
 /** A door or lid someone opened or closed (doors nobody touched stay as the data places them). */
 USTRUCT()
 struct FCENetDoor
@@ -380,6 +393,12 @@ private:
 
 	UPROPERTY(Replicated)
 	TArray<FCEGivenName> GivenNames;
+	/** Script additions to the lists the build menu reads (clients' menus are built from the records plus these). */
+	UPROPERTY(ReplicatedUsing = OnRep_WorkshopLists)
+	TArray<FCENetListAddition> WorkshopLists;
+	UFUNCTION()
+	void OnRep_WorkshopLists();
+	double NextWorkshopListsCheck = 0.0;
 	/** Locks unlocked or locked since the session started (bOpen: locked). */
 	UPROPERTY(Replicated)
 	TArray<FCENetDoor> Locks;

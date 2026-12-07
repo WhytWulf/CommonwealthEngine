@@ -275,6 +275,10 @@ void ACEPlayerController::workshop(const FString& Command, const FString& Arg)
 				*I.Value.Workbench.ToString());
 		}
 		UE_LOG(LogCommonwealth, Log, TEXT("workshop dump: %d built, %d scrapped"), Ws->GetItems().Num(), Ws->NumScrapped());
+		if (const CEWorkshop::FCatalog* Menu = Arg.Equals(TEXT("menu"), ESearchCase::IgnoreCase) ? Ws->GetCatalog() : nullptr)
+		{
+			UE_LOG(LogCommonwealth, Log, TEXT("workshop dump: menu of %d recipes, %d lists with script additions"), Menu->Recipes.Num(), Ws->GetListAdditions().Num());
+		}
 		TArray<FString> Lines;
 		Ws->DescribeDrawing(Lines);
 		for (const FString& L : Lines) UE_LOG(LogCommonwealth, Log, TEXT("workshop dump: %s"), *L);

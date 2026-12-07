@@ -87,21 +87,80 @@ const CEWorkshop::FCatalog* UCEWorkshopSubsystem::GetCatalog()
 	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
 	if (!Data) return nullptr;
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	// A client's scripts don't run: the records, plus what the host's scripts added.
+	const bool bClient = GetWorld()->GetNetMode() == NM_Client;
+	CatalogLists.Reset();
 	Catalog = CEWorkshop::FCatalog::Build(*Data, [&](const FFormKey& List)
 	{
-		if (Scripts) return Scripts->GetListContents(List);
-		TArray<FFormKey> Out;
-		FRecordData R;
-		FString Error;
-		if (!Data->GetDatabase().Read(List, R, Error)) return Out;
-		for (int32 i = 0; i < R.Count(MakeTag("LNAM")); ++i)
-		{
-			uint32 Id = 0;
-			if (R.Read(MakeTag("LNAM"), 0, Id, i) && Id) Out.Add(R.ResolveFormId(Id));
-		}
+		CatalogLists.Add(List);
+		// The scripts' list now, and anything they added to it before: mods add their menus while workshop mode is on
+		// and take them out when it's left (the menu holds what it was made with, as the game's does).
+		TArray<FFormKey> Out = Scripts && !bClient ? Scripts->GetListContents(List) : RecordListContents(List);
+		if (const TArray<FFormKey>* Added = ListAdditions.Find(List)) for (const FFormKey& F : *Added) Out.AddUnique(F);
 		return Out;
 	});
+	if (!bClient) MergeListAdditions(ComputeListAdditions());
 	return Catalog.Get();
+}
+
+TArray<FFormKey> UCEWorkshopSubsystem::RecordListContents(const FFormKey& List) const
+{
+	TArray<FFormKey> Out;
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	FRecordData R;
+	FString Error;
+	if (!Data || !Data->GetDatabase().Read(List, R, Error)) return Out;
+	for (int32 i = 0; i < R.Count(MakeTag("LNAM")); ++i)
+	{
+		uint32 Id = 0;
+		if (R.Read(MakeTag("LNAM"), 0, Id, i) && Id) Out.Add(R.ResolveFormId(Id));
+	}
+	return Out;
+}
+
+TMap<FFormKey, TArray<FFormKey>> UCEWorkshopSubsystem::ComputeListAdditions() const
+{
+	TMap<FFormKey, TArray<FFormKey>> Now;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return Now;
+	for (const FFormKey& List : CatalogLists)
+	{
+		const TArray<FFormKey> Record = RecordListContents(List);
+		TArray<FFormKey> Added;
+		for (const FFormKey& F : Scripts->GetListContents(List)) if (!Record.Contains(F)) Added.Add(F);
+		if (Added.Num()) Now.Add(List, MoveTemp(Added));
+	}
+	return Now;
+}
+
+bool UCEWorkshopSubsystem::MergeListAdditions(const TMap<FFormKey, TArray<FFormKey>>& Now)
+{
+	bool bMore = false;
+	for (const TPair<FFormKey, TArray<FFormKey>>& L : Now)
+	{
+		TArray<FFormKey>& Into = ListAdditions.FindOrAdd(L.Key);
+		for (const FFormKey& F : L.Value) if (!Into.Contains(F)) { Into.Add(F); bMore = true; }
+	}
+	return bMore;
+}
+
+void UCEWorkshopSubsystem::HostRefreshListAdditions()
+{
+	if (!Catalog || GetWorld()->GetNetMode() == NM_Client) return;
+	// Only ever more (see GetCatalog): something new added since the menu was made (a mod's quest ran later) makes it
+	// again (it may read more lists; caught next time).
+	if (!MergeListAdditions(ComputeListAdditions())) return;
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: scripts added to the menu's lists (%d lists with additions); menu made again"), ListAdditions.Num());
+	Catalog.Reset();
+	GetCatalog();
+}
+
+void UCEWorkshopSubsystem::SetRemoteListAdditions(TMap<FFormKey, TArray<FFormKey>>&& Lists)
+{
+	ListAdditions = MoveTemp(Lists);
+	bRemoteLists = true;
+	Catalog.Reset();
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: the host's script additions to %d menu lists"), ListAdditions.Num());
 }
 
 void UCEWorkshopSubsystem::FindBenches()
@@ -528,6 +587,7 @@ void UCEWorkshopSubsystem::SyncFromScripts()
 	for (const UCEScriptSubsystem::FWorkshopPlaced& P : Scripts->GetWorkshopPlaced()) SetItem({ P.Reference, P.Base, P.Workbench, P.Placement, P.WireFrom, P.WireTo });
 	for (const FFormKey& Ref : Scripts->GetWorkshopRemoved()) SetScrapped(Ref, true);
 	Catalog.Reset();
+	if (!bRemoteLists) ListAdditions.Reset(); // another game: its scripts' lists
 	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %d built, %d scrapped (from the save)"), Items.Num(), Scrapped.Num());
 	OnReset.Broadcast();
 }
