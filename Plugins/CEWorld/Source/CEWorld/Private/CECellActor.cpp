@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CEMirrors.h"
 #include "CEWorld/CEGroundGrass.h"
 #include "CEWorld/CEAssetCache.h"
 #include "RHI.h"
@@ -866,6 +867,7 @@ void ACECellActor::EndPlay(const EEndPlayReason::Type Reason)
 		LightBrokenHandle.Reset();
 	}
 	StopCellAudio();
+	if (UCEMirrorSubsystem* Mirrors = GetWorld() ? GetWorld()->GetSubsystem<UCEMirrorSubsystem>() : nullptr) Mirrors->RemoveAll(this);
 	if (PendingTask.IsValid())
 	{
 		PendingTask.Wait();
@@ -1092,6 +1094,16 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 				const FBox Placed = PlacedWaterSurfaces.Last().LocalBox.TransformBy(World);
 				UE_LOG(LogCEWorld, Verbose, TEXT("Placed water %s (%s): %s, %s, surface at %.0f"), *Item.Reference.ToString(), *PlacedWater->EditorId,
 					*Item.MeshPath, *Placed.ToString(), Placed.Max.Z);
+			}
+			if (const TArray<FCEMirrorPlane>* Planes = Cache->GetMirrorPlanes(Mesh))
+			{
+				if (UCEMirrorSubsystem* Mirrors = GetWorld()->GetSubsystem<UCEMirrorSubsystem>())
+				{
+					for (const FCEMirrorPlane& Plane : *Planes)
+					{
+						Mirrors->Add(this, World.TransformPosition(Plane.Center), World.TransformVectorNoScale(Plane.Normal).GetSafeNormal(), Plane.Radius * World.GetMaximumAxisScale());
+					}
+				}
 			}
 			ComponentItems.FindOrAdd(Component).Add(ItemIndex);
 			++InstanceCount;

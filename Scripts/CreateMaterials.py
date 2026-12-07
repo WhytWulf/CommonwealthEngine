@@ -879,6 +879,28 @@ def make(name, blend, two_sided, lod=False, wind=False, skin=False, eye=False):
                                       '', unreal.MaterialProperty.MP_OPACITY)
     # Alpha-tested cards (leaves, brush, LOD trees) take snow in clumps like foliage: as flat cards they'd otherwise
     # read as walls into the wind and go solid white.
+    # Environment-mapped surfaces (the material file's cubemap shine, which the game adds over the diffuse): metallic
+    # where the specular map is bright - a mirror's clean glass wholly, its grime and cracks not (their low gloss, in
+    # the roughness, dulls them too) - and as a metal, its reflection the colour of clean silver rather than the grime
+    # the diffuse texture paints.
+    if not (skin or eye or lod):
+        env = expr(m, unreal.MaterialExpressionScalarParameter, -600, 1300, parameter_name='EnvMetal', default_value=0.0)
+        metal = custom(m, -300, 1300, "return saturate(Env * saturate(R * 1.25));", ['Env', 'R'],
+                       output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+        link(env, '', metal, 'Env')
+        link(spec, 'R', metal, 'R')
+        MEL.connect_material_property(metal, '', unreal.MaterialProperty.MP_METALLIC)
+        silvered = custom(m, -150, -350, "return lerp(B, float3(0.9, 0.9, 0.9), M);", ['B', 'M'])
+        link(base, '', silvered, 'B')
+        link(metal, '', silvered, 'M')
+        base = silvered
+        # The game's gloss drives its own specular power, broader than this roughness: clean metal (a mirror's glass)
+        # is drawn near polished (a planar reflection shows only below 0.3), grime keeps its roughness.
+        polished = custom(m, -150, 450, "return lerp(Rough, min(Rough, 0.04 + Rough * 0.15), M);", ['Rough', 'M'],
+                          output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+        link(rough, '', polished, 'Rough')
+        link(metal, '', polished, 'M')
+        rough = polished
     add_surface_weather(m, base, rough, normal_node, normal_out=normal_pin, foliage=wind or base_blend == unreal.BlendMode.BLEND_MASKED, spec=spec_in)
 
     # Emissive (light fixtures, screens, signs) = glow map * Emissive colour (colour times multiplier; black = none),

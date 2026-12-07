@@ -52,6 +52,10 @@ struct CEDATA_API FMaterialFile
 	float BackLightPower = 0.f;
 	FString Wrinkles;
 	FLinearColor SpecularColor = FLinearColor::White;
+	/** Environment mapping (a cubemap's shine, masked by the specular map): mirrors, glass, chrome. */
+	bool bEnvironmentMapping = false;
+	float EnvMapMaskScale = 1.f;
+	FString EnvMap;
 	float SpecularMult = 1.f;
 	float Smoothness = 1.f;
 	/** Eyes (the eye shader flag). */

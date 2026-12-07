@@ -204,6 +204,14 @@ struct FCEGrownPlantList
 	TArray<TObjectPtr<UStaticMesh>> Meshes;
 };
 
+/** A mirror's glass in its mesh: the middle of it, the way it faces and how far it reaches from the middle. */
+struct FCEMirrorPlane
+{
+	FVector Center = FVector::ZeroVector;
+	FVector Normal = FVector::UpVector;
+	double Radius = 0.0;
+};
+
 UCLASS()
 class CEWORLD_API UCEAssetCache : public UObject
 {
@@ -263,6 +271,8 @@ public:
 	static void InitUVDensities(UStaticMesh& Mesh);
 	/** Mesh-space bounds of a mesh's water surface shapes (invalid when it has none). */
 	FBox GetWaterBounds(const UStaticMesh* Mesh) const;
+	/** A mesh's mirror planes (mesh space), or null: environment-mapped surfaces of mirror materials. */
+	const TArray<FCEMirrorPlane>* GetMirrorPlanes(const UStaticMesh* Mesh) const;
 	/** Opaque two-sided material for bendable splines (wires, ropes): texture set diffuse and normal, tinted by vertex colour. */
 	UMaterialInterface* GetSplineMaterial(const FString& Diffuse, const FString& Normal);
 
@@ -507,6 +517,7 @@ private:
 	TMap<FString, TArray<FNifMesh::FAddOnNode>> AddOnNodes;
 	/** Meshes with water surface shapes: those shapes' bounds (mesh space). Weak keys: meshes come and go with cells. */
 	TMap<TWeakObjectPtr<const UStaticMesh>, FBox> WaterBounds;
+	TMap<TWeakObjectPtr<const UStaticMesh>, TArray<FCEMirrorPlane>> MirrorPlanes;
 	/** Paths LoadActorModels is loading, and what it kept. (Requests are read by cells' preparation on worker threads,
 	 *  written on the game thread: under ActorRequestsLock.) */
 	TSet<FString> ActorRequests;

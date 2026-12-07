@@ -51,6 +51,11 @@ namespace
 		/** The resting animation holds this surface fully transparent. */
 		bool bHidden = false;
 		float AlphaThreshold = 0.5f;
+		/** Environment mapped (the material file's cubemap shine, masked by the specular map): how metallic the
+		 *  surface is drawn - a mirror wholly, glass and chrome a little; 0 for everything else. */
+		float EnvMetal = 0.f;
+		/** A mirror's glass: reflects the room (planar reflection) where its specular map is clean. */
+		bool bMirror = false;
 
 		// Effect (unlit) surfaces.
 		bool bEffect = false;
@@ -104,6 +109,7 @@ namespace
 			{
 				K += FString::Printf(TEXT("|refr%g"), RefractionStrength);
 			}
+			if (EnvMetal > 0.f) K += FString::Printf(TEXT("|env%g%s"), EnvMetal, bMirror ? TEXT("m") : TEXT(""));
 			if (bEffect)
 			{
 				K += FString::Printf(TEXT("|fx%d%d%d%d|%s|%s|%s|%g"), bAdditive, bPaletteColor, bPaletteAlpha, bFalloff, *Palette,
@@ -117,6 +123,8 @@ namespace
 
 static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"), true,
 	TEXT("Glow shapes a model's states switch (workshop bulbs' halos) drawn as a mesh of their own, shown while the thing is lit."));
+	TAutoConsoleVariable<float> CVarEnvMetal(TEXT("ce.Render.EnvMetal"), 0.3f,
+		TEXT("How metallic environment-mapped surfaces (window glass, chrome) are drawn, at the material's full mask scale (mirrors are wholly). 0: off. For meshes loaded after."));
 	TAutoConsoleVariable<bool> CVarSkinShading(TEXT("ce.Skin.Shading"), true,
 		TEXT("Actor skin with light scattered under it (M_CE_Skin, Subsurface Profile) and glossy eyes (M_CE_Eye); off: drawn as any surface. For meshes loaded after."));
 	TAutoConsoleVariable<float> CVarSkinWrinkles(TEXT("ce.Skin.Wrinkles"), 0.35f, TEXT("How much of the face's wrinkle normal map shows (0-1)."));
@@ -183,6 +191,8 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 		TArray<bool> SlotFoliage;
 		/** Bounds of the water surface shapes (BSWaterShaderProperty), mesh space; invalid without any. */
 		FBox3f WaterBox = FBox3f(ForceInit);
+		/** The mirror shapes' planes (mesh space). */
+		TArray<FCEMirrorPlane> Mirrors;
 		/** Shape counters only. */
 		FCEAssetLoadStats Counts;
 	};
@@ -372,6 +382,15 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 			S.RefractionStrength = Material->bRefraction ? Material->RefractionPower : Shader.RefractionStrength;
 			S.AlphaThreshold = Material->AlphaTestRef / 255.f;
 			S.UVOffset = Material->UVOffset;
+			// Environment mapping on a solid surface: a mirror (by its material's name) reflects wholly, the rest
+			// (window glass, chrome, polished metal) a little more than plain paint would.
+			if (Material->bEnvironmentMapping && !S.bAlphaBlend && !S.bRefraction && !S.bDecal && CVarEnvMetal.GetValueOnAnyThread() > 0.f)
+			{
+				const FString Path = Shader.MaterialPath.ToLower();
+				S.bMirror = Path.Contains(TEXT("mirror"));
+				// (A mirror's specular map is a mask: anything but grime is clean glass.)
+				S.EnvMetal = S.bMirror ? 4.f : FMath::Clamp(Material->EnvMapMaskScale, 0.f, 1.f) * CVarEnvMetal.GetValueOnAnyThread();
+			}
 			S.UVScale = Material->UVScale;
 			S.bFaceGen = Material->bFaceGen;
 			S.bSkinTint = Material->bSkinTint;
@@ -751,6 +770,64 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 						W.Bones[k] = ShapeBones.IsValidIndex(From.Bones[k]) ? ShapeBones[From.Bones[k]] : 0;
 						W.Weights[k] = From.Weights[k];
 					}
+				}
+			}
+		}
+		// A mirror's glass: its plane and size, for its reflection. The shape may be frame and glass together: the
+		// glass is the largest flat area facing the way the shape mostly faces (the frame's front stands proud of it).
+		if (Surfaces[s].bMirror && !bSkinnedGroup && Shape.Positions.Num() >= 3)
+		{
+			struct FTri { FVector3f Mid; FVector3f Facing; float Area; int32 V[3]; };
+			TArray<FTri> Tris;
+			FVector3f Mean = FVector3f::ZeroVector;
+			for (int32 t = 0; t + 2 < Shape.Indices.Num(); t += 3)
+			{
+				FTri T;
+				FVector3f P[3], N = FVector3f::ZeroVector;
+				for (int32 k = 0; k < 3; ++k)
+				{
+					T.V[k] = Shape.Indices[t + k];
+					if (!Shape.Positions.IsValidIndex(T.V[k])) { N = FVector3f::ZeroVector; break; }
+					P[k] = FVector3f(CEWorld::ToUnrealPosition(Shape.Positions[T.V[k]]));
+					if (Shape.Normals.IsValidIndex(T.V[k])) N += FVector3f(CEWorld::ToUnrealDirection(Shape.Normals[T.V[k]]));
+				}
+				FVector3f Face = FVector3f::CrossProduct(P[1] - P[0], P[2] - P[0]);
+				T.Area = 0.5f * Face.Size();
+				if (T.Area <= 0.f || !N.Normalize() || !Face.Normalize()) continue;
+				T.Mid = (P[0] + P[1] + P[2]) / 3.f;
+				// The flat face's own normal (turned the way its vertex normals say it faces).
+				T.Facing = FVector3f::DotProduct(Face, N) < 0.f ? -Face : Face;
+				Mean += N * T.Area;
+				Tris.Add(T);
+			}
+			if (Mean.Normalize())
+			{
+				// Area by depth along the facing (half-centimetre steps), of the triangles facing that way.
+				TMap<int32, float> AreaAt;
+				for (const FTri& T : Tris)
+				{
+					if (FVector3f::DotProduct(T.Facing, Mean) > 0.95f) AreaAt.FindOrAdd(FMath::RoundToInt(FVector3f::DotProduct(T.Mid, Mean) * 2.f)) += T.Area;
+				}
+				int32 Depth = 0;
+				float Most = 0.f;
+				for (const TPair<int32, float>& A : AreaAt) if (A.Value > Most) { Most = A.Value; Depth = A.Key; }
+				FVector3f Sum = FVector3f::ZeroVector, Glass = FVector3f::ZeroVector;
+				float Total = 0.f;
+				FBox3f Box(ForceInit);
+				for (const FTri& T : Tris)
+				{
+					if (FVector3f::DotProduct(T.Facing, Mean) <= 0.95f || FMath::Abs(FMath::RoundToInt(FVector3f::DotProduct(T.Mid, Mean) * 2.f) - Depth) > 1) continue;
+					Sum += T.Mid * T.Area;
+					Glass += T.Facing * T.Area;
+					Total += T.Area;
+					for (int32 k = 0; k < 3; ++k) Box += FVector3f(CEWorld::ToUnrealPosition(Shape.Positions[T.V[k]]));
+				}
+				if (Total > 0.f && Glass.Normalize())
+				{
+					FCEMirrorPlane& Plane = Out.Mirrors.AddDefaulted_GetRef();
+					Plane.Center = FVector(Sum / Total);
+					Plane.Normal = FVector(Glass);
+					Plane.Radius = FVector(Box.GetExtent()).Size();
 				}
 			}
 		}
@@ -1237,6 +1314,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			Mid->SetScalarParameterValue(TEXT("SpecularScale"), Surface.SpecularMult);
 			Mid->SetScalarParameterValue(TEXT("SmoothScale"), Surface.Smoothness);
 		}
+		if (Surface.EnvMetal > 0.f) Mid->SetScalarParameterValue(TEXT("EnvMetal"), Surface.EnvMetal);
 		if (Surface.bSkin)
 		{
 			UTexture2D* Wrinkles = FindTexture(Surface.Wrinkles);
@@ -1448,6 +1526,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			{
 				WaterBounds.Add(Mesh, FBox(G.WaterBox));
 			}
+			if (G.Mirrors.Num()) MirrorPlanes.Add(Mesh, G.Mirrors);
 			if (G.bGlow) return Mesh; // light only: nothing to collide with
 			const FHavokBody* PhysicsBody = G.Part == INDEX_NONE ? nullptr : M.Nif.Physics.Bodies.FindByPredicate(
 				[&G](const FHavokBody& B) { return B.bDynamic && B.Part == G.Part && B.Convexes.Num() > 0; });
@@ -1797,6 +1876,11 @@ UMaterialInterface* UCEAssetCache::GetSplineMaterial(const FString& Diffuse, con
 	if (UTexture2D* T = FindTexture(Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), T);
 	Mid->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(0, 0, 0, 1));
 	return SplineMaterials.Add(Key, Mid);
+}
+
+const TArray<FCEMirrorPlane>* UCEAssetCache::GetMirrorPlanes(const UStaticMesh* Mesh) const
+{
+	return MirrorPlanes.Find(Mesh);
 }
 
 FBox UCEAssetCache::GetWaterBounds(const UStaticMesh* Mesh) const

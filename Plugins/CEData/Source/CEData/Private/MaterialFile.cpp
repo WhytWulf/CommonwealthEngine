@@ -73,8 +73,8 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 	Out.RefractionPower = R.Get<float>();
 	if (V < 10)
 	{
-		R.Bool();       // environment mapping
-		R.Get<float>(); // environment mask scale
+		Out.bEnvironmentMapping = R.Bool();
+		Out.EnvMapMaskScale = R.Get<float>();
 	}
 	else
 	{
@@ -96,7 +96,7 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 	}
 	else
 	{
-		R.String(); // environment
+		Out.EnvMap = TextureDataPath(R.String());
 		Out.Glow = TextureDataPath(R.String());
 		R.String(); // inner layer
 		Out.Wrinkles = TextureDataPath(R.String());
