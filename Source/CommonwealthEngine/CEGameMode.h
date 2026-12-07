@@ -195,6 +195,8 @@ private:
 
 	/** -CEShot=<file>: screenshot after the cell settles, then quit. */
 	FString ShotPath;
+	/** -CERun and -CEQuitAfter's clock: game time, going on (in real time) while the game is paused (Photo Mode). */
+	double ScriptClock = 0, PausedSeconds = 0;
 	double ShotTime = 0;
 	int32 ShotIndex = 0;
 	bool bShotPending = false;

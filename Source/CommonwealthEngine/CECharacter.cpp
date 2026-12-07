@@ -568,6 +568,14 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 		: NafPart.bActive ? FMath::Max(CVarThirdPerson.GetValueOnGameThread(), 300.f) : CVarThirdPerson.GetValueOnGameThread();
 	// The own head is hidden only from the first-person view (its shadow stays): any view from outside shows it.
 	ShowOwnHead(Distance > 0.f || bPortrait || bRagdoll || CVarSeeOwnHead.GetValueOnGameThread());
+	// Photo Mode (FO4 Photo Mode): its free camera; the whole body seen from it.
+	if (const ACEPlayerController* PhotoPC = Cast<ACEPlayerController>(GetController()); PhotoPC && PhotoPC->IsPhotoMode() && IsLocallyControlled())
+	{
+		ShowOwnHead(true);
+		if (bFirstPersonShown) ShowFirstPerson(false);
+		PhotoPC->PhotoView(OutResult);
+		return;
+	}
 	static const FName HeadBone(TEXT("Head"));
 	const bool bHeadView = Distance <= 0.f && CVarHeadCamera.GetValueOnGameThread() && GetMesh()->GetSkeletalMeshAsset() && GetMesh()->GetBoneIndex(HeadBone) != INDEX_NONE;
 	if (!bHeadView && bFirstPersonShown) ShowFirstPerson(false);

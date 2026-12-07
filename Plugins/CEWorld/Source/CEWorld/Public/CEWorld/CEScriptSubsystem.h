@@ -1050,6 +1050,8 @@ private:
 	void RegisterModMenuNatives();
 	/** Commonwealth Home Shopping's plugin (CEChsNatives.cpp). */
 	void RegisterChsNatives();
+	/** Custom Magazine Gacha Shop's minigame natives (AddUniqueManga.dll): CEGachaNatives.cpp. */
+	void RegisterGachaNatives();
 	struct FCEModMenuState& ModMenuState();
 	TSharedPtr<struct FCEModMenuState> ModMenus;
 	void RegisterMagicNatives();

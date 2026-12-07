@@ -1964,7 +1964,7 @@ void ACEGameMode::TickScript()
 		}
 	}
 	APlayerController* Controller = GetWorld()->GetFirstPlayerController();
-	while (Script.Num() > 0 && Controller && GetWorld()->GetTimeSeconds() >= Script[0].Key)
+	while (Script.Num() > 0 && Controller && ScriptClock >= Script[0].Key)
 	{
 		UE_LOG(LogCommonwealth, Log, TEXT("Script: %s"), *Script[0].Value);
 		const FString Command = Script[0].Value;
@@ -2106,6 +2106,8 @@ void ACEGameMode::Logout(AController* Exiting)
 
 void ACEGameMode::Tick(float DeltaSeconds)
 {
+	if (GetWorld()->IsPaused()) PausedSeconds += FMath::Min(FApp::GetDeltaTime(), 0.1);
+	ScriptClock = GetWorld()->GetTimeSeconds() + PausedSeconds;
 	Super::Tick(DeltaSeconds);
 	if (bFrontEnd && !CellActor && !Exterior)
 	{
@@ -2117,7 +2119,7 @@ void ACEGameMode::Tick(float DeltaSeconds)
 	}
 	// -CEQuitAfter=<seconds>: timed runs for diagnostics (e.g. streaming with ce.Debug.AutoFly).
 	static const double QuitAfter = [] { double Seconds = 0; FParse::Value(FCommandLine::Get(), TEXT("CEQuitAfter="), Seconds); return Seconds; }();
-	if (QuitAfter > 0 && GetWorld()->GetTimeSeconds() > QuitAfter)
+	if (QuitAfter > 0 && ScriptClock > QuitAfter)
 	{
 		if (const APlayerController* Controller = GetWorld()->GetFirstPlayerController(); Controller && Controller->GetPawn())
 		{

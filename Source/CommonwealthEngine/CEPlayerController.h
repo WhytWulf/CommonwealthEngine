@@ -276,6 +276,48 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerCloseContainer();
 
+	// ---------------------------------------------------------------- Photo Mode (CEPhotoMode.cpp)
+	/** FO4 Photo Mode (f4pm.dll): its PhotoMenu.swf over a free camera; Esc leaves. The console's PhotoMode (its MCM
+	 *  hotkey runs that) opens it. */
+	UFUNCTION(Exec)
+	void PhotoMode();
+	void ClosePhotoMode();
+	bool IsPhotoMode() const { return Photo.bOn; }
+	/** The photo camera's view (and its depth of field and grading); false when not in Photo Mode. */
+	bool PhotoView(struct FMinimalViewInfo& Out) const;
+	struct FPhotoModeState
+	{
+		bool bOn = false;
+		FVector Location = FVector::ZeroVector;
+		FRotator Rotation = FRotator::ZeroRotator;
+		float Fov = 70.f, DefaultFov = 70.f;
+		float Roll = 0.f; // radians, as the menu sends it
+		bool bDof = true, bDofTarget = false; // (the menu starts with depth of field on)
+		float DofStrength = 0.5f, DofDistance = 200.f, DofRange = 300.f;
+		float Brightness = 1.f, Saturation = 1.f, Contrast = 1.f, TintAlpha = 0.f, TintRed = 1.f, TintGreen = 1.f, TintBlue = 1.f;
+		bool bPaused = false;
+		float TimeMult = 1.f;
+		bool bShowPlayer = true;
+		float PlayerYaw = 0.f, PosX = 0.f, PosY = 0.f, PosZ = 0.f;
+		FTransform PlayerStart;
+		bool bMenuHidden = false;
+		bool bHeld[6] = {};
+		bool bFast = false;
+	};
+	FPhotoModeState Photo;
+	void TickPhotoMode(float DeltaSeconds);
+	/** Photo Mode's keys: the menu's (arrows, Q/E, F, Space, R, G), the camera's (WASD, Shift, the mouse). */
+	bool PhotoModeKey(const FInputKeyEventArgs& Params);
+	void ApplyPhotoPlayer();
+	void SetPhotoMenuVisible(bool bVisible);
+	void PhotoButton(int32 KeyCode, bool bPressed);
+	/** Tests: a Photo Mode button (its key code: 81 Q, 69 E, 70 F, 32 Space, 82 R, 71 G) pressed and let go. */
+	UFUNCTION(Exec)
+	void photokey(int32 KeyCode);
+	/** Tests: the photo camera moved (cm, along its heading) and turned (degrees). */
+	UFUNCTION(Exec)
+	void photocam(float Forward, float Right = 0.f, float Up = 0.f, float Yaw = 0.f, float Pitch = 0.f);
+
 	// ---------------------------------------------------------------- Favourites (CEFavorites.cpp)
 	/** In play: F opens the favourites, 1-9, 0, -, = use them. True if the key was theirs. */
 	bool FavoritesKey(const FKey& Key);

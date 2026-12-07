@@ -160,6 +160,12 @@ static TAutoConsoleVariable<int32> CVarTestAutoDialogue(TEXT("ce.Test.AutoDialog
 				else Owner->load(TEXT("Quicksave"));
 				return true;
 			}
+			// Photo Mode: Esc leaves it (Tab does nothing).
+			if (Owner.IsValid() && Owner->IsPhotoMode() && (Event.GetKey() == EKeys::Escape || bTab))
+			{
+				if (Event.GetKey() == EKeys::Escape && !Event.IsRepeat()) Owner->ClosePhotoMode();
+				return true;
+			}
 			if ((Event.GetKey() != EKeys::Escape && !bTab) || Event.IsRepeat() || !Owner.IsValid()) return false;
 			const UConsole* Console = GEngine && GEngine->GameViewport ? GEngine->GameViewport->ViewportConsole.Get() : nullptr;
 			if (Console && Console->ConsoleActive()) return false;
@@ -758,6 +764,7 @@ void ACEPlayerController::npcproc(const FString& Who, const FString& Procedure, 
 
 bool ACEPlayerController::InputKey(const FInputKeyEventArgs& Params)
 {
+	if (Photo.bOn && IsLocalController() && PhotoModeKey(Params)) return true;
 	if (Params.Event == IE_Pressed && IsLocalController() && FavoritesKey(Params.Key)) return true;
 	const bool bHandled = Super::InputKey(Params);
 	if ((Params.Event == IE_Pressed || Params.Event == IE_Released) && IsLocalController() && HasAuthority())
@@ -1848,6 +1855,7 @@ void ACEPlayerController::turn(float Seconds, float YawRate, float PitchRate)
 void ACEPlayerController::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (Photo.bOn) TickPhotoMode(DeltaSeconds);
 	TickItemPreview(DeltaSeconds);
 	if (GetWorld()->GetTimeSeconds() < AutoTurnUntil)
 	{
@@ -1936,7 +1944,7 @@ void ACEPlayerController::Tick(float DeltaSeconds)
 				}
 				Hud->SetDialogueMode(bDialogue, Offset);
 			}
-			Hud->Tick(DeltaSeconds, (!FrontEnd || FrontEnd->GetScreen() == FCEFrontEnd::EScreen::None) && !LoadingScreen->IsVisible());
+			Hud->Tick(DeltaSeconds, (!FrontEnd || FrontEnd->GetScreen() == FCEFrontEnd::EScreen::None) && !LoadingScreen->IsVisible() && !Photo.bOn);
 		}
 	}
 	if (SimClient && !NetTest.IsEmpty())

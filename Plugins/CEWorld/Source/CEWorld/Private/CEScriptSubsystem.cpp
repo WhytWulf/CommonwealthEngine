@@ -116,6 +116,7 @@ bool UCEScriptSubsystem::EnsureVM()
 	RegisterLooksMenuNatives();
 	RegisterHighHeelsNatives();
 	RegisterBakaPasNatives();
+	RegisterGachaNatives();
 	RegisterNafNatives();
 	RegisterFormNatives();
 	RegisterQuestNatives();
