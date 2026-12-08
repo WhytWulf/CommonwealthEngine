@@ -20,6 +20,7 @@ struct FHavokSkeleton;
 struct FHavokBehaviorGraph;
 struct FHavokCharacter;
 class UTexture2D;
+class UTextureCube;
 /** Files read and parsed for a load, waiting to become Unreal objects (UCEAssetCache::CommitAssets). */
 struct FCEPreparedAssets;
 
@@ -494,6 +495,9 @@ private:
 
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UTexture2D>> Textures;
+	/** Environment cube maps (effect shine), kept for the session. */
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<UTextureCube>> CubeTextures;
 
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UMaterialInstanceDynamic>> Materials;

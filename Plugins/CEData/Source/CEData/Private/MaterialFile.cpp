@@ -187,8 +187,8 @@ bool CEData::ReadEffectMaterialFile(TConstArrayView64<uint8> Bytes, FEffectMater
 	Out.RefractionPower = R.Get<float>();
 	if (V < 10)
 	{
-		R.Bool();       // environment mapping
-		R.Get<float>(); // environment mask scale
+		Out.bEnvironmentMapping = R.Bool();
+		Out.EnvMapScale = R.Get<float>();
 	}
 	else
 	{
@@ -203,9 +203,9 @@ bool CEData::ReadEffectMaterialFile(TConstArrayView64<uint8> Bytes, FEffectMater
 	// Effect part.
 	Out.BaseTexture = TextureDataPath(R.String());
 	Out.GrayscaleTexture = TextureDataPath(R.String());
-	R.String(); // environment map
+	Out.EnvMapTexture = TextureDataPath(R.String());
 	Out.NormalTexture = TextureDataPath(R.String());
-	R.String(); // environment mask
+	Out.EnvMapMaskTexture = TextureDataPath(R.String());
 	if (V >= 11)
 	{
 		R.String(); // specular
@@ -214,8 +214,8 @@ bool CEData::ReadEffectMaterialFile(TConstArrayView64<uint8> Bytes, FEffectMater
 	}
 	if (V >= 10)
 	{
-		R.Bool();       // environment mapping
-		R.Get<float>(); // environment mask scale
+		Out.bEnvironmentMapping = R.Bool();
+		Out.EnvMapScale = R.Get<float>();
 	}
 	R.Bool(); // blood
 	Out.bEffectLighting = R.Bool();

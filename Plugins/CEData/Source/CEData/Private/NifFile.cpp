@@ -2133,10 +2133,10 @@ namespace
 				Shader.EffectColorScale = R.Get<float>();
 				Shader.EffectSoftDepth = R.Get<float>();
 				Shader.EffectPalette = CEData::TextureDataPath(R.SizedString());
-				R.SizedString(); // environment map
+				Shader.EffectEnvMap = CEData::TextureDataPath(R.SizedString());
 				Shader.EffectNormal = CEData::TextureDataPath(R.SizedString());
-				R.SizedString(); // environment mask
-				R.Get<float>();  // environment map scale
+				Shader.EffectEnvMask = CEData::TextureDataPath(R.SizedString());
+				Shader.EffectEnvScale = R.Get<float>();
 				Shader.bEffectBlockExact = R.Ok() && R.Tell() == B.Offset + B.Size;
 				Shader.bTwoSided = (Shader.Flags2 & SLSF2_DoubleSided) != 0;
 				Shader.bVertexColors = (Shader.Flags2 & SLSF2_VertexColors) != 0;

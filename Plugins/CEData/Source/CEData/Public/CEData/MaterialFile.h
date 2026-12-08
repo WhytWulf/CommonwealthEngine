@@ -97,6 +97,11 @@ struct CEDATA_API FEffectMaterialFile
 	FString BaseTexture;
 	FString GrayscaleTexture;
 	FString NormalTexture;
+	/** Environment map (a cube map the surface shines with), its mask (red: where), and strength. */
+	FString EnvMapTexture;
+	FString EnvMapMaskTexture;
+	bool bEnvironmentMapping = false;
+	float EnvMapScale = 1.f;
 
 	bool bEffectLighting = false;
 	bool bFalloff = false;

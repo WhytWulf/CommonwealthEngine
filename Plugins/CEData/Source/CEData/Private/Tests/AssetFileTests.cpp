@@ -533,15 +533,28 @@ bool FCEDdsTest::RunTest(const FString&)
 		TestTrue(TEXT("24-bit"), CEData::ReadDds(MoveTemp(B), Image, Error));
 		TestEqual(TEXT("expanded"), Image.Data, TArray64<uint8>({ 1, 2, 3, 255, 4, 5, 6, 255 }));
 	}
-	// Cube maps are rejected.
+	// Cube maps: six faces, each with its mips; a face's missing last mip drops that mip for all.
 	{
-		TArray64<uint8> B = Header(4, 4, 1, 0x4, 0x31545844, 0, 0);
-		const uint32 Caps2 = 0x200;
+		TArray64<uint8> B = Header(8, 8, 2, 0x4, 0x31545844, 0, 0);
+		const uint32 Caps2 = 0x200 | 0xFC00;
 		FMemory::Memcpy(B.GetData() + 112, &Caps2, 4);
-		B.AddZeroed(8 * 6);
+		B.AddZeroed((32 + 8) * 6 - 4);
 		FDdsImage Image;
 		FString Error;
-		TestFalse(TEXT("cube map rejected"), CEData::ReadDds(MoveTemp(B), Image, Error));
+		TestTrue(FString::Printf(TEXT("cube: %s"), *Error), CEData::ReadDds(MoveTemp(B), Image, Error));
+		TestEqual(TEXT("faces"), Image.Faces, 6);
+		TestEqual(TEXT("face stride"), Image.FaceStride, int64(40));
+		TestEqual(TEXT("complete mips kept"), Image.Mips.Num(), 1);
+	}
+	// A cube map missing faces is rejected.
+	{
+		TArray64<uint8> B = Header(4, 4, 1, 0x4, 0x31545844, 0, 0);
+		const uint32 Caps2 = 0x200 | 0x400;
+		FMemory::Memcpy(B.GetData() + 112, &Caps2, 4);
+		B.AddZeroed(8);
+		FDdsImage Image;
+		FString Error;
+		TestFalse(TEXT("partial cube map rejected"), CEData::ReadDds(MoveTemp(B), Image, Error));
 	}
 	return true;
 }

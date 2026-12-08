@@ -83,10 +83,20 @@ bool CEData::ReadDds(TArray64<uint8>&& Bytes, FDdsImage& Out, FString& OutError)
 		OutError = FString::Printf(TEXT("bad DDS size %ux%u"), Width, Height);
 		return false;
 	}
-	if ((Caps2 & 0x200) != 0 || ((Caps2 & 0x200000) != 0 && Depth > 1))
+	if ((Caps2 & 0x200000) != 0 && Depth > 1)
 	{
-		OutError = TEXT("cube map / volume DDS not supported");
+		OutError = TEXT("volume DDS not supported");
 		return false;
+	}
+	if ((Caps2 & 0x200) != 0)
+	{
+		// A cube map: all six faces, or it can't be drawn as one.
+		if ((Caps2 & 0xFC00) != 0xFC00)
+		{
+			OutError = TEXT("cube map without all six faces");
+			return false;
+		}
+		Out.Faces = 6;
 	}
 
 	int64 DataOffset = 128;
@@ -108,10 +118,14 @@ bool CEData::ReadDds(TArray64<uint8>&& Bytes, FDdsImage& Out, FString& OutError)
 				return false;
 			}
 			Out.Format = FromDxgi(ReadU32(Bytes, 128), Out.bSRGB);
-			if ((ReadU32(Bytes, 136) & 0x4) != 0 || ReadU32(Bytes, 140) > 1)
+			if (ReadU32(Bytes, 140) > 1)
 			{
-				OutError = TEXT("cube map / array DDS not supported");
+				OutError = TEXT("texture array DDS not supported");
 				return false;
+			}
+			if ((ReadU32(Bytes, 136) & 0x4) != 0)
+			{
+				Out.Faces = 6;
 			}
 			DataOffset = 148;
 			if (Out.Format == EDdsFormat::Unknown)
@@ -143,12 +157,30 @@ bool CEData::ReadDds(TArray64<uint8>&& Bytes, FDdsImage& Out, FString& OutError)
 
 	Out.Width = int32(Width);
 	Out.Height = int32(Height);
+	if (Out.Faces > 1)
+	{
+		if (bSwizzle24)
+		{
+			OutError = TEXT("24-bit cube map not supported");
+			return false;
+		}
+		// Faces one after another, each with its whole declared mip chain.
+		int32 FW = Out.Width, FH = Out.Height;
+		for (uint32 i = 0; i < MipCount; ++i)
+		{
+			Out.FaceStride += FDdsImage::MipSize(Out.Format, FW, FH);
+			FW = FMath::Max(1, FW / 2);
+			FH = FMath::Max(1, FH / 2);
+		}
+	}
+	// The last face's copy of a mip must be there too.
+	const int64 LastFace = Out.FaceStride * (Out.Faces - 1);
 	int64 At = DataOffset;
 	int32 W = Out.Width, H = Out.Height;
 	for (uint32 i = 0; i < MipCount; ++i)
 	{
 		const int64 Size = bSwizzle24 ? int64(W) * H * 3 : FDdsImage::MipSize(Out.Format, W, H);
-		if (At + Size > Bytes.Num())
+		if (At + LastFace + Size > Bytes.Num())
 		{
 			break; // keep the complete mips
 		}

@@ -79,6 +79,7 @@ def make_masks_default():
 
 
 MASKS = make_masks_default()
+
 unreal.log('CreateMaterials defaults: %s, %s, %s' % (WHITE.get_path_name(), NORMAL.get_path_name(), MASKS.get_path_name()))
 
 
@@ -985,6 +986,7 @@ EFFECT = """float3 c = lerp(Tex.rgb, Pal.rgb, Flags.x * (1 - Dbg.x));
 float a = Flags.y * (1 - Dbg.x) > 0.5 ? Pal.a : Tex.a * Color.a * VC.a;
 c *= Color.rgb * lerp(VC.rgb, 1, Dbg.y) * Flags.w;
 if (Dbg.w > 0.5) return float4(Dbg.w > 1.5 ? VC.rgb : Pal.rgb, 1);
+if (Dbg.z > 0.5) return float4(Env, 1);
 if (Flags.z > 0.5)
 {
     float ndv = abs(dot(normalize(N), normalize(V)));
@@ -995,6 +997,12 @@ if (Flags.z > 0.5)
 // Soft effects fade out where they meet the geometry behind them.
 if (Soft > 0) a *= saturate((SceneZ - PixelZ) / Soft);
 return float4(c, saturate(a));"""
+
+# The environment map's reflection direction in the cube maps' axes: the game's cube maps have the sky on their -Z face
+# and the ground on +Z (read off mipblur_DefaultOutside1, CGPrewarStreet_e), so Unreal's up is their -Z; Y flips as
+# the game world's does.
+ENV_DIR = """float3 r = reflect(-normalize(V), normalize(N));
+return float3(r.x, -r.y, -r.z);"""
 
 
 def make_effect(name, additive, two_sided):
@@ -1028,6 +1036,19 @@ def make_effect(name, additive, two_sided):
                      transform_source_type=unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_TANGENT,
                      transform_type=unreal.MaterialVectorCoordTransform.TRANSFORM_WORLD)
     link(normal, 'RGB', normal_ws, '')
+    camera_ws = expr(m, unreal.MaterialExpressionCameraVectorWS, 0, 850)
+    # Environment map (the material's cube map, e.g. Shared/Cubemaps/ShinyGlass_e): reflected off the normal-mapped
+    # surface, times the mask's red (where there is one: EnvMasked) and EnvScale (0 = none), faded with the surface.
+    env_dir = custom(m, -300, 1400, ENV_DIR, ['N', 'V'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    link(normal_ws, '', env_dir, 'N')
+    link(camera_ws, '', env_dir, 'V')
+    env_cube = expr(m, unreal.MaterialExpressionTextureSampleParameterCube, -100, 1400, parameter_name='EnvMap',
+                    texture=unreal.load_asset('/Engine/EngineResources/GrayDarkTextureCube'),
+                    sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    link(env_dir, '', env_cube, 'UVs')
+    env_mask = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -100, 1600, parameter_name='EnvMask',
+                    texture=MASKS, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_MASKS)
+    link(final_uv, '', env_mask, 'UVs')
     color = expr(m, unreal.MaterialExpressionVectorParameter, 0, 300, parameter_name='EffectColor',
                  default_value=unreal.LinearColor(1, 1, 1, 1))
     vcolor = expr(m, unreal.MaterialExpressionVertexColor, -150, 200)
@@ -1055,8 +1076,18 @@ def make_effect(name, additive, two_sided):
     link(pal, 'RGB', pal4, 'A')
     link(pal, 'A', pal4, 'B')
 
-    node = custom(m, 300, -200, EFFECT, ['Tex', 'Pal', 'VC', 'Color', 'Fall', 'Flags', 'N', 'V', 'Dbg', 'Soft', 'SceneZ', 'PixelZ'],
+    # The cube maps' values are added as they are (loaded linear, like the engine's default cube): the game adds the shine
+    # in display space, where decoding it to linear would leave a mid-grey sky at a tenth of its brightness.
+    env = custom(m, 150, 1400, 'return Cube * lerp(1, Mask, Masked) * Scale * Fade;', ['Cube', 'Mask', 'Masked', 'Scale', 'Fade'],
+                 output=unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    link(env_cube, 'RGB', env, 'Cube')
+    link(env_mask, 'R', env, 'Mask')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, 0, 1700, parameter_name='EnvMasked', default_value=0.0), '', env, 'Masked')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, 0, 1800, parameter_name='EnvScale', default_value=0.0), '', env, 'Scale')
+    link(fade, '', env, 'Fade')
+    node = custom(m, 300, -200, EFFECT, ['Tex', 'Pal', 'VC', 'Color', 'Fall', 'Flags', 'N', 'V', 'Dbg', 'Soft', 'SceneZ', 'PixelZ', 'Env'],
                   output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    link(env, '', node, 'Env')
     link(tex4, '', node, 'Tex')
     link(pal4, '', node, 'Pal')
     # Vector outputs default to RGB (float3); the HLSL needs float4s.
@@ -1072,8 +1103,9 @@ def make_effect(name, additive, two_sided):
     link(expr(m, unreal.MaterialExpressionVectorParameter, 0, 600, parameter_name='EffectFlags',
               default_value=unreal.LinearColor(0, 0, 0, 1)), 'RGBA', node, 'Flags')
     link(normal_ws, '', node, 'N')
-    link(expr(m, unreal.MaterialExpressionCameraVectorWS, 0, 850), '', node, 'V')
-    # Debugging (ce.Debug.Effects): x = no palette, y = no vertex colour, w = 1 show palette / 2 show vertex colour.
+    link(camera_ws, '', node, 'V')
+    # Debugging (ce.Debug.Effects): x = no palette, y = no vertex colour, z = show the environment shine alone,
+    # w = 1 show palette / 2 show vertex colour.
     link(expr(m, unreal.MaterialExpressionVectorParameter, 0, 950, parameter_name='EffectDebug',
               default_value=unreal.LinearColor(0, 0, 0, 0)), 'RGBA', node, 'Dbg')
     link(expr(m, unreal.MaterialExpressionScalarParameter, 0, 1050, parameter_name='SoftDepth', default_value=0.0), '', node, 'Soft')
@@ -1099,9 +1131,19 @@ def make_effect(name, additive, two_sided):
     MEL.connect_material_property(lit, '', unreal.MaterialProperty.MP_BASE_COLOR)
     unlit_share = expr(m, unreal.MaterialExpressionOneMinus, 900, 150)
     link(influence, '', unlit_share, '')
-    glow = expr(m, unreal.MaterialExpressionMultiply, 1050, -200)
-    link(light, '', glow, 'A')
-    link(unlit_share, '', glow, 'B')
+    glow_own = expr(m, unreal.MaterialExpressionMultiply, 1050, -200)
+    link(light, '', glow_own, 'A')
+    link(unlit_share, '', glow_own, 'B')
+    # Plus the environment shine, added to the colour as the game does: blended by the surface's own opacity (clear glass
+    # reflects faintly), added in proportion to alpha on additive ones.
+    env_share = env
+    if additive:
+        env_share = expr(m, unreal.MaterialExpressionMultiply, 1050, -350)
+        link(env, '', env_share, 'A')
+        link(alpha, '', env_share, 'B')
+    glow = expr(m, unreal.MaterialExpressionAdd, 1100, -350)
+    link(glow_own, '', glow, 'A')
+    link(env_share, '', glow, 'B')
     # The glow is authored for display brightness: undo the current exposure so it looks the same in dark and bright cells.
     exposure = expr(m, unreal.MaterialExpressionEyeAdaptation, 1050, 0)
     inverse = expr(m, unreal.MaterialExpressionDivide, 1200, -200)

@@ -18,7 +18,7 @@ enum class EDdsFormat : uint8
 	BGRA8,
 };
 
-/** A 2D DDS texture (legacy or DX10 header). Cube maps, arrays and volumes are rejected. */
+/** A 2D or cube map DDS texture (legacy or DX10 header). Arrays and volumes are rejected. */
 struct CEDATA_API FDdsImage
 {
 	struct FMip
@@ -34,8 +34,12 @@ struct CEDATA_API FDdsImage
 	EDdsFormat Format = EDdsFormat::Unknown;
 	/** Format was declared as sRGB (DX10 *_SRGB). Legacy headers can't say. */
 	bool bSRGB = false;
+	/** Mips of the first face (offsets into Data). */
 	TArray<FMip> Mips;
-	/** All mip data, largest first. */
+	/** 1, or 6 for a cube map (faces +X -X +Y -Y +Z -Z, each FaceStride bytes after the last, with its own mips). */
+	int32 Faces = 1;
+	int64 FaceStride = 0;
+	/** All mip data, largest first (per face, for a cube map). */
 	TArray64<uint8> Data;
 
 	/** Bytes per 4x4 block for block-compressed formats, or per pixel for RGBA8/BGRA8. */

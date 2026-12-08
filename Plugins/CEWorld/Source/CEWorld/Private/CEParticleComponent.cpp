@@ -247,7 +247,7 @@ void UCEParticleComponent::BuildSections()
 		const FNifParticleSystem& S = Model->Systems[s];
 		// Back to front: translucent cards blend in draw order.
 		State.Particles.Sort([&](const FParticle& A, const FParticle& B) { return FVector::DistSquared(A.Position, CameraAt) > FVector::DistSquared(B.Position, CameraAt); });
-		Vertices.Reset(); Triangles.Reset(); Normals.Reset(); UVs.Reset(); Colors.Reset();
+		Vertices.Reset(); Triangles.Reset(); Normals.Reset(); UVs.Reset(); Colors.Reset(); Tangents.Reset();
 		const FVector Normal = ToWorld.InverseTransformVectorNoScale(-Forward);
 		for (const FParticle& P : State.Particles)
 		{
@@ -294,12 +294,17 @@ void UCEParticleComponent::BuildSections()
 				P.Position - Across * HalfAcross + Along * HalfAlong, P.Position + Across * HalfAcross + Along * HalfAlong,
 				P.Position + Across * HalfAcross - Along * HalfAlong, P.Position - Across * HalfAcross - Along * HalfAlong };
 			const FVector2D Corner[4] = { { Frame.X, Frame.Z }, { Frame.X + Frame.Y, Frame.Z }, { Frame.X + Frame.Y, Frame.Z + Frame.W }, { Frame.X, Frame.Z + Frame.W } };
+			// The card's texture axes, so its normal map lights it the right way up: U runs along Across, V down Along
+			// (Unreal derives the bitangent as normal x tangent; flip it where that points up the card).
+			const FProcMeshTangent Tangent(ToWorld.InverseTransformVectorNoScale(Across),
+				FVector::DotProduct(FVector::CrossProduct(-Forward, Across), Along) > 0.f);
 			for (int32 k = 0; k < 4; ++k)
 			{
 				Vertices.Add(ToWorld.InverseTransformPosition(Corners[k]));
 				Normals.Add(Normal);
 				UVs.Add(Corner[k]);
 				Colors.Add(C);
+				Tangents.Add(Tangent);
 			}
 			Triangles.Append({ Base, Base + 2, Base + 1, Base, Base + 3, Base + 2 });
 		}

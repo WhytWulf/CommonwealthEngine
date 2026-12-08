@@ -22,6 +22,7 @@
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
 #include "TextureResource.h"
+#include "Engine/TextureCube.h"
 #include "HAL/IConsoleManager.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Components/PrimitiveComponent.h"
@@ -68,6 +69,10 @@ namespace
 		FVector4f Falloff = FVector4f(1, 1, 1, 1); // start angle, stop angle, start opacity, stop opacity
 		float SoftDepth = 0.f; // game units; 0 = hard edges
 		float LightingInfluence = 0.f; // 0 = unlit glow, 1 = fully lit by the scene
+		/** Environment map shine (a cube map reflected off the surface, times the mask's red and EnvScale): glass, wings, eyes. */
+		FString EnvMap;
+		FString EnvMask;
+		float EnvScale = 0.f;
 		bool bClampU = false;
 		bool bClampV = false;
 		/** Actor skin: takes the face tint / the skin tone (see UCEAssetCache::GetSkinFlags). */
@@ -114,17 +119,20 @@ namespace
 			{
 				K += FString::Printf(TEXT("|fx%d%d%d%d|%s|%s|%s|%g"), bAdditive, bPaletteColor, bPaletteAlpha, bFalloff, *Palette,
 					*Color.ToString(), *Falloff.ToString(), SoftDepth) + FString::Printf(TEXT("|%g"), LightingInfluence);
+				if (EnvScale > 0.f) K += FString::Printf(TEXT("|envmap%s|%s|%g"), *EnvMap, *EnvMask, EnvScale);
 			}
 			return K;
 		}
 	};
 
-	enum class ETextureRole : uint8 { Color, Normal, Linear };
+	enum class ETextureRole : uint8 { Color, Normal, Linear, Cube };
 
 static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"), true,
 	TEXT("Glow shapes a model's states switch (workshop bulbs' halos) drawn as a mesh of their own, shown while the thing is lit."));
 	TAutoConsoleVariable<float> CVarEnvMetal(TEXT("ce.Render.EnvMetal"), 0.3f,
 		TEXT("How metallic environment-mapped surfaces (window glass, chrome) are drawn, at the material's full mask scale (mirrors are wholly). 0: off. For meshes loaded after."));
+	TAutoConsoleVariable<float> CVarEffectEnvMap(TEXT("ce.Render.EffectEnvMap"), 1.f,
+		TEXT("Strength of effect surfaces' environment map shine (glass, insect wings, eyes), times each material's own. 0: off. For meshes loaded after."));
 	TAutoConsoleVariable<bool> CVarSkinShading(TEXT("ce.Skin.Shading"), true,
 		TEXT("Actor skin with light scattered under it (M_CE_Skin, Subsurface Profile) and glossy eyes (M_CE_Eye); off: drawn as any surface. For meshes loaded after."));
 	TAutoConsoleVariable<float> CVarSkinWrinkles(TEXT("ce.Skin.Wrinkles"), 0.35f, TEXT("How much of the face's wrinkle normal map shows (0-1)."));
@@ -151,7 +159,7 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 	TAutoConsoleVariable<float> CVarEffectBrightness(TEXT("ce.EffectBrightness"), 1.f,
 		TEXT("Multiplier on effect surface brightness (1 = as authored, relative to the current exposure). Applies to newly loaded materials."));
 	TAutoConsoleVariable<int32> CVarDebugEffects(TEXT("ce.Debug.Effects"), 0,
-		TEXT("Debugging effect surfaces: 1 = ignore palettes, 2 = ignore vertex colours, 4 = show palette colour, 8 = show vertex colour."));
+		TEXT("Debugging effect surfaces: 1 = ignore palettes, 2 = ignore vertex colours, 4 = show palette colour, 8 = show vertex colour, 16 = show the environment map shine alone."));
 	TAutoConsoleVariable<float> CVarEmissiveBrightness(TEXT("ce.EmissiveBrightness"), 1.f,
 		TEXT("Multiplier on glowing surfaces (light fixtures, screens, signs): 1 = as authored, relative to the current exposure. Applies to newly loaded materials."));
 	TAutoConsoleVariable<float> CVarDecalOffset(TEXT("ce.DecalOffset"), 0.15f,
@@ -243,7 +251,7 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 	UTexture2D* CreateTexture(UObject* Outer, const FDdsImage& Image, ETextureRole Role, int32 MaxSize, int64& OutBytes)
 	{
 		const EPixelFormat Format = ToPixelFormat(Image.Format);
-		if (Format == PF_Unknown)
+		if (Format == PF_Unknown || Image.Faces != 1)
 		{
 			return nullptr;
 		}
@@ -298,6 +306,56 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 		return Texture;
 	}
 
+	/** A cube map (six faces of the DDS, each mip holding all six in Unreal's order, which is the DDS's), read raw. */
+	UTextureCube* CreateCubeTexture(UObject* Outer, const FDdsImage& Image, int32 MaxSize, int64& OutBytes)
+	{
+		const EPixelFormat Format = ToPixelFormat(Image.Format);
+		if (Format == PF_Unknown || Image.Faces != 6)
+		{
+			return nullptr;
+		}
+		const int32 BlockX = GPixelFormats[Format].BlockSizeX;
+		const int32 BlockY = GPixelFormats[Format].BlockSizeY;
+		TArray<const FDdsImage::FMip*> Mips;
+		for (const FDdsImage::FMip& Mip : Image.Mips)
+		{
+			if (Mips.IsEmpty() && Mip.Width > MaxSize && &Mip != &Image.Mips.Last()) continue;
+			if (Mip.Width % BlockX != 0 || Mip.Height % BlockY != 0) break;
+			Mips.Add(&Mip);
+		}
+		if (Mips.Num() == 0)
+		{
+			return nullptr;
+		}
+		UTextureCube* Texture = NewObject<UTextureCube>(Outer, NAME_None, RF_Transient);
+		FTexturePlatformData* Platform = new FTexturePlatformData();
+		Platform->SizeX = Mips[0]->Width;
+		Platform->SizeY = Mips[0]->Height;
+		Platform->SetIsCubemap(true);
+		Platform->SetNumSlices(6);
+		Platform->PixelFormat = Format;
+		for (const FDdsImage::FMip* Src : Mips)
+		{
+			FTexture2DMipMap* Mip = new FTexture2DMipMap(Src->Width, Src->Height, 1);
+			Platform->Mips.Add(Mip);
+			Mip->BulkData.Lock(LOCK_READ_WRITE);
+			uint8* Dest = static_cast<uint8*>(Mip->BulkData.Realloc(Src->Size * 6));
+			for (int32 Face = 0; Face < 6; ++Face)
+			{
+				FMemory::Memcpy(Dest + Src->Size * Face, Image.Data.GetData() + Image.FaceStride * Face + Src->Offset, Src->Size);
+			}
+			Mip->BulkData.Unlock();
+			OutBytes += Src->Size * 6;
+		}
+		Texture->SetPlatformData(Platform);
+		Texture->bNotOfflineProcessed = true;
+		Texture->NeverStream = true;
+		Texture->SRGB = false; // added as it is, in display terms (see M_CE_Effect)
+		Texture->LODGroup = TEXTUREGROUP_World;
+		Texture->UpdateResource();
+		return Texture;
+	}
+
 	/** Effect surface from its .bgem if there is one, else from the NIF's inline parameters. */
 	FSurface ResolveEffect(const FNifShader& Shader, const FEffectMaterialFile* Material)
 	{
@@ -324,6 +382,12 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 			S.bClampV = !Material->bTileV;
 			S.UVOffset = Material->UVOffset;
 			S.UVScale = Material->UVScale;
+			if (Material->bEnvironmentMapping)
+			{
+				S.EnvMap = Material->EnvMapTexture;
+				S.EnvMask = Material->EnvMapMaskTexture;
+				S.EnvScale = Material->EnvMapScale;
+			}
 			Destination = uint8(Material->DestinationBlend);
 		}
 		else
@@ -346,10 +410,22 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 			S.bClampV = Shader.EffectClampMode == 0 || Shader.EffectClampMode == 2;
 			S.UVOffset = Shader.UVOffset;
 			S.UVScale = Shader.UVScale;
+			if (Shader.Flags1 & FNifShader::Flags1EnvironmentMapping)
+			{
+				S.EnvMap = Shader.EffectEnvMap;
+				S.EnvMask = Shader.EffectEnvMask;
+				S.EnvScale = Shader.EffectEnvScale;
+			}
 			Destination = Shader.DestinationBlend;
 		}
 		// Destination factor "one": light added on top (glows, light cones).
 		S.bAdditive = S.bAlphaBlend && Destination == 0;
+		S.EnvScale = S.EnvMap.IsEmpty() || S.bRefraction ? 0.f : FMath::Max(0.f, S.EnvScale * CVarEffectEnvMap.GetValueOnAnyThread());
+		if (S.EnvScale <= 0.f)
+		{
+			S.EnvMap.Reset();
+			S.EnvMask.Reset();
+		}
 		S.UVScroll = Shader.UVScroll;
 		if (Shader.HeldAlpha.IsSet())
 		{
@@ -1021,6 +1097,9 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 			P->ParticleSurfaces[m].Add(Surface);
 			WantTexture(Surface.Diffuse, ETextureRole::Color);
 			WantTexture(Surface.Palette, ETextureRole::Color);
+			WantTexture(Surface.Normal, ETextureRole::Normal);
+			WantTexture(Surface.EnvMap, ETextureRole::Cube);
+			WantTexture(Surface.EnvMask, ETextureRole::Linear);
 		}
 		for (const FNifShape& Shape : Parsed[m].Nif.Shapes)
 		{
@@ -1032,6 +1111,8 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 				WantTexture(Surface.Diffuse, ETextureRole::Color);
 				WantTexture(Surface.Palette, ETextureRole::Color);
 				WantTexture(Surface.Normal, ETextureRole::Normal);
+				WantTexture(Surface.EnvMap, ETextureRole::Cube);
+				WantTexture(Surface.EnvMask, ETextureRole::Linear);
 				continue;
 			}
 			if (Shape.Shader.bWater)
@@ -1214,19 +1295,46 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		}
 		FPreparedTexture& T = P.Textures[P.NextTexture];
 		MarkKnown(T.Path);
-		if (Textures.Contains(T.Path) || FailedTextures.Contains(T.Path))
+		if (Textures.Contains(T.Path) || CubeTextures.Contains(T.Path) || FailedTextures.Contains(T.Path))
 		{
 			continue;
 		}
 		static IConsoleVariable* MaxSizeVar = IConsoleManager::Get().RegisterConsoleVariable(TEXT("ce.Texture.MaxSize"), MaxTextureSize,
 			TEXT("Largest texture side kept (smaller mips are used above it); lower it on cards with little video memory. Applies to textures loaded from then on."));
 		const int32 MaxSize = FMath::Clamp(MaxSizeVar ? MaxSizeVar->GetInt() : MaxTextureSize, 256, 8192);
-		UTexture2D* Texture = T.Image.Mips.Num() > 0 ? CreateTexture(this, T.Image, T.Role, MaxSize, Stats.TextureBytes) : nullptr;
+		UTexture* Texture = nullptr;
+		if (T.Image.Mips.Num() > 0 && T.Role == ETextureRole::Cube)
+		{
+			// Cube maps are few (shared shine maps) and small: kept for the session.
+			if (UTextureCube* Cube = CreateCubeTexture(this, T.Image, MaxSize, Stats.TextureBytes))
+			{
+				CubeTextures.Add(T.Path, Cube);
+				Texture = Cube;
+			}
+			else if (T.Image.Faces != 6)
+			{
+				// A flat texture named as an environment map (the game's eye "cube map" is one): no shine, no complaint.
+				FailedTextures.Add(T.Path);
+				T.Image = FDdsImage();
+				continue;
+			}
+			else if (T.Error.IsEmpty())
+			{
+				T.Error = TEXT("unsupported cube map format");
+			}
+		}
+		else if (T.Image.Mips.Num() > 0)
+		{
+			if (UTexture2D* Flat = CreateTexture(this, T.Image, T.Role, MaxSize, Stats.TextureBytes))
+			{
+				Textures.Add(T.Path, Flat);
+				Touch(Flat);
+				Texture = Flat;
+			}
+		}
 		T.Image = FDdsImage(); // free the file bytes
 		if (Texture)
 		{
-			Textures.Add(T.Path, Texture);
-			Touch(Texture);
 			++Stats.Textures;
 		}
 		else
@@ -1285,8 +1393,10 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			const FString F = Filter->GetString();
 			if (!F.IsEmpty() && (Surface.Diffuse.Contains(F) || Surface.Normal.Contains(F)))
 			{
-				UE_LOG(LogCEWorld, Log, TEXT("Material%s: diffuse %s normal %s (loaded %d, normal %d)"), Surface.bEffect ? TEXT(" (effect)") : TEXT(""), *Surface.Diffuse, *Surface.Normal,
-					FindTexture(Surface.Diffuse) ? 1 : 0, FindTexture(Surface.Normal) ? 1 : 0);
+				UE_LOG(LogCEWorld, Log, TEXT("Material%s: diffuse %s normal %s (loaded %d, normal %d)%s"), Surface.bEffect ? TEXT(" (effect)") : TEXT(""), *Surface.Diffuse, *Surface.Normal,
+					FindTexture(Surface.Diffuse) ? 1 : 0, FindTexture(Surface.Normal) ? 1 : 0,
+					Surface.EnvScale > 0.f ? *FString::Printf(TEXT(" env %s x%g (cube %d) mask %s"), *Surface.EnvMap, Surface.EnvScale,
+						CubeTextures.Contains(Surface.EnvMap) ? 1 : 0, *Surface.EnvMask) : TEXT(""));
 			}
 		}
 		if (IsSoftGround(Surface.Diffuse)) Mid->SetScalarParameterValue(TEXT("SoftGround"), 1.f);
@@ -1353,6 +1463,16 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		if (Surface.bEffect)
 		{
 			if (UTexture2D* T = FindTexture(Surface.Palette)) Mid->SetTextureParameterValue(TEXT("Palette"), T);
+			if (const TObjectPtr<UTextureCube>* Cube = Surface.EnvScale > 0.f ? CubeTextures.Find(Surface.EnvMap) : nullptr)
+			{
+				Mid->SetTextureParameterValue(TEXT("EnvMap"), Cube->Get());
+				Mid->SetScalarParameterValue(TEXT("EnvScale"), Surface.EnvScale);
+				if (UTexture2D* T = FindTexture(Surface.EnvMask))
+				{
+					Mid->SetTextureParameterValue(TEXT("EnvMask"), T);
+					Mid->SetScalarParameterValue(TEXT("EnvMasked"), 1.f);
+				}
+			}
 			Mid->SetVectorParameterValue(TEXT("EffectColor"), Surface.Color);
 			Mid->SetScalarParameterValue(TEXT("LightingInfluence"), Surface.LightingInfluence);
 			Mid->SetScalarParameterValue(TEXT("SoftDepth"), float(Surface.SoftDepth * CEWorld::UnitsToCm));
@@ -1360,7 +1480,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			Mid->SetVectorParameterValue(TEXT("EffectFlags"), FLinearColor(Surface.bPaletteColor, Surface.bPaletteAlpha, Surface.bFalloff,
 				CVarEffectBrightness.GetValueOnGameThread()));
 			const int32 Debug = CVarDebugEffects.GetValueOnGameThread();
-			Mid->SetVectorParameterValue(TEXT("EffectDebug"), FLinearColor((Debug & 1) ? 1.f : 0.f, (Debug & 2) ? 1.f : 0.f, 0.f,
+			Mid->SetVectorParameterValue(TEXT("EffectDebug"), FLinearColor((Debug & 1) ? 1.f : 0.f, (Debug & 2) ? 1.f : 0.f, (Debug & 16) ? 1.f : 0.f,
 				(Debug & 8) ? 2.f : (Debug & 4) ? 1.f : 0.f));
 		}
 		if (!bIncomplete) Materials.Add(Key, Mid);

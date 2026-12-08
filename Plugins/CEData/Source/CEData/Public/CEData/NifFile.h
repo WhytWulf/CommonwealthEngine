@@ -29,6 +29,7 @@ struct CEDATA_API FNifShader
 	static constexpr uint32 Flags1PaletteColor = 0x00000010;
 	static constexpr uint32 Flags1PaletteAlpha = 0x00000020;
 	static constexpr uint32 Flags1Falloff = 0x00000040;
+	static constexpr uint32 Flags1EnvironmentMapping = 0x00000080;
 	static constexpr uint32 Flags1SoftEffect = 0x40000000;
 	static constexpr uint32 Flags2EffectLighting = 0x40000000;
 	/** Lighting shader: the surface gives off its emissive colour; with Flags2GlowMap, times the glow map (texture slot 2). */
@@ -57,6 +58,10 @@ struct CEDATA_API FNifShader
 	FString EffectPalette;
 	/** An effect shader's normal map (tangent space; "textures/..."), empty if unset. */
 	FString EffectNormal;
+	/** An effect shader's environment map (cube map), its mask and strength; drawn with Flags1EnvironmentMapping. */
+	FString EffectEnvMap;
+	FString EffectEnvMask;
+	float EffectEnvScale = 1.f;
 	FLinearColor EffectColor = FLinearColor::White;
 	float EffectColorScale = 1.f;
 	float FalloffStartAngle = 1.f;
