@@ -634,20 +634,35 @@ void FCEFrontEnd::Tick(float DeltaSeconds)
 	if (Screen == EScreen::MainMenu && !bMenuMovieTried && GetData())
 	{
 		bMenuMovieTried = true;
-		const FString Path = VideoPath(TEXT("MainMenuLoop.bk2"));
+		// Random Main Menu (RandomMainMenu.dll): one of the game's loop and the mods' MainMenuLoop_<name>.bk2 at
+		// random, with its own mus_maintheme_<name>.xwm if there is one (the game's theme if not).
+		FString Video = TEXT("MainMenuLoop.bk2"), Theme = TEXT("music/special/mus_maintheme.xwm");
+		if (GetData()->HasF4sePlugin(TEXT("RandomMainMenu.dll")))
+		{
+			TArray<FString> Names = { FString() };
+			for (const FString& Found : GetData()->GetVfs().FindPaths(TEXT("video/mainmenuloop_"), TEXT(".bk2")))
+			{
+				Names.Add(FPaths::GetBaseFilename(Found).Mid(13)); // after "mainmenuloop_"
+			}
+			const FString& Name = Names[FMath::RandRange(0, Names.Num() - 1)];
+			if (!Name.IsEmpty())
+			{
+				Video = FString::Printf(TEXT("MainMenuLoop_%s.bk2"), *Name);
+				const FString Paired = FString::Printf(TEXT("music/special/mus_maintheme_%s.xwm"), *Name.ToLower());
+				FDataVfs::FLocation Where;
+				if (GetData()->GetVfs().Locate(Paired, Where)) Theme = Paired;
+			}
+			UE_LOG(LogCommonwealth, Log, TEXT("Random Main Menu: %s of %d, %s"), *Video, Names.Num(), *Theme);
+		}
+		const FString Path = VideoPath(Video);
 		if (UCEMovie* Loop = Path.IsEmpty() ? nullptr : UCEMovie::Play(Path, true))
 		{
 			MenuMovie = Loop;
 			if (MenuBackdrop) MenuBackdrop->SetContent(Loop->MakeWidget());
 		}
-		// The title music: the game's main theme, or, where mods add numbered ones (mus_maintheme_1.xwm ..., as
-		// Random Main Menu plays them), one of those at random.
 		UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get());
 		if (Audio && !MenuMusic)
 		{
-			TArray<FString> Themes = GetData()->GetVfs().FindPaths(TEXT("music/special/mus_maintheme_"), TEXT(".xwm"));
-			if (Themes.IsEmpty()) Themes.Add(TEXT("music/special/mus_maintheme.xwm"));
-			const FString& Theme = Themes[FMath::RandRange(0, Themes.Num() - 1)];
 			MenuMusic = Audio->PlayFile(Theme, true, nullptr, 1.f, 0.f, 0.f, nullptr, TEXT("Music"));
 			UE_LOG(LogCommonwealth, Log, TEXT("Main menu music: %s%s"), *Theme, MenuMusic ? TEXT("") : TEXT(" (not found)"));
 		}

@@ -156,8 +156,12 @@ static TAutoConsoleVariable<int32> CVarTestAutoDialogue(TEXT("ce.Test.AutoDialog
 			{
 				const FCEFrontEnd* Menus = Owner->GetFrontEnd();
 				if (Menus && Menus->GetScreen() != FCEFrontEnd::EScreen::None) return false;
-				if (Event.GetKey() == EKeys::F5) Owner->save(TEXT("Quicksave"));
-				else Owner->load(TEXT("Quicksave"));
+				// Quick User Saves (QuickUserSaves.dll): a quicksave is a new user save, a quickload the newest save.
+				const UCEScriptSubsystem* Saves = Owner->GetWorld() ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+				const TSharedPtr<const FCEGameData> SaveData = Saves ? Saves->GameData() : nullptr;
+				const bool bUserSaves = SaveData && SaveData->HasF4sePlugin(TEXT("QuickUserSaves.dll"));
+				if (Event.GetKey() == EKeys::F5) Owner->save(bUserSaves ? FString() : FString(TEXT("Quicksave")));
+				else Owner->load(bUserSaves ? FString() : FString(TEXT("Quicksave")));
 				return true;
 			}
 			// Photo Mode: Esc leaves it (Tab does nothing).
