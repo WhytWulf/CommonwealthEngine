@@ -87,6 +87,21 @@ struct FCEPlayingShader
 	float EndTime = -1.f;
 };
 
+/** One bone's offset from skeletal adjustments (SAF): on top of the animation, as body shape offsets are. */
+USTRUCT()
+struct FCEBoneAdjustment
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	FName Bone;
+	UPROPERTY()
+	FVector3f Move = FVector3f::ZeroVector;
+	UPROPERTY()
+	FQuat4f Turn = FQuat4f::Identity;
+	UPROPERTY()
+	FVector3f Scale = FVector3f::OneVector;
+};
+
 /** A character's part in a NAF scene (CENafScenes.h): a clip played in step with the scene's other actors, in place. */
 USTRUCT()
 struct FCENafPart
@@ -653,6 +668,11 @@ private:
 
 	UPROPERTY(ReplicatedUsing = OnRep_NoClip)
 	bool bNoClip = false;
+
+	/** Skeletal adjustments scripts put on this actor (SAF natives), from the host's script state. */
+	UPROPERTY(ReplicatedUsing = OnRep_BoneAdjustments)
+	TArray<FCEBoneAdjustment> BoneAdjustments;
+	int32 BoneAdjustmentRevision = 0;
 
 	/**
 	 * Players: the Pip-Boy isn't on the arm (the prologue, before it's taken from the vault's floor). The animations
@@ -1837,6 +1857,10 @@ private:
 
 	UFUNCTION()
 	void OnRep_NoClip() { ApplyNoClip(); }
+	UFUNCTION()
+	void OnRep_BoneAdjustments() { ApplyBoneAdjustments(); }
+	/** BoneAdjustments onto the body's rigs (third person and the owner's own body). */
+	void ApplyBoneAdjustments();
 	UFUNCTION()
 	void OnRep_Pipboy() { ShowPipboy(); }
 	void ApplyNoClip();

@@ -14,6 +14,7 @@
 #include "GameFramework/PlayerController.h"
 #include "CEPlayerController.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CESkeletalAdjustments.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEExteriorActor.h"
 #include "EngineUtils.h"
@@ -252,6 +253,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACECharacter, bNoClip);
+	DOREPLIFETIME(ACECharacter, BoneAdjustments);
 	DOREPLIFETIME(ACECharacter, SpeedMultValue);
 	DOREPLIFETIME(ACECharacter, Dismembered);
 	DOREPLIFETIME_CONDITION(ACECharacter, ItemNames, COND_OwnerOnly);
@@ -348,6 +350,24 @@ void ACECharacter::Tick(float DeltaSeconds)
 		const FCEHeelOverride* Heel = Scripts ? Scripts->FindHeelOverride(GetScriptReference()) : nullptr;
 		HeelScriptHeight = Heel ? Heel->Height : -1.f;
 		bHeelStopped = Heel && Heel->bStopped;
+	}
+	// Skeletal adjustments scripts made for this actor (SAF), when they change.
+	if (HasAuthority())
+	{
+		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		const FCESafActor* Saf = Scripts ? Scripts->FindSafActor(GetScriptReference()) : nullptr;
+		const int32 Revision = Saf ? Saf->Revision : 0;
+		if (Revision != BoneAdjustmentRevision)
+		{
+			BoneAdjustmentRevision = Revision;
+			BoneAdjustments.Reset();
+			for (const TPair<FName, FTransform3f>& Offset : Saf->BoneOffsets())
+			{
+				BoneAdjustments.Add({ Offset.Key, Offset.Value.GetTranslation(), Offset.Value.GetRotation(), Offset.Value.GetScale3D() });
+			}
+			UE_LOG(LogCEWorld, Log, TEXT("Body %s: %d skeletal adjustments (%d bone offsets)"), *GetName(), Saf->Adjustments.Num(), BoneAdjustments.Num());
+			ApplyBoneAdjustments();
+		}
 	}
 	UpdateWater();
 	UpdateSnow(DeltaSeconds);
@@ -2927,6 +2947,7 @@ void ACECharacter::BuildBody()
 		}
 		Anim->SetBoneOffsets(MoveTemp(Offsets));
 	}
+	ApplyBoneAdjustments();
 	TArray<USkeletalMeshComponent*> HairParts;
 	for (int32 i = 0; i < Look.Head.Num(); ++i)
 	{
@@ -3017,6 +3038,16 @@ void ACECharacter::BuildBody()
 		Appearance.Worn.Num(), BodyParts.Num(), *Look.Skeleton);
 }
 
+
+void ACECharacter::ApplyBoneAdjustments()
+{
+	TArray<TPair<FName, FTransform3f>> Offsets;
+	for (const FCEBoneAdjustment& A : BoneAdjustments) Offsets.Emplace(A.Bone, FTransform3f(A.Turn, A.Move, A.Scale));
+	for (USkeletalMeshComponent* Leader : { GetMesh(), OwnerBodyParts.Num() ? OwnerBodyParts[0].Get() : nullptr })
+	{
+		if (UCEAnimInstance* Anim = Leader ? Cast<UCEAnimInstance>(Leader->GetAnimInstance()) : nullptr) Anim->SetAdjustments(Offsets);
+	}
+}
 
 void ACECharacter::BuildFirstPersonBody(const FCEActorLook& Look, UCEAssetCache& Cache, const TArray<TPair<FName, FTransform3f>>& BodyOffsets)
 {
@@ -3170,6 +3201,7 @@ void ACECharacter::BuildFirstPersonBody(const FCEActorLook& Look, UCEAssetCache&
 		Offsets.Emplace(FName(TEXT("RArm_UpperArm")), Folded);
 		Anim->SetBoneOffsets(MoveTemp(Offsets));
 	}
+	ApplyBoneAdjustments();
 	UE_LOG(LogCEWorld, Log, TEXT("Body %s: first person %d models on %s (%s), owner's body copy %d parts"), *GetName(), FirstPersonParts.Num(), *FirstPersonMeshSkeleton,
 		*FString::Join(Look.FirstPersonBody, TEXT(", ")), OwnerBodyParts.Num());
 }

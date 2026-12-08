@@ -130,6 +130,13 @@ private:
 	uint32 SeenCarryRequest = 0;
 	/** Body shape and face sculpt (see UCEAnimInstance::SetBoneOffsets), mapped to compact bones for the skeleton it was built for. */
 	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;
+	TArray<TPair<FName, FTransform3f>> BodyOffsets, AdjustmentOffsets;
+	void CombineOffsets()
+	{
+		TArray<TPair<FName, FTransform3f>> All = BodyOffsets;
+		All.Append(AdjustmentOffsets);
+		BoneScales = MakeShared<const TArray<TPair<FName, FTransform3f>>>(MoveTemp(All));
+	}
 	TSharedPtr<const FCELookAtPose> LookAt;
 	void ApplyLookAt(FPoseContext& Output) const;
 	/** Left-hand IK (the graph's LeftHandIKOn): the left arm bent so the hand is on the weapon's WeaponIKTargetL. */
@@ -194,7 +201,9 @@ public:
 	 * Body shape and face sculpt, applied to these bones' local transforms after animating: translation added (parent
 	 * space), rotation applied on top, scale multiplied. A bone listed twice gets both. Empty: none.
 	 */
-	void SetBoneOffsets(TArray<TPair<FName, FTransform3f>> Offsets) { BoneScales = MakeShared<const TArray<TPair<FName, FTransform3f>>>(MoveTemp(Offsets)); }
+	void SetBoneOffsets(TArray<TPair<FName, FTransform3f>> Offsets) { BodyOffsets = MoveTemp(Offsets); CombineOffsets(); }
+	/** Skeleton adjustments (SAF, CESkeletalAdjustments.h): more offsets of the same kind, after the body's. */
+	void SetAdjustments(TArray<TPair<FName, FTransform3f>> Offsets) { AdjustmentOffsets = MoveTemp(Offsets); CombineOffsets(); }
 	/** Head, spine and eyes turned towards a point after animating (null: none). */
 	void SetLookAt(TSharedPtr<const FCELookAtPose> Pose) { LookAt = MoveTemp(Pose); }
 	/** How far (0-1) the left hand is pulled onto the held weapon's grip (its WeaponIKTargetL bone). */
@@ -231,6 +240,13 @@ private:
 	TSharedPtr<const FCEBehaviorPose> BehaviorPose;
 	TSharedPtr<const TArray<FName>> BehaviorBones;
 	TSharedPtr<const TArray<TPair<FName, FTransform3f>>> BoneScales;
+	TArray<TPair<FName, FTransform3f>> BodyOffsets, AdjustmentOffsets;
+	void CombineOffsets()
+	{
+		TArray<TPair<FName, FTransform3f>> All = BodyOffsets;
+		All.Append(AdjustmentOffsets);
+		BoneScales = MakeShared<const TArray<TPair<FName, FTransform3f>>>(MoveTemp(All));
+	}
 	TSharedPtr<const FCELookAtPose> LookAt;
 	TSharedPtr<const TArray<TPair<FName, FQuat>>> BoneRotations;
 	TSharedPtr<const FCESpringBoneSet> Springs;

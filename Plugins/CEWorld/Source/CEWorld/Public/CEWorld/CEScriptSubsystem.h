@@ -301,6 +301,13 @@ public:
 	TFunction<bool(const FFormKey& Reference)> IsSwimming;
 	/** Scripts' high heels changes for an actor (HHS natives), null for none. */
 	const FCEHeelOverride* FindHeelOverride(const FFormKey& Reference) const;
+	/** SAF's skeletal adjustments on an actor (CESafNatives.cpp), null if none were ever made for it. */
+	const struct FCESafActor* FindSafActor(const FFormKey& Reference) const;
+	/**
+	 * The console's cgf: "Script.Function" and its arguments (player, Plugin.esp:XXXXXX references, numbers, true/false,
+	 * "quoted" strings), the result logged.
+	 */
+	FString RunConsoleFunction(const FString& Line);
 	/**
 	 * Set by the game module for references it runs as characters (players, NPCs): their inventory (Count < 0
 	 * removes; returns false if Reference isn't one), how many of an item they carry (-1: not a character), where
@@ -1052,6 +1059,10 @@ private:
 	void RegisterChsNatives();
 	/** Custom Magazine Gacha Shop's minigame natives (AddUniqueManga.dll): CEGachaNatives.cpp. */
 	void RegisterGachaNatives();
+	/** SAF's natives (SAF.dll; the Screen Archer Menu's skeletal adjustments); see CESafNatives.cpp. */
+	void RegisterSafNatives();
+	bool LoadSafFile(const FString& Name, const TCHAR* Folder, FString& OutName, TArray<TPair<FString, struct FCESafTransform>>& OutNodes) const;
+	int32 AddSafAdjustment(const FFormKey& Reference, struct FCESafAdjustment Adjustment);
 	struct FCEModMenuState& ModMenuState();
 	TSharedPtr<struct FCEModMenuState> ModMenus;
 	void RegisterMagicNatives();

@@ -120,6 +120,15 @@ bool ACEPlayerController::ProcessConsoleExec(const TCHAR* Cmd, FOutputDevice& Ar
 		renameref(Name);
 		return true;
 	}
+	if (FParse::Command(&Rest, TEXT("cgf")))
+	{
+		// A script's global function, as the game's console has it: cgf "Script.Function" args... (host only).
+		UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		const FString Message = !HasAuthority() || !Scripts ? FString(TEXT("Only the host runs scripts.")) : Scripts->RunConsoleFunction(FString(Rest).TrimStartAndEnd());
+		ClientNotification(Message);
+		UE_LOG(LogCommonwealth, Log, TEXT("cgf: %s"), *Message);
+		return true;
+	}
 	return Super::ProcessConsoleExec(Cmd, Ar, Executor);
 }
 

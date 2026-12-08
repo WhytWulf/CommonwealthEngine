@@ -676,6 +676,49 @@ void UCEScriptSubsystem::CallGlobalFunction(const FString& Script, const FString
 	VM->Call(nullptr, FName(*Function), MoveTemp(Args), FName(*Script));
 }
 
+FString UCEScriptSubsystem::RunConsoleFunction(const FString& Line)
+{
+	// Words, "quoted" ones whole.
+	TArray<FString> Words;
+	FString Word;
+	bool bQuoted = false, bHad = false;
+	for (const TCHAR Ch : Line)
+	{
+		if (Ch == TEXT('"')) { bQuoted = !bQuoted; bHad = true; continue; }
+		if (!bQuoted && FChar::IsWhitespace(Ch))
+		{
+			if (bHad || !Word.IsEmpty()) Words.Add(Word);
+			Word.Reset();
+			bHad = false;
+			continue;
+		}
+		Word.AppendChar(Ch);
+	}
+	if (bHad || !Word.IsEmpty()) Words.Add(Word);
+	FString Script, Function;
+	if (Words.IsEmpty() || !Words[0].Split(TEXT("."), &Script, &Function)) return TEXT("cgf Script.Function args...");
+	if (!EnsureVM()) return TEXT("Scripts aren't running.");
+	const FScriptClass* Class = VM->GetClass(FName(*Script));
+	if (!Class || !Class->FindFunction(FName(*Function), NAME_None)) return FString::Printf(TEXT("No global function %s.%s"), *Script, *Function);
+	TArray<FScriptValue> Args;
+	for (int32 i = 1; i < Words.Num(); ++i)
+	{
+		const FString& W = Words[i];
+		const FFormKey Form = W.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? PlayerReference() : W.Contains(TEXT(":")) ? CEData::ParseFormKey(W) : FFormKey();
+		if (!Form.IsNull()) Args.Add(FormValue(Form, TEXT("ObjectReference")));
+		else if (W.Equals(TEXT("true"), ESearchCase::IgnoreCase) || W.Equals(TEXT("false"), ESearchCase::IgnoreCase)) Args.Add(FScriptValue::MakeBool(W.Equals(TEXT("true"), ESearchCase::IgnoreCase)));
+		else if (W.IsNumeric() && !W.Contains(TEXT("."))) Args.Add(FScriptValue::MakeInt(FCString::Atoi(*W)));
+		else if (W.IsNumeric()) Args.Add(FScriptValue::MakeFloat(FCString::Atof(*W)));
+		else Args.Add(FScriptValue::MakeString(W));
+	}
+	const FString Name = Script + TEXT(".") + Function;
+	VM->Call(nullptr, FName(*Function), MoveTemp(Args), FName(*Script), [Name](const FScriptValue& Result)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("cgf %s -> %s"), *Name, *Result.AsString());
+	});
+	return FString::Printf(TEXT("Called %s"), *Name);
+}
+
 bool UCEScriptSubsystem::CallFormFunction(uint32 FormId, const FString& Script, const FString& Function, TArray<FScriptValue> Args)
 {
 	const TSharedPtr<const FCEGameData> Data = GameData();

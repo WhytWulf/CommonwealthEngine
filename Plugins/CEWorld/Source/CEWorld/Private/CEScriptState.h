@@ -11,6 +11,7 @@
 #include "CEWorld/CEQuests.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CESkeletalAdjustments.h"
 
 class FCEGameData;
 
@@ -220,6 +221,9 @@ struct FCEScriptState
 	TArray<FExternalListener> ExternalListeners;
 	/** HHS natives' changes to actors' high heels (CEHighHeelsNatives.cpp). */
 	TMap<FFormKey, FCEHeelOverride> HeelOverrides;
+	/** SAF natives' skeletal adjustments, per actor (CESafNatives.cpp); handles count up over every actor. */
+	TMap<FFormKey, FCESafActor> SafActors;
+	int32 SafNextHandle = 1;
 	/** Settlements: what was built (reference -> its workbench) and references of the world scrapped. */
 	TMap<FFormKey, FFormKey> WorkshopPlaced;
 	/** Dropped items lying in the world (among WorkshopPlaced, no workbench): how many each is. */
