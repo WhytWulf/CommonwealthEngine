@@ -2770,6 +2770,21 @@ void ACEPlayerController::attachmod(const FString& Mod)
 		UE_LOG(LogCommonwealth, Warning, TEXT("attachmod: no object mod %s"), *Mod);
 		return;
 	}
+	// Apparel mods: on the worn item they fit (one with a keyword the mod targets), host only.
+	if (Info.FormType == CEData::MakeTag("ARMO"))
+	{
+		UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		for (const FCEFormRef& Worn : Body->GetAppearance().Worn)
+		{
+			FItemRecordInfo Item;
+			if (!CEWorld::ReadItem(*Data, Worn.ToKey(), Item) || !Item.Keywords.ContainsByPredicate([&](const FFormKey& K) { return Info.TargetKeywords.Contains(K); })) continue;
+			const bool bDone = Scripts && Scripts->CarriedItemMod && Scripts->CarriedItemMod(Body->GetScriptReference(), Worn.ToKey(), Form, true);
+			UE_LOG(LogCommonwealth, Log, TEXT("attachmod: %s (%s) on worn %s: %s"), *Info.EditorId, *Form.ToString(), *Worn.ToKey().ToString(), bDone ? TEXT("fitted") : TEXT("not fitted"));
+			return;
+		}
+		UE_LOG(LogCommonwealth, Warning, TEXT("attachmod: nothing worn takes %s"), *Info.EditorId);
+		return;
+	}
 	UE_LOG(LogCommonwealth, Log, TEXT("attachmod: %s (%s) on %s"), *Info.EditorId, *Form.ToString(), *Body->GetEquippedWeapon().ToString());
 	Body->ServerAttachWeaponMod(FCEFormRef(Form));
 }

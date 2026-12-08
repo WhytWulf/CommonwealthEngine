@@ -100,6 +100,8 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		if (Keyword.IsNull()) return false;
 		if (const TSet<FFormKey>* Removed = State->KeywordsRemoved.Find(Reference); Removed && Removed->Contains(Keyword)) return false;
 		if (const TSet<FFormKey>* Added = State->KeywordsAdded.Find(Reference); Added && Added->Contains(Keyword)) return true;
+		// Carried as itself: as its holder has it, mods and all.
+		if (const FFormKey* Holder = State->InContainer.Find(Reference); Holder && CarriedItemKeywords && CarriedItemKeywords(*Holder, BaseOf(Reference)).Contains(Keyword)) return true;
 		for (const FFormKey& Form : { Reference, BaseOf(Reference) })
 		{
 			// Keywords scripts put on (or took off) the base form itself (LL_FourPlay.AddKeywordToForm).
@@ -773,7 +775,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	});
 	V.RegisterNative(Actor, TEXT("SetEssential"), [this, Self, Bool](FNativeCall& C) { if (Bool(C, 0, true)) State->Essential.Add(Self(C)); else State->Essential.Remove(Self(C)); });
 	V.RegisterNative(Actor, TEXT("SetProtected"), [this, Self, Bool](FNativeCall& C) { if (Bool(C, 0, true)) State->Protected.Add(Self(C)); else State->Protected.Remove(Self(C)); });
-	V.RegisterNative(Actor, TEXT("WornHasKeyword"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
+	V.RegisterNative(Actor, TEXT("WornHasKeyword"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(ActorWornHasKeyword && ActorWornHasKeyword(Self(C), ArgForm(C, 0))); });
 
 	// ---------------------------------------------------------------- inventory event filters (per script)
 	auto FilterKey = [](const FNativeCall& C)
@@ -1030,7 +1032,14 @@ bool UCEScriptSubsystem::DropHeldReference(const FFormKey& Holder, const FFormKe
 
 void UCEScriptSubsystem::EquipHeldReference(const FFormKey& Holder, const FFormKey& Base, bool bEquip)
 {
-	const FFormKey Held = HeldReferenceOf(Holder, Base);
+	FFormKey Held = HeldReferenceOf(Holder, Base);
+	FRecordData R;
+	if (Held.IsNull() && bEquip && ReadRecord(Base, R) && R.Has(Tag("VMAD")) && (R.Type == Tag("ARMO") || R.Type == Tag("WEAP")))
+	{
+		Held = CreateReference(Base, FFormKey());
+		State->InContainer.Add(Held, Holder);
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s's %s carried as itself (%s) for its scripts"), *Holder.ToString(), *Base.ToString(), *Held.ToString());
+	}
 	if (Held.IsNull()) return;
 	SendRefEvent(Held, bEquip ? FName(TEXT("OnEquipped")) : FName(TEXT("OnUnequipped")), { FormValue(Holder, TEXT("Actor")) });
 }

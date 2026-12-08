@@ -393,6 +393,7 @@ bool CEData::DecodeMagicEffect(const FRecordData& R, FMagicEffectInfo& Out)
 	Out.HitShader = R.GetFormKey(D, 32);
 	R.Read(D, 60, Out.SecondValueWeight);
 	R.Read(D, 64, Out.Archetype);
+	Out.ImageSpaceModifier = R.GetFormKey(D, 132);
 	Out.Perk = R.GetFormKey(D, 136);
 	Out.ActorValue = R.GetFormKey(D, 68);
 	Out.Projectile = R.GetFormKey(D, 72);

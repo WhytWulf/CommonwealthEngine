@@ -188,6 +188,8 @@ struct CEDATA_API FMagicEffectInfo
 	uint32 Flags = 0;
 	uint32 Archetype = 0;
 	FFormKey ResistValue, ActorValue, SecondActorValue, HitShader, Projectile, Explosion, AssociatedItem;
+	/** What it does to the view of the one it's on (DATA's image space modifier: a chem's haze, night vision). */
+	FFormKey ImageSpaceModifier;
 	/** The perk it gives whoever has it (DATA: equipped legendaries' and armour piercing's effects). */
 	FFormKey Perk;
 	float SecondValueWeight = 0.f;

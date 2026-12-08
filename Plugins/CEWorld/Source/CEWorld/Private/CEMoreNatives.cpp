@@ -331,9 +331,21 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 
 	// Object mods on placed references (a weapon left on a table with a scope): kept for scripts that ask; the
 	// reference's model doesn't show them yet.
-	V.RegisterNative(Ref, TEXT("AttachMod"), [this, Self](FNativeCall& C) { if (!ArgForm(C, 0).IsNull()) State->ReferenceMods.FindOrAdd(Self(C)).AddUnique(ArgForm(C, 0)); C.Result = SV::MakeBool(true); });
-	V.RegisterNative(Ref, TEXT("RemoveMod"), [this, Self](FNativeCall& C)
+	// A carried item's: fitted on what its holder has.
+	auto CarriedMod = [this](const FFormKey& Item, const FFormKey& Mod, bool bAttach)
 	{
+		const FFormKey* Holder = State->InContainer.Find(Item);
+		return Holder && !Mod.IsNull() && CarriedItemMod && CarriedItemMod(*Holder, ReferenceBase(Item), Mod, bAttach);
+	};
+	V.RegisterNative(Ref, TEXT("AttachMod"), [this, Self, CarriedMod](FNativeCall& C)
+	{
+		if (!ArgForm(C, 0).IsNull()) State->ReferenceMods.FindOrAdd(Self(C)).AddUnique(ArgForm(C, 0));
+		CarriedMod(Self(C), ArgForm(C, 0), true);
+		C.Result = SV::MakeBool(true);
+	});
+	V.RegisterNative(Ref, TEXT("RemoveMod"), [this, Self, CarriedMod](FNativeCall& C)
+	{
+		if (CarriedMod(Self(C), ArgForm(C, 0), false)) { if (TArray<FFormKey>* M = State->ReferenceMods.Find(Self(C))) M->Remove(ArgForm(C, 0)); C.Result = SV::MakeBool(true); return; }
 		TArray<FFormKey>* Mods = State->ReferenceMods.Find(Self(C));
 		C.Result = SV::MakeBool(Mods && Mods->Remove(ArgForm(C, 0)) > 0);
 	});

@@ -317,6 +317,13 @@ public:
 	/** SAF's skeletal adjustments on an actor (CESafNatives.cpp), null if none were ever made for it. */
 	const struct FCESafActor* FindSafActor(const FFormKey& Reference) const;
 	/** Edits scripts made to what Holder holds of Weapon (InstanceData), or null; Revision changes with any edit. */
+	/** Image space modifiers on the view now (scripts' ImageSpaceModifier.Apply, the player's magic effects, a scope),
+	 *  applied over the weather's or cell's image space. */
+	void ApplyImageSpaceModifiers(struct FImageSpace& Space);
+	bool HasImageSpaceModifiers() const { return ImageSpaceModifiers.Num() > 0; }
+	/** Puts on (null: takes off) the image space modifier a source shows, one per source ("scope", a magic effect, a
+	 *  script's IMAD), fading in or out over FadeSeconds. */
+	void SetImageSpaceModifier(FName Source, const FFormKey& Imad, float Strength = 1.f, float FadeSeconds = 0.f);
 	const FCEWeaponEdit* FindWeaponEdit(const FFormKey& Holder, const FFormKey& Weapon) const;
 	int32 GetWeaponEditRevision() const;
 	/**
@@ -655,7 +662,8 @@ public:
 	/** Holder dropped one of Base from their inventory: a reference of it they carry goes down as itself (its scripts
 	 *  hear it leave: OnContainerChanged). False if they carry none (the item drops as a new one). */
 	bool DropHeldReference(const FFormKey& Holder, const FFormKey& Base);
-	/** Holder equipped (or took off) Base: a reference of it they carry hears it (OnEquipped / OnUnequipped). */
+	/** Holder equipped (or took off) Base: a reference of it they carry hears it (OnEquipped / OnUnequipped). A scripted
+	 *  item carried as a plain item becomes one first (in the game every scripted item in a pack runs its scripts). */
 	void EquipHeldReference(const FFormKey& Holder, const FFormKey& Base, bool bEquip);
 
 	/** Set by the game module: takes the players through a load door (to TeleportDoor's cell, at Arrival). */
@@ -835,6 +843,13 @@ public:
 	TFunction<FFormKey(const FFormKey& Actor, FName Query)> ActorForm;
 	/** The player's favourites (FavoritesManager.GetFavorites). */
 	TFunction<TArray<FFormKey>()> PlayerFavorites;
+	/** Whether what an actor wears or wields has Keyword, its mods' keywords included (Actor.WornHasKeyword). */
+	TFunction<bool(const FFormKey& Actor, const FFormKey& Keyword)> ActorWornHasKeyword;
+	/** Keywords of an item someone carries, its mods' included (that item's own HasKeyword, when it's carried as itself). */
+	TFunction<TArray<FFormKey>(const FFormKey& Holder, const FFormKey& Item)> CarriedItemKeywords;
+	/** Fits (or takes off) an object mod on an item someone carries, in place of the one at its attach point (the
+	 *  item's own AttachMod / RemoveMod); false if Holder isn't someone who carries things. */
+	TFunction<bool(const FFormKey& Holder, const FFormKey& Item, const FFormKey& Mod, bool bAttach)> CarriedItemMod;
 	/** An actor's equipped weapon as it is (record, fitted mods, script edits); false if none (InstanceData). */
 	TFunction<bool(const FFormKey& Actor, FFormKey& Weapon, struct FItemRecordInfo& Out)> HeldWeaponInfo;
 	/** Set by the game module: scripts tell a character ("DrawWeapon", "UnequipAll", "SetOutfit" Arg outfit). */
@@ -1102,9 +1117,29 @@ private:
 		/** Lasts until dispelled (an ability). */
 		bool bConstant = false;
 		bool bFire = false;
+		/** Its image space modifier, shown while it's on the player. */
+		FFormKey ImageSpaceModifier;
+		/** Its hit shader (a glow on the one it's on, while it lasts), and a cloak's spell and when it next casts it. */
+		FFormKey HitShader, CloakSpell;
+		float CloakIn = 0.f;
 		TSharedPtr<CEScript::FScriptGameObject> Object;
 	};
 	TArray<FActiveEffect> ActiveEffects;
+	struct FActiveImageSpaceModifier
+	{
+		FName Source;
+		FFormKey Form;
+		double Start = 0.0;
+		float Strength = 1.f, FadeIn = 0.f;
+		/** Taking off: when it began fading out, and over how long (negative: not going). */
+		double FadeOutStart = -1.0;
+		float FadeOut = 0.f;
+	};
+	TArray<FActiveImageSpaceModifier> ImageSpaceModifiers;
+	TMap<FFormKey, TSharedPtr<const struct FImageSpaceModifier>> ImageSpaceModifierRecords;
+	const struct FImageSpaceModifier* ImageSpaceModifierRecord(const FFormKey& Form);
+	/** The modifier ApplyCrossFade last put on (RemoveCrossFade takes it off). */
+	FFormKey CrossFadeModifier;
 	int32 NextEffectId = 1;
 	/** Health effects change, gathered (target, caster) and given to the game twice a second (not every frame). */
 	TMap<TPair<FFormKey, FFormKey>, float> PendingHealth;

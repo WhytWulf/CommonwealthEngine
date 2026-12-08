@@ -5,6 +5,13 @@
 #include "CEScriptState.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorldLog.h"
+#include "CEData/RecordData.h"
+#include "CEData/RenderRecords.h"
+#include "Engine/World.h"
+#include "CEWorld/CEGameData.h"
+
+static TAutoConsoleVariable<bool> CVarEnbPatches(TEXT("ce.Render.EnbPatches"), false,
+	TEXT("Use ENB patches' image space modifiers (they leave the look to an ENB, which isn't run here: night vision showed nothing)."));
 
 using namespace CEScript;
 
@@ -197,13 +204,113 @@ void UCEScriptSubsystem::RegisterPlayerNatives()
 		if (TMap<FFormKey, double>* On = EffectShaders.Find(Reference)) On->Remove(Effect);
 		if (PlayEffectShader && !Reference.IsNull()) PlayEffectShader(Reference, Effect, 0.f);
 	});
-	// Image space modifiers (blinding light, blur): not drawn yet; known so scripts using them run on.
+	// Image space modifiers (night vision, flashes, fades to black): over the view (ApplyImageSpaceModifiers).
 	const FName Ism(TEXT("ImageSpaceModifier"));
-	for (const TCHAR* Name : { TEXT("Apply"), TEXT("ApplyCrossFade"), TEXT("PopTo"), TEXT("Remove") })
+	auto Source = [](const FFormKey& Imad) { return FName(*(TEXT("script:") + Imad.ToString())); };
+	auto Arg = [](const FNativeCall& C, int32 i, float Default) { return C.Args.IsValidIndex(i) ? C.Args[i].AsFloat() : Default; };
+	V.RegisterNative(Ism, TEXT("Apply"), [this, Source, Arg](FNativeCall& C) { const FFormKey Me = FormOf(C.Self); SetImageSpaceModifier(Source(Me), Me, Arg(C, 0, 1.f)); });
+	V.RegisterNative(Ism, TEXT("Remove"), [this, Source](FNativeCall& C) { SetImageSpaceModifier(Source(FormOf(C.Self)), FFormKey()); });
+	V.RegisterNative(Ism, TEXT("PopTo"), [this, Source, Arg](FNativeCall& C)
 	{
-		V.RegisterNative(Ism, Name, [](FNativeCall&) {});
+		SetImageSpaceModifier(Source(FormOf(C.Self)), FFormKey());
+		const FFormKey To = ArgForm(C, 0);
+		if (!To.IsNull()) SetImageSpaceModifier(Source(To), To, Arg(C, 1, 1.f));
+	});
+	// Cross-fades: from the one cross-faded to before to this one.
+	V.RegisterNative(Ism, TEXT("ApplyCrossFade"), [this, Source, Arg](FNativeCall& C)
+	{
+		const FFormKey Me = FormOf(C.Self);
+		const float Seconds = Arg(C, 0, 1.f);
+		if (!CrossFadeModifier.IsNull() && CrossFadeModifier != Me) SetImageSpaceModifier(Source(CrossFadeModifier), FFormKey(), 1.f, Seconds);
+		CrossFadeModifier = Me;
+		SetImageSpaceModifier(Source(Me), Me, 1.f, Seconds);
+	});
+	V.RegisterNative(Ism, TEXT("RemoveCrossFade"), [this, Source, Arg](FNativeCall& C)
+	{
+		if (!CrossFadeModifier.IsNull()) SetImageSpaceModifier(Source(CrossFadeModifier), FFormKey(), 1.f, Arg(C, 0, 1.f));
+		CrossFadeModifier = FFormKey();
+	});
+}
+
+const FImageSpaceModifier* UCEScriptSubsystem::ImageSpaceModifierRecord(const FFormKey& Form)
+{
+	if (const TSharedPtr<const FImageSpaceModifier>* Found = ImageSpaceModifierRecords.Find(Form)) return Found->Get();
+	TSharedPtr<FImageSpaceModifier> Made;
+	FRecordData R;
+	FImageSpaceModifier M;
+	bool bRead = ReadRecord(Form, R);
+	// An ENB's patch of it (a plugin named for one) undoes its look for the ENB to draw instead; there's no ENB here,
+	// so the version before the patch (ce.Render.EnbPatches 1 keeps the patch's).
+	if (bRead && !CVarEnbPatches.GetValueOnGameThread() && R.Plugin.ToString().Contains(TEXT("ENB")))
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const TArray<FRecordData> Versions = Data ? Data->GetDatabase().ReadAllVersions(Form) : TArray<FRecordData>();
+		for (int32 i = Versions.Num() - 1; i >= 0; --i)
+		{
+			if (Versions[i].Plugin.ToString().Contains(TEXT("ENB"))) continue;
+			UE_LOG(LogCEWorld, Log, TEXT("Image space modifier %s: %s's version, not %s's (an ENB patch)"), *Form.ToString(), *Versions[i].Plugin.ToString(), *R.Plugin.ToString());
+			R = Versions[i];
+			break;
+		}
 	}
-	V.RegisterNative(Ism, TEXT("RemoveCrossFade"), [](FNativeCall&) {});
+	if (bRead && CEData::DecodeImageSpaceModifier(R, M))
+	{
+		Made = MakeShared<FImageSpaceModifier>(MoveTemp(M));
+		UE_LOG(LogCEWorld, Log, TEXT("Image space modifier %s: %s %.2f s, saturation x%.2f, brightness x%.2f+%.2f, contrast x%.2f+%.2f, tint %s"), *Made->EditorId,
+			Made->bAnimated ? TEXT("plays") : TEXT("holds"), Made->Duration, Made->Mult[0x11].Eval(0.f, 1.f), Made->Mult[0x12].Eval(0.f, 1.f), Made->Add[0x12].Eval(0.f, 0.f),
+			Made->Mult[0x13].Eval(0.f, 1.f), Made->Add[0x13].Eval(0.f, 0.f), *FImageSpaceModifier::EvalColor(Made->Tint, 0.f, FLinearColor(1, 1, 1, 0)).ToString());
+	}
+	ImageSpaceModifierRecords.Add(Form, Made);
+	return Made.Get();
+}
+
+void UCEScriptSubsystem::SetImageSpaceModifier(FName Source, const FFormKey& Imad, float Strength, float FadeSeconds)
+{
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if (Imad.IsNull())
+	{
+		for (int32 i = ImageSpaceModifiers.Num() - 1; i >= 0; --i)
+		{
+			FActiveImageSpaceModifier& M = ImageSpaceModifiers[i];
+			if (M.Source != Source) continue;
+			if (FadeSeconds > 0.f) { if (M.FadeOutStart < 0.0) { M.FadeOutStart = Now; M.FadeOut = FadeSeconds; } }
+			else ImageSpaceModifiers.RemoveAt(i);
+		}
+		return;
+	}
+	if (!ImageSpaceModifierRecord(Imad)) return;
+	ImageSpaceModifiers.RemoveAll([&](const FActiveImageSpaceModifier& M) { return M.Source == Source; });
+	FActiveImageSpaceModifier& M = ImageSpaceModifiers.AddDefaulted_GetRef();
+	M.Source = Source;
+	M.Form = Imad;
+	M.Start = Now;
+	M.Strength = FMath::Clamp(Strength, 0.f, 1.f);
+	M.FadeIn = FadeSeconds;
+	UE_LOG(LogCEWorld, Log, TEXT("Image space modifier %s on (%s, strength %.2f, fade %.1f s)"), *Imad.ToString(), *Source.ToString(), M.Strength, FadeSeconds);
+}
+
+void UCEScriptSubsystem::ApplyImageSpaceModifiers(FImageSpace& Space)
+{
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	for (int32 i = ImageSpaceModifiers.Num() - 1; i >= 0; --i)
+	{
+		const FActiveImageSpaceModifier& M = ImageSpaceModifiers[i];
+		const FImageSpaceModifier* Record = ImageSpaceModifierRecord(M.Form);
+		const float Seconds = float(Now - M.Start);
+		// Played through (a flash, a fade), or faded out: gone.
+		if (!Record || (Record->bAnimated && Seconds > Record->Duration) || (M.FadeOutStart >= 0.0 && Now - M.FadeOutStart >= M.FadeOut))
+		{
+			ImageSpaceModifiers.RemoveAt(i);
+			continue;
+		}
+	}
+	for (const FActiveImageSpaceModifier& M : ImageSpaceModifiers)
+	{
+		float Strength = M.Strength;
+		if (M.FadeIn > 0.f) Strength *= FMath::Clamp(float(Now - M.Start) / M.FadeIn, 0.f, 1.f);
+		if (M.FadeOutStart >= 0.0 && M.FadeOut > 0.f) Strength *= 1.f - FMath::Clamp(float(Now - M.FadeOutStart) / M.FadeOut, 0.f, 1.f);
+		ImageSpaceModifierRecord(M.Form)->ApplyTo(Space, float(Now - M.Start), Strength);
+	}
 }
 
 void UCEScriptSubsystem::UpdateInputLayers()

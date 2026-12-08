@@ -603,6 +603,11 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 			UE_LOG(LogCEWorld, Log, TEXT("Aim view: %s, field of view %.1f -> %.1f (zoom x%.2f)"), bZoom ? TEXT("sights") : TEXT("lowered"), Base, Aimed, DrawnZoom.FovMult);
 			bScopeAimed = bZoom;
 			PlayScopeSequence(bZoom ? TEXT("scopeStartAiming") : TEXT("scopeInit"));
+			// The scope's own view (a night vision or recon scope's image space modifier).
+			if (UCEScriptSubsystem* Scripts = IsLocallyControlled() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
+			{
+				Scripts->SetImageSpaceModifier(TEXT("scope"), bZoom && DrawnZoom.bHasScope ? DrawnZoom.ImageSpaceModifier : FFormKey());
+			}
 		}
 		TickScopeParts(DeltaTime);
 	}
@@ -3238,6 +3243,7 @@ void ACECharacter::BuildFirstPersonWeapon(const TArray<FCEWeaponPart>& Parts, UC
 	FirstPersonScopeComponents.Reset();
 	FirstPersonScopeParts.Reset();
 	ScopeSequence.Reset();
+	if (bScopeAimed && IsLocallyControlled()) if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->SetImageSpaceModifier(TEXT("scope"), FFormKey());
 	bScopeAimed = false;
 	if (FirstPersonParts.IsEmpty() || !FirstPersonParts[0]) return;
 	USkeletalMeshComponent* Arms = FirstPersonParts[0];

@@ -43,6 +43,7 @@ static TAutoConsoleVariable<int32> CVarPrologue(TEXT("ce.Prologue"), 1,
 #include "CEDestruction.h"
 #include "CEData/CombatRecords.h"
 #include "CEData/ItemRecords.h"
+#include "CEWorld/CEWeaponModel.h"
 #include "CEData/Conditions.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -56,6 +57,23 @@ static TAutoConsoleVariable<int32> CVarPrologue(TEXT("ce.Prologue"), 1,
 #include "DynamicRHI.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
+
+namespace
+{
+	/** An item's keywords as Body has it: its mods (and, the equipped weapon, scripts' edits) applied. */
+	void ItemKeywordsOn(const ACECharacter& Body, const FCEGameData& Data, const FFormKey& Item, TArray<FFormKey>& Out)
+	{
+		FItemRecordInfo Info;
+		if (Item.IsNull() || !CEWorld::ReadItem(Data, Item, Info)) return;
+		if (Info.Kind == EItemKind::Weapon)
+		{
+			if (Item == Body.GetEquippedWeapon()) Body.ApplyEquippedWeaponMods(Data, Info);
+			else CEWorld::ApplyWeaponMods(Data, Info, Body.ItemModsOf(Item));
+		}
+		else if (Info.Kind == EItemKind::Apparel) CEWorld::ApplyArmorMods(Data, Info, Body.ItemModsOf(Item));
+		for (const FFormKey& K : Info.Keywords) Out.AddUnique(K);
+	}
+}
 
 /** Screenshot diagnostics: the exposure eye adaptation settled at, and the average luminance it measured. */
 class FCEExposureProbe : public FSceneViewExtensionBase
@@ -311,8 +329,22 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			const double Speed = Body->GetVelocity().Size2D();
 			switch (C.Function)
 			{
-			case 682: { bool b = false; ForWorn([&](const FRecordData& R) { b |= HasKeyword(R, C.Param1Form); }); return B(b); }   // WornHasKeyword
-			case 722: { int32 n = 0; ForWorn([&](const FRecordData& R) { n += HasKeyword(R, C.Param1Form) ? 1 : 0; }); return float(n); } // WornApparelHasKeywordCount
+			case 682: case 722:                                                         // WornHasKeyword, WornApparelHasKeywordCount
+			{
+				// As the items are, their mods' keywords included.
+				UCEWorldSubsystem* Worlds = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+				FString Error;
+				const TSharedPtr<const FCEGameData> Data = Worlds && Worlds->IsGameDataReady() ? Worlds->GetGameData(Error) : nullptr;
+				if (!Data) return 0.f;
+				int32 n = 0;
+				for (const FCEFormRef& W : Body->GetAppearance().Worn)
+				{
+					TArray<FFormKey> Keywords;
+					ItemKeywordsOn(*Body, *Data, W.ToKey(), Keywords);
+					n += Keywords.Contains(C.Param1Form) ? 1 : 0;
+				}
+				return C.Function == 682 ? B(n > 0) : float(n);
+			}
 			case 776:                                                                                                               // WornCoversBipedSlot(slot 30..61)
 			{
 				const int32 Slot = int32(C.Param1) - 30;
@@ -357,6 +389,55 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			const ACECharacter* Body = Cast<ACECharacter>(Actor);
 			return Body ? Body->GetScriptReference() : FFormKey();
+		};
+		auto DataNear = [](const UObject* Context) -> TSharedPtr<const FCEGameData>
+		{
+			UWorld* World = Context ? Context->GetWorld() : nullptr;
+			UCEWorldSubsystem* Worlds = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+			FString Error;
+			return Worlds && Worlds->IsGameDataReady() ? Worlds->GetGameData(Error) : nullptr;
+		};
+		auto ItemKeywords = &ItemKeywordsOn;
+		Scripts->ActorWornHasKeyword = [Find, DataNear, ItemKeywords](const FFormKey& Actor, const FFormKey& Keyword)
+		{
+			const ACECharacter* Body = Find(Actor);
+			const TSharedPtr<const FCEGameData> Data = DataNear(Body);
+			if (!Data || Keyword.IsNull()) return false;
+			TArray<FFormKey> Keywords;
+			for (const FCEFormRef& Worn : Body->GetAppearance().Worn) ItemKeywords(*Body, *Data, Worn.ToKey(), Keywords);
+			ItemKeywords(*Body, *Data, Body->GetEquippedWeapon(), Keywords);
+			return Keywords.Contains(Keyword);
+		};
+		Scripts->CarriedItemKeywords = [Find, DataNear, ItemKeywords](const FFormKey& Holder, const FFormKey& Item)
+		{
+			TArray<FFormKey> Keywords;
+			const ACECharacter* Body = Find(Holder);
+			if (const TSharedPtr<const FCEGameData> Data = DataNear(Body)) ItemKeywords(*Body, *Data, Item, Keywords);
+			return Keywords;
+		};
+		Scripts->CarriedItemMod = [Find, DataNear](const FFormKey& Holder, const FFormKey& Item, const FFormKey& Mod, bool bAttach)
+		{
+			ACECharacter* Body = Find(Holder);
+			const TSharedPtr<const FCEGameData> Data = DataNear(Body);
+			if (!Data || !Body->HasAuthority()) return false;
+			auto AttachPointOf = [&Data](const FFormKey& M)
+			{
+				FRecordData R;
+				FString Error;
+				FObjectModInfo Info;
+				return Data->GetDatabase().Read(M, R, Error) && CEData::DecodeObjectMod(R, Info) ? Info.AttachPoint : FFormKey();
+			};
+			TArray<FFormKey> Mods = Item == Body->GetEquippedWeapon() ? Body->GetAttachedWeaponMods() : Body->CraftedModsOf(Item);
+			if (bAttach)
+			{
+				const FFormKey Point = AttachPointOf(Mod);
+				if (!Point.IsNull()) Mods.RemoveAll([&](const FFormKey& M) { return AttachPointOf(M) == Point; });
+				Mods.AddUnique(Mod);
+			}
+			else Mods.Remove(Mod);
+			Body->SetCraftedMods(Item, Mods);
+			UE_LOG(LogCommonwealth, Log, TEXT("Scripts: %s's %s %s %s (%d mods now)"), *Body->GetName(), *Item.ToString(), bAttach ? TEXT("takes") : TEXT("loses"), *Mod.ToString(), Mods.Num());
+			return true;
 		};
 		Scripts->HeldWeaponInfo = [Find](const FFormKey& Actor, FFormKey& Weapon, FItemRecordInfo& Out)
 		{

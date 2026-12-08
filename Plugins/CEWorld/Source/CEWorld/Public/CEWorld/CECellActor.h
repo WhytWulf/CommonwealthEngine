@@ -582,4 +582,7 @@ private:
 	TArray<FFlammable> Flammables;
 	FString FlammableKeywords;
 	bool bFlammablesBuilt = false;
+	/** Interiors: the cell's image space, for image space modifiers to change frame by frame. */
+	FImageSpace CellImageSpace;
+	bool bImageSpaceModified = false;
 };

@@ -66,6 +66,9 @@ int32 UCEScriptSubsystem::CastSpell(const FFormKey& Spell, const FFormKey& Caste
 		E.Caster = Caster;
 		E.Spell = Spell;
 		E.Effect = Item.Effect;
+		E.ImageSpaceModifier = Effect.ImageSpaceModifier;
+		E.HitShader = Effect.HitShader;
+		if (Effect.Archetype == FMagicEffectInfo::Cloak) E.CloakSpell = Effect.AssociatedItem;
 		E.Archetype = Effect.Archetype;
 		E.Flags = Effect.Flags;
 		E.Value = Effect.ActorValue;
@@ -192,6 +195,9 @@ void UCEScriptSubsystem::StartEffect(FActiveEffect& E)
 		// OnMagicEffectApply(akTarget, akCaster, akEffect)
 		VM->Call(L.Listener.Pin(), TEXT("OnMagicEffectApply"), { FormValue(E.Target, TEXT("ObjectReference")), CasterValue, EffectValue });
 	}
+	if (!E.ImageSpaceModifier.IsNull() && E.Target == PlayerReference()) SetImageSpaceModifier(FName(TEXT("effect"), E.Id), E.ImageSpaceModifier);
+	// Its hit shader on whoever it's on while it lasts (fire has its own burning look).
+	if (!E.bFire && !E.HitShader.IsNull() && bActor && PlayEffectShader) PlayEffectShader(E.Target, E.HitShader, -1.f);
 	if (E.Object)
 	{
 		VM->SendEvent(E.Object.ToSharedRef(), TEXT("OnEffectStart"), { FormValue(E.Target, TEXT("Actor")), E.Caster.IsNull() ? SV() : FormValue(E.Caster, TEXT("Actor")) });
@@ -208,6 +214,13 @@ void UCEScriptSubsystem::EndEffect(FActiveEffect& E)
 		E.Applied = 0.f;
 	}
 	if (E.bFire && ShowEffectBurning && E.bConstant) ShowEffectBurning(E.Target, E.Caster, -1.f);
+	if (!E.ImageSpaceModifier.IsNull()) SetImageSpaceModifier(FName(TEXT("effect"), E.Id), FFormKey());
+	if (!E.bFire && !E.HitShader.IsNull() && PlayEffectShader)
+	{
+		// (Unless another effect on it shows the same.)
+		const bool bStill = ActiveEffects.ContainsByPredicate([&](const FActiveEffect& O) { return O.Id != E.Id && O.Target == E.Target && O.HitShader == E.HitShader; });
+		if (!bStill) PlayEffectShader(E.Target, E.HitShader, 0.f);
+	}
 	if (E.Object)
 	{
 		VM->SendEvent(E.Object.ToSharedRef(), TEXT("OnEffectFinish"), { FormValue(E.Target, TEXT("Actor")), E.Caster.IsNull() ? SV() : FormValue(E.Caster, TEXT("Actor")) });
@@ -238,10 +251,24 @@ void UCEScriptSubsystem::TickMagic(float DeltaTime)
 	if (ActiveEffects.IsEmpty()) return;
 	using A = FMagicEffectInfo::EArchetype;
 	TArray<int32> Over;
+	struct FCloakCast { FFormKey Spell, Wearer; FVector3f Center; float Radius; };
+	TArray<FCloakCast> Cloaks;
 	for (FActiveEffect& E : ActiveEffects)
 	{
 		// The dead lose their effects.
 		if (State->Dead.Contains(E.Target) && E.Target != PlayerReference()) { Over.Add(E.Id); continue; }
+		// A cloak: its spell, every half second, on everyone around (within its magnitude, in feet): thermal sight's glow,
+		// a glowing creature's radiation.
+		if (!E.CloakSpell.IsNull() && FindActorsNear && (E.CloakIn -= DeltaTime) <= 0.f)
+		{
+			E.CloakIn = 0.5f; // (before the spells it gave last time, often a second long, run out)
+			FPlacement At;
+			if (LocateReference(E.Target, At))
+			{
+				const float Radius = FMath::Min(E.Magnitude * 21.33f, 12000.f);
+				Cloaks.Add({ E.CloakSpell, E.Target, At.Position, Radius });
+			}
+		}
 		const float Step = E.bConstant ? DeltaTime : FMath::Min(DeltaTime, FMath::Max(0.f, E.Duration - E.Elapsed));
 		E.Elapsed += DeltaTime;
 		// Over its duration: a second's magnitude each second (fire burning, a stimpak healing).
@@ -260,6 +287,13 @@ void UCEScriptSubsystem::TickMagic(float DeltaTime)
 			}
 		}
 		if (!E.bConstant && E.Elapsed >= E.Duration) Over.Add(E.Id);
+	}
+	for (const FCloakCast& Cloak : Cloaks)
+	{
+		for (const FFormKey& Other : FindActorsNear(Cloak.Center, Cloak.Radius, false))
+		{
+			if (Other != Cloak.Wearer) CastSpell(Cloak.Spell, Cloak.Wearer, Other);
+		}
 	}
 	for (const int32 Id : Over)
 	{

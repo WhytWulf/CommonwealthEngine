@@ -8,6 +8,8 @@
 #include "Engine/StaticMesh.h"
 #include "StaticMeshAttributes.h"
 #include "Components/SceneCaptureComponent2D.h"
+#include "CEWorld/CEScriptSubsystem.h"
+#include "CEData/RenderRecords.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -2347,6 +2349,7 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 			Space.BloomScale = FMath::Lerp(From.BloomScale, Space.BloomScale, T);
 			Space.BloomThreshold = FMath::Lerp(From.BloomThreshold, Space.BloomThreshold, T);
 		}
+		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->ApplyImageSpaceModifiers(Space);
 		ACECellActor::ApplyImageSpace(Post, Space);
 	}
 

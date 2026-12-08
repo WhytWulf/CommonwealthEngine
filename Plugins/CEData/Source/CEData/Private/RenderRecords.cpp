@@ -984,3 +984,118 @@ FVector3f CEData::WaterChannelWeights(const FWaterType& Type)
 	W = FVector3f(FMath::Pow(W.X, 1.5f), FMath::Pow(W.Y, 1.5f), FMath::Pow(W.Z, 1.5f)) * Natural;
 	return W / FMath::Max((W.X + W.Y + W.Z) / 3.f, 1e-3f);
 }
+
+float FImageSpaceModifier::FCurve::Eval(float Time, float Default) const
+{
+	if (Keys.IsEmpty()) return Default;
+	if (Time <= Keys[0].X) return Keys[0].Y;
+	for (int32 i = 1; i < Keys.Num(); ++i)
+	{
+		if (Time <= Keys[i].X)
+		{
+			const float Span = Keys[i].X - Keys[i - 1].X;
+			return Span > 0.f ? FMath::Lerp(Keys[i - 1].Y, Keys[i].Y, (Time - Keys[i - 1].X) / Span) : Keys[i].Y;
+		}
+	}
+	return Keys.Last().Y;
+}
+
+FLinearColor FImageSpaceModifier::EvalColor(const TArray<FColorKey>& Keys, float Time, const FLinearColor& Default)
+{
+	if (Keys.IsEmpty()) return Default;
+	if (Time <= Keys[0].Time) return Keys[0].Color;
+	for (int32 i = 1; i < Keys.Num(); ++i)
+	{
+		if (Time <= Keys[i].Time)
+		{
+			const float Span = Keys[i].Time - Keys[i - 1].Time;
+			return Span > 0.f ? FMath::Lerp(Keys[i - 1].Color, Keys[i].Color, (Time - Keys[i - 1].Time) / Span) : Keys[i].Color;
+		}
+	}
+	return Keys.Last().Color;
+}
+
+void FImageSpaceModifier::ApplyTo(FImageSpace& Space, float Seconds, float Strength) const
+{
+	Strength = FMath::Clamp(Strength, 0.f, 1.f);
+	if (Strength <= 0.f) return;
+	// Curves run over 0..1 of the duration; a held modifier stays at its start.
+	const float T = bAnimated && Duration > 0.f ? FMath::Clamp(Seconds / Duration, 0.f, 1.f) : 0.f;
+	auto Change = [&](float& Value, int32 Index)
+	{
+		const float Changed = Value * Mult[Index].Eval(T, 1.f) + Add[Index].Eval(T, 0.f);
+		Value = FMath::Lerp(Value, Changed, Strength);
+	};
+	Change(Space.EyeAdaptSpeed, 0);
+	Change(Space.BloomThreshold, 2);
+	Change(Space.BloomScale, 3);
+	Change(Space.ExposureMax, 4);
+	Change(Space.ExposureMin, 5);
+	Change(Space.SunlightScale, 6);
+	Change(Space.SkyScale, 7);
+	Change(Space.Saturation, 0x11);
+	Change(Space.Brightness, 0x12);
+	Change(Space.Contrast, 0x13);
+	Space.Saturation = FMath::Max(Space.Saturation, 0.f);
+	Space.Brightness = FMath::Max(Space.Brightness, 0.f);
+	Space.Contrast = FMath::Max(Space.Contrast, 0.f);
+	// Tint: the picture's brightness in the colour, by its alpha (night vision's green, thermal's red): as much grey,
+	// times the colour at the same brightness (a straight multiply by a dark red turned a night scene black).
+	const FLinearColor Tinted = EvalColor(Tint, T, FLinearColor(1.f, 1.f, 1.f, 0.f));
+	if (const float A = FMath::Clamp(Tinted.A, 0.f, 1.f) * Strength; A > 0.f)
+	{
+		const float Luminance = FMath::Max(0.2126f * Tinted.R + 0.7152f * Tinted.G + 0.0722f * Tinted.B, 0.01f);
+		const FLinearColor Colour(Tinted.R / Luminance, Tinted.G / Luminance, Tinted.B / Luminance, 1.f);
+		Space.Gain = FMath::Lerp(Space.Gain, Space.Gain * Colour, A);
+		Space.Saturation *= 1.f - A;
+	}
+	const FLinearColor Faded = EvalColor(Fade, T, FLinearColor(0.f, 0.f, 0.f, 0.f));
+	if (const float A = FMath::Clamp(Faded.A, 0.f, 1.f) * Strength; A > 0.f)
+	{
+		const float Total = 1.f - (1.f - Space.FadeAmount) * (1.f - A);
+		Space.Fade = FMath::Lerp(Space.Fade, FLinearColor(Faded.R, Faded.G, Faded.B, 1.f), A / Total);
+		Space.FadeAmount = Total;
+	}
+}
+
+bool CEData::DecodeImageSpaceModifier(const FRecordData& R, FImageSpaceModifier& Out)
+{
+	Out = FImageSpaceModifier();
+	if (R.Type != MakeTag("IMAD")) return false;
+	Out.Form = R.Form;
+	Out.EditorId = R.GetString(MakeTag("EDID"));
+	uint32 Animated = 0;
+	R.Read(MakeTag("DNAM"), 0, Animated);
+	Out.bAnimated = (Animated & 1) != 0;
+	R.Read(MakeTag("DNAM"), 4, Out.Duration);
+	auto Curve = [&R](uint32 Field, FImageSpaceModifier::FCurve& Into)
+	{
+		const TConstArrayView<uint8> B = R.Get(Field);
+		for (int32 o = 0; o + 8 <= B.Num(); o += 8)
+		{
+			FVector2f Key;
+			FMemory::Memcpy(&Key, B.GetData() + o, 8);
+			Into.Keys.Add(Key);
+		}
+	};
+	auto Colors = [&R](uint32 Field, TArray<FImageSpaceModifier::FColorKey>& Into)
+	{
+		const TConstArrayView<uint8> B = R.Get(Field);
+		for (int32 o = 0; o + 20 <= B.Num(); o += 20)
+		{
+			float F[5];
+			FMemory::Memcpy(F, B.GetData() + o, 20);
+			Into.Add({ F[0], FLinearColor(F[1], F[2], F[3], F[4]) });
+		}
+	};
+	// Fields "\x00IAD".."\x14IAD" (multipliers) and "@IAD".."TIAD" (addends), the first byte the value's index.
+	constexpr uint32 Iad = uint32('I') << 8 | uint32('A') << 16 | uint32('D') << 24;
+	for (int32 i = 0; i < FImageSpaceModifier::NumValues; ++i)
+	{
+		Curve(Iad | uint32(i), Out.Mult[i]);
+		Curve(Iad | uint32(i + 0x40), Out.Add[i]);
+	}
+	Colors(MakeTag("TNAM"), Out.Tint);
+	Colors(MakeTag("NAM3"), Out.Fade);
+	return true;
+}

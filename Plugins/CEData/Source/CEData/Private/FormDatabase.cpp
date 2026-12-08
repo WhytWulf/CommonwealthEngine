@@ -70,7 +70,9 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 			Location.bPartial = (Info.Flags & FRecordData::FlagPartialForm) && (Info.Type == CEData::MakeTag("QUST") || Info.Type == CEData::MakeTag("DIAL")
 				|| Info.Type == CEData::MakeTag("CELL") || Info.Type == CEData::MakeTag("WRLD"));
 			// Locations too: their reference lists (LCPR, LCSR...) are the master's, overrides adding theirs (ACxx).
-			if (const FLocation* Previous = Locations.Find(Info.Form); Previous && (Location.bPartial || PartialHistory.Contains(Info.Form) || Info.Type == CEData::MakeTag("LCTN")))
+			// And image space modifiers: an ENB's patch of one is passed over (no ENB here; see the script subsystem).
+			if (const FLocation* Previous = Locations.Find(Info.Form); Previous && (Location.bPartial || PartialHistory.Contains(Info.Form) || Info.Type == CEData::MakeTag("LCTN")
+				|| Info.Type == CEData::MakeTag("IMAD")))
 			{
 				TArray<FLocation>& History = PartialHistory.FindOrAdd(Info.Form);
 				if (History.IsEmpty()) History.Add(*Previous);

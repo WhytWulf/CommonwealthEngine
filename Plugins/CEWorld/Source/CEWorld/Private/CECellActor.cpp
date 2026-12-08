@@ -378,7 +378,9 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 		Ambient->RecaptureSky();
 	}
 
-	const FImageSpace Space = List.bHasImageSpace ? List.ImageSpace : FImageSpace();
+	FImageSpace Space = List.bHasImageSpace ? List.ImageSpace : FImageSpace();
+	CellImageSpace = Space;
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->ApplyImageSpaceModifiers(Space);
 	ApplyImageSpace(S, Space);
 
 	// Volumetric haze: no colour of its own (inscattering black), only what local lights scatter in it.
@@ -3131,6 +3133,19 @@ void ACECellActor::ClearStartupLighting(UWorld* World)
 
 void ACECellActor::Tick(float DeltaSeconds)
 {
+	// Interiors: image space modifiers (night vision, flashes) over the cell's image space while any are on.
+	if (PostProcess && PostProcess->bEnabled)
+	{
+		UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		const bool bModifiers = Scripts && Scripts->HasImageSpaceModifiers();
+		if (bModifiers || bImageSpaceModified)
+		{
+			FImageSpace Space = CellImageSpace;
+			if (Scripts) Scripts->ApplyImageSpaceModifiers(Space);
+			ApplyImageSpace(PostProcess->Settings, Space);
+			bImageSpaceModified = bModifiers;
+		}
+	}
 	TickCellAudio();
 	Super::Tick(DeltaSeconds);
 	if (DyingLights.Num() || Sparks.Num()) TickBrokenLights(FPlatformTime::Seconds());
@@ -3633,7 +3648,11 @@ void ACECellActor::ApplyImageSpace(FPostProcessSettings& S, const FImageSpace& S
 	// Grading and bloom.
 	S.ColorSaturation = FVector4(1, 1, 1, Space.Saturation);
 	S.ColorContrast = FVector4(1, 1, 1, Space.Contrast);
-	S.ColorGain = FVector4(Space.Brightness, Space.Brightness, Space.Brightness, 1);
+	// (An image space modifier's fade: towards its colour, as much as its amount.)
+	const float Kept = 1.f - FMath::Clamp(Space.FadeAmount, 0.f, 1.f);
+	S.bOverride_ColorOffset = true;
+	S.ColorGain = FVector4(Space.Brightness * Kept * Space.Gain.R, Space.Brightness * Kept * Space.Gain.G, Space.Brightness * Kept * Space.Gain.B, 1);
+	S.ColorOffset = FVector4(Space.Fade.R * (1.f - Kept), Space.Fade.G * (1.f - Kept), Space.Fade.B * (1.f - Kept), 0);
 	S.SceneColorTint = FMath::Lerp(FLinearColor::White, Space.Tint, FMath::Clamp(Space.TintAmount, 0.f, 1.f));
 	S.BloomIntensity = Space.BloomScale;
 	S.BloomThreshold = Space.BloomThreshold;

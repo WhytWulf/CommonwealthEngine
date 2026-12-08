@@ -211,6 +211,46 @@ bool FCECellWaterTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEImageSpaceModifierTest, "CommonwealthEngine.Data.Records.ImageSpaceModifier", RenderRecordTests::RenderTestFlags)
+bool FCEImageSpaceModifierTest::RunTest(const FString&)
+{
+	// A held night-vision look: saturation x0.6, brightness x1.2 +3.5, a green tint at alpha 0.82.
+	FRecordData R;
+	R.Type = CEData::MakeTag("IMAD");
+	auto Add = [&R](uint32 Tag, TArray<float> Floats)
+	{
+		FRecordData::FField F;
+		F.Tag = Tag;
+		F.Offset = R.Data.Num();
+		F.Size = Floats.Num() * 4;
+		R.Data.Append(reinterpret_cast<const uint8*>(Floats.GetData()), F.Size);
+		R.Fields.Add(F);
+	};
+	Add(CEData::MakeTag("DNAM"), { 0.f, 1.f }); // (flag 0: held; the float bits of 0 are 0)
+	constexpr uint32 Iad = uint32('I') << 8 | uint32('A') << 16 | uint32('D') << 24;
+	Add(Iad | 0x11, { 0.f, 0.6f });
+	Add(Iad | 0x12, { 0.f, 1.2f });
+	Add(Iad | (0x12 + 0x40), { 0.f, 3.5f });
+	Add(CEData::MakeTag("TNAM"), { 0.f, 0.31f, 0.824f, 0.216f, 0.824f });
+	FImageSpaceModifier M;
+	TestTrue(TEXT("decode"), CEData::DecodeImageSpaceModifier(R, M));
+	TestFalse(TEXT("held"), M.bAnimated);
+	TestEqual(TEXT("saturation curve"), M.Mult[0x11].Eval(0.f, 1.f), 0.6f);
+	TestEqual(TEXT("brightness addend"), M.Add[0x12].Eval(0.f, 0.f), 3.5f);
+	TestEqual(TEXT("tint alpha"), M.EvalColor(M.Tint, 0.f, FLinearColor::Transparent).A, 0.824f, 1e-4f);
+
+	FImageSpace Space;
+	M.ApplyTo(Space, 5.f, 1.f);
+	TestTrue(TEXT("brighter"), Space.Brightness > 1.f);
+	TestTrue(TEXT("mostly grey, then tinted"), Space.Saturation < 0.2f);
+	TestTrue(TEXT("green gain"), Space.Gain.G > Space.Gain.R && Space.Gain.G > Space.Gain.B);
+	FImageSpace Off;
+	M.ApplyTo(Off, 0.f, 0.f);
+	TestEqual(TEXT("strength 0 changes nothing"), Off.Saturation, 1.f);
+	TestEqual(TEXT("strength 0: no gain"), Off.Gain, FLinearColor::White);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEWaterActivatorTest, "CommonwealthEngine.Data.Records.WaterActivator", RenderRecordTests::RenderTestFlags)
 bool FCEWaterActivatorTest::RunTest(const FString&)
 {

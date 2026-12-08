@@ -93,6 +93,39 @@ struct CEDATA_API FImageSpace
 	float Contrast = 1.f;
 	float TintAmount = 0.f;
 	FLinearColor Tint = FLinearColor::White;
+	/** Image space modifiers only: their tint, on the picture after its colour is taken down (night vision's green). */
+	FLinearColor Gain = FLinearColor::White;
+	/** Image space modifiers only: the picture faded towards a colour (fade to black), by FadeAmount. */
+	float FadeAmount = 0.f;
+	FLinearColor Fade = FLinearColor::Black;
+};
+
+/**
+ * An image space modifier (IMAD): changes to the image space, as curves over time. Each value has a multiplier and an
+ * addend (fields n"IAD" and (n + 0x40)"IAD": 0 eye adaptation speed, 2 bloom threshold, 3 bloom scale, 4/5 the
+ * exposure range, 6 sunlight, 7 sky, 0x11 saturation, 0x12 brightness, 0x13 contrast); the tint (TNAM) and fade (NAM3)
+ * are colours with an alpha for how much. Keys are (time, value); the colours (time, R, G, B, A).
+ */
+struct CEDATA_API FImageSpaceModifier
+{
+	FFormKey Form;
+	FString EditorId;
+	/** Plays its curves over Duration and ends (explosion flashes, fades); otherwise it holds its first values until
+	 *  removed (a scope's night vision, hold at black). */
+	bool bAnimated = false;
+	float Duration = 0.f;
+	struct CEDATA_API FCurve
+	{
+		TArray<FVector2f> Keys;
+		float Eval(float Time, float Default) const;
+	};
+	static constexpr int32 NumValues = 21;
+	FCurve Mult[NumValues], Add[NumValues];
+	struct FColorKey { float Time = 0.f; FLinearColor Color; };
+	TArray<FColorKey> Tint, Fade;
+	static FLinearColor EvalColor(const TArray<FColorKey>& Keys, float Time, const FLinearColor& Default);
+	/** Space as this modifier makes it Seconds after it began, at Strength (0..1). */
+	void ApplyTo(FImageSpace& Space, float Seconds, float Strength) const;
 };
 
 struct CEDATA_API FCellInfo
@@ -280,6 +313,7 @@ namespace CEData
 	 */
 	CEDATA_API FVector3f WaterChannelWeights(const FWaterType& Type);
 	CEDATA_API bool DecodeImageSpace(const FRecordData& Record, FImageSpace& Out);
+	CEDATA_API bool DecodeImageSpaceModifier(const FRecordData& Record, FImageSpaceModifier& Out);
 
 	/** The cell's lighting with every group whose inherit flag is set taken from the template. */
 	CEDATA_API FCellLighting ResolveLighting(const FCellLighting& Cell, const FCellLighting& Template);
