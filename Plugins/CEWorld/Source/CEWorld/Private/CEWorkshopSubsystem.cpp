@@ -428,7 +428,15 @@ void UCEWorkshopSubsystem::Draw(const FCEWorkshopItem& Item)
 			for (const FPart& P : PartsOf(Item.Base))
 			{
 				const FCEAnimatedModel* Model = P.Moving != INDEX_NONE && Cache ? Cache->FindAnimated(P.Path) : nullptr;
-				if (!Model || Model->BehaviorGraph.IsEmpty()) continue;
+				if (!Model) continue;
+				// (Nothing driving it: its ambient loop, if it has one, as cells' things.)
+				const FNifSequence* Idle = Model->BehaviorGraph.IsEmpty() ? Model->FindSequence(TEXT("SpecialIdle")) : nullptr;
+				if (Idle && Idle->Cycle == 0)
+				{
+					PlayAnimation(Item.Reference, Idle->Name);
+					break;
+				}
+				if (Model->BehaviorGraph.IsEmpty()) continue;
 				const FString Start = Graphs->InitialObjectGraphSequence(Model->BehaviorGraph);
 				if (!Start.IsEmpty() && Model->FindSequence(Start))
 				{

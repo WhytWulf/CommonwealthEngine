@@ -1473,6 +1473,19 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			UE_LOG(LogCEWorld, Verbose, TEXT("Graph start: %s shows %s (%s)"), *Instance.Reference.ToString(), *Sequence, *Instance.Model->BehaviorGraph);
 		}
 	}
+	// Ambient loops (a fan's blades, a windmill): a model nothing else drives plays its looping SpecialIdle, each from
+	// its own point (a room's fans not in step).
+	for (FAnimatedInstance& Instance : Animated)
+	{
+		if (Instance.Pose || !Instance.Model->BehaviorGraph.IsEmpty()) continue;
+		const FNifSequence* Idle = Instance.Model->FindSequence(TEXT("SpecialIdle"));
+		if (!Idle || Idle->Cycle != 0 || Idle->StopTime <= Idle->StartTime) continue;
+		Instance.Pose = Idle;
+		Instance.Time = Idle->StartTime + FMath::FRandRange(0.f, Idle->StopTime - Idle->StartTime);
+		Instance.bPlaying = true;
+		Instance.bScripted = true;
+		PoseAnimated(Instance);
+	}
 	for (FAnimatedInstance& Instance : Animated)
 	{
 		if (Instance.Skin) Instance.Skin->RegisterComponent();
