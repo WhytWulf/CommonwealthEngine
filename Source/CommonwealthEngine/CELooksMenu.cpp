@@ -40,6 +40,10 @@ static TAutoConsoleVariable<float> CVarCharGenHighlightRadius(TEXT("ce.CharGen.H
 	TEXT("Character creation: how far (cm) the lit face region spreads around each of its bones (0: not lit)."));
 static TAutoConsoleVariable<float> CVarCharGenHighlightStrength(TEXT("ce.CharGen.HighlightStrength"), 0.3f,
 	TEXT("Character creation: how strongly the lit face region shows (0-1; taken when the menu next lights one)."));
+static TAutoConsoleVariable<float> CVarCharGenPanelScale(TEXT("ce.CharGen.PanelScale"), 1.15f,
+	TEXT("Character creation: the size of the menu's list panel (1: as the movie has it; bigger leaves the long slider names room)."));
+static TAutoConsoleVariable<float> CVarCharGenSliderNameRoom(TEXT("ce.CharGen.SliderNameRoom"), 40.f,
+	TEXT("Character creation: how much further right the list's sliders start (movie units), so their names have room (0: as the movie has it)."));
 static TAutoConsoleVariable<FString> CVarCharGenCursor(TEXT("ce.CharGen.Cursor"), TEXT(""),
 	TEXT("Character creation's cursor at \"x,y\" (0-1 across and down the menu) instead of the mouse; \"x,y,1\" with the left button held (tests)."));
 
@@ -832,6 +836,24 @@ bool FCEFrontEnd::OpenLooksMovie()
 	Vm.Set(Menu, TEXT("editMode"), FValue::Int(bCharGenNewGame ? 0 : 3));
 	Vm.Set(Menu, TEXT("menuMode"), FValue::Int(ModeStart));
 	LooksSetWeightPoint();
+	// The list panel a little bigger (its right edge and middle where they were): body slider names (BodyTalk's
+	// "28BTChubbyArm") are shrunk into the 70 units the movie leaves them beside a slider.
+	if (const float Scale = FMath::Clamp(CVarCharGenPanelScale.GetValueOnGameThread(), 0.5f, 2.f); Scale != 1.f)
+	{
+		const FValue Panel = Vm.Get(Menu, TEXT("FeaturePanel_mc"));
+		if (Panel.IsObject())
+		{
+			const double X = Vm.ToNumber(Vm.Get(Panel, TEXT("x"))), Y = Vm.ToNumber(Vm.Get(Panel, TEXT("y")));
+			const double W = Vm.ToNumber(Vm.Get(Panel, TEXT("width"))), H = Vm.ToNumber(Vm.Get(Panel, TEXT("height")));
+			const double SX = Vm.ToNumber(Vm.Get(Panel, TEXT("scaleX"))), SY = Vm.ToNumber(Vm.Get(Panel, TEXT("scaleY")));
+			Vm.Set(Panel, TEXT("scaleX"), FValue::Number(SX * Scale));
+			Vm.Set(Panel, TEXT("scaleY"), FValue::Number(SY * Scale));
+			Vm.Set(Panel, TEXT("x"), FValue::Number(X - W * (Scale - 1.f)));
+			Vm.Set(Panel, TEXT("y"), FValue::Number(Y - H * (Scale - 1.f) * 0.5));
+			UE_LOG(LogCommonwealth, Log, TEXT("LooksMenu: list panel x%.2f (%.0f x %.0f at %.0f, %.0f)"), Scale, W, H, X, Y);
+		}
+		Vm.ReportError(TEXT("LooksMenu panel scale"));
+	}
 	Vm.Set(Menu, TEXT("loading"), FValue::Bool(false));
 	Vm.ReportError(TEXT("LooksMenu set up"));
 	FValue EventClass;
@@ -1136,6 +1158,58 @@ void FCEFrontEnd::LooksShowHighlight(int32 Region)
 	Body->SetHeadHighlight(Lit ? Mid : nullptr);
 }
 
+void FCEFrontEnd::LooksFitSliderNames(FVm& Vm, const FValue& Menu)
+{
+	// The movie gives a slider row's name 70 units (and resets it each time the row is filled); long ones (BodyTalk's,
+	// CBBE's) are shrunk to fit. The slider starts Room further right, its right end where it was, the name widened.
+	const double Room = FMath::Clamp(CVarCharGenSliderNameRoom.GetValueOnGameThread(), 0.f, 100.f);
+	const FValue Panel = Vm.Get(Menu, TEXT("FeaturePanel_mc"));
+	const FValue ListClip = Panel.IsObject() ? Vm.Get(Panel, TEXT("List_mc")) : FValue();
+	// (BSScrollingList keeps its rows in EntryHolder_mc.)
+	const FValue List = ListClip.IsObject() ? Vm.Get(ListClip, TEXT("EntryHolder_mc")) : FValue();
+	if (!List.IsObject()) { if (Vm.HasError()) Vm.TakeError(); return; }
+	const int32 Count = Vm.ToInt(Vm.Get(List, TEXT("numChildren")));
+	for (int32 i = 0; i < Count && !Vm.HasError(); ++i)
+	{
+		const FValue Entry = Vm.CallMethod(List, TEXT("getChildAt"), { FValue::Int(i) }, true);
+		if (!Entry.IsObject()) continue;
+		const FValue Slider = Vm.Get(Entry, TEXT("Slider_mc"));
+		const FValue Text = Vm.Get(Entry, TEXT("textField"));
+
+		if (!Slider.IsObject() || !Text.IsObject()) continue;
+		// Where the movie put the slider, kept on the row the first time.
+		// Scaled as a whole through its transform: the slider component's own width and scaleX resize its track alone,
+		// leaving its arrows behind.
+		const FValue Transform = Vm.Get(Slider, TEXT("transform"));
+		const FValue Matrix = Transform.IsObject() ? Vm.Get(Transform, TEXT("matrix")) : FValue();
+		if (!Matrix.IsObject()) continue;
+		FValue X0 = Vm.Get(Entry, TEXT("ceSliderX")), W0 = Vm.Get(Entry, TEXT("ceSliderW")), A0 = Vm.Get(Entry, TEXT("ceSliderA"));
+		if (X0.IsUndefined())
+		{
+			X0 = Vm.Get(Matrix, TEXT("tx"));
+			A0 = Vm.Get(Matrix, TEXT("a"));
+			W0 = Vm.Get(Slider, TEXT("width"));
+			Vm.Set(Entry, TEXT("ceSliderX"), X0);
+			Vm.Set(Entry, TEXT("ceSliderW"), W0);
+			Vm.Set(Entry, TEXT("ceSliderA"), A0);
+		}
+		const double Width0 = Vm.ToNumber(W0);
+		if (Width0 - Room <= 20.0) continue;
+		const double X = Vm.ToNumber(X0) + Room, A = Vm.ToNumber(A0) * (Width0 - Room) / Width0;
+		if (FMath::Abs(Vm.ToNumber(Vm.Get(Matrix, TEXT("tx"))) - X) > 0.01 || FMath::Abs(Vm.ToNumber(Vm.Get(Matrix, TEXT("a"))) - A) > 1e-4)
+		{
+			Vm.Set(Matrix, TEXT("tx"), FValue::Number(X));
+			Vm.Set(Matrix, TEXT("a"), FValue::Number(A));
+			Vm.Set(Transform, TEXT("matrix"), Matrix);
+		}
+		// The name: only on rows showing a slider (the movie's 70 then), up to the slider.
+		if (!Vm.ToBoolean(Vm.Get(Slider, TEXT("visible")))) continue;
+		const double Width = Vm.ToNumber(Vm.Get(Text, TEXT("width")));
+		if (Width >= 69.5 && Width <= 70.5 && Room > 0.0) Vm.Set(Text, TEXT("width"), FValue::Number(70.0 + Room));
+	}
+	if (Vm.HasError()) Vm.ReportError(TEXT("LooksMenu slider names"));
+}
+
 void FCEFrontEnd::TickLooksMovie(float DeltaSeconds)
 {
 	FMoviePlayer* P = LooksPlayer(Owner.Get());
@@ -1148,6 +1222,7 @@ void FCEFrontEnd::TickLooksMovie(float DeltaSeconds)
 	}
 	FVm& Vm = P->GetVm();
 	const FValue Menu = LooksMenuOf(*P);
+	LooksFitSliderNames(Vm, Menu);
 	// The cursor follows the mouse (the movie hides it over its panel); ce.CharGen.Cursor puts it somewhere (tests).
 	const FVector2f Stage = P->GetMovie()->StageSize;
 	const int32 Mode = LooksMode();

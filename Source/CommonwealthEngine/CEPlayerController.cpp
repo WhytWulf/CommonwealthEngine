@@ -1589,7 +1589,7 @@ void ACEPlayerController::pipclick(float X, float Y)
 
 void ACEPlayerController::ClientOpenMenu_Implementation(const FString& Menu)
 {
-	if (!FrontEnd || !FrontEnd->OpenScriptMenu(Menu)) { ServerMenuClosed(Menu); return; }
+	if (!FrontEnd || !FrontEnd->OpenScriptMenu(Menu)) { FString Name, Mode; ServerMenuClosed(Menu.Split(TEXT(":"), &Name, &Mode) ? Name : Menu); return; }
 	// Unattended test runs: the SPECIAL menu is taken as it is after a moment.
 	if (Menu.Equals(TEXT("SPECIALMenu"), ESearchCase::IgnoreCase) && CVarTestAutoDialogue.GetValueOnGameThread() >= 0 && GetWorld())
 	{

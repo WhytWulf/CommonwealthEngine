@@ -14,7 +14,7 @@ class SVerticalBox;
 class ACEPlayerController;
 class ACECharacter;
 class UGameViewportClient;
-namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; class FSwfMovie; }
+namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; class FSwfMovie; namespace As3 { class FVm; struct FValue; } }
 
 /**
  * The front end, local to each player: the main menu (shown on a start without -CECell), character creation (after
@@ -586,4 +586,6 @@ private:
 	uint32 LooksLitId = MAX_uint32;
 	/** Lights Region (an index in Options.SculptRegions) on the face, where its bones are now; INDEX_NONE: none. */
 	void LooksShowHighlight(int32 Region);
+	/** The list's slider rows: their names given more room (the sliders start further right). */
+	void LooksFitSliderNames(CEUI::As3::FVm& Vm, const CEUI::As3::FValue& Menu);
 };

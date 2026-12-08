@@ -699,7 +699,9 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				return true;
 			}
 			if (!PC || !(Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase) || Menu.Equals(TEXT("SPECIALMenu"), ESearchCase::IgnoreCase))) return false;
-			PC->ClientOpenMenu(Menu);
+			// Character creation proper (ShowRaceMenu mode 0): the menu offers the sex switch.
+			const bool bCreation = Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase) && WeakScripts.IsValid() && WeakScripts->GetRaceMenuMode() == 0;
+			PC->ClientOpenMenu(bCreation ? Menu + TEXT(":Creation") : Menu);
 			return true;
 		};
 		Scripts->OpenBarter = [Host](const FFormKey& Vendor, const FFormKey& Faction)

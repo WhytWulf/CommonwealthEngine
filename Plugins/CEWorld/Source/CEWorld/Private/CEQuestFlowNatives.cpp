@@ -260,7 +260,12 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 			FRecordData R;
 			const FFormKey Quest = ReadRecord(Dial, R) ? R.GetFormKey(Tag("QNAM")) : FFormKey();
 			if (!Quest.IsNull() && State->Quests && !State->Quests->IsRunning(Quest)) continue;
-			if (PickInfo(Dial, Speaker, Quest).IsNull()) continue;
+			if (PickInfo(Dial, Speaker, Quest).IsNull())
+			{
+				UE_LOG(LogCEWorld, Verbose, TEXT("Dialogue: %s has no line of custom %s's topic %s"), *Speaker.ToString(), *Keyword.ToString(), *Dial.ToString());
+				continue;
+			}
+			UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s says custom %s: topic %s (of %d)"), *Speaker.ToString(), *Keyword.ToString(), *Dial.ToString(), Topics->Num());
 			SayTopic(Speaker, Dial, Quest, false, nullptr);
 			return;
 		}

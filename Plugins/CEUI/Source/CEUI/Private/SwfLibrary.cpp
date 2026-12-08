@@ -173,6 +173,16 @@ namespace CEUI
 		}
 		const FString* Found = Translations.Find(Key);
 		if (!Found) Found = Translations.Find(Key.ToLower());
-		return Found ? *Found : Text;
+		if (Found) return *Found;
+		// "$$FACE 01" (the race menu's preset, built in script): a key and what follows it, kept as it is.
+		if (Key.StartsWith(TEXT("$$")))
+		{
+			FString Token = Key.Mid(1), Rest;
+			if (int32 Space; Token.FindChar(' ', Space)) { Rest = Token.Mid(Space); Token.LeftInline(Space); }
+			const FString* Part = Translations.Find(Token);
+			if (!Part) Part = Translations.Find(Token.ToLower());
+			return (Part ? *Part : Token) + Rest;
+		}
+		return Text;
 	}
 }

@@ -118,6 +118,9 @@ namespace CEUI
 		/** As a script's autoSize: the field grows to its text instead of cutting it off at its box. */
 		void SetAutoSize(bool bInAutoSize) { bAutoSize = bInAutoSize; }
 		bool IsAutoSize() const { return bAutoSize; }
+		/** Scaleform's TextFieldEx.setTextAutoSize "shrink": text wider than its box is drawn smaller to fit it. */
+		void SetShrinkToFit(bool bInShrink) { bShrinkToFit = bInShrink; }
+		bool IsShrinkToFit() const { return bShrinkToFit; }
 
 		const FSwfMovie& GetMovie() const { return *Movie; }
 		const TSharedPtr<const FSwfMovie>& GetMovieRef() const { return Movie; }
@@ -173,6 +176,7 @@ namespace CEUI
 		bool bHtml = false;
 		TOptional<FLinearColor> TextColor;
 		bool bAutoSize = false;
+		bool bShrinkToFit = false;
 		TSharedPtr<FSlateBrush> Image;
 		FVector2f ImageSize = FVector2f::ZeroVector;
 	};

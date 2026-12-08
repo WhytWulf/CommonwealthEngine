@@ -868,6 +868,7 @@ void UCEScriptSubsystem::OnPlayerSexChanged(bool bFemale)
 		++Restored;
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Character creation: player now %s (%d actors kept, %d put back)"), bFemale ? TEXT("female") : TEXT("male"), Keys.Num(), Restored);
-	OnAnimationEvent(Player, bFemale ? TEXT("SwitchesToFemale") : TEXT("SwitchesToMale"));
-	OnAnimationEvent(Player, TEXT("ChargenSkeletonReset"));
+	// (The player's graph events at the mirror; MQ101 has the spouse say "My turn, big guy" on FemaleAtMirror.)
+	OnAnimationEvent(Player, bFemale ? TEXT("FemaleAtMirror") : TEXT("MaleAtMirror"));
+	OnAnimationEvent(Player, TEXT("CharGenSkeletonReset"));
 }

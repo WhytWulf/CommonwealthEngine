@@ -121,7 +121,13 @@ void UCEScriptSubsystem::RegisterPlayerNatives()
 		PendingMenuEvents.Add({ Menu, true });
 		PendingMenuEvents.Add({ Menu, false });
 	};
-	V.RegisterNative(Game, TEXT("ShowRaceMenu"), [ShowMenu](FNativeCall&) { ShowMenu(TEXT("LooksMenu")); });
+	// ShowRaceMenu(akMenuTarget, uiMode = 0, akMenuSpouseFemale, akMenuSpouseMale, akVendor): mode 0 is character
+	// creation proper (the prologue's mirror), with the sex switch; the others edit the look as it is.
+	V.RegisterNative(Game, TEXT("ShowRaceMenu"), [this, ShowMenu](FNativeCall& C)
+	{
+		RaceMenuMode = C.Args.Num() >= 2 ? C.Args[1].AsInt() : 0;
+		ShowMenu(TEXT("LooksMenu"));
+	});
 	// PlayBink(Filename, Interruptible, MuteAudio, MuteMusic, Letterbox, IsNewGameBink).
 	V.RegisterNative(Game, TEXT("PlayBink"), [this](FNativeCall& C)
 	{

@@ -809,8 +809,11 @@ namespace CEUI::As3
 		{
 			if (FDisplay* D = AsDisplay(Arg(A, 0)); D && D->Node && D->Node->IsText())
 			{
-				const FString Mode = V.ToString(Arg(A, 1));
-				D->Node->SetAutoSize(Mode != TEXT("none"));
+				// "shrink" (and "fit"): the text made smaller to fit the box, which stays as it is; others aren't used.
+				const FString Mode = V.ToString(Arg(A, 1)).ToLower();
+				const bool bShrink = Mode == TEXT("shrink") || Mode == TEXT("fit");
+				D->Node->SetShrinkToFit(bShrink);
+				D->Node->SetAutoSize(!bShrink && Mode != TEXT("none"));
 			}
 			return FValue();
 		});
@@ -825,7 +828,11 @@ namespace CEUI::As3
 			Vm.DefineStaticMethod(TextEx, Name, [](FVm&, const FValue&, FArgs) { return FValue(); });
 		}
 		Vm.DefineStaticMethod(TextEx, TEXT("getNoTranslate"), [](FVm&, const FValue&, FArgs) { return FValue::Bool(false); });
-		Vm.DefineStaticMethod(TextEx, TEXT("getTextAutoSize"), [](FVm&, const FValue&, FArgs) { return FValue::String(TEXT("none")); });
+		Vm.DefineStaticMethod(TextEx, TEXT("getTextAutoSize"), [](FVm&, const FValue&, FArgs A)
+		{
+			const FDisplay* D = AsDisplay(Arg(A, 0));
+			return FValue::String(D && D->Node && D->Node->IsShrinkToFit() ? TEXT("shrink") : TEXT("none"));
+		});
 		Vm.DefineStaticMethod(TextEx, TEXT("getVerticalAlign"), [](FVm&, const FValue&, FArgs) { return FValue::String(TEXT("none")); });
 		for (const TPair<const TCHAR*, const TCHAR*>& P : TArray<TPair<const TCHAR*, const TCHAR*>>{ {TEXT("VALIGN_NONE"), TEXT("none")}, {TEXT("VALIGN_TOP"), TEXT("top")},
 			{TEXT("VALIGN_CENTER"), TEXT("center")}, {TEXT("VALIGN_BOTTOM"), TEXT("bottom")}, {TEXT("TEXTAUTOSZ_NONE"), TEXT("none")}, {TEXT("TEXTAUTOSZ_SHRINK"), TEXT("shrink")},

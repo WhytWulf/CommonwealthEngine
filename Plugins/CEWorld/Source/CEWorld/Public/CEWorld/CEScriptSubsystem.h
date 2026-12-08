@@ -277,6 +277,8 @@ public:
 	 */
 	void OnPlayerSexChanged(bool bFemale);
 	bool IsInCharGen() const { return bInCharGen; }
+	/** The mode the last Game.ShowRaceMenu asked for (0: character creation, with the sex switch). */
+	int32 GetRaceMenuMode() const { return RaceMenuMode; }
 	/**
 	 * Placed objects' own behaviour graphs (their model's BSBehaviorGraphExtraData: the cryopod, consoles, the vault
 	 * gear door), run for their events: made when first sent an event or listened to. Send: false if the reference
@@ -1014,6 +1016,7 @@ private:
 	bool bInPlayBink = false;
 	/** Game.SetInChargen (saving and waiting off): character creation at the mirror. */
 	bool bInCharGen = false;
+	int32 RaceMenuMode = 0;
 	/** References scripts enabled, disabled or moved during character creation. */
 	TSet<FFormKey> CharGenTouched;
 	/** How the actors round the player stood for each sex (0 male, 1 female) when the player last left it. */

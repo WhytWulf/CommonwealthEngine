@@ -462,6 +462,33 @@ namespace CEUI
 		}
 		const float Left = Def.Bounds.Min.X + 2.f + Def.LeftMargin;
 		const float Width = FMath::Max(1.f, Def.Bounds.GetSize().X - 4.f - Def.LeftMargin - Def.RightMargin);
+		// Shrink to fit (Scaleform's): the widest line wider than the box, everything smaller by as much (and lower by
+		// half what it lost in height, to sit in the middle of where it was).
+		float ShrinkDrop = 0.f;
+		if (Node.IsShrinkToFit() && !Def.bWordWrap && Def.Bounds.bIsValid)
+		{
+			float Widest = 0.f, Line = 0.f;
+			for (const FItem& Item : Items)
+			{
+				if (Item.Char == '\n') { Widest = FMath::Max(Widest, Line); Line = 0.f; continue; }
+				Line += Item.Advance;
+			}
+			Widest = FMath::Max(Widest, Line);
+			if (Widest > Width)
+			{
+				const float Scale = FMath::Max(Width / Widest, 0.25f);
+				float Tallest = 0.f;
+				for (const FItem& Item : Items) Tallest = FMath::Max(Tallest, Item.Ascent + Item.Descent);
+				ShrinkDrop = Tallest * (1.f - Scale) * 0.5f;
+				for (FItem& Item : Items)
+				{
+					Item.Size *= Scale;
+					Item.Advance *= Scale;
+					Item.Ascent *= Scale;
+					Item.Descent *= Scale;
+				}
+			}
+		}
 		// Break into lines: at newlines, and at spaces when word wrapping runs past the width.
 		TArray<TPair<int32, int32>> Lines;
 		{
@@ -491,7 +518,7 @@ namespace CEUI
 			}
 			Lines.Add({ Start, Items.Num() });
 		}
-		float Y = Def.Bounds.Min.Y + 2.f;
+		float Y = Def.Bounds.Min.Y + 2.f + ShrinkDrop;
 		float MaxWidth = 0.f;
 		for (const TPair<int32, int32>& Line : Lines)
 		{

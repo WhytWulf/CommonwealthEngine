@@ -817,9 +817,13 @@ bool FCEFrontEnd::OpenScriptMenu(const FString& Menu)
 		ScriptMenuScreen = EScreen::Special;
 		return true;
 	}
-	if (!Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase)) return false;
+	// ("LooksMenu:Creation": character creation proper, the prologue's mirror, with the sex switch.)
+	FString Name = Menu, Mode;
+	Menu.Split(TEXT(":"), &Name, &Mode);
+	if (!Name.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase)) return false;
+	if (Mode.Equals(TEXT("Creation"), ESearchCase::IgnoreCase)) bCharGenNewGame = true;
 	Show(EScreen::CharGen);
-	ScriptMenu = Menu;
+	ScriptMenu = Name;
 	ScriptMenuScreen = EScreen::CharGen;
 	return true;
 }
