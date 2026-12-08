@@ -24,6 +24,8 @@ namespace CEScript
 			/** Call instructions that reach it, and how many scripts contain them. */
 			int32 Calls = 0;
 			int32 Callers = 0;
+			/** The first few scripts calling it (for natives not implemented yet). */
+			TArray<FName> CallerNames;
 		};
 		TArray<FNative> Natives;
 		int32 Scripts = 0;

@@ -104,6 +104,7 @@ bool ACECharacter::EquipItem(const FFormKey& Item, FString* OutError)
 	FItemRecordInfo Info;
 	if (!CEWorld::ReadItem(*Data, Item, Info)) return Fail(FString::Printf(TEXT("%s isn't an item"), *Item.ToString()));
 	if (Info.Kind == EItemKind::Weapon) CEWorld::ApplyWeaponMods(*Data, Info, Item == GetEquippedWeapon() ? GetAttachedWeaponMods() : TArray<FFormKey>());
+	if (Info.Kind == EItemKind::Weapon && Item == GetEquippedWeapon()) ApplyWeaponEdit(Item, Info);
 	// Food, drink, chems: used up, their effects on whoever took them.
 	if (Info.Kind == EItemKind::Aid)
 	{
@@ -154,7 +155,7 @@ void ACECharacter::UnequipItem(const FFormKey& Item)
 		const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
 		FItemRecordInfo Info;
 		if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && Data && CEWorld::ReadItem(*Data, Item, Info)
-			&& (CEWorld::ApplyWeaponMods(*Data, Info, GetAttachedWeaponMods()), !Info.UnequipSound.IsNull()))
+			&& (ApplyEquippedWeaponMods(*Data, Info), !Info.UnequipSound.IsNull()))
 		{
 			State->PlaySoundForAll(Info.UnequipSound, nullptr, this);
 		}
@@ -351,6 +352,9 @@ const CEWorld::FCEEquipmentEffects& ACECharacter::GetEquipmentEffects() const
 	for (const FCEFormRef& Mod : WeaponMods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey());
 	for (const FCEItemMods& Set : CraftedMods) for (const FCEFormRef& Mod : Set.Mods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey()) + GetTypeHash(Set.Item.ToKey());
 	for (const FCEFormRef& Worn : Appearance.Worn) Key = Key * 1099511628211ull + GetTypeHash(Worn.ToKey());
+	// (And scripts' edits to the weapon.)
+	Key = Key * 1099511628211ull + GetTypeHash(WeaponEdit.Weapon.ToKey()) + uint32(WeaponEdit.Capacity + 1) * 7919u + GetTypeHash(WeaponEdit.Speed) + WeaponEdit.bKeywords;
+	for (const FCEFormRef& K : WeaponEdit.Keywords) Key = Key * 1099511628211ull + GetTypeHash(K.ToKey());
 	if (EquipmentCache && EquipmentCacheKey == Key) return *EquipmentCache;
 	EquipmentCache = MakeShared<CEWorld::FCEEquipmentEffects>();
 	EquipmentCacheKey = Key;
@@ -359,7 +363,7 @@ const CEWorld::FCEEquipmentEffects& ACECharacter::GetEquipmentEffects() const
 	FItemRecordInfo Info;
 	if (!EquippedWeapon.ToKey().IsNull() && CEWorld::ReadItem(*Data, EquippedWeapon.ToKey(), Info))
 	{
-		CEWorld::ApplyWeaponMods(*Data, Info, GetAttachedWeaponMods());
+		ApplyEquippedWeaponMods(*Data, Info);
 		CEWorld::AddEquipmentEffects(*Data, Info, *EquipmentCache);
 		static IConsoleVariable* CombatLogVar = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Combat.Log"));
 		if (CombatLogVar && CombatLogVar->GetBool())

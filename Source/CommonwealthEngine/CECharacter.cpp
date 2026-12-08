@@ -254,6 +254,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACECharacter, bNoClip);
 	DOREPLIFETIME(ACECharacter, BoneAdjustments);
+	DOREPLIFETIME(ACECharacter, WeaponEdit);
 	DOREPLIFETIME(ACECharacter, SpeedMultValue);
 	DOREPLIFETIME(ACECharacter, Dismembered);
 	DOREPLIFETIME_CONDITION(ACECharacter, ItemNames, COND_OwnerOnly);
@@ -367,6 +368,29 @@ void ACECharacter::Tick(float DeltaSeconds)
 			}
 			UE_LOG(LogCEWorld, Log, TEXT("Body %s: %d skeletal adjustments (%d bone offsets)"), *GetName(), Saf->Adjustments.Num(), BoneAdjustments.Num());
 			ApplyBoneAdjustments();
+		}
+	}
+	if (HasAuthority())
+	{
+		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		const int32 Revision = Scripts ? Scripts->GetWeaponEditRevision() : 0;
+		if (Revision != WeaponEditRevision || GetEquippedWeapon() != WeaponEditFor)
+		{
+			WeaponEditRevision = Revision;
+			WeaponEditFor = GetEquippedWeapon();
+			const FCEWeaponEdit* Edit = Scripts && !WeaponEditFor.IsNull() ? Scripts->FindWeaponEdit(GetScriptReference(), WeaponEditFor) : nullptr;
+			FCEWeaponEditNet Net;
+			if (Edit && !Edit->IsEmpty())
+			{
+				Net.Weapon = WeaponEditFor;
+				Net.bKeywords = Edit->bKeywords;
+				for (const FFormKey& K : Edit->Keywords) Net.Keywords.Add(K);
+				Net.Capacity = Edit->Capacity;
+				Net.Speed = Edit->Speed;
+				UE_LOG(LogCEWorld, Log, TEXT("Body %s: weapon %s edited by scripts (%s keywords, capacity %d, speed %.2f)"), *GetName(), *WeaponEditFor.ToString(),
+					Net.bKeywords ? *FString::FromInt(Net.Keywords.Num()) : TEXT("its"), Net.Capacity, Net.Speed);
+			}
+			WeaponEdit = Net;
 		}
 	}
 	UpdateWater();
@@ -5466,4 +5490,22 @@ bool ACECharacter::SwapFirstPersonPipboy(bool bIn)
 	ShowFirstPerson(bFirstPersonShown);
 	UE_LOG(LogCEWorld, Log, TEXT("Pip-Boy: first-person subgraph %s (folders %s)"), *Setup.Subgraph, *FString::Join(Setup.AnimationFolders, TEXT(", ")));
 	return true;
+}
+
+void ACECharacter::ApplyEquippedWeaponMods(const FCEGameData& Data, FItemRecordInfo& Info) const
+{
+	CEWorld::ApplyWeaponMods(Data, Info, GetAttachedWeaponMods());
+	ApplyWeaponEdit(GetEquippedWeapon(), Info);
+}
+
+void ACECharacter::ApplyWeaponEdit(const FFormKey& Weapon, FItemRecordInfo& Info) const
+{
+	if (Weapon.IsNull() || WeaponEdit.Weapon.ToKey() != Weapon) return;
+	if (WeaponEdit.bKeywords)
+	{
+		Info.Keywords.Reset();
+		for (const FCEFormRef& K : WeaponEdit.Keywords) Info.Keywords.Add(K.ToKey());
+	}
+	if (WeaponEdit.Capacity >= 0) Info.Capacity = WeaponEdit.Capacity;
+	if (WeaponEdit.Speed >= 0.f) Info.Speed = WeaponEdit.Speed;
 }

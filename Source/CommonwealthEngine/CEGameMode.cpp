@@ -358,6 +358,24 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			const ACECharacter* Body = Cast<ACECharacter>(Actor);
 			return Body ? Body->GetScriptReference() : FFormKey();
 		};
+		Scripts->HeldWeaponInfo = [Find](const FFormKey& Actor, FFormKey& Weapon, FItemRecordInfo& Out)
+		{
+			const ACECharacter* Body = Find(Actor);
+			UWorld* World = Body ? Body->GetWorld() : nullptr;
+			UCEWorldSubsystem* Worlds = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = Worlds && Worlds->IsGameDataReady() ? Worlds->GetGameData(Error) : nullptr;
+			Weapon = Body ? Body->GetEquippedWeapon() : FFormKey();
+			if (!Data || Weapon.IsNull() || !CEWorld::ReadItem(*Data, Weapon, Out)) return false;
+			Body->ApplyEquippedWeaponMods(*Data, Out);
+			return true;
+		};
+		Scripts->PlayerFavorites = [Find]()
+		{
+			TArray<FFormKey> Out;
+			if (const ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference())) for (int32 i = 0; i < ACECharacter::FavoriteSlots; ++i) if (const FFormKey F = Body->FavoriteAt(i); !F.IsNull()) Out.Add(F);
+			return Out;
+		};
 		Scripts->ActorForm = [Find](const FFormKey& Actor, FName Query)
 		{
 			const ACECharacter* Body = Find(Actor);

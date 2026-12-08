@@ -66,6 +66,19 @@ struct FCEBarterDeal
 	TFunction<void()> OnClose;
 };
 
+/** A script's edits to a held weapon (F4SE InstanceData setters), on top of its record and mods. */
+struct CEWORLD_API FCEWeaponEdit
+{
+	/** Keywords: the whole set, once set. */
+	bool bKeywords = false;
+	TArray<FFormKey> Keywords;
+	/** Magazine size and speed; negative: unchanged. */
+	int32 Capacity = -1;
+	float Speed = -1.f;
+	bool IsEmpty() const { return !bKeywords && Capacity < 0 && Speed < 0.f; }
+	void ApplyTo(struct FItemRecordInfo& Info) const;
+};
+
 struct FCEInputDisabled
 {
 	enum : uint32
@@ -303,6 +316,9 @@ public:
 	const FCEHeelOverride* FindHeelOverride(const FFormKey& Reference) const;
 	/** SAF's skeletal adjustments on an actor (CESafNatives.cpp), null if none were ever made for it. */
 	const struct FCESafActor* FindSafActor(const FFormKey& Reference) const;
+	/** Edits scripts made to what Holder holds of Weapon (InstanceData), or null; Revision changes with any edit. */
+	const FCEWeaponEdit* FindWeaponEdit(const FFormKey& Holder, const FFormKey& Weapon) const;
+	int32 GetWeaponEditRevision() const;
 	/**
 	 * The console's cgf: "Script.Function" and its arguments (player, Plugin.esp:XXXXXX references, numbers, true/false,
 	 * "quoted" strings), the result logged.
@@ -817,6 +833,10 @@ public:
 	void SetReferencePlacement(const FFormKey& Reference, const FPlacement& To);
 	/** Set by the game module: a character's form ("EquippedWeapon", "Furniture"). */
 	TFunction<FFormKey(const FFormKey& Actor, FName Query)> ActorForm;
+	/** The player's favourites (FavoritesManager.GetFavorites). */
+	TFunction<TArray<FFormKey>()> PlayerFavorites;
+	/** An actor's equipped weapon as it is (record, fitted mods, script edits); false if none (InstanceData). */
+	TFunction<bool(const FFormKey& Actor, FFormKey& Weapon, struct FItemRecordInfo& Out)> HeldWeaponInfo;
 	/** Set by the game module: scripts tell a character ("DrawWeapon", "UnequipAll", "SetOutfit" Arg outfit). */
 	TFunction<void(const FFormKey& Actor, FName Command, const FFormKey& Arg)> ActorCommand;
 	/** Set by the game module: scripts' weather (Weather null: release the override) and what it is now. */
@@ -1061,6 +1081,8 @@ private:
 	void RegisterGachaNatives();
 	/** SAF's natives (SAF.dll; the Screen Archer Menu's skeletal adjustments); see CESafNatives.cpp. */
 	void RegisterSafNatives();
+	/** F4SE's form extras and SUP F4SE's helpers (CEF4seFormNatives.cpp). */
+	void RegisterF4seFormNatives();
 	bool LoadSafFile(const FString& Name, const TCHAR* Folder, FString& OutName, TArray<TPair<FString, struct FCESafTransform>>& OutNodes) const;
 	int32 AddSafAdjustment(const FFormKey& Reference, struct FCESafAdjustment Adjustment);
 	struct FCEModMenuState& ModMenuState();
@@ -1225,7 +1247,8 @@ private:
 	/** RegisterForAnimationEvent: (source, event in lower case) -> scripts to send OnAnimationEvent to. */
 	TMap<TPair<FFormKey, FString>, TArray<TWeakPtr<CEScript::FScriptInstance>>> AnimationListeners;
 	/** PlayAnimationAndWait: resumed by the event, or when the sequence ends without it. */
-	struct FAnimationWait { FFormKey Reference; FString Event; uint64 StackId = 0; };
+	/** Deadline: the script clock (Clock) it gives up at (returning false); 0 none (the animation's end ends it). */
+	struct FAnimationWait { FFormKey Reference; FString Event; uint64 StackId = 0; double Deadline = 0.0; };
 	TArray<FAnimationWait> AnimationWaits;
 	/** Object graphs by reference (a null runtime: looked, it has none). */
 	TMap<FFormKey, TSharedPtr<class FCEBehaviorRuntime>> ObjectGraphs;

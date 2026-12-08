@@ -581,7 +581,7 @@ void FCEHud::UpdateAmmo()
 	if (!Ammo) return;
 	FItemRecordInfo Weapon;
 	const bool bRead = Body && Data && !Body->GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, Body->GetEquippedWeapon(), Weapon);
-	if (bRead) CEWorld::ApplyWeaponMods(*Data, Weapon, Body->GetAttachedWeaponMods());
+	if (bRead) Body->ApplyEquippedWeaponMods(*Data, Weapon);
 	if (!bRead || Weapon.Ammo.IsNull())
 	{
 		Ammo->SetVisible(false);

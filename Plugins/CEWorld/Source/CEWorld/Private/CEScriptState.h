@@ -223,6 +223,14 @@ struct FCEScriptState
 	TMap<FFormKey, FCEHeelOverride> HeelOverrides;
 	/** SAF natives' skeletal adjustments, per actor (CESafNatives.cpp); handles count up over every actor. */
 	TMap<FFormKey, FCESafActor> SafActors;
+	/** F4SE form edits scripts made (CEF4seFormNatives.cpp): world model paths, default objects, body weights, tagged forms. */
+	TMap<FFormKey, FString> WorldModelPaths;
+	TMap<FFormKey, FFormKey> DefaultObjects;
+	TMap<FFormKey, FVector3f> BodyWeights;
+	TSet<FFormKey> TaggedForms;
+	/** (holder, weapon) -> InstanceData edits; the revision counts every edit. */
+	TMap<TPair<FFormKey, FFormKey>, FCEWeaponEdit> WeaponEdits;
+	int32 WeaponEditRevision = 0;
 	int32 SafNextHandle = 1;
 	/** Settlements: what was built (reference -> its workbench) and references of the world scrapped. */
 	TMap<FFormKey, FFormKey> WorkshopPlaced;

@@ -1199,7 +1199,7 @@ void ACECharacter::ServerAttack_Implementation()
 	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
 	FItemRecordInfo Weapon;
 	const bool bWeapon = Data && !GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, GetEquippedWeapon(), Weapon);
-	if (bWeapon) CEWorld::ApplyWeaponMods(*Data, Weapon, GetAttachedWeaponMods());
+	if (bWeapon) ApplyEquippedWeaponMods(*Data, Weapon);
 	const bool bGun = bWeapon && Weapon.Animation == EWeaponAnimation::Gun;
 	ACEPlayerController* PC = Cast<ACEPlayerController>(Controller);
 	// Reloading: a gun that loads a round at a time (Bullet Counted Reload) with one in stops to fire; others wait.
@@ -1458,7 +1458,7 @@ void ACECharacter::LandMeleeSwing()
 	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
 	FItemRecordInfo Weapon;
 	const bool bWeapon = Data && !GetEquippedWeapon().IsNull() && CEWorld::ReadItem(*Data, GetEquippedWeapon(), Weapon);
-	if (bWeapon) CEWorld::ApplyWeaponMods(*Data, Weapon, GetAttachedWeaponMods());
+	if (bWeapon) ApplyEquippedWeaponMods(*Data, Weapon);
 	TGuardValue<bool> Power(bPowerAttackNext, Melee.bPower);
 	LandPlayerAttack(false, Weapon, bWeapon);
 }
@@ -2194,7 +2194,7 @@ bool ACECharacter::ReadDrawnGun(FItemRecordInfo& Out) const
 {
 	const TSharedPtr<const FCEGameData> Data = CombatGameDataOf(*this);
 	if (!Data || !bWeaponDrawn || GetEquippedWeapon().IsNull() || !CEWorld::ReadItem(*Data, GetEquippedWeapon(), Out)) return false;
-	CEWorld::ApplyWeaponMods(*Data, Out, GetAttachedWeaponMods());
+	ApplyEquippedWeaponMods(*Data, Out);
 	return Out.Animation == EWeaponAnimation::Gun;
 }
 

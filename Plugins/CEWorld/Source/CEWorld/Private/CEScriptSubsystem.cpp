@@ -119,6 +119,7 @@ bool UCEScriptSubsystem::EnsureVM()
 	RegisterBakaPasNatives();
 	RegisterGachaNatives();
 	RegisterSafNatives();
+	RegisterF4seFormNatives();
 	RegisterNafNatives();
 	RegisterFormNatives();
 	RegisterQuestNatives();
@@ -703,6 +704,16 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 		UE_LOG(LogCEWorld, Log, TEXT("Scripts: OnPlayerLoadGame (%.1f s after the load)"), Clock - PlayerLoadGameSince);
 		SendRefEvent(PlayerReference(), TEXT("OnPlayerLoadGame"));
 	}
+	for (int32 i = AnimationWaits.Num() - 1; i >= 0; --i)
+	{
+		if (AnimationWaits[i].Deadline > 0.0 && Clock > AnimationWaits[i].Deadline)
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Scripts: no '%s' from %s in time; waiting stops"), *AnimationWaits[i].Event, *AnimationWaits[i].Reference.ToString());
+			const uint64 Stack = AnimationWaits[i].StackId;
+			AnimationWaits.RemoveAt(i);
+			VM->Resume(Stack, FScriptValue::MakeBool(false));
+		}
+	}
 	VM->Tick(Clock, FMath::Max(1000, CVarScriptBudget.GetValueOnGameThread()));
 	TickObjectGraphs(DeltaTime);
 	SendOpenEvents();
@@ -855,6 +866,15 @@ void UCEScriptSubsystem::RegisterGameNatives()
 			return;
 		}
 		AnimationWaits.Add({ Self(C), C.Args[1].AsString().ToLower(), C.StackId });
+		C.bPending = true;
+	});
+	// WaitForAnimationEvent: an event from whatever it's playing now; given up on after 10 s (an event that never
+	// comes would otherwise hold the script for good).
+	V.RegisterNative(Ref, TEXT("WaitForAnimationEvent"), [this, Self](FNativeCall& C)
+	{
+		if (!C.Args.Num()) { C.Result = SV::MakeBool(false); return; }
+		ObjectGraph(Self(C));
+		AnimationWaits.Add({ Self(C), C.Args[0].AsString().ToLower(), C.StackId, Clock + 10.0 });
 		C.bPending = true;
 	});
 	V.RegisterNative(TEXT("ScriptObject"), TEXT("RegisterForAnimationEvent"), [this](FNativeCall& C)

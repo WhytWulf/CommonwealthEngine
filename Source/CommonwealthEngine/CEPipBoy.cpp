@@ -831,7 +831,7 @@ void FCEFrontEnd::RefreshPipBoy()
 				if (Item->Animation == EWeaponAnimation::Gun)
 				{
 					FItemRecordInfo Fitted = *Item;
-					if (Body->IsEquipped(PipSelected)) CEWorld::ApplyWeaponMods(*Data, Fitted, Body->GetAttachedWeaponMods());
+					if (Body->IsEquipped(PipSelected)) Body->ApplyEquippedWeaponMods(*Data, Fitted);
 					const double Per = Data->HasF4sePlugin(TEXT("GLXRM_FireRateShowsRPM.dll")) ? 60.0 : 10.0;
 					CardRows.Emplace(TEXT("$ROF"), FString::FromInt(FMath::RoundToInt(Per / CEWorld::PlayerShotInterval(Fitted))));
 				}

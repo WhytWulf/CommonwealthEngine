@@ -88,6 +88,23 @@ struct FCEPlayingShader
 };
 
 /** One bone's offset from skeletal adjustments (SAF): on top of the animation, as body shape offsets are. */
+/** Script edits to the equipped weapon (InstanceData setters, see FCEWeaponEdit), as the host's script state has them. */
+USTRUCT()
+struct FCEWeaponEditNet
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	FCEFormRef Weapon;
+	UPROPERTY()
+	bool bKeywords = false;
+	UPROPERTY()
+	TArray<FCEFormRef> Keywords;
+	UPROPERTY()
+	int32 Capacity = -1;
+	UPROPERTY()
+	float Speed = -1.f;
+};
+
 USTRUCT()
 struct FCEBoneAdjustment
 {
@@ -501,6 +518,10 @@ public:
 	/** The magnification Scroll Zoom left the scope at (0: the scope's own); set again each time the sights come up. */
 	float ScopeMagnification = 0.f;
 	TArray<FFormKey> GetAttachedWeaponMods() const;
+	/** The equipped weapon's fitted mods and script edits (InstanceData) on Info, read from its record. */
+	void ApplyEquippedWeaponMods(const class FCEGameData& Data, struct FItemRecordInfo& Info) const;
+	/** Script edits (InstanceData) on Info, if Weapon is the one they're for. */
+	void ApplyWeaponEdit(const FFormKey& Weapon, struct FItemRecordInfo& Info) const;
 	/** Server: fits a mod on the equipped weapon (null: takes them all off again). */
 	void AttachWeaponMod(const FFormKey& Mod);
 	/** The rounds in the drawn gun's magazine (-1: none loaded yet, it fills from what's carried); reloading; aiming. */
@@ -673,6 +694,12 @@ private:
 	UPROPERTY(ReplicatedUsing = OnRep_BoneAdjustments)
 	TArray<FCEBoneAdjustment> BoneAdjustments;
 	int32 BoneAdjustmentRevision = 0;
+
+	/** Script edits to the equipped weapon (InstanceData), from the host's script state (polled in Tick). */
+	UPROPERTY(Replicated)
+	FCEWeaponEditNet WeaponEdit;
+	int32 WeaponEditRevision = -1;
+	FFormKey WeaponEditFor;
 
 	/**
 	 * Players: the Pip-Boy isn't on the arm (the prologue, before it's taken from the vault's floor). The animations

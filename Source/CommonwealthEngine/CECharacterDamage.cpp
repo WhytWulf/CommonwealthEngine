@@ -209,6 +209,7 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 	FItemRecordInfo Weapon;
 	const bool bWeapon = bAttacker && Data && !Hit.Weapon.IsNull() && CEWorld::ReadItem(*Data, Hit.Weapon, Weapon) && Weapon.Kind == EItemKind::Weapon;
 	if (bWeapon) CEWorld::ApplyWeaponMods(*Data, Weapon, Source->ItemModsOf(Hit.Weapon));
+	if (bWeapon) Source->ApplyWeaponEdit(Hit.Weapon, Weapon);
 	const TArray<FFormKey>* WeaponKeywords = bWeapon ? &Weapon.Keywords : nullptr;
 
 	// ---- the attacker's side: everything that scales what it deals

@@ -704,7 +704,17 @@ FString UCEScriptSubsystem::RunConsoleFunction(const FString& Line)
 	for (int32 i = 1; i < Words.Num(); ++i)
 	{
 		const FString& W = Words[i];
-		const FFormKey Form = W.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? PlayerReference() : W.Contains(TEXT(":")) ? CEData::ParseFormKey(W) : FFormKey();
+		const FFormKey Form = W.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? PlayerReference() : (W.Contains(TEXT(".esm:")) || W.Contains(TEXT(".esp:")) || W.Contains(TEXT(".esl:"))) ? CEData::ParseFormKey(W) : FFormKey();
+		// instance:<ref> - an InstanceData Owner (the reference, its weapon slot).
+		if (W.StartsWith(TEXT("instance:"), ESearchCase::IgnoreCase))
+		{
+			const FString R = W.Mid(9);
+			FScriptValue Owner = VM->NewStruct(TEXT("InstanceData#Owner"));
+			if (FScriptValue* M = FScriptVM::StructMember(Owner, TEXT("owner"))) *M = FormValue(R.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? PlayerReference() : CEData::ParseFormKey(R), TEXT("ObjectReference"));
+			if (FScriptValue* M = FScriptVM::StructMember(Owner, TEXT("slotIndex"))) *M = FScriptValue::MakeInt(41);
+			Args.Add(Owner);
+			continue;
+		}
 		if (!Form.IsNull()) Args.Add(FormValue(Form, TEXT("ObjectReference")));
 		else if (W.Equals(TEXT("true"), ESearchCase::IgnoreCase) || W.Equals(TEXT("false"), ESearchCase::IgnoreCase)) Args.Add(FScriptValue::MakeBool(W.Equals(TEXT("true"), ESearchCase::IgnoreCase)));
 		else if (W.IsNumeric() && !W.Contains(TEXT("."))) Args.Add(FScriptValue::MakeInt(FCString::Atoi(*W)));

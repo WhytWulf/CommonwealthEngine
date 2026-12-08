@@ -103,6 +103,7 @@ namespace CEScript
 						{
 							LastCaller[Row] = ScriptIndex;
 							++N.Callers;
+							if (!N.bImplemented && N.CallerNames.Num() < 4) N.CallerNames.Add(Object.Name);
 						}
 					}
 				};
@@ -144,6 +145,12 @@ namespace CEScript
 			if (Lines++ >= MaxLines) break;
 			Out += FString::Printf(TEXT("%8d %8d  %s   %s.%s%s\n"), N.Calls, N.Callers, N.bImplemented ? TEXT("yes") : TEXT(" - "),
 				*N.Class.ToString(), *N.Function.ToString(), N.bGlobal ? TEXT(" (global)") : TEXT(""));
+			if (N.CallerNames.Num())
+			{
+				TArray<FString> Names;
+				for (const FName& C : N.CallerNames) Names.Add(C.ToString());
+				Out += FString::Printf(TEXT("                         called by %s%s\n"), *FString::Join(Names, TEXT(", ")), N.Callers > Names.Num() ? TEXT(", ...") : TEXT(""));
+			}
 		}
 		return Out;
 	}

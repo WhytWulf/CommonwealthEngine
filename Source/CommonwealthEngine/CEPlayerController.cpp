@@ -2795,6 +2795,7 @@ void ACEPlayerController::weaponmods(const FString& Weapon)
 	});
 	const ACECharacter* Body = Cast<ACECharacter>(GetPawn());
 	CEWorld::ApplyWeaponMods(*Data, Info, Body && Body->GetEquippedWeapon() == Key ? Body->GetAttachedWeaponMods() : TArray<FFormKey>());
+	if (Body) Body->ApplyWeaponEdit(Key, Info);
 	UE_LOG(LogCommonwealth, Log, TEXT("weaponmods %s applied: attack %s 2D %s equip %s unequip %s"), *Weapon, *Info.AttackSound.ToString(), *Info.Attack2DSound.ToString(), *Info.EquipSound.ToString(), *Info.UnequipSound.ToString());
 	UE_LOG(LogCommonwealth, Log, TEXT("weaponmods %s zoom: %s x%.2f overlay %u imagespace %s offset %s, sighted %.2fs%s"), *Weapon, *Info.ZoomData.ToString(), Info.Zoom.FovMult,
 		Info.Zoom.Overlay, *Info.Zoom.ImageSpaceModifier.ToString(), *Info.Zoom.CameraOffset.ToString(), Info.SightedTransitionSeconds, Info.Zoom.bHasScope ? TEXT(", has scope") : TEXT(""));
