@@ -157,6 +157,7 @@ namespace
 	TAutoConsoleVariable<bool> CVarLogClipPaths(TEXT("ce.Anim.LogClipPaths"), false, TEXT("Logs where each body behaviour clip is found (its folder) as it first loads."));
 	TAutoConsoleVariable<float> CVarThirdPerson(TEXT("ce.Debug.ThirdPerson"), 0.f,
 		TEXT("Camera this many cm behind the character (0 = first person), turned by ce.Debug.ThirdPersonYaw degrees round it."));
+	TAutoConsoleVariable<float> CVarThirdPersonHeight(TEXT("ce.Debug.ThirdPersonHeight"), 30.f, TEXT("Cm above the character's origin (its middle) the debug third-person camera looks at (about 100 for the face)."));
 	TAutoConsoleVariable<float> CVarThirdPersonYaw(TEXT("ce.Debug.ThirdPersonYaw"), 180.f, TEXT("Where the debug third-person camera sits round the character (0 = in front, looking at its face; 180 = behind it)."));
 	TAutoConsoleVariable<FString> CVarTraceActor(TEXT("ce.Debug.TraceActor"), TEXT(""),
 		TEXT("Diagnostics: log, every frame, where NPCs whose base editor ID contains this text are, how they move and where their body is drawn."));
@@ -875,8 +876,8 @@ void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 	}
 	else if (Distance > 0.f)
 	{
-		// Looks at the chest from Distance away, level, at an angle round the character.
-		const FVector Chest = GetActorLocation() + FVector(0.0, 0.0, 30.0);
+		// Looks at the chest (or ce.Debug.ThirdPersonHeight) from Distance away, level, at an angle round the character.
+		const FVector Chest = GetActorLocation() + FVector(0.0, 0.0, CVarThirdPersonHeight.GetValueOnGameThread());
 		const FRotator Around(0.0, GetActorRotation().Yaw + CVarThirdPersonYaw.GetValueOnGameThread(), 0.0);
 		OutResult.Location = Chest + Around.Vector() * Distance;
 		OutResult.Rotation = (Chest - OutResult.Location).Rotation();
