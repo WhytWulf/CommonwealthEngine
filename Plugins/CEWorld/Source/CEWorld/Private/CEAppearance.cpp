@@ -99,7 +99,10 @@ namespace
 			{
 				const FCETint* Tint = Option.Slot == 12 ? Usable(Option) : nullptr;
 				if (!Tint || Out.FaceTint.Num()) continue;
-				const FCETintLayer Layer = MakeLayer(Option, *Tint);
+				FCETintLayer Layer = MakeLayer(Option, *Tint);
+				// Drawn on the face as the rest of the skin takes it (a multiply: see SkinTint), so face and body
+				// match; as soft light (its records' blend) a pale tone lifts the face above the body.
+				Layer.Blend = uint8(ETintBlend::Multiply);
 				SkinColor = Layer.Color;
 				Out.SkinTone = FLinearColor(Layer.Color.R, Layer.Color.G, Layer.Color.B, Layer.Amount);
 				Out.FaceTint.Add(Layer);

@@ -569,10 +569,9 @@ return c;"""
 # A face tint layer drawn over the face texture so far (Base) into a render target: Layer is a grey mask (R) coloured
 # by LayerColor, or a detail texture (Info.z = 1) with its own colour and alpha times LayerColor. Info = (amount, blend:
 # 0 default, 1 multiply, 2 overlay, 3 "soft light", 4 hard light, detail, layer decoded from sRGB). Blends work on
-# stored (gamma) values, as the game's textures and colours are. Blend 3 is what skin tones, lip colours, blush, scars
-# and freckles use; their colours (light pinks to dark browns, plain greys) only make sense darkening the face texture,
-# so it's drawn as a multiply (a true soft light lifts the face to white with them). Judged from how they look, not
-# from documentation.
+# stored (gamma) values, as the game's textures and colours are. Blend 3 (soft light) is what lip colours, blush,
+# scars, blemishes and freckles use: mid-grey leaves the face as it is. Skin tones are blend 3 in the records too, but
+# they're drawn as a multiply (CEAppearance), as the body's SkinTint is, so face and body match.
 TINT_LAYER = """float3 b = pow(saturate(B.rgb), 1.0 / 2.2);
 float3 lr = Info.w > 0.5 ? pow(saturate(L.rgb), 1.0 / 2.2) : L.rgb;
 float3 c;

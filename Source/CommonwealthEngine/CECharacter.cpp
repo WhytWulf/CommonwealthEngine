@@ -91,6 +91,7 @@ namespace
 	TAutoConsoleVariable<int32> CVarSkipOverlay(TEXT("ce.Body.SkipOverlay"), -1, TEXT("Debug: leave out the overlay with this index (see ce.Body.LogOverlays)."));
 	TAutoConsoleVariable<int32> CVarFirstPersonLog(TEXT("ce.Camera.FirstPersonLog"), 0, TEXT("Log where the first-person arms are placed: 1 each second, 2 the weapon every frame, 3 the eye, arms and walk-cycle phase every frame (FPFRAME/FPPHASE)."));
 	TAutoConsoleVariable<bool> CVarDrawBody(TEXT("ce.Player.Body"), true, TEXT("Draw characters' bodies (from their appearance)."));
+	TAutoConsoleVariable<bool> CVarBodyMorphs(TEXT("ce.Body.Morphs"), true, TEXT("Body sliders (LooksMenu body shapes) change the body and what's worn over it (off: as modelled). Takes effect when the body is rebuilt."));
 	TAutoConsoleVariable<bool> CVarFaceBones(TEXT("ce.Face.Bones"), true, TEXT("Sculpted faces move their face bones (off: the head as modelled). Takes effect when the body is rebuilt."));
 	TAutoConsoleVariable<float> CVarPortraitLight(TEXT("ce.CharGen.Light"), 6.f, TEXT("Character creation: the light on the character (candelas; 0 none)."));
 	TAutoConsoleVariable<int32> CVarFaceTintSize(TEXT("ce.FaceTintSize"), 2048,
@@ -2903,7 +2904,7 @@ void ACECharacter::BuildBody()
 	{
 		// Body sliders move the body and whatever's worn over it (models built with them have a body morph file).
 		if (const FString Hide = CVarHideModel.GetValueOnGameThread(); !Hide.IsEmpty() && Path.Contains(Hide)) return nullptr;
-		const TConstArrayView<TPair<FString, float>> BodyMorphs = bHead ? TConstArrayView<TPair<FString, float>>() : TConstArrayView<TPair<FString, float>>(Look.BodyMorphs);
+		const TConstArrayView<TPair<FString, float>> BodyMorphs = bHead || !CVarBodyMorphs.GetValueOnGameThread() ? TConstArrayView<TPair<FString, float>>() : TConstArrayView<TPair<FString, float>>(Look.BodyMorphs);
 		USkeletalMesh* Mesh = (MorphFile.IsEmpty() || Look.FaceMorphs.Num() == 0) && BodyMorphs.Num() == 0
 			? Cache->GetSkeletalMesh(Path, Look.Skeleton)
 			: Cache->GetMorphedSkeletalMesh(Path, Look.Skeleton, MorphFile, Look.FaceMorphs, BodyMorphs);
@@ -3584,8 +3585,11 @@ bool ACECharacter::ViewThroughFirstPersonCamera(FMinimalViewInfo& View)
 void ACECharacter::UpdateLeftHandIK(const FCEBehaviorRuntime& Graph, UCEAnimInstance& Anim, float DeltaSeconds)
 {
 	// The graph switches the left hand's IK on while a gun is held in both hands (off for reloads, holstering, a
-	// one-handed pose): the hand eases onto the gun's grip and off it again.
-	const bool bOn = CVarLeftHandIK.GetValueOnGameThread() && !bDead && Graph.Get(TEXT("LeftHandIKOn")) > 0.5;
+	// one-handed pose): the hand eases onto the gun's grip and off it again. Only with a weapon out: the switch can be
+	// left on in the unarmed graph, and an idle's grip target (where a gun would be: by the right hand in a replaced
+	// female idle) then pulled the left arm through the body.
+	const bool bOn = CVarLeftHandIK.GetValueOnGameThread() && !bDead && bWeaponDrawn && !EquippedWeapon.ToKey().IsNull()
+		&& Graph.Get(TEXT("LeftHandIKOn")) > 0.5;
 	const float Was = LeftHandIKWeight;
 	LeftHandIKWeight = FMath::FInterpConstantTo(LeftHandIKWeight, bOn ? 1.f : 0.f, DeltaSeconds, 5.f);
 	if (CVarLeftHandIKLog.GetValueOnGameThread() && (Was > 0.f) != (LeftHandIKWeight > 0.f))

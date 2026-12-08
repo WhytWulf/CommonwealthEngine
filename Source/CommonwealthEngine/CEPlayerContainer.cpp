@@ -454,7 +454,7 @@ void ACEPlayerController::bonetree(const FString& Reference)
 	const FFormKey Key = CEData::ParseFormKey(Reference);
 	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
 	{
-		if (It->GetActorReference() != Key) continue;
+		if (Reference.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? *It != GetPawn() : It->GetActorReference() != Key) continue;
 		USkeletalMeshComponent* Body = It->GetMesh();
 		const USkeletalMesh* Mesh = Body ? Body->GetSkeletalMeshAsset() : nullptr;
 		if (!Mesh) break;

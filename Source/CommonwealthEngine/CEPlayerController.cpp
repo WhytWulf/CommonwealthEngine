@@ -3196,11 +3196,17 @@ void ACEPlayerController::save(const FString& Slot)
 void ACEPlayerController::load(const FString& Slot)
 {
 	FString Pick = Slot;
+	const TArray<FCESaveHeader> Saves = CESave::List();
 	if (Pick.IsEmpty())
 	{
-		const TArray<FCESaveHeader> Saves = CESave::List();
 		if (Saves.IsEmpty()) { ClientNotification(TEXT("No saved games.")); return; }
 		Pick = Saves[0].Slot;
+	}
+	else if (!Saves.ContainsByPredicate([&Pick](const FCESaveHeader& H) { return H.Slot == Pick; }))
+	{
+		// Part of a name will do (load 0019 for "Save 0019": a name with a space is one word only in quotes); the
+		// newest that has it.
+		if (const FCESaveHeader* Match = Saves.FindByPredicate([&Pick](const FCESaveHeader& H) { return H.Slot.Contains(Pick); })) Pick = Match->Slot;
 	}
 	ServerLoadGame(Pick);
 }

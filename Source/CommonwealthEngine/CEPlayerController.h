@@ -131,7 +131,7 @@ public:
 	UFUNCTION(Client, Reliable)
 	void ClientQuestNotice(const FCEQuestNotice& Notice);
 	/**
-	 * Saved games. save [name] / load [name] (the newest when none); F5 quicksaves, F9 loads the quicksave. Only the
+	 * Saved games. save [name] / load [name] (the newest when none, or the newest with part of the name); F5 quicksaves, F9 loads the quicksave. Only the
 	 * host saves and loads (for everyone); a player who joined is told so.
 	 */
 	UFUNCTION(Exec)
