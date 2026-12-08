@@ -1000,9 +1000,10 @@ return float4(c, saturate(a));"""
 def make_effect(name, additive, two_sided):
     m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_ADDITIVE if additive else unreal.BlendMode.BLEND_TRANSLUCENT)
-    # Lit, so the lighting-influence share responds to the room (cheap per-vertex volume lighting).
+    # Lit, so the lighting-influence share responds to the room (volume lighting, directional: the normal map's bumps
+    # catch it).
     m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
-    m.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_NON_DIRECTIONAL)
+    m.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_DIRECTIONAL)
     m.set_editor_property('two_sided', two_sided)
     m.set_editor_property('used_with_instanced_static_meshes', True)
     m.set_editor_property('used_with_skeletal_mesh', True)  # actors' bodies and clothes
@@ -1017,6 +1018,16 @@ def make_effect(name, additive, two_sided):
     tex = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, -300, parameter_name='Diffuse',
                texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
     link(final_uv, '', tex, 'UVs')
+    # The effect's normal map (flat when it has none): lights the lit share, and turns the falloff per pixel (the
+    # edges of glass and energy shells fade by the bumps' angle to the view, not just the polygon's).
+    normal = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, -100, parameter_name='Normal',
+                  texture=NORMAL, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+    link(final_uv, '', normal, 'UVs')
+    MEL.connect_material_property(normal, 'RGB', unreal.MaterialProperty.MP_NORMAL)
+    normal_ws = expr(m, unreal.MaterialExpressionTransform, -300, 700,
+                     transform_source_type=unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_TANGENT,
+                     transform_type=unreal.MaterialVectorCoordTransform.TRANSFORM_WORLD)
+    link(normal, 'RGB', normal_ws, '')
     color = expr(m, unreal.MaterialExpressionVectorParameter, 0, 300, parameter_name='EffectColor',
                  default_value=unreal.LinearColor(1, 1, 1, 1))
     vcolor = expr(m, unreal.MaterialExpressionVertexColor, -150, 200)
@@ -1060,7 +1071,7 @@ def make_effect(name, additive, two_sided):
               default_value=unreal.LinearColor(1, 1, 1, 1)), 'RGBA', node, 'Fall')
     link(expr(m, unreal.MaterialExpressionVectorParameter, 0, 600, parameter_name='EffectFlags',
               default_value=unreal.LinearColor(0, 0, 0, 1)), 'RGBA', node, 'Flags')
-    link(expr(m, unreal.MaterialExpressionVertexNormalWS, 0, 750), '', node, 'N')
+    link(normal_ws, '', node, 'N')
     link(expr(m, unreal.MaterialExpressionCameraVectorWS, 0, 850), '', node, 'V')
     # Debugging (ce.Debug.Effects): x = no palette, y = no vertex colour, w = 1 show palette / 2 show vertex colour.
     link(expr(m, unreal.MaterialExpressionVectorParameter, 0, 950, parameter_name='EffectDebug',

@@ -55,6 +55,8 @@ struct CEDATA_API FNifShader
 	/** Inline BSEffectShaderProperty parameters (used when there is no .bgem). */
 	FString EffectTexture;
 	FString EffectPalette;
+	/** An effect shader's normal map (tangent space; "textures/..."), empty if unset. */
+	FString EffectNormal;
 	FLinearColor EffectColor = FLinearColor::White;
 	float EffectColorScale = 1.f;
 	float FalloffStartAngle = 1.f;

@@ -308,6 +308,7 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 		{
 			S.Diffuse = Material->BaseTexture;
 			S.Palette = Material->GrayscaleTexture;
+			S.Normal = Material->NormalTexture;
 			S.bTwoSided = Material->bTwoSided;
 			S.bAlphaBlend = Material->AlphaBlendMode != 0;
 			S.bRefraction = Material->bRefraction;
@@ -329,6 +330,7 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 		{
 			S.Diffuse = Shader.EffectTexture;
 			S.Palette = Shader.EffectPalette;
+			S.Normal = Shader.EffectNormal;
 			S.bTwoSided = Shader.bTwoSided;
 			S.bAlphaBlend = Shader.bAlphaBlend;
 			S.bRefraction = Shader.IsRefraction();
@@ -1029,6 +1031,7 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 				Surfaces[m].Add(Surface);
 				WantTexture(Surface.Diffuse, ETextureRole::Color);
 				WantTexture(Surface.Palette, ETextureRole::Color);
+				WantTexture(Surface.Normal, ETextureRole::Normal);
 				continue;
 			}
 			if (Shape.Shader.bWater)
@@ -1282,7 +1285,8 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			const FString F = Filter->GetString();
 			if (!F.IsEmpty() && (Surface.Diffuse.Contains(F) || Surface.Normal.Contains(F)))
 			{
-				UE_LOG(LogCEWorld, Log, TEXT("Material: diffuse %s normal %s (loaded %d)"), *Surface.Diffuse, *Surface.Normal, FindTexture(Surface.Diffuse) ? 1 : 0);
+				UE_LOG(LogCEWorld, Log, TEXT("Material%s: diffuse %s normal %s (loaded %d, normal %d)"), Surface.bEffect ? TEXT(" (effect)") : TEXT(""), *Surface.Diffuse, *Surface.Normal,
+					FindTexture(Surface.Diffuse) ? 1 : 0, FindTexture(Surface.Normal) ? 1 : 0);
 			}
 		}
 		if (IsSoftGround(Surface.Diffuse)) Mid->SetScalarParameterValue(TEXT("SoftGround"), 1.f);

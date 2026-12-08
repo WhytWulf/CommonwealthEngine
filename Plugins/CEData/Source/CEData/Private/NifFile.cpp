@@ -2134,7 +2134,7 @@ namespace
 				Shader.EffectSoftDepth = R.Get<float>();
 				Shader.EffectPalette = CEData::TextureDataPath(R.SizedString());
 				R.SizedString(); // environment map
-				R.SizedString(); // normal map
+				Shader.EffectNormal = CEData::TextureDataPath(R.SizedString());
 				R.SizedString(); // environment mask
 				R.Get<float>();  // environment map scale
 				Shader.bEffectBlockExact = R.Ok() && R.Tell() == B.Offset + B.Size;
