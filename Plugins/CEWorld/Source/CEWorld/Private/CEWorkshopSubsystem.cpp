@@ -61,6 +61,11 @@ void UCEWorkshopSubsystem::Tick(float DeltaSeconds)
 	{
 		FDoor& D = Pair.Value;
 		if (!D.bPlaying || !D.Pose) continue;
+		if (D.bScripted)
+		{
+			TickScripted(Pair.Key, D, DeltaSeconds);
+			continue;
+		}
 		D.Time += D.bReverse ? -DeltaSeconds : DeltaSeconds;
 		const bool bDone = D.bReverse ? D.Time <= D.Pose->StartTime : D.Time >= D.Pose->StopTime;
 		if (bDone)
@@ -400,13 +405,37 @@ void UCEWorkshopSubsystem::Draw(const FCEWorkshopItem& Item)
 		Mine.Emplace(Batch.Get(), Id.Id);
 	}
 	// Drawn again (moved, or arrived): an open door stays open; drawn for the first time (a loaded game): as it was left.
-	if (const FDoor* Door = Doors.Find(Item.Reference); Door && (Door->bOpen || Door->bPlaying)) PoseDoor(Item.Reference, *Door);
+	if (const FDoor* Door = Doors.Find(Item.Reference); Door && (Door->bOpen || Door->bPlaying || Door->bScripted)) PoseDoor(Item.Reference, *Door);
+	else if (const UCEScriptSubsystem* Remote = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		!Door && Remote && Remote->HostAnimations.Contains(Item.Reference))
+	{
+		// A client: what the host's scripts play on it, from as far in as it is there.
+		const UCEScriptSubsystem::FHostAnimation& A = Remote->HostAnimations[Item.Reference];
+		const double Now = Remote->HostClock ? Remote->HostClock() : 0.0;
+		PlayAnimation(Item.Reference, A.Sequence, float(FMath::Max(Now - A.Start, 0.0)) + KINDA_SMALL_NUMBER);
+	}
 	else if (!Door)
 	{
 		const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 		if (const TOptional<bool> Saved = Scripts && Scripts->SavedDoorState ? Scripts->SavedDoorState(Item.Reference) : TOptional<bool>(); Saved.Get(false))
 		{
 			SetDoorOpen(Item.Reference, true, false);
+		}
+		else if (UCEScriptSubsystem* Graphs = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
+		{
+			// As a cell's: a model with its own behaviour graph shows what the graph's start state plays (a fan turning).
+			UCEAssetCache* Cache = CacheOf(GetWorld());
+			for (const FPart& P : PartsOf(Item.Base))
+			{
+				const FCEAnimatedModel* Model = P.Moving != INDEX_NONE && Cache ? Cache->FindAnimated(P.Path) : nullptr;
+				if (!Model || Model->BehaviorGraph.IsEmpty()) continue;
+				const FString Start = Graphs->InitialObjectGraphSequence(Model->BehaviorGraph);
+				if (!Start.IsEmpty() && Model->FindSequence(Start))
+				{
+					PlayAnimation(Item.Reference, Start);
+					break;
+				}
+			}
 		}
 	}
 }
@@ -1109,6 +1138,7 @@ bool UCEWorkshopSubsystem::SetDoorOpen(const FFormKey& Reference, bool bOpen, bo
 	const FCEAnimatedModel* Model = Item ? DoorModel(Item->Base) : nullptr;
 	if (!Model) return false;
 	FDoor& D = Doors.FindOrAdd(Reference);
+	if (D.bScripted) { D.bScripted = false; D.bOpen = !bOpen; }
 	if (D.bOpen == bOpen) return true;
 	const FNifSequence* Open = Model->FindSequence(TEXT("Open"));
 	const FNifSequence* Close = Model->FindSequence(TEXT("Close"));
@@ -1145,6 +1175,79 @@ bool UCEWorkshopSubsystem::SetDoorOpen(const FFormKey& Reference, bool bOpen, bo
 	return true;
 }
 
+bool UCEWorkshopSubsystem::HasAnimated(const FFormKey& Reference)
+{
+	const FCEWorkshopItem* Item = Items.Find(Reference);
+	if (!Item || !Drawn.Contains(Reference)) return false;
+	for (const FPart& P : PartsOf(Item->Base)) if (P.Moving != INDEX_NONE) return true;
+	return false;
+}
+
+bool UCEWorkshopSubsystem::PlayAnimation(const FFormKey& Reference, const FString& Name, float Skip)
+{
+	const FCEWorkshopItem* Item = Items.Find(Reference);
+	UCEAssetCache* Cache = CacheOf(GetWorld());
+	if (!Item || !Cache || !Drawn.Contains(Reference)) return false;
+	const FNifSequence* Sequence = nullptr;
+	for (const FPart& P : PartsOf(Item->Base))
+	{
+		const FCEAnimatedModel* Model = P.Moving != INDEX_NONE ? Cache->FindAnimated(P.Path) : nullptr;
+		if (Model && (Sequence = Model->FindSequence(Name)) != nullptr) break;
+	}
+	if (!Sequence) return false;
+	FDoor& D = Doors.FindOrAdd(Reference);
+	D.Pose = Sequence;
+	D.Time = Sequence->StartTime;
+	D.bPlaying = true;
+	D.bReverse = false;
+	D.bScripted = true;
+	if (Name.Equals(TEXT("Open"), ESearchCase::IgnoreCase)) D.bOpen = true;
+	if (Name.Equals(TEXT("Close"), ESearchCase::IgnoreCase)) D.bOpen = false;
+	if (Skip > 0.f)
+	{
+		// Partway through already (a client catching up): looping ones round again, one-shots done hold their end.
+		const float Length = Sequence->StopTime - Sequence->StartTime;
+		if (Sequence->Cycle == 0 && Length > 0.f) D.Time = Sequence->StartTime + FMath::Fmod(Skip, Length);
+		else if (Skip >= Length) { D.Time = Sequence->StopTime; D.bPlaying = false; }
+		else D.Time = Sequence->StartTime + Skip;
+	}
+	PoseDoor(Reference, D);
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %s plays %s (%.1f s%s)"), *Reference.ToString(), *Sequence->Name, Sequence->StopTime - Sequence->StartTime,
+		Sequence->Cycle == 0 ? TEXT(", looping") : TEXT(""));
+	if (GetWorld()->GetNetMode() != NM_Client)
+	{
+		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->OnObjectAnimation.Broadcast(Reference, Name);
+	}
+	return true;
+}
+
+void UCEWorkshopSubsystem::TickScripted(const FFormKey& Reference, FDoor& D, float DeltaSeconds)
+{
+	const FNifSequence& Sequence = *D.Pose;
+	const float Before = D.Time;
+	D.Time += DeltaSeconds;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetNetMode() != NM_Client ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	// Text keys passed are animation events (as a cell's things: unless its own behaviour graph raises them).
+	if (Scripts && !Scripts->HasObjectGraph(Reference))
+	{
+		for (const TPair<float, FString>& Key : Sequence.TextKeys)
+		{
+			if (Key.Key > Before && Key.Key <= D.Time) Scripts->OnAnimationEvent(Reference, Key.Value);
+		}
+	}
+	if (D.Time >= Sequence.StopTime)
+	{
+		if (Sequence.Cycle == 0 && Sequence.StopTime > Sequence.StartTime) D.Time = Sequence.StartTime + FMath::Fmod(D.Time - Sequence.StartTime, Sequence.StopTime - Sequence.StartTime);
+		else
+		{
+			D.Time = Sequence.StopTime;
+			D.bPlaying = false;
+			if (Scripts) Scripts->OnAnimationFinished(Reference, Sequence.Name);
+		}
+	}
+	PoseDoor(Reference, D);
+}
+
 void UCEWorkshopSubsystem::PoseDoor(const FFormKey& Reference, const FDoor& Door)
 {
 	const FCEWorkshopItem* Item = Items.Find(Reference);
@@ -1160,7 +1263,9 @@ void UCEWorkshopSubsystem::PoseDoor(const FFormKey& Reference, const FDoor& Door
 		const FCEAnimatedModel* Model = Cache->FindAnimated(Parts[i].Path);
 		UInstancedStaticMeshComponent* Batch = (*Mine)[i].Key.Get();
 		if (!Model || !Batch) continue;
-		const FNifTransform T = Model->PartToMesh(Parts[i].Moving, Door.Pose, Door.Time);
+		// (A sequence of another of its models: this one rests.)
+		const bool bOwn = Door.Pose && Model->Sequences.Num() && Door.Pose >= Model->Sequences.GetData() && Door.Pose < Model->Sequences.GetData() + Model->Sequences.Num();
+		const FNifTransform T = Model->PartToMesh(Parts[i].Moving, bOwn ? Door.Pose : nullptr, Door.Time);
 		Batch->UpdateInstanceTransformById(FPrimitiveInstanceId{ (*Mine)[i].Value },
 			CEWorld::ToUnrealTransform(T.Rotation, T.Translation, T.Scale) * Parts[i].MeshLocal * At, /*bWorldSpace*/ true, /*bTeleport*/ true);
 	}

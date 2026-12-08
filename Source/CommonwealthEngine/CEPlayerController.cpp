@@ -59,6 +59,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEData/McmConfig.h"
 #include "GameFramework/PlayerState.h"
 #include "CEWorld/CEQuests.h"
@@ -2202,19 +2203,20 @@ void ACEPlayerController::poke(float Speed)
 void ACEPlayerController::ServerPlayAnimation_Implementation(const FString& Animation, const FString& Reference)
 {
 	FString Plugin, Id;
-	if (!Reference.Split(TEXT(":"), &Plugin, &Id))
+	const bool bPlaced = Reference.Equals(TEXT("placed"), ESearchCase::IgnoreCase);
+	if (!bPlaced && !Reference.Split(TEXT(":"), &Plugin, &Id))
 	{
-		ClientShowMessage(TEXT("pga: reference should look like Fallout4.esm:0330C3"));
+		ClientShowMessage(TEXT("pga: reference should look like Fallout4.esm:0330C3 (or placed: the last placeatme)"));
 		return;
 	}
-	const FFormKey Ref(FName(*Plugin), FParse::HexNumber(*Id));
+	const FFormKey Ref = bPlaced ? LastPlaced : FFormKey(FName(*Plugin), FParse::HexNumber(*Id));
 	TArray<FString> Names;
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
 	{
 		Names.Append(It->GetAnimationNames(Ref));
 	}
 	FString Text;
-	if (Animation.IsEmpty() || Names.IsEmpty())
+	if (Animation.IsEmpty() || (Names.IsEmpty() && !GetWorld()->GetSubsystem<UCEWorkshopSubsystem>()->HasAnimated(Ref)))
 	{
 		Text = Names.IsEmpty() ? FString::Printf(TEXT("pga: %s has no animations"), *Ref.ToString())
 			: FString::Printf(TEXT("pga: %s animations: %s"), *Ref.ToString(), *FString::Join(Names, TEXT(", ")));

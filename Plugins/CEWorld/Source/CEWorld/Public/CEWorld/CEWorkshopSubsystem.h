@@ -77,6 +77,14 @@ public:
 	 */
 	TOptional<bool> IsDoorOpen(const FFormKey& Reference) const;
 	bool SetDoorOpen(const FFormKey& Reference, bool bOpen, bool bAnimate = true);
+	/** Something drawn here with moving parts (a script-placed generator, fan, sign...). */
+	bool HasAnimated(const FFormKey& Reference);
+	/**
+	 * A script's PlayAnimation on it: one of its models' sequences from the start (Skip seconds in), looping if the
+	 * sequence cycles, else holding its last frame; text keys passed go to scripts as animation events. False if it has
+	 * no such sequence.
+	 */
+	bool PlayAnimation(const FFormKey& Reference, const FString& Name, float Skip = 0.f);
 	/** The meshes something is drawn with (an item's base: its model, or a static collection's parts), loaded. */
 	/** Moving: a part of the model's animated parts (Path's FCEAnimatedModel), MeshLocal where that model sits in the base. */
 	struct FPart { UStaticMesh* Mesh = nullptr; FTransform Local; FString Path; int32 Moving = INDEX_NONE; FTransform MeshLocal; };
@@ -204,10 +212,12 @@ private:
 	TMap<FFormKey, bool> ActorBases;
 	TMap<FFormKey, FBox> BoundsCache;
 	TMap<FFormKey, uint32> TypeCache;
-	struct FDoor { bool bOpen = false; bool bPlaying = false; bool bReverse = false; const struct FNifSequence* Pose = nullptr; float Time = 0.f; };
+	/** A door's swing, or (bScripted) any sequence a script played. */
+	struct FDoor { bool bOpen = false; bool bPlaying = false; bool bReverse = false; bool bScripted = false; const struct FNifSequence* Pose = nullptr; float Time = 0.f; };
 	TMap<FFormKey, FDoor> Doors;
 	/** Built doors' moving parts as their sequence has them now. */
 	void PoseDoor(const FFormKey& Reference, const FDoor& Door);
+	void TickScripted(const FFormKey& Reference, FDoor& Door, float DeltaSeconds);
 	const struct FCEAnimatedModel* DoorModel(const FFormKey& Base);
 	/** Add-on nodes of each base's parts (ADDN index, in the base's space), found with its parts. */
 	TMap<FFormKey, TArray<TPair<int32, FTransform>>> AddOnCache;

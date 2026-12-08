@@ -654,6 +654,10 @@ void ACEGameState::ApplyAnimation(const FCENetAnimation& Item, bool bGone)
 	{
 		if (It->HasAnimated(Reference)) It->PlayAnimation(Reference, Item.Sequence, Skip);
 	}
+	if (UCEWorkshopSubsystem* Workshop = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>(); Workshop && Workshop->HasAnimated(Reference))
+	{
+		Workshop->PlayAnimation(Reference, Item.Sequence, Skip);
+	}
 }
 
 void FCENetEnable::PostReplicatedAdd(const FCENetEnables& Array) { if (Array.Owner) Array.Owner->ApplyEnable(*this); }

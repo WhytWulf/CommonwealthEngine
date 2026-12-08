@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEModCheck.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEBehaviorRuntime.h"
@@ -597,6 +598,12 @@ bool UCEScriptSubsystem::PlayAnimationOn(const FFormKey& Reference, const FStrin
 			if (bLogMissing) UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s has no animation '%s'"), *Reference.ToString(), *Name);
 			return false;
 		}
+	}
+	// Placed by a script (or built): drawn by the workshop.
+	if (UCEWorkshopSubsystem* Workshop = GetWorld() ? GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr; Workshop && Workshop->HasAnimated(Reference))
+	{
+		if (Workshop->PlayAnimation(Reference, Name)) return true;
+		if (bLogMissing) UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s has no animation '%s'"), *Reference.ToString(), *Name);
 	}
 	return false;
 }
