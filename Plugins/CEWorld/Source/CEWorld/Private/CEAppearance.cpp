@@ -105,6 +105,23 @@ namespace
 				Out.FaceTint.Add(Layer);
 			}
 		}
+		// (No skin tone set: the face's own colour. The game's presets and many NPCs have none.)
+		if (!Out.FaceTint.Num() && UE_LOG_ACTIVE(LogCEWorld, Verbose))
+		{
+			FString Report;
+			for (const FRaceTintGroup& Group : Groups)
+			{
+				for (const FRaceTintOption& Option : Group.Options)
+				{
+					const FCETint* Tint = Appearance.FindTint(Option.Index);
+					if (Option.Slot == 12 || Tint) Report += FString::Printf(TEXT(" [%d slot %d tex %s set %s]"), Option.Index, Option.Slot, Option.Textures.Num() ? *Option.Textures[0] : TEXT("-"),
+						Tint ? *FString::Printf(TEXT("%.2f t%d"), Tint->Value, Tint->Template) : TEXT("no"));
+				}
+			}
+			FString Have;
+			for (const FCETint& T : Appearance.Tints) Have += FString::Printf(TEXT(" %d"), T.Index);
+			UE_LOG(LogCEWorld, Verbose, TEXT("Tints: no skin tone (%s, %d groups):%s; appearance has%s"), Appearance.bFemale ? TEXT("female") : TEXT("male"), Groups.Num(), *Report, *Have);
+		}
 		for (const FRaceTintGroup& Group : Groups)
 		{
 			for (const FRaceTintOption& Option : Group.Options)

@@ -3061,6 +3061,21 @@ void ACECharacter::BuildBody()
 	for (const TPair<USkeletalMeshComponent*, uint32>& P : SkinParts) OverlaySkinParts.Emplace(P.Key, P.Value);
 	BuildArtObjects(Look, *Cache);
 	BuildBehavior();
+	// Posed now, before the new parts are first drawn: unposed, every bone sits at the feet and the body is a heap on
+	// the floor for a frame (and for as long as rebuilds come every frame: a slider dragged, hairstyles flicked through).
+	if (Leader && Leader->GetSkeletalMeshAsset())
+	{
+		Leader->TickAnimation(0.f, false);
+		Leader->RefreshBoneTransforms();
+		TArray<USkeletalMeshComponent*> Followers(BodyParts);
+		for (const auto& Copy : OwnerBodyParts) Followers.Add(Copy.Get()); // (the owner's own copies of the head)
+		for (USkeletalMeshComponent* Part : Followers)
+		{
+			if (!Part || Part == Leader || !Part->GetSkeletalMeshAsset() || !Part->IsRegistered()) continue;
+			Part->TickAnimation(0.f, false);
+			Part->RefreshBoneTransforms();
+		}
+	}
 	BuiltWeapon = FFormKey();
 	bWeaponDirty = true; // the weapon goes back on the rebuilt body
 	UE_LOG(LogCEWorld, Log, TEXT("Body %s: %s %s, %d worn, %d models on %s"), *GetName(), *Appearance.Race.ToKey().ToString(), Appearance.bFemale ? TEXT("female") : TEXT("male"),

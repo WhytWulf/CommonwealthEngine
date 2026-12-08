@@ -1803,11 +1803,15 @@ UTextureRenderTarget2D* UCEAssetCache::BakeFaceTint(UObject* WorldContext, UText
 		UTexture2D* Texture = Draw[k].Value;
 		const EPixelFormat Format = Texture->GetPixelFormat();
 		const bool bDecoded = Texture->SRGB && Format != PF_BC4 && Format != PF_BC5 && Format != PF_BC6H;
+		// A detail is drawn where its alpha is; one without alpha (the game's eyeliner and eyeshadow "_d" masks are
+		// BC1) is a mask like the others, or it would paint the whole face its colour.
+		const bool bHasAlpha = Format != PF_DXT1 && Format != PF_BC4 && Format != PF_BC5 && Format != PF_BC6H && Format != PF_G8;
+		const bool bDetail = L.bDetail && bHasAlpha;
 		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(TintLayerMaterial, this);
 		Mid->SetTextureParameterValue(TEXT("Base"), Source);
 		Mid->SetTextureParameterValue(TEXT("Layer"), Texture);
 		Mid->SetVectorParameterValue(TEXT("LayerColor"), L.Color);
-		Mid->SetVectorParameterValue(TEXT("LayerInfo"), FLinearColor(L.Amount, float(L.Blend), L.bDetail ? 1.f : 0.f, bDecoded ? 1.f : 0.f));
+		Mid->SetVectorParameterValue(TEXT("LayerInfo"), FLinearColor(L.Amount, float(L.Blend), bDetail ? 1.f : 0.f, bDecoded ? 1.f : 0.f));
 		UKismetRenderingLibrary::DrawMaterialToRenderTarget(WorldContext, Target, Mid);
 		Source = Target;
 	}

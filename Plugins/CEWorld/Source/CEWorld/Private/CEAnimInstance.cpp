@@ -574,7 +574,19 @@ bool FCEAnimInstanceProxy::Evaluate(FPoseContext& Output)
 				if (Mesh == INDEX_NONE) Mesh = Ref.FindBoneIndex(FName(*(TEXT("skin_") + Offset.Key.ToString())));
 				if (Mesh == INDEX_NONE) continue;
 				const FCompactPoseBoneIndex Compact = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
-				if (Compact.IsValid()) CompactBoneScales.Emplace(Compact.GetInt(), FTransform(Offset.Value));
+				if (!Compact.IsValid()) continue;
+				// Face sculpt moves, turns and scales are in each face bone's own frame (its z out of the skin: cheeks
+				// puff out along it, ears turn about its y); the pose adds offsets in the parent's frame, so the move and
+				// turn are taken into it through the bone's rest orientation. (Face region bones are named "bone_...";
+				// the race's body scales need nothing.)
+				FTransform Local(Offset.Value);
+				if (Offset.Key.ToString().StartsWith(TEXT("bone_")))
+				{
+					const FQuat Own = Ref.GetRefBonePose()[Mesh].GetRotation();
+					Local.SetTranslation(Own.RotateVector(Local.GetTranslation()));
+					Local.SetRotation((Own * Local.GetRotation() * Own.Inverse()).GetNormalized());
+				}
+				CompactBoneScales.Emplace(Compact.GetInt(), Local);
 			}
 		}
 		for (const TPair<int32, FTransform>& Offset : CompactBoneScales)

@@ -25,6 +25,8 @@
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEQuests.h"
 
+// (At file scope, so a setting from the command line or the config holds from the start.)
+static TAutoConsoleVariable<int32> CVarAutosave(TEXT("ce.Save.Autosave"), 1, TEXT("Autosave after going through a load door or when a script asks (the slot \"Autosave\")."));
 static TAutoConsoleVariable<int32> CVarPrologue(TEXT("ce.Prologue"), 1,
 	TEXT("New games play the prologue (prewar Sanctuary to the cryo pod); 0 starts at ce.NewGameCell."));
 
@@ -633,8 +635,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		Scripts->XPForLevel = [WeakWorld](int32 Level) { return ACECharacter::XPForLevel(Level, WeakWorld.IsValid() ? WeakWorld->GetSubsystem<UCEScriptSubsystem>() : nullptr); };
 		Scripts->RequestAutoSave = [this]()
 		{
-			const IConsoleVariable* Autosave = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Save.Autosave"));
-			if (!Autosave || Autosave->GetInt()) SaveGame(TEXT("Autosave"), true);
+			if (CVarAutosave.GetValueOnGameThread()) SaveGame(TEXT("Autosave"), true);
 		};
 		// Magic effects on actors (CEMagic.cpp): their health, fire on them.
 		auto CharacterOf = [this](const FFormKey& Reference) -> ACECharacter*
@@ -1326,7 +1327,6 @@ void ACEGameMode::TickPendingLoads()
 	if (!LoadedPlayers.IsEmpty() || !LoadedHostName.IsEmpty()) TickLoadedPlayers();
 	if (bAutosavePending && !PendingArrival && !PendingTravel && !StartCenter)
 	{
-		static TAutoConsoleVariable<int32> CVarAutosave(TEXT("ce.Save.Autosave"), 1, TEXT("Autosave after going through a load door (the slot \"Autosave\")."));
 		bAutosavePending = false;
 		if (CVarAutosave.GetValueOnGameThread()) SaveGame(TEXT("Autosave"), true);
 	}

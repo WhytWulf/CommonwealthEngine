@@ -586,7 +586,7 @@ float3 hi = 1 - 2 * (1 - b) * (1 - c);
 float3 r = c;
 if (op == 1) r = b * c;
 else if (op == 2) r = lerp(hi, lo, step(b, 0.5));
-else if (op == 3) r = b * c;
+else if (op == 3) r = (1 - 2 * c) * b * b + 2 * c * b; // soft light: mid-grey leaves the face as it is
 else if (op == 4) r = lerp(hi, lo, step(c, 0.5));
 return pow(saturate(lerp(b, r, a)), 2.2);"""
 
