@@ -906,8 +906,14 @@ void ACEPlayerController::cqf(const FString& Form, const FString& Function, cons
 	if (!Scripts) return;
 	FMcmAction Action;
 	Action.Type = TEXT("CallFunction");
-	// "Plugin.esp:id" too (the console's own separator).
+	// "Plugin.esp:id" too (the console's own separator), or a quest's editor ID (plugins named with spaces).
 	Action.Form = Form.Replace(TEXT(":"), TEXT("|"));
+	if (!Form.Contains(TEXT(":")) && !Form.Contains(TEXT("|")))
+	{
+		const TSharedPtr<const FCEGameData> Data = Scripts->GameData();
+		const FFormKey Quest = Data ? Data->GetDatabase().FindByEditorId(CEData::MakeTag("QUST"), Form) : FFormKey();
+		if (!Quest.IsNull()) Action.Form = FString::Printf(TEXT("%s|%X"), *Quest.Plugin.ToString(), Quest.LocalId);
+	}
 	Action.Function = Function;
 	for (const FString& A : { A1, A2, A3 }) if (!A.IsEmpty()) Action.Params.Add(A);
 	Scripts->McmRunActionOf(Action, FString(), TEXT("cqf"));

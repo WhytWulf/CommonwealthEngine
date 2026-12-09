@@ -312,6 +312,9 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 	TArray<FFormKey> References(Data->GetDatabase().GetCellReferences(Cell->GetCell()));
 	References.Append(Cell->GetPersistentReferences());
 	if (State) State->LoadedCells.Add(Cell->GetCell(), References);
+	// Garden of Eden: OnCellAttachDetachEvent(cell id, post attach, post detach, pre attach, pre detach).
+	SendGoEEvent(TEXT("CellAttachDetach"), TEXT("OnCellAttachDetachEvent"), { CEScript::FScriptValue::MakeInt(FullFormIdOf(FormValue(Cell->GetCell(), TEXT("Cell")))),
+		CEScript::FScriptValue::MakeBool(true), CEScript::FScriptValue::MakeBool(false), CEScript::FScriptValue::MakeBool(false), CEScript::FScriptValue::MakeBool(false) });
 	for (const FFormKey& Ref : References)
 	{
 		BindReference(Ref);
@@ -429,6 +432,11 @@ void UCEScriptSubsystem::MoveTriggerIfAny(const FFormKey& Reference, const FPlac
 void UCEScriptSubsystem::OnCellUnloaded(ACECellActor* Cell)
 {
 	if (State && Cell) State->LoadedCells.Remove(Cell->GetCell());
+	if (Cell)
+	{
+		SendGoEEvent(TEXT("CellAttachDetach"), TEXT("OnCellAttachDetachEvent"), { CEScript::FScriptValue::MakeInt(FullFormIdOf(FormValue(Cell->GetCell(), TEXT("Cell")))),
+			CEScript::FScriptValue::MakeBool(false), CEScript::FScriptValue::MakeBool(true), CEScript::FScriptValue::MakeBool(false), CEScript::FScriptValue::MakeBool(false) });
+	}
 	TArray<FFormKey> Scripted;
 	if (!VM || !CellScripted.RemoveAndCopyValue(Cell, Scripted)) return;
 	for (const FFormKey& Ref : Scripted)
@@ -1005,4 +1013,20 @@ FString UCEScriptSubsystem::DescribeMissingNatives() const
 	FString Out = FString::Printf(TEXT("%d natives implemented; %d called without one:"), VM->NumNatives(), Missing.Num());
 	for (const TPair<FName, int32>& M : Missing) Out += FString::Printf(TEXT("\n%8d  %s"), M.Value, *M.Key.ToString());
 	return Out;
+}
+
+void UCEScriptSubsystem::SendGoEEvent(FName Event, FName Handler, const TArray<CEScript::FScriptValue>& Args)
+{
+	const TSet<FName>* Scripts = State ? State->GoEEventScripts.Find(Event) : nullptr;
+	if (!Scripts || Scripts->IsEmpty() || !EnsureVM()) return;
+	for (const FName& Script : TArray<FName>(Scripts->Array()))
+	{
+		const CEScript::FScriptClass* Class = VM->GetClass(Script);
+		if (Class && Class->FindFunction(Handler, NAME_None)) VM->Call(nullptr, Handler, Args, Script);
+	}
+}
+
+void UCEScriptSubsystem::NotifyPipboyLight(bool bOn)
+{
+	SendGoEEvent(TEXT("PipboyLight"), TEXT("OnPipBoyLightChange"), { CEScript::FScriptValue::MakeBool(bOn) });
 }

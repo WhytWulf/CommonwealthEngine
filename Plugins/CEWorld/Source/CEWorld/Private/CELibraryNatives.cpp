@@ -3,13 +3,15 @@
 // declarations and documentation (the libraries' DLLs are never used):
 // - Papyrus Common Library (System:*): maths, bit flags, strings, arrays, translations.
 // - F4SE's own extras (GetInventoryItems, VarToVarArray) and Baka Framework's StringUtil.
-// - Garden of Eden Papyrus Script Extender, Lighthouse Papyrus Extender, LL_FourPlay: the functions mods call without checking the
-//   library is there (ini files, simple questions). Their version functions say "not installed" (0 / None) until the
-//   engine does enough of each library for mods that need it, so mods take the fallbacks they have for that case.
+// - Garden of Eden Papyrus Script Extender: what the load order's mods call; its version says installed when its DLL is.
+// - Lighthouse Papyrus Extender, LL_FourPlay: the functions mods call without checking the library is there (ini files,
+//   simple questions). Lighthouse's version says "not installed" (None) until the engine does enough of it for mods
+//   that need it, so mods take the fallbacks they have for that case.
 #include "CEScriptState.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorldLog.h"
+#include "CEData/Conditions.h"
 #include "CEData/DataVfs.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/LoadOrder.h"
@@ -29,6 +31,13 @@ namespace
 {
 	using SV = FScriptValue;
 	using EType = FScriptValue::EType;
+
+	TSharedPtr<CEScript::FScriptArray> MakeArray(FName Type)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = Type;
+		return A;
+	}
 
 	/** Papyrus Var ordering: numbers by value, strings without case, others by type then equal. */
 	int32 CompareVars(const SV& A, const SV& B)
@@ -442,8 +451,13 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 
 	// ================================================================ Garden of Eden / Lighthouse
 	const FName GoE(TEXT("GardenOfEden")), GoE2(TEXT("GardenOfEden2")), Lighthouse(TEXT("Lighthouse"));
+	// The release mods check for (19.7: Universal Disassembler wants 193 or later) when its DLL is installed, else none.
+	V.RegisterNative(GoE, TEXT("GetVersionRelease"), [this](FNativeCall& C)
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		C.Result = SV::MakeInt(Data && Data->HasF4sePlugin(TEXT("GardenOfEdenPapyrusExtender.dll")) ? 197 : 0);
+	});
 	// Not installed (see the top of the file).
-	V.RegisterNative(GoE, TEXT("GetVersionRelease"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
 	V.RegisterNative(Lighthouse, TEXT("GetLighthouseVersion"), [](FNativeCall& C) { C.Result = SV(); });
 	// Ini files by name (no extension) in Data/F4SE: the copy scripts wrote (Saved/F4SE) first, then the mods' files.
 	auto ReadModIni = [this](const FString& Name, TMap<FString, FString>& Out)
@@ -480,6 +494,288 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 	});
 	V.RegisterNative(GoE, TEXT("GetPlayerSprinting"), [this](FNativeCall& C) { C.Result = SV::MakeBool(ActorQuery && ActorQuery(PlayerReference(), TEXT("Sprinting"), FFormKey())); });
 	V.RegisterNative(GoE, TEXT("IsJumping"), [this](FNativeCall& C) { C.Result = SV::MakeBool(ActorQuery && ActorQuery(ArgForm(C, 0), TEXT("Jumping"), FFormKey())); });
+	V.RegisterNative(GoE, TEXT("GetPlayerThirdPersonModelShown"), [this](FNativeCall& C) { C.Result = SV::MakeBool(!(IsFirstPerson && IsFirstPerson())); });
+	// Conditions a form holds (an idle's, a perk's, a magic effect's...) run on references: Action is the subject,
+	// Target the target. Index picks one condition (-1 all).
+	auto HolderConditions = [this](const FFormKey& Holder, int32 Index, TArray<FCondition>& Out)
+	{
+		FRecordData R;
+		if (Holder.IsNull() || !ReadRecord(Holder, R)) return false;
+		CEData::DecodeConditions(R, Out);
+		if (Index >= 0) { if (!Out.IsValidIndex(Index)) return false; Out = { Out[Index] }; }
+		return true;
+	};
+	auto WithTarget = [this](const FFormKey& Target, TFunctionRef<void()> Work)
+	{
+		const FFormKey Was = ConditionTarget;
+		ConditionTarget = Target;
+		Work();
+		ConditionTarget = Was;
+	};
+	auto LogUnknown = [](const FFormKey& Holder, TConstArrayView<FCondition> Conditions, const FString& Why)
+	{
+		static TSet<FFormKey> Logged;
+		if (Logged.Contains(Holder)) return;
+		Logged.Add(Holder);
+		FString Functions;
+		for (const FCondition& Cn : Conditions) Functions += FString::Printf(TEXT(" %u"), Cn.Function);
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: GardenOfEden2 conditions of %s:%s: %s"), *Holder.ToString(), *Functions, *Why);
+	};
+	// IsConditionTrueOn(holder, action, target, index, id1, id2): 1 if they hold, 0 if not (functions not known: not).
+	V.RegisterNative(GoE2, TEXT("IsConditionTrueOn"), [this, HolderConditions, WithTarget, LogUnknown, Int](FNativeCall& C)
+	{
+		const FFormKey Holder = ArgForm(C, 0), Action = ArgForm(C, 1), Target = ArgForm(C, 2);
+		TArray<FCondition> Conditions;
+		if (!HolderConditions(Holder, Int(C, 3, -1), Conditions)) { C.Result = SV::MakeInt(0); return; }
+		bool bHolds = false, bUnknown = false;
+		WithTarget(Target, [&]() { bHolds = ScriptConditions(Conditions, Action, FFormKey(), false, &bUnknown); });
+		if (bUnknown) LogUnknown(Holder, Conditions, TEXT("some functions aren't known here (taken as not holding)"));
+		C.Result = SV::MakeInt(bHolds ? 1 : 0);
+	});
+	// GetConditionResults(holder, action, target, index, id1, id2, overrideValues, overrideCases): each condition's
+	// function value (0 for functions not known).
+	V.RegisterNative(GoE2, TEXT("GetConditionResults"), [this, HolderConditions, WithTarget, LogUnknown, Int](FNativeCall& C)
+	{
+		const FFormKey Holder = ArgForm(C, 0), Action = ArgForm(C, 1), Target = ArgForm(C, 2);
+		TArray<FCondition> Conditions;
+		TArray<SV> Out;
+		if (HolderConditions(Holder, Int(C, 3, -1), Conditions))
+		{
+			WithTarget(Target, [&]()
+			{
+				for (const FCondition& Cn : Conditions)
+				{
+					const TOptional<float> Value = ScriptCondition(Cn, Action, FFormKey());
+					if (!Value.IsSet()) LogUnknown(Holder, Conditions, FString::Printf(TEXT("function %u isn't known here"), Cn.Function));
+					Out.Add(SV::MakeFloat(Value.Get(0.f)));
+				}
+			});
+		}
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = TEXT("Float");
+		A->Items = MoveTemp(Out);
+		C.Result = SV::MakeArray(A);
+	});
+
+	// SortRefsByCondition(holder, actionRefs, targetRefs, index, id1, id2): the action references the conditions hold
+	// for (with each target in turn, or none given).
+	V.RegisterNative(GoE2, TEXT("SortRefsByCondition"), [this, HolderConditions, WithTarget, Int](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> Out = MakeArray(TEXT("ObjectReference"));
+		TArray<FCondition> Conditions;
+		if (HolderConditions(ArgForm(C, 0), Int(C, 3, -1), Conditions) && C.Args.IsValidIndex(1) && C.Args[1].Type == EType::Array && C.Args[1].Array)
+		{
+			TArray<FFormKey> Targets;
+			if (C.Args.IsValidIndex(2) && C.Args[2].Type == EType::Array && C.Args[2].Array)
+			{
+				for (const SV& T : C.Args[2].Array->Items) if (const FFormKey K = FormOf(T.Object); !K.IsNull()) Targets.Add(K);
+			}
+			if (Targets.IsEmpty()) Targets.Add(FFormKey());
+			for (const SV& Item : C.Args[1].Array->Items)
+			{
+				const FFormKey Ref = FormOf(Item.Object);
+				if (Ref.IsNull()) continue;
+				bool bHolds = false;
+				for (const FFormKey& Target : Targets)
+				{
+					WithTarget(Target, [&]() { bHolds = ScriptConditions(Conditions, Ref, FFormKey(), false, nullptr); });
+					if (bHolds) break;
+				}
+				if (bHolds) Out->Items.Add(Item);
+			}
+		}
+		C.Result = SV::MakeArray(Out);
+	});
+	V.RegisterNative(GoE2, TEXT("GetActorCause"), [this](FNativeCall& C)
+	{
+		const FFormKey* Cause = ActorCauses.Find(ArgForm(C, 0));
+		C.Result = Cause ? FormValue(*Cause, TEXT("Actor")) : SV();
+	});
+	// ExecuteConsoleCommand(command, selected): the console's (a selected reference goes first, "id.command").
+	V.RegisterNative(GoE2, TEXT("ExecuteConsoleCommand"), [this, Str](FNativeCall& C)
+	{
+		FString Command = Str(C, 0);
+		const FFormKey On = ArgForm(C, 1);
+		if (!On.IsNull()) Command = FString::Printf(TEXT("%08X.%s"), uint32(FullFormIdOf(FormValue(On, TEXT("ObjectReference")))), *Command);
+		if (RunConsoleCommand && !Command.IsEmpty()) RunConsoleCommand(Command);
+		C.Result = SV::MakeBool(bool(RunConsoleCommand));
+	});
+	V.RegisterNative(GoE2, TEXT("AddToConsoleHistory"), [Str](FNativeCall& C)
+	{
+		UE_LOG(LogCEWorld, Display, TEXT("Console: %s"), *Str(C, 0));
+		C.Result = SV::MakeBool(true);
+	});
+	// GetRefsAliased(quest, alias id): who fills it (a collection's references, or the one).
+	V.RegisterNative(GoE, TEXT("GetRefsAliased"), [this, Int](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> Out = MakeArray(TEXT("ObjectReference"));
+		const FFormKey Quest = ArgForm(C, 0);
+		const int32 Id = Int(C, 1, -1);
+		if (!Quest.IsNull() && State && State->Quests)
+		{
+			TArray<FFormKey> Refs = State->Quests->GetCollection(Quest, Id);
+			if (Refs.IsEmpty()) if (const FFormKey One = State->Quests->GetAlias(Quest, Id); !One.IsNull()) Refs.Add(One);
+			for (const FFormKey& R : Refs) Out->Items.Add(FormValue(R, TEXT("ObjectReference")));
+		}
+		C.Result = SV::MakeArray(Out);
+	});
+	// The "Nth item" functions number what someone carries in the order the inventory lists it.
+	auto ItemsOf = [this](const FFormKey& Who)
+	{
+		TArray<FFormKey> Items;
+		if (!ListCharacterItems || !ListCharacterItems(Who, Items))
+		{
+			for (const TPair<FFormKey, int32>& I : ReferenceContents(Who)) if (I.Value > 0) Items.Add(I.Key);
+		}
+		return Items;
+	};
+	V.RegisterNative(GoE, TEXT("GetEquippedItemIndexes"), [this, ItemsOf](FNativeCall& C)
+	{
+		const FFormKey Who = ArgForm(C, 0);
+		TSharedPtr<CEScript::FScriptArray> Out = MakeArray(TEXT("Int"));
+		const TArray<FFormKey> Items = ItemsOf(Who);
+		for (int32 i = 0; i < Items.Num(); ++i) if (ActorQuery && ActorQuery(Who, TEXT("Equipped"), Items[i])) Out->Items.Add(SV::MakeInt(i));
+		C.Result = SV::MakeArray(Out);
+	});
+	V.RegisterNative(GoE, TEXT("GetNthItemFormID"), [this, ItemsOf, Int](FNativeCall& C)
+	{
+		const TArray<FFormKey> Items = ItemsOf(ArgForm(C, 0));
+		const int32 i = Int(C, 1, -1);
+		C.Result = SV::MakeInt(Items.IsValidIndex(i) ? FullFormIdOf(FormValue(Items[i], TEXT("Form"))) : 0);
+	});
+	// AddPerkToAll / RemovePerkFromAll(actors, perk): how many changed.
+	for (const bool bAdd : { true, false })
+	{
+		V.RegisterNative(GoE2, bAdd ? TEXT("AddPerkToAll") : TEXT("RemovePerkFromAll"), [this, bAdd](FNativeCall& C)
+		{
+			const FFormKey Perk = ArgForm(C, 1);
+			int32 Changed = 0;
+			if (!Perk.IsNull() && C.Args.IsValidIndex(0) && C.Args[0].Type == EType::Array && C.Args[0].Array)
+			{
+				for (const SV& Item : C.Args[0].Array->Items)
+				{
+					const FFormKey Who = FormOf(Item.Object);
+					if (Who.IsNull() || GetPerks(Who).Contains(Perk) == bAdd) continue;
+					if (Who == PlayerReference() && ChangePlayerPerk) ChangePlayerPerk(Perk, bAdd);
+					else if (bAdd) State->Perks.FindOrAdd(Who).Add(Perk);
+					else State->Perks.FindOrAdd(Who).Remove(Perk);
+					++Changed;
+				}
+			}
+			C.Result = SV::MakeInt(Changed);
+		});
+	}
+	// GetAllFormsByType(type, last override plugin, references too): every form of a record type ("PROJ").
+	V.RegisterNative(GoE2, TEXT("GetAllFormsByType"), [this, Str, Bool](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> Out = MakeArray(TEXT("Form"));
+		const FString Type = Str(C, 0).ToUpper();
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const bool bReferenceType = Type == TEXT("REFR") || Type == TEXT("ACHR");
+		if (Data && Type.Len() == 4 && (!bReferenceType || Bool(C, 2, false)))
+		{
+			const FName Plugin(*Str(C, 1));
+			if (!Plugin.IsNone()) UE_LOG(LogCEWorld, Log, TEXT("Scripts: GardenOfEden2.GetAllFormsByType: the plugin filter (%s) isn't done; every %s"), *Plugin.ToString(), *Type);
+			for (const FFormKey& Form : Data->GetDatabase().GetFormsOfType(uint32(Type[0]) | uint32(Type[1]) << 8 | uint32(Type[2]) << 16 | uint32(Type[3]) << 24)) Out->Items.Add(FormValue(Form, TEXT("Form")));
+		}
+		C.Result = SV::MakeArray(Out);
+	});
+	// Recipes (COBJ) that make a form (CNAM), and whether one is a scrap recipe (filed under the scrap filters).
+	TSharedRef<TMap<FFormKey, TArray<FFormKey>>> RecipesByItem = MakeShared<TMap<FFormKey, TArray<FFormKey>>>();
+	V.RegisterNative(GoE2, TEXT("GetRecipes"), [this, RecipesByItem](FNativeCall& C)
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		if (RecipesByItem->IsEmpty() && Data)
+		{
+			for (const FFormKey& Cobj : Data->GetDatabase().GetFormsOfType(Tag("COBJ")))
+			{
+				FRecordData R;
+				if (ReadRecord(Cobj, R)) if (const FFormKey Made = R.GetFormKey(Tag("CNAM")); !Made.IsNull()) RecipesByItem->FindOrAdd(Made).Add(Cobj);
+			}
+		}
+		TSharedPtr<CEScript::FScriptArray> Out = MakeArray(TEXT("ConstructibleObject"));
+		if (const TArray<FFormKey>* Found = RecipesByItem->Find(ArgForm(C, 0))) for (const FFormKey& Cobj : *Found) Out->Items.Add(FormValue(Cobj, TEXT("ConstructibleObject")));
+		C.Result = SV::MakeArray(Out);
+	});
+	V.RegisterNative(GoE2, TEXT("IsScrapRecipe"), [this](FNativeCall& C)
+	{
+		FRecordData R;
+		bool bScrap = false;
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		if (Data && ReadRecord(ArgForm(C, 0), R))
+		{
+			const auto& Db = Data->GetDatabase();
+			const FFormKey Filters[] = { Db.FindByEditorId(Tag("KYWD"), TEXT("WorkshopRecipeFilterScrap")), Db.FindByEditorId(Tag("KYWD"), TEXT("ModRecipeFilterScrap")) };
+			const TConstArrayView<uint8> F = R.Get(Tag("FNAM"));
+			for (int32 o = 0; o + 4 <= F.Num() && !bScrap; o += 4)
+			{
+				uint32 Id;
+				FMemory::Memcpy(&Id, F.GetData() + o, 4);
+				const FFormKey K = R.ResolveFormId(Id);
+				bScrap = !K.IsNull() && (K == Filters[0] || K == Filters[1]);
+			}
+		}
+		C.Result = SV::MakeBool(bScrap);
+	});
+
+	// ================================================================ Garden of Eden events
+	// Scripts named by their handlers (global functions): OnPipBoyLightChange(on), OnCellAttachDetachEvent(cell, ...).
+	const FName GoEEvents(TEXT("GardenOfEdenEvents"));
+	for (const TPair<const TCHAR*, const TCHAR*>& Kind : { TPair<const TCHAR*, const TCHAR*>(TEXT("OnPipboyLightChange"), TEXT("PipboyLight")),
+		TPair<const TCHAR*, const TCHAR*>(TEXT("OnCellAttachDetachEvent"), TEXT("CellAttachDetach")) })
+	{
+		const FName Event = Kind.Value;
+		V.RegisterNative(GoEEvents, FName(FString(TEXT("RegisterFor")) + Kind.Key), [this, Str, Event](FNativeCall& C)
+		{
+			if (State && !Str(C, 0).IsEmpty()) State->GoEEventScripts.FindOrAdd(Event).Add(FName(*Str(C, 0)));
+		});
+		V.RegisterNative(GoEEvents, FName(FString(TEXT("UnregisterFor")) + Kind.Key), [this, Str, Event](FNativeCall& C)
+		{
+			if (TSet<FName>* Set = State ? State->GoEEventScripts.Find(Event) : nullptr) Set->Remove(FName(*Str(C, 0)));
+		});
+	}
+
+	// ================================================================ Actor Velocity Framework
+	// Vectors in the game's axes and units; its DLL's presence is what F4SE.GetPluginVersion reports.
+	const FName Avf(TEXT("ActorVelocityFramework"));
+	auto Vector = [this](const FFormKey& Actor, FName What)
+	{
+		FVector3f V = FVector3f::ZeroVector;
+		if (ActorVector) ActorVector(Actor, What, V);
+		return V;
+	};
+	auto Floats = [](TConstArrayView<float> Values)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = TEXT("Float");
+		for (const float F : Values) A->Items.Add(SV::MakeFloat(F));
+		return SV::MakeArray(A);
+	};
+	for (const TPair<const TCHAR*, const TCHAR*>& Get : { TPair<const TCHAR*, const TCHAR*>(TEXT("GetActorForward"), TEXT("Forward")),
+		TPair<const TCHAR*, const TCHAR*>(TEXT("GetActorUp"), TEXT("Up")), TPair<const TCHAR*, const TCHAR*>(TEXT("GetActorVelocity"), TEXT("Velocity")),
+		TPair<const TCHAR*, const TCHAR*>(TEXT("GetActorAngle"), TEXT("Angle")), TPair<const TCHAR*, const TCHAR*>(TEXT("GetActorEye"), TEXT("Eye")) })
+	{
+		const FName What = Get.Value;
+		V.RegisterNative(Avf, Get.Key, [this, Vector, Floats, What](FNativeCall& C)
+		{
+			const FVector3f Out = Vector(ArgForm(C, 0), What);
+			C.Result = Floats({ Out.X, Out.Y, Out.Z });
+		});
+	}
+	V.RegisterNative(Avf, TEXT("IsOnGround"), [this, Vector](FNativeCall& C) { C.Result = SV::MakeBool(Vector(ArgForm(C, 0), TEXT("OnGround")).X > 0.5f); });
+	// SetVelocity(actor, x, y, z, seconds, x2, y2, z2, gravity): from the first velocity to the second over the time.
+	V.RegisterNative(Avf, TEXT("SetVelocity"), [this, Float, Bool](FNativeCall& C)
+	{
+		const FVector3f Start(Float(C, 1, 0.f), Float(C, 2, 0.f), Float(C, 3, 0.f)), End(Float(C, 5, 0.f), Float(C, 6, 0.f), Float(C, 7, 0.f));
+		if (PushActor) PushActor(ArgForm(C, 0), Start, End, Float(C, 4, 0.f), Bool(C, 8, true));
+	});
+	// AddVelocity(actor, x, y, z): a push on top of how it moves (a moment's, with gravity).
+	V.RegisterNative(Avf, TEXT("AddVelocity"), [this, Vector, Float](FNativeCall& C)
+	{
+		const FFormKey Actor = ArgForm(C, 0);
+		const FVector3f Now = Vector(Actor, TEXT("Velocity")) + FVector3f(Float(C, 1, 0.f), Float(C, 2, 0.f), Float(C, 3, 0.f));
+		if (PushActor) PushActor(Actor, Now, Now, 0.05f, Now.Z <= 0.f);
+	});
 	// The form's full id as 8 hex digits (load index first; FE xxx for light plugins).
 	V.RegisterNative(GoE, TEXT("GetHexFormID"), [this](FNativeCall& C)
 	{

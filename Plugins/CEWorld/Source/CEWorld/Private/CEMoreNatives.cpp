@@ -525,6 +525,68 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	};
 	auto OfBase = [this, Expand](const FFormKey& FormOrList) { const TArray<FFormKey> Bases = Expand(FormOrList); return [this, Bases](const FFormKey& R) { return Bases.Contains(ReferenceBase(R)); }; };
 	auto IsActorRef = [this](const FFormKey& R) { return R == PlayerReference() || FormType(R) == Tag("ACHR") || FormType(ReferenceBase(R)) == Tag("NPC_"); };
+	// Garden of Eden's FindActors(must-have keywords, exclude keywords, must-have mode, exclude mode, origin, distance,
+	// life state, 3D loaded, hostile, sex, min level, max level, combat target, its keyword, name, return mode, order,
+	// process mode). Its documentation isn't published; read from how mods call it: modes 1 = all of them (else any);
+	// states -1 any, 1 alive / loaded / hostile to the player, 0 not; sex -1 any; levels -1 no bound; nearest first.
+	V.RegisterNative(TEXT("GardenOfEden"), TEXT("FindActors"), [this, Float, HasKeyword, Near, ToArray, IsActorRef](FNativeCall& C)
+	{
+		auto IntArg = [&C](int32 i, int32 Default) { return C.Args.IsValidIndex(i) ? C.Args[i].AsInt() : Default; };
+		auto Keywords = [&C, this](int32 i)
+		{
+			TArray<FFormKey> Out;
+			if (C.Args.IsValidIndex(i) && C.Args[i].Type == FScriptValue::EType::Array && C.Args[i].Array)
+			{
+				for (const SV& K : C.Args[i].Array->Items) if (const FFormKey F = FormOf(K.Object); !F.IsNull()) Out.Add(F);
+			}
+			return Out;
+		};
+		const TArray<FFormKey> Must = Keywords(0), Exclude = Keywords(1);
+		const bool bMustAll = IntArg(2, 0) == 1, bExcludeAll = IntArg(3, 0) == 1;
+		FPlacement Origin;
+		const FFormKey OriginRef = ArgForm(C, 4);
+		if (!LocateReference(OriginRef.IsNull() ? PlayerReference() : OriginRef, Origin)) { C.Result = ToArray({}, TEXT("Actor")); return; }
+		float Distance = Float(C, 5, 0.f);
+		if (Distance <= 0.f) Distance = 1.0e9f;
+		const int32 Life = IntArg(6, -1), Loaded = IntArg(7, -1), Hostile = IntArg(8, -1), Sex = IntArg(9, -1), MinLevel = IntArg(10, -1), MaxLevel = IntArg(11, -1);
+		if (!ArgForm(C, 12).IsNull() || (C.Args.IsValidIndex(14) && !C.Args[14].AsString().IsEmpty()))
+		{
+			static bool bLogged = false;
+			if (!bLogged) { bLogged = true; UE_LOG(LogCEWorld, Log, TEXT("Scripts: GardenOfEden.FindActors: the combat target and name filters aren't done (ignored)")); }
+		}
+		TSet<FFormKey> Shown;
+		for (const TPair<TObjectKey<ACECellActor>, TArray<FFormKey>>& P : CellScripted) Shown.Append(P.Value);
+		auto Matches = [&](const FFormKey& R)
+		{
+			if (!IsActorRef(R)) return false;
+			auto Has = [&](const TArray<FFormKey>& List, bool bAll)
+			{
+				int32 Count = 0;
+				for (const FFormKey& K : List) Count += HasKeyword(R, K) ? 1 : 0;
+				return bAll ? Count == List.Num() : Count > 0;
+			};
+			if (Must.Num() && !Has(Must, bMustAll)) return false;
+			if (Exclude.Num() && Has(Exclude, bExcludeAll)) return false;
+			if (Life >= 0 && (Life == 1) == IsActorDead(R)) return false;
+			if (Loaded >= 0 && (Loaded == 1) != (R == PlayerReference() || Shown.Contains(R))) return false;
+			if (Hostile >= 0 && (Hostile == 1) != (ActorQuery && ActorQuery(R, TEXT("Hostile"), PlayerReference()))) return false;
+			if (Sex >= 0 && SexOf(R == PlayerReference() ? R : ReferenceBase(R)) != Sex) return false;
+			if (MinLevel >= 0 || MaxLevel >= 0)
+			{
+				int32 Level = R == PlayerReference() && GetPlayerLevel ? GetPlayerLevel() : GetActorLevel ? GetActorLevel(R) : 0;
+				if (Level <= 0)
+				{
+					FRecordData Rec;
+					int16 Base = 1;
+					if (ReadRecord(ReferenceBase(R), Rec)) Rec.Read(Tag("ACBS"), 6, Base);
+					Level = FMath::Max<int32>(1, Base);
+				}
+				if ((MinLevel >= 0 && Level < MinLevel) || (MaxLevel >= 0 && Level > MaxLevel)) return false;
+			}
+			return true;
+		};
+		C.Result = ToArray(Near(Origin.Position, Distance, Matches), TEXT("Actor"));
+	});
 	V.RegisterNative(Ref, TEXT("FindAllReferencesWithKeyword"), [this, Self, Float, Expand, HasKeyword, Near, ToArray](FNativeCall& C)
 	{
 		FPlacement Me;

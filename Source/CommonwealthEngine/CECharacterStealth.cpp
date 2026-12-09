@@ -42,6 +42,8 @@ namespace
 void ACECharacter::SneakPressed()
 {
 	if (bDead || bNoClip || IsUsingFurniture() || ScriptBlocks(FCEInputDisabled::Sneaking)) return;
+	// As the game: the sprint goes on (mods take the key while sprinting: Enhanced Movement's slide).
+	if (IsSprintingNow()) return;
 	SetSneaking(!GetCharacterMovement()->bWantsToCrouch);
 }
 

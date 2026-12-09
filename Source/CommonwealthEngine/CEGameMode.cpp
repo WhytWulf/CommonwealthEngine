@@ -269,6 +269,33 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				if (ACECharacter* Body = It->IsValid() ? Cast<ACECharacter>((*It)->GetPawn()) : nullptr) Body->ClientShakeCamera(Strength, Seconds);
 			}
 		};
+		Scripts->ActorVector = [Find](const FFormKey& Actor, FName What, FVector3f& Out)
+		{
+			const ACECharacter* Body = Find(Actor);
+			if (!Body) return false;
+			// Unreal and the game differ in Y; units: cm against game units.
+			auto Game = [](const FVector& V) { return FVector3f(float(V.X), float(-V.Y), float(V.Z)); };
+			const FRotator Facing = Body->IsLocallyControlled() || Body->GetController() ? FRotator(0.0, Body->GetControlRotation().Yaw, 0.0) : Body->GetActorRotation();
+			if (What == TEXT("Velocity")) Out = Game(Body->GetVelocity()) / float(CEWorld::UnitsToCm);
+			else if (What == TEXT("Forward")) Out = Game(Facing.Vector());
+			else if (What == TEXT("Up")) Out = Game(Body->GetActorUpVector());
+			else if (What == TEXT("Eye")) Out = CEWorld::ToGamePosition(Body->GetPawnViewLocation());
+			else if (What == TEXT("Angle"))
+			{
+				// The game's: x pitch (down positive), z heading clockwise from north (Unreal's yaw is from +X, east).
+				const FRotator R = Body->GetController() ? Body->GetControlRotation() : Body->GetActorRotation();
+				Out = FVector3f(float(-R.Pitch), 0.f, float(FRotator::NormalizeAxis(R.Yaw + 90.0)));
+			}
+			else if (What == TEXT("OnGround")) Out = FVector3f(Body->GetCharacterMovement() && Body->GetCharacterMovement()->IsMovingOnGround() ? 1.f : 0.f, 0.f, 0.f);
+			else return false;
+			return true;
+		};
+		Scripts->PushActor = [Find](const FFormKey& Actor, const FVector3f& Start, const FVector3f& End, float Seconds, bool bGravity)
+		{
+			ACECharacter* Body = Find(Actor);
+			auto Cm = [](const FVector3f& V) { return FVector(V.X, -V.Y, V.Z) * CEWorld::UnitsToCm; };
+			if (Body) Body->PushVelocity(Cm(Start), Cm(End), Seconds, bGravity);
+		};
 		Scripts->ActorQuery = [Find](const FFormKey& Actor, FName Query, const FFormKey& Arg)
 		{
 			const ACECharacter* Body = Find(Actor);
@@ -384,6 +411,18 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				return Other ? B(Other != Body && Body->HasLineOfSightTo(*Other)) : TOptional<float>();
 			}
 			case 769: return B(Body->IsOverEncumbered());                                  // IsOverEncumbered
+			case 286: return B(Body->IsSneaking());                                        // IsSneaking
+			case 672: return B(Body->IsAttackingNow());                                    // IsAttacking
+			case 801: return B(Body->GetCharacterMovement() && (Body->GetCharacterMovement()->IsSwimming()
+				|| Cast<UCECharacterMovement>(Body->GetCharacterMovement())->WaterImmersion > 0.f));                   // IsInWater (in it at all)
+			case 589:                                                                      // GetMovementDirection: 0 still, 1 forward, 2 right, 3 back, 4 left
+			{
+				if (Speed <= 10.0) return 0.f;
+				const double Yaw = Body->GetController() ? Body->GetControlRotation().Yaw : Body->GetActorRotation().Yaw;
+				const FVector Local = FRotator(0.0, Yaw, 0.0).UnrotateVector(Body->GetVelocity());
+				if (FMath::Abs(Local.X) >= FMath::Abs(Local.Y)) return Local.X >= 0.0 ? 1.f : 3.f;
+				return Local.Y >= 0.0 ? 2.f : 4.f;
+			}
 			default: return {};
 			}
 		};

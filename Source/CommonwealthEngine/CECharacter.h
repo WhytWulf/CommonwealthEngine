@@ -73,6 +73,23 @@ public:
 	/** 0 (dry) .. 1 (fully under): the capsule's fraction below the water surface, set by the character each tick. */
 	float WaterImmersion = 0.f;
 	virtual float ImmersionDepth() const override { return WaterImmersion; }
+
+	/**
+	 * A velocity a script set (Actor Velocity Framework's SetVelocity: a slide, a dodge): from Start to End (cm/s)
+	 * over Seconds, past the usual speed cap and braking; with gravity it's the ground velocity only (the fall goes on),
+	 * else up and down too. Ends by itself.
+	 */
+	void SetScriptVelocity(const FVector& Start, const FVector& End, float Seconds, bool bGravity);
+	bool HasScriptVelocity() const;
+	virtual void CalcVelocity(float DeltaTime, float Friction, bool bFluid, float BrakingDeceleration) override;
+
+private:
+	FVector ScriptStart = FVector::ZeroVector, ScriptEnd = FVector::ZeroVector;
+	double ScriptFrom = -1.0;
+	float ScriptSeconds = 0.f;
+	bool bScriptGravity = true;
+	/** The script velocity now (false: none). */
+	bool ScriptVelocityNow(FVector& Out) const;
 };
 
 /** An effect shader playing on a character (EffectShader.Play). */
@@ -478,6 +495,13 @@ public:
 	void ServerReportActionPoints(float Value);
 	UFUNCTION(Client, Reliable)
 	void ClientSpendActionPoints(float Amount);
+	/** A script's push (Actor Velocity Framework): on the body here and, for a player playing elsewhere, on theirs
+	 *  (their movement is theirs to predict). Velocities in cm/s. */
+	void PushVelocity(const FVector& Start, const FVector& End, float Seconds, bool bGravity);
+	UFUNCTION(Client, Reliable)
+	void ClientPushVelocity(FVector Start, FVector End, float Seconds, bool bGravity);
+	/** Swinging, or the player holding the attack button (IsAttacking). */
+	bool IsAttackingNow() const { return Melee.bSwinging || bAttackHeld; }
 	float ActionPoints = -1.f;
 	/** Holding breath on a scope (Shift): still, spending AP; out of AP, the scope shakes harder for a while. */
 	bool bHoldingBreath = false;

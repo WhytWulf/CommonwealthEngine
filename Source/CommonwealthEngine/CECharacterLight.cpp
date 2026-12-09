@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The Pip-Boy light (hold Tab): the game's own light records, at the wrist, or what carried things put in its place.
 #include "CECharacter.h"
+#include "CEWorld/CEScriptSubsystem.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/SpotLightComponent.h"
@@ -110,6 +111,11 @@ void ACECharacter::SetPipboyLight(bool bOn)
 	bLightDirty = true;
 	if (!HasAuthority()) ServerSetPipboyLight(bOn);
 	UE_LOG(LogCEWorld, Log, TEXT("Pip-Boy light: %s %s"), *GetName(), bOn ? TEXT("on") : TEXT("off"));
+	// The host's own player is the one scripts know (Garden of Eden's OnPipBoyLightChange).
+	if (HasAuthority() && IsLocallyControlled())
+	{
+		if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->NotifyPipboyLight(bOn);
+	}
 }
 
 void ACECharacter::ServerSetPipboyLight_Implementation(bool bOn)

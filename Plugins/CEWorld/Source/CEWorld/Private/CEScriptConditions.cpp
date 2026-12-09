@@ -129,7 +129,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	auto ReadBase = [&](FRecordData& R) { return ReadRecord(Base.IsNull() ? Subject : Base, R); };
 	// A character in the world answers for its own state (weapon out, what it wears, its health, how it moves...).
 	// (Only the functions the body answers: the lookup walks the world's characters.)
-	static const TSet<uint16> LiveFunctions = { 682, 722, 776, 182, 263, 141, 249, 25, 568, 704, 623, 683, 49, 580, 329, 773, 430, 640, 27, 769 };
+	static const TSet<uint16> LiveFunctions = { 682, 722, 776, 182, 263, 141, 249, 25, 568, 704, 623, 683, 49, 580, 329, 773, 430, 640, 27, 769, 286, 672, 801, 589 };
 	if (ActorCondition && !Subject.IsNull() && LiveFunctions.Contains(C.Function))
 	{
 		FCondition Live = C;
@@ -197,17 +197,17 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 		}
 		if (const TMap<FFormKey, float>* V = State->BaseValues.Find(Subject); V && V->Contains(C.Param1Form)) return (*V)[C.Param1Form];
 		FRecordData R;
-		float Out = 0.f;
 		if (ReadBase(R))
 		{
 			for (int32 i = 0; i < R.Count(Tag("PRPS")); ++i)
 			{
 				uint32 Id = 0;
 				float F = 0.f;
-				if (R.Read(Tag("PRPS"), 0, Id, i) && R.Read(Tag("PRPS"), 4, F, i) && R.ResolveFormId(Id) == C.Param1Form) Out = F;
+				if (R.Read(Tag("PRPS"), 0, Id, i) && R.Read(Tag("PRPS"), 4, F, i) && R.ResolveFormId(Id) == C.Param1Form) return F;
 			}
 		}
-		return Out;
+		// Else the value's own default (AVIF NAM0: a limb's condition is 100), as GetValue in scripts.
+		return GetActorBaseValue(Subject, C.Param1Form);
 	}
 	case 286: if (IsSneakingOf) return B(IsSneakingOf(Subject)); return TOptional<float>(); // IsSneaking
 	case 35: return B(IsDisabled(Subject));                                              // GetDisabled

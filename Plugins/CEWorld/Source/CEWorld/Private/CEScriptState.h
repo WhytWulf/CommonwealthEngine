@@ -70,6 +70,9 @@ struct FCEScriptState
 	TMap<FFormKey, TSet<FFormKey>> KeywordsRemoved;
 	/** Contents of references that aren't characters (from their base's CNTO on first use). */
 	TMap<FFormKey, TMap<FFormKey, int32>> Inventories;
+	/** Garden of Eden events (GardenOfEdenEvents.RegisterFor...): event -> scripts whose global handler hears it. Not
+	 *  saved: the mods register again as a game loads. */
+	TMap<FName, TSet<FName>> GoEEventScripts;
 	TMap<FFormKey, TMap<FFormKey, int32>> FactionRanks;
 	TMap<FFormKey, TSet<FFormKey>> Perks;
 	/** Actors whose perks were filled from their base's PRKR; decoded perk records (null: not a perk). */

@@ -834,6 +834,11 @@ public:
 	TFunction<bool(const FFormKey& Actor, const FFormKey& Observer)> IsDetectedByOf;
 	/** Set by the game module: what scripts ask of a character ("WeaponDrawn", "Sprinting", "Running", "Talking", "Equipped" Arg item, "Hostile" Arg actor). */
 	TFunction<bool(const FFormKey& Actor, FName Query, const FFormKey& Arg)> ActorQuery;
+	/** Set by the game module: a character's vectors in game axes and units ("Velocity" units/s, "Forward" and "Up"
+	 *  unit vectors, "Eye" a position, "Angle" its rotation in degrees x/y/z, "OnGround" X 1 or 0). False: no such character. */
+	TFunction<bool(const FFormKey& Actor, FName What, FVector3f& Out)> ActorVector;
+	/** Set by the game module: a script's push (Actor Velocity Framework), game units/s from Start to End over Seconds. */
+	TFunction<void(const FFormKey& Actor, const FVector3f& Start, const FVector3f& End, float Seconds, bool bGravity)> PushActor;
 	/** The reference a character actor stands for in scripts (none if it isn't one). */
 	TFunction<FFormKey(const AActor* Actor)> ReferenceOfActor;
 	/** A new reference of Base where At is, with its scripts (as PlaceAtMe): for the console. */
@@ -907,6 +912,10 @@ public:
 	bool ChangeHeadPartOf(struct FCEAppearance& Look, const FFormKey& Part, bool bRemove) const;
 	/** The (host) player pressed or let go of a key (CEWorld::ScanCodeOf): OnKeyDown/Up and OnControlDown/Up to the scripts registered. */
 	void OnPlayerKey(int32 ScanCode, bool bDown);
+	/** The (host) player's Pip-Boy light went on or off (Garden of Eden's OnPipBoyLightChange). */
+	void NotifyPipboyLight(bool bOn);
+	/** Garden of Eden events: Handler (a global function) on each script registered for Event. */
+	void SendGoEEvent(FName Event, FName Handler, const TArray<CEScript::FScriptValue>& Args);
 
 	/** Sends an F4SE external event to its listeners (RegisterForExternalEvent). */
 	void SendExternalEvent(const FString& Event, const TArray<CEScript::FScriptValue>& Args);
