@@ -2123,6 +2123,32 @@ return float4(Color, saturate(Alpha * a));
 """
 
 
+# A smoke puff's normal (tangent space, sprite UV): a rounded puff (Bulge: how domed) roughened by the same scrolling
+# noise FIRE_SPRITE draws it with (denser = nearer the viewer, so the normal leans off the noise's slope, by Bump).
+SMOKE_NORMAL = r"""
+struct CESmokeNoise
+{
+    float Hash(float2 v) { return frac(sin(dot(v, float2(127.1, 311.7))) * 43758.5453); }
+    float Value(float2 p)
+    {
+        float2 i = floor(p), f = frac(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return lerp(lerp(Hash(i), Hash(i + float2(1, 0)), f.x), lerp(Hash(i + float2(0, 1)), Hash(i + float2(1, 1)), f.x), f.y);
+    }
+    float Fbm(float2 q) { return Value(q) * 0.65 + 0.35 * Value(q * 2.1 + 5.3); }
+};
+CESmokeNoise Noise;
+float2 c = UV * 2.0 - 1.0;
+float2 q = UV * 3.0 + float2(Rnd * 17.0, Rnd * 29.0) + float2(0.0, Time * Speed);
+const float e = 0.02;
+float n0 = Noise.Fbm(q);
+float2 g = float2(Noise.Fbm(q + float2(e * 3.0, 0)) - n0, Noise.Fbm(q + float2(0, e * 3.0)) - n0) / e;
+float3 nrm = float3(c * Bulge, sqrt(saturate(1.0 - dot(c, c))) + 0.15);
+nrm.xy -= g * Bump;
+return normalize(nrm);
+"""
+
+
 def make_particle(name, additive):
     """Niagara sprite materials for fire: additive flames and embers (HDR particle colour), translucent smoke."""
     m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
@@ -2130,7 +2156,8 @@ def make_particle(name, additive):
     m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT if additive else unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
     m.set_editor_property('blend_mode', B.BLEND_ADDITIVE if additive else B.BLEND_TRANSLUCENT)
     if not additive:
-        m.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_PER_VERTEX_NON_DIRECTIONAL)
+        # Per pixel and directional: the puff's normal (SMOKE_NORMAL) shades it lit side to dark side.
+        m.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_DIRECTIONAL)
     m.set_editor_property('two_sided', True)
     m.set_editor_property('used_with_niagara_sprites', True)
     node = custom(m, -400, 0, FIRE_SPRITE, ['UV', 'Color', 'Alpha', 'Rnd', 'Time', 'Speed', 'Taper', 'Wobble'],
@@ -2155,6 +2182,15 @@ def make_particle(name, additive):
     else:
         MEL.connect_material_property(rgb, '', unreal.MaterialProperty.MP_BASE_COLOR)
         MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, 50, 150, r=1.0), '', unreal.MaterialProperty.MP_ROUGHNESS)
+        normal = custom(m, -400, 500, SMOKE_NORMAL, ['UV', 'Rnd', 'Time', 'Speed', 'Bulge', 'Bump'],
+                        output=unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+        link(expr(m, unreal.MaterialExpressionTextureCoordinate, -900, 500), '', normal, 'UV')
+        link(expr(m, unreal.MaterialExpressionParticleRandom, -900, 600), '', normal, 'Rnd')
+        link(expr(m, unreal.MaterialExpressionTime, -900, 700), '', normal, 'Time')
+        link(expr(m, unreal.MaterialExpressionConstant, -900, 800, r=0.35), '', normal, 'Speed')
+        link(expr(m, unreal.MaterialExpressionConstant, -900, 900, r=0.8), '', normal, 'Bulge')
+        link(expr(m, unreal.MaterialExpressionScalarParameter, -900, 1000, parameter_name='SmokeBump', default_value=0.12), '', normal, 'Bump')
+        MEL.connect_material_property(normal, '', unreal.MaterialProperty.MP_NORMAL)
         MEL.connect_material_property(alpha, '', unreal.MaterialProperty.MP_OPACITY)
     MEL.layout_material_expressions(m)
     MEL.recompile_material(m)
