@@ -2123,9 +2123,10 @@ return float4(Color, saturate(Alpha * a));
 """
 
 
-# A smoke puff's normal (tangent space, sprite UV): a rounded puff (Bulge: how domed) roughened by the same scrolling
-# noise FIRE_SPRITE draws it with (denser = nearer the viewer, so the normal leans off the noise's slope, by Bump).
-SMOKE_NORMAL = r"""
+# A sprite's normal (tangent space, sprite UV): a rounded puff or flame tongue (Bulge: how domed; Taper narrows it
+# upward as FIRE_SPRITE does) roughened by the same scrolling noise FIRE_SPRITE draws it with (denser = nearer the
+# viewer, so the normal leans off the noise's slope, by Bump).
+SPRITE_NORMAL = r"""
 struct CESmokeNoise
 {
     float Hash(float2 v) { return frac(sin(dot(v, float2(127.1, 311.7))) * 43758.5453); }
@@ -2138,7 +2139,7 @@ struct CESmokeNoise
     float Fbm(float2 q) { return Value(q) * 0.65 + 0.35 * Value(q * 2.1 + 5.3); }
 };
 CESmokeNoise Noise;
-float2 c = UV * 2.0 - 1.0;
+float2 c = (UV * 2.0 - 1.0) * float2(1.0 + Taper * (1.0 - UV.y), 1.0);
 float2 q = UV * 3.0 + float2(Rnd * 17.0, Rnd * 29.0) + float2(0.0, Time * Speed);
 const float e = 0.02;
 float n0 = Noise.Fbm(q);
@@ -2174,22 +2175,31 @@ def make_particle(name, additive):
     rgb = expr(m, unreal.MaterialExpressionComponentMask, -150, -50, r=True, g=True, b=True, a=False)
     alpha = expr(m, unreal.MaterialExpressionComponentMask, -150, 50, r=False, g=False, b=False, a=True)
     link(node, '', rgb, ''); link(node, '', alpha, '')
+    normal = custom(m, -400, 500, SPRITE_NORMAL, ['UV', 'Rnd', 'Time', 'Speed', 'Taper', 'Bulge', 'Bump'],
+                    output=unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    link(expr(m, unreal.MaterialExpressionTextureCoordinate, -900, 500), '', normal, 'UV')
+    link(expr(m, unreal.MaterialExpressionParticleRandom, -900, 600), '', normal, 'Rnd')
+    link(expr(m, unreal.MaterialExpressionTime, -900, 700), '', normal, 'Time')
+    link(expr(m, unreal.MaterialExpressionConstant, -900, 800, r=1.6 if additive else 0.35), '', normal, 'Speed')
+    link(expr(m, unreal.MaterialExpressionConstant, -900, 900, r=0.9 if additive else 0.0), '', normal, 'Taper')
+    link(expr(m, unreal.MaterialExpressionConstant, -900, 1000, r=0.8), '', normal, 'Bulge')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -900, 1100, parameter_name='FlameBump' if additive else 'SmokeBump',
+              default_value=0.2 if additive else 0.12), '', normal, 'Bump')
     if additive:
-        # Additive: the colour itself fades (opacity isn't used).
+        # Additive: the colour itself fades (opacity isn't used). Self-lit, so the normal shades the glow itself: hottest
+        # and brightest where the flame faces the viewer, cooler (redder, dimmer) where it turns away at its edges.
         mul = expr(m, unreal.MaterialExpressionMultiply, 50, -50)
         link(rgb, '', mul, 'A'); link(alpha, '', mul, 'B')
-        MEL.connect_material_property(mul, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+        shade = custom(m, 250, -50, 'float k = pow(saturate(N.z), 0.7); return Rgb * lerp(Edge, 1.15, k);', ['Rgb', 'N', 'Edge'],
+                       output=unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+        link(mul, '', shade, 'Rgb')
+        link(normal, '', shade, 'N')
+        link(expr(m, unreal.MaterialExpressionVectorParameter, 50, 150, parameter_name='FlameEdge',
+                  default_value=unreal.LinearColor(0.75, 0.35, 0.15, 1)), 'RGB', shade, 'Edge')
+        MEL.connect_material_property(shade, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     else:
         MEL.connect_material_property(rgb, '', unreal.MaterialProperty.MP_BASE_COLOR)
         MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, 50, 150, r=1.0), '', unreal.MaterialProperty.MP_ROUGHNESS)
-        normal = custom(m, -400, 500, SMOKE_NORMAL, ['UV', 'Rnd', 'Time', 'Speed', 'Bulge', 'Bump'],
-                        output=unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-        link(expr(m, unreal.MaterialExpressionTextureCoordinate, -900, 500), '', normal, 'UV')
-        link(expr(m, unreal.MaterialExpressionParticleRandom, -900, 600), '', normal, 'Rnd')
-        link(expr(m, unreal.MaterialExpressionTime, -900, 700), '', normal, 'Time')
-        link(expr(m, unreal.MaterialExpressionConstant, -900, 800, r=0.35), '', normal, 'Speed')
-        link(expr(m, unreal.MaterialExpressionConstant, -900, 900, r=0.8), '', normal, 'Bulge')
-        link(expr(m, unreal.MaterialExpressionScalarParameter, -900, 1000, parameter_name='SmokeBump', default_value=0.12), '', normal, 'Bump')
         MEL.connect_material_property(normal, '', unreal.MaterialProperty.MP_NORMAL)
         MEL.connect_material_property(alpha, '', unreal.MaterialProperty.MP_OPACITY)
     MEL.layout_material_expressions(m)
