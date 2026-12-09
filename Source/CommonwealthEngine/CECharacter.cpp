@@ -256,6 +256,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACECharacter, bNoClip);
 	DOREPLIFETIME(ACECharacter, BoneAdjustments);
+	DOREPLIFETIME(ACECharacter, FaceExpression);
 	DOREPLIFETIME(ACECharacter, WeaponEdit);
 	DOREPLIFETIME(ACECharacter, SpeedMultValue);
 	DOREPLIFETIME(ACECharacter, Dismembered);
@@ -370,6 +371,20 @@ void ACECharacter::Tick(float DeltaSeconds)
 			}
 			UE_LOG(LogCEWorld, Log, TEXT("Body %s: %d skeletal adjustments (%d bone offsets)"), *GetName(), Saf->Adjustments.Num(), BoneAdjustments.Num());
 			ApplyBoneAdjustments();
+		}
+	}
+	// Face expression scripts set (Mfg), when it changes.
+	if (HasAuthority())
+	{
+		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		const FCEFaceExpression* Face = Scripts ? Scripts->FindFaceExpression(GetScriptReference()) : nullptr;
+		const int32 Revision = Face ? Face->Revision : 0;
+		if (Revision != FaceExpressionRevision)
+		{
+			FaceExpressionRevision = Revision;
+			FaceExpression = Face ? Face->Values : TArray<uint8>();
+			UE_LOG(LogCEWorld, Verbose, TEXT("Body %s: face expression, %d morphs set"), *GetName(), FaceExpression.Num());
+			ApplyFaceExpression();
 		}
 	}
 	if (HasAuthority())
@@ -2901,14 +2916,14 @@ void ACECharacter::BuildBody()
 	Leader->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	bOwnHeadShown = bOwnHeadShown || bPortrait || CVarSeeOwnHead.GetValueOnGameThread();
 	TMap<USkeletalMeshComponent*, FString> PartModels; // each part's model (its cloth colliders)
-	auto Add = [&](const FString& Path, bool bHead, const FString& MorphFile = FString()) -> USkeletalMeshComponent*
+	auto Add = [&](const FString& Path, bool bHead, const FString& MorphFile = FString(), const FString& ExpressionFile = FString()) -> USkeletalMeshComponent*
 	{
 		// Body sliders move the body and whatever's worn over it (models built with them have a body morph file).
 		if (const FString Hide = CVarHideModel.GetValueOnGameThread(); !Hide.IsEmpty() && Path.Contains(Hide)) return nullptr;
 		const TConstArrayView<TPair<FString, float>> BodyMorphs = bHead || !CVarBodyMorphs.GetValueOnGameThread() ? TConstArrayView<TPair<FString, float>>() : TConstArrayView<TPair<FString, float>>(Look.BodyMorphs);
 		USkeletalMesh* Mesh = (MorphFile.IsEmpty() || Look.FaceMorphs.Num() == 0) && BodyMorphs.Num() == 0
-			? Cache->GetSkeletalMesh(Path, Look.Skeleton)
-			: Cache->GetMorphedSkeletalMesh(Path, Look.Skeleton, MorphFile, Look.FaceMorphs, BodyMorphs);
+			? Cache->GetSkeletalMesh(Path, Look.Skeleton, ExpressionFile)
+			: Cache->GetMorphedSkeletalMesh(Path, Look.Skeleton, MorphFile, Look.FaceMorphs, BodyMorphs, ExpressionFile);
 		if (!Mesh) return nullptr;
 		USkeletalMeshComponent* Part = nullptr;
 		if (!Leader->GetSkeletalMeshAsset())
@@ -2982,7 +2997,8 @@ void ACECharacter::BuildBody()
 	TArray<USkeletalMeshComponent*> HairParts;
 	for (int32 i = 0; i < Look.Head.Num(); ++i)
 	{
-		USkeletalMeshComponent* Part = Add(Look.Head[i], true, Look.HeadMorphFiles.IsValidIndex(i) ? Look.HeadMorphFiles[i] : FString());
+		USkeletalMeshComponent* Part = Add(Look.Head[i], true, Look.HeadMorphFiles.IsValidIndex(i) ? Look.HeadMorphFiles[i] : FString(),
+			Look.HeadExpressionFiles.IsValidIndex(i) ? Look.HeadExpressionFiles[i] : FString());
 		// Hair by its part type, or by its material (beards and hairlines added as other part types are coloured
 		// through the hair gradient all the same).
 		bool bHairMaterial = false;
@@ -2993,6 +3009,7 @@ void ACECharacter::BuildBody()
 	}
 	// Swinging cloth and hair (physics hairstyles' bone chains) once every part is there.
 	SetUpSpringBones(Data, RaceId, Leader, PartModels, *Cache);
+	ApplyFaceExpression();
 	// Texture sets (a skin armour's skin textures, a head part's own, a skin override's): on the skin materials, before
 	// the face tint is drawn over the diffuse.
 	if (Swaps.Num())
@@ -3084,6 +3101,19 @@ void ACECharacter::BuildBody()
 		Appearance.Worn.Num(), BodyParts.Num(), *Look.Skeleton);
 }
 
+
+void ACECharacter::ApplyFaceExpression()
+{
+	// Set on the rigs the face parts follow: followers take their leader's morph weights for targets they have.
+	for (USkeletalMeshComponent* Leader : { GetMesh(), OwnerBodyParts.Num() ? OwnerBodyParts[0].Get() : nullptr })
+	{
+		if (!Leader) continue;
+		for (int32 Id = 0; Id < CEWorld::NumMfgMorphs; ++Id)
+		{
+			Leader->SetMorphTarget(CEWorld::MfgMorphName(Id), FaceExpression.IsValidIndex(Id) ? FaceExpression[Id] / 100.f : 0.f);
+		}
+	}
+}
 
 void ACECharacter::ApplyBoneAdjustments()
 {

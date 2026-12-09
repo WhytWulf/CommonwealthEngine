@@ -630,6 +630,9 @@ public:
 	void usebed(const FString& Who);
 	UFUNCTION(Exec)
 	void standup(const FString& Who);
+	/** Debug: sets Who's face expression morph (Mfg id 0-49, intensity 0-100) as LL_FourPlay's MfgMorph does; id -1 = neutral. */
+	UFUNCTION(Exec)
+	void mfg(const FString& Who, int32 Id, int32 Intensity = 100);
 	/** Debug: sets off an explosion (EXPL editor ID) Distance in front of Who, as if thrown by the player (or By: another). */
 	UFUNCTION(Exec)
 	void blastat(const FString& Who, const FString& Explosion, float Distance = 200.f, const FString& By = TEXT(""));

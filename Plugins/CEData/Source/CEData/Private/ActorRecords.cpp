@@ -313,12 +313,13 @@ bool CEData::DecodeHeadPart(const FRecordData& R, FHeadPartInfo& Out)
 	}
 	Out.ValidRaces = R.GetFormKey(MakeTag("RNAM"));
 	Out.TextureSet = R.GetFormKey(MakeTag("TNAM"));
-	// NAM0 (part type) then NAM1 (file): type 2 is the character creation morphs.
+	// NAM0 (part type) then NAM1 (file): type 1 is the expression morphs, 2 the character creation ones.
 	uint32 PartType = ~0u;
 	ForEachField(R, [&](uint32 Tag, TConstArrayView<uint8> Bytes)
 	{
 		if (Tag == MakeTag("NAM0")) PartType = FirstWord(Bytes);
 		else if (Tag == MakeTag("NAM1") && PartType == 2) Out.ChargenMorphs = StringOf(Bytes);
+		else if (Tag == MakeTag("NAM1") && PartType == 1) Out.ExpressionMorphs = StringOf(Bytes);
 	});
 	return true;
 }

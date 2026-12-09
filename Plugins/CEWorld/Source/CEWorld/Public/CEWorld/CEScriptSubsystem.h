@@ -142,6 +142,13 @@ struct FCESpokenLine
 	bool bToPlayer = false;
 };
 
+/** A face's expression: per Mfg id (CEWorld::MfgMorphName) an intensity 0-100 (fewer entries: the rest 0). */
+struct FCEFaceExpression
+{
+	TArray<uint8> Values;
+	int32 Revision = 0;
+};
+
 UCLASS()
 class CEWORLD_API UCEScriptSubsystem : public UTickableWorldSubsystem
 {
@@ -318,6 +325,10 @@ public:
 	const FCEHeelOverride* FindHeelOverride(const FFormKey& Reference) const;
 	/** SAF's skeletal adjustments on an actor (CESafNatives.cpp), null if none were ever made for it. */
 	const struct FCESafActor* FindSafActor(const FFormKey& Reference) const;
+	/** An actor's face expression (Mfg morphs), null if scripts never set one; Revision changes with every change. */
+	const struct FCEFaceExpression* FindFaceExpression(const FFormKey& Reference) const;
+	/** Sets an actor's face expression: per Mfg id (CEWorld::MfgMorphName), 0-100; empty = neutral. */
+	void SetFaceExpression(const FFormKey& Reference, TArray<uint8>&& Values);
 	/** Edits scripts made to what Holder holds of Weapon (InstanceData), or null; Revision changes with any edit. */
 	/** Image space modifiers on the view now (scripts' ImageSpaceModifier.Apply, the player's magic effects, a scope),
 	 *  applied over the weather's or cell's image space. */

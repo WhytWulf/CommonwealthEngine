@@ -223,6 +223,13 @@ struct FCEScriptState
 	TMap<FFormKey, FCEHeelOverride> HeelOverrides;
 	/** SAF natives' skeletal adjustments, per actor (CESafNatives.cpp); handles count up over every actor. */
 	TMap<FFormKey, FCESafActor> SafActors;
+	/** Actors' face expressions (Mfg natives, NAF morph sets); FaceRevision counts every change. Not saved: the game
+	 *  doesn't keep them either (scripts set them again). */
+	TMap<FFormKey, FCEFaceExpression> FaceExpressions;
+	int32 FaceRevision = 0;
+	/** LL_FourPlay's fly camera setting (SetFlyCam, SetFlyCamSpeedMult). */
+	bool bFlyCam = false;
+	float FlyCamSpeed = 1.f;
 	/** F4SE form edits scripts made (CEF4seFormNatives.cpp): world model paths, default objects, body weights, tagged forms. */
 	TMap<FFormKey, FString> WorldModelPaths;
 	TMap<FFormKey, FFormKey> DefaultObjects;

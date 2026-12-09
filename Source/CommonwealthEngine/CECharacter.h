@@ -690,6 +690,11 @@ private:
 	UPROPERTY(ReplicatedUsing = OnRep_NoClip)
 	bool bNoClip = false;
 
+	/** Face expression scripts set (Mfg morphs, per id 0-100), from the host's script state. */
+	UPROPERTY(ReplicatedUsing = OnRep_FaceExpression)
+	TArray<uint8> FaceExpression;
+	int32 FaceExpressionRevision = 0;
+
 	/** Skeletal adjustments scripts put on this actor (SAF natives), from the host's script state. */
 	UPROPERTY(ReplicatedUsing = OnRep_BoneAdjustments)
 	TArray<FCEBoneAdjustment> BoneAdjustments;
@@ -1886,6 +1891,10 @@ private:
 	void OnRep_NoClip() { ApplyNoClip(); }
 	UFUNCTION()
 	void OnRep_BoneAdjustments() { ApplyBoneAdjustments(); }
+	UFUNCTION()
+	void OnRep_FaceExpression() { ApplyFaceExpression(); }
+	/** FaceExpression onto the face parts' expression morph targets (through the body rigs they follow). */
+	void ApplyFaceExpression();
 	/** BoneAdjustments onto the body's rigs (third person and the owner's own body). */
 	void ApplyBoneAdjustments();
 	UFUNCTION()

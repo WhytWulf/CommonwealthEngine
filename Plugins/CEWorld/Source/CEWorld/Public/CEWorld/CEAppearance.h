@@ -344,6 +344,8 @@ struct CEWORLD_API FCEActorLook
 	float HairRow = 0.f;
 	/** Parallel to Head: the part's character creation morph file (.tri, data path), or empty. */
 	TArray<FString> HeadMorphFiles;
+	/** Parallel to Head: the part's expression morph file (.tri, data path: the Mfg morphs faces move by), or empty. */
+	TArray<FString> HeadExpressionFiles;
 	/** Face shape: morph names and weights, applied from each head part's morph file (the ones it has). */
 	TArray<TPair<FString, float>> FaceMorphs;
 	/** Body sliders: morph names and weights, applied to body and clothes models that have a body morph file. */
@@ -362,6 +364,10 @@ struct CEWORLD_API FCEActorLook
 
 namespace CEWorld
 {
+	/** Face expression ("Mfg") morphs: how many there are, and each id's morph in the heads' expression .tri files. */
+	constexpr int32 NumMfgMorphs = 50;
+	/** The expression morph an Mfg id moves (LL_FourPlay's Mfg natives, NAF/AAF morph sets), NAME_None if out of range. */
+	CEWORLD_API FName MfgMorphName(int32 Id);
 	/**
 	 * The NPC_ that gives an actor base (an NPC_ or a leveled list of them, LVLN) one of its parts (FNpcInfo::Use*
 	 * flag; 0 for the base itself): leveled lists pick an entry (by Seed, at level 1), templates are followed. Null if

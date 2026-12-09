@@ -247,6 +247,8 @@ struct CEDATA_API FHeadPartInfo
 	FFormKey ValidRaces;
 	/** Its character creation morphs (the .tri after NAM0 = 2), as stored ("Actors\...\BaseMaleHeadCharGen.tri"). */
 	FString ChargenMorphs;
+	/** Its expression morphs (the .tri after NAM0 = 1: "JawOpen", "LSmile"... that faces move by), as stored. */
+	FString ExpressionMorphs;
 	/** TNAM: its texture set (TXST), in place of the model's own textures. */
 	FFormKey TextureSet;
 	bool IsPlayable() const { return (Flags & 0x1) != 0; }

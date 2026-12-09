@@ -3,6 +3,7 @@
 // documented behaviour): vanilla Actor/ObjectReference/Game/Debug ones, LL_FourPlay's, Lighthouse's actor queries, and
 // F4SE's UI menu functions.
 #include "CEScriptState.h"
+#include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorldLog.h"
@@ -34,6 +35,22 @@ namespace
 		if (Degrees < 0.f) Degrees += 360.f;
 		return Degrees - 180.f;
 	}
+}
+
+const FCEFaceExpression* UCEScriptSubsystem::FindFaceExpression(const FFormKey& Reference) const
+{
+	return State ? State->FaceExpressions.Find(Reference) : nullptr;
+}
+
+void UCEScriptSubsystem::SetFaceExpression(const FFormKey& Reference, TArray<uint8>&& Values)
+{
+	if (!State || Reference.IsNull()) return;
+	Values.SetNum(FMath::Min(Values.Num(), CEWorld::NumMfgMorphs));
+	while (Values.Num() && Values.Last() == 0) Values.Pop();
+	FCEFaceExpression& Face = State->FaceExpressions.FindOrAdd(Reference);
+	if (Face.Values == Values && Face.Revision != 0) return;
+	Face.Values = MoveTemp(Values);
+	Face.Revision = ++State->FaceRevision;
 }
 
 bool UCEScriptSubsystem::IsPlayerTeammate(const FFormKey& Reference) const
@@ -319,6 +336,120 @@ void UCEScriptSubsystem::RegisterExtraNatives()
 	V.RegisterNative(UI, TEXT("CloseMenu"), [this, Str](FNativeCall& C) { C.Result = SV::MakeBool(CloseMenu && CloseMenu(Str(C, 0))); });
 
 	// ---------------------------------------------------------------- LL_FourPlay
+	// Face expressions (Mfg): per morph id (CEWorld::MfgMorphName) an intensity 0-100, on the actor's face parts.
+	auto FaceOf = [this](const FFormKey& Who)
+	{
+		TArray<uint8> Values;
+		if (const FCEFaceExpression* Face = FindFaceExpression(Who)) Values = Face->Values;
+		Values.SetNumZeroed(CEWorld::NumMfgMorphs);
+		return Values;
+	};
+	auto Items = [](const FNativeCall& C, int32 i) -> TArray<SV>
+	{
+		return C.Args.IsValidIndex(i) && C.Args[i].Type == EType::Array && C.Args[i].Array ? C.Args[i].Array->Items : TArray<SV>();
+	};
+	auto Intensity = [](float V) { return uint8(FMath::Clamp(FMath::RoundToInt(V), 0, 100)); };
+	// MfgMorph(actor, morphID, intensity)
+	V.RegisterNative(Llfp, TEXT("MfgMorph"), [this, FaceOf, Int, Intensity](FNativeCall& C)
+	{
+		const FFormKey Who = ArgForm(C, 0);
+		const int32 Id = Int(C, 1, -1);
+		if (Who.IsNull() || Id < 0 || Id >= CEWorld::NumMfgMorphs) { C.Result = SV::MakeBool(false); return; }
+		TArray<uint8> Values = FaceOf(Who);
+		Values[Id] = Intensity(float(Int(C, 2, 0)));
+		SetFaceExpression(Who, MoveTemp(Values));
+		C.Result = SV::MakeBool(true);
+	});
+	// MfgApplyMorphSet(actor, morphIDs[], values[]): those morphs set, the rest as they are.
+	V.RegisterNative(Llfp, TEXT("MfgApplyMorphSet"), [this, FaceOf, Items, Intensity](FNativeCall& C)
+	{
+		const FFormKey Who = ArgForm(C, 0);
+		const TArray<SV> Ids = Items(C, 1), Amounts = Items(C, 2);
+		if (Who.IsNull()) { C.Result = SV::MakeBool(false); return; }
+		TArray<uint8> Values = FaceOf(Who);
+		for (int32 i = 0; i < Ids.Num() && i < Amounts.Num(); ++i)
+		{
+			const int32 Id = Ids[i].AsInt();
+			if (Id >= 0 && Id < CEWorld::NumMfgMorphs) Values[Id] = Intensity(Amounts[i].AsFloat());
+		}
+		SetFaceExpression(Who, MoveTemp(Values));
+		C.Result = SV::MakeBool(true);
+	});
+	// MfgResetMorphs(actor): a neutral face.
+	V.RegisterNative(Llfp, TEXT("MfgResetMorphs"), [this](FNativeCall& C)
+	{
+		const FFormKey Who = ArgForm(C, 0);
+		SetFaceExpression(Who, TArray<uint8>());
+		C.Result = SV::MakeBool(!Who.IsNull());
+	});
+	// MfgSaveMorphs(actor) -> Float[]: every morph's intensity, for MfgRestoreMorphs.
+	V.RegisterNative(Llfp, TEXT("MfgSaveMorphs"), [this, FaceOf](FNativeCall& C)
+	{
+		TArray<SV> Out;
+		for (const uint8 Value : FaceOf(ArgForm(C, 0))) Out.Add(SV::MakeFloat(float(Value)));
+		C.Result = ArrayOf(TEXT("Float"), MoveTemp(Out));
+	});
+	V.RegisterNative(Llfp, TEXT("MfgRestoreMorphs"), [this, Items, Intensity](FNativeCall& C)
+	{
+		const FFormKey Who = ArgForm(C, 0);
+		TArray<uint8> Values;
+		for (const SV& Value : Items(C, 1)) Values.Add(Intensity(Value.AsFloat()));
+		SetFaceExpression(Who, MoveTemp(Values));
+		C.Result = SV::MakeBool(!Who.IsNull());
+	});
+	// MfgCopyMorphs(from, to)
+	V.RegisterNative(Llfp, TEXT("MfgCopyMorphs"), [this, FaceOf](FNativeCall& C)
+	{
+		const FFormKey To = ArgForm(C, 1);
+		SetFaceExpression(To, FaceOf(ArgForm(C, 0)));
+		C.Result = SV::MakeBool(!To.IsNull());
+	});
+	// SetAllowBlinking(allowed): faces here don't blink on their own, so there's nothing to stop.
+	V.RegisterNative(Llfp, TEXT("SetAllowBlinking"), [](FNativeCall& C) {});
+	// GetINIBool/Int/Float/String("bKey:Section"): the game's own ini settings (Fallout4.ini and the rest, as loaded).
+	auto IniValue = [this](const FString& Setting) -> FString
+	{
+		FString Key, Section;
+		if (!Setting.Split(TEXT(":"), &Key, &Section)) return FString();
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const FString* Value = Data ? Data->FindGameIni((Section + TEXT(".") + Key).ToLower()) : nullptr;
+		return Value ? Value->TrimStartAndEnd() : FString();
+	};
+	V.RegisterNative(Llfp, TEXT("GetINIBool"), [IniValue, Str](FNativeCall& C)
+	{
+		const FString Value = IniValue(Str(C, 0));
+		C.Result = SV::MakeBool(Value.Equals(TEXT("true"), ESearchCase::IgnoreCase) || FCString::Atoi(*Value) != 0);
+	});
+	V.RegisterNative(Llfp, TEXT("GetINIInt"), [IniValue, Str](FNativeCall& C) { C.Result = SV::MakeInt(FCString::Atoi(*IniValue(Str(C, 0)))); });
+	V.RegisterNative(Llfp, TEXT("GetINIFloat"), [IniValue, Str](FNativeCall& C) { C.Result = SV::MakeFloat(FCString::Atof(*IniValue(Str(C, 0)))); });
+	V.RegisterNative(Llfp, TEXT("GetINIString"), [IniValue, Str](FNativeCall& C) { C.Result = SV::MakeString(IniValue(Str(C, 0))); });
+	// ResizeVarArrayInternal(array, size, fill): the same array resized in place (new entries the fill), returned.
+	V.RegisterNative(Llfp, TEXT("ResizeVarArrayInternal"), [Int](FNativeCall& C)
+	{
+		if (!C.Args.IsValidIndex(0) || C.Args[0].Type != EType::Array || !C.Args[0].Array) { C.Result = SV(); return; }
+		const TSharedPtr<CEScript::FScriptArray> Array = C.Args[0].Array;
+		const int32 Size = FMath::Clamp(Int(C, 1, Array->Items.Num()), 0, 65536);
+		const SV Fill = C.Args.IsValidIndex(2) ? C.Args[2] : SV();
+		while (Array->Items.Num() < Size) Array->Items.Add(Fill);
+		Array->Items.SetNum(Size);
+		C.Result = C.Args[0];
+	});
+	// SetFlyCam(on) / GetFlyCam / SetFlyCamSpeedMult: the console's free flying camera (tfc). The only caller in sight
+	// (AAF's manager) turns it off before a scene; there's no flying camera here, so it's a remembered flag.
+	V.RegisterNative(Llfp, TEXT("SetFlyCam"), [this, Bool](FNativeCall& C)
+	{
+		const bool bOn = Bool(C, 0, false);
+		if (bOn) UE_LOG(LogCEWorld, Log, TEXT("Scripts: SetFlyCam(true) asked for, but there's no flying camera (ignored)"));
+		State->bFlyCam = bOn;
+		C.Result = SV::MakeBool(true);
+	});
+	V.RegisterNative(Llfp, TEXT("GetFlyCam"), [this](FNativeCall& C) { C.Result = SV::MakeBool(State->bFlyCam); });
+	V.RegisterNative(Llfp, TEXT("SetFlyCamSpeedMult"), [this, Float](FNativeCall& C)
+	{
+		const float Old = State->FlyCamSpeed;
+		State->FlyCamSpeed = Float(C, 0, Old);
+		C.Result = SV::MakeFloat(Old);
+	});
 	// The skin it wears under its clothes: the actor base's WNAM, else its race's.
 	V.RegisterNative(Llfp, TEXT("GetActorBaseSkinForm"), [this, BaseOf](FNativeCall& C)
 	{

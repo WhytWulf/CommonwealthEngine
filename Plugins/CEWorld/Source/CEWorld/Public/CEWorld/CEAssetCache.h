@@ -373,9 +373,10 @@ public:
 	/**
 	 * A model as a skeletal mesh on a skeleton (both loaded with LoadActorModels): the skeleton's bones plus any the
 	 * model adds, in the skeleton's rest pose. Meshes on one skeleton share a USkeleton, so they can follow one pose.
-	 * Null if either isn't loaded or the model has nothing to draw.
+	 * Null if either isn't loaded or the model has nothing to draw. ExpressionFile (a head part's expression .tri, data
+	 * path): its morphs become the mesh's morph targets, named as in the file ("JawOpen"...), for faces to move by.
 	 */
-	USkeletalMesh* GetSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath);
+	USkeletalMesh* GetSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath, const FString& ExpressionFile = FString());
 	/**
 	 * The skeleton's ragdoll (bhkRagdollSystem: Havok bodies on bones, joined) as a physics asset for meshes on that
 	 * skeleton: rounded-box bodies as capsules in their bones' frames, Havok's joint frames and limits. Cached per
@@ -389,7 +390,7 @@ public:
 	 * kept. Morphs a file lacks are skipped; with nothing to apply it's the plain mesh.
 	 */
 	USkeletalMesh* GetMorphedSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath, const FString& MorphFile,
-		TConstArrayView<TPair<FString, float>> Morphs, TConstArrayView<TPair<FString, float>> BodyMorphs = {});
+		TConstArrayView<TPair<FString, float>> Morphs, TConstArrayView<TPair<FString, float>> BodyMorphs = {}, const FString& ExpressionFile = FString());
 	/** A body morph file (data path), read on first use; null (logged once) if it can't be read. */
 	TSharedPtr<const struct FBodyTriMorphs> GetBodyTriMorphs(const FString& DataPath);
 	/** A .tri morph file (data path), read on first use; null (logged once) if it can't be read. */
@@ -537,7 +538,8 @@ private:
 	TMap<FString, TSharedPtr<const struct FTriMorphs>> TriFiles;
 	TMap<FString, TSharedPtr<const struct FBodyTriMorphs>> BodyTriFiles;
 	/** Builds a skeletal mesh from a model (GetSkeletalMesh's work). */
-	USkeletalMesh* BuildSkeletalMesh(const FCEActorModel& Model, const FCEActorModel& SkeletonModel, const FString& SkeletonPath);
+	USkeletalMesh* BuildSkeletalMesh(const FCEActorModel& Model, const FCEActorModel& SkeletonModel, const FString& SkeletonPath,
+		const struct FTriMorphs* Expressions = nullptr);
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<USkeleton>> Skeletons;
 	UPROPERTY(Transient)

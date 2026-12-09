@@ -59,6 +59,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEData/McmConfig.h"
 #include "GameFramework/PlayerState.h"
@@ -3006,6 +3007,22 @@ void ACEPlayerController::usebed(const FString& Who)
 void ACEPlayerController::standup(const FString& Who)
 {
 	if (ACECharacter* Body = FindCharacterNamed(*this, Who)) Body->LeaveFurniture();
+}
+
+void ACEPlayerController::mfg(const FString& Who, int32 Id, int32 Intensity)
+{
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Body || !Scripts) { UE_LOG(LogCommonwealth, Warning, TEXT("mfg: no %s"), *Who); return; }
+	TArray<uint8> Values;
+	if (Id >= 0)
+	{
+		if (const FCEFaceExpression* Face = Scripts->FindFaceExpression(Body->GetScriptReference())) Values = Face->Values;
+		Values.SetNumZeroed(CEWorld::NumMfgMorphs);
+		if (Id < CEWorld::NumMfgMorphs) Values[Id] = uint8(FMath::Clamp(Intensity, 0, 100));
+	}
+	Scripts->SetFaceExpression(Body->GetScriptReference(), MoveTemp(Values));
+	UE_LOG(LogCommonwealth, Log, TEXT("mfg: %s %s = %d"), *Body->GetScriptReference().ToString(), Id >= 0 ? *CEWorld::MfgMorphName(Id).ToString() : TEXT("neutral"), Intensity);
 }
 
 void ACEPlayerController::blastat(const FString& Who, const FString& Explosion, float Distance, const FString& By)

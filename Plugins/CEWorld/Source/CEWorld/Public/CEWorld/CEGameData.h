@@ -103,6 +103,8 @@ public:
 	/** The game's own settings (Fallout4_Default.ini, then the profile's Fallout4.ini, Fallout4Prefs.ini and
 	 *  Fallout4Custom.ini over it): "section.key" in lower case ("display.fdefaultworldfov"). */
 	float GetGameIniFloat(const FString& Key, float Default) const { const FString* V = GameIni.Find(Key); return V && !V->IsEmpty() ? FCString::Atof(**V) : Default; }
+	/** The same setting's text, null if no ini has it. */
+	const FString* FindGameIni(const FString& Key) const { return GameIni.Find(Key); }
 	/** An ini file's text as "section.key" (lower case) -> value, later keys over earlier ones. */
 	static void ParseIni(const FString& Text, TMap<FString, FString>& Out);
 	/** Scripts' leveled list additions (kept by the script subsystem, which sets them here). */

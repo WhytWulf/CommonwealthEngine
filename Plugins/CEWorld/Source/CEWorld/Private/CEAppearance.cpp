@@ -541,6 +541,7 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			if (Part.Type == EHeadPartType::Face) FaceIndex = Out.HeadTextures.Num();
 			Out.HeadTextures.Add(MoveTemp(Swap));
 			Out.HeadMorphFiles.Add(Part.ChargenMorphs.IsEmpty() ? FString() : CEData::MeshDataPath(Part.ChargenMorphs));
+			Out.HeadExpressionFiles.Add(Part.ExpressionMorphs.IsEmpty() ? FString() : CEData::MeshDataPath(Part.ExpressionMorphs));
 		}
 		for (const FFormKey& Extra : Part.ExtraParts) AddPart(Extra, Depth + 1, bHair);
 	};
@@ -623,4 +624,20 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			? TEXT("textures/actors/character/hair/luts/extrahaircolors.dds") : TEXT("textures/actors/character/hair/haircolor_lgrad_d.dds");
 	}
 	return true;
+}
+
+FName CEWorld::MfgMorphName(int32 Id)
+{
+	// The ids are the expression morphs' names in order (as in Screen Archer Menu's Human Morphs list), but for the
+	// upper lip's three before the tongue.
+	static const FName Names[NumMfgMorphs] = {
+		TEXT("BrowSqueeze"), TEXT("JawFwd"), TEXT("JawOpen"), TEXT("LBrowOutUp"), TEXT("LCheekUp"), TEXT("LFrown"), TEXT("LJaw"),
+		TEXT("LLipCornerIn"), TEXT("LLipCornerOut"), TEXT("LLwrLidDn"), TEXT("LLwrLidUp"), TEXT("LLwrLipDn"), TEXT("LLwrLipUp"),
+		TEXT("LMidBrowDn"), TEXT("LMidBrowUp"), TEXT("LNoseUp"), TEXT("LOutBrowDn"), TEXT("LSmile"), TEXT("LUprLidDn"), TEXT("LUprLidUp"),
+		TEXT("LUprLipDn"), TEXT("LUprLipUp"), TEXT("LwrLipFunnel"), TEXT("LwrLipRollIn"), TEXT("LwrLipRollOut"), TEXT("Pucker"),
+		TEXT("RBrowOutUp"), TEXT("RCheekUp"), TEXT("RFrown"), TEXT("RJaw"), TEXT("RLipCornerIn"), TEXT("RLipCornerOut"), TEXT("RLwrLidDn"),
+		TEXT("RLwrLidUp"), TEXT("RLwrLipDn"), TEXT("RLwrLipUp"), TEXT("RMidBrowDn"), TEXT("RMidBrowUp"), TEXT("RNoseUp"), TEXT("ROutBrowDn"),
+		TEXT("RSmile"), TEXT("RUprLidDn"), TEXT("RUprLidUp"), TEXT("RUprLipDn"), TEXT("RUprLipUp"), TEXT("StickyLips"),
+		TEXT("UprLipFunnel"), TEXT("UprLipRollIn"), TEXT("UprLipRollOut"), TEXT("Tounge") };
+	return Id >= 0 && Id < NumMfgMorphs ? Names[Id] : NAME_None;
 }

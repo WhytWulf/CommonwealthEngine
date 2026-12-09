@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Skeletal meshes for actors, built at runtime from the game's skinned models and skeletons: the render data is
 // filled in directly (no editor build step), so it works the same in a packaged game.
+#include "Animation/MorphTarget.h"
 #include "CEWorld/CEAssetCache.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEWorldLog.h"
@@ -359,10 +360,11 @@ FString UCEAssetCache::AssembleActorParts(const FString& SkeletonPath, TArray<FS
 	return Key;
 }
 
-USkeletalMesh* UCEAssetCache::GetSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath)
+USkeletalMesh* UCEAssetCache::GetSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath, const FString& ExpressionFile)
 {
 	check(IsInGameThread());
-	const FString Key = ModelPath + TEXT("|") + SkeletonPath;
+	const TSharedPtr<const FTriMorphs> Expressions = ExpressionFile.IsEmpty() ? nullptr : GetTriMorphs(ExpressionFile);
+	const FString Key = ModelPath + TEXT("|") + SkeletonPath + (Expressions ? TEXT("|x:") + ExpressionFile : FString());
 	if (const TObjectPtr<USkeletalMesh>* Found = SkeletalMeshes.Find(Key))
 	{
 		return *Found;
@@ -384,7 +386,7 @@ USkeletalMesh* UCEAssetCache::GetSkeletalMesh(const FString& ModelPath, const FS
 		for (const FNifConnectPoint& P : SkeletonModel->ConnectParents) Names += FString::Printf(TEXT(" [%s on %s]"), *P.Name, *P.Node);
 		UE_LOG(LogCEWorld, VeryVerbose, TEXT("Skeleton %s:%s | model %s:%s"), *SkeletonPath, *Names, *ModelPath, *Own);
 	}
-	USkeletalMesh* Mesh = BuildSkeletalMesh(*Model, *SkeletonModel, SkeletonPath);
+	USkeletalMesh* Mesh = BuildSkeletalMesh(*Model, *SkeletonModel, SkeletonPath, Expressions.Get());
 	SkeletalMeshes.Add(Key, Mesh);
 	UE_LOG(LogCEWorld, Log, TEXT("Skeletal mesh %s on %s: %d bones, %d sections"), *ModelPath, *SkeletonPath, Mesh->GetRefSkeleton().GetRawBoneNum(), Model->Sections.Num());
 	return Mesh;
@@ -425,20 +427,21 @@ TSharedPtr<const FBodyTriMorphs> UCEAssetCache::GetBodyTriMorphs(const FString& 
 }
 
 USkeletalMesh* UCEAssetCache::GetMorphedSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath, const FString& MorphFile,
-	TConstArrayView<TPair<FString, float>> Morphs, TConstArrayView<TPair<FString, float>> BodyMorphs)
+	TConstArrayView<TPair<FString, float>> Morphs, TConstArrayView<TPair<FString, float>> BodyMorphs, const FString& ExpressionFile)
 {
 	check(IsInGameThread());
 	const FCEActorModel* Model = FindActorModel(ModelPath);
 	const FCEActorModel* SkeletonModel = FindActorModel(SkeletonPath);
 	if (!Model || !SkeletonModel || Model->Sections.Num() == 0 || SkeletonModel->Nodes.Num() == 0)
 	{
-		return GetSkeletalMesh(ModelPath, SkeletonPath);
+		return GetSkeletalMesh(ModelPath, SkeletonPath, ExpressionFile);
 	}
 	const TSharedPtr<const FTriMorphs> Tri = MorphFile.IsEmpty() || Morphs.Num() == 0 ? nullptr : GetTriMorphs(MorphFile);
 	const TSharedPtr<const FBodyTriMorphs> BodyTri = Model->BodyTri.IsEmpty() || BodyMorphs.Num() == 0 ? nullptr : GetBodyTriMorphs(Model->BodyTri);
 	// Only morphs the files have, at a weight that shows.
 	TArray<TPair<const TArray<FVector3f>*, float>> Apply;
-	FString Key = ModelPath + TEXT("|") + SkeletonPath;
+	const TSharedPtr<const FTriMorphs> Expressions = ExpressionFile.IsEmpty() ? nullptr : GetTriMorphs(ExpressionFile);
+	FString Key = ModelPath + TEXT("|") + SkeletonPath + (Expressions ? TEXT("|x:") + ExpressionFile : FString());
 	if (Tri)
 	{
 		for (const TPair<FString, float>& M : Morphs)
@@ -472,7 +475,7 @@ USkeletalMesh* UCEAssetCache::GetMorphedSkeletalMesh(const FString& ModelPath, c
 	}
 	if (Apply.Num() == 0 && NumBody == 0)
 	{
-		return GetSkeletalMesh(ModelPath, SkeletonPath);
+		return GetSkeletalMesh(ModelPath, SkeletonPath, ExpressionFile);
 	}
 	if (const TObjectPtr<USkeletalMesh>* Found = MorphedMeshes.Find(Key))
 	{
@@ -522,9 +525,9 @@ USkeletalMesh* UCEAssetCache::GetMorphedSkeletalMesh(const FString& ModelPath, c
 	UE_LOG(LogCEWorld, Verbose, TEXT("Morphs on %s: %d face, %d body, %d shapes moved, up to %.2f cm"), *ModelPath, Apply.Num(), NumBody, Moved, Furthest);
 	if (Moved == 0)
 	{
-		return GetSkeletalMesh(ModelPath, SkeletonPath);
+		return GetSkeletalMesh(ModelPath, SkeletonPath, ExpressionFile);
 	}
-	USkeletalMesh* Mesh = BuildSkeletalMesh(Morphed, *SkeletonModel, SkeletonPath);
+	USkeletalMesh* Mesh = BuildSkeletalMesh(Morphed, *SkeletonModel, SkeletonPath, Expressions.Get());
 	while (MorphedMeshes.Num() >= 96)
 	{
 		auto It = MorphedMeshes.CreateIterator();
@@ -534,7 +537,8 @@ USkeletalMesh* UCEAssetCache::GetMorphedSkeletalMesh(const FString& ModelPath, c
 	return Mesh;
 }
 
-USkeletalMesh* UCEAssetCache::BuildSkeletalMesh(const FCEActorModel& ModelRef, const FCEActorModel& SkeletonModelRef, const FString& SkeletonPath)
+USkeletalMesh* UCEAssetCache::BuildSkeletalMesh(const FCEActorModel& ModelRef, const FCEActorModel& SkeletonModelRef, const FString& SkeletonPath,
+	const FTriMorphs* Expressions)
 {
 	const FCEActorModel* Model = &ModelRef;
 	const FCEActorModel* SkeletonModel = &SkeletonModelRef;
@@ -723,6 +727,49 @@ USkeletalMesh* UCEAssetCache::BuildSkeletalMesh(const FCEActorModel& ModelRef, c
 	Mesh->SetHasVertexColors(true);
 	const FBox Box(Bounds);
 	Mesh->SetImportedBounds(FBoxSphereBounds(Box.ExpandBy(10.0)));
+	// Expression morphs as morph targets (before the render resources, which build their GPU data from them): each moves
+	// the shapes its file was made for (same vertex count), per render vertex from its NIF vertex.
+	if (Expressions)
+	{
+		int32 Targets = 0;
+		for (const TPair<FString, TArray<FVector3f>>& Morph : Expressions->Morphs)
+		{
+			TArray<FMorphTargetDelta> Deltas;
+			TArray<int32> Sections;
+			int32 SectionBase = 0;
+			for (int32 s = 0; s < Model->Sections.Num(); ++s)
+			{
+				const FCEActorSection& S = Model->Sections[s];
+				const int32 Before = Deltas.Num();
+				if (S.ShapeVertices == Expressions->NumVertices && S.SourceVertex.Num() == S.Positions.Num())
+				{
+					for (int32 v = 0; v < S.Positions.Num(); ++v)
+					{
+						const int32 Source = S.SourceVertex[v];
+						if (!Morph.Value.IsValidIndex(Source)) continue;
+						const FVector3f Cm = CEWorld::ToUnrealDirection(Morph.Value[Source]) * float(CEWorld::UnitsToCm);
+						if (Cm.SizeSquared() < 1e-6f) continue;
+						FMorphTargetDelta& D = Deltas.AddDefaulted_GetRef();
+						D.PositionDelta = Cm;
+						D.SourceIdx = uint32(SectionBase + v);
+					}
+				}
+				if (Deltas.Num() > Before) Sections.Add(s);
+				SectionBase += S.Positions.Num();
+			}
+			if (Deltas.Num() == 0) continue;
+			UMorphTarget* Target = NewObject<UMorphTarget>(Mesh, FName(*Morph.Key));
+			FMorphTargetLODModel& Lod0 = Target->GetMorphLODModels().AddDefaulted_GetRef();
+			Lod0.NumBaseMeshVerts = NumVertices;
+			Lod0.SectionIndices = MoveTemp(Sections);
+			Lod0.NumVertices = Deltas.Num();
+			Lod0.Vertices = MoveTemp(Deltas);
+			Mesh->GetMorphTargets().Add(Target);
+			++Targets;
+		}
+		Mesh->InitMorphTargets();
+		UE_LOG(LogCEWorld, Verbose, TEXT("Skeletal mesh on %s: %d expression morph targets"), *SkeletonPath, Targets);
+	}
 	Mesh->InitResources();
 	return Mesh;
 }
