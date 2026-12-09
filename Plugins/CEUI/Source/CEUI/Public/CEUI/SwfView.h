@@ -60,6 +60,8 @@ namespace CEUI
 			SLATE_ARGUMENT(TSharedPtr<FSwfNode>, Root)
 			/** Plays the root's timelines (off when a script player runs the movie). */
 			SLATE_ARGUMENT(bool, TickRoot)
+			/** The stage's size, if not the root movie's (a movie run inside another's stage, as HUD widgets in the HUD's). */
+			SLATE_ARGUMENT(FVector2f, StageSize)
 		SLATE_END_ARGS()
 
 		void Construct(const FArguments& InArgs);
@@ -98,6 +100,8 @@ namespace CEUI
 
 		TSharedPtr<FSwfLibrary> Library;
 		bool bTickRoot = true;
+		FVector2f StageSizeOverride = FVector2f::ZeroVector;
+		FVector2f GetStage() const;
 		TSharedPtr<FSwfNode> Root;
 		TSharedPtr<FSwfTextureCache> Cache;
 		FLinearColor Tint = FLinearColor::White;

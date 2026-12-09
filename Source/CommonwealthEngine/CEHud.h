@@ -16,7 +16,7 @@ namespace CEUI { class FSwfLibrary; class FSwfNode; class SSwfView; }
 class FCEHud
 {
 public:
-	explicit FCEHud(ACEPlayerController* InOwner) : Owner(InOwner) {}
+	explicit FCEHud(ACEPlayerController* InOwner);
 	~FCEHud();
 
 	/** bShown: false while a menu or the loading screen covers the view. */
@@ -28,7 +28,8 @@ public:
 	void SetDialogueMode(bool bOn, const FVector2f& Offset = FVector2f::ZeroVector);
 	bool IsDialogueMode() const { return bDialogueMode; }
 	const TSharedPtr<CEUI::FSwfNode>& GetRoot() const { return Root; }
-	/** A line in the top-left messages (Debug.Notification, "X added"): the movie's HUDMessageItem, queued. */
+	/** A line in the top-left messages (Debug.Notification, "X added"): the movie's HUDMessageItem, queued. HUD widget
+	 *  messages ("|...|", HUDFramework's) go to the widgets instead. */
 	void PushMessage(const FString& Text);
 	/** A spoken line's subtitle (and who says it), shown for Seconds. */
 	void ShowSubtitle(const FString& Speaker, const FString& Text, float Seconds);
@@ -65,6 +66,8 @@ private:
 	void Hide(const TCHAR* Path) const;
 
 	TWeakObjectPtr<ACEPlayerController> Owner;
+	/** HUDFramework's widgets (CEHudFramework.h), started by their first message. */
+	TUniquePtr<class FCEHudFramework> Widgets;
 	TWeakObjectPtr<UGameViewportClient> Viewport;
 	TSharedPtr<CEUI::FSwfLibrary> Library;
 	TSharedPtr<CEUI::FSwfNode> Root;

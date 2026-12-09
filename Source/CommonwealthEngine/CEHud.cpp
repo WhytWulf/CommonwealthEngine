@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEHud.h"
+#include "CEHudFramework.h"
 #include "CEWorld/CEAppearance.h"
 #include "CECustomMenus.h"
 #include "CEWorld/CEModCrafting.h"
@@ -28,6 +29,8 @@ using namespace CEUI;
 static TAutoConsoleVariable<int32> CVarHud(TEXT("ce.Hud"), 1, TEXT("The HUD (the game's HUDMenu movie): 0 hides it."));
 static TAutoConsoleVariable<float> CVarHudMessageScale(TEXT("ce.Hud.MessageScale"), 0.8f,
 	TEXT("Size of the HUD's notification messages (top left), 1 = as the movie draws them."));
+
+FCEHud::FCEHud(ACEPlayerController* InOwner) : Owner(InOwner) {}
 
 FCEHud::~FCEHud()
 {
@@ -618,6 +621,7 @@ void FCEHud::Tick(float DeltaSeconds, bool bShown)
 	}
 	const bool bVisible = (bShown || bDialogueMode) && CVarHud.GetValueOnGameThread() != 0 && Owner->GetPawn() != nullptr;
 	View->SetVisibility(bVisible ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
+	if (Widgets) Widgets->Tick(DeltaSeconds, bVisible && !bDialogueMode);
 	if (!bDialogueMode) UpdateNotifications(DeltaSeconds, bVisible);
 	if (SubtitleUntil > 0.0 && FPlatformTime::Seconds() > SubtitleUntil)
 	{
@@ -734,6 +738,12 @@ void FCEHud::HideSubtitle()
 
 void FCEHud::PushMessage(const FString& Text)
 {
+	if (FCEHudFramework::IsWidgetMessage(Text))
+	{
+		if (!Widgets) Widgets = MakeUnique<FCEHudFramework>(Owner.Get());
+		Widgets->Message(Text);
+		return;
+	}
 	if (Text.IsEmpty()) return;
 	// The same line again while it's still waiting adds nothing.
 	if (PendingMessages.Num() && PendingMessages.Last() == Text) return;

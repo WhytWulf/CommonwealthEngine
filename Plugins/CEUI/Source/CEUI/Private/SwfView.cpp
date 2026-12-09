@@ -161,13 +161,20 @@ namespace CEUI
 		Library = InArgs._Library;
 		Root = InArgs._Root;
 		bTickRoot = InArgs._TickRoot;
+		StageSizeOverride = InArgs._StageSize;
 		Cache = MakeShared<FSwfTextureCache>();
 		SetCanTick(true);
 	}
 
 	FVector2D SSwfView::ComputeDesiredSize(float) const
 	{
-		return Root ? FVector2D(Root->GetMovie().StageSize) : FVector2D(1280.0, 720.0);
+		return FVector2D(GetStage());
+	}
+
+	FVector2f SSwfView::GetStage() const
+	{
+		if (StageSizeOverride.X > 0.f && StageSizeOverride.Y > 0.f) return StageSizeOverride;
+		return Root ? Root->GetMovie().StageSize : FVector2f(1280.f, 720.f);
 	}
 
 	void SSwfView::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
@@ -188,7 +195,7 @@ namespace CEUI
 
 	FSwfMatrix SSwfView::StageToLocal(const FVector2f& LocalSize) const
 	{
-		const FVector2f Stage = Root ? Root->GetMovie().StageSize : FVector2f(1280.f, 720.f);
+		const FVector2f Stage = GetStage();
 		const float Scale = FitScale(LocalSize, Stage);
 		ExtraWidth = Scale > 0.f ? LocalSize.X / Scale - Stage.X : 0.f;
 		return FSwfMatrix::Translation((LocalSize.X - Stage.X * Scale) * 0.5f, (LocalSize.Y - Stage.Y * Scale) * 0.5f) * FSwfMatrix::Scale(Scale, Scale);
@@ -202,7 +209,7 @@ namespace CEUI
 		const FGeometry& Geometry = GetCachedGeometry();
 		const FVector2f Local = FVector2f(Geometry.AbsoluteToLocal(Absolute));
 		const FVector2f Size = FVector2f(Geometry.GetLocalSize());
-		const FVector2f Stage = Root ? Root->GetMovie().StageSize : FVector2f(1280.f, 720.f);
+		const FVector2f Stage = GetStage();
 		const float Scale = FitScale(Size, Stage);
 		if (Scale <= 0.f) return FVector2f::ZeroVector;
 		return FVector2f((Local.X - (Size.X - Stage.X * Scale) * 0.5f) / Scale, (Local.Y - (Size.Y - Stage.Y * Scale) * 0.5f) / Scale);

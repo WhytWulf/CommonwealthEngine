@@ -512,9 +512,9 @@ void UCEScriptSubsystem::RegisterFormNatives()
 				return;
 			}
 		}
-		// HUDFramework's widgets talk through messages ("|HUDFramework|...") its F4SE plugin catches before the HUD
-		// shows them: never shown.
-		if (ShowNotification && !Text.IsEmpty() && !Text.StartsWith(TEXT("|HUDFramework|"))) ShowNotification(Text);
+		// HUDFramework's widgets talk through messages ("|HUDFramework|GenericUpdate|...") its HUD movie takes before
+		// they're shown: the HUD passes those to the widgets.
+		if (ShowNotification && !Text.IsEmpty()) ShowNotification(Text);
 		C.Result = SV::MakeInt(0);
 	};
 	V.RegisterNative(FName(TEXT("Debug")), TEXT("Notification"), [this](FNativeCall& C)
@@ -527,8 +527,22 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		const FString Swf = C.Args.Num() ? C.Args[0].AsString() : FString();
 		const FFormKey Sound = C.Args.Num() > 1 ? FormOf(C.Args[1].Object) : FFormKey();
 		// Only a movie: HUD mods pass their own commands through it ("| HUDFramework | LoadWidget | ..."), for the
-		// script extender's HUD to read; those aren't shown.
-		if (ShowVaultBoy && Swf.EndsWith(TEXT(".swf"), ESearchCase::IgnoreCase) && !Swf.Contains(TEXT("|"))) ShowVaultBoy(Swf, Sound);
+		// HUD's widgets (as notifications are).
+		if (Swf.Contains(TEXT("|")) && ShowNotification) ShowNotification(Swf);
+		else if (ShowVaultBoy && Swf.EndsWith(TEXT(".swf"), ESearchCase::IgnoreCase)) ShowVaultBoy(Swf, Sound);
+	});
+	// HUDFramework's own F4SE plugin's functions (its scripts use notifications instead, but these say the same).
+	const FName HudFrameworkNative(TEXT("HUDFrameworkNative"));
+	V.RegisterNative(HudFrameworkNative, TEXT("SendMessageRaw"), [this](FNativeCall& C)
+	{
+		if (ShowNotification && C.Args.Num()) ShowNotification(C.Args[0].AsString());
+	});
+	V.RegisterNative(HudFrameworkNative, TEXT("SendMessage"), [this](FNativeCall& C)
+	{
+		if (!ShowNotification || C.Args.Num() < 2) return;
+		FString Text = FString::Printf(TEXT("| %s | %d |"), *C.Args[0].AsString(), C.Args[1].AsInt());
+		for (int32 i = 2; i < C.Args.Num(); ++i) Text += FString::Printf(TEXT(" %g |"), C.Args[i].AsFloat());
+		ShowNotification(Text);
 	});
 	V.RegisterNative(Message, TEXT("Show"), ShowMessage);
 	V.RegisterNative(Message, TEXT("ShowAsHelpMessage"), ShowMessage);
