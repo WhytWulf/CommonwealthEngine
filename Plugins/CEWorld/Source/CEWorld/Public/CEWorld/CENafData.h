@@ -115,6 +115,21 @@ namespace CENaf
 		TArray<FEquipmentRule> Rules;
 	};
 
+	/** An action (actionData): what an actor's slot in an animation does to them while it plays. */
+	struct FAction
+	{
+		FString Id;
+		/** A face expression (mfgSetData) and equipment sets, for the actor itself ("self"). */
+		FString MfgSet, StartEquipmentSet, StopEquipmentSet;
+	};
+
+	/** A face expression (mfgSetData): Mfg morph ids (CEWorld::MfgMorphName) and intensities 0-100. */
+	struct FMfgSet
+	{
+		FString Id;
+		TArray<TPair<int32, uint8>> Settings;
+	};
+
 	/** Who a scene is for, as position matching sees them. */
 	struct FActorTraits
 	{
@@ -142,6 +157,10 @@ namespace CENaf
 		TMap<FFormKey, FRace> Races;
 		TMap<FString, FFurnitureGroup> Furniture;
 		TMap<FString, FEquipmentSet> EquipmentSets;
+		TMap<FString, FAction> Actions;
+		TMap<FString, FMfgSet> MfgSets;
+		/** The expression a slot's actions give its actor (its first action with one), or null. */
+		const FMfgSet* SlotFace(const FSlot& Slot) const;
 		/** Keywords that keep a worn item on (protected equipment). */
 		TArray<FFormKey> ProtectedKeywords;
 		/** Files read. */

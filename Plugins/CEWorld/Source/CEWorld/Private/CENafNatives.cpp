@@ -4,6 +4,7 @@
 // declarations and documentation comments only (NAF and NAF Bridge are GPL: their code isn't read). NAF's menus,
 // face animations, IK, its own .nanim animations and HUD drawing aren't done: those natives answer as if nothing
 // happened.
+#include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEScriptState.h"
 #include "CEWorld/CEGameData.h"
@@ -180,6 +181,17 @@ void UCEScriptSubsystem::RegisterNafNatives()
 	};
 
 	// A reference's place (game space), heading and base: furniture or a marker a scene is played at.
+	NafScenes.Host.ApplyFace = [this](const FFormKey& Actor, const CENaf::FMfgSet* Set)
+	{
+		TArray<uint8> Values;
+		if (Set)
+		{
+			Values.SetNumZeroed(CEWorld::NumMfgMorphs);
+			for (const TPair<int32, uint8>& S : Set->Settings) if (Values.IsValidIndex(S.Key)) Values[S.Key] = S.Value;
+		}
+		SetFaceExpression(Actor, MoveTemp(Values));
+		UE_LOG(LogCEWorld, Log, TEXT("NAF: %s face %s"), *Actor.ToString(), Set ? *Set->Id : TEXT("neutral"));
+	};
 	NafScenes.Host.Placement = [this](const FFormKey& Reference, FVector3f& Position, float& Heading, FFormKey& Base)
 	{
 		FPlacement P;

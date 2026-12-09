@@ -51,6 +51,8 @@ public:
 		TFunction<float(const FString& File)> ClipDuration;
 		/** Equipment sets (undressing, redressing): applied to an actor. */
 		TFunction<void(const FFormKey& Actor, const CENaf::FEquipmentSet& Set)> ApplyEquipmentSet;
+		/** Face expressions (mfgSets, from the actors' actions): set on an actor, or null for a neutral face again. */
+		TFunction<void(const FFormKey& Actor, const CENaf::FMfgSet* Set)> ApplyFace;
 	};
 	enum class EEvent : uint8 { Start, StartFailed, End, PositionChange, TreePositionChange };
 	/** A scene started, ended, changed position...: (event, scene id, actors, position, tree position). */
@@ -114,6 +116,8 @@ private:
 		TArray<FFormKey> Actors;
 		/** Slot -> index into Actors, for the animation playing. */
 		TArray<int32> Order;
+		/** Actors whose face the scene set (put back to neutral when it no longer does). */
+		TSet<FFormKey> Faces;
 		FString Position;
 		FString TreeId;
 		int32 Branch = INDEX_NONE;

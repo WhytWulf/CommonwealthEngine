@@ -350,6 +350,32 @@ void CENaf::FData::AddFile(const FString& Text, const FString& Name)
 				if (Existing.Id.IsEmpty()) Existing.Id = Id;
 				Existing.Forms.Append(G.Forms);
 			}
+			else if (E.Name.Equals(TEXT("action"), ESearchCase::IgnoreCase) && !Id.IsEmpty())
+			{
+				FAction Action;
+				Action.Id = Id;
+				for (const FElement& C : E.Children)
+				{
+					if (!C.Name.Equals(TEXT("self"), ESearchCase::IgnoreCase)) continue;
+					Action.MfgSet = C.Get(TEXT("mfgSet"));
+					Action.StartEquipmentSet = C.Get(TEXT("startEquipmentSet"));
+					Action.StopEquipmentSet = C.Get(TEXT("stopEquipmentSet"));
+				}
+				Actions.Add(Id.ToLower(), MoveTemp(Action));
+			}
+			else if (E.Name.Equals(TEXT("mfgSet"), ESearchCase::IgnoreCase) && !Id.IsEmpty())
+			{
+				FMfgSet Set;
+				Set.Id = Id;
+				for (const FElement& C : E.Children)
+				{
+					if (!C.Name.Equals(TEXT("setting"), ESearchCase::IgnoreCase)) continue;
+					const int32 Morph = int32(C.GetFloat(TEXT("morphID"), -1.f));
+					const float Intensity = C.GetFloat(TEXT("intensity"), 0.f);
+					if (Morph >= 0) Set.Settings.Emplace(Morph, uint8(FMath::Clamp(FMath::RoundToInt(Intensity), 0, 100)));
+				}
+				MfgSets.Add(Id.ToLower(), MoveTemp(Set));
+			}
 			else if (E.Name.Equals(TEXT("equipmentSet"), ESearchCase::IgnoreCase) && !Id.IsEmpty())
 			{
 				FEquipmentSet Set;
@@ -488,8 +514,19 @@ TSharedRef<const CENaf::FData> CENaf::LoadData(const FCEGameData& GameData)
 		FFileHelper::BufferToString(Text, Bytes.GetData(), int32(Bytes.Num()));
 		Data->AddFile(Text, Path);
 	}
-	UE_LOG(LogCEWorld, Log, TEXT("NAF: %d files: %d positions, %d animations, %d groups, %d trees, %d races, %d furniture groups, %d equipment sets"),
-		Data->Files, Data->Positions.Num(), Data->Animations.Num(), Data->Groups.Num(), Data->Trees.Num(), Data->Races.Num(), Data->Furniture.Num(), Data->EquipmentSets.Num());
+	UE_LOG(LogCEWorld, Log, TEXT("NAF: %d files: %d positions, %d animations, %d groups, %d trees, %d races, %d furniture groups, %d equipment sets, %d actions, %d face sets"),
+		Data->Files, Data->Positions.Num(), Data->Animations.Num(), Data->Groups.Num(), Data->Trees.Num(), Data->Races.Num(), Data->Furniture.Num(), Data->EquipmentSets.Num(),
+		Data->Actions.Num(), Data->MfgSets.Num());
 	ByData.Add(&GameData, Data);
 	return Data;
+}
+
+const CENaf::FMfgSet* CENaf::FData::SlotFace(const FSlot& Slot) const
+{
+	for (const FString& Id : Slot.Actions)
+	{
+		const FAction* Action = Actions.Find(Id.ToLower());
+		if (const FMfgSet* Set = Action && !Action->MfgSet.IsEmpty() ? MfgSets.Find(Action->MfgSet.ToLower()) : nullptr) return Set;
+	}
+	return nullptr;
 }

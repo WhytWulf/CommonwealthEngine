@@ -13,13 +13,13 @@ namespace
 	<defaults source="Test.esp"/>
 	<!-- a comment -->
 	<animation id="Wave" offset="0,0,0,0">
-		<actor file="Actors\Character\Animations\Test\Wave.hkx"/>
+		<actor file="Actors\Character\Animations\Test\Wave.hkx"><action id="Smiling"/></actor>
 	</animation>
 	<animation id="Handshake" offset="0,-30,0,0:0,30,0,180">
 		<actor gender="F" file="Actors\Character\Animations\Test\ShakeA.hkx"/>
 		<actor gender="M" file="Actors\Character\Animations\Test\ShakeB.hkx" startEquipmentSet="Gloves"/>
 	</animation>
-	<animation id="StretchA"><actor file="Actors\Character\Animations\Test\StretchA.hkx"/></animation>
+	<animation id="StretchA"><actor file="Actors\Character\Animations\Test\StretchA.hkx"><action id="NoFace"/><action id="Straining"/></actor></animation>
 	<animation id="StretchB"><actor file="Actors\Character\Animations\Test\StretchB.hkx"/></animation>
 	<animation id="DogSit"><actor skeleton="Dog" file="Actors\Dog\Animations\Sit.hkx"/></animation>
 </animationData>)");
@@ -52,6 +52,11 @@ namespace
 	</equipmentSet>
 	<condition><protectKeyword form="0x900"/></condition>
 	<race form="0x13746" source="Fallout4.esm" skeleton="Human" startEvent="dyn_ActivationLoop" stopEvent="IdleStop"/>
+	<action id="Smiling"><self mfgSet="Smile"/></action>
+	<action id="NoFace"><self startEquipmentSet="Gloves"/></action>
+	<action id="Straining"><self mfgSet="Effort"/></action>
+	<mfgSet id="Smile"><setting morphID="17" intensity="80" lock="true"/><setting morphID="40" intensity="80"/></mfgSet>
+	<mfgSet id="Effort"><setting morphID="0" intensity="100"/><setting morphID="2" intensity="30.4"/></mfgSet>
 	<race form="0x1D698" source="Fallout4.esm" skeleton="Dog" grpah="Dog"/>
 </furnitureData>)");
 
@@ -137,6 +142,11 @@ bool FCENafDataTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("named: gender relaxed"), D->FindPositions({ Man, Man }, Q).Num(), 1);
 	Q = CENaf::FQuery();
 	TestEqual(TEXT("no human positions for a dog"), D->FindPositions({ Dog }, Q).Num(), 0);
+	// Actions and face sets.
+	const CENaf::FMfgSet* Effort = D->MfgSets.Find(TEXT("effort"));
+	TestTrue(TEXT("face set read"), Effort && Effort->Settings.Num() == 2 && Effort->Settings[1].Key == 2 && Effort->Settings[1].Value == 30);
+	const CENaf::FAction* NoFace = D->Actions.Find(TEXT("noface"));
+	TestTrue(TEXT("action read"), NoFace && NoFace->MfgSet.IsEmpty() && NoFace->StartEquipmentSet == TEXT("Gloves"));
 	return true;
 }
 
@@ -155,6 +165,8 @@ bool FCENafScenesTest::RunTest(const FString& Parameters)
 	S.Host.Play = [&](const FFormKey& A, const FCENafPlay* P) { if (P) Playing.Add(A, *P); else Playing.Remove(A); };
 	S.Host.ClipDuration = [](const FString&) { return 2.f; };
 	S.Host.ApplyEquipmentSet = [&](const FFormKey&, const CENaf::FEquipmentSet& Set) { EquipmentSets.Add(Set.Id); };
+	TMap<FFormKey, FString> Faces;
+	S.Host.ApplyFace = [&](const FFormKey& A, const CENaf::FMfgSet* Face) { if (Face) Faces.Add(A, Face->Id); else Faces.Remove(A); };
 	S.OnEvent = [&](FCENafScenes::EEvent E, uint32, const TArray<FFormKey>&, const FString& P, const FString&) { Events.Add(FString::Printf(TEXT("%d:%s"), int32(E), *P)); };
 
 	const FFormKey Ann(TEXT("Test.esp"), 1), Bob(TEXT("Test.esp"), 2);
@@ -194,12 +206,16 @@ bool FCENafScenesTest::RunTest(const FString& Parameters)
 	Set = FCENafScenes::FSettings();
 	Set.Query.Position = TEXT("Stretch");
 	Set.Duration = -1.f;
+	EquipmentSets.Reset();
 	R = S.Start({ Ann }, Set, 200.0, Random);
 	TestTrue(TEXT("stage 1"), Playing.Contains(Ann) && Playing[Ann].File.EndsWith(TEXT("stretcha.hkx")));
+	TestTrue(TEXT("stage 1's face, from the slot's first action with one"), Faces.Contains(Ann) && Faces[Ann] == TEXT("Effort"));
+	TestTrue(TEXT("an action's equipment set"), EquipmentSets.Contains(TEXT("Gloves")));
 	S.Tick(203.0, Random);
 	TestTrue(TEXT("still stage 1"), Playing[Ann].File.EndsWith(TEXT("stretcha.hkx")));
 	S.Tick(204.1, Random);
 	TestTrue(TEXT("stage 2"), Playing[Ann].File.EndsWith(TEXT("stretchb.hkx")));
+	TestFalse(TEXT("stage 2 has no face action: neutral again"), Faces.Contains(Ann));
 	S.Tick(500.0, Random);
 	TestTrue(TEXT("no time limit, last stage stays"), S.IsRunning(R.Scene) && Playing[Ann].File.EndsWith(TEXT("stretchb.hkx")));
 	// Speed keeps the phase: 1 s into a 2 s clip at double speed is 0.5 s of real time from the new start.
@@ -215,12 +231,15 @@ bool FCENafScenesTest::RunTest(const FString& Parameters)
 	Set.Query.Position = TEXT("Chat");
 	R = S.Start({ Ann }, Set, 600.0, Random);
 	TestTrue(TEXT("tree starts at its root"), R.bOk && Playing[Ann].File.EndsWith(TEXT("wave.hkx")));
+	TestTrue(TEXT("the wave smiles"), Faces.Contains(Ann) && Faces[Ann] == TEXT("Smile"));
 	Events.Reset();
 	S.Tick(605.5, Random);
 	TestTrue(TEXT("timed branch moves on"), Playing[Ann].File.EndsWith(TEXT("stretcha.hkx")));
 	TestTrue(TEXT("tree position change heard"), Events.ContainsByPredicate([](const FString& E) { return E.StartsWith(TEXT("4:")); }));
+	TestTrue(TEXT("the next branch's face"), Faces.Contains(Ann) && Faces[Ann] == TEXT("Effort"));
 	S.Stop(R.Scene, 606.0);
 	TestFalse(TEXT("stopped"), S.IsRunning(R.Scene));
+	TestEqual(TEXT("faces back to neutral when the scene ends"), Faces.Num(), 0);
 
 	// What can't start.
 	Set = FCENafScenes::FSettings();

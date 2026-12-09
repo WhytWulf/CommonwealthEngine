@@ -165,6 +165,23 @@ bool FCENafScenes::PlayAnimation(FScene& Scene, const FString& AnimationId, doub
 	else if (!CENaf::FData::FitActors(*Animation, Traits, true, Order) && !CENaf::FData::FitActors(*Animation, Traits, false, Order)) return false;
 	Scene.Order = Order;
 	Scene.Animation = Animation->Id;
+	// Each actor's face from their slot's actions (faces stay neutral otherwise).
+	if (Host.ApplyFace)
+	{
+		for (int32 s = 0; s < Animation->Slots.Num(); ++s)
+		{
+			const FFormKey& Actor = Scene.Actors[Order[s]];
+			if (const CENaf::FMfgSet* Face = Data->SlotFace(Animation->Slots[s]))
+			{
+				Host.ApplyFace(Actor, Face);
+				Scene.Faces.Add(Actor);
+			}
+			else if (Scene.Faces.Remove(Actor))
+			{
+				Host.ApplyFace(Actor, nullptr);
+			}
+		}
+	}
 	Scene.AnimationStart = Now;
 	const CENaf::FPosition* Position = Data->Positions.Find(Scene.Position.ToLower());
 	float Longest = 0.f;
@@ -204,7 +221,15 @@ void FCENafScenes::ApplyEquipment(const FScene& Scene, bool bStart)
 		const FFormKey& Actor = Scene.Actors[Scene.Order[s]];
 		TArray<FString> Sets;
 		if (Position) Sets.Add(bStart ? Position->StartEquipmentSet : Position->StopEquipmentSet);
-		if (Animation && Animation->Slots.IsValidIndex(s)) Sets.Add(bStart ? Animation->Slots[s].StartEquipmentSet : Animation->Slots[s].StopEquipmentSet);
+		if (Animation && Animation->Slots.IsValidIndex(s))
+		{
+			Sets.Add(bStart ? Animation->Slots[s].StartEquipmentSet : Animation->Slots[s].StopEquipmentSet);
+			// And its actions' (a tongue put in and taken out, say).
+			for (const FString& ActionId : Animation->Slots[s].Actions)
+			{
+				if (const CENaf::FAction* Action = Data->Actions.Find(ActionId.ToLower())) Sets.Add(bStart ? Action->StartEquipmentSet : Action->StopEquipmentSet);
+			}
+		}
 		for (const FString& Id : Sets)
 		{
 			if (const CENaf::FEquipmentSet* Set = Id.IsEmpty() ? nullptr : Data->EquipmentSets.Find(Id.ToLower())) Host.ApplyEquipmentSet(Actor, *Set);
@@ -222,6 +247,7 @@ void FCENafScenes::End(uint32 Id, double Now)
 	FScene Scene;
 	if (!Scenes.RemoveAndCopyValue(Id, Scene)) return;
 	ApplyEquipment(Scene, false);
+	if (Host.ApplyFace) for (const FFormKey& A : Scene.Faces) Host.ApplyFace(A, nullptr);
 	for (const FFormKey& A : Scene.Actors) if (Host.Play) Host.Play(A, nullptr);
 	UE_LOG(LogCEWorld, Log, TEXT("NAF: scene %u ended after %.0f s"), Id, Now - Scene.StartedAt);
 	Emit(EEvent::End, Scene);
