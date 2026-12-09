@@ -397,6 +397,7 @@ void UCEScriptSubsystem::RegisterPclNatives()
 void UCEScriptSubsystem::RunPclStartup()
 {
 	bPclStartupPending = false;
+	RunScriptRunnerStartup(bPclFromSave);
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	if (!Data || !Data->HasF4sePlugin(TEXT("PapyrusCommonLibrary.dll"))) return;
 	const bool bFirst = !GPclGameBegun;

@@ -110,7 +110,7 @@ namespace
 		}
 	}
 
-	FScriptValue ToScript(FVm& Vm, const FValue& V, int32 Depth = 0)
+	FScriptValue ToScript(FVm& Vm, const FValue& V, UCEScriptSubsystem* Scripts, int32 Depth = 0)
 	{
 		switch (V.Type)
 		{
@@ -133,9 +133,17 @@ namespace
 			{
 				TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
 				A->ElementType = TEXT("Var");
-				for (const FValue& I : static_cast<FArray*>(O)->Items) A->Items.Add(ToScript(Vm, I, Depth + 1));
+				for (const FValue& I : static_cast<FArray*>(O)->Items) A->Items.Add(ToScript(Vm, I, Scripts, Depth + 1));
 				return FScriptValue::MakeArray(A);
 			}
+			// As F4SE takes them from menus: a form as {__type__, __handleLow__, __handleHigh__} (its id in the low
+			// half), a Var as {__var__: value}.
+			if (O && Vm.Has(V, TEXT("__handleLow__")) && Vm.Has(V, TEXT("__type__")))
+			{
+				const uint32 Id = uint32(int64(Vm.ToNumber(Vm.Get(V, TEXT("__handleLow__")))));
+				return Scripts ? Scripts->FormValueOfFullId(Id, Vm.ToString(Vm.Get(V, TEXT("__type__")))) : FScriptValue();
+			}
+			if (O && Depth < 8 && Vm.Has(V, TEXT("__var__"))) return ToScript(Vm, Vm.Get(V, TEXT("__var__")), Scripts, Depth + 1);
 			const FString Text = Vm.ToString(V);
 			Vm.ReportError(TEXT("menu value"));
 			return FScriptValue::MakeString(Text);
@@ -505,7 +513,7 @@ void FCECustomMenus::MakeCodeObject(FMenu& Menu)
 	{
 		const FString Event = V.ToString(ArgOf(Args, 0));
 		TArray<FScriptValue> Values;
-		for (int32 i = 1; i < Args.Num(); ++i) Values.Add(ToScript(V, Args[i]));
+		for (int32 i = 1; i < Args.Num(); ++i) Values.Add(ToScript(V, Args[i], ScriptsOf(WeakPC.Get())));
 		if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Custom menu -> SendExternalEvent %s (%d args)"), *Event, Values.Num());
 		Later([WeakPC, Event, Values = MoveTemp(Values)]()
 		{
@@ -518,7 +526,7 @@ void FCECustomMenus::MakeCodeObject(FMenu& Menu)
 	{
 		const FString Script = V.ToString(ArgOf(Args, 0)), Function = V.ToString(ArgOf(Args, 1));
 		TArray<FScriptValue> Values;
-		for (int32 i = 2; i < Args.Num(); ++i) Values.Add(ToScript(V, Args[i]));
+		for (int32 i = 2; i < Args.Num(); ++i) Values.Add(ToScript(V, Args[i], ScriptsOf(WeakPC.Get())));
 		if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Custom menu -> CallGlobalFunctionNoWait %s.%s (%d args)"), *Script, *Function, Values.Num());
 		Later([WeakPC, Script, Function, Values = MoveTemp(Values)]() mutable
 		{
@@ -546,9 +554,9 @@ void FCECustomMenus::MakeCodeObject(FMenu& Menu)
 		FObject* Listed = ArgOf(Args, 3).AsObject();
 		if (Args.Num() == 4 && Listed && Listed->Kind == EKind::Array)
 		{
-			for (const FValue& I : static_cast<FArray*>(Listed)->Items) Values.Add(ToScript(V, I));
+			for (const FValue& I : static_cast<FArray*>(Listed)->Items) Values.Add(ToScript(V, I, ScriptsOf(WeakPC.Get())));
 		}
-		else for (int32 i = 3; i < Args.Num(); ++i) Values.Add(ToScript(V, Args[i]));
+		else for (int32 i = 3; i < Args.Num(); ++i) Values.Add(ToScript(V, Args[i], ScriptsOf(WeakPC.Get())));
 		if (!FMath::IsFinite(Id) || Id == 0.0 || Function.IsEmpty())
 		{
 			UE_LOG(LogCommonwealth, Warning, TEXT("Flash %s: CallFunctionNoWait without a form or function"), *MenuName);
@@ -635,7 +643,7 @@ void FCECustomMenus::MakeCodeObject(FMenu& Menu)
 					const UCEScriptSubsystem::FMenuPlugin* Found = S ? S->MenuPlugins.Find(PluginName) : nullptr;
 					if (!Found || !Found->Call) return FValue::Undefined();
 					TArray<FScriptValue> Values;
-					for (const FValue& A : Args) Values.Add(ToScript(V, A));
+					for (const FValue& A : Args) Values.Add(ToScript(V, A, ScriptsOf(WeakPC.Get())));
 					if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Custom menu -> %s.%s (%d args)"), *PluginName, *M, Values.Num());
 					const FScriptValue R = Found->Call(M, Values);
 					// Answers as objects: key, value pairs ("__object__"), or a list's items ({label: text}, "__labels__").
@@ -686,7 +694,7 @@ TOptional<FScriptValue> FCECustomMenus::Get(const FString& MenuName, const FStri
 	if (!M) return {};
 	const FValue V = M->Player->GetPath(Path);
 	if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("UI.Get %s %s = %s"), *MenuName, *Path, *M->Player->GetVm().ToString(V));
-	return ToScript(M->Player->GetVm(), V);
+	return ToScript(M->Player->GetVm(), V, ScriptsOf(Owner.Get()));
 }
 
 bool FCECustomMenus::Set(const FString& MenuName, const FString& Path, const FScriptValue& Value)
@@ -742,7 +750,7 @@ TOptional<FScriptValue> FCECustomMenus::Invoke(const FString& MenuName, const FS
 	const UCEScriptSubsystem* Scripts = ScriptsOf(Owner.Get());
 	TArray<FValue> Values;
 	for (const FScriptValue& A : Args) Values.Add(ToFlash(Vm, A, Scripts));
-	return ToScript(Vm, M->Player->InvokePath(Path, Values));
+	return ToScript(Vm, M->Player->InvokePath(Path, Values), ScriptsOf(Owner.Get()));
 }
 
 FMoviePlayer* FCECustomMenus::GetPlayer(const FString& Name) const

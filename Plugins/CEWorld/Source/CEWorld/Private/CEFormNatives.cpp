@@ -743,7 +743,13 @@ FString UCEScriptSubsystem::RunConsoleFunction(const FString& Line)
 			Args.Add(Owner);
 			continue;
 		}
-		if (!Form.IsNull()) Args.Add(FormValue(Form, TEXT("ObjectReference")));
+		// A reference as one; a base form (no reference to be) as a Form.
+		if (!Form.IsNull())
+		{
+			FScriptValue Value = FormValue(Form, TEXT("ObjectReference"));
+			if (Value.Type != FScriptValue::EType::Object || !Value.Object) Value = FormValue(Form, TEXT("Form"));
+			Args.Add(MoveTemp(Value));
+		}
 		else if (W.Equals(TEXT("true"), ESearchCase::IgnoreCase) || W.Equals(TEXT("false"), ESearchCase::IgnoreCase)) Args.Add(FScriptValue::MakeBool(W.Equals(TEXT("true"), ESearchCase::IgnoreCase)));
 		else if (W.IsNumeric() && !W.Contains(TEXT("."))) Args.Add(FScriptValue::MakeInt(FCString::Atoi(*W)));
 		else if (W.IsNumeric()) Args.Add(FScriptValue::MakeFloat(FCString::Atof(*W)));
@@ -773,6 +779,27 @@ bool UCEScriptSubsystem::CallFormFunction(uint32 FormId, const FString& Script, 
 	}
 	UE_LOG(LogCEWorld, Warning, TEXT("Scripts: %s has no function %s%s%s (a menu called it)"), *Form.ToString(), *Script, Script.IsEmpty() ? TEXT("") : TEXT("."), *Function);
 	return false;
+}
+
+FScriptValue UCEScriptSubsystem::FormValueOfFullId(uint32 Id, const FString& Type)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data || Id == 0) return FScriptValue();
+	// The player (no record of its own).
+	if (Id == 0x14) return FormValue(PlayerReference(), FName(Type.IsEmpty() ? TEXT("Form") : *Type));
+	const uint32 Index = Id >> 24;
+	FFormKey Key;
+	for (const FLoadOrder::FEntry& Entry : Data->GetLoadOrder().GetEntries())
+	{
+		if (Index == 0xFE ? Entry.LightIndex != int32((Id >> 12) & 0xFFF) : Entry.FullIndex != int32(Index)) continue;
+		Key = FFormKey(Entry.Name, Index == 0xFE ? (Id & 0xFFF) : (Id & 0xFFFFFF));
+		if (!Data->GetDatabase().Find(Key)) Key = FFormKey();
+		break;
+	}
+	// Forms made this session (FullFormIdOf gives their own number).
+	if (Key.IsNull() && Index == 0) Key = CEData::ParseFormKey(FString::Printf(TEXT("<runtime>:%06X"), Id));
+	if (Key.IsNull()) return FScriptValue();
+	return FormValue(Key, FName(Type.IsEmpty() ? TEXT("Form") : *Type));
 }
 
 int32 UCEScriptSubsystem::FullFormIdOf(const FScriptValue& Value) const

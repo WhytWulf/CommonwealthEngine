@@ -581,6 +581,9 @@ public:
 	bool CallFormFunction(uint32 FormId, const FString& Script, const FString& Function, TArray<CEScript::FScriptValue> Args);
 	/** A form value's id as the game numbers it (load index in the top byte); 0 if it isn't a form. */
 	int32 FullFormIdOf(const CEScript::FScriptValue& Value) const;
+	/** The form a game form id names (FullFormIdOf's inverse; menus' {__type__, __handleLow__} forms), as Type; None
+	 *  if there's no such form. */
+	CEScript::FScriptValue FormValueOfFullId(uint32 Id, const FString& Type);
 	/** The player's video ended (or was skipped): the script that played it carries on, and scenes run again. */
 	void OnMovieFinished();
 	/** A script's video is playing: the game waits for it (scenes hold). */
@@ -1114,6 +1117,7 @@ private:
 	void RegisterPclNatives();
 	/** Workshop Framework's power grid DLLs (WSFWIdentifier, PowerGridTools) and F4SE's power grid functions. */
 	void RegisterPowerGridNatives();
+	void RegisterScriptRunnerNatives();
 	/** Vanilla, LL_FourPlay, Lighthouse and F4SE UI functions the AAF mods use (CEExtraNatives.cpp). */
 	void RegisterExtraNatives();
 	/** Mods' own F4SE plugins behind their Flash menus (Fast AddItem Menu...), done here (CEModMenuNatives.cpp). */
@@ -1195,6 +1199,11 @@ private:
 	bool bPclFromSave = false;
 	float PclStartupWait = 0.f;
 	void RunPclStartup();
+	/** Papyrus Script Runner's OnGameStart (the first game this session) / OnGameLoad (after a save). */
+	void RunScriptRunnerStartup(bool bFromSave);
+	/** The console's selected reference: one a script picked (Papyrus Script Runner), else the crosshair's. */
+	FFormKey ConsoleSelectedReference() const;
+	FFormKey ConsoleSelected;
 	void TickMoreNatives(float DeltaTime);
 	/** Script objects registered for a game event (RegisterForPlayerTeleport...), by registration name. */
 	TMap<FName, TArray<TWeakPtr<CEScript::FScriptInstance>>> GameEventListeners;

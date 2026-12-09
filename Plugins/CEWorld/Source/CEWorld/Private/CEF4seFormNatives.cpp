@@ -284,8 +284,6 @@ void UCEScriptSubsystem::RegisterF4seFormNatives()
 	V.RegisterNative(Game, TEXT("IsFastTravelEnabled"), [this](FNativeCall& C) { C.Result = SV::MakeBool(!InputDisabled.Has(FCEInputDisabled::FastTravel)); });
 	V.RegisterNative(Game, TEXT("GetRealHoursPassed"), [](FNativeCall& C) { C.Result = SV::MakeFloat(float((FPlatformTime::Seconds() - GStartTime) / 3600.0)); });
 	V.RegisterNative(Game, TEXT("IsPlayerInRadioRange"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
-	// The console's picked reference (the console here picks none).
-	V.RegisterNative(Game, TEXT("GetCurrentConsoleRef"), [](FNativeCall& C) { C.Result = SV(); });
 	for (const TCHAR* Name : { TEXT("ForceDisableSSRGodraysDirLight"), TEXT("EnablePipboyHDRMask"), TEXT("PrecacheCharGen"), TEXT("PrecacheCharGenClear"),
 		TEXT("ShowFatigueWarningOnHUD"), TEXT("PlayEventCamera") })
 	{
