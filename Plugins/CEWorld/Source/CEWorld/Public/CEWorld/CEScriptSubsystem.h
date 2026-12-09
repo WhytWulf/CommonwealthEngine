@@ -1109,6 +1109,7 @@ private:
 	int32 ComponentsIn(const FFormKey& Item, const FFormKey& Component);
 	/** Script-extender libraries' functions (CELibraryNatives.cpp): Papyrus Common Library, Garden of Eden, Lighthouse. */
 	void RegisterLibraryNatives();
+	void RegisterPclNatives();
 	/** Vanilla, LL_FourPlay, Lighthouse and F4SE UI functions the AAF mods use (CEExtraNatives.cpp). */
 	void RegisterExtraNatives();
 	/** Mods' own F4SE plugins behind their Flash menus (Fast AddItem Menu...), done here (CEModMenuNatives.cpp). */
@@ -1183,9 +1184,13 @@ private:
 	/** A reference's keywords as scripts see them (record, base, scripts' changes); set by the reference natives. */
 	TFunction<bool(const FFormKey& Reference, const FFormKey& Keyword)> ReferenceKeywordCheck;
 	bool ReferenceHasKeyword(const FFormKey& Reference, const FFormKey& Keyword) const { return ReferenceKeywordCheck && ReferenceKeywordCheck(Reference, Keyword); }
-	/** Papyrus Common Library translations ($Key -> text, keys lower case), read on first use. */
-	bool bTranslationsLoaded = false;
-	TMap<FString, FString> PclTranslations;
+	/** Papyrus Common Library: strings scripts added, changed (a value) or removed (unset) over the game's translations. */
+	TMap<FString, TOptional<FString>> PclTranslationEdits;
+	/** PCL's function and command runners (PCL/Functions/*.ini, PCL/Commands/*.txt): run once the game is up. */
+	bool bPclStartupPending = true;
+	bool bPclFromSave = false;
+	float PclStartupWait = 0.f;
+	void RunPclStartup();
 	void TickMoreNatives(float DeltaTime);
 	/** Script objects registered for a game event (RegisterForPlayerTeleport...), by registration name. */
 	TMap<FName, TArray<TWeakPtr<CEScript::FScriptInstance>>> GameEventListeners;

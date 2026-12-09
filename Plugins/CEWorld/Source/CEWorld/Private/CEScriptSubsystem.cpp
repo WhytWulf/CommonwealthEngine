@@ -712,6 +712,8 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 		UE_LOG(LogCEWorld, Log, TEXT("Scripts: OnPlayerLoadGame (%.1f s after the load)"), Clock - PlayerLoadGameSince);
 		SendRefEvent(PlayerReference(), TEXT("OnPlayerLoadGame"));
 	}
+	// Papyrus Common Library's runners, once the game (new or loaded) has settled for a moment.
+	if (bPclStartupPending && bGameQuestsStarted && !bPlayerLoadGamePending && (PclStartupWait += DeltaTime) > 2.f) RunPclStartup();
 	for (int32 i = AnimationWaits.Num() - 1; i >= 0; --i)
 	{
 		if (AnimationWaits[i].Deadline > 0.0 && Clock > AnimationWaits[i].Deadline)

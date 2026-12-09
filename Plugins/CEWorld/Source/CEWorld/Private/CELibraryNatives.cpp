@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Functions of script-extender libraries mods in load orders depend on, done by the engine from their published
 // declarations and documentation (the libraries' DLLs are never used):
-// - Papyrus Common Library (System:*): maths, bit flags, strings, arrays, translations.
+// - Papyrus Common Library (System:*): maths, bit flags, strings, arrays, translations (the rest in CEPclNatives.cpp).
 // - F4SE's own extras (GetInventoryItems, VarToVarArray) and Baka Framework's StringUtil.
 // - Garden of Eden Papyrus Script Extender: what the load order's mods call; its version says installed when its DLL is.
 // - Lighthouse Papyrus Extender, LL_FourPlay: the functions mods call without checking the library is there (ini files,
@@ -20,6 +20,7 @@
 
 #include "Dom/JsonObject.h"
 #include "Misc/FileHelper.h"
+#include <cstdio>
 #include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -56,6 +57,60 @@ namespace
 		}
 		if (A.Type != B.Type) return int32(A.Type) < int32(B.Type) ? -1 : 1;
 		return 0;
+	}
+
+	/** A value as fmt prints it: shortest float form ("2", "1.5"), true/false, text as is. */
+	FString PclValueText(const SV& V)
+	{
+		switch (V.Type)
+		{
+		case EType::Bool: return V.Bool ? TEXT("true") : TEXT("false");
+		case EType::Int: return FString::FromInt(V.Int);
+		case EType::Float:
+		{
+			FString T = FString::SanitizeFloat(V.Float);
+			if (T.EndsWith(TEXT(".0"))) T.LeftChopInline(2);
+			return T;
+		}
+		default: return V.AsString();
+		}
+	}
+
+	FString PclFormat(const FString& Pattern, const TSharedPtr<CEScript::FScriptArray>& Args)
+	{
+		FString Out;
+		int32 Next = 0;
+		for (int32 i = 0; i < Pattern.Len(); ++i)
+		{
+			const TCHAR Ch = Pattern[i];
+			if ((Ch == '{' || Ch == '}') && i + 1 < Pattern.Len() && Pattern[i + 1] == Ch) { Out.AppendChar(Ch); ++i; continue; }
+			if (Ch != '{') { Out.AppendChar(Ch); continue; }
+			const int32 Close = Pattern.Find(TEXT("}"), ESearchCase::CaseSensitive, ESearchDir::FromStart, i + 1);
+			if (Close == INDEX_NONE) { Out += Pattern.Mid(i); break; }
+			const FString Inside = Pattern.Mid(i + 1, Close - i - 1);
+			FString Field = Inside, Spec;
+			if (const int32 Colon = Inside.Find(TEXT(":")); Colon != INDEX_NONE) { Field = Inside.Left(Colon); Spec = Inside.Mid(Colon + 1); }
+			const int32 Index = Field.IsEmpty() ? Next++ : FCString::Atoi(*Field);
+			i = Close;
+			if (!Args || !Args->Items.IsValidIndex(Index)) continue;
+			const SV& V = Args->Items[Index];
+			FString Text;
+			const TCHAR Kind = Spec.IsEmpty() ? 0 : Spec[Spec.Len() - 1];
+			const int32 Dot = Spec.Find(TEXT("."));
+			if (Dot != INDEX_NONE && (V.Type == EType::Float || V.Type == EType::Int))
+			{
+				char Buffer[64];
+				snprintf(Buffer, sizeof(Buffer), "%.*f", FMath::Clamp(FCString::Atoi(*Spec.Mid(Dot + 1)), 0, 9), double(V.AsFloat()));
+				Text = FString(Buffer);
+			}
+			else if ((Kind == 'x' || Kind == 'X') && (V.Type == EType::Int || V.Type == EType::Float))
+			{
+				Text = Kind == 'x' ? FString::Printf(TEXT("%x"), uint32(V.AsInt())) : FString::Printf(TEXT("%X"), uint32(V.AsInt()));
+			}
+			else Text = PclValueText(V);
+			Out += Text;
+		}
+		return Out;
 	}
 
 	/** Where scripts' own ini files go (WriteIni): Saved/F4SE, never the game's folders. */
@@ -194,15 +249,11 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 		const int64 Value = Text.IsEmpty() ? 0 : FCString::Strtoi64(*Text, &End, Base == 0 ? 10 : Base);
 		C.Result = SV::MakeInt(Text.IsEmpty() || !End || *End != 0 ? Default : int32(uint32(Value)));
 	});
-	// Format("{0} of {1}", [a, b]): numbered placeholders.
+	// Format(text, args): fmt's rules (the library is built on it): "{}" takes the next argument, "{1}" a numbered one,
+	// "{:.2f}"-style specs (precision, x/X hex, d), "{{" and "}}" are braces.
 	V.RegisterNative(Strings, TEXT("Format"), [Str, ArrayArg](FNativeCall& C)
 	{
-		FString Text = Str(C, 0);
-		if (const TSharedPtr<CEScript::FScriptArray> Args = ArrayArg(C, 1))
-		{
-			for (int32 i = Args->Items.Num() - 1; i >= 0; --i) Text.ReplaceInline(*FString::Printf(TEXT("{%d}"), i), *Args->Items[i].AsString());
-		}
-		C.Result = SV::MakeString(Text);
+		C.Result = SV::MakeString(PclFormat(Str(C, 0), ArrayArg(C, 1)));
 	});
 	// Arrays: a copy, and sorted (a new array; Var values compared as above).
 	V.RegisterNative(Array, TEXT("Copy"), [ArrayArg](FNativeCall& C)
@@ -226,39 +277,46 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 	// This engine stands in for the current game release.
 	V.RegisterNative(PclGame, TEXT("IsOldGen"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 	V.RegisterNative(PclGame, TEXT("IsNextGen"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
-	// Translations: every PCL/Translations/*.json is a flat {"$Key": "text"} map; the player's language first, then _Default.
-	V.RegisterNative(Translations, TEXT("GetValue"), [this, Str](FNativeCall& C)
+	// Translations: the game's strings, PCL's JSON files among them (FCEGameData::GetTranslations), with scripts' edits.
+	auto Translation = [this](const FString& Key) -> TOptional<FString>
 	{
-		if (!bTranslationsLoaded)
-		{
-			bTranslationsLoaded = true;
-			const TSharedPtr<const FCEGameData> Data = GameData();
-			if (Data)
-			{
-				TArray<FString> Paths = Data->GetVfs().FindPaths(TEXT("pcl/translations/"), TEXT(".json"));
-				// _default first, so the language files (later) win.
-				Paths.StableSort([](const FString& A, const FString& B) { return A.EndsWith(TEXT("_default.json")) && !B.EndsWith(TEXT("_default.json")); });
-				const FString Language = FString(TEXT("_en.json"));
-				for (const FString& Path : Paths)
-				{
-					if (!Path.EndsWith(TEXT("_default.json")) && !Path.EndsWith(Language) && !Path.EndsWith(TEXT("_english.json"))) continue;
-					TArray64<uint8> Bytes;
-					FString Error, Text;
-					if (!Data->GetVfs().ReadFile(Path, Bytes, Error)) continue;
-					FFileHelper::BufferToString(Text, Bytes.GetData(), int32(Bytes.Num()));
-					TSharedPtr<FJsonObject> Json;
-					if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Json) || !Json) continue;
-					for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : Json->Values)
-					{
-						FString Value;
-						if (Pair.Value && Pair.Value->TryGetString(Value)) PclTranslations.Add(Pair.Key.ToLower(), Value);
-					}
-				}
-			}
-		}
-		const FString* Found = PclTranslations.Find(Str(C, 0).ToLower());
+		if (const TOptional<FString>* Edit = PclTranslationEdits.Find(Key)) return *Edit;
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const FString* Found = Data ? Data->GetTranslations().Find(Key) : nullptr;
+		return Found ? TOptional<FString>(*Found) : TOptional<FString>();
+	};
+	V.RegisterNative(Translations, TEXT("GetValue"), [Translation, Str](FNativeCall& C)
+	{
+		const TOptional<FString> Found = Translation(Str(C, 0));
 		C.Result = SV::MakeString(Found ? *Found : Str(C, 1));
 	});
+	V.RegisterNative(Translations, TEXT("Contains"), [Translation, Str](FNativeCall& C) { C.Result = SV::MakeBool(Translation(Str(C, 0)).IsSet()); });
+	V.RegisterNative(Translations, TEXT("GetLanguageCode"), [](FNativeCall& C)
+	{
+		FString Language = TEXT("en");
+		FParse::Value(FCommandLine::Get(), TEXT("CELanguage="), Language);
+		C.Result = SV::MakeString(Language.ToLower());
+	});
+	// Add only makes a new key, SetValue only changes one there is; both answer whether they did.
+	V.RegisterNative(Translations, TEXT("Add"), [this, Translation, Str](FNativeCall& C)
+	{
+		const bool bNew = !Str(C, 0).IsEmpty() && !Translation(Str(C, 0)).IsSet();
+		if (bNew) PclTranslationEdits.Add(Str(C, 0), Str(C, 1));
+		C.Result = SV::MakeBool(bNew);
+	});
+	V.RegisterNative(Translations, TEXT("SetValue"), [this, Translation, Str](FNativeCall& C)
+	{
+		const bool bThere = Translation(Str(C, 0)).IsSet();
+		if (bThere) PclTranslationEdits.Add(Str(C, 0), Str(C, 1));
+		C.Result = SV::MakeBool(bThere);
+	});
+	V.RegisterNative(Translations, TEXT("Remove"), [this, Translation, Str](FNativeCall& C)
+	{
+		const bool bThere = Translation(Str(C, 0)).IsSet();
+		if (bThere) PclTranslationEdits.Add(Str(C, 0), TOptional<FString>());
+		C.Result = SV::MakeBool(bThere);
+	});
+	RegisterPclNatives();
 
 	// ================================================================ F4SE / Baka Framework / LL_FourPlay
 	// F4SE ObjectReference.GetInventoryItems: each kind of item it holds.

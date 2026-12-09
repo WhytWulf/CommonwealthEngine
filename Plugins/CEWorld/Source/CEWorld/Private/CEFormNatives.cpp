@@ -517,6 +517,17 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		if (ShowNotification && !Text.IsEmpty()) ShowNotification(Text);
 		C.Result = SV::MakeInt(0);
 	};
+	// Debug.MessageBox(text): a box with OK; the script doesn't wait for it.
+	V.RegisterNative(FName(TEXT("Debug")), TEXT("MessageBox"), [this](FNativeCall& C)
+	{
+		const FString Text = C.Args.Num() ? C.Args[0].AsString() : FString();
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: Debug.MessageBox: %s"), *Text);
+		if (!ShowMessageBox || Text.IsEmpty()) return;
+		FCEMessageBox Box;
+		Box.Text = Text;
+		Box.Buttons.Add(TEXT("OK"));
+		ShowMessageBox(Box, [](int32) {});
+	});
 	V.RegisterNative(FName(TEXT("Debug")), TEXT("Notification"), [this](FNativeCall& C)
 	{
 		const FString Text = C.Args.Num() ? C.Args[0].AsString() : FString();

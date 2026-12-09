@@ -21,4 +21,7 @@ namespace CEInterface
 	 * they're noise.
 	 */
 	FString WithoutTags(FString Name);
+
+	/** Flash HTML text as plain text: <br> and </p> become line breaks, other tags go, &lt; &gt; &amp; &quot; decoded. */
+	FString PlainFromHtml(FString Text);
 }

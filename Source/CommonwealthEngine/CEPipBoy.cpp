@@ -1556,22 +1556,7 @@ void FCEFrontEnd::PipRead(const FFormKey& Item)
 	// The book's text (DESC), its markup flattened: paragraphs and page breaks become blank lines.
 	FString Text = Data->GetText(R, CEData::MakeTag("DESC"));
 	Text.ReplaceInline(TEXT("[pagebreak]"), TEXT("\n\n"), ESearchCase::IgnoreCase);
-	Text.ReplaceInline(TEXT("<br>"), TEXT("\n"), ESearchCase::IgnoreCase);
-	Text.ReplaceInline(TEXT("</p>"), TEXT("\n"), ESearchCase::IgnoreCase);
-	// (Every tag out, quoted attributes and all: <font face='$HandwrittenFont'>.)
-	FString Plain;
-	Plain.Reserve(Text.Len());
-	for (int32 i = 0, Depth = 0; i < Text.Len(); ++i)
-	{
-		if (Text[i] == TEXT('<')) ++Depth;
-		else if (Text[i] == TEXT('>') && Depth > 0) --Depth;
-		else if (Depth == 0) Plain.AppendChar(Text[i]);
-	}
-	Text = MoveTemp(Plain);
-	Text.ReplaceInline(TEXT("&lt;"), TEXT("<"));
-	Text.ReplaceInline(TEXT("&gt;"), TEXT(">"));
-	Text.ReplaceInline(TEXT("&amp;"), TEXT("&"));
-	Text.ReplaceInline(TEXT("\r"), TEXT(""));
+	Text = CEInterface::PlainFromHtml(MoveTemp(Text));
 	Text.TrimStartAndEndInline();
 	if (Text.IsEmpty()) Text = TEXT("(Nothing written.)");
 	const FLinearColor Ink = CEInterface::GetPipBoyColor();

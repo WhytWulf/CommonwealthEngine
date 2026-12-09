@@ -125,3 +125,26 @@ FString CEInterface::WithoutTags(FString Name)
 	}
 	return Name;
 }
+
+FString CEInterface::PlainFromHtml(FString Text)
+{
+	Text.ReplaceInline(TEXT("<br>"), TEXT("\n"), ESearchCase::IgnoreCase);
+	Text.ReplaceInline(TEXT("<br/>"), TEXT("\n"), ESearchCase::IgnoreCase);
+	Text.ReplaceInline(TEXT("</p>"), TEXT("\n"), ESearchCase::IgnoreCase);
+	// (Every tag out, quoted attributes and all: <font face='$HandwrittenFont'>.)
+	FString Plain;
+	Plain.Reserve(Text.Len());
+	for (int32 i = 0, Depth = 0; i < Text.Len(); ++i)
+	{
+		if (Text[i] == TEXT('<')) ++Depth;
+		else if (Text[i] == TEXT('>') && Depth > 0) --Depth;
+		else if (Depth == 0) Plain.AppendChar(Text[i]);
+	}
+	Plain.ReplaceInline(TEXT("&lt;"), TEXT("<"));
+	Plain.ReplaceInline(TEXT("&gt;"), TEXT(">"));
+	Plain.ReplaceInline(TEXT("&quot;"), TEXT("\""));
+	Plain.ReplaceInline(TEXT("&nbsp;"), TEXT(" "));
+	Plain.ReplaceInline(TEXT("&amp;"), TEXT("&"));
+	Plain.ReplaceInline(TEXT("\r"), TEXT(""));
+	return Plain;
+}

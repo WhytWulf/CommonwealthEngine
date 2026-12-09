@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEFrontEnd.h"
+#include "CEInterface.h"
 #include "CEGameState.h"
 #include "CEWorld/CEExteriorActor.h"
 #include "CELockpickRig.h"
@@ -786,7 +787,9 @@ void FCEFrontEnd::ShowNextMessageBox()
 	QueuedBoxes.RemoveAt(0);
 	MessageBoxId = Next.Id;
 	MessageBoxTitle = MoveTemp(Next.Title);
-	MessageBoxText = MoveTemp(Next.Text);
+	// The game's box shows its text as Flash HTML (mods format with <font size>, <b>): the markup isn't printed.
+	MessageBoxText = Next.Text.Contains(TEXT("</")) || Next.Text.Contains(TEXT("<br"), ESearchCase::IgnoreCase)
+		? CEInterface::PlainFromHtml(MoveTemp(Next.Text)).TrimStartAndEnd() : MoveTemp(Next.Text);
 	MessageBoxButtons = MoveTemp(Next.Buttons);
 	BoxWidget = BuildMessageBox();
 	Viewport = View;

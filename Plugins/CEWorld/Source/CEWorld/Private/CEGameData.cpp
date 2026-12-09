@@ -20,6 +20,9 @@
 #include "CEData/RenderRecords.h"
 
 #include "HAL/FileManager.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/CommandLine.h"
@@ -744,7 +747,39 @@ const TMap<FString, FString>& FCEGameData::GetTranslations() const
 		FString Error;
 		if (Vfs.ReadFile(Path, Bytes, Error)) CEData::ParseTranslations(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), *Translations);
 	}
-	UE_LOG(LogCEWorld, Log, TEXT("Interface translations: %d strings from %d files"), Translations->Num(), Paths.Num());
+	// Papyrus Common Library's PCL/Translations/**/*.json ({"$Key": "text"}), which its DLL adds to the game's strings:
+	// files ending _Default first, then the language's (_en), then _Override; alphabetical within each.
+	int32 PclFiles = 0;
+	if (HasF4sePlugin(TEXT("PapyrusCommonLibrary.dll")))
+	{
+		TArray<FString> Json = Vfs.FindPaths(TEXT("pcl/translations/"), TEXT(".json"));
+		Json.Sort();
+		const FString Ends[] = { TEXT("_default.json"), FString::Printf(TEXT("_%s.json"), *Language.ToLower()), TEXT("_override.json") };
+		for (const FString& End : Ends)
+		{
+			for (const FString& Path : Json)
+			{
+				if (!Path.EndsWith(End)) continue;
+				TArray64<uint8> Bytes;
+				FString Error, Text;
+				if (!Vfs.ReadFile(Path, Bytes, Error)) continue;
+				FFileHelper::BufferToString(Text, Bytes.GetData(), int32(Bytes.Num()));
+				TSharedPtr<FJsonObject> Object;
+				if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Object) || !Object)
+				{
+					UE_LOG(LogCEWorld, Warning, TEXT("PCL translations %s: not a JSON object"), *Path);
+					continue;
+				}
+				for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : Object->Values)
+				{
+					FString Value;
+					if (Pair.Value && Pair.Value->TryGetString(Value)) Translations->Add(Pair.Key, Value);
+				}
+				++PclFiles;
+			}
+		}
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Interface translations: %d strings from %d files (+%d PCL)"), Translations->Num(), Paths.Num(), PclFiles);
 	return *Translations;
 }
 

@@ -409,6 +409,9 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	// the inventory there.
 	bPlayerLoadGamePending = true;
 	bPlayerCharacterRestored = false;
+	bPclStartupPending = true;
+	bPclFromSave = true;
+	PclStartupWait = 0.f;
 	PlayerLoadGameSince = Clock;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: loaded %d script objects, %d stacks, %d quests; game hours %.2f"), R.GetObjects().Num(), VM->NumStacks(),
 		S.Quests ? [&S] { int32 N = 0; S.Quests->ForEachQuest([&N](const FFormKey&) { ++N; }); return N; }() : 0, VM->GetGameHours());
