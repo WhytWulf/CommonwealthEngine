@@ -370,7 +370,7 @@ bool CEWorkshop::FRatings::IsRating(const FFormKey& V)
 	return V.Plugin == FName(TEXT("Fallout4.esm")) && (V.LocalId == RatingIds::Food || V.LocalId == RatingIds::Water || V.LocalId == RatingIds::Safety || V.LocalId == RatingIds::Beds || V.LocalId == RatingIds::PowerGenerated || V.LocalId == RatingIds::PowerRequired);
 }
 
-TSet<FFormKey> CEWorkshop::ComputePower(TConstArrayView<FPowerNode> Nodes, TConstArrayView<FPowerWire> Wires)
+TArray<int32> CEWorkshop::PowerGrids(TConstArrayView<FPowerNode> Nodes, TConstArrayView<FPowerWire> Wires)
 {
 	TMap<FFormKey, int32> Index;
 	for (int32 i = 0; i < Nodes.Num(); ++i) Index.Add(Nodes[i].Reference, i);
@@ -397,6 +397,21 @@ TSet<FFormKey> CEWorkshop::ComputePower(TConstArrayView<FPowerNode> Nodes, TCons
 			if (c != r && Nodes[c].bNeedsPower && !Wired.Contains(c) && FVector::DistSquared(Nodes[r].Location, Nodes[c].Location) <= FMath::Square(double(Nodes[r].Radius))) Join(r, c);
 		}
 	}
+	TArray<int32> Grid;
+	TMap<int32, int32> Numbered;
+	for (int32 i = 0; i < Nodes.Num(); ++i)
+	{
+		const int32 Root = Find(i);
+		const int32* N = Numbered.Find(Root);
+		Grid.Add(N ? *N : Numbered.Add(Root, Numbered.Num()));
+	}
+	return Grid;
+}
+
+TSet<FFormKey> CEWorkshop::ComputePower(TConstArrayView<FPowerNode> Nodes, TConstArrayView<FPowerWire> Wires)
+{
+	const TArray<int32> Grid = PowerGrids(Nodes, Wires);
+	auto Find = [&Grid](int32 i) { return Grid[i]; };
 	TMap<int32, float> Supply, Made;
 	for (int32 i = 0; i < Nodes.Num(); ++i) Supply.FindOrAdd(Find(i)) += Nodes[i].Generated;
 	Made = Supply;

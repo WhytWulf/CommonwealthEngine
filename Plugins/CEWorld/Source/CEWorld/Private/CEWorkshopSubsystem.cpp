@@ -898,6 +898,60 @@ void UCEWorkshopSubsystem::UpdatePower()
 	if (Lost.Num() || Gained.Num()) UE_LOG(LogCEWorld, Log, TEXT("Workshop power: %d powered (%d on, %d off)"), Powered.Num(), Gained.Num(), Lost.Num());
 }
 
+TMap<FFormKey, int32> UCEWorkshopSubsystem::PowerGridsAt(const FFormKey& Workbench)
+{
+	TArray<CEWorkshop::FPowerNode> Nodes;
+	TArray<CEWorkshop::FPowerWire> Wires;
+	for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Items)
+	{
+		if (Pair.Value.Workbench != Workbench) continue;
+		if (Pair.Value.IsWire()) { Wires.Add({ Pair.Value.WireFrom, Pair.Value.WireTo }); continue; }
+		const FPowerTraits& T = PowerTraitsOf(Pair.Value.Base);
+		if (!T.Matters()) continue;
+		Nodes.Add({ Pair.Key, CEWorld::ToUnrealPosition(Pair.Value.Placement.Position), T.Generated, T.Required, T.Radius, T.bNeedsPower });
+	}
+	const TArray<int32> Grid = CEWorkshop::PowerGrids(Nodes, Wires);
+	TMap<FFormKey, int32> Out;
+	for (int32 i = 0; i < Nodes.Num(); ++i) Out.Add(Nodes[i].Reference, Grid[i]);
+	return Out;
+}
+
+bool UCEWorkshopSubsystem::HostScrapOrStore(const FFormKey& Reference, const FFormKey& Workbench, bool bStore)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const CEWorkshop::FCatalog* Recipes = GetCatalog();
+	if (!Scripts || !Recipes || Reference.IsNull()) return false;
+	FFormKey Base, Bench = Workbench;
+	if (const FCEWorkshopItem* Item = Items.Find(Reference))
+	{
+		if (!Workbench.IsNull() && Item->Workbench != Workbench) return false;
+		Base = Item->Base;
+		Bench = Item->Workbench;
+		// Wires cost nothing and give nothing back.
+		if (Item->IsWire()) Base = FFormKey();
+	}
+	else
+	{
+		Base = Scripts->ReferenceBase(Reference);
+		if (IsScrapped(Reference) || Base.IsNull() || !Recipes->CanScrap(Base)) return false;
+	}
+	if (!Bench.IsNull() && !Base.IsNull())
+	{
+		if (bStore) Scripts->ChangeReferenceItem(Bench, Base, 1);
+		else
+		{
+			TMap<FFormKey, int32>& Stock = Scripts->ReferenceContents(Bench);
+			for (const TPair<FFormKey, int32>& P : Recipes->ScrapYield(Base))
+			{
+				const FFormKey* Unit = Recipes->ScrapItems.Find(P.Key);
+				Stock.FindOrAdd(Unit ? *Unit : P.Key) += P.Value;
+			}
+		}
+	}
+	HostRemove(Reference);
+	return true;
+}
+
 FFormKey UCEWorkshopSubsystem::HostWire(const FFormKey& From, const FFormKey& To, const FFormKey& Workbench)
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();

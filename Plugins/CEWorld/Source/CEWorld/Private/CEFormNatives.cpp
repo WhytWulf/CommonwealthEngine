@@ -732,7 +732,7 @@ FString UCEScriptSubsystem::RunConsoleFunction(const FString& Line)
 	for (int32 i = 1; i < Words.Num(); ++i)
 	{
 		const FString& W = Words[i];
-		const FFormKey Form = W.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? PlayerReference() : (W.Contains(TEXT(".esm:")) || W.Contains(TEXT(".esp:")) || W.Contains(TEXT(".esl:"))) ? CEData::ParseFormKey(W) : FFormKey();
+		const FFormKey Form = W.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? PlayerReference() : (W.Contains(TEXT(".esm:")) || W.Contains(TEXT(".esp:")) || W.Contains(TEXT(".esl:")) || W.StartsWith(TEXT("<runtime>:"))) ? CEData::ParseFormKey(W) : FFormKey();
 		// instance:<ref> - an InstanceData Owner (the reference, its weapon slot).
 		if (W.StartsWith(TEXT("instance:"), ESearchCase::IgnoreCase))
 		{

@@ -824,7 +824,7 @@ void ACEPlayerController::whereami(const FString& Reference)
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	if (!Scripts) return;
-	const FFormKey Ref = Reference.IsEmpty() ? UCEScriptSubsystem::PlayerReference() : CEData::ParseFormKey(Reference.Replace(TEXT(":"), TEXT("|")));
+	const FFormKey Ref = Reference.IsEmpty() ? UCEScriptSubsystem::PlayerReference() : CEData::ParseFormKey(Reference);
 	UE_LOG(LogCommonwealth, Log, TEXT("whereami %s: %s"), *Ref.ToString(), *Scripts->DescribeWhere(Ref));
 }
 

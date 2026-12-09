@@ -114,6 +114,8 @@ namespace CEWorkshop
 	 * grid with power gives it to its connectors and generators too.
 	 */
 	CEWORLD_API TSet<FFormKey> ComputePower(TConstArrayView<FPowerNode> Nodes, TConstArrayView<FPowerWire> Wires);
+	/** The grids ComputePower works on: each node's grid, numbered from 0 in the order of the nodes. */
+	CEWORLD_API TArray<int32> PowerGrids(TConstArrayView<FPowerNode> Nodes, TConstArrayView<FPowerWire> Wires);
 	namespace PowerIds
 	{
 		/** Actor values (Fallout4.esm): power made, radiated (radius, game units), drawn; keywords. */

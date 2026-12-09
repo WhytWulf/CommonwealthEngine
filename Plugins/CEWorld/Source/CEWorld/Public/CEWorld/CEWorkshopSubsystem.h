@@ -129,6 +129,10 @@ public:
 	};
 	const FPowerTraits& PowerTraitsOf(const FFormKey& Base);
 	bool IsPowered(const FFormKey& Reference) const { return Powered.Contains(Reference); }
+	/** The power grids at a workbench (what wires and connectors join): each thing built there that takes part in power, and its grid (0..). */
+	TMap<FFormKey, int32> PowerGridsAt(const FFormKey& Workbench);
+	/** Works out what has power now (rather than next tick). */
+	void RecomputePower() { UpdatePower(); }
 	/** Where a wire attaches to something built (its "P-WS-Snap" point, else the top of its bounds), Unreal space. */
 	FVector WireAttachPoint(const FFormKey& Reference);
 	/** A wire as it hangs (the curve it's drawn along), Segments + 1 points from end to end; false if it isn't one. */
@@ -157,6 +161,11 @@ public:
 	void HostMove(const FFormKey& Reference, const FPlacement& Placement);
 	/** Stores something built, or scraps a reference of the world. */
 	void HostRemove(const FFormKey& Reference);
+	/**
+	 * Scraps something built at a workbench (or a scrappable reference of the world) as the player would: its
+	 * components into the workbench; bStore puts the item itself there instead. False if it isn't there to take.
+	 */
+	bool HostScrapOrStore(const FFormKey& Reference, const FFormKey& Workbench, bool bStore);
 	/**
 	 * Things scripts placed (PlaceAtMe of anything but an actor) that are near a player now: drawn, activatable and sent
 	 * to everyone as built things are (no workbench); ones no longer wanted (gone, disabled, far) taken away. Markers

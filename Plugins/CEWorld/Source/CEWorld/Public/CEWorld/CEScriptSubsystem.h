@@ -1112,6 +1112,8 @@ private:
 	/** Script-extender libraries' functions (CELibraryNatives.cpp): Papyrus Common Library, Garden of Eden, Lighthouse. */
 	void RegisterLibraryNatives();
 	void RegisterPclNatives();
+	/** Workshop Framework's power grid DLLs (WSFWIdentifier, PowerGridTools) and F4SE's power grid functions. */
+	void RegisterPowerGridNatives();
 	/** Vanilla, LL_FourPlay, Lighthouse and F4SE UI functions the AAF mods use (CEExtraNatives.cpp). */
 	void RegisterExtraNatives();
 	/** Mods' own F4SE plugins behind their Flash menus (Fast AddItem Menu...), done here (CEModMenuNatives.cpp). */

@@ -317,6 +317,7 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 		C.Result = SV::MakeBool(bThere);
 	});
 	RegisterPclNatives();
+	RegisterPowerGridNatives();
 
 	// ================================================================ F4SE / Baka Framework / LL_FourPlay
 	// F4SE ObjectReference.GetInventoryItems: each kind of item it holds.

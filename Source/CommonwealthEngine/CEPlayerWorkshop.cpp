@@ -250,6 +250,32 @@ void ACEPlayerController::workshop(const FString& Command, const FString& Arg)
 		else UE_LOG(LogCommonwealth, Warning, TEXT("workshop enter: not at %s"), *Arg);
 		return;
 	}
+	if (Command.Equals(TEXT("build"), ESearchCase::IgnoreCase))
+	{
+		// Tests (host): builds a base (form, or editor id of a placeable kind) for the settlement you're in, 2 m ahead
+		// of you (and 1.5 m further for each built before it this way).
+		UCEWorkshopSubsystem* Ws = WorkshopOf(this);
+		UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+		const CEWorkshop::FWorkshop* W = Ws && GetPawn() ? Ws->FindWorkshopAt(GetPawn()->GetActorLocation()) : nullptr;
+		if (!HasAuthority() || !Data || !W) { UE_LOG(LogCommonwealth, Warning, TEXT("workshop build: not in a settlement")); return; }
+		FFormKey Base = CEData::ParseFormKey(Arg);
+		for (const uint32 Type : { CEData::MakeTag("ACTI"), CEData::MakeTag("STAT"), CEData::MakeTag("LIGH"), CEData::MakeTag("MSTT"), CEData::MakeTag("FURN"),
+			CEData::MakeTag("SCOL"), CEData::MakeTag("CONT") })
+		{
+			if (!Base.IsNull()) break;
+			Base = Data->GetDatabase().FindByEditorId(Type, Arg);
+		}
+		if (Base.IsNull()) { UE_LOG(LogCommonwealth, Warning, TEXT("workshop build: no %s"), *Arg); return; }
+		static int32 Built = 0;
+		const FVector Ahead = GetPawn()->GetActorLocation() + GetPawn()->GetActorForwardVector() * (200.0 + 150.0 * (Built++ % 8)) - FVector(0, 0, GetPawn()->GetSimpleCollisionHalfHeight());
+		FPlacement P;
+		P.Position = CEWorld::ToGamePosition(Ahead);
+		const FFormKey Ref = Ws->HostBuild(Base, P, W->Workbench);
+		UE_LOG(LogCommonwealth, Log, TEXT("workshop build: %s -> %s for %s"), *Base.ToString(), *Ref.ToString(), *W->Workbench.ToString());
+		return;
+	}
 	if (Command.Equals(TEXT("wirelast"), ESearchCase::IgnoreCase))
 	{
 		// Tests (host): a wire between the two newest things built or placed.

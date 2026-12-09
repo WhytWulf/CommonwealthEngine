@@ -194,6 +194,12 @@ bool FCEWorkshopPowerTest::RunTest(const FString&)
 	// No generator: nothing.
 	Nodes[0].Generated = 0.f;
 	TestEqual(TEXT("no power anywhere"), ComputePower(Nodes, Wires).Num(), 0);
+	// The grids (for scripts asking about them): the wired group with what the connector reaches (the unwired lamp
+	// too: on the grid, just short of power), then the far ceiling light on its own.
+	const TArray<int32> Grids = PowerGrids(Nodes, Wires);
+	TestEqual(TEXT("one grid per node"), Grids.Num(), Nodes.Num());
+	for (int32 i = 0; i < 6; ++i) TestEqual(FString::Printf(TEXT("node %d on the first grid"), i + 1), Grids[i], 0);
+	TestEqual(TEXT("far ceiling light on its own"), Grids[6], 1);
 	return true;
 }
 
