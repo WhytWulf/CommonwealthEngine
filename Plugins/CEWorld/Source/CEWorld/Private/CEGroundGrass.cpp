@@ -30,7 +30,7 @@ namespace
 		TEXT("Ground grass clumps per land quad (128 x 128 game units) at density 100 and full coverage."));
 	TAutoConsoleVariable<float> CVarGrassDistance(TEXT("ce.Grass.Distance"), 6000.f, TEXT("How far (cm) ground grass is drawn."));
 	TAutoConsoleVariable<bool> CVarGrassShadows(TEXT("ce.Grass.Shadows"), false, TEXT("Ground grass casts shadows (costly)."));
-	TAutoConsoleVariable<bool> CVarGrassLog(TEXT("ce.Grass.Log"), false, TEXT("Logs ground grass built per cell."));
+	TAutoConsoleVariable<int32> CVarGrassLog(TEXT("ce.Grass.Log"), 0, TEXT("Logs ground grass built per cell (2: each grass, how it is drawn)."));
 
 	bool GrassHasAny(const FString& S, std::initializer_list<const TCHAR*> Words)
 	{
@@ -357,6 +357,10 @@ void ACEExteriorActor::BuildGroundGrass(const FCEGroundCover& Cover, TArray<TWea
 		const FGrassInfo& G = *Infos[P.Key.Key];
 		const bool bBlades = Style == 1 && CEWorld::IsGrassBlades(G);
 		UStaticMesh* Mesh = bBlades ? Cache->GetGrassClump(G, P.Key.Value) : Cache->FindMesh(G.Model);
+		if (CVarGrassLog.GetValueOnGameThread() >= 2 && P.Key.Value == 0)
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("  grass %s (%s) %s: %s, %d placed"), *G.EditorId, *G.Form.ToString(), *G.Model, bBlades ? TEXT("blades") : Mesh ? TEXT("game model") : TEXT("no model"), P.Value.Num());
+		}
 		if (!Mesh) continue;
 		UHierarchicalInstancedStaticMeshComponent* H = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, NAME_None, RF_Transient);
 		H->SetStaticMesh(Mesh);

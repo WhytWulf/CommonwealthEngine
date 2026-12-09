@@ -409,6 +409,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	// the inventory there.
 	bPlayerLoadGamePending = true;
 	bPlayerCharacterRestored = false;
+	LoadHoldSeconds = 0.f;
 	bPclStartupPending = true;
 	bPclFromSave = true;
 	PclStartupWait = 0.f;

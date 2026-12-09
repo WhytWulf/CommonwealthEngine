@@ -900,6 +900,8 @@ public:
 	TFunction<void()> ToggleQuickBoy;
 	/** The cell a reference is in now: a character's under where it stands (the player has no record), else its record's. */
 	FFormKey CurrentCellOf(const FFormKey& Reference);
+	/** Debug: a reference's cell, worldspace and location chain as scripts see them (GetParentCell, GetCurrentLocation). */
+	FString DescribeWhere(const FFormKey& Reference);
 	/**
 	 * What scripts changed on an NPC's look and clothes that its records don't have (ChangeHeadPart, SetOutfit), for the
 	 * game module to apply when the character loads. ApplyScriptLook: true if it changed Look. ScriptOutfitOf: null if none.
@@ -1337,6 +1339,8 @@ private:
 	/** A game was loaded: OnPlayerLoadGame goes out once the player's character is in the world (its inventory there). */
 	bool bPlayerLoadGamePending = false;
 	bool bPlayerCharacterRestored = false;
+	/** Real seconds scripts have been held after a load, waiting for the player to be in the world. */
+	float LoadHoldSeconds = 0.f;
 	double PlayerLoadGameSince = 0.0;
 	/** Player-driven events (activation, triggers) from before the start-game quests started: run after, in order, as
 	 *  in the game, where those quests are running before the world is. */

@@ -820,6 +820,42 @@ void ACEPlayerController::getstage(const FString& Quest)
 		Q.IsCompleted(Key) ? TEXT(", completed") : TEXT(""), Q.IsFailed(Key) ? TEXT(", failed") : TEXT(""));
 }
 
+void ACEPlayerController::whereami(const FString& Reference)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	const FFormKey Ref = Reference.IsEmpty() ? UCEScriptSubsystem::PlayerReference() : CEData::ParseFormKey(Reference.Replace(TEXT(":"), TEXT("|")));
+	UE_LOG(LogCommonwealth, Log, TEXT("whereami %s: %s"), *Ref.ToString(), *Scripts->DescribeWhere(Ref));
+}
+
+void ACEPlayerController::whichfile(const FString& Path)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	FDataVfs::FLocation Where;
+	if (!Data->GetVfs().Locate(Path, Where))
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("whichfile %s: not found"), *Path);
+		return;
+	}
+	FString Detail;
+	if (Path.EndsWith(TEXT(".dds"), ESearchCase::IgnoreCase))
+	{
+		TArray64<uint8> Bytes;
+		if (Data->GetVfs().ReadFile(Path, Bytes, Error) && Bytes.Num() >= 148)
+		{
+			const uint32* H = reinterpret_cast<const uint32*>(Bytes.GetData());
+			const uint32 FourCC = H[21];
+			const uint32 Dxgi = FourCC == 0x30315844 ? H[32] : 0; // "DX10": the extended header's format
+			const ANSICHAR Cc[5] = { ANSICHAR(FourCC), ANSICHAR(FourCC >> 8), ANSICHAR(FourCC >> 16), ANSICHAR(FourCC >> 24), 0 };
+			Detail = FString::Printf(TEXT("; %ux%u, %u mips, fourcc '%hs', pixel flags 0x%x, rgb bits %u, dxgi %u, %lld bytes"), H[4], H[3], H[7], Cc, H[20], H[22], Dxgi, Bytes.Num());
+		}
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("whichfile %s: %s %s%s"), *Path, Where.bLoose ? TEXT("loose") : TEXT("archive"), *Where.Source, *Detail);
+}
+
 void ACEPlayerController::startquest(const FString& Quest)
 {
 	UCEScriptSubsystem* Scripts; FFormKey Key;

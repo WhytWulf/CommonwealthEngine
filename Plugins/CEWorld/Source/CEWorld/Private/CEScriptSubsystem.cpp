@@ -696,6 +696,13 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 	if (!VM || !CVarScripts.GetValueOnGameThread()) return;
 	VM->SetTraceFilter(CVarScriptTrace.GetValueOnGameThread());
 	VM->SetOpTraceFilter(CVarScriptOpTrace.GetValueOnGameThread());
+	// After a load, scripts wait (their clock too) until the player is back in the world, as the game's loading screen
+	// holds them: a saved timer firing before that saw the player nowhere (Settlement Tidy Bot took the prewar morning
+	// for over and stopped MQ101).
+	if (bPlayerLoadGamePending && (!bPlayerCharacterRestored || !State || State->LoadedCells.IsEmpty()) && (LoadHoldSeconds += DeltaTime) < 30.f)
+	{
+		return;
+	}
 	Clock += DeltaTime;
 	if (QuestSweep) TickQuestSweep();
 	// Game time runs at the game's default timescale (20) until the world clock drives it.
@@ -706,9 +713,11 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 		TArray<TFunction<void()>> Held = MoveTemp(HeldEvents);
 		for (TFunction<void()>& Event : Held) Event();
 	}
-	if (bPlayerLoadGamePending && (bPlayerCharacterRestored || Clock - PlayerLoadGameSince > 30.0))
+	if (bPlayerLoadGamePending && (bPlayerCharacterRestored || Clock - PlayerLoadGameSince > 30.0 || LoadHoldSeconds >= 30.f))
 	{
 		bPlayerLoadGamePending = false;
+		if (LoadHoldSeconds > 0.f) UE_LOG(LogCEWorld, Log, TEXT("Scripts: held %.1f s after the load until the player was in the world"), LoadHoldSeconds);
+		LoadHoldSeconds = 0.f;
 		UE_LOG(LogCEWorld, Log, TEXT("Scripts: OnPlayerLoadGame (%.1f s after the load)"), Clock - PlayerLoadGameSince);
 		SendRefEvent(PlayerReference(), TEXT("OnPlayerLoadGame"));
 	}

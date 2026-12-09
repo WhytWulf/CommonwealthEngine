@@ -1393,8 +1393,11 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			const FString F = Filter->GetString();
 			if (!F.IsEmpty() && (Surface.Diffuse.Contains(F) || Surface.Normal.Contains(F)))
 			{
-				UE_LOG(LogCEWorld, Log, TEXT("Material%s: diffuse %s normal %s (loaded %d, normal %d)%s"), Surface.bEffect ? TEXT(" (effect)") : TEXT(""), *Surface.Diffuse, *Surface.Normal,
-					FindTexture(Surface.Diffuse) ? 1 : 0, FindTexture(Surface.Normal) ? 1 : 0,
+				const UTexture2D* D = FindTexture(Surface.Diffuse);
+				UE_LOG(LogCEWorld, Log, TEXT("Material%s: base %s, test %d (%.3f) two %d wind %d; diffuse %s (%s %dx%d) normal %s (loaded %d, normal %d)%s"), Surface.bEffect ? TEXT(" (effect)") : TEXT(""),
+					*GetNameSafe(GetBaseMaterial(Variant)), Surface.bAlphaTest, Surface.AlphaThreshold, Surface.bTwoSided, Surface.bWind, *Surface.Diffuse,
+					D ? GPixelFormats[D->GetPixelFormat()].Name : TEXT("-"), D ? D->GetSizeX() : 0, D ? D->GetSizeY() : 0, *Surface.Normal,
+					D ? 1 : 0, FindTexture(Surface.Normal) ? 1 : 0,
 					Surface.EnvScale > 0.f ? *FString::Printf(TEXT(" env %s x%g (cube %d) mask %s"), *Surface.EnvMap, Surface.EnvScale,
 						CubeTextures.Contains(Surface.EnvMap) ? 1 : 0, *Surface.EnvMask) : TEXT(""));
 			}
@@ -1446,7 +1449,11 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		}
 		Mid->SetVectorParameterValue(TEXT("UVTransform"), FLinearColor(Surface.UVOffset.X, Surface.UVOffset.Y, Surface.UVScale.X, Surface.UVScale.Y));
 		Mid->SetVectorParameterValue(TEXT("UVScroll"), FLinearColor(Surface.UVScroll.X, Surface.UVScroll.Y, 0, 0));
-		Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold);
+		// The masked materials' opacity mask is alpha - AlphaThreshold + 0.5, made for a 0.5 clip; Unreal clips at the
+		// base material's own value (0.333 unless set), so the threshold is shifted to keep the game's rule (drawn
+		// where alpha reaches its test value). Unshifted, a low test value (lawn grass clumps' 39) kept every pixel:
+		// whole cards drawn as white triangles.
+		Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold + 0.5f - Mid->GetOpacityMaskClipValue());
 		if (Surface.bLod && LodMask)
 		{
 			Mid->SetTextureParameterValue(TEXT("LoadedCells"), LodMask);

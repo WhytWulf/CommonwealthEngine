@@ -919,6 +919,13 @@ public:
 	void setstage(const FString& Quest, int32 Stage);
 	UFUNCTION(Exec)
 	void getstage(const FString& Quest);
+	/** Debug: where the player (or a reference) is as scripts see it: cell, worldspace, location chain. */
+	UFUNCTION(Exec)
+	void whereami(const FString& Reference = TEXT(""));
+
+	/** Debug: which archive or loose file provides a data path (e.g. textures/landscape/grass/x_d.dds), and a texture's format. */
+	UFUNCTION(Exec)
+	void whichfile(const FString& Path);
 	UFUNCTION(Exec)
 	void startquest(const FString& Quest);
 	UFUNCTION(Exec)

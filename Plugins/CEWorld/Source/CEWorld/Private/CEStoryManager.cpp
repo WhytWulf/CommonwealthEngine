@@ -402,3 +402,30 @@ FFormKey UCEScriptSubsystem::ReferenceLocation(const FFormKey& Reference)
 	FRecordData W;
 	return ReadRecord(World, W) ? W.GetFormKey(SmTag("XLCN")) : FFormKey();
 }
+
+FString UCEScriptSubsystem::DescribeWhere(const FFormKey& Reference)
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data) return FString();
+	auto Name = [this](const FFormKey& F)
+	{
+		FRecordData R;
+		return F.IsNull() ? FString(TEXT("None")) : FString::Printf(TEXT("%s (%s)"), *F.ToString(), ReadRecord(F, R) ? *R.GetString(SmTag("EDID")) : TEXT("?"));
+	};
+	const FFormKey Cell = CurrentCellOf(Reference);
+	FIntPoint Grid(0, 0);
+	const bool bGrid = Data->GetDatabase().GetCellGrid(Cell, Grid);
+	FString Out = FString::Printf(TEXT("cell %s%s, world %s; location"), *Name(Cell), bGrid ? *FString::Printf(TEXT(" [%d,%d]"), Grid.X, Grid.Y) : TEXT(""),
+		*Name(Data->GetDatabase().GetCellWorld(Cell)));
+	FFormKey At = ReferenceLocation(Reference);
+	for (int32 Depth = 0; Depth < 16; ++Depth)
+	{
+		Out += TEXT(" ") + Name(At);
+		FRecordData R;
+		if (At.IsNull() || !ReadRecord(At, R)) break;
+		At = R.GetFormKey(SmTag("PNAM"));
+		if (At.IsNull()) break;
+		Out += TEXT(" <");
+	}
+	return Out;
+}
