@@ -52,6 +52,68 @@ namespace
 		return Found ? *Found : None;
 	}
 
+	/** A race's behaviour as ResolveBehavior needs it: its projects and every subgraph it and its additive races give
+	 *  (decoding a human race's hundreds of subgraphs took 30 ms, for each actor built). */
+	struct FRaceGraphs
+	{
+		bool bRead = false;
+		FString EditorId, MaleGraph, FemaleGraph;
+		TArray<FRaceSubgraph> Subgraphs;
+	};
+
+	TSharedRef<const FRaceGraphs> RaceGraphsOf(const FFormDatabase& Db, const FFormKey& BodyRace)
+	{
+		static FCriticalSection Lock;
+		static TMap<const FFormDatabase*, TMap<FFormKey, TSharedRef<const FRaceGraphs>>> ByDatabase;
+		{
+			FScopeLock Guard(&Lock);
+			if (const TSharedRef<const FRaceGraphs>* Found = ByDatabase.FindOrAdd(&Db).Find(BodyRace)) return *Found;
+		}
+		auto ReadRace = [&](const FFormKey& Key, FRaceInfo& Race)
+		{
+			FRecordData Record;
+			FString Error;
+			return !Key.IsNull() && Db.Read(Key, Record, Error) && CEData::DecodeRace(Record, Race);
+		};
+		TSharedRef<FRaceGraphs> Out = MakeShared<FRaceGraphs>();
+		FRaceInfo Race;
+		if (ReadRace(BodyRace, Race))
+		{
+			Out->bRead = true;
+			Out->EditorId = Race.EditorId;
+			Out->MaleGraph = Race.MaleBehaviorGraph;
+			Out->FemaleGraph = Race.FemaleBehaviorGraph;
+			FRaceInfo Template;
+			Out->Subgraphs = !Race.SubgraphTemplateRace.IsNull() && ReadRace(Race.SubgraphTemplateRace, Template) ? Template.Subgraphs : Race.Subgraphs;
+			// Then what additive races add to the race holding them (the template, else the race itself).
+			const FFormKey Holder = !Race.SubgraphTemplateRace.IsNull() ? Race.SubgraphTemplateRace : BodyRace;
+			for (const FFormKey& AdditiveKey : AdditiveRacesFor(Db, Holder))
+			{
+				FRaceInfo Additive;
+				if (ReadRace(AdditiveKey, Additive)) Out->Subgraphs.Append(Additive.Subgraphs);
+			}
+		}
+		FScopeLock Guard(&Lock);
+		return ByDatabase.FindOrAdd(&Db).Add(BodyRace, Out);
+	}
+
+	/** Keywords' editor ids, as subgraphs ask for them. */
+	FString KeywordNameOf(const FFormDatabase& Db, const FFormKey& Key)
+	{
+		static FCriticalSection Lock;
+		static TMap<const FFormDatabase*, TMap<FFormKey, FString>> ByDatabase;
+		{
+			FScopeLock Guard(&Lock);
+			if (const FString* Found = ByDatabase.FindOrAdd(&Db).Find(Key)) return *Found;
+		}
+		FRecordData Record;
+		FString Error;
+		const FString Name = Db.Read(Key, Record, Error) ? Record.GetString(CEData::MakeTag("EDID")) : FString();
+		FScopeLock Guard(&Lock);
+		ByDatabase.FindOrAdd(&Db).Add(Key, Name);
+		return Name;
+	}
+
 	FString Normalise(FString Path)
 	{
 		Path.ReplaceInline(TEXT("\\"), TEXT("/"));
@@ -66,21 +128,16 @@ bool CEWorld::ResolveBehavior(const FCEGameData& Data, const FCEAppearance& Appe
 {
 	Out = FCEActorBehavior();
 	const FFormDatabase& Db = Data.GetDatabase();
-	auto ReadRace = [&](const FFormKey& Key, FRaceInfo& Race)
-	{
-		FRecordData Record;
-		FString Error;
-		return !Key.IsNull() && Db.Read(Key, Record, Error) && CEData::DecodeRace(Record, Race);
-	};
-	FRaceInfo Race;
 	// In power armour, the frame's race's graphs (BodyRaceOf).
 	const FFormKey BodyRace = BodyRaceOf(Data, Appearance);
-	if (!ReadRace(BodyRace, Race))
+	const TSharedRef<const FRaceGraphs> RaceGraphs = BodyRace.IsNull() ? MakeShared<FRaceGraphs>() : RaceGraphsOf(Db, BodyRace);
+	const FRaceGraphs& Race = *RaceGraphs;
+	if (!Race.bRead)
 	{
 		OutError = TEXT("race can't be read");
 		return false;
 	}
-	const FString& Project = Appearance.bFemale && !Race.FemaleBehaviorGraph.IsEmpty() ? Race.FemaleBehaviorGraph : Race.MaleBehaviorGraph;
+	const FString& Project = Appearance.bFemale && !Race.FemaleGraph.IsEmpty() ? Race.FemaleGraph : Race.MaleGraph;
 	if (Project.IsEmpty())
 	{
 		OutError = FString::Printf(TEXT("race %s has no behaviour project"), *Race.EditorId);
@@ -89,24 +146,12 @@ bool CEWorld::ResolveBehavior(const FCEGameData& Data, const FCEAppearance& Appe
 	Out.Project = CEData::MeshDataPath(Project);
 	Out.ProjectFolder = FPaths::GetPath(Out.Project) + TEXT("/");
 
-	TArray<FRaceSubgraph> Subgraphs;
-	FRaceInfo Template;
-	Subgraphs = !Race.SubgraphTemplateRace.IsNull() && ReadRace(Race.SubgraphTemplateRace, Template) ? Template.Subgraphs : Race.Subgraphs;
-	// Then what additive races add to the race holding them (the template, else the race itself).
-	const FFormKey Holder = !Race.SubgraphTemplateRace.IsNull() ? Race.SubgraphTemplateRace : BodyRace;
-	for (const FFormKey& AdditiveKey : AdditiveRacesFor(Db, Holder))
-	{
-		FRaceInfo Additive;
-		if (ReadRace(AdditiveKey, Additive)) Subgraphs.Append(Additive.Subgraphs);
-	}
-
+	const TArray<FRaceSubgraph>& Subgraphs = Race.Subgraphs;
 	TMap<FFormKey, FString> KeywordNames;
 	auto KeywordName = [&](const FFormKey& Key) -> const FString&
 	{
 		if (const FString* Found = KeywordNames.Find(Key)) return *Found;
-		FRecordData Record;
-		FString Error;
-		return KeywordNames.Add(Key, Db.Read(Key, Record, Error) ? Record.GetString(CEData::MakeTag("EDID")) : FString());
+		return KeywordNames.Add(Key, KeywordNameOf(Db, Key));
 	};
 	auto Has = [&](const TArray<FFormKey>& Needed, const TArray<FString>& Own)
 	{

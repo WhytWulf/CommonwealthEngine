@@ -58,6 +58,15 @@
 
 namespace
 {
+	TAutoConsoleVariable<float> CVarBodyBuildBudget(TEXT("ce.Actors.BodyBuildBudget"), 25.f,
+		TEXT("Milliseconds of people's first bodies built in a frame before the rest wait for the next (one always goes)."));
+	/** This frame's first-body builds so far (the frame, the time spent). */
+	uint64 GBodyBuildFrame = 0;
+	double GBodyBuildSpent = 0.0;
+}
+
+namespace
+{
 	TAutoConsoleVariable<int32> CVarAILogConditions(TEXT("ce.AI.LogConditions"), 0, TEXT("Diagnostics: log actor values NPC package conditions read."));
 	TAutoConsoleVariable<float> CVarPushForce(TEXT("ce.Physics.PushForce"), 300.f,
 		TEXT("Most force (newtons) a walking character puts on a body it walks into; 0 = none."));
@@ -1133,11 +1142,24 @@ void ACECharacter::UpdateBody()
 		bOverlaysDirty = false;
 		RedrawOverlays();
 	}
-	if (bBodyDirty)
+	// People coming into the world a few a frame, by time (a quest enabling a street of neighbours built eight at
+	// once, over a second); the player and rebuilds of a body already there don't wait.
+	const bool bFirstBody = IsNpc() && BodyParts.Num() == 0;
+	if (bBodyDirty && bFirstBody && GBodyBuildFrame == GFrameCounter && GBodyBuildSpent >= CVarBodyBuildBudget.GetValueOnGameThread())
+	{
+		// (Next frame.)
+	}
+	else if (bBodyDirty)
 	{
 		bBodyDirty = false;
 		bOverlaysDirty = false;
+		const double BuildStart = FPlatformTime::Seconds();
 		BuildBody();
+		if (bFirstBody)
+		{
+			if (GBodyBuildFrame != GFrameCounter) { GBodyBuildFrame = GFrameCounter; GBodyBuildSpent = 0.0; }
+			GBodyBuildSpent += (FPlatformTime::Seconds() - BuildStart) * 1000.0;
+		}
 		if (ShaderOverlay) ShowEffectShader();
 		// Died (or placed dead) before it had a body, or a corpse rebuilt: the ragdoll takes over (where the old one lay)
 		// once the new body has been posed and placed (a couple of frames).
@@ -2884,6 +2906,10 @@ void ACECharacter::BuildBody()
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
 	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
 	if (!Data || !Cache || !Appearance.IsSet() || !CVarDrawBody.GetValueOnGameThread()) return;
+	// (Where the build's time goes, for the log line at the end.)
+	double Mark = FPlatformTime::Seconds();
+	TArray<TPair<const TCHAR*, double>> Took;
+	auto Lap = [&Mark, &Took](const TCHAR* What) { const double Now = FPlatformTime::Seconds(); Took.Emplace(What, (Now - Mark) * 1000.0); Mark = Now; };
 	FCEActorLook Look;
 	if (!CEWorld::ResolveLook(*Data, Appearance, Look, Error))
 	{
@@ -2910,8 +2936,10 @@ void ACECharacter::BuildBody()
 	Paths.Append(Look.Head);
 	Paths.Add(Look.Skeleton);
 	if (!Look.AnimationSkeleton.IsEmpty()) Paths.AddUnique(Look.AnimationSkeleton);
+	Lap(TEXT("look"));
 	FCEAssetLoadStats Stats;
 	Cache->LoadActorModels(Paths, Stats);
+	Lap(TEXT("models"));
 	FitCapsuleToSkeleton(Look.Skeleton, Look.bFlies);
 	// A robot's parts, snapped together (on a skeleton of their own; animation still goes by BodySkeleton's bones).
 	Look.Skeleton = Cache->AssembleActorParts(Look.Skeleton, Look.Body);
@@ -2993,6 +3021,7 @@ void ACECharacter::BuildBody()
 		if (Look.BodySkinTextures.IsValidIndex(i) && !Look.BodySkinTextures[i].IsEmpty()) Swaps.Emplace(Part, &Look.BodySkinTextures[i]);
 	}
 	NumBodyOnlyParts = BodyParts.Num();
+	Lap(TEXT("body"));
 	if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Leader->GetAnimInstance()))
 	{
 		if (ShownPose.Num()) UE_LOG(LogCEWorld, Log, TEXT("Body %s: rebuilt, fading from the pose shown (%d bones)"), *GetName(), ShownPose.Num());
@@ -3021,8 +3050,10 @@ void ACECharacter::BuildBody()
 		else if (Part) SkinParts.Emplace(Part, 1u << 2);
 		if (Part && Look.HeadTextures.IsValidIndex(i) && !Look.HeadTextures[i].IsEmpty()) Swaps.Emplace(Part, &Look.HeadTextures[i]);
 	}
+	Lap(TEXT("head"));
 	// Swinging cloth and hair (physics hairstyles' bone chains) once every part is there.
 	SetUpSpringBones(Data, RaceId, Leader, PartModels, *Cache);
+	Lap(TEXT("springs"));
 	ApplyFaceExpression();
 	// Texture sets (a skin armour's skin textures, a head part's own, a skin override's): on the skin materials, before
 	// the face tint is drawn over the diffuse.
@@ -3080,20 +3111,25 @@ void ACECharacter::BuildBody()
 		}
 	}
 	ApplySkin(Look, *Cache, SkinParts);
+	Lap(TEXT("skin"));
 	{
 		TArray<TPair<FName, FTransform3f>> BodyOffsets;
 		for (const TPair<FName, FVector3f>& Scale : Look.BoneScales) BodyOffsets.Emplace(Scale.Key, FTransform3f(FQuat4f::Identity, FVector3f::ZeroVector, Scale.Value));
 		BuildFirstPersonBody(Look, *Cache, BodyOffsets);
 	}
+	Lap(TEXT("1st person"));
 	// Overlays (bruises, tattoos) on the body, and on the first-person arms where they cover the same slots.
 	for (int32 i = 0; i < FirstPersonParts.Num(); ++i)
 	{
 		if (FirstPersonParts[i]) SkinParts.Emplace(FirstPersonParts[i], FirstPersonPartSlots.IsValidIndex(i) ? FirstPersonPartSlots[i] : 0u);
 	}
 	DrawOverlays(Look, *Cache, SkinParts);
+	Lap(TEXT("overlays"));
 	for (const TPair<USkeletalMeshComponent*, uint32>& P : SkinParts) OverlaySkinParts.Emplace(P.Key, P.Value);
 	BuildArtObjects(Look, *Cache);
+	Lap(TEXT("art"));
 	BuildBehavior();
+	Lap(TEXT("behaviour"));
 	// Posed now, before the new parts are first drawn: unposed, every bone sits at the feet and the body is a heap on
 	// the floor for a frame (and for as long as rebuilds come every frame: a slider dragged, hairstyles flicked through).
 	if (Leader && Leader->GetSkeletalMeshAsset())
@@ -3111,8 +3147,12 @@ void ACECharacter::BuildBody()
 	}
 	BuiltWeapon = FFormKey();
 	bWeaponDirty = true; // the weapon goes back on the rebuilt body
-	UE_LOG(LogCEWorld, Log, TEXT("Body %s: %s %s, %d worn, %d models on %s"), *GetName(), *Appearance.Race.ToKey().ToString(), Appearance.bFemale ? TEXT("female") : TEXT("male"),
-		Appearance.Worn.Num(), BodyParts.Num(), *Look.Skeleton);
+	Lap(TEXT("pose"));
+	FString Times;
+	double Total = 0.0;
+	for (const TPair<const TCHAR*, double>& T : Took) { Total += T.Value; if (T.Value >= 1.0) Times += FString::Printf(TEXT(", %s %.0f"), T.Key, T.Value); }
+	UE_LOG(LogCEWorld, Log, TEXT("Body %s: %s %s, %d worn, %d models on %s (%.0f ms%s)"), *GetName(), *Appearance.Race.ToKey().ToString(), Appearance.bFemale ? TEXT("female") : TEXT("male"),
+		Appearance.Worn.Num(), BodyParts.Num(), *Look.Skeleton, Total, *Times);
 }
 
 
