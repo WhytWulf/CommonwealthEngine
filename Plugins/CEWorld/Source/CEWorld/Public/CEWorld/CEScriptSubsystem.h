@@ -1050,14 +1050,19 @@ private:
 	struct FCharGenActor { bool bDisabled = false; bool bPlaced = false; FPlacement At; };
 	TMap<FFormKey, FCharGenActor> CharGenSides[2];
 	TMap<FFormKey, TSharedPtr<struct FCESceneRun>> SceneRuns;
-	/** Lines being said: who, and what says the next when it's over (a skip calls it early). */
+	/** Lines being said: who, how long until heard out, and what says the next when it's over (a skip calls it
+	 *  early). The time counts real seconds, as the voice plays: a frame longer than the world lets game time step
+	 *  (a hitch) would otherwise leave the scene behind its own voice. */
 	struct FActiveLine
 	{
 		FFormKey Speaker;
-		FTimerHandle Timer;
+		float Remaining = 0.f;
+		/** The frame it began: that frame's time had passed before it was said. */
+		uint64 Frame = 0;
 		TWeakPtr<TFunction<void()>> Next;
 	};
 	TMap<int32, FActiveLine> ActiveLines;
+	void TickLines();
 	/** Actors greeting the player (talked to, or force-greeting): a conversation until what they say is said. */
 	TMap<FFormKey, int32> Greeting;
 	/** The target of the dialogue line whose conditions are being tested (PickInfo), for conditions run on the target. */

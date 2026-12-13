@@ -17,7 +17,9 @@
 #include "CEData/LoadOrder.h"
 #include "CEData/RecordData.h"
 #include "CEData/ActorRecords.h"
+#include "GameFramework/WorldSettings.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/App.h"
 
 using namespace CEScript;
 
@@ -931,7 +933,7 @@ bool UCEScriptSubsystem::IsSpeaking(const FFormKey& Speaker) const
 {
 	for (const TPair<int32, FActiveLine>& L : ActiveLines)
 	{
-		if (L.Value.Speaker == Speaker && GetWorld()->GetTimerManager().IsTimerActive(L.Value.Timer)) return true;
+		if (L.Value.Speaker == Speaker && L.Value.Remaining > 0.f) return true;
 	}
 	return false;
 }
@@ -1145,11 +1147,8 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 		FActiveLine& Active = ActiveLines.Add(LineId);
 		Active.Speaker = Speaker;
 		Active.Next = WeakSayNext;
-		GetWorld()->GetTimerManager().SetTimer(Active.Timer, FTimerDelegate::CreateWeakLambda(this, [this, LineId, WeakSayNext]()
-		{
-			ActiveLines.Remove(LineId);
-			if (const TSharedPtr<TFunction<void()>> Fn = WeakSayNext.Pin()) (*Fn)();
-		}), FMath::Max(0.1f, L.Seconds + CVarLineGap.GetValueOnGameThread()), false);
+		Active.Remaining = FMath::Max(0.1f, L.Seconds + CVarLineGap.GetValueOnGameThread());
+		Active.Frame = GFrameCounter;
 	};
 	(*SayNext)();
 }
@@ -1174,10 +1173,10 @@ namespace SceneRunnerDetail
 
 bool UCEScriptSubsystem::IsPlayerInConversation() const
 {
-	// Someone greeting the player while their line is being said (a line whose timer's gone was cut off by a load).
+	// Someone greeting the player while their line is being said.
 	for (const TPair<int32, FActiveLine>& L : ActiveLines)
 	{
-		if (Greeting.Contains(L.Value.Speaker) && GetWorld()->GetTimerManager().IsTimerActive(L.Value.Timer)) return true;
+		if (Greeting.Contains(L.Value.Speaker) && L.Value.Remaining > 0.f) return true;
 	}
 	for (const TPair<FFormKey, TSharedPtr<FCESceneRun>>& Pair : SceneRuns)
 	{
@@ -1205,6 +1204,26 @@ TSet<FFormKey> UCEScriptSubsystem::PlayerConversationActors() const
 	return Talking;
 }
 
+void UCEScriptSubsystem::TickLines()
+{
+	if (ActiveLines.IsEmpty()) return;
+	// Real time (the voice's), slowed or sped with the world; not past a debugger break or a load's long frame.
+	const AWorldSettings* Settings = GetWorld()->GetWorldSettings();
+	const float Step = FMath::Min(float(FApp::GetDeltaTime()), 2.f) * (Settings ? Settings->GetEffectiveTimeDilation() : 1.f);
+	TArray<TWeakPtr<TFunction<void()>>> Over;
+	for (auto It = ActiveLines.CreateIterator(); It; ++It)
+	{
+		if (It.Value().Frame == GFrameCounter || (It.Value().Remaining -= Step) > 0.f) continue;
+		Over.Add(It.Value().Next);
+		It.RemoveCurrent();
+	}
+	// (After the sweep: the next line adds itself to the map.)
+	for (const TWeakPtr<TFunction<void()>>& N : Over)
+	{
+		if (const TSharedPtr<TFunction<void()>> Fn = N.Pin()) (*Fn)();
+	}
+}
+
 bool UCEScriptSubsystem::SkipConversationLine()
 {
 	const TSet<FFormKey> Talking = PlayerConversationActors();
@@ -1217,7 +1236,6 @@ bool UCEScriptSubsystem::SkipLines(TFunctionRef<bool(const FFormKey& Speaker)> W
 	for (auto It = ActiveLines.CreateIterator(); It; ++It)
 	{
 		if (!Which(It.Value().Speaker)) continue;
-		GetWorld()->GetTimerManager().ClearTimer(It.Value().Timer);
 		if (StopSpeaking) StopSpeaking(It.Value().Speaker);
 		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Line: %s skipped"), *It.Value().Speaker.ToString());
 		Next.Add(It.Value().Next);

@@ -88,6 +88,8 @@ void ACECharacter::TickHello(double Now)
 	if (Distance <= 0.f || Now < NextHelloAt || Now - GLastHelloAt < 4.0 || CombatTarget.IsValid() || IsUsingFurniture() || bBleedingOut) return;
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	if (!Scripts || Scripts->IsPlayerInConversation() || Scripts->IsSpeaking(GetScriptReference())) return;
+	// (Not someone playing their part in a scene: the spouse broke into the prologue's talk after signing with a hello.)
+	if (!Scripts->SceneOfActor(GetScriptReference()).IsNull()) return;
 	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
 	{
 		ACECharacter* Player = *It;

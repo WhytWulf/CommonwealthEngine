@@ -739,6 +739,7 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 	TickPlayerNatives();
 	TickMoreNatives(DeltaTime);
 	TickMagic(DeltaTime);
+	TickLines();
 	TickScenes();
 	TickNaf();
 }
