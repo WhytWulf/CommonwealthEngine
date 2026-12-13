@@ -1392,6 +1392,8 @@ void ACECharacter::BuildBehavior()
 	UE_LOG(LogCEWorld, Log, TEXT("Behaviour: %s -> %s, subgraph %s (%d animation folders); walk / jog / run %.0f / %.0f / %.0f units/s"), *Setup.Project,
 		*Character->BehaviorFilename, *Setup.Subgraph, Setup.AnimationFolders.Num(), GaitSpeeds[0], GaitSpeeds[1], GaitSpeeds[2]);
 	if (!IsNpc()) UE_LOG(LogCEWorld, Log, TEXT("Behaviour: player folders %s"), *FString::Join(Setup.AnimationFolders, TEXT(", ")));
+	// Loaded with a flavor already (a save, a client, a cell coming in): what it holds.
+	if (!AnimFlavor.ToKey().IsNull()) BringOutFlavorObjects();
 }
 
 void ACECharacter::PlayIdle(const FString& EditorId)

@@ -115,6 +115,9 @@ private:
 
 	FHost Host;
 	TMap<FFormKey, FState> Quests;
+	/** Gives a running quest's external aliases that name this alias its reference. */
+	void FollowExternal(const FFormKey& Quest, int32 Alias, const FFormKey& Target);
+	int32 ExternalDepth = 0;
 	TMap<FFormKey, FString> Refusals;
 	/** Aliases whose fill couldn't be worked out here (left empty, the quest started anyway), by quest. */
 	TMap<FFormKey, TArray<FString>> UnknownFills;

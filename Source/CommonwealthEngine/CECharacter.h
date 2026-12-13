@@ -1920,7 +1920,12 @@ private:
 	UFUNCTION()
 	void OnRep_NoClip() { ApplyNoClip(); }
 	UFUNCTION()
-	void OnRep_AnimFlavor() { if (Behavior.IsValid()) BuildBehavior(); }
+	void OnRep_AnimFlavor();
+	/** Anim objects the current animation flavor brought out (its "To_<flavor>" clip: the Vault-Tec rep's clipboard). */
+	TArray<FString> FlavorAnimObjects;
+	bool bFlavorObjectsOut = false;
+	/** Brings out the current flavor's anim objects once there are stance folders to find its transition clip in. */
+	void BringOutFlavorObjects();
 	UFUNCTION()
 	void OnRep_BoneAdjustments() { ApplyBoneAdjustments(); }
 	UFUNCTION()

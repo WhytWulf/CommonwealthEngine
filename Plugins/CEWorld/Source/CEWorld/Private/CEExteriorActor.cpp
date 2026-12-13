@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEExteriorActor.h"
+#include "RenderCore.h"
+#include "RHI.h"
 #include "CEWorld/CEAudio.h"
 #include "CEWorld/CEWildfire.h"
 #include "CEDrifts.h"
@@ -519,8 +521,11 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 	const float HitchMs = CVarHitchLog.GetValueOnGameThread();
 	if (HitchMs > 0.f && !Focus && DeltaSeconds * 1000.f > HitchMs && GetWorld()->GetTimeSeconds() > 2.0)
 	{
-		UE_LOG(LogCEWorld, Log, TEXT("Hitch: %.0f ms frame (%d cells loading, %d loaded; last frame's streaming: unload %.1f ms, load %.1f ms)"),
-			DeltaSeconds * 1000.f, Loading.Num(), Cells.Num(), LastUnloadMs, LastLoadMs);
+		// Which side was slow (the last measured frame's game thread, render thread, GPU): stutter on a laptop's
+		// battery is the GPU; scripts or physics the game thread.
+		UE_LOG(LogCEWorld, Log, TEXT("Hitch: %.0f ms frame (%d cells loading, %d loaded; last frame's streaming: unload %.1f ms, load %.1f ms; game %.0f ms, render %.0f ms, GPU %.0f ms)"),
+			DeltaSeconds * 1000.f, Loading.Num(), Cells.Num(), LastUnloadMs, LastLoadMs,
+			FPlatformTime::ToMilliseconds(GGameThreadTime), FPlatformTime::ToMilliseconds(GRenderThreadTime), FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()));
 	}
 	if (const float Fly = CVarDebugAutoFly.GetValueOnGameThread(); Fly > 0.f && Controller->GetPawn())
 	{

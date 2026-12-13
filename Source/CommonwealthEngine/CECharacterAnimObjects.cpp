@@ -17,6 +17,8 @@
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "CEWorld/CEAppearance.h"
+#include "CEWorld/CEActorBehavior.h"
+#include "CEWorld/CEAnimInstance.h"
 
 namespace
 {
@@ -46,6 +48,64 @@ void ACECharacter::HandleAnimObjectEvents(const TArray<FName>& Raised, bool bFir
 			}
 			AnimObjects.RemoveAt(i);
 		}
+	}
+}
+
+void ACECharacter::OnRep_AnimFlavor()
+{
+	// Out of the last flavor: what it brought out goes (its "To_Normal" clip puts it away in the game).
+	for (const FString& Name : FlavorAnimObjects)
+	{
+		for (int32 i = AnimObjects.Num() - 1; i >= 0; --i)
+		{
+			if (AnimObjects[i].bFirstPerson || AnimObjects[i].EditorId != Name) continue;
+			UE_LOG(LogCEWorld, Log, TEXT("Anim object %s on %s put away (animation flavor ends)"), *Name, *GetName());
+			for (UPrimitiveComponent* Part : AnimObjects[i].Parts)
+			{
+				AnimObjectComponents.Remove(Part);
+				if (Part) Part->DestroyComponent();
+			}
+			AnimObjects.RemoveAt(i);
+		}
+	}
+	FlavorAnimObjects.Reset();
+	bFlavorObjectsOut = false;
+	BringOutFlavorObjects();
+	if (Behavior.IsValid()) BuildBehavior();
+}
+
+void ACECharacter::BringOutFlavorObjects()
+{
+	if (bFlavorObjectsOut || StanceFolders.IsEmpty()) return;
+	// Into the new one: the game plays the stance's "To_<flavor>" transition (MT\Friendly\To_ClipboardSalesman), which
+	// brings out what the flavor holds. Its anim objects, through the folders of the graph before the change.
+	const FFormKey Flavor = AnimFlavor.ToKey();
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Flavor.IsNull() && Cache && Data && !BodySkeleton.IsEmpty())
+	{
+		bFlavorObjectsOut = true;
+		FString Name = EditorIdOf(Flavor);
+		Name.RemoveFromStart(TEXT("AnimFlavor"));
+		const FDataVfs& Vfs = Data->GetVfs();
+		const FString Path = Name.IsEmpty() ? FString() : CEWorld::ResolveClip(TEXT("To_") + Name, BehaviorProjectFolder, StanceFolders, [&Vfs](const FString& P) { return Vfs.Exists(P); });
+		const TSharedPtr<const FCEAnimClip> Clip = Path.IsEmpty() ? nullptr : Cache->GetAnimation(Path, BodySkeleton);
+		if (Clip)
+		{
+			for (const TPair<float, FName>& A : Clip->Annotations)
+			{
+				const FString Event = A.Value.ToString();
+				if (!Event.StartsWith(DrawPrefix) && !Event.StartsWith(LoadPrefix)) continue;
+				const FString Object = Event.Mid(Event.StartsWith(DrawPrefix) ? DrawPrefix.Len() : LoadPrefix.Len());
+				if (FlavorAnimObjects.Contains(Object)) continue;
+				DrawAnimObject(Object, false);
+				FlavorAnimObjects.Add(Object);
+			}
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("%s: into animation flavor %s (%s): %s"), *GetName(), *Name, Path.IsEmpty() ? TEXT("no transition clip") : *Path,
+			FlavorAnimObjects.Num() ? *FString::Join(FlavorAnimObjects, TEXT(", ")) : TEXT("nothing to hold"));
 	}
 }
 

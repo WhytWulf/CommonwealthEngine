@@ -257,6 +257,33 @@ void FCEQuests::ForceAlias(const FFormKey& Quest, int32 Alias, const FFormKey& T
 	}
 	S.Aliases.Add(Alias, Target);
 	Hold(Target, Quest, Alias, true);
+	FollowExternal(Quest, Alias, Target);
+}
+
+void FCEQuests::FollowExternal(const FFormKey& Quest, int32 Alias, const FFormKey& Target)
+{
+	// Running quests whose external alias is this one follow it: MQ101SanctuaryHills's ActiveSpouse is MQ101's,
+	// which MQ101 forces later (its vault elevator scene waits for the spouse).
+	if (!Host.GetRecord || ++ExternalDepth > 4) { --ExternalDepth; return; }
+	TArray<TPair<FFormKey, int32>> Followers;
+	for (const TPair<FFormKey, FState>& Q : Quests)
+	{
+		if (!Q.Value.bRunning || Q.Key == Quest) continue;
+		const FQuestRecord* Record = Host.GetRecord(Q.Key);
+		if (!Record) continue;
+		for (const FQuestRecord::FAlias& A : Record->Aliases)
+		{
+			if (A.ExternalQuest != Quest || A.ExternalAlias != Alias) continue;
+			const FFormKey* Now = Q.Value.Aliases.Find(A.Id);
+			if (!Now || *Now != Target) Followers.Add({ Q.Key, A.Id });
+		}
+	}
+	for (const TPair<FFormKey, int32>& F : Followers)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Quest %s alias %d follows %s alias %d: %s"), *F.Key.ToString(), F.Value, *Quest.ToString(), Alias, *Target.ToString());
+		ForceAlias(F.Key, F.Value, Target);
+	}
+	--ExternalDepth;
 }
 
 void FCEQuests::ClearAlias(const FFormKey& Quest, int32 Alias) { ForceAlias(Quest, Alias, FFormKey()); }
