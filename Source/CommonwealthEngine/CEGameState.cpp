@@ -312,6 +312,13 @@ float ACEGameState::VoiceLoudnessOf(const FFormKey& Speaker) const
 	return Audio ? Audio->GetLoudness(*Handle) : -1.f;
 }
 
+bool ACEGameState::VoiceMouthOf(const FFormKey& Speaker, FCEMouthShape& Out) const
+{
+	const int32* Handle = LocalVoices.Find(Speaker);
+	const UCEAudioSubsystem* Audio = Handle && *Handle ? UCEAudioSubsystem::Get(this) : nullptr;
+	return Audio && Audio->GetMouthShape(*Handle, Out);
+}
+
 void ACEGameState::MulticastStopSpeaking_Implementation(FCENetForm SpeakerForm)
 {
 	FHeardLine Heard;

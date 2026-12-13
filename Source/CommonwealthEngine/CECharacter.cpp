@@ -32,6 +32,7 @@
 #include "CEWorld/CENafScenes.h"
 #include "GameFramework/GameStateBase.h"
 #include "CEGameState.h"
+#include "CEWorld/CEAudio.h"
 #include "CEData/HavokBehavior.h"
 #include "CEData/DataVfs.h"
 #include "CEData/NifFile.h"
@@ -3172,37 +3173,58 @@ void ACECharacter::ApplyFaceExpression()
 void ACECharacter::TickLipMovement(float DeltaSeconds)
 {
 	const ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
-	const float Loud = State && !GetScriptReference().IsNull() ? State->VoiceLoudnessOf(GetScriptReference()) : -1.f;
-	if (Loud < 0.f && !bLipsMoving) return;
-	// Quick to open, a little slower to close, as a mouth does; shut once the line is over.
-	const float Target = Loud < 0.f ? 0.f : Loud;
-	const float Rate = Target > MouthOpen ? 25.f : 12.f;
-	MouthOpen = FMath::FInterpTo(MouthOpen, Target, DeltaSeconds, Rate);
-	if (Loud < 0.f && MouthOpen < 0.02f)
+	FCEMouthShape Shape;
+	const bool bSpeaking = State && !GetScriptReference().IsNull() && State->VoiceMouthOf(GetScriptReference(), Shape);
+	if (!bSpeaking && !bLipsMoving) return;
+	static const IConsoleVariable* LipLog = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Anim.LipLog"));
+	if (bSpeaking && !bLipsMoving && LipLog && LipLog->GetInt() > 0)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Lips: %s (%s) speaks; %d heads to move"), *GetName(), *GetScriptReference().ToString(), OwnerBodyParts.Num() ? 2 : 1);
+	}
+	// Quick to a new shape, a little slower out of one, as a mouth does; shut once the line is over.
+	const float Target[6] = { Shape.Loud, Shape.Open, Shape.Wide, Shape.Round, Shape.Closed, Shape.Hiss };
+	float Most = 0.f;
+	for (int32 i = 0; i < 6; ++i)
+	{
+		Mouth[i] = FMath::FInterpTo(Mouth[i], Target[i], DeltaSeconds, Target[i] > Mouth[i] ? 30.f : 16.f);
+		Most = FMath::Max(Most, Mouth[i]);
+	}
+	if (!bSpeaking && Most < 0.02f)
 	{
 		bLipsMoving = false;
-		MouthOpen = 0.f;
+		for (float& M : Mouth) M = 0.f;
 		ApplyFaceExpression();
 		return;
 	}
 	bLipsMoving = true;
 	if (!WasRecentlyRendered(0.5f)) return;
-	// On top of the face's expression: the jaw drops, the lips part (upper up, lower down), a little rounding.
-	static const FName JawOpen(TEXT("JawOpen")), LUprUp(TEXT("LUprLipUp")), RUprUp(TEXT("RUprLipUp")), LLwrDn(TEXT("LLwrLipDn")),
-		RLwrDn(TEXT("RLwrLipDn")), Funnel(TEXT("LwrLipFunnel"));
+	const float Loud = Mouth[0], Open = Mouth[1], Wide = Mouth[2], Round = Mouth[3], Closed = Mouth[4], Hiss = Mouth[5];
+	// Some opening with any sound; more for an open vowel, a little for rounding; none as the lips meet.
+	const float Jaw = FMath::Clamp((0.3f * Loud + 0.5f * Open + 0.15f * Round + 0.05f * Hiss) * (1.f - Closed), 0.f, 0.8f);
+	const float Part = (1.f - Closed) * (1.f - 0.6f * Round);
+	struct FShape { const TCHAR* Name; float Weight; };
+	const FShape Shapes[] = {
+		{ TEXT("JawOpen"), Jaw },
+		{ TEXT("LLwrLipDn"), (0.3f * Open + 0.15f * Loud + 0.25f * Hiss) * Part }, { TEXT("RLwrLipDn"), (0.3f * Open + 0.15f * Loud + 0.25f * Hiss) * Part },
+		{ TEXT("LUprLipUp"), (0.2f * Open + 0.25f * Wide + 0.3f * Hiss) * Part }, { TEXT("RUprLipUp"), (0.2f * Open + 0.25f * Wide + 0.3f * Hiss) * Part },
+		{ TEXT("LLipCornerOut"), 0.45f * Wide + 0.15f * Hiss }, { TEXT("RLipCornerOut"), 0.45f * Wide + 0.15f * Hiss },
+		{ TEXT("LLipCornerIn"), 0.45f * Round }, { TEXT("RLipCornerIn"), 0.45f * Round },
+		{ TEXT("Pucker"), 0.7f * Round }, { TEXT("UprLipFunnel"), 0.45f * Round }, { TEXT("LwrLipFunnel"), 0.45f * Round },
+		{ TEXT("UprLipRollIn"), 0.35f * Closed }, { TEXT("LwrLipRollIn"), 0.35f * Closed } };
 	auto Base = [this](const FName& Name)
 	{
 		for (int32 Id = 0; Id < CEWorld::NumMfgMorphs; ++Id)
 			if (CEWorld::MfgMorphName(Id) == Name) return FaceExpression.IsValidIndex(Id) ? FaceExpression[Id] / 100.f : 0.f;
 		return 0.f;
 	};
-	const float M = MouthOpen;
-	const TPair<FName, float> Shapes[] = { { JawOpen, 0.55f * M }, { LUprUp, 0.35f * M }, { RUprUp, 0.35f * M }, { LLwrDn, 0.45f * M }, { RLwrDn, 0.45f * M },
-		{ Funnel, 0.2f * M * (1.f - M) } };
 	for (USkeletalMeshComponent* Leader : { GetMesh(), OwnerBodyParts.Num() ? OwnerBodyParts[0].Get() : nullptr })
 	{
 		if (!Leader) continue;
-		for (const TPair<FName, float>& S : Shapes) Leader->SetMorphTarget(S.Key, FMath::Min(1.f, Base(S.Key) + S.Value));
+		for (const FShape& S : Shapes)
+		{
+			const FName Name(S.Name);
+			Leader->SetMorphTarget(Name, FMath::Min(1.f, Base(Name) + S.Weight));
+		}
 	}
 }
 

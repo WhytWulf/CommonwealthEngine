@@ -427,6 +427,8 @@ public:
 	/** The running scene an actor plays a part in (null if none). */
 	FFormKey SceneOfActor(const FFormKey& Actor) const;
 	FString DescribeScenes() const;
+	/** A reference says a dialogue line (INFO) whatever its conditions (debugging). */
+	void SayLineNow(const FFormKey& Speaker, const FFormKey& Info) { SayInfo(Speaker, Info, FFormKey(), false, nullptr); }
 	/** A reference says a topic's first response that holds; OnDone once it has been said. */
 	void SayTopic(const FFormKey& Speaker, const FFormKey& Topic, const FFormKey& Quest, bool bSilent, TFunction<void()> OnDone);
 	/**

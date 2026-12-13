@@ -1934,7 +1934,8 @@ private:
 	void ApplyFaceExpression();
 	/** Lips with the voice: the jaw and lips open with how loud the line is where it's playing (on every machine). */
 	void TickLipMovement(float DeltaSeconds);
-	float MouthOpen = 0.f;
+	/** The mouth as it moves to what the voice asks (smoothed): loud, open, wide, round, closed, hiss. */
+	float Mouth[6] = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
 	bool bLipsMoving = false;
 	/** BoneAdjustments onto the body's rigs (third person and the owner's own body). */
 	void ApplyBoneAdjustments();

@@ -32,6 +32,8 @@ public:
 	void EndLoop() { bLoop = false; }
 	/** How loud it is around what's playing now (0 silent .. 1 loud speech), for moving a speaker's lips. */
 	float LoudnessNow() const;
+	/** The mouth shape of what's playing now; false once it's over. */
+	bool MouthNow(FCEMouthShape& Out) const;
 
 private:
 	TSharedPtr<const FCEPcm> Pcm;
@@ -59,6 +61,8 @@ public:
 
 	/** A voice's loudness where it's playing now (0..1); -1 if it isn't playing (finished, or still decoding: 0). */
 	float GetLoudness(int32 Handle) const;
+	/** A voice's mouth shape where it's playing now; false if it isn't playing (still decoding: true, all closed). */
+	bool GetMouthShape(int32 Handle, FCEMouthShape& Out) const;
 	/** A descriptor, at a place (positional ones), or following a component. 0 if nothing will play. */
 	int32 Play(const FFormKey& Descriptor, const FVector& Location, USceneComponent* AttachTo = nullptr, float Volume = 1.f);
 	/** Not positional (UI, the player's own). */

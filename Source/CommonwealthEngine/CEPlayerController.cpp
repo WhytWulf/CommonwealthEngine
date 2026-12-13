@@ -1091,6 +1091,15 @@ void ACEPlayerController::talkto(const FString& Reference)
 	Scripts->Greet(Ref, nullptr);
 }
 
+void ACEPlayerController::sayinfo(const FString& Reference, const FString& Info)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Ref = CEData::ParseFormKey(Reference), Line = CEData::ParseFormKey(Info);
+	if (!Scripts || Ref.IsNull() || Line.IsNull() || !HasAuthority()) return;
+	UE_LOG(LogCommonwealth, Log, TEXT("sayinfo: %s says %s"), *Ref.ToString(), *Line.ToString());
+	Scripts->SayLineNow(Ref, Line);
+}
+
 void ACEPlayerController::equipitem(const FString& Item)
 {
 	ACECharacter* Body = Cast<ACECharacter>(GetPawn());

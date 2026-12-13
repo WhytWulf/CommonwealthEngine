@@ -586,6 +586,9 @@ public:
 	/** Debug: talk to someone (a reference "Fallout4.esm:0C5082") as activating them does, from wherever you are. */
 	UFUNCTION(Exec)
 	void talkto(const FString& Reference);
+	/** Debug: someone says a dialogue line whatever its conditions: `sayinfo Fallout4.esm:0A7D38 Fallout4.esm:0AE7FF`. */
+	UFUNCTION(Exec)
+	void sayinfo(const FString& Reference, const FString& Info);
 	/**
 	 * Stands you Distance game units in front of a reference ("Fallout4.esm:075039"), facing it, so `activate` uses it as
 	 * pressing E would (furniture seats you); a negative distance stands behind it. For testing.

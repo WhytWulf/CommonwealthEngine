@@ -111,8 +111,161 @@ float UCEPcmWave::LoudnessNow() const
 	return float(FMath::Clamp((Db + 45.0) / 30.0, 0.0, 1.0));
 }
 
+namespace
+{
+	TAutoConsoleVariable<int32> CVarLipLog(TEXT("ce.Anim.LipLog"), 0, TEXT("Log speakers' mouth shapes: 1 who speaks with moving lips, 2 every reading of the voice."));
+
+	/** A two-pole filter (RBJ's cookbook), run over a window of samples. */
+	struct FBiquad
+	{
+		double B0 = 1, B1 = 0, B2 = 0, A1 = 0, A2 = 0, X1 = 0, X2 = 0, Y1 = 0, Y2 = 0;
+		static FBiquad Band(double Low, double High, double Rate)
+		{
+			const double Centre = FMath::Sqrt(Low * High), Q = Centre / (High - Low);
+			const double W = 2.0 * PI * Centre / Rate, Alpha = FMath::Sin(W) / (2.0 * Q), A0 = 1.0 + Alpha;
+			FBiquad F;
+			F.B0 = Alpha / A0; F.B1 = 0.0; F.B2 = -Alpha / A0; F.A1 = -2.0 * FMath::Cos(W) / A0; F.A2 = (1.0 - Alpha) / A0;
+			return F;
+		}
+		static FBiquad Pass(double Cutoff, double Rate, bool bHigh)
+		{
+			const double W = 2.0 * PI * Cutoff / Rate, Alpha = FMath::Sin(W) / (2.0 * 0.7071), C = FMath::Cos(W), A0 = 1.0 + Alpha;
+			FBiquad F;
+			F.B0 = (bHigh ? (1.0 + C) : (1.0 - C)) / 2.0 / A0; F.B1 = (bHigh ? -(1.0 + C) : (1.0 - C)) / A0; F.B2 = F.B0;
+			F.A1 = -2.0 * C / A0; F.A2 = (1.0 - Alpha) / A0;
+			return F;
+		}
+		double Step(double X)
+		{
+			const double Y = B0 * X + B1 * X1 + B2 * X2 - A1 * Y1 - A2 * Y2;
+			X2 = X1; X1 = X; Y2 = Y1; Y1 = Y;
+			return Y;
+		}
+	};
+
+	float Ramp(double Value, double From, double To) { return float(FMath::Clamp((Value - From) / (To - From), 0.0, 1.0)); }
+}
+
+bool UCEPcmWave::MouthNow(FCEMouthShape& Out) const
+{
+	Out = FCEMouthShape();
+	const FCEPcm* P = Pcm.Get();
+	if (!P || !P->SampleRate || bFinished.load()) return false;
+	if (P->Mouth.IsEmpty())
+	{
+		// (Not read for shapes: a sound said by someone that isn't a voice file. Opening with its loudness.)
+		Out.Loud = Out.Open = LoudnessNow();
+		return true;
+	}
+	// Where the mixer has got to (what's heard is a buffer behind it: as lips lead the sound they make).
+	const double At = double(Cursor.load()) / double(P->SampleRate) * 100.0;
+	const int32 I = FMath::Clamp(int32(At), 0, P->Mouth.Num() - 1), J = FMath::Min(I + 1, P->Mouth.Num() - 1);
+	const float T = float(FMath::Clamp(At - I, 0.0, 1.0));
+	const FCEMouthShape& A = P->Mouth[I];
+	const FCEMouthShape& B = P->Mouth[J];
+	Out.Loud = FMath::Lerp(A.Loud, B.Loud, T);
+	Out.Open = FMath::Lerp(A.Open, B.Open, T);
+	Out.Wide = FMath::Lerp(A.Wide, B.Wide, T);
+	Out.Round = FMath::Lerp(A.Round, B.Round, T);
+	Out.Closed = FMath::Lerp(A.Closed, B.Closed, T);
+	Out.Hiss = FMath::Lerp(A.Hiss, B.Hiss, T);
+	if (CVarLipLog.GetValueOnAnyThread() > 1)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Lips: %.2f s loud %.2f open %.2f wide %.2f round %.2f closed %.2f hiss %.2f"), At / 100.0, Out.Loud, Out.Open, Out.Wide, Out.Round, Out.Closed, Out.Hiss);
+	}
+	return true;
+}
+
+void CEAudio::AnalyseMouth(FCEPcm& Pcm)
+{
+	Pcm.Mouth.Reset();
+	const int64 Frames = Pcm.Frames();
+	if (!Pcm.SampleRate || !Pcm.Channels || Frames <= 0) return;
+	const double Rate = Pcm.SampleRate;
+	// The voice's bands (on the first channel, its tilt taken out): under 300 Hz (pitch, nasal hums), 300-700 and
+	// 700-1200 (the first formant, low for a closed jaw, high for an open one), 1200-2000 and 2000-3500 (the second,
+	// front of the mouth or back), over 4000 (hiss). Energy summed in 10 ms blocks.
+	FBiquad Bands[6] = { FBiquad::Pass(300.0, Rate, false), FBiquad::Band(300.0, 700.0, Rate), FBiquad::Band(700.0, 1200.0, Rate),
+		FBiquad::Band(1200.0, 2000.0, Rate), FBiquad::Band(2000.0, 3500.0, Rate), FBiquad::Pass(FMath::Min(4000.0, Rate * 0.45), Rate, true) };
+	const int64 Block = FMath::Max<int64>(1, int64(Rate / 100.0));
+	const int32 NumBlocks = int32(Frames / Block);
+	if (NumBlocks <= 0) return;
+	struct FBlock { double Sum = 0.0; double E[6] = { 0, 0, 0, 0, 0, 0 }; };
+	TArray<FBlock> Blocks;
+	Blocks.SetNum(NumBlocks);
+	double Prev = 0.0;
+	for (int32 k = 0; k < NumBlocks; ++k)
+	{
+		FBlock& Bk = Blocks[k];
+		for (int64 F = k * Block; F < (k + 1) * Block; ++F)
+		{
+			const double S = Pcm.Samples[F * Pcm.Channels] / 32768.0;
+			const double Emph = S - 0.95 * Prev;
+			Prev = S;
+			Bk.Sum += S * S;
+			for (int32 b = 0; b < 6; ++b)
+			{
+				const double Y = Bands[b].Step(Emph);
+				Bk.E[b] += Y * Y;
+			}
+		}
+	}
+	// Each 10 ms judged over 30 ms round it.
+	struct FFeat { double Db, Hum, F1, Front, Hiss; };
+	TArray<FFeat> Feats;
+	Feats.SetNum(NumBlocks);
+	double FrontSum = 0.0, F1Sum = 0.0;
+	int32 Voiced = 0;
+	for (int32 k = 0; k < NumBlocks; ++k)
+	{
+		double Sum = 0.0, E[6] = { 0, 0, 0, 0, 0, 0 };
+		int32 N = 0;
+		for (int32 j = FMath::Max(0, k - 1); j <= FMath::Min(NumBlocks - 1, k + 1); ++j, ++N)
+		{
+			Sum += Blocks[j].Sum;
+			for (int32 b = 0; b < 6; ++b) E[b] += Blocks[j].E[b];
+		}
+		const double Total = E[0] + E[1] + E[2] + E[3] + E[4] + E[5] + 1e-12;
+		FFeat& Ft = Feats[k];
+		Ft.Db = 20.0 * FMath::LogX(10.0, FMath::Max(FMath::Sqrt(Sum / double(N * Block)), 1e-6));
+		Ft.Hum = E[0] / Total;
+		Ft.F1 = E[2] / (E[1] + E[2] + 1e-12);
+		Ft.Front = FMath::Loge((E[3] + E[4] + 1e-12) / (E[1] + E[2] + 1e-12));
+		Ft.Hiss = E[5] / Total;
+		if (Ft.Db > -30.0 && Ft.Hiss < 0.4) { FrontSum += Ft.Front; F1Sum += Ft.F1; ++Voiced; }
+	}
+	// The line's own middle: a deep voice's vowels and a high one's sit differently in the bands.
+	const double MeanFront = Voiced ? FrontSum / Voiced : 0.0, MeanF1 = Voiced ? F1Sum / Voiced : 0.4;
+	Pcm.Mouth.SetNum(NumBlocks);
+	for (int32 k = 0; k < NumBlocks; ++k)
+	{
+		const FFeat& Ft = Feats[k];
+		FCEMouthShape& M = Pcm.Mouth[k];
+		M.Loud = Ramp(Ft.Db, -45.0, -15.0);
+		M.Hiss = Ramp(Ft.Hiss, 0.5, 0.8) * Ramp(Ft.Db, -50.0, -35.0);
+		const float Voice = M.Loud * (1.f - M.Hiss);
+		const float Opening = Ramp(Ft.F1 - MeanF1, -0.1, 0.15);
+		const double Front = Ft.Front - MeanFront;
+		M.Open = Voice * Opening;
+		M.Wide = Voice * Ramp(Front, 0.1, 0.8) * (1.f - 0.5f * Opening);
+		M.Round = Voice * Ramp(Front, -0.1, -0.8) * (1.f - Opening);
+		// A hum (m, n): nearly all of it under the mouth's bands, not loud.
+		M.Closed = Ramp(Ft.Hum, 0.55, 0.8) * (1.f - M.Hiss) * Ramp(Ft.Db, -50.0, -40.0) * (1.f - Ramp(Ft.Db, -20.0, -14.0));
+	}
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // UCEAudioSubsystem
+
+bool UCEAudioSubsystem::GetMouthShape(int32 Handle, FCEMouthShape& Out) const
+{
+	Out = FCEMouthShape();
+	const FPlaying* P = Playing.Find(Handle);
+	if (!P) return false;
+	const UCEPcmWave* W = P->Wave.Get();
+	if (!W) return !P->PendingPath.IsEmpty();
+	return W->MouthNow(Out);
+}
 
 float UCEAudioSubsystem::GetLoudness(int32 Handle) const
 {
@@ -235,6 +388,8 @@ TSharedPtr<const FCEPcm> UCEAudioSubsystem::GetPcm(const FString& Path, bool bMo
 				UE_LOG(LogCEWorld, Warning, TEXT("Audio: %s: %s"), *Path, *Error);
 				return nullptr;
 			}
+			// A voice: its mouth shapes, for the speaker's lips.
+			if (Path.StartsWith(TEXT("sound/voice/"), ESearchCase::IgnoreCase)) CEAudio::AnalyseMouth(*Pcm);
 			if (bMono) Pcm->ToMono();
 			if (CVarAudioLog.GetValueOnAnyThread())
 			{

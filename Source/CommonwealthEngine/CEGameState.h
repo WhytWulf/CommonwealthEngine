@@ -373,6 +373,8 @@ private:
 public:
 	/** How loud a speaker's line is where it's playing here (0..1), -1 if they aren't speaking (lip movement). */
 	float VoiceLoudnessOf(const FFormKey& Speaker) const;
+	/** The mouth shape a speaker's line asks for where it's playing here; false if they aren't speaking. */
+	bool VoiceMouthOf(const FFormKey& Speaker, struct FCEMouthShape& Out) const;
 private:
 	/** Instance -> this machine's handle in the audio subsystem. */
 	TMap<int32, int32> LocalSounds;
