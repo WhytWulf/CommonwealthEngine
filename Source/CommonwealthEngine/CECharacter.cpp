@@ -337,6 +337,7 @@ void ACECharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput)
 void ACECharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	TickLipMovement(DeltaSeconds);
 	// A player's own base perks, once the game data can be read.
 	if (!Progression.bSeeded && HasAuthority() && !IsNpc()) SeedProgression();
 	if (HasAuthority() && !IsNpc() && GetWorld()->GetTimeSeconds() >= NextCrimeTick)
@@ -3125,6 +3126,43 @@ void ACECharacter::ApplyFaceExpression()
 		{
 			Leader->SetMorphTarget(CEWorld::MfgMorphName(Id), FaceExpression.IsValidIndex(Id) ? FaceExpression[Id] / 100.f : 0.f);
 		}
+	}
+}
+
+void ACECharacter::TickLipMovement(float DeltaSeconds)
+{
+	const ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
+	const float Loud = State && !GetScriptReference().IsNull() ? State->VoiceLoudnessOf(GetScriptReference()) : -1.f;
+	if (Loud < 0.f && !bLipsMoving) return;
+	// Quick to open, a little slower to close, as a mouth does; shut once the line is over.
+	const float Target = Loud < 0.f ? 0.f : Loud;
+	const float Rate = Target > MouthOpen ? 25.f : 12.f;
+	MouthOpen = FMath::FInterpTo(MouthOpen, Target, DeltaSeconds, Rate);
+	if (Loud < 0.f && MouthOpen < 0.02f)
+	{
+		bLipsMoving = false;
+		MouthOpen = 0.f;
+		ApplyFaceExpression();
+		return;
+	}
+	bLipsMoving = true;
+	if (!WasRecentlyRendered(0.5f)) return;
+	// On top of the face's expression: the jaw drops, the lips part (upper up, lower down), a little rounding.
+	static const FName JawOpen(TEXT("JawOpen")), LUprUp(TEXT("LUprLipUp")), RUprUp(TEXT("RUprLipUp")), LLwrDn(TEXT("LLwrLipDn")),
+		RLwrDn(TEXT("RLwrLipDn")), Funnel(TEXT("LwrLipFunnel"));
+	auto Base = [this](const FName& Name)
+	{
+		for (int32 Id = 0; Id < CEWorld::NumMfgMorphs; ++Id)
+			if (CEWorld::MfgMorphName(Id) == Name) return FaceExpression.IsValidIndex(Id) ? FaceExpression[Id] / 100.f : 0.f;
+		return 0.f;
+	};
+	const float M = MouthOpen;
+	const TPair<FName, float> Shapes[] = { { JawOpen, 0.55f * M }, { LUprUp, 0.35f * M }, { RUprUp, 0.35f * M }, { LLwrDn, 0.45f * M }, { RLwrDn, 0.45f * M },
+		{ Funnel, 0.2f * M * (1.f - M) } };
+	for (USkeletalMeshComponent* Leader : { GetMesh(), OwnerBodyParts.Num() ? OwnerBodyParts[0].Get() : nullptr })
+	{
+		if (!Leader) continue;
+		for (const TPair<FName, float>& S : Shapes) Leader->SetMorphTarget(S.Key, FMath::Min(1.f, Base(S.Key) + S.Value));
 	}
 }
 

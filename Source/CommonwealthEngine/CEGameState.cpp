@@ -305,6 +305,13 @@ bool ACEGameState::IsLineBeingSaidNear(const FVector& Where, float Radius, TArra
 	return bAny;
 }
 
+float ACEGameState::VoiceLoudnessOf(const FFormKey& Speaker) const
+{
+	const int32* Handle = LocalVoices.Find(Speaker);
+	const UCEAudioSubsystem* Audio = Handle && *Handle ? UCEAudioSubsystem::Get(this) : nullptr;
+	return Audio ? Audio->GetLoudness(*Handle) : -1.f;
+}
+
 void ACEGameState::MulticastStopSpeaking_Implementation(FCENetForm SpeakerForm)
 {
 	FHeardLine Heard;

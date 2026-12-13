@@ -2450,7 +2450,10 @@ void ACEGameMode::TickActors()
 		if (const TWeakObjectPtr<ACECharacter>* Have = PlacedCharacters.Find(Actor.Reference); Have && Have->IsValid()) continue;
 		if (Spawned >= 8) continue; // a few a tick: each builds a body and a behaviour
 		// Feet at the placement, facing its heading (the game's actors face +Y: a quarter turn from the transform).
-		const FTransform Place = CEWorld::ToUnrealTransform(Actor.Placement);
+		// Where a script last put it (MoveTo while it wasn't built, or before its cell reloaded), else its editor spot.
+		FPlacement Where = Actor.Placement;
+		if (Scripts) Scripts->GetMovedPlacement(Actor.Reference, Where);
+		const FTransform Place = CEWorld::ToUnrealTransform(Where);
 		const FRotator Facing(0.0, Place.Rotator().Yaw - 90.0, 0.0);
 		FActorSpawnParameters Params;
 		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;

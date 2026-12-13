@@ -561,8 +561,10 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	auto Where = [this](const FFormKey& Reference) { FPlacement P; LocateReference(Reference, P); return P; };
 	auto Place = [this](const FFormKey& Reference, const FPlacement& To)
 	{
-		if (MoveCharacter && MoveCharacter(Reference, To)) return;
+		// Kept even when the character there is moved now: if it's built again (its cell reloads), it starts where the
+		// script put it, not at its editor spot (the Vault-Tec rep sent to the vault gate, MQ101).
 		State->Moved.Add(Reference, To);
+		if (MoveCharacter && MoveCharacter(Reference, To)) return;
 		MoveTriggerIfAny(Reference, To);
 	};
 	for (int32 Axis = 0; Axis < 3; ++Axis)

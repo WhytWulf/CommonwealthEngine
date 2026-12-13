@@ -1932,6 +1932,10 @@ private:
 	void OnRep_FaceExpression() { ApplyFaceExpression(); }
 	/** FaceExpression onto the face parts' expression morph targets (through the body rigs they follow). */
 	void ApplyFaceExpression();
+	/** Lips with the voice: the jaw and lips open with how loud the line is where it's playing (on every machine). */
+	void TickLipMovement(float DeltaSeconds);
+	float MouthOpen = 0.f;
+	bool bLipsMoving = false;
 	/** BoneAdjustments onto the body's rigs (third person and the owner's own body). */
 	void ApplyBoneAdjustments();
 	UFUNCTION()

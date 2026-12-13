@@ -89,8 +89,39 @@ double UCEPcmWave::GetPosition() const
 	return P && P->SampleRate ? double(Played.load()) / P->SampleRate : 0.0;
 }
 
+float UCEPcmWave::LoudnessNow() const
+{
+	const FCEPcm* P = Pcm.Get();
+	if (!P || !P->SampleRate || !P->Channels || bFinished.load()) return 0.f;
+	// 60 ms a little ahead of what's been handed to the mixer (what's heard is behind it by its buffer).
+	const int64 Frames = P->Frames();
+	const int64 Window = P->SampleRate * 6 / 100;
+	const int64 From = FMath::Clamp<int64>(Cursor.load() - Window / 2, 0, Frames);
+	const int64 To = FMath::Min<int64>(From + Window, Frames);
+	if (To <= From) return 0.f;
+	double Sum = 0.0;
+	for (int64 F = From; F < To; ++F)
+	{
+		const double S = P->Samples[F * P->Channels] / 32768.0;
+		Sum += S * S;
+	}
+	const double Rms = FMath::Sqrt(Sum / double(To - From));
+	// -45 dB (breath, room) closed .. -15 dB (loud speech) open.
+	const double Db = 20.0 * FMath::LogX(10.0, FMath::Max(Rms, 1e-6));
+	return float(FMath::Clamp((Db + 45.0) / 30.0, 0.0, 1.0));
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // UCEAudioSubsystem
+
+float UCEAudioSubsystem::GetLoudness(int32 Handle) const
+{
+	const FPlaying* P = Playing.Find(Handle);
+	if (!P) return -1.f;
+	const UCEPcmWave* W = P->Wave.Get();
+	if (!W) return P->PendingPath.IsEmpty() ? -1.f : 0.f;
+	return W->IsFinished() ? -1.f : W->LoudnessNow();
+}
 
 UCEAudioSubsystem* UCEAudioSubsystem::Get(const UObject* WorldContext)
 {

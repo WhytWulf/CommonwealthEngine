@@ -888,8 +888,36 @@ bool UCEScriptSubsystem::Greet(const FFormKey& Speaker, TFunction<void()> OnDone
 		// Talking with the player while it's said (a scene it starts takes over from there).
 		++Greeting.FindOrAdd(Speaker);
 		if (State && Speaker != Player) State->RefFlags.FindOrAdd(TEXT("TalkedToPC")).Add(Speaker); // GetTalkedToPC
-		SayInfo(Says, Info, G.Value, false, [this, Speaker, OnDone = MoveTemp(OnDone)]()
+		SayInfo(Says, Info, G.Value, false, [this, Speaker, Player, Quest = G.Value, bByPlayer = Says == Player, OnDone = MoveTemp(OnDone)]() mutable
 		{
+			// The player spoke first ("We need to get in! We're on the list."): the one spoken to answers with their own
+			// greeting, as things stand now (the player's line has set its stage: "One male, one female, one infant").
+			// (Unless a scene the player's line started already has them talking: "Codsworth?".)
+			if (bByPlayer && !IsSpeaking(Speaker))
+			{
+				for (const TPair<FFormKey, FFormKey>& Next : GreetingTopics)
+				{
+					if (Next.Value != Quest) continue; // the same story's
+					const FFormKey Reply = PickInfo(Next.Key, Speaker, Next.Value, false, Player);
+					if (Reply.IsNull()) continue;
+					UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s answers the player with %s (topic %s)"), *Speaker.ToString(), *Reply.ToString(), *Next.Key.ToString());
+					SayInfo(Speaker, Reply, Next.Value, false, [this, Speaker, OnDone = MoveTemp(OnDone)]()
+					{
+						if (int32* Count = Greeting.Find(Speaker); Count && --*Count <= 0) Greeting.Remove(Speaker);
+						if (OnDone) OnDone();
+					});
+					return;
+				}
+				// Or their hello (MQ101's list checker: "One male, one female, one infant", which opens the gate, stage 470).
+				if (SayBark(Speaker, CEData::MakeTag("HELO"), Player))
+				{
+					UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s answers the player's greeting with a hello"), *Speaker.ToString());
+				}
+				else
+				{
+					UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %s has no answer to the player's greeting"), *Speaker.ToString());
+				}
+			}
 			if (int32* Count = Greeting.Find(Speaker); Count && --*Count <= 0) Greeting.Remove(Speaker);
 			if (OnDone) OnDone();
 		});

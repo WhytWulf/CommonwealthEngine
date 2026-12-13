@@ -1081,6 +1081,16 @@ void ACEPlayerController::removeitem(const FString& Item, int32 Count)
 	if (!Form.IsNull()) ServerAddItem(FCEFormRef(Form), -FMath::Max(Count, 1));
 }
 
+void ACEPlayerController::talkto(const FString& Reference)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Ref = CEData::ParseFormKey(Reference);
+	if (!Scripts || Ref.IsNull() || !HasAuthority()) return;
+	UE_LOG(LogCommonwealth, Log, TEXT("talkto: %s"), *Ref.ToString());
+	Scripts->OnActivated(Ref, UCEScriptSubsystem::PlayerReference());
+	Scripts->Greet(Ref, nullptr);
+}
+
 void ACEPlayerController::equipitem(const FString& Item)
 {
 	ACECharacter* Body = Cast<ACECharacter>(GetPawn());

@@ -30,6 +30,8 @@ public:
 	double GetPosition() const;
 	/** Stops looping: plays on to the end. */
 	void EndLoop() { bLoop = false; }
+	/** How loud it is around what's playing now (0 silent .. 1 loud speech), for moving a speaker's lips. */
+	float LoudnessNow() const;
 
 private:
 	TSharedPtr<const FCEPcm> Pcm;
@@ -55,6 +57,8 @@ class CEWORLD_API UCEAudioSubsystem : public UTickableWorldSubsystem
 public:
 	static UCEAudioSubsystem* Get(const UObject* WorldContext);
 
+	/** A voice's loudness where it's playing now (0..1); -1 if it isn't playing (finished, or still decoding: 0). */
+	float GetLoudness(int32 Handle) const;
 	/** A descriptor, at a place (positional ones), or following a component. 0 if nothing will play. */
 	int32 Play(const FFormKey& Descriptor, const FVector& Location, USceneComponent* AttachTo = nullptr, float Volume = 1.f);
 	/** Not positional (UI, the player's own). */

@@ -370,6 +370,10 @@ private:
 	TMap<FFormKey, FHeardLine> HeardLines;
 	/** Speaker -> this machine's handle for the voice it's saying. */
 	TMap<FFormKey, int32> LocalVoices;
+public:
+	/** How loud a speaker's line is where it's playing here (0..1), -1 if they aren't speaking (lip movement). */
+	float VoiceLoudnessOf(const FFormKey& Speaker) const;
+private:
 	/** Instance -> this machine's handle in the audio subsystem. */
 	TMap<int32, int32> LocalSounds;
 	int32 NextSoundInstance = 1;

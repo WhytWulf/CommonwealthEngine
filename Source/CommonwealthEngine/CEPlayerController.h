@@ -583,6 +583,9 @@ public:
 	/** Activates a reference by form ("Fallout4.esm:06D13C") as you would by pressing E on it (scripts and activate children). */
 	UFUNCTION(Exec)
 	void activateref(const FString& Reference);
+	/** Debug: talk to someone (a reference "Fallout4.esm:0C5082") as activating them does, from wherever you are. */
+	UFUNCTION(Exec)
+	void talkto(const FString& Reference);
 	/**
 	 * Stands you Distance game units in front of a reference ("Fallout4.esm:075039"), facing it, so `activate` uses it as
 	 * pressing E would (furniture seats you); a negative distance stands behind it. For testing.
