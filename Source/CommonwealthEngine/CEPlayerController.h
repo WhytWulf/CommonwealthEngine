@@ -976,6 +976,10 @@ public:
 	void removeitem(const FString& Item, int32 Count = 1);
 	UFUNCTION(Exec)
 	void equipitem(const FString& Item);
+	/** Debug: gives a character (you, or a reference "Fallout4.esm:0A7D38") an animation flavor keyword
+	 *  (AnimFlavorHoldingBaby), as Actor.ChangeAnimFlavor does; "none" clears it. */
+	UFUNCTION(Exec)
+	void animflavor(const FString& Keyword, const FString& Reference = TEXT(""));
 	UFUNCTION(Exec)
 	void unequipitem(const FString& Item);
 	UFUNCTION(Exec)

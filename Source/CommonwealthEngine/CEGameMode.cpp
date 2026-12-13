@@ -525,6 +525,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				if (Words.Num() >= 2) Body->DismemberByName(Words[1], Words.Num() > 2 && Words[2] == TEXT("1"));
 			}
 			else if (Command == TEXT("EnableAI") || Command == TEXT("DisableAI")) Body->SetScriptAI(Command == TEXT("EnableAI"));
+			else if (Command == TEXT("AnimFlavor")) Body->SetAnimFlavor(Arg);
 			else if (Command == TEXT("LookAt"))
 			{
 				// At a character (its eyes), else at where the reference is; nothing: its own choice again.

@@ -86,6 +86,26 @@ void ACECharacter::BuildArtObjects(const FCEActorLook& Look, UCEAssetCache& Cach
 			ArtObjectComponents.Add(C);
 			++Made;
 		}
+		// No rigid parts but a bone it hangs from (AttachT): the whole model, rigid there, as anim objects held on a
+		// bone are. The spouse's bundled baby (BabyBundledAO, skinned to its own bones) on LArm_ForeArm1.
+		if (Made == 0 && !BodySkeleton.IsEmpty())
+		{
+			Cache.LoadActorModels({ Path, BodySkeleton }, Stats);
+			const FCEActorModel* Actor = Cache.FindActorModel(Path);
+			const FNifNode* Held = Actor ? Actor->Nodes.FindByPredicate([Rig](const FNifNode& N) { return !N.AttachTo.IsEmpty() && Rig->DoesSocketExist(FName(*N.AttachTo)); }) : nullptr;
+			// Its skin as the file has it (the rest pose), when it isn't a plain model.
+			UStaticMesh* Whole = !Held ? nullptr : Cache.FindMesh(Path) ? Cache.FindMesh(Path) : Cache.BuildRestMesh(Path);
+			if (Whole)
+			{
+				UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+				C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				C->SetStaticMesh(Whole);
+				C->SetupAttachment(Rig, FName(*Held->AttachTo));
+				C->RegisterComponent();
+				ArtObjectComponents.Add(C);
+				++Made;
+			}
+		}
 		UE_LOG(LogCEWorld, Log, TEXT("Art object %s on %s: %d parts"), *Path, *GetName(), Made);
 	}
 }

@@ -128,6 +128,12 @@ FFormKey UCEScriptSubsystem::ScriptOutfitOf(const FFormKey& Reference) const
 	return Outfit ? *Outfit : FFormKey();
 }
 
+FFormKey UCEScriptSubsystem::AnimFlavorOf(const FFormKey& Reference) const
+{
+	const FFormKey* Flavor = State ? State->AnimFlavors.Find(Reference) : nullptr;
+	return Flavor ? *Flavor : FFormKey();
+}
+
 int32 UCEScriptSubsystem::GetFactionReactionOverride(const FFormKey& Faction, const FFormKey& Other) const
 {
 	const int32* Found = State ? State->FactionReactions.Find({ Faction, Other }) : nullptr;
@@ -909,7 +915,15 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		if (Style.IsNull() && ReadRecord(ReferenceBase(Self(C)), R)) Style = R.GetFormKey(Tag("ZNAM"));
 		C.Result = FormValue(Style, TEXT("CombatStyle"));
 	});
-	V.RegisterNative(Actor, TEXT("ChangeAnimFlavor"), [this, Self](FNativeCall& C) { State->AnimFlavors.Add(Self(C), ArgForm(C, 0)); });
+	// ChangeAnimFlavor(keyword): the actor's animations by that flavor (AnimFlavorHoldingBaby: the spouse carrying Shaun,
+	// MQ101 stage 270); None goes back to its own.
+	V.RegisterNative(Actor, TEXT("ChangeAnimFlavor"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C), Flavor = ArgForm(C, 0);
+		if (Flavor.IsNull()) State->AnimFlavors.Remove(Me);
+		else State->AnimFlavors.Add(Me, Flavor);
+		if (ActorCommand) ActorCommand(Me, TEXT("AnimFlavor"), Flavor);
+	});
 
 	// ---------------------------------------------------------------- magic effects: from the spells and abilities scripts gave the actor
 	// (there's no running magic system yet, so effects from hits and potions aren't seen).

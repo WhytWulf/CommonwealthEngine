@@ -1089,7 +1089,30 @@ void ACEPlayerController::equipitem(const FString& Item)
 	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
 	const FFormKey Form = Data ? FindItem(*Data, Item) : FFormKey();
 	if (Form.IsNull()) { UE_LOG(LogCommonwealth, Warning, TEXT("equipitem: no item %s"), *Item); return; }
-	if (Body) Body->ServerEquipItem(FCEFormRef(Form), true);
+	// The host's console puts on anything (non-playable items too, as scripts do); a client's asks as a player.
+	if (Body && Body->HasAuthority())
+	{
+		if (!Body->EquipItem(Form, &Error)) UE_LOG(LogCommonwealth, Warning, TEXT("equipitem: %s"), *Error);
+	}
+	else if (Body) Body->ServerEquipItem(FCEFormRef(Form), true);
+}
+
+void ACEPlayerController::animflavor(const FString& Keyword, const FString& Reference)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
+	if (!Data || !HasAuthority()) return;
+	const FFormKey Flavor = Keyword.Equals(TEXT("none"), ESearchCase::IgnoreCase) ? FFormKey()
+		: Keyword.Contains(TEXT(":")) ? CEData::ParseFormKey(Keyword) : Data->GetDatabase().FindByEditorId(CEData::MakeTag("KYWD"), Keyword);
+	ACECharacter* Body = Reference.IsEmpty() ? Cast<ACECharacter>(GetPawn()) : nullptr;
+	if (!Reference.IsEmpty())
+	{
+		const FFormKey Ref = CEData::ParseFormKey(Reference);
+		for (TActorIterator<ACECharacter> It(GetWorld()); It && !Body; ++It) if (It->GetScriptReference() == Ref) Body = *It;
+	}
+	if (!Body) { UE_LOG(LogCommonwealth, Warning, TEXT("animflavor: no character %s"), *Reference); return; }
+	Body->SetAnimFlavor(Flavor);
 }
 
 void ACEPlayerController::unequipitem(const FString& Item)

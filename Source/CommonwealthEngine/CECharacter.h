@@ -665,6 +665,8 @@ public:
 	bool GetNoBleedoutRecovery() const { return bNoBleedoutRecovery; }
 	/** Scripts' EnableAI(false): it stays put (no packages, no fighting) until switched on again; still animates. */
 	void SetScriptAI(bool bOn) { bScriptAIOff = !bOn; }
+	/** Actor.ChangeAnimFlavor: a keyword (AnimFlavorHoldingBaby) the race's subgraphs pick animations by; null clears. */
+	void SetAnimFlavor(const FFormKey& Flavor);
 	bool IsScriptAIOff() const { return bScriptAIOff; }
 	/** Scripts' SetLookAt: it looks at Who (a character, its eyes) or at Where; neither: back to its own choice. */
 	void SetScriptLookAt(AActor* Who, const FVector& Where) { ScriptLookAtActor = Who; ScriptLookAtPoint = Where; }
@@ -713,6 +715,10 @@ private:
 
 	UPROPERTY(ReplicatedUsing = OnRep_NoClip)
 	bool bNoClip = false;
+
+	/** The animation flavor scripts gave it (ChangeAnimFlavor), from the host's script state: one more actor keyword. */
+	UPROPERTY(ReplicatedUsing = OnRep_AnimFlavor)
+	FCEFormRef AnimFlavor;
 
 	/** Face expression scripts set (Mfg morphs, per id 0-100), from the host's script state. */
 	UPROPERTY(ReplicatedUsing = OnRep_FaceExpression)
@@ -1913,6 +1919,8 @@ private:
 
 	UFUNCTION()
 	void OnRep_NoClip() { ApplyNoClip(); }
+	UFUNCTION()
+	void OnRep_AnimFlavor() { if (Behavior.IsValid()) BuildBehavior(); }
 	UFUNCTION()
 	void OnRep_BoneAdjustments() { ApplyBoneAdjustments(); }
 	UFUNCTION()

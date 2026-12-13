@@ -255,6 +255,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ACECharacter, bNoClip);
+	DOREPLIFETIME(ACECharacter, AnimFlavor);
 	DOREPLIFETIME(ACECharacter, BoneAdjustments);
 	DOREPLIFETIME(ACECharacter, FaceExpression);
 	DOREPLIFETIME(ACECharacter, WeaponEdit);
@@ -957,6 +958,7 @@ void ACECharacter::InitAsNpc(const FFormKey& Base, const FFormKey& Reference)
 			FCEAppearance Look = Appearance;
 			if (Scripts->ApplyScriptLook(Reference, Look)) SetAppearance(Look);
 			if (const FFormKey Outfit = Scripts->ScriptOutfitOf(Reference); !Outfit.IsNull()) SetOutfit(Outfit);
+			AnimFlavor = FCEFormRef(Scripts->AnimFlavorOf(Reference));
 		}
 		FRecordData Record;
 		FNpcInfo Npc;
@@ -991,6 +993,15 @@ void ACECharacter::ResolveActorKeywords()
 		}
 	}
 	if (Appearance.bFemale) ActorKeywords.Add(TEXT("Female"));
+	if (!AnimFlavor.ToKey().IsNull()) ActorKeywords.Add(EditorIdOf(AnimFlavor.ToKey()));
+}
+
+void ACECharacter::SetAnimFlavor(const FFormKey& Flavor)
+{
+	if (!HasAuthority() || AnimFlavor.ToKey() == Flavor) return;
+	AnimFlavor = FCEFormRef(Flavor);
+	UE_LOG(LogCEWorld, Log, TEXT("%s: animation flavor %s"), *GetScriptReference().ToString(), Flavor.IsNull() ? TEXT("none") : *EditorIdOf(Flavor));
+	OnRep_AnimFlavor();
 }
 
 void ACECharacter::SetHeadHighlight(UMaterialInterface* Material)

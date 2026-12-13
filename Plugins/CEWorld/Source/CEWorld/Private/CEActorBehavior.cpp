@@ -139,7 +139,10 @@ bool CEWorld::ResolveBehavior(const FCEGameData& Data, const FCEAppearance& Appe
 		if (S.Role != Role || S.bFirstPerson != bFirstPerson || S.BehaviorGraph.IsEmpty()) continue;
 		if (!Has(S.ActorKeywords, ActorKeywords) || !Has(S.TargetKeywords, TargetKeywords)) continue;
 		const int32 Score = S.ActorKeywords.Num() + S.TargetKeywords.Num();
-		if (!Best || Score > Best->ActorKeywords.Num() + Best->TargetKeywords.Num()) Best = &S;
+		const int32 BestScore = Best ? Best->ActorKeywords.Num() + Best->TargetKeywords.Num() : -1;
+		// Movement types are listed general to specific ({Female}, an archetype and Female, then flavors such as
+		// AnimFlavorHoldingBaby and Female): of two as specific, the later one (the spouse carrying Shaun, MQ101).
+		if (!Best || Score > BestScore || (Score == BestScore && Role == FRaceSubgraph::ERole::MT)) Best = &S;
 	}
 	// A weapon none is made for (a mod's gun its race edits only gave third-person animations): the nearest, the one sharing
 	// the most of its keywords and missing the fewest (a pistol grip's arms, not fists).

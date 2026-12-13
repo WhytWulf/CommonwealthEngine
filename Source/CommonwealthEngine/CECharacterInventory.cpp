@@ -116,8 +116,9 @@ bool ACECharacter::EquipItem(const FFormKey& Item, FString* OutError)
 		UE_LOG(LogCEWorld, Log, TEXT("%s uses %s (%d effects)"), *GetScriptReference().ToString(), *Info.EditorId, Effects);
 		return true;
 	}
-	// A power armour frame is non-playable (never in the Pip-Boy) but worn while in one.
-	if (!Info.IsEquippable() || (Info.bNonPlayable && !CEWorld::IsPowerArmorFrame(*Data, Item))) return Fail(FString::Printf(TEXT("%s can't be equipped"), *Item.ToString()));
+	// Non-playable items (never in the Pip-Boy) are still worn when scripts, outfits or AI put them on: the spouse's
+	// bundled baby in the prologue (MQ101 stage 270), skins. Players asking (ServerEquipItem) are refused them.
+	if (!Info.IsEquippable()) return Fail(FString::Printf(TEXT("%s can't be equipped"), *Item.ToString()));
 	if (Info.Kind == EItemKind::Weapon)
 	{
 		EquippedWeapon = FCEFormRef(Item);
@@ -183,6 +184,14 @@ void ACECharacter::ServerEquipItem_Implementation(FCEFormRef Item, bool bEquip)
 {
 	if (bEquip)
 	{
+		// A player asking: not a non-playable item (a power armour frame is one, but worn while in one).
+		const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
+		FItemRecordInfo Info;
+		if (Data && CEWorld::ReadItem(*Data, Item.ToKey(), Info) && Info.bNonPlayable && !CEWorld::IsPowerArmorFrame(*Data, Item.ToKey()))
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Equip refused: %s can't be equipped"), *Item.ToKey().ToString());
+			return;
+		}
 		FString Error;
 		if (!EquipItem(Item.ToKey(), &Error)) UE_LOG(LogCEWorld, Log, TEXT("Equip refused: %s"), *Error);
 	}
