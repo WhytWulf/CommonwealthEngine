@@ -1044,7 +1044,16 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			ACECharacter* Body = Find(Reference);
 			if (!Body) return false;
-			Body->TeleportTo(CEWorld::ToUnrealPosition(To.Position), FRotator(0.0, CEWorld::ToUnrealYaw(To.Rotation.Z), 0.0));
+			// Game positions are the feet; the capsule's centre goes half its height above (at the feet it sinks into the
+			// ground and TeleportTo refuses: the Vault-Tec rep sent to the vault on the bridge, MQ101). A script's MoveTo
+			// always moves, as the game's does: when the spot is still blocked, there anyway.
+			const FVector Where = CEWorld::ToUnrealPosition(To.Position) + FVector(0, 0, Body->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+			const FRotator Facing(0.0, CEWorld::ToUnrealYaw(To.Rotation.Z), 0.0);
+			if (!Body->TeleportTo(Where, Facing))
+			{
+				Body->TeleportTo(Where, Facing, false, true);
+				UE_LOG(LogCommonwealth, Log, TEXT("MoveTo: %s to %s: the spot is blocked, moved anyway"), *Reference.ToString(), *Where.ToString());
+			}
 			return true;
 		};
 		Scripts->MoveToReference = [WeakMode](const FFormKey& Reference, const FFormKey& Target, const FPlacement& To)
