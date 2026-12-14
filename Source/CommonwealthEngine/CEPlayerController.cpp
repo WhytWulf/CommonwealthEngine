@@ -1780,6 +1780,12 @@ void ACEPlayerController::ClientForceFirstPerson_Implementation(bool bFirstPerso
 
 void ACEPlayerController::ShowSubtitle(const FString& Speaker, const FString& Text, float Seconds)
 {
+	// Lines with nothing to read (the player's breathing out of the cryopod is " "): no subtitle, as in the game.
+	if (Text.TrimStartAndEnd().IsEmpty())
+	{
+		HideSubtitle();
+		return;
+	}
 	UE_LOG(LogCommonwealth, Log, TEXT("Subtitle: %s%s%s"), *Speaker, Speaker.IsEmpty() ? TEXT("") : TEXT(": "), *Text);
 	if (Hud) Hud->ShowSubtitle(Speaker, Text, Seconds);
 }

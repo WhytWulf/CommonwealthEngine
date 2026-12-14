@@ -202,6 +202,7 @@ bool ACEPlayerController::ShowFloatingSubtitle(AActor* Speaker, const FString& N
 		// Under the HUD's own layer (5): it's in the world, the HUD over it.
 		Client->AddViewportWidgetContent(FloatingSubtitles.ToSharedRef(), 4);
 	}
+	if (Text.TrimStartAndEnd().IsEmpty()) return true; // nothing to read (breathing, a grunt): nothing shown
 	FloatingSubtitles->Add(Speaker, Name, Text, Seconds);
 	UE_LOG(LogCommonwealth, Log, TEXT("Floating subtitle: %s%s%s"), *Name, Name.IsEmpty() ? TEXT("") : TEXT(": "), *Text);
 	return true;
