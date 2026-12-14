@@ -435,6 +435,7 @@ void ACECharacter::SetUpActivity()
 		const FString& Name = B->Procedure;
 		bForceGreetOnArrival = false;
 		GuardPost.bActive = false;
+		EscortTarget.Reset();
 		// The package's preferred speed (0 walk, 1 jog, 2 run, 3 fast walk) for getting where it's going.
 		static constexpr float Paces[4] = { 0.28f, 0.65f, 1.f, 0.42f };
 		TravelPace = Paces[FMath::Min<int32>(P.Speed, 3)];
@@ -568,6 +569,19 @@ void ACECharacter::SetUpActivity()
 			else if (Target && Target->Type == FPackageTarget::ObjectId && !Target->Form.IsNull()) ActivityTargetBase = Target->Form;
 			else if (Location && Location->Type == FPackageLocation::Reference) ActivityTargets.Add(Location->Form);
 			// Otherwise: any free one of the kind within the location.
+		}
+		else if (Name == TEXT("Escort") && (Location || bFoundPlace))
+		{
+			// Leads whom it escorts (the player: the nearest one) to the package's place, stopping for them when they
+			// fall behind; done on arriving there (the vault doctor walking the family to the cryopods).
+			if (FVector::Dist2D(GetActorLocation(), ActivityCentre) <= FMath::Max(ActivityRadius, 150.0))
+			{
+				PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+				continue;
+			}
+			EscortTarget = FindForceGreetTarget(Target, P.OwnerQuest);
+			EscortWait = FMath::Clamp(double(Number({ TEXT("Escort Distance"), TEXT("Max Distance"), TEXT("Wait Distance") }, 350.f)) * CEWorld::UnitsToCm, 300.0, 1500.0);
+			Activity = EActivity::Travel;
 		}
 		else if (Name == TEXT("Follow") || Name == TEXT("Escort") || Name == TEXT("Accompany") || Name == TEXT("FollowTo"))
 		{
@@ -1254,4 +1268,14 @@ FString ACECharacter::DescribeAI() const
 		int32(Activity), int32(Sandbox), SandboxUntil - Now, SandboxPathIndex, SandboxPath.Num(), int32(FurnitureState), bScriptAIOff ? TEXT("off") : TEXT("on"),
 		ScenePackageCount, FVector::Dist2D(GetActorLocation(), ActivityCentre), ActivityRadius, GetCharacterMovement()->IsFalling() ? 1 : 0,
 		int32(GetCharacterMovement()->MovementMode.GetValue()), GetCharacterMovement()->IsComponentTickEnabled() ? 1 : 0, *GetCharacterMovement()->Velocity.ToCompactString(), *GetActorLocation().ToCompactString());
+}
+
+bool ACECharacter::EscortLagging() const
+{
+	if (!EscortTarget.IsValid() || EscortTarget.Get() == this) return false;
+	// Behind it and far off (one already nearer the place than it is isn't holding it up).
+	const double Apart = FVector::Dist2D(EscortTarget->GetActorLocation(), GetActorLocation());
+	const double TheyToGo = FVector::Dist2D(EscortTarget->GetActorLocation(), ActivityCentre);
+	const double ItToGo = FVector::Dist2D(GetActorLocation(), ActivityCentre);
+	return Apart > EscortWait && TheyToGo > ItToGo;
 }

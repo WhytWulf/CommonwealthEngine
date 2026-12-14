@@ -815,7 +815,14 @@ void UCEScriptSubsystem::RegisterGameNatives()
 	V.RegisterNative(TEXT("Actor"), TEXT("SnapIntoInteraction"), [this, Self](FNativeCall& C)
 	{
 		const FFormKey Target = FormOf(C.Args.Num() ? C.Args[0].Object : nullptr);
-		C.Result = SV::MakeBool(!Target.IsNull() && UseFurniture && UseFurniture(Self(C), Target));
+		const bool bIn = !Target.IsNull() && UseFurniture && UseFurniture(Self(C), Target);
+		if (!bIn && !Target.IsNull() && UseFurniture)
+		{
+			// Moved there by the script a moment ago (a cell still loading): in it once it and the furniture are there.
+			PendingSnaps.RemoveAll([&](const FPendingSnap& P) { return P.Actor == Self(C); });
+			PendingSnaps.Add({ Self(C), Target });
+		}
+		C.Result = SV::MakeBool(bIn);
 	});
 	V.RegisterNative(Ref, TEXT("BlockActivation"), [this, Self](FNativeCall& C)
 	{

@@ -1231,6 +1231,10 @@ private:
 	FWatchEnd WatchEndOf(const CEScript::FNativeCall& Call, int32 Index) const;
 	FFormKey WatchRef(const FWatchEnd& End) const;
 	TArray<FDistanceWatch> DistanceWatches;
+	/** SnapIntoInteraction calls whose actor or furniture wasn't there yet (both still loading where a script just
+	 *  moved them): tried again until they take, for a while. */
+	struct FPendingSnap { FFormKey Actor, Furniture; float SecondsLeft = 20.f; };
+	TArray<FPendingSnap> PendingSnaps;
 	float DistanceClock = 0.f;
 	/** RegisterForDetectionLOSGain / Lost and RegisterForDirectLOSGain / Lost: one-shot, sent (OnGainLOS, OnLostLOS)
 	 *  as soon as the viewer sees (or no longer sees) the target, at once if it already does. */

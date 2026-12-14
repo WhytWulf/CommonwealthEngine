@@ -1123,8 +1123,23 @@ TArray<FString> UCEScriptSubsystem::DescribeDistanceWatches()
 
 void UCEScriptSubsystem::TickMoreNatives(float DeltaTime)
 {
-	if ((DistanceClock += DeltaTime) < 0.25f || (DistanceWatches.IsEmpty() && LosWatches.IsEmpty())) return;
+	if ((DistanceClock += DeltaTime) < 0.25f || (DistanceWatches.IsEmpty() && LosWatches.IsEmpty() && PendingSnaps.IsEmpty())) return;
+	const float Step = DistanceClock;
 	DistanceClock = 0.f;
+	for (int32 i = PendingSnaps.Num() - 1; i >= 0; --i)
+	{
+		FPendingSnap& P = PendingSnaps[i];
+		if (UseFurniture && UseFurniture(P.Actor, P.Furniture))
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s snapped into %s (once both were there)"), *P.Actor.ToString(), *P.Furniture.ToString());
+			PendingSnaps.RemoveAt(i);
+		}
+		else if ((P.SecondsLeft -= Step) <= 0.f)
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Scripts: %s never got into %s (SnapIntoInteraction)"), *P.Actor.ToString(), *P.Furniture.ToString());
+			PendingSnaps.RemoveAt(i);
+		}
+	}
 	{
 		TArray<FLosWatch> Fire;
 		for (int32 i = LosWatches.Num() - 1; i >= 0; --i)

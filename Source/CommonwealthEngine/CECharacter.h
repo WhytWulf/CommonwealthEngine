@@ -1327,6 +1327,11 @@ private:
 	/** Follow: whom, and how near it keeps (cm). */
 	TWeakObjectPtr<ACECharacter> FollowTarget;
 	double FollowNear = 250.0;
+	/** Escort: whom it leads to its package's place, waiting for them whenever they fall further behind than this (cm). */
+	TWeakObjectPtr<ACECharacter> EscortTarget;
+	double EscortWait = 500.0;
+	/** Whether the escorted one is too far behind to lead on (stand and wait for them). */
+	bool EscortLagging() const;
 	FVector ActivityCentre = FVector::ZeroVector;
 	double ActivityRadius = 0.0;
 	bool bAllowSitting = true, bAllowIdleMarkers = true, bAllowBeds = false;
@@ -1370,6 +1375,8 @@ public:
 	 * their line (to the side it's already on) and lets them by. False if it's busy (walking, seated, the player).
 	 */
 	bool RequestStepAside(const FVector& Walker, const FVector& Direction);
+	/** Multi-actor furniture with a synced animation: everyone in it starts it once all its places are filled. */
+	void StartFurnitureSyncIdle();
 private:
 
 	/** NPCs: the actor base (NPC_ or LVLN) and placed reference; null for players. */
@@ -1392,6 +1399,10 @@ private:
 	FCEFormRef FurnitureBase;
 	UPROPERTY(ReplicatedUsing = OnRep_Furniture)
 	FTransform FurnitureMarker;
+	/** Which of the furniture's markers that is (its keyword picks the animations: the Kellogg scene's pod has one
+	 *  place for the spouse, one for Kellogg, one for the Institute agent). */
+	UPROPERTY(ReplicatedUsing = OnRep_Furniture)
+	uint8 FurnitureMarkerIndex = 0;
 	UPROPERTY(ReplicatedUsing = OnRep_Furniture)
 	uint8 FurnitureSerial = 0;
 	UPROPERTY(Replicated)

@@ -300,6 +300,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, NpcLevel);
 	DOREPLIFETIME(ACECharacter, ActorReference);
 	DOREPLIFETIME(ACECharacter, FurnitureMarker);
+	DOREPLIFETIME(ACECharacter, FurnitureMarkerIndex);
 	DOREPLIFETIME(ACECharacter, FurnitureSerial);
 	DOREPLIFETIME(ACECharacter, FurnitureInUse);
 	DOREPLIFETIME_CONDITION(ACECharacter, CorpsePose, COND_InitialOnly);
@@ -1714,6 +1715,7 @@ void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Referenc
 	if (!IdleEditorId.IsEmpty()) IdleEditorId.Reset();
 	FurnitureBase = FCEFormRef(Base);
 	FurnitureMarker = BestMarker;
+	FurnitureMarkerIndex = uint8(FMath::Clamp(Best, 0, 255));
 	++FurnitureSerial;
 	bFurnitureDirty = true; // the server's own copy; clients get it through OnRep_Furniture
 	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->NotifyFurniture(GetScriptReference(), FurnitureReference, true);
@@ -1780,6 +1782,12 @@ void ACECharacter::StartFurniture()
 	{
 		FRecordData Keyword;
 		if (Data->GetDatabase().Read(Key, Keyword, Error)) Keywords.Add(Keyword.GetString(CEData::MakeTag("EDID")));
+	}
+	// The marker's own keyword too (which place it is: a chair's side, a scene pod's Kellogg or agent place).
+	if (Furniture.Markers.IsValidIndex(FurnitureMarkerIndex) && !Furniture.Markers[FurnitureMarkerIndex].Keyword.IsNull())
+	{
+		FRecordData Keyword;
+		if (Data->GetDatabase().Read(Furniture.Markers[FurnitureMarkerIndex].Keyword, Keyword, Error)) Keywords.AddUnique(Keyword.GetString(CEData::MakeTag("EDID")));
 	}
 	const TArray<FString>& Actor = ActorKeywords;
 	FCEActorBehavior Setup;
@@ -1905,8 +1913,44 @@ void ACECharacter::UpdateFurniture(const FCEBehaviorPose& Pose, float DeltaSecon
 		Behavior->SendEvent(TEXT("sitStop"));
 		MirrorToFurniture(TEXT("sitStop"));
 		FurnitureState = EFurnitureState::Seated;
+		StartFurnitureSyncIdle();
 	}
 	else EndFurniture();
+}
+
+void ACECharacter::StartFurnitureSyncIdle()
+{
+	// Furniture for several with an animation they play together (the Kellogg scene's cryopod: the spouse, Kellogg and
+	// the Institute agent each have a syncidle): once every place is filled and everyone has sat down, all of them
+	// start it at once (the furniture graph's syncIdleStart). What they raise along it drives the scene.
+	if (!HasAuthority() || FurnitureReference.IsNull()) return;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	FRecordData Record;
+	FFurnitureInfo Furniture;
+	if (!Data || !Data->GetDatabase().Read(FurnitureBase.ToKey(), Record, Error) || !CEData::DecodeFurniture(Record, Furniture)) return;
+	int32 Places = 0;
+	for (int32 i = 0; i < Furniture.Markers.Num(); ++i) Places += Furniture.IsMarkerActive(i) ? 1 : 0;
+	if (Places < 2) return;
+	TArray<ACECharacter*> Users;
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		if (It->FurnitureReference != FurnitureReference || It->FurnitureBase.ToKey().IsNull()) continue;
+		if (It->FurnitureState != EFurnitureState::Seated) return; // someone still getting in
+		Users.Add(*It);
+	}
+	if (Users.Num() < Places) return;
+	const FDataVfs& Vfs = Data->GetVfs();
+	for (ACECharacter* User : Users)
+	{
+		bool bSync = false;
+		for (const FString& Folder : User->FurnitureFolders) bSync |= Vfs.FindPaths(Folder, TEXT("/syncidle.hkx")).Num() > 0;
+		if (!bSync) return; // not furniture that plays together
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Furniture %s (%s): all %d places filled; they start their synced idle"), *Furniture.EditorId, *FurnitureReference.ToString(), Users.Num());
+	for (ACECharacter* User : Users) User->PlayGraphEvent(FName(TEXT("syncIdleStart")));
+	MirrorToFurniture(TEXT("syncIdleStart"));
 }
 
 FVector ACECharacter::StandUpSpot(bool bAside) const
@@ -4846,7 +4890,9 @@ bool ACECharacter::PickSandboxTarget()
 		const int32 Index = SandboxRandom.RandRange(0, Candidates.Num() - 1);
 		const ACECellActor::FUsable Usable = Candidates[Index];
 		Candidates.RemoveAtSwap(Index);
-		if (Taken.Contains(Usable.Reference)) { ++NumTaken; continue; }
+		// (A package naming this very piece: it's meant for them, a place each on furniture made for several, the
+		// Kellogg scene's pod for the spouse, Kellogg and the scientist.)
+		if (Taken.Contains(Usable.Reference) && !ActivityTargets.Contains(Usable.Reference)) { ++NumTaken; continue; }
 		if (const double* Until = SandboxUnreachable.Find(Usable.Reference); Until && Now < *Until) { ++NumUnreachable; continue; }
 		FVector Feet;
 		float Yaw = 0.f;
@@ -5078,6 +5124,16 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			// Left far behind: run; a way off: jog; close: walk.
 			TravelPace = Apart > 900.0 ? 1.f : Apart > 500.0 ? 0.65f : 0.32f;
 		}
+		if (Activity == EActivity::Travel && EscortLagging())
+		{
+			// Leading someone who has fallen behind: wait here for them, facing them.
+			const FVector ToThem = EscortTarget->GetActorLocation() - GetActorLocation();
+			SetActorRotation(FRotator(0.0, ToThem.Rotation().Yaw, 0.0));
+			if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: waits for %s (%.0f cm behind, waits beyond %.0f)"), *ActorReference.ToKey().ToString(),
+				*EscortTarget->GetName(), FVector::Dist2D(EscortTarget->GetActorLocation(), GetActorLocation()), EscortWait);
+			Done(0.4f, 0.8f);
+			return;
+		}
 		if (Activity == EActivity::Travel || Activity == EActivity::Follow)
 		{
 			// To the package's place: a route there, then on with the package when it arrives.
@@ -5245,6 +5301,18 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 					if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: blocked on its way, steps round"), *ActorReference.ToKey().ToString());
 					return;
 				}
+				if (SandboxType == CEData::MakeTag("FURN") && ActivityTargets.Contains(SandboxTarget)
+					&& FVector::Dist2D(GetActorLocation(), SandboxStand) <= 300.0)
+				{
+					// The very furniture its package names, held off the last steps by the thing itself (a scene's
+					// cryopod and its glass): into it from here, as the game slides actors on.
+					if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Sandbox %s: blocked %.0f cm short of %s; gets in from here"), *ActorReference.ToKey().ToString(),
+						FVector::Dist2D(GetActorLocation(), SandboxStand), *SandboxTarget.ToString());
+					Sandbox = ESandbox::Using;
+					UseFurniture(SandboxBase, SandboxTransform, SandboxTarget);
+					SandboxUntil = bActivityStays ? Now + 1e9 : Now + SandboxRandom.FRandRange(20.f, 60.f);
+					return;
+				}
 				if (bLog)
 				{
 					// What's in the way: a short sweep ahead.
@@ -5330,6 +5398,13 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 			if (bLastLeg && Distance < 60.0) Pace = 0.18f;
 			else if (bLastLeg && bGoing && Distance < 200.0) Pace = FMath::Min(Pace, 0.4f);
 			AddMovementInput(Dir, PaceInput(Pace));
+			if (Activity == EActivity::Travel && EscortLagging())
+			{
+				// Whom it leads fell behind: stop and wait for them.
+				Sandbox = ESandbox::Waiting;
+				SandboxUntil = Now;
+				return;
+			}
 			if (Activity == EActivity::Follow && FollowTarget.IsValid())
 			{
 				// Whom it follows moved on: after them, from here.
@@ -5371,7 +5446,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 		Sandbox = ESandbox::Using;
 		if (SandboxType == CEData::MakeTag("FURN"))
 		{
-			UseFurniture(SandboxBase, SandboxTransform);
+			UseFurniture(SandboxBase, SandboxTransform, SandboxTarget);
 			// A package's sit or sleep holds it there until the package changes; sandboxing, a while.
 			SandboxUntil = bActivityStays ? Now + 1e9 : Now + SandboxRandom.FRandRange(20.f, 60.f);
 		}
