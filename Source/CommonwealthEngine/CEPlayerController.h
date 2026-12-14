@@ -931,6 +931,9 @@ public:
 	/** Debug: where the player (or a reference) is as scripts see it: cell, worldspace, location chain. */
 	UFUNCTION(Exec)
 	void whereami(const FString& Reference = TEXT(""));
+	/** Lists the scripts' distance watches and how far apart their references are now. */
+	UFUNCTION(Exec)
+	void watches();
 
 	/** Debug: which archive or loose file provides a data path (e.g. textures/landscape/grass/x_d.dds), and a texture's format. */
 	UFUNCTION(Exec)

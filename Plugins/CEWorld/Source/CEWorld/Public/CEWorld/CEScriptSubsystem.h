@@ -907,6 +907,8 @@ public:
 	FFormKey CurrentCellOf(const FFormKey& Reference);
 	/** Debug: a reference's cell, worldspace and location chain as scripts see them (GetParentCell, GetCurrentLocation). */
 	FString DescribeWhere(const FFormKey& Reference);
+	// The scripts' distance watches, each with how far apart its two references are now (debugging).
+	TArray<FString> DescribeDistanceWatches();
 	/**
 	 * What scripts changed on an NPC's look and clothes that its records don't have (ChangeHeadPart, SetOutfit), for the
 	 * game module to apply when the character loads. ApplyScriptLook: true if it changed Look. ScriptOutfitOf: null if none.
@@ -1218,7 +1220,16 @@ private:
 	TMap<FName, TArray<TWeakPtr<CEScript::FScriptInstance>>> GameEventListeners;
 	void SendGameEvent(FName Registration, FName Event, const TArray<CEScript::FScriptValue>& Args);
 	/** RegisterForDistanceLessThanEvent / GreaterThan: one-shot, checked a few times a second. */
-	struct FDistanceWatch { TWeakPtr<CEScript::FScriptInstance> Listener; FFormKey A, B; float Distance = 0.f; bool bLess = true; };
+	// One end of a distance watch: a reference, or a reference alias (Papyrus takes either; the alias is looked up at
+	// each check and handed back as itself in the event).
+	struct FWatchEnd
+	{
+		FFormKey Ref, Quest; int32 Alias = INDEX_NONE; CEScript::FScriptValue Value;
+		bool operator==(const FWatchEnd& O) const { return Ref == O.Ref && Quest == O.Quest && Alias == O.Alias; }
+	};
+	struct FDistanceWatch { TWeakPtr<CEScript::FScriptInstance> Listener; FWatchEnd A, B; float Distance = 0.f; bool bLess = true; };
+	FWatchEnd WatchEndOf(const CEScript::FNativeCall& Call, int32 Index) const;
+	FFormKey WatchRef(const FWatchEnd& End) const;
 	TArray<FDistanceWatch> DistanceWatches;
 	float DistanceClock = 0.f;
 	/** RegisterForDetectionLOSGain / Lost and RegisterForDirectLOSGain / Lost: one-shot, sent (OnGainLOS, OnLostLOS)

@@ -2119,6 +2119,24 @@ void ACEGameMode::TickScript()
 	APlayerController* Controller = GetWorld()->GetFirstPlayerController();
 	while (Script.Num() > 0 && Controller && ScriptClock >= Script[0].Key)
 	{
+		// "waitstage <quest> <stage>": holds the rest until the quest has done that stage (or 10 minutes have passed),
+		// then runs it at the same spacing from then on (test runs whose loading and frame rates vary).
+		if (Script[0].Value.StartsWith(TEXT("waitstage ")))
+		{
+			TArray<FString> Parts;
+			Script[0].Value.ParseIntoArrayWS(Parts);
+			UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			const FFormKey Quest = Scripts && Parts.Num() >= 3 ? Scripts->FindQuest(Parts[1]) : FFormKey();
+			const bool bDone = !Scripts || !Scripts->GetQuests() || Quest.IsNull() || Scripts->GetQuests()->IsStageDone(Quest, FCString::Atoi(*Parts[2]))
+				|| ScriptClock - Script[0].Key > 600.0;
+			if (!bDone) break;
+			const double Late = ScriptClock - Script[0].Key;
+			UE_LOG(LogCommonwealth, Log, TEXT("Script: %s (after %.1f s)"), *Script[0].Value, Late);
+			Script.RemoveAt(0);
+			for (TPair<double, FString>& Step : Script) Step.Key += Late;
+			Remaining = Script;
+			continue;
+		}
 		UE_LOG(LogCommonwealth, Log, TEXT("Script: %s"), *Script[0].Value);
 		const FString Command = Script[0].Value;
 		Script.RemoveAt(0);

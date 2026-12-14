@@ -1250,7 +1250,7 @@ void ACECharacter::ContinuePatrol()
 FString ACECharacter::DescribeAI() const
 {
 	const double Now = GetWorld()->GetTimeSeconds();
-	return FString::Printf(TEXT("activity %d, sandbox %d (next in %.1f s, path %d/%d), furniture %d, script AI %s, scene packages %d, centre %.0f cm away (radius %.0f), falling %d (movement mode %d, ticking %d), velocity %s, at %s"),
+	return FString::Printf(TEXT("package %s, ") , *GetCurrentPackageForm().ToString()) + FString::Printf(TEXT("activity %d, sandbox %d (next in %.1f s, path %d/%d), furniture %d, script AI %s, scene packages %d, centre %.0f cm away (radius %.0f), falling %d (movement mode %d, ticking %d), velocity %s, at %s"),
 		int32(Activity), int32(Sandbox), SandboxUntil - Now, SandboxPathIndex, SandboxPath.Num(), int32(FurnitureState), bScriptAIOff ? TEXT("off") : TEXT("on"),
 		ScenePackageCount, FVector::Dist2D(GetActorLocation(), ActivityCentre), ActivityRadius, GetCharacterMovement()->IsFalling() ? 1 : 0,
 		int32(GetCharacterMovement()->MovementMode.GetValue()), GetCharacterMovement()->IsComponentTickEnabled() ? 1 : 0, *GetCharacterMovement()->Velocity.ToCompactString(), *GetActorLocation().ToCompactString());

@@ -828,7 +828,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		V.RegisterNative(Script, bLess ? TEXT("RegisterForDistanceLessThanEvent") : TEXT("RegisterForDistanceGreaterThanEvent"), [this, Float, bLess](FNativeCall& C)
 		{
 			if (!C.Self) return;
-			const FFormKey A = ArgForm(C, 0), B = ArgForm(C, 1);
+			const FWatchEnd A = WatchEndOf(C, 0), B = WatchEndOf(C, 1);
 			DistanceWatches.RemoveAll([&](const FDistanceWatch& W) { return W.Listener.Pin() == C.Self && W.A == A && W.B == B; });
 			DistanceWatches.Add({ C.Self, A, B, Float(C, 2, 0.f), bLess });
 		});
@@ -858,7 +858,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	V.RegisterNative(TEXT("ObjectReference"), TEXT("HasDirectLOS"), [this](FNativeCall& C) { C.Result = SV::MakeBool(HasLineOfSight(FormOf(C.Self), ArgForm(C, 0), false)); });
 	V.RegisterNative(Script, TEXT("UnregisterForDistanceEvents"), [this](FNativeCall& C)
 	{
-		const FFormKey A = ArgForm(C, 0), B = ArgForm(C, 1);
+		const FWatchEnd A = WatchEndOf(C, 0), B = WatchEndOf(C, 1);
 		DistanceWatches.RemoveAll([&](const FDistanceWatch& W) { return W.Listener.Pin() == C.Self && ((W.A == A && W.B == B) || (W.A == B && W.B == A)); });
 	});
 
@@ -1088,6 +1088,39 @@ bool UCEScriptSubsystem::HasLineOfSight(const FFormKey& Viewer, const FFormKey& 
 	return !Viewer.IsNull() && !Target.IsNull() && ActorQuery && ActorQuery(Viewer, bDetection ? TEXT("DetectionLOS") : TEXT("DirectLOS"), Target);
 }
 
+UCEScriptSubsystem::FWatchEnd UCEScriptSubsystem::WatchEndOf(const FNativeCall& Call, int32 Index) const
+{
+	FWatchEnd End;
+	if (!Call.Args.IsValidIndex(Index)) return End;
+	End.Value = Call.Args[Index];
+	const TPair<FFormKey, int32> Alias = AliasOf(End.Value.Object);
+	if (!Alias.Key.IsNull() && Alias.Value != INDEX_NONE) { End.Quest = Alias.Key; End.Alias = Alias.Value; }
+	else End.Ref = ArgForm(Call, Index);
+	return End;
+}
+
+FFormKey UCEScriptSubsystem::WatchRef(const FWatchEnd& End) const
+{
+	return End.Alias != INDEX_NONE ? GetAliasReference(End.Quest, End.Alias) : End.Ref;
+}
+
+TArray<FString> UCEScriptSubsystem::DescribeDistanceWatches()
+{
+	TArray<FString> Out;
+	for (const FDistanceWatch& W : DistanceWatches)
+	{
+		FPlacement PA, PB;
+		const FFormKey RA = WatchRef(W.A), RB = WatchRef(W.B);
+		const bool bA = LocateReference(RA, PA), bB = LocateReference(RB, PB);
+		const TSharedPtr<FScriptInstance> L = W.Listener.Pin();
+		Out.Add(FString::Printf(TEXT("%s%s %s %s%s %.0f: %s%s%s (%s)"), *RA.ToString(), W.A.Alias != INDEX_NONE ? *FString::Printf(TEXT(" [alias %d]"), W.A.Alias) : TEXT(""),
+			W.bLess ? TEXT("<") : TEXT(">"), *RB.ToString(), W.B.Alias != INDEX_NONE ? *FString::Printf(TEXT(" [alias %d]"), W.B.Alias) : TEXT(""), W.Distance,
+			bA && bB ? *FString::Printf(TEXT("now %.0f"), FVector3f::Dist(PA.Position, PB.Position)) : TEXT(""), bA ? TEXT("") : TEXT(" first not placed"), bB ? TEXT("") : TEXT(" second not placed"),
+			L && L->Class ? *L->Class->Name.ToString() : TEXT("gone")));
+	}
+	return Out;
+}
+
 void UCEScriptSubsystem::TickMoreNatives(float DeltaTime)
 {
 	if ((DistanceClock += DeltaTime) < 0.25f || (DistanceWatches.IsEmpty() && LosWatches.IsEmpty())) return;
@@ -1117,7 +1150,7 @@ void UCEScriptSubsystem::TickMoreNatives(float DeltaTime)
 		const FDistanceWatch& W = DistanceWatches[i];
 		if (!W.Listener.IsValid()) { DistanceWatches.RemoveAt(i); continue; }
 		FPlacement PA, PB;
-		if (!LocateReference(W.A, PA) || !LocateReference(W.B, PB)) continue;
+		if (!LocateReference(WatchRef(W.A), PA) || !LocateReference(WatchRef(W.B), PB)) continue;
 		const float D = FVector3f::Dist(PA.Position, PB.Position);
 		if (W.bLess ? D >= W.Distance : D <= W.Distance) continue;
 		Fire.Add(W);
@@ -1126,12 +1159,14 @@ void UCEScriptSubsystem::TickMoreNatives(float DeltaTime)
 	for (const FDistanceWatch& W : Fire)
 	{
 		FPlacement PA, PB;
-		LocateReference(W.A, PA);
-		LocateReference(W.B, PB);
+		LocateReference(WatchRef(W.A), PA);
+		LocateReference(WatchRef(W.B), PB);
 		if (const TSharedPtr<FScriptInstance> L = W.Listener.Pin())
 		{
+			// Each end as the script gave it (an alias stays an alias: handlers compare akObj1 with what they registered).
+			auto EndValue = [this](const FWatchEnd& E) { return E.Alias != INDEX_NONE ? E.Value : FormValue(E.Ref, TEXT("ObjectReference")); };
 			VM->Call(L, W.bLess ? TEXT("OnDistanceLessThan") : TEXT("OnDistanceGreaterThan"),
-				{ FormValue(W.A, TEXT("ObjectReference")), FormValue(W.B, TEXT("ObjectReference")), SV::MakeFloat(FVector3f::Dist(PA.Position, PB.Position)) });
+				{ EndValue(W.A), EndValue(W.B), SV::MakeFloat(FVector3f::Dist(PA.Position, PB.Position)) });
 		}
 	}
 }

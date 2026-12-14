@@ -820,6 +820,15 @@ void ACEPlayerController::getstage(const FString& Quest)
 		Q.IsCompleted(Key) ? TEXT(", completed") : TEXT(""), Q.IsFailed(Key) ? TEXT(", failed") : TEXT(""));
 }
 
+void ACEPlayerController::watches()
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	const TArray<FString> Lines = Scripts->DescribeDistanceWatches();
+	UE_LOG(LogCommonwealth, Log, TEXT("watches: %d distance watches"), Lines.Num());
+	for (const FString& Line : Lines) UE_LOG(LogCommonwealth, Log, TEXT("watches: %s"), *Line);
+}
+
 void ACEPlayerController::whereami(const FString& Reference)
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
@@ -3031,7 +3040,8 @@ static ACECharacter* FindCharacterNamed(ACEPlayerController& PC, const FString& 
 		{
 			if (!It->IsNpc() || !Data) continue;
 			// Its reference's form id (hex) names it exactly.
-			if (FCString::Strtoui64(*Who, nullptr, 16) == It->GetScriptReference().LocalId && !It->GetScriptReference().IsNull()) return *It;
+			if (!It->GetScriptReference().IsNull() && (Who.Contains(TEXT(":")) ? CEData::ParseFormKey(Who) == It->GetScriptReference()
+				: FCString::Strtoui64(*Who, nullptr, 16) == It->GetScriptReference().LocalId)) return *It;
 			FRecordData R;
 			if (!Data->GetDatabase().Read(It->GetActorBase(), R, Error) || !R.GetString(CEData::MakeTag("EDID")).Contains(Who)) continue;
 			const double D = PC.GetPawn() ? FVector::Dist(It->GetActorLocation(), PC.GetPawn()->GetActorLocation()) : 0.0;
