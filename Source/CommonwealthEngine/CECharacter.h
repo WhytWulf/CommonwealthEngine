@@ -2059,6 +2059,8 @@ private:
 public:
 	/** Wearing a power armour frame (the body stands in it). */
 	bool IsInPowerArmor() const;
+	/** An NPC whose record has its own power armour frame (PFRN) starts in it (once). */
+	void GetIntoOwnPowerArmor(const class FCEGameData& Data);
 	/** A worn power armour piece: its slots (BOD2) and whole health (DATA). */
 	struct FPowerArmorPiece { FFormKey Item; uint32 Slots = 0; float MaxHealth = 0.f; };
 	TArray<FPowerArmorPiece> WornPowerArmorPieces() const;

@@ -800,10 +800,13 @@ void UCEScriptSubsystem::SwitchPowerArmor(const FFormKey& Me, const FFormKey& Fr
 		if (ChangeCharacterInventory && ChangeCharacterInventory(Holder, Item, Count)) return;
 		ChangeReferenceItem(Holder, Item, Count);
 	};
-	TMap<FFormKey, FFormKey>& InArmor = State->RefForms.FindOrAdd(FName(TEXT("PowerArmor")));
-	TMap<FFormKey, FFormKey>& FrameArmor = State->RefForms.FindOrAdd(FName(TEXT("PowerArmorFrameArmor")));
+	// (All three made first: adding one can move the others, so the references are taken after.)
+	const FName WornName(*FString::Printf(TEXT("PowerArmorWorn %s"), *Me.ToString()));
+	for (const FName& Name : { FName(TEXT("PowerArmor")), FName(TEXT("PowerArmorFrameArmor")), WornName }) State->RefForms.FindOrAdd(Name);
+	TMap<FFormKey, FFormKey>& InArmor = State->RefForms.FindChecked(FName(TEXT("PowerArmor")));
+	TMap<FFormKey, FFormKey>& FrameArmor = State->RefForms.FindChecked(FName(TEXT("PowerArmorFrameArmor")));
 	// The pieces it wears from a frame: piece -> frame (one of each).
-	TMap<FFormKey, FFormKey>& Worn = State->RefForms.FindOrAdd(FName(*FString::Printf(TEXT("PowerArmorWorn %s"), *Me.ToString())));
+	TMap<FFormKey, FFormKey>& Worn = State->RefForms.FindChecked(WornName);
 	if (const FFormKey Old = InArmor.FindRef(Me); !Old.IsNull())
 	{
 		if (Old == Frame) return;
@@ -859,6 +862,18 @@ void UCEScriptSubsystem::SwitchPowerArmor(const FFormKey& Me, const FFormKey& Fr
 	SetEnabled(Frame, false);
 	InArmor.Add(Me, Frame);
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s into power armor %s (%d pieces, frame armour %s)"), *Me.ToString(), *Frame.ToString(), Pieces.Num(), *FrameArmor.FindRef(Me).ToString());
+}
+
+void UCEScriptSubsystem::GiveOwnPowerArmor(const FFormKey& Me, const FFormKey& FrameBase)
+{
+	if (!State || Me.IsNull() || FrameBase.IsNull()) return;
+	const FName GivenName(TEXT("PowerArmorGiven"));
+	if (const TMap<FFormKey, FFormKey>* Given = State->RefForms.Find(GivenName); Given && Given->Contains(Me)) return;
+	if (!PowerArmorOf(Me).IsNull()) return;
+	const FFormKey Frame = CreateReference(FrameBase, Me);
+	if (Frame.IsNull()) return;
+	State->RefForms.FindOrAdd(GivenName).Add(Me, Frame);
+	SwitchPowerArmor(Me, Frame);
 }
 
 float UCEScriptSubsystem::GetPowerArmorPieceHealth(const FFormKey& Holder, const FFormKey& Piece, float Max) const

@@ -3,6 +3,7 @@
 
 #include "CEUI/SwfInstance.h"
 #include "CEUI/SwfLibrary.h"
+#include "Tasks/Task.h"
 #include "UObject/GCObject.h"
 #include "Widgets/SLeafWidget.h"
 
@@ -28,8 +29,11 @@ namespace CEUI
 			FVector2f Size = FVector2f::ZeroVector;
 			uint64 LastFrame = 0;
 		};
-		/** A shape for a linear transform to pixels (null when it draws nothing). */
-		const FEntry* GetShape(const FSwfMovie& Movie, const FSwfShape& Shape, const FSwfMatrix& ToPixels);
+		/**
+		 * A shape for a linear transform to pixels (null when it draws nothing). Big ones are rasterized off the game
+		 * thread: until theirs is ready, the shape at the scale last drawn stands in (or nothing, the first time).
+		 */
+		const FEntry* GetShape(const TSharedPtr<const FSwfMovie>& Movie, const FSwfShape& Shape, const FSwfMatrix& ToPixels);
 		/** A glyph at a pixel em size. */
 		const FEntry* GetGlyph(const FSwfFont& Font, int32 Glyph, float PixelEm);
 		/** Lets go of what wasn't drawn in the last few hundred frames. */
@@ -41,7 +45,16 @@ namespace CEUI
 
 	private:
 		const FEntry* Make(uint64 Hash, const FSwfMovie* Movie, const FSwfShape& Shape, const FSwfMatrix& Raster, bool bGlyph);
+		const FEntry* AddEntry(uint64 Hash, const struct FSwfImage& Image, const FSwfMatrix& Raster);
 
+		struct FPending
+		{
+			UE::Tasks::TTask<TSharedPtr<struct FSwfImage>> Task;
+			FSwfMatrix Raster;
+		};
+		TMap<uint64, FPending> Pending;
+		/** Shape (and generation) -> the entry last drawn for it, to stand in while another scale is being made. */
+		TMap<uint64, uint64> LastForShape;
 		TMap<uint64, FEntry> Entries;
 		TSet<uint64> Empty;
 		uint64 FrameCounter = 1;
@@ -88,7 +101,7 @@ namespace CEUI
 	private:
 		struct FPaintContext;
 		void PaintNode(FPaintContext& Context, const FSwfNode& Node, const FSwfMatrix& Parent, const FSwfColorTransform& ParentColor) const;
-		void PaintShape(FPaintContext& Context, const FSwfMovie& Movie, const FSwfShape& Shape, const FSwfMatrix& M, const FSwfColorTransform& Cx) const;
+		void PaintShape(FPaintContext& Context, const TSharedPtr<const FSwfMovie>& Movie, const FSwfShape& Shape, const FSwfMatrix& M, const FSwfColorTransform& Cx) const;
 		void PaintEditText(FPaintContext& Context, const FSwfNode& Node, const FSwfMatrix& M, const FSwfColorTransform& Cx) const;
 		void PaintStaticText(FPaintContext& Context, const FSwfMovie& Movie, const FSwfStaticText& Text, const FSwfMatrix& M, const FSwfColorTransform& Cx) const;
 		void PaintGlyph(FPaintContext& Context, const FSwfFont& Font, int32 Glyph, const FSwfMatrix& GlyphToStage, const FLinearColor& Color) const;

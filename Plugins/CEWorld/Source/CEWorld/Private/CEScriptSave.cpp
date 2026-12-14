@@ -13,7 +13,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 20;
+	constexpr uint32 SubsystemVersion = 21;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -147,6 +147,30 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	Ar << S.DroppedCounts;
 	Ar << S.InfosSaid << S.StoryNodeRun << S.StoryQuestRun;
 	Ar << S.PlacedIn;
+	// Distance and line-of-sight registrations (the vault lift waits on its riders' distance events across a save).
+	int32 NumDistance = 0;
+	for (const FDistanceWatch& D : DistanceWatches) NumDistance += D.Listener.IsValid() ? 1 : 0;
+	Ar << NumDistance;
+	for (FDistanceWatch& D : DistanceWatches)
+	{
+		if (!D.Listener.IsValid()) continue;
+		W.WriteInstance(D.Listener.Pin());
+		for (FWatchEnd* End : { &D.A, &D.B })
+		{
+			Ar << End->Ref << End->Quest << End->Alias;
+			W.WriteValue(End->Value);
+		}
+		Ar << D.Distance << D.bLess;
+	}
+	int32 NumLos = 0;
+	for (const FLosWatch& L : LosWatches) NumLos += L.Listener.IsValid() ? 1 : 0;
+	Ar << NumLos;
+	for (FLosWatch& L : LosWatches)
+	{
+		if (!L.Listener.IsValid()) continue;
+		W.WriteInstance(L.Listener.Pin());
+		Ar << L.Viewer << L.Target << L.bGain << L.bDetection;
+	}
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -329,7 +353,35 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	if (Version >= 16) Ar << S.DroppedCounts;
 	if (Version >= 19) Ar << S.InfosSaid << S.StoryNodeRun << S.StoryQuestRun;
 	if (Version >= 20) Ar << S.PlacedIn;
-	else if (State->Data)
+	DistanceWatches.Reset();
+	LosWatches.Reset();
+	if (Version >= 21)
+	{
+		int32 NumDistance = 0;
+		Ar << NumDistance;
+		for (int32 i = 0; i < NumDistance && !Ar.IsError(); ++i)
+		{
+			FDistanceWatch D;
+			D.Listener = R.ReadInstance();
+			for (FWatchEnd* End : { &D.A, &D.B })
+			{
+				Ar << End->Ref << End->Quest << End->Alias;
+				End->Value = R.ReadValue();
+			}
+			Ar << D.Distance << D.bLess;
+			if (D.Listener.IsValid()) DistanceWatches.Add(MoveTemp(D));
+		}
+		int32 NumLos = 0;
+		Ar << NumLos;
+		for (int32 i = 0; i < NumLos && !Ar.IsError(); ++i)
+		{
+			FLosWatch L;
+			L.Listener = R.ReadInstance();
+			Ar << L.Viewer << L.Target << L.bGain << L.bDetection;
+			if (L.Listener.IsValid()) LosWatches.Add(MoveTemp(L));
+		}
+	}
+	if (Version < 20 && State->Data)
 	{
 		// Older saves kept leveled list additions with the form lists', without level or count.
 		for (auto It = S.ListAdded.CreateIterator(); It; ++It)

@@ -41,6 +41,27 @@ namespace
 	}
 }
 
+void ACECharacter::GetIntoOwnPowerArmor(const FCEGameData& Data)
+{
+	// An NPC with a power armour frame of its own (PFRN: the prologue's soldiers at the vault gate, Brotherhood knights)
+	// starts in it: a frame made from it (its pieces rolled from the frame's contents) and stepped into, once (the
+	// scripts' state keeps that, and whether it later got out).
+	if (!HasAuthority() || !IsNpc() || bDead) return;
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	const FFormKey Self = GetScriptReference();
+	if (!Scripts || Self.IsNull()) return;
+	const FFormKey Npc = CEWorld::ResolveNpc(Data, ActorBase.ToKey(), FNpcInfo::UseInventory, GetTypeHash(ActorReference.ToKey()), GetListLevel());
+	FRecordData Record;
+	FString Error;
+	FFormKey Frame;
+	for (const FFormKey& Form : { Npc, ActorBase.ToKey() })
+	{
+		if (Frame.IsNull() && !Form.IsNull() && Data.GetDatabase().Read(Form, Record, Error)) Frame = Record.GetFormKey(CEData::MakeTag("PFRN"));
+	}
+	if (Frame.IsNull() || !CEWorld::IsPowerArmorFurniture(Data, Frame)) return;
+	Scripts->GiveOwnPowerArmor(Self, Frame);
+}
+
 void ACECharacter::LoadPackages()
 {
 	bPackagesLoaded = true;
@@ -51,6 +72,7 @@ void ACECharacter::LoadPackages()
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
 	if (!Data) return;
+	GetIntoOwnPowerArmor(*Data);
 	// The packages come from a template when the NPC says so (and that may be a leveled list: the same pick as its looks).
 	const FFormKey Npc = CEWorld::ResolveNpc(*Data, ActorBase.ToKey(), FNpcInfo::UseAIPackages, GetTypeHash(ActorReference.ToKey()), GetListLevel());
 	FRecordData Record;
@@ -258,6 +280,18 @@ bool ACECharacter::ResolveLocation(const FPackageLocation& L, FVector& OutCentre
 		if (!FindPlacedReference(Held, Where)) return false;
 		OutCentre = Where.GetLocation();
 		if (L.Radius <= 0) OutRadius = 150.0;
+		return true;
+	}
+	case FPackageLocation::NearLinkedReference:
+	{
+		// Its linked reference (by the keyword; scripts can relink it): the prologue's neighbours each stand at their
+		// marker on the vault lift. Not where it was placed.
+		const FFormKey Linked = GetLinkedReference(L.Form);
+		if (Linked.IsNull()) return true; // nothing linked: about where it was placed
+		FTransform Where;
+		if (!FindPlacedReference(Linked, Where)) return false; // not loaded yet
+		OutCentre = Where.GetLocation();
+		if (L.Radius <= 0) OutRadius = 200.0;
 		return true;
 	}
 	case FPackageLocation::LocationAlias:
@@ -849,6 +883,12 @@ void ACECharacter::SetUpActivity()
 
 FFormKey ACECharacter::GetLinkedReference(const FFormKey& Keyword) const
 {
+	// What scripts linked (SetLinkedRef) comes first, then the placed reference's own links.
+	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
+	{
+		const FFormKey Self = GetScriptReference();
+		if (!Self.IsNull()) return Scripts->LinkedReference(Self, Keyword);
+	}
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;

@@ -630,6 +630,8 @@ public:
 	void SetPowerArmorPieceHealth(const FFormKey& Holder, const FFormKey& Piece, float Health);
 	/** The frame (FURN reference) an actor is in; null if none. */
 	FFormKey PowerArmorOf(const FFormKey& Actor) const;
+	/** An actor's own power armour (an NPC's PFRN): a frame of that base made by it and stepped into, the first time only. */
+	void GiveOwnPowerArmor(const FFormKey& Actor, const FFormKey& FrameBase);
 	/** The frame armour (ARMO, isPowerArmorFrame) a frame furniture base is worn as. */
 	FFormKey PowerArmorFrameArmor(const FFormKey& Furniture) const;
 	TMap<FFormKey, uint32> ReferenceItemRevisions;

@@ -17,6 +17,9 @@ namespace CEUI
 		double MakeSeconds = 0.0, RasterSeconds = 0.0;
 		int32 MakeCount = 0;
 
+		/** The largest texture a shape is made at (a full-screen piece at 2560 x 1440 fits; bigger is drawn stretched). */
+		constexpr int32 MaxTexture = 2048;
+
 		/** Eighth-octave steps (sixteenth for glyphs) so nearby scales share a texture. */
 		float Quantize(float Scale, float Steps, int32& OutIndex)
 		{
@@ -49,13 +52,29 @@ namespace CEUI
 		const double MakeStart = FPlatformTime::Seconds();
 		ON_SCOPE_EXIT { MakeSeconds += FPlatformTime::Seconds() - MakeStart; ++MakeCount; };
 		FSwfImage Image;
-		const bool bRasterized = RasterizeShape(Shape, Raster, Movie, Image, bGlyph, 4096);
+		const bool bRasterized = RasterizeShape(Shape, Raster, Movie, Image, bGlyph, MaxTexture);
 		RasterSeconds += FPlatformTime::Seconds() - MakeStart;
+		if (const double Took = FPlatformTime::Seconds() - MakeStart; Took > 0.02)
+		{
+			static const IConsoleVariable* Timing = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.UI.MenuTiming"));
+			if (Timing && Timing->GetBool())
+			{
+				int32 Edges = 0;
+				for (const FSwfPath& Path : Shape.Paths) Edges += Path.Edges.Num();
+				UE_LOG(LogCEUI, Log, TEXT("Menu timing: %s %dx%d took %.1f ms to rasterize (%d paths, %d edges, %d fills, %d lines)"),
+					bGlyph ? TEXT("glyph") : TEXT("shape"), Image.Width, Image.Height, Took * 1000.0, Shape.Paths.Num(), Edges, Shape.Fills.Num(), Shape.Lines.Num());
+			}
+		}
 		if (!bRasterized)
 		{
 			Empty.Add(Hash);
 			return nullptr;
 		}
+		return AddEntry(Hash, Image, Raster);
+	}
+
+	const FSwfTextureCache::FEntry* FSwfTextureCache::AddEntry(uint64 Hash, const FSwfImage& Image, const FSwfMatrix& Raster)
+	{
 		UTexture2D* Texture = UTexture2D::CreateTransient(Image.Width, Image.Height, PF_B8G8R8A8, NAME_None);
 		if (!Texture)
 		{
@@ -87,7 +106,7 @@ namespace CEUI
 		return &E;
 	}
 
-	const FSwfTextureCache::FEntry* FSwfTextureCache::GetShape(const FSwfMovie& Movie, const FSwfShape& Shape, const FSwfMatrix& ToPixels)
+	const FSwfTextureCache::FEntry* FSwfTextureCache::GetShape(const TSharedPtr<const FSwfMovie>& Movie, const FSwfShape& Shape, const FSwfMatrix& ToPixels)
 	{
 		const float Big = FMath::Max(FMath::Max(FMath::Abs(ToPixels.A), FMath::Abs(ToPixels.D)), FMath::Max(FMath::Abs(ToPixels.B), FMath::Abs(ToPixels.C)));
 		const bool bAxisAligned = FMath::Abs(ToPixels.B) <= Big * 1e-3f && FMath::Abs(ToPixels.C) <= Big * 1e-3f;
@@ -105,12 +124,63 @@ namespace CEUI
 		}
 		// Keep huge stretches (full-screen backgrounds) within a texture.
 		const FVector2f Extent = Shape.Bounds.bIsValid ? Shape.Bounds.GetSize() : FVector2f(1.f, 1.f);
-		SX = FMath::Min(SX, 4000.f / FMath::Max(1.f, Extent.X));
-		SY = FMath::Min(SY, 4000.f / FMath::Max(1.f, Extent.Y));
+		SX = FMath::Min(SX, float(MaxTexture - 8) / FMath::Max(1.f, Extent.X));
+		SY = FMath::Min(SY, float(MaxTexture - 8) / FMath::Max(1.f, Extent.Y));
 		int32 IX, IY;
 		const float QX = Quantize(SX, 8.f, IX), QY = Quantize(SY, 8.f, IY);
-		const uint64 Hash = (uint64(HashCombine(PointerHash(&Shape), Shape.Generation)) << 20) ^ (uint64(IX & 0x3FF) << 10) ^ uint64(IY & 0x3FF);
-		return Make(Hash, &Movie, Shape, FSwfMatrix::Scale(QX, QY), false);
+		const uint64 ShapeKey = uint64(HashCombine(PointerHash(&Shape), Shape.Generation));
+		const uint64 Hash = (ShapeKey << 20) ^ (uint64(IX & 0x3FF) << 10) ^ uint64(IY & 0x3FF);
+		const FSwfMatrix Raster = FSwfMatrix::Scale(QX, QY);
+		auto Remember = [&](const FEntry* E) -> const FEntry* { if (E) LastForShape.Add(ShapeKey, Hash); return E; };
+		if (FEntry* Found = Entries.Find(Hash))
+		{
+			Found->LastFrame = FrameCounter;
+			return Remember(Found);
+		}
+		if (Empty.Contains(Hash)) return nullptr;
+		if (FPending* P = Pending.Find(Hash))
+		{
+			if (P->Task.IsCompleted())
+			{
+				const TSharedPtr<FSwfImage> Image = P->Task.GetResult();
+				const FSwfMatrix Made = P->Raster;
+				Pending.Remove(Hash);
+				if (!Image.IsValid()) { Empty.Add(Hash); return nullptr; }
+				return Remember(AddEntry(Hash, *Image, Made));
+			}
+		}
+		else
+		{
+			// Small ones (most of a menu, every glyph) are quick: made now. Big ones (backgrounds, frames, the HUD's
+			// full-screen pieces) took a quarter to two seconds each on the game thread, and came back every time the
+			// view changed scale or the shape had been let go: those are made on a worker.
+			const FBox2f Px = Shape.Bounds.bIsValid ? Raster.TransformBox(Shape.Bounds) : FBox2f(ForceInit);
+			const double Area = Px.bIsValid ? double(FMath::Min(Px.GetSize().X, float(MaxTexture))) * FMath::Min(Px.GetSize().Y, float(MaxTexture)) : 0.0;
+			if (Area <= 64.0 * 64.0 || !Movie.IsValid()) return Remember(Make(Hash, Movie.Get(), Shape, Raster, false));
+			if (Pending.Num() < 4)
+			{
+				const TSharedRef<const FSwfShape> Copy = MakeShared<FSwfShape>(Shape);
+				const TSharedPtr<const FSwfMovie> Keep = Movie;
+				FPending& New = Pending.Add(Hash);
+				New.Raster = Raster;
+				New.Task = UE::Tasks::Launch(TEXT("SwfRasterizeShape"), [Copy, Keep, Raster]() -> TSharedPtr<FSwfImage>
+				{
+					TSharedPtr<FSwfImage> Image = MakeShared<FSwfImage>();
+					if (!RasterizeShape(*Copy, Raster, Keep.Get(), *Image, false, MaxTexture)) return nullptr;
+					return Image;
+				});
+			}
+		}
+		// Meanwhile: the shape as last drawn (another scale), else nothing yet.
+		if (const uint64* Last = LastForShape.Find(ShapeKey))
+		{
+			if (FEntry* Stand = Entries.Find(*Last))
+			{
+				Stand->LastFrame = FrameCounter;
+				return Stand;
+			}
+		}
+		return nullptr;
 	}
 
 	const FSwfTextureCache::FEntry* FSwfTextureCache::GetGlyph(const FSwfFont& Font, int32 Glyph, float PixelEm)
@@ -119,6 +189,10 @@ namespace CEUI
 		{
 			return nullptr;
 		}
+		// Text far bigger than any screen's (a field scaled up for a tween or a title, or one drawn mostly off the stage)
+		// isn't worth more than this many pixels to the em: it's drawn stretched from that. Its letters were made at
+		// 2048 x 2048 a piece, 60 ms each, on the game thread.
+		PixelEm = FMath::Min(PixelEm, 256.f);
 		int32 I;
 		const float S = Quantize(PixelEm / Font.EmSize, 16.f, I);
 		const uint64 Hash = (uint64(PointerHash(&Font)) << 32) ^ (uint64(Glyph) << 12) ^ uint64(I & 0xFFF) ^ (1ull << 63);
@@ -131,7 +205,8 @@ namespace CEUI
 		if ((FrameCounter & 127) != 0) return;
 		for (auto It = Entries.CreateIterator(); It; ++It)
 		{
-			if (FrameCounter - It.Value().LastFrame > 600) It.RemoveCurrent();
+			// (About a minute unseen: HUD pieces that come and go, the hit marker, a notification, stay made.)
+			if (FrameCounter - It.Value().LastFrame > 3600) It.RemoveCurrent();
 		}
 	}
 
@@ -308,11 +383,11 @@ namespace CEUI
 			}
 		}
 		const FSwfMovie& Movie = Node.GetMovie();
-		if (Node.Drawn && Node.Drawn->Paths.Num()) PaintShape(Context, Movie, *Node.Drawn, M, Cx);
+		if (Node.Drawn && Node.Drawn->Paths.Num()) PaintShape(Context, Node.GetMovieRef(), *Node.Drawn, M, Cx);
 		switch (Node.GetType())
 		{
 		case ESwfCharacter::Shape:
-			PaintShape(Context, Movie, Movie.Shapes[Node.GetCharacterIndex()], M, Cx);
+			PaintShape(Context, Node.GetMovieRef(), Movie.Shapes[Node.GetCharacterIndex()], M, Cx);
 			break;
 		case ESwfCharacter::EditText:
 			PaintEditText(Context, Node, M, Cx);
@@ -362,7 +437,7 @@ namespace CEUI
 		}
 	}
 
-	void SSwfView::PaintShape(FPaintContext& Context, const FSwfMovie& Movie, const FSwfShape& Shape, const FSwfMatrix& M, const FSwfColorTransform& Cx) const
+	void SSwfView::PaintShape(FPaintContext& Context, const TSharedPtr<const FSwfMovie>& Movie, const FSwfShape& Shape, const FSwfMatrix& M, const FSwfColorTransform& Cx) const
 	{
 		const FSwfMatrix Full = Context.ToLocal * M;
 		const FSwfMatrix Pixels = FSwfMatrix::Scale(Context.PixelScale, Context.PixelScale) * Full;
