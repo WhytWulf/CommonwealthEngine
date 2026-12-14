@@ -346,6 +346,8 @@ public:
 	bool CanAnimateFurniture(const FFormKey& Base);
 	/** Server: gets up from the furniture in use. */
 	void LeaveFurniture();
+	/** Out of any furniture at once, no exit played (a script moving it elsewhere): collision and walking back on. */
+	void DropOutOfFurniture();
 	/** The placed furniture in use, until its exit is done (null if none, or used by base only). Server. */
 	const FFormKey& GetFurnitureReference() const { return FurnitureReference; }
 	/** The placed furniture in use, as every machine knows it (null when none or not a placed one). */
@@ -1182,6 +1184,17 @@ private:
 	enum class ESandbox : uint8 { Waiting, Walking, Using };
 	ESandbox Sandbox = ESandbox::Waiting;
 	double SandboxUntil = 0.0;
+	/** Since when it has hung in a fall without moving (wedged in furniture it got up from), or -1. */
+	double StuckFallingSince = -1.0;
+	FVector StuckFallingAt = FVector::ZeroVector;
+	/** Where it last stood on the ground (a fall through the world puts it back there). */
+	FVector LastGroundedAt = FVector::ZeroVector;
+	bool bHasGrounded = false;
+	FString LastGroundName;
+	/** The floor under the feet (from the waist down to a little below them), or false. */
+	bool FindFloorUnderFeet(FVector& OutFloor) const;
+	/** Hung in a fall without moving for a second: set down on the floor under it, walking. */
+	void UnstickFall(double Now);
 	FVector SandboxHome = FVector::ZeroVector;
 	bool bSandboxHomeSet = false;
 	FFormKey SandboxTarget;
@@ -1232,6 +1245,8 @@ public:
 	void SetScenePackages(const TArray<FFormKey>& Packages);
 	/** On its way somewhere its package sends it (scenes wait for it to arrive). */
 	bool IsTravellingForPackage() const { return Activity == EActivity::Travel; }
+	/** Debugging: what its AI is doing (activity, sandbox state and timer, furniture, where it's making for). */
+	FString DescribeAI() const;
 	/** The game's EvaluatePackage: picks its package again and walks its procedure tree afresh. */
 	void EvaluatePackageNow();
 	/** Debug: runs a package of its own before all others (npcproc builds one for a single procedure). */

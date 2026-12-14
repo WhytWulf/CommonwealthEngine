@@ -191,7 +191,8 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 		}
 		if (!CVarLogStages.GetValueOnGameThread()) return;
 		const FQuestRecord* Record = QuestRecord(Quest);
-		UE_LOG(LogCEWorld, Log, TEXT("Quest %s (%s): stage %d set"), *Quest.ToString(), Record ? *Record->EditorId : TEXT("?"), Stage);
+		const FString By = VM ? VM->RunningFunction() : FString();
+		UE_LOG(LogCEWorld, Log, TEXT("Quest %s (%s): stage %d set%s"), *Quest.ToString(), Record ? *Record->EditorId : TEXT("?"), Stage, By.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" (by %s)"), *By));
 	};
 	State->Quests = MakeUnique<FCEQuests>(MoveTemp(Host));
 

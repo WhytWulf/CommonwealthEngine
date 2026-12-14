@@ -1049,6 +1049,9 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			// always moves, as the game's does: when the spot is still blocked, there anyway.
 			const FVector Where = CEWorld::ToUnrealPosition(To.Position) + FVector(0, 0, Body->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
 			const FRotator Facing(0.0, CEWorld::ToUnrealYaw(To.Rotation.Z), 0.0);
+			// Out of a seat first: teleported seated (collision off), it would land falling with nothing to stop it and
+			// drop through the floor (the spouse and Codsworth at MQ101 stage 230, the scene after waiting on them for ever).
+			Body->DropOutOfFurniture();
 			if (!Body->TeleportTo(Where, Facing))
 			{
 				Body->TeleportTo(Where, Facing, false, true);

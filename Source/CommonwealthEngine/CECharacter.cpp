@@ -1937,6 +1937,16 @@ FVector ACECharacter::StandUpSpot(bool bAside) const
 	return bAside ? At - Forward * 80.0 : At;
 }
 
+void ACECharacter::DropOutOfFurniture()
+{
+	if (!IsUsingFurniture()) return;
+	LeaveFurniture();
+	bFurnitureStatic = false;
+	bFirstPersonFurniture = false;
+	FirstPersonExitTime = -1.f;
+	EndFurniture();
+}
+
 void ACECharacter::StandAsideFromFurniture()
 {
 	if (!HasAuthority() || !IsUsingFurniture()) return;
@@ -1997,6 +2007,10 @@ void ACECharacter::EndFurniture()
 		if (bRelaxedFists) Behavior->SendEvent(TEXT("g_archetypeRelaxedStateStartInstant"));
 	}
 	SetActorEnableCollision(true);
+	// On the floor where the exit left the feet (a clip's last step can end a little under it: walking would find no
+	// floor there and fall through the house).
+	FVector Floor;
+	if (FindFloorUnderFeet(Floor)) PlaceFeetAt(Floor);
 	GetCharacterMovement()->SetMovementMode(MOVE_Walking);
 	bUseControllerRotationYaw = true;
 	// Stood up facing away from the furniture: the view turns with the body, so the player isn't left looking back at it.
@@ -4939,6 +4953,70 @@ void ACECharacter::UpdateSnow(float DeltaSeconds)
 	}
 }
 
+bool ACECharacter::FindFloorUnderFeet(FVector& OutFloor) const
+{
+	const float Half = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	const FVector Feet = GetActorLocation() - FVector(0.0, 0.0, Half);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEFloorUnderFeet), false, this);
+	FHitResult Hit;
+	if (!GetWorld()->LineTraceSingleByChannel(Hit, Feet + FVector(0.0, 0.0, Half), Feet - FVector(0.0, 0.0, 60.0), ECC_Visibility, Params)) return false;
+	if (Hit.ImpactNormal.Z < 0.7f) return false;
+	OutFloor = Hit.ImpactPoint;
+	return true;
+}
+
+void ACECharacter::UnstickFall(double Now)
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (Move->IsMovingOnGround())
+	{
+		LastGroundedAt = GetActorLocation();
+		bHasGrounded = true;
+		const UPrimitiveComponent* On = Move->CurrentFloor.HitResult.GetComponent();
+		LastGroundName = On ? FString::Printf(TEXT("%s.%s"), *GetNameSafe(On->GetOwner()), *On->GetName()) : TEXT("?");
+	}
+	// Through the world (out of furniture a little under the floor, the floor's collision not there yet): back where it
+	// last stood, once it's well below that with nothing under it.
+	if (Move->IsFalling() && bHasGrounded && FurnitureState == EFurnitureState::None && Activity != EActivity::Fly
+		&& GetActorLocation().Z < LastGroundedAt.Z - 500.0)
+	{
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEFellThrough), false, this);
+		FHitResult Below;
+		if (!GetWorld()->LineTraceSingleByChannel(Below, GetActorLocation(), GetActorLocation() - FVector(0.0, 0.0, 20000.0), ECC_Visibility, Params))
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Body %s (%s): fell through the world; back where it last stood (%s, on %s)"), *GetName(), *ActorReference.ToKey().ToString(),
+				*LastGroundedAt.ToCompactString(), *LastGroundName);
+			SetActorLocation(LastGroundedAt + FVector(0.0, 0.0, 2.0), false, nullptr, ETeleportType::TeleportPhysics);
+			Move->StopMovementImmediately();
+			Move->SetMovementMode(MOVE_Walking);
+			StuckFallingSince = -1.0;
+			return;
+		}
+	}
+	// (Its velocity may say it falls fast: what counts is that it goes nowhere.)
+	if (!Move->IsFalling() || FurnitureState != EFurnitureState::None || Activity == EActivity::Fly
+		|| (StuckFallingSince >= 0.0 && FVector::DistSquared(GetActorLocation(), StuckFallingAt) > 4.0))
+	{
+		StuckFallingSince = -1.0;
+		return;
+	}
+	if (StuckFallingSince < 0.0) { StuckFallingSince = Now; StuckFallingAt = GetActorLocation(); return; }
+	if (Now - StuckFallingSince < 1.0) return;
+	StuckFallingSince = -1.0;
+	// (A fall that isn't falling: the capsule caught in something it can't stand on, the AI waiting for it to land.)
+	const float Half = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	const FVector Top = GetActorLocation() + FVector(0.0, 0.0, Half);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(UnstickFall), false, this);
+	FHitResult Floor;
+	if (GetWorld()->LineTraceSingleByChannel(Floor, Top, Top - FVector(0.0, 0.0, 2.0 * Half + 150.0), ECC_Visibility, Params) && Floor.ImpactNormal.Z > 0.7)
+	{
+		PlaceFeetAt(Floor.ImpactPoint);
+	}
+	Move->SetMovementMode(MOVE_Walking);
+	UE_LOG(LogCEWorld, Log, TEXT("Body %s (%s): hung in a fall; set down on its feet%s"), *GetName(), *ActorReference.ToKey().ToString(),
+		Floor.bBlockingHit ? *FString::Printf(TEXT(" on %s"), *GetNameSafe(Floor.GetActor())) : TEXT(""));
+}
+
 void ACECharacter::TickSandbox(float DeltaSeconds)
 {
 	const double Now = GetWorld()->GetTimeSeconds();
@@ -4964,6 +5042,7 @@ void ACECharacter::TickSandbox(float DeltaSeconds)
 		TickPackageFlight(DeltaSeconds, Now);
 		return;
 	}
+	UnstickFall(Now);
 	const bool bLog = CVarSandboxLog.GetValueOnGameThread();
 	auto Done = [&](float MinWait, float MaxWait)
 	{

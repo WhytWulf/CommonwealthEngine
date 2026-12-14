@@ -3512,6 +3512,13 @@ void ACEPlayerController::placeother(float Distance)
 	UE_LOG(LogCommonwealth, Log, TEXT("placeother: %s at %s"), *Other->GetName(), *At.ToCompactString());
 }
 
+void ACEPlayerController::aiinfo(const FString& Who)
+{
+	const ACECharacter* Body = FindCharacterNamed(*this, Who);
+	if (!Body) { UE_LOG(LogCommonwealth, Warning, TEXT("aiinfo: no %s"), *Who); return; }
+	UE_LOG(LogCommonwealth, Log, TEXT("aiinfo %s (%s): %s"), *Who, *Body->GetActorReference().ToString(), *Body->DescribeAI());
+}
+
 void ACEPlayerController::lookatnpc(const FString& Who, const FString& Bone)
 {
 	ACECharacter* Body = FindCharacterNamed(*this, Who);

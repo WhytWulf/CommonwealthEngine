@@ -610,6 +610,9 @@ public:
 	/** Aims the view at the nearest NPC whose base editor ID contains Who (at its body, wherever that lies). */
 	UFUNCTION(Exec)
 	void lookatnpc(const FString& Who, const FString& Bone = TEXT(""));
+	/** Debug: what the nearest NPC whose base editor ID contains Who is doing (its AI's state). */
+	UFUNCTION(Exec)
+	void aiinfo(const FString& Who);
 	/** Host, multiplayer tests: puts another player's body Distance cm ahead of this one, facing it. */
 	UFUNCTION(Exec)
 	void placeother(float Distance = 250.f);

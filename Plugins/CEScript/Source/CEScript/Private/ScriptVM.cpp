@@ -2,6 +2,7 @@
 #include "CEScript/ScriptVM.h"
 #include "CEScript/ScriptLog.h"
 #include "ScriptVMInternal.h"
+#include "Misc/ScopeExit.h"
 
 namespace CEScript
 {
@@ -860,8 +861,25 @@ namespace CEScript
 		return true;
 	}
 
+	FString FScriptVM::RunningFunction() const
+	{
+		if (!Running || Running->Frames.IsEmpty()) return FString();
+		FString Out;
+		for (int32 i = Running->Frames.Num() - 1; i >= FMath::Max(0, Running->Frames.Num() - 6); --i)
+		{
+			const FFrame& Fr = Running->Frames[i];
+			const FPexFunction& P = *Fr.F->Pex;
+			if (!Out.IsEmpty()) Out += TEXT(" <- ");
+			Out += FString::Printf(TEXT("%s.%s() line %d"), *Fr.F->Class->Name.ToString(), *P.Name.ToString(), P.Lines.IsValidIndex(Fr.PC) ? P.Lines[Fr.PC] : -1);
+		}
+		return Out;
+	}
+
 	void FScriptVM::Run(FStack& S, int32& Budget)
 	{
+		const FStack* Outer = Running;
+		Running = &S;
+		ON_SCOPE_EXIT { Running = Outer; };
 		while (S.Status == FStack::EStatus::Ready && !S.Frames.IsEmpty() && Budget > 0)
 		{
 			--Budget;

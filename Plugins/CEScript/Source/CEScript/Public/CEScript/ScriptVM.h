@@ -260,6 +260,8 @@ namespace CEScript
 		/** Logs every instruction of functions whose name contains this (debugging). */
 		void SetOpTraceFilter(const FString& Filter) { OpTraceFilter = Filter; }
 		FString Describe(const FScriptValue& Value) const;
+		/** The script function running now ("Class.Function() line n"), empty outside scripts (logging who did what). */
+		FString RunningFunction() const;
 		/** A new struct ("Script#Struct") with its members at their defaults, for natives to return; None if there's
 		 * no such struct. */
 		FScriptValue NewStruct(FName Type);
@@ -289,6 +291,7 @@ namespace CEScript
 		TMap<FName, FClassIssues> IssuesByClass;
 		TMap<uint64, FClassIssues> IssuesByOwner;
 		TArray<TUniquePtr<FStack>> Stacks;
+		const FStack* Running = nullptr;
 		/** True if S has to wait before calling into Target: Target's OnInit (on another stack) hasn't finished yet. */
 		bool WaitForInit(FStack& S, FScriptInstance* Target);
 		uint64 NextStackId = 1;
