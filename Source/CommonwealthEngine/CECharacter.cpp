@@ -353,10 +353,13 @@ void ACECharacter::Tick(float DeltaSeconds)
 	// clips can carry the body metres from its marker (the Kellogg memory's agent and Kellogg walk up to the pod
 	// from theirs, 3 m down the hall): culled with their marker out of view, they vanished mid-scene. In furniture
 	// the bounds take in that much round it.
-	if (const float WantedBounds = IsUsingFurniture() ? 8.f : 1.f; WantedBounds != AppliedBoundsScale)
+	if (const float WantedBounds = IsUsingFurniture() ? 8.f : 1.f; WantedBounds != AppliedBoundsScale || WantedBounds != 1.f)
 	{
+		// Every skinned part: the body's, and the head's and worn ones built apart from them (Kellogg's head was
+		// culled); parts rebuilt while seated get it too (only those in furniture look each frame).
 		AppliedBoundsScale = WantedBounds;
-		for (USkeletalMeshComponent* Part : BodyParts) if (Part) Part->SetBoundsScale(WantedBounds);
+		TInlineComponentArray<USkinnedMeshComponent*> Skinned(this);
+		for (USkinnedMeshComponent* Part : Skinned) if (Part && Part->BoundsScale != WantedBounds) Part->SetBoundsScale(WantedBounds);
 	}
 	// A player's own base perks, once the game data can be read.
 	if (!Progression.bSeeded && HasAuthority() && !IsNpc()) SeedProgression();
@@ -5048,6 +5051,44 @@ void ACECharacter::UnstickFall(double Now)
 		bHasGrounded = true;
 		const UPrimitiveComponent* On = Move->CurrentFloor.HitResult.GetComponent();
 		LastGroundName = On ? FString::Printf(TEXT("%s.%s"), *GetNameSafe(On->GetOwner()), *On->GetName()) : TEXT("?");
+	}
+	// Never stood yet and dropping through where the ground isn't built (the vault gate's soldiers after a load fell
+	// for ever): back where it started, held there until something is under it.
+	if (bAwaitingGround)
+	{
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEAwaitGround), false, this);
+		FHitResult Below;
+		if (GetWorld()->LineTraceSingleByChannel(Below, GetActorLocation(), GetActorLocation() - FVector(0.0, 0.0, 20000.0), ECC_Visibility, Params))
+		{
+			bAwaitingGround = false;
+			Move->SetMovementMode(MOVE_Falling);
+			UE_LOG(LogCEWorld, Log, TEXT("Body %s (%s): ground under it now"), *GetName(), *ActorReference.ToKey().ToString());
+		}
+		return;
+	}
+	if (!bHasGrounded && Move->IsFalling() && FurnitureState == EFurnitureState::None && Activity != EActivity::Fly)
+	{
+		// (Moved since, by a script: from there.)
+		if (!bHasSpawnFallFrom || FVector::DistSquared2D(GetActorLocation(), SpawnFallFrom) > 100.0 * 100.0)
+		{
+			SpawnFallFrom = GetActorLocation();
+			bHasSpawnFallFrom = true;
+		}
+		else if (GetActorLocation().Z < SpawnFallFrom.Z - 500.0)
+		{
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(CEFellThrough), false, this);
+			FHitResult Below;
+			if (!GetWorld()->LineTraceSingleByChannel(Below, GetActorLocation(), GetActorLocation() - FVector(0.0, 0.0, 20000.0), ECC_Visibility, Params))
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Body %s (%s): fell before ever standing; held where it started (%s) until there's ground"), *GetName(),
+					*ActorReference.ToKey().ToString(), *SpawnFallFrom.ToCompactString());
+				SetActorLocation(SpawnFallFrom, false, nullptr, ETeleportType::TeleportPhysics);
+				Move->StopMovementImmediately();
+				Move->SetMovementMode(MOVE_None);
+				bAwaitingGround = true;
+				return;
+			}
+		}
 	}
 	// Through the world (out of furniture a little under the floor, the floor's collision not there yet): back where it
 	// last stood, once it's well below that with nothing under it.

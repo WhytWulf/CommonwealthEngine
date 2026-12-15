@@ -1191,6 +1191,11 @@ private:
 	/** Where it last stood on the ground (a fall through the world puts it back there). */
 	FVector LastGroundedAt = FVector::ZeroVector;
 	bool bHasGrounded = false;
+	/** Where it was first seen falling before ever standing (spawned where the ground isn't built yet), and whether it
+	 *  waits there, held, for ground to come under it. */
+	FVector SpawnFallFrom = FVector::ZeroVector;
+	bool bHasSpawnFallFrom = false;
+	bool bAwaitingGround = false;
 	FString LastGroundName;
 	/** The floor under the feet (from the waist down to a little below them), or false. */
 	bool FindFloorUnderFeet(FVector& OutFloor) const;
@@ -1257,6 +1262,8 @@ public:
 private:
 	bool bPackagesLoaded = false;
 	int32 ActivePackage = INDEX_NONE;
+	/** The weapon is out because the package says so (PKDT Weapon Drawn): put away again when another package takes over. */
+	bool bPackageDrewWeapon = false;
 	FCEPackageRunner PackageRunner;
 	double PackageCheckAt = 0.0;
 	/** The procedure (tree node) the activity was set up for; -2 for none yet. */

@@ -345,6 +345,25 @@ void ACECharacter::TickPackages(double Now)
 			}
 		}
 	}
+	// Packages flagged Weapon Drawn (the vault gate's soldiers, minigun out) hold it out; Weapons Unequipped ones away.
+	{
+		constexpr uint32 PackageWeaponsUnequipped = 0x00200000, PackageWeaponDrawn = 0x00800000;
+		const uint32 Flags = AiPackages.IsValidIndex(ActivePackage) ? AiPackages[ActivePackage].Flags : 0;
+		const bool bFree = !IsDead() && !IsUsingFurniture() && !GetCombatTarget();
+		if ((Flags & PackageWeaponDrawn) && bFree && !GetEquippedWeapon().IsNull())
+		{
+			if (!IsWeaponDrawn())
+			{
+				SetWeaponDrawn(true);
+				bPackageDrewWeapon = true;
+			}
+		}
+		else if (bPackageDrewWeapon || (Flags & PackageWeaponsUnequipped))
+		{
+			if (bFree && IsWeaponDrawn()) SetWeaponDrawn(false);
+			bPackageDrewWeapon = false;
+		}
+	}
 	if (SetUpProcedure != (ActivePackage == INDEX_NONE ? -1 : PackageRunner.GetCurrent())) SetUpActivity();
 	// A procedure that lasts a while (a meal): over.
 	else if (PackagePatrol.ResumeAt > 0.0 && Now >= PackagePatrol.ResumeAt && PackagePatrol.Package == ActivePackage && PackagePatrol.Node == SetUpProcedure)

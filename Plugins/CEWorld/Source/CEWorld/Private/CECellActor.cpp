@@ -9,6 +9,7 @@
 #include "CEWorld/CEParticleComponent.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
+#include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CENavigation.h"
 #include "CEData/Navmesh.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
@@ -471,6 +472,8 @@ struct FCECellPrep
 	FWaterType Water;
 	/** Water types of placed water objects (ponds, creeks, puddles), by type form. */
 	TMap<FFormKey, FWaterType> PlacedWater;
+	/** Placed weapons as their default mods assemble them (the record's model is mostly an empty receiver dummy), by item. */
+	TMap<int32, TArray<FCEWeaponPart>> WeaponParts;
 	TSharedPtr<FCEPreparedAssets> Assets;
 };
 
@@ -530,6 +533,17 @@ TSharedRef<FCECellPrep> ACECellActor::PrepareCell(const TSharedRef<const FCEGame
 	for (const FCellRenderList::FItem& Item : Prep->List.Items)
 	{
 		if (!Item.MeshPath.IsEmpty() && !IsSkippedForDebugging(Item.MeshPath)) MeshPaths.Add(Item.MeshPath);
+		// A weapon lying about (the Overseer's 10mm): its parts, loaded with the rest.
+		if (Item.BaseType == CEData::MakeTag("WEAP") && !Item.Base.IsNull())
+		{
+			TArray<FCEWeaponPart> Parts;
+			FString WeaponError;
+			if (CEWorld::AssembleWeapon(*Data, Item.Base, Parts, WeaponError) && Parts.Num() > 1)
+			{
+				for (const FCEWeaponPart& Part : Parts) if (!IsSkippedForDebugging(Part.Model)) MeshPaths.Add(Part.Model);
+				Prep->WeaponParts.Add(int32(&Item - Prep->List.Items.GetData()), MoveTemp(Parts));
+			}
+		}
 	}
 	TArray<FString> LandColor, LandNormal;
 	if (Exterior)
@@ -1015,6 +1029,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 				UE_LOG(LogCEWorld, Verbose, TEXT("Grown plant at %s: %s"), *Item.Reference.ToString(), *Item.MeshPath);
 			}
 		}
+		UStaticMeshComponent* FreeItemComponent = nullptr;
 		const FHavokBody* FreeBody = ItemMesh && CVarFreeBodies.GetValueOnGameThread() && IsHavokable(Item.BaseType) && UCEAssetCache::HasSimpleCollision(ItemMesh)
 			? Cache->FindFreeBody(Item.MeshPath) : nullptr;
 		if (FreeBody)
@@ -1025,6 +1040,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Component->SetStaticMesh(ItemMesh);
 			Component->SetWorldTransform(World);
 			ConfigureBody(*Component, *FreeBody, false);
+			FreeItemComponent = Component;
 			const FBox Box = ItemMesh->GetBounds().GetBox().TransformBy(World);
 			MeshComponents.Add(Component);
 			MeshComponentRooms.Add(RoomMask(Box));
@@ -1110,6 +1126,47 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			ComponentItems.FindOrAdd(Component).Add(ItemIndex);
 			++InstanceCount;
 			Bounds += InstanceBox;
+		}
+
+		// A weapon's assembled parts (its own model being the receiver dummy they hang on): on its body if it has
+		// one (they ride its physics), else where it lies. Each its own component, so it's picked up and hidden whole.
+		if (const TArray<FCEWeaponPart>* Weapon = Prep.WeaponParts.Find(ItemIndex))
+		{
+			int32 Drawn = 0;
+			for (const FCEWeaponPart& Part : *Weapon)
+			{
+				if (Part.Model.Equals(Item.MeshPath, ESearchCase::IgnoreCase) && ItemMesh) continue; // drawn above
+				UStaticMesh* PartMesh = IsSkippedForDebugging(Part.Model) ? nullptr : Cache->FindMesh(Part.Model);
+				if (!PartMesh) continue;
+				const FTransform PartAt = CEWorld::ToUnrealTransform(Part.Transform.Rotation, Part.Transform.Translation, Part.Transform.Scale);
+				UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
+				Component->SetMobility(EComponentMobility::Movable);
+				Component->SetStaticMesh(PartMesh);
+				// Something to aim at to pick it up; the body (if any) does the colliding.
+				if (UCEAssetCache::HasCollision(PartMesh) || UCEAssetCache::HasSimpleCollision(PartMesh))
+				{
+					Component->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+					Component->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+				}
+				else Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				if (FreeItemComponent)
+				{
+					Component->SetupAttachment(FreeItemComponent);
+					Component->SetRelativeTransform(PartAt);
+				}
+				else
+				{
+					Component->SetupAttachment(RootComponent);
+					Component->SetWorldTransform(PartAt * World);
+				}
+				const FBox PartBox = PartMesh->GetBounds().GetBox().TransformBy(PartAt * World);
+				MeshComponents.Add(Component);
+				MeshComponentRooms.Add(RoomMask(PartBox));
+				ComponentItems.FindOrAdd(Component).Add(ItemIndex);
+				Bounds += PartBox;
+				++Drawn;
+			}
+			UE_LOG(LogCEWorld, Verbose, TEXT("Placed weapon %s (%s): %d of %d parts drawn"), *Item.Reference.ToString(), *Item.Base.ToString(), Drawn, Weapon->Num());
 		}
 
 		// Moving parts (doors, lids): one component per part per reference, posed by PoseAnimated.

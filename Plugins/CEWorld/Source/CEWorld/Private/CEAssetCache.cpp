@@ -2522,6 +2522,14 @@ void UCEAssetCache::Trim(UWorld* World, bool bForce)
 		InUse.Add(Mesh);
 		for (const FStaticMaterial& M : Mesh->GetStaticMaterials()) AddMaterial(M.MaterialInterface);
 	}
+	// Animated models' static shapes too (kept with their models, see below).
+	for (const TPair<FString, TUniquePtr<FCEAnimatedModel>>& P : Animated)
+	{
+		const TObjectPtr<UStaticMesh>* Static = Meshes.Find(P.Key);
+		if (!Static || !*Static) continue;
+		InUse.Add(*Static);
+		for (const FStaticMaterial& M : (*Static)->GetStaticMaterials()) AddMaterial(M.MaterialInterface);
+	}
 	for (const UMaterialInterface* M : SkinnedMaterials) AddMaterial(M);
 	for (const UMaterialInterface* M : ActorMaterials) AddMaterial(M);
 	for (const UMaterialInterface* M : BaseMaterials) AddMaterial(M);
@@ -2551,7 +2559,10 @@ void UCEAssetCache::Trim(UWorld* World, bool bForce)
 	TArray<FString> Forget;
 	for (auto It = Meshes.CreateIterator(); It; ++It)
 	{
-		if (!Stale(It->Value)) continue;
+		// An animated model's static shapes stay with it: the model (kept for good, cell actors point at it) makes a load
+		// skip the path, so a dropped body was never built again (the gear door console after Kellogg's memory: lid
+		// and button only).
+		if (!Stale(It->Value) || Animated.Contains(It->Key)) continue;
 		Forget.Add(It->Key);
 		It.RemoveCurrent();
 		++DroppedMeshes;
