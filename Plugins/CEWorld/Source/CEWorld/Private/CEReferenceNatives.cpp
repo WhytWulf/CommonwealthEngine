@@ -100,6 +100,8 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		if (Keyword.IsNull()) return false;
 		if (const TSet<FFormKey>* Removed = State->KeywordsRemoved.Find(Reference); Removed && Removed->Contains(Keyword)) return false;
 		if (const TSet<FFormKey>* Added = State->KeywordsAdded.Find(Reference); Added && Added->Contains(Keyword)) return true;
+		// Its quest aliases' keywords (while their quests run).
+		if (AliasGivesKeyword(Reference, Keyword)) return true;
 		// Carried as itself: as its holder has it, mods and all.
 		if (const FFormKey* Holder = State->InContainer.Find(Reference); Holder && CarriedItemKeywords && CarriedItemKeywords(*Holder, BaseOf(Reference)).Contains(Keyword)) return true;
 		for (const FFormKey& Form : { Reference, BaseOf(Reference) })

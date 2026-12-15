@@ -349,6 +349,15 @@ void ACECharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	TickLipMovement(DeltaSeconds);
+	// Without a physics asset a body's bounds are its mesh's where the actor stands, whatever the pose; furniture
+	// clips can carry the body metres from its marker (the Kellogg memory's agent and Kellogg walk up to the pod
+	// from theirs, 3 m down the hall): culled with their marker out of view, they vanished mid-scene. In furniture
+	// the bounds take in that much round it.
+	if (const float WantedBounds = IsUsingFurniture() ? 8.f : 1.f; WantedBounds != AppliedBoundsScale)
+	{
+		AppliedBoundsScale = WantedBounds;
+		for (USkeletalMeshComponent* Part : BodyParts) if (Part) Part->SetBoundsScale(WantedBounds);
+	}
 	// A player's own base perks, once the game data can be read.
 	if (!Progression.bSeeded && HasAuthority() && !IsNpc()) SeedProgression();
 	if (HasAuthority() && !IsNpc() && GetWorld()->GetTimeSeconds() >= NextCrimeTick)
@@ -1006,6 +1015,13 @@ void ACECharacter::ResolveActorKeywords()
 	}
 	if (Appearance.bFemale) ActorKeywords.Add(TEXT("Female"));
 	if (!AnimFlavor.ToKey().IsNull()) ActorKeywords.Add(EditorIdOf(AnimFlavor.ToKey()));
+	// What scripts gave or took (AddKeyword, the quest aliases it fills): picks animations as the record's do.
+	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
+	{
+		TArray<FFormKey> Removed;
+		for (const FFormKey& K : Scripts->GetScriptKeywords(GetScriptReference(), &Removed)) ActorKeywords.AddUnique(EditorIdOf(K));
+		for (const FFormKey& K : Removed) ActorKeywords.Remove(EditorIdOf(K));
+	}
 }
 
 void ACECharacter::SetAnimFlavor(const FFormKey& Flavor)
@@ -1510,13 +1526,13 @@ bool ACECharacter::CanAnimateFurniture(const FFormKey& Base)
 	return bCan;
 }
 
-bool ACECharacter::UseFurnitureReference(const FFormKey& Reference)
+bool ACECharacter::UseFurnitureReference(const FFormKey& Reference, bool bFirstFree)
 {
 	FTransform Transform;
 	FFormKey Base;
 	uint32 Type = 0;
 	if (!HasAuthority() || !FindPlacedReference(Reference, Transform, &Base, &Type) || Type != CEData::MakeTag("FURN")) return false;
-	UseFurniture(Base, Transform, Reference);
+	UseFurniture(Base, Transform, Reference, bFirstFree);
 	return IsUsingFurniture();
 }
 
@@ -1655,7 +1671,7 @@ void ACECharacter::ForwardGraphEvents(const TArray<FName>& Raised)
 	}
 }
 
-void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Reference, const FFormKey& InFurnitureReference)
+void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Reference, const FFormKey& InFurnitureReference, bool bFirstFree)
 {
 	if (!HasAuthority() || IsUsingFurniture() || bNoClip) return;
 	FurnitureReference = InFurnitureReference;
@@ -1678,6 +1694,10 @@ void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Referenc
 	for (int32 i = 0; i < Furniture.Markers.Num(); ++i)
 	{
 		if (!Furniture.IsMarkerActive(i)) continue;
+		// Snapped in by a script: the first free place. Scene furniture lists its main place first, the ones with
+		// their own keyword after (the Kellogg memory's pod: the spouse inside at 0, Kellogg and the agent outside);
+		// the nearest put the spouse on the agent's place and the agent then took the pod.
+		if (bFirstFree && Best != INDEX_NONE) continue;
 		const FFurnitureMarker& M = Furniture.Markers[i];
 		// Marker heading: clockwise from the object's +Y (game), so facing (sin, cos); in Unreal (Y mirrored) that's yaw heading - 90.
 		FTransform Marker = FTransform(FRotator(0.0, FMath::RadiansToDegrees(double(M.Heading)) - 90.0, 0.0), CEWorld::ToUnrealPosition(M.Offset)) * Reference;
@@ -1698,7 +1718,7 @@ void ACECharacter::UseFurniture(const FFormKey& Base, const FTransform& Referenc
 			TakenBy = It->GetScriptReference().ToString();
 		}
 		if (bTaken) continue;
-		if (Best == INDEX_NONE || FVector::DistSquared(Marker.GetLocation(), Feet) < FVector::DistSquared(BestMarker.GetLocation(), Feet))
+		if (Best == INDEX_NONE || bFirstFree || FVector::DistSquared(Marker.GetLocation(), Feet) < FVector::DistSquared(BestMarker.GetLocation(), Feet))
 		{
 			Best = i;
 			BestMarker = Marker;
@@ -1776,6 +1796,8 @@ void ACECharacter::StartFurniture()
 	FRecordData Record;
 	FFurnitureInfo Furniture;
 	if (!Data || !Data->GetDatabase().Read(FurnitureBase.ToKey(), Record, Error) || !CEData::DecodeFurniture(Record, Furniture)) return;
+	// The actor's keywords as they are now (a script or an alias may have given some since it was built).
+	ResolveActorKeywords();
 	// The race's furniture subgraph for this furniture's keywords (chairs, beds, workbenches...).
 	TArray<FString> Keywords;
 	for (const FFormKey& Key : Furniture.Keywords)
@@ -2956,10 +2978,16 @@ void ACECharacter::BuildBody()
 		if (Part && Part != GetMesh()) Part->DestroyComponent();
 	}
 	BodyParts.Reset();
+	AppliedBoundsScale = 1.f; // (new parts start at 1, the kept leader is put back to it; Tick applies the furniture scale again)
+	GetMesh()->SetBoundsScale(1.f);
 	HeadWornParts.Reset();
 	OverlayLayers.Reset();
 	OverlaySkinParts.Reset();
 	GetMesh()->SetSkeletalMesh(nullptr);
+	// The leader is the one part kept: its own materials (skin tone, a skin's texture set, the face tint) went with the
+	// model it had, not with whatever is first next time. Left on, clothes put on after character creation (the
+	// first part then, where the naked body had been) were drawn with the body's skin and tattoos.
+	GetMesh()->EmptyOverrideMaterials();
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;

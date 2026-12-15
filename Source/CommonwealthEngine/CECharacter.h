@@ -339,9 +339,10 @@ public:
 	 * object), at its free marker nearest the character. Replicates; everyone plays the furniture's graph and moves the
 	 * body into place by the animation's own motion.
 	 */
-	void UseFurniture(const FFormKey& Base, const FTransform& Reference, const FFormKey& FurnitureReference = FFormKey());
+	/** bFirstFree: the first free marker in the furniture's order, not the one nearest the feet (a script's snap). */
+	void UseFurniture(const FFormKey& Base, const FTransform& Reference, const FFormKey& FurnitureReference = FFormKey(), bool bFirstFree = false);
 	/** Server: uses a placed piece of furniture by its reference (a script's Activate). False if it isn't one. */
-	bool UseFurnitureReference(const FFormKey& FurnitureReference);
+	bool UseFurnitureReference(const FFormKey& FurnitureReference, bool bFirstFree = false);
 	/** Whether this actor's race has a third-person graph for the furniture (NPCs only use what they can animate). */
 	bool CanAnimateFurniture(const FFormKey& Base);
 	/** Server: gets up from the furniture in use. */
@@ -1617,6 +1618,8 @@ private:
 	/** Body (the character's own mesh, which leads the pose) and the parts following it (hands, head parts). */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<class USkeletalMeshComponent>> BodyParts;
+	/** The bounds scale on BodyParts now (larger in furniture: see Tick). */
+	float AppliedBoundsScale = 1.f;
 	/** How many of BodyParts are the body (the rest are head parts). */
 	int32 NumBodyOnlyParts = 0;
 	/** Of the body's parts, what's worn on the head only (hats, helmets, glasses, masks): hidden from its owner in first

@@ -1129,7 +1129,7 @@ void UCEScriptSubsystem::TickMoreNatives(float DeltaTime)
 	for (int32 i = PendingSnaps.Num() - 1; i >= 0; --i)
 	{
 		FPendingSnap& P = PendingSnaps[i];
-		if (UseFurniture && UseFurniture(P.Actor, P.Furniture))
+		if (UseFurniture && UseFurniture(P.Actor, P.Furniture, true))
 		{
 			UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s snapped into %s (once both were there)"), *P.Actor.ToString(), *P.Furniture.ToString());
 			PendingSnaps.RemoveAt(i);

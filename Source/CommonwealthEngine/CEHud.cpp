@@ -320,6 +320,14 @@ bool FCEHud::UpdateRollover()
 				else if (Type == MakeTag("WEAP") || Type == MakeTag("ARMO") || Type == MakeTag("ALCH") || Type == MakeTag("AMMO") || Type == MakeTag("MISC")
 					|| Type == MakeTag("BOOK") || Type == MakeTag("NOTE") || Type == MakeTag("KEYM")) Verb = TEXT("Take");
 				if (!Verb.IsEmpty()) Name = Data->GetDisplayName(Base);
+				// An activator with no name has no prompt in the game (Vault 111's gear door: only its console says
+				// anything); its editor ID isn't a name.
+				if (Type == MakeTag("ACTI"))
+				{
+					FRecordData BaseRecord;
+					FString ReadError;
+					if (Data->GetDatabase().Read(Base, BaseRecord, ReadError) && Data->GetText(BaseRecord, MakeTag("FULL")).TrimStartAndEnd().IsEmpty()) Name.Reset();
+				}
 				// A script's own word for it (SetActivateTextOverride).
 				if (const UCEScriptSubsystem* Said = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>())
 				{

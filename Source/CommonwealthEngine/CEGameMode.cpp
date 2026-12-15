@@ -1093,21 +1093,21 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			ACEPlayerController* PC = WeakMode.IsValid() ? Cast<ACEPlayerController>(WeakMode->GetWorld()->GetFirstPlayerController()) : nullptr;
 			if (PC) PC->WaitAnywhere();
 		};
-		Scripts->UseFurniture = [Find, WeakMode](const FFormKey& Actor, const FFormKey& Furniture)
+		Scripts->UseFurniture = [Find, WeakMode](const FFormKey& Actor, const FFormKey& Furniture, bool bSnap)
 		{
 			// The player on the way somewhere (a script's MoveTo or door just before): in it once there.
 			ACEGameMode* Mode = WeakMode.Get();
 			if (Mode && Actor == UCEScriptSubsystem::PlayerReference() && (Mode->PendingTravel || Mode->PendingArrival))
 			{
-				Mode->AfterTravel.Add([Find, Actor, Furniture]
+				Mode->AfterTravel.Add([Find, Actor, Furniture, bSnap]
 				{
 					ACECharacter* Body = Find(Actor);
-					if (!Body || !Body->UseFurnitureReference(Furniture)) UE_LOG(LogCommonwealth, Warning, TEXT("Furniture %s: the player isn't near it after travelling"), *Furniture.ToString());
+					if (!Body || !Body->UseFurnitureReference(Furniture, bSnap)) UE_LOG(LogCommonwealth, Warning, TEXT("Furniture %s: the player isn't near it after travelling"), *Furniture.ToString());
 				});
 				return true;
 			}
 			ACECharacter* Body = Find(Actor);
-			return Body && Body->UseFurnitureReference(Furniture);
+			return Body && Body->UseFurnitureReference(Furniture, bSnap);
 		};
 		Scripts->GetUpFrom = [Find](const FFormKey& Actor, const FFormKey& Furniture)
 		{

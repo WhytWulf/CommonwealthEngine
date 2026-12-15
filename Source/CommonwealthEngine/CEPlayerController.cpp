@@ -2343,6 +2343,14 @@ void ACEPlayerController::bring(const FString& Reference, float Distance)
 		FPlacement Where;
 		Where.Position = CEWorld::ToGamePosition(At);
 		Scripts->SetReferencePlacement(Key, Where);
+		// Inside: into this cell (an actor not built yet is built here).
+		UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+		for (TActorIterator<ACECellActor> Cell(GetWorld()); Cell && Data; ++Cell)
+		{
+			if (Data->GetDatabase().GetCellWorld(Cell->GetCell()).IsNull()) { Scripts->NoteMovedIntoCell(Key, Cell->GetCell()); break; }
+		}
 	}
 	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
 	{

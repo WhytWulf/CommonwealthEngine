@@ -163,6 +163,7 @@ namespace CEUI
 				const TSharedPtr<const FSwfMovie> Keep = Movie;
 				FPending& New = Pending.Add(Hash);
 				New.Raster = Raster;
+				New.ShapeKey = ShapeKey;
 				New.Task = UE::Tasks::Launch(TEXT("SwfRasterizeShape"), [Copy, Keep, Raster]() -> TSharedPtr<FSwfImage>
 				{
 					TSharedPtr<FSwfImage> Image = MakeShared<FSwfImage>();
@@ -202,6 +203,20 @@ namespace CEUI
 	void FSwfTextureCache::EndFrame()
 	{
 		++FrameCounter;
+		// Finished rasters are taken in every frame, asked for again or not: a shape that changed scale while one was
+		// made (a tween) no longer asks for it, and left waiting it held one of the few worker slots for good; once
+		// they were all held, no new big shape was ever drawn (the HUD's activate prompt).
+		for (auto It = Pending.CreateIterator(); It; ++It)
+		{
+			if (!It.Value().Task.IsCompleted()) continue;
+			const TSharedPtr<FSwfImage> Image = It.Value().Task.GetResult();
+			if (Image.IsValid())
+			{
+				if (AddEntry(It.Key(), *Image, It.Value().Raster)) LastForShape.Add(It.Value().ShapeKey, It.Key());
+			}
+			else Empty.Add(It.Key());
+			It.RemoveCurrent();
+		}
 		if ((FrameCounter & 127) != 0) return;
 		for (auto It = Entries.CreateIterator(); It; ++It)
 		{

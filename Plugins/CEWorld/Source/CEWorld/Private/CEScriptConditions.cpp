@@ -215,7 +215,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	case 56: return B(Quests && Quests->IsRunning(C.Param1Form));                        // GetQuestRunning
 	case 58: return Quests ? float(Quests->GetStage(C.Param1Form)) : 0.f;                // GetStage
 	case 59: return B(Quests && Quests->IsStageDone(C.Param1Form, int32(C.Param2)));      // GetStageDone
-	case 67: return B(RefInfo(*this, *State, Subject).Cell == C.Param1Form);              // GetInCell
+	case 67: return B(!Subject.IsNull() && CurrentCellOf(Subject) == C.Param1Form);       // GetInCell: where it is now (a script may have moved it; the player has no record)
 	case 69: { FRecordData R; return B(ReadBase(R) && R.GetFormKey(Tag("RNAM")) == C.Param1Form); } // GetIsRace
 	case 70: return B(SexOf(Base.IsNull() ? Subject : Base) == C.Param1);                // GetIsSex
 	case 71: case 73:                                                                    // GetInFaction, GetFactionRank
@@ -271,12 +271,12 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	{
 		FRecordData R;
 		uint16 Flags = 0;
-		return B(ReadRecord(RefInfo(*this, *State, Subject).Cell, R) && R.Read(Tag("DATA"), 0, Flags) && (Flags & 0x1));
+		return B(!Subject.IsNull() && ReadRecord(CurrentCellOf(Subject), R) && R.Read(Tag("DATA"), 0, Flags) && (Flags & 0x1));
 	}
 	case 310:                                                                             // GetInWorldspace
 	{
 		const TSharedPtr<const FCEGameData> Data = GameData();
-		return B(Data && Data->GetDatabase().GetCellWorld(RefInfo(*this, *State, Subject).Cell) == C.Param1Form);
+		return B(Data && !Subject.IsNull() && Data->GetDatabase().GetCellWorld(CurrentCellOf(Subject)) == C.Param1Form);
 	}
 	case 359: case 565: return B(Within(LocationOf(Subject), C.Param1Form));              // GetInCurrentLoc, GetIsEditorLocation
 	case 426:                                                                             // GetIsVoiceType (a type or a list of them)

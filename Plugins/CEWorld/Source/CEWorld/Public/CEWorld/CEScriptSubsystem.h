@@ -365,7 +365,8 @@ public:
 	 * Activate); false if either isn't one. PlayGraphEvent: an event for the behaviour graph of the character a
 	 * reference stands for, or of whoever uses it as furniture; false if none (PlayAnimation then tries the NIF).
 	 */
-	TFunction<bool(const FFormKey& Actor, const FFormKey& Furniture)> UseFurniture;
+	/** bSnap: a script's SnapIntoInteraction (the first free place, not the nearest one). */
+	TFunction<bool(const FFormKey& Actor, const FFormKey& Furniture, bool bSnap)> UseFurniture;
 	/** An actor in that furniture gets up from it (activating the seat you're in: MQ102 opens the player's cryopod so); false if not in it. */
 	TFunction<bool(const FFormKey& Actor, const FFormKey& Furniture)> GetUpFrom;
 	TFunction<bool(const FFormKey& Reference, const FString& Event)> PlayGraphEvent;
@@ -420,6 +421,14 @@ public:
 	FFormKey LinkedReference(const FFormKey& Reference, const FFormKey& Keyword);
 	/** The packages an actor's quest aliases give it (running quests, the highest priority first). */
 	TArray<FFormKey> GetAliasPackages(const FFormKey& Actor);
+	/**
+	 * Keywords a reference has beyond its records': those scripts added, and those of the running quests' aliases it
+	 * fills (the Kellogg memory's SpouseMale alias: AnimFurnMaleSpouse, which picks the spouse's pod animations).
+	 * OutRemoved: those scripts took off (they win over the rest).
+	 */
+	TArray<FFormKey> GetScriptKeywords(const FFormKey& Reference, TArray<FFormKey>* OutRemoved = nullptr) const;
+	/** Alias keywords alone (see GetScriptKeywords). */
+	bool AliasGivesKeyword(const FFormKey& Reference, const FFormKey& Keyword) const;
 	/** Scenes (CESceneRunner.cpp). */
 	/** Starts a scene: it begins once its actors are here (bForce: now, whoever's missing). */
 	bool StartScene(const FFormKey& Scene, int32 Phase = 0, bool bForce = false);
@@ -592,6 +601,8 @@ public:
 	bool IsMoviePlaying() const { return MovieStartedAt >= 0.0; }
 	/** Actors a script sent to another cell (the spouse into the Kellogg memory): reference -> cell. */
 	const TMap<FFormKey, FFormKey>& GetMovedCells() const { return MovedCells; }
+	/** Test commands (bring): the actor is in this interior cell from now on, as a script's MoveTo there would have it. */
+	void NoteMovedIntoCell(const FFormKey& Reference, const FFormKey& Cell) { if (!Cell.IsNull()) { MovedCells.Add(Reference, Cell); MovedWorlds.Remove(Reference); } }
 	/** Where a script put a reference, if it did. */
 	bool GetMovedPlacement(const FFormKey& Reference, FPlacement& Out) const;
 	/** An actor sat in furniture or got up from it (the game module tells): OnSit / OnGetUp for its scripts. */

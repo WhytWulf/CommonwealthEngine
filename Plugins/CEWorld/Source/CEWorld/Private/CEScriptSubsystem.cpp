@@ -805,7 +805,7 @@ void UCEScriptSubsystem::RegisterGameNatives()
 		const bool bBlocked = Blocked.Contains(Me) && !bDefaultOnly;
 		if (!bBlocked && !Activator.IsNull() && UseFurniture && FormType(ReferenceBase(Me)) == ScTag("FURN"))
 		{
-			if (!GetUpFrom || !GetUpFrom(Activator, Me)) UseFurniture(Activator, Me);
+			if (!GetUpFrom || !GetUpFrom(Activator, Me)) UseFurniture(Activator, Me, false);
 		}
 		else if (!bBlocked) DefaultActivate(Me, Activator.IsNull() || Activator == PlayerReference());
 		if (!bDefaultOnly) OnActivated(Me, FormOf(C.Args.Num() ? C.Args[0].Object : nullptr));
@@ -815,7 +815,7 @@ void UCEScriptSubsystem::RegisterGameNatives()
 	V.RegisterNative(TEXT("Actor"), TEXT("SnapIntoInteraction"), [this, Self](FNativeCall& C)
 	{
 		const FFormKey Target = FormOf(C.Args.Num() ? C.Args[0].Object : nullptr);
-		const bool bIn = !Target.IsNull() && UseFurniture && UseFurniture(Self(C), Target);
+		const bool bIn = !Target.IsNull() && UseFurniture && UseFurniture(Self(C), Target, true);
 		if (!bIn && !Target.IsNull() && UseFurniture)
 		{
 			// Moved there by the script a moment ago (a cell still loading): in it once it and the furniture are there.
@@ -868,14 +868,21 @@ void UCEScriptSubsystem::RegisterGameNatives()
 		}
 		// An object with its own graph: the graph decides what plays (its states' sequences); the NIF sequence of that
 		// name directly only if the graph didn't move to one.
-		if (PlayOnObjectGraph(Ref, Name)) return true;
+		if (PlayOnObjectGraph(Ref, Name))
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: PlayAnimation %s on %s: its graph, now %s"), *Name, *Ref.ToString(), *ObjectGraph(Ref)->GetActiveAnimation());
+			return true;
+		}
 		const bool bGraph = HasObjectGraph(Ref);
 		// Taken by a graph that plays Havok clips (baby Shaun's moods): no NIF sequence to look for.
 		const bool bKnown = bGraph && ObjectGraph(Ref)->KnowsEvent(FName(*Name));
 		if (bKnown && !ObjectGraph(Ref)->GetActiveAnimation().StartsWith(TEXT("nif:"))) return true;
 		// An event the graph lists but no state takes from where it is (the TV's IndianHeadBeep, EndOfTheWorldEnd):
 		// nothing changes, as in the game; a sequence of that name still plays if the model has one.
-		return PlayAnimationOn(Ref, Name, !bKnown) || bGraph;
+		const bool bPlayed = PlayAnimationOn(Ref, Name, !bKnown);
+		if (!bPlayed) UE_LOG(LogCEWorld, Log, TEXT("Scripts: PlayAnimation %s on %s: %s"), *Name, *Ref.ToString(),
+			bGraph ? *FString::Printf(TEXT("its graph doesn't take it (in %s)"), *ObjectGraph(Ref)->GetActiveAnimation()) : TEXT("no graph, no sequence of that name played"));
+		return bPlayed || bGraph;
 	};
 	V.RegisterNative(Ref, TEXT("PlayAnimation"), [Self, Play](FNativeCall& C)
 	{

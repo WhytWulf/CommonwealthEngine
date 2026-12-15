@@ -51,6 +51,7 @@ namespace CEUI
 		{
 			UE::Tasks::TTask<TSharedPtr<struct FSwfImage>> Task;
 			FSwfMatrix Raster;
+			uint64 ShapeKey = 0;
 		};
 		TMap<uint64, FPending> Pending;
 		/** Shape (and generation) -> the entry last drawn for it, to stand in while another scale is being made. */

@@ -107,6 +107,47 @@ TArray<FFormKey> UCEScriptSubsystem::GetAliasPackages(const FFormKey& Actor)
 	return Out;
 }
 
+bool UCEScriptSubsystem::AliasGivesKeyword(const FFormKey& Reference, const FFormKey& Keyword) const
+{
+	if (!State || !State->Quests || Reference.IsNull() || Keyword.IsNull()) return false;
+	TArray<TPair<FFormKey, int32>> Holding = State->Quests->AliasesHolding(Reference);
+	if (const TArray<TPair<FFormKey, int32>>* Applied = State->AppliedAliases.Find(Reference)) Holding.Append(*Applied);
+	for (const TPair<FFormKey, int32>& Held : Holding)
+	{
+		if (!State->Quests->IsRunning(Held.Key)) continue;
+		const FQuestRecord* Quest = const_cast<UCEScriptSubsystem*>(this)->QuestRecord(Held.Key);
+		const FQuestRecord::FAlias* Alias = Quest ? Quest->Aliases.FindByPredicate([&](const FQuestRecord::FAlias& A) { return A.Id == Held.Value; }) : nullptr;
+		if (Alias && Alias->Keywords.Contains(Keyword)) return true;
+	}
+	return false;
+}
+
+TArray<FFormKey> UCEScriptSubsystem::GetScriptKeywords(const FFormKey& Reference, TArray<FFormKey>* OutRemoved) const
+{
+	TArray<FFormKey> Out;
+	if (OutRemoved) OutRemoved->Reset();
+	if (!State || Reference.IsNull()) return Out;
+	if (const TSet<FFormKey>* Added = State->KeywordsAdded.Find(Reference)) for (const FFormKey& K : *Added) Out.AddUnique(K);
+	if (State->Quests)
+	{
+		TArray<TPair<FFormKey, int32>> Holding = State->Quests->AliasesHolding(Reference);
+		if (const TArray<TPair<FFormKey, int32>>* Applied = State->AppliedAliases.Find(Reference)) Holding.Append(*Applied);
+		for (const TPair<FFormKey, int32>& Held : Holding)
+		{
+			if (!State->Quests->IsRunning(Held.Key)) continue;
+			const FQuestRecord* Quest = const_cast<UCEScriptSubsystem*>(this)->QuestRecord(Held.Key);
+			const FQuestRecord::FAlias* Alias = Quest ? Quest->Aliases.FindByPredicate([&](const FQuestRecord::FAlias& A) { return A.Id == Held.Value; }) : nullptr;
+			if (Alias) for (const FFormKey& K : Alias->Keywords) Out.AddUnique(K);
+		}
+	}
+	if (const TSet<FFormKey>* Removed = State->KeywordsRemoved.Find(Reference))
+	{
+		Out.RemoveAll([&](const FFormKey& K) { return Removed->Contains(K); });
+		if (OutRemoved) OutRemoved->Append(Removed->Array());
+	}
+	return Out;
+}
+
 FFormKey UCEScriptSubsystem::SceneActor(const FCESceneRun& Run, int32 Alias) const
 {
 	if (Alias == -2) return PlayerReference();
