@@ -374,7 +374,8 @@ void ACECharacter::TickPackages(double Now)
 	}
 	// A stacked branch runs whichever of its children can now (Codsworth patrols his hedges until the player comes
 	// near, then goes to greet them): looked at again each second, switched when another would run.
-	if (AiPackages.IsValidIndex(ActivePackage) && PackageRunner.HasStacked() && Now >= StackedCheckAt)
+	// (Only while it runs one: a stacked branch that's done stays done; the gate soldiers' restarted every second.)
+	if (AiPackages.IsValidIndex(ActivePackage) && PackageRunner.HasStacked() && PackageRunner.GetStackedChoice() != INDEX_NONE && Now >= StackedCheckAt)
 	{
 		StackedCheckAt = Now + 1.0;
 		FCEPackageRunner Probe;

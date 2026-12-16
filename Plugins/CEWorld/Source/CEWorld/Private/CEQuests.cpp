@@ -393,5 +393,28 @@ void FCEQuests::Serialize(FArchive& Ar)
 			for (const TPair<int32, FFormKey>& A : Q.Value.Aliases) if (!A.Value.IsNull()) Hold(A.Value, Q.Key, A.Key, true);
 			for (const TPair<int32, TArray<FFormKey>>& C : Q.Value.Collections) for (const FFormKey& T : C.Value) Hold(T, Q.Key, C.Key, true);
 		}
+		// External aliases left empty while their source holds someone (saves from before they followed it: the vault
+		// elevator quest's ActiveSpouse, so the spouse never got the scene's follow-the-soldier package).
+		if (Host.GetRecord)
+		{
+			TArray<TTuple<FFormKey, int32, FFormKey>> Fill;
+			for (const TPair<FFormKey, FState>& Q : Quests)
+			{
+				const FQuestRecord* Record = Q.Value.bRunning ? Host.GetRecord(Q.Key) : nullptr;
+				if (!Record) continue;
+				for (const FQuestRecord::FAlias& A : Record->Aliases)
+				{
+					if (A.ExternalQuest.IsNull() || A.ExternalAlias == INDEX_NONE || Q.Value.Aliases.Contains(A.Id)) continue;
+					const FState* Source = Find(A.ExternalQuest);
+					const FFormKey* Held = Source && Source->bRunning ? Source->Aliases.Find(A.ExternalAlias) : nullptr;
+					if (Held && !Held->IsNull()) Fill.Add({ Q.Key, A.Id, *Held });
+				}
+			}
+			for (const TTuple<FFormKey, int32, FFormKey>& F : Fill)
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Quest %s alias %d: empty in the save, follows its external alias: %s"), *F.Get<0>().ToString(), F.Get<1>(), *F.Get<2>().ToString());
+				ForceAlias(F.Get<0>(), F.Get<1>(), F.Get<2>());
+			}
+		}
 	}
 }
