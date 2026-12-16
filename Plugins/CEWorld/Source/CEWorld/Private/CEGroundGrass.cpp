@@ -12,6 +12,7 @@
 #include "CEWorld/CEExteriorActor.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEDrifts.h"
 #include "CEData/FormDatabase.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Engine/GameInstance.h"
@@ -230,6 +231,18 @@ struct FCEGrassPending
 	int32 Frames = 0;
 };
 
+void ACEExteriorActor::DriftsChanged(const FIntPoint& Grid)
+{
+	TArray<TWeakObjectPtr<UHierarchicalInstancedStaticMeshComponent>>* Made = GrassCells.Find(Grid);
+	if (!Made) return;
+	if (GrassPending.IsValid() && GrassPending->Cell == Grid) GrassPending.Reset();
+	for (const TWeakObjectPtr<UHierarchicalInstancedStaticMeshComponent>& W : *Made)
+	{
+		if (UHierarchicalInstancedStaticMeshComponent* C = W.Get()) { GrassComponents.Remove(C); C->DestroyComponent(); }
+	}
+	GrassCells.Remove(Grid); // made again (the nearest cell without grass gets it)
+}
+
 void ACEExteriorActor::ClearGroundGrass()
 {
 	GrassPending.Reset();
@@ -407,6 +420,22 @@ bool ACEExteriorActor::ContinueGroundGrass(double BudgetSeconds)
 			UE_LOG(LogCEWorld, Log, TEXT("  grass %s (%s) %s: %s, %d placed"), *G.EditorId, *G.Form.ToString(), *G.Model, bBlades ? TEXT("blades") : Mesh ? TEXT("game model") : TEXT("no model"), Transforms.Num());
 		}
 		if (!Mesh) continue;
+		// Under a drift deeper than about half its height: buried (blades poked out of the banks).
+		TArray<FTransform> Shown;
+		const TArray<FTransform>* Use = &Transforms;
+		if (Drifts.IsValid())
+		{
+			const float Tall = Mesh->GetBounds().BoxExtent.Z * 2.f;
+			Shown.Reserve(Transforms.Num());
+			for (const FTransform& T : Transforms)
+			{
+				const float Surface = Drifts->SurfaceAt(T.GetLocation());
+				if (Surface != -FLT_MAX && Surface - T.GetLocation().Z > 0.4f * Tall * T.GetScale3D().Z) continue;
+				Shown.Add(T);
+			}
+			Use = &Shown;
+			if (Shown.IsEmpty()) continue;
+		}
 		UHierarchicalInstancedStaticMeshComponent* H = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, NAME_None, RF_Transient);
 		H->SetStaticMesh(Mesh);
 		H->SetMobility(EComponentMobility::Static);
@@ -416,10 +445,10 @@ bool ACEExteriorActor::ContinueGroundGrass(double BudgetSeconds)
 		H->bAffectDistanceFieldLighting = false;
 		// Not attached: static, where the actor's root moves (placed in world space anyway).
 		H->RegisterComponent();
-		H->AddInstances(Transforms, false, true);
+		H->AddInstances(*Use, false, true);
 		GrassComponents.Add(H);
 		Out->Add(H);
-		Pending.Instances += Transforms.Num();
+		Pending.Instances += Use->Num();
 		++Pending.Components;
 	}
 	Pending.MakeMs += (FPlatformTime::Seconds() - Start) * 1000.0;

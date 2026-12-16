@@ -38,6 +38,9 @@ public:
 	void Clear();
 	/** For the console: what's built where. */
 	FString Describe() const;
+	/** The built drift's surface (cm, Unreal z) over a point, -FLT_MAX where there's none: ground grass under a deep
+	 *  bank isn't drawn (it poked through). */
+	float SurfaceAt(const FVector& At) const;
 
 	static constexpr int32 Squares = 128;
 	static constexpr int32 Verts = Squares + 1;

@@ -812,6 +812,14 @@ float FCEDrifts::SolidHeight(const FIntPoint& Grid, const FCell& Cell, const FVe
 	return FMath::Lerp(FMath::Lerp(H[0], H[1], Fx), FMath::Lerp(H[2], H[3], Fx), Fy);
 }
 
+float FCEDrifts::SurfaceAt(const FVector& At) const
+{
+	const FVector3f Game = CEWorld::ToGamePosition(At);
+	const FIntPoint Grid(FMath::FloorToInt32(Game.X / FFormDatabase::CellSize), FMath::FloorToInt32(Game.Y / FFormDatabase::CellSize));
+	const FCell* Cell = Data.Find(Grid);
+	return Cell && Cell->Mesh.IsValid() ? SolidHeight(Grid, *Cell, At) : -FLT_MAX;
+}
+
 void FCEDrifts::LiftOut(const FIntPoint& Grid, const FCell& Cell)
 {
 	ACEExteriorActor* Outside = Owner.Get();
@@ -871,7 +879,11 @@ void FCEDrifts::Clear()
 {
 	for (TPair<FIntPoint, FCell>& Pair : Data)
 	{
-		if (UProceduralMeshComponent* Mesh = Pair.Value.Mesh.Get()) Mesh->DestroyComponent();
+		if (UProceduralMeshComponent* Mesh = Pair.Value.Mesh.Get())
+		{
+			Mesh->DestroyComponent();
+			if (ACEExteriorActor* Outside = Owner.Get()) Outside->DriftsChanged(Pair.Key);
+		}
 		Pair.Value.Mesh.Reset();
 		Pair.Value.BuiltAmount = -1.f;
 		Pair.Value.BuiltKey = 0;
@@ -965,6 +977,7 @@ void FCEDrifts::Update(const TMap<FIntPoint, TObjectPtr<ACECellActor>>& Cells, c
 			const double B0 = FPlatformTime::Seconds();
 			Build(Grid, Cell, Quantized, bSand);
 			LiftOut(Grid, Cell);
+			if (ACEExteriorActor* Outside = Owner.Get()) Outside->DriftsChanged(Grid);
 			bBuilt = true;
 			const double BuildMs = (FPlatformTime::Seconds() - B0) * 1000.0;
 			if (BuildMs > 20.0) UE_LOG(LogCEWorld, Log, TEXT("Drifts: cell (%d, %d) took %.0f ms to build"), Grid.X, Grid.Y, BuildMs);
@@ -977,7 +990,11 @@ void FCEDrifts::Update(const TMap<FIntPoint, TObjectPtr<ACECellActor>>& Cells, c
 	{
 		const FIntPoint D = Pair.Key - Center;
 		if (FMath::Max(FMath::Abs(D.X), FMath::Abs(D.Y)) <= Radius) continue;
-		if (UProceduralMeshComponent* Mesh = Pair.Value.Mesh.Get()) Mesh->DestroyComponent();
+		if (UProceduralMeshComponent* Mesh = Pair.Value.Mesh.Get())
+		{
+			Mesh->DestroyComponent();
+			if (ACEExteriorActor* Outside = Owner.Get()) Outside->DriftsChanged(Pair.Key);
+		}
 		Pair.Value.Mesh.Reset();
 		Pair.Value.BuiltAmount = -1.f;
 		Pair.Value.BuiltKey = 0;

@@ -240,6 +240,10 @@ private:
 	/** Makes the pending cell's grass components until the time budget's spent; true when it's all made. */
 	bool ContinueGroundGrass(double BudgetSeconds);
 	void ClearGroundGrass();
+public:
+	/** A cell's drifts were (re)built or dropped: its ground grass is made again against them. */
+	void DriftsChanged(const FIntPoint& Grid);
+private:
 	/** A cell's grass placed, its components still to make (a few a frame: 46-87 a cell took 5-30 ms at once). */
 	TSharedPtr<struct FCEGrassPending> GrassPending;
 	TMap<FIntPoint, TArray<TWeakObjectPtr<class UHierarchicalInstancedStaticMeshComponent>>> GrassCells;
