@@ -30,6 +30,7 @@ namespace
 		TEXT("Ground grass clumps per land quad (128 x 128 game units) at density 100 and full coverage."));
 	TAutoConsoleVariable<float> CVarGrassDistance(TEXT("ce.Grass.Distance"), 6000.f, TEXT("How far (cm) ground grass is drawn."));
 	TAutoConsoleVariable<bool> CVarGrassShadows(TEXT("ce.Grass.Shadows"), false, TEXT("Ground grass casts shadows (costly)."));
+	TAutoConsoleVariable<float> CVarGrassBudgetMs(TEXT("ce.Grass.BudgetMs"), 1.5f, TEXT("Milliseconds a frame for making ground grass components (a cell's are spread over frames)."));
 	TAutoConsoleVariable<int32> CVarGrassLog(TEXT("ce.Grass.Log"), 0, TEXT("Logs ground grass built per cell (2: each grass, how it is drawn)."));
 
 	bool GrassHasAny(const FString& S, std::initializer_list<const TCHAR*> Words)
@@ -217,8 +218,21 @@ UStaticMesh* UCEAssetCache::GetGrassClump(const FGrassInfo& Grass, int32 Variant
 	return Mesh;
 }
 
+struct FCEGrassPending
+{
+	FIntPoint Cell;
+	TSharedPtr<const FCEGroundCover> Cover; // keeps the grass infos alive
+	TArray<TPair<const FGrassInfo*, int32>> Kinds; // grass and variant
+	TArray<TArray<FTransform>> Transforms;
+	int32 Next = 0;
+	int32 Instances = 0, Components = 0;
+	double PlaceMs = 0.0, MakeMs = 0.0;
+	int32 Frames = 0;
+};
+
 void ACEExteriorActor::ClearGroundGrass()
 {
+	GrassPending.Reset();
 	for (UHierarchicalInstancedStaticMeshComponent* C : GrassComponents) if (C) C->DestroyComponent();
 	GrassComponents.Reset();
 	GrassCells.Reset();
@@ -229,6 +243,14 @@ void ACEExteriorActor::UpdateGroundGrass(const FVector& Camera)
 	if (CEWorld::GroundGrassStyle() == 0) { if (GrassComponents.Num()) ClearGroundGrass(); return; }
 	const FVector3f Game = CEWorld::ToGamePosition(Camera);
 	const FIntPoint Here(FMath::FloorToInt(Game.X / FFormDatabase::CellSize), FMath::FloorToInt(Game.Y / FFormDatabase::CellSize));
+	// A cell's grass being made: on with it (a little a frame), then the next.
+	if (GrassPending.IsValid())
+	{
+		const FIntPoint Cell = GrassPending->Cell;
+		const bool bGone = !Cells.Contains(Cell) || !GrassCells.Contains(Cell) || FMath::Max(FMath::Abs(Cell.X - Here.X), FMath::Abs(Cell.Y - Here.Y)) > 2;
+		if (bGone) GrassPending.Reset();
+		else if (!ContinueGroundGrass(FMath::Max(0.0005, double(CVarGrassBudgetMs.GetValueOnGameThread()) / 1000.0))) return;
+	}
 	// Cells far off (or unloaded) let theirs go.
 	TArray<FIntPoint> Gone;
 	for (const TPair<FIntPoint, TArray<TWeakObjectPtr<UHierarchicalInstancedStaticMeshComponent>>>& C : GrassCells)
@@ -265,16 +287,15 @@ void ACEExteriorActor::UpdateGroundGrass(const FVector& Camera)
 			BestDistance = Distance;
 		}
 	if (BestDistance == TNumericLimits<double>::Max()) return;
-	TArray<TWeakObjectPtr<UHierarchicalInstancedStaticMeshComponent>>& Made = GrassCells.Add(Best);
+	GrassCells.Add(Best);
 	const TSharedPtr<const FCEGroundCover> Cover = Cells[Best]->GetGroundCover();
-	if (Cover) BuildGroundGrass(*Cover, Made);
+	if (Cover) BuildGroundGrass(Cover);
 }
 
-void ACEExteriorActor::BuildGroundGrass(const FCEGroundCover& Cover, TArray<TWeakObjectPtr<UHierarchicalInstancedStaticMeshComponent>>& Out)
+void ACEExteriorActor::BuildGroundGrass(const TSharedPtr<const FCEGroundCover>& CoverPtr)
 {
 	const double Start = FPlatformTime::Seconds();
-	UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache();
-	const int32 Style = CEWorld::GroundGrassStyle();
+	const FCEGroundCover& Cover = *CoverPtr;
 	constexpr int32 N = FLandData::Size;
 	constexpr int32 Q = FLandData::QuadrantSize;
 	const FLandData& Land = Cover.Land;
@@ -350,16 +371,40 @@ void ACEExteriorActor::BuildGroundGrass(const FCEGroundCover& Cover, TArray<TWea
 				}
 			}
 	}
-	const float Reach = FMath::Max(1000.f, CVarGrassDistance.GetValueOnGameThread());
-	int32 Instances = 0, Components = 0;
-	for (const TPair<TPair<FFormKey, int32>, TArray<FTransform>>& P : Placed)
+	TSharedRef<FCEGrassPending> Pending = MakeShared<FCEGrassPending>();
+	Pending->Cell = Cover.Grid;
+	Pending->Cover = CoverPtr;
+	for (TPair<TPair<FFormKey, int32>, TArray<FTransform>>& P : Placed)
 	{
-		const FGrassInfo& G = *Infos[P.Key.Key];
+		Pending->Kinds.Add({ Infos[P.Key.Key], P.Key.Value });
+		Pending->Transforms.Add(MoveTemp(P.Value));
+	}
+	Pending->PlaceMs = (FPlatformTime::Seconds() - Start) * 1000.0;
+	GrassPending = Pending;
+}
+
+bool ACEExteriorActor::ContinueGroundGrass(double BudgetSeconds)
+{
+	FCEGrassPending& Pending = *GrassPending;
+	const double Start = FPlatformTime::Seconds();
+	UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache();
+	const int32 Style = CEWorld::GroundGrassStyle();
+	const float Reach = FMath::Max(1000.f, CVarGrassDistance.GetValueOnGameThread());
+	TArray<TWeakObjectPtr<UHierarchicalInstancedStaticMeshComponent>>* Out = GrassCells.Find(Pending.Cell);
+	++Pending.Frames;
+	// At least one a frame, so a slow one (a clump mesh made the first time) still gets done.
+	while (Pending.Next < Pending.Kinds.Num() && (Pending.Next == 0 || FPlatformTime::Seconds() - Start < BudgetSeconds || Out == nullptr))
+	{
+		const int32 i = Pending.Next++;
+		if (!Out) continue;
+		const FGrassInfo& G = *Pending.Kinds[i].Key;
+		const int32 Variant = Pending.Kinds[i].Value;
+		const TArray<FTransform>& Transforms = Pending.Transforms[i];
 		const bool bBlades = Style == 1 && CEWorld::IsGrassBlades(G);
-		UStaticMesh* Mesh = bBlades ? Cache->GetGrassClump(G, P.Key.Value) : Cache->FindMesh(G.Model);
-		if (CVarGrassLog.GetValueOnGameThread() >= 2 && P.Key.Value == 0)
+		UStaticMesh* Mesh = bBlades ? Cache->GetGrassClump(G, Variant) : Cache->FindMesh(G.Model);
+		if (CVarGrassLog.GetValueOnGameThread() >= 2 && Variant == 0)
 		{
-			UE_LOG(LogCEWorld, Log, TEXT("  grass %s (%s) %s: %s, %d placed"), *G.EditorId, *G.Form.ToString(), *G.Model, bBlades ? TEXT("blades") : Mesh ? TEXT("game model") : TEXT("no model"), P.Value.Num());
+			UE_LOG(LogCEWorld, Log, TEXT("  grass %s (%s) %s: %s, %d placed"), *G.EditorId, *G.Form.ToString(), *G.Model, bBlades ? TEXT("blades") : Mesh ? TEXT("game model") : TEXT("no model"), Transforms.Num());
 		}
 		if (!Mesh) continue;
 		UHierarchicalInstancedStaticMeshComponent* H = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, NAME_None, RF_Transient);
@@ -371,15 +416,19 @@ void ACEExteriorActor::BuildGroundGrass(const FCEGroundCover& Cover, TArray<TWea
 		H->bAffectDistanceFieldLighting = false;
 		// Not attached: static, where the actor's root moves (placed in world space anyway).
 		H->RegisterComponent();
-		H->AddInstances(P.Value, false, true);
+		H->AddInstances(Transforms, false, true);
 		GrassComponents.Add(H);
-		Out.Add(H);
-		Instances += P.Value.Num();
-		++Components;
+		Out->Add(H);
+		Pending.Instances += Transforms.Num();
+		++Pending.Components;
 	}
+	Pending.MakeMs += (FPlatformTime::Seconds() - Start) * 1000.0;
+	if (Pending.Next < Pending.Kinds.Num()) return false;
 	if (CVarGrassLog.GetValueOnGameThread())
 	{
-		UE_LOG(LogCEWorld, Log, TEXT("Ground grass for cell %d,%d: %d instances of %d grasses in %d components, %.1f ms"), Cover.Grid.X, Cover.Grid.Y, Instances, Infos.Num(),
-			Components, (FPlatformTime::Seconds() - Start) * 1000.0);
+		UE_LOG(LogCEWorld, Log, TEXT("Ground grass for cell %d,%d: %d instances in %d components, %.1f ms placing, %.1f ms making over %d frames"), Pending.Cell.X, Pending.Cell.Y,
+			Pending.Instances, Pending.Components, Pending.PlaceMs, Pending.MakeMs, Pending.Frames);
 	}
+	GrassPending.Reset();
+	return true;
 }

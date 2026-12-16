@@ -236,8 +236,12 @@ private:
 	float SunThrough = 1.f;
 	/** Ground grass (CEGroundGrass.cpp): built a cell at a time near the camera from the cells' ground cover. */
 	void UpdateGroundGrass(const FVector& Camera);
-	void BuildGroundGrass(const struct FCEGroundCover& Cover, TArray<TWeakObjectPtr<class UHierarchicalInstancedStaticMeshComponent>>& Out);
+	void BuildGroundGrass(const TSharedPtr<const struct FCEGroundCover>& Cover);
+	/** Makes the pending cell's grass components until the time budget's spent; true when it's all made. */
+	bool ContinueGroundGrass(double BudgetSeconds);
 	void ClearGroundGrass();
+	/** A cell's grass placed, its components still to make (a few a frame: 46-87 a cell took 5-30 ms at once). */
+	TSharedPtr<struct FCEGrassPending> GrassPending;
 	TMap<FIntPoint, TArray<TWeakObjectPtr<class UHierarchicalInstancedStaticMeshComponent>>> GrassCells;
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<class UHierarchicalInstancedStaticMeshComponent>> GrassComponents;
