@@ -2795,6 +2795,20 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 		}
 	}
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	// An item looked at inside an open door's box (a display case: the Cryolator in Vault 111) is what's taken; the
+	// door counted only because the ray entered its box, and E shut the case again instead.
+	if (Door && AnimatedHit == INDEX_NONE && bHit && !Door->bHasTeleport
+		&& Animated.IsValidIndex(Door->AnimatedIndex) && Animated[Door->AnimatedIndex].bOpen)
+	{
+		const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
+		const int32 Instance = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent()) ? Hit.Item : 0;
+		const int32 HitItem = Items && Items->IsValidIndex(Instance) ? (*Items)[Instance] : INDEX_NONE;
+		if (PlacedItems.IsValidIndex(HitItem) && IsPickupType(PlacedItems[HitItem].BaseType) && !PlacedItems[HitItem].bHasLocal
+			&& !(Scripts && Scripts->IsDisabled(PlacedItems[HitItem].Reference)))
+		{
+			Door = nullptr;
+		}
+	}
 	if (Door && Scripts && Scripts->IsActivationBlocked(Door->Reference))
 	{
 		// Scripts took over this door (BlockActivation): only OnActivate runs.
