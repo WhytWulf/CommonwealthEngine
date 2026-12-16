@@ -406,7 +406,8 @@ public:
 	/** Moving at sprint speed now. */
 	bool IsSprintingNow() const;
 	/** Whether it would fight Other (attacked by it, a crime, faction relations, aggression). */
-	bool IsHostileTo(const ACECharacter& Other) const;
+	/** Why (for logs), if hostile: "hurt by it", "crime", "helps its foe", "aggro radius", "aggression N", "enemy faction". */
+	bool IsHostileTo(const ACECharacter& Other, FString* Why = nullptr) const;
 	/** Its factions' relation to Other's (GetFactionRelation): 0 neutral, 1 enemy, 2 ally or friend. */
 	int32 FactionRelationTo(const ACECharacter& Other) const;
 	/** Server: draws or holsters the weapon (fists if none). */
@@ -1265,6 +1266,8 @@ private:
 	/** The weapon is out because the package says so (PKDT Weapon Drawn): put away again when another package takes over. */
 	bool bPackageDrewWeapon = false;
 	FCEPackageRunner PackageRunner;
+	/** When its package's stacked branch is next looked at again (FCEPackageRunner::GetStackedChoice). */
+	double StackedCheckAt = 0.0;
 	double PackageCheckAt = 0.0;
 	/** The procedure (tree node) the activity was set up for; -2 for none yet. */
 	int32 SetUpProcedure = -2;

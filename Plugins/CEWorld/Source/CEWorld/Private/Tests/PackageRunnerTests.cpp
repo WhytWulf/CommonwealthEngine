@@ -68,6 +68,34 @@ bool FCEPackageRunnerTest::RunTest(const FString&)
 		TestEqual(TEXT("patrol, not head tracking"), Name(R), FString(TEXT("Patrol")));
 	}
 	{
+		// Simultaneous { GuardArea, Sequence { Travel, ForceGreet } } (ForceGreetPatrolGuardArea): it walks up and
+		// greets, guarding meanwhile; with nothing else it can do, it guards.
+		FPackageInfo P;
+		P.Tree = { Branch(TEXT("Simultaneous"), 2), Procedure(TEXT("GuardArea")), Branch(TEXT("Sequence"), 2), Procedure(TEXT("Travel")), Procedure(TEXT("ForceGreet")) };
+		FCEPackageRunner R;
+		R.Start(P, Check);
+		TestEqual(TEXT("travels, not just guarding"), Name(R), FString(TEXT("Travel")));
+		TestEqual(TEXT("the guard runs alongside"), R.GetBackground(), 1);
+		R.Complete(Check);
+		TestEqual(TEXT("then greets"), Name(R), FString(TEXT("ForceGreet")));
+		R.Complete(Check);
+		TestTrue(TEXT("done with the branch"), R.IsComplete());
+		TestEqual(TEXT("no guard once the branch is done"), R.GetBackground(), int32(INDEX_NONE));
+		FPackageInfo Alone;
+		Alone.Tree = { Branch(TEXT("Simultaneous"), 2), Procedure(TEXT("GuardArea")), Procedure(TEXT("Headtrack")) };
+		R.Start(Alone, Check);
+		TestEqual(TEXT("a guard with only head tracking beside it guards"), Name(R), FString(TEXT("GuardArea")));
+	}
+	{
+		// Stacked { Patrol, Sandbox }: which child it runs is reported, for looking at it again later.
+		FPackageInfo P;
+		P.Tree = { Branch(TEXT("Stacked"), 2), Procedure(TEXT("Patrol")), Procedure(TEXT("Sandbox")) };
+		FCEPackageRunner R;
+		R.Start(P, Check);
+		TestTrue(TEXT("has a stacked branch"), R.HasStacked());
+		TestEqual(TEXT("stacked runs its first child"), R.GetStackedChoice(), 1);
+	}
+	{
 		// A repeating sequence goes round again.
 		FPackageInfo P;
 		P.Tree = { Branch(TEXT("Sequence"), 2, 0x1), Procedure(TEXT("Travel")), Procedure(TEXT("Wait")) };

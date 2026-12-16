@@ -26,9 +26,31 @@ bool FCEPackageRunner::IsMainProcedure(int32 Node) const
 	return !B.IsProcedure() || !(B.Procedure == TEXT("Headtrack") || B.Procedure == TEXT("KeepAnEyeOn"));
 }
 
+int32 FCEPackageRunner::GetStackedChoice() const
+{
+	if (!Package) return INDEX_NONE;
+	for (const FFrame& F : Stack)
+	{
+		if (Package->Tree[F.Node].Type == TEXT("Stacked")) return F.Chosen;
+	}
+	return INDEX_NONE;
+}
+
+bool FCEPackageRunner::HasStacked() const
+{
+	return Package && Package->Tree.ContainsByPredicate([](const FPackageBranch& B) { return B.Type == TEXT("Stacked"); });
+}
+
+bool FCEPackageRunner::IsGuardProcedure(int32 Node) const
+{
+	const FPackageBranch& B = Package->Tree[Node];
+	return B.IsProcedure() && (B.Procedure == TEXT("GuardArea") || B.Procedure == TEXT("Guard"));
+}
+
 void FCEPackageRunner::Start(const FPackageInfo& InPackage, FConditionCheck Check)
 {
 	Package = &InPackage;
+	Background = BackgroundOwner = INDEX_NONE;
 	Children.Reset();
 	Children.SetNum(Package->Tree.Num());
 	Stack.Reset();
@@ -50,6 +72,17 @@ void FCEPackageRunner::Descend(FConditionCheck Check)
 		const FPackageBranch& B = Package->Tree[Top.Node];
 		const TArray<int32>& Kids = Children[Top.Node];
 		const bool bSequence = B.Type == TEXT("Sequence");
+		// A simultaneous branch whose only runnable child was a guard held back for a sibling: the guard, then.
+		if (!bSequence && Top.NextChild >= Kids.Num() && Top.Deferred != INDEX_NONE)
+		{
+			const int32 Guard = Top.Deferred;
+			Top.Deferred = INDEX_NONE;
+			Top.NextChild = -1;
+			Top.Chosen = Guard;
+			for (FFrame& F : Stack) F.bRanAny = true;
+			Current = Guard;
+			return;
+		}
 		// A selector or simultaneous branch is done once one child has run; a sequence once all have.
 		if (Top.NextChild >= Kids.Num() || (!bSequence && Top.NextChild < 0))
 		{
@@ -61,6 +94,7 @@ void FCEPackageRunner::Descend(FConditionCheck Check)
 			}
 			else
 			{
+				if (Top.Node == BackgroundOwner) Background = BackgroundOwner = INDEX_NONE;
 				Stack.Pop();
 				continue;
 			}
@@ -70,7 +104,18 @@ void FCEPackageRunner::Descend(FConditionCheck Check)
 		const FPackageBranch& C = Package->Tree[Child];
 		if (!bSequence && !IsMainProcedure(Child)) continue;
 		if (!Check(C.Conditions)) continue;
-		if (!bSequence) Top.NextChild = -1; // the one child it runs
+		// Guarding an area alongside something else (walking up to greet): that's what it does, guarding meanwhile.
+		if (B.Type == TEXT("Simultaneous") && IsGuardProcedure(Child) && Top.NextChild < Kids.Num())
+		{
+			if (Top.Deferred == INDEX_NONE) Top.Deferred = Child;
+			continue;
+		}
+		if (!bSequence)
+		{
+			if (Top.Deferred != INDEX_NONE) { Background = Top.Deferred; BackgroundOwner = Top.Node; }
+			Top.NextChild = -1; // the one child it runs
+			Top.Chosen = Child;
+		}
 		if (C.IsProcedure())
 		{
 			for (FFrame& F : Stack) F.bRanAny = true; // a procedure ran under each of them

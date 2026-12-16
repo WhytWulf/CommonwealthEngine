@@ -63,7 +63,8 @@ bool UCEScriptSubsystem::OwnerConditionsHold(TConstArrayView<FCondition> Conditi
 	if (!OwnerValue) return ScriptConditions(Conditions, Owner, FFormKey(), bUnknownHolds);
 	return CEData::EvaluateConditions(Conditions, [&](const FCondition& C) -> float
 	{
-		TOptional<float> V = C.RunOn == 0 ? OwnerValue(C) : TOptional<float>();
+		// (GetWithinPackageLocation reads the owner's package whoever it's run on.)
+		TOptional<float> V = C.RunOn == 0 || C.Function == 325 ? OwnerValue(C) : TOptional<float>();
 		if (!V.IsSet()) V = ScriptCondition(C, Owner, FFormKey());
 		if (V.IsSet()) return *V;
 		const float Against = C.UsesGlobal() ? 0.f : C.Value;

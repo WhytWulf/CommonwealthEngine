@@ -2264,6 +2264,28 @@ float ACECharacter::ConditionValue(const FCondition& C)
 
 TOptional<float> ACECharacter::BodyConditionValue(const FCondition& C)
 {
+	// GetWithinPackageLocation(input): whether the subject (this, or the reference it's run on: the player, for
+	// Codsworth's greeting) is within one of its current package's location inputs. Unknown before, it held always:
+	// Codsworth set off from his hedges to greet the player wherever they were.
+	if (C.Function == 325 && (C.RunOn == 0 || C.RunOn == 2) && AiPackages.IsValidIndex(ActivePackage))
+	{
+		const AActor* Who = this;
+		if (C.RunOn == 2)
+		{
+			Who = nullptr;
+			for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+			{
+				if (It->GetScriptReference() == C.Reference) { Who = *It; break; }
+			}
+			if (!Who) return 0.f; // not here, so not there
+		}
+		const FPackageInfo& P = AiPackages[ActivePackage];
+		const FPackageInput* In = P.Inputs.FindByPredicate([&](const FPackageInput& I) { return I.Index == int32(C.Param1); });
+		FVector Centre;
+		double Radius = 0.0;
+		if (!In || In->Location.Type == FPackageLocation::None || !ResolveLocation(In->Location, Centre, Radius, P.OwnerQuest)) return {};
+		return FVector::Dist(Who->GetActorLocation(), Centre) <= FMath::Max(Radius, 100.0) ? 1.f : 0.f;
+	}
 	// What the body itself knows of (on this character): unset for the rest, which the scripts' conditions answer.
 	if (C.RunOn != 0) return {};
 	const auto HasName = [&](const TArray<FString>& Names) { return Names.ContainsByPredicate([&](const FString& N) { return N.Equals(EditorIdOf(C.Param1Form), ESearchCase::IgnoreCase); }) ? 1.f : 0.f; };

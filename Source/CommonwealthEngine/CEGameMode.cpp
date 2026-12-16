@@ -1035,7 +1035,9 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			ACECharacter* Body = Find(Reference);
 			if (!Body) return false;
-			Out.Position = CEWorld::ToGamePosition(Body->GetActorLocation());
+			// Game positions are the feet (the capsule's centre is half its height up: AAF scenes placed at an actor, and
+			// markers a script put there, floated that high above the ground).
+			Out.Position = CEWorld::ToGamePosition(Body->GetActorLocation() - FVector(0.0, 0.0, Body->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
 			// Game heading (Z) runs clockwise from north; Unreal yaw counter-clockwise from +X with Y mirrored.
 			Out.Rotation = FVector3f(0.f, 0.f, FMath::DegreesToRadians(90.f + float(Body->GetActorRotation().Yaw)));
 			return true;

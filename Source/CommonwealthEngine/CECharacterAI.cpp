@@ -234,6 +234,14 @@ bool ACECharacter::ResolveLocation(const FPackageLocation& L, FVector& OutCentre
 	{
 	case FPackageLocation::Reference:
 	{
+		// A character (the player: Codsworth greets them once within 225 units), where it stands.
+		for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+		{
+			if (It->GetScriptReference() != L.Form) continue;
+			OutCentre = It->GetActorLocation();
+			if (L.Radius <= 0) OutRadius = 200.0;
+			return true;
+		}
 		FTransform Where;
 		if (!FindPlacedReference(L.Form, Where)) return false; // somewhere not loaded (another cell): not here, not yet
 		OutCentre = Where.GetLocation();
@@ -364,6 +372,21 @@ void ACECharacter::TickPackages(double Now)
 			bPackageDrewWeapon = false;
 		}
 	}
+	// A stacked branch runs whichever of its children can now (Codsworth patrols his hedges until the player comes
+	// near, then goes to greet them): looked at again each second, switched when another would run.
+	if (AiPackages.IsValidIndex(ActivePackage) && PackageRunner.HasStacked() && Now >= StackedCheckAt)
+	{
+		StackedCheckAt = Now + 1.0;
+		FCEPackageRunner Probe;
+		Probe.Start(AiPackages[ActivePackage], [this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+		if (Probe.GetStackedChoice() != PackageRunner.GetStackedChoice())
+		{
+			if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: %s: its stacked branch moves from %d to %d"), *ActorReference.ToKey().ToString(),
+				*AiPackages[ActivePackage].EditorId, PackageRunner.GetStackedChoice(), Probe.GetStackedChoice());
+			PackageRunner.Start(AiPackages[ActivePackage], [this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
+			SetUpProcedure = -2;
+		}
+	}
 	if (SetUpProcedure != (ActivePackage == INDEX_NONE ? -1 : PackageRunner.GetCurrent())) SetUpActivity();
 	// A procedure that lasts a while (a meal): over.
 	else if (PackagePatrol.ResumeAt > 0.0 && Now >= PackagePatrol.ResumeAt && PackagePatrol.Package == ActivePackage && PackagePatrol.Node == SetUpProcedure)
@@ -397,7 +420,7 @@ void ACECharacter::DebugRunPackage(const FPackageInfo& Package)
 
 void ACECharacter::CompleteProcedure()
 {
-	if (ActivePackage == INDEX_NONE) return;
+	if (!AiPackages.IsValidIndex(ActivePackage)) return;
 	PackageRunner.Complete([this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
 	SetUpActivity();
 }
@@ -422,8 +445,9 @@ void ACECharacter::SetUpActivity()
 		ProcedureEndsAt = 0.0;
 		bKeepSeat = false;
 		ActivateTarget = FFormKey();
-		if (ActivePackage == INDEX_NONE)
+		if (!AiPackages.IsValidIndex(ActivePackage))
 		{
+			// None, or about to be picked again (-2, EvaluatePackageNow: a greeting that ends sets up straight away).
 			SetUpProcedure = -1;
 			break;
 		}
@@ -488,6 +512,8 @@ void ACECharacter::SetUpActivity()
 		const FString& Name = B->Procedure;
 		bForceGreetOnArrival = false;
 		GuardPost.bActive = false;
+		// Guarding an area alongside what it does (the runner's background guard): the post, then the procedure.
+		if (PackageRunner.GetBackground() != INDEX_NONE) SetUpGuardPost(P);
 		EscortTarget.Reset();
 		// The package's preferred speed (0 walk, 1 jog, 2 run, 3 fast walk) for getting where it's going.
 		static constexpr float Paces[4] = { 0.28f, 0.65f, 1.f, 0.42f };
@@ -1009,10 +1035,11 @@ void ACECharacter::StartForceGreet()
 
 FString ACECharacter::DescribeActivity() const
 {
-	const FPackageBranch* B = ActivePackage != INDEX_NONE ? PackageRunner.GetCurrentProcedure() : nullptr;
+	const bool bPackage = AiPackages.IsValidIndex(ActivePackage);
+	const FPackageBranch* B = bPackage ? PackageRunner.GetCurrentProcedure() : nullptr;
 	const TCHAR* Names[] = { TEXT("sandbox"), TEXT("travel"), TEXT("use target"), TEXT("wait"), TEXT("follow"), TEXT("shoot"), TEXT("fly") };
 	return FString::Printf(TEXT("%s%s%s: %s round (%.0f %.0f) within %.0f cm, pace %.2f%s%s"),
-		ActivePackage != INDEX_NONE ? *AiPackages[ActivePackage].EditorId : TEXT("default"), B ? TEXT(" / ") : TEXT(""), B ? *B->Procedure : TEXT(""),
+		bPackage ? *AiPackages[ActivePackage].EditorId : TEXT("default"), B ? TEXT(" / ") : TEXT(""), B ? *B->Procedure : TEXT(""),
 		Names[int32(Activity)], ActivityCentre.X / CEWorld::UnitsToCm, -ActivityCentre.Y / CEWorld::UnitsToCm, ActivityRadius, TravelPace,
 		ActivityTargets.Num() ? *FString::Printf(TEXT(", target %s"), *ActivityTargets[0].ToString()) : TEXT(""),
 		ActivityTargetBase.IsNull() ? TEXT("") : *FString::Printf(TEXT(", any %s"), *ActivityTargetBase.ToString()));

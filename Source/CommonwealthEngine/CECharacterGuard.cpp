@@ -69,6 +69,10 @@ bool ACECharacter::IsSuspiciousOf(const ACECharacter& Other) const
 	if (&Other == this || Other.IsDead()) return false;
 	// Its own side's let by (a guard of a faction they're allied with, a companion of theirs).
 	if (Other.IsNpc()) return false;
+	// Nor a player it's allied or friends with, or follows (Codsworth's hedge-trimming post at Sanctuary is a guard
+	// package with a 1000-unit attack radius, wary of the player's faction he's in himself: he set on the player as
+	// they came home).
+	if (IsOnSideOf(Other)) return false;
 	if (!GuardPost.bHasSuspicious) return true;
 	const FPackageTarget& T = GuardPost.Suspicious;
 	switch (T.Type)

@@ -341,24 +341,25 @@ int32 ACECharacter::FactionRelationTo(const ACECharacter& Other) const
 	return R == EFactionReaction::Enemy ? 1 : R == EFactionReaction::Ally || R == EFactionReaction::Friend ? 2 : 0;
 }
 
-bool ACECharacter::IsHostileTo(const ACECharacter& Other) const
+bool ACECharacter::IsHostileTo(const ACECharacter& Other, FString* Why) const
 {
+	auto Because = [Why](const FString& Reason) { if (Why) *Why = Reason; return true; };
 	if (&Other == this || Other.bDead || Other.bNoClip || !CombatSetup || !Other.CombatSetup) return false;
-	for (const TWeakObjectPtr<ACECharacter>& A : Attackers) if (A.Get() == &Other) return true;
+	for (const TWeakObjectPtr<ACECharacter>& A : Attackers) if (A.Get() == &Other) return Because(TEXT("hurt by it"));
 	// A player whose crimes its crime faction (or one of its own) hasn't forgiven.
-	if (IsNpc() && !Other.IsNpc() && Other.IsCrimeEnemyOf(*this)) return true;
+	if (IsNpc() && !Other.IsNpc() && Other.IsCrimeEnemyOf(*this)) return Because(TEXT("crime"));
 	const EFactionReaction R = Reaction(CurrentFactions(), Other.CurrentFactions(), GetWorld()->GetSubsystem<UCEScriptSubsystem>());
 	if (R == EFactionReaction::Ally || R == EFactionReaction::Friend) return false;
 	// Fighting someone it helps (its allies, its friends, whom it follows): it joins in.
-	if (Helps(Other.CombatTarget.Get())) return true;
+	if (Helps(Other.CombatTarget.Get())) return Because(TEXT("fighting one it helps"));
 	// Within its aggro radius: attacked, however unaggressive it is.
-	if (CombatSetup->bAggroRadius && FVector::Dist(GetActorLocation(), Other.GetActorLocation()) <= CombatSetup->AggroRadius) return true;
+	if (CombatSetup->bAggroRadius && FVector::Dist(GetActorLocation(), Other.GetActorLocation()) <= CombatSetup->AggroRadius) return Because(TEXT("in its aggro radius"));
 	// Aggression as scripts left it (an ambusher's goes up when it's sprung): 1 enemies, 2 neutrals too, 3 anyone.
 	int32 Aggression = CombatSetup->Aggression;
 	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Aggression = FMath::RoundToInt(Scripts->GetActorValue(GetScriptReference(), AggressionValue()));
-	if (Aggression >= 3) return true;
-	if (Aggression == 2) return true; // (allies and friends are out already)
-	return Aggression == 1 && R == EFactionReaction::Enemy;
+	if (Aggression >= 2) return Because(FString::Printf(TEXT("aggression %d (record %d), reaction %d"), Aggression, CombatSetup->Aggression, int32(R))); // (allies and friends are out already)
+	if (Aggression == 1 && R == EFactionReaction::Enemy) return Because(TEXT("aggression 1, enemy faction"));
+	return false;
 }
 
 bool ACECharacter::IsOnSideOf(const ACECharacter& Other) const
@@ -492,7 +493,13 @@ void ACECharacter::SetCombatTarget(ACECharacter* Target)
 		bCombatStance = false;
 		if (Behavior && Behavior->WouldAnswer(TEXT("weapUnequip"))) PlayGraphEvent(TEXT("weapUnequip"));
 	}
-	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: target %s"), *GetScriptReference().ToString(), Target ? *Target->GetScriptReference().ToString() : TEXT("none"));
+	if (Log())
+	{
+		FString Why;
+		if (Target) IsHostileTo(*Target, &Why);
+		UE_LOG(LogCEWorld, Log, TEXT("Combat %s: target %s%s"), *GetScriptReference().ToString(), Target ? *Target->GetScriptReference().ToString() : TEXT("none"),
+			Why.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" (%s)"), *Why));
+	}
 	// Into a fight (spotting them), or out of one with the foe down or gone.
 	if (IsNpc() && !bDead)
 	{
@@ -564,6 +571,7 @@ void ACECharacter::StartCombatWith(ACECharacter* Target)
 			Attackers.Reset();
 		}
 	}
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: told to fight %s"), *GetScriptReference().ToString(), Target ? *Target->GetScriptReference().ToString() : TEXT("no one (stop)"));
 	if (Target && !Attackers.Contains(Target)) Attackers.Add(Target);
 	SetCombatTarget(Target);
 }
@@ -879,6 +887,8 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	}
 	if (Source && Source != this)
 	{
+		if (!Attackers.Contains(Source) && Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: hurt by %s (%.1f, %s%s), against it now"), *GetScriptReference().ToString(),
+			*Source->GetScriptReference().ToString(), Amount, Weapon.IsNull() ? TEXT("no weapon") : *Weapon.ToString(), bOverTime ? TEXT(", over time") : TEXT(""));
 		if (!Attackers.Contains(Source)) Attackers.Add(Source);
 		if (IsNpc() && !CombatTarget.IsValid()) SetCombatTarget(Source);
 	}

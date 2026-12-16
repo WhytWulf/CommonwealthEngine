@@ -788,6 +788,14 @@ TSharedPtr<const FCEAnimClip> UCEAssetCache::GetAnimation(const FString& Animati
 	const FDataVfs& Vfs = GameData->GetVfs();
 	FString Error;
 
+	TArray64<uint8> Bytes;
+	FHavokAnimation Anim;
+	const double Start = FPlatformTime::Seconds();
+	if (!Vfs.ReadFile(AnimationPath, Bytes, Error) || !CEData::ReadHavokAnimation(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), Anim, Error))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Animation %s: %s"), *AnimationPath, *Error);
+		return nullptr;
+	}
 	// The skeleton's bone names, from the skeleton.hkx next to skeleton.nif. A clip from another creature's folder (a
 	// shared behaviour graph: the tentacle mod's runs the eyebot's, which plays the eyebot's clips) names its tracks by
 	// that creature's skeleton; they then reach only the bones this one shares by name (by index they bent the tentacle
@@ -811,20 +819,27 @@ TSharedPtr<const FCEAnimClip> UCEAssetCache::GetAnimation(const FString& Animati
 			const FString Own = ClipFolder + TEXT("/characterassets/skeleton.nif");
 			if (GameData->GetVfs().Exists(FPaths::ChangeExtension(Own, TEXT("hkx"))))
 			{
+				// ... unless it fits this one's bones better: AAF packs keep creature clips under the human's folder
+				// (actors/character/animations/<pack>/handyrobot: Codsworth's 106 tracks were named by the human's
+				// bones and moved nothing). Bones keep their lengths, so the first frame's offsets tell whose it is.
 				const FHavokSkeleton& ClipSkeleton = AnimationSkeleton(Own);
-				if (ClipSkeleton.Bones.Num()) Skeleton = &ClipSkeleton;
+				auto Fit = [&Anim](const FHavokSkeleton& S)
+				{
+					int32 Matches = 0;
+					for (int32 t = 0; t < Anim.NumTracks && Anim.NumFrames > 0; ++t)
+					{
+						const int32 Bone = Anim.TrackToBone.IsValidIndex(t) ? Anim.TrackToBone[t] : INDEX_NONE;
+						if (!S.ReferencePose.IsValidIndex(Bone)) continue;
+						const FVector3f Rest = S.ReferencePose[Bone].GetTranslation(), Now = Anim.Pose(0, t).GetTranslation();
+						if (FVector3f::Dist(Rest, Now) <= FMath::Max(0.05f, 0.05f * Rest.Size())) ++Matches;
+					}
+					return Matches;
+				};
+				if (ClipSkeleton.Bones.Num() && Fit(ClipSkeleton) >= Fit(*ActorSkeleton)) Skeleton = &ClipSkeleton;
 			}
 		}
 	}
 
-	TArray64<uint8> Bytes;
-	FHavokAnimation Anim;
-	const double Start = FPlatformTime::Seconds();
-	if (!Vfs.ReadFile(AnimationPath, Bytes, Error) || !CEData::ReadHavokAnimation(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), Anim, Error))
-	{
-		UE_LOG(LogCEWorld, Warning, TEXT("Animation %s: %s"), *AnimationPath, *Error);
-		return nullptr;
-	}
 	TSharedRef<FCEAnimClip> Clip = MakeShared<FCEAnimClip>();
 	Clip->Path = AnimationPath;
 	Clip->Duration = Anim.Duration;
