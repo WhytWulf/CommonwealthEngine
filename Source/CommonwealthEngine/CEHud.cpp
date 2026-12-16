@@ -407,17 +407,28 @@ bool FCEHud::UpdateRollover()
 	// A perk's activate choice there (the host's: perks and their conditions are the scripts'), on R.
 	FString PerkLabel;
 	PC->RolloverPerk = FFormKey();
+	PC->RolloverDefaultPerk = FFormKey();
 	if (bShow && Workbench.IsNull() && !Looked.IsNull() && PC->HasAuthority() && PC->IsLocalController())
 	{
 		if (UCEScriptSubsystem* Scripts = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>())
 		{
 			for (const UCEScriptSubsystem::FPerkActivateChoice& C : Scripts->GetPerkActivateChoices(UCEScriptSubsystem::PlayerReference(), Looked))
 			{
+				const FString Label = C.Label.IsEmpty() ? Library->Translate(TEXT("$Activate")) : Library->Translate(C.Label);
 				PC->RolloverPerkTarget = Looked;
-				PC->RolloverPerk = C.Perk;
-				PC->RolloverPerkEntry = C.EntryId;
-				PerkLabel = C.Label.IsEmpty() ? Library->Translate(TEXT("$Activate")) : Library->Translate(C.Label);
-				break;
+				if ((C.Flags & 2) && PC->RolloverDefaultPerk.IsNull())
+				{
+					// Replaces the default: E does it, under its name (a corpse's "Harvest" for "Search").
+					PC->RolloverDefaultPerk = C.Perk;
+					PC->RolloverDefaultPerkEntry = C.EntryId;
+					Verb = Label;
+				}
+				else if (PC->RolloverPerk.IsNull())
+				{
+					PC->RolloverPerk = C.Perk;
+					PC->RolloverPerkEntry = C.EntryId;
+					PerkLabel = Label;
+				}
 			}
 		}
 	}

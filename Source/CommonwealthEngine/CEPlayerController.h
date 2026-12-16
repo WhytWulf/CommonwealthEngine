@@ -104,6 +104,9 @@ public:
 	/** A perk's activate choice in the rollover now (set by the HUD; null perk: none): R takes it instead of reloading. */
 	FFormKey RolloverPerkTarget, RolloverPerk;
 	int32 RolloverPerkEntry = 0;
+	/** A perk choice there that replaces the default activation (flag 2): E runs it (the label is E's). */
+	FFormKey RolloverDefaultPerk;
+	int32 RolloverDefaultPerkEntry = 0;
 	/** Test (host): the activate choices the player's perks offer on a reference; Choose (0-based) takes one. */
 	UFUNCTION(Exec)
 	void perkchoices(const FString& Reference, int32 Choose = -1);

@@ -4406,6 +4406,12 @@ void ACECharacter::Activate()
 	if (bDead || ScriptBlocks(FCEInputDisabled::Activate)) return;
 	if (ACEPlayerController* PC = Cast<ACEPlayerController>(Controller))
 	{
+		// A perk's choice that replaces the default activation there.
+		if (!PC->RolloverDefaultPerk.IsNull())
+		{
+			PC->ServerPerkActivate(FCEFormRef(PC->RolloverPerkTarget), FCEFormRef(PC->RolloverDefaultPerk), PC->RolloverDefaultPerkEntry);
+			return;
+		}
 		FVector Eyes;
 		FRotator View;
 		PC->GetPlayerViewPoint(Eyes, View);
