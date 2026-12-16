@@ -136,6 +136,8 @@ static TAutoConsoleVariable<float> CVarSandWind(TEXT("ce.World.SandWind"), 1800.
 static TAutoConsoleVariable<float> CVarSandParticles(TEXT("ce.World.SandParticles"), 18.f, TEXT("Sand Storm: density of the blown sand (as a weather's precipitation density)."));
 static TAutoConsoleVariable<float> CVarWinterBare(TEXT("ce.World.WinterBare"), 0.85f,
 	TEXT("Winter Wonderland world weather: share of leaves and ground plants gone (0..1)."));
+static TAutoConsoleVariable<float> CVarFogSkyFar(TEXT("ce.Sky.FogSkyFar"), 600.f,
+	TEXT("Metres: a weather whose fog ends nearer than this fogs the sky too, fully as it closes in (0: off)."));
 static TAutoConsoleVariable<float> CVarSnowSkyFog(TEXT("ce.Sky.SnowSkyFog"), 0.85f,
 	TEXT("While snow falls, how far the sky takes the fog's colour (times the snowfall and the fog's strength; 1: the sky is the fog)."));
 static TAutoConsoleVariable<float> CVarHazeClearFar(TEXT("ce.Sky.HazeClearFar"), 180000.f,
@@ -2258,7 +2260,11 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 		FogMaterial->SetScalarParameterValue(TEXT("FogMax"), Max);
 		// Gloom: the sky is lost in it too. Falling snow hides the sky the same way, more the heavier it falls (a
 		// whiteout's sky is its fog's colour).
-		const float SnowSky = FMath::Clamp(SnowfallNow, 0.f, 1.f) * CVarSnowSkyFog.GetValueOnGameThread() * Max;
+		float SnowSky = FMath::Clamp(SnowfallNow, 0.f, 1.f) * CVarSnowSkyFog.GetValueOnGameThread() * Max;
+		// A thick fog weather's too: the land a few hundred metres off is lost in it, so the sky is (the land was fogged
+		// white against storm clouds and stars at noon: NAC's fog, heavy rain).
+		const float SkyFogFar = CVarFogSkyFar.GetValueOnGameThread() * 100.f;
+		if (SkyFogFar > 0.f) SnowSky = FMath::Max(SnowSky, Max * FMath::Clamp(1.f - Far / SkyFogFar, 0.f, 1.f));
 		FogMaterial->SetScalarParameterValue(TEXT("SkyFog"), bGloom ? 1.f : (bSandStorm ? 0.85f : SnowSky));
 		// Low in the sky, as thick as the fog the farthest ground has: the horizon meets the land in one colour
 		// (thinner fogs reach the sky less: none by ce.Sky.HazeClearFar).
