@@ -96,7 +96,17 @@ FScriptValue UCEScriptSubsystem::FormValue(const FFormKey& Form, FName Type)
 	// Forms the engine itself defines have no record (actor values such as Aggression and Suspicious, 0x2BC and 0x2EC):
 	// they're what the property says they are.
 	if (Kind == 0 && !Type.IsNone() && Obj->NativeClass == TEXT("Form")) Obj->NativeClass = Type;
-	return FScriptValue::MakeObject(VM->InstanceAs(Obj, Type.IsNone() ? FName(TEXT("Form")) : Type));
+	const FName As = Type.IsNone() ? FName(TEXT("Form")) : Type;
+	FScriptValue Out = FScriptValue::MakeObject(VM->InstanceAs(Obj, As));
+	// Cast to its own script (a perk's, a magic effect's, a reference's in a cell not loaded yet): attached first if
+	// it wasn't (RealHandcuffs' pose perk property was None).
+	if (Out.IsNone() && Kind != 0 && State && !State->BoundForms.Contains(Form) && !Bound.Contains(Form))
+	{
+		if (Kind == Tag("REFR") || Kind == Tag("ACHR")) BindReference(Form);
+		else BindForm(Form);
+		Out = FScriptValue::MakeObject(VM->InstanceAs(Obj, As));
+	}
+	return Out;
 }
 
 FFormKey UCEScriptSubsystem::ArgForm(const FNativeCall& Call, int32 Index) const

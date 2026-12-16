@@ -74,7 +74,7 @@ namespace
 			{ ScTag("PBEA"), TEXT("ObjectReference") }, { ScTag("PFLA"), TEXT("ObjectReference") }, { ScTag("PCON"), TEXT("ObjectReference") },
 			{ ScTag("PBAR"), TEXT("ObjectReference") }, { ScTag("PHZD"), TEXT("ObjectReference") },
 			{ ScTag("SCSN"), TEXT("SoundCategorySnapshot") }, { ScTag("RFCT"), TEXT("VisualEffect") }, { ScTag("IPDS"), TEXT("ImpactDataSet") },
-			{ ScTag("CSTY"), TEXT("CombatStyle") }, { ScTag("MSWP"), TEXT("MatSwap") },
+			{ ScTag("CSTY"), TEXT("CombatStyle") }, { ScTag("MSWP"), TEXT("MatSwap") }, { ScTag("SOPM"), TEXT("OutputModel") },
 		};
 		return Map;
 	}
@@ -210,7 +210,21 @@ FScriptValue UCEScriptSubsystem::ToValue(const FScriptPropertyValue& V, FName Ty
 			return FScriptValue::MakeObject(VM->InstanceAs(AliasObject(V.Form, V.Alias), Type.IsNone() ? FName(TEXT("Alias")) : Type));
 		}
 		if (V.Alias >= 0) return FScriptValue();
-		return FormValue(V.Form, Type);
+		{
+			FScriptValue Out = FormValue(V.Form, Type);
+			if (Out.IsNone())
+			{
+				// (A property naming a form that gives nothing: the mod's type mismatch or missing plugin, as in the game,
+				// or an engine gap; once per form, for the mod audit.)
+				static TSet<FFormKey> Told;
+				if (!Told.Contains(V.Form))
+				{
+					Told.Add(V.Form);
+					UE_LOG(LogCEWorld, Log, TEXT("Scripts: property form %s (as %s) gives None"), *V.Form.ToString(), *Type.ToString());
+				}
+			}
+			return Out;
+		}
 	case EPropType::String: return FScriptValue::MakeString(V.String);
 	case EPropType::Int: return FScriptValue::MakeInt(V.Int);
 	case EPropType::Float: return FScriptValue::MakeFloat(V.Float);
