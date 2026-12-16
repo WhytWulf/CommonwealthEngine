@@ -13,7 +13,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 22;
+	constexpr uint32 SubsystemVersion = 23;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -173,6 +173,8 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	}
 	// The cells (and worldspaces) scripts moved actors into: where the world builds them after a load (the spouse in Vault 111).
 	Ar << MovedCells << MovedWorlds;
+	// Scripts' edits to items (F4SE InstanceData / Form setters).
+	Ar << S.WeaponEdits << S.BaseItemEdits;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -386,6 +388,8 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	MovedCells.Reset();
 	MovedWorlds.Reset();
 	if (Version >= 22) Ar << MovedCells << MovedWorlds;
+	if (Version >= 23) Ar << S.WeaponEdits << S.BaseItemEdits;
+	++S.WeaponEditRevision;
 	if (Version < 20 && State->Data)
 	{
 		// Older saves kept leveled list additions with the form lists', without level or count.

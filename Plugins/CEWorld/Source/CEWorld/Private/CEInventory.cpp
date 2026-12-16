@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEInventory.h"
+#include "CEWorld/CEItemEdit.h"
+#include <atomic>
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEWeaponModel.h"
@@ -60,11 +62,39 @@ TArray<FCEFormRef> CEWorld::WearApparel(TArray<FCEFormRef>& Worn, const FFormKey
 	return Off;
 }
 
+namespace
+{
+	// The base forms' script edits (plain data, read from any thread that reads items).
+	FRWLock BaseEditsLock;
+	TMap<FFormKey, FCEItemEdit> BaseEdits;
+	std::atomic<int32> BaseEditsRevision{ 0 };
+}
+
+void CEWorld::SetBaseItemEdits(const TMap<FFormKey, FCEItemEdit>& Edits)
+{
+	FWriteScopeLock Lock(BaseEditsLock);
+	BaseEdits = Edits;
+	++BaseEditsRevision;
+}
+
+bool CEWorld::ApplyBaseItemEdit(const FFormKey& Item, FItemRecordInfo& Info)
+{
+	FReadScopeLock Lock(BaseEditsLock);
+	const FCEItemEdit* Edit = BaseEdits.Find(Item);
+	if (!Edit) return false;
+	Edit->ApplyTo(Info);
+	return true;
+}
+
+int32 CEWorld::GetBaseItemEditRevision() { return BaseEditsRevision.load(); }
+
 bool CEWorld::ReadItem(const FCEGameData& Data, const FFormKey& Item, FItemRecordInfo& Out)
 {
 	FRecordData Record;
 	FString Error;
-	return !Item.IsNull() && Data.GetDatabase().Read(Item, Record, Error) && CEData::DecodeItem(Record, Out);
+	if (Item.IsNull() || !Data.GetDatabase().Read(Item, Record, Error) || !CEData::DecodeItem(Record, Out)) return false;
+	if (BaseEditsRevision.load()) ApplyBaseItemEdit(Item, Out);
+	return true;
 }
 
 TArray<FCEInventoryItem> CEWorld::StartingInventory(const FCEGameData& Data, const FFormKey& Npc, uint32 Seed, int32 Level)

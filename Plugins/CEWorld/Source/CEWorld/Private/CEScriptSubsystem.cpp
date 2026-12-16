@@ -74,7 +74,7 @@ namespace
 			{ ScTag("PBEA"), TEXT("ObjectReference") }, { ScTag("PFLA"), TEXT("ObjectReference") }, { ScTag("PCON"), TEXT("ObjectReference") },
 			{ ScTag("PBAR"), TEXT("ObjectReference") }, { ScTag("PHZD"), TEXT("ObjectReference") },
 			{ ScTag("SCSN"), TEXT("SoundCategorySnapshot") }, { ScTag("RFCT"), TEXT("VisualEffect") }, { ScTag("IPDS"), TEXT("ImpactDataSet") },
-			{ ScTag("CSTY"), TEXT("CombatStyle") }, { ScTag("MSWP"), TEXT("MatSwap") }, { ScTag("SOPM"), TEXT("OutputModel") },
+			{ ScTag("CSTY"), TEXT("CombatStyle") }, { ScTag("MSWP"), TEXT("MatSwap") }, { ScTag("SOPM"), TEXT("OutputModel") }, { ScTag("ARMA"), TEXT("ArmorAddon") },
 		};
 		return Map;
 	}
@@ -120,6 +120,7 @@ bool UCEScriptSubsystem::EnsureVM()
 	RegisterGachaNatives();
 	RegisterSafNatives();
 	RegisterF4seFormNatives();
+	RegisterApiNatives();
 	RegisterNafNatives();
 	RegisterFormNatives();
 	RegisterQuestNatives();
@@ -177,7 +178,12 @@ namespace
 
 TSharedRef<FScriptGameObject> UCEScriptSubsystem::GetObject(const FFormKey& Form)
 {
-	if (TSharedPtr<FScriptGameObject>* Found = Objects.Find(Form)) return Found->ToSharedRef();
+	if (TSharedPtr<FScriptGameObject>* Found = Objects.Find(Form))
+	{
+		// (One from a save made before its record type had a script class: it has one now.)
+		if ((*Found)->NativeClass == TEXT("Form")) (*Found)->NativeClass = NativeClassOf(Form);
+		return Found->ToSharedRef();
+	}
 	TSharedRef<FScriptGameObject> Obj = MakeShared<FScriptGameObject>();
 	Obj->HostId = NextHostId++;
 	Obj->NativeClass = NativeClassOf(Form);

@@ -254,3 +254,10 @@ int32 ACECharacter::AwardXP(float Amount, const ACECharacter* Victim)
 	if (Levels > 0) UpdatePlayerHealth();
 	return Gained;
 }
+
+void ACECharacter::AddPerkPoints(int32 Points)
+{
+	if (!HasAuthority() || Points == 0) return;
+	Progression.PerkPoints = FMath::Max(0, Progression.PerkPoints + Points);
+	UE_LOG(LogCommonwealth, Log, TEXT("Perk points: %+d by a script, %d now"), Points, Progression.PerkPoints);
+}

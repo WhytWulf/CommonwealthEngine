@@ -112,14 +112,9 @@ struct FCEWeaponEditNet
 	GENERATED_BODY()
 	UPROPERTY()
 	FCEFormRef Weapon;
+	/** The edit (FCEItemEdit::ToBytes). */
 	UPROPERTY()
-	bool bKeywords = false;
-	UPROPERTY()
-	TArray<FCEFormRef> Keywords;
-	UPROPERTY()
-	int32 Capacity = -1;
-	UPROPERTY()
-	float Speed = -1.f;
+	TArray<uint8> Edit;
 };
 
 USTRUCT()
@@ -255,6 +250,8 @@ public:
 	TOptional<float> OwnConditionValue(const struct FCondition& C) const;
 	/** Whether this player may take a perk rank: its level and its conditions (WhyNot: what's missing). */
 	bool PerkRequirementsMet(const FFormKey& Rank, FString* WhyNot = nullptr) const;
+	/** Game.AddPerkPoints: more points to spend (server). */
+	void AddPerkPoints(int32 Points);
 	/** Server: takes the next rank of the perk whose first rank is Head with a perk point. */
 	bool TakePerk(const FFormKey& Head, FString& WhyNot);
 	/** Server: a perk point on S.P.E.C.I.A.L. Index (0..6), up to 10. */

@@ -425,12 +425,10 @@ void ACECharacter::Tick(float DeltaSeconds)
 			if (Edit && !Edit->IsEmpty())
 			{
 				Net.Weapon = WeaponEditFor;
-				Net.bKeywords = Edit->bKeywords;
-				for (const FFormKey& K : Edit->Keywords) Net.Keywords.Add(K);
-				Net.Capacity = Edit->Capacity;
-				Net.Speed = Edit->Speed;
-				UE_LOG(LogCEWorld, Log, TEXT("Body %s: weapon %s edited by scripts (%s keywords, capacity %d, speed %.2f)"), *GetName(), *WeaponEditFor.ToString(),
-					Net.bKeywords ? *FString::FromInt(Net.Keywords.Num()) : TEXT("its"), Net.Capacity, Net.Speed);
+				Net.Edit = Edit->ToBytes();
+				UE_LOG(LogCEWorld, Log, TEXT("Body %s: weapon %s edited by scripts (%s keywords, %d values, %d forms, flags +%X -%X%s)"), *GetName(), *WeaponEditFor.ToString(),
+					Edit->bKeywords ? *FString::FromInt(Edit->Keywords.Num()) : TEXT("its"), Edit->Stats.Num(), Edit->Forms.Num(), Edit->FlagsOn, Edit->FlagsOff,
+					Edit->bDamageTypes ? TEXT(", damage types") : TEXT(""));
 			}
 			WeaponEdit = Net;
 		}
@@ -470,7 +468,9 @@ void ACECharacter::Tick(float DeltaSeconds)
 		if (bOnFire) TickBurning(Now);
 		if (!IsNpc() && !bDead) TickRadiation();
 		// A script switched its AI off (EnableAI(false)): it stands as it is.
-		const bool bThinks = !NafPart.bActive && !(IsNpc() && bScriptAIOff);
+		// (Or every character's: Debug.EnableAI(false).)
+		const UCEScriptSubsystem* ScriptsAI = IsNpc() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		const bool bThinks = !NafPart.bActive && !(IsNpc() && (bScriptAIOff || (ScriptsAI && ScriptsAI->IsGlobalAIOff())));
 		const bool bFighting = bThinks && TickCombat(DeltaSeconds, Now);
 		if (IsNpc() && !bFighting && !bDead && bThinks) TickSandbox(DeltaSeconds);
 	}
@@ -5920,12 +5920,6 @@ void ACECharacter::ApplyEquippedWeaponMods(const FCEGameData& Data, FItemRecordI
 
 void ACECharacter::ApplyWeaponEdit(const FFormKey& Weapon, FItemRecordInfo& Info) const
 {
-	if (Weapon.IsNull() || WeaponEdit.Weapon.ToKey() != Weapon) return;
-	if (WeaponEdit.bKeywords)
-	{
-		Info.Keywords.Reset();
-		for (const FCEFormRef& K : WeaponEdit.Keywords) Info.Keywords.Add(K.ToKey());
-	}
-	if (WeaponEdit.Capacity >= 0) Info.Capacity = WeaponEdit.Capacity;
-	if (WeaponEdit.Speed >= 0.f) Info.Speed = WeaponEdit.Speed;
+	if (Weapon.IsNull() || WeaponEdit.Weapon.ToKey() != Weapon || WeaponEdit.Edit.IsEmpty()) return;
+	FCEItemEdit::FromBytes(WeaponEdit.Edit).ApplyTo(Info);
 }

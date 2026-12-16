@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameMode.h"
+#include "CEMapMarkers.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/ScopeExit.h"
 #include "CECustomMenus.h"
@@ -277,6 +278,8 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			auto Game = [](const FVector& V) { return FVector3f(float(V.X), float(-V.Y), float(V.Z)); };
 			const FRotator Facing = Body->IsLocallyControlled() || Body->GetController() ? FRotator(0.0, Body->GetControlRotation().Yaw, 0.0) : Body->GetActorRotation();
 			if (What == TEXT("Velocity")) Out = Game(Body->GetVelocity()) / float(CEWorld::UnitsToCm);
+			// (X: what it carries weighs, Y: how much it can.)
+			else if (What == TEXT("CarriedWeight")) Out = FVector3f(Body->GetCarriedWeight(), Body->GetCarryCapacity(), 0.f);
 			else if (What == TEXT("Forward")) Out = Game(Facing.Vector());
 			else if (What == TEXT("Up")) Out = Game(Body->GetActorUpVector());
 			else if (What == TEXT("Eye")) Out = CEWorld::ToGamePosition(Body->GetPawnViewLocation());
@@ -302,6 +305,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (!Body) return false;
 			const double Speed = Body->GetVelocity().Size2D();
 			if (Query == TEXT("WeaponDrawn")) return Body->IsWeaponDrawn();
+			if (Query == TEXT("OverEncumbered")) return Body->IsOverEncumbered() || (Body->IsNpc() && Body->GetCarriedWeight() > Body->GetCarryCapacity());
 			if (Query == TEXT("Sprinting")) return Body->IsSprintingNow();
 			if (Query == TEXT("Running")) return Speed > 250.0;
 			if (Query == TEXT("Talking")) return Body->IsInConversation();
@@ -491,6 +495,32 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (!Data || Weapon.IsNull() || !CEWorld::ReadItem(*Data, Weapon, Out)) return false;
 			Body->ApplyEquippedWeaponMods(*Data, Out);
 			return true;
+		};
+		Scripts->PassGameHours = [WeakWorld](float Hours)
+		{
+			if (ACEGameState* State = WeakWorld.IsValid() ? WeakWorld->GetGameState<ACEGameState>() : nullptr) State->PassHours(Hours);
+		};
+		Scripts->AddPlayerPerkPoints = [Find](int32 Points)
+		{
+			if (ACECharacter* Body = const_cast<ACECharacter*>(Find(UCEScriptSubsystem::PlayerReference()))) Body->AddPerkPoints(Points);
+		};
+		Scripts->AllMapMarkers = [WeakWorld]()
+		{
+			TArray<FFormKey> Out;
+			UCEWorldSubsystem* Worlds = WeakWorld.IsValid() && WeakWorld->GetGameInstance() ? WeakWorld->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = Worlds && Worlds->IsGameDataReady() ? Worlds->GetGameData(Error) : nullptr;
+			if (!Data) return Out;
+			for (const FFormKey& World : Data->GetDatabase().GetFormsOfType(CEData::MakeTag("WRLD")))
+			{
+				for (const FCEMapMarker& M : CEMapMarkers::ForWorld(*Data, World)) Out.Add(M.Reference);
+			}
+			return Out;
+		};
+		Scripts->PerkEligible = [Find](const FFormKey& Actor, const FFormKey& Perk)
+		{
+			const ACECharacter* Body = Find(Actor);
+			return Body && Body->PerkRequirementsMet(Perk);
 		};
 		Scripts->PlayerFavorites = [Find]()
 		{

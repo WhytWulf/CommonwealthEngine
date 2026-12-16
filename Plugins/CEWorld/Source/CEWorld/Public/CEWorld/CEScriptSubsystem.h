@@ -8,6 +8,7 @@
 #include "CEData/QuestRecords.h"
 #include "CEData/RenderRecords.h"
 #include "CEScript/ScriptVM.h" // TUniquePtr<FScriptVM> needs the full type where UHT generates code
+#include "CEWorld/CEItemEdit.h"
 #include "CEWorld/CENafScenes.h"
 #include "CEScriptSubsystem.generated.h"
 
@@ -64,19 +65,6 @@ struct FCEBarterDeal
 	/** After each trade: caps the player paid for what they bought and got for what they sold. */
 	TFunction<void(int64 Paid, int64 Earned)> OnTrade;
 	TFunction<void()> OnClose;
-};
-
-/** A script's edits to a held weapon (F4SE InstanceData setters), on top of its record and mods. */
-struct CEWORLD_API FCEWeaponEdit
-{
-	/** Keywords: the whole set, once set. */
-	bool bKeywords = false;
-	TArray<FFormKey> Keywords;
-	/** Magazine size and speed; negative: unchanged. */
-	int32 Capacity = -1;
-	float Speed = -1.f;
-	bool IsEmpty() const { return !bKeywords && Capacity < 0 && Speed < 0.f; }
-	void ApplyTo(struct FItemRecordInfo& Info) const;
 };
 
 struct FCEInputDisabled
@@ -888,6 +876,16 @@ public:
 	TFunction<bool(const FFormKey& Holder, const FFormKey& Item, const FFormKey& Mod, bool bAttach)> CarriedItemMod;
 	/** An actor's equipped weapon as it is (record, fitted mods, script edits); false if none (InstanceData). */
 	TFunction<bool(const FFormKey& Actor, FFormKey& Weapon, struct FItemRecordInfo& Out)> HeldWeaponInfo;
+	/** Perk.IsEligible: whether a character meets a perk rank's requirements (level, S.P.E.C.I.A.L., conditions). */
+	TFunction<bool(const FFormKey& Actor, const FFormKey& Perk)> PerkEligible;
+	/** Game.PassTime: the clock moves on (hours). */
+	TFunction<void(float Hours)> PassGameHours;
+	/** Game.AddPerkPoints: the player gets more to spend. */
+	TFunction<void(int32 Points)> AddPlayerPerkPoints;
+	/** Game.ShowAllMapMarkers: every placed map marker (all worldspaces). */
+	TFunction<TArray<FFormKey>()> AllMapMarkers;
+	/** Debug.EnableAI(false): every character but the players stands as it is. */
+	bool IsGlobalAIOff() const { return bGlobalAIOff; }
 	/** Set by the game module: scripts tell a character ("DrawWeapon", "UnequipAll", "SetOutfit" Arg outfit). */
 	TFunction<void(const FFormKey& Actor, FName Command, const FFormKey& Arg)> ActorCommand;
 	/** Set by the game module: scripts' weather (Weather null: release the override) and what it is now. */
@@ -1154,6 +1152,8 @@ private:
 	void RegisterSafNatives();
 	/** F4SE's form extras and SUP F4SE's helpers (CEF4seFormNatives.cpp). */
 	void RegisterF4seFormNatives();
+	bool bGlobalAIOff = false;
+	void RegisterApiNatives();
 	bool LoadSafFile(const FString& Name, const TCHAR* Folder, FString& OutName, TArray<TPair<FString, struct FCESafTransform>>& OutNodes) const;
 	int32 AddSafAdjustment(const FFormKey& Reference, struct FCESafAdjustment Adjustment);
 	struct FCEModMenuState& ModMenuState();

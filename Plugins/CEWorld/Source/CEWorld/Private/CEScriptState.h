@@ -62,7 +62,7 @@ struct FCEScriptState
 	/** Leveled lists: what LeveledItem/LeveledActor.AddForm added (level, count), laid into them as they're read. */
 	TMap<FFormKey, TArray<FCELeveledInjections::FEntry>> LeveledAdded;
 	/** Hands LeveledAdded to the game data's record reading (after it changes, a load, a new game). */
-	void PushLeveledAdded() const { if (Data) Data->GetLeveledInjections().Set(LeveledAdded); }
+	void PushLeveledAdded() const { if (Data) Data->GetLeveledInjections().Set(LeveledAdded); CEWorld::SetBaseItemEdits(BaseItemEdits); }
 	/** Actor values on references: current values, and base values set by scripts. */
 	TMap<FFormKey, TMap<FFormKey, float>> Values;
 	TMap<FFormKey, TMap<FFormKey, float>> BaseValues;
@@ -239,7 +239,12 @@ struct FCEScriptState
 	TMap<FFormKey, FVector3f> BodyWeights;
 	TSet<FFormKey> TaggedForms;
 	/** (holder, weapon) -> InstanceData edits; the revision counts every edit. */
-	TMap<TPair<FFormKey, FFormKey>, FCEWeaponEdit> WeaponEdits;
+	/** InstanceData edits per (holder, item): a held weapon, worn apparel, a weapon lying about (holder = the reference). */
+	TMap<TPair<FFormKey, FFormKey>, FCEItemEdit> WeaponEdits;
+	/** Edits to base forms (Form.SetWeight / SetGoldValue, InstanceData on a base): every copy (CEWorld::ReadItem). */
+	TMap<FFormKey, FCEItemEdit> BaseItemEdits;
+	/** Location -> the encounter zone naming it (built on first ask; not saved). */
+	TMap<FFormKey, FFormKey> LocationZones;
 	int32 WeaponEditRevision = 0;
 	int32 SafNextHandle = 1;
 	/** Settlements: what was built (reference -> its workbench) and references of the world scrapped. */

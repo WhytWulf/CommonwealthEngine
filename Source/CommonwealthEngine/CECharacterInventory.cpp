@@ -362,8 +362,10 @@ const CEWorld::FCEEquipmentEffects& ACECharacter::GetEquipmentEffects() const
 	for (const FCEItemMods& Set : CraftedMods) for (const FCEFormRef& Mod : Set.Mods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey()) + GetTypeHash(Set.Item.ToKey());
 	for (const FCEFormRef& Worn : Appearance.Worn) Key = Key * 1099511628211ull + GetTypeHash(Worn.ToKey());
 	// (And scripts' edits to the weapon.)
-	Key = Key * 1099511628211ull + GetTypeHash(WeaponEdit.Weapon.ToKey()) + uint32(WeaponEdit.Capacity + 1) * 7919u + GetTypeHash(WeaponEdit.Speed) + WeaponEdit.bKeywords;
-	for (const FCEFormRef& K : WeaponEdit.Keywords) Key = Key * 1099511628211ull + GetTypeHash(K.ToKey());
+	Key = Key * 1099511628211ull + GetTypeHash(WeaponEdit.Weapon.ToKey());
+	for (const uint8 B : WeaponEdit.Edit) Key = Key * 1099511628211ull + B;
+	// (And their edits to what it wears, on the host; and base forms' edits.)
+	Key = Key * 1099511628211ull + uint32(Scripts ? Scripts->GetWeaponEditRevision() : 0) + (uint64(uint32(CEWorld::GetBaseItemEditRevision())) << 20);
 	if (EquipmentCache && EquipmentCacheKey == Key) return *EquipmentCache;
 	EquipmentCache = MakeShared<CEWorld::FCEEquipmentEffects>();
 	EquipmentCacheKey = Key;
@@ -389,6 +391,7 @@ const CEWorld::FCEEquipmentEffects& ACECharacter::GetEquipmentEffects() const
 		if (!CEWorld::ReadItem(*Data, Worn.ToKey(), Apparel) || Apparel.Kind != EItemKind::Apparel) continue;
 		if (IsPowerArmorPieceBroken(Worn.ToKey())) continue; // a broken power armour piece protects nothing
 		CEWorld::ApplyArmorMods(*Data, Apparel, ItemModsOf(Worn.ToKey()));
+		if (const FCEItemEdit* Edit = Scripts ? Scripts->FindWeaponEdit(GetScriptReference(), Worn.ToKey()) : nullptr) Edit->ApplyTo(Apparel);
 		CEWorld::AddEquipmentEffects(*Data, Apparel, *EquipmentCache);
 	}
 	return *EquipmentCache;

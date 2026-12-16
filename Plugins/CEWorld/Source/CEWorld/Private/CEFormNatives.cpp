@@ -7,6 +7,8 @@
 // class and name, as any other native, so scripts written for F4SE run where their natives are implemented, and get
 // the declared type's default (logged once) where they aren't. A load order without F4SE has no such declarations.
 #include "CEWorld/CEDamage.h"
+#include "CEData/ItemRecords.h"
+#include "CEWorld/CEInventory.h"
 #include "CEScriptState.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
@@ -301,7 +303,10 @@ void UCEScriptSubsystem::RegisterFormNatives()
 	});
 	auto ItemField = [this](const FFormKey& Item, int32 WhichValue) -> float
 	{
-		// DATA of items: value (int) then weight (float) for MISC/BOOK/KEYM/ALCH/INGR/AMMO; WEAP/ARMO keep theirs elsewhere.
+		// The item as decoded (WEAP keeps them in DNAM), scripts' base edits applied; else DATA: value (int), weight (float).
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		FItemRecordInfo Info;
+		if (Data && CEWorld::ReadItem(*Data, Item, Info) && Info.Kind != EItemKind::None) return WhichValue == 0 ? float(Info.Value) : Info.Weight;
 		FRecordData R;
 		if (!ReadRecord(Item, R)) return 0.f;
 		int32 Value = 0;
@@ -312,6 +317,16 @@ void UCEScriptSubsystem::RegisterFormNatives()
 	};
 	V.RegisterNative(Form, TEXT("GetGoldValue"), [this, ItemField](FNativeCall& C) { C.Result = SV::MakeInt(int32(ItemField(FormOf(C.Self), 0))); });
 	V.RegisterNative(Form, TEXT("GetWeight"), [this, ItemField](FNativeCall& C) { C.Result = SV::MakeFloat(ItemField(FormOf(C.Self), 1)); });
+	// F4SE: SetGoldValue / SetWeight change the base form (every copy; CEWorld::ReadItem gives them).
+	auto SetBase = [this](const FFormKey& Item, FCEItemEdit::EStat Stat, float Value)
+	{
+		if (Item.IsNull()) return;
+		State->BaseItemEdits.FindOrAdd(Item).Stats.Add(uint8(Stat), Value);
+		CEWorld::SetBaseItemEdits(State->BaseItemEdits);
+		++State->WeaponEditRevision;
+	};
+	V.RegisterNative(Form, TEXT("SetGoldValue"), [this, SetBase](FNativeCall& C) { SetBase(FormOf(C.Self), FCEItemEdit::Value, float(FMath::Max(C.Args.Num() ? C.Args[0].AsInt() : 0, 0))); });
+	V.RegisterNative(Form, TEXT("SetWeight"), [this, SetBase](FNativeCall& C) { SetBase(FormOf(C.Self), FCEItemEdit::Weight, FMath::Max(C.Args.Num() ? C.Args[0].AsFloat() : 0.f, 0.f)); });
 	V.RegisterNative(Form, TEXT("PlayerKnows"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 
 	// ---------------------------------------------------------------- Faction: the player's crimes against it
@@ -727,19 +742,34 @@ FString UCEScriptSubsystem::RunConsoleFunction(const FString& Line)
 	if (Words.IsEmpty() || !Words[0].Split(TEXT("."), &Script, &Function)) return TEXT("cgf Script.Function args...");
 	if (!EnsureVM()) return TEXT("Scripts aren't running.");
 	const FScriptClass* Class = VM->GetClass(FName(*Script));
-	if (!Class || !Class->FindFunction(FName(*Function), NAME_None)) return FString::Printf(TEXT("No global function %s.%s"), *Script, *Function);
+	// self:<form> first: a member function, called on that form as a Script.
+	TSharedPtr<FScriptInstance> On;
+	if (Words.Num() > 1 && Words[1].StartsWith(TEXT("self:"), ESearchCase::IgnoreCase))
+	{
+		const FString R = Words[1].Mid(5);
+		const FScriptValue Value = FormValue(R.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? PlayerReference() : CEData::ParseFormKey(R), FName(*Script));
+		On = Value.Object;
+		if (!On) return FString::Printf(TEXT("%s isn't a %s"), *R, *Script);
+		Words.RemoveAt(1);
+	}
+	if (!Class || !Class->FindFunction(FName(*Function), NAME_None)) return FString::Printf(TEXT("No function %s.%s"), *Script, *Function);
 	TArray<FScriptValue> Args;
 	for (int32 i = 1; i < Words.Num(); ++i)
 	{
 		const FString& W = Words[i];
 		const FFormKey Form = W.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? PlayerReference() : (W.Contains(TEXT(".esm:")) || W.Contains(TEXT(".esp:")) || W.Contains(TEXT(".esl:")) || W.StartsWith(TEXT("<runtime>:"))) ? CEData::ParseFormKey(W) : FFormKey();
-		// instance:<ref> - an InstanceData Owner (the reference, its weapon slot).
+		// instance:<ref or base form>[@slot] - an InstanceData Owner (the reference and its weapon slot, or a biped slot 0-31).
 		if (W.StartsWith(TEXT("instance:"), ESearchCase::IgnoreCase))
 		{
-			const FString R = W.Mid(9);
+			FString R = W.Mid(9), SlotText;
+			int32 Slot = 41;
+			if (R.Split(TEXT("@"), &R, &SlotText)) Slot = FCString::Atoi(*SlotText);
+			const FFormKey Key = R.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? PlayerReference() : CEData::ParseFormKey(R);
+			FScriptValue OwnerForm = FormValue(Key, TEXT("ObjectReference"));
+			if (OwnerForm.Type != FScriptValue::EType::Object || !OwnerForm.Object) OwnerForm = FormValue(Key, TEXT("Form"));
 			FScriptValue Owner = VM->NewStruct(TEXT("InstanceData#Owner"));
-			if (FScriptValue* M = FScriptVM::StructMember(Owner, TEXT("owner"))) *M = FormValue(R.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? PlayerReference() : CEData::ParseFormKey(R), TEXT("ObjectReference"));
-			if (FScriptValue* M = FScriptVM::StructMember(Owner, TEXT("slotIndex"))) *M = FScriptValue::MakeInt(41);
+			if (FScriptValue* M = FScriptVM::StructMember(Owner, TEXT("owner"))) *M = OwnerForm;
+			if (FScriptValue* M = FScriptVM::StructMember(Owner, TEXT("slotIndex"))) *M = FScriptValue::MakeInt(Slot);
 			Args.Add(Owner);
 			continue;
 		}
@@ -756,7 +786,7 @@ FString UCEScriptSubsystem::RunConsoleFunction(const FString& Line)
 		else Args.Add(FScriptValue::MakeString(W));
 	}
 	const FString Name = Script + TEXT(".") + Function;
-	VM->Call(nullptr, FName(*Function), MoveTemp(Args), FName(*Script), [Name](const FScriptValue& Result)
+	VM->Call(On, FName(*Function), MoveTemp(Args), On ? NAME_None : FName(*Script), [Name](const FScriptValue& Result)
 	{
 		UE_LOG(LogCEWorld, Log, TEXT("cgf %s -> %s"), *Name, *Result.AsString());
 	});
