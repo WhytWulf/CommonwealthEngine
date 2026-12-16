@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameState.h"
+#include "CESaveGame.h"
 #include "CESettings.h"
 #include "CEFire.h"
 #include "CEDestruction.h"
@@ -54,7 +55,8 @@ void ACEGameState::BeginPlay()
 			return Found ? TOptional<bool>(Found->bOpen) : TOptional<bool>();
 		};
 	}
-	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>(); Scripts && !HasAuthority())
+	// (The host too: its cells show what scripts played on their objects as far along as it is, when loaded again.)
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
 	{
 		Scripts->HostClock = [Weak = TWeakObjectPtr<ACEGameState>(this)] { return Weak.IsValid() ? Weak->GetServerWorldTimeSeconds() : 0.0; };
 	}
@@ -642,6 +644,32 @@ void ACEGameState::SetAnimationItem(const FFormKey& Reference, const FString& Se
 	Item->Sequence = Sequence;
 	Item->Start = GetServerWorldTimeSeconds();
 	WorldAnimations.MarkItemDirty(*Item);
+	// The host's cells, loaded again (a visit later, a loaded game), show it too.
+	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->HostAnimations.Add(Reference, { Sequence, Item->Start });
+}
+
+void ACEGameState::SaveAnimations(TArray<FCESavedAnimation>& Out) const
+{
+	const double Now = GetServerWorldTimeSeconds();
+	for (const FCENetAnimation& A : WorldAnimations.Items) Out.Add({ A.Reference.ToFormKey(), A.Sequence, FMath::Max(Now - A.Start, 0.0) });
+}
+
+void ACEGameState::RestoreAnimations(const TArray<FCESavedAnimation>& Saved)
+{
+	WorldAnimations.Items.Reset();
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (Scripts) Scripts->HostAnimations.Reset();
+	const double Now = GetServerWorldTimeSeconds();
+	for (const FCESavedAnimation& A : Saved)
+	{
+		if (A.Reference.IsNull() || A.Sequence.IsEmpty()) continue;
+		FCENetAnimation& Item = WorldAnimations.Items.AddDefaulted_GetRef();
+		Item.Reference = FCENetForm(A.Reference);
+		Item.Sequence = A.Sequence;
+		Item.Start = Now - A.Elapsed;
+		if (Scripts) Scripts->HostAnimations.Add(A.Reference, { A.Sequence, Item.Start });
+	}
+	WorldAnimations.MarkArrayDirty();
 }
 
 void ACEGameState::ApplyEnable(const FCENetEnable& Item)

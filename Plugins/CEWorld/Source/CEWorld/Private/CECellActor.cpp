@@ -742,8 +742,9 @@ bool ACECellActor::NotifyScripts()
 			if (Item.bStartsDisabled || bDisabled) Start.Add(Item.Reference, !bDisabled);
 		}
 		ShowReferences(Start);
-		// A remote player's: objects as far through the host's animations as they are there.
-		if (GetNetMode() == NM_Client) Scripts->ApplyHostAnimations(*this);
+		// Objects as far through what scripts last played on them as they are (a remote player's: the host's; the
+		// host's own, loaded again or from a save: Vault 111's gear door stays rolled open).
+		Scripts->ApplyHostAnimations(*this);
 		// Collision markers as scripts left them (enabled or disabled before this cell loaded).
 		for (const TPair<FFormKey, TArray<TWeakObjectPtr<UPrimitiveComponent>>>& Marker : CollisionMarkers)
 		{
@@ -1876,7 +1877,15 @@ void ACECellActor::ApplyRoomVisibility(uint64 Visible)
 	for (int32 i = 0; i < MeshComponents.Num(); ++i)
 	{
 		const uint64 Rooms = MeshComponentRooms[i];
-		const bool bVisible = (Rooms == 0 || (Rooms & Visible) != 0) && !(KeyedHiddenParts.Num() && KeyedHiddenParts.Contains(TObjectKey<UPrimitiveComponent>(MeshComponents[i].Get())));
+		const bool bRoomSeen = Rooms == 0 || (Rooms & Visible) != 0;
+		const bool bKeyedHidden = KeyedHiddenParts.Num() && KeyedHiddenParts.Contains(TObjectKey<UPrimitiveComponent>(MeshComponents[i].Get()));
+		const bool bVisible = bRoomSeen && !bKeyedHidden;
+		// A room out of sight still throws its shadows into the ones in sight (Vault 111's gear room: a wall lit up
+		// as the view turned and the room behind it was culled); parts hidden on purpose don't.
+		if (MeshComponents[i]->bCastHiddenShadow != !bKeyedHidden)
+		{
+			MeshComponents[i]->SetCastHiddenShadow(!bKeyedHidden);
+		}
 		if (MeshComponents[i]->IsVisible() != bVisible)
 		{
 			MeshComponents[i]->SetVisibility(bVisible);
@@ -2458,7 +2467,8 @@ bool ACECellActor::PlayAnimation(const FFormKey& Reference, const FString& Name,
 		else Instance->Time = Sequence->StartTime + Skip;
 	}
 	PoseAnimated(*Instance);
-	if (GetNetMode() != NM_Client)
+	// (Not when brought back partway: it's still the one that started then.)
+	if (GetNetMode() != NM_Client && Skip <= 0.f)
 	{
 		if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->OnObjectAnimation.Broadcast(Reference, Name);
 	}

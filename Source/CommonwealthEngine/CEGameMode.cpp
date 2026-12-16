@@ -1223,6 +1223,7 @@ void ACEGameMode::NewGame(const FString& CellName)
 	if (ACEGameState* State = GetGameState<ACEGameState>())
 	{
 		State->RestoreDoors({}); // nor any door touched
+		State->RestoreAnimations({}); // nor anything animated by scripts
 		State->SetModifiers(FCEGameModifiers::ForNewGame()); // and the rules chosen for it (the New Game screen's)
 	}
 	if (CVarPrologue.GetValueOnGameThread() && CellName.IsEmpty())

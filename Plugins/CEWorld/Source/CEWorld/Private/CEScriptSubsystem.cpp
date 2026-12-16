@@ -640,6 +640,8 @@ void UCEScriptSubsystem::ApplyHostAnimations(ACECellActor& Cell) const
 	const double Now = HostClock ? HostClock() : 0.0;
 	for (const TPair<FFormKey, FHostAnimation>& A : HostAnimations)
 	{
+		// The host's doors are posed as they were left by the game state's doors (opened or shut since by a player).
+		if (Cell.GetNetMode() != NM_Client && (A.Value.Sequence.Equals(TEXT("Open"), ESearchCase::IgnoreCase) || A.Value.Sequence.Equals(TEXT("Close"), ESearchCase::IgnoreCase))) continue;
 		if (Cell.HasAnimated(A.Key)) Cell.PlayAnimation(A.Key, A.Value.Sequence, float(FMath::Max(Now - A.Value.Start, 0.0)) + KINDA_SMALL_NUMBER);
 	}
 }

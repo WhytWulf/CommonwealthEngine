@@ -266,6 +266,9 @@ public:
 	/** Server: every door anyone opened or shut this game (saved with it), and back from a save (before its cell loads). */
 	void SaveDoors(TArray<TPair<FFormKey, bool>>& Out) const;
 	void RestoreDoors(const TArray<TPair<FFormKey, bool>>& Saved);
+	/** What scripts last played on objects (FCESaveGame::Animations); restored ones are shown as far along as they were. */
+	void SaveAnimations(TArray<struct FCESavedAnimation>& Out) const;
+	void RestoreAnimations(const TArray<struct FCESavedAnimation>& Saved);
 	/** Server: a lock changed (players' HUDs show it); clients: a lock as it is now, if it changed this session. */
 	void SetLocked(const FFormKey& Reference, bool bLocked);
 	TOptional<bool> GetLockChange(const FFormKey& Reference) const;

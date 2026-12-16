@@ -77,6 +77,14 @@ struct FCESavedZone
 	float LastHour = 0.f;
 };
 
+/** The sequence scripts last played on an object, and how many seconds before the save it started. */
+struct FCESavedAnimation
+{
+	FFormKey Reference;
+	FString Sequence;
+	double Elapsed = 0.0;
+};
+
 struct FCESaveGame
 {
 	FCESaveHeader Header;
@@ -94,6 +102,9 @@ struct FCESaveGame
 	TArray<FFormKey> Reinforcements;
 	/** Doors and lids opened or shut, as they were left (version 7). */
 	TArray<TPair<FFormKey, bool>> Doors;
+	/** The sequence scripts last played on each object (Vault 111's gear door rolled open, the Pip-Boy taken off the
+	 *  skeleton) and how many seconds before the save it started (version 14). */
+	TArray<FCESavedAnimation> Animations;
 	/** The rules the game was started with (version 12; older saves: the weather above, the rest the next new game's). */
 	TOptional<FCEGameModifiers> Modifiers;
 	TArray<FCESavedCharacter> Players;

@@ -74,6 +74,7 @@ FString ACEGameMode::SaveGame(const FString& InSlot, bool bAutosave)
 	{
 		State->SaveSky(Save.Hour, Save.TimeScale, Save.Weather);
 		State->SaveDoors(Save.Doors);
+		State->SaveAnimations(Save.Animations);
 		Save.WorldWeather = State->GetWorldWeather();
 		Save.Modifiers = State->GetModifiers();
 	}
@@ -174,6 +175,7 @@ void ACEGameMode::BeginLoadedGame(const FString& Slot)
 	{
 		State->RestoreSky(Save.Hour, Save.TimeScale, Save.Weather);
 		State->RestoreDoors(Save.Doors);
+		State->RestoreAnimations(Save.Animations);
 		if (Save.WorldWeather.IsSet()) State->SetWorldWeather(*Save.WorldWeather);
 		if (Save.Modifiers.IsSet()) State->SetModifiers(*Save.Modifiers);
 	}

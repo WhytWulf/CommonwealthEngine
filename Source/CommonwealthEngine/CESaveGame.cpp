@@ -12,7 +12,7 @@
 namespace
 {
 	constexpr uint32 Magic = 0x47534543; // "CESG"
-	constexpr uint32 Version = 13;
+	constexpr uint32 Version = 14;
 	const TCHAR* Extension = TEXT(".cesave");
 
 	/** A USTRUCT by its properties (tagged: fields added later read as their defaults), names as text. */
@@ -103,6 +103,9 @@ bool FCESaveGame::Write(FString& OutError) const
 	for (TPair<FFormKey, bool> D : Doors) Ar << D.Key << D.Value;
 	FCEGameModifiers Rules = Modifiers.Get(FCEGameModifiers());
 	Ar << Rules.LevelsFrom << Rules.bZoneLevelsFollow << Rules.bBreakableProps << Rules.bPartyScaling << Rules.bCreatureAmbush;
+	int32 NumAnimations = Animations.Num();
+	Ar << NumAnimations;
+	for (FCESavedAnimation A : Animations) Ar << A.Reference << A.Sequence << A.Elapsed;
 
 	const FString Path = CESave::PathOf(Header.Slot);
 	// Written beside, then moved over the old one: a crash mid-save leaves the last good save.
@@ -184,6 +187,14 @@ bool FCESaveGame::Read(const FString& Slot, bool bHeaderOnly, FString& OutError)
 		Rules.WorldWeather = WorldWeather.Get(0);
 		Ar << Rules.LevelsFrom << Rules.bZoneLevelsFollow << Rules.bBreakableProps << Rules.bPartyScaling << Rules.bCreatureAmbush;
 		Modifiers = Rules;
+	}
+	if (V >= 14)
+	{
+		int32 NumAnimations = 0;
+		Ar << NumAnimations;
+		if (NumAnimations < 0 || NumAnimations > 1000000) { OutError = TEXT("damaged save"); return false; }
+		Animations.SetNum(NumAnimations);
+		for (FCESavedAnimation& A : Animations) Ar << A.Reference << A.Sequence << A.Elapsed;
 	}
 	if (Ar.IsError()) { OutError = TEXT("damaged save (cut short)"); return false; }
 	return true;

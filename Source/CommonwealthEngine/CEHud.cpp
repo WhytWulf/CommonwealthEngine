@@ -311,7 +311,8 @@ bool FCEHud::UpdateRollover()
 			if (!Reference.IsNull() && Cell->FindReference(Reference, Unused, &Base, &Type) && !Base.IsNull())
 			{
 				using CEData::MakeTag;
-				if (Type == MakeTag("DOOR")) Verb = TEXT("Open");
+				// An open door (or case lid) shuts.
+				if (Type == MakeTag("DOOR")) Verb = Cell->IsDoorOpen(Reference).Get(false) ? TEXT("Close") : TEXT("Open");
 				else if (Type == MakeTag("CONT")) Verb = Library->Translate(TEXT("$Search"));
 				else if (Type == MakeTag("FURN") && CEWorld::IsPowerArmorFurniture(*Data, Base)) Verb = TEXT("Enter");
 				else if (Type == MakeTag("FURN") && CEModCrafting::BenchType(*Data, Base) != CEModCrafting::EBench::None) Verb = Library->Translate(TEXT("$Activate"));

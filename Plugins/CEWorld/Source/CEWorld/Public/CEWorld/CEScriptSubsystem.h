@@ -240,12 +240,12 @@ public:
 	/** How a door (or lid) was left, if anyone has opened or shut it this game (set by the game state; saved with the game):
 	 *  cells and settlements show it so as they load. */
 	TFunction<TOptional<bool>(const FFormKey& Reference)> SavedDoorState;
-	/** Remote players: the sequence each object last played on the host, and when it started (HostClock's seconds),
-	 *  so a cell loaded later shows it as far along as it is there. */
+	/** The sequence each object last played on the host, and when it started (HostClock's seconds), so a cell loaded
+	 *  later (a remote player's, or the host's own again or from a save) shows it as far along as it is. */
 	struct FHostAnimation { FString Sequence; double Start = 0.0; };
 	TMap<FFormKey, FHostAnimation> HostAnimations;
 	TFunction<double()> HostClock;
-	/** Remote players: a loaded cell's objects brought to the host's animations. */
+	/** A loaded cell's objects brought to the host's animations. */
 	void ApplyHostAnimations(class ACECellActor& Cell) const;
 	/** Remote players: which of a loaded cell's references follow an enable parent (the host learns it running scripts). */
 	void NoteEnableChildren(const class ACECellActor& Cell);
