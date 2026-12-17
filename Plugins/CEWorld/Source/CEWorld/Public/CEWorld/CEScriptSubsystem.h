@@ -1266,6 +1266,9 @@ private:
 	/** RegisterForTrackedStatsEvent(stat, threshold). */
 	struct FStatWatch { TWeakPtr<CEScript::FScriptInstance> Listener; FString Stat; int32 Threshold = 0; };
 	TArray<FStatWatch> StatWatches;
+	/** F4SE RegisterForFurnitureEvent: who hears OnFurnitureEvent, about which actors / furniture (empty: all). */
+	struct FFurnitureWatch { TWeakPtr<CEScript::FScriptInstance> Listener; TArray<FFormKey> Filter; };
+	TArray<FFurnitureWatch> FurnitureWatches;
 	/** RegisterForKey (scan code) / RegisterForControl (control name, lower-cased). */
 	TMap<int32, TArray<TWeakPtr<CEScript::FScriptInstance>>> KeyListeners;
 	TMap<FString, TArray<TWeakPtr<CEScript::FScriptInstance>>> ControlListeners;

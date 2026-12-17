@@ -163,6 +163,8 @@ FName UCEScriptSubsystem::NativeClassOf(const FFormKey& Form) const
 		const FFormDatabase::FLocation* BaseWhere = Data ? Data->GetDatabase().Find(*Base) : nullptr;
 		return BaseWhere && (BaseWhere->Type == ScTag("NPC_") || BaseWhere->Type == ScTag("LVLN")) ? FName(TEXT("Actor")) : FName(TEXT("ObjectReference"));
 	}
+	// Default objects: F4SE's DefaultObject script when it's there (its Get / Set), else plain forms.
+	if (Where && Where->Type == ScTag("DFOB") && VM && VM->GetClass(TEXT("DefaultObject"))) return TEXT("DefaultObject");
 	if (const FName* Class = Where ? NativeClasses().Find(Where->Type) : nullptr) return *Class;
 	return TEXT("Form");
 }

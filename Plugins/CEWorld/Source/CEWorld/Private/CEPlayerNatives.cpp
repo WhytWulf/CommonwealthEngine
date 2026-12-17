@@ -350,6 +350,30 @@ void UCEScriptSubsystem::NotifyFurniture(const FFormKey& Actor, const FFormKey& 
 	if (!VM || Actor.IsNull()) return;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s %s %s"), *Actor.ToString(), bSat ? TEXT("sits in") : TEXT("gets up from"), *Furniture.ToString());
 	SendRefEvent(Actor, bSat ? FName(TEXT("OnSit")) : FName(TEXT("OnGetUp")), { FormValue(Furniture, TEXT("ObjectReference")) });
+	// F4SE's OnFurnitureEvent to those registered (the filter: the actor, the furniture or its base, or a list holding one).
+	for (int32 i = FurnitureWatches.Num() - 1; i >= 0; --i)
+	{
+		const TSharedPtr<FScriptInstance> L = FurnitureWatches[i].Listener.Pin();
+		if (!L) { FurnitureWatches.RemoveAt(i); continue; }
+		bool bFor = FurnitureWatches[i].Filter.IsEmpty();
+		const FFormKey Base = ReferenceBase(Furniture);
+		for (const FFormKey& F : FurnitureWatches[i].Filter)
+		{
+			if (bFor) break;
+			bFor = F == Actor || F == Furniture || F == Base;
+			FRecordData List;
+			if (!bFor && FormType(F) == CEData::MakeTag("FLST") && ReadRecord(F, List))
+			{
+				for (int32 k = 0; k < List.Count(CEData::MakeTag("LNAM")) && !bFor; ++k)
+				{
+					uint32 Id = 0;
+					const FFormKey In = List.Read(CEData::MakeTag("LNAM"), 0, Id, k) && Id ? List.ResolveFormId(Id) : FFormKey();
+					bFor = !In.IsNull() && (In == Actor || In == Furniture || In == Base);
+				}
+			}
+		}
+		if (bFor) VM->Call(L, TEXT("OnFurnitureEvent"), { FormValue(Actor, TEXT("Actor")), FormValue(Furniture, TEXT("ObjectReference")), SV::MakeBool(!bSat) });
+	}
 }
 
 void UCEScriptSubsystem::OnMenuOpenClose(const FString& Menu, bool bOpening)

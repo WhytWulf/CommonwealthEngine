@@ -1335,6 +1335,349 @@ void UCEScriptSubsystem::RegisterApiNatives()
 	V.RegisterNative(Lh, TEXT("UpdateBarterMenu"), Nothing);
 	V.RegisterNative(Lh, TEXT("UpdateContainerMenu"), Nothing);
 
+	// ================================================================ the vanilla and F4SE functions left (for other mod lists)
+	// Faction ranks: ModFactionRank(faction, by) changes a member's rank (not joining).
+	V.RegisterNative(Actor, TEXT("ModFactionRank"), [this, Self, Int](FNativeCall& C)
+	{
+		const int32 Rank = GetFactionRank(Self(C), ArgForm(C, 0));
+		if (Rank < 0) return;
+		State->FactionRanks.FindOrAdd(Self(C)).Add(ArgForm(C, 0), FMath::Clamp(Rank + Int(C, 1), 0, 127));
+	});
+	// Relationships (RELA DATA: parent, child, rank (u16), pad, flags, association type @12); ASTP DATA flag 1 = family.
+	auto Relation = [this, BaseOf](const FFormKey& A, const FFormKey& B, TFunctionRef<bool(const FFormKey& Association)> Accept)
+	{
+		const FFormKey BaseA = BaseOf(A), BaseB = BaseOf(B);
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		if (!Data || BaseA.IsNull() || BaseB.IsNull()) return false;
+		for (const FFormKey& Rela : Data->GetDatabase().GetFormsOfType(Tag("RELA")))
+		{
+			FRecordData R;
+			uint32 Parent = 0, Child = 0, Assoc = 0;
+			if (!ReadRecord(Rela, R) || !R.Read(Tag("DATA"), 0, Parent) || !R.Read(Tag("DATA"), 4, Child)) continue;
+			const FFormKey P = R.ResolveFormId(Parent), Ch = R.ResolveFormId(Child);
+			if (!((P == BaseA && Ch == BaseB) || (P == BaseB && Ch == BaseA))) continue;
+			R.Read(Tag("DATA"), 12, Assoc);
+			if (Accept(Assoc ? R.ResolveFormId(Assoc) : FFormKey())) return true;
+		}
+		return false;
+	};
+	V.RegisterNative(Actor, TEXT("HasAssociation"), [this, Self, Relation](FNativeCall& C)
+	{
+		const FFormKey Want = ArgForm(C, 0);
+		C.Result = SV::MakeBool(Relation(Self(C), ArgForm(C, 1), [&](const FFormKey& A) -> bool { return !A.IsNull() && (Want.IsNull() || A == Want); }));
+	});
+	V.RegisterNative(Actor, TEXT("HasFamilyRelationship"), [this, Self, Relation, RecordByte](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(Relation(Self(C), ArgForm(C, 0), [&](const FFormKey& A) -> bool { return !A.IsNull() && (RecordByte(A, Tag("DATA"), 0) & 1) != 0; }));
+	});
+	V.RegisterNative(Actor, TEXT("HasParentRelationship"), [this, Self, Relation, RecordString](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(Relation(Self(C), ArgForm(C, 0), [&](const FFormKey& A) -> bool
+		{
+			return !A.IsNull() && RecordString(A, Tag("EDID")).Contains(TEXT("Parent"));
+		}));
+	});
+	// Caps carried (the game's gold is its caps: Caps001).
+	V.RegisterNative(Actor, TEXT("GetGoldAmount"), [this, Self](FNativeCall& C)
+	{
+		C.Result = SV::MakeInt(CountCharacterItem ? CountCharacterItem(Self(C), FFormKey(FName(TEXT("Fallout4.esm")), 0xF)) : 0);
+	});
+	V.RegisterNative(Actor, TEXT("GetForcedLandingMarker"), [this, Self, GivenForm](FNativeCall& C)
+	{
+		const FFormKey* M = GivenForm(TEXT("ForcedLandingMarker"), Self(C));
+		C.Result = M ? FormValue(*M, TEXT("ObjectReference")) : SV();
+	});
+	// Skyrim's, left in the game's Actor script and doing nothing in it (shields, horses, arrows, souls, arrest,
+	// bribes, flight, spells in hands, eye textures): the answers the game gives.
+	for (const TCHAR* Quiet : { TEXT("ClearArrested"), TEXT("ClearExtraArrows"), TEXT("DogPlaceInMouth"), TEXT("EquipSpell"), TEXT("UnequipSpell"),
+		TEXT("SendTrespassAlarm"), TEXT("SetAttackActorOnSight"), TEXT("SetBribed"), TEXT("SetEyeTexture"), TEXT("SetIntimidated"),
+		TEXT("SetPlayerResistingArrest"), TEXT("SetVehicle"), TEXT("ClearForcedMovement"), TEXT("ForceMovementDirection"),
+		TEXT("ForceMovementDirectionRamp"), TEXT("ForceMovementRotationSpeed"), TEXT("ForceMovementRotationSpeedRamp"), TEXT("ForceMovementSpeed"),
+		TEXT("ForceMovementSpeedRamp"), TEXT("ForceTargetAngle"), TEXT("ForceTargetDirection"), TEXT("ForceTargetSpeed") })
+	{
+		V.RegisterNative(Actor, Quiet, Nothing);
+	}
+	for (const TCHAR* No : { TEXT("CanFlyHere"), TEXT("IsAllowedToFly"), TEXT("IsArrested"), TEXT("IsArrestingTarget"), TEXT("IsBeingRidden"),
+		TEXT("IsBribed"), TEXT("IsPlayersLastRiddenHorse"), TEXT("TrapSoul"), TEXT("WillIntimidateSucceed"), TEXT("IsAlarmed"), TEXT("IsTrespassing"),
+		TEXT("IsGuard"), TEXT("IsSeatOccupied") })
+	{
+		V.RegisterNative(Actor, No, [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
+	}
+	// (Every actor walks the ground here: strafes, doesn't fly.)
+	V.RegisterNative(Actor, TEXT("CanStrafe"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
+	V.RegisterNative(Actor, TEXT("CanMoveVertical"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
+	V.RegisterNative(Actor, TEXT("GetBribeAmount"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
+	V.RegisterNative(Actor, TEXT("WouldRefuseCommand"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
+	V.RegisterNative(Actor, TEXT("GetEquippedShield"), [](FNativeCall& C) { C.Result = SV(); });
+	V.RegisterNative(TEXT("ActorBase"), TEXT("GetGiftFilter"), [](FNativeCall& C) { C.Result = SV(); });
+	V.RegisterNative(TEXT("Game"), TEXT("GetPlayersLastRiddenHorse"), [](FNativeCall& C) { C.Result = SV(); });
+	V.RegisterNative(TEXT("Game"), TEXT("AdvanceSkill"), Nothing);
+	V.RegisterNative(TEXT("Game"), TEXT("IncrementSkill"), Nothing);
+	// The owner's doors in the cell they're in: unlocked.
+	V.RegisterNative(Actor, TEXT("UnLockOwnedDoorsInCell"), [this, Self, OwnerOf, BaseOf, InFaction](FNativeCall& C)
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const FFormKey Me = Self(C), MyBase = BaseOf(Me), Cell = CurrentCellOf(Me);
+		if (!Data || Cell.IsNull()) return;
+		for (const FFormKey& R : Data->GetDatabase().GetCellReferences(Cell))
+		{
+			if (FormType(ReferenceBase(R)) != Tag("DOOR")) continue;
+			const FFormKey Owner = OwnerOf(R);
+			if (!Owner.IsNull() && (Owner == MyBase || Owner == Me || (FormType(Owner) == Tag("FACT") && InFaction(Me, Owner)))) SetLocked(R, false);
+		}
+	});
+	// The grabbed reference: nothing is held up in the hands here.
+	V.RegisterNative(TEXT("Game"), TEXT("GetPlayerGrabbedRef"), [](FNativeCall& C) { C.Result = SV(); });
+	V.RegisterNative(TEXT("Game"), TEXT("QuitToMainMenu"), [](FNativeCall&) { UE_LOG(LogCEWorld, Warning, TEXT("Scripts: Game.QuitToMainMenu asked for (no return to the menu mid-game here; ignored)")); });
+	V.RegisterNative(TEXT("Debug"), TEXT("QuitGame"), [](FNativeCall&)
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Scripts: Debug.QuitGame"));
+		FPlatformMisc::RequestExit(false, TEXT("Debug.QuitGame"));
+	});
+
+	// Factions: crime the player can pay (caps), expulsion, infamy (the crime gold they have: none builds up apart
+	// here), stolen goods (none tracked), jail (none in this game).
+	const FName Fact(TEXT("Faction"));
+	auto Crime = [this](const FFormKey& F, int32 Kind) { return GetPlayerCrimeGold ? GetPlayerCrimeGold(F, Kind) : 0; };
+	V.RegisterNative(Fact, TEXT("CanPayCrimeGold"), [this, Self, Crime](FNativeCall& C)
+	{
+		const int32 Caps = CountCharacterItem ? CountCharacterItem(PlayerReference(), FFormKey(FName(TEXT("Fallout4.esm")), 0xF)) : 0;
+		C.Result = SV::MakeBool(Caps >= Crime(Self(C), 0));
+	});
+	V.RegisterNative(Fact, TEXT("GetInfamy"), [Self, Crime](FNativeCall& C) { C.Result = SV::MakeInt(Crime(Self(C), 0)); });
+	V.RegisterNative(Fact, TEXT("GetInfamyNonViolent"), [Self, Crime](FNativeCall& C) { C.Result = SV::MakeInt(Crime(Self(C), 1)); });
+	V.RegisterNative(Fact, TEXT("GetInfamyViolent"), [Self, Crime](FNativeCall& C) { C.Result = SV::MakeInt(Crime(Self(C), 2)); });
+	V.RegisterNative(Fact, TEXT("GetStolenItemValueCrime"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
+	V.RegisterNative(Fact, TEXT("GetStolenItemValueNoCrime"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
+	V.RegisterNative(Fact, TEXT("IsPlayerExpelled"), [this, Self, Flag](FNativeCall& C) { C.Result = SV::MakeBool(Flag(TEXT("Expelled")).Contains(Self(C))); });
+	V.RegisterNative(Fact, TEXT("SetPlayerExpelled"), [this, Self, Flag](FNativeCall& C)
+	{
+		if (!C.Args.IsValidIndex(0) || C.Args[0].AsBool()) Flag(TEXT("Expelled")).Add(Self(C)); else Flag(TEXT("Expelled")).Remove(Self(C));
+	});
+	V.RegisterNative(Fact, TEXT("SendPlayerToJail"), [this, Self](FNativeCall& C) { UE_LOG(LogCEWorld, Log, TEXT("Scripts: SendPlayerToJail by %s (no jails in this game; ignored)"), *Self(C).ToString()); });
+
+	// Magic: hostile if any of its effects is (MGEF DATA flags 0x1); Scroll.Cast as a spell.
+	auto Hostile = [this](const FFormKey& Magic)
+	{
+		FRecordData R;
+		if (!ReadRecord(Magic, R)) return false;
+		for (const FFormKey& Effect : AllForms(R, Tag("EFID")))
+		{
+			FRecordData M;
+			uint32 F = 0;
+			if (ReadRecord(Effect, M) && M.Read(Tag("DATA"), 0, F) && (F & 0x1)) return true;
+		}
+		return false;
+	};
+	for (const TCHAR* Type : { TEXT("Enchantment"), TEXT("Potion"), TEXT("Ingredient") })
+	{
+		V.RegisterNative(Type, TEXT("IsHostile"), [Self, Hostile](FNativeCall& C) { C.Result = SV::MakeBool(Hostile(Self(C))); });
+	}
+	V.RegisterNative(TEXT("Ingredient"), TEXT("LearnEffect"), Nothing);
+	V.RegisterNative(TEXT("Ingredient"), TEXT("LearnAllEffects"), Nothing);
+	V.RegisterNative(TEXT("Ingredient"), TEXT("LearnNextEffect"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
+	V.RegisterNative(TEXT("Scroll"), TEXT("Cast"), [this, Self](FNativeCall& C)
+	{
+		const FFormKey Source = ArgForm(C, 0), Target = ArgForm(C, 1);
+		CastSpell(Self(C), Source, Target.IsNull() ? Source : Target);
+	});
+	V.RegisterNative(TEXT("MagicEffect"), TEXT("GetAssociatedSkill"), [](FNativeCall& C) { C.Result = SV::MakeString(FString()); });
+	V.RegisterNative(TEXT("LeveledSpell"), TEXT("AddForm"), Nothing);
+	V.RegisterNative(TEXT("LeveledSpell"), TEXT("Revert"), Nothing);
+	V.RegisterNative(TEXT("ShaderParticleGeometry"), TEXT("Apply"), Nothing);
+	V.RegisterNative(TEXT("ShaderParticleGeometry"), TEXT("Remove"), Nothing);
+
+	// Dialogue: said already (the scenes' record of lines spoken).
+	V.RegisterNative(TEXT("TopicInfo"), TEXT("HasBeenSaid"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->InfosSaid.Contains(Self(C))); });
+	// Packages: PKCU (data input count, template, version).
+	V.RegisterNative(TEXT("Package"), TEXT("GetTemplate"), [this, Self, RecordForm](FNativeCall& C)
+	{
+		const FFormKey T = RecordForm(Self(C), Tag("PKCU"), 4);
+		C.Result = T.IsNull() ? SV() : FormValue(T, TEXT("Package"));
+	});
+	// Weather: one of a kind (0 pleasant, 1 cloudy, 2 rainy, 3 snow; WTHR DATA flags @11) from the current climate, else
+	// any; the sky: full outdoors, interior indoors.
+	V.RegisterNative(TEXT("Weather"), TEXT("FindWeather"), [this, Int](FNativeCall& C)
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const int32 Kind = Int(C, 0);
+		if (!Data || Kind < 0 || Kind > 3) { C.Result = SV(); return; }
+		const uint8 Want = uint8(1u << Kind);
+		auto IsKind = [&](const FFormKey& W) { FRecordData R; uint8 F = 0; return ReadRecord(W, R) && R.Read(Tag("DATA"), 11, F) && (F & Want); };
+		TArray<FFormKey> Climate, Any;
+		const FFormKey Cell = CurrentCellOf(PlayerReference());
+		const FFormKey World = Cell.IsNull() ? FFormKey() : Data->GetDatabase().GetCellWorld(Cell);
+		FRecordData Wrld, Clmt;
+		if (!World.IsNull() && ReadRecord(World, Wrld) && ReadRecord(Wrld.GetFormKey(Tag("CNAM")), Clmt))
+		{
+			// (CLMT WLST: weather, chance, global; 12 bytes each.)
+			const TConstArrayView<uint8> L = Clmt.Get(Tag("WLST"));
+			for (int32 o = 0; o + 4 <= L.Num(); o += 12)
+			{
+				uint32 Id = 0;
+				FMemory::Memcpy(&Id, L.GetData() + o, 4);
+				if (const FFormKey W = Id ? Clmt.ResolveFormId(Id) : FFormKey(); !W.IsNull() && IsKind(W)) Climate.AddUnique(W);
+			}
+		}
+		if (Climate.IsEmpty()) for (const FFormKey& W : Data->GetDatabase().GetFormsOfType(Tag("WTHR"))) if (IsKind(W)) Any.Add(W);
+		const TArray<FFormKey>& From = Climate.Num() ? Climate : Any;
+		C.Result = From.Num() ? FormValue(From[FMath::RandHelper(From.Num())], TEXT("Weather")) : SV();
+	});
+	V.RegisterNative(TEXT("Weather"), TEXT("GetSkyMode"), [this](FNativeCall& C)
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const FFormKey Cell = CurrentCellOf(PlayerReference());
+		C.Result = SV::MakeInt(Data && !Cell.IsNull() && !Data->GetDatabase().GetCellWorld(Cell).IsNull() ? 3 : 1);
+	});
+
+	// Encounter zones: the loaded actors in them (with / without a linked reference of a keyword).
+	auto ZoneActors = [this, ZoneOf, Loaded](const FFormKey& Zone, const FFormKey& Need, const FFormKey& Without)
+	{
+		TArray<FFormKey> Out;
+		for (const FFormKey& A : Loaded(true))
+		{
+			if (ZoneOf(A) != Zone) continue;
+			if (!Need.IsNull() && LinkedReference(A, Need).IsNull()) continue;
+			if (!Without.IsNull() && !LinkedReference(A, Without).IsNull()) continue;
+			Out.Add(A);
+		}
+		return Out;
+	};
+	V.RegisterNative(TEXT("EncounterZone"), TEXT("GetActors"), [this, Self, ZoneActors, Forms](FNativeCall& C) { C.Result = Forms(TEXT("Actor"), ZoneActors(Self(C), ArgForm(C, 0), ArgForm(C, 1))); });
+	V.RegisterNative(TEXT("EncounterZone"), TEXT("CountActors"), [this, Self, ZoneActors](FNativeCall& C) { C.Result = SV::MakeInt(ZoneActors(Self(C), ArgForm(C, 0), ArgForm(C, 1)).Num()); });
+
+	// References.
+	V.RegisterNative(TEXT("Activator"), TEXT("IsRadio"), [this, Self](FNativeCall& C) { FRecordData R; C.Result = SV::MakeBool(ReadRecord(Self(C), R) && R.Has(Tag("RADR"))); });
+	V.RegisterNative(Ref, TEXT("GetRadioVolume"), [this, Self, BaseOf](FNativeCall& C)
+	{
+		FRecordData R;
+		float Vol = 0.f;
+		if (ReadRecord(BaseOf(Self(C)), R)) R.Read(Tag("RADR"), 8, Vol);
+		C.Result = SV::MakeFloat(Vol);
+	});
+	// A load door's other side's cell (XTEL: the door there).
+	V.RegisterNative(Ref, TEXT("GetTeleportCell"), [this, Self, RecordForm](FNativeCall& C)
+	{
+		const FFormKey Other = RecordForm(Self(C), Tag("XTEL"));
+		const FFormKey Cell = Other.IsNull() ? FFormKey() : CurrentCellOf(Other);
+		C.Result = Cell.IsNull() ? SV() : FormValue(Cell, TEXT("Cell"));
+	});
+	// Activate parents (XAPR on the child: parent, delay).
+	V.RegisterNative(Ref, TEXT("IsActivateChild"), [this, Self](FNativeCall& C)
+	{
+		FRecordData R;
+		bool bChild = false;
+		if (ReadRecord(ArgForm(C, 0), R))
+		{
+			for (int32 i = 0; i < R.Count(Tag("XAPR")) && !bChild; ++i)
+			{
+				const TConstArrayView<uint8> B = R.Get(Tag("XAPR"), i);
+				uint32 Id = 0;
+				if (B.Num() >= 4) FMemory::Memcpy(&Id, B.GetData(), 4);
+				bChild = Id && R.ResolveFormId(Id) == Self(C);
+			}
+		}
+		C.Result = SV::MakeBool(bChild);
+	});
+	V.RegisterNative(Ref, TEXT("GetTransitionCell"), [](FNativeCall& C) { C.Result = SV(); });
+	V.RegisterNative(Ref, TEXT("IsRefInTransitionCell"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
+	// Scrap(workshop): as the player would in workshop mode.
+	V.RegisterNative(Ref, TEXT("Scrap"), [this, Self](FNativeCall& C)
+	{
+		UCEWorkshopSubsystem* W = GetWorld() ? GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr;
+		C.Result = SV::MakeBool(W && W->HostScrapOrStore(Self(C), ArgForm(C, 0), false));
+	});
+	// KnockAreaEffect(magnitude, radius): the actors around pushed away from it.
+	V.RegisterNative(Ref, TEXT("KnockAreaEffect"), [this, Self](FNativeCall& C)
+	{
+		FPlacement At;
+		const float Magnitude = C.Args.IsValidIndex(0) ? C.Args[0].AsFloat() : 1.f, Radius = C.Args.IsValidIndex(1) ? C.Args[1].AsFloat() : 0.f;
+		if (!FindActorsNear || !ActorCommand || Radius <= 0.f || !LocateReference(Self(C), At)) return;
+		for (const FFormKey& A : FindActorsNear(At.Position, Radius, false))
+		{
+			if (A != Self(C)) ActorCommand(A, FName(*FString::Printf(TEXT("PushAway %s %.1f"), *Self(C).ToString(), Magnitude)), Self(C));
+		}
+	});
+	// Synced animations (SS: the pair at once): each plays its own (a character's graph, else the object's).
+	auto Anim = [this](const FFormKey& Ref, const FString& Name) { return !Ref.IsNull() && ((PlayGraphEvent && PlayGraphEvent(Ref, Name)) || SendObjectGraphEvent(Ref, Name)); };
+	V.RegisterNative(Ref, TEXT("PlaySyncedAnimationSS"), [this, Self, Str, Anim](FNativeCall& C)
+	{
+		const bool A = Anim(Self(C), Str(C, 0)), B = Anim(ArgForm(C, 1), Str(C, 2));
+		C.Result = SV::MakeBool(A || B);
+	});
+	V.RegisterNative(Ref, TEXT("PlaySyncedAnimationAndWaitSS"), [this, Self, Str, Anim](FNativeCall& C)
+	{
+		const bool A = Anim(Self(C), Str(C, 0)), B = Anim(ArgForm(C, 2), Str(C, 3));
+		C.Result = SV::MakeBool(A || B);
+	});
+	for (const TCHAR* Quiet : { TEXT("ForceRemoveRagdollFromWorld"), TEXT("PlayTerrainEffect"), TEXT("PreloadExteriorCell"), TEXT("ReverseConveyorBelt"),
+		TEXT("SetAttractionActive"), TEXT("SetConveyorBeltVelocity"), TEXT("TetherToHorse") })
+	{
+		V.RegisterNative(Ref, Quiet, Nothing);
+	}
+	V.RegisterNative(Ref, TEXT("IsConveyorBeltOn"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
+	V.RegisterNative(Ref, TEXT("IsFanMotorOn"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
+
+	// Cells: public (kept); fog changes aren't drawn (the weather's fog is).
+	V.RegisterNative(TEXT("Cell"), TEXT("SetPublic"), [this, Self, Flag](FNativeCall& C)
+	{
+		if (!C.Args.IsValidIndex(0) || C.Args[0].AsBool()) Flag(TEXT("PublicCell")).Add(Self(C)); else Flag(TEXT("PublicCell")).Remove(Self(C));
+	});
+	for (const TCHAR* Fog : { TEXT("SetFogColor"), TEXT("SetFogPlanes"), TEXT("SetFogPower") }) V.RegisterNative(TEXT("Cell"), Fog, Nothing);
+	// F4SE forms.
+	V.RegisterNative(TEXT("DefaultObject"), TEXT("GetDefaultObject"), [this, Str](FNativeCall& C)
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const FFormKey D = Data ? Data->GetDatabase().FindByEditorId(Tag("DFOB"), Str(C, 0)) : FFormKey();
+		C.Result = D.IsNull() ? SV() : FormValue(D, TEXT("DefaultObject"));
+	});
+	V.RegisterNative(TEXT("EquipSlot"), TEXT("GetParents"), [this, Self, Forms](FNativeCall& C)
+	{
+		FRecordData R;
+		C.Result = Forms(TEXT("EquipSlot"), ReadRecord(Self(C), R) ? AllForms(R, Tag("PNAM")) : TArray<FFormKey>());
+	});
+	V.RegisterNative(TEXT("FavoritesManager"), TEXT("IsTaggedForm"), [this](FNativeCall& C) { C.Result = SV::MakeBool(State->TaggedForms.Contains(ArgForm(C, 0))); });
+	V.RegisterNative(TEXT("WaterType"), TEXT("SetConsumeSpell"), [this, Self, SetForm](FNativeCall& C) { SetForm(TEXT("WaterConsume"), Self(C), ArgForm(C, 0)); });
+	V.RegisterNative(TEXT("WaterType"), TEXT("SetContactSpell"), [this, Self, SetForm](FNativeCall& C) { SetForm(TEXT("WaterContact"), Self(C), ArgForm(C, 0)); });
+	// MatSwap.GetRemapData: MSWP's substitutions (BNAM original path, SNAM replacement, CNAM colour index; in that order).
+	V.RegisterNative(TEXT("MatSwap"), TEXT("GetRemapData"), [this, Self](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = TEXT("MatSwap#RemapData");
+		FRecordData R;
+		if (ReadRecord(Self(C), R))
+		{
+			auto Text = [&R](uint32 Field, int32 i) { const TConstArrayView<uint8> B = R.Get(Field, i); return B.Num() ? FString(UTF8_TO_TCHAR(reinterpret_cast<const char*>(B.GetData()))) : FString(); };
+			for (int32 i = 0; i < R.Count(Tag("BNAM")) && A->Items.Num() < 128; ++i)
+			{
+				SV Entry = VM->NewStruct(TEXT("MatSwap#RemapData"));
+				if (SV* M = FScriptVM::StructMember(Entry, TEXT("source"))) *M = SV::MakeString(Text(Tag("BNAM"), i));
+				if (SV* M = FScriptVM::StructMember(Entry, TEXT("target"))) *M = SV::MakeString(Text(Tag("SNAM"), i));
+				float Index = 0.f;
+				R.Read(Tag("CNAM"), 0, Index, i);
+				if (SV* M = FScriptVM::StructMember(Entry, TEXT("colorIndex"))) *M = SV::MakeFloat(Index);
+				A->Items.Add(MoveTemp(Entry));
+			}
+		}
+		C.Result = SV::MakeArray(A);
+	});
+	// F4SE furniture events: OnFurnitureEvent(actor, furniture, getting up) to those registered (filter: an actor, a
+	// furniture reference or base, a form list or an array of them; none = all).
+	V.RegisterNative(TEXT("ScriptObject"), TEXT("RegisterForFurnitureEvent"), [this](FNativeCall& C)
+	{
+		if (!C.Self) return;
+		FFurnitureWatch W{ C.Self, {} };
+		if (C.Args.IsValidIndex(0))
+		{
+			const SV& F = C.Args[0];
+			if (F.Type == SV::EType::Array && F.Array) { for (const SV& X : F.Array->Items) if (X.Object) W.Filter.Add(FormOf(X.Object)); }
+			else if (F.Object) W.Filter.Add(FormOf(F.Object));
+		}
+		FurnitureWatches.Add(MoveTemp(W));
+	});
+	V.RegisterNative(TEXT("ScriptObject"), TEXT("UnregisterForFurnitureEvent"), [this](FNativeCall& C) { FurnitureWatches.RemoveAll([&](const FFurnitureWatch& W) { return W.Listener.Pin() == C.Self; }); });
+	V.RegisterNative(TEXT("ScriptObject"), TEXT("UnregisterForAllTrackedStatsEvents"), [this](FNativeCall& C) { StatWatches.RemoveAll([&](const FStatWatch& W) { return W.Listener.Pin() == C.Self; }); });
+
 	// ================================================================ LevelUpMenuEx (PRKF.dll) and Pipboy Tabs (PipboyTabs.dll)
 	if (const TSharedPtr<const FCEGameData> Data = GameData(); Data && Data->HasF4sePlugin(TEXT("PRKF.dll")))
 	{
