@@ -280,6 +280,8 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (What == TEXT("Velocity")) Out = Game(Body->GetVelocity()) / float(CEWorld::UnitsToCm);
 			// (X: what it carries weighs, Y: how much it can.)
 			else if (What == TEXT("CarriedWeight")) Out = FVector3f(Body->GetCarriedWeight(), Body->GetCarryCapacity(), 0.f);
+			// (X: how lit it is, 0 dark to 1 daylight; Actor.GetLightLevel.)
+			else if (What == TEXT("LightLevel")) Out = FVector3f(const_cast<ACECharacter*>(Body)->GetLightLevel(), 0.f, 0.f);
 			else if (What == TEXT("Forward")) Out = Game(Facing.Vector());
 			else if (What == TEXT("Up")) Out = Game(Body->GetActorUpVector());
 			else if (What == TEXT("Eye")) Out = CEWorld::ToGamePosition(Body->GetPawnViewLocation());
@@ -521,6 +523,11 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			const ACECharacter* Body = Find(Actor);
 			return Body && Body->PerkRequirementsMet(Perk);
+		};
+		Scripts->PathActorTo = [Find](const FFormKey& Actor, const FFormKey& Target, float Pace, TFunction<void(bool)> OnDone)
+		{
+			ACECharacter* Body = Find(Actor);
+			return Body && Body->IsNpc() && Body->PathToReference(Target, Pace, MoveTemp(OnDone));
 		};
 		Scripts->PlayerFavorites = [Find]()
 		{

@@ -1257,7 +1257,15 @@ public:
 	void DebugRunPackage(const FPackageInfo& Package);
 	/** Takes up the packages its quest aliases give it now (between a scene's and its own). */
 	void RefreshAliasPackages();
+	/** Scripts' PathToReference: walks (WalkRunPercent 0 walk .. 1 run) to the reference with a travel package of its
+	 *  own, run before all others; OnDone(true) on arriving, false if it can't (gives up after two minutes, dies, a
+	 *  scene takes it over, another path replaces it). False now if there's nowhere to go. */
+	bool PathToReference(const FFormKey& Target, float WalkRunPercent, TFunction<void(bool)> OnDone);
 private:
+	TFunction<void(bool)> ScriptPathDone;
+	double ScriptPathGivesUpAt = 0.0;
+	/** Ends a PathToReference: its package out of the list, the script told. */
+	void EndScriptPath(bool bArrived);
 	bool bPackagesLoaded = false;
 	int32 ActivePackage = INDEX_NONE;
 	/** The weapon is out because the package says so (PKDT Weapon Drawn): put away again when another package takes over. */

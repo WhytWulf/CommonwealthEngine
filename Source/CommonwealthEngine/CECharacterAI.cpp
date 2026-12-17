@@ -195,6 +195,7 @@ void ACECharacter::RefreshAliasPackages()
 void ACECharacter::SetScenePackages(const TArray<FFormKey>& Packages)
 {
 	if (!bPackagesLoaded) LoadPackages();
+	if (ScriptPathDone) EndScriptPath(false);
 	AiPackages.RemoveAt(0, FMath::Min(ScenePackageCount, AiPackages.Num()));
 	ScenePackageCount = 0;
 	FString Error;
@@ -419,6 +420,58 @@ void ACECharacter::DebugRunPackage(const FPackageInfo& Package)
 	PackageCheckAt = 0.0;
 }
 
+static const TCHAR* ScriptPathPackage = TEXT("CE_PathToReference");
+
+bool ACECharacter::PathToReference(const FFormKey& Target, float WalkRunPercent, TFunction<void(bool)> OnDone)
+{
+	FTransform Where;
+	if (!HasAuthority() || IsDead() || Target.IsNull() || !FindPackageReference(Target, Where)) return false;
+	if (ScriptPathDone) EndScriptPath(false);
+	if (!bPackagesLoaded) LoadPackages();
+	// A package of one Travel step to the reference, at the pace asked for (walk, fast walk, jog, run).
+	FPackageInfo P;
+	P.EditorId = ScriptPathPackage;
+	P.Speed = WalkRunPercent < 0.35f ? 0 : WalkRunPercent < 0.6f ? 3 : WalkRunPercent < 0.9f ? 1 : 2;
+	FPackageBranch& Root = P.Tree.AddDefaulted_GetRef();
+	Root.Type = TEXT("Sequence");
+	Root.ChildCount = 1;
+	FPackageBranch& Step = P.Tree.AddDefaulted_GetRef();
+	Step.Type = TEXT("Procedure");
+	Step.Procedure = TEXT("Travel");
+	FPackageInput& In = P.Inputs.AddDefaulted_GetRef();
+	In.Index = 0;
+	In.Type = TEXT("Location");
+	In.Location.Type = FPackageLocation::Reference;
+	In.Location.Form = Target;
+	In.Location.Radius = 100;
+	P.InputNames.Add(0, TEXT("Location"));
+	Step.Inputs.Add(0);
+	AiPackages.Insert(MoveTemp(P), 0);
+	++ScenePackageCount;
+	ScriptPathDone = MoveTemp(OnDone);
+	ScriptPathGivesUpAt = GetWorld()->GetTimeSeconds() + 120.0;
+	ActivePackage = -2;
+	PackageCheckAt = 0.0;
+	if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: script path to %s"), *ActorReference.ToKey().ToString(), *Target.ToString());
+	return true;
+}
+
+void ACECharacter::EndScriptPath(bool bArrived)
+{
+	const int32 At = AiPackages.IndexOfByPredicate([](const FPackageInfo& P) { return P.EditorId == ScriptPathPackage; });
+	if (At != INDEX_NONE)
+	{
+		AiPackages.RemoveAt(At);
+		if (At < ScenePackageCount) --ScenePackageCount;
+		ActivePackage = -2;
+		PackageCheckAt = 0.0;
+	}
+	TFunction<void(bool)> Done = MoveTemp(ScriptPathDone);
+	ScriptPathDone = nullptr;
+	if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: script path %s"), *ActorReference.ToKey().ToString(), bArrived ? TEXT("arrived") : TEXT("given up"));
+	if (Done) Done(bArrived);
+}
+
 void ACECharacter::CompleteProcedure()
 {
 	if (!AiPackages.IsValidIndex(ActivePackage)) return;
@@ -457,6 +510,13 @@ void ACECharacter::SetUpActivity()
 		const FPackageBranch* B = PackageRunner.GetCurrentProcedure();
 		if (!B)
 		{
+			// A script's path: there (the script goes on, the package goes).
+			if (P.EditorId == ScriptPathPackage)
+			{
+				EndScriptPath(true);
+				SetUpProcedure = -1;
+				break;
+			}
 			// Done: stay put until the package changes.
 			Activity = EActivity::Wait;
 			break;

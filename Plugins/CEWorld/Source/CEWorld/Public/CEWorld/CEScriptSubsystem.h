@@ -884,6 +884,8 @@ public:
 	TFunction<void(int32 Points)> AddPlayerPerkPoints;
 	/** Game.ShowAllMapMarkers: every placed map marker (all worldspaces). */
 	TFunction<TArray<FFormKey>()> AllMapMarkers;
+	/** Actor.PathToReference: the character walks there (pace 0 walk .. 1 run); OnDone(arrived). False: it can't set off. */
+	TFunction<bool(const FFormKey& Actor, const FFormKey& Target, float Pace, TFunction<void(bool)> OnDone)> PathActorTo;
 	/** Debug.EnableAI(false): every character but the players stands as it is. */
 	bool IsGlobalAIOff() const { return bGlobalAIOff; }
 	/** Set by the game module: scripts tell a character ("DrawWeapon", "UnequipAll", "SetOutfit" Arg outfit). */

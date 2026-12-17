@@ -125,7 +125,13 @@ bool UCEScriptSubsystem::ApplyScriptLook(const FFormKey& Reference, FCEAppearanc
 FFormKey UCEScriptSubsystem::ScriptOutfitOf(const FFormKey& Reference) const
 {
 	const FFormKey* Outfit = State ? State->Outfits.Find(Reference) : nullptr;
-	return Outfit ? *Outfit : FFormKey();
+	if (Outfit) return *Outfit;
+	// Everyone of its base's (ActorBase.SetOutfit).
+	const TMap<FFormKey, FFormKey>* ByBase = State ? State->RefForms.Find(TEXT("BaseOutfit")) : nullptr;
+	if (!ByBase || ByBase->IsEmpty()) return FFormKey();
+	const FFormKey* Made = State->Created.Find(Reference);
+	const FFormKey* Given = ByBase->Find(Made ? *Made : ReferenceBase(Reference));
+	return Given ? *Given : FFormKey();
 }
 
 FFormKey UCEScriptSubsystem::AnimFlavorOf(const FFormKey& Reference) const

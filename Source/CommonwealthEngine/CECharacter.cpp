@@ -472,6 +472,8 @@ void ACECharacter::Tick(float DeltaSeconds)
 		const UCEScriptSubsystem* ScriptsAI = IsNpc() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 		const bool bThinks = !NafPart.bActive && !(IsNpc() && (bScriptAIOff || (ScriptsAI && ScriptsAI->IsGlobalAIOff())));
 		const bool bFighting = bThinks && TickCombat(DeltaSeconds, Now);
+		// A script's PathToReference it can't finish (dead, stuck, fighting all the while): given up.
+		if (ScriptPathDone && (bDead || GetWorld()->GetTimeSeconds() >= ScriptPathGivesUpAt)) EndScriptPath(false);
 		if (IsNpc() && !bFighting && !bDead && bThinks) TickSandbox(DeltaSeconds);
 	}
 	if (Controller && IsLocallyControlled()) TickAttackInput(Now);
