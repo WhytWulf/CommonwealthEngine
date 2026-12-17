@@ -452,6 +452,9 @@ public:
 	UFUNCTION(Exec)
 	void containertake(const FString& Item, int32 Count = 1, int32 Put = 0);
 	/** Debug: a placed actor's skeleton as a tree; bones its ragdoll simulates are marked, and each body part's bones counted. */
+	/** Logs every material on an actor's ("player" or form key) mesh parts with its texture parameters (size, mips, resident mips). */
+	UFUNCTION(Exec)
+	void mattex(const FString& Reference);
 	UFUNCTION(Exec)
 	void bonetree(const FString& Reference);
 	/** Debug: enables (or with 0 disables) a placed reference, as a script's Enable / Disable does. */

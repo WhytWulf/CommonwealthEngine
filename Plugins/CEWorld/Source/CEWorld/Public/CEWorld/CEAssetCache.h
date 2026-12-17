@@ -443,6 +443,13 @@ public:
 
 	/** Largest texture dimension uploaded; bigger textures drop their top mips. */
 	int32 MaxTextureSize = 2048;
+	/**
+	 * Video memory the cache's textures may take (bytes; 0 = no limit): ce.Texture.BudgetMB, else ce.Texture.BudgetFraction
+	 * of the card's dedicated memory. Past it, textures loaded from then on keep smaller mips and unused ones go sooner.
+	 */
+	int64 GetTextureBudget() const;
+	/** Bytes of the cached textures (as of the last trim, plus what was loaded since). */
+	int64 GetTextureBytes() const { return LiveTextureBytes; }
 	/** The plain opaque base material (Diffuse, Glow, Emissive...), for surfaces drawn into at run time (the Pip-Boy's screen). */
 	UMaterialInterface* GetOpaqueBaseMaterial(bool bTwoSided = false);
 
@@ -562,6 +569,8 @@ private:
 	TMap<FFormKey, TPair<FString, FString>> LandTextures;
 	const TPair<FString, FString>& ResolveLandTexture(const FFormKey& LandTexture);
 	TSet<FString> FailedTextures;
+	int64 LiveTextureBytes = 0;
+	bool bTexturesOverBudget = false;
 
 public:
 	/**
@@ -570,6 +579,12 @@ public:
 	 * and they load again if wanted. Without it everything ever seen stays in video memory. Game thread.
 	 */
 	void Trim(UWorld* World, bool bForce = false);
+	/** The game path a cached texture was read from (empty if it is not one of the cache's); for debug dumps. */
+	FString TexturePathOf(const UTexture* Texture) const
+	{
+		for (const TPair<FString, TObjectPtr<UTexture2D>>& P : Textures) if (P.Value == Texture) return P.Key;
+		return FString();
+	}
 	/** Trees and plants (meshes that sway in the wind): not roofs, for where rain and snow reach. */
 	bool IsWindMesh(const UStaticMesh* Mesh) const { return WindMeshes.Contains(Mesh); }
 private:

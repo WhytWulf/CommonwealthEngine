@@ -15,6 +15,7 @@
 #include "Engine/Texture2D.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Kismet/KismetRenderingLibrary.h"
+#include "DynamicRHI.h"
 #include "CEWorld/CEAppearance.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -1301,7 +1302,18 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		}
 		static IConsoleVariable* MaxSizeVar = IConsoleManager::Get().RegisterConsoleVariable(TEXT("ce.Texture.MaxSize"), MaxTextureSize,
 			TEXT("Largest texture side kept (smaller mips are used above it); lower it on cards with little video memory. Applies to textures loaded from then on."));
-		const int32 MaxSize = FMath::Clamp(MaxSizeVar ? MaxSizeVar->GetInt() : MaxTextureSize, 256, 8192);
+		int32 MaxSize = FMath::Clamp(MaxSizeVar ? MaxSizeVar->GetInt() : MaxTextureSize, 256, 8192);
+		// Over the video memory budget: smaller mips (a quarter of the memory a step), rather than running the card out
+		// of memory (textures then come out black or blank: the player's skin after the vault, Save 0028).
+		const int64 Budget = GetTextureBudget();
+		const bool bOver = Budget > 0 && LiveTextureBytes > Budget;
+		if (bOver != bTexturesOverBudget)
+		{
+			bTexturesOverBudget = bOver;
+			UE_LOG(LogCEWorld, Log, TEXT("Textures %s budget (%.0f of %.0f MB)%s"), bOver ? TEXT("over") : TEXT("back within"),
+				LiveTextureBytes / 1048576.0, Budget / 1048576.0, bOver ? TEXT(": textures loaded from now on keep at most 1024 (512 past 125%)") : TEXT(""));
+		}
+		if (bOver) MaxSize = FMath::Min(MaxSize, LiveTextureBytes > Budget + Budget / 4 ? 512 : 1024);
 		UTexture* Texture = nullptr;
 		if (T.Image.Mips.Num() > 0 && T.Role == ETextureRole::Cube)
 		{
@@ -1328,6 +1340,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			if (UTexture2D* Flat = CreateTexture(this, T.Image, T.Role, MaxSize, Stats.TextureBytes))
 			{
 				Textures.Add(T.Path, Flat);
+				LiveTextureBytes += Flat->CalcTextureMemorySizeEnum(TMC_ResidentMips);
 				Touch(Flat);
 				Texture = Flat;
 			}
@@ -2482,6 +2495,28 @@ namespace
 		TEXT("Cached meshes, materials and textures unused this long (seconds) and drawn by nothing are let go when cells unload."));
 	TAutoConsoleVariable<float> CVarCacheTrimInterval(TEXT("ce.Cache.TrimInterval"), 15.f,
 		TEXT("Least time between cache trims (seconds); 0 never trims."));
+	TAutoConsoleVariable<float> CVarCacheGraceOverBudget(TEXT("ce.Cache.GraceOverBudget"), 15.f,
+		TEXT("ce.Cache.Grace while the textures are over their video memory budget (ce.Texture.BudgetMB / BudgetFraction)."));
+	TAutoConsoleVariable<int32> CVarTextureBudgetMB(TEXT("ce.Texture.BudgetMB"), 0,
+		TEXT("Video memory the world's textures may take (MB); past it, textures loaded from then on keep smaller mips. 0: ce.Texture.BudgetFraction of the card's memory."));
+	TAutoConsoleVariable<float> CVarTextureBudgetFraction(TEXT("ce.Texture.BudgetFraction"), 0.4f,
+		TEXT("Share of the card's dedicated video memory the world's textures may take when ce.Texture.BudgetMB is 0 (0: no budget). The rest is the renderer's (shadows, screen buffers) and meshes'."));
+}
+
+int64 UCEAssetCache::GetTextureBudget() const
+{
+	if (const int32 MB = CVarTextureBudgetMB.GetValueOnAnyThread(); MB > 0) return int64(MB) * 1048576;
+	const float Fraction = CVarTextureBudgetFraction.GetValueOnAnyThread();
+	if (Fraction <= 0.f) return 0;
+	static int64 Dedicated = -1;
+	if (Dedicated < 0)
+	{
+		FTextureMemoryStats Stats;
+		RHIGetTextureMemoryStats(Stats);
+		Dedicated = FMath::Max<int64>(0, Stats.DedicatedVideoMemory);
+		UE_LOG(LogCEWorld, Log, TEXT("Texture budget: %.0f MB of video memory, %.0f%% for textures"), Dedicated / 1048576.0, Fraction * 100.f);
+	}
+	return Dedicated > 0 ? int64(double(Dedicated) * Fraction) : 0;
 }
 
 void UCEAssetCache::Trim(UWorld* World, bool bForce)
@@ -2545,7 +2580,10 @@ void UCEAssetCache::Trim(UWorld* World, bool bForce)
 		if (P.Value) for (const FSkeletalMaterial& M : P.Value->GetMaterials()) AddMaterial(M.MaterialInterface);
 	}
 
-	const double Grace = FMath::Max(0.f, CVarCacheGrace.GetValueOnGameThread());
+	// Over the texture budget, what nothing draws goes sooner.
+	const int64 Budget = GetTextureBudget();
+	const double Grace = FMath::Max(0.f, Budget > 0 && LiveTextureBytes > Budget ? FMath::Min(CVarCacheGrace.GetValueOnGameThread(), CVarCacheGraceOverBudget.GetValueOnGameThread())
+		: CVarCacheGrace.GetValueOnGameThread());
 	auto Stale = [&](const UObject* Object)
 	{
 		if (!Object) return true;
@@ -2600,6 +2638,7 @@ void UCEAssetCache::Trim(UWorld* World, bool bForce)
 		It.RemoveCurrent();
 		++DroppedTextures;
 	}
+	LiveTextureBytes = KeptBytes;
 	if (Forget.Num())
 	{
 		FWriteScopeLock Lock(KnownLock);

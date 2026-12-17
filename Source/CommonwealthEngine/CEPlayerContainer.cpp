@@ -18,6 +18,11 @@
 #include "EngineUtils.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "Engine/SkeletalMesh.h"
+#include "CEWorld/CEAssetCache.h"
+#include "Materials/MaterialInstance.h"
+#include "Engine/Texture2D.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "CEData/ItemRecords.h"
 #include "CEData/RenderRecords.h"
 #include "CEWorld/CECellActor.h"
@@ -486,6 +491,44 @@ void ACEPlayerController::bonetree(const FString& Reference)
 		return;
 	}
 	UE_LOG(LogCommonwealth, Warning, TEXT("bonetree: no actor %s"), *Reference);
+}
+
+void ACEPlayerController::mattex(const FString& Reference)
+{
+	const FFormKey Key = CEData::ParseFormKey(Reference);
+	const UCEWorldSubsystem* WorldSystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	const UCEAssetCache* Cache = WorldSystem ? WorldSystem->GetAssetCache() : nullptr;
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		if (Reference.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? *It != GetPawn() : It->GetActorReference() != Key) continue;
+		TArray<UMeshComponent*> Parts;
+		It->GetComponents(Parts);
+		for (const UMeshComponent* Part : Parts)
+		{
+			const UObject* Asset = nullptr;
+			if (const USkinnedMeshComponent* Skinned = Cast<USkinnedMeshComponent>(Part)) Asset = Skinned->GetSkinnedAsset();
+			else if (const UStaticMeshComponent* Static = Cast<UStaticMeshComponent>(Part)) Asset = Static->GetStaticMesh();
+			UE_LOG(LogCommonwealth, Log, TEXT("mattex: part %s (%s) visible %d"), *Part->GetName(), Asset ? *Asset->GetName() : TEXT("-"), int32(Part->IsVisible()));
+			for (int32 i = 0; i < Part->GetNumMaterials(); ++i)
+			{
+				const UMaterialInterface* M = Part->GetMaterial(i);
+				UE_LOG(LogCommonwealth, Log, TEXT("mattex:   [%d] %s (base %s)"), i, M ? *M->GetName() : TEXT("-"), M && M->GetMaterial() ? *M->GetMaterial()->GetName() : TEXT("-"));
+				for (const UMaterialInstance* Instance = Cast<UMaterialInstance>(M); Instance; Instance = Cast<UMaterialInstance>(Instance->Parent))
+				{
+					for (const FTextureParameterValue& P : Instance->TextureParameterValues)
+					{
+						const UTexture2D* T = Cast<UTexture2D>(P.ParameterValue);
+						const FTexture* Resource = P.ParameterValue ? P.ParameterValue->GetResource() : nullptr;
+						UE_LOG(LogCommonwealth, Log, TEXT("mattex:     %s = %s %dx%d mips %d resident %d resource %d (in %s) %s"), *P.ParameterInfo.Name.ToString(),
+							P.ParameterValue ? *P.ParameterValue->GetName() : TEXT("None"), T ? T->GetSizeX() : 0, T ? T->GetSizeY() : 0, T ? T->GetNumMips() : 0,
+							T ? T->GetNumResidentMips() : 0, int32(Resource && Resource->TextureRHI.IsValid()), *Instance->GetName(), Cache ? *Cache->TexturePathOf(P.ParameterValue) : TEXT(""));
+					}
+				}
+			}
+		}
+		return;
+	}
+	UE_LOG(LogCommonwealth, Warning, TEXT("mattex: no actor %s"), *Reference);
 }
 
 namespace
