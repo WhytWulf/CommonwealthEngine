@@ -317,6 +317,19 @@ void UCEScriptSubsystem::DispelSpell(const FFormKey& Target, const FFormKey& Spe
 	for (FActiveEffect& E : Gone) EndEffect(E);
 }
 
+int32 UCEScriptSubsystem::DispelHarmfulEffects(const FFormKey& Target)
+{
+	TArray<FActiveEffect> Gone;
+	ActiveEffects.RemoveAll([&](const FActiveEffect& E)
+	{
+		if (E.Target != Target || E.bConstant || !(E.Flags & (FMagicEffectInfo::Hostile | FMagicEffectInfo::Detrimental))) return false;
+		Gone.Add(E);
+		return true;
+	});
+	for (FActiveEffect& E : Gone) EndEffect(E);
+	return Gone.Num();
+}
+
 TArray<FFormKey> UCEScriptSubsystem::ActiveMagicEffectsOn(const FFormKey& Target) const
 {
 	TArray<FFormKey> Out;

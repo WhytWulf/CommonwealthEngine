@@ -357,7 +357,7 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 		FLinearColor Faces[FCellLighting::NumFaces];
 		for (int32 Face = 0; Face < FCellLighting::NumFaces; ++Face)
 		{
-			Faces[CEWorld::ToUnrealFace(Face)] = CellColor(L.bHasDirectionalAmbient ? L.DirectionalAmbient[Face] : L.Ambient) * Scale;
+			Faces[CEWorld::ToUnrealAmbientFace(Face, CEWorld::AmbientSkyOnZNeg())] = CellColor(L.bHasDirectionalAmbient ? L.DirectionalAmbient[Face] : L.Ambient) * Scale;
 		}
 		constexpr int32 Size = 4;
 		AmbientCube = UTextureCube::CreateTransient(Size, Size, PF_FloatRGBA, MakeUniqueObjectName(GetTransientPackage(), UTextureCube::StaticClass(), TEXT("CellAmbient")));

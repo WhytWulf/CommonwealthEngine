@@ -467,9 +467,11 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 			}
 		}
 	}
-	// Dynamic Dismember System, if installed: what breaking this limb does (a destroyed head can kill).
+	// Dynamic Dismember System, if installed: what breaking this limb does (a destroyed head can kill). Not on players:
+	// the game never takes a player's limbs (they're crippled), and the mod's bleeding (15 a second for 999 s) then
+	// killed the player again each time they got up (Save 0029, a bloatfly's bite).
 	int32 DdsOutcome = -1;
-	if (Part && bAttacker)
+	if (Part && bAttacker && IsNpc())
 	{
 		bool bKills = false;
 		DdsOutcome = DynamicDismemberOutcome(*Part, Hit, bWeapon ? &Weapon : nullptr, bCrit, bLimbBroken, bKills);

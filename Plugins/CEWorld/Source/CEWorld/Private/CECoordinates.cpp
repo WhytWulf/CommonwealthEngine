@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECoordinates.h"
 #include "CEData/RenderRecords.h"
+#include "HAL/IConsoleManager.h"
 
 namespace
 {
@@ -47,4 +48,13 @@ FQuat CEWorld::ToUnrealRotation(const FVector3f& RadiansXYZ)
 FTransform CEWorld::ToUnrealTransform(const FPlacement& Placement)
 {
 	return FTransform(ToUnrealRotation(Placement.Rotation), ToUnrealPosition(Placement.Position), FVector(Placement.Scale));
+}
+
+static TAutoConsoleVariable<bool> CVarAmbientSkyOnZNeg(TEXT("ce.Lighting.AmbientSkyOnZNeg"), true,
+	TEXT("Directional ambient (weathers, cells, lighting templates): the game's Z- colour lights from above (true), ")
+	TEXT("or read as the axis, Z+ from above (false; lit things from below with the sky)."));
+
+bool CEWorld::AmbientSkyOnZNeg()
+{
+	return CVarAmbientSkyOnZNeg.GetValueOnAnyThread();
 }

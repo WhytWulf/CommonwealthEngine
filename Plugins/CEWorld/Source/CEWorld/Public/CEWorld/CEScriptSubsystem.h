@@ -480,6 +480,8 @@ public:
 	int32 CastSpell(const FFormKey& Spell, const FFormKey& Caster, const FFormKey& Target, float Scale = 1.f, bool bConstant = false);
 	/** Ends a spell's effects on Target (all its effects if Spell is null). */
 	void DispelSpell(const FFormKey& Target, const FFormKey& Spell);
+	/** Ends the hostile or detrimental effects with a duration on Target (abilities stay); returns how many. */
+	int32 DispelHarmfulEffects(const FFormKey& Target);
 	/** The magic effects running on Target. */
 	TArray<FFormKey> ActiveMagicEffectsOn(const FFormKey& Target) const;
 	/** Game: an effect changing an actor's health (Delta < 0 hurts; bFire: a fire effect), and showing it burning. */

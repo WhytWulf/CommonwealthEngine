@@ -1044,6 +1044,11 @@ void ACECharacter::Revive()
 	{
 		Scripts->SetActorCurrentValue(GetScriptReference(), HealthValue(), Health);
 		if (IsNpc()) Scripts->SetActorDead(GetScriptReference(), false);
+		// A player up again (the game would load a save) doesn't carry the poison or bleeding they died of.
+		else if (const int32 Ended = Scripts->DispelHarmfulEffects(GetScriptReference()))
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("Combat %s: up again, %d harmful effects ended"), *GetScriptReference().ToString(), Ended);
+		}
 	}
 	ApplyDeathState();
 }
@@ -1585,6 +1590,7 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 		if (bGun)
 		{
 			const FVector At = bHit ? FVector(Hit.ImpactPoint) : Victim->GetActorLocation();
+			ShotImpactOn(Victim, At, bHit && Hit.GetActor() == Victim ? FVector(Hit.ImpactNormal) : -Dir);
 			Strike.bHasLine = true;
 			Strike.LineFrom = Eyes;
 			Strike.LineTo = At + Dir * 60.0;
@@ -1659,10 +1665,17 @@ bool ACECharacter::BreakLight(const FHitResult* Hit, FFormKey Light)
 	return true;
 }
 
-void ACECharacter::MulticastShotImpact_Implementation(FVector_NetQuantize Where, FVector_NetQuantizeNormal Normal, FCEFormRef Impact)
+void ACECharacter::ShotImpactOn(const ACECharacter* Victim, const FVector& Where, const FVector& Normal)
 {
-	UCEShotEffects::Impact(this, Where, Normal, Impact.ToKey());
-	if (Normal.Z <= 0.5) return;
+	if (!Victim) return;
+	const FFormKey Impact = UCEShotEffects::FindImpactOnMaterial(this, GetEquippedWeapon(), UCEShotEffects::RaceImpactMaterial(this, Victim->Appearance.Race.ToKey()));
+	if (!Impact.IsNull()) MulticastShotImpact(Where, Normal, Impact, true);
+}
+
+void ACECharacter::MulticastShotImpact_Implementation(FVector_NetQuantize Where, FVector_NetQuantizeNormal Normal, FCEFormRef Impact, bool bOnActor)
+{
+	UCEShotEffects::Impact(this, Where, Normal, Impact.ToKey(), bOnActor);
+	if (bOnActor || Normal.Z <= 0.5) return;
 	FCEPrint Print;
 	Print.Shape = ECEPrintShape::Round;
 	Print.Location = Where;

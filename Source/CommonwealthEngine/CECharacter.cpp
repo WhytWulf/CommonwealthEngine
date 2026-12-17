@@ -5838,6 +5838,9 @@ void ACECharacter::SetUpSpringBones(const TSharedPtr<const FCEGameData>& Data, c
 		Part->SetLeaderPoseComponent(nullptr);
 		Part->SetAnimInstanceClass(UCEAnimInstance::StaticClass());
 		Part->AddTickPrerequisiteComponent(Leader);
+		// After physics: it copies the body's pose as it stands, and a ragdoll's is only there once physics has run
+		// (before, the hair trailed a falling body by a frame).
+		Part->SetTickGroup(TG_PostPhysics);
 		if (UCEAnimInstance* Anim = Cast<UCEAnimInstance>(Part->GetAnimInstance()))
 		{
 			Anim->SetFollow(Leader);

@@ -43,8 +43,19 @@ public:
 	 * guessed from the texture it's drawn with (concrete, metal, wood, dirt...). Null: none.
 	 */
 	static FFormKey FindImpact(const UObject* WorldContext, const FFormKey& Weapon, const FHitResult& Hit);
-	/** Each machine: an impact's mark (a decal of its texture set), sound and a puff of dust or sparks, at Where facing Normal. */
-	static void Impact(const UObject* WorldContext, const FVector& Where, const FVector& Normal, const FFormKey& Impact);
+	/**
+	 * The impact a weapon's impact data set gives a material (MATT): a creature's from its race's impact material
+	 * (MaterialActorInsect, MaterialActorSkin), else that material's parents'. None if the set has none for it.
+	 */
+	static FFormKey FindImpactOnMaterial(const UObject* WorldContext, const FFormKey& Weapon, const FFormKey& Material);
+	/** A race's impact material (its NAM4). */
+	static FFormKey RaceImpactMaterial(const UObject* WorldContext, const FFormKey& Race);
+	/**
+	 * Each machine: an impact's mark (a decal of its texture set), sound and a puff of dust or sparks (or its own particle
+	 * model's burst, blood), at Where facing Normal. On a character (bOnActor) the mark goes on what's behind it, as the
+	 * game's splatter does, not floating where the body was.
+	 */
+	static void Impact(const UObject* WorldContext, const FVector& Where, const FVector& Normal, const FFormKey& Impact, bool bOnActor = false);
 
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
@@ -100,7 +111,19 @@ private:
 		FFormKey Sound;
 		/** 0 none, 1 dust, 2 sparks. */
 		uint8 Puff = 1;
+		/** Its own model (blood sprays): played as particles, or shown as a mesh for Duration. */
+		FString ParticleModel;
+		float Duration = 0.25f;
 	};
+	struct FBurst
+	{
+		TWeakObjectPtr<class UCEParticleComponent> Component;
+		TWeakObjectPtr<UStaticMeshComponent> Mesh;
+		FString Sequence;
+		float SequenceStart = 0.f;
+		double Start = 0.0, End = 0.0;
+	};
+	TArray<FBurst> Bursts;
 	TMap<FFormKey, FImpactLook> ImpactLooks;
 	/** An impact data set's entries: the material's editor ID (lower case) and its impact. */
 	TMap<FFormKey, TArray<TPair<FString, FFormKey>>> ImpactSets;

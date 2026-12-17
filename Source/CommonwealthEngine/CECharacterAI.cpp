@@ -1225,6 +1225,7 @@ void ACECharacter::FirePackageShot(const FVector& Aim, ACECharacter* Victim)
 	if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Use.Info.AttackSound.IsNull()) State->PlaySoundForAll(Use.Info.AttackSound, nullptr, this);
 	MulticastShot(Muzzle, End);
 	if (!Struck && Hit.bBlockingHit) MulticastShotImpact(Hit.ImpactPoint, Hit.ImpactNormal, UCEShotEffects::FindImpact(this, GetEquippedWeapon(), Hit));
+	else if (Struck && Struck != this && Hit.GetActor() == Struck) ShotImpactOn(Struck, Hit.ImpactPoint, Hit.ImpactNormal);
 	MakeNoise(1.f);
 	// Practice, a show, a warning shot: harmless when the package says so.
 	if (Struck && Struck != this && !Struck->IsDead() && !PackageShooting.bHarmless)

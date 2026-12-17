@@ -19,6 +19,7 @@
 #include "PhysicsEngine/BodyInstance.h"
 #include "Engine/SkeletalMesh.h"
 #include "CEWorld/CEAssetCache.h"
+#include "CEWorld/CEShotEffects.h"
 #include "Materials/MaterialInstance.h"
 #include "Engine/Texture2D.h"
 #include "Components/StaticMeshComponent.h"
@@ -491,6 +492,23 @@ void ACEPlayerController::bonetree(const FString& Reference)
 		return;
 	}
 	UE_LOG(LogCommonwealth, Warning, TEXT("bonetree: no actor %s"), *Reference);
+}
+
+void ACEPlayerController::impact(const FString& Impact, int32 OnActor)
+{
+	const FFormKey Key = CEData::ParseFormKey(Impact);
+	FVector Eye;
+	FRotator View;
+	GetPlayerViewPoint(Eye, View);
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEImpactCommand), false, GetPawn());
+	if (Key.IsNull() || !GetWorld()->LineTraceSingleByChannel(Hit, Eye, Eye + View.Vector() * 5000.0, ECC_Visibility, Params))
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("impact %s: %s"), *Impact, Key.IsNull() ? TEXT("not a form key") : TEXT("nothing in view"));
+		return;
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("impact %s at %s on %s"), *Key.ToString(), *Hit.ImpactPoint.ToCompactString(), *GetNameSafe(Hit.GetActor()));
+	UCEShotEffects::Impact(this, Hit.ImpactPoint, OnActor ? -View.Vector() : FVector(Hit.ImpactNormal), Key, OnActor != 0);
 }
 
 void ACEPlayerController::mattex(const FString& Reference)

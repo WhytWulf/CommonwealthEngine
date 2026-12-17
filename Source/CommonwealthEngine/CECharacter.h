@@ -1441,7 +1441,9 @@ private:
 	void MulticastGraphEvent(FName Event);
 	/** A shot that struck something solid: its impact (IPCT: mark, sound, puff) and, in the ground, a small crater. */
 	UFUNCTION(NetMulticast, Unreliable)
-	void MulticastShotImpact(FVector_NetQuantize Where, FVector_NetQuantizeNormal Normal, FCEFormRef Impact);
+	void MulticastShotImpact(FVector_NetQuantize Where, FVector_NetQuantizeNormal Normal, FCEFormRef Impact, bool bOnActor = false);
+	/** A round striking a character: the impact its race's material gets from this one's weapon (blood, a bug's ichor), on every machine. */
+	void ShotImpactOn(const ACECharacter* Victim, const FVector& Where, const FVector& Normal);
 	/** Graph events from scripts waiting for the furniture graph (sent the tick after a use starts). */
 	TArray<FName> PendingGraphEvents;
 	FFormKey FurnitureReference;

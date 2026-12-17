@@ -577,6 +577,7 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 		if (State && !Use.Info.AttackSound.IsNull()) State->PlaySoundForAll(Use.Info.AttackSound, nullptr, this);
 		MulticastShot(Muzzle, End);
 		if (!Victim && Hit.bBlockingHit) MulticastShotImpact(Hit.ImpactPoint, Hit.ImpactNormal, UCEShotEffects::FindImpact(this, GetEquippedWeapon(), Hit));
+		else if (Victim && Victim != this && Hit.GetActor() == Victim) ShotImpactOn(Victim, Hit.ImpactPoint, Hit.ImpactNormal);
 	}
 	MakeNoise(Use.bFlame ? 0.6f : 1.f);
 	if (!Victim && Hit.bBlockingHit)

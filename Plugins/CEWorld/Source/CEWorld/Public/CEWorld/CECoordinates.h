@@ -36,8 +36,21 @@ namespace CEWorld
 	 * game space, e.g. directional ambient colours. Mirroring Y swaps Y+ and Y-.
 	 */
 	inline constexpr int32 ToUnrealFace(int32 GameFace) { return GameFace == 2 ? 3 : GameFace == 3 ? 2 : GameFace; }
+	/**
+	 * A directional ambient colour's face (DALC, a cell's or lighting template's) as an Unreal cube face. Its vertical
+	 * pair runs the other way round from the axis: the game's Z- colour is the light from above (every weather and
+	 * interior has it the brighter, a weather's Z- the sky's blue-white and Z+ the ground's tan; its environment cube
+	 * maps have the sky on -Z too). Read as the axis, things were lit from below by the sky and from above by the ground.
+	 */
+	inline constexpr int32 ToUnrealAmbientFace(int32 GameFace, bool bSkyOnZNeg = true)
+	{
+		return bSkyOnZNeg && GameFace >= 4 ? 9 - GameFace : ToUnrealFace(GameFace);
+	}
 
 	/** Game reference rotation (radians) as an Unreal rotation. */
+	/** ce.Lighting.AmbientSkyOnZNeg: read directional ambient the game's way round (true) or as the axis (false). */
+	CEWORLD_API bool AmbientSkyOnZNeg();
+
 	CEWORLD_API FQuat ToUnrealRotation(const FVector3f& RadiansXYZ);
 
 	/** Game placement (position, rotation, uniform scale) as an Unreal transform for meshes converted with ToUnrealPosition. */

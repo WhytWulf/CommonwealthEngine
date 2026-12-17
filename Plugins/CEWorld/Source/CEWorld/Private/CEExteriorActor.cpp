@@ -76,6 +76,7 @@ static TAutoConsoleVariable<float> CVarFogAmbient(TEXT("ce.Sky.FogAmbient"), 0.6
 	TEXT("In a whiteout, gloom or sand storm, the ambient from above is the fog's colour times this, as much as the fog hides the sky (0: the weather's own)."));
 static TAutoConsoleVariable<float> CVarGroundBounce(TEXT("ce.Sky.GroundBounce"), 1.f,
 	TEXT("Light reflected off snow or sand cover onto characters and things from below and the sides (0: the weather's own ambient only)."));
+static TAutoConsoleVariable<bool> CVarAmbientLog(TEXT("ce.Sky.AmbientLog"), false, TEXT("Logs the outdoor ambient cube's six colours (+X -X +Y -Y up down) each time it's rebuilt."));
 static TAutoConsoleVariable<float> CVarSkyAmbient(TEXT("ce.Sky.AmbientScale"), 1.f, TEXT("Outdoor directional ambient (weather DALC colours) times this."));
 static TAutoConsoleVariable<float> CVarCloudScale(TEXT("ce.Sky.CloudScale"), 0.3f, TEXT("Cloud texture repeats across the sky overhead (smaller = bigger clouds)."));
 static TAutoConsoleVariable<bool> CVarPrecipitation(TEXT("ce.Precip"), true, TEXT("Draw rain and snow."));
@@ -2370,7 +2371,7 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	bool bChanged = !AmbientCube;
 	for (int32 Face = 0; Face < 6; ++Face)
 	{
-		Faces[CEWorld::ToUnrealFace(Face)] = Sample.DirectionalAmbient[Face] * AmbientScale;
+		Faces[CEWorld::ToUnrealAmbientFace(Face, CEWorld::AmbientSkyOnZNeg())] = Sample.DirectionalAmbient[Face] * AmbientScale;
 	}
 	// In a whiteout or a storm the sky seen is the fog: the light from above (and the sides, less) is its colour, not
 	// the weather's clear-sky ambient (characters stood dark under a bright white or ochre sky).
@@ -2427,6 +2428,12 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	{
 		LastAmbientTime = Now;
 		FMemory::Memcpy(LastAmbient, Faces, sizeof(Faces));
+		if (CVarAmbientLog.GetValueOnGameThread())
+		{
+			FString Text;
+			for (const FLinearColor& F : Faces) Text += FString::Printf(TEXT(" (%.3f %.3f %.3f)"), F.R, F.G, F.B);
+			UE_LOG(LogCEWorld, Log, TEXT("Sky ambient:%s"), *Text);
+		}
 		constexpr int32 Size = 4;
 		AmbientCube = UTextureCube::CreateTransient(Size, Size, PF_FloatRGBA, MakeUniqueObjectName(GetTransientPackage(), UTextureCube::StaticClass(), TEXT("SkyAmbient")));
 		FTexture2DMipMap& Mip = AmbientCube->GetPlatformData()->Mips[0];

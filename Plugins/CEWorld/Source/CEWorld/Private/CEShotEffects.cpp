@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEShotEffects.h"
+#include "CEWorld/CEParticleComponent.h"
 #include "CEData/MaterialFile.h"
 #include "Components/DecalComponent.h"
 #include "Components/PointLightComponent.h"
@@ -42,6 +43,9 @@ namespace
 	TAutoConsoleVariable<float> CVarImpactPuffScale(TEXT("ce.Fx.ImpactPuffScale"), 1.f, TEXT("Impact puffs' (dust, sparks) size."));
 	TAutoConsoleVariable<float> CVarImpactPuffSeconds(TEXT("ce.Fx.ImpactPuffSeconds"), 0.06f, TEXT("How long an impact puff spawns for."));
 	TAutoConsoleVariable<FString> CVarImpactPuffSystem(TEXT("ce.Fx.ImpactPuffSystem"), TEXT(""), TEXT("Debug: the Niagara system impacts puff instead (object path)."));
+	TAutoConsoleVariable<float> CVarImpactBehind(TEXT("ce.Fx.ImpactBehind"), 300.f, TEXT("A round striking a character: how far behind it (cm) its splatter may land on a wall or the ground."));
+	TAutoConsoleVariable<float> CVarImpactSplashScale(TEXT("ce.Fx.ImpactSplashScale"), 1.f, TEXT("Size of impacts' splash meshes (blood) over the game's."));
+	TAutoConsoleVariable<bool> CVarImpactParticles(TEXT("ce.Fx.ImpactParticles"), true, TEXT("Impacts with particle models of their own (blood sprays) play them."));
 	TAutoConsoleVariable<bool> CVarImpactLog(TEXT("ce.Fx.ImpactLog"), false, TEXT("Log each impact: the surface guessed, the impact chosen and what it shows."));
 	TAutoConsoleVariable<FString> CVarImpactSurface(TEXT("ce.Fx.ImpactSurface"), TEXT(""), TEXT("Debug: every impact on this surface (a material editor ID part: Concrete, Metal, Wood, Dirt...)."));
 
@@ -106,6 +110,82 @@ namespace
 	}
 }
 
+namespace
+{
+	/** A weapon's impact data set (its INAM, else BulletImpactSet) as (material editor id, impact) pairs, cached. */
+	const TArray<TPair<FString, FFormKey>>* ImpactSetOf(UCEShotEffects& Self, const FFormDatabase& Db, const FFormKey& Weapon, TMap<FFormKey, TArray<TPair<FString, FFormKey>>>& ImpactSets)
+	{
+		FRecordData R;
+		FString Error;
+		FFormKey Set = !Weapon.IsNull() && Db.Read(Weapon, R, Error) && R.Type == CEData::MakeTag("WEAP") ? R.GetFormKey(CEData::MakeTag("INAM")) : FFormKey();
+		if (Set.IsNull())
+		{
+			static FFormKey Default;
+			if (Default.IsNull()) Default = Db.FindByEditorId(CEData::MakeTag("IPDS"), TEXT("BulletImpactSet"));
+			Set = Default;
+		}
+		if (Set.IsNull()) return nullptr;
+		TArray<TPair<FString, FFormKey>>* Entries = ImpactSets.Find(Set);
+		if (!Entries)
+		{
+			Entries = &ImpactSets.Add(Set);
+			FRecordData S;
+			if (Db.Read(Set, S, Error) && S.Type == CEData::MakeTag("IPDS"))
+			{
+				for (int32 p = 0, n = S.Count(CEData::MakeTag("PNAM")); p < n; ++p)
+				{
+					const TConstArrayView<uint8> Pair = S.Get(CEData::MakeTag("PNAM"), p);
+					if (Pair.Num() < 8) continue;
+					uint32 MatId = 0, ImpactId = 0;
+					FMemory::Memcpy(&MatId, Pair.GetData(), 4);
+					FMemory::Memcpy(&ImpactId, Pair.GetData() + 4, 4);
+					FRecordData M;
+					const FString Name = Db.Read(S.ResolveFormId(MatId), M, Error) ? M.GetString(CEData::MakeTag("EDID")).ToLower() : FString();
+					Entries->Emplace(Name, S.ResolveFormId(ImpactId));
+					if (CVarImpactLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Impact set %s: %s (%s) -> %s"), *Set.ToString(), *Name, *S.ResolveFormId(MatId).ToString(), *S.ResolveFormId(ImpactId).ToString());
+				}
+			}
+		}
+		return Entries;
+	}
+}
+
+FFormKey UCEShotEffects::RaceImpactMaterial(const UObject* WorldContext, const FFormKey& Race)
+{
+	const TSharedPtr<const FCEGameData> Data = ShotData(WorldContext ? WorldContext->GetWorld() : nullptr, nullptr);
+	FRecordData R;
+	FString Error;
+	if (!Data || Race.IsNull() || !Data->GetDatabase().Read(Race, R, Error) || R.Type != CEData::MakeTag("RACE")) return FFormKey();
+	return R.GetFormKey(CEData::MakeTag("NAM4"));
+}
+
+FFormKey UCEShotEffects::FindImpactOnMaterial(const UObject* WorldContext, const FFormKey& Weapon, const FFormKey& Material)
+{
+	UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
+	UCEShotEffects* Self = World ? World->GetSubsystem<UCEShotEffects>() : nullptr;
+	const TSharedPtr<const FCEGameData> Data = ShotData(World, nullptr);
+	if (!Self || !Data || Material.IsNull()) return FFormKey();
+	const FFormDatabase& Db = Data->GetDatabase();
+	const TArray<TPair<FString, FFormKey>>* Entries = ImpactSetOf(*Self, Db, Weapon, Self->ImpactSets);
+	if (!Entries || Entries->IsEmpty()) return FFormKey();
+	// The material, else its parent's (MaterialActorInsect -> MaterialActor ...).
+	FFormKey M = Material;
+	for (int32 Depth = 0; Depth < 6 && !M.IsNull(); ++Depth)
+	{
+		FRecordData R;
+		FString Error;
+		if (!Db.Read(M, R, Error) || R.Type != CEData::MakeTag("MATT")) break;
+		const FString Name = R.GetString(CEData::MakeTag("EDID")).ToLower();
+		if (const TPair<FString, FFormKey>* E = Entries->FindByPredicate([&Name](const TPair<FString, FFormKey>& P) { return P.Key == Name; }))
+		{
+			if (CVarImpactLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Impact on %s (from %s): %s"), *Name, *Material.ToString(), *E->Value.ToString());
+			return E->Value;
+		}
+		M = R.GetFormKey(CEData::MakeTag("PNAM"));
+	}
+	return FFormKey();
+}
+
 FFormKey UCEShotEffects::FindImpact(const UObject* WorldContext, const FFormKey& Weapon, const FHitResult& Hit)
 {
 	UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
@@ -114,37 +194,8 @@ FFormKey UCEShotEffects::FindImpact(const UObject* WorldContext, const FFormKey&
 	const TSharedPtr<const FCEGameData> Data = ShotData(World, &Cache);
 	if (!Self || !Data || !Hit.bBlockingHit) return FFormKey();
 	const FFormDatabase& Db = Data->GetDatabase();
-	FRecordData R;
-	FString Error;
-	FFormKey Set = !Weapon.IsNull() && Db.Read(Weapon, R, Error) && R.Type == CEData::MakeTag("WEAP") ? R.GetFormKey(CEData::MakeTag("INAM")) : FFormKey();
-	if (Set.IsNull())
-	{
-		static FFormKey Default;
-		if (Default.IsNull()) Default = Db.FindByEditorId(CEData::MakeTag("IPDS"), TEXT("BulletImpactSet"));
-		Set = Default;
-	}
-	if (Set.IsNull()) return FFormKey();
-	TArray<TPair<FString, FFormKey>>* Entries = Self->ImpactSets.Find(Set);
-	if (!Entries)
-	{
-		Entries = &Self->ImpactSets.Add(Set);
-		FRecordData S;
-		if (Db.Read(Set, S, Error) && S.Type == CEData::MakeTag("IPDS"))
-		{
-			for (int32 p = 0, n = S.Count(CEData::MakeTag("PNAM")); p < n; ++p)
-			{
-				const TConstArrayView<uint8> Pair = S.Get(CEData::MakeTag("PNAM"), p);
-				if (Pair.Num() < 8) continue;
-				uint32 MatId = 0, ImpactId = 0;
-				FMemory::Memcpy(&MatId, Pair.GetData(), 4);
-				FMemory::Memcpy(&ImpactId, Pair.GetData() + 4, 4);
-				FRecordData M;
-				const FString Name = Db.Read(S.ResolveFormId(MatId), M, Error) ? M.GetString(CEData::MakeTag("EDID")).ToLower() : FString();
-				Entries->Emplace(Name, S.ResolveFormId(ImpactId));
-				if (CVarImpactLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Impact set %s: %s (%s) -> %s"), *Set.ToString(), *Name, *S.ResolveFormId(MatId).ToString(), *S.ResolveFormId(ImpactId).ToString());
-			}
-		}
-	}
+	const TArray<TPair<FString, FFormKey>>* Entries = ImpactSetOf(*Self, Db, Weapon, Self->ImpactSets);
+	if (!Entries) return FFormKey();
 	if (Entries->IsEmpty()) return FFormKey();
 	// The surface.
 	const FString Forced = CVarImpactSurface.GetValueOnGameThread().ToLower();
@@ -168,7 +219,7 @@ FFormKey UCEShotEffects::FindImpact(const UObject* WorldContext, const FFormKey&
 	if (!Pick) Pick = &(*Entries)[0];
 	if (CVarImpactLog.GetValueOnGameThread())
 	{
-		UE_LOG(LogCEWorld, Log, TEXT("Impact: %s on %s (texture %s, wanted %s): %s -> %s"), *Set.ToString(), Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("?"),
+		UE_LOG(LogCEWorld, Log, TEXT("Impact: %s (texture %s, wanted %s): %s -> %s"), Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("?"),
 			*Texture, *FString::Join(Want, TEXT("/")), *Pick->Key, *Pick->Value.ToString());
 	}
 	return Pick->Value;
@@ -189,6 +240,10 @@ const UCEShotEffects::FImpactLook& UCEShotEffects::LookOf(const FFormKey& Impact
 	const FString Model = R.GetString(CEData::MakeTag("MODL")).ToLower();
 	L.Puff = Model.IsEmpty() || Model.Contains(TEXT("water")) || Model.Contains(TEXT("flesh")) || Model.Contains(TEXT("blood")) ? 0
 		: Model.Contains(TEXT("metal")) || Model.Contains(TEXT("spark")) ? 2 : 1;
+	// Blood and flesh: the model's own spray (the sign a round went in).
+	if (!Model.IsEmpty() && (Model.Contains(TEXT("blood")) || Model.Contains(TEXT("flesh")))) L.ParticleModel = CEData::MeshDataPath(Model);
+	// (DATA: the effect's duration first.)
+	if (float Duration = 0.f; R.Read(CEData::MakeTag("DATA"), 0, Duration) && Duration > 0.f) L.Duration = FMath::Clamp(Duration, 0.05f, 2.f);
 	// Decal sizes: the impact's (DODT: min/max width, min/max height), else its texture set's.
 	// (Then depth, shininess, parallax scale, passes, and flags at 29: 8 no subtextures.)
 	bool bSubTextures = true;
@@ -253,7 +308,7 @@ const UCEShotEffects::FImpactLook& UCEShotEffects::LookOf(const FFormKey& Impact
 	return L;
 }
 
-void UCEShotEffects::Impact(const UObject* WorldContext, const FVector& Where, const FVector& Normal, const FFormKey& Impact)
+void UCEShotEffects::Impact(const UObject* WorldContext, const FVector& Where, const FVector& Normal, const FFormKey& Impact, bool bOnActor)
 {
 	UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
 	UCEShotEffects* Self = World ? World->GetSubsystem<UCEShotEffects>() : nullptr;
@@ -264,9 +319,22 @@ void UCEShotEffects::Impact(const UObject* WorldContext, const FVector& Where, c
 	const FImpactLook& L = Self->LookOf(Impact);
 	const FVector N = Normal.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
 	const double Now = World->GetTimeSeconds();
+	// On a character: the mark on the wall or ground behind it (the way the round went on), else none.
+	FVector MarkAt = Where, MarkNormal = N;
+	bool bMark = true;
+	if (bOnActor)
+	{
+		FHitResult Behind;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEImpactBehind), false);
+		FCollisionObjectQueryParams Objects;
+		Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+		const FVector Through = (-N + FVector(0, 0, -0.35)).GetSafeNormal();
+		bMark = World->LineTraceSingleByObjectType(Behind, Where, Where + Through * CVarImpactBehind.GetValueOnGameThread(), Objects, Params);
+		if (bMark) { MarkAt = Behind.ImpactPoint; MarkNormal = FVector(Behind.ImpactNormal); }
+	}
 	// The mark: projected into the surface (the decal's +X), turned at random about it.
 	const int32 MaxDecals = CVarImpactDecals.GetValueOnGameThread();
-	if (UMaterialInstanceDynamic* Mid = L.Decals.IsEmpty() ? nullptr : L.Decals[FMath::RandRange(0, L.Decals.Num() - 1)].Get(); Mid && MaxDecals > 0)
+	if (UMaterialInstanceDynamic* Mid = L.Decals.IsEmpty() || !bMark ? nullptr : L.Decals[FMath::RandRange(0, L.Decals.Num() - 1)].Get(); Mid && MaxDecals > 0)
 	{
 		while (Self->Decals.Num() >= MaxDecals)
 		{
@@ -280,8 +348,8 @@ void UCEShotEffects::Impact(const UObject* WorldContext, const FVector& Where, c
 		Decal->DecalSize = FVector(6.0, W * 0.5, Ht * 0.5);
 		Decal->SetFadeScreenSize(0.002f);
 		Decal->SetupAttachment(H->GetRootComponent());
-		const FQuat Facing = FRotationMatrix::MakeFromX(-N).ToQuat() * FQuat(FVector::ForwardVector, FMath::FRandRange(0.0, UE_TWO_PI));
-		Decal->SetWorldLocationAndRotation(Where, Facing);
+		const FQuat Facing = FRotationMatrix::MakeFromX(-MarkNormal).ToQuat() * FQuat(FVector::ForwardVector, FMath::FRandRange(0.0, UE_TWO_PI));
+		Decal->SetWorldLocationAndRotation(MarkAt, Facing);
 		Decal->RegisterComponent();
 		Decal->SetFadeOut(CVarImpactDecalSeconds.GetValueOnGameThread(), 4.f, false);
 		Self->Decals.Add(Decal);
@@ -289,12 +357,66 @@ void UCEShotEffects::Impact(const UObject* WorldContext, const FVector& Where, c
 		{
 			const APlayerController* PC = World->GetFirstPlayerController();
 			const FVector Eye = PC && PC->PlayerCameraManager ? PC->PlayerCameraManager->GetCameraLocation() : FVector::ZeroVector;
-			UE_LOG(LogCEWorld, Log, TEXT("Impact mark at %s normal %s, %.0f x %.0f cm, %.0f cm from the eye"), *Where.ToCompactString(), *N.ToCompactString(), W, Ht, FVector::Dist(Eye, Where));
+			UE_LOG(LogCEWorld, Log, TEXT("Impact mark at %s normal %s, %.0f x %.0f cm, %.0f cm from the eye"), *MarkAt.ToCompactString(), *MarkNormal.ToCompactString(), W, Ht, FVector::Dist(Eye, MarkAt));
 		}
 	}
 	if (!L.Sound.IsNull())
 	{
 		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(World)) Audio->Play(L.Sound, Where);
+	}
+	// Its own particles (a blood spray), a burst on its sequence's keys, else on its controllers for a moment.
+	if (!L.ParticleModel.IsEmpty() && CVarImpactParticles.GetValueOnGameThread())
+	{
+		UCEAssetCache* Cache = nullptr;
+		ShotData(World, &Cache);
+		const FCEParticleModel* Particles = Cache ? Cache->FindParticles(L.ParticleModel) : nullptr;
+		if (!Particles && Cache)
+		{
+			FCEAssetLoadStats Stats;
+			Cache->LoadMeshes({ L.ParticleModel }, Stats);
+			Particles = Cache->FindParticles(L.ParticleModel);
+		}
+		if (Particles && !Particles->Systems.IsEmpty())
+		{
+			UCEParticleComponent* Burst = NewObject<UCEParticleComponent>(H);
+			Burst->SetMobility(EComponentMobility::Movable);
+			Burst->SetupAttachment(H->GetRootComponent());
+			// The game's effect models spray along their +Z off the surface.
+			Burst->SetWorldLocationAndRotation(Where, FRotationMatrix::MakeFromZ(N).Rotator());
+			Burst->RegisterComponent();
+			Burst->SetModel(Particles);
+			FBurst& B = Self->Bursts.AddDefaulted_GetRef();
+			B.Component = Burst;
+			B.Start = Now;
+			B.End = Now + 0.25;
+			if (const FNifSequence* Sequence = Particles->Sequences.FindByPredicate([](const FNifSequence& S) { return S.Emitters.Num() > 0; }))
+			{
+				B.Sequence = Sequence->Name;
+				B.SequenceStart = Sequence->StartTime;
+				B.End = Now + FMath::Clamp(double(Sequence->StopTime - Sequence->StartTime), 0.1, 3.0);
+				Burst->SetSequence(B.Sequence, B.SequenceStart);
+			}
+			if (CVarImpactLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Impact burst %s: %d systems, sequence %s"), *L.ParticleModel, Particles->Systems.Num(), B.Sequence.IsEmpty() ? TEXT("none") : *B.Sequence);
+		}
+		else if (UStaticMesh* Mesh = Cache ? Cache->FindMesh(L.ParticleModel) : nullptr)
+		{
+			// An effect mesh (a splash card): shown for the effect's duration.
+			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(H);
+			C->SetStaticMesh(Mesh);
+			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			C->SetCastShadow(false);
+			C->SetMobility(EComponentMobility::Movable);
+			C->SetupAttachment(H->GetRootComponent());
+			C->SetWorldLocationAndRotation(Where, FRotationMatrix::MakeFromZ(N).ToQuat() * FQuat(FVector::UpVector, FMath::FRandRange(0.0, UE_TWO_PI)));
+			C->SetWorldScale3D(FVector(CVarImpactSplashScale.GetValueOnGameThread()));
+			C->RegisterComponent();
+			FBurst& B = Self->Bursts.AddDefaulted_GetRef();
+			B.Mesh = C;
+			B.Start = Now;
+			B.End = Now + L.Duration;
+			if (CVarImpactLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Impact splash %s for %.2f s"), *L.ParticleModel, L.Duration);
+		}
+		else if (CVarImpactLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Impact burst %s: nothing to show"), *L.ParticleModel);
 	}
 	// A puff off the surface: a moment's spawning, then it settles.
 	if (L.Puff)
@@ -515,6 +637,22 @@ void UCEShotEffects::Tick(float DeltaTime)
 		// The engine's cylinder: 100 cm tall along Z, 100 cm across.
 		Mesh->SetWorldTransform(FTransform(FRotationMatrix::MakeFromZ(Dir).ToQuat(), T.From + Dir * ((A + B) * 0.5), FVector(0.018, 0.018, (B - A) / 100.0)));
 		Mesh->SetVisibility(true);
+	}
+	for (int32 i = Bursts.Num() - 1; i >= 0; --i)
+	{
+		FBurst& B = Bursts[i];
+		if (B.Mesh.IsValid() || !B.Component.IsValid())
+		{
+			if (Now < B.End && B.Mesh.IsValid()) continue;
+			if (UStaticMeshComponent* M = B.Mesh.Get()) M->DestroyComponent();
+			if (!B.Component.IsValid()) { Bursts.RemoveAtSwap(i); continue; }
+		}
+		UCEParticleComponent* C = B.Component.Get();
+		if (C && Now < B.End && !B.Sequence.IsEmpty()) C->SetSequence(B.Sequence, B.SequenceStart + float(Now - B.Start));
+		if (C && Now >= B.End && C->IsEmitting()) C->SetEmitting(false);
+		if (C && Now < B.End + 5.0 && (Now < B.End + 0.2 || C->NumLiveParticles() > 0)) continue;
+		if (C) C->DestroyComponent();
+		Bursts.RemoveAtSwap(i);
 	}
 	for (int32 i = Puffs.Num() - 1; i >= 0; --i)
 	{
