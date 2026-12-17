@@ -226,19 +226,20 @@ def weather_collection():
     capture round the camera (centre x, y, width, capture height; cm, absolute; width 0 = none); Splash0-3 = recent
     splashes on water (x, y, surface z, start time in world seconds); Prints = the print map's window (centre x, y,
     width of the map in cm, 1 when drawn; see UCEPrintsSubsystem); World = the world weather setting's look (share of
-    trees bare of leaves, share of ground plants gone, ice on water, frost; 0..1, see ACEExteriorActor::ApplyWorldLook)."""
+    trees bare of leaves, share of ground plants gone, ice on water, frost; 0..1, see ACEExteriorActor::ApplyWorldLook);
+    SkyOcclusion = (strength 0..1, least sky light left, unused, unused; see SKY_OCCLUSION)."""
     mpc = unreal.load_asset('%s/MPC_CE_Weather' % FOLDER) or unreal.AssetToolsHelpers.get_asset_tools().create_asset(
         'MPC_CE_Weather', FOLDER, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
     # Parameters already there are kept as they are (materials find them by their ids: new ids would leave every
     # material not regenerated in this run failing to compile).
     have = {str(v.get_editor_property('parameter_name')): v for v in mpc.get_editor_property('vector_parameters')}
     params = []
-    for name in ('Surface', 'SkyCapture', 'Splash0', 'Splash1', 'Splash2', 'Splash3', 'Drift', 'Prints', 'World'):
+    for name in ('Surface', 'SkyCapture', 'Splash0', 'Splash1', 'Splash2', 'Splash3', 'Drift', 'Prints', 'World', 'SkyOcclusion'):
         v = have.get(name)
         if v is None:
             v = unreal.CollectionVectorParameter()
             v.set_editor_property('parameter_name', name)
-            v.set_editor_property('default_value', unreal.LinearColor(0, 0, 0, 0 if name == 'World' else -100))
+            v.set_editor_property('default_value', unreal.LinearColor(0, 0, 0, 0 if name in ('World', 'SkyOcclusion') else -100))
         params.append(v)
     mpc.set_editor_property('vector_parameters', params)
     save(mpc)
@@ -478,6 +479,58 @@ t = normalize(t + mul(Parameters.TangentToWorld, bump));
 return t;"""
 
 
+# Sky occlusion (our model: without Lumen nothing shades the sky light under a roof). From the roof capture round the
+# camera: in 8 directions, the steepest roof edge seen from a little out from the surface along its normal (steps 40 cm to
+# 6 m), each direction's sky share cos^2 of that elevation, the directions the face turns away from not counted. The
+# upper hemisphere (sky) takes all of it; the lower (light off the ground) half as much (sqrt). Into ambient occlusion,
+# which in Unreal shades only sky and indirect light, never the sun or lamps. Occ = (strength 0..1, least light left);
+# outside the capture, or with it off (Cap.z = 0), open sky.
+SKY_OCCLUSION = """if (Cap.z <= 0.0 || Occ.x <= 0.0) return 1.0;
+float slope = length(N.xy);
+float2 n2 = N.xy / max(slope, 1e-3);
+float2 o = P.xy + N.xy * 20.0;
+float z = P.z + 40.0 * N.z; // above a floor (clear of grass), level with a wall, below a ceiling (its own roof counts)
+float2 c = (o - Cap.xy) / Cap.z;
+float edge = max(abs(c.x), abs(c.y));
+if (edge > 0.46) return 1.0;
+float sum = 0.0, wsum = 0.0;
+[unroll] for (int d = 0; d < 8; ++d)
+{
+    float a = (d + 0.5) * 0.785398;
+    float2 dir = float2(cos(a), sin(a));
+    float w = lerp(1.0, saturate(dot(dir, n2)), slope) + 1e-3;
+    float h = 0.0;
+    [unroll] for (int s = 0; s < 4; ++s)
+    {
+        float dist = 40.0 * pow(2.5, s);
+        float2 at = o + dir * dist;
+        float2 uv = float2((at.y - Cap.y) / Cap.z + 0.5, -(at.x - Cap.x) / Cap.z + 0.5);
+        float top = Cap.w - Texture2DSampleLevel(Sky, SkySampler, uv, 0).r;
+        h = max(h, (top - z) / dist);
+    }
+    sum += w / (1.0 + h * h);
+    wsum += w;
+}
+float vis = sum / wsum;
+float ao = lerp(sqrt(vis), vis, saturate(0.5 + 0.5 * N.z));
+ao = max(lerp(1.0, ao, Occ.x), Occ.y);
+// Fade to open sky towards the capture's edge.
+return lerp(ao, 1.0, smoothstep(0.38, 0.46, edge));"""
+
+
+def add_sky_occlusion(m):
+    """Ambient occlusion from the roof capture (SKY_OCCLUSION)."""
+    node = custom(m, 0, 1100, SKY_OCCLUSION, ['N', 'P', 'Cap', 'Sky', 'Occ'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    link(expr(m, unreal.MaterialExpressionVertexNormalWS, -300, 1150), '', node, 'N')
+    link(expr(m, unreal.MaterialExpressionWorldPosition, -300, 1200), '', node, 'P')
+    for pin, name, dy in (('Cap', 'SkyCapture', 1250), ('Occ', 'SkyOcclusion', 1300)):
+        c = expr(m, unreal.MaterialExpressionCollectionParameter, -300, dy, collection=WEATHER_MPC)
+        c.set_editor_property('parameter_name', name)
+        link(c, '', node, pin)
+    link(expr(m, unreal.MaterialExpressionTextureObject, -300, 1350, texture=SKY_DEPTH), '', node, 'Sky')
+    MEL.connect_material_property(node, '', unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+
+
 def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False, spec=None, soft=None):
     """Weather on a surface: Base, Rough and the tangent-space Normal through SURFACE_WEATHER_*; connects base colour,
     roughness and normal, and specular when given Spec (node, output pin). Foliage takes snow in clumps. Soft: a node
@@ -522,6 +575,7 @@ def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False,
     MEL.connect_material_property(norm, '', unreal.MaterialProperty.MP_NORMAL)
     if spec is not None:
         MEL.connect_material_property(specular, '', unreal.MaterialProperty.MP_SPECULAR)
+    add_sky_occlusion(m)
 
 
 def add_wind(m, base):

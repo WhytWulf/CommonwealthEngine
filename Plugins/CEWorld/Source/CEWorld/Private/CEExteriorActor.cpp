@@ -88,6 +88,10 @@ static TAutoConsoleVariable<float> CVarPrecipStreak(TEXT("ce.Precip.Streak"), 0.
 static TAutoConsoleVariable<bool> CVarPrecipOcclusion(TEXT("ce.Precip.Occlusion"), true,
 	TEXT("Hide rain and snow under roofs (a top-down depth capture round the camera)."));
 static TAutoConsoleVariable<bool> CVarPrecipOcclusionDebug(TEXT("ce.Precip.OcclusionDebug"), false, TEXT("Log the roof capture's depth range after each capture (slow)."));
+static TAutoConsoleVariable<float> CVarSkyOcclusion(TEXT("ce.Lighting.SkyOcclusion"), 1.f,
+	TEXT("How much roofs and walls round a surface (the roof capture round the camera) shade the sky light on it, 0..1 (0 = off)."));
+static TAutoConsoleVariable<float> CVarSkyOcclusionFloor(TEXT("ce.Lighting.SkyOcclusionFloor"), 0.08f,
+	TEXT("Least share of the sky light left in the most sheltered places."));
 static TAutoConsoleVariable<float> CVarPrecipOcclusionSize(TEXT("ce.Precip.OcclusionSize"), 10000.f, TEXT("Width of the roof capture, cm."));
 static TAutoConsoleVariable<int32> CVarPrecipOcclusionResolution(TEXT("ce.Precip.OcclusionResolution"), 1024, TEXT("Roof capture resolution."));
 static TAutoConsoleVariable<float> CVarPrecipRainWidth(TEXT("ce.Precip.RainWidth"), 3.f, TEXT("Rain streak width scale."));
@@ -619,6 +623,7 @@ void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
 	{
 		Instance->SetVectorParameterValue(TEXT("Surface"), FLinearColor::Transparent); // dry indoors
 		Instance->SetVectorParameterValue(TEXT("SkyCapture"), FLinearColor::Transparent);
+		Instance->SetVectorParameterValue(TEXT("SkyOcclusion"), FLinearColor::Transparent);
 	}
 	for (const TPair<FIntPoint, TObjectPtr<ACECellActor>>& Pair : Cells)
 	{
@@ -1727,8 +1732,10 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 	bool bShown[2] = { false, false };
 	FLinearColor OcclusionInfo(0, 0, 1, 0);
 	const bool bAny = (Slot[0] != INDEX_NONE && Amounts[0] > 0.001f) || (Slot[1] != INDEX_NONE && Amounts[1] > 0.001f);
-	// The roof capture also tells surfaces where they're sheltered, so it keeps going while they're wet or snowy.
-	const bool bOcclusion = (bAny || SurfaceWet > 0.005f || SurfaceSnow > 0.005f) && UpdatePrecipitationOcclusion(Camera, OcclusionInfo);
+	// The roof capture also tells surfaces where they're sheltered (from the weather while they're wet or snowy, and
+	// from the sky's light always).
+	const bool bOcclusion = (bAny || SurfaceWet > 0.005f || SurfaceSnow > 0.005f || CVarSkyOcclusion.GetValueOnGameThread() > 0.f)
+		&& UpdatePrecipitationOcclusion(Camera, OcclusionInfo);
 	{
 		float Rain = 0.f, Snow = 0.f, Sand = 0.f;
 		for (int32 w = 0; w < 2; ++w)
@@ -1927,6 +1934,8 @@ void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, float Sand, c
 	Instance->SetVectorParameterValue(TEXT("SkyCapture"), bOcclusion
 		? FLinearColor(Camera.X + OcclusionInfo.R, Camera.Y + OcclusionInfo.G, OcclusionInfo.B, Camera.Z + OcclusionInfo.A)
 		: FLinearColor(0, 0, 0, 0));
+	Instance->SetVectorParameterValue(TEXT("SkyOcclusion"), FLinearColor(FMath::Clamp(CVarSkyOcclusion.GetValueOnGameThread(), 0.f, 1.f),
+		FMath::Clamp(CVarSkyOcclusionFloor.GetValueOnGameThread(), 0.f, 1.f), 0, 0));
 }
 
 void ACEExteriorActor::AddSplash(UWorld* World, const FVector& Location)
