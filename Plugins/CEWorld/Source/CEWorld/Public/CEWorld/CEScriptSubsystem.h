@@ -939,7 +939,11 @@ public:
 	/** The (host) player's Pip-Boy light went on or off (Garden of Eden's OnPipBoyLightChange). */
 	void NotifyPipboyLight(bool bOn);
 	/** Garden of Eden events: Handler (a global function) on each script registered for Event. */
-	void SendGoEEvent(FName Event, FName Handler, const TArray<CEScript::FScriptValue>& Args);
+	/** Garden of Eden's events: Handler (a global function) on each script registered for Event; Subject: the actor or
+	 *  reference the event is about, for scripts that registered for one only (null: any). */
+	void SendGoEEvent(FName Event, FName Handler, const TArray<CEScript::FScriptValue>& Args, const FFormKey& Subject = FFormKey());
+	/** The player got perk points (levelling, Game.AddPerkPoints): Garden of Eden's OnPerkPointIncrease. */
+	void NotifyPerkPointsGained(int32 Points);
 
 	/** Sends an F4SE external event to its listeners (RegisterForExternalEvent). */
 	void SendExternalEvent(const FString& Event, const TArray<CEScript::FScriptValue>& Args);
@@ -1233,6 +1237,8 @@ private:
 	void TickMoreNatives(float DeltaTime);
 	/** Script objects registered for a game event (RegisterForPlayerTeleport...), by registration name. */
 	TMap<FName, TArray<TWeakPtr<CEScript::FScriptInstance>>> GameEventListeners;
+	/** Script objects made without a form (Papyrus Common Library's ScriptObject.Create): kept while the game runs. */
+	TArray<TSharedPtr<CEScript::FScriptGameObject>> FreeScriptObjects;
 	void SendGameEvent(FName Registration, FName Event, const TArray<CEScript::FScriptValue>& Args);
 	/** RegisterForDistanceLessThanEvent / GreaterThan: one-shot, checked a few times a second. */
 	// One end of a distance watch: a reference, or a reference alias (Papyrus takes either; the alias is looked up at

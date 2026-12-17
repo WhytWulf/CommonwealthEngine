@@ -240,13 +240,16 @@ int32 ACECharacter::AwardXP(float Amount, const ACECharacter* Victim)
 	const int32 Gained = FMath::Max(0, FMath::RoundToInt(Amount));
 	if (Gained <= 0) return 0;
 	Progression.XP += Gained;
-	int32 Levels = 0;
+	int32 Levels = 0, PointsGained = 0;
 	while (Progression.Level < 1000 && Progression.XP >= XPForLevel(Progression.Level + 1, Scripts))
 	{
 		++Progression.Level;
-		Progression.PerkPoints += PerkPointsForLevel(Scripts ? Scripts->GameData().Get() : nullptr, Progression.Level);
+		const int32 Points = PerkPointsForLevel(Scripts ? Scripts->GameData().Get() : nullptr, Progression.Level);
+		Progression.PerkPoints += Points;
+		PointsGained += Points;
 		++Levels;
 	}
+	if (PointsGained > 0 && Scripts) Scripts->NotifyPerkPointsGained(PointsGained);
 	++ProgressionRevision;
 	UE_LOG(LogCommonwealth, Log, TEXT("XP: +%d (%.0f), level %d, %d perk points"), Gained, Progression.XP, Progression.Level, Progression.PerkPoints);
 	ACEPlayerController* PC = Cast<ACEPlayerController>(GetController());
@@ -260,4 +263,5 @@ void ACECharacter::AddPerkPoints(int32 Points)
 	if (!HasAuthority() || Points == 0) return;
 	Progression.PerkPoints = FMath::Max(0, Progression.PerkPoints + Points);
 	UE_LOG(LogCommonwealth, Log, TEXT("Perk points: %+d by a script, %d now"), Points, Progression.PerkPoints);
+	if (Points > 0) if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->NotifyPerkPointsGained(Points);
 }

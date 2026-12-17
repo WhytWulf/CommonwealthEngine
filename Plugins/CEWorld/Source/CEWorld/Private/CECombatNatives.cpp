@@ -98,11 +98,32 @@ void UCEScriptSubsystem::NotifyCombatState(const FFormKey& Reference, const FFor
 {
 	if (!EnsureVM()) return;
 	SendRefEvent(Reference, TEXT("OnCombatStateChanged"), { Target.IsNull() ? SV() : FormValue(Target, TEXT("Actor")), SV::MakeInt(CombatState) });
+	// Garden of Eden's OnCombatStateChanged(source id, target id, state).
+	SendGoEEvent(TEXT("CombatStateChanged"), TEXT("OnCombatStateChanged"), { SV::MakeInt(FullFormIdOf(FormValue(Reference, TEXT("Actor")))),
+		SV::MakeInt(Target.IsNull() ? 0 : FullFormIdOf(FormValue(Target, TEXT("Actor")))), SV::MakeInt(CombatState) }, Reference);
 }
 
 void UCEScriptSubsystem::NotifyHit(const FFormKey& Target, const FFormKey& Aggressor, const FFormKey& Weapon)
 {
 	if (!EnsureVM()) return;
+	// Garden of Eden's OnHitEvent: ids of aggressor, source, projectile and target, then its hit and attack data (what
+	// isn't known here is 0 / empty, with no hit or attack data flagged).
+	if (const TSet<FName>* GoE = State->GoEEventScripts.Find(TEXT("Hit")); GoE && !GoE->IsEmpty())
+	{
+		auto Id = [this](const FFormKey& K, const TCHAR* Type) { return SV::MakeInt(K.IsNull() ? 0 : FullFormIdOf(FormValue(K, Type))); };
+		TArray<SV> Args = { Id(Aggressor, TEXT("ObjectReference")), Id(Weapon, TEXT("Form")), SV::MakeInt(0), Id(Target, TEXT("ObjectReference")), SV::MakeBool(false) };
+		// (hit data: ammo, attacker, 3 floats, body part, 2 floats, effect, flags, 2 floats, source, source base,
+		// instance, spell, material, total damage, target; then attack data: flag, 3 floats, spell, keyword, 2 slots,
+		// event, 2 floats... and the material name.)
+		static const TCHAR Kinds[] = TEXT("iiffffiffiiffiiiiifibfffiiiisfiffifs");
+		for (const TCHAR* K = Kinds; *K; ++K)
+		{
+			Args.Add(*K == 'i' ? SV::MakeInt(0) : *K == 'f' ? SV::MakeFloat(0.f) : *K == 'b' ? SV::MakeBool(false) : SV::MakeString(FString()));
+		}
+		Args[6] = Id(Aggressor, TEXT("ObjectReference")); // aiHitDataAttackerByHandleID
+		Args[24] = Id(Target, TEXT("ObjectReference"));   // aiHitDataTargetByHandleID
+		SendGoEEvent(TEXT("Hit"), TEXT("OnHitEvent"), Args, Target);
+	}
 	TArray<FCEScriptState::FHitListener> Due;
 	State->HitListeners.RemoveAll([&](const FCEScriptState::FHitListener& L)
 	{

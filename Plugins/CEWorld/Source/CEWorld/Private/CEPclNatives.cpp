@@ -175,7 +175,9 @@ void UCEScriptSubsystem::RegisterPclNatives()
 	V.RegisterNative(Console, TEXT("Write"), [Str](FNativeCall& C) { UE_LOG(LogCEWorld, Log, TEXT("Papyrus console: %s"), *Str(C, 0)); });
 	V.RegisterNative(Console, TEXT("GetSelectedRef"), [this](FNativeCall& C)
 	{
-		const FFormKey Ref = CrosshairReference ? CrosshairReference() : FFormKey();
+		// One a script selected (SetSelectedRef), else what the crosshair is on.
+		const TMap<FFormKey, FFormKey>* Chosen = State ? State->RefForms.Find(TEXT("ConsoleSelected")) : nullptr;
+		const FFormKey Ref = Chosen && Chosen->Contains(FFormKey()) ? (*Chosen)[FFormKey()] : CrosshairReference ? CrosshairReference() : FFormKey();
 		C.Result = Ref.IsNull() ? SV() : FormValue(Ref, TEXT("ObjectReference"));
 	});
 

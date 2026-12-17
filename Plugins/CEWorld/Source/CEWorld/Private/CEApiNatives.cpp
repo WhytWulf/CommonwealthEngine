@@ -34,6 +34,7 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMemory.h"
 #include "Misc/App.h"
+#include "Algo/Sort.h"
 
 using namespace CEScript;
 using CEScriptDetail::Tag;
@@ -819,4 +820,540 @@ void UCEScriptSubsystem::RegisterApiNatives()
 	{
 		if (TArray<TWeakPtr<FScriptInstance>>* L = GameEventListeners.Find(TEXT("RadiationDamageEvent"))) L->RemoveAll([&](const TWeakPtr<FScriptInstance>& W) { return W.Pin() == C.Self; });
 	});
+
+	// ================================================================ Lighthouse Papyrus Extender (the clear ones)
+	// From the functions' names and declarations (its documentation couldn't be read): what they plainly mean. Its
+	// version still says "not installed" (CELibraryNatives.cpp), so mods that check keep their fallbacks; those that
+	// call without checking get answers. Codes and indexes the declarations don't explain are left out.
+	const FName Lh(TEXT("Lighthouse"));
+	auto Fl = [](const FNativeCall& C, int32 i, float D = 0.f) { return C.Args.IsValidIndex(i) ? C.Args[i].AsFloat() : D; };
+	auto Bo = [](const FNativeCall& C, int32 i, bool D = false) { return C.Args.IsValidIndex(i) ? C.Args[i].AsBool() : D; };
+	auto Arr = [](const FNativeCall& C, int32 i) { return C.Args.IsValidIndex(i) && C.Args[i].Type == SV::EType::Array ? C.Args[i].Array : TSharedPtr<CEScript::FScriptArray>(); };
+	auto FormsIn = [this, Arr](const FNativeCall& C, int32 i)
+	{
+		TArray<FFormKey> Out;
+		if (const TSharedPtr<CEScript::FScriptArray> A = Arr(C, i)) for (const SV& V : A->Items) Out.Add(FormOf(V.Object));
+		return Out;
+	};
+	// Arrays: CreateArray<T>(size, fill), ResizeArray<T>(array, size, fill), SortArray<T>(array, descending, start, end).
+	for (const TPair<const TCHAR*, const TCHAR*>& T : { TPair<const TCHAR*, const TCHAR*>(TEXT("Actor"), TEXT("Actor")), { TEXT("Bool"), TEXT("Bool") },
+		{ TEXT("COBJ"), TEXT("ConstructibleObject") }, { TEXT("Float"), TEXT("Float") }, { TEXT("Form"), TEXT("Form") }, { TEXT("Int"), TEXT("Int") },
+		{ TEXT("Ref"), TEXT("ObjectReference") }, { TEXT("String"), TEXT("String") } })
+	{
+		const FName Element(T.Value);
+		V.RegisterNative(Lh, FName(FString(TEXT("CreateArray")) + T.Key), [Element, Int](FNativeCall& C)
+		{
+			TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+			A->ElementType = Element;
+			A->Items.Init(C.Args.IsValidIndex(1) ? C.Args[1] : SV(), FMath::Clamp(Int(C, 0), 0, 128));
+			C.Result = SV::MakeArray(A);
+		});
+		V.RegisterNative(Lh, FName(FString(TEXT("ResizeArray")) + T.Key), [Element, Int, Arr](FNativeCall& C)
+		{
+			TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+			A->ElementType = Element;
+			if (const TSharedPtr<CEScript::FScriptArray> In = Arr(C, 0)) A->Items = In->Items;
+			const int32 N = FMath::Clamp(Int(C, 1), 0, 128);
+			if (A->Items.Num() > N) A->Items.SetNum(N);
+			while (A->Items.Num() < N) A->Items.Add(C.Args.IsValidIndex(2) ? C.Args[2] : SV());
+			C.Result = SV::MakeArray(A);
+		});
+	}
+	for (const TCHAR* T : { TEXT("Float"), TEXT("Int"), TEXT("String") })
+	{
+		const FString Kind(T);
+		V.RegisterNative(Lh, FName(TEXT("SortArray") + Kind), [Kind, Int, Bo, Arr](FNativeCall& C)
+		{
+			TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+			A->ElementType = FName(*Kind);
+			if (const TSharedPtr<CEScript::FScriptArray> In = Arr(C, 0)) A->Items = In->Items;
+			const int32 Num = A->Items.Num();
+			// (Start and end are indexes, inclusive; an end below the start or past the array: to its end.)
+			const int32 Start = FMath::Clamp(Int(C, 2), 0, FMath::Max(Num - 1, 0));
+			int32 End = C.Args.IsValidIndex(3) ? Int(C, 3) : Num - 1;
+			if (End < Start || End >= Num) End = Num - 1;
+			const bool bDown = Bo(C, 1);
+			if (Num > 1 && End > Start)
+			{
+				TArrayView<SV> Part(A->Items.GetData() + Start, End - Start + 1);
+				Algo::Sort(Part, [&Kind, bDown](const SV& X, const SV& Y)
+				{
+					const bool bLess = Kind == TEXT("String") ? X.AsString().Compare(Y.AsString(), ESearchCase::IgnoreCase) < 0
+						: Kind == TEXT("Int") ? X.AsInt() < Y.AsInt() : X.AsFloat() < Y.AsFloat();
+					const bool bMore = Kind == TEXT("String") ? X.AsString().Compare(Y.AsString(), ESearchCase::IgnoreCase) > 0
+						: Kind == TEXT("Int") ? X.AsInt() > Y.AsInt() : X.AsFloat() > Y.AsFloat();
+					return bDown ? bMore : bLess;
+				});
+			}
+			C.Result = SV::MakeArray(A);
+		});
+	}
+	V.RegisterNative(Lh, TEXT("RemoveKeywordFromArray"), [this, Arr](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = TEXT("Keyword");
+		const FFormKey Drop = ArgForm(C, 1);
+		if (const TSharedPtr<CEScript::FScriptArray> In = Arr(C, 0)) for (const SV& K : In->Items) if (FormOf(K.Object) != Drop) A->Items.Add(K);
+		C.Result = SV::MakeArray(A);
+	});
+	// Maths.
+	auto Choose = [](int32 N, int32 K) { if (K < 0 || K > N) return 0.0; double R = 1.0; for (int32 i = 1; i <= K; ++i) R = R * (N - K + i) / i; return R; };
+	V.RegisterNative(Lh, TEXT("BinomialCoefficient"), [Int, Choose](FNativeCall& C) { C.Result = SV::MakeInt(int32(FMath::Min(Choose(Int(C, 0), Int(C, 1)), double(MAX_int32)))); });
+	auto Binomial = [Choose](int32 N, double P, int32 K) { return Choose(N, K) * FMath::Pow(P, double(K)) * FMath::Pow(1.0 - P, double(N - K)); };
+	V.RegisterNative(Lh, TEXT("BinomialDistribution"), [Int, Fl, Binomial](FNativeCall& C) { C.Result = SV::MakeFloat(float(Binomial(Int(C, 0), Fl(C, 1), Int(C, 2)))); });
+	V.RegisterNative(Lh, TEXT("BinomialDistributionCumulative"), [Int, Fl, Binomial](FNativeCall& C)
+	{
+		double Sum = 0.0;
+		for (int32 k = 0; k <= FMath::Min(Int(C, 2), Int(C, 0)); ++k) Sum += Binomial(Int(C, 0), Fl(C, 1), k);
+		C.Result = SV::MakeFloat(float(FMath::Min(Sum, 1.0)));
+	});
+	auto Poisson = [](double L, int32 K) { double R = FMath::Exp(-L); for (int32 i = 1; i <= K; ++i) R *= L / i; return K < 0 ? 0.0 : R; };
+	V.RegisterNative(Lh, TEXT("PoissonDistribution"), [Int, Fl, Poisson](FNativeCall& C) { C.Result = SV::MakeFloat(float(Poisson(Fl(C, 0), Int(C, 1)))); });
+	V.RegisterNative(Lh, TEXT("PoissonCumulativeProbability"), [Int, Fl, Poisson](FNativeCall& C)
+	{
+		double Sum = 0.0;
+		for (int32 k = 0; k <= Int(C, 1); ++k) Sum += Poisson(Fl(C, 0), k);
+		C.Result = SV::MakeFloat(float(FMath::Min(Sum, 1.0)));
+	});
+	V.RegisterNative(Lh, TEXT("LogAddExp"), [Fl](FNativeCall& C)
+	{
+		const double X = Fl(C, 0), Y = Fl(C, 1), M = FMath::Max(X, Y);
+		C.Result = SV::MakeFloat(float(M + FMath::Loge(FMath::Exp(X - M) + FMath::Exp(Y - M))));
+	});
+	// A normal spread over the range (its middle the mean, six deviations across), held inside it.
+	V.RegisterNative(Lh, TEXT("GaussianDistribution"), [Fl](FNativeCall& C)
+	{
+		const float Lo = Fl(C, 0), Hi = Fl(C, 1);
+		const float U1 = FMath::Max(FMath::FRand(), 1e-6f), U2 = FMath::FRand();
+		const float Z = FMath::Sqrt(-2.f * FMath::Loge(U1)) * FMath::Cos(2.f * PI * U2);
+		C.Result = SV::MakeFloat(FMath::Clamp((Lo + Hi) * 0.5f + Z * (Hi - Lo) / 6.f, FMath::Min(Lo, Hi), FMath::Max(Lo, Hi)));
+	});
+	// Strings and numbers.
+	V.RegisterNative(Lh, TEXT("IncludesSuffix"), [Str, Bo](FNativeCall& C) { C.Result = SV::MakeBool(Str(C, 0).EndsWith(Str(C, 1), Bo(C, 2) ? ESearchCase::CaseSensitive : ESearchCase::IgnoreCase)); });
+	V.RegisterNative(Lh, TEXT("ToUpper"), [Str](FNativeCall& C) { C.Result = SV::MakeString(Str(C, 0).ToUpper()); });
+	V.RegisterNative(Lh, TEXT("IntToHex"), [Int, Bo](FNativeCall& C)
+	{
+		FString S = FString::Printf(TEXT("%X"), uint32(Int(C, 0)));
+		while (S.Len() < Int(C, 1)) S = TEXT("0") + S;
+		C.Result = SV::MakeString(Bo(C, 2) ? TEXT("0x") + S : S);
+	});
+	V.RegisterNative(Lh, TEXT("IntToBin"), [Int, Bo](FNativeCall& C)
+	{
+		uint32 N = uint32(Int(C, 0));
+		FString S;
+		do { S = ((N & 1) ? TEXT("1") : TEXT("0")) + S; N >>= 1; } while (N);
+		while (S.Len() < Int(C, 1)) S = TEXT("0") + S;
+		C.Result = SV::MakeString(Bo(C, 2) ? TEXT("0b") + S : S);
+	});
+	V.RegisterNative(Lh, TEXT("HexToInt"), [Str](FNativeCall& C)
+	{
+		FString S = Str(C, 0).TrimStartAndEnd();
+		if (S.StartsWith(TEXT("0x"), ESearchCase::IgnoreCase)) S.RightChopInline(2);
+		C.Result = SV::MakeInt(int32(FCString::Strtoui64(*S, nullptr, 16)));
+	});
+	V.RegisterNative(Lh, TEXT("GetSystemTime"), [](FNativeCall& C)
+	{
+		// (Year, month, day of the week (0 Sunday), day, hour, minute, second, millisecond: the system clock's fields.)
+		const FDateTime Now = FDateTime::Now();
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = TEXT("Int");
+		for (const int32 V : { Now.GetYear(), Now.GetMonth(), int32((int32(Now.GetDayOfWeek()) + 1) % 7), Now.GetDay(), Now.GetHour(), Now.GetMinute(), Now.GetSecond(), Now.GetMillisecond() }) A->Items.Add(SV::MakeInt(V));
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Lh, TEXT("DoNothing"), Nothing);
+	// A mod asking to crash the game (its own sanity checks): said in the log, not done.
+	V.RegisterNative(Lh, TEXT("CrashTheGame"), [Str](FNativeCall& C) { UE_LOG(LogCEWorld, Error, TEXT("Lighthouse.CrashTheGame from %s: %s (not crashing)"), *Str(C, 0), *Str(C, 1)); });
+
+	// Forms and records.
+	V.RegisterNative(Lh, TEXT("GetFormByEditorID"), [this, Str](FNativeCall& C)
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const FString Name = Str(C, 0);
+		FFormKey Found;
+		if (Data && !Name.IsEmpty())
+		{
+			for (const TCHAR* T : { TEXT("QUST"), TEXT("GLOB"), TEXT("KYWD"), TEXT("FLST"), TEXT("MISC"), TEXT("WEAP"), TEXT("ARMO"), TEXT("AMMO"), TEXT("ALCH"),
+				TEXT("BOOK"), TEXT("NPC_"), TEXT("FACT"), TEXT("SPEL"), TEXT("MGEF"), TEXT("PERK"), TEXT("LVLI"), TEXT("LVLN"), TEXT("COBJ"), TEXT("OMOD"),
+				TEXT("MESG"), TEXT("ACTI"), TEXT("CONT"), TEXT("FURN"), TEXT("STAT"), TEXT("SOUN"), TEXT("SNDR"), TEXT("AVIF"), TEXT("RACE"), TEXT("LCTN"),
+				TEXT("CELL"), TEXT("WRLD"), TEXT("WTHR"), TEXT("IDLE"), TEXT("PACK"), TEXT("ENCH"), TEXT("EXPL"), TEXT("PROJ"), TEXT("HAZD"), TEXT("LIGH"),
+				TEXT("OTFT"), TEXT("TERM"), TEXT("NOTE"), TEXT("KEYM"), TEXT("INGR"), TEXT("DOOR"), TEXT("SCEN"), TEXT("LCRT"), TEXT("ECZN"), TEXT("CMPO") })
+			{
+				Found = Data->GetDatabase().FindByEditorId(uint32(T[0]) | (uint32(T[1]) << 8) | (uint32(T[2]) << 16) | (uint32(T[3]) << 24), Name);
+				if (!Found.IsNull()) break;
+			}
+		}
+		C.Result = FormValue(Found, TEXT("Form"));
+	});
+	V.RegisterNative(Lh, TEXT("IsFormInMod"), [this, Str](FNativeCall& C) { const FFormKey F = ArgForm(C, 0); C.Result = SV::MakeBool(!F.IsNull() && F.Plugin.ToString().Equals(Str(C, 1), ESearchCase::IgnoreCase)); });
+	// Made while playing (placed by scripts), not in a plugin.
+	V.RegisterNative(Lh, TEXT("IsDynamicForm"), [this](FNativeCall& C) { C.Result = SV::MakeBool(State->Created.Contains(ArgForm(C, 0))); });
+	V.RegisterNative(Lh, TEXT("GetFormWeight"), [this](FNativeCall& C)
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		FItemRecordInfo Info;
+		C.Result = SV::MakeFloat(Data && CEWorld::ReadItem(*Data, ArgForm(C, 0), Info) ? Info.Weight : 0.f);
+	});
+	V.RegisterNative(Lh, TEXT("GetArmorHealth"), [this](FNativeCall& C) { FRecordData R; uint32 H = 0; if (ReadRecord(ArgForm(C, 0), R)) R.Read(Tag("DATA"), 8, H); C.Result = SV::MakeInt(int32(H)); });
+	// Ammo: DNAM projectile (0), flags (4), damage (8).
+	V.RegisterNative(Lh, TEXT("GetAmmoProjectile"), [this, GivenForm, RecordForm](FNativeCall& C)
+	{
+		const FFormKey* Given = GivenForm(TEXT("AmmoProjectile"), ArgForm(C, 0));
+		C.Result = FormValue(Given ? *Given : RecordForm(ArgForm(C, 0), Tag("DNAM"), 0), TEXT("Projectile"));
+	});
+	V.RegisterNative(Lh, TEXT("SetAmmoProjectile"), [this, SetForm](FNativeCall& C) { SetForm(TEXT("AmmoProjectile"), ArgForm(C, 0), ArgForm(C, 1)); });
+	V.RegisterNative(Lh, TEXT("GetAmmoDamage"), [this, GivenText](FNativeCall& C)
+	{
+		if (const FString* Given = GivenText(TEXT("AmmoDamage"), ArgForm(C, 0))) { C.Result = SV::MakeFloat(FCString::Atof(**Given)); return; }
+		FRecordData R;
+		float D = 0.f;
+		if (ReadRecord(ArgForm(C, 0), R)) R.Read(Tag("DNAM"), 8, D);
+		C.Result = SV::MakeFloat(D);
+	});
+	V.RegisterNative(Lh, TEXT("SetAmmoDamage"), [this, Fl, SetText](FNativeCall& C) { SetText(TEXT("AmmoDamage"), ArgForm(C, 0), FString::SanitizeFloat(Fl(C, 1))); });
+	// Leveled lists: LVLD chance none, LVLG its global, LVLF flags (0x4 use all).
+	V.RegisterNative(Lh, TEXT("GetLeveledListChanceNone"), [this, GivenText](FNativeCall& C)
+	{
+		if (const FString* Given = GivenText(TEXT("ChanceNone"), ArgForm(C, 0))) { C.Result = SV::MakeInt(FCString::Atoi(**Given)); return; }
+		FRecordData R;
+		uint8 N = 0;
+		if (ReadRecord(ArgForm(C, 0), R)) R.Read(Tag("LVLD"), 0, N);
+		C.Result = SV::MakeInt(N);
+	});
+	V.RegisterNative(Lh, TEXT("SetLeveledListChanceNone"), [this, Int, SetText](FNativeCall& C) { SetText(TEXT("ChanceNone"), ArgForm(C, 0), FString::FromInt(FMath::Clamp(Int(C, 1), 0, 100))); });
+	V.RegisterNative(Lh, TEXT("GetChanceNoneGlobal"), [this, GivenForm, RecordForm](FNativeCall& C)
+	{
+		const FFormKey* Given = GivenForm(TEXT("ChanceNoneGlobal"), ArgForm(C, 0));
+		C.Result = FormValue(Given ? *Given : RecordForm(ArgForm(C, 0), Tag("LVLG")), TEXT("GlobalVariable"));
+	});
+	V.RegisterNative(Lh, TEXT("SetChanceNoneGlobal"), [this, SetForm](FNativeCall& C) { SetForm(TEXT("ChanceNoneGlobal"), ArgForm(C, 0), ArgForm(C, 1)); });
+	V.RegisterNative(Lh, TEXT("GetUseAll"), [this, RecordByte](FNativeCall& C) { C.Result = SV::MakeBool((RecordByte(ArgForm(C, 0), Tag("LVLF"), 0) & 0x4) != 0); });
+	// Actor bases: ZNAM combat style, INAM death item, SNAM factions, PRKR perks, ACBS flags (0x10 auto-calc, 0x80 PC level mult).
+	auto BaseForm = [this, BaseOf](const FFormKey& F) { return FormType(F) == Tag("NPC_") ? F : BaseOf(F); };
+	V.RegisterNative(Lh, TEXT("GetActorBaseCombatStyle"), [this, BaseForm, GivenForm, RecordForm](FNativeCall& C)
+	{
+		const FFormKey* Given = GivenForm(TEXT("CombatStyle"), BaseForm(ArgForm(C, 0)));
+		C.Result = FormValue(Given ? *Given : RecordForm(BaseForm(ArgForm(C, 0)), Tag("ZNAM")), TEXT("CombatStyle"));
+	});
+	V.RegisterNative(Lh, TEXT("GetCombatStyle"), [this, BaseForm, GivenForm, RecordForm](FNativeCall& C)
+	{
+		const FFormKey* Given = GivenForm(TEXT("CombatStyle"), ArgForm(C, 0));
+		if (!Given) Given = GivenForm(TEXT("CombatStyle"), BaseForm(ArgForm(C, 0)));
+		C.Result = FormValue(Given ? *Given : RecordForm(BaseForm(ArgForm(C, 0)), Tag("ZNAM")), TEXT("CombatStyle"));
+	});
+	V.RegisterNative(Lh, TEXT("SetFormCombatStyle"), [this, SetForm](FNativeCall& C) { SetForm(TEXT("CombatStyle"), ArgForm(C, 0), ArgForm(C, 1)); });
+	V.RegisterNative(Lh, TEXT("GetDeathItem"), [this, BaseForm, GivenForm, RecordForm](FNativeCall& C)
+	{
+		const FFormKey* Given = GivenForm(TEXT("DeathItem"), BaseForm(ArgForm(C, 0)));
+		C.Result = FormValue(Given ? *Given : RecordForm(BaseForm(ArgForm(C, 0)), Tag("INAM")), TEXT("LeveledItem"));
+	});
+	V.RegisterNative(Lh, TEXT("SetDeathItem"), [this, BaseForm, SetForm](FNativeCall& C) { SetForm(TEXT("DeathItem"), BaseForm(ArgForm(C, 0)), ArgForm(C, 1)); });
+	V.RegisterNative(Lh, TEXT("GetFactions"), [this, BaseForm, Forms](FNativeCall& C)
+	{
+		TArray<FFormKey> Out;
+		FRecordData R;
+		if (ReadRecord(BaseForm(ArgForm(C, 0)), R))
+		{
+			// (SNAM: faction, rank; one each.)
+			for (int32 i = 0; i < R.Count(Tag("SNAM")); ++i)
+			{
+				const TConstArrayView<uint8> B = R.Get(Tag("SNAM"), i);
+				uint32 Id = 0;
+				if (B.Num() >= 4) FMemory::Memcpy(&Id, B.GetData(), 4);
+				if (const FFormKey F = Id ? R.ResolveFormId(Id) : FFormKey(); !F.IsNull()) Out.AddUnique(F);
+			}
+		}
+		C.Result = Forms(TEXT("Faction"), Out);
+	});
+	V.RegisterNative(Lh, TEXT("GetPerkCount"), [this, BaseForm](FNativeCall& C) { FRecordData R; C.Result = SV::MakeInt(ReadRecord(BaseForm(ArgForm(C, 0)), R) ? R.Count(Tag("PRKR")) : 0); });
+	auto AcbsFlag = [this, BaseForm](const FFormKey& F, uint32 Flag) { FRecordData R; uint32 A = 0; return ReadRecord(BaseForm(F), R) && R.Read(Tag("ACBS"), 0, A) && (A & Flag); };
+	V.RegisterNative(Lh, TEXT("HasAutoCalcStats"), [AcbsFlag, this](FNativeCall& C) { C.Result = SV::MakeBool(AcbsFlag(ArgForm(C, 0), 0x10)); });
+	V.RegisterNative(Lh, TEXT("HasPCLevelMult"), [AcbsFlag, this](FNativeCall& C) { C.Result = SV::MakeBool(AcbsFlag(ArgForm(C, 0), 0x80)); });
+	V.RegisterNative(Lh, TEXT("IsKeywordInNPCForm"), [this, BaseForm](FNativeCall& C)
+	{
+		FRecordData R;
+		C.Result = SV::MakeBool(ReadRecord(BaseForm(ArgForm(C, 0)), R) && AllForms(R, Tag("KWDA")).Contains(ArgForm(C, 1)));
+	});
+	// Cells and locations: FULL names (or one a script gave), XCLW water height, exteriors, a location's children (PNAM).
+	V.RegisterNative(Lh, TEXT("GetCellName"), [this, GivenText, RecordText](FNativeCall& C)
+	{
+		const FString* Given = GivenText(TEXT("CellName"), ArgForm(C, 0));
+		C.Result = SV::MakeString(Given ? *Given : RecordText(ArgForm(C, 0), Tag("FULL")));
+	});
+	V.RegisterNative(Lh, TEXT("SetCellName"), [this, Str, SetText](FNativeCall& C) { SetText(TEXT("CellName"), ArgForm(C, 0), Str(C, 1)); });
+	V.RegisterNative(Lh, TEXT("IsExterior"), [this, RecordByte](FNativeCall& C)
+	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		const FFormKey Cell = ArgForm(C, 0);
+		C.Result = SV::MakeBool(!Cell.IsNull() && !(RecordByte(Cell, Tag("DATA"), 0) & 1) && Data && !Data->GetDatabase().GetCellWorld(Cell).IsNull());
+	});
+	V.RegisterNative(Lh, TEXT("GetLocationName"), [this, RecordText](FNativeCall& C) { C.Result = SV::MakeString(RecordText(ArgForm(C, 0), Tag("FULL"))); });
+	TSharedRef<TMap<FFormKey, TArray<FFormKey>>> ChildLocations = MakeShared<TMap<FFormKey, TArray<FFormKey>>>();
+	V.RegisterNative(Lh, TEXT("GetChildLocations"), [this, Forms, ChildLocations](FNativeCall& C)
+	{
+		if (ChildLocations->IsEmpty())
+		{
+			if (const TSharedPtr<const FCEGameData> Data = GameData())
+			{
+				for (const FFormKey& L : Data->GetDatabase().GetFormsOfType(Tag("LCTN")))
+				{
+					FRecordData R;
+					if (ReadRecord(L, R)) if (const FFormKey P = R.GetFormKey(Tag("PNAM")); !P.IsNull()) ChildLocations->FindOrAdd(P).Add(L);
+				}
+			}
+			ChildLocations->Add(FFormKey()); // (built)
+		}
+		const TArray<FFormKey>* Kids = ChildLocations->Find(ArgForm(C, 0));
+		C.Result = Forms(TEXT("Location"), Kids ? *Kids : TArray<FFormKey>());
+	});
+	V.RegisterNative(Lh, TEXT("GetAllMapMarkers"), [this, Forms](FNativeCall& C) { C.Result = Forms(TEXT("ObjectReference"), AllMapMarkers ? AllMapMarkers() : TArray<FFormKey>()); });
+	V.RegisterNative(Lh, TEXT("GetMapMarkerName"), [this, RecordText](FNativeCall& C) { C.Result = SV::MakeString(RecordText(ArgForm(C, 0), Tag("FULL"))); });
+	// A load door's other side (XTEL: the door it leads to).
+	V.RegisterNative(Lh, TEXT("GetDoorDestination"), [this, GivenForm, RecordForm](FNativeCall& C)
+	{
+		const FFormKey* Given = GivenForm(TEXT("DoorDestination"), ArgForm(C, 0));
+		C.Result = FormValue(Given ? *Given : RecordForm(ArgForm(C, 0), Tag("XTEL")), TEXT("ObjectReference"));
+	});
+	// Recipes making a form (COBJ CNAM), at a workbench keyword (BNAM) and in a menu category (FNAM), if given.
+	TSharedRef<TMap<FFormKey, TArray<FFormKey>>> MadeBy = MakeShared<TMap<FFormKey, TArray<FFormKey>>>();
+	V.RegisterNative(Lh, TEXT("GetParentCOBJs"), [this, Forms, MadeBy](FNativeCall& C)
+	{
+		if (MadeBy->IsEmpty())
+		{
+			if (const TSharedPtr<const FCEGameData> Data = GameData())
+			{
+				for (const FFormKey& Cobj : Data->GetDatabase().GetFormsOfType(Tag("COBJ")))
+				{
+					FRecordData R;
+					if (ReadRecord(Cobj, R)) if (const FFormKey Made = R.GetFormKey(Tag("CNAM")); !Made.IsNull()) MadeBy->FindOrAdd(Made).Add(Cobj);
+				}
+			}
+			MadeBy->Add(FFormKey()); // (built)
+		}
+		const FFormKey Bench = ArgForm(C, 1), Category = ArgForm(C, 2);
+		TArray<FFormKey> Out;
+		if (const TArray<FFormKey>* All = MadeBy->Find(ArgForm(C, 0)))
+		{
+			for (const FFormKey& Cobj : *All)
+			{
+				FRecordData R;
+				if (!ReadRecord(Cobj, R)) continue;
+				if (!Bench.IsNull() && R.GetFormKey(Tag("BNAM")) != Bench) continue;
+				if (!Category.IsNull() && !AllForms(R, Tag("FNAM")).Contains(Category)) continue;
+				Out.Add(Cobj);
+			}
+		}
+		C.Result = Forms(TEXT("ConstructibleObject"), Out);
+	});
+
+	// Actors.
+	auto Loaded = [this](bool bDead)
+	{
+		TArray<FFormKey> Out;
+		FPlacement P;
+		if (FindActorsNear && LocateReference(PlayerReference(), P)) Out = FindActorsNear(P.Position, 1.0e7f, bDead);
+		return Out;
+	};
+	auto Distance = [this](const FFormKey& A, const FFormKey& B)
+	{
+		FPlacement Pa, Pb;
+		return LocateReference(A, Pa) && LocateReference(B, Pb) ? FVector3f::Dist(Pa.Position, Pb.Position) : TNumericLimits<float>::Max();
+	};
+	auto Closest = [this, Distance](const FFormKey& From, const TArray<FFormKey>& Among, TFunctionRef<bool(const FFormKey&)> Accept)
+	{
+		FFormKey Best;
+		float BestD = TNumericLimits<float>::Max();
+		for (const FFormKey& R : Among)
+		{
+			if (R == From || !Accept(R)) continue;
+			const float D = Distance(From, R);
+			if (D < BestD) { BestD = D; Best = R; }
+		}
+		return Best;
+	};
+	V.RegisterNative(Lh, TEXT("GetClosestActorFromRef"), [this, Bo, Loaded, Closest](FNativeCall& C)
+	{
+		const bool bNoPlayer = Bo(C, 1), bDead = Bo(C, 2);
+		C.Result = FormValue(Closest(ArgForm(C, 0), Loaded(bDead), [&](const FFormKey& R) { return !(bNoPlayer && R == PlayerReference()); }), TEXT("Actor"));
+	});
+	V.RegisterNative(Lh, TEXT("GetClosestActorWithKeyword"), [this, Bo, Loaded, Closest](FNativeCall& C)
+	{
+		const FFormKey Kw = ArgForm(C, 1);
+		const bool bNoPlayer = Bo(C, 2), bDead = Bo(C, 3);
+		C.Result = FormValue(Closest(ArgForm(C, 0), Loaded(bDead), [&](const FFormKey& R) { return !(bNoPlayer && R == PlayerReference()) && ReferenceHasKeyword(R, Kw); }), TEXT("Actor"));
+	});
+	V.RegisterNative(Lh, TEXT("GetActorsByVerticalDistance"), [this, Int, Bo, Forms](FNativeCall& C)
+	{
+		FPlacement At;
+		TArray<FFormKey> Out;
+		if (FindActorsNear && LocateReference(ArgForm(C, 0), At))
+		{
+			for (const FFormKey& R : FindActorsNear(At.Position, float(Int(C, 3)), Bo(C, 4)))
+			{
+				FPlacement P;
+				if (R == ArgForm(C, 0) || !LocateReference(R, P)) continue;
+				const float Dz = P.Position.Z - At.Position.Z;
+				if (Dz <= Int(C, 1) && -Dz <= Int(C, 2)) Out.Add(R);
+			}
+		}
+		C.Result = Forms(TEXT("Actor"), Out);
+	});
+	V.RegisterNative(Lh, TEXT("GetHighActorsByRace"), [this, Bo, Loaded, Forms](FNativeCall& C)
+	{
+		TArray<FFormKey> Out;
+		FRecordData R;
+		for (const FFormKey& A : Loaded(Bo(C, 1))) if (ReadRecord(ReferenceBase(A), R) && R.GetFormKey(Tag("RNAM")) == ArgForm(C, 0)) Out.Add(A);
+		C.Result = Forms(TEXT("Actor"), Out);
+	});
+	V.RegisterNative(Lh, TEXT("GetHighActorsInCombat"), [this, Loaded, Forms](FNativeCall& C)
+	{
+		TArray<FFormKey> Out;
+		for (const FFormKey& A : Loaded(false)) if (CombatStateOf && CombatStateOf(A, nullptr) != 0) Out.Add(A);
+		C.Result = Forms(TEXT("Actor"), Out);
+	});
+	V.RegisterNative(Lh, TEXT("GetHighDeadActors"), [this, Bo, Loaded, Forms](FNativeCall& C)
+	{
+		TArray<FFormKey> Out;
+		const bool bNotEssential = Bo(C, 0);
+		for (const FFormKey& A : Loaded(true))
+		{
+			if (!IsActorDead(A)) continue;
+			FRecordData R;
+			uint32 Acbs = 0;
+			if (bNotEssential && ReadRecord(ReferenceBase(A), R) && R.Read(Tag("ACBS"), 0, Acbs) && (Acbs & 0x2)) continue;
+			Out.Add(A);
+		}
+		C.Result = Forms(TEXT("Actor"), Out);
+	});
+	V.RegisterNative(Lh, TEXT("GetNumActorsInHigh"), [Loaded](FNativeCall& C) { C.Result = SV::MakeInt(Loaded(true).Num()); });
+	V.RegisterNative(Lh, TEXT("GetFollowerCount"), [this](FNativeCall& C) { int32 N = 0; for (const FFormKey& T : State->Teammates) N += !IsActorDead(T); C.Result = SV::MakeInt(N); });
+	V.RegisterNative(Lh, TEXT("IsFollowing"), [this](FNativeCall& C) { C.Result = SV::MakeBool(State->Teammates.Contains(ArgForm(C, 0))); });
+	V.RegisterNative(Lh, TEXT("IsFollowingActor"), [this](FNativeCall& C) { C.Result = SV::MakeBool(ArgForm(C, 1) == PlayerReference() && State->Teammates.Contains(ArgForm(C, 0))); });
+	V.RegisterNative(Lh, TEXT("GetRunningPackage"), [this](FNativeCall& C) { C.Result = FormValue(ActorForm ? ActorForm(ArgForm(C, 0), TEXT("CurrentPackage")) : FFormKey(), TEXT("Package")); });
+	V.RegisterNative(Lh, TEXT("GetActorFactionsFromList"), [this, InFaction, FormsIn, Forms](FNativeCall& C)
+	{
+		TArray<FFormKey> Out;
+		for (const FFormKey& F : FormsIn(C, 1)) if (!F.IsNull() && InFaction(ArgForm(C, 0), F)) Out.AddUnique(F);
+		C.Result = Forms(TEXT("Faction"), Out);
+	});
+	V.RegisterNative(Lh, TEXT("HasFactionFromList"), [this, InFaction, FormsIn](FNativeCall& C)
+	{
+		bool bAny = false;
+		for (const FFormKey& F : FormsIn(C, 1)) bAny |= !F.IsNull() && InFaction(ArgForm(C, 0), F);
+		C.Result = SV::MakeBool(bAny);
+	});
+	V.RegisterNative(Lh, TEXT("IsInGodMode"), [](FNativeCall& C) { const IConsoleVariable* G = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Combat.God")); C.Result = SV::MakeBool(G && G->GetBool()); });
+	V.RegisterNative(Lh, TEXT("IsImmortal"), [](FNativeCall& C) { const IConsoleVariable* G = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Combat.God")); C.Result = SV::MakeBool(G && G->GetBool()); });
+	V.RegisterNative(Lh, TEXT("GetPlayerHeading"), [this](FNativeCall& C) { FVector3f A = FVector3f::ZeroVector; if (ActorVector) ActorVector(PlayerReference(), TEXT("Angle"), A); C.Result = SV::MakeFloat(A.Z); });
+	V.RegisterNative(Lh, TEXT("IsInKillMove"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
+	// Weapons held: the equipped weapon's ammo (DNAM 0), magazine (DNAM 52), keywords; ammo carried in magazines' worth.
+	auto Held = [this](const FFormKey& Actor) { return ActorForm ? ActorForm(Actor, TEXT("EquippedWeapon")) : FFormKey(); };
+	V.RegisterNative(Lh, TEXT("GetWeaponAmmoType"), [this, Held, RecordForm](FNativeCall& C) { C.Result = FormValue(RecordForm(Held(ArgForm(C, 0)), Tag("DNAM"), 0), TEXT("Ammo")); });
+	auto Capacity = [this, Held](const FFormKey& Actor) { FRecordData R; uint16 N = 0; if (ReadRecord(Held(Actor), R)) R.Read(Tag("DNAM"), 52, N); return int32(N); };
+	V.RegisterNative(Lh, TEXT("GetWeaponAmmoCapacity"), [Capacity, this](FNativeCall& C) { C.Result = SV::MakeInt(Capacity(ArgForm(C, 0))); });
+	V.RegisterNative(Lh, TEXT("GetWeaponMagCount"), [this, Held, Capacity, Bo, RecordForm](FNativeCall& C)
+	{
+		const FFormKey Actor = ArgForm(C, 0), Ammo = RecordForm(Held(Actor), Tag("DNAM"), 0);
+		const int32 Cap = Capacity(Actor), Carried = !Ammo.IsNull() && CountCharacterItem ? CountCharacterItem(Actor, Ammo) : 0;
+		C.Result = SV::MakeInt(Cap <= 0 ? 0 : Bo(C, 1) ? Carried / Cap : (Carried + Cap - 1) / Cap);
+	});
+	V.RegisterNative(Lh, TEXT("IsKeywordOnWeapon"), [this, Held](FNativeCall& C)
+	{
+		FRecordData R;
+		C.Result = SV::MakeBool(ReadRecord(Held(ArgForm(C, 0)), R) && AllForms(R, Tag("KWDA")).Contains(ArgForm(C, 1)));
+	});
+	V.RegisterNative(Lh, TEXT("GetWeightInContainer"), [this](FNativeCall& C)
+	{
+		FVector3f W = FVector3f::ZeroVector;
+		if (ActorVector && ActorVector(ArgForm(C, 0), TEXT("CarriedWeight"), W)) { C.Result = SV::MakeFloat(W.X); return; }
+		float Sum = 0.f;
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		if (Data) for (const TPair<FFormKey, int32>& Item : ReferenceContents(ArgForm(C, 0)))
+		{
+			FItemRecordInfo Info;
+			if (CEWorld::ReadItem(*Data, Item.Key, Info)) Sum += Info.Weight * Item.Value;
+		}
+		C.Result = SV::MakeFloat(Sum);
+	});
+	V.RegisterNative(Lh, TEXT("AddItem32"), [this, Int](FNativeCall& C)
+	{
+		const FFormKey Ref = ArgForm(C, 0), Item = ArgForm(C, 1);
+		const int32 N = Int(C, 2);
+		if (Ref.IsNull() || Item.IsNull() || N <= 0) return;
+		if (!ChangeCharacterInventory || !ChangeCharacterInventory(Ref, Item, N)) ChangeReferenceItem(Ref, Item, N);
+	});
+	// DrinkPotion(actor, potion): taken as if from the inventory (used up if carried, its effects on them).
+	V.RegisterNative(Lh, TEXT("DrinkPotion"), [this](FNativeCall& C)
+	{
+		const FFormKey Actor = ArgForm(C, 0), Potion = ArgForm(C, 1);
+		if (Actor.IsNull() || Potion.IsNull()) return;
+		if (CountCharacterItem && CountCharacterItem(Actor, Potion) > 0 && EquipCharacterItem && EquipCharacterItem(Actor, Potion, true)) return;
+		CastSpell(Potion, Actor, Actor);
+	});
+	// Magic on an actor: its active effects (by effect, or by the spell, potion or enchantment that gave them).
+	auto EffectsOn = [this](const FFormKey& Actor, const FFormKey& From)
+	{
+		TArray<const FActiveEffect*> Out;
+		for (const FActiveEffect& E : ActiveEffects) if (E.Target == Actor && (From.IsNull() || E.Effect == From || E.Spell == From)) Out.Add(&E);
+		return Out;
+	};
+	V.RegisterNative(Lh, TEXT("GetActiveEffects"), [this, EffectsOn, Forms](FNativeCall& C)
+	{
+		TArray<FFormKey> Out;
+		for (const FActiveEffect* E : EffectsOn(ArgForm(C, 0), FFormKey())) Out.AddUnique(E->Effect);
+		C.Result = Forms(TEXT("MagicEffect"), Out);
+	});
+	V.RegisterNative(Lh, TEXT("HasActiveMagicEffect"), [this, EffectsOn](FNativeCall& C) { C.Result = SV::MakeBool(!ArgForm(C, 1).IsNull() && !EffectsOn(ArgForm(C, 0), ArgForm(C, 1)).IsEmpty()); });
+	// (Several of the same: the strongest; the longest.)
+	V.RegisterNative(Lh, TEXT("GetMagnitude"), [this, EffectsOn](FNativeCall& C) { float M = 0.f; for (const FActiveEffect* E : EffectsOn(ArgForm(C, 0), ArgForm(C, 1))) M = FMath::Max(M, E->Magnitude); C.Result = SV::MakeFloat(M); });
+	V.RegisterNative(Lh, TEXT("GetDuration"), [this, EffectsOn](FNativeCall& C) { float D = 0.f; for (const FActiveEffect* E : EffectsOn(ArgForm(C, 0), ArgForm(C, 1))) D = FMath::Max(D, E->Duration); C.Result = SV::MakeFloat(D); });
+	V.RegisterNative(Lh, TEXT("GetElapsedTime"), [this, EffectsOn](FNativeCall& C) { float T = 0.f; for (const FActiveEffect* E : EffectsOn(ArgForm(C, 0), ArgForm(C, 1))) T = FMath::Max(T, E->Elapsed); C.Result = SV::MakeFloat(T); });
+	// References: those with any of the whitelist (when there is one) and none of the blacklist; the closest with a keyword.
+	V.RegisterNative(Lh, TEXT("FilterRefArrayByKeywords"), [this, Arr, FormsIn](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = TEXT("ObjectReference");
+		const TArray<FFormKey> White = FormsIn(C, 1), Black = FormsIn(C, 2);
+		if (const TSharedPtr<CEScript::FScriptArray> In = Arr(C, 0))
+		{
+			for (const SV& V : In->Items)
+			{
+				const FFormKey R = FormOf(V.Object);
+				bool bIn = White.IsEmpty();
+				for (const FFormKey& K : White) bIn |= ReferenceHasKeyword(R, K);
+				for (const FFormKey& K : Black) bIn &= !ReferenceHasKeyword(R, K);
+				if (bIn) A->Items.Add(V);
+			}
+		}
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Lh, TEXT("FindClosestReferenceWithKeyword"), [this, FormsIn, Closest](FNativeCall& C)
+	{
+		const FFormKey Kw = ArgForm(C, 2);
+		C.Result = FormValue(Closest(ArgForm(C, 0), FormsIn(C, 1), [&](const FFormKey& R) { return Kw.IsNull() || ReferenceHasKeyword(R, Kw); }), TEXT("ObjectReference"));
+	});
+	// Menus redraw from what they hold each time here: nothing to update.
+	V.RegisterNative(Lh, TEXT("UpdateBarterMenu"), Nothing);
+	V.RegisterNative(Lh, TEXT("UpdateContainerMenu"), Nothing);
+
+	// ================================================================ LevelUpMenuEx (PRKF.dll) and Pipboy Tabs (PipboyTabs.dll)
+	if (const TSharedPtr<const FCEGameData> Data = GameData(); Data && Data->HasF4sePlugin(TEXT("PRKF.dll")))
+	{
+		// Tag skills (a skill actor value marked for its bonus): kept, asked. Its traits menu is its own SWF's: not shown.
+		const FName Prkf(TEXT("PRKF:PRKF"));
+		V.RegisterNative(Prkf, TEXT("AddTagSkillAV"), [this, Flag](FNativeCall& C) { if (!ArgForm(C, 0).IsNull()) Flag(TEXT("PRKF TagSkill")).Add(ArgForm(C, 0)); });
+		V.RegisterNative(Prkf, TEXT("RemoveTagSkillAV"), [this, Flag](FNativeCall& C) { Flag(TEXT("PRKF TagSkill")).Remove(ArgForm(C, 0)); });
+		V.RegisterNative(Prkf, TEXT("IsTagSkillAV"), [this, Flag](FNativeCall& C) { C.Result = SV::MakeBool(Flag(TEXT("PRKF TagSkill")).Contains(ArgForm(C, 0))); });
+		V.RegisterNative(Prkf, TEXT("OpenTraitsMenuFL"), [this](FNativeCall& C) { UE_LOG(LogCEWorld, Log, TEXT("PRKF: traits menu (%s) asked for; not shown here"), *ArgForm(C, 0).ToString()); });
+		V.RegisterNative(Prkf, TEXT("OpenTagSkillsMenu"), [](FNativeCall&) { UE_LOG(LogCEWorld, Log, TEXT("PRKF: tag skills menu asked for; not shown here")); });
+	}
+	if (const TSharedPtr<const FCEGameData> Data = GameData(); Data && Data->HasF4sePlugin(TEXT("PipboyTabs.dll")))
+	{
+		// Notes (messages) marked read in its notes tabs.
+		const FName Pbt(TEXT("PBT:PBT"));
+		V.RegisterNative(Pbt, TEXT("AddReadedNoteMESG"), [this, Flag](FNativeCall& C) { if (!ArgForm(C, 0).IsNull()) Flag(TEXT("PBT ReadNote")).Add(ArgForm(C, 0)); });
+		V.RegisterNative(Pbt, TEXT("RemoveReadedNoteMESG"), [this, Flag](FNativeCall& C) { Flag(TEXT("PBT ReadNote")).Remove(ArgForm(C, 0)); });
+		V.RegisterNative(Pbt, TEXT("IsReadedNoteMESG"), [this, Flag](FNativeCall& C) { C.Result = SV::MakeBool(Flag(TEXT("PBT ReadNote")).Contains(ArgForm(C, 0))); });
+	}
+	// A script declaring its own event handler native (MUTATION's TQuest.OnGameLoad): the game has nothing to run either.
+	V.RegisterNative(TEXT("MUTA:Types:TQuest"), TEXT("OnGameLoad"), Nothing);
 }

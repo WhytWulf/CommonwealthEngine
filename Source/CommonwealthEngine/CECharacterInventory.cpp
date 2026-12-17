@@ -121,11 +121,17 @@ bool ACECharacter::EquipItem(const FFormKey& Item, FString* OutError)
 	if (!Info.IsEquippable()) return Fail(FString::Printf(TEXT("%s can't be equipped"), *Item.ToString()));
 	if (Info.Kind == EItemKind::Weapon)
 	{
+		const FFormKey Was = EquippedWeapon.ToKey();
 		EquippedWeapon = FCEFormRef(Item);
 		bWeaponDrawn = true;
 		bWeaponDirty = true;
 		++InventoryRevision;
 		if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Info.EquipSound.IsNull()) State->PlaySoundForAll(Info.EquipSound, nullptr, this);
+		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+		{
+			if (!Was.IsNull() && Was != Item) Scripts->EquipHeldReference(GetScriptReference(), Was, false);
+			if (Was != Item) Scripts->EquipHeldReference(GetScriptReference(), Item, true);
+		}
 		return true;
 	}
 	if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Info.PickUpSound.IsNull()) State->PlaySoundForAll(Info.PickUpSound, nullptr, this);
@@ -139,7 +145,14 @@ bool ACECharacter::EquipItem(const FFormKey& Item, FString* OutError)
 		Slots.Add(Worn, S);
 		return S;
 	});
+	// Scripts hear what went on and what came off to make room (OnItemEquipped / OnItemUnequipped, the item's own).
+	const TArray<FCEFormRef> WasWorn = Appearance.Worn;
 	SetAppearance(Next);
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+	{
+		for (const FCEFormRef& Off : WasWorn) if (!Next.Worn.Contains(Off)) Scripts->EquipHeldReference(GetScriptReference(), Off.ToKey(), false);
+		if (!WasWorn.Contains(FCEFormRef(Item)) && Next.Worn.Contains(FCEFormRef(Item))) Scripts->EquipHeldReference(GetScriptReference(), Item, true);
+	}
 	return true;
 }
 
@@ -151,6 +164,7 @@ void ACECharacter::UnequipItem(const FFormKey& Item)
 		if (!IsNpc()) SetPipboyHidden(true);
 		return;
 	}
+	bool bOff = false;
 	if (EquippedWeapon.ToKey() == Item)
 	{
 		const TSharedPtr<const FCEGameData> Data = GameDataOf(*this);
@@ -164,13 +178,16 @@ void ACECharacter::UnequipItem(const FFormKey& Item)
 		bWeaponDrawn = false;
 		bWeaponDirty = true;
 		++InventoryRevision;
+		bOff = true;
 	}
 	if (Appearance.Worn.Contains(FCEFormRef(Item)))
 	{
 		FCEAppearance Next = Appearance;
 		Next.Worn.Remove(FCEFormRef(Item));
 		SetAppearance(Next);
+		bOff = true;
 	}
+	if (UCEScriptSubsystem* Scripts = bOff ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->EquipHeldReference(GetScriptReference(), Item, false);
 }
 
 void ACECharacter::SetWeaponDrawn(bool bDrawn)
@@ -199,8 +216,7 @@ void ACECharacter::ServerEquipItem_Implementation(FCEFormRef Item, bool bEquip)
 	{
 		UnequipItem(Item.ToKey());
 	}
-	// Something carried as itself (a reference a script put in the pack): its scripts hear it.
-	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->EquipHeldReference(GetScriptReference(), Item.ToKey(), bEquip);
+	// (Scripts hear it from EquipItem / UnequipItem.)
 }
 
 void ACECharacter::ServerSetWeaponDrawn_Implementation(bool bDrawn)

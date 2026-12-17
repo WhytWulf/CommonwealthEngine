@@ -478,6 +478,8 @@ void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& 
 	LastActivatedBy.Add(Reference, { ActivatedBy, Clock });
 	// Its scripts, its aliases' scripts and remote listeners.
 	SendRefEvent(Reference, TEXT("OnActivate"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(ActivatedBy), TEXT("ObjectReference"))) });
+	// Garden of Eden's OnActivateGlobal(akActivatedRef, akActionRef), for scripts registered for anyone's or this one's.
+	SendGoEEvent(TEXT("ActivateGlobal"), TEXT("OnActivateGlobal"), { FormValue(Reference, TEXT("ObjectReference")), FormValue(ActivatedBy, TEXT("ObjectReference")) }, ActivatedBy);
 	// Activate parents: what this one works activates too (bounded: data can make loops).
 	if (const TArray<FFormKey>* Children = ActivateChildren.Find(Reference); Children && ActivationDepth < 8)
 	{
@@ -1063,15 +1065,28 @@ FString UCEScriptSubsystem::DescribeMissingNatives() const
 	return Out;
 }
 
-void UCEScriptSubsystem::SendGoEEvent(FName Event, FName Handler, const TArray<CEScript::FScriptValue>& Args)
+void UCEScriptSubsystem::SendGoEEvent(FName Event, FName Handler, const TArray<CEScript::FScriptValue>& Args, const FFormKey& Subject)
 {
 	const TSet<FName>* Scripts = State ? State->GoEEventScripts.Find(Event) : nullptr;
 	if (!Scripts || Scripts->IsEmpty() || !EnsureVM()) return;
 	for (const FName& Script : TArray<FName>(Scripts->Array()))
 	{
+		// Registered for one actor or reference only (RefFlags "GoE <event> <script>": those it's for).
+		if (const TSet<FFormKey>* Only = State->RefFlags.Find(FName(*FString::Printf(TEXT("GoE %s %s"), *Event.ToString(), *Script.ToString())));
+			Only && !Only->IsEmpty() && !Only->Contains(Subject))
+		{
+			continue;
+		}
 		const CEScript::FScriptClass* Class = VM->GetClass(Script);
-		if (Class && Class->FindFunction(Handler, NAME_None)) VM->Call(nullptr, Handler, Args, Script);
+		if (!Class || !Class->FindFunction(Handler, NAME_None)) continue;
+		UE_LOG(LogCEWorld, Verbose, TEXT("Garden of Eden event %s: %s.%s"), *Event.ToString(), *Script.ToString(), *Handler.ToString());
+		VM->Call(nullptr, Handler, Args, Script);
 	}
+}
+
+void UCEScriptSubsystem::NotifyPerkPointsGained(int32 Points)
+{
+	SendGoEEvent(TEXT("PerkPointIncrease"), TEXT("OnPerkPointIncrease"), { CEScript::FScriptValue::MakeInt(Points) });
 }
 
 void UCEScriptSubsystem::NotifyPipboyLight(bool bOn)

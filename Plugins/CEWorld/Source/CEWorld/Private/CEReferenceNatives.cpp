@@ -1044,6 +1044,11 @@ void UCEScriptSubsystem::EquipHeldReference(const FFormKey& Holder, const FFormK
 		State->InContainer.Add(Held, Holder);
 		UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s's %s carried as itself (%s) for its scripts"), *Holder.ToString(), *Base.ToString(), *Held.ToString());
 	}
-	if (Held.IsNull()) return;
-	SendRefEvent(Held, bEquip ? FName(TEXT("OnEquipped")) : FName(TEXT("OnUnequipped")), { FormValue(Holder, TEXT("Actor")) });
+	if (!Held.IsNull()) SendRefEvent(Held, bEquip ? FName(TEXT("OnEquipped")) : FName(TEXT("OnUnequipped")), { FormValue(Holder, TEXT("Actor")) });
+	// The holder's scripts and aliases: OnItemEquipped / OnItemUnequipped(akBaseObject, akReference).
+	if (!EnsureVM()) return;
+	SendRefEvent(Holder, bEquip ? FName(TEXT("OnItemEquipped")) : FName(TEXT("OnItemUnequipped")),
+		{ FormValue(Base, TEXT("Form")), Held.IsNull() ? FScriptValue() : FormValue(Held, TEXT("ObjectReference")) });
+	// Garden of Eden's OnEquipUnequip(akSender) to the scripts registered for it (for this actor or anyone).
+	SendGoEEvent(TEXT("EquipUnequip"), TEXT("OnEquipUnequip"), { FormValue(Holder, TEXT("Actor")) }, Holder);
 }

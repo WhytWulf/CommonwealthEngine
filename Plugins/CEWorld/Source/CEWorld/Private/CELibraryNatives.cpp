@@ -8,6 +8,7 @@
 //   simple questions). Lighthouse's version says "not installed" (None) until the engine does enough of it for mods
 //   that need it, so mods take the fallbacks they have for that case.
 #include "CEScriptState.h"
+#include "Algo/Reverse.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorldLog.h"
@@ -271,6 +272,311 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 		Sorted->Items.StableSort([bDescending](const SV& A, const SV& B) { const int32 R = CompareVars(A, B); return bDescending ? R > 0 : R < 0; });
 		C.Result = SV::MakeArray(Sorted);
 	});
+	// Arrays as the library's Var[] functions take them: new arrays (the input's element type), values compared as above.
+	auto Same = [](const SV& A, const SV& B) { return CompareVars(A, B) == 0; };
+	auto NewLike = [](const TSharedPtr<CEScript::FScriptArray>& From)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = From ? From->ElementType : FName(TEXT("Var"));
+		return A;
+	};
+	auto Items = [ArrayArg](const FNativeCall& C, int32 i) { const TSharedPtr<CEScript::FScriptArray> A = ArrayArg(C, i); return A ? A->Items : TArray<SV>(); };
+	auto Arg = [](const FNativeCall& C, int32 i) { return C.Args.IsValidIndex(i) ? C.Args[i] : SV(); };
+	auto Has = [Same](const TArray<SV>& In, const SV& V) { return In.ContainsByPredicate([&](const SV& X) { return Same(X, V); }); };
+	V.RegisterNative(Array, TEXT("Add"), [ArrayArg, NewLike, Items, Arg](FNativeCall& C) { auto A = NewLike(ArrayArg(C, 0)); A->Items = Items(C, 0); A->Items.Add(Arg(C, 1)); C.Result = SV::MakeArray(A); });
+	V.RegisterNative(Array, TEXT("AddRange"), [ArrayArg, NewLike, Items](FNativeCall& C) { auto A = NewLike(ArrayArg(C, 0)); A->Items = Items(C, 0); A->Items.Append(Items(C, 1)); C.Result = SV::MakeArray(A); });
+	V.RegisterNative(Array, TEXT("Insert"), [ArrayArg, NewLike, Items, Arg, Int](FNativeCall& C)
+	{
+		auto A = NewLike(ArrayArg(C, 0));
+		A->Items = Items(C, 0);
+		A->Items.Insert(Arg(C, 2), FMath::Clamp(Int(C, 1, 0), 0, A->Items.Num()));
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Array, TEXT("InsertRange"), [ArrayArg, NewLike, Items, Int](FNativeCall& C)
+	{
+		auto A = NewLike(ArrayArg(C, 0));
+		A->Items = Items(C, 0);
+		A->Items.Insert(Items(C, 2), FMath::Clamp(Int(C, 1, 0), 0, A->Items.Num()));
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Array, TEXT("Remove"), [ArrayArg, NewLike, Items, Arg, Same](FNativeCall& C)
+	{
+		auto A = NewLike(ArrayArg(C, 0));
+		A->Items = Items(C, 0);
+		const int32 At = A->Items.IndexOfByPredicate([&](const SV& X) { return Same(X, Arg(C, 1)); });
+		if (At != INDEX_NONE) A->Items.RemoveAt(At);
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Array, TEXT("RemoveAll"), [ArrayArg, NewLike, Items, Arg, Same](FNativeCall& C)
+	{
+		auto A = NewLike(ArrayArg(C, 0));
+		for (const SV& X : Items(C, 0)) if (!Same(X, Arg(C, 1))) A->Items.Add(X);
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Array, TEXT("Contains"), [Items, Arg, Has](FNativeCall& C) { C.Result = SV::MakeBool(Has(Items(C, 0), Arg(C, 1))); });
+	// All / Any(array, values): the array holds every one / one of them.
+	V.RegisterNative(Array, TEXT("All"), [Items, Has](FNativeCall& C) { const TArray<SV> In = Items(C, 0); bool b = true; for (const SV& V : Items(C, 1)) b &= Has(In, V); C.Result = SV::MakeBool(b); });
+	V.RegisterNative(Array, TEXT("Any"), [Items, Has](FNativeCall& C) { const TArray<SV> In = Items(C, 0); bool b = false; for (const SV& V : Items(C, 1)) b |= Has(In, V); C.Result = SV::MakeBool(b); });
+	V.RegisterNative(Array, TEXT("StartsWith"), [Items, Arg, Same](FNativeCall& C) { const TArray<SV> In = Items(C, 0); C.Result = SV::MakeBool(In.Num() && Same(In[0], Arg(C, 1))); });
+	V.RegisterNative(Array, TEXT("EndsWith"), [Items, Arg, Same](FNativeCall& C) { const TArray<SV> In = Items(C, 0); C.Result = SV::MakeBool(In.Num() && Same(In.Last(), Arg(C, 1))); });
+	// IndexOf / LastIndexOf(array, value, start, count): within count items from start (count < 1: to the end), -1 if not there.
+	auto Search = [Items, Arg, Same, Int](bool bLast)
+	{
+		return [Items, Arg, Same, Int, bLast](FNativeCall& C)
+		{
+			const TArray<SV> In = Items(C, 0);
+			const int32 N = In.Num();
+			int32 Found = -1;
+			if (bLast)
+			{
+				const int32 Start = C.Args.IsValidIndex(2) && Int(C, 2, -1) >= 0 ? FMath::Min(Int(C, 2, -1), N - 1) : N - 1;
+				const int32 Count = Int(C, 3, 0) > 0 ? Int(C, 3, 0) : Start + 1;
+				for (int32 i = Start; i >= 0 && i > Start - Count && Found < 0; --i) if (Same(In[i], Arg(C, 1))) Found = i;
+			}
+			else
+			{
+				const int32 Start = FMath::Max(0, Int(C, 2, 0));
+				const int32 End = Int(C, 3, 0) > 0 ? FMath::Min(N, Start + Int(C, 3, 0)) : N;
+				for (int32 i = Start; i < End && Found < 0; ++i) if (Same(In[i], Arg(C, 1))) Found = i;
+			}
+			C.Result = SV::MakeInt(Found);
+		};
+	};
+	V.RegisterNative(Array, TEXT("IndexOf"), Search(false));
+	V.RegisterNative(Array, TEXT("LastIndexOf"), Search(true));
+	V.RegisterNative(Array, TEXT("Reverse"), [ArrayArg, NewLike, Items](FNativeCall& C) { auto A = NewLike(ArrayArg(C, 0)); A->Items = Items(C, 0); Algo::Reverse(A->Items); C.Result = SV::MakeArray(A); });
+	V.RegisterNative(Array, TEXT("Skip"), [ArrayArg, NewLike, Items, Int](FNativeCall& C)
+	{
+		auto A = NewLike(ArrayArg(C, 0));
+		const TArray<SV> In = Items(C, 0);
+		for (int32 i = FMath::Max(0, Int(C, 1, 0)); i < In.Num(); ++i) A->Items.Add(In[i]);
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Array, TEXT("Take"), [ArrayArg, NewLike, Items, Int](FNativeCall& C)
+	{
+		auto A = NewLike(ArrayArg(C, 0));
+		const TArray<SV> In = Items(C, 0);
+		for (int32 i = 0; i < FMath::Min(In.Num(), Int(C, 1, 0)); ++i) A->Items.Add(In[i]);
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Array, TEXT("Distinct"), [ArrayArg, NewLike, Items, Has](FNativeCall& C) { auto A = NewLike(ArrayArg(C, 0)); for (const SV& X : Items(C, 0)) if (!Has(A->Items, X)) A->Items.Add(X); C.Result = SV::MakeArray(A); });
+	V.RegisterNative(Array, TEXT("Union"), [ArrayArg, NewLike, Items, Has](FNativeCall& C)
+	{
+		auto A = NewLike(ArrayArg(C, 0));
+		for (const int32 k : { 0, 1 }) for (const SV& X : Items(C, k)) if (!Has(A->Items, X)) A->Items.Add(X);
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Array, TEXT("Intersect"), [ArrayArg, NewLike, Items, Has](FNativeCall& C)
+	{
+		auto A = NewLike(ArrayArg(C, 0));
+		const TArray<SV> Other = Items(C, 1);
+		for (const SV& X : Items(C, 0)) if (Has(Other, X) && !Has(A->Items, X)) A->Items.Add(X);
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Array, TEXT("Except"), [ArrayArg, NewLike, Items, Has](FNativeCall& C)
+	{
+		auto A = NewLike(ArrayArg(C, 0));
+		const TArray<SV> Other = Items(C, 1);
+		for (const SV& X : Items(C, 0)) if (!Has(Other, X) && !Has(A->Items, X)) A->Items.Add(X);
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Array, TEXT("DeepCopy"), [ArrayArg](FNativeCall& C)
+	{
+		const TSharedPtr<CEScript::FScriptArray> From = ArrayArg(C, 0);
+		if (!From) return;
+		TFunction<SV(const SV&)> Copy = [&Copy](const SV& V) -> SV
+		{
+			if (V.Type != EType::Array || !V.Array) return V;
+			TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+			A->ElementType = V.Array->ElementType;
+			for (const SV& X : V.Array->Items) A->Items.Add(Copy(X));
+			return SV::MakeArray(A);
+		};
+		C.Result = Copy(C.Args[0]);
+	});
+	V.RegisterNative(Array, TEXT("RepeatVar"), [Int, Arg](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = TEXT("Var");
+		A->Items.Init(Arg(C, 1), FMath::Clamp(Int(C, 0, 0), 0, 128));
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Array, TEXT("Range"), [Int](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = TEXT("Int");
+		for (int32 i = 0; i < FMath::Clamp(Int(C, 1, 0), 0, 128); ++i) A->Items.Add(SV::MakeInt(Int(C, 0, 0) + i * Int(C, 2, 1)));
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Array, TEXT("RangeFloat"), [Int, Float](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = TEXT("Float");
+		for (int32 i = 0; i < FMath::Clamp(Int(C, 1, 0), 0, 128); ++i) A->Items.Add(SV::MakeFloat(Float(C, 0, 0.f) + i * Float(C, 2, 1.f)));
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Array, TEXT("Sum"), [Items](FNativeCall& C) { int32 S = 0; for (const SV& X : Items(C, 0)) S += X.AsInt(); C.Result = SV::MakeInt(S); });
+	V.RegisterNative(Array, TEXT("SumFloat"), [Items](FNativeCall& C) { float S = 0.f; for (const SV& X : Items(C, 0)) S += X.AsFloat(); C.Result = SV::MakeFloat(S); });
+	V.RegisterNative(Array, TEXT("Average"), [Items](FNativeCall& C) { const TArray<SV> In = Items(C, 0); int64 S = 0; for (const SV& X : In) S += X.AsInt(); C.Result = SV::MakeInt(In.Num() ? int32(S / In.Num()) : 0); });
+	V.RegisterNative(Array, TEXT("AverageFloat"), [Items](FNativeCall& C) { const TArray<SV> In = Items(C, 0); float S = 0.f; for (const SV& X : In) S += X.AsFloat(); C.Result = SV::MakeFloat(In.Num() ? S / In.Num() : 0.f); });
+	V.RegisterNative(Array, TEXT("Max"), [Items](FNativeCall& C) { SV Best; for (const SV& X : Items(C, 0)) if (Best.IsNone() || CompareVars(X, Best) > 0) Best = X; C.Result = Best; });
+	V.RegisterNative(Array, TEXT("Min"), [Items](FNativeCall& C) { SV Best; for (const SV& X : Items(C, 0)) if (Best.IsNone() || CompareVars(X, Best) < 0) Best = X; C.Result = Best; });
+	// Seeded randomness (the same seed, the same answers; not the library's own sequence).
+	V.RegisterNative(Math, TEXT("SeededInt"), [Int](FNativeCall& C) { FRandomStream R(Int(C, 2, 0)); const int32 Lo = Int(C, 0, 0), Hi = Int(C, 1, 0); C.Result = SV::MakeInt(R.RandRange(FMath::Min(Lo, Hi), FMath::Max(Lo, Hi))); });
+	V.RegisterNative(Math, TEXT("SeededFloat"), [Int, Float](FNativeCall& C) { FRandomStream R(Int(C, 2, 0)); const float Lo = Float(C, 0, 0.f), Hi = Float(C, 1, 1.f); C.Result = SV::MakeFloat(Lo + R.GetFraction() * (Hi - Lo)); });
+	V.RegisterNative(Math, TEXT("SeededBool"), [Int](FNativeCall& C) { FRandomStream R(Int(C, 0, 0)); C.Result = SV::MakeBool(R.GetFraction() < 0.5f); });
+	V.RegisterNative(Math, TEXT("SeededShuffle"), [ArrayArg, NewLike, Items, Int](FNativeCall& C)
+	{
+		auto A = NewLike(ArrayArg(C, 0));
+		A->Items = Items(C, 0);
+		FRandomStream R(Int(C, 1, 0));
+		for (int32 i = A->Items.Num() - 1; i > 0; --i) A->Items.Swap(i, R.RandRange(0, i));
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Operator, TEXT("IsNone"), [](FNativeCall& C)
+	{
+		const SV& V = C.Args.Num() ? C.Args[0] : SV();
+		C.Result = SV::MakeBool(V.IsNone() || (V.Type == EType::Object && !V.Object) || (V.Type == EType::Array && !V.Array));
+	});
+	// Numbers to text: a format of "" or D<width> (decimal), X / x<width> (hex), B<width> (binary).
+	auto NumberText = [](uint32 Bits, bool bSigned, const FString& Format)
+	{
+		const TCHAR Kind = Format.IsEmpty() ? TEXT('D') : Format[0];
+		const int32 Width = Format.Len() > 1 ? FCString::Atoi(*Format.Mid(1)) : 0;
+		FString S;
+		if (Kind == TEXT('X')) S = FString::Printf(TEXT("%X"), Bits);
+		else if (Kind == TEXT('x')) S = FString::Printf(TEXT("%x"), Bits);
+		else if (Kind == TEXT('B') || Kind == TEXT('b')) { uint32 N = Bits; do { S = ((N & 1) ? TEXT("1") : TEXT("0")) + S; N >>= 1; } while (N); }
+		else S = bSigned ? FString::Printf(TEXT("%d"), int32(Bits)) : FString::Printf(TEXT("%u"), Bits);
+		const bool bNeg = S.StartsWith(TEXT("-"));
+		if (bNeg) S.RightChopInline(1);
+		while (S.Len() < Width) S = TEXT("0") + S;
+		return bNeg ? TEXT("-") + S : S;
+	};
+	V.RegisterNative(Int32, TEXT("ToString"), [Int, Str, NumberText](FNativeCall& C) { C.Result = SV::MakeString(NumberText(uint32(Int(C, 0, 0)), true, Str(C, 1))); });
+	const FName UInt32(TEXT("System:UInt32"));
+	V.RegisterNative(UInt32, TEXT("ToString"), [Int, Str, NumberText](FNativeCall& C) { C.Result = SV::MakeString(NumberText(uint32(Int(C, 0, 0)), false, Str(C, 1))); });
+	V.RegisterNative(UInt32, TEXT("TryParse"), [Str, Int](FNativeCall& C)
+	{
+		FString Text = Str(C, 0).TrimStartAndEnd();
+		const int32 Base = Int(C, 1, 10);
+		if (Base == 16 && Text.StartsWith(TEXT("0x"), ESearchCase::IgnoreCase)) Text.RightChopInline(2);
+		TCHAR* End = nullptr;
+		const uint64 Value = Text.IsEmpty() || Text.StartsWith(TEXT("-")) ? 0 : FCString::Strtoui64(*Text, &End, Base == 0 ? 10 : Base);
+		C.Result = SV::MakeInt(Text.IsEmpty() || !End || *End != 0 || Value > MAX_uint32 ? Int(C, 2, 0) : int32(uint32(Value)));
+	});
+	V.RegisterNative(UInt32, TEXT("Min"), [](FNativeCall& C) { C.Result = SV::MakeInt(0); });
+	V.RegisterNative(UInt32, TEXT("Max"), [](FNativeCall& C) { C.Result = SV::MakeInt(int32(MAX_uint32)); });
+	// Strings: their length, split (count < 1: all of it; separator empty: by character), joined.
+	V.RegisterNative(Strings, TEXT("Size"), [Str](FNativeCall& C) { C.Result = SV::MakeInt(Str(C, 0).Len()); });
+	V.RegisterNative(Strings, TEXT("Split"), [Str, Int](FNativeCall& C)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = TEXT("String");
+		const FString S = Str(C, 0), Sep = Str(C, 1);
+		const int32 Max = Int(C, 2, 0);
+		TArray<FString> Parts;
+		if (Sep.IsEmpty()) for (const TCHAR Ch : S) Parts.Add(FString(1, &Ch));
+		else
+		{
+			int32 From = 0;
+			for (int32 At; (At = S.Find(Sep, ESearchCase::CaseSensitive, ESearchDir::FromStart, From)) != INDEX_NONE && (Max < 1 || Parts.Num() < Max - 1); From = At + Sep.Len())
+			{
+				Parts.Add(S.Mid(From, At - From));
+			}
+			Parts.Add(S.Mid(From));
+		}
+		for (const FString& P : Parts) if (A->Items.Num() < 128) A->Items.Add(SV::MakeString(P));
+		C.Result = SV::MakeArray(A);
+	});
+	V.RegisterNative(Strings, TEXT("Join"), [Items, Str](FNativeCall& C)
+	{
+		TArray<FString> Parts;
+		for (const SV& X : Items(C, 0)) Parts.Add(X.AsString());
+		C.Result = SV::MakeString(FString::Join(Parts, *Str(C, 1)));
+	});
+	// Console: the selected reference (a script's choice, else the crosshair's) and its history (kept, nothing shows it).
+	V.RegisterNative(Console, TEXT("SetSelectedRef"), [this](FNativeCall& C)
+	{
+		if (State) { if (ArgForm(C, 0).IsNull()) State->RefForms.FindOrAdd(TEXT("ConsoleSelected")).Remove(FFormKey()); else State->RefForms.FindOrAdd(TEXT("ConsoleSelected")).Add(FFormKey(), ArgForm(C, 0)); }
+	});
+	V.RegisterNative(Console, TEXT("SetHistory"), [this, Str](FNativeCall& C) { if (State) State->PluginValues.Add(TEXT("ConsoleHistory"), Str(C, 0)); });
+	// Form.HasFlag(form, flag): its record header's flags (all of the flag's bits).
+	const FName PclForm(TEXT("System:Form"));
+	V.RegisterNative(PclForm, TEXT("HasFlag"), [this, Int](FNativeCall& C)
+	{
+		FRecordData R;
+		const uint32 F = uint32(Int(C, 1, 0));
+		C.Result = SV::MakeBool(F != 0 && ReadRecord(ArgForm(C, 0), R) && (R.Flags & F) == F);
+	});
+	// ScriptObject.GetName(object): its script's name; Create(name, properties): a script object of its own (no form),
+	// its properties set from the pairs (Key, Value), kept while the game runs.
+	const FName PclScript(TEXT("System:ScriptObject"));
+	V.RegisterNative(PclScript, TEXT("GetName"), [](FNativeCall& C)
+	{
+		const SV& V = C.Args.Num() ? C.Args[0] : SV();
+		C.Result = SV::MakeString(V.Type == EType::Object && V.Object && V.Object->Class ? V.Object->Class->Name.ToString() : FString());
+	});
+	V.RegisterNative(PclScript, TEXT("Create"), [this, Str, ArrayArg](FNativeCall& C)
+	{
+		const FName Name(*Str(C, 0));
+		if (Name.IsNone() || !VM->GetClass(Name)) { C.Result = SV(); return; }
+		TSharedRef<CEScript::FScriptGameObject> Owner = MakeShared<CEScript::FScriptGameObject>();
+		Owner->NativeClass = TEXT("ScriptObject");
+		const TSharedPtr<FScriptInstance> Made = VM->Attach(Owner, Name);
+		if (!Made) { C.Result = SV(); return; }
+		FreeScriptObjects.Add(Owner);
+		if (const TSharedPtr<CEScript::FScriptArray> Pairs = ArrayArg(C, 1))
+		{
+			for (const SV& P : Pairs->Items)
+			{
+				const SV* Key = FScriptVM::StructMember(P, TEXT("Key"));
+				const SV* Value = FScriptVM::StructMember(P, TEXT("Value"));
+				if (Key && Value) VM->SetPropertyInitial(Made, FName(*Key->AsString()), *Value);
+			}
+		}
+		C.Result = SV::MakeObject(Made);
+	});
+	// IO.Directory: files and folders under Data (loose and in archives), by a * / ? pattern.
+	const FName PclDir(TEXT("System:IO:Directory"));
+	auto Listing = [this, Str, Bool](bool bFolders)
+	{
+		return [this, Str, Bool, bFolders](FNativeCall& C)
+		{
+			TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+			A->ElementType = TEXT("String");
+			const TSharedPtr<const FCEGameData> Data = GameData();
+			FString Root = Str(C, 0).Replace(TEXT("\\"), TEXT("/")).ToLower();
+			if (Root.StartsWith(TEXT("data/"))) Root.RightChopInline(5);
+			if (!Root.IsEmpty() && !Root.EndsWith(TEXT("/"))) Root += TEXT("/");
+			const FString Pattern = Str(C, 1).IsEmpty() ? FString(TEXT("*")) : Str(C, 1).ToLower();
+			const bool bDeep = Bool(C, 2, false);
+			TSet<FString> Seen;
+			if (Data)
+			{
+				for (const FString& Path : Data->GetVfs().FindPaths(Root, TEXT("")))
+				{
+					const FString Rest = Path.RightChop(Root.Len());
+					TArray<FString> Parts;
+					Rest.ParseIntoArray(Parts, TEXT("/"));
+					if (Parts.IsEmpty()) continue;
+					// Folders: each level below the root (only the first without recursion); files: the last part.
+					const int32 Levels = bFolders ? Parts.Num() - 1 : 1;
+					for (int32 l = 0; l < Levels; ++l)
+					{
+						if (!bDeep && (bFolders ? l > 0 : Parts.Num() > 1)) break;
+						const FString Name = bFolders ? Parts[l] : Parts.Last();
+						if (!Name.MatchesWildcard(Pattern)) continue;
+						const FString Full = (Root + FString::Join(TArrayView<const FString>(Parts.GetData(), bFolders ? l + 1 : Parts.Num()), TEXT("/"))).Replace(TEXT("/"), TEXT("\\"));
+						if (!Seen.Contains(Full) && A->Items.Num() < 128) { Seen.Add(Full); A->Items.Add(SV::MakeString(Full)); }
+					}
+				}
+			}
+			C.Result = SV::MakeArray(A);
+		};
+	};
+	V.RegisterNative(PclDir, TEXT("GetFiles"), Listing(false));
+	V.RegisterNative(PclDir, TEXT("GetDirectories"), Listing(true));
 	// Logging.
 	V.RegisterNative(Console, TEXT("WriteLine"), [Str](FNativeCall& C) { UE_LOG(LogCEWorld, Log, TEXT("Papyrus console: %s"), *Str(C, 0)); });
 	V.RegisterNative(Internal, TEXT("LogError"), [Str](FNativeCall& C) { UE_LOG(LogCEWorld, Warning, TEXT("Papyrus (PCL): %s"), *Str(C, 0)); });
@@ -779,21 +1085,144 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 	});
 
 	// ================================================================ Garden of Eden events
-	// Scripts named by their handlers (global functions): OnPipBoyLightChange(on), OnCellAttachDetachEvent(cell, ...).
+	// Scripts named by their handlers (global functions on that script): OnPipBoyLightChange(on),
+	// OnCellAttachDetachEvent(cell, ...), OnHitEvent(ids, hit data, attack data), OnCombatStateChanged(source, target,
+	// state), OnEquipUnequip(actor), OnActivateGlobal(activated, by), OnPerkPointIncrease(points); OnColorUpdateApply
+	// (nothing here recolours). Those registered with an actor or reference hear only about it (RefFlags
+	// "GoE <event> <script>"). The generic native events (RegisterForNativeEvent by the game's event names) and their
+	// filters are kept and reported; nothing here sends them by those names.
 	const FName GoEEvents(TEXT("GardenOfEdenEvents"));
-	for (const TPair<const TCHAR*, const TCHAR*>& Kind : { TPair<const TCHAR*, const TCHAR*>(TEXT("OnPipboyLightChange"), TEXT("PipboyLight")),
-		TPair<const TCHAR*, const TCHAR*>(TEXT("OnCellAttachDetachEvent"), TEXT("CellAttachDetach")) })
+	struct FGoEKind { const TCHAR* Name; const TCHAR* Event; bool bReturnsBool; };
+	static const FGoEKind Kinds[] = {
+		{ TEXT("OnPipboyLightChange"), TEXT("PipboyLight"), false }, { TEXT("OnCellAttachDetachEvent"), TEXT("CellAttachDetach"), false },
+		{ TEXT("OnHitEvent"), TEXT("Hit"), false }, { TEXT("OnCombatStateChanged"), TEXT("CombatStateChanged"), false },
+		{ TEXT("OnEquipUnequip"), TEXT("EquipUnequip"), false }, { TEXT("OnActivateGlobal"), TEXT("ActivateGlobal"), false },
+		{ TEXT("OnPerkPointIncrease"), TEXT("PerkPointIncrease"), false }, { TEXT("OnColorUpdateApply"), TEXT("ColorUpdateApply"), false } };
+	auto OnlyFor = [this](FName Event, const FString& Script) -> TSet<FFormKey>&
 	{
-		const FName Event = Kind.Value;
-		V.RegisterNative(GoEEvents, FName(FString(TEXT("RegisterFor")) + Kind.Key), [this, Str, Event](FNativeCall& C)
+		return State->RefFlags.FindOrAdd(FName(*FString::Printf(TEXT("GoE %s %s"), *Event.ToString(), *Script)));
+	};
+	auto Names = [](const TSet<FName>* Set)
+	{
+		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
+		A->ElementType = TEXT("String");
+		if (Set) for (const FName& N : *Set) A->Items.Add(SV::MakeString(N.ToString()));
+		return SV::MakeArray(A);
+	};
+	for (const FGoEKind& Kind : Kinds)
+	{
+		const FName Event = Kind.Event;
+		V.RegisterNative(GoEEvents, FName(FString(TEXT("RegisterFor")) + Kind.Name), [this, Str, Event, OnlyFor](FNativeCall& C)
 		{
-			if (State && !Str(C, 0).IsEmpty()) State->GoEEventScripts.FindOrAdd(Event).Add(FName(*Str(C, 0)));
+			if (!State || Str(C, 0).IsEmpty()) return;
+			State->GoEEventScripts.FindOrAdd(Event).Add(FName(*Str(C, 0)));
+			// (An actor or reference given: for that one, added to any before; none: for all.)
+			TSet<FFormKey>& Only = OnlyFor(Event, Str(C, 0));
+			if (C.Args.IsValidIndex(1) && !ArgForm(C, 1).IsNull()) Only.Add(ArgForm(C, 1)); else Only.Reset();
 		});
-		V.RegisterNative(GoEEvents, FName(FString(TEXT("UnregisterFor")) + Kind.Key), [this, Str, Event](FNativeCall& C)
+		V.RegisterNative(GoEEvents, FName(FString(TEXT("UnregisterFor")) + Kind.Name), [this, Str, Event, OnlyFor](FNativeCall& C)
 		{
-			if (TSet<FName>* Set = State ? State->GoEEventScripts.Find(Event) : nullptr) Set->Remove(FName(*Str(C, 0)));
+			TSet<FName>* Set = State ? State->GoEEventScripts.Find(Event) : nullptr;
+			if (!Set) return;
+			TSet<FFormKey>& Only = OnlyFor(Event, Str(C, 0));
+			// (One actor of several: just that one off.)
+			if (C.Args.IsValidIndex(1) && !ArgForm(C, 1).IsNull() && Only.Num() > 1) { Only.Remove(ArgForm(C, 1)); return; }
+			Only.Reset();
+			Set->Remove(FName(*Str(C, 0)));
+		});
+		V.RegisterNative(GoEEvents, FName(FString(TEXT("IsRegisteredFor")) + Kind.Name), [this, Str, Event](FNativeCall& C)
+		{
+			const TSet<FName>* Set = State ? State->GoEEventScripts.Find(Event) : nullptr;
+			C.Result = SV::MakeBool(Set && Set->Contains(FName(*Str(C, 0))));
+		});
+		V.RegisterNative(GoEEvents, FName(FString::Printf(TEXT("Get%sRegistrations"), Kind.Name)), [this, Names, Event](FNativeCall& C)
+		{
+			C.Result = Names(State ? State->GoEEventScripts.Find(Event) : nullptr);
 		});
 	}
+	// Actor value changes (per reference and value): kept, reported.
+	auto AvKey = [this](const FNativeCall& C) { return FName(*FString::Printf(TEXT("AV %s"), *ArgForm(C, 2).ToString())); };
+	V.RegisterNative(GoEEvents, TEXT("RegisterForActorValueChangedEvent"), [this, Str, AvKey, OnlyFor](FNativeCall& C)
+	{
+		if (!State || Str(C, 0).IsEmpty()) { C.Result = SV::MakeBool(false); return; }
+		State->GoEEventScripts.FindOrAdd(AvKey(C)).Add(FName(*Str(C, 0)));
+		if (!ArgForm(C, 1).IsNull()) OnlyFor(AvKey(C), Str(C, 0)).Add(ArgForm(C, 1));
+		C.Result = SV::MakeBool(true);
+	});
+	V.RegisterNative(GoEEvents, TEXT("UnregisterForActorValueChangedEvent"), [this, Str, AvKey, OnlyFor](FNativeCall& C)
+	{
+		TSet<FName>* Set = State ? State->GoEEventScripts.Find(AvKey(C)) : nullptr;
+		C.Result = SV::MakeBool(Set && Set->Remove(FName(*Str(C, 0))) > 0);
+		if (State) OnlyFor(AvKey(C), Str(C, 0)).Reset();
+	});
+	V.RegisterNative(GoEEvents, TEXT("UnregisterForAllActorValueChangedEvents"), [this, Str](FNativeCall& C)
+	{
+		bool bAny = false;
+		if (State) for (TPair<FName, TSet<FName>>& E : State->GoEEventScripts) if (E.Key.ToString().StartsWith(TEXT("AV "))) bAny |= E.Value.Remove(FName(*Str(C, 0))) > 0;
+		C.Result = SV::MakeBool(bAny);
+	});
+	V.RegisterNative(GoEEvents, TEXT("DumpActorValueChangedEventRegistrations"), [this](FNativeCall&)
+	{
+		if (State) for (const TPair<FName, TSet<FName>>& E : State->GoEEventScripts) if (E.Key.ToString().StartsWith(TEXT("AV ")))
+		{
+			UE_LOG(LogCEWorld, Log, TEXT("GardenOfEdenEvents: %s: %d scripts"), *E.Key.ToString(), E.Value.Num());
+		}
+	});
+	// The game's own events by name (TESObjectLoadedEvent, ...): registrations and filters kept ("Native <event>").
+	auto NativeKey = [Str](const FNativeCall& C, int32 i) { return FName(*(TEXT("Native ") + Str(C, i))); };
+	V.RegisterNative(GoEEvents, TEXT("RegisterForNativeEvent"), [this, Str, NativeKey](FNativeCall& C)
+	{
+		const bool bOk = State && !Str(C, 0).IsEmpty() && !Str(C, 1).IsEmpty();
+		if (bOk) State->GoEEventScripts.FindOrAdd(NativeKey(C, 1)).Add(FName(*Str(C, 0)));
+		C.Result = SV::MakeBool(bOk);
+	});
+	V.RegisterNative(GoEEvents, TEXT("UnregisterForNativeEvent"), [this, Str, NativeKey](FNativeCall& C)
+	{
+		TSet<FName>* Set = State ? State->GoEEventScripts.Find(NativeKey(C, 1)) : nullptr;
+		C.Result = SV::MakeBool(Set && Set->Remove(FName(*Str(C, 0))) > 0);
+	});
+	auto AllNative = [this, Str](bool bAdd)
+	{
+		return [this, Str, bAdd](FNativeCall& C)
+		{
+			bool bAny = false;
+			if (State && !Str(C, 0).IsEmpty())
+			{
+				for (TPair<FName, TSet<FName>>& E : State->GoEEventScripts)
+				{
+					if (!E.Key.ToString().StartsWith(TEXT("Native "))) continue;
+					if (bAdd) { E.Value.Add(FName(*Str(C, 0))); bAny = true; }
+					else bAny |= E.Value.Remove(FName(*Str(C, 0))) > 0;
+				}
+			}
+			C.Result = SV::MakeBool(bAdd || bAny);
+		};
+	};
+	V.RegisterNative(GoEEvents, TEXT("RegisterForAllNativeEvents"), AllNative(true));
+	V.RegisterNative(GoEEvents, TEXT("UnregisterForAllNativeEvents"), AllNative(false));
+	// Filters: (script, event, parameter index, filter) in PluginValues "GoEFilter <script> <event> <index>" (a | list).
+	auto FilterKey = [Str](const FNativeCall& C) { return FString::Printf(TEXT("GoEFilter %s %s %d"), *Str(C, 0), *Str(C, 1), C.Args.IsValidIndex(2) ? C.Args[2].AsInt() : 0); };
+	V.RegisterNative(GoEEvents, TEXT("AddNativeEventFilter"), [this, Str, FilterKey](FNativeCall& C)
+	{
+		if (!State) { C.Result = SV::MakeBool(false); return; }
+		FString& List = State->PluginValues.FindOrAdd(FilterKey(C));
+		TArray<FString> Parts;
+		List.ParseIntoArray(Parts, TEXT("|"));
+		Parts.AddUnique(Str(C, 3));
+		List = FString::Join(Parts, TEXT("|"));
+		C.Result = SV::MakeBool(true);
+	});
+	V.RegisterNative(GoEEvents, TEXT("RemoveNativeEventFilter"), [this, Str, FilterKey](FNativeCall& C)
+	{
+		FString* List = State ? State->PluginValues.Find(FilterKey(C)) : nullptr;
+		TArray<FString> Parts;
+		if (List) List->ParseIntoArray(Parts, TEXT("|"));
+		const bool bHad = Parts.Remove(Str(C, 3)) > 0;
+		if (List) *List = FString::Join(Parts, TEXT("|"));
+		C.Result = SV::MakeBool(bHad);
+	});
+	V.RegisterNative(GoEEvents, TEXT("RemoveAllNativeEventFilters"), [this, FilterKey](FNativeCall& C) { C.Result = SV::MakeBool(State && State->PluginValues.Remove(FilterKey(C)) > 0); });
+	V.RegisterNative(GoEEvents, TEXT("EnableNativeEventLogging"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
 
 	// ================================================================ Actor Velocity Framework
 	// Vectors in the game's axes and units; its DLL's presence is what F4SE.GetPluginVersion reports.
