@@ -570,6 +570,9 @@ private:
 	const TPair<FString, FString>& ResolveLandTexture(const FFormKey& LandTexture);
 	TSet<FString> FailedTextures;
 	int64 LiveTextureBytes = 0;
+	/** Streams the cached textures' mips (see CETextureStreaming). */
+	UPROPERTY(Transient)
+	TObjectPtr<class UCETextureMipProviderFactory> MipProviderFactory;
 	bool bTexturesOverBudget = false;
 
 public:

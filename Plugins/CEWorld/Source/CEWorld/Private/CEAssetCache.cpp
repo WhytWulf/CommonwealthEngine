@@ -4,6 +4,7 @@
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
+#include "CETextureStreaming.h"
 #include "CEData/DdsFile.h"
 #include "CEData/MaterialFile.h"
 #include "CEData/NifFile.h"
@@ -249,7 +250,7 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 		}
 	}
 
-	UTexture2D* CreateTexture(UObject* Outer, const FDdsImage& Image, ETextureRole Role, int32 MaxSize, int64& OutBytes)
+	UTexture2D* CreateTexture(UObject* Outer, const FDdsImage& Image, ETextureRole Role, int32 MaxSize, int64& OutBytes, UCETextureMipProviderFactory* Stream = nullptr)
 	{
 		const EPixelFormat Format = ToPixelFormat(Image.Format);
 		if (Format == PF_Unknown || Image.Faces != 1)
@@ -303,6 +304,11 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 		Texture->SRGB = Role == ETextureRole::Color;
 		Texture->CompressionSettings = Role == ETextureRole::Normal ? TC_Normalmap : (Role == ETextureRole::Linear ? TC_Masks : TC_Default);
 		Texture->LODGroup = TEXTUREGROUP_World;
+		// Streamed by on-screen size when it has mips to stream (Unreal streams square-or-not power-of-two sizes only).
+		if (Stream && Mips.Num() > 1 && FMath::IsPowerOfTwo(Mips[0]->Width) && FMath::IsPowerOfTwo(Mips[0]->Height))
+		{
+			CETextureStreaming::MakeStreamable(*Texture, *Stream);
+		}
 		Texture->UpdateResource();
 		return Texture;
 	}
@@ -1311,9 +1317,16 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		{
 			bTexturesOverBudget = bOver;
 			UE_LOG(LogCEWorld, Log, TEXT("Textures %s budget (%.0f of %.0f MB)%s"), bOver ? TEXT("over") : TEXT("back within"),
-				LiveTextureBytes / 1048576.0, Budget / 1048576.0, bOver ? TEXT(": textures loaded from now on keep at most 1024 (512 past 125%)") : TEXT(""));
+				LiveTextureBytes / 1048576.0, Budget / 1048576.0, bOver && !CETextureStreaming::IsEnabled() ? TEXT(": textures loaded from now on keep at most 1024 (512 past 125%)") : TEXT(""));
 		}
-		if (bOver) MaxSize = FMath::Min(MaxSize, LiveTextureBytes > Budget + Budget / 4 ? 512 : 1024);
+		// Streamed textures keep every mip: the streamer fits what's drawn into the pool (the budget).
+		const bool bStream = CETextureStreaming::IsEnabled();
+		if (bStream)
+		{
+			CETextureStreaming::ApplyPoolSize(Budget);
+			if (!MipProviderFactory) MipProviderFactory = NewObject<UCETextureMipProviderFactory>(this);
+		}
+		if (bOver && !bStream) MaxSize = FMath::Min(MaxSize, LiveTextureBytes > Budget + Budget / 4 ? 512 : 1024);
 		UTexture* Texture = nullptr;
 		if (T.Image.Mips.Num() > 0 && T.Role == ETextureRole::Cube)
 		{
@@ -1337,7 +1350,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		}
 		else if (T.Image.Mips.Num() > 0)
 		{
-			if (UTexture2D* Flat = CreateTexture(this, T.Image, T.Role, MaxSize, Stats.TextureBytes))
+			if (UTexture2D* Flat = CreateTexture(this, T.Image, T.Role, MaxSize, Stats.TextureBytes, bStream ? MipProviderFactory.Get() : nullptr))
 			{
 				Textures.Add(T.Path, Flat);
 				LiveTextureBytes += Flat->CalcTextureMemorySizeEnum(TMC_ResidentMips);
