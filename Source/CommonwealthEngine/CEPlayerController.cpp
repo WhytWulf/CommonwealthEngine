@@ -3636,7 +3636,7 @@ void ACEPlayerController::naf(const FString& Command, const FString& Arg, const 
 	const double Now = GetWorld()->GetTimeSeconds();
 	auto KeyOf = [](ACECharacter* Body) { return !Body ? FFormKey() : Body->IsNpc() ? Body->GetActorReference() : UCEScriptSubsystem::PlayerReference(); };
 	ACECharacter* Self = Cast<ACECharacter>(GetPawn());
-	const FString Name = Command.ToLower() == TEXT("start") || Command.ToLower() == TEXT("idle") ? Who : Arg;
+	const FString Name = Command.ToLower() == TEXT("start") || Command.ToLower() == TEXT("idle") ? Who : Command.ToLower() == TEXT("audit") ? FString() : Arg;
 	ACECharacter* Other = Name.IsEmpty() ? nullptr : FindCharacterNamed(*this, Name);
 	if (!Name.IsEmpty() && !Other) { UE_LOG(LogCommonwealth, Warning, TEXT("naf: no %s"), *Name); return; }
 	if (Command.Equals(TEXT("info"), ESearchCase::IgnoreCase))
@@ -3681,7 +3681,14 @@ void ACEPlayerController::naf(const FString& Command, const FString& Arg, const 
 		Play.StartTime = Now;
 		Naf.Host.Play(KeyOf(Body), &Play);
 	}
-	else UE_LOG(LogCommonwealth, Warning, TEXT("naf: info | start <position> [who] | stop | idle <clip> [who] | idlestop [who]"));
+	else if (Command.Equals(TEXT("audit"), ESearchCase::IgnoreCase))
+	{
+		UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+		if (Data && Naf.GetData()) CENaf::AuditClips(*Naf.GetData(), *Data, Arg.Equals(TEXT("all"), ESearchCase::IgnoreCase));
+	}
+	else UE_LOG(LogCommonwealth, Warning, TEXT("naf: info | start <position> [who] | stop | idle <clip> [who] | idlestop [who] | audit [all]"));
 }
 
 void ACEPlayerController::dismember(const FString& Who, const FString& Part, int32 Explode)

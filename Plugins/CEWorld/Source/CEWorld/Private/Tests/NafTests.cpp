@@ -109,6 +109,21 @@ bool FCENafDataTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("protected keyword"), D->ProtectedKeywords.Num(), 1);
 	TestEqual(TEXT("dog skeleton"), D->SkeletonOf(FFormKey(TEXT("Fallout4.esm"), 0x1D698)), FString(TEXT("Dog")));
 	TestEqual(TEXT("unlisted race is human"), D->SkeletonOf(FFormKey(TEXT("Fallout4.esm"), 0x1234)), FString(TEXT("Human")));
+	{
+		// Races the data doesn't list: same skeleton model as a listed race -> its entry; a human skeleton -> Human; another creature -> none.
+		CENaf::FData R = *D;
+		const FFormKey DogRace(TEXT("Fallout4.esm"), 0x1D698), RaiderDog(TEXT("Fallout4.esm"), 0x187AF9), Ghoul(TEXT("Fallout4.esm"), 0xEAFB6), Alien(TEXT("Mod.esp"), 0x801);
+		const int32 N = R.InferRaces({ { DogRace, TEXT("Actors\\Dog\\CharacterAssets\\skeleton.nif") }, { RaiderDog, TEXT("actors/dog/characterassets/Skeleton.nif") },
+			{ Ghoul, TEXT("Actors\\Character\\CharacterAssets\\skeleton.nif") }, { Alien, TEXT("Actors\\Alien\\CharacterAssets\\skeleton.nif") } });
+		TestEqual(TEXT("one race given a listed race's entry"), N, 1);
+		TestEqual(TEXT("raider dog is a dog"), R.SkeletonOf(RaiderDog), FString(TEXT("Dog")));
+		TestEqual(TEXT("its graph event data too"), R.Races.FindChecked(RaiderDog).Graph, FString(TEXT("Dog")));
+		TestEqual(TEXT("human skeleton stays human"), R.SkeletonOf(Ghoul), FString(TEXT("Human")));
+		TestEqual(TEXT("unknown creature has none"), R.SkeletonOf(Alien), FString());
+		CENaf::FActorTraits A;
+		A.Skeleton = R.SkeletonOf(Alien);
+		TestEqual(TEXT("so no position fits it"), R.FindPositions({ A }, CENaf::FQuery()).Num(), 0);
+	}
 	TestEqual(TEXT("misspelt graph"), D->Races.FindChecked(FFormKey(TEXT("Fallout4.esm"), 0x1D698)).Graph, FString(TEXT("Dog")));
 
 	TestEqual(TEXT("slot names"), CENaf::BipedSlot(TEXT("BODY")), 33);

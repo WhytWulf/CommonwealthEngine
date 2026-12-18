@@ -168,8 +168,18 @@ namespace CENaf
 
 		/** Reads one file's text (any data set) into this; later files override earlier entries by id. */
 		void AddFile(const FString& Text, const FString& Name);
-		/** The skeleton of a race (NAF's race data; "Human" for races it doesn't list). */
+		/** The skeleton of a race (NAF's race data; "Human" for races neither it nor InferRaces gave one; empty for a race
+		 *  InferRaces found no skeleton for, so no slot fits it). */
 		FString SkeletonOf(const FFormKey& Race) const;
+		/** Races without a skeleton named for them in the data that couldn't be given one (creature races only). */
+		TSet<FFormKey> NoSkeleton;
+		/**
+		 * Gives the load order's races the race data doesn't list one: a race with the same skeleton model as a listed race
+		 * takes that race's entry (Fallout4.esm's raider dogs share the dogs' skeleton), else one whose skeleton is under
+		 * Actors\Character\ is "Human", else (a creature no data was written for) it gets none. Models as the RACE records
+		 * store them (ANAM, male's or else female's). Returns the races given a listed race's entry.
+		 */
+		int32 InferRaces(TConstArrayView<TPair<FFormKey, FString>> RaceSkeletons);
 		/** The animation a position starts with (its own, its group's first stage, its tree's first branch's). */
 		const FAnimation* FirstAnimation(const FPosition& Position) const;
 		/**
@@ -185,6 +195,14 @@ namespace CENaf
 
 	/** The load order's NAF data (Data/NAF/*.xml), read once per game data. */
 	CEWORLD_API TSharedRef<const FData> LoadData(const FCEGameData& GameData);
+
+	/**
+	 * Checks the data's animations against the load order: each slot's skeleton has a race, its clip is in the data, reads,
+	 * and was made for that race's skeleton (the skeleton its binding names, and bone indices within it: tracks are bound
+	 * by index, so a clip for another skeleton moves the wrong bones). Creature slots only unless bHumans. Writes one line
+	 * per problem and a summary to the log; returns the number of slots with a problem.
+	 */
+	CEWORLD_API int32 AuditClips(const FData& Data, const FCEGameData& GameData, bool bHumans);
 
 	/** "x,y,z,rot:x,y,z,rot" -> per-slot offsets. */
 	CEWORLD_API TArray<FVector4f> ParseOffsets(const FString& Text);

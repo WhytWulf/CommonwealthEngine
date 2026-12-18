@@ -3,6 +3,11 @@
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/DataVfs.h"
+#include "CEData/ActorRecords.h"
+#include "CEData/FormDatabase.h"
+#include "CEData/HavokAnimation.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RecordData.h"
 #include "HAL/CriticalSection.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -403,7 +408,38 @@ void CENaf::FData::AddFile(const FString& Text, const FString& Name)
 FString CENaf::FData::SkeletonOf(const FFormKey& Race) const
 {
 	const FRace* R = Races.Find(Race);
-	return R ? R->Skeleton : FString(TEXT("Human"));
+	return R ? R->Skeleton : NoSkeleton.Contains(Race) ? FString() : FString(TEXT("Human"));
+}
+
+int32 CENaf::FData::InferRaces(TConstArrayView<TPair<FFormKey, FString>> RaceSkeletons)
+{
+	auto Normal = [](const FString& Model)
+	{
+		FString M = Model.TrimStartAndEnd().ToLower().Replace(TEXT("/"), TEXT("\\"));
+		if (M.StartsWith(TEXT("meshes\\"))) M.RightChopInline(7);
+		return M;
+	};
+	TMap<FString, const FRace*> ByModel;
+	for (const TPair<FFormKey, FString>& R : RaceSkeletons)
+	{
+		const FRace* Listed = Races.Find(R.Key);
+		if (Listed && !R.Value.IsEmpty() && !ByModel.Contains(Normal(R.Value))) ByModel.Add(Normal(R.Value), Listed);
+	}
+	TArray<FRace> Added;
+	for (const TPair<FFormKey, FString>& R : RaceSkeletons)
+	{
+		if (R.Key.IsNull() || Races.Contains(R.Key)) continue;
+		const FString Model = Normal(R.Value);
+		if (const FRace* const* Same = ByModel.Find(Model))
+		{
+			FRace Copy = **Same;
+			Copy.Race = R.Key;
+			Added.Add(MoveTemp(Copy));
+		}
+		else if (!Model.IsEmpty() && !Model.StartsWith(TEXT("actors\\character\\"))) NoSkeleton.Add(R.Key);
+	}
+	for (FRace& R : Added) Races.Add(R.Race, MoveTemp(R));
+	return Added.Num();
 }
 
 const CENaf::FAnimation* CENaf::FData::FirstAnimation(const FPosition& Position) const
@@ -514,6 +550,39 @@ TSharedRef<const CENaf::FData> CENaf::LoadData(const FCEGameData& GameData)
 		FFileHelper::BufferToString(Text, Bytes.GetData(), int32(Bytes.Num()));
 		Data->AddFile(Text, Path);
 	}
+	// Races the race data doesn't list (mods' races, and vanilla ones like the raider dogs) take a listed race's skeleton
+	// by skeleton model, so a creature isn't taken for a human.
+	if (Data->Files > 0)
+	{
+		const FFormDatabase& Db = GameData.GetDatabase();
+		TArray<TPair<FFormKey, FString>> RaceSkeletons;
+		TMap<FFormKey, FString> Names;
+		FRecordData Record;
+		FString Error;
+		for (const FFormKey& Form : Db.GetFormsOfType(CEData::MakeTag("RACE")))
+		{
+			FRaceInfo Info;
+			if (!Db.Read(Form, Record, Error) || !CEData::DecodeRace(Record, Info)) continue;
+			RaceSkeletons.Emplace(Form, Info.MaleSkeleton.IsEmpty() ? Info.FemaleSkeleton : Info.MaleSkeleton);
+			Names.Add(Form, Info.EditorId);
+		}
+		TSet<FFormKey> Listed;
+		for (const TPair<FFormKey, FString>& R : RaceSkeletons) if (Data->Races.Contains(R.Key)) Listed.Add(R.Key);
+		const int32 Inferred = Data->InferRaces(RaceSkeletons);
+		for (const TPair<FFormKey, FString>& R : RaceSkeletons)
+		{
+			if (Listed.Contains(R.Key)) continue;
+			if (const FRace* Race = Data->Races.Find(R.Key))
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("NAF: race %s (%s) isn't in the race data; skeleton %s, from its skeleton model %s"), *R.Key.ToString(), *Names.FindRef(R.Key), *Race->Skeleton, *R.Value);
+			}
+			else if (Data->NoSkeleton.Contains(R.Key))
+			{
+				UE_LOG(LogCEWorld, Verbose, TEXT("NAF: race %s (%s) isn't in the race data and no listed race has its skeleton %s: it takes no part in scenes"), *R.Key.ToString(), *Names.FindRef(R.Key), *R.Value);
+			}
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("NAF: %d races not in the race data given a skeleton from their skeleton model, %d creature races with none"), Inferred, Data->NoSkeleton.Num());
+	}
 	UE_LOG(LogCEWorld, Log, TEXT("NAF: %d files: %d positions, %d animations, %d groups, %d trees, %d races, %d furniture groups, %d equipment sets, %d actions, %d face sets"),
 		Data->Files, Data->Positions.Num(), Data->Animations.Num(), Data->Groups.Num(), Data->Trees.Num(), Data->Races.Num(), Data->Furniture.Num(), Data->EquipmentSets.Num(),
 		Data->Actions.Num(), Data->MfgSets.Num());
@@ -529,4 +598,136 @@ const CENaf::FMfgSet* CENaf::FData::SlotFace(const FSlot& Slot) const
 		if (const FMfgSet* Set = Action && !Action->MfgSet.IsEmpty() ? MfgSets.Find(Action->MfgSet.ToLower()) : nullptr) return Set;
 	}
 	return nullptr;
+}
+
+int32 CENaf::AuditClips(const FData& Data, const FCEGameData& GameData, bool bHumans)
+{
+	const FDataVfs& Vfs = GameData.GetVfs();
+	const FFormDatabase& Db = GameData.GetDatabase();
+	// Each skeleton name's skeleton files: one NAF skeleton name can cover races with different skeletons (CreateABot: the
+	// robot and Sentry Bot ones), and a clip is only right for the races whose skeleton has the bones it moves.
+	struct FModel { FString Path, Races; int32 NumRaces = 0; int32 Bones = -1; FString Error; FHavokSkeleton Skeleton; };
+	TMap<FString, TArray<FModel>> Models;
+	for (const TPair<FFormKey, FRace>& R : Data.Races)
+	{
+		FRecordData Record;
+		FRaceInfo Info;
+		FString Error;
+		if (!Db.Read(R.Key, Record, Error) || !CEData::DecodeRace(Record, Info)) continue;
+		const FString Model = Info.MaleSkeleton.IsEmpty() ? Info.FemaleSkeleton : Info.MaleSkeleton;
+		if (Model.IsEmpty()) continue;
+		FString Hkx = Model.Replace(TEXT("\\"), TEXT("/")).ToLower();
+		if (!Hkx.StartsWith(TEXT("meshes/"))) Hkx = TEXT("meshes/") + Hkx;
+		Hkx = FPaths::ChangeExtension(Hkx, TEXT("hkx"));
+		if (!Vfs.Exists(Hkx)) Hkx = Hkx.Replace(TEXT("_female_facebones."), TEXT(".")).Replace(TEXT("_facebones."), TEXT("."));
+		TArray<FModel>& List = Models.FindOrAdd(R.Value.Skeleton.ToLower());
+		FModel* M = List.FindByPredicate([&](const FModel& X) { return X.Path == Hkx; });
+		if (!M)
+		{
+			M = &List.AddDefaulted_GetRef();
+			M->Path = Hkx;
+			TArray64<uint8> Bytes;
+			if (Vfs.ReadFile(Hkx, Bytes, M->Error) && CEData::ReadHavokSkeleton(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), M->Skeleton, M->Error)) M->Bones = M->Skeleton.Bones.Num();
+		}
+		if (++M->NumRaces <= 4) M->Races += (M->Races.IsEmpty() ? TEXT("") : TEXT(", ")) + (Info.EditorId.IsEmpty() ? R.Key.ToString() : Info.EditorId);
+	}
+	for (TPair<FString, TArray<FModel>>& L : Models)
+	{
+		L.Value.Sort([](const FModel& A, const FModel& B) { return A.NumRaces > B.NumRaces; });
+		for (const FModel& M : L.Value)
+		{
+			if (M.Bones < 0)
+			{
+				UE_LOG(LogCEWorld, Warning, TEXT("naf audit: skeleton %s: %s (%d races: %s...) doesn't read: %s"), *L.Key, *M.Path, M.NumRaces, *M.Races, *M.Error);
+				continue;
+			}
+			UE_LOG(LogCEWorld, Log, TEXT("naf audit: skeleton %s: %s, %d bones (%d races: %s%s)"), *L.Key, *M.Path, M.Bones, M.NumRaces, *M.Races, M.NumRaces > 4 ? TEXT("...") : TEXT(""));
+		}
+	}
+	// Positions per animation (for the report: which scenes a bad clip spoils).
+	TMap<FString, int32> Uses;
+	for (const TPair<FString, FPosition>& P : Data.Positions)
+	{
+		TArray<FString> Ids;
+		if (!P.Value.Animation.IsEmpty()) Ids.Add(P.Value.Animation.ToLower());
+		if (const FAnimationGroup* G = P.Value.AnimationGroup.IsEmpty() ? nullptr : Data.Groups.Find(P.Value.AnimationGroup.ToLower()))
+		{
+			for (const FStage& S : G->Stages) Ids.AddUnique(S.Animation.ToLower());
+		}
+		for (const FString& Id : Ids) ++Uses.FindOrAdd(Id);
+	}
+	TMap<FString, int32> Problems, Checked;
+	int32 Bad = 0;
+	TArray<FString> Ids;
+	Data.Animations.GetKeys(Ids);
+	Ids.Sort();
+	const double Start = FPlatformTime::Seconds();
+	for (const FString& Id : Ids)
+	{
+		const FAnimation& A = Data.Animations.FindChecked(Id);
+		const int32 InPositions = Uses.FindRef(Id);
+		for (int32 i = 0; i < A.Slots.Num(); ++i)
+		{
+			const FSlot& S = A.Slots[i];
+			if (S.Skeleton.Equals(TEXT("Human"), ESearchCase::IgnoreCase) && !bHumans) continue;
+			++Checked.FindOrAdd(S.Skeleton);
+			FString Clip = S.File.Replace(TEXT("\\"), TEXT("/")).ToLower().TrimStartAndEnd();
+			if (!Clip.StartsWith(TEXT("meshes/"))) Clip = TEXT("meshes/") + Clip;
+			const TArray<FModel>* List = Models.Find(S.Skeleton.ToLower());
+			FString Problem;
+			if (!List) Problem = TEXT("no race has its slot's skeleton");
+			else if (S.File.TrimStartAndEnd().IsEmpty()) { if (InPositions) Problem = TEXT("no clip named"); }
+			else if (!Vfs.Exists(Clip)) Problem = TEXT("clip isn't in the data");
+			else
+			{
+				TArray64<uint8> Bytes;
+				FString Error;
+				FHavokAnimation Anim;
+				if (!Vfs.ReadFile(Clip, Bytes, Error) || !CEData::ReadHavokAnimation(TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())), Anim, Error))
+				{
+					Problem = FString::Printf(TEXT("clip doesn't read (%s)"), *Error);
+				}
+				else
+				{
+					int32 MaxBone = -1;
+					for (const int32 B : Anim.TrackToBone) MaxBone = FMath::Max(MaxBone, B);
+					// Made for a skeleton: its bones' lengths (each track's first-frame offset against the rest pose, as
+					// the clip loader tells whose a clip is) mostly match.
+					auto LengthsMatch = [&Anim](const FHavokSkeleton& Sk)
+					{
+						int32 Matches = 0;
+						for (int32 t = 0; t < Anim.NumTracks && Anim.NumFrames > 0; ++t)
+						{
+							const int32 Bone = Anim.TrackToBone.IsValidIndex(t) ? Anim.TrackToBone[t] : INDEX_NONE;
+							if (!Sk.ReferencePose.IsValidIndex(Bone)) continue;
+							const FVector3f Rest = Sk.ReferencePose[Bone].GetTranslation(), Now = Anim.Pose(0, t).GetTranslation();
+							if (FVector3f::Dist(Rest, Now) <= FMath::Max(0.05f, 0.05f * Rest.Size())) ++Matches;
+						}
+						return Anim.NumTracks ? float(Matches) / Anim.NumTracks : 0.f;
+					};
+					TArray<FString> Wrong;
+					int32 Fits = 0;
+					for (const FModel& M : *List)
+					{
+						if (M.Bones < 0) continue;
+						const float Match = LengthsMatch(M.Skeleton);
+						if (MaxBone < M.Bones && Match >= 0.5f) { ++Fits; continue; }
+						const FString Why = MaxBone >= M.Bones ? FString::Printf(TEXT("moves bone %d of %d"), MaxBone, M.Bones) : FString::Printf(TEXT("%.0f%% of bone lengths match"), Match * 100.f);
+						Wrong.Add(FString::Printf(TEXT("%s (%s; %s)"), *M.Path, *Why, *M.Races));
+						++Problems.FindOrAdd(FString::Printf(TEXT("%s: clips not made for %s (%s)"), *S.Skeleton, *M.Path, MaxBone >= M.Bones ? TEXT("too many bones") : TEXT("bone lengths")));
+					}
+					if (Wrong.Num()) Problem = FString::Printf(TEXT("clip doesn't fit %s%s"), *FString::Join(Wrong, TEXT(", ")), Fits ? TEXT("") : TEXT(" (fits none of its races)"));
+				}
+			}
+			if (Problem.IsEmpty()) continue;
+			++Bad;
+			const int32 Detail = Problem.Find(TEXT(" ("));
+			if (!Problem.StartsWith(TEXT("clip doesn't fit"))) ++Problems.FindOrAdd(S.Skeleton + TEXT(": ") + (Detail > 0 ? Problem.Left(Detail) : Problem));
+			UE_LOG(LogCEWorld, Log, TEXT("naf audit: %s slot %d (%s, in %d positions): %s: %s"), *A.Id, i + 1, *S.Skeleton, InPositions, *S.File, *Problem);
+		}
+	}
+	for (const TPair<FString, int32>& C : Checked) UE_LOG(LogCEWorld, Log, TEXT("naf audit: %s: %d slots checked"), *C.Key, C.Value);
+	for (const TPair<FString, int32>& P : Problems) UE_LOG(LogCEWorld, Log, TEXT("naf audit: %d x %s"), P.Value, *P.Key);
+	UE_LOG(LogCEWorld, Log, TEXT("naf audit: %d slots with a problem (%.1f s)"), Bad, FPlatformTime::Seconds() - Start);
+	return Bad;
 }

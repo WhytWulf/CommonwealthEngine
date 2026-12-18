@@ -92,7 +92,9 @@ bool CEData::ReadHavokSkeleton(TConstArrayView<uint8> Packfile, FHavokSkeleton& 
 	const int32 Bones = P.ArrayData(S + SkeletonBones, NumBones);
 	const int32 Parents = P.ArrayData(S + SkeletonParents, NumParents);
 	const int32 Pose = P.ArrayData(S + SkeletonPose, NumPose);
-	if (Bones == INDEX_NONE || NumParents != NumBones || NumPose != NumBones)
+	// Extra parent or pose entries past the bones are ignored: mods' edited skeletons have them (AAF Creature Resources'
+	// super mutant: 101 bones, 102 parents), and the game plays them.
+	if (Bones == INDEX_NONE || Parents == INDEX_NONE || Pose == INDEX_NONE || NumParents < NumBones || NumPose < NumBones)
 	{
 		OutError = FString::Printf(TEXT("skeleton arrays disagree (%d bones, %d parents, %d poses)"), NumBones, NumParents, NumPose);
 		return false;
