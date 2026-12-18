@@ -557,7 +557,7 @@ namespace CEUI::As3
 			int32 i = 0;
 			bool bNeg = false;
 			if (S[i] == '+' || S[i] == '-') { bNeg = S[i] == '-'; ++i; }
-			if (S.Mid(i) == TEXT("Infinity")) return bNeg ? -INFINITY : INFINITY;
+			if (S.Mid(i) == TEXT("Infinity")) return bNeg ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
 			const int32 Start = i;
 			bool bDigits = false;
 			while (i < S.Len() && FChar::IsDigit(S[i])) { ++i; bDigits = true; }

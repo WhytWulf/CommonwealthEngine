@@ -5,6 +5,8 @@
 #include "HAL/IConsoleManager.h"
 #include "Streaming/TextureMipDataProvider.h"
 #include "TextureResource.h"
+#include "Engine/TextureDefines.h"
+#include "Serialization/BulkData.h"
 
 namespace
 {
@@ -81,15 +83,28 @@ FTextureMipDataProvider* UCETextureMipProviderFactory::AllocateMipDataProvider(U
 
 bool CETextureStreaming::IsEnabled()
 {
-	// A packaged game counts mips held in memory as never streamed (only mips in separate files stream there), so it
-	// keeps the size cap of the texture budget until streaming is made to work for it.
-	return CVarTextureStream.GetValueOnGameThread() != 0 && !FPlatformProperties::RequiresCookedData();
+	return CVarTextureStream.GetValueOnGameThread() != 0;
 }
 
 void CETextureStreaming::MakeStreamable(UTexture2D& Texture, UCETextureMipProviderFactory& Factory)
 {
 	Texture.NeverStream = false;
 	Texture.AddAssetUserData(&Factory);
+	// A packaged game streams only the mips a cooked texture keeps outside its package (FTexturePlatformData::
+	// GetNumNonStreamingMips counts from the top mip down while the payload is "not inline"); ours are all in memory.
+	// Mark the top ones so, leaving the smallest resident as the editor does. The flag changes nothing else: the data
+	// stays loaded (it has no chunk to load from, so it's never discarded) and our provider copies from it.
+	if (FPlatformProperties::RequiresCookedData())
+	{
+		if (FTexturePlatformData* Platform = Texture.GetPlatformData())
+		{
+			const int32 Resident = FMath::Clamp(UTexture2D::GetStaticMinTextureResidentMipCount(), 1, Platform->Mips.Num());
+			for (int32 MipIndex = 0; MipIndex < Platform->Mips.Num() - Resident; ++MipIndex)
+			{
+				Platform->Mips[MipIndex].BulkData.SetBulkDataFlags(BULKDATA_PayloadAtEndOfFile);
+			}
+		}
+	}
 }
 
 void CETextureStreaming::ApplyPoolSize(int64 BudgetBytes)

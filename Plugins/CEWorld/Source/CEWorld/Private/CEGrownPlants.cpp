@@ -936,7 +936,11 @@ USkeletalMesh* UCEAssetCache::GetFoliageSpecies(uint32 BaseType, const FString& 
 			UE_LOG(LogCEWorld, Warning, TEXT("Foliage species %s is still being built; run the CEWarmFoliage commandlet"), *Pick.ToString());
 		}
 #endif
+#if WITH_EDITOR
 		UE_LOG(LogCEWorld, Log, TEXT("Foliage species loaded: %s (%s)"), *Pick.ToString(), Mesh->IsNaniteEnabled() ? TEXT("Nanite") : TEXT("not Nanite"));
+#else
+		UE_LOG(LogCEWorld, Log, TEXT("Foliage species loaded: %s"), *Pick.ToString());
+#endif
 	}
 #if WITH_EDITOR
 	if (Mesh->IsCompiling()) return nullptr;

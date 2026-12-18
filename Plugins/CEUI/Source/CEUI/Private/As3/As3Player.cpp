@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "CEUI/As3Player.h"
 #include "As3DisplayInternal.h"
 
 namespace CEUI::As3

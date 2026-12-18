@@ -452,8 +452,8 @@ namespace CEUI::As3
 		V.DefineStaticConst(Num, TEXT("MAX_VALUE"), FValue::Number(DBL_MAX));
 		V.DefineStaticConst(Num, TEXT("MIN_VALUE"), FValue::Number(4.9406564584124654e-324));
 		V.DefineStaticConst(Num, TEXT("NaN"), FValue::Number(NaN()));
-		V.DefineStaticConst(Num, TEXT("NEGATIVE_INFINITY"), FValue::Number(-INFINITY));
-		V.DefineStaticConst(Num, TEXT("POSITIVE_INFINITY"), FValue::Number(INFINITY));
+		V.DefineStaticConst(Num, TEXT("NEGATIVE_INFINITY"), FValue::Number(-std::numeric_limits<double>::infinity()));
+		V.DefineStaticConst(Num, TEXT("POSITIVE_INFINITY"), FValue::Number(std::numeric_limits<double>::infinity()));
 
 		V.IntClass = V.DefineClass(TEXT(""), TEXT("int"), Obj);
 		V.IntClass->Instance = Num->Instance;
@@ -965,13 +965,13 @@ namespace CEUI::As3
 		V.DefineStaticMethod(MathClass, TEXT("random"), [](FVm&, const FValue&, FArgs) { return FValue::Number(FMath::FRand() * 0.99999999); });
 		V.DefineStaticMethod(MathClass, TEXT("max"), [](FVm& Vm, const FValue&, FArgs Args)
 		{
-			double R = -INFINITY;
+			double R = -std::numeric_limits<double>::infinity();
 			for (const FValue& X : Args) { const double D = Vm.ToNumber(X); if (FMath::IsNaN(D)) return FValue::Number(NaN()); R = FMath::Max(R, D); }
 			return FValue::Number(R);
 		});
 		V.DefineStaticMethod(MathClass, TEXT("min"), [](FVm& Vm, const FValue&, FArgs Args)
 		{
-			double R = INFINITY;
+			double R = std::numeric_limits<double>::infinity();
 			for (const FValue& X : Args) { const double D = Vm.ToNumber(X); if (FMath::IsNaN(D)) return FValue::Number(NaN()); R = FMath::Min(R, D); }
 			return FValue::Number(R);
 		});
@@ -1159,7 +1159,7 @@ namespace CEUI::As3
 
 		// ---------------------------------------------------------------- global functions
 		V.DefineGlobal(TEXT(""), TEXT("NaN"), FValue::Number(NaN()));
-		V.DefineGlobal(TEXT(""), TEXT("Infinity"), FValue::Number(INFINITY));
+		V.DefineGlobal(TEXT(""), TEXT("Infinity"), FValue::Number(std::numeric_limits<double>::infinity()));
 		V.DefineGlobal(TEXT(""), TEXT("undefined"), FValue());
 		V.DefineFunction(TEXT(""), TEXT("trace"), [](FVm& Vm, const FValue&, FArgs Args)
 		{
@@ -1199,7 +1199,7 @@ namespace CEUI::As3
 			const FString T = Vm.ToString(BArg(Args, 0)).TrimStart();
 			int32 i = 0;
 			if (i < T.Len() && (T[i] == '-' || T[i] == '+')) ++i;
-			if (T.Mid(i).StartsWith(TEXT("Infinity"))) return FValue::Number(T[0] == '-' ? -INFINITY : INFINITY);
+			if (T.Mid(i).StartsWith(TEXT("Infinity"))) return FValue::Number(T[0] == '-' ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity());
 			const int32 DigitsStart = i;
 			while (i < T.Len() && FChar::IsDigit(T[i])) ++i;
 			if (i < T.Len() && T[i] == '.') { ++i; while (i < T.Len() && FChar::IsDigit(T[i])) ++i; }
