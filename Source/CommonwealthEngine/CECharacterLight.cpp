@@ -227,9 +227,14 @@ void ACECharacter::UpdateCarriedLights()
 					FCEAssetLoadStats Stats;
 					Cache->LoadTextures({}, {}, Stats, { S.Light.Gobo });
 					Gobo = Cache->FindTexture(S.Light.Gobo);
-					// Only meshes drawing a texture make the streamer bring in its mips: a light function's never would
-					// (IsFullyStreamedIn stayed false and the light waited its 600 frames dark).
-					if (Gobo) Gobo->bForceMiplevelsToBeResident = true;
+					// Not streamed: the streamer brings in mips for textures meshes draw, and a light function's only
+					// once it gets round to forced ones (24 s with video memory over budget; the light waited dark, then
+					// shone its plain wide cone). Small (a 512 or so beam pattern), so all mips stay in video memory.
+					if (Gobo && !Gobo->NeverStream)
+					{
+						Gobo->NeverStream = true;
+						Gobo->UpdateResource();
+					}
 					TanHalf = FMath::Tan(FMath::DegreesToRadians(Outer));
 				}
 				Light = Spot;
