@@ -12,6 +12,13 @@ public class CEWorld : ModuleRules
 		{
 			// The operating system's WMA decoder (Media Foundation) for the game's xWMA sound and music.
 			PublicSystemLibraries.AddRange(new string[] { "mfplat.lib", "mfuuid.lib", "wmcodecdspuuid.lib", "ole32.lib" });
+			// Intel's ISPC block compressor (Apache 2.0, ships with the engine) for mips of textures shipped without them.
+			PrivateDependencyModuleNames.Add("IntelISPCTexComp");
+			PrivateDefinitions.Add("CE_WITH_ISPC_TEXCOMP=1");
+		}
+		else
+		{
+			PrivateDefinitions.Add("CE_WITH_ISPC_TEXCOMP=0");
 		}
 	}
 }

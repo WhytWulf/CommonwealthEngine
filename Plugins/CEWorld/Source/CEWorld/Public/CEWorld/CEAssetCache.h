@@ -570,6 +570,8 @@ private:
 	const TPair<FString, FString>& ResolveLandTexture(const FFormKey& LandTexture);
 	TSet<FString> FailedTextures;
 	int64 LiveTextureBytes = 0;
+	/** Makes the mip chain of a texture shipped without one on a worker, then swaps it into the texture (see CEMipGen). */
+	void GenerateMipsLater(class UTexture2D& Texture, const FString& Path, struct FDdsImage&& Image, bool bSRGB, int32 MaxSize, bool bStream);
 	/** Streams the cached textures' mips (see CETextureStreaming). */
 	UPROPERTY(Transient)
 	TObjectPtr<class UCETextureMipProviderFactory> MipProviderFactory;

@@ -5,12 +5,15 @@
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CETextureStreaming.h"
+#include "CEMipGen.h"
 #include "CEData/DdsFile.h"
 #include "CEData/MaterialFile.h"
 #include "CEData/NifFile.h"
 #include "CEData/LandRecords.h"
 
 #include "Async/ParallelFor.h"
+#include "Async/Async.h"
+#include "Tasks/Task.h"
 #include "Engine/StaticMesh.h"
 #include "Misc/Paths.h"
 #include "Engine/Texture2D.h"
@@ -129,6 +132,8 @@ namespace
 
 	enum class ETextureRole : uint8 { Color, Normal, Linear, Cube };
 
+static TAutoConsoleVariable<bool> CVarGenerateMips(TEXT("ce.Texture.GenerateMips"), true,
+	TEXT("Textures shipped with only their full size get a mip chain when loaded (so they stream and don't shimmer far off). For textures loaded after."));
 static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"), true,
 	TEXT("Glow shapes a model's states switch (workshop bulbs' halos) drawn as a mesh of their own, shown while the thing is lit."));
 	TAutoConsoleVariable<float> CVarEnvMetal(TEXT("ce.Render.EnvMetal"), 0.3f,
@@ -231,6 +236,8 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 		FDdsImage Image;
 		FString Error;
 		bool bMissing = false;
+		/** Shipped without mips and read on the game thread: the chain is made on a worker after the texture is up. */
+		bool bMipsLater = false;
 	};
 
 	EPixelFormat ToPixelFormat(EDdsFormat Format)
@@ -250,7 +257,8 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 		}
 	}
 
-	UTexture2D* CreateTexture(UObject* Outer, const FDdsImage& Image, ETextureRole Role, int32 MaxSize, int64& OutBytes, UCETextureMipProviderFactory* Stream = nullptr)
+	/** A flat texture's mips as Unreal platform data (null if none can be used). */
+	FTexturePlatformData* BuildTexturePlatformData(const FDdsImage& Image, int32 MaxSize, int64& OutBytes)
 	{
 		const EPixelFormat Format = ToPixelFormat(Image.Format);
 		if (Format == PF_Unknown || Image.Faces != 1)
@@ -282,7 +290,6 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 			return nullptr;
 		}
 
-		UTexture2D* Texture = NewObject<UTexture2D>(Outer, NAME_None, RF_Transient);
 		FTexturePlatformData* Platform = new FTexturePlatformData();
 		Platform->SizeX = Mips[0]->Width;
 		Platform->SizeY = Mips[0]->Height;
@@ -298,14 +305,30 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 			Mip->BulkData.Unlock();
 			OutBytes += Src->Size;
 		}
+		return Platform;
+	}
+
+	/** Streamed by on-screen size when it has mips to stream (Unreal streams square-or-not power-of-two sizes only). */
+	bool CanStream(const FTexturePlatformData& Platform)
+	{
+		return Platform.Mips.Num() > 1 && FMath::IsPowerOfTwo(Platform.SizeX) && FMath::IsPowerOfTwo(Platform.SizeY);
+	}
+
+	UTexture2D* CreateTexture(UObject* Outer, const FDdsImage& Image, ETextureRole Role, int32 MaxSize, int64& OutBytes, UCETextureMipProviderFactory* Stream = nullptr)
+	{
+		FTexturePlatformData* Platform = BuildTexturePlatformData(Image, MaxSize, OutBytes);
+		if (!Platform)
+		{
+			return nullptr;
+		}
+		UTexture2D* Texture = NewObject<UTexture2D>(Outer, NAME_None, RF_Transient);
 		Texture->SetPlatformData(Platform);
 		Texture->bNotOfflineProcessed = true;
 		Texture->NeverStream = true;
 		Texture->SRGB = Role == ETextureRole::Color;
 		Texture->CompressionSettings = Role == ETextureRole::Normal ? TC_Normalmap : (Role == ETextureRole::Linear ? TC_Masks : TC_Default);
 		Texture->LODGroup = TEXTUREGROUP_World;
-		// Streamed by on-screen size when it has mips to stream (Unreal streams square-or-not power-of-two sizes only).
-		if (Stream && Mips.Num() > 1 && FMath::IsPowerOfTwo(Mips[0]->Width) && FMath::IsPowerOfTwo(Mips[0]->Height))
+		if (Stream && CanStream(*Platform))
 		{
 			CETextureStreaming::MakeStreamable(*Texture, *Stream);
 		}
@@ -1237,6 +1260,8 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 		T.Path = Pair.Key;
 		T.Role = Pair.Value;
 	}
+	// Loads the game thread waits for (bodies, weapons) leave big mip chains to a worker: a 4K BC7 takes ~0.3 s to encode.
+	const bool bGameThread = IsInGameThread();
 	ParallelFor(P->Textures.Num(), [&](int32 i)
 	{
 		FPreparedTexture& T = P->Textures[i];
@@ -1246,7 +1271,27 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 			T.bMissing = true;
 			return;
 		}
-		CEData::ReadDds(MoveTemp(Bytes), T.Image, T.Error);
+		if (CEData::ReadDds(MoveTemp(Bytes), T.Image, T.Error) && T.Image.Mips.Num() == 1 && T.Role != ETextureRole::Cube
+			&& CVarGenerateMips.GetValueOnAnyThread())
+		{
+			const int32 W = T.Image.Width, H = T.Image.Height;
+			if (bGameThread && int64(W) * H > 512 * 512)
+			{
+				T.bMipsLater = true;
+				return;
+			}
+			const double MipStart = FPlatformTime::Seconds();
+			FString Why;
+			if (CEMipGen::GenerateMips(T.Image, T.Role == ETextureRole::Color, &Why))
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Mips generated for %s (%dx%d, %d levels, %.0f ms: %s)"), *T.Path, W, H, T.Image.Mips.Num(),
+					(FPlatformTime::Seconds() - MipStart) * 1000.0, *Why);
+			}
+			else
+			{
+				UE_LOG(LogCEWorld, Verbose, TEXT("No mips generated for %s (%dx%d): %s"), *T.Path, W, H, *Why);
+			}
+		}
 	});
 	P->ParseSeconds = FPlatformTime::Seconds() - Start;
 	return P;
@@ -1356,6 +1401,10 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 				LiveTextureBytes += Flat->CalcTextureMemorySizeEnum(TMC_ResidentMips);
 				Touch(Flat);
 				Texture = Flat;
+				if (T.bMipsLater)
+				{
+					GenerateMipsLater(*Flat, T.Path, MoveTemp(T.Image), T.Role == ETextureRole::Color, MaxSize, bStream);
+				}
 			}
 		}
 		T.Image = FDdsImage(); // free the file bytes
@@ -1973,6 +2022,43 @@ UTextureRenderTarget2D* UCEAssetCache::BakeFaceTint(UObject* WorldContext, UText
 		Source = Target;
 	}
 	return Out;
+}
+
+void UCEAssetCache::GenerateMipsLater(UTexture2D& Texture, const FString& Path, FDdsImage&& Image, bool bSRGB, int32 MaxSize, bool bStream)
+{
+	TSharedRef<FDdsImage> Shared = MakeShared<FDdsImage>(MoveTemp(Image));
+	TWeakObjectPtr<UCEAssetCache> WeakCache(this);
+	TWeakObjectPtr<UTexture2D> WeakTexture(&Texture);
+	UE::Tasks::Launch(UE_SOURCE_LOCATION, [Shared, WeakCache, WeakTexture, Path, bSRGB, MaxSize, bStream]
+	{
+		const double Start = FPlatformTime::Seconds();
+		FString Why;
+		if (!CEMipGen::GenerateMips(*Shared, bSRGB, &Why))
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("No mips generated for %s: %s"), *Path, *Why);
+			return;
+		}
+		const double Ms = (FPlatformTime::Seconds() - Start) * 1000.0;
+		AsyncTask(ENamedThreads::GameThread, [Shared, WeakCache, WeakTexture, Path, MaxSize, bStream, Ms, Why]
+		{
+			UCEAssetCache* Cache = WeakCache.Get();
+			UTexture2D* Texture = WeakTexture.Get();
+			if (!Cache || !Texture) return; // let go of meanwhile
+			int64 Bytes = 0;
+			FTexturePlatformData* Platform = BuildTexturePlatformData(*Shared, MaxSize, Bytes);
+			if (!Platform) return;
+			const int64 Before = Texture->CalcTextureMemorySizeEnum(TMC_ResidentMips);
+			Texture->SetPlatformData(Platform); // releases the resource and the single-mip data
+			if (bStream && Cache->MipProviderFactory && CanStream(*Platform))
+			{
+				CETextureStreaming::MakeStreamable(*Texture, *Cache->MipProviderFactory);
+			}
+			Texture->UpdateResource(); // materials sample through the texture reference, which now points at the new resource
+			Cache->LiveTextureBytes += Texture->CalcTextureMemorySizeEnum(TMC_ResidentMips) - Before;
+			UE_LOG(LogCEWorld, Log, TEXT("Mips generated for %s (%dx%d, %d levels, %.0f ms on a worker: %s)"), *Path, Shared->Width, Shared->Height,
+				Platform->Mips.Num(), Ms, *Why);
+		});
+	});
 }
 
 void UCEAssetCache::LoadTextures(const TArray<FString>& ColorTextures, const TArray<FString>& NormalTextures, FCEAssetLoadStats& Stats,
