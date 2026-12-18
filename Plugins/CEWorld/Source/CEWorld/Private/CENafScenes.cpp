@@ -45,12 +45,35 @@ FString FCENafScenes::Validate(TConstArrayView<FFormKey> Actors, const FSettings
 	float Heading;
 	FFormKey Base;
 	if (!Settings.PositionReference.IsNull() && Host.Placement && Host.Placement(Settings.PositionReference, Where, Heading, Base)) Query.Furniture = Base;
+	// Positions whose first animation names a clip that isn't in the data are left out: mods' data can give a slot the
+	// wrong skeleton (CreaturePack's Alienstage01 has an alien's clip for a "Bloatfly" slot), and such a scene has its
+	// creature stand still while the other actors play their parts around it.
+	auto Playable = [this](TArray<CENaf::FData::FMatch>& Found)
+	{
+		if (!Host.ClipExists) return;
+		Found.RemoveAll([this](const CENaf::FData::FMatch& M)
+		{
+			const CENaf::FAnimation* A = Data->FirstAnimation(*M.Position);
+			if (!A) return false;
+			for (const CENaf::FSlot& S : A->Slots)
+			{
+				if (!Host.ClipExists(ClipPath(S.File)))
+				{
+					UE_LOG(LogCEWorld, Verbose, TEXT("NAF: position %s left out: clip %s isn't in the data"), *M.Position->Id, *S.File);
+					return true;
+				}
+			}
+			return false;
+		});
+	};
 	TArray<CENaf::FData::FMatch> Matches = Data->FindPositions(Traits, Query);
+	Playable(Matches);
 	// A reference that's no furniture of any position's (a marker): positions made for no furniture.
 	if (Matches.Num() == 0 && !Query.Furniture.IsNull() && Query.Position.IsEmpty())
 	{
 		Query.Furniture = FFormKey();
 		Matches = Data->FindPositions(Traits, Query);
+		Playable(Matches);
 	}
 	if (Matches.Num() == 0)
 	{

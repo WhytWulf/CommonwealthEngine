@@ -100,13 +100,21 @@ void ACECharacter::Alert(ACECharacter* Observer, float Amount)
 	if (A.Amount >= 1.f) A.bDetected = true;
 }
 
-float ACECharacter::GetLightLevel()
+float ACECharacter::GetLightLevel(bool bCountOwnLight)
 {
 	const double Now = GetWorld()->GetTimeSeconds();
-	if (Now - LightLevelAt < 0.5) return CachedLightLevel;
-	LightLevelAt = Now;
-	// Their own light gives them away.
-	if (bPipboyLight) return CachedLightLevel = 1.f;
+	if (Now - LightLevelAt >= 0.5)
+	{
+		LightLevelAt = Now;
+		CachedAmbientLight = AmbientLightLevel();
+		// Their own light gives them away (to whoever's looking; a script asking how dark it is here wants the place's).
+		CachedLightLevel = bPipboyLight ? 1.f : CachedAmbientLight;
+	}
+	return bCountOwnLight ? CachedLightLevel : CachedAmbientLight;
+}
+
+float ACECharacter::AmbientLightLevel() const
+{
 	const FVector At = GetActorLocation();
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEStealthLight), false, this);
 	FCollisionObjectQueryParams Walls(ECC_WorldStatic);
@@ -130,7 +138,10 @@ float ACECharacter::GetLightLevel()
 	for (TObjectIterator<ULocalLightComponent> It; It; ++It)
 	{
 		const ULocalLightComponent* L = *It;
-		if (L->GetWorld() != GetWorld() || !L->IsVisible() || L->Intensity <= 0.f || CarriedLights.Contains(L)) continue;
+		// Not their own (the Pip-Boy light), nor one taken away and waiting to be collected (a light turned off still
+		// shows up here, where they stand: it lit them up fully for a moment after the Pip-Boy light went off).
+		if (!IsValid(L) || !L->IsRegistered() || L->GetOwner() == this || L->GetWorld() != GetWorld() || !L->IsVisible() || L->Intensity <= 0.f
+			|| CarriedLights.Contains(L)) continue;
 		const double Radius = L->AttenuationRadius;
 		const double D = FVector::Dist(L->GetComponentLocation(), At);
 		if (Radius <= 1.0 || D >= Radius) continue;
@@ -147,8 +158,7 @@ float ACECharacter::GetLightLevel()
 		if (GetWorld()->LineTraceSingleByObjectType(Hit, At, Near[i].Value->GetComponentLocation(), Walls, LampParams)) continue;
 		Lamps += Near[i].Key * 1.5f;
 	}
-	CachedLightLevel = FMath::Clamp(Level + Lamps, 0.f, 1.f);
-	return CachedLightLevel;
+	return FMath::Clamp(Level + Lamps, 0.f, 1.f);
 }
 
 float ACECharacter::DetectionRate(const ACECharacter& Observer)

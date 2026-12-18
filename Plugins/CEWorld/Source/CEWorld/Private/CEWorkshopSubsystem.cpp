@@ -579,8 +579,11 @@ void UCEWorkshopSubsystem::HostSyncScriptPlaced(TConstArrayView<FCEWorkshopItem>
 		FBaseObject Object;
 		FString Error;
 		// (Critters - crows, fish, insects - fly and swim by their own scripts and graphs: not drawn frozen.)
-		const bool bMarker = !Data->GetDatabase().Read(Base, R, Error) || !CEData::DecodeBaseObject(R, Object) || CEData::IsMarker(Object)
-			|| (Object.Model.IsEmpty() && Object.Parts.IsEmpty()) || CEData::MeshDataPath(Object.Model).StartsWith(TEXT("meshes/critters/"));
+		// (A light with no model is still its light: AAF Turn The Light On's lamp lights are model-less LIGHs.)
+		const bool bRead = Data->GetDatabase().Read(Base, R, Error) && CEData::DecodeBaseObject(R, Object);
+		const bool bBareLight = bRead && Object.bIsLight && Object.Light.Radius > 0;
+		const bool bMarker = !bRead || (CEData::IsMarker(Object) && !bBareLight)
+			|| (Object.Model.IsEmpty() && Object.Parts.IsEmpty() && !bBareLight) || CEData::MeshDataPath(Object.Model).StartsWith(TEXT("meshes/critters/"));
 		MarkerBases.Add(Base, bMarker);
 		return bMarker;
 	};

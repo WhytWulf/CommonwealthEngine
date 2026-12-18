@@ -64,6 +64,7 @@ private:
 	void Restack(CEUI::FSwfNode* Holder, TArray<CEUI::FSwfNode*>& Items, int32 EndFrameLabelOrLast, const TCHAR* TextPath = nullptr);
 	CEUI::FSwfNode* Find(const TCHAR* Path) const;
 	void Hide(const TCHAR* Path) const;
+	void HideUnfilled(const TCHAR* Path);
 
 	TWeakObjectPtr<ACEPlayerController> Owner;
 	/** HUDFramework's widgets (CEHudFramework.h), started by their first message. */
@@ -92,6 +93,9 @@ private:
 	bool bDialogueMode = false;
 	/** What dialogue mode hid (to show again) and where the subtitles were. */
 	TArray<TWeakPtr<CEUI::FSwfNode>> DialogueHidden;
+	/** Parts of the movie the engine has nothing to show in yet (hidden at start): scripts showing them again (a HUD
+	 * hidden for a scene and restored) would show the movie's placeholders ("RAIDER" and its icons over an empty bar). */
+	TSet<const CEUI::FSwfNode*> Unfilled;
 	FVector2f SubtitleHome = FVector2f::ZeroVector;
 	TArray<FCEQuestNotice> PendingQuests;
 	TArray<CEUI::FSwfNode*> MessageItems;

@@ -870,8 +870,13 @@ void UCEScriptSubsystem::RegisterGameNatives()
 	});
 	V.RegisterNative(Ref, TEXT("Is3DLoaded"), [this, Self](FNativeCall& C)
 	{
+		const FFormKey Me = Self(C);
 		bool bLoaded = false;
-		for (const TPair<TObjectKey<ACECellActor>, TArray<FFormKey>>& P : CellScripted) bLoaded |= P.Value.Contains(Self(C));
+		for (const TPair<TObjectKey<ACECellActor>, TArray<FFormKey>>& P : CellScripted) bLoaded |= P.Value.Contains(Me);
+		// Actors with a body drawn (the player too: placed by no cell, they were never "loaded" here, and scripts that
+		// check first gave up on them: AAF Turn The Light On's lamp at the player's scene).
+		FVector3f Unused;
+		if (!bLoaded && ActorVector && !Me.IsNull()) bLoaded = ActorVector(Me, TEXT("OnGround"), Unused);
 		C.Result = SV::MakeBool(bLoaded);
 	});
 	// Enable / disable: tracked (scripts read it back); hiding the object isn't wired to the renderer yet.

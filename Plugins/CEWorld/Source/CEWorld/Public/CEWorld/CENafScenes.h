@@ -47,6 +47,8 @@ public:
 		TFunction<bool(const FFormKey& Reference, FVector3f& Position, float& Heading, FFormKey& Base)> Placement;
 		/** Shows (Play set) or ends (null) an actor's part. */
 		TFunction<void(const FFormKey& Actor, const FCENafPlay* Play)> Play;
+		/** Whether a clip's file is in the data (unset: every clip is taken to be). */
+		TFunction<bool(const FString& File)> ClipExists;
 		/** A clip's length in seconds (0 if it can't be read). */
 		TFunction<float(const FString& File)> ClipDuration;
 		/** Equipment sets (undressing, redressing): applied to an actor. */

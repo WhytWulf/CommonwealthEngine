@@ -47,6 +47,15 @@ void FCEHud::Hide(const TCHAR* Path) const
 	if (FSwfNode* Node = Find(Path)) Node->SetVisible(false);
 }
 
+void FCEHud::HideUnfilled(const TCHAR* Path)
+{
+	if (FSwfNode* Node = Find(Path))
+	{
+		Node->SetVisible(false);
+		Unfilled.Add(Node);
+	}
+}
+
 bool FCEHud::Init()
 {
 	if (Root || bFailed) return Root.IsValid();
@@ -73,7 +82,7 @@ bool FCEHud::Init()
 		TEXT("HUDNotificationsGroup_mc.XPMeter_mc"), TEXT("HUDNotificationsGroup_mc.QuestVaultBoy_mc"), TEXT("HUDNotificationsGroup_mc.TutorialText_mc"),
 		TEXT("HUDNotificationsGroup_mc.PromptMessageHolder_mc"), TEXT("HUDNotificationsGroup_mc.QuestUpdates_mc") })
 	{
-		Hide(Path);
+		HideUnfilled(Path);
 	}
 	for (const TCHAR* Group : { TEXT("RightMeters_mc"), TEXT("LeftMeters_mc"), TEXT("TopRightGroup_mc"), TEXT("HUDNotificationsGroup_mc") })
 	{
@@ -689,7 +698,13 @@ bool FCEHud::SetScriptValue(const FString& Path, const FString& Value)
 	if (!Node) return false;
 	if (Property.Equals(TEXT("visible"), ESearchCase::IgnoreCase) || Property.Equals(TEXT("_visible"), ESearchCase::IgnoreCase))
 	{
-		Node->SetVisible(Value.ToBool() || FCString::Atof(*Value) != 0.f);
+		const bool bShow = Value.ToBool() || FCString::Atof(*Value) != 0.f;
+		if (bShow && Unfilled.Contains(Node))
+		{
+			UE_LOG(LogCommonwealth, Verbose, TEXT("HUD: %s stays hidden (nothing to show in it)"), *NodePath);
+			return true;
+		}
+		Node->SetVisible(bShow);
 		return true;
 	}
 	if (Property.Equals(TEXT("alpha"), ESearchCase::IgnoreCase) || Property.Equals(TEXT("_alpha"), ESearchCase::IgnoreCase))

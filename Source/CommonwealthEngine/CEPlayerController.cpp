@@ -2633,6 +2633,11 @@ void ACEPlayerController::lights(float Radius)
 {
 	const APawn* Me = GetPawn();
 	if (!Me) return;
+	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn()))
+	{
+		// Scripts' Actor.GetLightLevel is the second, x100.
+		UE_LOG(LogCommonwealth, Log, TEXT("lights: light level here %.2f (stealth), %.2f (the place's, own lights left out)"), Body->GetLightLevel(true), Body->GetLightLevel(false));
+	}
 	const FVector From = Me->GetActorLocation();
 	int32 Count = 0, Lit = 0;
 	for (TObjectIterator<ULocalLightComponent> It; It; ++It)

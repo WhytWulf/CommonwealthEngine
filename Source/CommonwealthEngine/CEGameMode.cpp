@@ -280,8 +280,9 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (What == TEXT("Velocity")) Out = Game(Body->GetVelocity()) / float(CEWorld::UnitsToCm);
 			// (X: what it carries weighs, Y: how much it can.)
 			else if (What == TEXT("CarriedWeight")) Out = FVector3f(Body->GetCarriedWeight(), Body->GetCarryCapacity(), 0.f);
-			// (X: how lit it is, 0 dark to 1 daylight; Actor.GetLightLevel.)
-			else if (What == TEXT("LightLevel")) Out = FVector3f(const_cast<ACECharacter*>(Body)->GetLightLevel(), 0.f, 0.f);
+			// (X: how lit it is, 0 dark to 1 daylight; Actor.GetLightLevel: the place's light, their own Pip-Boy light not
+			// counted (AAF Turn The Light On places a lamp only where it's dark: it never did while the player's was on).)
+			else if (What == TEXT("LightLevel")) Out = FVector3f(const_cast<ACECharacter*>(Body)->GetLightLevel(false), 0.f, 0.f);
 			else if (What == TEXT("Forward")) Out = Game(Facing.Vector());
 			else if (What == TEXT("Up")) Out = Game(Body->GetActorUpVector());
 			else if (What == TEXT("Eye")) Out = CEWorld::ToGamePosition(Body->GetPawnViewLocation());
@@ -947,6 +948,13 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		Naf.Host.Play = [Find](const FFormKey& Reference, const FCENafPlay* Play)
 		{
 			if (ACECharacter* Body = Find(Reference)) Body->SetNafPart(Play);
+		};
+		Naf.Host.ClipExists = [this](const FString& File)
+		{
+			UCEWorldSubsystem* World = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+			return !Data || Data->GetVfs().Exists(File);
 		};
 		Naf.Host.ClipDuration = [this](const FString& File) -> float
 		{

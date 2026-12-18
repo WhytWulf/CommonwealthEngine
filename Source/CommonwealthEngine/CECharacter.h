@@ -451,7 +451,10 @@ public:
 	/** Server: Observer has noticed this sneaker at least this far (0..1), as when struck by them. */
 	void Alert(ACECharacter* Observer, float Amount);
 	/** Server, players: how lit they are, 0 (dark) to 1 (daylight, their own light on), for being seen. */
-	float GetLightLevel();
+	/** How lit they stand, 0 dark to 1 daylight; with their own light (the Pip-Boy's) counted as giving them away (stealth), or not (scripts' GetLightLevel, which asks how dark the place is). */
+	float GetLightLevel(bool bCountOwnLight = true);
+	/** The surroundings' light where they stand (sun or moon, lamps not behind walls; their own carried lights left out). */
+	float AmbientLightLevel() const;
 	bool IsEquipped(const FFormKey& Item) const;
 	FFormKey GetEquippedWeapon() const { return EquippedWeapon.ToKey(); }
 	/** Mods put on the equipped weapon (a scope fitted; console attachmod), taking the place of its own at their attach points. */
@@ -1709,6 +1712,8 @@ private:
 	TMap<TWeakObjectPtr<ACECharacter>, FAwareness> Awareness;
 	double NextStealthAt = 0.0, LightLevelAt = -10.0, NoiseAt = -100.0, StealthLogAt = 0.0;
 	float CachedLightLevel = 0.f, NoiseLoudness = 0.f;
+	/** The surroundings' light alone, kept with CachedLightLevel. */
+	float CachedAmbientLight = 0.f;
 	bool bBehaviorSneaking = false;
 	float SneakRetry = 0.f, SneakCheck = 0.f;
 	/** Server: sneakers notice and are noticed, a few times a second. */
