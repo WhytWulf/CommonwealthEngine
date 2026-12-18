@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "Components/LocalLightComponent.h"
+#include "UObject/UObjectIterator.h"
 #include "CEFire.h"
 #include "CEWorld/CEInputCodes.h"
 #include "CEData/McmPresets.h"
@@ -2625,6 +2627,31 @@ void ACEPlayerController::breaklight()
 	}
 	UE_LOG(LogCommonwealth, Display, TEXT("breaklight: %s (%.0f cm away): %s"), *Best.ToString(), BestDistance,
 		!Best.IsNull() && Me->BreakLight(nullptr, Best) ? TEXT("broken") : TEXT("nothing broken"));
+}
+
+void ACEPlayerController::lights(float Radius)
+{
+	const APawn* Me = GetPawn();
+	if (!Me) return;
+	const FVector From = Me->GetActorLocation();
+	int32 Count = 0, Lit = 0;
+	for (TObjectIterator<ULocalLightComponent> It; It; ++It)
+	{
+		ULocalLightComponent* L = *It;
+		if (L->GetWorld() != GetWorld() || L->IsTemplate()) continue;
+		const double Distance = FVector::Dist(L->GetComponentLocation(), From);
+		if (Distance > Radius) continue;
+		++Count;
+		const bool bOn = L->IsRegistered() && L->IsVisible() && L->bAffectsWorld && L->Intensity > 0.f && L->SceneProxy != nullptr;
+		Lit += bOn ? 1 : 0;
+		const ACECellActor* Cell = Cast<ACECellActor>(L->GetOwner());
+		UE_LOG(LogCommonwealth, Display, TEXT("lights: %s %s on %s (%.0f cm):%s intensity %.2f %s, radius %.0f, colour %s, visible %d, registered %d, proxy %d, shadows %d, light function %s"),
+			bOn ? TEXT("LIT ") : TEXT("dark"), *L->GetClass()->GetName(), L->GetOwner() ? *L->GetOwner()->GetName() : TEXT("-"), Distance,
+			Cell ? *Cell->DescribeLight(L) : TEXT(""), L->Intensity,
+			*UEnum::GetValueAsString(L->IntensityUnits), L->AttenuationRadius, *L->GetLightColor().ToString(), L->IsVisible(), L->IsRegistered(),
+			L->SceneProxy != nullptr, L->CastShadows, L->LightFunctionMaterial ? *L->LightFunctionMaterial->GetName() : TEXT("none"));
+	}
+	UE_LOG(LogCommonwealth, Display, TEXT("lights: %d within %.0f cm, %d lit"), Count, Radius, Lit);
 }
 
 void ACEPlayerController::presskey(const FString& Key, float Hold)

@@ -1762,6 +1762,13 @@ bool ACECellActor::GetEntryPoint(FVector& OutLocation, FRotator& OutRotation) co
 	return false;
 }
 
+FString ACECellActor::DescribeLight(const ULocalLightComponent* Light) const
+{
+	const int32 i = Lights.IndexOfByPredicate([Light](const TObjectPtr<ULocalLightComponent>& L) { return L.Get() == Light; });
+	return i == INDEX_NONE ? FString() : FString::Printf(TEXT(" ref %s, rooms %llx (seen %llx, camera room %d),"), *LightReferences[i].ToString(),
+		LightRooms.IsValidIndex(i) ? LightRooms[i] : 0ull, AppliedVisibleRooms, LastCameraRoom);
+}
+
 uint64 ACECellActor::RoomMask(const FBox& WorldBox) const
 {
 	uint64 Mask = 0;

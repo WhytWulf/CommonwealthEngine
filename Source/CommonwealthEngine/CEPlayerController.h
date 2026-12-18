@@ -1021,6 +1021,9 @@ public:
 	/** Host, testing: breaks the light nearest the player (as a shot would). */
 	UFUNCTION(Exec)
 	void breaklight();
+	/** Logs the light components within Radius cm (default 3000) of the player: owner, kind, brightness, range, state. */
+	UFUNCTION(Exec)
+	void lights(float Radius = 3000.f);
 	/** Tests: presses a key (an Unreal key name: Tab, E...) through Slate, as if typed, and lets it go after Hold seconds. */
 	UFUNCTION(Exec)
 	void presskey(const FString& Key, float Hold = 0.1f);

@@ -119,6 +119,8 @@ public:
 	/** Where a light of this cell is (false if it has none). */
 	bool GetLightLocation(const FFormKey& Reference, FVector& OutLocation) const;
 	TConstArrayView<FFormKey> GetLightReferences() const { return LightReferences; }
+	/** For the `lights` command: a light of this cell's reference and rooms ("" if not one of its lights). */
+	FString DescribeLight(const class ULocalLightComponent* Light) const;
 	/** The game's spark burst for a breaking light: its model and sound (null/empty when the data has none). */
 	static void GetLightBreakEffect(const UWorld* World, FString& OutModel, FFormKey& OutSound);
 	/** What a trace hit, if it's one of this cell's objects: reference, base, plugin, mesh, collision (the inspect command). */

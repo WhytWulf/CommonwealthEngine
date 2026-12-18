@@ -597,7 +597,16 @@ void UCEWorkshopSubsystem::HostSyncScriptPlaced(TConstArrayView<FCEWorkshopItem>
 		SetItem(Item);
 		ScriptPlaced.Add(W.Reference);
 		OnItemChanged.Broadcast(Item, false);
-		UE_LOG(LogCEWorld, Log, TEXT("Workshop: drawing %s (%s) a script placed at %s"), *W.Reference.ToString(), *W.Base.ToString(), *FVector(W.Placement.Position).ToCompactString());
+		FString Name;
+		if (const TSharedPtr<const FCEGameData> NameData = DataOf(GetWorld()))
+		{
+			FRecordData R;
+			FBaseObject B;
+			FString Error;
+			if (NameData->GetDatabase().Read(W.Base, R, Error) && CEData::DecodeBaseObject(R, B)) Name = B.EditorId;
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Workshop: drawing %s (%s '%s', %d lights, %d glows) a script placed at %s"), *W.Reference.ToString(), *W.Base.ToString(), *Name,
+			LightsOf(W.Base).Num(), GlowsOf(W.Base).Num(), *FVector(W.Placement.Position).ToCompactString());
 	}
 	for (const FFormKey& Ref : ScriptPlaced.Array())
 	{
