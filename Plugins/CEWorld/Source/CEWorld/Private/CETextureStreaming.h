@@ -30,4 +30,6 @@ namespace CETextureStreaming
 	void MakeStreamable(UTexture2D& Texture, UCETextureMipProviderFactory& Factory);
 	/** Sets Unreal's streaming pool to the cache's texture budget (MB; 0 leaves it). */
 	void ApplyPoolSize(int64 BudgetBytes);
+	/** Keeps the streaming pool within what Windows gives the process, and logs video memory when it changes noticeably (game thread, each frame: works once a second). */
+	void UpdateVideoMemory();
 }

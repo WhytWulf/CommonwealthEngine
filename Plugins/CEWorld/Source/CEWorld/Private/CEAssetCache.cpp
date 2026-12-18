@@ -2620,6 +2620,7 @@ int64 UCEAssetCache::GetTextureBudget() const
 
 void UCEAssetCache::Trim(UWorld* World, bool bForce)
 {
+	CETextureStreaming::UpdateVideoMemory();
 	const double Now = FPlatformTime::Seconds();
 	const float Interval = CVarCacheTrimInterval.GetValueOnGameThread();
 	if (!World || (!bForce && (Interval <= 0.f || Now - LastTrim < Interval))) return;
