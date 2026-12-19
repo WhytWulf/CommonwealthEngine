@@ -938,3 +938,11 @@ bool UCEScriptSubsystem::GetPlayerRadioSaved(bool& bOn, float& Frequency) const
 	Frequency = FCString::Atof(*Freq);
 	return true;
 }
+
+TOptional<bool> UCEScriptSubsystem::FormKeywordFromScripts(const FFormKey& Form, const FFormKey& Keyword) const
+{
+	if (!State) return {};
+	if (const TSet<FFormKey>* Added = State->KeywordsAdded.Find(Form); Added && Added->Contains(Keyword)) return true;
+	if (const TSet<FFormKey>* Removed = State->KeywordsRemoved.Find(Form); Removed && Removed->Contains(Keyword)) return false;
+	return {};
+}

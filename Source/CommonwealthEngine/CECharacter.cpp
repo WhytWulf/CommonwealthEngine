@@ -5699,11 +5699,18 @@ void ACECharacter::ApplyNafEquipmentSet(const CENaf::FEquipmentSet& Set, const C
 			// Worn items on those slots come off, unless a protected keyword keeps them on.
 			TArray<FFormKey> Worn;
 			for (const FCEInventoryItem& I : Inventory) if (IsEquipped(I.Item.ToKey())) Worn.Add(I.Item.ToKey());
+			const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 			for (const FFormKey& Item : Worn)
 			{
 				FItemRecordInfo Info;
 				if (!(SlotsOf(Item, Info) & Off)) continue;
-				if (NafData.ProtectedKeywords.ContainsByPredicate([&](const FFormKey& K) { return Info.Keywords.Contains(K); })) continue;
+				// (Keywords scripts put on the item's form count: Rogg No-Strip Items Manager marks items so.)
+				auto Has = [&](const FFormKey& K)
+				{
+					const TOptional<bool> FromScripts = Scripts ? Scripts->FormKeywordFromScripts(Item, K) : TOptional<bool>();
+					return FromScripts.IsSet() ? *FromScripts : Info.Keywords.Contains(K);
+				};
+				if (NafData.ProtectedKeywords.ContainsByPredicate(Has)) continue;
 				UnequipItem(Item);
 				NafTakenOff.AddUnique(Item);
 			}

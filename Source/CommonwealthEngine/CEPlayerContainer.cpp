@@ -65,7 +65,7 @@ bool ACEPlayerController::InSearchRange() const
 	{
 		const APawn* Me = GetPawn();
 		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
-		return Me && !(Scripts && Scripts->IsDisabled(OpenedBox)) && FVector::Dist(OpenedBoxAt, Me->GetActorLocation()) <= SearchRange;
+		return Me && !(Scripts && Scripts->IsDisabled(OpenedBox)) && (bOpenedRemote || FVector::Dist(OpenedBoxAt, Me->GetActorLocation()) <= SearchRange);
 	}
 	const ACECharacter* Body = OpenedBody.Get();
 	return Body && CanSearch(*Body, bOpenedLiving);
@@ -189,7 +189,7 @@ void ACEPlayerController::OpenContainer(ACECharacter* Container, bool bLiving)
 	SendContainer();
 }
 
-void ACEPlayerController::OpenContainer(const FFormKey& Reference, const FFormKey& Base, const FVector& Location)
+void ACEPlayerController::OpenContainer(const FFormKey& Reference, const FFormKey& Base, const FVector& Location, bool bRemote)
 {
 	if (!HasAuthority() || Reference.IsNull()) return;
 	if (OpenedBox != Reference) ReleaseOpened();
@@ -197,6 +197,7 @@ void ACEPlayerController::OpenContainer(const FFormKey& Reference, const FFormKe
 	OpenedBox = Reference;
 	OpenedBoxBase = Base;
 	OpenedBoxAt = Location;
+	bOpenedRemote = bRemote;
 	static int32 Openings = 1000000;
 	OpenedId = ++Openings;
 	SentContainerRevision = -1;

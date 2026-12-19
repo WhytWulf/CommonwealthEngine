@@ -267,7 +267,8 @@ public:
 	 */
 	/** A body searched, or (bLiving) a living NPC's trade (Actor.OpenInventory: companions, settlers). */
 	void OpenContainer(class ACECharacter* Container, bool bLiving = false);
-	void OpenContainer(const FFormKey& Reference, const FFormKey& Base, const FVector& Location);
+	/** bRemote: opened by a script, from afar (no reach). */
+	void OpenContainer(const FFormKey& Reference, const FFormKey& Base, const FVector& Location, bool bRemote = false);
 	/** Server -> client: the open container (an id per opening; 0 closes the menu), its name and contents. */
 	UFUNCTION(Client, Reliable)
 	void ClientShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned, const TArray<int32>& Chances);
@@ -1077,6 +1078,7 @@ private:
 	FFormKey OpenedBox;
 	FFormKey OpenedBoxBase;
 	FVector OpenedBoxAt = FVector::ZeroVector;
+	bool bOpenedRemote = false;
 	int32 OpenedId = 0;
 	int64 SentContainerRevision = -1;
 	bool IsContainerOpen() const { return OpenedId != 0; }

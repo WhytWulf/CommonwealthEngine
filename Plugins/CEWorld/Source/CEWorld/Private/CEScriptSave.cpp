@@ -213,6 +213,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	// Scenes and lines of the game left end with it (saved ones resume below).
 	SceneRuns.Reset();
 	ActiveLines.Reset();
+	bPlayerLocationKnown = false;
 	if (!EnsureVM())
 	{
 		OutError = TEXT("scripts couldn't restart");

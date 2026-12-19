@@ -681,6 +681,11 @@ ACECellActor* UCEScriptSubsystem::FindCellActor(const FFormKey& Reference) const
 
 bool UCEScriptSubsystem::DefaultActivate(const FFormKey& Reference, bool bByPlayer)
 {
+	// A container: its menu, for the player.
+	if (bByPlayer && OpenContainerForPlayer && FormType(ReferenceBase(Reference)) == ScTag("CONT"))
+	{
+		return OpenContainerForPlayer(Reference, ReferenceBase(Reference));
+	}
 	ACECellActor* Cell = FindCellActor(Reference);
 	FFormKey TeleportDoor;
 	FPlacement Arrival;
@@ -747,6 +752,7 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 		UE_LOG(LogCEWorld, Log, TEXT("Scripts: OnPlayerLoadGame (%.1f s after the load)"), Clock - PlayerLoadGameSince);
 		SendRefEvent(PlayerReference(), TEXT("OnPlayerLoadGame"));
 	}
+	if (!bPlayerLoadGamePending) TickPlayerLocation();
 	// Papyrus Common Library's runners, once the game (new or loaded) has settled for a moment.
 	if (bPclStartupPending && bGameQuestsStarted && !bPlayerLoadGamePending && (PclStartupWait += DeltaTime) > 2.f) RunPclStartup();
 	for (int32 i = AnimationWaits.Num() - 1; i >= 0; --i)
@@ -1099,4 +1105,24 @@ void UCEScriptSubsystem::NotifyPerkPointsGained(int32 Points)
 void UCEScriptSubsystem::NotifyPipboyLight(bool bOn)
 {
 	SendGoEEvent(TEXT("PipboyLight"), TEXT("OnPipBoyLightChange"), { CEScript::FScriptValue::MakeBool(bOn) });
+}
+
+static TAutoConsoleVariable<bool> CVarLocationChange(TEXT("ce.Scripts.LocationChange"), true, TEXT("The player's scripts, aliases and listeners get OnLocationChange when the player's location changes."));
+
+void UCEScriptSubsystem::TickPlayerLocation()
+{
+	if (!CVarLocationChange.GetValueOnGameThread() || Clock < NextLocationCheck || !State || State->LoadedCells.IsEmpty()) return;
+	NextLocationCheck = Clock + 0.5;
+	const FFormKey Now = ReferenceLocation(PlayerReference());
+	// (The first look after a start or a load only takes note: the game sends no change for where a load puts you.)
+	if (!bPlayerLocationKnown || Now == LastPlayerLocation)
+	{
+		LastPlayerLocation = Now;
+		bPlayerLocationKnown = true;
+		return;
+	}
+	const FFormKey Old = LastPlayerLocation;
+	LastPlayerLocation = Now;
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: OnLocationChange %s -> %s"), *Old.ToString(), *Now.ToString());
+	SendRefEvent(PlayerReference(), TEXT("OnLocationChange"), { FormValue(Old, TEXT("Location")), FormValue(Now, TEXT("Location")) });
 }

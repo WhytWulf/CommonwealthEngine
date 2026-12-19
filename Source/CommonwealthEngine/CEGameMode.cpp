@@ -845,6 +845,14 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			const FCEQuestNotice Notice(Update);
 			ForEachPlayer([&](ACEPlayerController& PC) { PC.ClientQuestNotice(Notice); });
 		};
+		Scripts->OpenContainerForPlayer = [this](const FFormKey& Reference, const FFormKey& Base)
+		{
+			ACEPlayerController* PC = Cast<ACEPlayerController>(GetWorld()->GetFirstPlayerController());
+			if (!PC) return false;
+			UE_LOG(LogCommonwealth, Log, TEXT("Activate: a script opens container %s for the player"), *Reference.ToString());
+			PC->OpenContainer(Reference, Base, FVector::ZeroVector, true);
+			return true;
+		};
 		Scripts->TravelThrough = [this](const FFormKey& Door, const FFormKey& TeleportDoor, const FPlacement& Arrival)
 		{
 			// A newer journey replaces one not begun (a script's MoveTo, then a door, in one go: the door wins).

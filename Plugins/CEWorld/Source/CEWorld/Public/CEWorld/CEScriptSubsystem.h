@@ -417,6 +417,9 @@ public:
 	TArray<FFormKey> GetScriptKeywords(const FFormKey& Reference, TArray<FFormKey>* OutRemoved = nullptr) const;
 	/** Alias keywords alone (see GetScriptKeywords). */
 	bool AliasGivesKeyword(const FFormKey& Reference, const FFormKey& Keyword) const;
+	/** A keyword scripts put on a form itself (LL_FourPlay AddKeywordToForm: true) or took off it (false); unset:
+	 *  its record decides. */
+	TOptional<bool> FormKeywordFromScripts(const FFormKey& Form, const FFormKey& Keyword) const;
 	/** Scenes (CESceneRunner.cpp). */
 	/** Starts a scene: it begins once its actors are here (bForce: now, whoever's missing). */
 	bool StartScene(const FFormKey& Scene, int32 Phase = 0, bool bForce = false);
@@ -688,6 +691,9 @@ public:
 	void EquipHeldReference(const FFormKey& Holder, const FFormKey& Base, bool bEquip);
 
 	/** Set by the game module: takes the players through a load door (to TeleportDoor's cell, at Arrival). */
+	/** Opens a container's menu for the (host) player, however far it is: scripts activating one for the player
+	 *  (remote storage, Rogg No-Strip Items Manager's lists in a holding cell). */
+	TFunction<bool(const FFormKey& Reference, const FFormKey& Base)> OpenContainerForPlayer;
 	TFunction<void(const FFormKey& Door, const FFormKey& TeleportDoor, const struct FPlacement& Arrival)> TravelThrough;
 
 	/**
@@ -1079,6 +1085,11 @@ private:
 	/** A saved scene going on where it was: at its phase, without its begin and phase-start fragments run again. */
 	bool ResumeScene(const FFormKey& Scene, int32 Phase);
 	bool bStartingResumed = false;
+	/** The player's location as last seen: a change sends OnLocationChange (old, new). */
+	FFormKey LastPlayerLocation;
+	bool bPlayerLocationKnown = false;
+	double NextLocationCheck = 0.0;
+	void TickPlayerLocation();
 	void OnQuestStartedForScenes(const FFormKey& Quest, bool bStarted);
 	/** Actors a script moved to another cell (MoveTo): where they are now (until the game is saved and loaded). */
 	TMap<FFormKey, FFormKey> MovedCells;
