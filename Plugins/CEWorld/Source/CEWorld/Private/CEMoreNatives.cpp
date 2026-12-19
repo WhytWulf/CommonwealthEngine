@@ -23,7 +23,7 @@ namespace
 {
 	using SV = FScriptValue;
 
-	TSharedPtr<CEScript::FScriptArray> MakeArray(FName Type)
+	TSharedPtr<CEScript::FScriptArray> MakeTypedArray(FName Type)
 	{
 		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
 		A->ElementType = Type;
@@ -380,7 +380,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	V.RegisterNative(Ref, TEXT("RemoveAllMods"), [this, Self](FNativeCall& C) { State->ReferenceMods.Remove(Self(C)); });
 	V.RegisterNative(Ref, TEXT("GetAllMods"), [this, Self](FNativeCall& C)
 	{
-		TSharedPtr<CEScript::FScriptArray> A = MakeArray(TEXT("ObjectMod"));
+		TSharedPtr<CEScript::FScriptArray> A = MakeTypedArray(TEXT("ObjectMod"));
 		if (const TArray<FFormKey>* Mods = State->ReferenceMods.Find(Self(C))) for (const FFormKey& M : *Mods) A->Items.Add(FormValue(M, TEXT("ObjectMod")));
 		C.Result = SV::MakeArray(A);
 	});
@@ -420,7 +420,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	V.RegisterNative(Ref, TEXT("GetRefsLinkedToMe"), [this, Self, LinkedToMe](FNativeCall& C)
 	{
 		// GetRefsLinkedToMe(apLinkKeyword = None, apExcludeKeyword = None).
-		TSharedPtr<CEScript::FScriptArray> A = MakeArray(TEXT("ObjectReference"));
+		TSharedPtr<CEScript::FScriptArray> A = MakeTypedArray(TEXT("ObjectReference"));
 		const FFormKey Keyword = ArgForm(C, 0);
 		for (const FFormKey& R : LinkedToMe(Self(C), Keyword, Keyword.IsNull())) A->Items.Add(FormValue(R, TEXT("ObjectReference")));
 		C.Result = SV::MakeArray(A);
@@ -438,7 +438,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	};
 	V.RegisterNative(Ref, TEXT("GetActorsLinkedToMe"), [this, Self, ActorsLinked](FNativeCall& C)
 	{
-		TSharedPtr<CEScript::FScriptArray> A = MakeArray(TEXT("Actor"));
+		TSharedPtr<CEScript::FScriptArray> A = MakeTypedArray(TEXT("Actor"));
 		for (const FFormKey& R : ActorsLinked(Self(C), ArgForm(C, 0))) A->Items.Add(FormValue(R, TEXT("Actor")));
 		C.Result = SV::MakeArray(A);
 	});
@@ -451,7 +451,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	// one of the workshop ratings' values); option 1 only damaged ones (none are, here), 2 only undamaged.
 	V.RegisterNative(Ref, TEXT("GetWorkshopResourceObjects"), [this, Self, Int, LinkedToMe](FNativeCall& C)
 	{
-		TSharedPtr<CEScript::FScriptArray> A = MakeArray(TEXT("ObjectReference"));
+		TSharedPtr<CEScript::FScriptArray> A = MakeTypedArray(TEXT("ObjectReference"));
 		const TSharedPtr<const FCEGameData> Data = GameData();
 		const FFormKey Kw = Data ? Data->GetDatabase().FindByEditorId(Tag("KYWD"), TEXT("WorkshopItemKeyword")) : FFormKey();
 		const FFormKey Value = ArgForm(C, 0);
@@ -531,7 +531,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	};
 	auto ToArray = [this](const TArray<TPair<float, FFormKey>>& Found, FName Type)
 	{
-		TSharedPtr<CEScript::FScriptArray> A = MakeArray(Type);
+		TSharedPtr<CEScript::FScriptArray> A = MakeTypedArray(Type);
 		for (const TPair<float, FFormKey>& F : Found) A->Items.Add(FormValue(F.Value, Type));
 		return SV::MakeArray(A);
 	};
@@ -705,7 +705,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	// ---------------------------------------------------------------- the game
 	V.RegisterNative(Game, TEXT("GetPlayerFollowers"), [this](FNativeCall& C)
 	{
-		TSharedPtr<CEScript::FScriptArray> A = MakeArray(TEXT("Actor"));
+		TSharedPtr<CEScript::FScriptArray> A = MakeTypedArray(TEXT("Actor"));
 		for (const FFormKey& T : State->Teammates) if (!IsActorDead(T)) A->Items.Add(FormValue(T, TEXT("Actor")));
 		C.Result = SV::MakeArray(A);
 	});
@@ -1055,7 +1055,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		Set(TEXT("modelName"), SV::MakeString(Model));
 	});
 	// GetWornItemMods(aiSlotIndex): worn apparel carries no object mods here.
-	V.RegisterNative(Actor, TEXT("GetWornItemMods"), [](FNativeCall& C) { C.Result = SV::MakeArray(MakeArray(TEXT("ObjectMod"))); });
+	V.RegisterNative(Actor, TEXT("GetWornItemMods"), [](FNativeCall& C) { C.Result = SV::MakeArray(MakeTypedArray(TEXT("ObjectMod"))); });
 	// ChangeHeadPart(akHeadPart, abRemovePart, abRemoveExtraParts): extra parts come and go with their part.
 	V.RegisterNative(Actor, TEXT("ChangeHeadPart"), [this, Self, Bool](FNativeCall& C)
 	{

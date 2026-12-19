@@ -882,6 +882,9 @@ public:
 	TFunction<bool(const FFormKey& Actor, const FFormKey& Perk)> PerkEligible;
 	/** Game.PassTime: the clock moves on (hours). */
 	TFunction<void(float Hours)> PassGameHours;
+	/** The world clock's hour (keeps counting past 24): what GetCurrentTime and the time-span conditions read. Unset: the
+	 *  scripts' own clock (which follows the world's only by running at the same rate, not `gamehour` or the save's hour). */
+	TFunction<float()> WorldGameHour;
 	/** Game.AddPerkPoints: the player gets more to spend. */
 	TFunction<void(int32 Points)> AddPlayerPerkPoints;
 	/** Game.ShowAllMapMarkers: every placed map marker (all worldspaces). */

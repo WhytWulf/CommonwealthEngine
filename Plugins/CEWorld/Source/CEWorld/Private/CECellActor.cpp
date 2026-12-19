@@ -2608,6 +2608,7 @@ void ACECellActor::StartCellAudio(const FCellRenderList& List)
 			Ambience = Acoustic.LoopingSound;
 		}
 		Audio->SetAmbience(Ambience);
+		Audio->SetRegions(List.Cell.Regions);
 		Audio->SetAcousticSpace(List.Cell.AcousticSpace);
 	}
 	// Placed acoustic spaces (fake interiors in ruins outdoors, rooms within interiors).

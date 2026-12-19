@@ -94,6 +94,30 @@ bool FCESoundRecordTest::RunTest(const FString&)
 		}
 	}
 	{
+		// A region: a map section (ignored), then sounds: override, priority 0x37, music, two entries.
+		TArray<uint8> Map, Snd, Sa;
+		Put(Map, uint32(4)); Put(Map, uint32(0x3200));
+		Put(Snd, uint32(7)); Put(Snd, uint8(1)); Put(Snd, uint8(0x37)); Put(Snd, uint16(0));
+		Put(Sa, uint32(0x0D9803)); Put(Sa, uint32(3)); Put(Sa, 1.f);
+		Put(Sa, uint32(0x039C9B)); Put(Sa, uint32(1)); Put(Sa, 0.05f);
+		FSoundBuilder G("REGN");
+		G.Text("EDID", "AudioExtSanctuaryHills").Field("RDAT", Map).Text("RDMP", "Sanctuary").Field("RDAT", Snd).Value("RDMO", uint32(0x0D4C3E)).Field("RDSA", Sa);
+		FRegionSounds Region;
+		TestTrue(TEXT("region sounds decode"), CEData::DecodeRegionSounds(G.Done(), Region));
+		TestTrue(TEXT("override"), Region.bOverride);
+		TestEqual(TEXT("priority"), int32(Region.Priority), 0x37);
+		TestEqual(TEXT("music"), Region.Music.LocalId, 0x0D4C3Eu);
+		if (TestEqual(TEXT("two sounds"), Region.Sounds.Num(), 2))
+		{
+			TestEqual(TEXT("loop bed"), Region.Sounds[0].Sound.LocalId, 0x0D9803u);
+			TestEqual(TEXT("its classes"), Region.Sounds[1].Flags, 1u);
+			TestEqual(TEXT("its chance"), Region.Sounds[1].Chance, 0.05f);
+		}
+		FSoundBuilder M("REGN");
+		M.Field("RDAT", Map);
+		TestFalse(TEXT("a map-only region has no sounds"), CEData::DecodeRegionSounds(M.Done(), Region));
+	}
+	{
 		// A condition: IsRaining == 1, ORed with the next.
 		FSoundBuilder B("SNDR");
 		uint8 Ctda[32] = {};

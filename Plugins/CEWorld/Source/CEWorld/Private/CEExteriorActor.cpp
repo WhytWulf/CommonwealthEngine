@@ -266,10 +266,12 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 		Audio->SetPlaceMusic(WorldMusic);
 		Audio->SetAmbience(FFormKey());
 		Audio->SetInterior(false);
+		Audio->SetRegions(TArray<FFormKey>());
 		Audio->SetAcousticSpace(FFormKey());
 	}
 	AudioGrid = FIntPoint(MAX_int32, MAX_int32);
 	AudioSpace = FFormKey();
+	AudioCell = FFormKey();
 	// CNAM: the climate (sun times, weathers).
 	{
 		FRecordData ClimateRecord;
@@ -399,7 +401,16 @@ void ACEExteriorActor::UpdateAcousticSpace(const FIntPoint& Grid)
 	const FFormKey Cell = Data->GetDatabase().FindExteriorCell(WorldForm, Grid);
 	FRecordData Record;
 	FCellInfo Info;
-	if (Cell.IsNull() || !Data->GetDatabase().Read(Cell, Record, Error) || !CEData::DecodeCell(Record, Info) || Info.AcousticSpace.IsNull() || Info.AcousticSpace == AudioSpace) return;
+	if (Cell.IsNull() || !Data->GetDatabase().Read(Cell, Record, Error) || !CEData::DecodeCell(Record, Info)) return;
+	// The cell's regions: their ambient sounds, and their music over the worldspace's (Sanctuary's, the marsh's).
+	if (Info.Regions.Num() || Cell != AudioCell)
+	{
+		AudioCell = Cell;
+		Audio->SetRegions(Info.Regions);
+		const FFormKey RegionMusic = Audio->GetRegionMusic();
+		Audio->SetPlaceMusic(RegionMusic.IsNull() ? WorldMusic : RegionMusic);
+	}
+	if (Info.AcousticSpace.IsNull() || Info.AcousticSpace == AudioSpace) return;
 	AudioSpace = Info.AcousticSpace;
 	FAcousticSpace Space;
 	if (Data->GetDatabase().Read(AudioSpace, Record, Error) && CEData::DecodeAcousticSpace(Record, Space)) Audio->SetAmbience(Space.LoopingSound);

@@ -148,6 +148,8 @@ struct CEDATA_API FCellInfo
 	FFormKey MusicType;
 	/** XCAS: the acoustic space (its looping ambience). */
 	FFormKey AcousticSpace;
+	/** XCLR: the regions an exterior cell is in (weather, sounds, map names). */
+	TArray<FFormKey> Regions;
 };
 
 /** A water type (WATR) as far as drawing its surface needs. */

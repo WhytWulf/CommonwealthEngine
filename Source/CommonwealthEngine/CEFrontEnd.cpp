@@ -1912,6 +1912,9 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 	Row(ChoiceRow(TEXT("Sound effects"), [] { return 2; }, [&Settings] { return Settings.bSoundEffects ? 1 : 0; },
 		[](int32 i) { return FString(i ? TEXT("On: radio, intercom, helmet and muffled sounds") : TEXT("Off: every sound plays clean")); },
 		[&Settings, Who](int32 i) { Settings.bSoundEffects = i == 1; Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); }, Width, false));
+	Row(ChoiceRow(TEXT("Region sounds"), [] { return 2; }, [&Settings] { return Settings.bRegionSounds ? 1 : 0; },
+		[](int32 i) { return FString(i ? TEXT("On: birds, gusts, crickets, cave creaks by place and weather") : TEXT("Off")); },
+		[&Settings, Who](int32 i) { Settings.bRegionSounds = i == 1; Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); }, Width, false));
 
 	return Panel(TEXT("SETTINGS"), Body, [this] { Back(); });
 }

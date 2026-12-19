@@ -109,6 +109,11 @@ public:
 	/** A placed acoustic space (ASPC reference): a box (half extents, cm) or a sphere (radius = X), owned by a cell. */
 	void AddAcousticVolume(const UObject* Owner, const FFormKey& Space, const FTransform& Where, const FVector& HalfExtents, bool bSphere);
 	void RemoveAcousticVolumes(const UObject* Owner);
+	/** The regions the player is in (an exterior cell's XCLR): their ambient sounds (REGN sound data) play by weather
+	 *  class and chance; the heard acoustic space's region adds its own (caves, subways). */
+	void SetRegions(const TArray<FFormKey>& Regions);
+	/** The music of the regions set (the highest priority one's RDMO); null if none. */
+	FFormKey GetRegionMusic() const { return RegionMusic; }
 	/** The acoustic space heard now (a volume's, else the place's). */
 	FFormKey GetAcousticSpace() const { return AcousticSpace; }
 	/** Whether a descriptor's conditions allow it now (functions we can't evaluate count as met). */
@@ -209,6 +214,17 @@ private:
 		bool bSphere = false;
 	};
 	TArray<FAcousticVolume> AcousticVolumes;
+	/** Region sounds: the regions set, the heard space's region, the merged sound list, loops playing (by sound). */
+	TArray<FFormKey> Regions;
+	FFormKey SpaceRegion;
+	FFormKey RegionMusic;
+	TArray<FRegionSounds::FEntry> RegionSounds;
+	TMap<FFormKey, int32> RegionLoops;
+	TMap<FFormKey, TSharedPtr<const FRegionSounds>> RegionCache;
+	double NextRegionCheck = 0.0;
+	const FRegionSounds* RegionOf(const FFormKey& Region);
+	void RebuildRegionSounds();
+	void TickRegionSounds(double Now);
 	double NextVolumeCheck = 0.0;
 	void UpdateAcousticVolumes(double Now, bool bForce);
 	void PlayAmbience(const FFormKey& Descriptor);

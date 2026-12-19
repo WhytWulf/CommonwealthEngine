@@ -15,6 +15,7 @@
 #include "Async/Async.h"
 #include "HAL/IConsoleManager.h"
 #include "CEWorld/CEAudioEffects.h"
+#include "CEWorld/CEScriptSubsystem.h"
 #include "Sound/ReverbEffect.h"
 #include "Kismet/GameplayStatics.h"
 
@@ -739,6 +740,14 @@ bool UCEAudioSubsystem::ConditionsMet(const FFormKey& Descriptor)
 
 bool UCEAudioSubsystem::ConditionsMet(const FSoundDescriptor& S) const
 {
+	// The script evaluator knows time of day, quest stages, weather...; functions it doesn't know count as met.
+	if (S.RecordConditions.Num() == S.Conditions.Num() && S.Conditions.Num() > 0)
+	{
+		if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
+		{
+			return Scripts->PlayerConditionsHold(S.RecordConditions);
+		}
+	}
 	// Runs of ORed conditions, ANDed together.
 	bool bAll = true, bRun = false;
 	for (int32 i = 0; i < S.Conditions.Num(); ++i)
@@ -809,6 +818,94 @@ void UCEAudioSubsystem::PlayAmbience(const FFormKey& Descriptor)
 // ---------------------------------------------------------------------------------------------------------------
 // Reverb
 
+static TAutoConsoleVariable<int32> CVarRegionSounds(TEXT("ce.Audio.RegionSounds"), 1,
+	TEXT("Regions' ambient sounds (birds, gusts, crickets, cave creaks: REGN sound data). 0 off."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarRegionCheck(TEXT("ce.Audio.RegionCheckSeconds"), 1.f,
+	TEXT("How often each region one-shot rolls its chance (seconds)."), ECVF_Default);
+
+const FRegionSounds* UCEAudioSubsystem::RegionOf(const FFormKey& Region)
+{
+	if (Region.IsNull()) return nullptr;
+	if (const TSharedPtr<const FRegionSounds>* Found = RegionCache.Find(Region)) return Found->Get();
+	TSharedPtr<FRegionSounds> Sounds;
+	FRecordData R;
+	FString Error;
+	const TSharedPtr<const FCEGameData> D = Data();
+	FRegionSounds Decoded;
+	if (D && D->GetDatabase().Read(Region, R, Error) && CEData::DecodeRegionSounds(R, Decoded)) Sounds = MakeShared<FRegionSounds>(MoveTemp(Decoded));
+	RegionCache.Add(Region, Sounds);
+	return Sounds.Get();
+}
+
+void UCEAudioSubsystem::SetRegions(const TArray<FFormKey>& InRegions)
+{
+	if (InRegions == Regions) return;
+	Regions = InRegions;
+	RebuildRegionSounds();
+}
+
+void UCEAudioSubsystem::RebuildRegionSounds()
+{
+	// The heard space's region (a cave's, a subway's) alone indoors; outdoors with the cell's. Regions that override
+	// (flag 0x1) leave only the highest-priority overriding one's sounds.
+	TArray<const FRegionSounds*> All;
+	for (const FFormKey& R : Regions) if (const FRegionSounds* S = RegionOf(R)) All.Add(S);
+	if (const FRegionSounds* S = RegionOf(SpaceRegion)) All.Add(S);
+	const FRegionSounds* Override = nullptr;
+	const FRegionSounds* Top = nullptr;
+	for (const FRegionSounds* S : All)
+	{
+		if (S->bOverride && (!Override || S->Priority > Override->Priority)) Override = S;
+		if (!S->Music.IsNull() && (!Top || S->Priority > Top->Priority)) Top = S;
+	}
+	RegionMusic = Top ? Top->Music : FFormKey();
+	TArray<FRegionSounds::FEntry> Merged;
+	for (const FRegionSounds* S : All)
+	{
+		if (Override && S != Override) continue;
+		for (const FRegionSounds::FEntry& E : S->Sounds) if (!E.Sound.IsNull()) Merged.Add(E);
+	}
+	RegionSounds = MoveTemp(Merged);
+	NextRegionCheck = 0.0;
+	if (CVarAudioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Audio: %d regions (+ space region %s): %d region sounds, music %s"), Regions.Num(), *SpaceRegion.ToString(), RegionSounds.Num(), *RegionMusic.ToString());
+}
+
+void UCEAudioSubsystem::TickRegionSounds(double Now)
+{
+	const bool bOn = CVarRegionSounds.GetValueOnGameThread() != 0;
+	if (Now < NextRegionCheck && bOn) return;
+	NextRegionCheck = Now + FMath::Max(0.1f, CVarRegionCheck.GetValueOnGameThread());
+	// Weather class: an entry plays in the classes its flags list (any, when the class isn't known: indoors).
+	const uint32 Class = WeatherFlags & 0xF;
+	TSet<FFormKey> Wanted;
+	for (const FRegionSounds::FEntry& E : bOn ? RegionSounds : TArray<FRegionSounds::FEntry>())
+	{
+		if (Class && !bInterior && !(E.Flags & Class)) continue;
+		const FResolved* R = Resolve(E.Sound);
+		if (!R) continue;
+		const bool bLoop = R->Descriptor.Looping != FSoundDescriptor::ELooping::None;
+		if (bLoop)
+		{
+			if (!ConditionsMet(R->Descriptor)) continue;
+			if (int32* H = RegionLoops.Find(E.Sound); H && IsPlaying(*H)) { Wanted.Add(E.Sound); continue; }
+			if (FMath::FRand() >= E.Chance) continue;
+			const int32 H = Play2D(E.Sound);
+			if (H) { RegionLoops.Add(E.Sound, H); Wanted.Add(E.Sound); }
+			continue;
+		}
+		if (FMath::FRand() >= E.Chance || !ConditionsMet(R->Descriptor)) continue;
+		// A one-shot somewhere around: a bird in a tree, a creak across the room (2D if the sound has no falloff).
+		const float Yaw = FMath::FRand() * 2.f * UE_PI;
+		const float Distance = (bInterior ? FMath::FRandRange(4.f, 15.f) : FMath::FRandRange(15.f, 40.f)) * 100.f;
+		const FVector At = GetListener() + FVector(FMath::Cos(Yaw) * Distance, FMath::Sin(Yaw) * Distance, FMath::FRandRange(0.f, bInterior ? 2.f : 8.f) * 100.f);
+		Play(E.Sound, At);
+	}
+	for (auto It = RegionLoops.CreateIterator(); It; ++It)
+	{
+		if (!Wanted.Contains(It.Key())) { Stop(It.Value(), 2.f); It.RemoveCurrent(); }
+	}
+}
+
 void UCEAudioSubsystem::SetAcousticSpace(const FFormKey& Space)
 {
 	BaseSpace = Space;
@@ -850,15 +947,15 @@ void UCEAudioSubsystem::UpdateAcousticVolumes(double Now, bool bForce)
 	if (bChanged || bForce)
 	{
 		FFormKey Loop = BaseAmbience;
-		if (In)
-		{
-			FRecordData R;
-			FString Error;
-			FAcousticSpace Space;
-			const TSharedPtr<const FCEGameData> D = Data();
-			if (D && D->GetDatabase().Read(Heard, R, Error) && CEData::DecodeAcousticSpace(R, Space)) Loop = Space.LoopingSound;
-		}
+		FRecordData R;
+		FString Error;
+		FAcousticSpace Space;
+		const TSharedPtr<const FCEGameData> D = Data();
+		const bool bSpace = !Heard.IsNull() && D && D->GetDatabase().Read(Heard, R, Error) && CEData::DecodeAcousticSpace(R, Space);
+		if (In && bSpace) Loop = Space.LoopingSound;
 		PlayAmbience(Loop);
+		const FFormKey Region = bSpace ? Space.Region : FFormKey();
+		if (Region != SpaceRegion) { SpaceRegion = Region; RebuildRegionSounds(); }
 		if (bChanged && CVarAudioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Audio: acoustic space %s%s"), *Heard.ToString(), In ? TEXT(" (placed volume)") : TEXT(""));
 	}
 	UpdateReverb();
@@ -1099,6 +1196,7 @@ void UCEAudioSubsystem::Tick(float DeltaTime)
 	for (const int32 H : Done) Playing.Remove(H);
 	TickMusic(Now);
 	if (AcousticVolumes.Num()) UpdateAcousticVolumes(Now, false);
+	if (RegionSounds.Num() || RegionLoops.Num()) TickRegionSounds(Now);
 	UpdateReverb();
 
 	// Keep the decoded cache within budget (dropping what's least recently used and not playing).

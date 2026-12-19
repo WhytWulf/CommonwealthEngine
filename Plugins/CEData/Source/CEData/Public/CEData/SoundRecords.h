@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "CEData/FormKey.h"
+#include "CEData/Conditions.h"
 
 struct FRecordData;
 
@@ -47,6 +48,8 @@ struct CEDATA_API FSoundDescriptor
 		float Value = 0.f;
 	};
 	TArray<FCondition> Conditions;
+	/** The same, fully decoded (parameters, run-on), for the script condition evaluator (time of day, quest stages). */
+	TArray<::FCondition> RecordConditions;
 };
 
 struct CEDATA_API FSoundOutputModel
@@ -85,6 +88,25 @@ struct CEDATA_API FSoundMarker
 	bool bRepeats = false;
 	float RepeatMin = 0.f;
 	float RepeatMax = 0.f;
+};
+
+/** A region's sounds (REGN, RDAT type 7): music, and ambient sounds by weather class. */
+struct CEDATA_API FRegionSounds
+{
+	/** RDMO: the region's music (MUSC). */
+	FFormKey Music;
+	struct FEntry
+	{
+		FFormKey Sound;
+		/** Weather classes it plays in: 0x1 pleasant, 0x2 cloudy, 0x4 rainy, 0x8 snow (rad storms). */
+		uint32 Flags = 0;
+		/** Looping sounds: chance to be on; one-shots: chance per check. */
+		float Chance = 0.f;
+	};
+	TArray<FEntry> Sounds;
+	/** RDAT: priority, and whether it overrides lower-priority regions' sounds (flag 0x1). */
+	uint8 Priority = 0;
+	bool bOverride = false;
 };
 
 struct CEDATA_API FAcousticSpace
@@ -199,6 +221,8 @@ namespace CEData
 	CEDATA_API bool DecodeAcousticSpace(const FRecordData& Record, FAcousticSpace& Out);
 	CEDATA_API bool DecodeReverb(const FRecordData& Record, FReverbParameters& Out);
 	CEDATA_API bool DecodeAudioEffectChain(const FRecordData& Record, FAudioEffectChain& Out);
+	/** A region's (REGN) sound data (RDAT type 7): false if it has none. */
+	CEDATA_API bool DecodeRegionSounds(const FRecordData& Record, FRegionSounds& Out);
 	CEDATA_API bool DecodeMusicType(const FRecordData& Record, FMusicType& Out);
 	CEDATA_API bool DecodeMusicTrack(const FRecordData& Record, FMusicTrack& Out);
 

@@ -347,6 +347,7 @@ private:
 	/** The grid cell whose acoustic space (XCAS: reverb and ambient loop) the player hears; and that space. */
 	FIntPoint AudioGrid = FIntPoint(MAX_int32, MAX_int32);
 	FFormKey AudioSpace;
+	FFormKey AudioCell;
 	void UpdateAcousticSpace(const FIntPoint& Grid);
 	void TickWeatherSounds();
 	double LastAmbientTime = -1.0;

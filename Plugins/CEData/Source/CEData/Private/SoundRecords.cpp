@@ -102,6 +102,7 @@ bool CEData::DecodeSoundDescriptor(const FRecordData& R, FSoundDescriptor& Out)
 			}
 		}
 	}
+	if (Out.bHasConditions) DecodeConditions(R, Out.RecordConditions);
 	return true;
 }
 
@@ -374,4 +375,39 @@ FString CEData::SoundFilePath(const FString& File)
 	FString Path = NormalizeDataPath(File);
 	if (!Path.StartsWith(TEXT("sound/")) && !Path.StartsWith(TEXT("music/"))) Path = TEXT("sound/") + Path;
 	return Path;
+}
+
+bool CEData::DecodeRegionSounds(const FRecordData& R, FRegionSounds& Out)
+{
+	if (R.Type != MakeTag("REGN")) return false;
+	Out = FRegionSounds();
+	// RDAT opens a data section (type, flags, priority); the fields after it, up to the next RDAT, belong to it.
+	bool bSounds = false, bAny = false;
+	for (const FRecordData::FField& F : R.Fields)
+	{
+		const TConstArrayView<uint8> Bytes(R.Data.GetData() + F.Offset, F.Size);
+		if (F.Tag == MakeTag("RDAT"))
+		{
+			bSounds = Bytes.Num() >= 6 && SndAt<uint32>(Bytes, 0) == 7;
+			if (bSounds)
+			{
+				bAny = true;
+				Out.bOverride = (SndAt<uint8>(Bytes, 4) & 0x1) != 0;
+				Out.Priority = SndAt<uint8>(Bytes, 5);
+			}
+		}
+		else if (!bSounds) continue;
+		else if (F.Tag == MakeTag("RDMO") && Bytes.Num() >= 4) Out.Music = R.ResolveFormId(SndAt<uint32>(Bytes, 0));
+		else if (F.Tag == MakeTag("RDSA"))
+		{
+			for (int32 i = 0; i + 12 <= Bytes.Num(); i += 12)
+			{
+				FRegionSounds::FEntry& E = Out.Sounds.AddDefaulted_GetRef();
+				E.Sound = R.ResolveFormId(SndAt<uint32>(Bytes, i));
+				E.Flags = SndAt<uint32>(Bytes, i + 4);
+				E.Chance = SndAt<float>(Bytes, i + 8);
+			}
+		}
+	}
+	return bAny;
 }

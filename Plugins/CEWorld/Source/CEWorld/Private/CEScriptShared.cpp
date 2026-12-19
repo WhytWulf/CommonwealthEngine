@@ -301,6 +301,13 @@ FString UCEScriptSubsystem::ExpandQuestText(const FFormKey& Quest, const FString
 
 float UCEScriptSubsystem::GlobalValue(const FFormKey& Global) const
 {
+	// The clock's globals are the world clock's (GameHour 0x38, GameDaysPassed 0x39).
+	static const FName Fallout4(TEXT("Fallout4.esm"));
+	if (WorldGameHour && Global.Plugin == Fallout4 && (Global.LocalId == 0x38 || Global.LocalId == 0x39))
+	{
+		const double Hours = WorldGameHour();
+		return Global.LocalId == 0x38 ? float(FMath::Fmod(Hours, 24.0)) : float(Hours / 24.0);
+	}
 	if (!State) return 0.f;
 	if (const float* Set = State->Globals.Find(Global)) return *Set;
 	FRecordData R;

@@ -139,7 +139,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	// The same function on the subject (dialogue variants of GetItemCount, HasPerk...).
 	auto As = [&](uint16 Function) { FCondition Same = C; Same.Function = Function; Same.RunOn = 0; Same.Flags &= ~0x2; Same.Param1Form = Param1; return ScriptCondition(Same, Subject, Quest); };
 	// The hour of the day (0..24).
-	auto Hour = [&]() { return VM ? float(FMath::Fmod(VM->GetGameHours(), 24.0)) : 12.f; };
+	auto Hour = [&]() { return WorldGameHour ? float(FMath::Fmod(double(WorldGameHour()), 24.0)) : VM ? float(FMath::Fmod(VM->GetGameHours(), 24.0)) : 12.f; };
 	// The weather's classification flags (WTHR DATA byte 11: 1 pleasant, 2 cloudy, 4 rainy, 8 snow).
 	auto WeatherFlags = [&]() -> uint8 { FRecordData W; uint8 F = 0; if (GetWeather && ReadRecord(GetWeather(), W)) W.Read(Tag("DATA"), 11, F); return F; };
 	auto ActorFlags = [&]() -> uint32 { FRecordData R; uint32 F = 0; if (ReadBase(R) && R.Type == Tag("NPC_")) R.Read(Tag("ACBS"), 0, F); return F; };
@@ -242,14 +242,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 		return C.Function == 71 ? B(Rank >= 0) : float(Rank);
 	}
 	case 72: return B(Base == C.Param1Form || Subject == C.Param1Form);                  // GetIsID
-	case 74:                                                                              // GetGlobalValue
-	{
-		if (const float* G = State->Globals.Find(C.Param1Form)) return *G;
-		FRecordData R;
-		float V = 0.f;
-		if (ReadRecord(C.Param1Form, R)) R.Read(Tag("FLTV"), 0, V);
-		return V;
-	}
+	case 74: return GlobalValue(C.Param1Form);                                             // GetGlobalValue
 	case 77: return float(FMath::RandRange(0, 99));                                       // GetRandomPercent
 	case 80:                                                                              // GetLevel
 	{
@@ -632,11 +625,7 @@ bool UCEScriptSubsystem::ScriptConditions(TConstArrayView<FCondition> Conditions
 		return Against;
 	}, [&](const FFormKey& Global)
 	{
-		if (const float* G = State ? State->Globals.Find(Global) : nullptr) return *G;
-		FRecordData R;
-		float V = 0.f;
-		if (ReadRecord(Global, R)) R.Read(Tag("FLTV"), 0, V);
-		return V;
+		return GlobalValue(Global);
 	});
 	if (bOutUnknown) *bOutUnknown = bUnknown;
 	return bHolds;

@@ -35,6 +35,7 @@ FCESettings& FCESettings::Get()
 		GConfig->GetFloat(Section, TEXT("EffectsVolume"), Settings.EffectsVolume, GGameUserSettingsIni);
 		GConfig->GetBool(Section, TEXT("Reverb"), Settings.bReverb, GGameUserSettingsIni);
 		GConfig->GetBool(Section, TEXT("SoundEffects"), Settings.bSoundEffects, GGameUserSettingsIni);
+		GConfig->GetBool(Section, TEXT("RegionSounds"), Settings.bRegionSounds, GGameUserSettingsIni);
 		int32 WorldWeather = 0;
 		GConfig->GetInt(Section, TEXT("WorldWeather"), WorldWeather, GGameUserSettingsIni);
 		Settings.NewGame.WorldWeather = uint8(FMath::Clamp(WorldWeather, 0, int32(ECEWorldWeather::Num) - 1));
@@ -77,6 +78,7 @@ void FCESettings::Save() const
 	GConfig->SetFloat(Section, TEXT("EffectsVolume"), EffectsVolume, GGameUserSettingsIni);
 	GConfig->SetBool(Section, TEXT("Reverb"), bReverb, GGameUserSettingsIni);
 	GConfig->SetBool(Section, TEXT("SoundEffects"), bSoundEffects, GGameUserSettingsIni);
+	GConfig->SetBool(Section, TEXT("RegionSounds"), bRegionSounds, GGameUserSettingsIni);
 	GConfig->SetInt(Section, TEXT("WorldWeather"), NewGame.WorldWeather, GGameUserSettingsIni);
 	GConfig->SetInt(Section, TEXT("StartWith"), StartWith, GGameUserSettingsIni);
 	GConfig->SetInt(Section, TEXT("LevelsFrom"), NewGame.LevelsFrom, GGameUserSettingsIni);
@@ -96,6 +98,7 @@ void FCESettings::Apply(UWorld* World) const
 	if (IConsoleVariable* SkyMode = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Sky.Mode"))) SkyMode->Set(int32(Sky), ECVF_SetByGameSetting);
 	if (IConsoleVariable* Reverb = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Audio.Reverb"))) Reverb->Set(bReverb ? 1 : 0, ECVF_SetByGameSetting);
 	if (IConsoleVariable* Effects = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Audio.Effects"))) Effects->Set(bSoundEffects ? 1 : 0, ECVF_SetByGameSetting);
+	if (IConsoleVariable* Region = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Audio.RegionSounds"))) Region->Set(bRegionSounds ? 1 : 0, ECVF_SetByGameSetting);
 	if (World)
 	{
 		if (FAudioDeviceHandle Audio = World->GetAudioDevice()) Audio->SetTransientPrimaryVolume(MasterVolume);

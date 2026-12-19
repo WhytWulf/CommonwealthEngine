@@ -141,6 +141,7 @@ bool CEData::DecodeCell(const FRecordData& R, FCellInfo& Out)
 	Out.ImageSpace = R.GetFormKey(MakeTag("XCIM"));
 	Out.MusicType = R.GetFormKey(MakeTag("XCMO"));
 	Out.AcousticSpace = R.GetFormKey(MakeTag("XCAS"));
+	for (int32 Offset = 0; Offset + 4 <= R.Get(MakeTag("XCLR")).Num(); Offset += 4) Out.Regions.Add(R.GetFormKey(MakeTag("XCLR"), Offset));
 	if (!Out.bInterior && (Flags & 0x2))
 	{
 		Out.bHasWater = true;

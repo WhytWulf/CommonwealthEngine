@@ -75,11 +75,7 @@ bool UCEScriptSubsystem::OwnerConditionsHold(TConstArrayView<FCondition> Conditi
 		return Against;
 	}, [&](const FFormKey& Global)
 	{
-		if (const float* G = State ? State->Globals.Find(Global) : nullptr) return *G;
-		FRecordData R;
-		float V = 0.f;
-		if (ReadRecord(Global, R)) R.Read(Tag("FLTV"), 0, V);
-		return V;
+		return GlobalValue(Global);
 	});
 }
 
