@@ -904,3 +904,19 @@ float UCEScriptSubsystem::RadioFrequencyOf(const FFormKey& Reference, float Defa
 	const FString* Given = Texts ? Texts->Find(Reference) : nullptr;
 	return Given ? FCString::Atof(**Given) : Default;
 }
+
+void UCEScriptSubsystem::SetPlayerRadioSaved(bool bOn, float Frequency)
+{
+	if (State) State->RefTexts.FindOrAdd(TEXT("PipBoyRadio")).Add(PlayerReference(), FString::Printf(TEXT("%d %s"), bOn ? 1 : 0, *FString::SanitizeFloat(Frequency)));
+}
+
+bool UCEScriptSubsystem::GetPlayerRadioSaved(bool& bOn, float& Frequency) const
+{
+	const TMap<FFormKey, FString>* Texts = State ? State->RefTexts.Find(TEXT("PipBoyRadio")) : nullptr;
+	const FString* Saved = Texts ? Texts->Find(PlayerReference()) : nullptr;
+	FString On, Freq;
+	if (!Saved || !Saved->Split(TEXT(" "), &On, &Freq)) return false;
+	bOn = On == TEXT("1");
+	Frequency = FCString::Atof(*Freq);
+	return true;
+}

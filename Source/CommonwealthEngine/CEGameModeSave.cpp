@@ -16,6 +16,7 @@
 #include "CEWorld/CEExteriorActor.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEAudio.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -170,6 +171,11 @@ void ACEGameMode::BeginLoadedGame(const FString& Slot)
 	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>(); Scripts && Save.Scripts.Num())
 	{
 		if (!Scripts->LoadState(Save.Scripts, Error)) { Fail(FString::Printf(TEXT("scripts: %s"), *Error)); return; }
+		// The Pip-Boy radio as it was (off in saves from before it was kept).
+		bool bRadioOn = false;
+		float Frequency = 0.f;
+		const bool bSaved = Scripts->GetPlayerRadioSaved(bRadioOn, Frequency);
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this)) Audio->SetPlayerRadio(bSaved && bRadioOn, Frequency);
 	}
 	if (ACEGameState* State = GetGameState<ACEGameState>())
 	{

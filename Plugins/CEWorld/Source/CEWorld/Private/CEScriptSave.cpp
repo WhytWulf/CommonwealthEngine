@@ -13,7 +13,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 23;
+	constexpr uint32 SubsystemVersion = 24;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -175,6 +175,9 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	Ar << MovedCells << MovedWorlds;
 	// Scripts' edits to items (F4SE InstanceData / Form setters).
 	Ar << S.WeaponEdits << S.BaseItemEdits;
+	// Scenes running (radio stations' loops, ambient talk): each with its phase, resumed there after a load.
+	TArray<TPair<FFormKey, int32>> Scenes = RunningScenes();
+	Ar << Scenes;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -207,6 +210,9 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	AnimationWaits.Reset();
 	AnimationVariables.Reset();
 	HeldEvents.Reset();
+	// Scenes and lines of the game left end with it (saved ones resume below).
+	SceneRuns.Reset();
+	ActiveLines.Reset();
 	if (!EnsureVM())
 	{
 		OutError = TEXT("scripts couldn't restart");
@@ -390,6 +396,8 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	if (Version >= 22) Ar << MovedCells << MovedWorlds;
 	if (Version >= 23) Ar << S.WeaponEdits << S.BaseItemEdits;
 	++S.WeaponEditRevision;
+	TArray<TPair<FFormKey, int32>> Scenes;
+	if (Version >= 24) Ar << Scenes;
 	if (Version < 20 && State->Data)
 	{
 		// Older saves kept leveled list additions with the form lists', without level or count.
@@ -445,6 +453,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	}
 	// The VM's clock is the subsystem's (it ticks the VM with it).
 	Clock = FMath::Max(Clock, VM->GetTime());
+	for (const TPair<FFormKey, int32>& Scene : Scenes) ResumeScene(Scene.Key, Scene.Value);
 	UpdateInputLayers();
 	OnWorkshopRestored.Broadcast();
 	// Effects running before belong to the game left; abilities scripts gave take effect again (they last while had).

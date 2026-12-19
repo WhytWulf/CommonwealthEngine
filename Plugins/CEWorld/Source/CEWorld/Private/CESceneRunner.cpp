@@ -56,6 +56,8 @@ struct FCESceneRun
 	FString WaitingFor;
 	int32 StartPhase = 0;
 	double NextReadyCheck = 0.0;
+	/** Resumed from a save: its begin and the phase's start (stages, fragments) already ran. */
+	bool bResuming = false;
 };
 
 namespace SceneRunnerDetail
@@ -187,6 +189,7 @@ bool UCEScriptSubsystem::StartScene(const FFormKey& Scene, int32 Phase, bool bFo
 	CEData::DecodeScripts(R, Run->Scripts);
 	Run->Actions.SetNum(Run->Record.Actions.Num());
 	Run->StartPhase = FMath::Max(0, Phase);
+	Run->bResuming = bStartingResumed;
 	SceneRuns.Add(Scene, Run);
 	State->ScenesPlaying.Add(Scene);
 	if (bForce || SceneActorsReady(*Run)) BeginScene(Run);
@@ -197,6 +200,24 @@ bool UCEScriptSubsystem::StartScene(const FFormKey& Scene, int32 Phase, bool bFo
 		UE_LOG(LogCEWorld, Log, TEXT("Scene %s waits for its actors (%s)"), *Run->Record.EditorId, *Missing);
 	}
 	return true;
+}
+
+TArray<TPair<FFormKey, int32>> UCEScriptSubsystem::RunningScenes() const
+{
+	TArray<TPair<FFormKey, int32>> Out;
+	for (const TPair<FFormKey, TSharedPtr<FCESceneRun>>& R : SceneRuns)
+	{
+		if (!R.Value->bEnded) Out.Emplace(R.Key, R.Value->bWaiting ? R.Value->StartPhase : FMath::Max(0, R.Value->Phase));
+	}
+	return Out;
+}
+
+bool UCEScriptSubsystem::ResumeScene(const FFormKey& Scene, int32 Phase)
+{
+	TGuardValue<bool> Resuming(bStartingResumed, true);
+	const bool bStarted = StartScene(Scene, Phase);
+	if (bStarted && SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s resumed at phase %d"), *Scene.ToString(), Phase);
+	return bStarted;
 }
 
 bool UCEScriptSubsystem::SceneActorsReady(const FCESceneRun& Run, FString* OutMissing) const
@@ -251,8 +272,8 @@ void UCEScriptSubsystem::BeginScene(const TSharedPtr<FCESceneRun>& Run)
 		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s gives way to %s (an actor they share)"), *Other->Record.EditorId, *Run->Record.EditorId);
 		EndScene(Other);
 	}
-	if (Run->Record.StageOnBegin >= 0) SetQuestStage(Run->Record.Quest, Run->Record.StageOnBegin);
-	RunSceneFragment(*Run, 0);
+	if (!Run->bResuming && Run->Record.StageOnBegin >= 0) SetQuestStage(Run->Record.Quest, Run->Record.StageOnBegin);
+	if (!Run->bResuming) RunSceneFragment(*Run, 0);
 	// Begin fragments may stop it again.
 	if (Run->bEnded) return;
 	EnterPhase(Run, Run->StartPhase);
@@ -340,14 +361,18 @@ void UCEScriptSubsystem::EnterPhase(const TSharedPtr<FCESceneRun>& Run, int32 Ph
 	Run->Phase = Phase;
 	Run->PhaseStartedAt = Clock;
 	const FSceneRecord::FPhase& P = S.Phases[Phase];
-	if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s: phase %d %s"), *S.EditorId, Phase, *P.Name);
-	if (P.StageOnStart >= 0) SetQuestStage(S.Quest, P.StageOnStart);
-	RunPhaseFragment(*Run, Phase, 0);
+	const bool bResumed = Run->bResuming;
+	Run->bResuming = false;
+	if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s: phase %d %s%s"), *S.EditorId, Phase, *P.Name, bResumed ? TEXT(" (resumed)") : TEXT(""));
+	if (!bResumed && P.StageOnStart >= 0) SetQuestStage(S.Quest, P.StageOnStart);
+	if (!bResumed) RunPhaseFragment(*Run, Phase, 0);
 	if (Run->bEnded || Run->Phase != Phase) return;
 	for (int32 i = 0; i < S.Actions.Num(); ++i)
 	{
 		const FSceneRecord::FAction& A = S.Actions[i];
-		if (int32(A.StartPhase) == Phase && !(A.Flags & FSceneRecord::FAction::RunOnEndOfPhase)) StartAction(Run, i);
+		// (Resumed: actions begun in an earlier phase that last into this one start again too.)
+		const bool bStartsHere = int32(A.StartPhase) == Phase || (bResumed && int32(A.StartPhase) < Phase && int32(A.EndPhase) >= Phase);
+		if (bStartsHere && !(A.Flags & FSceneRecord::FAction::RunOnEndOfPhase)) StartAction(Run, i);
 		if (Run->bEnded || Run->Phase != Phase) return;
 	}
 }

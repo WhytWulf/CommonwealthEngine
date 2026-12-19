@@ -2727,7 +2727,9 @@ void ACEPlayerController::radio(const FString& What)
 		ClientMessage(FString::Printf(TEXT("Radio %s %.1f; %d stations heard"), Audio->IsPlayerRadioOn() ? TEXT("on") : TEXT("off"), Audio->GetPlayerRadioFrequency(), Stations.Num()));
 		for (const UCEAudioSubsystem::FStation& S : Stations)
 		{
-			ClientMessage(FString::Printf(TEXT("  %.1f %s%s (%s)"), S.Frequency, *S.Name, S.bInRange ? TEXT("") : TEXT(", out of range"), *S.Transmitter.ToString()));
+			const FString Line = FString::Printf(TEXT("  %.1f %s%s (%s: %s)"), S.Frequency, *S.Name, S.bInRange ? TEXT("") : TEXT(", out of range"), *S.Transmitter.ToString(), *Audio->DescribeStation(S.Transmitter));
+			ClientMessage(Line);
+			UE_LOG(LogCommonwealth, Log, TEXT("radio:%s"), *Line);
 		}
 		return;
 	}

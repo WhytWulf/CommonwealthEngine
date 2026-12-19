@@ -16,6 +16,7 @@
 #include "HAL/IConsoleManager.h"
 #include "CEWorld/CEAudioEffects.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEQuests.h"
 #include "Sound/ReverbEffect.h"
 #include "Kismet/GameplayStatics.h"
 
@@ -1335,22 +1336,97 @@ void UCEAudioSubsystem::SetPlayerRadio(bool bOn, float Frequency)
 	if (bOn == bPlayerRadioOn && FMath::IsNearlyEqual(Frequency, PlayerFrequency, 0.01f)) return;
 	bPlayerRadioOn = bOn;
 	PlayerFrequency = Frequency;
+	// The host's is kept in the game's saves.
+	if (UCEScriptSubsystem* Scripts = GetWorld() && GetWorld()->GetNetMode() != NM_Client ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr) Scripts->SetPlayerRadioSaved(bOn, Frequency);
 	if (PlayerRadioHandle) { Stop(PlayerRadioHandle, 0.2f); PlayerRadioHandle = 0; }
 	PlayerRadioAir = 0.0;
 	NextRadioCheck = 0.0;
 	if (CVarRadioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Radio: Pip-Boy %s %.1f"), bOn ? TEXT("on") : TEXT("off"), Frequency);
 }
 
+bool UCEAudioSubsystem::DescribeTransmitter(const FFormKey& Transmitter, const FFormKey& Quest, FBroadcast& B)
+{
+	UCEScriptSubsystem* S = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	const TSharedPtr<const FCEGameData> D = Data();
+	FRecordData R;
+	FString Error;
+	FRadioTransmitter Tx;
+	if (!S || !D || !D->GetDatabase().Read(Transmitter, R, Error) || !CEData::DecodeRadioTransmitter(R, Tx) || S->IsDisabled(Transmitter)) return false;
+	B.Transmitter = Transmitter;
+	B.Frequency = S->RadioFrequencyOf(Transmitter, Tx.Frequency);
+	B.bEverywhere = Tx.IsEverywhere();
+	B.RangeCm = Tx.MaxRange * float(CEWorld::UnitsToCm);
+	FPlacement At;
+	if (S->FindReference(Transmitter, At)) B.At = CEWorld::ToUnrealPosition(At.Position);
+	const FFormKey Cell = S->CurrentCellOf(Transmitter);
+	const FFormKey World = Cell.IsNull() ? FFormKey() : D->GetDatabase().GetCellWorld(Cell);
+	B.Space = World.IsNull() ? Cell : World;
+	FRecordData QuestRecord;
+	if (!Quest.IsNull() && D->GetDatabase().Read(Quest, QuestRecord, Error)) B.Station = D->GetText(QuestRecord, MakeTag("FULL"));
+	return true;
+}
+
+void UCEAudioSubsystem::RefreshQuestStations()
+{
+	UCEScriptSubsystem* S = GetWorld() && GetWorld()->GetNetMode() != NM_Client ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	FCEQuests* Quests = S ? S->GetQuests() : nullptr;
+	const double Now = FPlatformTime::Seconds();
+	if (!Quests || (Quests->GetHoldGeneration() == QuestStationsGeneration && Now < NextQuestStations)) return;
+	QuestStationsGeneration = Quests->GetHoldGeneration();
+	NextQuestStations = Now + 5.0; // (moved, enabled or disabled transmitters)
+	const TSharedPtr<const FCEGameData> D = Data();
+	if (!D) return;
+	QuestStations.Reset();
+	Quests->ForEachHeld([&](const FFormKey& Target, const TArray<TPair<FFormKey, int32>>& By)
+	{
+		bool* Known = IsTransmitterCache.Find(Target);
+		if (!Known)
+		{
+			FRecordData R;
+			FString Error;
+			Known = &IsTransmitterCache.Add(Target, D->GetDatabase().Read(Target, R, Error) && R.Get(MakeTag("XRDO")).Num() >= 16);
+		}
+		if (!*Known) return;
+		for (const TPair<FFormKey, int32>& Holder : By)
+		{
+			if (!Quests->IsRunning(Holder.Key)) continue;
+			// The Pip-Boy's dial covers the broadcast band; intercoms and PA systems sit on frequencies outside it.
+			FBroadcast B;
+			if (DescribeTransmitter(Target, Holder.Key, B) && !B.Station.IsEmpty() && B.Frequency >= 80.f && B.Frequency <= 110.f) QuestStations.Add(Target, B);
+			break;
+		}
+	});
+}
+
+FString UCEAudioSubsystem::DescribeStation(const FFormKey& Transmitter) const
+{
+	const FBroadcast* B = QuestStations.Find(Transmitter);
+	if (!B) B = LastLines.Find(Transmitter);
+	if (!B) return TEXT("?");
+	return FString::Printf(TEXT("%s, at %s in %s (here %s), %.0f m of %.0f m"), B->bEverywhere ? TEXT("everywhere") : TEXT("radius"), *B->At.ToCompactString(),
+		*B->Space.ToString(), *CurrentSpace.ToString(), FVector::Dist(B->At, GetListener()) / 100.0, B->RangeCm / 100.0);
+}
+
 TArray<UCEAudioSubsystem::FStation> UCEAudioSubsystem::GetStations() const
 {
+	const_cast<UCEAudioSubsystem*>(this)->RefreshQuestStations();
 	TArray<FStation> Out;
 	const FVector Listener = GetListener();
+	TSet<FFormKey> Listed;
 	for (const TPair<FFormKey, FStation>& S : StationsHeard)
 	{
 		FStation Station = S.Value;
-		const FBroadcast* Last = LastLines.Find(S.Key);
+		const FBroadcast* Last = QuestStations.Find(S.Key);
+		if (!Last) Last = LastLines.Find(S.Key);
 		Station.bInRange = Last && InRange(*Last, Listener);
-		if (!Station.Name.IsEmpty()) Out.Add(Station);
+		if (Last) Station.Frequency = Last->Frequency;
+		if (!Station.Name.IsEmpty()) { Out.Add(Station); Listed.Add(S.Key); }
+	}
+	// Stations whose quests run but that haven't said anything yet: listed while in range.
+	for (const TPair<FFormKey, FBroadcast>& Q : QuestStations)
+	{
+		if (Listed.Contains(Q.Key) || !InRange(Q.Value, Listener)) continue;
+		Out.Add({ Q.Key, Q.Value.Station, Q.Value.Frequency, true });
 	}
 	Out.Sort([](const FStation& A, const FStation& B) { return A.Name < B.Name; });
 	return Out;

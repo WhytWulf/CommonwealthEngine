@@ -131,6 +131,9 @@ public:
 		FString Subtitle;
 	};
 	void Broadcast(const FBroadcast& Line);
+	/** A transmitter as it is now (its XRDO, script frequency, place, space) and its station's name (the quest's):
+	 *  false if it doesn't transmit or is disabled. The line's own fields are left. */
+	bool DescribeTransmitter(const FFormKey& Transmitter, const FFormKey& Quest, FBroadcast& Out);
 	/** A placed radio (owned by a cell); its reference decides on/off and frequency overrides through the scripts. */
 	void AddRadio(const UObject* Owner, const FFormKey& Reference, const FVector& Location, const FRadioReceiver& Receiver);
 	void RemoveRadios(const UObject* Owner);
@@ -145,6 +148,8 @@ public:
 	struct FStation { FFormKey Transmitter; FString Name; float Frequency = 0.f; bool bInRange = false; };
 	/** Stations heard on air this session (newest first by frequency order), whether the player is in range. */
 	TArray<FStation> GetStations() const;
+	/** Debug: a station's reach and where it is from here. */
+	FString DescribeStation(const FFormKey& Transmitter) const;
 	/** The regions the player is in (an exterior cell's XCLR): their ambient sounds (REGN sound data) play by weather
 	 *  class and chance; the heard acoustic space's region adds its own (caves, subways). */
 	void SetRegions(const TArray<FFormKey>& Regions);
@@ -269,6 +274,12 @@ private:
 	TMap<FFormKey, FStation> StationsHeard;
 	/** Each station's last line (kept between lines: in range is where it was last heard from). */
 	TMap<FFormKey, FBroadcast> LastLines;
+	/** Transmitters running quests' aliases hold (host): stations listed before they've said anything. */
+	TMap<FFormKey, FBroadcast> QuestStations;
+	TMap<FFormKey, bool> IsTransmitterCache;
+	uint32 QuestStationsGeneration = 0;
+	double NextQuestStations = 0.0;
+	void RefreshQuestStations();
 	FFormKey CurrentSpace;
 	bool bPlayerRadioOn = false;
 	float PlayerFrequency = 0.f;

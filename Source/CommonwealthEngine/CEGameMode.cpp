@@ -1058,32 +1058,14 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			ACEGameMode* Mode = WeakMode.Get();
 			ACEGameState* State = Mode ? Mode->GetGameState<ACEGameState>() : nullptr;
-			UCEScriptSubsystem* S = Mode ? Mode->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
-			UCEWorldSubsystem* WorldData = Mode ? Mode->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
-			FString Error;
-			const TSharedPtr<const FCEGameData> Data = WorldData ? WorldData->GetGameData(Error) : nullptr;
-			if (!State || !S || !Data) return;
+			UCEAudioSubsystem* Audio = Mode ? UCEAudioSubsystem::Get(Mode) : nullptr;
 			// The speaker transmits (XRDO): its frequency (a script may have changed it), range, and where it is.
-			FRecordData R;
-			FRadioTransmitter Tx;
-			if (!Data->GetDatabase().Read(Line.Speaker, R, Error) || !CEData::DecodeRadioTransmitter(R, Tx) || S->IsDisabled(Line.Speaker)) return;
 			UCEAudioSubsystem::FBroadcast B;
-			B.Transmitter = Line.Speaker;
-			B.Frequency = S->RadioFrequencyOf(Line.Speaker, Tx.Frequency);
-			B.bEverywhere = Tx.IsEverywhere();
-			B.RangeCm = Tx.MaxRange * float(CEWorld::UnitsToCm);
-			FPlacement At;
-			if (S->FindReference(Line.Speaker, At)) B.At = CEWorld::ToUnrealPosition(At.Position);
-			const FFormKey Cell = S->CurrentCellOf(Line.Speaker);
-			const FFormKey World = Cell.IsNull() ? FFormKey() : Data->GetDatabase().GetCellWorld(Cell);
-			B.Space = World.IsNull() ? Cell : World;
+			if (!State || !Audio || !Audio->DescribeTransmitter(Line.Speaker, Quest, B)) return;
 			B.Path = Line.VoicePath;
 			B.Seconds = Line.Seconds;
 			B.bMusic = bMusic;
 			B.Subtitle = Line.Subtitle;
-			// The station's name: its quest's.
-			FRecordData QuestRecord;
-			if (!Quest.IsNull() && Data->GetDatabase().Read(Quest, QuestRecord, Error)) B.Station = Data->GetText(QuestRecord, CEData::MakeTag("FULL"));
 			State->BroadcastForAll(B);
 		};
 		Scripts->StopSpeaking = [WeakMode](const FFormKey& Speaker)

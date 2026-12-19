@@ -990,6 +990,9 @@ public:
 	bool IsRadioOn(const FFormKey& Reference, bool bDefault) const;
 	/** A radio's frequency as scripts set it (SetRadioFrequency), else Default. */
 	float RadioFrequencyOf(const FFormKey& Reference, float Default) const;
+	/** The host player's Pip-Boy radio, kept in saves ("on frequency"; empty: never set). */
+	void SetPlayerRadioSaved(bool bOn, float Frequency);
+	bool GetPlayerRadioSaved(bool& bOn, float& Frequency) const;
 	/** Radio lines (scene radio actions) go out through this: the line, its transmitter and the station's quest. */
 	TFunction<void(const FCESpokenLine& Line, const FFormKey& Quest, bool bMusic)> BroadcastLine;
 	/** The game module put the (host) player's saved character back (inventory and all): OnPlayerLoadGame can go out. */
@@ -1067,6 +1070,11 @@ private:
 	void BroadcastSound(const FFormKey& Speaker, const FFormKey& Sound, const FFormKey& Quest, TFunction<void()> OnDone);
 	bool SceneActorsReady(const struct FCESceneRun& Run, FString* OutMissing = nullptr) const;
 	void BeginScene(const TSharedPtr<struct FCESceneRun>& Run);
+	/** Scenes running or waiting for their actors, with the phase each is at (for saves). */
+	TArray<TPair<FFormKey, int32>> RunningScenes() const;
+	/** A saved scene going on where it was: at its phase, without its begin and phase-start fragments run again. */
+	bool ResumeScene(const FFormKey& Scene, int32 Phase);
+	bool bStartingResumed = false;
 	void OnQuestStartedForScenes(const FFormKey& Quest, bool bStarted);
 	/** Actors a script moved to another cell (MoveTo): where they are now (until the game is saved and loaded). */
 	TMap<FFormKey, FFormKey> MovedCells;
