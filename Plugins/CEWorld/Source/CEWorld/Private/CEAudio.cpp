@@ -14,12 +14,17 @@
 #include "Engine/World.h"
 #include "Async/Async.h"
 #include "HAL/IConsoleManager.h"
+#include "CEWorld/CEAudioEffects.h"
+#include "Sound/ReverbEffect.h"
+#include "Kismet/GameplayStatics.h"
 
 using CEData::MakeTag;
 
 static TAutoConsoleVariable<float> CVarAudioCacheMB(TEXT("ce.Audio.CacheMB"), 384.f, TEXT("Decoded sound kept in memory (MB) before the least recently used is dropped."));
 static TAutoConsoleVariable<float> CVarAudioFalloffDb(TEXT("ce.Audio.FalloffDb"), -35.f, TEXT("Loss (dB) at a sound's fade-out end distance; it's silent past it."));
 static TAutoConsoleVariable<int32> CVarAudioLog(TEXT("ce.Audio.Log"), 0, TEXT("Logs each sound played (1) and music decisions."));
+static TAutoConsoleVariable<int32> CVarAudioReverb(TEXT("ce.Audio.Reverb"), 1, TEXT("Rooms' reverb (the acoustic space's REVB) on placed sounds (Settings > Sound > Reverb)."));
+static TAutoConsoleVariable<int32> CVarAudioEffects(TEXT("ce.Audio.Effects"), 1, TEXT("Output models' effect chains (AECH: radio, intercom, helmet filters, muffling) on the sounds they play (Settings > Sound > Sound effects)."));
 static TAutoConsoleVariable<float> CVarMusicVolume(TEXT("ce.Audio.MusicScale"), 0.8f, TEXT("Music level against effects (the game's mix plays music under the world)."));
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -342,7 +347,11 @@ const UCEAudioSubsystem::FResolved* UCEAudioSubsystem::Resolve(const FFormKey& D
 	}
 	FFormKey Model = Sound.OutputModel;
 	FRecordData M;
-	if (!Model.IsNull() && D->GetDatabase().Read(Model, M, Error) && CEData::DecodeSoundOutputModel(M, Out->Output)) Out->bHasOutput = true;
+	if (!Model.IsNull() && D->GetDatabase().Read(Model, M, Error) && CEData::DecodeSoundOutputModel(M, Out->Output))
+	{
+		Out->bHasOutput = true;
+		Out->Effects = EffectsOf(Out->Output);
+	}
 	Out->Group = GroupOf(Sound.Category, Out->CategoryVolume);
 	Slot = Out;
 	return Slot.Get();
@@ -363,9 +372,40 @@ FString UCEAudioSubsystem::FindFile(const FString& File) const
 	return FString();
 }
 
-TSharedPtr<const FCEPcm> UCEAudioSubsystem::GetPcm(const FString& Path, bool bMono)
+FString UCEAudioSubsystem::PcmKey(const FString& Path, bool bMono, const FOutputEffects& Effects)
 {
-	const FString Key = bMono ? Path + TEXT("|mono") : Path;
+	FString Key = bMono ? Path + TEXT("|mono") : Path;
+	if (Effects.Chain) Key += TEXT("|") + Effects.ChainKey.ToString();
+	return Key;
+}
+
+UCEAudioSubsystem::FOutputEffects UCEAudioSubsystem::EffectsOf(const FSoundOutputModel& Model)
+{
+	FOutputEffects Out;
+	Out.ReverbSend = Model.ReverbSendPercent / 100.f;
+	if (Model.EffectChain.IsNull()) return Out;
+	TSharedPtr<const FAudioEffectChain>* Known = Chains.Find(Model.EffectChain);
+	if (!Known)
+	{
+		TSharedPtr<const FAudioEffectChain> Chain;
+		const TSharedPtr<const FCEGameData> D = Data();
+		FRecordData R;
+		FString Error;
+		FAudioEffectChain Decoded;
+		if (D && D->GetDatabase().Read(Model.EffectChain, R, Error) && CEData::DecodeAudioEffectChain(R, Decoded) && Decoded.Effects.Num()) Chain = MakeShared<const FAudioEffectChain>(MoveTemp(Decoded));
+		Known = &Chains.Add(Model.EffectChain, Chain);
+	}
+	Out.ChainKey = Model.EffectChain;
+	Out.Chain = *Known;
+	return Out;
+}
+
+TSharedPtr<const FCEPcm> UCEAudioSubsystem::GetPcm(const FString& Path, bool bMono, const FOutputEffects& InEffects, bool bLoops)
+{
+	FOutputEffects Effects = InEffects;
+	if (!CVarAudioEffects.GetValueOnGameThread()) Effects.Chain.Reset();
+	const FString Key = PcmKey(Path, bMono, Effects);
+	const TSharedPtr<const FAudioEffectChain> Chain = Effects.Chain;
 	const double Now = FPlatformTime::Seconds();
 	FCacheEntry* Entry = Cache.Find(Key);
 	if (!Entry)
@@ -373,7 +413,7 @@ TSharedPtr<const FCEPcm> UCEAudioSubsystem::GetPcm(const FString& Path, bool bMo
 		const TSharedPtr<const FCEGameData> D = Data();
 		if (!D) return nullptr;
 		Entry = &Cache.Add(Key);
-		Entry->Task = Async(EAsyncExecution::ThreadPool, [D, Path, bMono]() -> TSharedPtr<const FCEPcm>
+		Entry->Task = Async(EAsyncExecution::ThreadPool, [D, Path, bMono, Chain, bLoops]() -> TSharedPtr<const FCEPcm>
 		{
 			TArray64<uint8> Bytes;
 			FString Error;
@@ -391,6 +431,8 @@ TSharedPtr<const FCEPcm> UCEAudioSubsystem::GetPcm(const FString& Path, bool bMo
 			// A voice: its mouth shapes, for the speaker's lips.
 			if (Path.StartsWith(TEXT("sound/voice/"), ESearchCase::IgnoreCase)) CEAudio::AnalyseMouth(*Pcm);
 			if (bMono) Pcm->ToMono();
+			// The output model's effects (the game runs them live; here once, on the decoded samples).
+			if (Chain) CEAudio::ApplyEffectChain(*Pcm, *Chain, bLoops);
 			if (CVarAudioLog.GetValueOnAnyThread())
 			{
 				UE_LOG(LogCEWorld, Log, TEXT("Audio: decoded %s: %.2f s, %d ch, %d Hz (%lld bytes)"), *Path, Pcm->Seconds(), Pcm->Channels, Pcm->SampleRate, Bytes.Num());
@@ -457,21 +499,24 @@ int32 UCEAudioSubsystem::Play(const FFormKey& Descriptor, const FVector& Locatio
 		P.FalloffEnd = R->Output.FadeOutEnd;
 	}
 	P.Group = R->Group;
+	P.Effects = R->Effects;
 	if (CVarAudioLog.GetValueOnGameThread())
 	{
-		UE_LOG(LogCEWorld, Log, TEXT("Audio: play %s %s%s%s vol %.2f pitch %.2f%s"), *Descriptor.ToString(), *Path, P.b2D ? TEXT(" 2D") : TEXT(""),
-			P.bLoop ? TEXT(" loop") : TEXT(""), P.Volume, P.Pitch, P.FalloffEnd > 0 ? *FString::Printf(TEXT(" falloff %.0f-%.0f"), P.FalloffStart, P.FalloffEnd) : TEXT(""));
+		UE_LOG(LogCEWorld, Log, TEXT("Audio: play %s %s%s%s vol %.2f pitch %.2f%s reverb send %.2f%s"), *Descriptor.ToString(), *Path, P.b2D ? TEXT(" 2D") : TEXT(""),
+			P.bLoop ? TEXT(" loop") : TEXT(""), P.Volume, P.Pitch, P.FalloffEnd > 0 ? *FString::Printf(TEXT(" falloff %.0f-%.0f"), P.FalloffStart, P.FalloffEnd) : TEXT(""),
+			P.Effects.ReverbSend, P.Effects.Chain ? *FString::Printf(TEXT(", effects %s"), *P.Effects.ChainKey.ToString()) : TEXT(""));
 	}
 	return Start(MoveTemp(P));
 }
 
 int32 UCEAudioSubsystem::PlayFile(const FString& Path, bool bLoop, const FVector* Location, float Volume, float FalloffStart, float FalloffEnd,
-	USceneComponent* AttachTo, FName Group, bool bPan)
+	USceneComponent* AttachTo, FName Group, bool bPan, const FFormKey& OutputModel)
 {
 	const FString Found = FindFile(Path);
 	if (Found.IsEmpty()) return 0;
 	FPlaying P;
 	P.PendingPath = Found;
+	if (const TSharedPtr<const FSoundOutputModel>* Model = OutputModel.IsNull() ? nullptr : OutputModels.Find(OutputModel); Model && *Model) P.Effects = EffectsOf(**Model);
 	P.bLoop = bLoop;
 	P.b2D = Location == nullptr;
 	if (Location) P.Location = *Location;
@@ -508,8 +553,9 @@ int32 UCEAudioSubsystem::PlayVoice(const FString& Path, const FVector* Location,
 	}
 	const bool bPlaced = Location || AttachTo;
 	if (!Model) return PlayFile(Path, false, Location, 1.f, 150.f, 2500.f, AttachTo, Group);
+	const FFormKey Out = OutputModel;
 	const float Volume = FMath::Pow(10.f, -Model->StaticAttenuationDb / 20.f);
-	if (!bPlaced || !Model->IsPositional()) return PlayFile(Path, false, nullptr, Volume, 0.f, 0.f, nullptr, Group);
+	if (!bPlaced || !Model->IsPositional()) return PlayFile(Path, false, nullptr, Volume, 0.f, 0.f, nullptr, Group, true, Out);
 	const float Start = Model->bHasDistances ? Model->FadeOutStart : 150.f;
 	const float End = Model->bHasDistances && Model->FadeOutEnd > Start ? Model->FadeOutEnd : 2500.f;
 	if (CVarAudioLog.GetValueOnGameThread())
@@ -517,7 +563,7 @@ int32 UCEAudioSubsystem::PlayVoice(const FString& Path, const FVector* Location,
 		UE_LOG(LogCEWorld, Log, TEXT("Audio: voice %s via output model %s: %s, full to %.0f, silent at %.0f"), *Path, *OutputModel.ToString(),
 			Model->OutputType == 0 ? TEXT("positional") : TEXT("unpanned"), Start, End);
 	}
-	return PlayFile(Path, false, Location, Volume, Start, End, AttachTo, Group, Model->OutputType == 0);
+	return PlayFile(Path, false, Location, Volume, Start, End, AttachTo, Group, Model->OutputType == 0, Out);
 }
 
 int32 UCEAudioSubsystem::PlayEditorId(const FString& EditorId, const FVector* Location)
@@ -535,7 +581,7 @@ int32 UCEAudioSubsystem::Start(FPlaying&& P)
 	P.StartedAt = FPlatformTime::Seconds();
 	FPlaying& Slot = Playing.Add(Handle, MoveTemp(P));
 	// Already decoded: start now (no frame of delay).
-	if (TSharedPtr<const FCEPcm> Pcm = GetPcm(Slot.PendingPath, !Slot.b2D))
+	if (TSharedPtr<const FCEPcm> Pcm = GetPcm(Slot.PendingPath, !Slot.b2D, Slot.Effects, Slot.bLoop))
 	{
 		if (!Launch(Slot, Pcm.ToSharedRef()))
 		{
@@ -572,6 +618,10 @@ bool UCEAudioSubsystem::Launch(FPlaying& P, TSharedRef<const FCEPcm> Pcm)
 		A.FalloffDistance = FMath::Max(1.f, End - Start);
 		A.DistanceAlgorithm = EAttenuationDistanceModel::NaturalSound;
 		A.dBAttenuationAtMax = CVarAudioFalloffDb.GetValueOnGameThread();
+		// Into the room's reverb as much as its output model says (its "_verb" models send more).
+		A.bEnableReverbSend = P.Effects.ReverbSend > 0.f;
+		A.ReverbSendMethod = EReverbSendMethod::Manual;
+		A.ManualReverbSendLevel = P.Effects.ReverbSend;
 	}
 	if (P.bAttached)
 	{
@@ -743,11 +793,133 @@ float UCEAudioSubsystem::GetGroupVolume(FName Group) const
 
 void UCEAudioSubsystem::SetAmbience(const FFormKey& Descriptor)
 {
+	BaseAmbience = Descriptor;
+	UpdateAcousticVolumes(FPlatformTime::Seconds(), true);
+}
+
+void UCEAudioSubsystem::PlayAmbience(const FFormKey& Descriptor)
+{
 	if (Descriptor == AmbienceDescriptor) return;
 	if (AmbienceHandle) Stop(AmbienceHandle, 1.5f);
 	AmbienceDescriptor = Descriptor;
 	AmbienceHandle = Descriptor.IsNull() ? 0 : Play(Descriptor, FVector::ZeroVector, nullptr, 1.f, true);
 	if (CVarAudioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Audio: ambience %s"), *Descriptor.ToString());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Reverb
+
+void UCEAudioSubsystem::SetAcousticSpace(const FFormKey& Space)
+{
+	BaseSpace = Space;
+	UpdateAcousticVolumes(FPlatformTime::Seconds(), true);
+}
+
+void UCEAudioSubsystem::AddAcousticVolume(const UObject* Owner, const FFormKey& Space, const FTransform& Where, const FVector& HalfExtents, bool bSphere)
+{
+	if (Space.IsNull() || HalfExtents.GetMin() <= 0.0) return;
+	AcousticVolumes.Add({ Owner, Space, Where, HalfExtents, bSphere });
+	NextVolumeCheck = 0.0;
+}
+
+void UCEAudioSubsystem::RemoveAcousticVolumes(const UObject* Owner)
+{
+	if (AcousticVolumes.RemoveAll([Owner](const FAcousticVolume& V) { return V.Owner.Get() == Owner || !V.Owner.IsValid(); }) > 0) NextVolumeCheck = 0.0;
+}
+
+void UCEAudioSubsystem::UpdateAcousticVolumes(double Now, bool bForce)
+{
+	if (!bForce && Now < NextVolumeCheck) return;
+	NextVolumeCheck = Now + 0.25;
+	// The smallest volume the listener is inside (a room within a building's), else the place's own.
+	const FVector Listener = GetListener();
+	const FAcousticVolume* In = nullptr;
+	double InSize = 0.0;
+	for (const FAcousticVolume& V : AcousticVolumes)
+	{
+		if (!V.Owner.IsValid()) continue;
+		const FVector Local = V.Where.InverseTransformPosition(Listener);
+		const bool bInside = V.bSphere ? Local.Size() <= V.HalfExtents.X : FMath::Abs(Local.X) <= V.HalfExtents.X && FMath::Abs(Local.Y) <= V.HalfExtents.Y && FMath::Abs(Local.Z) <= V.HalfExtents.Z;
+		const double Size = V.bSphere ? FMath::Cube(V.HalfExtents.X) : V.HalfExtents.X * V.HalfExtents.Y * V.HalfExtents.Z;
+		if (bInside && (!In || Size < InSize)) { In = &V; InSize = Size; }
+	}
+	const FFormKey Heard = In ? In->Space : BaseSpace;
+	if (Heard == AcousticSpace && !bForce) return;
+	const bool bChanged = Heard != AcousticSpace;
+	AcousticSpace = Heard;
+	if (bChanged || bForce)
+	{
+		FFormKey Loop = BaseAmbience;
+		if (In)
+		{
+			FRecordData R;
+			FString Error;
+			FAcousticSpace Space;
+			const TSharedPtr<const FCEGameData> D = Data();
+			if (D && D->GetDatabase().Read(Heard, R, Error) && CEData::DecodeAcousticSpace(R, Space)) Loop = Space.LoopingSound;
+		}
+		PlayAmbience(Loop);
+		if (bChanged && CVarAudioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Audio: acoustic space %s%s"), *Heard.ToString(), In ? TEXT(" (placed volume)") : TEXT(""));
+	}
+	UpdateReverb();
+}
+
+void UCEAudioSubsystem::UpdateReverb()
+{
+	UWorld* World = GetWorld();
+	if (!World) return;
+	const int32 Setting = CVarAudioReverb.GetValueOnGameThread();
+	if (Setting == ReverbSettingSeen && AcousticSpace == ReverbSpaceSeen) return;
+	ReverbSettingSeen = Setting;
+	ReverbSpaceSeen = AcousticSpace;
+	FFormKey Wanted;
+	FReverbParameters V;
+	if (Setting && !AcousticSpace.IsNull())
+	{
+		if (const TSharedPtr<const FCEGameData> D = Data())
+		{
+			FRecordData R;
+			FString Error;
+			FAcousticSpace Space;
+			if (D->GetDatabase().Read(AcousticSpace, R, Error) && CEData::DecodeAcousticSpace(R, Space) && !Space.Reverb.IsNull()
+				&& D->GetDatabase().Read(Space.Reverb, R, Error) && CEData::DecodeReverb(R, V))
+			{
+				Wanted = Space.Reverb;
+			}
+		}
+	}
+	if (Wanted == ActiveReverb && bReverbOn == !Wanted.IsNull()) return;
+	static const FName Tag(TEXT("CEAcousticSpace"));
+	if (Wanted.IsNull())
+	{
+		if (bReverbOn) UGameplayStatics::DeactivateReverbEffect(World, Tag);
+		bReverbOn = false;
+		ActiveReverb = FFormKey();
+		if (CVarAudioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Audio: no reverb"));
+		return;
+	}
+	// The record's I3DL2-style levels (dB) and times, as the mixer's reverb takes them (gains, seconds).
+	auto Gain = [](float Db) { return FMath::Pow(10.f, Db / 20.f); };
+	if (!ReverbEffect) ReverbEffect = NewObject<UReverbEffect>(this);
+	UReverbEffect* E = ReverbEffect;
+	E->Density = FMath::Clamp(V.Density, 0.f, 1.f);
+	E->Diffusion = FMath::Clamp(V.Diffusion, 0.f, 1.f);
+	E->Gain = FMath::Clamp(Gain(V.RoomDb), 0.f, 1.f);
+	E->GainHF = FMath::Clamp(Gain(V.RoomHfDb), 0.f, 1.f);
+	E->DecayTime = FMath::Clamp(V.DecayMs / 1000.f, 0.1f, 20.f);
+	E->DecayHFRatio = FMath::Clamp(V.DecayHfRatio, 0.1f, 2.f);
+	E->ReflectionsGain = FMath::Clamp(Gain(V.ReflectionsDb), 0.f, 3.16f);
+	E->ReflectionsDelay = FMath::Clamp(V.ReflectDelayMs / 1000.f, 0.f, 0.3f);
+	E->LateGain = FMath::Clamp(Gain(V.ReverbDb), 0.f, 10.f);
+	E->LateDelay = FMath::Clamp(V.ReverbDelayMs / 1000.f, 0.f, 0.1f);
+	UGameplayStatics::ActivateReverbEffect(World, E, Tag, 1.f, 1.f, 0.5f);
+	ActiveReverb = Wanted;
+	bReverbOn = true;
+	if (CVarAudioLog.GetValueOnGameThread())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Audio: reverb %s (acoustic space %s): decay %.2f s, room %.0f dB, reflections %.0f dB, late %.0f dB"), *Wanted.ToString(), *AcousticSpace.ToString(),
+			E->DecayTime, V.RoomDb, V.ReflectionsDb, V.ReverbDb);
+	}
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -899,9 +1071,10 @@ void UCEAudioSubsystem::Tick(float DeltaTime)
 		if (!P.PendingPath.IsEmpty())
 		{
 			if (P.bAttached && !P.AttachTo.IsValid()) { Done.Add(Pair.Key); continue; }
-			const FString Key = !P.b2D ? P.PendingPath + TEXT("|mono") : P.PendingPath;
-			if (const FCacheEntry* E = Cache.Find(Key); E && E->bFailed) { Done.Add(Pair.Key); continue; }
-			if (TSharedPtr<const FCEPcm> Pcm = GetPcm(P.PendingPath, !P.b2D))
+			FOutputEffects Effects = P.Effects;
+			if (!CVarAudioEffects.GetValueOnGameThread()) Effects.Chain.Reset();
+			if (const FCacheEntry* E = Cache.Find(PcmKey(P.PendingPath, !P.b2D, Effects)); E && E->bFailed) { Done.Add(Pair.Key); continue; }
+			if (TSharedPtr<const FCEPcm> Pcm = GetPcm(P.PendingPath, !P.b2D, P.Effects, P.bLoop))
 			{
 				// Too late for a short one-shot? (decoded long after it was asked for)
 				if (!P.bLoop && P.Group != TEXT("Music") && P.Group != TEXT("Voice") && Now - P.StartedAt > 0.75) { Done.Add(Pair.Key); continue; }
@@ -925,6 +1098,8 @@ void UCEAudioSubsystem::Tick(float DeltaTime)
 	}
 	for (const int32 H : Done) Playing.Remove(H);
 	TickMusic(Now);
+	if (AcousticVolumes.Num()) UpdateAcousticVolumes(Now, false);
+	UpdateReverb();
 
 	// Keep the decoded cache within budget (dropping what's least recently used and not playing).
 	const int64 Budget = int64(CVarAudioCacheMB.GetValueOnGameThread() * 1024 * 1024);

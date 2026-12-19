@@ -64,6 +64,8 @@ struct CEDATA_API FSoundOutputModel
 	float FadeOutStart = 0.f;
 	float FadeOutEnd = 0.f;
 	uint8 ReverbSendPercent = 0;
+	/** ENAM: the effects (AECH) its sounds play through. */
+	FFormKey EffectChain;
 	bool IsPositional() const { return (Flags & AttenuatesWithDistance) != 0; }
 };
 
@@ -89,8 +91,49 @@ struct CEDATA_API FAcousticSpace
 {
 	FFormKey LoopingSound;
 	FFormKey Region;
+	/** BNAM: the place's reverb (REVB). */
+	FFormKey Reverb;
 	bool bInterior = false;
 	float WeatherAttenuationDb = 0.f;
+};
+
+/** A reverb (REVB): a room's sound, in the I3DL2 terms the game's parameters follow. */
+struct CEDATA_API FReverbParameters
+{
+	/** Late reverb's decay time to -60 dB (ms), and how much faster highs decay (ratio at the HF reference). */
+	float DecayMs = 1000.f;
+	float DecayHfRatio = 1.f;
+	float HfReferenceHz = 5000.f;
+	/** Levels (dB, 0 = full): the whole room effect, its highs, the early reflections, the late reverb. */
+	float RoomDb = 0.f, RoomHfDb = 0.f, ReflectionsDb = 0.f, ReverbDb = 0.f;
+	/** Delays (ms): first reflection after the sound, late reverb after the first reflection. */
+	float ReflectDelayMs = 0.f, ReverbDelayMs = 0.f;
+	/** 0-1. */
+	float Diffusion = 1.f, Density = 1.f;
+	/** ANAM: the reverb class (0 default). */
+	uint32 Class = 0;
+};
+
+/** One effect of an audio effect chain (AECH): KNAM names its kind, DNAM holds its settings. */
+struct CEDATA_API FAudioEffect
+{
+	enum class EType : uint8 { Filter, Overdrive, Delay, Unknown };
+	enum class EFilter : uint8 { HighPass, LowPass, BandPass, Notch };
+	EType Type = EType::Unknown;
+	bool bEnabled = true;
+	/** Filter: centre / corner frequency (Hz) and Q. */
+	float Frequency = 1000.f, Q = 0.7071f;
+	EFilter FilterMode = EFilter::LowPass;
+	/** Overdrive: gains and thresholds (linear amplitude). */
+	float InputGain = 1.f, OutputGain = 1.f, UpperThreshold = 1.f, LowerThreshold = 1.f;
+	/** Delay: feedback and wet mix (0-1), delay (ms). */
+	float Feedback = 0.f, WetMix = 0.f;
+	uint32 DelayMs = 0;
+};
+
+struct CEDATA_API FAudioEffectChain
+{
+	TArray<FAudioEffect> Effects;
 };
 
 struct CEDATA_API FMusicType
@@ -154,6 +197,8 @@ namespace CEData
 	CEDATA_API bool DecodeSoundCategory(const FRecordData& Record, FSoundCategory& Out);
 	CEDATA_API bool DecodeSoundMarker(const FRecordData& Record, FSoundMarker& Out);
 	CEDATA_API bool DecodeAcousticSpace(const FRecordData& Record, FAcousticSpace& Out);
+	CEDATA_API bool DecodeReverb(const FRecordData& Record, FReverbParameters& Out);
+	CEDATA_API bool DecodeAudioEffectChain(const FRecordData& Record, FAudioEffectChain& Out);
 	CEDATA_API bool DecodeMusicType(const FRecordData& Record, FMusicType& Out);
 	CEDATA_API bool DecodeMusicTrack(const FRecordData& Record, FMusicTrack& Out);
 

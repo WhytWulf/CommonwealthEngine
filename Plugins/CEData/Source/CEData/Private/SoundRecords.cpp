@@ -114,6 +114,7 @@ bool CEData::DecodeSoundOutputModel(const FRecordData& R, FSoundOutputModel& Out
 	Out.ReverbSendPercent = SndAt<uint8>(Data, 3);
 	R.Read(MakeTag("MNAM"), 0, Out.OutputType);
 	Out.StaticAttenuationDb = SndAt<int16>(R.Get(MakeTag("VNAM")), 0) / 100.f;
+	Out.EffectChain = R.GetFormKey(MakeTag("ENAM"));
 	const TConstArrayView<uint8> Attn = R.Get(MakeTag("ATTN"));
 	if (Attn.Num() >= 16)
 	{
@@ -157,8 +158,77 @@ bool CEData::DecodeAcousticSpace(const FRecordData& R, FAcousticSpace& Out)
 	Out = FAcousticSpace();
 	Out.LoopingSound = R.GetFormKey(MakeTag("SNAM"));
 	Out.Region = R.GetFormKey(MakeTag("RDAT"));
+	Out.Reverb = R.GetFormKey(MakeTag("BNAM"));
 	Out.bInterior = SndAt<uint8>(R.Get(MakeTag("XTRI")), 0) != 0;
 	Out.WeatherAttenuationDb = SndAt<uint16>(R.Get(MakeTag("WNAM")), 0) / 100.f;
+	return true;
+}
+
+bool CEData::DecodeReverb(const FRecordData& R, FReverbParameters& Out)
+{
+	if (R.Type != MakeTag("REVB")) return false;
+	Out = FReverbParameters();
+	const TConstArrayView<uint8> D = R.Get(MakeTag("DATA"));
+	if (D.Num() < 13) return false;
+	Out.DecayMs = SndAt<uint16>(D, 0);
+	Out.HfReferenceHz = SndAt<uint16>(D, 2);
+	Out.RoomDb = SndAt<int8>(D, 4);
+	Out.RoomHfDb = SndAt<int8>(D, 5);
+	Out.ReflectionsDb = SndAt<int8>(D, 6);
+	Out.ReverbDb = SndAt<int8>(D, 7);
+	Out.DecayHfRatio = SndAt<uint8>(D, 8) / 100.f;
+	// Stored scaled: the record keeps the delay over 0.83 ms steps.
+	Out.ReflectDelayMs = SndAt<uint8>(D, 9) * 0.83f;
+	Out.ReverbDelayMs = SndAt<uint8>(D, 10);
+	Out.Diffusion = SndAt<uint8>(D, 11) / 100.f;
+	Out.Density = SndAt<uint8>(D, 12) / 100.f;
+	R.Read(MakeTag("ANAM"), 0, Out.Class);
+	return true;
+}
+
+bool CEData::DecodeAudioEffectChain(const FRecordData& R, FAudioEffectChain& Out)
+{
+	if (R.Type != MakeTag("AECH")) return false;
+	Out = FAudioEffectChain();
+	// KNAM (the effect kind, a hash of its class name) then its DNAM, in order.
+	constexpr uint32 FilterKind = 0xEF575F7F, OverdriveKind = 0x864804BE, DelayKind = 0x18837B4F;
+	FAudioEffect* Current = nullptr;
+	for (const FRecordData::FField& F : R.Fields)
+	{
+		const uint32 Tag = F.Tag;
+		const TConstArrayView<uint8> D(R.Data.GetData() + F.Offset, F.Size);
+		if (Tag == MakeTag("KNAM"))
+		{
+			Current = &Out.Effects.AddDefaulted_GetRef();
+			const uint32 Kind = SndAt<uint32>(D, 0);
+			Current->Type = Kind == FilterKind ? FAudioEffect::EType::Filter : Kind == OverdriveKind ? FAudioEffect::EType::Overdrive
+				: Kind == DelayKind ? FAudioEffect::EType::Delay : FAudioEffect::EType::Unknown;
+			continue;
+		}
+		if (Tag != MakeTag("DNAM") || !Current) continue;
+		Current->bEnabled = SndAt<uint32>(D, 0, 1) != 0;
+		switch (Current->Type)
+		{
+		case FAudioEffect::EType::Filter:
+			Current->Frequency = SndAt<float>(D, 4, 1000.f);
+			Current->Q = FMath::Max(0.1f, SndAt<float>(D, 8, 0.7071f));
+			Current->FilterMode = FAudioEffect::EFilter(FMath::Min<uint32>(SndAt<uint32>(D, 12, 1), 3));
+			break;
+		case FAudioEffect::EType::Overdrive:
+			Current->InputGain = SndAt<float>(D, 4, 1.f);
+			Current->OutputGain = SndAt<float>(D, 8, 1.f);
+			Current->UpperThreshold = SndAt<float>(D, 12, 1.f);
+			Current->LowerThreshold = SndAt<float>(D, 16, 1.f);
+			break;
+		case FAudioEffect::EType::Delay:
+			Current->Feedback = SndAt<float>(D, 4);
+			Current->WetMix = SndAt<float>(D, 8);
+			Current->DelayMs = SndAt<uint32>(D, 12);
+			break;
+		default: break;
+		}
+		Current = nullptr;
+	}
 	return true;
 }
 

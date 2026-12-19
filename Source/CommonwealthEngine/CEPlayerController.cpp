@@ -17,6 +17,8 @@
 #include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CEAudio.h"
 #include "AudioMixerBlueprintLibrary.h"
+#include "Sound/AudioSettings.h"
+#include "Sound/SoundSubmix.h"
 #include "CESaveGame.h"
 #include "Components/CapsuleComponent.h"
 #include "CESettings.h"
@@ -2715,7 +2717,7 @@ void ACEPlayerController::mcmpreset(const FString& Args)
 	}
 }
 
-void ACEPlayerController::playsound(const FString& What, const FString& Where)
+void ACEPlayerController::playsound(const FString& What, const FString& Where, const FString& OutputModel)
 {
 	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
@@ -2726,7 +2728,16 @@ void ACEPlayerController::playsound(const FString& What, const FString& Where)
 	const bool b3D = Where.Equals(TEXT("at"), ESearchCase::IgnoreCase);
 	if (b3D && GetPawn()) At = GetPawn()->GetActorLocation() + GetControlRotation().Vector() * 300.0;
 	int32 Handle = 0;
-	if (What.Contains(TEXT("/")))
+	auto FormOf = [&](const FString& Text, uint32 Type)
+	{
+		FString Left, Right;
+		return Text.Split(TEXT(":"), &Left, &Right) ? FFormKey(FName(*Left), FParse::HexNumber(*Right)) : Data->GetDatabase().FindByEditorId(Type, Text);
+	};
+	if (What.Contains(TEXT("/")) && !OutputModel.IsEmpty())
+	{
+		Handle = Audio->PlayVoice(What, b3D ? &At : nullptr, nullptr, FormOf(OutputModel, CEData::MakeTag("SOPM")));
+	}
+	else if (What.Contains(TEXT("/")))
 	{
 		Handle = Audio->PlayFile(What, false, b3D ? &At : nullptr);
 	}
@@ -2739,6 +2750,24 @@ void ACEPlayerController::playsound(const FString& What, const FString& Where)
 		Handle = b3D ? Audio->Play(Key, At) : Audio->Play2D(Key);
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("playsound %s: %s"), *What, Handle ? *FString::Printf(TEXT("handle %d"), Handle) : TEXT("nothing to play"));
+}
+
+void ACEPlayerController::audiorecord(float Seconds, const FString& Name, const FString& What)
+{
+	Seconds = FMath::Clamp(Seconds, 0.5f, 120.f);
+	USoundSubmix* Submix = What.Equals(TEXT("reverb"), ESearchCase::IgnoreCase) ? Cast<USoundSubmix>(GetDefault<UAudioSettings>()->ReverbSubmix.TryLoad()) : nullptr;
+	UAudioMixerBlueprintLibrary::StartRecordingOutput(this, Seconds, Submix);
+	TWeakObjectPtr<USoundSubmix> WeakSubmix(Submix);
+	const FString Dir = FPaths::ProjectSavedDir() / TEXT("AudioRecordings");
+	FTimerHandle Timer;
+	TWeakObjectPtr<ACEPlayerController> Self(this);
+	GetWorldTimerManager().SetTimer(Timer, [Self, Dir, Name, WeakSubmix]()
+	{
+		if (!Self.IsValid()) return;
+		UAudioMixerBlueprintLibrary::StopRecordingOutput(Self.Get(), EAudioRecordingExportType::WavFile, Name, Dir, WeakSubmix.Get());
+		UE_LOG(LogCommonwealth, Log, TEXT("audiorecord: wrote %s/%s.wav"), *Dir, *Name);
+	}, Seconds, false);
+	UE_LOG(LogCommonwealth, Log, TEXT("audiorecord: recording %.1f s"), Seconds);
 }
 
 void ACEPlayerController::music(const FString& What)

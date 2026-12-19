@@ -717,9 +717,13 @@ public:
 	UFUNCTION(Exec)
 	void animparts(const FString& Reference);
 	/** Debug: lists data files (archives + loose) under a prefix with a suffix: counts by extension, then the first Max paths. */
-	/** Debug: plays a sound: a SNDR editor ID or form ("Plugin.esm:hex"), or a data path (sound/... or music/...); "at" = 3D in front of you. */
+	/** Debug: plays a sound: a SNDR editor ID or form ("Plugin.esm:hex"), or a data path (sound/... or music/...); "at" = 3D in front of you.
+	 *  A file with an output model (SOPM editor ID or form) plays as a voice line through it (its effects and reverb send). */
 	UFUNCTION(Exec)
-	void playsound(const FString& What, const FString& Where = TEXT(""));
+	void playsound(const FString& What, const FString& Where = TEXT(""), const FString& OutputModel = TEXT(""));
+	/** Debug: records what the player hears (the mixer's output; "reverb": the room reverb's alone) for Seconds, to Saved/AudioRecordings/<Name>.wav. */
+	UFUNCTION(Exec)
+	void audiorecord(float Seconds, const FString& Name = TEXT("record"), const FString& What = TEXT(""));
 	/** Debug: music: "status", "stop", or a MUSC editor ID / form to push. */
 	UFUNCTION(Exec)
 	void music(const FString& What = TEXT("status"));

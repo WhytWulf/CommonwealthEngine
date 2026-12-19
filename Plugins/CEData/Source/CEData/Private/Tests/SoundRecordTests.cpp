@@ -57,6 +57,43 @@ bool FCESoundRecordTest::RunTest(const FString&)
 		TestEqual(TEXT("path"), CEData::SoundFilePath(S.Files[0]), FString(TEXT("sound/fx/door/open01.wav")));
 	}
 	{
+		// A reverb (the game's IntVault111Reverb bytes) and an effect chain (the in-world TV's: high-pass, overdrive, low-pass) plus a delay.
+		const uint8 Data[14] = { 0xa5, 0x03, 0xf8, 0x2a, 0xfa, 0xfe, 0x00, 0x02, 0x64, 0x1d, 0x78, 0x32, 0x64, 0x00 };
+		FSoundBuilder B("REVB");
+		B.Text("EDID", "IntVault111Reverb").Field("DATA", Data).Value("ANAM", uint32(2));
+		FReverbParameters V;
+		TestTrue(TEXT("reverb decodes"), CEData::DecodeReverb(B.Done(), V));
+		TestEqual(TEXT("decay"), V.DecayMs, 933.f);
+		TestEqual(TEXT("hf reference"), V.HfReferenceHz, 11000.f);
+		TestEqual(TEXT("room"), V.RoomDb, -6.f);
+		TestEqual(TEXT("room hf"), V.RoomHfDb, -2.f);
+		TestEqual(TEXT("reverb level"), V.ReverbDb, 2.f);
+		TestEqual(TEXT("reverb delay"), V.ReverbDelayMs, 120.f);
+		TestEqual(TEXT("diffusion"), V.Diffusion, 0.5f);
+		TestEqual(TEXT("class"), V.Class, uint32(2));
+
+		TArray<uint8> Hp, Od, Lp, Dl;
+		Put(Hp, uint32(1)); Put(Hp, 500.f); Put(Hp, 3.f); Put(Hp, uint32(0));
+		Put(Od, uint32(1)); Put(Od, 0.135f); Put(Od, 0.966f); Put(Od, 0.501f); Put(Od, 0.123f);
+		Put(Lp, uint32(1)); Put(Lp, 4000.f); Put(Lp, 3.7f); Put(Lp, uint32(1));
+		Put(Dl, uint32(0)); Put(Dl, 0.6f); Put(Dl, 0.15f); Put(Dl, uint32(100));
+		FSoundBuilder C("AECH");
+		C.Text("EDID", "AudioEffectChainInWorldRadioTV").Value("KNAM", uint32(0xEF575F7F)).Field("DNAM", Hp).Value("KNAM", uint32(0x864804BE)).Field("DNAM", Od)
+			.Value("KNAM", uint32(0xEF575F7F)).Field("DNAM", Lp).Value("KNAM", uint32(0x18837B4F)).Field("DNAM", Dl);
+		FAudioEffectChain Chain;
+		TestTrue(TEXT("chain decodes"), CEData::DecodeAudioEffectChain(C.Done(), Chain));
+		if (TestEqual(TEXT("four effects"), Chain.Effects.Num(), 4))
+		{
+			TestTrue(TEXT("high-pass"), Chain.Effects[0].Type == FAudioEffect::EType::Filter && Chain.Effects[0].FilterMode == FAudioEffect::EFilter::HighPass);
+			TestEqual(TEXT("its frequency"), Chain.Effects[0].Frequency, 500.f);
+			TestTrue(TEXT("overdrive"), Chain.Effects[1].Type == FAudioEffect::EType::Overdrive);
+			TestEqual(TEXT("its lower threshold"), Chain.Effects[1].LowerThreshold, 0.123f);
+			TestTrue(TEXT("low-pass"), Chain.Effects[2].FilterMode == FAudioEffect::EFilter::LowPass);
+			TestTrue(TEXT("delay"), Chain.Effects[3].Type == FAudioEffect::EType::Delay && Chain.Effects[3].DelayMs == 100);
+			TestFalse(TEXT("disabled"), Chain.Effects[3].bEnabled);
+		}
+	}
+	{
 		// A condition: IsRaining == 1, ORed with the next.
 		FSoundBuilder B("SNDR");
 		uint8 Ctda[32] = {};

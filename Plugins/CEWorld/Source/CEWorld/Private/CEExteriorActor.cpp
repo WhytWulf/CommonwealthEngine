@@ -266,7 +266,10 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 		Audio->SetPlaceMusic(WorldMusic);
 		Audio->SetAmbience(FFormKey());
 		Audio->SetInterior(false);
+		Audio->SetAcousticSpace(FFormKey());
 	}
+	AudioGrid = FIntPoint(MAX_int32, MAX_int32);
+	AudioSpace = FFormKey();
 	// CNAM: the climate (sun times, weathers).
 	{
 		FRecordData ClimateRecord;
@@ -381,6 +384,27 @@ bool ACEExteriorActor::IsLoadedAround(const FVector& Location) const
 		}
 	}
 	return true;
+}
+
+void ACEExteriorActor::UpdateAcousticSpace(const FIntPoint& Grid)
+{
+	if (Grid == AudioGrid) return;
+	AudioGrid = Grid;
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = Subsystem ? Subsystem->GetGameData(Error) : nullptr;
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	if (!Data || !Audio) return;
+	// The cell's acoustic space (a town's, the wilds' default); a cell without one keeps the last heard.
+	const FFormKey Cell = Data->GetDatabase().FindExteriorCell(WorldForm, Grid);
+	FRecordData Record;
+	FCellInfo Info;
+	if (Cell.IsNull() || !Data->GetDatabase().Read(Cell, Record, Error) || !CEData::DecodeCell(Record, Info) || Info.AcousticSpace.IsNull() || Info.AcousticSpace == AudioSpace) return;
+	AudioSpace = Info.AcousticSpace;
+	FAcousticSpace Space;
+	if (Data->GetDatabase().Read(AudioSpace, Record, Error) && CEData::DecodeAcousticSpace(Record, Space)) Audio->SetAmbience(Space.LoopingSound);
+	Audio->SetAcousticSpace(AudioSpace);
+	UE_LOG(LogCEWorld, Verbose, TEXT("Exterior audio: cell %d,%d acoustic space %s, ambience %s"), Grid.X, Grid.Y, *AudioSpace.ToString(), *Space.LoopingSound.ToString());
 }
 
 bool ACEExteriorActor::StartGridCell(const FIntPoint& Grid)
@@ -550,6 +574,7 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 	// Stream around the player's body: the camera only catches up a frame after a teleport (load door, coc), and
 	// streaming around where it was (often indoors, near the origin) unloaded every cell at the destination.
 	const FIntPoint Center = GridAt(Focus ? *Focus : Controller->GetPawn() ? Controller->GetPawn()->GetActorLocation() : Controller->PlayerCameraManager->GetCameraLocation());
+	if (!Focus) UpdateAcousticSpace(Center);
 	double T0 = FPlatformTime::Seconds();
 	// Behind the loading screen (Focus set) streaming gets most of the frame: the spinner only needs ~20 fps.
 	const int32 MaxLoading = Focus ? 16 : CVarExteriorMaxLoading.GetValueOnGameThread();

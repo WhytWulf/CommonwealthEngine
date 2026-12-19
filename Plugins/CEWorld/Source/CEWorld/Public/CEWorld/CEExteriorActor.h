@@ -344,6 +344,10 @@ private:
 	FFormKey ThunderSound;
 	double NextThunderAt = 0.0;
 	FFormKey WorldMusic;
+	/** The grid cell whose acoustic space (XCAS: reverb and ambient loop) the player hears; and that space. */
+	FIntPoint AudioGrid = FIntPoint(MAX_int32, MAX_int32);
+	FFormKey AudioSpace;
+	void UpdateAcousticSpace(const FIntPoint& Grid);
 	void TickWeatherSounds();
 	double LastAmbientTime = -1.0;
 	FLinearColor LastAmbient[6];

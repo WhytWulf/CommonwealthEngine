@@ -70,7 +70,7 @@ public:
 	int32 Play(const FFormKey& Descriptor, const FVector& Location, USceneComponent* AttachTo, float Volume, bool bForce2D);
 	/** A file by data path ("sound/fx/..."), 2D unless a location is given. */
 	int32 PlayFile(const FString& Path, bool bLoop, const FVector* Location = nullptr, float Volume = 1.f, float FalloffStart = 0.f, float FalloffEnd = 0.f,
-		USceneComponent* AttachTo = nullptr, FName Group = NAME_None, bool bPan = true);
+		USceneComponent* AttachTo = nullptr, FName Group = NAME_None, bool bPan = true, const FFormKey& OutputModel = FFormKey());
 	/**
 	 * A spoken line's recording, as its dialogue's audio output override (SOPM) says: the PA's plays unpanned at full
 	 * volume near its speaker and fades with distance. Without one: positional from the speaker.
@@ -103,6 +103,14 @@ public:
 	/** What descriptors' conditions see: the weather's kind (FWeather flags) and whether the player is indoors. */
 	void SetWeatherFlags(uint8 Flags) { WeatherFlags = Flags; }
 	void SetInterior(bool bIndoors) { bInterior = bIndoors; }
+	/** Where the player is (an acoustic space, ASPC): its reverb is the room's sound (null: none, the open air). Placed
+	 *  acoustic volumes the listener is inside override it (and the ambience) while inside. */
+	void SetAcousticSpace(const FFormKey& AcousticSpace);
+	/** A placed acoustic space (ASPC reference): a box (half extents, cm) or a sphere (radius = X), owned by a cell. */
+	void AddAcousticVolume(const UObject* Owner, const FFormKey& Space, const FTransform& Where, const FVector& HalfExtents, bool bSphere);
+	void RemoveAcousticVolumes(const UObject* Owner);
+	/** The acoustic space heard now (a volume's, else the place's). */
+	FFormKey GetAcousticSpace() const { return AcousticSpace; }
 	/** Whether a descriptor's conditions allow it now (functions we can't evaluate count as met). */
 	bool ConditionsMet(const FFormKey& Descriptor);
 
@@ -119,10 +127,18 @@ public:
 	FString Describe() const;
 
 private:
+	/** What an output model does to its sounds past placing them: its effect chain and how much reaches the room's reverb. */
+	struct FOutputEffects
+	{
+		FFormKey ChainKey;
+		TSharedPtr<const FAudioEffectChain> Chain;
+		float ReverbSend = 0.f;
+	};
 	struct FResolved
 	{
 		FSoundDescriptor Descriptor;
 		FSoundOutputModel Output;
+		FOutputEffects Effects;
 		bool bHasOutput = false;
 		float CategoryVolume = 1.f;
 		FName Group;
@@ -133,6 +149,7 @@ private:
 		TWeakObjectPtr<UCEPcmWave> Wave;
 		/** Waiting for its file: what to do once it's decoded. */
 		FString PendingPath;
+		FOutputEffects Effects;
 		bool bLoop = false;
 		bool b2D = true;
 		/** Placed (fades with distance) but not panned: output models with fixed speaker levels. */
@@ -163,7 +180,11 @@ private:
 	const FResolved* Resolve(const FFormKey& Descriptor);
 	FName GroupOf(const FFormKey& Category, float& OutVolume);
 	/** Starts a decode if not cached; true if ready. */
-	TSharedPtr<const FCEPcm> GetPcm(const FString& Path, bool bMono);
+	TSharedPtr<const FCEPcm> GetPcm(const FString& Path, bool bMono, const FOutputEffects& Effects = FOutputEffects(), bool bLoops = false);
+	/** The cache's key: the file, folded to mono or not, through an effect chain or not. */
+	static FString PcmKey(const FString& Path, bool bMono, const FOutputEffects& Effects);
+	FOutputEffects EffectsOf(const FSoundOutputModel& Model);
+	void UpdateReverb();
 	FString FindFile(const FString& File) const;
 	int32 Start(FPlaying&& Playing);
 	bool Launch(FPlaying& Playing, TSharedRef<const FCEPcm> Pcm);
@@ -174,6 +195,30 @@ private:
 	TMap<FFormKey, TSharedPtr<FResolved>> Resolved;
 	TMap<FFormKey, TSharedPtr<const FSoundOutputModel>> OutputModels;
 	TMap<FFormKey, FSoundCategory> Categories;
+	TMap<FFormKey, TSharedPtr<const FAudioEffectChain>> Chains;
+	/** Heard now; the place's (cell / exterior) and its ambient loop; the placed volumes. */
+	FFormKey AcousticSpace;
+	FFormKey BaseSpace;
+	FFormKey BaseAmbience;
+	struct FAcousticVolume
+	{
+		TWeakObjectPtr<const UObject> Owner;
+		FFormKey Space;
+		FTransform Where;
+		FVector HalfExtents = FVector::ZeroVector;
+		bool bSphere = false;
+	};
+	TArray<FAcousticVolume> AcousticVolumes;
+	double NextVolumeCheck = 0.0;
+	void UpdateAcousticVolumes(double Now, bool bForce);
+	void PlayAmbience(const FFormKey& Descriptor);
+	/** The reverb in use (its record) and as given to the mixer (null when off). */
+	FFormKey ActiveReverb;
+	bool bReverbOn = false;
+	int32 ReverbSettingSeen = -1;
+	FFormKey ReverbSpaceSeen;
+	UPROPERTY(Transient)
+	TObjectPtr<class UReverbEffect> ReverbEffect;
 	TMap<FString, FFormKey> ByEditorId;
 	struct FCacheEntry
 	{

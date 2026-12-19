@@ -1905,6 +1905,13 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 	VolumeRow(TEXT("Music"), &FCESettings::MusicVolume);
 	VolumeRow(TEXT("Voices"), &FCESettings::VoiceVolume);
 	VolumeRow(TEXT("Effects"), &FCESettings::EffectsVolume);
+	// The game's audio effects: rooms' reverb, and the filters and distortion of radios, intercoms and helmets.
+	Row(ChoiceRow(TEXT("Reverb"), [] { return 2; }, [&Settings] { return Settings.bReverb ? 1 : 0; },
+		[](int32 i) { return FString(i ? TEXT("On: rooms echo as the game's acoustic spaces say") : TEXT("Off")); },
+		[&Settings, Who](int32 i) { Settings.bReverb = i == 1; Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); }, Width, false));
+	Row(ChoiceRow(TEXT("Sound effects"), [] { return 2; }, [&Settings] { return Settings.bSoundEffects ? 1 : 0; },
+		[](int32 i) { return FString(i ? TEXT("On: radio, intercom, helmet and muffled sounds") : TEXT("Off: every sound plays clean")); },
+		[&Settings, Who](int32 i) { Settings.bSoundEffects = i == 1; Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); }, Width, false));
 
 	return Panel(TEXT("SETTINGS"), Body, [this] { Back(); });
 }

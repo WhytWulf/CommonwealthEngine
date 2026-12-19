@@ -25,6 +25,10 @@ struct FCESettings
 	float MusicVolume = 1.f;
 	float VoiceVolume = 1.f;
 	float EffectsVolume = 1.f;
+	/** Rooms' reverb (the game's acoustic spaces), and the effect chains some sounds play through (radios, intercoms,
+	 *  helmets, muffling): each can be turned off. */
+	bool bReverb = true;
+	bool bSoundEffects = true;
 	/** What to play at start: 0 ask (the setup screen), 1 the mod list, 2 the game alone (no mods). */
 	uint8 StartWith = 0;
 	/** What the next new game starts with (the New Game screen's last choices). */

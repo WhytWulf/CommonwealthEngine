@@ -2608,6 +2608,14 @@ void ACECellActor::StartCellAudio(const FCellRenderList& List)
 			Ambience = Acoustic.LoopingSound;
 		}
 		Audio->SetAmbience(Ambience);
+		Audio->SetAcousticSpace(List.Cell.AcousticSpace);
+	}
+	// Placed acoustic spaces (fake interiors in ruins outdoors, rooms within interiors).
+	for (const FCellRenderList::FAcousticVolume& V : List.AcousticSpaces)
+	{
+		FTransform Where = CEWorld::ToUnrealTransform(V.Placement);
+		Where.SetScale3D(FVector::OneVector);
+		Audio->AddAcousticVolume(this, V.Space, Where, FVector(V.Extents) * V.Placement.Scale * CEWorld::UnitsToCm, V.Shape == 2);
 	}
 	for (const FCellRenderList::FSound& Sound : List.Sounds)
 	{
@@ -2620,7 +2628,7 @@ void ACECellActor::StartCellAudio(const FCellRenderList& List)
 		P.NextAt = P.bRepeats ? FPlatformTime::Seconds() + FMath::FRandRange(0.f, P.RepeatMax) : 0.0;
 	}
 	TickCellAudio();
-	UE_LOG(LogCEWorld, Log, TEXT("Cell audio: music %s, acoustic space %s, %d placed sounds"), *List.Cell.MusicType.ToString(), *List.Cell.AcousticSpace.ToString(), List.Sounds.Num());
+	UE_LOG(LogCEWorld, Log, TEXT("Cell audio: music %s, acoustic space %s, %d placed sounds, %d acoustic volumes"), *List.Cell.MusicType.ToString(), *List.Cell.AcousticSpace.ToString(), List.Sounds.Num(), List.AcousticSpaces.Num());
 }
 
 void ACECellActor::TickCellAudio()
@@ -2679,6 +2687,7 @@ void ACECellActor::StopCellAudio()
 		{
 			if (P.Handle) Audio->Stop(P.Handle, 0.5f);
 		}
+		Audio->RemoveAcousticVolumes(this);
 	}
 	PlacedSounds.Reset();
 	DoorSounds.Reset();

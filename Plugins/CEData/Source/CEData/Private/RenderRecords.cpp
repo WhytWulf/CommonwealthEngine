@@ -721,6 +721,13 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			++Out.NumMissingBase;
 			continue;
 		}
+		if (Base->Type == MakeTag("ASPC"))
+		{
+			// A placed acoustic space: a box (or sphere) inside which its reverb and ambient loop are heard (ruins'
+			// fake interiors outdoors).
+			if (Ref.PrimitiveType != 0 && Ref.PrimitiveExtents.GetMin() > 0.f) Out.AcousticSpaces.Add({ Ref.Form, Base->Form, Ref.Placement, Ref.PrimitiveExtents, Ref.PrimitiveType });
+			continue;
+		}
 		if (Base->Type == MakeTag("DOOR"))
 		{
 			FCellRenderList::FDoor& Door = Out.Doors.AddDefaulted_GetRef();

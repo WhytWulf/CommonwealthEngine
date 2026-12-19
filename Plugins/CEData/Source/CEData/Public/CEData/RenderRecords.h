@@ -452,6 +452,17 @@ struct CEDATA_API FCellRenderList
 	};
 	TArray<FSound> Sounds;
 
+	/** Placed acoustic spaces (ASPC references): their primitive (half extents, game units; 1 box, 2 sphere). */
+	struct FAcousticVolume
+	{
+		FFormKey Reference;
+		FFormKey Space;
+		FPlacement Placement;
+		FVector3f Extents = FVector3f::ZeroVector;
+		uint32 Shape = 1;
+	};
+	TArray<FAcousticVolume> AcousticSpaces;
+
 	/** Bendable splines (power lines, wires, ropes): drawn as sagging tubes between their two ends. */
 	struct FSpline
 	{
