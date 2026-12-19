@@ -824,6 +824,20 @@ void ACEPlayerController::getstage(const FString& Quest)
 		Q.IsCompleted(Key) ? TEXT(", completed") : TEXT(""), Q.IsFailed(Key) ? TEXT(", failed") : TEXT(""));
 }
 
+void ACEPlayerController::setglobal(const FString& Global, float Value)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Scripts || !Data || !HasAuthority()) { ClientMessage(TEXT("setglobal: the host's, with game data")); return; }
+	FString Left, Right;
+	const FFormKey Key = Global.Split(TEXT(":"), &Left, &Right) ? FFormKey(FName(*Left), FParse::HexNumber(*Right)) : Data->GetDatabase().FindByEditorId(CEData::MakeTag("GLOB"), Global);
+	if (Key.IsNull()) { ClientMessage(FString::Printf(TEXT("setglobal: no global %s"), *Global)); return; }
+	Scripts->SetGlobalValue(Key, Value);
+	UE_LOG(LogCommonwealth, Log, TEXT("setglobal %s (%s) = %g: now %g"), *Global, *Key.ToString(), Value, Scripts->GlobalValue(Key));
+}
+
 void ACEPlayerController::watches()
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
@@ -2760,7 +2774,9 @@ void ACEPlayerController::playsound(const FString& What, const FString& Where, c
 	};
 	if (What.Contains(TEXT("/")) && !OutputModel.IsEmpty())
 	{
-		Handle = Audio->PlayVoice(What, b3D ? &At : nullptr, nullptr, FormOf(OutputModel, CEData::MakeTag("SOPM")));
+		// "none": as a line with no output model of its own (the default for speech applies).
+		const FFormKey Model = OutputModel.Equals(TEXT("none"), ESearchCase::IgnoreCase) ? FFormKey() : FormOf(OutputModel, CEData::MakeTag("SOPM"));
+		Handle = Audio->PlayVoice(What, b3D ? &At : nullptr, nullptr, Model);
 	}
 	else if (What.Contains(TEXT("/")))
 	{

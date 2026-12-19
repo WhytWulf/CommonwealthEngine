@@ -885,6 +885,10 @@ public:
 	/** The world clock's hour (keeps counting past 24): what GetCurrentTime and the time-span conditions read. Unset: the
 	 *  scripts' own clock (which follows the world's only by running at the same rate, not `gamehour` or the save's hour). */
 	TFunction<float()> WorldGameHour;
+	/** Moves the world clock (hours since the game began): scripts setting GameHour or GameDaysPassed. */
+	TFunction<void(double Hours)> SetWorldGameHour;
+	/** A global set by a script; the clock's globals move the world clock. */
+	void SetGlobalValue(const FFormKey& Global, float Value);
 	/** Game.AddPerkPoints: the player gets more to spend. */
 	TFunction<void(int32 Points)> AddPlayerPerkPoints;
 	/** Game.ShowAllMapMarkers: every placed map marker (all worldspaces). */

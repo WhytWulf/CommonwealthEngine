@@ -291,6 +291,8 @@ private:
 	float RadioVolume = 1.f;
 	bool bStartingRadio = false;
 	TMap<FString, FFormKey> DefaultObjects;
+	FFormKey DefaultDialogueModel;
+	bool bDefaultDialogueModelKnown = false;
 	FFormKey DefaultObject(const TCHAR* EditorId);
 	bool InRange(const FBroadcast& Line, const FVector& Where) const;
 	bool RadioOn(const FRadioPlace& R) const;

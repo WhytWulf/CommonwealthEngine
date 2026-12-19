@@ -95,6 +95,13 @@ void ACEGameState::SetGameHour(float Hour)
 	Sky.WeatherHour = FMath::Min(Sky.WeatherHour, Sky.Hour);
 }
 
+void ACEGameState::SetAbsoluteGameHour(double Hours)
+{
+	Sky.Hour = float(FMath::Max(0.0, Hours));
+	Sky.SyncTime = GetServerWorldTimeSeconds();
+	Sky.WeatherHour = FMath::Min(Sky.WeatherHour, Sky.Hour);
+}
+
 FString ACEGameState::GivenNameOf(const FFormKey& Reference, const FFormKey& Base) const
 {
 	const FCEGivenName* Found = nullptr;

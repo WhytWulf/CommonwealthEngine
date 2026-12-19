@@ -374,13 +374,13 @@ void UCEScriptSubsystem::RegisterFormNatives()
 	auto GetGlobal = [this](const FFormKey& G) { return GlobalValue(G); };
 	V.RegisterNative(Global, TEXT("GetValue"), [this, GetGlobal](FNativeCall& C) { C.Result = SV::MakeFloat(GetGlobal(FormOf(C.Self))); });
 	V.RegisterNative(Global, TEXT("GetValueInt"), [this, GetGlobal](FNativeCall& C) { C.Result = SV::MakeInt(int32(GetGlobal(FormOf(C.Self)))); });
-	V.RegisterNative(Global, TEXT("SetValue"), [this](FNativeCall& C) { State->Globals.Add(FormOf(C.Self), C.Args.Num() ? C.Args[0].AsFloat() : 0.f); });
-	V.RegisterNative(Global, TEXT("SetValueInt"), [this](FNativeCall& C) { State->Globals.Add(FormOf(C.Self), C.Args.Num() ? float(C.Args[0].AsInt()) : 0.f); });
+	V.RegisterNative(Global, TEXT("SetValue"), [this](FNativeCall& C) { SetGlobalValue(FormOf(C.Self), C.Args.Num() ? C.Args[0].AsFloat() : 0.f); });
+	V.RegisterNative(Global, TEXT("SetValueInt"), [this](FNativeCall& C) { SetGlobalValue(FormOf(C.Self), C.Args.Num() ? float(C.Args[0].AsInt()) : 0.f); });
 	V.RegisterNative(Global, TEXT("Mod"), [this, GetGlobal](FNativeCall& C)
 	{
 		const FFormKey G = FormOf(C.Self);
 		const float Value = GetGlobal(G) + (C.Args.Num() ? C.Args[0].AsFloat() : 0.f);
-		State->Globals.Add(G, Value);
+		SetGlobalValue(G, Value);
 		C.Result = SV::MakeFloat(Value);
 	});
 

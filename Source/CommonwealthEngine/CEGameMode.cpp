@@ -504,6 +504,10 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			const ACEGameState* State = WeakWorld.IsValid() ? WeakWorld->GetGameState<ACEGameState>() : nullptr;
 			return State ? State->GetGameHour() : 12.f;
 		};
+		Scripts->SetWorldGameHour = [WeakWorld](double Hours)
+		{
+			if (ACEGameState* State = WeakWorld.IsValid() ? WeakWorld->GetGameState<ACEGameState>() : nullptr) State->SetAbsoluteGameHour(Hours);
+		};
 		Scripts->PassGameHours = [WeakWorld](float Hours)
 		{
 			if (ACEGameState* State = WeakWorld.IsValid() ? WeakWorld->GetGameState<ACEGameState>() : nullptr) State->PassHours(Hours);

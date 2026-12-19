@@ -281,6 +281,8 @@ public:
 	float GetGameHour() const;
 	/** Server: jumps the clock to an hour of the current day (0..24), or the next day's if bNextDay. */
 	void SetGameHour(float Hour);
+	/** The whole clock (hours since the game began), as scripts set it. */
+	void SetAbsoluteGameHour(double Hours);
 	/** Names scripts or the player gave forms and references (mirrored from the scripts' state by the server). */
 		/** A reference's given name, else its base's, else empty. */
 	FString GivenNameOf(const FFormKey& Reference, const FFormKey& Base = FFormKey()) const;

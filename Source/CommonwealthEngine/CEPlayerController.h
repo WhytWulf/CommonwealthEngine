@@ -944,6 +944,9 @@ public:
 	void setstage(const FString& Quest, int32 Stage);
 	UFUNCTION(Exec)
 	void getstage(const FString& Quest);
+	/** A global variable set as a script sets it (GameHour and GameDaysPassed move the world clock). Host. */
+	UFUNCTION(Exec)
+	void setglobal(const FString& Global, float Value);
 	/** Debug: where the player (or a reference) is as scripts see it: cell, worldspace, location chain. */
 	UFUNCTION(Exec)
 	void whereami(const FString& Reference = TEXT(""));

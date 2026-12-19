@@ -317,6 +317,24 @@ float UCEScriptSubsystem::GlobalValue(const FFormKey& Global) const
 	return Value;
 }
 
+void UCEScriptSubsystem::SetGlobalValue(const FFormKey& Global, float Value)
+{
+	static const FName Fallout4(TEXT("Fallout4.esm"));
+	if (WorldGameHour && SetWorldGameHour && Global.Plugin == Fallout4 && (Global.LocalId == 0x38 || Global.LocalId == 0x39))
+	{
+		// GameHour: the hour of today (past 24: into the days after, as a sleep or wait script adds hours);
+		// GameDaysPassed: the whole clock.
+		const double Now = WorldGameHour();
+		const double Hours = Global.LocalId == 0x38 ? FMath::FloorToDouble(Now / 24.0) * 24.0 + FMath::Max(0.0, double(Value)) : FMath::Max(0.0, double(Value)) * 24.0;
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s set to %.3f: the world clock goes from %.2f to %.2f hours"), Global.LocalId == 0x38 ? TEXT("GameHour") : TEXT("GameDaysPassed"), Value, Now, Hours);
+		SetWorldGameHour(Hours);
+		// Forward: the time passes for scripts too (game-time timers and waits come due, as after waiting).
+		if (VM && Hours > Now) VM->SetGameHours(VM->GetGameHours() + (Hours - Now));
+		return;
+	}
+	if (State) State->Globals.Add(Global, Value);
+}
+
 FFormKey UCEScriptSubsystem::ReferenceBase(const FFormKey& Reference) const
 {
 	if (State)

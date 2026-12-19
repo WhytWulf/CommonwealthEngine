@@ -558,9 +558,23 @@ int32 UCEAudioSubsystem::PlayFile(const FString& Path, bool bLoop, const FVector
 	return Start(MoveTemp(P));
 }
 
-int32 UCEAudioSubsystem::PlayVoice(const FString& Path, const FVector* Location, USceneComponent* AttachTo, const FFormKey& OutputModel)
+static TAutoConsoleVariable<bool> CVarDefaultDialogueModel(TEXT("ce.Audio.DefaultDialogueModel"), true, TEXT("Speech without an output model of its own goes through the game's default one for 3D dialogue (its falloff, reverb send and effects)."));
+
+int32 UCEAudioSubsystem::PlayVoice(const FString& Path, const FVector* Location, USceneComponent* AttachTo, const FFormKey& GivenModel)
 {
 	const FName Group(TEXT("Voice"));
+	// Lines without an output model of their own, said by someone somewhere: the game's default for 3D speech
+	// (by editor id, so plugins that change it, as LOST Audio Tweaks does, are heard).
+	FFormKey OutputModel = GivenModel;
+	if (OutputModel.IsNull() && (Location || AttachTo) && CVarDefaultDialogueModel.GetValueOnGameThread())
+	{
+		if (!bDefaultDialogueModelKnown)
+		{
+			const TSharedPtr<const FCEGameData> D = Data();
+			if (D) { DefaultDialogueModel = D->GetDatabase().FindByEditorId(MakeTag("SOPM"), TEXT("SOMDialogue3DDefault_verb")); bDefaultDialogueModelKnown = true; }
+		}
+		OutputModel = DefaultDialogueModel;
+	}
 	TSharedPtr<const FSoundOutputModel> Model;
 	if (!OutputModel.IsNull())
 	{
