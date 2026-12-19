@@ -284,6 +284,31 @@ void ACEGameState::SpeakForAll(const FString& VoicePath, const FString& Speaker,
 		FCENetForm(SpeakerForm), bToPlayer);
 }
 
+void ACEGameState::BroadcastForAll(const UCEAudioSubsystem::FBroadcast& L)
+{
+	if (HasAuthority()) MulticastBroadcast(FCENetForm(L.Transmitter), L.Station, L.Frequency, L.bEverywhere, L.At, L.RangeCm, FCENetForm(L.Space), L.Path, L.Seconds, L.bMusic, L.Subtitle);
+}
+
+void ACEGameState::MulticastBroadcast_Implementation(FCENetForm Transmitter, const FString& Station, float Frequency, bool bEverywhere, FVector At, float RangeCm,
+	FCENetForm Space, const FString& Path, float Seconds, bool bMusic, const FString& Subtitle)
+{
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	if (!Audio) return;
+	UCEAudioSubsystem::FBroadcast L;
+	L.Transmitter = Transmitter.ToFormKey();
+	L.Station = Station;
+	L.Frequency = Frequency;
+	L.bEverywhere = bEverywhere;
+	L.At = At;
+	L.RangeCm = RangeCm;
+	L.Space = Space.ToFormKey();
+	L.Path = Path;
+	L.Seconds = Seconds;
+	L.bMusic = bMusic;
+	L.Subtitle = Subtitle;
+	Audio->Broadcast(L);
+}
+
 void ACEGameState::StopSpeakingForAll(const FFormKey& SpeakerForm)
 {
 	if (HasAuthority()) MulticastStopSpeaking(FCENetForm(SpeakerForm));

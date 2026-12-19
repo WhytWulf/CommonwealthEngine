@@ -477,6 +477,7 @@ bool CEData::DecodeBaseObject(const FRecordData& R, FBaseObject& Out)
 	{
 		Out.WaterType = R.GetFormKey(MakeTag("WNAM"));
 		Out.ActivateSound = R.GetFormKey(MakeTag("VNAM"));
+		Out.bIsRadio = DecodeRadioReceiver(R, Out.Radio);
 	}
 	if (R.Type == MakeTag("ACTI") || R.Type == MakeTag("MSTT") || R.Type == MakeTag("TACT"))
 	{
@@ -729,6 +730,7 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			if (Ref.PrimitiveType != 0 && Ref.PrimitiveExtents.GetMin() > 0.f) Out.AcousticSpaces.Add({ Ref.Form, Base->Form, Ref.Placement, Ref.PrimitiveExtents, Ref.PrimitiveType });
 			continue;
 		}
+		if (Base->bIsRadio) Out.Radios.Add({ Ref.Form, Base->Form, Ref.Placement, Base->Radio });
 		if (Base->Type == MakeTag("DOOR"))
 		{
 			FCellRenderList::FDoor& Door = Out.Doors.AddDefaulted_GetRef();

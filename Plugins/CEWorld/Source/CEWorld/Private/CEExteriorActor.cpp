@@ -266,6 +266,7 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 		Audio->SetPlaceMusic(WorldMusic);
 		Audio->SetAmbience(FFormKey());
 		Audio->SetInterior(false);
+		Audio->SetSpace(WorldForm);
 		Audio->SetRegions(TArray<FFormKey>());
 		Audio->SetAcousticSpace(FFormKey());
 	}

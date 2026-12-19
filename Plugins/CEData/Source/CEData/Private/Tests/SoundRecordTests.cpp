@@ -118,6 +118,29 @@ bool FCESoundRecordTest::RunTest(const FString&)
 		TestFalse(TEXT("a map-only region has no sounds"), CEData::DecodeRegionSounds(M.Done(), Region));
 	}
 	{
+		// A loudspeaker (DN070's): its model, frequency 1.0, volume 0.75, on, no static. A transmitter: 1.0 within 512-513.
+		const uint8 Radr[] = { 0x4a, 0x9c, 0x24, 0x00, 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x40, 0x3f, 0x01, 0x01 };
+		FSoundBuilder A("ACTI");
+		A.Text("EDID", "DN070_JamaicaPlainTurretHallRadio").Field("RADR", Radr);
+		FRadioReceiver Radio;
+		TestTrue(TEXT("radio decodes"), CEData::DecodeRadioReceiver(A.Done(), Radio));
+		TestEqual(TEXT("its model"), Radio.SoundModel.LocalId, 0x249C4Au);
+		TestEqual(TEXT("frequency"), Radio.Frequency, 1.f);
+		TestEqual(TEXT("volume"), Radio.Volume, 0.75f);
+		TestTrue(TEXT("starts on"), Radio.bStartsActive && Radio.bNoSignalStatic);
+		const uint8 Xrdo[] = { 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0x44, 0x00, 0x40, 0x00, 0x44, 0x00, 0x00, 0x00, 0x00 };
+		FSoundBuilder T("REFR");
+		T.Field("XRDO", Xrdo);
+		FRadioTransmitter Tx;
+		TestTrue(TEXT("transmitter decodes"), CEData::DecodeRadioTransmitter(T.Done(), Tx));
+		TestEqual(TEXT("its frequency"), Tx.Frequency, 1.f);
+		TestEqual(TEXT("its range"), Tx.MaxRange, 513.f);
+		TestFalse(TEXT("radius type"), Tx.IsEverywhere());
+		FSoundBuilder N("ACTI");
+		N.Text("EDID", "Lamp");
+		TestFalse(TEXT("not a radio"), CEData::DecodeRadioReceiver(N.Done(), Radio));
+	}
+	{
 		// A condition: IsRaining == 1, ORed with the next.
 		FSoundBuilder B("SNDR");
 		uint8 Ctda[32] = {};

@@ -22,7 +22,7 @@ class CEWORLD_API UCEPcmWave : public USoundWaveProcedural
 	GENERATED_BODY()
 
 public:
-	void Setup(TSharedRef<const FCEPcm> InPcm, bool bInLoop, double LoopBeginSeconds = 0.0, double LoopEndSeconds = 0.0, int32 InLoopCount = 0);
+	void Setup(TSharedRef<const FCEPcm> InPcm, bool bInLoop, double LoopBeginSeconds = 0.0, double LoopEndSeconds = 0.0, int32 InLoopCount = 0, double StartSeconds = 0.0);
 	virtual int32 OnGeneratePCMAudio(TArray<uint8>& OutAudio, int32 NumSamples) override;
 	virtual Audio::EAudioMixerStreamDataFormat::Type GetGeneratedPCMDataFormat() const override { return Audio::EAudioMixerStreamDataFormat::Int16; }
 	bool IsFinished() const { return bFinished.load(); }
@@ -34,6 +34,8 @@ public:
 	float LoudnessNow() const;
 	/** The mouth shape of what's playing now; false once it's over. */
 	bool MouthNow(FCEMouthShape& Out) const;
+	/** What's playing now as Points samples (-1..1) over the next Seconds, for drawing a wave; false once over. */
+	bool WaveNow(TArray<float>& Out, int32 Points, float Seconds) const;
 
 private:
 	TSharedPtr<const FCEPcm> Pcm;
@@ -109,6 +111,40 @@ public:
 	/** A placed acoustic space (ASPC reference): a box (half extents, cm) or a sphere (radius = X), owned by a cell. */
 	void AddAcousticVolume(const UObject* Owner, const FFormKey& Space, const FTransform& Where, const FVector& HalfExtents, bool bSphere);
 	void RemoveAcousticVolumes(const UObject* Owner);
+	/** Radio. A line goes on air on a frequency (a station's scene): radios tuned to it play it where they are, through
+	 *  their sound model; the player's Pip-Boy plays it if tuned. Late tuners join mid-line. */
+	struct FBroadcast
+	{
+		FFormKey Transmitter;
+		/** The station's name (its quest's), for the Pip-Boy's list. */
+		FString Station;
+		float Frequency = 0.f;
+		bool bEverywhere = true;
+		/** Radius transmitters: where (cm), how far (cm), and in which space (an interior cell or a worldspace). */
+		FVector At = FVector::ZeroVector;
+		float RangeCm = 0.f;
+		FFormKey Space;
+		FString Path;
+		float Seconds = 0.f;
+		/** A song (the line's sound) rather than speech. */
+		bool bMusic = false;
+		FString Subtitle;
+	};
+	void Broadcast(const FBroadcast& Line);
+	/** A placed radio (owned by a cell); its reference decides on/off and frequency overrides through the scripts. */
+	void AddRadio(const UObject* Owner, const FFormKey& Reference, const FVector& Location, const FRadioReceiver& Receiver);
+	void RemoveRadios(const UObject* Owner);
+	/** Where the listener is, for radius transmitters: an interior cell or a worldspace. */
+	void SetSpace(const FFormKey& Space) { CurrentSpace = Space; }
+	/** The player's Pip-Boy radio. */
+	void SetPlayerRadio(bool bOn, float Frequency);
+	bool IsPlayerRadioOn() const { return bPlayerRadioOn; }
+	float GetPlayerRadioFrequency() const { return PlayerFrequency; }
+	/** The Pip-Boy radio's sound now (the Pip-Boy's wave graph); false when nothing plays. */
+	bool GetPlayerRadioWave(TArray<float>& Out, int32 Points) const;
+	struct FStation { FFormKey Transmitter; FString Name; float Frequency = 0.f; bool bInRange = false; };
+	/** Stations heard on air this session (newest first by frequency order), whether the player is in range. */
+	TArray<FStation> GetStations() const;
 	/** The regions the player is in (an exterior cell's XCLR): their ambient sounds (REGN sound data) play by weather
 	 *  class and chance; the heard acoustic space's region adds its own (caves, subways). */
 	void SetRegions(const TArray<FFormKey>& Regions);
@@ -156,6 +192,8 @@ private:
 		FString PendingPath;
 		FOutputEffects Effects;
 		bool bLoop = false;
+		/** A radio line: when it went on air (platform seconds), so it starts that far in. */
+		double AirStart = 0.0;
 		bool b2D = true;
 		/** Placed (fades with distance) but not panned: output models with fixed speaker levels. */
 		bool bPan = true;
@@ -214,6 +252,40 @@ private:
 		bool bSphere = false;
 	};
 	TArray<FAcousticVolume> AcousticVolumes;
+	struct FRadioPlace
+	{
+		TWeakObjectPtr<const UObject> Owner;
+		FFormKey Reference;
+		FVector Location = FVector::ZeroVector;
+		FRadioReceiver Receiver;
+		int32 Handle = 0;
+		/** The line it's playing (its air start), so the next on air replaces it. */
+		double PlayingAir = 0.0;
+	};
+	TArray<FRadioPlace> Radios;
+	/** On air now per transmitter. */
+	struct FOnAir { FBroadcast Line; double AirStart = 0.0; };
+	TMap<FFormKey, FOnAir> OnAir;
+	TMap<FFormKey, FStation> StationsHeard;
+	/** Each station's last line (kept between lines: in range is where it was last heard from). */
+	TMap<FFormKey, FBroadcast> LastLines;
+	FFormKey CurrentSpace;
+	bool bPlayerRadioOn = false;
+	float PlayerFrequency = 0.f;
+	int32 PlayerRadioHandle = 0;
+	double PlayerRadioAir = 0.0;
+	double NextRadioCheck = 0.0;
+	/** Set while a radio line is being started: its air start (for a mid-line start) and loudness. */
+	double RadioAirStart = 0.0;
+	float RadioVolume = 1.f;
+	bool bStartingRadio = false;
+	TMap<FString, FFormKey> DefaultObjects;
+	FFormKey DefaultObject(const TCHAR* EditorId);
+	bool InRange(const FBroadcast& Line, const FVector& Where) const;
+	bool RadioOn(const FRadioPlace& R) const;
+	float RadioFrequency(const FRadioPlace& R) const;
+	int32 PlayRadioLine(const FOnAir& Air, const FVector* Where, const FFormKey& Model, float Volume);
+	void TickRadios(double Now);
 	/** Region sounds: the regions set, the heard space's region, the merged sound list, loops playing (by sound). */
 	TArray<FFormKey> Regions;
 	FFormKey SpaceRegion;

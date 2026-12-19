@@ -2717,6 +2717,29 @@ void ACEPlayerController::mcmpreset(const FString& Args)
 	}
 }
 
+void ACEPlayerController::radio(const FString& What)
+{
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	if (!Audio) return;
+	const TArray<UCEAudioSubsystem::FStation> Stations = Audio->GetStations();
+	if (What.IsEmpty())
+	{
+		ClientMessage(FString::Printf(TEXT("Radio %s %.1f; %d stations heard"), Audio->IsPlayerRadioOn() ? TEXT("on") : TEXT("off"), Audio->GetPlayerRadioFrequency(), Stations.Num()));
+		for (const UCEAudioSubsystem::FStation& S : Stations)
+		{
+			ClientMessage(FString::Printf(TEXT("  %.1f %s%s (%s)"), S.Frequency, *S.Name, S.bInRange ? TEXT("") : TEXT(", out of range"), *S.Transmitter.ToString()));
+		}
+		return;
+	}
+	if (What.Equals(TEXT("off"), ESearchCase::IgnoreCase)) { Audio->SetPlayerRadio(false, Audio->GetPlayerRadioFrequency()); return; }
+	if (What.IsNumeric()) { Audio->SetPlayerRadio(true, FCString::Atof(*What)); return; }
+	for (const UCEAudioSubsystem::FStation& S : Stations)
+	{
+		if (S.Name.Contains(What)) { Audio->SetPlayerRadio(true, S.Frequency); ClientMessage(FString::Printf(TEXT("Tuned to %s (%.1f)"), *S.Name, S.Frequency)); return; }
+	}
+	ClientMessage(FString::Printf(TEXT("radio: no station \"%s\" heard yet"), *What));
+}
+
 void ACEPlayerController::playsound(const FString& What, const FString& Where, const FString& OutputModel)
 {
 	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);

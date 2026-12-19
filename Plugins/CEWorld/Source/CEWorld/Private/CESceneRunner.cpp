@@ -381,12 +381,18 @@ void UCEScriptSubsystem::StartAction(const TSharedPtr<FCESceneRun>& Run, int32 I
 	{
 		const bool bLoop = (A.Flags & FSceneRecord::FAction::Looping) != 0;
 		if (bLoop) St.bDone = true; // looping lines don't hold the phase up
-		if (A.Topic.IsNull() || Actor.IsNull())
+		if ((A.Topic.IsNull() && (A.Type != EAction::Radio || A.Sound.IsNull())) || Actor.IsNull())
 		{
 			St.bDone = true;
 			break;
 		}
 		St.bBusy = true;
+		// A radio action with a sound of its own and no topic: a song, on air for its length.
+		if (A.Type == EAction::Radio && A.Topic.IsNull() && !A.Sound.IsNull())
+		{
+			BroadcastSound(Actor, A.Sound, Run->Record.Quest, Done);
+			break;
+		}
 		// Radio lines are for whoever has the station on: timed, not heard here.
 		SayTopic(Actor, A.Topic, Run->Record.Quest, A.Type == EAction::Radio, [this, Weak, Index, bLoop, Done]()
 		{
@@ -823,6 +829,23 @@ FString UCEScriptSubsystem::VoiceTypeOf(const FFormKey& Speaker)
 	return !VoiceType.IsNull() && ReadRecord(VoiceType, Voice) ? Voice.GetString(CEData::MakeTag("EDID")) : FString();
 }
 
+namespace SceneRunnerDetail
+{
+	/** A sound descriptor's file as shipped: descriptors name .wav, the game ships most as .xwm. */
+	FString FindSoundFile(const TSharedPtr<const FCEGameData>& Data, const FString& File)
+	{
+		if (!Data) return FString();
+		const FString Path = CEData::SoundFilePath(File);
+		if (Data->GetVfs().Exists(Path)) return Path;
+		for (const TCHAR* Ext : { TEXT(".xwm"), TEXT(".wav"), TEXT(".fuz") })
+		{
+			const FString Other = FPaths::ChangeExtension(Path, Ext);
+			if (Data->GetVfs().Exists(Other)) return Other;
+		}
+		return FString();
+	}
+}
+
 float UCEScriptSubsystem::VoiceSeconds(const FString& Path, const FString& Text) const
 {
 	const TSharedPtr<const FCEGameData> Data = GameData();
@@ -1128,7 +1151,7 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 	const FFormKey Source = I->Shared.IsNull() ? Info : I->Shared;
 	const FDialogueInfo* Lines = DialogueInfo(Source);
 	const FString VoiceType = VoiceTypeOf(Speaker);
-	struct FLine { FString Path; FString Text; float Seconds; };
+	struct FLine { FString Path; FString Text; float Seconds; bool bMusic = false; };
 	TArray<FLine> Said;
 	if (Lines)
 	{
@@ -1136,11 +1159,19 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 		{
 			FLine L;
 			L.Text = InfoText(Source, Resp.Text);
-			L.Path = VoiceType.IsEmpty() ? FString() : CEData::VoiceFilePath(Source, VoiceType, Resp.Number);
-			if (!L.Path.IsEmpty() && (!Data || !Data->GetVfs().Exists(L.Path))) L.Path.Reset();
+			// A response with a sound of its own plays that (radio songs, Magnolia's singing): one of its files.
+			FRecordData SoundRecord;
+			FSoundDescriptor Sound;
+			if (!Resp.Sound.IsNull() && ReadRecord(Resp.Sound, SoundRecord) && CEData::DecodeSoundDescriptor(SoundRecord, Sound) && Sound.Files.Num())
+			{
+				L.Path = SceneRunnerDetail::FindSoundFile(Data, Sound.Files[FMath::RandRange(0, Sound.Files.Num() - 1)]);
+				L.bMusic = !L.Path.IsEmpty();
+			}
+			if (L.Path.IsEmpty() && !VoiceType.IsEmpty()) L.Path = CEData::VoiceFilePath(Source, VoiceType, Resp.Number);
+			if (!L.Path.IsEmpty() && !L.bMusic && (!Data || !Data->GetVfs().Exists(L.Path))) L.Path.Reset();
 			// Speakers without a voice type of their own (the vault's PA from an XMarker, radio stations): the line's
 			// recording is in whichever voice type's folder holds it.
-			if (L.Path.IsEmpty() && !bSilent) L.Path = FindVoiceFileAnyType(Source, Resp.Number);
+			if (L.Path.IsEmpty()) L.Path = FindVoiceFileAnyType(Source, Resp.Number);
 			L.Seconds = VoiceSeconds(L.Path, L.Text);
 			Said.Add(MoveTemp(L));
 		}
@@ -1162,7 +1193,7 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 	TSharedRef<int32> Next = MakeShared<int32>(0);
 	TSharedRef<TFunction<void()>> SayNext = MakeShared<TFunction<void()>>();
 	TWeakPtr<TFunction<void()>> WeakSayNext = SayNext;
-	*SayNext = [this, Said, Next, Speaker, Finish, VoiceType, bSilent, WeakSayNext, OutputModel, Keep = TSharedPtr<TFunction<void()>>(SayNext)]() mutable
+	*SayNext = [this, Said, Next, Speaker, Finish, VoiceType, bSilent, WeakSayNext, OutputModel, Quest, Keep = TSharedPtr<TFunction<void()>>(SayNext)]() mutable
 	{
 		if (*Next >= Said.Num())
 		{
@@ -1172,6 +1203,17 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 		}
 		const FLine& L = Said[(*Next)++];
 		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Line: %s (%s) \"%s\" %.1f s%s"), *Speaker.ToString(), *VoiceType, *L.Text, L.Seconds, L.Path.IsEmpty() ? TEXT(", no voice file") : TEXT(""));
+		// A radio line (a scene's radio action): on air from its speaker, the transmitter, for radios tuned to it.
+		if (bSilent && BroadcastLine)
+		{
+			FCESpokenLine Line;
+			Line.Speaker = Speaker;
+			Line.VoicePath = L.Path;
+			Line.Subtitle = L.Text;
+			Line.Seconds = L.Seconds;
+			Line.OutputModel = OutputModel;
+			BroadcastLine(Line, Quest, L.bMusic);
+		}
 		if (SpeakLine && !bSilent)
 		{
 			FCESpokenLine Line;
@@ -1243,6 +1285,38 @@ TSet<FFormKey> UCEScriptSubsystem::PlayerConversationActors() const
 		}
 	}
 	return Talking;
+}
+
+void UCEScriptSubsystem::BroadcastSound(const FFormKey& Speaker, const FFormKey& Sound, const FFormKey& Quest, TFunction<void()> OnDone)
+{
+	FRecordData R;
+	FSoundDescriptor Descriptor;
+	FString Path;
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (ReadRecord(Sound, R) && CEData::DecodeSoundDescriptor(R, Descriptor) && Descriptor.Files.Num())
+	{
+		Path = SceneRunnerDetail::FindSoundFile(Data, Descriptor.Files[FMath::RandRange(0, Descriptor.Files.Num() - 1)]);
+	}
+	FCESpokenLine Line;
+	Line.Speaker = Speaker;
+	Line.VoicePath = Path;
+	// (A missing file: a short gap rather than a stuck station.)
+	Line.Seconds = Path.IsEmpty() ? 2.f : VoiceSeconds(Path, FString());
+	UE_LOG(LogCEWorld, Log, TEXT("Radio song %s: %s %.1f s"), *Sound.ToString(), Path.IsEmpty() ? TEXT("(no file)") : *Path, Line.Seconds);
+	if (BroadcastLine && !Path.IsEmpty()) BroadcastLine(Line, Quest, true);
+	TSharedPtr<TFunction<void()>> Next = MakeShared<TFunction<void()>>();
+	TWeakPtr<TFunction<void()>> WeakNext = Next;
+	*Next = [Keep = Next, Done = MoveTemp(OnDone)]() mutable
+	{
+		TSharedPtr<TFunction<void()>> Self = MoveTemp(Keep); // dies with this call
+		if (Done) Done();
+	};
+	const int32 LineId = NextLineId++;
+	FActiveLine& Active = ActiveLines.Add(LineId);
+	Active.Speaker = Speaker;
+	Active.Next = WeakNext;
+	Active.Remaining = FMath::Max(0.1f, Line.Seconds + CVarLineGap.GetValueOnGameThread());
+	Active.Frame = GFrameCounter;
 }
 
 void UCEScriptSubsystem::TickLines()

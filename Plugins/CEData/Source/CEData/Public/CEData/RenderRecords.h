@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "CEData/FormKey.h"
+#include "CEData/SoundRecords.h"
 #include "Templates/Function.h"
 
 struct FRecordData;
@@ -286,6 +287,9 @@ struct CEDATA_API FBaseObject
 	 *  a door's or container's open and close. */
 	FFormKey LoopingSound;
 	FFormKey ActivateSound;
+	/** Activators that are radios (RADR). */
+	bool bIsRadio = false;
+	FRadioReceiver Radio;
 	FFormKey OpenSound;
 	FFormKey CloseSound;
 	/** Sound markers (SOUN) with REPT: play every Min-Max seconds instead of once. */
@@ -464,6 +468,16 @@ struct CEDATA_API FCellRenderList
 		uint32 Shape = 1;
 	};
 	TArray<FAcousticVolume> AcousticSpaces;
+
+	/** Radios placed here (activators with RADR): what they play is broadcast on their frequency. */
+	struct FRadio
+	{
+		FFormKey Reference;
+		FFormKey Base;
+		FPlacement Placement;
+		FRadioReceiver Receiver;
+	};
+	TArray<FRadio> Radios;
 
 	/** Bendable splines (power lines, wires, ropes): drawn as sagging tubes between their two ends. */
 	struct FSpline

@@ -223,6 +223,12 @@ public:
 private:
 	/** DATA > QUESTS: the journal's quests, the selected one's description and objectives. */
 	void PipRefreshQuests();
+	void PipRefreshRadio();
+	/** The radio page's wave: what the station plays, drawn a dozen times a second. */
+	void PipRadioWave(float DeltaSeconds);
+	float PipWaveWait = 0.f;
+	/** The selected station on the radio page: tuned in, or off if it was the one playing. */
+	void PipToggleRadio();
 	/** A page's sub pages: its own, then any Pipboy Tabs add (see CEPipBoyTabs). */
 	int32 PipSubCount(int32 Tab) const;
 	/**

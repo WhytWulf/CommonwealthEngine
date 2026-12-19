@@ -7,6 +7,7 @@
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEAudio.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/FormDatabase.h"
@@ -525,7 +526,13 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 	{
 		V.RegisterNative(Game, Quiet, [](FNativeCall&) {});
 	}
-	V.RegisterNative(Game, TEXT("GetPlayerRadioFrequency"), [](FNativeCall& C) { C.Result = SV::MakeFloat(0.f); });
+	// The player's Pip-Boy radio (each player's own; scripts see the host's).
+	V.RegisterNative(Game, TEXT("GetPlayerRadioFrequency"), [this](FNativeCall& C) { const UCEAudioSubsystem* A = UCEAudioSubsystem::Get(this); C.Result = SV::MakeFloat(A ? A->GetPlayerRadioFrequency() : 0.f); });
+	V.RegisterNative(Game, TEXT("IsPlayerRadioOn"), [this](FNativeCall& C) { const UCEAudioSubsystem* A = UCEAudioSubsystem::Get(this); C.Result = SV::MakeBool(A && A->IsPlayerRadioOn()); });
+	V.RegisterNative(Game, TEXT("SetPlayerRadioFrequency"), [this](FNativeCall& C)
+	{
+		if (UCEAudioSubsystem* A = UCEAudioSubsystem::Get(this)) A->SetPlayerRadio(A->IsPlayerRadioOn(), C.Args.Num() ? C.Args[0].AsFloat() : 0.f);
+	});
 	V.RegisterNative(Game, TEXT("IsPlayerListening"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 	V.RegisterNative(Actor, TEXT("SetSubGraphFloatVariable"), [](FNativeCall&) {});
 	V.RegisterNative(Actor, TEXT("SetAlpha"), [](FNativeCall&) {});
@@ -533,9 +540,29 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 	V.RegisterNative(TEXT("VisualEffect"), TEXT("Play"), [](FNativeCall&) {});
 	V.RegisterNative(TEXT("VisualEffect"), TEXT("Stop"), [](FNativeCall&) {});
 	// Radios: on or off as scripts say (MakeRadioReceiver makes one, on).
-	V.RegisterNative(Ref, TEXT("SetRadioOn"), FlagNative(TEXT("RadioOn")));
-	V.RegisterNative(Ref, TEXT("IsRadioOn"), HasFlag(TEXT("RadioOn")));
-	V.RegisterNative(Ref, TEXT("MakeRadioReceiver"), [Self, Flags](FNativeCall& C) { Flags(TEXT("RadioOn")).Add(Self(C)); });
+	// (Off is kept too: a radio that starts on is on until a script says otherwise.)
+	V.RegisterNative(Ref, TEXT("SetRadioOn"), [Self, Flags, Bool](FNativeCall& C)
+	{
+		const bool bOn = Bool(C, 0, true);
+		Flags(bOn ? TEXT("RadioOn") : TEXT("RadioOff")).Add(Self(C));
+		Flags(bOn ? TEXT("RadioOff") : TEXT("RadioOn")).Remove(Self(C));
+	});
+	V.RegisterNative(Ref, TEXT("IsRadioOn"), [this, Self](FNativeCall& C)
+	{
+		FRecordData R;
+		FRadioReceiver Radio;
+		const bool bStarts = ReadRecord(ReferenceBase(Self(C)), R) && CEData::DecodeRadioReceiver(R, Radio) && Radio.bStartsActive;
+		C.Result = SV::MakeBool(IsRadioOn(Self(C), bStarts));
+	});
+	// MakeRadioReceiver(frequency, volume, model, active, no signal static).
+	V.RegisterNative(Ref, TEXT("MakeRadioReceiver"), [this, Self, Flags, Bool](FNativeCall& C)
+	{
+		const FFormKey Me = Self(C);
+		if (C.Args.Num()) State->RefTexts.FindOrAdd(TEXT("RadioFrequency")).Add(Me, FString::SanitizeFloat(C.Args[0].AsFloat()));
+		const bool bOn = C.Args.Num() < 4 || Bool(C, 3, true);
+		Flags(bOn ? TEXT("RadioOn") : TEXT("RadioOff")).Add(Me);
+		Flags(bOn ? TEXT("RadioOff") : TEXT("RadioOn")).Remove(Me);
+	});
 	V.RegisterNative(Ref, TEXT("SetRadioVolume"), [](FNativeCall&) {});
 	V.RegisterNative(Ref, TEXT("MakeTransmitterRepeater"), [](FNativeCall&) {});
 
@@ -658,7 +685,10 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 	V.RegisterNative(Actor, TEXT("IsOnMount"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 	V.RegisterNative(Actor, TEXT("IsBeingRiddenBy"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 	V.RegisterNative(Actor, TEXT("SendAssaultAlarm"), [](FNativeCall&) {});
-	V.RegisterNative(Game, TEXT("TurnPlayerRadioOn"), [](FNativeCall&) {});
+	V.RegisterNative(Game, TEXT("TurnPlayerRadioOn"), [this, Bool](FNativeCall& C)
+	{
+		if (UCEAudioSubsystem* A = UCEAudioSubsystem::Get(this)) A->SetPlayerRadio(Bool(C, 0, true), A->GetPlayerRadioFrequency());
+	});
 
 	// ---------------------------------------------------------------- batch 3
 	// Weapon.Fire(akSource, akAmmo): one shot from the source (the game's turrets, artillery and set pieces).

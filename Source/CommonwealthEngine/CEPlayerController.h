@@ -719,6 +719,9 @@ public:
 	/** Debug: lists data files (archives + loose) under a prefix with a suffix: counts by extension, then the first Max paths. */
 	/** Debug: plays a sound: a SNDR editor ID or form ("Plugin.esm:hex"), or a data path (sound/... or music/...); "at" = 3D in front of you.
 	 *  A file with an output model (SOPM editor ID or form) plays as a voice line through it (its effects and reverb send). */
+	/** The Pip-Boy radio: a frequency or a station's name (part of it) tunes in, "off" turns it off; no argument lists stations. */
+	UFUNCTION(Exec)
+	void radio(const FString& What = TEXT(""));
 	UFUNCTION(Exec)
 	void playsound(const FString& What, const FString& Where = TEXT(""), const FString& OutputModel = TEXT(""));
 	/** Debug: records what the player hears (the mixer's output; "reverb": the room reverb's alone) for Seconds, to Saved/AudioRecordings/<Name>.wav. */

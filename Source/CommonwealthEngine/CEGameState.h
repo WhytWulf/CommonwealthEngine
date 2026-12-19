@@ -5,6 +5,7 @@
 #include "GameFramework/GameStateBase.h"
 #include "CEData/FormKey.h"
 #include "CEWorld/CEInventory.h"
+#include "CEWorld/CEAudio.h"
 #include "CEGameModifiers.h"
 #include "Net/Serialization/FastArraySerializer.h"
 #include "CEGameState.generated.h"
@@ -333,6 +334,8 @@ public:
 	int32 PlaySoundForAll(const FFormKey& Descriptor, const FVector* Location, AActor* Follow, TFunction<void()> OnDone = nullptr);
 	void StopSoundForAll(int32 Instance, float FadeSeconds = 0.f);
 	void SetSoundVolumeForAll(int32 Instance, float Volume);
+	/** Server: a radio line on air for everyone (each player's radios and Pip-Boy decide whether they hear it). */
+	void BroadcastForAll(const UCEAudioSubsystem::FBroadcast& Line);
 	/** Server: a spoken line for everyone: the voice from the speaker (or a place), the subtitle near it. */
 	void SpeakForAll(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, const FVector* Location,
 		const FFormKey& OutputModel = FFormKey(), const FFormKey& SpeakerForm = FFormKey(), bool bToPlayer = true);
@@ -363,6 +366,9 @@ private:
 	void MulticastSoundVolume(int32 Instance, float Volume);
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastMusic(FCENetForm Music, bool bAdd);
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastBroadcast(FCENetForm Transmitter, const FString& Station, float Frequency, bool bEverywhere, FVector At, float RangeCm, FCENetForm Space,
+		const FString& Path, float Seconds, bool bMusic, const FString& Subtitle);
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastSpeak(const FString& VoicePath, const FString& Speaker, const FString& Subtitle, float Seconds, AActor* Follow, FVector Location, bool bPlaced,
 		FCENetForm OutputModel, FCENetForm SpeakerForm, bool bToPlayer);

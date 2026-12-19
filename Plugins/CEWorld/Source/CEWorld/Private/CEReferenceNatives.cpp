@@ -584,7 +584,6 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	// (Favors, asking a companion to use something, aren't in the engine: nothing to allow or stop.)
 	V.RegisterNative(Ref, TEXT("SetNoFavorAllowed"), [](FNativeCall&) {});
 	// The Pip-Boy radio doesn't play stations yet: it's off.
-	V.RegisterNative(TEXT("Game"), TEXT("IsPlayerRadioOn"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 	V.RegisterNative(Ref, TEXT("GetDistance"), [this, Self, Where](FNativeCall& C)
 	{
 		C.Result = SV::MakeFloat(FVector3f::Dist(Where(Self(C)).Position, Where(ArgForm(C, 0)).Position));

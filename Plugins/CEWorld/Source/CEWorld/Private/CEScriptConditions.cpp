@@ -10,6 +10,7 @@
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEAudio.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/Conditions.h"
 #include "CEData/FormDatabase.h"
@@ -257,7 +258,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	case 203: return B(State->Destroyed.Contains(Subject));                               // GetDestroyed
 	// The player's radio: there's none to tune yet, so nobody hears a broadcast (quests that wait for the player to
 	// listen to a station don't move on by themselves).
-	case 613: return 0.f;                                                                 // IsPlayerRadioOn
+	case 613: { const UCEAudioSubsystem* A = UCEAudioSubsystem::Get(this); return B(A && A->IsPlayerRadioOn()); } // IsPlayerRadioOn
 	case 614: return 0.f;                                                                 // GetPlayerRadioFrequency
 	case 811: return 0.f;                                                                 // IsPlayerListening
 	case 300:                                                                             // IsInInterior (cell DATA flag 0x1)

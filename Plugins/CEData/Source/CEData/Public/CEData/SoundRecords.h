@@ -90,6 +90,30 @@ struct CEDATA_API FSoundMarker
 	float RepeatMax = 0.f;
 };
 
+/** A radio (ACTI RADR): plays what's broadcast on its frequency, through its sound model. */
+struct CEDATA_API FRadioReceiver
+{
+	/** The output model its sound goes through (SOPM: speaker effects, falloff). */
+	FFormKey SoundModel;
+	float Frequency = 0.f;
+	float Volume = 1.f;
+	bool bStartsActive = false;
+	/** Out of range it's silent (else static). */
+	bool bNoSignalStatic = false;
+};
+
+/** A transmitter (a reference's XRDO): broadcasts its lines on a frequency, within a range or everywhere. */
+struct CEDATA_API FRadioTransmitter
+{
+	float Frequency = 0.f;
+	/** Game units: clear within MinRange, gone past MaxRange (radius type). */
+	float MinRange = 0.f;
+	float MaxRange = 0.f;
+	/** 0 within the radius, otherwise everywhere. */
+	uint32 Type = 0;
+	bool IsEverywhere() const { return Type != 0; }
+};
+
 /** A region's sounds (REGN, RDAT type 7): music, and ambient sounds by weather class. */
 struct CEDATA_API FRegionSounds
 {
@@ -221,6 +245,10 @@ namespace CEData
 	CEDATA_API bool DecodeAcousticSpace(const FRecordData& Record, FAcousticSpace& Out);
 	CEDATA_API bool DecodeReverb(const FRecordData& Record, FReverbParameters& Out);
 	CEDATA_API bool DecodeAudioEffectChain(const FRecordData& Record, FAudioEffectChain& Out);
+	/** An activator's radio data (RADR): false if it isn't a radio. */
+	CEDATA_API bool DecodeRadioReceiver(const FRecordData& Record, FRadioReceiver& Out);
+	/** A reference's transmitter data (XRDO): false if it doesn't transmit. */
+	CEDATA_API bool DecodeRadioTransmitter(const FRecordData& Record, FRadioTransmitter& Out);
 	/** A region's (REGN) sound data (RDAT type 7): false if it has none. */
 	CEDATA_API bool DecodeRegionSounds(const FRecordData& Record, FRegionSounds& Out);
 	CEDATA_API bool DecodeMusicType(const FRecordData& Record, FMusicType& Out);

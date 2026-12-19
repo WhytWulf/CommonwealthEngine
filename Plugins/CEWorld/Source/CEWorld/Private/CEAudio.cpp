@@ -31,8 +31,11 @@ static TAutoConsoleVariable<float> CVarMusicVolume(TEXT("ce.Audio.MusicScale"), 
 // ---------------------------------------------------------------------------------------------------------------
 // UCEPcmWave
 
-void UCEPcmWave::Setup(TSharedRef<const FCEPcm> InPcm, bool bInLoop, double LoopBeginSeconds, double LoopEndSeconds, int32 InLoopCount)
+void UCEPcmWave::Setup(TSharedRef<const FCEPcm> InPcm, bool bInLoop, double LoopBeginSeconds, double LoopEndSeconds, int32 InLoopCount, double StartSeconds)
 {
+	const int64 StartFrame = FMath::Clamp<int64>(int64(StartSeconds * InPcm->SampleRate), 0, InPcm->Frames());
+	Cursor = StartFrame;
+	Played = StartFrame;
 	Pcm = InPcm;
 	NumChannels = InPcm->Channels;
 	SetSampleRate(InPcm->SampleRate);
@@ -93,6 +96,22 @@ double UCEPcmWave::GetPosition() const
 {
 	const FCEPcm* P = Pcm.Get();
 	return P && P->SampleRate ? double(Played.load()) / P->SampleRate : 0.0;
+}
+
+bool UCEPcmWave::WaveNow(TArray<float>& Out, int32 Points, float Seconds) const
+{
+	const FCEPcm* P = Pcm.Get();
+	Out.Reset();
+	if (!P || !P->SampleRate || !P->Channels || bFinished.load() || Points < 2) return false;
+	const int64 Frames = P->Frames();
+	const int64 Span = FMath::Max<int64>(Points, int64(P->SampleRate * Seconds));
+	const int64 From = FMath::Clamp<int64>(Cursor.load(), 0, Frames);
+	for (int32 i = 0; i < Points; ++i)
+	{
+		const int64 F = From + Span * i / Points;
+		Out.Add(F < Frames ? P->Samples[F * P->Channels] / 32768.f : 0.f);
+	}
+	return true;
 }
 
 float UCEPcmWave::LoudnessNow() const
@@ -529,6 +548,12 @@ int32 UCEAudioSubsystem::PlayFile(const FString& Path, bool bLoop, const FVector
 	P.bAttached = AttachTo != nullptr;
 	P.bPan = bPan;
 	if (AttachTo) P.b2D = false;
+	if (bStartingRadio)
+	{
+		P.AirStart = RadioAirStart;
+		P.Volume *= RadioVolume;
+		P.Group = TEXT("Radio");
+	}
 	return Start(MoveTemp(P));
 }
 
@@ -598,8 +623,11 @@ bool UCEAudioSubsystem::Launch(FPlaying& P, TSharedRef<const FCEPcm> Pcm)
 	UWorld* World = GetWorld();
 	if (!World || Pcm->Samples.IsEmpty()) return false;
 	if (P.bAttached && !P.AttachTo.IsValid()) return false;
+	// A radio line already on air: in as far as it's got (a song tuned into halfway); over already, nothing.
+	const double Offset = P.AirStart > 0.0 ? FPlatformTime::Seconds() - P.AirStart : 0.0;
+	if (Offset > 0.0 && Offset >= Pcm->Seconds() - 0.05) return false;
 	UCEPcmWave* Wave = NewObject<UCEPcmWave>(this);
-	Wave->Setup(Pcm, P.bLoop, P.LoopBegin, P.LoopEnd, P.LoopCount);
+	Wave->Setup(Pcm, P.bLoop, P.LoopBegin, P.LoopEnd, P.LoopCount, FMath::Max(0.0, Offset));
 	UAudioComponent* Component = NewObject<UAudioComponent>(P.bAttached ? P.AttachTo->GetOwner() : World->GetWorldSettings());
 	Component->bAutoDestroy = true;
 	Component->bIsUISound = false;
@@ -635,7 +663,7 @@ bool UCEAudioSubsystem::Launch(FPlaying& P, TSharedRef<const FCEPcm> Pcm)
 	Component->RegisterComponentWithWorld(World);
 	P.Component = Component;
 	P.Wave = Wave;
-	P.Duration = P.bLoop ? 0.0 : Pcm->Seconds() / FMath::Max(0.2f, P.Pitch);
+	P.Duration = P.bLoop ? 0.0 : (Pcm->Seconds() - FMath::Max(0.0, Offset)) / FMath::Max(0.2f, P.Pitch);
 	P.PendingPath.Reset();
 	P.StartedAt = FPlatformTime::Seconds();
 	ApplyVolume(P);
@@ -1197,6 +1225,7 @@ void UCEAudioSubsystem::Tick(float DeltaTime)
 	TickMusic(Now);
 	if (AcousticVolumes.Num()) UpdateAcousticVolumes(Now, false);
 	if (RegionSounds.Num() || RegionLoops.Num()) TickRegionSounds(Now);
+	if (OnAir.Num() || PlayerRadioHandle) TickRadios(Now);
 	UpdateReverb();
 
 	// Keep the decoded cache within budget (dropping what's least recently used and not playing).
@@ -1239,4 +1268,169 @@ void UCEAudioSubsystem::Deinitialize()
 	}
 	Cache.Reset();
 	Super::Deinitialize();
+}
+
+// ---- Radio ----
+
+static TAutoConsoleVariable<int32> CVarRadioLog(TEXT("ce.Audio.RadioLog"), 1, TEXT("Logs lines going on air and which radios play them."));
+
+FFormKey UCEAudioSubsystem::DefaultObject(const TCHAR* EditorId)
+{
+	if (const FFormKey* Known = DefaultObjects.Find(EditorId)) return *Known;
+	FFormKey Out;
+	const TSharedPtr<const FCEGameData> D = Data();
+	FRecordData R;
+	FString Error;
+	const FFormKey Object = D ? D->GetDatabase().FindByEditorId(MakeTag("DFOB"), EditorId) : FFormKey();
+	if (!Object.IsNull() && D->GetDatabase().Read(Object, R, Error)) Out = R.GetFormKey(MakeTag("DATA"));
+	if (D) DefaultObjects.Add(EditorId, Out);
+	return Out;
+}
+
+bool UCEAudioSubsystem::InRange(const FBroadcast& Line, const FVector& Where) const
+{
+	if (Line.bEverywhere) return true;
+	if (Line.Space != CurrentSpace) return false;
+	return FVector::Dist(Line.At, Where) <= FMath::Max(Line.RangeCm, 1.f);
+}
+
+bool UCEAudioSubsystem::RadioOn(const FRadioPlace& R) const
+{
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	return Scripts ? Scripts->IsRadioOn(R.Reference, R.Receiver.bStartsActive) : R.Receiver.bStartsActive;
+}
+
+float UCEAudioSubsystem::RadioFrequency(const FRadioPlace& R) const
+{
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	return Scripts ? Scripts->RadioFrequencyOf(R.Reference, R.Receiver.Frequency) : R.Receiver.Frequency;
+}
+
+int32 UCEAudioSubsystem::PlayRadioLine(const FOnAir& Air, const FVector* Where, const FFormKey& Model, float Volume)
+{
+	TGuardValue<bool> Starting(bStartingRadio, true);
+	TGuardValue<double> At(RadioAirStart, Air.AirStart);
+	TGuardValue<float> Loud(RadioVolume, Volume);
+	return PlayVoice(Air.Line.Path, Where, nullptr, Model);
+}
+
+void UCEAudioSubsystem::AddRadio(const UObject* Owner, const FFormKey& Reference, const FVector& Location, const FRadioReceiver& Receiver)
+{
+	Radios.Add({ Owner, Reference, Location, Receiver });
+	NextRadioCheck = 0.0;
+}
+
+void UCEAudioSubsystem::RemoveRadios(const UObject* Owner)
+{
+	for (int32 i = Radios.Num() - 1; i >= 0; --i)
+	{
+		if (Radios[i].Owner.Get() != Owner && Radios[i].Owner.IsValid()) continue;
+		if (Radios[i].Handle) Stop(Radios[i].Handle, 0.3f);
+		Radios.RemoveAt(i);
+	}
+}
+
+void UCEAudioSubsystem::SetPlayerRadio(bool bOn, float Frequency)
+{
+	if (bOn == bPlayerRadioOn && FMath::IsNearlyEqual(Frequency, PlayerFrequency, 0.01f)) return;
+	bPlayerRadioOn = bOn;
+	PlayerFrequency = Frequency;
+	if (PlayerRadioHandle) { Stop(PlayerRadioHandle, 0.2f); PlayerRadioHandle = 0; }
+	PlayerRadioAir = 0.0;
+	NextRadioCheck = 0.0;
+	if (CVarRadioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Radio: Pip-Boy %s %.1f"), bOn ? TEXT("on") : TEXT("off"), Frequency);
+}
+
+TArray<UCEAudioSubsystem::FStation> UCEAudioSubsystem::GetStations() const
+{
+	TArray<FStation> Out;
+	const FVector Listener = GetListener();
+	for (const TPair<FFormKey, FStation>& S : StationsHeard)
+	{
+		FStation Station = S.Value;
+		const FBroadcast* Last = LastLines.Find(S.Key);
+		Station.bInRange = Last && InRange(*Last, Listener);
+		if (!Station.Name.IsEmpty()) Out.Add(Station);
+	}
+	Out.Sort([](const FStation& A, const FStation& B) { return A.Name < B.Name; });
+	return Out;
+}
+
+void UCEAudioSubsystem::Broadcast(const FBroadcast& Line)
+{
+	FOnAir& Air = OnAir.FindOrAdd(Line.Transmitter);
+	Air.Line = Line;
+	Air.AirStart = FPlatformTime::Seconds();
+	LastLines.Add(Line.Transmitter, Line);
+	if (!Line.Station.IsEmpty())
+	{
+		FStation& S = StationsHeard.FindOrAdd(Line.Transmitter);
+		S.Transmitter = Line.Transmitter;
+		S.Name = Line.Station;
+		S.Frequency = Line.Frequency;
+	}
+	if (CVarRadioLog.GetValueOnGameThread())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Radio: on air %.1f (%s, %s): %s %.1f s%s"), Line.Frequency, *Line.Station, *Line.Transmitter.ToString(),
+			Line.Path.IsEmpty() ? TEXT("(no file)") : *Line.Path, Line.Seconds, Line.bEverywhere ? TEXT(", everywhere") : TEXT(""));
+	}
+	TickRadios(Air.AirStart);
+}
+
+void UCEAudioSubsystem::TickRadios(double Now)
+{
+	// Over (its time is up): off air.
+	for (auto It = OnAir.CreateIterator(); It; ++It)
+	{
+		if (Now > It.Value().AirStart + It.Value().Line.Seconds + 0.5) It.RemoveCurrent();
+	}
+	const bool bForce = NextRadioCheck == 0.0;
+	if (!bForce && Now < NextRadioCheck) return;
+	NextRadioCheck = Now + 0.5;
+	auto Tuned = [](float A, float B) { return FMath::Abs(A - B) < 0.05f; };
+	auto Find = [&](float Frequency, const FVector& Where) -> const FOnAir*
+	{
+		for (const TPair<FFormKey, FOnAir>& A : OnAir)
+		{
+			if (Tuned(A.Value.Line.Frequency, Frequency) && !A.Value.Line.Path.IsEmpty() && InRange(A.Value.Line, Where)) return &A.Value;
+		}
+		return nullptr;
+	};
+	// World radios: each on and tuned to something on air in range plays it where it is.
+	const FFormKey WorldModel = DefaultObject(TEXT("WorldRadioOutputModel_DO"));
+	for (FRadioPlace& R : Radios)
+	{
+		const FOnAir* Air = R.Owner.IsValid() && RadioOn(R) ? Find(RadioFrequency(R), R.Location) : nullptr;
+		if (!Air)
+		{
+			if (R.Handle) { Stop(R.Handle, 0.3f); R.Handle = 0; R.PlayingAir = 0.0; }
+			continue;
+		}
+		if (R.Handle && R.PlayingAir == Air->AirStart && IsPlaying(R.Handle)) continue;
+		if (R.PlayingAir == Air->AirStart) continue; // it played this one out
+		if (R.Handle) Stop(R.Handle, 0.1f);
+		R.Handle = PlayRadioLine(*Air, &R.Location, R.Receiver.SoundModel.IsNull() ? WorldModel : R.Receiver.SoundModel, FMath::Max(0.05f, R.Receiver.Volume));
+		R.PlayingAir = Air->AirStart;
+		if (CVarRadioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Radio: %s plays %s (%.1f s in)"), *R.Reference.ToString(), *Air->Line.Path, Now - Air->AirStart);
+	}
+	// The Pip-Boy: 2D, through the Pip-Boy's own models (voice or music).
+	const FOnAir* Mine = bPlayerRadioOn ? Find(PlayerFrequency, GetListener()) : nullptr;
+	if (!Mine)
+	{
+		if (PlayerRadioHandle) { Stop(PlayerRadioHandle, 0.3f); PlayerRadioHandle = 0; }
+		PlayerRadioAir = 0.0;
+		return;
+	}
+	if (PlayerRadioAir == Mine->AirStart) return;
+	if (PlayerRadioHandle) Stop(PlayerRadioHandle, 0.1f);
+	const FFormKey Model = DefaultObject(Mine->Line.bMusic ? TEXT("PipboyMusicOutputModel_DO") : TEXT("PipboyVoiceOutputModel_DO"));
+	PlayerRadioHandle = PlayRadioLine(*Mine, nullptr, Model, 1.f);
+	PlayerRadioAir = Mine->AirStart;
+}
+
+bool UCEAudioSubsystem::GetPlayerRadioWave(TArray<float>& Out, int32 Points) const
+{
+	const FPlaying* P = PlayerRadioHandle ? Playing.Find(PlayerRadioHandle) : nullptr;
+	const UCEPcmWave* Wave = P ? P->Wave.Get() : nullptr;
+	return Wave && Wave->WaveNow(Out, Points, 0.02f);
 }

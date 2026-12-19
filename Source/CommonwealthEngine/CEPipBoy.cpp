@@ -434,6 +434,14 @@ void FCEFrontEnd::PipSetTab(int32 Tab, int32 SubTab)
 			const FSwfNode* Menu = PipRoot->GetChild(TEXT("Menu_mc"));
 			PipPage = PipRoot->AddChild(FSwfNode::Create(Movie, 0), TEXT("Page"), Menu ? Menu->GetDepth() - 1 : INDEX_NONE);
 		}
+		static IConsoleVariable* DumpPages = IConsoleManager::Get().RegisterConsoleVariable(TEXT("ce.UI.PipDumpPages"), false,
+			TEXT("Log each Pip-Boy page's display tree as it opens (for finding its fields)."));
+		if (PipPage && DumpPages->GetBool())
+		{
+			TArray<FString> Lines;
+			PipPage->Describe(Lines, 7);
+			UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy page %s:\n%s"), PageInfo(Tab).Movie, *FString::Join(Lines, TEXT("\n")));
+		}
 		if (PipPage)
 		{
 			// Placeholders the game's scripts hide or fill.
@@ -722,6 +730,12 @@ void FCEFrontEnd::RefreshPipBoy()
 		PipSetHints({});
 		return;
 	}
+	if (PipTab == EPipTab::Radio)
+	{
+		PipRefreshRadio();
+		PipSetHints({});
+		return;
+	}
 	if (PipTab == EPipTab::Data)
 	{
 		const TCHAR* TabClips[] = { TEXT("QuestsTab_mc"), TEXT("WorkshopsTab_mc"), TEXT("StatsTab_mc") };
@@ -982,7 +996,7 @@ void FCEFrontEnd::PipMoveSelection(int32 Delta)
 		RefreshPipBoy();
 		return;
 	}
-	const bool bQuests = PipTab == EPipTab::Data && PipSubTab[2] == 0;
+	const bool bQuests = (PipTab == EPipTab::Data && PipSubTab[2] == 0) || PipTab == EPipTab::Radio;
 	if ((PipTab != EPipTab::Inv && !bQuests) || PipRows.Num() == 0) return;
 	int32 At = PipRows.IndexOfByPredicate([this](const FPipRow& R) { return R.Item == PipSelected; });
 	const int32 Was = At;
@@ -1006,6 +1020,7 @@ void FCEFrontEnd::PipWheel(float Delta, const FVector2D& Absolute)
 		return;
 	}
 	const bool bQuests = PipTab == EPipTab::Data && PipSubTab[2] == 0;
+	if (PipTab == EPipTab::Radio) { PipMoveSelection(Step); return; }
 	// Over a quest's objectives (more of them than fit): those scroll.
 	if (bQuests && PipView && PipPage)
 	{
@@ -1098,6 +1113,7 @@ bool FCEFrontEnd::PipKey(const FKeyEvent& Event)
 	// Q / E (or Page Up / Down) for the pages, A / D (or the arrows) for the sub pages, W / S (or the arrows, the
 	// wheel) along lists; E or Enter uses the item on INV, R drops it.
 	if (Key == EKeys::Q || Key == EKeys::PageUp) { PipSetTab(Tab - 1, PipSubTab[(Tab + 4) % 5]); return true; }
+	if (PipTab == EPipTab::Radio && (Key == EKeys::E || Key == EKeys::Enter || Key == EKeys::SpaceBar)) { PipToggleRadio(); return true; }
 	if (Key == EKeys::PageDown || (Key == EKeys::E && PipTab != EPipTab::Inv)) { PipSetTab(Tab + 1, PipSubTab[(Tab + 1) % 5]); return true; }
 	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get());
 	if ((Key == EKeys::A || Key == EKeys::Left) && SubCount > 0)
@@ -1196,6 +1212,7 @@ void FCEFrontEnd::PipPointer(const FVector2D& Absolute, bool bClick)
 	if (PipTab == EPipTab::Inv) List = PipPage->GetChild(TEXT("List_mc"));
 	else if (PipTab == EPipTab::Data && PipSubTab[2] == 0) List = PipPage->Find(TEXT("QuestsTab_mc.QuestsList_mc"));
 	else if (PipTab == EPipTab::Stat && PipSubTab[0] == 1) List = PipPage->Find(TEXT("SPECIALTab_mc.List_mc"));
+	else if (PipTab == EPipTab::Radio) List = PipPage->GetChild(TEXT("List_mc"));
 	if (!List) return;
 	for (const TSharedPtr<FSwfNode>& Row : List->GetChildren())
 	{
@@ -1216,6 +1233,7 @@ void FCEFrontEnd::PipPointer(const FVector2D& Absolute, bool bClick)
 			RefreshPipBoy();
 		}
 		if (bClick && PipTab == EPipTab::Inv) PipUse();
+		if (bClick && PipTab == EPipTab::Radio) PipToggleRadio();
 		return;
 	}
 }
@@ -1365,6 +1383,113 @@ void FCEFrontEnd::PipRefreshMap()
 void FCEFrontEnd::OnJournalChanged()
 {
 	if (PipRoot && PipTab == EPipTab::Data) RefreshPipBoy();
+}
+
+void FCEFrontEnd::PipRefreshRadio()
+{
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get());
+	if (!PipPage || !Audio) return;
+	// The stations heard (ones that have been on air), out of range dimmed; the one playing marked.
+	const TArray<UCEAudioSubsystem::FStation> Stations = Audio->GetStations();
+	PipRows.Reset();
+	int32 Playing = INDEX_NONE;
+	for (const UCEAudioSubsystem::FStation& S : Stations)
+	{
+		const bool bTuned = Audio->IsPlayerRadioOn() && FMath::Abs(Audio->GetPlayerRadioFrequency() - S.Frequency) < 0.05f;
+		if (bTuned && S.bInRange) Playing = PipRows.Num();
+		FPipRow& Row = PipRows.AddDefaulted_GetRef();
+		Row.Item = S.Transmitter;
+		Row.Name = S.Name;
+		Row.Count = S.bInRange ? 1 : 0;
+		Row.bEquipped = bTuned;
+	}
+	int32 Selected = PipRows.IndexOfByPredicate([this](const FPipRow& R) { return R.Item == PipSelected; });
+	if (Selected == INDEX_NONE)
+	{
+		Selected = PipRows.Num() ? 0 : INDEX_NONE;
+		PipSelected = PipRows.Num() ? PipRows[0].Item : FFormKey();
+	}
+	if (Selected != INDEX_NONE) PipScroll = FMath::Clamp(PipScroll, FMath::Max(0, Selected - RowsShown + 1), Selected);
+	const TSharedPtr<const FSwfMovie>& Movie = PipPage->GetMovieRef();
+	if (FSwfNode* List = PipPage->GetChild(TEXT("List_mc")))
+	{
+		List->RemoveAddedChildren();
+		for (int32 i = PipScroll; i < PipRows.Num() && i < PipScroll + RowsShown; ++i)
+		{
+			FSwfNode* Row = List->AddChild(FSwfNode::CreateClass(Movie, TEXT("RadioListEntry")), FString::Printf(TEXT("Row%d"), i));
+			if (!Row) break;
+			const bool bSelected = i == Selected;
+			Row->SetPosition(FVector2f(0.f, (i - PipScroll) * RowHeight));
+			if (FSwfNode* T = Row->GetChild(TEXT("textField"))) { T->SetText(PipRows[i].Name); T->SetTextColor(Highlighted(bSelected)); }
+			if (FSwfNode* B = Row->GetChild(TEXT("border"))) { B->SetVisible(bSelected); B->SetAlpha(1.f); }
+			if (FSwfNode* Eq = Row->GetChild(TEXT("EquipIcon_mc")))
+			{
+				Eq->SetVisible(PipRows[i].bEquipped);
+				if (bSelected)
+				{
+					FSwfColorTransform Dark;
+					Dark.Mul = FLinearColor(0.f, 0.f, 0.f, 1.f);
+					Eq->SetColorTransform(Dark);
+				}
+			}
+			Row->SetAlpha(PipRows[i].Count == 0 && !bSelected ? 0.5f : 1.f);
+		}
+		if (FSwfNode* Up = List->GetChild(TEXT("ScrollUp"))) Up->SetVisible(PipScroll > 0);
+		if (FSwfNode* Down = List->GetChild(TEXT("ScrollDown"))) Down->SetVisible(PipScroll + RowsShown < PipRows.Num());
+	}
+	// The wave while a station plays; the flat line otherwise.
+	if (FSwfNode* Wave = PipPage->GetChild(TEXT("RadioWave_mc"))) Wave->SetVisible(Playing != INDEX_NONE);
+	if (FSwfNode* Dead = PipPage->GetChild(TEXT("DeadWave_mc"))) Dead->SetVisible(Playing == INDEX_NONE);
+}
+
+void FCEFrontEnd::PipRadioWave(float DeltaSeconds)
+{
+	if ((PipWaveWait -= DeltaSeconds) > 0.f) return;
+	PipWaveWait = 1.f / 12.f;
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get());
+	FSwfNode* Wave = PipPage ? PipPage->GetChild(TEXT("RadioWave_mc")) : nullptr;
+	FSwfNode* Dead = PipPage ? PipPage->GetChild(TEXT("DeadWave_mc")) : nullptr;
+	if (!Audio || !Wave) return;
+	TArray<float> Samples;
+	const bool bPlaying = Audio->GetPlayerRadioWave(Samples, 48);
+	Wave->SetVisible(bPlaying);
+	if (Dead) Dead->SetVisible(!bPlaying);
+	if (!bPlaying) return;
+	// Over the graph (its flat line: 230 wide, 112 down from the wave clip), the sound's swing scaled up to be seen.
+	static uint32 Generation = 0x80000000u;
+	TSharedPtr<FSwfShape> Shape = MakeShared<FSwfShape>();
+	Shape->Generation = ++Generation;
+	FSwfLine Line;
+	Line.Width = 2.f;
+	Line.Color = FLinearColor::White;
+	Shape->Lines.Add(Line);
+	FSwfPath Path;
+	Path.Line = 0;
+	float Peak = 0.05f;
+	for (float V : Samples) Peak = FMath::Max(Peak, FMath::Abs(V));
+	const float Gain = FMath::Min(90.f / Peak, 400.f);
+	FVector2f Last(0.f, 112.f - FMath::Clamp(Samples[0] * Gain, -100.f, 100.f));
+	Shape->Bounds = FBox2f(FVector2f(-2.f, 10.f), FVector2f(232.f, 214.f));
+	for (int32 i = 1; i < Samples.Num(); ++i)
+	{
+		const FVector2f Next(230.f * i / (Samples.Num() - 1), 112.f - FMath::Clamp(Samples[i] * Gain, -100.f, 100.f));
+		Path.Edges.Add({ Last, Last, Next, false });
+		Last = Next;
+	}
+	Shape->Paths.Add(MoveTemp(Path));
+	Wave->Drawn = Shape;
+}
+
+void FCEFrontEnd::PipToggleRadio()
+{
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(Owner.Get());
+	const FPipRow* Row = PipRows.FindByPredicate([this](const FPipRow& R) { return R.Item == PipSelected; });
+	if (!Audio || !Row) return;
+	float Frequency = 0.f;
+	for (const UCEAudioSubsystem::FStation& S : Audio->GetStations()) if (S.Transmitter == Row->Item) Frequency = S.Frequency;
+	Audio->PlayEditorId(TEXT("UIPipBoyOKPress"));
+	Audio->SetPlayerRadio(!Row->bEquipped, Frequency);
+	RefreshPipBoy();
 }
 
 void FCEFrontEnd::PipRefreshQuests()

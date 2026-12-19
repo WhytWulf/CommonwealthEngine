@@ -986,6 +986,12 @@ public:
 	bool LoadState(const TArray<uint8>& Bytes, FString& OutError);
 	/** The player's reference (PlayerRef). */
 	static FFormKey PlayerReference();
+	/** A radio's state as scripts left it (SetRadioOn, MakeRadioReceiver), else bDefault (its RADR starts active). */
+	bool IsRadioOn(const FFormKey& Reference, bool bDefault) const;
+	/** A radio's frequency as scripts set it (SetRadioFrequency), else Default. */
+	float RadioFrequencyOf(const FFormKey& Reference, float Default) const;
+	/** Radio lines (scene radio actions) go out through this: the line, its transmitter and the station's quest. */
+	TFunction<void(const FCESpokenLine& Line, const FFormKey& Quest, bool bMusic)> BroadcastLine;
 	/** The game module put the (host) player's saved character back (inventory and all): OnPlayerLoadGame can go out. */
 	void OnPlayerCharacterRestored() { bPlayerCharacterRestored = true; }
 	/** For tests and the console: runs scripts until idle. */
@@ -1057,6 +1063,8 @@ private:
 	FString VoiceTypeOf(const FFormKey& Speaker);
 	float VoiceSeconds(const FString& Path, const FString& Text) const;
 	void SayInfo(const FFormKey& Speaker, const FFormKey& Info, const FFormKey& Quest, bool bSilent, TFunction<void()> OnDone);
+	/** A scene radio action's own sound (a station's song): on air from the speaker for its length, then OnDone. */
+	void BroadcastSound(const FFormKey& Speaker, const FFormKey& Sound, const FFormKey& Quest, TFunction<void()> OnDone);
 	bool SceneActorsReady(const struct FCESceneRun& Run, FString* OutMissing = nullptr) const;
 	void BeginScene(const TSharedPtr<struct FCESceneRun>& Run);
 	void OnQuestStartedForScenes(const FFormKey& Quest, bool bStarted);

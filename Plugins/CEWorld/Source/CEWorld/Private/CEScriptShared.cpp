@@ -889,3 +889,18 @@ void UCEScriptSubsystem::OnPlayerSexChanged(bool bFemale)
 	OnAnimationEvent(Player, bFemale ? TEXT("FemaleAtMirror") : TEXT("MaleAtMirror"));
 	OnAnimationEvent(Player, TEXT("CharGenSkeletonReset"));
 }
+
+bool UCEScriptSubsystem::IsRadioOn(const FFormKey& Reference, bool bDefault) const
+{
+	if (!State) return bDefault;
+	if (const TSet<FFormKey>* On = State->RefFlags.Find(TEXT("RadioOn")); On && On->Contains(Reference)) return true;
+	if (const TSet<FFormKey>* Off = State->RefFlags.Find(TEXT("RadioOff")); Off && Off->Contains(Reference)) return false;
+	return bDefault;
+}
+
+float UCEScriptSubsystem::RadioFrequencyOf(const FFormKey& Reference, float Default) const
+{
+	const TMap<FFormKey, FString>* Texts = State ? State->RefTexts.Find(TEXT("RadioFrequency")) : nullptr;
+	const FString* Given = Texts ? Texts->Find(Reference) : nullptr;
+	return Given ? FCString::Atof(**Given) : Default;
+}

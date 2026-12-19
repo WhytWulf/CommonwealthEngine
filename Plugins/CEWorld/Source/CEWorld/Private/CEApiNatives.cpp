@@ -394,7 +394,7 @@ void UCEScriptSubsystem::RegisterApiNatives()
 		if (!Str(C, 0).IsEmpty()) State->PluginValues.Add(TEXT("GameSettingString ") + Str(C, 0), Str(C, 1));
 	});
 	for (const TCHAR* Name : { TEXT("ShowPipboyBootSequence"), TEXT("ShowTitleSequenceMenu"), TEXT("HideTitleSequenceMenu"), TEXT("StartTitleSequence"),
-		TEXT("ShowFirstPersonGeometry"), TEXT("SetPlayerRadioFrequency"), TEXT("SetSittingRotation"), TEXT("SetPlayerReportCrime"), TEXT("RequestModel"),
+		TEXT("ShowFirstPersonGeometry"), TEXT("SetSittingRotation"), TEXT("SetPlayerReportCrime"), TEXT("RequestModel"),
 		TEXT("InitializeMarkerDistances"), TEXT("ClearTempEffects"), TEXT("ShowTrainingMenu"), TEXT("ClearPrison"), TEXT("ServeTime") })
 	{
 		V.RegisterNative(Game, Name, Nothing);

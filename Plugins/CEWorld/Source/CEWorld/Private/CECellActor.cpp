@@ -2621,6 +2621,7 @@ void ACECellActor::StartCellAudio(const FCellRenderList& List)
 	if (List.Cell.bInterior)
 	{
 		Audio->SetInterior(true);
+		Audio->SetSpace(List.Cell.Form);
 		Audio->SetPlaceMusic(List.Cell.MusicType);
 		FFormKey Ambience;
 		FRecordData Space;
@@ -2632,6 +2633,11 @@ void ACECellActor::StartCellAudio(const FCellRenderList& List)
 		Audio->SetAmbience(Ambience);
 		Audio->SetRegions(List.Cell.Regions);
 		Audio->SetAcousticSpace(List.Cell.AcousticSpace);
+	}
+	// Radios: they play what's on air on their frequency.
+	for (const FCellRenderList::FRadio& R : List.Radios)
+	{
+		Audio->AddRadio(this, R.Reference, CEWorld::ToUnrealPosition(R.Placement.Position), R.Receiver);
 	}
 	// Placed acoustic spaces (fake interiors in ruins outdoors, rooms within interiors).
 	for (const FCellRenderList::FAcousticVolume& V : List.AcousticSpaces)
@@ -2711,6 +2717,7 @@ void ACECellActor::StopCellAudio()
 			if (P.Handle) Audio->Stop(P.Handle, 0.5f);
 		}
 		Audio->RemoveAcousticVolumes(this);
+		Audio->RemoveRadios(this);
 	}
 	PlacedSounds.Reset();
 	DoorSounds.Reset();

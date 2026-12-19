@@ -411,3 +411,30 @@ bool CEData::DecodeRegionSounds(const FRecordData& R, FRegionSounds& Out)
 	}
 	return bAny;
 }
+
+bool CEData::DecodeRadioReceiver(const FRecordData& R, FRadioReceiver& Out)
+{
+	// RADR: sound model, frequency, volume, starts active, no signal static.
+	const TConstArrayView<uint8> B = R.Get(MakeTag("RADR"));
+	if (B.Num() < 12) return false;
+	Out = FRadioReceiver();
+	Out.SoundModel = R.GetFormKey(MakeTag("RADR"), 0);
+	Out.Frequency = SndAt<float>(B, 4);
+	Out.Volume = SndAt<float>(B, 8);
+	Out.bStartsActive = B.Num() > 12 && SndAt<uint8>(B, 12) != 0;
+	Out.bNoSignalStatic = B.Num() > 13 && SndAt<uint8>(B, 13) != 0;
+	return true;
+}
+
+bool CEData::DecodeRadioTransmitter(const FRecordData& R, FRadioTransmitter& Out)
+{
+	// XRDO: frequency, min range, max range, type.
+	const TConstArrayView<uint8> B = R.Get(MakeTag("XRDO"));
+	if (B.Num() < 16) return false;
+	Out = FRadioTransmitter();
+	Out.Frequency = SndAt<float>(B, 0);
+	Out.MinRange = SndAt<float>(B, 4);
+	Out.MaxRange = SndAt<float>(B, 8);
+	Out.Type = SndAt<uint32>(B, 12);
+	return true;
+}

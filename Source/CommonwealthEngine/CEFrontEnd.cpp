@@ -629,6 +629,7 @@ void FCEFrontEnd::Tick(float DeltaSeconds)
 	{
 		PipItemTick(DeltaSeconds);
 		PipWristDraw(DeltaSeconds);
+		if (PipTab == EPipTab::Radio) PipRadioWave(DeltaSeconds);
 	}
 	if (Screen == EScreen::Setup) TickSetup();
 	// The main menu's moving backdrop, once the data (and so the video's file) is known.
