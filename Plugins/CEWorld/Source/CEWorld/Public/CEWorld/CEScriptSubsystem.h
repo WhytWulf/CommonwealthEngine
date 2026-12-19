@@ -1208,6 +1208,9 @@ private:
 	{
 		int32 Id = 0;
 		FFormKey Target, Caster, Spell, Effect;
+		/** Which of the spell's effect items it is (one spell can list the same effect several times, each with its own
+		 *  conditions: Sunlight Alignment Tweak's dawn and dusk per worldspace). */
+		int32 Item = 0;
 		uint32 Archetype = 0, Flags = 0;
 		FFormKey Value, SecondValue;
 		float SecondWeight = 0.f;
@@ -1223,6 +1226,18 @@ private:
 		TSharedPtr<CEScript::FScriptGameObject> Object;
 	};
 	TArray<FActiveEffect> ActiveEffects;
+	/** Constant spells held (abilities, worn enchantments): their effects' conditions are looked at again every second,
+	 *  each effect starting and ending as they come and go (as the game's do). */
+	struct FHeldSpell { FFormKey Spell, Caster; float Scale = 1.f; bool bForceConstant = false; };
+	TMap<FFormKey, TArray<FHeldSpell>> HeldSpells;
+	/** Spells whose effects have conditions (worth looking at again), by spell. */
+	TMap<FFormKey, bool> SpellConditional;
+	/** The abilities the player's perks give (PRKE type 1), as last put on; and each perk's abilities. */
+	TSet<FFormKey> PlayerPerkAbilities;
+	TMap<FFormKey, TArray<FFormKey>> PerkAbilityCache;
+	float HeldCheckIn = 0.f;
+	void RecheckHeldSpells();
+	void SyncPlayerPerkAbilities();
 	struct FActiveImageSpaceModifier
 	{
 		FName Source;

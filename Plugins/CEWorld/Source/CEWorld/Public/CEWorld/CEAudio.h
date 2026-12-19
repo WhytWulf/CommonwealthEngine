@@ -153,6 +153,8 @@ public:
 	/** The regions the player is in (an exterior cell's XCLR): their ambient sounds (REGN sound data) play by weather
 	 *  class and chance; the heard acoustic space's region adds its own (caves, subways). */
 	void SetRegions(const TArray<FFormKey>& Regions);
+	/** The regions the player is in (IsPlayerInRegion). */
+	const TArray<FFormKey>& GetRegions() const { return Regions; }
 	/** The music of the regions set (the highest priority one's RDMO); null if none. */
 	FFormKey GetRegionMusic() const { return RegionMusic; }
 	/** The acoustic space heard now (a volume's, else the place's). */

@@ -244,6 +244,12 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	}
 	case 72: return B(Base == C.Param1Form || Subject == C.Param1Form);                  // GetIsID
 	case 74: return GlobalValue(C.Param1Form);                                             // GetGlobalValue
+	case 117:                                                                             // IsPlayerInRegion (the cell's XCLR)
+	{
+		const UCEAudioSubsystem* Audio = GetWorld() ? GetWorld()->GetSubsystem<UCEAudioSubsystem>() : nullptr;
+		if (!Audio) return TOptional<float>();
+		return B(Audio->GetRegions().Contains(C.Param1Form));
+	}
 	case 77: return float(FMath::RandRange(0, 99));                                       // GetRandomPercent
 	case 80:                                                                              // GetLevel
 	{

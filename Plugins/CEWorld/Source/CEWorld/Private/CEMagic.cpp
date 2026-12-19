@@ -4,6 +4,7 @@
 // over their duration, recovering ones put back when they end), runs its scripts as an ActiveMagicEffect, and ends.
 #include "CEScriptState.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEData/PerkRecords.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/Conditions.h"
 #include "CEData/ItemRecords.h"
@@ -35,9 +36,15 @@ int32 UCEScriptSubsystem::CastSpell(const FFormKey& Spell, const FFormKey& Caste
 	FSpellInfo Info;
 	if (!ReadRecord(Spell, R) || !CEData::DecodeSpell(R, Info)) return 0;
 	const bool bConstant = bForceConstant || R.Type == Tag("SPEL") && (Info.Type == FSpellInfo::TypeAbility || Info.Type == FSpellInfo::TypeDisease || Info.Type == FSpellInfo::TypeAddiction);
-	int32 Started = 0;
-	for (const FEffectItem& Item : Info.Effects)
+	if (bConstant)
 	{
+		TArray<FHeldSpell>& Held = HeldSpells.FindOrAdd(Target);
+		if (!Held.ContainsByPredicate([&](const FHeldSpell& H) { return H.Spell == Spell; })) Held.Add({ Spell, Caster, Scale, bForceConstant });
+	}
+	int32 Started = 0;
+	for (int32 ItemIndex = 0; ItemIndex < Info.Effects.Num(); ++ItemIndex)
+	{
+		const FEffectItem& Item = Info.Effects[ItemIndex];
 		FRecordData ER;
 		FMagicEffectInfo Effect;
 		if (!ReadRecord(Item.Effect, ER) || !CEData::DecodeMagicEffect(ER, Effect)) continue;
@@ -55,7 +62,7 @@ int32 UCEScriptSubsystem::CastSpell(const FFormKey& Spell, const FFormKey& Caste
 		}
 		// Already running from this spell: an ability isn't had twice; anything else starts over (a hazard's fire
 		// re-applied while one stands in it), not stacking.
-		if (FActiveEffect* Running = ActiveEffects.FindByPredicate([&](const FActiveEffect& A) { return A.Target == Target && A.Spell == Spell && A.Effect == Item.Effect; }))
+		if (FActiveEffect* Running = ActiveEffects.FindByPredicate([&](const FActiveEffect& A) { return A.Target == Target && A.Spell == Spell && A.Effect == Item.Effect && A.Item == ItemIndex; }))
 		{
 			if (!bConstant) { Running->Elapsed = 0.f; Running->Caster = Caster; }
 			continue;
@@ -66,6 +73,7 @@ int32 UCEScriptSubsystem::CastSpell(const FFormKey& Spell, const FFormKey& Caste
 		E.Caster = Caster;
 		E.Spell = Spell;
 		E.Effect = Item.Effect;
+		E.Item = ItemIndex;
 		E.ImageSpaceModifier = Effect.ImageSpaceModifier;
 		E.HitShader = Effect.HitShader;
 		if (Effect.Archetype == FMagicEffectInfo::Cloak) E.CloakSpell = Effect.AssociatedItem;
@@ -238,8 +246,111 @@ void UCEScriptSubsystem::FlushEffectHealth()
 	}
 }
 
+static TAutoConsoleVariable<bool> CVarPerkAbilities(TEXT("ce.Magic.PerkAbilities"), true, TEXT("The player's perks' abilities (PRKE type 1 spells) are on the player while they have the perk."));
+static TAutoConsoleVariable<bool> CVarRecheckConditions(TEXT("ce.Magic.RecheckConditions"), true, TEXT("Abilities' and worn enchantments' effect conditions are looked at again every second."));
+
+void UCEScriptSubsystem::SyncPlayerPerkAbilities()
+{
+	const FFormKey Player = PlayerReference();
+	TSet<FFormKey> Want;
+	if (CVarPerkAbilities.GetValueOnGameThread())
+	{
+		for (const FFormKey& Perk : GetPerks(Player))
+		{
+			TArray<FFormKey>* Abilities = PerkAbilityCache.Find(Perk);
+			if (!Abilities)
+			{
+				Abilities = &PerkAbilityCache.Add(Perk);
+				FRecordData R;
+				FPerkRecord Info;
+				if (ReadRecord(Perk, R) && CEData::DecodePerk(R, Info))
+				{
+					for (const FPerkRecord::FEffect& E : Info.Effects) if (E.Type == 1 && !E.Form.IsNull()) Abilities->AddUnique(E.Form);
+				}
+			}
+			Want.Append(*Abilities);
+		}
+	}
+	for (const FFormKey& Spell : Want)
+	{
+		if (PlayerPerkAbilities.Contains(Spell)) continue;
+		if (CVarMagicLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Magic: a perk gives the player ability %s"), *Spell.ToString());
+		CastSpell(Spell, Player, Player);
+	}
+	for (const FFormKey& Spell : PlayerPerkAbilities)
+	{
+		if (Want.Contains(Spell)) continue;
+		const TSet<FFormKey>* Given = State->Spells.Find(Player); // (also given by a script: stays)
+		if (!(Given && Given->Contains(Spell))) DispelSpell(Player, Spell);
+	}
+	PlayerPerkAbilities = MoveTemp(Want);
+}
+
+void UCEScriptSubsystem::RecheckHeldSpells()
+{
+	if (!CVarRecheckConditions.GetValueOnGameThread()) return;
+	// (A copy: casting adds to the map.)
+	const TMap<FFormKey, TArray<FHeldSpell>> Held = HeldSpells;
+	for (const TPair<FFormKey, TArray<FHeldSpell>>& Pair : Held)
+	{
+		const FFormKey Target = Pair.Key;
+		if (State->Dead.Contains(Target) && Target != PlayerReference()) continue;
+		for (const FHeldSpell& H : Pair.Value)
+		{
+			bool* Conditional = SpellConditional.Find(H.Spell);
+			FRecordData R;
+			FSpellInfo Info;
+			const bool bRead = ReadRecord(H.Spell, R) && CEData::DecodeSpell(R, Info);
+			if (!Conditional)
+			{
+				bool bAny = false;
+				for (const FEffectItem& Item : Info.Effects)
+				{
+					FRecordData ER;
+					bAny |= Item.bConditional || (ReadRecord(Item.Effect, ER) && ER.Count(Tag("CTDA")) > 0);
+				}
+				Conditional = &SpellConditional.Add(H.Spell, bRead && bAny);
+			}
+			if (!*Conditional || !bRead) continue;
+			// Effects whose conditions no longer hold end; then the spell again starts those that hold and aren't on.
+			for (int32 ItemIndex = 0; ItemIndex < Info.Effects.Num(); ++ItemIndex)
+			{
+				const FEffectItem& Item = Info.Effects[ItemIndex];
+				bool bHolds = true;
+				if (Item.bConditional)
+				{
+					TArray<FCondition> Conditions;
+					CEData::DecodeConditions(R, Item.FirstField, Item.EndField, Conditions);
+					bHolds = ScriptConditions(Conditions, Target, FFormKey(), false);
+				}
+				if (bHolds)
+				{
+					FRecordData ER;
+					TArray<FCondition> Conditions;
+					if (ReadRecord(Item.Effect, ER)) CEData::DecodeConditions(ER, Conditions);
+					bHolds = Conditions.IsEmpty() || ScriptConditions(Conditions, Target, FFormKey(), true);
+				}
+				if (bHolds) continue;
+				const int32 i = ActiveEffects.IndexOfByPredicate([&](const FActiveEffect& A) { return A.Target == Target && A.Spell == H.Spell && A.Item == ItemIndex; });
+				if (i == INDEX_NONE) continue;
+				FActiveEffect E = ActiveEffects[i];
+				ActiveEffects.RemoveAt(i);
+				if (CVarMagicLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Magic: %s's %s: %s off (its conditions no longer hold)"), *Target.ToString(), *Info.EditorId, *E.Effect.ToString());
+				EndEffect(E);
+			}
+			CastSpell(H.Spell, H.Caster, Target, H.Scale, H.bForceConstant);
+		}
+	}
+}
+
 void UCEScriptSubsystem::TickMagic(float DeltaTime)
 {
+	if ((HeldCheckIn -= DeltaTime) <= 0.f && State)
+	{
+		HeldCheckIn = 1.f;
+		SyncPlayerPerkAbilities();
+		RecheckHeldSpells();
+	}
 	HealthFlushIn -= DeltaTime;
 	// Instant ones at once; over time, every half second.
 	const bool bInstant = PendingHealth.Num() && ActiveEffects.IsEmpty();
@@ -307,6 +418,11 @@ void UCEScriptSubsystem::TickMagic(float DeltaTime)
 
 void UCEScriptSubsystem::DispelSpell(const FFormKey& Target, const FFormKey& Spell)
 {
+	if (TArray<FHeldSpell>* Held = HeldSpells.Find(Target))
+	{
+		Held->RemoveAll([&](const FHeldSpell& H) { return Spell.IsNull() || H.Spell == Spell; });
+		if (Held->IsEmpty()) HeldSpells.Remove(Target);
+	}
 	TArray<FActiveEffect> Gone;
 	ActiveEffects.RemoveAll([&](const FActiveEffect& E)
 	{

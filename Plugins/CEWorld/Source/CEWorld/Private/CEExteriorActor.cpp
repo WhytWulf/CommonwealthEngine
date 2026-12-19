@@ -46,6 +46,8 @@
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 
+static TAutoConsoleVariable<bool> CVarSunMinAngle(TEXT("ce.Sky.SunMinAngle"), true, TEXT("The world light stays fSunShadowMinAngle degrees up when a plugin or script sets that game setting."));
+static TAutoConsoleVariable<bool> CVarModifierSunlight(TEXT("ce.Sky.ModifierSunlight"), true, TEXT("Image space modifiers' sunlight scale dims the sun (dawn/dusk shadow fades)."));
 static TAutoConsoleVariable<int32> CVarExteriorRadius(TEXT("ce.Exterior.Radius"), 2,
 	TEXT("Exterior cells loaded each way around the viewer (2 = 5 x 5 cells, about 290 m across)."));
 static TAutoConsoleVariable<float> CVarExteriorFrameBudget(TEXT("ce.Exterior.FrameBudgetMs"), 4.f,
@@ -2069,7 +2071,21 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	// Sun by day; by night the same light comes from the opposite side of the sky (the moon), coloured by the
 	// weather's sunlight colour for the night. It fades out right at the horizon so the swap isn't seen.
 	const FVector3f SunGame = CEData::SunDirection(Climate, SkyHour, CVarSunTilt.GetValueOnGameThread());
-	const FVector3f LightGame = SunGame.Z >= 0.f ? SunGame : -SunGame;
+	FVector3f LightGame = SunGame.Z >= 0.f ? SunGame : -SunGame;
+	// The game keeps the world light at least fSunShadowMinAngle degrees up (its own 30 hides long dawn shadows; Sunlight
+	// Alignment Tweak lowers it to 0.5 to have the light where the sun is). Ours follows the sun unless a plugin or
+	// script sets the setting (a fixed 30 here would also lift the atmosphere's sun and wash out sunrises).
+	if (const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>(); Scripts && CVarSunMinAngle.GetValueOnGameThread())
+	{
+		const float MinAngle = Scripts->GetGameSettingFloat(TEXT("fSunShadowMinAngle"), -1.f);
+		const float MinZ = MinAngle > 0.f ? FMath::Sin(FMath::DegreesToRadians(FMath::Min(MinAngle, 89.f))) : 0.f;
+		if (LightGame.Z < MinZ)
+		{
+			const FVector2f Flat = FVector2f(LightGame.X, LightGame.Y).GetSafeNormal();
+			const float Across = FMath::Sqrt(1.f - MinZ * MinZ);
+			LightGame = FVector3f(Flat.X * Across, Flat.Y * Across, MinZ);
+		}
+	}
 	const FVector LightDir = FVector(CEWorld::ToUnrealDirection(LightGame));
 	Sun->SetWorldRotation((-LightDir).Rotation());
 	const FLinearColor Sunlight = Color(EWeatherColor::Sunlight);
@@ -2407,7 +2423,18 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 			Space.BloomScale = FMath::Lerp(From.BloomScale, Space.BloomScale, T);
 			Space.BloomThreshold = FMath::Lerp(From.BloomThreshold, Space.BloomThreshold, T);
 		}
+		const float SunlightBefore = Space.SunlightScale;
 		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->ApplyImageSpaceModifiers(Space);
+		// Modifiers' sunlight scale dims the sun itself (Sunlight Alignment Tweak fades it out round sunrise and sunset);
+		// as a ratio, so weather image spaces' own scales keep the look they have.
+		const float SunRatio = SunlightBefore > 0.f && CVarModifierSunlight.GetValueOnGameThread() ? FMath::Max(Space.SunlightScale / SunlightBefore, 0.f) : 1.f;
+		if (SunRatio != 1.f) Sun->SetIntensity(Sun->Intensity * SunRatio);
+		static float LoggedSunRatio = 1.f;
+		if (FMath::Abs(SunRatio - LoggedSunRatio) > 0.25f || (SunRatio == 1.f && LoggedSunRatio != 1.f))
+		{
+			LoggedSunRatio = SunRatio;
+			UE_LOG(LogCEWorld, Log, TEXT("Sky: image space modifiers scale the sun x%.3f (now %.2f)"), SunRatio, Sun->Intensity);
+		}
 		ACECellActor::ApplyImageSpace(Post, Space);
 	}
 

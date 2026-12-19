@@ -459,6 +459,8 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	OnWorkshopRestored.Broadcast();
 	// Effects running before belong to the game left; abilities scripts gave take effect again (they last while had).
 	ActiveEffects.Reset();
+	HeldSpells.Reset();
+	PlayerPerkAbilities.Reset();
 	PendingHealth.Reset();
 	MagicListeners.Reset();
 	ActorCauses.Reset();
