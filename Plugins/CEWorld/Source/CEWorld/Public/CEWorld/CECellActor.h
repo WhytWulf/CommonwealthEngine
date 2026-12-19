@@ -309,6 +309,8 @@ public:
 	TConstArrayView<FFormKey> GetPersistentReferences() const { return PersistentReferences; }
 
 	void AddTriggerVolume(const FFormKey& Reference, const struct FPlacement& Placement, const FVector3f& Extents);
+	/** A trigger box at a transform (cm), half extents in cm. */
+	void AddTriggerBox(const FFormKey& Reference, const FTransform& World, const FVector& HalfExtentsCm);
 	/** A trigger volume put somewhere else (a script moved it): its box moves (or one is made here). */
 	void MoveTriggerVolume(const FFormKey& Reference, const struct FPlacement& Placement, const FVector3f& Extents);
 

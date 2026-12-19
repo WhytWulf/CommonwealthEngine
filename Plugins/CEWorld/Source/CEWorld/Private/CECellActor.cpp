@@ -70,6 +70,8 @@ namespace
 		TEXT("Least angular damping for jointed parts (Havok's own is lower, and its hinge friction isn't modelled)."));
 	TAutoConsoleVariable<int32> CVarHingeSign(TEXT("ce.Physics.HingeSign"), 1,
 		TEXT("Which way an off-centre hinge range is turned (1 or -1); for checking the limits."));
+	TAutoConsoleVariable<bool> CVarMeshTriggers(TEXT("ce.Scripts.MeshTriggers"), true,
+		TEXT("Trigger bodies in animated meshes (Havok layer 12: can chime traps) send their reference OnTriggerEnter/Leave."));
 	TAutoConsoleVariable<bool> CVarRagdollPose(TEXT("ce.Physics.RagdollPose"), true,
 		TEXT("Placed skeletons and corpses take the pose saved on the reference (XRGD) instead of the mesh's own."));
 	/** Havok layers the character controller passes through: clutter, weapon, biped, props, debris, dead biped, biped without controller. */
@@ -1274,6 +1276,26 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			}
 			AnimatedByReference.Add(Item.Reference, Animated.Num() - 1);
 			PoseAnimated(Instance);
+			// Trigger bodies (Havok layer 12) in the mesh: a box of the body's shape that sends the reference's script
+			// OnTriggerEnter / OnTriggerLeave (can chime traps, tripwires' own boxes).
+			if (CVarMeshTriggers.GetValueOnGameThread())
+			{
+				for (const FHavokBody& Body : Model->Physics.Bodies)
+				{
+					if (Body.Layer != 12) continue;
+					const FNifTransform ToMesh = Body.Part != INDEX_NONE ? Model->PartToMesh(Body.Part, nullptr, 0.f) : FNifTransform();
+					FBox3f Box(ForceInit);
+					for (const FHavokConvex& Convex : Body.Convexes)
+					{
+						for (const FVector3f& V : Convex.Vertices) Box += ToMesh.Apply(V);
+						if (Convex.Vertices.Num()) Box = Box.ExpandBy(Convex.Radius * ToMesh.Scale);
+					}
+					if (!Box.IsValid) continue;
+					const FTransform At = CEWorld::ToUnrealTransform(FQuat4f::Identity, Box.GetCenter(), 1.f) * World;
+					AddTriggerBox(Item.Reference, At, FVector(Box.GetExtent()) * CEWorld::UnitsToCm);
+					UE_LOG(LogCEWorld, Verbose, TEXT("Trigger body in %s (%s): %s game units"), *Item.Reference.ToString(), *Item.MeshPath, *(Box.GetExtent() * 2.f).ToString());
+				}
+			}
 			static IConsoleVariable* LogParts = IConsoleManager::Get().RegisterConsoleVariable(TEXT("ce.Debug.LogAnimatedParts"), false,
 				TEXT("Log each animated object's parts (rest position in the mesh, drawn bounds) as cells load."));
 			if (LogParts->GetBool())
@@ -4155,10 +4177,14 @@ TArray<FString> ACECellActor::FindWalkThrough(const FVector& Near, double Radius
 
 void ACECellActor::AddTriggerVolume(const FFormKey& Reference, const FPlacement& Placement, const FVector3f& Extents)
 {
-	const FTransform World = CEWorld::ToUnrealTransform(Placement);
-	if (World.ContainsNaN() || Extents.GetMin() <= 0.f) return;
+	AddTriggerBox(Reference, CEWorld::ToUnrealTransform(Placement), FVector(Extents) * CEWorld::UnitsToCm);
+}
+
+void ACECellActor::AddTriggerBox(const FFormKey& Reference, const FTransform& World, const FVector& HalfExtentsCm)
+{
+	if (World.ContainsNaN() || HalfExtentsCm.GetMin() <= 0.0) return;
 	UBoxComponent* Box = NewObject<UBoxComponent>(this);
-	Box->SetBoxExtent(FVector(Extents) * CEWorld::UnitsToCm, false);
+	Box->SetBoxExtent(HalfExtentsCm, false);
 	Box->SetMobility(EComponentMobility::Static);
 	Box->SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
 	Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
