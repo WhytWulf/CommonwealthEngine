@@ -758,7 +758,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 				const TArray<FCEInventoryItem> Rolled = Data ? CEWorld::RollInventoryEntry(*Data, Base, 1, FMath::Rand(), Level) : TArray<FCEInventoryItem>();
 				if (Rolled.IsEmpty()) continue;
 				Placed = Rolled[0].Item.ToKey();
-				UE_LOG(LogCEWorld, Log, TEXT("Scripts: leveled list %s placed as %s (level %d)"), *Base.ToString(), *Placed.ToString(), Level);
+				UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: leveled list %s placed as %s (level %d)"), *Base.ToString(), *Placed.ToString(), Level);
 			}
 			Last = CreateReference(Placed, Self(C));
 			if (Bool(C, DisabledArg, false)) SetEnabled(Last, false);
