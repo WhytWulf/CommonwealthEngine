@@ -985,6 +985,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	PlacedMarkers = List.Markers;
 	PlacedWaterSurfaces.Reset();
 	ComponentItems.Reset();
+	LooseBodies.Reset();
 	for (const FCellRenderList::FItem& Item : List.Items)
 	{
 		const int32 ItemIndex = int32(&Item - List.Items.GetData());
@@ -1484,6 +1485,20 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	if (FreeComponents.Num() > 0)
 	{
 		UE_LOG(LogCEWorld, Log, TEXT("Physics: %d loose clutter bodies (%d lifted clear of the floor)"), FreeComponents.Num(), NumLifted);
+	}
+	// Multiplayer: the server's clutter is the one that moves; clients' follow it (not simulated there).
+	const bool bClient = GetWorld()->GetNetMode() == NM_Client;
+	for (const TPair<UStaticMeshComponent*, FString>& Free : FreeComponents)
+	{
+		const TArray<int32>* Items = ComponentItems.Find(Free.Key);
+		const FFormKey Reference = Items && Items->Num() && PlacedItems.IsValidIndex((*Items)[0]) ? PlacedItems[(*Items)[0]].Reference : FFormKey();
+		if (Reference.IsNull()) continue;
+		FLooseBody& Loose = LooseBodies.AddDefaulted_GetRef();
+		Loose.Component = Free.Key;
+		Loose.Reference = Reference;
+		Loose.Placed = Free.Key->GetComponentTransform();
+		Loose.Target = Loose.Placed;
+		if (bClient) Free.Key->SetSimulatePhysics(false);
 	}
 	if (CVarLogPhysics.GetValueOnGameThread() && FreeComponents.Num() > 0)
 	{
@@ -3258,6 +3273,55 @@ void ACECellActor::ClearStartupLighting(UWorld* World)
 	}
 }
 
+void ACECellActor::GetMovedLooseBodies(TArray<TPair<FFormKey, FTransform>>& Out) const
+{
+	for (const FLooseBody& L : LooseBodies)
+	{
+		const UStaticMeshComponent* C = L.Component.Get();
+		if (!C) continue;
+		const FTransform Now = C->GetComponentTransform();
+		if (FVector::DistSquared(Now.GetLocation(), L.Placed.GetLocation()) < 1.0 && Now.GetRotation().AngularDistance(L.Placed.GetRotation()) < 0.02) continue;
+		Out.Add({ L.Reference, Now });
+	}
+}
+
+UStaticMeshComponent* ACECellActor::FindLooseBody(const FFormKey& Reference) const
+{
+	const FLooseBody* L = LooseBodies.FindByPredicate([&](const FLooseBody& B) { return B.Reference == Reference; });
+	return L ? L->Component.Get() : nullptr;
+}
+
+void ACECellActor::SetHostLooseBodies(const TMap<FFormKey, FTransform>& Host)
+{
+	for (FLooseBody& L : LooseBodies)
+	{
+		const FTransform* At = Host.Find(L.Reference);
+		const FTransform Want = At ? FTransform(At->GetRotation(), At->GetLocation(), L.Placed.GetScale3D()) : L.Placed;
+		if (Want.Equals(L.Target, 0.01)) continue;
+		L.Target = Want;
+		L.bMoving = true;
+	}
+}
+
+void ACECellActor::TickLooseBodies(float DeltaSeconds)
+{
+	if (GetWorld()->GetNetMode() != NM_Client) return;
+	// Towards the host's places (updated a few times a second): fast enough to follow a throw, smooth between updates.
+	const float Alpha = FMath::Clamp(DeltaSeconds * 12.f, 0.f, 1.f);
+	for (FLooseBody& L : LooseBodies)
+	{
+		if (!L.bMoving) continue;
+		UStaticMeshComponent* C = L.Component.Get();
+		if (!C) { L.bMoving = false; continue; }
+		const FTransform Now = C->GetComponentTransform();
+		const FVector To = FMath::Lerp(Now.GetLocation(), L.Target.GetLocation(), Alpha);
+		const FQuat Turn = FQuat::Slerp(Now.GetRotation(), L.Target.GetRotation(), Alpha);
+		const bool bThere = FVector::DistSquared(To, L.Target.GetLocation()) < 0.04 && Turn.AngularDistance(L.Target.GetRotation()) < 0.002;
+		C->SetWorldLocationAndRotation(bThere ? L.Target.GetLocation() : To, bThere ? L.Target.GetRotation() : Turn, false, nullptr, ETeleportType::TeleportPhysics);
+		L.bMoving = !bThere;
+	}
+}
+
 void ACECellActor::Tick(float DeltaSeconds)
 {
 	// Interiors: image space modifiers (night vision, flashes) over the cell's image space while any are on.
@@ -3277,6 +3341,7 @@ void ACECellActor::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	if (DyingLights.Num() || Sparks.Num()) TickBrokenLights(FPlatformTime::Seconds());
 	TickAnimated(DeltaSeconds);
+	TickLooseBodies(DeltaSeconds);
 	for (FAnimatedInstance& Instance : Animated)
 	{
 		UpdateSkin(Instance);

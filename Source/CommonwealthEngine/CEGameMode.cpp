@@ -2763,6 +2763,13 @@ void ACEGameMode::TickNetTest()
 			}
 			if (!Imad.IsNull()) Scripts->SetImageSpaceModifier(FName(*(TEXT("script:") + Imad.ToString())), Imad);
 			if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->StartFire(Host->GetActorLocation() + Host->GetActorForwardVector() * 300.0, 150.f, 600.f, 0.f, nullptr);
+			// Clutter the host's physics knocked over (a sideways shove and up).
+			NetTestClutter = CellActor->GetLooseBodyReference(0);
+			if (UStaticMeshComponent* Body = CellActor->FindLooseBody(NetTestClutter))
+			{
+				Body->WakeRigidBody();
+				Body->AddImpulse(FVector(150.f, 80.f, 250.f), NAME_None, true);
+			}
 			// A sound still going when the friend joins, and music scripts pushed.
 			if (ACEGameState* World = GetGameState<ACEGameState>())
 			{
@@ -2770,7 +2777,7 @@ void ACEGameMode::TickNetTest()
 				if (!Sound.IsNull()) World->PlaySoundForAll(Sound, &At, nullptr, [] {});
 				if (!Music.IsNull()) World->ChangeMusicForAll(Music, true);
 			}
-			UE_LOG(LogCommonwealth, Display, TEXT("Net test: host's script item mod, screen effect %s, a fire, sound %s, music %s"), *Imad.ToString(), *Sound.ToString(), *Music.ToString());
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: host's script item mod, screen effect %s, a fire, sound %s, music %s, clutter %s knocked"), *Imad.ToString(), *Sound.ToString(), *Music.ToString(), *NetTestClutter.ToString());
 		}
 		if (!bNetTestSawRemoteJoin && Server->NumJoined() >= 2)
 		{

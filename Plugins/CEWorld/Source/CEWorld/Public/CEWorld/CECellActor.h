@@ -327,6 +327,15 @@ public:
 	/** The cell's placed actors (enabled ones), for the game to spawn characters for. */
 	const TArray<FCellRenderList::FActor>& GetPlacedActors() const { return PlacedActors; }
 	const TArray<FCellRenderList::FItem>& GetPlacedItems() const { return PlacedItems; }
+	/**
+	 * Loose clutter (multiplayer): the server simulates it; clients draw it where the server's is. The host's: those
+	 * moved from where they were placed. Clients': the host's places (others back where placed), moved there smoothly.
+	 */
+	void GetMovedLooseBodies(TArray<TPair<FFormKey, FTransform>>& Out) const;
+	void SetHostLooseBodies(const TMap<FFormKey, FTransform>& Host);
+	/** A loose clutter body by its reference (null if none here); Index: the Nth of them, for tests. */
+	UStaticMeshComponent* FindLooseBody(const FFormKey& Reference) const;
+	FFormKey GetLooseBodyReference(int32 Index) const { return LooseBodies.IsValidIndex(Index) ? LooseBodies[Index].Reference : FFormKey(); }
 	/** Wires (splines) as one mesh, owned by Outer. Also the workshop's wires. */
 	static UStaticMesh* BuildSplineMesh(UObject* Outer, const TArray<FCellRenderList::FSpline>& Splines, UCEAssetCache& Cache, FCEAssetLoadStats& Stats);
 	/** Where a reference of this cell is placed (objects, markers, actors), with its base and the base's type. */
@@ -563,6 +572,17 @@ private:
 	void PoseAnimated(FAnimatedInstance& Instance) const;
 	/** Bends the skin to the parts' current places (nothing to do while they're still). */
 	void UpdateSkin(FAnimatedInstance& Instance) const;
+	/** Loose clutter bodies, once registered: their references and where they were placed (lifted clear). */
+	struct FLooseBody
+	{
+		TWeakObjectPtr<UStaticMeshComponent> Component;
+		FFormKey Reference;
+		FTransform Placed;
+		FTransform Target;
+		bool bMoving = false;
+	};
+	TArray<FLooseBody> LooseBodies;
+	void TickLooseBodies(float DeltaSeconds);
 	/** Loose clutter bodies made by the last build (lifted clear of the floor once registered), with their mesh paths. */
 	TArray<TPair<UStaticMeshComponent*, FString>> FreeComponents;
 	/** How far up (cm) the bodies must go so none starts in the floor (0 if they're clear). */

@@ -186,6 +186,7 @@ private:
 	int32 NetTestSneakStep = 0;
 	/** server_door: a reference disabled and an object animated before anyone joins (what a late joiner must see). */
 	bool bNetTestWorldSet = false;
+	FFormKey NetTestClutter;
 
 	UPROPERTY(Transient)
 	TObjectPtr<ACECellActor> CellActor;

@@ -2180,13 +2180,22 @@ void ACEPlayerController::TickNetTest()
 		const bool bBlocked = Scripts->IsActivationBlocked(FFormKey(TEXT("Fallout4.esm"), 0x001977)) && Scripts->IsActivationHidden(FFormKey(TEXT("Fallout4.esm"), 0x001977));
 		const ACEGameState* World = GetWorld()->GetGameState<ACEGameState>();
 		const bool bSounds = World && World->GetPlayingSoundCount() > 0 && World->GetScriptMusicCount() > 0;
-		if (bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds)
+		// Clutter the host knocked over lies here where it lies there (not simulated here).
+		bool bClutter = false;
+		const ACECellActor* Cell = World ? World->GetClientCell() : nullptr;
+		if (Cell && World->GetMovedLooseBodies().Num() > 0)
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod and face, %d screen effects, %d fires, a sound and music (from before joining), vault door blocked"), Effects, Fires));
+			const FCENetLooseBody& B = World->GetMovedLooseBodies()[0];
+			const UStaticMeshComponent* Mine = Cell->FindLooseBody(B.Reference.ToFormKey());
+			bClutter = Mine && !Mine->IsSimulatingPhysics() && FVector::Dist(Mine->GetComponentLocation(), FVector(B.Location)) < 5.0;
+		}
+		if (bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter)
+		{
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod and face, %d screen effects, %d fires, a sound and music, knocked clutter where the host's lies (from before joining), vault door blocked"), Effects, Fires));
 		}
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{
-			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, clutter %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bClutter, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
 		}
 		return;
 	}

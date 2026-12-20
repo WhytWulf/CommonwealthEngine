@@ -556,6 +556,38 @@ void ACEGameState::OnRep_ReferenceState()
 	Scripts->SetHostReferenceState(MoveTemp(To));
 }
 
+void ACEGameState::SyncLooseBodies()
+{
+	if (GetNetMode() == NM_Standalone) return;
+	TArray<TPair<FFormKey, FTransform>> Moved;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) It->GetMovedLooseBodies(Moved);
+	constexpr int32 MaxBodies = 512;
+	if (Moved.Num() > MaxBodies) Moved.SetNum(MaxBodies);
+	TArray<FCENetLooseBody> Now;
+	Now.Reserve(Moved.Num());
+	for (const TPair<FFormKey, FTransform>& M : Moved)
+	{
+		FCENetLooseBody& B = Now.AddDefaulted_GetRef();
+		B.Reference = FCENetForm(M.Key);
+		B.Location = M.Value.GetLocation();
+		B.Rotation = M.Value.Rotator();
+	}
+	auto Same = [](const FCENetLooseBody& A, const FCENetLooseBody& B)
+	{
+		return A.Reference == B.Reference && FVector::DistSquared(A.Location, B.Location) < 0.25 && A.Rotation.Equals(B.Rotation, 0.5f);
+	};
+	bool bChanged = Now.Num() != LooseBodies.Num();
+	for (int32 i = 0; !bChanged && i < Now.Num(); ++i) bChanged = !Same(Now[i], LooseBodies[i]);
+	if (bChanged) LooseBodies = MoveTemp(Now);
+}
+
+void ACEGameState::OnRep_LooseBodies()
+{
+	TMap<FFormKey, FTransform> Host;
+	for (const FCENetLooseBody& B : LooseBodies) Host.Add(B.Reference.ToFormKey(), FTransform(B.Rotation, B.Location));
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) It->SetHostLooseBodies(Host);
+}
+
 void ACEGameState::SyncFiresAndDestruction()
 {
 	if (const UCEFireSystem* Fire = UCEFireSystem::Get(this))
@@ -628,6 +660,18 @@ void ACEGameState::Tick(float DeltaSeconds)
 		NextReferenceStateCheck = GetWorld()->GetTimeSeconds() + 0.25;
 		SyncReferenceState();
 		SyncFiresAndDestruction();
+	}
+	// Server: loose clutter its physics moved, ten times a second (clients follow it smoothly).
+	if (HasAuthority() && GetWorld()->GetTimeSeconds() >= NextLooseBodySync)
+	{
+		NextLooseBodySync = GetWorld()->GetTimeSeconds() + 0.1;
+		SyncLooseBodies();
+	}
+	// Clients: cells loaded since the last update get the host's places too.
+	if (!HasAuthority() && GetWorld()->GetTimeSeconds() >= NextLooseBodySync)
+	{
+		NextLooseBodySync = GetWorld()->GetTimeSeconds() + 1.0;
+		OnRep_LooseBodies();
 	}
 	// Server: the names scripts and players gave things, for everyone's HUD (twice a second; they rarely change).
 	if (HasAuthority() && GetWorld()->GetTimeSeconds() >= NextGivenNamesCheck)
@@ -744,6 +788,7 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, ReferenceState);
 	DOREPLIFETIME(ACEGameState, Fires);
 	DOREPLIFETIME(ACEGameState, PlayingSounds);
+	DOREPLIFETIME(ACEGameState, LooseBodies);
 	DOREPLIFETIME(ACEGameState, ScriptMusic);
 	DOREPLIFETIME(ACEGameState, Destructions);
 	DOREPLIFETIME(ACEGameState, BrokenProps);

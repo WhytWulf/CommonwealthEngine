@@ -127,6 +127,20 @@ struct FCENetFire
 	bool operator==(const FCENetFire& O) const { return Id == O.Id && At == O.At && Radius == O.Radius && Until == O.Until; }
 };
 
+/** Loose clutter the server's physics moved: where it is now (clients' copies are drawn there). */
+USTRUCT()
+struct FCENetLooseBody
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCENetForm Reference;
+	UPROPERTY()
+	FVector_NetQuantize10 Location = FVector::ZeroVector;
+	UPROPERTY()
+	FRotator Rotation = FRotator::ZeroRotator;
+};
+
 /** A damaged object's look (destruction stage), as late joiners get it. */
 USTRUCT()
 struct FCENetDestruction
@@ -577,6 +591,15 @@ private:
 	UFUNCTION()
 	void OnRep_Destructions();
 	void SyncFiresAndDestruction();
+	UPROPERTY(ReplicatedUsing = OnRep_LooseBodies)
+	TArray<FCENetLooseBody> LooseBodies;
+	UFUNCTION()
+	void OnRep_LooseBodies();
+	void SyncLooseBodies();
+	double NextLooseBodySync = 0.0;
+public:
+	const TArray<FCENetLooseBody>& GetMovedLooseBodies() const { return LooseBodies; }
+private:
 	UPROPERTY(Replicated)
 	FCEGameModifiers Modifiers;
 
