@@ -239,6 +239,8 @@ void CEWorld::ApplyWeaponMods(const FCEGameData& Data, FItemRecordInfo& Weapon, 
 			case 55: Weapon.AttackFailSound = P.Form; break;
 			case 57: Weapon.EquipSound = P.Form; break;
 			case 58: Weapon.UnequipSound = P.Form; break;
+			// The projectile it fires instead of its ammo's (80: a launcher's muzzle picks its rocket).
+			case 80: Weapon.Projectile = P.Form; break;
 			default: break;
 			}
 		}
