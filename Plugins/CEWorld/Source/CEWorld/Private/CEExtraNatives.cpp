@@ -220,35 +220,25 @@ void UCEScriptSubsystem::RegisterExtraNatives()
 		if (TSet<FFormKey>* Added = State->KeywordsAdded.Find(Self(C))) Added->Remove(K);
 		if (TSet<FFormKey>* Removed = State->KeywordsRemoved.Find(Self(C))) Removed->Remove(K);
 	});
-	// TranslateTo(x, y, z, ax, ay, az, speed, rotation speed): there at once (no glide yet), then OnTranslationComplete.
+	// TranslateTo(x, y, z, ax, ay, az, speed, rotation speed): glides there, then OnTranslationComplete.
 	V.RegisterNative(Ref, TEXT("TranslateTo"), [this, Self, Where, Float](FNativeCall& C)
 	{
 		const FFormKey Me = Self(C);
 		FPlacement P = Where(Me);
 		P.Position = FVector3f(Float(C, 0, 0.f), Float(C, 1, 0.f), Float(C, 2, 0.f));
 		P.Rotation = FVector3f(FMath::DegreesToRadians(Float(C, 3, 0.f)), FMath::DegreesToRadians(Float(C, 4, 0.f)), FMath::DegreesToRadians(Float(C, 5, 0.f)));
-		if (!MoveCharacter || !MoveCharacter(Me, P))
-		{
-			State->Moved.Add(Me, P);
-			MoveTriggerIfAny(Me, P);
-		}
-		SendRefEvent(Me, TEXT("OnTranslationComplete"));
+		StartTranslation(Me, P, Float(C, 6, 0.f), Float(C, 7, 0.f));
 	});
-	// SplineTranslateTo(x, y, z, ax, ay, az, tangent, speed, rotation speed): as TranslateTo (there at once).
+	// SplineTranslateTo(x, y, z, ax, ay, az, tangent, speed, rotation speed): as TranslateTo (a straight glide).
 	V.RegisterNative(Ref, TEXT("SplineTranslateTo"), [this, Self, Where, Float](FNativeCall& C)
 	{
 		const FFormKey Me = Self(C);
 		FPlacement P = Where(Me);
 		P.Position = FVector3f(Float(C, 0, 0.f), Float(C, 1, 0.f), Float(C, 2, 0.f));
 		P.Rotation = FVector3f(FMath::DegreesToRadians(Float(C, 3, 0.f)), FMath::DegreesToRadians(Float(C, 4, 0.f)), FMath::DegreesToRadians(Float(C, 5, 0.f)));
-		if (!MoveCharacter || !MoveCharacter(Me, P))
-		{
-			State->Moved.Add(Me, P);
-			MoveTriggerIfAny(Me, P);
-		}
-		SendRefEvent(Me, TEXT("OnTranslationComplete"));
+		StartTranslation(Me, P, Float(C, 7, 0.f), Float(C, 8, 0.f));
 	});
-	V.RegisterNative(Ref, TEXT("StopTranslation"), [](FNativeCall&) {});
+	V.RegisterNative(Ref, TEXT("StopTranslation"), [this, Self](FNativeCall& C) { StopTranslation(Self(C)); });
 	// GetSafePosition(): where it stands (a placed actor always stands somewhere walkable here).
 	V.RegisterNative(Ref, TEXT("GetSafePosition"), [Self, Where](FNativeCall& C)
 	{

@@ -773,7 +773,31 @@ public:
 		bool bPlaced = false;
 		FPlacement Placement;
 		FFormKey MaterialSwap, Shader;
+		/** Gliding there (TranslateTo): from where, since when (world seconds, the host's), how long. */
+		bool bGliding = false;
+		FPlacement From;
+		double GlideStart = 0.0;
+		float GlideSeconds = 0.f;
 	};
+	/**
+	 * TranslateTo and the spline translations: an object glides there at Speed (units/s; 0 or a character: there at
+	 * once), turning at most RotationSpeed degrees/s (0: no limit), then OnTranslationAlmostComplete and
+	 * OnTranslationComplete. Its moved place is the end at once (saves keep it there); where it is meanwhile is part way.
+	 */
+	void StartTranslation(const FFormKey& Reference, const FPlacement& To, float Speed, float RotationSpeed);
+	/** Where a reference is now to scripts (characters, script-moved and gliding references, else as placed). */
+	bool GetReferencePlacement(const FFormKey& Reference, FPlacement& Out) const { return LocateReference(Reference, Out); }
+	/** StopTranslation: stays where it is now. */
+	void StopTranslation(const FFormKey& Reference);
+	struct FGlide
+	{
+		FPlacement From, To;
+		double Start = 0.0;
+		float Seconds = 0.f;
+		bool bAlmostSent = false;
+	};
+	TMap<FFormKey, FGlide> Glides;
+	void TickGlides();
 	void GetScriptObjectLooks(TMap<FFormKey, FScriptObjectLook>& Out) const;
 	bool IsActorInvisible(const FFormKey& Reference) const;
 	/** Mods scripts fitted to an item someone carries (AttachModToInventoryItem: a legendary's), and a number that

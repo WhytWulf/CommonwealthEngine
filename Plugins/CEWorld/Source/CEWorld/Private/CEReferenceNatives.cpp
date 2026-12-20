@@ -4,6 +4,7 @@
 // through the subsystem's character callbacks; everything else is kept in the script state, filled from the records
 // on first use.
 #include "CEScriptState.h"
+#include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEInventory.h"
 #include "CEWorld/CEWeaponModel.h"
@@ -848,6 +849,71 @@ void UCEScriptSubsystem::SetReferenceScale(const FFormKey& Reference, float Scal
 	MoveTriggerIfAny(Reference, P);
 }
 
+void UCEScriptSubsystem::StartTranslation(const FFormKey& Reference, const FPlacement& To, float Speed, float RotationSpeed)
+{
+	if (!State || Reference.IsNull()) return;
+	if (MoveCharacter && MoveCharacter(Reference, To))
+	{
+		Glides.Remove(Reference);
+		SendRefEvent(Reference, TEXT("OnTranslationComplete"));
+		return;
+	}
+	FPlacement From;
+	LocateReference(Reference, From); // (part way, if it's gliding already)
+	const float Seconds = CEWorld::GlideSeconds(From, To, Speed, RotationSpeed);
+	State->Moved.Add(Reference, To);
+	MoveTriggerIfAny(Reference, To);
+	if (Seconds < 0.02f)
+	{
+		Glides.Remove(Reference);
+		SendRefEvent(Reference, TEXT("OnTranslationComplete"));
+		return;
+	}
+	FGlide& G = Glides.Add(Reference);
+	G.From = From;
+	G.To = To;
+	G.Start = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	G.Seconds = Seconds;
+	UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: %s glides %.0f units over %.2f s"), *Reference.ToString(), FVector3f::Dist(From.Position, To.Position), Seconds);
+}
+
+void UCEScriptSubsystem::StopTranslation(const FFormKey& Reference)
+{
+	if (!State || !Glides.Contains(Reference)) return;
+	FPlacement Now;
+	LocateReference(Reference, Now);
+	Glides.Remove(Reference);
+	State->Moved.Add(Reference, Now);
+	MoveTriggerIfAny(Reference, Now);
+}
+
+void UCEScriptSubsystem::TickGlides()
+{
+	if (Glides.IsEmpty() || !GetWorld()) return;
+	const double Now = GetWorld()->GetTimeSeconds();
+	TArray<FFormKey> Done, Almost;
+	for (TPair<FFormKey, FGlide>& G : Glides)
+	{
+		const double Left = G.Value.Start + G.Value.Seconds - Now;
+		if (Left <= 0.0) Done.Add(G.Key);
+		else if (!G.Value.bAlmostSent && Left <= FMath::Min(0.5, G.Value.Seconds * 0.1))
+		{
+			G.Value.bAlmostSent = true;
+			Almost.Add(G.Key);
+		}
+	}
+	for (const FFormKey& R : Almost) SendRefEvent(R, TEXT("OnTranslationAlmostComplete"));
+	for (const FFormKey& R : Done)
+	{
+		const FGlide* G = Glides.Find(R);
+		if (!G) continue;
+		const bool bAlmost = G->bAlmostSent;
+		Glides.Remove(R);
+		if (!bAlmost) SendRefEvent(R, TEXT("OnTranslationAlmostComplete"));
+		SendRefEvent(R, TEXT("OnTranslationComplete"));
+	}
+}
+
 void UCEScriptSubsystem::GetScriptObjectLooks(TMap<FFormKey, FScriptObjectLook>& Out) const
 {
 	if (!State) return;
@@ -866,6 +932,13 @@ void UCEScriptSubsystem::GetScriptObjectLooks(TMap<FFormKey, FScriptObjectLook>&
 		FScriptObjectLook& L = Out.FindOrAdd(M.Key);
 		L.bPlaced = true;
 		L.Placement = M.Value;
+		if (const FGlide* G = Glides.Find(M.Key))
+		{
+			L.bGliding = true;
+			L.From = G->From;
+			L.GlideStart = G->Start;
+			L.GlideSeconds = G->Seconds;
+		}
 	}
 	if (const TMap<FFormKey, FFormKey>* Swaps = State->RefForms.Find(TEXT("MaterialSwap")))
 	{

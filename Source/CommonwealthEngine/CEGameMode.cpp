@@ -2807,6 +2807,15 @@ void ACEGameMode::TickNetTest()
 				const FFormKey Object = CellActor->GetPlainObjectReference(0);
 				Scripts->SetReferenceScale(Object, 2.f);
 				UE_LOG(LogCommonwealth, Display, TEXT("Net test: %s scaled 2"), *Object.ToString());
+				// Another glides up 200 units over 20 s (TranslateTo).
+				const FFormKey Glider = CellActor->GetPlainObjectReference(1);
+				FPlacement Up;
+				if (!Glider.IsNull() && Scripts->GetReferencePlacement(Glider, Up))
+				{
+					Up.Position.Z += 200.f;
+					Scripts->StartTranslation(Glider, Up, 10.f, 0.f);
+					UE_LOG(LogCommonwealth, Display, TEXT("Net test: %s glides up 200"), *Glider.ToString());
+				}
 			}
 			UE_LOG(LogCommonwealth, Display, TEXT("Net test: vault door's activation blocked; host scaled 1.25, alpha 0.5"));
 			// The friend's own script state: what scripts running for them set is theirs (Game.GetPlayer() is them).

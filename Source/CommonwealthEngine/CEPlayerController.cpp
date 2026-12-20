@@ -2207,13 +2207,25 @@ void ACEPlayerController::TickNetTest()
 				TArray<UStaticMeshComponent*> Parts;
 				Cell->GetLookComponents(L.Reference.ToFormKey(), Parts);
 				if (Parts.Num() && FMath::IsNearlyEqual(float(Parts[0]->GetComponentScale().X), 2.f, 0.05f)) bObject = true;
+				// The gliding one: seen part way up (between where it was and where it goes).
+				if (Parts.Num() && L.GlideSeconds > 0.f)
+				{
+					const FVector From = CEWorld::ToUnrealPosition(L.FromPosition), To = CEWorld::ToUnrealPosition(L.Position);
+					const FVector At = Parts[0]->GetComponentLocation();
+					if (FVector::Dist(At, From) > 20.0 && FVector::Dist(At, To) > 20.0 && FVector::Dist(At, From) + FVector::Dist(At, To) < FVector::Dist(From, To) + 2.0)
+					{
+						if (!bNetTestSawGlide) UE_LOG(LogCommonwealth, Display, TEXT("Net test: %s seen gliding, %.0f of %.0f up"), *L.Reference.ToFormKey().ToString(), FVector::Dist(At, From), FVector::Dist(From, To));
+						bNetTestSawGlide = true;
+					}
+				}
 			}
 		}
+		bObject &= bNetTestSawGlide;
 		const bool bLooks = bObject && FMath::IsNearlyEqual(Host->GetScriptScale(), 1.25f, 0.01f) && FMath::IsNearlyEqual(float(Host->GetActorScale3D().X), 1.25f, 0.01f)
 			&& FMath::IsNearlyEqual(Host->GetScriptAlpha(), 0.5f, 0.01f) && FMath::IsNearlyEqual(Me->GetScriptScale(), 1.f, 0.01f);
 		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1)
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, host bigger and see-through, an object scaled"), Effects, Fires));
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, host bigger and see-through, an object scaled and another seen gliding"), Effects, Fires));
 		}
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{
@@ -2385,6 +2397,23 @@ void ACEPlayerController::setalpha(const FString& Reference, float Alpha)
 	if (!HasAuthority() || !Scripts || Ref.IsNull()) { ClientMessage(TEXT("setalpha <Plugin.esm:ID|player> <alpha> (host only)")); return; }
 	Scripts->SetActorAlpha(Ref, Alpha);
 	ClientMessage(FString::Printf(TEXT("%s alpha %.2f"), *Ref.ToString(), Alpha));
+}
+
+void ACEPlayerController::translate(const FString& Reference, float X, float Y, float Z, float Speed, float Turn)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Ref = ParseScriptRef(*this, Reference);
+	FPlacement To;
+	if (!HasAuthority() || !Scripts || Ref.IsNull() || !Scripts->GetReferencePlacement(Ref, To))
+	{
+		ClientMessage(TEXT("translate <Plugin.esm:ID|here> <x> <y> <z> [speed] [turn degrees] (host only)"));
+		return;
+	}
+	To.Position += FVector3f(X, Y, Z);
+	To.Rotation.Z += FMath::DegreesToRadians(Turn);
+	Scripts->StartTranslation(Ref, To, Speed, 0.f);
+	UE_LOG(LogCommonwealth, Log, TEXT("translate: %s by (%.0f %.0f %.0f), turn %.0f, at %.0f/s"), *Ref.ToString(), X, Y, Z, Turn, Speed);
+	ClientMessage(FString::Printf(TEXT("%s gliding by (%.0f %.0f %.0f)"), *Ref.ToString(), X, Y, Z));
 }
 
 void ACEPlayerController::poke(float Speed)

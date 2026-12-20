@@ -1133,6 +1133,7 @@ TArray<FString> UCEScriptSubsystem::DescribeDistanceWatches()
 
 void UCEScriptSubsystem::TickMoreNatives(float DeltaTime)
 {
+	TickGlides();
 	if ((DistanceClock += DeltaTime) < 0.25f || (DistanceWatches.IsEmpty() && LosWatches.IsEmpty() && PendingSnaps.IsEmpty())) return;
 	const float Step = DistanceClock;
 	DistanceClock = 0.f;

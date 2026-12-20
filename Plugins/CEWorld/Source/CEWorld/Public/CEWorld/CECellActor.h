@@ -345,10 +345,23 @@ public:
 		FPlacement Placement;
 		TMap<FString, FString> MaterialSwaps;
 		bool bOwnComponents = false;
+		/** Gliding to Placement (TranslateTo): from where, since when (the server's world seconds), how long. */
+		bool bGliding = false;
+		FPlacement From;
+		double GlideStart = 0.0;
+		float GlideSeconds = 0.f;
+		/** Where it is at a server time (part way while gliding). */
+		FPlacement At(double ServerSeconds) const;
+		/** The same object drawn the same way, apart from its glide (a new glide just moves the stand-ins). */
+		bool SameDrawing(const FObjectLook& O) const
+		{
+			return bPlaced == O.bPlaced && MaterialSwaps.OrderIndependentCompareEqual(O.MaterialSwaps) && bOwnComponents == O.bOwnComponents;
+		}
 		bool operator==(const FObjectLook& O) const
 		{
-			return bPlaced == O.bPlaced && (!bPlaced || (Placement.Position == O.Placement.Position && Placement.Rotation == O.Placement.Rotation
-				&& Placement.Scale == O.Placement.Scale)) && MaterialSwaps.OrderIndependentCompareEqual(O.MaterialSwaps) && bOwnComponents == O.bOwnComponents;
+			return SameDrawing(O) && (!bPlaced || (Placement.Position == O.Placement.Position && Placement.Rotation == O.Placement.Rotation
+				&& Placement.Scale == O.Placement.Scale)) && bGliding == O.bGliding && (!bGliding || (GlideStart == O.GlideStart
+				&& GlideSeconds == O.GlideSeconds && From.Position == O.From.Position && From.Rotation == O.From.Rotation));
 		}
 	};
 	void SetObjectLooks(const TMap<FFormKey, FObjectLook>& Looks);
@@ -391,6 +404,11 @@ public:
 	TSet<TObjectKey<UPrimitiveComponent>> StandInComponents;
 	void BuildLook(const FFormKey& Reference, const FObjectLook& Look);
 	void ClearLook(const FFormKey& Reference);
+	/** A reference's stand-ins where its look says it is at that server time (gliding ones are moved each frame). */
+	void PlaceLook(const FFormKey& Reference, const FObjectLook& Look, double Seconds);
+	void TickLooks();
+	/** The server's world seconds (glides are timed by them on every machine). */
+	double ServerSeconds() const;
 	/** SetReferenceModel's stand-ins, by reference. */
 	TMap<FFormKey, TWeakObjectPtr<UStaticMeshComponent>> ReplacedModels;
 	/** What collision each hidden component had, to give back. */

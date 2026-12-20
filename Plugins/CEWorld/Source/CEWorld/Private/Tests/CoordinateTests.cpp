@@ -218,4 +218,25 @@ bool FCEScolConventionTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEGlideTest, "CommonwealthEngine.World.Glide", CoordinateTests::CoordinateTestFlags)
+bool FCEGlideTest::RunTest(const FString&)
+{
+	FPlacement From, To;
+	From.Position = FVector3f(0.f, 0.f, 0.f);
+	To.Position = FVector3f(100.f, 0.f, 50.f);
+	From.Rotation = FVector3f(0.f, 0.f, FMath::DegreesToRadians(170.f));
+	To.Rotation = FVector3f(0.f, 0.f, FMath::DegreesToRadians(-170.f));
+	To.Scale = 2.f;
+	const FPlacement Half = CEWorld::GlidePlacement(From, To, 0.5f);
+	TestTrue(TEXT("half way along"), Half.Position.Equals(FVector3f(50.f, 0.f, 25.f), 0.01f));
+	TestEqual(TEXT("scale half way"), Half.Scale, 1.5f, 0.001f);
+	// 170 to -170 turns 20 degrees through 180, not 340 back through 0.
+	TestEqual(TEXT("turns the short way"), FMath::Abs(FMath::RadiansToDegrees(FMath::UnwindRadians(Half.Rotation.Z))), 180.f, 0.01f);
+	TestTrue(TEXT("ends exactly there"), CEWorld::GlidePlacement(From, To, 1.f).Rotation.Equals(To.Rotation));
+	TestEqual(TEXT("seconds by speed"), CEWorld::GlideSeconds(From, To, 10.f, 0.f), FMath::Sqrt(12500.f) / 10.f, 0.01f);
+	TestEqual(TEXT("seconds by turning when slower"), CEWorld::GlideSeconds(From, To, 1000.f, 2.f), 10.f, 0.01f);
+	TestEqual(TEXT("no speed: at once"), CEWorld::GlideSeconds(From, To, 0.f, 0.f), 0.f);
+	return true;
+}
+
 #endif

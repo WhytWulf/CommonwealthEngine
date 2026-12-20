@@ -151,11 +151,23 @@ struct FCENetObjectLook
 	FCENetForm MaterialSwap;
 	UPROPERTY()
 	FCENetForm Shader;
+	/** Gliding there (TranslateTo): from where (and its scale), since when (the server's world seconds), how long (0: not). */
+	UPROPERTY()
+	FVector3f FromPosition = FVector3f::ZeroVector;
+	UPROPERTY()
+	FVector3f FromRotation = FVector3f::ZeroVector;
+	UPROPERTY()
+	float FromScale = 1.f;
+	UPROPERTY()
+	double GlideStart = 0.0;
+	UPROPERTY()
+	float GlideSeconds = 0.f;
 
 	bool operator==(const FCENetObjectLook& O) const
 	{
 		return Reference == O.Reference && bPlaced == O.bPlaced && Position == O.Position && Rotation == O.Rotation && Scale == O.Scale
-			&& MaterialSwap == O.MaterialSwap && Shader == O.Shader;
+			&& MaterialSwap == O.MaterialSwap && Shader == O.Shader && GlideSeconds == O.GlideSeconds && GlideStart == O.GlideStart
+			&& FromPosition == O.FromPosition && FromRotation == O.FromRotation && FromScale == O.FromScale;
 	}
 };
 

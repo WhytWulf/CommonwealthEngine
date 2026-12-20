@@ -783,6 +783,9 @@ public:
 	void setscale(const FString& Reference, float Scale);
 	UFUNCTION(Exec)
 	void setalpha(const FString& Reference, float Alpha);
+	/** Test: ObjectReference.TranslateTo by an offset (game units; turning Turn degrees about Z), at Speed units/s. */
+	UFUNCTION(Exec)
+	void translate(const FString& Reference, float X, float Y, float Z, float Speed = 50.f, float Turn = 0.f);
 	/** Walks for Seconds, Direction degrees from the way the camera faces (90 right, 180 back); for testing without key presses. */
 	UFUNCTION(Exec)
 	void walk(float Seconds = 2.f, float Direction = 0.f);
@@ -1150,6 +1153,7 @@ private:
 	int32 NetTestStep = 0;
 	double NetTestStart = 0;
 	bool bNetTestDenied = false;
+	bool bNetTestSawGlide = false;
 	int64 NetTestDeniedCurrent = 0;
 	TArray<FCEMapPin> MapPins;
 

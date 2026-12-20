@@ -366,6 +366,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	if (Version >= 20) Ar << S.PlacedIn;
 	DistanceWatches.Reset();
 	LosWatches.Reset();
+	Glides.Reset(); // (saved where they were going)
 	if (Version >= 21)
 	{
 		int32 NumDistance = 0;

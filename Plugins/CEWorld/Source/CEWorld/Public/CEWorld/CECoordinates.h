@@ -57,6 +57,14 @@ namespace CEWorld
 	CEWORLD_API FTransform ToUnrealTransform(const FPlacement& Placement);
 
 	/**
+	 * Part way (Alpha 0..1) from one placement to another, as TranslateTo glides: position and scale in a line, each
+	 * rotation angle the short way round.
+	 */
+	CEWORLD_API FPlacement GlidePlacement(const FPlacement& From, const FPlacement& To, float Alpha);
+	/** How long a glide takes: distance / speed, or the largest turn / rotation speed if longer (0: no limit). */
+	CEWORLD_API float GlideSeconds(const FPlacement& From, const FPlacement& To, float Speed, float RotationSpeedDegrees);
+
+	/**
 	 * The way a placed actor or marker faces, as an Unreal yaw (degrees). The game's heading is the Z
 	 * rotation: 0 faces north (+Y), turning clockwise (90 faces east, +X).
 	 */

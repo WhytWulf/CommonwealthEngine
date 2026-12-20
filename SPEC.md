@@ -409,6 +409,7 @@ In multiplayer, held-back items from Tier 3 mods the server lacks use the same m
 - **Per-player script identity.** Each player has their own script reference. A script acting on "the player" (`Game.GetPlayer()`, which resolves to the triggering player) changes only that player's look: their face expression, bone adjustments, heels, weapon edits and item mods.
 - **Per-player effects stay per player.** Screen effects tied to one player's view (scopes, their own injury or chem effects, their own menus and scenes) show only on that player's screen. World-wide effects (quest fades, weather image spaces) show for everyone in the area.
 - **Physics.** Loose objects pushed by the host's simulation replicate their resting positions; clients don't simulate them on their own.
+- **Motion as a timed glide.** A script move that takes time (`TranslateTo`, the spline translations) replicates as start, end and start time on the server clock; every machine draws the object at the same point along it, and late joiners see it part way.
 - **Accumulated effects** (snow, sand and wet cover) are a function of replicated weather history and the server clock, so every machine and every late joiner gets the same amount.
 - **Tests.** The network test (`Scripts/NetTest.ps1`) covers appearance and world state from the client's side: a host change is seen by a connected client, and by a client that joins afterwards.
 

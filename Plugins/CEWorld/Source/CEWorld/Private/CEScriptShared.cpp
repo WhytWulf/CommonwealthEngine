@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Helpers the native files share, quest and alias binding, and events that reach aliases.
 #include "CEScriptState.h"
+#include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEGameData.h"
@@ -513,6 +514,10 @@ bool UCEScriptSubsystem::LocateReference(const FFormKey& Reference, FPlacement& 
 		if (const FPlacement* Moved = State->Moved.Find(Reference))
 		{
 			Out = *Moved;
+			if (const FGlide* G = Glides.Find(Reference); G && GetWorld())
+			{
+				Out = CEWorld::GlidePlacement(G->From, G->To, float((GetWorld()->GetTimeSeconds() - G->Start) / FMath::Max(G->Seconds, 0.01f)));
+			}
 			return true;
 		}
 	}

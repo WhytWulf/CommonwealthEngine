@@ -17,6 +17,7 @@
 #include "ProceduralMeshComponent.h"
 #include "Async/Async.h"
 #include "CEWorld/CECoordinates.h"
+#include "GameFramework/GameStateBase.h"
 #include "CEData/RecordData.h"
 #include "CEData/PluginHeader.h"
 #include "PhysicsEngine/BodySetup.h"
@@ -3348,6 +3349,7 @@ void ACECellActor::Tick(float DeltaSeconds)
 	if (DyingLights.Num() || Sparks.Num()) TickBrokenLights(FPlatformTime::Seconds());
 	TickAnimated(DeltaSeconds);
 	TickLooseBodies(DeltaSeconds);
+	if (AppliedLooks.Num()) TickLooks();
 	for (FAnimatedInstance& Instance : Animated)
 	{
 		UpdateSkin(Instance);
@@ -4187,6 +4189,13 @@ void ACECellActor::SetObjectLooks(const TMap<FFormKey, FObjectLook>& Looks)
 	{
 		const FObjectLook* Have = AppliedLooks.Find(L.Key);
 		if (Have && *Have == L.Value) continue;
+		// Moved (or gliding) elsewhere, drawn the same: its stand-ins just move.
+		if (Have && Have->SameDrawing(L.Value) && Have->bPlaced && LookStandIns.Contains(L.Key))
+		{
+			AppliedLooks.Add(L.Key, L.Value);
+			PlaceLook(L.Key, L.Value, ServerSeconds());
+			continue;
+		}
 		// Only references drawn here as plain meshes (not animated, not loose clutter, not a destruction stand-in).
 		if (!Have)
 		{
@@ -4238,7 +4247,7 @@ void ACECellActor::BuildLook(const FFormKey& Reference, const FObjectLook& Look)
 			Mesh = Cache->FindMesh(Item.MeshPath);
 		}
 		if (!Mesh) continue; // (markers: not drawn)
-		FTransform World = CEWorld::ToUnrealTransform(Look.bPlaced ? Look.Placement : Item.Placement);
+		FTransform World = CEWorld::ToUnrealTransform(Look.bPlaced ? Look.At(ServerSeconds()) : Item.Placement);
 		if (Item.bHasLocal) World = CEWorld::ToUnrealTransform(Item.Local) * World;
 		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
 		C->SetStaticMesh(Mesh);
@@ -4264,6 +4273,49 @@ void ACECellActor::BuildLook(const FFormKey& Reference, const FObjectLook& Look)
 	if (bEnabled) ShowReferences({ { Reference, true } }); // (stand-ins shown, the placed copy kept hidden)
 	UE_LOG(LogCEWorld, Log, TEXT("Object %s drawn as scripts left it (%d parts%s%s)"), *Reference.ToString(), Made.Num(),
 		Look.bPlaced ? *FString::Printf(TEXT(", moved, scale %.2f"), Look.Placement.Scale) : TEXT(""), Look.MaterialSwaps.Num() ? TEXT(", material swap") : TEXT(""));
+}
+
+FPlacement ACECellActor::FObjectLook::At(double ServerSeconds) const
+{
+	if (!bGliding || GlideSeconds <= 0.f) return Placement;
+	return CEWorld::GlidePlacement(From, Placement, float((ServerSeconds - GlideStart) / GlideSeconds));
+}
+
+double ACECellActor::ServerSeconds() const
+{
+	const UWorld* World = GetWorld();
+	const AGameStateBase* GameState = World ? World->GetGameState() : nullptr;
+	return GameState ? GameState->GetServerWorldTimeSeconds() : World ? World->GetTimeSeconds() : 0.0;
+}
+
+void ACECellActor::PlaceLook(const FFormKey& Reference, const FObjectLook& Look, double Seconds)
+{
+	const TArray<TWeakObjectPtr<UStaticMeshComponent>>* Made = LookStandIns.Find(Reference);
+	if (!Made || !Look.bPlaced) return;
+	const FTransform Where = CEWorld::ToUnrealTransform(Look.At(Seconds));
+	for (const TWeakObjectPtr<UStaticMeshComponent>& C : *Made)
+	{
+		if (!C.IsValid()) continue;
+		FTransform World = Where;
+		if (const TArray<int32>* Items = ComponentItems.Find(C.Get()); Items && Items->Num() && PlacedItems.IsValidIndex((*Items)[0]))
+		{
+			const FCellRenderList::FItem& Item = PlacedItems[(*Items)[0]];
+			if (Item.bHasLocal) World = CEWorld::ToUnrealTransform(Item.Local) * Where;
+		}
+		C->SetWorldTransform(World);
+	}
+}
+
+void ACECellActor::TickLooks()
+{
+	double Seconds = -1.0;
+	for (TPair<FFormKey, FObjectLook>& L : AppliedLooks)
+	{
+		if (!L.Value.bGliding) continue;
+		if (Seconds < 0.0) Seconds = ServerSeconds();
+		PlaceLook(L.Key, L.Value, Seconds);
+		if (Seconds >= L.Value.GlideStart + L.Value.GlideSeconds) L.Value.bGliding = false; // (there: still until it's told otherwise)
+	}
 }
 
 FFormKey ACECellActor::GetPlainObjectReference(int32 Index) const

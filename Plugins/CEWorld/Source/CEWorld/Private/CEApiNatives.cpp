@@ -587,19 +587,14 @@ void UCEScriptSubsystem::RegisterApiNatives()
 		C.Result = SV::MakeFloat(F);
 	});
 	V.RegisterNative(Ref, TEXT("SetRadioFrequency"), [Self, SetText](FNativeCall& C) { SetText(TEXT("RadioFrequency"), Self(C), FString::SanitizeFloat(C.Args.Num() ? C.Args[0].AsFloat() : 0.f)); });
-	// SplineTranslateToRefNode(target, node, tangent, speed, rotation speed): there at once, as SplineTranslateTo (the
+	// SplineTranslateToRefNode(target, node, tangent, speed, rotation speed): glides there, as SplineTranslateTo (the
 	// node's offset isn't known here: the reference's own place).
 	V.RegisterNative(Ref, TEXT("SplineTranslateToRefNode"), [this, Self](FNativeCall& C)
 	{
-		const FFormKey Me = Self(C);
-		FPlacement P;
+		FPlacement P, Mine;
 		if (!LocateReference(ArgForm(C, 0), P)) return;
-		if (!MoveCharacter || !MoveCharacter(Me, P))
-		{
-			State->Moved.Add(Me, P);
-			MoveTriggerIfAny(Me, P);
-		}
-		SendRefEvent(Me, TEXT("OnTranslationComplete"));
+		if (LocateReference(Self(C), Mine)) P.Scale = Mine.Scale; // (its own size kept)
+		StartTranslation(Self(C), P, C.Args.IsValidIndex(3) ? C.Args[3].AsFloat() : 0.f, C.Args.IsValidIndex(4) ? C.Args[4].AsFloat() : 0.f);
 	});
 	// Material swaps: the one set, else the reference's own (XMSP); drawn as placed (ApplyMaterialSwap is quiet too).
 	V.RegisterNative(Ref, TEXT("GetMaterialSwap"), [this, Self, GivenForm, RecordForm](FNativeCall& C)

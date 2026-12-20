@@ -50,6 +50,32 @@ FTransform CEWorld::ToUnrealTransform(const FPlacement& Placement)
 	return FTransform(ToUnrealRotation(Placement.Rotation), ToUnrealPosition(Placement.Position), FVector(Placement.Scale));
 }
 
+FPlacement CEWorld::GlidePlacement(const FPlacement& From, const FPlacement& To, float Alpha)
+{
+	const float A = FMath::Clamp(Alpha, 0.f, 1.f);
+	FPlacement Out = To;
+	Out.Position = FMath::Lerp(From.Position, To.Position, A);
+	Out.Scale = FMath::Lerp(From.Scale, To.Scale, A);
+	for (int32 i = 0; i < 3; ++i)
+	{
+		const float Turn = FMath::UnwindRadians(To.Rotation[i] - From.Rotation[i]);
+		Out.Rotation[i] = A >= 1.f ? To.Rotation[i] : From.Rotation[i] + Turn * A;
+	}
+	return Out;
+}
+
+float CEWorld::GlideSeconds(const FPlacement& From, const FPlacement& To, float Speed, float RotationSpeedDegrees)
+{
+	float Seconds = Speed > 0.f ? FVector3f::Dist(From.Position, To.Position) / Speed : 0.f;
+	if (RotationSpeedDegrees > 0.f)
+	{
+		float Turn = 0.f;
+		for (int32 i = 0; i < 3; ++i) Turn = FMath::Max(Turn, FMath::Abs(FMath::RadiansToDegrees(FMath::UnwindRadians(To.Rotation[i] - From.Rotation[i]))));
+		Seconds = FMath::Max(Seconds, Turn / RotationSpeedDegrees);
+	}
+	return Seconds;
+}
+
 static TAutoConsoleVariable<bool> CVarAmbientSkyOnZNeg(TEXT("ce.Lighting.AmbientSkyOnZNeg"), true,
 	TEXT("Directional ambient (weathers, cells, lighting templates): the game's Z- colour lights from above (true), ")
 	TEXT("or read as the axis, Z+ from above (false; lit things from below with the sky)."));

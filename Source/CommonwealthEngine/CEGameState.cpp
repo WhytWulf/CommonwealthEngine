@@ -627,6 +627,14 @@ void ACEGameState::SyncObjectLooks()
 		N.Scale = L.Value.Placement.Scale;
 		N.MaterialSwap = FCENetForm(L.Value.MaterialSwap);
 		N.Shader = FCENetForm(L.Value.Shader);
+		if (L.Value.bGliding)
+		{
+			N.FromPosition = L.Value.From.Position;
+			N.FromRotation = L.Value.From.Rotation;
+			N.FromScale = L.Value.From.Scale;
+			N.GlideStart = L.Value.GlideStart;
+			N.GlideSeconds = L.Value.GlideSeconds;
+		}
 	}
 	Now.Sort([](const FCENetObjectLook& A, const FCENetObjectLook& B) { return A.Reference.Id != B.Reference.Id ? A.Reference.Id < B.Reference.Id : A.Reference.Plugin.LexicalLess(B.Reference.Plugin); });
 	if (Now != ObjectLooks)
@@ -650,6 +658,15 @@ void ACEGameState::OnRep_ObjectLooks()
 		L.Placement.Position = N.Position;
 		L.Placement.Rotation = N.Rotation;
 		L.Placement.Scale = N.Scale;
+		if (N.GlideSeconds > 0.f)
+		{
+			L.bGliding = true;
+			L.From.Position = N.FromPosition;
+			L.From.Rotation = N.FromRotation;
+			L.From.Scale = N.FromScale;
+			L.GlideStart = N.GlideStart;
+			L.GlideSeconds = N.GlideSeconds;
+		}
 		const FFormKey Swap = N.MaterialSwap.ToFormKey();
 		if (!Swap.IsNull() && Data) L.MaterialSwaps = CEWorld::ReadMaterialSwaps(*Data, { Swap });
 		L.bOwnComponents = !N.Shader.ToFormKey().IsNull();
