@@ -295,6 +295,24 @@ void UCEScriptSubsystem::SetImageSpaceModifier(FName Source, const FFormKey& Ima
 	UE_LOG(LogCEWorld, Log, TEXT("Image space modifier %s on (%s, strength %.2f, fade %.1f s)"), *Imad.ToString(), *Source.ToString(), M.Strength, FadeSeconds);
 }
 
+bool UCEScriptSubsystem::IsScriptImageSpaceSource(FName Source)
+{
+	return Source.ToString().StartsWith(TEXT("script:"));
+}
+
+TArray<UCEScriptSubsystem::FActiveImageSpaceModifier> UCEScriptSubsystem::GetScriptImageSpaceModifiers() const
+{
+	TArray<FActiveImageSpaceModifier> Out;
+	for (const FActiveImageSpaceModifier& M : ImageSpaceModifiers) if (IsScriptImageSpaceSource(M.Source)) Out.Add(M);
+	return Out;
+}
+
+void UCEScriptSubsystem::SetHostImageSpaceModifiers(TArray<FActiveImageSpaceModifier>&& Modifiers)
+{
+	ImageSpaceModifiers.RemoveAll([](const FActiveImageSpaceModifier& M) { return IsScriptImageSpaceSource(M.Source); });
+	for (FActiveImageSpaceModifier& M : Modifiers) if (ImageSpaceModifierRecord(M.Form)) ImageSpaceModifiers.Add(MoveTemp(M));
+}
+
 void UCEScriptSubsystem::ApplyImageSpaceModifiers(FImageSpace& Space)
 {
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;

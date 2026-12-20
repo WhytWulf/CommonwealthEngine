@@ -908,8 +908,33 @@ void UCEScriptSubsystem::OnPlayerSexChanged(bool bFemale)
 	OnAnimationEvent(Player, TEXT("CharGenSkeletonReset"));
 }
 
+UCEScriptSubsystem::FHostReferenceState UCEScriptSubsystem::GetHostReferenceState() const
+{
+	FHostReferenceState Out;
+	Out.Blocked = Blocked;
+	Out.BlockedHidden = BlockedHidden;
+	if (State)
+	{
+		if (const TSet<FFormKey>* On = State->RefFlags.Find(TEXT("RadioOn"))) Out.RadioOn = *On;
+		if (const TSet<FFormKey>* Off = State->RefFlags.Find(TEXT("RadioOff"))) Out.RadioOff = *Off;
+		if (const TMap<FFormKey, FString>* Texts = State->RefTexts.Find(TEXT("RadioFrequency")))
+		{
+			for (const TPair<FFormKey, FString>& T : *Texts) Out.RadioFrequency.Add(T.Key, FCString::Atof(*T.Value));
+		}
+	}
+	return Out;
+}
+
+void UCEScriptSubsystem::SetHostReferenceState(FHostReferenceState&& From)
+{
+	Blocked = From.Blocked;
+	BlockedHidden = From.BlockedHidden;
+	HostReferences = MoveTemp(From);
+}
+
 bool UCEScriptSubsystem::IsRadioOn(const FFormKey& Reference, bool bDefault) const
 {
+	if (HostReferences.IsSet()) return HostReferences->RadioOn.Contains(Reference) ? true : HostReferences->RadioOff.Contains(Reference) ? false : bDefault;
 	if (!State) return bDefault;
 	if (const TSet<FFormKey>* On = State->RefFlags.Find(TEXT("RadioOn")); On && On->Contains(Reference)) return true;
 	if (const TSet<FFormKey>* Off = State->RefFlags.Find(TEXT("RadioOff")); Off && Off->Contains(Reference)) return false;
@@ -918,6 +943,7 @@ bool UCEScriptSubsystem::IsRadioOn(const FFormKey& Reference, bool bDefault) con
 
 float UCEScriptSubsystem::RadioFrequencyOf(const FFormKey& Reference, float Default) const
 {
+	if (HostReferences.IsSet()) { const float* F = HostReferences->RadioFrequency.Find(Reference); return F ? *F : Default; }
 	const TMap<FFormKey, FString>* Texts = State ? State->RefTexts.Find(TEXT("RadioFrequency")) : nullptr;
 	const FString* Given = Texts ? Texts->Find(Reference) : nullptr;
 	return Given ? FCString::Atof(**Given) : Default;

@@ -411,6 +411,37 @@ void UCEFireSystem::ShowFire(int32 Id, const FVector& At, float Radius, float Se
 	if (UPointLightComponent* L = F.Light.Get()) L->SetWorldLocation(At + FVector(0, 0, 90));
 }
 
+int32 UCEFireSystem::NumFiresShown() const
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	int32 N = 0;
+	for (const FFlames& F : Flames) N += F.Until > Now;
+	return N;
+}
+
+TArray<UCEFireSystem::FBurning> UCEFireSystem::GetBurning() const
+{
+	TArray<FBurning> Out;
+	for (const FPatch& P : Patches) Out.Add({ P.Id, P.At, P.Radius, P.Until });
+	return Out;
+}
+
+void UCEFireSystem::ApplyBurning(const TArray<FBurning>& HostFires, double ServerToLocal)
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	for (const FBurning& B : HostFires)
+	{
+		const double Until = B.Until + ServerToLocal;
+		FFlames* Shown = Flames.FindByPredicate([&](const FFlames& F) { return F.Id == B.Id; });
+		if (!Shown) { if (Until > Now) ShowFire(B.Id, B.At, B.Radius, float(Until - Now)); }
+		else if (Shown->Until > Now && Until > Shown->Until) Shown->Until = Until;
+	}
+	for (const FFlames& F : Flames)
+	{
+		if (F.Until > Now && !HostFires.ContainsByPredicate([&](const FBurning& B) { return B.Id == F.Id; })) HideFire(F.Id);
+	}
+}
+
 void UCEFireSystem::HideFire(int32 Id)
 {
 	for (FFlames& F : Flames)

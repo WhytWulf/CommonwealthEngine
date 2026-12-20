@@ -2155,6 +2155,35 @@ void ACEPlayerController::TickNetTest()
 		}
 		return;
 	}
+	if (NetTest == TEXT("client_sync"))
+	{
+		// The host's script state, drawn here: its item mod (on the host's character only, not this player's), the
+		// screen effect, the fire (all set before this player joined), and the door's activation block (after).
+		const ACECharacter* Host = nullptr;
+		for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+		{
+			if (*It != GetPawn() && !It->IsNpc()) Host = *It;
+		}
+		const ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		const UCEFireSystem* Fire = UCEFireSystem::Get(this);
+		if (!Host || !Me || !Scripts) return;
+		const FFormKey Item(TEXT("Fallout4.esm"), 0x004822);
+		const bool bMods = Host->ScriptModsOf(Item).Contains(FFormKey(TEXT("Fallout4.esm"), 0x0F0001));
+		const bool bNotMine = Me->GetScriptItemMods().IsEmpty();
+		const int32 Effects = Scripts->GetScriptImageSpaceModifiers().Num();
+		const int32 Fires = Fire ? Fire->NumFiresShown() : 0;
+		const bool bBlocked = Scripts->IsActivationBlocked(FFormKey(TEXT("Fallout4.esm"), 0x001977)) && Scripts->IsActivationHidden(FFormKey(TEXT("Fallout4.esm"), 0x001977));
+		if (bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked)
+		{
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, %d screen effects, %d fires (from before joining), vault door blocked"), Effects, Fires));
+		}
+		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
+		{
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d"), bMods, bNotMine, Effects, Fires, bBlocked);
+		}
+		return;
+	}
 	if (NetTest == TEXT("client_prop"))
 	{
 		// The chair the host breaks is in the replicated list and drawn in pieces here.

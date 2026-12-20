@@ -51,6 +51,25 @@ public:
 	// ---- every machine
 	/** Draws a reference as its stage has it: Model (empty: its own), hidden, or restored. */
 	void ShowStage(const FFormKey& Reference, const FString& Model, bool bHidden, bool bRestore);
+	/** Server: every damaged object's look (late joiners get them through the game state). */
+	void GetShownStages(TArray<TTuple<FFormKey, FString, bool>>& Out) const
+	{
+		for (const TPair<FFormKey, FShown>& S : Shown) Out.Add({ S.Key, S.Value.Model, S.Value.bHidden });
+	}
+	/** Clients: the server's damaged objects; looks changed are drawn, ones no longer on the list restored. */
+	void ApplyShownStages(const TArray<TTuple<FFormKey, FString, bool>>& Stages)
+	{
+		TSet<FFormKey> Listed;
+		for (const TTuple<FFormKey, FString, bool>& S : Stages)
+		{
+			Listed.Add(S.Get<0>());
+			const FShown* Was = Shown.Find(S.Get<0>());
+			if (!Was || Was->Model != S.Get<1>() || Was->bHidden != S.Get<2>()) ShowStage(S.Get<0>(), S.Get<1>(), S.Get<2>(), false);
+		}
+		TArray<FFormKey> Gone;
+		for (const TPair<FFormKey, FShown>& S : Shown) if (!Listed.Contains(S.Key)) Gone.Add(S.Key);
+		for (const FFormKey& K : Gone) ShowStage(K, FString(), false, true);
+	}
 	/** Draws the broken props as the list has them (new breaks, props whole again). */
 	void ApplyProps(const TArray<FCEBrokenProp>& Props);
 	/** The stage a prop is drawn at here (0: whole, or not drawn yet). */

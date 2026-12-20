@@ -343,6 +343,14 @@ private:
 	TArray<int32> WeatherSoundHandles;
 	FFormKey ThunderSound;
 	double NextThunderAt = 0.0;
+	/** Thunder follows the lightning (which comes from the shared clock), so every player hears it alike: due at
+	 *  (platform seconds; negative: none), how loud, and whether the last frame flashed. Weathers with thunder but
+	 *  no lightning roll it from the shared clock too (one chance per 20 s slot). */
+	double PendingThunderAt = -1.0;
+	float PendingThunderVolume = 1.f;
+	bool bWasFlashing = false;
+	float LightningAmountNow = 0.f;
+	int64 LastThunderSlot = -1;
 	FFormKey WorldMusic;
 	/** The grid cell whose acoustic space (XCAS: reverb and ambient loop) the player hears; and that space. */
 	FIntPoint AudioGrid = FIntPoint(MAX_int32, MAX_int32);

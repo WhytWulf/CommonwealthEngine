@@ -1,8 +1,8 @@
 # Two-process network smoke test: a headless listen server (with the host's own
 # player) and a headless remote client on localhost.
-# Usage: powershell -ExecutionPolicy Bypass -File Scripts\NetTest.ps1 [-Scenario basic|reject|door|sneak|prop]
+# Usage: powershell -ExecutionPolicy Bypass -File Scripts\NetTest.ps1 [-Scenario basic|reject|door|sneak|prop|sync]
 # 'door' needs the real game data (TestData config): both sides load Vault111Cryo and the host opens a door.
-param([ValidateSet('basic', 'reject', 'door', 'sneak', 'prop')][string]$Scenario = 'basic', [int]$Port = 17777)
+param([ValidateSet('basic', 'reject', 'door', 'sneak', 'prop', 'sync')][string]$Scenario = 'basic', [int]$Port = 17777)
 $ErrorActionPreference = 'Stop'
 $Engine = 'C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 $Project = (Join-Path $PSScriptRoot '..\CommonwealthEngine.uproject' | Resolve-Path).Path
@@ -12,7 +12,7 @@ $ServerLog = Join-Path $LogDir "server-$Scenario.log"
 $ClientLog = Join-Path $LogDir "client-$Scenario.log"
 Remove-Item $ServerLog, $ClientLog -ErrorAction SilentlyContinue
 
-$Common = @('-game', '-nullrhi', '-nosound', '-unattended', '-nopause', '-nosplash')
+$Common = @('-game', '-nullrhi', '-nosound', '-unattended', '-nopause', '-nosplash', '-dpcvars=ce.Save.Autosave=0')
 if ($Scenario -eq 'basic') {
     $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
     $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client', '-CEPlayerName=Friend', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ClientLog`""
@@ -28,6 +28,12 @@ if ($Scenario -eq 'basic') {
     # The host breaks a vault chair after the client joins; the client sees it in pieces.
     $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server_prop', '-CECell=Vault111Cryo', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
     $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client_prop', '-CEPlayerName=Friend', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ClientLog`""
+    $ClientMarker = 'CE_NETTEST_CLIENT_PASS'
+    $ServerMarker = 'CE_NETTEST_SERVER_PASS'
+} elseif ($Scenario -eq 'sync') {
+    # The host's script state (item mods, screen effects, fires, activation blocks) reaches a client, set before and after it joins.
+    $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server_sync', '-CECell=Vault111Cryo', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
+    $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client_sync', '-CEPlayerName=Friend', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ClientLog`""
     $ClientMarker = 'CE_NETTEST_CLIENT_PASS'
     $ServerMarker = 'CE_NETTEST_SERVER_PASS'
 } elseif ($Scenario -eq 'door') {

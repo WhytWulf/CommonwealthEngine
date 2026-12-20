@@ -310,6 +310,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, WeaponMods);
 	DOREPLIFETIME(ACECharacter, WeaponModsFor);
 	DOREPLIFETIME(ACECharacter, CraftedMods);
+	DOREPLIFETIME(ACECharacter, ScriptItemMods);
 	DOREPLIFETIME(ACECharacter, Rads);
 	DOREPLIFETIME(ACECharacter, bWeaponDrawn);
 	DOREPLIFETIME(ACECharacter, Health);
@@ -361,6 +362,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 		TInlineComponentArray<USkinnedMeshComponent*> Skinned(this);
 		for (USkinnedMeshComponent* Part : Skinned) if (Part && Part->BoundsScale != WantedBounds) Part->SetBoundsScale(WantedBounds);
 	}
+	if (HasAuthority()) SyncScriptItemMods();
 	// A player's own base perks, once the game data can be read.
 	if (!Progression.bSeeded && HasAuthority() && !IsNpc()) SeedProgression();
 	if (HasAuthority() && !IsNpc() && GetWorld()->GetTimeSeconds() >= NextCrimeTick)
@@ -376,7 +378,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 	if (HasAuthority() && HeelSettings.IsValid() && HeelSettings->bInstalled)
 	{
 		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
-		const FCEHeelOverride* Heel = Scripts ? Scripts->FindHeelOverride(GetScriptReference()) : nullptr;
+		const FCEHeelOverride* Heel = Scripts ? Scripts->FindHeelOverride(ScriptLookReference()) : nullptr;
 		HeelScriptHeight = Heel ? Heel->Height : -1.f;
 		bHeelStopped = Heel && Heel->bStopped;
 	}
@@ -384,17 +386,17 @@ void ACECharacter::Tick(float DeltaSeconds)
 	if (HasAuthority())
 	{
 		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
-		const FCESafActor* Saf = Scripts ? Scripts->FindSafActor(GetScriptReference()) : nullptr;
+		const FCESafActor* Saf = Scripts ? Scripts->FindSafActor(ScriptLookReference()) : nullptr;
 		const int32 Revision = Saf ? Saf->Revision : 0;
 		if (Revision != BoneAdjustmentRevision)
 		{
 			BoneAdjustmentRevision = Revision;
 			BoneAdjustments.Reset();
-			for (const TPair<FName, FTransform3f>& Offset : Saf->BoneOffsets())
+			if (Saf) for (const TPair<FName, FTransform3f>& Offset : Saf->BoneOffsets())
 			{
 				BoneAdjustments.Add({ Offset.Key, Offset.Value.GetTranslation(), Offset.Value.GetRotation(), Offset.Value.GetScale3D() });
 			}
-			UE_LOG(LogCEWorld, Log, TEXT("Body %s: %d skeletal adjustments (%d bone offsets)"), *GetName(), Saf->Adjustments.Num(), BoneAdjustments.Num());
+			UE_LOG(LogCEWorld, Log, TEXT("Body %s: %d skeletal adjustments (%d bone offsets)"), *GetName(), Saf ? Saf->Adjustments.Num() : 0, BoneAdjustments.Num());
 			ApplyBoneAdjustments();
 		}
 	}
@@ -402,7 +404,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 	if (HasAuthority())
 	{
 		const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
-		const FCEFaceExpression* Face = Scripts ? Scripts->FindFaceExpression(GetScriptReference()) : nullptr;
+		const FCEFaceExpression* Face = Scripts ? Scripts->FindFaceExpression(ScriptLookReference()) : nullptr;
 		const int32 Revision = Face ? Face->Revision : 0;
 		if (Revision != FaceExpressionRevision)
 		{
@@ -420,7 +422,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 		{
 			WeaponEditRevision = Revision;
 			WeaponEditFor = GetEquippedWeapon();
-			const FCEWeaponEdit* Edit = Scripts && !WeaponEditFor.IsNull() ? Scripts->FindWeaponEdit(GetScriptReference(), WeaponEditFor) : nullptr;
+			const FCEWeaponEdit* Edit = Scripts && !WeaponEditFor.IsNull() ? Scripts->FindWeaponEdit(ScriptLookReference(), WeaponEditFor) : nullptr;
 			FCEWeaponEditNet Net;
 			if (Edit && !Edit->IsEmpty())
 			{
@@ -1181,8 +1183,8 @@ void ACECharacter::UpdateBody()
 	// A worn item's mods changed (a suit recoloured at a workbench): built again if its material swaps did.
 	if (HasBody() && !bBodyDirty)
 	{
-		const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
-		uint64 Key = Scripts ? Scripts->GetItemModsRevision() : 0;
+		uint64 Key = 0;
+		for (const FCEItemMods& Set : ScriptItemMods) for (const FCEFormRef& Mod : Set.Mods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey()) + GetTypeHash(Set.Item.ToKey());
 		for (const FCEItemMods& Set : CraftedMods) for (const FCEFormRef& Mod : Set.Mods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey()) + GetTypeHash(Set.Item.ToKey());
 		for (const FCEFormRef& Worn : Appearance.Worn) Key = Key * 1099511628211ull + GetTypeHash(Worn.ToKey());
 		if (Key != MaterialSwapsKey)

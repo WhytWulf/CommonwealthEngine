@@ -463,10 +463,139 @@ void ACEGameState::TickSoundWaits()
 	}
 }
 
+void ACEGameState::SyncImageSpaces()
+{
+	// (Host world time is server time.)
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts || (!Scripts->HasImageSpaceModifiers() && ImageSpaces.IsEmpty())) return;
+	TArray<FCENetImageSpace> Now;
+	for (const UCEScriptSubsystem::FActiveImageSpaceModifier& M : Scripts->GetScriptImageSpaceModifiers())
+	{
+		FCENetImageSpace& N = Now.AddDefaulted_GetRef();
+		N.Source = M.Source;
+		N.Form = FCENetForm(M.Form);
+		N.Start = M.Start;
+		N.Strength = M.Strength;
+		N.FadeIn = M.FadeIn;
+		N.FadeOutStart = M.FadeOutStart;
+		N.FadeOut = M.FadeOut;
+	}
+	if (Now != ImageSpaces) ImageSpaces = MoveTemp(Now);
+}
+
+void ACEGameState::SyncReferenceState()
+{
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	const UCEScriptSubsystem::FHostReferenceState From = Scripts->GetHostReferenceState();
+	// (Sorted, so an unchanged set compares equal.)
+	auto Forms = [](const TSet<FFormKey>& Set)
+	{
+		TArray<FFormKey> Keys = Set.Array();
+		Keys.Sort([](const FFormKey& A, const FFormKey& B) { return A.Plugin == B.Plugin ? A.LocalId < B.LocalId : A.Plugin.LexicalLess(B.Plugin); });
+		TArray<FCENetForm> Out;
+		for (const FFormKey& K : Keys) Out.Add(FCENetForm(K));
+		return Out;
+	};
+	FCENetReferenceState Now;
+	Now.Blocked = Forms(From.Blocked);
+	Now.BlockedHidden = Forms(From.BlockedHidden);
+	Now.RadioOn = Forms(From.RadioOn);
+	Now.RadioOff = Forms(From.RadioOff);
+	TSet<FFormKey> Tuned;
+	for (const TPair<FFormKey, float>& F : From.RadioFrequency) Tuned.Add(F.Key);
+	Now.RadioTuned = Forms(Tuned);
+	for (const FCENetForm& F : Now.RadioTuned) Now.RadioFrequency.Add(From.RadioFrequency.FindRef(F.ToFormKey()));
+	if (!(Now == ReferenceState)) ReferenceState = MoveTemp(Now);
+}
+
+void ACEGameState::OnRep_ReferenceState()
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	UCEScriptSubsystem::FHostReferenceState To;
+	for (const FCENetForm& F : ReferenceState.Blocked) To.Blocked.Add(F.ToFormKey());
+	for (const FCENetForm& F : ReferenceState.BlockedHidden) To.BlockedHidden.Add(F.ToFormKey());
+	for (const FCENetForm& F : ReferenceState.RadioOn) To.RadioOn.Add(F.ToFormKey());
+	for (const FCENetForm& F : ReferenceState.RadioOff) To.RadioOff.Add(F.ToFormKey());
+	for (int32 i = 0; i < ReferenceState.RadioTuned.Num() && i < ReferenceState.RadioFrequency.Num(); ++i) To.RadioFrequency.Add(ReferenceState.RadioTuned[i].ToFormKey(), ReferenceState.RadioFrequency[i]);
+	UE_LOG(LogCommonwealth, Log, TEXT("Host's reference state: %d blocked (%d hidden), radios %d on, %d off, %d tuned"), To.Blocked.Num(), To.BlockedHidden.Num(), To.RadioOn.Num(), To.RadioOff.Num(), To.RadioFrequency.Num());
+	Scripts->SetHostReferenceState(MoveTemp(To));
+}
+
+void ACEGameState::SyncFiresAndDestruction()
+{
+	if (const UCEFireSystem* Fire = UCEFireSystem::Get(this))
+	{
+		TArray<FCENetFire> Now;
+		for (const UCEFireSystem::FBurning& B : Fire->GetBurning()) Now.Add({ B.Id, B.At, B.Radius, B.Until });
+		if (Now != Fires) Fires = MoveTemp(Now);
+	}
+	if (const UCEDestructionSystem* D = UCEDestructionSystem::Get(this))
+	{
+		TArray<TTuple<FFormKey, FString, bool>> Stages;
+		D->GetShownStages(Stages);
+		Stages.Sort([](const TTuple<FFormKey, FString, bool>& A, const TTuple<FFormKey, FString, bool>& B)
+		{
+			return A.Get<0>().Plugin == B.Get<0>().Plugin ? A.Get<0>().LocalId < B.Get<0>().LocalId : A.Get<0>().Plugin.LexicalLess(B.Get<0>().Plugin);
+		});
+		TArray<FCENetDestruction> Now;
+		for (const TTuple<FFormKey, FString, bool>& S : Stages) Now.Add({ FCENetForm(S.Get<0>()), S.Get<1>(), S.Get<2>() });
+		if (Now != Destructions) Destructions = MoveTemp(Now);
+	}
+}
+
+void ACEGameState::OnRep_Fires()
+{
+	UCEFireSystem* Fire = UCEFireSystem::Get(this);
+	if (!Fire) return;
+	TArray<UCEFireSystem::FBurning> Burning;
+	for (const FCENetFire& F : Fires) Burning.Add({ F.Id, FVector(F.At), F.Radius, F.Until });
+	Fire->ApplyBurning(Burning, GetWorld()->GetTimeSeconds() - GetServerWorldTimeSeconds());
+}
+
+void ACEGameState::OnRep_Destructions()
+{
+	UCEDestructionSystem* D = UCEDestructionSystem::Get(this);
+	if (!D) return;
+	TArray<TTuple<FFormKey, FString, bool>> Stages;
+	for (const FCENetDestruction& S : Destructions) Stages.Add({ S.Reference.ToFormKey(), S.Model, S.bGone });
+	D->ApplyShownStages(Stages);
+}
+
+void ACEGameState::OnRep_ImageSpaces()
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	// Server times to this machine's world time.
+	const double Offset = GetWorld()->GetTimeSeconds() - GetServerWorldTimeSeconds();
+	TArray<UCEScriptSubsystem::FActiveImageSpaceModifier> Host;
+	for (const FCENetImageSpace& N : ImageSpaces)
+	{
+		UCEScriptSubsystem::FActiveImageSpaceModifier& M = Host.AddDefaulted_GetRef();
+		M.Source = N.Source;
+		M.Form = N.Form.ToFormKey();
+		M.Start = N.Start + Offset;
+		M.Strength = N.Strength;
+		M.FadeIn = N.FadeIn;
+		M.FadeOutStart = N.FadeOutStart >= 0.0 ? N.FadeOutStart + Offset : -1.0;
+		M.FadeOut = N.FadeOut;
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("Host's screen effects: %d"), Host.Num());
+	Scripts->SetHostImageSpaceModifiers(MoveTemp(Host));
+}
+
 void ACEGameState::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	TickSoundWaits();
+	if (HasAuthority()) SyncImageSpaces();
+	if (HasAuthority() && GetWorld()->GetTimeSeconds() >= NextReferenceStateCheck)
+	{
+		NextReferenceStateCheck = GetWorld()->GetTimeSeconds() + 0.25;
+		SyncReferenceState();
+		SyncFiresAndDestruction();
+	}
 	// Server: the names scripts and players gave things, for everyone's HUD (twice a second; they rarely change).
 	if (HasAuthority() && GetWorld()->GetTimeSeconds() >= NextGivenNamesCheck)
 	{
@@ -578,6 +707,10 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, WorldEnables);
 	DOREPLIFETIME(ACEGameState, WorldAnimations);
 	DOREPLIFETIME(ACEGameState, BrokenLights);
+	DOREPLIFETIME(ACEGameState, ImageSpaces);
+	DOREPLIFETIME(ACEGameState, ReferenceState);
+	DOREPLIFETIME(ACEGameState, Fires);
+	DOREPLIFETIME(ACEGameState, Destructions);
 	DOREPLIFETIME(ACEGameState, BrokenProps);
 }
 
@@ -665,7 +798,9 @@ void ACEGameState::ResetEnableItems()
 
 void ACEGameState::SetAnimationItem(const FFormKey& Reference, const FString& Sequence)
 {
-	if (Reference.IsNull() || Reference.Plugin == FName(TEXT("<runtime>"))) return;
+	// (Runtime references too: scripts' objects reach clients through the workshop's list, by the same key, and its
+	// items play what HostAnimations says.)
+	if (Reference.IsNull()) return;
 	const FCENetForm Key(Reference);
 	FCENetAnimation* Item = WorldAnimations.Items.FindByPredicate([&](const FCENetAnimation& A) { return A.Reference == Key; });
 	if (!Item)

@@ -1492,16 +1492,30 @@ void ACEExteriorActor::TickWeatherSounds()
 			if (W->Sounds[i].Type == 3)
 			{
 				ThunderSound = Sound;
-				NextThunderAt = Now + FMath::FRandRange(8.f, 25.f);
 				continue;
 			}
 			if (const int32 H = Audio->Play2D(Sound)) WeatherSoundHandles.Add(H);
 		}
 	}
-	if (!ThunderSound.IsNull() && Now >= NextThunderAt && SkyBlend > 0.5f)
+	if (ThunderSound.IsNull() || SkyBlend <= 0.5f) { PendingThunderAt = -1.0; return; }
+	// No lightning to follow: a roll from the shared clock, the same on every machine.
+	if (LightningAmountNow <= 0.f)
 	{
-		Audio->Play2D(ThunderSound, FMath::FRandRange(0.5f, 1.f));
-		NextThunderAt = Now + FMath::FRandRange(12.f, 40.f);
+		const AGameStateBase* State = GetWorld()->GetGameState();
+		const double Shared = State ? State->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
+		const int64 Slot = int64(Shared / 20.0);
+		const uint32 Roll = GetTypeHash(Slot * 2654435761ll);
+		const double At = double(Slot) * 20.0 + double(Roll % 2000u) / 100.0;
+		if (Slot != LastThunderSlot && Shared >= At)
+		{
+			LastThunderSlot = Slot;
+			if (Roll % 3u != 0u) { PendingThunderAt = Now; PendingThunderVolume = 0.5f + float((Roll >> 12) % 50u) / 100.f; }
+		}
+	}
+	if (PendingThunderAt >= 0.0 && Now >= PendingThunderAt)
+	{
+		Audio->Play2D(ThunderSound, PendingThunderVolume);
+		PendingThunderAt = -1.0;
 	}
 }
 
@@ -2154,6 +2168,17 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 			DirectionGame = -FVector3f(-0.5f, 0.5f, 0.7f).GetSafeNormal();
 			if (!HasLightningColor(*Source)) Source = nullptr;
 		}
+		// A flash begun: its thunder a moment later (a few seconds: the strike is some way off).
+		LightningAmountNow = FMath::Max(PreviousAmount, CurrentAmount);
+		const bool bFlashing = Flash > 0.2f;
+		if (bFlashing && !bWasFlashing)
+		{
+			// (The strike's direction comes from the shared clock: the same delay on every machine.)
+			const uint32 Roll = GetTypeHash(FIntVector(FMath::RoundToInt(DirectionGame.X * 100.f), FMath::RoundToInt(DirectionGame.Y * 100.f), FMath::RoundToInt(DirectionGame.Z * 100.f)));
+			PendingThunderAt = FPlatformTime::Seconds() + 1.0 + double(Roll % 300u) / 100.0;
+			PendingThunderVolume = FMath::Clamp(0.5f + Flash * 0.5f, 0.5f, 1.f);
+		}
+		bWasFlashing = bFlashing;
 		if (Flash > 0.001f)
 		{
 			Lightning->SetWorldRotation(FVector(CEWorld::ToUnrealDirection(DirectionGame)).Rotation());

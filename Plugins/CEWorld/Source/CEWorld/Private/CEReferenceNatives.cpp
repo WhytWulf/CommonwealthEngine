@@ -915,6 +915,24 @@ TArray<FFormKey> UCEScriptSubsystem::GetItemMods(const FFormKey& Holder, const F
 	return Mods ? *Mods : TArray<FFormKey>();
 }
 
+const TMap<FFormKey, TArray<FFormKey>>* UCEScriptSubsystem::GetHeldItemMods(const FFormKey& Holder) const
+{
+	return State ? State->ItemMods.Find(Holder) : nullptr;
+}
+
+void UCEScriptSubsystem::AttachHeldItemMod(const FFormKey& Holder, const FFormKey& Item, const FFormKey& Mod)
+{
+	if (!State || Holder.IsNull() || Item.IsNull() || Mod.IsNull()) return;
+	State->ItemMods.FindOrAdd(Holder).FindOrAdd(Item).AddUnique(Mod);
+	++ItemModsRevision;
+}
+
+void UCEScriptSubsystem::BlockActivation(const FFormKey& Reference, bool bBlock, bool bHideText)
+{
+	if (bBlock) Blocked.Add(Reference); else Blocked.Remove(Reference);
+	if (bBlock && bHideText) BlockedHidden.Add(Reference); else BlockedHidden.Remove(Reference);
+}
+
 UCEScriptSubsystem::FLock UCEScriptSubsystem::GetLock(const FFormKey& Reference) const
 {
 	FLock Lock;

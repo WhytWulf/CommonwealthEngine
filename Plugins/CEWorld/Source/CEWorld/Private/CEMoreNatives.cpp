@@ -372,8 +372,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		const FFormKey Item = ArgForm(C, 0), Mod = ArgForm(C, 1);
 		C.Result = SV::MakeBool(!Item.IsNull() && !Mod.IsNull());
 		if (Item.IsNull() || Mod.IsNull()) return;
-		State->ItemMods.FindOrAdd(Self(C)).FindOrAdd(Item).AddUnique(Mod);
-		++ItemModsRevision;
+		AttachHeldItemMod(Self(C), Item, Mod);
 	});
 	V.RegisterNative(Ref, TEXT("RemoveModFromInventoryItem"), [this, Self](FNativeCall& C)
 	{

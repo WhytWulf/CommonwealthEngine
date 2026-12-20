@@ -324,19 +324,69 @@ TArray<FFormKey> ACECharacter::GetAttachedWeaponMods() const
 		for (const FCEFormRef& Mod : WeaponMods) Out.Add(Mod.ToKey());
 	}
 	// And what scripts fitted to it (a legendary's).
-	if (const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr; Scripts && !EquippedWeapon.ToKey().IsNull())
+	for (const FFormKey& Mod : ScriptModsOf(EquippedWeapon.ToKey())) Out.AddUnique(Mod);
+	return Out;
+}
+
+TArray<FFormKey> ACECharacter::ScriptModsOf(const FFormKey& Item) const
+{
+	if (Item.IsNull()) return {};
+	if (HasAuthority())
 	{
-		for (const FFormKey& Mod : Scripts->GetItemMods(GetScriptReference(), EquippedWeapon.ToKey())) Out.AddUnique(Mod);
+		const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		return Scripts ? Scripts->GetItemMods(ScriptLookReference(), Item) : TArray<FFormKey>();
+	}
+	TArray<FFormKey> Out;
+	for (const FCEItemMods& Set : ScriptItemMods)
+	{
+		if (Set.Item.ToKey() != Item) continue;
+		for (const FCEFormRef& Mod : Set.Mods) Out.Add(Mod.ToKey());
+		break;
 	}
 	return Out;
+}
+
+void ACECharacter::SyncScriptItemMods()
+{
+	// (Scripts run on the host only: clients draw from this copy.)
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	const uint32 Revision = (Scripts ? Scripts->GetItemModsRevision() : 0) * 2654435761u + uint32(InventoryRevision);
+	if (!Scripts || Revision == ScriptItemModsRevision) return;
+	ScriptItemModsRevision = Revision;
+	TArray<FCEItemMods> Sets;
+	if (const TMap<FFormKey, TArray<FFormKey>>* Held = Scripts->GetHeldItemMods(ScriptLookReference()))
+	{
+		for (const TPair<FFormKey, TArray<FFormKey>>& Pair : *Held)
+		{
+			if (Pair.Value.IsEmpty()) continue;
+			FCEItemMods& Set = Sets.AddDefaulted_GetRef();
+			Set.Item = FCEFormRef(Pair.Key);
+			for (const FFormKey& Mod : Pair.Value) Set.Mods.Add(FCEFormRef(Mod));
+		}
+		Sets.Sort([](const FCEItemMods& A, const FCEItemMods& B) { return GetTypeHash(A.Item.ToKey()) < GetTypeHash(B.Item.ToKey()); });
+	}
+	auto Same = [](const TArray<FCEItemMods>& A, const TArray<FCEItemMods>& B)
+	{
+		if (A.Num() != B.Num()) return false;
+		for (int32 i = 0; i < A.Num(); ++i)
+		{
+			if (A[i].Item.ToKey() != B[i].Item.ToKey() || A[i].Mods.Num() != B[i].Mods.Num()) return false;
+			for (int32 j = 0; j < A[i].Mods.Num(); ++j) if (A[i].Mods[j].ToKey() != B[i].Mods[j].ToKey()) return false;
+		}
+		return true;
+	};
+	if (Same(Sets, ScriptItemMods)) return;
+	ScriptItemMods = MoveTemp(Sets);
+	bWeaponDirty = true;
+	++InventoryRevision;
+	ScriptItemModsRevision = (Scripts->GetItemModsRevision()) * 2654435761u + uint32(InventoryRevision);
 }
 
 TArray<FFormKey> ACECharacter::ItemModsOf(const FFormKey& Item) const
 {
 	if (!Item.IsNull() && Item == EquippedWeapon.ToKey()) return GetAttachedWeaponMods();
-	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 	TArray<FFormKey> Out = CraftedModsOf(Item);
-	if (Scripts) for (const FFormKey& Mod : Scripts->GetItemMods(GetScriptReference(), Item)) Out.AddUnique(Mod);
+	for (const FFormKey& Mod : ScriptModsOf(Item)) Out.AddUnique(Mod);
 	return Out;
 }
 
@@ -371,11 +421,12 @@ void ACECharacter::SetCraftedMods(const FFormKey& Item, TConstArrayView<FFormKey
 const CEWorld::FCEEquipmentEffects& ACECharacter::GetEquipmentEffects() const
 {
 	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
-	uint64 Key = (uint64(uint32(InventoryRevision)) << 32) ^ (Scripts ? Scripts->GetItemModsRevision() : 0) ^ (uint64(GetTypeHash(EquippedWeapon.ToKey())) << 7)
+	uint64 Key = (uint64(uint32(InventoryRevision)) << 32) ^ (HasAuthority() && Scripts ? Scripts->GetItemModsRevision() : 0) ^ (uint64(GetTypeHash(EquippedWeapon.ToKey())) << 7)
 		^ uint64(GetTypeHash(Appearance.Worn.Num())) ^ (uint64(uint32(PowerArmorConditionRevision)) << 48);
 	// (And the workbench's mods on its weapon, and what it wears.)
 	for (const FCEFormRef& Mod : WeaponMods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey());
 	for (const FCEItemMods& Set : CraftedMods) for (const FCEFormRef& Mod : Set.Mods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey()) + GetTypeHash(Set.Item.ToKey());
+	for (const FCEItemMods& Set : ScriptItemMods) for (const FCEFormRef& Mod : Set.Mods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey()) + GetTypeHash(Set.Item.ToKey());
 	for (const FCEFormRef& Worn : Appearance.Worn) Key = Key * 1099511628211ull + GetTypeHash(Worn.ToKey());
 	// (And scripts' edits to the weapon.)
 	Key = Key * 1099511628211ull + GetTypeHash(WeaponEdit.Weapon.ToKey());

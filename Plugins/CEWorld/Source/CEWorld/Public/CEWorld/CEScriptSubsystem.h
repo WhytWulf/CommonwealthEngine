@@ -325,6 +325,21 @@ public:
 	/** Puts on (null: takes off) the image space modifier a source shows, one per source ("scope", a magic effect, a
 	 *  script's IMAD), fading in or out over FadeSeconds. */
 	void SetImageSpaceModifier(FName Source, const FFormKey& Imad, float Strength = 1.f, float FadeSeconds = 0.f);
+	struct FActiveImageSpaceModifier
+	{
+		FName Source;
+		FFormKey Form;
+		double Start = 0.0;
+		float Strength = 1.f, FadeIn = 0.f;
+		/** Taking off: when it began fading out, and over how long (negative: not going). */
+		double FadeOutStart = -1.0;
+		float FadeOut = 0.f;
+	};
+	/** Host: the modifiers scripts put on (ImageSpaceModifier.Apply and the like), which every player sees. */
+	TArray<FActiveImageSpaceModifier> GetScriptImageSpaceModifiers() const;
+	/** Client: the host's script modifiers, times already in this machine's world time (own ones, a scope, stay). */
+	void SetHostImageSpaceModifiers(TArray<FActiveImageSpaceModifier>&& Modifiers);
+	static bool IsScriptImageSpaceSource(FName Source);
 	const FCEWeaponEdit* FindWeaponEdit(const FFormKey& Holder, const FFormKey& Weapon) const;
 	int32 GetWeaponEditRevision() const;
 	/**
@@ -742,6 +757,12 @@ public:
 	 *  changes whenever any do. */
 	TArray<FFormKey> GetItemMods(const FFormKey& Holder, const FFormKey& Item) const;
 	uint32 GetItemModsRevision() const { return ItemModsRevision; }
+	/** Every kind of item's script mods held by one reference (null: none). */
+	const TMap<FFormKey, TArray<FFormKey>>* GetHeldItemMods(const FFormKey& Holder) const;
+	/** AttachModToInventoryItem's model (host): Holder's kind of Item carries Mod. */
+	void AttachHeldItemMod(const FFormKey& Holder, const FFormKey& Item, const FFormKey& Mod);
+	/** BlockActivation's model (host). */
+	void BlockActivation(const FFormKey& Reference, bool bBlock, bool bHideText);
 	/**
 	 * Containers and other non-character references' inventories (kept in the scripts' state, so saved with it):
 	 * on first use, the base's CNTO with leveled lists rolled (by the reference, so the same each new game).
@@ -1000,6 +1021,15 @@ public:
 	bool IsRadioOn(const FFormKey& Reference, bool bDefault) const;
 	/** A radio's frequency as scripts set it (SetRadioFrequency), else Default. */
 	float RadioFrequencyOf(const FFormKey& Reference, float Default) const;
+	/** What scripts set on references that clients need to present them (activation blocks, placed radios), as the host
+	 *  has it: read on the host, set on clients (whose scripts don't run). */
+	struct FHostReferenceState
+	{
+		TSet<FFormKey> Blocked, BlockedHidden, RadioOn, RadioOff;
+		TMap<FFormKey, float> RadioFrequency;
+	};
+	FHostReferenceState GetHostReferenceState() const;
+	void SetHostReferenceState(FHostReferenceState&& From);
 	/** The host player's Pip-Boy radio, kept in saves ("on frequency"; empty: never set). */
 	void SetPlayerRadioSaved(bool bOn, float Frequency);
 	bool GetPlayerRadioSaved(bool& bOn, float& Frequency) const;
@@ -1238,16 +1268,6 @@ private:
 	float HeldCheckIn = 0.f;
 	void RecheckHeldSpells();
 	void SyncPlayerPerkAbilities();
-	struct FActiveImageSpaceModifier
-	{
-		FName Source;
-		FFormKey Form;
-		double Start = 0.0;
-		float Strength = 1.f, FadeIn = 0.f;
-		/** Taking off: when it began fading out, and over how long (negative: not going). */
-		double FadeOutStart = -1.0;
-		float FadeOut = 0.f;
-	};
 	TArray<FActiveImageSpaceModifier> ImageSpaceModifiers;
 	TMap<FFormKey, TSharedPtr<const struct FImageSpaceModifier>> ImageSpaceModifierRecords;
 	const struct FImageSpaceModifier* ImageSpaceModifierRecord(const FFormKey& Form);
@@ -1408,6 +1428,8 @@ private:
 	TMap<TObjectKey<ACECellActor>, TArray<FFormKey>> CellScripted;
 	TSet<FFormKey> Blocked;
 	TSet<FFormKey> BlockedHidden;
+	/** Clients: the host's placed radios (SetHostReferenceState). */
+	TOptional<FHostReferenceState> HostReferences;
 	/** Activate parents (XAPR) the other way round: parent -> references it activates too. */
 	TMap<FFormKey, TArray<FFormKey>> ActivateChildren;
 	int32 ActivationDepth = 0;

@@ -58,6 +58,90 @@ struct FCENetDoor
  * The game clock and weather, as the host runs them. Clients work out the current hour from the server's
  * world time, so only changes (a new weather, a set hour) travel.
  */
+/** An image space modifier the host's scripts put on (a quest fade, a flash), as it replicates: times in server time. */
+USTRUCT()
+struct FCENetImageSpace
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FName Source;
+	UPROPERTY()
+	FCENetForm Form;
+	UPROPERTY()
+	double Start = 0.0;
+	UPROPERTY()
+	float Strength = 1.f;
+	UPROPERTY()
+	float FadeIn = 0.f;
+	UPROPERTY()
+	double FadeOutStart = -1.0;
+	UPROPERTY()
+	float FadeOut = 0.f;
+
+	bool operator==(const FCENetImageSpace& O) const
+	{
+		return Source == O.Source && Form == O.Form && Start == O.Start && Strength == O.Strength && FadeIn == O.FadeIn && FadeOutStart == O.FadeOutStart && FadeOut == O.FadeOut;
+	}
+};
+
+/** What the host's scripts set on references that clients present: activation blocks, placed radios. */
+USTRUCT()
+struct FCENetReferenceState
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<FCENetForm> Blocked;
+	UPROPERTY()
+	TArray<FCENetForm> BlockedHidden;
+	UPROPERTY()
+	TArray<FCENetForm> RadioOn;
+	UPROPERTY()
+	TArray<FCENetForm> RadioOff;
+	UPROPERTY()
+	TArray<FCENetForm> RadioTuned;
+	UPROPERTY()
+	TArray<float> RadioFrequency;
+
+	bool operator==(const FCENetReferenceState& O) const
+	{
+		return Blocked == O.Blocked && BlockedHidden == O.BlockedHidden && RadioOn == O.RadioOn && RadioOff == O.RadioOff && RadioTuned == O.RadioTuned && RadioFrequency == O.RadioFrequency;
+	}
+};
+
+/** A fire burning (Until in server time), as late joiners get it. */
+USTRUCT()
+struct FCENetFire
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	int32 Id = 0;
+	UPROPERTY()
+	FVector_NetQuantize At = FVector::ZeroVector;
+	UPROPERTY()
+	float Radius = 0.f;
+	UPROPERTY()
+	double Until = 0.0;
+	bool operator==(const FCENetFire& O) const { return Id == O.Id && At == O.At && Radius == O.Radius && Until == O.Until; }
+};
+
+/** A damaged object's look (destruction stage), as late joiners get it. */
+USTRUCT()
+struct FCENetDestruction
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCENetForm Reference;
+	UPROPERTY()
+	FString Model;
+	UPROPERTY()
+	bool bGone = false;
+	bool operator==(const FCENetDestruction& O) const { return Reference == O.Reference && Model == O.Model && bGone == O.bGone; }
+};
+
 USTRUCT()
 struct FCENetSky
 {
@@ -438,6 +522,28 @@ private:
 
 	UPROPERTY(Replicated)
 	FCENetSky Sky;
+	/** Screen effects the host's scripts put on, for every player (players' own, a scope's, a chem's, stay local). */
+	UPROPERTY(ReplicatedUsing = OnRep_ImageSpaces)
+	TArray<FCENetImageSpace> ImageSpaces;
+	UFUNCTION()
+	void OnRep_ImageSpaces();
+	void SyncImageSpaces();
+	UPROPERTY(ReplicatedUsing = OnRep_ReferenceState)
+	FCENetReferenceState ReferenceState;
+	UFUNCTION()
+	void OnRep_ReferenceState();
+	void SyncReferenceState();
+	double NextReferenceStateCheck = 0.0;
+	/** Fires burning and objects damaged, as state (the multicasts show them live; these catch up late joiners). */
+	UPROPERTY(ReplicatedUsing = OnRep_Fires)
+	TArray<FCENetFire> Fires;
+	UFUNCTION()
+	void OnRep_Fires();
+	UPROPERTY(ReplicatedUsing = OnRep_Destructions)
+	TArray<FCENetDestruction> Destructions;
+	UFUNCTION()
+	void OnRep_Destructions();
+	void SyncFiresAndDestruction();
 	UPROPERTY(Replicated)
 	FCEGameModifiers Modifiers;
 

@@ -43,6 +43,14 @@ public:
 	// ---- every machine (from the game state's multicasts)
 	void ShowFire(int32 Id, const FVector& At, float Radius, float Seconds);
 	void HideFire(int32 Id);
+	/** A fire burning, as clients are told of it (Until in server time). */
+	struct FBurning { int32 Id = 0; FVector At = FVector::ZeroVector; float Radius = 0.f; double Until = 0.0; };
+	/** Server: the fires burning now (late joiners get them through the game state). */
+	TArray<FBurning> GetBurning() const;
+	/** Clients: the fires the server has burning; ones not shown yet start, extended ones last longer, others go out. */
+	/** Fires drawn here now (tests). */
+	int32 NumFiresShown() const;
+	void ApplyBurning(const TArray<FBurning>& HostFires, double ServerToLocal);
 	void ShowExplosion(const FVector& At, float Radius, bool bFire);
 	/** A burning character's flames and light (follow it). */
 	void ShowBurning(AActor* Actor, bool bBurning);

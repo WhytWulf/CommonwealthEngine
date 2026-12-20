@@ -682,6 +682,9 @@ public:
 	bool IsPlayerInCombat(ACECharacter** Opponent = nullptr) const;
 	/** Who this is to scripts: an NPC's placed reference, or the player. */
 	FFormKey GetScriptReference() const;
+	/** Whose script state (face expression, bone adjustments, heels, weapon edits, item mods) this character shows:
+	 *  its own for NPCs; PlayerRef's for the host's character only; none for other players. */
+	FFormKey ScriptLookReference() const;
 	/** The owning player's attack (the mouse button): fires or swings the equipped weapon, punches without one. */
 	UFUNCTION(Server, Reliable)
 	void ServerAttack();
@@ -1584,6 +1587,17 @@ private:
 	/** Mods fitted at workbenches, by kind of item (CEModBench.cpp; saved). */
 	UPROPERTY(ReplicatedUsing = OnRep_Weapon)
 	TArray<FCEItemMods> CraftedMods;
+	/** Mods scripts fitted to items this actor carries (AttachModToInventoryItem, legendaries): the host's script
+	 *  state, copied here so every machine draws them (Tick). */
+	UPROPERTY(ReplicatedUsing = OnRep_Weapon)
+	TArray<FCEItemMods> ScriptItemMods;
+	uint32 ScriptItemModsRevision = 0;
+	void SyncScriptItemMods();
+public:
+	/** Scripts' mods on a kind of item: the script state on the host, the copy on clients. */
+	TArray<FFormKey> ScriptModsOf(const FFormKey& Item) const;
+	const TArray<FCEItemMods>& GetScriptItemMods() const { return ScriptItemMods; }
+private:
 	UFUNCTION()
 	void OnRep_Inventory() { ++InventoryRevision; }
 	UFUNCTION()

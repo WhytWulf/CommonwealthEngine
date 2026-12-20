@@ -112,6 +112,14 @@ FFormKey ACECharacter::GetScriptReference() const
 	return IsNpc() ? GetActorReference() : UCEScriptSubsystem::PlayerReference();
 }
 
+FFormKey ACECharacter::ScriptLookReference() const
+{
+	// Scripts have one player (PlayerRef): what they set on it is the host's own character's. Other players aren't
+	// given it (they'd all wear the host's face expression, heels and weapon edits) until scripts tell players apart.
+	if (IsNpc()) return GetActorReference();
+	return IsLocallyControlled() ? UCEScriptSubsystem::PlayerReference() : FFormKey();
+}
+
 static TAutoConsoleVariable<bool> CVarRagdolls(TEXT("ce.Ragdolls"), true, TEXT("The dead go limp in their skeleton's ragdoll (off: the old fall-over placeholder)."));
 static TAutoConsoleVariable<bool> CVarCorpsePose(TEXT("ce.Ragdoll.CorpsePose"), true, TEXT("Placed corpses start their ragdoll from the pose saved on the reference (XRGD) rather than standing."));
 

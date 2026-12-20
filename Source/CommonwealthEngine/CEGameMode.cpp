@@ -2721,6 +2721,52 @@ void ACEGameMode::TickNetTest()
 			Finish(Breaking && Breaking->GetShownPropStage(Chair) == 2, TEXT("remote player joined and left; chair broken on the host"));
 		}
 	}
+	else if (NetTest == TEXT("server_sync"))
+	{
+		// What a player sees of the world and of the host, from the host's scripts. Before anyone joins (for the late
+		// joiner): a mod scripts fitted to an item the host carries, a screen effect scripts put on, a fire. After the
+		// remote player joins: the vault door's activation blocked. Pass when that player has seen it all (they leave).
+		UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		ACECharacter* Host = GetWorld()->GetFirstPlayerController() ? Cast<ACECharacter>(GetWorld()->GetFirstPlayerController()->GetPawn()) : nullptr;
+		if (!bNetTestWorldSet && CellActor && Host && Scripts)
+		{
+			bNetTestWorldSet = true;
+			Scripts->AttachHeldItemMod(UCEScriptSubsystem::PlayerReference(), FFormKey(TEXT("Fallout4.esm"), 0x004822), FFormKey(TEXT("Fallout4.esm"), 0x0F0001));
+			// A held screen effect (not one that plays through and ends).
+			FFormKey Imad;
+			FString Error;
+			UCEWorldSubsystem* WorldData = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+			if (const TSharedPtr<const FCEGameData> Data = WorldData ? WorldData->GetGameData(Error) : nullptr)
+			{
+				const FFormDatabase& Db = Data->GetDatabase();
+				Db.ForEachForm([&](const FFormKey& Key, const FFormDatabase::FLocation& At)
+				{
+					if (!Imad.IsNull() || At.Type != CEData::MakeTag("IMAD") || At.bDeleted) return;
+					FRecordData R;
+					FImageSpaceModifier M;
+					if (Db.Read(Key, R, Error) && CEData::DecodeImageSpaceModifier(R, M) && !M.bAnimated) Imad = Key;
+				});
+			}
+			if (!Imad.IsNull()) Scripts->SetImageSpaceModifier(FName(*(TEXT("script:") + Imad.ToString())), Imad);
+			if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->StartFire(Host->GetActorLocation() + Host->GetActorForwardVector() * 300.0, 150.f, 600.f, 0.f, nullptr);
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: host's script item mod, screen effect %s, a fire"), *Imad.ToString());
+		}
+		if (!bNetTestSawRemoteJoin && Server->NumJoined() >= 2)
+		{
+			bNetTestSawRemoteJoin = true;
+			NetTestDoorTime = FPlatformTime::Seconds() + 3.0;
+		}
+		if (NetTestDoorTime > 0 && FPlatformTime::Seconds() > NetTestDoorTime && Scripts)
+		{
+			NetTestDoorTime = 0;
+			Scripts->BlockActivation(FFormKey(TEXT("Fallout4.esm"), 0x001977), true, true);
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: vault door's activation blocked"));
+		}
+		if (bNetTestSawRemoteJoin && NetTestDoorTime == 0 && Server->NumJoined() == 1)
+		{
+			Finish(true, TEXT("remote player joined and left"));
+		}
+	}
 	else if (NetTest == TEXT("server_sneak"))
 	{
 		// The host sneaks unnoticed (the remote player should see a shimmer), is then noticed at once (seen as is), stands

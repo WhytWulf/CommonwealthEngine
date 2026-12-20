@@ -237,6 +237,13 @@ The engine is written from a specification built mainly from **public community 
 118. As a player, I want a loading screen with progress and what is loading, instead of a black screen, whenever the game data, a new game or save, or a cell or exterior area loads, so that I know it hasn't hung.
 119. As a player, I want loading screens to show my load order's loading screen art and tips (the game's LSCR records) when available, so that loading screen mods work.
 
+### Multiplayer: everyone sees the same world
+120. As a player, I want every change to how another player or an NPC looks (worn clothes and armour, weapon and its mods, colour and skin mods, face, hair, body shape, overlays, scale, effects such as burning or stealth shimmer, power armour, face expressions, what they hold) to show on my screen as it shows on theirs, so that we see the same characters.
+121. As a player, I want changes made by scripts and mods to look the same on every screen as changes made by the game, so that modded content works in multiplayer.
+122. As a player, I want weather, time of day, rain and snow, lightning and thunder, and fades or screen effects the story applies to the whole world to be the same for everyone in an area, so that we share one world.
+123. As a player, I want the world's visible state (objects shown, hidden, placed, moved, animated, broken, burning, lit or switched, doors and locks, settlement builds, radios playing) to match the host's, so that what I see is what is there.
+124. As a player joining late, I want to see the world as it is now, not only the changes made after I joined, so that a fire, a broken object or a playing radio is still there for me.
+
 ## Implementation Decisions
 
 ### Architecture
@@ -394,6 +401,16 @@ A pre-load report shows this table for the save before anything happens, with Co
 - Tier 3 mods use the full hold-back process.
 
 In multiplayer, held-back items from Tier 3 mods the server lacks use the same mechanism and are restored when the player returns to a world that has them.
+
+### Multiplayer state sync
+- **Rule: every machine draws from the same state.** Anything a player can see or hear in another player's area is either replicated from the host, or derived on every machine from replicated inputs alone (the shared server clock, replicated forms and seeds). Nothing visible may depend on the host's local script state, its own physics, or a per-machine random number.
+- **Scripts run on the host only.** Script natives that change something visible must write the result to replicated state on the host (for example the character's appearance, worn items and item mods, playing shaders, face expression, bone adjustments, the world's enables, animations and image-space modifiers). Clients never read the script subsystem for something they draw; on a client it holds only copies the host sends.
+- **State, not events, for lasting changes.** Something that stays changed (destruction stage, fire, placed-radio on/off, a looping sound, script-applied screen effects, activation blocks) is replicated as state, so late joiners get it. One-off events (a shot, an impact, a voice line) may be multicast.
+- **Per-player script identity.** Each player has their own script reference. A script acting on "the player" (`Game.GetPlayer()`, which resolves to the triggering player) changes only that player's look: their face expression, bone adjustments, heels, weapon edits and item mods.
+- **Per-player effects stay per player.** Screen effects tied to one player's view (scopes, their own injury or chem effects, their own menus and scenes) show only on that player's screen. World-wide effects (quest fades, weather image spaces) show for everyone in the area.
+- **Physics.** Loose objects pushed by the host's simulation replicate their resting positions; clients don't simulate them on their own.
+- **Accumulated effects** (snow, sand and wet cover) are a function of replicated weather history and the server clock, so every machine and every late joiner gets the same amount.
+- **Tests.** The network test (`Scripts/NetTest.ps1`) covers appearance and world state from the client's side: a host change is seen by a connected client, and by a client that joins afterwards.
 
 ### Hardware target (reference machine)
 Laptop RTX 5070 (8 GB VRAM), 64 GB system RAM, 3440x1440.
