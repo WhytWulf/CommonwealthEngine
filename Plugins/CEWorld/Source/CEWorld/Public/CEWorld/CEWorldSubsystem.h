@@ -6,6 +6,16 @@
 #include "Async/Future.h"
 #include "CEWorldSubsystem.generated.h"
 
+/** Weather left on surfaces outdoors: wet, snow and sand lying (0..1), and the wind the snow lies in (direction, strength). */
+struct FCESurfaceState
+{
+	float Wet = 0.f;
+	float Snow = 0.f;
+	float Sand = 0.f;
+	FVector2D Drift = FVector2D(1, 0);
+	float DriftStrength = 0.f;
+};
+
 class FCEGameData;
 class UCEAssetCache;
 
@@ -34,6 +44,10 @@ public:
 	/** Something else the game is busy with that the loading screen should show (empty = nothing), e.g. travel. */
 	void SetBusy(const FString& What) { Busy = What; }
 	const FString& GetBusy() const { return Busy; }
+
+	/** What lies outdoors while no exterior is loaded (kept from the last one: indoors it neither builds nor melts). */
+	FCESurfaceState SurfaceState;
+	bool bHasSurfaceState = false;
 
 	/** Null until GetGameData has succeeded. */
 	UCEAssetCache* GetAssetCache() const { return AssetCache; }

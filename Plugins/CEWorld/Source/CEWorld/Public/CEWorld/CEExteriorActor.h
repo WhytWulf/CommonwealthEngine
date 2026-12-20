@@ -7,6 +7,7 @@
 #include "CEWorld/CECellActor.h"
 #include "Async/Future.h"
 #include "CEData/Weather.h"
+#include "CEWorld/CEWorldSubsystem.h"
 #include "CEExteriorActor.generated.h"
 
 struct FCEPreparedAssets;
@@ -270,7 +271,17 @@ private:
 	FVector2D SnowDrift = FVector2D(1, 0);
 	float SnowDriftStrength = 0.f;
 	void ApplySurfaceWeather(float Rain, float Snow, float Sand, const FLinearColor& OcclusionInfo, bool bOcclusion, const FVector& Camera);
+	/** Multiplayer clients: the host's cover, eased towards (nothing builds or melts here on its own). */
+	bool bFollowHostSurface = false;
+	FCESurfaceState HostSurface;
+	bool bSurfaceRestored = false;
 public:
+	/** What lies on surfaces now (the host's, to send). */
+	FCESurfaceState GetSurfaceState() const;
+	/** Sets what lies now at once (tests, the console). */
+	void SetSurfaceState(const FCESurfaceState& State);
+	/** A client: follow the host's cover from now on. */
+	void SetHostSurfaceState(const FCESurfaceState& State) { HostSurface = State; bFollowHostSurface = true; }
 	/** Rings on the water from something entering or moving through it (world position at the surface). */
 	static void AddSplash(UWorld* World, const FVector& Location);
 private:

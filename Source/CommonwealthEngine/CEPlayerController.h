@@ -783,6 +783,9 @@ public:
 	void setscale(const FString& Reference, float Scale);
 	UFUNCTION(Exec)
 	void setalpha(const FString& Reference, float Alpha);
+	/** What weather lies outdoors (wet, snow, sand 0..1, and the drift); with values (-1 keeps one), sets it (host). */
+	UFUNCTION(Exec)
+	void surface(float Wet = -1.f, float Snow = -1.f, float Sand = -1.f);
 	/** Test: ObjectReference.TranslateTo by an offset (game units; turning Turn degrees about Z), at Speed units/s. */
 	UFUNCTION(Exec)
 	void translate(const FString& Reference, float X, float Y, float Z, float Speed = 50.f, float Turn = 0.f);

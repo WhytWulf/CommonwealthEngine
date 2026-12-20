@@ -1,8 +1,8 @@
 # Two-process network smoke test: a headless listen server (with the host's own
 # player) and a headless remote client on localhost.
-# Usage: powershell -ExecutionPolicy Bypass -File Scripts\NetTest.ps1 [-Scenario basic|reject|door|sneak|prop|sync]
+# Usage: powershell -ExecutionPolicy Bypass -File Scripts\NetTest.ps1 [-Scenario basic|reject|door|sneak|prop|sync|weather]
 # 'door' needs the real game data (TestData config): both sides load Vault111Cryo and the host opens a door.
-param([ValidateSet('basic', 'reject', 'door', 'sneak', 'prop', 'sync')][string]$Scenario = 'basic', [int]$Port = 17777)
+param([ValidateSet('basic', 'reject', 'door', 'sneak', 'prop', 'sync', 'weather')][string]$Scenario = 'basic', [int]$Port = 17777)
 $ErrorActionPreference = 'Stop'
 $Engine = 'C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 $Project = (Join-Path $PSScriptRoot '..\CommonwealthEngine.uproject' | Resolve-Path).Path
@@ -12,6 +12,7 @@ $ServerLog = Join-Path $LogDir "server-$Scenario.log"
 $ClientLog = Join-Path $LogDir "client-$Scenario.log"
 Remove-Item $ServerLog, $ClientLog -ErrorAction SilentlyContinue
 
+$ClientWaitMs = 150000
 $Common = @('-game', '-nullrhi', '-nosound', '-unattended', '-nopause', '-nosplash', '-dpcvars=ce.Save.Autosave=0')
 if ($Scenario -eq 'basic') {
     $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
@@ -36,6 +37,15 @@ if ($Scenario -eq 'basic') {
     $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client_sync', '-CEPlayerName=Friend', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ClientLog`""
     $ClientMarker = 'CE_NETTEST_CLIENT_PASS'
     $ServerMarker = 'CE_NETTEST_SERVER_PASS'
+} elseif ($Scenario -eq 'weather') {
+    # Outdoors: snow and wet lying on the host (before the client joins) lie on the client too.
+    # (A 3x3 grid each: two full exteriors at once ran the machine out of memory.)
+    $Common = $Common | ForEach-Object { if ($_ -like '-dpcvars=*') { $_ + ',ce.Exterior.Radius=1' } else { $_ } }
+    $ClientWaitMs = 480000 # (outdoors takes the client minutes to load)
+    $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server_weather', '-CEWorldSpace=Commonwealth', '-CEGrid=-19,22', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
+    $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client_weather', '-CEPlayerName=Friend', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ClientLog`""
+    $ClientMarker = 'CE_NETTEST_CLIENT_PASS'
+    $ServerMarker = 'CE_NETTEST_SERVER_PASS'
 } elseif ($Scenario -eq 'door') {
     $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server_door', '-CECell=Vault111Cryo', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
     $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client_door', '-CEPlayerName=Friend', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ClientLog`""
@@ -58,7 +68,7 @@ while (-not ((Test-Path $ServerLog) -and (Select-String -Path $ServerLog -Patter
 Start-Sleep -Seconds 3
 $Client = Start-Process -FilePath $Engine -ArgumentList $ClientArgs -PassThru -WindowStyle Hidden
 
-$null = $Client.WaitForExit(150000)
+$null = $Client.WaitForExit($ClientWaitMs)
 $null = $Server.WaitForExit(30000)
 foreach ($P in @($Client, $Server)) { if (-not $P.HasExited) { Stop-Process -Id $P.Id -Force } }
 

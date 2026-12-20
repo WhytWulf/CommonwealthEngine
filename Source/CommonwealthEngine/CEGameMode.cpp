@@ -2633,7 +2633,7 @@ void ACEGameMode::TickNetTest()
 		FPlatformMisc::RequestExitWithStatus(false, bPass ? 0 : 1);
 	};
 
-	if (FPlatformTime::Seconds() - NetTestStart > 90.0)
+	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
 	{
 		Finish(false, TEXT("timed out"));
 		return;
@@ -2731,6 +2731,29 @@ void ACEGameMode::TickNetTest()
 		if (bNetTestSawRemoteJoin && NetTestDoorTime == 0 && Server->NumJoined() == 1)
 		{
 			Finish(Breaking && Breaking->GetShownPropStage(Chair) == 2, TEXT("remote player joined and left; chair broken on the host"));
+		}
+	}
+	else if (NetTest == TEXT("server_weather"))
+	{
+		// Outdoors: snow and wet lying on the host before the remote player joins (and while they're here) are the
+		// client's too. Pass when they've seen it (they leave).
+		if (Exterior && !bNetTestSawRemoteJoin)
+		{
+			FCESurfaceState S;
+			S.Snow = 0.6f;
+			S.Wet = 0.3f;
+			S.Drift = FVector2D(0, 1);
+			S.DriftStrength = 0.8f;
+			Exterior->SetSurfaceState(S);
+		}
+		if (!bNetTestSawRemoteJoin && Server->NumJoined() >= 2)
+		{
+			bNetTestSawRemoteJoin = true;
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: snow 0.6 and wet 0.3 lying on the host as the friend joins (%s)"), Exterior ? TEXT("outdoors") : TEXT("no exterior!"));
+		}
+		if (bNetTestSawRemoteJoin && Server->NumJoined() == 1)
+		{
+			Finish(Exterior != nullptr, TEXT("remote player joined and left; host outdoors with snow lying"));
 		}
 	}
 	else if (NetTest == TEXT("server_sync"))

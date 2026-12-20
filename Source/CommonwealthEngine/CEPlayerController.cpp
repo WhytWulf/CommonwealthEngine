@@ -2089,7 +2089,7 @@ void ACEPlayerController::TickNetTest()
 
 	auto Finish = [this](const TCHAR* Which, bool bPass, const FString& Detail) { FinishNetTest(Which, bPass, Detail); };
 
-	if (FPlatformTime::Seconds() - NetTestStart > 90.0)
+	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
 	{
 		Finish(TEXT("CLIENT"), false, FString::Printf(TEXT("timed out at step %d"), NetTestStep));
 		return;
@@ -2230,6 +2230,27 @@ void ACEPlayerController::TickNetTest()
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{
 			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
+		}
+		return;
+	}
+	if (NetTest == TEXT("client_weather"))
+	{
+		// The host's snow and wet (set before this player joined) lie here too: its exterior follows the host's.
+		const ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
+		const ACEExteriorActor* Exterior = nullptr;
+		for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It) { Exterior = *It; break; }
+		const FCENetSurface* Host = State ? &State->GetSurface() : nullptr;
+		if (Host && Host->bValid && Exterior)
+		{
+			const FCESurfaceState Mine = Exterior->GetSurfaceState();
+			if (Host->Snow > 0.4f && FMath::Abs(Mine.Snow - Host->Snow) < 0.03f && FMath::Abs(Mine.Wet - Host->Wet) < 0.03f && Mine.Drift.Y > 0.9)
+			{
+				Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's snow %.2f and wet %.2f lie here (%.2f, %.2f), drifting the host's way"), Host->Snow, Host->Wet, Mine.Snow, Mine.Wet));
+			}
+			else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
+			{
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: host snow %.2f wet %.2f, here %.2f %.2f"), Host->Snow, Host->Wet, Mine.Snow, Mine.Wet);
+			}
 		}
 		return;
 	}
@@ -2397,6 +2418,25 @@ void ACEPlayerController::setalpha(const FString& Reference, float Alpha)
 	if (!HasAuthority() || !Scripts || Ref.IsNull()) { ClientMessage(TEXT("setalpha <Plugin.esm:ID|player> <alpha> (host only)")); return; }
 	Scripts->SetActorAlpha(Ref, Alpha);
 	ClientMessage(FString::Printf(TEXT("%s alpha %.2f"), *Ref.ToString(), Alpha));
+}
+
+void ACEPlayerController::surface(float Wet, float Snow, float Sand)
+{
+	ACEExteriorActor* Outdoors = nullptr;
+	for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It) { Outdoors = *It; break; }
+	const UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FCESurfaceState S = Outdoors ? Outdoors->GetSurfaceState() : Subsystem ? Subsystem->SurfaceState : FCESurfaceState();
+	if (Outdoors && HasAuthority() && (Wet >= 0.f || Snow >= 0.f || Sand >= 0.f))
+	{
+		if (Wet >= 0.f) S.Wet = Wet;
+		if (Snow >= 0.f) S.Snow = Snow;
+		if (Sand >= 0.f) S.Sand = Sand;
+		Outdoors->SetSurfaceState(S);
+	}
+	const FString Text = FString::Printf(TEXT("surface%s: wet %.2f, snow %.2f, sand %.2f, drift (%.2f, %.2f) x %.2f"), Outdoors ? TEXT("") : TEXT(" (indoors: kept)"),
+		S.Wet, S.Snow, S.Sand, S.Drift.X, S.Drift.Y, S.DriftStrength);
+	UE_LOG(LogCommonwealth, Log, TEXT("%s"), *Text);
+	ClientMessage(Text);
 }
 
 void ACEPlayerController::translate(const FString& Reference, float X, float Y, float Z, float Speed, float Turn)

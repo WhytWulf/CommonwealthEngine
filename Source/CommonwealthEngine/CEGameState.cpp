@@ -644,6 +644,51 @@ void ACEGameState::SyncObjectLooks()
 	}
 }
 
+ACEExteriorActor* ACEGameState::FindExterior()
+{
+	if (!SurfaceExterior.IsValid() && GetWorld()->GetTimeSeconds() >= NextExteriorSearch)
+	{
+		NextExteriorSearch = GetWorld()->GetTimeSeconds() + 1.0; // (indoors there's none: look again in a second)
+		for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It) { SurfaceExterior = *It; break; }
+	}
+	return SurfaceExterior.Get();
+}
+
+void ACEGameState::SyncSurface()
+{
+	if (GetNetMode() == NM_Standalone) return;
+	const ACEExteriorActor* Outdoors = FindExterior();
+	if (!Outdoors) return; // (indoors: what lay outside stays as it was)
+	const FCESurfaceState S = Outdoors->GetSurfaceState();
+	FCENetSurface N;
+	N.bValid = true;
+	// In steps of 1%: a slow build or melt is sent a few times a minute, not every check.
+	auto Step = [](float V) { return FMath::RoundToFloat(V * 100.f) / 100.f; };
+	N.Wet = Step(S.Wet);
+	N.Snow = Step(S.Snow);
+	N.Sand = Step(S.Sand);
+	N.Drift = FVector2f(Step(float(S.Drift.X)), Step(float(S.Drift.Y)));
+	N.DriftStrength = Step(S.DriftStrength);
+	if (N.bValid != Surface.bValid || N.Wet != Surface.Wet || N.Snow != Surface.Snow || N.Sand != Surface.Sand || N.Drift != Surface.Drift || N.DriftStrength != Surface.DriftStrength)
+	{
+		Surface = N;
+	}
+}
+
+void ACEGameState::ApplySurface()
+{
+	if (!Surface.bValid) return;
+	ACEExteriorActor* Outdoors = FindExterior();
+	if (!Outdoors) return;
+	FCESurfaceState S;
+	S.Wet = Surface.Wet;
+	S.Snow = Surface.Snow;
+	S.Sand = Surface.Sand;
+	S.Drift = FVector2D(Surface.Drift);
+	S.DriftStrength = Surface.DriftStrength;
+	Outdoors->SetHostSurfaceState(S);
+}
+
 void ACEGameState::OnRep_ObjectLooks()
 {
 	UCEWorldSubsystem* WorldData = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
@@ -812,7 +857,9 @@ void ACEGameState::Tick(float DeltaSeconds)
 		SyncReferenceState();
 		SyncFiresAndDestruction();
 		SyncObjectLooks();
+		SyncSurface();
 	}
+	if (!HasAuthority()) ApplySurface();
 	// Every machine: objects as scripts left them (cells loaded since get them within a second), shaders' colours.
 	if (GetWorld()->GetTimeSeconds() >= NextObjectLookApply)
 	{
@@ -949,6 +996,7 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, PlayingSounds);
 	DOREPLIFETIME(ACEGameState, LooseBodies);
 	DOREPLIFETIME(ACEGameState, ObjectLooks);
+	DOREPLIFETIME(ACEGameState, Surface);
 	DOREPLIFETIME(ACEGameState, ScriptMusic);
 	DOREPLIFETIME(ACEGameState, OnAir);
 	DOREPLIFETIME(ACEGameState, Destructions);

@@ -656,6 +656,12 @@ void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
 	}
 	WeatherSoundHandles.Reset();
 	SetWind(FVector2D(1, 0), 0.f, FVector::ZeroVector); // still air indoors
+	// What lies is kept for the next exterior (back outside after a building, the snow's still there).
+	if (UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr; Subsystem && bSurfaceRestored)
+	{
+		Subsystem->SurfaceState = GetSurfaceState();
+		Subsystem->bHasSurfaceState = true;
+	}
 	SurfaceWet = SurfaceSnow = SurfaceSand = 0.f;
 	Drifts.Reset();
 	if (UMaterialParameterCollectionInstance* Instance = WeatherCollection ? GetWorld()->GetParameterCollectionInstance(WeatherCollection) : nullptr)
@@ -1921,41 +1927,81 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 	}
 }
 
+FCESurfaceState ACEExteriorActor::GetSurfaceState() const
+{
+	FCESurfaceState S;
+	S.Wet = SurfaceWet;
+	S.Snow = SurfaceSnow;
+	S.Sand = SurfaceSand;
+	S.Drift = SnowDrift;
+	S.DriftStrength = SnowDriftStrength;
+	return S;
+}
+
+void ACEExteriorActor::SetSurfaceState(const FCESurfaceState& State)
+{
+	SurfaceWet = FMath::Clamp(State.Wet, 0.f, 1.f);
+	SurfaceSnow = FMath::Clamp(State.Snow, 0.f, 1.f);
+	SurfaceSand = FMath::Clamp(State.Sand, 0.f, 1.f);
+	if (!State.Drift.IsNearlyZero()) SnowDrift = State.Drift.GetSafeNormal();
+	SnowDriftStrength = State.DriftStrength;
+}
+
 void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, float Sand, const FLinearColor& OcclusionInfo, bool bOcclusion, const FVector& Camera)
 {
 	// Our model (the game keeps no wetness state we know of): soak while it rains, dry after; snow builds while it
 	// snows and melts after (rain melts it faster).
 	const float Dt = GetWorld()->GetDeltaSeconds();
 	SnowfallNow = CVarSurfaceWeather.GetValueOnGameThread() ? Snow : 0.f;
-	// Winter: the snow lies everywhere, all the time.
-	if (WorldWeather == ECEWorldWeather::Winter) SurfaceSnow = 1.f;
-	SurfaceWet = FMath::Clamp(SurfaceWet + (Rain > 0.f ? Rain * Dt / FMath::Max(1.f, CVarWetSeconds.GetValueOnGameThread())
-		: -Dt / FMath::Max(1.f, CVarDrySeconds.GetValueOnGameThread())), 0.f, 1.f);
-	SurfaceSnow = FMath::Clamp(SurfaceSnow + (Snow > 0.f ? Snow * Dt / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread())
-		: -Dt * (1.f + 3.f * Rain) / FMath::Max(1.f, CVarMeltSeconds.GetValueOnGameThread())), 0.f, 1.f);
-	if (WorldWeather == ECEWorldWeather::Winter) SurfaceSnow = 1.f;
-	// Sand: blown in as fast as snow settles, blown off (or washed off) as slowly as snow melts; a sand storm's lies all
-	// the time.
-	SurfaceSand = FMath::Clamp(SurfaceSand + (Sand > 0.f ? Sand * Dt / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread())
-		: -Dt * (1.f + 3.f * Rain) / FMath::Max(1.f, CVarMeltSeconds.GetValueOnGameThread())), 0.f, 1.f);
-	// The settings' own cover lies alone: winter's snow buries any sand, a sand storm scours the snow away.
-	if (WorldWeather == ECEWorldWeather::Sand) { SurfaceSand = 1.f; SurfaceSnow = 0.f; }
-	if (WorldWeather == ECEWorldWeather::Winter) SurfaceSand = 0.f;
-	// The lying snow keeps the wind it fell in: while it snows, the drift turns toward the wind now (new snow over the
-	// old), as fast as the cover builds; it stays as it was once the snow stops. Forced cover takes the wind now.
-	const float WetOverride = CVarWetOverride.GetValueOnGameThread(), SnowOverride = CVarSnowOverride.GetValueOnGameThread();
-	const float Strength = FMath::Clamp(WindNowStrength, 0.f, 1.f);
-	if (SnowOverride >= 0.f)
+	if (!bSurfaceRestored)
 	{
-		SnowDrift = WindNow;
-		SnowDriftStrength = Strength;
+		bSurfaceRestored = true;
+		const UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		if (Subsystem && Subsystem->bHasSurfaceState) SetSurfaceState(Subsystem->SurfaceState);
 	}
-	else if (Snow > 0.f || Sand > 0.f)
+	const float WetOverride = CVarWetOverride.GetValueOnGameThread(), SnowOverride = CVarSnowOverride.GetValueOnGameThread();
+	if (bFollowHostSurface)
 	{
-		const float Rate = FMath::Clamp(FMath::Max(Snow, Sand) * Dt * 3.f / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread()), 0.f, 1.f);
-		SnowDrift = FMath::Lerp(SnowDrift, WindNow, Rate).GetSafeNormal();
-		if (SnowDrift.IsNearlyZero()) SnowDrift = WindNow;
-		SnowDriftStrength = FMath::Lerp(SnowDriftStrength, Strength, Rate);
+		// A client: the host's cover, eased to (late joiners get it within a few seconds; nothing here of its own).
+		const float A = FMath::Clamp(Dt * 1.5f, 0.f, 1.f);
+		SurfaceWet = FMath::Lerp(SurfaceWet, HostSurface.Wet, A);
+		SurfaceSnow = FMath::Lerp(SurfaceSnow, HostSurface.Snow, A);
+		SurfaceSand = FMath::Lerp(SurfaceSand, HostSurface.Sand, A);
+		SnowDrift = FMath::Lerp(SnowDrift, HostSurface.Drift, A).GetSafeNormal();
+		if (SnowDrift.IsNearlyZero()) SnowDrift = HostSurface.Drift;
+		SnowDriftStrength = FMath::Lerp(SnowDriftStrength, HostSurface.DriftStrength, A);
+	}
+	else
+	{
+		// Winter: the snow lies everywhere, all the time.
+		if (WorldWeather == ECEWorldWeather::Winter) SurfaceSnow = 1.f;
+		SurfaceWet = FMath::Clamp(SurfaceWet + (Rain > 0.f ? Rain * Dt / FMath::Max(1.f, CVarWetSeconds.GetValueOnGameThread())
+			: -Dt / FMath::Max(1.f, CVarDrySeconds.GetValueOnGameThread())), 0.f, 1.f);
+		SurfaceSnow = FMath::Clamp(SurfaceSnow + (Snow > 0.f ? Snow * Dt / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread())
+			: -Dt * (1.f + 3.f * Rain) / FMath::Max(1.f, CVarMeltSeconds.GetValueOnGameThread())), 0.f, 1.f);
+		if (WorldWeather == ECEWorldWeather::Winter) SurfaceSnow = 1.f;
+		// Sand: blown in as fast as snow settles, blown off (or washed off) as slowly as snow melts; a sand storm's lies all
+		// the time.
+		SurfaceSand = FMath::Clamp(SurfaceSand + (Sand > 0.f ? Sand * Dt / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread())
+			: -Dt * (1.f + 3.f * Rain) / FMath::Max(1.f, CVarMeltSeconds.GetValueOnGameThread())), 0.f, 1.f);
+		// The settings' own cover lies alone: winter's snow buries any sand, a sand storm scours the snow away.
+		if (WorldWeather == ECEWorldWeather::Sand) { SurfaceSand = 1.f; SurfaceSnow = 0.f; }
+		if (WorldWeather == ECEWorldWeather::Winter) SurfaceSand = 0.f;
+		// The lying snow keeps the wind it fell in: while it snows, the drift turns toward the wind now (new snow over the
+		// old), as fast as the cover builds; it stays as it was once the snow stops. Forced cover takes the wind now.
+		const float Strength = FMath::Clamp(WindNowStrength, 0.f, 1.f);
+		if (SnowOverride >= 0.f)
+		{
+			SnowDrift = WindNow;
+			SnowDriftStrength = Strength;
+		}
+		else if (Snow > 0.f || Sand > 0.f)
+		{
+			const float Rate = FMath::Clamp(FMath::Max(Snow, Sand) * Dt * 3.f / FMath::Max(1.f, CVarSnowSeconds.GetValueOnGameThread()), 0.f, 1.f);
+			SnowDrift = FMath::Lerp(SnowDrift, WindNow, Rate).GetSafeNormal();
+			if (SnowDrift.IsNearlyZero()) SnowDrift = WindNow;
+			SnowDriftStrength = FMath::Lerp(SnowDriftStrength, Strength, Rate);
+		}
 	}
 	if (!WeatherCollection)
 	{

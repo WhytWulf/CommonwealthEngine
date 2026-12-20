@@ -131,6 +131,26 @@ struct FCENetFire
 };
 
 /** A placed object as scripts left it: moved or scaled, a material swap, an effect shader (late joiners too). */
+/** Weather lying outdoors on the host (FCESurfaceState): wet, snow, sand, and the wind the snow lies in. */
+USTRUCT()
+struct FCENetSurface
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	bool bValid = false;
+	UPROPERTY()
+	float Wet = 0.f;
+	UPROPERTY()
+	float Snow = 0.f;
+	UPROPERTY()
+	float Sand = 0.f;
+	UPROPERTY()
+	FVector2f Drift = FVector2f(1, 0);
+	UPROPERTY()
+	float DriftStrength = 0.f;
+};
+
 USTRUCT()
 struct FCENetObjectLook
 {
@@ -687,7 +707,16 @@ private:
 	TArray<TObjectPtr<class UMaterialInstanceDynamic>> ObjectShaderOverlays;
 	void TickObjectShaders();
 	double NextObjectLookApply = 0.0;
+	/** The host's surface cover (snow, sand, wet): clients' exteriors follow it rather than building their own. */
+	UPROPERTY(Replicated)
+	FCENetSurface Surface;
+	void SyncSurface();
+	void ApplySurface();
+	TWeakObjectPtr<class ACEExteriorActor> SurfaceExterior;
+	double NextExteriorSearch = 0.0;
+	class ACEExteriorActor* FindExterior();
 public:
+	const FCENetSurface& GetSurface() const { return Surface; }
 	const TArray<FCENetObjectLook>& GetObjectLooks() const { return ObjectLooks; }
 private:
 	UPROPERTY(ReplicatedUsing = OnRep_LooseBodies)
