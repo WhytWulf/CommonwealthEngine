@@ -154,7 +154,7 @@ void UCEScriptSubsystem::RegisterBakaPasNatives()
 	{
 		const FFormKey Frame = Arg(C, 0);
 		if (Frame.IsNull() || IsDisabled(Frame) || State->RefForms.FindOrAdd(FName(TEXT("PowerArmor"))).FindKey(Frame)) { C.Result = SV::MakeBool(false); return; }
-		const FFormKey Made = CreateReference(Token, PlayerReference());
+		const FFormKey Made = CreateReference(Token, ActingPlayer());
 		if (Made.IsNull()) { C.Result = SV::MakeBool(false); return; }
 		State->PluginValues.Add(FrameKeyOf(Made), Frame.ToString());
 		const FString Name = TokenName(Frame);
@@ -165,7 +165,7 @@ void UCEScriptSubsystem::RegisterBakaPasNatives()
 		}
 		SetEnabled(Frame, false);
 		// Into the player's pack as itself (AddItem of a reference: its script hears where it went).
-		if (const TSharedPtr<FScriptInstance> Player = VM->InstanceAs(GetObject(PlayerReference()), TEXT("ObjectReference")))
+		if (const TSharedPtr<FScriptInstance> Player = VM->InstanceAs(GetObject(ActingPlayer()), TEXT("ObjectReference")))
 		{
 			VM->Call(Player, TEXT("AddItem"), { FormValue(Made, TEXT("Form")), SV::MakeInt(1), SV::MakeBool(true) });
 		}
@@ -181,7 +181,7 @@ void UCEScriptSubsystem::RegisterBakaPasNatives()
 		const FFormKey Frame = Saved ? KeyFromText(*Saved) : FFormKey();
 		if (Frame.IsNull()) { C.Result = SV::MakeBool(false); return; }
 		FPlacement At;
-		if (LocateReference(PlayerReference(), At))
+		if (LocateReference(ActingPlayer(), At))
 		{
 			const float Yaw = At.Rotation.Z;
 			At.Position += FVector3f(FMath::Sin(Yaw), FMath::Cos(Yaw), 0.f) * 150.f;

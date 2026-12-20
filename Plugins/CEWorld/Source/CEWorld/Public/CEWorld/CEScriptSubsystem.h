@@ -1015,8 +1015,26 @@ public:
 	TArray<uint8> SaveState(FString* OutSummary = nullptr);
 	/** Replaces the scripts' state with a saved one; before any cell loads (the start-game quests don't run again). */
 	bool LoadState(const TArray<uint8>& Bytes, FString& OutError);
-	/** The player's reference (PlayerRef). */
+	/** The player's reference (PlayerRef): the host's character. */
 	static FFormKey PlayerReference();
+	/**
+	 * Players in scripts (multiplayer): the host is PlayerRef; each other player has a reference of its own
+	 * ("<player>", their id). Scripts a player sets going (activating, entering a trigger, talking, a timer they started)
+	 * run for that player: Game.GetPlayer() and PlayerRef mean them there (the VM's acting context = their id).
+	 */
+	static FFormKey PlayerReferenceFor(uint32 PlayerId);
+	static bool IsPlayerReference(const FFormKey& Reference);
+	/** The id a player reference stands for (0: the host, or not a player). */
+	static uint32 PlayerIdOf(const FFormKey& Reference);
+	/** The player the running script acts for (PlayerRef outside scripts, or scripts the host's world set going). */
+	FFormKey ActingPlayer() const;
+	/** While alive, scripts started outside scripts run for this player (an event the game sends on their behalf). */
+	struct CEWORLD_API FScopedActingPlayer
+	{
+		UCEScriptSubsystem* Scripts; uint64 Was = 0;
+		FScopedActingPlayer(UCEScriptSubsystem* InScripts, const FFormKey& Player);
+		~FScopedActingPlayer();
+	};
 	/** A radio's state as scripts left it (SetRadioOn, MakeRadioReceiver), else bDefault (its RADR starts active). */
 	bool IsRadioOn(const FFormKey& Reference, bool bDefault) const;
 	/** A radio's frequency as scripts set it (SetRadioFrequency), else Default. */

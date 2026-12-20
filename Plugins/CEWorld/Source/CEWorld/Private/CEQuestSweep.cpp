@@ -213,7 +213,7 @@ FString UCEScriptSubsystem::SurveyConditions(const FString& Path, const FFormKey
 	TArray<FRow> Rows;
 	// The dialogue's target is the player (run on 1); the rest run on the subject.
 	const FFormKey SavedTarget = ConditionTarget;
-	ConditionTarget = PlayerReference();
+	ConditionTarget = ActingPlayer();
 	for (TPair<int32, FFunction>& P : Functions)
 	{
 		FRow Row{ P.Key, P.Value.Uses, 0, 0, FString() };

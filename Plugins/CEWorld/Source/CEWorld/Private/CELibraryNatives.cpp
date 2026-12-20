@@ -858,7 +858,7 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 	{
 		C.Result = SV::MakeBool(WriteIniValues(SavedIniPath(Str(C, 0)), Str(C, 1), { Str(C, 2) }, { Str(C, 3) }));
 	});
-	V.RegisterNative(GoE, TEXT("GetPlayerSprinting"), [this](FNativeCall& C) { C.Result = SV::MakeBool(ActorQuery && ActorQuery(PlayerReference(), TEXT("Sprinting"), FFormKey())); });
+	V.RegisterNative(GoE, TEXT("GetPlayerSprinting"), [this](FNativeCall& C) { C.Result = SV::MakeBool(ActorQuery && ActorQuery(ActingPlayer(), TEXT("Sprinting"), FFormKey())); });
 	V.RegisterNative(GoE, TEXT("IsJumping"), [this](FNativeCall& C) { C.Result = SV::MakeBool(ActorQuery && ActorQuery(ArgForm(C, 0), TEXT("Jumping"), FFormKey())); });
 	V.RegisterNative(GoE, TEXT("GetPlayerThirdPersonModelShown"), [this](FNativeCall& C) { C.Result = SV::MakeBool(!(IsFirstPerson && IsFirstPerson())); });
 	// Conditions a form holds (an idle's, a perk's, a magic effect's...) run on references: Action is the subject,
@@ -1022,7 +1022,7 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 				{
 					const FFormKey Who = FormOf(Item.Object);
 					if (Who.IsNull() || GetPerks(Who).Contains(Perk) == bAdd) continue;
-					if (Who == PlayerReference() && ChangePlayerPerk) ChangePlayerPerk(Perk, bAdd);
+					if (IsPlayerReference(Who) && ChangePlayerPerk) ChangePlayerPerk(Perk, bAdd);
 					else if (bAdd) State->Perks.FindOrAdd(Who).Add(Perk);
 					else State->Perks.FindOrAdd(Who).Remove(Perk);
 					++Changed;

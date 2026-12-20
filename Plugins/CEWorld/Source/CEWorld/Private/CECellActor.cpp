@@ -4230,9 +4230,10 @@ namespace
 	{
 		const APawn* Pawn = Cast<APawn>(Other);
 		if (!Pawn) return FFormKey();
-		if (Pawn->IsPlayerControlled()) return UCEScriptSubsystem::PlayerReference();
+		// (A player's is theirs: PlayerRef for the host.)
 		const UCEScriptSubsystem* Scripts = Pawn->GetWorld() ? Pawn->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
-		return Scripts && Scripts->ReferenceOfActor ? Scripts->ReferenceOfActor(Pawn) : FFormKey();
+		const FFormKey Ref = Scripts && Scripts->ReferenceOfActor ? Scripts->ReferenceOfActor(Pawn) : FFormKey();
+		return Ref.IsNull() && Pawn->IsPlayerControlled() ? UCEScriptSubsystem::PlayerReference() : Ref;
 	}
 }
 

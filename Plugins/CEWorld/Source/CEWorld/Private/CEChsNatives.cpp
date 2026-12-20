@@ -140,12 +140,12 @@ void UCEScriptSubsystem::RegisterChsNatives()
 		const TSharedPtr<const FCEGameData> Data = GameData();
 		return Data ? int32(Data->GetLoadOrder().ToRuntimeId(F)) : 0;
 	};
-	auto Caps = [this]() { return CountCharacterItem ? CountCharacterItem(PlayerReference(), FFormKey(FName(TEXT("Fallout4.esm")), 0x00000F)) : 0; };
+	auto Caps = [this]() { return CountCharacterItem ? CountCharacterItem(ActingPlayer(), FFormKey(FName(TEXT("Fallout4.esm")), 0x00000F)) : 0; };
 	auto Sound = [this, Form](int32 Index)
 	{
 		if (!PlaySound || Index < 0 || Index >= int32(UE_ARRAY_COUNT(Sounds))) return;
 		const FFormKey Descriptor = Form(Tag("SNDR"), Sounds[Index]);
-		if (!Descriptor.IsNull()) PlaySound(Descriptor, PlayerReference(), nullptr);
+		if (!Descriptor.IsNull()) PlaySound(Descriptor, ActingPlayer(), nullptr);
 	};
 	// Today's deal (0..5; 99 the credit card buyback while the player has a card to sell; 98 once sold) and the daily
 	// banner rewards, rolled again each game day.
@@ -157,7 +157,7 @@ void UCEScriptSubsystem::RegisterChsNatives()
 		SetGlobal(TEXT("CHS_global_canBannerReward01"), 1.f);
 		SetGlobal(TEXT("CHS_global_canBannerReward02"), 1.f);
 		const FFormKey Card = Form(Tag("MISC"), TEXT("ChargeCard"));
-		const bool bCard = !Card.IsNull() && CountCharacterItem && CountCharacterItem(PlayerReference(), Card) > 0;
+		const bool bCard = !Card.IsNull() && CountCharacterItem && CountCharacterItem(ActingPlayer(), Card) > 0;
 		const int32 Promo = bCard && Global(TEXT("CHS_global_promoAlreadySaleCard")) < 0.5f ? 99 : FMath::RandRange(0, 5);
 		SetGlobal(TEXT("CHS_global_promoType"), float(Promo));
 		UE_LOG(LogCEWorld, Log, TEXT("Home shopping: day %lld's deal is %d"), Day, Promo);
@@ -343,8 +343,8 @@ void UCEScriptSubsystem::RegisterChsNatives()
 		for (int32 i = 0; i < NumCategories; ++i) SetGlobal(CountGlobals[i], float(Counts[i]));
 		SetGlobal(TEXT("CHS_global_activeShopCount_minishops"), float(S->MiniFactions.Num()));
 		const TSharedPtr<const FCEGameData> Data = GameData();
-		const FString* Given = State->FormNames.Find(PlayerReference());
-		const FString Name = Given ? *Given : Data ? Data->GetDisplayName(ReferenceBase(PlayerReference())) : FString();
+		const FString* Given = State->FormNames.Find(ActingPlayer());
+		const FString Name = Given ? *Given : Data ? Data->GetDisplayName(ReferenceBase(ActingPlayer())) : FString();
 		// Language, first page, the member card (name, caps traded), today's deal, the new shops.
 		const int32 Traded = FMath::RoundToInt(Global(TEXT("CHS_global_allBuyCaps")) + Global(TEXT("CHS_global_allSellCaps")));
 		Invoke(TEXT("root1.swfVariableInit"), { SV::MakeString(TEXT("en")), SV::MakeInt(0), SV::MakeString(Name), SV::MakeInt(Traded),
@@ -555,7 +555,7 @@ void UCEScriptSubsystem::RegisterChsNatives()
 	V.RegisterNative(Chs, TEXT("requestSellCreditCard"), [this, Form, Promo, Invoke](FNativeCall&)
 	{
 		const FFormKey Card = Form(Tag("MISC"), TEXT("ChargeCard"));
-		const bool bCard = !Card.IsNull() && CountCharacterItem && CountCharacterItem(PlayerReference(), Card) > 0;
+		const bool bCard = !Card.IsNull() && CountCharacterItem && CountCharacterItem(ActingPlayer(), Card) > 0;
 		if (bCard && Promo() == 99) Invoke(TEXT("root1.showSellCardConfirmBox"));
 		else Invoke(TEXT("root1.notice_noCreditCard"));
 	});

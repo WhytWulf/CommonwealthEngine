@@ -109,15 +109,15 @@ namespace
 
 FFormKey ACECharacter::GetScriptReference() const
 {
-	return IsNpc() ? GetActorReference() : UCEScriptSubsystem::PlayerReference();
+	if (IsNpc()) return GetActorReference();
+	// A player: theirs (the host's is PlayerRef), kept for when it has no controller for a moment.
+	if (const ACEPlayerController* PC = Cast<ACEPlayerController>(GetController())) ScriptPlayerKey = UCEScriptSubsystem::PlayerReferenceFor(PC->ScriptPlayerId);
+	return ScriptPlayerKey.IsNull() ? UCEScriptSubsystem::PlayerReference() : ScriptPlayerKey;
 }
 
 FFormKey ACECharacter::ScriptLookReference() const
 {
-	// Scripts have one player (PlayerRef): what they set on it is the host's own character's. Other players aren't
-	// given it (they'd all wear the host's face expression, heels and weapon edits) until scripts tell players apart.
-	if (IsNpc()) return GetActorReference();
-	return IsLocallyControlled() ? UCEScriptSubsystem::PlayerReference() : FFormKey();
+	return GetScriptReference();
 }
 
 static TAutoConsoleVariable<bool> CVarRagdolls(TEXT("ce.Ragdolls"), true, TEXT("The dead go limp in their skeleton's ragdoll (off: the old fall-over placeholder)."));

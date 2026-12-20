@@ -140,5 +140,5 @@ TArray<FFormKey> UCEScriptSubsystem::GetListContents(const FFormKey& List) const
 
 bool UCEScriptSubsystem::PlayerConditionsHold(TConstArrayView<FCondition> Conditions)
 {
-	return Conditions.IsEmpty() || ScriptConditions(Conditions, PlayerReference(), FFormKey(), true);
+	return Conditions.IsEmpty() || ScriptConditions(Conditions, ActingPlayer(), FFormKey(), true);
 }

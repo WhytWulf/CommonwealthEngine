@@ -126,7 +126,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	// "Use aliases": a reference parameter is an alias id.
 	const FFormKey Param1 = (C.Flags & 0x2) ? AliasRef(int32(C.Param1)) : C.Param1Form;
 	auto B = [](bool b) { return b ? 1.f : 0.f; };
-	const FFormKey Base = Subject == PlayerReference() ? FFormKey(FName(TEXT("Fallout4.esm")), 0x7) : RefInfo(*this, *State, Subject).Base;
+	const FFormKey Base = IsPlayerReference(Subject) ? FFormKey(FName(TEXT("Fallout4.esm")), 0x7) : RefInfo(*this, *State, Subject).Base;
 	auto ReadBase = [&](FRecordData& R) { return ReadRecord(Base.IsNull() ? Subject : Base, R); };
 	// A character in the world answers for its own state (weapon out, what it wears, its health, how it moves...).
 	// (Only the functions the body answers: the lookup walks the world's characters.)
@@ -253,7 +253,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	case 77: return float(FMath::RandRange(0, 99));                                       // GetRandomPercent
 	case 80:                                                                              // GetLevel
 	{
-		if (Subject == PlayerReference() && GetPlayerLevel) return float(GetPlayerLevel());
+		if (IsPlayerReference(Subject) && GetPlayerLevel) return float(GetPlayerLevel());
 		FRecordData R;
 		int16 Level = 1;
 		if (ReadBase(R)) R.Read(Tag("ACBS"), 6, Level);
@@ -460,13 +460,13 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	{
 		// The player's last speech challenge (with this speaker, in this conversation): 1 passed, 0 not (none yet: 0).
 		const int32* R = SpeechChallengeResults.Find(Subject);
-		if (!R) R = SpeechChallengeResults.Find(PlayerReference());
+		if (!R) R = SpeechChallengeResults.Find(ActingPlayer());
 		return R ? float(*R) : 0.f;
 	}
 	case 543: return B(Quests && Quests->IsCompleted(C.Param1Form));                      // GetQuestCompleted
 	case 353:                                                                             // IsActor
 	{
-		if (Subject == PlayerReference()) return 1.f;
+		if (IsPlayerReference(Subject)) return 1.f;
 		const uint32 T = FormType(Base);
 		return B(T == Tag("NPC_") || T == Tag("LVLN") || State->Created.Contains(Subject) && FormType(State->Created[Subject]) == Tag("NPC_"));
 	}
@@ -479,7 +479,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 			{ 71, "LCTN" }, { 84, "ARTO" }, { 103, "PKIN" }, { 109, "CMPO" }, { 110, "OMOD" }, { 116, "TERM" } };
 		const char* const* Want = Types.Find(C.Param1);
 		if (!Want) return TOptional<float>();
-		const FFormKey Of = Subject == PlayerReference() ? Base : (Base.IsNull() ? Subject : Base);
+		const FFormKey Of = IsPlayerReference(Subject) ? Base : (Base.IsNull() ? Subject : Base);
 		const char* W = *Want; return B(FormType(Of) == (uint32(uint8(W[0])) | (uint32(uint8(W[1])) << 8) | (uint32(uint8(W[2])) << 16) | (uint32(uint8(W[3])) << 24)));
 	}
 	case 444:                                                                             // GetInCurrentLocFormList(form list of locations)
@@ -545,7 +545,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	case 133:                                                                             // SameFactionAsPC: any faction both are in
 	{
 		const TMap<FFormKey, int32>* Mine = State->FactionRanks.Find(Subject);
-		const TMap<FFormKey, int32>* Players = State->FactionRanks.Find(PlayerReference());
+		const TMap<FFormKey, int32>* Players = State->FactionRanks.Find(ActingPlayer());
 		if (!Mine || !Players) return 0.f;
 		for (const TPair<FFormKey, int32>& F : *Mine) if (F.Value >= 0 && Players->Contains(F.Key) && (*Players)[F.Key] >= 0) return 1.f;
 		return 0.f;
@@ -863,7 +863,7 @@ TOptional<FFormKey> UCEScriptSubsystem::FindAliasFill(const FFormKey& Quest, con
 			{
 				// Closest first.
 				FPlacement Player;
-				if (LocateReference(PlayerReference(), Player))
+				if (LocateReference(ActingPlayer(), Player))
 				{
 					TMap<FFormKey, float> Distance;
 					for (const FFormKey& Ref : Candidates)
@@ -887,7 +887,7 @@ TArray<FFormKey> UCEScriptSubsystem::LoadedAliasCandidates(const FQuestRecord::F
 	TArray<FFormKey> Out;
 	const bool bActorsOnly = (Alias.Flags & 0x40000) != 0;
 	FPlacement Player;
-	const bool bPlayer = LocateReference(PlayerReference(), Player);
+	const bool bPlayer = LocateReference(ActingPlayer(), Player);
 	// The characters in the world (spawned by scripts or placeatme too, which no cell lists).
 	if (FindActorsNear && bPlayer) Out = FindActorsNear(Player.Position, 1.0e9f, (Alias.Flags & 0x10) != 0);
 	if (!bActorsOnly)

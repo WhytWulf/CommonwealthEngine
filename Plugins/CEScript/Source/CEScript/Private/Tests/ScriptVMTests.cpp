@@ -307,6 +307,71 @@ bool FCEScriptLatentTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScriptActingContextTest, "CommonwealthEngine.Script.VM.ActingPlayer", ScriptTests::Flags)
+bool FCEScriptActingContextTest::RunTest(const FString&)
+{
+	// Multiplayer: a script another player sets going runs for them. Its PlayerRef reads as that player (so
+	// "akActivator == PlayerRef" holds for them), and a timer it starts goes off for them too.
+	FTestVM T;
+	AddScriptObject(T);
+	T.VM.RegisterCoreNatives();
+	// Scriptname Greeter extends ScriptObject: ScriptObject Player; Int Hits; ScriptObject Last, Later.
+	// Event OnActivate(ScriptObject akWho): if akWho == Player; Hits += 1; endif; Last = Player; StartTimer(1.0, 1)
+	// Event OnTimer(int id): Later = Player
+	FPexBuilder B;
+	FPexObject& O = B.Object(TEXT("Greeter"), TEXT("ScriptObject"));
+	B.Variable(O, TEXT("Player"), TEXT("ScriptObject"));
+	B.Variable(O, TEXT("Hits"), TEXT("Int"));
+	B.Variable(O, TEXT("Last"), TEXT("ScriptObject"));
+	B.Variable(O, TEXT("Later"), TEXT("ScriptObject"));
+	FPexState& S = B.State(O, TEXT(""));
+	FPexFunction& On = B.Function(S, TEXT("OnActivate"));
+	B.Param(On, TEXT("akWho"), TEXT("ScriptObject"));
+	B.Local(On, TEXT("c"), TEXT("Bool"));
+	B.Op(On, EOp::CmpEq, { B.Id(TEXT("c")), B.Id(TEXT("akWho")), B.Id(TEXT("Player")) }); // 0
+	B.Op(On, EOp::JmpF, { B.Id(TEXT("c")), B.I(2) });                                    // 1 -> 3
+	B.Op(On, EOp::IAdd, { B.Id(TEXT("Hits")), B.Id(TEXT("Hits")), B.I(1) });             // 2
+	B.Op(On, EOp::Assign, { B.Id(TEXT("Last")), B.Id(TEXT("Player")) });                // 3
+	B.Op(On, EOp::CallMethod, { B.Id(TEXT("StartTimer")), B.Id(TEXT("self")), B.Id(TEXT("::nonevar")) }, { B.F(1.f), B.I(1) });
+	FPexFunction& OnTimer = B.Function(S, TEXT("OnTimer"));
+	B.Param(OnTimer, TEXT("aiTimerID"), TEXT("Int"));
+	B.Op(OnTimer, EOp::Assign, { B.Id(TEXT("Later")), B.Id(TEXT("Player")) });
+	T.Add(B);
+
+	TSharedRef<FScriptGameObject> Host = MakeShared<FScriptGameObject>(), Friend = MakeShared<FScriptGameObject>(), Door = MakeShared<FScriptGameObject>();
+	Host->HostId = 1; Friend->HostId = 2; Door->HostId = 3;
+	Host->NativeClass = Friend->NativeClass = Door->NativeClass = TEXT("ScriptObject");
+	// The friend is context 7; the host's object is what PlayerRef is.
+	T.VM.SetContextAlias([Host]() -> TSharedPtr<FScriptGameObject> { return Host; },
+		[Friend](uint64 Context) -> TSharedPtr<FScriptGameObject> { return Context == 7 ? Friend.ToSharedPtr() : nullptr; },
+		[](const FScriptGameObject& Object) -> uint64 { return Object.HostId == 2 ? 7 : 0; });
+	TSharedPtr<FScriptInstance> I = T.VM.Attach(Door, TEXT("Greeter"));
+	if (!TestNotNull(TEXT("attached"), I.Get())) return false;
+	T.VM.RunUntilIdle();
+	const FScriptValue HostValue = FScriptValue::MakeObject(T.VM.InstanceAs(Host, TEXT("ScriptObject")));
+	const FScriptValue FriendValue = FScriptValue::MakeObject(T.VM.InstanceAs(Friend, TEXT("ScriptObject")));
+	I->Variables[I->Class->VariableIndex.FindChecked(TEXT("Player"))] = HostValue;
+	auto OwnerOf = [&](const TCHAR* Var) { const FScriptValue& V = I->Variables[I->Class->VariableIndex.FindChecked(Var)]; return V.Object ? V.Object->Owner.Pin() : nullptr; };
+	const int32 Hits = I->Class->VariableIndex.FindChecked(TEXT("Hits"));
+
+	T.VM.Call(I, TEXT("OnActivate"), { HostValue });
+	T.VM.RunUntilIdle();
+	TestEqual(TEXT("the host activating: they are the player"), I->Variables[Hits].AsInt(), 1);
+	TestTrue(TEXT("PlayerRef is the host's for the host"), OwnerOf(TEXT("Last")) == Host.ToSharedPtr());
+	TestTrue(TEXT("the host's timer: the host"), OwnerOf(TEXT("Later")) == Host.ToSharedPtr());
+
+	T.VM.Call(I, TEXT("OnActivate"), { FriendValue });
+	T.VM.RunUntilIdle();
+	TestEqual(TEXT("the friend activating: they are the player too"), I->Variables[Hits].AsInt(), 2);
+	TestTrue(TEXT("PlayerRef is the friend's for the friend"), OwnerOf(TEXT("Last")) == Friend.ToSharedPtr());
+	TestTrue(TEXT("the friend's timer: the friend"), OwnerOf(TEXT("Later")) == Friend.ToSharedPtr());
+	TestTrue(TEXT("stored variables keep the host's PlayerRef"), I->Variables[I->Class->VariableIndex.FindChecked(TEXT("Player"))].Object->Owner.Pin() == Host.ToSharedPtr());
+	TestEqual(TEXT("outside scripts: the default context"), T.VM.CurrentContext(), uint64(0));
+	TestFalse(TEXT("no errors"), T.HasError());
+	if (T.HasError()) for (const FString& L : T.Log) AddInfo(L);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEScriptInitFirstTest, "CommonwealthEngine.Script.VM.CallsWaitForOnInit", ScriptTests::Flags)
 bool FCEScriptInitFirstTest::RunTest(const FString&)
 {

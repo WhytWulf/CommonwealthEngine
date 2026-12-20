@@ -18,13 +18,13 @@ namespace CEScript
 			{
 				const int32 Id = C.Args.Num() > 1 ? C.Args[1].AsInt() : 0;
 				VM.Timers.RemoveAll([&](const FScriptVM::FTimer& T) { return T.Instance == C.Self && T.Id == Id && !T.bGameTime; });
-				VM.Timers.Add({ C.Self, Id, VM.Now + FMath::Max(0.f, C.Args[0].AsFloat()), false });
+				VM.Timers.Add({ C.Self, Id, VM.Now + FMath::Max(0.f, C.Args[0].AsFloat()), false, VM.CurrentContext() });
 			});
 			VM.RegisterNative(SO, TEXT("StartTimerGameTime"), [&VM](FNativeCall& C)
 			{
 				const int32 Id = C.Args.Num() > 1 ? C.Args[1].AsInt() : 0;
 				VM.Timers.RemoveAll([&](const FScriptVM::FTimer& T) { return T.Instance == C.Self && T.Id == Id && T.bGameTime; });
-				VM.Timers.Add({ C.Self, Id, VM.GameHours + FMath::Max(0.f, C.Args[0].AsFloat()), true });
+				VM.Timers.Add({ C.Self, Id, VM.GameHours + FMath::Max(0.f, C.Args[0].AsFloat()), true, VM.CurrentContext() });
 			});
 			auto Cancel = [&VM](bool bGameTime)
 			{

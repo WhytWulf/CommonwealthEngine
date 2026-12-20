@@ -685,6 +685,7 @@ public:
 	/** Whose script state (face expression, bone adjustments, heels, weapon edits, item mods) this character shows:
 	 *  its own for NPCs; PlayerRef's for the host's character only; none for other players. */
 	FFormKey ScriptLookReference() const;
+	mutable FFormKey ScriptPlayerKey;
 	/** The owning player's attack (the mouse button): fires or swings the equipped weapon, punches without one. */
 	UFUNCTION(Server, Reliable)
 	void ServerAttack();
@@ -1597,6 +1598,7 @@ public:
 	/** Scripts' mods on a kind of item: the script state on the host, the copy on clients. */
 	TArray<FFormKey> ScriptModsOf(const FFormKey& Item) const;
 	const TArray<FCEItemMods>& GetScriptItemMods() const { return ScriptItemMods; }
+	const TArray<uint8>& GetFaceExpressionValues() const { return FaceExpression; }
 private:
 	UFUNCTION()
 	void OnRep_Inventory() { ++InventoryRevision; }

@@ -53,11 +53,11 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	auto BaseOf = [this](const FFormKey& Reference) -> FFormKey
 	{
 		if (const FFormKey* Created = State->Created.Find(Reference)) return *Created;
-		if (Reference == PlayerReference()) return FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
+		if (IsPlayerReference(Reference)) return FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
 		FRecordData R;
 		return ReadRecord(Reference, R) ? R.GetFormKey(Tag("NAME")) : FFormKey();
 	};
-	auto IsCharacter = [this](const FFormKey& Reference) { return Reference == PlayerReference() || FormType(Reference) == Tag("ACHR"); };
+	auto IsCharacter = [this](const FFormKey& Reference) { return IsPlayerReference(Reference) || FormType(Reference) == Tag("ACHR"); };
 	V.RegisterNative(Ref, TEXT("GetBaseObject"), [this, Self, BaseOf](FNativeCall& C) { C.Result = FormValue(BaseOf(Self(C)), TEXT("Form")); });
 	for (const TCHAR* Name : { TEXT("GetActorBase"), TEXT("GetLeveledActorBase") })
 	{
@@ -192,7 +192,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	// counts one of its base item.
 	auto IsLooseReference = [this](const FFormKey& Key)
 	{
-		if (Key.IsNull() || Key == PlayerReference()) return false;
+		if (Key.IsNull() || IsPlayerReference(Key)) return false;
 		if (const FFormKey* Base = State->Created.Find(Key))
 		{
 			const uint32 T = FormType(*Base);
@@ -263,7 +263,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 			return;
 		}
 		const int32 N = Change(Self(C), Item, FMath::Max(1, Int(C, 1, 1)));
-		if (N > 0 && Self(C) == PlayerReference() && !Bool(C, 2, false) && ShowNotification)
+		if (N > 0 && IsPlayerReference(Self(C)) && !Bool(C, 2, false) && ShowNotification)
 		{
 			const TSharedPtr<const FCEGameData> Data = GameData();
 			const FString Name = Data ? Data->GetDisplayName(Item) : FString();
@@ -399,7 +399,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	auto ChangePerk = [this](const FFormKey& Who, const FFormKey& Perk, bool bAdd)
 	{
 		if (Perk.IsNull()) return;
-		if (Who == PlayerReference() && ChangePlayerPerk) { ChangePlayerPerk(Perk, bAdd); return; }
+		if (IsPlayerReference(Who) && ChangePlayerPerk) { ChangePlayerPerk(Perk, bAdd); return; }
 		GetPerks(Who); // (fills it from the base first)
 		if (bAdd) State->Perks.FindOrAdd(Who).Add(Perk); else State->Perks.FindOrAdd(Who).Remove(Perk);
 	};
@@ -422,7 +422,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 			// The game kills the character (which reports back through SetActorDead); with none loaded, just the state.
 			if (OnKillActor) OnKillActor(Me, Killer);
 			// (The player is never marked dead in the script state: a dead player gets up again.)
-			if (Me != PlayerReference() && !State->Dead.Contains(Me)) SetActorDead(Me, true, Killer);
+			if (!IsPlayerReference(Me) && !State->Dead.Contains(Me)) SetActorDead(Me, true, Killer);
 		});
 	}
 	V.RegisterNative(Actor, TEXT("Resurrect"), [this, Self](FNativeCall& C) { State->Dead.Remove(Self(C)); });
@@ -465,7 +465,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		int16 Level = 1;
 		// ACBS: flags (4), XP offset (2), level (2). (A placed reference reads its base's.) The player's is its character's.
 		const FFormKey Me = Self(C);
-		if (Me == PlayerReference() && GetPlayerLevel) { C.Result = SV::MakeInt(GetPlayerLevel()); return; }
+		if (IsPlayerReference(Me) && GetPlayerLevel) { C.Result = SV::MakeInt(GetPlayerLevel()); return; }
 		if (const int32 Loaded = GetActorLevel ? GetActorLevel(Me) : 0; Loaded > 0) { C.Result = SV::MakeInt(Loaded); return; }
 		FFormKey Base = State->Created.Contains(Me) ? State->Created[Me] : ReferenceBase(Me);
 		if (Base.IsNull()) Base = Me;
@@ -605,7 +605,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	// A radio transmitter: how far the player is from it (game units).
 	V.RegisterNative(Ref, TEXT("GetTransmitterDistance"), [this, Self, Where](FNativeCall& C)
 	{
-		C.Result = SV::MakeFloat(FVector3f::Dist(Where(Self(C)).Position, Where(PlayerReference()).Position));
+		C.Result = SV::MakeFloat(FVector3f::Dist(Where(Self(C)).Position, Where(ActingPlayer()).Position));
 	});
 	// (Favors, asking a companion to use something, aren't in the engine: nothing to allow or stop.)
 	V.RegisterNative(Ref, TEXT("SetNoFavorAllowed"), [](FNativeCall&) {});

@@ -88,7 +88,7 @@ float ACECharacter::ApplyPerks(uint8 EntryPoint, float Value, TConstArrayView<FF
 	if (IsNpc() && CombatSetup) Perks.Append(CombatSetup->Perks);
 	Perks.Append(GetEquipmentEffects().Perks);
 	if (Perks.IsEmpty()) return Value;
-	const FFormKey PerkOwner = IsNpc() ? GetScriptReference() : UCEScriptSubsystem::PlayerReference();
+	const FFormKey PerkOwner = GetScriptReference();
 	return Scripts->ApplyPerkEntryPoint(PerkOwner, Perks, EntryPoint, Value, Tabs,
 		[Self](const FCondition& C) { return Self.IsValid() ? Self->OwnConditionValue(C) : TOptional<float>(); }, TabValue);
 }
@@ -105,7 +105,7 @@ bool ACECharacter::PerkRequirementsMet(const FFormKey& Rank, FString* WhyNot) co
 	}
 	TWeakObjectPtr<const ACECharacter> Self(this);
 	// (Conditions this engine can't answer don't stand in the way: the chart asks for S.P.E.C.I.A.L., levels, perks.)
-	if (!Scripts->OwnerConditionsHold(Record->Conditions, UCEScriptSubsystem::PlayerReference(), true,
+	if (!Scripts->OwnerConditionsHold(Record->Conditions, GetScriptReference(), true,
 		[Self](const FCondition& C) { return Self.IsValid() ? Self->OwnConditionValue(C) : TOptional<float>(); }))
 	{
 		if (WhyNot) *WhyNot = TEXT("requirements not met");
@@ -154,7 +154,7 @@ bool ACECharacter::RaiseSpecial(int32 Index, FString& WhyNot)
 	const APlayerController* PC = Cast<APlayerController>(GetController());
 	if (Scripts && PC && PC->IsLocalController())
 	{
-		Scripts->SetActorBaseValue(UCEScriptSubsystem::PlayerReference(), FFormKey(TEXT("Fallout4.esm"), FirstSpecial + Index), Values[Index]);
+		Scripts->SetActorBaseValue(GetScriptReference(), FFormKey(TEXT("Fallout4.esm"), FirstSpecial + Index), Values[Index]);
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("S.P.E.C.I.A.L. %d raised to %d, %d points left"), Index, Values[Index], Progression.PerkPoints);
 	return true;

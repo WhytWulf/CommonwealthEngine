@@ -197,7 +197,7 @@ void UCEScriptSubsystem::RegisterPclNatives()
 		C.Result = SV::MakeArray(Out);
 		if (Int(C, 0, 0) != 0 || !FindActorsNear) return;
 		FPlacement Me;
-		if (!LocateReference(PlayerReference(), Me)) return;
+		if (!LocateReference(ActingPlayer(), Me)) return;
 		auto Forms = [this](const FNativeCall& Call, int32 i)
 		{
 			TArray<FFormKey> Keys;
@@ -218,7 +218,7 @@ void UCEScriptSubsystem::RegisterPclNatives()
 		};
 		for (const FFormKey& Actor : FindActorsNear(Me.Position, 1.0e9f, false))
 		{
-			if (Actor == PlayerReference()) continue;
+			if (IsPlayerReference(Actor)) continue;
 			if (Included.Num() && !Included.ContainsByPredicate([&](const FFormKey& F) { return Matches(Actor, F); })) continue;
 			if (Excluded.ContainsByPredicate([&](const FFormKey& F) { return Matches(Actor, F); })) continue;
 			Out->Items.Add(FormValue(Actor, TEXT("Actor")));

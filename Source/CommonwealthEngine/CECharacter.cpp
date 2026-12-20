@@ -1694,7 +1694,7 @@ void ACECharacter::ForwardGraphEvents(const TArray<FName>& Raised)
 	{
 		for (const FName& E : Raised) Scripts->SendObjectGraphEvent(FurnitureReference, E.ToString());
 	}
-	const FFormKey Self = IsNpc() ? GetActorReference() : IsPlayerControlled() ? UCEScriptSubsystem::PlayerReference() : FFormKey();
+	const FFormKey Self = IsNpc() || IsPlayerControlled() ? GetScriptReference() : FFormKey();
 	const bool bSelf = !Self.IsNull() && Scripts->WantsAnimationEvents(Self);
 	const bool bFurniture = !FurnitureReference.IsNull() && Scripts->WantsAnimationEvents(FurnitureReference);
 	if (!bSelf && !bFurniture) return;

@@ -203,7 +203,7 @@ void UCEScriptSubsystem::StartEffect(FActiveEffect& E)
 		// OnMagicEffectApply(akTarget, akCaster, akEffect)
 		VM->Call(L.Listener.Pin(), TEXT("OnMagicEffectApply"), { FormValue(E.Target, TEXT("ObjectReference")), CasterValue, EffectValue });
 	}
-	if (!E.ImageSpaceModifier.IsNull() && E.Target == PlayerReference()) SetImageSpaceModifier(FName(TEXT("effect"), E.Id), E.ImageSpaceModifier);
+	if (!E.ImageSpaceModifier.IsNull() && IsPlayerReference(E.Target)) SetImageSpaceModifier(FName(TEXT("effect"), E.Id), E.ImageSpaceModifier);
 	// Its hit shader on whoever it's on while it lasts (fire has its own burning look).
 	if (!E.bFire && !E.HitShader.IsNull() && bActor && PlayEffectShader) PlayEffectShader(E.Target, E.HitShader, -1.f);
 	if (E.Object)
@@ -294,7 +294,7 @@ void UCEScriptSubsystem::RecheckHeldSpells()
 	for (const TPair<FFormKey, TArray<FHeldSpell>>& Pair : Held)
 	{
 		const FFormKey Target = Pair.Key;
-		if (State->Dead.Contains(Target) && Target != PlayerReference()) continue;
+		if (State->Dead.Contains(Target) && !IsPlayerReference(Target)) continue;
 		for (const FHeldSpell& H : Pair.Value)
 		{
 			bool* Conditional = SpellConditional.Find(H.Spell);
@@ -367,7 +367,7 @@ void UCEScriptSubsystem::TickMagic(float DeltaTime)
 	for (FActiveEffect& E : ActiveEffects)
 	{
 		// The dead lose their effects.
-		if (State->Dead.Contains(E.Target) && E.Target != PlayerReference()) { Over.Add(E.Id); continue; }
+		if (State->Dead.Contains(E.Target) && !IsPlayerReference(E.Target)) { Over.Add(E.Id); continue; }
 		// A cloak: its spell, every half second, on everyone around (within its magnitude, in feet): thermal sight's glow,
 		// a glowing creature's radiation.
 		if (!E.CloakSpell.IsNull() && FindActorsNear && (E.CloakIn -= DeltaTime) <= 0.f)

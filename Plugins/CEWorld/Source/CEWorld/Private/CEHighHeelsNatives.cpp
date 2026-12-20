@@ -92,7 +92,7 @@ void UCEScriptSubsystem::RegisterHighHeelsNatives()
 	}
 	V.RegisterNative(HHS, TEXT("StartStopPlayer_HHS"), [this](FNativeCall&)
 	{
-		FCEHeelOverride& O = State->HeelOverrides.FindOrAdd(PlayerReference());
+		FCEHeelOverride& O = State->HeelOverrides.FindOrAdd(ActingPlayer());
 		O.bStopped = !O.bStopped;
 	});
 	V.RegisterNative(HHS, TEXT("IsSwimming_HHS"), [this, Actor](FNativeCall& C)

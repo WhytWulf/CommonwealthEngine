@@ -31,5 +31,7 @@ namespace CEScript
 		TArray<TFunction<void()>> DoneWaiters;
 		/** When it began waiting for another script's OnInit (-1 not waiting): it gives up after a while (two inits waiting on each other). */
 		double InitWaitSince = -1.0;
+		/** Who it runs for (CurrentContext). */
+		uint64 Context = 0;
 	};
 }

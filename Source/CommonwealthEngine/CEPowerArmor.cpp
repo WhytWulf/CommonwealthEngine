@@ -133,7 +133,7 @@ void ACEPlayerController::powerarmor(int32 bIn, float Range)
 		// None placed near: a T-45 frame made here (as placeatme; scripts' reference, its contents rolled from the base).
 		UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 		BestBase = Data->GetDatabase().FindByEditorId(CEData::MakeTag("FURN"), TEXT("PowerArmorFurnitureT45"));
-		if (Scripts && !BestBase.IsNull()) Best = Scripts->PlaceNewReference(BestBase, UCEScriptSubsystem::PlayerReference());
+		if (Scripts && !BestBase.IsNull()) Best = Scripts->PlaceNewReference(BestBase, MyScriptReference());
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("powerarmor: %s (%s) at %.0f cm"), *Best.ToString(), *BestBase.ToString(), BestDistance);
 	if (!Best.IsNull()) EnterPowerArmor(Best, BestBase);

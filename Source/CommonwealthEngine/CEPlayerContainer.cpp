@@ -170,7 +170,7 @@ int32 ACEPlayerController::MoveOpened(const FFormKey& Item, int32 Count, bool bT
 	const FFormKey Container = OpenedReference();
 	if (Moved > 0 && Scripts && !Container.IsNull())
 	{
-		Scripts->NotifyItemMoved(Container, Item, Moved, bTake, UCEScriptSubsystem::PlayerReference());
+		Scripts->NotifyItemMoved(Container, Item, Moved, bTake, MyScriptReference());
 	}
 	return Moved;
 }

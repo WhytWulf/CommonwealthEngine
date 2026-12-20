@@ -188,6 +188,29 @@ namespace CEScript
 		TArray<FString> ImplementedNativeNames() const;
 		/** The native functions a class declares (its own, not its parents') that have nothing registered. */
 		TArray<FName> UnimplementedNatives(FName Class);
+		/**
+		 * Acting contexts (multiplayer): which player a stack runs for (the host decides what a context means; 0 = the
+		 * default one). A stack takes the context of the stack that started it, else the ambient one the host set, else
+		 * the context of a player among the event's arguments (ContextOf). While a stack runs in a context, reading the
+		 * context-aliased object (the player reference) gives that context's object instead (ContextObject): so
+		 * Game.GetPlayer(), PlayerRef properties and "akActivator == PlayerRef" all mean the player who set it going.
+		 */
+		uint64 CurrentContext() const;
+		/** Sets the context stacks started outside scripts get (returns the previous one, to restore). */
+		uint64 SetAmbientContext(uint64 Context) { const uint64 Was = AmbientContext; AmbientContext = Context; return Was; }
+		struct FScopedContext
+		{
+			FScriptVM& VM; uint64 Was;
+			FScopedContext(FScriptVM& InVM, uint64 Context) : VM(InVM), Was(InVM.SetAmbientContext(Context)) {}
+			~FScopedContext() { VM.SetAmbientContext(Was); }
+		};
+		void SetContextAlias(TFunction<TSharedPtr<FScriptGameObject>()> Alias, TFunction<TSharedPtr<FScriptGameObject>(uint64 Context)> InContextObject,
+			TFunction<uint64(const FScriptGameObject& Object)> InContextOf)
+		{
+			ContextAlias = MoveTemp(Alias);
+			ContextObject = MoveTemp(InContextObject);
+			ContextOf = MoveTemp(InContextOf);
+		}
 		/** Natives scripts called that have no implementation ("Class.Function") and how many calls each got (they
 		 * return their type's default; each is logged once). */
 		const TMap<FName, int32>& GetMissingNatives() const { return MissingNatives; }
@@ -299,7 +322,13 @@ namespace CEScript
 		TArray<uint64>* StartCollector = nullptr;
 		double Now = 0.0;
 		double GameHours = 0.0;
-		struct FTimer { TWeakPtr<FScriptInstance> Instance; int32 Id = 0; double At = 0.0; bool bGameTime = false; };
+		struct FTimer { TWeakPtr<FScriptInstance> Instance; int32 Id = 0; double At = 0.0; bool bGameTime = false; uint64 Context = 0; };
+		uint64 AmbientContext = 0;
+		TFunction<TSharedPtr<FScriptGameObject>()> ContextAlias;
+		TFunction<TSharedPtr<FScriptGameObject>(uint64)> ContextObject;
+		TFunction<uint64(const FScriptGameObject&)> ContextOf;
+		/** A value read in a context: the aliased object becomes the context's (as the same type). */
+		FScriptValue InContext(const FScriptValue& V) const;
 		TArray<FTimer> Timers;
 		struct FRegistration { TWeakPtr<FScriptGameObject> Source; FName Event; TWeakPtr<FScriptInstance> Listener; };
 		TArray<FRegistration> RemoteEvents;

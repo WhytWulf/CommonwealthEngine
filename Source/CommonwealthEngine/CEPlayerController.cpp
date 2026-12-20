@@ -856,7 +856,7 @@ void ACEPlayerController::whereami(const FString& Reference)
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	if (!Scripts) return;
-	const FFormKey Ref = Reference.IsEmpty() ? UCEScriptSubsystem::PlayerReference() : CEData::ParseFormKey(Reference);
+	const FFormKey Ref = Reference.IsEmpty() ? MyScriptReference() : CEData::ParseFormKey(Reference);
 	UE_LOG(LogCommonwealth, Log, TEXT("whereami %s: %s"), *Ref.ToString(), *Scripts->DescribeWhere(Ref));
 }
 
@@ -1119,7 +1119,7 @@ void ACEPlayerController::talkto(const FString& Reference)
 	const FFormKey Ref = CEData::ParseFormKey(Reference);
 	if (!Scripts || Ref.IsNull() || !HasAuthority()) return;
 	UE_LOG(LogCommonwealth, Log, TEXT("talkto: %s"), *Ref.ToString());
-	Scripts->OnActivated(Ref, UCEScriptSubsystem::PlayerReference());
+	Scripts->OnActivated(Ref, MyScriptReference());
 	Scripts->Greet(Ref, nullptr);
 }
 
@@ -1505,7 +1505,7 @@ void ACEPlayerController::perkchoices(const FString& Reference, int32 Choose)
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	const FFormKey Target = Reference.Equals(TEXT("placed"), ESearchCase::IgnoreCase) ? LastPlaced : CEData::ParseFormKey(Reference);
 	if (!Scripts || Target.IsNull()) { UE_LOG(LogCommonwealth, Warning, TEXT("perkchoices: no reference %s"), *Reference); return; }
-	const TArray<UCEScriptSubsystem::FPerkActivateChoice> Choices = Scripts->GetPerkActivateChoices(UCEScriptSubsystem::PlayerReference(), Target);
+	const TArray<UCEScriptSubsystem::FPerkActivateChoice> Choices = Scripts->GetPerkActivateChoices(MyScriptReference(), Target);
 	for (int32 i = 0; i < Choices.Num(); ++i)
 	{
 		UE_LOG(LogCommonwealth, Log, TEXT("perkchoices: %d '%s' (perk %s entry %d, flags %d)"), i, *Choices[i].Label, *Choices[i].Perk.ToString(), Choices[i].EntryId, Choices[i].Flags);
@@ -1519,7 +1519,7 @@ void ACEPlayerController::ServerPerkActivate_Implementation(FCEFormRef Target, F
 	// (Perks and their conditions are the scripts' player's: the host's own.)
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	if (!Scripts || !IsLocalController() || EntryId < 0 || EntryId > MAX_uint16) return;
-	Scripts->RunPerkActivateChoice(UCEScriptSubsystem::PlayerReference(), Target.ToKey(), Perk.ToKey(), uint16(EntryId));
+	Scripts->RunPerkActivateChoice(MyScriptReference(), Target.ToKey(), Perk.ToKey(), uint16(EntryId));
 }
 
 void ACEPlayerController::ServerReceiveFrame_Implementation(const TArray<uint8>& Frame)
@@ -1766,11 +1766,12 @@ void ACEPlayerController::ServerSetSpecial_Implementation(const FString& Name, c
 	if (Body) Body->SetSpecial(Values);
 	const FString Trimmed = Name.TrimStartAndEnd().Left(32);
 	if (!Trimmed.IsEmpty() && PlayerState) PlayerState->SetPlayerName(Trimmed);
-	// The host is the game's player (the scripts' 0x14): its S.P.E.C.I.A.L. are actor values Strength (0x2C2) .. Luck (0x2C8).
+	// To scripts a player's S.P.E.C.I.A.L. are its actor values Strength (0x2C2) .. Luck (0x2C8) (the host's on PlayerRef).
 	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
-	if (Scripts && IsLocalController())
+	if (Scripts && HasAuthority())
 	{
-		for (int32 i = 0; i < 7; ++i) Scripts->SetActorBaseValue(UCEScriptSubsystem::PlayerReference(), FFormKey(TEXT("Fallout4.esm"), 0x2C2 + i), Values[i]);
+		const ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+		for (int32 i = 0; i < 7; ++i) Scripts->SetActorBaseValue(Me ? Me->GetScriptReference() : UCEScriptSubsystem::PlayerReference(), FFormKey(TEXT("Fallout4.esm"), 0x2C2 + i), Values[i]);
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("S.P.E.C.I.A.L.: %s %d %d %d %d %d %d %d"), *Trimmed, Values[0], Values[1], Values[2], Values[3], Values[4], Values[5], Values[6]);
 }
@@ -2169,14 +2170,17 @@ void ACEPlayerController::TickNetTest()
 		const UCEFireSystem* Fire = UCEFireSystem::Get(this);
 		if (!Host || !Me || !Scripts) return;
 		const FFormKey Item(TEXT("Fallout4.esm"), 0x004822);
-		const bool bMods = Host->ScriptModsOf(Item).Contains(FFormKey(TEXT("Fallout4.esm"), 0x0F0001));
-		const bool bNotMine = Me->GetScriptItemMods().IsEmpty();
+		// (And this player's own, which scripts running for them gave them: not the host's.)
+		const bool bMods = Host->ScriptModsOf(Item).Contains(FFormKey(TEXT("Fallout4.esm"), 0x0F0001)) && !Host->ScriptModsOf(Item).Contains(FFormKey(TEXT("Fallout4.esm"), 0x0F0002))
+			&& Host->GetFaceExpressionValues().IsEmpty();
+		const TArray<FFormKey> MyMods = Me->ScriptModsOf(Item);
+		const bool bNotMine = MyMods.Num() == 1 && MyMods[0] == FFormKey(TEXT("Fallout4.esm"), 0x0F0002) && Me->GetFaceExpressionValues().Num() == 2;
 		const int32 Effects = Scripts->GetScriptImageSpaceModifiers().Num();
 		const int32 Fires = Fire ? Fire->NumFiresShown() : 0;
 		const bool bBlocked = Scripts->IsActivationBlocked(FFormKey(TEXT("Fallout4.esm"), 0x001977)) && Scripts->IsActivationHidden(FFormKey(TEXT("Fallout4.esm"), 0x001977));
 		if (bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked)
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, %d screen effects, %d fires (from before joining), vault door blocked"), Effects, Fires));
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod and face, %d screen effects, %d fires (from before joining), vault door blocked"), Effects, Fires));
 		}
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{
@@ -2447,7 +2451,7 @@ void ACEPlayerController::placeatme(const FString& Base, float Distance, float H
 			UE_LOG(LogTemp, Log, TEXT("placeatme: explosion %s at %s"), *Key.ToString(), *Spot.ToString());
 			return;
 		}
-		const FFormKey Placed = Scripts->PlaceNewReference(Key, UCEScriptSubsystem::PlayerReference());
+		const FFormKey Placed = Scripts->PlaceNewReference(Key, MyScriptReference());
 		if (!Placed.IsNull())
 		{
 			// Its character comes with the next placement pass, in front of the player (game space faces +Y: a quarter turn).
@@ -2483,7 +2487,7 @@ void ACEPlayerController::activateref(const FString& Reference)
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	if (Key.IsNull() || !Scripts) { UE_LOG(LogTemp, Warning, TEXT("activateref: bad reference %s"), *Reference); return; }
 	UE_LOG(LogTemp, Log, TEXT("activateref: %s"), *Key.ToString());
-	Scripts->OnActivated(Key, UCEScriptSubsystem::PlayerReference());
+	Scripts->OnActivated(Key, MyScriptReference());
 }
 
 void ACEPlayerController::approach(const FString& Reference, float Distance)
@@ -3777,7 +3781,7 @@ void ACEPlayerController::naf(const FString& Command, const FString& Arg, const 
 	if (!Scripts || !HasAuthority()) { UE_LOG(LogCommonwealth, Warning, TEXT("naf: only where the scripts run (the host)")); return; }
 	FCENafScenes& Naf = Scripts->GetNafScenes();
 	const double Now = GetWorld()->GetTimeSeconds();
-	auto KeyOf = [](ACECharacter* Body) { return !Body ? FFormKey() : Body->IsNpc() ? Body->GetActorReference() : UCEScriptSubsystem::PlayerReference(); };
+	auto KeyOf = [](ACECharacter* Body) { return !Body ? FFormKey() : Body->GetScriptReference(); };
 	ACECharacter* Self = Cast<ACECharacter>(GetPawn());
 	const FString Name = Command.ToLower() == TEXT("start") || Command.ToLower() == TEXT("idle") ? Who : Command.ToLower() == TEXT("audit") ? FString() : Arg;
 	ACECharacter* Other = Name.IsEmpty() ? nullptr : FindCharacterNamed(*this, Name);

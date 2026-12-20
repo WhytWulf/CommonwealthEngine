@@ -70,10 +70,10 @@ bool UCEScriptSubsystem::ReadRecord(const FFormKey& Form, FRecordData& Out) cons
 int32 UCEScriptSubsystem::SexOf(const FFormKey& BaseOrPlayer) const
 {
 	// The player's record says male whatever was chosen at the mirror (scripts pick the spouse by it).
-	if (BaseOrPlayer == PlayerReference() || BaseOrPlayer == FFormKey(FName(TEXT("Fallout4.esm")), 0x7))
+	if (IsPlayerReference(BaseOrPlayer) || BaseOrPlayer == FFormKey(FName(TEXT("Fallout4.esm")), 0x7))
 	{
 		FCEAppearance Look;
-		if (ReadAppearance && ReadAppearance(PlayerReference(), Look)) return Look.bFemale ? 1 : 0;
+		if (ReadAppearance && ReadAppearance(ActingPlayer(), Look)) return Look.bFemale ? 1 : 0;
 	}
 	FRecordData R;
 	uint32 Flags = 0;
@@ -341,7 +341,7 @@ FFormKey UCEScriptSubsystem::ReferenceBase(const FFormKey& Reference) const
 	{
 		if (const FFormKey* Created = State->Created.Find(Reference)) return *Created;
 	}
-	if (Reference == PlayerReference()) return FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
+	if (IsPlayerReference(Reference)) return FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
 	FRecordData R;
 	return ReadRecord(Reference, R) ? R.GetFormKey(Tag("NAME")) : FFormKey();
 }
@@ -546,7 +546,7 @@ bool UCEScriptSubsystem::IsDisabled(const FFormKey& Reference) const
 	bool bFlip = false; // an odd number of "opposite" links so far
 	for (int32 Depth = 0; Depth < 32 && !At.IsNull(); ++Depth)
 	{
-		if (At == PlayerReference()) return bFlip; // the player is always enabled
+		if (IsPlayerReference(At)) return bFlip; // the player is always enabled
 		const bool* Override = EnableOverrides.Find(At);
 		const FEnableInfo& Info = EnableInfo(At);
 		if (Override ? !*Override : Info.bStartsDisabled) return !bFlip;
@@ -617,7 +617,7 @@ TArray<UCEScriptSubsystem::FCreatedObject> UCEScriptSubsystem::GetCreatedObjects
 		// Its space: as noted when made or moved (older saves: its creator's record's cell).
 		FFormKey Space;
 		if (const FFormKey* In = State->PlacedIn.Find(Created.Key)) Space = *In;
-		else if (const FFormKey* At = State->CreatedAt.Find(Created.Key); At && ReferenceBase(*At) != FFormKey() && *At != PlayerReference())
+		else if (const FFormKey* At = State->CreatedAt.Find(Created.Key); At && ReferenceBase(*At) != FFormKey() && !IsPlayerReference(*At))
 		{
 			if (const TSharedPtr<const FCEGameData> Data = GameData())
 			{
@@ -875,7 +875,7 @@ void UCEScriptSubsystem::StartGameQuests()
 void UCEScriptSubsystem::OnPlayerSexChanged(bool bFemale)
 {
 	if (!bInCharGen) return;
-	const FFormKey Player = PlayerReference();
+	const FFormKey Player = ActingPlayer();
 	const int32 Left = bFemale ? 0 : 1, Now = bFemale ? 1 : 0;
 	// How things stand for the sex being left: everyone near the player (the first time, before any script has swapped
 	// anyone), and whatever scripts have touched since.

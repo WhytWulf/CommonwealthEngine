@@ -152,7 +152,7 @@ TArray<FFormKey> UCEScriptSubsystem::GetScriptKeywords(const FFormKey& Reference
 
 FFormKey UCEScriptSubsystem::SceneActor(const FCESceneRun& Run, int32 Alias) const
 {
-	if (Alias == -2) return PlayerReference();
+	if (Alias == -2) return ActingPlayer();
 	if (Alias < 0 || !State || !State->Quests) return FFormKey();
 	return State->Quests->GetAlias(Run.Record.Quest, Alias);
 }
@@ -233,7 +233,7 @@ bool UCEScriptSubsystem::SceneActorsReady(const FCESceneRun& Run, FString* OutMi
 			if (OutMissing) *OutMissing = FString::Printf(TEXT("alias %d empty"), A.Alias);
 			return false;
 		}
-		if (Held == PlayerReference()) continue;
+		if (IsPlayerReference(Held)) continue;
 		FPlacement At;
 		if (LocateCharacter && LocateCharacter(Held, At)) continue;
 		FRecordData R;
@@ -256,7 +256,7 @@ void UCEScriptSubsystem::BeginScene(const TSharedPtr<FCESceneRun>& Run)
 	for (const FSceneRecord::FActor& A : Run->Record.Actors)
 	{
 		const FFormKey Held = SceneActor(*Run, A.Alias);
-		if (!Held.IsNull() && Held != PlayerReference()) Mine.Add(Held);
+		if (!Held.IsNull() && !IsPlayerReference(Held)) Mine.Add(Held);
 	}
 	TArray<TSharedPtr<FCESceneRun>> Displaced;
 	for (const TPair<FFormKey, TSharedPtr<FCESceneRun>>& Other : SceneRuns)
@@ -348,7 +348,7 @@ void UCEScriptSubsystem::EnterPhase(const TSharedPtr<FCESceneRun>& Run, int32 Ph
 {
 	const FSceneRecord& S = Run->Record;
 	// Phases whose start conditions don't hold are passed over.
-	while (Phase < S.Phases.Num() && !ScriptConditions(S.Phases[Phase].StartConditions, PlayerReference(), S.Quest, true))
+	while (Phase < S.Phases.Num() && !ScriptConditions(S.Phases[Phase].StartConditions, ActingPlayer(), S.Quest, true))
 	{
 		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s: phase %d skipped (start conditions)"), *S.EditorId, Phase);
 		++Phase;
@@ -457,7 +457,7 @@ void UCEScriptSubsystem::StartAction(const TSharedPtr<FCESceneRun>& Run, int32 I
 		bool bAny = false;
 		for (int32 c = 0; c < 4; ++c)
 		{
-			Infos[c] = PickInfo(A.PlayerTopics[c], PlayerReference(), Run->Record.Quest);
+			Infos[c] = PickInfo(A.PlayerTopics[c], ActingPlayer(), Run->Record.Quest);
 			if (Infos[c].IsNull()) continue;
 			Prompts[c] = InfoPrompt(Infos[c]);
 			if (Prompts[c].IsEmpty()) Prompts[c] = TEXT("...");
@@ -480,7 +480,7 @@ void UCEScriptSubsystem::StartAction(const TSharedPtr<FCESceneRun>& Run, int32 I
 			if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s: player chose %d"), *R->Record.EditorId, Choice);
 			const FFormKey Answer = Act.NpcTopics[Choice];
 			const FFormKey Quest = R->Record.Quest;
-			SayInfo(PlayerReference(), Infos[Choice], Quest, false, [this, Answer, Actor, Quest, Done]()
+			SayInfo(ActingPlayer(), Infos[Choice], Quest, false, [this, Answer, Actor, Quest, Done]()
 			{
 				if (Answer.IsNull() || Actor.IsNull()) Done();
 				else SayTopic(Actor, Answer, Quest, false, Done);
@@ -579,7 +579,7 @@ void UCEScriptSubsystem::TickScenes()
 		}
 		if (!bComplete) continue;
 		const FSceneRecord::FPhase& P = S.Phases[Phase];
-		if (P.CompletionConditions.Num() && !ScriptConditions(P.CompletionConditions, PlayerReference(), S.Quest, true)) continue;
+		if (P.CompletionConditions.Num() && !ScriptConditions(P.CompletionConditions, ActingPlayer(), S.Quest, true)) continue;
 		// The phase is done: actions that run at its end, then the actions it ends, its fragment and stage.
 		for (int32 i = 0; i < S.Actions.Num(); ++i)
 		{
@@ -630,7 +630,7 @@ FFormKey UCEScriptSubsystem::PickRowInfo(const FFormKey& Topic, int32 Row, int32
 	const TConstArrayView<FFormKey> Rows = Data->GetDatabase().GetTopicInfos(Topic);
 	// The first that holds from the line's row up to the next line's (a speech check's success, then its failure).
 	const int32 End = RowEnd > Row ? FMath::Min(RowEnd, Rows.Num()) : Rows.Num();
-	for (int32 r = Row; r < End; ++r) if (InfoHolds(Rows[r], Speaker, Quest, true, PlayerReference())) return Rows[r];
+	for (int32 r = Row; r < End; ++r) if (InfoHolds(Rows[r], Speaker, Quest, true, ActingPlayer())) return Rows[r];
 	return FFormKey();
 }
 
@@ -654,7 +654,7 @@ void UCEScriptSubsystem::StartXdiChoices(const TSharedPtr<FCESceneRun>& Run, int
 		};
 		for (int32 r = 0; r < Rows.Num(); ++r)
 		{
-			if (IsBlank(Rows[r]) || !InfoHolds(Rows[r], PlayerReference(), Run->Record.Quest, true)) continue;
+			if (IsBlank(Rows[r]) || !InfoHolds(Rows[r], ActingPlayer(), Run->Record.Quest, true)) continue;
 			FOption O;
 			O.Category = c;
 			O.Row = r;
@@ -696,7 +696,7 @@ void UCEScriptSubsystem::StartXdiChoices(const TSharedPtr<FCESceneRun>& Run, int
 		const FFormKey Quest = R->Record.Quest;
 		const FFormKey Answer = PickRowInfo(R->Record.Actions[Index].NpcTopics[O.Category], O.Row, O.RowEnd, Actor, Quest);
 		if (SceneLog()) UE_LOG(LogCEWorld, Log, TEXT("Scene %s: player chose %s (category %d, row %d), answered by %s"), *R->Record.EditorId, *O.Info.ToString(), O.Category, O.Row, *Answer.ToString());
-		SayInfo(PlayerReference(), O.Info, Quest, false, [this, Answer, Actor, Quest, Done]()
+		SayInfo(ActingPlayer(), O.Info, Quest, false, [this, Answer, Actor, Quest, Done]()
 		{
 			if (Answer.IsNull() || Actor.IsNull()) Done();
 			else SayInfo(Actor, Answer, Quest, false, Done);
@@ -843,7 +843,7 @@ FFormKey UCEScriptSubsystem::VoiceTypeFormOf(const FFormKey& Speaker)
 
 FString UCEScriptSubsystem::VoiceTypeOf(const FFormKey& Speaker)
 {
-	if (Speaker == PlayerReference())
+	if (IsPlayerReference(Speaker))
 	{
 		FCEAppearance Look;
 		const bool bFemale = ReadAppearance && ReadAppearance(Speaker, Look) && Look.bFemale;
@@ -950,7 +950,7 @@ bool UCEScriptSubsystem::Greet(const FFormKey& Speaker, TFunction<void()> OnDone
 		UE_LOG(LogCEWorld, Log, TEXT("Dialogue: %d greeting topics (%.0f ms)"), GreetingTopics.Num(), (FPlatformTime::Seconds() - Start) * 1000.0);
 	}
 	const FCEQuests* Quests = GetQuests();
-	const FFormKey Player = PlayerReference();
+	const FFormKey Player = ActingPlayer();
 	// A greeting the player says (the game's player greetings: "Codsworth?" before the coffee): its line names the
 	// player as who says it, and the one spoken to as its target.
 	auto SaidByPlayer = [this](const FFormKey& Info)
@@ -1115,7 +1115,7 @@ void UCEScriptSubsystem::RollSpeechChallenge(const FFormKey& Info, const FFormKe
 	if (!I || I->Challenge == 0) return;
 	// Charisma against the difficulty (the game's colours: yellow, orange, red), perks raising the chance.
 	static const FFormKey Charisma(FName(TEXT("Fallout4.esm")), 0x2C5);
-	const float Cha = GetActorValue(PlayerReference(), Charisma);
+	const float Cha = GetActorValue(ActingPlayer(), Charisma);
 	const int32 Level = I->Challenge == 4 ? 0 : ((I->Challenge - 1) % 4) + 1; // 1 easy, 2 medium, 3 hard
 	float Chance = 1.f;
 	if (Level == 1) Chance = 0.35f + 0.08f * Cha;
@@ -1123,11 +1123,11 @@ void UCEScriptSubsystem::RollSpeechChallenge(const FFormKey& Info, const FFormKe
 	else if (Level == 3) Chance = 0.02f + 0.06f * Cha;
 	if (State)
 	{
-		const TSet<FFormKey>* Perks = State->Perks.Find(PlayerReference());
-		if (Perks) Chance = ApplyPerkEntryPoint(PlayerReference(), *Perks, 95, Chance * 100.f, {}, nullptr, nullptr) / 100.f; // Mod Charisma Challenge Chance
+		const TSet<FFormKey>* Perks = State->Perks.Find(ActingPlayer());
+		if (Perks) Chance = ApplyPerkEntryPoint(ActingPlayer(), *Perks, 95, Chance * 100.f, {}, nullptr, nullptr) / 100.f; // Mod Charisma Challenge Chance
 	}
 	const bool bPassed = FMath::FRand() < FMath::Clamp(Chance, 0.f, 1.f);
-	SpeechChallengeResults.Add(PlayerReference(), bPassed ? 1 : 0);
+	SpeechChallengeResults.Add(ActingPlayer(), bPassed ? 1 : 0);
 	if (!Speaker.IsNull()) SpeechChallengeResults.Add(Speaker, bPassed ? 1 : 0);
 	UE_LOG(LogCEWorld, Log, TEXT("Dialogue: speech challenge %s (level %d, charisma %.0f, chance %.0f%%): %s"), *I->EditorId, Level, Cha, Chance * 100.f,
 		bPassed ? TEXT("passed") : TEXT("failed"));
@@ -1142,7 +1142,7 @@ void UCEScriptSubsystem::SayInfo(const FFormKey& Speaker, const FFormKey& Info, 
 		return;
 	}
 	// The player's line carrying a speech challenge: rolled now, for the answer's conditions.
-	if (Speaker == PlayerReference() && I->Challenge) RollSpeechChallenge(Info, FFormKey());
+	if (IsPlayerReference(Speaker) && I->Challenge) RollSpeechChallenge(Info, FFormKey());
 	if (State && VM) State->InfosSaid.Add(Info, VM->GetGameHours());
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	// The quest owning the topic (for stages), unless the caller knows it.
@@ -1297,7 +1297,7 @@ TSet<FFormKey> UCEScriptSubsystem::PlayerConversationActors() const
 {
 	// Who's in the conversation: the player and the actors of the scenes offering them choices.
 	TSet<FFormKey> Talking;
-	Talking.Add(PlayerReference());
+	Talking.Add(ActingPlayer());
 	for (const TPair<FFormKey, int32>& G : Greeting) Talking.Add(G.Key);
 	for (const TPair<FFormKey, TSharedPtr<FCESceneRun>>& Pair : SceneRuns)
 	{

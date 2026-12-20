@@ -555,6 +555,8 @@ namespace CEScript
 			Timers.RemoveAt(i);
 			if (const TSharedPtr<FScriptInstance> I = T.Instance.Pin())
 			{
+				// (A timer goes off for whoever started it.)
+				FScopedContext InContextOfTimer(*this, T.Context);
 				static const FName OnTimer(TEXT("OnTimer")), OnTimerGameTime(TEXT("OnTimerGameTime"));
 				if (const FScriptFunction* F = I->Class->FindFunction(T.bGameTime ? OnTimerGameTime : OnTimer, I->State))
 				{
@@ -619,6 +621,18 @@ namespace CEScript
 		TUniquePtr<FStack> S = MakeUnique<FStack>();
 		S->Id = NextStackId++;
 		S->OnDone = MoveTemp(OnDone);
+		// Its context: the starting stack's, else the host's, else a player's among what the event is about.
+		S->Context = Running ? Running->Context : AmbientContext;
+		if (!S->Context && ContextOf)
+		{
+			auto Of = [this](const TSharedPtr<FScriptInstance>& I) -> uint64
+			{
+				const TSharedPtr<FScriptGameObject> O = I ? I->Owner.Pin() : nullptr;
+				return O ? ContextOf(*O) : 0;
+			};
+			S->Context = Of(Self);
+			for (int32 i = 0; !S->Context && i < Args.Num(); ++i) if (Args[i].Type == FScriptValue::EType::Object) S->Context = Of(Args[i].Object);
+		}
 		PushFrame(*S, Self, F, Args);
 		const uint64 Id = S->Id;
 		Stacks.Add(MoveTemp(S));
@@ -648,12 +662,29 @@ namespace CEScript
 
 	// ---------------------------------------------------------------------------------------------- execution
 
+	uint64 FScriptVM::CurrentContext() const
+	{
+		return Running ? Running->Context : AmbientContext;
+	}
+
+	FScriptValue FScriptVM::InContext(const FScriptValue& V) const
+	{
+		if (V.Type != FScriptValue::EType::Object || !Running || !Running->Context || !ContextObject || !ContextAlias) return V;
+		const TSharedPtr<FScriptGameObject> Alias = ContextAlias();
+		if (!Alias || V.Object->Owner.Pin() != Alias) return V;
+		const TSharedPtr<FScriptGameObject> Instead = ContextObject(Running->Context);
+		if (!Instead || Instead == Alias) return V;
+		// As the same type (a bare native instance if no script on it is one; the alias itself if it can't be).
+		const TSharedPtr<FScriptInstance> As = const_cast<FScriptVM*>(this)->InstanceAs(Instead.ToSharedRef(), V.Object->Class->Name);
+		return As ? FScriptValue::MakeObject(As) : V;
+	}
+
 	FScriptValue FScriptVM::Read(FFrame& Fr, const FOperand& Op) const
 	{
 		switch (Op.Kind)
 		{
-		case FOperand::EKind::Local: return Fr.Locals[Op.Index];
-		case FOperand::EKind::Variable: return Fr.Self && Fr.Self->Variables.IsValidIndex(Op.Index) ? Fr.Self->Variables[Op.Index] : FScriptValue();
+		case FOperand::EKind::Local: return InContext(Fr.Locals[Op.Index]);
+		case FOperand::EKind::Variable: return Fr.Self && Fr.Self->Variables.IsValidIndex(Op.Index) ? InContext(Fr.Self->Variables[Op.Index]) : FScriptValue();
 		case FOperand::EKind::Self: return FScriptValue::MakeObject(Fr.Self);
 		case FOperand::EKind::State: return FScriptValue::MakeString(Fr.Self ? StateString(Fr.Self->State) : FString());
 		case FOperand::EKind::Literal: return Op.Value;

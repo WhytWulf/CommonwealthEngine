@@ -392,7 +392,7 @@ void UCEScriptSubsystem::RegisterModMenuNatives()
 		{
 			FRecordData R;
 			FItemRecordInfo Info;
-			const FFormKey Weapon = ActorForm(PlayerReference(), TEXT("EquippedWeapon"));
+			const FFormKey Weapon = ActorForm(ActingPlayer(), TEXT("EquippedWeapon"));
 			if (!Weapon.IsNull() && ReadRecord(Weapon, R) && CEData::DecodeItem(R, Info) && !Info.Ammo.IsNull()) AmmoId = int32(Data->GetLoadOrder().ToRuntimeId(Info.Ammo));
 		}
 		auto Global = [this](const TCHAR* EditorId, float Default)
@@ -462,7 +462,7 @@ void UCEScriptSubsystem::RegisterModMenuNatives()
 		const FFormKey Item = Data->GetLoadOrder().FromRuntimeId(uint32(C.Args[0].AsInt()));
 		const int32 Count = FMath::Clamp(C.Args[1].AsInt(), 1, 1000000);
 		if (Item.IsNull()) return;
-		const FFormKey Player = PlayerReference();
+		const FFormKey Player = ActingPlayer();
 		if (!ChangeCharacterInventory || !ChangeCharacterInventory(Player, Item, Count)) return;
 		SendInventoryEvent(Player, TEXT("OnItemAdded"), Item, { FormValue(Item, TEXT("Form")), SV::MakeInt(Count), SV(), SV() });
 	});
@@ -473,7 +473,7 @@ void UCEScriptSubsystem::RegisterModMenuNatives()
 		if (!Data || !ChangeCharacterInventory) return;
 		TArray<FFormKey> Components;
 		Data->GetDatabase().ForEachForm([&](const FFormKey& Key, const FFormDatabase::FLocation& Where) { if (Where.Type == Tag("CMPO") && !Where.bDeleted) Components.Add(Key); });
-		const FFormKey Player = PlayerReference();
+		const FFormKey Player = ActingPlayer();
 		for (const FFormKey& Component : Components)
 		{
 			FRecordData R;
@@ -601,7 +601,7 @@ void UCEScriptSubsystem::RegisterModMenuNatives()
 		Out->ElementType = TEXT("Actor");
 		FCEModMenuState& S = ModMenuState();
 		S.OcmFrontNpc = FFormKey();
-		const FFormKey Player = PlayerReference();
+		const FFormKey Player = ActingPlayer();
 		FFormKey Best = CrosshairReference ? CrosshairReference() : FFormKey();
 		FPlacement Me;
 		if ((Best.IsNull() || !IsLiveActor || !IsLiveActor(Best)) && LocateReference(Player, Me) && FindActorsNear)
@@ -632,7 +632,7 @@ void UCEScriptSubsystem::RegisterModMenuNatives()
 		const TSharedPtr<const FCEGameData> Data = GameData();
 		// gOCM_processMenu: 1 the player, 2 the NPC checkFrontNPC found.
 		const bool bPlayer = int32(Global(TEXT("gOCM_processMenu"), 1.f)) != 2 || S.OcmFrontNpc.IsNull();
-		S.OcmTarget = bPlayer ? PlayerReference() : S.OcmFrontNpc;
+		S.OcmTarget = bPlayer ? ActingPlayer() : S.OcmFrontNpc;
 		S.OcmTried.Reset();
 		const FFormKey Base = ReferenceBase(S.OcmTarget);
 		const FString* Given = State->FormNames.Find(S.OcmTarget);
@@ -858,7 +858,7 @@ void UCEScriptSubsystem::RegisterModMenuNatives()
 		FCEModMenuState* S = F4os();
 		if (!S) return;
 		const FFormKey Aimed = CrosshairReference ? CrosshairReference() : FFormKey();
-		S->F4osTarget = !Aimed.IsNull() && IsLiveActor && IsLiveActor(Aimed) ? Aimed : PlayerReference();
+		S->F4osTarget = !Aimed.IsNull() && IsLiveActor && IsLiveActor(Aimed) ? Aimed : ActingPlayer();
 		const FString Key = FString(F4osMenuName).ToLower();
 		if (!CustomMenus.Contains(Key))
 		{
@@ -907,8 +907,8 @@ void UCEScriptSubsystem::RegisterModMenuNatives()
 		if (Pool.IsEmpty()) return;
 		const FString Name = Pool[FMath::RandRange(0, Pool.Num() - 1)]->Name;
 		S->F4osLastRandom = Name;
-		State->ShownOutfits.Add(PlayerReference(), Name);
-		F4osRefresh(PlayerReference());
+		State->ShownOutfits.Add(ActingPlayer(), Name);
+		F4osRefresh(ActingPlayer());
 	});
 
 	FMenuPlugin Plugin;
@@ -1006,7 +1006,7 @@ void UCEScriptSubsystem::RegisterModMenuNatives()
 		}
 		if (Method == TEXT("GetInfo"))
 		{
-			const FString Name = Target == UCEScriptSubsystem::PlayerReference() ? FString(TEXT("Player")) : Data->GetDisplayName(Self->ReferenceBase(Target));
+			const FString Name = IsPlayerReference(Target) ? FString(TEXT("Player")) : Data->GetDisplayName(Self->ReferenceBase(Target));
 			return SV::MakeString(Name);
 		}
 		if (Method == TEXT("GetNowInfo"))

@@ -146,7 +146,7 @@ void UCEScriptSubsystem::RegisterExtraNatives()
 	auto BaseOf = [this](const FFormKey& Reference) -> FFormKey
 	{
 		if (const FFormKey* Created = State->Created.Find(Reference)) return *Created;
-		if (Reference == PlayerReference()) return FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
+		if (IsPlayerReference(Reference)) return FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
 		return ReferenceBase(Reference);
 	};
 
@@ -524,7 +524,7 @@ void UCEScriptSubsystem::RegisterExtraNatives()
 	V.RegisterNative(Llfp, TEXT("LastCrossHairActor"), [this](FNativeCall& C)
 	{
 		const FFormKey Ref = CrosshairReference ? CrosshairReference() : FFormKey();
-		C.Result = Ref.IsNull() || !(Ref == PlayerReference() || FormType(Ref) == Tag("ACHR") || State->Created.Contains(Ref)) ? SV() : FormValue(Ref, TEXT("Actor"));
+		C.Result = Ref.IsNull() || !(IsPlayerReference(Ref) || FormType(Ref) == Tag("ACHR") || State->Created.Contains(Ref)) ? SV() : FormValue(Ref, TEXT("Actor"));
 	});
 	V.RegisterNative(Llfp, TEXT("LastCrossHairRef"), [this](FNativeCall& C)
 	{
@@ -552,7 +552,7 @@ void UCEScriptSubsystem::RegisterExtraNatives()
 		for (SV& A : ActorsNear(Me, float(Int(C, 1, 0)), false))
 		{
 			const FFormKey Other = FormOf(A.Object);
-			if (!Bool(C, 2, false) && Other == PlayerReference()) continue;
+			if (!Bool(C, 2, false) && IsPlayerReference(Other)) continue;
 			if (ActorQuery && ActorQuery(Other, TEXT("Hostile"), Me)) Hostile.Add(MoveTemp(A));
 		}
 		C.Result = ArrayOf(TEXT("Actor"), MoveTemp(Hostile));

@@ -52,7 +52,7 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 		if (!Alias.SpecificLocation.IsNull()) return Alias.SpecificLocation;
 		if (!Alias.UniqueActor.IsNull())
 		{
-			if (Alias.UniqueActor == PlayerActorBase) return PlayerReference();
+			if (Alias.UniqueActor == PlayerActorBase) return ActingPlayer();
 			// Every placed actor is indexed: one that isn't placed can't fill the alias.
 			const TConstArrayView<FFormKey> Placed = PlacedActorsOf(Alias.UniqueActor);
 			return Placed.Num() ? Placed[0] : FFormKey();
@@ -79,7 +79,7 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 	Host.CheckConditions = [this](const FFormKey& Quest, const FQuestRecord::FLogEntry& Entry)
 	{
 		// Stage conditions run on the player; functions not known here count as false (the next entry is used).
-		return ScriptConditions(Entry.Conditions, PlayerReference(), Quest, false);
+		return ScriptConditions(Entry.Conditions, ActingPlayer(), Quest, false);
 	};
 	Host.RunFragment = [this](const FFormKey& Quest, int32 Stage, int32 Entry)
 	{
@@ -282,7 +282,7 @@ void UCEScriptSubsystem::RegisterQuestNatives()
 		{
 			const TPair<FFormKey, int32> A = AliasOf(C.Self);
 			const FFormKey Target = State->Quests->GetAlias(A.Key, A.Value);
-			C.Result = FormType(Target) == Tag("ACHR") || Target == PlayerReference() ? FormValue(Target, TEXT("Actor")) : SV();
+			C.Result = FormType(Target) == Tag("ACHR") || IsPlayerReference(Target) ? FormValue(Target, TEXT("Actor")) : SV();
 		});
 	}
 	V.RegisterNative(RefAlias, TEXT("ForceRefTo"), [this](FNativeCall& C)

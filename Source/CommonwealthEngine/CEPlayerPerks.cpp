@@ -118,9 +118,9 @@ void ACEPlayerController::setspecial(int32 S, int32 P, int32 E, int32 C, int32 I
 	TArray<uint8> Values;
 	for (int32 V : In) Values.Add(uint8(FMath::Clamp(V, 1, 10)));
 	Body->SetSpecial(Values);
-	if (UCEScriptSubsystem* Scripts = IsLocalController() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
 	{
-		for (int32 i = 0; i < 7; ++i) Scripts->SetActorBaseValue(UCEScriptSubsystem::PlayerReference(), FFormKey(TEXT("Fallout4.esm"), 0x2C2 + i), Values[i]);
+		for (int32 i = 0; i < 7; ++i) Scripts->SetActorBaseValue(Body->GetScriptReference(), FFormKey(TEXT("Fallout4.esm"), 0x2C2 + i), Values[i]);
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("setspecial: %d %d %d %d %d %d %d"), Values[0], Values[1], Values[2], Values[3], Values[4], Values[5], Values[6]);
 }

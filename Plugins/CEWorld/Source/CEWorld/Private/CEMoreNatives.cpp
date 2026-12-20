@@ -55,7 +55,7 @@ FFormKey UCEScriptSubsystem::CurrentCellOf(const FFormKey& Reference)
 	// Characters are where they stand now (the player has no placed record at all): the loaded interior they're in, or
 	// the exterior cell under them.
 	FPlacement At;
-	const bool bCharacter = Reference == PlayerReference() || FormType(Reference) == Tag("ACHR") || FormType(ReferenceBase(Reference)) == Tag("NPC_");
+	const bool bCharacter = IsPlayerReference(Reference) || FormType(Reference) == Tag("ACHR") || FormType(ReferenceBase(Reference)) == Tag("NPC_");
 	if (bCharacter && LocateCharacter && LocateCharacter(Reference, At))
 	{
 		FFormKey Interior, World;
@@ -522,7 +522,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		TSet<FFormKey> Candidates;
 		for (const TPair<FFormKey, TArray<FFormKey>>& Cell : State->LoadedCells) Candidates.Append(Cell.Value);
 		for (const TPair<FFormKey, FFormKey>& Created : State->Created) Candidates.Add(Created.Key);
-		Candidates.Add(PlayerReference());
+		Candidates.Add(ActingPlayer());
 		for (const FFormKey& R : Candidates)
 		{
 			FPlacement P;
@@ -540,7 +540,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		return SV::MakeArray(A);
 	};
 	auto OfBase = [this, Expand](const FFormKey& FormOrList) { const TArray<FFormKey> Bases = Expand(FormOrList); return [this, Bases](const FFormKey& R) { return Bases.Contains(ReferenceBase(R)); }; };
-	auto IsActorRef = [this](const FFormKey& R) { return R == PlayerReference() || FormType(R) == Tag("ACHR") || FormType(ReferenceBase(R)) == Tag("NPC_"); };
+	auto IsActorRef = [this](const FFormKey& R) { return IsPlayerReference(R) || FormType(R) == Tag("ACHR") || FormType(ReferenceBase(R)) == Tag("NPC_"); };
 	// Garden of Eden's FindActors(must-have keywords, exclude keywords, must-have mode, exclude mode, origin, distance,
 	// life state, 3D loaded, hostile, sex, min level, max level, combat target, its keyword, name, return mode, order,
 	// process mode). Its documentation isn't published; read from how mods call it: modes 1 = all of them (else any);
@@ -561,7 +561,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		const bool bMustAll = IntArg(2, 0) == 1, bExcludeAll = IntArg(3, 0) == 1;
 		FPlacement Origin;
 		const FFormKey OriginRef = ArgForm(C, 4);
-		if (!LocateReference(OriginRef.IsNull() ? PlayerReference() : OriginRef, Origin)) { C.Result = ToArray({}, TEXT("Actor")); return; }
+		if (!LocateReference(OriginRef.IsNull() ? ActingPlayer() : OriginRef, Origin)) { C.Result = ToArray({}, TEXT("Actor")); return; }
 		float Distance = Float(C, 5, 0.f);
 		if (Distance <= 0.f) Distance = 1.0e9f;
 		const int32 Life = IntArg(6, -1), Loaded = IntArg(7, -1), Hostile = IntArg(8, -1), Sex = IntArg(9, -1), MinLevel = IntArg(10, -1), MaxLevel = IntArg(11, -1);
@@ -584,12 +584,12 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 			if (Must.Num() && !Has(Must, bMustAll)) return false;
 			if (Exclude.Num() && Has(Exclude, bExcludeAll)) return false;
 			if (Life >= 0 && (Life == 1) == IsActorDead(R)) return false;
-			if (Loaded >= 0 && (Loaded == 1) != (R == PlayerReference() || Shown.Contains(R))) return false;
-			if (Hostile >= 0 && (Hostile == 1) != (ActorQuery && ActorQuery(R, TEXT("Hostile"), PlayerReference()))) return false;
-			if (Sex >= 0 && SexOf(R == PlayerReference() ? R : ReferenceBase(R)) != Sex) return false;
+			if (Loaded >= 0 && (Loaded == 1) != (IsPlayerReference(R) || Shown.Contains(R))) return false;
+			if (Hostile >= 0 && (Hostile == 1) != (ActorQuery && ActorQuery(R, TEXT("Hostile"), ActingPlayer()))) return false;
+			if (Sex >= 0 && SexOf(IsPlayerReference(R) ? R : ReferenceBase(R)) != Sex) return false;
 			if (MinLevel >= 0 || MaxLevel >= 0)
 			{
-				int32 Level = R == PlayerReference() && GetPlayerLevel ? GetPlayerLevel() : GetActorLevel ? GetActorLevel(R) : 0;
+				int32 Level = IsPlayerReference(R) && GetPlayerLevel ? GetPlayerLevel() : GetActorLevel ? GetActorLevel(R) : 0;
 				if (Level <= 0)
 				{
 					FRecordData Rec;
@@ -909,8 +909,8 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	V.RegisterNative(Actor, TEXT("GetDialogueTarget"), [this, Self](FNativeCall& C)
 	{
 		const FFormKey Me = Self(C);
-		const bool bTalking = Me != PlayerReference() && ActorQuery && ActorQuery(Me, TEXT("Talking"), FFormKey());
-		C.Result = FormValue(bTalking ? PlayerReference() : FFormKey(), TEXT("Actor"));
+		const bool bTalking = !IsPlayerReference(Me) && ActorQuery && ActorQuery(Me, TEXT("Talking"), FFormKey());
+		C.Result = FormValue(bTalking ? ActingPlayer() : FFormKey(), TEXT("Actor"));
 	});
 
 	// ---------------------------------------------------------------- flags kept for systems not built yet (stealth meter, combat styles, anim flavors)
@@ -979,7 +979,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	{
 		const FFormKey Base = Self(C);
 		FFormKey Found;
-		if (Base == ReferenceBase(PlayerReference())) Found = PlayerReference();
+		if (Base == ReferenceBase(ActingPlayer())) Found = ActingPlayer();
 		else if (const TConstArrayView<FFormKey> Placed = PlacedActorsOf(Base); Placed.Num() > 0) Found = Placed[0];
 		C.Result = FormValue(Found, TEXT("Actor"));
 	});
@@ -1069,7 +1069,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		if (Me.IsNull() || Part.IsNull()) return;
 		if (ReadAppearance && ReadAppearance(Me, Look) && ChangeHeadPartOf(Look, Part, bRemove) && WriteAppearance) WriteAppearance(Me, Look);
 		// NPCs get their look from their records each time they load: keep what scripts changed (the player's look is saved).
-		if (Me == PlayerReference()) return;
+		if (IsPlayerReference(Me)) return;
 		TArray<FFormKey>& Added = State->HeadPartsAdded.FindOrAdd(Me);
 		TArray<FFormKey>& Removed = State->HeadPartsRemoved.FindOrAdd(Me);
 		Added.Remove(Part);

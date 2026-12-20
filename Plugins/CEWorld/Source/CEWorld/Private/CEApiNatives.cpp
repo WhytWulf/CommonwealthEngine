@@ -197,7 +197,7 @@ void UCEScriptSubsystem::RegisterApiNatives()
 	V.RegisterNative(Perk, TEXT("IsEligible"), [this, Self](FNativeCall& C)
 	{
 		const FFormKey Who = ArgForm(C, 0);
-		C.Result = SV::MakeBool(PerkEligible ? PerkEligible(Who.IsNull() ? PlayerReference() : Who, Self(C)) : false);
+		C.Result = SV::MakeBool(PerkEligible ? PerkEligible(Who.IsNull() ? ActingPlayer() : Who, Self(C)) : false);
 	});
 
 	// ---------------------------------------------------------------- HeadPart
@@ -456,7 +456,7 @@ void UCEScriptSubsystem::RegisterApiNatives()
 	auto BaseOf = [this](const FFormKey& Reference) -> FFormKey
 	{
 		if (const FFormKey* Made = State->Created.Find(Reference)) return *Made;
-		if (Reference == PlayerReference()) return FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
+		if (IsPlayerReference(Reference)) return FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
 		return ReferenceBase(Reference);
 	};
 	auto InFaction = [this](const FFormKey& Actor, const FFormKey& Faction)
@@ -1150,7 +1150,7 @@ void UCEScriptSubsystem::RegisterApiNatives()
 	{
 		TArray<FFormKey> Out;
 		FPlacement P;
-		if (FindActorsNear && LocateReference(PlayerReference(), P)) Out = FindActorsNear(P.Position, 1.0e7f, bDead);
+		if (FindActorsNear && LocateReference(ActingPlayer(), P)) Out = FindActorsNear(P.Position, 1.0e7f, bDead);
 		return Out;
 	};
 	auto Distance = [this](const FFormKey& A, const FFormKey& B)
@@ -1173,13 +1173,13 @@ void UCEScriptSubsystem::RegisterApiNatives()
 	V.RegisterNative(Lh, TEXT("GetClosestActorFromRef"), [this, Bo, Loaded, Closest](FNativeCall& C)
 	{
 		const bool bNoPlayer = Bo(C, 1), bDead = Bo(C, 2);
-		C.Result = FormValue(Closest(ArgForm(C, 0), Loaded(bDead), [&](const FFormKey& R) { return !(bNoPlayer && R == PlayerReference()); }), TEXT("Actor"));
+		C.Result = FormValue(Closest(ArgForm(C, 0), Loaded(bDead), [&](const FFormKey& R) { return !(bNoPlayer && IsPlayerReference(R)); }), TEXT("Actor"));
 	});
 	V.RegisterNative(Lh, TEXT("GetClosestActorWithKeyword"), [this, Bo, Loaded, Closest](FNativeCall& C)
 	{
 		const FFormKey Kw = ArgForm(C, 1);
 		const bool bNoPlayer = Bo(C, 2), bDead = Bo(C, 3);
-		C.Result = FormValue(Closest(ArgForm(C, 0), Loaded(bDead), [&](const FFormKey& R) { return !(bNoPlayer && R == PlayerReference()) && ReferenceHasKeyword(R, Kw); }), TEXT("Actor"));
+		C.Result = FormValue(Closest(ArgForm(C, 0), Loaded(bDead), [&](const FFormKey& R) { return !(bNoPlayer && IsPlayerReference(R)) && ReferenceHasKeyword(R, Kw); }), TEXT("Actor"));
 	});
 	V.RegisterNative(Lh, TEXT("GetActorsByVerticalDistance"), [this, Int, Bo, Forms](FNativeCall& C)
 	{
@@ -1227,7 +1227,7 @@ void UCEScriptSubsystem::RegisterApiNatives()
 	V.RegisterNative(Lh, TEXT("GetNumActorsInHigh"), [Loaded](FNativeCall& C) { C.Result = SV::MakeInt(Loaded(true).Num()); });
 	V.RegisterNative(Lh, TEXT("GetFollowerCount"), [this](FNativeCall& C) { int32 N = 0; for (const FFormKey& T : State->Teammates) N += !IsActorDead(T); C.Result = SV::MakeInt(N); });
 	V.RegisterNative(Lh, TEXT("IsFollowing"), [this](FNativeCall& C) { C.Result = SV::MakeBool(State->Teammates.Contains(ArgForm(C, 0))); });
-	V.RegisterNative(Lh, TEXT("IsFollowingActor"), [this](FNativeCall& C) { C.Result = SV::MakeBool(ArgForm(C, 1) == PlayerReference() && State->Teammates.Contains(ArgForm(C, 0))); });
+	V.RegisterNative(Lh, TEXT("IsFollowingActor"), [this](FNativeCall& C) { C.Result = SV::MakeBool(IsPlayerReference(ArgForm(C, 1)) && State->Teammates.Contains(ArgForm(C, 0))); });
 	V.RegisterNative(Lh, TEXT("GetRunningPackage"), [this](FNativeCall& C) { C.Result = FormValue(ActorForm ? ActorForm(ArgForm(C, 0), TEXT("CurrentPackage")) : FFormKey(), TEXT("Package")); });
 	V.RegisterNative(Lh, TEXT("GetActorFactionsFromList"), [this, InFaction, FormsIn, Forms](FNativeCall& C)
 	{
@@ -1243,7 +1243,7 @@ void UCEScriptSubsystem::RegisterApiNatives()
 	});
 	V.RegisterNative(Lh, TEXT("IsInGodMode"), [](FNativeCall& C) { const IConsoleVariable* G = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Combat.God")); C.Result = SV::MakeBool(G && G->GetBool()); });
 	V.RegisterNative(Lh, TEXT("IsImmortal"), [](FNativeCall& C) { const IConsoleVariable* G = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Combat.God")); C.Result = SV::MakeBool(G && G->GetBool()); });
-	V.RegisterNative(Lh, TEXT("GetPlayerHeading"), [this](FNativeCall& C) { FVector3f A = FVector3f::ZeroVector; if (ActorVector) ActorVector(PlayerReference(), TEXT("Angle"), A); C.Result = SV::MakeFloat(A.Z); });
+	V.RegisterNative(Lh, TEXT("GetPlayerHeading"), [this](FNativeCall& C) { FVector3f A = FVector3f::ZeroVector; if (ActorVector) ActorVector(ActingPlayer(), TEXT("Angle"), A); C.Result = SV::MakeFloat(A.Z); });
 	V.RegisterNative(Lh, TEXT("IsInKillMove"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 	// Weapons held: the equipped weapon's ammo (DNAM 0), magazine (DNAM 52), keywords; ammo carried in magazines' worth.
 	auto Held = [this](const FFormKey& Actor) { return ActorForm ? ActorForm(Actor, TEXT("EquippedWeapon")) : FFormKey(); };
@@ -1441,7 +1441,7 @@ void UCEScriptSubsystem::RegisterApiNatives()
 	auto Crime = [this](const FFormKey& F, int32 Kind) { return GetPlayerCrimeGold ? GetPlayerCrimeGold(F, Kind) : 0; };
 	V.RegisterNative(Fact, TEXT("CanPayCrimeGold"), [this, Self, Crime](FNativeCall& C)
 	{
-		const int32 Caps = CountCharacterItem ? CountCharacterItem(PlayerReference(), FFormKey(FName(TEXT("Fallout4.esm")), 0xF)) : 0;
+		const int32 Caps = CountCharacterItem ? CountCharacterItem(ActingPlayer(), FFormKey(FName(TEXT("Fallout4.esm")), 0xF)) : 0;
 		C.Result = SV::MakeBool(Caps >= Crime(Self(C), 0));
 	});
 	V.RegisterNative(Fact, TEXT("GetInfamy"), [Self, Crime](FNativeCall& C) { C.Result = SV::MakeInt(Crime(Self(C), 0)); });
@@ -1505,7 +1505,7 @@ void UCEScriptSubsystem::RegisterApiNatives()
 		const uint8 Want = uint8(1u << Kind);
 		auto IsKind = [&](const FFormKey& W) { FRecordData R; uint8 F = 0; return ReadRecord(W, R) && R.Read(Tag("DATA"), 11, F) && (F & Want); };
 		TArray<FFormKey> Climate, Any;
-		const FFormKey Cell = CurrentCellOf(PlayerReference());
+		const FFormKey Cell = CurrentCellOf(ActingPlayer());
 		const FFormKey World = Cell.IsNull() ? FFormKey() : Data->GetDatabase().GetCellWorld(Cell);
 		FRecordData Wrld, Clmt;
 		if (!World.IsNull() && ReadRecord(World, Wrld) && ReadRecord(Wrld.GetFormKey(Tag("CNAM")), Clmt))
@@ -1526,7 +1526,7 @@ void UCEScriptSubsystem::RegisterApiNatives()
 	V.RegisterNative(TEXT("Weather"), TEXT("GetSkyMode"), [this](FNativeCall& C)
 	{
 		const TSharedPtr<const FCEGameData> Data = GameData();
-		const FFormKey Cell = CurrentCellOf(PlayerReference());
+		const FFormKey Cell = CurrentCellOf(ActingPlayer());
 		C.Result = SV::MakeInt(Data && !Cell.IsNull() && !Data->GetDatabase().GetCellWorld(Cell).IsNull() ? 3 : 1);
 	});
 

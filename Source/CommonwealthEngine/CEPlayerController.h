@@ -68,6 +68,12 @@ public:
 	ACEPlayerController();
 	virtual ~ACEPlayerController() override;
 
+	/** Server: who this player is to scripts (UCEScriptSubsystem::PlayerReferenceFor): 0 the host (PlayerRef), else
+	 *  an id from their account (or name), the same each time they join this world. Set at login. */
+	uint32 ScriptPlayerId = 0;
+	/** This player's character's reference to scripts (PlayerRef for the host). */
+	FFormKey MyScriptReference() const { return UCEScriptSubsystem::PlayerReferenceFor(ScriptPlayerId); }
+
 	/** Client -> server. */
 	UFUNCTION(Server, Reliable)
 	void ServerReceiveFrame(const TArray<uint8>& Frame);

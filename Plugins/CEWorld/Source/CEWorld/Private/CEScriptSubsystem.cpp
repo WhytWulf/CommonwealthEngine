@@ -85,6 +85,38 @@ UCEScriptSubsystem::~UCEScriptSubsystem() = default;
 
 FFormKey UCEScriptSubsystem::PlayerReference() { return FFormKey(TEXT("Fallout4.esm"), 0x14); }
 
+static const FName PlayerPlugin(TEXT("<player>"));
+
+FFormKey UCEScriptSubsystem::PlayerReferenceFor(uint32 PlayerId)
+{
+	return PlayerId <= 1 ? PlayerReference() : FFormKey(PlayerPlugin, PlayerId);
+}
+
+bool UCEScriptSubsystem::IsPlayerReference(const FFormKey& Reference)
+{
+	return Reference == PlayerReference() || (Reference.Plugin == PlayerPlugin && Reference.LocalId > 1);
+}
+
+uint32 UCEScriptSubsystem::PlayerIdOf(const FFormKey& Reference)
+{
+	return Reference.Plugin == PlayerPlugin && Reference.LocalId > 1 ? Reference.LocalId : 0;
+}
+
+FFormKey UCEScriptSubsystem::ActingPlayer() const
+{
+	return VM ? PlayerReferenceFor(uint32(VM->CurrentContext())) : PlayerReference();
+}
+
+UCEScriptSubsystem::FScopedActingPlayer::FScopedActingPlayer(UCEScriptSubsystem* InScripts, const FFormKey& Player) : Scripts(InScripts)
+{
+	if (Scripts && Scripts->VM) Was = Scripts->VM->SetAmbientContext(PlayerIdOf(Player));
+}
+
+UCEScriptSubsystem::FScopedActingPlayer::~FScopedActingPlayer()
+{
+	if (Scripts && Scripts->VM) Scripts->VM->SetAmbientContext(Was);
+}
+
 bool UCEScriptSubsystem::EnsureVM()
 {
 	if (VM) return true;
@@ -110,6 +142,10 @@ bool UCEScriptSubsystem::EnsureVM()
 		}
 	};
 	VM->RegisterCoreNatives();
+	// Players: PlayerRef read in a script another player set going is that player (see ActingPlayer).
+	VM->SetContextAlias([this]() -> TSharedPtr<FScriptGameObject> { const TSharedPtr<FScriptGameObject>* Found = Objects.Find(PlayerReference()); return Found ? *Found : nullptr; },
+		[this](uint64 Context) -> TSharedPtr<FScriptGameObject> { return Context > 1 ? GetObject(PlayerReferenceFor(uint32(Context))).ToSharedPtr() : nullptr; },
+		[this](const FScriptGameObject& Object) -> uint64 { const FFormKey* Form = ObjectForms.Find(Object.HostId); return Form ? PlayerIdOf(*Form) : 0; });
 	if (!State) State = MakeShared<FCEScriptState>();
 	State->Data = Data;
 	State->PushLeveledAdded();
@@ -157,7 +193,7 @@ FName UCEScriptSubsystem::NativeClassOf(const FFormKey& Form) const
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
 	const FFormDatabase::FLocation* Where = Data ? Data->GetDatabase().Find(Form) : nullptr;
-	if (Form == PlayerReference()) return TEXT("Actor");
+	if (IsPlayerReference(Form)) return TEXT("Actor");
 	if (const FFormKey* Base = State ? State->Created.Find(Form) : nullptr)
 	{
 		const FFormDatabase::FLocation* BaseWhere = Data ? Data->GetDatabase().Find(*Base) : nullptr;
@@ -823,7 +859,7 @@ void UCEScriptSubsystem::RegisterGameNatives()
 			Fade();
 		}
 	});
-	V.RegisterNative(Game, TEXT("GetPlayer"), [this](FNativeCall& C) { C.Result = SV::MakeObject(VM->InstanceAs(GetObject(PlayerReference()), TEXT("Actor"))); });
+	V.RegisterNative(Game, TEXT("GetPlayer"), [this](FNativeCall& C) { C.Result = SV::MakeObject(VM->InstanceAs(GetObject(ActingPlayer()), TEXT("Actor"))); });
 	V.RegisterNative(Form, TEXT("GetFormID"), [Self](FNativeCall& C) { C.Result = SV::MakeInt(int32(Self(C).LocalId)); /* Fallout4.esm forms (load index 0) match the game; other plugins need their load index */ });
 
 	// Activation and doors.
@@ -839,7 +875,7 @@ void UCEScriptSubsystem::RegisterGameNatives()
 		{
 			if (!GetUpFrom || !GetUpFrom(Activator, Me)) UseFurniture(Activator, Me, false);
 		}
-		else if (!bBlocked) DefaultActivate(Me, Activator.IsNull() || Activator == PlayerReference());
+		else if (!bBlocked) DefaultActivate(Me, Activator.IsNull() || IsPlayerReference(Activator));
 		if (!bDefaultOnly) OnActivated(Me, FormOf(C.Args.Num() ? C.Args[0].Object : nullptr));
 		C.Result = SV::MakeBool(true);
 	});

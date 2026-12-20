@@ -115,7 +115,7 @@ bool UCEScriptSubsystem::RunStoryNode(const FFormKey& Id)
 	const FStoryNode* Node = State->StoryNodes.Find(Id);
 	if (!Node) return false;
 	// Story manager conditions run on the player; ones this engine can't evaluate don't hold.
-	if (!ScriptConditions(Node->Conditions, PlayerReference(), FFormKey(), false))
+	if (!ScriptConditions(Node->Conditions, ActingPlayer(), FFormKey(), false))
 	{
 		UE_LOG(LogCEWorld, Verbose, TEXT("Story manager: %s's conditions don't hold"), *Node->EditorId);
 		return false;
@@ -150,7 +150,7 @@ bool UCEScriptSubsystem::RunStoryNode(const FFormKey& Id)
 		}
 		const FQuestRecord* Record = QuestRecord(Q.Quest);
 		if (!Record || (Record->EventType && Record->EventType != StoryEvent->Type)) continue;
-		if (!ScriptConditions(Record->EventConditions, PlayerReference(), Q.Quest, false))
+		if (!ScriptConditions(Record->EventConditions, ActingPlayer(), Q.Quest, false))
 		{
 			UE_LOG(LogCEWorld, Verbose, TEXT("Story manager: %s's event conditions don't hold"), *Record->EditorId);
 			continue;

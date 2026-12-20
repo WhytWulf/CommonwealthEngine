@@ -57,7 +57,7 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 	auto BaseOf = [this](const FFormKey& Reference) -> FFormKey
 	{
 		if (const FFormKey* Created = State->Created.Find(Reference)) return *Created;
-		if (Reference == PlayerReference()) return FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
+		if (IsPlayerReference(Reference)) return FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
 		return ReferenceBase(Reference);
 	};
 
@@ -80,12 +80,12 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 	V.RegisterNative(Ref, TEXT("GetActorRefOwner"), [this, Self, OwnerOf](FNativeCall& C)
 	{
 		const FFormKey Owner = OwnerOf(Self(C));
-		C.Result = !Owner.IsNull() && (Owner == PlayerReference() || FormType(Owner) == Tag("ACHR") || State->Created.Contains(Owner)) ? FormValue(Owner, TEXT("Actor")) : SV();
+		C.Result = !Owner.IsNull() && (IsPlayerReference(Owner) || FormType(Owner) == Tag("ACHR") || State->Created.Contains(Owner)) ? FormValue(Owner, TEXT("Actor")) : SV();
 	});
 	V.RegisterNative(Ref, TEXT("HasActorRefOwner"), [this, Self, OwnerOf](FNativeCall& C)
 	{
 		const FFormKey Owner = OwnerOf(Self(C));
-		C.Result = SV::MakeBool(!Owner.IsNull() && (Owner == PlayerReference() || FormType(Owner) == Tag("ACHR") || State->Created.Contains(Owner)));
+		C.Result = SV::MakeBool(!Owner.IsNull() && (IsPlayerReference(Owner) || FormType(Owner) == Tag("ACHR") || State->Created.Contains(Owner)));
 	});
 	auto SetOwnerNative = [this, Self, SetOwner](FNativeCall& C) { SetOwner(Self(C), ArgForm(C, 0)); };
 	V.RegisterNative(Ref, TEXT("SetActorOwner"), SetOwnerNative);
@@ -518,8 +518,8 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 		const FFormKey To = ArgForm(C, 0);
 		FPlacement At;
 		if (To.IsNull() || !LocateReference(To, At)) return;
-		if (MoveToReference && MoveToReference(PlayerReference(), To, At)) return;
-		if (MoveCharacter) MoveCharacter(PlayerReference(), At);
+		if (MoveToReference && MoveToReference(ActingPlayer(), To, At)) return;
+		if (MoveCharacter) MoveCharacter(ActingPlayer(), At);
 	});
 	for (const TCHAR* Quiet : { TEXT("StartDialogueCameraOrCenterOnTarget"), TEXT("StopDialogueCamera"), TEXT("ShakeController"), TEXT("TriggerScreenBlood"),
 		TEXT("SetCharGenHUDMode"), TEXT("SetInsideMemoryHUDMode"), TEXT("SetCameraTarget"), TEXT("SetPlayerAIDriven"), TEXT("SetPlayerOnElevator") })
@@ -720,7 +720,7 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 		Flags(TEXT("DeferredKill")).Remove(Me);
 		const TMap<FFormKey, float>* Values = State->Values.Find(Me);
 		static const FFormKey Health(FName(TEXT("Fallout4.esm")), 0x2D4);
-		if (Values && Values->Contains(Health) && (*Values)[Health] <= 0.f && !State->Dead.Contains(Me) && Me != PlayerReference())
+		if (Values && Values->Contains(Health) && (*Values)[Health] <= 0.f && !State->Dead.Contains(Me) && !IsPlayerReference(Me))
 		{
 			if (OnKillActor) OnKillActor(Me, FFormKey());
 			if (!State->Dead.Contains(Me)) SetActorDead(Me, true, FFormKey());

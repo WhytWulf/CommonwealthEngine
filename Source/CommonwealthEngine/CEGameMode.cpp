@@ -7,6 +7,7 @@
 #include "CESettings.h"
 #include "CELeveling.h"
 #include "CEFire.h"
+#include "GameFramework/PlayerState.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEPlayerController.h"
@@ -121,14 +122,20 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			UWorld* World = WeakWorld.Get();
 			if (!World) return nullptr;
-			// PlayerRef: the host's character (scripts run on the server).
-			if (Reference == UCEScriptSubsystem::PlayerReference())
+			// PlayerRef: the host's character (scripts run on the server); another player's reference: theirs.
+			if (UCEScriptSubsystem::IsPlayerReference(Reference))
 			{
+				const uint32 Id = UCEScriptSubsystem::PlayerIdOf(Reference);
+				ACECharacter* Any = nullptr;
 				for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
 				{
-					if (ACECharacter* Body = It->IsValid() ? Cast<ACECharacter>((*It)->GetPawn()) : nullptr) return Body;
+					const ACEPlayerController* PC = Cast<ACEPlayerController>(It->Get());
+					ACECharacter* Body = PC ? Cast<ACECharacter>(PC->GetPawn()) : nullptr;
+					if (!Body) continue;
+					if (PC->ScriptPlayerId == Id || (Id == 0 && PC->IsLocalController())) return Body;
+					if (Id == 0 && !Any) Any = Body;
 				}
-				return nullptr;
+				return Any;
 			}
 			for (TActorIterator<ACECharacter> It(World); It; ++It)
 			{
@@ -136,6 +143,8 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			}
 			return nullptr;
 		};
+		// The player the running script acts for (PlayerRef outside scripts).
+		auto Acting = [WeakWorld]() { UWorld* W = WeakWorld.Get(); const UCEScriptSubsystem* S = W ? W->GetSubsystem<UCEScriptSubsystem>() : nullptr; return S ? S->ActingPlayer() : UCEScriptSubsystem::PlayerReference(); };
 		// What scripts tell the player goes to every player (the quests are shared): their HUDs and journals.
 		auto ForEachPlayer = [WeakWorld](TFunctionRef<void(ACEPlayerController&)> Do)
 		{
@@ -151,20 +160,20 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		Scripts->ShowVaultBoy = [ForEachPlayer](const FString& Swf, const FFormKey& Sound) { ForEachPlayer([&](ACEPlayerController& PC) { PC.ClientVaultBoy(Swf, FCEFormRef(Sound)); }); };
 		// The scripts' player is the host's character: its perks and level are that character's; experience scripts
 		// reward goes to every player (the quests are shared).
-		Scripts->GetPlayerPerks = [Find](TSet<FFormKey>& Out)
+		Scripts->GetPlayerPerks = [Find, Acting](TSet<FFormKey>& Out)
 		{
-			const ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference());
+			const ACECharacter* Body = Find(Acting());
 			if (!Body) return false;
 			Out = Body->GetPerkSet();
 			return true;
 		};
-		Scripts->ChangePlayerPerk = [Find](const FFormKey& Perk, bool bAdd)
+		Scripts->ChangePlayerPerk = [Find, Acting](const FFormKey& Perk, bool bAdd)
 		{
-			if (ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference())) Body->ChangePerk(Perk, bAdd);
+			if (ACECharacter* Body = Find(Acting())) Body->ChangePerk(Perk, bAdd);
 		};
-		Scripts->GetPlayerLevel = [Find]
+		Scripts->GetPlayerLevel = [Find, Acting]
 		{
-			const ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference());
+			const ACECharacter* Body = Find(Acting());
 			return Body ? Body->GetProgression().Level : 1;
 		};
 		Scripts->GetActorLevel = [Find](const FFormKey& Reference)
@@ -181,23 +190,23 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (!Data) return 0;
 			return Mode->Leveling.ZoneLevel(*Data, FCELeveling::ZoneOf(*Data, Reference, Cell), Mode->GetWorld());
 		};
-		Scripts->GetPlayerCrimeGold = [Find](const FFormKey& Faction, int32 Kind)
+		Scripts->GetPlayerCrimeGold = [Find, Acting](const FFormKey& Faction, int32 Kind)
 		{
-			const ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference());
+			const ACECharacter* Body = Find(Acting());
 			return Body ? Body->GetCrimeGold(Faction, Kind) : 0;
 		};
-		Scripts->SetPlayerCrimeGold = [Find](const FFormKey& Faction, int32 Gold, int32 Kind, bool bAdd)
+		Scripts->SetPlayerCrimeGold = [Find, Acting](const FFormKey& Faction, int32 Gold, int32 Kind, bool bAdd)
 		{
-			if (ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference())) Body->SetCrimeGold(Faction, Gold, Kind, bAdd);
+			if (ACECharacter* Body = Find(Acting())) Body->SetCrimeGold(Faction, Gold, Kind, bAdd);
 		};
-		Scripts->IsPlayerEnemy = [Find](const FFormKey& Faction)
+		Scripts->IsPlayerEnemy = [Find, Acting](const FFormKey& Faction)
 		{
-			const ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference());
+			const ACECharacter* Body = Find(Acting());
 			return Body && Body->IsCrimeEnemy(Faction);
 		};
-		Scripts->SetPlayerEnemy = [Find](const FFormKey& Faction, bool bEnemy)
+		Scripts->SetPlayerEnemy = [Find, Acting](const FFormKey& Faction, bool bEnemy)
 		{
-			if (ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference())) Body->SetCrimeEnemy(Faction, bEnemy);
+			if (ACECharacter* Body = Find(Acting())) Body->SetCrimeEnemy(Faction, bEnemy);
 		};
 		Scripts->RewardPlayerXP = [ForEachPlayer](int32 Amount)
 		{
@@ -512,9 +521,9 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			if (ACEGameState* State = WeakWorld.IsValid() ? WeakWorld->GetGameState<ACEGameState>() : nullptr) State->PassHours(Hours);
 		};
-		Scripts->AddPlayerPerkPoints = [Find](int32 Points)
+		Scripts->AddPlayerPerkPoints = [Find, Acting](int32 Points)
 		{
-			if (ACECharacter* Body = const_cast<ACECharacter*>(Find(UCEScriptSubsystem::PlayerReference()))) Body->AddPerkPoints(Points);
+			if (ACECharacter* Body = const_cast<ACECharacter*>(Find(Acting()))) Body->AddPerkPoints(Points);
 		};
 		Scripts->AllMapMarkers = [WeakWorld]()
 		{
@@ -539,10 +548,10 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			ACECharacter* Body = Find(Actor);
 			return Body && Body->IsNpc() && Body->PathToReference(Target, Pace, MoveTemp(OnDone));
 		};
-		Scripts->PlayerFavorites = [Find]()
+		Scripts->PlayerFavorites = [Find, Acting]()
 		{
 			TArray<FFormKey> Out;
-			if (const ACECharacter* Body = Find(UCEScriptSubsystem::PlayerReference())) for (int32 i = 0; i < ACECharacter::FavoriteSlots; ++i) if (const FFormKey F = Body->FavoriteAt(i); !F.IsNull()) Out.Add(F);
+			if (const ACECharacter* Body = Find(Acting())) for (int32 i = 0; i < ACECharacter::FavoriteSlots; ++i) if (const FFormKey F = Body->FavoriteAt(i); !F.IsNull()) Out.Add(F);
 			return Out;
 		};
 		Scripts->ActorForm = [Find](const FFormKey& Actor, FName Query)
@@ -998,7 +1007,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			for (TActorIterator<ACECharacter> It(World); It; ++It)
 			{
 				if ((!bIncludeDead && It->IsDead()) || FVector::Dist(It->GetActorLocation(), Where) > Reach) continue;
-				const FFormKey Key = It->IsNpc() ? It->GetActorReference() : UCEScriptSubsystem::PlayerReference();
+				const FFormKey Key = It->GetScriptReference();
 				if (!Key.IsNull()) Out.AddUnique(Key);
 			}
 			return Out;
@@ -1043,7 +1052,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			UCEWorldSubsystem* WorldData = Mode->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
 			const TSharedPtr<const FCEGameData> Data = WorldData ? WorldData->GetGameData(Error) : nullptr;
 			ACECharacter* Body = Find(Line.Speaker);
-			if (Data && Line.Speaker != UCEScriptSubsystem::PlayerReference())
+			if (Data && !UCEScriptSubsystem::IsPlayerReference(Line.Speaker))
 			{
 				FFormKey Base = S && S->ActorBaseOf ? S->ActorBaseOf(Line.Speaker) : FFormKey();
 				FRecordData R;
@@ -1140,7 +1149,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		Scripts->MoveToReference = [WeakMode](const FFormKey& Reference, const FFormKey& Target, const FPlacement& To)
 		{
 			ACEGameMode* Mode = WeakMode.Get();
-			if (!Mode || Reference != UCEScriptSubsystem::PlayerReference()) return false;
+			if (!Mode || !UCEScriptSubsystem::IsPlayerReference(Reference)) return false;
 			FString Error;
 			const TSharedPtr<const FCEGameData> Data = Mode->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
 			if (!Data) return false;
@@ -1175,7 +1184,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			// The player on the way somewhere (a script's MoveTo or door just before): in it once there.
 			ACEGameMode* Mode = WeakMode.Get();
-			if (Mode && Actor == UCEScriptSubsystem::PlayerReference() && (Mode->PendingTravel || Mode->PendingArrival))
+			if (Mode && UCEScriptSubsystem::IsPlayerReference(Actor) && (Mode->PendingTravel || Mode->PendingArrival))
 			{
 				Mode->AfterTravel.Add([Find, Actor, Furniture, bSnap]
 				{
@@ -1837,7 +1846,10 @@ void ACEGameMode::MessageBoxChosen(int32 Id, int32 Button)
 }
 
 void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const FVector& Direction)
-{
+{	// Who activates, to scripts (PlayerRef for the host, a friend their own reference).
+	const ACEPlayerController* Activator = Cast<ACEPlayerController>(Who);
+	const FFormKey ActivatorRef = Activator ? Activator->MyScriptReference() : UCEScriptSubsystem::PlayerReference();
+
 	if (!CellActor && !Exterior)
 	{
 		return;
@@ -1868,7 +1880,7 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 			UE_LOG(LogCommonwealth, Log, TEXT("Activate: the body of %s"), *Body->GetScriptReference().ToString());
 			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>(); Scripts && !Body->GetActorReference().IsNull())
 			{
-				Scripts->OnActivated(Body->GetActorReference(), UCEScriptSubsystem::PlayerReference());
+				Scripts->OnActivated(Body->GetActorReference(), ActivatorRef);
 			}
 			Searcher->OpenContainer(Body);
 			return;
@@ -1905,7 +1917,7 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 			UE_LOG(LogCommonwealth, Log, TEXT("Activate: talking to %s"), *Body->GetActorReference().ToString());
 			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
 			{
-				Scripts->OnActivated(Body->GetActorReference(), UCEScriptSubsystem::PlayerReference());
+				Scripts->OnActivated(Body->GetActorReference(), ActivatorRef);
 				Scripts->Greet(Body->GetActorReference(), nullptr);
 			}
 			return;
@@ -1938,7 +1950,7 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 				}
 				return;
 			}
-			if (Scripts) Scripts->OnActivated(Built, UCEScriptSubsystem::PlayerReference());
+			if (Scripts) Scripts->OnActivated(Built, ActivatorRef);
 			if (Type == CEData::MakeTag("DOOR"))
 			{
 				const bool bOpen = !Ws->IsDoorOpen(Built).Get(false);
@@ -2001,7 +2013,7 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		const CEWorkshop::FWorkshop* W = Workshops ? Workshops->GetWorkshop(Result.Reference) : nullptr;
 		if (W && ACEPlayerController::WorkshopFor(Who->GetPawn(), Result.Reference))
 		{
-			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->OnActivated(Result.Reference, UCEScriptSubsystem::PlayerReference());
+			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->OnActivated(Result.Reference, ActivatorRef);
 			Builder->ClientEnterWorkshop(FCEFormRef(Result.Reference));
 			Builder->ServerWorkshopStockFor(Result.Reference);
 			return;
@@ -2016,10 +2028,9 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 	}
 	if (!Result.Reference.IsNull())
 	{
-		// Every player is the player to scripts for now (multiplayer: the activating player's reference, see SPEC).
 		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
 		{
-			Scripts->OnActivated(Result.Reference, UCEScriptSubsystem::PlayerReference());
+			Scripts->OnActivated(Result.Reference, ActivatorRef);
 			// An activator's own sound (ACTI VNAM: switches, buttons, levers), where it stands.
 			FString Error;
 			const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
@@ -2445,7 +2456,7 @@ void ACEGameMode::TickActors()
 		const TSharedPtr<const FCEGameData> Data = WorldData->GetGameData(Error);
 		for (const TPair<FFormKey, FFormKey>& Moved : Scripts->GetMovedCells())
 		{
-			if (Moved.Key == UCEScriptSubsystem::PlayerReference() || !LoadedCells.Contains(Moved.Value) || !Data) continue;
+			if (UCEScriptSubsystem::IsPlayerReference(Moved.Key) || !LoadedCells.Contains(Moved.Value) || !Data) continue;
 			if (Data->GetDatabase().GetReferenceCell(Moved.Key) == Moved.Value) continue; // home: placed as usual
 			FRecordData Record;
 			FCellRenderList::FActor Actor;
@@ -2761,6 +2772,28 @@ void ACEGameMode::TickNetTest()
 			NetTestDoorTime = 0;
 			Scripts->BlockActivation(FFormKey(TEXT("Fallout4.esm"), 0x001977), true, true);
 			UE_LOG(LogCommonwealth, Display, TEXT("Net test: vault door's activation blocked"));
+			// The friend's own script state: what scripts running for them set is theirs (Game.GetPlayer() is them).
+			for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+			{
+				const ACEPlayerController* PC = Cast<ACEPlayerController>(It->Get());
+				if (!PC || PC->IsLocalController()) continue;
+				const FFormKey Friend = PC->MyScriptReference();
+				FFormKey Player;
+				{
+					UCEScriptSubsystem::FScopedActingPlayer As(Scripts, Friend);
+					Player = Scripts->ActingPlayer();
+				}
+				Scripts->AttachHeldItemMod(Player, FFormKey(TEXT("Fallout4.esm"), 0x004822), FFormKey(TEXT("Fallout4.esm"), 0x0F0002));
+				Scripts->SetFaceExpression(Player, TArray<uint8>{ 0, 60 });
+				// Scripts find the friend's character by it (where it stands, as Find has it).
+				const FString Where = Scripts->DescribeWhere(Friend);
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: the friend is %s to scripts (acting as them: %s); their own item mod and face; where: %s"), *Friend.ToString(), *Player.ToString(), *Where);
+				if (Player != Friend)
+				{
+					Finish(false, TEXT("scripts acting for the friend didn't have them as the player"));
+					return;
+				}
+			}
 		}
 		if (bNetTestSawRemoteJoin && NetTestDoorTime == 0 && Server->NumJoined() == 1)
 		{
@@ -2825,6 +2858,23 @@ void ACEGameMode::PostLogin(APlayerController* NewPlayer)
 {
 	Super::PostLogin(NewPlayer);
 	ACEPlayerController* PC = Cast<ACEPlayerController>(NewPlayer);
+	// Who they are to scripts: the host PlayerRef; a friend an id of their own, the same whenever they join this world
+	// (from their account, else the name they play under), so what scripts gave them is theirs again.
+	if (PC && !PC->IsLocalController())
+	{
+		FString Who = PC->PlayerState && PC->PlayerState->GetUniqueId().IsValid() ? PC->PlayerState->GetUniqueId()->ToString() : FString();
+		if (Who.IsEmpty() && PC->PlayerState) Who = PC->PlayerState->GetPlayerName();
+		// (Within a form id's 24 bits; 0 and 1 are the host's.)
+		uint32 Id = FMath::Max(FCrc::StrCrc32(*Who) & 0x00FFFFFFu, 2u);
+		// (Two in the session can't share one.)
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+		{
+			const ACEPlayerController* Other = Cast<ACEPlayerController>(It->Get());
+			if (Other && Other != PC && Other->ScriptPlayerId == Id) Id = FMath::Max((Id + 1) & 0x00FFFFFFu, 2u);
+		}
+		PC->ScriptPlayerId = Id;
+		UE_LOG(LogCommonwealth, Log, TEXT("Player %s is %s to scripts"), *Who, *UCEScriptSubsystem::PlayerReferenceFor(Id).ToString());
+	}
 	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	if (!PC || !Scripts) return;
 	for (const FCEQuestNotice& Notice : FCEJournal::Snapshot(Scripts->GetJournal())) PC->ClientQuestNotice(Notice);
