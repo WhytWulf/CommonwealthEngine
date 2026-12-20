@@ -1526,6 +1526,8 @@ public:
 	UPROPERTY(Replicated)
 	TArray<FCEGivenName> ItemNames;
 	FString ItemNameOf(const FFormKey& Item) const;
+	/** What a carried item is called: the name the player gave it, else its instance name with its mods on (INNR). */
+	FString DisplayNameOf(const FFormKey& Item) const;
 	/** Workbench mods: what's been fitted to a kind of item (over its defaults), and (server) setting them. */
 	TArray<FFormKey> CraftedModsOf(const FFormKey& Item) const;
 	void SetCraftedMods(const FFormKey& Item, TConstArrayView<FFormKey> Mods);

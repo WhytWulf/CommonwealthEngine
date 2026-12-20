@@ -356,7 +356,8 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	V.RegisterNative(Ref, TEXT("AttachMod"), [this, Self, CarriedMod](FNativeCall& C)
 	{
 		if (!ArgForm(C, 0).IsNull()) State->ReferenceMods.FindOrAdd(Self(C)).AddUnique(ArgForm(C, 0));
-		CarriedMod(Self(C), ArgForm(C, 0), true);
+		const bool bCarried = CarriedMod(Self(C), ArgForm(C, 0), true);
+		UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: mod %s fitted to %s%s"), *ArgForm(C, 0).ToString(), *Self(C).ToString(), bCarried ? TEXT(" (carried)") : TEXT(""));
 		C.Result = SV::MakeBool(true);
 	});
 	V.RegisterNative(Ref, TEXT("RemoveMod"), [this, Self, CarriedMod](FNativeCall& C)

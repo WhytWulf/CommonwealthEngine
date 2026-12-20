@@ -155,7 +155,7 @@ void FCEFrontEnd::RefreshContainer()
 	if (!MenuClip) return;
 
 	// What each side lists: items that can be carried, by name.
-	auto Fill = [&](TArray<FPipRow>& Out, const TArray<FCEInventoryItem>& Items, TFunctionRef<bool(const FFormKey&)> IsEquipped)
+	auto Fill = [&](TArray<FPipRow>& Out, const TArray<FCEInventoryItem>& Items, TFunctionRef<bool(const FFormKey&)> IsEquipped, const ACECharacter* Holder)
 	{
 		Out.Reset();
 		for (const FCEInventoryItem& Entry : Items)
@@ -163,15 +163,17 @@ void FCEFrontEnd::RefreshContainer()
 			const FFormKey Key = Entry.Item.ToKey();
 			const FItemRecordInfo* Record = Entry.Count > 0 ? ItemInfo(Key) : nullptr;
 			if (!Record || Record->bNonPlayable) continue;
-			FString Name = Data ? Data->GetDisplayName(Key) : FString();
+			// (Named with its mods on: the holder's, where we know them; else its default ones.)
+			FString Name = Holder ? Holder->DisplayNameOf(Key) : Data ? CEWorld::InstanceName(*Data, Key) : FString();
+			if (Name.IsEmpty() && Data) Name = Data->GetDisplayName(Key);
 			if (Name.IsEmpty()) Name = Key.ToString();
 			Out.Add({ Key, Name, Entry.Count, IsEquipped(Key) });
 		}
 		Out.Sort([](const FPipRow& A, const FPipRow& B) { return A.Name < B.Name; });
 	};
 	static const TArray<FCEInventoryItem> Nothing;
-	Fill(LootRows[0], Body ? Body->GetInventory() : Nothing, [Body](const FFormKey& Key) { return Body && Body->IsEquipped(Key); });
-	Fill(LootRows[1], LootItems, [this](const FFormKey& Key) { return LootEquipped.Contains(FCEFormRef(Key)); });
+	Fill(LootRows[0], Body ? Body->GetInventory() : Nothing, [Body](const FFormKey& Key) { return Body && Body->IsEquipped(Key); }, Body);
+	Fill(LootRows[1], LootItems, [this](const FFormKey& Key) { return LootEquipped.Contains(FCEFormRef(Key)); }, Owner.IsValid() ? Owner->GetOpenedBody() : nullptr);
 	// Emptied: over to the other side (as the game moves the cursor once the last thing is taken).
 	if (LootRows[LootSide].IsEmpty() && LootRows[1 - LootSide].Num()) LootSide = 1 - LootSide;
 

@@ -46,6 +46,8 @@ struct CEDATA_API FItemRecordInfo
 	TArray<FFormKey> Keywords;
 	/** Equip slot type (ETYP: either hand, both hands, grenade slot...), null if none. */
 	FFormKey EquipType;
+	/** INRD: the instance naming rules its name is built by with its mods on (weapons, apparel); null if none. */
+	FFormKey NamingRules;
 
 	// Weapons.
 	FFormKey Ammo;

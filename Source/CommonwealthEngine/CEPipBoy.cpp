@@ -762,7 +762,7 @@ void FCEFrontEnd::RefreshPipBoy()
 			const FFormKey Key = Entry.Item.ToKey();
 			const FItemRecordInfo* Record = ItemInfo(Key);
 			if (!Record || CategoryOf(Record->Kind) != Kind || Record->bNonPlayable) continue;
-			FString Name = Body->ItemNameOf(Key);
+			FString Name = Body->DisplayNameOf(Key);
 			if (Name.IsEmpty()) Name = Data->GetDisplayName(Key);
 			if (Name.IsEmpty()) Name = Key.ToString();
 			PipRows.Add({ Key, Name, Entry.Count, Body->IsEquipped(Key) });

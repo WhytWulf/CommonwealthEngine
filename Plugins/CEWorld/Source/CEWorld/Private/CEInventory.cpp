@@ -8,6 +8,9 @@
 #include "CEData/ActorRecords.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/ItemRecords.h"
+#include "CEData/NamingRules.h"
+#include "Misc/ScopeLock.h"
+#include "HAL/IConsoleManager.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
 
@@ -224,4 +227,72 @@ bool CEWorld::DescribeWeaponUse(const FCEGameData& Data, const FFormKey& Weapon,
 	const double Speed = FMath::Max(Out.Info.Speed, 0.2f);
 	Out.ShotInterval = Out.bFlame ? 0.1 : Out.Info.IsAutomatic() ? 0.11 / Speed : FMath::Max(0.35, double(Out.Info.AttackDelay) * 1.6) / Speed;
 	return true;
+}
+
+namespace
+{
+	TAutoConsoleVariable<bool> CVarInstanceNames(TEXT("ce.Items.InstanceNames"), true, TEXT("Weapons and apparel are named by their instance naming rules (INNR) with their mods on."));
+
+	/** A naming rules record as names: per ruleset, its names by index with their texts read. */
+	struct FReadRules
+	{
+		struct FName { FString Text; TArray<FFormKey> Keywords; bool bProperty = false; };
+		TArray<TArray<FName>> Rulesets;
+	};
+
+	TSharedPtr<const FReadRules> ReadRules(const FCEGameData& Data, const FFormKey& Rules)
+	{
+		static FCriticalSection Lock;
+		static TMap<TPair<const FCEGameData*, FFormKey>, TSharedPtr<const FReadRules>> Cache;
+		const TPair<const FCEGameData*, FFormKey> Key(&Data, Rules);
+		{
+			FScopeLock Guard(&Lock);
+			if (const TSharedPtr<const FReadRules>* Found = Cache.Find(Key)) return *Found;
+		}
+		TSharedPtr<FReadRules> Out;
+		FRecordData R;
+		FString Error;
+		FNamingRules Info;
+		if (Data.GetDatabase().Read(Rules, R, Error) && CEData::DecodeNamingRules(R, Info))
+		{
+			Out = MakeShared<FReadRules>();
+			for (FNamingRules::FRuleset& Set : Info.Rulesets)
+			{
+				Set.Names.StableSort([](const FNamingRules::FName& A, const FNamingRules::FName& B) { return A.Index < B.Index; });
+				TArray<FReadRules::FName>& Names = Out->Rulesets.AddDefaulted_GetRef();
+				for (const FNamingRules::FName& N : Set.Names) Names.Add({ Data.GetFieldText(R, N.TextField), N.Keywords, N.bHasProperty });
+			}
+		}
+		FScopeLock Guard(&Lock);
+		Cache.Add(Key, Out);
+		return Out;
+	}
+}
+
+FString CEWorld::InstanceName(const FCEGameData& Data, const FFormKey& Item, TConstArrayView<FFormKey> Attached)
+{
+	const FString Own = Data.GetDisplayName(Item);
+	FItemRecordInfo Info;
+	if (!CVarInstanceNames.GetValueOnAnyThread() || !ReadItem(Data, Item, Info) || Info.NamingRules.IsNull()) return Own;
+	if (Info.Kind == EItemKind::Weapon) ApplyWeaponMods(Data, Info, Attached);
+	else if (Info.Kind == EItemKind::Apparel) ApplyArmorMods(Data, Info, Attached);
+	else return Own;
+	const TSharedPtr<const FReadRules> Rules = ReadRules(Data, Info.NamingRules);
+	if (!Rules) return Own;
+	const TSet<FFormKey> Has(Info.Keywords);
+	TArray<FString> Parts;
+	for (const TArray<FReadRules::FName>& Names : Rules->Rulesets)
+	{
+		for (const FReadRules::FName& N : Names)
+		{
+			// (Property tests aren't read yet: a name with one isn't taken.)
+			if (N.bProperty || N.Keywords.ContainsByPredicate([&](const FFormKey& K) { return !Has.Contains(K); })) continue;
+			FString Text = N.Text.Replace(TEXT("*"), *Own).TrimStartAndEnd();
+			// (A sorting tag the item's own name already starts with, as sorter patches put in names too, isn't doubled.)
+			const bool bHadTag = Text.StartsWith(TEXT("[")) && !N.Text.Contains(TEXT("*")) && Own.Contains(Text);
+			if (!Text.IsEmpty() && !bHadTag) Parts.Add(MoveTemp(Text));
+			break;
+		}
+	}
+	return Parts.IsEmpty() ? Own : FString::Join(Parts, TEXT(" "));
 }

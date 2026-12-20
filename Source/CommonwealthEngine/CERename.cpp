@@ -5,6 +5,7 @@
 
 #include "CEPlayerController.h"
 #include "CECharacter.h"
+#include "CEWorld/CEInventory.h"
 #include "CEWorld/CECellActor.h"
 #include "CEData/RenderRecords.h"
 #include "CEGameState.h"
@@ -48,6 +49,14 @@ FString ACECharacter::ItemNameOf(const FFormKey& Item) const
 {
 	for (const FCEGivenName& N : ItemNames) if (N.Form.ToKey() == Item) return N.Name;
 	return FString();
+}
+
+FString ACECharacter::DisplayNameOf(const FFormKey& Item) const
+{
+	const FString Given = ItemNameOf(Item);
+	if (!Given.IsEmpty()) return Given;
+	const TSharedPtr<const FCEGameData> Data = RenameDataOf(*this);
+	return Data ? CEWorld::InstanceName(*Data, Item, ItemModsOf(Item)) : FString();
 }
 
 void ACECharacter::ServerRenameItem_Implementation(const FCEFormRef& Item, const FString& Name)

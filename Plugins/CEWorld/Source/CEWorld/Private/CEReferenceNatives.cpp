@@ -6,6 +6,8 @@
 #include "CEScriptState.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEInventory.h"
+#include "CEWorld/CEWeaponModel.h"
+#include "CEData/ItemRecords.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/FormDatabase.h"
@@ -134,6 +136,22 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 				if (!Race.IsNull() && ReadRecord(Race, RaceRecord) && Listed(RaceRecord)) return true;
 			}
 		}
+		// A placed weapon or apparel: its mods' keywords too (its default ones, and those scripts fitted: the legendary
+		// quest's rules look at the weapon it placed for its kind, ma_HuntingRifle and the like).
+		const FFormKey Base = BaseOf(Reference);
+		const uint32 Type = Base.IsNull() ? 0 : FormType(Base);
+		if (Type == Tag("WEAP") || Type == Tag("ARMO"))
+		{
+			FItemRecordInfo Info;
+			if (const TSharedPtr<const FCEGameData> Data = GameData(); Data && CEWorld::ReadItem(*Data, Base, Info))
+			{
+				const TArray<FFormKey>* Mods = State->ReferenceMods.Find(Reference);
+				const TConstArrayView<FFormKey> Attached = Mods ? TConstArrayView<FFormKey>(*Mods) : TConstArrayView<FFormKey>();
+				if (Type == Tag("WEAP")) CEWorld::ApplyWeaponMods(*Data, Info, Attached);
+				else CEWorld::ApplyArmorMods(*Data, Info, Attached);
+				if (Info.Keywords.Contains(Keyword)) return true;
+			}
+		}
 		return false;
 	};
 	ReferenceKeywordCheck = HasKeyword;
@@ -199,6 +217,14 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		if (Old.IsNull()) SetEnabled(Reference, false); // out of the world (IsDisabled still says no: see below)
 		State->InContainer.Add(Reference, To);
 		Change(To, BaseOf(Reference), 1);
+		// Its mods go with it (the legendary quest fits its mod to the item it placed, then gives it to the actor).
+		if (const TArray<FFormKey>* Mods = State->ReferenceMods.Find(Reference); Mods && Mods->Num())
+		{
+			TArray<FFormKey>& Carried = State->ItemMods.FindOrAdd(To).FindOrAdd(BaseOf(Reference));
+			for (const FFormKey& Mod : *Mods) Carried.AddUnique(Mod);
+			++ItemModsRevision;
+			UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s's %d mods go with it into %s"), *Reference.ToString(), Mods->Num(), *To.ToString());
+		}
 		SendRefEvent(Reference, TEXT("OnContainerChanged"), { FormValue(To, TEXT("ObjectReference")), FormValue(Old, TEXT("ObjectReference")) });
 		return Old;
 	};
@@ -719,9 +745,22 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		// As in the game, the caller goes on once the new objects' OnInit has run (scripts read what it sets).
 		TArray<uint64> Inits;
 		VM->CollectInits(&Inits);
+		// A leveled item list places an item it gives (the legendary quest places one from its weapon lists, then fits
+		// the legendary mod its weapon's keywords allow): rolled by the place's level, as its contents would be.
+		const bool bLeveledItem = FormType(Base) == CEData::MakeTag("LVLI");
 		for (int32 i = 0; i < N; ++i)
 		{
-			Last = CreateReference(Base, Self(C));
+			FFormKey Placed = Base;
+			if (bLeveledItem)
+			{
+				const TSharedPtr<const FCEGameData> Data = GameData();
+				const int32 Level = GetContentsLevel ? GetContentsLevel(Self(C), CurrentCellOf(Self(C))) : 0;
+				const TArray<FCEInventoryItem> Rolled = Data ? CEWorld::RollInventoryEntry(*Data, Base, 1, FMath::Rand(), Level) : TArray<FCEInventoryItem>();
+				if (Rolled.IsEmpty()) continue;
+				Placed = Rolled[0].Item.ToKey();
+				UE_LOG(LogCEWorld, Log, TEXT("Scripts: leveled list %s placed as %s (level %d)"), *Base.ToString(), *Placed.ToString(), Level);
+			}
+			Last = CreateReference(Placed, Self(C));
 			if (Bool(C, DisabledArg, false)) SetEnabled(Last, false);
 		}
 		C.Result = FormValue(Last, TEXT("ObjectReference"));

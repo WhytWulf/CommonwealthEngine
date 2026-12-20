@@ -267,6 +267,8 @@ public:
 	 */
 	/** A body searched, or (bLiving) a living NPC's trade (Actor.OpenInventory: companions, settlers). */
 	void OpenContainer(class ACECharacter* Container, bool bLiving = false);
+	/** The body being searched (host side; null for a container or on clients). */
+	class ACECharacter* GetOpenedBody() const { return OpenedBody.Get(); }
 	/** bRemote: opened by a script, from afar (no reach). */
 	void OpenContainer(const FFormKey& Reference, const FFormKey& Base, const FVector& Location, bool bRemote = false);
 	/** Server -> client: the open container (an id per opening; 0 closes the menu), its name and contents. */
@@ -744,6 +746,9 @@ public:
 	/** Debug: a weapon's default mods and the properties they set. */
 	UFUNCTION(Exec)
 	void weaponmods(const FString& Weapon);
+	/** Debug: an instance naming rules record (editor id or plugin:hex), rulesets and names with their keywords. */
+	UFUNCTION(Exec)
+	void innr(const FString& Rules);
 	/** Fits an object mod (OMOD editor id or Plugin.esp:id) on the drawn weapon, in place of its own there; "none" takes them off. */
 	UFUNCTION(Exec)
 	void attachmod(const FString& Mod);

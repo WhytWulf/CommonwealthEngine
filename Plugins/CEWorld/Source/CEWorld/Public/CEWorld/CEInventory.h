@@ -60,6 +60,12 @@ namespace CEWorld
 
 	/** An item form's record, decoded (any of the item types); false if it isn't one. */
 	CEWORLD_API bool ReadItem(const FCEGameData& Data, const FFormKey& Item, FItemRecordInfo& Out);
+	/**
+	 * An item's name with its mods on (its default ones, Attached in their places), by its instance naming rules
+	 * (INRD): each ruleset gives its first name (by index) whose keywords the item has, "*" its own name, joined by
+	 * spaces ("[Rifle] Hunting Rifle | Hitman's" in a Complex Sorter list). Items without rules: their own name.
+	 */
+	CEWORLD_API FString InstanceName(const FCEGameData& Data, const FFormKey& Item, TConstArrayView<FFormKey> Attached = {});
 
 	/**
 	 * What an actor base carries to begin with: its (inventory template's) CNTO entries, leveled item lists picked by

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEPlayerController.h"
+#include "CEData/NamingRules.h"
 #include "Components/LocalLightComponent.h"
 #include "UObject/UObjectIterator.h"
 #include "CEFire.h"
@@ -3012,6 +3013,34 @@ void ACEPlayerController::attachmod(const FString& Mod)
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("attachmod: %s (%s) on %s"), *Info.EditorId, *Form.ToString(), *Body->GetEquippedWeapon().ToString());
 	Body->ServerAttachWeaponMod(FCEFormRef(Form));
+}
+
+void ACEPlayerController::innr(const FString& Rules)
+{
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Data) return;
+	FFormKey Key = Rules.Contains(TEXT(":")) ? CEData::ParseFormKey(Rules) : Data->GetDatabase().FindByEditorId(CEData::MakeTag("INNR"), Rules);
+	FRecordData R;
+	FNamingRules Info;
+	if (Key.IsNull() || !Data->GetDatabase().Read(Key, R, Error) || !CEData::DecodeNamingRules(R, Info)) { UE_LOG(LogCommonwealth, Log, TEXT("innr: no rules %s"), *Rules); return; }
+	UE_LOG(LogCommonwealth, Log, TEXT("innr %s (%s, from %s): target 0x%X, %d rulesets"), *Info.EditorId, *Key.ToString(), *R.Plugin.ToString(), Info.Target, Info.Rulesets.Num());
+	for (int32 s = 0; s < Info.Rulesets.Num(); ++s)
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("  ruleset %d: %d names"), s, Info.Rulesets[s].Names.Num());
+		for (const FNamingRules::FName& N : Info.Rulesets[s].Names)
+		{
+			FString Keywords;
+			for (const FFormKey& K : N.Keywords)
+			{
+				FRecordData KR;
+				Keywords += TEXT(" ") + (Data->GetDatabase().Read(K, KR, Error) ? KR.GetString(CEData::MakeTag("EDID")) : K.ToString());
+			}
+			UE_LOG(LogCommonwealth, Log, TEXT("    \"%s\" [%u]%s%s"), *Data->GetFieldText(R, N.TextField), N.Index, *Keywords,
+				N.bHasProperty ? *FString::Printf(TEXT(" property %u op %u %.2f"), N.Property, N.Op, N.PropertyValue) : TEXT(""));
+		}
+	}
 }
 
 void ACEPlayerController::weaponmods(const FString& Weapon)

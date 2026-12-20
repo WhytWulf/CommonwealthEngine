@@ -91,6 +91,7 @@ bool CEData::DecodeItem(const FRecordData& R, FItemRecordInfo& Out)
 	Out.EditorId = R.GetString(MakeTag("EDID"));
 	Out.Model = ItemModelPath(R, MakeTag("MODL"));
 	Out.EquipType = R.GetFormKey(MakeTag("ETYP"));
+	Out.NamingRules = R.GetFormKey(MakeTag("INRD"));
 	Out.PickUpSound = R.GetFormKey(MakeTag("YNAM"));
 	Out.PutDownSound = R.GetFormKey(MakeTag("ZNAM"));
 	ReadItemForms(R, MakeTag("KWDA"), Out.Keywords);

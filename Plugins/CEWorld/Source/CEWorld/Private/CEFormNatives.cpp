@@ -290,16 +290,34 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		return false;
 	};
 	V.RegisterNative(Form, TEXT("HasKeyword"), [this, FormHasKeyword](FNativeCall& C) { C.Result = SV::MakeBool(FormHasKeyword(FormOf(C.Self), ArgForm(C, 0))); });
+	// Any keyword in a form list: its record's and those scripts added, a list in it counting as its keywords. A
+	// reference has its base's and mods' keywords too (the legendary quest's rules look at the weapon it placed).
 	V.RegisterNative(Form, TEXT("HasKeywordInFormList"), [this, FormHasKeyword](FNativeCall& C)
 	{
-		FRecordData R;
 		const FFormKey Me = FormOf(C.Self);
-		bool bAny = false;
-		if (ReadRecord(ArgForm(C, 0), R))
+		const uint32 MyType = FormType(Me);
+		const bool bReference = MyType == Tag("REFR") || MyType == Tag("ACHR") || State->Created.Contains(Me) || State->InContainer.Contains(Me);
+		TFunction<bool(const FFormKey&, int32)> Any = [&](const FFormKey& List, int32 Depth) -> bool
 		{
-			for (int32 i = 0; i < R.Count(Tag("LNAM")) && !bAny; ++i) bAny = FormHasKeyword(Me, R.GetFormKey(Tag("LNAM"), 0).IsNull() ? FFormKey() : R.ResolveFormId(*reinterpret_cast<const uint32*>(R.Get(Tag("LNAM"), i).GetData())));
-		}
-		C.Result = SV::MakeBool(bAny);
+			FRecordData R;
+			TArray<FFormKey> Forms;
+			if (ReadRecord(List, R))
+			{
+				for (int32 i = 0; i < R.Count(Tag("LNAM")); ++i)
+				{
+					uint32 Id = 0;
+					if (R.Read(Tag("LNAM"), 0, Id, i) && Id) Forms.Add(R.ResolveFormId(Id));
+				}
+			}
+			if (const TArray<FFormKey>* Added = State->ListAdded.Find(List)) Forms.Append(*Added);
+			for (const FFormKey& F : Forms)
+			{
+				if (FormType(F) == Tag("FLST")) { if (Depth < 4 && Any(F, Depth + 1)) return true; continue; }
+				if (bReference && ReferenceKeywordCheck ? ReferenceKeywordCheck(Me, F) : FormHasKeyword(Me, F)) return true;
+			}
+			return false;
+		};
+		C.Result = SV::MakeBool(Any(ArgForm(C, 0), 0));
 	});
 	auto ItemField = [this](const FFormKey& Item, int32 WhichValue) -> float
 	{
