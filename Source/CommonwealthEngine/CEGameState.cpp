@@ -3,6 +3,7 @@
 #include "CESaveGame.h"
 #include "CESettings.h"
 #include "CEFire.h"
+#include "Engine/Engine.h"
 #include "CEDestruction.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEScriptSubsystem.h"
@@ -270,6 +271,13 @@ int32 ACEGameState::PlaySoundForAll(const FFormKey& Descriptor, const FVector* L
 	if (!HasAuthority() || Descriptor.IsNull()) return 0;
 	const int32 Instance = NextSoundInstance++;
 	MulticastSound(FCENetForm(Descriptor), Location ? *Location : FVector::ZeroVector, Location != nullptr, Follow, Instance);
+	FCENetSound& Playing = PlayingSounds.AddDefaulted_GetRef();
+	Playing.Instance = Instance;
+	Playing.Descriptor = FCENetForm(Descriptor);
+	Playing.Location = Location ? *Location : FVector::ZeroVector;
+	Playing.bPlaced = Location != nullptr;
+	Playing.Follow = Follow;
+	Playing.Start = GetServerWorldTimeSeconds();
 	if (OnDone) SoundWaits.Add({ Instance, MoveTemp(OnDone), FPlatformTime::Seconds() });
 	return Instance;
 }
@@ -277,7 +285,7 @@ int32 ACEGameState::PlaySoundForAll(const FFormKey& Descriptor, const FVector* L
 void ACEGameState::MulticastSound_Implementation(FCENetForm Descriptor, FVector Location, bool bPlaced, AActor* Follow, int32 Instance)
 {
 	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
-	if (!Audio) return;
+	if (!Audio || LocalSounds.Contains(Instance)) return; // (already started from the state, joining)
 	USceneComponent* Attach = Follow ? Follow->GetRootComponent() : nullptr;
 	const int32 Handle = Attach ? Audio->Play(Descriptor.ToFormKey(), Attach->GetComponentLocation(), Attach)
 		: bPlaced ? Audio->Play(Descriptor.ToFormKey(), Location) : Audio->Play2D(Descriptor.ToFormKey());
@@ -405,6 +413,7 @@ void ACEGameState::StopSoundForAll(int32 Instance, float FadeSeconds)
 
 void ACEGameState::MulticastStopSound_Implementation(int32 Instance, float FadeSeconds)
 {
+	if (HasAuthority()) PlayingSounds.RemoveAll([Instance](const FCENetSound& S) { return S.Instance == Instance; });
 	int32 Handle = 0;
 	if (LocalSounds.RemoveAndCopyValue(Instance, Handle))
 	{
@@ -426,16 +435,35 @@ void ACEGameState::MulticastSoundVolume_Implementation(int32 Instance, float Vol
 
 void ACEGameState::ChangeMusicForAll(const FFormKey& Music, bool bAdd)
 {
-	if (HasAuthority() && !Music.IsNull()) MulticastMusic(FCENetForm(Music), bAdd);
+	if (!HasAuthority() || Music.IsNull()) return;
+	if (bAdd) ScriptMusic.AddUnique(FCENetForm(Music)); else ScriptMusic.Remove(FCENetForm(Music));
+	ApplyScriptMusic();
 }
 
-void ACEGameState::MulticastMusic_Implementation(FCENetForm Music, bool bAdd)
+void ACEGameState::ApplyScriptMusic()
 {
 	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
 	if (!Audio) return;
-	const FName Source(*FString::Printf(TEXT("Script %s"), *Music.ToFormKey().ToString()));
-	if (bAdd) Audio->PushMusic(Music.ToFormKey(), Source);
-	else Audio->PopMusic(Source);
+	auto SourceOf = [](const FCENetForm& M) { return FName(*FString::Printf(TEXT("Script %s"), *M.ToFormKey().ToString())); };
+	for (const FCENetForm& M : AppliedMusic) if (!ScriptMusic.Contains(M)) Audio->PopMusic(SourceOf(M));
+	for (const FCENetForm& M : ScriptMusic) if (!AppliedMusic.Contains(M)) Audio->PushMusic(M.ToFormKey(), SourceOf(M));
+	AppliedMusic = ScriptMusic;
+}
+
+void ACEGameState::OnRep_ScriptMusic()
+{
+	ApplyScriptMusic();
+}
+
+void ACEGameState::OnRep_PlayingSounds()
+{
+	// Joining: what was already playing (loops, a long sound) starts here; new ones come with their multicast.
+	const double Now = GetServerWorldTimeSeconds();
+	for (const FCENetSound& S : PlayingSounds)
+	{
+		if (LocalSounds.Contains(S.Instance) || Now - S.Start < 1.5) continue;
+		MulticastSound_Implementation(S.Descriptor, S.Location, S.bPlaced, S.Follow, S.Instance);
+	}
 }
 
 void ACEGameState::TickSoundWaits()
@@ -453,14 +481,19 @@ void ACEGameState::TickSoundWaits()
 		SoundWaits.RemoveAt(i);
 		if (OnDone) OnDone();
 	}
-	// Forget finished sounds' handles.
+	// Forget finished sounds' handles (and, on the host, that they play: the list late joiners start from).
 	if (Audio)
 	{
 		for (auto It = LocalSounds.CreateIterator(); It; ++It)
 		{
-			if (!Audio->IsPlaying(It.Value()) && !SoundWaits.ContainsByPredicate([&](const FSoundWait& W) { return W.Instance == It.Key(); })) It.RemoveCurrent();
+			if (Audio->IsPlaying(It.Value()) || SoundWaits.ContainsByPredicate([&](const FSoundWait& W) { return W.Instance == It.Key(); })) continue;
+			// (A host with no audio device can't tell when a sound ends: those stay until stopped.)
+			if (HasAuthority() && GEngine && GEngine->GetMainAudioDeviceRaw()) PlayingSounds.RemoveAll([Instance = It.Key()](const FCENetSound& S) { return S.Instance == Instance; });
+			It.RemoveCurrent();
 		}
 	}
+	// (Ones that never played here, a host without sound, are kept until stopped: the latest 64.)
+	if (HasAuthority() && PlayingSounds.Num() > 64) PlayingSounds.RemoveAt(0, PlayingSounds.Num() - 64);
 }
 
 void ACEGameState::SyncImageSpaces()
@@ -710,6 +743,8 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, ImageSpaces);
 	DOREPLIFETIME(ACEGameState, ReferenceState);
 	DOREPLIFETIME(ACEGameState, Fires);
+	DOREPLIFETIME(ACEGameState, PlayingSounds);
+	DOREPLIFETIME(ACEGameState, ScriptMusic);
 	DOREPLIFETIME(ACEGameState, Destructions);
 	DOREPLIFETIME(ACEGameState, BrokenProps);
 }

@@ -142,6 +142,27 @@ struct FCENetDestruction
 	bool operator==(const FCENetDestruction& O) const { return Reference == O.Reference && Model == O.Model && bGone == O.bGone; }
 };
 
+/** A sound playing for everyone (as late joiners get it: still going when they arrive, a loop most often). */
+USTRUCT()
+struct FCENetSound
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	int32 Instance = 0;
+	UPROPERTY()
+	FCENetForm Descriptor;
+	UPROPERTY()
+	FVector_NetQuantize Location = FVector::ZeroVector;
+	UPROPERTY()
+	bool bPlaced = false;
+	UPROPERTY()
+	TObjectPtr<AActor> Follow;
+	/** Server time it began. */
+	UPROPERTY()
+	double Start = 0.0;
+};
+
 USTRUCT()
 struct FCENetSky
 {
@@ -417,6 +438,8 @@ public:
 
 	/** Server: a sound everyone hears: placed at Location (null: not placed), or following Follow. An instance id
 	 *  (0 if nothing will play); OnDone once it has finished here. */
+	int32 GetPlayingSoundCount() const { return PlayingSounds.Num(); }
+	int32 GetScriptMusicCount() const { return ScriptMusic.Num(); }
 	int32 PlaySoundForAll(const FFormKey& Descriptor, const FVector* Location, AActor* Follow, TFunction<void()> OnDone = nullptr);
 	void StopSoundForAll(int32 Instance, float FadeSeconds = 0.f);
 	void SetSoundVolumeForAll(int32 Instance, float Volume);
@@ -451,8 +474,6 @@ private:
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastSoundVolume(int32 Instance, float Volume);
 	UFUNCTION(NetMulticast, Reliable)
-	void MulticastMusic(FCENetForm Music, bool bAdd);
-	UFUNCTION(NetMulticast, Reliable)
 	void MulticastBroadcast(FCENetForm Transmitter, const FString& Station, float Frequency, bool bEverywhere, FVector At, float RangeCm, FCENetForm Space,
 		const FString& Path, float Seconds, bool bMusic, const FString& Subtitle);
 	UFUNCTION(NetMulticast, Reliable)
@@ -474,6 +495,18 @@ private:
 	/** Instance -> this machine's handle in the audio subsystem. */
 	TMap<int32, int32> LocalSounds;
 	int32 NextSoundInstance = 1;
+	/** Sounds playing for everyone, and music scripts pushed (in order): state, for players joining later. */
+	UPROPERTY(ReplicatedUsing = OnRep_PlayingSounds)
+	TArray<FCENetSound> PlayingSounds;
+	UFUNCTION()
+	void OnRep_PlayingSounds();
+	UPROPERTY(ReplicatedUsing = OnRep_ScriptMusic)
+	TArray<FCENetForm> ScriptMusic;
+	UFUNCTION()
+	void OnRep_ScriptMusic();
+	/** The music pushed here so far (to push and pop the difference). */
+	TArray<FCENetForm> AppliedMusic;
+	void ApplyScriptMusic();
 	struct FSoundWait
 	{
 		int32 Instance = 0;

@@ -2744,7 +2744,7 @@ void ACEGameMode::TickNetTest()
 			bNetTestWorldSet = true;
 			Scripts->AttachHeldItemMod(UCEScriptSubsystem::PlayerReference(), FFormKey(TEXT("Fallout4.esm"), 0x004822), FFormKey(TEXT("Fallout4.esm"), 0x0F0001));
 			// A held screen effect (not one that plays through and ends).
-			FFormKey Imad;
+			FFormKey Imad, Sound, Music;
 			FString Error;
 			UCEWorldSubsystem* WorldData = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 			if (const TSharedPtr<const FCEGameData> Data = WorldData ? WorldData->GetGameData(Error) : nullptr)
@@ -2752,7 +2752,10 @@ void ACEGameMode::TickNetTest()
 				const FFormDatabase& Db = Data->GetDatabase();
 				Db.ForEachForm([&](const FFormKey& Key, const FFormDatabase::FLocation& At)
 				{
-					if (!Imad.IsNull() || At.Type != CEData::MakeTag("IMAD") || At.bDeleted) return;
+					if (At.bDeleted) return;
+					if (Sound.IsNull() && At.Type == CEData::MakeTag("SNDR")) Sound = Key;
+					if (Music.IsNull() && At.Type == CEData::MakeTag("MUSC")) Music = Key;
+					if (!Imad.IsNull() || At.Type != CEData::MakeTag("IMAD")) return;
 					FRecordData R;
 					FImageSpaceModifier M;
 					if (Db.Read(Key, R, Error) && CEData::DecodeImageSpaceModifier(R, M) && !M.bAnimated) Imad = Key;
@@ -2760,7 +2763,14 @@ void ACEGameMode::TickNetTest()
 			}
 			if (!Imad.IsNull()) Scripts->SetImageSpaceModifier(FName(*(TEXT("script:") + Imad.ToString())), Imad);
 			if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->StartFire(Host->GetActorLocation() + Host->GetActorForwardVector() * 300.0, 150.f, 600.f, 0.f, nullptr);
-			UE_LOG(LogCommonwealth, Display, TEXT("Net test: host's script item mod, screen effect %s, a fire"), *Imad.ToString());
+			// A sound still going when the friend joins, and music scripts pushed.
+			if (ACEGameState* World = GetGameState<ACEGameState>())
+			{
+				const FVector At = Host->GetActorLocation();
+				if (!Sound.IsNull()) World->PlaySoundForAll(Sound, &At, nullptr, [] {});
+				if (!Music.IsNull()) World->ChangeMusicForAll(Music, true);
+			}
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: host's script item mod, screen effect %s, a fire, sound %s, music %s"), *Imad.ToString(), *Sound.ToString(), *Music.ToString());
 		}
 		if (!bNetTestSawRemoteJoin && Server->NumJoined() >= 2)
 		{

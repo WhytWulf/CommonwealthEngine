@@ -1592,6 +1592,14 @@ private:
 	 *  state, copied here so every machine draws them (Tick). */
 	UPROPERTY(ReplicatedUsing = OnRep_Weapon)
 	TArray<FCEItemMods> ScriptItemMods;
+	/** Keywords scripts gave and took (AddKeyword, aliases): the host's script state, copied for clients' animation
+	 *  picks (ResolveActorKeywords). */
+	UPROPERTY(Replicated)
+	TArray<FCEFormRef> ScriptKeywordsAdded;
+	UPROPERTY(Replicated)
+	TArray<FCEFormRef> ScriptKeywordsRemoved;
+	double NextScriptKeywordSync = 0.0;
+	void SyncScriptKeywords();
 	uint32 ScriptItemModsRevision = 0;
 	void SyncScriptItemMods();
 public:

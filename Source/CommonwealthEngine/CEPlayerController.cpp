@@ -2178,13 +2178,15 @@ void ACEPlayerController::TickNetTest()
 		const int32 Effects = Scripts->GetScriptImageSpaceModifiers().Num();
 		const int32 Fires = Fire ? Fire->NumFiresShown() : 0;
 		const bool bBlocked = Scripts->IsActivationBlocked(FFormKey(TEXT("Fallout4.esm"), 0x001977)) && Scripts->IsActivationHidden(FFormKey(TEXT("Fallout4.esm"), 0x001977));
-		if (bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked)
+		const ACEGameState* World = GetWorld()->GetGameState<ACEGameState>();
+		const bool bSounds = World && World->GetPlayingSoundCount() > 0 && World->GetScriptMusicCount() > 0;
+		if (bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds)
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod and face, %d screen effects, %d fires (from before joining), vault door blocked"), Effects, Fires));
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod and face, %d screen effects, %d fires, a sound and music (from before joining), vault door blocked"), Effects, Fires));
 		}
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{
-			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d"), bMods, bNotMine, Effects, Fires, bBlocked);
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
 		}
 		return;
 	}

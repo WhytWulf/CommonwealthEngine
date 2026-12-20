@@ -311,6 +311,8 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, WeaponModsFor);
 	DOREPLIFETIME(ACECharacter, CraftedMods);
 	DOREPLIFETIME(ACECharacter, ScriptItemMods);
+	DOREPLIFETIME(ACECharacter, ScriptKeywordsAdded);
+	DOREPLIFETIME(ACECharacter, ScriptKeywordsRemoved);
 	DOREPLIFETIME(ACECharacter, Rads);
 	DOREPLIFETIME(ACECharacter, bWeaponDrawn);
 	DOREPLIFETIME(ACECharacter, Health);
@@ -363,6 +365,11 @@ void ACECharacter::Tick(float DeltaSeconds)
 		for (USkinnedMeshComponent* Part : Skinned) if (Part && Part->BoundsScale != WantedBounds) Part->SetBoundsScale(WantedBounds);
 	}
 	if (HasAuthority()) SyncScriptItemMods();
+	if (HasAuthority() && GetWorld()->GetTimeSeconds() >= NextScriptKeywordSync)
+	{
+		NextScriptKeywordSync = GetWorld()->GetTimeSeconds() + 0.5;
+		SyncScriptKeywords();
+	}
 	// A player's own base perks, once the game data can be read.
 	if (!Progression.bSeeded && HasAuthority() && !IsNpc()) SeedProgression();
 	if (HasAuthority() && !IsNpc() && GetWorld()->GetTimeSeconds() >= NextCrimeTick)
@@ -1022,13 +1029,27 @@ void ACECharacter::ResolveActorKeywords()
 	}
 	if (Appearance.bFemale) ActorKeywords.Add(TEXT("Female"));
 	if (!AnimFlavor.ToKey().IsNull()) ActorKeywords.Add(EditorIdOf(AnimFlavor.ToKey()));
-	// What scripts gave or took (AddKeyword, the quest aliases it fills): picks animations as the record's do.
-	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
+	// What scripts gave or took (AddKeyword, the quest aliases it fills): picks animations as the record's do (the
+	// host's scripts; clients have the copy).
+	if (HasAuthority()) SyncScriptKeywords();
+	for (const FCEFormRef& K : ScriptKeywordsAdded) ActorKeywords.AddUnique(EditorIdOf(K.ToKey()));
+	for (const FCEFormRef& K : ScriptKeywordsRemoved) ActorKeywords.Remove(EditorIdOf(K.ToKey()));
+}
+
+void ACECharacter::SyncScriptKeywords()
+{
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Scripts) return;
+	TArray<FFormKey> Removed;
+	const TArray<FFormKey> Added = Scripts->GetScriptKeywords(GetScriptReference(), &Removed);
+	auto Same = [](const TArray<FCEFormRef>& Have, const TArray<FFormKey>& Want)
 	{
-		TArray<FFormKey> Removed;
-		for (const FFormKey& K : Scripts->GetScriptKeywords(GetScriptReference(), &Removed)) ActorKeywords.AddUnique(EditorIdOf(K));
-		for (const FFormKey& K : Removed) ActorKeywords.Remove(EditorIdOf(K));
-	}
+		if (Have.Num() != Want.Num()) return false;
+		for (int32 i = 0; i < Want.Num(); ++i) if (Have[i].ToKey() != Want[i]) return false;
+		return true;
+	};
+	if (!Same(ScriptKeywordsAdded, Added)) { ScriptKeywordsAdded.Reset(); for (const FFormKey& K : Added) ScriptKeywordsAdded.Add(FCEFormRef(K)); }
+	if (!Same(ScriptKeywordsRemoved, Removed)) { ScriptKeywordsRemoved.Reset(); for (const FFormKey& K : Removed) ScriptKeywordsRemoved.Add(FCEFormRef(K)); }
 }
 
 void ACECharacter::SetAnimFlavor(const FFormKey& Flavor)
