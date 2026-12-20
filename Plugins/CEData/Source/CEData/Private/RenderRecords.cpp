@@ -378,6 +378,7 @@ bool CEData::DecodeReference(const FRecordData& R, FPlacedReference& Out)
 	ReadPlacement(R.Get(MakeTag("DATA")), 0, Out.Placement, false);
 	R.Read(MakeTag("XSCL"), 0, Out.Placement.Scale);
 	R.Read(MakeTag("XCNT"), 0, Out.Count);
+	Out.MaterialSwap = R.GetFormKey(MakeTag("XMSP"));
 	Out.Count = FMath::Max(Out.Count, 1);
 	R.Read(MakeTag("XRDS"), 0, Out.RadiusOffset);
 	// XLIG: FOV offset, fade offset, end distance cap, shadow depth bias, near clip, volumetric intensity.
@@ -467,6 +468,7 @@ bool CEData::DecodeBaseObject(const FRecordData& R, FBaseObject& Out)
 	else if (R.Type != MakeTag("ARMA"))
 	{
 		Out.Model = R.GetString(MakeTag("MODL"));
+		Out.ModelSwap = R.GetFormKey(MakeTag("MODS"));
 	}
 	if (!IsPlausiblePath(Out.Model))
 	{
@@ -834,6 +836,8 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			Item.Light = Object.Light;
 			Item.WaterType = Object.WaterType;
 			Item.bStartsDisabled = bStartsDisabled;
+			if (!Object.ModelSwap.IsNull()) Item.MaterialSwaps.Add(Object.ModelSwap);
+			if (!Ref.MaterialSwap.IsNull()) Item.MaterialSwaps.AddUnique(Ref.MaterialSwap);
 			if (Object.bIsLight)
 			{
 				// Small floor so an offset can't remove a light entirely.

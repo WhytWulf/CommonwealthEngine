@@ -135,6 +135,7 @@ namespace
 		}
 		return false;
 	}
+	TAutoConsoleVariable<bool> CVarMaterialSwaps(TEXT("ce.Render.MaterialSwaps"), true, TEXT("Placed objects drawn with their model's and their reference's material swaps (MODS, XMSP), as cells load."));
 	TAutoConsoleVariable<bool> CVarFreeBodies(TEXT("ce.Physics.Clutter"), true, TEXT("Items and movable statics with a free Havok body (clutter, weapons, debris) are simulated, asleep until disturbed."));
 	TAutoConsoleVariable<bool> CVarCollisionMarkers(TEXT("ce.Collision.Markers"), true, TEXT("Build the game's collision markers (invisible walls and floors)."));
 	TAutoConsoleVariable<bool> CVarLogPhysics(TEXT("ce.Physics.Log"), false, TEXT("Log each physics joint as cells load."));
@@ -477,6 +478,9 @@ struct FCECellPrep
 	TMap<FFormKey, FWaterType> PlacedWater;
 	/** Placed weapons as their default mods assemble them (the record's model is mostly an empty receiver dummy), by item. */
 	TMap<int32, TArray<FCEWeaponPart>> WeaponParts;
+	/** Material swaps items are drawn with (their model's and their own): the distinct sets, and each item's (-1: none). */
+	TArray<TMap<FString, FString>> SwapSets;
+	TArray<int32> ItemSwapSet;
 	TSharedPtr<FCEPreparedAssets> Assets;
 };
 
@@ -636,7 +640,27 @@ TSharedRef<FCECellPrep> ACECellActor::PrepareCell(const TSharedRef<const FCEGame
 		if (!Spline.Diffuse.IsEmpty()) LandColor.AddUnique(Spline.Diffuse);
 		if (!Spline.Normal.IsEmpty()) LandNormal.AddUnique(Spline.Normal);
 	}
-	Prep->Assets = Cache.PrepareAssets(MeshPaths, LandColor, LandNormal);
+	// Material swaps: each distinct set read once, its textures loaded with the rest.
+	TArray<FString> SwapLinear;
+	{
+		TMap<FString, int32> SetByKey;
+		Prep->ItemSwapSet.Init(INDEX_NONE, Prep->List.Items.Num());
+		for (int32 i = 0; i < Prep->List.Items.Num(); ++i)
+		{
+			const FCellRenderList::FItem& Item = Prep->List.Items[i];
+			if (Item.MaterialSwaps.IsEmpty() || Item.MeshPath.IsEmpty() || !CVarMaterialSwaps.GetValueOnAnyThread()) continue;
+			FString Key;
+			for (const FFormKey& S : Item.MaterialSwaps) Key += S.ToString() + TEXT(";");
+			if (const int32* Found = SetByKey.Find(Key)) { Prep->ItemSwapSet[i] = *Found; continue; }
+			TMap<FString, FString> Swaps = CEWorld::ReadMaterialSwaps(*Data, Item.MaterialSwaps);
+			if (Swaps.IsEmpty()) { SetByKey.Add(Key, INDEX_NONE); continue; }
+			Cache.GetSwapTextures(Swaps, LandColor, LandNormal, SwapLinear);
+			const int32 Index = Prep->SwapSets.Add(MoveTemp(Swaps));
+			SetByKey.Add(Key, Index);
+			Prep->ItemSwapSet[i] = Index;
+		}
+	}
+	Prep->Assets = Cache.PrepareAssets(MeshPaths, LandColor, LandNormal, SwapLinear);
 	Prep->bOk = true;
 	return Prep;
 }
@@ -963,7 +987,16 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		}
 	}
 	// Batched by mesh, rooms, and water type (placed water meshes are shared by many types).
-	TMap<TTuple<UStaticMesh*, uint64, FFormKey, bool>, UInstancedStaticMeshComponent*> ByMesh;
+	TMap<TTuple<UStaticMesh*, uint64, FFormKey, bool, int32>, UInstancedStaticMeshComponent*> ByMesh;
+	// (And by material swaps: each set its own batches.)
+	ItemSwapSets = Prep.SwapSets;
+	ItemSwapSet = Prep.ItemSwapSet;
+	int32 NumSwapped = 0;
+	auto ApplyItemSwaps = [&](UMeshComponent& Component, int32 ItemIndex)
+	{
+		const int32 Set = ItemSwapSet.IsValidIndex(ItemIndex) ? ItemSwapSet[ItemIndex] : INDEX_NONE;
+		if (ItemSwapSets.IsValidIndex(Set) && Cache->ApplyMaterialSwaps(Component, ItemSwapSets[Set])) ++NumSwapped;
+	};
 	// Nanite foliage species standing in for trees and bushes, one component per species.
 	// The world weather's bare trees as the cell is built (it may change later: SetFoliageBare).
 	if (UMaterialParameterCollection* Look = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/CEWorld/Materials/MPC_CE_Weather.MPC_CE_Weather")))
@@ -1051,6 +1084,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Component->SetStaticMesh(ItemMesh);
 			Component->SetWorldTransform(World);
 			ConfigureBody(*Component, *FreeBody, false);
+			ApplyItemSwaps(*Component, ItemIndex);
 			FreeItemComponent = Component;
 			const FBox Box = ItemMesh->GetBounds().GetBox().TransformBy(World);
 			MeshComponents.Add(Component);
@@ -1065,7 +1099,8 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			const FBox InstanceBox = Mesh->GetBounds().GetBox().TransformBy(World);
 			const uint64 Rooms = RoomMask(InstanceBox);
 			const FWaterType* PlacedWater = Prep.PlacedWater.Find(Item.WaterType);
-			UInstancedStaticMeshComponent*& Component = ByMesh.FindOrAdd({ Mesh, Rooms, PlacedWater ? Item.WaterType : FFormKey(), bFoliageHidden });
+			const int32 SwapSet = ItemSwapSet.IsValidIndex(ItemIndex) ? ItemSwapSet[ItemIndex] : INDEX_NONE;
+			UInstancedStaticMeshComponent*& Component = ByMesh.FindOrAdd({ Mesh, Rooms, PlacedWater ? Item.WaterType : FFormKey(), bFoliageHidden, SwapSet });
 			if (!Component)
 			{
 				Component = NewObject<UInstancedStaticMeshComponent>(this);
@@ -1101,6 +1136,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 						}
 					}
 				}
+				if (DebugMeshes == 0) ApplyItemSwaps(*Component, ItemIndex);
 				// Collision cooked from the drawn triangles, or the game's own Havok shapes (barrels, rocks, chairs...).
 				if ((UCEAssetCache::HasCollision(Mesh) || UCEAssetCache::HasSimpleCollision(Mesh)) && DebugMeshes != 2)
 				{
@@ -1216,6 +1252,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 					Component = NewObject<UStaticMeshComponent>(this);
 					Component->SetMobility(EComponentMobility::Movable);
 					Component->SetStaticMesh(PartMesh);
+					ApplyItemSwaps(*Component, ItemIndex);
 					const FHavokBody* Body = CVarPhysicsParts.GetValueOnGameThread() ? Model->FindBody(p) : nullptr;
 					if (Body && UCEAssetCache::HasSimpleCollision(PartMesh))
 					{
@@ -1732,6 +1769,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	}
 
 	if (Prep.bGrowPlants) UE_LOG(LogCEWorld, Log, TEXT("Grown plants: %d trees and bushes grown in place of the game's"), NumGrownPlants);
+	if (NumSwapped) UE_LOG(LogCEWorld, Log, TEXT("Material swaps: %d batches and parts drawn with their own (%d sets)"), NumSwapped, ItemSwapSets.Num());
 	UE_LOG(LogCEWorld, Log, TEXT("Lights: %d (%d spot, %d casting shadows); %d items skipped for non-finite or zero-scale placement; %d non-finite vertices; %d decal shapes, %d refraction shapes (%d skipped), %d shapes hidden at rest; %d glowing materials; %d rooms, %d portals; %d meshes with collision (%.2f s), %d as their Havok shapes; %d swaying in the wind; %d placed water surfaces (%d water types)"),
 		Lights.Num(), NumSpotLights, NumShadowLights, NumBadTransforms, LoadStats.NonFiniteVertices, LoadStats.DecalShapes, LoadStats.RefractionShapes,
 		LoadStats.RefractionShapesSkipped, LoadStats.HiddenShapes, LoadStats.EmissiveMaterials, CullRooms.Num(), CullPortals.Num(),
@@ -4256,7 +4294,10 @@ void ACECellActor::BuildLook(const FFormKey& Reference, const FObjectLook& Look)
 		else C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		C->SetupAttachment(RootComponent);
 		C->SetWorldTransform(World);
-		if (Look.MaterialSwaps.Num()) Cache->ApplyMaterialSwaps(*C, Look.MaterialSwaps);
+		// Its own swaps (its model's, its reference's), under any a script set.
+		TMap<FString, FString> Swaps = ItemSwapSet.IsValidIndex(ItemIndex) && ItemSwapSets.IsValidIndex(ItemSwapSet[ItemIndex]) ? ItemSwapSets[ItemSwapSet[ItemIndex]] : TMap<FString, FString>();
+		Swaps.Append(Look.MaterialSwaps);
+		if (Swaps.Num()) Cache->ApplyMaterialSwaps(*C, Swaps);
 		C->SetHiddenInGame(!bEnabled);
 		C->RegisterComponent();
 		ComponentItems.FindOrAdd(C).Add(ItemIndex); // (hits on it are hits on the reference)

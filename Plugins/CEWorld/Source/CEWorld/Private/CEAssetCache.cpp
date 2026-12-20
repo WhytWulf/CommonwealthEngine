@@ -2052,6 +2052,25 @@ UMaterialInterface* UCEAssetCache::GetSwappedMaterial(UMaterialInterface* Origin
 	return Made;
 }
 
+void UCEAssetCache::GetSwapTextures(const TMap<FString, FString>& Swaps, TArray<FString>& OutColor, TArray<FString>& OutNormal, TArray<FString>& OutLinear) const
+{
+	if (!GameData) return;
+	TSet<FString> Read;
+	for (const TPair<FString, FString>& S : Swaps)
+	{
+		if (Read.Contains(S.Value)) continue;
+		Read.Add(S.Value);
+		TArray64<uint8> Bytes;
+		FString Error;
+		FMaterialFile File;
+		if (!GameData->GetVfs().ReadFile(S.Value, Bytes, Error) || !CEData::ReadMaterialFile(Bytes, File, Error)) continue;
+		if (!File.Diffuse.IsEmpty()) OutColor.AddUnique(File.Diffuse);
+		if (File.bGlowMap && !File.Glow.IsEmpty()) OutColor.AddUnique(File.Glow);
+		if (!File.Normal.IsEmpty()) OutNormal.AddUnique(File.Normal);
+		if (!File.SmoothSpec.IsEmpty()) OutLinear.AddUnique(File.SmoothSpec);
+	}
+}
+
 bool UCEAssetCache::ApplyMaterialSwaps(UMeshComponent& Component, const TMap<FString, FString>& Swaps)
 {
 	if (Swaps.IsEmpty()) return false;

@@ -409,6 +409,9 @@ public:
 	void TickLooks();
 	/** The server's world seconds (glides are timed by them on every machine). */
 	double ServerSeconds() const;
+	/** Placed items' own material swaps (their model's MODS, their reference's XMSP): distinct sets, each item's (-1: none). */
+	TArray<TMap<FString, FString>> ItemSwapSets;
+	TArray<int32> ItemSwapSet;
 	/** SetReferenceModel's stand-ins, by reference. */
 	TMap<FFormKey, TWeakObjectPtr<UStaticMeshComponent>> ReplacedModels;
 	/** What collision each hidden component had, to give back. */

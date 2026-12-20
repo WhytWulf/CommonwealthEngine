@@ -244,6 +244,8 @@ struct CEDATA_API FPlacedReference
 	bool bStartsDead = false;
 	/** XCNT: how many of the base this reference is (a box of ammo on a shelf). */
 	int32 Count = 1;
+	/** XMSP: a material swap (MSWP) of its own, over its base's (a car's colour, a cleaner or dirtier wall). */
+	FFormKey MaterialSwap;
 };
 
 /** Bendable spline type (BNDS): how its wires look and sway. */
@@ -274,6 +276,8 @@ struct CEDATA_API FBaseObject
 	FString EditorId;
 	/** Mesh path as stored in MODL, relative to the Meshes folder. */
 	FString Model;
+	/** MODS: the model's material swap (MSWP), if any. */
+	FFormKey ModelSwap;
 	bool bIsLight = false;
 	FLightInfo Light;
 	TArray<FStaticCollectionPart> Parts;
@@ -363,6 +367,8 @@ struct CEDATA_API FCellRenderList
 		TArray<FPlacement> RagdollPose;
 		/** See FPlacedReference::Count. */
 		int32 Count = 1;
+		/** Material swaps (MSWP) it's drawn with, in order: its model's (MODS), then the reference's (XMSP). */
+		TArray<FFormKey> MaterialSwaps;
 	};
 
 	/** Editor/engine markers (COC, heading, x-markers): not drawn, but useful for placement. */

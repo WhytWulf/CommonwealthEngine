@@ -442,6 +442,11 @@ public:
 	 * file, its textures loaded now. Null when Original isn't swapped (not made from a material file Swaps names).
 	 */
 	UMaterialInterface* GetSwappedMaterial(UMaterialInterface* Original, const TMap<FString, FString>& Swaps);
+	/**
+	 * The textures material swaps' replacement files use (to load with a cell's other assets, before GetSwappedMaterial
+	 * needs them); safe on any thread.
+	 */
+	void GetSwapTextures(const TMap<FString, FString>& Swaps, TArray<FString>& OutColor, TArray<FString>& OutNormal, TArray<FString>& OutLinear) const;
 	/** GetSwappedMaterial on each of a component's slots (its mesh's own materials); true if any changed. */
 	bool ApplyMaterialSwaps(class UMeshComponent& Component, const TMap<FString, FString>& Swaps);
 	/**
