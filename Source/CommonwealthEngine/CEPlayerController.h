@@ -1122,6 +1122,8 @@ private:
 	bool bCharGenWhenReady = false;
 	double CharGenRequested = 0.0;
 	TSharedPtr<class IInputProcessor> MenuKey;
+	/** Keys InputKey has had (presskey sees whether the viewport sent its key on). */
+	int32 KeysHeard = 0;
 	/** Opens the console from the key left of 1 on any keyboard layout (see CEPlayerController.cpp). */
 	TSharedPtr<class IInputProcessor> ConsoleKey;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;

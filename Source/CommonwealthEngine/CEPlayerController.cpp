@@ -46,6 +46,9 @@
 #include "GameFramework/InputSettings.h"
 #include "Engine/Console.h"
 #include "Framework/Application/IInputProcessor.h"
+#include "HAL/PlatformApplicationMisc.h"
+#include "GenericPlatform/GenericPlatformInputDeviceMapper.h"
+#include "InputKeyEventArgs.h"
 #include "Framework/Application/SlateApplication.h"
 #if PLATFORM_WINDOWS
 #include "Windows/AllowWindowsPlatformTypes.h"
@@ -774,6 +777,7 @@ void ACEPlayerController::npcproc(const FString& Who, const FString& Procedure, 
 
 bool ACEPlayerController::InputKey(const FInputKeyEventArgs& Params)
 {
+	++KeysHeard;
 	if (Photo.bOn && IsLocalController() && PhotoModeKey(Params)) return true;
 	if (Params.Event == IE_Pressed && IsLocalController() && FavoritesKey(Params.Key)) return true;
 	const bool bHandled = Super::InputKey(Params);
@@ -2679,11 +2683,22 @@ void ACEPlayerController::presskey(const FString& Key, float Hold)
 {
 	const FKey K(*Key);
 	if (!K.IsValid() || !FSlateApplication::IsInitialized()) { UE_LOG(LogCommonwealth, Warning, TEXT("presskey: no key %s"), *Key); return; }
-	FSlateApplication::Get().ProcessKeyDownEvent(FKeyEvent(K, FModifierKeysState(), 0, false, 0, 0));
+	KeysHeard = 0;
+	const bool bTaken = FSlateApplication::Get().ProcessKeyDownEvent(FKeyEvent(K, FModifierKeysState(), 0, false, 0, 0));
+	// A window in the background (test runs) has its viewport ignore play keys: to the controller straight, as a
+	// focused window would have sent it (only when it didn't get here: never twice).
+	const bool bDirect = !bTaken && KeysHeard == 0;
+	auto Direct = [K](ACEPlayerController* PC, EInputEvent Event)
+	{
+		if (PC) PC->InputKey(FInputKeyEventArgs(nullptr, IPlatformInputDeviceMapper::Get().GetDefaultInputDevice(), K, Event, FPlatformTime::Cycles64()));
+	};
+	if (bDirect) Direct(this, IE_Pressed);
+	UE_LOG(LogCommonwealth, Verbose, TEXT("presskey %s: %s"), *Key, bDirect ? TEXT("to the controller (not sent on by the viewport)") : TEXT("through the viewport"));
 	FTimerHandle Handle;
-	GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [K]()
+	GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [this, K, bDirect, Direct]()
 	{
 		if (FSlateApplication::IsInitialized()) FSlateApplication::Get().ProcessKeyUpEvent(FKeyEvent(K, FModifierKeysState(), 0, false, 0, 0));
+		if (bDirect) Direct(this, IE_Released);
 	}), FMath::Max(0.01f, Hold), false);
 }
 

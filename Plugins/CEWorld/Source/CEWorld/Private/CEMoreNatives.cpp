@@ -8,6 +8,7 @@
 #include "CEWorld/CEInventory.h"
 #include "CEWorld/CEInputCodes.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "HAL/IConsoleManager.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/ActorRecords.h"
 #include "CEData/FormDatabase.h"
@@ -178,8 +179,11 @@ void UCEScriptSubsystem::NotifyPlayerRest(bool bStart, bool bSleep, double Hours
 	else SendGameEvent(TEXT("PlayerWait"), TEXT("OnPlayerWaitStop"), { SV::MakeBool(bInterrupted) });
 }
 
+static TAutoConsoleVariable<bool> CVarLogKeys(TEXT("ce.Input.LogKeys"), false, TEXT("Log the keys scripts hear (codes as the game's)."));
+
 void UCEScriptSubsystem::OnPlayerKey(int32 ScanCode, bool bDown)
 {
+	if (CVarLogKeys.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Input: key %d %s%s"), ScanCode, bDown ? TEXT("down") : TEXT("up"), VM ? TEXT("") : TEXT(" (no scripts yet)"));
 	if (!VM || ScanCode <= 0) return;
 	const double Now = FPlatformTime::Seconds();
 	float Held = 0.f;
