@@ -944,8 +944,13 @@ def make(name, blend, two_sided, lod=False, wind=False, skin=False, eye=False):
         link(env, '', metal, 'Env')
         link(spec, 'R', metal, 'R')
         MEL.connect_material_property(metal, '', unreal.MaterialProperty.MP_METALLIC)
-        silvered = custom(m, -150, -350, "return lerp(B, float3(0.9, 0.9, 0.9), M);", ['B', 'M'])
+        # (Towards the colour of its cube map - the game adds that - so a dark gun's "dark grey metal" shine keeps it
+        # dark; clean silver for a mirror.)
+        tint = expr(m, unreal.MaterialExpressionVectorParameter, -600, 1400, parameter_name='EnvTint',
+                    default_value=unreal.LinearColor(0.9, 0.9, 0.9, 1))
+        silvered = custom(m, -150, -350, "return lerp(B, T, M);", ['B', 'T', 'M'])
         link(base, '', silvered, 'B')
+        link(tint, '', silvered, 'T')
         link(metal, '', silvered, 'M')
         base = silvered
         # The game's gloss drives its own specular power, broader than this roughness: clean metal (a mirror's glass)

@@ -60,6 +60,9 @@ namespace
 		/** Environment mapped (the material file's cubemap shine, masked by the specular map): how metallic the
 		 *  surface is drawn - a mirror wholly, glass and chrome a little; 0 for everything else. */
 		float EnvMetal = 0.f;
+		/** What colour its shine is: the average of its material file's cube map (the game adds that cube map over the
+		 *  diffuse, so a gun's "dark grey metal" cube barely lifts its black paint); clean silver for a mirror. */
+		FLinearColor EnvTint = FLinearColor(0.9f, 0.9f, 0.9f);
 		/** A mirror's glass: reflects the room (planar reflection) where its specular map is clean. */
 		bool bMirror = false;
 
@@ -119,7 +122,7 @@ namespace
 			{
 				K += FString::Printf(TEXT("|refr%g"), RefractionStrength);
 			}
-			if (EnvMetal > 0.f) K += FString::Printf(TEXT("|env%g%s"), EnvMetal, bMirror ? TEXT("m") : TEXT(""));
+			if (EnvMetal > 0.f) K += FString::Printf(TEXT("|env%g%s|%s"), EnvMetal, bMirror ? TEXT("m") : TEXT(""), *EnvTint.ToString());
 			if (bEffect)
 			{
 				K += FString::Printf(TEXT("|fx%d%d%d%d|%s|%s|%s|%g"), bAdditive, bPaletteColor, bPaletteAlpha, bFalloff, *Palette,
@@ -463,6 +466,56 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 			S.bHidden = S.bAlphaBlend && S.Color.A <= 0.f;
 		}
 		return S;
+	}
+
+	TAutoConsoleVariable<bool> CVarEnvTint(TEXT("ce.Render.EnvTint"), true,
+		TEXT("Environment-mapped surfaces shine in their cube map's average colour (as the game adds the cube map), not clean silver. For meshes loaded after."));
+
+	/** A cube map's average colour (linear), from its smallest mips of 4x4 or more; null if it can't be read. */
+	TOptional<FLinearColor> CubeAverage(const FDataVfs& Vfs, const FString& Texture)
+	{
+		FString Path = Texture.ToLower().Replace(TEXT("\\"), TEXT("/"));
+		if (Path.IsEmpty()) return {};
+		if (!Path.StartsWith(TEXT("textures/"))) Path = TEXT("textures/") + Path;
+		static FCriticalSection Lock;
+		static TMap<FString, TOptional<FLinearColor>> Cache;
+		{
+			FScopeLock Guard(&Lock);
+			if (const TOptional<FLinearColor>* Found = Cache.Find(Path)) return *Found;
+		}
+		TOptional<FLinearColor> Out;
+		TArray64<uint8> Bytes;
+		FString Error;
+		FDdsImage Image;
+		if (Vfs.ReadFile(Path, Bytes, Error) && CEData::ReadDds(MoveTemp(Bytes), Image, Error) && Image.Mips.Num())
+		{
+			int32 Mip = 0;
+			while (Mip + 1 < Image.Mips.Num() && Image.Mips[Mip + 1].Width >= 4 && Image.Mips[Mip + 1].Height >= 4) ++Mip;
+			const FDdsImage::FMip& M = Image.Mips[Mip];
+			const int32 W = FMath::Max(4, M.Width), H = FMath::Max(4, M.Height);
+			TArray<uint8> Rgba;
+			Rgba.SetNumUninitialized(W * H * 4);
+			FLinearColor Sum = FLinearColor::Transparent;
+			int64 N = 0;
+			for (int32 Face = 0; Face < Image.Faces; ++Face)
+			{
+				const int64 At = Face * Image.FaceStride + M.Offset;
+				if (At + FDdsImage::MipSize(Image.Format, W, H) > Image.Data.Num()) break;
+				if (!CEMipGen::DecodeBlocks(Image.Format, Image.Data.GetData() + At, W, H, Rgba.GetData())) break;
+				const bool bBgra = Image.Format == EDdsFormat::BGRA8;
+				for (int32 i = 0; i < W * H; ++i)
+				{
+					const uint8* P = Rgba.GetData() + i * 4;
+					Sum += FLinearColor(FColor(bBgra ? P[2] : P[0], P[1], bBgra ? P[0] : P[2], 255));
+					++N;
+				}
+			}
+			if (N) Out = FLinearColor(Sum.R / N, Sum.G / N, Sum.B / N, 1.f);
+		}
+		UE_LOG(LogCEWorld, Verbose, TEXT("Env map %s: average %s"), *Path, Out ? *Out->ToString() : TEXT("unreadable"));
+		FScopeLock Guard(&Lock);
+		Cache.Add(Path, Out);
+		return Out;
 	}
 
 	FSurface ResolveSurface(const FNifShader& Shader, const FMaterialFile* Material)
@@ -1153,7 +1206,11 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 				continue;
 			}
 			const TSharedPtr<FMaterialFile>* File = MaterialFiles.Find(Shape.Shader.MaterialPath);
-			const FSurface Surface = ResolveSurface(Shape.Shader, File && File->IsValid() ? File->Get() : nullptr);
+			FSurface Surface = ResolveSurface(Shape.Shader, File && File->IsValid() ? File->Get() : nullptr);
+			if (Surface.EnvMetal > 0.f && !Surface.bMirror && File && File->IsValid() && CVarEnvTint.GetValueOnAnyThread())
+			{
+				if (const TOptional<FLinearColor> Tint = CubeAverage(Vfs, (*File)->EnvMap)) Surface.EnvTint = *Tint;
+			}
 			Surfaces[m].Add(Surface);
 			WantTexture(Surface.Diffuse, ETextureRole::Color);
 			WantTexture(Surface.Normal, ETextureRole::Normal);
@@ -1506,7 +1563,11 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			Mid->SetScalarParameterValue(TEXT("SpecularScale"), Surface.SpecularMult);
 			Mid->SetScalarParameterValue(TEXT("SmoothScale"), Surface.Smoothness);
 		}
-		if (Surface.EnvMetal > 0.f) Mid->SetScalarParameterValue(TEXT("EnvMetal"), Surface.EnvMetal);
+		if (Surface.EnvMetal > 0.f)
+		{
+			Mid->SetScalarParameterValue(TEXT("EnvMetal"), Surface.EnvMetal);
+			Mid->SetVectorParameterValue(TEXT("EnvTint"), Surface.EnvTint);
+		}
 		if (Surface.bSkin)
 		{
 			UTexture2D* Wrinkles = FindTexture(Surface.Wrinkles);

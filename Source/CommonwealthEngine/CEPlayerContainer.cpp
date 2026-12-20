@@ -522,6 +522,15 @@ void ACEPlayerController::mattex(const FString& Reference)
 		if (Reference.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? *It != GetPawn() : It->GetActorReference() != Key) continue;
 		TArray<UMeshComponent*> Parts;
 		It->GetComponents(Parts);
+		// And what hangs off it from other actors (the first-person arms and weapon, a held weapon's parts).
+		TArray<AActor*> Attached;
+		It->GetAttachedActors(Attached, true, true);
+		for (const AActor* Other : Attached)
+		{
+			TArray<UMeshComponent*> More;
+			Other->GetComponents(More);
+			for (UMeshComponent* M : More) Parts.AddUnique(M);
+		}
 		for (const UMeshComponent* Part : Parts)
 		{
 			const UObject* Asset = nullptr;
