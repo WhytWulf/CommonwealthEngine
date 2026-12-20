@@ -37,6 +37,16 @@ namespace CEWorld
 	CEWORLD_API void ApplyWeaponMods(const FCEGameData& Data, FItemRecordInfo& Weapon, TConstArrayView<FFormKey> Attached = {});
 	/** Apparel's mods (its default ones, Attached replacing those at the same points): rating and resistances. */
 	CEWORLD_API void ApplyArmorMods(const FCEGameData& Data, FItemRecordInfo& Armor, TConstArrayView<FFormKey> Attached = {});
+	/**
+	 * The material swaps an item's mods bring (its default mods, Attached in their place): every mod property naming
+	 * a material swap (MSWP; apparel property 13, weapons' own), added or set; in mod order, no repeats.
+	 */
+	CEWORLD_API TArray<FFormKey> MaterialSwapsOf(const FCEGameData& Data, const FFormKey& Item, TConstArrayView<FFormKey> Attached = {});
+	/**
+	 * What material swaps (MSWP) put in place of what: original material -> replacement, both as models name their
+	 * materials (CEData::MaterialDataPath: "materials/...", lower case). Later swaps win.
+	 */
+	CEWORLD_API TMap<FString, FString> ReadMaterialSwaps(const FCEGameData& Data, TConstArrayView<FFormKey> Swaps);
 	CEWORLD_API bool AssembleWeapon(const FCEGameData& Data, const FFormKey& Weapon, TArray<FCEWeaponPart>& OutParts, FString& OutError,
 		TConstArrayView<FFormKey> Attached = {});
 	/** The first-person version of a part's model: "<model>_1.nif" where the data has one (the game's convention; see-through scopes' lenses), else the model. */

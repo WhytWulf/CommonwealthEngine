@@ -1758,6 +1758,12 @@ private:
 	/** The weapon's add-on nodes (index, on the WEAPON node), from its parts' models; the worn models (for helmet lamps). */
 	TArray<TPair<int32, FTransform>> WeaponLightNodes;
 	TArray<FString> WornModels;
+	/** Material swaps the worn items' mods bring (a suit's colour), as the body was built; what changes them (a mod
+	 *  fitted at a workbench, a script's AttachMod) is checked by MaterialSwapsKey. */
+	TArray<FFormKey> BuiltMaterialSwaps;
+	TMap<FString, FString> BodyMaterialSwaps; // (what they put in place of what: CEWorld::ReadMaterialSwaps)
+	uint64 MaterialSwapsKey = 0;
+	TArray<FFormKey> WornMaterialSwaps(const class FCEGameData& Data) const;
 	bool bLightDirty = true;
 	bool bLightShown = false;
 	/** The owner's own parts kept from shadowing their carried light (the game draws no body in first person). */

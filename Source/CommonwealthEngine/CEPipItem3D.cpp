@@ -129,12 +129,14 @@ void FCEPipItem3D::Tick(const FCEGameData& Data, UCEAssetCache& Cache, const FFo
 		for (const FCEWeaponPart& P : Parts) Paths.AddUnique(P.Model);
 		FCEAssetLoadStats Stats;
 		if (Paths.Num()) Cache.LoadMeshes(Paths, Stats);
+		const TMap<FString, FString> Swaps = Parts.Num() ? CEWorld::ReadMaterialSwaps(Data, CEWorld::MaterialSwapsOf(Data, Item, Mods)) : TMap<FString, FString>();
 		for (const FCEWeaponPart& P : Parts)
 		{
 			UStaticMesh* Mesh = Cache.FindMesh(P.Model);
 			if (!Mesh) continue;
 			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(GetTransientPackage());
 			C->SetStaticMesh(Mesh);
+			Cache.ApplyMaterialSwaps(*C, Swaps);
 			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			C->SetCastShadow(false);
 			const FTransform Local = CEWorld::ToUnrealTransform(P.Transform.Rotation, P.Transform.Translation, P.Transform.Scale);

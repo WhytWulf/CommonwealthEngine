@@ -87,6 +87,7 @@ void ACEPlayerController::TickItemPreview(float DeltaSeconds)
 		Pivot->SetupAttachment(Root);
 		Pivot->RegisterComponent();
 		FBox Bounds(ForceInit);
+		const TMap<FString, FString> Swaps = CEWorld::ReadMaterialSwaps(*Data, CEWorld::MaterialSwapsOf(*Data, Item, Mods)); // (a colour mod looked at)
 		for (const FCEWeaponPart& P : Parts)
 		{
 			UStaticMesh* Mesh = Cache->FindMesh(P.Model);
@@ -98,6 +99,7 @@ void ACEPlayerController::TickItemPreview(float DeltaSeconds)
 			C->SetupAttachment(Pivot);
 			C->SetRelativeTransform(CEWorld::ToUnrealTransform(P.Transform.Rotation, P.Transform.Translation, P.Transform.Scale));
 			C->RegisterComponent();
+			Cache->ApplyMaterialSwaps(*C, Swaps);
 			Bounds += Mesh->GetBoundingBox().TransformBy(C->GetRelativeTransform());
 		}
 		if (!Bounds.IsValid) { A->Destroy(); return; }

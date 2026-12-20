@@ -34,13 +34,17 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/SkinnedMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
+#include "Components/MeshComponent.h"
 #include "UObject/UObjectIterator.h"
 
-namespace
+namespace CEAssetCacheDetail
 {
 	/** What a NIF shape needs from the material system, resolved from the BGSM or the NIF itself. */
 	struct FSurface
 	{
+		/** The NIF shader it was resolved with (lit shapes with a material file; not part of the key): what a material
+		 *  swap resolves again with its own file (UCEAssetCache::GetSwappedMaterial). */
+		TSharedPtr<const FNifShader> Source;
 		FString Diffuse;
 		FString Normal;
 		FString SmoothSpec;
@@ -132,6 +136,17 @@ namespace
 			return K;
 		}
 	};
+
+	/** A material as made (UCEAssetCache::MakeSurfaceMaterial): its surface, for swapping its material file. */
+	struct FSwapSource
+	{
+		FSurface Surface;
+	};
+}
+using CEAssetCacheDetail::FSurface;
+
+namespace
+{
 
 	enum class ETextureRole : uint8 { Color, Normal, Linear, Cube };
 
@@ -1207,6 +1222,7 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 			}
 			const TSharedPtr<FMaterialFile>* File = MaterialFiles.Find(Shape.Shader.MaterialPath);
 			FSurface Surface = ResolveSurface(Shape.Shader, File && File->IsValid() ? File->Get() : nullptr);
+			if (File && File->IsValid()) Surface.Source = MakeShared<FNifShader>(Shape.Shader);
 			if (Surface.EnvMetal > 0.f && !Surface.bMirror && File && File->IsValid() && CVarEnvTint.GetValueOnAnyThread())
 			{
 				if (const TOptional<FLinearColor> Tint = CubeAverage(Vfs, (*File)->EnvMap)) Surface.EnvTint = *Tint;
@@ -1485,156 +1501,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 	}
 
 	TArray<FParsedMesh>& Parsed = P.Meshes;
-	auto GetMaterial = [&](const FSurface& Surface) -> UMaterialInterface*
-	{
-		if (Surface.bLodWater)
-		{
-			return GetWaterMaterial(LodWater, true);
-		}
-		if (Surface.bWater)
-		{
-			// Until the cell sets the placing object's own type.
-			return GetWaterMaterial(LodWater, false, true);
-		}
-		const FString Key = Surface.Key();
-		if (const TObjectPtr<UMaterialInstanceDynamic>* Found = Materials.Find(Key))
-		{
-			Touch(Found->Get());
-			return *Found;
-		}
-		// Blended decals draw blended (soft edges) even when they also alpha-test.
-		const EVariant Variant = Surface.bRefraction ? (Surface.bTwoSided ? EVariant::RefractionTwoSided : EVariant::Refraction)
-			: Surface.bEffect
-			? (Surface.bAdditive ? (Surface.bTwoSided ? EVariant::EffectAdditiveTwoSided : EVariant::EffectAdditive)
-				: (Surface.bTwoSided ? EVariant::EffectTwoSided : EVariant::Effect))
-			: Surface.bDecal && Surface.bAlphaBlend ? EVariant::Translucent
-			: Surface.bLod ? (Surface.bAlphaTest ? (Surface.bTwoSided ? EVariant::LodMaskedTwoSided : EVariant::LodMasked) : EVariant::LodOpaque)
-			: Surface.bAlphaTest
-			? (Surface.bWind ? (Surface.bTwoSided ? EVariant::MaskedTwoSidedWind : EVariant::MaskedWind) : (Surface.bTwoSided ? EVariant::MaskedTwoSided : EVariant::Masked))
-			: Surface.bAlphaBlend ? EVariant::Translucent
-			: Surface.bWind ? (Surface.bTwoSided ? EVariant::OpaqueTwoSidedWind : EVariant::OpaqueWind)
-			: Surface.bSkin && CVarSkinShading.GetValueOnGameThread() ? EVariant::Skin
-			: Surface.bEye && CVarSkinShading.GetValueOnGameThread() ? EVariant::Eye
-			: (Surface.bTwoSided ? EVariant::OpaqueTwoSided : EVariant::Opaque);
-		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GetBaseMaterial(Variant), this);
-		bool bIncomplete = false;
-		{
-			// (ce.Debug.MaterialFilter: log the textures of materials whose textures' paths contain it.)
-			static IConsoleVariable* Filter = IConsoleManager::Get().RegisterConsoleVariable(TEXT("ce.Debug.MaterialFilter"), TEXT(""),
-				TEXT("Log each material made whose diffuse or normal texture path contains this text, with its textures."));
-			const FString F = Filter->GetString();
-			if (!F.IsEmpty() && (Surface.Diffuse.Contains(F) || Surface.Normal.Contains(F)))
-			{
-				const UTexture2D* D = FindTexture(Surface.Diffuse);
-				UE_LOG(LogCEWorld, Log, TEXT("Material%s: base %s, test %d (%.3f) two %d wind %d; diffuse %s (%s %dx%d) normal %s (loaded %d, normal %d)%s"), Surface.bEffect ? TEXT(" (effect)") : TEXT(""),
-					*GetNameSafe(GetBaseMaterial(Variant)), Surface.bAlphaTest, Surface.AlphaThreshold, Surface.bTwoSided, Surface.bWind, *Surface.Diffuse,
-					D ? GPixelFormats[D->GetPixelFormat()].Name : TEXT("-"), D ? D->GetSizeX() : 0, D ? D->GetSizeY() : 0, *Surface.Normal,
-					D ? 1 : 0, FindTexture(Surface.Normal) ? 1 : 0,
-					Surface.EnvScale > 0.f ? *FString::Printf(TEXT(" env %s x%g (cube %d) mask %s"), *Surface.EnvMap, Surface.EnvScale,
-						CubeTextures.Contains(Surface.EnvMap) ? 1 : 0, *Surface.EnvMask) : TEXT(""));
-			}
-		}
-		if (IsSoftGround(Surface.Diffuse)) Mid->SetScalarParameterValue(TEXT("SoftGround"), 1.f);
-		if (UTexture2D* T = FindTexture(Surface.Diffuse)) Mid->SetTextureParameterValue(TEXT("Diffuse"), T);
-		else if (Surface.bEffect && Surface.Diffuse.IsEmpty())
-		{
-			// An effect with no texture (a bulb's halo): its colour alone.
-			static TWeakObjectPtr<UTexture2D> White;
-			if (!White.IsValid()) White = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture"));
-			if (White.IsValid()) Mid->SetTextureParameterValue(TEXT("Diffuse"), White.Get());
-		}
-		else if (!Surface.Diffuse.IsEmpty() && !FailedTextures.Contains(Surface.Diffuse))
-		{
-			// Asked for, not failed, yet not here (let go before the mesh using it was built): drawn white this time;
-			// not kept, so the next use loads it again.
-			bIncomplete = true;
-			static TSet<FString> Warned;
-			if (!Warned.Contains(Surface.Diffuse) && Warned.Num() < 50)
-			{
-				Warned.Add(Surface.Diffuse);
-				UE_LOG(LogCEWorld, Warning, TEXT("Material %s: texture %s isn't loaded (drawn white)"), *Key, *Surface.Diffuse);
-			}
-		}
-		if (UTexture2D* T = CVarNoNormalMaps.GetValueOnGameThread() ? nullptr : FindTexture(Surface.Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), T);
-		if (UTexture2D* T = FindTexture(Surface.SmoothSpec)) Mid->SetTextureParameterValue(TEXT("SmoothSpec"), T);
-		if (UTexture2D* T = FindTexture(Surface.Glow)) Mid->SetTextureParameterValue(TEXT("Glow"), T);
-		if (Surface.bSkin || Surface.bEye)
-		{
-			Mid->SetScalarParameterValue(TEXT("SpecularScale"), Surface.SpecularMult);
-			Mid->SetScalarParameterValue(TEXT("SmoothScale"), Surface.Smoothness);
-		}
-		if (Surface.EnvMetal > 0.f)
-		{
-			Mid->SetScalarParameterValue(TEXT("EnvMetal"), Surface.EnvMetal);
-			Mid->SetVectorParameterValue(TEXT("EnvTint"), Surface.EnvTint);
-		}
-		if (Surface.bSkin)
-		{
-			UTexture2D* Wrinkles = FindTexture(Surface.Wrinkles);
-			if (Wrinkles) Mid->SetTextureParameterValue(TEXT("Wrinkles"), Wrinkles);
-			Mid->SetScalarParameterValue(TEXT("WrinkleWeight"), Wrinkles ? CVarSkinWrinkles.GetValueOnGameThread() : 0.f);
-			Mid->SetScalarParameterValue(TEXT("PoreStrength"), CVarSkinPores.GetValueOnGameThread());
-			Mid->SetScalarParameterValue(TEXT("PoreTiling"), CVarSkinPoreTiling.GetValueOnGameThread());
-			Mid->SetScalarParameterValue(TEXT("Scatter"), CVarSkinScatter.GetValueOnGameThread());
-		}
-		if (!Surface.bEffect && !Surface.bRefraction)
-		{
-			const FLinearColor E = FMath::Max3(Surface.Emissive.R, Surface.Emissive.G, Surface.Emissive.B) > 0.f ? Surface.Emissive * CVarEmissiveBrightness.GetValueOnGameThread() : FLinearColor::Black;
-			Mid->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(E.R, E.G, E.B, 1.f));
-			Stats.EmissiveMaterials += FMath::Max3(Surface.Emissive.R, Surface.Emissive.G, Surface.Emissive.B) > 0.f ? 1 : 0;
-		}
-		Mid->SetVectorParameterValue(TEXT("UVTransform"), FLinearColor(Surface.UVOffset.X, Surface.UVOffset.Y, Surface.UVScale.X, Surface.UVScale.Y));
-		Mid->SetVectorParameterValue(TEXT("UVScroll"), FLinearColor(Surface.UVScroll.X, Surface.UVScroll.Y, 0, 0));
-		// The masked materials' opacity mask is alpha - AlphaThreshold + 0.5, made for a 0.5 clip; Unreal clips at the
-		// base material's own value (0.333 unless set), so the threshold is shifted to keep the game's rule (drawn
-		// where alpha reaches its test value). Unshifted, a low test value (lawn grass clumps' 39) kept every pixel:
-		// whole cards drawn as white triangles.
-		Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold + 0.5f - Mid->GetOpacityMaskClipValue());
-		if (Surface.bLod && LodMask)
-		{
-			Mid->SetTextureParameterValue(TEXT("LoadedCells"), LodMask);
-			Mid->SetVectorParameterValue(TEXT("MaskInfo"), LodMaskInfo);
-		}
-		// Clamped texture axes (the material's tile flags): UVs past the edge repeat the edge texels.
-		Mid->SetVectorParameterValue(TEXT("UVClamp"), FLinearColor(Surface.bClampU, Surface.bClampV, 0, 0));
-		// Decals lie on the surface they mark; lift them a little along the normal so they don't flicker against it.
-		Mid->SetScalarParameterValue(TEXT("DecalOffset"), Surface.bDecal ? CVarDecalOffset.GetValueOnGameThread() : 0.f);
-		if (Surface.bRefraction)
-		{
-			Mid->SetScalarParameterValue(TEXT("RefractionStrength"), Surface.RefractionStrength * CVarRefractionScale.GetValueOnGameThread());
-		}
-		if (Surface.bEffect)
-		{
-			if (UTexture2D* T = FindTexture(Surface.Palette)) Mid->SetTextureParameterValue(TEXT("Palette"), T);
-			if (const TObjectPtr<UTextureCube>* Cube = Surface.EnvScale > 0.f ? CubeTextures.Find(Surface.EnvMap) : nullptr)
-			{
-				Mid->SetTextureParameterValue(TEXT("EnvMap"), Cube->Get());
-				Mid->SetScalarParameterValue(TEXT("EnvScale"), Surface.EnvScale);
-				if (UTexture2D* T = FindTexture(Surface.EnvMask))
-				{
-					Mid->SetTextureParameterValue(TEXT("EnvMask"), T);
-					Mid->SetScalarParameterValue(TEXT("EnvMasked"), 1.f);
-				}
-			}
-			Mid->SetVectorParameterValue(TEXT("EffectColor"), Surface.Color);
-			Mid->SetScalarParameterValue(TEXT("LightingInfluence"), Surface.LightingInfluence);
-			Mid->SetScalarParameterValue(TEXT("SoftDepth"), float(Surface.SoftDepth * CEWorld::UnitsToCm));
-			Mid->SetVectorParameterValue(TEXT("Falloff"), FLinearColor(Surface.Falloff.X, Surface.Falloff.Y, Surface.Falloff.Z, Surface.Falloff.W));
-			Mid->SetVectorParameterValue(TEXT("EffectFlags"), FLinearColor(Surface.bPaletteColor, Surface.bPaletteAlpha, Surface.bFalloff,
-				CVarEffectBrightness.GetValueOnGameThread()));
-			const int32 Debug = CVarDebugEffects.GetValueOnGameThread();
-			Mid->SetVectorParameterValue(TEXT("EffectDebug"), FLinearColor((Debug & 1) ? 1.f : 0.f, (Debug & 2) ? 1.f : 0.f, (Debug & 16) ? 1.f : 0.f,
-				(Debug & 8) ? 2.f : (Debug & 4) ? 1.f : 0.f));
-		}
-		if (!bIncomplete) Materials.Add(Key, Mid);
-		Touch(Mid);
-		if (Surface.bFaceGen || Surface.bSkinTint || Surface.bHairTint)
-		{
-			SkinFlags.Add(Mid, uint8((Surface.bFaceGen ? 1 : 0) | (Surface.bSkinTint ? 2 : 0) | (Surface.bHairTint ? 4 : 0)));
-		}
-		++Stats.Materials;
-		return Mid;
-	};
+	auto GetMaterial = [&](const FSurface& Surface) -> UMaterialInterface* { return MakeSurfaceMaterial(Surface, Stats); };
 
 	for (; P.NextMesh < Parsed.Num(); ++P.NextMesh)
 	{
@@ -1977,6 +1844,227 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		}
 	// Placing before the collision is cooked would leave the cell's objects without it.
 	return CookingCount == 0;
+}
+
+UMaterialInterface* UCEAssetCache::MakeSurfaceMaterial(const FSurface& Surface, FCEAssetLoadStats& Stats)
+{
+	if (Surface.bLodWater)
+	{
+		return GetWaterMaterial(LodWater, true);
+	}
+	if (Surface.bWater)
+	{
+		// Until the cell sets the placing object's own type.
+		return GetWaterMaterial(LodWater, false, true);
+	}
+	const FString Key = Surface.Key();
+	if (const TObjectPtr<UMaterialInstanceDynamic>* Found = Materials.Find(Key))
+	{
+		Touch(Found->Get());
+		return *Found;
+	}
+	// Blended decals draw blended (soft edges) even when they also alpha-test.
+	const EVariant Variant = Surface.bRefraction ? (Surface.bTwoSided ? EVariant::RefractionTwoSided : EVariant::Refraction)
+		: Surface.bEffect
+		? (Surface.bAdditive ? (Surface.bTwoSided ? EVariant::EffectAdditiveTwoSided : EVariant::EffectAdditive)
+			: (Surface.bTwoSided ? EVariant::EffectTwoSided : EVariant::Effect))
+		: Surface.bDecal && Surface.bAlphaBlend ? EVariant::Translucent
+		: Surface.bLod ? (Surface.bAlphaTest ? (Surface.bTwoSided ? EVariant::LodMaskedTwoSided : EVariant::LodMasked) : EVariant::LodOpaque)
+		: Surface.bAlphaTest
+		? (Surface.bWind ? (Surface.bTwoSided ? EVariant::MaskedTwoSidedWind : EVariant::MaskedWind) : (Surface.bTwoSided ? EVariant::MaskedTwoSided : EVariant::Masked))
+		: Surface.bAlphaBlend ? EVariant::Translucent
+		: Surface.bWind ? (Surface.bTwoSided ? EVariant::OpaqueTwoSidedWind : EVariant::OpaqueWind)
+		: Surface.bSkin && CVarSkinShading.GetValueOnGameThread() ? EVariant::Skin
+		: Surface.bEye && CVarSkinShading.GetValueOnGameThread() ? EVariant::Eye
+		: (Surface.bTwoSided ? EVariant::OpaqueTwoSided : EVariant::Opaque);
+	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GetBaseMaterial(Variant), this);
+	bool bIncomplete = false;
+	{
+		// (ce.Debug.MaterialFilter: log the textures of materials whose textures' paths contain it.)
+		static IConsoleVariable* Filter = IConsoleManager::Get().RegisterConsoleVariable(TEXT("ce.Debug.MaterialFilter"), TEXT(""),
+			TEXT("Log each material made whose diffuse or normal texture path contains this text, with its textures."));
+		const FString F = Filter->GetString();
+		if (!F.IsEmpty() && (Surface.Diffuse.Contains(F) || Surface.Normal.Contains(F)))
+		{
+			const UTexture2D* D = FindTexture(Surface.Diffuse);
+			UE_LOG(LogCEWorld, Log, TEXT("Material%s: base %s, test %d (%.3f) two %d wind %d; diffuse %s (%s %dx%d) normal %s (loaded %d, normal %d)%s"), Surface.bEffect ? TEXT(" (effect)") : TEXT(""),
+				*GetNameSafe(GetBaseMaterial(Variant)), Surface.bAlphaTest, Surface.AlphaThreshold, Surface.bTwoSided, Surface.bWind, *Surface.Diffuse,
+				D ? GPixelFormats[D->GetPixelFormat()].Name : TEXT("-"), D ? D->GetSizeX() : 0, D ? D->GetSizeY() : 0, *Surface.Normal,
+				D ? 1 : 0, FindTexture(Surface.Normal) ? 1 : 0,
+				Surface.EnvScale > 0.f ? *FString::Printf(TEXT(" env %s x%g (cube %d) mask %s"), *Surface.EnvMap, Surface.EnvScale,
+					CubeTextures.Contains(Surface.EnvMap) ? 1 : 0, *Surface.EnvMask) : TEXT(""));
+		}
+	}
+	if (IsSoftGround(Surface.Diffuse)) Mid->SetScalarParameterValue(TEXT("SoftGround"), 1.f);
+	if (UTexture2D* T = FindTexture(Surface.Diffuse)) Mid->SetTextureParameterValue(TEXT("Diffuse"), T);
+	else if (Surface.bEffect && Surface.Diffuse.IsEmpty())
+	{
+		// An effect with no texture (a bulb's halo): its colour alone.
+		static TWeakObjectPtr<UTexture2D> White;
+		if (!White.IsValid()) White = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture"));
+		if (White.IsValid()) Mid->SetTextureParameterValue(TEXT("Diffuse"), White.Get());
+	}
+	else if (!Surface.Diffuse.IsEmpty() && !FailedTextures.Contains(Surface.Diffuse))
+	{
+		// Asked for, not failed, yet not here (let go before the mesh using it was built): drawn white this time;
+		// not kept, so the next use loads it again.
+		bIncomplete = true;
+		static TSet<FString> Warned;
+		if (!Warned.Contains(Surface.Diffuse) && Warned.Num() < 50)
+		{
+			Warned.Add(Surface.Diffuse);
+			UE_LOG(LogCEWorld, Warning, TEXT("Material %s: texture %s isn't loaded (drawn white)"), *Key, *Surface.Diffuse);
+		}
+	}
+	if (UTexture2D* T = CVarNoNormalMaps.GetValueOnGameThread() ? nullptr : FindTexture(Surface.Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), T);
+	if (UTexture2D* T = FindTexture(Surface.SmoothSpec)) Mid->SetTextureParameterValue(TEXT("SmoothSpec"), T);
+	if (UTexture2D* T = FindTexture(Surface.Glow)) Mid->SetTextureParameterValue(TEXT("Glow"), T);
+	if (Surface.bSkin || Surface.bEye)
+	{
+		Mid->SetScalarParameterValue(TEXT("SpecularScale"), Surface.SpecularMult);
+		Mid->SetScalarParameterValue(TEXT("SmoothScale"), Surface.Smoothness);
+	}
+	if (Surface.EnvMetal > 0.f)
+	{
+		Mid->SetScalarParameterValue(TEXT("EnvMetal"), Surface.EnvMetal);
+		Mid->SetVectorParameterValue(TEXT("EnvTint"), Surface.EnvTint);
+	}
+	if (Surface.bSkin)
+	{
+		UTexture2D* Wrinkles = FindTexture(Surface.Wrinkles);
+		if (Wrinkles) Mid->SetTextureParameterValue(TEXT("Wrinkles"), Wrinkles);
+		Mid->SetScalarParameterValue(TEXT("WrinkleWeight"), Wrinkles ? CVarSkinWrinkles.GetValueOnGameThread() : 0.f);
+		Mid->SetScalarParameterValue(TEXT("PoreStrength"), CVarSkinPores.GetValueOnGameThread());
+		Mid->SetScalarParameterValue(TEXT("PoreTiling"), CVarSkinPoreTiling.GetValueOnGameThread());
+		Mid->SetScalarParameterValue(TEXT("Scatter"), CVarSkinScatter.GetValueOnGameThread());
+	}
+	if (!Surface.bEffect && !Surface.bRefraction)
+	{
+		const FLinearColor E = FMath::Max3(Surface.Emissive.R, Surface.Emissive.G, Surface.Emissive.B) > 0.f ? Surface.Emissive * CVarEmissiveBrightness.GetValueOnGameThread() : FLinearColor::Black;
+		Mid->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(E.R, E.G, E.B, 1.f));
+		Stats.EmissiveMaterials += FMath::Max3(Surface.Emissive.R, Surface.Emissive.G, Surface.Emissive.B) > 0.f ? 1 : 0;
+	}
+	Mid->SetVectorParameterValue(TEXT("UVTransform"), FLinearColor(Surface.UVOffset.X, Surface.UVOffset.Y, Surface.UVScale.X, Surface.UVScale.Y));
+	Mid->SetVectorParameterValue(TEXT("UVScroll"), FLinearColor(Surface.UVScroll.X, Surface.UVScroll.Y, 0, 0));
+	// The masked materials' opacity mask is alpha - AlphaThreshold + 0.5, made for a 0.5 clip; Unreal clips at the
+	// base material's own value (0.333 unless set), so the threshold is shifted to keep the game's rule (drawn
+	// where alpha reaches its test value). Unshifted, a low test value (lawn grass clumps' 39) kept every pixel:
+	// whole cards drawn as white triangles.
+	Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold + 0.5f - Mid->GetOpacityMaskClipValue());
+	if (Surface.bLod && LodMask)
+	{
+		Mid->SetTextureParameterValue(TEXT("LoadedCells"), LodMask);
+		Mid->SetVectorParameterValue(TEXT("MaskInfo"), LodMaskInfo);
+	}
+	// Clamped texture axes (the material's tile flags): UVs past the edge repeat the edge texels.
+	Mid->SetVectorParameterValue(TEXT("UVClamp"), FLinearColor(Surface.bClampU, Surface.bClampV, 0, 0));
+	// Decals lie on the surface they mark; lift them a little along the normal so they don't flicker against it.
+	Mid->SetScalarParameterValue(TEXT("DecalOffset"), Surface.bDecal ? CVarDecalOffset.GetValueOnGameThread() : 0.f);
+	if (Surface.bRefraction)
+	{
+		Mid->SetScalarParameterValue(TEXT("RefractionStrength"), Surface.RefractionStrength * CVarRefractionScale.GetValueOnGameThread());
+	}
+	if (Surface.bEffect)
+	{
+		if (UTexture2D* T = FindTexture(Surface.Palette)) Mid->SetTextureParameterValue(TEXT("Palette"), T);
+		if (const TObjectPtr<UTextureCube>* Cube = Surface.EnvScale > 0.f ? CubeTextures.Find(Surface.EnvMap) : nullptr)
+		{
+			Mid->SetTextureParameterValue(TEXT("EnvMap"), Cube->Get());
+			Mid->SetScalarParameterValue(TEXT("EnvScale"), Surface.EnvScale);
+			if (UTexture2D* T = FindTexture(Surface.EnvMask))
+			{
+				Mid->SetTextureParameterValue(TEXT("EnvMask"), T);
+				Mid->SetScalarParameterValue(TEXT("EnvMasked"), 1.f);
+			}
+		}
+		Mid->SetVectorParameterValue(TEXT("EffectColor"), Surface.Color);
+		Mid->SetScalarParameterValue(TEXT("LightingInfluence"), Surface.LightingInfluence);
+		Mid->SetScalarParameterValue(TEXT("SoftDepth"), float(Surface.SoftDepth * CEWorld::UnitsToCm));
+		Mid->SetVectorParameterValue(TEXT("Falloff"), FLinearColor(Surface.Falloff.X, Surface.Falloff.Y, Surface.Falloff.Z, Surface.Falloff.W));
+		Mid->SetVectorParameterValue(TEXT("EffectFlags"), FLinearColor(Surface.bPaletteColor, Surface.bPaletteAlpha, Surface.bFalloff,
+			CVarEffectBrightness.GetValueOnGameThread()));
+		const int32 Debug = CVarDebugEffects.GetValueOnGameThread();
+		Mid->SetVectorParameterValue(TEXT("EffectDebug"), FLinearColor((Debug & 1) ? 1.f : 0.f, (Debug & 2) ? 1.f : 0.f, (Debug & 16) ? 1.f : 0.f,
+			(Debug & 8) ? 2.f : (Debug & 4) ? 1.f : 0.f));
+	}
+	if (!bIncomplete) Materials.Add(Key, Mid);
+	// (What it was made from, for material swaps: lit surfaces with a material file.)
+	if (Surface.Source.IsValid() && !bIncomplete)
+	{
+		if (SwapSources.Num() > 4 * Materials.Num() + 1024)
+		{
+			for (auto It = SwapSources.CreateIterator(); It; ++It) if (!It.Key().ResolveObjectPtr()) It.RemoveCurrent();
+		}
+		SwapSources.Add(Mid, MakeShared<CEAssetCacheDetail::FSwapSource>(CEAssetCacheDetail::FSwapSource{ Surface }));
+	}
+	Touch(Mid);
+	if (Surface.bFaceGen || Surface.bSkinTint || Surface.bHairTint)
+	{
+		SkinFlags.Add(Mid, uint8((Surface.bFaceGen ? 1 : 0) | (Surface.bSkinTint ? 2 : 0) | (Surface.bHairTint ? 4 : 0)));
+	}
+	++Stats.Materials;
+	return Mid;
+}
+
+UMaterialInterface* UCEAssetCache::GetSwappedMaterial(UMaterialInterface* Original, const TMap<FString, FString>& Swaps)
+{
+	check(IsInGameThread());
+	if (!Original || Swaps.IsEmpty() || !GameData) return nullptr;
+	const TSharedPtr<const CEAssetCacheDetail::FSwapSource>* Found = SwapSources.Find(Original);
+	if (!Found || !Found->IsValid() || !(*Found)->Surface.Source.IsValid()) return nullptr;
+	const FSurface& Was = (*Found)->Surface;
+	const FString* To = Swaps.Find(Was.Source->MaterialPath);
+	if (!To) return nullptr;
+	TSharedPtr<FMaterialFile>& File = SwapFiles.FindOrAdd(*To);
+	if (!File.IsValid())
+	{
+		TArray64<uint8> Bytes;
+		FString Error;
+		TSharedPtr<FMaterialFile> Read = MakeShared<FMaterialFile>();
+		if (!GameData->GetVfs().ReadFile(*To, Bytes, Error) || !CEData::ReadMaterialFile(Bytes, *Read, Error))
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("Material swap %s -> %s: %s"), *Was.Source->MaterialPath, **To, *Error);
+			SwapFiles.Remove(*To);
+			return nullptr;
+		}
+		File = Read;
+	}
+	TSharedRef<FNifShader> Shader = MakeShared<FNifShader>(*Was.Source);
+	Shader->MaterialPath = *To;
+	FSurface Now = ResolveSurface(*Shader, File.Get());
+	Now.Source = Shader;
+	// (What the model's own pass decided stays: wind, distant LOD.)
+	Now.bWind = Was.bWind;
+	Now.bFlutter = Was.bFlutter;
+	Now.bLod = Was.bLod;
+	if (Now.EnvMetal > 0.f && !Now.bMirror && CVarEnvTint.GetValueOnGameThread())
+	{
+		if (const TOptional<FLinearColor> Tint = CubeAverage(GameData->GetVfs(), File->EnvMap)) Now.EnvTint = *Tint;
+	}
+	FCEAssetLoadStats Stats;
+	TArray<FString> Color, Normal, Linear;
+	for (const FString* T : { &Now.Diffuse, &Now.Glow }) if (!T->IsEmpty() && !FindTexture(*T)) Color.Add(*T);
+	if (!Now.Normal.IsEmpty() && !FindTexture(Now.Normal)) Normal.Add(Now.Normal);
+	if (!Now.SmoothSpec.IsEmpty() && !FindTexture(Now.SmoothSpec)) Linear.Add(Now.SmoothSpec);
+	if (Color.Num() || Normal.Num() || Linear.Num()) LoadTextures(Color, Normal, Stats, Linear);
+	UMaterialInterface* Made = MakeSurfaceMaterial(Now, Stats);
+	UE_LOG(LogCEWorld, Verbose, TEXT("Material swap %s -> %s: %s"), *Was.Source->MaterialPath, **To, *GetNameSafe(Made));
+	return Made;
+}
+
+bool UCEAssetCache::ApplyMaterialSwaps(UMeshComponent& Component, const TMap<FString, FString>& Swaps)
+{
+	if (Swaps.IsEmpty()) return false;
+	bool bAny = false;
+	for (int32 i = 0; i < Component.GetNumMaterials(); ++i)
+	{
+		if (UMaterialInterface* Swapped = GetSwappedMaterial(Component.GetMaterial(i), Swaps))
+		{
+			Component.SetMaterial(i, Swapped);
+			bAny = true;
+		}
+	}
+	return bAny;
 }
 
 UMaterialInterface* UCEAssetCache::GetOverlayMaterial(const FString& MaterialPath)

@@ -23,6 +23,8 @@ class UTexture2D;
 class UTextureCube;
 /** Files read and parsed for a load, waiting to become Unreal objects (UCEAssetCache::CommitAssets). */
 struct FCEPreparedAssets;
+struct FMaterialFile;
+namespace CEAssetCacheDetail { struct FSurface; struct FSwapSource; }
 
 /** Counters from a load, for logs and tests. */
 struct CEWORLD_API FCEAssetLoadStats
@@ -435,6 +437,14 @@ public:
 	 */
 	UMaterialInterface* GetOverlayMaterial(const FString& MaterialPath);
 	/**
+	 * A model's material with a material swap (MSWP) applied: Swaps maps original material files to replacements (as
+	 * CEWorld::ReadMaterialSwaps gives them). The replacement is made from the original's shape with the replacement's
+	 * file, its textures loaded now. Null when Original isn't swapped (not made from a material file Swaps names).
+	 */
+	UMaterialInterface* GetSwappedMaterial(UMaterialInterface* Original, const TMap<FString, FString>& Swaps);
+	/** GetSwappedMaterial on each of a component's slots (its mesh's own materials); true if any changed. */
+	bool ApplyMaterialSwaps(class UMeshComponent& Component, const TMap<FString, FString>& Swaps);
+	/**
 	 * Draws face tint layers over a face texture into a new render target (Size square, sRGB, with mips): what a face
 	 * material takes as its diffuse. Layer textures are loaded here; layers whose texture is missing are skipped. Null
 	 * if the tint material is missing (run Scripts\CreateMaterials.ps1).
@@ -509,6 +519,11 @@ private:
 
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UMaterialInstanceDynamic>> Materials;
+	/** Lit materials as made, by material: what GetSwappedMaterial makes them again from (not keeping them). */
+	TMap<TObjectKey<UMaterialInterface>, TSharedPtr<const CEAssetCacheDetail::FSwapSource>> SwapSources;
+	/** Material swaps' replacement files, read once. */
+	TMap<FString, TSharedPtr<FMaterialFile>> SwapFiles;
+	UMaterialInterface* MakeSurfaceMaterial(const CEAssetCacheDetail::FSurface& Surface, FCEAssetLoadStats& Stats);
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UMaterialInterface>> BaseMaterials;

@@ -1147,6 +1147,19 @@ float ACECharacter::HeelTarget() const
 	return Height * float(CEWorld::UnitsToCm);
 }
 
+TArray<FFormKey> ACECharacter::WornMaterialSwaps(const FCEGameData& Data) const
+{
+	TArray<FFormKey> Out;
+	auto Add = [&](const TArray<FCEFormRef>& Items) { for (const FCEFormRef& Item : Items) for (const FFormKey& Swap : CEWorld::MaterialSwapsOf(Data, Item.ToKey(), ItemModsOf(Item.ToKey()))) Out.AddUnique(Swap); };
+	Add(Appearance.Worn);
+	if (Appearance.bShowOutfit)
+	{
+		Add(Appearance.ShownOutfit);
+		Add(Appearance.OutfitAlwaysShown);
+	}
+	return Out;
+}
+
 void ACECharacter::UpdateBody()
 {
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
@@ -1164,6 +1177,20 @@ void ACECharacter::UpdateBody()
 	{
 		bOverlaysDirty = false;
 		RedrawOverlays();
+	}
+	// A worn item's mods changed (a suit recoloured at a workbench): built again if its material swaps did.
+	if (HasBody() && !bBodyDirty)
+	{
+		const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		uint64 Key = Scripts ? Scripts->GetItemModsRevision() : 0;
+		for (const FCEItemMods& Set : CraftedMods) for (const FCEFormRef& Mod : Set.Mods) Key = Key * 1099511628211ull + GetTypeHash(Mod.ToKey()) + GetTypeHash(Set.Item.ToKey());
+		for (const FCEFormRef& Worn : Appearance.Worn) Key = Key * 1099511628211ull + GetTypeHash(Worn.ToKey());
+		if (Key != MaterialSwapsKey)
+		{
+			MaterialSwapsKey = Key;
+			FString Error;
+			if (const TSharedPtr<const FCEGameData> Data = World->GetGameData(Error); Data && WornMaterialSwaps(*Data) != BuiltMaterialSwaps) bBodyDirty = true;
+		}
 	}
 	// People coming into the world a few a frame, by time (a quest enabling a street of neighbours built eight at
 	// once, over a second); the player and rebuilds of a body already there don't wait.
@@ -3046,6 +3073,9 @@ void ACECharacter::BuildBody()
 	}
 	WornModels = Look.Body;
 	bLightDirty = true;
+	BuiltMaterialSwaps = WornMaterialSwaps(*Data);
+	BodyMaterialSwaps = CEWorld::ReadMaterialSwaps(*Data, BuiltMaterialSwaps);
+	const TMap<FString, FString>& MaterialSwaps = BodyMaterialSwaps;
 	TArray<FString> Paths = Look.Body;
 	Paths.Append(Look.Head);
 	Paths.Add(Look.Skeleton);
@@ -3123,6 +3153,7 @@ void ACECharacter::BuildBody()
 	{
 		USkeletalMeshComponent* Part = Add(Look.Body[i], false);
 		if (!Part) continue;
+		if (MaterialSwaps.Num() && Cache->ApplyMaterialSwaps(*Part, MaterialSwaps)) UE_LOG(LogCEWorld, Log, TEXT("Body %s: %s drawn with material swaps"), *GetName(), *Look.Body[i]);
 		const uint32 Slots = Look.BodySlots.IsValidIndex(i) ? Look.BodySlots[i] : 0u;
 		SkinParts.Emplace(Part, Slots);
 		if (IsHeadGear(i) && Part != Leader)
@@ -3422,6 +3453,7 @@ void ACECharacter::BuildFirstPersonBody(const FCEActorLook& Look, UCEAssetCache&
 		Part->SetSkeletalMeshAsset(PartMesh);
 		Part->SetHiddenInGame(true);
 		Part->RegisterComponent();
+		Cache.ApplyMaterialSwaps(*Part, BodyMaterialSwaps);
 		FirstPersonParts.Add(Part);
 		FirstPersonPartSlots.Add(Look.FirstPersonSlots.IsValidIndex(i) ? Look.FirstPersonSlots[i] : 0u);
 		SkinParts.Emplace(Part, 0u);

@@ -372,3 +372,52 @@ void CEWorld::ApplyArmorMods(const FCEGameData& Data, FItemRecordInfo& Armor, TC
 	});
 	if (bRatingMods) Armor.ArmorRating = FMath::Max(0, FMath::RoundToInt(Base * (1.f + Percent) + Flat));
 }
+
+TArray<FFormKey> CEWorld::MaterialSwapsOf(const FCEGameData& Data, const FFormKey& Item, TConstArrayView<FFormKey> Attached)
+{
+	TArray<FFormKey> Out;
+	FRecordData Record;
+	FItemRecordInfo Info;
+	FString Error;
+	if (Item.IsNull() || !Data.GetDatabase().Read(Item, Record, Error) || !CEData::DecodeItem(Record, Info)) return Out;
+	AttachMods(Data, Info.DefaultMods, Attached);
+	const uint32 Mswp = CEData::MakeTag("MSWP");
+	ForEachWeaponMod(Data, Info, [&](const FObjectModInfo& Mod)
+	{
+		for (const FObjectModInfo::FProperty& P : Mod.Properties)
+		{
+			if (P.Form.IsNull() || P.Function == 1) continue; // (1: removes a form)
+			const FFormDatabase::FLocation* At = Data.GetDatabase().Find(P.Form);
+			if (At && At->Type == Mswp && !At->bDeleted) Out.AddUnique(P.Form);
+		}
+	});
+	return Out;
+}
+
+TMap<FString, FString> CEWorld::ReadMaterialSwaps(const FCEGameData& Data, TConstArrayView<FFormKey> Swaps)
+{
+	TMap<FString, FString> Out;
+	const uint32 Bnam = CEData::MakeTag("BNAM"), Snam = CEData::MakeTag("SNAM");
+	for (const FFormKey& Swap : Swaps)
+	{
+		FRecordData R;
+		FString Error;
+		if (!Data.GetDatabase().Read(Swap, R, Error)) continue;
+		// (Each original BNAM is followed by its replacement SNAM; an empty replacement leaves it.)
+		auto Text = [&R](uint32 Field, int32 i)
+		{
+			const TConstArrayView<uint8> B = R.Get(Field, i);
+			FString S;
+			for (const uint8 C : B) { if (!C) break; S.AppendChar(TCHAR(C)); }
+			return S;
+		};
+		const int32 Count = FMath::Min(R.Count(Bnam), R.Count(Snam));
+		for (int32 i = 0; i < Count; ++i)
+		{
+			const FString From = CEData::MaterialDataPath(Text(Bnam, i));
+			const FString To = CEData::MaterialDataPath(Text(Snam, i));
+			if (!From.IsEmpty() && !To.IsEmpty() && From != To) Out.Add(From, To);
+		}
+	}
+	return Out;
+}

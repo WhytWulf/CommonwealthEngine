@@ -460,6 +460,8 @@ void ACECharacter::UpdateWeapon()
 		}
 		TArray<FCEWeaponPart> Parts;
 		FString Error;
+		// Its mods' material swaps (a gun's paint or skin).
+		const TMap<FString, FString> WeaponSwaps = Weapon.IsNull() ? TMap<FString, FString>() : CEWorld::ReadMaterialSwaps(*Data, CEWorld::MaterialSwapsOf(*Data, Weapon, Attached));
 		if (!Weapon.IsNull() && CEWorld::AssembleWeapon(*Data, Weapon, Parts, Error, Attached))
 		{
 			TArray<FString> Paths;
@@ -487,6 +489,7 @@ void ACECharacter::UpdateWeapon()
 				Component->SetupAttachment(GetMesh(), Socket);
 				Component->SetRelativeTransform(CEWorld::ToUnrealTransform(Part.Transform.Rotation, Part.Transform.Translation, Part.Transform.Scale));
 				Component->RegisterComponent();
+				Cache->ApplyMaterialSwaps(*Component, WeaponSwaps);
 				WeaponParts.Add(Component);
 			}
 			UE_LOG(LogCEWorld, Log, TEXT("Weapon %s on %s: %d parts (%d drawn) on %s"), *Weapon.ToString(), *GetName(), Parts.Num(), WeaponParts.Num(), *Socket.ToString());
@@ -497,6 +500,12 @@ void ACECharacter::UpdateWeapon()
 		}
 		// The first-person copy, on the first-person hand (none without a weapon).
 		BuildFirstPersonWeapon(WeaponParts.Num() ? Parts : TArray<FCEWeaponPart>(), *Cache, *Data);
+		if (WeaponSwaps.Num())
+		{
+			for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Cache->ApplyMaterialSwaps(*Part, WeaponSwaps);
+			for (UStaticMeshComponent* Part : FirstPersonScopeComponents) if (Part) Cache->ApplyMaterialSwaps(*Part, WeaponSwaps);
+			UE_LOG(LogCEWorld, Log, TEXT("Weapon %s on %s: %d material swaps"), *Weapon.ToString(), *GetName(), WeaponSwaps.Num());
+		}
 		for (UStaticMeshComponent* Part : WeaponParts)
 		{
 			if (!Part) continue;
