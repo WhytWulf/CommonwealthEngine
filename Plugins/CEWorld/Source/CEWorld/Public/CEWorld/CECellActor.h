@@ -333,6 +333,29 @@ public:
 	 */
 	void GetMovedLooseBodies(TArray<TPair<FFormKey, FTransform>>& Out) const;
 	void SetHostLooseBodies(const TMap<FFormKey, FTransform>& Host);
+	/**
+	 * What scripts made of placed objects (the host's, on every machine): moved or scaled (TranslateTo, SetPosition,
+	 * MoveTo, SetScale), another material swap (SetMaterialSwap), an effect shader on it (needs a component of its own).
+	 * Such an object is drawn by stand-ins of its own (its placed copy hidden); animated objects and loose clutter keep
+	 * their own drawing.
+	 */
+	struct FObjectLook
+	{
+		bool bPlaced = false;
+		FPlacement Placement;
+		TMap<FString, FString> MaterialSwaps;
+		bool bOwnComponents = false;
+		bool operator==(const FObjectLook& O) const
+		{
+			return bPlaced == O.bPlaced && (!bPlaced || (Placement.Position == O.Placement.Position && Placement.Rotation == O.Placement.Rotation
+				&& Placement.Scale == O.Placement.Scale)) && MaterialSwaps.OrderIndependentCompareEqual(O.MaterialSwaps) && bOwnComponents == O.bOwnComponents;
+		}
+	};
+	void SetObjectLooks(const TMap<FFormKey, FObjectLook>& Looks);
+	/** The stand-ins a reference is drawn with now (empty if it has none here). */
+	void GetLookComponents(const FFormKey& Reference, TArray<UStaticMeshComponent*>& Out) const;
+	/** A plain placed object here (a mesh of its own, not animated or loose), for tests: the Nth. */
+	FFormKey GetPlainObjectReference(int32 Index) const;
 	/** A loose clutter body by its reference (null if none here); Index: the Nth of them, for tests. */
 	UStaticMeshComponent* FindLooseBody(const FFormKey& Reference) const;
 	FFormKey GetLooseBodyReference(int32 Index) const { return LooseBodies.IsValidIndex(Index) ? LooseBodies[Index].Reference : FFormKey(); }
@@ -362,6 +385,12 @@ public:
 	 * Hidden in game (not visibility, which the room culling sets).
 	 */
 	void ShowReferences(const TMap<FFormKey, bool>& Shown);
+	/** SetObjectLooks: what's drawn now, the stand-ins by reference, and the set of stand-in components. */
+	TMap<FFormKey, FObjectLook> AppliedLooks;
+	TMap<FFormKey, TArray<TWeakObjectPtr<UStaticMeshComponent>>> LookStandIns;
+	TSet<TObjectKey<UPrimitiveComponent>> StandInComponents;
+	void BuildLook(const FFormKey& Reference, const FObjectLook& Look);
+	void ClearLook(const FFormKey& Reference);
 	/** SetReferenceModel's stand-ins, by reference. */
 	TMap<FFormKey, TWeakObjectPtr<UStaticMeshComponent>> ReplacedModels;
 	/** What collision each hidden component had, to give back. */

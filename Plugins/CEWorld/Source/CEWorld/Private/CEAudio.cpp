@@ -1446,11 +1446,11 @@ TArray<UCEAudioSubsystem::FStation> UCEAudioSubsystem::GetStations() const
 	return Out;
 }
 
-void UCEAudioSubsystem::Broadcast(const FBroadcast& Line)
+void UCEAudioSubsystem::Broadcast(const FBroadcast& Line, double SecondsAgo)
 {
 	FOnAir& Air = OnAir.FindOrAdd(Line.Transmitter);
 	Air.Line = Line;
-	Air.AirStart = FPlatformTime::Seconds();
+	Air.AirStart = FPlatformTime::Seconds() - FMath::Max(SecondsAgo, 0.0);
 	LastLines.Add(Line.Transmitter, Line);
 	if (!Line.Station.IsEmpty())
 	{

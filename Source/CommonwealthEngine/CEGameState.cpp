@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "CEGameState.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "CEData/EffectShader.h"
+#include "CEWorld/CEGameData.h"
+#include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CEWeaponModel.h"
+#include "CECharacter.h"
 #include "CESaveGame.h"
 #include "CESettings.h"
 #include "CEFire.h"
@@ -301,7 +307,53 @@ void ACEGameState::SpeakForAll(const FString& VoicePath, const FString& Speaker,
 
 void ACEGameState::BroadcastForAll(const UCEAudioSubsystem::FBroadcast& L)
 {
-	if (HasAuthority()) MulticastBroadcast(FCENetForm(L.Transmitter), L.Station, L.Frequency, L.bEverywhere, L.At, L.RangeCm, FCENetForm(L.Space), L.Path, L.Seconds, L.bMusic, L.Subtitle);
+	if (!HasAuthority()) return;
+	MulticastBroadcast(FCENetForm(L.Transmitter), L.Station, L.Frequency, L.bEverywhere, L.At, L.RangeCm, FCENetForm(L.Space), L.Path, L.Seconds, L.bMusic, L.Subtitle);
+	// On air now (one line per transmitter), for players joining while it plays.
+	const double Now = GetServerWorldTimeSeconds();
+	OnAir.RemoveAll([&](const FCENetBroadcast& B) { return B.Transmitter == FCENetForm(L.Transmitter) || Now > B.Start + B.Seconds; });
+	FCENetBroadcast& B = OnAir.AddDefaulted_GetRef();
+	B.Transmitter = FCENetForm(L.Transmitter);
+	B.Station = L.Station;
+	B.Frequency = L.Frequency;
+	B.bEverywhere = L.bEverywhere;
+	B.At = L.At;
+	B.RangeCm = L.RangeCm;
+	B.Space = FCENetForm(L.Space);
+	B.Path = L.Path;
+	B.Seconds = L.Seconds;
+	B.bMusic = L.bMusic;
+	B.Subtitle = L.Subtitle;
+	B.Start = Now;
+}
+
+void ACEGameState::OnRep_OnAir()
+{
+	// Joining: lines already on air play from where they are now (new ones come by multicast; one per transmitter,
+	// so hearing both is the same line).
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	if (!Audio) return;
+	const double Now = GetServerWorldTimeSeconds();
+	for (const FCENetBroadcast& B : OnAir)
+	{
+		const double Ago = Now - B.Start;
+		const FString Key = FString::Printf(TEXT("%s|%.3f"), *B.Transmitter.ToFormKey().ToString(), B.Start);
+		if (Ago < 1.5 || Ago > B.Seconds || HeardAir.Contains(Key)) continue;
+		HeardAir.Add(Key);
+		UCEAudioSubsystem::FBroadcast L;
+		L.Transmitter = B.Transmitter.ToFormKey();
+		L.Station = B.Station;
+		L.Frequency = B.Frequency;
+		L.bEverywhere = B.bEverywhere;
+		L.At = B.At;
+		L.RangeCm = B.RangeCm;
+		L.Space = B.Space.ToFormKey();
+		L.Path = B.Path;
+		L.Seconds = B.Seconds;
+		L.bMusic = B.bMusic;
+		L.Subtitle = B.Subtitle;
+		Audio->Broadcast(L, Ago);
+	}
 }
 
 void ACEGameState::MulticastBroadcast_Implementation(FCENetForm Transmitter, const FString& Station, float Frequency, bool bEverywhere, FVector At, float RangeCm,
@@ -512,6 +564,7 @@ void ACEGameState::SyncImageSpaces()
 		N.FadeIn = M.FadeIn;
 		N.FadeOutStart = M.FadeOutStart;
 		N.FadeOut = M.FadeOut;
+		N.Player = FCENetForm(M.Player);
 	}
 	if (Now != ImageSpaces) ImageSpaces = MoveTemp(Now);
 }
@@ -554,6 +607,86 @@ void ACEGameState::OnRep_ReferenceState()
 	for (int32 i = 0; i < ReferenceState.RadioTuned.Num() && i < ReferenceState.RadioFrequency.Num(); ++i) To.RadioFrequency.Add(ReferenceState.RadioTuned[i].ToFormKey(), ReferenceState.RadioFrequency[i]);
 	UE_LOG(LogCommonwealth, Log, TEXT("Host's reference state: %d blocked (%d hidden), radios %d on, %d off, %d tuned"), To.Blocked.Num(), To.BlockedHidden.Num(), To.RadioOn.Num(), To.RadioOff.Num(), To.RadioFrequency.Num());
 	Scripts->SetHostReferenceState(MoveTemp(To));
+}
+
+void ACEGameState::SyncObjectLooks()
+{
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	TMap<FFormKey, UCEScriptSubsystem::FScriptObjectLook> Looks;
+	Scripts->GetScriptObjectLooks(Looks);
+	TArray<FCENetObjectLook> Now;
+	Now.Reserve(Looks.Num());
+	for (const TPair<FFormKey, UCEScriptSubsystem::FScriptObjectLook>& L : Looks)
+	{
+		FCENetObjectLook& N = Now.AddDefaulted_GetRef();
+		N.Reference = FCENetForm(L.Key);
+		N.bPlaced = L.Value.bPlaced;
+		N.Position = L.Value.Placement.Position;
+		N.Rotation = L.Value.Placement.Rotation;
+		N.Scale = L.Value.Placement.Scale;
+		N.MaterialSwap = FCENetForm(L.Value.MaterialSwap);
+		N.Shader = FCENetForm(L.Value.Shader);
+	}
+	Now.Sort([](const FCENetObjectLook& A, const FCENetObjectLook& B) { return A.Reference.Id != B.Reference.Id ? A.Reference.Id < B.Reference.Id : A.Reference.Plugin.LexicalLess(B.Reference.Plugin); });
+	if (Now != ObjectLooks)
+	{
+		ObjectLooks = MoveTemp(Now);
+		OnRep_ObjectLooks(); // (the host draws them too)
+	}
+}
+
+void ACEGameState::OnRep_ObjectLooks()
+{
+	UCEWorldSubsystem* WorldData = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = WorldData ? WorldData->GetGameData(Error) : nullptr;
+	TMap<FFormKey, ACECellActor::FObjectLook> Looks;
+	TSet<FFormKey> Shaded;
+	for (const FCENetObjectLook& N : ObjectLooks)
+	{
+		ACECellActor::FObjectLook& L = Looks.Add(N.Reference.ToFormKey());
+		L.bPlaced = N.bPlaced;
+		L.Placement.Position = N.Position;
+		L.Placement.Rotation = N.Rotation;
+		L.Placement.Scale = N.Scale;
+		const FFormKey Swap = N.MaterialSwap.ToFormKey();
+		if (!Swap.IsNull() && Data) L.MaterialSwaps = CEWorld::ReadMaterialSwaps(*Data, { Swap });
+		L.bOwnComponents = !N.Shader.ToFormKey().IsNull();
+		// Shaders: an overlay each (made once per shader).
+		const FFormKey Shader = N.Shader.ToFormKey();
+		if (Shader.IsNull()) continue;
+		Shaded.Add(N.Reference.ToFormKey());
+		FObjectShader& S = ObjectShaders.FindOrAdd(N.Reference.ToFormKey());
+		if (S.Shader != Shader)
+		{
+			S.Shader = Shader;
+			S.Overlay = CEEffects::MakeShaderOverlay(this, Shader, S.Data, *N.Reference.ToFormKey().ToString());
+			S.Start = GetWorld()->GetTimeSeconds();
+		}
+	}
+	for (auto It = ObjectShaders.CreateIterator(); It; ++It) if (!Shaded.Contains(It.Key())) It.RemoveCurrent();
+	ObjectShaderOverlays.Reset();
+	for (const TPair<FFormKey, FObjectShader>& S : ObjectShaders) if (S.Value.Overlay) ObjectShaderOverlays.Add(S.Value.Overlay);
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) It->SetObjectLooks(Looks);
+}
+
+void ACEGameState::TickObjectShaders()
+{
+	if (ObjectShaders.IsEmpty()) return;
+	const bool bOn = CEEffects::AreShadersOn();
+	for (const TPair<FFormKey, FObjectShader>& S : ObjectShaders)
+	{
+		if (!S.Value.Overlay || !S.Value.Data) continue;
+		CEEffects::TickShaderOverlay(*S.Value.Overlay, *S.Value.Data, float(GetWorld()->GetTimeSeconds() - S.Value.Start));
+		TArray<UStaticMeshComponent*> Parts;
+		for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) It->GetLookComponents(S.Key, Parts);
+		for (UStaticMeshComponent* P : Parts)
+		{
+			UMaterialInterface* Want = bOn ? S.Value.Overlay.Get() : nullptr;
+			if (P->GetOverlayMaterial() != Want) P->SetOverlayMaterial(Want);
+		}
+	}
 }
 
 void ACEGameState::SyncLooseBodies()
@@ -645,6 +778,7 @@ void ACEGameState::OnRep_ImageSpaces()
 		M.FadeIn = N.FadeIn;
 		M.FadeOutStart = N.FadeOutStart >= 0.0 ? N.FadeOutStart + Offset : -1.0;
 		M.FadeOut = N.FadeOut;
+		M.Player = N.Player.ToFormKey();
 	}
 	UE_LOG(LogCommonwealth, Log, TEXT("Host's screen effects: %d"), Host.Num());
 	Scripts->SetHostImageSpaceModifiers(MoveTemp(Host));
@@ -660,7 +794,15 @@ void ACEGameState::Tick(float DeltaSeconds)
 		NextReferenceStateCheck = GetWorld()->GetTimeSeconds() + 0.25;
 		SyncReferenceState();
 		SyncFiresAndDestruction();
+		SyncObjectLooks();
 	}
+	// Every machine: objects as scripts left them (cells loaded since get them within a second), shaders' colours.
+	if (GetWorld()->GetTimeSeconds() >= NextObjectLookApply)
+	{
+		NextObjectLookApply = GetWorld()->GetTimeSeconds() + 1.0;
+		if (ObjectLooks.Num()) OnRep_ObjectLooks();
+	}
+	TickObjectShaders();
 	// Server: loose clutter its physics moved, ten times a second (clients follow it smoothly).
 	if (HasAuthority() && GetWorld()->GetTimeSeconds() >= NextLooseBodySync)
 	{
@@ -789,7 +931,9 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, Fires);
 	DOREPLIFETIME(ACEGameState, PlayingSounds);
 	DOREPLIFETIME(ACEGameState, LooseBodies);
+	DOREPLIFETIME(ACEGameState, ObjectLooks);
 	DOREPLIFETIME(ACEGameState, ScriptMusic);
+	DOREPLIFETIME(ACEGameState, OnAir);
 	DOREPLIFETIME(ACEGameState, Destructions);
 	DOREPLIFETIME(ACEGameState, BrokenProps);
 }

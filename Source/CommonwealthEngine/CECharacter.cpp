@@ -311,6 +311,10 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, WeaponModsFor);
 	DOREPLIFETIME(ACECharacter, CraftedMods);
 	DOREPLIFETIME(ACECharacter, ScriptItemMods);
+	DOREPLIFETIME(ACECharacter, ScriptPlayerId);
+	DOREPLIFETIME(ACECharacter, ScriptScale);
+	DOREPLIFETIME(ACECharacter, ScriptAlpha);
+	DOREPLIFETIME(ACECharacter, bScriptInvisible);
 	DOREPLIFETIME(ACECharacter, ScriptKeywordsAdded);
 	DOREPLIFETIME(ACECharacter, ScriptKeywordsRemoved);
 	DOREPLIFETIME(ACECharacter, Rads);
@@ -365,11 +369,24 @@ void ACECharacter::Tick(float DeltaSeconds)
 		for (USkinnedMeshComponent* Part : Skinned) if (Part && Part->BoundsScale != WantedBounds) Part->SetBoundsScale(WantedBounds);
 	}
 	if (HasAuthority()) SyncScriptItemMods();
+	if (HasAuthority())
+	{
+		const ACEPlayerController* PC = Cast<ACEPlayerController>(GetController());
+		const uint32 Id = PC ? PC->ScriptPlayerId : 0;
+		if (PC && ScriptPlayerId != Id) ScriptPlayerId = Id;
+	}
+	else if (IsLocallyControlled())
+	{
+		// (Screen effects on this player's view: theirs, not the host's.)
+		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->SetViewingPlayer(GetScriptReference());
+	}
 	if (HasAuthority() && GetWorld()->GetTimeSeconds() >= NextScriptKeywordSync)
 	{
 		NextScriptKeywordSync = GetWorld()->GetTimeSeconds() + 0.5;
 		SyncScriptKeywords();
+		SyncScriptLooks();
 	}
+	ApplyAlphaHidden();
 	// A player's own base perks, once the game data can be read.
 	if (!Progression.bSeeded && HasAuthority() && !IsNpc()) SeedProgression();
 	if (HasAuthority() && !IsNpc() && GetWorld()->GetTimeSeconds() >= NextCrimeTick)
@@ -1034,6 +1051,48 @@ void ACECharacter::ResolveActorKeywords()
 	if (HasAuthority()) SyncScriptKeywords();
 	for (const FCEFormRef& K : ScriptKeywordsAdded) ActorKeywords.AddUnique(EditorIdOf(K.ToKey()));
 	for (const FCEFormRef& K : ScriptKeywordsRemoved) ActorKeywords.Remove(EditorIdOf(K.ToKey()));
+}
+
+void ACECharacter::SyncScriptLooks()
+{
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Scripts) return;
+	const FFormKey Me = GetScriptReference();
+	FPlacement Moved;
+	const float Scale = FMath::Clamp(Scripts->GetMovedPlacement(Me, Moved) ? Moved.Scale : PlacedScale, 0.05f, 20.f);
+	if (!FMath::IsNearlyEqual(Scale, ScriptScale, 0.001f))
+	{
+		ScriptScale = Scale;
+		OnRep_ScriptScale();
+	}
+	const float Alpha = Scripts->GetActorAlpha(Me);
+	if (Alpha != ScriptAlpha) ScriptAlpha = Alpha;
+	const bool bInvisible = Scripts->IsActorInvisible(Me);
+	if (bInvisible != bScriptInvisible) bScriptInvisible = bInvisible;
+}
+
+void ACECharacter::OnRep_ScriptScale()
+{
+	// Grown or shrunk about its feet (capsule and body together).
+	const UCapsuleComponent* Capsule = GetCapsuleComponent();
+	if (!Capsule) return;
+	const FVector Feet = GetActorLocation() - FVector(0, 0, Capsule->GetScaledCapsuleHalfHeight());
+	SetActorScale3D(FVector(ScriptScale));
+	SetActorLocation(Feet + FVector(0, 0, Capsule->GetScaledCapsuleHalfHeight()), false, nullptr, ETeleportType::TeleportPhysics);
+	UE_LOG(LogCEWorld, Log, TEXT("%s: scale %.2f"), *GetScriptReference().ToString(), ScriptScale);
+}
+
+void ACECharacter::ApplyAlphaHidden()
+{
+	// SetAlpha 0: not drawn at all (what it carries neither), shadow included.
+	const bool bHide = ScriptAlpha <= 0.01f && !bDead;
+	if (bHide == bAlphaHidden && !bHide) return;
+	if (bHide != bAlphaHidden) UE_LOG(LogCEWorld, Log, TEXT("%s: %s"), *GetScriptReference().ToString(), bHide ? TEXT("unseen (alpha 0)") : TEXT("seen again"));
+	bAlphaHidden = bHide;
+	if (IsHidden() != bHide) SetActorHiddenInGame(bHide);
+	TArray<AActor*> Attached;
+	GetAttachedActors(Attached, true, true);
+	for (AActor* A : Attached) if (A && A->IsHidden() != bHide) A->SetActorHiddenInGame(bHide);
 }
 
 void ACECharacter::SyncScriptKeywords()

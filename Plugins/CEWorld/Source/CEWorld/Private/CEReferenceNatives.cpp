@@ -803,7 +803,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	V.RegisterNative(Ref, TEXT("EnableNoWait"), [this, Self](FNativeCall& C) { SetEnabled(Self(C), true); });
 	V.RegisterNative(Ref, TEXT("DisableNoWait"), [this, Self](FNativeCall& C) { SetEnabled(Self(C), false); });
 	V.RegisterNative(Ref, TEXT("GetScale"), [Self, Where](FNativeCall& C) { C.Result = SV::MakeFloat(Where(Self(C)).Scale); });
-	V.RegisterNative(Ref, TEXT("SetScale"), [Self, Where, Place, Float](FNativeCall& C) { FPlacement P = Where(Self(C)); P.Scale = Float(C, 0, 1.f); Place(Self(C), P); });
+	V.RegisterNative(Ref, TEXT("SetScale"), [this, Self, Float](FNativeCall& C) { SetReferenceScale(Self(C), Float(C, 0, 1.f)); });
 
 	// ---------------------------------------------------------------- races (RNAM of the actor base)
 	auto RaceOf = [this](const FFormKey& Base) { FRecordData R; return ReadRecord(Base, R) ? R.GetFormKey(Tag("RNAM")) : FFormKey(); };
@@ -836,6 +836,48 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	V.RegisterNative(TEXT("Sound"), TEXT("Play"), [this](FNativeCall& C) { C.Result = SV::MakeInt(State->NextSoundId++); });
 	V.RegisterNative(TEXT("Sound"), TEXT("PlayAndWait"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
 	V.RegisterNative(TEXT("Sound"), TEXT("StopInstance"), [](FNativeCall&) {});
+}
+
+void UCEScriptSubsystem::SetReferenceScale(const FFormKey& Reference, float Scale)
+{
+	if (!State || Reference.IsNull()) return;
+	FPlacement P;
+	LocateReference(Reference, P);
+	P.Scale = Scale;
+	State->Moved.Add(Reference, P);
+	MoveTriggerIfAny(Reference, P);
+}
+
+void UCEScriptSubsystem::GetScriptObjectLooks(TMap<FFormKey, FScriptObjectLook>& Out) const
+{
+	if (!State) return;
+	auto IsObject = [this](const FFormKey& R)
+	{
+		if (R.IsNull() || IsPlayerReference(R)) return false;
+		if (const bool* Actor = ActorReferenceCache.Find(R)) return !*Actor;
+		// (Runtime references, of no type here: script-placed objects are drawn by their own path.)
+		const bool bActor = FormType(R) != CEData::MakeTag("REFR");
+		ActorReferenceCache.Add(R, bActor);
+		return !bActor;
+	};
+	for (const TPair<FFormKey, FPlacement>& M : State->Moved)
+	{
+		if (!IsObject(M.Key)) continue;
+		FScriptObjectLook& L = Out.FindOrAdd(M.Key);
+		L.bPlaced = true;
+		L.Placement = M.Value;
+	}
+	if (const TMap<FFormKey, FFormKey>* Swaps = State->RefForms.Find(TEXT("MaterialSwap")))
+	{
+		for (const TPair<FFormKey, FFormKey>& S : *Swaps) if (!S.Value.IsNull() && IsObject(S.Key)) Out.FindOrAdd(S.Key).MaterialSwap = S.Value;
+	}
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	for (const TPair<FFormKey, TMap<FFormKey, double>>& E : EffectShaders)
+	{
+		FFormKey Playing;
+		for (const TPair<FFormKey, double>& S : E.Value) if (S.Value < 0.0 || S.Value > Now) Playing = S.Key;
+		if (!Playing.IsNull() && IsObject(E.Key)) Out.FindOrAdd(E.Key).Shader = Playing;
+	}
 }
 
 bool UCEScriptSubsystem::GetMovedPlacement(const FFormKey& Reference, FPlacement& Out) const

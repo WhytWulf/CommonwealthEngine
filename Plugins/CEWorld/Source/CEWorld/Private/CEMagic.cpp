@@ -203,7 +203,7 @@ void UCEScriptSubsystem::StartEffect(FActiveEffect& E)
 		// OnMagicEffectApply(akTarget, akCaster, akEffect)
 		VM->Call(L.Listener.Pin(), TEXT("OnMagicEffectApply"), { FormValue(E.Target, TEXT("ObjectReference")), CasterValue, EffectValue });
 	}
-	if (!E.ImageSpaceModifier.IsNull() && IsPlayerReference(E.Target)) SetImageSpaceModifier(FName(TEXT("effect"), E.Id), E.ImageSpaceModifier);
+	if (!E.ImageSpaceModifier.IsNull() && IsPlayerReference(E.Target)) SetImageSpaceModifier(FName(TEXT("effect"), E.Id), E.ImageSpaceModifier, 1.f, 0.f, E.Target);
 	// Its hit shader on whoever it's on while it lasts (fire has its own burning look).
 	if (!E.bFire && !E.HitShader.IsNull() && bActor && PlayEffectShader) PlayEffectShader(E.Target, E.HitShader, -1.f);
 	if (E.Object)

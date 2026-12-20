@@ -65,6 +65,17 @@ struct FCEShotThrough
 	bool bThroughCover = false;
 };
 
+struct FEffectShader;
+class UMaterialInstanceDynamic;
+namespace CEEffects
+{
+	/** An effect shader's membrane as an overlay material (null if it has none or can't be read); OnWhat for the log. */
+	UMaterialInstanceDynamic* MakeShaderOverlay(UObject* Outer, const FFormKey& Shader, TSharedPtr<FEffectShader>& OutShader, const TCHAR* OnWhat);
+	/** Its colours T seconds in (the shader's envelopes). */
+	void TickShaderOverlay(UMaterialInstanceDynamic& Overlay, const FEffectShader& Shader, float T);
+	bool AreShadersOn();
+}
+
 UCLASS()
 class COMMONWEALTHENGINE_API UCECharacterMovement : public UCharacterMovementComponent
 {
@@ -686,6 +697,9 @@ public:
 	 *  its own for NPCs; PlayerRef's for the host's character only; none for other players. */
 	FFormKey ScriptLookReference() const;
 	mutable FFormKey ScriptPlayerKey;
+	/** The player's id to scripts (the server's, from its controller; copied so clients know whose character it is). */
+	UPROPERTY(Replicated)
+	uint32 ScriptPlayerId = 0;
 	/** The owning player's attack (the mouse button): fires or swings the equipped weapon, punches without one. */
 	UFUNCTION(Server, Reliable)
 	void ServerAttack();
@@ -1600,6 +1614,26 @@ private:
 	TArray<FCEFormRef> ScriptKeywordsRemoved;
 	double NextScriptKeywordSync = 0.0;
 	void SyncScriptKeywords();
+	/** What scripts and magic make of how the actor looks (host state, copied): its scale (SetScale, the reference's
+	 *  own), how see-through it is (SetAlpha: 0 unseen, between: a shimmer) and invisibility (a Stealth Boy: a shimmer). */
+	UPROPERTY(ReplicatedUsing = OnRep_ScriptScale)
+	float ScriptScale = 1.f;
+	UPROPERTY(Replicated)
+	float ScriptAlpha = 1.f;
+	UPROPERTY(Replicated)
+	bool bScriptInvisible = false;
+	UFUNCTION()
+	void OnRep_ScriptScale();
+	void SyncScriptLooks();
+	void ApplyAlphaHidden();
+	bool bAlphaHidden = false;
+public:
+	/** The reference's own scale (XSCL), as placed. */
+	float PlacedScale = 1.f;
+	float GetScriptScale() const { return ScriptScale; }
+	float GetScriptAlpha() const { return ScriptAlpha; }
+	bool IsScriptInvisible() const { return bScriptInvisible; }
+private:
 	uint32 ScriptItemModsRevision = 0;
 	void SyncScriptItemMods();
 public:

@@ -212,29 +212,36 @@ void UCEScriptSubsystem::RegisterPlayerNatives()
 	});
 	// Image space modifiers (night vision, flashes, fades to black): over the view (ApplyImageSpaceModifiers).
 	const FName Ism(TEXT("ImageSpaceModifier"));
-	auto Source = [](const FFormKey& Imad) { return FName(*(TEXT("script:") + Imad.ToString())); };
+	// Scripts run for a remote player put them on that player's view alone; others, on everyone's.
+	auto Friend = [this]() { const FFormKey P = ActingPlayer(); return P == PlayerReference() ? FFormKey() : P; };
+	auto Source = [Friend](const FFormKey& Imad)
+	{
+		const FFormKey F = Friend();
+		return FName(*(TEXT("script:") + Imad.ToString() + (F.IsNull() ? FString() : TEXT("@") + F.ToString())));
+	};
 	auto Arg = [](const FNativeCall& C, int32 i, float Default) { return C.Args.IsValidIndex(i) ? C.Args[i].AsFloat() : Default; };
-	V.RegisterNative(Ism, TEXT("Apply"), [this, Source, Arg](FNativeCall& C) { const FFormKey Me = FormOf(C.Self); SetImageSpaceModifier(Source(Me), Me, Arg(C, 0, 1.f)); });
+	V.RegisterNative(Ism, TEXT("Apply"), [this, Source, Arg, Friend](FNativeCall& C) { const FFormKey Me = FormOf(C.Self); SetImageSpaceModifier(Source(Me), Me, Arg(C, 0, 1.f), 0.f, Friend()); });
 	V.RegisterNative(Ism, TEXT("Remove"), [this, Source](FNativeCall& C) { SetImageSpaceModifier(Source(FormOf(C.Self)), FFormKey()); });
-	V.RegisterNative(Ism, TEXT("PopTo"), [this, Source, Arg](FNativeCall& C)
+	V.RegisterNative(Ism, TEXT("PopTo"), [this, Source, Arg, Friend](FNativeCall& C)
 	{
 		SetImageSpaceModifier(Source(FormOf(C.Self)), FFormKey());
 		const FFormKey To = ArgForm(C, 0);
-		if (!To.IsNull()) SetImageSpaceModifier(Source(To), To, Arg(C, 1, 1.f));
+		if (!To.IsNull()) SetImageSpaceModifier(Source(To), To, Arg(C, 1, 1.f), 0.f, Friend());
 	});
 	// Cross-fades: from the one cross-faded to before to this one.
-	V.RegisterNative(Ism, TEXT("ApplyCrossFade"), [this, Source, Arg](FNativeCall& C)
+	V.RegisterNative(Ism, TEXT("ApplyCrossFade"), [this, Source, Arg, Friend](FNativeCall& C)
 	{
 		const FFormKey Me = FormOf(C.Self);
 		const float Seconds = Arg(C, 0, 1.f);
-		if (!CrossFadeModifier.IsNull() && CrossFadeModifier != Me) SetImageSpaceModifier(Source(CrossFadeModifier), FFormKey(), 1.f, Seconds);
-		CrossFadeModifier = Me;
-		SetImageSpaceModifier(Source(Me), Me, 1.f, Seconds);
+		FFormKey& Was = CrossFadeModifiers.FindOrAdd(Friend());
+		if (!Was.IsNull() && Was != Me) SetImageSpaceModifier(Source(Was), FFormKey(), 1.f, Seconds);
+		Was = Me;
+		SetImageSpaceModifier(Source(Me), Me, 1.f, Seconds, Friend());
 	});
-	V.RegisterNative(Ism, TEXT("RemoveCrossFade"), [this, Source, Arg](FNativeCall& C)
+	V.RegisterNative(Ism, TEXT("RemoveCrossFade"), [this, Source, Arg, Friend](FNativeCall& C)
 	{
-		if (!CrossFadeModifier.IsNull()) SetImageSpaceModifier(Source(CrossFadeModifier), FFormKey(), 1.f, Arg(C, 0, 1.f));
-		CrossFadeModifier = FFormKey();
+		FFormKey Was;
+		if (CrossFadeModifiers.RemoveAndCopyValue(Friend(), Was) && !Was.IsNull()) SetImageSpaceModifier(Source(Was), FFormKey(), 1.f, Arg(C, 0, 1.f));
 	});
 }
 
@@ -270,7 +277,7 @@ const FImageSpaceModifier* UCEScriptSubsystem::ImageSpaceModifierRecord(const FF
 	return Made.Get();
 }
 
-void UCEScriptSubsystem::SetImageSpaceModifier(FName Source, const FFormKey& Imad, float Strength, float FadeSeconds)
+void UCEScriptSubsystem::SetImageSpaceModifier(FName Source, const FFormKey& Imad, float Strength, float FadeSeconds, const FFormKey& ForPlayer)
 {
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	if (Imad.IsNull())
@@ -289,6 +296,7 @@ void UCEScriptSubsystem::SetImageSpaceModifier(FName Source, const FFormKey& Ima
 	FActiveImageSpaceModifier& M = ImageSpaceModifiers.AddDefaulted_GetRef();
 	M.Source = Source;
 	M.Form = Imad;
+	M.Player = ForPlayer == PlayerReference() ? FFormKey() : ForPlayer;
 	M.Start = Now;
 	M.Strength = FMath::Clamp(Strength, 0.f, 1.f);
 	M.FadeIn = FadeSeconds;
@@ -303,14 +311,19 @@ bool UCEScriptSubsystem::IsScriptImageSpaceSource(FName Source)
 TArray<UCEScriptSubsystem::FActiveImageSpaceModifier> UCEScriptSubsystem::GetScriptImageSpaceModifiers() const
 {
 	TArray<FActiveImageSpaceModifier> Out;
-	for (const FActiveImageSpaceModifier& M : ImageSpaceModifiers) if (IsScriptImageSpaceSource(M.Source)) Out.Add(M);
+	for (const FActiveImageSpaceModifier& M : ImageSpaceModifiers) if (!M.bFromHost && (IsScriptImageSpaceSource(M.Source) || !M.Player.IsNull())) Out.Add(M);
 	return Out;
 }
 
 void UCEScriptSubsystem::SetHostImageSpaceModifiers(TArray<FActiveImageSpaceModifier>&& Modifiers)
 {
-	ImageSpaceModifiers.RemoveAll([](const FActiveImageSpaceModifier& M) { return IsScriptImageSpaceSource(M.Source); });
-	for (FActiveImageSpaceModifier& M : Modifiers) if (ImageSpaceModifierRecord(M.Form)) ImageSpaceModifiers.Add(MoveTemp(M));
+	ImageSpaceModifiers.RemoveAll([](const FActiveImageSpaceModifier& M) { return M.bFromHost; });
+	for (FActiveImageSpaceModifier& M : Modifiers)
+	{
+		if (!ImageSpaceModifierRecord(M.Form)) continue;
+		M.bFromHost = true;
+		ImageSpaceModifiers.Add(MoveTemp(M));
+	}
 }
 
 void UCEScriptSubsystem::ApplyImageSpaceModifiers(FImageSpace& Space)
@@ -330,6 +343,7 @@ void UCEScriptSubsystem::ApplyImageSpaceModifiers(FImageSpace& Space)
 	}
 	for (const FActiveImageSpaceModifier& M : ImageSpaceModifiers)
 	{
+		if (!M.Player.IsNull() && M.Player != ViewingPlayer) continue; // (on another player's view)
 		float Strength = M.Strength;
 		if (M.FadeIn > 0.f) Strength *= FMath::Clamp(float(Now - M.Start) / M.FadeIn, 0.f, 1.f);
 		if (M.FadeOutStart >= 0.0 && M.FadeOut > 0.f) Strength *= 1.f - FMath::Clamp(float(Now - M.FadeOutStart) / M.FadeOut, 0.f, 1.f);

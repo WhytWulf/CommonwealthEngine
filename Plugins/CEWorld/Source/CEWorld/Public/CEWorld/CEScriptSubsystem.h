@@ -324,18 +324,26 @@ public:
 	bool HasImageSpaceModifiers() const { return ImageSpaceModifiers.Num() > 0; }
 	/** Puts on (null: takes off) the image space modifier a source shows, one per source ("scope", a magic effect, a
 	 *  script's IMAD), fading in or out over FadeSeconds. */
-	void SetImageSpaceModifier(FName Source, const FFormKey& Imad, float Strength = 1.f, float FadeSeconds = 0.f);
+	void SetImageSpaceModifier(FName Source, const FFormKey& Imad, float Strength = 1.f, float FadeSeconds = 0.f, const FFormKey& ForPlayer = FFormKey());
 	struct FActiveImageSpaceModifier
 	{
 		FName Source;
 		FFormKey Form;
+		/** Whose view it's on: null, the host's (or, scripts', everyone's); else that player's alone. */
+		FFormKey Player;
+		/** Client: one of the host's (replaced with each update). */
+		bool bFromHost = false;
 		double Start = 0.0;
 		float Strength = 1.f, FadeIn = 0.f;
 		/** Taking off: when it began fading out, and over how long (negative: not going). */
 		double FadeOutStart = -1.0;
 		float FadeOut = 0.f;
 	};
-	/** Host: the modifiers scripts put on (ImageSpaceModifier.Apply and the like), which every player sees. */
+	/** The player whose view this machine draws (clients: their own; null = the host's). */
+	const TArray<FActiveImageSpaceModifier>& GetActiveImageSpaceModifiers() const { return ImageSpaceModifiers; }
+	void SetViewingPlayer(const FFormKey& Player) { ViewingPlayer = IsPlayerReference(Player) && Player != PlayerReference() ? Player : FFormKey(); }
+	/** Host: the modifiers scripts put on (ImageSpaceModifier.Apply and the like), which every player sees, and those
+	 *  on one remote player's view (their magic effects, scripts run for them). */
 	TArray<FActiveImageSpaceModifier> GetScriptImageSpaceModifiers() const;
 	/** Client: the host's script modifiers, times already in this machine's world time (own ones, a scope, stay). */
 	void SetHostImageSpaceModifiers(TArray<FActiveImageSpaceModifier>&& Modifiers);
@@ -753,6 +761,21 @@ public:
 	void SetActorBaseValue(const FFormKey& Reference, const FFormKey& Value, float Base, bool bIfUnset = false);
 	void SetActorCurrentValue(const FFormKey& Reference, const FFormKey& Value, float Current);
 	bool IsActorDead(const FFormKey& Reference) const;
+	/** How see-through scripts made an actor (Actor.SetAlpha; 1 = solid), and whether a magic effect makes it invisible
+	 *  (the Invisibility archetype: a Stealth Boy). */
+	float GetActorAlpha(const FFormKey& Reference) const;
+	void SetActorAlpha(const FFormKey& Reference, float Alpha);
+	/** ObjectReference.SetScale: where it is now, at that scale (characters grow or shrink about their feet). */
+	void SetReferenceScale(const FFormKey& Reference, float Scale);
+	/** Host: placed objects (not actors) scripts moved or scaled, gave a material swap or an effect shader. */
+	struct FScriptObjectLook
+	{
+		bool bPlaced = false;
+		FPlacement Placement;
+		FFormKey MaterialSwap, Shader;
+	};
+	void GetScriptObjectLooks(TMap<FFormKey, FScriptObjectLook>& Out) const;
+	bool IsActorInvisible(const FFormKey& Reference) const;
 	/** Mods scripts fitted to an item someone carries (AttachModToInventoryItem: a legendary's), and a number that
 	 *  changes whenever any do. */
 	TArray<FFormKey> GetItemMods(const FFormKey& Holder, const FFormKey& Item) const;
@@ -1195,6 +1218,8 @@ private:
 	void RegisterSoundNatives();
 	/** Reference -> shader -> world time it ends (< 0: until stopped). */
 	TMap<FFormKey, TMap<FFormKey, double>> EffectShaders;
+	/** References known to be actors (or not), for GetScriptObjectLooks. */
+	mutable TMap<FFormKey, bool> ActorReferenceCache;
 	/** Quests, aliases, scenes (CEQuestNatives.cpp). */
 	void RegisterQuestNatives();
 	void RegisterStoryNatives();
@@ -1290,7 +1315,9 @@ private:
 	TMap<FFormKey, TSharedPtr<const struct FImageSpaceModifier>> ImageSpaceModifierRecords;
 	const struct FImageSpaceModifier* ImageSpaceModifierRecord(const FFormKey& Form);
 	/** The modifier ApplyCrossFade last put on (RemoveCrossFade takes it off). */
-	FFormKey CrossFadeModifier;
+	/** Per player (null key: the host's) the modifier cross-faded to last. */
+	TMap<FFormKey, FFormKey> CrossFadeModifiers;
+	FFormKey ViewingPlayer;
 	int32 NextEffectId = 1;
 	/** Health effects change, gathered (target, caster) and given to the game twice a second (not every frame). */
 	TMap<TPair<FFormKey, FFormKey>, float> PendingHealth;

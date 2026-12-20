@@ -111,7 +111,11 @@ FFormKey ACECharacter::GetScriptReference() const
 {
 	if (IsNpc()) return GetActorReference();
 	// A player: theirs (the host's is PlayerRef), kept for when it has no controller for a moment.
-	if (const ACEPlayerController* PC = Cast<ACEPlayerController>(GetController())) ScriptPlayerKey = UCEScriptSubsystem::PlayerReferenceFor(PC->ScriptPlayerId);
+	if (HasAuthority())
+	{
+		if (const ACEPlayerController* PC = Cast<ACEPlayerController>(GetController())) ScriptPlayerKey = UCEScriptSubsystem::PlayerReferenceFor(PC->ScriptPlayerId);
+	}
+	else if (ScriptPlayerId) ScriptPlayerKey = UCEScriptSubsystem::PlayerReferenceFor(ScriptPlayerId);
 	return ScriptPlayerKey.IsNull() ? UCEScriptSubsystem::PlayerReference() : ScriptPlayerKey;
 }
 

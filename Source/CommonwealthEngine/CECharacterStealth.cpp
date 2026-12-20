@@ -267,7 +267,9 @@ void ACECharacter::TickStealth(double Now)
 void ACECharacter::UpdateCloak()
 {
 	bool bWant = false;
-	if (IsSneaking() && !IsNpc() && !bDead && CVarShimmer.GetValueOnGameThread())
+	// Invisible (a Stealth Boy) or see-through (SetAlpha between 0 and 1): a shimmer to everyone, the one it's on too.
+	if (!bDead && (bScriptInvisible || (ScriptAlpha > 0.01f && ScriptAlpha < 0.99f))) bWant = true;
+	else if (IsSneaking() && !IsNpc() && !bDead && CVarShimmer.GetValueOnGameThread())
 	{
 		// As the local player sees it: a shimmer, unless they've spotted this sneaker.
 		const APlayerController* Local = GetWorld()->GetFirstPlayerController();

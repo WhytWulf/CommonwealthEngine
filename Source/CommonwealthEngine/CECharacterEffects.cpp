@@ -43,50 +43,12 @@ void ACECharacter::ShowEffectShader()
 		ShaderShown = Want;
 		ShaderOverlay = nullptr;
 		ShaderData.Reset();
-		UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
-		UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
-		FString Error;
-		const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
-		FRecordData Record;
-		TSharedPtr<FEffectShader> Shader = MakeShared<FEffectShader>();
-		if (!Want.IsNull() && Cache && Data && Data->GetDatabase().Read(Want, Record, Error) && CEData::DecodeEffectShader(Record, *Shader)
-			&& !(Shader->Flags & FEffectShader::NoMembrane))
+		TSharedPtr<FEffectShader> Shader;
+		ShaderOverlay = CEEffects::MakeShaderOverlay(this, Want, Shader, *GetScriptReference().ToString());
+		if (ShaderOverlay)
 		{
-			const TCHAR* Base = Shader->IsAdditive() ? TEXT("/CEWorld/Materials/M_CE_Membrane.M_CE_Membrane")
-				: TEXT("/CEWorld/Materials/M_CE_MembraneTranslucent.M_CE_MembraneTranslucent");
-			UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, Base);
-			if (!Material)
-			{
-				UE_LOG(LogCEWorld, Error, TEXT("Base material %s missing - run Scripts\\CreateMaterials.ps1 -Only M_CE_Membrane"), Base);
-			}
-			else
-			{
-				TArray<FString> Textures;
-				if (!Shader->FillTexture.IsEmpty()) Textures.Add(Shader->FillTexture);
-				if (!Shader->PaletteTexture.IsEmpty()) Textures.Add(Shader->PaletteTexture);
-				FCEAssetLoadStats Stats;
-				Cache->LoadTextures(Textures, {}, Stats);
-				UTexture2D* Fill = Cache->FindTexture(Shader->FillTexture);
-				UTexture2D* Palette = Cache->FindTexture(Shader->PaletteTexture);
-				ShaderOverlay = UMaterialInstanceDynamic::Create(Material, this);
-				if (Fill) ShaderOverlay->SetTextureParameterValue(TEXT("Fill"), Fill);
-				if (Palette) ShaderOverlay->SetTextureParameterValue(TEXT("Palette"), Palette);
-				ShaderOverlay->SetVectorParameterValue(TEXT("UVAnim"), FLinearColor(Shader->FillUVSpeed.X, Shader->FillUVSpeed.Y,
-					Shader->FillUVScale.X != 0.f ? Shader->FillUVScale.X : 1.f, Shader->FillUVScale.Y != 0.f ? Shader->FillUVScale.Y : 1.f));
-				const bool bPalette = Palette != nullptr;
-				ShaderOverlay->SetVectorParameterValue(TEXT("MembraneFlags"), FLinearColor(Shader->EdgeFalloff, (Shader->Flags & FEffectShader::EdgeInverse) ? 1.f : 0.f,
-					bPalette && (Shader->Flags & FEffectShader::MembraneGrayscaleColor) ? 1.f : 0.f, bPalette && (Shader->Flags & FEffectShader::MembraneGrayscaleAlpha) ? 1.f : 0.f));
-				ShaderOverlay->SetScalarParameterValue(TEXT("Brightness"), CVarMembraneBrightness.GetValueOnGameThread());
-				ShaderData = Shader;
-				ShaderStarted = GetWorld()->GetTimeSeconds();
-				UE_LOG(LogCEWorld, Log, TEXT("Effect shader %s on %s: fill %s%s, palette %s%s, flags 0x%x, %s"), *Want.ToString(), *GetScriptReference().ToString(),
-					*Shader->FillTexture, Fill ? TEXT("") : TEXT(" (missing)"), *Shader->PaletteTexture, Palette || Shader->PaletteTexture.IsEmpty() ? TEXT("") : TEXT(" (missing)"),
-					Shader->Flags, Shader->IsAdditive() ? TEXT("added") : TEXT("blended"));
-			}
-		}
-		else if (!Want.IsNull())
-		{
-			UE_LOG(LogCEWorld, Warning, TEXT("Effect shader %s on %s: not drawn (unreadable or no membrane) %s"), *Want.ToString(), *GetScriptReference().ToString(), *Error);
+			ShaderData = Shader;
+			ShaderStarted = GetWorld()->GetTimeSeconds();
 		}
 	}
 	// On every mesh the body has now (parts are remade as the body is rebuilt).
@@ -110,11 +72,67 @@ void ACECharacter::TickEffectShader()
 		}
 	}
 	if (!ShaderOverlay || !ShaderData) return;
-	const float T = float(GetWorld()->GetTimeSeconds() - ShaderStarted);
-	FLinearColor Fill = ShaderData->FillColorAt(T);
-	Fill.A = ShaderData->Fill.At(T);
-	FLinearColor Edge = FLinearColor(ShaderData->EdgeColor);
-	Edge.A = ShaderData->Edge.At(T);
-	ShaderOverlay->SetVectorParameterValue(TEXT("FillColor"), Fill);
-	ShaderOverlay->SetVectorParameterValue(TEXT("EdgeColor"), Edge);
+	CEEffects::TickShaderOverlay(*ShaderOverlay, *ShaderData, float(GetWorld()->GetTimeSeconds() - ShaderStarted));
+}
+
+namespace CEEffects
+{
+	UMaterialInstanceDynamic* MakeShaderOverlay(UObject* Outer, const FFormKey& Want, TSharedPtr<FEffectShader>& OutShader, const TCHAR* OnWhat)
+	{
+		OutShader.Reset();
+		UWorld* WorldObj = Outer ? Outer->GetWorld() : nullptr;
+		UCEWorldSubsystem* World = WorldObj && WorldObj->GetGameInstance() ? WorldObj->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+		FRecordData Record;
+		TSharedPtr<FEffectShader> Shader = MakeShared<FEffectShader>();
+		if (Want.IsNull() || !Cache || !Data || !Data->GetDatabase().Read(Want, Record, Error) || !CEData::DecodeEffectShader(Record, *Shader)
+			|| (Shader->Flags & FEffectShader::NoMembrane))
+		{
+			if (!Want.IsNull()) UE_LOG(LogCEWorld, Warning, TEXT("Effect shader %s on %s: not drawn (unreadable or no membrane) %s"), *Want.ToString(), OnWhat, *Error);
+			return nullptr;
+		}
+		const TCHAR* Base = Shader->IsAdditive() ? TEXT("/CEWorld/Materials/M_CE_Membrane.M_CE_Membrane")
+			: TEXT("/CEWorld/Materials/M_CE_MembraneTranslucent.M_CE_MembraneTranslucent");
+		UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, Base);
+		if (!Material)
+		{
+			UE_LOG(LogCEWorld, Error, TEXT("Base material %s missing - run Scripts\\CreateMaterials.ps1 -Only M_CE_Membrane"), Base);
+			return nullptr;
+		}
+		TArray<FString> Textures;
+		if (!Shader->FillTexture.IsEmpty()) Textures.Add(Shader->FillTexture);
+		if (!Shader->PaletteTexture.IsEmpty()) Textures.Add(Shader->PaletteTexture);
+		FCEAssetLoadStats Stats;
+		Cache->LoadTextures(Textures, {}, Stats);
+		UTexture2D* Fill = Cache->FindTexture(Shader->FillTexture);
+		UTexture2D* Palette = Cache->FindTexture(Shader->PaletteTexture);
+		UMaterialInstanceDynamic* Overlay = UMaterialInstanceDynamic::Create(Material, Outer);
+		if (Fill) Overlay->SetTextureParameterValue(TEXT("Fill"), Fill);
+		if (Palette) Overlay->SetTextureParameterValue(TEXT("Palette"), Palette);
+		Overlay->SetVectorParameterValue(TEXT("UVAnim"), FLinearColor(Shader->FillUVSpeed.X, Shader->FillUVSpeed.Y,
+			Shader->FillUVScale.X != 0.f ? Shader->FillUVScale.X : 1.f, Shader->FillUVScale.Y != 0.f ? Shader->FillUVScale.Y : 1.f));
+		const bool bPalette = Palette != nullptr;
+		Overlay->SetVectorParameterValue(TEXT("MembraneFlags"), FLinearColor(Shader->EdgeFalloff, (Shader->Flags & FEffectShader::EdgeInverse) ? 1.f : 0.f,
+			bPalette && (Shader->Flags & FEffectShader::MembraneGrayscaleColor) ? 1.f : 0.f, bPalette && (Shader->Flags & FEffectShader::MembraneGrayscaleAlpha) ? 1.f : 0.f));
+		Overlay->SetScalarParameterValue(TEXT("Brightness"), CVarMembraneBrightness.GetValueOnGameThread());
+		UE_LOG(LogCEWorld, Log, TEXT("Effect shader %s on %s: fill %s%s, palette %s%s, flags 0x%x, %s"), *Want.ToString(), OnWhat,
+			*Shader->FillTexture, Fill ? TEXT("") : TEXT(" (missing)"), *Shader->PaletteTexture, Palette || Shader->PaletteTexture.IsEmpty() ? TEXT("") : TEXT(" (missing)"),
+			Shader->Flags, Shader->IsAdditive() ? TEXT("added") : TEXT("blended"));
+		OutShader = Shader;
+		return Overlay;
+	}
+
+	void TickShaderOverlay(UMaterialInstanceDynamic& Overlay, const FEffectShader& Shader, float T)
+	{
+		FLinearColor Fill = Shader.FillColorAt(T);
+		Fill.A = Shader.Fill.At(T);
+		FLinearColor Edge = FLinearColor(Shader.EdgeColor);
+		Edge.A = Shader.Edge.At(T);
+		Overlay.SetVectorParameterValue(TEXT("FillColor"), Fill);
+		Overlay.SetVectorParameterValue(TEXT("EdgeColor"), Edge);
+	}
+
+	bool AreShadersOn() { return CVarEffectShaders.GetValueOnGameThread(); }
 }

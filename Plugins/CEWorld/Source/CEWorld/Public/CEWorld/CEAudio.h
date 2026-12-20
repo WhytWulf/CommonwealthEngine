@@ -130,7 +130,10 @@ public:
 		bool bMusic = false;
 		FString Subtitle;
 	};
-	void Broadcast(const FBroadcast& Line);
+	/** SecondsAgo: it went on air that long ago (a player joining hears the rest of it). */
+	void Broadcast(const FBroadcast& Line, double SecondsAgo = 0.0);
+	/** How long the transmitter's line has been on air (negative: nothing on air). */
+	double OnAirFor(const FFormKey& Transmitter) const { const FOnAir* A = OnAir.Find(Transmitter); return A ? FPlatformTime::Seconds() - A->AirStart : -1.0; }
 	/** A transmitter as it is now (its XRDO, script frequency, place, space) and its station's name (the quest's):
 	 *  false if it doesn't transmit or is disabled. The line's own fields are left. */
 	bool DescribeTransmitter(const FFormKey& Transmitter, const FFormKey& Quest, FBroadcast& Out);

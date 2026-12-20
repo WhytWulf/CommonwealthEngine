@@ -12,6 +12,7 @@
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/RecordData.h"
+#include "CEData/ItemRecords.h"
 #include "CEScript/ScriptVM.h"
 #include "Engine/World.h"
 
@@ -41,6 +42,26 @@ void UCEScriptSubsystem::NoteTriggerOccupant(const FFormKey& Trigger, const FFor
 {
 	if (bInside) TriggerOccupants.FindOrAdd(Trigger).Add(Actor);
 	else if (TSet<FFormKey>* In = TriggerOccupants.Find(Trigger)) In->Remove(Actor);
+}
+
+float UCEScriptSubsystem::GetActorAlpha(const FFormKey& Reference) const
+{
+	const TMap<FFormKey, FString>* Alphas = State ? State->RefTexts.Find(TEXT("Alpha")) : nullptr;
+	const FString* A = Alphas ? Alphas->Find(Reference) : nullptr;
+	return A ? FCString::Atof(**A) : 1.f;
+}
+
+void UCEScriptSubsystem::SetActorAlpha(const FFormKey& Reference, float Alpha)
+{
+	if (!State || Reference.IsNull()) return;
+	Alpha = FMath::Clamp(Alpha, 0.f, 1.f);
+	TMap<FFormKey, FString>& Alphas = State->RefTexts.FindOrAdd(TEXT("Alpha"));
+	if (Alpha >= 1.f) Alphas.Remove(Reference); else Alphas.Add(Reference, FString::SanitizeFloat(Alpha));
+}
+
+bool UCEScriptSubsystem::IsActorInvisible(const FFormKey& Reference) const
+{
+	return ActiveEffects.ContainsByPredicate([&](const FActiveEffect& E) { return E.Target == Reference && E.Archetype == FMagicEffectInfo::Invisibility; });
 }
 
 void UCEScriptSubsystem::RegisterQuestFlowNatives()
@@ -535,7 +556,8 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 	});
 	V.RegisterNative(Game, TEXT("IsPlayerListening"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 	V.RegisterNative(Actor, TEXT("SetSubGraphFloatVariable"), [](FNativeCall&) {});
-	V.RegisterNative(Actor, TEXT("SetAlpha"), [](FNativeCall&) {});
+	// (Kept with the reference's small texts: saved with them.)
+	V.RegisterNative(Actor, TEXT("SetAlpha"), [this, Self](FNativeCall& C) { SetActorAlpha(Self(C), C.Args.Num() ? C.Args[0].AsFloat() : 1.f); });
 	V.RegisterNative(Ref, TEXT("PlayImpactEffect"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
 	V.RegisterNative(TEXT("VisualEffect"), TEXT("Play"), [](FNativeCall&) {});
 	V.RegisterNative(TEXT("VisualEffect"), TEXT("Stop"), [](FNativeCall&) {});

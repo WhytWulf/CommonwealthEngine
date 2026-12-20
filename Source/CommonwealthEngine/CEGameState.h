@@ -78,10 +78,13 @@ struct FCENetImageSpace
 	double FadeOutStart = -1.0;
 	UPROPERTY()
 	float FadeOut = 0.f;
+	/** On one player's view alone (null: everyone's). */
+	UPROPERTY()
+	FCENetForm Player;
 
 	bool operator==(const FCENetImageSpace& O) const
 	{
-		return Source == O.Source && Form == O.Form && Start == O.Start && Strength == O.Strength && FadeIn == O.FadeIn && FadeOutStart == O.FadeOutStart && FadeOut == O.FadeOut;
+		return Source == O.Source && Form == O.Form && Player == O.Player && Start == O.Start && Strength == O.Strength && FadeIn == O.FadeIn && FadeOutStart == O.FadeOutStart && FadeOut == O.FadeOut;
 	}
 };
 
@@ -127,6 +130,35 @@ struct FCENetFire
 	bool operator==(const FCENetFire& O) const { return Id == O.Id && At == O.At && Radius == O.Radius && Until == O.Until; }
 };
 
+/** A placed object as scripts left it: moved or scaled, a material swap, an effect shader (late joiners too). */
+USTRUCT()
+struct FCENetObjectLook
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCENetForm Reference;
+	UPROPERTY()
+	bool bPlaced = false;
+	/** Game units and radians, as the placement (FPlacement). */
+	UPROPERTY()
+	FVector3f Position = FVector3f::ZeroVector;
+	UPROPERTY()
+	FVector3f Rotation = FVector3f::ZeroVector;
+	UPROPERTY()
+	float Scale = 1.f;
+	UPROPERTY()
+	FCENetForm MaterialSwap;
+	UPROPERTY()
+	FCENetForm Shader;
+
+	bool operator==(const FCENetObjectLook& O) const
+	{
+		return Reference == O.Reference && bPlaced == O.bPlaced && Position == O.Position && Rotation == O.Rotation && Scale == O.Scale
+			&& MaterialSwap == O.MaterialSwap && Shader == O.Shader;
+	}
+};
+
 /** Loose clutter the server's physics moved: where it is now (clients' copies are drawn there). */
 USTRUCT()
 struct FCENetLooseBody
@@ -154,6 +186,39 @@ struct FCENetDestruction
 	UPROPERTY()
 	bool bGone = false;
 	bool operator==(const FCENetDestruction& O) const { return Reference == O.Reference && Model == O.Model && bGone == O.bGone; }
+};
+
+/** A radio line on air (as late joiners get it: they hear the rest). */
+USTRUCT()
+struct FCENetBroadcast
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCENetForm Transmitter;
+	UPROPERTY()
+	FString Station;
+	UPROPERTY()
+	float Frequency = 0.f;
+	UPROPERTY()
+	bool bEverywhere = true;
+	UPROPERTY()
+	FVector_NetQuantize At = FVector::ZeroVector;
+	UPROPERTY()
+	float RangeCm = 0.f;
+	UPROPERTY()
+	FCENetForm Space;
+	UPROPERTY()
+	FString Path;
+	UPROPERTY()
+	float Seconds = 0.f;
+	UPROPERTY()
+	bool bMusic = false;
+	UPROPERTY()
+	FString Subtitle;
+	/** Server time it went on air. */
+	UPROPERTY()
+	double Start = 0.0;
 };
 
 /** A sound playing for everyone (as late joiners get it: still going when they arrive, a loop most often). */
@@ -514,6 +579,12 @@ private:
 	TArray<FCENetSound> PlayingSounds;
 	UFUNCTION()
 	void OnRep_PlayingSounds();
+	UPROPERTY(ReplicatedUsing = OnRep_OnAir)
+	TArray<FCENetBroadcast> OnAir;
+	UFUNCTION()
+	void OnRep_OnAir();
+	/** Lines started here from OnAir (each once). */
+	TSet<FString> HeardAir;
 	UPROPERTY(ReplicatedUsing = OnRep_ScriptMusic)
 	TArray<FCENetForm> ScriptMusic;
 	UFUNCTION()
@@ -591,6 +662,22 @@ private:
 	UFUNCTION()
 	void OnRep_Destructions();
 	void SyncFiresAndDestruction();
+	UPROPERTY(ReplicatedUsing = OnRep_ObjectLooks)
+	TArray<FCENetObjectLook> ObjectLooks;
+	UFUNCTION()
+	void OnRep_ObjectLooks();
+	void SyncObjectLooks();
+	/** Drawn effect shaders on objects: by reference, the overlay and when it began. */
+	struct FObjectShader { FFormKey Shader; TObjectPtr<class UMaterialInstanceDynamic> Overlay; TSharedPtr<struct FEffectShader> Data; double Start = 0.0; };
+	TMap<FFormKey, FObjectShader> ObjectShaders;
+	/** (Keeps their overlays from garbage collection.) */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UMaterialInstanceDynamic>> ObjectShaderOverlays;
+	void TickObjectShaders();
+	double NextObjectLookApply = 0.0;
+public:
+	const TArray<FCENetObjectLook>& GetObjectLooks() const { return ObjectLooks; }
+private:
 	UPROPERTY(ReplicatedUsing = OnRep_LooseBodies)
 	TArray<FCENetLooseBody> LooseBodies;
 	UFUNCTION()

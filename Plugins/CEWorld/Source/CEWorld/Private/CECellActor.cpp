@@ -795,6 +795,9 @@ void ACECellActor::ShowReferences(const TMap<FFormKey, bool>& Shown)
 			{
 				const bool* bEnabled = PlacedItems.IsValidIndex(Pair.Value[i]) ? Shown.Find(PlacedItems[Pair.Value[i]].Reference) : nullptr;
 				if (!bEnabled) continue;
+				// (Drawn by stand-ins: its placed copy stays hidden.)
+				static const bool bKeptHidden = false;
+				if (*bEnabled && LookStandIns.Contains(PlacedItems[Pair.Value[i]].Reference)) bEnabled = &bKeptHidden;
 				const TPair<TObjectKey<UPrimitiveComponent>, int32> Key(Pair.Key, i);
 				if (!*bEnabled && !HiddenInstances.Contains(Key))
 				{
@@ -819,7 +822,7 @@ void ACECellActor::ShowReferences(const TMap<FFormKey, bool>& Shown)
 		const bool* bEnabled = Shown.Find(Reference);
 		if (!bEnabled) continue;
 		if (Pair.Value.ContainsByPredicate([&](int32 i) { return !PlacedItems.IsValidIndex(i) || PlacedItems[i].Reference != Reference; })) continue;
-		ShowComponent(Component, *bEnabled);
+		ShowComponent(Component, *bEnabled && (StandInComponents.Contains(Component) || !LookStandIns.Contains(Reference)));
 	}
 	for (int32 i = 0; i < ParticleComponents.Num() && i < ParticleReferences.Num(); ++i)
 	{
@@ -986,6 +989,9 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	PlacedWaterSurfaces.Reset();
 	ComponentItems.Reset();
 	LooseBodies.Reset();
+	AppliedLooks.Reset();
+	LookStandIns.Reset();
+	StandInComponents.Reset();
 	for (const FCellRenderList::FItem& Item : List.Items)
 	{
 		const int32 ItemIndex = int32(&Item - List.Items.GetData());
@@ -4170,6 +4176,114 @@ void ACECellActor::SetReferenceModel(const FFormKey& Reference, const FString& M
 	const int32 ItemIndex = PlacedItems.IndexOfByPredicate([&](const FCellRenderList::FItem& I) { return I.Reference == Reference && !I.bHasLocal; });
 	if (ItemIndex != INDEX_NONE) ComponentItems.FindOrAdd(C).Add(ItemIndex);
 	ReplacedModels.Add(Reference, C);
+}
+
+void ACECellActor::SetObjectLooks(const TMap<FFormKey, FObjectLook>& Looks)
+{
+	TArray<FFormKey> Gone;
+	for (const TPair<FFormKey, FObjectLook>& A : AppliedLooks) if (!Looks.Contains(A.Key)) Gone.Add(A.Key);
+	for (const FFormKey& R : Gone) ClearLook(R);
+	for (const TPair<FFormKey, FObjectLook>& L : Looks)
+	{
+		const FObjectLook* Have = AppliedLooks.Find(L.Key);
+		if (Have && *Have == L.Value) continue;
+		// Only references drawn here as plain meshes (not animated, not loose clutter, not a destruction stand-in).
+		if (!Have)
+		{
+			if (!PlacedItems.ContainsByPredicate([&](const FCellRenderList::FItem& I) { return I.Reference == L.Key && !I.bIsLight && !I.MeshPath.IsEmpty(); })) continue;
+			if (Animated.ContainsByPredicate([&](const FAnimatedInstance& I) { return I.Reference == L.Key; })) continue;
+			if (LooseBodies.ContainsByPredicate([&](const FLooseBody& B) { return B.Reference == L.Key; })) continue;
+			if (ReplacedModels.Contains(L.Key)) continue;
+		}
+		BuildLook(L.Key, L.Value);
+	}
+}
+
+void ACECellActor::ClearLook(const FFormKey& Reference)
+{
+	AppliedLooks.Remove(Reference);
+	TArray<TWeakObjectPtr<UStaticMeshComponent>> Was;
+	if (!LookStandIns.RemoveAndCopyValue(Reference, Was)) return;
+	for (const TWeakObjectPtr<UStaticMeshComponent>& C : Was)
+	{
+		if (!C.IsValid()) continue;
+		StandInComponents.Remove(C.Get());
+		ComponentItems.Remove(C.Get());
+		C->DestroyComponent();
+	}
+	// Its placed copy back (if it's enabled).
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	ShowReferences({ { Reference, !(Scripts && Scripts->IsDisabled(Reference)) } });
+}
+
+void ACECellActor::BuildLook(const FFormKey& Reference, const FObjectLook& Look)
+{
+	if (LookStandIns.Contains(Reference)) ClearLook(Reference);
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr;
+	if (!Cache) return;
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const bool bEnabled = !(Scripts && Scripts->IsDisabled(Reference));
+	TArray<TWeakObjectPtr<UStaticMeshComponent>>& Made = LookStandIns.Add(Reference);
+	AppliedLooks.Add(Reference, Look);
+	for (int32 ItemIndex = 0; ItemIndex < PlacedItems.Num(); ++ItemIndex)
+	{
+		const FCellRenderList::FItem& Item = PlacedItems[ItemIndex];
+		if (Item.Reference != Reference || Item.bIsLight || Item.MeshPath.IsEmpty()) continue;
+		UStaticMesh* Mesh = Cache->FindMesh(Item.MeshPath);
+		if (!Mesh)
+		{
+			FCEAssetLoadStats Stats;
+			Cache->LoadMeshes({ Item.MeshPath }, Stats);
+			Mesh = Cache->FindMesh(Item.MeshPath);
+		}
+		if (!Mesh) continue; // (markers: not drawn)
+		FTransform World = CEWorld::ToUnrealTransform(Look.bPlaced ? Look.Placement : Item.Placement);
+		if (Item.bHasLocal) World = CEWorld::ToUnrealTransform(Item.Local) * World;
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+		C->SetStaticMesh(Mesh);
+		C->SetMobility(EComponentMobility::Movable);
+		if (UCEAssetCache::HasCollision(Mesh) || UCEAssetCache::HasSimpleCollision(Mesh)) C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		else C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetupAttachment(RootComponent);
+		C->SetWorldTransform(World);
+		if (Look.MaterialSwaps.Num()) Cache->ApplyMaterialSwaps(*C, Look.MaterialSwaps);
+		C->SetHiddenInGame(!bEnabled);
+		C->RegisterComponent();
+		ComponentItems.FindOrAdd(C).Add(ItemIndex); // (hits on it are hits on the reference)
+		StandInComponents.Add(C);
+		Made.Add(C);
+	}
+	if (Made.IsEmpty())
+	{
+		LookStandIns.Remove(Reference); // (nothing drawn of it: a marker)
+		return;
+	}
+	// Its placed copy hidden (the stand-ins are it now).
+	ShowReferences({ { Reference, false } });
+	if (bEnabled) ShowReferences({ { Reference, true } }); // (stand-ins shown, the placed copy kept hidden)
+	UE_LOG(LogCEWorld, Log, TEXT("Object %s drawn as scripts left it (%d parts%s%s)"), *Reference.ToString(), Made.Num(),
+		Look.bPlaced ? *FString::Printf(TEXT(", moved, scale %.2f"), Look.Placement.Scale) : TEXT(""), Look.MaterialSwaps.Num() ? TEXT(", material swap") : TEXT(""));
+}
+
+FFormKey ACECellActor::GetPlainObjectReference(int32 Index) const
+{
+	for (const FCellRenderList::FItem& I : PlacedItems)
+	{
+		if (I.Reference.IsNull() || I.bIsLight || I.MeshPath.IsEmpty() || I.bHasLocal || I.bStartsDisabled || I.MeshPath.Contains(TEXT("marker"))) continue;
+		if (Animated.ContainsByPredicate([&](const FAnimatedInstance& A) { return A.Reference == I.Reference; })) continue;
+		if (LooseBodies.ContainsByPredicate([&](const FLooseBody& B) { return B.Reference == I.Reference; })) continue;
+		if (Index-- == 0) return I.Reference;
+	}
+	return FFormKey();
+}
+
+void ACECellActor::GetLookComponents(const FFormKey& Reference, TArray<UStaticMeshComponent*>& Out) const
+{
+	if (const TArray<TWeakObjectPtr<UStaticMeshComponent>>* Made = LookStandIns.Find(Reference))
+	{
+		for (const TWeakObjectPtr<UStaticMeshComponent>& C : *Made) if (C.IsValid()) Out.Add(C.Get());
+	}
 }
 
 void ACECellActor::AddReferenceComponent(UPrimitiveComponent* Component, const FFormKey& Reference)

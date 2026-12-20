@@ -2574,6 +2574,7 @@ void ACEGameMode::TickActors()
 		if (!Character) continue;
 		LevelNpc(*Character, Actor.Base, Actor.Reference, W.Cell);
 		Character->InitAsNpc(Actor.Base, Actor.Reference);
+		Character->PlacedScale = Actor.Placement.Scale;
 		Character->SetOnPlayerSide(Built.Contains(Actor.Reference));
 		Character->FinishSpawning(FTransform(Facing, Place.GetLocation()));
 		Character->PlaceFeetAt(Place.GetLocation());
@@ -2762,6 +2763,7 @@ void ACEGameMode::TickNetTest()
 				});
 			}
 			if (!Imad.IsNull()) Scripts->SetImageSpaceModifier(FName(*(TEXT("script:") + Imad.ToString())), Imad);
+			NetTestImad = Imad;
 			if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->StartFire(Host->GetActorLocation() + Host->GetActorForwardVector() * 300.0, 150.f, 600.f, 0.f, nullptr);
 			// Clutter the host's physics knocked over (a sideways shove and up).
 			NetTestClutter = CellActor->GetLooseBodyReference(0);
@@ -2776,6 +2778,14 @@ void ACEGameMode::TickNetTest()
 				const FVector At = Host->GetActorLocation();
 				if (!Sound.IsNull()) World->PlaySoundForAll(Sound, &At, nullptr, [] {});
 				if (!Music.IsNull()) World->ChangeMusicForAll(Music, true);
+				// A radio line two minutes long, on air (a made-up transmitter: the host's own reference).
+				UCEAudioSubsystem::FBroadcast Line;
+				Line.Transmitter = FFormKey(TEXT("Fallout4.esm"), 0x0001977);
+				Line.Station = TEXT("NetTest Radio");
+				Line.Frequency = 99.9f;
+				Line.Path = TEXT("Sound\\NetTest\\none.xwm");
+				Line.Seconds = 120.f;
+				World->BroadcastForAll(Line);
 			}
 			UE_LOG(LogCommonwealth, Display, TEXT("Net test: host's script item mod, screen effect %s, a fire, sound %s, music %s, clutter %s knocked"), *Imad.ToString(), *Sound.ToString(), *Music.ToString(), *NetTestClutter.ToString());
 		}
@@ -2788,7 +2798,17 @@ void ACEGameMode::TickNetTest()
 		{
 			NetTestDoorTime = 0;
 			Scripts->BlockActivation(FFormKey(TEXT("Fallout4.esm"), 0x001977), true, true);
-			UE_LOG(LogCommonwealth, Display, TEXT("Net test: vault door's activation blocked"));
+			// The host made bigger and see-through (SetScale, SetAlpha).
+			Scripts->SetReferenceScale(UCEScriptSubsystem::PlayerReference(), 1.25f);
+			Scripts->SetActorAlpha(UCEScriptSubsystem::PlayerReference(), 0.5f);
+			// And a placed object made twice its size (SetScale).
+			if (CellActor)
+			{
+				const FFormKey Object = CellActor->GetPlainObjectReference(0);
+				Scripts->SetReferenceScale(Object, 2.f);
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: %s scaled 2"), *Object.ToString());
+			}
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: vault door's activation blocked; host scaled 1.25, alpha 0.5"));
 			// The friend's own script state: what scripts running for them set is theirs (Game.GetPlayer() is them).
 			for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
 			{
@@ -2802,6 +2822,8 @@ void ACEGameMode::TickNetTest()
 				}
 				Scripts->AttachHeldItemMod(Player, FFormKey(TEXT("Fallout4.esm"), 0x004822), FFormKey(TEXT("Fallout4.esm"), 0x0F0002));
 				Scripts->SetFaceExpression(Player, TArray<uint8>{ 0, 60 });
+				// A magic effect's screen effect on them: their view alone.
+				if (!NetTestImad.IsNull()) Scripts->SetImageSpaceModifier(TEXT("effect_nettest"), NetTestImad, 1.f, 0.f, Player);
 				// Scripts find the friend's character by it (where it stands, as Find has it).
 				const FString Where = Scripts->DescribeWhere(Friend);
 				UE_LOG(LogCommonwealth, Display, TEXT("Net test: the friend is %s to scripts (acting as them: %s); their own item mod and face; where: %s"), *Friend.ToString(), *Player.ToString(), *Where);

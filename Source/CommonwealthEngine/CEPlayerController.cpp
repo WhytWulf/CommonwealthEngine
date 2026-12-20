@@ -2175,11 +2175,20 @@ void ACEPlayerController::TickNetTest()
 			&& Host->GetFaceExpressionValues().IsEmpty();
 		const TArray<FFormKey> MyMods = Me->ScriptModsOf(Item);
 		const bool bNotMine = MyMods.Num() == 1 && MyMods[0] == FFormKey(TEXT("Fallout4.esm"), 0x0F0002) && Me->GetFaceExpressionValues().Num() == 2;
-		const int32 Effects = Scripts->GetScriptImageSpaceModifiers().Num();
+		// The host's screen effects everyone sees, and the one on this player's view alone (a magic effect on them).
+		int32 Effects = 0, MyEffects = 0;
+		for (const UCEScriptSubsystem::FActiveImageSpaceModifier& M : Scripts->GetActiveImageSpaceModifiers())
+		{
+			Effects += M.bFromHost && M.Player.IsNull() ? 1 : 0;
+			MyEffects += M.bFromHost && !M.Player.IsNull() && M.Player == Me->GetScriptReference() ? 1 : 0;
+		}
 		const int32 Fires = Fire ? Fire->NumFiresShown() : 0;
 		const bool bBlocked = Scripts->IsActivationBlocked(FFormKey(TEXT("Fallout4.esm"), 0x001977)) && Scripts->IsActivationHidden(FFormKey(TEXT("Fallout4.esm"), 0x001977));
 		const ACEGameState* World = GetWorld()->GetGameState<ACEGameState>();
-		const bool bSounds = World && World->GetPlayingSoundCount() > 0 && World->GetScriptMusicCount() > 0;
+		const UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+		const double Aired = Audio ? Audio->OnAirFor(FFormKey(TEXT("Fallout4.esm"), 0x0001977)) : -1.0;
+		// (On air here from partway in: it began on the host before this player joined.)
+		const bool bSounds = World && World->GetPlayingSoundCount() > 0 && World->GetScriptMusicCount() > 0 && Aired > 3.0;
 		// Clutter the host knocked over lies here where it lies there (not simulated here).
 		bool bClutter = false;
 		const ACECellActor* Cell = World ? World->GetClientCell() : nullptr;
@@ -2189,13 +2198,26 @@ void ACEPlayerController::TickNetTest()
 			const UStaticMeshComponent* Mine = Cell->FindLooseBody(B.Reference.ToFormKey());
 			bClutter = Mine && !Mine->IsSimulatingPhysics() && FVector::Dist(Mine->GetComponentLocation(), FVector(B.Location)) < 5.0;
 		}
-		if (bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter)
+		// The object scripts scaled: drawn by a stand-in at twice the size.
+		bool bObject = false;
+		if (Cell && World->GetObjectLooks().Num() > 0)
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod and face, %d screen effects, %d fires, a sound and music, knocked clutter where the host's lies (from before joining), vault door blocked"), Effects, Fires));
+			for (const FCENetObjectLook& L : World->GetObjectLooks())
+			{
+				TArray<UStaticMeshComponent*> Parts;
+				Cell->GetLookComponents(L.Reference.ToFormKey(), Parts);
+				if (Parts.Num() && FMath::IsNearlyEqual(float(Parts[0]->GetComponentScale().X), 2.f, 0.05f)) bObject = true;
+			}
+		}
+		const bool bLooks = bObject && FMath::IsNearlyEqual(Host->GetScriptScale(), 1.25f, 0.01f) && FMath::IsNearlyEqual(float(Host->GetActorScale3D().X), 1.25f, 0.01f)
+			&& FMath::IsNearlyEqual(Host->GetScriptAlpha(), 0.5f, 0.01f) && FMath::IsNearlyEqual(Me->GetScriptScale(), 1.f, 0.01f);
+		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1)
+		{
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, host bigger and see-through, an object scaled"), Effects, Fires));
 		}
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{
-			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, clutter %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bClutter, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
 		}
 		return;
 	}
@@ -2314,6 +2336,55 @@ void ACEPlayerController::pga(const FString& Animation, const FString& Reference
 		return;
 	}
 	ServerPlayAnimation(Animation, Target);
+}
+
+static FFormKey ParseScriptRef(const ACEPlayerController& PC, const FString& Reference)
+{
+	if (Reference.Equals(TEXT("player"), ESearchCase::IgnoreCase)) return PC.MyScriptReference();
+	if (Reference.Equals(TEXT("here"), ESearchCase::IgnoreCase))
+	{
+		// The object under the crosshair.
+		FVector Eyes;
+		FRotator View;
+		PC.GetPlayerViewPoint(Eyes, View);
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CESetScale), true, PC.GetPawn());
+		if (!PC.GetWorld()->LineTraceSingleByChannel(Hit, Eyes, Eyes + View.Vector() * 5000.0, ECC_Visibility, Params)) return FFormKey();
+		for (TActorIterator<ACECellActor> It(PC.GetWorld()); It; ++It)
+		{
+			const FFormKey Found = It->ReferenceAt(Hit);
+			if (!Found.IsNull()) return Found;
+		}
+		return FFormKey();
+	}
+	FString Plugin, Id;
+	return Reference.Split(TEXT(":"), &Plugin, &Id) ? FFormKey(FName(*Plugin), FParse::HexNumber(*Id)) : FFormKey();
+}
+
+void ACEPlayerController::setscale(const FString& Reference, float Scale)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Ref = ParseScriptRef(*this, Reference);
+	if (!HasAuthority() || !Scripts || Ref.IsNull()) { ClientMessage(TEXT("setscale <Plugin.esm:ID|player> <scale> (host only)")); return; }
+	Scripts->SetReferenceScale(Ref, Scale);
+	FString What;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It && What.IsEmpty(); ++It)
+	{
+		ACECellActor::FPlacedObject Placed;
+		if (It->GetPlacedObject(Ref, Placed))
+			What = FString::Printf(TEXT(" (%s, %.0f cm away)"), *Placed.MeshPath, GetPawn() ? FVector::Dist(GetPawn()->GetActorLocation(), Placed.World.GetLocation()) : -1.0);
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("setscale: %s scale %.2f%s"), *Ref.ToString(), Scale, *What);
+	ClientMessage(FString::Printf(TEXT("%s scale %.2f%s"), *Ref.ToString(), Scale, *What));
+}
+
+void ACEPlayerController::setalpha(const FString& Reference, float Alpha)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Ref = ParseScriptRef(*this, Reference);
+	if (!HasAuthority() || !Scripts || Ref.IsNull()) { ClientMessage(TEXT("setalpha <Plugin.esm:ID|player> <alpha> (host only)")); return; }
+	Scripts->SetActorAlpha(Ref, Alpha);
+	ClientMessage(FString::Printf(TEXT("%s alpha %.2f"), *Ref.ToString(), Alpha));
 }
 
 void ACEPlayerController::poke(float Speed)

@@ -778,6 +778,11 @@ public:
 	 */
 	UFUNCTION(Exec)
 	void pga(const FString& Animation, const FString& Reference);
+	/** Test: ObjectReference.SetScale / Actor.SetAlpha on a reference ("Plugin.esm:ID", "player" = yours; host only). */
+	UFUNCTION(Exec)
+	void setscale(const FString& Reference, float Scale);
+	UFUNCTION(Exec)
+	void setalpha(const FString& Reference, float Alpha);
 	/** Walks for Seconds, Direction degrees from the way the camera faces (90 right, 180 back); for testing without key presses. */
 	UFUNCTION(Exec)
 	void walk(float Seconds = 2.f, float Direction = 0.f);
