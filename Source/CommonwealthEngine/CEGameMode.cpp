@@ -2685,7 +2685,7 @@ void ACEGameMode::TickNetTest()
 		FPlatformMisc::RequestExitWithStatus(false, bPass ? 0 : 1);
 	};
 
-	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("roam")) || NetTest.EndsWith(TEXT("areas")) ? 660.0 : NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
+	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("roam")) || NetTest.EndsWith(TEXT("areas")) || NetTest.EndsWith(TEXT("build")) ? 660.0 : NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
 	{
 		Finish(false, TEXT("timed out"));
 		return;
@@ -2858,6 +2858,81 @@ void ACEGameMode::TickNetTest()
 			// Their place goes once they've left.
 			if (OtherAreas.IsEmpty()) Finish(bNetTestRoamOk && NetTestRoamStep == 5, TEXT("friend stood alone in their own interior, the host joined them, the friend went outside alone; their place unloaded after they left"));
 			else if (Now - NetTestDoorTime > 10.0) Finish(false, TEXT("the friend's place stayed loaded after they left"));
+		}
+	}
+	else if (NetTest == TEXT("server_build"))
+	{
+		// Settlement building in a slot of its own: the host stays in the vault (slot 0); the friend goes outside alone
+		// (the Commonwealth in another slot), is put by the nearest settlement's workbench, and builds there. Pass when
+		// the built thing is where they put it, in their slot, and they left.
+		APlayerController* FriendPC = nullptr;
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+		{
+			if (It->Get() && !It->Get()->IsLocalController()) FriendPC = It->Get();
+		}
+		ACECharacter* Friend = FriendPC ? Cast<ACECharacter>(FriendPC->GetPawn()) : nullptr;
+		UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
+		const double Now = FPlatformTime::Seconds();
+		if (Server->NumJoined() >= 2 && Friend && Ws)
+		{
+			if (!bNetTestSawRemoteJoin) { bNetTestSawRemoteJoin = true; NetTestRoamAt = Now + 5.0; }
+			const FNetworkPredictionData_Server_Character* Moves = Friend->GetCharacterMovement()->HasPredictionData_Server()
+				? Friend->GetCharacterMovement()->GetPredictionData_Server_Character() : nullptr;
+			const bool bMoving = Moves && Moves->ServerTimeStampLastServerMove > 0 && GetWorld()->GetTimeSeconds() - Moves->ServerTimeStampLastServerMove < 1.0;
+			if (!bMoving) NetTestRoamAt = FMath::Max(NetTestRoamAt, Now + 3.0);
+			const int32 FriendSlot = CEWorld::AreaSlotAt(Friend->GetActorLocation());
+			const FHostArea* Theirs = OtherAreas.FindByPredicate([&](const FHostArea& A) { return A.Slot == FriendSlot; });
+			if (NetTestRoamStep == 0 && Now > NetTestRoamAt)
+			{
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: %s"), *SendFriendToCell(NetTestOutsideCell()));
+				NetTestRoamStep = 1;
+				NetTestRoamAt = Now + 15.0;
+			}
+			else if (NetTestRoamStep == 1 && Now > NetTestRoamAt && FriendArrivals.IsEmpty() && Theirs && Theirs->bExterior && FriendSlot != HostSlot)
+			{
+				const CEWorkshop::FWorkshop* W = Ws->NearestOutdoorWorkshop(Friend->GetActorLocation());
+				if (!W) { Finish(false, TEXT("no settlement near the friend")); return; }
+				NetTestBench = W->Workbench;
+				// Beside its workbench (2 m off), held up until the ground there has loaded.
+				NetTestRoamTarget = W->WorldLocation() + FVector(200.0, 0.0, 300.0);
+				Friend->SetNoClip(true);
+				Friend->SetActorLocation(NetTestRoamTarget, false, nullptr, ETeleportType::TeleportPhysics);
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: friend in slot %d (host %d) put by workbench %s at %s"), FriendSlot, HostSlot, *NetTestBench.ToString(), *NetTestRoamTarget.ToCompactString());
+				NetTestRoamStep = 2;
+			}
+			else if (NetTestRoamStep == 2 && Theirs && Theirs->Exterior.IsValid() && Theirs->Exterior->IsLoadedAround(NetTestRoamTarget))
+			{
+				const FVector Ground = GroundBelow(NetTestRoamTarget);
+				Friend->SetNoClip(false);
+				Friend->PlaceFeetAt(Ground + FVector(0, 0, 20));
+				NetTestRoamAt = Now + 5.0;
+				NetTestRoamStep = 3;
+			}
+			else if (NetTestRoamStep == 3 && Now > NetTestRoamAt)
+			{
+				// A recipe anyone may build outdoors, built (free) a metre and a half in front of the friend, as their client asks.
+				const CEWorkshop::FCatalog* Catalog = Ws->GetCatalog();
+				const CEWorkshop::FRecipe* Recipe = Catalog ? Catalog->Recipes.FindByPredicate([&](const CEWorkshop::FRecipe& R)
+				{
+					return R.Conditions.IsEmpty() && Catalog->IsForWorkshop(R, false) && Ws->TypeOf(R.Created) == CEData::MakeTag("STAT");
+				}) : nullptr;
+				if (!Recipe) { Finish(false, TEXT("no recipe to build")); return; }
+				NetTestBuildAt = GroundBelow(Friend->GetActorLocation() + Friend->GetActorForwardVector() * 150.0 + FVector(0, 0, 100));
+				TSet<FFormKey> Before;
+				Ws->GetItems().GetKeys(Before);
+				if (ACEPlayerController* PC = Cast<ACEPlayerController>(FriendPC)) PC->ServerWorkshopBuild_Implementation(FCEFormRef(Recipe->Recipe), FCEFormRef(NetTestBench), NetTestBuildAt, 0.f);
+				for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems()) if (!Before.Contains(I.Key)) NetTestBuilt = I.Key;
+				const FCEWorkshopItem* Built = Ws->GetItems().Find(NetTestBuilt);
+				const FVector At = Built ? Ws->ItemPosition(*Built) : FVector::ZeroVector;
+				bNetTestRoamOk = Built && FVector::Dist(At, NetTestBuildAt) < 5.0 && CEWorld::AreaSlotAt(At) == FriendSlot && FriendSlot != 0;
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: built %s (%s) for the friend: at %s, wanted %s, slot %d"), *NetTestBuilt.ToString(), *Recipe->Name,
+					*At.ToCompactString(), *NetTestBuildAt.ToCompactString(), CEWorld::AreaSlotAt(At));
+				NetTestRoamStep = 4;
+			}
+		}
+		if (bNetTestSawRemoteJoin && Server->NumJoined() == 1)
+		{
+			Finish(bNetTestRoamOk && NetTestRoamStep == 4, TEXT("the friend built in their own outdoor slot; it stood where they put it"));
 		}
 	}
 	else if (NetTest == TEXT("server_roam"))

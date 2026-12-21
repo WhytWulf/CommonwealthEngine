@@ -54,6 +54,8 @@ public:
 	/** The settlement whose build area holds Point (its area read on first use), or null. */
 	const CEWorkshop::FWorkshop* FindWorkshopAt(const FVector& Point);
 	const CEWorkshop::FWorkshop* GetWorkshop(const FFormKey& Workbench);
+	/** The outdoor settlement whose workbench is nearest Point (within 30 km, in Point's slot); tests. */
+	const CEWorkshop::FWorkshop* NearestOutdoorWorkshop(const FVector& Point);
 	/** Where a settlement's place is laid out now (its area slot: CEWorld::AreaOrigin; zero in single player). Built
 	 *  things' placements are measured in the place; these give them in Unreal space. */
 	FVector OriginOf(const FFormKey& Workbench);

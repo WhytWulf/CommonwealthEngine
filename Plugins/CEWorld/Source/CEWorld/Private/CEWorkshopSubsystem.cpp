@@ -273,6 +273,24 @@ const CEWorkshop::FWorkshop* UCEWorkshopSubsystem::FindWorkshopAt(const FVector&
 	return nullptr;
 }
 
+const CEWorkshop::FWorkshop* UCEWorkshopSubsystem::NearestOutdoorWorkshop(const FVector& Point)
+{
+	FindBenches();
+	const FVector Local = Point - CEWorld::AreaOrigin(CEWorld::AreaSlotAt(Point));
+	const CEWorkshop::FWorkshop* Best = nullptr;
+	double BestDistance = 30000.0;
+	for (FBench& Bench : Benches)
+	{
+		const double D = FVector::Dist2D(Bench.Location, Local);
+		if (D > BestDistance) continue;
+		const CEWorkshop::FWorkshop* W = ReadBench(Bench);
+		if (!W || W->bInterior) continue;
+		Best = W;
+		BestDistance = D;
+	}
+	return Best;
+}
+
 const CEWorkshop::FWorkshop* UCEWorkshopSubsystem::GetWorkshop(const FFormKey& Workbench)
 {
 	FindBenches();

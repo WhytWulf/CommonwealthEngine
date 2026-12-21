@@ -2174,7 +2174,7 @@ void ACEPlayerController::TickNetTest()
 
 	auto Finish = [this](const TCHAR* Which, bool bPass, const FString& Detail) { FinishNetTest(Which, bPass, Detail); };
 
-	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("roam")) || NetTest.EndsWith(TEXT("areas")) ? 660.0 : NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
+	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("roam")) || NetTest.EndsWith(TEXT("areas")) || NetTest.EndsWith(TEXT("build")) ? 660.0 : NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
 	{
 		Finish(TEXT("CLIENT"), false, FString::Printf(TEXT("timed out at step %d"), NetTestStep));
 		return;
@@ -2358,6 +2358,26 @@ void ACEPlayerController::TickNetTest()
 		{
 			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, ragdoll %d, race %d, variable %d, animated %d, loose %d, rollover %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bNetTestRagdollFollowed, bRace, bVariable, bAnimatedScaled, bLooseScaled, bRollover, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
 		}
+		return;
+	}
+	if (NetTest == TEXT("client_build"))
+	{
+		// The host builds for this player in their own outdoor slot: here it's drawn where they stand (within a few
+		// metres, in their slot), for 10 s.
+		const ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+		UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
+		if (!Me || !Ws) return;
+		const int32 Slot = CEWorld::AreaSlotAt(Me->GetActorLocation());
+		bool bNear = false;
+		for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems())
+		{
+			if (I.Value.Workbench.IsNull()) continue;
+			const FVector At = Ws->ItemPosition(I.Value);
+			if (Slot != 0 && CEWorld::AreaSlotAt(At) == Slot && FVector::Dist(At, Me->GetActorLocation()) < 400.0) bNear = true;
+		}
+		if (!bNear) { NetTestRoamSince = 0; return; }
+		if (NetTestRoamSince == 0) { NetTestRoamSince = FPlatformTime::Seconds(); return; }
+		if (FPlatformTime::Seconds() - NetTestRoamSince > 10.0) Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("the host's build for this player stands by them in slot %d"), Slot));
 		return;
 	}
 	if (NetTest == TEXT("client_areas"))
