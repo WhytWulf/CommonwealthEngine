@@ -304,6 +304,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, FurnitureSerial);
 	DOREPLIFETIME(ACECharacter, FurnitureInUse);
 	DOREPLIFETIME_CONDITION(ACECharacter, CorpsePose, COND_InitialOnly);
+	DOREPLIFETIME(ACECharacter, HostRagdoll);
 	DOREPLIFETIME(ACECharacter, PlayingShaders);
 	DOREPLIFETIME_CONDITION(ACECharacter, Inventory, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, EquippedWeapon);
@@ -368,6 +369,8 @@ void ACECharacter::Tick(float DeltaSeconds)
 		TInlineComponentArray<USkinnedMeshComponent*> Skinned(this);
 		for (USkinnedMeshComponent* Part : Skinned) if (Part && Part->BoundsScale != WantedBounds) Part->SetBoundsScale(WantedBounds);
 	}
+	if (HasAuthority()) SyncRagdollPose(DeltaSeconds);
+	else FollowHostRagdoll(DeltaSeconds);
 	if (HasAuthority()) SyncScriptItemMods();
 	if (HasAuthority())
 	{
@@ -1302,6 +1305,7 @@ void ACECharacter::UpdateBody()
 	// (Started the frame its mesh is made, before it's ever been posed, the ragdoll falls through the ground.)
 	if (RagdollStartFrames > 0 && --RagdollStartFrames == 0 && bDead && !bRagdoll)
 	{
+		if (!HasAuthority() && RagdollKeep.IsEmpty()) KeepHostRagdoll();
 		if (DeathFall >= 0.f) GetMesh()->SetRelativeTransform(MeshStanding);
 		if (StartRagdoll())
 		{

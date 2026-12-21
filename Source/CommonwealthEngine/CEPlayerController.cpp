@@ -2222,15 +2222,33 @@ void ACEPlayerController::TickNetTest()
 			}
 		}
 		bObject &= bNetTestSawGlide;
+		// The host knocked down (every 12 s): its body here lies as the host's does, once it has gone some way.
+		if (Host->IsLimp() && Host->HostRagdollUpdates > 0 && Host->HostRagdollGap() >= 0.f)
+		{
+			const float Gap = Host->HostRagdollGap();
+			if (!NetTestRagdollFrom) NetTestRagdollFrom = Host->HostRagdollRoot();
+			NetTestRagdollGap = FMath::Max(NetTestRagdollGap, Gap);
+			if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 0.25) < GetWorld()->GetDeltaSeconds())
+			{
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: host limp here, %.1f cm off, %.0f cm from where it fell, %d poses%s"), Gap, FVector::Dist(*NetTestRagdollFrom, Host->HostRagdollRoot()), Host->HostRagdollUpdates, Host->IsHostRagdollAtRest() ? TEXT(", at rest") : TEXT(""));
+			}
+			if (!bNetTestRagdollFollowed && FVector::Dist(*NetTestRagdollFrom, Host->HostRagdollRoot()) > 50.0 && Host->IsHostRagdollAtRest() && Gap < 1.f)
+			{
+				bNetTestRagdollFollowed = true;
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: host's ragdoll followed (%.0f cm from where it fell, %.1f cm off now, largest gap %.0f cm, %d poses)"),
+					FVector::Dist(*NetTestRagdollFrom, Host->HostRagdollRoot()), Gap, NetTestRagdollGap, Host->HostRagdollUpdates);
+			}
+		}
+		else NetTestRagdollFrom.Reset();
 		const bool bLooks = bObject && FMath::IsNearlyEqual(Host->GetScriptScale(), 1.25f, 0.01f) && FMath::IsNearlyEqual(float(Host->GetActorScale3D().X), 1.25f, 0.01f)
 			&& FMath::IsNearlyEqual(Host->GetScriptAlpha(), 0.5f, 0.01f) && FMath::IsNearlyEqual(Me->GetScriptScale(), 1.f, 0.01f);
-		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1)
+		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1 && bNetTestRagdollFollowed)
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, host bigger and see-through, an object scaled and another seen gliding"), Effects, Fires));
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, host bigger and see-through, an object scaled and another seen gliding, the host's ragdoll followed"), Effects, Fires));
 		}
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{
-			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, ragdoll %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bNetTestRagdollFollowed, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
 		}
 		return;
 	}

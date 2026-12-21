@@ -390,19 +390,21 @@ void UCEFireSystem::ShowFire(int32 Id, const FVector& At, float Radius, float Se
 	F.Id = Id;
 	F.At = At;
 	F.Radius = Radius;
-	F.Phase = FMath::FRand() * 100.f;
+	// (Laid out the same on every machine: seeded by the fire's id, which the host's replication carries.)
+	FRandomStream Dice(Id);
+	F.Phase = Dice.FRand() * 100.f;
 	F.Until = GetWorld()->GetTimeSeconds() + Seconds;
 	// NS_CE_Fire at scale 1 is a fire about 2 m across: a few of them spread over the patch.
 	const int32 Count = FMath::Clamp(FMath::RoundToInt(Radius / 110.f), 1, 4);
 	for (int32 k = 0; System && k < Count; ++k)
 	{
-		const FVector Off = Count == 1 ? FVector::ZeroVector : FRotator(0.0, 360.0 * k / Count + FMath::FRandRange(-20.0, 20.0), 0.0).Vector() * Radius * 0.45;
+		const FVector Off = Count == 1 ? FVector::ZeroVector : FRotator(0.0, 360.0 * k / Count + Dice.FRandRange(-20.0, 20.0), 0.0).Vector() * Radius * 0.45;
 		UNiagaraComponent* Fx = NewObject<UNiagaraComponent>(H);
 		Fx->SetAsset(System);
 		Fx->SetAutoDestroy(false);
 		Fx->SetupAttachment(H->GetRootComponent());
 		Fx->SetWorldLocation(At + Off);
-		Fx->SetWorldScale3D(FVector(FMath::Clamp(Radius / (Count * 100.f), 0.35f, 1.3f) * FMath::FRandRange(0.85f, 1.15f)));
+		Fx->SetWorldScale3D(FVector(FMath::Clamp(Radius / (Count * 100.f), 0.35f, 1.3f) * Dice.FRandRange(0.85f, 1.15f)));
 		Fx->RegisterComponent();
 		Fx->Activate(true);
 		F.Fx.Add(Fx);

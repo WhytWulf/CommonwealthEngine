@@ -1864,6 +1864,131 @@ bool ACECharacter::StartRagdoll()
 	return true;
 }
 
+void ACECharacter::SyncRagdollPose(float DeltaSeconds)
+{
+	if (GetNetMode() == NM_Standalone) return;
+	if (!bRagdoll)
+	{
+		// Up again (a corpse's body being rebuilt keeps its pose: it's limp again in a moment).
+		if (!bDead && HostRagdoll.Bodies.Num() > 0) HostRagdoll = FCENetRagdoll();
+		RagdollStill = 0.f;
+		return;
+	}
+	const USkeletalMeshComponent* Body = GetMesh();
+	float Fastest = 0.f;
+	for (const FBodyInstance* Instance : Body->Bodies)
+	{
+		if (Instance && Instance->IsValidBodyInstance() && Instance->IsInstanceAwake()) Fastest = FMath::Max(Fastest, float(Instance->GetUnrealWorldVelocity().Size()));
+	}
+	RagdollStill = Fastest < 5.f ? RagdollStill + DeltaSeconds : 0.f;
+	const bool bAtRest = RagdollStill > 1.f;
+	if (bAtRest && HostRagdoll.bAtRest && HostRagdoll.Bodies.Num() > 0) return;
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (!bAtRest && Now < NextRagdollSync) return;
+	NextRagdollSync = Now + 0.1;
+	FCENetRagdoll Pose;
+	Pose.bAtRest = bAtRest;
+	for (const FBodyInstance* Instance : Body->Bodies)
+	{
+		if (!Instance || !Instance->IsValidBodyInstance() || Instance->InstanceBoneIndex < 0 || Instance->InstanceBoneIndex > MAX_uint16) continue;
+		const FTransform At = Instance->GetUnrealWorldTransform();
+		FCENetRagdollBody& Part = Pose.Bodies.AddDefaulted_GetRef();
+		Part.Bone = uint16(Instance->InstanceBoneIndex);
+		Part.Location = At.GetLocation();
+		Part.Rotation = At.Rotator();
+	}
+	// (Unchanged: nothing sent.)
+	bool bChanged = Pose.bAtRest != HostRagdoll.bAtRest || Pose.Bodies.Num() != HostRagdoll.Bodies.Num();
+	for (int32 i = 0; !bChanged && i < Pose.Bodies.Num(); ++i)
+	{
+		const FCENetRagdollBody& A = Pose.Bodies[i];
+		const FCENetRagdollBody& B = HostRagdoll.Bodies[i];
+		bChanged = A.Bone != B.Bone || FVector::DistSquared(A.Location, B.Location) > 0.25 || !A.Rotation.Equals(B.Rotation, 0.5f);
+	}
+	if (bChanged) HostRagdoll = MoveTemp(Pose);
+}
+
+void ACECharacter::OnRep_HostRagdoll()
+{
+	++HostRagdollUpdates;
+	HostRagdollChanged = GetWorld()->GetTimeSeconds();
+	if (!bRagdoll && bDead) KeepHostRagdoll();
+}
+
+void ACECharacter::KeepHostRagdoll()
+{
+	const USkeletalMeshComponent* Body = GetMesh();
+	if (HostRagdoll.Bodies.Num() == 0 || !Body->GetSkeletalMeshAsset()) return;
+	RagdollKeep.Reset();
+	for (const FCENetRagdollBody& Part : HostRagdoll.Bodies)
+	{
+		if (Part.Bone < Body->GetNumBones()) RagdollKeep.Add(Body->GetBoneName(Part.Bone), FTransform(Part.Rotation, FVector(Part.Location)));
+	}
+}
+
+float ACECharacter::HostRagdollGap() const
+{
+	if (!bRagdoll || HostRagdoll.Bodies.Num() == 0) return -1.f;
+	const USkeletalMeshComponent* Body = GetMesh();
+	float Gap = 0.f;
+	for (const FCENetRagdollBody& Part : HostRagdoll.Bodies)
+	{
+		if (Part.Bone >= Body->GetNumBones()) continue;
+		const FBodyInstance* Instance = Body->GetBodyInstance(Body->GetBoneName(Part.Bone));
+		if (Instance && Instance->IsValidBodyInstance()) Gap = FMath::Max(Gap, float(FVector::Dist(Instance->GetUnrealWorldTransform().GetLocation(), FVector(Part.Location))));
+	}
+	return Gap;
+}
+
+void ACECharacter::FollowHostRagdoll(float DeltaSeconds)
+{
+	if (!bRagdoll || HostRagdoll.Bodies.Num() == 0 || DeltaSeconds <= 0.f) return;
+	USkeletalMeshComponent* Body = GetMesh();
+	// Each body is pushed towards where the host's is (closing the gap in about this long): the joints keep the
+	// limbs together and the ground stays solid, and the host's next place arrives before it gets there.
+	constexpr float Catch = 0.15f;
+	// The host's pose has stopped changing (at rest, or about to get up): close enough, the bodies are put exactly there.
+	const bool bSettled = HostRagdoll.bAtRest || GetWorld()->GetTimeSeconds() - HostRagdollChanged > 0.3;
+	const bool bSnap = bSettled && HostRagdollGap() < 40.f;
+	// (Gravity pulls each body down over the step after its velocity is set: that much more up keeps it on course.)
+	const FVector Lift(0.0, 0.0, -GetWorld()->GetGravityZ() * DeltaSeconds);
+	bool bAllThere = true;
+	for (const FCENetRagdollBody& Part : HostRagdoll.Bodies)
+	{
+		if (Part.Bone >= Body->GetNumBones()) continue;
+		FBodyInstance* Instance = Body->GetBodyInstance(Body->GetBoneName(Part.Bone));
+		if (!Instance || !Instance->IsValidBodyInstance()) continue;
+		const FTransform Now = Instance->GetUnrealWorldTransform();
+		const FVector Gap = FVector(Part.Location) - Now.GetLocation();
+		FQuat Turn = Part.Rotation.Quaternion() * Now.GetRotation().Inverse();
+		Turn.EnforceShortestArcWith(FQuat::Identity);
+		FVector Axis;
+		float Angle = 0.f;
+		Turn.ToAxisAndAngle(Axis, Angle);
+		if (Gap.SizeSquared() < 1.0 && Angle < FMath::DegreesToRadians(1.f))
+		{
+			if (HostRagdoll.bAtRest && Instance->IsInstanceAwake())
+			{
+				Instance->SetLinearVelocity(FVector::ZeroVector, false);
+				Instance->SetAngularVelocityInRadians(FVector::ZeroVector, false);
+			}
+			continue;
+		}
+		bAllThere = false;
+		if (bSnap || Gap.SizeSquared() > FMath::Square(150.0))
+		{
+			// Far off (it fell another way, or was built somewhere else), or the host's has settled: just put there.
+			Instance->SetBodyTransform(FTransform(Part.Rotation, FVector(Part.Location)), ETeleportType::TeleportPhysics);
+			Instance->SetLinearVelocity(FVector::ZeroVector, false);
+			Instance->SetAngularVelocityInRadians(FVector::ZeroVector, false);
+			continue;
+		}
+		Instance->SetLinearVelocity(Gap / Catch + Lift, false);
+		Instance->SetAngularVelocityInRadians(Axis * (Angle / Catch), false);
+	}
+	if ((bAllThere || bSnap) && HostRagdoll.bAtRest && Body->IsAnyRigidBodyAwake()) Body->PutAllRigidBodiesToSleep();
+}
+
 void ACECharacter::StopRagdoll()
 {
 	if (!bRagdoll) return;

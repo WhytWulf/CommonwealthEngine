@@ -131,7 +131,11 @@ void ACECharacter::ShowDismember(uint8 Entry)
 	const float Scale = FMath::Max(0.1f, bExplode ? Part.ExplodeDebrisScale : Part.SeverDebrisScale);
 	FRecordData R;
 	TArray<TPair<uint8, FString>> Models;
-	if (!DebrisForm.IsNull() && Data->GetDatabase().Read(DebrisForm, R, Error) && CEData::DecodeDebris(R, Models))
+	// Every machine throws the same bits the same way (seeded by who and which part, not each machine's own dice). A
+	// body coming into view already cut (a late joiner) shows the wound without throwing its bits again.
+	FRandomStream Dice(int32(HashCombine(GetTypeHash(GetScriptReference()), uint32(Entry))));
+	const bool bReplayed = !HasAuthority() && GetGameTimeSinceCreation() < 1.f;
+	if (!bReplayed && !DebrisForm.IsNull() && Data->GetDatabase().Read(DebrisForm, R, Error) && CEData::DecodeDebris(R, Models))
 	{
 		TArray<FString> Paths;
 		for (const TPair<uint8, FString>& M : Models) Paths.AddUnique(CEData::MeshDataPath(M.Value));
@@ -139,17 +143,21 @@ void ACECharacter::ShowDismember(uint8 Entry)
 		Cache->LoadMeshes(Paths, Stats);
 		for (const TPair<uint8, FString>& M : Models)
 		{
-			if (FMath::RandRange(1, 100) > FMath::Max<int32>(M.Key, 1)) continue;
+			if (Dice.RandRange(1, 100) > FMath::Max<int32>(M.Key, 1)) continue;
 			UStaticMesh* BitMesh = Cache->FindMesh(CEData::MeshDataPath(M.Value));
 			if (!BitMesh) continue;
 			UStaticMeshComponent* Bit = NewObject<UStaticMeshComponent>(this);
 			Bit->SetStaticMesh(BitMesh);
-			Bit->SetWorldTransform(FTransform(FRotator(FMath::FRandRange(-180.f, 180.f), FMath::FRandRange(-180.f, 180.f), 0.f), At.GetLocation(), FVector(Scale)));
+			const float Pitch = Dice.FRandRange(-180.f, 180.f);
+			const float Yaw = Dice.FRandRange(-180.f, 180.f);
+			Bit->SetWorldTransform(FTransform(FRotator(Pitch, Yaw, 0.f), At.GetLocation(), FVector(Scale)));
 			Bit->SetCollisionProfileName(TEXT("PhysicsActor"));
 			Bit->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 			Bit->RegisterComponent();
 			Bit->SetSimulatePhysics(true);
-			Bit->AddImpulse(FMath::VRand() * FMath::FRandRange(150.f, 400.f) + FVector(0.0, 0.0, 250.0), NAME_None, true);
+			const FVector Way = Dice.VRand();
+			const float Speed = Dice.FRandRange(150.f, 400.f);
+			Bit->AddImpulse(Way * Speed + FVector(0.0, 0.0, 250.0), NAME_None, true);
 			GoreParts.Add(Bit);
 			FTimerHandle Timer;
 			GetWorldTimerManager().SetTimer(Timer, FTimerDelegate::CreateWeakLambda(Bit, [Bit]() { Bit->DestroyComponent(); }), CVarDebrisSeconds.GetValueOnGameThread(), false);

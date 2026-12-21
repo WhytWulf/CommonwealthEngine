@@ -142,6 +142,30 @@ struct FCEBoneAdjustment
 	FVector3f Scale = FVector3f::OneVector;
 };
 
+/** One ragdoll body as the host's lies: its bone (mesh index) and where it is. */
+USTRUCT()
+struct FCENetRagdollBody
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	uint16 Bone = 0;
+	UPROPERTY()
+	FVector_NetQuantize Location = FVector::ZeroVector;
+	UPROPERTY()
+	FRotator Rotation = FRotator::ZeroRotator;
+};
+
+/** A limp body's pose on the host (its ragdoll's bodies, 10 times a second while it moves); bAtRest once it lies still. */
+USTRUCT()
+struct FCENetRagdoll
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	TArray<FCENetRagdollBody> Bodies;
+	UPROPERTY()
+	bool bAtRest = false;
+};
+
 /** A character's part in a NAF scene (CENafScenes.h): a clip played in step with the scene's other actors, in place. */
 USTRUCT()
 struct FCENafPart
@@ -854,6 +878,23 @@ private:
 	/** Hands the body to its ragdoll; false if its skeleton has none. */
 	bool StartRagdoll();
 	void StopRagdoll();
+	/**
+	 * Multiplayer: the host's ragdoll is the one that counts (a body lies where the host's lies, for everyone and for
+	 * searching it). The host sends its bodies' places while they move (SyncRagdollPose); clients steer theirs onto
+	 * them (FollowHostRagdoll), and a body built limp later (a late joiner, a corpse coming into view) starts there.
+	 */
+	UPROPERTY(ReplicatedUsing = OnRep_HostRagdoll)
+	FCENetRagdoll HostRagdoll;
+	UFUNCTION()
+	void OnRep_HostRagdoll();
+	void SyncRagdollPose(float DeltaSeconds);
+	void FollowHostRagdoll(float DeltaSeconds);
+	/** Client: RagdollKeep from the host's pose (a body about to go limp starts where the host's lies). */
+	void KeepHostRagdoll();
+	double NextRagdollSync = 0.0;
+	/** Client: when the host's pose last changed (still for a moment: the bodies are put exactly there). */
+	double HostRagdollChanged = 0.0;
+	float RagdollStill = 0.f;
 	/** Knocked down: limp, how long, how long it's lain still (server decides when it gets up). */
 	bool bKnockedDown = false;
 	float KnockTime = 0.f, KnockStill = 0.f;
@@ -882,6 +923,15 @@ private:
 	void TickPoseWatch(float DeltaSeconds);
 public:
 	void WatchPose(float Seconds) { PoseWatch = Seconds; PoseWatchLast.Reset(); }
+	/** Limp in its ragdoll. */
+	bool IsLimp() const { return bRagdoll; }
+	/** Client: the farthest any of its ragdoll's bodies is from the host's (cm); -1 without the host's pose. */
+	float HostRagdollGap() const;
+	/** The host's pose's first body (its root), where it lies; zero without one. */
+	bool IsHostRagdollAtRest() const { return HostRagdoll.bAtRest && HostRagdoll.Bodies.Num() > 0; }
+	FVector HostRagdollRoot() const { return HostRagdoll.Bodies.Num() ? FVector(HostRagdoll.Bodies[0].Location) : FVector::ZeroVector; }
+	/** Client: host poses received (tests). */
+	int32 HostRagdollUpdates = 0;
 private:
 	/** The owner's view while limp (round the body), and easing back to the eyes after. */
 	FVector RagdollViewAt = FVector::ZeroVector;

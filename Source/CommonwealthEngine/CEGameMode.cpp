@@ -3040,6 +3040,18 @@ void ACEGameMode::TickNetTest()
 				}
 			}
 		}
+		// The host killed now and then (up again 6 s later), the body flung: the friend's copy of it should come to rest
+		// where the host's does.
+		if (bNetTestSawRemoteJoin && NetTestDoorTime == 0 && Host && !Host->IsDead() && FPlatformTime::Seconds() > NetTestKnockAt)
+		{
+			if (NetTestKnockAt > 0)
+			{
+				Host->Kill(nullptr);
+				Host->KnockDown((-Host->GetActorForwardVector() + FVector(0.0, 0.0, 0.5)).GetSafeNormal() * 500.0);
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: host killed and flung"));
+			}
+			NetTestKnockAt = FPlatformTime::Seconds() + 12.0;
+		}
 		if (bNetTestSawRemoteJoin && NetTestDoorTime == 0 && Server->NumJoined() == 1)
 		{
 			Finish(true, TEXT("remote player joined and left"));
