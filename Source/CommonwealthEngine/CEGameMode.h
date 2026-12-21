@@ -235,6 +235,7 @@ private:
 	FFormKey NetTestAnimated, NetTestLoose;
 	/** server_build: the settlement, the recipe, and what was built where (Unreal). */
 	FFormKey NetTestBench, NetTestBuilt;
+	bool NetTestKnockPending = false;
 	FVector NetTestBuildAt = FVector::ZeroVector;
 	/** Scenario sneak: when the host's next step is due, and which. */
 	double NetTestSneakAt = 0;

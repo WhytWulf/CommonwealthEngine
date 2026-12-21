@@ -3049,6 +3049,8 @@ void ACEGameMode::TickNetTest()
 			if (!Imad.IsNull()) Scripts->SetImageSpaceModifier(FName(*(TEXT("script:") + Imad.ToString())), Imad);
 			NetTestImad = Imad;
 			if (UCEFireSystem* Fire = UCEFireSystem::Get(this)) Fire->StartFire(Host->GetActorLocation() + Host->GetActorForwardVector() * 300.0, 150.f, 600.f, 0.f, nullptr);
+			// The host knocked down and kept down till after the friend joins: they should find the host lying there.
+			NetTestKnockPending = true;
 			// Clutter the host's physics knocked over (a sideways shove and up).
 			NetTestClutter = CellActor->GetLooseBodyReference(0);
 			if (UStaticMeshComponent* Body = CellActor->FindLooseBody(NetTestClutter))
@@ -3143,12 +3145,20 @@ void ACEGameMode::TickNetTest()
 				}
 			}
 		}
+		if (NetTestKnockPending && Host && Host->HasBody() && Host->GetGameTimeSinceCreation() > 3.f && Server->NumJoined() < 2)
+		{
+			Host->bTestStayDown = true;
+			Host->KnockDown(FVector(0.0, 0.0, 300.0));
+			NetTestKnockPending = !Host->IsKnockedDown();
+			if (!NetTestKnockPending) UE_LOG(LogCommonwealth, Display, TEXT("Net test: host knocked down and held before the friend joins"));
+		}
 		// The host killed now and then (up again 6 s later), the body flung: the friend's copy of it should come to rest
 		// where the host's does.
 		if (bNetTestSawRemoteJoin && NetTestDoorTime == 0 && Host && !Host->IsDead() && FPlatformTime::Seconds() > NetTestKnockAt)
 		{
 			if (NetTestKnockAt > 0)
 			{
+				Host->bTestStayDown = false;
 				Host->Kill(nullptr);
 				Host->KnockDown((-Host->GetActorForwardVector() + FVector(0.0, 0.0, 0.5)).GetSafeNormal() * 500.0);
 				UE_LOG(LogCommonwealth, Display, TEXT("Net test: host killed and flung"));

@@ -916,6 +916,13 @@ private:
 	float GetUpTime = 0.f, GetUpLength = 0.f;
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastKnockDown(FVector_NetQuantize10 Velocity);
+	/** Down from a knock, as state (the multicast is for those watching): a body coming into view down lies down. */
+	UPROPERTY(ReplicatedUsing = OnRep_KnockedState)
+	bool bKnockedState = false;
+	UFUNCTION()
+	void OnRep_KnockedState();
+	/** Client: came into view down before its body was built: limp once it is. */
+	bool bKnockPending = false;
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastGetUp();
 	/** Every machine: limp, flung. */
@@ -936,6 +943,8 @@ private:
 	void TickPoseWatch(float DeltaSeconds);
 public:
 	void WatchPose(float Seconds) { PoseWatch = Seconds; PoseWatchLast.Reset(); }
+	/** Tests (server): a knocked-down character stays down until this is cleared. */
+	bool bTestStayDown = false;
 	/** Server: a graph variable scripts set (SetAnimationVariable*): into its graph here and on every machine, and kept
 	 *  for a graph built later (a body rebuilt, a late joiner). */
 	void SetScriptGraphVariable(FName Variable, uint8 Type, float Value);

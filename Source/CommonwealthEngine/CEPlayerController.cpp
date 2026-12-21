@@ -2318,6 +2318,12 @@ void ACEPlayerController::TickNetTest()
 				if (const UStaticMeshComponent* Body = Cell->FindLooseBody(L.Reference.ToFormKey()); Body && FMath::IsNearlyEqual(float(Body->GetComponentScale().X), 1.5f, 0.05f)) bLooseScaled = true;
 			}
 		}
+		// The host, knocked down before this player joined: lying limp here as soon as its body is built.
+		if (!bNetTestSawHostDown && Host->GetGameTimeSinceCreation() < 20.f && Host->IsKnockedDown() && Host->IsLimp())
+		{
+			bNetTestSawHostDown = true;
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: the host found lying down (knocked before this player joined), %.1f s after it came into view"), Host->GetGameTimeSinceCreation());
+		}
 		// The host answers this player's rollover (what only it knows: perk choices, an empty container).
 		const bool bRollover = RolloverInfoFor(FFormKey(TEXT("Fallout4.esm"), 0x001977)) != nullptr;
 		// Scripts' SetRace on this player (a ghoul: built here as one) and graph variable on the host.
@@ -2350,13 +2356,13 @@ void ACEPlayerController::TickNetTest()
 		else NetTestRagdollFrom.Reset();
 		const bool bLooks = bObject && FMath::IsNearlyEqual(Host->GetScriptScale(), 1.25f, 0.01f) && FMath::IsNearlyEqual(float(Host->GetActorScale3D().X), 1.25f, 0.01f)
 			&& FMath::IsNearlyEqual(Host->GetScriptAlpha(), 0.5f, 0.01f) && FMath::IsNearlyEqual(Me->GetScriptScale(), 1.f, 0.01f);
-		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1 && bNetTestRagdollFollowed && bRace && bVariable && bAnimatedScaled && bLooseScaled && bRollover)
+		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1 && bNetTestRagdollFollowed && bRace && bVariable && bAnimatedScaled && bLooseScaled && bRollover && bNetTestSawHostDown)
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, a script's activate prompt, the host's rollover answer, host bigger and see-through, an object scaled and another seen gliding, the host's ragdoll followed, this player a ghoul by script, the host's graph variable, an animated model and a loose body scaled"), Effects, Fires));
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, a script's activate prompt, the host's rollover answer, the host found knocked down, host bigger and see-through, an object scaled and another seen gliding, the host's ragdoll followed, this player a ghoul by script, the host's graph variable, an animated model and a loose body scaled"), Effects, Fires));
 		}
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{
-			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, ragdoll %d, race %d, variable %d, animated %d, loose %d, rollover %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bNetTestRagdollFollowed, bRace, bVariable, bAnimatedScaled, bLooseScaled, bRollover, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, ragdoll %d, race %d, variable %d, animated %d, loose %d, rollover %d, down %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bNetTestRagdollFollowed, bRace, bVariable, bAnimatedScaled, bLooseScaled, bRollover, bNetTestSawHostDown, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
 		}
 		return;
 	}

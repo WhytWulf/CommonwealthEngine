@@ -1218,6 +1218,8 @@ private:
 	bool bNetTestSawGlide = false;
 	/** client_sync: the host's ragdoll seen followed here (its root where the knock began, the largest gap seen). */
 	bool bNetTestRagdollFollowed = false;
+	/** client_sync: the host, knocked down before this player joined, found lying down. */
+	bool bNetTestSawHostDown = false;
 	TOptional<FVector> NetTestRagdollFrom;
 	float NetTestRagdollGap = 0.f;
 	/** client_roam: where this player first stood; since when standing far from there, at what height. */

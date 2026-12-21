@@ -1078,6 +1078,7 @@ void ACECharacter::ApplyDeathState()
 	if (bDead)
 	{
 		bKnockedDown = bGettingUp = false; // limp for good
+		if (HasAuthority()) bKnockedState = false;
 		// A corpse: still, nothing walks into it or shoots it, the body plays its death.
 		GetCharacterMovement()->StopMovementImmediately();
 		GetCharacterMovement()->DisableMovement();
@@ -2029,6 +2030,16 @@ void ACECharacter::KnockDown(const FVector& Velocity)
 		return;
 	}
 	MulticastKnockDown(Velocity);
+	// (Runs here at once: down only if it went limp; one without a ragdoll was thrown on its feet.)
+	bKnockedState = bKnockedDown && !bDead;
+}
+
+void ACECharacter::OnRep_KnockedState()
+{
+	// (Those watching were told by the multicast; this is for a body just come into view.)
+	if (!bKnockedState || bDead || bKnockedDown || GetGameTimeSinceCreation() > 2.f) return;
+	if (HasBody() && !bBodyDirty) BeginKnockDown(FVector::ZeroVector);
+	else bKnockPending = true;
 }
 
 void ACECharacter::MulticastKnockDown_Implementation(FVector_NetQuantize10 Velocity)
@@ -2080,6 +2091,7 @@ void ACECharacter::MulticastGetUp_Implementation()
 	if (bKnockedDown && !bDead)
 	{
 		bKnockedDown = false;
+		if (HasAuthority()) bKnockedState = false;
 		if (!GetUpFromRagdoll()) StopRagdoll();
 		GetCharacterMovement()->SetMovementMode(MOVE_Walking);
 	}
@@ -2097,7 +2109,7 @@ void ACECharacter::TickKnockdown(float DeltaSeconds)
 		for (int32 b = 0; b < Body->GetNumBones() && Root.IsNone(); ++b) if (Body->GetBodyInstance(Body->GetBoneName(b))) Root = Body->GetBoneName(b);
 		const double Speed = Root.IsNone() ? 0.0 : Body->GetPhysicsLinearVelocity(Root).Size();
 		KnockStill = Speed < 30.0 ? KnockStill + DeltaSeconds : 0.f;
-		if ((KnockTime > 1.5f && KnockStill > 0.5f) || KnockTime > 8.f) MulticastGetUp();
+		if (((KnockTime > 1.5f && KnockStill > 0.5f) || KnockTime > 8.f) && !bTestStayDown) MulticastGetUp();
 		return;
 	}
 	if (bGettingUp)

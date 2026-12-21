@@ -306,6 +306,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME_CONDITION(ACECharacter, CorpsePose, COND_InitialOnly);
 	DOREPLIFETIME(ACECharacter, HostRagdoll);
 	DOREPLIFETIME(ACECharacter, ScriptGraphVariables);
+	DOREPLIFETIME(ACECharacter, bKnockedState);
 	DOREPLIFETIME(ACECharacter, PlayingShaders);
 	DOREPLIFETIME_CONDITION(ACECharacter, Inventory, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, EquippedWeapon);
@@ -1300,12 +1301,29 @@ void ACECharacter::UpdateBody()
 		if (ShaderOverlay) ShowEffectShader();
 		// Died (or placed dead) before it had a body, or a corpse rebuilt: the ragdoll takes over (where the old one lay)
 		// once the new body has been posed and placed (a couple of frames).
-		if (bDead && !bRagdoll) RagdollStartFrames = 2;
+		if ((bDead || bKnockPending) && !bRagdoll) RagdollStartFrames = 2;
 		// A placed corpse's first body lies as the reference saved it.
 		if (bDead && !bRagdoll && !bCorpsePosed && CorpsePose.Num() > 0 && RagdollKeep.IsEmpty() && GetMesh()->GetSkeletalMeshAsset()) bCorpsePosed = PoseCorpse();
 	}
 	// (Started the frame its mesh is made, before it's ever been posed, the ragdoll falls through the ground.)
-	if (RagdollStartFrames > 0 && --RagdollStartFrames == 0 && bDead && !bRagdoll)
+	const bool bRagdollDue = RagdollStartFrames > 0 && --RagdollStartFrames == 0;
+	if (bRagdollDue && bKnockPending && !bDead && !bRagdoll)
+	{
+		// Came into view knocked down: limp now, where the host's body lies.
+		bKnockPending = false;
+		if (bKnockedState)
+		{
+			KeepHostRagdoll();
+			BeginKnockDown(FVector::ZeroVector);
+			for (FBodyInstance* Instance : GetMesh()->Bodies)
+			{
+				const FTransform* Kept = Instance ? RagdollKeep.Find(GetMesh()->GetBoneName(Instance->InstanceBoneIndex)) : nullptr;
+				if (Kept) Instance->SetBodyTransform(*Kept, ETeleportType::TeleportPhysics);
+			}
+			RagdollKeep.Reset();
+		}
+	}
+	if (bRagdollDue && bDead && !bRagdoll)
 	{
 		if (!HasAuthority() && RagdollKeep.IsEmpty()) KeepHostRagdoll();
 		if (DeathFall >= 0.f) GetMesh()->SetRelativeTransform(MeshStanding);
