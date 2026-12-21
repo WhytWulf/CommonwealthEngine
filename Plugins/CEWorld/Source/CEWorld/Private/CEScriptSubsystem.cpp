@@ -998,17 +998,39 @@ void UCEScriptSubsystem::RegisterGameNatives()
 			L->RemoveAll([&](const TWeakPtr<FScriptInstance>& W) { return W.Pin() == C.Self; });
 		}
 	});
-	// Behaviour graph variables: kept for scripts to read back; nothing drives a graph from them yet.
-	for (const TCHAR* Type : { TEXT("Float"), TEXT("Int"), TEXT("Bool") })
+	// Behaviour graph variables: into the reference's graph (a character's, on every machine; an object's, here), and
+	// kept (saved) for scripts to read back. Reading gives the graph's value as it is now, as the game's does.
+	for (const uint8 TypeIndex : { uint8(0), uint8(1), uint8(2) })
 	{
-		V.RegisterNative(Ref, FName(FString(TEXT("SetAnimationVariable")) + Type), [this, Self](FNativeCall& C)
+		const TCHAR* Type = TypeIndex == 0 ? TEXT("Float") : TypeIndex == 1 ? TEXT("Int") : TEXT("Bool");
+		auto Typed = [TypeIndex](double Value)
 		{
-			if (C.Args.Num() >= 2) AnimationVariables.Add({ Self(C), FName(*C.Args[0].AsString()) }, C.Args[1]);
+			return TypeIndex == 0 ? SV::MakeFloat(float(Value)) : TypeIndex == 1 ? SV::MakeInt(FMath::RoundToInt(Value)) : SV::MakeBool(Value != 0.0);
+		};
+		V.RegisterNative(Ref, FName(FString(TEXT("SetAnimationVariable")) + Type), [this, Self, TypeIndex, Typed](FNativeCall& C)
+		{
+			if (C.Args.Num() < 2) return;
+			const FFormKey Me = Self(C);
+			const FName Name(*C.Args[0].AsString());
+			const float Value = TypeIndex == 0 ? C.Args[1].AsFloat() : TypeIndex == 1 ? float(C.Args[1].AsInt()) : (C.Args[1].AsBool() ? 1.f : 0.f);
+			AnimationVariables.Add({ Me, Name }, Typed(Value)); // (by the setter's type: a load gives it back to the graph as that)
+			if (SetActorGraphVariable && SetActorGraphVariable(Me, Name, TypeIndex, Value)) return;
+			if (FCEBehaviorRuntime* Graph = ObjectGraph(Me))
+			{
+				if (TypeIndex == 0) Graph->SetFloat(Name, Value);
+				else if (TypeIndex == 1) Graph->SetInt(Name, int32(Value));
+				else Graph->SetBool(Name, Value != 0.f);
+			}
 		});
-		V.RegisterNative(Ref, FName(FString(TEXT("GetAnimationVariable")) + Type), [this, Self](FNativeCall& C)
+		V.RegisterNative(Ref, FName(FString(TEXT("GetAnimationVariable")) + Type), [this, Self, Typed](FNativeCall& C)
 		{
-			const SV* Found = C.Args.Num() ? AnimationVariables.Find({ Self(C), FName(*C.Args[0].AsString()) }) : nullptr;
-			C.Result = Found ? *Found : SV();
+			if (C.Args.IsEmpty()) { C.Result = Typed(0.0); return; }
+			const FFormKey Me = Self(C);
+			const FName Name(*C.Args[0].AsString());
+			if (const TOptional<float> Live = GetActorGraphVariable ? GetActorGraphVariable(Me, Name) : TOptional<float>()) { C.Result = Typed(*Live); return; }
+			if (const TSharedPtr<FCEBehaviorRuntime>* Graph = ObjectGraphs.Find(Me); Graph && Graph->IsValid() && (*Graph)->Has(Name)) { C.Result = Typed((*Graph)->Get(Name)); return; }
+			const SV* Found = AnimationVariables.Find({ Me, Name });
+			C.Result = Typed(Found ? (Found->Type == SV::EType::Float ? double(Found->AsFloat()) : Found->Type == SV::EType::Bool ? (Found->AsBool() ? 1.0 : 0.0) : double(Found->AsInt())) : 0.0);
 		});
 	}
 	V.RegisterNative(Ref, TEXT("WaitFor3DLoad"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
@@ -1160,4 +1182,32 @@ void UCEScriptSubsystem::TickPlayerLocation()
 	LastPlayerLocation = Now;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: OnLocationChange %s -> %s"), *Old.ToString(), *Now.ToString());
 	SendRefEvent(PlayerReference(), TEXT("OnLocationChange"), { FormValue(Old, TEXT("Location")), FormValue(Now, TEXT("Location")) });
+}
+
+void UCEScriptSubsystem::GetAnimationVariables(const FFormKey& Reference, TArray<TTuple<FName, uint8, float>>& Out) const
+{
+	using SV = CEScript::FScriptValue;
+	for (const TPair<TPair<FFormKey, FName>, SV>& V : AnimationVariables)
+	{
+		if (V.Key.Key != Reference) continue;
+		const SV& Value = V.Value;
+		if (Value.Type == SV::EType::Float) Out.Emplace(V.Key.Value, uint8(0), Value.AsFloat());
+		else if (Value.Type == SV::EType::Bool) Out.Emplace(V.Key.Value, uint8(2), Value.AsBool() ? 1.f : 0.f);
+		else Out.Emplace(V.Key.Value, uint8(1), float(Value.AsInt()));
+	}
+}
+
+FFormKey UCEScriptSubsystem::GetScriptRace(const FFormKey& Actor) const
+{
+	const TMap<FFormKey, FFormKey>* Set = State.IsValid() ? State->RefForms.Find(TEXT("Race")) : nullptr;
+	const FFormKey* Race = Set ? Set->Find(Actor) : nullptr;
+	return Race ? *Race : FFormKey();
+}
+
+void UCEScriptSubsystem::SetScriptRace(const FFormKey& Actor, const FFormKey& Race)
+{
+	if (!State.IsValid()) return;
+	TMap<FFormKey, FFormKey>& Set = State->RefForms.FindOrAdd(TEXT("Race"));
+	if (Race.IsNull()) Set.Remove(Actor);
+	else Set.Add(Actor, Race);
 }

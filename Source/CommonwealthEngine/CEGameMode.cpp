@@ -563,6 +563,18 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (Query == TEXT("CurrentPackage")) return Body->GetCurrentPackageForm();
 			return FFormKey();
 		};
+		Scripts->SetActorGraphVariable = [Find](const FFormKey& Actor, FName Variable, uint8 Type, float Value)
+		{
+			ACECharacter* Body = Find(Actor);
+			if (!Body) return false;
+			Body->SetScriptGraphVariable(Variable, Type, Value);
+			return true;
+		};
+		Scripts->GetActorGraphVariable = [Find](const FFormKey& Actor, FName Variable)
+		{
+			const ACECharacter* Body = Find(Actor);
+			return Body ? Body->GetGraphVariable(Variable) : TOptional<float>();
+		};
 		Scripts->ActorCommand = [Find](const FFormKey& Actor, FName Command, const FFormKey& Arg)
 		{
 			ACECharacter* Body = Find(Actor);
@@ -3027,6 +3039,14 @@ void ACEGameMode::TickNetTest()
 					Player = Scripts->ActingPlayer();
 				}
 				Scripts->AttachHeldItemMod(Player, FFormKey(TEXT("Fallout4.esm"), 0x004822), FFormKey(TEXT("Fallout4.esm"), 0x0F0002));
+				// Scripts make the friend a ghoul (SetRace), and set a graph variable on the host (SetAnimationVariableFloat).
+				FString Error;
+				UCEWorldSubsystem* Places = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+				if (const TSharedPtr<const FCEGameData> Data = Places ? Places->GetGameData(Error) : nullptr)
+				{
+					Scripts->SetScriptRace(Friend, Data->GetDatabase().FindByEditorId(CEData::MakeTag("RACE"), TEXT("GhoulRace")));
+				}
+				if (Scripts->SetActorGraphVariable) Scripts->SetActorGraphVariable(UCEScriptSubsystem::PlayerReference(), TEXT("NetTestVariable"), 0, 0.42f);
 				Scripts->SetFaceExpression(Player, TArray<uint8>{ 0, 60 });
 				// A magic effect's screen effect on them: their view alone.
 				if (!NetTestImad.IsNull()) Scripts->SetImageSpaceModifier(TEXT("effect_nettest"), NetTestImad, 1.f, 0.f, Player);

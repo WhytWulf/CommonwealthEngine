@@ -984,6 +984,18 @@ public:
 	bool IsGlobalAIOff() const { return bGlobalAIOff; }
 	/** Set by the game module: scripts tell a character ("DrawWeapon", "UnequipAll", "SetOutfit" Arg outfit). */
 	TFunction<void(const FFormKey& Actor, FName Command, const FFormKey& Arg)> ActorCommand;
+	/**
+	 * Set by the game module: SetAnimationVariable<Float|Int|Bool> on a character (Type 0 float, 1 int, 2 bool): into its
+	 * behaviour graph on every machine. False: no such character (an object's graph, kept here, gets it instead).
+	 */
+	TFunction<bool(const FFormKey& Actor, FName Variable, uint8 Type, float Value)> SetActorGraphVariable;
+	/** Set by the game module: a character's behaviour graph variable as it is now; unset if no character or no such variable. */
+	TFunction<TOptional<float>(const FFormKey& Actor, FName Variable)> GetActorGraphVariable;
+	/** The graph variables scripts set on a reference (kept in saves): name, type (0 float, 1 int, 2 bool), value. */
+	void GetAnimationVariables(const FFormKey& Reference, TArray<TTuple<FName, uint8, float>>& Out) const;
+	/** The race scripts gave an actor (Actor.SetRace; kept in saves); none: its own. */
+	FFormKey GetScriptRace(const FFormKey& Actor) const;
+	void SetScriptRace(const FFormKey& Actor, const FFormKey& Race);
 	/** Set by the game module: scripts' weather (Weather null: release the override) and what it is now. */
 	TFunction<void(const FFormKey& Weather, bool bInstant, bool bOverride)> SetWeather;
 	TFunction<FFormKey()> GetWeather;

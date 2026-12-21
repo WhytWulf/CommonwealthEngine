@@ -305,6 +305,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, FurnitureInUse);
 	DOREPLIFETIME_CONDITION(ACECharacter, CorpsePose, COND_InitialOnly);
 	DOREPLIFETIME(ACECharacter, HostRagdoll);
+	DOREPLIFETIME(ACECharacter, ScriptGraphVariables);
 	DOREPLIFETIME(ACECharacter, PlayingShaders);
 	DOREPLIFETIME_CONDITION(ACECharacter, Inventory, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, EquippedWeapon);
@@ -388,6 +389,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 		NextScriptKeywordSync = GetWorld()->GetTimeSeconds() + 0.5;
 		SyncScriptKeywords();
 		SyncScriptLooks();
+		SyncScriptRace();
 	}
 	ApplyAlphaHidden();
 	// A player's own base perks, once the game data can be read.
@@ -2206,6 +2208,47 @@ void ACECharacter::EndFurniture()
 	}
 }
 
+void ACECharacter::SyncScriptRace()
+{
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts || !Appearance.IsSet()) return;
+	const FFormKey Want = Scripts->GetScriptRace(ScriptLookReference());
+	if (Want == AppliedScriptRace) return;
+	if (AppliedScriptRace.IsNull()) OwnRace = Appearance.Race.ToKey();
+	AppliedScriptRace = Want;
+	FCEAppearance Look = Appearance;
+	Look.Race = FCEFormRef(Want.IsNull() ? OwnRace : Want);
+	UE_LOG(LogCEWorld, Log, TEXT("Body %s: race %s (scripts' SetRace)"), *GetScriptReference().ToString(), *Look.Race.ToKey().ToString());
+	SetAppearance(Look);
+}
+
+void ACECharacter::SetScriptGraphVariable(FName Variable, uint8 Type, float Value)
+{
+	if (!HasAuthority() || Variable.IsNone()) return;
+	FCEScriptGraphVariable* Found = ScriptGraphVariables.FindByPredicate([&](const FCEScriptGraphVariable& V) { return V.Name == Variable; });
+	if (!Found)
+	{
+		Found = &ScriptGraphVariables.AddDefaulted_GetRef();
+		Found->Name = Variable;
+	}
+	Found->Type = Type;
+	Found->Value = Value;
+	++ScriptGraphSerial;
+	// (Into the graph now, too: an event sent in the same breath reads it.)
+	if (Behavior.IsValid())
+	{
+		if (Type == 0) Behavior->SetFloat(Variable, Value);
+		else if (Type == 1) Behavior->SetInt(Variable, FMath::RoundToInt(Value));
+		else Behavior->SetBool(Variable, Value != 0.f);
+	}
+}
+
+TOptional<float> ACECharacter::GetGraphVariable(FName Variable) const
+{
+	if (!Behavior.IsValid() || !Behavior->Has(Variable)) return {};
+	return float(Behavior->Get(Variable));
+}
+
 void ACECharacter::PlayAction(const FString& Action)
 {
 	if (!HasAuthority() || !Behavior) return;
@@ -2648,6 +2691,26 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 	{
 		bFurnitureDirty = false;
 		StartFurniture();
+	}
+	// Variables scripts set (before their events: a script sets one, then plays the idle that reads it), again for a
+	// graph built since.
+	if (HasAuthority() && !bScriptGraphSeeded)
+	{
+		bScriptGraphSeeded = true;
+		TArray<TTuple<FName, uint8, float>> Saved;
+		if (const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->GetAnimationVariables(ScriptLookReference(), Saved);
+		for (const TTuple<FName, uint8, float>& V : Saved) SetScriptGraphVariable(V.Get<0>(), V.Get<1>(), V.Get<2>());
+	}
+	if (ScriptGraphApplied != ScriptGraphSerial || ScriptGraphAppliedTo != &B)
+	{
+		ScriptGraphApplied = ScriptGraphSerial;
+		ScriptGraphAppliedTo = &B;
+		for (const FCEScriptGraphVariable& V : ScriptGraphVariables)
+		{
+			if (V.Type == 0) B.SetFloat(V.Name, V.Value);
+			else if (V.Type == 1) B.SetInt(V.Name, FMath::RoundToInt(V.Value));
+			else B.SetBool(V.Name, V.Value != 0.f);
+		}
 	}
 	// Scripts' graph events, once a furniture use begun alongside them has its graph (MQ101 seats the player in the
 	// cryopod and plays its sit-instantly event in the same breath).

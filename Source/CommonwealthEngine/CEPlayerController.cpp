@@ -2222,6 +2222,16 @@ void ACEPlayerController::TickNetTest()
 			}
 		}
 		bObject &= bNetTestSawGlide;
+		// Scripts' SetRace on this player (a ghoul: built here as one) and graph variable on the host.
+		bool bRace = false;
+		if (const UCEWorldSubsystem* Places = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>(); Places && Places->IsGameDataReady())
+		{
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+			bRace = Data && Me->GetAppearance().Race.ToKey() == Data->GetDatabase().FindByEditorId(CEData::MakeTag("RACE"), TEXT("GhoulRace")) && Me->HasBody();
+		}
+		const TOptional<float> HostVariable = Host->GetGraphVariable(TEXT("NetTestVariable"));
+		const bool bVariable = HostVariable && FMath::IsNearlyEqual(*HostVariable, 0.42f, 0.001f);
 		// The host knocked down (every 12 s): its body here lies as the host's does, once it has gone some way.
 		if (Host->IsLimp() && Host->HostRagdollUpdates > 0 && Host->HostRagdollGap() >= 0.f)
 		{
@@ -2242,13 +2252,13 @@ void ACEPlayerController::TickNetTest()
 		else NetTestRagdollFrom.Reset();
 		const bool bLooks = bObject && FMath::IsNearlyEqual(Host->GetScriptScale(), 1.25f, 0.01f) && FMath::IsNearlyEqual(float(Host->GetActorScale3D().X), 1.25f, 0.01f)
 			&& FMath::IsNearlyEqual(Host->GetScriptAlpha(), 0.5f, 0.01f) && FMath::IsNearlyEqual(Me->GetScriptScale(), 1.f, 0.01f);
-		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1 && bNetTestRagdollFollowed)
+		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1 && bNetTestRagdollFollowed && bRace && bVariable)
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, host bigger and see-through, an object scaled and another seen gliding, the host's ragdoll followed"), Effects, Fires));
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, host bigger and see-through, an object scaled and another seen gliding, the host's ragdoll followed, this player a ghoul by script, the host's graph variable"), Effects, Fires));
 		}
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{
-			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, ragdoll %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bNetTestRagdollFollowed, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, ragdoll %d, race %d, variable %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bNetTestRagdollFollowed, bRace, bVariable, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
 		}
 		return;
 	}

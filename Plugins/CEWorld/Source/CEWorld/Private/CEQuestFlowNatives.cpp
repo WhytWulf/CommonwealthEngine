@@ -728,12 +728,8 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 	V.RegisterNative(Ref, TEXT("OpenWorkshopSettlementMenu"), [](FNativeCall& C) { C.Result = SV(); });
 	V.RegisterNative(Ref, TEXT("OpenWorkshopSettlementMenuEx"), [](FNativeCall& C) { C.Result = SV(); });
 	// SetRace(akRace): its race from now on (GetRace), none: back to its base's.
-	V.RegisterNative(Actor, TEXT("SetRace"), [this, Self, Forms](FNativeCall& C)
-	{
-		const FFormKey Race = ArgForm(C, 0);
-		if (Race.IsNull()) Forms(TEXT("Race")).Remove(Self(C));
-		else Forms(TEXT("Race")).Add(Self(C), Race);
-	});
+	// (Its body: the character takes it into its look, SyncScriptRace.)
+	V.RegisterNative(Actor, TEXT("SetRace"), [this, Self](FNativeCall& C) { SetScriptRace(Self(C), ArgForm(C, 0)); });
 	// Deferred kill: hurt to 0 and beyond doesn't kill until it ends (then, if at 0 health, it dies).
 	V.RegisterNative(Actor, TEXT("StartDeferredKill"), [Self, Flags](FNativeCall& C) { Flags(TEXT("DeferredKill")).Add(Self(C)); });
 	V.RegisterNative(Actor, TEXT("EndDeferredKill"), [this, Self, Flags](FNativeCall& C)

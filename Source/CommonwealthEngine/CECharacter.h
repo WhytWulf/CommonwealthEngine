@@ -142,6 +142,19 @@ struct FCEBoneAdjustment
 	FVector3f Scale = FVector3f::OneVector;
 };
 
+/** A behaviour graph variable scripts set on a character (SetAnimationVariable*): Type 0 float, 1 int, 2 bool. */
+USTRUCT()
+struct FCEScriptGraphVariable
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	FName Name;
+	UPROPERTY()
+	uint8 Type = 0;
+	UPROPERTY()
+	float Value = 0.f;
+};
+
 /** One ragdoll body as the host's lies: its bone (mesh index) and where it is. */
 USTRUCT()
 struct FCENetRagdollBody
@@ -923,6 +936,22 @@ private:
 	void TickPoseWatch(float DeltaSeconds);
 public:
 	void WatchPose(float Seconds) { PoseWatch = Seconds; PoseWatchLast.Reset(); }
+	/** Server: a graph variable scripts set (SetAnimationVariable*): into its graph here and on every machine, and kept
+	 *  for a graph built later (a body rebuilt, a late joiner). */
+	void SetScriptGraphVariable(FName Variable, uint8 Type, float Value);
+	/** Its behaviour graph's variable as it is now (unset: no graph, or no such variable). */
+	TOptional<float> GetGraphVariable(FName Variable) const;
+private:
+	UPROPERTY(ReplicatedUsing = OnRep_ScriptGraphVariables)
+	TArray<FCEScriptGraphVariable> ScriptGraphVariables;
+	UFUNCTION()
+	void OnRep_ScriptGraphVariables() { ++ScriptGraphSerial; }
+	/** Bumped when the list changes; applied to the graph (UpdateBehavior) when it or the graph differs. */
+	uint32 ScriptGraphSerial = 1, ScriptGraphApplied = 0;
+	const void* ScriptGraphAppliedTo = nullptr;
+	/** Server: the variables scripts set before (a loaded game's) taken from the scripts once. */
+	bool bScriptGraphSeeded = false;
+public:
 	/** Limp in its ragdoll. */
 	bool IsLimp() const { return bRagdoll; }
 	/** Client: the farthest any of its ragdoll's bodies is from the host's (cm); -1 without the host's pose. */
@@ -1675,6 +1704,9 @@ private:
 	UFUNCTION()
 	void OnRep_ScriptScale();
 	void SyncScriptLooks();
+	/** Server: the race scripts gave it (SetRace) into its look, so every machine builds that body; none: its own again. */
+	void SyncScriptRace();
+	FFormKey AppliedScriptRace, OwnRace;
 	void ApplyAlphaHidden();
 	bool bAlphaHidden = false;
 public:
