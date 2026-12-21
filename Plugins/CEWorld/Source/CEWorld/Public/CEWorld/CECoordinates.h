@@ -22,6 +22,15 @@ namespace CEWorld
 	inline FVector3f ToUnrealDirection(const FVector3f& D) { return FVector3f(D.X, -D.Y, D.Z); }
 
 	/**
+	 * Areas: in multiplayer the host can hold several places at once (friends in different interiors), each laid out
+	 * in its own slot along Unreal X so they never touch. Slot 0 (single player, and the first place loaded) is at the
+	 * origin. 100 km apart: far more than any worldspace or interior reaches either way.
+	 */
+	inline constexpr double AreaSpacing = 1.0e7;
+	inline int32 AreaSlotAt(const FVector& UnrealPosition) { return int32(FMath::RoundToDouble(UnrealPosition.X / AreaSpacing)); }
+	inline FVector AreaOrigin(int32 Slot) { return FVector(Slot * AreaSpacing, 0.0, 0.0); }
+
+	/**
 	 * Index-buffer positions of a game triangle starting at First, in the order
 	 * Unreal needs. The game's front face is counter-clockwise in its
 	 * right-handed space ((v1-v0) x (v2-v0) is the outward normal, checked

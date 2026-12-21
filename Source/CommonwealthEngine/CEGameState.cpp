@@ -848,6 +848,11 @@ void ACEGameState::OnRep_ImageSpaces()
 
 void ACEGameState::Tick(float DeltaSeconds)
 {
+	if (bExteriorWaitsForPawn && !HasAuthority())
+	{
+		const APlayerController* Controller = GetWorld()->GetFirstPlayerController();
+		if (Controller && Controller->GetPawn()) OnRep_Exterior();
+	}
 	Super::Tick(DeltaSeconds);
 	TickSoundWaits();
 	if (HasAuthority()) SyncImageSpaces();
@@ -1307,13 +1312,18 @@ void ACEGameState::OnRep_Exterior()
 	{
 		return;
 	}
-	ACECellActor::ClearStartupLighting(GetWorld());
-	// Around this player's own view (streaming follows it from here).
-	FVector Center = FVector::ZeroVector;
-	if (const APlayerController* Controller = GetWorld()->GetFirstPlayerController(); Controller && Controller->GetPawn())
+	// Around this player's own body (streaming follows it from here). Not before the host has placed it: loading round
+	// the map's origin first, then streaming the real place in afterwards, cost a joining friend minutes.
+	const APlayerController* Controller = GetWorld()->GetFirstPlayerController();
+	if (!Controller || !Controller->GetPawn())
 	{
-		Center = Controller->GetPawn()->GetActorLocation();
+		bExteriorWaitsForPawn = true;
+		return;
 	}
+	bExteriorWaitsForPawn = false;
+	ACECellActor::ClearStartupLighting(GetWorld());
+	const FVector Center = Controller->GetPawn()->GetActorLocation();
+	UE_LOG(LogCommonwealth, Log, TEXT("Host's worldspace loads round %s at %s"), *Controller->GetPawn()->GetName(), *Center.ToCompactString());
 	ACEExteriorActor* NewExterior = GetWorld()->SpawnActor<ACEExteriorActor>();
 	FString Error;
 	if (!NewExterior->LoadWorld(World, Center, Error))

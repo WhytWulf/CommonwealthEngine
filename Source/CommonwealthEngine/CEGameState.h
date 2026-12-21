@@ -656,6 +656,8 @@ private:
 
 	UFUNCTION()
 	void OnRep_Exterior();
+	/** Client: the exterior replicated before this player's body did; loaded once it's here (Tick). */
+	bool bExteriorWaitsForPawn = false;
 
 	UPROPERTY(Transient)
 	TObjectPtr<class ACEExteriorActor> ClientExterior;

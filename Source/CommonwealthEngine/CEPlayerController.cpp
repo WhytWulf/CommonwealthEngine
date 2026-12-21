@@ -2089,7 +2089,7 @@ void ACEPlayerController::TickNetTest()
 
 	auto Finish = [this](const TCHAR* Which, bool bPass, const FString& Detail) { FinishNetTest(Which, bPass, Detail); };
 
-	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
+	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("roam")) ? 660.0 : NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
 	{
 		Finish(TEXT("CLIENT"), false, FString::Printf(TEXT("timed out at step %d"), NetTestStep));
 		return;
@@ -2230,6 +2230,42 @@ void ACEPlayerController::TickNetTest()
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{
 			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
+		}
+		return;
+	}
+	if (NetTest == TEXT("client_roam"))
+	{
+		// The host puts this player three cells away from it: once there, they stand or swim (not falling) for 30 s.
+		const ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+		if (!Me) return;
+		const FVector At = Me->GetActorLocation();
+		// (From where the host put this player on joining, once standing there.)
+		if (!NetTestRoamFrom)
+		{
+			if (Me->GetCharacterMovement() && Me->GetCharacterMovement()->IsMovingOnGround() && GetWorld()->GetTimeSeconds() > 5.0) NetTestRoamFrom = At;
+			return;
+		}
+		const bool bFar = FVector::Dist2D(At, *NetTestRoamFrom) > 12000.0;
+		// (Standing or swimming: three cells east of the test spot is water.)
+		const bool bStanding = Me->GetCharacterMovement() && (Me->GetCharacterMovement()->IsMovingOnGround() || Me->GetCharacterMovement()->IsSwimming());
+		if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
+		{
+			const ACEExteriorActor* Outside = nullptr;
+			for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It) { Outside = *It; break; }
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: at %s, mode %d, %s, %d cells here (%d loading)"), *At.ToCompactString(),
+				Me->GetCharacterMovement() ? int32(Me->GetCharacterMovement()->MovementMode) : -1, bFar ? TEXT("far") : TEXT("near"),
+				Outside ? Outside->NumLoadedCells() : -1, Outside ? Outside->NumLoadingCells() : -1);
+		}
+		if (!bFar || !bStanding || (NetTestRoamSince > 0 && FMath::Abs(At.Z - NetTestRoamZ) > 150.0))
+		{
+			NetTestRoamSince = 0;
+			return;
+		}
+		const double Now = FPlatformTime::Seconds();
+		if (NetTestRoamSince == 0) { NetTestRoamSince = Now; NetTestRoamZ = At.Z; return; }
+		if (Now - NetTestRoamSince > 30.0) // (long enough for the host, slower, to load the ground here and check)
+		{
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("standing at %s, %.0f m from the start, away from the host"), *At.ToCompactString(), FVector::Dist2D(At, *NetTestRoamFrom) / 100.0));
 		}
 		return;
 	}

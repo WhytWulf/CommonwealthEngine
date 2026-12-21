@@ -1414,6 +1414,13 @@ bool ACEGameMode::IsProloguePlaying() const
 
 APawn* ACEGameMode::SpawnDefaultPawnFor_Implementation(AController* NewPlayer, AActor* StartSpot)
 {
+	// Joining while the host is still arriving (outside streaming in): where everyone is about to be put (PlacePlayers
+	// takes them along). Beside the host now would be the spot it waits at, and their client would load round that.
+	if (const FVector* Arriving = StartCenter ? &*StartCenter : PendingArrival ? &PendingArrival->Location : nullptr)
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("Joining player placed where the host is arriving (%s)"), *Arriving->ToCompactString());
+		return SpawnDefaultPawnAtTransform(NewPlayer, FTransform(*Arriving));
+	}
 	// A player already about (the host's first): the newcomer stands beside or behind them, on the floor, clear of things.
 	const ACECharacter* Beside = nullptr;
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It && !Beside; ++It)
@@ -2633,7 +2640,7 @@ void ACEGameMode::TickNetTest()
 		FPlatformMisc::RequestExitWithStatus(false, bPass ? 0 : 1);
 	};
 
-	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
+	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("roam")) ? 660.0 : NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
 	{
 		Finish(false, TEXT("timed out"));
 		return;
@@ -2731,6 +2738,65 @@ void ACEGameMode::TickNetTest()
 		if (bNetTestSawRemoteJoin && NetTestDoorTime == 0 && Server->NumJoined() == 1)
 		{
 			Finish(Breaking && Breaking->GetShownPropStage(Chair) == 2, TEXT("remote player joined and left; chair broken on the host"));
+		}
+	}
+	else if (NetTest == TEXT("server_roam"))
+	{
+		// Outdoors: the friend is put three cells east, beyond what the host loads round itself. The host must load the
+		// ground there for them (they'd fall through otherwise). Pass when they stood there and left.
+		ACECharacter* Friend = nullptr;
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+		{
+			if (It->Get() && !It->Get()->IsLocalController()) Friend = Cast<ACECharacter>(It->Get()->GetPawn());
+		}
+		const double Now = FPlatformTime::Seconds();
+		if (Server->NumJoined() >= 2 && Friend && Exterior)
+		{
+			if (!bNetTestSawRemoteJoin) { bNetTestSawRemoteJoin = true; NetTestRoamAt = Now + 5.0; }
+			// Only once their client is in and moving them (it can take minutes to load outdoors): till then nothing
+			// moves their body here, so they'd hang where put.
+			const FNetworkPredictionData_Server_Character* Moves = Friend->GetCharacterMovement()->HasPredictionData_Server()
+				? Friend->GetCharacterMovement()->GetPredictionData_Server_Character() : nullptr;
+			const bool bMoving = Moves && Moves->ServerTimeStampLastServerMove > 0 && GetWorld()->GetTimeSeconds() - Moves->ServerTimeStampLastServerMove < 1.0;
+			if (NetTestRoamStep == 0 && !bMoving) NetTestRoamAt = Now + 5.0;
+			if (NetTestRoamStep == 2 && !bMoving) NetTestRoamAt = Now + 3.0; // (their client stalled loading: wait)
+			if (NetTestRoamStep == 0 && Now > NetTestRoamAt)
+			{
+				NetTestRoamTarget = Friend->GetActorLocation() + FVector(3 * 4096 * CEWorld::UnitsToCm, 0, 0);
+				Friend->SetNoClip(true);
+				Friend->SetActorLocation(NetTestRoamTarget, false, nullptr, ETeleportType::TeleportPhysics);
+				NetTestRoamStep = 1;
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: friend held three cells east, at %s (%d cells loaded)"), *NetTestRoamTarget.ToCompactString(), Exterior->NumLoadedCells());
+			}
+			else if (NetTestRoamStep == 1 && Exterior->IsLoadedAround(NetTestRoamTarget))
+			{
+				const FVector Ground = GroundBelow(NetTestRoamTarget);
+				Friend->SetNoClip(false);
+				Friend->PlaceFeetAt(Ground + FVector(0, 0, 20));
+				NetTestRoamTarget = Ground;
+				NetTestRoamAt = Now + 3.0;
+				NetTestRoamStep = 2;
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: ground loaded round the friend (%d cells loaded); placed on it"), Exterior->NumLoadedCells());
+			}
+			else if (NetTestRoamStep == 2 && Now > NetTestRoamAt)
+			{
+				const FVector At = Friend->GetActorLocation();
+				// Held up by what the host loaded: on the ground, or swimming in its water (fallen through, they'd be far
+				// below the ground and falling).
+				const UCharacterMovementComponent* Moving = Friend->GetCharacterMovement();
+				bNetTestRoamOk = FVector::Dist2D(At, NetTestRoamTarget) < 2000.0 && At.Z > NetTestRoamTarget.Z - 100.0
+					&& (Moving->IsMovingOnGround() || Moving->IsSwimming());
+				NetTestRoamStep = 3;
+				const UCharacterMovementComponent* Move = Friend->GetCharacterMovement();
+				const UPrimitiveComponent* Floor = Move->CurrentFloor.HitResult.GetComponent();
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: friend %s at %s (%.0f cm from where placed, %.0f cm above the bottom; mode %d, on %s, no-clip %d)"),
+					bNetTestRoamOk ? TEXT("standing") : TEXT("lost"), *At.ToCompactString(), FVector::Dist2D(At, NetTestRoamTarget), At.Z - NetTestRoamTarget.Z,
+					int32(Move->MovementMode), Floor ? *Floor->GetReadableName() : TEXT("nothing"), Friend->IsNoClip());
+			}
+		}
+		if (bNetTestSawRemoteJoin && Server->NumJoined() == 1)
+		{
+			Finish(bNetTestRoamOk, TEXT("friend stood on ground the host loaded round them, then left"));
 		}
 	}
 	else if (NetTest == TEXT("server_weather"))

@@ -411,6 +411,10 @@ In multiplayer, held-back items from Tier 3 mods the server lacks use the same m
 - **Physics.** Loose objects pushed by the host's simulation replicate their resting positions; clients don't simulate them on their own.
 - **Motion as a timed glide.** A script move that takes time (`TranslateTo`, the spline translations) replicates as start, end and start time on the server clock; every machine draws the object at the same point along it, and late joiners see it part way.
 - **Accumulated effects** (snow, sand and wet cover, and the wind the snow lies in) build on the host from the shared weather and replicate as state; clients ease to the host's amounts (late joiners within seconds) and drifts follow from them. The cover is kept while indoors.
+- **Separate areas.** Each player explores on their own; nobody is pulled along by another's load door. The host simulates every area a player is in (story 46), so quests progress and complete in a friend's area with the host elsewhere, and the one quest state stays on the host. A client loads only its own area and receives that area's state when it enters it; leaving an area nobody else is in unloads it on the host (remembered NPCs and world changes are kept as state, as for single-player cell changes).
+  - Outdoors, the host streams the ground round every player in the worldspace (`ce.Exterior.FriendRadius`, round the others), not only round itself.
+  - Interiors and other worldspaces held at once are laid out on the host in slots 100 km apart along Unreal X (`CEWorld::AreaOrigin`); slot 0, at the origin, is the only one single player uses. A client builds its area in the slot the host gave it, so replicated positions need no translation. Game-space positions are always relative to the area's slot.
+  - Only the area the host's own view is in lights, sounds and renders on the host; the others simulate (collision, characters, scripts) unseen.
 - **Tests.** The network test (`Scripts/NetTest.ps1`) covers appearance and world state from the client's side: a host change is seen by a connected client, and by a client that joins afterwards.
 
 ### Hardware target (reference machine)

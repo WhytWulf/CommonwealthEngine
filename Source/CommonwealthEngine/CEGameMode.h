@@ -187,6 +187,11 @@ private:
 	/** server_door: a reference disabled and an object animated before anyone joins (what a late joiner must see). */
 	bool bNetTestWorldSet = false;
 	FFormKey NetTestClutter, NetTestImad;
+	/** server_roam: the friend moved away outdoors (step), where to, when. */
+	int32 NetTestRoamStep = 0;
+	FVector NetTestRoamTarget = FVector::ZeroVector;
+	double NetTestRoamAt = 0;
+	bool bNetTestRoamOk = false;
 
 	UPROPERTY(Transient)
 	TObjectPtr<ACECellActor> CellActor;

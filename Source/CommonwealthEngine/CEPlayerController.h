@@ -1157,6 +1157,10 @@ private:
 	double NetTestStart = 0;
 	bool bNetTestDenied = false;
 	bool bNetTestSawGlide = false;
+	/** client_roam: where this player first stood; since when standing far from there, at what height. */
+	TOptional<FVector> NetTestRoamFrom;
+	double NetTestRoamSince = 0;
+	double NetTestRoamZ = 0;
 	int64 NetTestDeniedCurrent = 0;
 	TArray<FCEMapPin> MapPins;
 

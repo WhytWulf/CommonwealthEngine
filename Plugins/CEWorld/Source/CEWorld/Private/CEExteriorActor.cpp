@@ -50,6 +50,8 @@ static TAutoConsoleVariable<bool> CVarSunMinAngle(TEXT("ce.Sky.SunMinAngle"), tr
 static TAutoConsoleVariable<bool> CVarModifierSunlight(TEXT("ce.Sky.ModifierSunlight"), true, TEXT("Image space modifiers' sunlight scale dims the sun (dawn/dusk shadow fades)."));
 static TAutoConsoleVariable<int32> CVarExteriorRadius(TEXT("ce.Exterior.Radius"), 2,
 	TEXT("Exterior cells loaded each way around the viewer (2 = 5 x 5 cells, about 290 m across)."));
+static TAutoConsoleVariable<int32> CVarExteriorFriendRadius(TEXT("ce.Exterior.FriendRadius"), 2,
+	TEXT("Host: exterior cells loaded each way around every other player out here (at most ce.Exterior.Radius), so friends roaming apart have their part of the world simulated."));
 static TAutoConsoleVariable<float> CVarExteriorFrameBudget(TEXT("ce.Exterior.FrameBudgetMs"), 4.f,
 	TEXT("Game-thread time per frame for turning streamed-in cells into meshes and placing them (milliseconds). Reading and parsing happen on worker threads."));
 static TAutoConsoleVariable<float> CVarDebugAutoFly(TEXT("ce.Debug.AutoFly"), 0.f,
@@ -442,11 +444,22 @@ bool ACEExteriorActor::StartGridCell(const FIntPoint& Grid)
 	return true;
 }
 
-void ACEExteriorActor::ContinueLoads(const FIntPoint& Center, double Deadline)
+namespace
+{
+	/** Squared distance to the nearest of the centres (the viewer's first: ties go to it). */
+	int32 NearestSquared(const FIntPoint& Grid, const FIntPoint& Center, TConstArrayView<FIntPoint> Others)
+	{
+		int32 Best = (Grid - Center).SizeSquared();
+		for (const FIntPoint& Other : Others) Best = FMath::Min(Best, (Grid - Other).SizeSquared() + 1);
+		return Best;
+	}
+}
+
+void ACEExteriorActor::ContinueLoads(const FIntPoint& Center, double Deadline, TConstArrayView<FIntPoint> Others)
 {
 	TArray<FIntPoint> Order;
 	Loading.GetKeys(Order);
-	Order.Sort([&](const FIntPoint& A, const FIntPoint& B) { return (A - Center).SizeSquared() < (B - Center).SizeSquared(); });
+	Order.Sort([&](const FIntPoint& A, const FIntPoint& B) { return NearestSquared(A, Center, Others) < NearestSquared(B, Center, Others); });
 	for (const FIntPoint& Grid : Order)
 	{
 		if (FPlatformTime::Seconds() > Deadline)
@@ -479,11 +492,18 @@ void ACEExteriorActor::ContinueLoads(const FIntPoint& Center, double Deadline)
 	}
 }
 
-void ACEExteriorActor::UpdateCells(const FIntPoint& Center, int32 MaxStarts)
+void ACEExteriorActor::UpdateCells(const FIntPoint& Center, int32 MaxStarts, TConstArrayView<FIntPoint> Others)
 {
 	const int32 Radius = FMath::Clamp(CVarExteriorRadius.GetValueOnGameThread(), 0, 8);
-	// Unload cells more than a cell beyond the radius (the extra cell avoids reloading at a boundary).
-	auto Far = [&](const FIntPoint& Grid) { const FIntPoint D = Grid - Center; return FMath::Max(FMath::Abs(D.X), FMath::Abs(D.Y)) > Radius + 1; };
+	const int32 FriendRadius = FMath::Clamp(CVarExteriorFriendRadius.GetValueOnGameThread(), 0, Radius);
+	auto Reach = [](const FIntPoint& Grid, const FIntPoint& From) { const FIntPoint D = Grid - From; return FMath::Max(FMath::Abs(D.X), FMath::Abs(D.Y)); };
+	// Unload cells more than a cell beyond the radius of everyone (the extra cell avoids reloading at a boundary).
+	auto Far = [&](const FIntPoint& Grid)
+	{
+		if (Reach(Grid, Center) <= Radius + 1) return false;
+		for (const FIntPoint& Other : Others) if (Reach(Grid, Other) <= FriendRadius + 1) return false;
+		return true;
+	};
 	for (TMap<FIntPoint, TObjectPtr<ACECellActor>>* Map : { &Cells, &Loading })
 	{
 		for (auto It = Map->CreateIterator(); It; ++It)
@@ -515,18 +535,23 @@ void ACEExteriorActor::UpdateCells(const FIntPoint& Center, int32 MaxStarts)
 	}
 	// Start missing cells, nearest first.
 	TArray<FIntPoint> Missing;
-	for (int32 Y = -Radius; Y <= Radius; ++Y)
+	auto AddAround = [&](const FIntPoint& From, int32 Each)
 	{
-		for (int32 X = -Radius; X <= Radius; ++X)
+		for (int32 Y = -Each; Y <= Each; ++Y)
 		{
-			const FIntPoint Grid = Center + FIntPoint(X, Y);
-			if (!Cells.Contains(Grid) && !Loading.Contains(Grid) && !Empty.Contains(Grid))
+			for (int32 X = -Each; X <= Each; ++X)
 			{
-				Missing.Add(Grid);
+				const FIntPoint Grid = From + FIntPoint(X, Y);
+				if (!Cells.Contains(Grid) && !Loading.Contains(Grid) && !Empty.Contains(Grid))
+				{
+					Missing.AddUnique(Grid);
+				}
 			}
 		}
-	}
-	Missing.Sort([&](const FIntPoint& A, const FIntPoint& B) { return (A - Center).SizeSquared() < (B - Center).SizeSquared(); });
+	};
+	AddAround(Center, Radius);
+	for (const FIntPoint& Other : Others) AddAround(Other, FriendRadius);
+	Missing.Sort([&](const FIntPoint& A, const FIntPoint& B) { return NearestSquared(A, Center, Others) < NearestSquared(B, Center, Others); });
 	int32 Started = 0;
 	for (const FIntPoint& Grid : Missing)
 	{
@@ -593,9 +618,23 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 	// Behind the loading screen (Focus set) streaming gets most of the frame: the spinner only needs ~20 fps.
 	const int32 MaxLoading = Focus ? 16 : CVarExteriorMaxLoading.GetValueOnGameThread();
 	const double Budget = Focus ? 0.05 : CVarExteriorFrameBudget.GetValueOnGameThread() / 1000.0;
-	UpdateCells(Center, FMath::Max(0, MaxLoading - Loading.Num()));
+	// The host also simulates the ground round every other player out here (friends roaming on their own).
+	TArray<FIntPoint> Others;
+	if (HasAuthority() && GetNetMode() != NM_Standalone)
+	{
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+		{
+			const APlayerController* Other = It->Get();
+			if (Other && Other != Controller && Other->GetPawn() && IsInThisArea(Other->GetPawn()))
+			{
+				const FIntPoint Grid = GridAt(Other->GetPawn()->GetActorLocation());
+				if (Grid != Center) Others.AddUnique(Grid);
+			}
+		}
+	}
+	UpdateCells(Center, FMath::Max(0, MaxLoading - Loading.Num()), Others);
 	const double T1 = FPlatformTime::Seconds();
-	ContinueLoads(Center, T1 + Budget);
+	ContinueLoads(Center, T1 + Budget, Others);
 	LastUnloadMs = (T1 - T0) * 1000.0;
 	LastLoadMs = (FPlatformTime::Seconds() - T1) * 1000.0;
 	if (CVarLod.GetValueOnGameThread())
@@ -612,6 +651,11 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 		// the same drifts to walk on (each machine builds its own).
 		Drifts->Update(Cells, Center, DriftAmount, bDriftSand, WindNow);
 	}
+}
+
+bool ACEExteriorActor::IsInThisArea(const AActor* Actor) const
+{
+	return Actor && CEWorld::AreaSlotAt(Actor->GetActorLocation()) == CEWorld::AreaSlotAt(GetActorLocation());
 }
 
 FString ACEExteriorActor::DescribeDrifts() const

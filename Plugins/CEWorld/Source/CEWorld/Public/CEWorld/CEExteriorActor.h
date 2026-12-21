@@ -120,12 +120,15 @@ public:
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
-	/** Unloads far cells and starts loading missing ones nearest Center (at most MaxStarts more in flight). */
-	void UpdateCells(const FIntPoint& Center, int32 MaxStarts);
+	/** Unloads far cells and starts loading missing ones nearest Center (at most MaxStarts more in flight); the host
+	 *  also keeps cells round Others (other players' squares, ce.Exterior.FriendRadius). */
+	void UpdateCells(const FIntPoint& Center, int32 MaxStarts, TConstArrayView<FIntPoint> Others = {});
 	/** Starts a grid square's background load; false if the worldspace has no cell there. */
 	bool StartGridCell(const FIntPoint& Grid);
-	/** Works on loading cells, nearest Center first, until Deadline. */
-	void ContinueLoads(const FIntPoint& Center, double Deadline);
+	/** Works on loading cells, nearest Center (or one of Others) first, until Deadline. */
+	void ContinueLoads(const FIntPoint& Center, double Deadline, TConstArrayView<FIntPoint> Others = {});
+	/** Whether an actor stands in this exterior (not in an interior elsewhere). */
+	bool IsInThisArea(const AActor* Actor) const;
 
 	/** Distant LOD: picks the chunks wanted around Center and starts loading missing ones. */
 	void UpdateLod(const FIntPoint& Center);
