@@ -466,6 +466,11 @@ struct FCEBrokenProp
 	/** The cuts' seed: every machine breaks it the same way. */
 	UPROPERTY()
 	int32 Seed = 0;
+	/** Where the host's falling pieces of this stage came to rest (empty while they fall): everyone's lie there. */
+	UPROPERTY()
+	TArray<FVector_NetQuantize> RestAt;
+	UPROPERTY()
+	TArray<FRotator> RestTurn;
 };
 
 UCLASS()

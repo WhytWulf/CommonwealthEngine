@@ -191,7 +191,11 @@ void UCEDestructionSystem::ApplyProps(const TArray<FCEBrokenProp>& Props)
 		const FFormKey Reference = P.Reference.ToFormKey();
 		Listed.Add(Reference);
 		FPropLook& Look = PropLooks.FindOrAdd(Reference);
-		if (Look.bShown && Look.Stage == P.Stage) continue;
+		if (Look.bShown && Look.Stage == P.Stage)
+		{
+			if (!Look.bRested && P.RestAt.Num() > 0) ApplyPropRest(P, Look);
+			continue;
+		}
 		Look.bShown = ShowProp(P, Look);
 	}
 	// Whole again.
@@ -225,6 +229,9 @@ bool UCEDestructionSystem::ShowProp(const FCEBrokenProp& Prop, FPropLook& Look)
 	for (const TWeakObjectPtr<UProceduralMeshComponent>& P : Look.Pieces) if (P.IsValid() && P != Fallen) P->DestroyComponent();
 	Look.Pieces.Reset();
 	if (Fallen.IsValid()) Look.Pieces.Add(Fallen);
+	Look.Falling.Reset();
+	Look.bRested = false;
+	Look.ShownAt = GetWorld()->GetTimeSeconds();
 	Look.Stage = Prop.Stage;
 	Look.Cell = Cell;
 	Cell->SetReferenceModel(Reference, FString()); // the instance hidden: the pieces stand for it
@@ -252,6 +259,7 @@ bool UCEDestructionSystem::ShowProp(const FCEBrokenProp& Prop, FPropLook& Look)
 		{
 			LetFall(*Chip, Dir * 250.f + FVector(0, 0, 120));
 			Look.Pieces.Add(Chip);
+			Look.Falling.Add(Chip);
 		}
 		else if (Chip) Chip->DestroyComponent();
 	}
@@ -283,26 +291,82 @@ bool UCEDestructionSystem::ShowProp(const FCEBrokenProp& Prop, FPropLook& Look)
 			const FVector Away = (P->Bounds.Origin - FVector(Prop.Impact)).GetSafeNormal();
 			LetFall(*P, Dir * 220.f + Away * 160.f + FVector(0, 0, 150) + Random.GetUnitVector() * 60.f);
 			Look.Pieces.Add(P);
+			Look.Falling.Add(P);
 		}
 	}
 	Look.SettleAt = GetWorld()->GetTimeSeconds() + CVarPropSettle.GetValueOnGameThread();
+	// Already at rest on the host (a late joiner, its cell loaded again): lying there at once.
+	if (Prop.RestAt.Num() > 0) ApplyPropRest(Prop, Look);
+	return true;
+}
+
+bool UCEDestructionSystem::ApplyPropRest(const FCEBrokenProp& Prop, FPropLook& Look)
+{
+	if (Look.Falling.Num() != Prop.RestAt.Num() || Prop.RestTurn.Num() != Prop.RestAt.Num())
+	{
+		UE_LOG(LogCommonwealth, Log, TEXT("Destructo: %s: %d pieces here, the host's %d; left as they fell"), *Prop.Reference.ToFormKey().ToString(), Look.Falling.Num(), Prop.RestAt.Num());
+		Look.bRested = true; // (don't try again)
+		return false;
+	}
+	for (int32 i = 0; i < Look.Falling.Num(); ++i)
+	{
+		UProceduralMeshComponent* P = Look.Falling[i].Get();
+		if (!P) continue;
+		if (P->IsSimulatingPhysics()) P->SetSimulatePhysics(false);
+		P->SetWorldTransform(FTransform(Prop.RestTurn[i], FVector(Prop.RestAt[i]), P->GetComponentScale()), false, nullptr, ETeleportType::TeleportPhysics);
+	}
+	Look.bRested = true;
+	Look.SettleAt = 0.0;
+	return true;
+}
+
+bool UCEDestructionSystem::ArePropPiecesAtHostRest(const FFormKey& Reference, float Tolerance) const
+{
+	const FPropLook* Look = PropLooks.Find(Reference);
+	const FCEBrokenProp* Prop = PropList.FindByPredicate([&](const FCEBrokenProp& P) { return P.Reference.ToFormKey() == Reference; });
+	if (!Look || !Prop || Prop->RestAt.IsEmpty() || Look->Falling.Num() != Prop->RestAt.Num()) return false;
+	for (int32 i = 0; i < Look->Falling.Num(); ++i)
+	{
+		const UProceduralMeshComponent* P = Look->Falling[i].Get();
+		if (!P || P->IsSimulatingPhysics() || FVector::Dist(P->GetComponentLocation(), FVector(Prop->RestAt[i])) > Tolerance) return false;
+	}
 	return true;
 }
 
 void UCEDestructionSystem::TickProps(double Now)
 {
 	for (auto It = PropsByCell.CreateIterator(); It; ++It) if (!It.Key().IsValid()) It.RemoveCurrent();
-	// Pieces that have fallen lie still for good.
+	// Pieces that have fallen lie still for good: on the host once they've all stopped (or in time), and where they
+	// lie goes to everyone; on clients in time, unless the host's places come first.
+	const bool bHost = GetWorld()->GetNetMode() != NM_Client;
+	TArray<FCEBrokenProp> Rested;
 	for (TPair<FFormKey, FPropLook>& L : PropLooks)
 	{
-		if (L.Value.SettleAt > 0.0 && Now >= L.Value.SettleAt)
+		if (L.Value.SettleAt <= 0.0) continue;
+		bool bStill = bHost && Now - L.Value.ShownAt > 1.0;
+		for (const TWeakObjectPtr<UProceduralMeshComponent>& P : L.Value.Falling) if (P.IsValid() && P->IsSimulatingPhysics() && P->IsAnyRigidBodyAwake()) bStill = false;
+		if (Now < L.Value.SettleAt && !bStill) continue;
+		L.Value.SettleAt = 0.0;
+		for (const TWeakObjectPtr<UProceduralMeshComponent>& P : L.Value.Pieces)
 		{
-			L.Value.SettleAt = 0.0;
-			for (const TWeakObjectPtr<UProceduralMeshComponent>& P : L.Value.Pieces)
-			{
-				if (P.IsValid() && P->IsSimulatingPhysics()) P->SetSimulatePhysics(false);
-			}
+			if (P.IsValid() && P->IsSimulatingPhysics()) P->SetSimulatePhysics(false);
 		}
+		if (!bHost) continue;
+		const FCEBrokenProp* Listed = PropList.FindByPredicate([&](const FCEBrokenProp& P) { return P.Reference.ToFormKey() == L.Key; });
+		if (!Listed || Listed->Stage != L.Value.Stage) continue;
+		FCEBrokenProp& R = Rested.Add_GetRef(*Listed);
+		R.RestAt.Reset();
+		R.RestTurn.Reset();
+		for (const TWeakObjectPtr<UProceduralMeshComponent>& P : L.Value.Falling)
+		{
+			R.RestAt.Add(P.IsValid() ? P->GetComponentLocation() : FVector::ZeroVector);
+			R.RestTurn.Add(P.IsValid() ? P->GetComponentRotation() : FRotator::ZeroRotator);
+		}
+		L.Value.bRested = true;
+	}
+	if (ACEGameState* State = Rested.Num() ? GetWorld()->GetGameState<ACEGameState>() : nullptr)
+	{
+		for (const FCEBrokenProp& R : Rested) State->SetBrokenProp(R);
 	}
 	if (Now < NextPropCheck) return;
 	NextPropCheck = Now + 1.0;

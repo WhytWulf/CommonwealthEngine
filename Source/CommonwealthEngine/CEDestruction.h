@@ -122,7 +122,18 @@ private:
 		TArray<TWeakObjectPtr<UProceduralMeshComponent>> Pieces;
 		/** When the falling pieces stop being simulated (they stay where they lie). */
 		double SettleAt = 0.0;
+		/** This stage's falling pieces (in the order every machine makes them), and whether they lie where the host's do. */
+		TArray<TWeakObjectPtr<UProceduralMeshComponent>> Falling;
+		bool bRested = false;
+		/** When it was shown (the host settles its pieces early once they're all still). */
+		double ShownAt = 0.0;
 	};
+	/** Puts this stage's falling pieces where the host's came to rest; false if they don't match. */
+	bool ApplyPropRest(const FCEBrokenProp& Prop, FPropLook& Look);
+public:
+	/** Tests: whether a broken prop's falling pieces here lie where the host's came to rest (within Tolerance cm). */
+	bool ArePropPiecesAtHostRest(const FFormKey& Reference, float Tolerance = 1.f) const;
+private:
 	TMap<FFormKey, FPropLook> PropLooks;
 	TMap<FFormKey, int32> PropIndex;
 	TArray<FCEBrokenProp> PropList;

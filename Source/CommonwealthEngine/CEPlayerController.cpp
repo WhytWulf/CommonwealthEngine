@@ -2376,9 +2376,10 @@ void ACEPlayerController::TickNetTest()
 		const ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
 		const UCEDestructionSystem* Breaking = UCEDestructionSystem::Get(this);
 		const bool bListed = State && State->GetBrokenProps().ContainsByPredicate([&](const FCEBrokenProp& P) { return P.Reference.ToFormKey() == Chair && P.Stage == 2; });
-		if (bListed && Breaking && Breaking->GetShownPropStage(Chair) == 2)
+		// (And once the host's pieces have stopped, they lie here where they lie there.)
+		if (bListed && Breaking && Breaking->GetShownPropStage(Chair) == 2 && Breaking->ArePropPiecesAtHostRest(Chair))
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("chair %s broken by the host, drawn in pieces here"), *Chair.ToString()));
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("chair %s broken by the host, drawn in pieces here, lying where the host's came to rest"), *Chair.ToString()));
 		}
 		return;
 	}
