@@ -36,11 +36,11 @@ void FCENavGraph::Reset()
 	Grid.Reset();
 }
 
-void FCENavGraph::Add(const FNavmesh& Navmesh)
+void FCENavGraph::Add(const FNavmesh& Navmesh, const FVector& Origin)
 {
 	if (MeshByForm.Contains(Navmesh.Form)) return;
 	MeshByForm.Add(Navmesh.Form, Meshes.Num());
-	Meshes.Add({ Navmesh, 0 });
+	Meshes.Add({ Navmesh, 0, Origin });
 }
 
 void FCENavGraph::Build()
@@ -56,7 +56,7 @@ void FCENavGraph::Build()
 			Out.bDeleted = T.IsDeleted();
 			for (int32 i = 0; i < 3; ++i)
 			{
-				Out.V[i] = M.Data.Vertices.IsValidIndex(T.Vertex[i]) ? CEWorld::ToUnrealPosition(M.Data.Vertices[T.Vertex[i]]) : FVector::ZeroVector;
+				Out.V[i] = M.Data.Vertices.IsValidIndex(T.Vertex[i]) ? CEWorld::ToUnrealPosition(M.Data.Vertices[T.Vertex[i]]) + M.Origin : M.Origin;
 			}
 			Out.Centre = (Out.V[0] + Out.V[1] + Out.V[2]) / 3.0;
 		}

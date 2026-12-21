@@ -64,12 +64,20 @@ namespace CEWorkshop
 		FFormKey Workbench;
 		FFormKey Cell;
 		FString Name;
-		/** Where the workbench is (cm). */
+		/** The worldspace (null indoors). */
+		FFormKey World;
+		/** Where the workbench is (cm), and the build area: measured in the place itself (as if in area slot 0). */
 		FVector Location = FVector::ZeroVector;
 		TArray<FBuildBox> Area;
 		bool bInterior = false;
-		/** Inside the build area (a workshop without primitives: within Radius of the workbench). */
-		bool Contains(const FVector& Point) const;
+		/** Where the place is laid out now (its area slot, CEWorld::AreaOrigin): kept current by the workshop subsystem. */
+		FVector Origin = FVector::ZeroVector;
+		/** Whether a point in Unreal space is inside the build area (a workshop without primitives: within Radius of
+		 *  the workbench). */
+		bool Contains(const FVector& Point) const { return ContainsLocal(Point - Origin); }
+		/** The same for a point measured in the place itself (CEWorld::ToUnrealPosition of a placement). */
+		bool ContainsLocal(const FVector& Point) const;
+		FVector WorldLocation() const { return Location + Origin; }
 		static constexpr double FallbackRadius = 6000.0;
 	};
 

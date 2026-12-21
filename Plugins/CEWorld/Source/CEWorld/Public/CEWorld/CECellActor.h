@@ -498,7 +498,7 @@ private:
 	bool LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Exterior, FString& OutError);
 	/** Everything about a cell that needs no Unreal objects: safe on any thread. */
 	static TSharedRef<FCECellPrep> PrepareCell(const TSharedRef<const FCEGameData>& Data, const UCEAssetCache& Cache, const FFormKey& Cell,
-		const FExteriorOptions* Exterior);
+		const FExteriorOptions* Exterior, int32 AreaSlot = 0);
 	/** Places a prepared cell whose assets are committed (game thread). */
 	bool FinishCell(FCECellPrep& Prep, FString& OutError);
 	/** Tells the script system the cell is ready (always true, for chaining after FinishCell). */

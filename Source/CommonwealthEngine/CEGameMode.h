@@ -166,6 +166,9 @@ private:
 public:
 	/** `cocfriend <cell>` (tests, host console): sends the first friend alone to an interior's entry. */
 	FString SendFriendToCell(const FString& CellName);
+	/** `cochost <cell>` (tests): the host goes alone to an interior's entry, as through their own load door. */
+	FString SendHostToCell(const FString& CellName);
+	FString NetTestOutsideCell() const;
 	const TArray<FHostArea>& GetOtherAreas() const { return OtherAreas; }
 	int32 GetHostSlot() const { return HostSlot; }
 private:

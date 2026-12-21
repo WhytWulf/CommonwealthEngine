@@ -14,9 +14,10 @@ class CEWORLD_API FCENavGraph
 {
 public:
 	/** Adds a navmesh (call Build after adding them all; a form added again replaces nothing). */
-	void Add(const FNavmesh& Navmesh);
+	/** Origin: where the navmesh's place is laid out (its area slot, CEWorld::AreaOrigin). */
+	void Add(const FNavmesh& Navmesh, const FVector& Origin = FVector::ZeroVector);
 	/** Adds every navmesh of another graph (to join loaded cells' navmeshes into one; call Build after). */
-	void AddAll(const FCENavGraph& Other) { for (const FMesh& M : Other.Meshes) Add(M.Data); }
+	void AddAll(const FCENavGraph& Other) { for (const FMesh& M : Other.Meshes) Add(M.Data, M.Origin); }
 	/** Links the triangles (within and across the added navmeshes) and builds the lookup. */
 	void Build();
 	void Reset();
@@ -53,6 +54,7 @@ private:
 	{
 		FNavmesh Data;
 		int32 First = 0;
+		FVector Origin = FVector::ZeroVector;
 	};
 	TArray<FMesh> Meshes;
 	TMap<FFormKey, int32> MeshByForm;

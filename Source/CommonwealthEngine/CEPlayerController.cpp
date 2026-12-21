@@ -2090,7 +2090,7 @@ void ACEPlayerController::TickNetTest()
 
 	auto Finish = [this](const TCHAR* Which, bool bPass, const FString& Detail) { FinishNetTest(Which, bPass, Detail); };
 
-	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("roam")) ? 660.0 : NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
+	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("roam")) || NetTest.EndsWith(TEXT("areas")) ? 660.0 : NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
 	{
 		Finish(TEXT("CLIENT"), false, FString::Printf(TEXT("timed out at step %d"), NetTestStep));
 		return;
@@ -2241,6 +2241,20 @@ void ACEPlayerController::TickNetTest()
 		const ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
 		const ACECellActor* Cell = State ? State->GetClientCell() : nullptr;
 		const ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+		// Then (the host joins, then sends them outside): standing on the Commonwealth, built here in its slot.
+		if (NetTestRoamStep == 1)
+		{
+			const ACEExteriorActor* Outside = State ? State->GetClientExterior() : nullptr;
+			const bool bOut = Outside && Me && Outside->GetAreaSlot() == CEWorld::AreaSlotAt(Me->GetActorLocation()) && Outside->IsLoadedAround(Me->GetActorLocation());
+			const bool bOnGround = Me && Me->GetCharacterMovement() && (Me->GetCharacterMovement()->IsMovingOnGround() || Me->GetCharacterMovement()->IsSwimming());
+			if (!bOut || !bOnGround) { NetTestRoamSince = 0; return; }
+			if (NetTestRoamSince == 0) { NetTestRoamSince = FPlatformTime::Seconds(); return; }
+			if (FPlatformTime::Seconds() - NetTestRoamSince > 30.0) // (long enough for the host to look)
+			{
+				Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("stood in the speakeasy, then outside in slot %d"), Outside->GetAreaSlot()));
+			}
+			return;
+		}
 		FString Error;
 		const UCEWorldSubsystem* Places = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
 		const TSharedPtr<const FCEGameData> Data = Places && Places->IsGameDataReady() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error) : nullptr;
@@ -2253,7 +2267,9 @@ void ACEPlayerController::TickNetTest()
 		if (NetTestRoamSince == 0) { NetTestRoamSince = Now; return; }
 		if (Now - NetTestRoamSince > 10.0)
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("standing in %s, built here in slot %d"), *Speakeasy.ToString(), Cell->GetAreaSlot()));
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: standing in %s, built here in slot %d"), *Speakeasy.ToString(), Cell->GetAreaSlot());
+			NetTestRoamStep = 1;
+			NetTestRoamSince = 0;
 		}
 		return;
 	}
@@ -4178,6 +4194,12 @@ void ACEPlayerController::cocfriend(const FString& Cell)
 {
 	ACEGameMode* Mode = GetWorld()->GetAuthGameMode<ACEGameMode>();
 	ClientMessage(Mode ? Mode->SendFriendToCell(Cell) : FString(TEXT("Only the host sends friends")));
+}
+
+void ACEPlayerController::cochost(const FString& Cell)
+{
+	ACEGameMode* Mode = GetWorld()->GetAuthGameMode<ACEGameMode>();
+	ClientMessage(Mode ? Mode->SendHostToCell(Cell) : FString(TEXT("Only the host")));
 }
 
 void ACEPlayerController::areas()

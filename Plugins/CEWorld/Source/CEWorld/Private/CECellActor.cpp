@@ -504,7 +504,7 @@ static bool IsSanctuaryCell(const FFormDatabase& Db, const FFormKey& Cell)
 }
 
 TSharedRef<FCECellPrep> ACECellActor::PrepareCell(const TSharedRef<const FCEGameData>& Data, const UCEAssetCache& Cache, const FFormKey& Cell,
-	const FExteriorOptions* Exterior)
+	const FExteriorOptions* Exterior, int32 AreaSlot)
 {
 	TSharedRef<FCECellPrep> Prep = MakeShared<FCECellPrep>();
 	Prep->Cell = Cell;
@@ -524,6 +524,7 @@ TSharedRef<FCECellPrep> ACECellActor::PrepareCell(const TSharedRef<const FCEGame
 
 	// Where actors walk: the cell's own navmeshes, as the data (and mods) left them.
 	Prep->Navigation = MakeShared<FCENavGraph>();
+	const FVector NavOrigin = CEWorld::AreaOrigin(Exterior ? Exterior->AreaSlot : AreaSlot); // (laid out in the cell's area slot)
 	for (const FFormKey& Navmesh : Data->GetDatabase().GetCellNavmeshes(Cell))
 	{
 		FRecordData Record;
@@ -531,7 +532,7 @@ TSharedRef<FCECellPrep> ACECellActor::PrepareCell(const TSharedRef<const FCEGame
 		FNavmesh Mesh;
 		if (Data->GetDatabase().Read(Navmesh, Record, NavError) && !(Record.Flags & 0x800) && CEData::DecodeNavmesh(Record, Mesh, &NavError))
 		{
-			Prep->Navigation->Add(Mesh);
+			Prep->Navigation->Add(Mesh, NavOrigin);
 		}
 		else if (!(Record.Flags & 0x800)) ++Prep->NavmeshesFailed;
 	}
@@ -681,7 +682,7 @@ bool ACECellActor::LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Ex
 	}
 	if (Exterior) SetAreaSlot(Exterior->AreaSlot);
 	Subsystem->SetCellSlot(Cell, AreaSlot);
-	const TSharedRef<FCECellPrep> Prep = PrepareCell(Data.ToSharedRef(), *Subsystem->GetAssetCache(), Cell, Exterior);
+	const TSharedRef<FCECellPrep> Prep = PrepareCell(Data.ToSharedRef(), *Subsystem->GetAssetCache(), Cell, Exterior, AreaSlot);
 	if (!Prep->bOk)
 	{
 		OutError = Prep->Error;

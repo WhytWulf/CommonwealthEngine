@@ -206,7 +206,46 @@ void UCEWorkshopSubsystem::FindBenches()
 	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %d settlements in the load order"), Benches.Num());
 }
 
+FVector UCEWorkshopSubsystem::OriginOf(const FFormKey& Workbench)
+{
+	const CEWorkshop::FWorkshop* W = Workbench.IsNull() ? nullptr : GetWorkshop(Workbench);
+	return W ? W->Origin : FVector::ZeroVector;
+}
+
+FVector UCEWorkshopSubsystem::OriginOf(const FCEWorkshopItem& Item)
+{
+	if (!Item.Workbench.IsNull() || Item.Space.IsNull()) return OriginOf(Item.Workbench);
+	const UGameInstance* Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+	const UCEWorldSubsystem* Places = Game ? Game->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	return Places ? Places->GetCellOrigin(Item.Space) : FVector::ZeroVector;
+}
+
+FTransform UCEWorkshopSubsystem::ItemTransform(const FCEWorkshopItem& Item)
+{
+	FTransform At = CEWorld::ToUnrealTransform(Item.Placement);
+	At.AddToTranslation(OriginOf(Item));
+	return At;
+}
+
+FVector UCEWorkshopSubsystem::ItemPosition(const FCEWorkshopItem& Item)
+{
+	return CEWorld::ToUnrealPosition(Item.Placement.Position) + OriginOf(Item);
+}
+
 CEWorkshop::FWorkshop* UCEWorkshopSubsystem::ReadBench(FBench& Bench)
+{
+	CEWorkshop::FWorkshop* W = ReadBenchOnce(Bench);
+	if (W)
+	{
+		// (The slot the place has now: the host may hold it in another for friends.)
+		const UGameInstance* Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+		const UCEWorldSubsystem* Places = Game ? Game->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		W->Origin = Places ? Places->GetCellOrigin(W->bInterior ? W->Cell : W->World) : FVector::ZeroVector;
+	}
+	return W;
+}
+
+CEWorkshop::FWorkshop* UCEWorkshopSubsystem::ReadBenchOnce(FBench& Bench)
 {
 	if (!Bench.bRead)
 	{
@@ -225,7 +264,7 @@ const CEWorkshop::FWorkshop* UCEWorkshopSubsystem::FindWorkshopAt(const FVector&
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) LoadedCells.Add(It->GetCell());
 	for (FBench& Bench : Benches)
 	{
-		if (FVector::Dist2D(Bench.Location, Point) > 30000.0) continue;
+		if (FVector::Dist2D(Bench.Location, Point - CEWorld::AreaOrigin(CEWorld::AreaSlotAt(Point))) > 30000.0) continue;
 		CEWorkshop::FWorkshop* W = ReadBench(Bench);
 		// Interiors share coordinates: only the one whose cell is loaded.
 		if (!W || (W->bInterior && !LoadedCells.Contains(W->Cell))) continue;
@@ -386,7 +425,7 @@ void UCEWorkshopSubsystem::Draw(const FCEWorkshopItem& Item)
 	UWorld* World = GetWorld();
 	if (!World) return;
 	if (!EnsureHolder()) return;
-	const FTransform At = CEWorld::ToUnrealTransform(Item.Placement);
+	const FTransform At = ItemTransform(Item);
 	TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>>& Mine = Drawn.FindOrAdd(Item.Reference);
 	for (const FPart& Part : PartsOf(Item.Base))
 	{
@@ -722,7 +761,7 @@ CEWorkshop::FRatings UCEWorkshopSubsystem::RatingsOf(const FFormKey& Workbench, 
 		{
 			if (I.bStartsDisabled || Scrapped.Contains(I.Reference)) continue;
 			const TArray<TPair<FFormKey, float>>& Values = RatingValuesOf(I.Base);
-			if (Values.IsEmpty() || Counted.Contains(I.Reference) || !W->Contains(CEWorld::ToUnrealPosition(I.Placement.Position))) continue;
+			if (Values.IsEmpty() || Counted.Contains(I.Reference) || !W->ContainsLocal(CEWorld::ToUnrealPosition(I.Placement.Position))) continue;
 			Counted.Add(I.Reference);
 			Out.AddObject(Values);
 		}
@@ -789,7 +828,7 @@ FVector UCEWorkshopSubsystem::WireAttachPoint(const FFormKey& Reference)
 {
 	const FCEWorkshopItem* Item = Items.Find(Reference);
 	if (!Item) return FVector::ZeroVector;
-	const FTransform At = CEWorld::ToUnrealTransform(Item->Placement);
+	const FTransform At = ItemTransform(*Item);
 	for (const FSnapPoint& P : SnapPointsOf(Item->Base))
 	{
 		if (P.Name.Equals(TEXT("P-WS-Snap"), ESearchCase::IgnoreCase)) return (P.Local * At).GetLocation();
@@ -876,6 +915,7 @@ void UCEWorkshopSubsystem::DrawWire(const FCEWorkshopItem& Wire)
 	C->SetStaticMesh(Mesh);
 	C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	C->SetupAttachment(Holder->GetRootComponent());
+	C->SetRelativeLocation(OriginOf(Wire.Workbench)); // (the spline is measured in the place: laid out in its slot)
 	C->RegisterComponent();
 	WireComponents.Add(Wire.Reference, C);
 	UE_LOG(LogCEWorld, Log, TEXT("Workshop: wire %s drawn, %.0f cm (%s)"), *Wire.Reference.ToString(), FVector::Dist(CEWorld::ToUnrealPosition(Spline.Start), CEWorld::ToUnrealPosition(Spline.End)),
@@ -1095,7 +1135,7 @@ void UCEWorkshopSubsystem::SetGlow(const FCEWorkshopItem& Item, bool bLit)
 		return;
 	}
 	if (GlowDrawn.Contains(Item.Reference) || !EnsureHolder()) return;
-	const FTransform At = CEWorld::ToUnrealTransform(Item.Placement);
+	const FTransform At = ItemTransform(Item);
 	TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>>& Mine = GlowDrawn.Add(Item.Reference);
 	for (const FGlowPart& G : GlowsOf(Item.Base))
 	{
@@ -1130,7 +1170,7 @@ void UCEWorkshopSubsystem::SetLit(const FCEWorkshopItem& Item, bool bLit)
 	}
 	if (LitLights.Contains(Item.Reference) || !EnsureHolder()) return;
 	static IConsoleVariable* Intensity = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.LightIntensity"));
-	const FTransform At = CEWorld::ToUnrealTransform(Item.Placement);
+	const FTransform At = ItemTransform(Item);
 	TArray<TWeakObjectPtr<ULocalLightComponent>>& Lit = LitLights.Add(Item.Reference);
 	for (const FAddOnLight& L : LightsOf(Item.Base))
 	{
@@ -1242,7 +1282,7 @@ bool UCEWorkshopSubsystem::SetDoorOpen(const FFormKey& Reference, bool bOpen, bo
 		if (Data && Data->GetDatabase().Read(Item->Base, R, Error) && CEData::DecodeBaseObject(R, Door))
 		{
 			const FFormKey Sound = bOpen ? Door.OpenSound : Door.CloseSound;
-			if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this); Audio && !Sound.IsNull()) Audio->Play(Sound, CEWorld::ToUnrealPosition(Item->Placement.Position));
+			if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this); Audio && !Sound.IsNull()) Audio->Play(Sound, ItemPosition(*Item));
 		}
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Workshop: door %s %s"), *Reference.ToString(), bOpen ? TEXT("opens") : TEXT("shuts"));
@@ -1329,7 +1369,7 @@ void UCEWorkshopSubsystem::PoseDoor(const FFormKey& Reference, const FDoor& Door
 	UCEAssetCache* Cache = CacheOf(GetWorld());
 	if (!Item || !Mine || !Cache) return;
 	const TArray<FPart>& Parts = PartsOf(Item->Base);
-	const FTransform At = CEWorld::ToUnrealTransform(Item->Placement);
+	const FTransform At = ItemTransform(*Item);
 	// Drawn's instances are the parts in order.
 	for (int32 i = 0; i < Parts.Num() && i < Mine->Num(); ++i)
 	{
@@ -1359,7 +1399,7 @@ FFormKey UCEWorkshopSubsystem::ItemAlong(const FVector& Start, const FVector& Di
 	{
 		const FCEWorkshopItem& Item = Pair.Value;
 		if (Item.IsWire() || IsActorBase(Item.Base)) continue;
-		const FTransform At = CEWorld::ToUnrealTransform(Item.Placement);
+		const FTransform At = ItemTransform(Item);
 		if (FVector::DistSquared(At.GetLocation(), Start) > FMath::Square(Reach + 500.0)) continue;
 		// Only things that are used (a built shack's box mustn't take what's activated inside it).
 		const uint32 Type = TypeOf(Item.Base);

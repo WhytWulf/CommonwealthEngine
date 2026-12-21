@@ -1989,7 +1989,7 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 			if (Type == CEData::MakeTag("FURN"))
 			{
 				// A weapons or armour workbench: its menu.
-				if (ACEPlayerController* Crafter = Cast<ACEPlayerController>(Who); Crafter && Crafter->StartModBench(Built, Item->Base, CEWorld::ToUnrealPosition(Item->Placement.Position))) return;
+				if (ACEPlayerController* Crafter = Cast<ACEPlayerController>(Who); Crafter && Crafter->StartModBench(Built, Item->Base, Ws->ItemPosition(*Item))) return;
 				ACECharacter* User = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr;
 				for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
 				{
@@ -2002,14 +2002,14 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 				if (User)
 				{
 					UE_LOG(LogCommonwealth, Log, TEXT("Activate: using built furniture %s"), *Built.ToString());
-					User->UseFurniture(Item->Base, CEWorld::ToUnrealTransform(Item->Placement), Built);
+					User->UseFurniture(Item->Base, Ws->ItemTransform(*Item), Built);
 				}
 				return;
 			}
 			if (Type == CEData::MakeTag("CONT"))
 			{
 				UE_LOG(LogCommonwealth, Log, TEXT("Activate: built container %s"), *Built.ToString());
-				if (ACEPlayerController* Searcher = Cast<ACEPlayerController>(Who)) Searcher->OpenContainer(Built, Item->Base, CEWorld::ToUnrealPosition(Item->Placement.Position));
+				if (ACEPlayerController* Searcher = Cast<ACEPlayerController>(Who)) Searcher->OpenContainer(Built, Item->Base, Ws->ItemPosition(*Item));
 				return;
 			}
 			UE_LOG(LogCommonwealth, Log, TEXT("Activate: built %s (%s)"), *Built.ToString(), *Item->Base.ToString());
@@ -2066,7 +2066,7 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 				&& Data->GetDatabase().Read(Ref.Base, BaseRecord, Error) && BaseRecord.Type == CEData::MakeTag("ACTI") && Scripts->FindReference(Result.Reference, At))
 			{
 				const FFormKey Sound = BaseRecord.GetFormKey(CEData::MakeTag("VNAM"));
-				const FVector Where = CEWorld::ToUnrealPosition(At.Position);
+				const FVector Where = Scripts->ToUnrealAt(Result.Reference, At.Position);
 				if (ACEGameState* State = GetGameState<ACEGameState>(); State && !Sound.IsNull()) State->PlaySoundForAll(Sound, &Where, nullptr);
 			}
 		}
@@ -2533,10 +2533,10 @@ void ACEGameMode::TickActors()
 		for (const UCEScriptSubsystem::FCreatedObject& O : Scripts->GetCreatedObjects())
 		{
 			if (!Spaces.Contains(O.Space)) continue;
-			const FVector At = CEWorld::ToUnrealPosition(O.Placement.Position);
+			const FVector At = Scripts->ToUnrealAt(O.Reference, O.Placement.Position);
 			bool bNear = false;
 			for (const FVector& P : Players) bNear |= FVector::DistSquared(P, At) < FMath::Square(20000.0);
-			if (bNear) Placed.Add({ O.Reference, O.Base, FFormKey(), O.Placement });
+			if (bNear) { FCEWorkshopItem& I = Placed.Add_GetRef({ O.Reference, O.Base, FFormKey(), O.Placement }); I.Space = O.Space; }
 		}
 		Ws->HostSyncScriptPlaced(Placed);
 	}
@@ -2551,7 +2551,7 @@ void ACEGameMode::TickActors()
 			Actor.Reference = Item.Key;
 			Actor.Base = Item.Value.Base;
 			Actor.Placement = Item.Value.Placement;
-			ArrivedOrigins.Add(FVector::ZeroVector); // (settlements: outside, in slot 0 so far)
+			ArrivedOrigins.Add(Ws->OriginOf(Item.Value)); // (where the settlement's place is laid out)
 			Built.Add(Item.Key, Item.Value.Placement);
 		}
 	}
@@ -2562,7 +2562,9 @@ void ACEGameMode::TickActors()
 		const FPlacement* Was = BuiltActorPlacements.Find(B.Key);
 		if (Character && Was && !Was->Position.Equals(B.Value.Position, 0.5f))
 		{
-			const FTransform Place = CEWorld::ToUnrealTransform(B.Value);
+			FTransform Place = CEWorld::ToUnrealTransform(B.Value);
+			UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
+			if (const FCEWorkshopItem* I = Ws ? Ws->GetItems().Find(B.Key) : nullptr) Place.AddToTranslation(Ws->OriginOf(*I));
 			Character->SetActorRotation(FRotator(0.0, Place.Rotator().Yaw - 90.0, 0.0));
 			Character->PlaceFeetAt(Place.GetLocation());
 		}
@@ -2671,7 +2673,7 @@ void ACEGameMode::TickNetTest()
 		FPlatformMisc::RequestExitWithStatus(false, bPass ? 0 : 1);
 	};
 
-	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("roam")) ? 660.0 : NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
+	if (FPlatformTime::Seconds() - NetTestStart > (NetTest.EndsWith(TEXT("roam")) || NetTest.EndsWith(TEXT("areas")) ? 660.0 : NetTest.EndsWith(TEXT("weather")) ? 450.0 : 90.0)) // (outdoors loads for minutes)
 	{
 		Finish(false, TEXT("timed out"));
 		return;
@@ -2806,13 +2808,43 @@ void ACEGameMode::TickNetTest()
 				UE_LOG(LogCommonwealth, Display, TEXT("Net test: friend in slot %d (host %d), %s, their place %s; host's place %s"), FriendSlot, HostSlot,
 					bStanding ? TEXT("standing") : TEXT("not standing"), bTheirsHidden ? TEXT("hidden here") : TEXT("shown here!"), CellActor->IsHidden() ? TEXT("hidden!") : TEXT("shown"));
 				NetTestRoamStep = 2;
+				NetTestRoamAt = Now + 2.0;
+			}
+			else if (NetTestRoamStep == 2 && Now > NetTestRoamAt)
+			{
+				// The host goes alone to the friend's place: joins it (their slot); the vault, empty now, goes.
+				const int32 FriendSlot = CEWorld::AreaSlotAt(Friend->GetActorLocation());
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: %s"), *SendHostToCell(TEXT("ConcordSpeakeasy")));
+				const bool bJoined = HostSlot == FriendSlot && CellActor && CellActor->IsViewed() && !CellActor->IsHidden() && OtherAreas.IsEmpty();
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: host in slot %d, friend's %d, %d other place(s)"), HostSlot, FriendSlot, OtherAreas.Num());
+				bNetTestRoamOk &= bJoined;
+				NetTestRoamStep = 3;
+				NetTestRoamAt = Now + 5.0;
+			}
+			else if (NetTestRoamStep == 3 && Now > NetTestRoamAt)
+			{
+				// The friend goes outside alone: the Commonwealth streams in in a slot of its own, and they land on it.
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: %s"), *SendFriendToCell(NetTestOutsideCell()));
+				NetTestRoamStep = 4;
+				NetTestRoamAt = Now + 15.0;
+			}
+			else if (NetTestRoamStep == 4 && Now > NetTestRoamAt && FriendArrivals.IsEmpty())
+			{
+				const int32 FriendSlot = CEWorld::AreaSlotAt(Friend->GetActorLocation());
+				const FHostArea* Theirs = OtherAreas.FindByPredicate([&](const FHostArea& A) { return A.Slot == FriendSlot; });
+				const bool bOutside = Theirs && Theirs->bExterior && Theirs->Exterior.IsValid() && !Theirs->Exterior->IsViewed();
+				const bool bStanding = (Friend->GetCharacterMovement()->IsMovingOnGround() || Friend->GetCharacterMovement()->IsSwimming()) && FMath::Abs(Friend->GetVelocity().Z) < 50.0;
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: friend outside in slot %d (host %d): %s, %s"), FriendSlot, HostSlot,
+					bOutside ? TEXT("their own unseen exterior") : TEXT("no exterior of their own!"), bStanding ? TEXT("standing") : TEXT("not standing"));
+				bNetTestRoamOk &= bOutside && bStanding && FriendSlot != HostSlot;
+				NetTestRoamStep = 5;
 			}
 		}
 		if (bNetTestSawRemoteJoin && Server->NumJoined() == 1)
 		{
 			if (NetTestDoorTime == 0) NetTestDoorTime = Now;
 			// Their place goes once they've left.
-			if (OtherAreas.IsEmpty()) Finish(bNetTestRoamOk, TEXT("friend stood alone in their own interior; it unloaded after they left"));
+			if (OtherAreas.IsEmpty()) Finish(bNetTestRoamOk && NetTestRoamStep == 5, TEXT("friend stood alone in their own interior, the host joined them, the friend went outside alone; their place unloaded after they left"));
 			else if (Now - NetTestDoorTime > 10.0) Finish(false, TEXT("the friend's place stayed loaded after they left"));
 		}
 	}

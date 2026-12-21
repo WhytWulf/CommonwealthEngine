@@ -214,9 +214,52 @@ FString ACEGameMode::SendFriendToCell(const FString& CellName)
 	const FFormKey Cell = CellName.Split(TEXT(":"), &Plugin, &Id) ? FFormKey(FName(*Plugin), FParse::HexNumber(*Id) & 0xFFFFFF)
 		: Data->GetDatabase().FindCellByEditorId(CellName);
 	if (Cell.IsNull()) return FString::Printf(TEXT("No cell '%s'"), *CellName);
-	if (!Data->GetDatabase().GetCellWorld(Cell).IsNull()) return TEXT("Interiors only");
-	if (!TravelFriend(Friend, FFormKey(), FPlacement(), Error, Cell, true)) return FString::Printf(TEXT("Failed: %s"), *Error);
+	// Outside: the middle of the grid square (on the ground once it's in).
+	FPlacement Arrival;
+	FIntPoint Grid;
+	const bool bOutside = !Data->GetDatabase().GetCellWorld(Cell).IsNull();
+	if (bOutside)
+	{
+		if (!Data->GetDatabase().GetCellGrid(Cell, Grid)) return TEXT("Exterior cell without a grid square");
+		Arrival.Position = FVector3f((Grid.X + 0.5f) * FFormDatabase::CellSize, (Grid.Y + 0.5f) * FFormDatabase::CellSize, 0.f);
+	}
+	if (!TravelFriend(Friend, FFormKey(), Arrival, Error, Cell, !bOutside)) return FString::Printf(TEXT("Failed: %s"), *Error);
 	return FString::Printf(TEXT("%s sent to %s"), *PlayerNameOf(Friend), *Cell.ToString());
+}
+
+FString ACEGameMode::NetTestOutsideCell() const
+{
+	// The Commonwealth's (-19, 22): Sanctuary's edge, as the weather and roam tests use.
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+	if (!Data) return FString();
+	const FFormKey World = Data->GetDatabase().FindWorldByEditorId(TEXT("Commonwealth"));
+	const FFormKey Cell = World.IsNull() ? FFormKey() : Data->GetDatabase().FindExteriorCell(World, FIntPoint(-19, 22));
+	return Cell.IsNull() ? FString() : FString::Printf(TEXT("%s:%06X"), *Cell.Plugin.ToString(), Cell.LocalId);
+}
+
+FString ACEGameMode::SendHostToCell(const FString& CellName)
+{
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+	if (!Data) return Error;
+	APlayerController* Host = GetWorld()->GetFirstPlayerController();
+	FString Plugin, Id;
+	const FFormKey Cell = CellName.Split(TEXT(":"), &Plugin, &Id) ? FFormKey(FName(*Plugin), FParse::HexNumber(*Id) & 0xFFFFFF)
+		: Data->GetDatabase().FindCellByEditorId(CellName);
+	if (Cell.IsNull() || !Host) return FString::Printf(TEXT("No cell '%s'"), *CellName);
+	if (!Data->GetDatabase().GetCellWorld(Cell).IsNull()) return TEXT("Interiors only");
+	// As the host's own load door: friends keep the place it leaves.
+	bHostOnlyTravel = GetNetMode() != NM_Standalone;
+	const bool bOk = SwitchToCell(Cell, Error);
+	bHostOnlyTravel = false;
+	if (!bOk || !CellActor) return FString::Printf(TEXT("Failed: %s"), *Error);
+	FVector Location;
+	FRotator Rotation;
+	CellActor->GetEntryPoint(Location, Rotation);
+	const ACECharacter* Body = Cast<ACECharacter>(Host->GetPawn());
+	PlacePlayers(Location, Rotation, false, Body && Body->IsNoClip(), GetNetMode() != NM_Standalone ? Host : nullptr);
+	return FString::Printf(TEXT("Host went alone to %s (slot %d)"), *Cell.ToString(), HostSlot);
 }
 
 void ACEGameMode::TickAreas()

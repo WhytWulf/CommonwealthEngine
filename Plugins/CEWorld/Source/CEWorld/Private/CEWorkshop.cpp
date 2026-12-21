@@ -57,7 +57,7 @@ bool CEWorkshop::FBuildBox::Contains(const FVector& Point, double Margin) const
 	return FMath::Abs(Local.X) <= Extent.X + Margin && FMath::Abs(Local.Y) <= Extent.Y + Margin && FMath::Abs(Local.Z) <= Extent.Z + Margin;
 }
 
-bool CEWorkshop::FWorkshop::Contains(const FVector& Point) const
+bool CEWorkshop::FWorkshop::ContainsLocal(const FVector& Point) const
 {
 	if (Area.IsEmpty()) return FVector::Dist2D(Point, Location) <= FallbackRadius;
 	for (const FBuildBox& B : Area) if (B.Contains(Point)) return true;
@@ -284,6 +284,7 @@ bool CEWorkshop::ReadWorkshop(const FCEGameData& Data, const FFormKey& Workbench
 	Out.Location = CEWorld::ToUnrealPosition(Bench.Placement.Position);
 	Out.Name = Data.GetDisplayName(Bench.Base);
 	const FFormKey World = Db.GetCellWorld(Out.Cell);
+	Out.World = World;
 	Out.bInterior = World.IsNull();
 	const FFormKey Linked = Keyword(Db, TEXT("WorkshopLinkedPrimitive"));
 	TArray<FFormKey> Cells{ Out.Cell };

@@ -64,7 +64,7 @@ const CEWorkshop::FWorkshop* ACEPlayerController::WorkshopFor(APawn* Who, const 
 	UCEWorkshopSubsystem* Ws = WorkshopOf(Who);
 	const CEWorkshop::FWorkshop* W = Ws && !Workbench.IsNull() ? Ws->GetWorkshop(Workbench) : nullptr;
 	// In its build area, or close to its workbench (some workbenches stand at the area's edge).
-	if (!W || !Who || (!W->Contains(Who->GetActorLocation()) && FVector::Dist(Who->GetActorLocation(), W->Location) > Slack)) return nullptr;
+	if (!W || !Who || (!W->Contains(Who->GetActorLocation()) && FVector::Dist(Who->GetActorLocation(), W->WorldLocation()) > Slack)) return nullptr;
 	return W;
 }
 
@@ -180,7 +180,7 @@ void ACEPlayerController::ServerWorkshopAdjust_Implementation(FCEFormRef Referen
 	P.Position = FVector3f(GamePosition);
 	P.Rotation = FVector3f(GameRotation);
 	P.Scale = FMath::Clamp(Scale, 0.01f, 100.f);
-	if (!W || !Item || Item->IsWire() || Item->Workbench != W->Workbench || (!bAnywhere && !W->Contains(CEWorld::ToUnrealPosition(P.Position))))
+	if (!W || !Item || Item->IsWire() || Item->Workbench != W->Workbench || (!bAnywhere && !W->ContainsLocal(CEWorld::ToUnrealPosition(P.Position))))
 	{
 		ClientNotification(TEXT("You can't move that there"));
 		return;

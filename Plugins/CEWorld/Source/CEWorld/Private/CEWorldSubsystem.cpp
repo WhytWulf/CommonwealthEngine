@@ -4,6 +4,7 @@
 #include "Async/Async.h"
 #include "CEWorld/CEAssetCache.h"
 #include "CEWorld/CEGameData.h"
+#include "CEData/FormDatabase.h"
 #include "CEData/RenderRecords.h"
 #include "Misc/ConfigCacheIni.h"
 
@@ -87,5 +88,11 @@ TSharedPtr<const FCEGameData> UCEWorldSubsystem::GetGameData(FString& OutError)
 
 FVector UCEWorldSubsystem::GetCellOrigin(const FFormKey& Cell) const
 {
-	return CEWorld::AreaOrigin(GetCellSlot(Cell));
+	if (const int32* Slot = CellSlots.Find(Cell)) return CEWorld::AreaOrigin(*Slot);
+	// An exterior cell not built (yet): where its worldspace is laid out.
+	if (GameData && !Cell.IsNull() && !CellSlots.IsEmpty())
+	{
+		if (const FFormKey World = GameData->GetDatabase().GetCellWorld(Cell); !World.IsNull()) return CEWorld::AreaOrigin(GetCellSlot(World));
+	}
+	return FVector::ZeroVector;
 }

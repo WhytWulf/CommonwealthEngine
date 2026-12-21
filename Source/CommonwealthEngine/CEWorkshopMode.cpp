@@ -44,6 +44,12 @@ namespace
 	constexpr double Reach = 1500.0;
 
 	UCEWorkshopSubsystem* WorkshopOf(const ACEPlayerController* PC) { return PC && PC->GetWorld() ? PC->GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr; }
+	/** Where a built thing is in Unreal space (its settlement's place may be in an area slot other than the first). */
+	FTransform ItemAtOf(const ACEPlayerController* PC, const FCEWorkshopItem& I)
+	{
+		UCEWorkshopSubsystem* Ws = WorkshopOf(PC);
+		return Ws ? Ws->ItemTransform(I) : CEWorld::ToUnrealTransform(I.Placement);
+	}
 
 	FSwfNode* FirstText(FSwfNode* Node)
 	{
@@ -512,7 +518,7 @@ void FCEWorkshopMode::Hold(EHeld What, const FFormKey& Base, int32 Recipe, const
 				Owner->GetPlayerViewPoint(Eyes, ViewRot);
 				const double ItemYaw = CEWorkshop::YawFromHeading(Item->Placement.Rotation.Z);
 				Turn = float(FRotator::NormalizeAxis(ItemYaw - (ViewRot.Yaw + 180.0)));
-				Distance = FMath::Clamp(FVector::Dist2D(Eyes, CEWorld::ToUnrealPosition(Item->Placement.Position)), 150.0, Reach);
+				Distance = FMath::Clamp(FVector::Dist2D(Eyes, ItemAtOf(Owner.Get(), *Item).GetLocation()), 150.0, Reach);
 			}
 		}
 	}
@@ -567,7 +573,7 @@ bool FCEWorkshopMode::SnapToPoints(FVector& Location, double& Yaw) const
 	for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Ws->GetItems())
 	{
 		if (Pair.Key == HeldReference) continue;
-		const FTransform Item = CEWorld::ToUnrealTransform(Pair.Value.Placement);
+		const FTransform Item = ItemAtOf(Owner.Get(), Pair.Value);
 		if (FVector::Dist(Item.GetLocation(), Location) > 2500.0) continue;
 		for (const UCEWorkshopSubsystem::FSnapPoint& Theirs : Ws->SnapPointsOf(Pair.Value.Base))
 		{
@@ -608,11 +614,11 @@ void FCEWorkshopMode::Snap(FVector& Location, double& Yaw) const
 	for (const TPair<FFormKey, FCEWorkshopItem>& Pair : Ws->GetItems())
 	{
 		if (Pair.Value.Base != HeldBase || Pair.Key == HeldReference) continue;
-		const double D = FVector::Dist(CEWorld::ToUnrealPosition(Pair.Value.Placement.Position), Location);
+		const double D = FVector::Dist(ItemAtOf(Owner.Get(), Pair.Value).GetLocation(), Location);
 		if (D < Near && (!Best || D < BestDist)) { Best = &Pair.Value; BestDist = D; }
 	}
 	if (!Best) return;
-	const FTransform Other = CEWorld::ToUnrealTransform(Best->Placement);
+	const FTransform Other = ItemAtOf(Owner.Get(), *Best);
 	FVector Local = Other.InverseTransformPositionNoScale(Location);
 	// Its grid: whole sizes along its own axes. Level with it unless clearly a storey up or down (a storey: its own
 	// height, or a wall's for flat pieces such as floors).
@@ -721,7 +727,7 @@ void FCEWorkshopMode::UpdateLooked()
 			Now = Item->Reference;
 			NowBase = Item->Base;
 			bNowBuilt = true;
-			At = CEWorld::ToUnrealTransform(Item->Placement);
+			At = ItemAtOf(Owner.Get(), *Item);
 		}
 		// Things built without collision (lamps, generators): aimed at where the aim crosses their bounds before what
 		// the trace hit.
@@ -733,7 +739,7 @@ void FCEWorkshopMode::UpdateLooked()
 			{
 				const FCEWorkshopItem& Item = Pair.Value;
 				if (Item.IsWire() || Item.Workbench != Workbench) continue;
-				const FTransform ItemAt = CEWorld::ToUnrealTransform(Item.Placement);
+				const FTransform ItemAt = ItemAtOf(Owner.Get(), Item);
 				if (FVector::DistSquared(ItemAt.GetLocation(), Eyes) > FMath::Square(Reach + 500.0)) continue;
 				const FBox Local = Ws->LocalBoundsOf(Item.Base);
 				if (!Local.IsValid) continue;
@@ -761,7 +767,7 @@ void FCEWorkshopMode::UpdateLooked()
 				Now = Wire;
 				NowBase = Item.Base;
 				bNowBuilt = true;
-				At = CEWorld::ToUnrealTransform(Item.Placement);
+				At = ItemAtOf(Owner.Get(), Item);
 			}
 		}
 		if (Now.IsNull() && bHit && W->Contains(Hit.ImpactPoint))
@@ -772,7 +778,7 @@ void FCEWorkshopMode::UpdateLooked()
 				const FCEWorkshopItem& Item = Ws->GetItems()[Now];
 				NowBase = Item.Base;
 				bNowBuilt = true;
-				At = CEWorld::ToUnrealTransform(Item.Placement);
+				At = ItemAtOf(Owner.Get(), Item);
 			}
 			else if (const ACECellActor* Cell = Cast<ACECellActor>(Hit.GetActor()))
 			{
@@ -1081,7 +1087,7 @@ void FCEWorkshopMode::Tick(float DeltaSeconds)
 	// Walked out of the settlement (or it's gone): workshop mode ends.
 	// (Place Everywhere's timeout frozen: not while carrying something out.)
 	const bool bStay = PlaceEverywhere.IsValid() && bTimeoutFrozen && Held == EHeld::Existing;
-	if (!PC || !W || !PC->GetPawn() || (!bStay && !W->Contains(PC->GetPawn()->GetActorLocation()) && FVector::Dist(PC->GetPawn()->GetActorLocation(), W->Location) > 2000.0))
+	if (!PC || !W || !PC->GetPawn() || (!bStay && !W->Contains(PC->GetPawn()->GetActorLocation()) && FVector::Dist(PC->GetPawn()->GetActorLocation(), W->WorldLocation()) > 2000.0))
 	{
 		Exit();
 		return;
@@ -1188,7 +1194,7 @@ void FCEWorkshopMode::Command(const FString& Cmd, const FString& Arg)
 		if (!Things.IsValidIndex(Index)) return;
 		FBox Box(ForceInit);
 		for (const UCEWorkshopSubsystem::FPart& P : Ws->PartsOf(Things[Index]->Base)) Box += P.Mesh->GetBounds().GetBox().TransformBy(P.Local);
-		const FTransform At = CEWorld::ToUnrealTransform(Things[Index]->Placement);
+		const FTransform At = ItemAtOf(Owner.Get(), *Things[Index]);
 		// Power things at their wire point (on top, in sight), the rest at their middle.
 		const FVector Target = Ws->PowerTraitsOf(Things[Index]->Base).bTakesWires ? Ws->WireAttachPoint(Things[Index]->Reference) - FVector(0, 0, 5)
 			: Box.IsValid ? At.TransformPosition(Box.GetCenter()) : At.GetLocation();

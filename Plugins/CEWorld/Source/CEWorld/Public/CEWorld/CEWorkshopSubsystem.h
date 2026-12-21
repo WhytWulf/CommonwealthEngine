@@ -21,6 +21,8 @@ struct FCEWorkshopItem
 	FPlacement Placement;
 	/** A wire: the two things it joins (null for anything else). */
 	FFormKey WireFrom, WireTo;
+	/** Placed by a script, not built (no workbench): the worldspace or interior cell it's in. */
+	FFormKey Space;
 	bool IsWire() const { return !WireFrom.IsNull(); }
 };
 
@@ -52,6 +54,12 @@ public:
 	/** The settlement whose build area holds Point (its area read on first use), or null. */
 	const CEWorkshop::FWorkshop* FindWorkshopAt(const FVector& Point);
 	const CEWorkshop::FWorkshop* GetWorkshop(const FFormKey& Workbench);
+	/** Where a settlement's place is laid out now (its area slot: CEWorld::AreaOrigin; zero in single player). Built
+	 *  things' placements are measured in the place; these give them in Unreal space. */
+	FVector OriginOf(const FFormKey& Workbench);
+	FVector OriginOf(const FCEWorkshopItem& Item);
+	FTransform ItemTransform(const FCEWorkshopItem& Item);
+	FVector ItemPosition(const FCEWorkshopItem& Item);
 
 	// ---------------------------------------------------------------- the model (every machine)
 	void SetItem(const FCEWorkshopItem& Item);
@@ -207,6 +215,7 @@ private:
 	bool bBenchesFound = false;
 	void FindBenches();
 	CEWorkshop::FWorkshop* ReadBench(FBench& Bench);
+	CEWorkshop::FWorkshop* ReadBenchOnce(FBench& Bench);
 
 	UPROPERTY(Transient)
 	TObjectPtr<AActor> Holder;

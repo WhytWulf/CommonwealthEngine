@@ -248,6 +248,7 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 		return false;
 	}
 	WorldForm = World;
+	Subsystem->SetCellSlot(World, AreaSlot); // (where things measured in this worldspace are laid out)
 	// DNAM: default land height, default water height.
 	Record.Read(CEData::MakeTag("DNAM"), 0, DefaultLandHeight);
 	WorldName = Record.GetString(CEData::MakeTag("EDID")).ToLower();
@@ -722,6 +723,10 @@ UTexture2D* ACEExteriorActor::GetSandTexture()
 
 void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
 {
+	if (UCEWorldSubsystem* Places = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr; Places && !WorldForm.IsNull())
+	{
+		Places->ClearCellSlot(WorldForm, AreaSlot);
+	}
 	if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this))
 	{
 		for (const int32 H : WeatherSoundHandles) Audio->Stop(H, 1.f);

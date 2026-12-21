@@ -316,6 +316,9 @@ struct FCENetWorkshopItem : public FFastArraySerializerItem
 	FCENetForm Base;
 	UPROPERTY()
 	FCENetForm Workbench;
+	/** Script-placed (no workbench): its worldspace or interior cell. */
+	UPROPERTY()
+	FCENetForm Space;
 	UPROPERTY()
 	FVector3f Position = FVector3f::ZeroVector;
 	UPROPERTY()
@@ -544,6 +547,7 @@ public:
 
 	/** Remote players: the cell loaded here from replication (null on the host, which has its own). */
 	ACECellActor* GetClientCell() const { return ClientCell; }
+	class ACEExteriorActor* GetClientExterior() const { return ClientExterior; }
 	/** Client: the host says this player is in Place (an interior, or a worldspace when bOutside), laid out in Slot
 	 *  (CEWorld::AreaOrigin): built here once the player's body has arrived there. */
 	void LoadClientArea(const FFormKey& Place, bool bOutside, int32 Slot);

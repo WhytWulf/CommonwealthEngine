@@ -799,6 +799,9 @@ public:
 	/** Host: sends the first friend alone to an interior's entry (separate areas: tests). */
 	UFUNCTION(Exec)
 	void cocfriend(const FString& Cell);
+	/** Host: goes alone to an interior's entry (friends keep the place left behind). */
+	UFUNCTION(Exec)
+	void cochost(const FString& Cell);
 	/** The places held at once and who is in each (host), or the one built here (friend). */
 	UFUNCTION(Exec)
 	void areas();
@@ -1173,6 +1176,7 @@ private:
 	/** client_roam: where this player first stood; since when standing far from there, at what height. */
 	TOptional<FVector> NetTestRoamFrom;
 	double NetTestRoamSince = 0;
+	int32 NetTestRoamStep = 0;
 	double NetTestRoamZ = 0;
 	int64 NetTestDeniedCurrent = 0;
 	TArray<FCEMapPin> MapPins;

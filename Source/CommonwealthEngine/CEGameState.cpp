@@ -1178,6 +1178,7 @@ namespace
 		N.Reference = FCENetForm(Item.Reference);
 		N.Base = FCENetForm(Item.Base);
 		N.Workbench = FCENetForm(Item.Workbench);
+		N.Space = FCENetForm(Item.Space);
 		N.Position = Item.Placement.Position;
 		N.Rotation = Item.Placement.Rotation;
 		N.Scale = Item.Placement.Scale;
@@ -1208,6 +1209,7 @@ void ACEGameState::ApplyWorkshopItem(const FCENetWorkshopItem& Item, bool bScrap
 	W.Reference = Item.Reference.ToFormKey();
 	W.Base = Item.Base.ToFormKey();
 	W.Workbench = Item.Workbench.ToFormKey();
+	W.Space = Item.Space.ToFormKey();
 	W.Placement.Position = Item.Position;
 	W.Placement.Rotation = Item.Rotation;
 	W.Placement.Scale = Item.Scale;

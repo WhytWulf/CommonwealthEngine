@@ -39,8 +39,8 @@ if ($Scenario -eq 'basic') {
     $ServerMarker = 'CE_NETTEST_SERVER_PASS'
 } elseif ($Scenario -eq 'weather') {
     # Outdoors: snow and wet lying on the host (before the client joins) lie on the client too.
-    # (A 3x3 grid each: two full exteriors at once ran the machine out of memory.)
-    $Common = $Common | ForEach-Object { if ($_ -like '-dpcvars=*') { $_ + ',ce.Exterior.Radius=1' } else { $_ } }
+    # (A 3x3 grid each, no distant LOD: two full exteriors at once ran the machine out of memory.)
+    $Common = $Common | ForEach-Object { if ($_ -like '-dpcvars=*') { $_ + ',ce.Exterior.Radius=1,ce.Lod=0' } else { $_ } }
     $ClientWaitMs = 480000 # (outdoors takes the client minutes to load)
     $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server_weather', '-CEWorldSpace=Commonwealth', '-CEGrid=-19,22', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
     $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client_weather', '-CEPlayerName=Friend', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ClientLog`""
@@ -56,7 +56,10 @@ if ($Scenario -eq 'basic') {
     $ClientMarker = 'CE_NETTEST_CLIENT_PASS'
     $ServerMarker = 'CE_NETTEST_SERVER_PASS'
 } elseif ($Scenario -eq 'areas') {
-    # Separate areas: the host stays in the vault while the friend is sent alone to another interior.
+    # Separate areas: the host stays in the vault while the friend is sent alone to another interior; the host joins
+    # them there, then the friend goes outside alone. (No distant LOD, as for roam.)
+    $Common = $Common | ForEach-Object { if ($_ -like '-dpcvars=*') { $_ + ',ce.Exterior.Radius=1,ce.Lod=0' } else { $_ } }
+    $ClientWaitMs = 690000
     $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server_areas', '-CECell=Vault111Cryo', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
     $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client_areas', '-CEPlayerName=Friend', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ClientLog`""
     $ClientMarker = 'CE_NETTEST_CLIENT_PASS'
