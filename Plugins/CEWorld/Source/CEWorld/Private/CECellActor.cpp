@@ -4257,11 +4257,26 @@ void ACECellActor::SetObjectLooks(const TMap<FFormKey, FObjectLook>& Looks)
 {
 	TArray<FFormKey> Gone;
 	for (const TPair<FFormKey, FObjectLook>& A : AppliedLooks) if (!Looks.Contains(A.Key)) Gone.Add(A.Key);
-	for (const FFormKey& R : Gone) ClearLook(R);
+	for (const FFormKey& R : Gone)
+	{
+		if (!InPlaceLooks.Contains(R)) { ClearLook(R); continue; }
+		ApplyLookInPlace(R, nullptr, ServerSeconds(), true);
+		AppliedLooks.Remove(R);
+		InPlaceLooks.Remove(R);
+	}
 	for (const TPair<FFormKey, FObjectLook>& L : Looks)
 	{
 		const FObjectLook* Have = AppliedLooks.Find(L.Key);
 		if (Have && *Have == L.Value) continue;
+		// Animated models and loose clutter: their own components take the look.
+		if (InPlaceLooks.Contains(L.Key) || Animated.ContainsByPredicate([&](const FAnimatedInstance& I) { return I.Reference == L.Key; })
+			|| LooseBodies.ContainsByPredicate([&](const FLooseBody& B) { return B.Reference == L.Key; }))
+		{
+			const bool bDrawing = !Have || !Have->SameDrawing(L.Value);
+			AppliedLooks.Add(L.Key, L.Value);
+			ApplyLookInPlace(L.Key, &L.Value, ServerSeconds(), bDrawing);
+			continue;
+		}
 		// Moved (or gliding) elsewhere, drawn the same: its stand-ins just move.
 		if (Have && Have->SameDrawing(L.Value) && Have->bPlaced && LookStandIns.Contains(L.Key))
 		{
@@ -4366,6 +4381,7 @@ double ACECellActor::ServerSeconds() const
 
 void ACECellActor::PlaceLook(const FFormKey& Reference, const FObjectLook& Look, double Seconds)
 {
+	if (InPlaceLooks.Contains(Reference)) { ApplyLookInPlace(Reference, &Look, Seconds, false); return; }
 	const TArray<TWeakObjectPtr<UStaticMeshComponent>>* Made = LookStandIns.Find(Reference);
 	if (!Made || !Look.bPlaced) return;
 	const FTransform Where = PlacedTransform(Look.At(Seconds));
@@ -4380,6 +4396,82 @@ void ACECellActor::PlaceLook(const FFormKey& Reference, const FObjectLook& Look,
 		}
 		C->SetWorldTransform(World);
 	}
+}
+
+void ACECellActor::ApplyLookInPlace(const FFormKey& Reference, const FObjectLook* Look, double Seconds, bool bDrawing)
+{
+	FAnimatedInstance* Anim = Animated.FindByPredicate([&](const FAnimatedInstance& I) { return I.Reference == Reference; });
+	FLooseBody* Loose = Anim ? nullptr : LooseBodies.FindByPredicate([&](const FLooseBody& B) { return B.Reference == Reference; });
+	UStaticMeshComponent* Body = Loose ? Loose->Component.Get() : nullptr;
+	if (!Anim && !Body) return;
+	const FTransform* First = InPlaceLooks.Find(Reference);
+	if (!First) First = &InPlaceLooks.Add(Reference, Anim ? Anim->World : Loose->Placed);
+	const FTransform Was = *First;
+	// Where the look puts it: its own frame kept relative to its placement (a model's parts sit off the reference).
+	const int32 ItemIndex = PlacedItems.IndexOfByPredicate([&](const FCellRenderList::FItem& I) { return I.Reference == Reference && !I.bHasLocal; });
+	FTransform Want = Was;
+	if (Look && Look->bPlaced)
+	{
+		const FTransform To = PlacedTransform(Look->At(Seconds));
+		Want = ItemIndex != INDEX_NONE ? Was.GetRelativeTransform(PlacedTransform(PlacedItems[ItemIndex].Placement)) * To : To;
+	}
+	// Its own swaps (its model's, its reference's), under any a script set.
+	TArray<UStaticMeshComponent*> Parts;
+	if (Anim) { for (UStaticMeshComponent* P : Anim->Parts) if (P) Parts.Add(P); }
+	else Parts.Add(Body);
+	// (Materials only touched when a script's swap comes or goes.)
+	const bool bSwapNow = Look && Look->MaterialSwaps.Num() > 0;
+	if (bDrawing && (bSwapNow || InPlaceSwapped.Contains(Reference)))
+	{
+		if (bSwapNow) InPlaceSwapped.Add(Reference);
+		else InPlaceSwapped.Remove(Reference);
+		UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr;
+		TMap<FString, FString> Swaps = ItemIndex != INDEX_NONE && ItemSwapSet.IsValidIndex(ItemIndex) && ItemSwapSets.IsValidIndex(ItemSwapSet[ItemIndex]) ? ItemSwapSets[ItemSwapSet[ItemIndex]] : TMap<FString, FString>();
+		if (Look) Swaps.Append(Look->MaterialSwaps);
+		for (UStaticMeshComponent* P : Parts)
+		{
+			P->EmptyOverrideMaterials();
+			if (Cache && Swaps.Num()) Cache->ApplyMaterialSwaps(*P, Swaps);
+		}
+	}
+	if (bDrawing) UE_LOG(LogCEWorld, Log, TEXT("Object %s (%s) drawn as scripts left it%s%s"), *Reference.ToString(), Anim ? TEXT("animated") : TEXT("loose"),
+		Look && Look->bPlaced ? *FString::Printf(TEXT(", moved, scale %.2f"), Look->Placement.Scale) : TEXT(""), Look && Look->MaterialSwaps.Num() ? TEXT(", material swap") : TEXT(""));
+	if (Anim)
+	{
+		Anim->World = Want;
+		PoseAnimated(*Anim);
+	}
+	else if (GetWorld()->GetNetMode() != NM_Client)
+	{
+		// Here (the host) it's simulated; clients follow where it is from here, at its size. Only a new place moves it
+		// (from its record's, or where scripts last put it), put there still: a new size or swap alone leaves it where
+		// physics has it, at that size. A move undone puts it back.
+		const FPlacement Record = ItemIndex != INDEX_NONE ? PlacedItems[ItemIndex].Placement : FPlacement();
+		const FPlacement* Last = InPlaceMovedTo.Find(Reference);
+		const FPlacement From = Last ? *Last : Record;
+		bool bMove = false;
+		if (Look && Look->bPlaced)
+		{
+			const FPlacement To = Look->At(Seconds);
+			bMove = !To.Position.Equals(From.Position, 0.5f) || !To.Rotation.Equals(From.Rotation, 0.001f);
+			if (bMove) InPlaceMovedTo.Add(Reference, To);
+		}
+		else if (!Look && Last)
+		{
+			bMove = true;
+			InPlaceMovedTo.Remove(Reference);
+		}
+		Body->SetWorldScale3D(Want.GetScale3D());
+		if (!bMove) return;
+		Body->SetWorldTransform(Want, false, nullptr, ETeleportType::TeleportPhysics);
+		if (Body->IsSimulatingPhysics())
+		{
+			Body->SetPhysicsLinearVelocity(FVector::ZeroVector);
+			Body->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
+		}
+	}
+	else Body->SetWorldScale3D(Want.GetScale3D());
 }
 
 void ACECellActor::TickLooks()
@@ -4404,6 +4496,23 @@ FFormKey ACECellActor::GetPlainObjectReference(int32 Index) const
 		if (Index-- == 0) return I.Reference;
 	}
 	return FFormKey();
+}
+
+FFormKey ACECellActor::GetAnimatedReference(int32 Index) const
+{
+	for (const FAnimatedInstance& A : Animated)
+	{
+		if (A.Reference.IsNull() || A.bPhysics || !A.Parts.ContainsByPredicate([](const UStaticMeshComponent* P) { return P != nullptr; })) continue;
+		if (Index-- == 0) return A.Reference;
+	}
+	return FFormKey();
+}
+
+bool ACECellActor::GetAnimatedFrame(const FFormKey& Reference, FTransform& Out) const
+{
+	const FAnimatedInstance* A = Animated.FindByPredicate([&](const FAnimatedInstance& I) { return I.Reference == Reference; });
+	if (A) Out = A->World;
+	return A != nullptr;
 }
 
 void ACECellActor::GetLookComponents(const FFormKey& Reference, TArray<UStaticMeshComponent*>& Out) const

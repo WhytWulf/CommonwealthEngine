@@ -389,6 +389,9 @@ public:
 	/** A loose clutter body by its reference (null if none here); Index: the Nth of them, for tests. */
 	UStaticMeshComponent* FindLooseBody(const FFormKey& Reference) const;
 	FFormKey GetLooseBodyReference(int32 Index) const { return LooseBodies.IsValidIndex(Index) ? LooseBodies[Index].Reference : FFormKey(); }
+	/** An animated model here drawn by its parts alone (no physics parts), for tests: the Nth; and the frame it's posed in. */
+	FFormKey GetAnimatedReference(int32 Index) const;
+	bool GetAnimatedFrame(const FFormKey& Reference, FTransform& Out) const;
 	/** Wires (splines) as one mesh, owned by Outer. Also the workshop's wires. */
 	static UStaticMesh* BuildSplineMesh(UObject* Outer, const TArray<FCellRenderList::FSpline>& Splines, UCEAssetCache& Cache, FCEAssetLoadStats& Stats);
 	/** Where a reference of this cell is placed (objects, markers, actors), with its base and the base's type. */
@@ -424,6 +427,17 @@ public:
 	/** A reference's stand-ins where its look says it is at that server time (gliding ones are moved each frame). */
 	void PlaceLook(const FFormKey& Reference, const FObjectLook& Look, double Seconds);
 	void TickLooks();
+	/**
+	 * Looks on references drawn by components of their own that move (animated models, loose clutter): applied to
+	 * those, not to stand-ins. The transform each was first at (an animated model's frame, a loose body's place).
+	 */
+	TMap<FFormKey, FTransform> InPlaceLooks;
+	/** Of those, the ones a script's material swap is on now. */
+	TSet<FFormKey> InPlaceSwapped;
+	/** Loose bodies: where scripts last put them (a new place moves them; only a new size leaves them where physics has them). */
+	TMap<FFormKey, FPlacement> InPlaceMovedTo;
+	/** Puts a reference's own components where (and as) Look says at that server time; null: back as placed. */
+	void ApplyLookInPlace(const FFormKey& Reference, const FObjectLook* Look, double Seconds, bool bDrawing);
 	/** The server's world seconds (glides are timed by them on every machine). */
 	double ServerSeconds() const;
 	/** Placed items' own material swaps (their model's MODS, their reference's XMSP): distinct sets, each item's (-1: none). */

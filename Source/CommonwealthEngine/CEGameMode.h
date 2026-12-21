@@ -232,6 +232,7 @@ private:
 	bool bNetTestSawRemoteJoin = false;
 	double NetTestDoorTime = 0;
 	double NetTestKnockAt = 0.0;
+	FFormKey NetTestAnimated, NetTestLoose;
 	/** Scenario sneak: when the host's next step is due, and which. */
 	double NetTestSneakAt = 0;
 	int32 NetTestSneakStep = 0;

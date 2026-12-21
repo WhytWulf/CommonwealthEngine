@@ -3016,6 +3016,12 @@ void ACEGameMode::TickNetTest()
 				const FFormKey Object = CellActor->GetPlainObjectReference(0);
 				Scripts->SetReferenceScale(Object, 2.f);
 				UE_LOG(LogCommonwealth, Display, TEXT("Net test: %s scaled 2"), *Object.ToString());
+				// An animated model scaled 2 and a loose clutter body 1.5 (SetScale): their own parts take it.
+				NetTestAnimated = CellActor->GetAnimatedReference(0);
+				NetTestLoose = CellActor->GetLooseBodyReference(1);
+				if (!NetTestAnimated.IsNull()) Scripts->SetReferenceScale(NetTestAnimated, 2.f);
+				if (!NetTestLoose.IsNull()) Scripts->SetReferenceScale(NetTestLoose, 1.5f);
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: animated %s scaled 2, loose %s scaled 1.5"), *NetTestAnimated.ToString(), *NetTestLoose.ToString());
 				// Another glides up 200 units over 20 s (TranslateTo).
 				const FFormKey Glider = CellActor->GetPlainObjectReference(1);
 				FPlacement Up;
