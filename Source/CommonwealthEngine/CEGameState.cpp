@@ -594,6 +594,10 @@ void ACEGameState::SyncReferenceState()
 	for (const TPair<FFormKey, float>& F : From.RadioFrequency) Tuned.Add(F.Key);
 	Now.RadioTuned = Forms(Tuned);
 	for (const FCENetForm& F : Now.RadioTuned) Now.RadioFrequency.Add(From.RadioFrequency.FindRef(F.ToFormKey()));
+	TSet<FFormKey> Texted;
+	for (const TPair<FFormKey, FString>& T : From.ActivateText) Texted.Add(T.Key);
+	Now.Texted = Forms(Texted);
+	for (const FCENetForm& F : Now.Texted) Now.ActivateText.Add(From.ActivateText.FindRef(F.ToFormKey()));
 	if (!(Now == ReferenceState)) ReferenceState = MoveTemp(Now);
 }
 
@@ -607,6 +611,7 @@ void ACEGameState::OnRep_ReferenceState()
 	for (const FCENetForm& F : ReferenceState.RadioOn) To.RadioOn.Add(F.ToFormKey());
 	for (const FCENetForm& F : ReferenceState.RadioOff) To.RadioOff.Add(F.ToFormKey());
 	for (int32 i = 0; i < ReferenceState.RadioTuned.Num() && i < ReferenceState.RadioFrequency.Num(); ++i) To.RadioFrequency.Add(ReferenceState.RadioTuned[i].ToFormKey(), ReferenceState.RadioFrequency[i]);
+	for (int32 i = 0; i < ReferenceState.Texted.Num() && i < ReferenceState.ActivateText.Num(); ++i) To.ActivateText.Add(ReferenceState.Texted[i].ToFormKey(), ReferenceState.ActivateText[i]);
 	UE_LOG(LogCommonwealth, Log, TEXT("Host's reference state: %d blocked (%d hidden), radios %d on, %d off, %d tuned"), To.Blocked.Num(), To.BlockedHidden.Num(), To.RadioOn.Num(), To.RadioOff.Num(), To.RadioFrequency.Num());
 	Scripts->SetHostReferenceState(MoveTemp(To));
 }

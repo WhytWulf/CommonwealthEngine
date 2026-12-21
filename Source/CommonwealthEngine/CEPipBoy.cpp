@@ -927,9 +927,11 @@ void FCEFrontEnd::PipRefreshExtraTab(const CEPipBoyTabs::FTab& Tab)
 	Clip->SetVisible(true);
 	// Values: the host's scripts (actor values and globals live there).
 	const UCEScriptSubsystem* Scripts = Owner.IsValid() && Owner->HasAuthority() ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
-	const TArray<CEPipBoyTabs::FRow> ExtraRows = CEPipBoyTabs::RowsOf(*Data, Tab, [Scripts](const FFormKey& Form, bool bActorValue)
+	// (A friend: the host sends theirs.)
+	const ACEPlayerController* Friend = Owner.Get();
+	const TArray<CEPipBoyTabs::FRow> ExtraRows = CEPipBoyTabs::RowsOf(*Data, Tab, [Scripts, Friend](const FFormKey& Form, bool bActorValue)
 	{
-		if (!Scripts) return 0.f;
+		if (!Scripts) return Friend ? Friend->PipTabValue(Form, bActorValue) : 0.f;
 		return bActorValue ? Scripts->GetActorValue(UCEScriptSubsystem::PlayerReference(), Form) : Scripts->GlobalValue(Form);
 	});
 	PipExtraRows = ExtraRows.Num();

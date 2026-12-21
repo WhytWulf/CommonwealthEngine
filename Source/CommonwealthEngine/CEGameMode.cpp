@@ -3007,6 +3007,8 @@ void ACEGameMode::TickNetTest()
 		{
 			NetTestDoorTime = 0;
 			Scripts->BlockActivation(FFormKey(TEXT("Fallout4.esm"), 0x001977), true, true);
+			// A script's own word for activating something (SetActivateTextOverride): the friend's prompt says it too.
+			Scripts->SetActivateTextOverride(FFormKey(TEXT("Fallout4.esm"), 0x0019F8), TEXT("NetTest Prompt"));
 			// The host made bigger and see-through (SetScale, SetAlpha).
 			Scripts->SetReferenceScale(UCEScriptSubsystem::PlayerReference(), 1.25f);
 			Scripts->SetActorAlpha(UCEScriptSubsystem::PlayerReference(), 0.5f);

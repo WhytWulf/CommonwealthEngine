@@ -364,10 +364,12 @@ bool FCEHud::UpdateRollover()
 				}
 				// Nothing in it (where the contents are known: the host): said, as the game's rollover does, so an empty
 				// mailbox isn't mistaken for one that won't open.
-				if (Type == MakeTag("CONT") && !Name.IsEmpty() && PC->HasAuthority())
+				// (A friend: the host says.)
+				if (Type == MakeTag("CONT") && !Name.IsEmpty())
 				{
 					UCEScriptSubsystem* Scripts = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
-					if (Scripts && Scripts->GetReferenceItems(Reference).IsEmpty())
+					const ACEPlayerController::FRolloverInfo* Info = PC->HasAuthority() ? nullptr : PC->RolloverInfoFor(Reference);
+					if (Scripts && (PC->HasAuthority() ? Scripts->GetReferenceItems(Reference).IsEmpty() : Info && Info->bEmpty))
 					{
 						const FString Empty = Scripts->GetGameSettingString(TEXT("sEmpty"));
 						Name = FString::Printf(TEXT("%s (%s)"), *Name, Empty.IsEmpty() ? TEXT("Empty") : *Empty);
@@ -417,11 +419,18 @@ bool FCEHud::UpdateRollover()
 	FString PerkLabel;
 	PC->RolloverPerk = FFormKey();
 	PC->RolloverDefaultPerk = FFormKey();
-	if (bShow && Workbench.IsNull() && !Looked.IsNull() && PC->HasAuthority() && PC->IsLocalController())
+	if (bShow && Workbench.IsNull() && !Looked.IsNull() && PC->IsLocalController())
 	{
-		if (UCEScriptSubsystem* Scripts = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+		// The host's own perks here; a friend's from the host (perks and their conditions are the scripts').
+		TArray<UCEScriptSubsystem::FPerkActivateChoice> Choices;
+		UCEScriptSubsystem* Scripts = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		if (PC->HasAuthority()) { if (Scripts) Choices = Scripts->GetPerkActivateChoices(UCEScriptSubsystem::PlayerReference(), Looked); }
+		else if (const ACEPlayerController::FRolloverInfo* Info = PC->RolloverInfoFor(Looked))
 		{
-			for (const UCEScriptSubsystem::FPerkActivateChoice& C : Scripts->GetPerkActivateChoices(UCEScriptSubsystem::PlayerReference(), Looked))
+			for (const FCENetPerkChoice& N : Info->Choices) Choices.Add({ N.Perk.ToKey(), uint16(N.EntryId), N.Label, uint16(N.Flags) });
+		}
+		{
+			for (const UCEScriptSubsystem::FPerkActivateChoice& C : Choices)
 			{
 				const FString Label = C.Label.IsEmpty() ? Library->Translate(TEXT("$Activate")) : Library->Translate(C.Label);
 				PC->RolloverPerkTarget = Looked;

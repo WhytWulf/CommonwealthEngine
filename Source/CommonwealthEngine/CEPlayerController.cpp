@@ -40,6 +40,7 @@
 #include "CEWorld/CEExteriorActor.h"
 #include "CEWorld/CECharGen.h"
 #include "CEWorld/CEGameData.h"
+#include "CEPipBoyTabs.h"
 #include "CEData/RenderRecords.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "EngineUtils.h"
@@ -1518,8 +1519,46 @@ void ACEPlayerController::ServerPerkActivate_Implementation(FCEFormRef Target, F
 {
 	// (Perks and their conditions are the scripts' player's: the host's own.)
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
-	if (!Scripts || !IsLocalController() || EntryId < 0 || EntryId > MAX_uint16) return;
+	// (The calling player's: a friend's perks for a friend.)
+	if (!Scripts || EntryId < 0 || EntryId > MAX_uint16) return;
 	Scripts->RunPerkActivateChoice(MyScriptReference(), Target.ToKey(), Perk.ToKey(), uint16(EntryId));
+}
+
+void ACEPlayerController::ServerAskRollover_Implementation(FCEFormRef Target)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Looked = Target.ToKey();
+	if (!Scripts || Looked.IsNull()) return;
+	TArray<FCENetPerkChoice> Choices;
+	for (const UCEScriptSubsystem::FPerkActivateChoice& C : Scripts->GetPerkActivateChoices(MyScriptReference(), Looked))
+	{
+		FCENetPerkChoice& N = Choices.AddDefaulted_GetRef();
+		N.Perk = FCEFormRef(C.Perk);
+		N.EntryId = C.EntryId;
+		N.Label = C.Label;
+		N.Flags = uint8(C.Flags);
+	}
+	ClientRolloverInfo(Target, Scripts->GetReferenceItems(Looked).IsEmpty(), Choices);
+}
+
+void ACEPlayerController::ClientRolloverInfo_Implementation(FCEFormRef Target, bool bEmpty, const TArray<FCENetPerkChoice>& Choices)
+{
+	RolloverInfo.Target = Target.ToKey();
+	RolloverInfo.bEmpty = bEmpty;
+	RolloverInfo.Choices = Choices;
+}
+
+const ACEPlayerController::FRolloverInfo* ACEPlayerController::RolloverInfoFor(const FFormKey& Target)
+{
+	if (Target.IsNull()) { RolloverAsked = FFormKey(); return nullptr; }
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (Target != RolloverAsked || Now - RolloverAskedAt > 2.0)
+	{
+		RolloverAsked = Target;
+		RolloverAskedAt = Now;
+		ServerAskRollover(FCEFormRef(Target));
+	}
+	return RolloverInfo.Target == Target ? &RolloverInfo : nullptr;
 }
 
 void ACEPlayerController::ServerReceiveFrame_Implementation(const TArray<uint8>& Frame)
@@ -1981,6 +2020,46 @@ void ACEPlayerController::turn(float Seconds, float YawRate, float PitchRate)
 	AutoTurnRate = FVector2f(YawRate, PitchRate);
 }
 
+void ACEPlayerController::SyncPipTabValues()
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	UCEWorldSubsystem* WorldData = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	if (!Scripts || !WorldData || !WorldData->IsGameDataReady()) return;
+	if (!bPipTabFormsKnown)
+	{
+		// Every form the tabs read (a value of 1 for each: no filter hides a row, so every row's own form is asked for).
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = WorldData->GetGameData(Error);
+		if (!Data) return;
+		bPipTabFormsKnown = true;
+		for (const int32 Page : { 0, 2 })
+		{
+			for (const CEPipBoyTabs::FTab* Tab : CEPipBoyTabs::TabsFor(*Data, Page))
+			{
+				CEPipBoyTabs::RowsOf(*Data, *Tab, [this](const FFormKey& Form, bool bActorValue) { PipTabForms.AddUnique({ Form, bActorValue }); return 1.f; });
+			}
+		}
+	}
+	if (PipTabForms.IsEmpty()) return;
+	TArray<float> Values;
+	for (const TPair<FFormKey, bool>& F : PipTabForms) Values.Add(F.Value ? Scripts->GetActorValue(MyScriptReference(), F.Key) : Scripts->GlobalValue(F.Key));
+	if (Values == SentPipTabValues) return;
+	SentPipTabValues = Values;
+	TArray<FCEFormRef> Forms;
+	TArray<uint8> Kinds;
+	for (const TPair<FFormKey, bool>& F : PipTabForms) { Forms.Add(FCEFormRef(F.Key)); Kinds.Add(F.Value ? 1 : 0); }
+	ClientPipTabValues(Forms, Kinds, Values);
+}
+
+void ACEPlayerController::ClientPipTabValues_Implementation(const TArray<FCEFormRef>& Forms, const TArray<uint8>& Kinds, const TArray<float>& Values)
+{
+	PipTabValues.Reset();
+	for (int32 i = 0; i < Forms.Num() && i < Kinds.Num() && i < Values.Num(); ++i) PipTabValues.Add({ Forms[i].ToKey(), Kinds[i] != 0 }, Values[i]);
+	int32 Set = 0;
+	for (const float V : Values) Set += V != 0.f ? 1 : 0;
+	UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy tabs: %d values from the host (%d not 0)"), PipTabValues.Num(), Set);
+}
+
 void ACEPlayerController::Tick(float DeltaSeconds)
 {
 	if (bAreaPending) DeliverArea();
@@ -1995,6 +2074,11 @@ void ACEPlayerController::Tick(float DeltaSeconds)
 		SetControlRotation(R);
 	}
 	if (HasAuthority()) TickContainer();
+	if (HasAuthority() && !IsLocalController() && GetWorld()->GetTimeSeconds() >= NextPipTabSync)
+	{
+		NextPipTabSync = GetWorld()->GetTimeSeconds() + 1.0;
+		SyncPipTabValues();
+	}
 	if (APawn* Walker = GetPawn(); Walker && GetWorld()->GetTimeSeconds() < AutoWalkUntil)
 	{
 		Walker->AddMovementInput(FRotator(0.0, GetControlRotation().Yaw + AutoWalkDirection, 0.0).Vector());
@@ -2184,7 +2268,8 @@ void ACEPlayerController::TickNetTest()
 			MyEffects += M.bFromHost && !M.Player.IsNull() && M.Player == Me->GetScriptReference() ? 1 : 0;
 		}
 		const int32 Fires = Fire ? Fire->NumFiresShown() : 0;
-		const bool bBlocked = Scripts->IsActivationBlocked(FFormKey(TEXT("Fallout4.esm"), 0x001977)) && Scripts->IsActivationHidden(FFormKey(TEXT("Fallout4.esm"), 0x001977));
+		const bool bBlocked = Scripts->IsActivationBlocked(FFormKey(TEXT("Fallout4.esm"), 0x001977)) && Scripts->IsActivationHidden(FFormKey(TEXT("Fallout4.esm"), 0x001977))
+			&& Scripts->GetActivateTextOverride(FFormKey(TEXT("Fallout4.esm"), 0x0019F8)) == TEXT("NetTest Prompt");
 		const ACEGameState* World = GetWorld()->GetGameState<ACEGameState>();
 		const UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
 		const double Aired = Audio ? Audio->OnAirFor(FFormKey(TEXT("Fallout4.esm"), 0x0001977)) : -1.0;
@@ -2233,6 +2318,8 @@ void ACEPlayerController::TickNetTest()
 				if (const UStaticMeshComponent* Body = Cell->FindLooseBody(L.Reference.ToFormKey()); Body && FMath::IsNearlyEqual(float(Body->GetComponentScale().X), 1.5f, 0.05f)) bLooseScaled = true;
 			}
 		}
+		// The host answers this player's rollover (what only it knows: perk choices, an empty container).
+		const bool bRollover = RolloverInfoFor(FFormKey(TEXT("Fallout4.esm"), 0x001977)) != nullptr;
 		// Scripts' SetRace on this player (a ghoul: built here as one) and graph variable on the host.
 		bool bRace = false;
 		if (const UCEWorldSubsystem* Places = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>(); Places && Places->IsGameDataReady())
@@ -2263,13 +2350,13 @@ void ACEPlayerController::TickNetTest()
 		else NetTestRagdollFrom.Reset();
 		const bool bLooks = bObject && FMath::IsNearlyEqual(Host->GetScriptScale(), 1.25f, 0.01f) && FMath::IsNearlyEqual(float(Host->GetActorScale3D().X), 1.25f, 0.01f)
 			&& FMath::IsNearlyEqual(Host->GetScriptAlpha(), 0.5f, 0.01f) && FMath::IsNearlyEqual(Me->GetScriptScale(), 1.f, 0.01f);
-		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1 && bNetTestRagdollFollowed && bRace && bVariable && bAnimatedScaled && bLooseScaled)
+		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1 && bNetTestRagdollFollowed && bRace && bVariable && bAnimatedScaled && bLooseScaled && bRollover)
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, host bigger and see-through, an object scaled and another seen gliding, the host's ragdoll followed, this player a ghoul by script, the host's graph variable, an animated model and a loose body scaled"), Effects, Fires));
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, a script's activate prompt, the host's rollover answer, host bigger and see-through, an object scaled and another seen gliding, the host's ragdoll followed, this player a ghoul by script, the host's graph variable, an animated model and a loose body scaled"), Effects, Fires));
 		}
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{
-			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, ragdoll %d, race %d, variable %d, animated %d, loose %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bNetTestRagdollFollowed, bRace, bVariable, bAnimatedScaled, bLooseScaled, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, ragdoll %d, race %d, variable %d, animated %d, loose %d, rollover %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bNetTestRagdollFollowed, bRace, bVariable, bAnimatedScaled, bLooseScaled, bRollover, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
 		}
 		return;
 	}

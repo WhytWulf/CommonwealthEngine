@@ -30,6 +30,23 @@ struct FCEBarterItem
 	int32 Price = 0;
 };
 
+/** A perk's activate choice on what a friend looks at, as the host works it out for them. */
+USTRUCT()
+struct FCENetPerkChoice
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCEFormRef Perk;
+	UPROPERTY()
+	int32 EntryId = 0;
+	UPROPERTY()
+	FString Label;
+	/** 1 run immediately, 2 replace the default activation. */
+	UPROPERTY()
+	uint8 Flags = 0;
+};
+
 /** Something on the Pip-Boy's world map, as the server sends it to a player. */
 USTRUCT()
 struct FCEMapPin
@@ -87,6 +104,19 @@ public:
 	struct FPendingArea { FFormKey Place; bool bOutside = false; int32 Slot = 0; } PendingArea;
 	bool bAreaPending = false;
 	void DeliverArea();
+	/** Server -> a friend: their values for the rows of the Pip-Boy's extra tabs (Pipboy Tabs): forms, kinds (1 an actor
+	 *  value of theirs, 0 a global), values, in step. Sent when they change. */
+	UFUNCTION(Client, Reliable)
+	void ClientPipTabValues(const TArray<FCEFormRef>& Forms, const TArray<uint8>& Kinds, const TArray<float>& Values);
+	/** A friend: the host's word on a Pip-Boy tab row's value (0 until it comes). */
+	float PipTabValue(const FFormKey& Form, bool bActorValue) const { const float* V = PipTabValues.Find({ Form, bActorValue }); return V ? *V : 0.f; }
+	TMap<TPair<FFormKey, bool>, float> PipTabValues;
+	/** Server, a friend's controller: the forms the tabs read (found once), what was sent last, when to look again. */
+	void SyncPipTabValues();
+	TArray<TPair<FFormKey, bool>> PipTabForms;
+	bool bPipTabFormsKnown = false;
+	TArray<float> SentPipTabValues;
+	double NextPipTabSync = 0.0;
 	UFUNCTION(Client, Reliable)
 	void ClientEnterWorkshop(FCEFormRef Workbench);
 	/** Server -> client: what the workbench holds (components for building), after entering and after each change. */
@@ -120,6 +150,19 @@ public:
 	/** A perk choice there that replaces the default activation (flag 2): E runs it (the label is E's). */
 	FFormKey RolloverDefaultPerk;
 	int32 RolloverDefaultPerkEntry = 0;
+	/**
+	 * A friend's rollover: what only the host knows about what they look at (their perks' activate choices there,
+	 * whether a container is empty). Asked when the target changes and every 2 s while it stays; the last answer kept.
+	 */
+	UFUNCTION(Server, Reliable)
+	void ServerAskRollover(FCEFormRef Target);
+	UFUNCTION(Client, Reliable)
+	void ClientRolloverInfo(FCEFormRef Target, bool bEmpty, const TArray<FCENetPerkChoice>& Choices);
+	struct FRolloverInfo { FFormKey Target; bool bEmpty = false; TArray<FCENetPerkChoice> Choices; } RolloverInfo;
+	FFormKey RolloverAsked;
+	double RolloverAskedAt = 0.0;
+	/** A friend: asks again if Target is new or the last answer is old; the answer for Target (null until it comes). */
+	const FRolloverInfo* RolloverInfoFor(const FFormKey& Target);
 	/** Test (host): the activate choices the player's perks offer on a reference; Choose (0-based) takes one. */
 	UFUNCTION(Exec)
 	void perkchoices(const FString& Reference, int32 Choose = -1);

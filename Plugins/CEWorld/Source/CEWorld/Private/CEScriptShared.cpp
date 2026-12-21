@@ -941,6 +941,7 @@ UCEScriptSubsystem::FHostReferenceState UCEScriptSubsystem::GetHostReferenceStat
 		{
 			for (const TPair<FFormKey, FString>& T : *Texts) Out.RadioFrequency.Add(T.Key, FCString::Atof(*T.Value));
 		}
+		if (const TMap<FFormKey, FString>* Texts = State->RefTexts.Find(TEXT("ActivateText"))) for (const TPair<FFormKey, FString>& T : *Texts) if (!T.Value.IsEmpty()) Out.ActivateText.Add(T.Key, T.Value);
 	}
 	return Out;
 }

@@ -262,6 +262,8 @@ public:
 	void NoteTriggerOccupant(const FFormKey& Trigger, const FFormKey& Actor, bool bInside);
 	/** A script's SetActivateTextOverride for a reference (the rollover's verb), else empty. */
 	FString GetActivateTextOverride(const FFormKey& Reference) const;
+	/** Sets it (empty: the reference's own again). */
+	void SetActivateTextOverride(const FFormKey& Reference, const FString& Text);
 
 	/** A reference's animation passed a text key / finished a sequence (from the cell's animated objects). */
 	void OnAnimationEvent(const FFormKey& Reference, const FString& Event);
@@ -1115,6 +1117,8 @@ public:
 	{
 		TSet<FFormKey> Blocked, BlockedHidden, RadioOn, RadioOff;
 		TMap<FFormKey, float> RadioFrequency;
+		/** Scripts' own words for activating references (SetActivateTextOverride). */
+		TMap<FFormKey, FString> ActivateText;
 	};
 	FHostReferenceState GetHostReferenceState() const;
 	void SetHostReferenceState(FHostReferenceState&& From);

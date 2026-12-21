@@ -106,10 +106,16 @@ struct FCENetReferenceState
 	TArray<FCENetForm> RadioTuned;
 	UPROPERTY()
 	TArray<float> RadioFrequency;
+	/** Scripts' activate texts: references and their words, in step. */
+	UPROPERTY()
+	TArray<FCENetForm> Texted;
+	UPROPERTY()
+	TArray<FString> ActivateText;
 
 	bool operator==(const FCENetReferenceState& O) const
 	{
-		return Blocked == O.Blocked && BlockedHidden == O.BlockedHidden && RadioOn == O.RadioOn && RadioOff == O.RadioOff && RadioTuned == O.RadioTuned && RadioFrequency == O.RadioFrequency;
+		return Blocked == O.Blocked && BlockedHidden == O.BlockedHidden && RadioOn == O.RadioOn && RadioOff == O.RadioOff && RadioTuned == O.RadioTuned && RadioFrequency == O.RadioFrequency
+			&& Texted == O.Texted && ActivateText == O.ActivateText;
 	}
 };
 

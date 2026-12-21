@@ -33,9 +33,18 @@ namespace
 
 FString UCEScriptSubsystem::GetActivateTextOverride(const FFormKey& Reference) const
 {
+	if (HostReferences.IsSet()) return HostReferences->ActivateText.FindRef(Reference); // (a client: the host's)
 	const TMap<FFormKey, FString>* Texts = State ? State->RefTexts.Find(TEXT("ActivateText")) : nullptr;
 	const FString* Text = Texts ? Texts->Find(Reference) : nullptr;
 	return Text ? *Text : FString();
+}
+
+void UCEScriptSubsystem::SetActivateTextOverride(const FFormKey& Reference, const FString& Text)
+{
+	if (!State) return;
+	TMap<FFormKey, FString>& Texts = State->RefTexts.FindOrAdd(TEXT("ActivateText"));
+	if (Text.IsEmpty()) Texts.Remove(Reference);
+	else Texts.Add(Reference, Text);
 }
 
 void UCEScriptSubsystem::NoteTriggerOccupant(const FFormKey& Trigger, const FFormKey& Actor, bool bInside)
@@ -173,13 +182,12 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 	{
 		// SetActivateTextOverride(akMessage): the rollover says the message's text instead (None: its own again).
 		const FFormKey Me = Self(C), Message = ArgForm(C, 0);
-		TMap<FFormKey, FString>& Texts = State->RefTexts.FindOrAdd(TEXT("ActivateText"));
 		const TSharedPtr<const FCEGameData> Data = GameData();
 		FRecordData R;
-		if (Message.IsNull() || !Data || !ReadRecord(Message, R)) { Texts.Remove(Me); return; }
+		if (Message.IsNull() || !Data || !ReadRecord(Message, R)) { SetActivateTextOverride(Me, FString()); return; }
 		FString Text = Data->GetText(R, Tag("FULL"));
 		if (Text.IsEmpty()) Text = Data->GetText(R, Tag("DESC"));
-		Texts.Add(Me, Text);
+		SetActivateTextOverride(Me, Text);
 	});
 	V.RegisterNative(Ref, TEXT("SetPlayerHasTaken"), [Self, Flags, Bool](FNativeCall& C) { if (Bool(C, 0, true)) Flags(TEXT("PlayerHasTaken")).Add(Self(C)); else Flags(TEXT("PlayerHasTaken")).Remove(Self(C)); });
 	V.RegisterNative(Ref, TEXT("SetHarvested"), [Self, Flags, Bool](FNativeCall& C) { if (Bool(C, 0, true)) Flags(TEXT("Harvested")).Add(Self(C)); else Flags(TEXT("Harvested")).Remove(Self(C)); });
