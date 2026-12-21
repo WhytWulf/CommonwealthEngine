@@ -1371,7 +1371,7 @@ bool UCEAudioSubsystem::DescribeTransmitter(const FFormKey& Transmitter, const F
 	B.bEverywhere = Tx.IsEverywhere();
 	B.RangeCm = Tx.MaxRange * float(CEWorld::UnitsToCm);
 	FPlacement At;
-	if (S->FindReference(Transmitter, At)) B.At = CEWorld::ToUnrealPosition(At.Position);
+	if (S->FindReference(Transmitter, At)) B.At = S->ToUnrealAt(Transmitter, At.Position);
 	const FFormKey Cell = S->CurrentCellOf(Transmitter);
 	const FFormKey World = Cell.IsNull() ? FFormKey() : D->GetDatabase().GetCellWorld(Cell);
 	B.Space = World.IsNull() ? Cell : World;

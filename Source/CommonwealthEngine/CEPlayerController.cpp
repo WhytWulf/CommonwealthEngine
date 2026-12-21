@@ -1983,6 +1983,7 @@ void ACEPlayerController::turn(float Seconds, float YawRate, float PitchRate)
 
 void ACEPlayerController::Tick(float DeltaSeconds)
 {
+	if (bAreaPending) DeliverArea();
 	Super::Tick(DeltaSeconds);
 	if (Photo.bOn) TickPhotoMode(DeltaSeconds);
 	TickItemPreview(DeltaSeconds);
@@ -2230,6 +2231,29 @@ void ACEPlayerController::TickNetTest()
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{
 			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
+		}
+		return;
+	}
+	if (NetTest == TEXT("client_areas"))
+	{
+		// The host sends this player alone to ConcordSpeakeasy: built here in the slot the host has it in, and they
+		// stand in it for 10 s.
+		const ACEGameState* State = GetWorld()->GetGameState<ACEGameState>();
+		const ACECellActor* Cell = State ? State->GetClientCell() : nullptr;
+		const ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+		FString Error;
+		const UCEWorldSubsystem* Places = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+		const TSharedPtr<const FCEGameData> Data = Places && Places->IsGameDataReady() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error) : nullptr;
+		const FFormKey Speakeasy = Data ? Data->GetDatabase().FindCellByEditorId(TEXT("ConcordSpeakeasy")) : FFormKey();
+		const bool bThere = Cell && Me && !Speakeasy.IsNull() && Cell->GetCell() == Speakeasy && Cell->GetAreaSlot() != 0
+			&& CEWorld::AreaSlotAt(Me->GetActorLocation()) == Cell->GetAreaSlot();
+		const bool bStanding = Me && Me->GetCharacterMovement() && Me->GetCharacterMovement()->IsMovingOnGround();
+		const double Now = FPlatformTime::Seconds();
+		if (!bThere || !bStanding) { NetTestRoamSince = 0; return; }
+		if (NetTestRoamSince == 0) { NetTestRoamSince = Now; return; }
+		if (Now - NetTestRoamSince > 10.0)
+		{
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("standing in %s, built here in slot %d"), *Speakeasy.ToString(), Cell->GetAreaSlot()));
 		}
 		return;
 	}
@@ -4131,4 +4155,48 @@ void ACEPlayerController::containertake(const FString& Item, int32 Count, int32 
 	const FFormKey Key = CEData::ParseFormKey(Item);
 	if (Key.IsNull()) return;
 	ServerTransferItem(FCEFormRef(Key), Count, Put == 0);
+}
+
+void ACEPlayerController::ClientEnterArea_Implementation(FName PlacePlugin, uint32 PlaceId, bool bOutside, int32 Slot)
+{
+	UE_LOG(LogCommonwealth, Log, TEXT("Area: %s %s:%06X (slot %d)"), bOutside ? TEXT("outside in") : TEXT("in"), *PlacePlugin.ToString(), PlaceId, Slot);
+	PendingArea = { FFormKey(PlacePlugin, PlaceId), bOutside, Slot };
+	bAreaPending = true;
+	DeliverArea();
+}
+
+void ACEPlayerController::DeliverArea()
+{
+	// (On joining the game state may not have arrived yet: handed over once it has.)
+	ACEGameState* State = bAreaPending ? GetWorld()->GetGameState<ACEGameState>() : nullptr;
+	if (!State) return;
+	bAreaPending = false;
+	State->LoadClientArea(PendingArea.Place, PendingArea.bOutside, PendingArea.Slot);
+}
+
+void ACEPlayerController::cocfriend(const FString& Cell)
+{
+	ACEGameMode* Mode = GetWorld()->GetAuthGameMode<ACEGameMode>();
+	ClientMessage(Mode ? Mode->SendFriendToCell(Cell) : FString(TEXT("Only the host sends friends")));
+}
+
+void ACEPlayerController::areas()
+{
+	FString Text;
+	if (const ACEGameMode* Mode = GetWorld()->GetAuthGameMode<ACEGameMode>())
+	{
+		Text = FString::Printf(TEXT("Host's place in slot %d; %d other place(s):"), Mode->GetHostSlot(), Mode->GetOtherAreas().Num());
+		for (const ACEGameMode::FHostArea& A : Mode->GetOtherAreas()) Text += FString::Printf(TEXT(" %s%s (slot %d)"), *A.Place.ToString(), A.bExterior ? TEXT(" outside") : TEXT(""), A.Slot);
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+		{
+			if (It->Get() && It->Get()->GetPawn()) Text += FString::Printf(TEXT("; %s in slot %d"), *Mode->PlayerNameOf(It->Get()), CEWorld::AreaSlotAt(It->Get()->GetPawn()->GetActorLocation()));
+		}
+	}
+	else if (const ACEGameState* State = GetWorld()->GetGameState<ACEGameState>())
+	{
+		const ACECellActor* Cell = State->GetClientCell();
+		Text = Cell ? FString::Printf(TEXT("Built here: cell %s (slot %d)"), *Cell->GetCell().ToString(), Cell->GetAreaSlot()) : FString(TEXT("Built here: outside (or nothing)"));
+	}
+	ClientMessage(Text);
+	UE_LOG(LogCommonwealth, Display, TEXT("%s"), *Text);
 }

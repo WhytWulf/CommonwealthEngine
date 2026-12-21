@@ -1,8 +1,8 @@
 # Two-process network smoke test: a headless listen server (with the host's own
 # player) and a headless remote client on localhost.
-# Usage: powershell -ExecutionPolicy Bypass -File Scripts\NetTest.ps1 [-Scenario basic|reject|door|sneak|prop|sync|weather|roam]
+# Usage: powershell -ExecutionPolicy Bypass -File Scripts\NetTest.ps1 [-Scenario basic|reject|door|sneak|prop|sync|weather|roam|areas]
 # 'door' needs the real game data (TestData config): both sides load Vault111Cryo and the host opens a door.
-param([ValidateSet('basic', 'reject', 'door', 'sneak', 'prop', 'sync', 'weather', 'roam')][string]$Scenario = 'basic', [int]$Port = 17777)
+param([ValidateSet('basic', 'reject', 'door', 'sneak', 'prop', 'sync', 'weather', 'roam', 'areas')][string]$Scenario = 'basic', [int]$Port = 17777)
 $ErrorActionPreference = 'Stop'
 $Engine = 'C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 $Project = (Join-Path $PSScriptRoot '..\CommonwealthEngine.uproject' | Resolve-Path).Path
@@ -53,6 +53,12 @@ if ($Scenario -eq 'basic') {
     $ClientWaitMs = 690000
     $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server_roam', '-CEWorldSpace=Commonwealth', '-CEGrid=-19,22', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
     $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client_roam', '-CEPlayerName=Friend', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ClientLog`""
+    $ClientMarker = 'CE_NETTEST_CLIENT_PASS'
+    $ServerMarker = 'CE_NETTEST_SERVER_PASS'
+} elseif ($Scenario -eq 'areas') {
+    # Separate areas: the host stays in the vault while the friend is sent alone to another interior.
+    $ServerArgs = @("`"$Project`"", "/Engine/Maps/Entry?listen", "-port=$Port", '-CENetTest=server_areas', '-CECell=Vault111Cryo', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ServerLog`""
+    $ClientArgs = @("`"$Project`"", "127.0.0.1:$Port", '-CENetTest=client_areas', '-CEPlayerName=Friend', '-CESharedMods=Shared.esm:42') + $Common + "-abslog=`"$ClientLog`""
     $ClientMarker = 'CE_NETTEST_CLIENT_PASS'
     $ServerMarker = 'CE_NETTEST_SERVER_PASS'
 } elseif ($Scenario -eq 'door') {

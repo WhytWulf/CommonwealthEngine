@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CESaveGame.h"
+#include "CEWorld/CECoordinates.h"
 #include "CommonwealthEngine.h"
 #include "CEWorld/CEGameData.h"
 #include "HAL/FileManager.h"
@@ -260,7 +261,8 @@ TArray<FCESaveHeader> CESave::List()
 void ACECharacter::SaveTo(FCESavedCharacter& Out) const
 {
 	Out.Reference = GetActorReference();
-	Out.Location = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	// (Measured in its own place: in multiplayer the host may be in an area slot other than the first; loads use slot 0.)
+	Out.Location = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight()) - CEWorld::AreaOrigin(CEWorld::AreaSlotAt(GetActorLocation()));
 	const AController* Who = GetController();
 	Out.Rotation = Who && Who->IsPlayerController() ? Who->GetControlRotation() : GetActorRotation();
 	// NPCs' looks come from their records; players' are their own.
@@ -291,7 +293,7 @@ void ACECharacter::RestoreFrom(const FCESavedCharacter& In)
 	GetCharacterMovement()->StopMovementImmediately();
 	if (In.bKeepPlace)
 	{
-		PlaceFeetAt(In.Location);
+		PlaceFeetAt(In.Location + CEWorld::AreaOrigin(CEWorld::AreaSlotAt(GetActorLocation()))); // (in the place it's spawned in)
 		SetActorRotation(FRotator(0.0, In.Rotation.Yaw, 0.0));
 	}
 	if (APlayerController* Player = Cast<APlayerController>(GetController()))

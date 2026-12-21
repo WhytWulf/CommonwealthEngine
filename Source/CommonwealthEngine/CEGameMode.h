@@ -120,10 +120,55 @@ private:
 	bool SwitchToExterior(const FFormKey& World, const FVector& Center, FString& OutError, bool bBlocking = true);
 	/** The first surface straight below a point (or the point itself if there's none). */
 	FVector GroundBelow(const FVector& Location) const;
-	/** Load door travel: XTEL's destination door's cell, arriving at Arrival. Only interiors load so far. */
-	bool TravelThroughDoor(const FFormKey& DestinationDoor, const FPlacement& Arrival, FString& OutError, const FFormKey& InCell = FFormKey());
-	/** Teleports every player: feet at Floor (or eyes at Floor when bEyes), facing Rotation. */
-	void PlacePlayers(const FVector& Location, const FRotator& Rotation, bool bEyes, bool bFree);
+	/** Load door travel: XTEL's destination door's cell, arriving at Arrival. Who went through (null: everyone goes;
+	 *  in multiplayer a player's own door takes only them). */
+	bool TravelThroughDoor(const FFormKey& DestinationDoor, const FPlacement& Arrival, FString& OutError, const FFormKey& InCell = FFormKey(), APlayerController* Who = nullptr);
+	/** Teleports every player (or Only that one): feet at Floor (or eyes at Floor when bEyes), facing Rotation. */
+	void PlacePlayers(const FVector& Location, const FRotator& Rotation, bool bEyes, bool bFree, APlayerController* Only = nullptr);
+
+public:
+	/**
+	 * Separate areas (CEGameModeAreas.cpp; SPEC "Separate areas"). The host's own place is CellActor / Exterior, in
+	 * slot HostSlot; places only friends are in are OtherAreas, each in its own slot (CEWorld::AreaOrigin), unseen
+	 * here but simulated. A player's area is the slot their body is in.
+	 */
+	struct FHostArea
+	{
+		FFormKey Place; // the interior cell, or the worldspace
+		bool bExterior = false;
+		int32 Slot = 0;
+		TWeakObjectPtr<ACECellActor> Cell;
+		TWeakObjectPtr<class ACEExteriorActor> Exterior;
+	};
+private:
+	TArray<FHostArea> OtherAreas;
+	int32 HostSlot = 0;
+	/** While the host goes somewhere on their own (their load door in multiplayer): friends keep the place it leaves. */
+	bool bHostOnlyTravel = false;
+	/** Before the host's place is replaced (SwitchToCell / SwitchToExterior): keeps or drops the old one; true if the
+	 *  new place is one already held for friends (now the host's). */
+	bool ReplaceHostArea(const FFormKey& Place);
+	int32 FreeAreaSlot() const;
+	bool AnyPlayerInSlot(int32 Slot, const APlayerController* Except = nullptr) const;
+	FFormKey HostPlace() const;
+	/** A friend goes through a load door (or is sent to a cell's entry) on their own: their place is loaded (or
+	 *  joined) in its own slot and only they move. */
+	bool TravelFriend(APlayerController* Who, const FFormKey& DestinationDoor, const FPlacement& Arrival, FString& OutError, const FFormKey& InCell = FFormKey(), bool bAtEntry = false);
+	/** Friends arriving outside: held (no gravity) until the ground round them is in. */
+	struct FFriendArrival { TWeakObjectPtr<APlayerController> Who; FVector Location; FRotator Facing; bool bFree = false; double Start = 0; };
+	TArray<FFriendArrival> FriendArrivals;
+	/** What each remote player was last told to load (ACEPlayerController::ClientEnterArea). */
+	TMap<TWeakObjectPtr<APlayerController>, FString> SentAreas;
+	/** Every frame: arrivals, empty places unloaded, friends told their area, only the host's place seen here. */
+	void TickAreas();
+	/** The player controller a script's player reference is (null: none, or the host's when not a player). */
+	APlayerController* ControllerOfScriptPlayer(const FFormKey& Player) const;
+public:
+	/** `cocfriend <cell>` (tests, host console): sends the first friend alone to an interior's entry. */
+	FString SendFriendToCell(const FString& CellName);
+	const TArray<FHostArea>& GetOtherAreas() const { return OtherAreas; }
+	int32 GetHostSlot() const { return HostSlot; }
+private:
 	void TickScreenshot();
 	/** -CERun="5:coc Vault111Cryo|12:obj gc|14:cow Commonwealth -20 21": console commands at set times (seconds), for tests. */
 	void TickScript();
@@ -156,12 +201,14 @@ private:
 	bool bPendingPrologue = false;
 	void FinishStartCell();
 	/** A load door into an exterior: the players are held (no gravity) at the arrival until the area is in. */
-	struct FPendingArrival { FVector Location; FRotator Facing; bool bFree = false; FString Name; double Start = 0; TFunction<void()> OnArrived; };
+	struct FPendingArrival { FVector Location; FRotator Facing; bool bFree = false; FString Name; double Start = 0; TFunction<void()> OnArrived; TWeakObjectPtr<APlayerController> Only; };
 	TOptional<FPendingArrival> PendingArrival;
 	/** Scripts' open message boxes: id -> what to do with the button chosen. */
 	TMap<int32, TFunction<void(int32)>> MessageBoxes;
 	int32 NextMessageBoxId = 1;
-	struct FPendingTravel { FFormKey Door; FPlacement Arrival; int32 Frames = 0; FFormKey Cell; };
+	struct FPendingTravel { FFormKey Door; FPlacement Arrival; int32 Frames = 0; FFormKey Cell; TWeakObjectPtr<APlayerController> Who; };
+	/** Friends' own load doors, taken next frame (TickAreas). */
+	TArray<FPendingTravel> FriendTravels;
 	TOptional<FPendingTravel> PendingTravel;
 	/** What waits for the player to arrive (a script sat them in furniture where they're going). */
 	TArray<TFunction<void()>> AfterTravel;

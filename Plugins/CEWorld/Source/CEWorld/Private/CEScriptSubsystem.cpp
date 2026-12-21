@@ -476,10 +476,11 @@ void UCEScriptSubsystem::MoveTriggerIfAny(const FFormKey& Reference, const FPlac
 	// Any loaded cell holds the box (it's placed in world space): the nearest, so it goes when that part unloads.
 	ACECellActor* Best = nullptr;
 	double BestDist = TNumericLimits<double>::Max();
-	const FVector At = CEWorld::ToUnrealPosition(To.Position);
+	const FVector At = ToUnrealAt(Reference, To.Position);
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
 	{
-		const double D = FVector::DistSquared(It->GetActorLocation(), At);
+		if (It->GetAreaSlot() != CEWorld::AreaSlotAt(At)) continue; // (another area)
+		const double D = FVector::DistSquared(It->GetActorLocation() + It->GetOrigin(), At);
 		if (!Best || D < BestDist) { Best = *It; BestDist = D; }
 	}
 	if (!Best) return;

@@ -371,7 +371,7 @@ void ACEPlayerController::search(const FString& Reference)
 	FString Error;
 	if (Scripts && Data && Scripts->FindReference(Key, At) && Data->GetDatabase().Read(Key, Record, Error))
 	{
-		OpenContainer(Key, Record.GetFormKey(CEData::MakeTag("NAME")), CEWorld::ToUnrealPosition(At.Position));
+		OpenContainer(Key, Record.GetFormKey(CEData::MakeTag("NAME")), Scripts->ToUnrealAt(Key, At.Position));
 		return;
 	}
 	UE_LOG(LogCommonwealth, Warning, TEXT("search: no actor or container %s"), *Reference);
@@ -400,7 +400,7 @@ void ACEPlayerController::containers(float Radius)
 		for (const FCellRenderList::FItem& Item : It->GetPlacedItems())
 		{
 			if ((Item.BaseType != CEData::MakeTag("CONT") && Item.BaseType != CEData::MakeTag("DOOR")) || Item.bHasLocal) continue;
-			const double Distance = FVector::Dist(CEWorld::ToUnrealPosition(Item.Placement.Position), Me->GetActorLocation());
+			const double Distance = FVector::Dist(It->PlacedPosition(Item.Placement.Position), Me->GetActorLocation());
 			if (Distance > Radius) continue;
 			const UCEScriptSubsystem::FLock Lock = Scripts ? Scripts->GetLock(Item.Reference) : UCEScriptSubsystem::FLock();
 			if (Item.BaseType == CEData::MakeTag("DOOR") && !Lock.bLocked) continue;

@@ -80,6 +80,13 @@ public:
 
 	// ---------------------------------------------------------------- settlements (CEPlayerWorkshop.cpp)
 	/** Server -> client: into workshop mode at a workbench (activated, or V held in its build area). */
+	/** Host to a friend: they're in Place (an interior, or a worldspace when bOutside) in area slot Slot; their
+	 *  machine builds it (ACEGameState::LoadClientArea). */
+	UFUNCTION(Client, Reliable)
+	void ClientEnterArea(FName PlacePlugin, uint32 PlaceId, bool bOutside, int32 Slot);
+	struct FPendingArea { FFormKey Place; bool bOutside = false; int32 Slot = 0; } PendingArea;
+	bool bAreaPending = false;
+	void DeliverArea();
 	UFUNCTION(Client, Reliable)
 	void ClientEnterWorkshop(FCEFormRef Workbench);
 	/** Server -> client: what the workbench holds (components for building), after entering and after each change. */
@@ -789,6 +796,12 @@ public:
 	/** Test: ObjectReference.TranslateTo by an offset (game units; turning Turn degrees about Z), at Speed units/s. */
 	UFUNCTION(Exec)
 	void translate(const FString& Reference, float X, float Y, float Z, float Speed = 50.f, float Turn = 0.f);
+	/** Host: sends the first friend alone to an interior's entry (separate areas: tests). */
+	UFUNCTION(Exec)
+	void cocfriend(const FString& Cell);
+	/** The places held at once and who is in each (host), or the one built here (friend). */
+	UFUNCTION(Exec)
+	void areas();
 	/** Walks for Seconds, Direction degrees from the way the camera faces (90 right, 180 back); for testing without key presses. */
 	UFUNCTION(Exec)
 	void walk(float Seconds = 2.f, float Direction = 0.f);

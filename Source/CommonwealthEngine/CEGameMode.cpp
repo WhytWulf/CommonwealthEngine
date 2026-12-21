@@ -589,7 +589,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				ACECharacter* Who = Arg.IsNull() ? nullptr : Find(Arg);
 				UCEScriptSubsystem* Scripts = Body->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 				FPlacement At;
-				if (!Who && !Arg.IsNull() && Scripts && Scripts->FindReference(Arg, At)) Point = CEWorld::ToUnrealPosition(At.Position);
+				if (!Who && !Arg.IsNull() && Scripts && Scripts->FindReference(Arg, At)) Point = Scripts->ToUnrealAt(Arg, At.Position);
 				Body->SetScriptLookAt(Who, Point);
 			}
 			else if (Command == TEXT("ResetHealth")) Body->Heal(Body->GetHealthMax());
@@ -607,7 +607,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				else if (UCEScriptSubsystem* Scripts = Body->GetWorld()->GetSubsystem<UCEScriptSubsystem>())
 				{
 					FPlacement At;
-					if (Scripts->FindReference(Arg, At)) From = CEWorld::ToUnrealPosition(At.Position);
+					if (Scripts->FindReference(Arg, At)) From = Scripts->ToUnrealAt(Arg, At.Position);
 				}
 				// As the game's: off its feet into its ragdoll (even at no magnitude), thrown harder the bigger; up again after.
 				const FVector Away = (Body->GetActorLocation() - From).GetSafeNormal2D();
@@ -762,7 +762,8 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (!Fire) return;
 			ACECharacter* By = nullptr;
 			for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It) if (It->GetScriptReference() == Source) { By = *It; break; }
-			Fire->Explode(CEWorld::ToUnrealPosition(Where), Explosion, By, FFormKey());
+			const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			Fire->Explode(Scripts ? Scripts->ToUnrealAt(Source.IsNull() ? Scripts->ActingPlayer() : Source, Where) : CEWorld::ToUnrealPosition(Where), Explosion, By, FFormKey());
 		};
 		// The character the host player looks at (within 30 m): LL_FourPlay's crosshair functions.
 		Scripts->CrosshairReference = [Host]() -> FFormKey
@@ -867,7 +868,15 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			// A newer journey replaces one not begun (a script's MoveTo, then a door, in one go: the door wins).
 			if (PendingTravel.IsSet() && PendingTravel->Door == TeleportDoor) return;
 			UE_LOG(LogCommonwealth, Log, TEXT("Travel through %s to %s"), *Door.ToString(), *TeleportDoor.ToString());
-			PendingTravel = FPendingTravel{ TeleportDoor, Arrival };
+			// Whoever the door's script acts for goes (a friend alone; the host alone in multiplayer).
+			const UCEScriptSubsystem* S = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			APlayerController* Who = S ? ControllerOfScriptPlayer(S->ActingPlayer()) : nullptr;
+			if (Who && !Who->IsLocalController())
+			{
+				FriendTravels.Add(FPendingTravel{ TeleportDoor, Arrival, 0, FFormKey(), Who });
+				return;
+			}
+			PendingTravel = FPendingTravel{ TeleportDoor, Arrival, 0, FFormKey(), Who };
 			GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->SetBusy(TEXT("Travelling"));
 		};
 		Scripts->PlayEffectShader = [Find](const FFormKey& Reference, const FFormKey& Shader, float Seconds)
@@ -900,7 +909,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			{
 				FPlacement At;
 				if (!Scripts->FindReference(Source, At)) return;
-				From = CEWorld::ToUnrealPosition(At.Position);
+				From = Scripts->ToUnrealAt(Source, At.Position);
 				Dir = CEWorld::ToUnrealRotation(At.Rotation).GetForwardVector();
 			}
 			// What it fires: the weapon's projectile, else its ammo's (the given ammo first).
@@ -1002,7 +1011,9 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			TArray<FFormKey> Out;
 			UWorld* World = WeakWorld.Get();
 			if (!World) return Out;
-			const FVector Where = CEWorld::ToUnrealPosition(Center);
+			// (In the area of whoever the script acts for: game positions are measured from their area's origin.)
+			const UCEScriptSubsystem* S = World->GetSubsystem<UCEScriptSubsystem>();
+			const FVector Where = S ? S->ToUnrealAt(S->ActingPlayer(), Center) : CEWorld::ToUnrealPosition(Center);
 			const double Reach = double(Radius) * CEWorld::UnitsToCm;
 			for (TActorIterator<ACECharacter> It(World); It; ++It)
 			{
@@ -1035,7 +1046,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			FPlacement At;
 			if (S && !Source.IsNull() && S->FindReference(Source, At))
 			{
-				const FVector Where = CEWorld::ToUnrealPosition(At.Position);
+				const FVector Where = S->ToUnrealAt(Source, At.Position);
 				return State->PlaySoundForAll(Descriptor, &Where, nullptr, MoveTemp(OnDone));
 			}
 			return State->PlaySoundForAll(Descriptor, nullptr, nullptr, MoveTemp(OnDone));
@@ -1069,7 +1080,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			FPlacement At;
 			if (S && S->FindReference(Line.Speaker, At))
 			{
-				const FVector Where = CEWorld::ToUnrealPosition(At.Position);
+				const FVector Where = S->ToUnrealAt(Line.Speaker, At.Position);
 				State->SpeakForAll(Line.VoicePath, Name, Line.Subtitle, Line.Seconds, nullptr, &Where, Line.OutputModel, Line.Speaker);
 				return;
 			}
@@ -1109,7 +1120,8 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			UWorld* W = World.Get();
 			if (!W) return false;
-			const FVector At = CEWorld::ToUnrealPosition(Position);
+			const UCEScriptSubsystem* S = W->GetSubsystem<UCEScriptSubsystem>();
+			const FVector At = S ? S->ToUnrealAt(S->ActingPlayer(), Position) : CEWorld::ToUnrealPosition(Position);
 			FHitResult Hit;
 			FCollisionQueryParams Params(TEXT("CEFindGround"), false);
 			if (!W->LineTraceSingleByChannel(Hit, At + FVector(0, 0, 150), At - FVector(0, 0, 400), ECC_WorldStatic, Params)) return false;
@@ -1127,6 +1139,12 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			Out.Rotation = FVector3f(0.f, 0.f, FMath::DegreesToRadians(90.f + float(Body->GetActorRotation().Yaw)));
 			return true;
 		};
+		Scripts->LocateCharacterBody = [Find](const FFormKey& Reference, FVector& Out)
+		{
+			const ACECharacter* Body = Find(Reference);
+			if (Body) Out = Body->GetActorLocation();
+			return Body != nullptr;
+		};
 		Scripts->MoveCharacter = [Find](const FFormKey& Reference, const FPlacement& To)
 		{
 			ACECharacter* Body = Find(Reference);
@@ -1134,7 +1152,9 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			// Game positions are the feet; the capsule's centre goes half its height above (at the feet it sinks into the
 			// ground and TeleportTo refuses: the Vault-Tec rep sent to the vault on the bridge, MQ101). A script's MoveTo
 			// always moves, as the game's does: when the spot is still blocked, there anyway.
-			const FVector Where = CEWorld::ToUnrealPosition(To.Position) + FVector(0, 0, Body->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+			// (In the area of the cell it's moved to: MoveTo notes that first.)
+			const UCEScriptSubsystem* S = Body->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			const FVector Where = (S ? S->ToUnrealAt(Reference, To.Position) : CEWorld::ToUnrealPosition(To.Position)) + FVector(0, 0, Body->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
 			const FRotator Facing(0.0, CEWorld::ToUnrealYaw(To.Rotation.Z), 0.0);
 			// Out of a seat first: teleported seated (collision off), it would land falling with nothing to stop it and
 			// drop through the floor (the spouse and Codsworth at MQ101 stage 230, the scene after waiting on them for ever).
@@ -1503,7 +1523,7 @@ void ACEGameMode::TickPendingLoads()
 		PendingArrival.Reset();
 		if (Exterior)
 		{
-			PlacePlayers(Arrival.Location, Arrival.Facing, false, Arrival.bFree);
+			PlacePlayers(Arrival.Location, Arrival.Facing, false, Arrival.bFree, Arrival.Only.Get());
 			Exterior->ReleaseFocus();
 			UE_LOG(LogCommonwealth, Log, TEXT("Travelled to %s in %.2f s"), *Arrival.Name, FPlatformTime::Seconds() - Arrival.Start);
 		}
@@ -1526,7 +1546,7 @@ void ACEGameMode::TickPendingLoads()
 			if (APlayerCameraManager* Camera = It->IsValid() ? (*It)->PlayerCameraManager : nullptr) Camera->StopCameraFade();
 		}
 		FString Error;
-		if (!TravelThroughDoor(Travel.Door, Travel.Arrival, Error, Travel.Cell))
+		if (!TravelThroughDoor(Travel.Door, Travel.Arrival, Error, Travel.Cell, Travel.Who.Get()))
 		{
 			UE_LOG(LogCommonwealth, Warning, TEXT("Load door: %s"), *Error);
 		}
@@ -1692,17 +1712,13 @@ void ACEGameMode::FinishStartCell()
 bool ACEGameMode::SwitchToCell(const FFormKey& Cell, FString& OutError)
 {
 	ACECellActor::ClearStartupLighting(GetWorld());
-	if (CellActor)
+	if (ReplaceHostArea(Cell))
 	{
-		CellActor->Destroy();
-		CellActor = nullptr;
-	}
-	if (Exterior)
-	{
-		Exterior->Destroy();
-		Exterior = nullptr;
+		if (ACEGameState* State = GetGameState<ACEGameState>()) State->SetCell(Cell);
+		return true; // (a friend's place already: the host joins it)
 	}
 	ACECellActor* NewCell = GetWorld()->SpawnActor<ACECellActor>();
+	NewCell->SetAreaSlot(HostSlot);
 	if (!NewCell->LoadCell(Cell, OutError))
 	{
 		NewCell->Destroy();
@@ -1719,18 +1735,15 @@ bool ACEGameMode::SwitchToCell(const FFormKey& Cell, FString& OutError)
 bool ACEGameMode::SwitchToExterior(const FFormKey& World, const FVector& Center, FString& OutError, bool bBlocking)
 {
 	ACECellActor::ClearStartupLighting(GetWorld());
-	if (CellActor)
+	if (ReplaceHostArea(World))
 	{
-		CellActor->Destroy();
-		CellActor = nullptr;
+		if (ACEGameState* State = GetGameState<ACEGameState>()) State->SetExterior(World);
+		return true;
 	}
-	if (Exterior)
-	{
-		Exterior->Destroy();
-		Exterior = nullptr;
-	}
+	// (Center is measured in the place itself: the slot's origin goes on it.)
 	ACEExteriorActor* NewExterior = GetWorld()->SpawnActor<ACEExteriorActor>();
-	if (!NewExterior->LoadWorld(World, Center, OutError, bBlocking))
+	NewExterior->SetAreaSlot(HostSlot);
+	if (!NewExterior->LoadWorld(World, Center + CEWorld::AreaOrigin(HostSlot), OutError, bBlocking))
 	{
 		NewExterior->Destroy();
 		return false;
@@ -1771,12 +1784,12 @@ bool ACEGameMode::SetDoorOpen(const FFormKey& Door, bool bOpen)
 	return true;
 }
 
-void ACEGameMode::PlacePlayers(const FVector& Location, const FRotator& Rotation, bool bEyes, bool bFree)
+void ACEGameMode::PlacePlayers(const FVector& Location, const FRotator& Rotation, bool bEyes, bool bFree, APlayerController* Only)
 {
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
 	{
 		APlayerController* Controller = It->Get();
-		if (!Controller)
+		if (!Controller || (Only && Controller != Only))
 		{
 			continue;
 		}
@@ -1802,8 +1815,12 @@ void ACEGameMode::PlacePlayers(const FVector& Location, const FRotator& Rotation
 	}
 }
 
-bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlacement& Arrival, FString& OutError, const FFormKey& InCell)
+bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlacement& Arrival, FString& OutError, const FFormKey& InCell, APlayerController* Who)
 {
+	// In multiplayer a player's own door takes only them (SPEC "Separate areas"); the host's place stays for friends.
+	APlayerController* Only = Who && GetNetMode() != NM_Standalone ? Who : nullptr;
+	bHostOnlyTravel = Only != nullptr;
+	ON_SCOPE_EXIT { bHostOnlyTravel = false; };
 	PendingArrival.Reset();
 	UCEWorldSubsystem* Subsystem = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
 	const TSharedPtr<const FCEGameData> Data = Subsystem->GetGameData(OutError);
@@ -1827,9 +1844,10 @@ bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlac
 		return false;
 	}
 	const FRotator Facing(0, CEWorld::ToUnrealYaw(Arrival.Rotation.Z), 0);
+	const FVector At = CEWorld::ToUnrealPosition(Arrival.Position) + CEWorld::AreaOrigin(HostSlot);
 	// Keep each player's no-clip state as it was.
 	bool bFree = false;
-	if (APlayerController* First = GetWorld()->GetFirstPlayerController())
+	if (APlayerController* First = Only ? Only : GetWorld()->GetFirstPlayerController())
 	{
 		const ACECharacter* Character = Cast<ACECharacter>(First->GetPawn());
 		bFree = Character && Character->IsNoClip();
@@ -1837,11 +1855,11 @@ bool ACEGameMode::TravelThroughDoor(const FFormKey& DestinationDoor, const FPlac
 	if (!Info.bInterior)
 	{
 		// Outside streams in behind the loading screen; hold the players there meanwhile (TickPendingLoads).
-		PlacePlayers(CEWorld::ToUnrealPosition(Arrival.Position), Facing, false, true);
-		PendingArrival = FPendingArrival{ CEWorld::ToUnrealPosition(Arrival.Position), Facing, bFree, Info.EditorId.IsEmpty() ? Cell.ToString() : Info.EditorId, Start };
+		PlacePlayers(At, Facing, false, true, Only);
+		PendingArrival = FPendingArrival{ At, Facing, bFree, Info.EditorId.IsEmpty() ? Cell.ToString() : Info.EditorId, Start, nullptr, Only };
 		return true;
 	}
-	PlacePlayers(CEWorld::ToUnrealPosition(Arrival.Position), Facing, false, bFree);
+	PlacePlayers(At, Facing, false, bFree, Only);
 	UE_LOG(LogCommonwealth, Log, TEXT("Travelled to %s (%s) in %.2f s"), *Info.EditorId, *Cell.ToString(), FPlatformTime::Seconds() - Start);
 	return true;
 }
@@ -2120,7 +2138,13 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 	}
 	if (Result.bTeleport)
 	{
-		PendingTravel = FPendingTravel{ Result.TeleportDoor, Result.Arrival };
+		// A friend's door takes only them, now (nothing for the host to wait on: no loading screen here).
+		if (Who && !Who->IsLocalController())
+		{
+			FriendTravels.Add(FPendingTravel{ Result.TeleportDoor, Result.Arrival, 0, FFormKey(), Who });
+			return;
+		}
+		PendingTravel = FPendingTravel{ Result.TeleportDoor, Result.Arrival, 0, FFormKey(), Who };
 		GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->SetBusy(TEXT("Travelling"));
 	}
 }
@@ -2396,6 +2420,7 @@ void ACEGameMode::Tick(float DeltaSeconds)
 		FPlatformMisc::RequestExit(false, TEXT("CEQuitAfter"));
 	}
 	TickPendingLoads();
+	TickAreas();
 	TickActors();
 	TickReinforcements();
 	TickScreenshot();
@@ -2445,7 +2470,7 @@ void ACEGameMode::TickActors()
 	if (!WorldData || !WorldData->IsGameDataReady()) return;
 
 	// What the loaded cells place, nearest a player first, up to the limit.
-	struct FWanted { const FCellRenderList::FActor* Actor; double Distance; FFormKey Cell; };
+	struct FWanted { const FCellRenderList::FActor* Actor; double Distance; FFormKey Cell; FVector Origin; };
 	TArray<FWanted> Wanted;
 	TArray<FVector> Players;
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
@@ -2455,6 +2480,7 @@ void ACEGameMode::TickActors()
 	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	// Actors scripts moved into a loaded cell from elsewhere (the spouse into the Kellogg memory).
 	TArray<FCellRenderList::FActor> Arrived;
+	TArray<FVector> ArrivedOrigins; // (each one's area: CEWorld::AreaOrigin)
 	TSet<FFormKey> LoadedCells;
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) LoadedCells.Add(It->GetCell());
 	if (Scripts)
@@ -2471,6 +2497,7 @@ void ACEGameMode::TickActors()
 			Actor.Reference = Moved.Key;
 			Actor.Base = Record.GetFormKey(CEData::MakeTag("NAME"));
 			Arrived.Add(Actor);
+			ArrivedOrigins.Add(WorldData->GetCellOrigin(Moved.Value));
 		}
 	}
 	// Actors scripts created (PlaceAtMe of an NPC: ambushes, spawned creatures, mods' companions), where they were put,
@@ -2481,13 +2508,15 @@ void ACEGameMode::TickActors()
 		{
 			FCellRenderList::FActor Actor;
 			if (!Scripts->GetMovedPlacement(Created.Key, Actor.Placement)) continue;
-			const FVector At = CEWorld::ToUnrealPosition(Actor.Placement.Position);
+			const FVector Origin = Scripts->GetReferenceOrigin(Created.Key);
+			const FVector At = CEWorld::ToUnrealPosition(Actor.Placement.Position) + Origin;
 			bool bNear = false;
 			for (const FVector& P : Players) bNear |= FVector::DistSquared(P, At) < FMath::Square(20000.0);
 			if (!bNear) continue;
 			Actor.Reference = Created.Key;
 			Actor.Base = Created.Value;
 			Arrived.Add(Actor);
+			ArrivedOrigins.Add(Origin);
 		}
 	}
 	// Things scripts placed that aren't actors (furniture, props, flags): drawn by the workshop, near a player.
@@ -2522,6 +2551,7 @@ void ACEGameMode::TickActors()
 			Actor.Reference = Item.Key;
 			Actor.Base = Item.Value.Base;
 			Actor.Placement = Item.Value.Placement;
+			ArrivedOrigins.Add(FVector::ZeroVector); // (settlements: outside, in slot 0 so far)
 			Built.Add(Item.Key, Item.Value.Placement);
 		}
 	}
@@ -2538,22 +2568,22 @@ void ACEGameMode::TickActors()
 		}
 		BuiltActorPlacements.Add(B.Key, B.Value);
 	}
-	auto Consider = [&](const FCellRenderList::FActor& Actor, const FFormKey& Cell)
+	auto Consider = [&](const FCellRenderList::FActor& Actor, const FFormKey& Cell, const FVector& Origin)
 	{
 		// Disabled (from the start, or by a script since), or moved elsewhere by a script: not here.
 		if (Scripts ? Scripts->IsDisabled(Actor.Reference) : Actor.bStartsDisabled) return;
 		if (const FFormKey* MovedTo = Scripts ? Scripts->GetMovedCells().Find(Actor.Reference) : nullptr; MovedTo && !Cell.IsNull() && *MovedTo != Cell) return;
-		const FVector At = CEWorld::ToUnrealPosition(Actor.Placement.Position);
+		const FVector At = CEWorld::ToUnrealPosition(Actor.Placement.Position) + Origin;
 		double Nearest = Players.IsEmpty() ? 0.0 : TNumericLimits<double>::Max();
 		for (const FVector& P : Players) Nearest = FMath::Min(Nearest, FVector::DistSquared(P, At));
-		Wanted.Add({ &Actor, Nearest, Cell });
+		Wanted.Add({ &Actor, Nearest, Cell, Origin });
 	};
-	for (const FCellRenderList::FActor& Actor : Arrived) Consider(Actor, FFormKey());
+	for (int32 i = 0; i < Arrived.Num(); ++i) Consider(Arrived[i], FFormKey(), ArrivedOrigins.IsValidIndex(i) ? ArrivedOrigins[i] : FVector::ZeroVector);
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
 	{
 		for (const FCellRenderList::FActor& Actor : It->GetPlacedActors())
 		{
-			Consider(Actor, It->GetCell());
+			Consider(Actor, It->GetCell(), It->GetOrigin());
 		}
 	}
 	Wanted.Sort([](const FWanted& A, const FWanted& B) { return A.Distance < B.Distance; });
@@ -2571,7 +2601,8 @@ void ACEGameMode::TickActors()
 		// Where a script last put it (MoveTo while it wasn't built, or before its cell reloaded), else its editor spot.
 		FPlacement Where = Actor.Placement;
 		if (Scripts) Scripts->GetMovedPlacement(Actor.Reference, Where);
-		const FTransform Place = CEWorld::ToUnrealTransform(Where);
+		FTransform Place = CEWorld::ToUnrealTransform(Where);
+		Place.AddToTranslation(W.Origin);
 		const FRotator Facing(0.0, Place.Rotator().Yaw - 90.0, 0.0);
 		FActorSpawnParameters Params;
 		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -2738,6 +2769,51 @@ void ACEGameMode::TickNetTest()
 		if (bNetTestSawRemoteJoin && NetTestDoorTime == 0 && Server->NumJoined() == 1)
 		{
 			Finish(Breaking && Breaking->GetShownPropStage(Chair) == 2, TEXT("remote player joined and left; chair broken on the host"));
+		}
+	}
+	else if (NetTest == TEXT("server_areas"))
+	{
+		// Separate areas: the host stays in the vault; the friend is sent alone to another interior (a slot of its
+		// own). Pass when the friend stood there, the host still saw only the vault, and the friend's place unloaded
+		// once they left.
+		ACECharacter* Friend = nullptr;
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+		{
+			if (It->Get() && !It->Get()->IsLocalController()) Friend = Cast<ACECharacter>(It->Get()->GetPawn());
+		}
+		const double Now = FPlatformTime::Seconds();
+		if (Server->NumJoined() >= 2 && Friend && CellActor)
+		{
+			if (!bNetTestSawRemoteJoin) { bNetTestSawRemoteJoin = true; NetTestRoamAt = Now + 5.0; }
+			const FNetworkPredictionData_Server_Character* Moves = Friend->GetCharacterMovement()->HasPredictionData_Server()
+				? Friend->GetCharacterMovement()->GetPredictionData_Server_Character() : nullptr;
+			const bool bMoving = Moves && Moves->ServerTimeStampLastServerMove > 0 && GetWorld()->GetTimeSeconds() - Moves->ServerTimeStampLastServerMove < 1.0;
+			if (!bMoving) NetTestRoamAt = FMath::Max(NetTestRoamAt, Now + (NetTestRoamStep == 0 ? 5.0 : 8.0));
+			if (NetTestRoamStep == 0 && Now > NetTestRoamAt)
+			{
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: %s"), *SendFriendToCell(TEXT("ConcordSpeakeasy")));
+				NetTestRoamStep = 1;
+				NetTestRoamAt = Now + 8.0;
+			}
+			else if (NetTestRoamStep == 1 && Now > NetTestRoamAt)
+			{
+				const int32 FriendSlot = CEWorld::AreaSlotAt(Friend->GetActorLocation());
+				const FHostArea* Theirs = OtherAreas.FindByPredicate([&](const FHostArea& A) { return A.Slot == FriendSlot; });
+				const bool bStanding = Friend->GetCharacterMovement()->IsMovingOnGround() && FMath::Abs(Friend->GetVelocity().Z) < 50.0;
+				const bool bTheirsHidden = Theirs && Theirs->Cell.IsValid() && Theirs->Cell->IsHidden() && !Theirs->Cell->IsViewed();
+				const bool bHostHome = CellActor->IsViewed(); // (still the vault, seen)
+				bNetTestRoamOk = FriendSlot != HostSlot && Theirs && bStanding && bTheirsHidden && bHostHome && !CellActor->IsHidden();
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: friend in slot %d (host %d), %s, their place %s; host's place %s"), FriendSlot, HostSlot,
+					bStanding ? TEXT("standing") : TEXT("not standing"), bTheirsHidden ? TEXT("hidden here") : TEXT("shown here!"), CellActor->IsHidden() ? TEXT("hidden!") : TEXT("shown"));
+				NetTestRoamStep = 2;
+			}
+		}
+		if (bNetTestSawRemoteJoin && Server->NumJoined() == 1)
+		{
+			if (NetTestDoorTime == 0) NetTestDoorTime = Now;
+			// Their place goes once they've left.
+			if (OtherAreas.IsEmpty()) Finish(bNetTestRoamOk, TEXT("friend stood alone in their own interior; it unloaded after they left"));
+			else if (Now - NetTestDoorTime > 10.0) Finish(false, TEXT("the friend's place stayed loaded after they left"));
 		}
 	}
 	else if (NetTest == TEXT("server_roam"))

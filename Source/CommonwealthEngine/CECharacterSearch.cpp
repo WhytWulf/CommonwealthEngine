@@ -198,7 +198,7 @@ bool ACECharacter::TickCombatSearch(float DeltaSeconds, double Now, ACECharacter
 		const float MaxWeight = Appearance.bFemale ? Rules.MaxWeightFemale : Rules.MaxWeightMale;
 		Scripts->ForEachLooseReference([&](const FFormKey& Reference, const FFormKey& Base, const FPlacement& Placement)
 		{
-			const FVector At = CEWorld::ToUnrealPosition(Placement.Position);
+			const FVector At = Scripts->ToUnrealAt(Reference, Placement.Position); // (in its own area: others are far)
 			const double D = FVector::Dist(At, GetActorLocation());
 			if (D > FMath::Max(ArmorRadius, WeaponRadius)) return;
 			FRecordData R;

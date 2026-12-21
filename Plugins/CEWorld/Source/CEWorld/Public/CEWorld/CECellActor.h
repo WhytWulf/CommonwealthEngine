@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CEWorld/CECoordinates.h"
 #include "GameFramework/Actor.h"
 #include "CEData/FormKey.h"
 #include "CEData/RenderRecords.h"
@@ -48,6 +49,20 @@ public:
 
 	/** Builds the cell's contents. Blocks while meshes and textures load. */
 	bool LoadCell(const FFormKey& Cell, FString& OutError);
+	/**
+	 * Multiplayer areas: the slot (CEWorld::AreaOrigin) the cell is laid out in; set before loading. Placements are
+	 * measured from the slot's origin (PlacedTransform), and game positions read back snap to it.
+	 */
+	void SetAreaSlot(int32 Slot) { AreaSlot = Slot; SlotOrigin = CEWorld::AreaOrigin(Slot); }
+	int32 GetAreaSlot() const { return AreaSlot; }
+	/** Host with friends elsewhere: whether the local player is in this place. Unviewed, it's hidden and silent (its
+	 *  sky light, fog and interior sound are the whole world's) but still collides and simulates. */
+	void SetViewed(bool bInViewed);
+	bool IsViewed() const { return bViewed; }
+	const FVector& GetOrigin() const { return SlotOrigin; }
+	/** A placed reference's game placement in this cell, in Unreal space (with the slot's origin). */
+	FTransform PlacedTransform(const FPlacement& Placement) const { FTransform T = CEWorld::ToUnrealTransform(Placement); T.AddToTranslation(SlotOrigin); return T; }
+	FVector PlacedPosition(const FVector3f& Position) const { return CEWorld::ToUnrealPosition(Position) + SlotOrigin; }
 
 	/** How an exterior grid cell loads (see ACEExteriorActor, which supplies the sky and light). */
 	struct FExteriorOptions
@@ -59,6 +74,8 @@ public:
 		FFormKey DefaultWaterType;
 		/** Terrain height where the cell has no heights (game units). */
 		float DefaultLandHeight = 0.f;
+		/** The exterior's area slot (SetAreaSlot). */
+		int32 AreaSlot = 0;
 	};
 	/** Loads an exterior grid cell: its references, persistent references and terrain; no interior lighting. */
 	bool LoadExteriorCell(const FFormKey& Cell, const FExteriorOptions& Options, FString& OutError);
@@ -659,4 +676,12 @@ private:
 	/** Interiors: the cell's image space, for image space modifiers to change frame by frame. */
 	FImageSpace CellImageSpace;
 	bool bImageSpaceModified = false;
+	int32 AreaSlot = 0;
+	FVector SlotOrigin = FVector::ZeroVector;
+	bool bViewed = true;
+	/** Interiors: the cell's own post-process settings apply (when viewed). */
+	bool bPostProcessOn = false;
+	/** The cell as its sound needs it (set again when the place comes back into view). */
+	FCellInfo AudioCell;
+	void ApplyInteriorAudio();
 };

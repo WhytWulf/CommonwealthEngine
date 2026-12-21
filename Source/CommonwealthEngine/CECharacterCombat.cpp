@@ -1715,7 +1715,8 @@ void ACECharacter::SetCorpsePose(const FPlacement& Reference, const TArray<FPlac
 	if (!HasAuthority() || Pose.Num() < 2) return;
 	FPlacement Place = Reference;
 	Place.Scale = 1.f;
-	const FTransform ReferenceWorld = CEWorld::ToUnrealTransform(Place);
+	FTransform ReferenceWorld = CEWorld::ToUnrealTransform(Place);
+	ReferenceWorld.AddToTranslation(CEWorld::AreaOrigin(CEWorld::AreaSlotAt(GetActorLocation())));
 	for (int32 i = 0; i < Pose.Num(); ++i)
 	{
 		FPlacement Entry = Pose[i];

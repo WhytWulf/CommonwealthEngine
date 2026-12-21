@@ -151,7 +151,7 @@ bool ACECharacter::FindPackageReference(const FFormKey& Reference, FTransform& O
 	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	FPlacement At;
 	if (!Scripts || Reference.IsNull() || Scripts->IsDisabled(Reference) || !Scripts->FindReference(Reference, At)) return false;
-	OutTransform = FTransform(CEWorld::ToUnrealPosition(At.Position));
+	OutTransform = FTransform(Scripts->ToUnrealAt(Reference, At.Position));
 	const FFormKey Base = Scripts->ReferenceBase(Reference);
 	if (OutBase) *OutBase = Base;
 	if (OutType)

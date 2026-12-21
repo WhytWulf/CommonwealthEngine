@@ -43,7 +43,7 @@ void ACEGameMode::TickReinforcements()
 		{
 			FPlacement Place;
 			if (!Scripts->GetMovedPlacement(Ref, Place)) { Reinforcements.RemoveAt(i); continue; }
-			At = CEWorld::ToUnrealPosition(Place.Position);
+			At = Scripts->ToUnrealAt(Ref, Place.Position);
 		}
 		bool bNear = false;
 		for (const FVector& P : Players) bNear |= FVector::DistSquared(P, At) < FMath::Square(LeaveDistance);

@@ -338,8 +338,8 @@ bool ACEExteriorActor::LoadWorld(const FFormKey& World, const FVector& Center, F
 			FPlatformProcess::Sleep(0.002f); // waiting on worker threads
 		}
 	}
-	// And the distant LOD, so the horizon is there from the start.
-	if (CVarLod.GetValueOnGameThread())
+	// And the distant LOD, so the horizon is there from the start (for the local player's view only).
+	if (CVarLod.GetValueOnGameThread() && bViewed)
 	{
 		const double LodStart = FPlatformTime::Seconds();
 		UpdateLod(Grid);
@@ -438,7 +438,9 @@ bool ACEExteriorActor::StartGridCell(const FIntPoint& Grid)
 	Options.DefaultLandHeight = DefaultLandHeight;
 	Options.DefaultWaterHeight = DefaultWaterHeight;
 	Options.DefaultWaterType = DefaultWaterType;
+	Options.AreaSlot = AreaSlot;
 	ACECellActor* Actor = GetWorld()->SpawnActor<ACECellActor>();
+	Actor->SetViewed(bViewed);
 	Actor->BeginLoadExteriorCell(Cell, Options);
 	Loading.Add(Grid, Actor);
 	return true;
@@ -585,9 +587,12 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 	{
 		return;
 	}
-	ApplySky(Controller->PlayerCameraManager->GetCameraLocation());
-	UpdateGroundGrass(Controller->PlayerCameraManager->GetCameraLocation());
-	UpdateSunWater(Controller->PlayerCameraManager->GetCameraLocation());
+	if (bViewed)
+	{
+		ApplySky(Controller->PlayerCameraManager->GetCameraLocation());
+		UpdateGroundGrass(Controller->PlayerCameraManager->GetCameraLocation());
+		UpdateSunWater(Controller->PlayerCameraManager->GetCameraLocation());
+	}
 	const float HitchMs = CVarHitchLog.GetValueOnGameThread();
 	if (HitchMs > 0.f && !Focus && DeltaSeconds * 1000.f > HitchMs && GetWorld()->GetTimeSeconds() > 2.0)
 	{
@@ -612,8 +617,18 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 	}
 	// Stream around the player's body: the camera only catches up a frame after a teleport (load door, coc), and
 	// streaming around where it was (often indoors, near the origin) unloaded every cell at the destination.
-	const FIntPoint Center = GridAt(Focus ? *Focus : Controller->GetPawn() ? Controller->GetPawn()->GetActorLocation() : Controller->PlayerCameraManager->GetCameraLocation());
-	if (!Focus) UpdateAcousticSpace(Center);
+	// (Unviewed on the host: round the first player out here instead; nobody here, nothing to keep.)
+	const APawn* Primary = bViewed ? Controller->GetPawn() : nullptr;
+	if (!bViewed && !Focus)
+	{
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It && !Primary; ++It)
+		{
+			if (It->Get() && It->Get()->GetPawn() && IsInThisArea(It->Get()->GetPawn())) Primary = It->Get()->GetPawn();
+		}
+		if (!Primary) return;
+	}
+	const FIntPoint Center = GridAt(Focus ? *Focus : Primary ? Primary->GetActorLocation() : Controller->PlayerCameraManager->GetCameraLocation());
+	if (!Focus && bViewed) UpdateAcousticSpace(Center);
 	double T0 = FPlatformTime::Seconds();
 	// Behind the loading screen (Focus set) streaming gets most of the frame: the spinner only needs ~20 fps.
 	const int32 MaxLoading = Focus ? 16 : CVarExteriorMaxLoading.GetValueOnGameThread();
@@ -625,7 +640,7 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
 		{
 			const APlayerController* Other = It->Get();
-			if (Other && Other != Controller && Other->GetPawn() && IsInThisArea(Other->GetPawn()))
+			if (Other && Other->GetPawn() && Other->GetPawn() != Primary && IsInThisArea(Other->GetPawn()))
 			{
 				const FIntPoint Grid = GridAt(Other->GetPawn()->GetActorLocation());
 				if (Grid != Center) Others.AddUnique(Grid);
@@ -637,14 +652,14 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 	ContinueLoads(Center, T1 + Budget, Others);
 	LastUnloadMs = (T1 - T0) * 1000.0;
 	LastLoadMs = (FPlatformTime::Seconds() - T1) * 1000.0;
-	if (CVarLod.GetValueOnGameThread())
+	if (CVarLod.GetValueOnGameThread() && bViewed)
 	{
 		UpdateLod(Center);
 		// LOD gets what's left of the frame budget (at least a little, so it's never starved).
 		ContinueLod(FMath::Max(T1 + Budget, FPlatformTime::Seconds() + (Focus ? 0.01 : 0.001)));
 	}
 	FlushLodMask();
-	if (!Focus)
+	if (!Focus && bViewed)
 	{
 		if (!Drifts) Drifts = MakeShared<FCEDrifts>(this);
 		// The weather's wind now, not the lying snow's remembered one: everyone in a session has the same weather, so
@@ -655,7 +670,20 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 
 bool ACEExteriorActor::IsInThisArea(const AActor* Actor) const
 {
-	return Actor && CEWorld::AreaSlotAt(Actor->GetActorLocation()) == CEWorld::AreaSlotAt(GetActorLocation());
+	return Actor && CEWorld::AreaSlotAt(Actor->GetActorLocation()) == AreaSlot;
+}
+
+void ACEExteriorActor::SetViewed(bool bInViewed)
+{
+	if (bViewed == bInViewed) return;
+	bViewed = bInViewed;
+	SetActorHiddenInGame(!bViewed); // (sun, sky, fog: the whole world's)
+	for (const TMap<FIntPoint, TObjectPtr<ACECellActor>>* Map : { &Cells, &Loading })
+	{
+		for (const TPair<FIntPoint, TObjectPtr<ACECellActor>>& Pair : *Map) if (Pair.Value) Pair.Value->SetViewed(bViewed);
+	}
+	if (!bViewed && GrassComponents.Num()) ClearGroundGrass();
+	if (bViewed) { AudioGrid = FIntPoint(MAX_int32, MAX_int32); LodCenter = FIntPoint(MAX_int32, MAX_int32); }
 }
 
 FString ACEExteriorActor::DescribeDrifts() const
@@ -955,9 +983,9 @@ void ACEExteriorActor::ContinueLod(double Deadline)
 			return Component;
 		};
 		// Terrain chunks are relative to their south-west corner; object chunks are in world space.
-		LodTerrain.Add(Chunk, Place(LodPath(Chunk, false), CEWorld::ToUnrealPosition(FVector3f(Chunk.Y * FFormDatabase::CellSize, Chunk.Z * FFormDatabase::CellSize, 0.f))));
+		LodTerrain.Add(Chunk, Place(LodPath(Chunk, false), CEWorld::ToUnrealPosition(FVector3f(Chunk.Y * FFormDatabase::CellSize, Chunk.Z * FFormDatabase::CellSize, 0.f)) + SlotOrigin));
 		const FIntVector ObjectChunk = LodObjectChunk(Chunk);
-		if (UStaticMeshComponent* Objects = ObjectChunk.X ? Place(LodPath(ObjectChunk, true), FVector::ZeroVector) : nullptr)
+		if (UStaticMeshComponent* Objects = ObjectChunk.X ? Place(LodPath(ObjectChunk, true), SlotOrigin) : nullptr)
 		{
 			LodObjects.Add(Chunk, Objects);
 		}

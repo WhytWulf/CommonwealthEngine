@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CEWorld/CECoordinates.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "CEData/FormKey.h"
 #include "CEData/McmConfig.h"
@@ -367,6 +368,8 @@ public:
 	/** The items a character here carries (false if it isn't here). */
 	TFunction<bool(const FFormKey& Reference, TArray<FFormKey>& OutItems)> ListCharacterItems;
 	TFunction<bool(const FFormKey& Reference, FPlacement& Out)> LocateCharacter;
+	/** Where a character here stands, in Unreal space (false if it isn't here): which area it's in. */
+	TFunction<bool(const FFormKey& Reference, FVector& Out)> LocateCharacterBody;
 	TFunction<bool(const FFormKey& Reference, const FPlacement& To)> MoveCharacter;
 	/** MoveTo a reference somewhere else (another cell or worldspace): the player travels there. False: not that case. */
 	TFunction<bool(const FFormKey& Reference, const FFormKey& Target, const FPlacement& To)> MoveToReference;
@@ -475,6 +478,14 @@ public:
 	bool SendActorStoryEvent(uint32 Type, const FFormKey& Actor1, const FFormKey& Actor2);
 	/** Where a reference is (game units): a character's live position, else its placement. */
 	bool FindReference(const FFormKey& Reference, FPlacement& Out) const { return LocateReference(Reference, Out); }
+	/**
+	 * Multiplayer areas: the Unreal origin of the area a reference is in (CEWorld::AreaOrigin; zero in single player),
+	 * which its game placement is measured from: the cell scripts moved it to if that's loaded, else where its
+	 * character stands, else its own cell.
+	 */
+	FVector GetReferenceOrigin(const FFormKey& Reference) const;
+	/** A position in a reference's area (its placement, or one measured in its cell) in Unreal space. */
+	FVector ToUnrealAt(const FFormKey& Reference, const FVector3f& Position) const { return CEWorld::ToUnrealPosition(Position) + GetReferenceOrigin(Reference); }
 	/**
 	 * A message box (Message.Show on a MESG flagged as one): shown to a player, who picks a button; OnChosen gets its
 	 * index (the script waits for it). False if it can't be shown (the message then goes to the HUD and 0 is chosen).

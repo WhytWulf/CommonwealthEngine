@@ -528,6 +528,21 @@ bool UCEScriptSubsystem::LocateReference(const FFormKey& Reference, FPlacement& 
 	return true;
 }
 
+FVector UCEScriptSubsystem::GetReferenceOrigin(const FFormKey& Reference) const
+{
+	const UGameInstance* Instance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+	const UCEWorldSubsystem* Places = Instance ? Instance->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	if (!Places) return FVector::ZeroVector;
+	if (const FFormKey* Moved = MovedCells.Find(Reference); Moved && !Moved->IsNull() && Places->GetCellSlot(*Moved)) return Places->GetCellOrigin(*Moved);
+	if (FVector Body; LocateCharacterBody && LocateCharacterBody(Reference, Body)) return CEWorld::AreaOrigin(CEWorld::AreaSlotAt(Body));
+	if (const TSharedPtr<const FCEGameData> Data = GameData())
+	{
+		const FFormKey Cell = Data->GetDatabase().GetReferenceCell(Reference);
+		if (!Cell.IsNull()) return Places->GetCellOrigin(Cell);
+	}
+	return FVector::ZeroVector;
+}
+
 const UCEScriptSubsystem::FEnableInfo& UCEScriptSubsystem::EnableInfo(const FFormKey& Reference) const
 {
 	if (const FEnableInfo* Found = EnableInfos.Find(Reference)) return *Found;

@@ -203,13 +203,15 @@ ACEExteriorActor* ACEGameState::FindExterior() const
 	{
 		return ClientExterior;
 	}
+	// (The host's own outside first: friends elsewhere may have others loaded here, unseen.)
+	ACEExteriorActor* Any = nullptr;
 	for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It)
 	{
-		if (!It->GetWorldSpace().IsNull())
-		{
-			return *It;
-		}
+		if (It->GetWorldSpace().IsNull()) continue;
+		if (It->IsViewed()) return *It;
+		if (!Any) Any = *It;
 	}
+	if (Any) return Any;
 	return nullptr;
 }
 
@@ -646,10 +648,11 @@ void ACEGameState::SyncObjectLooks()
 
 ACEExteriorActor* ACEGameState::FindExterior()
 {
-	if (!SurfaceExterior.IsValid() && GetWorld()->GetTimeSeconds() >= NextExteriorSearch)
+	if ((!SurfaceExterior.IsValid() || !SurfaceExterior->IsViewed()) && GetWorld()->GetTimeSeconds() >= NextExteriorSearch)
 	{
 		NextExteriorSearch = GetWorld()->GetTimeSeconds() + 1.0; // (indoors there's none: look again in a second)
-		for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It) { SurfaceExterior = *It; break; }
+		SurfaceExterior = nullptr;
+		for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It) if (It->IsViewed()) { SurfaceExterior = *It; break; }
 	}
 	return SurfaceExterior.Get();
 }
@@ -848,11 +851,7 @@ void ACEGameState::OnRep_ImageSpaces()
 
 void ACEGameState::Tick(float DeltaSeconds)
 {
-	if (bExteriorWaitsForPawn && !HasAuthority())
-	{
-		const APlayerController* Controller = GetWorld()->GetFirstPlayerController();
-		if (Controller && Controller->GetPawn()) OnRep_Exterior();
-	}
+	if (bClientAreaPending && !HasAuthority()) TryLoadClientArea();
 	Super::Tick(DeltaSeconds);
 	TickSoundWaits();
 	if (HasAuthority()) SyncImageSpaces();
@@ -1298,41 +1297,61 @@ void ACEGameState::SetExterior(const FFormKey& World)
 
 void ACEGameState::OnRep_Exterior()
 {
-	if (HasAuthority())
-	{
-		return;
-	}
-	if (ClientExterior)
-	{
-		ClientExterior->Destroy();
-		ClientExterior = nullptr;
-	}
-	const FFormKey World = Exterior.ToFormKey();
-	if (World.IsNull())
-	{
-		return;
-	}
-	// Around this player's own body (streaming follows it from here). Not before the host has placed it: loading round
-	// the map's origin first, then streaming the real place in afterwards, cost a joining friend minutes.
+	// (Clients load the place their own player is in: LoadClientArea, from their controller.)
+}
+
+void ACEGameState::LoadClientArea(const FFormKey& Place, bool bOutside, int32 Slot)
+{
+	if (HasAuthority()) return;
+	ClientArea = { Place, bOutside, Slot };
+	bClientAreaPending = true;
+	TryLoadClientArea();
+}
+
+void ACEGameState::TryLoadClientArea()
+{
+	// Once this player's body is there (in the slot): outside streams round it, and loading round where it was (the
+	// map's origin on joining) then streaming the real place in cost a joining friend minutes.
 	const APlayerController* Controller = GetWorld()->GetFirstPlayerController();
-	if (!Controller || !Controller->GetPawn())
-	{
-		bExteriorWaitsForPawn = true;
-		return;
-	}
-	bExteriorWaitsForPawn = false;
+	const APawn* Body = Controller ? Controller->GetPawn() : nullptr;
+	if (!bClientAreaPending || !Body || CEWorld::AreaSlotAt(Body->GetActorLocation()) != ClientArea.Slot) return;
+	bClientAreaPending = false;
+	const bool bSame = ClientArea.bOutside
+		? ClientExterior && ClientExterior->GetWorldSpace() == ClientArea.Place && ClientExterior->GetAreaSlot() == ClientArea.Slot
+		: ClientCell && ClientCell->GetCell() == ClientArea.Place && ClientCell->GetAreaSlot() == ClientArea.Slot;
+	if (bSame) return;
+	if (ClientExterior) { ClientExterior->Destroy(); ClientExterior = nullptr; }
+	if (ClientCell) { ClientCell->Destroy(); ClientCell = nullptr; }
+	if (ClientArea.Place.IsNull()) return;
 	ACECellActor::ClearStartupLighting(GetWorld());
-	const FVector Center = Controller->GetPawn()->GetActorLocation();
-	UE_LOG(LogCommonwealth, Log, TEXT("Host's worldspace loads round %s at %s"), *Controller->GetPawn()->GetName(), *Center.ToCompactString());
-	ACEExteriorActor* NewExterior = GetWorld()->SpawnActor<ACEExteriorActor>();
 	FString Error;
-	if (!NewExterior->LoadWorld(World, Center, Error))
+	const double Start = FPlatformTime::Seconds();
+	if (ClientArea.bOutside)
 	{
-		UE_LOG(LogCommonwealth, Error, TEXT("Cannot load the host's worldspace %s: %s"), *World.ToString(), *Error);
-		NewExterior->Destroy();
+		const FVector Center = Body->GetActorLocation();
+		ACEExteriorActor* NewExterior = GetWorld()->SpawnActor<ACEExteriorActor>();
+		NewExterior->SetAreaSlot(ClientArea.Slot);
+		if (!NewExterior->LoadWorld(ClientArea.Place, Center, Error))
+		{
+			UE_LOG(LogCommonwealth, Error, TEXT("Cannot load worldspace %s: %s"), *ClientArea.Place.ToString(), *Error);
+			NewExterior->Destroy();
+			return;
+		}
+		ClientExterior = NewExterior;
+		UE_LOG(LogCommonwealth, Log, TEXT("Loaded worldspace %s round %s (slot %d) in %.2f s"), *ClientArea.Place.ToString(), *Center.ToCompactString(), ClientArea.Slot, FPlatformTime::Seconds() - Start);
 		return;
 	}
-	ClientExterior = NewExterior;
+	ACECellActor* NewCell = GetWorld()->SpawnActor<ACECellActor>();
+	NewCell->SetAreaSlot(ClientArea.Slot);
+	if (!NewCell->LoadCell(ClientArea.Place, Error))
+	{
+		UE_LOG(LogCommonwealth, Error, TEXT("Cannot load cell %s: %s"), *ClientArea.Place.ToString(), *Error);
+		NewCell->Destroy();
+		return;
+	}
+	ClientCell = NewCell;
+	UE_LOG(LogCommonwealth, Log, TEXT("Loaded cell %s (slot %d) in %.2f s"), *ClientArea.Place.ToString(), ClientArea.Slot, FPlatformTime::Seconds() - Start);
+	ApplyDoors(true); // doors already moved before we came: no animation
 }
 
 void ACEGameState::SetDoor(const FFormKey& Door, bool bOpen)
@@ -1368,32 +1387,7 @@ TOptional<bool> ACEGameState::GetLockChange(const FFormKey& Reference) const
 
 void ACEGameState::OnRep_Cell()
 {
-	if (HasAuthority())
-	{
-		return;
-	}
-	if (ClientCell)
-	{
-		ClientCell->Destroy();
-		ClientCell = nullptr;
-	}
-	const FFormKey Key = Cell.ToFormKey();
-	if (Key.IsNull())
-	{
-		return;
-	}
-	ACECellActor::ClearStartupLighting(GetWorld());
-	ACECellActor* NewCell = GetWorld()->SpawnActor<ACECellActor>();
-	FString Error;
-	if (!NewCell->LoadCell(Key, Error))
-	{
-		UE_LOG(LogCommonwealth, Error, TEXT("Cannot load the host's cell %s: %s"), *Key.ToString(), *Error);
-		NewCell->Destroy();
-		return;
-	}
-	ClientCell = NewCell;
-	UE_LOG(LogCommonwealth, Log, TEXT("Loaded the host's cell %s"), *Key.ToString());
-	ApplyDoors(true); // doors already moved before we joined: no animation
+	// (Clients load the place their own player is in: LoadClientArea, from their controller.)
 }
 
 void ACEGameState::OnRep_Doors()

@@ -85,7 +85,7 @@ FCEDrifts::~FCEDrifts()
 FVector FCEDrifts::SamplePosition(const FIntPoint& Grid, int32 i, int32 j) const
 {
 	const double S = FFormDatabase::CellSize / DN;
-	return CEWorld::ToUnrealPosition(FVector3f(float(Grid.X * FFormDatabase::CellSize + i * S), float(Grid.Y * FFormDatabase::CellSize + j * S), 0.f));
+	return CEWorld::ToUnrealPosition(FVector3f(float(Grid.X * FFormDatabase::CellSize + i * S), float(Grid.Y * FFormDatabase::CellSize + j * S), 0.f)) + AreaOrigin;
 }
 
 void FCEDrifts::Sample(const FIntPoint& Grid, FCell& Cell, double Deadline)
@@ -893,6 +893,7 @@ void FCEDrifts::Clear()
 
 void FCEDrifts::Update(const TMap<FIntPoint, TObjectPtr<ACECellActor>>& Cells, const FIntPoint& Center, float Amount, bool bSand, const FVector2D& Wind)
 {
+	if (Owner.IsValid()) AreaOrigin = Owner->GetOrigin();
 	// Cells gone (or rebuilt as new actors): their drifts go with them.
 	for (auto It = Data.CreateIterator(); It; ++It)
 	{

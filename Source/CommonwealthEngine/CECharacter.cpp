@@ -5732,7 +5732,7 @@ void ACECharacter::SetNafPart(const FCENafPlay* Play)
 	}
 	NafPart.bActive = true;
 	NafPart.File = Play->File;
-	NafPart.Feet = CEWorld::ToUnrealPosition(Play->Position);
+	NafPart.Feet = CEWorld::ToUnrealPositionNear(Play->Position, GetActorLocation()); // (a scene here, in this area)
 	NafPart.Yaw = float(CEWorld::ToUnrealYaw(Play->Heading));
 	NafPart.StartEvent = Play->StartEvent;
 	NafPart.StopEvent = Play->StopEvent;

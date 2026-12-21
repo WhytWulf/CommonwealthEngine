@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CECoordinates.h"
 #include "Async/Async.h"
 #include "CEWorld/CEAssetCache.h"
 #include "CEWorld/CEGameData.h"
@@ -82,4 +83,9 @@ TSharedPtr<const FCEGameData> UCEWorldSubsystem::GetGameData(FString& OutError)
 	FScopeLock Lock(&StatusLock);
 	OutError = LoadError;
 	return GameData;
+}
+
+FVector UCEWorldSubsystem::GetCellOrigin(const FFormKey& Cell) const
+{
+	return CEWorld::AreaOrigin(GetCellSlot(Cell));
 }

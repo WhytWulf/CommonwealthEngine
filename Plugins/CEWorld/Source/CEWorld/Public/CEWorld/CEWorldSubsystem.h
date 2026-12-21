@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CEData/FormKey.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Async/Future.h"
 #include "CEWorldSubsystem.generated.h"
@@ -49,10 +50,21 @@ public:
 	FCESurfaceState SurfaceState;
 	bool bHasSurfaceState = false;
 
+	/**
+	 * Areas (multiplayer: places held at once, CEWorld::AreaOrigin): which slot each loaded cell is laid out in.
+	 * Cells not listed are in slot 0. Cell actors register as they load and drop out as they go.
+	 */
+	void SetCellSlot(const FFormKey& Cell, int32 Slot) { if (Slot) CellSlots.Add(Cell, Slot); else CellSlots.Remove(Cell); }
+	void ClearCellSlot(const FFormKey& Cell, int32 Slot) { if (const int32* S = CellSlots.Find(Cell); S && *S == Slot) CellSlots.Remove(Cell); }
+	int32 GetCellSlot(const FFormKey& Cell) const { const int32* S = CellSlots.Find(Cell); return S ? *S : 0; }
+	/** Unreal position of a cell's game-space origin (where its placements are measured from). */
+	FVector GetCellOrigin(const FFormKey& Cell) const;
+
 	/** Null until GetGameData has succeeded. */
 	UCEAssetCache* GetAssetCache() const { return AssetCache; }
 
 private:
+	TMap<FFormKey, int32> CellSlots;
 	TSharedPtr<const FCEGameData> GameData;
 	FString LoadError;
 	bool bTriedLoad = false;

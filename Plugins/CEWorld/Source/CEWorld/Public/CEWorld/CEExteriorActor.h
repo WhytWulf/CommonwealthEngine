@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CEWorld/CECoordinates.h"
 #include "GameFramework/Actor.h"
 #include "CEData/FormKey.h"
 #include "CEWorld/CECellActor.h"
@@ -129,6 +130,19 @@ private:
 	void ContinueLoads(const FIntPoint& Center, double Deadline, TConstArrayView<FIntPoint> Others = {});
 	/** Whether an actor stands in this exterior (not in an interior elsewhere). */
 	bool IsInThisArea(const AActor* Actor) const;
+public:
+	/** Multiplayer areas: the slot (CEWorld::AreaOrigin) this worldspace is laid out in; set before LoadWorld. */
+	void SetAreaSlot(int32 Slot) { AreaSlot = Slot; SlotOrigin = CEWorld::AreaOrigin(Slot); }
+	int32 GetAreaSlot() const { return AreaSlot; }
+	const FVector& GetOrigin() const { return SlotOrigin; }
+	/** Host with friends elsewhere: whether the local player is out here. Unviewed it streams round the players who
+	 *  are, without sky, sun, grass, drifts, distant LOD or sound (see ACECellActor::SetViewed). */
+	void SetViewed(bool bInViewed);
+	bool IsViewed() const { return bViewed; }
+private:
+	int32 AreaSlot = 0;
+	FVector SlotOrigin = FVector::ZeroVector;
+	bool bViewed = true;
 
 	/** Distant LOD: picks the chunks wanted around Center and starts loading missing ones. */
 	void UpdateLod(const FIntPoint& Center);

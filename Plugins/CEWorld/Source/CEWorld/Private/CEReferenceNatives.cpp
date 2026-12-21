@@ -645,9 +645,8 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 			State->InContainer.Remove(Self(C));
 		}
 		if (MoveToReference && MoveToReference(Self(C), Target, P)) return;
-		Place(Self(C), P);
-		SetEnabled(Self(C), true);
-		// Into another cell: the world spawns an actor there from now on.
+		// Into another cell: the world spawns an actor there from now on. (Noted before placing it: in multiplayer the
+		// cell says which area it goes to.)
 		if (const TSharedPtr<const FCEGameData> Data = GameData())
 		{
 			// Where the target is now (a marker a script moved earlier is there, not in its record's cell).
@@ -661,6 +660,8 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 			if (!World.IsNull() && (Home.IsNull() || Data->GetDatabase().GetCellWorld(Home) != World)) MovedWorlds.Add(Self(C), World);
 			else MovedWorlds.Remove(Self(C));
 		}
+		Place(Self(C), P);
+		SetEnabled(Self(C), true);
 	};
 	V.RegisterNative(Ref, TEXT("MoveTo"), MoveTo);
 	// Drop(silent): out of whoever holds it, onto the ground where they are.

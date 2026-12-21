@@ -330,7 +330,8 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 	const FCellLighting& L = List.Lighting;
 	const bool bLumen = CVarLighting.GetValueOnGameThread() == 1;
 	UpdateRayTracing(bLumen);
-	PostProcess->bEnabled = true;
+	bPostProcessOn = true;
+	PostProcess->bEnabled = bViewed;
 	Ambient->SetVisibility(true);
 	FPostProcessSettings& S = PostProcess->Settings;
 	S.DynamicGlobalIlluminationMethod = bLumen ? EDynamicGlobalIlluminationMethod::Lumen : EDynamicGlobalIlluminationMethod::None;
@@ -678,6 +679,8 @@ bool ACECellActor::LoadCellImpl(const FFormKey& Cell, const FExteriorOptions* Ex
 	{
 		return false;
 	}
+	if (Exterior) SetAreaSlot(Exterior->AreaSlot);
+	Subsystem->SetCellSlot(Cell, AreaSlot);
 	const TSharedRef<FCECellPrep> Prep = PrepareCell(Data.ToSharedRef(), *Subsystem->GetAssetCache(), Cell, Exterior);
 	if (!Prep->bOk)
 	{
@@ -695,6 +698,8 @@ void ACECellActor::BeginLoadExteriorCell(const FFormKey& Cell, const FExteriorOp
 	const TSharedPtr<const FCEGameData> Data = Subsystem ? Subsystem->GetGameData(Error) : nullptr;
 	LoadedCell = Cell;
 	PersistentReferences = Options.PersistentReferences;
+	SetAreaSlot(Options.AreaSlot);
+	if (Subsystem) Subsystem->SetCellSlot(Cell, AreaSlot);
 	if (!Data)
 	{
 		TSharedRef<FCECellPrep> Failed = MakeShared<FCECellPrep>();
@@ -905,6 +910,10 @@ void ACECellActor::OnReferenceEnableChanged(const FFormKey& Reference, bool bEna
 
 void ACECellActor::EndPlay(const EEndPlayReason::Type Reason)
 {
+	if (UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr)
+	{
+		Subsystem->ClearCellSlot(GetCell(), AreaSlot);
+	}
 	if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
 	{
 		Scripts->OnCellUnloaded(this);
@@ -940,6 +949,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	{
 		// The sky, sun, fog and exposure come from the exterior as a whole.
 		PostProcess->bEnabled = false;
+		bPostProcessOn = false;
 		Ambient->SetVisibility(false);
 		Haze->SetVisibility(false);
 	}
@@ -961,7 +971,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		{
 			FCullRoom& R = CullRooms.AddDefaulted_GetRef();
 			FPlacement Placement = Room.Placement;
-			R.ToWorld = CEWorld::ToUnrealTransform(Placement);
+			R.ToWorld = PlacedTransform(Placement);
 			R.ToWorld.SetScale3D(FVector::OneVector);
 			R.Extents = FVector(Room.Extents) * Placement.Scale * CEWorld::UnitsToCm;
 			R.Volume = R.Extents.X * R.Extents.Y * R.Extents.Z;
@@ -970,7 +980,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		for (const FCellRenderList::FPortal& Portal : List.Portals)
 		{
 			FCullPortal& P = CullPortals.AddDefaulted_GetRef();
-			const FTransform T = CEWorld::ToUnrealTransform(Portal.Placement);
+			const FTransform T = PlacedTransform(Portal.Placement);
 			const FVector E = FVector(Portal.Extents) * CEWorld::UnitsToCm; // scale already in T
 			const FVector X = T.TransformVector(FVector(E.X, 0, 0));
 			const FVector Z = T.TransformVector(FVector(0, 0, E.Z));
@@ -1029,7 +1039,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	for (const FCellRenderList::FItem& Item : List.Items)
 	{
 		const int32 ItemIndex = int32(&Item - List.Items.GetData());
-		FTransform World = CEWorld::ToUnrealTransform(Item.Placement);
+		FTransform World = PlacedTransform(Item.Placement);
 		if (Item.bHasLocal)
 		{
 			World = CEWorld::ToUnrealTransform(Item.Local) * World;
@@ -1453,7 +1463,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Landscape->SetMobility(EComponentMobility::Static);
 			Landscape->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
 			Landscape->SetupAttachment(RootComponent);
-			Landscape->SetWorldLocation(CEWorld::ToUnrealPosition(FVector3f(Grid.X * FFormDatabase::CellSize, Grid.Y * FFormDatabase::CellSize, 0.f)));
+			Landscape->SetWorldLocation(PlacedPosition(FVector3f(Grid.X * FFormDatabase::CellSize, Grid.Y * FFormDatabase::CellSize, 0.f)));
 			Landscape->RegisterComponent();
 			Bounds += Landscape->Bounds.GetBox();
 		}
@@ -1483,7 +1493,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Water->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			Water->SetCastShadow(false);
 			Water->SetupAttachment(RootComponent);
-			Water->SetWorldLocation(CEWorld::ToUnrealPosition(FVector3f(Grid.X * FFormDatabase::CellSize, Grid.Y * FFormDatabase::CellSize, Prep.WaterHeight)));
+			Water->SetWorldLocation(PlacedPosition(FVector3f(Grid.X * FFormDatabase::CellSize, Grid.Y * FFormDatabase::CellSize, Prep.WaterHeight)));
 			Water->RegisterComponent();
 			WaterHeightCm = Water->GetComponentLocation().Z;
 			WaterDepths = Depths;
@@ -1501,6 +1511,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			Wires->SetMobility(EComponentMobility::Static);
 			Wires->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			Wires->SetupAttachment(RootComponent);
+			Wires->SetWorldLocation(SlotOrigin); // (built in the area's own space)
 			Wires->RegisterComponent();
 		}
 	}
@@ -1652,7 +1663,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		Target.TeleportDoor = Door.TeleportDoor;
 		Target.TeleportPlacement = Door.TeleportPlacement;
 		Target.bAutomatic = Door.bAutomatic && Door.bHasTeleport;
-		const FTransform World = CEWorld::ToUnrealTransform(Door.Placement);
+		const FTransform World = PlacedTransform(Door.Placement);
 		FBox Local(ForceInit);
 		if (UStaticMesh* Mesh = Door.MeshPath.IsEmpty() ? nullptr : Cache->FindMesh(Door.MeshPath))
 		{
@@ -1727,7 +1738,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		{
 			continue;
 		}
-		FTransform World = CEWorld::ToUnrealTransform(Marker.Placement);
+		FTransform World = PlacedTransform(Marker.Placement);
 		if (World.ContainsNaN()) continue;
 		const FVector Extents = FVector(Marker.PrimitiveExtents) * CEWorld::UnitsToCm;
 		UShapeComponent* Shape = nullptr;
@@ -1762,7 +1773,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 		if (Marker.BaseEditorId.Equals(TEXT("COCMarkerHeading"), ESearchCase::IgnoreCase))
 		{
 			bHasEntry = true;
-			EntryLocation = CEWorld::ToUnrealPosition(Marker.Placement.Position); // on the floor
+			EntryLocation = PlacedPosition(Marker.Placement.Position); // on the floor
 			EntryRotation = FRotator(0, CEWorld::ToUnrealYaw(Marker.Placement.Rotation.Z), 0);
 			break;
 		}
@@ -2674,35 +2685,18 @@ void ACECellActor::StartCellAudio(const FCellRenderList& List)
 {
 	StopCellAudio();
 	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
-	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
-	FString Error;
-	const TSharedPtr<const FCEGameData> Data = Subsystem ? Subsystem->GetGameData(Error) : nullptr;
-	if (!Audio || !Data) return;
-	if (List.Cell.bInterior)
-	{
-		Audio->SetInterior(true);
-		Audio->SetSpace(List.Cell.Form);
-		Audio->SetPlaceMusic(List.Cell.MusicType);
-		FFormKey Ambience;
-		FRecordData Space;
-		FAcousticSpace Acoustic;
-		if (!List.Cell.AcousticSpace.IsNull() && Data->GetDatabase().Read(List.Cell.AcousticSpace, Space, Error) && CEData::DecodeAcousticSpace(Space, Acoustic))
-		{
-			Ambience = Acoustic.LoopingSound;
-		}
-		Audio->SetAmbience(Ambience);
-		Audio->SetRegions(List.Cell.Regions);
-		Audio->SetAcousticSpace(List.Cell.AcousticSpace);
-	}
+	if (!Audio) return;
+	AudioCell = List.Cell;
+	if (List.Cell.bInterior && bViewed) ApplyInteriorAudio();
 	// Radios: they play what's on air on their frequency.
 	for (const FCellRenderList::FRadio& R : List.Radios)
 	{
-		Audio->AddRadio(this, R.Reference, CEWorld::ToUnrealPosition(R.Placement.Position), R.Receiver);
+		Audio->AddRadio(this, R.Reference, PlacedPosition(R.Placement.Position), R.Receiver);
 	}
 	// Placed acoustic spaces (fake interiors in ruins outdoors, rooms within interiors).
 	for (const FCellRenderList::FAcousticVolume& V : List.AcousticSpaces)
 	{
-		FTransform Where = CEWorld::ToUnrealTransform(V.Placement);
+		FTransform Where = PlacedTransform(V.Placement);
 		Where.SetScale3D(FVector::OneVector);
 		Audio->AddAcousticVolume(this, V.Space, Where, FVector(V.Extents) * V.Placement.Scale * CEWorld::UnitsToCm, V.Shape == 2);
 	}
@@ -2710,7 +2704,7 @@ void ACECellActor::StartCellAudio(const FCellRenderList& List)
 	{
 		FPlacedSound& P = PlacedSounds.AddDefaulted_GetRef();
 		P.Descriptor = Sound.Descriptor;
-		P.Location = CEWorld::ToUnrealTransform(Sound.Placement).GetLocation();
+		P.Location = PlacedTransform(Sound.Placement).GetLocation();
 		P.bRepeats = Sound.bRepeats && Sound.RepeatMax > 0.f;
 		P.RepeatMin = Sound.RepeatMin;
 		P.RepeatMax = FMath::Max(Sound.RepeatMin, Sound.RepeatMax);
@@ -2720,9 +2714,49 @@ void ACECellActor::StartCellAudio(const FCellRenderList& List)
 	UE_LOG(LogCEWorld, Log, TEXT("Cell audio: music %s, acoustic space %s, %d placed sounds, %d acoustic volumes"), *List.Cell.MusicType.ToString(), *List.Cell.AcousticSpace.ToString(), List.Sounds.Num(), List.AcousticSpaces.Num());
 }
 
+void ACECellActor::ApplyInteriorAudio()
+{
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = Subsystem ? Subsystem->GetGameData(Error) : nullptr;
+	if (!Audio || !Data) return;
+	const FCellInfo& Cell = AudioCell;
+	Audio->SetInterior(true);
+	Audio->SetSpace(Cell.Form);
+	Audio->SetPlaceMusic(Cell.MusicType);
+	FFormKey Ambience;
+	FRecordData Space;
+	FAcousticSpace Acoustic;
+	if (!Cell.AcousticSpace.IsNull() && Data->GetDatabase().Read(Cell.AcousticSpace, Space, Error) && CEData::DecodeAcousticSpace(Space, Acoustic))
+	{
+		Ambience = Acoustic.LoopingSound;
+	}
+	Audio->SetAmbience(Ambience);
+	Audio->SetRegions(Cell.Regions);
+	Audio->SetAcousticSpace(Cell.AcousticSpace);
+}
+
+void ACECellActor::SetViewed(bool bInViewed)
+{
+	if (bViewed == bInViewed) return;
+	bViewed = bInViewed;
+	// Only the place the local player is in lights, fogs and draws (its sky light and fog are the whole world's).
+	SetActorHiddenInGame(!bViewed);
+	if (PostProcess) PostProcess->bEnabled = bViewed && bPostProcessOn; // (unbound: the whole world's too)
+	if (bViewed && AudioCell.bInterior) ApplyInteriorAudio();
+	if (!bViewed)
+	{
+		if (UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this))
+		{
+			for (FPlacedSound& P : PlacedSounds) if (P.Handle) { Audio->Stop(P.Handle, 0.5f); P.Handle = 0; }
+		}
+	}
+}
+
 void ACECellActor::TickCellAudio()
 {
-	if (PlacedSounds.IsEmpty()) return;
+	if (PlacedSounds.IsEmpty() || !bViewed) return;
 	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
 	if (!Audio) return;
 	const double Now = FPlatformTime::Seconds();
@@ -2980,7 +3014,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 			{
 				const FCellRenderList::FItem& Item = PlacedItems[i];
 				if (Item.BaseType != CONT || Item.bHasLocal) continue;
-				const FVector Middle = CEWorld::ToUnrealPosition(Item.Placement.Position) + FVector(0.0, 0.0, 30.0);
+				const FVector Middle = PlacedPosition(Item.Placement.Position) + FVector(0.0, 0.0, 30.0);
 				const double Along = (Middle - Start) | Direction;
 				if (Along < 0.0 || Along > Limit + 50.0) continue;
 				const double Miss = FVector::Dist(Start + Direction * Along, Middle);
@@ -3009,7 +3043,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 			{
 				const FCellRenderList::FItem& Item = PlacedItems[i];
 				if (!IsPickupType(Item.BaseType) || Item.bHasLocal || (Scripts && Scripts->IsDisabled(Item.Reference))) continue;
-				const FVector Where = CEWorld::ToUnrealPosition(Item.Placement.Position) + FVector(0.0, 0.0, 5.0);
+				const FVector Where = PlacedPosition(Item.Placement.Position) + FVector(0.0, 0.0, 5.0);
 				const double Along = (Where - Start) | Direction;
 				if (Along < 0.0 || Along > Limit + 30.0) continue;
 				bItemNearer = FVector::Dist(Start + Direction * Along, Where) < FMath::Min(BoxMiss, 30.0);
@@ -3032,7 +3066,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 				return Result;
 			}
 			Result.ContainerBase = Item.Base;
-			Result.ContainerLocation = CEWorld::ToUnrealPosition(Item.Placement.Position);
+			Result.ContainerLocation = PlacedPosition(Item.Placement.Position);
 			// Its lid opens (and stays open: the game shuts it when the menu closes; here it's left).
 			for (FAnimatedInstance& Instance : Animated)
 			{
@@ -3067,7 +3101,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 		{
 			const FCellRenderList::FItem& Item = PlacedItems[i];
 			if (!IsPickupType(Item.BaseType) || Item.bHasLocal) continue;
-			const FVector Where = CEWorld::ToUnrealPosition(Item.Placement.Position) + FVector(0.0, 0.0, 5.0);
+			const FVector Where = PlacedPosition(Item.Placement.Position) + FVector(0.0, 0.0, 5.0);
 			const double Along = (Where - Start) | Direction;
 			if (Along < 0.0 || Along > Limit + 30.0) continue;
 			const double Miss = FVector::Dist(Start + Direction * Along, Where);
@@ -3113,7 +3147,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 		{
 			const FCellRenderList::FItem& Item = PlacedItems[i];
 			if (Item.BaseType != TERM || Item.bHasLocal) continue;
-			const FVector Screen = CEWorld::ToUnrealPosition(Item.Placement.Position) + FVector(0.0, 0.0, 30.0);
+			const FVector Screen = PlacedPosition(Item.Placement.Position) + FVector(0.0, 0.0, 30.0);
 			const double Along = (Screen - Start) | Direction;
 			if (Along < 0.0 || Along > Limit + 45.0) continue;
 			const double Miss = FVector::Dist(Start + Direction * Along, Screen);
@@ -3155,7 +3189,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 		{
 			const FCellRenderList::FItem& Item = PlacedItems[i];
 			if (Item.BaseType != CEData::MakeTag("FURN") || Item.bHasLocal) continue;
-			const FVector Seat = CEWorld::ToUnrealPosition(Item.Placement.Position) + FVector(0.0, 0.0, 40.0);
+			const FVector Seat = PlacedPosition(Item.Placement.Position) + FVector(0.0, 0.0, 40.0);
 			const double Along = (Seat - Start) | Direction;
 			if (Along < 0.0 || Along > Limit + 60.0) continue;
 			const double Miss = FVector::Dist(Start + Direction * Along, Seat);
@@ -3170,7 +3204,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 			const FCellRenderList::FItem& Item = PlacedItems[Best];
 			Result.Reference = Item.Reference;
 			Result.FurnitureBase = Item.Base;
-			Result.FurnitureTransform = CEWorld::ToUnrealTransform(Item.Placement);
+			Result.FurnitureTransform = PlacedTransform(Item.Placement);
 			Result.Description = FString::Printf(TEXT("furniture %s (base %s)"), *Item.Reference.ToString(), *Item.Base.ToString());
 			return Result;
 		}
@@ -3243,10 +3277,10 @@ FFormKey ACECellActor::NearestScriptedActivator(const FVector& Start, const FVec
 	{
 		if (Item.BaseType != CEData::MakeTag("ACTI") || Item.bHasLocal || Item.MeshPath.IsEmpty() || !Cache) continue;
 		if (!Scripts.HasScripts(Item.Reference) || Scripts.IsDisabled(Item.Reference)) continue;
-		if (FVector::DistSquared(CEWorld::ToUnrealPosition(Item.Placement.Position), Start) > FMath::Square(Limit + 500.0)) continue;
+		if (FVector::DistSquared(PlacedPosition(Item.Placement.Position), Start) > FMath::Square(Limit + 500.0)) continue;
 		if (UStaticMesh* Mesh = Cache->FindMesh(Item.MeshPath))
 		{
-			Consider(Item.Reference, Mesh->GetBounds().GetBox().TransformBy(CEWorld::ToUnrealTransform(Item.Placement)));
+			Consider(Item.Reference, Mesh->GetBounds().GetBox().TransformBy(PlacedTransform(Item.Placement)));
 		}
 	}
 	for (const FAnimatedInstance& Instance : Animated)
@@ -3370,7 +3404,7 @@ void ACECellActor::TickLooseBodies(float DeltaSeconds)
 void ACECellActor::Tick(float DeltaSeconds)
 {
 	// Interiors: image space modifiers (night vision, flashes) over the cell's image space while any are on.
-	if (PostProcess && PostProcess->bEnabled)
+	if (PostProcess && bPostProcessOn)
 	{
 		UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 		const bool bModifiers = Scripts && Scripts->HasImageSpaceModifiers();
@@ -3967,8 +4001,8 @@ void ACECellActor::SetWaterFrozen(bool bFrozen)
 					if (!CEData::IsWaterQuadWet(WaterDepths, r, c, 48.f)) { ++c; continue; }
 					int32 End = c;
 					while (End + 1 < N - 1 && CEData::IsWaterQuadWet(WaterDepths, r, End + 1, 48.f)) ++End;
-					const FVector A = CEWorld::ToUnrealPosition(FVector3f(WaterOrigin.X + c * FLandData::Spacing, WaterOrigin.Y + r * FLandData::Spacing, 0.f));
-					const FVector B = CEWorld::ToUnrealPosition(FVector3f(WaterOrigin.X + (End + 1) * FLandData::Spacing, WaterOrigin.Y + (r + 1) * FLandData::Spacing, 0.f));
+					const FVector A = PlacedPosition(FVector3f(WaterOrigin.X + c * FLandData::Spacing, WaterOrigin.Y + r * FLandData::Spacing, 0.f));
+					const FVector B = PlacedPosition(FVector3f(WaterOrigin.X + (End + 1) * FLandData::Spacing, WaterOrigin.Y + (r + 1) * FLandData::Spacing, 0.f));
 					const FVector Min(FMath::Min(A.X, B.X), FMath::Min(A.Y, B.Y), Z), Max(FMath::Max(A.X, B.X), FMath::Max(A.Y, B.Y), Z);
 					AddIce(FTransform((Min + Max) * 0.5), FVector((Max.X - Min.X) * 0.5, (Max.Y - Min.Y) * 0.5, Thickness * 0.5));
 					c = End + 1;
@@ -4027,7 +4061,7 @@ bool ACECellActor::FindReference(const FFormKey& Reference, FTransform& OutTrans
 {
 	auto Found = [&](const FFormKey& Base, uint32 Type, const FPlacement& Placement)
 	{
-		OutTransform = CEWorld::ToUnrealTransform(Placement);
+		OutTransform = PlacedTransform(Placement);
 		if (OutBase) *OutBase = Base;
 		if (OutType) *OutType = Type;
 		return true;
@@ -4054,7 +4088,7 @@ TArray<ACECellActor::FUsable> ACECellActor::FindUsables(const FVector& Near, dou
 	auto Consider = [&](const FFormKey& Reference, const FFormKey& Base, uint32 Type, const FPlacement& Placement)
 	{
 		if (Type != CEData::MakeTag("FURN") && Type != CEData::MakeTag("IDLM")) return;
-		const FTransform Transform = CEWorld::ToUnrealTransform(Placement);
+		const FTransform Transform = PlacedTransform(Placement);
 		if (FVector::DistSquared(Transform.GetLocation(), Near) > Radius * Radius) return;
 		if (Type == CEData::MakeTag("FURN") && Scripts && Scripts->IsActivationBlocked(Reference)) return;
 		Out.Add({ Reference, Base, Type, Transform });
@@ -4075,7 +4109,7 @@ TArray<ACECellActor::FUsable> ACECellActor::FindPlacedOfType(const FVector& Near
 	for (const FCellRenderList::FItem& Item : PlacedItems)
 	{
 		if (Item.BaseType != BaseType || Item.bHasLocal) continue;
-		const FTransform Transform = CEWorld::ToUnrealTransform(Item.Placement);
+		const FTransform Transform = PlacedTransform(Item.Placement);
 		if (FVector::DistSquared(Transform.GetLocation(), Near) > Radius * Radius) continue;
 		// Taken (picked up references are disabled), or kept from being used.
 		if (Scripts && (Scripts->IsDisabled(Item.Reference) || Scripts->IsActivationBlocked(Item.Reference))) continue;
@@ -4125,7 +4159,7 @@ TArray<ACECellActor::FFlammable> ACECellActor::FindPlacedByModel(const FString& 
 		if (!bMatch) continue;
 		const UStaticMesh* Mesh = Cache->FindMesh(Item.MeshPath);
 		if (!Mesh) continue;
-		FTransform World = CEWorld::ToUnrealTransform(Item.Placement);
+		FTransform World = PlacedTransform(Item.Placement);
 		if (Item.bHasLocal)
 		{
 			World = CEWorld::ToUnrealTransform(Item.Local) * World;
@@ -4151,7 +4185,7 @@ TArray<ACECellActor::FPlacedObject> ACECellActor::GetPlacedObjects() const
 		O.Reference = Item.Reference;
 		O.Base = Item.Base;
 		O.BaseType = Item.BaseType;
-		O.World = CEWorld::ToUnrealTransform(Item.Placement);
+		O.World = PlacedTransform(Item.Placement);
 		O.Box = Mesh->GetBounds().GetBox().TransformBy(O.World);
 		O.MeshPath = Item.MeshPath;
 	}
@@ -4168,7 +4202,7 @@ bool ACECellActor::GetPlacedObject(const FFormKey& Reference, FPlacedObject& Out
 		Out.Reference = Item.Reference;
 		Out.Base = Item.Base;
 		Out.BaseType = Item.BaseType;
-		Out.World = CEWorld::ToUnrealTransform(Item.Placement);
+		Out.World = PlacedTransform(Item.Placement);
 		const UStaticMesh* Mesh = Cache && !Item.MeshPath.IsEmpty() ? Cache->FindMesh(Item.MeshPath) : nullptr;
 		Out.Box = Mesh ? Mesh->GetBounds().GetBox().TransformBy(Out.World) : FBox(Out.World.GetLocation() - FVector(30), Out.World.GetLocation() + FVector(30));
 		Out.MeshPath = Item.MeshPath;
@@ -4285,7 +4319,7 @@ void ACECellActor::BuildLook(const FFormKey& Reference, const FObjectLook& Look)
 			Mesh = Cache->FindMesh(Item.MeshPath);
 		}
 		if (!Mesh) continue; // (markers: not drawn)
-		FTransform World = CEWorld::ToUnrealTransform(Look.bPlaced ? Look.At(ServerSeconds()) : Item.Placement);
+		FTransform World = PlacedTransform(Look.bPlaced ? Look.At(ServerSeconds()) : Item.Placement);
 		if (Item.bHasLocal) World = CEWorld::ToUnrealTransform(Item.Local) * World;
 		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
 		C->SetStaticMesh(Mesh);
@@ -4333,7 +4367,7 @@ void ACECellActor::PlaceLook(const FFormKey& Reference, const FObjectLook& Look,
 {
 	const TArray<TWeakObjectPtr<UStaticMeshComponent>>* Made = LookStandIns.Find(Reference);
 	if (!Made || !Look.bPlaced) return;
-	const FTransform Where = CEWorld::ToUnrealTransform(Look.At(Seconds));
+	const FTransform Where = PlacedTransform(Look.At(Seconds));
 	for (const TWeakObjectPtr<UStaticMeshComponent>& C : *Made)
 	{
 		if (!C.IsValid()) continue;
@@ -4397,7 +4431,7 @@ TArray<FString> ACECellActor::FindWalkThrough(const FVector& Near, double Radius
 		if (Item.MeshPath.IsEmpty()) continue;
 		const UStaticMesh* Mesh = Cache->FindMesh(Item.MeshPath);
 		if (!Mesh) continue;
-		FTransform World = CEWorld::ToUnrealTransform(Item.Placement);
+		FTransform World = PlacedTransform(Item.Placement);
 		if (Item.bHasLocal) World = CEWorld::ToUnrealTransform(Item.Local) * World;
 		if (World.ContainsNaN()) continue;
 		const FBox Box = Mesh->GetBounds().GetBox().TransformBy(World);
@@ -4456,7 +4490,7 @@ TArray<FString> ACECellActor::FindWalkThrough(const FVector& Near, double Radius
 
 void ACECellActor::AddTriggerVolume(const FFormKey& Reference, const FPlacement& Placement, const FVector3f& Extents)
 {
-	AddTriggerBox(Reference, CEWorld::ToUnrealTransform(Placement), FVector(Extents) * CEWorld::UnitsToCm);
+	AddTriggerBox(Reference, PlacedTransform(Placement), FVector(Extents) * CEWorld::UnitsToCm);
 }
 
 void ACECellActor::AddTriggerBox(const FFormKey& Reference, const FTransform& World, const FVector& HalfExtentsCm)
@@ -4488,7 +4522,7 @@ void ACECellActor::MoveTriggerVolume(const FFormKey& Reference, const FPlacement
 		if (Pair.Value == Reference && Box)
 		{
 			Box->SetMobility(EComponentMobility::Movable);
-			Box->SetWorldTransform(CEWorld::ToUnrealTransform(Placement));
+			Box->SetWorldTransform(PlacedTransform(Placement));
 			return;
 		}
 	}

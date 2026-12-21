@@ -372,7 +372,7 @@ void ACEExteriorActor::BuildGroundGrass(const TSharedPtr<const FCEGroundCover>& 
 							const float Slope = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Normal.Z, -1.f, 1.f)));
 							if (Slope < G.MinSlope || Slope > G.MaxSlope) continue;
 							if (!WaterAllows(G, Cover.bWater, Cover.WaterHeight - Z)) continue;
-							const FVector Where = CEWorld::ToUnrealPosition(Origin + FVector3f(Col * FLandData::Spacing, Row * FLandData::Spacing, Z));
+							const FVector Where = CEWorld::ToUnrealPosition(Origin + FVector3f(Col * FLandData::Spacing, Row * FLandData::Spacing, Z)) + GetOrigin();
 							FQuat Turn = FQuat(FVector::UpVector, R.FRandRange(0.f, 2.f * PI));
 							if (G.Flags & 0x4) Turn = FQuat::FindBetweenNormals(FVector::UpVector, FVector(CEWorld::ToUnrealDirection(Normal))) * Turn;
 							const float Tall = 1.f + R.FRandRange(-1.f, 1.f) * FMath::Clamp(G.HeightRange, 0.f, 0.8f);

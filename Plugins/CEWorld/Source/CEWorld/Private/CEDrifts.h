@@ -80,6 +80,8 @@ private:
 	};
 	TMap<FIntPoint, FCell> Data;
 	TWeakObjectPtr<ACEExteriorActor> Owner;
+	/** The exterior's area origin (CEWorld::AreaOrigin), taken on the game thread in Update. */
+	FVector AreaOrigin = FVector::ZeroVector;
 	TWeakObjectPtr<UMaterialInstanceDynamic> Material;
 
 	void Sample(const FIntPoint& Grid, FCell& Cell, double Deadline);

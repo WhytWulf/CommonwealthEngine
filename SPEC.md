@@ -415,7 +415,10 @@ In multiplayer, held-back items from Tier 3 mods the server lacks use the same m
   - Outdoors, the host streams the ground round every player in the worldspace (`ce.Exterior.FriendRadius`, round the others), not only round itself.
   - Interiors and other worldspaces held at once are laid out on the host in slots 100 km apart along Unreal X (`CEWorld::AreaOrigin`); slot 0, at the origin, is the only one single player uses. A client builds its area in the slot the host gave it, so replicated positions need no translation. Game-space positions are always relative to the area's slot.
   - Only the area the host's own view is in lights, sounds and renders on the host; the others simulate (collision, characters, scripts) unseen.
-- **Tests.** The network test (`Scripts/NetTest.ps1`) covers appearance and world state from the client's side: a host change is seen by a connected client, and by a client that joins afterwards.
+  - Load doors in multiplayer take only the player who went through (a script's door: the player its script acts for). A friend's door loads the destination in a free slot, or joins the host's or another friend's place if it is already held. The host's door keeps the place it leaves while friends are still in it, and joins a friend's place if it goes there. Console and script journeys (coc, new game, load) still take everyone and drop the other places.
+  - The host tells each friend which place and slot they are in (`ClientEnterArea`); their machine builds it once their body has arrived in that slot. A place nobody is in any more is unloaded on the host.
+  - Saves store positions relative to their slot, so a game saved with the host in slot 1 loads in slot 0.
+- **Tests.** The network test (`Scripts/NetTest.ps1`) covers appearance and world state from the client's side: a host change is seen by a connected client, and by a client that joins afterwards. The `roam` scenario checks a friend outdoors three cells from the host; `areas` sends a friend alone to another interior (`cocfriend`) and checks the slots on both sides and the unload after they leave.
 
 ### Hardware target (reference machine)
 Laptop RTX 5070 (8 GB VRAM), 64 GB system RAM, 3440x1440.

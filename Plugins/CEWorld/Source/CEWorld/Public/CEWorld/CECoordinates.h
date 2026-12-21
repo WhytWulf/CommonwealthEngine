@@ -18,9 +18,6 @@ namespace CEWorld
 	inline constexpr double UnitsToCm = 100.0 / 70.0;
 
 	inline FVector ToUnrealPosition(const FVector3f& P) { return FVector(P.X, -P.Y, P.Z) * UnitsToCm; }
-	inline FVector3f ToGamePosition(const FVector& P) { return FVector3f(float(P.X), float(-P.Y), float(P.Z)) / float(UnitsToCm); }
-	inline FVector3f ToUnrealDirection(const FVector3f& D) { return FVector3f(D.X, -D.Y, D.Z); }
-
 	/**
 	 * Areas: in multiplayer the host can hold several places at once (friends in different interiors), each laid out
 	 * in its own slot along Unreal X so they never touch. Slot 0 (single player, and the first place loaded) is at the
@@ -29,6 +26,17 @@ namespace CEWorld
 	inline constexpr double AreaSpacing = 1.0e7;
 	inline int32 AreaSlotAt(const FVector& UnrealPosition) { return int32(FMath::RoundToDouble(UnrealPosition.X / AreaSpacing)); }
 	inline FVector AreaOrigin(int32 Slot) { return FVector(Slot * AreaSpacing, 0.0, 0.0); }
+
+	/** Game-space positions are measured from their area's origin: an Unreal position in slot N reads as if in slot 0. */
+	inline FVector3f ToGamePosition(const FVector& P)
+	{
+		const double X = P.X - AreaSlotAt(P) * AreaSpacing;
+		return FVector3f(float(X), float(-P.Y), float(P.Z)) / float(UnitsToCm);
+	}
+	inline FVector3f ToUnrealDirection(const FVector3f& D) { return FVector3f(D.X, -D.Y, D.Z); }
+	/** Game position in the area round Near (an Unreal position there, such as the actor it concerns). */
+	inline FVector ToUnrealPositionNear(const FVector3f& P, const FVector& Near) { return ToUnrealPosition(P) + AreaOrigin(AreaSlotAt(Near)); }
+
 
 	/**
 	 * Index-buffer positions of a game triangle starting at First, in the order

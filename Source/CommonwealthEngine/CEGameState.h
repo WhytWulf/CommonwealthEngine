@@ -544,6 +544,9 @@ public:
 
 	/** Remote players: the cell loaded here from replication (null on the host, which has its own). */
 	ACECellActor* GetClientCell() const { return ClientCell; }
+	/** Client: the host says this player is in Place (an interior, or a worldspace when bOutside), laid out in Slot
+	 *  (CEWorld::AreaOrigin): built here once the player's body has arrived there. */
+	void LoadClientArea(const FFormKey& Place, bool bOutside, int32 Slot);
 	/** The host's enable overrides as replicated (tests). */
 	const TArray<FCENetEnable>& GetWorldEnables() const { return WorldEnables.Items; }
 
@@ -656,8 +659,10 @@ private:
 
 	UFUNCTION()
 	void OnRep_Exterior();
-	/** Client: the exterior replicated before this player's body did; loaded once it's here (Tick). */
-	bool bExteriorWaitsForPawn = false;
+	/** Client: the place this player is in (LoadClientArea), loaded once their body is there (Tick). */
+	struct FClientArea { FFormKey Place; bool bOutside = false; int32 Slot = 0; } ClientArea;
+	bool bClientAreaPending = false;
+	void TryLoadClientArea();
 
 	UPROPERTY(Transient)
 	TObjectPtr<class ACEExteriorActor> ClientExterior;
