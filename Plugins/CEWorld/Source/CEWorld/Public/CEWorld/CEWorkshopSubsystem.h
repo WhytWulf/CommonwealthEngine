@@ -68,6 +68,19 @@ public:
 	void RemoveItem(const FFormKey& Reference);
 	void SetScrapped(const FFormKey& Reference, bool bScrapped);
 	const TMap<FFormKey, FCEWorkshopItem>& GetItems() const { return Items; }
+	/**
+	 * A script's look on an item (built or script-placed): a material swap over its model's own (SetMaterialSwap; null:
+	 * none) and an effect shader's overlay (null: none). Kept for when it's drawn; redrawn now if it is. Looked items
+	 * are drawn in batches of their own (per mesh, swaps and overlay).
+	 */
+	void SetItemLook(const FFormKey& Reference, const FFormKey& Swap, class UMaterialInterface* Overlay);
+	/** References with a look set (to clear those no longer looked). */
+	void GetLookedItems(TArray<FFormKey>& Out) const { ItemLooks.GetKeys(Out); }
+	/**
+	 * Tests: the script swap an item is drawn with (its first part's batch), whether it has an overlay, and whether any
+	 * of its materials differ from its mesh's own; false if it isn't drawn.
+	 */
+	bool GetDrawnLook(const FFormKey& Reference, FFormKey& OutSwap, bool& bOutOverlay, bool& bOutSwapped) const;
 	bool IsScrapped(const FFormKey& Reference) const { return Scrapped.Contains(Reference); }
 	int32 NumScrapped() const { return Scrapped.Num(); }
 	static bool IsScrappedIn(const UWorld* World, const FFormKey& Reference);
@@ -224,6 +237,18 @@ private:
 	/** One instanced component per mesh. */
 	UPROPERTY(Transient)
 	TMap<TObjectPtr<UStaticMesh>, TObjectPtr<UInstancedStaticMeshComponent>> Batches;
+	/** Batches of items drawn with swaps or an overlay: (mesh, swaps, overlay) -> component (held by LookBatchList). */
+	struct FItemLook { FFormKey Swap; TWeakObjectPtr<UMaterialInterface> Overlay; };
+	TMap<FFormKey, FItemLook> ItemLooks;
+	TMap<FFormKey, FFormKey> ModelSwaps; // base -> its model's MODS (null: none)
+	TMap<uint32, TMap<FString, FString>> SwapSets;
+	TMap<uint32, TWeakObjectPtr<UInstancedStaticMeshComponent>> LookBatches;
+	TMap<TWeakObjectPtr<UInstancedStaticMeshComponent>, TPair<FFormKey, TWeakObjectPtr<UMaterialInterface>>> LookBatchLooks;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> LookBatchList;
+	FFormKey ModelSwapOf(const FFormKey& Base);
+	/** The component an item's part is drawn in: the plain per-mesh batch, or one for its look. */
+	UInstancedStaticMeshComponent* BatchFor(UStaticMesh* Mesh, const FFormKey& Base, const FFormKey& Reference, bool bGlow);
 	/** Each item's instances (component, instance id). */
 	TMap<FFormKey, TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>>> Drawn;
 	TMap<FFormKey, TArray<FPart>> PartsCache;

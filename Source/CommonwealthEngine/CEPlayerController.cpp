@@ -2354,7 +2354,24 @@ void ACEPlayerController::TickNetTest()
 			}
 		}
 		else NetTestRagdollFrom.Reset();
-		const bool bLooks = bObject && FMath::IsNearlyEqual(Host->GetScriptScale(), 1.25f, 0.01f) && FMath::IsNearlyEqual(float(Host->GetActorScale3D().X), 1.25f, 0.01f)
+		// The static the host's scripts placed, with a swap and a shader: drawn swapped and overlaid here.
+		bool bPlacedLook = false;
+		if (UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>())
+		{
+			for (const FCENetObjectLook& L : World->GetObjectLooks())
+			{
+				FFormKey Swap;
+				bool bOverlay = false, bSwapped = false;
+				if (L.Reference.ToFormKey().Plugin != FName(TEXT("<runtime>")) || !Ws->GetDrawnLook(L.Reference.ToFormKey(), Swap, bOverlay, bSwapped)) continue;
+				bPlacedLook = !Swap.IsNull() && bOverlay && bSwapped;
+				if (bPlacedLook && !bNetTestPlacedLogged)
+				{
+					bNetTestPlacedLogged = true;
+					UE_LOG(LogCommonwealth, Display, TEXT("Net test: script-placed %s drawn with swap %s and a shader overlay"), *L.Reference.ToFormKey().ToString(), *Swap.ToString());
+				}
+			}
+		}
+		const bool bLooks = bObject && bPlacedLook && FMath::IsNearlyEqual(Host->GetScriptScale(), 1.25f, 0.01f) && FMath::IsNearlyEqual(float(Host->GetActorScale3D().X), 1.25f, 0.01f)
 			&& FMath::IsNearlyEqual(Host->GetScriptAlpha(), 0.5f, 0.01f) && FMath::IsNearlyEqual(Me->GetScriptScale(), 1.f, 0.01f);
 		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1 && bNetTestRagdollFollowed && bRace && bVariable && bAnimatedScaled && bLooseScaled && bRollover && bNetTestSawHostDown)
 		{

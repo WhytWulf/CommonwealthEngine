@@ -739,6 +739,26 @@ void ACEGameState::OnRep_ObjectLooks()
 	ObjectShaderOverlays.Reset();
 	for (const TPair<FFormKey, FObjectShader>& S : ObjectShaders) if (S.Value.Overlay) ObjectShaderOverlays.Add(S.Value.Overlay);
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) It->SetObjectLooks(Looks);
+	// Script-placed and built things (runtime references) are the workshop's to draw: their swap and overlay there.
+	if (UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>())
+	{
+		static const FName Runtime(TEXT("<runtime>"));
+		const bool bShadersOn = CEEffects::AreShadersOn();
+		TSet<FFormKey> Looked;
+		for (const FCENetObjectLook& N : ObjectLooks)
+		{
+			const FFormKey Ref = N.Reference.ToFormKey();
+			if (Ref.Plugin != Runtime) continue;
+			const FObjectShader* S = ObjectShaders.Find(Ref);
+			UMaterialInterface* Overlay = S && bShadersOn ? S->Overlay.Get() : nullptr;
+			if (N.MaterialSwap.ToFormKey().IsNull() && !Overlay) continue;
+			Looked.Add(Ref);
+			Ws->SetItemLook(Ref, N.MaterialSwap.ToFormKey(), Overlay);
+		}
+		TArray<FFormKey> Had;
+		Ws->GetLookedItems(Had);
+		for (const FFormKey& R : Had) if (!Looked.Contains(R)) Ws->SetItemLook(R, FFormKey(), nullptr);
+	}
 }
 
 void ACEGameState::TickObjectShaders()

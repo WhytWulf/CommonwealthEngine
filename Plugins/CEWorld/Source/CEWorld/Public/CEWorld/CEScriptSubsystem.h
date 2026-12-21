@@ -812,6 +812,8 @@ public:
 	TMap<FFormKey, FGlide> Glides;
 	void TickGlides();
 	void GetScriptObjectLooks(TMap<FFormKey, FScriptObjectLook>& Out) const;
+	/** Tests: Base placed at At (PlaceAtMe), then what SetMaterialSwap and EffectShader.Play (held) do to it. */
+	FFormKey TestPlaceWithLook(const FFormKey& Base, const FFormKey& At, const FFormKey& Swap, const FFormKey& Shader);
 	bool IsActorInvisible(const FFormKey& Reference) const;
 	/** Mods scripts fitted to an item someone carries (AttachModToInventoryItem: a legendary's), and a number that
 	 *  changes whenever any do. */

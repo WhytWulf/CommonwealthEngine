@@ -915,6 +915,15 @@ void UCEScriptSubsystem::TickGlides()
 	}
 }
 
+FFormKey UCEScriptSubsystem::TestPlaceWithLook(const FFormKey& Base, const FFormKey& At, const FFormKey& Swap, const FFormKey& Shader)
+{
+	const FFormKey Reference = State ? CreateReference(Base, At) : FFormKey();
+	if (Reference.IsNull()) return Reference;
+	if (!Swap.IsNull()) State->RefForms.FindOrAdd(TEXT("MaterialSwap")).Add(Reference, Swap);
+	if (!Shader.IsNull()) EffectShaders.FindOrAdd(Reference).Add(Shader, -1.0);
+	return Reference;
+}
+
 void UCEScriptSubsystem::GetScriptObjectLooks(TMap<FFormKey, FScriptObjectLook>& Out) const
 {
 	if (!State) return;
@@ -922,8 +931,14 @@ void UCEScriptSubsystem::GetScriptObjectLooks(TMap<FFormKey, FScriptObjectLook>&
 	{
 		if (R.IsNull() || IsPlayerReference(R)) return false;
 		if (const bool* Actor = ActorReferenceCache.Find(R)) return !*Actor;
-		// (Runtime references, of no type here: script-placed objects are drawn by their own path.)
-		const bool bActor = FormType(R) != CEData::MakeTag("REFR");
+		// Runtime references have no record: by what was placed (script-placed objects, drawn by the workshop's path).
+		bool bActor;
+		if (const FFormKey* Base = State->Created.Find(R))
+		{
+			const uint32 Type = FormType(*Base);
+			bActor = Type == 0 || Type == CEData::MakeTag("NPC_") || Type == CEData::MakeTag("LVLN");
+		}
+		else bActor = FormType(R) != CEData::MakeTag("REFR");
 		ActorReferenceCache.Add(R, bActor);
 		return !bActor;
 	};

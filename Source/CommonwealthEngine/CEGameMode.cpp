@@ -3040,6 +3040,16 @@ void ACEGameMode::TickNetTest()
 					if (At.bDeleted) return;
 					if (Sound.IsNull() && At.Type == CEData::MakeTag("SNDR")) Sound = Key;
 					if (Music.IsNull() && At.Type == CEData::MakeTag("MUSC")) Music = Key;
+					if (NetTestShader.IsNull() && At.Type == CEData::MakeTag("EFSH") && Key.Plugin == FName(TEXT("Fallout4.esm"))) NetTestShader = Key;
+					if (NetTestSwapped.IsNull() && At.Type == CEData::MakeTag("STAT") && Key.Plugin == FName(TEXT("Fallout4.esm")))
+					{
+						FRecordData S;
+						if (Db.Read(Key, S, Error) && !S.GetFormKey(CEData::MakeTag("MODS")).IsNull() && !S.GetString(CEData::MakeTag("MODL")).IsEmpty())
+						{
+							NetTestSwapped = Key;
+							NetTestSwap = S.GetFormKey(CEData::MakeTag("MODS"));
+						}
+					}
 					if (!Imad.IsNull() || At.Type != CEData::MakeTag("IMAD")) return;
 					FRecordData R;
 					FImageSpaceModifier M;
@@ -3086,6 +3096,12 @@ void ACEGameMode::TickNetTest()
 			Scripts->BlockActivation(FFormKey(TEXT("Fallout4.esm"), 0x001977), true, true);
 			// A script's own word for activating something (SetActivateTextOverride): the friend's prompt says it too.
 			Scripts->SetActivateTextOverride(FFormKey(TEXT("Fallout4.esm"), 0x0019F8), TEXT("NetTest Prompt"));
+			// A static scripts place by the host (PlaceAtMe), given a material swap and an effect shader: drawn so for all.
+			if (!NetTestSwapped.IsNull())
+			{
+				NetTestPlaced = Scripts->TestPlaceWithLook(NetTestSwapped, UCEScriptSubsystem::PlayerReference(), NetTestSwap, NetTestShader);
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: placed %s (%s) with swap %s and shader %s"), *NetTestPlaced.ToString(), *NetTestSwapped.ToString(), *NetTestSwap.ToString(), *NetTestShader.ToString());
+			}
 			// The host made bigger and see-through (SetScale, SetAlpha).
 			Scripts->SetReferenceScale(UCEScriptSubsystem::PlayerReference(), 1.25f);
 			Scripts->SetActorAlpha(UCEScriptSubsystem::PlayerReference(), 0.5f);

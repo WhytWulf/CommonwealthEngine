@@ -236,6 +236,8 @@ private:
 	/** server_build: the settlement, the recipe, and what was built where (Unreal). */
 	FFormKey NetTestBench, NetTestBuilt;
 	bool NetTestKnockPending = false;
+	/** server_sync: a static with a model swap, the swap, a shader, and the reference scripts placed of it. */
+	FFormKey NetTestSwapped, NetTestSwap, NetTestShader, NetTestPlaced;
 	FVector NetTestBuildAt = FVector::ZeroVector;
 	/** Scenario sneak: when the host's next step is due, and which. */
 	double NetTestSneakAt = 0;

@@ -14,6 +14,7 @@
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "HAL/IConsoleManager.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -447,19 +448,10 @@ void UCEWorkshopSubsystem::Draw(const FCEWorkshopItem& Item)
 	TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>>& Mine = Drawn.FindOrAdd(Item.Reference);
 	for (const FPart& Part : PartsOf(Item.Base))
 	{
-		TObjectPtr<UInstancedStaticMeshComponent>& Batch = Batches.FindOrAdd(Part.Mesh);
-		if (!Batch)
-		{
-			Batch = NewObject<UInstancedStaticMeshComponent>(Holder);
-			Batch->SetMobility(EComponentMobility::Movable);
-			Batch->SetStaticMesh(Part.Mesh);
-			if (UCEAssetCache::HasCollision(Part.Mesh) || UCEAssetCache::HasSimpleCollision(Part.Mesh)) Batch->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
-			else Batch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-			Batch->SetupAttachment(Holder->GetRootComponent());
-			Batch->RegisterComponent();
-		}
+		UInstancedStaticMeshComponent* Batch = BatchFor(Part.Mesh, Item.Base, Item.Reference, false);
+		if (!Batch) continue;
 		const FPrimitiveInstanceId Id = Batch->AddInstanceById(Part.Local * At, /*bWorldSpace*/ true);
-		Mine.Emplace(Batch.Get(), Id.Id);
+		Mine.Emplace(Batch, Id.Id);
 	}
 	// Drawn again (moved, or arrived): an open door stays open; drawn for the first time (a loaded game): as it was left.
 	if (const FDoor* Door = Doors.Find(Item.Reference); Door && (Door->bOpen || Door->bPlaying || Door->bScripted)) PoseDoor(Item.Reference, *Door);
@@ -503,6 +495,104 @@ void UCEWorkshopSubsystem::Draw(const FCEWorkshopItem& Item)
 			}
 		}
 	}
+}
+
+namespace
+{
+	bool CVarMaterialSwapsOn()
+	{
+		static IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Render.MaterialSwaps"));
+		return !V || V->GetBool();
+	}
+}
+
+FFormKey UCEWorkshopSubsystem::ModelSwapOf(const FFormKey& Base)
+{
+	if (const FFormKey* Found = ModelSwaps.Find(Base)) return *Found;
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	if (!Data) return FFormKey();
+	FRecordData R;
+	FString Error;
+	const FFormKey Swap = Data->GetDatabase().Read(Base, R, Error) ? R.GetFormKey(MakeTag("MODS")) : FFormKey();
+	ModelSwaps.Add(Base, Swap);
+	return Swap;
+}
+
+UInstancedStaticMeshComponent* UCEWorkshopSubsystem::BatchFor(UStaticMesh* Mesh, const FFormKey& Base, const FFormKey& Reference, bool bGlow)
+{
+	if (!Mesh || !Holder) return nullptr;
+	const FItemLook* Look = ItemLooks.Find(Reference);
+	const FFormKey ModelSwap = CVarMaterialSwapsOn() ? ModelSwapOf(Base) : FFormKey();
+	const FFormKey ScriptSwap = Look ? Look->Swap : FFormKey();
+	UMaterialInterface* Overlay = Look && !bGlow ? Look->Overlay.Get() : nullptr;
+	auto Make = [&](bool bShadows)
+	{
+		UInstancedStaticMeshComponent* Batch = NewObject<UInstancedStaticMeshComponent>(Holder);
+		Batch->SetMobility(EComponentMobility::Movable);
+		Batch->SetStaticMesh(Mesh);
+		if (!bGlow && (UCEAssetCache::HasCollision(Mesh) || UCEAssetCache::HasSimpleCollision(Mesh))) Batch->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		else Batch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		if (!bShadows) Batch->SetCastShadow(false);
+		Batch->SetupAttachment(Holder->GetRootComponent());
+		Batch->RegisterComponent();
+		return Batch;
+	};
+	if (ModelSwap.IsNull() && ScriptSwap.IsNull() && !Overlay)
+	{
+		TObjectPtr<UInstancedStaticMeshComponent>& Batch = Batches.FindOrAdd(Mesh);
+		if (!Batch) Batch = Make(!bGlow);
+		return Batch;
+	}
+	const uint32 SwapKey = HashCombine(GetTypeHash(ModelSwap), GetTypeHash(ScriptSwap));
+	const uint32 Key = HashCombine(HashCombine(GetTypeHash(Mesh), SwapKey), HashCombine(GetTypeHash(Overlay), uint32(bGlow)));
+	if (UInstancedStaticMeshComponent* Found = LookBatches.FindRef(Key).Get()) return Found;
+	UInstancedStaticMeshComponent* Batch = Make(!bGlow);
+	if (!SwapSets.Contains(SwapKey))
+	{
+		const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+		TArray<FFormKey> Swaps;
+		if (!ModelSwap.IsNull()) Swaps.Add(ModelSwap);
+		if (!ScriptSwap.IsNull()) Swaps.AddUnique(ScriptSwap);
+		SwapSets.Add(SwapKey, Data ? CEWorld::ReadMaterialSwaps(*Data, Swaps) : TMap<FString, FString>());
+	}
+	if (UCEAssetCache* Cache = CacheOf(GetWorld()); Cache && SwapSets[SwapKey].Num()) Cache->ApplyMaterialSwaps(*Batch, SwapSets[SwapKey]);
+	if (Overlay) Batch->SetOverlayMaterial(Overlay);
+	LookBatches.Add(Key, Batch);
+	LookBatchList.Add(Batch);
+	LookBatchLooks.Add(Batch, { ScriptSwap, Overlay });
+	return Batch;
+}
+
+void UCEWorkshopSubsystem::SetItemLook(const FFormKey& Reference, const FFormKey& Swap, UMaterialInterface* Overlay)
+{
+	const FItemLook* Was = ItemLooks.Find(Reference);
+	if (Swap.IsNull() && !Overlay)
+	{
+		if (!Was) return;
+		ItemLooks.Remove(Reference);
+	}
+	else
+	{
+		if (Was && Was->Swap == Swap && Was->Overlay.Get() == Overlay) return;
+		ItemLooks.Add(Reference, { Swap, Overlay });
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %s drawn with swap %s, %s"), *Reference.ToString(), *Swap.ToString(), Overlay ? TEXT("a shader overlay") : TEXT("no overlay"));
+	// (Glow and lights come back with the power pass a redraw starts.)
+	if (const FCEWorkshopItem* Item = Items.Find(Reference); Item && Drawn.Contains(Reference)) Draw(*Item);
+}
+
+bool UCEWorkshopSubsystem::GetDrawnLook(const FFormKey& Reference, FFormKey& OutSwap, bool& bOutOverlay, bool& bOutSwapped) const
+{
+	const TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>>* Mine = Drawn.Find(Reference);
+	const UInstancedStaticMeshComponent* C = Mine && Mine->Num() ? (*Mine)[0].Key.Get() : nullptr;
+	if (!C) return false;
+	const TPair<FFormKey, TWeakObjectPtr<UMaterialInterface>>* L = LookBatchLooks.Find(C);
+	OutSwap = L ? L->Key : FFormKey();
+	bOutOverlay = C->GetOverlayMaterial() != nullptr;
+	bOutSwapped = false;
+	const UStaticMesh* Mesh = C->GetStaticMesh();
+	for (int32 i = 0; Mesh && i < C->GetNumMaterials(); ++i) bOutSwapped |= C->GetMaterial(i) != Mesh->GetMaterial(i);
+	return true;
 }
 
 void UCEWorkshopSubsystem::Undraw(const FFormKey& Reference)
@@ -1159,18 +1249,9 @@ void UCEWorkshopSubsystem::SetGlow(const FCEWorkshopItem& Item, bool bLit)
 	{
 		UStaticMesh* Mesh = G.Mesh.Get();
 		if (!Mesh || !G.bLitWhenOn) continue;
-		TObjectPtr<UInstancedStaticMeshComponent>& Batch = Batches.FindOrAdd(Mesh);
-		if (!Batch)
-		{
-			Batch = NewObject<UInstancedStaticMeshComponent>(Holder);
-			Batch->SetMobility(EComponentMobility::Movable);
-			Batch->SetStaticMesh(Mesh);
-			Batch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-			Batch->SetCastShadow(false);
-			Batch->SetupAttachment(Holder->GetRootComponent());
-			Batch->RegisterComponent();
-		}
-		Mine.Emplace(Batch.Get(), Batch->AddInstanceById(G.Local * At, true).Id);
+		UInstancedStaticMeshComponent* Batch = BatchFor(Mesh, Item.Base, Item.Reference, true);
+		if (!Batch) continue;
+		Mine.Emplace(Batch, Batch->AddInstanceById(G.Local * At, true).Id);
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %s glows (%d glow meshes)"), *Item.Reference.ToString(), Mine.Num());
 }
