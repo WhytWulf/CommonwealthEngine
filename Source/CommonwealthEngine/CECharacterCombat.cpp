@@ -127,6 +127,34 @@ FFormKey ACECharacter::ScriptLookReference() const
 static TAutoConsoleVariable<bool> CVarRagdolls(TEXT("ce.Ragdolls"), true, TEXT("The dead go limp in their skeleton's ragdoll (off: the old fall-over placeholder)."));
 static TAutoConsoleVariable<bool> CVarCorpsePose(TEXT("ce.Ragdoll.CorpsePose"), true, TEXT("Placed corpses start their ragdoll from the pose saved on the reference (XRGD) rather than standing."));
 
+int32 ACECharacter::GetCombatBodyPartCount() const { return CombatSetup ? CombatSetup->BodyParts.Num() : -1; }
+FFormKey ACECharacter::GetCombatUnarmedWeapon() const { return CombatSetup ? CombatSetup->UnarmedWeapon : FFormKey(); }
+
+void ACECharacter::RefreshRaceCombat()
+{
+	// What the race gives (hit locations, fists, resistances, attacks, abilities) worked out again; health as it is.
+	if (!CombatSetup || bDead) return;
+	const float WasHealth = Health, WasMax = HealthMax;
+	const FFormKey WasRace = CombatRace;
+	const TArray<FFormKey> WasAbilities = CombatRaceAbilities;
+	LoadCombat();
+	Health = WasHealth;
+	HealthMax = WasMax;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	int32 Dispelled = 0;
+	if (HasAuthority() && Scripts)
+	{
+		for (const FFormKey& Spell : WasAbilities)
+		{
+			if (CombatRaceAbilities.Contains(Spell)) continue;
+			Scripts->DispelSpell(GetScriptReference(), Spell);
+			++Dispelled;
+		}
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Combat %s: race %s -> %s (%d body parts, fists %s, %d abilities, %d dispelled)"), *GetScriptReference().ToString(), *WasRace.ToString(),
+		*CombatRace.ToString(), CombatSetup->BodyParts.Num(), *CombatSetup->UnarmedWeapon.ToString(), CombatRaceAbilities.Num(), Dispelled);
+}
+
 void ACECharacter::LoadCombat()
 {
 	TSharedPtr<FCECombatSetup> Setup = MakeShared<FCECombatSetup>();
@@ -149,6 +177,7 @@ void ACECharacter::LoadCombat()
 			// Fists: the race's unarmed weapon (the human race's, a mod's race's own); its values (resistances some races have).
 			FRaceCombatInfo Race;
 			FItemRecordInfo Unarmed;
+			CombatRace = Appearance.Race.ToKey();
 			if (Data->GetDatabase().Read(Appearance.Race.ToKey(), R, Error) && CEData::DecodeRaceCombat(R, Race))
 			{
 				Setup->Values = Race.Values;
@@ -206,6 +235,12 @@ void ACECharacter::LoadCombat()
 		FString Error;
 		FFactionInfo Info;
 		if (Db.Read(PlayerFaction(), R, Error) && CEData::DecodeFaction(R, Info)) Setup->Factions.Add(MoveTemp(Info));
+	}
+	// A race scripts gave it (SetRace) stands in for its own, attack race and all: a ghoul made of a human fights as one.
+	if (const FFormKey Scripted = Scripts ? Scripts->GetScriptRace(ScriptLookReference()) : FFormKey(); !Scripted.IsNull())
+	{
+		Traits.Race = Scripted;
+		Attacks.AttackRace = FFormKey();
 	}
 	// Attacks: its own, else its attack race's, else its race's.
 	FRaceCombatInfo Race;
@@ -298,6 +333,8 @@ void ACECharacter::LoadCombat()
 			}
 		};
 		Collect(Traits.Race);
+		CombatRaceAbilities = Spells;
+		CombatRace = Traits.Race;
 		Collect(CEWorld::ResolveNpc(*Data, GetActorBase(), 0x8, Seed, GetListLevel())); // its spell list's template
 		int32 Cast = 0;
 		for (const FFormKey& Spell : Spells)

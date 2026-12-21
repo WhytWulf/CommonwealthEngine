@@ -994,6 +994,16 @@ private:
 	mutable const void* FactionCacheSetup = nullptr;
 	bool bOnPlayerSide = false;
 	void LoadCombat();
+	/** The race CombatSetup was worked out for, and that race's abilities (as cast); RefreshRaceCombat on SetRace. */
+	FFormKey CombatRace;
+	TArray<FFormKey> CombatRaceAbilities;
+	void RefreshRaceCombat();
+public:
+	/** Tests: the race its combat follows, and how many body parts that race gives. */
+	FFormKey GetCombatRace() { if (!CombatSetup) LoadCombat(); return CombatRace; }
+	int32 GetCombatBodyPartCount() const;
+	FFormKey GetCombatUnarmedWeapon() const;
+private:
 	TWeakObjectPtr<ACECharacter> CombatTarget;
 	/** A player's combat state as last told to scripts. */
 	bool bPlayerInCombat = false;

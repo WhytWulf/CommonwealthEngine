@@ -2238,6 +2238,7 @@ void ACECharacter::SyncScriptRace()
 	Look.Race = FCEFormRef(Want.IsNull() ? OwnRace : Want);
 	UE_LOG(LogCEWorld, Log, TEXT("Body %s: race %s (scripts' SetRace)"), *GetScriptReference().ToString(), *Look.Race.ToKey().ToString());
 	SetAppearance(Look);
+	RefreshRaceCombat();
 }
 
 void ACECharacter::SetScriptGraphVariable(FName Variable, uint8 Type, float Value)

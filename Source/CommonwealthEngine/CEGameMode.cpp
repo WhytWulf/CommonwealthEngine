@@ -3145,7 +3145,10 @@ void ACEGameMode::TickNetTest()
 				UCEWorldSubsystem* Places = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
 				if (const TSharedPtr<const FCEGameData> Data = Places ? Places->GetGameData(Error) : nullptr)
 				{
-					Scripts->SetScriptRace(Friend, Data->GetDatabase().FindByEditorId(CEData::MakeTag("RACE"), TEXT("GhoulRace")));
+					// (Their combat worked out first, as a human: SetRace must change it.)
+					if (ACECharacter* Body = Cast<ACECharacter>(PC->GetPawn())) NetTestHumanRace = Body->GetCombatRace();
+					NetTestGhoulRace = Data->GetDatabase().FindByEditorId(CEData::MakeTag("RACE"), TEXT("GhoulRace"));
+					Scripts->SetScriptRace(Friend, NetTestGhoulRace);
 				}
 				if (Scripts->SetActorGraphVariable) Scripts->SetActorGraphVariable(UCEScriptSubsystem::PlayerReference(), TEXT("NetTestVariable"), 0, 0.42f);
 				Scripts->SetFaceExpression(Player, TArray<uint8>{ 0, 60 });
@@ -3181,9 +3184,18 @@ void ACEGameMode::TickNetTest()
 			}
 			NetTestKnockAt = FPlatformTime::Seconds() + 12.0;
 		}
+		// The friend made a ghoul: their combat (fists, hit locations) follows on the host.
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+		{
+			ACECharacter* Body = It->Get() && !It->Get()->IsLocalController() ? Cast<ACECharacter>(It->Get()->GetPawn()) : nullptr;
+			if (!Body || NetTestGhoulRace.IsNull() || bNetTestCombatRace || Body->GetCombatRace() != NetTestGhoulRace) continue;
+			bNetTestCombatRace = true;
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: the friend's combat follows SetRace: %s -> %s, %d body parts, fists %s"), *NetTestHumanRace.ToString(),
+				*Body->GetCombatRace().ToString(), Body->GetCombatBodyPartCount(), *Body->GetCombatUnarmedWeapon().ToString());
+		}
 		if (bNetTestSawRemoteJoin && NetTestDoorTime == 0 && Server->NumJoined() == 1)
 		{
-			Finish(true, TEXT("remote player joined and left"));
+			Finish(bNetTestCombatRace, bNetTestCombatRace ? TEXT("remote player joined and left") : TEXT("the friend's combat didn't follow their script race"));
 		}
 	}
 	else if (NetTest == TEXT("server_sneak"))

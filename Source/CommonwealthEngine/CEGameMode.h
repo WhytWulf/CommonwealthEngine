@@ -238,6 +238,9 @@ private:
 	bool NetTestKnockPending = false;
 	/** server_sync: a static with a model swap, the swap, a shader, and the reference scripts placed of it. */
 	FFormKey NetTestSwapped, NetTestSwap, NetTestShader, NetTestPlaced;
+	/** server_sync: the friend's combat race before and after SetRace. */
+	FFormKey NetTestHumanRace, NetTestGhoulRace;
+	bool bNetTestCombatRace = false;
 	FVector NetTestBuildAt = FVector::ZeroVector;
 	/** Scenario sneak: when the host's next step is due, and which. */
 	double NetTestSneakAt = 0;
