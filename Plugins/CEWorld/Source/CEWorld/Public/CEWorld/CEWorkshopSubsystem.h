@@ -179,6 +179,9 @@ public:
 	FFormKey HostWire(const FFormKey& From, const FFormKey& To, const FFormKey& Workbench);
 	/** Builds Base (placed at Placement) for a workbench: a new reference, drawn and announced. */
 	FFormKey HostBuild(const FFormKey& Base, const FPlacement& Placement, const FFormKey& Workbench);
+	/** What a recipe's created form builds: a form list (vanilla raider tents, Oasis' trees) gives one of its entries
+	 *  at random each time (lists in lists followed); anything else is itself. */
+	FFormKey PickBuiltBase(const FFormKey& Created) const;
 	/** Count of an item dropped at Placement: drawn, saved and sent to everyone as built things are, until picked up. */
 	FFormKey HostDrop(const FFormKey& Item, int32 Count, const FPlacement& Placement);
 	void HostMove(const FFormKey& Reference, const FPlacement& Placement);
@@ -257,6 +260,10 @@ private:
 	TMap<FFormKey, bool> ActorBases;
 	TMap<FFormKey, FBox> BoundsCache;
 	TMap<FFormKey, uint32> TypeCache;
+	/** Bases' water types (activators with WNAM), none for the rest. */
+	TMap<FFormKey, FFormKey> WaterTypes;
+	FFormKey WaterTypeOf(const FFormKey& Base);
+	void ApplyWater(class UInstancedStaticMeshComponent& Batch, const FFormKey& WaterType);
 	/** A door's swing, or (bScripted) any sequence a script played. */
 	struct FDoor { bool bOpen = false; bool bPlaying = false; bool bReverse = false; bool bScripted = false; const struct FNifSequence* Pose = nullptr; float Time = 0.f; };
 	TMap<FFormKey, FDoor> Doors;

@@ -123,7 +123,21 @@ TSharedRef<CEWorkshop::FCatalog> CEWorkshop::FCatalog::Build(const FCEGameData& 
 			continue;
 		}
 		CEData::DecodeConditions(R, Recipe.Conditions);
-		Recipe.Name = Data.GetDisplayName(Recipe.Created);
+		// (Names, not editor IDs: GetDisplayName falls back to those.)
+		auto FullName = [&](const FFormKey& F) { FRecordData N; return Db.Read(F, N, Error) ? Data.GetText(N, MakeTag("FULL")) : FString(); };
+		Recipe.Name = FullName(Recipe.Created);
+		// A form list with no name of its own (Oasis' trees, water: one of them is built): its category's name
+		// ("Water"), else its first named entry's.
+		if (Recipe.Name.IsEmpty())
+		{
+			FRecordData Target;
+			if (Db.Read(Recipe.Created, Target, Error) && Target.Type == MakeTag("FLST"))
+			{
+				for (const FFormKey& K : Recipe.Categories) if (Recipe.Name = FullName(K); !Recipe.Name.IsEmpty()) break;
+				if (Recipe.Name.IsEmpty()) for (const FFormKey& E : ListContents(Recipe.Created)) if (Recipe.Name = FullName(E); !Recipe.Name.IsEmpty()) break;
+			}
+		}
+		if (Recipe.Name.IsEmpty()) Recipe.Name = Data.GetDisplayName(Recipe.Created);
 		if (Recipe.Name.IsEmpty()) Recipe.Name = R.GetString(MakeTag("EDID"));
 		const int32 Index = C->Recipes.Add(MoveTemp(Recipe));
 		C->RecipeOfBase.FindOrAdd(C->Recipes[Index].Created, Index);

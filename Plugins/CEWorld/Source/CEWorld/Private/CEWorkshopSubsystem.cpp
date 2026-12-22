@@ -525,6 +525,8 @@ UInstancedStaticMeshComponent* UCEWorkshopSubsystem::BatchFor(UStaticMesh* Mesh,
 	const FFormKey ModelSwap = CVarMaterialSwapsOn() ? ModelSwapOf(Base) : FFormKey();
 	const FFormKey ScriptSwap = Look ? Look->Swap : FFormKey();
 	UMaterialInterface* Overlay = Look && !bGlow ? Look->Overlay.Get() : nullptr;
+	// Built water (an activator with a water type: Oasis' ponds): its water slots get that water, as placed water's do.
+	const FFormKey WaterType = bGlow ? FFormKey() : WaterTypeOf(Base);
 	auto Make = [&](bool bShadows)
 	{
 		UInstancedStaticMeshComponent* Batch = NewObject<UInstancedStaticMeshComponent>(Holder);
@@ -537,16 +539,17 @@ UInstancedStaticMeshComponent* UCEWorkshopSubsystem::BatchFor(UStaticMesh* Mesh,
 		Batch->RegisterComponent();
 		return Batch;
 	};
-	if (ModelSwap.IsNull() && ScriptSwap.IsNull() && !Overlay)
+	if (ModelSwap.IsNull() && ScriptSwap.IsNull() && !Overlay && WaterType.IsNull())
 	{
 		TObjectPtr<UInstancedStaticMeshComponent>& Batch = Batches.FindOrAdd(Mesh);
 		if (!Batch) Batch = Make(!bGlow);
 		return Batch;
 	}
 	const uint32 SwapKey = HashCombine(GetTypeHash(ModelSwap), GetTypeHash(ScriptSwap));
-	const uint32 Key = HashCombine(HashCombine(GetTypeHash(Mesh), SwapKey), HashCombine(GetTypeHash(Overlay), uint32(bGlow)));
+	const uint32 Key = HashCombine(HashCombine(HashCombine(GetTypeHash(Mesh), SwapKey), HashCombine(GetTypeHash(Overlay), uint32(bGlow))), GetTypeHash(WaterType));
 	if (UInstancedStaticMeshComponent* Found = LookBatches.FindRef(Key).Get()) return Found;
 	UInstancedStaticMeshComponent* Batch = Make(!bGlow);
+	if (!WaterType.IsNull()) ApplyWater(*Batch, WaterType);
 	if (!SwapSets.Contains(SwapKey))
 	{
 		const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
@@ -561,6 +564,42 @@ UInstancedStaticMeshComponent* UCEWorkshopSubsystem::BatchFor(UStaticMesh* Mesh,
 	LookBatchList.Add(Batch);
 	LookBatchLooks.Add(Batch, { ScriptSwap, Overlay });
 	return Batch;
+}
+
+FFormKey UCEWorkshopSubsystem::WaterTypeOf(const FFormKey& Base)
+{
+	if (const FFormKey* Found = WaterTypes.Find(Base)) return *Found;
+	FFormKey Type;
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	FRecordData R;
+	FString Error;
+	if (Data && Data->GetDatabase().Read(Base, R, Error) && R.Type == MakeTag("ACTI")) Type = R.GetFormKey(MakeTag("WNAM"));
+	return WaterTypes.Add(Base, Type);
+}
+
+void UCEWorkshopSubsystem::ApplyWater(UInstancedStaticMeshComponent& Batch, const FFormKey& WaterType)
+{
+	UCEAssetCache* Cache = CacheOf(GetWorld());
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	UStaticMesh* Mesh = Batch.GetStaticMesh();
+	FRecordData R;
+	FString Error;
+	FWaterType Type;
+	if (!Cache || !Data || !Mesh || !Data->GetDatabase().Read(WaterType, R, Error) || !CEData::DecodeWaterType(R, Type)) return;
+	if (!Type.NoiseTextures[0].IsEmpty())
+	{
+		FCEAssetLoadStats Stats;
+		Cache->LoadTextures({}, { Type.NoiseTextures[0] }, Stats);
+	}
+	int32 Slots = 0;
+	const TArray<FStaticMaterial>& Materials = Mesh->GetStaticMaterials();
+	for (int32 Slot = 0; Slot < Materials.Num(); ++Slot)
+	{
+		if (!UCEAssetCache::IsWaterSlot(Materials[Slot].MaterialSlotName)) continue;
+		Batch.SetMaterial(Slot, Cache->GetWaterMaterial(Type, false, true));
+		++Slots;
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: built water %s on %d slots of %s"), *Type.EditorId, Slots, *Mesh->GetName());
 }
 
 void UCEWorkshopSubsystem::SetItemLook(const FFormKey& Reference, const FFormKey& Swap, UMaterialInterface* Overlay)
@@ -661,10 +700,30 @@ FFormKey UCEWorkshopSubsystem::ItemAt(const FHitResult& Hit) const
 	return FFormKey();
 }
 
-FFormKey UCEWorkshopSubsystem::HostBuild(const FFormKey& Base, const FPlacement& Placement, const FFormKey& Workbench)
+FFormKey UCEWorkshopSubsystem::PickBuiltBase(const FFormKey& Created) const
+{
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	FFormKey Pick = Created;
+	for (int32 Depth = 0; Data && Depth < 8; ++Depth)
+	{
+		FRecordData R;
+		FString Error;
+		if (!Data->GetDatabase().Read(Pick, R, Error) || R.Type != MakeTag("FLST")) break;
+		TArray<FFormKey> Entries = Scripts ? Scripts->GetListContents(Pick) : RecordListContents(Pick);
+		if (const TArray<FFormKey>* Added = ListAdditions.Find(Pick)) for (const FFormKey& F : *Added) Entries.AddUnique(F);
+		Entries.RemoveAll([](const FFormKey& F) { return F.IsNull(); });
+		if (Entries.IsEmpty()) break;
+		Pick = Entries[FMath::RandRange(0, Entries.Num() - 1)];
+	}
+	return Pick;
+}
+
+FFormKey UCEWorkshopSubsystem::HostBuild(const FFormKey& Created, const FPlacement& Placement, const FFormKey& Workbench)
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	if (!Scripts) return FFormKey();
+	const FFormKey Base = PickBuiltBase(Created);
 	const FFormKey Ref = Scripts->WorkshopPlace(Base, Placement, Workbench);
 	if (Ref.IsNull()) return Ref;
 	const FCEWorkshopItem Item{ Ref, Base, Workbench, Placement };
