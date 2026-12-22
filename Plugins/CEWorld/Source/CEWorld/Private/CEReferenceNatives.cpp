@@ -400,7 +400,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	auto ChangePerk = [this](const FFormKey& Who, const FFormKey& Perk, bool bAdd)
 	{
 		if (Perk.IsNull()) return;
-		if (IsPlayerReference(Who) && ChangePlayerPerk) { ChangePlayerPerk(Perk, bAdd); return; }
+		if (IsPlayerReference(Who) && ChangePlayerPerk) { ChangePlayerPerk(Who, Perk, bAdd); return; }
 		GetPerks(Who); // (fills it from the base first)
 		if (bAdd) State->Perks.FindOrAdd(Who).Add(Perk); else State->Perks.FindOrAdd(Who).Remove(Perk);
 	};
@@ -466,7 +466,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		int16 Level = 1;
 		// ACBS: flags (4), XP offset (2), level (2). (A placed reference reads its base's.) The player's is its character's.
 		const FFormKey Me = Self(C);
-		if (IsPlayerReference(Me) && GetPlayerLevel) { C.Result = SV::MakeInt(GetPlayerLevel()); return; }
+		if (IsPlayerReference(Me) && GetPlayerLevel) { C.Result = SV::MakeInt(GetPlayerLevel(Me)); return; }
 		if (const int32 Loaded = GetActorLevel ? GetActorLevel(Me) : 0; Loaded > 0) { C.Result = SV::MakeInt(Loaded); return; }
 		FFormKey Base = State->Created.Contains(Me) ? State->Created[Me] : ReferenceBase(Me);
 		if (Base.IsNull()) Base = Me;

@@ -160,20 +160,22 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		Scripts->ShowVaultBoy = [ForEachPlayer](const FString& Swf, const FFormKey& Sound) { ForEachPlayer([&](ACEPlayerController& PC) { PC.ClientVaultBoy(Swf, FCEFormRef(Sound)); }); };
 		// The scripts' player is the host's character: its perks and level are that character's; experience scripts
 		// reward goes to every player (the quests are shared).
-		Scripts->GetPlayerPerks = [Find, Acting](TSet<FFormKey>& Out)
+		// PlayerRef: the player the script acts for; another player's reference: that player.
+		auto Player = [Acting](const FFormKey& Who) { return Who == UCEScriptSubsystem::PlayerReference() ? Acting() : Who; };
+		Scripts->GetPlayerPerks = [Find, Player](const FFormKey& Who, TSet<FFormKey>& Out)
 		{
-			const ACECharacter* Body = Find(Acting());
+			const ACECharacter* Body = Find(Player(Who));
 			if (!Body) return false;
 			Out = Body->GetPerkSet();
 			return true;
 		};
-		Scripts->ChangePlayerPerk = [Find, Acting](const FFormKey& Perk, bool bAdd)
+		Scripts->ChangePlayerPerk = [Find, Player](const FFormKey& Who, const FFormKey& Perk, bool bAdd)
 		{
-			if (ACECharacter* Body = Find(Acting())) Body->ChangePerk(Perk, bAdd);
+			if (ACECharacter* Body = Find(Player(Who))) Body->ChangePerk(Perk, bAdd);
 		};
-		Scripts->GetPlayerLevel = [Find, Acting]
+		Scripts->GetPlayerLevel = [Find, Player](const FFormKey& Who)
 		{
-			const ACECharacter* Body = Find(Acting());
+			const ACECharacter* Body = Find(Player(Who));
 			return Body ? Body->GetProgression().Level : 1;
 		};
 		Scripts->GetActorLevel = [Find](const FFormKey& Reference)
@@ -3165,7 +3167,12 @@ void ACEGameMode::TickNetTest()
 				if (const TSharedPtr<const FCEGameData> Data = Places ? Places->GetGameData(Error) : nullptr)
 				{
 					// (Their combat worked out first, as a human: SetRace must change it.)
-					if (ACECharacter* Body = Cast<ACECharacter>(PC->GetPawn())) NetTestHumanRace = Body->GetCombatRace();
+					if (ACECharacter* Body = Cast<ACECharacter>(PC->GetPawn()))
+					{
+						NetTestHumanRace = Body->GetCombatRace();
+						// A perk with an activate choice (Cannibal: Eat, on a dead human): the friend gets it on the host's body.
+						Body->ChangePerk(FFormKey(TEXT("Fallout4.esm"), 0x04B259), true);
+					}
 					NetTestGhoulRace = Data->GetDatabase().FindByEditorId(CEData::MakeTag("RACE"), TEXT("GhoulRace"));
 					Scripts->SetScriptRace(Friend, NetTestGhoulRace);
 				}
@@ -3202,6 +3209,72 @@ void ACEGameMode::TickNetTest()
 				UE_LOG(LogCommonwealth, Display, TEXT("Net test: host killed and flung"));
 			}
 			NetTestKnockAt = FPlatformTime::Seconds() + 12.0;
+		}
+		// A friend's perk activate choice: Cannibal (given them on joining) on a dead NPC here, answered for them. The NPC
+		// (a plain human: not unique, no template) placed by the host and killed once its character is built.
+		if (bNetTestSawRemoteJoin && Scripts && !bNetTestPerkNpcTried)
+		{
+			bNetTestPerkNpcTried = true;
+			FString Error;
+			UCEWorldSubsystem* WorldData = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>();
+			if (const TSharedPtr<const FCEGameData> Data = WorldData ? WorldData->GetGameData(Error) : nullptr)
+			{
+				const FFormDatabase& Db = Data->GetDatabase();
+				const FFormKey Human = Db.FindByEditorId(CEData::MakeTag("RACE"), TEXT("HumanRace"));
+				FFormKey Base;
+				Db.ForEachForm([&](const FFormKey& Key, const FFormDatabase::FLocation& At)
+				{
+					if (!Base.IsNull() || At.bDeleted || At.Type != CEData::MakeTag("NPC_") || Key.Plugin != FName(TEXT("Fallout4.esm"))) return;
+					FRecordData R;
+					uint32 Flags = 0;
+					if (!Db.Read(Key, R, Error) || R.GetFormKey(CEData::MakeTag("RNAM")) != Human || !R.GetFormKey(CEData::MakeTag("TPLT")).IsNull()) return;
+					if (!R.Read(CEData::MakeTag("ACBS"), 0, Flags) || (Flags & 0x20)) return;
+					Base = Key;
+				});
+				if (ACEPlayerController* HostPC = Cast<ACEPlayerController>(GetWorld()->GetFirstPlayerController()); HostPC && !Base.IsNull())
+				{
+					HostPC->placeatme(Base.ToString(), 200.f, 0.f);
+					NetTestPerkNpc = HostPC->LastPlaced;
+					UE_LOG(LogCommonwealth, Display, TEXT("Net test: human %s placed as %s, to be killed"), *Base.ToString(), *NetTestPerkNpc.ToString());
+				}
+			}
+		}
+		if (!NetTestPerkNpc.IsNull() && !bNetTestPerkNpcKilled)
+		{
+			for (TActorIterator<ACECharacter> C(GetWorld()); C; ++C)
+			{
+				if (C->GetActorReference() != NetTestPerkNpc || !C->HasBody()) continue;
+				C->Kill(nullptr);
+				bNetTestPerkNpcKilled = true;
+				if (Host) Host->ChangePerk(FFormKey(TEXT("Fallout4.esm"), 0x04B259), true); // (control)
+				NetTestPerkProbeAt = FPlatformTime::Seconds() + 2.0;
+			}
+		}
+		if (bNetTestPerkNpcKilled && Scripts && NetTestPerkProbes < 3 && FPlatformTime::Seconds() > NetTestPerkProbeAt)
+		{
+			NetTestPerkProbeAt = FPlatformTime::Seconds() + 5.0;
+			++NetTestPerkProbes;
+			for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+			{
+				const ACEPlayerController* PC = Cast<ACEPlayerController>(It->Get());
+				if (!PC || PC->IsLocalController()) continue;
+				int32 Dead = 0, With = 0;
+				FString First;
+				for (TActorIterator<ACECharacter> C(GetWorld()); C; ++C)
+				{
+					if (!C->IsNpc() || !C->IsDead()) continue;
+					++Dead;
+					const TArray<UCEScriptSubsystem::FPerkActivateChoice> Choices = Scripts->GetPerkActivateChoices(PC->MyScriptReference(), C->GetActorReference());
+					if (Choices.ContainsByPredicate([](const UCEScriptSubsystem::FPerkActivateChoice& X) { return X.Perk == FFormKey(TEXT("Fallout4.esm"), 0x04B259); }))
+					{
+						if (!With++) { First = C->GetActorReference().ToString(); NetTestPerkCorpse = C->GetActorReference(); }
+					}
+				}
+				const int32 HostChoices = NetTestPerkNpc.IsNull() ? -1 : Scripts->GetPerkActivateChoices(UCEScriptSubsystem::PlayerReference(), NetTestPerkNpc).Num();
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: host has %d choices on %s"), HostChoices, *NetTestPerkNpc.ToString());
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: friend %s (Cannibal01 %d, host has it %d): %d dead NPCs here, %d with their Cannibal choice (first %s)"), *PC->MyScriptReference().ToString(),
+					Scripts->HasPerk(PC->MyScriptReference(), FFormKey(TEXT("Fallout4.esm"), 0x04B259)), Scripts->HasPerk(UCEScriptSubsystem::PlayerReference(), FFormKey(TEXT("Fallout4.esm"), 0x04B259)), Dead, With, *First);
+			}
 		}
 		// The moved physics model: its parts went with it here (within a swing of where its rest puts them).
 		if (!NetTestPhysics.IsNull() && CellActor && NetTestPhysicsSamples < 5)

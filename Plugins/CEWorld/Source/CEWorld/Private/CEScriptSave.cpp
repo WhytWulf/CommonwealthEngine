@@ -13,7 +13,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 24;
+	constexpr uint32 SubsystemVersion = 25;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -178,6 +178,7 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	// Scenes running (radio stations' loops, ambient talk): each with its phase, resumed there after a load.
 	TArray<TPair<FFormKey, int32>> Scenes = RunningScenes();
 	Ar << Scenes;
+	Ar << S.Eaten;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -400,6 +401,8 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	++S.WeaponEditRevision;
 	TArray<TPair<FFormKey, int32>> Scenes;
 	if (Version >= 24) Ar << Scenes;
+	S.Eaten.Reset();
+	if (Version >= 25) Ar << S.Eaten;
 	if (Version < 20 && State->Data)
 	{
 		// Older saves kept leveled list additions with the form lists', without level or count.

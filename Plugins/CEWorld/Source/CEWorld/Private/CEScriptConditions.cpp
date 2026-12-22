@@ -213,6 +213,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	case 286: if (IsSneakingOf) return B(IsSneakingOf(Subject)); return TOptional<float>(); // IsSneaking
 	case 35: return B(IsDisabled(Subject));                                              // GetDisabled
 	case 46: return B(State->Dead.Contains(Subject));                                    // GetDead
+	case 127: return B(State->Eaten.Contains(Subject));                                  // HasBeenEaten
 	case 56: return B(Quests && Quests->IsRunning(C.Param1Form));                        // GetQuestRunning
 	case 58: return Quests ? float(Quests->GetStage(C.Param1Form)) : 0.f;                // GetStage
 	case 59: return B(Quests && Quests->IsStageDone(C.Param1Form, int32(C.Param2)));      // GetStageDone
@@ -253,7 +254,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	case 77: return float(FMath::RandRange(0, 99));                                       // GetRandomPercent
 	case 80:                                                                              // GetLevel
 	{
-		if (IsPlayerReference(Subject) && GetPlayerLevel) return float(GetPlayerLevel());
+		if (IsPlayerReference(Subject) && GetPlayerLevel) return float(GetPlayerLevel(Subject));
 		FRecordData R;
 		int16 Level = 1;
 		if (ReadBase(R)) R.Read(Tag("ACBS"), 6, Level);
@@ -579,7 +580,7 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	case 130: return B(State->Dead.Contains(Subject));                                    // GetDying (as dead)
 	case 794:                                                                             // IsEncounterAbovePlayerLevel
 	{
-		const int32 Player = GetPlayerLevel ? GetPlayerLevel() : 1;
+		const int32 Player = GetPlayerLevel ? GetPlayerLevel(PlayerReference()) : 1;
 		const int32 Zone = GetContentsLevel ? GetContentsLevel(Subject, CurrentCellOf(Subject)) : 0;
 		return B(Zone > Player);
 	}

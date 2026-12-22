@@ -589,7 +589,7 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 			if (Sex >= 0 && SexOf(IsPlayerReference(R) ? R : ReferenceBase(R)) != Sex) return false;
 			if (MinLevel >= 0 || MaxLevel >= 0)
 			{
-				int32 Level = IsPlayerReference(R) && GetPlayerLevel ? GetPlayerLevel() : GetActorLevel ? GetActorLevel(R) : 0;
+				int32 Level = IsPlayerReference(R) && GetPlayerLevel ? GetPlayerLevel(R) : GetActorLevel ? GetActorLevel(R) : 0;
 				if (Level <= 0)
 				{
 					FRecordData Rec;

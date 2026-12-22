@@ -86,6 +86,8 @@ struct FCEScriptState
 	TMap<FFormKey, int32> LockLevels;
 	TMap<FFormKey, bool> Locked;
 	TSet<FFormKey> Dead;
+	/** Corpses eaten (Actor.StartCannibal: Cannibal's Eat): the game's HasBeenEaten, so each is eaten once. */
+	TSet<FFormKey> Eaten;
 	/** RegisterForHitEvent: one hit each (the game's registrations are one-shot). Null aggressor: any. */
 	struct FHitListener { FFormKey Target; FFormKey Aggressor; TWeakPtr<CEScript::FScriptInstance> Listener; };
 	TArray<FHitListener> HitListeners;

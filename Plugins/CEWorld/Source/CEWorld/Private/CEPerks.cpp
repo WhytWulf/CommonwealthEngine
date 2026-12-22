@@ -33,7 +33,7 @@ const FPerkRecord* UCEScriptSubsystem::GetPerkRecord(const FFormKey& Perk) const
 TSet<FFormKey> UCEScriptSubsystem::GetPerks(const FFormKey& Actor) const
 {
 	TSet<FFormKey> Out;
-	if (IsPlayerReference(Actor) && GetPlayerPerks && GetPlayerPerks(Out)) { Out.Append(PluginPlayerPerks); return Out; }
+	if (IsPlayerReference(Actor) && GetPlayerPerks && GetPlayerPerks(Actor, Out)) { Out.Append(PluginPlayerPerks); return Out; }
 	if (!State || Actor.IsNull()) return Out;
 	if (!State->PerksSeeded.Contains(Actor))
 	{
@@ -155,6 +155,27 @@ float UCEScriptSubsystem::ApplyPerkEntryPoint(const FFormKey& Owner, const TSet<
 		}
 	}
 	return Value;
+}
+
+void UCEScriptSubsystem::ExplainPerkActivate(const FFormKey& Actor, const FFormKey& Target, const FFormKey& Perk)
+{
+	const FPerkRecord* Record = GetPerkRecord(Perk);
+	if (!Record || !State) { UE_LOG(LogCEWorld, Log, TEXT("Perk %s: no record"), *Perk.ToString()); return; }
+	for (const FPerkRecord::FEffect& E : Record->Effects)
+	{
+		if (E.Type != 2 || E.EntryPoint != uint8(EPerkEntryPoint::Activate) || E.Function != 9) continue;
+		for (int32 Tab = 0; Tab < E.Tabs.Num(); ++Tab)
+		{
+			const FFormKey Subject = Tab == 0 ? Actor : Target;
+			for (const FCondition& C : E.Tabs[Tab])
+			{
+				const TOptional<float> V = ScriptCondition(C, Subject, FFormKey());
+				UE_LOG(LogCEWorld, Log, TEXT("Perk %s entry %d tab %d on %s: function %d (%s) compare %d %g%s -> %s"), *Perk.ToString(), E.EntryId, Tab, *Subject.ToString(), C.Function,
+					*C.Param1Form.ToString(), int32(C.Compare), C.Value, C.IsOr() ? TEXT(" OR") : TEXT(""), V.IsSet() ? *FString::Printf(TEXT("%g (%s)"), *V, C.Test(*V, C.Value) ? TEXT("holds") : TEXT("fails")) : TEXT("unanswered"));
+			}
+			UE_LOG(LogCEWorld, Log, TEXT("Perk %s entry %d tab %d: %s"), *Perk.ToString(), E.EntryId, Tab, ScriptConditions(E.Tabs[Tab], Subject, FFormKey(), false) ? TEXT("holds") : TEXT("fails"));
+		}
+	}
 }
 
 TArray<UCEScriptSubsystem::FPerkActivateChoice> UCEScriptSubsystem::GetPerkActivateChoices(const FFormKey& Actor, const FFormKey& Target)

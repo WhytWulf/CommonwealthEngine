@@ -883,20 +883,23 @@ public:
 	};
 	/** The activate choices Actor's perks offer on Target now (tab 0 conditions on the actor, tab 1 on the target). */
 	TArray<FPerkActivateChoice> GetPerkActivateChoices(const FFormKey& Actor, const FFormKey& Target);
+	/** Tests: logs each condition of Perk's activate entries for Actor on Target, with what it answers. */
+	void ExplainPerkActivate(const FFormKey& Actor, const FFormKey& Target, const FFormKey& Perk);
 	/** Runs one of them (its conditions asked again): the perk's fragment for the entry, given the target and the actor. */
 	bool RunPerkActivateChoice(const FFormKey& Actor, const FFormKey& Target, const FFormKey& Perk, uint16 EntryId);
 	/** A perk's description (DESC), as the game shows it. */
 	FString GetPerkDescription(const FFormKey& Perk) const;
 	/**
 	 * Set by the game module: the scripts' player (the host) is a character it owns, and so are its level and perks.
+	 * Each is asked about one player (PlayerRef: the player scripts act for; a friend's reference: theirs).
 	 * GetPlayerPerks fills the set (false: no player yet); ChangePlayerPerk adds or removes one (AddPerk / RemovePerk on
 	 * the player); RewardPlayerXP gives experience (Game.RewardPlayerXP: every player).
 	 */
-	TFunction<bool(TSet<FFormKey>& Out)> GetPlayerPerks;
+	TFunction<bool(const FFormKey& Player, TSet<FFormKey>& Out)> GetPlayerPerks;
 	/** Perks mods' own F4SE plugins (done engine-side) give the player while they're installed (not saved with them). */
 	TSet<FFormKey> PluginPlayerPerks;
-	TFunction<void(const FFormKey& Perk, bool bAdd)> ChangePlayerPerk;
-	TFunction<int32()> GetPlayerLevel;
+	TFunction<void(const FFormKey& Player, const FFormKey& Perk, bool bAdd)> ChangePlayerPerk;
+	TFunction<int32(const FFormKey& Player)> GetPlayerLevel;
 	/** A loaded actor's level (0: not loaded: its base's is used). */
 	TFunction<int32(const FFormKey& Reference)> GetActorLevel;
 	/** The level a placed reference's leveled contents (a container's) roll at: its encounter zone's (0: unknown, the lowest). */

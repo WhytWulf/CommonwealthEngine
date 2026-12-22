@@ -243,6 +243,12 @@ private:
 	bool bNetTestCombatRace = false;
 	FFormKey NetTestPhysics;
 	FFormKey NetTestPhysicsControl;
+	int32 NetTestPerkProbes = 0;
+	double NetTestPerkProbeAt = 0.0;
+	FFormKey NetTestPerkCorpse;
+	FFormKey NetTestPerkNpc;
+	bool bNetTestPerkNpcKilled = false;
+	bool bNetTestPerkNpcTried = false;
 	int32 NetTestPhysicsSamples = 0;
 	double NetTestPhysicsAt = 0.0;
 	FVector NetTestBuildAt = FVector::ZeroVector;

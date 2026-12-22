@@ -1022,7 +1022,7 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 				{
 					const FFormKey Who = FormOf(Item.Object);
 					if (Who.IsNull() || GetPerks(Who).Contains(Perk) == bAdd) continue;
-					if (IsPlayerReference(Who) && ChangePlayerPerk) ChangePlayerPerk(Perk, bAdd);
+					if (IsPlayerReference(Who) && ChangePlayerPerk) ChangePlayerPerk(Who, Perk, bAdd);
 					else if (bAdd) State->Perks.FindOrAdd(Who).Add(Perk);
 					else State->Perks.FindOrAdd(Who).Remove(Perk);
 					++Changed;

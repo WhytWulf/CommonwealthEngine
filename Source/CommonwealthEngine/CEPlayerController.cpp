@@ -1546,6 +1546,7 @@ void ACEPlayerController::ClientRolloverInfo_Implementation(FCEFormRef Target, b
 	RolloverInfo.Target = Target.ToKey();
 	RolloverInfo.bEmpty = bEmpty;
 	RolloverInfo.Choices = Choices;
+	RolloverInfo.At = GetWorld()->GetTimeSeconds();
 }
 
 const ACEPlayerController::FRolloverInfo* ACEPlayerController::RolloverInfoFor(const FFormKey& Target)
@@ -2334,7 +2335,34 @@ void ACEPlayerController::TickNetTest()
 			UE_LOG(LogCommonwealth, Display, TEXT("Net test: the host found lying down (knocked before this player joined), %.1f s after it came into view"), Host->GetGameTimeSinceCreation());
 		}
 		// The host answers this player's rollover (what only it knows: perk choices, an empty container).
-		const bool bRollover = RolloverInfoFor(FFormKey(TEXT("Fallout4.esm"), 0x001977)) != nullptr;
+		if (!bNetTestRolloverSeen) bNetTestRolloverSeen = RolloverInfoFor(FFormKey(TEXT("Fallout4.esm"), 0x001977)) != nullptr;
+		const bool bRollover = bNetTestRolloverSeen;
+		// A perk's activate choice, answered for this player by the host: Cannibal (the host gave it) on a dead NPC it
+		// placed: Eat offered, taken (through the host), then gone (eaten).
+		if (bNetTestRolloverSeen && !bNetTestPerkGone)
+		{
+			const FFormKey Cannibal(TEXT("Fallout4.esm"), 0x04B259);
+			for (TActorIterator<ACECharacter> C(GetWorld()); C; ++C)
+			{
+				if (!C->IsNpc() || !C->IsDead() || C->GetActorReference().IsNull()) continue;
+				const FRolloverInfo* Info = RolloverInfoFor(C->GetActorReference());
+				if (!Info) break;
+				const FCENetPerkChoice* Eat = Info->Choices.FindByPredicate([&](const FCENetPerkChoice& N) { return N.Perk.ToKey() == Cannibal; });
+				if (!bNetTestPerkSeen && Eat)
+				{
+					bNetTestPerkSeen = true;
+					NetTestPerkTakenAt = GetWorld()->GetTimeSeconds();
+					UE_LOG(LogCommonwealth, Display, TEXT("Net test: perk choice '%s' (%s entry %d) offered on %s; taking it"), *Eat->Label, *Cannibal.ToString(), Eat->EntryId, *C->GetActorReference().ToString());
+					ServerPerkActivate(FCEFormRef(C->GetActorReference()), Eat->Perk, Eat->EntryId);
+				}
+				else if (bNetTestPerkSeen && !Eat && Info->At > NetTestPerkTakenAt + 1.0)
+				{
+					bNetTestPerkGone = true;
+					UE_LOG(LogCommonwealth, Display, TEXT("Net test: perk choice gone from %s after taking it (eaten)"), *C->GetActorReference().ToString());
+				}
+				break;
+			}
+		}
 		// Scripts' SetRace on this player (a ghoul: built here as one) and graph variable on the host.
 		bool bRace = false;
 		if (const UCEWorldSubsystem* Places = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>(); Places && Places->IsGameDataReady())
@@ -2383,9 +2411,9 @@ void ACEPlayerController::TickNetTest()
 		const bool bLooks = bObject && bPlacedLook && FMath::IsNearlyEqual(Host->GetScriptScale(), 1.25f, 0.01f) && FMath::IsNearlyEqual(float(Host->GetActorScale3D().X), 1.25f, 0.01f)
 			&& FMath::IsNearlyEqual(Host->GetScriptAlpha(), 0.5f, 0.01f) && FMath::IsNearlyEqual(Me->GetScriptScale(), 1.f, 0.01f);
 		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1 && bNetTestRagdollFollowed && bRace && bVariable && bAnimatedScaled && bLooseScaled && bRollover && bNetTestSawHostDown
-			&& bNetTestPhysicsLogged && NetTestPhysicsDrift < 25.0)
+			&& bNetTestPhysicsLogged && NetTestPhysicsDrift < 25.0 && bNetTestPerkGone)
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, a script's activate prompt, the host's rollover answer, the host found knocked down, host bigger and see-through, an object scaled and another seen gliding, the host's ragdoll followed, this player a ghoul by script, the host's graph variable, an animated model and a loose body scaled, a moved model's physics parts with it (%.1f cm)"), Effects, Fires, NetTestPhysicsDrift));
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, a script's activate prompt, the host's rollover answer, the host found knocked down, host bigger and see-through, an object scaled and another seen gliding, the host's ragdoll followed, this player a ghoul by script, the host's graph variable, an animated model and a loose body scaled, a moved model's physics parts with it (%.1f cm), a perk's activate choice offered, taken and gone"), Effects, Fires, NetTestPhysicsDrift));
 		}
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{

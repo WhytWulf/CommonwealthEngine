@@ -158,7 +158,7 @@ public:
 	void ServerAskRollover(FCEFormRef Target);
 	UFUNCTION(Client, Reliable)
 	void ClientRolloverInfo(FCEFormRef Target, bool bEmpty, const TArray<FCENetPerkChoice>& Choices);
-	struct FRolloverInfo { FFormKey Target; bool bEmpty = false; TArray<FCENetPerkChoice> Choices; } RolloverInfo;
+	struct FRolloverInfo { FFormKey Target; bool bEmpty = false; TArray<FCENetPerkChoice> Choices; double At = 0.0; } RolloverInfo;
 	FFormKey RolloverAsked;
 	double RolloverAskedAt = 0.0;
 	/** A friend: asks again if Target is new or the last answer is old; the answer for Target (null until it comes). */
@@ -1222,6 +1222,10 @@ private:
 	bool bNetTestSawHostDown = false;
 	bool bNetTestPlacedLogged = false;
 	bool bNetTestPhysicsLogged = false;
+	bool bNetTestRolloverSeen = false;
+	/** Sync test: Cannibal's Eat offered on a dead NPC (taken then), then no longer once eaten. */
+	bool bNetTestPerkSeen = false, bNetTestPerkGone = false;
+	double NetTestPerkTakenAt = 0.0;
 	double NetTestPhysicsDrift = -1.0;
 	TOptional<FVector> NetTestRagdollFrom;
 	float NetTestRagdollGap = 0.f;

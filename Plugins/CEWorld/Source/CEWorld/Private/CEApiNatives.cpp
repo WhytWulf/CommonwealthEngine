@@ -566,7 +566,7 @@ void UCEScriptSubsystem::RegisterApiNatives()
 	// either side, as the game's leveled lists' difficulty does).
 	V.RegisterNative(Ref, TEXT("CalculateEncounterLevel"), [this, Self, Int, ZoneOf, ZoneByte](FNativeCall& C)
 	{
-		int32 Level = GetPlayerLevel ? GetPlayerLevel() : 1;
+		int32 Level = GetPlayerLevel ? GetPlayerLevel(PlayerReference()) : 1;
 		static constexpr float Scale[5] = { 0.5f, 1.f, 1.5f, 2.f, 2.5f };
 		Level = FMath::Max(1, FMath::RoundToInt(Level * Scale[FMath::Clamp(Int(C, 0), 0, 4)]));
 		if (const FFormKey Z = ZoneOf(Self(C)); !Z.IsNull())

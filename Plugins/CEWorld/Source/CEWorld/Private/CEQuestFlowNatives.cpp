@@ -757,9 +757,15 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 	// Cannibal / vampire feeding: the feeding idle (the perks' effects are their own magic effects).
 	for (const TCHAR* Feed : { TEXT("StartCannibal"), TEXT("StartVampireFeed") })
 	{
-		V.RegisterNative(Actor, Feed, [this, Self](FNativeCall& C)
+		V.RegisterNative(Actor, Feed, [this, Self, Feed](FNativeCall& C)
 		{
 			if (ActorCommand) ActorCommand(Self(C), TEXT("Action ActionIdle"), FFormKey());
+			// The corpse fed on is marked (HasBeenEaten): Cannibal offers each one once.
+			if (FCString::Strcmp(Feed, TEXT("StartCannibal")) == 0 && C.Args.Num() > 0 && C.Args[0].Object && State)
+			{
+				const FFormKey Target = FormOf(C.Args[0].Object);
+				if (!Target.IsNull()) State->Eaten.Add(Target);
+			}
 			C.Result = SV::MakeBool(true);
 		});
 	}
