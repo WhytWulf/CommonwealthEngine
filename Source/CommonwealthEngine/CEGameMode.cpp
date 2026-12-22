@@ -527,6 +527,11 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			if (ACECharacter* Body = const_cast<ACECharacter*>(Find(Acting()))) Body->AddPerkPoints(Points);
 		};
+		Scripts->GetPlayerPerkPoints = [Find, Acting]()
+		{
+			const ACECharacter* Body = Find(Acting());
+			return Body ? Body->GetProgression().PerkPoints : 0;
+		};
 		Scripts->AllMapMarkers = [WeakWorld]()
 		{
 			TArray<FFormKey> Out;
@@ -810,7 +815,7 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				PC->ClientOpenCustomMenu(Custom->Name, Custom->Path, Custom->MenuFlags, Custom->Depth);
 				return true;
 			}
-			if (!PC || !(Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase) || Menu.Equals(TEXT("SPECIALMenu"), ESearchCase::IgnoreCase))) return false;
+			if (!PC || !(Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase) || Menu.Equals(TEXT("SPECIALMenu"), ESearchCase::IgnoreCase) || Menu.Equals(TEXT("LevelUpMenu"), ESearchCase::IgnoreCase))) return false;
 			// Character creation proper (ShowRaceMenu mode 0): the menu offers the sex switch.
 			const bool bCreation = Menu.Equals(TEXT("LooksMenu"), ESearchCase::IgnoreCase) && WeakScripts.IsValid() && WeakScripts->GetRaceMenuMode() == 0;
 			PC->ClientOpenMenu(bCreation ? Menu + TEXT(":Creation") : Menu);

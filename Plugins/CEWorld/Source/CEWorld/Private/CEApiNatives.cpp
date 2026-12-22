@@ -1683,6 +1683,26 @@ void UCEScriptSubsystem::RegisterApiNatives()
 		V.RegisterNative(Prkf, TEXT("IsTagSkillAV"), [this, Flag](FNativeCall& C) { C.Result = SV::MakeBool(Flag(TEXT("PRKF TagSkill")).Contains(ArgForm(C, 0))); });
 		V.RegisterNative(Prkf, TEXT("OpenTraitsMenuFL"), [this](FNativeCall& C) { UE_LOG(LogCEWorld, Log, TEXT("PRKF: traits menu (%s) asked for; not shown here"), *ArgForm(C, 0).ToString()); });
 		V.RegisterNative(Prkf, TEXT("OpenTagSkillsMenu"), [](FNativeCall&) { UE_LOG(LogCEWorld, Log, TEXT("PRKF: tag skills menu asked for; not shown here")); });
+		// Its menu (its MCM hotkey, levelupmenuex_open): the perk chart, which is its LevelUpMenu.swf.
+		V.RegisterNative(Prkf, TEXT("OpenMenu"), [this](FNativeCall&) { if (!OpenMenu || !OpenMenu(TEXT("LevelUpMenu"))) UE_LOG(LogCEWorld, Log, TEXT("PRKF: menu asked for, none to open")); });
+		// (The chart shows the replicated points and ranks each frame: nothing to refresh.)
+		V.RegisterNative(Prkf, TEXT("UpdateMenu"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
+		// Perk points: the acting player's. AddPP gives some and answers what's left.
+		V.RegisterNative(Prkf, TEXT("GetPP"), [this](FNativeCall& C) { C.Result = SV::MakeInt(GetPlayerPerkPoints ? GetPlayerPerkPoints() : 0); });
+		V.RegisterNative(Prkf, TEXT("AddPP"), [this, Int](FNativeCall& C)
+		{
+			if (AddPlayerPerkPoints && Int(C, 0) != 0) AddPlayerPerkPoints(Int(C, 0));
+			C.Result = SV::MakeInt(GetPlayerPerkPoints ? GetPlayerPerkPoints() : 0);
+		});
+		// Skill points (its skills pages, which no list here fills): kept per player, saved with the stats.
+		auto SkillPoints = [this]() -> int32& { return State->Stats.FindOrAdd(FString::Printf(TEXT("prkf skill points %s"), *ActingPlayer().ToString()).ToLower()); };
+		V.RegisterNative(Prkf, TEXT("GetSP"), [SkillPoints](FNativeCall& C) { C.Result = SV::MakeInt(SkillPoints()); });
+		V.RegisterNative(Prkf, TEXT("AddSP"), [SkillPoints, Int](FNativeCall& C)
+		{
+			int32& Points = SkillPoints();
+			Points = FMath::Max(0, Points + Int(C, 0));
+			C.Result = SV::MakeInt(Points);
+		});
 	}
 	if (const TSharedPtr<const FCEGameData> Data = GameData(); Data && Data->HasF4sePlugin(TEXT("PipboyTabs.dll")))
 	{

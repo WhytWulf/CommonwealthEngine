@@ -821,6 +821,12 @@ bool FCEFrontEnd::OpenScriptMenu(const FString& Menu)
 		ScriptMenuScreen = EScreen::Special;
 		return true;
 	}
+	// The perk chart (the game's LevelUpMenu.swf; LevelUpMenuEx's hotkey opens it without the Pip-Boy).
+	if (Menu.Equals(TEXT("LevelUpMenu"), ESearchCase::IgnoreCase))
+	{
+		OpenPerkChart();
+		return true;
+	}
 	// ("LooksMenu:Creation": character creation proper, the prologue's mirror, with the sex switch.)
 	FString Name = Menu, Mode;
 	Menu.Split(TEXT(":"), &Name, &Mode);

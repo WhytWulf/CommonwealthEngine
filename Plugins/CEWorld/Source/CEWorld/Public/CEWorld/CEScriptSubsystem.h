@@ -983,6 +983,8 @@ public:
 	void SetGlobalValue(const FFormKey& Global, float Value);
 	/** Game.AddPerkPoints: the player gets more to spend. */
 	TFunction<void(int32 Points)> AddPlayerPerkPoints;
+	/** The acting player's perk points left to spend (LevelUpMenuEx's GetPP). */
+	TFunction<int32()> GetPlayerPerkPoints;
 	/** Game.ShowAllMapMarkers: every placed map marker (all worldspaces). */
 	TFunction<TArray<FFormKey>()> AllMapMarkers;
 	/** Actor.PathToReference: the character walks there (pace 0 walk .. 1 run); OnDone(arrived). False: it can't set off. */
