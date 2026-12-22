@@ -332,6 +332,18 @@ namespace CEUI
 			}
 		};
 		FPaintContext Context{ AllottedGeometry, OutDrawElements, LayerId, AllottedGeometry.Scale, StageToLocal(FVector2f(AllottedGeometry.GetLocalSize())) };
+		static TAutoConsoleVariable<int32> CVarPaintLog(TEXT("ce.UI.PaintLog"), 0, TEXT("Logs each SWF view's paint (layers used, size) about once a second."));
+		const int32 FirstLayer = LayerId;
+		ON_SCOPE_EXIT
+		{
+			static double LastLog = 0.0;
+			if (CVarPaintLog.GetValueOnGameThread() && FPlatformTime::Seconds() - LastLog > 0.2)
+			{
+				LastLog = FPlatformTime::Seconds();
+				UE_LOG(LogCEUI, Log, TEXT("Paint: %s (%d top children) layers %d..%d, size %s"), *Root->GetName(), Root->GetChildren().Num(), FirstLayer, Context.Layer,
+					*AllottedGeometry.GetLocalSize().ToString());
+			}
+		};
 		FSwfColorTransform Base;
 		Base.Mul = Tint;
 		Base.Mul.A *= InWidgetStyle.GetColorAndOpacityTint().A;

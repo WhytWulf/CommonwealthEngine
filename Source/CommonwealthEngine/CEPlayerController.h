@@ -329,12 +329,15 @@ public:
 	void OpenContainer(const FFormKey& Reference, const FFormKey& Base, const FVector& Location, bool bRemote = false);
 	/** Server -> client: the open container (an id per opening; 0 closes the menu), its name and contents. */
 	UFUNCTION(Client, Reliable)
-	void ClientShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned, const TArray<int32>& Chances);
+	void ClientShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned, const TArray<int32>& Chances, bool bWorkbench);
 	/** Moves up to Count of an item between the player and the open container (bTake: to the player). */
 	UFUNCTION(Server, Reliable)
 	void ServerTransferItem(FCEFormRef Item, int32 Count, bool bTake);
 	UFUNCTION(Server, Reliable)
 	void ServerTakeAll();
+	/** A settlement workbench's Transfer: every piece of junk the player carries into it (the game's Store All Junk). */
+	UFUNCTION(Server, Reliable)
+	void ServerStoreAllJunkInOpened();
 	UFUNCTION(Server, Reliable)
 	void ServerCloseContainer();
 
@@ -1157,6 +1160,8 @@ private:
 	/** Server: which Locksmith ranks a lock level needs, and whether this player has it (else the message why not). */
 	bool CanPick(int32 Level, FString& OutWhyNot) const;
 	FFormKey OpenedBox;
+	/** The open container is a settlement's workbench (its Transfer): Store All Junk is offered. */
+	bool bOpenedWorkbench = false;
 	FFormKey OpenedBoxBase;
 	FVector OpenedBoxAt = FVector::ZeroVector;
 	bool bOpenedRemote = false;

@@ -9,6 +9,7 @@
 #include "CECustomMenus.h"
 #include "CEGameState.h"
 #include "CEWorld/CEAudio.h"
+#include "CEWorld/CEGameData.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/GameModeBase.h"
@@ -90,8 +91,13 @@ FString ACEPlayerController::RestBlockedReason(bool bSleep, bool bAnywhere) cons
 void ACEPlayerController::WaitPressed()
 {
 	const ACECharacter* Body = Cast<ACECharacter>(GetPawn());
-	// The game's own rule: waiting is for a seat (and sleeping for a bed).
-	if (Body && Body->IsSeatedInFurniture()) OpenSleepWaitMenu(Body->IsInBed(), false);
+	// The game's own rule: waiting is for a seat (and sleeping for a bed). With Baka Wait Anywhere (its DLL and its
+	// switch on) the wait key works standing too, as its hook makes the game's.
+	if (Body && Body->IsSeatedInFurniture()) { OpenSleepWaitMenu(Body->IsInBed(), false); return; }
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const TSharedPtr<const FCEGameData> Data = Scripts ? Scripts->GameData() : nullptr;
+	if (Data && Data->HasF4sePlugin(TEXT("BakaWaitAnywhere.dll"))) WaitAnywhere();
+	else UE_LOG(LogCommonwealth, Log, TEXT("Wait: only while seated (no Baka Wait Anywhere)"));
 }
 
 void ACEPlayerController::WaitAnywhere()

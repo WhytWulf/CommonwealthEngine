@@ -75,9 +75,10 @@ namespace
 	}
 }
 
-void FCEFrontEnd::ShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned, const TArray<int32>& Chances)
+void FCEFrontEnd::ShowContainer(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned, const TArray<int32>& Chances, bool bWorkbench)
 {
 	bLootOwned = bOwned;
+	bLootWorkbench = bWorkbench;
 	// Pickpocketing: each thing's chance, beside its name.
 	LootChances.Reset();
 	for (int32 i = 0; i < Items.Num() && i < Chances.Num(); ++i) LootChances.Add(Items[i].Item.ToKey(), Chances[i]);
@@ -275,6 +276,8 @@ void FCEFrontEnd::RefreshContainer()
 	TArray<TPair<FString, FString>> Hints;
 	if (Item) Hints.Emplace(TEXT("E"), LootSide == 1 ? (bLootOwned ? TEXT("STEAL") : TEXT("$TAKE")) : TEXT("$STORE"));
 	if (LootRows[1].Num()) Hints.Emplace(TEXT("R"), bLootOwned ? TEXT("STEAL ALL") : TEXT("$TAKE ALL"));
+	// A settlement workbench (Transfer): the game's Store All Junk.
+	if (bLootWorkbench) Hints.Emplace(TEXT("T"), TEXT("$StoreAllJunk"));
 	Hints.Emplace(TEXT("TAB"), TEXT("$EXIT"));
 	if (FSwfNode* Bar = MenuClip->GetChild(TEXT("ButtonHintBar_mc"))) LayoutHints(*Bar, LootRoot->GetMovieRef(), *LootView, Hints);
 }
@@ -323,6 +326,7 @@ bool FCEFrontEnd::ContainerKey(const FKeyEvent& Event)
 	}
 	if (Key == EKeys::E || Key == EKeys::Enter || Key == EKeys::SpaceBar) { ContainerTransfer(); return true; }
 	if (Key == EKeys::R) { ContainerTakeAll(); return true; }
+	if (Key == EKeys::T && bLootWorkbench && Owner.IsValid()) { Owner->ServerStoreAllJunkInOpened(); return true; }
 	return true; // the menu has the keyboard while it's open
 }
 

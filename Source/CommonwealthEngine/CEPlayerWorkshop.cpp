@@ -90,6 +90,11 @@ void ACEPlayerController::ServerWorkshopTransfer_Implementation(FCEFormRef Workb
 	if (!W || !FindWorldReference(GetWorld(), Bench, Base, At)) return;
 	// The workbench's own inventory (what building takes from and scrapping fills), as any container's.
 	OpenContainer(Bench, Base, At.GetLocation());
+	if (OpenedBox == Bench)
+	{
+		bOpenedWorkbench = true;
+		SendContainer(); // (again, now offering Store All Junk)
+	}
 	UE_LOG(LogCommonwealth, Log, TEXT("Workshop: %s transfers with %s"), *GetName(), *Bench.ToString());
 }
 
@@ -248,6 +253,17 @@ void ACEPlayerController::workshop(const FString& Command, const FString& Arg)
 		const FFormKey Bench = CEData::ParseFormKey(Arg);
 		if (HasAuthority() && WorkshopFor(GetPawn(), Bench)) { ClientEnterWorkshop(FCEFormRef(Bench)); ServerWorkshopStockFor(Bench); }
 		else UE_LOG(LogCommonwealth, Warning, TEXT("workshop enter: not at %s"), *Arg);
+		return;
+	}
+	if (Command.Equals(TEXT("transfer"), ESearchCase::IgnoreCase))
+	{
+		// Tests (host): the workbench's Transfer (R at it), from wherever you stand: its inventory, with Store All Junk.
+		const FFormKey Bench = CEData::ParseFormKey(Arg);
+		FFormKey Base;
+		FTransform At;
+		if (!HasAuthority() || !FindWorldReference(GetWorld(), Bench, Base, At)) { UE_LOG(LogCommonwealth, Warning, TEXT("workshop transfer: no %s"), *Arg); return; }
+		OpenContainer(Bench, Base, At.GetLocation(), true);
+		if (OpenedBox == Bench) { bOpenedWorkbench = true; SendContainer(); }
 		return;
 	}
 	if (Command.Equals(TEXT("build"), ESearchCase::IgnoreCase))

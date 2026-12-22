@@ -122,6 +122,7 @@ private:
 	TSharedPtr<CEUI::FSwfNode> Root;
 	TSharedPtr<CEUI::SSwfView> View;
 	TWeakObjectPtr<UGameViewportClient> Viewport;
+	bool bLoggedBase = false;
 	bool bShown = false;
 	bool InitMovie();
 	void Refresh();

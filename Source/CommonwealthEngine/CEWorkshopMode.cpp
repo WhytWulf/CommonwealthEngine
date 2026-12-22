@@ -1123,6 +1123,9 @@ void FCEWorkshopMode::Command(const FString& Cmd, const FString& Arg)
 		for (const FString& P : Parts) { Selected = FCString::Atoi(*P); Key(EKeys::Down); }
 	}
 	else if (Cmd == TEXT("pick")) { Selected = FCString::Atoi(*Arg); Refresh(); }
+	else if (Cmd == TEXT("ui")) { bLoggedBase = false; Refresh();
+		if (View) UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: view %s, visibility %s, parent %d, shown %d, tint %s"), *View->GetTickSpaceGeometry().GetLocalSize().ToString(),
+			*View->GetVisibility().ToString(), View->GetParentWidget().IsValid(), bShown, TEXT("-")); UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: root frame %d of %d, %d top children"), Root ? Root->GetFrame() : -1, Root ? Root->GetFrameCount() : -1, Root ? Root->GetChildren().Num() : -1); }
 	else if (Cmd == TEXT("find"))
 	{
 		// Tests: the menu opened at a recipe, by name ("perk": the first needing a perk); its menu path logged.
@@ -1258,6 +1261,17 @@ bool FCEWorkshopMode::InitMovie()
 	}
 	Root = FSwfNode::Create(Movie, 0);
 	View = SNew(SSwfView).Library(Library).Root(Root);
+	{
+		// What this movie has (a mod's may lay itself out differently): its top clips, and the ones drawn from here.
+		FString Top;
+		for (const TSharedPtr<FSwfNode>& C : Root->GetChildren()) Top += (Top.IsEmpty() ? TEXT("") : TEXT(", ")) + C->GetName();
+		FString Missing;
+		for (const TCHAR* Need : { TEXT("WorkshopBase_mc"), TEXT("WorkshopBase_mc.ItemNameBase_mc.ItemName_tf"), TEXT("WorkshopBase_mc.RequirementsBase_mc"), TEXT("WorkshopBase_mc.DisplayPathBase_mc.DisplayPath_tf"), TEXT("WorkshopBase_mc.SelectionBracket_mc") })
+		{
+			if (!Root->Find(Need)) Missing += (Missing.IsEmpty() ? TEXT("") : TEXT(", ")) + FString(Need);
+		}
+		UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: movie's top clips: %s; missing: %s"), *Top, Missing.IsEmpty() ? TEXT("none") : *Missing);
+	}
 	// What the engine doesn't fill yet: the settlement's ratings, perks, what it produces, new-recipe marks.
 	for (const TCHAR* Hidden : { TEXT("WorkshopBase_mc.PerkPanel0_mc"), TEXT("WorkshopBase_mc.PerkPanel1_mc"), TEXT("WorkshopBase_mc.IconCardBase_mc"),
 		TEXT("WorkshopBase_mc.NewRecipeIcon_mc"), TEXT("WorkshopBase_mc.ButtonBackground_mc") })
@@ -1313,6 +1327,14 @@ void FCEWorkshopMode::Refresh()
 	}
 	SetText(TEXT("WorkshopBase_mc.DisplayPathBase_mc.DisplayPath_tf"), Where);
 	FSwfNode* Base = Root->Find(TEXT("WorkshopBase_mc"));
+	if (Base && View && !bLoggedBase)
+	{
+		bLoggedBase = true;
+		const FBox2f B = View->GetStageBounds(*Base);
+		const FSwfMatrix& M = Base->GetTimelineMatrix();
+		UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: base clip visible %d alpha %.2f (add %.2f), at %.0f,%.0f scale %.2f,%.2f, stage bounds %s; root visible %d alpha %.2f; %d children"), Base->IsVisible(), Base->GetAlpha(),
+			Base->GetColorTransform().Add.A, M.TX, M.TY, M.A, M.D, *B.ToString(), Root->IsVisible(), Root->GetAlpha(), Base->GetChildren().Num());
+	}
 	FSwfNode* NameField = Root->Find(TEXT("WorkshopBase_mc.ItemNameBase_mc.ItemName_tf"));
 	for (FSwfNode* N : RowNodes) if (Base) Base->RemoveChild(N);
 	RowNodes.Reset();
@@ -1348,6 +1370,19 @@ void FCEWorkshopMode::Refresh()
 			{
 				const FVector2f Half = Size * (d == 0 ? 0.47f : 0.4f);
 				RowView->Pictures.Add({ FBox2f(At - Half, At + Half), Brush, d == 0 ? 1.f : 0.55f });
+				// A category: its name under its picture (FURNITURE, STRUCTURES, POWER...), as the game's row names them.
+				if (Row[i].Menu)
+				{
+					if (FSwfNode* L = Base->AddChild(FSwfNode::Create(NameField->GetMovieRef(), NameField->GetCharacter()), FString::Printf(TEXT("RowName%d"), i)))
+					{
+						const float Scale = d == 0 ? 0.9f : 0.75f;
+						L->SetText(Row[i].Name.ToUpper());
+						L->SetScale(Scale, Scale);
+						L->SetPosition(At + FVector2f(-Width * Scale * 0.5f, Size.Y * 0.5f - 30.f));
+						L->SetAlpha(d == 0 ? 1.f : 0.6f);
+						RowNodes.Add(L);
+					}
+				}
 				continue;
 			}
 			FSwfNode* T = Base->AddChild(FSwfNode::Create(NameField->GetMovieRef(), NameField->GetCharacter()), FString::Printf(TEXT("Row%d"), i));
@@ -1366,8 +1401,8 @@ void FCEWorkshopMode::Refresh()
 	const CEWorkshop::FRecipe* Recipe = nullptr;
 	if (Held != EHeld::None && C && C->Recipes.IsValidIndex(HeldRecipe)) Recipe = &C->Recipes[HeldRecipe];
 	else if (Held == EHeld::None && Row.IsValidIndex(Selected) && Row[Selected].Recipe != INDEX_NONE && C) Recipe = &C->Recipes[Row[Selected].Recipe];
-	if (!Looked.IsNull() && Held == EHeld::None && Data) Name = Data->GetDisplayName(LookedBase);
-	else if (Held == EHeld::Existing && Data) Name = Data->GetDisplayName(HeldBase);
+	// (The row's pick, not what the crosshair is on: that one's named in its keys' hints below.)
+	if (Held == EHeld::Existing && Data) Name = Data->GetDisplayName(HeldBase);
 	else if (Recipe) Name = Recipe->Name;
 	else if (Row.IsValidIndex(Selected)) Name = Row[Selected].Name;
 	if (Recipe && Data)
@@ -1382,7 +1417,8 @@ void FCEWorkshopMode::Refresh()
 	FSwfNode* List = Root->Find(TEXT("WorkshopBase_mc.RequirementsBase_mc.RequirementsList_mc"));
 	for (FSwfNode* N : RequirementNodes) if (List) List->RemoveChild(N);
 	RequirementNodes.Reset();
-	const bool bNeeds = Recipe && Recipe->Components.Num() && (Looked.IsNull() || Held != EHeld::None);
+	// (What the pick needs, whatever the crosshair is on: the row's pick is what E builds.)
+	const bool bNeeds = Recipe && Recipe->Components.Num();
 	if (FSwfNode* Req = Root->Find(TEXT("WorkshopBase_mc.RequirementsBase_mc"))) Req->SetVisible(bNeeds);
 	SetText(TEXT("WorkshopBase_mc.RequirementsBase_mc.TopListText_tf"), Data ? Data->Translate(TEXT("$REQUIRES")) : TEXT("REQUIRES"));
 	for (const TCHAR* Arrow : { TEXT("ScrollUp"), TEXT("ScrollDown") }) if (FSwfNode* N = List ? List->Find(Arrow) : nullptr) N->SetVisible(false);
@@ -1409,7 +1445,7 @@ void FCEWorkshopMode::Refresh()
 	}
 	// The perks it needs (HasPerk(rank) == 1 among its conditions), as the game's two perk panels show them.
 	TArray<FFormKey> Perks;
-	if (Recipe && (Looked.IsNull() || Held != EHeld::None))
+	if (Recipe)
 	{
 		for (const FCondition& Cond : Recipe->Conditions)
 		{
@@ -1450,6 +1486,12 @@ void FCEWorkshopMode::Refresh()
 		Hints.Emplace(TEXT("TAB"), Path.Num() ? TEXT("$BACK") : TEXT("$EXIT"));
 	}
 	for (TPair<FString, FString>& H : Hints) if (Data) H.Value = Data->Translate(H.Value);
+	// What the crosshair is on, by name, on what R does to it (SCRAP TABLE, STORE GENERATOR).
+	if (!Looked.IsNull() && Held == EHeld::None && WireFrom.IsNull() && Data)
+	{
+		const FString LookedName = CEInterface::WithoutTags(Data->GetDisplayName(LookedBase)).ToUpper();
+		for (TPair<FString, FString>& H : Hints) if (H.Key == TEXT("R") && !LookedName.IsEmpty()) H.Value += TEXT(" ") + LookedName;
+	}
 	FSwfNode* Bar = Root->Find(TEXT("WorkshopBase_mc.ButtonHintBar_mc"));
 	if (!Bar && Base)
 	{

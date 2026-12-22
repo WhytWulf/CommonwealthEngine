@@ -215,7 +215,7 @@ void ACEPlayerController::CloseOpenedContainer(const TCHAR* Why)
 	if (OpenedId == 0) return;
 	UE_LOG(LogCommonwealth, Log, TEXT("Search: %s closes %s (%s)"), *GetName(), *OpenedReference().ToString(), Why);
 	ReleaseOpened();
-	ClientShowContainer(0, FString(), {}, {}, false, {});
+	ClientShowContainer(0, FString(), {}, {}, false, {}, false);
 }
 
 void ACEPlayerController::SendContainer()
@@ -254,7 +254,7 @@ void ACEPlayerController::SendContainer()
 	// Pickpocketing: each thing's chance (all of its stack), beside it.
 	TArray<int32> Chances;
 	if (bOpenedPickpocket) for (const FCEInventoryItem& Entry : Items) Chances.Add(PickpocketChance(Entry.Item.ToKey(), Entry.Count));
-	ClientShowContainer(OpenedId, Name, Items, Equipped, bOwned, Chances);
+	ClientShowContainer(OpenedId, Name, Items, Equipped, bOwned, Chances, bOpenedWorkbench);
 }
 
 void ACEPlayerController::TickContainer()
@@ -315,6 +315,28 @@ void ACEPlayerController::ServerTakeAll_Implementation()
 	SendContainer();
 }
 
+void ACEPlayerController::ServerStoreAllJunkInOpened_Implementation()
+{
+	ACECharacter* Me = Cast<ACECharacter>(GetPawn());
+	const TSharedPtr<const FCEGameData> Data = ContainerData(*this);
+	if (!Me || !Data || !bOpenedWorkbench || !InSearchRange()) return;
+	TMap<FFormKey, int32> Junk;
+	for (const FCEInventoryItem& Entry : Me->GetInventory())
+	{
+		FItemRecordInfo Info;
+		if (Entry.Count > 0 && CEWorld::ReadItem(*Data, Entry.Item.ToKey(), Info) && Info.Kind == EItemKind::Junk && !Me->IsEquipped(Entry.Item.ToKey())) Junk.FindOrAdd(Entry.Item.ToKey()) += Entry.Count;
+	}
+	int32 Stored = 0;
+	for (const TPair<FFormKey, int32>& J : Junk)
+	{
+		const int32 Moved = MoveOpened(J.Key, J.Value, false);
+		if (Moved > 0 && Stored == 0) Me->PlayItemSound(J.Key, false);
+		Stored += FMath::Max(0, Moved);
+	}
+	UE_LOG(LogCommonwealth, Log, TEXT("Search: %s stores all junk (%d) in %s"), *GetName(), Stored, *OpenedReference().ToString());
+	SendContainer();
+}
+
 void ACEPlayerController::ServerCloseContainer_Implementation()
 {
 	ReleaseOpened();
@@ -327,6 +349,7 @@ void ACEPlayerController::ReleaseOpened()
 	OpenedBody.Reset();
 	bOpenedLiving = false;
 	bOpenedPickpocket = false;
+	bOpenedWorkbench = false;
 	OpenedBox = OpenedBoxBase = FFormKey();
 	if (Box.IsNull()) return;
 	// Its lid shuts, unless someone else is still in it.
@@ -347,9 +370,9 @@ void ACEPlayerController::ReleaseOpened()
 	}
 }
 
-void ACEPlayerController::ClientShowContainer_Implementation(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned, const TArray<int32>& Chances)
+void ACEPlayerController::ClientShowContainer_Implementation(int32 Id, const FString& Name, const TArray<FCEInventoryItem>& Items, const TArray<FCEFormRef>& Equipped, bool bOwned, const TArray<int32>& Chances, bool bWorkbench)
 {
-	if (FrontEnd) FrontEnd->ShowContainer(Id, Name, Items, Equipped, bOwned, Chances);
+	if (FrontEnd) FrontEnd->ShowContainer(Id, Name, Items, Equipped, bOwned, Chances, bWorkbench);
 }
 
 void ACEPlayerController::search(const FString& Reference)
