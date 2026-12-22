@@ -99,7 +99,7 @@ void ACECharacter::TickActionPoints(float DeltaSeconds)
 		Spend += Drain;
 	}
 	if (bHold && Spend <= 0.f) {}
-	else if (Spend > 0.f) ActionPoints = FMath::Max(0.f, ActionPoints - Spend * DeltaSeconds);
+	else if (Spend > 0.f && !(!IsNpc() && IsGodMode())) ActionPoints = FMath::Max(0.f, ActionPoints - Spend * DeltaSeconds);
 	else ActionPoints = FMath::Min(Max, ActionPoints + Gmst(Scripts, TEXT("fActionPointsRestoreRate"), 4.f) * DeltaSeconds);
 	ActionPoints = FMath::Min(ActionPoints, Max);
 	// A remote player's: the server judges their blocks by it.

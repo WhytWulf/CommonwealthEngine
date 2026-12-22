@@ -36,6 +36,7 @@ public:
 	void Enter(const FFormKey& Workbench);
 	void Exit();
 	bool IsActive() const { return bActive; }
+	double GetHeldYaw() const { return HeldYaw; }
 	const FFormKey& GetWorkbench() const { return Workbench; }
 	/** The workbench's stock, and its people and happiness (the host's scripts keep those). */
 	void SetStock(const FFormKey& ForWorkbench, const TArray<FCEInventoryItem>& Items, float InPeople = 0.f, float InHappiness = 0.f);
@@ -77,7 +78,8 @@ private:
 	FVector HeldLocation = FVector::ZeroVector;
 	double HeldYaw = 0.0;
 	bool bHeldValid = false;
-	bool bTurnLeft = false, bTurnRight = false;
+	bool bTurnLeft = false, bTurnRight = false, bMouseTurnLeft = false, bMouseTurnRight = false;
+	TPair<FFormKey, bool> LoggedHangs;
 	bool bSnap = true;
 	void Hold(EHeld What, const FFormKey& Base, int32 Recipe, const FFormKey& Reference);
 	void Drop();
@@ -181,6 +183,8 @@ public:
 	virtual bool HandleKeyDownEvent(FSlateApplication& App, const FKeyEvent& Event) override;
 	virtual bool HandleKeyUpEvent(FSlateApplication& App, const FKeyEvent& Event) override;
 	virtual bool HandleMouseWheelOrGestureEvent(FSlateApplication& App, const FPointerEvent& Event, const FPointerEvent* Gesture) override;
+	virtual bool HandleMouseButtonDownEvent(FSlateApplication& App, const FPointerEvent& Event) override;
+	virtual bool HandleMouseButtonUpEvent(FSlateApplication& App, const FPointerEvent& Event) override;
 	virtual const TCHAR* GetDebugName() const override { return TEXT("CEWorkshopKeys"); }
 private:
 	TWeakObjectPtr<ACEPlayerController> Owner;

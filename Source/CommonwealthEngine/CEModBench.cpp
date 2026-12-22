@@ -192,7 +192,7 @@ bool ACEPlayerController::PayBenchComponents(ACECharacter& Me, const TArray<TPai
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	if (!Scripts) return false;
-	if (Components.IsEmpty()) return true;
+	if (Components.IsEmpty() || ACECharacter::IsGodMode()) return true; // tgm: crafting is free
 	const TMap<FFormKey, int32> Carried = CarriedStock(Me);
 	// From the settlement's workbench first, then what the player carries (junk broken down as needed).
 	TMap<FFormKey, int32> Empty;

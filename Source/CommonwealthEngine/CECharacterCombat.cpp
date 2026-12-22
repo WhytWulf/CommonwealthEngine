@@ -880,6 +880,8 @@ void ACECharacter::LandAttack()
 	Target->TakeHit(Hit, this);
 }
 
+bool ACECharacter::IsGodMode() { return CVarGodMode.GetValueOnGameThread(); }
+
 void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKey& Weapon, bool bOverTime)
 {
 	if (!HasAuthority() || bDead || Amount <= 0.f) return;
@@ -1444,8 +1446,11 @@ void ACECharacter::ServerAttack_Implementation()
 			StartReload();
 			return;
 		}
-		--LoadedRounds;
-		RemoveItem(Weapon.Ammo, 1);
+		if (!IsGodMode()) // tgm: the magazine never runs down
+		{
+			--LoadedRounds;
+			RemoveItem(Weapon.Ammo, 1);
+		}
 	}
 	if (bWeapon && Weapon.Animation == EWeaponAnimation::Grenade)
 	{
@@ -1461,7 +1466,7 @@ void ACECharacter::ServerAttack_Implementation()
 		const FVector Launch = (View + FRotator(12.0, 0.0, 0.0)).Vector() * FMath::Clamp(Use.Speed, 900.0, 2000.0);
 		const double G = FMath::Max(Use.Gravity, 300.0);
 		const FFormKey Thrown = GetEquippedWeapon();
-		RemoveItem(Thrown, 1);
+		if (!IsGodMode()) RemoveItem(Thrown, 1);
 		FCombatTactics::FFlight& F = Tactics.Flights.AddDefaulted_GetRef();
 		F.At = Eyes + View.Vector() * 50.0;
 		F.Velocity = Launch;

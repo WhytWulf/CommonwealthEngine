@@ -645,21 +645,17 @@ void FCEWorkshopMode::UpdateHeld(float DeltaSeconds)
 	ACEPlayerController* PC = Owner.Get();
 	UWorld* World = PC ? PC->GetWorld() : nullptr;
 	if (!World || Held == EHeld::None) return;
-	Turn += (bTurnRight ? 1.f : 0.f) * TurnSpeed * DeltaSeconds - (bTurnLeft ? 1.f : 0.f) * TurnSpeed * DeltaSeconds;
+	Turn += ((bTurnRight || bMouseTurnRight) ? 1.f : 0.f) * TurnSpeed * DeltaSeconds - ((bTurnLeft || bMouseTurnLeft) ? 1.f : 0.f) * TurnSpeed * DeltaSeconds;
 	FVector Eyes;
 	FRotator ViewRot;
 	PC->GetPlayerViewPoint(Eyes, ViewRot);
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEWorkshopHold), true, PC->GetPawn());
 	if (Ghost.IsValid()) Params.AddIgnoredActor(Ghost.Get());
-	// Held out in front, set down on whatever is under it (the ground, a floor already built).
-	FVector Out = Eyes + ViewRot.Vector() * Distance;
-	FHitResult Hit;
-	if (World->LineTraceSingleByChannel(Hit, Eyes, Out, ECC_Visibility, Params)) Out = Hit.ImpactPoint;
-	FHitResult Floor;
-	if (bGround && World->LineTraceSingleByChannel(Floor, Out + FVector(0, 0, 150.0), Out - FVector(0, 0, 2000.0), ECC_Visibility, Params)) Out = Floor.ImpactPoint;
 	// Resting where the game sets it down: its "P-WS-Origin" point if it has one (a foundation's pillar foot), else
-	// its lowest point (a floor stands on the ground, not half in it).
-	double Bottom = 0.0;
+	// its lowest point (a floor stands on the ground, not half in it). A thing made to hang (a ceiling light, a hanging
+	// bulb) goes up against a ceiling instead, when there is one.
+	double Bottom = 0.0, Top = 0.0;
+	bool bHangs = false;
 	if (UCEWorkshopSubsystem* Ws = WorkshopOf(PC))
 	{
 		const UCEWorkshopSubsystem::FSnapPoint* Origin = Ws->SnapPointsOf(HeldBase).FindByPredicate([](const UCEWorkshopSubsystem::FSnapPoint& P) { return P.Name.Equals(TEXT("P-WS-Origin"), ESearchCase::IgnoreCase); });
@@ -667,8 +663,42 @@ void FCEWorkshopMode::UpdateHeld(float DeltaSeconds)
 		for (const UCEWorkshopSubsystem::FPart& P : Ws->PartsOf(HeldBase)) Box += P.Mesh->GetBounds().GetBox().TransformBy(P.Local);
 		if (Origin) Bottom = Origin->Local.GetLocation().Z;
 		else if (Box.IsValid) Bottom = Box.Min.Z;
+		// The game marks where a thing mounts with "P-WS-Autoplace", its Y axis into the surface: up, on its top, for
+		// a ceiling light or a hanging bulb.
+		const UCEWorkshopSubsystem::FSnapPoint* Mount = Ws->SnapPointsOf(HeldBase).FindByPredicate([&](const UCEWorkshopSubsystem::FSnapPoint& P)
+		{
+			return P.Name.Equals(TEXT("P-WS-Autoplace"), ESearchCase::IgnoreCase) && FMath::Abs(P.Local.GetRotation().GetAxisY().Z) > 0.7
+				&& (!Box.IsValid || P.Local.GetLocation().Z >= Box.Max.Z - 10.0);
+		});
+		bHangs = Mount != nullptr;
+		Top = Mount ? Mount->Local.GetLocation().Z : 0.0;
 	}
-	HeldLocation = Out - FVector(0.0, 0.0, Bottom);
+	// Held out in front, set down on whatever is under it (the ground, a floor already built).
+	FVector Out = Eyes + ViewRot.Vector() * Distance;
+	FHitResult Hit;
+	const bool bHit = World->LineTraceSingleByChannel(Hit, Eyes, Out, ECC_Visibility, Params);
+	if (bHit) Out = Hit.ImpactPoint;
+	bool bHung = false;
+	if (bHangs && bGround)
+	{
+		// The ceiling looked at, or the one above where they look (a wall's, the floor's).
+		FHitResult Up;
+		if (bHit && Hit.ImpactNormal.Z < -0.5) bHung = true;
+		else if (World->LineTraceSingleByChannel(Up, Out - ViewRot.Vector() * 5.0 + FVector(0, 0, 5.0), Out + FVector(0, 0, 800.0), ECC_Visibility, Params) && Up.ImpactNormal.Z < -0.5)
+		{
+			Out = Up.ImpactPoint;
+			bHung = true;
+		}
+	}
+	FHitResult Floor;
+	if (!bHung && bGround && World->LineTraceSingleByChannel(Floor, Out + FVector(0, 0, 150.0), Out - FVector(0, 0, 2000.0), ECC_Visibility, Params)) Out = Floor.ImpactPoint;
+	HeldLocation = Out - FVector(0.0, 0.0, bHung ? Top : Bottom);
+	if (CVarWorkshopLog.GetValueOnGameThread() >= 2 && (HeldBase != LoggedHangs.Key || bHung != LoggedHangs.Value))
+	{
+		LoggedHangs = { HeldBase, bHung };
+		UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: %s from %.0f to %.0f: %s"), *HeldBase.ToString(), Bottom, Top,
+			!bHangs ? TEXT("stands") : bHung ? TEXT("hangs from the ceiling") : TEXT("hangs, no ceiling over it"));
+	}
 	HeldYaw = FRotator::NormalizeAxis(ViewRot.Yaw + 180.0 + Turn);
 	Snap(HeldLocation, HeldYaw);
 	const CEWorkshop::FWorkshop* W = Workshop();
@@ -987,6 +1017,14 @@ bool FCEWorkshopMode::OnKey(const FKey& Key, bool bDown)
 		(Key == EKeys::C ? bTurnLeft : bTurnRight) = bDown;
 		return Held != EHeld::None;
 	}
+	// The game's mouse turning: left button held turns what's held clockwise (seen from above), right anticlockwise.
+	if (Key == EKeys::LeftMouseButton || Key == EKeys::RightMouseButton)
+	{
+		bool& Turning = Key == EKeys::LeftMouseButton ? bMouseTurnRight : bMouseTurnLeft;
+		const bool bWas = Turning;
+		Turning = bDown && Held != EHeld::None;
+		return Turning || bWas;
+	}
 	if (!bDown) return Key == EKeys::E || Key == EKeys::R || Key == EKeys::Tab || Key == EKeys::Enter || Key == EKeys::T;
 	if (CVarWorkshopLog.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: key %s"), *Key.ToString());
 	ACEPlayerController* PC = Owner.Get();
@@ -1135,6 +1173,7 @@ void FCEWorkshopMode::Command(const FString& Cmd, const FString& Arg)
 		auto Wanted = [&](const CEWorkshop::FRecipe& R)
 		{
 			if (Arg.Equals(TEXT("perk"), ESearchCase::IgnoreCase)) return R.Conditions.ContainsByPredicate([](const FCondition& X) { return X.Function == 448; });
+			if (Arg.Contains(TEXT(":"))) return R.Created == CEData::ParseFormKey(Arg); // what it makes
 			return R.Name.Contains(Arg);
 		};
 		TArray<int32> Trail;
@@ -1210,6 +1249,39 @@ void FCEWorkshopMode::Command(const FString& Cmd, const FString& Arg)
 	else if (Cmd == TEXT("store")) Key(EKeys::R);
 	else if (Cmd == TEXT("rotate")) { Turn += FCString::Atof(*Arg); }
 	else if (Cmd == TEXT("distance")) { Distance = FCString::Atod(*Arg); }
+	else if ((Cmd == TEXT("wheel") || Cmd == TEXT("click")) && FSlateApplication::IsInitialized())
+	{
+		// Tests: the mouse as Slate gets it (wheel <notches>, click L|R <seconds held>).
+		FSlateApplication& App = FSlateApplication::Get();
+		const FVector2D At = App.GetCursorPos();
+		if (Cmd == TEXT("wheel"))
+		{
+			App.ProcessMouseWheelOrGestureEvent(FPointerEvent(0, At, At, TSet<FKey>(), EKeys::MouseWheelAxis, FCString::Atof(*Arg), FModifierKeysState()), nullptr);
+			UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: wheel %s, held %.0f cm out"), *Arg, Distance);
+		}
+		else
+		{
+			TArray<FString> Parts;
+			Arg.ParseIntoArrayWS(Parts);
+			const FKey Button = Parts.Num() && Parts[0].StartsWith(TEXT("R")) ? EKeys::RightMouseButton : EKeys::LeftMouseButton;
+			const float Hold = Parts.Num() > 1 ? FCString::Atof(*Parts[1]) : 0.5f;
+			const double YawBefore = HeldYaw;
+			App.ProcessMouseButtonDownEvent(nullptr, FPointerEvent(0, At, At, TSet<FKey>({ Button }), Button, 0.f, FModifierKeysState()));
+			if (ACEPlayerController* PC = Owner.Get())
+			{
+				FTimerHandle Handle;
+				PC->GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(PC, [PC, Button, YawBefore]()
+				{
+					if (FSlateApplication::IsInitialized())
+					{
+						const FVector2D Now = FSlateApplication::Get().GetCursorPos();
+						FSlateApplication::Get().ProcessMouseButtonUpEvent(FPointerEvent(0, Now, Now, TSet<FKey>(), Button, 0.f, FModifierKeysState()));
+					}
+					if (const FCEWorkshopMode* M = PC->GetWorkshopMode()) UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: %s held turned it from yaw %.0f to %.0f"), *Button.ToString(), YawBefore, M->GetHeldYaw());
+				}), FMath::Max(0.05f, Hold), false);
+			}
+		}
+	}
 	else if (Cmd == TEXT("key")) Key(FKey(*Arg));
 	else if (Cmd == TEXT("dump"))
 	{
@@ -1630,6 +1702,18 @@ bool FCEWorkshopKeys::HandleMouseWheelOrGestureEvent(FSlateApplication&, const F
 		return true;
 	}
 	return M && M->OnWheel(Event.GetWheelDelta());
+}
+
+bool FCEWorkshopKeys::HandleMouseButtonDownEvent(FSlateApplication&, const FPointerEvent& Event)
+{
+	FCEWorkshopMode* M = Mode();
+	return M && M->IsActive() && M->OnKey(Event.GetEffectingButton(), true);
+}
+
+bool FCEWorkshopKeys::HandleMouseButtonUpEvent(FSlateApplication&, const FPointerEvent& Event)
+{
+	FCEWorkshopMode* M = Mode();
+	return M && M->IsActive() && M->OnKey(Event.GetEffectingButton(), false);
 }
 
 void FCEWorkshopMode::RefreshPerks(const TArray<FFormKey>& Perks)

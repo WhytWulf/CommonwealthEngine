@@ -129,7 +129,7 @@ float ACECharacter::ActionPointsNow() const
 
 void ACECharacter::SpendActionPoints(float Amount)
 {
-	if (Amount <= 0.f) return;
+	if (Amount <= 0.f || (!IsNpc() && IsGodMode())) return;
 	ActionPoints = FMath::Max(0.f, ActionPointsNow() - Amount);
 	ActionPointsStamp = GetWorld()->GetTimeSeconds();
 	if (!IsNpc() && !IsLocallyControlled()) ClientSpendActionPoints(Amount);

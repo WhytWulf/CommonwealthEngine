@@ -529,6 +529,8 @@ public:
 	static bool IsActionPointsValue(const FFormKey& Value);
 	/** Server: spends action points (holding a block); a remote player's machine is told. */
 	void SpendActionPoints(float Amount);
+	/** The game's tgm: players take no damage and fire, run, carry and build for free. */
+	static bool IsGodMode();
 	/** Server: a melee blow from Attacker lands about LandsAt: an NPC that can block may raise it. */
 	void NotifyIncomingMelee(ACECharacter* Attacker, double LandsAt);
 	/** Server: this one swings (a player): the one ahead within reach may block. */

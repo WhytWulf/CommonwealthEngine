@@ -685,7 +685,7 @@ void ACECharacter::TickEncumbrance()
 {
 	NextEncumbranceCheck = GetWorld()->GetTimeSeconds() + 0.5;
 	UpdateSpeedMult();
-	const bool bOver = GetCarriedWeight() > GetCarryCapacity();
+	const bool bOver = !(!IsNpc() && IsGodMode()) && GetCarriedWeight() > GetCarryCapacity();
 	if (bOver == bOverEncumbered) return;
 	bOverEncumbered = bOver;
 	SetGait(bSprintGait || bSprintHeld);

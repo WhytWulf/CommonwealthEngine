@@ -131,7 +131,7 @@ void ACEPlayerController::ServerWorkshopBuild_Implementation(FCEFormRef Recipe, 
 		if (Here >= Max) { ClientNotification(TEXT("This settlement can't hold any more")); return; }
 	}
 	// Paid from the workbench first, then what the builder carries (junk broken down as needed).
-	if (!CVarWorkshopFree.GetValueOnGameThread() && R->Components.Num())
+	if (!CVarWorkshopFree.GetValueOnGameThread() && !ACECharacter::IsGodMode() && R->Components.Num())
 	{
 		TMap<FFormKey, int32>& Bench = Scripts->ReferenceContents(W->Workbench);
 		ACECharacter* Builder = Cast<ACECharacter>(GetPawn());
