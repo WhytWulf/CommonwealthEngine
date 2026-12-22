@@ -373,6 +373,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 	}
 	if (HasAuthority()) SyncRagdollPose(DeltaSeconds);
 	else FollowHostRagdoll(DeltaSeconds);
+	TickHitFlinches();
 	if (HasAuthority()) SyncScriptItemMods();
 	if (HasAuthority())
 	{
@@ -1353,7 +1354,8 @@ void ACECharacter::UpdateBody()
 	// Flying creatures are held up off the ground by the game, not their animations (a bloatfly's idle sits on the
 	// floor), bobbing a little; killed, they fall (the ragdoll starts from where the body was; placed corpses lie as saved).
 	double Hover = 0.0;
-	if (bFlies && !(bDead && CorpsePose.Num() > 0))
+	// In a scene its clip places it (an AAF scene's creature clip holds its own height): no lift of ours on top.
+	if (bFlies && !(bDead && CorpsePose.Num() > 0) && !bNafShown)
 	{
 		const double Seed = double(GetUniqueID() % 97);
 		Hover = CVarFlyHeight.GetValueOnGameThread() + 8.0 * FMath::Sin(GetWorld()->GetTimeSeconds() * 1.7 + Seed);

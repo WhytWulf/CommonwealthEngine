@@ -566,7 +566,14 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 		Objects.AddObjectTypesToQuery(ECC_WorldStatic);
 		Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
 		Objects.AddObjectTypesToQuery(ECC_Pawn);
-		if (GetWorld()->LineTraceSingleByObjectType(Hit, Muzzle, End, Objects, Params))
+		const bool bLineHit = GetWorld()->LineTraceSingleByObjectType(Hit, Muzzle, End, Objects, Params);
+		if (!bLineHit || !Cast<ACECharacter>(Hit.GetActor()))
+		{
+			// A body drawn away from its capsule (a flying creature's) before what the line met.
+			FHitResult BodyHit;
+			if (ACECharacter* Drawn = BodyAlongLine(GetWorld(), this, Muzzle, Dir, bLineHit ? double(Hit.Distance) : FVector::Dist(Muzzle, End), BodyHit)) Hit = BodyHit;
+		}
+		if (Hit.bBlockingHit)
 		{
 			Victim = Cast<ACECharacter>(Hit.GetActor());
 			End = Hit.ImpactPoint;

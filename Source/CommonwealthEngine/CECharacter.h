@@ -916,6 +916,27 @@ private:
 	float GetUpTime = 0.f, GetUpLength = 0.f;
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastKnockDown(FVector_NetQuantize10 Velocity);
+	/**
+	 * A hit's flinch, seen by everyone: the struck bone (and the one above it, less) bent away from the blow for a
+	 * moment, on top of whatever the body plays. Strength 0..1.
+	 */
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastHitFlinch(FName Bone, FVector_NetQuantizeNormal Direction, float Strength);
+	struct FHitFlinch { FName Bone; FVector Direction = FVector::ZeroVector; float Strength = 0.f; double Start = 0.0; };
+	TArray<FHitFlinch> HitFlinches;
+	bool bFlinchShown = false;
+	void TickHitFlinches();
+	/**
+	 * Server: how it reacts to a direct hit (not burning or poison): its graph's hit reaction if where it is takes one,
+	 * else (and on hard hits) a stagger the way the blow pushed it, sized by how much of its health it took; and a
+	 * flinch of the part struck. Not more than once a second (no stun lock).
+	 */
+	void ReactToHit(const struct FCEHit& Hit, ACECharacter* Source, const struct FBodyPartInfo* Part, float Share);
+	double NextHitReactionAt = 0.0;
+public:
+	/** Tests: hit reactions this character has had (staggers, graph reactions) and flinches shown here. */
+	int32 HitReactionCount = 0, HitFlinchCount = 0;
+private:
 	/** Down from a knock, as state (the multicast is for those watching): a body coming into view down lies down. */
 	UPROPERTY(ReplicatedUsing = OnRep_KnockedState)
 	bool bKnockedState = false;
@@ -1562,7 +1583,16 @@ private:
 	UFUNCTION(NetMulticast, Unreliable)
 	void MulticastShotImpact(FVector_NetQuantize Where, FVector_NetQuantizeNormal Normal, FCEFormRef Impact, bool bOnActor = false);
 	/** A round striking a character: the impact its race's material gets from this one's weapon (blood, a bug's ichor), on every machine. */
-	void ShotImpactOn(const ACECharacter* Victim, const FVector& Where, const FVector& Normal);
+public:
+	/**
+	 * A round along a line meets a body where it's drawn, not only its capsule: a flying creature's (a bloatfly's body
+	 * hovers half a metre over its capsule). The nearest living character, other than Ignore, whose drawn bounds the
+	 * line crosses within MaxDistance and passes within a bone's width of one of its bones; Out gets where.
+	 */
+	static ACECharacter* BodyAlongLine(UWorld* World, const AActor* Ignore, const FVector& Start, const FVector& Dir, double MaxDistance, FHitResult& Out);
+private:
+	/** Weapon: whose impact set (null: the one held). */
+	void ShotImpactOn(const ACECharacter* Victim, const FVector& Where, const FVector& Normal, const FFormKey& Weapon = FFormKey());
 	/** Graph events from scripts waiting for the furniture graph (sent the tick after a use starts). */
 	TArray<FName> PendingGraphEvents;
 	FFormKey FurnitureReference;

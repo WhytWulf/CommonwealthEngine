@@ -58,6 +58,7 @@ void FCEAnimInstanceProxy::PreUpdate(UAnimInstance* InAnimInstance, float DeltaS
 	LookAt = Instance->LookAt;
 	LeftHandIK = Instance->LeftHandIK;
 	BoneRotations = Instance->BoneRotations;
+	FlinchRotations = Instance->FlinchRotations;
 	Springs = CVarSpringBones.GetValueOnGameThread() ? Instance->Springs : nullptr;
 	LastDelta = DeltaSeconds;
 	// Following a leader: its pose as it stands now (it ticks first), and its bones mapped to ours by name.
@@ -553,6 +554,19 @@ bool FCEAnimInstanceProxy::Evaluate(FPoseContext& Output)
 			}
 		}
 		for (const TPair<int32, FQuat>& R : CompactBoneRotations) Output.Pose[FCompactPoseBoneIndex(R.Key)].SetRotation(R.Value);
+	}
+	if (FlinchRotations.IsValid() && FlinchRotations->Num())
+	{
+		// (A few bones for a moment: looked up each frame.)
+		const FBoneContainer& Bones = Output.Pose.GetBoneContainer();
+		for (const TPair<FName, FQuat>& R : *FlinchRotations)
+		{
+			const int32 Mesh = Bones.GetReferenceSkeleton().FindBoneIndex(R.Key);
+			const FCompactPoseBoneIndex Compact = Mesh == INDEX_NONE ? FCompactPoseBoneIndex(INDEX_NONE) : Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
+			if (!Compact.IsValid()) continue;
+			FTransform& T = Output.Pose[Compact];
+			T.SetRotation((R.Value * T.GetRotation()).GetNormalized());
+		}
 	}
 	if (LookAt.IsValid() && LookAt->Bones.Num()) ApplyLookAt(Output);
 	if (LeftHandIK > 0.001f) ApplyLeftHandIK(Output);

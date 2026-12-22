@@ -143,6 +143,7 @@ private:
 	float LeftHandIK = 0.f;
 	void ApplyLeftHandIK(FPoseContext& Output) const;
 	TSharedPtr<const TArray<TPair<FName, FQuat>>> BoneRotations;
+	TSharedPtr<const TArray<TPair<FName, FQuat>>> FlinchRotations;
 	TArray<TPair<int32, FQuat>> CompactBoneRotations;
 	const void* RotationsMappedList = nullptr;
 	const void* RotationsMappedFor = nullptr;
@@ -212,6 +213,8 @@ public:
 	void SetIKTargetChain(TSharedPtr<const FCEBoneChain> Chain) { IKTargetChain = MoveTemp(Chain); }
 	/** These bones' local rotations replaced after animating (another rig's clip laid over the arms); null: none. */
 	void SetBoneRotations(TSharedPtr<const TArray<TPair<FName, FQuat>>> Rotations) { BoneRotations = MoveTemp(Rotations); }
+	/** Rotations added on top of the pose (in each bone's parent space, before its own): a hit's flinch. Null: none. */
+	void SetFlinchRotations(TSharedPtr<const TArray<TPair<FName, FQuat>>> Rotations) { FlinchRotations = MoveTemp(Rotations); }
 	/** Bones that lag, bounce and swing on top of the pose (null: none). */
 	void SetSpringBones(TSharedPtr<const FCESpringBoneSet> Set) { Springs = MoveTemp(Set); }
 	/**
@@ -249,6 +252,7 @@ private:
 	}
 	TSharedPtr<const FCELookAtPose> LookAt;
 	TSharedPtr<const TArray<TPair<FName, FQuat>>> BoneRotations;
+	TSharedPtr<const TArray<TPair<FName, FQuat>>> FlinchRotations;
 	TSharedPtr<const FCESpringBoneSet> Springs;
 	TWeakObjectPtr<class USkeletalMeshComponent> FollowLeader;
 	float LeftHandIK = 0.f;

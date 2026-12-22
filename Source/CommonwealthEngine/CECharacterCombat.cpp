@@ -867,6 +867,16 @@ void ACECharacter::LandAttack()
 		Hit.Weapon = CombatSetup->UnarmedWeapon;
 		Hit.bUnarmed = true;
 	}
+	// The bite or blow shows on whoever it lands on (its weapon's or claws' impacts).
+	{
+		const FVector Mid = Target->GetActorLocation() + FVector(0.0, 0.0, Target->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.3);
+		const FVector Toward = (GetActorLocation() - Mid).GetSafeNormal(UE_SMALL_NUMBER, Target->GetActorForwardVector());
+		const FVector At = Mid + Toward * Target->GetCapsuleComponent()->GetScaledCapsuleRadius() * 0.7;
+		ShotImpactOn(Target, At, Toward, Hit.Weapon);
+		Hit.bHasLine = true;
+		Hit.LineFrom = At + Toward * 60.0;
+		Hit.LineTo = At - Toward * 30.0;
+	}
 	Target->TakeHit(Hit, this);
 }
 
@@ -943,7 +953,143 @@ void ACECharacter::ApplyDamage(float Amount, ACECharacter* Source, const FFormKe
 	}
 	if (Health <= 0.f) Kill(Source);
 	else if (bEssential && Health <= 1.f) { if (!bBleedingOut) EnterBleedout(Source); }
-	else if (IsNpc() && FMath::FRand() < 0.35f && AttackLandsAt < 0.0 && AttackBusyUntil < 0.0) PlayGraphEvent(TEXT("hitReactionStart"));
+}
+
+ACECharacter* ACECharacter::BodyAlongLine(UWorld* World, const AActor* Ignore, const FVector& Start, const FVector& Dir, double MaxDistance, FHitResult& Out)
+{
+	if (!World) return nullptr;
+	const FVector End = Start + Dir * MaxDistance;
+	ACECharacter* Best = nullptr;
+	double BestAlong = MaxDistance;
+	for (TActorIterator<ACECharacter> It(World); It; ++It)
+	{
+		ACECharacter* C = *It;
+		USkeletalMeshComponent* Body = C ? C->GetMesh() : nullptr;
+		if (!C || C == Ignore || C->bDead || !Body || !Body->IsVisible() || Body->GetNumBones() == 0) continue;
+		const FBox Box = Body->Bounds.GetBox();
+		FVector Entry, Normal;
+		float Time = 0.f;
+		if (!FMath::LineExtentBoxIntersection(Box, Start, End, FVector::ZeroVector, Entry, Normal, Time)) continue;
+		// A bone's width: about a third of the body's thinnest side.
+		const FVector Extent = Box.GetExtent();
+		const double Width = FMath::Clamp(FMath::Min3(Extent.X, Extent.Y, Extent.Z) * 0.45, 6.0, 35.0);
+		for (int32 b = 0; b < Body->GetNumBones(); ++b)
+		{
+			const FVector Bone = Body->GetBoneLocation(Body->GetBoneName(b));
+			const double Along = FVector::DotProduct(Bone - Start, Dir);
+			if (Along <= 0.0 || Along >= BestAlong) continue;
+			const FVector Nearest = Start + Dir * Along;
+			if (FVector::DistSquared(Nearest, Bone) > Width * Width) continue;
+			Best = C;
+			BestAlong = Along;
+			Out = FHitResult(C, Body, Nearest, -Dir);
+			Out.ImpactPoint = Out.Location = Nearest;
+			Out.ImpactNormal = Out.Normal = -Dir;
+			Out.Distance = float(Along);
+			Out.bBlockingHit = true;
+			Out.TraceStart = Start;
+			Out.TraceEnd = End;
+		}
+	}
+	return Best;
+}
+
+void ACECharacter::ReactToHit(const FCEHit& Hit, ACECharacter* Source, const FBodyPartInfo* Part, float Share)
+{
+	if (!HasAuthority() || bDead || Hit.bOverTime || IsKnockedDown() || bRagdoll || bBleedingOut || NafPart.bActive) return;
+	// Which way the blow went: along the shot, else from whoever struck.
+	FVector Dir = Hit.bHasLine ? (Hit.LineTo - Hit.LineFrom) : Source ? GetActorLocation() - Source->GetActorLocation() : -GetActorForwardVector();
+	Dir = Dir.GetSafeNormal(UE_SMALL_NUMBER, -GetActorForwardVector());
+	// How hard: the share of its health it took, more for blows (and power attacks) than for rounds.
+	const float Strength = FMath::Clamp(Share * 2.5f + (Hit.bMelee ? 0.15f : 0.f) + (Hit.bPowerAttack ? 0.35f : 0.f) + (Hit.bExplosion ? 0.3f : 0.f), 0.1f, 1.f);
+	// The part struck flinches (its body part's bone; else the upper body).
+	FName Bone = Part && !Part->Node.IsEmpty() ? FName(*Part->Node) : NAME_None;
+	if (Bone.IsNone() && GetMesh())
+	{
+		for (const TCHAR* Try : { TEXT("SPINE2"), TEXT("Spine2"), TEXT("SPINE1"), TEXT("Spine"), TEXT("Pelvis") })
+		{
+			if (GetMesh()->GetBoneIndex(Try) != INDEX_NONE) { Bone = Try; break; }
+		}
+	}
+	if (!Bone.IsNone()) MulticastHitFlinch(Bone, Dir, Strength);
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (Now < NextHitReactionAt || FurnitureState != EFurnitureState::None || !Behavior.IsValid()) return;
+	// A player only flinches: knocked about by a power attack or a blast, not by every bite.
+	if (!IsNpc() && !(Hit.bPowerAttack || Hit.bExplosion)) return;
+	// Mid-swing it carries on (a blow isn't cut short by every scratch); a hard hit still staggers it.
+	const bool bAttacking = AttackLandsAt >= 0.0 || AttackBusyUntil >= 0.0;
+	if (bAttacking && Strength < 0.5f) return;
+	NextHitReactionAt = Now + 1.0;
+	static const FName HitReaction(TEXT("hitReactionStart"));
+	if (Strength < 0.35f && Behavior->WouldAnswer(HitReaction))
+	{
+		PlayGraphEvent(HitReaction);
+		++HitReactionCount;
+		if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: hit reaction (%.2f)"), *GetScriptReference().ToString(), Strength);
+		return;
+	}
+	const int32 Before = HitReactionCount;
+	Stagger(GetActorLocation() - Dir * 100.0, Strength);
+	if (Log() && HitReactionCount == Before) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: no hit reaction or stagger in its graph here (%.2f)"), *GetScriptReference().ToString(), Strength);
+}
+
+void ACECharacter::MulticastHitFlinch_Implementation(FName Bone, FVector_NetQuantizeNormal Direction, float Strength)
+{
+	if (bDead || GetNetMode() == NM_DedicatedServer) return;
+	if (HitFlinches.Num() >= 4) HitFlinches.RemoveAt(0);
+	HitFlinches.Add({ Bone, FVector(Direction), FMath::Clamp(Strength, 0.f, 1.f), GetWorld()->GetTimeSeconds() });
+	++HitFlinchCount;
+}
+
+void ACECharacter::TickHitFlinches()
+{
+	UCEAnimInstance* Anim = GetMesh() ? Cast<UCEAnimInstance>(GetMesh()->GetAnimInstance()) : nullptr;
+	if (HitFlinches.IsEmpty() || bRagdoll || bDead || !Anim)
+	{
+		if (bFlinchShown && Anim) Anim->SetFlinchRotations(nullptr);
+		bFlinchShown = false;
+		HitFlinches.Reset();
+		return;
+	}
+	// Each: in fast (60 ms), then easing back over about 0.4 s. The bone bends about an axis across the blow, up to
+	// 25 degrees; its parent half as much.
+	const double Now = GetWorld()->GetTimeSeconds();
+	constexpr double Rise = 0.06, Length = 0.45;
+	TMap<FName, FQuat> Turns;
+	USkeletalMeshComponent* Body = GetMesh();
+	for (int32 i = HitFlinches.Num() - 1; i >= 0; --i)
+	{
+		const FHitFlinch& F = HitFlinches[i];
+		const double T = Now - F.Start;
+		if (T > Length) { HitFlinches.RemoveAt(i); continue; }
+		const double Envelope = T < Rise ? T / Rise : FMath::Exp(-(T - Rise) * 9.0);
+		const FVector Axis = FVector::CrossProduct(FVector::UpVector, F.Direction).GetSafeNormal();
+		if (Axis.IsNearlyZero()) continue;
+		auto Bend = [&](FName Bone, double Degrees)
+		{
+			const int32 Index = Body->GetBoneIndex(Bone);
+			if (Index == INDEX_NONE) return;
+			// Into the space the bone's local rotation is in (its parent's).
+			const FName Parent = Body->GetParentBone(Bone);
+			const FQuat ParentWorld = Parent.IsNone() ? Body->GetComponentQuat() : Body->GetBoneQuaternion(Parent);
+			const FVector LocalAxis = ParentWorld.Inverse().RotateVector(Axis);
+			FQuat& Q = Turns.FindOrAdd(Bone, FQuat::Identity);
+			Q = FQuat(LocalAxis, FMath::DegreesToRadians(Degrees * Envelope * F.Strength)) * Q;
+		};
+		Bend(F.Bone, 25.0);
+		const FName Up = Body->GetParentBone(F.Bone);
+		if (!Up.IsNone()) Bend(Up, 12.0);
+	}
+	if (HitFlinches.IsEmpty())
+	{
+		Anim->SetFlinchRotations(nullptr);
+		bFlinchShown = false;
+		return;
+	}
+	TArray<TPair<FName, FQuat>> List;
+	for (const TPair<FName, FQuat>& T : Turns) List.Emplace(T.Key, T.Value);
+	Anim->SetFlinchRotations(MakeShared<const TArray<TPair<FName, FQuat>>>(MoveTemp(List)));
+	bFlinchShown = true;
 }
 
 void ACECharacter::SetOnFire(float Seconds, float Dps, ACECharacter* Source)
@@ -1561,6 +1707,17 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 				if (Victim) { Hit = PawnHit; bHit = true; }
 			}
 		}
+		// A body drawn away from its capsule (a flying creature's): the round meets it where it's drawn.
+		if (!Victim)
+		{
+			FHitResult BodyHit;
+			if (ACECharacter* Drawn = BodyAlongLine(GetWorld(), this, Eyes, Dir, bHit ? double(Hit.Distance) : Range, BodyHit))
+			{
+				Victim = Drawn;
+				Hit = BodyHit;
+				bHit = true;
+			}
+		}
 	}
 	else
 	{
@@ -1680,6 +1837,16 @@ void ACECharacter::LandPlayerAttack(bool bGun, const FItemRecordInfo& Weapon, bo
 			Strike.bUnarmed = true;
 			Strike.bMelee = true;
 		}
+		// A blow shows on the body too (blood, sparks off a robot), as a round's does: the weapon's impacts, or the fists'.
+		if (Strike.bMelee)
+		{
+			const FVector At = bHit && Hit.GetActor() == Victim ? FVector(Hit.ImpactPoint)
+				: Victim->GetActorLocation() - (Victim->GetActorLocation() - Eyes).GetSafeNormal2D() * Victim->GetCapsuleComponent()->GetScaledCapsuleRadius() * 0.7;
+			ShotImpactOn(Victim, At, -Dir, Strike.Weapon);
+			Strike.bHasLine = true; // (where on the body: its part flinches)
+			Strike.LineFrom = Eyes;
+			Strike.LineTo = At + Dir * 30.0;
+		}
 		Victim->TakeHit(Strike, this);
 	}
 	if (!Through.IsEmpty()) ApplyShotThrough(Through, Eyes, Dir, Weapon, GetEquippedWeapon());
@@ -1715,10 +1882,10 @@ bool ACECharacter::BreakLight(const FHitResult* Hit, FFormKey Light)
 	return true;
 }
 
-void ACECharacter::ShotImpactOn(const ACECharacter* Victim, const FVector& Where, const FVector& Normal)
+void ACECharacter::ShotImpactOn(const ACECharacter* Victim, const FVector& Where, const FVector& Normal, const FFormKey& Weapon)
 {
 	if (!Victim) return;
-	const FFormKey Impact = UCEShotEffects::FindImpactOnMaterial(this, GetEquippedWeapon(), UCEShotEffects::RaceImpactMaterial(this, Victim->Appearance.Race.ToKey()));
+	const FFormKey Impact = UCEShotEffects::FindImpactOnMaterial(this, Weapon.IsNull() ? GetEquippedWeapon() : Weapon, UCEShotEffects::RaceImpactMaterial(this, Victim->Appearance.Race.ToKey()));
 	if (!Impact.IsNull()) MulticastShotImpact(Where, Normal, Impact, true);
 }
 
@@ -2337,6 +2504,7 @@ void ACECharacter::Stagger(const FVector& From, float Strength)
 	{
 		if (!Behavior->WouldAnswer(FName(*Event))) continue;
 		MulticastGraphEvent(FName(*Event));
+		++HitReactionCount;
 		LaunchCharacter(Away * 250.0 * FMath::Clamp(Strength, 0.f, 1.f), true, false);
 		UE_LOG(LogCEWorld, Log, TEXT("Knockdown %s: staggers (%s, %.2f)"), *GetScriptReference().ToString(), *Event, Strength);
 		return;

@@ -481,6 +481,7 @@ void ACECharacter::TakeHit(const FCEHit& Hit, ACECharacter* Source)
 	if (bAttacker) ResolveBlockedBlow(Hit, Source);
 	// Even a hit armour stops entirely is a hit (it angers, scripts hear of it).
 	ApplyDamage(FMath::Max(HealthDamage, 0.01f), Source, Hit.Weapon, Hit.bOverTime);
+	if (!bDead && HealthDamage > 0.f) ReactToHit(Hit, Source, Part, HealthDamage / FMath::Max(HealthMax, 1.f));
 	// A killing blow: Deadeye's burst head, else the part maybe cut off or blown apart.
 	if (Part && CombatSetup)
 	{
