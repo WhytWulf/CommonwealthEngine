@@ -670,6 +670,19 @@ private:
 	double LiftClear(TConstArrayView<TPair<UStaticMeshComponent*, const struct FHavokBody*>> Bodies, TConstArrayView<UStaticMeshComponent*> Ignore) const;
 	/** Once the parts are registered: a physics joint per Havok constraint; parts left without one stop simulating. */
 	void StartPhysics(FAnimatedInstance& Instance);
+	/**
+	 * Moved (a script's SetPosition, SetScale...): its physics parts start again from their rest at the new place, joined
+	 * up there (the old joints held them where it was).
+	 */
+	void RestartPhysics(FAnimatedInstance& Instance);
+public:
+	/** Tests: an animated reference's first physics part's distance from where its rest pose puts it now (cm); -1 if none. */
+	double GetPhysicsPartDrift(const FFormKey& Reference, FVector* Offset = nullptr) const;
+	/** Tests: a placed animated reference with physics parts in this cell (null if none). */
+	FFormKey GetPhysicsAnimatedReference(const FFormKey& Skip = FFormKey()) const;
+	/** Tests: its physics parts started again where it is, unmoved (a control for a move). */
+	void TestRestartPhysics(const FFormKey& Reference);
+private:
 	void TickAnimated(float DeltaSeconds);
 	TArray<uint64> LightRooms;
 	uint64 AppliedVisibleRooms = 0;

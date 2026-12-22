@@ -1221,6 +1221,8 @@ private:
 	/** client_sync: the host, knocked down before this player joined, found lying down. */
 	bool bNetTestSawHostDown = false;
 	bool bNetTestPlacedLogged = false;
+	bool bNetTestPhysicsLogged = false;
+	double NetTestPhysicsDrift = -1.0;
 	TOptional<FVector> NetTestRagdollFrom;
 	float NetTestRagdollGap = 0.f;
 	/** client_roam: where this player first stood; since when standing far from there, at what height. */

@@ -2316,6 +2316,15 @@ void ACEPlayerController::TickNetTest()
 				FTransform Frame;
 				if (Cell->GetAnimatedFrame(L.Reference.ToFormKey(), Frame) && FMath::IsNearlyEqual(L.Scale, 2.f, 0.01f) && FMath::IsNearlyEqual(float(Frame.GetScale3D().X), 2.f, 0.05f)) bAnimatedScaled = true;
 				if (const UStaticMeshComponent* Body = Cell->FindLooseBody(L.Reference.ToFormKey()); Body && FMath::IsNearlyEqual(float(Body->GetComponentScale().X), 1.5f, 0.05f)) bLooseScaled = true;
+				if (L.bPlaced && !bNetTestPhysicsLogged && GetWorld()->GetTimeSeconds() > 10.0)
+				{
+					if (const double Drift = Cell->GetPhysicsPartDrift(L.Reference.ToFormKey()); Drift >= 0.0)
+					{
+						bNetTestPhysicsLogged = true;
+						NetTestPhysicsDrift = Drift;
+						UE_LOG(LogCommonwealth, Display, TEXT("Net test: moved physics model %s: parts %.1f cm from their rest at its new place"), *L.Reference.ToFormKey().ToString(), Drift);
+					}
+				}
 			}
 		}
 		// The host, knocked down before this player joined: lying limp here as soon as its body is built.
@@ -2373,9 +2382,10 @@ void ACEPlayerController::TickNetTest()
 		}
 		const bool bLooks = bObject && bPlacedLook && FMath::IsNearlyEqual(Host->GetScriptScale(), 1.25f, 0.01f) && FMath::IsNearlyEqual(float(Host->GetActorScale3D().X), 1.25f, 0.01f)
 			&& FMath::IsNearlyEqual(Host->GetScriptAlpha(), 0.5f, 0.01f) && FMath::IsNearlyEqual(Me->GetScriptScale(), 1.f, 0.01f);
-		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1 && bNetTestRagdollFollowed && bRace && bVariable && bAnimatedScaled && bLooseScaled && bRollover && bNetTestSawHostDown)
+		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1 && bNetTestRagdollFollowed && bRace && bVariable && bAnimatedScaled && bLooseScaled && bRollover && bNetTestSawHostDown
+			&& bNetTestPhysicsLogged && NetTestPhysicsDrift < 25.0)
 		{
-			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, a script's activate prompt, the host's rollover answer, the host found knocked down, host bigger and see-through, an object scaled and another seen gliding, the host's ragdoll followed, this player a ghoul by script, the host's graph variable, an animated model and a loose body scaled"), Effects, Fires));
+			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, a script's activate prompt, the host's rollover answer, the host found knocked down, host bigger and see-through, an object scaled and another seen gliding, the host's ragdoll followed, this player a ghoul by script, the host's graph variable, an animated model and a loose body scaled, a moved model's physics parts with it (%.1f cm)"), Effects, Fires, NetTestPhysicsDrift));
 		}
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{

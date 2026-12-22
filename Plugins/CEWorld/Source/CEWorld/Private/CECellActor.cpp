@@ -2085,6 +2085,63 @@ double ACECellActor::LiftClear(TConstArrayView<TPair<UStaticMeshComponent*, cons
 	return Lift > 0.05 ? FMath::Min(Lift, MaxLift) + 0.2 : 0.0;
 }
 
+void ACECellActor::RestartPhysics(FAnimatedInstance& Instance)
+{
+	for (UPhysicsConstraintComponent* Joint : Instance.Joints) if (Joint) Joint->DestroyComponent();
+	Instance.Joints.Reset();
+	int32 Moved = 0;
+	for (int32 p = 0; p < Instance.Parts.Num(); ++p)
+	{
+		UStaticMeshComponent* C = Instance.Parts[p];
+		if (!C || !C->IsSimulatingPhysics()) continue;
+		FNifTransform Rest = Instance.PartToMesh(p, nullptr, 0.f);
+		Rest.Rotation.Normalize();
+		C->SetWorldTransform(CEWorld::ToUnrealTransform(Rest.Rotation, Rest.Translation, Rest.Scale) * Instance.World, false, nullptr, ETeleportType::TeleportPhysics);
+		C->SetPhysicsLinearVelocity(FVector::ZeroVector);
+		C->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
+		++Moved;
+	}
+	FVector Before;
+	const double Teleported = GetPhysicsPartDrift(Instance.Reference, &Before);
+	StartPhysics(Instance);
+	FVector After;
+	const double Joined = GetPhysicsPartDrift(Instance.Reference, &After);
+	UE_LOG(LogCEWorld, Log, TEXT("Physics %s: moved, %d physics parts started again there (%d joints; first part %.1f cm off after the teleport %s, %.1f after joining %s; world %s)"),
+		*Instance.Reference.ToString(), Moved, Instance.Joints.Num(), Teleported, *Before.ToCompactString(), Joined, *After.ToCompactString(), *Instance.World.GetLocation().ToCompactString());
+}
+
+double ACECellActor::GetPhysicsPartDrift(const FFormKey& Reference, FVector* Offset) const
+{
+	const FAnimatedInstance* I = Animated.FindByPredicate([&](const FAnimatedInstance& A) { return A.Reference == Reference; });
+	if (!I || !I->bPhysics) return -1.0;
+	for (int32 p = 0; p < I->Parts.Num(); ++p)
+	{
+		const UStaticMeshComponent* C = I->Parts[p];
+		if (!C || !C->IsSimulatingPhysics()) continue;
+		FNifTransform Rest = I->PartToMesh(p, nullptr, 0.f);
+		Rest.Rotation.Normalize();
+		const FVector Want = (CEWorld::ToUnrealTransform(Rest.Rotation, Rest.Translation, Rest.Scale) * I->World).GetLocation();
+		if (Offset) *Offset = C->GetComponentLocation() - Want;
+		return FVector::Dist(C->GetComponentLocation(), Want);
+	}
+	return -1.0;
+}
+
+void ACECellActor::TestRestartPhysics(const FFormKey& Reference)
+{
+	if (FAnimatedInstance* I = Animated.FindByPredicate([&](const FAnimatedInstance& A) { return A.Reference == Reference; }); I && I->bPhysics) RestartPhysics(*I);
+}
+
+FFormKey ACECellActor::GetPhysicsAnimatedReference(const FFormKey& Skip) const
+{
+	for (const FAnimatedInstance& A : Animated)
+	{
+		if (A.Reference.IsNull() || !A.bPhysics || A.Reference == Skip) continue;
+		if (A.Parts.ContainsByPredicate([](const UStaticMeshComponent* C) { return C && C->IsSimulatingPhysics(); })) return A.Reference;
+	}
+	return FFormKey();
+}
+
 void ACECellActor::StartPhysics(FAnimatedInstance& Instance)
 {
 	const FCEAnimatedModel& Model = *Instance.Model;
@@ -4439,8 +4496,10 @@ void ACECellActor::ApplyLookInPlace(const FFormKey& Reference, const FObjectLook
 		Look && Look->bPlaced ? *FString::Printf(TEXT(", moved, scale %.2f"), Look->Placement.Scale) : TEXT(""), Look && Look->MaterialSwaps.Num() ? TEXT(", material swap") : TEXT(""));
 	if (Anim)
 	{
+		const bool bMoved = !Anim->World.Equals(Want, 0.01);
 		Anim->World = Want;
 		PoseAnimated(*Anim);
+		if (bMoved && Anim->bPhysics) RestartPhysics(*Anim);
 	}
 	else if (GetWorld()->GetNetMode() != NM_Client)
 	{

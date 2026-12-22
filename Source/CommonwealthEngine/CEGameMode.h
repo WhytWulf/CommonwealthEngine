@@ -241,6 +241,10 @@ private:
 	/** server_sync: the friend's combat race before and after SetRace. */
 	FFormKey NetTestHumanRace, NetTestGhoulRace;
 	bool bNetTestCombatRace = false;
+	FFormKey NetTestPhysics;
+	FFormKey NetTestPhysicsControl;
+	int32 NetTestPhysicsSamples = 0;
+	double NetTestPhysicsAt = 0.0;
 	FVector NetTestBuildAt = FVector::ZeroVector;
 	/** Scenario sneak: when the host's next step is due, and which. */
 	double NetTestSneakAt = 0;

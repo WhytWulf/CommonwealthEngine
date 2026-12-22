@@ -3117,6 +3117,25 @@ void ACEGameMode::TickNetTest()
 				if (!NetTestAnimated.IsNull()) Scripts->SetReferenceScale(NetTestAnimated, 2.f);
 				if (!NetTestLoose.IsNull()) Scripts->SetReferenceScale(NetTestLoose, 1.5f);
 				UE_LOG(LogCommonwealth, Display, TEXT("Net test: animated %s scaled 2, loose %s scaled 1.5"), *NetTestAnimated.ToString(), *NetTestLoose.ToString());
+				// An animated model with physics parts (a chain, a flap) moved 30 units along (SetPosition): they go with it. (Up
+				// put these hanging parts into the ceiling, and physics threw them out.)
+				NetTestPhysics = CellActor->GetPhysicsAnimatedReference();
+				FPlacement Raised;
+				if (!NetTestPhysics.IsNull() && NetTestPhysics != NetTestAnimated && Scripts->GetReferencePlacement(NetTestPhysics, Raised))
+				{
+					const double Before = CellActor->GetPhysicsPartDrift(NetTestPhysics);
+					Raised.Position.X += 30.f;
+					Scripts->SetReferencePlacement(NetTestPhysics, Raised);
+					NetTestPhysicsAt = FPlatformTime::Seconds();
+					NetTestPhysicsControl = CellActor->GetPhysicsAnimatedReference(NetTestPhysics);
+					if (!NetTestPhysicsControl.IsNull()) CellActor->TestRestartPhysics(NetTestPhysicsControl);
+					UE_LOG(LogCommonwealth, Display, TEXT("Net test: physics model %s moved 30 along (its parts %.1f cm from rest before)"), *NetTestPhysics.ToString(), Before);
+				}
+				else
+				{
+					UE_LOG(LogCommonwealth, Display, TEXT("Net test: no animated model with physics parts here (%s)"), *NetTestPhysics.ToString());
+					NetTestPhysics = FFormKey();
+				}
 				// Another glides up 200 units over 20 s (TranslateTo).
 				const FFormKey Glider = CellActor->GetPlainObjectReference(1);
 				FPlacement Up;
@@ -3183,6 +3202,19 @@ void ACEGameMode::TickNetTest()
 				UE_LOG(LogCommonwealth, Display, TEXT("Net test: host killed and flung"));
 			}
 			NetTestKnockAt = FPlatformTime::Seconds() + 12.0;
+		}
+		// The moved physics model: its parts went with it here (within a swing of where its rest puts them).
+		if (!NetTestPhysics.IsNull() && CellActor && NetTestPhysicsSamples < 5)
+		{
+			static const double At[] = { 0.1, 0.5, 1.5, 3.0, 6.0 };
+			if (FPlatformTime::Seconds() > NetTestPhysicsAt + At[NetTestPhysicsSamples])
+			{
+				FVector Off;
+				const double Drift = CellActor->GetPhysicsPartDrift(NetTestPhysics, &Off);
+				UE_LOG(LogCommonwealth, Display, TEXT("Net test: %.1f s: moved physics model %s parts %.1f cm (%s) from their rest at its new place; unmoved restarted %s %.1f cm"), At[NetTestPhysicsSamples],
+					*NetTestPhysics.ToString(), Drift, *Off.ToCompactString(), *NetTestPhysicsControl.ToString(), CellActor->GetPhysicsPartDrift(NetTestPhysicsControl));
+				++NetTestPhysicsSamples;
+			}
 		}
 		// The friend made a ghoul: their combat (fists, hit locations) follows on the host.
 		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
