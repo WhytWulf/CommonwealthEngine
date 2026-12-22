@@ -83,9 +83,15 @@ bool ACEPlayerController::StartModBench(const FFormKey& Reference, const FFormKe
 	const TSharedPtr<const FCEGameData> Data = ModBenchData(*this);
 	const CEModCrafting::EBench Bench = Data ? CEModCrafting::BenchType(*Data, Base) : CEModCrafting::EBench::None;
 	if (Bench == CEModCrafting::EBench::None) return false;
+	// Using a bench is sitting in it, for scripts: OnSit now, OnGetUp when the menu closes (ECO packs its Universal
+	// Workbench up on OnGetUp). One still open is left first.
+	UCEScriptSubsystem* const SitScripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const ACECharacter* const Sitter = Cast<ACECharacter>(GetPawn());
+	if (SitScripts && Sitter && ModBenchSession != 0 && !ModBenchReference.IsNull()) SitScripts->NotifyFurniture(Sitter->GetScriptReference(), ModBenchReference, false);
 	static int32 Sessions = 0;
 	ModBenchSession = ++Sessions;
 	ModBenchReference = Reference;
+	if (SitScripts && Sitter && !Reference.IsNull()) SitScripts->NotifyFurniture(Sitter->GetScriptReference(), Reference, true);
 	ModBenchWhere = Where;
 	ModBenchType = uint8(Bench);
 	ModBenchBase = Base;
@@ -261,7 +267,11 @@ void ACEPlayerController::ServerEndModBench_Implementation(int32 Session)
 {
 	if (Session != ModBenchSession || Session == 0) return;
 	ModBenchSession = 0;
-	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->OnMenuOpenClose(ExamineMenuName, false);
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
+	{
+		Scripts->OnMenuOpenClose(ExamineMenuName, false);
+		if (const ACECharacter* Me = Cast<ACECharacter>(GetPawn()); Me && !ModBenchReference.IsNull()) Scripts->NotifyFurniture(Me->GetScriptReference(), ModBenchReference, false);
+	}
 }
 
 void ACEPlayerController::modbench(int32 bArmor)

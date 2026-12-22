@@ -706,7 +706,11 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		if (Left > 0)
 		{
 			Change(Me, Item, -Left);
-			for (int32 i = 0; i < FMath::Min(Left, 16); ++i) Last = CreateReference(Item, Me); // (a stack drops as a few)
+			// (A stack drops as a few.) Each new reference left its holder: its base's script hears it, as one held as a
+			// reference would (ECO's Universal Workbench item turns into the bench on OnContainerChanged(None, player)).
+			TArray<FFormKey> Made;
+			for (int32 i = 0; i < FMath::Min(Left, 16); ++i) Made.Add(Last = CreateReference(Item, Me));
+			for (const FFormKey& M : Made) if (!M.IsNull()) SendRefEvent(M, TEXT("OnContainerChanged"), { SV(), FormValue(Me, TEXT("ObjectReference")) });
 			SendInventoryEvent(Me, TEXT("OnItemRemoved"), Item, { FormValue(Item, TEXT("Form")), SV::MakeInt(Left), FormValue(Last, TEXT("ObjectReference")), SV() });
 		}
 		C.Result = FormValue(Last, TEXT("ObjectReference"));
@@ -723,6 +727,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		Change(Me, First, -1);
 		const FFormKey Made = CreateReference(First, Me);
 		if (Bool(C, 0, false)) SetEnabled(Made, false);
+		if (!Made.IsNull()) SendRefEvent(Made, TEXT("OnContainerChanged"), { SV(), FormValue(Me, TEXT("ObjectReference")) });
 		SendInventoryEvent(Me, TEXT("OnItemRemoved"), First, { FormValue(First, TEXT("Form")), SV::MakeInt(1), FormValue(Made, TEXT("ObjectReference")), SV() });
 		C.Result = FormValue(Made, TEXT("ObjectReference"));
 	});

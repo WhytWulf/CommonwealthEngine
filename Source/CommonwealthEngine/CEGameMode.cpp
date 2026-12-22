@@ -1228,6 +1228,10 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				return true;
 			}
 			ACECharacter* Body = Find(Actor);
+			// A player sent to a workbench (ECO's Universal Workbench activates its chosen mode's bench for them): its menu.
+			ACEPlayerController* Crafter = Body ? Cast<ACEPlayerController>(Body->GetController()) : nullptr;
+			const UCEScriptSubsystem* Scripts = Mode ? Mode->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+			if (Crafter && Scripts && !bSnap && Crafter->StartModBench(Furniture, Scripts->ReferenceBase(Furniture), Body->GetActorLocation())) return true;
 			return Body && Body->UseFurnitureReference(Furniture, bSnap);
 		};
 		Scripts->GetUpFrom = [Find](const FFormKey& Actor, const FFormKey& Furniture)
