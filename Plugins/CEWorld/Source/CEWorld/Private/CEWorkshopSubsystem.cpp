@@ -1479,8 +1479,17 @@ void UCEWorkshopSubsystem::PoseDoor(const FFormKey& Reference, const FDoor& Door
 		// (A sequence of another of its models: this one rests.)
 		const bool bOwn = Door.Pose && Model->Sequences.Num() && Door.Pose >= Model->Sequences.GetData() && Door.Pose < Model->Sequences.GetData() + Model->Sequences.Num();
 		const FNifTransform T = Model->PartToMesh(Parts[i].Moving, bOwn ? Door.Pose : nullptr, Door.Time);
-		Batch->UpdateInstanceTransformById(FPrimitiveInstanceId{ (*Mine)[i].Value },
-			CEWorld::ToUnrealTransform(T.Rotation, T.Translation, T.Scale) * Parts[i].MeshLocal * At, /*bWorldSpace*/ true, /*bTeleport*/ true);
+		// Shown or hidden as the sequence keys it (NiVisController), it or a node above it: a worklight's beam only
+		// while it's on. Unkeyed: as the file starts it.
+		bool bHidden = false;
+		for (int32 Up = Parts[i].Moving, Guard = 0; !bHidden && Model->Parts.IsValidIndex(Up) && Guard < 64; Up = Model->Parts[Up].Parent, ++Guard)
+		{
+			const FNifTrack* Track = bOwn ? Door.Pose->Tracks.FindByPredicate([Up](const FNifTrack& K) { return K.Part == Up && !K.Visible.IsEmpty(); }) : nullptr;
+			bHidden = Track ? !Track->SampleVisible(Door.Time) : Model->Parts[Up].bStartsHidden;
+		}
+		FTransform Placed = CEWorld::ToUnrealTransform(T.Rotation, T.Translation, T.Scale) * Parts[i].MeshLocal * At;
+		if (bHidden) Placed.SetScale3D(FVector(1e-4));
+		Batch->UpdateInstanceTransformById(FPrimitiveInstanceId{ (*Mine)[i].Value }, Placed, /*bWorldSpace*/ true, /*bTeleport*/ true);
 	}
 }
 
