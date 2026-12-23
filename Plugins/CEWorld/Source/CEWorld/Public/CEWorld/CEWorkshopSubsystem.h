@@ -241,6 +241,8 @@ private:
 		double NextWrite = 0.0;
 		bool bOnBelt = false;
 		TSet<FFormKey> Inside;
+		/** Where it was last told scripts it is: a different place there means a script moved it (a sorter's MoveToNode). */
+		FPlacement Written;
 	};
 	TMap<FFormKey, FMovingItem> InMotion;
 	bool StartMoving(const FFormKey& Reference);
@@ -252,6 +254,10 @@ private:
 	/** Trigger boxes of a base's models (a machine's intake), in its own space; things drawn with any. */
 	const TArray<FBox>& TriggersOf(const FFormKey& Base);
 	TMap<FFormKey, TArray<FBox>> TriggerCache;
+	/** A belt's surfaces (its solid bodies under the belt node) in the item's own space; empty if its model has none. */
+	struct FBeltSurface { FBox Box; FTransform Frame; };
+	const TArray<FBeltSurface>& BeltSurfacesOf(const FFormKey& Base, const FString& Node);
+	TMap<FFormKey, TArray<FBeltSurface>> BeltSurfaceCache;
 	TSet<FFormKey> TriggerItems;
 	double NextBeltScan = 0.0;
 	/** Characters in built machines' trigger boxes (machine -> who, and whether they were down - dead, unconscious -

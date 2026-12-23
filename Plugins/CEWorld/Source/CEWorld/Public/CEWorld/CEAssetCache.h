@@ -355,6 +355,14 @@ public:
 	bool FindNode(const FString& MeshPath, const FString& Node, FNifTransform& Out) const;
 	/** A mesh's trigger bodies (Havok layer 12: a machine's intake) as boxes in mesh space (game units); null if none. */
 	const TArray<FBox3f>* FindTriggerBoxes(const FString& MeshPath) const { return TriggerBoxes.Find(MeshPath); }
+	/** A solid body as a box in mesh space (game units), and its own node's frame there (a belt surface runs in it). */
+	struct FNodeBody { FBox3f Box; FNifTransform Frame; };
+	/** The solid (non-trigger) bodies at or below a named node; null if none. */
+	const TArray<FNodeBody>* FindBodiesUnder(const FString& MeshPath, const FString& Node) const
+	{
+		const TMap<FString, TArray<FNodeBody>>* Under = NodeBodies.Find(MeshPath);
+		return Under ? Under->Find(Node.ToLower()) : nullptr;
+	}
 	/** A mesh's single unjointed dynamic body on a clutter-like layer (clutter, weapon, props, debris, shell casing), if it has one. */
 	static const FHavokBody* FreeBodyOf(const FNifMesh& Mesh);
 	/**
@@ -556,6 +564,7 @@ private:
 	TMap<FString, TArray<FNifMesh::FAddOnNode>> AddOnNodes;
 	TMap<FString, TMap<FString, FNifTransform>> NamedNodes;
 	TMap<FString, TArray<FBox3f>> TriggerBoxes;
+	TMap<FString, TMap<FString, TArray<FNodeBody>>> NodeBodies;
 	/** Meshes with water surface shapes: those shapes' bounds (mesh space). Weak keys: meshes come and go with cells. */
 	TMap<TWeakObjectPtr<const UStaticMesh>, FBox> WaterBounds;
 	TMap<TWeakObjectPtr<const UStaticMesh>, TArray<FCEMirrorPlane>> MirrorPlanes;

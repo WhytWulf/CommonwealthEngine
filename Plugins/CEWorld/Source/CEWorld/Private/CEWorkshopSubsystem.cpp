@@ -1665,6 +1665,30 @@ float UCEWorkshopSubsystem::MassOf(const FFormKey& Base)
 	return 1.f;
 }
 
+const TArray<UCEWorkshopSubsystem::FBeltSurface>& UCEWorkshopSubsystem::BeltSurfacesOf(const FFormKey& Base, const FString& Node)
+{
+	if (const TArray<FBeltSurface>* Found = BeltSurfaceCache.Find(Base)) return *Found;
+	TArray<FBeltSurface> Surfaces;
+	UCEAssetCache* Cache = CacheOf(GetWorld());
+	for (const FPart& P : Cache && !Node.IsEmpty() ? PartsOf(Base) : TArray<FPart>())
+	{
+		const TArray<UCEAssetCache::FNodeBody>* Bodies = P.Path.IsEmpty() ? nullptr : Cache->FindBodiesUnder(P.Path, Node);
+		if (!Bodies) continue;
+		const FTransform& ModelAt = P.Moving == INDEX_NONE ? P.Local : P.MeshLocal;
+		for (const UCEAssetCache::FNodeBody& T : *Bodies)
+		{
+			FBox Box(ForceInit);
+			Box += CEWorld::ToUnrealPosition(T.Box.Min);
+			Box += CEWorld::ToUnrealPosition(T.Box.Max);
+			Surfaces.Add({ Box.TransformBy(ModelAt), CEWorld::ToUnrealTransform(T.Frame.Rotation, T.Frame.Translation, T.Frame.Scale) * ModelAt });
+		}
+		break;
+	}
+	UE_LOG(LogCEWorld, Verbose, TEXT("Workshop: %s's belt on %s has %d surfaces"), *Base.ToString(), *Node, Surfaces.Num());
+	for (const FBeltSurface& S : Surfaces) UE_LOG(LogCEWorld, Verbose, TEXT("Workshop:   surface %s, runs %s"), *S.Box.ToString(), *S.Frame.GetRotation().Rotator().ToCompactString());
+	return BeltSurfaceCache.Add(Base, MoveTemp(Surfaces));
+}
+
 const TArray<FBox>& UCEWorkshopSubsystem::TriggersOf(const FFormKey& Base)
 {
 	if (const TArray<FBox>* Found = TriggerCache.Find(Base)) return *Found;
@@ -1757,6 +1781,7 @@ bool UCEWorkshopSubsystem::StartMoving(const FFormKey& Reference)
 		Shown->RegisterComponent();
 	}
 	M.Body = Box;
+	M.Written = Item->Placement;
 	Undraw(Reference);
 	InMotion.Add(Reference, MoveTemp(M));
 	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %s (%s) simulates (%.1f kg)"), *Reference.ToString(), *Item->Base.ToString(), InMotion[Reference].Mass);
@@ -1905,7 +1930,18 @@ void UCEWorkshopSubsystem::TickMachines(float DeltaSeconds)
 	}
 	if (InMotion.IsEmpty() && Belts.IsEmpty()) return;
 	// Running belts: where their tops are (in the belt's own space) and how fast they go (world).
-	struct FRunning { FTransform At; FBox Zone; FVector Velocity; };
+	// (Each surface runs its own way: Havok's belt speed is in each surface body's own frame - a sorter's straight lane
+	// and side lane share one belt node.)
+	struct FRunning
+	{
+		FTransform At; TArray<TPair<FBox, FVector>, TInlineAllocator<4>> Zones;
+		const FVector* Carries(const FVector& World) const
+		{
+			const FVector Local = At.InverseTransformPosition(World);
+			for (const TPair<FBox, FVector>& Z : Zones) if (Z.Key.IsInside(Local)) return &Z.Value;
+			return nullptr;
+		}
+	};
 	TArray<FRunning> Running;
 	for (const TPair<FFormKey, UCEScriptSubsystem::FConveyorBelt>& B : Belts)
 	{
@@ -1918,10 +1954,17 @@ void UCEWorkshopSubsystem::TickMachines(float DeltaSeconds)
 		if (!Bounds.IsValid) continue;
 		FRunning& R = Running.AddDefaulted_GetRef();
 		R.At = ItemTransform(*Belt);
+		// What lies on the belt's surfaces (a sorter's side ramp isn't belt), else on the model's whole top at belt height.
+		const FVector Speed = FVector(CEWorld::ToUnrealDirection(B.Value.Velocity)) * 100.0 * (B.Value.bReverse ? -1.0 : 1.0);
+		for (const FBeltSurface& S : BeltSurfacesOf(Belt->Base, B.Value.Node))
+		{
+			R.Zones.Emplace(FBox(FVector(S.Box.Min.X, S.Box.Min.Y, S.Box.Min.Z - 15.0), FVector(S.Box.Max.X, S.Box.Max.Y, S.Box.Max.Z + 60.0)),
+				(S.Frame * R.At).TransformVectorNoScale(Speed));
+		}
 		const double Top = Node.GetLocation().Z;
-		R.Zone = FBox(FVector(Bounds.Min.X, Bounds.Min.Y, Top - 15.0), FVector(Bounds.Max.X, Bounds.Max.Y, Top + 60.0));
 		// (Havok's speed: metres a second; Contraptions' belts run at 1.)
-		R.Velocity = (Node * R.At).TransformVectorNoScale(FVector(CEWorld::ToUnrealDirection(B.Value.Velocity)) * 100.0) * (B.Value.bReverse ? -1.0 : 1.0);
+		if (R.Zones.IsEmpty()) R.Zones.Emplace(FBox(FVector(Bounds.Min.X, Bounds.Min.Y, Top - 15.0), FVector(Bounds.Max.X, Bounds.Max.Y, Top + 60.0)),
+			(Node * R.At).TransformVectorNoScale(Speed));
 	}
 	// Things lying still on a running belt start to move (a dropped part, what a hopper let fall).
 	if (Running.Num() && Now >= NextBeltScan)
@@ -1934,7 +1977,7 @@ void UCEWorkshopSubsystem::TickMachines(float DeltaSeconds)
 			const FVector P = ItemTransform(*Item).TransformPosition(LocalBoundsOf(Item->Base).GetCenter());
 			for (const FRunning& R : Running)
 			{
-				if (R.Zone.IsInside(R.At.InverseTransformPosition(P))) { StartMoving(Ref); break; }
+				if (R.Carries(P)) { StartMoving(Ref); break; }
 			}
 		}
 	}
@@ -1945,14 +1988,26 @@ void UCEWorkshopSubsystem::TickMachines(float DeltaSeconds)
 		UBoxComponent* Body = M.Body.Get();
 		FCEWorkshopItem* Item = Items.Find(Pair.Key);
 		if (!Body || !Item || Scripts->IsDisabled(Pair.Key)) { Gone.Add(Pair.Key); continue; }
+		// Moved by a script while it flies or rides (disabled, moved to a machine's exit node, enabled, pushed): the body
+		// goes there, keeping its speed (the push may come before the move reaches here).
+		if (FPlacement Scripted; Scripts->GetMovedPlacement(Pair.Key, Scripted)
+			&& (!Scripted.Position.Equals(M.Written.Position, 0.5f) || !Scripted.Rotation.Equals(M.Written.Rotation, 1e-3f)))
+		{
+			Item->Placement = Scripted;
+			M.Written = Scripted;
+			Body->SetWorldTransform(FTransform(M.Centre) * ItemTransform(*Item), false, nullptr, ETeleportType::TeleportPhysics);
+			M.StillFor = 0.0;
+			UE_LOG(LogCEWorld, Verbose, TEXT("Workshop: %s moved by a script while moving, to %s"), *Pair.Key.ToString(), *FVector(Scripted.Position).ToCompactString());
+		}
 		const FVector At = Body->GetComponentLocation();
 		// On a running belt: carried along it.
 		M.bOnBelt = false;
 		for (const FRunning& R : Running)
 		{
-			if (!R.Zone.IsInside(R.At.InverseTransformPosition(At))) continue;
+			const FVector* Along = R.Carries(At);
+			if (!Along) continue;
 			const FVector Current = Body->GetPhysicsLinearVelocity();
-			FVector Target = R.Velocity;
+			FVector Target = *Along;
 			if (FMath::Abs(Target.Z) < 1.0) Target.Z = Current.Z;
 			// (Set outright each frame, as the belt's surface would carry it: eased in, friction wins and it crawls.)
 			Body->SetPhysicsLinearVelocity(Target);
@@ -1980,6 +2035,7 @@ void UCEWorkshopSubsystem::TickMachines(float DeltaSeconds)
 		{
 			M.NextWrite = Now + 0.1;
 			Item->Placement = MovingPlacement(*Item, M);
+			M.Written = Item->Placement;
 			Scripts->SetMovedPlacement(Pair.Key, Item->Placement);
 			OnItemChanged.Broadcast(*Item, false);
 		}
@@ -1998,8 +2054,9 @@ void UCEWorkshopSubsystem::TickMachines(float DeltaSeconds)
 			const FVector P = Bone->GetUnrealWorldTransform().GetLocation();
 			for (const FRunning& R : Running)
 			{
-				if (!R.Zone.IsInside(R.At.InverseTransformPosition(P))) continue;
-				FVector Target = R.Velocity;
+				const FVector* Along = R.Carries(P);
+				if (!Along) continue;
+				FVector Target = *Along;
 				if (FMath::Abs(Target.Z) < 1.0) Target.Z = Bone->GetUnrealWorldVelocity().Z;
 				Bone->SetLinearVelocity(Target, false);
 				break;

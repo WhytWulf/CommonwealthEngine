@@ -1743,9 +1743,8 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		{
 			// Trigger bodies, as boxes round their shapes (in their part's rest frame when on a moving part).
 			TArray<FBox3f> Triggers;
-			for (const FHavokBody& B : M.Nif.Physics.Bodies)
+			auto BodyBox = [&M](const FHavokBody& B)
 			{
-				if (B.Layer != 12) continue;
 				const FNifTransform ToMesh = B.Part != INDEX_NONE ? M.Nif.PartToMesh(B.Part, nullptr, 0.f) : FNifTransform();
 				FBox3f Box(ForceInit);
 				for (const FHavokConvex& Convex : B.Convexes)
@@ -1753,6 +1752,12 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 					for (const FVector3f& V : Convex.Vertices) Box += ToMesh.Apply(V);
 					if (Convex.Vertices.Num()) Box = Box.ExpandBy(Convex.Radius * ToMesh.Scale);
 				}
+				return Box;
+			};
+			for (const FHavokBody& B : M.Nif.Physics.Bodies)
+			{
+				if (B.Layer != 12) continue;
+				const FBox3f Box = BodyBox(B);
 				if (Box.IsValid) Triggers.Add(Box);
 				UE_LOG(LogCEWorld, Verbose, TEXT("Asset cache: %s trigger on '%s' (body info at %s): %s"), *M.Path, *B.Node, *B.Position.ToString(), *Box.ToString());
 			}
@@ -1762,6 +1767,23 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 				TMap<FString, FNifTransform>& Named = NamedNodes.FindOrAdd(M.Path);
 				Named.Reset();
 				for (const FNifNode& N : M.Nif.Nodes) if (!N.Name.IsEmpty()) Named.FindOrAdd(N.Name.ToLower(), N.World);
+				// Solid bodies by the nodes they hang under (a conveyor's belt surfaces under its belt node).
+				TMap<FString, TArray<FNodeBody>>& Under = NodeBodies.FindOrAdd(M.Path);
+				Under.Reset();
+				for (const FHavokBody& B : M.Nif.Physics.Bodies)
+				{
+					if (B.Layer == 12 || B.Node.IsEmpty()) continue;
+					const FBox3f Box = BodyBox(B);
+					if (!Box.IsValid) continue;
+					int32 At = M.Nif.Nodes.IndexOfByPredicate([&B](const FNifNode& N) { return N.Name == B.Node; });
+					const FNodeBody Entry{ Box, At != INDEX_NONE ? M.Nif.Nodes[At].World : FNifTransform() };
+					for (int32 Guard = 0; At != INDEX_NONE && Guard < 64; ++Guard)
+					{
+						const FNifNode& N = M.Nif.Nodes[At];
+						if (!N.Name.IsEmpty()) Under.FindOrAdd(N.Name.ToLower()).Add(Entry);
+						At = N.Parent;
+					}
+				}
 			}
 			if (Triggers.Num()) TriggerBoxes.Add(M.Path, MoveTemp(Triggers));
 		}
