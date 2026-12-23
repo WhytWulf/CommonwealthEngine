@@ -5,6 +5,8 @@
 #include "CEScriptState.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEData/PerkRecords.h"
+#include "CEData/QuestRecords.h"
+#include "CEWorld/CEQuests.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/Conditions.h"
 #include "CEData/ItemRecords.h"
@@ -77,6 +79,7 @@ int32 UCEScriptSubsystem::CastSpell(const FFormKey& Spell, const FFormKey& Caste
 		E.ImageSpaceModifier = Effect.ImageSpaceModifier;
 		E.HitShader = Effect.HitShader;
 		if (Effect.Archetype == FMagicEffectInfo::Cloak) E.CloakSpell = Effect.AssociatedItem;
+		E.Perk = Effect.Perk;
 		E.Archetype = Effect.Archetype;
 		E.Flags = Effect.Flags;
 		E.Value = Effect.ActorValue;
@@ -286,6 +289,49 @@ void UCEScriptSubsystem::SyncPlayerPerkAbilities()
 	PlayerPerkAbilities = MoveTemp(Want);
 }
 
+void UCEScriptSubsystem::AddEffectPerks(const FFormKey& Actor, TSet<FFormKey>& Out) const
+{
+	for (const FActiveEffect& E : ActiveEffects) if (!E.Perk.IsNull() && E.Target == Actor) Out.Add(E.Perk);
+}
+
+void UCEScriptSubsystem::SyncAliasSpells()
+{
+	FCEQuests* Quests = GetQuests();
+	if (!Quests || !State) return;
+	TMap<FFormKey, TSet<FFormKey>> Want;
+	Quests->ForEachHeld([&](const FFormKey& Target, const TArray<TPair<FFormKey, int32>>& By)
+	{
+		for (const TPair<FFormKey, int32>& Held : By)
+		{
+			const FQuestRecord* Record = Quests->IsRunning(Held.Key) ? QuestRecord(Held.Key) : nullptr;
+			const FQuestRecord::FAlias* Alias = Record ? Record->Aliases.FindByPredicate([&](const FQuestRecord::FAlias& A) { return A.Id == Held.Value; }) : nullptr;
+			if (Alias && Alias->Spells.Num()) Want.FindOrAdd(Target).Append(Alias->Spells);
+		}
+	});
+	for (const TPair<FFormKey, TSet<FFormKey>>& Pair : Want)
+	{
+		const TSet<FFormKey>* Had = AliasSpellsGiven.Find(Pair.Key);
+		for (const FFormKey& Spell : Pair.Value)
+		{
+			if (Spell.IsNull() || (Had && Had->Contains(Spell))) continue;
+			if (CVarMagicLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Magic: an alias gives %s spell %s"), *Pair.Key.ToString(), *Spell.ToString());
+			CastSpell(Spell, Pair.Key, Pair.Key);
+		}
+	}
+	for (const TPair<FFormKey, TSet<FFormKey>>& Pair : AliasSpellsGiven)
+	{
+		const TSet<FFormKey>* Still = Want.Find(Pair.Key);
+		const TSet<FFormKey>* Given = State->Spells.Find(Pair.Key); // (also given by a script: stays)
+		for (const FFormKey& Spell : Pair.Value)
+		{
+			if ((Still && Still->Contains(Spell)) || (Given && Given->Contains(Spell))) continue;
+			if (CVarMagicLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Magic: %s's alias spell %s ends"), *Pair.Key.ToString(), *Spell.ToString());
+			DispelSpell(Pair.Key, Spell);
+		}
+	}
+	AliasSpellsGiven = MoveTemp(Want);
+}
+
 void UCEScriptSubsystem::RecheckHeldSpells()
 {
 	if (!CVarRecheckConditions.GetValueOnGameThread()) return;
@@ -349,6 +395,7 @@ void UCEScriptSubsystem::TickMagic(float DeltaTime)
 	{
 		HeldCheckIn = 1.f;
 		SyncPlayerPerkAbilities();
+		SyncAliasSpells();
 		RecheckHeldSpells();
 	}
 	HealthFlushIn -= DeltaTime;

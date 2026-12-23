@@ -515,6 +515,15 @@ void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& 
 	if (!EnsureVM()) return;
 	if (!bGameQuestsStarted) { HeldEvents.Add([this, Reference, ActivatedBy] { OnActivated(Reference, ActivatedBy); }); return; }
 	LastActivatedBy.Add(Reference, { ActivatedBy, Clock });
+	// Perk activate choices marked "run immediately" (flag 1): no prompt, run as well as the default activation (Beast
+	// Master's tamed creatures fill their recruit scene's alias this way before they're talked to).
+	if (ActivationDepth == 0)
+	{
+		for (const FPerkActivateChoice& Choice : GetPerkActivateChoices(ActivatedBy, Reference))
+		{
+			if ((Choice.Flags & 1) && !(Choice.Flags & 2)) RunPerkActivateChoice(ActivatedBy, Reference, Choice.Perk, Choice.EntryId);
+		}
+	}
 	// Its scripts, its aliases' scripts and remote listeners.
 	SendRefEvent(Reference, TEXT("OnActivate"), { FScriptValue::MakeObject(VM->InstanceAs(GetObject(ActivatedBy), TEXT("ObjectReference"))) });
 	// Garden of Eden's OnActivateGlobal(akActivatedRef, akActionRef), for scripts registered for anyone's or this one's.

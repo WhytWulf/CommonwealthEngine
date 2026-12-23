@@ -1354,6 +1354,8 @@ private:
 		/** Its hit shader (a glow on the one it's on, while it lasts), and a cloak's spell and when it next casts it. */
 		FFormKey HitShader, CloakSpell;
 		float CloakIn = 0.f;
+		/** The perk it gives the one it's on while it lasts (its effect's DATA perk). */
+		FFormKey Perk;
 		TSharedPtr<CEScript::FScriptGameObject> Object;
 	};
 	TArray<FActiveEffect> ActiveEffects;
@@ -1369,6 +1371,11 @@ private:
 	float HeldCheckIn = 0.f;
 	void RecheckHeldSpells();
 	void SyncPlayerPerkAbilities();
+	/** Quest aliases' spells (ALSP) on the references they hold, off again when the alias lets go or its quest stops. */
+	TMap<FFormKey, TSet<FFormKey>> AliasSpellsGiven;
+	void SyncAliasSpells();
+	/** Perks the magic effects on an actor give it (Beast Master's taming perk comes by an ability). */
+	void AddEffectPerks(const FFormKey& Actor, TSet<FFormKey>& Out) const;
 	TArray<FActiveImageSpaceModifier> ImageSpaceModifiers;
 	TMap<FFormKey, TSharedPtr<const struct FImageSpaceModifier>> ImageSpaceModifierRecords;
 	const struct FImageSpaceModifier* ImageSpaceModifierRecord(const FFormKey& Form);

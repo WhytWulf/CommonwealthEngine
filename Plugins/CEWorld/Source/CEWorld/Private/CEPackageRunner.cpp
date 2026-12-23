@@ -36,6 +36,20 @@ int32 FCEPackageRunner::GetStackedChoice() const
 	return INDEX_NONE;
 }
 
+TArray<int32> FCEPackageRunner::GetStackedChoices() const
+{
+	TArray<int32> Out;
+	if (!Package) return Out;
+	for (const FFrame& F : Stack)
+	{
+		const FString& Type = Package->Tree[F.Node].Type;
+		// (Not past a sequence: a fresh look always starts one again at its first step.)
+		if (Type == TEXT("Sequence")) break;
+		if (Type == TEXT("Stacked")) Out.Add(F.Chosen);
+	}
+	return Out;
+}
+
 bool FCEPackageRunner::HasStacked() const
 {
 	return Package && Package->Tree.ContainsByPredicate([](const FPackageBranch& B) { return B.Type == TEXT("Stacked"); });

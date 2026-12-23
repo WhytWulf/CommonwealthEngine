@@ -90,6 +90,8 @@ struct CEDATA_API FQuestRecord
 		TArray<FFormKey> Packages;
 		/** Factions (ALFC) its reference is in while it holds it (captives, a mod's peaceful aggressors). */
 		TArray<FFormKey> Factions;
+		/** Spells (ALSP) on its reference while it holds it: abilities a mod gives the player through its quest. */
+		TArray<FFormKey> Spells;
 		FRecordText DisplayName;
 		bool IsOptional() const { return (Flags & 0x2) != 0; }
 		/** Find matching reference: only in the loaded area (0x20), the closest (0x2000). */

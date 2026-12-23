@@ -432,6 +432,8 @@ bool FCEHud::UpdateRollover()
 		{
 			for (const UCEScriptSubsystem::FPerkActivateChoice& C : Choices)
 			{
+				// (Run immediately, as well as the default: no prompt of its own.)
+				if ((C.Flags & 1) && !(C.Flags & 2)) continue;
 				const FString Label = C.Label.IsEmpty() ? Library->Translate(TEXT("$Activate")) : Library->Translate(C.Label);
 				PC->RolloverPerkTarget = Looked;
 				if ((C.Flags & 2) && PC->RolloverDefaultPerk.IsNull())

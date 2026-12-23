@@ -381,10 +381,11 @@ void ACECharacter::TickPackages(double Now)
 		StackedCheckAt = Now + 1.0;
 		FCEPackageRunner Probe;
 		Probe.Start(AiPackages[ActivePackage], [this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
-		if (Probe.GetStackedChoice() != PackageRunner.GetStackedChoice())
+		// (Each stacked branch on the way down: one inside another switches while the outer one stays.)
+		if (Probe.GetStackedChoices() != PackageRunner.GetStackedChoices())
 		{
-			if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: %s: its stacked branch moves from %d to %d"), *ActorReference.ToKey().ToString(),
-				*AiPackages[ActivePackage].EditorId, PackageRunner.GetStackedChoice(), Probe.GetStackedChoice());
+			if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: %s: its stacked branch moves from %d to %d (procedure %d to %d)"), *ActorReference.ToKey().ToString(),
+				*AiPackages[ActivePackage].EditorId, PackageRunner.GetStackedChoice(), Probe.GetStackedChoice(), PackageRunner.GetCurrent(), Probe.GetCurrent());
 			PackageRunner.Start(AiPackages[ActivePackage], [this](TConstArrayView<FCondition> C) { return ConditionsHold(C); });
 			SetUpProcedure = -2;
 		}
@@ -521,6 +522,7 @@ void ACECharacter::SetUpActivity()
 			Activity = EActivity::Wait;
 			break;
 		}
+		if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: %s step %d: %s"), *ActorReference.ToKey().ToString(), *P.EditorId, SetUpProcedure, *B->Procedure);
 		// The procedure's inputs: where (a location), what (a target), and flags by name.
 		const FPackageLocation* Location = nullptr;
 		const FPackageTarget* Target = nullptr;
@@ -734,6 +736,7 @@ void ACECharacter::SetUpActivity()
 			}
 			Activity = EActivity::Follow;
 			FollowNear = 250.0;
+			if (AILog()) UE_LOG(LogCEWorld, Log, TEXT("AI %s: follows %s (target type %d)"), *ActorReference.ToKey().ToString(), *FollowTarget->GetName(), Target ? Target->Type : -1);
 		}
 		else if (Name == TEXT("Find"))
 		{

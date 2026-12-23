@@ -27,6 +27,9 @@ public:
 	/** The child the outermost stacked branch now runs (tree index), INDEX_NONE if none is running. Stacked branches
 	 *  are looked at again as things change (the player comes near): GetStackedChoice of a fresh start tells. */
 	int32 GetStackedChoice() const;
+	/** What each stacked branch on the way down runs, outermost first (FollowPlayer's stacked branch inside a stacked
+	 *  branch: sandboxing while the player loiters, following once they move on). */
+	TArray<int32> GetStackedChoices() const;
 	bool HasStacked() const;
 	const FPackageInfo* GetPackage() const { return Package; }
 	bool IsComplete() const { return Package && Current == INDEX_NONE; }

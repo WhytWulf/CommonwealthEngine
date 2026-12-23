@@ -33,7 +33,7 @@ const FPerkRecord* UCEScriptSubsystem::GetPerkRecord(const FFormKey& Perk) const
 TSet<FFormKey> UCEScriptSubsystem::GetPerks(const FFormKey& Actor) const
 {
 	TSet<FFormKey> Out;
-	if (IsPlayerReference(Actor) && GetPlayerPerks && GetPlayerPerks(Actor, Out)) { Out.Append(PluginPlayerPerks); return Out; }
+	if (IsPlayerReference(Actor) && GetPlayerPerks && GetPlayerPerks(Actor, Out)) { Out.Append(PluginPlayerPerks); AddEffectPerks(Actor, Out); return Out; }
 	if (!State || Actor.IsNull()) return Out;
 	if (!State->PerksSeeded.Contains(Actor))
 	{
@@ -53,6 +53,7 @@ TSet<FFormKey> UCEScriptSubsystem::GetPerks(const FFormKey& Actor) const
 		}
 	}
 	if (const TSet<FFormKey>* Set = State->Perks.Find(Actor)) Out = *Set;
+	AddEffectPerks(Actor, Out);
 	return Out;
 }
 

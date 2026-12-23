@@ -332,6 +332,18 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	if (BodyRace != Race && !ReadAs(Data, Race, OwnRaceInfo, &CEData::DecodeRace)) OwnRaceInfo = RaceInfo;
 	const FRaceInfo& WearerRace = BodyRace != Race ? OwnRaceInfo : RaceInfo;
 	auto Fits = [&](const FArmorAddonInfo& Addon) { return Addon.FitsRace(Race) || (BodyRace != Race && Addon.FitsRace(BodyRace)); };
+	// Made for a race on the same skeleton: used only when nothing of a piece fits the race itself (Beast Master's
+	// workshop dogs are Wasteland Workshop raider dogs in the raider dog's skin and gear, whose addons name only the
+	// vanilla race; drawn as nothing at all otherwise).
+	TMap<FFormKey, bool> SkeletonMatches;
+	auto SameSkeleton = [&](const FArmorAddonInfo& Addon)
+	{
+		if (const bool* Known = SkeletonMatches.Find(Addon.Race)) return *Known;
+		FRaceInfo AddonRace;
+		const bool bSame = ReadAs(Data, Addon.Race, AddonRace, &CEData::DecodeRace) && !AddonRace.MaleSkeleton.IsEmpty()
+			&& AddonRace.MaleSkeleton.Equals(RaceInfo.MaleSkeleton, ESearchCase::IgnoreCase);
+		return SkeletonMatches.Add(Addon.Race, bSame);
+	};
 	Out.Skeleton = Appearance.bFemale && !RaceInfo.FemaleSkeleton.IsEmpty() ? RaceInfo.FemaleSkeleton : RaceInfo.MaleSkeleton;
 	Out.AnimationSkeleton = Out.Skeleton;
 	Out.bFlies = RaceInfo.bFlies;
@@ -420,10 +432,16 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 			UE_LOG(LogCEWorld, Verbose, TEXT("Wear %s: not armour, or its slots 0x%x already covered"), *Item.ToString(), Armor.Slots);
 			return;
 		}
+		bool bAnyFits = false;
 		for (const FFormKey& AddonKey : Armor.AddonsFor(0))
 		{
 			FArmorAddonInfo Addon;
-			if (!ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) || !Fits(Addon))
+			bAnyFits |= ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) && Fits(Addon);
+		}
+		for (const FFormKey& AddonKey : Armor.AddonsFor(0))
+		{
+			FArmorAddonInfo Addon;
+			if (!ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) || !(bAnyFits ? Fits(Addon) : SameSkeleton(Addon)))
 			{
 				UE_LOG(LogCEWorld, Verbose, TEXT("Wear %s: addon %s doesn't fit race %s"), *Item.ToString(), *AddonKey.ToString(), *Race.ToString());
 				continue;
@@ -468,14 +486,31 @@ bool CEWorld::ResolveLook(const FCEGameData& Data, const FCEAppearance& Appearan
 	const FFormKey OverrideSkin = SkinOverride ? CEData::ParseLooksForm(SkinOverride->Skin) : FFormKey();
 	if ((!OverrideSkin.IsNull() && ReadAs(Data, OverrideSkin, Skin, &CEData::DecodeArmor)) || ReadAs(Data, WearerRace.Skin, Skin, &CEData::DecodeArmor))
 	{
+		const int32 BodiesBefore = Out.Body.Num();
+		TArray<FArmorAddonInfo> SkinOnSkeleton;
 		for (const FFormKey& AddonKey : Skin.Addons)
 		{
 			FArmorAddonInfo Addon;
-			if (ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) && Addon.FitsRace(Race) && !(Addon.Slots & Covered))
+			if (!ReadAs(Data, AddonKey, Addon, &CEData::DecodeArmorAddon) || (Addon.Slots & Covered)) continue;
+			if (Addon.FitsRace(Race))
 			{
 				const FString& Model = Addon.Models.For(Appearance.bFemale);
 				if (!Model.IsEmpty() && !Out.Body.Contains(Model)) AddBody(Model, Addon);
 			}
+			else
+			{
+				if (SameSkeleton(Addon)) SkinOnSkeleton.Add(MoveTemp(Addon));
+			}
+		}
+		// Only when none of the skin fits the race at all: a creature drawn as nothing but what it wears.
+		if (Out.Body.Num() == BodiesBefore)
+		{
+			for (const FArmorAddonInfo& Addon : SkinOnSkeleton)
+			{
+				const FString& Model = Addon.Models.For(Appearance.bFemale);
+				if (!Model.IsEmpty() && !Out.Body.Contains(Model)) AddBody(Model, Addon);
+			}
+			if (SkinOnSkeleton.Num()) UE_LOG(LogCEWorld, Log, TEXT("Appearance: no skin addon fits race %s; %d made for races on its skeleton used"), *Race.ToString(), SkinOnSkeleton.Num());
 		}
 	}
 	// Parts (robots): each mod's model and those of the mods it brings (a collection: its first).
