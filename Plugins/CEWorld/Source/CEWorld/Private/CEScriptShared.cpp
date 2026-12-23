@@ -676,6 +676,20 @@ void UCEScriptSubsystem::NotifyCreatedActorLoaded(const FFormKey& Reference, boo
 	SendRefEvent(Reference, bLoaded ? TEXT("OnLoad") : TEXT("OnUnload"));
 }
 
+void UCEScriptSubsystem::NotifyPower(const FFormKey& Reference, bool bPowered)
+{
+	if (!State || !EnsureVM()) return;
+	// (The generator isn't told: none of the game's power scripts read it.)
+	if (bPowered) SendRefEvent(Reference, TEXT("OnPowerOn"), { FScriptValue() });
+	else SendRefEvent(Reference, TEXT("OnPowerOff"));
+}
+
+void UCEScriptSubsystem::NotifyObjectLoaded(const FFormKey& Reference, bool bLoaded)
+{
+	if (!State || !EnsureVM() || (bLoaded && IsDisabled(Reference))) return;
+	SendRefEvent(Reference, bLoaded ? TEXT("OnLoad") : TEXT("OnUnload"));
+}
+
 void UCEScriptSubsystem::SetReferencePlacement(const FFormKey& Reference, const FPlacement& To)
 {
 	if (State) State->Moved.Add(Reference, To);

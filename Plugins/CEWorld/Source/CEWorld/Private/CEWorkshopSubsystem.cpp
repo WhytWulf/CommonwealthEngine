@@ -13,6 +13,9 @@
 #include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "Components/BoxComponent.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "Components/PointLightComponent.h"
@@ -47,6 +50,11 @@ void UCEWorkshopSubsystem::OnWorldBeginPlay(UWorld& World)
 	if (UCEScriptSubsystem* Scripts = World.GetSubsystem<UCEScriptSubsystem>())
 	{
 		RestoredHandle = Scripts->OnWorkshopRestored.AddUObject(this, &UCEWorkshopSubsystem::SyncFromScripts);
+		TWeakObjectPtr<UCEWorkshopSubsystem> Weak(this);
+		Scripts->ApplyObjectImpulse = [Weak](const FFormKey& Reference, const FVector3f& Direction, float Magnitude)
+		{
+			return Weak.IsValid() && Weak->PushItem(Reference, Direction, Magnitude);
+		};
 	}
 }
 
@@ -85,6 +93,7 @@ void UCEWorkshopSubsystem::Tick(float DeltaSeconds)
 		for (const FFormKey& W : Wires) if (const FCEWorkshopItem* Item = Items.Find(W)) DrawWire(*Item);
 	}
 	if (bPowerDirty) UpdatePower();
+	TickMachines(DeltaSeconds);
 }
 
 const CEWorkshop::FCatalog* UCEWorkshopSubsystem::GetCatalog()
@@ -441,6 +450,9 @@ void UCEWorkshopSubsystem::Draw(const FCEWorkshopItem& Item)
 	for (const FFormKey& W : WiresOn(Item.Reference)) DirtyWires.Add(W);
 	// Actors (turrets) are characters, which the game mode places like any other actor.
 	if (IsActorBase(Item.Base)) return;
+	// Simulating: its body is how it's drawn (physics, not the placement, moves it).
+	if (InMotion.Contains(Item.Reference)) return;
+	if (TriggersOf(Item.Base).Num()) TriggerItems.Add(Item.Reference);
 	UWorld* World = GetWorld();
 	if (!World) return;
 	if (!EnsureHolder()) return;
@@ -662,6 +674,8 @@ void UCEWorkshopSubsystem::SetItem(const FCEWorkshopItem& Item)
 
 void UCEWorkshopSubsystem::RemoveItem(const FFormKey& Reference)
 {
+	StopMoving(Reference, false);
+	TriggerItems.Remove(Reference);
 	Items.Remove(Reference);
 	Doors.Remove(Reference);
 	Undraw(Reference);
@@ -774,6 +788,18 @@ void UCEWorkshopSubsystem::HostRemove(const FFormKey& Reference)
 	OnScrappedChanged.Broadcast(Reference, true);
 }
 
+void UCEWorkshopSubsystem::HostTake(const FFormKey& Reference)
+{
+	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->TakeItemReference(Reference);
+	if (const FCEWorkshopItem* Item = Items.Find(Reference))
+	{
+		const FCEWorkshopItem Copy = *Item;
+		RemoveItem(Reference);
+		ScriptPlaced.Remove(Reference);
+		OnItemChanged.Broadcast(Copy, true);
+	}
+}
+
 void UCEWorkshopSubsystem::HostSyncScriptPlaced(TConstArrayView<FCEWorkshopItem> Wanted)
 {
 	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
@@ -837,6 +863,9 @@ void UCEWorkshopSubsystem::SyncFromScripts()
 	TArray<FFormKey> Built;
 	Items.GenerateKeyArray(Built);
 	for (const FFormKey& Ref : Built) RemoveItem(Ref);
+	// A loaded game: what's near loads again (OnLoad), and its power is as it was saved (no power events).
+	Loaded3D.Reset();
+	bQuietPower = true;
 	ScriptPlaced.Reset();
 	for (const FFormKey& Ref : Scrapped.Array()) SetScrapped(Ref, false);
 	for (const UCEScriptSubsystem::FWorkshopPlaced& P : Scripts->GetWorkshopPlaced()) SetItem({ P.Reference, P.Base, P.Workbench, P.Placement, P.WireFrom, P.WireTo });
@@ -1114,6 +1143,14 @@ void UCEWorkshopSubsystem::UpdatePower()
 	}
 	for (const FFormKey& R : Lost) OnPowerChanged.Broadcast(R, false);
 	for (const FFormKey& R : Gained) OnPowerChanged.Broadcast(R, true);
+	// Their scripts hear it (a belt starts running, a machine its timer) - not on the first count after a game is
+	// loaded, which only finds what was already so.
+	if (UCEScriptSubsystem* Scripts = GetWorld() && GetWorld()->GetNetMode() != NM_Client ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr; Scripts && !bQuietPower)
+	{
+		for (const FFormKey& R : Lost) if (Items.Contains(R)) Scripts->NotifyPower(R, false);
+		for (const FFormKey& R : Gained) Scripts->NotifyPower(R, true);
+	}
+	bQuietPower = false;
 	if (Lost.Num() || Gained.Num()) UE_LOG(LogCEWorld, Log, TEXT("Workshop power: %d powered (%d on, %d off)"), Powered.Num(), Gained.Num(), Lost.Num());
 }
 
@@ -1598,4 +1635,297 @@ FFormKey UCEWorkshopSubsystem::ItemAlong(const FVector& Start, const FVector& Di
 		Best = Item.Reference;
 	}
 	return Best;
+}
+
+// ---------------------------------------------------------------- machines: nodes, things in motion, belts, intakes
+
+bool UCEWorkshopSubsystem::NodeOf(const FFormKey& Base, const FString& Node, FTransform& OutLocal)
+{
+	UCEAssetCache* Cache = CacheOf(GetWorld());
+	if (!Cache || Node.IsEmpty()) return false;
+	for (const FPart& P : PartsOf(Base))
+	{
+		FNifTransform N;
+		if (P.Path.IsEmpty() || !Cache->FindNode(P.Path, Node, N)) continue;
+		// (A moving part's entry says where its model sits; a still one's is the model's own place.)
+		const FTransform& ModelAt = P.Moving == INDEX_NONE ? P.Local : P.MeshLocal;
+		OutLocal = CEWorld::ToUnrealTransform(N.Rotation, N.Translation, N.Scale) * ModelAt;
+		return true;
+	}
+	return false;
+}
+
+float UCEWorkshopSubsystem::MassOf(const FFormKey& Base)
+{
+	UCEAssetCache* Cache = CacheOf(GetWorld());
+	for (const FPart& P : Cache ? PartsOf(Base) : TArray<FPart>())
+	{
+		if (const FHavokBody* Body = P.Path.IsEmpty() ? nullptr : Cache->FindFreeBody(P.Path); Body && Body->Mass > 0.f) return Body->Mass;
+	}
+	return 1.f;
+}
+
+const TArray<FBox>& UCEWorkshopSubsystem::TriggersOf(const FFormKey& Base)
+{
+	if (const TArray<FBox>* Found = TriggerCache.Find(Base)) return *Found;
+	TArray<FBox> Boxes;
+	if (UCEAssetCache* Cache = CacheOf(GetWorld()))
+	{
+		TSet<FString> Seen;
+		for (const FPart& P : PartsOf(Base))
+		{
+			if (P.Path.IsEmpty() || Seen.Contains(P.Path)) continue;
+			Seen.Add(P.Path);
+			const TArray<FBox3f>* Triggers = Cache->FindTriggerBoxes(P.Path);
+			if (!Triggers) continue;
+			const FTransform& ModelAt = P.Moving == INDEX_NONE ? P.Local : P.MeshLocal;
+			for (const FBox3f& T : *Triggers)
+			{
+				FBox Box(ForceInit);
+				Box += CEWorld::ToUnrealPosition(T.Min);
+				Box += CEWorld::ToUnrealPosition(T.Max);
+				Boxes.Add(Box.TransformBy(ModelAt));
+			}
+		}
+	}
+	return TriggerCache.Add(Base, MoveTemp(Boxes));
+}
+
+FPlacement UCEWorkshopSubsystem::MovingPlacement(const FCEWorkshopItem& Item, const FMovingItem& M) const
+{
+	FPlacement P = Item.Placement;
+	const UBoxComponent* Body = M.Body.Get();
+	if (!Body) return P;
+	const FTransform At = FTransform(-M.Centre) * Body->GetComponentTransform();
+	P.Position = CEWorld::ToGamePosition(At.GetLocation());
+	P.Rotation = CEWorld::ToGameRotation(At.GetRotation());
+	return P;
+}
+
+bool UCEWorkshopSubsystem::StartMoving(const FFormKey& Reference)
+{
+	if (InMotion.Contains(Reference)) return true;
+	UWorld* World = GetWorld();
+	if (!World || World->GetNetMode() == NM_Client) return false;
+	UCEScriptSubsystem* Scripts = World->GetSubsystem<UCEScriptSubsystem>();
+	FCEWorkshopItem* Item = Items.Find(Reference);
+	if (!Item && Scripts)
+	{
+		// Made by a script just now (a machine's output), before the world's next look at what scripts placed.
+		for (const UCEScriptSubsystem::FCreatedObject& O : Scripts->GetCreatedObjects())
+		{
+			if (O.Reference != Reference) continue;
+			FCEWorkshopItem New{ O.Reference, O.Base, FFormKey(), O.Placement };
+			New.Space = O.Space;
+			Items.Add(Reference, New);
+			ScriptPlaced.Add(Reference);
+			Item = Items.Find(Reference);
+			break;
+		}
+	}
+	// (Only what scripts placed: built things stay where they were built.)
+	if (!Item || !ScriptPlaced.Contains(Reference) || IsActorBase(Item->Base) || Item->IsWire()) return false;
+	// Where scripts have it now (moved to a firing node a moment ago).
+	if (FPlacement Now; Scripts && Scripts->GetMovedPlacement(Reference, Now)) Item->Placement = Now;
+	const FBox Bounds = LocalBoundsOf(Item->Base);
+	if (!Bounds.IsValid || !EnsureHolder()) return false;
+	FMovingItem M;
+	M.Centre = Bounds.GetCenter();
+	M.Mass = MassOf(Item->Base);
+	UBoxComponent* Box = NewObject<UBoxComponent>(Holder);
+	Box->SetMobility(EComponentMobility::Movable);
+	Box->SetBoxExtent(Bounds.GetExtent().ComponentMax(FVector(2.0)), false);
+	Box->SetCollisionProfileName(UCollisionProfile::PhysicsActor_ProfileName);
+	Box->SetWorldTransform(FTransform(M.Centre) * ItemTransform(*Item));
+	Box->SetHiddenInGame(true);
+	// (Small and fast: without continuous collision a can fired out of a machine falls through the ground.)
+	Box->BodyInstance.bUseCCD = true;
+	Box->RegisterComponent();
+	Box->SetMassOverrideInKg(NAME_None, FMath::Max(M.Mass, 0.1f), true);
+	Box->SetLinearDamping(0.05f);
+	Box->SetAngularDamping(0.5f);
+	Box->SetSimulatePhysics(true);
+	for (const FPart& P : PartsOf(Item->Base))
+	{
+		if (!P.Mesh) continue;
+		UStaticMeshComponent* Shown = NewObject<UStaticMeshComponent>(Holder);
+		Shown->SetMobility(EComponentMobility::Movable);
+		Shown->SetStaticMesh(P.Mesh);
+		Shown->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Shown->SetupAttachment(Box);
+		Shown->SetRelativeTransform(P.Local * FTransform(-M.Centre));
+		Shown->RegisterComponent();
+	}
+	M.Body = Box;
+	Undraw(Reference);
+	InMotion.Add(Reference, MoveTemp(M));
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %s (%s) simulates (%.1f kg)"), *Reference.ToString(), *Item->Base.ToString(), InMotion[Reference].Mass);
+	return true;
+}
+
+void UCEWorkshopSubsystem::StopMoving(const FFormKey& Reference, bool bRedraw)
+{
+	FMovingItem M;
+	if (!InMotion.RemoveAndCopyValue(Reference, M)) return;
+	FCEWorkshopItem* Item = Items.Find(Reference);
+	if (bRedraw && Item)
+	{
+		Item->Placement = MovingPlacement(*Item, M);
+		if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->SetMovedPlacement(Reference, Item->Placement);
+	}
+	if (UBoxComponent* Body = M.Body.Get())
+	{
+		TArray<USceneComponent*> Children;
+		Body->GetChildrenComponents(false, Children);
+		for (USceneComponent* C : Children) C->DestroyComponent();
+		Body->DestroyComponent();
+	}
+	if (bRedraw && Item)
+	{
+		Draw(*Item);
+		OnItemChanged.Broadcast(*Item, false);
+	}
+}
+
+bool UCEWorkshopSubsystem::PushItem(const FFormKey& Reference, const FVector3f& Direction, float Magnitude)
+{
+	if (!StartMoving(Reference)) return false;
+	FMovingItem& M = InMotion[Reference];
+	UBoxComponent* Body = M.Body.Get();
+	if (!Body) return false;
+	// Havok's impulse is mass times metres a second: the speed it gives is the same whatever this body weighs.
+	const FVector Along = FVector(CEWorld::ToUnrealDirection(Direction)).GetSafeNormal();
+	Body->AddImpulse(Along * (Magnitude / FMath::Max(M.Mass, 0.1f)) * 100.0, NAME_None, /*bVelChange*/ true);
+	M.StillFor = 0.0;
+	UE_LOG(LogCEWorld, Verbose, TEXT("Workshop: %s pushed %s x %.2f"), *Reference.ToString(), *Along.ToCompactString(), Magnitude);
+	return true;
+}
+
+void UCEWorkshopSubsystem::TickMachines(float DeltaSeconds)
+{
+	UWorld* World = GetWorld();
+	if (!World || World->GetNetMode() == NM_Client) return;
+	UCEScriptSubsystem* Scripts = World->GetSubsystem<UCEScriptSubsystem>();
+	if (!Scripts) return;
+	const double Now = World->GetTimeSeconds();
+	// Built and script-placed things near a player have their 3D loaded: OnLoad (a belt sets itself up, a machine
+	// starts looking for its containers), OnUnload when they go.
+	if (Now >= NextLoadedCheck)
+	{
+		NextLoadedCheck = Now + 1.0;
+		TArray<FVector> Players;
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+		{
+			if (const APawn* Pawn = It->Get() ? It->Get()->GetPawn() : nullptr) Players.Add(Pawn->GetActorLocation());
+		}
+		TSet<FFormKey> Near;
+		for (const TPair<FFormKey, FCEWorkshopItem>& I : Items)
+		{
+			if (I.Value.IsWire() || IsActorBase(I.Value.Base)) continue;
+			const FVector P = ItemPosition(I.Value);
+			for (const FVector& Player : Players) if (FVector::DistSquared(P, Player) < FMath::Square(15000.0)) { Near.Add(I.Key); break; }
+		}
+		for (const FFormKey& Ref : Near) if (!Loaded3D.Contains(Ref)) Scripts->NotifyObjectLoaded(Ref, true);
+		for (const FFormKey& Ref : Loaded3D) if (!Near.Contains(Ref) && Items.Contains(Ref)) Scripts->NotifyObjectLoaded(Ref, false);
+		Loaded3D = MoveTemp(Near);
+	}
+	const TMap<FFormKey, UCEScriptSubsystem::FConveyorBelt>& Belts = Scripts->GetConveyorBelts();
+	if (InMotion.IsEmpty() && Belts.IsEmpty()) return;
+	// Running belts: where their tops are (in the belt's own space) and how fast they go (world).
+	struct FRunning { FTransform At; FBox Zone; FVector Velocity; };
+	TArray<FRunning> Running;
+	for (const TPair<FFormKey, UCEScriptSubsystem::FConveyorBelt>& B : Belts)
+	{
+		if (!B.Value.bOn || B.Value.Velocity.IsNearlyZero()) continue;
+		const FCEWorkshopItem* Belt = Items.Find(B.Key);
+		if (!Belt) continue;
+		FTransform Node;
+		if (!NodeOf(Belt->Base, B.Value.Node, Node)) Node = FTransform::Identity;
+		const FBox Bounds = LocalBoundsOf(Belt->Base);
+		if (!Bounds.IsValid) continue;
+		FRunning& R = Running.AddDefaulted_GetRef();
+		R.At = ItemTransform(*Belt);
+		const double Top = Node.GetLocation().Z;
+		R.Zone = FBox(FVector(Bounds.Min.X, Bounds.Min.Y, Top - 15.0), FVector(Bounds.Max.X, Bounds.Max.Y, Top + 60.0));
+		// (Havok's speed: metres a second; Contraptions' belts run at 1.)
+		R.Velocity = (Node * R.At).TransformVectorNoScale(FVector(CEWorld::ToUnrealDirection(B.Value.Velocity)) * 100.0) * (B.Value.bReverse ? -1.0 : 1.0);
+	}
+	// Things lying still on a running belt start to move (a dropped part, what a hopper let fall).
+	if (Running.Num() && Now >= NextBeltScan)
+	{
+		NextBeltScan = Now + 0.5;
+		for (const FFormKey& Ref : ScriptPlaced.Array())
+		{
+			const FCEWorkshopItem* Item = InMotion.Contains(Ref) ? nullptr : Items.Find(Ref);
+			if (!Item) continue;
+			const FVector P = ItemTransform(*Item).TransformPosition(LocalBoundsOf(Item->Base).GetCenter());
+			for (const FRunning& R : Running)
+			{
+				if (R.Zone.IsInside(R.At.InverseTransformPosition(P))) { StartMoving(Ref); break; }
+			}
+		}
+	}
+	TArray<FFormKey> Settled, Gone;
+	for (TPair<FFormKey, FMovingItem>& Pair : InMotion)
+	{
+		FMovingItem& M = Pair.Value;
+		UBoxComponent* Body = M.Body.Get();
+		FCEWorkshopItem* Item = Items.Find(Pair.Key);
+		if (!Body || !Item || Scripts->IsDisabled(Pair.Key)) { Gone.Add(Pair.Key); continue; }
+		const FVector At = Body->GetComponentLocation();
+		// On a running belt: carried along it.
+		M.bOnBelt = false;
+		for (const FRunning& R : Running)
+		{
+			if (!R.Zone.IsInside(R.At.InverseTransformPosition(At))) continue;
+			const FVector Current = Body->GetPhysicsLinearVelocity();
+			FVector Target = R.Velocity;
+			if (FMath::Abs(Target.Z) < 1.0) Target.Z = Current.Z;
+			// (Set outright each frame, as the belt's surface would carry it: eased in, friction wins and it crawls.)
+			Body->SetPhysicsLinearVelocity(Target);
+			Body->SetPhysicsAngularVelocityInDegrees(Body->GetPhysicsAngularVelocityInDegrees() * FMath::Max(0.0, 1.0 - DeltaSeconds * 4.0));
+			M.bOnBelt = true;
+			break;
+		}
+		// Through machines' intakes (a hopper, a builder's mouth): their scripts hear it come and go.
+		for (const FFormKey& T : TriggerItems)
+		{
+			const FCEWorkshopItem* Machine = Items.Find(T);
+			if (!Machine || T == Pair.Key) continue;
+			const FTransform MachineAt = ItemTransform(*Machine);
+			bool bIn = false;
+			if (FVector::DistSquared(MachineAt.GetLocation(), At) < FMath::Square(1500.0))
+			{
+				const FVector Local = MachineAt.InverseTransformPosition(At);
+				for (const FBox& Box : TriggersOf(Machine->Base)) bIn |= Box.ExpandBy(5.0).IsInside(Local);
+			}
+			if (bIn && !M.Inside.Contains(T)) { M.Inside.Add(T); Scripts->OnTriggerEnter(T, Pair.Key); }
+			else if (!bIn && M.Inside.Contains(T)) { M.Inside.Remove(T); Scripts->OnTriggerLeave(T, Pair.Key); }
+		}
+		// Where it is, for scripts, saves and the other players (a few times a second).
+		if (Now >= M.NextWrite)
+		{
+			M.NextWrite = Now + 0.1;
+			Item->Placement = MovingPlacement(*Item, M);
+			Scripts->SetMovedPlacement(Pair.Key, Item->Placement);
+			OnItemChanged.Broadcast(*Item, false);
+		}
+		const bool bStill = Body->GetPhysicsLinearVelocity().SizeSquared() < 9.0 && Body->GetPhysicsAngularVelocityInDegrees().SizeSquared() < 25.0;
+		M.StillFor = !M.bOnBelt && (bStill || !Body->IsAnyRigidBodyAwake()) ? M.StillFor + DeltaSeconds : 0.0;
+		if (M.StillFor > 1.5 || At.Z < -1.0e6) Settled.Add(Pair.Key);
+	}
+	for (const FFormKey& Ref : Settled) StopMoving(Ref, true);
+	// Put away by a script while moving (a hopper took it in): no body, nothing drawn; the next look at what scripts
+	// placed draws it again if it comes back.
+	for (const FFormKey& Ref : Gone)
+	{
+		StopMoving(Ref, false);
+		if (Items.Contains(Ref) && ScriptPlaced.Contains(Ref))
+		{
+			const FCEWorkshopItem Copy = Items[Ref];
+			RemoveItem(Ref);
+			ScriptPlaced.Remove(Ref);
+			OnItemChanged.Broadcast(Copy, true);
+		}
+	}
 }

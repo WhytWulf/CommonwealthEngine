@@ -927,6 +927,8 @@ void UCEScriptSubsystem::RegisterGameNatives()
 		// check first gave up on them: AAF Turn The Light On's lamp at the player's scene).
 		FVector3f Unused;
 		if (!bLoaded && ActorVector && !Me.IsNull()) bLoaded = ActorVector(Me, TEXT("OnGround"), Unused);
+		// Built in a settlement or placed by a script, drawn near a player (a machine checks before it starts).
+		if (const UCEWorkshopSubsystem* Ws = !bLoaded && GetWorld() ? GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr) bLoaded = Ws->IsItemLoaded(Me);
 		C.Result = SV::MakeBool(bLoaded);
 	});
 	// Enable / disable: tracked (scripts read it back); hiding the object isn't wired to the renderer yet.

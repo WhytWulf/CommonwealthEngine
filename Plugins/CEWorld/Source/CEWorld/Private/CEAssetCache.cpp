@@ -665,6 +665,14 @@ UStaticMesh* UCEAssetCache::FindMesh(const FString& MeshPath) const
 	return Found ? Found->Get() : nullptr;
 }
 
+bool UCEAssetCache::FindNode(const FString& MeshPath, const FString& Node, FNifTransform& Out) const
+{
+	const TMap<FString, FNifTransform>* Named = NamedNodes.Find(MeshPath);
+	const FNifTransform* Found = Named ? Named->Find(Node.ToLower()) : nullptr;
+	if (Found) Out = *Found;
+	return Found != nullptr;
+}
+
 const FCEAnimatedModel* UCEAssetCache::FindAnimated(const FString& MeshPath) const
 {
 	const TUniquePtr<FCEAnimatedModel>* Found = Animated.Find(MeshPath);
@@ -1732,6 +1740,30 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		}
 		if (M.Nif.ConnectParents.Num() > 0) ConnectPoints.Add(M.Path, M.Nif.ConnectParents);
 		if (M.Nif.AddOnNodes.Num() > 0) AddOnNodes.Add(M.Path, M.Nif.AddOnNodes);
+		{
+			// Trigger bodies, as boxes round their shapes (in their part's rest frame when on a moving part).
+			TArray<FBox3f> Triggers;
+			for (const FHavokBody& B : M.Nif.Physics.Bodies)
+			{
+				if (B.Layer != 12) continue;
+				const FNifTransform ToMesh = B.Part != INDEX_NONE ? M.Nif.PartToMesh(B.Part, nullptr, 0.f) : FNifTransform();
+				FBox3f Box(ForceInit);
+				for (const FHavokConvex& Convex : B.Convexes)
+				{
+					for (const FVector3f& V : Convex.Vertices) Box += ToMesh.Apply(V);
+					if (Convex.Vertices.Num()) Box = Box.ExpandBy(Convex.Radius * ToMesh.Scale);
+				}
+				if (Box.IsValid) Triggers.Add(Box);
+			}
+			// Named nodes of the meshes scripts work with by node (not every rock's and wall's).
+			if (Triggers.Num() || M.Nif.ConnectParents.Num() || M.Nif.Parts.Num() || !M.Nif.BehaviorGraph.IsEmpty())
+			{
+				TMap<FString, FNifTransform>& Named = NamedNodes.FindOrAdd(M.Path);
+				Named.Reset();
+				for (const FNifNode& N : M.Nif.Nodes) if (!N.Name.IsEmpty()) Named.FindOrAdd(N.Name.ToLower(), N.World);
+			}
+			if (Triggers.Num()) TriggerBoxes.Add(M.Path, MoveTemp(Triggers));
+		}
 		if (M.Nif.Parts.Num() > 0)
 		{
 			TUniquePtr<FCEAnimatedModel> ModelPtr = MakeUnique<FCEAnimatedModel>();

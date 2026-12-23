@@ -707,7 +707,7 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 		FPlacement A, B;
 		C.Result = SV::MakeBool(LocateReference(Self(C), A) && LocateReference(Bench, B) && FVector3f::Dist(A.Position, B.Position) < 120.f * 70.f);
 	});
-	for (const TCHAR* Quiet : { TEXT("Dismount"), TEXT("SetDirectAtTarget"), TEXT("SendStealAlarm"), TEXT("ApplyHavokImpulse"), TEXT("ApplyConveyorBelt"),
+	for (const TCHAR* Quiet : { TEXT("Dismount"), TEXT("SetDirectAtTarget"), TEXT("SendStealAlarm"),
 		TEXT("FanMotorOn"), TEXT("ApplyMaterialSwap"), TEXT("InterruptCast") })
 	{
 		V.RegisterNative(FName(Quiet) == TEXT("Dismount") ? Actor : Ref, Quiet, [](FNativeCall&) {});
@@ -781,7 +781,13 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 	{
 		V.RegisterNative(Ref, Quiet, [](FNativeCall& C) { C.Result = SV(); });
 	}
-	V.RegisterNative(Ref, TEXT("GetMass"), [](FNativeCall& C) { C.Result = SV::MakeFloat(1.f); });
+	// Its model's Havok mass (kg; 1 without a body): machines push what they make by mass times speed.
+	V.RegisterNative(Ref, TEXT("GetMass"), [this, Self](FNativeCall& C)
+	{
+		UCEWorkshopSubsystem* Workshop = GetWorld() ? GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr;
+		const FFormKey Base = ReferenceBase(Self(C));
+		C.Result = SV::MakeFloat(Workshop && !Base.IsNull() ? Workshop->MassOf(Base) : 1.f);
+	});
 }
 
 int32 UCEScriptSubsystem::ComponentsIn(const FFormKey& Item, const FFormKey& Component)

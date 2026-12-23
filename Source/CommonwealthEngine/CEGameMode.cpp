@@ -1984,8 +1984,8 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		{
 			const uint32 Type = Ws->TypeOf(Item->Base);
 			UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
-			// Something dropped: picked up again.
-			if (const int32 Dropped = Scripts && Item->Workbench.IsNull() ? Scripts->GetDroppedCount(Built) : 0)
+			// Something dropped, or an item a script put there (a machine's output): picked up.
+			if (const int32 Dropped = Scripts && Item->Workbench.IsNull() ? Scripts->GetPickupCount(Built) : 0)
 			{
 				if (ACECharacter* Taker = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr)
 				{
@@ -1993,7 +1993,8 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 					Taker->AddItem(Base, Dropped);
 					Taker->PlayItemSound(Base, true);
 					if (ACEPlayerController* PC = Cast<ACEPlayerController>(Who)) PC->NoteAcquired(Base);
-					Ws->HostRemove(Built);
+					if (Scripts->GetDroppedCount(Built) > 0 && !Ws->IsScriptPlaced(Built)) Ws->HostRemove(Built);
+					else Ws->HostTake(Built);
 					UE_LOG(LogCommonwealth, Log, TEXT("Activate: picked up %d of %s (%s)"), Dropped, *Base.ToString(), *Built.ToString());
 				}
 				return;

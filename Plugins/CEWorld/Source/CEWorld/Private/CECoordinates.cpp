@@ -45,6 +45,22 @@ FQuat CEWorld::ToUnrealRotation(const FVector3f& RadiansXYZ)
 	return FQuat(M).GetNormalized();
 }
 
+FVector3f CEWorld::ToGameRotation(const FQuat& Rotation)
+{
+	// U (column vectors) from the row-vector matrix; G = S U S; G = Rx(a) Ry(b) Rz(c) with a, b, c the negated angles:
+	// G[0][2] = sin b, G[1][2] = -sin a cos b, G[2][2] = cos a cos b, G[0][1] = -cos b sin c, G[0][0] = cos b cos c.
+	const FMatrix M = FQuatRotationMatrix(Rotation.GetNormalized());
+	const double S[3] = { 1, -1, 1 };
+	double G[3][3];
+	for (int32 i = 0; i < 3; ++i)
+		for (int32 j = 0; j < 3; ++j)
+			G[i][j] = S[i] * M.M[j][i] * S[j];
+	const double B = FMath::Asin(FMath::Clamp(G[0][2], -1.0, 1.0));
+	const double A = FMath::Atan2(-G[1][2], G[2][2]);
+	const double C = FMath::Atan2(-G[0][1], G[0][0]);
+	return FVector3f(float(-A), float(-B), float(-C));
+}
+
 FTransform CEWorld::ToUnrealTransform(const FPlacement& Placement)
 {
 	return FTransform(ToUnrealRotation(Placement.Rotation), ToUnrealPosition(Placement.Position), FVector(Placement.Scale));

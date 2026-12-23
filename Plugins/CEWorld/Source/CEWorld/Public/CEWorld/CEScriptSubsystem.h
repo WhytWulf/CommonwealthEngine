@@ -179,6 +179,15 @@ public:
 	FFormKey PlaceDroppedItem(const FFormKey& Base, int32 Count, const FPlacement& Placement);
 	/** How many a dropped reference is (0 if it isn't one). */
 	int32 GetDroppedCount(const FFormKey& Reference) const;
+	/**
+	 * How many a player activating this reference picks up: a dropped item's count, a script-placed item's stack (a
+	 * machine's ten rounds of ammo); 0 for anything that isn't an item lying loose.
+	 */
+	int32 GetPickupCount(const FFormKey& Reference) const;
+	/** A script-placed item picked up: out of the world for good (its count went into the taker's inventory). */
+	void TakeItemReference(const FFormKey& Reference);
+	/** Whether a base is a thing carried in inventories (ammo, misc items, weapons, armour, aid, books, keys, notes). */
+	bool IsInventoryItemBase(const FFormKey& Base) const;
 	/** Whether a reference (or its base, its race, what it wears) has a keyword, as HasKeyword asks. */
 	bool HasKeyword(const FFormKey& Reference, const FFormKey& Keyword) const { return ReferenceHasKeyword(Reference, Keyword); }
 	/** Moved (OnWorkshopObjectMoved). */
@@ -370,6 +379,8 @@ public:
 	/** The items a character here carries (false if it isn't here). */
 	TFunction<bool(const FFormKey& Reference, TArray<FFormKey>& OutItems)> ListCharacterItems;
 	TFunction<bool(const FFormKey& Reference, FPlacement& Out)> LocateCharacter;
+	/** Where a named node of a reference's model is (PlaceAtNode, MoveToNode); false if its model hasn't one. */
+	bool LocateNode(const FFormKey& Reference, const FString& Node, FPlacement& Out) const;
 	/** Where a character here stands, in Unreal space (false if it isn't here): which area it's in. */
 	TFunction<bool(const FFormKey& Reference, FVector& Out)> LocateCharacterBody;
 	TFunction<bool(const FFormKey& Reference, const FPlacement& To)> MoveCharacter;
@@ -634,6 +645,16 @@ public:
 	void NoteMovedIntoCell(const FFormKey& Reference, const FFormKey& Cell) { if (!Cell.IsNull()) { MovedCells.Add(Reference, Cell); MovedWorlds.Remove(Reference); } }
 	/** Where a script put a reference, if it did. */
 	bool GetMovedPlacement(const FFormKey& Reference, FPlacement& Out) const;
+	/** Physics moved a thing scripts placed (a machine's output rolling down a belt): where it is now, for scripts and saves. */
+	void SetMovedPlacement(const FFormKey& Reference, const FPlacement& Placement);
+	/**
+	 * Conveyor belts (ApplyConveyorBelt on a Contraptions belt or machine): the node whose top carries things, the
+	 * speed in that node's frame (game units a second), and whether it runs. The workshop moves what lies on them.
+	 */
+	struct FConveyorBelt { FString Node; FVector3f Velocity = FVector3f::ZeroVector; bool bOn = false; bool bReverse = false; };
+	const TMap<FFormKey, FConveyorBelt>& GetConveyorBelts() const { return ConveyorBelts; }
+	/** Set by the workshop: a push (game-space direction, Havok impulse) on a thing that isn't a character; false if it can't move. */
+	TFunction<bool(const FFormKey& Reference, const FVector3f& Direction, float Magnitude)> ApplyObjectImpulse;
 	/** An actor sat in furniture or got up from it (the game module tells): OnSit / OnGetUp for its scripts. */
 	void NotifyFurniture(const FFormKey& Actor, const FFormKey& Furniture, bool bSat);
 	/** Set by the game module: the players' input enable layers changed (what's disabled now: see FCEInputDisabled). */
@@ -955,6 +976,10 @@ public:
 	void ForEachLooseReference(TFunctionRef<void(const FFormKey& Reference, const FFormKey& Base, const FPlacement& At)> Visit) const;
 	/** A script-created actor's character was spawned (OnLoad) or removed (OnUnload). Others: nothing. */
 	void NotifyCreatedActorLoaded(const FFormKey& Reference, bool bLoaded);
+	/** A built thing got power or lost it (a wire, a generator): OnPowerOn(akPowerGenerator) / OnPowerOff. */
+	void NotifyPower(const FFormKey& Reference, bool bPowered);
+	/** A thing built or placed by a script came near a player (its 3D loaded) or went: OnLoad / OnUnload. */
+	void NotifyObjectLoaded(const FFormKey& Reference, bool bLoaded);
 	/** Puts a reference somewhere (as a script's SetPosition would, for one with no character yet). */
 	void SetReferencePlacement(const FFormKey& Reference, const FPlacement& To);
 	/** Set by the game module: a character's form ("EquippedWeapon", "Furniture"). */
@@ -1372,6 +1397,7 @@ private:
 	void RecheckHeldSpells();
 	void SyncPlayerPerkAbilities();
 	/** Quest aliases' spells (ALSP) on the references they hold, off again when the alias lets go or its quest stops. */
+	TMap<FFormKey, FConveyorBelt> ConveyorBelts;
 	TMap<FFormKey, TSet<FFormKey>> AliasSpellsGiven;
 	void SyncAliasSpells();
 	/** Perks the magic effects on an actor give it (Beast Master's taming perk comes by an ability). */

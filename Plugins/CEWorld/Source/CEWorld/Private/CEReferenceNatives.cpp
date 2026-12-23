@@ -10,6 +10,7 @@
 #include "CEWorld/CEWeaponModel.h"
 #include "CEData/ItemRecords.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/RecordData.h"
@@ -208,7 +209,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		{
 			Old = *In;
 			State->InContainer.Remove(Reference);
-			Change(Old, BaseOf(Reference), -1);
+			Change(Old, BaseOf(Reference), -FMath::Max(1, State->DroppedCounts.FindRef(Reference)));
 		}
 		return Old;
 	};
@@ -217,7 +218,8 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		const FFormKey Old = TakeOut(Reference);
 		if (Old.IsNull()) SetEnabled(Reference, false); // out of the world (IsDisabled still says no: see below)
 		State->InContainer.Add(Reference, To);
-		Change(To, BaseOf(Reference), 1);
+		// (A stack - ten rounds a machine made - goes in whole.)
+		Change(To, BaseOf(Reference), FMath::Max(1, State->DroppedCounts.FindRef(Reference)));
 		// Its mods go with it (the legendary quest fits its mod to the item it placed, then gives it to the actor).
 		if (const TArray<FFormKey>* Mods = State->ReferenceMods.Find(Reference); Mods && Mods->Num())
 		{
@@ -259,7 +261,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 			if (const FFormKey* In = State->InContainer.Find(Item); In && *In == Me) return;
 			const FFormKey From = PutIn(Item, Me);
 			const FFormKey Base = BaseOf(Item);
-			SendInventoryEvent(Me, TEXT("OnItemAdded"), Base, { FormValue(Base, TEXT("Form")), SV::MakeInt(1), FormValue(Item, TEXT("ObjectReference")), FormValue(From, TEXT("ObjectReference")) });
+			SendInventoryEvent(Me, TEXT("OnItemAdded"), Base, { FormValue(Base, TEXT("Form")), SV::MakeInt(FMath::Max(1, State->DroppedCounts.FindRef(Item))), FormValue(Item, TEXT("ObjectReference")), FormValue(From, TEXT("ObjectReference")) });
 			if (!From.IsNull()) SendInventoryEvent(From, TEXT("OnItemRemoved"), Base, { FormValue(Base, TEXT("Form")), SV::MakeInt(1), FormValue(Item, TEXT("ObjectReference")), FormValue(Me, TEXT("ObjectReference")) });
 			return;
 		}
@@ -731,12 +733,43 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		SendInventoryEvent(Me, TEXT("OnItemRemoved"), First, { FormValue(First, TEXT("Form")), SV::MakeInt(1), FormValue(Made, TEXT("ObjectReference")), SV() });
 		C.Result = FormValue(Made, TEXT("ObjectReference"));
 	});
-	V.RegisterNative(Ref, TEXT("MoveToNode"), [this, Self, Where, Place](FNativeCall& C) { Place(Self(C), Where(ArgForm(C, 0))); });
+	// MoveToNode(target, node): to that node of the target's model (a hopper's firing node), else to the target.
+	V.RegisterNative(Ref, TEXT("MoveToNode"), [this, Self, Where, Place](FNativeCall& C)
+	{
+		FPlacement At;
+		if (!LocateNode(ArgForm(C, 0), C.Args.IsValidIndex(1) ? C.Args[1].AsString() : FString(), At)) At = Where(ArgForm(C, 0));
+		Place(Self(C), At);
+	});
+	// Conveyor belts: what runs where (the workshop carries things lying on them).
+	V.RegisterNative(Ref, TEXT("ApplyConveyorBelt"), [this, Self, Bool](FNativeCall& C)
+	{
+		FConveyorBelt& Belt = ConveyorBelts.FindOrAdd(Self(C));
+		Belt.Node = C.Args.IsValidIndex(0) ? C.Args[0].AsString() : FString();
+		for (int32 Axis = 0; Axis < 3; ++Axis) Belt.Velocity[Axis] = C.Args.IsValidIndex(1 + Axis) ? C.Args[1 + Axis].AsFloat() : 0.f;
+		Belt.bOn = Bool(C, 4, false);
+		Belt.bReverse = Bool(C, 5, false);
+		UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: %s conveyor belt on node %s, speed %s"), *Self(C).ToString(), *Belt.Node, *Belt.Velocity.ToString());
+	});
+	V.RegisterNative(Ref, TEXT("ConveyorBeltOn"), [this, Self, Bool](FNativeCall& C) { if (FConveyorBelt* B = ConveyorBelts.Find(Self(C))) B->bOn = Bool(C, 0, true); });
+	V.RegisterNative(Ref, TEXT("IsConveyorBeltOn"), [this, Self](FNativeCall& C) { const FConveyorBelt* B = ConveyorBelts.Find(Self(C)); C.Result = SV::MakeBool(B && B->bOn); });
+	V.RegisterNative(Ref, TEXT("ReverseConveyorBelt"), [this, Self, Bool](FNativeCall& C) { if (FConveyorBelt* B = ConveyorBelts.Find(Self(C))) B->bReverse = Bool(C, 0, true); });
+	V.RegisterNative(Ref, TEXT("SetConveyorBeltVelocity"), [this, Self](FNativeCall& C)
+	{
+		if (FConveyorBelt* B = ConveyorBelts.Find(Self(C))) for (int32 Axis = 0; Axis < 3; ++Axis) if (C.Args.IsValidIndex(Axis)) B->Velocity[Axis] = C.Args[Axis].AsFloat();
+	});
+	// ApplyHavokImpulse(x, y, z, magnitude): a thing that isn't a character is pushed (a machine firing out what it made).
+	V.RegisterNative(Ref, TEXT("ApplyHavokImpulse"), [this, Self](FNativeCall& C)
+	{
+		FVector3f Direction;
+		for (int32 Axis = 0; Axis < 3; ++Axis) Direction[Axis] = C.Args.IsValidIndex(Axis) ? C.Args[Axis].AsFloat() : 0.f;
+		const float Magnitude = C.Args.IsValidIndex(3) ? C.Args[3].AsFloat() : 0.f;
+		if (ApplyObjectImpulse) ApplyObjectImpulse(Self(C), Direction, Magnitude);
+	});
 	V.RegisterNative(Ref, TEXT("MoveToMyEditorLocation"), [this, Self](FNativeCall& C) { State->Moved.Remove(Self(C)); MovedCells.Remove(Self(C)); MovedWorlds.Remove(Self(C)); });
 	// PlaceAtMe(form, count, persistent, initially disabled, delete when able): a new reference of that base where this
 	// one is. It exists for scripts (values, inventory, aliases, events); the world draws it once cells take runtime
 	// references.
-	auto PlaceAt = [this, Self, Int, Bool](FNativeCall& C, int32 FormArg, int32 CountArg, int32 DisabledArg)
+	auto PlaceAt = [this, Self, Int, Bool](FNativeCall& C, int32 FormArg, int32 CountArg, int32 DisabledArg, int32 NodeArg = -1)
 	{
 		const FFormKey Base = ArgForm(C, FormArg);
 		if (Base.IsNull()) { C.Result = SV(); return; }
@@ -755,7 +788,9 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		// A leveled item list places an item it gives (the legendary quest places one from its weapon lists, then fits
 		// the legendary mod its weapon's keywords allow): rolled by the place's level, as its contents would be.
 		const bool bLeveledItem = FormType(Base) == CEData::MakeTag("LVLI");
-		for (int32 i = 0; i < N; ++i)
+		// An item placed many times over is one stack of that many, as the game places it (a builder's ten rounds).
+		const bool bStack = !bLeveledItem && N > 1 && IsInventoryItemBase(Base) && FormType(Base) != CEData::MakeTag("WEAP") && FormType(Base) != CEData::MakeTag("ARMO");
+		for (int32 i = 0; i < (bStack ? 1 : N); ++i)
 		{
 			FFormKey Placed = Base;
 			if (bLeveledItem)
@@ -768,6 +803,13 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 				UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: leveled list %s placed as %s (level %d)"), *Base.ToString(), *Placed.ToString(), Level);
 			}
 			Last = CreateReference(Placed, Self(C));
+			if (bStack && !Last.IsNull()) State->DroppedCounts.Add(Last, N);
+			// At a node of its model (a machine's spawn point), not its middle.
+			if (FPlacement AtNode; NodeArg >= 0 && !Last.IsNull() && C.Args.IsValidIndex(NodeArg) && LocateNode(Self(C), C.Args[NodeArg].AsString(), AtNode))
+			{
+				State->Moved.Add(Last, AtNode);
+				MoveTriggerIfAny(Last, AtNode);
+			}
 			if (Bool(C, DisabledArg, false)) SetEnabled(Last, false);
 		}
 		C.Result = FormValue(Last, TEXT("ObjectReference"));
@@ -804,7 +846,7 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	};
 	V.RegisterNative(Ref, TEXT("PlaceAtMe"), [PlaceAt](FNativeCall& C) { PlaceAt(C, 0, 1, 3); });
 	V.RegisterNative(Ref, TEXT("PlaceActorAtMe"), [PlaceAt](FNativeCall& C) { PlaceAt(C, 0, -1, -1); });
-	V.RegisterNative(Ref, TEXT("PlaceAtNode"), [PlaceAt](FNativeCall& C) { PlaceAt(C, 1, 2, 4); });
+	V.RegisterNative(Ref, TEXT("PlaceAtNode"), [PlaceAt](FNativeCall& C) { PlaceAt(C, 1, 2, 4, 0); });
 
 	// ---------------------------------------------------------------- enable / disable without waiting, scale
 	V.RegisterNative(Ref, TEXT("EnableNoWait"), [this, Self](FNativeCall& C) { SetEnabled(Self(C), true); });
@@ -972,6 +1014,25 @@ void UCEScriptSubsystem::GetScriptObjectLooks(TMap<FFormKey, FScriptObjectLook>&
 		for (const TPair<FFormKey, double>& S : E.Value) if (S.Value < 0.0 || S.Value > Now) Playing = S.Key;
 		if (!Playing.IsNull() && IsObject(E.Key)) Out.FindOrAdd(E.Key).Shader = Playing;
 	}
+}
+
+void UCEScriptSubsystem::SetMovedPlacement(const FFormKey& Reference, const FPlacement& Placement)
+{
+	if (State) State->Moved.Add(Reference, Placement);
+}
+
+bool UCEScriptSubsystem::LocateNode(const FFormKey& Reference, const FString& Node, FPlacement& Out) const
+{
+	if (!LocateReference(Reference, Out)) return false;
+	if (Node.IsEmpty()) return true;
+	const FFormKey Base = ReferenceBase(Reference);
+	UCEWorkshopSubsystem* Workshop = GetWorld() ? GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr;
+	FTransform Local;
+	if (Base.IsNull() || !Workshop || !Workshop->NodeOf(Base, Node, Local)) return false;
+	// (Position only: the thing's own turn stays, as the node's rarely differs from it.)
+	const FTransform At = Local * CEWorld::ToUnrealTransform(Out);
+	Out.Position = CEWorld::ToGamePosition(At.GetLocation());
+	return true;
 }
 
 bool UCEScriptSubsystem::GetMovedPlacement(const FFormKey& Reference, FPlacement& Out) const

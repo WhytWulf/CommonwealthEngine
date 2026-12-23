@@ -348,6 +348,13 @@ public:
 	const TArray<FNifConnectPoint>* FindConnectPoints(const FString& MeshPath) const { return ConnectPoints.Find(MeshPath); }
 	/** A mesh's add-on nodes (where ADDN lights and effects hang), mesh space; null if none. */
 	const TArray<FNifMesh::FAddOnNode>* FindAddOnNodes(const FString& MeshPath) const { return AddOnNodes.Find(MeshPath); }
+	/**
+	 * A named node's frame in mesh space (game units), for meshes scripts place things at (workshop pieces, machines,
+	 * anything with connect points, trigger bodies or moving parts): PlaceAtNode, MoveToNode, a conveyor's belt node.
+	 */
+	bool FindNode(const FString& MeshPath, const FString& Node, FNifTransform& Out) const;
+	/** A mesh's trigger bodies (Havok layer 12: a machine's intake) as boxes in mesh space (game units); null if none. */
+	const TArray<FBox3f>* FindTriggerBoxes(const FString& MeshPath) const { return TriggerBoxes.Find(MeshPath); }
 	/** A mesh's single unjointed dynamic body on a clutter-like layer (clutter, weapon, props, debris, shell casing), if it has one. */
 	static const FHavokBody* FreeBodyOf(const FNifMesh& Mesh);
 	/**
@@ -547,6 +554,8 @@ private:
 	TMap<FString, FHavokBody> FreeBodies;
 	TMap<FString, TArray<FNifConnectPoint>> ConnectPoints;
 	TMap<FString, TArray<FNifMesh::FAddOnNode>> AddOnNodes;
+	TMap<FString, TMap<FString, FNifTransform>> NamedNodes;
+	TMap<FString, TArray<FBox3f>> TriggerBoxes;
 	/** Meshes with water surface shapes: those shapes' bounds (mesh space). Weak keys: meshes come and go with cells. */
 	TMap<TWeakObjectPtr<const UStaticMesh>, FBox> WaterBounds;
 	TMap<TWeakObjectPtr<const UStaticMesh>, TArray<FCEMirrorPlane>> MirrorPlanes;

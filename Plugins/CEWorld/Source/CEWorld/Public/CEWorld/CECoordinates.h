@@ -69,6 +69,8 @@ namespace CEWorld
 	CEWORLD_API bool AmbientSkyOnZNeg();
 
 	CEWORLD_API FQuat ToUnrealRotation(const FVector3f& RadiansXYZ);
+	/** The other way: an Unreal rotation as a game reference rotation (radians), ToUnrealRotation's inverse. */
+	CEWORLD_API FVector3f ToGameRotation(const FQuat& Rotation);
 
 	/** Game placement (position, rotation, uniform scale) as an Unreal transform for meshes converted with ToUnrealPosition. */
 	CEWORLD_API FTransform ToUnrealTransform(const FPlacement& Placement);

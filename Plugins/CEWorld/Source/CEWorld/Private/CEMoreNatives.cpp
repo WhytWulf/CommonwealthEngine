@@ -81,6 +81,27 @@ FFormKey UCEScriptSubsystem::CurrentCellOf(const FFormKey& Reference)
 		const FFormKey Cell = Moved ? Db.FindExteriorCell(*World, FIntPoint(FMath::FloorToInt(Moved->Position.X / 4096.f), FMath::FloorToInt(Moved->Position.Y / 4096.f))) : FFormKey();
 		if (!Cell.IsNull()) return Cell;
 	}
+	// Made by a script or built: the space it was noted in (a worldspace: the cell under it there), else a built
+	// thing's workbench's (built before spaces were noted) - so what a machine places is in the machine's cell.
+	{
+		FFormKey Space;
+		if (const FFormKey* In = State->PlacedIn.Find(Reference)) Space = *In;
+		else if (const FFormKey* Bench = State->WorkshopPlaced.Find(Reference); Bench && !Bench->IsNull())
+		{
+			const FFormKey BenchCell = Db.GetReferenceCell(*Bench);
+			const FFormKey BenchWorld = BenchCell.IsNull() ? FFormKey() : Db.GetCellWorld(BenchCell);
+			Space = BenchWorld.IsNull() ? BenchCell : BenchWorld;
+		}
+		if (!Space.IsNull())
+		{
+			if (FormType(Space) != Tag("WRLD")) return Space;
+			if (const FPlacement* Moved = State->Moved.Find(Reference))
+			{
+				const FFormKey Cell = Db.FindExteriorCell(Space, FIntPoint(FMath::FloorToInt(Moved->Position.X / 4096.f), FMath::FloorToInt(Moved->Position.Y / 4096.f)));
+				if (!Cell.IsNull()) return Cell;
+			}
+		}
+	}
 	const FFormKey* Created = State->CreatedAt.Find(Reference);
 	return Db.GetReferenceCell(Created ? *Created : Reference);
 }

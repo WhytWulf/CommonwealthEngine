@@ -27,6 +27,8 @@ FFormKey UCEScriptSubsystem::WorkshopPlace(const FFormKey& Base, const FPlacemen
 	const FFormKey Ref = CreateReference(Base, FFormKey());
 	State->Moved.Add(Ref, Placement);
 	State->WorkshopPlaced.Add(Ref, Workbench);
+	// In the workbench's space (what scripts place at it - a machine's output - is there too).
+	NotePlacedIn(Ref, Workbench);
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	if (const FFormKey Kw = WorkshopItemKeyword(Data.Get()); !Kw.IsNull()) State->Links.Add({ Ref, Kw }, Workbench);
 	if (EnsureVM())
@@ -53,6 +55,34 @@ FFormKey UCEScriptSubsystem::PlaceDroppedItem(const FFormKey& Base, int32 Count,
 int32 UCEScriptSubsystem::GetDroppedCount(const FFormKey& Reference) const
 {
 	return State ? State->DroppedCounts.FindRef(Reference) : 0;
+}
+
+bool UCEScriptSubsystem::IsInventoryItemBase(const FFormKey& Base) const
+{
+	FRecordData R;
+	if (Base.IsNull() || !ReadRecord(Base, R)) return false;
+	static const uint32 Types[] = { CEData::MakeTag("MISC"), CEData::MakeTag("AMMO"), CEData::MakeTag("WEAP"), CEData::MakeTag("ARMO"), CEData::MakeTag("ALCH"),
+		CEData::MakeTag("BOOK"), CEData::MakeTag("KEYM"), CEData::MakeTag("INGR"), CEData::MakeTag("NOTE") };
+	for (const uint32 T : Types) if (R.Type == T) return true;
+	return false;
+}
+
+int32 UCEScriptSubsystem::GetPickupCount(const FFormKey& Reference) const
+{
+	if (!State || State->InContainer.Contains(Reference) || State->Deleted.Contains(Reference)) return 0;
+	if (const int32 Dropped = State->DroppedCounts.FindRef(Reference)) return Dropped;
+	const FFormKey* Base = State->Created.Find(Reference);
+	if (!Base || State->WorkshopPlaced.Contains(Reference)) return 0;
+	return IsInventoryItemBase(*Base) ? 1 : 0;
+}
+
+void UCEScriptSubsystem::TakeItemReference(const FFormKey& Reference)
+{
+	if (!State) return;
+	State->DroppedCounts.Remove(Reference);
+	State->Moved.Remove(Reference);
+	State->Deleted.Add(Reference);
+	SetEnabled(Reference, false);
 }
 
 FFormKey UCEScriptSubsystem::WorkshopPlaceWire(const FFormKey& Base, const FPlacement& Placement, const FFormKey& Workbench, const FFormKey& From, const FFormKey& To)

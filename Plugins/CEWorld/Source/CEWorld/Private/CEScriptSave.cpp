@@ -395,6 +395,8 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 		}
 	}
 	MovedCells.Reset();
+	// (Belts set themselves up again as they load.)
+	ConveyorBelts.Reset();
 	MovedWorlds.Reset();
 	if (Version >= 22) Ar << MovedCells << MovedWorlds;
 	if (Version >= 23) Ar << S.WeaponEdits << S.BaseItemEdits;

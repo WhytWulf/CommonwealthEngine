@@ -119,6 +119,22 @@ public:
 	bool LightOfAddOn(int32 Index, FLightInfo& Out);
 	/** A base's bounds in its own space (its parts'); invalid if nothing is drawn. */
 	FBox LocalBoundsOf(const FFormKey& Base);
+	/** A named node of a base's model, in the base's own space (Unreal units); false if its model has none by that name. */
+	bool NodeOf(const FFormKey& Base, const FString& Node, FTransform& OutLocal);
+	/** How heavy a thing of this base is (its model's Havok body, kg; 1 without one), as scripts' GetMass reads it. */
+	float MassOf(const FFormKey& Base);
+	/**
+	 * Host: a push on a thing scripts placed (a game-space direction, a Havok impulse: mass x speed in metres a second).
+	 * It becomes a simulated body until it settles, carried by running conveyor belts and heard by the trigger boxes of
+	 * machines it passes through (OnTriggerEnter / Leave). False if it isn't one drawn here.
+	 */
+	bool PushItem(const FFormKey& Reference, const FVector3f& Direction, float Magnitude);
+	/** Host: a script-placed item picked up (gone from the world; the taker has its count). */
+	void HostTake(const FFormKey& Reference);
+	/** Built or script-placed, drawn near a player (its 3D loaded, as Is3DLoaded asks). */
+	bool IsItemLoaded(const FFormKey& Reference) const { return Loaded3D.Contains(Reference) || InMotion.Contains(Reference); }
+	/** Tests: whether a thing is simulating now. */
+	bool IsItemMoving(const FFormKey& Reference) const { return InMotion.Contains(Reference); }
 	/**
 	 * A base's snap points (its models' BSConnectPoint::Parents), in its own space (Unreal units): "P-Floor" on a
 	 * floor's edges, "P-Floor-Dif" along a wall's foot... Two join when their names match without "-Dif" (not both
@@ -215,6 +231,33 @@ public:
 	TMulticastDelegate<void()> OnReset;
 
 private:
+	/** Things simulating (pushed, or on a running belt): a box body with its meshes on it; Centre is the box's middle in the thing's space. */
+	struct FMovingItem
+	{
+		TWeakObjectPtr<class UBoxComponent> Body;
+		FVector Centre = FVector::ZeroVector;
+		float Mass = 1.f;
+		double StillFor = 0.0;
+		double NextWrite = 0.0;
+		bool bOnBelt = false;
+		TSet<FFormKey> Inside;
+	};
+	TMap<FFormKey, FMovingItem> InMotion;
+	bool StartMoving(const FFormKey& Reference);
+	/** Back to drawn in place (bRedraw) where physics left it, or gone with the thing. */
+	void StopMoving(const FFormKey& Reference, bool bRedraw);
+	/** Placement of a moving thing from its body (game units). */
+	FPlacement MovingPlacement(const FCEWorkshopItem& Item, const FMovingItem& M) const;
+	void TickMachines(float DeltaSeconds);
+	/** Trigger boxes of a base's models (a machine's intake), in its own space; things drawn with any. */
+	const TArray<FBox>& TriggersOf(const FFormKey& Base);
+	TMap<FFormKey, TArray<FBox>> TriggerCache;
+	TSet<FFormKey> TriggerItems;
+	double NextBeltScan = 0.0;
+	double NextLoadedCheck = 0.0;
+	/** The next power count is the one a loaded game starts with: no OnPowerOn / Off for it. */
+	bool bQuietPower = true;
+	TSet<FFormKey> Loaded3D;
 	TMap<FFormKey, FCEWorkshopItem> Items;
 	TSet<FFormKey> Scrapped;
 	TSet<FFormKey> ScriptPlaced;

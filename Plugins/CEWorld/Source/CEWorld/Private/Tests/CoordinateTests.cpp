@@ -239,4 +239,21 @@ bool FCEGlideTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEGameRotationTest, "CommonwealthEngine.World.GameRotationRoundTrip", CoordinateTests::CoordinateTestFlags)
+bool FCEGameRotationTest::RunTest(const FString&)
+{
+	// What physics leaves a thing at goes back into the game's angles (a can fired from a machine, where it came to rest):
+	// read back, the angles give the same turn, tilted or not.
+	const FVector3f Cases[] = { { 0.f, 0.f, 0.f }, { 0.f, 0.f, 1.2f }, { 0.4f, -0.3f, 2.5f }, { -1.1f, 0.7f, -0.6f }, { 0.2f, 1.4f, 0.9f } };
+	for (const FVector3f& R : Cases)
+	{
+		const FQuat U = CEWorld::ToUnrealRotation(R);
+		const FQuat Back = CEWorld::ToUnrealRotation(CEWorld::ToGameRotation(U));
+		TestTrue(FString::Printf(TEXT("%s turns back the same"), *R.ToString()), U.Equals(Back, 1e-4) || U.Equals(-Back, 1e-4));
+	}
+	// An untilted heading reads back as itself.
+	TestEqual(TEXT("heading"), CEWorld::ToGameRotation(CEWorld::ToUnrealRotation(FVector3f(0.f, 0.f, 1.2f))).Z, 1.2f, 1e-4f);
+	return true;
+}
+
 #endif

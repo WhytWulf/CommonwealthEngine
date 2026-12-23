@@ -635,8 +635,8 @@ void UCEScriptSubsystem::RegisterApiNatives()
 		}
 		C.Result = ArrayOf(TEXT("ObjectReference#ConnectPoint"), MoveTemp(Items));
 	});
-	// Machines and sound the world doesn't run here (conveyors, fans) or that has nothing to pause.
-	for (const TCHAR* Name : { TEXT("ConveyorBeltOn"), TEXT("ApplyFanMotor"), TEXT("PauseAudio"), TEXT("ResumeAudio") }) V.RegisterNative(Ref, Name, Nothing);
+	// Machines and sound the world doesn't run here (fans) or that has nothing to pause.
+	for (const TCHAR* Name : { TEXT("ApplyFanMotor"), TEXT("PauseAudio"), TEXT("ResumeAudio") }) V.RegisterNative(Ref, Name, Nothing);
 
 	// Actor
 	// DogDropItems(): what the dog carries in its mouth (whatever it holds that it isn't wearing) put down.
@@ -1605,12 +1605,11 @@ void UCEScriptSubsystem::RegisterApiNatives()
 		const bool A = Anim(Self(C), Str(C, 0)), B = Anim(ArgForm(C, 2), Str(C, 3));
 		C.Result = SV::MakeBool(A || B);
 	});
-	for (const TCHAR* Quiet : { TEXT("ForceRemoveRagdollFromWorld"), TEXT("PlayTerrainEffect"), TEXT("PreloadExteriorCell"), TEXT("ReverseConveyorBelt"),
-		TEXT("SetAttractionActive"), TEXT("SetConveyorBeltVelocity"), TEXT("TetherToHorse") })
+	for (const TCHAR* Quiet : { TEXT("ForceRemoveRagdollFromWorld"), TEXT("PlayTerrainEffect"), TEXT("PreloadExteriorCell"),
+		TEXT("SetAttractionActive"), TEXT("TetherToHorse") })
 	{
 		V.RegisterNative(Ref, Quiet, Nothing);
 	}
-	V.RegisterNative(Ref, TEXT("IsConveyorBeltOn"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 	V.RegisterNative(Ref, TEXT("IsFanMotorOn"), [](FNativeCall& C) { C.Result = SV::MakeBool(false); });
 
 	// Cells: public (kept); fog changes aren't drawn (the weather's fog is).
