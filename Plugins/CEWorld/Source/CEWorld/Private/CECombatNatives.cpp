@@ -76,6 +76,11 @@ bool UCEScriptSubsystem::IsActorDead(const FFormKey& Reference) const
 	return State && State->Dead.Contains(Reference);
 }
 
+bool UCEScriptSubsystem::IsActorUnconscious(const FFormKey& Reference) const
+{
+	return State && State->Unconscious.Contains(Reference);
+}
+
 void UCEScriptSubsystem::SetActorDead(const FFormKey& Reference, bool bDead, const FFormKey& Killer, bool bEvents)
 {
 	if (!State && !EnsureVM()) return;

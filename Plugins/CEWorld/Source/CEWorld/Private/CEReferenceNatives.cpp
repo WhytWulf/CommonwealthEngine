@@ -265,6 +265,24 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 			if (!From.IsNull()) SendInventoryEvent(From, TEXT("OnItemRemoved"), Base, { FormValue(Base, TEXT("Form")), SV::MakeInt(1), FormValue(Item, TEXT("ObjectReference")), FormValue(Me, TEXT("ObjectReference")) });
 			return;
 		}
+		// A leveled list into a container (not a character: they roll their own) is what it gives, rolled at the place's
+		// level, as the game adds it: a butcher's meat list is meat in its hopper, not the list.
+		if (FormType(Item) == Tag("LVLI") && !(CountCharacterItem && CountCharacterItem(Self(C), FFormKey()) >= 0))
+		{
+			const FFormKey Me = Self(C);
+			const TSharedPtr<const FCEGameData> Data = GameData();
+			const int32 Level = GetContentsLevel ? GetContentsLevel(Me, CurrentCellOf(Me)) : 0;
+			const TArray<FCEInventoryItem> Rolled = Data ? CEWorld::RollInventoryEntry(*Data, Item, FMath::Max(1, Int(C, 1, 1)), FMath::Rand(), Level) : TArray<FCEInventoryItem>();
+			UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: leveled list %s into %s gives %d kinds of item (level %d)"), *Item.ToString(), *Me.ToString(), Rolled.Num(), Level);
+			for (const FCEInventoryItem& R : Rolled)
+			{
+				const FFormKey Got = R.Item.ToKey();
+				if (FormType(Got) == Tag("LVLI")) continue;
+				const int32 Added = Change(Me, Got, R.Count);
+				if (Added > 0) SendInventoryEvent(Me, TEXT("OnItemAdded"), Got, { FormValue(Got, TEXT("Form")), SV::MakeInt(Added), SV(), SV() });
+			}
+			return;
+		}
 		const int32 N = Change(Self(C), Item, FMath::Max(1, Int(C, 1, 1)));
 		if (N > 0 && IsPlayerReference(Self(C)) && !Bool(C, 2, false) && ShowNotification)
 		{

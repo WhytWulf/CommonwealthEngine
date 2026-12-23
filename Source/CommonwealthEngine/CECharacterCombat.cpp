@@ -2024,6 +2024,27 @@ bool ACECharacter::PoseCorpse()
 	return true;
 }
 
+void ACECharacter::PlaceLimpBody(const FVector& Feet)
+{
+	USkeletalMeshComponent* Body = GetMesh();
+	if (!bRagdoll || !Body || !Body->IsSimulatingPhysics()) return;
+	// (The capsule stays where it stood when it fell: moving the actor moved the bodies by as much, wherever they lay.)
+	const FBoxSphereBounds B = Body->Bounds;
+	const FVector Delta = Feet + FVector(0.0, 0.0, B.BoxExtent.Z + 2.0) - B.Origin;
+	for (FBodyInstance* Bone : Body->Bodies)
+	{
+		if (!Bone) continue;
+		FTransform T = Bone->GetUnrealWorldTransform();
+		T.AddToTranslation(Delta);
+		Bone->SetBodyTransform(T, ETeleportType::TeleportPhysics);
+		Bone->SetLinearVelocity(FVector::ZeroVector, false);
+		Bone->SetAngularVelocityInRadians(FVector::ZeroVector, false);
+	}
+	Body->WakeAllRigidBodies();
+	RagdollStill = 0.f;
+	if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: limp body moved by %s"), *GetScriptReference().ToString(), *Delta.ToCompactString());
+}
+
 bool ACECharacter::StartRagdoll()
 {
 	if (bRagdoll) return true;

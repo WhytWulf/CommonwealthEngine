@@ -1754,6 +1754,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 					if (Convex.Vertices.Num()) Box = Box.ExpandBy(Convex.Radius * ToMesh.Scale);
 				}
 				if (Box.IsValid) Triggers.Add(Box);
+				UE_LOG(LogCEWorld, Verbose, TEXT("Asset cache: %s trigger on '%s' (body info at %s): %s"), *M.Path, *B.Node, *B.Position.ToString(), *Box.ToString());
 			}
 			// Named nodes of the meshes scripts work with by node (not every rock's and wall's).
 			if (Triggers.Num() || M.Nif.ConnectParents.Num() || M.Nif.Parts.Num() || !M.Nif.BehaviorGraph.IsEmpty())

@@ -795,6 +795,8 @@ public:
 	void SetActorBaseValue(const FFormKey& Reference, const FFormKey& Value, float Base, bool bIfUnset = false);
 	void SetActorCurrentValue(const FFormKey& Reference, const FFormKey& Value, float Current);
 	bool IsActorDead(const FFormKey& Reference) const;
+	/** Made unconscious by a script (SetUnconscious). */
+	bool IsActorUnconscious(const FFormKey& Reference) const;
 	/** How see-through scripts made an actor (Actor.SetAlpha; 1 = solid), and whether a magic effect makes it invisible
 	 *  (the Invisibility archetype: a Stealth Boy). */
 	float GetActorAlpha(const FFormKey& Reference) const;

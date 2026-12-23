@@ -986,6 +986,8 @@ private:
 public:
 	/** Limp in its ragdoll. */
 	bool IsLimp() const { return bRagdoll; }
+	/** A limp body moved by a script (MoveTo a corpse): its bodies go there together, lying on the spot, still. */
+	void PlaceLimpBody(const FVector& Feet);
 	/** Client: the farthest any of its ragdoll's bodies is from the host's (cm); -1 without the host's pose. */
 	float HostRagdollGap() const;
 	/** The host's pose's first body (its root), where it lies; zero without one. */

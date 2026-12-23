@@ -254,6 +254,13 @@ private:
 	TMap<FFormKey, TArray<FBox>> TriggerCache;
 	TSet<FFormKey> TriggerItems;
 	double NextBeltScan = 0.0;
+	/** Characters in built machines' trigger boxes (machine -> who, and whether they were down - dead, unconscious -
+	 *  when they came in: one who falls there comes in again, as the body that falls is a new one to Havok). */
+	TMap<FFormKey, TMap<FFormKey, bool>> CharactersInside;
+	double NextCharacterScan = 0.0;
+	/** Fallen bodies (ragdolls) near belts: a running belt carries them as it does things. */
+	TArray<TWeakObjectPtr<class USkeletalMeshComponent>> Ragdolls;
+	void ScanCharactersInMachines(class UCEScriptSubsystem* Scripts);
 	double NextLoadedCheck = 0.0;
 	/** The next power count is the one a loaded game starts with: no OnPowerOn / Off for it. */
 	bool bQuietPower = true;

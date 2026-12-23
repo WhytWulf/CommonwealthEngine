@@ -1801,6 +1801,74 @@ bool UCEWorkshopSubsystem::PushItem(const FFormKey& Reference, const FVector3f& 
 	return true;
 }
 
+void UCEWorkshopSubsystem::ScanCharactersInMachines(UCEScriptSubsystem* Scripts)
+{
+	UWorld* World = GetWorld();
+	struct FWho { FFormKey Ref; FVector At; bool bDown; };
+	TArray<FWho> Characters;
+	Ragdolls.Reset();
+	TArray<FVector> BeltsAt;
+	for (const TPair<FFormKey, UCEScriptSubsystem::FConveyorBelt>& B : Scripts->GetConveyorBelts())
+	{
+		if (const FCEWorkshopItem* Belt = B.Value.bOn ? Items.Find(B.Key) : nullptr) BeltsAt.Add(ItemPosition(*Belt));
+	}
+	if ((TriggerItems.Num() || BeltsAt.Num()) && Scripts->ReferenceOfActor)
+	{
+		for (TActorIterator<APawn> It(World); It; ++It)
+		{
+			const FFormKey Ref = Scripts->ReferenceOfActor(*It);
+			if (Ref.IsNull()) continue;
+			// Where the body is: a fallen one's ragdoll, not where it stood.
+			USkeletalMeshComponent* Mesh = It->FindComponentByClass<USkeletalMeshComponent>();
+			const FVector At = Mesh && Mesh->IsRegistered() ? Mesh->Bounds.Origin : It->GetActorLocation();
+			Characters.Add({ Ref, At, Scripts->IsActorDead(Ref) || Scripts->IsActorUnconscious(Ref) });
+			if (Mesh && Mesh->IsSimulatingPhysics())
+			{
+				for (const FVector& B : BeltsAt) if (FVector::DistSquared(B, At) < FMath::Square(1000.0))
+				{
+					Ragdolls.Add(Mesh);
+					UE_LOG(LogCEWorld, VeryVerbose, TEXT("Workshop: %s lies near a running belt at %s"), *Ref.ToString(), *At.ToCompactString());
+					break;
+				}
+			}
+		}
+	}
+	TSet<FFormKey> Machines(TriggerItems);
+	for (const TPair<FFormKey, TMap<FFormKey, bool>>& P : CharactersInside) Machines.Add(P.Key);
+	for (const FFormKey& T : Machines)
+	{
+		const FCEWorkshopItem* Machine = Items.Find(T);
+		TMap<FFormKey, bool>& Inside = CharactersInside.FindOrAdd(T);
+		TMap<FFormKey, bool> Now;
+		if (Machine && TriggerItems.Contains(T))
+		{
+			const FTransform MachineAt = ItemTransform(*Machine);
+			for (const FWho& W : Characters)
+			{
+				if (FVector::DistSquared(MachineAt.GetLocation(), W.At) > FMath::Square(1500.0)) continue;
+				const FVector Local = MachineAt.InverseTransformPosition(W.At);
+				bool bIn = false;
+				for (const FBox& Box : TriggersOf(Machine->Base)) bIn |= Box.ExpandBy(20.0).IsInside(Local);
+				UE_LOG(LogCEWorld, VeryVerbose, TEXT("Workshop: %s at %s of %s%s%s (trigger %s)"), *W.Ref.ToString(), *Local.ToCompactString(), *T.ToString(), bIn ? TEXT(", in its trigger") : TEXT(""), W.bDown ? TEXT(", down") : TEXT(""),
+					TriggersOf(Machine->Base).Num() ? *TriggersOf(Machine->Base)[0].ToString() : TEXT("-"));
+				if (bIn) Now.Add(W.Ref, W.bDown);
+			}
+		}
+		for (const TPair<FFormKey, bool>& Was : Inside)
+		{
+			const bool* Still = Now.Find(Was.Key);
+			if (!Still || (*Still && !Was.Value)) Scripts->OnTriggerLeave(T, Was.Key);
+		}
+		for (const TPair<FFormKey, bool>& Is : Now)
+		{
+			const bool* Was = Inside.Find(Is.Key);
+			if (!Was || (Is.Value && !*Was)) Scripts->OnTriggerEnter(T, Is.Key);
+		}
+		if (Now.IsEmpty()) CharactersInside.Remove(T);
+		else Inside = MoveTemp(Now);
+	}
+}
+
 void UCEWorkshopSubsystem::TickMachines(float DeltaSeconds)
 {
 	UWorld* World = GetWorld();
@@ -1830,6 +1898,11 @@ void UCEWorkshopSubsystem::TickMachines(float DeltaSeconds)
 		Loaded3D = MoveTemp(Near);
 	}
 	const TMap<FFormKey, UCEScriptSubsystem::FConveyorBelt>& Belts = Scripts->GetConveyorBelts();
+	if (Now >= NextCharacterScan && (TriggerItems.Num() || CharactersInside.Num() || Belts.Num() || Ragdolls.Num()))
+	{
+		NextCharacterScan = Now + 0.25;
+		ScanCharactersInMachines(Scripts);
+	}
 	if (InMotion.IsEmpty() && Belts.IsEmpty()) return;
 	// Running belts: where their tops are (in the belt's own space) and how fast they go (world).
 	struct FRunning { FTransform At; FBox Zone; FVector Velocity; };
@@ -1913,6 +1986,25 @@ void UCEWorkshopSubsystem::TickMachines(float DeltaSeconds)
 		const bool bStill = Body->GetPhysicsLinearVelocity().SizeSquared() < 9.0 && Body->GetPhysicsAngularVelocityInDegrees().SizeSquared() < 25.0;
 		M.StillFor = !M.bOnBelt && (bStill || !Body->IsAnyRigidBodyAwake()) ? M.StillFor + DeltaSeconds : 0.0;
 		if (M.StillFor > 1.5 || At.Z < -1.0e6) Settled.Add(Pair.Key);
+	}
+	// Fallen bodies on a running belt go along it too (a kill rides into the butcher's mouth).
+	for (const TWeakObjectPtr<USkeletalMeshComponent>& Weak : Ragdolls)
+	{
+		USkeletalMeshComponent* Mesh = Weak.Get();
+		if (!Mesh || !Mesh->IsSimulatingPhysics()) continue;
+		for (FBodyInstance* Bone : Mesh->Bodies)
+		{
+			if (!Bone) continue;
+			const FVector P = Bone->GetUnrealWorldTransform().GetLocation();
+			for (const FRunning& R : Running)
+			{
+				if (!R.Zone.IsInside(R.At.InverseTransformPosition(P))) continue;
+				FVector Target = R.Velocity;
+				if (FMath::Abs(Target.Z) < 1.0) Target.Z = Bone->GetUnrealWorldVelocity().Z;
+				Bone->SetLinearVelocity(Target, false);
+				break;
+			}
+		}
 	}
 	for (const FFormKey& Ref : Settled) StopMoving(Ref, true);
 	// Put away by a script while moving (a hopper took it in): no body, nothing drawn; the next look at what scripts

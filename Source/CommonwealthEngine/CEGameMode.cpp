@@ -1183,6 +1183,8 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				Body->TeleportTo(Where, Facing, false, true);
 				UE_LOG(LogCommonwealth, Log, TEXT("MoveTo: %s to %s: the spot is blocked, moved anyway"), *Reference.ToString(), *Where.ToString());
 			}
+			// A corpse: its body goes there, not only where it once stood.
+			if (Body->IsLimp()) Body->PlaceLimpBody(Where - FVector(0, 0, Body->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
 			return true;
 		};
 		Scripts->MoveToReference = [WeakMode](const FFormKey& Reference, const FFormKey& Target, const FPlacement& To)
