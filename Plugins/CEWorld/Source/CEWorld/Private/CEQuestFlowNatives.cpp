@@ -669,15 +669,40 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 		if (ListCharacterItems && ListCharacterItems(Me, Items)) for (const FFormKey& I : Items) Held.Emplace(I, CountCharacterItem ? CountCharacterItem(Me, I) : 0);
 		else for (const TPair<FFormKey, int32>& I : ReferenceContents(Me)) Held.Emplace(I.Key, I.Value);
 		Held.Sort([this, &Component](const TPair<FFormKey, int32>& A, const TPair<FFormKey, int32>& B) { return (A.Key == Component) > (B.Key == Component); });
+		// What a broken-down junk item had more than was wanted comes back as those components' scrap items (MNAM),
+		// as at a workbench.
+		TMap<FFormKey, int32> Back;
 		for (const TPair<FFormKey, int32>& I : Held)
 		{
 			const int32 Per = ComponentsIn(I.Key, Component);
+			FRecordData R;
+			const bool bJunk = I.Key != Component && Per > 0 && ReadRecord(I.Key, R) && R.Type == Tag("MISC");
 			for (int32 n = 0; n < I.Value && Left > 0 && Per > 0; ++n)
 			{
 				ChangeItem(Me, I.Key, -1);
+				const int32 Used = FMath::Min(Per, Left);
 				Left -= Per;
+				if (!bJunk) continue;
+				const TConstArrayView<uint8> B = R.Get(Tag("CVPA"));
+				for (int32 i = 0; i + 8 <= B.Num(); i += 8)
+				{
+					uint32 Id = 0, Count = 0;
+					FMemory::Memcpy(&Id, B.GetData() + i, 4);
+					FMemory::Memcpy(&Count, B.GetData() + i + 4, 4);
+					const FFormKey Part = Id ? R.ResolveFormId(Id) : FFormKey();
+					if (Part.IsNull() || Count == 0) continue;
+					Back.FindOrAdd(Part) += int32(Count) - (Part == Component ? Used : 0);
+				}
+				// (Each of the wanted component's lines was counted whole above; Used comes off only once.)
 			}
 			if (Left <= 0) break;
+		}
+		for (const TPair<FFormKey, int32>& P : Back)
+		{
+			FRecordData Cmpo;
+			const FFormKey Scrap = P.Value > 0 && ReadRecord(P.Key, Cmpo) ? Cmpo.GetFormKey(Tag("MNAM")) : FFormKey();
+			// (A scrap item that is itself the junk just broken: one adhesive from one c_Adhesive - nothing comes back.)
+			if (!Scrap.IsNull()) ChangeItem(Me, Scrap, P.Value);
 		}
 	});
 	V.RegisterNative(Ref, TEXT("StoreInWorkshop"), [this, Self](FNativeCall& C)
