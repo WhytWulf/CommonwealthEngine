@@ -334,6 +334,21 @@ public:
 	 *  applied over the weather's or cell's image space. */
 	void ApplyImageSpaceModifiers(struct FImageSpace& Space);
 	bool HasImageSpaceModifiers() const { return ImageSpaceModifiers.Num() > 0; }
+	/** What scripts set on sound categories (SoundCategory.SetVolume, Mute, Pause, SetFrequency), for whose ears: the
+	 *  host's (Player null) or a friend's (scripts running for them, their MCM). Not saved, as in the game. */
+	struct FSoundCategoryControl
+	{
+		FFormKey Player;
+		FFormKey Category;
+		float Volume = 1.f;
+		float Frequency = 1.f;
+		bool bMuted = false;
+		bool bPaused = false;
+	};
+	const TArray<FSoundCategoryControl>& GetSoundCategoryControls() const { return SoundCategoryControls; }
+	uint32 GetSoundCategoryRevision() const { return SoundCategoryRevision; }
+	/** Changes a sound category's controls for the acting player's ears (as SoundCategory's natives do). */
+	void ControlSoundCategory(const FFormKey& Category, TFunctionRef<void(FSoundCategoryControl&)> Change);
 	/** Puts on (null: takes off) the image space modifier a source shows, one per source ("scope", a magic effect, a
 	 *  script's IMAD), fading in or out over FadeSeconds. */
 	void SetImageSpaceModifier(FName Source, const FFormKey& Imad, float Strength = 1.f, float FadeSeconds = 0.f, const FFormKey& ForPlayer = FFormKey());
@@ -1134,6 +1149,8 @@ public:
 	static uint32 PlayerIdOf(const FFormKey& Reference);
 	/** The player the running script acts for (PlayerRef outside scripts, or scripts the host's world set going). */
 	FFormKey ActingPlayer() const;
+	TArray<FSoundCategoryControl> SoundCategoryControls;
+	uint32 SoundCategoryRevision = 0;
 	/** While alive, scripts started outside scripts run for this player (an event the game sends on their behalf). */
 	struct CEWORLD_API FScopedActingPlayer
 	{

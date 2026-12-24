@@ -88,6 +88,31 @@ struct FCENetImageSpace
 	}
 };
 
+/** What the host's scripts set on a sound category, for whose ears (null: the host's). */
+USTRUCT()
+struct FCENetSoundCategory
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FCENetForm Player;
+	UPROPERTY()
+	FCENetForm Category;
+	UPROPERTY()
+	float Volume = 1.f;
+	UPROPERTY()
+	float Frequency = 1.f;
+	UPROPERTY()
+	bool bMuted = false;
+	UPROPERTY()
+	bool bPaused = false;
+
+	bool operator==(const FCENetSoundCategory& O) const
+	{
+		return Player == O.Player && Category == O.Category && Volume == O.Volume && Frequency == O.Frequency && bMuted == O.bMuted && bPaused == O.bPaused;
+	}
+};
+
 /** What the host's scripts set on references that clients present: activation blocks, placed radios. */
 USTRUCT()
 struct FCENetReferenceState
@@ -695,6 +720,13 @@ private:
 	UPROPERTY(Replicated)
 	FCENetSky Sky;
 	/** Screen effects the host's scripts put on, for every player (players' own, a scope's, a chem's, stay local). */
+	/** Scripts' sound category controls (each player hears their own). */
+	UPROPERTY(Replicated)
+	TArray<FCENetSoundCategory> SoundCategories;
+	uint32 SoundCategoryRevisionSent = MAX_uint32;
+	/** Server: copies the scripts' controls; everyone: applies those for the local player's ears. */
+	void SyncSoundCategories();
+
 	UPROPERTY(ReplicatedUsing = OnRep_ImageSpaces)
 	TArray<FCENetImageSpace> ImageSpaces;
 	UFUNCTION()

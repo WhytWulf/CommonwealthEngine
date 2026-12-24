@@ -318,9 +318,10 @@ TSharedPtr<const FCEGameData> UCEAudioSubsystem::Data() const
 	return Worlds->GetGameData(Error);
 }
 
-FName UCEAudioSubsystem::GroupOf(const FFormKey& Category, float& OutVolume)
+FName UCEAudioSubsystem::GroupOf(const FFormKey& Category, float& OutVolume, TArray<FFormKey>* OutChain)
 {
 	OutVolume = 1.f;
+	if (OutChain) OutChain->Reset();
 	const TSharedPtr<const FCEGameData> D = Data();
 	FName Group = TEXT("Effects");
 	FFormKey At = Category;
@@ -336,6 +337,7 @@ FName UCEAudioSubsystem::GroupOf(const FFormKey& Category, float& OutVolume)
 			if (!Known) CEData::DecodeSoundCategory(R, Categories.Add(At)), Known = Categories.Find(At);
 		}
 		if (!Known) break;
+		if (OutChain) OutChain->Add(At);
 		OutVolume *= Known->StaticVolume;
 		if (Group == TEXT("Effects"))
 		{
@@ -373,7 +375,7 @@ const UCEAudioSubsystem::FResolved* UCEAudioSubsystem::Resolve(const FFormKey& D
 		Out->bHasOutput = true;
 		Out->Effects = EffectsOf(Out->Output);
 	}
-	Out->Group = GroupOf(Sound.Category, Out->CategoryVolume);
+	Out->Group = GroupOf(Sound.Category, Out->CategoryVolume, &Out->Categories);
 	Slot = Out;
 	return Slot.Get();
 }
@@ -520,6 +522,7 @@ int32 UCEAudioSubsystem::Play(const FFormKey& Descriptor, const FVector& Locatio
 		P.FalloffEnd = R->Output.FadeOutEnd;
 	}
 	P.Group = R->Group;
+	P.Categories = R->Categories;
 	P.Effects = R->Effects;
 	if (CVarAudioLog.GetValueOnGameThread())
 	{
@@ -616,8 +619,93 @@ int32 UCEAudioSubsystem::PlayEditorId(const FString& EditorId, const FVector* Lo
 	return Known->IsNull() ? 0 : Location ? Play(*Known, *Location) : Play2D(*Known);
 }
 
+TArray<FFormKey> UCEAudioSubsystem::DefaultCategoriesOf(FName Group, bool bPlaced)
+{
+	// The game's categories by editor id: speech, music, the Pip-Boy's radio and radios in the world, effects.
+	const TCHAR* EditorId = Group == TEXT("Voice") ? TEXT("AudioCategoryVOCGeneral") : Group == TEXT("Music") ? TEXT("AudioCategoryMUS")
+		: Group == TEXT("Radio") ? (bPlaced ? TEXT("AudioCategoryRadioInWorld") : TEXT("AudioCategoryRadio")) : TEXT("AudioCategorySFX");
+	const FName Key(EditorId);
+	if (const TArray<FFormKey>* Known = DefaultCategoryChains.Find(Key)) return *Known;
+	const TSharedPtr<const FCEGameData> D = Data();
+	if (!D) return {};
+	TArray<FFormKey> Chain;
+	float Unused = 1.f;
+	const FFormKey Category = D->GetDatabase().FindByEditorId(MakeTag("SNCT"), EditorId);
+	if (!Category.IsNull()) GroupOf(Category, Unused, &Chain);
+	DefaultCategoryChains.Add(Key, Chain);
+	return Chain;
+}
+
+float UCEAudioSubsystem::ControlledVolume(const TArray<FFormKey>& Chain, float* OutPitch, bool* OutPaused) const
+{
+	float Volume = 1.f, Pitch = 1.f;
+	bool bPaused = false;
+	for (const FFormKey& C : Chain)
+	{
+		const FCategoryControl* Control = CategoryControls.Find(C);
+		if (!Control) continue;
+		Volume *= Control->bMuted ? 0.f : FMath::Clamp(Control->Volume, 0.f, 1.f);
+		Pitch *= FMath::Clamp(Control->Frequency, 0.1f, 4.f);
+		bPaused |= Control->bPaused;
+	}
+	if (OutPitch) *OutPitch = Pitch;
+	if (OutPaused) *OutPaused = bPaused;
+	return Volume;
+}
+
+void UCEAudioSubsystem::SetCategoryControls(const TMap<FFormKey, FCategoryControl>& Controls)
+{
+	if (Controls.OrderIndependentCompareEqual(CategoryControls)) return;
+	CategoryControls = Controls;
+	for (TPair<int32, FPlaying>& Pair : Playing)
+	{
+		FPlaying& P = Pair.Value;
+		ApplyVolume(P);
+		if (UAudioComponent* C = P.Component.Get())
+		{
+			float Pitch = 1.f;
+			bool bPaused = false;
+			ControlledVolume(P.Categories, &Pitch, &bPaused);
+			C->SetPitchMultiplier(P.Pitch * Pitch);
+			C->SetPaused(bPaused);
+		}
+	}
+	if (CVarAudioLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Audio: %d sound categories controlled by scripts"), CategoryControls.Num());
+}
+
+float UCEAudioSubsystem::GetControlledVolume(const FFormKey& Category)
+{
+	float Static = 1.f;
+	TArray<FFormKey> Chain;
+	GroupOf(Category, Static, &Chain);
+	return ControlledVolume(Chain);
+}
+
+FString UCEAudioSubsystem::DescribeCategory(const FFormKey& Category)
+{
+	float Static = 1.f;
+	TArray<FFormKey> Chain;
+	GroupOf(Category, Static, &Chain);
+	FString Out = FString::Printf(TEXT("static volume %.2f, chain:"), Static);
+	const TSharedPtr<const FCEGameData> D = Data();
+	for (const FFormKey& C : Chain)
+	{
+		FRecordData R;
+		FString Error;
+		const FString Name = D && D->GetDatabase().Read(C, R, Error) ? R.GetString(MakeTag("EDID")) : C.ToString();
+		const FCategoryControl* Control = CategoryControls.Find(C);
+		Out += FString::Printf(TEXT(" %s"), *Name);
+		if (Control) Out += FString::Printf(TEXT(" [vol %.2f%s%s freq %.2f]"), Control->Volume, Control->bMuted ? TEXT(" muted") : TEXT(""), Control->bPaused ? TEXT(" paused") : TEXT(""), Control->Frequency);
+	}
+	float Pitch = 1.f;
+	bool bPaused = false;
+	const float V = ControlledVolume(Chain, &Pitch, &bPaused);
+	return Out + FString::Printf(TEXT(" -> x%.2f volume, x%.2f pitch%s"), V, Pitch, bPaused ? TEXT(", paused") : TEXT(""));
+}
+
 int32 UCEAudioSubsystem::Start(FPlaying&& P)
 {
+	if (P.Categories.IsEmpty()) P.Categories = DefaultCategoriesOf(P.Group, !P.b2D || P.bAttached);
 	const int32 Handle = NextHandle++;
 	P.StartedAt = FPlatformTime::Seconds();
 	FPlaying& Slot = Playing.Add(Handle, MoveTemp(P));
@@ -648,7 +736,10 @@ bool UCEAudioSubsystem::Launch(FPlaying& P, TSharedRef<const FCEPcm> Pcm)
 	Component->bIsUISound = false;
 	Component->bAllowSpatialization = !P.b2D;
 	Component->SetSound(Wave);
-	Component->SetPitchMultiplier(P.Pitch);
+	float ScriptPitch = 1.f;
+	bool bScriptPaused = false;
+	ControlledVolume(P.Categories, &ScriptPitch, &bScriptPaused);
+	Component->SetPitchMultiplier(P.Pitch * ScriptPitch);
 	if (!P.b2D)
 	{
 		FSoundAttenuationSettings& A = Component->AttenuationOverrides;
@@ -683,6 +774,7 @@ bool UCEAudioSubsystem::Launch(FPlaying& P, TSharedRef<const FCEPcm> Pcm)
 	P.StartedAt = FPlatformTime::Seconds();
 	ApplyVolume(P);
 	Component->Play();
+	if (bScriptPaused) Component->SetPaused(true);
 	return true;
 }
 
@@ -690,7 +782,7 @@ void UCEAudioSubsystem::ApplyVolume(FPlaying& P)
 {
 	if (UAudioComponent* C = P.Component.Get())
 	{
-		float V = P.Volume * GetGroupVolume(P.Group);
+		float V = P.Volume * GetGroupVolume(P.Group) * ControlledVolume(P.Categories);
 		if (P.Group == TEXT("Music")) V *= CVarMusicVolume.GetValueOnGameThread();
 		if (P.FadeOutUntil > 0.0)
 		{

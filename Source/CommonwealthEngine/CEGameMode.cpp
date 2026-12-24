@@ -3197,6 +3197,14 @@ void ACEGameMode::TickNetTest()
 				}
 				if (Scripts->SetActorGraphVariable) Scripts->SetActorGraphVariable(UCEScriptSubsystem::PlayerReference(), TEXT("NetTestVariable"), 0, 0.42f);
 				Scripts->SetFaceExpression(Player, TArray<uint8>{ 0, 60 });
+				// Sound categories: the host's scripts turn the music down for the host; ones running for the friend mute
+				// it for them. Each hears their own.
+				const FFormKey Music(TEXT("Fallout4.esm"), 0x071E64);
+				Scripts->ControlSoundCategory(Music, [](UCEScriptSubsystem::FSoundCategoryControl& S) { S.Volume = 0.3f; });
+				{
+					UCEScriptSubsystem::FScopedActingPlayer As(Scripts, Friend);
+					Scripts->ControlSoundCategory(Music, [](UCEScriptSubsystem::FSoundCategoryControl& S) { S.bMuted = true; });
+				}
 				// A magic effect's screen effect on them: their view alone.
 				if (!NetTestImad.IsNull()) Scripts->SetImageSpaceModifier(TEXT("effect_nettest"), NetTestImad, 1.f, 0.f, Player);
 				// Scripts find the friend's character by it (where it stands, as Find has it).

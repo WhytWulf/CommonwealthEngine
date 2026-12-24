@@ -550,6 +550,49 @@ void ACEGameState::TickSoundWaits()
 	if (HasAuthority() && PlayingSounds.Num() > 64) PlayingSounds.RemoveAt(0, PlayingSounds.Num() - 64);
 }
 
+void ACEGameState::SyncSoundCategories()
+{
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (HasAuthority() && Scripts && Scripts->GetSoundCategoryRevision() != SoundCategoryRevisionSent)
+	{
+		SoundCategoryRevisionSent = Scripts->GetSoundCategoryRevision();
+		TArray<FCENetSoundCategory> Now;
+		for (const UCEScriptSubsystem::FSoundCategoryControl& S : Scripts->GetSoundCategoryControls())
+		{
+			FCENetSoundCategory& N = Now.AddDefaulted_GetRef();
+			N.Player = FCENetForm(S.Player);
+			N.Category = FCENetForm(S.Category);
+			N.Volume = S.Volume;
+			N.Frequency = S.Frequency;
+			N.bMuted = S.bMuted;
+			N.bPaused = S.bPaused;
+		}
+		if (Now != SoundCategories) SoundCategories = MoveTemp(Now);
+	}
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	if (!Audio || (SoundCategories.IsEmpty() && SoundCategoryRevisionSent == MAX_uint32 && HasAuthority())) return;
+	// This machine's ears: the host's are the null player's; a friend's, their own reference's.
+	FFormKey Mine;
+	if (!HasAuthority())
+	{
+		const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+		const ACECharacter* Me = PC ? Cast<ACECharacter>(PC->GetPawn()) : nullptr;
+		if (!Me) return;
+		Mine = Me->GetScriptReference();
+	}
+	TMap<FFormKey, UCEAudioSubsystem::FCategoryControl> Controls;
+	for (const FCENetSoundCategory& N : SoundCategories)
+	{
+		if (N.Player.ToFormKey() != Mine) continue;
+		UCEAudioSubsystem::FCategoryControl& C = Controls.Add(N.Category.ToFormKey());
+		C.Volume = N.Volume;
+		C.Frequency = N.Frequency;
+		C.bMuted = N.bMuted;
+		C.bPaused = N.bPaused;
+	}
+	Audio->SetCategoryControls(Controls);
+}
+
 void ACEGameState::SyncImageSpaces()
 {
 	// (Host world time is server time.)
@@ -880,6 +923,7 @@ void ACEGameState::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	TickSoundWaits();
 	if (HasAuthority()) SyncImageSpaces();
+	SyncSoundCategories();
 	if (HasAuthority() && GetWorld()->GetTimeSeconds() >= NextReferenceStateCheck)
 	{
 		NextReferenceStateCheck = GetWorld()->GetTimeSeconds() + 0.25;
@@ -1020,6 +1064,7 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, WorldAnimations);
 	DOREPLIFETIME(ACEGameState, BrokenLights);
 	DOREPLIFETIME(ACEGameState, ImageSpaces);
+	DOREPLIFETIME(ACEGameState, SoundCategories);
 	DOREPLIFETIME(ACEGameState, ReferenceState);
 	DOREPLIFETIME(ACEGameState, Fires);
 	DOREPLIFETIME(ACEGameState, PlayingSounds);

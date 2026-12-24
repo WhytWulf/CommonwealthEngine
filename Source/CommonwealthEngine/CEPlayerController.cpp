@@ -2272,7 +2272,9 @@ void ACEPlayerController::TickNetTest()
 		const bool bBlocked = Scripts->IsActivationBlocked(FFormKey(TEXT("Fallout4.esm"), 0x001977)) && Scripts->IsActivationHidden(FFormKey(TEXT("Fallout4.esm"), 0x001977))
 			&& Scripts->GetActivateTextOverride(FFormKey(TEXT("Fallout4.esm"), 0x0019F8)) == TEXT("NetTest Prompt");
 		const ACEGameState* World = GetWorld()->GetGameState<ACEGameState>();
-		const UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+		UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+		// Their own ears: music muted by scripts running for them, not turned down as the host's were.
+		const bool bOwnSound = Audio && Audio->GetControlledVolume(FFormKey(TEXT("Fallout4.esm"), 0x071E64)) == 0.f;
 		const double Aired = Audio ? Audio->OnAirFor(FFormKey(TEXT("Fallout4.esm"), 0x0001977)) : -1.0;
 		// (On air here from partway in: it began on the host before this player joined.)
 		const bool bSounds = World && World->GetPlayingSoundCount() > 0 && World->GetScriptMusicCount() > 0 && Aired > 3.0;
@@ -2410,14 +2412,14 @@ void ACEPlayerController::TickNetTest()
 		}
 		const bool bLooks = bObject && bPlacedLook && FMath::IsNearlyEqual(Host->GetScriptScale(), 1.25f, 0.01f) && FMath::IsNearlyEqual(float(Host->GetActorScale3D().X), 1.25f, 0.01f)
 			&& FMath::IsNearlyEqual(Host->GetScriptAlpha(), 0.5f, 0.01f) && FMath::IsNearlyEqual(Me->GetScriptScale(), 1.f, 0.01f);
-		if (bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1 && bNetTestRagdollFollowed && bRace && bVariable && bAnimatedScaled && bLooseScaled && bRollover && bNetTestSawHostDown
+		if (bOwnSound && bLooks && bMods && bNotMine && Effects > 0 && Fires > 0 && bBlocked && bSounds && bClutter && MyEffects == 1 && bNetTestRagdollFollowed && bRace && bVariable && bAnimatedScaled && bLooseScaled && bRollover && bNetTestSawHostDown
 			&& bNetTestPhysicsLogged && NetTestPhysicsDrift < 25.0 && bNetTestPerkGone)
 		{
 			Finish(TEXT("CLIENT"), true, FString::Printf(TEXT("host's script item mod drawn on the host only, this player's own item mod, face and screen effect, %d shared screen effects, %d fires, a sound, music and the radio line partway in, knocked clutter where the host's lies (from before joining), vault door blocked, a script's activate prompt, the host's rollover answer, the host found knocked down, host bigger and see-through, an object scaled and another seen gliding, the host's ragdoll followed, this player a ghoul by script, the host's graph variable, an animated model and a loose body scaled, a moved model's physics parts with it (%.1f cm), a perk's activate choice offered, taken and gone"), Effects, Fires, NetTestPhysicsDrift));
 		}
 		else if (FMath::Fmod(GetWorld()->GetTimeSeconds(), 5.0) < GetWorld()->GetDeltaSeconds())
 		{
-			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, ragdoll %d, race %d, variable %d, animated %d, loose %d, rollover %d, down %d, sounds %d (playing %d, music %d)"), bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bNetTestRagdollFollowed, bRace, bVariable, bAnimatedScaled, bLooseScaled, bRollover, bNetTestSawHostDown, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
+			UE_LOG(LogCommonwealth, Display, TEXT("Net test: waiting: own sound %d, mods %d, not mine %d, effects %d, fires %d, blocked %d, looks %d, clutter %d, own effects %d, ragdoll %d, race %d, variable %d, animated %d, loose %d, rollover %d, down %d, sounds %d (playing %d, music %d)"), bOwnSound, bMods, bNotMine, Effects, Fires, bBlocked, bLooks, bClutter, MyEffects, bNetTestRagdollFollowed, bRace, bVariable, bAnimatedScaled, bLooseScaled, bRollover, bNetTestSawHostDown, bSounds, World ? World->GetPlayingSoundCount() : -1, World ? World->GetScriptMusicCount() : -1);
 		}
 		return;
 	}
@@ -3756,6 +3758,14 @@ void ACEPlayerController::mfg(const FString& Who, int32 Id, int32 Intensity)
 	}
 	Scripts->SetFaceExpression(Body->GetScriptReference(), MoveTemp(Values));
 	UE_LOG(LogCommonwealth, Log, TEXT("mfg: %s %s = %d"), *Body->GetScriptReference().ToString(), Id >= 0 ? *CEWorld::MfgMorphName(Id).ToString() : TEXT("neutral"), Intensity);
+}
+
+void ACEPlayerController::soundcat(const FString& Category)
+{
+	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);
+	const FFormKey Key = CEData::ParseFormKey(Category);
+	if (!Audio || Key.IsNull()) { UE_LOG(LogCommonwealth, Warning, TEXT("soundcat: no audio or no form %s"), *Category); return; }
+	UE_LOG(LogCommonwealth, Log, TEXT("soundcat %s: %s"), *Category, *Audio->DescribeCategory(Key));
 }
 
 void ACEPlayerController::blastat(const FString& Who, const FString& Explosion, float Distance, const FString& By)

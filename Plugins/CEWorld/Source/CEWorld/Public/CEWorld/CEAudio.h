@@ -165,6 +165,23 @@ public:
 	/** Whether a descriptor's conditions allow it now (functions we can't evaluate count as met). */
 	bool ConditionsMet(const FFormKey& Descriptor);
 
+	/** What scripts set on a sound category (SoundCategory.SetVolume, Mute, Pause, SetFrequency): every sound in it or
+	 *  under it (its parent chain) is heard so, playing ones at once. */
+	struct FCategoryControl
+	{
+		float Volume = 1.f;
+		float Frequency = 1.f;
+		bool bMuted = false;
+		bool bPaused = false;
+		bool operator==(const FCategoryControl& O) const { return Volume == O.Volume && Frequency == O.Frequency && bMuted == O.bMuted && bPaused == O.bPaused; }
+	};
+	/** Replaces every category's controls (those not given: as the records have them). */
+	void SetCategoryControls(const TMap<FFormKey, FCategoryControl>& Controls);
+	/** What scripts' controls make of a category's sounds' volume now (1: untouched, 0: muted). */
+	float GetControlledVolume(const FFormKey& Category);
+	/** Debug: a category's chain (itself up to the master) and its controls. */
+	FString DescribeCategory(const FFormKey& Category);
+
 	/** Volumes the player sets (0-1), by group. */
 	void SetGroupVolume(FName Group, float Volume);
 	float GetGroupVolume(FName Group) const;
@@ -193,6 +210,8 @@ private:
 		bool bHasOutput = false;
 		float CategoryVolume = 1.f;
 		FName Group;
+		/** Its category and that one's parents, up to the master. */
+		TArray<FFormKey> Categories;
 	};
 	struct FPlaying
 	{
@@ -215,6 +234,8 @@ private:
 		float FalloffStart = 0.f;
 		float FalloffEnd = 0.f;
 		FName Group;
+		/** Its sound category chain (scripts' controls on any of them apply). */
+		TArray<FFormKey> Categories;
 		double LoopBegin = 0.0, LoopEnd = 0.0;
 		int32 LoopCount = 0;
 		double StartedAt = 0.0;
@@ -231,7 +252,13 @@ private:
 
 	TSharedPtr<const FCEGameData> Data() const;
 	const FResolved* Resolve(const FFormKey& Descriptor);
-	FName GroupOf(const FFormKey& Category, float& OutVolume);
+	FName GroupOf(const FFormKey& Category, float& OutVolume, TArray<FFormKey>* OutChain = nullptr);
+	/** Sounds played without a descriptor (speech, music, radio lines, files): the game's category for them. */
+	TArray<FFormKey> DefaultCategoriesOf(FName Group, bool bPlaced);
+	/** What scripts' controls make of a chain: a volume factor (0 muted), a pitch factor, paused. */
+	float ControlledVolume(const TArray<FFormKey>& Chain, float* OutPitch = nullptr, bool* OutPaused = nullptr) const;
+	TMap<FFormKey, FCategoryControl> CategoryControls;
+	TMap<FName, TArray<FFormKey>> DefaultCategoryChains;
 	/** Starts a decode if not cached; true if ready. */
 	TSharedPtr<const FCEPcm> GetPcm(const FString& Path, bool bMono, const FOutputEffects& Effects = FOutputEffects(), bool bLoops = false);
 	/** The cache's key: the file, folded to mono or not, through an effect chain or not. */
