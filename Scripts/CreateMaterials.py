@@ -220,6 +220,12 @@ def wind_collection():
 WIND_MPC = None
 
 
+# The look push (see LOOK_COLOR): LookLand = (normal strength, local contrast, parallax depth, saturation), LookObject =
+# (normal strength, local contrast, saturation, unused); 1 = the textures as they are. ACEExteriorActor sets them from
+# the ce.Look.* settings; these are what interiors start with.
+LOOK_DEFAULTS = {'LookLand': unreal.LinearColor(1.8, 1.6, 0.035, 1.1), 'LookObject': unreal.LinearColor(1.6, 1.5, 1.08, 0)}
+
+
 def weather_collection():
     """MPC_CE_Weather: Surface = (wetness, snow cover, rain, sand cover) 0..1; Drift = (direction the lying snow was blown,
     xy unit, strength 0..1, unused); SkyCapture = the top-down roof depth
@@ -234,12 +240,16 @@ def weather_collection():
     # material not regenerated in this run failing to compile).
     have = {str(v.get_editor_property('parameter_name')): v for v in mpc.get_editor_property('vector_parameters')}
     params = []
-    for name in ('Surface', 'SkyCapture', 'Splash0', 'Splash1', 'Splash2', 'Splash3', 'Drift', 'Prints', 'World', 'SkyOcclusion'):
+    for name in ('Surface', 'SkyCapture', 'Splash0', 'Splash1', 'Splash2', 'Splash3', 'Drift', 'Prints', 'World', 'SkyOcclusion',
+                 'LookLand', 'LookObject'):
         v = have.get(name)
+        if v is not None and name in LOOK_DEFAULTS:
+            v.set_editor_property('default_value', LOOK_DEFAULTS[name])  # (kept in step with the ce.Look.* defaults)
         if v is None:
             v = unreal.CollectionVectorParameter()
             v.set_editor_property('parameter_name', name)
-            v.set_editor_property('default_value', unreal.LinearColor(0, 0, 0, 0 if name in ('World', 'SkyOcclusion') else -100))
+            v.set_editor_property('default_value', LOOK_DEFAULTS[name] if name in LOOK_DEFAULTS
+                                  else unreal.LinearColor(0, 0, 0, 0 if name in ('World', 'SkyOcclusion') else -100))
         params.append(v)
     mpc.set_editor_property('vector_parameters', params)
     save(mpc)
@@ -531,6 +541,39 @@ def add_sky_occlusion(m):
     MEL.connect_material_property(node, '', unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
 
 
+def add_look(m, base, normal, normal_out, factor, look):
+    """The look push (LOOK_*) on a surface's colour and normal: Factor = LOOK_FACTOR's node, Look = 'LookLand' or
+    'LookObject'. Returns (colour node, normal node, normal pin)."""
+    c = expr(m, unreal.MaterialExpressionCollectionParameter, -450, -500, collection=WEATHER_MPC)
+    c.set_editor_property('parameter_name', look)
+    sat = expr(m, unreal.MaterialExpressionComponentMask, -350, -500, r=False, g=False, b=False, a=True) if look == 'LookLand' \
+        else expr(m, unreal.MaterialExpressionComponentMask, -350, -500, r=False, g=False, b=True, a=False)
+    link(c, '', sat, '')
+    k = expr(m, unreal.MaterialExpressionComponentMask, -350, -450, r=True, g=False, b=False, a=False)
+    link(c, '', k, '')
+    color = custom(m, -200, -400, LOOK_COLOR, ['Base', 'F', 'Sat'])
+    link(base, '', color, 'Base')
+    link(factor, '', color, 'F')
+    link(sat, '', color, 'Sat')
+    n = custom(m, -200, 250, LOOK_NORMAL, ['TN', 'K'])
+    link(normal, normal_out, n, 'TN')
+    link(k, '', n, 'K')
+    return color, n, ''
+
+
+def look_factor(m, d, d_out, low, low_out, look):
+    """LOOK_FACTOR's node from a colour sample and its blurred self, with the contrast from Look's G."""
+    c = expr(m, unreal.MaterialExpressionCollectionParameter, -650, -650, collection=WEATHER_MPC)
+    c.set_editor_property('parameter_name', look)
+    k = expr(m, unreal.MaterialExpressionComponentMask, -550, -650, r=False, g=True, b=False, a=False)
+    link(c, '', k, '')
+    f = custom(m, -450, -600, LOOK_FACTOR, ['D', 'Low', 'K'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    link(d, d_out, f, 'D')
+    link(low, low_out, f, 'Low')
+    link(k, '', f, 'K')
+    return f
+
+
 def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False, spec=None, soft=None):
     """Weather on a surface: Base, Rough and the tangent-space Normal through SURFACE_WEATHER_*; connects base colour,
     roughness and normal, and specular when given Spec (node, output pin). Foliage takes snow in clumps. Soft: a node
@@ -609,9 +652,12 @@ def add_wind(m, base):
     return node
 
 
-HAIR_UV = """float g = clamp(dot(D, float3(0.3333, 0.3333, 0.3334)), 0.01, 0.99);
+# Remap.x: 0 none; 1 hair (brightness across, the hair colour's row down); 2 an object's palette (BGSM greyscale to
+# palette: the diffuse's green across, row Remap.y - (1 - vertex red) down, the palette's colour as it is).
+HAIR_UV = """if (Remap.x > 1.5) return float2(clamp(D.g, 0.01, 0.99), clamp(Remap.y - (1.0 - VC.r), 0.01, 0.99));
+float g = clamp(dot(D, float3(0.3333, 0.3333, 0.3334)), 0.01, 0.99);
 return float2(g, Remap.y);"""
-HAIR = """float3 c = (Remap.x < 0.5 ? D : L) * VC.rgb;
+HAIR = """float3 c = Remap.x > 1.5 ? L : (Remap.x < 0.5 ? D : L) * VC.rgb;
 // Skin tone (SkinTint: sRGB colour, A = strength): darkens the skin by the colour, in stored (gamma) values as the
 // face's tint layers do (see TINT_LAYER, blend 3).
 if (Skin.a > 0)
@@ -883,9 +929,10 @@ def make(name, blend, two_sided, lod=False, wind=False, skin=False, eye=False):
     # The lookup is an ordinary colour sample (so it's decoded from sRGB like every other colour texture).
     remap = expr(m, unreal.MaterialExpressionVectorParameter, -900, -1300, parameter_name='HairRemap',
                  default_value=unreal.LinearColor(0, 0, 0, 0))
-    lut_uv = custom(m, -750, -1200, HAIR_UV, ['D', 'Remap'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+    lut_uv = custom(m, -750, -1200, HAIR_UV, ['D', 'Remap', 'VC'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT2)
     link(diffuse, 'RGB', lut_uv, 'D')
     link(remap, '', lut_uv, 'Remap')
+    link(vcolor, '', lut_uv, 'VC')
     lut = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, -1200, parameter_name='HairLUT',
                texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
     link(lut_uv, '', lut, 'UVs')
@@ -960,6 +1007,13 @@ def make(name, blend, two_sided, lod=False, wind=False, skin=False, eye=False):
         link(rough, '', polished, 'Rough')
         link(metal, '', polished, 'M')
         rough = polished
+    if not (skin or eye or lod):
+        low = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, -150, parameter_name='Diffuse',
+                   texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+        low.set_editor_property('mip_value_mode', unreal.TextureMipValueMode.TMVM_MIP_BIAS)
+        low.set_editor_property('const_mip_value', 5)
+        link(final_uv, '', low, 'UVs')
+        base, normal_node, normal_pin = add_look(m, base, normal_node, normal_pin, look_factor(m, diffuse, 'RGB', low, 'RGB', 'LookObject'), 'LookObject')
     add_surface_weather(m, base, rough, normal_node, normal_out=normal_pin, foliage=wind or base_blend == unreal.BlendMode.BLEND_MASKED, spec=spec_in)
 
     # Emissive (light fixtures, screens, signs) = glow map * Emissive colour (colour times multiplier; black = none),
@@ -1509,6 +1563,47 @@ def make_stealth():
 
 B = unreal.BlendMode
 LANDSCAPE_LAYERS = 7
+
+# The look push. Local contrast: each pixel's brightness pushed away from its texture's blurred self (a low mip), by
+# F = how much, as a factor on the final colour (so tints and vertex colour stay as they were and nothing gets lighter or
+# darker overall); then saturation round the brightness. D = the texture's colour here, Low = blurred, K = contrast.
+LOOK_FACTOR = """float l = dot(D, float3(0.2126, 0.7152, 0.0722));
+float b = dot(Low, float3(0.2126, 0.7152, 0.0722));
+return clamp((b + (l - b) * K) / max(l, 0.002), 0.25, 3.0);"""
+LOOK_COLOR = """float3 c = Base * F;
+float l = dot(c, float3(0.2126, 0.7152, 0.0722));
+return max(lerp(l.xxx, c, Sat), 0);"""
+# Normal maps deeper: their slopes scaled (K = strength), arriving unpacked (-1..1).
+LOOK_NORMAL = """return normalize(float3(TN.xy * K, max(TN.z, 0.05)));"""
+
+
+def land_layers(body, low=False):
+    """HLSL: for each terrain layer with weight (base fills the rest), `body` with i = its index, w = its weight, T/TSampler
+    its diffuse texture object; layers with no weight aren't sampled."""
+    out = ['float lw[7]; float tot = W1.x + W1.y + W2.x + W2.y + W3.x + W3.y;',
+           'lw[0] = max(0, 1 - tot); lw[1] = W1.x; lw[2] = W1.y; lw[3] = W2.x; lw[4] = W2.y; lw[5] = W3.x; lw[6] = W3.y;',
+           'float norm = 1.0 / max(tot, 1.0);']
+    for i in range(LANDSCAPE_LAYERS):
+        out.append('if (lw[%d] > 0.002) { float w = lw[%d] * norm; %s }' % (i, i, body.replace('T,', 'D%d,' % i).replace('TSampler', 'D%dSampler' % i)))
+    return '\n'.join(out)
+
+
+# Terrain parallax: the ground's relief from its brightness (dark = low: gaps between stones, ruts), relative to its
+# blurred self, offsets where the textures are read along the view (two steps). Look.z = depth (texture repeats).
+LAND_PARALLAX = ('float2 gx = ddx(UV), gy = ddy(UV);\n'
+                 'float3 V = mul((float3x3)Parameters.TangentToWorld, Parameters.CameraVector);\n'
+                 'float2 dir = V.xy / max(V.z, 0.25) * Look.z;\n'
+                 'float2 uv = UV;\n'
+                 'if (Look.z <= 0.0) return UV;\n'
+                 '[unroll] for (int step = 0; step < 2; ++step) {\n'
+                 'float h = 0;\n'
+                 + land_layers('float3 c = Texture2DSampleGrad(T, TSampler, uv, gx, gy).rgb; float3 cl = Texture2DSampleBias(T, TSampler, uv, 5.0).rgb;'
+                               ' h += w * (dot(c, float3(0.3, 0.6, 0.1)) - dot(cl, float3(0.3, 0.6, 0.1)));') +
+                 '\nh = clamp(h * 3.0, -1.0, 1.0);\n'
+                 'uv = lerp(uv, UV + dir * h, step == 0 ? 1.0 : 0.5);\n'
+                 '}\nreturn uv;')
+# The terrain's blurred colour (its layers' low mips, blended) at the parallax place.
+LAND_LOW = 'float3 o = 0;\n' + land_layers('o += w * Texture2DSampleBias(T, TSampler, UV, 5.0).rgb;') + '\nreturn o;'
 # Layers are weighted by their opacity and the base fills what's left; normalised where layers add up past 1.
 BLEND = """float w[6] = { W1.x, W1.y, W2.x, W2.y, W3.x, W3.y };
 float3 v[7] = { L0, L1, L2, L3, L4, L5, L6 };
@@ -1528,6 +1623,24 @@ def make_landscape():
     link(uv, '', tiled, 'A')
     link(tile, '', tiled, 'B')
     weights = [expr(m, unreal.MaterialExpressionTextureCoordinate, -1000, -900 + 120 * i, coordinate_index=i + 1) for i in range(3)]
+    # Texture objects of the layers' diffuse (same parameters as the samples below) for the parallax and blur passes.
+    objs = [expr(m, unreal.MaterialExpressionTextureObjectParameter, -1400, -900 + 100 * i, parameter_name='Diffuse%d' % i,
+                 texture=WHITE, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR,
+                 sampler_source=unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS) for i in range(LANDSCAPE_LAYERS)]
+    land_look = expr(m, unreal.MaterialExpressionCollectionParameter, -1400, 300, collection=WEATHER_MPC)
+    land_look.set_editor_property('parameter_name', 'LookLand')
+    pins = ['D%d' % i for i in range(LANDSCAPE_LAYERS)] + ['W1', 'W2', 'W3', 'UV']
+    par = custom(m, -1200, 0, LAND_PARALLAX, pins + ['Look'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+    low = custom(m, -1000, 0, LAND_LOW, pins)
+    for node in (par, low):
+        for i, o in enumerate(objs):
+            link(o, '', node, 'D%d' % i)
+        for i, w in enumerate(weights):
+            link(w, '', node, 'W%d' % (i + 1))
+    link(tiled, '', par, 'UV')
+    link(land_look, '', par, 'Look')
+    link(par, '', low, 'UV')
+    tiled = par
     color = custom(m, -300, -300, BLEND, ['L%d' % i for i in range(LANDSCAPE_LAYERS)] + ['W1', 'W2', 'W3'])
     normal = custom(m, -300, 300, BLEND, ['L%d' % i for i in range(LANDSCAPE_LAYERS)] + ['W1', 'W2', 'W3'])
     for i in range(LANDSCAPE_LAYERS):
@@ -1548,6 +1661,7 @@ def make_landscape():
     base = expr(m, unreal.MaterialExpressionMultiply, -100, -300)
     link(color, '', base, 'A')
     link(tint, '', base, 'B')
+    base, normal, normal_pin = add_look(m, base, normal, '', look_factor(m, color, '', low, '', 'LookLand'), 'LookLand')
     # How soft the ground is, blended from the layers like their colours (Soft%d = (1, 0, 0) for earth, mud, litter...).
     soft = custom(m, -300, 900, BLEND, ['L%d' % i for i in range(LANDSCAPE_LAYERS)] + ['W1', 'W2', 'W3'])
     for i in range(LANDSCAPE_LAYERS):
@@ -1558,7 +1672,7 @@ def make_landscape():
         link(w, '', soft, 'W%d' % (i + 1))
     soft_r = expr(m, unreal.MaterialExpressionComponentMask, -100, 900, r=True, g=False, b=False, a=False)
     link(soft, '', soft_r, '')
-    add_surface_weather(m, base, expr(m, unreal.MaterialExpressionConstant, -100, 600, r=0.9), normal, '', soft=soft_r)
+    add_surface_weather(m, base, expr(m, unreal.MaterialExpressionConstant, -100, 600, r=0.9), normal, normal_pin, soft=soft_r)
     MEL.connect_material_property(expr(m, unreal.MaterialExpressionConstant, -100, 700, r=0.3), '', unreal.MaterialProperty.MP_SPECULAR)
     MEL.layout_material_expressions(m)
     MEL.recompile_material(m)

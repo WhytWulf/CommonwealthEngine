@@ -65,6 +65,8 @@ struct CEDATA_API FMaterialFile
 	bool bHair = false;
 	bool bGrayscaleToPaletteColor = false;
 	FString GrayscaleTexture;
+	/** Which row of the palette (GrayscaleTexture) the colour comes from, less (1 - vertex red). */
+	float GrayscaleToPaletteScale = 1.f;
 	/** Bytes left after the fields this reader knows (Fallout 4 versions; 0 for a fully understood file). */
 	int64 UnreadBytes = 0;
 };

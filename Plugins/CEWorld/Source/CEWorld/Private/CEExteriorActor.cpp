@@ -92,6 +92,24 @@ static TAutoConsoleVariable<float> CVarPrecipStreak(TEXT("ce.Precip.Streak"), 0.
 static TAutoConsoleVariable<bool> CVarPrecipOcclusion(TEXT("ce.Precip.Occlusion"), true,
 	TEXT("Hide rain and snow under roofs (a top-down depth capture round the camera)."));
 static TAutoConsoleVariable<bool> CVarPrecipOcclusionDebug(TEXT("ce.Precip.OcclusionDebug"), false, TEXT("Log the roof capture's depth range after each capture (slow)."));
+// The look push on surfaces (MPC_CE_Weather LookLand / LookObject; 1 = the textures as they are, parallax 0 = none).
+static TAutoConsoleVariable<float> CVarLookLandNormal(TEXT("ce.Look.LandNormal"), 1.8f, TEXT("Ground: normal map strength (1 = as made)."));
+static TAutoConsoleVariable<float> CVarLookLandContrast(TEXT("ce.Look.LandContrast"), 1.6f, TEXT("Ground: local contrast, detail against its blurred self (1 = as made)."));
+static TAutoConsoleVariable<float> CVarLookLandParallax(TEXT("ce.Look.LandParallax"), 0.035f, TEXT("Ground: parallax depth from its brightness, in texture repeats (0 = off)."));
+static TAutoConsoleVariable<float> CVarLookLandSaturation(TEXT("ce.Look.LandSaturation"), 1.1f, TEXT("Ground: colour saturation (1 = as made)."));
+static TAutoConsoleVariable<float> CVarLookNormal(TEXT("ce.Look.Normal"), 1.6f, TEXT("Objects: normal map strength (1 = as made)."));
+static TAutoConsoleVariable<float> CVarLookContrast(TEXT("ce.Look.Contrast"), 1.5f, TEXT("Objects: local contrast (1 = as made)."));
+static TAutoConsoleVariable<float> CVarLookSaturation(TEXT("ce.Look.Saturation"), 1.08f, TEXT("Objects: colour saturation (1 = as made)."));
+
+static void ApplyLook(UMaterialParameterCollectionInstance& Instance)
+{
+	Instance.SetVectorParameterValue(TEXT("LookLand"), FLinearColor(FMath::Max(CVarLookLandNormal.GetValueOnGameThread(), 0.f),
+		FMath::Max(CVarLookLandContrast.GetValueOnGameThread(), 0.f), FMath::Clamp(CVarLookLandParallax.GetValueOnGameThread(), 0.f, 0.2f),
+		FMath::Max(CVarLookLandSaturation.GetValueOnGameThread(), 0.f)));
+	Instance.SetVectorParameterValue(TEXT("LookObject"), FLinearColor(FMath::Max(CVarLookNormal.GetValueOnGameThread(), 0.f),
+		FMath::Max(CVarLookContrast.GetValueOnGameThread(), 0.f), FMath::Max(CVarLookSaturation.GetValueOnGameThread(), 0.f), 0.f));
+}
+
 static TAutoConsoleVariable<float> CVarSkyOcclusion(TEXT("ce.Lighting.SkyOcclusion"), 1.f,
 	TEXT("How much roofs and walls round a surface (the roof capture round the camera) shade the sky light on it, 0..1 (0 = off)."));
 static TAutoConsoleVariable<float> CVarSkyOcclusionFloor(TEXT("ce.Lighting.SkyOcclusionFloor"), 0.08f,
@@ -746,6 +764,7 @@ void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
 		Instance->SetVectorParameterValue(TEXT("Surface"), FLinearColor::Transparent); // dry indoors
 		Instance->SetVectorParameterValue(TEXT("SkyCapture"), FLinearColor::Transparent);
 		Instance->SetVectorParameterValue(TEXT("SkyOcclusion"), FLinearColor::Transparent);
+		ApplyLook(*Instance);
 	}
 	for (const TPair<FIntPoint, TObjectPtr<ACECellActor>>& Pair : Cells)
 	{
@@ -2112,6 +2131,7 @@ void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, float Sand, c
 		: FLinearColor(0, 0, 0, 0));
 	Instance->SetVectorParameterValue(TEXT("SkyOcclusion"), FLinearColor(FMath::Clamp(CVarSkyOcclusion.GetValueOnGameThread(), 0.f, 1.f),
 		FMath::Clamp(CVarSkyOcclusionFloor.GetValueOnGameThread(), 0.f, 1.f), 0, 0));
+	ApplyLook(*Instance);
 }
 
 void ACEExteriorActor::AddSplash(UWorld* World, const FVector& Location)

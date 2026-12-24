@@ -91,6 +91,10 @@ namespace CEAssetCacheDetail
 		bool bFaceGen = false;
 		bool bSkinTint = false;
 		bool bHairTint = false;
+		/** Coloured through a palette (BGSM greyscale to palette: white-painted wood trim, the picket fences): the
+		 *  diffuse's green across, row PaletteRow - (1 - vertex red) down. Empty: none. */
+		FString ObjectPalette;
+		float PaletteRow = 1.f;
 		/** Skin shading (M_CE_Skin: light under the surface; the face's wrinkles) and eyes (M_CE_Eye); the material
 		 *  file's specular multiplier and smoothness for those. */
 		bool bSkin = false;
@@ -120,7 +124,8 @@ namespace CEAssetCacheDetail
 				+ FString::Printf(TEXT("|clamp%d%d%s%s"), bClampU, bClampV, bLod ? TEXT("|lod") : TEXT(""), bLodWater ? TEXT("|water") : TEXT(""))
 				+ (bWater ? TEXT("|placedwater") : TEXT(""))
 				+ (bWind ? TEXT("|wind") : TEXT(""))
-				+ (bFaceGen ? TEXT("|facegen") : TEXT("")) + (bSkinTint ? TEXT("|skin") : TEXT("")) + (bHairTint ? TEXT("|hair") : TEXT(""));
+				+ (bFaceGen ? TEXT("|facegen") : TEXT("")) + (bSkinTint ? TEXT("|skin") : TEXT("")) + (bHairTint ? TEXT("|hair") : TEXT(""))
+				+ (ObjectPalette.IsEmpty() ? FString() : FString::Printf(TEXT("|pal%s@%g"), *ObjectPalette, PaletteRow));
 			if (bSkin || bEye) K += FString::Printf(TEXT("|%s%s|%g|%g"), bSkin ? TEXT("sss") : TEXT("eye"), *Wrinkles, SpecularMult, Smoothness);
 			if (bRefraction)
 			{
@@ -572,6 +577,11 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 			S.bSkinTint = Material->bSkinTint;
 			// Hair, or greyscale coloured by the hair colour gradient (beards and hairlines whatever their part type).
 			S.bHairTint = Material->bHair || (Material->bGrayscaleToPaletteColor && Material->GrayscaleTexture.Contains(TEXT("haircolor")));
+			if (!S.bHairTint && Material->bGrayscaleToPaletteColor && !Material->GrayscaleTexture.IsEmpty())
+			{
+				S.ObjectPalette = Material->GrayscaleTexture;
+				S.PaletteRow = Material->GrayscaleToPaletteScale;
+			}
 			// Skin: what the game shades with its subsurface term (or tints as skin), drawn solid; eyes by their flag.
 			const bool bSolid = !S.bAlphaBlend && !S.bAlphaTest && !S.bDecal && !S.bRefraction && !S.bHairTint;
 			S.bSkin = bSolid && (Material->bSubsurface || Material->bFaceGen || Material->bSkinTint);
@@ -890,8 +900,8 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 					Sf.bPaletteColor, Sf.bPaletteAlpha, Sf.bFalloff, *Sf.Falloff.ToString(), *Sf.Color.ToString(), Sf.SoftDepth,
 					Sf.LightingInfluence, Sf.bClampU, Sf.bClampV)
 				: FString();
-			UE_LOG(LogCEWorld, Log, TEXT("Surface %s [%s] mat=%s glow=%s emissive=%s diffuse=%s test=%d blend=%d two=%d vc=%d colors=%d f1=%08x f2=%08x scroll=%g,%g ctl=[%s]%s"),
-				*M.Path, *Shape.Name, *Shape.Shader.MaterialPath, *Sf.Glow, *Sf.Emissive.ToString(), *Sf.Diffuse, Sf.bAlphaTest, Sf.bAlphaBlend, Sf.bTwoSided,
+			UE_LOG(LogCEWorld, Log, TEXT("Surface %s [%s] mat=%s glow=%s emissive=%s diffuse=%s palette=%s@%g test=%d blend=%d two=%d vc=%d colors=%d f1=%08x f2=%08x scroll=%g,%g ctl=[%s]%s"),
+				*M.Path, *Shape.Name, *Shape.Shader.MaterialPath, *Sf.Glow, *Sf.Emissive.ToString(), *Sf.Diffuse, *Sf.ObjectPalette, Sf.PaletteRow, Sf.bAlphaTest, Sf.bAlphaBlend, Sf.bTwoSided,
 				Shape.Shader.bVertexColors, Shape.Colors.Num() > 0, Shape.Shader.Flags1, Shape.Shader.Flags2, Sf.UVScroll.X, Sf.UVScroll.Y, *Shape.Shader.ControllerSummary, *Effect);
 		}
 		const FName Slot = SlotName(Surfaces[s], s);
@@ -1202,7 +1212,6 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 			Surface.bTwoSided = true;
 			P->ParticleSurfaces[m].Add(Surface);
 			WantTexture(Surface.Diffuse, ETextureRole::Color);
-			WantTexture(Surface.Palette, ETextureRole::Color);
 			WantTexture(Surface.Normal, ETextureRole::Normal);
 			WantTexture(Surface.EnvMap, ETextureRole::Cube);
 			WantTexture(Surface.EnvMask, ETextureRole::Linear);
@@ -1240,6 +1249,8 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 			WantTexture(Surface.Normal, ETextureRole::Normal);
 			WantTexture(Surface.SmoothSpec, ETextureRole::Linear);
 			WantTexture(Surface.Glow, ETextureRole::Color);
+			WantTexture(Surface.Palette, ETextureRole::Color);
+			WantTexture(Surface.ObjectPalette, ETextureRole::Color);
 			WantTexture(Surface.Wrinkles, ETextureRole::Normal);
 		}
 	}
@@ -1974,6 +1985,18 @@ UMaterialInterface* UCEAssetCache::MakeSurfaceMaterial(const FSurface& Surface, 
 	if (UTexture2D* T = CVarNoNormalMaps.GetValueOnGameThread() ? nullptr : FindTexture(Surface.Normal)) Mid->SetTextureParameterValue(TEXT("Normal"), T);
 	if (UTexture2D* T = FindTexture(Surface.SmoothSpec)) Mid->SetTextureParameterValue(TEXT("SmoothSpec"), T);
 	if (UTexture2D* T = FindTexture(Surface.Glow)) Mid->SetTextureParameterValue(TEXT("Glow"), T);
+	if (UTexture2D* T = Surface.ObjectPalette.IsEmpty() ? nullptr : FindTexture(Surface.ObjectPalette))
+	{
+		// (Mode 2 of the hair remap: see HAIR_UV.)
+		static TSet<FString> Told;
+		if (Told.Num() < 20 && !Told.Contains(Surface.ObjectPalette))
+		{
+			Told.Add(Surface.ObjectPalette);
+			UE_LOG(LogCEWorld, Log, TEXT("Material %s: coloured through palette %s, row %g"), *Surface.Diffuse, *Surface.ObjectPalette, Surface.PaletteRow);
+		}
+		Mid->SetVectorParameterValue(TEXT("HairRemap"), FLinearColor(2.f, Surface.PaletteRow, 0.f, 0.f));
+		Mid->SetTextureParameterValue(TEXT("HairLUT"), T);
+	}
 	if (Surface.bSkin || Surface.bEye)
 	{
 		Mid->SetScalarParameterValue(TEXT("SpecularScale"), Surface.SpecularMult);
@@ -2098,7 +2121,7 @@ UMaterialInterface* UCEAssetCache::GetSwappedMaterial(UMaterialInterface* Origin
 	}
 	FCEAssetLoadStats Stats;
 	TArray<FString> Color, Normal, Linear;
-	for (const FString* T : { &Now.Diffuse, &Now.Glow }) if (!T->IsEmpty() && !FindTexture(*T)) Color.Add(*T);
+	for (const FString* T : { &Now.Diffuse, &Now.Glow, &Now.ObjectPalette }) if (!T->IsEmpty() && !FindTexture(*T)) Color.Add(*T);
 	if (!Now.Normal.IsEmpty() && !FindTexture(Now.Normal)) Normal.Add(Now.Normal);
 	if (!Now.SmoothSpec.IsEmpty() && !FindTexture(Now.SmoothSpec)) Linear.Add(Now.SmoothSpec);
 	if (Color.Num() || Normal.Num() || Linear.Num()) LoadTextures(Color, Normal, Stats, Linear);
@@ -2121,6 +2144,7 @@ void UCEAssetCache::GetSwapTextures(const TMap<FString, FString>& Swaps, TArray<
 		if (!GameData->GetVfs().ReadFile(S.Value, Bytes, Error) || !CEData::ReadMaterialFile(Bytes, File, Error)) continue;
 		if (!File.Diffuse.IsEmpty()) OutColor.AddUnique(File.Diffuse);
 		if (File.bGlowMap && !File.Glow.IsEmpty()) OutColor.AddUnique(File.Glow);
+		if (File.bGrayscaleToPaletteColor && !File.GrayscaleTexture.IsEmpty()) OutColor.AddUnique(File.GrayscaleTexture);
 		if (!File.Normal.IsEmpty()) OutNormal.AddUnique(File.Normal);
 		if (!File.SmoothSpec.IsEmpty()) OutLinear.AddUnique(File.SmoothSpec);
 	}

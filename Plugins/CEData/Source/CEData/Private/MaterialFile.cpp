@@ -137,7 +137,7 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 		Out.bSkinTint = R.Bool();
 		R.Bool();       // tessellate
 		for (int32 i = 0; i < 5; ++i) R.Get<float>(); // displacement bias and scale, tessellation PN scale, base factor, fade distance
-		R.Get<float>(); // grayscale-to-palette scale
+		Out.GrayscaleToPaletteScale = R.Get<float>();
 		if (V >= 1)
 		{
 			R.Bool();   // skew specular alpha
