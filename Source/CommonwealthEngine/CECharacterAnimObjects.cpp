@@ -19,6 +19,7 @@
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEActorBehavior.h"
 #include "CEWorld/CEAnimInstance.h"
+#include "CEWorld/CEParticleComponent.h"
 
 namespace
 {
@@ -114,60 +115,266 @@ void ACECharacter::BuildArtObjects(const FCEActorLook& Look, UCEAssetCache& Cach
 	for (UPrimitiveComponent* C : ArtObjectComponents) if (C) C->DestroyComponent();
 	ArtObjectComponents.Reset();
 	bArtObjectsShown = true;
-	USkeletalMeshComponent* Rig = GetMesh();
 	static IConsoleVariable* Enabled = IConsoleManager::Get().RegisterConsoleVariable(TEXT("ce.Actor.ArtObjects"), 1,
-		TEXT("Show the art objects worn armour adds to bodies (Mr. Handy's thruster flame)."));
-	if (!Rig || !Rig->GetSkeletalMeshAsset() || Look.ArtObjects.IsEmpty() || !Enabled->GetInt()) return;
+		TEXT("Show the art objects worn armour adds to bodies (Mr. Handy's thruster flame) and those scripts and effects play."));
+	// The rig is new: what scripts and effects play goes on it again.
+	ShowPlayingArt(true);
+	if (!GetMesh() || !GetMesh()->GetSkeletalMeshAsset() || Look.ArtObjects.IsEmpty() || !Enabled->GetInt()) return;
 	TArray<FString> Paths;
 	for (const FString& Model : Look.ArtObjects) Paths.Add(CEData::MeshDataPath(Model));
 	FCEAssetLoadStats Stats;
 	Cache.LoadMeshes(Paths, Stats);
 	for (const FString& Path : Paths)
 	{
-		const FCEAnimatedModel* Animated = Cache.FindAnimated(Path);
-		int32 Made = 0;
-		for (int32 p = 0; Animated && p < Animated->Parts.Num() && p < Animated->PartMeshes.Num(); ++p)
+		const int32 Made = AttachArtModel(Path, Cache, ArtObjectComponents, false);
+		UE_LOG(LogCEWorld, Log, TEXT("Art object %s on %s: %d parts"), *Path, *GetName(), Made);
+	}
+}
+
+int32 ACECharacter::AttachArtModel(const FString& Path, UCEAssetCache& Cache, TArray<TObjectPtr<UPrimitiveComponent>>& Out, bool bShadow, bool bLooseOnRoot)
+{
+	USkeletalMeshComponent* Rig = GetMesh();
+	if (!Rig || !Rig->GetSkeletalMeshAsset()) return 0;
+	const FCEAnimatedModel* Animated = Cache.FindAnimated(Path);
+	int32 Made = 0;
+	FName ModelBone = NAME_None;
+	for (int32 p = 0; Animated && p < Animated->Parts.Num() && p < Animated->PartMeshes.Num(); ++p)
+	{
+		if (!Animated->PartMeshes[p] || (Animated->HiddenParts.IsValidIndex(p) && Animated->HiddenParts[p])) continue;
+		// The attach point it's under (itself, or a part enclosing it), and its place in that point's frame.
+		int32 Attach = p;
+		while (Animated->Parts.IsValidIndex(Attach) && Animated->Parts[Attach].AttachTo.IsEmpty()) Attach = Animated->Parts[Attach].Parent;
+		// None: (hit effects: a Stealth Boy's shimmer dome) the model's frame is the actor's, from its feet.
+		if (!Animated->Parts.IsValidIndex(Attach) && !bLooseOnRoot) continue;
+		const bool bLoose = !Animated->Parts.IsValidIndex(Attach);
+		const FName Bone = bLoose ? NAME_None : FName(*Animated->Parts[Attach].AttachTo);
+		if (!bLoose && Rig->GetBoneIndex(Bone) == INDEX_NONE) continue;
+		if (!bLoose) ModelBone = Bone;
+		const FNifTransform InAttach = bLoose ? Animated->PartToMesh(p, nullptr, 0.f)
+			: Animated->PartToMesh(Attach, nullptr, 0.f).Inverse().Then(Animated->PartToMesh(p, nullptr, 0.f));
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetCastShadow(bShadow);
+		C->SetStaticMesh(Animated->PartMeshes[p]);
+		C->SetupAttachment(Rig, Bone);
+		C->SetRelativeTransform(CEWorld::ToUnrealTransform(InAttach.Rotation, InAttach.Translation, InAttach.Scale));
+		C->RegisterComponent();
+		Out.Add(C);
+		++Made;
+	}
+	// No rigid parts but a bone it hangs from (AttachT): the whole model, rigid there, as anim objects held on a
+	// bone are. The spouse's bundled baby (BabyBundledAO, skinned to its own bones) on LArm_ForeArm1.
+	if (Made == 0 && !BodySkeleton.IsEmpty())
+	{
+		FCEAssetLoadStats Stats;
+		Cache.LoadActorModels({ Path, BodySkeleton }, Stats);
+		const FCEActorModel* Actor = Cache.FindActorModel(Path);
+		const FNifNode* Held = Actor ? Actor->Nodes.FindByPredicate([Rig](const FNifNode& N) { return !N.AttachTo.IsEmpty() && Rig->DoesSocketExist(FName(*N.AttachTo)); }) : nullptr;
+		if (Held) ModelBone = FName(*Held->AttachTo);
+		// Its skin as the file has it (the rest pose), when it isn't a plain model.
+		UStaticMesh* Whole = !Held ? nullptr : Cache.FindMesh(Path) ? Cache.FindMesh(Path) : Cache.BuildRestMesh(Path);
+		if (Whole)
 		{
-			if (!Animated->PartMeshes[p] || (Animated->HiddenParts.IsValidIndex(p) && Animated->HiddenParts[p])) continue;
-			// The attach point it's under (itself, or a part enclosing it), and its place in that point's frame.
-			int32 Attach = p;
-			while (Animated->Parts.IsValidIndex(Attach) && Animated->Parts[Attach].AttachTo.IsEmpty()) Attach = Animated->Parts[Attach].Parent;
-			if (!Animated->Parts.IsValidIndex(Attach)) continue;
-			const FName Bone(*Animated->Parts[Attach].AttachTo);
-			if (Rig->GetBoneIndex(Bone) == INDEX_NONE) continue;
-			const FNifTransform InAttach = Animated->PartToMesh(Attach, nullptr, 0.f).Inverse().Then(Animated->PartToMesh(p, nullptr, 0.f));
 			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
 			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-			C->SetCastShadow(false);
-			C->SetStaticMesh(Animated->PartMeshes[p]);
-			C->SetupAttachment(Rig, Bone);
-			C->SetRelativeTransform(CEWorld::ToUnrealTransform(InAttach.Rotation, InAttach.Translation, InAttach.Scale));
+			C->SetCastShadow(bShadow);
+			C->SetStaticMesh(Whole);
+			C->SetupAttachment(Rig, ModelBone);
 			C->RegisterComponent();
-			ArtObjectComponents.Add(C);
+			Out.Add(C);
 			++Made;
 		}
-		// No rigid parts but a bone it hangs from (AttachT): the whole model, rigid there, as anim objects held on a
-		// bone are. The spouse's bundled baby (BabyBundledAO, skinned to its own bones) on LArm_ForeArm1.
-		if (Made == 0 && !BodySkeleton.IsEmpty())
+	}
+	// Its particles (sprays, sparks, smoke): from the bone it hangs from, else the body's middle.
+	if (const FCEParticleModel* Particles = Cache.FindParticles(Path); Particles && !Particles->Systems.IsEmpty())
+	{
+		if (ModelBone.IsNone())
 		{
-			Cache.LoadActorModels({ Path, BodySkeleton }, Stats);
-			const FCEActorModel* Actor = Cache.FindActorModel(Path);
-			const FNifNode* Held = Actor ? Actor->Nodes.FindByPredicate([Rig](const FNifNode& N) { return !N.AttachTo.IsEmpty() && Rig->DoesSocketExist(FName(*N.AttachTo)); }) : nullptr;
-			// Its skin as the file has it (the rest pose), when it isn't a plain model.
-			UStaticMesh* Whole = !Held ? nullptr : Cache.FindMesh(Path) ? Cache.FindMesh(Path) : Cache.BuildRestMesh(Path);
-			if (Whole)
+			static const FName Middle(TEXT("SPINE1"));
+			if (Rig->GetBoneIndex(Middle) != INDEX_NONE) ModelBone = Middle;
+		}
+		UCEParticleComponent* P = NewObject<UCEParticleComponent>(this);
+		P->SetMobility(EComponentMobility::Movable);
+		P->SetupAttachment(Rig, ModelBone);
+		P->RegisterComponent();
+		P->SetModel(Particles);
+		Out.Add(P);
+		++Made;
+	}
+	return Made;
+}
+
+namespace
+{
+	/** A visual effect (RFCT: art, shader, flags) or a bare art object (ARTO): its art, shader, and whether it's on the camera. */
+	bool ResolveVisualEffect(const FCEGameData& Data, const FFormKey& Form, FFormKey& Art, FFormKey& Shader, bool& bCamera, bool* bTurns = nullptr)
+	{
+		FRecordData R;
+		FString Error;
+		Art = Shader = FFormKey();
+		bCamera = false;
+		if (!Data.GetDatabase().Read(Form, R, Error)) return false;
+		if (R.Type == CEData::MakeTag("ARTO")) { Art = Form; return true; }
+		if (R.Type != CEData::MakeTag("RFCT")) return false;
+		const uint32 D = CEData::MakeTag("DATA");
+		Art = R.GetFormKey(D, 0);
+		Shader = R.GetFormKey(D, 4);
+		uint32 Flags = 0;
+		R.Read(D, 8, Flags);
+		// Flags: 1 rotate to face the target, 2 attach to the camera, 4 inherit rotation.
+		bCamera = (Flags & 2) != 0;
+		if (bTurns) *bTurns = (Flags & 4) != 0;
+		return true;
+	}
+}
+
+void ACECharacter::PlayArtObject(const FFormKey& Art, float Seconds)
+{
+	if (!HasAuthority() || Art.IsNull()) return;
+	PlayingArt.RemoveAll([&](const FCEPlayingArt& P) { return P.Art.ToKey() == Art; });
+	if (Seconds != 0.f)
+	{
+		FCEPlayingArt& P = PlayingArt.AddDefaulted_GetRef();
+		P.Art = FCEFormRef(Art);
+		P.EndTime = Seconds > 0.f ? float(GetWorld()->GetTimeSeconds() + Seconds) : -1.f;
+	}
+	ShowPlayingArt(false);
+}
+
+TArray<FFormKey> ACECharacter::GetPlayingArt() const
+{
+	TArray<FFormKey> Out;
+	for (const FCEPlayingArt& P : PlayingArt) Out.Add(P.Art.ToKey());
+	return Out;
+}
+
+void ACECharacter::ShowPlayingArt(bool bForce)
+{
+	static IConsoleVariable* Enabled = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Actor.ArtObjects"));
+	TArray<FFormKey> Want;
+	if (!Enabled || Enabled->GetInt()) Want = GetPlayingArt();
+	if (!bForce && Want == PlayingArtShown) return;
+	PlayingArtShown = Want;
+	for (UPrimitiveComponent* C : PlayingArtComponents) if (C) C->DestroyComponent();
+	PlayingArtComponents.Reset();
+	for (UPrimitiveComponent* C : CameraArtComponents) if (C) C->DestroyComponent();
+	CameraArtComponents.Reset();
+	CameraArtOffsets.Reset();
+	CameraArtTurns.Reset();
+	UWorld* W = GetWorld();
+	UCEWorldSubsystem* World = W && W->GetGameInstance() ? W->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	if (!Cache || !Data || !GetMesh() || !GetMesh()->GetSkeletalMeshAsset()) return;
+	// Shaders the visual effects carry play with them (the server's, replicated as its own shaders are).
+	if (HasAuthority())
+	{
+		for (const FFormKey& Form : Want)
+		{
+			FFormKey Art, Shader;
+			bool bCamera;
+			if (ResolveVisualEffect(*Data, Form, Art, Shader, bCamera) && !Shader.IsNull() && !PlayingShaders.ContainsByPredicate([&](const FCEPlayingShader& P) { return P.Shader.ToKey() == Shader; }))
+			{
+				PlayEffectShader(Shader, -1.f);
+				ArtShaders.Add(Shader);
+			}
+		}
+		for (auto It = ArtShaders.CreateIterator(); It; ++It)
+		{
+			const bool bStill = Want.ContainsByPredicate([&](const FFormKey& Form) { FFormKey A, S; bool b; return ResolveVisualEffect(*Data, Form, A, S, b) && S == *It; });
+			if (!bStill) { PlayEffectShader(*It, 0.f); It.RemoveCurrent(); }
+		}
+	}
+	for (const FFormKey& Form : Want)
+	{
+		FFormKey Art, Shader;
+		bool bCamera = false, bTurns = false;
+		FRecordData Record;
+		if (!ResolveVisualEffect(*Data, Form, Art, Shader, bCamera, &bTurns) || Art.IsNull() || !Data->GetDatabase().Read(Art, Record, Error)) continue;
+		const FString Model = Record.GetString(CEData::MakeTag("MODL"));
+		if (Model.IsEmpty()) continue;
+		// Camera art is the viewer's own: only on the machine whose player this is.
+		if (bCamera && !(IsLocallyControlled() && IsPlayerControlled())) continue;
+		const FString Path = CEData::MeshDataPath(Model);
+		FCEAssetLoadStats Stats;
+		Cache->LoadMeshes({ Path }, Stats);
+		int32 Made = 0;
+		if (bCamera)
+		{
+			// In the game's camera frame (+Y ahead, Z up); the view's is +X ahead.
+			const FTransform GameToView(FRotator(0.0, 90.0, 0.0));
+			if (UStaticMesh* Whole = Cache->FindMesh(Path))
 			{
 				UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
 				C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				C->SetCastShadow(false);
+				C->SetUsingAbsoluteLocation(true);
+				C->SetUsingAbsoluteRotation(true);
 				C->SetStaticMesh(Whole);
-				C->SetupAttachment(Rig, FName(*Held->AttachTo));
+				C->SetupAttachment(GetRootComponent());
 				C->RegisterComponent();
-				ArtObjectComponents.Add(C);
+				CameraArtComponents.Add(C);
+				CameraArtOffsets.Add(GameToView);
+				CameraArtTurns.Add(bTurns);
+				++Made;
+			}
+			if (const FCEParticleModel* Particles = Cache->FindParticles(Path); Particles && !Particles->Systems.IsEmpty())
+			{
+				UCEParticleComponent* P = NewObject<UCEParticleComponent>(this);
+				P->SetMobility(EComponentMobility::Movable);
+				P->SetUsingAbsoluteLocation(true);
+				P->SetUsingAbsoluteRotation(true);
+				P->SetupAttachment(GetRootComponent());
+				P->RegisterComponent();
+				P->SetModel(Particles);
+				CameraArtComponents.Add(P);
+				CameraArtOffsets.Add(GameToView);
+				CameraArtTurns.Add(bTurns);
 				++Made;
 			}
 		}
-		UE_LOG(LogCEWorld, Log, TEXT("Art object %s on %s: %d parts"), *Path, *GetName(), Made);
+		else
+		{
+			// Skinned (a fire shield's shell round the body): on the body's skeleton, following its pose as worn parts do.
+			if (!BodySkeleton.IsEmpty())
+			{
+				Cache->LoadActorModels({ Path, BodySkeleton }, Stats);
+				const FCEActorModel* Skinned = Cache->FindActorModel(Path);
+				if (USkeletalMesh* SkinMesh = Skinned && Skinned->Sections.Num() ? Cache->GetSkeletalMesh(Path, BodySkeleton) : nullptr)
+				{
+					USkeletalMeshComponent* C = NewObject<USkeletalMeshComponent>(this);
+					C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+					C->SetCastShadow(false);
+					C->SetupAttachment(GetMesh());
+					C->SetSkeletalMeshAsset(SkinMesh);
+					C->SetLeaderPoseComponent(GetMesh());
+					C->RegisterComponent();
+					PlayingArtComponents.Add(C);
+					++Made;
+				}
+			}
+			if (Made == 0) Made = AttachArtModel(Path, *Cache, PlayingArtComponents, false, true);
+			// A plain model with no attach point (no parts of its own): whole, in the actor's frame from its feet.
+			if (Made == 0)
+			{
+				// (Skinned ones, a refraction shell round the body: as the file has them, rest pose.)
+				if (UStaticMesh* Whole = Cache->FindMesh(Path) ? Cache->FindMesh(Path) : Cache->BuildRestMesh(Path))
+				{
+					UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+					C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+					C->SetCastShadow(false);
+					C->SetStaticMesh(Whole);
+					C->SetupAttachment(GetMesh());
+					C->RegisterComponent();
+					PlayingArtComponents.Add(C);
+					++Made;
+				}
+			}
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Art object %s (%s%s) playing on %s: %d parts"), *Form.ToString(), *Path, bCamera ? TEXT(", on the camera") : TEXT(""), *GetName(), Made);
 	}
+	for (UPrimitiveComponent* C : PlayingArtComponents) if (C) C->SetVisibility(bArtObjectsShown);
 }
 
 void ACECharacter::ClearAnimObjects()

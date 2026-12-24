@@ -3760,6 +3760,15 @@ void ACEPlayerController::mfg(const FString& Who, int32 Id, int32 Intensity)
 	UE_LOG(LogCommonwealth, Log, TEXT("mfg: %s %s = %d"), *Body->GetScriptReference().ToString(), Id >= 0 ? *CEWorld::MfgMorphName(Id).ToString() : TEXT("neutral"), Intensity);
 }
 
+void ACEPlayerController::artobject(const FString& Who, const FString& Art, float Seconds)
+{
+	ACECharacter* Body = FindCharacterNamed(*this, Who);
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Key = CEData::ParseFormKey(Art);
+	if (!Body || !Scripts || Key.IsNull()) { UE_LOG(LogCommonwealth, Warning, TEXT("artobject: no %s or no form %s"), *Who, *Art); return; }
+	Scripts->SetArtObject(Body->GetScriptReference(), Key, Seconds);
+}
+
 void ACEPlayerController::soundcat(const FString& Category)
 {
 	UCEAudioSubsystem* Audio = UCEAudioSubsystem::Get(this);

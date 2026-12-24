@@ -308,6 +308,7 @@ void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACECharacter, ScriptGraphVariables);
 	DOREPLIFETIME(ACECharacter, bKnockedState);
 	DOREPLIFETIME(ACECharacter, PlayingShaders);
+	DOREPLIFETIME(ACECharacter, PlayingArt);
 	DOREPLIFETIME_CONDITION(ACECharacter, Inventory, COND_OwnerOnly);
 	DOREPLIFETIME(ACECharacter, EquippedWeapon);
 	DOREPLIFETIME(ACECharacter, WeaponMods);
@@ -478,6 +479,11 @@ void ACECharacter::Tick(float DeltaSeconds)
 	UpdateCarriedLights();
 	UpdatePipboy();
 	if (PlayingShaders.Num() || ShaderOverlay) TickEffectShader();
+	if (HasAuthority() && PlayingArt.Num())
+	{
+		const float Now = float(GetWorld()->GetTimeSeconds());
+		if (PlayingArt.RemoveAll([Now](const FCEPlayingArt& P) { return P.EndTime >= 0.f && P.EndTime <= Now; }) > 0) ShowPlayingArt(false);
+	}
 	if (HasAuthority() && !IsNpc()) TickStealth(GetWorld()->GetTimeSeconds());
 	UpdateCloak();
 	// Out of sneaking to use furniture or while dead (the owner's wish travels with its moves).
@@ -634,6 +640,18 @@ void ACECharacter::StepScopeZoom(float Direction)
 }
 
 void ACECharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
+{
+	CalcCameraView(DeltaTime, OutResult);
+	// Camera art follows the view.
+	const FTransform View(OutResult.Rotation, OutResult.Location);
+	for (int32 i = 0; i < CameraArtComponents.Num(); ++i)
+	{
+		if (!CameraArtComponents[i] || !CameraArtOffsets.IsValidIndex(i)) continue;
+		CameraArtComponents[i]->SetWorldTransform(CameraArtTurns[i] ? CameraArtOffsets[i] * View : FTransform(OutResult.Location));
+	}
+}
+
+void ACECharacter::CalcCameraView(float DeltaTime, FMinimalViewInfo& OutResult)
 {
 	Super::CalcCamera(DeltaTime, OutResult);
 	// The view's shape: the game's fields of view are a 4:3 screen's, wider screens see more at the sides.

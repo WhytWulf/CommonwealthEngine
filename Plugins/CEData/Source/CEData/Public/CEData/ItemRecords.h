@@ -190,6 +190,8 @@ struct CEDATA_API FMagicEffectInfo
 	uint32 Flags = 0;
 	uint32 Archetype = 0;
 	FFormKey ResistValue, ActorValue, SecondActorValue, HitShader, Projectile, Explosion, AssociatedItem;
+	/** Hit effect art (ARTO): shown on whoever it's on while it lasts (a Stealth Boy's, a chem's). */
+	FFormKey HitArt;
 	/** What it does to the view of the one it's on (DATA's image space modifier: a chem's haze, night vision). */
 	FFormKey ImageSpaceModifier;
 	/** The perk it gives whoever has it (DATA: equipped legendaries' and armour piercing's effects). */

@@ -902,6 +902,10 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 		{
 			if (ACECharacter* Body = Find(Reference)) Body->PlayEffectShader(Shader, Seconds);
 		};
+		Scripts->PlayArtObject = [Find](const FFormKey& Reference, const FFormKey& Art, float Seconds)
+		{
+			if (ACECharacter* Body = Find(Reference)) Body->PlayArtObject(Art, Seconds);
+		};
 		Scripts->ShowTerminal = [this, WeakWorld](const FFormKey& Terminal)
 		{
 			UWorld* World = WeakWorld.Get();
@@ -2672,6 +2676,7 @@ void ACEGameMode::TickActors()
 		if (const UCEScriptSubsystem* ShaderScripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
 		{
 			for (const TPair<FFormKey, float>& Shader : ShaderScripts->GetEffectShaders(Actor.Reference)) Character->PlayEffectShader(Shader.Key, Shader.Value);
+			for (const TPair<FFormKey, float>& Art : ShaderScripts->GetArtObjects(Actor.Reference)) Character->PlayArtObject(Art.Key, Art.Value);
 		}
 		// Been here before (a loaded save, or its cell unloaded since): where it was, what it carried, how hurt.
 		FCESavedCharacter Saved;

@@ -716,6 +716,9 @@ public:
 	/** Debug: a sound category's chain (itself up to the master), scripts' controls on it, what they make of its sounds. */
 	UFUNCTION(Exec)
 	void soundcat(const FString& Category);
+	/** Debug: plays an art object (ARTO form key) on Who as VisualEffect.Play does, for Seconds (-1: until stopped; 0: stop). */
+	UFUNCTION(Exec)
+	void artobject(const FString& Who, const FString& Art, float Seconds = -1.f);
 	/** Debug: sets off an explosion (EXPL editor ID) Distance in front of Who, as if thrown by the player (or By: another). */
 	UFUNCTION(Exec)
 	void blastat(const FString& Who, const FString& Explosion, float Distance = 200.f, const FString& By = TEXT(""));

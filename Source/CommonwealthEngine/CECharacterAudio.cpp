@@ -192,6 +192,7 @@ void ACECharacter::UpdateConsciousLoop()
 	{
 		bArtObjectsShown = !bDead;
 		for (UPrimitiveComponent* C : ArtObjectComponents) if (C) C->SetVisibility(bArtObjectsShown);
+		for (UPrimitiveComponent* C : PlayingArtComponents) if (C) C->SetVisibility(bArtObjectsShown);
 	}
 	const bool bWant = !ConsciousLoopSound.IsNull() && !bDead && !IsHidden() && GetMesh()->GetSkeletalMeshAsset() != nullptr;
 	const double Now = GetWorld()->GetTimeSeconds();

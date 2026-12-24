@@ -567,8 +567,6 @@ void UCEScriptSubsystem::RegisterQuestFlowNatives()
 	// (Kept with the reference's small texts: saved with them.)
 	V.RegisterNative(Actor, TEXT("SetAlpha"), [this, Self](FNativeCall& C) { SetActorAlpha(Self(C), C.Args.Num() ? C.Args[0].AsFloat() : 1.f); });
 	V.RegisterNative(Ref, TEXT("PlayImpactEffect"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
-	V.RegisterNative(TEXT("VisualEffect"), TEXT("Play"), [](FNativeCall&) {});
-	V.RegisterNative(TEXT("VisualEffect"), TEXT("Stop"), [](FNativeCall&) {});
 	// Radios: on or off as scripts say (MakeRadioReceiver makes one, on).
 	// (Off is kept too: a radio that starts on is on until a script says otherwise.)
 	V.RegisterNative(Ref, TEXT("SetRadioOn"), [Self, Flags, Bool](FNativeCall& C)

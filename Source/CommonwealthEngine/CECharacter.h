@@ -115,6 +115,18 @@ struct FCEPlayingShader
 	float EndTime = -1.f;
 };
 
+/** An art object playing on a character (VisualEffect.Play, magic effects' hit art). */
+USTRUCT()
+struct FCEPlayingArt
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	FCEFormRef Art;
+	/** Server world time it ends (< 0: until stopped); only the server reads it. */
+	UPROPERTY()
+	float EndTime = -1.f;
+};
+
 /** One bone's offset from skeletal adjustments (SAF): on top of the animation, as body shape offsets are. */
 /** Script edits to the equipped weapon (InstanceData setters, see FCEWeaponEdit), as the host's script state has them. */
 USTRUCT()
@@ -224,6 +236,7 @@ public:
 	virtual void OnEndCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust) override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	virtual void CalcCamera(float DeltaTime, struct FMinimalViewInfo& OutResult) override;
+	void CalcCameraView(float DeltaTime, struct FMinimalViewInfo& OutResult);
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	/** Server: switch no-clip on or off (replicates to the owning client). */
@@ -758,6 +771,9 @@ public:
 	 * Every machine draws the latest one as a membrane over the body's meshes.
 	 */
 	void PlayEffectShader(const FFormKey& Shader, float Seconds);
+	/** Server: an art object (ARTO) starts on the body (Seconds < 0: until stopped) or stops (0). Every machine draws it. */
+	void PlayArtObject(const FFormKey& Art, float Seconds);
+	TArray<FFormKey> GetPlayingArt() const;
 
 private:
 	UPROPERTY(ReplicatedUsing = OnRep_PlayingShaders)
@@ -1980,6 +1996,27 @@ private:
 	TArray<TObjectPtr<class UPrimitiveComponent>> ArtObjectComponents;
 	bool bArtObjectsShown = true;
 	void BuildArtObjects(const struct FCEActorLook& Look, class UCEAssetCache& Cache);
+	/** An art object model's parts on the rig (each on the bone its AttachT names, else the root), its particles too.
+	 *  Returns the parts made. */
+	int32 AttachArtModel(const FString& Path, class UCEAssetCache& Cache, TArray<TObjectPtr<class UPrimitiveComponent>>& Out, bool bShadow, bool bLooseOnRoot = false);
+	/** Art objects scripts and effects play (PlayingArt), on the rig as it is now. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UPrimitiveComponent>> PlayingArtComponents;
+	TArray<FFormKey> PlayingArtShown;
+	/** Art on the camera (visual effects flagged so: NAC's camera vignette), placed in the view each frame; its place
+	 *  in the camera's frame per component. Only the machine whose player this is draws them. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UPrimitiveComponent>> CameraArtComponents;
+	TArray<FTransform> CameraArtOffsets;
+	/** Parallel: turns with the view (else keeps the world's rotation, only following where the camera is: rain splashes). */
+	TArray<bool> CameraArtTurns;
+	/** Server: effect shaders started for playing visual effects (stopped with them). */
+	TSet<FFormKey> ArtShaders;
+	void ShowPlayingArt(bool bForce);
+	UPROPERTY(ReplicatedUsing = OnRep_PlayingArt)
+	TArray<FCEPlayingArt> PlayingArt;
+	UFUNCTION()
+	void OnRep_PlayingArt() { ShowPlayingArt(false); }
 	void HandleAnimObjectEvents(const TArray<FName>& Raised, bool bFirstPersonRig);
 	void DrawAnimObject(const FString& EditorId, bool bFirstPersonRig);
 	void ClearAnimObjects();

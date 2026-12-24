@@ -78,6 +78,7 @@ int32 UCEScriptSubsystem::CastSpell(const FFormKey& Spell, const FFormKey& Caste
 		E.Item = ItemIndex;
 		E.ImageSpaceModifier = Effect.ImageSpaceModifier;
 		E.HitShader = Effect.HitShader;
+		E.HitArt = Effect.HitArt;
 		if (Effect.Archetype == FMagicEffectInfo::Cloak) E.CloakSpell = Effect.AssociatedItem;
 		E.Perk = Effect.Perk;
 		E.Archetype = Effect.Archetype;
@@ -209,6 +210,9 @@ void UCEScriptSubsystem::StartEffect(FActiveEffect& E)
 	if (!E.ImageSpaceModifier.IsNull() && IsPlayerReference(E.Target)) SetImageSpaceModifier(FName(TEXT("effect"), E.Id), E.ImageSpaceModifier, 1.f, 0.f, E.Target);
 	// Its hit shader on whoever it's on while it lasts (fire has its own burning look).
 	if (!E.bFire && !E.HitShader.IsNull() && bActor && PlayEffectShader) PlayEffectShader(E.Target, E.HitShader, -1.f);
+	// Its hit effect art, as long (not abilities': theirs - a molerat's spit, a jetpack's flame - their graphs show
+	// on their own events, which aren't played; on all the time they'd be wrong).
+	if (!E.HitArt.IsNull() && bActor && !E.bConstant) SetArtObject(E.Target, E.HitArt, -1.f);
 	if (E.Object)
 	{
 		VM->SendEvent(E.Object.ToSharedRef(), TEXT("OnEffectStart"), { FormValue(E.Target, TEXT("Actor")), E.Caster.IsNull() ? SV() : FormValue(E.Caster, TEXT("Actor")) });
@@ -231,6 +235,10 @@ void UCEScriptSubsystem::EndEffect(FActiveEffect& E)
 		// (Unless another effect on it shows the same.)
 		const bool bStill = ActiveEffects.ContainsByPredicate([&](const FActiveEffect& O) { return O.Id != E.Id && O.Target == E.Target && O.HitShader == E.HitShader; });
 		if (!bStill) PlayEffectShader(E.Target, E.HitShader, 0.f);
+	}
+	if (!E.HitArt.IsNull() && !E.bConstant && !ActiveEffects.ContainsByPredicate([&](const FActiveEffect& O) { return O.Id != E.Id && O.Target == E.Target && O.HitArt == E.HitArt; }))
+	{
+		SetArtObject(E.Target, E.HitArt, 0.f);
 	}
 	if (E.Object)
 	{

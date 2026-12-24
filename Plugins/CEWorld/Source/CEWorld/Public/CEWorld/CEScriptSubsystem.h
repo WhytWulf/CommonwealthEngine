@@ -680,6 +680,12 @@ public:
 	TFunction<void(const FFormKey& Reference, const FFormKey& Shader, float Seconds)> PlayEffectShader;
 	/** The effect shaders playing on a reference (EffectShader.Play), with the seconds left (< 0: until stopped). */
 	TArray<TPair<FFormKey, float>> GetEffectShaders(const FFormKey& Reference) const;
+	/** Set by the game module: an art object (ARTO, VisualEffect) on a reference for Seconds (-1: until stopped; 0: stop). */
+	TFunction<void(const FFormKey& Reference, const FFormKey& Art, float Seconds)> PlayArtObject;
+	/** The art objects scripts and effects put on a reference, still on: art, seconds left (-1: until stopped). */
+	TArray<TPair<FFormKey, float>> GetArtObjects(const FFormKey& Reference) const;
+	/** Puts an art object on a reference (Seconds as PlayArtObject) and remembers it for when its character comes. */
+	void SetArtObject(const FFormKey& Reference, const FFormKey& Art, float Seconds);
 	/** Set by the game module: a character plays an idle (Actor.PlayIdle); false if it can't. */
 	TFunction<bool(const FFormKey& Actor, const FFormKey& Idle)> PlayCharacterIdle;
 	/** Quest started / objective shown / completed / failed; set by the game module (falls back to ShowNotification). */
@@ -1325,6 +1331,7 @@ private:
 	void RegisterSoundNatives();
 	/** Reference -> shader -> world time it ends (< 0: until stopped). */
 	TMap<FFormKey, TMap<FFormKey, double>> EffectShaders;
+	TMap<FFormKey, TMap<FFormKey, double>> ArtObjects;
 	/** References known to be actors (or not), for GetScriptObjectLooks. */
 	mutable TMap<FFormKey, bool> ActorReferenceCache;
 	/** Quests, aliases, scenes (CEQuestNatives.cpp). */
@@ -1401,7 +1408,7 @@ private:
 		/** Its image space modifier, shown while it's on the player. */
 		FFormKey ImageSpaceModifier;
 		/** Its hit shader (a glow on the one it's on, while it lasts), and a cloak's spell and when it next casts it. */
-		FFormKey HitShader, CloakSpell;
+		FFormKey HitShader, CloakSpell, HitArt;
 		float CloakIn = 0.f;
 		/** The perk it gives the one it's on while it lasts (its effect's DATA perk). */
 		FFormKey Perk;

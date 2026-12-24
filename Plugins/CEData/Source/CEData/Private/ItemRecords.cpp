@@ -402,6 +402,7 @@ bool CEData::DecodeMagicEffect(const FRecordData& R, FMagicEffectInfo& Out)
 	R.Read(D, 80, Out.CastingType);
 	R.Read(D, 84, Out.Delivery);
 	Out.SecondActorValue = R.GetFormKey(D, 88);
+	Out.HitArt = R.GetFormKey(D, 96);
 	ReadItemForms(R, MakeTag("KWDA"), Out.Keywords);
 	return true;
 }

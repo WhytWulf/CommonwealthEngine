@@ -192,6 +192,14 @@ void UCEScriptSubsystem::RegisterPlayerNatives()
 	V.RegisterNative(Actor, TEXT("SetHasCharGenSkeleton"), [](FNativeCall&) {});
 	V.RegisterNative(Actor, TEXT("ChangeAnimFaceArchetype"), [](FNativeCall&) {});
 	// Effect shaders (membranes over a reference: the cryo residents' frost): Play(akObject, afTime = -1) / Stop(akObject).
+	// Art objects (VisualEffect): Play(akObject, afTime = -1, akFacingObject), Stop(akObject).
+	const FName Visual(TEXT("VisualEffect"));
+	V.RegisterNative(Visual, TEXT("Play"), [this](FNativeCall& C)
+	{
+		const float Seconds = C.Args.Num() >= 2 ? C.Args[1].AsFloat() : -1.f;
+		SetArtObject(ArgForm(C, 0), FormOf(C.Self), Seconds > 0.f ? Seconds : -1.f);
+	});
+	V.RegisterNative(Visual, TEXT("Stop"), [this](FNativeCall& C) { SetArtObject(ArgForm(C, 0), FormOf(C.Self), 0.f); });
 	const FName Shader(TEXT("EffectShader"));
 	V.RegisterNative(Shader, TEXT("Play"), [this](FNativeCall& C)
 	{
@@ -360,6 +368,35 @@ void UCEScriptSubsystem::UpdateInputLayers()
 	InputDisabled = Now;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: player controls disabled: 0x%x (%d layers)"), Now.Flags, InputLayers.Num());
 	if (SetInputDisabled) SetInputDisabled(Now);
+}
+
+TArray<TPair<FFormKey, float>> UCEScriptSubsystem::GetArtObjects(const FFormKey& Reference) const
+{
+	TArray<TPair<FFormKey, float>> Out;
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if (const TMap<FFormKey, double>* On = ArtObjects.Find(Reference))
+	{
+		for (const TPair<FFormKey, double>& S : *On)
+		{
+			if (S.Value < 0.0) Out.Emplace(S.Key, -1.f);
+			else if (S.Value > Now) Out.Emplace(S.Key, float(S.Value - Now));
+		}
+	}
+	return Out;
+}
+
+void UCEScriptSubsystem::SetArtObject(const FFormKey& Reference, const FFormKey& Art, float Seconds)
+{
+	if (Reference.IsNull() || Art.IsNull()) return;
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if (Seconds == 0.f)
+	{
+		if (TMap<FFormKey, double>* On = ArtObjects.Find(Reference)) { On->Remove(Art); if (On->IsEmpty()) ArtObjects.Remove(Reference); }
+	}
+	else ArtObjects.FindOrAdd(Reference).Add(Art, Seconds > 0.f ? Now + Seconds : -1.0);
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: art object %s %s %s%s"), *Art.ToString(), Seconds == 0.f ? TEXT("off") : TEXT("on"), *Reference.ToString(),
+		Seconds > 0.f ? *FString::Printf(TEXT(" for %.1f s"), Seconds) : TEXT(""));
+	if (PlayArtObject) PlayArtObject(Reference, Art, Seconds);
 }
 
 TArray<TPair<FFormKey, float>> UCEScriptSubsystem::GetEffectShaders(const FFormKey& Reference) const
