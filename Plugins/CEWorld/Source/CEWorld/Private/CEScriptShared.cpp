@@ -487,6 +487,17 @@ void UCEScriptSubsystem::BindForm(const FFormKey& Form)
 	State->bSettingProperties = false;
 }
 
+TArray<FScriptValue> UCEScriptSubsystem::AliasEventArgs(const FScriptGameObject& Alias, const FFormKey& Reference, const TArray<FScriptValue>& Args)
+{
+	// A reference collection's events say which of its references sent them, first (OnDeath(akSenderRef, akKiller)).
+	if (Alias.NativeClass != FName(TEXT("RefCollectionAlias"))) return Args;
+	TArray<FScriptValue> Full;
+	Full.Reserve(Args.Num() + 1);
+	Full.Add(FormValue(Reference, TEXT("ObjectReference")));
+	Full.Append(Args);
+	return Full;
+}
+
 void UCEScriptSubsystem::SendRefEvent(const FFormKey& Reference, FName Event, TArray<FScriptValue> Args)
 {
 	if (!VM) return;
@@ -503,7 +514,7 @@ void UCEScriptSubsystem::SendRefEvent(const FFormKey& Reference, FName Event, TA
 	{
 		if (const TSharedPtr<FScriptGameObject>* Alias = State->AliasObjects.Find(Holder); Alias && (*Alias)->Scripts.Num())
 		{
-			VM->SendEvent(Alias->ToSharedRef(), Event, Args);
+			VM->SendEvent(Alias->ToSharedRef(), Event, AliasEventArgs(**Alias, Reference, Args));
 		}
 	}
 }
@@ -757,7 +768,7 @@ void UCEScriptSubsystem::SendInventoryEvent(const FFormKey& Reference, FName Eve
 		for (const TSharedPtr<FScriptInstance>& Instance : TArray<TSharedPtr<FScriptInstance>>(Obj->Scripts))
 		{
 			const TArray<FFormKey>* Filters = State->InventoryFilters.Find({ Obj->HostId, Instance->Class->Name });
-			if (Filters && Filters->ContainsByPredicate(Matches)) VM->Call(Instance, Event, Args);
+			if (Filters && Filters->ContainsByPredicate(Matches)) VM->Call(Instance, Event, AliasEventArgs(*Obj, Reference, Args));
 		}
 	};
 	Deliver(Objects.FindRef(Reference));

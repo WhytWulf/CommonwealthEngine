@@ -1520,6 +1520,8 @@ private:
 	TPair<FFormKey, int32> AliasOf(const TSharedPtr<CEScript::FScriptInstance>& Instance) const;
 	/** Attaches a non-reference form's scripts (quests: theirs, the fragment script, the aliases'). */
 	void BindForm(const FFormKey& Form);
+	/** Args for an event of Reference sent to an alias: a reference collection's get the sender first. */
+	TArray<CEScript::FScriptValue> AliasEventArgs(const CEScript::FScriptGameObject& Alias, const FFormKey& Reference, const TArray<CEScript::FScriptValue>& Args);
 	/** Sends a reference's event to its scripts and to the scripts of the aliases holding it. */
 	void SendRefEvent(const FFormKey& Reference, FName Event, TArray<CEScript::FScriptValue> Args = {});
 	/** A trigger volume a script moved (Start Me Up's bathroom trigger): its box goes where it was put, in a loaded cell. */
