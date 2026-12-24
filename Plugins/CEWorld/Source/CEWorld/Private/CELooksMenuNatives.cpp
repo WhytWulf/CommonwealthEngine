@@ -3,6 +3,7 @@
 // bodies), done on the engine's own appearance data: an actor's overlays and body sliders replicate with it like any
 // other part of how it looks. Written from the scripts' declarations (Overlays.psc, BodyGen.psc) only.
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEScriptState.h"
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
@@ -32,20 +33,53 @@ void UCEScriptSubsystem::RegisterLooksMenuNatives()
 	// Reads the actor's (argument 0) appearance, lets Change edit it and writes it back if Change says it changed it.
 	// LooksMenu keeps each sex's settings apart; here an actor has only its own sex's, so calls for the other sex find
 	// nothing and change nothing.
-	auto Edit = [this](FNativeCall& C, int32 FemaleArg, TFunctionRef<bool(FCEAppearance&)> Change) -> bool
+	// An actor never loaded has no look yet: only its BodyGen morphs are kept (State->UnloadedMorphs), as LooksMenu
+	// keeps them per actor; its sex from its base.
+	auto Unloaded = [this](const FFormKey& Actor, FCEAppearance& Look) -> bool
+	{
+		if (!State || Actor.IsNull() || FormType(Actor) == 0) return false;
+		Look = FCEAppearance();
+		Look.bFemale = SexOf(ReferenceBase(Actor)) == 1;
+		if (const TMap<FString, float>* Morphs = State->UnloadedMorphs.Find(Actor))
+		{
+			for (const TPair<FString, float>& M : *Morphs)
+			{
+				FString Name, Keyword;
+				if (!M.Key.Split(TEXT("\n"), &Name, &Keyword)) Name = M.Key;
+				Look.SetBodyMorph(Name, M.Value, Keyword.IsEmpty() ? FCEFormRef() : FCEFormRef(CEData::ParseFormKey(Keyword)));
+			}
+		}
+		return true;
+	};
+	auto Edit = [this, Unloaded](FNativeCall& C, int32 FemaleArg, TFunctionRef<bool(FCEAppearance&)> Change) -> bool
 	{
 		const FFormKey Actor = C.Args.Num() ? FormOf(C.Args[0].Object) : FFormKey();
 		FCEAppearance Look;
-		if (Actor.IsNull() || !ReadAppearance || !ReadAppearance(Actor, Look)) return false;
+		if (Actor.IsNull()) return false;
+		if (!ReadAppearance || !ReadAppearance(Actor, Look))
+		{
+			if (!Unloaded(Actor, Look)) return false;
+			if (FemaleArg >= 0 && (!C.Args.IsValidIndex(FemaleArg) || C.Args[FemaleArg].AsBool() != Look.bFemale)) return false;
+			if (!Change(Look)) return false;
+			TMap<FString, float>& Morphs = State->UnloadedMorphs.FindOrAdd(Actor);
+			Morphs.Reset();
+			for (const FCEBodyMorph& M : Look.BodyMorphs)
+			{
+				const FFormKey Keyword = M.Keyword.ToKey();
+				Morphs.Add(Keyword.IsNull() ? M.Name : M.Name + TEXT("\n") + Keyword.ToString(), M.Value);
+			}
+			if (Morphs.IsEmpty()) State->UnloadedMorphs.Remove(Actor);
+			return true;
+		}
 		if (FemaleArg >= 0 && (!C.Args.IsValidIndex(FemaleArg) || C.Args[FemaleArg].AsBool() != Look.bFemale)) return false;
 		if (!Change(Look)) return false;
 		return WriteAppearance && WriteAppearance(Actor, Look);
 	};
 	// Reads only.
-	auto Read = [this](FNativeCall& C, int32 FemaleArg, FCEAppearance& Look) -> bool
+	auto Read = [this, Unloaded](FNativeCall& C, int32 FemaleArg, FCEAppearance& Look) -> bool
 	{
 		const FFormKey Actor = C.Args.Num() ? FormOf(C.Args[0].Object) : FFormKey();
-		if (Actor.IsNull() || !ReadAppearance || !ReadAppearance(Actor, Look)) return false;
+		if (Actor.IsNull() || ((!ReadAppearance || !ReadAppearance(Actor, Look)) && !Unloaded(Actor, Look))) return false;
 		return FemaleArg < 0 || (C.Args.IsValidIndex(FemaleArg) && C.Args[FemaleArg].AsBool() == Look.bFemale);
 	};
 	auto Member = [](const SV& Struct, const TCHAR* Name) -> SV
@@ -243,6 +277,8 @@ void UCEScriptSubsystem::RegisterLooksMenuNatives()
 			return true;
 		});
 	});
+	// Morphs set show at once: the body is built again on the next frame however many were set (LooksMenu shows
+	// them on UpdateMorphs or the next load). Nothing else to do.
 	V.RegisterNative(BodyGen, TEXT("UpdateMorphs"), [](FNativeCall&) {});
 	V.RegisterNative(BodyGen, TEXT("ClearAll"), [this](FNativeCall&) { UE_LOG(LogCEWorld, Log, TEXT("Scripts: BodyGen.ClearAll isn't supported (morphs live on each actor)")); });
 	V.RegisterNative(BodyGen, TEXT("SetSkinOverride"), [Edit, GameData](FNativeCall& C)

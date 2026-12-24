@@ -141,6 +141,17 @@ bool UCEScriptSubsystem::ApplyScriptLook(const FFormKey& Reference, FCEAppearanc
 		for (const FFormKey& Part : *Added) bChanged |= ChangeHeadPartOf(Look, Part, false);
 	}
 	bChanged |= ApplyShownOutfit(Reference, Look);
+	// Morphs scripts set before it was ever here.
+	if (TMap<FString, float> Morphs; State->UnloadedMorphs.RemoveAndCopyValue(Reference, Morphs))
+	{
+		for (const TPair<FString, float>& M : Morphs)
+		{
+			FString Name, Keyword;
+			if (!M.Key.Split(TEXT("\n"), &Name, &Keyword)) Name = M.Key;
+			Look.SetBodyMorph(Name, M.Value, Keyword.IsEmpty() ? FCEFormRef() : FCEFormRef(CEData::ParseFormKey(Keyword)));
+		}
+		bChanged = true;
+	}
 	return bChanged;
 }
 

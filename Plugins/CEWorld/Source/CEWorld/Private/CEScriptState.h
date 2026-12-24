@@ -88,6 +88,9 @@ struct FCEScriptState
 	TSet<FFormKey> Dead;
 	/** Corpses eaten (Actor.StartCannibal: Cannibal's Eat): the game's HasBeenEaten, so each is eaten once. */
 	TSet<FFormKey> Eaten;
+	/** BodyGen morphs set on actors never loaded (LooksMenu keeps them per actor): "name\nkeyword" -> value, put on
+	 *  the body when it first comes (ApplyScriptLook); after that its own look carries them. */
+	TMap<FFormKey, TMap<FString, float>> UnloadedMorphs;
 	/** RegisterForHitEvent: one hit each (the game's registrations are one-shot). Null aggressor: any. */
 	struct FHitListener { FFormKey Target; FFormKey Aggressor; TWeakPtr<CEScript::FScriptInstance> Listener; };
 	TArray<FHitListener> HitListeners;

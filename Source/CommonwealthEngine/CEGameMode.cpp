@@ -974,10 +974,18 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			Body->PlayIdle(EditorId);
 			return true;
 		};
-		Scripts->ReadAppearance = [Find](const FFormKey& Reference, FCEAppearance& Out)
+		// (Unloaded since it was here: its remembered look, which it comes back with.)
+		Scripts->ReadAppearance = [Find, WeakThis = TWeakObjectPtr<ACEGameMode>(this)](const FFormKey& Reference, FCEAppearance& Out)
 		{
 			ACECharacter* Body = Find(Reference);
-			if (!Body || !Body->GetAppearance().IsSet()) return false;
+			if (!Body)
+			{
+				const FCESavedCharacter* Memory = WeakThis.IsValid() ? WeakThis->RememberedNpcs.Find(Reference) : nullptr;
+				if (!Memory || !Memory->bHasAppearance || !Memory->Appearance.IsSet()) return false;
+				Out = Memory->Appearance;
+				return true;
+			}
+			if (!Body->GetAppearance().IsSet()) return false;
 			Out = Body->GetAppearance();
 			return true;
 		};
@@ -1051,10 +1059,16 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			const ACECharacter* Body = Find(Reference);
 			return Body && Body->GetCharacterMovement() && Body->GetCharacterMovement()->IsSwimming();
 		};
-		Scripts->WriteAppearance = [Find](const FFormKey& Reference, const FCEAppearance& Appearance)
+		Scripts->WriteAppearance = [Find, WeakThis = TWeakObjectPtr<ACEGameMode>(this)](const FFormKey& Reference, const FCEAppearance& Appearance)
 		{
 			ACECharacter* Body = Find(Reference);
-			if (!Body) return false;
+			if (!Body)
+			{
+				FCESavedCharacter* Memory = WeakThis.IsValid() ? WeakThis->RememberedNpcs.Find(Reference) : nullptr;
+				if (!Memory || !Memory->bHasAppearance) return false;
+				Memory->Appearance = Appearance;
+				return true;
+			}
 			Body->SetAppearance(Appearance);
 			return true;
 		};
