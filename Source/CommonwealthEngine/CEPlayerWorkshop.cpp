@@ -323,6 +323,17 @@ void ACEPlayerController::workshop(const FString& Command, const FString& Arg)
 		}
 		TArray<FString> Lines;
 		Ws->DescribeDrawing(Lines);
+		// What workshop mode's aim tests built things against: their bounds, in their own space.
+		for (const TPair<FFormKey, FCEWorkshopItem>& I : Ws->GetItems())
+		{
+			if (I.Value.IsWire()) continue;
+			FString Parts;
+			for (const UCEWorkshopSubsystem::FPart& P : Ws->PartsOf(I.Value.Base))
+				Parts += FString::Printf(TEXT(" [%s at %s size %s]"), *P.Path, *P.Local.GetLocation().ToCompactString(), P.Mesh ? *P.Mesh->GetBounds().GetBox().GetSize().ToCompactString() : TEXT("-"));
+			const FBox B = Ws->LocalBoundsOf(I.Value.Base);
+			Lines.Add(FString::Printf(TEXT("aim box %s (%s): centre %s size %s; parts%s"), *I.Key.ToString(), *I.Value.Base.ToString(),
+				*B.GetCenter().ToCompactString(), *B.GetSize().ToCompactString(), *Parts));
+		}
 		for (const FString& L : Lines) UE_LOG(LogCommonwealth, Log, TEXT("workshop dump: %s"), *L);
 		return;
 	}

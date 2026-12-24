@@ -1295,9 +1295,26 @@ FFormKey UCEWorkshopSubsystem::HostWire(const FFormKey& From, const FFormKey& To
 FBox UCEWorkshopSubsystem::LocalBoundsOf(const FFormKey& Base)
 {
 	if (const FBox* Found = BoundsCache.Find(Base)) return *Found;
-	FBox Box(ForceInit);
-	for (const FPart& P : PartsOf(Base)) if (P.Mesh) Box += P.Mesh->GetBounds().GetBox().TransformBy(P.Local);
-	return BoundsCache.Add(Base, Box);
+	// Solid parts only: a construction light's lamp head carries its beam, an additive cone over 4 m long, and the
+	// box round that caught the aim meant for whatever stood near the light (a generator: no wire could be started).
+	auto Solid = [](const UStaticMesh& Mesh)
+	{
+		for (const FStaticMaterial& M : Mesh.GetStaticMaterials())
+		{
+			const EBlendMode Blend = M.MaterialInterface ? M.MaterialInterface->GetBlendMode() : BLEND_Opaque;
+			if (Blend == BLEND_Opaque || Blend == BLEND_Masked) return true;
+		}
+		return false;
+	};
+	FBox Box(ForceInit), All(ForceInit);
+	for (const FPart& P : PartsOf(Base))
+	{
+		if (!P.Mesh) continue;
+		const FBox Part = P.Mesh->GetBounds().GetBox().TransformBy(P.Local);
+		All += Part;
+		if (Solid(*P.Mesh)) Box += Part;
+	}
+	return BoundsCache.Add(Base, Box.IsValid ? Box : All);
 }
 
 AActor* UCEWorkshopSubsystem::EnsureHolder()

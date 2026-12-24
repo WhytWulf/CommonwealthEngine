@@ -117,7 +117,7 @@ public:
 	const TArray<FAddOnLight>& LightsOf(const FFormKey& Base);
 	/** The light an add-on node (a model's BSValueNode, by its index) shows: its ADDN's light, if it has one. */
 	bool LightOfAddOn(int32 Index, FLightInfo& Out);
-	/** A base's bounds in its own space (its parts'); invalid if nothing is drawn. */
+	/** A base's bounds in its own space (its solid parts': not beams or glows); invalid if nothing is drawn. */
 	FBox LocalBoundsOf(const FFormKey& Base);
 	/** A named node of a base's model, in the base's own space (Unreal units); false if its model has none by that name. */
 	bool NodeOf(const FFormKey& Base, const FString& Node, FTransform& OutLocal);
