@@ -1172,6 +1172,68 @@ TMap<FFormKey, int32> UCEWorkshopSubsystem::PowerGridsAt(const FFormKey& Workben
 	return Out;
 }
 
+FFormKey UCEWorkshopSubsystem::NativeTerminalOf(const FFormKey& Base)
+{
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	FRecordData R;
+	FString Error;
+	return Data && Data->GetDatabase().Read(Base, R, Error) ? R.GetFormKey(MakeTag("NTRM")) : FFormKey();
+}
+
+FFormKey UCEWorkshopSubsystem::TerminalLinkedFrom(const FFormKey& Thing, const FFormKey& Keyword)
+{
+	const FCEWorkshopItem* Me = Items.Find(Thing);
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	if (!Me || !Data || Keyword.IsNull()) return FFormKey();
+	const TMap<FFormKey, int32> Grids = PowerGridsAt(Me->Workbench);
+	const int32* Mine = Grids.Find(Thing);
+	if (!Mine) return FFormKey();
+	FRecordData R;
+	FString Error;
+	for (const TPair<FFormKey, int32>& G : Grids)
+	{
+		const FCEWorkshopItem* Other = G.Value == *Mine && G.Key != Thing ? Items.Find(G.Key) : nullptr;
+		if (Other && Data->GetDatabase().Read(Other->Base, R, Error) && R.Type == MakeTag("TERM") && TerminalReaches(G.Key, Keyword).Contains(Thing)) return G.Key;
+	}
+	return FFormKey();
+}
+
+TArray<FFormKey> UCEWorkshopSubsystem::TerminalReaches(const FFormKey& Terminal, const FFormKey& Keyword)
+{
+	TArray<FFormKey> Out;
+	const FCEWorkshopItem* Me = Items.Find(Terminal);
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	if (!Me || !Data) return Out;
+	FRecordData R;
+	FString Error;
+	if (!Data->GetDatabase().Read(Me->Base, R, Error) || R.Type != MakeTag("TERM")) return Out;
+	const TMap<FFormKey, int32> Grids = PowerGridsAt(Me->Workbench);
+	const int32* Mine = Grids.Find(Terminal);
+	if (!Mine) return Out;
+	for (const TPair<FFormKey, int32>& G : Grids)
+	{
+		const FCEWorkshopItem* Other = G.Value == *Mine && G.Key != Terminal ? Items.Find(G.Key) : nullptr;
+		FRecordData B;
+		if (!Other || !Data->GetDatabase().Read(Other->Base, B, Error)) continue;
+		bool bReaches = false;
+		if (Keyword.IsNull()) bReaches = !B.GetFormKey(MakeTag("NTRM")).IsNull();
+		else
+		{
+			const TConstArrayView<uint8> K = B.Get(MakeTag("KWDA"));
+			for (int32 i = 0; i + 4 <= K.Num() && !bReaches; i += 4)
+			{
+				uint32 Id = 0;
+				FMemory::Memcpy(&Id, K.GetData() + i, 4);
+				bReaches = Id && B.ResolveFormId(Id) == Keyword;
+			}
+		}
+		if (bReaches) Out.Add(G.Key);
+	}
+	// (A fixed order: the terminal's lines stay put between pages.)
+	Out.Sort([](const FFormKey& A, const FFormKey& B) { return A.ToString() < B.ToString(); });
+	return Out;
+}
+
 bool UCEWorkshopSubsystem::HostScrapOrStore(const FFormKey& Reference, const FFormKey& Workbench, bool bStore)
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();

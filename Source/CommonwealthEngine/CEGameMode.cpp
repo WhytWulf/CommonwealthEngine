@@ -2032,6 +2032,13 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 				}
 				return;
 			}
+			if (Type == CEData::MakeTag("TERM"))
+			{
+				// A terminal built in the settlement (its own menu, and the panels of machines on its power grid).
+				UE_LOG(LogCommonwealth, Log, TEXT("Activate: built terminal %s"), *Built.ToString());
+				OpenTerminal(Cast<ACEPlayerController>(Who), Built, Item->Base);
+				return;
+			}
 			if (Type == CEData::MakeTag("CONT"))
 			{
 				UE_LOG(LogCommonwealth, Log, TEXT("Activate: built container %s"), *Built.ToString());

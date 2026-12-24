@@ -533,7 +533,12 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 	{
 		if (const FFormKey* Set = State->Links.Find({ Me, Keyword })) return *Set;
 		FRecordData R;
-		if (!ReadRecord(Me, R)) return FFormKey();
+		if (!ReadRecord(Me, R))
+		{
+			// Something built (no record): linked by keyword to a terminal on its power grid, as the game links them.
+			UCEWorkshopSubsystem* W = Keyword.IsNull() || !GetWorld() ? nullptr : GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
+			return W ? W->TerminalLinkedFrom(Me, Keyword) : FFormKey();
+		}
 		const uint32 LinkTag = R.Count(Tag("XLKR")) > 0 ? Tag("XLKR") : Tag("LNKR");
 		for (int32 i = 0; i < R.Count(LinkTag); ++i)
 		{
@@ -570,10 +575,18 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 		TSharedPtr<CEScript::FScriptArray> Array = MakeShared<CEScript::FScriptArray>();
 		Array->ElementType = TEXT("ObjectReference");
 		const FFormKey Me = Self(C), Keyword = ArgForm(C, 0);
+		TArray<FFormKey> Found;
 		for (const TPair<TPair<FFormKey, FFormKey>, FFormKey>& L : State->Links)
 		{
-			if (L.Value == Me && L.Key.Value == Keyword) Array->Items.Add(FormValue(L.Key.Key, TEXT("ObjectReference")));
+			if (L.Value == Me && L.Key.Value == Keyword) Found.AddUnique(L.Key.Key);
 		}
+		// A built terminal: what's on its power grid with that keyword on its base links to it (the game's terminal
+		// links: Contraptions' getLinkedRefArray from the terminal finds the builder to set the recipe of).
+		if (UCEWorkshopSubsystem* W = Keyword.IsNull() || !GetWorld() ? nullptr : GetWorld()->GetSubsystem<UCEWorkshopSubsystem>())
+		{
+			for (const FFormKey& F : W->TerminalReaches(Me, Keyword)) Found.AddUnique(F);
+		}
+		for (const FFormKey& F : Found) Array->Items.Add(FormValue(F, TEXT("ObjectReference")));
 		C.Result = SV::MakeArray(Array);
 	});
 

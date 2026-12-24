@@ -276,10 +276,12 @@ FString UCEScriptSubsystem::ExpandQuestText(const FFormKey& Quest, const FString
 			}
 			else if (Key.StartsWith(TEXT("Token"), ESearchCase::IgnoreCase) && State)
 			{
-				// AddTextReplacementData(label, form): the form's name.
+				// AddTextReplacementData(label, form): the form's name; Token.ValueInt / Token.Value: a global's value.
 				if (const FFormKey* Form = State->TextTokens.Find(Name.ToLower()))
 				{
-					Value = Data->GetDisplayName(*Form);
+					if (Key.Equals(TEXT("Token.ValueInt"), ESearchCase::IgnoreCase)) Value = FString::FromInt(FMath::RoundToInt(GlobalValue(*Form)));
+					else if (Key.Equals(TEXT("Token.Value"), ESearchCase::IgnoreCase)) Value = FString::SanitizeFloat(GlobalValue(*Form));
+					else Value = Data->GetDisplayName(*Form);
 					bDone = true;
 				}
 			}

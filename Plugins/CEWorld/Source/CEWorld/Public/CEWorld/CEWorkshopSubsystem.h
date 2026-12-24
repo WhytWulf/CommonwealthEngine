@@ -170,6 +170,16 @@ public:
 	bool IsPowered(const FFormKey& Reference) const { return Powered.Contains(Reference); }
 	/** The power grids at a workbench (what wires and connectors join): each thing built there that takes part in power, and its grid (0..). */
 	TMap<FFormKey, int32> PowerGridsAt(const FFormKey& Workbench);
+	/**
+	 * What a built terminal reaches: the things on its power grid whose base carries Keyword (Contraptions: a terminal
+	 * on the same grid as a builder gets at its options), or with no keyword, those with a native terminal (NTRM).
+	 * Empty if Terminal isn't something built on a grid.
+	 */
+	TArray<FFormKey> TerminalReaches(const FFormKey& Terminal, const FFormKey& Keyword);
+	/** The other way: a built terminal on Thing's power grid if Thing's base carries Keyword (its terminal link), or none. */
+	FFormKey TerminalLinkedFrom(const FFormKey& Thing, const FFormKey& Keyword);
+	/** A base object's native terminal (NTRM: a machine's own control panel), or none. */
+	FFormKey NativeTerminalOf(const FFormKey& Base);
 	/** Works out what has power now (rather than next tick). */
 	void RecomputePower() { UpdatePower(); }
 	/** Where a wire attaches to something built (its "P-WS-Snap" point, else the top of its bounds), Unreal space. */

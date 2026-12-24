@@ -2923,6 +2923,17 @@ void ACEPlayerController::activateref(const FString& Reference)
 	if (Key.IsNull() || !Scripts) { UE_LOG(LogTemp, Warning, TEXT("activateref: bad reference %s"), *Reference); return; }
 	UE_LOG(LogTemp, Log, TEXT("activateref: %s"), *Key.ToString());
 	Scripts->OnActivated(Key, MyScriptReference());
+	// (A built terminal opens too, as a player's activation of it would: the test route to its pages.)
+	UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
+	const FCEWorkshopItem* Item = Ws ? Ws->GetItems().Find(Key) : nullptr;
+	ACEGameMode* Mode = GetWorld()->GetAuthGameMode<ACEGameMode>();
+	if (Item && Mode)
+	{
+		FString Error;
+		const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+		FRecordData R;
+		if (Data && Data->GetDatabase().Read(Item->Base, R, Error) && R.Type == CEData::MakeTag("TERM")) Mode->OpenTerminal(this, Key, Item->Base);
+	}
 }
 
 void ACEPlayerController::approach(const FString& Reference, float Distance)

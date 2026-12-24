@@ -10,10 +10,28 @@
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CEWorkshopSubsystem.h"
 #include "TimerManager.h"
+#include "Containers/Ticker.h"
 
 namespace
 {
+	/** Lines a built terminal adds to its top page: one per machine on its power grid with a control panel of its own. */
+	constexpr int32 ReachedLineBase = 0x40000000;
+	TArray<TPair<FFormKey, FFormKey>> ReachedPanels(UWorld* World, const FFormKey& Terminal)
+	{
+		TArray<TPair<FFormKey, FFormKey>> Out;
+		UCEWorkshopSubsystem* W = World ? World->GetSubsystem<UCEWorkshopSubsystem>() : nullptr;
+		if (!W) return Out;
+		for (const FFormKey& Thing : W->TerminalReaches(Terminal, FFormKey()))
+		{
+			const FCEWorkshopItem* Item = W->GetItems().Find(Thing);
+			const FFormKey Panel = Item ? W->NativeTerminalOf(Item->Base) : FFormKey();
+			if (!Panel.IsNull()) Out.Emplace(Thing, Panel);
+		}
+		return Out;
+	}
+
 	/** The game's text markup we don't fill in yet (<Alias=...>, <Token...>): left out rather than shown raw. */
 	FString CleanTerminalText(FString Text)
 	{
@@ -50,24 +68,45 @@ bool ACEGameMode::BuildTerminalPage(const FFormKey& Reference, const FFormKey& R
 	}
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	auto Holds = [&](const TArray<FCondition>& Conditions) { return !Scripts || Scripts->TerminalConditionsHold(Conditions, Reference); };
+	// Text scripts filled in (AddTextReplacementData: a builder's recipe and its parts; globals), then what's left out.
+	auto Text = [&](int32 Field)
+	{
+		const FString Raw = Data->GetFieldText(Record, Field);
+		const FString Expanded = Scripts ? Scripts->ExpandQuestText(FFormKey(), Raw) : Raw;
+		if (Raw.Contains(TEXT("<"))) UE_LOG(LogCommonwealth, Verbose, TEXT("Terminal %s text: '%s' -> '%s'"), *Terminal.ToString(), *Raw, *Expanded);
+		return CleanTerminalText(Expanded);
+	};
 	Out = FCETerminalPage();
 	Out.Reference = FCEFormRef(Reference);
 	Out.Root = FCEFormRef(Root);
 	Out.Terminal = FCEFormRef(Terminal);
-	Out.Header = CleanTerminalText(Data->GetFieldText(Record, Info.HeaderField));
+	Out.Header = Text(Info.HeaderField);
 	TArray<FString> Bodies;
 	for (const FTerminalInfo::FBody& Body : Info.Bodies)
 	{
 		if (!Holds(Body.Conditions)) continue;
-		const FString Text = CleanTerminalText(Data->GetFieldText(Record, Body.TextField));
-		if (!Text.IsEmpty()) Bodies.Add(Text);
+		const FString BodyText = Text(Body.TextField);
+		if (!BodyText.IsEmpty()) Bodies.Add(BodyText);
 	}
 	Out.Body = FString::Join(Bodies, TEXT("\n\n"));
 	for (const FTerminalInfo::FItem& Item : Info.Items)
 	{
 		if (!Holds(Item.Conditions)) continue;
-		Out.Items.Add(CleanTerminalText(Data->GetFieldText(Record, Item.TextField)));
+		Out.Items.Add(Text(Item.TextField));
 		Out.ItemIds.Add(Item.Id);
+	}
+	// A terminal built on the same grid as machines with panels of their own (Contraptions builders): their panels too.
+	if (Terminal == Root)
+	{
+		const TArray<TPair<FFormKey, FFormKey>> Panels = ReachedPanels(GetWorld(), Reference);
+		for (int32 i = 0; i < Panels.Num(); ++i)
+		{
+			const UCEWorkshopSubsystem* W = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>();
+			const FCEWorkshopItem* Machine = W ? W->GetItems().Find(Panels[i].Key) : nullptr;
+			const FString Name = Machine ? Data->GetDisplayName(Machine->Base) : FString();
+			Out.Items.Add(TEXT("> ") + (Name.IsEmpty() ? Panels[i].Key.ToString() : Name));
+			Out.ItemIds.Add(ReachedLineBase + i);
+		}
 	}
 	return true;
 }
@@ -98,6 +137,17 @@ void ACEGameMode::TerminalRequest(ACEPlayerController* PC, const FFormKey& Refer
 		PC->ClientTerminalPage(Page);
 		return;
 	}
+	// A machine's own panel, reached from this terminal (its scripts get this terminal as the one used).
+	if (ItemId >= ReachedLineBase && Terminal == Root)
+	{
+		const TArray<TPair<FFormKey, FFormKey>> Panels = ReachedPanels(GetWorld(), Reference);
+		const int32 Index = ItemId - ReachedLineBase;
+		if (Panels.IsValidIndex(Index) && BuildTerminalPage(Reference, Root, Panels[Index].Value, Page)) Page.Nav = FCETerminalPage::Push;
+		UE_LOG(LogCommonwealth, Log, TEXT("Terminal %s: panel of %s (%s)"), *Terminal.ToString(),
+			Panels.IsValidIndex(Index) ? *Panels[Index].Key.ToString() : TEXT("-"), Panels.IsValidIndex(Index) ? *Panels[Index].Value.ToString() : TEXT("-"));
+		PC->ClientTerminalPage(Page);
+		return;
+	}
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
 	FRecordData Record;
@@ -121,7 +171,11 @@ void ACEGameMode::TerminalRequest(ACEPlayerController* PC, const FFormKey& Refer
 		// The menu as it is after the script ran, with the text over it.
 		BuildTerminalPage(Reference, Root, Terminal, Page);
 		Page.Nav = FCETerminalPage::Replace;
-		Page.Text = CleanTerminalText(Data->GetFieldText(Record, Item->ShowField));
+		{
+			const FString Raw = Data->GetFieldText(Record, Item->ShowField);
+			const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			Page.Text = CleanTerminalText(Scripts ? Scripts->ExpandQuestText(FFormKey(), Raw) : Raw);
+		}
 		break;
 	default:
 		BuildTerminalPage(Reference, Root, Terminal, Page);
@@ -133,13 +187,15 @@ void ACEGameMode::TerminalRequest(ACEPlayerController* PC, const FFormKey& Refer
 	const FString Text = Page.Text;
 	const FFormKey Shown = Page.Terminal.ToKey();
 	TWeakObjectPtr<ACEPlayerController> Who = PC;
-	FTimerHandle Timer;
-	GetWorldTimerManager().SetTimer(Timer, FTimerDelegate::CreateWeakLambda(this, [this, Who, Reference, Root, Shown, Text]
+	TWeakObjectPtr<ACEGameMode> Me = this;
+	// (A ticker, not a world timer: a terminal pauses the game, and world timers wait out the pause.)
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Me, Who, Reference, Root, Shown, Text](float)
 	{
 		FCETerminalPage Later;
-		if (!Who.IsValid() || !BuildTerminalPage(Reference, Root, Shown, Later)) return;
+		if (!Me.IsValid() || !Who.IsValid() || !Me->BuildTerminalPage(Reference, Root, Shown, Later)) return false;
 		Later.Nav = FCETerminalPage::Refresh; // the player is on it already (or moved on: then it's dropped)
 		Later.Text = Text;
 		Who->ClientTerminalPage(Later);
-	}), 0.25f, false);
+		return false;
+	}), 0.25f);
 }
