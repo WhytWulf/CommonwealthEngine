@@ -923,7 +923,10 @@ void FCEWorkshopMode::UpdateWire()
 	}
 	// From its attach point to what's looked at (its attach point, if it can take the wire), else where the aim lands.
 	const FVector Start = Ws->WireAttachPoint(WireFrom);
+	// (The hint bar shows T only while the wire can be attached: refreshed when that changes.)
+	const bool bWasValid = bWireValid;
 	bWireValid = bLookedBuilt && CanWire(Looked);
+	if (bWireValid != bWasValid) Refresh();
 	FVector End;
 	if (bWireValid) End = Ws->WireAttachPoint(Looked);
 	else
@@ -1546,7 +1549,6 @@ void FCEWorkshopMode::Refresh()
 		if (!WireFrom.IsNull())
 		{
 			if (bWireValid) Hints.Emplace(TEXT("T"), TEXT("$ATTACH WIRE"));
-			Hints.Emplace(TEXT("TAB"), TEXT("$CANCEL"));
 		}
 		else if (!Looked.IsNull())
 		{
@@ -1554,8 +1556,8 @@ void FCEWorkshopMode::Refresh()
 			if (bLookedBuilt) Hints.Emplace(TEXT("E"), TEXT("$MOVE"));
 			Hints.Emplace(TEXT("R"), bLookedBuilt ? TEXT("$STORE") : TEXT("$SCRAP"));
 		}
-		if (!bLookedBuilt && Row.IsValidIndex(Selected)) Hints.Emplace(TEXT("E"), Row[Selected].Menu ? TEXT("$SELECT") : TEXT("$BUILD"));
-		Hints.Emplace(TEXT("TAB"), Path.Num() ? TEXT("$BACK") : TEXT("$EXIT"));
+		if (!bLookedBuilt && WireFrom.IsNull() && Row.IsValidIndex(Selected)) Hints.Emplace(TEXT("E"), Row[Selected].Menu ? TEXT("$SELECT") : TEXT("$BUILD"));
+		Hints.Emplace(TEXT("TAB"), !WireFrom.IsNull() ? TEXT("$CANCEL") : Path.Num() ? TEXT("$BACK") : TEXT("$EXIT"));
 	}
 	for (TPair<FString, FString>& H : Hints) if (Data) H.Value = Data->Translate(H.Value);
 	// What the crosshair is on, by name, on what R does to it (SCRAP TABLE, STORE GENERATOR).

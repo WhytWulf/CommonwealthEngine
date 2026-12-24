@@ -81,7 +81,8 @@ FString ACEPlayerController::RestBlockedReason(bool bSleep, bool bAnywhere) cons
 	const double Now = GetWorld()->GetTimeSeconds();
 	// (Others in the game share its clock: no hours passing for one of them.)
 	if (AGameModeBase* Mode = GetWorld()->GetAuthGameMode(); Mode && Mode->GetNumPlayers() > 1) return TEXT("Waiting and sleeping are for single-player games.");
-	if (!Body->GetCharacterMovement()->IsMovingOnGround() && !Allowed(0x802)) return Says(TEXT("sNoWaitInAir"), TEXT("sNoSleepInAir"));
+	// (Seated, the body isn't walking: a chair or bed is no fall.)
+	if (!Body->IsSeatedInFurniture() && !Body->GetCharacterMovement()->IsMovingOnGround() && !Allowed(0x802)) return Says(TEXT("sNoWaitInAir"), TEXT("sNoSleepInAir"));
 	if (Body->IsPlayerInCombat() && !Allowed(0x803)) return Says(TEXT("sNoWaitHostileActorsNear"), TEXT("sNoSleepHostileActorsNear"));
 	if (Now - Body->LastDamagedTime < 3.0 && !Allowed(0x805)) return Says(TEXT("sNoWaitTakingHealthDamage"), TEXT("sNoSleepTakingHealthDamage"));
 	if (Now - Body->LastIrradiatedTime < 3.0 && !Allowed(0x806)) return Says(TEXT("sNoWaitTakingRadDamage"), TEXT("sNoSleepTakingRadDamage"));
