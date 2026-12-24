@@ -76,6 +76,22 @@ FString UCEScriptSubsystem::McmGetValue(const FString& ModName, const FMcmContro
 	return FString();
 }
 
+FString UCEScriptSubsystem::McmGetText(const FMcmControl& Control)
+{
+	if (!Control.HasScriptText()) return Control.Text;
+	if (!EnsureVM()) return FString();
+	const FFormKey Form = ParseMcmForm(Control.TextForm);
+	if (Form.IsNull()) return FString();
+	const FName Property(*Control.TextProperty);
+	for (const TSharedPtr<FScriptInstance>& Script : GetObject(Form)->Scripts)
+	{
+		if (!Script || !Script->Class || (!Control.TextScript.IsEmpty() && !Script->Class->IsA(FName(*Control.TextScript)))) continue;
+		const FScriptClass::FProperty* P = Script->Class->FindProperty(Property);
+		if (P && P->AutoVariable != INDEX_NONE && Script->Variables.IsValidIndex(P->AutoVariable)) return Script->Variables[P->AutoVariable].AsString();
+	}
+	return FString();
+}
+
 void UCEScriptSubsystem::McmStoreSettings(const FString& ModName, const TArray<TPair<FString, FString>>& Values)
 {
 	TMap<FString, FString>& Settings = McmSettings(ModName);

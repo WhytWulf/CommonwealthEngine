@@ -23,7 +23,8 @@ bool FCEMcmConfigTest::RunTest(const FString&)
 			 "valueOptions":{"sourceType":"PropertyValueBool","sourceForm":"TestMod.esp|802","propertyName":"bFeature"},
 			 "action":{"type":"CallFunction","form":"TestMod.esp|802","scriptName":"TestQuestScript","function":"Toggle","params":["UA","{i}{value}",3]},
 			 "refreshMenu":true},
-			{"type":"button","text":"Reset","action":{"type":"CallGlobalFunction","script":"TestUtil","function":"Reset","params":[]}}
+			{"type":"button","text":"Reset","action":{"type":"CallGlobalFunction","script":"TestUtil","function":"Reset","params":[]}},
+			{"type":"section","textFromStringProperty":{"form":"TestMod.esp|000F99","scriptName":"TestMod:Mcm","propertyName":"TargetName"}}
 		]}]})");
 	FMcmMod Mod;
 	FString Error;
@@ -36,7 +37,9 @@ bool FCEMcmConfigTest::RunTest(const FString&)
 	TestEqual(TEXT("html made plain"), CEData::McmPlainText(Mod.Pages[0].Controls[1].Text), FString(TEXT("Test Mod\n\nLine two")));
 	TestEqual(TEXT("own translation file"), Mod.LanguageFile, FString(TEXT("../MCM/Config/TestMod/Translation/MCM_TestMod_${LANGUAGE_CODE}.txt")));
 	const TArray<FMcmControl>& C = Mod.Pages[1].Controls;
-	if (!TestEqual(TEXT("controls"), C.Num(), 6)) return false;
+	if (!TestEqual(TEXT("controls"), C.Num(), 7)) return false;
+	TestTrue(TEXT("text from a string property"), C[6].HasScriptText() && C[6].TextForm == TEXT("TestMod.esp|000F99") && C[6].TextScript == TEXT("TestMod:Mcm")
+		&& C[6].TextProperty == TEXT("TargetName") && !C[5].HasScriptText());
 	TestEqual(TEXT("page name"), Mod.Pages[1].Name, FString(TEXT("$Settings")));
 	TestTrue(TEXT("switcher: an ini setting, controlling group 1"), C[1].SourceType == TEXT("ModSettingBool") && C[1].Id == TEXT("bEnabled:Main") && C[1].GroupControl == 1);
 	TestTrue(TEXT("slider: a float property, range and step"), C[2].SourceType == TEXT("PropertyValueFloat") && C[2].PropertyName == TEXT("Speed")

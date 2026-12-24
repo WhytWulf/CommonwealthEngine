@@ -138,6 +138,13 @@ namespace
 				for (const TSharedPtr<FJsonValue>& Option : *Options) C.Options.Add(Option ? Option->AsString() : FString());
 			}
 		}
+		const TSharedPtr<FJsonObject>* TextSource = nullptr;
+		if (O->TryGetObjectField(TEXT("textFromStringProperty"), TextSource) && TextSource && *TextSource)
+		{
+			C.TextForm = Str(*TextSource, TEXT("form"));
+			C.TextScript = Str(*TextSource, TEXT("scriptName"));
+			C.TextProperty = Str(*TextSource, TEXT("propertyName"));
+		}
 		const TSharedPtr<FJsonObject>* Action = nullptr;
 		if (O->TryGetObjectField(TEXT("action"), Action) && Action && *Action)
 		{

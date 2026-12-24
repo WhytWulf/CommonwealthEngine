@@ -192,6 +192,8 @@ private:
 	/** The open mod (INDEX_NONE: the list of mods) and its page. */
 	int32 McmMod = INDEX_NONE;
 	int32 McmPage = 0;
+	/** The scripts' MCM.RefreshMenu count the open page was built at. */
+	uint32 McmRefreshSeen = 0;
 	/** The last preset applied or saved, for the mod list's status line. */
 	FString McmPresetStatus;
 	bool TerminalKey(const FKeyEvent& Event);

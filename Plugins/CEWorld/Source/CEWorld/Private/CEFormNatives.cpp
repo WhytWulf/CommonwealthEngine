@@ -706,8 +706,11 @@ void UCEScriptSubsystem::RegisterFormNatives()
 	});
 	const FName MCM(TEXT("MCM"));
 	V.RegisterNative(MCM, TEXT("IsInstalled"), [](FNativeCall& C) { C.Result = SV::MakeBool(true); });
-	V.RegisterNative(MCM, TEXT("GetVersionCode"), [](FNativeCall& C) { C.Result = SV::MakeInt(1); });
-	V.RegisterNative(MCM, TEXT("RefreshMenu"), [](FNativeCall&) {});
+	// The MCM this stands in for is 1.39-era (textFromStringProperty, RefreshMenu, hotkeys): mods gate features on the
+	// code (Real Handcuffs wants 6 or more, else it ignores MCM and keeps its defaults). 9: past every gate seen.
+	V.RegisterNative(MCM, TEXT("GetVersionCode"), [](FNativeCall& C) { C.Result = SV::MakeInt(9); });
+	// RefreshMenu: the open menu is built again (its texts, lists and values as scripts have them now).
+	V.RegisterNative(MCM, TEXT("RefreshMenu"), [this](FNativeCall&) { ++McmRefreshCount; });
 	auto McmValue = [Mod](const FNativeCall& C) -> const FString*
 	{
 		return C.Args.Num() >= 2 ? Mod(C.Args[0].AsString()).Find(C.Args[1].AsString().ToLower()) : nullptr;

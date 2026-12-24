@@ -500,7 +500,8 @@ FString FCEFrontEnd::GameMenuName(EScreen S)
 	case EScreen::Container: return TEXT("ContainerMenu");
 	case EScreen::Lockpick: return TEXT("LockpickingMenu");
 	case EScreen::Terminal: return TEXT("TerminalMenu");
-	case EScreen::Pause: return TEXT("PauseMenu");
+	// (Mod settings are in the pause menu, as MCM is: going between them is still the one menu.)
+	case EScreen::Pause: case EScreen::ModSettings: return TEXT("PauseMenu");
 	case EScreen::Load: return TEXT("LoadingMenu");
 	case EScreen::Perks: return TEXT("PerkGrid");
 	case EScreen::Dialogue: return TEXT("DialogueMenu");
@@ -538,8 +539,12 @@ void FCEFrontEnd::Show(EScreen NewScreen)
 	// The game's menus scripts listen for (Pip-Boy, containers...): opened and closed.
 	if (Was != NewScreen && Owner.IsValid())
 	{
-		if (const FString Closed = GameMenuName(Was); !Closed.IsEmpty()) Owner->ServerMenuClosed(Closed);
-		if (const FString Opened = GameMenuName(NewScreen); !Opened.IsEmpty()) Owner->ServerMenuOpened(Opened);
+		const FString Closed = GameMenuName(Was), Opened = GameMenuName(NewScreen);
+		if (Closed != Opened)
+		{
+			if (!Closed.IsEmpty()) Owner->ServerMenuClosed(Closed);
+			if (!Opened.IsEmpty()) Owner->ServerMenuOpened(Opened);
+		}
 	}
 	if (Was == EScreen::Terminal && NewScreen != EScreen::Terminal) TerminalPages.Reset();
 	// Leaving the lock (Tab, Esc, or out of pins): the server stops expecting a result; its sounds stop.
@@ -632,6 +637,16 @@ void FCEFrontEnd::Tick(float DeltaSeconds)
 		if (PipTab == EPipTab::Radio) PipRadioWave(DeltaSeconds);
 	}
 	if (Screen == EScreen::Setup) TickSetup();
+	// MCM.RefreshMenu from a script: the open mod page built again.
+	if (Screen == EScreen::ModSettings && McmMods.IsValidIndex(McmMod) && Owner.IsValid() && Owner->GetNetMode() != NM_Client)
+	{
+		const UCEScriptSubsystem* Scripts = Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		if (Scripts && Scripts->GetMcmRefreshCount() != McmRefreshSeen)
+		{
+			UE_LOG(LogCommonwealth, Log, TEXT("Mod settings: %s's page built again (MCM.RefreshMenu)"), *McmMods[McmMod].ModName);
+			Show(EScreen::ModSettings);
+		}
+	}
 	// The main menu's moving backdrop, once the data (and so the video's file) is known.
 	if (Screen == EScreen::MainMenu && !bMenuMovieTried && GetData())
 	{

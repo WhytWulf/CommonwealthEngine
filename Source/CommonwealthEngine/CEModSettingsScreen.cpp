@@ -38,6 +38,23 @@ namespace
 		return SNew(STextBlock).Text(FText::FromString(S)).Font(MenuFont(Size)).ColorAndOpacity(Color).AutoWrapText(bWrap);
 	}
 
+	/** Text read each time it's drawn (a script's string property: MCM's textFromStringProperty). */
+	TSharedRef<SWidget> LiveText(TFunction<FString()> S, int32 Size, const FLinearColor& Color, bool bWrap = false)
+	{
+		return SNew(STextBlock).Text_Lambda([S] { return FText::FromString(S()); }).Font(MenuFont(Size)).ColorAndOpacity(Color).AutoWrapText(bWrap);
+	}
+
+	TSharedRef<SWidget> LiveButton(TFunction<FString()> Label, TFunction<void()> OnClick, int32 Size = 13, TFunction<bool()> Enabled = nullptr, FLinearColor Color = MenuInk)
+	{
+		return SNew(SButton)
+			.ContentPadding(FMargin(10.f, 3.f))
+			.IsEnabled_Lambda([Enabled] { return !Enabled || Enabled(); })
+			.OnClicked_Lambda([OnClick] { OnClick(); return FReply::Handled(); })
+			[
+				SNew(STextBlock).Text_Lambda([Label] { return FText::FromString(Label()); }).Font(MenuFont(Size)).ColorAndOpacity(Color)
+			];
+	}
+
 	TSharedRef<SWidget> Button(const FString& Label, TFunction<void()> OnClick, int32 Size = 13, TFunction<bool()> Enabled = nullptr, FLinearColor Color = MenuInk)
 	{
 		return SNew(SButton)
@@ -442,6 +459,8 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 	const TSharedPtr<const FCEGameData> Data = GetData();
 	const bool bHost = Owner.IsValid() && Owner->GetNetMode() != NM_Client;
 	TWeakObjectPtr<UCEScriptSubsystem> Scripts = Owner.IsValid() && bHost ? Owner->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	// (Built as scripts have it now: MCM.RefreshMenu asks for it again; see Tick.)
+	if (Scripts.IsValid()) McmRefreshSeen = Scripts->GetMcmRefreshCount();
 	TSharedRef<SVerticalBox> Body = SNew(SVerticalBox);
 	auto Row = [&Body](TSharedRef<SWidget> W) -> SVerticalBox::FSlot::FSlotArguments& { return Body->AddSlot().AutoHeight().Padding(0.f, 2.f)[W]; };
 	FString Title = TEXT("MOD SETTINGS");
@@ -503,6 +522,8 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 		{
 			const FMcmControl C = Control;
 			const FString Label = CEData::McmPlainText(Translated(Data.Get(), C.Text, Own));
+			// (textFromStringProperty: the script's text as it is when drawn.)
+			auto LiveLabel = [Scripts, C, Label]() -> FString { return C.HasScriptText() && Scripts.IsValid() ? CEData::McmPlainText(Scripts->McmGetText(C)) : Label; };
 			const FString Help = CEData::McmPlainText(Translated(Data.Get(), C.Help, Own));
 			auto Get = [Scripts, ModName, C] { return Scripts.IsValid() ? Scripts->McmGetValue(ModName, C) : FString(); };
 			auto Set = [this, Scripts, ModName, C](const FString& Value)
@@ -515,7 +536,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 			auto Line = [&](TSharedRef<SWidget> Value) -> TSharedRef<SWidget>
 			{
 				return SNew(SHorizontalBox).ToolTipText(FText::FromString(Help))
-					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[SNew(SBox).WidthOverride(LabelWidth)[Text(Label, 13, MenuDim, true)]]
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[SNew(SBox).WidthOverride(LabelWidth)[C.HasScriptText() ? LiveText(LiveLabel, 13, MenuDim, true) : Text(Label, 13, MenuDim, true)]]
 					+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(8.f, 0.f, 0.f, 0.f)[Value];
 			};
 			// Steps through Count values: < value > (and << >> by ten).
@@ -536,8 +557,8 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 			};
 			TSharedPtr<SWidget> W;
 			const FString Type = C.Type.ToLower();
-			if (Type == TEXT("section")) W = SNew(SBox).Padding(0.f, 12.f, 0.f, 2.f)[Text(Label, 16, MenuInk)];
-			else if (Type == TEXT("text")) W = Text(Label, 13, MenuInk, true);
+			if (Type == TEXT("section")) W = SNew(SBox).Padding(0.f, 12.f, 0.f, 2.f)[C.HasScriptText() ? LiveText(LiveLabel, 16, MenuInk) : Text(Label, 16, MenuInk)];
+			else if (Type == TEXT("text")) W = C.HasScriptText() ? LiveText(LiveLabel, 13, MenuInk, true) : Text(Label, 13, MenuInk, true);
 			else if (Type == TEXT("spacer")) W = SNew(SBox).HeightOverride(10.f);
 			else if (Type == TEXT("image") || Type == TEXT("hiddenswitcher")) continue;
 			else if (Type == TEXT("switcher") || Type == TEXT("checkbox"))
@@ -580,7 +601,7 @@ TSharedRef<SWidget> FCEFrontEnd::BuildModSettings()
 				W = SNew(SHorizontalBox).ToolTipText(FText::FromString(Help))
 					+ SHorizontalBox::Slot().AutoWidth()
 					[
-						Button(Label, [this, Scripts, C] { if (Scripts.IsValid()) { Scripts->McmRunAction(C, FString()); if (C.bRefreshMenu) Show(EScreen::ModSettings); } }, 13, [bHost] { return bHost; })
+						LiveButton(LiveLabel, [this, Scripts, C] { if (Scripts.IsValid()) { Scripts->McmRunAction(C, FString()); if (C.bRefreshMenu) Show(EScreen::ModSettings); } }, 13, [bHost] { return bHost; })
 					];
 			}
 			else if (Type == TEXT("hotkey"))

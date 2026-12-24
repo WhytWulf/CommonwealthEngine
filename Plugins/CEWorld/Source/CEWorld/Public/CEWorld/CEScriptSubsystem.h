@@ -779,6 +779,11 @@ public:
 	 * index; empty if it has no value or the form / property isn't there.
 	 */
 	FString McmGetValue(const FString& ModName, const struct FMcmControl& Control);
+	/** A control's text: a script's string property for textFromStringProperty ones (as it is now), else its own. */
+	FString McmGetText(const struct FMcmControl& Control);
+	/** MCM.RefreshMenu: counts up each time a script asks for the open menu to be shown again. */
+	uint32 GetMcmRefreshCount() const { return McmRefreshCount; }
+	uint32 McmRefreshCount = 0;
 	/**
 	 * Sets a control's value as MCM does: an ini setting (the player's changes kept in Saved/MCM/Settings, never the
 	 * game's files), a global, or a script's property; then its action, and OnMCMSettingChange for ini settings.

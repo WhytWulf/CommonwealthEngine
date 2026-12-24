@@ -45,8 +45,13 @@ struct CEDATA_API FMcmControl
 	bool bHasAction = false;
 	FMcmAction Action;
 	bool bRefreshMenu = false;
+	/** textFromStringProperty: its text is a script's string property (read each time it's shown), not Text. */
+	FString TextForm;
+	FString TextScript;
+	FString TextProperty;
 
 	bool HasValue() const { return !SourceType.IsEmpty(); }
+	bool HasScriptText() const { return !TextForm.IsEmpty() && !TextProperty.IsEmpty(); }
 };
 
 struct CEDATA_API FMcmPage
