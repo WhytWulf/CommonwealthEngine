@@ -1618,6 +1618,8 @@ private:
 	FFormKey FurnitureReference;
 	/** Passes the graph's raised events to scripts: as this actor's, and as the furniture's in use. Server. */
 	void ForwardGraphEvents(const TArray<FName>& Raised);
+	/** When each graph event last went to scripts (repeats within 40 ms held back: see ForwardGraphEvents). */
+	TMap<FName, double> ScriptEventTimes;
 	/** An event sent to this character's graphs goes to the furniture in use's graph too (they run in step). Server. */
 	void MirrorToFurniture(const FString& Event);
 	FString FurnitureSubgraph;

@@ -1822,7 +1822,19 @@ void ACECharacter::ForwardGraphEvents(const TArray<FName>& Raised)
 	const bool bSelf = !Self.IsNull() && Scripts->WantsAnimationEvents(Self);
 	const bool bFurniture = !FurnitureReference.IsNull() && Scripts->WantsAnimationEvents(FurnitureReference);
 	if (!bSelf && !bFurniture) return;
+	// Once each in 40 ms: a shot's body clip and its weapon slave clip both carry weaponFire (in one frame or the
+	// next), and scripts that toggle on it (PreWar Binoculars' zoom and night vision) flipped twice, back to where
+	// they were. (The fastest automatics fire every 60 ms or so: each of their shots still comes through.)
+	const double Now = GetWorld()->GetTimeSeconds();
+	TArray<FName> Once;
 	for (const FName& E : Raised)
+	{
+		double& Last = ScriptEventTimes.FindOrAdd(E, -1.0);
+		if (Last >= 0.0 && Now - Last < 0.04) continue;
+		Last = Now;
+		Once.Add(E);
+	}
+	for (const FName& E : Once)
 	{
 		if (bSelf) Scripts->OnAnimationEvent(Self, E.ToString());
 		if (bFurniture) Scripts->OnAnimationEvent(FurnitureReference, E.ToString());

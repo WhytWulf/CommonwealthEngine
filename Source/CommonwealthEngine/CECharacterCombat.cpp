@@ -1502,7 +1502,11 @@ void ACECharacter::ServerAttack_Implementation()
 	const bool bUse = Data && bWeapon && CEWorld::DescribeWeaponUse(*Data, GetEquippedWeapon(), Use, GetAttachedWeaponMods());
 	if (bUse && Use.bFlame)
 	{
-		PlayerFlame(Use, Now);
+		// A flame doing no damage and setting nothing off is a dummy round (PreWar Binoculars' battery, a flame
+		// projectile of no range: firing only toggles its zoom and night vision through its script). Nothing comes
+		// out; flamers do damage.
+		if (Use.Damage > 0.f || !Use.Explosion.IsNull()) PlayerFlame(Use, Now);
+		else if (Log()) UE_LOG(LogCEWorld, Log, TEXT("Combat player: %s fires a round of no damage: nothing comes out"), *Weapon.EditorId);
 		return;
 	}
 	// The shot as everyone hears it.

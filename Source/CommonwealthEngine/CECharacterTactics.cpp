@@ -110,6 +110,8 @@ void ACECharacter::KnowWeapons()
 		}
 		if (Use.bRanged)
 		{
+			// Nothing to fight with: no damage and nothing set off (PreWar Binoculars, carried by raiders and gunners).
+			if (Use.Damage <= 0.f && Use.Explosion.IsNull()) continue;
 			// Rounds a second times damage: a minigun over a pipe pistol, a flamer over nothing.
 			const float Score = Use.Damage / float(FMath::Max(Use.ShotInterval, 0.05)) + (Use.bFlame ? 0.f : 1.f);
 			if (Score > BestRanged) { BestRanged = Score; Tactics.Ranged = Use; Tactics.bHasRanged = true; }
@@ -609,7 +611,7 @@ void ACECharacter::FireWeapon(ACECharacter* Target, const CEWorld::FCEWeaponUse&
 		}
 		Victim->TakeHit(Shot, this);
 		// Caught in the flames: a chance each moment of catching alight.
-		if (Use.bFlame && FMath::FRand() < 0.08f) Victim->SetOnFire(5.f, FMath::Max(3.f, Use.Damage * 0.5f), this);
+		if (Use.bFlame && Use.Damage > 0.f && FMath::FRand() < 0.08f) Victim->SetOnFire(5.f, FMath::Max(3.f, Use.Damage * 0.5f), this);
 	}
 	if (!Through.IsEmpty()) ApplyShotThrough(Through, Muzzle, Dir, Use.Info, Use.Weapon);
 	SuppressAlong(this, Muzzle, End, Victim);
