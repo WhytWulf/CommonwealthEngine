@@ -450,6 +450,8 @@ TOptional<float> UCEScriptSubsystem::ScriptCondition(const FCondition& C, const 
 	case 50: { const TSet<FFormKey>* T = State->RefFlags.Find(TEXT("TalkedToPC")); return B(T && T->Contains(Subject)); } // GetTalkedToPC
 	case 157:                                                                             // GetOpenState: 1 open, 3 closed (0 not a door)
 	{
+		// (Anything but a door: none. Loot Detector's Doors collection took in every reference near the player.)
+		if (IsPlayerReference(Subject) || (Base.IsNull() ? false : FormType(Base) != Tag("DOOR"))) return 0.f;
 		const ACECellActor* Cell = FindCellActor(Subject);
 		const TOptional<bool> Open = Cell ? Cell->IsDoorOpen(Subject) : TOptional<bool>();
 		if (!Open.IsSet()) return TOptional<float>();

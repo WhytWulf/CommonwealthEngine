@@ -4,6 +4,7 @@
 #include "CEScriptState.h"
 #include "CEData/ItemRecords.h"
 #include "CEData/RecordData.h"
+#include "CEData/ScriptData.h"
 #include "CEData/PluginHeader.h"
 #include "CEScript/ScriptSave.h"
 #include "CEWorld/CEWorldLog.h"
@@ -461,6 +462,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 		OutError = R.GetError();
 		return false;
 	}
+	RepairUnattachedScripts();
 	// The VM's clock is the subsystem's (it ticks the VM with it).
 	Clock = FMath::Max(Clock, VM->GetTime());
 	for (const TPair<FFormKey, int32>& Scene : Scenes) ResumeScene(Scene.Key, Scene.Value);
@@ -499,4 +501,88 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: loaded %d script objects, %d stacks, %d quests; game hours %.2f"), R.GetObjects().Num(), VM->NumStacks(),
 		S.Quests ? [&S] { int32 N = 0; S.Quests->ForEachQuest([&N](const FFormKey&) { ++N; }); return N; }() : 0, VM->GetGameHours());
 	return true;
+}
+
+void UCEScriptSubsystem::RepairUnattachedScripts()
+{
+	if (!VM || !State) return;
+	// A non-quest, non-reference form whose record has scripts that its object hasn't (never attached, or bound by an
+	// older engine without them).
+	TMap<FFormKey, bool> Checked;
+	auto Unattached = [&](const FFormKey& Form)
+	{
+		if (const bool* Known = Checked.Find(Form)) return *Known;
+		bool bOut = false;
+		const uint32 Kind = FormType(Form);
+		if (Kind != 0 && Kind != CEData::MakeTag("QUST") && Kind != CEData::MakeTag("REFR") && Kind != CEData::MakeTag("ACHR") && !Bound.Contains(Form))
+		{
+			const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Form);
+			const FFormKey* Base = State->Created.Find(Form);
+			FRecordData R;
+			FScriptData Scripts;
+			bOut = !(Obj && (*Obj)->Scripts.Num()) && ReadRecord(Base ? *Base : Form, R) && CEData::DecodeScripts(R, Scripts)
+				&& Scripts.Scripts.ContainsByPredicate([](const FScriptAttachment& S) { return !S.IsRemoved() && !S.ScriptName.IsEmpty(); });
+		}
+		Checked.Add(Form, bOut);
+		return bOut;
+	};
+	// Each saved script's record attachments, by owner.
+	struct FOwner { TSharedRef<FScriptGameObject> Obj; TArray<FScriptAttachment> Scripts; };
+	TArray<FOwner> Owners;
+	const TArray<FFormKey> BoundNow = State->BoundForms.Array(); // (binding adds to it)
+	for (const FFormKey& Form : BoundNow)
+	{
+		if (FormType(Form) == CEData::MakeTag("QUST"))
+		{
+			QuestRecord(Form);
+			const TSharedPtr<FScriptData> Scripts = State->QuestScripts.FindRef(Form);
+			if (!Scripts) continue;
+			if (const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Form)) Owners.Add({ Obj->ToSharedRef(), Scripts->Scripts });
+			for (const TPair<int32, TArray<FScriptAttachment>>& Alias : Scripts->AliasScripts)
+			{
+				if (const TSharedPtr<FScriptGameObject>* Obj = State->AliasObjects.Find({ Form, Alias.Key })) Owners.Add({ Obj->ToSharedRef(), Alias.Value });
+			}
+			continue;
+		}
+		const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Form);
+		const FFormKey* Base = State->Created.Find(Form);
+		FRecordData R;
+		FScriptData Scripts;
+		if (Obj && (*Obj)->Scripts.Num() && ReadRecord(Base ? *Base : Form, R) && CEData::DecodeScripts(R, Scripts)) Owners.Add({ Obj->ToSharedRef(), Scripts.Scripts });
+	}
+	// Bound forms without their scripts: attached now.
+	int32 Attached = 0;
+	for (const FFormKey& Form : BoundNow)
+	{
+		if (!Unattached(Form)) continue;
+		State->BoundForms.Remove(Form);
+		BindForm(Form);
+		++Attached;
+		UE_LOG(LogCEWorld, Log, TEXT("Save: %s was bound without its scripts; attached now"), *Form.ToString());
+	}
+	// Properties saved None that name a form whose scripts weren't attached (the cast failed then, so the game would
+	// have had it): what the record says, the form bound as it is cast.
+	int32 Filled = 0;
+	for (const FOwner& Owner : Owners)
+	{
+		for (const FScriptAttachment& S : Owner.Scripts)
+		{
+			if (S.IsRemoved()) continue;
+			const TSharedPtr<FScriptInstance> Instance = VM->InstanceAs(Owner.Obj, FName(*S.ScriptName));
+			if (!Instance || !Instance->Class) continue;
+			for (const FScriptProperty& P : S.Properties)
+			{
+				if (P.Flags == 3 || P.Value.Type != FScriptPropertyValue::EType::Object || P.Value.Alias >= 0 || P.Value.Form.IsNull()) continue;
+				const FScriptClass::FProperty* Prop = Instance->Class->FindProperty(FName(*P.Name));
+				if (!Prop || Prop->AutoVariable == INDEX_NONE || !Instance->Variables[Prop->AutoVariable].IsNone()) continue;
+				if (!Unattached(P.Value.Form)) continue;
+				FScriptValue Value = ToValue(P.Value, Prop->Pex->Type);
+				if (Value.IsNone()) continue;
+				Instance->Variables[Prop->AutoVariable] = MoveTemp(Value);
+				++Filled;
+				UE_LOG(LogCEWorld, Log, TEXT("Save: %s.%s was None; now %s"), *S.ScriptName, *P.Name, *P.Value.Form.ToString());
+			}
+		}
+	}
+	if (Attached || Filled) UE_LOG(LogCEWorld, Log, TEXT("Save: %d forms' scripts attached, %d properties filled in"), Attached, Filled);
 }

@@ -1549,6 +1549,11 @@ private:
 	TPair<FFormKey, int32> AliasOf(const TSharedPtr<CEScript::FScriptInstance>& Instance) const;
 	/** Attaches a non-reference form's scripts (quests: theirs, the fragment script, the aliases'). */
 	void BindForm(const FFormKey& Form);
+	/**
+	 * After a load: forms the save says were bound whose scripts an older engine never attached (a perk's script it
+	 * couldn't cast to then) get them now, and saved properties left None that name one of them are filled in.
+	 */
+	void RepairUnattachedScripts();
 	/** Args for an event of Reference sent to an alias: a reference collection's get the sender first. */
 	TArray<CEScript::FScriptValue> AliasEventArgs(const CEScript::FScriptGameObject& Alias, const FFormKey& Reference, const TArray<CEScript::FScriptValue>& Args);
 	/** Sends a reference's event to its scripts and to the scripts of the aliases holding it. */

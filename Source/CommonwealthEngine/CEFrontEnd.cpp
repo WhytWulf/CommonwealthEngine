@@ -503,7 +503,7 @@ FString FCEFrontEnd::GameMenuName(EScreen S)
 	// (Mod settings are in the pause menu, as MCM is: going between them is still the one menu.)
 	case EScreen::Pause: case EScreen::ModSettings: return TEXT("PauseMenu");
 	case EScreen::Load: return TEXT("LoadingMenu");
-	case EScreen::Perks: return TEXT("PerkGrid");
+	case EScreen::Perks: return TEXT("LevelUpMenu"); // (the perk chart: Interface/LevelUpMenu.swf)
 	case EScreen::Dialogue: return TEXT("DialogueMenu");
 	default: return FString();
 	}
