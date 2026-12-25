@@ -190,6 +190,11 @@ void UCEScriptSubsystem::SendGameEvent(FName Registration, FName Event, const TA
 	}
 }
 
+void UCEScriptSubsystem::NotifyCameraState(int32 OldState, int32 NewState)
+{
+	SendGameEvent(TEXT("CameraState"), TEXT("OnPlayerCameraState"), { CEScript::FScriptValue::MakeInt(OldState), CEScript::FScriptValue::MakeInt(NewState) });
+}
+
 void UCEScriptSubsystem::NotifyPlayerTeleport()
 {
 	SendGameEvent(TEXT("PlayerTeleport"), TEXT("OnPlayerTeleport"), {});

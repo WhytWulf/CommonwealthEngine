@@ -372,14 +372,27 @@ public:
 	/** Character creation's view moved (cm right and up of what it looks at) and brought nearer (<1) or further. */
 	void SetPortraitView(FVector2D Pan, float Zoom) { PortraitPan = Pan; PortraitZoom = Zoom; }
 	/**
-	 * The vanity camera (V tapped): the view swings round the player at a distance, the mouse turning it round them and
+	 * The vanity camera (the vanity console command): the view swings round the player at a distance, the mouse turning it round them and
 	 * the wheel bringing it nearer or further; moving, or V again, goes back to the view before. Local to this player.
 	 */
 	void ToggleVanityCamera();
 	bool IsVanityCamera() const { return bVanity; }
 	void ZoomVanityCamera(float WheelDelta);
 	void SetVanityAngles(float Yaw, float Distance) { VanityYaw = Yaw; if (Distance > 0.f) VanityDistance = Distance; }
-	/** Seen from outside the own body now (the vanity camera, the debug third person). */
+	/**
+	 * Third person, the game's way (V tapped, the wheel turned back in first person, Game.ForceThirdPerson): the view
+	 * over the shoulder from behind the skeleton's CamTarget node, placed by the game's [Camera] settings (as its ini
+	 * files have them, or a script's Utility.SetINIFloat: Camera Tweaks): fOverShoulderPosX/PosZ (and the Combat /
+	 * MeleeCombat ones with a weapon out, their AddY bringing it nearer), the wheel's zoom between fVanityModeMinDist and
+	 * fVanityModeMaxDist (all the way in: first person), f3rdPersonAimDist and f3rdPersonAimFOV on the sights,
+	 * fPitchZoomOutMaxDist further looking down, eased by fShoulderDollySpeed.
+	 * Local to this player; the host's tells the scripts (OnPlayerCameraState).
+	 */
+	void SetThirdPerson(bool bThird, const TCHAR* Why);
+	bool IsThirdPerson() const { return bThirdPerson; }
+	/** The wheel: Notches > 0 nearer (a scope's zoom first when on one), < 0 further; first person <-> third. */
+	void WheelZoom(float Notches);
+	/** Seen from outside the own body now (third person, the vanity camera, the debug third person). */
 	bool IsOutsideView() const;
 	bool IsPortrait() const { return bPortrait; }
 
@@ -2064,6 +2077,17 @@ private:
 	TWeakObjectPtr<const USkeletalMesh> FrontBonesMesh;
 	bool bPortrait = false;
 	bool bVanity = false;
+	/** Third person (SetThirdPerson): the zoom wanted (0..1 of fVanityModeMinDist..MaxDist) and the camera's eased
+	 *  place (game units: right, forward, up from the pivot; distance back), the sights' share, V's press. */
+	bool bThirdPerson = false;
+	float ThirdZoom = 1.f, ThirdZoomShown = -1.f, ThirdAim = 0.f, ThirdRoom = -1.f;
+	FVector ThirdOffsetShown = FVector::ZeroVector;
+	/** Whether the weapon in hand is a gun (Combat offsets) or not (MeleeCombat), read when it changes. */
+	FFormKey ThirdWeaponRead;
+	bool bThirdGun = false;
+	bool bThirdPivotLogged = false;
+	/** The third-person view this frame (OutResult's place, rotation and field of view). */
+	void ThirdPersonView(float DeltaTime, struct FMinimalViewInfo& OutResult);
 	float VanityYaw = 180.f, VanityPitch = -10.f, VanityDistance = 260.f;
 	/** The vanity camera's distance after walls (eased, so it doesn't jump in and out). */
 	float VanityShown = 0.f;

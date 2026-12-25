@@ -1072,6 +1072,8 @@ public:
 	int32 GetFactionReactionOverride(const FFormKey& Faction, const FFormKey& Other) const;
 	/** The player went somewhere else by a load door, fast travel or a script moving them (OnPlayerTeleport). */
 	void NotifyPlayerTeleport();
+	/** The host player's view changed (OnPlayerCameraState(aiOldState, aiNewState): 0 first person, 8 third person). */
+	void NotifyCameraState(int32 OldState, int32 NewState);
 	/** The player rests: the scripts' clock moves on Hours, with OnPlayerSleepStart/Stop or OnPlayerWaitStart/Stop
 	 *  around it (bStart: the start event, with the end it's to be; else the stop, then the time passing first). */
 	void NotifyPlayerRest(bool bStart, bool bSleep, double Hours, bool bInterrupted, const FFormKey& Bed);

@@ -14,6 +14,8 @@
 #include "GameFramework/PlayerController.h"
 #include "CEPlayerController.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEInventory.h"
+#include "CEData/ItemRecords.h"
 #include "CEWorld/CESkeletalAdjustments.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEExteriorActor.h"
@@ -598,11 +600,154 @@ void ACECharacter::ZoomVanityCamera(float WheelDelta)
 
 bool ACECharacter::IsOutsideView() const
 {
-	return CVarThirdPerson.GetValueOnGameThread() > 0.f || (bVanity && IsLocallyControlled());
+	return CVarThirdPerson.GetValueOnGameThread() > 0.f || ((bVanity || bThirdPerson) && IsLocallyControlled());
 }
 
-void ACECharacter::ScopeZoomIn() { StepScopeZoom(1.f); }
-void ACECharacter::ScopeZoomOut() { StepScopeZoom(-1.f); }
+void ACECharacter::ScopeZoomIn() { WheelZoom(1.f); }
+void ACECharacter::ScopeZoomOut() { WheelZoom(-1.f); }
+
+void ACECharacter::WheelZoom(float Notches)
+{
+	if (!IsLocallyControlled() || bPortrait || bVanity || IsSceneCamera()) return;
+	// On a scope the wheel steps its zoom (Scroll Zoom); otherwise it moves the camera.
+	if (bScopeAimed && DrawnZoom.FovMult > 1.f)
+	{
+		StepScopeZoom(Notches);
+		return;
+	}
+	if (ScriptBlocks(FCEInputDisabled::CamSwitch)) return;
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	const TSharedPtr<const FCEGameData> Data = Scripts ? Scripts->GameData() : nullptr;
+	const float Step = FMath::Max(0.005f, Data ? Data->GetGameIniFloat(TEXT("camera.fmousewheelzoomincrement"), 0.075f) : 0.075f);
+	if (!bThirdPerson)
+	{
+		// Back from first person: third person, coming out from the head to the zoom last used.
+		if (Notches < 0.f)
+		{
+			ThirdZoom = FMath::Max(ThirdZoom, 2.f * Step);
+			SetThirdPerson(true, TEXT("wheel"));
+		}
+		return;
+	}
+	ThirdZoom = FMath::Clamp(ThirdZoom - Notches * Step, 0.f, 1.f);
+	// All the way in: first person.
+	if (ThirdZoom <= 0.f) SetThirdPerson(false, TEXT("wheel"));
+}
+
+void ACECharacter::SetThirdPerson(bool bThird, const TCHAR* Why)
+{
+	if (bThird == bThirdPerson || !IsLocallyControlled()) return;
+	bThirdPerson = bThird;
+	if (bThird)
+	{
+		ThirdZoom = FMath::Max(ThirdZoom, 0.15f);
+		ThirdZoomShown = 0.f; // eases out from the head
+		ThirdRoom = -1.f;
+		ThirdAim = 0.f;
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Camera: %s person (%s)"), bThird ? TEXT("third") : TEXT("first"), Why);
+	if (bThird)
+	{
+		const UCEScriptSubsystem* Settings = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		if (const TSharedPtr<const FCEGameData> Data = Settings ? Settings->GameData() : nullptr)
+		{
+			auto G = [&Data](const TCHAR* Key, float Default) { return Data->GetGameIniFloat(FString(TEXT("camera.")) + Key, Default); };
+			UE_LOG(LogCEWorld, Log, TEXT("Camera: over the shoulder %.0f/%.0f, combat %.0f/%.0f +%.0f, melee %.0f/%.0f +%.0f, zoom %.0f..%.0f, aim %.0f fov %.0f"),
+				G(TEXT("fovershoulderposx"), 0.f), G(TEXT("fovershoulderposz"), 0.f), G(TEXT("fovershouldercombatposx"), 0.f), G(TEXT("fovershouldercombatposz"), 0.f),
+				G(TEXT("fovershouldercombataddy"), 0.f), G(TEXT("fovershouldermeleecombatposx"), 0.f), G(TEXT("fovershouldermeleecombatposz"), 0.f),
+				G(TEXT("fovershouldermeleecombataddy"), 0.f), G(TEXT("fvanitymodemindist"), 0.f), G(TEXT("fvanitymodemaxdist"), 150.f),
+				G(TEXT("f3rdpersonaimdist"), 30.f), G(TEXT("f3rdpersonaimfov"), 50.f));
+		}
+	}
+	// The host's view is the scripts' (Game.GetCameraState, OnPlayerCameraState).
+	if (HasAuthority())
+	{
+		if (UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr)
+		{
+			Scripts->NotifyCameraState(bThird ? 0 : 8, bThird ? 8 : 0);
+		}
+	}
+}
+
+void ACECharacter::ThirdPersonView(float DeltaTime, FMinimalViewInfo& OutResult)
+{
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const TSharedPtr<const FCEGameData> Data = Scripts ? Scripts->GameData() : nullptr;
+	// The game's [Camera] settings (defaults: the game's own when no ini names them).
+	auto Ini = [&Data](const TCHAR* Key, float Default) { return Data ? Data->GetGameIniFloat(FString(TEXT("camera.")) + Key, Default) : Default; };
+	// The weapon's kind (a gun: the Combat offsets; else MeleeCombat), read when it changes.
+	if (GetEquippedWeapon() != ThirdWeaponRead)
+	{
+		ThirdWeaponRead = GetEquippedWeapon();
+		FItemRecordInfo Weapon;
+		bThirdGun = Data && !ThirdWeaponRead.IsNull() && CEWorld::ReadItem(*Data, ThirdWeaponRead, Weapon) && Weapon.Animation == EWeaponAnimation::Gun;
+	}
+	// Where it sits (game units: right, forward, up), by what's in hand.
+	FVector Want(Ini(TEXT("fovershoulderposx"), 0.f), 0.f, Ini(TEXT("fovershoulderposz"), 0.f));
+	if (bWeaponDrawn)
+	{
+		const FString Kind = bThirdGun ? TEXT("fovershouldercombat") : TEXT("fovershouldermeleecombat");
+		Want = FVector(Ini(*(Kind + TEXT("posx")), 0.f), Ini(*(Kind + TEXT("addy")), 0.f), Ini(*(Kind + TEXT("posz")), 0.f));
+	}
+	const float Dolly = FMath::Max(0.1f, Ini(TEXT("fshoulderdollyspeed"), 3.f));
+	ThirdOffsetShown = DeltaTime > 0.f ? FMath::VInterpTo(ThirdOffsetShown, Want, DeltaTime, Dolly) : Want;
+	// The wheel's zoom, eased, and the sights' distance and field of view.
+	const float ZoomSpeed = FMath::Max(0.1f, Ini(TEXT("fmousewheelzoomspeed"), 3.f));
+	ThirdZoomShown = ThirdZoomShown < 0.f || DeltaTime <= 0.f ? ThirdZoom : FMath::FInterpTo(ThirdZoomShown, ThirdZoom, DeltaTime, ZoomSpeed);
+	const bool bSights = bAiming && bAimIsSights && bWeaponDrawn && bThirdGun && !bReloading;
+	const float AimSeconds = FMath::Max(0.02f, Ini(TEXT("f3rdpersonaimfovanimatesec"), 0.15f));
+	ThirdAim = FMath::FInterpConstantTo(ThirdAim, bSights ? 1.f : 0.f, DeltaTime, 1.f / AimSeconds);
+	const float MinDist = Ini(TEXT("fvanitymodemindist"), 0.f);
+	const float MaxDist = FMath::Max(MinDist, Ini(TEXT("fvanitymodemaxdist"), 150.f));
+	const FRotator View = GetControlRotation();
+	// Looking down: further out (up to fPitchZoomOutMaxDist straight down).
+	const float PitchDown = FMath::Clamp(-float(FRotator::NormalizeAxis(View.Pitch)) / 90.f, 0.f, 1.f);
+	float Back = FMath::Lerp(MinDist, MaxDist, ThirdZoomShown) + Ini(TEXT("fpitchzoomoutmaxdist"), 100.f) * PitchDown * ThirdZoomShown;
+	Back = FMath::Lerp(Back, Ini(TEXT("f3rdpersonaimdist"), 30.f), FMath::SmoothStep(0.f, 1.f, ThirdAim));
+	// The pivot: the skeleton's camera target (CamTarget), else the head's height over the middle.
+	static const FName PivotBone(TEXT("CamTarget"));
+	FVector Pivot = GetActorLocation() + FVector(0.0, 0.0, BaseEyeHeight);
+	const USkeletalMeshComponent* Body = GetMesh();
+	if (const int32 Bone = Body && Body->GetSkeletalMeshAsset() ? Body->GetBoneIndex(PivotBone) : INDEX_NONE; Bone != INDEX_NONE)
+	{
+		Pivot = Body->GetBoneLocation(PivotBone);
+		if (!bThirdPivotLogged)
+		{
+			bThirdPivotLogged = true;
+			const FVector Rel = GetActorTransform().InverseTransformPosition(Pivot);
+			UE_LOG(LogCEWorld, Log, TEXT("Camera: third-person pivot CamTarget at %.0f %.0f %.0f cm from the middle (eye height %.0f)"), Rel.X, Rel.Y, Rel.Z, BaseEyeHeight);
+		}
+	}
+	const double U = CEWorld::UnitsToCm;
+	const FRotationMatrix Axes(View);
+	const FVector Right = Axes.GetUnitAxis(EAxis::Y), Forward = Axes.GetUnitAxis(EAxis::X), Up = Axes.GetUnitAxis(EAxis::Z);
+	const FVector Shoulder = Pivot + (Right * ThirdOffsetShown.X + Up * ThirdOffsetShown.Z) * U;
+	const FVector Wanted = Shoulder + Forward * (ThirdOffsetShown.Y - Back) * U;
+	// Walls in the way bring it in (eased back out).
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEThirdPersonCamera), false, this);
+	FHitResult Hit;
+	const double Full = FVector::Dist(Pivot, Wanted);
+	double Room = Full;
+	if (Full > 1.0 && GetWorld()->SweepSingleByChannel(Hit, Pivot, Wanted, FQuat::Identity, ECC_Camera, FCollisionShape::MakeSphere(10.f), Params))
+	{
+		Room = FMath::Max(0.0, Hit.Distance - 2.0);
+	}
+	ThirdRoom = ThirdRoom < 0.f || Room < ThirdRoom || DeltaTime <= 0.f ? float(Room) : FMath::FInterpTo(ThirdRoom, float(Room), DeltaTime, 4.f);
+	OutResult.Location = Full > 1.0 ? Pivot + (Wanted - Pivot) / Full * FMath::Min(double(ThirdRoom), Full) : Wanted;
+	OutResult.Rotation = View;
+	// The sights' field of view (a 4:3 screen's, widened as the world's is).
+	if (ThirdAim > 0.f)
+	{
+		double Aspect = 16.0 / 9.0;
+		if (const APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			int32 X = 0, Y = 0;
+			PC->GetViewportSize(X, Y);
+			if (X > 0 && Y > 0) Aspect = double(X) / double(Y);
+		}
+		OutResult.FOV = FMath::Lerp(OutResult.FOV, WidenedFov(Ini(TEXT("f3rdpersonaimfov"), 50.f), Aspect), FMath::SmoothStep(0.f, 1.f, ThirdAim));
+	}
+}
 
 void ACECharacter::StepScopeZoom(float Direction)
 {
@@ -708,7 +853,10 @@ void ACECharacter::CalcCameraView(float DeltaTime, FMinimalViewInfo& OutResult)
 	}
 	// A player in a NAF scene watches it from behind (as NAF's free camera starts).
 	const bool bVanityView = bVanity && IsLocallyControlled() && !bPortrait;
-	const float Distance = bVanityView ? VanityDistance
+	// Third person in play (not character creation's portrait, a NAF scene's free camera or the debug view).
+	const bool bPlayThird = bThirdPerson && IsLocallyControlled() && !bPortrait && !bVanityView && !NafPart.bActive
+		&& CVarThirdPerson.GetValueOnGameThread() <= 0.f;
+	const float Distance = bVanityView ? VanityDistance : bPlayThird ? 1.f
 		: NafPart.bActive ? FMath::Max(CVarThirdPerson.GetValueOnGameThread(), 300.f) : CVarThirdPerson.GetValueOnGameThread();
 	// The own head is hidden only from the first-person view (its shadow stays): any view from outside shows it.
 	ShowOwnHead(Distance > 0.f || bPortrait || bRagdoll || CVarSeeOwnHead.GetValueOnGameThread());
@@ -966,6 +1114,10 @@ void ACECharacter::CalcCameraView(float DeltaTime, FMinimalViewInfo& OutResult)
 		const FRotator View(SceneCamPitch, SceneCamYaw, 0.0);
 		OutResult.Location = Focus - View.Vector() * Distance;
 		OutResult.Rotation = View;
+	}
+	else if (bPlayThird)
+	{
+		ThirdPersonView(DeltaTime, OutResult);
 	}
 	else if (Distance > 0.f)
 	{

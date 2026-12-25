@@ -102,9 +102,12 @@ public:
 	bool IsBulletCountedReload(const FFormKey& Weapon) const;
 	/** The game's own settings (Fallout4_Default.ini, then the profile's Fallout4.ini, Fallout4Prefs.ini and
 	 *  Fallout4Custom.ini over it): "section.key" in lower case ("display.fdefaultworldfov"). */
-	float GetGameIniFloat(const FString& Key, float Default) const { const FString* V = GameIni.Find(Key); return V && !V->IsEmpty() ? FCString::Atof(**V) : Default; }
-	/** The same setting's text, null if no ini has it. */
-	const FString* FindGameIni(const FString& Key) const { return GameIni.Find(Key); }
+	float GetGameIniFloat(const FString& Key, float Default) const { const FString* V = FindGameIni(Key); return V && !V->IsEmpty() ? FCString::Atof(**V) : Default; }
+	/** The same setting's text, null if no ini has it (a script's Utility.SetINI* value over the files'). */
+	const FString* FindGameIni(const FString& Key) const { const FString* Set = GameIniSet.Find(Key); return Set ? Set : GameIni.Find(Key); }
+	/** A script's Utility.SetINIFloat/Int/Bool/String: the setting changed for this session (the game writes no file;
+	 *  mods set theirs again as each game loads). Key as GetGameIniFloat's. Game thread only. */
+	void SetGameIni(const FString& Key, const FString& Value) const { GameIniSet.Add(Key, Value); }
 	/** An ini file's text as "section.key" (lower case) -> value, later keys over earlier ones. */
 	static void ParseIni(const FString& Text, TMap<FString, FString>& Out);
 	/** Scripts' leveled list additions (kept by the script subsystem, which sets them here). */
@@ -183,6 +186,7 @@ private:
 	mutable TMap<FString, TMap<FString, FString>> PluginInis;
 	mutable TOptional<TSet<FFormKey>> BulletCountedWeapons;
 	TMap<FString, FString> GameIni;
+	mutable TMap<FString, FString> GameIniSet;
 	mutable FCriticalSection IdleTreeLock;
 	mutable TSharedPtr<class FCEIdleTree> IdleTree;
 	TSharedRef<FCELeveledInjections> LeveledInjections = MakeShared<FCELeveledInjections>();

@@ -799,12 +799,13 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			const ACECharacter* Other = Cast<ACECharacter>(Hit.GetActor());
 			return Other ? Other->GetScriptReference() : FFormKey();
 		};
-		// Only first person is played (third person is a debug view).
-		// First person, unless the debug camera sits behind the character.
-		Scripts->IsFirstPerson = []()
+		// First person, unless the host plays in third person (or the debug camera sits behind the character).
+		Scripts->IsFirstPerson = [Host]()
 		{
 			const IConsoleVariable* Third = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Debug.ThirdPerson"));
-			return !Third || Third->GetFloat() <= 0.f;
+			const ACEPlayerController* PC = Host();
+			const ACECharacter* Body = PC ? Cast<ACECharacter>(PC->GetPawn()) : nullptr;
+			return (!Third || Third->GetFloat() <= 0.f) && !(Body && Body->IsThirdPerson());
 		};
 		const TWeakObjectPtr<UCEScriptSubsystem> WeakScripts = Scripts;
 		Scripts->OpenMenu = [Host, WeakScripts](const FString& Menu)

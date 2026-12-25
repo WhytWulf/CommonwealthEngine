@@ -55,7 +55,7 @@ namespace
 		static const TArray<TPair<FString, int32>> Table = {
 			{ TEXT("Forward"), 'W' }, { TEXT("Back"), 'S' }, { TEXT("StrafeLeft"), 'A' }, { TEXT("StrafeRight"), 'D' },
 			{ TEXT("Activate"), 'E' }, { TEXT("ReadyWeapon"), 'R' }, { TEXT("Reload"), 'R' }, { TEXT("Jump"), 0x20 }, { TEXT("Sprint"), 0xA0 },
-			{ TEXT("Sneak"), 0xA2 }, { TEXT("Pipboy"), 0x09 }, { TEXT("Favorites"), 'F' }, { TEXT("Wait"), 'T' }, { TEXT("VATS"), 'Q' },
+			{ TEXT("Sneak"), 0xA2 }, { TEXT("Pipboy"), 0x09 }, { TEXT("Favorites"), 'F' }, { TEXT("Wait"), 'T' }, { TEXT("TogglePOV"), 'V' }, { TEXT("VATS"), 'Q' },
 			{ TEXT("Grenade"), 'G' }, { TEXT("ZKey"), 'Z' }, { TEXT("Pause"), 0x1B }, { TEXT("Journal"), 0x1B }, { TEXT("QuickSave"), 0x74 },
 			{ TEXT("QuickLoad"), 0x78 }, { TEXT("Run"), 0x14 }, { TEXT("ToggleAlwaysRun"), 0x14 },
 			{ TEXT("PrimaryAttack"), 256 }, { TEXT("SecondaryAttack"), 257 }, { TEXT("Melee"), 0xA4 }, { TEXT("NextFavorite"), 264 }, { TEXT("PreviousFavorite"), 265 },

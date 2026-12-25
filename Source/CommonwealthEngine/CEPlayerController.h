@@ -757,7 +757,7 @@ public:
 	/** Aim down the sights / block (the right button), 1 on, 0 off. */
 	UFUNCTION(Exec)
 	void aim(int32 bOn = 1);
-	/** Debug: the mouse wheel turned Steps notches (up positive): a scope's Scroll Zoom. */
+	/** Debug: the mouse wheel turned Steps notches (up positive): a scope's Scroll Zoom, else the camera's zoom. */
 	UFUNCTION(Exec)
 	void wheel(int32 Steps = 1);
 	/** Debug: Shift held (1) or let go (0): holding breath on a scope, else sprinting. Logs AP and the scope's sway. */

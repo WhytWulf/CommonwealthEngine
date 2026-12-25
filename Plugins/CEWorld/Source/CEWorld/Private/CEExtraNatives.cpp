@@ -405,14 +405,35 @@ void UCEScriptSubsystem::RegisterExtraNatives()
 		const FString* Value = Data ? Data->FindGameIni((Section + TEXT(".") + Key).ToLower()) : nullptr;
 		return Value ? Value->TrimStartAndEnd() : FString();
 	};
-	V.RegisterNative(Llfp, TEXT("GetINIBool"), [IniValue, Str](FNativeCall& C)
+	// (LL_FourPlay's and the game's own Utility ones alike.)
+	for (const FName IniClass : { FName(Llfp), FName(TEXT("Utility")) })
 	{
-		const FString Value = IniValue(Str(C, 0));
-		C.Result = SV::MakeBool(Value.Equals(TEXT("true"), ESearchCase::IgnoreCase) || FCString::Atoi(*Value) != 0);
-	});
-	V.RegisterNative(Llfp, TEXT("GetINIInt"), [IniValue, Str](FNativeCall& C) { C.Result = SV::MakeInt(FCString::Atoi(*IniValue(Str(C, 0)))); });
-	V.RegisterNative(Llfp, TEXT("GetINIFloat"), [IniValue, Str](FNativeCall& C) { C.Result = SV::MakeFloat(FCString::Atof(*IniValue(Str(C, 0)))); });
-	V.RegisterNative(Llfp, TEXT("GetINIString"), [IniValue, Str](FNativeCall& C) { C.Result = SV::MakeString(IniValue(Str(C, 0))); });
+		V.RegisterNative(IniClass, TEXT("GetINIBool"), [IniValue, Str](FNativeCall& C)
+		{
+			const FString Value = IniValue(Str(C, 0));
+			C.Result = SV::MakeBool(Value.Equals(TEXT("true"), ESearchCase::IgnoreCase) || FCString::Atoi(*Value) != 0);
+		});
+		V.RegisterNative(IniClass, TEXT("GetINIInt"), [IniValue, Str](FNativeCall& C) { C.Result = SV::MakeInt(FCString::Atoi(*IniValue(Str(C, 0)))); });
+		V.RegisterNative(IniClass, TEXT("GetINIFloat"), [IniValue, Str](FNativeCall& C) { C.Result = SV::MakeFloat(FCString::Atof(*IniValue(Str(C, 0)))); });
+		V.RegisterNative(IniClass, TEXT("GetINIString"), [IniValue, Str](FNativeCall& C) { C.Result = SV::MakeString(IniValue(Str(C, 0))); });
+	}
+	// Utility.SetINIFloat/Int/Bool/String("fKey:Section", value): the setting for the rest of the session, read by what
+	// this engine takes from the game's ini files (Camera Tweaks' third-person camera: fOverShoulderPosX:Camera, ...).
+	for (const TCHAR* Name : { TEXT("SetINIFloat"), TEXT("SetINIInt"), TEXT("SetINIBool"), TEXT("SetINIString") })
+	{
+		const TCHAR Kind = Name[6];
+		V.RegisterNative(TEXT("Utility"), Name, [this, Str, Kind](FNativeCall& C)
+		{
+			FString Key, Section;
+			const TSharedPtr<const FCEGameData> Data = GameData();
+			if (!Data || !C.Args.IsValidIndex(1) || !Str(C, 0).Split(TEXT(":"), &Key, &Section)) return;
+			const SV& Value = C.Args[1];
+			const FString Text = Kind == 'F' ? FString::SanitizeFloat(Value.AsFloat()) : Kind == 'S' ? Value.AsString()
+				: Kind == 'B' ? FString(Value.AsBool() ? TEXT("1") : TEXT("0")) : FString::FromInt(Value.AsInt());
+			Data->SetGameIni((Section + TEXT(".") + Key).ToLower(), Text);
+			UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: ini %s:%s = %s"), *Key, *Section, *Text);
+		});
+	}
 	// ResizeVarArrayInternal(array, size, fill): the same array resized in place (new entries the fill), returned.
 	V.RegisterNative(Llfp, TEXT("ResizeVarArrayInternal"), [Int](FNativeCall& C)
 	{

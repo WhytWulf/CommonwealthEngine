@@ -180,7 +180,7 @@ namespace CEScript
 			});
 			for (const TCHAR* Name : { TEXT("SetINIFloat"), TEXT("SetINIInt"), TEXT("SetINIBool"), TEXT("SetINIString") })
 			{
-				VM.RegisterNative(Util, Name, [](FNativeCall&) {}); // game INI settings don't apply to this engine
+				VM.RegisterNative(Util, Name, [](FNativeCall&) {}); // kept by the world module where it runs (CEExtraNatives)
 			}
 
 			// ---------------------------------------------------------------- Debug

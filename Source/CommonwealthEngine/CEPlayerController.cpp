@@ -1837,9 +1837,9 @@ void ACEPlayerController::ClientSetInputDisabled_Implementation(uint32 Flags)
 
 void ACEPlayerController::ClientForceFirstPerson_Implementation(bool bFirstPerson)
 {
-	// Only first person is played for now (third person is a debug view); a script asking for third person (the
-	// race menu at the lift) gets the character creation camera instead.
+	// Game.ForceFirstPerson / ForceThirdPerson (character creation keeps its own portrait camera meanwhile).
 	UE_LOG(LogCommonwealth, Log, TEXT("Camera: %s person (script)"), bFirstPerson ? TEXT("first") : TEXT("third"));
+	if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->SetThirdPerson(!bFirstPerson, TEXT("script"));
 }
 
 void ACEPlayerController::ShowSubtitle(const FString& Speaker, const FString& Text, float Seconds)
@@ -4323,8 +4323,8 @@ void ACEPlayerController::wheel(int32 Steps)
 {
 	ACECharacter* Body = Cast<ACECharacter>(GetPawn());
 	if (!Body) return;
-	for (int32 I = 0; I < FMath::Abs(Steps); ++I) Body->StepScopeZoom(Steps > 0 ? 1.f : -1.f);
-	UE_LOG(LogCommonwealth, Log, TEXT("wheel %d: scope magnification %.2f"), Steps, Body->ScopeMagnification);
+	for (int32 I = 0; I < FMath::Abs(Steps); ++I) Body->WheelZoom(Steps > 0 ? 1.f : -1.f);
+	UE_LOG(LogCommonwealth, Log, TEXT("wheel %d: scope magnification %.2f, %s person"), Steps, Body->ScopeMagnification, Body->IsThirdPerson() ? TEXT("third") : TEXT("first"));
 }
 
 void ACEPlayerController::aim(int32 bOn)
