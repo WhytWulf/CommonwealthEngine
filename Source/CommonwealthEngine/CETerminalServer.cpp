@@ -67,11 +67,13 @@ bool ACEGameMode::BuildTerminalPage(const FFormKey& Reference, const FFormKey& R
 		return false;
 	}
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	if (Scripts) Scripts->ApplyTerminalEdits(Terminal, Info);
 	auto Holds = [&](const TArray<FCondition>& Conditions) { return !Scripts || Scripts->TerminalConditionsHold(Conditions, Reference); };
 	// Text scripts filled in (AddTextReplacementData: a builder's recipe and its parts; globals), then what's left out.
-	auto Text = [&](int32 Field)
+	auto Text = [&](int32 Field, int32 Kind = -1, int32 Key = 0)
 	{
-		const FString Raw = Data->GetFieldText(Record, Field);
+		const FString Read = Field == INDEX_NONE ? FString() : Data->GetFieldText(Record, Field);
+		const FString Raw = Scripts && Kind >= 0 ? Scripts->TerminalText(Terminal, Kind, Key, Read) : Read;
 		const FString Expanded = Scripts ? Scripts->ExpandQuestText(FFormKey(), Raw) : Raw;
 		if (Raw.Contains(TEXT("<"))) UE_LOG(LogCommonwealth, Verbose, TEXT("Terminal %s text: '%s' -> '%s'"), *Terminal.ToString(), *Raw, *Expanded);
 		return CleanTerminalText(Expanded);
@@ -80,19 +82,20 @@ bool ACEGameMode::BuildTerminalPage(const FFormKey& Reference, const FFormKey& R
 	Out.Reference = FCEFormRef(Reference);
 	Out.Root = FCEFormRef(Root);
 	Out.Terminal = FCEFormRef(Terminal);
-	Out.Header = Text(Info.HeaderField);
+	Out.Header = Text(Info.HeaderField, 0);
 	TArray<FString> Bodies;
-	for (const FTerminalInfo::FBody& Body : Info.Bodies)
+	for (int32 b = 0; b < Info.Bodies.Num(); ++b)
 	{
+		const FTerminalInfo::FBody& Body = Info.Bodies[b];
 		if (!Holds(Body.Conditions)) continue;
-		const FString BodyText = Text(Body.TextField);
+		const FString BodyText = Text(Body.TextField, 1, b);
 		if (!BodyText.IsEmpty()) Bodies.Add(BodyText);
 	}
 	Out.Body = FString::Join(Bodies, TEXT("\n\n"));
 	for (const FTerminalInfo::FItem& Item : Info.Items)
 	{
 		if (!Holds(Item.Conditions)) continue;
-		Out.Items.Add(Text(Item.TextField));
+		Out.Items.Add(Text(Item.TextField, 2, Item.Id));
 		Out.ItemIds.Add(Item.Id);
 	}
 	// A terminal built on the same grid as machines with panels of their own (Contraptions builders): their panels too.
@@ -153,6 +156,7 @@ void ACEGameMode::TerminalRequest(ACEPlayerController* PC, const FFormKey& Refer
 	FRecordData Record;
 	FTerminalInfo Info;
 	if (!Data || !Data->GetDatabase().Read(Terminal, Record, Error) || !CEData::DecodeTerminal(Record, Info)) return;
+	if (const UCEScriptSubsystem* S = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) S->ApplyTerminalEdits(Terminal, Info);
 	const FTerminalInfo::FItem* Item = Info.Items.FindByPredicate([ItemId](const FTerminalInfo::FItem& I) { return I.Id == ItemId; });
 	if (!Item) return;
 	UE_LOG(LogCommonwealth, Log, TEXT("Terminal %s: line %d (type %d) picked"), *Terminal.ToString(), ItemId, Item->Type);
@@ -172,8 +176,9 @@ void ACEGameMode::TerminalRequest(ACEPlayerController* PC, const FFormKey& Refer
 		BuildTerminalPage(Reference, Root, Terminal, Page);
 		Page.Nav = FCETerminalPage::Replace;
 		{
-			const FString Raw = Data->GetFieldText(Record, Item->ShowField);
 			const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			const FString Read = Item->ShowField == INDEX_NONE ? FString() : Data->GetFieldText(Record, Item->ShowField);
+			const FString Raw = Scripts ? Scripts->TerminalText(Terminal, 3, ItemId, Read) : Read;
 			Page.Text = CleanTerminalText(Scripts ? Scripts->ExpandQuestText(FFormKey(), Raw) : Raw);
 		}
 		break;

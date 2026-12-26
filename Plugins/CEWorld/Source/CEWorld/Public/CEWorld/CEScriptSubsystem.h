@@ -8,6 +8,7 @@
 #include "CEData/McmConfig.h"
 #include "CEData/QuestRecords.h"
 #include "CEData/RenderRecords.h"
+#include "CEData/TerminalRecords.h"
 #include "CEScript/ScriptVM.h" // TUniquePtr<FScriptVM> needs the full type where UHT generates code
 #include "CEWorld/CEItemEdit.h"
 #include "CEWorld/CENafScenes.h"
@@ -281,6 +282,37 @@ public:
 	bool TerminalConditionsHold(TConstArrayView<struct FCondition> Conditions, const FFormKey& Reference);
 	/** A terminal menu item was picked: its fragment (Fragment_Terminal_NN(akTerminalRef)), then OnMenuItemRun. */
 	void OnTerminalItem(const FFormKey& Terminal, int32 ItemId, const FFormKey& Reference);
+	/**
+	 * What scripts changed on a terminal (Garden of Eden's terminal functions), for the terminal pages: its lines (their
+	 * order, types, submenus, ids; lines added or removed), and texts in place of its records' (header WNAM, title NAM0,
+	 * body texts by index, a line's text / response / page by its id).
+	 */
+	struct FTerminalEdits
+	{
+		TOptional<FString> Header, Title;
+		TMap<int32, FString> Bodies;
+		struct FText { TOptional<FString> Item, Response, Display; };
+		TMap<int32, FText> Lines;
+		TOptional<TArray<FTerminalInfo::FItem>> Items;
+	};
+	TMap<FFormKey, FTerminalEdits> TerminalEdits;
+	/** Lays a terminal's edits over its decoded record (lines). */
+	void ApplyTerminalEdits(const FFormKey& Terminal, FTerminalInfo& Info) const
+	{
+		if (const FTerminalEdits* E = TerminalEdits.Find(Terminal); E && E->Items) Info.Items = *E->Items;
+	}
+	/** A terminal text as scripts left it: Kind 0 header, 1 body (Key its index), 2 line (Key its id), 3 line's page. Raw if unchanged. */
+	FString TerminalText(const FFormKey& Terminal, int32 Kind, int32 Key, const FString& Raw) const
+	{
+		const FTerminalEdits* E = TerminalEdits.Find(Terminal);
+		if (!E) return Raw;
+		if (Kind == 0) return E->Header ? *E->Header : Raw;
+		if (Kind == 1) { const FString* B = E->Bodies.Find(Key); return B ? *B : Raw; }
+		const FTerminalEdits::FText* T = E->Lines.Find(Key);
+		if (!T) return Raw;
+		if (Kind == 2) return T->Item ? *T->Item : Raw;
+		return T->Display ? *T->Display : Raw;
+	}
 
 	/** A character walked into / out of a trigger volume: sends OnTriggerEnter / OnTriggerLeave(akActionRef). */
 	void OnTriggerEnter(const FFormKey& Trigger, const FFormKey& Actor);
@@ -1529,6 +1561,7 @@ private:
 	void RegisterGoeActorNatives();
 	void RegisterGoeReferenceNatives();
 	void RegisterGoeQuestNatives();
+	void RegisterGoeFormNatives();
 	/** A holder's items in the engine's order (GoE's item indexes), and how many of one it has. */
 	TArray<FFormKey> GoeItems(const FFormKey& Holder);
 	int32 GoeItemCount(const FFormKey& Holder, const FFormKey& Item);
