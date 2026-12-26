@@ -3807,6 +3807,28 @@ TArray<FString> ACECellActor::DescribeAnimatedParts(const FFormKey& Reference) c
 	return Lines;
 }
 
+void ACECellActor::ListItemsNear(const FVector3f& GamePosition, float Radius, const FString& Filter, TArray<FString>& Out) const
+{
+	for (const FCellRenderList::FItem& Item : PlacedItems)
+	{
+		if (Item.MeshPath.IsEmpty() || (!Filter.IsEmpty() && !Item.MeshPath.Contains(Filter))) continue;
+		const FVector3f At = Item.Placement.Position;
+		if (FVector2f::Distance(FVector2f(At.X, At.Y), FVector2f(GamePosition.X, GamePosition.Y)) > Radius) continue;
+		// The ground under it (what's solid below its origin, itself not counted: it has no collision, or ignores it).
+		FString Below = TEXT("-");
+		const FVector Top = CEWorld::ToUnrealPosition(At + FVector3f(0.f, 0.f, 200.f));
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CENearRefs), true);
+		if (GetWorld() && GetWorld()->LineTraceSingleByChannel(Hit, Top, Top - FVector(0, 0, 2000), ECC_Visibility, Params))
+		{
+			Below = FString::Printf(TEXT("%.1f (%s)"), Hit.ImpactPoint.Z / CEWorld::UnitsToCm, Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("?"));
+		}
+		Out.Add(FString::Printf(TEXT("%s base %s %s at %.1f %.1f %.1f rot %.1f %.1f %.1f scale %.2f%s; solid below at game z %s"), *Item.Reference.ToString(), *Item.Base.ToString(), *Item.MeshPath,
+			At.X, At.Y, At.Z, FMath::RadiansToDegrees(Item.Placement.Rotation.X), FMath::RadiansToDegrees(Item.Placement.Rotation.Y), FMath::RadiansToDegrees(Item.Placement.Rotation.Z),
+			Item.Placement.Scale, Item.bHasLocal ? TEXT(" (collection part)") : TEXT(""), *Below));
+	}
+}
+
 FString ACECellActor::Describe(const FHitResult& Hit) const
 {
 	const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());

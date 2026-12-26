@@ -1663,7 +1663,21 @@ void FCEWorkshopKeys::Tick(const float, FSlateApplication&, TSharedRef<ICursor>)
 	{
 		VDown = -1.0;
 		const FCEFrontEnd* Menus = PC->GetFrontEnd();
-		if (!Menus || Menus->GetScreen() == FCEFrontEnd::EScreen::None) PC->ServerWorkshopHere();
+		if (!Menus || Menus->GetScreen() == FCEFrontEnd::EScreen::None)
+		{
+			// In a settlement: its workshop. Elsewhere, as in the game, the camera swings free round the player for as
+			// long as V is held (the mouse turns it, the wheel brings it nearer), from where it is, behind them.
+			UCEWorkshopSubsystem* Ws = PC->GetWorld() ? PC->GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr;
+			ACECharacter* Body = Cast<ACECharacter>(PC->GetPawn());
+			if (!Ws || !Body || Ws->FindWorkshopAt(Body->GetActorLocation())) PC->ServerWorkshopHere();
+			else if (!(PC->GetScriptInputDisabled() & FCEInputDisabled::CamSwitch))
+			{
+				if (!Body->IsVanityCamera()) Body->ToggleVanityCamera();
+				Body->SetVanityAngles(0.f, -1.f);
+				bVanityHeld = Body->IsVanityCamera();
+				UE_LOG(LogCommonwealth, Log, TEXT("Camera: vanity while V is held"));
+			}
+		}
 	}
 }
 
@@ -1686,6 +1700,12 @@ bool FCEWorkshopKeys::HandleKeyUpEvent(FSlateApplication&, const FKeyEvent& Even
 		const bool bTap = VDown > 0.0 && FPlatformTime::Seconds() - VDown < 0.6;
 		VDown = -1.0;
 		ACEPlayerController* PC = Owner.Get();
+		if (bVanityHeld)
+		{
+			bVanityHeld = false;
+			ACECharacter* Body = PC ? Cast<ACECharacter>(PC->GetPawn()) : nullptr;
+			if (Body && Body->IsVanityCamera()) Body->ToggleVanityCamera();
+		}
 		const FCEFrontEnd* Menus = PC ? PC->GetFrontEnd() : nullptr;
 		if (bTap && PC && (!M || !M->IsActive()) && (!Menus || Menus->GetScreen() == FCEFrontEnd::EScreen::None))
 		{

@@ -155,6 +155,8 @@ namespace
 
 	enum class ETextureRole : uint8 { Color, Normal, Linear, Cube };
 
+static TAutoConsoleVariable<int32> CVarVertexAlphaCut(TEXT("ce.Render.VertexAlphaCutout"), 1,
+	TEXT("Alpha-tested surfaces cut by their vertex colours' alpha as well as their texture's (the game's; leaf piles fade their edges into the ground with it). Takes effect for materials made after the change."));
 static TAutoConsoleVariable<bool> CVarGenerateMips(TEXT("ce.Texture.GenerateMips"), true,
 	TEXT("Textures shipped with only their full size get a mip chain when loaded (so they stream and don't shimmer far off). For textures loaded after."));
 static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"), true,
@@ -924,6 +926,8 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 		}
 
 		const bool bColors = Shape.Shader.bVertexColors && Shape.Colors.Num() == Shape.Positions.Num();
+		// Wind-weighted shapes' vertex alpha isn't opacity (materials cut and fade by it): opaque.
+		const bool bWindAlpha = (Shape.Shader.Flags2 & FNifShader::Flags2TreeAnim) != 0;
 		// This shape's bones in the group's list (only mesh-space groups of meshes with skinned shapes keep weights).
 		TArray<uint16> ShapeBones;
 		for (const FString& Bone : Shape.Bones) ShapeBones.Add(uint16(Out.BoneNames.AddUnique(Bone)));
@@ -951,6 +955,7 @@ static void PrepareGroup(const FParsedMesh& M, const TArray<FSurface>& Surfaces,
 				UVs.Set(Instance, 1, Sf.bWind ? FVector2f(M.bWindMesh ? Reach * Up * Up : 0.f, Sf.bFlutter ? Flutter * (M.bWindMesh ? Up : 1.f) : 0.f) : FVector2f::ZeroVector);
 			}
 			Colors[Instance] = bColors ? FVector4f(FLinearColor(Shape.Colors[v])) : FVector4f(1, 1, 1, 1);
+			if (bWindAlpha) Colors[Instance].W = 1.f;
 			Instances.Add(Instance);
 			if (bSkinnedGroup) Out.Skin.Add(Shape.Skin[v]);
 			if (bBoneWeights)
@@ -2029,6 +2034,10 @@ UMaterialInterface* UCEAssetCache::MakeSurfaceMaterial(const FSurface& Surface, 
 	// where alpha reaches its test value). Unshifted, a low test value (lawn grass clumps' 39) kept every pixel:
 	// whole cards drawn as white triangles.
 	Mid->SetScalarParameterValue(TEXT("AlphaThreshold"), Surface.AlphaThreshold + 0.5f - Mid->GetOpacityMaskClipValue());
+	// The vertex colour's alpha counts in the test, as in the game: leaf piles' edges are painted out with it (drawn
+	// without, each pile ended in a hard rim standing off the pavement, its shadow under it). Not hair (its vertex
+	// colours are its tint) nor distant LOD.
+	Mid->SetScalarParameterValue(TEXT("VertexAlphaCut"), Surface.bAlphaTest && !Surface.bHairTint && !Surface.bLod && !Surface.bEffect && CVarVertexAlphaCut.GetValueOnGameThread() ? 1.f : 0.f);
 	if (Surface.bLod && LodMask)
 	{
 		Mid->SetTextureParameterValue(TEXT("LoadedCells"), LodMask);

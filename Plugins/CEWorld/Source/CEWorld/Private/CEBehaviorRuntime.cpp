@@ -188,6 +188,13 @@ bool FCEBehaviorRuntime::Condition(const FString& Text) const
 		if (O == TEXT(">")) return A > B;
 		return A < B;
 	}
+	// A single '=' is the expression language's assignment, worth what it assigns: MTBehavior's sneak idle starts
+	// walking on moveStart "if iSyncIdleLocomotion=18" (the game's own graph), which holds (18 isn't 0). Read as a
+	// comparison it never did, and sneaking players slid along in the sneak idle.
+	{
+		FString Left, Right;
+		if (T.Split(TEXT("="), &Left, &Right) && !Left.IsEmpty() && !Right.IsEmpty()) return Value(Right) != 0.0;
+	}
 	if (T.StartsWith(TEXT("!"))) return Value(T.Mid(1)) == 0.0;
 	// Anything more elaborate (several clauses): don't block the transition.
 	if (T.Contains(TEXT(" "))) return true;

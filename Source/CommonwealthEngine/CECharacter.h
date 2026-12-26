@@ -389,6 +389,8 @@ public:
 	 * Local to this player; the host's tells the scripts (OnPlayerCameraState).
 	 */
 	void SetThirdPerson(bool bThird, const TCHAR* Why);
+	/** Turns the free third-person camera (standing, weapon away) by this much yaw; false (nothing done) when it isn't free. */
+	bool AddThirdOrbit(float Degrees) { if (!IsThirdPersonOrbit()) return false; ThirdOrbitYaw = FMath::UnwindDegrees(ThirdOrbitYaw + Degrees); return true; }
 	bool IsThirdPerson() const { return bThirdPerson; }
 	/** The wheel: Notches > 0 nearer (a scope's zoom first when on one), < 0 further; first person <-> third. */
 	void WheelZoom(float Notches);
@@ -2086,6 +2088,14 @@ private:
 	FFormKey ThirdWeaponRead;
 	bool bThirdGun = false;
 	bool bThirdPivotLogged = false;
+	/**
+	 * Third person standing still, weapon away: the mouse swings the camera round the player (this much yaw past the
+	 * body's), as in the game; moving or drawing turns the body to where the camera looks (FoldThirdOrbit).
+	 */
+	float ThirdOrbitYaw = 0.f;
+	bool IsThirdPersonOrbit() const;
+	/** Turns the view's yaw (and with it the body) onto the camera's: Alpha of what's left, 1 at once. */
+	void FoldThirdOrbit(float Alpha);
 	/** The third-person view this frame (OutResult's place, rotation and field of view). */
 	void ThirdPersonView(float DeltaTime, struct FMinimalViewInfo& OutResult);
 	float VanityYaw = 180.f, VanityPitch = -10.f, VanityDistance = 260.f;

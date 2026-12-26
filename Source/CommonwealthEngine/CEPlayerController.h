@@ -781,6 +781,9 @@ public:
 	void traceahead(float Distance = 300.f);
 	UFUNCTION(Exec)
 	void traceat(float X, float Y, float Z);
+	/** Placed models within Radius game units of the player whose path contains Filter ("leaf"), with where the ground is under each. */
+	UFUNCTION(Exec)
+	void nearrefs(float Radius = 500.f, const FString& Filter = TEXT(""));
 	/** A moving reference's parts (a lift, a door): where each is now. */
 	UFUNCTION(Exec)
 	void animparts(const FString& Reference);

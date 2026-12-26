@@ -560,7 +560,29 @@ void ACECharacter::Turn(float Value)
 		return;
 	}
 	if (ScriptBlocks(FCEInputDisabled::Looking)) return;
+	if (IsThirdPersonOrbit())
+	{
+		ThirdOrbitYaw = FMath::UnwindDegrees(ThirdOrbitYaw + Value * FCESettings::Get().MouseSensitivity);
+		return;
+	}
 	AddControllerYawInput(Value * FCESettings::Get().MouseSensitivity);
+}
+
+bool ACECharacter::IsThirdPersonOrbit() const
+{
+	return bThirdPerson && IsLocallyControlled() && Controller && !bWeaponDrawn && !bPortrait && !bVanity && !NafPart.bActive && !bDead
+		&& FurnitureState == EFurnitureState::None && GetCharacterMovement() && GetCharacterMovement()->GetCurrentAcceleration().IsNearlyZero()
+		&& GetVelocity().Size2D() < 20.0;
+}
+
+void ACECharacter::FoldThirdOrbit(float Alpha)
+{
+	if (ThirdOrbitYaw == 0.f || !Controller) return;
+	const float Step = FMath::Abs(ThirdOrbitYaw) < 0.5f ? ThirdOrbitYaw : ThirdOrbitYaw * FMath::Clamp(Alpha, 0.f, 1.f);
+	FRotator Control = Controller->GetControlRotation();
+	Control.Yaw = FMath::UnwindDegrees(Control.Yaw + Step);
+	Controller->SetControlRotation(Control);
+	ThirdOrbitYaw -= Step;
 }
 
 void ACECharacter::LookUp(float Value)
@@ -637,6 +659,7 @@ void ACECharacter::WheelZoom(float Notches)
 void ACECharacter::SetThirdPerson(bool bThird, const TCHAR* Why)
 {
 	if (bThird == bThirdPerson || !IsLocallyControlled()) return;
+	if (!bThird) FoldThirdOrbit(1.f); // first person looks where the camera did
 	bThirdPerson = bThird;
 	if (bThird)
 	{
@@ -699,7 +722,10 @@ void ACECharacter::ThirdPersonView(float DeltaTime, FMinimalViewInfo& OutResult)
 	ThirdAim = FMath::FInterpConstantTo(ThirdAim, bSights ? 1.f : 0.f, DeltaTime, 1.f / AimSeconds);
 	const float MinDist = Ini(TEXT("fvanitymodemindist"), 0.f);
 	const float MaxDist = FMath::Max(MinDist, Ini(TEXT("fvanitymodemaxdist"), 150.f));
-	const FRotator View = GetControlRotation();
+	// Moving, or a weapon out: the body comes round to the camera's heading (quickly, the camera staying put).
+	if (!IsThirdPersonOrbit()) FoldThirdOrbit(DeltaTime > 0.f ? FMath::Min(1.f, DeltaTime * 8.f) : 1.f);
+	FRotator View = GetControlRotation();
+	View.Yaw += ThirdOrbitYaw;
 	// Looking down: further out (up to fPitchZoomOutMaxDist straight down).
 	const float PitchDown = FMath::Clamp(-float(FRotator::NormalizeAxis(View.Pitch)) / 90.f, 0.f, 1.f);
 	float Back = FMath::Lerp(MinDist, MaxDist, ThirdZoomShown) + Ini(TEXT("fpitchzoomoutmaxdist"), 100.f) * PitchDown * ThirdZoomShown;
@@ -4188,7 +4214,7 @@ void ACECharacter::ShowFirstPerson(bool bShow)
 	for (UStaticMeshComponent* Part : WeaponParts)
 	{
 		if (!Part) continue;
-		Part->bCastHiddenShadow = true;
+		Part->SetCastHiddenShadow(Part->IsVisible()); // (a holstered weapon's parts are hidden: no shadow of it in the hand)
 		Part->SetOwnerNoSee(bShow);
 	}
 	ShowPipboy();
@@ -4715,6 +4741,7 @@ void ACECharacter::MoveForward(float)
 		return;
 	}
 	FRotator Rotation = Controller->GetControlRotation();
+	Rotation.Yaw += ThirdOrbitYaw; // where the third-person camera looks (the body is coming round to it)
 	if (!bNoClip && !GetCharacterMovement()->IsSwimming())
 	{
 		Rotation.Pitch = 0.f; // walk along the floor; fly and swim where you look
@@ -4733,7 +4760,7 @@ void ACECharacter::MoveRight(float)
 	if (Amount != 0.f && !ScriptBlocks(FCEInputDisabled::Movement) && !bBleedingOut && !IsKnockedDown())
 	{
 		bVanity = false;
-		AddMovementInput(FRotationMatrix(FRotator(0, Controller->GetControlRotation().Yaw, 0)).GetUnitAxis(EAxis::Y), Amount);
+		AddMovementInput(FRotationMatrix(FRotator(0, Controller->GetControlRotation().Yaw + ThirdOrbitYaw, 0)).GetUnitAxis(EAxis::Y), Amount);
 	}
 }
 

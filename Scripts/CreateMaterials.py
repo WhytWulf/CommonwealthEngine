@@ -1046,7 +1046,16 @@ def make(name, blend, two_sided, lod=False, wind=False, skin=False, eye=False):
             # Opacity mask = alpha - threshold + 0.5, clipped at 0.5.
             threshold = expr(m, unreal.MaterialExpressionScalarParameter, -600, -650, parameter_name='AlphaThreshold', default_value=0.5)
             sub = expr(m, unreal.MaterialExpressionSubtract, -300, -650)
-            link(diffuse, 'A', sub, 'A')
+            # The alpha tested is the texture's times the vertex colour's alpha where VertexAlphaCut is 1 (the game's:
+            # leaf piles fade their edges into the ground with it), the texture's alone where it's 0.
+            cut = expr(m, unreal.MaterialExpressionScalarParameter, -750, -750, parameter_name='VertexAlphaCut', default_value=0.0)
+            vertex_alpha = expr(m, unreal.MaterialExpressionLinearInterpolate, -600, -750, const_a=1.0)
+            link(vcolor, 'A', vertex_alpha, 'B')
+            link(cut, '', vertex_alpha, 'Alpha')
+            alpha = expr(m, unreal.MaterialExpressionMultiply, -450, -700)
+            link(diffuse, 'A', alpha, 'A')
+            link(vertex_alpha, '', alpha, 'B')
+            link(alpha, '', sub, 'A')
             link(threshold, '', sub, 'B')
             mask = expr(m, unreal.MaterialExpressionAdd, -150, -650, const_b=0.5)
             link(sub, '', mask, 'A')

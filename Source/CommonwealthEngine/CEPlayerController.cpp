@@ -2070,7 +2070,9 @@ void ACEPlayerController::Tick(float DeltaSeconds)
 	if (GetWorld()->GetTimeSeconds() < AutoTurnUntil)
 	{
 		FRotator R = GetControlRotation();
-		R.Yaw += AutoTurnRate.X * DeltaSeconds;
+		// (As the mouse would: in third person standing with the weapon away, it swings the camera, not the body.)
+		ACECharacter* Body = Cast<ACECharacter>(GetPawn());
+		if (!Body || !Body->AddThirdOrbit(AutoTurnRate.X * DeltaSeconds)) R.Yaw += AutoTurnRate.X * DeltaSeconds;
 		R.Pitch = FMath::ClampAngle(R.Pitch + AutoTurnRate.Y * DeltaSeconds, -80.f, 80.f);
 		SetControlRotation(R);
 	}
@@ -4046,6 +4048,17 @@ void ACEPlayerController::traceahead(float Distance)
 	}
 }
 
+void ACEPlayerController::nearrefs(float Radius, const FString& Filter)
+{
+	const APawn* Me = GetPawn();
+	if (!Me) return;
+	const FVector3f Here = CEWorld::ToGamePosition(Me->GetActorLocation());
+	TArray<FString> Lines;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) It->ListItemsNear(Here, Radius, Filter.ToLower(), Lines);
+	UE_LOG(LogCommonwealth, Log, TEXT("nearrefs %.0f '%s' from game %.0f %.0f %.0f: %d"), Radius, *Filter, Here.X, Here.Y, Here.Z, Lines.Num());
+	for (const FString& L : Lines) UE_LOG(LogCommonwealth, Log, TEXT("  %s"), *L);
+}
+
 void ACEPlayerController::traceat(float X, float Y, float Z)
 {
 	const FVector Top(X / 0.7, -Y / 0.7, Z / 0.7);
@@ -4107,9 +4120,11 @@ void ACEPlayerController::nifshapes(const FString& Path)
 			const float D1 = FVector2f::CrossProduct(B - A, Mid - A), D2 = FVector2f::CrossProduct(C - B, Mid - B), D3 = FVector2f::CrossProduct(A - C, Mid - C);
 			bCovers = (D1 >= 0 && D2 >= 0 && D3 >= 0) || (D1 <= 0 && D2 <= 0 && D3 <= 0);
 		}
-		UE_LOG(LogCommonwealth, Log, TEXT("  shape %d '%s' part %d: %d triangles, x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f, %s%s%s"), i, *S.Name, S.Part, S.Indices.Num() / 3,
+		uint8 AlphaLow = 255, AlphaHigh = 0;
+		for (const FColor& C : S.Colors) { AlphaLow = FMath::Min(AlphaLow, C.A); AlphaHigh = FMath::Max(AlphaHigh, C.A); }
+		UE_LOG(LogCommonwealth, Log, TEXT("  shape %d '%s' part %d: %d triangles, x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f, %s%s%s; flags %08x %08x, %d vertex colours (alpha %d..%d)"), i, *S.Name, S.Part, S.Indices.Num() / 3,
 			Box.Min.X, Box.Max.X, Box.Min.Y, Box.Max.Y, Box.Min.Z, Box.Max.Z, *S.Shader.MaterialPath, S.Shader.bEffect ? TEXT(" (effect)") : TEXT(""),
-			bCovers ? TEXT(", covers its middle") : TEXT(""));
+			bCovers ? TEXT(", covers its middle") : TEXT(""), S.Shader.Flags1, S.Shader.Flags2, S.Colors.Num(), S.Colors.Num() ? AlphaLow : 0, AlphaHigh);
 	}
 	for (int32 p = 0; p < Mesh.Parts.Num(); ++p)
 	{

@@ -32,6 +32,8 @@ struct CEDATA_API FNifShader
 	static constexpr uint32 Flags1EnvironmentMapping = 0x00000080;
 	static constexpr uint32 Flags1SoftEffect = 0x40000000;
 	static constexpr uint32 Flags2EffectLighting = 0x40000000;
+	/** Flags 2 Tree_Anim: the vertex colours' alpha is how much the wind moves it (trees, grass, brambles), not opacity. */
+	static constexpr uint32 Flags2TreeAnim = 0x20000000;
 	/** Lighting shader: the surface gives off its emissive colour; with Flags2GlowMap, times the glow map (texture slot 2). */
 	static constexpr uint32 Flags1OwnEmit = 0x00400000;
 	/** Lighting shader: the normal map holds model-space normals (distant terrain LOD "_msn" maps), not tangent-space ones. */

@@ -585,7 +585,7 @@ void ACECharacter::UpdateWeapon()
 	{
 		bWeaponDirty = true; // looked at each frame until it's put away
 		const bool bVisible = HolsterSheathedAt < 0.0 && CVarDrawWeapon.GetValueOnGameThread();
-		for (UStaticMeshComponent* Part : WeaponParts) if (Part) Part->SetVisibility(bVisible);
+		for (UStaticMeshComponent* Part : WeaponParts) if (Part) { Part->SetVisibility(bVisible); Part->SetCastHiddenShadow(bVisible); }
 		for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetVisibility(bVisible);
 		return;
 	}
@@ -597,7 +597,9 @@ void ACECharacter::UpdateWeapon()
 		if (Now < DrawShowAt) { bShow = false; bWeaponDirty = true; }
 		else bDrawPending = false;
 	}
-	for (UStaticMeshComponent* Part : WeaponParts) if (Part) Part->SetVisibility(bShow);
+	// (Hidden, a part still casts its shadow: bCastHiddenShadow, for the owner's own view of their drawn weapon. Put
+	// away, it mustn't: the pistol stayed in the shadow's hand.)
+	for (UStaticMeshComponent* Part : WeaponParts) if (Part) { Part->SetVisibility(bShow); Part->SetCastHiddenShadow(bShow); }
 	for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetVisibility(bShow);
 	for (int32 i = 0; i < FirstPersonScopeComponents.Num(); ++i)
 	{
@@ -621,7 +623,7 @@ void ACECharacter::UpdateWeapon()
 			bDrawPending = true;
 			DrawShowAt = Now + 0.6;
 			bWeaponDirty = true;
-			for (UStaticMeshComponent* Part : WeaponParts) if (Part) Part->SetVisibility(false);
+			for (UStaticMeshComponent* Part : WeaponParts) if (Part) { Part->SetVisibility(false); Part->SetCastHiddenShadow(false); }
 			for (UStaticMeshComponent* Part : FirstPersonWeaponParts) if (Part) Part->SetVisibility(false);
 		}
 	}

@@ -142,6 +142,8 @@ public:
 	static void GetLightBreakEffect(const UWorld* World, FString& OutModel, FFormKey& OutSound);
 	/** What a trace hit, if it's one of this cell's objects: reference, base, plugin, mesh, collision (the inspect command). */
 	FString Describe(const FHitResult& Hit) const;
+	/** Debugging (nearrefs): the placed items within Radius game units of a game position whose model path contains Filter, one line each. */
+	void ListItemsNear(const FVector3f& GamePosition, float Radius, const FString& Filter, TArray<FString>& Out) const;
 	/** For the console: a moving reference's parts, where each is now (game units) and whether it collides. */
 	TArray<FString> DescribeAnimatedParts(const FFormKey& Reference) const;
 

@@ -189,5 +189,7 @@ public:
 private:
 	TWeakObjectPtr<ACEPlayerController> Owner;
 	double VDown = -1.0;
+	/** V held outside a settlement: the vanity camera, swung round the player while it's held (let go: back). */
+	bool bVanityHeld = false;
 	FCEWorkshopMode* Mode() const;
 };
