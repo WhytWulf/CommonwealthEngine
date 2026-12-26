@@ -871,6 +871,7 @@ void FCEFrontEnd::RefreshPipBoy()
 	}
 	TArray<TPair<FString, FString>> Hints;
 	if (Item && Item->IsEquippable() && !Item->bNonPlayable) Hints.Emplace(TEXT("E"), Body && Body->IsEquipped(PipSelected) ? TEXT("$UNEQUIP") : TEXT("$EQUIP"));
+	if (Item && Item->Kind == EItemKind::Aid && !Item->bNonPlayable) Hints.Emplace(TEXT("E"), TEXT("USE"));
 	if (Item && Item->Kind == EItemKind::Book) Hints.Emplace(TEXT("E"), TEXT("$READ"));
 	if (Item && Item->Kind == EItemKind::Note) Hints.Emplace(TEXT("E"), TEXT("$PLAY"));
 	if (Item) Hints.Emplace(TEXT("R"), TEXT("$DROP"));
@@ -1074,6 +1075,8 @@ void FCEFrontEnd::PipUse()
 		if (Item->Kind == EItemKind::Book) PipRead(PipSelected); else PipPlayHolotape(PipSelected);
 		return;
 	}
+	// Food, drink and chems are used up (the server's EquipItem takes one and casts its effects).
+	if (Item->Kind == EItemKind::Aid && !Item->bNonPlayable) { Body->ServerEquipItem(FCEFormRef(PipSelected), true); return; }
 	if (Item->IsEquippable() && !Item->bNonPlayable) Body->ServerEquipItem(FCEFormRef(PipSelected), !Body->IsEquipped(PipSelected));
 }
 

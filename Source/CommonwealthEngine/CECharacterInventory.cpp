@@ -112,6 +112,8 @@ bool ACECharacter::EquipItem(const FFormKey& Item, FString* OutError)
 		if (!Scripts) return Fail(TEXT("no scripts"));
 		RemoveItem(Item, 1);
 		const int32 Effects = Scripts->CastSpell(Item, GetScriptReference(), GetScriptReference());
+		// As in the game, taking one is an equip to scripts: OnItemEquipped on the taker (mods watch the player for it).
+		Scripts->EquipHeldReference(GetScriptReference(), Item, true);
 		if (ACEGameState* State = GetWorld()->GetGameState<ACEGameState>(); State && !Info.PickUpSound.IsNull()) State->PlaySoundForAll(Info.PickUpSound, nullptr, this);
 		UE_LOG(LogCEWorld, Log, TEXT("%s uses %s (%d effects)"), *GetScriptReference().ToString(), *Info.EditorId, Effects);
 		return true;

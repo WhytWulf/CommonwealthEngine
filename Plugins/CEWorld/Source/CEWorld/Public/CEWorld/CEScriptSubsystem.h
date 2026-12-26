@@ -718,6 +718,9 @@ public:
 	FFormKey PowerArmorFrameArmor(const FFormKey& Furniture) const;
 	TMap<FFormKey, uint32> ReferenceItemRevisions;
 	bool ReadRecord(const FFormKey& Form, FRecordData& Out) const;
+	/** An actor value that harm raises (AVIF AVFL 0x04000000; only Rads in the base game): damage adds to it, restoring takes
+	 *  it back down to 0, and it never goes below 0. */
+	bool IsInvertedValue(const FFormKey& Value) const;
 	/** An actor base's sex (1 = female): the player's (reference or base) is the one chosen at character creation, others their ACBS flag. */
 	int32 SexOf(const FFormKey& BaseOrPlayer) const;
 	/**

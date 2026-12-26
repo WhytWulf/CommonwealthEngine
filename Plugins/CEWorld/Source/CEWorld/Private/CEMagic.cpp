@@ -151,9 +151,28 @@ int32 UCEScriptSubsystem::CastSpell(const FFormKey& Spell, const FFormKey& Caste
 	return Started;
 }
 
+bool UCEScriptSubsystem::IsInvertedValue(const FFormKey& Value) const
+{
+	if (Value.IsNull()) return false;
+	static TMap<FFormKey, bool> Known; // (form keys only: plain data)
+	if (const bool* Found = Known.Find(Value)) return *Found;
+	FRecordData R;
+	uint32 Flags = 0;
+	const bool bInverted = ReadRecord(Value, R) && R.Type == Tag("AVIF") && R.Read(Tag("AVFL"), 0, Flags) && (Flags & 0x04000000) != 0;
+	Known.Add(Value, bInverted);
+	return bInverted;
+}
+
 void UCEScriptSubsystem::ChangeEffectValue(const FActiveEffect& E, const FFormKey& Value, float Delta)
 {
 	if (Value.IsNull() || Delta == 0.f) return;
+	// Rads: a "damaging" effect (food, a glowing one's touch) raises it, a restoring one (RadAway) lowers it, never past 0.
+	if (IsInvertedValue(Value))
+	{
+		const float Now = GetActorValue(E.Target, Value);
+		State->Values.FindOrAdd(E.Target).Add(Value, FMath::Max(0.f, Now - Delta));
+		return;
+	}
 	if (Value == HealthValue())
 	{
 		PendingHealth.FindOrAdd({ E.Target, E.Caster }) += Delta;

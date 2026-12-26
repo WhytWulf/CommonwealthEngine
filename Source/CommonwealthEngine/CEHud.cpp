@@ -171,8 +171,16 @@ void FCEHud::UpdateMeters()
 	{
 		const float Taken = Body ? FMath::Clamp(Body->GetRads() / 1000.f, 0.f, 1.f) : 0.f;
 		RadBar->SetVisible(Taken > 0.f);
+		// (The movie's script would tint it red and grow it from the bar's right end: the same meter as the HP fill.)
 		const FSwfMatrix& M = RadBar->GetTimelineMatrix();
+		const FBox2f Local = RadBar->GetLocalBounds(true);
+		const float Right = Local.bIsValid ? Local.Max.X : 0.f;
 		RadBar->SetScale(M.ScaleX() * Taken, M.ScaleY());
+		RadBar->SetPosition(FVector2f(M.TX + M.ScaleX() * Right * (1.f - Taken), M.TY));
+		CEUI::FSwfColorTransform Red;
+		Red.Mul = FLinearColor(0.f, 0.f, 0.f, 1.f);
+		Red.Add = FLinearColor(0.93f, 0.12f, 0.08f, 0.f);
+		RadBar->SetColorTransform(Red);
 	}
 	// Sneaking: the stealth meter over the compass says how hidden (the server's word on who has noticed them).
 	if (FSwfNode* Stealth = Find(TEXT("TopCenterGroup_mc.StealthMeter_mc")))

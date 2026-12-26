@@ -94,6 +94,12 @@ void UCEScriptSubsystem::RegisterReferenceNatives()
 			if (AV.IsNull()) return;
 			float Value = CurrentValue(Me, AV) + Sign * Float(C, 1, 0.f);
 			if (bRestore) Value = FMath::Min(Value, BaseValue(Me, AV));
+			// Rads: DamageValue adds radiation, RestoreValue takes it away (down to 0); ModValue as given, not below 0.
+			if (IsInvertedValue(AV))
+			{
+				const float Now = CurrentValue(Me, AV), By = Float(C, 1, 0.f);
+				Value = FMath::Max(0.f, Sign < 0.f ? Now + By : bRestore ? Now - By : Now + By);
+			}
 			State->Values.FindOrAdd(Me).Add(AV, Value);
 		});
 	}
