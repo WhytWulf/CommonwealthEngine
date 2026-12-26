@@ -310,6 +310,17 @@ namespace CEUI
 		return Node.GetConcatenatedMatrix().TransformBox(Node.GetLocalBounds());
 	}
 
+	/** A clip zone from its corners: an exact rectangle when it isn't turned (a scissor, not stencil clipping). */
+	static FSlateClippingZone SwfClipZone(const FVector2f& TL, const FVector2f& TR, const FVector2f& BL, const FVector2f& BR)
+	{
+		const float E = 0.05f;
+		if (FMath::Abs(TL.Y - TR.Y) < E && FMath::Abs(BL.Y - BR.Y) < E && FMath::Abs(TL.X - BL.X) < E && FMath::Abs(TR.X - BR.X) < E)
+		{
+			return FSlateClippingZone(FSlateRect(FMath::Min(TL.X, TR.X), FMath::Min(TL.Y, BL.Y), FMath::Max(TL.X, TR.X), FMath::Max(TL.Y, BL.Y)));
+		}
+		return FSlateClippingZone(TL, TR, BL, BR);
+	}
+
 	int32 SSwfView::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
 		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
 	{
@@ -348,7 +359,16 @@ namespace CEUI
 		Base.Mul = Tint;
 		Base.Mul.A *= InWidgetStyle.GetColorAndOpacityTint().A;
 		// The root's own placement applies like any node's.
+		const int32 ClipDepth = OutDrawElements.GetClippingStackDepth();
 		PaintNode(Context, *Root, FSwfMatrix(), Base);
+		// Clips pushed are popped again: one left behind would clip every widget painted after this one (the HUD's
+		// compass masks once cut the workshop menu down to the compass's strip).
+		if (OutDrawElements.GetClippingStackDepth() != ClipDepth)
+		{
+			static int32 Reported = 0;
+			if (Reported++ < 5) UE_LOG(LogCEUI, Warning, TEXT("SWF view %s left the clip stack at %d (was %d)"), *Root->GetName(), OutDrawElements.GetClippingStackDepth(), ClipDepth);
+			while (OutDrawElements.GetClippingStackDepth() > ClipDepth) OutDrawElements.PopClip();
+		}
 		return Context.Layer;
 	}
 
@@ -365,7 +385,7 @@ namespace CEUI
 			const FSwfMatrix ToLocal = Context.ToLocal * Mask->GetConcatenatedMatrix();
 			auto Abs = [&](float X, float Y) { return FVector2f(Context.Geometry.LocalToAbsolute(FVector2f(ToLocal.Transform(FVector2f(X, Y))))); };
 			if (!Box.bIsValid) return;
-			Context.Out.PushClip(FSlateClippingZone(Abs(Box.Min.X, Box.Min.Y), Abs(Box.Max.X, Box.Min.Y), Abs(Box.Min.X, Box.Max.Y), Abs(Box.Max.X, Box.Max.Y)));
+			Context.Out.PushClip(SwfClipZone(Abs(Box.Min.X, Box.Min.Y), Abs(Box.Max.X, Box.Min.Y), Abs(Box.Min.X, Box.Max.Y), Abs(Box.Max.X, Box.Max.Y)));
 			Context.bInMask = true;
 			PaintNode(Context, Node, Parent, ParentColor);
 			Context.bInMask = false;
@@ -432,6 +452,8 @@ namespace CEUI
 					Context.Out.PopClip();
 					ClipEnd = -1;
 				}
+				static TAutoConsoleVariable<int32> CVarNoMasks(TEXT("ce.UI.NoMasks"), 0, TEXT("Debug: 1 draws SWF timeline masks' contents unclipped; 2 also logs each mask's clip box once a second."));
+				if (Child->GetClipDepth() > 0 && CVarNoMasks.GetValueOnGameThread() == 1) continue;
 				if (Child->GetClipDepth() > 0)
 				{
 					if (ClipEnd >= 0) Context.Out.PopClip();
@@ -439,9 +461,16 @@ namespace CEUI
 					const FBox2f Box = Child->GetLocalBounds(true);
 					const FSwfMatrix ToLocal = Context.ToLocal * M * Child->GetMatrix();
 					auto Abs = [&](float X, float Y) { return FVector2f(Context.Geometry.LocalToAbsolute(FVector2f(ToLocal.Transform(FVector2f(X, Y))))); };
+					if (CVarNoMasks.GetValueOnGameThread() == 2)
+					{
+						static double LastMaskLog = 0.0;
+						if (FPlatformTime::Seconds() - LastMaskLog > 1.0) { LastMaskLog = FPlatformTime::Seconds(); }
+						UE_LOG(LogCEUI, Log, TEXT("Mask %s.%s (depth %d..%d): box %s -> %s .. %s"), *Node.GetName(), *Child->GetName(), Child->GetDepth(), Child->GetClipDepth(), *Box.ToString(),
+							*Abs(Box.Min.X, Box.Min.Y).ToString(), *Abs(Box.Max.X, Box.Max.Y).ToString());
+					}
 					if (Box.bIsValid)
 					{
-						Context.Out.PushClip(FSlateClippingZone(Abs(Box.Min.X, Box.Min.Y), Abs(Box.Max.X, Box.Min.Y), Abs(Box.Min.X, Box.Max.Y), Abs(Box.Max.X, Box.Max.Y)));
+						Context.Out.PushClip(SwfClipZone(Abs(Box.Min.X, Box.Min.Y), Abs(Box.Max.X, Box.Min.Y), Abs(Box.Min.X, Box.Max.Y), Abs(Box.Max.X, Box.Max.Y)));
 						ClipEnd = Child->GetClipDepth();
 					}
 					continue;
@@ -702,7 +731,7 @@ namespace CEUI
 			const FSwfMatrix ToLocal = Context.ToLocal * M;
 			const FBox2f& B = Def.Bounds;
 			auto Abs = [&](float X, float Y) { return FVector2f(Context.Geometry.LocalToAbsolute(FVector2f(ToLocal.Transform(FVector2f(X, Y))))); };
-			Context.Out.PushClip(FSlateClippingZone(Abs(B.Min.X, B.Min.Y), Abs(B.Max.X, B.Min.Y), Abs(B.Min.X, B.Max.Y), Abs(B.Max.X, B.Max.Y)));
+			Context.Out.PushClip(SwfClipZone(Abs(B.Min.X, B.Min.Y), Abs(B.Max.X, B.Min.Y), Abs(B.Min.X, B.Max.Y), Abs(B.Max.X, B.Max.Y)));
 		}
 		for (const FGlyphRun& G : Glyphs)
 		{

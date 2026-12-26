@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEHud.h"
 #include "CEHudFramework.h"
+#include "CEWorkshopMode.h"
 #include "CEWorld/CEAppearance.h"
 #include "CECustomMenus.h"
 #include "CEWorld/CEModCrafting.h"
@@ -682,6 +683,17 @@ void FCEHud::Tick(float DeltaSeconds, bool bShown)
 	}
 	const bool bVisible = (bShown || bDialogueMode) && CVarHud.GetValueOnGameThread() != 0 && Owner->GetPawn() != nullptr;
 	View->SetVisibility(bVisible ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
+	// Workshop mode has the bottom of the screen (the build row, its hints): the meters and the compass make way, as
+	// the game's HUD does there; notifications stay.
+	const bool bWorkshop = Owner->GetWorkshopMode() && Owner->GetWorkshopMode()->IsActive();
+	if (bWorkshop != bWorkshopHidden)
+	{
+		bWorkshopHidden = bWorkshop;
+		for (const TCHAR* Group : { TEXT("LeftMeters_mc"), TEXT("RightMeters_mc"), TEXT("BottomCenterGroup_mc.CompassWidget_mc") })
+		{
+			if (FSwfNode* Node = Find(Group)) Node->SetVisible(!bWorkshop);
+		}
+	}
 	if (Widgets) Widgets->Tick(DeltaSeconds, bVisible && !bDialogueMode);
 	if (!bDialogueMode) UpdateNotifications(DeltaSeconds, bVisible);
 	if (SubtitleUntil > 0.0 && FPlatformTime::Seconds() > SubtitleUntil)

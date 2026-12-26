@@ -855,6 +855,17 @@ void ACECellActor::ShowReferences(const TMap<FFormKey, bool>& Shown)
 		if (Pair.Value.ContainsByPredicate([&](int32 i) { return !PlacedItems.IsValidIndex(i) || PlacedItems[i].Reference != Reference; })) continue;
 		ShowComponent(Component, *bEnabled && (StandInComponents.Contains(Component) || !LookStandIns.Contains(Reference)));
 	}
+	// Trees and bushes drawn as foliage instances (the game's model under them only kept for collision).
+	bool bFoliageChanged = false;
+	for (FFoliagePlacement& Placement : FoliagePlacements)
+	{
+		if (const bool* bEnabled = Shown.Find(Placement.Reference); bEnabled && Placement.bHidden == *bEnabled)
+		{
+			Placement.bHidden = !*bEnabled;
+			bFoliageChanged = true;
+		}
+	}
+	if (bFoliageChanged) RebuildFoliage();
 	for (int32 i = 0; i < ParticleComponents.Num() && i < ParticleReferences.Num(); ++i)
 	{
 		if (const bool* bEnabled = Shown.Find(ParticleReferences[i]); bEnabled && ParticleComponents[i])
@@ -4137,6 +4148,34 @@ bool ACECellActor::FindWaterAt(const FVector& Location, double& OutSurface, cons
 	return bFound;
 }
 
+FFormKey ACECellActor::ReferenceAlong(const FVector& From, const FVector& Direction, double MaxDistance, TFunctionRef<bool(const FFormKey& Base)> Accept, double& Along) const
+{
+	const UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr;
+	FFormKey Best;
+	Along = MaxDistance;
+	if (!Cache || !Bounds.IsValid || FMath::LineBoxIntersection(Bounds.ExpandBy(100.0), From, From + Direction * MaxDistance, Direction * MaxDistance) == false) return Best;
+	TSet<FFormKey> Refused;
+	for (const FCellRenderList::FItem& Item : PlacedItems)
+	{
+		if (Item.bHasLocal || Item.MeshPath.IsEmpty() || Refused.Contains(Item.Reference)) continue;
+		const FTransform World = PlacedTransform(Item.Placement);
+		if (FVector::DistSquared(World.GetLocation(), From) > FMath::Square(MaxDistance + 2000.0)) continue;
+		if (!Accept(Item.Base)) { Refused.Add(Item.Reference); continue; }
+		const UStaticMesh* Mesh = Cache->FindMesh(Item.MeshPath);
+		if (!Mesh) continue;
+		// In the model's own space: its bounds against the ray brought there.
+		const FBox Local = Mesh->GetBounds().GetBox();
+		const FVector A = World.InverseTransformPosition(From), B = World.InverseTransformPosition(From + Direction * Along);
+		FVector Hit, Normal;
+		float Time = 0.f;
+		if (!FMath::LineExtentBoxIntersection(Local, A, B, FVector::ZeroVector, Hit, Normal, Time)) continue;
+		Along *= Time;
+		Best = Item.Reference;
+	}
+	return Best;
+}
+
 bool ACECellActor::FindReference(const FFormKey& Reference, FTransform& OutTransform, FFormKey* OutBase, uint32* OutType) const
 {
 	auto Found = [&](const FFormKey& Base, uint32 Type, const FPlacement& Placement)
@@ -4844,6 +4883,7 @@ void ACECellActor::RebuildFoliage()
 	}
 	for (const FFoliagePlacement& Placement : FoliagePlacements)
 	{
+		if (Placement.bHidden) continue;
 		GetFoliageComponent(Placement.Species, Placement.Leaves, GetFoliageLook(Placement))->AddInstance(Placement.World, 0, /*bWorldSpace*/ true);
 	}
 }

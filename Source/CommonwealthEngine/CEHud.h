@@ -91,6 +91,8 @@ private:
 	TArray<FString> PendingMessages;
 	double SubtitleUntil = 0.0;
 	bool bDialogueMode = false;
+	/** The meters and compass put away for workshop mode. */
+	bool bWorkshopHidden = false;
 	/** What dialogue mode hid (to show again) and where the subtitles were. */
 	TArray<TWeakPtr<CEUI::FSwfNode>> DialogueHidden;
 	/** Parts of the movie the engine has nothing to show in yet (hidden at start): scripts showing them again (a HUD

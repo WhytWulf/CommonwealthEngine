@@ -817,6 +817,27 @@ void FCEWorkshopMode::UpdateLooked()
 				if (!Ref.IsNull() && Cell->FindReference(Ref, At, &Base) && C->CanScrap(Base) && !Ws->IsScrapped(Ref)) { Now = Ref; NowBase = Base; }
 			}
 		}
+		// Bushes, plants and leaves the trace goes through (no collision, or only a trunk's): aimed at where the aim
+		// crosses their model's bounds, if that's before what the trace hit.
+		if (!bNowBuilt)
+		{
+			const double Limit = (bHit ? FVector::Dist(Eyes, Hit.ImpactPoint) : Reach) + 10.0;
+			double Best = Limit;
+			FFormKey BestRef;
+			const ACECellActor* BestCell = nullptr;
+			for (TActorIterator<ACECellActor> It(World); It; ++It)
+			{
+				double Along = 0.0;
+				const FFormKey Ref = It->ReferenceAlong(Eyes, ViewRot.Vector(), Best, [&](const FFormKey& Base) { return C->CanScrap(Base); }, Along);
+				if (Ref.IsNull() || Ref == Now || Ws->IsScrapped(Ref) || Along >= Best || !W->Contains(Eyes + ViewRot.Vector() * Along)) continue;
+				Best = Along;
+				BestRef = Ref;
+				BestCell = *It;
+			}
+			FFormKey Base;
+			FTransform BestAt;
+			if (BestCell && BestCell->FindReference(BestRef, BestAt, &Base)) { Now = BestRef; NowBase = Base; At = BestAt; }
+		}
 	}
 	if (Now != Looked && CVarWorkshopLog.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: looking at %s (%s)"), *Now.ToString(), *NowBase.ToString());
 	const bool bChanged = Now != Looked;

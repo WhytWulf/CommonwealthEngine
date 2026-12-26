@@ -128,6 +128,11 @@ public:
 
 	/** The reference a trace hit, if it's one of this cell's objects. */
 	FFormKey ReferenceAt(const FHitResult& Hit) const;
+	/**
+	 * The nearest of this cell's placed objects that Accept takes whose model bounds the ray From + Direction * t
+	 * (t up to MaxDistance) crosses: for things a trace passes through (bushes, plants, grown trees' leaves). Along gets t.
+	 */
+	FFormKey ReferenceAlong(const FVector& From, const FVector& Direction, double MaxDistance, TFunctionRef<bool(const FFormKey& Base)> Accept, double& Along) const;
 	/** Whether a trace hit one of this cell's trees (a TREE, or a model under landscape/trees). */
 	bool IsTreeAt(const FHitResult& Hit) const;
 	/** The light a shot or blow that hit here breaks, if any: the light's own model (a bulb), or a small fixture right
@@ -242,6 +247,8 @@ private:
 		bool bLeafy = false;
 		/** Fire weather set it alight: leaves gone, bark charred (until the cell unloads). */
 		bool bCharred = false;
+		/** Its reference disabled (scrapped, a script's Disable): not drawn. */
+		bool bHidden = false;
 	};
 	enum class EFoliageLook : uint8 { Leafy, Bare, Charred };
 	EFoliageLook GetFoliageLook(const FFoliagePlacement& Placement) const;
