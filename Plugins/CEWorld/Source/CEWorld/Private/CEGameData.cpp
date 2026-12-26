@@ -1004,6 +1004,20 @@ void FCEFieldEdits::Set(const FFormKey& Form, uint32 Field, int32 Offset, TConst
 	Edits = MakeShared<const TMap<FFormKey, TArray<FEdit>>>(MoveTemp(Next));
 }
 
+void FCEFieldEdits::SetForms(const FFormKey& Form, uint32 Field, const TArray<FFormKey>& Forms)
+{
+	FScopeLock Guard(&Lock);
+	TMap<FFormKey, TArray<FEdit>> Next = Edits ? *Edits : TMap<FFormKey, TArray<FEdit>>();
+	TArray<FEdit>& List = Next.FindOrAdd(Form);
+	List.RemoveAll([&](const FEdit& E) { return E.Field == Field && E.bForms; });
+	FEdit E;
+	E.Field = Field;
+	E.bForms = true;
+	E.Forms = Forms;
+	List.Add(MoveTemp(E));
+	Edits = MakeShared<const TMap<FFormKey, TArray<FEdit>>>(MoveTemp(Next));
+}
+
 void FCEFieldEdits::Reset()
 {
 	FScopeLock Guard(&Lock);
@@ -1019,9 +1033,24 @@ void FCEFieldEdits::Apply(const FFormDatabase&, FRecordData& Record) const
 	}
 	const TArray<FEdit>* List = Now ? Now->Find(Record.Form) : nullptr;
 	if (!List) return;
+	bool bForms = false;
 	for (const FEdit& E : *List)
 	{
+		if (E.bForms) { bForms = true; continue; }
 		const FRecordData::FField* F = Record.Fields.FindByPredicate([&](const FRecordData::FField& X) { return X.Tag == E.Field; });
 		if (F && E.Offset >= 0 && E.Offset + E.Bytes.Num() <= F->Size) FMemory::Memcpy(Record.Data.GetData() + F->Offset + E.Offset, E.Bytes.GetData(), E.Bytes.Num());
 	}
+	if (!bForms) return;
+	FRecordEdit Edit(Record);
+	for (const FEdit& E : *List)
+	{
+		if (!E.bForms) continue;
+		TArray<uint8> Bytes;
+		for (const FFormKey& K : E.Forms) { const uint32 Id = Edit.Encode(K); if (Id) Bytes.Append(reinterpret_cast<const uint8*>(&Id), 4); }
+		const int32 I = Edit.Find(E.Field);
+		if (I != INDEX_NONE) Edit.Fields[I].Value = MoveTemp(Bytes);
+		else Edit.Fields.Emplace(E.Field, MoveTemp(Bytes));
+		Edit.bChanged = true;
+	}
+	Edit.Commit();
 }

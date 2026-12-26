@@ -1525,6 +1525,7 @@ private:
 	/** Garden of Eden (CEGoe*.cpp). */
 	void RegisterGoeFieldNatives();
 	void RegisterGoeInventoryNatives();
+	void RegisterGoeUtilityNatives();
 	/** A holder's items in the engine's order (GoE's item indexes), and how many of one it has. */
 	TArray<FFormKey> GoeItems(const FFormKey& Holder);
 	int32 GoeItemCount(const FFormKey& Holder, const FFormKey& Item);

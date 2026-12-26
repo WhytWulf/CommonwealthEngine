@@ -40,11 +40,13 @@ class CEWORLD_API FCEFieldEdits : public IRecordFilter
 public:
 	/** Lays Bytes at Offset of the form's Field (its first one) from now on. */
 	void Set(const FFormKey& Form, uint32 Field, int32 Offset, TConstArrayView<uint8> Bytes);
+	/** Gives the form's Field (form IDs packed in one field: an outfit's INAM) these forms from now on. */
+	void SetForms(const FFormKey& Form, uint32 Field, const TArray<FFormKey>& Forms);
 	void Reset();
 	virtual void Apply(const FFormDatabase& Database, FRecordData& Record) const override;
 
 private:
-	struct FEdit { uint32 Field = 0; int32 Offset = 0; TArray<uint8> Bytes; };
+	struct FEdit { uint32 Field = 0; int32 Offset = 0; TArray<uint8> Bytes; bool bForms = false; TArray<FFormKey> Forms; };
 	mutable FCriticalSection Lock;
 	TSharedPtr<const TMap<FFormKey, TArray<FEdit>>> Edits;
 };
