@@ -632,6 +632,7 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 	RegisterGoeFieldNatives();
 	RegisterGoeInventoryNatives();
 	RegisterGoeUtilityNatives();
+	RegisterGoeActorNatives();
 	RegisterPowerGridNatives();
 	RegisterScriptRunnerNatives();
 
