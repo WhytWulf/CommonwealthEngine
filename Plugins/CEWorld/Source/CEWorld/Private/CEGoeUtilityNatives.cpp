@@ -664,6 +664,8 @@ void UCEScriptSubsystem::RegisterGoeUtilityNatives()
 
 	// ---------------------------------------------------------------- Timestamps (seconds of real time, by id)
 	TSharedRef<TMap<int32, double>> Stamps = MakeShared<TMap<int32, double>>();
+	TSharedRef<int32> NextStamp = MakeShared<int32>(1);
+	Reg(TEXT("GenerateTimeStamp"), [Stamps, NextStamp](FNativeCall& C) { const int32 Id = (*NextStamp)++; Stamps->Add(Id, FPlatformTime::Seconds()); C.Result = SV::MakeInt(Id); });
 	Reg(TEXT("RenewTimeStamp"), [Stamps, Int](FNativeCall& C) { Stamps->Add(Int(C, 0), FPlatformTime::Seconds()); C.Result = SV::MakeBool(true); });
 	Reg(TEXT("IsTimeStampValid"), [Stamps, Int](FNativeCall& C) { C.Result = SV::MakeBool(Stamps->Contains(Int(C, 0))); });
 	Reg(TEXT("GetElapsedTimeSinceTimeStamp"), [Stamps, Int](FNativeCall& C) { const double* T = Stamps->Find(Int(C, 0)); C.Result = SV::MakeFloat(T ? float(FPlatformTime::Seconds() - *T) : -1.f); });
