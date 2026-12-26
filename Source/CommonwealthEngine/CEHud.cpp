@@ -309,7 +309,14 @@ bool FCEHud::UpdateRollover()
 				else if (Type == CEData::MakeTag("FURN") && CEModCrafting::BenchType(*Data, Item->Base) != CEModCrafting::EBench::None) Verb = Library->Translate(TEXT("$Activate"));
 				else if (Type == CEData::MakeTag("FURN") && !IsFurnitureTaken(PC, Reference)) Verb = Library->Translate(TEXT("$Sit"));
 				else if (Type == CEData::MakeTag("CONT")) Verb = Library->Translate(TEXT("$Search"));
-				else if (Type == CEData::MakeTag("ACTI")) Verb = Library->Translate(TEXT("$Activate"));
+				else if (Type == CEData::MakeTag("ACTI"))
+				{
+					Verb = Library->Translate(TEXT("$Activate"));
+					FRecordData BaseRecord;
+					FString ReadError;
+					const FString Own = Data->GetDatabase().Read(Item->Base, BaseRecord, ReadError) ? Data->GetText(BaseRecord, CEData::MakeTag("ATTX")).TrimStartAndEnd() : FString();
+					if (!Own.IsEmpty()) Verb = Own;
+				}
 				if (!Verb.IsEmpty()) Name = CEInterface::WithoutTags(Data->GetDisplayName(Item->Base));
 				if (const ACEGameState* State = PC->GetWorld()->GetGameState<ACEGameState>(); State && !Verb.IsEmpty())
 				{
@@ -344,7 +351,13 @@ bool FCEHud::UpdateRollover()
 				{
 					FRecordData BaseRecord;
 					FString ReadError;
-					if (Data->GetDatabase().Read(Base, BaseRecord, ReadError) && Data->GetText(BaseRecord, MakeTag("FULL")).TrimStartAndEnd().IsEmpty()) Name.Reset();
+					if (Data->GetDatabase().Read(Base, BaseRecord, ReadError))
+					{
+						if (Data->GetText(BaseRecord, MakeTag("FULL")).TrimStartAndEnd().IsEmpty()) Name.Reset();
+						// Its own word for it (ATTX: a trap's Disarm, a bell's Ring).
+						const FString Own = Data->GetText(BaseRecord, MakeTag("ATTX")).TrimStartAndEnd();
+						if (!Own.IsEmpty()) Verb = Own;
+					}
 				}
 				// A script's own word for it (SetActivateTextOverride).
 				if (const UCEScriptSubsystem* Said = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>())

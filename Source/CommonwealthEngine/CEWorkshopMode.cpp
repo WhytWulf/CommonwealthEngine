@@ -1492,26 +1492,35 @@ void FCEWorkshopMode::Refresh()
 	FSwfNode* List = Root->Find(TEXT("WorkshopBase_mc.RequirementsBase_mc.RequirementsList_mc"));
 	for (FSwfNode* N : RequirementNodes) if (List) List->RemoveChild(N);
 	RequirementNodes.Reset();
-	// (What the pick needs, whatever the crosshair is on: the row's pick is what E builds.)
-	const bool bNeeds = Recipe && Recipe->Components.Num();
-	if (FSwfNode* Req = Root->Find(TEXT("WorkshopBase_mc.RequirementsBase_mc"))) Req->SetVisible(bNeeds);
-	SetText(TEXT("WorkshopBase_mc.RequirementsBase_mc.TopListText_tf"), Data ? Data->Translate(TEXT("$REQUIRES")) : TEXT("REQUIRES"));
+	// What the crosshair is on, when R would scrap (or store) it: what that gives back, as the game's panel lists it.
+	// Otherwise what the row's pick needs (what E builds).
+	TArray<TPair<FFormKey, int32>> Yield;
+	if (Held == EHeld::None && WireFrom.IsNull() && !Looked.IsNull() && C)
+	{
+		const FCEWorkshopItem* LookedItem = bLookedBuilt ? (WorkshopOf(PC) ? WorkshopOf(PC)->GetItems().Find(Looked) : nullptr) : nullptr;
+		if (!LookedItem || !LookedItem->IsWire()) Yield = C->ScrapYield(LookedBase);
+	}
+	const bool bYield = Yield.Num() > 0;
+	const TArray<TPair<FFormKey, int32>>* Listed = bYield ? &Yield : Recipe && Recipe->Components.Num() ? &Recipe->Components : nullptr;
+	if (FSwfNode* Req = Root->Find(TEXT("WorkshopBase_mc.RequirementsBase_mc"))) Req->SetVisible(Listed != nullptr);
+	const FString Header = bYield ? FString(bLookedBuilt ? TEXT("$STORE") : TEXT("$SCRAP")) : FString(TEXT("$REQUIRES"));
+	SetText(TEXT("WorkshopBase_mc.RequirementsBase_mc.TopListText_tf"), Data ? Data->Translate(Header) : Header.Mid(1));
 	for (const TCHAR* Arrow : { TEXT("ScrollUp"), TEXT("ScrollDown") }) if (FSwfNode* N = List ? List->Find(Arrow) : nullptr) N->SetVisible(false);
-	if (bNeeds && List && Data)
+	if (Listed && List && Data)
 	{
 		// Carried junk counts too (the host breaks it down as it builds).
 		TMap<FFormKey, int32> Have = Stock;
 		if (const ACECharacter* Me = Cast<ACECharacter>(PC->GetPawn())) for (const FCEInventoryItem& I : Me->GetInventory()) Have.FindOrAdd(I.Item.ToKey()) += I.Count;
-		for (int32 i = 0; i < Recipe->Components.Num(); ++i)
+		for (int32 i = 0; i < Listed->Num(); ++i)
 		{
-			const TPair<FFormKey, int32>& Need = Recipe->Components[i];
+			const TPair<FFormKey, int32>& Need = (*Listed)[i];
 			const int32 Count = CEWorkshop::CountComponent(*C, Have, Need.Key);
 			TSharedPtr<FSwfNode> Entry = FSwfNode::CreateClass(List->GetMovieRef(), TEXT("RequirementsListEntry"));
 			FSwfNode* Added = Entry ? List->AddChild(Entry, FString::Printf(TEXT("Req%d"), i)) : nullptr;
 			if (!Added) continue;
 			Added->SetPosition(FVector2f(0.f, 6.f + 28.f * i));
-			// As the game lists them: the component, then how many it takes and (how many there are).
-			const TOptional<FLinearColor> Shade = Count >= Need.Value ? TOptional<FLinearColor>() : TOptional<FLinearColor>(FLinearColor(0.55f, 0.55f, 0.55f));
+			// As the game lists them: the component, then how many it takes (or gives) and (how many there are).
+			const TOptional<FLinearColor> Shade = bYield || Count >= Need.Value ? TOptional<FLinearColor>() : TOptional<FLinearColor>(FLinearColor(0.55f, 0.55f, 0.55f));
 			if (FSwfNode* T = Added->Find(TEXT("textField"))) { T->SetText(CEInterface::WithoutTags(Data->GetDisplayName(Need.Key))); T->SetTextColor(Shade); }
 			if (FSwfNode* T = Added->Find(TEXT("count"))) { T->SetText(FString::Printf(TEXT("%d (%d)"), Need.Value, Count)); T->SetTextColor(Shade); }
 			if (FSwfNode* Tag = Added->Find(TEXT("TaggedIcon_mc"))) Tag->SetVisible(false);
