@@ -778,7 +778,25 @@ FString UCEScriptSubsystem::RunConsoleFunction(const FString& Line)
 	for (int32 i = 1; i < Words.Num(); ++i)
 	{
 		const FString& W = Words[i];
-		const FFormKey Form = W.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? PlayerReference() : (W.Contains(TEXT(".esm:")) || W.Contains(TEXT(".esp:")) || W.Contains(TEXT(".esl:")) || W.StartsWith(TEXT("<runtime>:"))) ? CEData::ParseFormKey(W) : FFormKey();
+		FFormKey Form = W.Equals(TEXT("player"), ESearchCase::IgnoreCase) ? PlayerReference() : (W.Contains(TEXT(".esm:")) || W.Contains(TEXT(".esp:")) || W.Contains(TEXT(".esl:")) || W.StartsWith(TEXT("<runtime>:"))) ? CEData::ParseFormKey(W) : FFormKey();
+		// edid:<TYPE>:<editor id> - a form by its editor ID (edid:PERK:Gunslinger01).
+		if (W.StartsWith(TEXT("edid:"), ESearchCase::IgnoreCase) && W.Len() > 10)
+		{
+			const TSharedPtr<const FCEGameData> D = GameData();
+			if (D) Form = D->GetDatabase().FindByEditorId(uint32(W[5] & 0xFF) | uint32(W[6] & 0xFF) << 8 | uint32(W[7] & 0xFF) << 16 | uint32(W[8] & 0xFF) << 24, W.Mid(10));
+			if (Form.IsNull()) return FString::Printf(TEXT("No form %s"), *W);
+		}
+		// receiver:<Script>.<Function> - a Papyrus Common Library receiver for a global function (System:Events tests).
+		if (W.StartsWith(TEXT("receiver:"), ESearchCase::IgnoreCase))
+		{
+			FString RScript, RFunction;
+			W.Mid(9).Split(TEXT("."), &RScript, &RFunction, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+			FScriptValue Receiver = VM->NewStruct(TEXT("System:ScriptReceivers#ScriptReceiver"));
+			if (FScriptValue* M = FScriptVM::StructMember(Receiver, TEXT("ObjectName"))) *M = FScriptValue::MakeString(RScript);
+			if (FScriptValue* M = FScriptVM::StructMember(Receiver, TEXT("FunctionName"))) *M = FScriptValue::MakeString(RFunction);
+			Args.Add(Receiver);
+			continue;
+		}
 		// instance:<ref or base form>[@slot] - an InstanceData Owner (the reference and its weapon slot, or a biped slot 0-31).
 		if (W.StartsWith(TEXT("instance:"), ESearchCase::IgnoreCase))
 		{

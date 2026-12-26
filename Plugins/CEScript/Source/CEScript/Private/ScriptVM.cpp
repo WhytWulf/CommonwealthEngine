@@ -1345,3 +1345,11 @@ FScriptValue* FScriptVM::StructMember(const FScriptValue& Struct, FName Member)
 	return Index && Struct.Struct->Members.IsValidIndex(*Index) ? &Struct.Struct->Members[*Index] : nullptr;
 }
 }
+
+bool CEScript::FScriptVM::IsRegisteredForRemote(const TSharedPtr<FScriptInstance>& Listener, const TSharedPtr<FScriptGameObject>& Source, FName Event) const
+{
+	return RemoteEvents.ContainsByPredicate([&](const FRegistration& R)
+	{
+		return R.Listener.Pin() == Listener && R.Source.Pin() == Source && R.Event == Event;
+	});
+}

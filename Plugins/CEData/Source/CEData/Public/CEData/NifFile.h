@@ -288,6 +288,17 @@ struct CEDATA_API FNifNode
 	 * and what's below it, hangs from ("Pelvis"); empty if none.
 	 */
 	FString AttachTo;
+	/** Its extra data of plain values (NiBoolean/Integer/Float/String/Integers/Floats/StringsExtraData, BSXFlags): Kind
+	 *  'b', 'i', 'f', 's' for one value, 'I', 'F', 'S' for lists; the values in Ints, Floats or Strings. */
+	struct FExtraData
+	{
+		FString Name;
+		TCHAR Kind = 0;
+		TArray<int32> Ints;
+		TArray<float> Floats;
+		TArray<FString> Strings;
+	};
+	TArray<FExtraData> ExtraData;
 };
 
 /** A skinned vertex's bones (indices into FNifShape::Bones) and weights, summing to 1 (unused slots weigh 0). */

@@ -220,6 +220,7 @@ static TAutoConsoleVariable<bool> CVarLogKeys(TEXT("ce.Input.LogKeys"), false, T
 
 void UCEScriptSubsystem::OnPlayerKey(int32 ScanCode, bool bDown)
 {
+	NotifyPclEvent(EPclEvent::Button, FFormKey(), FFormKey(), FFormKey(), ScanCode, bDown ? 1 : 0);
 	if (CVarLogKeys.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Input: key %d %s%s"), ScanCode, bDown ? TEXT("down") : TEXT("up"), VM ? TEXT("") : TEXT(" (no scripts yet)"));
 	if (!VM || ScanCode <= 0) return;
 	const double Now = FPlatformTime::Seconds();

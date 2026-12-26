@@ -1133,6 +1133,7 @@ void UCEScriptSubsystem::NotifyItemMoved(const FFormKey& Container, const FFormK
 {
 	using SV = CEScript::FScriptValue;
 	if (!State || Container.IsNull() || Count <= 0) return;
+	NotifyPclEvent(EPclEvent::ContainerChange, bRemoved ? Container : Other, bRemoved ? Other : Container, Item, Count);
 	// A modded item (a legendary) taken from someone keeps its mods with whoever has it now.
 	if (bRemoved && !Other.IsNull())
 	{
@@ -1347,4 +1348,5 @@ void UCEScriptSubsystem::EquipHeldReference(const FFormKey& Holder, const FFormK
 		{ FormValue(Base, TEXT("Form")), Held.IsNull() ? FScriptValue() : FormValue(Held, TEXT("ObjectReference")) });
 	// Garden of Eden's OnEquipUnequip(akSender) to the scripts registered for it (for this actor or anyone).
 	SendGoEEvent(TEXT("EquipUnequip"), TEXT("OnEquipUnequip"), { FormValue(Holder, TEXT("Actor")) }, Holder);
+	NotifyPclEvent(EPclEvent::Equip, Holder, Base, Held, bEquip ? 1 : 0);
 }

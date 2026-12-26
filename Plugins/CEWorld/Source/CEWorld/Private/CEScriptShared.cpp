@@ -699,6 +699,7 @@ void UCEScriptSubsystem::NotifyPower(const FFormKey& Reference, bool bPowered)
 
 void UCEScriptSubsystem::NotifyObjectLoaded(const FFormKey& Reference, bool bLoaded)
 {
+	NotifyPclEvent(EPclEvent::LoadUnload, Reference, FFormKey(), FFormKey(), bLoaded ? 1 : 0);
 	if (!State || !EnsureVM() || (bLoaded && IsDisabled(Reference))) return;
 	SendRefEvent(Reference, bLoaded ? TEXT("OnLoad") : TEXT("OnUnload"));
 }

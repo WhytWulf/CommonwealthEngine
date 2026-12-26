@@ -370,6 +370,7 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 	TArray<FFormKey> References(Data->GetDatabase().GetCellReferences(Cell->GetCell()));
 	References.Append(Cell->GetPersistentReferences());
 	if (State) State->LoadedCells.Add(Cell->GetCell(), References);
+	NotifyPclEvent(EPclEvent::CellAttach, Cell->GetCell(), FFormKey(), FFormKey(), 1);
 	// Garden of Eden: OnCellAttachDetachEvent(cell id, post attach, post detach, pre attach, pre detach).
 	SendGoEEvent(TEXT("CellAttachDetach"), TEXT("OnCellAttachDetachEvent"), { CEScript::FScriptValue::MakeInt(FullFormIdOf(FormValue(Cell->GetCell(), TEXT("Cell")))),
 		CEScript::FScriptValue::MakeBool(true), CEScript::FScriptValue::MakeBool(false), CEScript::FScriptValue::MakeBool(false), CEScript::FScriptValue::MakeBool(false) });
@@ -491,6 +492,7 @@ void UCEScriptSubsystem::MoveTriggerIfAny(const FFormKey& Reference, const FPlac
 void UCEScriptSubsystem::OnCellUnloaded(ACECellActor* Cell)
 {
 	if (State && Cell) State->LoadedCells.Remove(Cell->GetCell());
+	if (Cell) NotifyPclEvent(EPclEvent::CellAttach, Cell->GetCell(), FFormKey(), FFormKey(), 0);
 	if (Cell)
 	{
 		SendGoEEvent(TEXT("CellAttachDetach"), TEXT("OnCellAttachDetachEvent"), { CEScript::FScriptValue::MakeInt(FullFormIdOf(FormValue(Cell->GetCell(), TEXT("Cell")))),
@@ -512,6 +514,7 @@ bool UCEScriptSubsystem::HasScripts(const FFormKey& Reference) const
 
 void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& ActivatedBy)
 {
+	NotifyPclEvent(EPclEvent::Activate, Reference, ActivatedBy);
 	if (!EnsureVM()) return;
 	if (!bGameQuestsStarted) { HeldEvents.Add([this, Reference, ActivatedBy] { OnActivated(Reference, ActivatedBy); }); return; }
 	LastActivatedBy.Add(Reference, { ActivatedBy, Clock });
@@ -545,6 +548,7 @@ void UCEScriptSubsystem::OnActivated(const FFormKey& Reference, const FFormKey& 
 
 void UCEScriptSubsystem::OnOpenChanged(const FFormKey& Reference, bool bOpen)
 {
+	NotifyPclEvent(EPclEvent::OpenClose, Reference, FFormKey(), FFormKey(), bOpen ? 1 : 0);
 	if (Reference.IsNull()) return;
 	PendingOpenEvents.Emplace(Reference, bOpen);
 }
@@ -588,6 +592,7 @@ void UCEScriptSubsystem::OnTerminalItem(const FFormKey& Terminal, int32 ItemId, 
 
 void UCEScriptSubsystem::OnTriggerEnter(const FFormKey& Trigger, const FFormKey& Actor)
 {
+	NotifyPclEvent(EPclEvent::Trigger, Trigger, Actor, FFormKey(), 1);
 	NoteTriggerOccupant(Trigger, Actor, true);
 	if (!EnsureVM() || IsDisabled(Trigger)) return;
 	if (!bGameQuestsStarted) { HeldEvents.Add([this, Trigger, Actor] { OnTriggerEnter(Trigger, Actor); }); return; }
@@ -606,6 +611,7 @@ void UCEScriptSubsystem::OnTriggerEnter(const FFormKey& Trigger, const FFormKey&
 
 void UCEScriptSubsystem::OnTriggerLeave(const FFormKey& Trigger, const FFormKey& Actor)
 {
+	NotifyPclEvent(EPclEvent::Trigger, Trigger, Actor, FFormKey(), 0);
 	NoteTriggerOccupant(Trigger, Actor, false);
 	if (!VM || IsDisabled(Trigger)) return;
 	if (!bGameQuestsStarted) { HeldEvents.Add([this, Trigger, Actor] { OnTriggerLeave(Trigger, Actor); }); return; }
@@ -627,6 +633,7 @@ bool UCEScriptSubsystem::WantsAnimationEvents(const FFormKey& Reference) const
 
 void UCEScriptSubsystem::OnAnimationEvent(const FFormKey& Reference, const FString& Event)
 {
+	NotifyPclEvent(EPclEvent::Animation, Reference, FFormKey(), FFormKey(), 0, 0, Event);
 	if (!VM) return;
 	const FString Lower = Event.ToLower();
 	for (int32 i = AnimationWaits.Num() - 1; i >= 0; --i)
@@ -816,6 +823,7 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 	SendOpenEvents();
 	TickPlayerNatives();
 	TickMoreNatives(DeltaTime);
+	TickPclEvents();
 	TickMagic(DeltaTime);
 	TickLines();
 	TickScenes();
@@ -1167,11 +1175,13 @@ void UCEScriptSubsystem::SendGoEEvent(FName Event, FName Handler, const TArray<C
 
 void UCEScriptSubsystem::NotifyPerkPointsGained(int32 Points)
 {
+	NotifyPclEvent(EPclEvent::PerkPoints, FFormKey(), FFormKey(), FFormKey(), Points);
 	SendGoEEvent(TEXT("PerkPointIncrease"), TEXT("OnPerkPointIncrease"), { CEScript::FScriptValue::MakeInt(Points) });
 }
 
 void UCEScriptSubsystem::NotifyPipboyLight(bool bOn)
 {
+	NotifyPclEvent(EPclEvent::PipBoyLight, FFormKey(), FFormKey(), FFormKey(), bOn ? 1 : 0);
 	SendGoEEvent(TEXT("PipboyLight"), TEXT("OnPipBoyLightChange"), { CEScript::FScriptValue::MakeBool(bOn) });
 }
 
@@ -1193,6 +1203,7 @@ void UCEScriptSubsystem::TickPlayerLocation()
 	LastPlayerLocation = Now;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: OnLocationChange %s -> %s"), *Old.ToString(), *Now.ToString());
 	SendRefEvent(PlayerReference(), TEXT("OnLocationChange"), { FormValue(Old, TEXT("Location")), FormValue(Now, TEXT("Location")) });
+	NotifyPclEvent(EPclEvent::Location, PlayerReference(), Old, Now);
 }
 
 void UCEScriptSubsystem::GetAnimationVariables(const FFormKey& Reference, TArray<TTuple<FName, uint8, float>>& Out) const

@@ -41,6 +41,7 @@ namespace
 TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 {
 	if (!VM || !State) return {};
+	NotifyPclEvent(EPclEvent::PreSave, FFormKey());
 	FScriptSaveWriter W(*VM);
 	FArchive& Ar = W.Ar();
 	uint32 Version = SubsystemVersion;
@@ -184,6 +185,7 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
+	NotifyPclEvent(EPclEvent::PostSave, FFormKey());
 	if (OutSummary)
 	{
 		int32 NumQuests = 0;
@@ -500,6 +502,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	PlayerLoadGameSince = Clock;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: loaded %d script objects, %d stacks, %d quests; game hours %.2f"), R.GetObjects().Num(), VM->NumStacks(),
 		S.Quests ? [&S] { int32 N = 0; S.Quests->ForEachQuest([&N](const FFormKey&) { ++N; }); return N; }() : 0, VM->GetGameHours());
+	NotifyPclEvent(EPclEvent::PostLoad, FFormKey(), FFormKey(), FFormKey(), 1);
 	return true;
 }
 

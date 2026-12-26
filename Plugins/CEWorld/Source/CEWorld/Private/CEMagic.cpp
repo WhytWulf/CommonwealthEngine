@@ -183,6 +183,7 @@ void UCEScriptSubsystem::ChangeEffectValue(const FActiveEffect& E, const FFormKe
 
 void UCEScriptSubsystem::StartEffect(FActiveEffect& E)
 {
+	NotifyPclEvent(EPclEvent::MagicEffect, E.Target, E.Caster, E.Effect);
 	const float Sign = (E.Flags & FMagicEffectInfo::Detrimental) ? -1.f : 1.f;
 	const bool bActor = !IsLiveActor || IsLiveActor(E.Target);
 	using A = FMagicEffectInfo::EArchetype;

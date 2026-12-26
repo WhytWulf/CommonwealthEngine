@@ -86,6 +86,8 @@ namespace
 	FString WrittenPath(const FString& Rel) { return FPaths::Combine(FCEGameData::SavedDir(), TEXT("GameFiles"), TEXT("Data"), Rel); }
 }
 
+FString CEScriptDetail::PclFormTypeName(int32 Type) { return FormTypeNames().IsValidIndex(Type) && Type > 0 ? FormTypeNames()[Type] : FString(); }
+
 void UCEScriptSubsystem::RegisterPclGameNatives()
 {
 	FScriptVM& V = *VM;

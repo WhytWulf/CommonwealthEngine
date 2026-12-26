@@ -138,6 +138,24 @@ struct FCEFaceExpression
 	int32 Revision = 0;
 };
 
+/** Papyrus Common Library events (CEPclEvents.cpp): what the engine tells it, and one field an event is filtered by. */
+enum class EPclEvent : uint8
+{
+	Activate, OpenClose, Death, LifeState, Combat, Hit, Furniture, Equip, ContainerChange, Destruction, LoadUnload, Trigger,
+	CellAttach, CellEnterExit, Location, MagicEffect, Menu, Animation, Button, Crosshair, PerkPoints, PipBoyLight, PreSave,
+	PostSave, PostLoad,
+};
+struct FPclEventField
+{
+	/** 'o' a form (a reference and its base), 'i' a number, 's' a text. */
+	TCHAR Kind = 'o';
+	FFormKey Form, Base;
+	int32 Int = 0;
+	FString Text;
+};
+struct FPclRegistration;
+struct FPclEventTable;
+
 UCLASS()
 class CEWORLD_API UCEScriptSubsystem : public UTickableWorldSubsystem
 {
@@ -1115,6 +1133,10 @@ public:
 	/** Garden of Eden's events: Handler (a global function) on each script registered for Event; Subject: the actor or
 	 *  reference the event is about, for scripts that registered for one only (null: any). */
 	void SendGoEEvent(FName Event, FName Handler, const TArray<CEScript::FScriptValue>& Args, const FFormKey& Subject = FFormKey());
+	/** Papyrus Common Library's System:Events: something happened (the forms, numbers and text each event takes are
+	 *  listed with it in CEPclEvents.cpp). Cheap when no script listens. */
+	void NotifyPclEvent(EPclEvent Event, const FFormKey& A, const FFormKey& B = FFormKey(), const FFormKey& C = FFormKey(), int32 I1 = 0, int32 I2 = 0, const FString& Text = FString());
+	bool HasPclListeners(const TCHAR* Event);
 	/** The player got perk points (levelling, Game.AddPerkPoints): Garden of Eden's OnPerkPointIncrease. */
 	void NotifyPerkPointsGained(int32 Points);
 
@@ -1484,6 +1506,29 @@ private:
 	TMap<FName, TArray<TWeakPtr<CEScript::FScriptInstance>>> GameEventListeners;
 	/** Script objects made without a form (Papyrus Common Library's ScriptObject.Create): kept while the game runs. */
 	TArray<TSharedPtr<CEScript::FScriptGameObject>> FreeScriptObjects;
+	// Papyrus Common Library events (CEPclEvents.cpp).
+	TSharedPtr<FPclEventTable> PclEventTable;
+	TMap<int32, double> PclKeyDownAt;
+	FFormKey PclLastCrosshair, PclLastCell;
+	TSet<FString> PclOpenMenus;
+	FPclEventTable& PclEvents();
+	void SavePclEvents();
+	bool PclEntryMatches(const FString& Entry, const FPclEventField& Field) const;
+	void SendPclEvent(const TCHAR* Event, TConstArrayView<FPclEventField> Fields, TFunctionRef<void(CEScript::FScriptValue& Args)> Fill, int32 Flags = 0);
+	void CallPclReceiver(const FPclRegistration& R, TArray<CEScript::FScriptValue> Args);
+	FPclEventField PclRef(const FFormKey& Reference) const;
+	void PclSetRef(CEScript::FScriptValue& Args, const TCHAR* BaseMember, const TCHAR* RefMember, const FFormKey& Reference, const TCHAR* RefType = TEXT("ObjectReference"));
+	void PclSet(CEScript::FScriptValue& Args, const TCHAR* Member, CEScript::FScriptValue Value);
+	void RegisterPclEventNatives();
+	void RegisterPclNetImmerseNatives();
+	void RegisterPclDataNatives();
+	bool PclReceiverIs(const CEScript::FScriptValue& Receiver, const FPclRegistration& R);
+	bool PclAnyRegistration(TFunctionRef<bool(const FPclRegistration&)> Which, bool bRemove);
+	static FString PclRegistrationScript(const FPclRegistration& R);
+	/** A reference's model as PCL's NetImmerse functions see it (CEPclNetImmerse.cpp), read once per file. */
+	TSharedPtr<const struct FNifMesh> PclModelOf(const FFormKey& Reference);
+	TMap<FString, TSharedPtr<const struct FNifMesh>> PclModels;
+	void TickPclEvents();
 	void SendGameEvent(FName Registration, FName Event, const TArray<CEScript::FScriptValue>& Args);
 	/** RegisterForDistanceLessThanEvent / GreaterThan: one-shot, checked a few times a second. */
 	// One end of a distance watch: a reference, or a reference alias (Papyrus takes either; the alias is looked up at

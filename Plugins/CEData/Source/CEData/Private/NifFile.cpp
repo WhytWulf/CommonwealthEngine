@@ -1516,6 +1516,36 @@ namespace
 			return X;
 		}
 
+		/** A plain-valued extra data block (see FNifNode::FExtraData); false for other blocks. */
+		bool ReadExtraData(int32 Index, FNifNode::FExtraData& OutData) const
+		{
+			if (!Blocks.IsValidIndex(Index)) return false;
+			const FString& Type = Blocks[Index].Type;
+			FNifReader R(Bytes, Blocks[Index].Offset, Blocks[Index].Offset + Blocks[Index].Size);
+			OutData.Name = GetString(R.Get<int32>());
+			auto Count = [&R]() { const uint32 N = R.Get<uint32>(); return R.Ok() && N <= 4096 ? N : 0u; };
+			if (Type == TEXT("NiBooleanExtraData")) { OutData.Kind = 'b'; OutData.Ints.Add(R.Get<uint8>()); }
+			else if (Type == TEXT("NiIntegerExtraData") || Type == TEXT("BSXFlags")) { OutData.Kind = 'i'; OutData.Ints.Add(int32(R.Get<uint32>())); }
+			else if (Type == TEXT("NiFloatExtraData")) { OutData.Kind = 'f'; OutData.Floats.Add(R.Get<float>()); }
+			else if (Type == TEXT("NiStringExtraData")) { OutData.Kind = 's'; OutData.Strings.Add(GetString(R.Get<int32>())); }
+			else if (Type == TEXT("NiIntegersExtraData")) { OutData.Kind = 'I'; for (uint32 i = 0, N = Count(); i < N && R.Ok(); ++i) OutData.Ints.Add(int32(R.Get<uint32>())); }
+			else if (Type == TEXT("NiFloatsExtraData")) { OutData.Kind = 'F'; for (uint32 i = 0, N = Count(); i < N && R.Ok(); ++i) OutData.Floats.Add(R.Get<float>()); }
+			else if (Type == TEXT("NiStringsExtraData"))
+			{
+				OutData.Kind = 'S';
+				for (uint32 i = 0, N = Count(); i < N && R.Ok(); ++i)
+				{
+					const uint32 Length = R.Get<uint32>();
+					if (!R.Ok() || Length > 4096) break;
+					FString Text;
+					for (uint32 c2 = 0; c2 < Length; ++c2) Text.AppendChar(TCHAR(R.Get<uint8>()));
+					OutData.Strings.Add(MoveTemp(Text));
+				}
+			}
+			else return false;
+			return R.Ok();
+		}
+
 		/** An "AttachT" strings extra data's named node ("NamedNode&Pelvis" -> "Pelvis"), else "". */
 		FString ReadAttachT(int32 Index) const
 		{
@@ -1593,10 +1623,13 @@ namespace
 			const FString Name = GetString(R.Get<int32>());
 			const uint32 NumExtra = R.Get<uint32>();
 			FString AttachTo;
+			TArray<FNifNode::FExtraData> Extra;
 			for (uint32 e = 0; e < NumExtra && R.Ok() && e < 256; ++e)
 			{
-				const FString Attach = ReadAttachT(R.Get<int32>());
+				const int32 ExtraIndex = R.Get<int32>();
+				const FString Attach = ReadAttachT(ExtraIndex);
 				if (!Attach.IsEmpty()) AttachTo = Attach;
+				if (FNifNode::FExtraData X; ReadExtraData(ExtraIndex, X)) Extra.Add(MoveTemp(X));
 			}
 			R.Get<int32>(); // controller
 			uint32 Flags = 0;
@@ -1612,6 +1645,7 @@ namespace
 			Added.Local = bRoot ? FNifTransform() : ToTransform(Local);
 			Added.World = ToTransform(World);
 			Added.AttachTo = AttachTo;
+			Added.ExtraData = MoveTemp(Extra);
 			const uint32 NumChildren = R.Get<uint32>();
 			for (uint32 i = 0; i < NumChildren && R.Ok() && i < 100000; ++i)
 			{

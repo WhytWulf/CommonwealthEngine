@@ -23,6 +23,8 @@ namespace CEScriptDetail
 	void ParseModIni(const FString& Text, TMap<FString, FString>& Out);
 	/** Papyrus Common Library: whether the game running is a later one this session (its IsPostGameStart; CEPclNatives.cpp). */
 	bool PclLaterGame();
+	/** The game's form type number's record signature ("WEAP" for 43; CEPclGameNatives.cpp), empty if none. */
+	FString PclFormTypeName(int32 Type);
 }
 
 /**

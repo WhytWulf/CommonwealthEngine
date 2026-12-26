@@ -278,6 +278,8 @@ namespace CEScript
 		 * args...) where Class is a class of the sender's. SendEvent does this too.
 		 */
 		int32 SendRemoteEvent(const TSharedRef<FScriptGameObject>& Object, FName Event, const TArray<FScriptValue>& Args);
+		/** Whether Listener is registered for Source's Event (RegisterForRemoteEvent). */
+		bool IsRegisteredForRemote(const TSharedPtr<FScriptInstance>& Listener, const TSharedPtr<FScriptGameObject>& Source, FName Event) const;
 		void Log(const FString& Message);
 		/** Logs every call whose "Class.Function" contains one of these "+"-separated texts (case-insensitive), with its arguments and, for
 		 *  natives, the result; empty: none. For following a quest's scripts. */

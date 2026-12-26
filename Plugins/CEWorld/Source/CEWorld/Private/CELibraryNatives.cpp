@@ -626,6 +626,9 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 	RegisterPclNatives();
 	RegisterPclValueNatives();
 	RegisterPclGameNatives();
+	RegisterPclEventNatives();
+	RegisterPclNetImmerseNatives();
+	RegisterPclDataNatives();
 	RegisterPowerGridNatives();
 	RegisterScriptRunnerNatives();
 

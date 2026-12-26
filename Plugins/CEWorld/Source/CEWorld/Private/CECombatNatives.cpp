@@ -97,11 +97,14 @@ void UCEScriptSubsystem::SetActorDead(const FFormKey& Reference, bool bDead, con
 	const SV KillerValue = Killer.IsNull() ? SV() : FormValue(Killer, TEXT("Actor"));
 	SendRefEvent(Reference, TEXT("OnDying"), { KillerValue });
 	SendRefEvent(Reference, TEXT("OnDeath"), { KillerValue });
+	NotifyPclEvent(EPclEvent::Death, Reference, Killer);
+	NotifyPclEvent(EPclEvent::LifeState, Reference, FFormKey(), FFormKey(), 0, 2);
 }
 
 void UCEScriptSubsystem::NotifyCombatState(const FFormKey& Reference, const FFormKey& Target, int32 CombatState)
 {
 	if (!EnsureVM()) return;
+	NotifyPclEvent(EPclEvent::Combat, Reference, Target, FFormKey(), CombatState);
 	SendRefEvent(Reference, TEXT("OnCombatStateChanged"), { Target.IsNull() ? SV() : FormValue(Target, TEXT("Actor")), SV::MakeInt(CombatState) });
 	// Garden of Eden's OnCombatStateChanged(source id, target id, state).
 	SendGoEEvent(TEXT("CombatStateChanged"), TEXT("OnCombatStateChanged"), { SV::MakeInt(FullFormIdOf(FormValue(Reference, TEXT("Actor")))),
@@ -111,6 +114,7 @@ void UCEScriptSubsystem::NotifyCombatState(const FFormKey& Reference, const FFor
 void UCEScriptSubsystem::NotifyHit(const FFormKey& Target, const FFormKey& Aggressor, const FFormKey& Weapon)
 {
 	if (!EnsureVM()) return;
+	NotifyPclEvent(EPclEvent::Hit, Target, Aggressor, Weapon);
 	// Garden of Eden's OnHitEvent: ids of aggressor, source, projectile and target, then its hit and attack data (what
 	// isn't known here is 0 / empty, with no hit or attack data flagged).
 	if (const TSet<FName>* GoE = State->GoEEventScripts.Find(TEXT("Hit")); GoE && !GoE->IsEmpty())

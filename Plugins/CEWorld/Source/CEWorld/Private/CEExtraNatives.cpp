@@ -97,6 +97,7 @@ TArray<TPair<FFormKey, int32>> UCEScriptSubsystem::GetDestructionStages() const
 
 void UCEScriptSubsystem::NotifyDestructionStageChanged(const FFormKey& Reference, int32 OldStage, int32 NewStage)
 {
+	NotifyPclEvent(EPclEvent::Destruction, Reference, FFormKey(), FFormKey(), OldStage, NewStage);
 	if (!VM || Reference.IsNull()) return;
 	SendRefEvent(Reference, TEXT("OnDestructionStageChanged"), { SV::MakeInt(OldStage), SV::MakeInt(NewStage) });
 }
@@ -125,6 +126,7 @@ bool UCEScriptSubsystem::IsScriptProtected(const FFormKey& Reference, const FFor
 
 void UCEScriptSubsystem::NotifyEnterBleedout(const FFormKey& Actor)
 {
+	NotifyPclEvent(EPclEvent::LifeState, Actor, FFormKey(), FFormKey(), 0, 8);
 	if (!VM || Actor.IsNull()) return;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s enters bleedout"), *Actor.ToString());
 	SendRefEvent(Actor, TEXT("OnEnterBleedout"));

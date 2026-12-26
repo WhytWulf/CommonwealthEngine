@@ -416,6 +416,7 @@ TArray<TPair<FFormKey, float>> UCEScriptSubsystem::GetEffectShaders(const FFormK
 
 void UCEScriptSubsystem::NotifyFurniture(const FFormKey& Actor, const FFormKey& Furniture, bool bSat)
 {
+	NotifyPclEvent(EPclEvent::Furniture, Actor, Furniture, FFormKey(), bSat ? 1 : 0);
 	if (!VM || Actor.IsNull()) return;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %s %s %s"), *Actor.ToString(), bSat ? TEXT("sits in") : TEXT("gets up from"), *Furniture.ToString());
 	SendRefEvent(Actor, bSat ? FName(TEXT("OnSit")) : FName(TEXT("OnGetUp")), { FormValue(Furniture, TEXT("ObjectReference")) });
@@ -447,6 +448,7 @@ void UCEScriptSubsystem::NotifyFurniture(const FFormKey& Actor, const FFormKey& 
 
 void UCEScriptSubsystem::OnMenuOpenClose(const FString& Menu, bool bOpening)
 {
+	NotifyPclEvent(EPclEvent::Menu, FFormKey(), FFormKey(), FFormKey(), bOpening ? 1 : 0, 0, Menu);
 	if (!VM) return;
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: menu %s %s"), *Menu, bOpening ? TEXT("opens") : TEXT("closes"));
 	if (bOpening) OpenMenus.Add(Menu.ToLower()); else OpenMenus.Remove(Menu.ToLower());
