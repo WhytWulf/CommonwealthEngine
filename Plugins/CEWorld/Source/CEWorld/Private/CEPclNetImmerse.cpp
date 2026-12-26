@@ -27,14 +27,14 @@ namespace
 	using SV = FScriptValue;
 	using EType = FScriptValue::EType;
 
-	TSharedPtr<CEScript::FScriptArray> NewArray(FName Type)
+	TSharedPtr<CEScript::FScriptArray> PclNiArray(FName Type)
 	{
 		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
 		A->ElementType = Type;
 		return A;
 	}
 	/** Kept text of a set extra data value: "<kind>|v1|v2..." (kinds as FNifNode::FExtraData). */
-	FString ExtraKey(const FFormKey& Ref, const FString& Node, const FString& Name)
+	FString PclNiExtraKey(const FFormKey& Ref, const FString& Node, const FString& Name)
 	{
 		return FString::Printf(TEXT("PCL.NiExtra %s|%s|%s"), *Ref.ToString(), *Node.ToLower(), *Name.ToLower());
 	}
@@ -122,7 +122,7 @@ void UCEScriptSubsystem::RegisterPclNetImmerseNatives()
 	};
 
 	V.RegisterNative(Ni, TEXT("ContainsNode"), [this, Str, FindNode](FNativeCall& C) { const TSharedPtr<const FNifMesh> M = PclModelOf(ArgForm(C, 0)); C.Result = SV::MakeBool(M && FindNode(*M, Str(C, 1))); });
-	auto Names = [](const TArray<FString>& In) { TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("String")); for (const FString& S : In) if (A->Items.Num() < 128) A->Items.Add(SV::MakeString(S)); return SV::MakeArray(A); };
+	auto Names = [](const TArray<FString>& In) { TSharedPtr<CEScript::FScriptArray> A = PclNiArray(TEXT("String")); for (const FString& S : In) if (A->Items.Num() < 128) A->Items.Add(SV::MakeString(S)); return SV::MakeArray(A); };
 	auto ChildrenOf = [](const FNifMesh& M, int32 Parent)
 	{
 		TArray<FString> Out;
@@ -193,7 +193,7 @@ void UCEScriptSubsystem::RegisterPclNetImmerseNatives()
 	{
 		const FFormKey Ref = ArgForm(C, 0);
 		const FString Node = Str(C, 1), Name = Str(C, 2);
-		if (const FString* Kept = State ? State->PluginValues.Find(ExtraKey(Ref, Node, Name)) : nullptr)
+		if (const FString* Kept = State ? State->PluginValues.Find(PclNiExtraKey(Ref, Node, Name)) : nullptr)
 		{
 			TArray<FString> Parts;
 			Kept->ParseIntoArray(Parts, TEXT("|"), false);
@@ -223,7 +223,7 @@ void UCEScriptSubsystem::RegisterPclNetImmerseNatives()
 		const FNifNode* N = M ? FindNode(*M, Str(C, 1)) : nullptr;
 		TArray<FString> Out;
 		if (N) for (const FNifNode::FExtraData& E : N->ExtraData) Out.AddUnique(E.Name);
-		const FString Prefix = ExtraKey(Ref, Str(C, 1), FString());
+		const FString Prefix = PclNiExtraKey(Ref, Str(C, 1), FString());
 		if (State) for (const TPair<FString, FString>& P : State->PluginValues) if (P.Key.StartsWith(Prefix)) Out.AddUnique(P.Key.Mid(Prefix.Len()));
 		C.Result = Names(Out);
 	});
@@ -241,7 +241,7 @@ void UCEScriptSubsystem::RegisterPclNetImmerseNatives()
 			if (bList)
 			{
 				const FName Type = Kind == 'I' ? FName(TEXT("Int")) : Kind == 'F' ? FName(TEXT("Float")) : FName(TEXT("String"));
-				TSharedPtr<CEScript::FScriptArray> A = NewArray(Type);
+				TSharedPtr<CEScript::FScriptArray> A = PclNiArray(Type);
 				if (bHas)
 				{
 					if (Kind == 'I') for (int32 V2 : X.Ints) A->Items.Add(SV::MakeInt(V2));
@@ -285,7 +285,7 @@ void UCEScriptSubsystem::RegisterPclNetImmerseNatives()
 			const SV Value = C.Args.IsValidIndex(3) ? C.Args[3] : SV();
 			if (bList) { if (Value.Type == EType::Array && Value.Array) for (const SV& X : Value.Array->Items) Add(X); }
 			else Add(Value);
-			State->PluginValues.Add(ExtraKey(Ref, Node, Name), Text);
+			State->PluginValues.Add(PclNiExtraKey(Ref, Node, Name), Text);
 			C.Result = SV::MakeBool(true);
 		});
 	}

@@ -33,23 +33,23 @@ namespace
 	using SV = FScriptValue;
 	using EType = FScriptValue::EType;
 
-	TSharedPtr<CEScript::FScriptArray> NewArray(FName Type)
+	TSharedPtr<CEScript::FScriptArray> PclGameArray(FName Type)
 	{
 		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
 		A->ElementType = Type;
 		return A;
 	}
-	SV Strings(const TArray<FString>& In)
+	SV PclGameStrings(const TArray<FString>& In)
 	{
-		TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("String"));
+		TSharedPtr<CEScript::FScriptArray> A = PclGameArray(TEXT("String"));
 		for (const FString& S : In) if (A->Items.Num() < 128) A->Items.Add(SV::MakeString(S));
 		return SV::MakeArray(A);
 	}
-	uint32 Sig(const FString& S) { return S.Len() == 4 ? uint32(S[0] & 0xFF) | uint32(S[1] & 0xFF) << 8 | uint32(S[2] & 0xFF) << 16 | uint32(S[3] & 0xFF) << 24 : 0; }
-	FString SigText(uint32 T) { FString S; for (int32 i = 0; i < 4; ++i) S.AppendChar(TCHAR((T >> (8 * i)) & 0xFF)); return S; }
+	uint32 PclGameSig(const FString& S) { return S.Len() == 4 ? uint32(S[0] & 0xFF) | uint32(S[1] & 0xFF) << 8 | uint32(S[2] & 0xFF) << 16 | uint32(S[3] & 0xFF) << 24 : 0; }
+	FString PclGameSigText(uint32 T) { FString S; for (int32 i = 0; i < 4; ++i) S.AppendChar(TCHAR((T >> (8 * i)) & 0xFF)); return S; }
 
 	/** The game's form type numbers (its ENUM_FORM_ID order, as script extenders give them) by record signature. */
-	const TArray<FString>& FormTypeNames()
+	const TArray<FString>& PclFormTypeNames()
 	{
 		static const TArray<FString> Names = {
 			TEXT("NONE"), TEXT("TES4"), TEXT("GRUP"), TEXT("GMST"), TEXT("KYWD"), TEXT("LCRT"), TEXT("AACT"), TEXT("TRNS"), TEXT("CMPO"), TEXT("TXST"),
@@ -70,10 +70,10 @@ namespace
 			TEXT("SCCO"), TEXT("AORU"), TEXT("SCSN"), TEXT("STAG"), TEXT("NOCM"), TEXT("LENS"), TEXT("LSPR"), TEXT("GDRY"), TEXT("OVIS") };
 		return Names;
 	}
-	int32 FormTypeNumber(uint32 Type) { return FormTypeNames().IndexOfByKey(SigText(Type)) == INDEX_NONE ? 0 : FormTypeNames().IndexOfByKey(SigText(Type)); }
+	int32 PclFormTypeNumber(uint32 Type) { return PclFormTypeNames().IndexOfByKey(PclGameSigText(Type)) == INDEX_NONE ? 0 : PclFormTypeNames().IndexOfByKey(PclGameSigText(Type)); }
 
 	/** "Data\Foo\Bar.json" -> "foo/bar.json" (false outside Data or going up). */
-	bool DataRelative(FString Path, FString& Out)
+	bool PclDataRelative(FString Path, FString& Out)
 	{
 		Path.ReplaceInline(TEXT("\\"), TEXT("/"));
 		while (Path.StartsWith(TEXT("./"))) Path.RightChopInline(2);
@@ -83,10 +83,10 @@ namespace
 		return true;
 	}
 	/** Where scripts' writes to Data go. */
-	FString WrittenPath(const FString& Rel) { return FPaths::Combine(FCEGameData::SavedDir(), TEXT("GameFiles"), TEXT("Data"), Rel); }
+	FString PclWrittenPath(const FString& Rel) { return FPaths::Combine(FCEGameData::SavedDir(), TEXT("GameFiles"), TEXT("Data"), Rel); }
 }
 
-FString CEScriptDetail::PclFormTypeName(int32 Type) { return FormTypeNames().IsValidIndex(Type) && Type > 0 ? FormTypeNames()[Type] : FString(); }
+FString CEScriptDetail::PclFormTypeName(int32 Type) { return PclFormTypeNames().IsValidIndex(Type) && Type > 0 ? PclFormTypeNames()[Type] : FString(); }
 
 void UCEScriptSubsystem::RegisterPclGameNatives()
 {
@@ -171,10 +171,10 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 		const TSharedPtr<const FCEGameData> Data = GameData();
 		if (Data && !Id.IsEmpty())
 		{
-			for (const FString& Type : FormTypeNames())
+			for (const FString& Type : PclFormTypeNames())
 			{
 				if (Type == TEXT("NONE") || Type == TEXT("TES4") || Type == TEXT("GRUP") || Type == TEXT("REFR") || Type == TEXT("ACHR") || (Type.StartsWith(TEXT("P")) && Type != TEXT("PERK") && Type != TEXT("PROJ") && Type != TEXT("PACK") && Type != TEXT("PKIN"))) continue;
-				if (const FFormKey K = Type == TEXT("CELL") ? Data->GetDatabase().FindCellByEditorId(Id) : Type == TEXT("WRLD") ? Data->GetDatabase().FindWorldByEditorId(Id) : Data->GetDatabase().FindByEditorId(Sig(Type), Id); !K.IsNull())
+				if (const FFormKey K = Type == TEXT("CELL") ? Data->GetDatabase().FindCellByEditorId(Id) : Type == TEXT("WRLD") ? Data->GetDatabase().FindWorldByEditorId(Id) : Data->GetDatabase().FindByEditorId(PclGameSig(Type), Id); !K.IsNull())
 				{
 					C.Result = FormValue(K, TEXT("Form"));
 					return;
@@ -183,10 +183,10 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 		}
 		C.Result = SV();
 	});
-	Reg(F, TEXT("GetType"), [this](FNativeCall& C) { C.Result = SV::MakeInt(FormTypeNumber(FormType(ArgForm(C, 0)))); });
-	Reg(F, TEXT("GetTypeString"), [this](FNativeCall& C) { const uint32 T = FormType(ArgForm(C, 0)); C.Result = SV::MakeString(T ? SigText(T) : FString()); });
-	Reg(F, TEXT("GetTypeByTypeString"), [Str](FNativeCall& C) { const int32 i = FormTypeNames().IndexOfByPredicate([&](const FString& N) { return N.Equals(Str(C, 0), ESearchCase::IgnoreCase); }); C.Result = SV::MakeInt(FMath::Max(i, 0)); });
-	Reg(F, TEXT("GetTypeStringByType"), [Int](FNativeCall& C) { const int32 i = Int(C, 0, 0); C.Result = SV::MakeString(FormTypeNames().IsValidIndex(i) && i > 0 ? FormTypeNames()[i] : FString()); });
+	Reg(F, TEXT("GetType"), [this](FNativeCall& C) { C.Result = SV::MakeInt(PclFormTypeNumber(FormType(ArgForm(C, 0)))); });
+	Reg(F, TEXT("GetTypeString"), [this](FNativeCall& C) { const uint32 T = FormType(ArgForm(C, 0)); C.Result = SV::MakeString(T ? PclGameSigText(T) : FString()); });
+	Reg(F, TEXT("GetTypeByTypeString"), [Str](FNativeCall& C) { const int32 i = PclFormTypeNames().IndexOfByPredicate([&](const FString& N) { return N.Equals(Str(C, 0), ESearchCase::IgnoreCase); }); C.Result = SV::MakeInt(FMath::Max(i, 0)); });
+	Reg(F, TEXT("GetTypeStringByType"), [Int](FNativeCall& C) { const int32 i = Int(C, 0, 0); C.Result = SV::MakeString(PclFormTypeNames().IsValidIndex(i) && i > 0 ? PclFormTypeNames()[i] : FString()); });
 	Reg(F, TEXT("GetLocalFormID"), [this](FNativeCall& C)
 	{
 		const FFormKey K = ArgForm(C, 0);
@@ -251,7 +251,7 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 		if (const TSharedPtr<CEScript::FScriptArray> A = ArrayArg(C, i)) for (const SV& X : A->Items) if (const FFormKey K = FormOf(X.Object); !K.IsNull()) Out.Emplace(K, X);
 		return Out;
 	};
-	auto FormsOut = [](const TArray<SV>& Items, FName Type) { TSharedPtr<CEScript::FScriptArray> A = NewArray(Type); A->Items = Items; return SV::MakeArray(A); };
+	auto FormsOut = [](const TArray<SV>& Items, FName Type) { TSharedPtr<CEScript::FScriptArray> A = PclGameArray(Type); A->Items = Items; return SV::MakeArray(A); };
 	Reg(F, TEXT("FindAllByModName"), [ModOf, FormsArg, FormsOut, Str](FNativeCall& C)
 	{
 		TArray<SV> Out;
@@ -261,7 +261,7 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 	Reg(F, TEXT("FindAllByType"), [this, FormsArg, FormsOut, Int](FNativeCall& C)
 	{
 		TArray<SV> Out;
-		for (const TPair<FFormKey, SV>& P : FormsArg(C, 0)) if (FormTypeNumber(FormType(P.Key)) == Int(C, 1, -1)) Out.Add(P.Value);
+		for (const TPair<FFormKey, SV>& P : FormsArg(C, 0)) if (PclFormTypeNumber(FormType(P.Key)) == Int(C, 1, -1)) Out.Add(P.Value);
 		C.Result = FormsOut(Out, TEXT("Form"));
 	});
 	Reg(F, TEXT("FindAllByFlag"), [FlagsOf, FormsArg, FormsOut, Int, Bool](FNativeCall& C)
@@ -274,13 +274,13 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 	// GetAllByType(type number, plugin): its forms (from that plugin, or every one with "").
 	Reg(F, TEXT("GetAllByType"), [this, Int, Str](FNativeCall& C)
 	{
-		TSharedPtr<CEScript::FScriptArray> Out = NewArray(TEXT("Form"));
+		TSharedPtr<CEScript::FScriptArray> Out = PclGameArray(TEXT("Form"));
 		const TSharedPtr<const FCEGameData> Data = GameData();
 		const int32 Type = Int(C, 0, 0);
 		const FString Mod = Str(C, 1);
-		if (Data && FormTypeNames().IsValidIndex(Type) && Type > 2)
+		if (Data && PclFormTypeNames().IsValidIndex(Type) && Type > 2)
 		{
-			for (const FFormKey& K : Data->GetDatabase().GetFormsOfType(Sig(FormTypeNames()[Type])))
+			for (const FFormKey& K : Data->GetDatabase().GetFormsOfType(PclGameSig(PclFormTypeNames()[Type])))
 			{
 				if (!Mod.IsEmpty() && !K.Plugin.ToString().Equals(Mod, ESearchCase::IgnoreCase)) continue;
 				Out->Items.Add(FormValue(K, TEXT("Form")));
@@ -340,7 +340,7 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 	{
 		const FFormKey K = ArgForm(C, 0);
 		if (const SV* E = FormEdits->Find(EditKey(K, TEXT("Properties")))) { C.Result = *E; return; }
-		TSharedPtr<CEScript::FScriptArray> Out = NewArray(TEXT("System:Form#PropertyEntry"));
+		TSharedPtr<CEScript::FScriptArray> Out = PclGameArray(TEXT("System:Form#PropertyEntry"));
 		FRecordData R;
 		if (ReadRecord(K, R))
 		{
@@ -373,7 +373,7 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 	// Included: one entry must hold (none: any); excluded: none may.
 	auto Matches = [this](const FFormKey& Ref, const SV& Entry)
 	{
-		if (Entry.Type == EType::Int) return FormTypeNumber(FormType(ReferenceBase(Ref).IsNull() ? Ref : ReferenceBase(Ref))) == Entry.Int;
+		if (Entry.Type == EType::Int) return PclFormTypeNumber(FormType(ReferenceBase(Ref).IsNull() ? Ref : ReferenceBase(Ref))) == Entry.Int;
 		const FFormKey F = Entry.Type == EType::Object ? FormOf(Entry.Object) : FFormKey();
 		if (F.IsNull()) return false;
 		const FFormKey Base = ReferenceBase(Ref);
@@ -412,7 +412,7 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 		Refs.Add(ActingPlayer());
 		return Refs;
 	};
-	auto RefsOut = [this](const TArray<FFormKey>& Refs) { TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("ObjectReference")); for (const FFormKey& R : Refs) if (A->Items.Num() < 128) A->Items.Add(FormValue(R, TEXT("ObjectReference"))); return SV::MakeArray(A); };
+	auto RefsOut = [this](const TArray<FFormKey>& Refs) { TSharedPtr<CEScript::FScriptArray> A = PclGameArray(TEXT("ObjectReference")); for (const FFormKey& R : Refs) if (A->Items.Num() < 128) A->Items.Add(FormValue(R, TEXT("ObjectReference"))); return SV::MakeArray(A); };
 	// Within Radius of Center (Radius <= 0: anywhere), nearest first, kept when Keep says.
 	auto Search = [this, Loaded](const TSet<FFormKey>& From, const FVector3f* Center, float Radius, TFunctionRef<bool(const FFormKey&)> Keep)
 	{
@@ -488,7 +488,7 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 	});
 	Reg(G, TEXT("GetLoadedCells"), [this](FNativeCall& C)
 	{
-		TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("Cell"));
+		TSharedPtr<CEScript::FScriptArray> A = PclGameArray(TEXT("Cell"));
 		if (State) for (const TPair<FFormKey, TArray<FFormKey>>& Cell : State->LoadedCells) if (A->Items.Num() < 128) A->Items.Add(FormValue(Cell.Key, TEXT("Cell")));
 		C.Result = SV::MakeArray(A);
 	});
@@ -522,7 +522,7 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 	};
 	Reg(G, TEXT("GetLoadedMods"), [this, ModInfo](FNativeCall& C)
 	{
-		TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("System:Game#ModInfo"));
+		TSharedPtr<CEScript::FScriptArray> A = PclGameArray(TEXT("System:Game#ModInfo"));
 		if (const TSharedPtr<const FCEGameData> Data = GameData()) for (int32 i = 0; i < Data->GetLoadOrder().Num(); ++i) A->Items.Add(ModInfo(Data->GetLoadOrder()[i], i));
 		C.Result = SV::MakeArray(A);
 	});
@@ -583,14 +583,14 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 	{
 		TArray<FString> Out;
 		if (const TSharedPtr<const FCEGameData> Data = GameData()) Data->ForEachGameIni([&](const FString& Key, const FString&) { FString S, K; if (Key.Split(TEXT("."), &S, &K)) Out.AddUnique(S); });
-		C.Result = Strings(Out);
+		C.Result = PclGameStrings(Out);
 	});
 	Reg(G, TEXT("GetINIKeys"), [this, Str](FNativeCall& C)
 	{
 		TArray<FString> Out;
 		const FString Prefix = Str(C, 0).ToLower() + TEXT(".");
 		if (const TSharedPtr<const FCEGameData> Data = GameData()) Data->ForEachGameIni([&](const FString& Key, const FString&) { if (Key.StartsWith(Prefix)) Out.Add(Key.RightChop(Prefix.Len())); });
-		C.Result = Strings(Out);
+		C.Result = PclGameStrings(Out);
 	});
 	// Menu and Pip-Boy sounds: the descriptor, at the player (by editor ID for the ByID ones).
 	auto PlayUi = [this](const FFormKey& Sound) { if (PlaySound && !Sound.IsNull()) PlaySound(Sound, ActingPlayer(), nullptr); };
@@ -731,7 +731,7 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 	{
 		const FFormKey K = ArgForm(C, 0);
 		if (const SV* Given = OutfitParts->Find(K)) { C.Result = *Given; return; }
-		TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("Form"));
+		TSharedPtr<CEScript::FScriptArray> A = PclGameArray(TEXT("Form"));
 		FRecordData Rec;
 		if (ReadRecord(K, Rec))
 		{
@@ -746,8 +746,8 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 	auto ReadFileText = [this](const FString& Path, FString& Out)
 	{
 		FString Rel;
-		if (!DataRelative(Path, Rel)) return false;
-		if (FFileHelper::LoadFileToString(Out, *WrittenPath(Rel))) return true;
+		if (!PclDataRelative(Path, Rel)) return false;
+		if (FFileHelper::LoadFileToString(Out, *PclWrittenPath(Rel))) return true;
 		const TSharedPtr<const FCEGameData> Data = GameData();
 		TArray64<uint8> Bytes;
 		FString Error;
@@ -758,16 +758,16 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 	auto WriteFileText = [](const FString& Path, const FString& Text, bool bAppend)
 	{
 		FString Rel;
-		if (!DataRelative(Path, Rel) || Rel.IsEmpty()) return false;
-		const FString Out = WrittenPath(Rel);
+		if (!PclDataRelative(Path, Rel) || Rel.IsEmpty()) return false;
+		const FString Out = PclWrittenPath(Rel);
 		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Out), true);
 		return FFileHelper::SaveStringToFile(Text, *Out, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM, &IFileManager::Get(), bAppend ? FILEWRITE_Append : FILEWRITE_None);
 	};
 	auto DirExists = [this](const FString& Path)
 	{
 		FString Rel;
-		if (!DataRelative(Path, Rel)) return false;
-		if (Rel.IsEmpty() || IFileManager::Get().DirectoryExists(*WrittenPath(Rel))) return true;
+		if (!PclDataRelative(Path, Rel)) return false;
+		if (Rel.IsEmpty() || IFileManager::Get().DirectoryExists(*PclWrittenPath(Rel))) return true;
 		const TSharedPtr<const FCEGameData> Data = GameData();
 		return Data && Data->GetVfs().FindPaths(Rel + TEXT("/"), TEXT("")).Num() > 0;
 	};
@@ -792,33 +792,33 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 	});
 	Reg(File, TEXT("Copy"), [WriteFileText, ReadFileText, Str](FNativeCall& C) { FString T; C.Result = SV::MakeBool(ReadFileText(Str(C, 0), T) && WriteFileText(Str(C, 1), T, false)); });
 	// Only files scripts wrote can be moved or deleted (the load order's stay as they are).
-	auto DeleteWritten = [](const FString& Path) { FString Rel; return DataRelative(Path, Rel) && !Rel.IsEmpty() && IFileManager::Get().Delete(*WrittenPath(Rel), false, false, true); };
+	auto DeleteWritten = [](const FString& Path) { FString Rel; return PclDataRelative(Path, Rel) && !Rel.IsEmpty() && IFileManager::Get().Delete(*PclWrittenPath(Rel), false, false, true); };
 	Reg(File, TEXT("Delete"), [DeleteWritten, Str](FNativeCall& C) { C.Result = SV::MakeBool(DeleteWritten(Str(C, 0))); });
 	Reg(File, TEXT("Move"), [WriteFileText, ReadFileText, DeleteWritten, Str](FNativeCall& C)
 	{
 		FString T, Rel;
-		const bool bOwn = DataRelative(Str(C, 0), Rel) && FPaths::FileExists(WrittenPath(Rel));
+		const bool bOwn = PclDataRelative(Str(C, 0), Rel) && FPaths::FileExists(PclWrittenPath(Rel));
 		C.Result = SV::MakeBool(bOwn && ReadFileText(Str(C, 0), T) && WriteFileText(Str(C, 1), T, false) && DeleteWritten(Str(C, 0)));
 	});
 	const TCHAR* Dir = TEXT("System:IO:Directory");
 	Reg(Dir, TEXT("Exists"), [DirExists, Str](FNativeCall& C) { C.Result = SV::MakeBool(DirExists(Str(C, 0))); });
-	Reg(Dir, TEXT("Create"), [Str](FNativeCall& C) { FString Rel; C.Result = SV::MakeBool(DataRelative(Str(C, 0), Rel) && !Rel.IsEmpty() && IFileManager::Get().MakeDirectory(*WrittenPath(Rel), true)); });
-	Reg(Dir, TEXT("Delete"), [Str](FNativeCall& C) { FString Rel; C.Result = SV::MakeBool(DataRelative(Str(C, 0), Rel) && !Rel.IsEmpty() && IFileManager::Get().DeleteDirectory(*WrittenPath(Rel), false, true)); });
+	Reg(Dir, TEXT("Create"), [Str](FNativeCall& C) { FString Rel; C.Result = SV::MakeBool(PclDataRelative(Str(C, 0), Rel) && !Rel.IsEmpty() && IFileManager::Get().MakeDirectory(*PclWrittenPath(Rel), true)); });
+	Reg(Dir, TEXT("Delete"), [Str](FNativeCall& C) { FString Rel; C.Result = SV::MakeBool(PclDataRelative(Str(C, 0), Rel) && !Rel.IsEmpty() && IFileManager::Get().DeleteDirectory(*PclWrittenPath(Rel), false, true)); });
 	Reg(Dir, TEXT("Move"), [Str](FNativeCall& C)
 	{
 		FString From, To;
-		C.Result = SV::MakeBool(DataRelative(Str(C, 0), From) && DataRelative(Str(C, 1), To) && !From.IsEmpty() && !To.IsEmpty() && IFileManager::Get().Move(*WrittenPath(To), *WrittenPath(From), true, true));
+		C.Result = SV::MakeBool(PclDataRelative(Str(C, 0), From) && PclDataRelative(Str(C, 1), To) && !From.IsEmpty() && !To.IsEmpty() && IFileManager::Get().Move(*PclWrittenPath(To), *PclWrittenPath(From), true, true));
 	});
 	// Copy: every file under the folder (the load order's and scripts' own) into the new one.
 	Reg(Dir, TEXT("Copy"), [this, ReadFileText, WriteFileText, Str](FNativeCall& C)
 	{
 		FString From, To;
 		const TSharedPtr<const FCEGameData> Data = GameData();
-		if (!Data || !DataRelative(Str(C, 0), From) || !DataRelative(Str(C, 1), To) || From.IsEmpty() || To.IsEmpty()) { C.Result = SV::MakeBool(false); return; }
+		if (!Data || !PclDataRelative(Str(C, 0), From) || !PclDataRelative(Str(C, 1), To) || From.IsEmpty() || To.IsEmpty()) { C.Result = SV::MakeBool(false); return; }
 		TSet<FString> Files(Data->GetVfs().FindPaths(From + TEXT("/"), TEXT("")));
 		TArray<FString> Own;
-		IFileManager::Get().FindFilesRecursive(Own, *WrittenPath(From), TEXT("*"), true, false);
-		for (const FString& O : Own) { FString Rel = O.RightChop(WrittenPath(TEXT("")).Len()); Rel.ReplaceInline(TEXT("\\"), TEXT("/")); Files.Add(Rel.ToLower().TrimChar('/')); }
+		IFileManager::Get().FindFilesRecursive(Own, *PclWrittenPath(From), TEXT("*"), true, false);
+		for (const FString& O : Own) { FString Rel = O.RightChop(PclWrittenPath(TEXT("")).Len()); Rel.ReplaceInline(TEXT("\\"), TEXT("/")); Files.Add(Rel.ToLower().TrimChar('/')); }
 		bool bAll = Files.Num() > 0;
 		for (const FString& Rel : Files)
 		{
@@ -834,7 +834,7 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 		FString Text;
 		if (!ReadFileText(Str(C, 0), Text)) { C.Result = SV(); return; }
 		TMap<FString, FString> Ignored;
-		TSharedPtr<CEScript::FScriptArray> Out = NewArray(TEXT("System:IO:INI#Entry"));
+		TSharedPtr<CEScript::FScriptArray> Out = PclGameArray(TEXT("System:IO:INI#Entry"));
 		TArray<FString> Lines;
 		Text.ParseIntoArrayLines(Lines, false);
 		SV Current;
@@ -845,7 +845,7 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 			if (Line.IsEmpty() || Line[0] == ';' || Line[0] == '#') continue;
 			if (Line[0] == '[')
 			{
-				Pairs = NewArray(TEXT("System:Pairs#StringPair"));
+				Pairs = PclGameArray(TEXT("System:Pairs#StringPair"));
 				const FString Name = Line.Mid(1, Line.Find(TEXT("]")) - 1).TrimStartAndEnd();
 				Out->Items.Add(Struct(TEXT("System:IO:INI#Entry"), [&](SV& S) { Set(S, TEXT("Section"), SV::MakeString(Name)); Set(S, TEXT("Pairs"), SV::MakeArray(Pairs)); }));
 				continue;
@@ -1006,7 +1006,7 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 			const TSharedPtr<FJsonValue> V2 = JsonField(Str(C, 0), Str(C, 1));
 			const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
 			if (!V2 || !V2->TryGetArray(Items)) { C.Result = SV(); return; }
-			TSharedPtr<CEScript::FScriptArray> A = NewArray(Type);
+			TSharedPtr<CEScript::FScriptArray> A = PclGameArray(Type);
 			for (const TSharedPtr<FJsonValue>& I : *Items) if (A->Items.Num() < 128) A->Items.Add(bUnsigned && I->Type == EJson::Number ? SV::MakeInt(int32(uint32(I->AsNumber()))) : (*FromJson)(I, Type));
 			C.Result = SV::MakeArray(A);
 		});
@@ -1019,7 +1019,7 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 		const TSharedPtr<FJsonValue> V2 = JsonField(Str(C, 0), Str(C, 1));
 		const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
 		if (!V2 || !V2->TryGetArray(Items)) { C.Result = SV(); return; }
-		TSharedPtr<CEScript::FScriptArray> A = NewArray(FName(*Str(C, 2)));
+		TSharedPtr<CEScript::FScriptArray> A = PclGameArray(FName(*Str(C, 2)));
 		for (const TSharedPtr<FJsonValue>& I : *Items) if (A->Items.Num() < 128) A->Items.Add(StructFromJson(I, Str(C, 2)));
 		C.Result = SV::MakeArray(A);
 	});
@@ -1114,7 +1114,7 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 		if (T == TEXT("o")) return FormValue(CEData::ParseFormKey((*O)->GetStringField(TEXT("v"))), FName(*(*O)->GetStringField(TEXT("c"))));
 		if (T == TEXT("a"))
 		{
-			TSharedPtr<CEScript::FScriptArray> A = NewArray(FName(*(*O)->GetStringField(TEXT("e"))));
+			TSharedPtr<CEScript::FScriptArray> A = PclGameArray(FName(*(*O)->GetStringField(TEXT("e"))));
 			for (const TSharedPtr<FJsonValue>& I : (*O)->GetArrayField(TEXT("v"))) A->Items.Add((*Give)(I));
 			return SV::MakeArray(A);
 		}
@@ -1155,18 +1155,18 @@ void UCEScriptSubsystem::RegisterPclGameNatives()
 	{
 		TArray<FString> Out;
 		if (State) for (const TPair<FString, FString>& P : State->PluginValues) if (P.Key.StartsWith(TEXT("PCL.SaveVar "))) Out.Add(P.Key.RightChop(12));
-		C.Result = Strings(Out);
+		C.Result = PclGameStrings(Out);
 	});
-	Reg(Sv, TEXT("GetKeys"), [LoadNs, Str](FNativeCall& C) { TArray<FString> Out; if (const TSharedPtr<FJsonObject> O = LoadNs(Str(C, 0))) for (const auto& P : O->Values) Out.Add(FString(P.Key)); C.Result = Strings(Out); });
+	Reg(Sv, TEXT("GetKeys"), [LoadNs, Str](FNativeCall& C) { TArray<FString> Out; if (const TSharedPtr<FJsonObject> O = LoadNs(Str(C, 0))) for (const auto& P : O->Values) Out.Add(FString(P.Key)); C.Result = PclGameStrings(Out); });
 	Reg(Sv, TEXT("GetValues"), [LoadNs, Give, Str](FNativeCall& C)
 	{
-		TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("Var"));
+		TSharedPtr<CEScript::FScriptArray> A = PclGameArray(TEXT("Var"));
 		if (const TSharedPtr<FJsonObject> O = LoadNs(Str(C, 0))) for (const auto& P : O->Values) A->Items.Add((*Give)(P.Value));
 		C.Result = SV::MakeArray(A);
 	});
 	Reg(Sv, TEXT("GetPairs"), [LoadNs, Give, Str, Struct, Set](FNativeCall& C)
 	{
-		TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("System:Pairs#Pair"));
+		TSharedPtr<CEScript::FScriptArray> A = PclGameArray(TEXT("System:Pairs#Pair"));
 		if (const TSharedPtr<FJsonObject> O = LoadNs(Str(C, 0)))
 		{
 			for (const auto& P : O->Values) A->Items.Add(Struct(TEXT("System:Pairs#Pair"), [&](SV& S) { Set(S, TEXT("Name"), SV::MakeString(FString(P.Key))); Set(S, TEXT("value"), (*Give)(P.Value)); }));

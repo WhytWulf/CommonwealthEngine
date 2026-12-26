@@ -23,15 +23,15 @@ namespace
 	using EType = FScriptValue::EType;
 	constexpr int32 MaxItems = 128;
 
-	TSharedPtr<CEScript::FScriptArray> NewArray(FName Type)
+	TSharedPtr<CEScript::FScriptArray> PclValueArray(FName Type)
 	{
 		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
 		A->ElementType = Type;
 		return A;
 	}
-	SV Strings(const TArray<FString>& In)
+	SV PclValueStrings(const TArray<FString>& In)
 	{
-		TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("String"));
+		TSharedPtr<CEScript::FScriptArray> A = PclValueArray(TEXT("String"));
 		for (const FString& S : In) if (A->Items.Num() < MaxItems) A->Items.Add(SV::MakeString(S));
 		return SV::MakeArray(A);
 	}
@@ -84,25 +84,25 @@ namespace
 		}
 	}
 	/** Ordering for the range checks: numbers by value, text without case; others don't order (0). */
-	int32 Order(const SV& A, const SV& B)
+	int32 PclOrder(const SV& A, const SV& B)
 	{
 		if (A.Type == EType::String && B.Type == EType::String) return A.String.Compare(B.String, ESearchCase::IgnoreCase);
 		const double L = A.AsFloat(), R = B.AsFloat();
 		return L < R ? -1 : L > R ? 1 : 0;
 	}
-	SV Copy(const SV& V, bool bDeep)
+	SV PclCopyValue(const SV& V, bool bDeep)
 	{
 		if (V.Type == EType::Array && V.Array)
 		{
-			TSharedPtr<CEScript::FScriptArray> A = NewArray(V.Array->ElementType);
-			for (const SV& X : V.Array->Items) A->Items.Add(bDeep ? Copy(X, true) : X);
+			TSharedPtr<CEScript::FScriptArray> A = PclValueArray(V.Array->ElementType);
+			for (const SV& X : V.Array->Items) A->Items.Add(bDeep ? PclCopyValue(X, true) : X);
 			return SV::MakeArray(A);
 		}
 		if (V.Type == EType::Struct && V.Struct)
 		{
 			TSharedPtr<FScriptStruct> St = MakeShared<FScriptStruct>();
 			St->Def = V.Struct->Def;
-			for (const SV& X : V.Struct->Members) St->Members.Add(bDeep ? Copy(X, true) : X);
+			for (const SV& X : V.Struct->Members) St->Members.Add(bDeep ? PclCopyValue(X, true) : X);
 			SV R;
 			R.Type = EType::Struct;
 			R.Struct = St;
@@ -139,7 +139,7 @@ namespace
 	}
 
 	/** Start/count into [Begin, End) over Len items. */
-	void Window(int32 Len, int32 Start, int32 Count, int32& Begin, int32& End)
+	void PclWindow(int32 Len, int32 Start, int32 Count, int32& Begin, int32& End)
 	{
 		Begin = FMath::Clamp(Start, 0, Len);
 		End = Count > 0 ? FMath::Min(Len, Begin + Count) : Len;
@@ -373,7 +373,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 	Reg(S, TEXT("Last"), [Str](FNativeCall& C) { C.Result = SV::MakeString(Str(C, 0).Right(1)); });
 	Reg(S, TEXT("CharAt"), [Str, Int](FNativeCall& C) { const FString T = Str(C, 0); const int32 i = Int(C, 1, 0); C.Result = SV::MakeString(T.IsValidIndex(i) ? T.Mid(i, 1) : FString()); });
 	Reg(S, TEXT("CharCodeAt"), [Str, Int](FNativeCall& C) { const FString T = Str(C, 0); const int32 i = Int(C, 1, 0); C.Result = SV::MakeInt(T.IsValidIndex(i) ? int32(T[i]) : 0); });
-	Reg(S, TEXT("ToCharArray"), [Str](FNativeCall& C) { TArray<FString> Out; for (const TCHAR Ch : Str(C, 0)) Out.Add(FString(1, &Ch)); C.Result = Strings(Out); });
+	Reg(S, TEXT("ToCharArray"), [Str](FNativeCall& C) { TArray<FString> Out; for (const TCHAR Ch : Str(C, 0)) Out.Add(FString(1, &Ch)); C.Result = PclValueStrings(Out); });
 	Reg(S, TEXT("ToUpper"), [Str](FNativeCall& C) { C.Result = SV::MakeString(Str(C, 0).ToUpper()); });
 	Reg(S, TEXT("ToLower"), [Str](FNativeCall& C) { C.Result = SV::MakeString(Str(C, 0).ToLower()); });
 	Reg(S, TEXT("Reverse"), [Str](FNativeCall& C) { C.Result = SV::MakeString(Str(C, 0).Reverse()); });
@@ -398,7 +398,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 			return -1;
 		}
 		int32 B, E;
-		Window(T.Len(), Start, Count, B, E);
+		PclWindow(T.Len(), Start, Count, B, E);
 		const int32 At = T.Find(Sub, ESearchCase::CaseSensitive, ESearchDir::FromStart, B);
 		return At != INDEX_NONE && At + Sub.Len() <= E ? At : -1;
 	};
@@ -420,12 +420,12 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 	{
 		const FString T = Str(C, 0), Sub = Str(C, 1);
 		int32 B, E, N = 0;
-		Window(T.Len(), Int(C, 2, 0), Int(C, 3, 0), B, E);
+		PclWindow(T.Len(), Int(C, 2, 0), Int(C, 3, 0), B, E);
 		if (!Sub.IsEmpty()) for (int32 At = T.Find(Sub, ESearchCase::CaseSensitive, ESearchDir::FromStart, B); At != INDEX_NONE && At + Sub.Len() <= E; At = T.Find(Sub, ESearchCase::CaseSensitive, ESearchDir::FromStart, At + Sub.Len())) ++N;
 		C.Result = SV::MakeInt(N);
 	});
-	Reg(S, TEXT("Substring"), [Str, Int](FNativeCall& C) { const FString T = Str(C, 0); int32 B, E; Window(T.Len(), Int(C, 1, 0), Int(C, 2, 0), B, E); C.Result = SV::MakeString(T.Mid(B, E - B)); });
-	Reg(S, TEXT("Remove"), [Str, Int](FNativeCall& C) { const FString T = Str(C, 0); int32 B, E; Window(T.Len(), Int(C, 1, 0), Int(C, 2, 0), B, E); C.Result = SV::MakeString(T.Left(B) + T.Mid(E)); });
+	Reg(S, TEXT("Substring"), [Str, Int](FNativeCall& C) { const FString T = Str(C, 0); int32 B, E; PclWindow(T.Len(), Int(C, 1, 0), Int(C, 2, 0), B, E); C.Result = SV::MakeString(T.Mid(B, E - B)); });
+	Reg(S, TEXT("Remove"), [Str, Int](FNativeCall& C) { const FString T = Str(C, 0); int32 B, E; PclWindow(T.Len(), Int(C, 1, 0), Int(C, 2, 0), B, E); C.Result = SV::MakeString(T.Left(B) + T.Mid(E)); });
 	Reg(S, TEXT("Insert"), [Str, Int](FNativeCall& C) { const FString T = Str(C, 0); const int32 At = FMath::Clamp(Int(C, 1, 0), 0, T.Len()); C.Result = SV::MakeString(T.Left(At) + Str(C, 2) + T.Mid(At)); });
 	// ReplaceAt(text, index, with): the text from index on overwritten by with.
 	Reg(S, TEXT("ReplaceAt"), [Str, Int](FNativeCall& C)
@@ -618,8 +618,8 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 	Reg(O, TEXT("TypeEquals"), [Arg, TypeEquals](FNativeCall& C) { C.Result = SV::MakeBool(TypeEquals(Arg(C, 0), Arg(C, 1))); });
 	Reg(O, TEXT("Equals"), [Arg](FNativeCall& C) { C.Result = SV::MakeBool(ValueEquals(Arg(C, 0), Arg(C, 1), true)); });
 	Reg(O, TEXT("RefEquals"), [Arg](FNativeCall& C) { C.Result = SV::MakeBool(SameRef(Arg(C, 0), Arg(C, 1))); });
-	Reg(O, TEXT("Copy"), [Arg](FNativeCall& C) { C.Result = Copy(Arg(C, 0), false); });
-	Reg(O, TEXT("DeepCopy"), [Arg](FNativeCall& C) { C.Result = Copy(Arg(C, 0), true); });
+	Reg(O, TEXT("Copy"), [Arg](FNativeCall& C) { C.Result = PclCopyValue(Arg(C, 0), false); });
+	Reg(O, TEXT("DeepCopy"), [Arg](FNativeCall& C) { C.Result = PclCopyValue(Arg(C, 0), true); });
 
 	// ================================================================ Arrays
 	const TCHAR* A = TEXT("System:Array");
@@ -629,7 +629,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 		return [this, Arg, Type](FNativeCall& C)
 		{
 			const SV In = Arg(C, 0);
-			TSharedPtr<CEScript::FScriptArray> Out = NewArray(Type);
+			TSharedPtr<CEScript::FScriptArray> Out = PclValueArray(Type);
 			if (In.Type == EType::Array && In.Array) for (const SV& X : In.Array->Items) Out->Items.Add(Type == TEXT("Var") ? X : VM->ConvertTo(X, Type));
 			C.Result = SV::MakeArray(Out);
 		};
@@ -647,7 +647,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 	auto Like = [ArrayArg](const FNativeCall& C, int32 i)
 	{
 		const TSharedPtr<CEScript::FScriptArray> From = ArrayArg(C, i);
-		TSharedPtr<CEScript::FScriptArray> Out = NewArray(From ? From->ElementType : FName(TEXT("Var")));
+		TSharedPtr<CEScript::FScriptArray> Out = PclValueArray(From ? From->ElementType : FName(TEXT("Var")));
 		if (From) Out->Items = From->Items;
 		return Out;
 	};
@@ -664,7 +664,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 	{
 		TSharedPtr<CEScript::FScriptArray> Out = Like(C, 0);
 		int32 Bg, E;
-		Window(Out->Items.Num(), Int(C, 2, 0), Int(C, 3, 0), Bg, E);
+		PclWindow(Out->Items.Num(), Int(C, 2, 0), Int(C, 3, 0), Bg, E);
 		for (int32 i = Bg; i < E; ++i) Out->Items[i] = VM->ConvertTo(Arg(C, 1), Out->ElementType);
 		C.Result = SV::MakeArray(Out);
 	});
@@ -673,7 +673,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 	{
 		TSharedPtr<CEScript::FScriptArray> Out = Like(C, 0);
 		int32 Bg, E;
-		Window(Out->Items.Num(), Int(C, 1, 0), Int(C, 2, 0), Bg, E);
+		PclWindow(Out->Items.Num(), Int(C, 1, 0), Int(C, 2, 0), Bg, E);
 		if (E > Bg) Out->Items.RemoveAt(Bg, E - Bg);
 		C.Result = SV::MakeArray(Out);
 	});
@@ -681,7 +681,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 	{
 		return [Int, Arg, Type, bValue](FNativeCall& C)
 		{
-			TSharedPtr<CEScript::FScriptArray> Out = NewArray(Type);
+			TSharedPtr<CEScript::FScriptArray> Out = PclValueArray(Type);
 			const SV Value = bValue ? Arg(C, 1) : SV();
 			Out->Items.Init(Type == TEXT("Int") ? SV::MakeInt(Value.AsInt()) : Type == TEXT("Float") ? SV::MakeFloat(Value.AsFloat()) : Type == TEXT("Bool") ? SV::MakeBool(Value.AsBool()) : Type == TEXT("String") ? SV::MakeString(Value.AsString()) : Value, FMath::Clamp(Int(C, 0, 0), 0, MaxItems));
 			C.Result = SV::MakeArray(Out);
@@ -697,7 +697,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 	Reg(A, TEXT("RepeatArray"), [Like, Int](FNativeCall& C)
 	{
 		const TSharedPtr<CEScript::FScriptArray> One = Like(C, 1);
-		TSharedPtr<CEScript::FScriptArray> Out = NewArray(One->ElementType);
+		TSharedPtr<CEScript::FScriptArray> Out = PclValueArray(One->ElementType);
 		for (int32 i = 0; i < Int(C, 0, 0) && !One->Items.IsEmpty() && Out->Items.Num() + One->Items.Num() <= MaxItems; ++i) Out->Items.Append(One->Items);
 		C.Result = SV::MakeArray(Out);
 	});
@@ -720,12 +720,12 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 	Reg(As, TEXT("RefNotEquals"), [Arg, Fail](FNativeCall& C) { if (SameRef(Arg(C, 0), Arg(C, 1))) Fail(C, 2, TEXT("RefNotEquals")); });
 	Reg(As, TEXT("TypeEquals"), [Arg, Fail, TypeEquals](FNativeCall& C) { if (!TypeEquals(Arg(C, 0), Arg(C, 1))) Fail(C, 2, TEXT("TypeEquals")); });
 	Reg(As, TEXT("TypeNotEquals"), [Arg, Fail, TypeEquals](FNativeCall& C) { if (TypeEquals(Arg(C, 0), Arg(C, 1))) Fail(C, 2, TEXT("TypeNotEquals")); });
-	Reg(As, TEXT("IsLessThan"), [Arg, Fail](FNativeCall& C) { if (!(Order(Arg(C, 0), Arg(C, 1)) < 0)) Fail(C, 2, TEXT("IsLessThan")); });
-	Reg(As, TEXT("IsLessThanOrEqual"), [Arg, Fail](FNativeCall& C) { if (!(Order(Arg(C, 0), Arg(C, 1)) <= 0)) Fail(C, 2, TEXT("IsLessThanOrEqual")); });
-	Reg(As, TEXT("IsGreaterThan"), [Arg, Fail](FNativeCall& C) { if (!(Order(Arg(C, 0), Arg(C, 1)) > 0)) Fail(C, 2, TEXT("IsGreaterThan")); });
-	Reg(As, TEXT("IsGreaterThanOrEqual"), [Arg, Fail](FNativeCall& C) { if (!(Order(Arg(C, 0), Arg(C, 1)) >= 0)) Fail(C, 2, TEXT("IsGreaterThanOrEqual")); });
-	Reg(As, TEXT("IsInRange"), [Arg, Fail](FNativeCall& C) { if (Order(Arg(C, 0), Arg(C, 1)) < 0 || Order(Arg(C, 0), Arg(C, 2)) > 0) Fail(C, 3, TEXT("IsInRange")); });
-	Reg(As, TEXT("NotInRange"), [Arg, Fail](FNativeCall& C) { if (Order(Arg(C, 0), Arg(C, 1)) >= 0 && Order(Arg(C, 0), Arg(C, 2)) <= 0) Fail(C, 3, TEXT("NotInRange")); });
+	Reg(As, TEXT("IsLessThan"), [Arg, Fail](FNativeCall& C) { if (!(PclOrder(Arg(C, 0), Arg(C, 1)) < 0)) Fail(C, 2, TEXT("IsLessThan")); });
+	Reg(As, TEXT("IsLessThanOrEqual"), [Arg, Fail](FNativeCall& C) { if (!(PclOrder(Arg(C, 0), Arg(C, 1)) <= 0)) Fail(C, 2, TEXT("IsLessThanOrEqual")); });
+	Reg(As, TEXT("IsGreaterThan"), [Arg, Fail](FNativeCall& C) { if (!(PclOrder(Arg(C, 0), Arg(C, 1)) > 0)) Fail(C, 2, TEXT("IsGreaterThan")); });
+	Reg(As, TEXT("IsGreaterThanOrEqual"), [Arg, Fail](FNativeCall& C) { if (!(PclOrder(Arg(C, 0), Arg(C, 1)) >= 0)) Fail(C, 2, TEXT("IsGreaterThanOrEqual")); });
+	Reg(As, TEXT("IsInRange"), [Arg, Fail](FNativeCall& C) { if (PclOrder(Arg(C, 0), Arg(C, 1)) < 0 || PclOrder(Arg(C, 0), Arg(C, 2)) > 0) Fail(C, 3, TEXT("IsInRange")); });
+	Reg(As, TEXT("NotInRange"), [Arg, Fail](FNativeCall& C) { if (PclOrder(Arg(C, 0), Arg(C, 1)) >= 0 && PclOrder(Arg(C, 0), Arg(C, 2)) <= 0) Fail(C, 3, TEXT("NotInRange")); });
 
 	// ================================================================ Paths (text only; the game folder is the current one)
 	const TCHAR* P = TEXT("System:IO:Path");
@@ -734,8 +734,8 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 	Reg(P, TEXT("ExtensionSeparator"), [](FNativeCall& C) { C.Result = SV::MakeString(TEXT(".")); });
 	Reg(P, TEXT("CurrentDirectory"), [](FNativeCall& C) { C.Result = SV::MakeString(TEXT(".")); });
 	Reg(P, TEXT("ParentDirectory"), [](FNativeCall& C) { C.Result = SV::MakeString(TEXT("..")); });
-	Reg(P, TEXT("GetInvalidPathChars"), [](FNativeCall& C) { C.Result = Strings({ TEXT("\""), TEXT("<"), TEXT(">"), TEXT("|"), TEXT("?"), TEXT("*") }); });
-	Reg(P, TEXT("GetInvalidFileNameChars"), [](FNativeCall& C) { C.Result = Strings({ TEXT("\""), TEXT("<"), TEXT(">"), TEXT("|"), TEXT("?"), TEXT("*"), TEXT(":"), TEXT("\\"), TEXT("/") }); });
+	Reg(P, TEXT("GetInvalidPathChars"), [](FNativeCall& C) { C.Result = PclValueStrings({ TEXT("\""), TEXT("<"), TEXT(">"), TEXT("|"), TEXT("?"), TEXT("*") }); });
+	Reg(P, TEXT("GetInvalidFileNameChars"), [](FNativeCall& C) { C.Result = PclValueStrings({ TEXT("\""), TEXT("<"), TEXT(">"), TEXT("|"), TEXT("?"), TEXT("*"), TEXT(":"), TEXT("\\"), TEXT("/") }); });
 	Reg(P, TEXT("Normalize"), [Str](FNativeCall& C) { C.Result = SV::MakeString(NormalPath(Str(C, 0))); });
 	Reg(P, TEXT("IsInSandbox"), [Str](FNativeCall& C) { C.Result = SV::MakeBool(InSandbox(Str(C, 0))); });
 	Reg(P, TEXT("Join"), [StringsArg](FNativeCall& C)
@@ -749,7 +749,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 		}
 		C.Result = SV::MakeString(Out);
 	});
-	Reg(P, TEXT("Split"), [Str](FNativeCall& C) { C.Result = Strings(PathParts(Str(C, 0))); });
+	Reg(P, TEXT("Split"), [Str](FNativeCall& C) { C.Result = PclValueStrings(PathParts(Str(C, 0))); });
 	Reg(P, TEXT("TrimEndingSeparator"), [Str](FNativeCall& C) { FString T = Str(C, 0); while (T.Len() > 1 && (T.EndsWith(TEXT("\\")) || T.EndsWith(TEXT("/")))) T.LeftChopInline(1); C.Result = SV::MakeString(T); });
 	Reg(P, TEXT("GetFileName"), [Str](FNativeCall& C) { const FString T = Str(C, 0); C.Result = SV::MakeString(T.Mid(FileNameStart(T))); });
 	Reg(P, TEXT("GetFileNameWithoutExtension"), [Str](FNativeCall& C)
@@ -811,7 +811,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 		const FString T = Str(C, 0);
 		TArray<FString> Out;
 		if (PatternValid(Str(C, 1))) for (const FRegexMatchSpan& Sp : FindMatches(T, Str(C, 1), Str(C, 2), MaxItems)) Out.Add(T.Mid(Sp.Begin, Sp.End - Sp.Begin));
-		C.Result = Strings(Out);
+		C.Result = PclValueStrings(Out);
 	});
 	Reg(R, TEXT("Replace"), [Str](FNativeCall& C) { C.Result = SV::MakeString(PatternValid(Str(C, 1)) ? Substitute(Str(C, 0), Str(C, 1), Str(C, 2), Str(C, 3), 1) : Str(C, 0)); });
 	Reg(R, TEXT("ReplaceAll"), [Str](FNativeCall& C) { C.Result = SV::MakeString(PatternValid(Str(C, 1)) ? Substitute(Str(C, 0), Str(C, 1), Str(C, 2), Str(C, 3), 0) : Str(C, 0)); });
@@ -832,7 +832,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 			}
 		}
 		Out.Add(T.Mid(From));
-		C.Result = Strings(Out);
+		C.Result = PclValueStrings(Out);
 	});
 	Reg(R, TEXT("Escape"), [Str](FNativeCall& C)
 	{
@@ -857,7 +857,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 	const TCHAR* St = TEXT("System:Structure");
 	auto Pairs = [this](const SV& Struct)
 	{
-		TSharedPtr<CEScript::FScriptArray> Out = NewArray(TEXT("System:Pairs#Pair"));
+		TSharedPtr<CEScript::FScriptArray> Out = PclValueArray(TEXT("System:Pairs#Pair"));
 		if (Struct.Type == EType::Struct && Struct.Struct && Struct.Struct->Def && Struct.Struct->Def->Pex)
 		{
 			const TArray<FPexVariable>& Members = Struct.Struct->Def->Pex->Members;
@@ -876,7 +876,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 	Reg(St, TEXT("GetInitialVariables"), [this, Str, Pairs](FNativeCall& C) { C.Result = Pairs(VM->NewStruct(FName(*Str(C, 0)))); });
 	Reg(St, TEXT("GetValuesByName"), [ArrayArg, Str](FNativeCall& C)
 	{
-		TSharedPtr<CEScript::FScriptArray> Out = NewArray(TEXT("Var"));
+		TSharedPtr<CEScript::FScriptArray> Out = PclValueArray(TEXT("Var"));
 		const FName Name(*Str(C, 1));
 		if (const TSharedPtr<CEScript::FScriptArray> In = ArrayArg(C, 0)) for (const SV& X : In->Items) { const SV* M = FScriptVM::StructMember(X, Name); Out->Items.Add(M ? *M : SV()); }
 		C.Result = SV::MakeArray(Out);
@@ -899,7 +899,7 @@ void UCEScriptSubsystem::RegisterPclValueNatives()
 			else
 			{
 				int32 Bg, E;
-				Window(N, Int(C, 3, 0), Int(C, 4, 0), Bg, E);
+				PclWindow(N, Int(C, 3, 0), Int(C, 4, 0), Bg, E);
 				for (int32 i = Bg; i < E && Found < 0; ++i) if (Hit(i)) Found = i;
 			}
 			C.Result = SV::MakeInt(Found);

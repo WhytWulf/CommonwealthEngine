@@ -32,6 +32,23 @@ private:
 	TSharedPtr<const TMap<FFormKey, TArray<FEntry>>> Lists;
 };
 
+/** Record fields scripts have set (Garden of Eden's SetExplosionDamage, SetLightRadius...): bytes laid over a field
+ *  of a form's record as it is read, so the engine's own reads see them too. Only fixed-size values (numbers, flags)
+ *  are laid in; a field the record doesn't have stays missing. Set from the game thread, read from any. */
+class CEWORLD_API FCEFieldEdits : public IRecordFilter
+{
+public:
+	/** Lays Bytes at Offset of the form's Field (its first one) from now on. */
+	void Set(const FFormKey& Form, uint32 Field, int32 Offset, TConstArrayView<uint8> Bytes);
+	void Reset();
+	virtual void Apply(const FFormDatabase& Database, FRecordData& Record) const override;
+
+private:
+	struct FEdit { uint32 Field = 0; int32 Offset = 0; TArray<uint8> Bytes; };
+	mutable FCriticalSection Lock;
+	TSharedPtr<const TMap<FFormKey, TArray<FEdit>>> Edits;
+};
+
 /**
  * Everything read from the player's install that the world needs: load
  * order, form database and the mounted data folder (archives + loose files).
@@ -118,6 +135,7 @@ public:
 	static void ParseIni(const FString& Text, TMap<FString, FString>& Out);
 	/** Scripts' leveled list additions (kept by the script subsystem, which sets them here). */
 	FCELeveledInjections& GetLeveledInjections() const { return *LeveledInjections; }
+	FCEFieldEdits& GetFieldEdits() const { return *FieldEdits; }
 	/** The game's own Data folder (under the mods), for files read by path that a mod's version can't stand in for. */
 	const FString& GetGameDataDir() const { return GameDataDir; }
 	/** The idle trees (every IDLE read and ordered), built on first use. */
@@ -196,6 +214,7 @@ private:
 	mutable FCriticalSection IdleTreeLock;
 	mutable TSharedPtr<class FCEIdleTree> IdleTree;
 	TSharedRef<FCELeveledInjections> LeveledInjections = MakeShared<FCELeveledInjections>();
+	TSharedRef<FCEFieldEdits> FieldEdits = MakeShared<FCEFieldEdits>();
 	FLoadOrder LoadOrder;
 	FFormDatabase Database;
 	FDataVfs Vfs;

@@ -441,6 +441,8 @@ TSharedPtr<FCEGameData> FCEGameData::Load(const FSource& Source, FString& OutErr
 	Data->LeveledInjections->MaxEntries = Data->MaxLeveledEntries();
 	if (Data->LeveledInjections->MaxEntries > 255) UE_LOG(LogCEWorld, Log, TEXT("Leveled lists: Mentats' leveled list fix is on, so patching may take lists past 255 entries"));
 	Data->Database.AddRecordFilter(Data->LeveledInjections);
+	// Fields scripts set, over everything.
+	Data->Database.AddRecordFilter(Data->FieldEdits);
 
 	// Everything left out or read in part, so a broken load order explains itself instead of failing.
 	for (const FLoadOrderIssue& Issue : Data->LoadOrder.GetIssues())
@@ -990,4 +992,36 @@ FString FCEGameData::GetDisplayName(const FFormKey& Form) const
 	if (Form.IsNull() || !Database.Read(Form, Record, Error)) return FString();
 	const FString Name = GetText(Record, CEData::MakeTag("FULL"));
 	return Name.IsEmpty() ? Record.GetString(CEData::MakeTag("EDID")) : Name;
+}
+
+void FCEFieldEdits::Set(const FFormKey& Form, uint32 Field, int32 Offset, TConstArrayView<uint8> Bytes)
+{
+	FScopeLock Guard(&Lock);
+	TMap<FFormKey, TArray<FEdit>> Next = Edits ? *Edits : TMap<FFormKey, TArray<FEdit>>();
+	TArray<FEdit>& List = Next.FindOrAdd(Form);
+	List.RemoveAll([&](const FEdit& E) { return E.Field == Field && E.Offset == Offset; });
+	List.Add({ Field, Offset, TArray<uint8>(Bytes.GetData(), Bytes.Num()) });
+	Edits = MakeShared<const TMap<FFormKey, TArray<FEdit>>>(MoveTemp(Next));
+}
+
+void FCEFieldEdits::Reset()
+{
+	FScopeLock Guard(&Lock);
+	Edits.Reset();
+}
+
+void FCEFieldEdits::Apply(const FFormDatabase&, FRecordData& Record) const
+{
+	TSharedPtr<const TMap<FFormKey, TArray<FEdit>>> Now;
+	{
+		FScopeLock Guard(&Lock);
+		Now = Edits;
+	}
+	const TArray<FEdit>* List = Now ? Now->Find(Record.Form) : nullptr;
+	if (!List) return;
+	for (const FEdit& E : *List)
+	{
+		const FRecordData::FField* F = Record.Fields.FindByPredicate([&](const FRecordData::FField& X) { return X.Tag == E.Field; });
+		if (F && E.Offset >= 0 && E.Offset + E.Bytes.Num() <= F->Size) FMemory::Memcpy(Record.Data.GetData() + F->Offset + E.Offset, E.Bytes.GetData(), E.Bytes.Num());
+	}
 }

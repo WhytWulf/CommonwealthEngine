@@ -28,12 +28,12 @@ namespace
 	/** One member read from the record: Sub's bytes at Offset as Kind. Kinds: 'b' u8, 'c' i8, 'h' u16, 'i' u32/i32,
 	 *  'f' float, 'o' form id, 'z' the field's text, 't' the field's (localized) text, 'H' the record header's flags,
 	 *  'B' a bool (u8 not 0), 'x' a bool: bit Offset of the u32 at the start of Sub. */
-	struct FMember { const TCHAR* Name; const char* Sub; int32 Offset; TCHAR Kind; };
-	struct FLayout { const TCHAR* Class; const char* Record; TArray<FMember> Members; };
+	struct FPclMember { const TCHAR* Name; const char* Sub; int32 Offset; TCHAR Kind; };
+	struct FPclLayout { const TCHAR* Class; const char* Record; TArray<FPclMember> Members; };
 
-	const TArray<FLayout>& Layouts()
+	const TArray<FPclLayout>& PclLayouts()
 	{
-		static const TArray<FLayout> L = {
+		static const TArray<FPclLayout> L = {
 			{ TEXT("Activator"), "ACTI", { { TEXT("FormFlags"), "", 0, 'H' }, { TEXT("LoopSound"), "SNAM", 0, 'o' }, { TEXT("ActivateSound"), "VNAM", 0, 'o' }, { TEXT("Water"), "WNAM", 0, 'o' }, { TEXT("Flags"), "FNAM", 0, 'h' } } },
 			{ TEXT("AimModel"), "AMDL", {
 				{ TEXT("ConeMinAngle"), "DNAM", 0, 'f' }, { TEXT("ConeMaxAngle"), "DNAM", 4, 'f' }, { TEXT("ConeIncreasePerShot"), "DNAM", 8, 'f' }, { TEXT("ConeDecreasePerSec"), "DNAM", 12, 'f' },
@@ -89,13 +89,13 @@ namespace
 		};
 		return L;
 	}
-	const FLayout* LayoutOf(const FString& Class)
+	const FPclLayout* PclLayoutOf(const FString& Class)
 	{
-		return Layouts().FindByPredicate([&](const FLayout& L) { return Class.Equals(L.Class, ESearchCase::IgnoreCase); });
+		return PclLayouts().FindByPredicate([&](const FPclLayout& L) { return Class.Equals(L.Class, ESearchCase::IgnoreCase); });
 	}
-	uint32 Sig(const char* S) { return S && S[0] ? uint32(uint8(S[0])) | uint32(uint8(S[1])) << 8 | uint32(uint8(S[2])) << 16 | uint32(uint8(S[3])) << 24 : 0; }
+	uint32 PclDataSig(const char* S) { return S && S[0] ? uint32(uint8(S[0])) | uint32(uint8(S[1])) << 8 | uint32(uint8(S[2])) << 16 | uint32(uint8(S[3])) << 24 : 0; }
 
-	TSharedPtr<CEScript::FScriptArray> NewArray(FName Type)
+	TSharedPtr<CEScript::FScriptArray> PclDataArray(FName Type)
 	{
 		TSharedPtr<CEScript::FScriptArray> A = MakeShared<CEScript::FScriptArray>();
 		A->ElementType = Type;
@@ -103,21 +103,21 @@ namespace
 	}
 
 	/** A struct's copy (its arrays and structs copied too), so a kept one isn't changed through what a script got. */
-	SV DeepCopy(const SV& V, int32 Depth = 0)
+	SV PclDataCopy(const SV& V, int32 Depth = 0)
 	{
 		if (Depth > 8) return V;
 		if (V.Type == EType::Struct && V.Struct)
 		{
 			SV Out = V;
 			Out.Struct = MakeShared<CEScript::FScriptStruct>(*V.Struct);
-			for (SV& M : Out.Struct->Members) M = DeepCopy(M, Depth + 1);
+			for (SV& M : Out.Struct->Members) M = PclDataCopy(M, Depth + 1);
 			return Out;
 		}
 		if (V.Type == EType::Array && V.Array)
 		{
 			SV Out = V;
 			Out.Array = MakeShared<CEScript::FScriptArray>(*V.Array);
-			for (SV& M : Out.Array->Items) M = DeepCopy(M, Depth + 1);
+			for (SV& M : Out.Array->Items) M = PclDataCopy(M, Depth + 1);
 			return Out;
 		}
 		return V;
@@ -135,7 +135,7 @@ void UCEScriptSubsystem::RegisterPclDataNatives()
 	// The effects list of SPEL / ENCH / ALCH (System:MagicItem#Entry).
 	auto Effects = [this, Set](const FRecordData& R)
 	{
-		TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("System:MagicItem#Entry"));
+		TSharedPtr<CEScript::FScriptArray> A = PclDataArray(TEXT("System:MagicItem#Entry"));
 		FSpellInfo Info;
 		CEData::DecodeSpell(R, Info);
 		for (const FEffectItem& E : Info.Effects)
@@ -150,14 +150,14 @@ void UCEScriptSubsystem::RegisterPclDataNatives()
 		return SV::MakeArray(A);
 	};
 
-	auto Read = [this, Set, Effects](const FLayout& L, const FFormKey& Form, const FRecordData& R)
+	auto Read = [this, Set, Effects](const FPclLayout& L, const FFormKey& Form, const FRecordData& R)
 	{
 		SV S = VM->NewStruct(FName(FString::Printf(TEXT("System:%s#Data"), L.Class)));
 		if (S.IsNone()) return S;
 		const TSharedPtr<const FCEGameData> Data = GameData();
-		for (const FMember& M : L.Members)
+		for (const FPclMember& M : L.Members)
 		{
-			const uint32 Sub = Sig(M.Sub);
+			const uint32 Sub = PclDataSig(M.Sub);
 			switch (M.Kind)
 			{
 			case 'H': Set(S, M.Name, SV::MakeInt(int32(R.Flags))); break;
@@ -190,7 +190,7 @@ void UCEScriptSubsystem::RegisterPclDataNatives()
 		if (Class == TEXT("Container"))
 		{
 			// CNTO (item, count), each followed by its COED (owner, ...) when it has one.
-			TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("System:Container#Entry"));
+			TSharedPtr<CEScript::FScriptArray> A = PclDataArray(TEXT("System:Container#Entry"));
 			for (const FRecordData::FField& F : R.Fields)
 			{
 				const uint8* B = R.Data.GetData() + F.Offset;
@@ -216,7 +216,7 @@ void UCEScriptSubsystem::RegisterPclDataNatives()
 		}
 		if (Class == TEXT("Faction"))
 		{
-			TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("System:Faction#Relation"));
+			TSharedPtr<CEScript::FScriptArray> A = PclDataArray(TEXT("System:Faction#Relation"));
 			for (const FRecordData::FField& F : R.Fields)
 			{
 				if (F.Tag != Tag("XNAM") || F.Size < 12) continue;
@@ -237,7 +237,7 @@ void UCEScriptSubsystem::RegisterPclDataNatives()
 		if (Class == TEXT("FormList"))
 		{
 			// The record's entries, and those scripts added.
-			TSharedPtr<CEScript::FScriptArray> Editor = NewArray(TEXT("Form")), Script = NewArray(TEXT("Form"));
+			TSharedPtr<CEScript::FScriptArray> Editor = PclDataArray(TEXT("Form")), Script = PclDataArray(TEXT("Form"));
 			TSet<FFormKey> Own;
 			for (const FRecordData::FField& F : R.Fields)
 			{
@@ -255,7 +255,7 @@ void UCEScriptSubsystem::RegisterPclDataNatives()
 		if (Class == TEXT("MiscObject"))
 		{
 			// CVPA: (component, count) pairs.
-			TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("System:MiscObject#Entry"));
+			TSharedPtr<CEScript::FScriptArray> A = PclDataArray(TEXT("System:MiscObject#Entry"));
 			for (const FRecordData::FField& F : R.Fields)
 			{
 				if (F.Tag != Tag("CVPA")) continue;
@@ -288,7 +288,7 @@ void UCEScriptSubsystem::RegisterPclDataNatives()
 		}
 		if (Class == TEXT("Message"))
 		{
-			TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("String"));
+			TSharedPtr<CEScript::FScriptArray> A = PclDataArray(TEXT("String"));
 			const TSharedPtr<const FCEGameData> D = GameData();
 			for (int32 i = 0; i < R.Fields.Num(); ++i) if (R.Fields[i].Tag == Tag("ITXT") && D) A->Items.Add(SV::MakeString(D->GetFieldText(R, i)));
 			Set(S, TEXT("Buttons"), SV::MakeArray(A));
@@ -296,58 +296,58 @@ void UCEScriptSubsystem::RegisterPclDataNatives()
 		return S;
 	};
 
-	for (const FLayout& L : Layouts())
+	for (const FPclLayout& L : PclLayouts())
 	{
 		const FString Class = L.Class;
 		const FName Script(*(TEXT("System:") + Class));
 		const TCHAR* ClassName = L.Class;
-		const FLayout* Layout = &L;
+		const FPclLayout* Layout = &L;
 		V.RegisterNative(Script, TEXT("GetData"), [this, Kept, KeyOf, Read, ClassName, Layout](FNativeCall& C)
 		{
 			const FFormKey Form = ArgForm(C, 0);
-			if (const SV* K = Kept->Find(KeyOf(ClassName, Form))) { C.Result = DeepCopy(*K); return; }
+			if (const SV* K = Kept->Find(KeyOf(ClassName, Form))) { C.Result = PclDataCopy(*K); return; }
 			FRecordData R;
-			C.Result = !Form.IsNull() && ReadRecord(Form, R) && R.Type == Sig(Layout->Record) ? Read(*Layout, Form, R) : SV();
+			C.Result = !Form.IsNull() && ReadRecord(Form, R) && R.Type == PclDataSig(Layout->Record) ? Read(*Layout, Form, R) : SV();
 		});
 		V.RegisterNative(Script, TEXT("SetData"), [this, Kept, KeyOf, ClassName](FNativeCall& C)
 		{
 			const FFormKey Form = ArgForm(C, 0);
-			if (!Form.IsNull() && C.Args.IsValidIndex(1) && C.Args[1].Type == EType::Struct) Kept->Add(KeyOf(ClassName, Form), DeepCopy(C.Args[1]));
+			if (!Form.IsNull() && C.Args.IsValidIndex(1) && C.Args[1].Type == EType::Struct) Kept->Add(KeyOf(ClassName, Form), PclDataCopy(C.Args[1]));
 		});
 	}
 	// MiscObject's components (CVPA) come with no layout members of their own.
 	V.RegisterNative(TEXT("System:MiscObject"), TEXT("GetData"), [this, Kept, KeyOf, Read](FNativeCall& C)
 	{
 		const FFormKey Form = ArgForm(C, 0);
-		if (const SV* K = Kept->Find(KeyOf(TEXT("MiscObject"), Form))) { C.Result = DeepCopy(*K); return; }
+		if (const SV* K = Kept->Find(KeyOf(TEXT("MiscObject"), Form))) { C.Result = PclDataCopy(*K); return; }
 		FRecordData R;
-		static const FLayout Misc{ TEXT("MiscObject"), "MISC", {} };
+		static const FPclLayout Misc{ TEXT("MiscObject"), "MISC", {} };
 		C.Result = !Form.IsNull() && ReadRecord(Form, R) && R.Type == Tag("MISC") ? Read(Misc, Form, R) : SV();
 	});
 	V.RegisterNative(TEXT("System:MiscObject"), TEXT("SetData"), [this, Kept, KeyOf](FNativeCall& C)
 	{
 		const FFormKey Form = ArgForm(C, 0);
-		if (!Form.IsNull() && C.Args.IsValidIndex(1) && C.Args[1].Type == EType::Struct) Kept->Add(KeyOf(TEXT("MiscObject"), Form), DeepCopy(C.Args[1]));
+		if (!Form.IsNull() && C.Args.IsValidIndex(1) && C.Args[1].Type == EType::Struct) Kept->Add(KeyOf(TEXT("MiscObject"), Form), PclDataCopy(C.Args[1]));
 	});
 	V.RegisterNative(TEXT("System:FormList"), TEXT("GetData"), [this, Kept, KeyOf, Read](FNativeCall& C)
 	{
 		const FFormKey Form = ArgForm(C, 0);
-		if (const SV* K = Kept->Find(KeyOf(TEXT("FormList"), Form))) { C.Result = DeepCopy(*K); return; }
+		if (const SV* K = Kept->Find(KeyOf(TEXT("FormList"), Form))) { C.Result = PclDataCopy(*K); return; }
 		FRecordData R;
-		static const FLayout List{ TEXT("FormList"), "FLST", {} };
+		static const FPclLayout List{ TEXT("FormList"), "FLST", {} };
 		C.Result = !Form.IsNull() && ReadRecord(Form, R) && R.Type == Tag("FLST") ? Read(List, Form, R) : SV();
 	});
 	V.RegisterNative(TEXT("System:FormList"), TEXT("SetData"), [this, Kept, KeyOf](FNativeCall& C)
 	{
 		const FFormKey Form = ArgForm(C, 0);
-		if (!Form.IsNull() && C.Args.IsValidIndex(1) && C.Args[1].Type == EType::Struct) Kept->Add(KeyOf(TEXT("FormList"), Form), DeepCopy(C.Args[1]));
+		if (!Form.IsNull() && C.Args.IsValidIndex(1) && C.Args[1].Type == EType::Struct) Kept->Add(KeyOf(TEXT("FormList"), Form), PclDataCopy(C.Args[1]));
 	});
 	// An encounter zone's game data: when it was last attached and detached, its reset time and level (the level
 	// it was set to by the player's when first visited; 0 until then).
 	V.RegisterNative(TEXT("System:EncounterZone"), TEXT("GetGameData"), [this, Kept, KeyOf, Set](FNativeCall& C)
 	{
 		const FFormKey Form = ArgForm(C, 0);
-		if (const SV* K = Kept->Find(KeyOf(TEXT("EncounterZoneGame"), Form))) { C.Result = DeepCopy(*K); return; }
+		if (const SV* K = Kept->Find(KeyOf(TEXT("EncounterZoneGame"), Form))) { C.Result = PclDataCopy(*K); return; }
 		SV S = VM->NewStruct(TEXT("System:EncounterZone#GameData"));
 		FRecordData R;
 		if (!Form.IsNull() && ReadRecord(Form, R) && R.Type == Tag("ECZN"))
@@ -363,7 +363,7 @@ void UCEScriptSubsystem::RegisterPclDataNatives()
 	V.RegisterNative(TEXT("System:EncounterZone"), TEXT("SetGameData"), [this, Kept, KeyOf](FNativeCall& C)
 	{
 		const FFormKey Form = ArgForm(C, 0);
-		if (!Form.IsNull() && C.Args.IsValidIndex(1) && C.Args[1].Type == EType::Struct) Kept->Add(KeyOf(TEXT("EncounterZoneGame"), Form), DeepCopy(C.Args[1]));
+		if (!Form.IsNull() && C.Args.IsValidIndex(1) && C.Args[1].Type == EType::Struct) Kept->Add(KeyOf(TEXT("EncounterZoneGame"), Form), PclDataCopy(C.Args[1]));
 	});
 
 	// ================================================================ Perk
@@ -381,12 +381,12 @@ void UCEScriptSubsystem::RegisterPclDataNatives()
 	V.RegisterNative(Perk, TEXT("GetData"), [this, Kept, KeyOf, Set](FNativeCall& C)
 	{
 		const FFormKey Form = ArgForm(C, 0);
-		if (const SV* K = Kept->Find(KeyOf(TEXT("Perk"), Form))) { C.Result = DeepCopy(*K); return; }
+		if (const SV* K = Kept->Find(KeyOf(TEXT("Perk"), Form))) { C.Result = PclDataCopy(*K); return; }
 		FRecordData R;
 		FPerkRecord P;
 		if (Form.IsNull() || !ReadRecord(Form, R) || !CEData::DecodePerk(R, P)) { C.Result = SV(); return; }
 		SV S = VM->NewStruct(TEXT("System:Perk#Data"));
-		TSharedPtr<CEScript::FScriptArray> A = NewArray(TEXT("System:Perk#Entry"));
+		TSharedPtr<CEScript::FScriptArray> A = PclDataArray(TEXT("System:Perk#Entry"));
 		for (const FPerkRecord::FEffect& E : P.Effects)
 		{
 			SV X = VM->NewStruct(TEXT("System:Perk#Entry"));
@@ -408,7 +408,7 @@ void UCEScriptSubsystem::RegisterPclDataNatives()
 	V.RegisterNative(Perk, TEXT("SetData"), [this, Kept, KeyOf](FNativeCall& C)
 	{
 		const FFormKey Form = ArgForm(C, 0);
-		if (!Form.IsNull() && C.Args.IsValidIndex(1) && C.Args[1].Type == EType::Struct) Kept->Add(KeyOf(TEXT("Perk"), Form), DeepCopy(C.Args[1]));
+		if (!Form.IsNull() && C.Args.IsValidIndex(1) && C.Args[1].Type == EType::Struct) Kept->Add(KeyOf(TEXT("Perk"), Form), PclDataCopy(C.Args[1]));
 	});
 	// The entry's type (PRKE: 0 quest stage, 1 ability, 2 entry point) and its entry point's function.
 	V.RegisterNative(Perk, TEXT("GetNthEntryType"), [Entry](FNativeCall& C) { FPerkRecord P; const FPerkRecord::FEffect* E = Entry(C, P); C.Result = SV::MakeInt(E ? E->Type : -1); });
@@ -421,7 +421,7 @@ void UCEScriptSubsystem::RegisterPclDataNatives()
 		const FString W = What;
 		return [this, PerkSet, PerkKey, Entry, Set, W](FNativeCall& C)
 		{
-			if (const SV* K = PerkSet->Find(PerkKey(C, *W))) { C.Result = DeepCopy(*K); return; }
+			if (const SV* K = PerkSet->Find(PerkKey(C, *W))) { C.Result = PclDataCopy(*K); return; }
 			FPerkRecord P;
 			const FPerkRecord::FEffect* E = Entry(C, P);
 			if (!E) { C.Result = W == TEXT("Value") ? SV::MakeFloat(0.f) : W == TEXT("Text") ? SV::MakeString(FString()) : SV(); return; }
@@ -463,7 +463,7 @@ void UCEScriptSubsystem::RegisterPclDataNatives()
 		{
 			FPerkRecord P;
 			if (!Entry(C, P) || !C.Args.IsValidIndex(2)) { C.Result = SV::MakeBool(false); return; }
-			PerkSet->Add(PerkKey(C, *W), DeepCopy(C.Args[2]));
+			PerkSet->Add(PerkKey(C, *W), PclDataCopy(C.Args[2]));
 			C.Result = SV::MakeBool(true);
 		};
 	};

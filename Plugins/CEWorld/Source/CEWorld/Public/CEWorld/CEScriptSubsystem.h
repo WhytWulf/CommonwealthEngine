@@ -1522,6 +1522,14 @@ private:
 	void RegisterPclEventNatives();
 	void RegisterPclNetImmerseNatives();
 	void RegisterPclDataNatives();
+	/** Garden of Eden (CEGoe*.cpp). */
+	void RegisterGoeFieldNatives();
+	void RegisterGoeInventoryNatives();
+	/** A holder's items in the engine's order (GoE's item indexes), and how many of one it has. */
+	TArray<FFormKey> GoeItems(const FFormKey& Holder);
+	int32 GoeItemCount(const FFormKey& Holder, const FFormKey& Item);
+	/** Calls a registered native as a script would (Self the object it's called on). Latent natives don't wait. */
+	CEScript::FScriptValue CallNativeOn(FName Class, FName Function, const CEScript::FScriptValue& Self, TArray<CEScript::FScriptValue> Args);
 	bool PclReceiverIs(const CEScript::FScriptValue& Receiver, const FPclRegistration& R);
 	bool PclAnyRegistration(TFunctionRef<bool(const FPclRegistration&)> Which, bool bRemove);
 	static FString PclRegistrationScript(const FPclRegistration& R);
