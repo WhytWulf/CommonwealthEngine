@@ -1371,6 +1371,8 @@ private:
 	/** Script-extender libraries' functions (CELibraryNatives.cpp): Papyrus Common Library, Garden of Eden, Lighthouse. */
 	void RegisterLibraryNatives();
 	void RegisterPclNatives();
+	void RegisterPclValueNatives();
+	void RegisterPclGameNatives();
 	/** Workshop Framework's power grid DLLs (WSFWIdentifier, PowerGridTools) and F4SE's power grid functions. */
 	void RegisterPowerGridNatives();
 	void RegisterScriptRunnerNatives();

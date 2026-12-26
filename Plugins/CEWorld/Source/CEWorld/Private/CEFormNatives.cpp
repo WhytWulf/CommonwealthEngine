@@ -807,9 +807,9 @@ FString UCEScriptSubsystem::RunConsoleFunction(const FString& Line)
 		else Args.Add(FScriptValue::MakeString(W));
 	}
 	const FString Name = Script + TEXT(".") + Function;
-	VM->Call(On, FName(*Function), MoveTemp(Args), On ? NAME_None : FName(*Script), [Name](const FScriptValue& Result)
+	VM->Call(On, FName(*Function), MoveTemp(Args), On ? NAME_None : FName(*Script), [this, Name](const FScriptValue& Result)
 	{
-		UE_LOG(LogCEWorld, Log, TEXT("cgf %s -> %s"), *Name, *Result.AsString());
+		UE_LOG(LogCEWorld, Log, TEXT("cgf %s -> %s"), *Name, VM ? *VM->Describe(Result) : *Result.AsString());
 	});
 	return FString::Printf(TEXT("Called %s"), *Name);
 }

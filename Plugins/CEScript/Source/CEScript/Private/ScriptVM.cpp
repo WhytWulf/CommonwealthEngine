@@ -225,6 +225,13 @@ namespace CEScript
 		return ByClass && ByClass->Contains(Function);
 	}
 
+	TSharedPtr<FNativeFunction> FScriptVM::FindNative(FName Class, FName Function) const
+	{
+		const TMap<FName, TSharedPtr<FNativeFunction>>* ByClass = Natives.Find(Class);
+		const TSharedPtr<FNativeFunction>* Found = ByClass ? ByClass->Find(Function) : nullptr;
+		return Found ? *Found : nullptr;
+	}
+
 	TArray<FString> FScriptVM::ImplementedNativeNames() const
 	{
 		TArray<FString> Out;

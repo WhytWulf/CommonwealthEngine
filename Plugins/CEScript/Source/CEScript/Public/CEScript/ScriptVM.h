@@ -184,6 +184,8 @@ namespace CEScript
 
 		void RegisterNative(FName Class, FName Function, FNativeFunction Native);
 		bool HasNative(FName Class, FName Function) const;
+		/** A registered native (null if none), for natives that do what another one does. */
+		TSharedPtr<FNativeFunction> FindNative(FName Class, FName Function) const;
 		/** Every registered native as "class.function", lower case, sorted. */
 		TArray<FString> ImplementedNativeNames() const;
 		/** The native functions a class declares (its own, not its parents') that have nothing registered. */

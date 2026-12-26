@@ -108,6 +108,12 @@ public:
 	/** A script's Utility.SetINIFloat/Int/Bool/String: the setting changed for this session (the game writes no file;
 	 *  mods set theirs again as each game loads). Key as GetGameIniFloat's. Game thread only. */
 	void SetGameIni(const FString& Key, const FString& Value) const { GameIniSet.Add(Key, Value); }
+	/** Every game ini setting ("section.key", lower case) with its value, scripts' settings over the files'. */
+	void ForEachGameIni(TFunctionRef<void(const FString& Key, const FString& Value)> Visit) const
+	{
+		for (const TPair<FString, FString>& P : GameIniSet) Visit(P.Key, P.Value);
+		for (const TPair<FString, FString>& P : GameIni) if (!GameIniSet.Contains(P.Key)) Visit(P.Key, P.Value);
+	}
 	/** An ini file's text as "section.key" (lower case) -> value, later keys over earlier ones. */
 	static void ParseIni(const FString& Text, TMap<FString, FString>& Out);
 	/** Scripts' leveled list additions (kept by the script subsystem, which sets them here). */

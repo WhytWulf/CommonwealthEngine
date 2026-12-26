@@ -530,7 +530,8 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 		{
 			for (const SV& P : Pairs->Items)
 			{
-				const SV* Key = FScriptVM::StructMember(P, TEXT("Key"));
+				const SV* Key = FScriptVM::StructMember(P, TEXT("Name")); // System:Pairs#Pair
+				if (!Key) Key = FScriptVM::StructMember(P, TEXT("Key"));
 				const SV* Value = FScriptVM::StructMember(P, TEXT("Value"));
 				if (Key && Value) VM->SetPropertyInitial(Made, FName(*Key->AsString()), *Value);
 			}
@@ -623,6 +624,8 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 		C.Result = SV::MakeBool(bThere);
 	});
 	RegisterPclNatives();
+	RegisterPclValueNatives();
+	RegisterPclGameNatives();
 	RegisterPowerGridNatives();
 	RegisterScriptRunnerNatives();
 

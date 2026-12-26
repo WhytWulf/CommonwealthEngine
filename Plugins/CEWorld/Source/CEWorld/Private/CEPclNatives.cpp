@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Papyrus Common Library (System:*) beyond the basics in CELibraryNatives.cpp, from its published declarations and
-// Nexus description (the DLL is never used): console commands, the process-level actor list, the crosshair, read-only
-// files and ini files under the game folder, MemVar (values kept for the session), and its two runners:
+// Nexus description (the DLL is never used): console commands, the process-level actor list, the crosshair, files
+// and ini files under the game folder (writes kept in this setup's Saved folder), MemVar (values kept for the session), and its two runners:
 // - PCL/Functions/**/*.ini: [section] sEventName/sScriptName/sFunctionName -> a global function with no arguments, run on
 //   OnGameStart (the first game this session, new or loaded), OnGameLoad (every save loaded), OnPostGameStart (every
 //   game after the first). Files and sections alphabetical.
@@ -15,7 +15,9 @@
 #include "CEData/DataVfs.h"
 #include "CEData/RenderRecords.h"
 #include "CEScript/ScriptVM.h"
+#include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 
 using namespace CEScript;
 using CEScriptDetail::Tag;
@@ -78,6 +80,10 @@ namespace
 	}
 	/** Whether a game has begun in this session (PCL's OnGameStart runs once). */
 	bool GPclGameBegun = false;
+	/** Whether the game running is a later one this session. */
+	bool GPclLaterGame = false;
+	/** Where scripts' writes to Data go (CEPclGameNatives.cpp writes them). */
+	FString WrittenDataPath(const FString& Rel) { return FPaths::Combine(FCEGameData::SavedDir(), TEXT("GameFiles"), TEXT("Data"), Rel); }
 
 	/** "Data\Config\X.ini" (game-folder relative, how the library takes paths) -> the load order's "config/x.ini". */
 	bool PclDataPath(FString Path, FString& Out)
@@ -141,6 +147,8 @@ namespace
 		return Out;
 	}
 }
+
+bool CEScriptDetail::PclLaterGame() { return GPclLaterGame; }
 
 void UCEScriptSubsystem::RegisterPclNatives()
 {
@@ -225,15 +233,18 @@ void UCEScriptSubsystem::RegisterPclNatives()
 		}
 	});
 
-	// ---------------------------------------------------------------- IO: files under the game folder, read-only
-	// Only Data\... paths exist here (read through the load order); writes answer false, as for a folder it can't write.
+	// ---------------------------------------------------------------- IO: files under the game folder
+	// Only Data\... paths exist here: what scripts wrote (Saved/.../GameFiles/Data), then the load order's files. File's
+	// writes are in CEPclGameNatives.cpp; the game's own folders are never written.
 	auto ReadData = [this](const FString& Path, FString& Out)
 	{
 		FString Rel;
 		const TSharedPtr<const FCEGameData> Data = GameData();
 		TArray64<uint8> Bytes;
 		FString Error;
-		if (!PclDataPath(Path, Rel) || !Data || !Data->GetVfs().ReadFile(Rel, Bytes, Error)) return false;
+		if (!PclDataPath(Path, Rel)) return false;
+		if (FFileHelper::LoadFileToString(Out, *WrittenDataPath(Rel))) return true;
+		if (!Data || !Data->GetVfs().ReadFile(Rel, Bytes, Error)) return false;
 		FFileHelper::BufferToString(Out, Bytes.GetData(), int32(Bytes.Num()));
 		return true;
 	};
@@ -247,14 +258,6 @@ void UCEScriptSubsystem::RegisterPclNatives()
 		T.ParseIntoArrayLines(Lines, false);
 		C.Result = StringArray(Lines);
 	});
-	for (const TCHAR* Write : { TEXT("Create"), TEXT("WriteAllText"), TEXT("WriteAllLines"), TEXT("AppendAllText"), TEXT("AppendAllLines"), TEXT("Copy"), TEXT("Move"), TEXT("Delete") })
-	{
-		V.RegisterNative(File, Write, [Write, Str](FNativeCall& C)
-		{
-			UE_LOG(LogCEWorld, Log, TEXT("PCL File.%s(%s): files under the game folder aren't written"), Write, *Str(C, 0));
-			C.Result = SV::MakeBool(false);
-		});
-	}
 	auto ReadIni = [ReadData](const FString& Path, TArray<FIniSection>& Out) { FString T; if (!ReadData(Path, T)) return false; Out = ParseIni(T); return true; };
 	auto IniValue = [ReadIni, Str](const FNativeCall& C) -> TOptional<FString>
 	{
@@ -310,14 +313,94 @@ void UCEScriptSubsystem::RegisterPclNatives()
 		}
 		C.Result = SV::MakeArray(Out);
 	});
-	for (const TCHAR* Write : { TEXT("SetString"), TEXT("SetInt"), TEXT("SetUInt"), TEXT("SetFloat"), TEXT("SetBool"), TEXT("SetPairs"), TEXT("SetEntries"), TEXT("RemoveKey"), TEXT("RemoveSection") })
+	// Writes: the file as read (scripts' copy or the load order's), changed, kept in scripts' copy (Saved/.../GameFiles).
+	auto ChangeIni = [ReadData, Str](const FNativeCall& C, TFunctionRef<void(TArray<FIniSection>&)> Change)
 	{
-		V.RegisterNative(Ini, Write, [Write, Str](FNativeCall& C)
+		FString Rel, Text;
+		if (!PclDataPath(Str(C, 0), Rel)) return false;
+		TArray<FIniSection> I;
+		if (ReadData(Str(C, 0), Text)) I = ParseIni(Text);
+		Change(I);
+		FString Out;
+		for (const FIniSection& S : I)
 		{
-			UE_LOG(LogCEWorld, Log, TEXT("PCL INI.%s(%s): files under the game folder aren't written"), Write, *Str(C, 0));
-			C.Result = SV::MakeBool(false);
+			Out += FString::Printf(TEXT("[%s]\n"), *S.Name);
+			for (const TPair<FString, FString>& P : S.Pairs) Out += FString::Printf(TEXT("%s=%s\n"), *P.Key, *P.Value);
+			Out += TEXT("\n");
+		}
+		const FString Path = WrittenDataPath(Rel);
+		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
+		return FFileHelper::SaveStringToFile(Out, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	};
+	auto SetIniValue = [](TArray<FIniSection>& I, const FString& Section, const FString& Key, const FString& Value)
+	{
+		FIniSection* S = I.FindByPredicate([&](const FIniSection& X) { return X.Name.Equals(Section, ESearchCase::IgnoreCase); });
+		if (!S) S = &I.Add_GetRef({ Section, {} });
+		TPair<FString, FString>* P = S->Pairs.FindByPredicate([&](const TPair<FString, FString>& E) { return E.Key.Equals(Key, ESearchCase::IgnoreCase); });
+		if (P) P->Value = Value; else S->Pairs.Emplace(Key, Value);
+	};
+	struct FIniWrite { const TCHAR* Name; TCHAR Kind; };
+	for (const FIniWrite W : { FIniWrite{ TEXT("SetString"), 'S' }, FIniWrite{ TEXT("SetInt"), 'I' }, FIniWrite{ TEXT("SetUInt"), 'U' }, FIniWrite{ TEXT("SetFloat"), 'F' }, FIniWrite{ TEXT("SetBool"), 'B' } })
+	{
+		const TCHAR Kind = W.Kind;
+		V.RegisterNative(Ini, W.Name, [ChangeIni, SetIniValue, Str, Kind](FNativeCall& C)
+		{
+			const SV Value = C.Args.IsValidIndex(3) ? C.Args[3] : SV();
+			const FString Text = Kind == 'S' ? Value.AsString() : Kind == 'F' ? FString::SanitizeFloat(Value.AsFloat()) : Kind == 'B' ? FString(Value.AsBool() ? TEXT("1") : TEXT("0"))
+				: Kind == 'U' ? FString::Printf(TEXT("%u"), uint32(Value.AsInt())) : FString::FromInt(Value.AsInt());
+			C.Result = SV::MakeBool(ChangeIni(C, [&](TArray<FIniSection>& I) { SetIniValue(I, Str(C, 1), Str(C, 2), Text); }));
 		});
 	}
+	// SetPairs(path, section, StringPair[]) / SetEntries(path, Entry[]): those values set.
+	V.RegisterNative(Ini, TEXT("SetPairs"), [ChangeIni, SetIniValue, Str](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(ChangeIni(C, [&](TArray<FIniSection>& I)
+		{
+			if (C.Args.IsValidIndex(2) && C.Args[2].Type == EType::Array && C.Args[2].Array)
+			{
+				for (const SV& P : C.Args[2].Array->Items)
+				{
+					const SV* N = FScriptVM::StructMember(P, TEXT("Name"));
+					const SV* Vl = FScriptVM::StructMember(P, TEXT("value"));
+					if (N) SetIniValue(I, Str(C, 1), N->AsString(), Vl ? Vl->AsString() : FString());
+				}
+			}
+		}));
+	});
+	V.RegisterNative(Ini, TEXT("SetEntries"), [ChangeIni, SetIniValue](FNativeCall& C)
+	{
+		C.Result = SV::MakeBool(ChangeIni(C, [&](TArray<FIniSection>& I)
+		{
+			if (!C.Args.IsValidIndex(1) || C.Args[1].Type != EType::Array || !C.Args[1].Array) return;
+			for (const SV& E : C.Args[1].Array->Items)
+			{
+				const SV* Section = FScriptVM::StructMember(E, TEXT("Section"));
+				const SV* Pairs = FScriptVM::StructMember(E, TEXT("Pairs"));
+				if (!Section || !Pairs || Pairs->Type != EType::Array || !Pairs->Array) continue;
+				for (const SV& P : Pairs->Array->Items)
+				{
+					const SV* N = FScriptVM::StructMember(P, TEXT("Name"));
+					const SV* Vl = FScriptVM::StructMember(P, TEXT("value"));
+					if (N) SetIniValue(I, Section->AsString(), N->AsString(), Vl ? Vl->AsString() : FString());
+				}
+			}
+		}));
+	});
+	V.RegisterNative(Ini, TEXT("RemoveKey"), [ChangeIni, Str](FNativeCall& C)
+	{
+		bool bRemoved = false;
+		const bool bWritten = ChangeIni(C, [&](TArray<FIniSection>& I)
+		{
+			for (FIniSection& S : I) if (S.Name.Equals(Str(C, 1), ESearchCase::IgnoreCase)) bRemoved |= S.Pairs.RemoveAll([&](const TPair<FString, FString>& P) { return P.Key.Equals(Str(C, 2), ESearchCase::IgnoreCase); }) > 0;
+		});
+		C.Result = SV::MakeBool(bWritten && bRemoved);
+	});
+	V.RegisterNative(Ini, TEXT("RemoveSection"), [ChangeIni, Str](FNativeCall& C)
+	{
+		bool bRemoved = false;
+		const bool bWritten = ChangeIni(C, [&](TArray<FIniSection>& I) { bRemoved = I.RemoveAll([&](const FIniSection& S) { return S.Name.Equals(Str(C, 1), ESearchCase::IgnoreCase); }) > 0; });
+		C.Result = SV::MakeBool(bWritten && bRemoved);
+	});
 
 	// ---------------------------------------------------------------- MemVar: values by namespace and key for the session
 	auto Keep = [this](const SV& In) { return KeepValue(In, [this](const TSharedPtr<FScriptInstance>& O) { return FormOf(O); }); };
@@ -404,6 +487,7 @@ void UCEScriptSubsystem::RunPclStartup()
 	if (!Data || !Data->HasF4sePlugin(TEXT("PapyrusCommonLibrary.dll"))) return;
 	const bool bFirst = !GPclGameBegun;
 	GPclGameBegun = true;
+	GPclLaterGame = !bFirst;
 	const FDataVfs& Vfs = Data->GetVfs();
 	auto ReadText = [&Vfs](const FString& Path, FString& Out)
 	{

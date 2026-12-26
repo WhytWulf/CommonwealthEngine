@@ -21,6 +21,8 @@ namespace CEScriptDetail
 	constexpr uint32 Tag(const char (&S)[5]) { return uint32(uint8(S[0])) | uint32(uint8(S[1])) << 8 | uint32(uint8(S[2])) << 16 | uint32(uint8(S[3])) << 24; }
 	/** Ini text ([Section] name=value) into "name:section" keys, lower case (CEFormNatives.cpp). */
 	void ParseModIni(const FString& Text, TMap<FString, FString>& Out);
+	/** Papyrus Common Library: whether the game running is a later one this session (its IsPostGameStart; CEPclNatives.cpp). */
+	bool PclLaterGame();
 }
 
 /**
