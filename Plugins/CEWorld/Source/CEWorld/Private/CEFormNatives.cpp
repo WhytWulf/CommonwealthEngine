@@ -474,7 +474,8 @@ void UCEScriptSubsystem::RegisterFormNatives()
 		FRecordData R;
 		const FFormKey Me = FormOf(C.Self);
 		FString Text = ReadRecord(Me, R) ? Data->GetText(R, Tag("DESC")) : FString();
-		if (Text.IsEmpty()) Text = Data->GetDisplayName(Me);
+		// (No text: its title, else none: a box of buttons alone, as Conquest's campsite menu is. Not the editor ID.)
+		if (Text.IsEmpty() && R.Type == Tag("MESG")) Text = Data->GetText(R, Tag("FULL"));
 		// %.0f and friends take the call's numbers, in turn, at their precision; %% is a percent sign.
 		{
 			FString Out;

@@ -294,8 +294,13 @@ private:
 	TMap<FFormKey, TArray<FFormKey>> ComputeListAdditions() const;
 	/** Adds Now's to ListAdditions; whether any were new. */
 	bool MergeListAdditions(const TMap<FFormKey, TArray<FFormKey>>& Now);
-	struct FBench { FFormKey Workbench; FFormKey World; FVector Location; bool bRead = false; CEWorkshop::FWorkshop Workshop; };
+	/** bPortable: a workbench no location lists, which scripts move about (Conquest's campsite workshop): it's where they put it. */
+	struct FBench { FFormKey Workbench; FFormKey World; FVector Location; bool bRead = false; CEWorkshop::FWorkshop Workshop; bool bPortable = false; };
 	TArray<FBench> Benches;
+	/** Portable workbenches found since (each its own allocation: workshops handed out stay where they are). */
+	TArray<TUniquePtr<FBench>> PortableBenches;
+	/** Every bench: those locations list, then the portable ones. */
+	template <typename F> void ForEachBench(F&& Fn) { for (FBench& B : Benches) Fn(B); for (TUniquePtr<FBench>& B : PortableBenches) Fn(*B); }
 	bool bBenchesFound = false;
 	void FindBenches();
 	CEWorkshop::FWorkshop* ReadBench(FBench& Bench);

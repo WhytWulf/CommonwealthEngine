@@ -128,6 +128,12 @@ public:
 
 	/** The reference a trace hit, if it's one of this cell's objects. */
 	FFormKey ReferenceAt(const FHitResult& Hit) const;
+	/**
+	 * A named activator that is only a box (a primitive, no model: Conquest's "Camping Supplies" moved onto the
+	 * player) the aim enters within Limit, or that the viewer stands in (then at Limit: anything else in reach goes
+	 * first). Null if none.
+	 */
+	FFormKey ActivatorBoxAlong(const FVector& Start, const FVector& Direction, double Limit, double* OutDistance = nullptr) const;
 	/** Debug: how a reference is drawn here (its components, shared or not, hidden, colliding). */
 	void DescribeReference(const FFormKey& Reference, TArray<FString>& Lines) const;
 	/**

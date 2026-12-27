@@ -245,6 +245,27 @@ FVector UCEWorkshopSubsystem::ItemPosition(const FCEWorkshopItem& Item)
 CEWorkshop::FWorkshop* UCEWorkshopSubsystem::ReadBench(FBench& Bench)
 {
 	CEWorkshop::FWorkshop* W = ReadBenchOnce(Bench);
+	if (W && Bench.bPortable)
+	{
+		// Where scripts have it now; no build area of its own (the fallback round it).
+		UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+		const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+		FPlacement At;
+		if (Scripts && Data && Scripts->FindReference(Bench.Workbench, At))
+		{
+			W->Location = CEWorld::ToUnrealPosition(At.Position);
+			const FFormKey Cell = Scripts->CurrentCellOf(Bench.Workbench);
+			if (!Cell.IsNull())
+			{
+				W->Cell = Cell;
+				W->World = Data->GetDatabase().GetCellWorld(Cell);
+				W->bInterior = W->World.IsNull();
+			}
+			W->Area.Reset();
+			Bench.Location = W->Location;
+			Bench.World = W->World;
+		}
+	}
 	if (W)
 	{
 		// (The slot the place has now: the host may hold it in another for friends.)
@@ -272,15 +293,16 @@ const CEWorkshop::FWorkshop* UCEWorkshopSubsystem::FindWorkshopAt(const FVector&
 	FindBenches();
 	TSet<FFormKey> LoadedCells;
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) LoadedCells.Add(It->GetCell());
-	for (FBench& Bench : Benches)
+	const CEWorkshop::FWorkshop* Found = nullptr;
+	ForEachBench([&](FBench& Bench)
 	{
-		if (FVector::Dist2D(Bench.Location, Point - CEWorld::AreaOrigin(CEWorld::AreaSlotAt(Point))) > 30000.0) continue;
+		if (Found || FVector::Dist2D(Bench.Location, Point - CEWorld::AreaOrigin(CEWorld::AreaSlotAt(Point))) > 30000.0) return;
 		CEWorkshop::FWorkshop* W = ReadBench(Bench);
 		// Interiors share coordinates: only the one whose cell is loaded.
-		if (!W || (W->bInterior && !LoadedCells.Contains(W->Cell))) continue;
-		if (W->Contains(Point)) return W;
-	}
-	return nullptr;
+		if (!W || (W->bInterior && !LoadedCells.Contains(W->Cell))) return;
+		if (W->Contains(Point)) Found = W;
+	});
+	return Found;
 }
 
 const CEWorkshop::FWorkshop* UCEWorkshopSubsystem::NearestOutdoorWorkshop(const FVector& Point)
@@ -289,15 +311,15 @@ const CEWorkshop::FWorkshop* UCEWorkshopSubsystem::NearestOutdoorWorkshop(const 
 	const FVector Local = Point - CEWorld::AreaOrigin(CEWorld::AreaSlotAt(Point));
 	const CEWorkshop::FWorkshop* Best = nullptr;
 	double BestDistance = 30000.0;
-	for (FBench& Bench : Benches)
+	ForEachBench([&](FBench& Bench)
 	{
 		const double D = FVector::Dist2D(Bench.Location, Local);
-		if (D > BestDistance) continue;
+		if (D > BestDistance) return;
 		const CEWorkshop::FWorkshop* W = ReadBench(Bench);
-		if (!W || W->bInterior) continue;
+		if (!W || W->bInterior) return;
 		Best = W;
 		BestDistance = D;
-	}
+	});
 	return Best;
 }
 
@@ -305,7 +327,28 @@ const CEWorkshop::FWorkshop* UCEWorkshopSubsystem::GetWorkshop(const FFormKey& W
 {
 	FindBenches();
 	for (FBench& Bench : Benches) if (Bench.Workbench == Workbench) return ReadBench(Bench);
-	return nullptr;
+	for (TUniquePtr<FBench>& Bench : PortableBenches) if (Bench->Workbench == Workbench) return ReadBench(*Bench);
+	// One no location lists (a portable one a script opens): a workshop if its base is one.
+	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
+	FRecordData R, BaseRecord;
+	FString Error;
+	FPlacedReference P;
+	if (!Data || !Data->GetDatabase().Read(Workbench, R, Error) || !CEData::DecodeReference(R, P) || !Data->GetDatabase().Read(P.Base, BaseRecord, Error)) return nullptr;
+	const FFormKey WorkshopKeyword = Data->GetDatabase().FindByEditorId(MakeTag("KYWD"), TEXT("WorkshopKeyword"));
+	const TConstArrayView<uint8> K = BaseRecord.Get(MakeTag("KWDA"));
+	bool bWorkshop = false;
+	for (int32 o = 0; o + 4 <= K.Num() && !bWorkshop; o += 4)
+	{
+		uint32 Id;
+		FMemory::Memcpy(&Id, K.GetData() + o, 4);
+		bWorkshop = BaseRecord.ResolveFormId(Id) == WorkshopKeyword;
+	}
+	if (!bWorkshop) return nullptr;
+	FBench& Bench = *PortableBenches.Add_GetRef(MakeUnique<FBench>());
+	Bench.Workbench = Workbench;
+	Bench.bPortable = true;
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %s is a portable workbench"), *Workbench.ToString());
+	return ReadBench(Bench);
 }
 
 const TArray<UCEWorkshopSubsystem::FPart>& UCEWorkshopSubsystem::PartsOf(const FFormKey& Base)

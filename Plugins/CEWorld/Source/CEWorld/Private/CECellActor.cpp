@@ -3313,6 +3313,11 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 			Result.Reference = Near;
 			Result.Description = FString::Printf(TEXT("scripted %s (behind what was hit)"), *Near.ToString());
 		}
+		else if (const FFormKey Box = ActivatorBoxAlong(Start, Direction, Limit); !Box.IsNull())
+		{
+			Result.Reference = Box;
+			Result.Description = FString::Printf(TEXT("activator box %s"), *Box.ToString());
+		}
 		else if (bHit)
 		{
 			UE_LOG(LogCEWorld, Verbose, TEXT("Activate: ray hit %s (%s, reference %s, scripts %d) at %.0f cm; nothing to use"), *GetNameSafe(Hit.GetComponent()),
@@ -3327,6 +3332,38 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 	Result.bNowOpen = Instance.bOpen;
 	Result.Description = FString::Printf(TEXT("%s %s"), Instance.bOpen ? TEXT("opening") : TEXT("closing"), *Instance.Reference.ToString());
 	return Result;
+}
+
+FFormKey ACECellActor::ActivatorBoxAlong(const FVector& Start, const FVector& Direction, double Limit, double* OutDistance) const
+{
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Scripts) return FFormKey();
+	FFormKey Best;
+	double BestDistance = Limit + 1.0;
+	for (const TPair<TObjectKey<UPrimitiveComponent>, FFormKey>& Pair : TriggerReferences)
+	{
+		const UBoxComponent* Box = Cast<UBoxComponent>(Pair.Key.ResolveObjectPtr());
+		if (!Box || Scripts->IsDisabled(Pair.Value)) continue;
+		const FTransform At = Box->GetComponentTransform();
+		const FVector Extent = Box->GetUnscaledBoxExtent();
+		if (FVector::DistSquared(At.GetLocation(), Start) > FMath::Square(Limit + Extent.Size())) continue;
+		// In its own frame: inside it, or where the aim comes into it.
+		const FVector LocalStart = At.InverseTransformPosition(Start);
+		const FVector LocalDirection = At.InverseTransformVectorNoScale(Direction).GetSafeNormal();
+		const FBox Local(-Extent, Extent);
+		double Distance = 0.0;
+		if (Local.IsInside(LocalStart)) Distance = Limit;
+		else if (!RayEntersBox(Local, LocalStart, LocalDirection, Limit, Distance)) continue;
+		if (Distance >= BestDistance) continue;
+		// An activator with a name (the game's own trigger boxes have none: they aren't used, only walked into).
+		FRecordData R;
+		const FFormKey Base = Scripts->ReferenceBase(Pair.Value);
+		if (Base.IsNull() || !Scripts->ReadRecord(Base, R) || R.Type != CEData::MakeTag("ACTI") || R.Get(CEData::MakeTag("FULL")).Num() == 0) continue;
+		Best = Pair.Value;
+		BestDistance = Distance;
+	}
+	if (OutDistance) *OutDistance = BestDistance;
+	return Best;
 }
 
 FFormKey ACECellActor::NearestScriptedActivator(const FVector& Start, const FVector& Direction, double Limit, const UCEScriptSubsystem& Scripts) const

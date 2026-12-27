@@ -448,7 +448,9 @@ void ACEPlayerController::dropitem(const FString& Item, int32 Count)
 
 void ACEPlayerController::lookatref(const FString& Reference, float Up)
 {
-	const FFormKey Key = CEData::ParseFormKey(Reference);
+	// ("last:<base>": the newest reference scripts made of that base.)
+	const UCEScriptSubsystem* Made = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Key = Reference.StartsWith(TEXT("last:")) && Made ? Made->LatestCreatedOf(CEData::ParseFormKey(Reference.RightChop(5))) : CEData::ParseFormKey(Reference);
 	FTransform At;
 	bool bFound = false;
 	for (TActorIterator<ACECellActor> It(GetWorld()); It && !bFound; ++It) bFound = It->FindReference(Key, At);

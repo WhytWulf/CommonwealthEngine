@@ -463,6 +463,28 @@ bool FCEHud::UpdateRollover()
 			if (Name.IsEmpty()) Name = TEXT("Water");
 		}
 	}
+	// A named activator that's only a box, aimed into or stood in (Conquest's Camping Supplies while placing).
+	if ((Name.IsEmpty() || Verb.IsEmpty()) && CardData)
+	{
+		FFormKey Box;
+		double Best = Reach + 1.0;
+		for (TActorIterator<ACECellActor> It(PC->GetWorld()); It; ++It)
+		{
+			double Distance = 0.0;
+			const FFormKey Found = It->ActivatorBoxAlong(Eyes, Look.Vector(), Reach, &Distance);
+			if (!Found.IsNull() && Distance < Best) { Best = Distance; Box = Found; }
+		}
+		const UCEScriptSubsystem* Scripts = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		FRecordData BaseRecord;
+		FString ReadError;
+		if (!Box.IsNull() && Scripts && CardData->GetDatabase().Read(Scripts->ReferenceBase(Box), BaseRecord, ReadError))
+		{
+			Name = CEInterface::WithoutTags(CardData->GetText(BaseRecord, CEData::MakeTag("FULL")).TrimStartAndEnd());
+			const FString Own = CardData->GetText(BaseRecord, CEData::MakeTag("ATTX")).TrimStartAndEnd();
+			Verb = Own.IsEmpty() ? Library->Translate(TEXT("$Activate")) : Own;
+			Looked = Box;
+		}
+	}
 	const bool bShow = !Name.IsEmpty() && !Verb.IsEmpty();
 	// A perk's activate choice there (the host's: perks and their conditions are the scripts'), on R.
 	FString PerkLabel;

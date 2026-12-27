@@ -110,7 +110,7 @@ FFormKey UCEFireSystem::ExplosionNamed(const TCHAR* EditorId) const
 	return Data ? Data->GetDatabase().FindByEditorId(CEData::MakeTag("EXPL"), EditorId) : FFormKey();
 }
 
-bool UCEFireSystem::Explode(const FVector& At, const FFormKey& Explosion, ACECharacter* Instigator, const FFormKey& Weapon)
+bool UCEFireSystem::Explode(const FVector& At, const FFormKey& Explosion, ACECharacter* Instigator, const FFormKey& Weapon, const FFormKey& Near)
 {
 	UWorld* World = GetWorld();
 	if (!World || World->GetNetMode() == NM_Client) return false;
@@ -124,6 +124,18 @@ bool UCEFireSystem::Explode(const FVector& At, const FFormKey& Explosion, ACECha
 	FRecordData PlacedRecord;
 	const bool bHazard = !E.PlacedObject.IsNull() && Data->GetDatabase().Read(E.PlacedObject, PlacedRecord, Error) && CEData::DecodeHazard(PlacedRecord, Hazard);
 	const bool bFire = IsFireExplosion(E, bHazard ? Hazard.EditorId : FString());
+	// An object it leaves that isn't a hazard (an activator whose script does something there), where it went off.
+	if (!E.PlacedObject.IsNull() && !bHazard)
+	{
+		if (UCEScriptSubsystem* Scripts = World->GetSubsystem<UCEScriptSubsystem>())
+		{
+			const FFormKey Space = !Near.IsNull() ? Near : Instigator ? Instigator->GetScriptReference() : Scripts->ActingPlayer();
+			const FFormKey Left = Scripts->PlaceReferenceAt(E.PlacedObject, At, Space);
+			if (CVarFireLog.GetValueOnGameThread()) UE_LOG(LogCEWorld, Log, TEXT("Fire: %s leaves %s (%s)"), *E.EditorId, *Left.ToString(), *E.PlacedObject.ToString());
+		}
+	}
+	// Nothing to see, hear or feel (a marker explosion that only leaves its object): done.
+	if (E.Damage <= 0.f && E.Force <= 0.f && E.Model.IsEmpty() && E.Sound.IsNull() && E.Sound2.IsNull() && E.Light.IsNull() && E.Enchantment.IsNull() && !bHazard && !bFire) return true;
 	const float Inner = FMath::Max(E.InnerRadius, 10.f) * float(CEWorld::UnitsToCm), Outer = FMath::Max(E.OuterRadius, E.InnerRadius + 10.f) * float(CEWorld::UnitsToCm);
 	// Those it reaches (nothing solid in the way): full damage within the inner radius, none past the outer. An NPC's
 	// blast spares its own side (the game's way; not with GLXRM_FriendlyFire.dll, whose point is that it doesn't).

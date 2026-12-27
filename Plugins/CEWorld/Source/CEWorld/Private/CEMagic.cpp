@@ -31,6 +31,23 @@ namespace
 	}
 }
 
+bool UCEScriptSubsystem::FireAimedSpell(const FFormKey& Spell, const FFormKey& Source, const FFormKey& Target, FFormKey& OutHit)
+{
+	if (!FireSpellProjectile || Source.IsNull()) return false;
+	FRecordData R;
+	FSpellInfo Info;
+	if (!ReadRecord(Spell, R) || !CEData::DecodeSpell(R, Info)) return false;
+	for (const FEffectItem& Item : Info.Effects)
+	{
+		FRecordData ER;
+		FMagicEffectInfo Effect;
+		if (!ReadRecord(Item.Effect, ER) || !CEData::DecodeMagicEffect(ER, Effect)) continue;
+		// (Delivery 2: aimed.)
+		if ((Effect.Delivery == 2 || Info.Delivery == 2) && !Effect.Projectile.IsNull()) return FireSpellProjectile(Effect.Projectile, Source, Target, OutHit);
+	}
+	return false;
+}
+
 int32 UCEScriptSubsystem::CastSpell(const FFormKey& Spell, const FFormKey& Caster, const FFormKey& Target, float Scale, bool bForceConstant)
 {
 	if (!EnsureVM() || Spell.IsNull() || Target.IsNull()) return 0;
@@ -552,6 +569,13 @@ void UCEScriptSubsystem::RegisterMagicNatives()
 	V.RegisterNative(Spell, TEXT("Cast"), [this, Self](FNativeCall& C)
 	{
 		const FFormKey Source = ArgForm(C, 0), Target = ArgForm(C, 1);
+		// Aimed at another reference: what the projectile hits gets it (Conquest finds the ground by a beam's explosion).
+		FFormKey Hit;
+		if (!Target.IsNull() && Target != Source && FireAimedSpell(Self(C), Source, Target, Hit))
+		{
+			if (!Hit.IsNull()) CastSpell(Self(C), Source, Hit);
+			return;
+		}
 		CastSpell(Self(C), Source, Target.IsNull() ? Source : Target);
 	});
 	// RemoteCast(akSource, akBlameActor, akTarget = None)

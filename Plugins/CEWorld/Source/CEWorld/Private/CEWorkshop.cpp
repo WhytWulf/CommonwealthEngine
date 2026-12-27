@@ -70,6 +70,7 @@ TSharedRef<CEWorkshop::FCatalog> CEWorkshop::FCatalog::Build(const FCEGameData& 
 	const FFormDatabase& Db = Data.GetDatabase();
 	C->ScrapKeyword = Keyword(Db, TEXT("WorkshopRecipeFilterScrap"));
 	C->InteriorOnlyKeyword = Keyword(Db, TEXT("WorkshopWorkbenchTypeInteriorOnly"));
+	C->SettlementKeyword = Keyword(Db, TEXT("WorkshopWorkbenchTypeSettlement"));
 	FString Error;
 
 	// Components and junk.
@@ -86,11 +87,31 @@ TSharedRef<CEWorkshop::FCatalog> CEWorkshop::FCatalog::Build(const FCEGameData& 
 		if (Parts.Num()) C->ItemComponents.Add(Form, MoveTemp(Parts));
 	}
 
-	// Recipes: workshop ones (a WorkshopWorkbenchType* bench, or none), and scrap recipes.
+	// Workbench types: the keywords workbenches (WorkshopKeyword bases) carry, a mod's own among them.
+	TSet<FFormKey> BenchKeywords;
+	{
+		const FFormKey WorkshopKeyword = Keyword(Db, TEXT("WorkshopKeyword"));
+		for (const uint32 Type : { MakeTag("CONT"), MakeTag("FURN") })
+		for (const FFormKey& Form : Db.GetFormsOfType(Type))
+		{
+			FRecordData R;
+			if (WorkshopKeyword.IsNull() || !Db.Read(Form, R, Error)) continue;
+			const TArray<FFormKey> Keywords = FormIds(R, MakeTag("KWDA"));
+			if (!Keywords.Contains(WorkshopKeyword)) continue;
+			for (const FFormKey& K : Keywords)
+			{
+				// (Not crafting stations' types, WorkbenchCooking...: their recipes aren't built.)
+				FRecordData KR;
+				if (!BenchKeywords.Contains(K) && Db.Read(K, KR, Error) && !KR.GetString(MakeTag("EDID")).StartsWith(TEXT("Workbench"))) BenchKeywords.Add(K);
+			}
+		}
+	}
+	// Recipes: workshop ones (a WorkshopWorkbenchType* bench, one a workbench carries, or none), and scrap recipes.
 	TMap<FFormKey, bool> WorkshopBench;
 	auto IsWorkshopBench = [&](const FFormKey& Bench)
 	{
 		if (Bench.IsNull()) return true;
+		if (BenchKeywords.Contains(Bench)) return true;
 		if (const bool* Known = WorkshopBench.Find(Bench)) return *Known;
 		FRecordData R;
 		const bool bYes = Db.Read(Bench, R, Error) && R.GetString(MakeTag("EDID")).StartsWith(TEXT("WorkshopWorkbenchType"));
@@ -108,6 +129,7 @@ TSharedRef<CEWorkshop::FCatalog> CEWorkshop::FCatalog::Build(const FCEGameData& 
 		Recipe.Workbench = R.GetFormKey(MakeTag("BNAM"));
 		Recipe.Categories = FormIds(R, MakeTag("FNAM"));
 		if (Recipe.Created.IsNull() || !IsWorkshopBench(Recipe.Workbench)) continue;
+		if (!Recipe.Workbench.IsNull() && BenchKeywords.Contains(Recipe.Workbench)) C->WorkbenchTypes.Add(Recipe.Workbench);
 		Recipe.Components = Pairs(R, MakeTag("FVPA"));
 		// In no menu: what putting it back takes, when it's broken (destroyed) in a settlement.
 		if (Recipe.Categories.IsEmpty())
@@ -200,7 +222,12 @@ TSharedRef<CEWorkshop::FCatalog> CEWorkshop::FCatalog::Build(const FCEGameData& 
 	const FFormKey Main = Db.FindByEditorId(MakeTag("FLST"), TEXT("WorkshopMenuMain"));
 	if (!Main.IsNull()) Fill(C->Root, Main, 0);
 	C->Root.Name = TEXT("Workshop");
-	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %d recipes in %d categories, %d scrappable bases, menu of %d"), C->Recipes.Num(), ByCategory.Num(), C->Scrap.Num(), C->Root.Children.Num());
+	TMap<FName, int32> Untyped;
+	for (const FRecipe& R : C->Recipes) if (R.Workbench.IsNull()) ++Untyped.FindOrAdd(R.Recipe.Plugin);
+	FString UntypedList;
+	for (const TPair<FName, int32>& U : Untyped) UntypedList += FString::Printf(TEXT(" %s %d"), *U.Key.ToString(), U.Value);
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %d recipes in %d categories, %d scrappable bases, menu of %d; workbench types %d; recipes with none:%s"), C->Recipes.Num(), ByCategory.Num(),
+		C->Scrap.Num(), C->Root.Children.Num(), C->WorkbenchTypes.Num(), *UntypedList);
 	return C;
 }
 
@@ -221,6 +248,17 @@ TArray<TPair<FFormKey, int32>> CEWorkshop::FCatalog::ScrapYield(const FFormKey& 
 bool CEWorkshop::FCatalog::IsForWorkshop(const FRecipe& Recipe, bool bInterior) const
 {
 	return bInterior || Recipe.Workbench.IsNull() || Recipe.Workbench != InteriorOnlyKeyword;
+}
+
+bool CEWorkshop::FCatalog::IsForWorkshop(const FRecipe& Recipe, const FWorkshop* Workshop) const
+{
+	if (!Workshop) return IsForWorkshop(Recipe, false);
+	const bool bTyped = Workshop->Keywords.ContainsByPredicate([this](const FFormKey& K) { return WorkbenchTypes.Contains(K); });
+	if (!bTyped) return IsForWorkshop(Recipe, Workshop->bInterior);
+	// One naming no type (every vanilla build recipe names one; a few mods' don't): taken as a settlement's, so only
+	// workbenches that build settlement things have it (our reading, not the game's documented rule).
+	if (Recipe.Workbench.IsNull()) return SettlementKeyword.IsNull() || Workshop->Keywords.Contains(SettlementKeyword);
+	return Workshop->Keywords.Contains(Recipe.Workbench) || (Recipe.Workbench == InteriorOnlyKeyword && Workshop->bInterior);
 }
 
 const CEWorkshop::FMenuNode* CEWorkshop::FCatalog::NodeAt(TConstArrayView<int32> Path) const
@@ -310,6 +348,10 @@ bool CEWorkshop::ReadWorkshop(const FCEGameData& Data, const FFormKey& Workbench
 	Out.Cell = Db.GetReferenceCell(Workbench);
 	Out.Location = CEWorld::ToUnrealPosition(Bench.Placement.Position);
 	Out.Name = Data.GetDisplayName(Bench.Base);
+	{
+		FRecordData BaseRecord;
+		if (Db.Read(Bench.Base, BaseRecord, Error)) Out.Keywords = FormIds(BaseRecord, MakeTag("KWDA"));
+	}
 	const FFormKey World = Db.GetCellWorld(Out.Cell);
 	Out.World = World;
 	Out.bInterior = World.IsNull();

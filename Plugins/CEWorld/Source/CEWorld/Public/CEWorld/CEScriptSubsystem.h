@@ -597,6 +597,8 @@ public:
 	 * dispelled. Returns the effects started. Scale multiplies magnitudes.
 	 */
 	int32 CastSpell(const FFormKey& Spell, const FFormKey& Caster, const FFormKey& Target, float Scale = 1.f, bool bConstant = false);
+	/** An aimed spell's projectile fired from Source at Target (FireSpellProjectile); false if it has none. */
+	bool FireAimedSpell(const FFormKey& Spell, const FFormKey& Source, const FFormKey& Target, FFormKey& OutHit);
 	/** Ends a spell's effects on Target (all its effects if Spell is null). */
 	void DispelSpell(const FFormKey& Target, const FFormKey& Spell);
 	/** Ends the hostile or detrimental effects with a duration on Target (abilities stay); returns how many. */
@@ -650,6 +652,19 @@ public:
 	/** A script placed an explosion (PlaceAtMe of an EXPL: a trap going off) at Where (game space), Source the reference
 	 *  it was placed at. The game sets it off. */
 	TFunction<void(const FFormKey& Explosion, const FVector3f& Where, const FFormKey& Source)> PlaceExplosion;
+	/**
+	 * Set by the game module: Spell.Cast of an aimed spell from Source at Target (another reference): its projectile
+	 * flies from Source through Target (its range at most), its explosion going off where it lands. OutHit is the
+	 * character it struck (the spell's effects go to it), null if none. False if it couldn't be fired.
+	 */
+	TFunction<bool(const FFormKey& Projectile, const FFormKey& Source, const FFormKey& Target, FFormKey& OutHit)> FireSpellProjectile;
+	/**
+	 * A new reference of Base at Position (Unreal space; an explosion's placed object), in the area and cell of Near.
+	 * Its scripts start (OnInit). Null if it couldn't be made.
+	 */
+	FFormKey PlaceReferenceAt(const FFormKey& Base, const FVector& Position, const FFormKey& Near);
+	/** Tests: the newest reference scripts made of Base (null if none). */
+	FFormKey LatestCreatedOf(const FFormKey& Base) const;
 	/** Set by the game module: whether the host player looks through their own eyes (Game.GetCameraState). */
 	TFunction<bool()> IsFirstPerson;
 	/**

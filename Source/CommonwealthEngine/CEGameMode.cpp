@@ -967,6 +967,45 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			}
 			UE_LOG(LogCommonwealth, Log, TEXT("Scripts: %s fires %s (projectile %s) at %s"), *Source.ToString(), *Weapon.ToString(), *Projectile.ToString(), *Impact.ToString());
 		};
+		Scripts->FireSpellProjectile = [Find, WeakWorld](const FFormKey& Projectile, const FFormKey& Source, const FFormKey& Target, FFormKey& OutHit) -> bool
+		{
+			UWorld* World = WeakWorld.Get();
+			UCEWorldSubsystem* Worlds = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+			UCEScriptSubsystem* Scripts = World ? World->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+			FString Error;
+			const TSharedPtr<const FCEGameData> Data = Worlds ? Worlds->GetGameData(Error) : nullptr;
+			FProjectileInfo P;
+			FRecordData PR;
+			if (!Data || !Scripts || !Data->GetDatabase().Read(Projectile, PR, Error) || !CEData::DecodeProjectile(PR, P)) return false;
+			// From the source (a character's eyes) through the target, as far as the projectile goes.
+			ACECharacter* Shooter = Find(Source);
+			ACECharacter* Aimed = Find(Target);
+			FVector From, To;
+			FPlacement At;
+			if (Shooter) { FRotator View; Shooter->GetActorEyesViewPoint(From, View); }
+			else if (Scripts->FindReference(Source, At)) From = Scripts->ToUnrealAt(Source, At.Position);
+			else return false;
+			if (Aimed) To = Aimed->GetActorLocation();
+			else if (Scripts->FindReference(Target, At)) To = Scripts->ToUnrealAt(Target, At.Position);
+			else return false;
+			const FVector Dir = (To - From).GetSafeNormal();
+			if (Dir.IsNearlyZero()) return false;
+			const double Range = (P.Range > 0.f ? double(P.Range) : 10000.0) * CEWorld::UnitsToCm;
+			FHitResult Hit;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(ScriptSpellProjectile), false, Shooter);
+			const FVector End = From + Dir * FMath::Max(Range, FVector::Dist(From, To));
+			const bool bHit = World->LineTraceSingleByChannel(Hit, From, End, ECC_Visibility, Params);
+			const FVector Impact = bHit ? Hit.ImpactPoint : End;
+			if (const ACECharacter* Victim = bHit ? Cast<ACECharacter>(Hit.GetActor()) : nullptr) OutHit = Victim->GetScriptReference();
+			// (A beam's explosion goes off where it ends even if nothing is there; it only flies so far.)
+			if (!P.Explosion.IsNull() && (bHit || (P.Type & FProjectileInfo::Beam)))
+			{
+				if (UCEFireSystem* Fire = UCEFireSystem::Get(World)) Fire->Explode(Impact, P.Explosion, Shooter, FFormKey(), Source);
+			}
+			UE_LOG(LogCommonwealth, Verbose, TEXT("Scripts: %s casts %s at %s: lands at %s%s"), *Source.ToString(), *Projectile.ToString(), *Target.ToString(), *Impact.ToString(),
+				OutHit.IsNull() ? TEXT("") : *(TEXT(" on ") + OutHit.ToString()));
+			return true;
+		};
 		Scripts->PlayCharacterIdle = [Find, WeakWorld](const FFormKey& Reference, const FFormKey& Idle)
 		{
 			ACECharacter* Body = Find(Reference);

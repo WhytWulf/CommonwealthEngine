@@ -29,7 +29,8 @@ public:
 	// ---- server
 	/** An explosion (EXPL) at At (Unreal world): its damage, its light and sound, and what it leaves (fire). False if
 	 *  Explosion isn't one. */
-	bool Explode(const FVector& At, const FFormKey& Explosion, ACECharacter* Instigator, const FFormKey& Weapon);
+	/** Near: a reference whose area and cell an object the explosion leaves goes into (else the instigator's or the host's). */
+	bool Explode(const FVector& At, const FFormKey& Explosion, ACECharacter* Instigator, const FFormKey& Weapon, const FFormKey& Near = FFormKey());
 	/** An explosion record by editor ID (null if none). */
 	FFormKey ExplosionNamed(const TCHAR* EditorId) const;
 	/** A fire on the ground at At: Radius cm, burning Seconds, hurting those in it (per second). Generation: how many

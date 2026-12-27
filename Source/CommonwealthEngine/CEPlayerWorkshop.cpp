@@ -171,7 +171,7 @@ void ACEPlayerController::ServerWorkshopBuild_Implementation(FCEFormRef Recipe, 
 	if (!W || !Catalog || !Scripts) { ClientNotification(TEXT("You can't build here")); return; }
 	if (!W->Contains(Location)) { ClientNotification(TEXT("Outside the settlement's build area")); return; }
 	const CEWorkshop::FRecipe* R = Catalog->Recipes.FindByPredicate([&](const CEWorkshop::FRecipe& X) { return X.Recipe == Recipe.ToKey(); });
-	if (!R || !Catalog->IsForWorkshop(*R, W->bInterior)) { ClientNotification(TEXT("That can't be built here")); return; }
+	if (!R || !Catalog->IsForWorkshop(*R, W)) { ClientNotification(TEXT("That can't be built here")); return; }
 	if (!Scripts->PlayerConditionsHold(R->Conditions))
 	{
 		ClientNotification(TEXT("You don't meet the requirements"));

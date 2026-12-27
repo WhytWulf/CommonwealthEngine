@@ -733,6 +733,30 @@ FFormKey UCEScriptSubsystem::CreateReference(const FFormKey& Base, const FFormKe
 	return Created;
 }
 
+FFormKey UCEScriptSubsystem::LatestCreatedOf(const FFormKey& Base) const
+{
+	FFormKey Best;
+	if (State) for (const TPair<FFormKey, FFormKey>& C : State->Created) if (C.Value == Base && (Best.IsNull() || C.Key.LocalId > Best.LocalId)) Best = C.Key;
+	return Best;
+}
+
+FFormKey UCEScriptSubsystem::PlaceReferenceAt(const FFormKey& Base, const FVector& Position, const FFormKey& Near)
+{
+	if (!State || Base.IsNull() || Near.IsNull()) return FFormKey();
+	FPlacement Where;
+	if (!LocateReference(Near, Where)) return FFormKey();
+	Where.Position = CEWorld::ToGamePosition(Position - GetReferenceOrigin(Near));
+	Where.Rotation = FVector3f::ZeroVector;
+	const FFormKey Created(FName(TEXT("<runtime>")), State->NextCreated++);
+	State->Created.Add(Created, Base);
+	State->Moved.Add(Created, Where);
+	State->CreatedAt.Add(Created, Near);
+	NotePlacedIn(Created, Near);
+	BindForm(Created);
+	MoveTriggerIfAny(Created, Where);
+	return Created;
+}
+
 void UCEScriptSubsystem::SendInventoryEvent(const FFormKey& Reference, FName Event, const FFormKey& Item, TArray<FScriptValue> Args)
 {
 	if (!VM || !State) return;

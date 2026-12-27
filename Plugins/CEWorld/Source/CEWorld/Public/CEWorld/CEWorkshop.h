@@ -70,6 +70,8 @@ namespace CEWorkshop
 		FVector Location = FVector::ZeroVector;
 		TArray<FBuildBox> Area;
 		bool bInterior = false;
+		/** The workbench's keywords (its base's): the workbench types it builds (WorkshopWorkbenchTypeExterior...). */
+		TArray<FFormKey> Keywords;
 		/** Where the place is laid out now (its area slot, CEWorld::AreaOrigin): kept current by the workshop subsystem. */
 		FVector Origin = FVector::ZeroVector;
 		/** Whether a point in Unreal space is inside the build area (a workshop without primitives: within Radius of
@@ -165,11 +167,16 @@ namespace CEWorkshop
 		TArray<TPair<FFormKey, int32>> ScrapYield(const FFormKey& Base) const;
 		/** Whether a recipe is for this workshop (its workbench type: interior-only ones only indoors). */
 		bool IsForWorkshop(const FRecipe& Recipe, bool bInterior) const;
+		/** The same for a workshop: a recipe's workbench type must be one the workbench has (Conquest's campsite builds
+		 *  only camping things; settlements none of them), if it has any workbench type keyword at all. */
+		bool IsForWorkshop(const FRecipe& Recipe, const FWorkshop* Workshop) const;
+		/** Keywords recipes name as their workbench type that some workbench carries (not crafting stations'). */
+		TSet<FFormKey> WorkbenchTypes;
 		/** A menu node by its path of child indices (empty: the root); null past the end. */
 		const FMenuNode* NodeAt(TConstArrayView<int32> Path) const;
 
 		/** Editor ids of keywords this reads (resolved from Fallout4.esm). */
-		FFormKey ScrapKeyword, InteriorOnlyKeyword;
+		FFormKey ScrapKeyword, InteriorOnlyKeyword, SettlementKeyword;
 	};
 
 	/**

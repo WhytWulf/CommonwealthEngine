@@ -2932,7 +2932,9 @@ void ACEPlayerController::placeatme(const FString& Base, float Distance, float H
 
 void ACEPlayerController::activateref(const FString& Reference)
 {
-	const FFormKey Key = CEData::ParseFormKey(Reference);
+	// ("last:<base>": the newest reference scripts made of that base.)
+	const UCEScriptSubsystem* Made = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Key = Reference.StartsWith(TEXT("last:")) && Made ? Made->LatestCreatedOf(CEData::ParseFormKey(Reference.RightChop(5))) : CEData::ParseFormKey(Reference);
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	if (Key.IsNull() || !Scripts) { UE_LOG(LogTemp, Warning, TEXT("activateref: bad reference %s"), *Reference); return; }
 	UE_LOG(LogTemp, Log, TEXT("activateref: %s"), *Key.ToString());
@@ -2952,7 +2954,8 @@ void ACEPlayerController::activateref(const FString& Reference)
 
 void ACEPlayerController::approach(const FString& Reference, float Distance)
 {
-	const FFormKey Key = CEData::ParseFormKey(Reference);
+	const UCEScriptSubsystem* Made = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Key = Reference.StartsWith(TEXT("last:")) && Made ? Made->LatestCreatedOf(CEData::ParseFormKey(Reference.RightChop(5))) : CEData::ParseFormKey(Reference);
 	APawn* Me = GetPawn();
 	const ACharacter* Body = Cast<ACharacter>(Me);
 	FTransform At;
@@ -2967,6 +2970,11 @@ void ACEPlayerController::approach(const FString& Reference, float Distance)
 		}
 	}
 	for (TActorIterator<ACECellActor> It(GetWorld()); It && !bFound; ++It) bFound = It->FindReference(Key, At);
+	// Something built, dropped or placed by a script.
+	if (const UCEWorkshopSubsystem* Ws = !bFound ? GetWorld()->GetSubsystem<UCEWorkshopSubsystem>() : nullptr)
+	{
+		if (const FCEWorkshopItem* Item = Ws->GetItems().Find(Key)) { At = CEWorld::ToUnrealTransform(Item->Placement); bFound = true; }
+	}
 	if (!Me || !bFound)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("approach: no reference %s"), *Reference);

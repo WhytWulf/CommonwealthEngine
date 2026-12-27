@@ -105,13 +105,20 @@ TArray<FCEWorkshopMode::FEntry> FCEWorkshopMode::GetRow() const
 	const CEWorkshop::FCatalog* C = Catalog();
 	const CEWorkshop::FWorkshop* W = Workshop();
 	if (!Node || !C) return Row;
+	// A category shows if something in it can be built at this workbench.
+	TFunction<bool(const CEWorkshop::FMenuNode&)> Buildable = [&](const CEWorkshop::FMenuNode& N) -> bool
+	{
+		for (int32 R : N.Recipes) if (C->IsForWorkshop(C->Recipes[R], W)) return true;
+		for (const CEWorkshop::FMenuNode& Child : N.Children) if (Buildable(Child)) return true;
+		return false;
+	};
 	for (const CEWorkshop::FMenuNode& Child : Node->Children)
 	{
-		if (!Child.IsEmpty()) Row.Add({ &Child, INDEX_NONE, Child.Name });
+		if (!Child.IsEmpty() && Buildable(Child)) Row.Add({ &Child, INDEX_NONE, Child.Name });
 	}
 	for (int32 R : Node->Recipes)
 	{
-		if (C->IsForWorkshop(C->Recipes[R], W && W->bInterior)) Row.Add({ nullptr, R, C->Recipes[R].Name });
+		if (C->IsForWorkshop(C->Recipes[R], W)) Row.Add({ nullptr, R, C->Recipes[R].Name });
 	}
 	return Row;
 }
@@ -131,7 +138,7 @@ FFormKey FCEWorkshopMode::PictureOf(const FEntry& Entry) const
 		if (!N) continue;
 		for (int32 R : N->Recipes)
 		{
-			if (C->IsForWorkshop(C->Recipes[R], W && W->bInterior) && (!Icons || !Icons->IsEmpty(C->Recipes[R].Created))) return C->Recipes[R].Created;
+			if (C->IsForWorkshop(C->Recipes[R], W) && (!Icons || !Icons->IsEmpty(C->Recipes[R].Created))) return C->Recipes[R].Created;
 		}
 		for (const CEWorkshop::FMenuNode& Child : N->Children) Open.Add(&Child);
 	}
@@ -1270,10 +1277,9 @@ void FCEWorkshopMode::Command(const FString& Cmd, const FString& Arg)
 		TFunction<bool(const CEWorkshop::FMenuNode&)> Search = [&](const CEWorkshop::FMenuNode& N) -> bool
 		{
 			int32 Row = 0;
-			for (const CEWorkshop::FMenuNode& Child : N.Children) Row += Child.IsEmpty() ? 0 : 1;
 			for (int32 R : N.Recipes)
 			{
-				if (!C->IsForWorkshop(C->Recipes[R], W && W->bInterior)) continue;
+				if (!C->IsForWorkshop(C->Recipes[R], W)) continue;
 				if (Wanted(C->Recipes[R])) { Selected = Row; return true; }
 				++Row;
 			}
@@ -1287,6 +1293,8 @@ void FCEWorkshopMode::Command(const FString& Cmd, const FString& Arg)
 		};
 		if (!Search(C->Root)) { UE_LOG(LogCommonwealth, Warning, TEXT("workshop find: no recipe %s"), *Arg); return; }
 		Path = Trail;
+		// (After the categories shown there.)
+		for (const FEntry& E : GetRow()) Selected += E.Menu ? 1 : 0;
 		FString Where;
 		for (int32 i : Path) Where += FString::Printf(TEXT("%d,"), i);
 		UE_LOG(LogCommonwealth, Log, TEXT("workshop find: %s at menu %s pick %d"), *GetRow()[Selected].Name, *Where, Selected);
