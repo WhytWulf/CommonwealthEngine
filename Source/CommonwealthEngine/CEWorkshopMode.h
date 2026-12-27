@@ -126,6 +126,9 @@ private:
 	TWeakObjectPtr<UMaterialInstanceDynamic> GhostTint, MarkTint;
 	AActor* ShowParts(TWeakObjectPtr<AActor>& Slot, FFormKey& Shown, const FFormKey& Base, const FTransform& At, bool bShell,
 		TWeakObjectPtr<UMaterialInstanceDynamic>& Tint);
+	/** Mark as an outline (ce.Workshop.Outline): unseen copies of what's drawn of the reference (a cell's shapes, or a
+	 *  built thing's parts at At), drawn only into custom depth, edged by a post process. False if nothing's drawn. */
+	bool ShowOutline(const FFormKey& Reference, const FFormKey& Base, const FTransform& At, bool bBuilt, const FLinearColor& Color);
 	void HideActor(TWeakObjectPtr<AActor>& Slot);
 
 	// ---------------------------------------------------------------- the menu movie

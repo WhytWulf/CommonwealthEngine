@@ -21,6 +21,8 @@
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/InstancedSkinnedMeshComponent.h"
+#include "Components/PostProcessComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Engine/Console.h"
 #include "Engine/GameViewportClient.h"
@@ -37,6 +39,8 @@ static TAutoConsoleVariable<float> CVarWireReach(TEXT("ce.Workshop.WireReach"), 
 static TAutoConsoleVariable<float> CVarSnapReach(TEXT("ce.Workshop.SnapReach"), 150.f, TEXT("How close (cm) a held piece's snap point must come to a built piece's to join it."));
 static TAutoConsoleVariable<bool> CVarConfirmScrap(TEXT("ce.Workshop.ConfirmScrap"), true, TEXT("Scrapping the world's things and repairing broken ones ask first (the game's Scrap %s? box)."));
 static TAutoConsoleVariable<int32> CVarWorkshopLog(TEXT("ce.Workshop.Log"), 0, TEXT("1: log workshop mode's keys, picks and placements; 2: where what's held is, each second; 3: what it sits inside, each frame."));
+static TAutoConsoleVariable<bool> CVarWorkshopOutline(TEXT("ce.Workshop.Outline"), true, TEXT("What's looked at in workshop mode is outlined round its edges (as drawn); false: the older see-through shell of its model."));
+static TAutoConsoleVariable<float> CVarWorkshopOutlineWidth(TEXT("ce.Workshop.OutlineWidth"), 2.f, TEXT("The workshop outline's width in pixels at 720 lines (scaled with the view; up to 4 px)."));
 
 namespace
 {
@@ -875,8 +879,12 @@ void FCEWorkshopMode::UpdateLooked()
 	{
 		MarkReference = FFormKey();
 		HideActor(Mark);
-		ShowParts(Mark, MarkReference, LookedBase, At, true, MarkTint);
-		if (UMaterialInstanceDynamic* Tint = MarkTint.Get()) Tint->SetVectorParameterValue(TEXT("Color"), bLookedBuilt ? Built : bLookedRepair ? Valid : Scrappable);
+		const FLinearColor Color = bLookedBuilt ? Built : bLookedRepair ? Valid : Scrappable;
+		if (!CVarWorkshopOutline.GetValueOnGameThread() || !ShowOutline(Looked, LookedBase, At, bLookedBuilt, Color))
+		{
+			ShowParts(Mark, MarkReference, LookedBase, At, true, MarkTint);
+			if (UMaterialInstanceDynamic* Tint = MarkTint.Get()) Tint->SetVectorParameterValue(TEXT("Color"), Color);
+		}
 	}
 	if (bChanged) Refresh();
 }
@@ -924,6 +932,90 @@ AActor* FCEWorkshopMode::ShowParts(TWeakObjectPtr<AActor>& Slot, FFormKey& Shown
 	Shown = Base;
 	Tint = Mid;
 	return A;
+}
+
+bool FCEWorkshopMode::ShowOutline(const FFormKey& Reference, const FFormKey& Base, const FTransform& At, bool bBuilt, const FLinearColor& Color)
+{
+	ACEPlayerController* PC = Owner.Get();
+	UCEWorkshopSubsystem* Ws = WorkshopOf(PC);
+	UWorld* World = PC ? PC->GetWorld() : nullptr;
+	if (!World || !Ws) return false;
+	UMaterialInterface* Outline = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_WorkshopOutline.M_CE_WorkshopOutline"));
+	if (!Outline)
+	{
+		static bool bTold = false;
+		if (!bTold) UE_LOG(LogCommonwealth, Warning, TEXT("Workshop mode: M_CE_WorkshopOutline is missing (run Scripts/CreateMaterials.ps1 -Only make_workshop_outline)"));
+		bTold = true;
+		return false;
+	}
+	// What's drawn of it: a built thing's parts where it stands, else the cells' own (as Unreal draws them: grown trees,
+	// plant species, stand-ins).
+	TArray<ACECellActor::FDrawnShape> Shapes;
+	if (bBuilt)
+	{
+		for (const UCEWorkshopSubsystem::FPart& P : Ws->PartsOf(Base)) if (P.Mesh) Shapes.Add({ nullptr, P.Mesh, nullptr, P.Local * At });
+	}
+	else
+	{
+		for (TActorIterator<ACECellActor> It(World); It; ++It) It->GetDrawnShapes(Reference, Shapes);
+	}
+	if (Shapes.IsEmpty()) return false;
+	FActorSpawnParameters Spawn;
+	Spawn.ObjectFlags |= RF_Transient;
+	AActor* A = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Spawn);
+	USceneComponent* RootComp = NewObject<USceneComponent>(A);
+	A->SetRootComponent(RootComp);
+	RootComp->RegisterComponent();
+	auto Unseen = [&](UPrimitiveComponent* C, const UPrimitiveComponent* Source)
+	{
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetCastShadow(false);
+		C->SetRenderInMainPass(false);
+		C->SetRenderInDepthPass(false);
+		C->SetRenderCustomDepth(true);
+		C->bHiddenInSceneCapture = true;
+		C->bVisibleInReflectionCaptures = false;
+		C->bVisibleInRayTracing = false;
+		C->bAffectDistanceFieldLighting = false;
+		// Its own materials (masked leaves cut the same; wind moves it the same).
+		if (Source) for (int32 i = 0; i < Source->GetNumMaterials(); ++i) if (UMaterialInterface* M = Source->GetMaterial(i)) C->SetMaterial(i, M);
+		C->SetupAttachment(RootComp);
+	};
+	for (const ACECellActor::FDrawnShape& S : Shapes)
+	{
+		if (S.Mesh)
+		{
+			UStaticMeshComponent* M = NewObject<UStaticMeshComponent>(A);
+			M->SetStaticMesh(S.Mesh);
+			Unseen(M, S.Source);
+			M->SetWorldTransform(S.World);
+			M->RegisterComponent();
+		}
+		else if (S.Skinned)
+		{
+			UInstancedSkinnedMeshComponent* M = NewObject<UInstancedSkinnedMeshComponent>(A);
+			M->SetSkinnedAsset(S.Skinned);
+			Unseen(M, S.Source);
+			if (const UInstancedSkinnedMeshComponent* From = Cast<UInstancedSkinnedMeshComponent>(S.Source)) M->SetTransformProvider(From->GetTransformProvider());
+			M->RegisterComponent();
+			M->AddInstance(S.World, 0, /*bWorldSpace*/ true);
+		}
+	}
+	UPostProcessComponent* Post = NewObject<UPostProcessComponent>(A);
+	Post->bUnbound = true;
+	Post->Priority = 1000.f;
+	Post->SetupAttachment(RootComp);
+	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Outline, A);
+	Mid->SetVectorParameterValue(TEXT("Color"), Color);
+	Mid->SetScalarParameterValue(TEXT("Width"), CVarWorkshopOutlineWidth.GetValueOnGameThread());
+	Post->Settings.WeightedBlendables.Array.Add(FWeightedBlendable(1.f, Mid));
+	Post->RegisterComponent();
+	if (CVarWorkshopLog.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("Workshop mode: outlining %s (%d shapes, %d plant species%s)"), *Reference.ToString(), Shapes.Num(),
+		Shapes.FilterByPredicate([](const ACECellActor::FDrawnShape& S) { return S.Skinned != nullptr; }).Num(), bBuilt ? TEXT(", built") : TEXT(""));
+	Mark = A;
+	MarkReference = FFormKey();
+	MarkTint = Mid;
+	return true;
 }
 
 void FCEWorkshopMode::HideActor(TWeakObjectPtr<AActor>& Slot)

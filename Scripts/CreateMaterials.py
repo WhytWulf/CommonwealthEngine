@@ -2502,6 +2502,71 @@ def make_workshop_ghost():
     save(m)
 
 
+
+WORKSHOP_OUTLINE = """
+// Workshop highlight: the edges of what's looked at, from its shapes drawn only into custom depth (unseen copies of
+// what's drawn, so a grown tree's own branches): a line round its silhouette (bright where nothing is in front of it,
+// faint through what is), lines where its own depth steps (inner edges), a faint wash over what of it is seen, pulsing.
+// Depths in cm; nothing in custom depth reads very far.
+const float Far = 1e6;
+float cd = CD.r;
+float sd = SD.r;
+float3 scene = Scene.rgb;
+int R = clamp((int)round(Width * View.ViewSizeAndInvSize.y / 720.0), 1, 4);
+float a = 0.0;
+if (cd < Far)
+{
+    bool seen = cd <= sd * 1.01 + 5.0;
+    float l = SceneTextureFetch(PPI_CustomDepth, float2(-1, 0)).r, r = SceneTextureFetch(PPI_CustomDepth, float2(1, 0)).r;
+    float u = SceneTextureFetch(PPI_CustomDepth, float2(0, -1)).r, d = SceneTextureFetch(PPI_CustomDepth, float2(0, 1)).r;
+    if (max(max(l, r), max(u, d)) >= Far)
+        a = seen ? 0.95 : 0.35; // its silhouette's inner side
+    else if (seen)
+    {
+        float step = abs(l + r + u + d - 4.0 * cd) / cd;
+        a = max(0.12, saturate((step - 0.03) * 12.0) * 0.7);
+    }
+}
+else
+{
+    // Its silhouette's outer side: the nearest of its depths within R pixels.
+    float nearD = Far, nearR = 99.0;
+    [loop] for (int y = -R; y <= R; ++y)
+    {
+        [loop] for (int x = -R; x <= R; ++x)
+        {
+            float rr = x * x + y * y;
+            if (rr > R * R + 0.5) continue;
+            float o = SceneTextureFetch(PPI_CustomDepth, float2(x, y)).r;
+            if (o < Far) { nearD = min(nearD, o); nearR = min(nearR, sqrt(rr)); }
+        }
+    }
+    if (nearD < Far)
+        a = (nearD <= sd * 1.01 + 5.0 ? 0.95 : 0.35) * (1.0 - 0.5 * saturate((nearR - 1.0) / max(R - 1.0, 1.0)));
+}
+float pulse = 0.82 + 0.18 * sin(T * 5.0);
+return lerp(scene, Color.rgb, saturate(a * pulse * Color.a));
+"""
+
+
+def make_workshop_outline():
+    """M_CE_WorkshopOutline: the workshop's highlight on what's looked at (post process over shapes drawn only into
+    custom depth): Color (rgb, a), Width (line width in pixels at 720 lines)."""
+    m = fresh('M_CE_WorkshopOutline', unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property('material_domain', unreal.MaterialDomain.MD_POST_PROCESS)
+    m.set_editor_property('blendable_location', unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_TONEMAPPING)
+    node = custom(m, -300, 0, WORKSHOP_OUTLINE, ['Scene', 'CD', 'SD', 'T', 'Color', 'Width'])
+    link(expr(m, unreal.MaterialExpressionSceneTexture, -700, -300, scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0), 'Color', node, 'Scene')
+    link(expr(m, unreal.MaterialExpressionSceneTexture, -700, -150, scene_texture_id=unreal.SceneTextureId.PPI_CUSTOM_DEPTH), 'Color', node, 'CD')
+    link(expr(m, unreal.MaterialExpressionSceneTexture, -700, 0, scene_texture_id=unreal.SceneTextureId.PPI_SCENE_DEPTH), 'Color', node, 'SD')
+    link(expr(m, unreal.MaterialExpressionTime, -700, 150), '', node, 'T')
+    link(expr(m, unreal.MaterialExpressionVectorParameter, -700, 250, parameter_name='Color',
+              default_value=unreal.LinearColor(0.2, 1.0, 0.35, 1.0)), 'RGBA', node, 'Color')
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 400, parameter_name='Width', default_value=2.0), '', node, 'Width')
+    MEL.connect_material_property(node, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.recompile_material(m)
+    save(m)
+
 FACE_HIGHLIGHT = '''
 // Character creation: the face region chosen, lit on the head (an overlay): a soft glow around each of its bones
 // (P0-P15: world position, radius in w; radius 0 unused), gently pulsing.
@@ -2649,6 +2714,7 @@ CALLS = [
     'make_landscape()',
     'make_print_materials()',
     'make_workshop_ghost()',
+    'make_workshop_outline()',
     'make_workshop_icon()',
     'make_face_highlight()',
     'make_water()',

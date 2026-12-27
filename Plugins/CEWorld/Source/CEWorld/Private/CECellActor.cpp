@@ -3799,6 +3799,33 @@ void ACECellActor::TickBrokenLights(double Now)
 	}
 }
 
+void ACECellActor::GetDrawnShapes(const FFormKey& Reference, TArray<FDrawnShape>& Out) const
+{
+	for (const TPair<TObjectKey<UPrimitiveComponent>, TArray<int32>>& Pair : ComponentItems)
+	{
+		UStaticMeshComponent* Mesh = Cast<UStaticMeshComponent>(Pair.Key.ResolveObjectPtr());
+		if (!Mesh || !Mesh->GetStaticMesh() || !Mesh->IsRegistered() || Mesh->bHiddenInGame || !Mesh->IsVisible()) continue;
+		UInstancedStaticMeshComponent* Batch = Cast<UInstancedStaticMeshComponent>(Mesh);
+		for (int32 k = 0; k < Pair.Value.Num(); ++k)
+		{
+			const int32 j = Pair.Value[k];
+			if (!PlacedItems.IsValidIndex(j) || PlacedItems[j].Reference != Reference) continue;
+			// (An instanced batch's instances are its items, in order.)
+			FTransform T = Mesh->GetComponentTransform();
+			if (Batch && !Batch->GetInstanceTransform(k, T, /*bWorldSpace*/ true)) continue;
+			if (T.GetScale3D().GetAbsMin() <= UE_KINDA_SMALL_NUMBER) continue; // (hidden by shrinking)
+			Out.Add({ Mesh, Mesh->GetStaticMesh(), nullptr, T });
+			if (!Batch) break;
+		}
+	}
+	for (const FFoliagePlacement& Placement : FoliagePlacements)
+	{
+		if (Placement.Reference != Reference || Placement.bHidden || !Placement.Species) continue;
+		UInstancedSkinnedMeshComponent* const* Source = FoliageByKey.Find({ Placement.Species, Placement.Leaves, uint8(GetFoliageLook(Placement)) });
+		Out.Add({ Source ? *Source : nullptr, nullptr, Placement.Species, Placement.World });
+	}
+}
+
 void ACECellActor::DescribeReference(const FFormKey& Reference, TArray<FString>& Lines) const
 {
 	for (int32 i = 0; i < PlacedItems.Num(); ++i)

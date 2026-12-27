@@ -134,6 +134,17 @@ public:
 	 * first). Null if none.
 	 */
 	FFormKey ActivatorBoxAlong(const FVector& Start, const FVector& Direction, double Limit, double* OutDistance = nullptr) const;
+	/** One shape this cell draws for a reference: a static mesh (Mesh) or a skinned plant species (Skinned), where. */
+	struct FDrawnShape
+	{
+		UPrimitiveComponent* Source = nullptr; // what draws it (its materials; an instanced batch's are its instances')
+		UStaticMesh* Mesh = nullptr;
+		class USkeletalMesh* Skinned = nullptr;
+		FTransform World;
+	};
+	/** What's drawn of a reference here now, as Unreal draws it (grown trees, plant species, look stand-ins, swaps);
+	 *  nothing hidden. The workshop's highlight outlines these. */
+	void GetDrawnShapes(const FFormKey& Reference, TArray<FDrawnShape>& Out) const;
 	/** Debug: how a reference is drawn here (its components, shared or not, hidden, colliding). */
 	void DescribeReference(const FFormKey& Reference, TArray<FString>& Lines) const;
 	/**
