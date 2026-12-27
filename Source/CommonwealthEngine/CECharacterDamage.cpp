@@ -193,8 +193,10 @@ void ACECharacter::TickRadiation()
 	// (Saves from before Rads was taken the right way round can have it below 0: RadAway added, food took away.)
 	if (Stored < 0.f) Scripts->SetActorCurrentValue(GetScriptReference(), RadsValue, 0.f);
 	const float NewRads = FMath::Max(0.f, Stored);
-	if (NewRads > Rads) LastIrradiatedTime = GetWorld()->GetTimeSeconds();
+	const float Taken = bRadsSynced ? NewRads - Rads : 0.f;
+	if (Taken > 0.f) LastIrradiatedTime = GetWorld()->GetTimeSeconds();
 	Rads = NewRads;
+	bRadsSynced = true;
 	if (Rads >= 1000.f)
 	{
 		Health = 0.f;
@@ -202,6 +204,19 @@ void ACECharacter::TickRadiation()
 		return;
 	}
 	const float Ceiling = GetHealthCeiling();
+	// Ghoulish (Set Rads To Heal): radiation taken mends that share of it in health, up to what the rads leave.
+	if (Taken > 0.f && Health < Ceiling)
+	{
+		const FFormKey Self[] = { GetScriptReference() };
+		const float Share = ApplyPerks(uint8(EPerkEntryPoint::SetRadsToHeal), 0.f, Self);
+		if (Share > 0.f)
+		{
+			const float Healed = FMath::Min(Ceiling, Health + Taken * Share);
+			if (DamageLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: %.2f rads taken heal %.2f (x%.2f)"), *GetScriptReference().ToString(), Taken, Healed - Health, Share);
+			Health = Healed;
+			Scripts->SetActorCurrentValue(GetScriptReference(), HealthValueKey, Health);
+		}
+	}
 	if (Health > Ceiling)
 	{
 		if (DamageLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: %.0f rads: health %.1f down to %.1f of %.0f"), *GetScriptReference().ToString(), Rads, Health, Ceiling, HealthMax);

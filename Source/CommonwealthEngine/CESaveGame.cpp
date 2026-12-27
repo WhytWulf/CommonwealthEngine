@@ -348,6 +348,7 @@ void ACECharacter::RestoreFrom(const FCESavedCharacter& In)
 	bWeaponDirty = true;
 	// Health over what the combat setup works out (the scripts' values came back with the save already).
 	if (!CombatSetup) LoadCombat();
+	bRadsSynced = false;
 	if (In.HealthMax > 0.f && !bDead)
 	{
 		HealthMax = In.HealthMax;

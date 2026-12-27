@@ -22,6 +22,8 @@ enum class EPerkEntryPoint : uint8
 	ModKillExperience = 82,
 	ModLockpickingCrimeChance = 86,
 	ModPickpocketChance = 56,
+	/** Set Rads To Heal (Ghoulish): that share of the rads taken comes back as health. */
+	SetRadsToHeal = 101,
 	/** Function 9 (add activate choice): an extra way to activate what the conditions' target tab allows. */
 	Activate = 14,
 };

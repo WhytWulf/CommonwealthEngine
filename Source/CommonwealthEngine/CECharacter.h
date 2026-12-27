@@ -1047,6 +1047,8 @@ private:
 	/** The Rads actor value as everyone sees it (the server keeps it in step). */
 	UPROPERTY(Replicated)
 	float Rads = 0.f;
+	/** Rads read once since this body appeared or a save came back (until then a rise is no rads taken). */
+	bool bRadsSynced = false;
 	/** Its factions as they are now: its records' (CombatSetup), with what scripts and quest aliases changed. */
 	const TArray<FFactionInfo>& CurrentFactions() const;
 	mutable TArray<FFactionInfo> FactionCache;
