@@ -206,14 +206,14 @@ bool UCEFireSystem::Explode(const FVector& At, const FFormKey& Explosion, ACECha
 		*E.EditorId, At.X, At.Y, At.Z, E.Damage, Inner, Outer, Hurt, Spared, bFire ? TEXT(", fiery") : TEXT(""), bHazard ? *(TEXT(", leaves ") + Hazard.EditorId) : TEXT(""));
 	if (!bFire) return true;
 	IgniteNear(At, Outer * 0.6f, Instigator);
-	// What it leaves: its fire hazard (the game's radius is small; the fire covers the blast's heart), else a flash of flame.
+	// What it leaves: its fire hazard (its radius, at least the blast's heart), else a flash of flame.
 	FHitResult Ground;
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(CEExplosionGround), false);
 	FVector Spot = At;
 	if (World->LineTraceSingleByChannel(Ground, At + FVector(0, 0, 50), At - FVector(0, 0, 400), ECC_WorldStatic, Params)) Spot = Ground.ImpactPoint;
 	if (bHazard)
 	{
-		const float Radius = FMath::Max(Hazard.Radius * float(CEWorld::UnitsToCm), Inner * 0.6f);
+		const float Radius = FMath::Max(FHazardInfo::FeetToCm(Hazard.Radius), Inner * 0.6f);
 		StartFire(Spot, FMath::Clamp(Radius, 80.f, 400.f), FMath::Max(Hazard.Lifetime, 4.f), 8.f, Instigator, 0, Hazard.Spell);
 	}
 	else

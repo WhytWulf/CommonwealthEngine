@@ -285,7 +285,8 @@ private:
 public:
 
 	/** Water surface Z (cm) over the character's position, if it stands in loaded cell water. */
-	TOptional<double> WaterSurface() const;
+	/** (OutContactSpell: the water's touching spell, WATR YNAM, when there's water.) */
+	TOptional<double> WaterSurface(FFormKey* OutContactSpell = nullptr) const;
 
 	/** Server: how this character looks (replicates; every machine builds the body from it). */
 	void SetAppearance(const FCEAppearance& NewAppearance);
@@ -685,6 +686,9 @@ public:
 	/** An actor value as combat reads it: its base (players' S.P.E.C.I.A.L.; NPCs' record or race), plus what scripts,
 	 *  effects and perks changed. */
 	float CombatValue(const FFormKey& Value) const;
+	/** A harmful effect's magnitude after this one resists it: ResistValue (an MGEF's, e.g. RadResistExposure) is the
+	 *  resistance of one of the game's damage types; its actor value plus worn apparel's, on that type's curve. */
+	float ResistedMagnitude(const FFormKey& ResistValue, float Magnitude) const;
 	/** What its equipped weapon and worn apparel give it (their mods and enchantments: legendaries, armour piercing). */
 	const CEWorld::FCEEquipmentEffects& GetEquipmentEffects() const;
 	/** The mods on an item it carries: the workbench's (its equipped weapon) and scripts' (a legendary's). */
@@ -2289,6 +2293,8 @@ private:
 	/** Splash rings: entering the water, and wading or swimming at the surface. */
 	float LastImmersion = 0.f;
 	double NextSplash = 0.0;
+	/** Server: when the water one stands in next casts its touching spell (rads from dirty water). */
+	double NextWaterContact = 0.0;
 
 	UPROPERTY(Transient)
 	TObjectPtr<class APhysicsVolume> WaterVolume;

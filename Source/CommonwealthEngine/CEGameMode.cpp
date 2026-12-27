@@ -7,6 +7,7 @@
 #include "CESettings.h"
 #include "CELeveling.h"
 #include "CEFire.h"
+#include "CEHazards.h"
 #include "GameFramework/PlayerState.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEScriptSubsystem.h"
@@ -764,6 +765,11 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (ACECharacter* C = CharacterOf(NoiseOwner)) C->MakeNoise(FMath::Clamp(Level / 50.f, 0.f, 2.f));
 		};
 		Scripts->IsLiveActor = [CharacterOf](const FFormKey& Reference) { return CharacterOf(Reference) != nullptr; };
+		Scripts->ResistedMagnitude = [CharacterOf](const FFormKey& Target, const FFormKey& ResistValue, float Magnitude)
+		{
+			const ACECharacter* C = CharacterOf(Target);
+			return C ? C->ResistedMagnitude(ResistValue, Magnitude) : Magnitude;
+		};
 		Scripts->ChangeActorHealth = [CharacterOf](const FFormKey& Target, const FFormKey& Caster, float Delta)
 		{
 			ACECharacter* C = CharacterOf(Target);
@@ -1914,6 +1920,8 @@ void ACEGameMode::MessageBoxChosen(int32 Id, int32 Button)
 	if (MessageBoxes.RemoveAndCopyValue(Id, OnChosen) && OnChosen) OnChosen(Button);
 }
 
+static TAutoConsoleVariable<bool> CVarDrinkWater(TEXT("ce.Water.Drink"), true, TEXT("Water in activation reach can be drunk (its WATR XNAM spell on the drinker)."));
+
 void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const FVector& Direction)
 {	// Who activates, to scripts (PlayerRef for the host, a friend their own reference).
 	const ACEPlayerController* Activator = Cast<ACEPlayerController>(Who);
@@ -2072,6 +2080,14 @@ void ACEGameMode::Activate(APlayerController* Who, const FVector& Start, const F
 		: Exterior->ActivateAlong(Start, Direction, Reach, Who ? Who->GetPawn() : nullptr);
 	if (Result.Description.IsEmpty())
 	{
+		// Water in reach (a lake, a puddle, a placed pool): a drink of it, as the game's.
+		CEWaterUse::FDrinkable Water;
+		if (ACECharacter* Drinker = Who ? Cast<ACECharacter>(Who->GetPawn()) : nullptr;
+			Drinker && CVarDrinkWater.GetValueOnGameThread() && CEWaterUse::DrinkableAlong(GetWorld(), Start, Direction, Reach, Drinker, Water))
+		{
+			CEWaterUse::Drink(*Drinker, Water);
+			return;
+		}
 		UE_LOG(LogCommonwealth, Log, TEXT("Activate: nothing in reach"));
 		return;
 	}

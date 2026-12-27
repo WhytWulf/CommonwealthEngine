@@ -4966,7 +4966,9 @@ FString ACECharacter::DescribeBehavior() const
 	return Behavior ? Behavior->DescribeActive() + Behavior->DescribeTransitions() : FString();
 }
 
-TOptional<double> ACECharacter::WaterSurface() const
+static TAutoConsoleVariable<bool> CVarWaterContact(TEXT("ce.Water.Contact"), true, TEXT("Water casts its touching spell (WATR YNAM: dirty water's rads) on those in it, once a second."));
+
+TOptional<double> ACECharacter::WaterSurface(FFormKey* OutContactSpell) const
 {
 	// Asked at the feet: water whose surface is above them (cell water, or a placed pond, creek or indoor pool).
 	const FVector Feet = GetActorLocation() - FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight() - 1.0);
@@ -4988,6 +4990,7 @@ TOptional<double> ACECharacter::WaterSurface() const
 	{
 		return {};
 	}
+	if (OutContactSpell) *OutContactSpell = Type ? Type->ContactSpell : FFormKey();
 	// Water over a floor or ceiling isn't ours (a pool upstairs, a flooded room over a corridor): nothing solid may lie
 	// between the feet and the surface. Water shapes don't collide, so the surface itself doesn't block.
 	if (Surface - Feet.Z > 250.0 && CVarWaterCeiling.GetValueOnGameThread()) // over the head: floating at a surface under a pier still swims
@@ -5018,10 +5021,22 @@ void ACECharacter::UpdateWater()
 			break;
 		}
 	}
-	const TOptional<double> Surface = bNoClip ? TOptional<double>() : WaterSurface();
+	FFormKey ContactSpell;
+	const TOptional<double> Surface = bNoClip ? TOptional<double>() : WaterSurface(&ContactSpell);
 	const double Feet = GetActorLocation().Z - Capsule->GetScaledCapsuleHalfHeight();
 	const float Height = 2.f * Capsule->GetScaledCapsuleHalfHeight();
 	Move->WaterImmersion = Surface.IsSet() ? FMath::Clamp(float((Surface.GetValue() - Feet) / Height), 0.f, 1.f) : 0.f;
+	// In it (wading or swimming): the water's touching spell, once a second (the game's dirty water: rads, by the
+	// spell's own conditions). Server only; the dead feel nothing.
+	if (HasAuthority() && Move->WaterImmersion > 0.f && !ContactSpell.IsNull() && !bDead && CVarWaterContact.GetValueOnGameThread())
+	{
+		const double Now = GetWorld()->GetTimeSeconds();
+		if (Now >= NextWaterContact)
+		{
+			NextWaterContact = Now + 1.0;
+			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->CastSpell(ContactSpell, FFormKey(), GetScriptReference());
+		}
+	}
 	if (Surface.IsSet() && Move->WaterImmersion > 0.f && Move->WaterImmersion < 0.9f)
 	{
 		const double Now = GetWorld()->GetTimeSeconds();

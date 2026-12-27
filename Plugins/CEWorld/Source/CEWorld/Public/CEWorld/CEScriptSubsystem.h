@@ -604,6 +604,9 @@ public:
 	TFunction<void(const FFormKey& Target, const FFormKey& Caster, float Seconds)> ShowEffectBurning;
 	/** Game: whether a reference is an actor it has a character for (effects only land on actors). */
 	TFunction<bool(const FFormKey& Reference)> IsLiveActor;
+	/** Game: a harmful effect's magnitude after the target resists it (MGEF resist value: rad resistance against a
+	 *  hazard's rads), on the game's curve for that resistance; unset or unknown: unchanged. */
+	TFunction<float(const FFormKey& Target, const FFormKey& ResistValue, float Magnitude)> ResistedMagnitude;
 
 	/** SetActorCause: whom an object's damage is blamed on (a trap set off by someone). */
 	TMap<FFormKey, FFormKey> ActorCauses;

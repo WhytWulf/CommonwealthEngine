@@ -163,6 +163,28 @@ TOptional<float> ACECharacter::CombatConditionValue(const FCondition& C) const
 	}
 }
 
+float ACECharacter::ResistedMagnitude(const FFormKey& ResistValue, float Magnitude) const
+{
+	const TSharedPtr<const FCEGameData> Data = DamageGameDataOf(*this);
+	UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	if (!Data || !Scripts || ResistValue.IsNull() || Magnitude <= 0.f) return Magnitude;
+	// The game's damage types (dtElectrical..dtPhysical): the one resisted by this value.
+	for (uint32 Id = 0x60A80; Id <= 0x60A87; ++Id)
+	{
+		const CEWorld::FCEDamageTypeInfo Type = CEWorld::DescribeDamageType(*Data, Av(Id));
+		if (Type.Resistance != ResistValue || Type.SettingName.IsEmpty()) continue;
+		auto Setting = [Scripts](const FString& Name, float Default) { return Scripts->GetGameSettingFloat(Name, Default); };
+		const FString& N = Type.SettingName;
+		const CEWorld::FCEResistCurve Curve{ Setting(TEXT("f") + N + TEXT("DamageFactor"), 0.15f), Setting(TEXT("f") + N + TEXT("ArmorDmgReductionExp"), 0.365f),
+			Setting(TEXT("f") + N + TEXT("MinDamageReduction"), 0.05f), Setting(TEXT("f") + N + TEXT("MaxDamageReduction"), 0.99f) };
+		const float Resist = CombatValue(ResistValue) + GetEquipmentEffects().ResistanceTo(Type.Type);
+		const float Through = CEWorld::ResistedDamage(Magnitude, Resist, Curve);
+		if (DamageLog()) UE_LOG(LogCEWorld, Log, TEXT("Combat %s: effect %s %.2f vs %.0f -> %.2f"), *GetScriptReference().ToString(), *N, Magnitude, Resist, Through);
+		return Through;
+	}
+	return Magnitude;
+}
+
 void ACECharacter::TickRadiation()
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();

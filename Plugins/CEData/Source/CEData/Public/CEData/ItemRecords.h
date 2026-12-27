@@ -221,14 +221,24 @@ struct CEDATA_API FSpellInfo
 	TArray<FEffectItem> Effects;
 };
 
-/** A hazard (HAZD DNAM): an area that hurts (fire left by a molotov, gas) for a while. Distances in game units. */
+/**
+ * A hazard (HAZD DNAM): an area that hurts (radiation round a glowing barrel, fire left by a molotov, gas). Radii are in
+ * feet, not game units: RadiationHazardStrong256 says 12 (12 ft = 256 units), RadiationHazardNukaRepeater 24.
+ */
 struct CEDATA_API FHazardInfo
 {
+	/** Flags: only the player is touched; the effect thins out away from the middle (Taper*). */
+	static constexpr uint32 PlayerOnly = 0x01;
+	static constexpr uint32 Tapers = 0x20;
 	FString EditorId;
 	FString Model;
 	uint32 Limit = 0;
 	float Radius = 0.f, Lifetime = 0.f, TargetInterval = 0.f;
 	uint32 Flags = 0;
+	/** Tapering (DNAM 40..48): full strength within TaperFullRadius (feet), then falling off with weight and curve. */
+	float TaperFullRadius = 0.f, TaperWeight = 1.f, TaperCurve = 1.f;
+	/** A radius in cm (from feet). */
+	static float FeetToCm(float Feet) { return Feet * 30.48f; }
 	/** What it does to those in it (SPEL / ENCH), its light and sound. */
 	FFormKey Spell, Light, Sound;
 };

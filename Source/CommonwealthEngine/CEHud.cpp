@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEHud.h"
+#include "CEHazards.h"
 #include "CEHudFramework.h"
 #include "CEWorkshopMode.h"
 #include "CEWorld/CEAppearance.h"
@@ -434,6 +435,32 @@ bool FCEHud::UpdateRollover()
 					}
 				}
 			}
+		}
+	}
+	// Water in reach (nothing else looked at): Drink, under the water activator's own word for it (ATTX: South of the
+	// Sea's "Drink Hyper"), and its name, else the water type's, else "Water".
+	if ((Name.IsEmpty() || Verb.IsEmpty()) && CardData)
+	{
+		CEWaterUse::FDrinkable Water;
+		if (CEWaterUse::DrinkableAlong(PC->GetWorld(), Eyes, Look.Vector(), Reach, PC->GetPawn(), Water))
+		{
+			const UCEScriptSubsystem* Scripts = PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+			const FString Said = Scripts ? Scripts->GetGameSettingString(TEXT("sHUDDrink")) : FString();
+			Verb = Said.IsEmpty() ? FString(TEXT("Drink")) : Said;
+			Name.Reset();
+			FRecordData BaseRecord;
+			FString ReadError;
+			if (!Water.Base.IsNull() && CardData->GetDatabase().Read(Water.Base, BaseRecord, ReadError))
+			{
+				const FString Own = CardData->GetText(BaseRecord, CEData::MakeTag("ATTX")).TrimStartAndEnd();
+				if (!Own.IsEmpty()) Verb = Own;
+				Name = CEInterface::WithoutTags(CardData->GetText(BaseRecord, CEData::MakeTag("FULL")).TrimStartAndEnd());
+				// (Its water type's name otherwise: a trough's "Water".)
+				const FFormKey Type = BaseRecord.GetFormKey(CEData::MakeTag("WNAM"));
+				FRecordData TypeRecord;
+				if (Name.IsEmpty() && !Type.IsNull() && CardData->GetDatabase().Read(Type, TypeRecord, ReadError)) Name = CardData->GetText(TypeRecord, CEData::MakeTag("FULL")).TrimStartAndEnd();
+			}
+			if (Name.IsEmpty()) Name = TEXT("Water");
 		}
 	}
 	const bool bShow = !Name.IsEmpty() && !Verb.IsEmpty();

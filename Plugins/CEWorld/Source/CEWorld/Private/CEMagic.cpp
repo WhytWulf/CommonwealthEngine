@@ -44,6 +44,12 @@ int32 UCEScriptSubsystem::CastSpell(const FFormKey& Spell, const FFormKey& Caste
 		if (!Held.ContainsByPredicate([&](const FHeldSpell& H) { return H.Spell == Spell; })) Held.Add({ Spell, Caster, Scale, bForceConstant });
 	}
 	int32 Started = 0;
+	// A harmful effect the target resists (its resist value: rad resistance against a hazard's rads) lands weaker.
+	auto Resisted = [&](const FMagicEffectInfo& Effect, float Magnitude)
+	{
+		if (Magnitude <= 0.f || Effect.ResistValue.IsNull() || !(Effect.Flags & FMagicEffectInfo::Detrimental) || !ResistedMagnitude) return Magnitude;
+		return ResistedMagnitude(Target, Effect.ResistValue, Magnitude);
+	};
 	for (int32 ItemIndex = 0; ItemIndex < Info.Effects.Num(); ++ItemIndex)
 	{
 		const FEffectItem& Item = Info.Effects[ItemIndex];
@@ -66,7 +72,8 @@ int32 UCEScriptSubsystem::CastSpell(const FFormKey& Spell, const FFormKey& Caste
 		// re-applied while one stands in it), not stacking.
 		if (FActiveEffect* Running = ActiveEffects.FindByPredicate([&](const FActiveEffect& A) { return A.Target == Target && A.Spell == Spell && A.Effect == Item.Effect && A.Item == ItemIndex; }))
 		{
-			if (!bConstant) { Running->Elapsed = 0.f; Running->Caster = Caster; }
+			// (Its strength as now cast: a tapering hazard's grows as one walks in.)
+			if (!bConstant) { Running->Elapsed = 0.f; Running->Caster = Caster; Running->Magnitude = Resisted(Effect, (Effect.Flags & FMagicEffectInfo::NoMagnitude) ? 0.f : Item.Magnitude * Scale); }
 			continue;
 		}
 		FActiveEffect& E = ActiveEffects.AddDefaulted_GetRef();
@@ -86,7 +93,7 @@ int32 UCEScriptSubsystem::CastSpell(const FFormKey& Spell, const FFormKey& Caste
 		E.Value = Effect.ActorValue;
 		E.SecondValue = Effect.SecondActorValue;
 		E.SecondWeight = Effect.SecondValueWeight;
-		E.Magnitude = (Effect.Flags & FMagicEffectInfo::NoMagnitude) ? 0.f : Item.Magnitude * Scale;
+		E.Magnitude = Resisted(Effect, (Effect.Flags & FMagicEffectInfo::NoMagnitude) ? 0.f : Item.Magnitude * Scale);
 		E.Duration = (Effect.Flags & FMagicEffectInfo::NoDuration) ? 0.f : float(Item.Duration);
 		E.bConstant = bConstant;
 		// Fire: by its name, or the shader it plays on those it hits.

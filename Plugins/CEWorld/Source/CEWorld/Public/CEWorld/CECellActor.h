@@ -486,6 +486,8 @@ private:
 		FTransform Transform;
 		FBox LocalBox;
 		FWaterType Type;
+		/** The activator it is (ACTI with a water type: its ATTX names drinking it). */
+		FFormKey Base;
 	};
 	TArray<FPlacedWaterSurface> PlacedWaterSurfaces;
 	/** Frozen (the world weather's Winter): solid ice over the water (made on first freeze), and no water to swim in. */
@@ -508,6 +510,23 @@ public:
 	 * water's type. Waves not included.
 	 */
 	bool FindWaterAt(const FVector& Location, double& OutSurface, const FWaterType*& OutType, double MaxDepth = 3000.0) const;
+	/**
+	 * Where a ray first meets water here (the cell's water or a placed water surface, from above), within MaxDistance
+	 * cm: the distance along it, the water's type and, for placed water, the activator it is. Nothing solid checked.
+	 */
+	bool WaterAlong(const FVector& Start, const FVector& Direction, double MaxDistance, double& OutDistance, const FWaterType*& OutType, FFormKey* OutBase = nullptr) const;
+	/** Placed hazards here (radiation, lingering fire): where (Unreal world) and the reference's scale. */
+	struct FCellHazard
+	{
+		FFormKey Reference;
+		FFormKey Base;
+		FVector Location = FVector::ZeroVector;
+		float Scale = 1.f;
+	};
+	const TArray<FCellHazard>& GetHazards() const { return Hazards; }
+private:
+	TArray<FCellHazard> Hazards;
+public:
 	/** World Z (cm) of the water surface over this XY, if the cell's water covers it (waves not included). */
 	TOptional<double> WaterSurfaceAt(const FVector& Location) const
 	{

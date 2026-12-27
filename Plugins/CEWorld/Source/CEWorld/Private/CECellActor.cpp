@@ -969,6 +969,8 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	{
 		ApplyCellLook(List);
 	}
+	Hazards.Reset();
+	for (const FCellRenderList::FHazard& H : List.Hazards) Hazards.Add({ H.Reference, H.Base, PlacedPosition(H.Placement.Position), H.Placement.Scale });
 
 	// Lights fade out between the cell's light fade distances from the camera.
 	const bool bLightFade = CVarLightFade.GetValueOnGameThread() && List.Lighting.LightFadeEnd > 0.f;
@@ -1177,7 +1179,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 			{
 				// The water shapes' own bounds: a mesh with a little water in it (a sink, a flooded corner) isn't water all over.
 				const FBox WaterBox = Cache->GetWaterBounds(Mesh);
-				PlacedWaterSurfaces.Add({ World, WaterBox.IsValid ? WaterBox : Mesh->GetBounds().GetBox(), *PlacedWater });
+				PlacedWaterSurfaces.Add({ World, WaterBox.IsValid ? WaterBox : Mesh->GetBounds().GetBox(), *PlacedWater, Item.Base });
 				const FBox Placed = PlacedWaterSurfaces.Last().LocalBox.TransformBy(World);
 				UE_LOG(LogCEWorld, Verbose, TEXT("Placed water %s (%s): %s, %s, surface at %.0f"), *Item.Reference.ToString(), *PlacedWater->EditorId,
 					*Item.MeshPath, *Placed.ToString(), Placed.Max.Z);
@@ -4144,6 +4146,45 @@ bool ACECellActor::FindWaterAt(const FVector& Location, double& OutSurface, cons
 			OutType = &W.Type;
 			bFound = true;
 		}
+	}
+	return bFound;
+}
+
+bool ACECellActor::WaterAlong(const FVector& Start, const FVector& Direction, double MaxDistance, double& OutDistance, const FWaterType*& OutType, FFormKey* OutBase) const
+{
+	if (bWaterFrozen || Direction.Z >= -1e-4) return false; // (only met from above)
+	bool bFound = false;
+	OutDistance = MaxDistance;
+	auto Meet = [&](double SurfaceZ) -> TOptional<double>
+	{
+		const double T = (SurfaceZ - Start.Z) / Direction.Z;
+		return T >= 0.0 && T <= OutDistance ? TOptional<double>(T) : TOptional<double>();
+	};
+	if (WaterHeightCm.IsSet())
+	{
+		if (const TOptional<double> T = Meet(WaterHeightCm.GetValue()); T && HasWaterAt(Start + Direction * *T))
+		{
+			OutDistance = *T;
+			OutType = &WaterType;
+			if (OutBase) *OutBase = FFormKey();
+			bFound = true;
+		}
+	}
+	for (const FPlacedWaterSurface& W : PlacedWaterSurfaces)
+	{
+		const FVector LocalStart = W.Transform.InverseTransformPosition(Start);
+		const FVector LocalDir = W.Transform.InverseTransformVector(Direction);
+		if (LocalDir.Z >= -1e-6) continue;
+		const double LocalT = (W.LocalBox.Max.Z - LocalStart.Z) / LocalDir.Z;
+		if (LocalT < 0.0) continue;
+		const FVector LocalHit = LocalStart + LocalDir * LocalT;
+		if (LocalHit.X < W.LocalBox.Min.X || LocalHit.X > W.LocalBox.Max.X || LocalHit.Y < W.LocalBox.Min.Y || LocalHit.Y > W.LocalBox.Max.Y) continue;
+		const double T = FVector::Dist(Start, W.Transform.TransformPosition(LocalHit));
+		if (T > OutDistance) continue;
+		OutDistance = T;
+		OutType = &W.Type;
+		if (OutBase) *OutBase = W.Base;
+		bFound = true;
 	}
 	return bFound;
 }

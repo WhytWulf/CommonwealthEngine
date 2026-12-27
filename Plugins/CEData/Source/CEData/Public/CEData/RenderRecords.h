@@ -179,6 +179,10 @@ struct CEDATA_API FWaterType
 	 * their course (ExtCreekSanctuaryWater south, ExtRiverCharlesUpper north); placed pieces with a current (REFR XWCU)
 	 * repeat the same vector. Drives the surface noise scroll. */
 	FVector2f Scroll = FVector2f::ZeroVector;
+	/** XNAM: the spell drinking it casts on the drinker (most water: WaterRadiationDrinking, a little health and rads). */
+	FFormKey ConsumeSpell;
+	/** YNAM: the spell being in it casts, again and again (WaterRadiationHazard: rads, by its own conditions). */
+	FFormKey ContactSpell;
 };
 
 struct CEDATA_API FLightInfo
@@ -484,6 +488,16 @@ struct CEDATA_API FCellRenderList
 		FRadioReceiver Receiver;
 	};
 	TArray<FRadio> Radios;
+
+	/** Placed hazards (PHZD of a HAZD: radiation round glowing barrels and craters, lingering fires): their spell on
+	 *  those within reach, again each target interval. */
+	struct FHazard
+	{
+		FFormKey Reference;
+		FFormKey Base;
+		FPlacement Placement;
+	};
+	TArray<FHazard> Hazards;
 
 	/** Bendable splines (power lines, wires, ropes): drawn as sagging tubes between their two ends. */
 	struct FSpline

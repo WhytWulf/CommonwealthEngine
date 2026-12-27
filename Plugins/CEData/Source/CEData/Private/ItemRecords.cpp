@@ -320,6 +320,9 @@ bool CEData::DecodeHazard(const FRecordData& R, FHazardInfo& Out)
 	Out.Spell = R.GetFormKey(D, 24);
 	Out.Light = R.GetFormKey(D, 28);
 	Out.Sound = R.GetFormKey(D, 36);
+	R.Read(D, 40, Out.TaperFullRadius);
+	R.Read(D, 44, Out.TaperWeight);
+	R.Read(D, 48, Out.TaperCurve);
 	return true;
 }
 

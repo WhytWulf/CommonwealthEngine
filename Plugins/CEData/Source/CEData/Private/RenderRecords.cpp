@@ -198,6 +198,8 @@ bool CEData::DecodeWaterType(const FRecordData& R, FWaterType& Out)
 	}
 	R.Read(MakeTag("NAM0"), 0, Out.Scroll.X);
 	R.Read(MakeTag("NAM0"), 4, Out.Scroll.Y);
+	Out.ConsumeSpell = R.GetFormKey(MakeTag("XNAM"));
+	Out.ContactSpell = R.GetFormKey(MakeTag("YNAM"));
 	return true;
 }
 
@@ -688,6 +690,8 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 		if (bStartsDisabled)
 		{
 			const TSharedPtr<FBaseObject> Dormant = Ref.Type == MakeTag("ACHR") || Ref.Base.IsNull() ? nullptr : GetBase(Ref.Base);
+			// A hazard a script switches on later (its state is the script subsystem's IsDisabled).
+			if (Dormant && Dormant->Type == MakeTag("HAZD")) Out.Hazards.Add({ Ref.Form, Dormant->Form, Ref.Placement });
 			if (Dormant && Dormant->Type == MakeTag("DOOR") && Ref.bHasTeleport)
 			{
 				FCellRenderList::FDoor& Door = Out.Doors.AddDefaulted_GetRef();
@@ -733,6 +737,11 @@ bool CEData::BuildCellRenderList(const FFormDatabase& Database, const FFormKey& 
 			continue;
 		}
 		if (Base->bIsRadio) Out.Radios.Add({ Ref.Form, Base->Form, Ref.Placement, Base->Radio });
+		if (Base->Type == MakeTag("HAZD"))
+		{
+			Out.Hazards.Add({ Ref.Form, Base->Form, Ref.Placement });
+			if (Base->Model.IsEmpty()) continue;
+		}
 		if (Base->Type == MakeTag("DOOR"))
 		{
 			FCellRenderList::FDoor& Door = Out.Doors.AddDefaulted_GetRef();
