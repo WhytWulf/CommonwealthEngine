@@ -126,6 +126,35 @@ void UCEScriptSubsystem::WorkshopRemove(const FFormKey& Reference)
 	UE_LOG(LogCEWorld, Log, TEXT("Workshop: scrapped %s"), *Reference.ToString());
 }
 
+TArray<FFormKey> UCEScriptSubsystem::GetWorkshopDestroyed(const FFormKey& Workbench) const
+{
+	TArray<FFormKey> Out;
+	if (!State || Workbench.IsNull()) return Out;
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	const FFormKey Kw = WorkshopItemKeyword(Data.Get());
+	if (Kw.IsNull()) return Out;
+	for (const FFormKey& Ref : State->Destroyed)
+	{
+		const FFormKey* Bench = State->Links.Find({ Ref, Kw });
+		if (Bench && *Bench == Workbench && !State->Deleted.Contains(Ref) && !State->WorkshopRemoved.Contains(Ref)) Out.Add(Ref);
+	}
+	return Out;
+}
+
+void UCEScriptSubsystem::WorkshopRepair(const FFormKey& Reference, const FFormKey& Workbench)
+{
+	if (!State || Reference.IsNull()) return;
+	State->Destroyed.Remove(Reference);
+	State->DestructionDamage.Remove(Reference);
+	State->DestructionStages.Remove(Reference);
+	if (ClearReferenceDestruction) ClearReferenceDestruction(Reference);
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: repaired %s for %s"), *Reference.ToString(), *Workbench.ToString());
+	if (!EnsureVM()) return;
+	auto Obj = [this](const FFormKey& F) { return FScriptValue::MakeObject(VM->InstanceAs(GetObject(F), TEXT("ObjectReference"))); };
+	if (!Workbench.IsNull()) SendRefEvent(Workbench, TEXT("OnWorkshopObjectRepaired"), { Obj(Reference) });
+	SendRefEvent(Reference, TEXT("OnWorkshopObjectRepaired"), { Obj(Workbench) });
+}
+
 TArray<UCEScriptSubsystem::FWorkshopPlaced> UCEScriptSubsystem::GetWorkshopPlaced() const
 {
 	TArray<FWorkshopPlaced> Out;

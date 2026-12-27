@@ -40,6 +40,8 @@ public:
 	const FFormKey& GetWorkbench() const { return Workbench; }
 	/** The workbench's stock, and its people and happiness (the host's scripts keep those). */
 	void SetStock(const FFormKey& ForWorkbench, const TArray<FCEInventoryItem>& Items, float InPeople = 0.f, float InHappiness = 0.f);
+	/** The workbench's broken things R repairs (the host's list). */
+	void SetRepairable(const FFormKey& ForWorkbench, TSet<FFormKey>&& Broken);
 	void Tick(float DeltaSeconds);
 	/** Keys from the input pre-processor while active; true: used (the game doesn't see it). */
 	bool OnKey(const FKey& Key, bool bDown);
@@ -109,6 +111,13 @@ private:
 	FFormKey Looked;
 	FFormKey LookedBase;
 	bool bLookedBuilt = false;
+	/** What's looked at is broken and R repairs it (Repairable). */
+	bool bLookedRepair = false;
+	TSet<FFormKey> Repairable;
+	/** R's question asked (a box is up): R isn't asked again till it's answered. */
+	bool bAsking = false;
+	/** R on the world's thing (asks first with ce.Workshop.ConfirmScrap), or on a broken one (repairs it, asking first). */
+	void ScrapOrRepairLooked();
 	void UpdateLooked();
 
 	/** Ghost: what's held (its own look, tinted); Mark: what's looked at (tinted shell). */

@@ -3762,6 +3762,37 @@ void ACECellActor::TickBrokenLights(double Now)
 	}
 }
 
+void ACECellActor::DescribeReference(const FFormKey& Reference, TArray<FString>& Lines) const
+{
+	for (int32 i = 0; i < PlacedItems.Num(); ++i)
+	{
+		const FCellRenderList::FItem& Item = PlacedItems[i];
+		if (Item.Reference != Reference) continue;
+		Lines.Add(FString::Printf(TEXT("%s item %d: %s base %s%s"), *GetName(), i, *Item.MeshPath, *Item.Base.ToString(), Item.bStartsDisabled ? TEXT(" starts disabled") : TEXT("")));
+		for (const TPair<TObjectKey<UPrimitiveComponent>, TArray<int32>>& Pair : ComponentItems)
+		{
+			if (!Pair.Value.Contains(i)) continue;
+			const UPrimitiveComponent* C = Pair.Key.ResolveObjectPtr();
+			if (!C) continue;
+			TSet<FFormKey> Refs;
+			for (int32 j : Pair.Value) if (PlacedItems.IsValidIndex(j)) Refs.Add(PlacedItems[j].Reference);
+			Lines.Add(FString::Printf(TEXT("  %s %s: %d items of %d references, hidden %d, collision %d"), *C->GetClass()->GetName(), *C->GetName(), Pair.Value.Num(), Refs.Num(),
+				C->bHiddenInGame ? 1 : 0, int32(C->GetCollisionEnabled())));
+			if (const UInstancedStaticMeshComponent* Batch = Cast<UInstancedStaticMeshComponent>(C))
+			{
+				for (int32 k = 0; k < Pair.Value.Num(); ++k)
+				{
+					FTransform T;
+					Batch->GetInstanceTransform(k, T, true);
+					const int32 j = Pair.Value[k];
+					Lines.Add(FString::Printf(TEXT("    instance %d of %d: %s at %s scale %.2f"), k, Batch->GetInstanceCount(), PlacedItems.IsValidIndex(j) ? *PlacedItems[j].Reference.ToString() : TEXT("?"),
+						*T.GetLocation().ToCompactString(), T.GetScale3D().X));
+				}
+			}
+		}
+	}
+}
+
 FFormKey ACECellActor::ReferenceAt(const FHitResult& Hit) const
 {
 	const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
@@ -4189,7 +4220,7 @@ bool ACECellActor::WaterAlong(const FVector& Start, const FVector& Direction, do
 	return bFound;
 }
 
-FFormKey ACECellActor::ReferenceAlong(const FVector& From, const FVector& Direction, double MaxDistance, TFunctionRef<bool(const FFormKey& Base)> Accept, double& Along) const
+FFormKey ACECellActor::ReferenceAlong(const FVector& From, const FVector& Direction, double MaxDistance, TFunctionRef<bool(const FFormKey& Reference, const FFormKey& Base)> Accept, double& Along) const
 {
 	const UCEWorldSubsystem* Subsystem = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr;
@@ -4197,12 +4228,14 @@ FFormKey ACECellActor::ReferenceAlong(const FVector& From, const FVector& Direct
 	Along = MaxDistance;
 	if (!Cache || !Bounds.IsValid || FMath::LineBoxIntersection(Bounds.ExpandBy(100.0), From, From + Direction * MaxDistance, Direction * MaxDistance) == false) return Best;
 	TSet<FFormKey> Refused;
+	const UCEScriptSubsystem* Scripts = GetWorld() ? GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 	for (const FCellRenderList::FItem& Item : PlacedItems)
 	{
 		if (Item.bHasLocal || Item.MeshPath.IsEmpty() || Refused.Contains(Item.Reference)) continue;
 		const FTransform World = PlacedTransform(Item.Placement);
 		if (FVector::DistSquared(World.GetLocation(), From) > FMath::Square(MaxDistance + 2000.0)) continue;
-		if (!Accept(Item.Base)) { Refused.Add(Item.Reference); continue; }
+		// (Not what's disabled: a mod's stand-in in its place is what's there.)
+		if (!Accept(Item.Reference, Item.Base) || (Scripts && Scripts->IsDisabled(Item.Reference))) { Refused.Add(Item.Reference); continue; }
 		const UStaticMesh* Mesh = Cache->FindMesh(Item.MeshPath);
 		if (!Mesh) continue;
 		// In the model's own space: its bounds against the ray brought there.

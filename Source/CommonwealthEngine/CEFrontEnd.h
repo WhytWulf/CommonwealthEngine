@@ -79,6 +79,8 @@ public:
 	const TSharedPtr<CEUI::FSwfNode>& GetContainerRoot() const { return LootRoot; }
 	/** A script's message box: shown until a button is picked (its index goes to the server). */
 	void ShowMessageBox(int32 Id, const FString& Title, const FString& Text, const TArray<FString>& Buttons);
+	/** A box of this player's own (no script's): the button picked goes to OnChosen, not to the host. */
+	void ShowLocalMessageBox(const FString& Text, const TArray<FString>& Buttons, TFunction<void(int32)> OnChosen);
 	/** Picks a button of the open message box (false if none is open). */
 	bool ChooseMessageBoxButton(int32 Index);
 	bool IsMessageBoxOpen() const { return MessageBoxId != INDEX_NONE; }
@@ -292,6 +294,8 @@ private:
 	/** Boxes waiting behind the open one (each script waits for its own answer), and the screen to go back to. */
 	struct FQueuedBox { int32 Id; FString Title, Text; TArray<FString> Buttons; };
 	TArray<FQueuedBox> QueuedBoxes;
+	TMap<int32, TFunction<void(int32)>> LocalBoxes;
+	int32 NextLocalBox = -1000;
 	/** The box, drawn over whatever screen is open (or play). */
 	TSharedPtr<SWidget> BoxWidget;
 	void ShowNextMessageBox();

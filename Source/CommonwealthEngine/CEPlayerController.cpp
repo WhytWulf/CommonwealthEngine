@@ -853,6 +853,16 @@ void ACEPlayerController::watches()
 	for (const FString& Line : Lines) UE_LOG(LogCommonwealth, Log, TEXT("watches: %s"), *Line);
 }
 
+void ACEPlayerController::refdraw(const FString& Reference)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const FFormKey Ref = CEData::ParseFormKey(Reference);
+	TArray<FString> Lines;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) It->DescribeReference(Ref, Lines);
+	UE_LOG(LogCommonwealth, Log, TEXT("refdraw %s: disabled %d, %d lines"), *Ref.ToString(), Scripts && Scripts->IsDisabled(Ref) ? 1 : 0, Lines.Num());
+	for (const FString& L : Lines) UE_LOG(LogCommonwealth, Log, TEXT("refdraw   %s"), *L);
+}
+
 void ACEPlayerController::whereami(const FString& Reference)
 {
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();

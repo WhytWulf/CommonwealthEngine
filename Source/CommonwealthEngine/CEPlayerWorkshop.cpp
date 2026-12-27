@@ -107,6 +107,59 @@ void ACEPlayerController::ServerWorkshopStockFor(const FFormKey& Workbench)
 	// People and happiness: the scripts' (WorkshopParent keeps them on the workbench).
 	using R = CEWorkshop::FRatings;
 	ClientWorkshopStock(FCEFormRef(Workbench), Stock, Scripts->GetActorValue(Workbench, R::Value(CEWorkshop::RatingIds::Population)), Scripts->GetActorValue(Workbench, R::Value(CEWorkshop::RatingIds::Happiness)));
+	TArray<FCEFormRef> Broken;
+	for (const FFormKey& Ref : Scripts->GetWorkshopDestroyed(Workbench)) Broken.Add(FCEFormRef(Ref));
+	ClientWorkshopRepairable(FCEFormRef(Workbench), Broken);
+}
+
+bool ACEPlayerController::PayWorkshopCost(const FFormKey& Workbench, TConstArrayView<TPair<FFormKey, int32>> Cost)
+{
+	UCEWorkshopSubsystem* Ws = WorkshopOf(this);
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const CEWorkshop::FCatalog* Catalog = Ws ? Ws->GetCatalog() : nullptr;
+	if (!Scripts || !Catalog) return false;
+	if (CVarWorkshopFree.GetValueOnGameThread() || ACECharacter::IsGodMode() || Cost.IsEmpty()) return true;
+	TMap<FFormKey, int32>& Bench = Scripts->ReferenceContents(Workbench);
+	ACECharacter* Builder = Cast<ACECharacter>(GetPawn());
+	TMap<FFormKey, int32> Stock = Bench;
+	if (Builder) for (const FCEInventoryItem& I : Builder->GetInventory()) Stock.FindOrAdd(I.Item.ToKey()) += I.Count;
+	const TMap<FFormKey, int32> Before = Stock;
+	if (!CEWorkshop::Pay(*Catalog, Stock, Cost)) return false;
+	for (const TPair<FFormKey, int32>& Was : Before)
+	{
+		int32 Used = Was.Value - Stock.FindRef(Was.Key);
+		if (Used <= 0) continue;
+		int32& InBench = Bench.FindOrAdd(Was.Key);
+		const int32 FromBench = FMath::Min(InBench, Used);
+		InBench -= FromBench;
+		if (InBench <= 0) Bench.Remove(Was.Key);
+		Used -= FromBench;
+		if (Used > 0 && Builder) Builder->RemoveItem(Was.Key, Used);
+	}
+	// Junk broken down: what wasn't needed goes to the workbench.
+	for (const TPair<FFormKey, int32>& Now : Stock) if (Now.Value > Before.FindRef(Now.Key)) Bench.FindOrAdd(Now.Key) += Now.Value - Before.FindRef(Now.Key);
+	return true;
+}
+
+void ACEPlayerController::ServerWorkshopRepair_Implementation(FCEFormRef Reference, FCEFormRef Workbench)
+{
+	UCEWorkshopSubsystem* Ws = WorkshopOf(this);
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const CEWorkshop::FWorkshop* W = WorkshopFor(GetPawn(), Workbench.ToKey());
+	const CEWorkshop::FCatalog* Catalog = Ws ? Ws->GetCatalog() : nullptr;
+	const FFormKey Ref = Reference.ToKey();
+	if (!W || !Catalog || !Scripts || !Scripts->GetWorkshopDestroyed(W->Workbench).Contains(Ref)) { ClientNotification(TEXT("That can't be repaired")); return; }
+	if (!PayWorkshopCost(W->Workbench, Catalog->RepairCost(Scripts->ReferenceBase(Ref)))) { ClientNotification(TEXT("Not enough components")); return; }
+	Scripts->WorkshopRepair(Ref, W->Workbench);
+	ServerWorkshopStockFor(W->Workbench);
+}
+
+void ACEPlayerController::ClientWorkshopRepairable_Implementation(FCEFormRef Workbench, const TArray<FCEFormRef>& Broken)
+{
+	if (!Workshop) return;
+	TSet<FFormKey> Set;
+	for (const FCEFormRef& B : Broken) Set.Add(B.ToKey());
+	Workshop->SetRepairable(Workbench.ToKey(), MoveTemp(Set));
 }
 
 void ACEPlayerController::ServerWorkshopBuild_Implementation(FCEFormRef Recipe, FCEFormRef Workbench, FVector Location, float Yaw)
@@ -131,28 +184,7 @@ void ACEPlayerController::ServerWorkshopBuild_Implementation(FCEFormRef Recipe, 
 		if (Here >= Max) { ClientNotification(TEXT("This settlement can't hold any more")); return; }
 	}
 	// Paid from the workbench first, then what the builder carries (junk broken down as needed).
-	if (!CVarWorkshopFree.GetValueOnGameThread() && !ACECharacter::IsGodMode() && R->Components.Num())
-	{
-		TMap<FFormKey, int32>& Bench = Scripts->ReferenceContents(W->Workbench);
-		ACECharacter* Builder = Cast<ACECharacter>(GetPawn());
-		TMap<FFormKey, int32> Stock = Bench;
-		if (Builder) for (const FCEInventoryItem& I : Builder->GetInventory()) Stock.FindOrAdd(I.Item.ToKey()) += I.Count;
-		const TMap<FFormKey, int32> Before = Stock;
-		if (!CEWorkshop::Pay(*Catalog, Stock, R->Components)) { ClientNotification(TEXT("Not enough components")); return; }
-		for (const TPair<FFormKey, int32>& Was : Before)
-		{
-			int32 Used = Was.Value - Stock.FindRef(Was.Key);
-			if (Used <= 0) continue;
-			int32& InBench = Bench.FindOrAdd(Was.Key);
-			const int32 FromBench = FMath::Min(InBench, Used);
-			InBench -= FromBench;
-			if (InBench <= 0) Bench.Remove(Was.Key);
-			Used -= FromBench;
-			if (Used > 0 && Builder) Builder->RemoveItem(Was.Key, Used);
-		}
-		// Junk broken down: what wasn't needed goes to the workbench.
-		for (const TPair<FFormKey, int32>& Now : Stock) if (Now.Value > Before.FindRef(Now.Key)) Bench.FindOrAdd(Now.Key) += Now.Value - Before.FindRef(Now.Key);
-	}
+	if (!PayWorkshopCost(W->Workbench, R->Components)) { ClientNotification(TEXT("Not enough components")); return; }
 	const FFormKey Built = Ws->HostBuild(R->Created, PlacementFor(Location, Yaw), W->Workbench);
 	UE_LOG(LogCommonwealth, Log, TEXT("Workshop: %s built %s (%s) at %s"), *GetName(), *R->Name, *Built.ToString(), *Location.ToCompactString());
 	ServerWorkshopStockFor(W->Workbench);

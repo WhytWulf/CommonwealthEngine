@@ -107,8 +107,14 @@ TSharedRef<CEWorkshop::FCatalog> CEWorkshop::FCatalog::Build(const FCEGameData& 
 		Recipe.Created = R.GetFormKey(MakeTag("CNAM"));
 		Recipe.Workbench = R.GetFormKey(MakeTag("BNAM"));
 		Recipe.Categories = FormIds(R, MakeTag("FNAM"));
-		if (Recipe.Created.IsNull() || Recipe.Categories.IsEmpty() || !IsWorkshopBench(Recipe.Workbench)) continue;
+		if (Recipe.Created.IsNull() || !IsWorkshopBench(Recipe.Workbench)) continue;
 		Recipe.Components = Pairs(R, MakeTag("FVPA"));
+		// In no menu: what putting it back takes, when it's broken (destroyed) in a settlement.
+		if (Recipe.Categories.IsEmpty())
+		{
+			if (Recipe.Components.Num()) C->Repair.FindOrAdd(Recipe.Created, Recipe.Components);
+			continue;
+		}
 		uint16 Priority = 0;
 		R.Read(MakeTag("INTV"), 2, Priority);
 		Recipe.Priority = Priority;
@@ -196,6 +202,13 @@ TSharedRef<CEWorkshop::FCatalog> CEWorkshop::FCatalog::Build(const FCEGameData& 
 	C->Root.Name = TEXT("Workshop");
 	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %d recipes in %d categories, %d scrappable bases, menu of %d"), C->Recipes.Num(), ByCategory.Num(), C->Scrap.Num(), C->Root.Children.Num());
 	return C;
+}
+
+TArray<TPair<FFormKey, int32>> CEWorkshop::FCatalog::RepairCost(const FFormKey& Base) const
+{
+	if (const TArray<TPair<FFormKey, int32>>* Cost = Repair.Find(Base)) return *Cost;
+	if (const int32* Recipe = RecipeOfBase.Find(Base)) return Recipes[*Recipe].Components;
+	return {};
 }
 
 TArray<TPair<FFormKey, int32>> CEWorkshop::FCatalog::ScrapYield(const FFormKey& Base) const

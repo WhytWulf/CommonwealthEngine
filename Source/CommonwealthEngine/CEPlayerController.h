@@ -136,6 +136,12 @@ public:
 	/** Store something built, or scrap something of the world's, in a workshop. */
 	UFUNCTION(Server, Reliable)
 	void ServerWorkshopRemove(FCEFormRef Reference, FCEFormRef Workbench);
+	/** Client -> server: something broken in the settlement put back (R on it), paid for with its repair cost. */
+	UFUNCTION(Server, Reliable)
+	void ServerWorkshopRepair(FCEFormRef Reference, FCEFormRef Workbench);
+	/** Server -> client: the workbench's broken things that can be repaired (with its stock). */
+	UFUNCTION(Client, Reliable)
+	void ClientWorkshopRepairable(FCEFormRef Workbench, const TArray<FCEFormRef>& Broken);
 	/** Client -> server: workshop mode wanted where the player stands (V held); entered if they're in a build area. */
 	UFUNCTION(Server, Reliable)
 	void ServerWorkshopHere();
@@ -173,6 +179,8 @@ public:
 	void ServerPerkActivate(FCEFormRef Target, FCEFormRef Perk, int32 EntryId);
 	/** Server: sends a workbench's stock to this player. */
 	void ServerWorkshopStockFor(const FFormKey& Workbench);
+	/** Server: takes a cost from the workbench, then from what this player carries (junk broken down); false: not enough. */
+	bool PayWorkshopCost(const FFormKey& Workbench, TConstArrayView<TPair<FFormKey, int32>> Cost);
 	/** Server: the workbench whose workshop mode Who may use (its build area holds them), else null. */
 	static const CEWorkshop::FWorkshop* WorkshopFor(APawn* Who, const FFormKey& Workbench, double Slack = 1500.0);
 	class FCEWorkshopMode* GetWorkshopMode() const { return Workshop.Get(); }
@@ -1044,6 +1052,9 @@ public:
 	/** Debug: where the player (or a reference) is as scripts see it: cell, worldspace, location chain. */
 	UFUNCTION(Exec)
 	void whereami(const FString& Reference = TEXT(""));
+	/** Debug: how a reference is drawn in the loaded cells (components, shared, hidden, collision) and whether scripts have it disabled. */
+	UFUNCTION(Exec)
+	void refdraw(const FString& Reference);
 	/** Lists the scripts' distance watches and how far apart their references are now. */
 	UFUNCTION(Exec)
 	void watches();

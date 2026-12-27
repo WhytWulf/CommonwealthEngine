@@ -152,6 +152,12 @@ namespace CEWorkshop
 		TMap<FFormKey, TArray<TPair<FFormKey, int32>>> ItemComponents;
 		/** Created base -> its recipe (the first). */
 		TMap<FFormKey, int32> RecipeOfBase;
+		/**
+		 * Base -> what repairing it takes: recipes in no menu category for it (a workshop's broken things put back:
+		 * Rebuild Settlements' ruins), else what building it takes.
+		 */
+		TMap<FFormKey, TArray<TPair<FFormKey, int32>>> Repair;
+		TArray<TPair<FFormKey, int32>> RepairCost(const FFormKey& Base) const;
 
 		/** Whether a base in a settlement can be scrapped (a scrap recipe names it, or it's something workshops build). */
 		bool CanScrap(const FFormKey& Base) const { return Scrap.Contains(Base) || RecipeOfBase.Contains(Base); }

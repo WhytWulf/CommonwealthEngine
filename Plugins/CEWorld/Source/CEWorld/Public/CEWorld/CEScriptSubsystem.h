@@ -214,6 +214,10 @@ public:
 	/** Stored or scrapped: something built is gone; a reference of the world's is scrapped for good (disabled, and
 	 *  listed so every player hides it). OnWorkshopObjectDestroyed. */
 	void WorkshopRemove(const FFormKey& Reference);
+	/** Things destroyed (SetDestroyed, broken) that are this workbench's (linked to it by WorkshopItemKeyword): what can be repaired. */
+	TArray<FFormKey> GetWorkshopDestroyed(const FFormKey& Workbench) const;
+	/** One of them put back: not destroyed any more, and OnWorkshopObjectRepaired on the workbench and on it. */
+	void WorkshopRepair(const FFormKey& Reference, const FFormKey& Workbench);
 	/** A wire joining two things built (a reference of Base, placed at its middle). */
 	FFormKey WorkshopPlaceWire(const FFormKey& Base, const FPlacement& Placement, const FFormKey& Workbench, const FFormKey& From, const FFormKey& To);
 	/** Wires: the two ends (empty for anything else). */

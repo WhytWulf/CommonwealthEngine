@@ -35,6 +35,7 @@ using namespace CEUI;
 
 static TAutoConsoleVariable<float> CVarWireReach(TEXT("ce.Workshop.WireReach"), 3000.f, TEXT("The longest wire (cm) workshop mode lets you run."));
 static TAutoConsoleVariable<float> CVarSnapReach(TEXT("ce.Workshop.SnapReach"), 150.f, TEXT("How close (cm) a held piece's snap point must come to a built piece's to join it."));
+static TAutoConsoleVariable<bool> CVarConfirmScrap(TEXT("ce.Workshop.ConfirmScrap"), true, TEXT("Scrapping the world's things and repairing broken ones ask first (the game's Scrap %s? box)."));
 static TAutoConsoleVariable<int32> CVarWorkshopLog(TEXT("ce.Workshop.Log"), 0, TEXT("1: log workshop mode's keys, picks and placements; 2: where what's held is, each second; 3: what it sits inside, each frame."));
 
 namespace
@@ -497,6 +498,15 @@ void FCEWorkshopMode::SetStock(const FFormKey& ForWorkbench, const TArray<FCEInv
 	Refresh();
 }
 
+void FCEWorkshopMode::SetRepairable(const FFormKey& ForWorkbench, TSet<FFormKey>&& Broken)
+{
+	if (ForWorkbench != Workbench) return;
+	Repairable = MoveTemp(Broken);
+	// Repaired (or gone): not looked at as broken any more.
+	if (bLookedRepair && !Repairable.Contains(Looked)) Looked = FFormKey();
+	Refresh();
+}
+
 // ---------------------------------------------------------------- holding
 
 void FCEWorkshopMode::Hold(EHeld What, const FFormKey& Base, int32 Recipe, const FFormKey& Reference)
@@ -814,7 +824,7 @@ void FCEWorkshopMode::UpdateLooked()
 			{
 				const FFormKey Ref = Cell->ReferenceAt(Hit);
 				FFormKey Base;
-				if (!Ref.IsNull() && Cell->FindReference(Ref, At, &Base) && C->CanScrap(Base) && !Ws->IsScrapped(Ref)) { Now = Ref; NowBase = Base; }
+				if (!Ref.IsNull() && Cell->FindReference(Ref, At, &Base) && (C->CanScrap(Base) || Repairable.Contains(Ref)) && !Ws->IsScrapped(Ref)) { Now = Ref; NowBase = Base; }
 			}
 		}
 		// Bushes, plants and leaves the trace goes through (no collision, or only a trunk's): aimed at where the aim
@@ -828,7 +838,7 @@ void FCEWorkshopMode::UpdateLooked()
 			for (TActorIterator<ACECellActor> It(World); It; ++It)
 			{
 				double Along = 0.0;
-				const FFormKey Ref = It->ReferenceAlong(Eyes, ViewRot.Vector(), Best, [&](const FFormKey& Base) { return C->CanScrap(Base); }, Along);
+				const FFormKey Ref = It->ReferenceAlong(Eyes, ViewRot.Vector(), Best, [&](const FFormKey& R, const FFormKey& Base) { return C->CanScrap(Base) || Repairable.Contains(R); }, Along);
 				if (Ref.IsNull() || Ref == Now || Ws->IsScrapped(Ref) || Along >= Best || !W->Contains(Eyes + ViewRot.Vector() * Along)) continue;
 				Best = Along;
 				BestRef = Ref;
@@ -844,6 +854,7 @@ void FCEWorkshopMode::UpdateLooked()
 	Looked = Now;
 	LookedBase = NowBase;
 	bLookedBuilt = bNowBuilt;
+	bLookedRepair = !bNowBuilt && Repairable.Contains(Now);
 	const FCEWorkshopItem* LookedItem = bLookedBuilt && Ws ? Ws->GetItems().Find(Looked) : nullptr;
 	if (!LookedItem || !LookedItem->IsWire()) HideActor(WireMark);
 	if (Looked.IsNull()) HideActor(Mark);
@@ -858,7 +869,7 @@ void FCEWorkshopMode::UpdateLooked()
 		MarkReference = FFormKey();
 		HideActor(Mark);
 		ShowParts(Mark, MarkReference, LookedBase, At, true, MarkTint);
-		if (UMaterialInstanceDynamic* Tint = MarkTint.Get()) Tint->SetVectorParameterValue(TEXT("Color"), bLookedBuilt ? Built : Scrappable);
+		if (UMaterialInstanceDynamic* Tint = MarkTint.Get()) Tint->SetVectorParameterValue(TEXT("Color"), bLookedBuilt ? Built : bLookedRepair ? Valid : Scrappable);
 	}
 	if (bChanged) Refresh();
 }
@@ -1119,7 +1130,7 @@ bool FCEWorkshopMode::OnKey(const FKey& Key, bool bDown)
 	}
 	else if (Key == EKeys::R)
 	{
-		if (!Looked.IsNull() && PC) PC->ServerWorkshopRemove(FCEFormRef(Looked), FCEFormRef(Workbench));
+		ScrapOrRepairLooked();
 	}
 	else if (Key == EKeys::Up || Key == EKeys::Tab)
 	{
@@ -1132,6 +1143,61 @@ bool FCEWorkshopMode::OnKey(const FKey& Key, bool bDown)
 	}
 	Refresh();
 	return true;
+}
+
+void FCEWorkshopMode::ScrapOrRepairLooked()
+{
+	ACEPlayerController* PC = Owner.Get();
+	if (Looked.IsNull() || !PC || bAsking) return;
+	const FFormKey Ref = Looked, Bench = Workbench, Base = LookedBase;
+	const bool bRepair = bLookedRepair;
+	const TWeakObjectPtr<ACEPlayerController> WeakPC(PC);
+	auto Go = [WeakPC, Ref, Bench, bRepair]
+	{
+		ACEPlayerController* P = WeakPC.Get();
+		if (!P) return;
+		if (bRepair) P->ServerWorkshopRepair(FCEFormRef(Ref), FCEFormRef(Bench));
+		else P->ServerWorkshopRemove(FCEFormRef(Ref), FCEFormRef(Bench));
+	};
+	FCEFrontEnd* Menus = PC->GetFrontEnd();
+	// Storing what was built gives it back whole: nothing to ask.
+	if (bLookedBuilt || !Menus || !CVarConfirmScrap.GetValueOnGameThread()) { Go(); return; }
+	UCEScriptSubsystem* Scripts = PC->GetWorld() ? PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
+	TSharedPtr<const FCEGameData> Data;
+	if (UCEWorldSubsystem* World = PC->GetGameInstance() ? PC->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr) { FString E; Data = World->IsGameDataReady() ? World->GetGameData(E) : nullptr; }
+	const CEWorkshop::FCatalog* C = Catalog();
+	auto Setting = [Scripts](const TCHAR* Name, const TCHAR* Fallback) { const FString T = Scripts ? Scripts->GetGameSettingString(Name) : FString(); return T.IsEmpty() ? FString(Fallback) : T; };
+	const FString Name = Data ? CEInterface::WithoutTags(Data->GetDisplayName(Base)) : FString();
+	FString Text;
+	TArray<FString> Buttons = { Setting(TEXT("sYes"), TEXT("Yes")), Setting(TEXT("sNo"), TEXT("No")) };
+	if (bRepair && C)
+	{
+		// The game's: "Repair %s for:" and what it takes (or, short of it, what's missing).
+		TMap<FFormKey, int32> Have = Stock;
+		if (const ACECharacter* Me = Cast<ACECharacter>(PC->GetPawn())) for (const FCEInventoryItem& I : Me->GetInventory()) Have.FindOrAdd(I.Item.ToKey()) += I.Count;
+		const IConsoleVariable* Free = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Workshop.Free"));
+		bool bEnough = (Free && Free->GetBool()) || ACECharacter::IsGodMode();
+		const TArray<TPair<FFormKey, int32>> Cost = C->RepairCost(Base);
+		FString Lines;
+		bool bShort = false;
+		for (const TPair<FFormKey, int32>& Need : Cost)
+		{
+			const int32 Count = CEWorkshop::CountComponent(*C, Have, Need.Key);
+			bShort |= Count < Need.Value;
+			Lines += FString::Printf(TEXT("\n%s %d (%d)"), Data ? *CEInterface::WithoutTags(Data->GetDisplayName(Need.Key)) : *Need.Key.ToString(), Need.Value, Count);
+		}
+		bEnough |= !bShort;
+		Text = (bEnough ? Setting(TEXT("sWorkshopRepairItemPrompt"), TEXT("Repair %s for:")) : Setting(TEXT("sWorkshopCannotRepairItemPrompt"), TEXT("You do not have components to repair %s:"))).Replace(TEXT("%s"), *Name) + Lines;
+		if (!bEnough) Buttons = { Setting(TEXT("sOk"), TEXT("OK")) };
+		if (!bEnough) { bAsking = true; Menus->ShowLocalMessageBox(Text, Buttons, [WeakPC](int32) { if (ACEPlayerController* P = WeakPC.Get()) if (FCEWorkshopMode* M = P->GetWorkshopMode()) M->bAsking = false; }); return; }
+	}
+	else Text = Setting(TEXT("sWorkshopScrapItemPrompt"), TEXT("Scrap %s?")).Replace(TEXT("%s"), *Name);
+	bAsking = true;
+	Menus->ShowLocalMessageBox(Text, Buttons, [WeakPC, Go](int32 Button)
+	{
+		if (ACEPlayerController* P = WeakPC.Get()) if (FCEWorkshopMode* M = P->GetWorkshopMode()) M->bAsking = false;
+		if (Button == 0) Go();
+	});
 }
 
 bool FCEWorkshopMode::OnWheel(float Delta)
@@ -1515,17 +1581,21 @@ void FCEWorkshopMode::Refresh()
 	RequirementNodes.Reset();
 	// What the crosshair is on, when R would scrap (or store) it: what that gives back, as the game's panel lists it.
 	// Otherwise what the row's pick needs (what E builds).
-	TArray<TPair<FFormKey, int32>> Yield;
+	TArray<TPair<FFormKey, int32>> Yield, RepairCost;
+	UCEScriptSubsystem* Scripts = PC && PC->GetWorld() ? PC->GetWorld()->GetSubsystem<UCEScriptSubsystem>() : nullptr;
 	if (Held == EHeld::None && WireFrom.IsNull() && !Looked.IsNull() && C)
 	{
 		const FCEWorkshopItem* LookedItem = bLookedBuilt ? (WorkshopOf(PC) ? WorkshopOf(PC)->GetItems().Find(Looked) : nullptr) : nullptr;
-		if (!LookedItem || !LookedItem->IsWire()) Yield = C->ScrapYield(LookedBase);
+		if (bLookedRepair) RepairCost = C->RepairCost(LookedBase);
+		else if (!LookedItem || !LookedItem->IsWire()) Yield = C->ScrapYield(LookedBase);
 	}
 	const bool bYield = Yield.Num() > 0;
-	const TArray<TPair<FFormKey, int32>>* Listed = bYield ? &Yield : Recipe && Recipe->Components.Num() ? &Recipe->Components : nullptr;
+	const TArray<TPair<FFormKey, int32>>* Listed = bYield ? &Yield : RepairCost.Num() ? &RepairCost : Recipe && Recipe->Components.Num() ? &Recipe->Components : nullptr;
 	if (FSwfNode* Req = Root->Find(TEXT("WorkshopBase_mc.RequirementsBase_mc"))) Req->SetVisible(Listed != nullptr);
 	const FString Header = bYield ? FString(bLookedBuilt ? TEXT("$STORE") : TEXT("$SCRAP")) : FString(TEXT("$REQUIRES"));
-	SetText(TEXT("WorkshopBase_mc.RequirementsBase_mc.TopListText_tf"), Data ? Data->Translate(Header) : Header.Mid(1));
+	// (Repairing: the game's own heading, REPAIR WITH.)
+	const FString RepairHeader = RepairCost.Num() && Scripts ? Scripts->GetGameSettingString(TEXT("sWorkshopMenuRepairText")) : FString();
+	SetText(TEXT("WorkshopBase_mc.RequirementsBase_mc.TopListText_tf"), !RepairHeader.IsEmpty() ? RepairHeader : RepairCost.Num() ? FString(TEXT("REPAIR WITH")) : Data ? Data->Translate(Header) : Header.Mid(1));
 	for (const TCHAR* Arrow : { TEXT("ScrollUp"), TEXT("ScrollDown") }) if (FSwfNode* N = List ? List->Find(Arrow) : nullptr) N->SetVisible(false);
 	if (Listed && List && Data)
 	{
@@ -1584,7 +1654,7 @@ void FCEWorkshopMode::Refresh()
 		{
 			if (bLookedBuilt && CanWire(Looked)) Hints.Emplace(TEXT("T"), TEXT("$ATTACH WIRE"));
 			if (bLookedBuilt) Hints.Emplace(TEXT("E"), TEXT("$MOVE"));
-			Hints.Emplace(TEXT("R"), bLookedBuilt ? TEXT("$STORE") : TEXT("$SCRAP"));
+			Hints.Emplace(TEXT("R"), bLookedBuilt ? TEXT("$STORE") : bLookedRepair ? TEXT("$REPAIR") : TEXT("$SCRAP"));
 		}
 		if (!bLookedBuilt && WireFrom.IsNull() && Row.IsValidIndex(Selected)) Hints.Emplace(TEXT("E"), Row[Selected].Menu ? TEXT("$SELECT") : TEXT("$BUILD"));
 		Hints.Emplace(TEXT("TAB"), !WireFrom.IsNull() ? TEXT("$CANCEL") : Path.Num() ? TEXT("$BACK") : TEXT("$EXIT"));
@@ -1602,7 +1672,7 @@ void FCEWorkshopMode::Refresh()
 		if (TSharedPtr<FSwfNode> Made = FSwfNode::CreateClass(Root->GetMovieRef(), TEXT("Shared.AS3.BSButtonHintBar")))
 		{
 			Bar = Base->AddChild(Made, TEXT("ButtonHintBar_mc"));
-			if (Bar) Bar->SetPosition(FVector2f(640.f, 690.f));
+			if (Bar) Bar->SetPosition(FVector2f(640.f, 660.f));
 		}
 	}
 	if (Bar && View) FCEFrontEnd::LayoutHints(*Bar, Root->GetMovieRef(), *View, Hints);

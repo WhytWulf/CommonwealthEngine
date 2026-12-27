@@ -779,6 +779,13 @@ TSharedRef<SWidget> FCEFrontEnd::BuildMainMenu()
 		];
 }
 
+void FCEFrontEnd::ShowLocalMessageBox(const FString& Text, const TArray<FString>& Buttons, TFunction<void(int32)> OnChosen)
+{
+	const int32 Id = NextLocalBox--;
+	LocalBoxes.Add(Id, MoveTemp(OnChosen));
+	ShowMessageBox(Id, FString(), Text, Buttons);
+}
+
 void FCEFrontEnd::ShowMessageBox(int32 Id, const FString& Title, const FString& Text, const TArray<FString>& Buttons)
 {
 	UE_LOG(LogCommonwealth, Log, TEXT("Message box %d: %s [%s]"), Id, *Text.Replace(TEXT("\n"), TEXT(" ")), *FString::Join(Buttons, TEXT(" | ")));
@@ -818,7 +825,8 @@ bool FCEFrontEnd::ChooseMessageBoxButton(int32 Index)
 	if (!IsMessageBoxOpen() || !MessageBoxButtons.IsValidIndex(Index) || !Owner.IsValid()) return false;
 	const int32 Id = MessageBoxId;
 	ShowNextMessageBox();
-	Owner->ServerMessageBoxChosen(Id, Index);
+	if (TFunction<void(int32)> Local; LocalBoxes.RemoveAndCopyValue(Id, Local)) { if (Local) Local(Index); }
+	else Owner->ServerMessageBoxChosen(Id, Index);
 	return true;
 }
 
