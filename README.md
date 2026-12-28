@@ -1,69 +1,121 @@
 # CommonwealthEngine (working name)
 
-A clean-room, not-for-profit community engine built on Unreal Engine 5.8.4 that loads your own legally owned Fallout 4 data at runtime. No Bethesda code or data is included or distributed.
+A clean-room, not-for-profit community engine built on Unreal Engine 5.8 that plays your own legally owned copy of Fallout 4, with your own mods and co-op multiplayer. It reads the game's data files when it starts. No Bethesda code or data is included or distributed, and it never runs or loads `Fallout4.exe` or its DLLs.
 
-- Design: [SPEC.md](SPEC.md)
+- Design and user stories: [SPEC.md](SPEC.md)
 - Decisions: [docs/adr](docs/adr)
 - Licence: MIT for engine code (see [LICENSE](LICENSE)); separate tools may be GPL-3.0 (ADR 0002)
 
+Status: early and in active development. You can start a new game and play the opening. Expect rough edges, missing features and frequent changes.
+
+## What works
+
+**Game data and mods**
+- Plugins (`.esm`, `.esp`, `.esl`, light plugins included), `.ba2` archives and loose files, with the load order, priorities and ini settings taken from your setup. See [Using your own game and mods](#using-your-own-game-and-mods).
+- The game's compiled Papyrus scripts run in our own script VM, covering the game's natives and the common script-extender functions, all re-implemented natively. Mod scripts that need a script-extender DLL only get those functions when that DLL is installed in your setup (the DLL itself is never loaded).
+- The game's own Flash menus (HUD, Pip-Boy, inventory, barter, containers, workbenches, character creation, favourites), plus mods' custom menus and mod configuration menus, run in our own Flash player.
+- Saves of our own, kept per setup. Game updates and changes to your mods are guarded so a load order isn't broken (see SPEC.md).
+
+**World**
+- Interiors and the open world, streamed around the player without stalls, with distant LOD from the game's pre-built (or generated) LOD files.
+- Terrain, grass, trees and plants that sway in the wind, power lines, decals, glowing surfaces, mirrors, effects, particles, fire and explosions.
+- Time of day, climate and weather from the game data: sky, sun and moon, clouds, fog, god rays, rain, snow, lightning. Rain wets surfaces and snow (or sand in sand storms) builds up under the wind; roofs keep both off.
+- Optional world-weather modes: winter, gloom, storms, sand storms.
+- Water with depth, waves, foam, flow and an underwater view; you can swim.
+- Lighting tuned beyond vanilla: screen-space bounce light, low-sun haze, sky shadowing under roofs, filmic grading. Lumen GI is opt-in.
+- Texture streaming and a video-memory budget that adapts to your GPU.
+
+**Characters and animation**
+- NPCs and creatures built from the game's races, bodies, heads, morphs, outfits and skin, with physics on hair and cloth.
+- Character creation with the game's own menu, including presets and face sculpting.
+- The game's animation graphs: locomotion, sneaking, combat, draw and holster, reloads, furniture, idles, knockdowns and get-ups, ragdolls.
+- Faces: expressions, plus lip movement generated from the voice audio.
+- First-person view shows your own body; there's also a third-person camera.
+
+**Gameplay**
+- Combat with guns, melee, weapon mods, aiming down sights, hit reactions, damage and gore; stealth and pickpocketing.
+- NPC AI: packages, patrols, guards, conversations and combat tactics.
+- Dialogue, scenes and voice, quests and the radio.
+- Settlements: building, snapping, power and wiring, scrapping, turrets, ratings.
+- Weapon, armour, chemistry and cooking benches; power armour; Pip-Boy light.
+- The opening has been verified from character creation through Vault 111 to leaving the vault.
+
+**Multiplayer (co-op)**
+- The host plays and the others join (listen server). The host owns the world, quests, time and weather.
+- Each player has their own character, inventory, perks and level. Players can be in different places, indoors or out, at the same time.
+- Joining checks that both sides have the content mods that must match. Visual mods (textures, meshes, looks, sounds) can differ between players.
+
+## What doesn't work yet
+
+- VATS is out of scope for now.
+- Joining over the internet needs the host's port forwarded (7777 by default). There's no relay or invite system yet.
+- There's no first-run setup picker: choose your setup with `GameData.ini` or the command line (below).
+- DLL-based mods: only their script functions and features that have been re-implemented natively work. The DLLs themselves are never loaded.
+- Lights carried by actors and magic effects aren't drawn (for example a robot's thruster glow).
+- Trees in the distance look rough.
+- Clouds are painted layers, not volumetric, and don't cast shadows yet. Water doesn't reflect the sky and clouds yet. Both are next on the visuals roadmap.
+- There's no radio static. `.lip` lip-sync files aren't read; mouths move from the audio instead.
+- Mods that need a fully scripted HUD replacement, or a posing menu, aren't supported yet.
+- NPCs appearing in large groups can cause a short stutter, because bodies are built on the game thread.
+- The first run stutters while shaders compile (there's no shader cache yet).
+- The Shipping build configuration is untested.
+
+## Using your own game and mods
+
+The engine never changes your game or mod folders: it only reads them. It picks the setup to play from the first of these that names one:
+
+1. **The command line:**
+   - `-CEMo2="<MO2 instance folder>"`, optionally with `-CEMo2Profile="<profile>"`. Without a profile it uses the one Mod Organizer 2 has selected.
+   - Or `-CEGame="<Fallout 4 folder>"` for a game without Mod Organizer 2.
+2. **`GameData.ini` beside `CommonwealthEngine.exe`.** Copy `GameData.ini.example` and fill in one section:
+
+   ```ini
+   ; A Mod Organizer 2 setup: the folder that holds ModOrganizer.ini
+   [Mo2]
+   Instance=D:\Modding\Fallout 4
+   ; The profile to play; leave empty for the one MO2 has selected
+   Profile=Default
+
+   ; Or a game without Mod Organizer 2: the folder Fallout4.exe and Data are in
+   [Game]
+   Path=
+   ```
+3. **`TestData/testdata.ini`** (for development; see Test data).
+4. **The Fallout 4 installed on this PC** (Steam's or GOG's registry entry, else Steam's default folder).
+
+**Each kind of setup:**
+- **Mod Organizer 2:** point `Instance=` at the folder holding `ModOrganizer.ini`, and use `Profile=` to choose between profiles. The engine reads the mod folders in priority order, the profile's `plugins.txt` and its ini files, falling back to My Games' ini files if the profile has none. It sees them the way MO2's virtual file system shows them to the game. MO2 doesn't need to be running. A portable instance works the same way.
+- **Vortex or the plain game:** Vortex deploys mods into `Data`, so no file is needed if the game is installed in the usual place; otherwise set `[Game] Path=`. The load order comes from `%LOCALAPPDATA%\Fallout4\plugins.txt` and the ini files from `Documents\My Games\Fallout4`.
+
+Saves, mod settings and scripts' own files are kept per setup in `Saved\Setups\<instance>-<profile>` (`Saved\Setups\Fallout4` without MO2). One copy of the engine can play several setups without their saves mixing.
+
+The engine reads mods' plugins, archives, meshes, textures, compiled scripts and menus. Script-extender DLLs aren't loaded; whether one is installed only decides which re-implemented functions that mod's scripts get.
+
+## Playing
+
+- **Build:** `powershell -ExecutionPolicy Bypass -File Scripts\Build.ps1` builds the editor; add `-Target CommonwealthEngine` for the standalone game.
+- **Package a copy to play:** `powershell -ExecutionPolicy Bypass -File Scripts\Package.ps1` produces `Packaged\Windows\CommonwealthEngine.exe`.
+  - Add `-Configuration Shipping` for a release build, or `-Out <folder>` to put it somewhere else.
+  - The folder carries no game data and needs no editor, so it can be copied anywhere. Put your `GameData.ini` beside the exe.
+- **From the editor build:**
+
+  ```
+  "C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "C:\Projects\CommonwealthEngine\CommonwealthEngine.uproject" -game -windowed -ResX=1600 -ResY=900
+  ```
+
+  Give the full path to the `.uproject`. This opens the main menu: New Game, Load, Settings, and Host / Join for multiplayer.
+- **Start somewhere directly:** `-CECell=<interior editor ID or Plugin.esm:FormID>`, `-CEWorldSpace=Commonwealth -CEGrid=X,Y`, or `-CELoad=<save>`.
+- **Time and weather:** `-CEHour=`, `-CEWeather=`, `-CETimeScale=`, `-CEWorldWeather=winter|gloom|storms|sand|climate`.
+- **Console:** open it with the key left of 1, as in the game. Familiar commands work, such as `coc`, `tcl`, `tgm`, `setstage`, `gamehour`, `fw` and `inspect` (names the object under the crosshair). Engine settings are `ce.*` console variables; set them at startup with `-dpcvars=name=value,...`.
+
 ## Building and testing
-- Build: `powershell -ExecutionPolicy Bypass -File Scripts\Build.ps1` (the editor; `-Target CommonwealthEngine` builds the standalone game)
-- Tests: `powershell -ExecutionPolicy Bypass -File Scripts\RunTests.ps1`
-- Network smoke test (listen server + remote client, both headless on localhost): `powershell -ExecutionPolicy Bypass -File Scripts\NetTest.ps1 -Scenario basic` (or `-Scenario reject`); `-Scenario door` uses your game data: the joining player loads the host's cell (Vault111Cryo) and sees a door the host opens
 
-## Making a copy to play (packaging)
-`powershell -ExecutionPolicy Bypass -File Scripts\Package.ps1` (add `-Configuration Shipping` for a release build, `-Out <folder>` for somewhere other than `Packaged\`) builds, cooks and stages a standalone game: `Packaged\Windows\CommonwealthEngine.exe`. It needs no editor and carries no game data, so the folder can be copied anywhere. The engine reads Fallout 4 from the player's own setup when it starts, and never runs or loads `Fallout4.exe` or its DLLs. It picks the setup from the first of these that names one:
-
-1. The command line: `-CEMo2="<MO2 instance folder>"` (with `-CEMo2Profile="<profile>"`, or the profile MO2 has selected), or `-CEGame="<Fallout 4 folder>"`.
-2. `GameData.ini` beside `CommonwealthEngine.exe` (copy `GameData.ini.example`): `[Mo2] Instance=` / `Profile=`, or `[Game] Path=`.
-3. `TestData/testdata.ini` (development).
-4. The Fallout 4 installed on the PC (Steam's or GOG's registry entry, else Steam's default folder).
-
-Each kind of setup works:
-- **A Mod Organizer 2 instance**: point `[Mo2] Instance=` at the folder holding its `ModOrganizer.ini`. The engine reads MO2's mod folders in priority order, the profile's `plugins.txt`, and its ini files (or My Games' if the profile has no local settings), the way MO2's virtual file system would show them to the game. MO2 doesn't need to be running.
-- **Any other MO2 setup** works the same way. Use `Profile=` to choose between profiles.
-- **The plain game, or Vortex** (Vortex deploys mods into `Data`): no file is needed if the game is installed in the usual place, otherwise use `[Game] Path=`. The load order comes from `%LOCALAPPDATA%\Fallout4\plugins.txt` and the ini files from `Documents\My Games\Fallout4`.
-
-Saves, mod settings (MCM) and scripts' own files are kept per setup in `Saved\Setups\<instance>-<profile>` (`Saved\Setups\Fallout4` without MO2), so one copy can play several modlists without their saves mixing. The first setup to run gets a copy of anything an older build left straight in `Saved`.
-
-## Viewing an interior cell
-Loads a cell from your own game data (through your Mod Organizer 2 setup) and drops you in at its entry marker; fly with WASD + mouse.
-
-```
-"C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "C:\Projects\CommonwealthEngine\CommonwealthEngine.uproject" -game -windowed -ResX=1600 -ResY=900 -CECell=DmndValentines01
-```
-
-- Give the full path to the `.uproject` (a bare file name only works from the project folder; otherwise Unreal says "failed to open descriptor file").
-- Add `-CEMo2="D:\Your\MO2 Instance" -CEMo2Profile="Your Profile"` to choose a Mod Organizer 2 setup, or `-CEGame="<Fallout 4 folder>"` for a game without MO2; without them `GameData.ini`, then `TestData/testdata.ini`, then the installed game is used (see Making a copy to play).
-
-- `-CECell=` takes an editor ID (`Vault111Cryo`) or `Plugin.esm:FormID` (`Fallout4.esm:001E47`).
-- `-CEShot=C:\path\shot.png` saves four views from the entry point (`shot_0.png` to `shot_3.png`), logs frame/GPU time and the settled exposure, and quits.
-- `-CEView=X,Y,Z,Yaw[,Pitch]` starts the camera elsewhere (game units; Unreal yaw/pitch in degrees), e.g. to screenshot a particular spot. Screenshot and `-CEView` runs start in no-clip; add `-CEWalk` to stay on foot (the log then reports where the player stands and how far walls are in eight directions).
-- You start on foot at the cell's entry marker, at the game's size (about 1.83 m tall): WASD move, mouse look, Space jump, Shift sprint. Level meshes collide using their own solid surfaces (not effects, decals or see-through surfaces); `ce.Collision 0` turns that off. Open the console (`~`) and type `tcl`, as in the game, to fly through walls (Space/E up, C/Q down); `tcl` again to walk. Press E (the game's Activate) facing a door to open or close it; doors and other objects with the game's Open/Close animations (vault doors, gates, container lids) play them and their collision moves with them. Load doors take everyone to the destination cell, arriving where the game puts you, indoors or out. Doors the game marks as open by default start open.
-
-Exteriors: `-CEWorldSpace=Commonwealth` starts outside, at `-CEView=X,Y,Z,Yaw,Pitch` (game units) or on the ground in the middle of grid square `-CEGrid=X,Y`. The cells around the viewer stream in and out as you move (`ce.Exterior.Radius`, default 2 = 5 x 5 cells, about 290 m), each with its terrain (heights, vertex tint and up to six painted layers per quadrant) and references, including the worldspace's persistent ones. Streaming doesn't stall the game: reading files, parsing meshes, building mesh descriptions, decoding textures and cooking collision all run on worker threads, and the game thread spends at most `ce.Exterior.FrameBudgetMs` (default 4 ms) a frame turning the results into Unreal objects, nearest cells first (`ce.Exterior.MaxLoading` cells in flight). Only the first batch around the start point loads before play begins. For diagnosing streaming: `ce.Debug.AutoFly=<speed>` moves the player straight ahead (flies in no-clip, walks otherwise), `ce.Exterior.HitchLogMs` logs long frames with the streaming work behind them, and `-CEQuitAfter=<seconds>` ends a run. Time of day and weather come from the game data. The worldspace's climate sets when the sun rises and sets and which weathers come up, with what chance (a chance can come from a global, which is how weather mods such as NAC set their odds). The current weather's colours blend between its eight time-of-day slots: the sky dome (upper, horizon and lower colours, sun, stars), the sun or moon light, the game's distance fog formula with the weather's fog distances and colours, the directional ambient, and the weather's image spaces for eye adaptation and grading. Everything is kept on the game's light scale, so the image spaces' exposure ranges work as they do in the game. The clock runs at `timescale` 20 by default (as in the game) and the host owns it and the weather, so every player sees the same sky. Console: `gamehour <h>`, `timescale <x>`, `fw <weather>` (fade to a weather: an editor ID from the climate, or `Plugin.esm:ID`), `sw <weather>` (switch at once), `weather` (what it is now); command line `-CEHour=`, `-CETimeScale=`, `-CEWeather=`. A new weather is picked every `ce.Weather.ChangeHours` game hours (default 4) and fades in over `ce.Weather.TransitionSeconds` (default 30). Not in the game data, our choices: where in the sunrise and sunset windows each colour slot sits (night, then early / mid / late sunrise at a quarter, half and three quarters, day once it ends), the sun's path (rises due east halfway through sunrise, `ce.Sky.SunTilt` degrees south of overhead at midday), and the moon standing opposite the sun at night. Tuning: `ce.Sky.SunIntensity`, `ce.Sky.Brightness`, `ce.Sky.AmbientScale`, `ce.Sky.FogDensity`, `ce.Sky.FogBrightness`. Cloud layers: of the weather's (up to 32) textured layers, the four strongest at the moment are drawn on the sky dome with their per-time colours and alphas, drifting at their speeds (`ce.Sky.CloudScale`, `ce.Sky.CloudSpeed`); during a fade both weathers' layers compete for the four slots. Rain, snow and ash come from the weather's shader particle geometry (fall speed, size, swirl, texture atlas, box size and density) and its effect material's texture: one mesh of 32,768 quads per layer, each quad a particle whose seed the material wraps through a box round the camera, so nothing is simulated on the CPU. Rain streaks stretch along the fall direction and turn towards the camera; snow and ash face it and swirl. The weather's wind drifts them. During a weather change, the old weather's precipitation fades out and the new one's fades in at the points the weather records give, on two layers. Not in the game data in a usable form, tuned by eye: particles per unit of density (`ce.Precip.Count`, 1500), rain streak length (`ce.Precip.Streak`, seconds of fall) and width (`ce.Precip.RainWidth`), flake size (`ce.Precip.FlakeScale`), wind drift (`ce.Precip.Wind`), `ce.Precip.Opacity`, `ce.Precip.Brightness`; `ce.Precip=0` turns it off. Roofs, awnings, bridges and tree canopies keep it off: a top-down depth capture of the 40 m round the player (`ce.Precip.OcclusionSize`, `ce.Precip.OcclusionResolution`; taken after moving 4 m or once a second, depth only) hides particles below the highest surface at their spot (`ce.Precip.Occlusion=0` turns it off, `ce.Precip.OcclusionDebug=1` logs it and saves it as an image). Lightning: storm weathers (the weather flag 0x10, set on every storm and on no calm weather in the vanilla and NAC data; our reading) flash with their lightning colour, as often as their frequency byte says (255 rarest, 15 most often, per UESP; our curve: 1.5 s between flashes at 15, doubling every 50, `ce.Lightning.IntervalScale`), fading in and out with weather changes at the points the weather gives. A flash is a few quick strokes of a shadowless directional light from high in the sky (`ce.Lightning.Intensity`) that also brightens the sky and clouds (`ce.Lightning.SkyFlash`) and lights the rain. Flash times come from the shared server clock, so every player sees the same flashes. `ce.Lightning=0` turns them off; `ce.Lightning.Force=<0..1>` holds one for testing. Lightning bolts, thunder, wet surfaces and the weather's sounds aren't in yet. Trees and plants sway in the wind. This is our own model: the game's tree meshes carry packed animation data in their vertex colours that isn't publicly documented. Meshes under landscape/trees, plants and grass (not stumps, logs or fallen trees) get a sway weight baked into a spare UV channel when they load: zero at the base, rising with the square of the height, with short plants bending further for their size than tall trees. Leaves, needles, grass and vines (by texture or material name, also on buildings) add a fast flutter; bare dead branches don't. Dead and burnt trees sway at `ce.Wind.DeadTrees` (0.3) of a living tree, and a tree mesh wider than it is tall is lying down and stays still, whatever its name. Wind variants of the base materials move the vertices: a lean downwind, gusts that roll across the landscape, a little sideways sway, and leaf flutter, driven by the weather's wind speed and direction (blended through weather changes) through the parameter collection MPC_CE_Wind. Indoors the air is still. Gusts and sway take their phase from each tree's origin, so a tree bends as one piece, and tips drop as they swing out; strength is capped at 1.5. Tuning: `ce.Wind.Strength`, `ce.Wind.Min` (least sway outdoors), `ce.Wind.Flutter`, `ce.Wind=0` (newly loaded meshes); `ce.Wind.Override=<0..1>` for testing. Cloth and other dynamic objects don't move yet. Power lines, wires and ropes (bendable splines) are drawn as sagging tubes between their ends, with their texture set (`ce.Splines`; the sag follows the reference's slack, `ce.Splines.Sag`, `ce.Splines.Thickness`). Test helpers: `coc <cell>` and `cow <world> <x> <y>` move the player (host), `pos` logs where the player stands and what's below, and `-CERun="<seconds>:<command>|..."` runs console commands at set times. Beyond the loaded cells, the worldspace's distant LOD is drawn from the game's (or a LOD mod's, such as xLODGen output) pre-built terrain (`.btr`) and object (`.bto`) chunks of 4, 8, 16 and 32 cells, in nested rings around the viewer (`ce.Lod.Radii`, cells, default `16,48,128`; `ce.Lod=0` turns it off, `ce.Lod.Objects=0` drops the objects). LOD materials hide themselves in cells that are loaded for real (a mask texture with one texel per cell), and each chunk's water is drawn with the worldspace's water type. Level-4 object chunks are very dense (about 190k triangles each), so the nearest ring draws the level-8 objects instead (`ce.Lod.ObjectMinLevel=4` for the dense ones). Terrain LOD uses vertex normals: its model-space normal maps aren't read yet. Water is a grid per cell (the terrain's 33 x 33 points) at the cell's water height (XCLW, or the worldspace's when the cell has none or FLT_MAX, as the harbour and river cells do), with dry quads left out and each point's depth (water height minus terrain) baked into the mesh. It uses Unreal's single-layer water shading, rippled by the water type's noise normal map and with its clarity from the type: the bottom fades out over the type's fog depth (DNAM; our reading of it), so the ocean (3007 units) stays clear for tens of metres while murky, marsh and dark-pond types (250-330) hide the bottom within a few, the deep colour is the water's own colour (dark types stay dark), and the shallow alpha clouds even shallow water (troughs, some indoor pools), plus our own waves: four Gerstner waves in fixed world directions (so every cell and every player sees the same sea), as high as the weather's wind makes them (`WaterHeight` parameter) and calming towards the shore with the depth. Foam gathers along the shore (shallow depth, `FoamDepth`) and on wave crests in strong wind, broken up by the noise. The terrain hides the water where the ground is higher. Water flows the way its water type says: the type's linear velocity (WATR NAM0, game axes) scrolls the ripples, and river types point along their course (Sanctuary's creek south, the upper Charles north); a cell uses its own water type (XCWT) or the worldspace's. Placed water (ponds, creeks, puddles, marsh pools, and indoor pools: activators whose WNAM names a water type, with meshes using the game's water shader) gets the same material with its activator's type, flat and without foam since those meshes carry no depth (`ce.Water.PlacedDepth`). Unreal's Water plugin was tried and isn't used: its water bodies' render meshes are built only in the editor, only its ocean rebuilds at runtime, and it expects Landscape terrain, so it can't make water from game data in a packaged game. Under the surface of loaded cell water you see as far as the water type allows: its fog depth scaled so the ocean is 20 m, clearest water 40 m, murky water a couple of metres (`ce.Water.UnderwaterClarity`; our model, the game's own underwater fog numbers aren't used). Light fades per channel, blue first, then red, green last, biased by the type's underwater colour, so the harbour goes dark green and brown creeks browner; colours wash out with distance, sunlight is dimmed by each point's depth, and the water's own colour (as bright as the outdoor far fog times `ce.Water.UnderwaterBrightness`, 0.05, so it follows the time and weather) fills in, darker the deeper you are. Direct sunlight fades with depth under the surface, twice as fast as the view (the beam that casts hard shadows scatters into the diffuse glow), so shadows on the seabed fade out with depth, with faint moving caustics in the shallows: a light function on the sun reads a small map of the loaded cells' water heights (`ce.Water.SunFade`, `ce.Water.Caustics`). Looking up you see out through Snell's window (about 48 degrees round straight up); flatter views see more water. `ce.Water.Underwater=0` turns it off. Under placed ponds and creeks the view uses their own type too (outdoors; indoor pools and the sunlight fade under placed water aren't in yet), and wading, swimming or jumping in leaves spreading rings on the surface (no spray particles yet). `ce.Water.Plain=1` draws the water grids with the default material. You swim in cell water: once most of the body is under the surface the character swims (Unreal's swimming, in a water volume the character moves itself into, since the game's water isn't made of volumes), floats with the eyes just above the water, swims where you look with W, rises with Space and dives with C (Shift: faster). Placed water (ponds, creeks, indoor pools) is swimmable too: each cell keeps its placed water surfaces (transform, extent, type) and the character asks for the highest surface above its feet. Tile size, scroll speed and murkiness aren't in the game data in a usable form and are tuned by eye (`ce.Water.TileCm`, `ce.Water.ScrollScale`, `ce.Water.Scatter`, `ce.Water.Clarity` scales the fog depth; `ce.Water=0` hides water). Two terrain settings are assumptions, not documented by the game data: textures repeat 12 times per cell (`ce.Landscape.TexturesPerCell`, from OpenMW's observation), and quadrants with no base texture use the Commonwealth's default ground material (`ce.Landscape.DefaultMaterial`). Joined players load the host's cell from their own game data and see doors open and close; for now everyone shares one cell (a load door moves the whole session). `-CEActivate` activates whatever the start view looks at, for testing. The `inspect` console command (open the console with the key left of 1, as in the game: it works with Shift held and on layouts where that key is a dead key, such as NZ Aotearoa) names the object under the crosshair: its reference and base form IDs, the plugins that last changed them, its mesh, and how its collision was decided. Collision follows the game's Havok data: a mesh is solid only if one of its Havok bodies is on a layer characters bump into (plants are on the non-collidable layer), and alpha-tested grass, plant, vine and leaf shapes inside otherwise solid meshes (grass on mounds, tree canopies) aren't solid (`ce.FoliageNotSolid`).
-- Lighting follows the cell's data: its lighting template (inherited ambient, fog, light fade distances), directional ambient (a colour per facing direction, applied as a sky light so screen-space AO darkens corners), per-light fade adjustments, and the image space's eye adaptation range, bloom and colour grading.
-- Console variables (applied when a cell loads; set them on the command line with `-ini:Engine:[ConsoleVariables]:ce.Lighting=1`):
-  - `ce.Lighting` 0 = game-style (cell ambient, screen-space AO), 1 = Lumen: hardware-traced GI, which adds bounced light, and software-traced reflections. It costs about 13 ms GPU at 720p on an RTX 5070 Laptop, against about 4 ms for game-style. Hardware-traced Lumen reflections hang the GPU on that machine even in a scene of engine cubes with no lights, so they're turned off.
-  - Rooms: like the game, only the rooms visible from the camera's room through portals (doorways) are drawn, using the cell's room and portal markers. Gaps in level geometry then show darkness instead of the rest of the level. `ce.RoomCulling 0` draws everything; `ce.Debug.Rooms 1` logs the camera's room. With the camera outside every room (there's no collision yet, so you can fly through walls) everything is drawn.
-  - Glowing surfaces (lamp bulbs, light fixtures, screens, signs) use their material's emittance colour and glow map: `ce.EmissiveBrightness` scales them; like effects they keep their on-screen brightness at any exposure.
-  - `ce.VolumetricFog` (default 1, 0 = off): a faint haze the cell's lights scatter in, giving halos around lamps and shafts past shadow-casting edges. It adds no colour of its own.
-  - Debugging: `ce.Debug.Meshes` (1 = engine default material, 2 = engine cubes), `ce.Debug.MaxLights`, `ce.Debug.SkipMeshes=<substrings>` (leave matching meshes out), `ce.Debug.Effects` (1 no palettes, 2 no vertex colours, 4/8 show palette/vertex colour).
-  - `ce.LightIntensity`, `ce.AmbientScale`, `ce.AmbientOcclusion`, `ce.LumenAmbientScale`, `ce.ExposureBias` (EV, negative = darker), `ce.AutoExposure`, `ce.Fog`, `ce.LightFade`, `ce.AmbientSRGB`.
-  - `ce.MegaLights 1` (off by default; needs a ray tracing GPU): Unreal's MegaLights samples a few lights per pixel and traces their shadows, so every light casts soft shadows for a roughly fixed cost. It turns the ray tracing scene on (`ce.Render.RayTracing` -1 follows Lumen or MegaLights). In Vault 111's cryo room on an RTX 5070 Laptop at 720p it costs about 1.1 ms more GPU (5.9 to 7.0 ms) and 2 ms more render thread; it pays off where many lights overlap. Moving and flickering lights can show some grain.
-  - Lights break: a shot or blow on a light's own model, or on a small fixture (`ce.Lights.FixtureSize`, 75 cm) within `ce.Lights.BreakRadius` (40 cm) of a light, breaks it on the host. It flickers out, its glowing surfaces nearby go dark, and the game's bulb explosion plays its sparks and sound (`ce.Lights.BreakEffect`, default `rl_SparksExplosion_LitBulb`). Broken lights are kept in saves and replicated to every player; broken lights also make it darker for sneaking. `ce.Lights.Breakable 0` turns it off; the `breaklight` console command breaks the light nearest the player (testing). Batched meshes keep their glow (their material is shared by every copy), and lights built in settlements don't break yet.
-  - `ce.AllLightsCastShadows 1` shadows every light, not only the few the game flags. It roughly doubles GPU time and darkens rooms, because the game places fill lights inside fixtures and behind walls expecting them to shine through.
-  - Effect surfaces (glow cards, light cones, mist, dust, screens): `ce.Effects 0` hides them, `ce.EffectBrightness` scales their glow. Their glow keeps the same on-screen brightness at any exposure. The part the game marks as lit by the room is lit, and soft effects fade out where they meet geometry. Looping texture scrolls (drifting mist, dust in light beams, drips) play. Animated objects show their resting state: a surface whose looping animation holds it transparent (a sink's water switched off) is hidden. Alpha pulses, colour and scale changes don't play yet.
-  - Refraction surfaces (water streams and splash ripples, heat shimmer) bend the scene behind them by their normal map: `ce.Refraction 0` hides them, `ce.RefractionScale` scales the bend. Ones that bend nothing at rest (a gear door's shimmer only shows while it opens) are skipped, as are effect-shader refraction surfaces for now.
-  - Decals are lifted `ce.DecalOffset` cm (default 0.15) off the surface beneath to avoid flicker.
-  - Debugging: `ce.LogSurfaces`, `ce.NoNormalMaps`.
-- Base materials live in `Plugins/CEWorld/Content/Materials` and are generated by `Scripts\CreateMaterials.ps1`; rerun it after changing `Scripts/CreateMaterials.py`.
-
-Not drawn yet: the cell's directional light, light flicker, actors (NPCs, creatures), effect shaders (glows, FX cards), landscape and exteriors, animated parts, particles.
+- **Tests:** `powershell -ExecutionPolicy Bypass -File Scripts\RunTests.ps1`
+- **Network smoke test** (listen server and remote client, both headless on localhost): `powershell -ExecutionPolicy Bypass -File Scripts\NetTest.ps1 -Scenario basic`. Other scenarios include `reject`, `door`, `weather`, `areas` and `build`; the ones that load cells use your game data.
+- **Materials:** base materials live in `Plugins/CEWorld/Content/Materials` and are generated by `Scripts\CreateMaterials.ps1`. Rerun it after changing `Scripts/CreateMaterials.py`.
 
 ## Test data
+
 Real-data tests use `TestData/` (git-ignored); they are skipped when it's empty. Never commit game data.
 - Copy a few `.ba2` archives and plugins (`.esm/.esp/.esl`) from your own Fallout 4 `Data` folder into it.
-- To test your full load order, copy `docs/testdata.ini.example` to `TestData/testdata.ini` and point it at your Mod Organizer 2 instance and profile.
-
-Weather on surfaces (our model; the game keeps no wetness state we know of): rain soaks surfaces open to the sky over `ce.Weather.WetSeconds` (40) and they dry over `ce.Weather.DrySeconds` (300): darker and glossier, flat ground most. Snow settles on up-facing surfaces over `ce.Weather.SnowSeconds` (180) and melts over `ce.Weather.MeltSeconds` (600; faster in rain). Shelter comes from the precipitation roof capture, so nothing gets wet or white under a roof. Rain also rings the water surface. `ce.Weather.Wetness` / `ce.Weather.SnowCover` (0..1) fix the amounts for testing; `ce.Weather.Surfaces=0` turns it off.
+- To test with your full setup, copy `docs/testdata.ini.example` to `TestData/testdata.ini` and point it at your Mod Organizer 2 instance and profile.
