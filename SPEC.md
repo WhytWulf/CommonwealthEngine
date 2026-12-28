@@ -83,7 +83,7 @@ The engine is written from a specification built mainly from **public community 
 
 ### Install and launch
 1. As a player, I want to drop the engine exe into my Fallout 4 folder, so that I don't have to reinstall or convert the game.
-2. As a player, I want the engine to launch from Mod Organizer 2 like Fallout4.exe, so that my existing modlist workflow keeps working.
+2. As a player, I want the engine to launch from Mod Organizer 2 like Fallout4.exe, so that my existing modding workflow keeps working.
 3. As a player, I want the engine to read my Data folder through MO2's virtual file system, so that I don't need to deploy mods to disk.
 4. As a player, I want the engine to refuse to start without the original game data, so that it can't be used as a substitute for owning the game.
 5. As a player, I want a clear error that names the missing or corrupt file, so that I can fix my install quickly.
@@ -185,7 +185,7 @@ The engine is written from a specification built mainly from **public community 
 81. As a host, I want server-rule mods restricted to referencing base-game or shared-content forms, so that clients never receive forms they can't display.
 82. As a player, I want the server's collision to be authoritative, so that a client-only mesh replacer can't let anyone walk through walls.
 83. As a plugin developer, I want a native plugin API for the new engine, so that feature plugins (animation frameworks, MCM-style menus) can be ported.
-84. As a player, I want engine-fix plugins (Buffout 4, High FPS Physics Fix and similar) to be unnecessary, so that my modlist gets simpler.
+84. As a player, I want engine-fix plugins (Buffout 4, High FPS Physics Fix and similar) to be unnecessary, so that my setup gets simpler.
 
 ### Animation
 109. As a player, I want FO4's own animations (HKX) loaded and played, so that characters move as in the original.
@@ -227,7 +227,7 @@ The engine is written from a specification built mainly from **public community 
 ### Front end: menus, character creation, loading
 109. As a player, I want a main menu with Continue, New Game, Load, Multiplayer, Settings and Quit, so that I start the game the way I expect instead of on a test cell.
 110. As a player, I want Continue to load my most recent save, so that getting back into the game is one click.
-111. As a player, I want New Game to start the game's own opening (or a mod's alternate start, if my load order replaces it), so that the engine plays my modlist's intended beginning.
+111. As a player, I want New Game to start the game's own opening (or a mod's alternate start, if my load order replaces it), so that the engine plays my load order's intended beginning.
 112. As a player, I want character creation (sex, preset, face sliders and morphs, head parts, hair, colours, body shape) built from my load order's races, presets and head parts, so that face and body mods show up as options.
 113. As a player, I want to reopen character creation later (as the game's mirror and surgeon do), so that I can change my look.
 114. As a player, I want a Multiplayer screen to host (with a name, password and player limit), join by address, or join a friend from a list, so that starting a session is easy.
@@ -448,7 +448,7 @@ Laptop RTX 5070 (8 GB VRAM), 64 GB system RAM, 3440x1440.
   - Load again, and check the pre-load report and the resulting world and character state.
   - Re-enable removed mods and check everything is restored exactly.
 - **Save corpus across engine versions:** keep a growing set of saves made by every released engine version. Each new version must load all of them, and save→load→save must give identical results.
-- **Format seam:** load real data (the reference modlist load order, plus small hand-made test plugins and archives) and check the resulting records, meshes and textures against values known from public documentation or xEdit output.
+- **Format seam:** load real data (a large reference load order, plus small hand-made test plugins and archives) and check the resulting records, meshes and textures against values known from public documentation or xEdit output.
 - **Rendering seam (later):** screenshot comparison of fixed camera positions with tolerance, plus VRAM-budget checks.
 - **Prior art:** none in this project yet. Unreal's Automation and Gauntlet frameworks are the test harness; OpenMW's tests are useful reference for format loading.
 
@@ -467,7 +467,7 @@ Laptop RTX 5070 (8 GB VRAM), 64 GB system RAM, 3440x1440.
 ## Further Notes
 
 - **Suggested milestones:**
-  1. Client/server split with local server, plus VFS and BA2/plugin loading of the full reference modlist.
+  1. Client/server split with local server, plus VFS and BA2/plugin loading of a full large load order.
   2. World rendering of interiors, then exteriors, with DLSS Super Resolution and a VRAM budget; two clients walking the same world.
   3. Native post-processing; DLSS Frame Generation; DLSS 5 when the SDK is accessible.
   4. Player controller and physics.
