@@ -82,6 +82,10 @@ static TAutoConsoleVariable<float> CVarGroundBounce(TEXT("ce.Sky.GroundBounce"),
 	TEXT("Light reflected off snow or sand cover onto characters and things from below and the sides (0: the weather's own ambient only)."));
 static TAutoConsoleVariable<bool> CVarAmbientLog(TEXT("ce.Sky.AmbientLog"), false, TEXT("Logs the outdoor ambient cube's six colours (+X -X +Y -Y up down) each time it's rebuilt."));
 static TAutoConsoleVariable<float> CVarSkyAmbient(TEXT("ce.Sky.AmbientScale"), 1.f, TEXT("Outdoor directional ambient (weather DALC colours) times this."));
+static TAutoConsoleVariable<float> CVarShadeLight(TEXT("ce.Sky.ShadeLight"), 1.8f,
+	TEXT("Outdoors, the weather's ambient from above and the sides times this (the game's renderer lit shade more flatly than Unreal's: under a bright sky it went near black); 1: as the weather has it."));
+static TAutoConsoleVariable<float> CVarGroundLight(TEXT("ce.Sky.GroundLight"), 1.f,
+	TEXT("Outdoors, light from below is what bare ground gives back (about a fifth of the sun and sky on it) times this, not the weather's grey (which lit arms and chins pale from below); 0: the weather's own."));
 static TAutoConsoleVariable<float> CVarCloudScale(TEXT("ce.Sky.CloudScale"), 0.3f, TEXT("Cloud texture repeats across the sky overhead (smaller = bigger clouds)."));
 static TAutoConsoleVariable<bool> CVarPrecipitation(TEXT("ce.Precip"), true, TEXT("Draw rain and snow."));
 static TAutoConsoleVariable<float> CVarPrecipCount(TEXT("ce.Precip.Count"), 1500.f, TEXT("Particles per unit of the precipitation's density."));
@@ -192,6 +196,8 @@ ACEExteriorActor::ACEExteriorActor()
 	Sun->SetIntensity(8.f);
 	Sun->SetRelativeRotation(FRotator(-40.f, 135.f, 0.f));
 	Sun->SetCastShadows(true);
+	// Small things' own shadows (grass, stones, a leaf's on the one below) where the shadow map is too coarse.
+	Sun->ContactShadowLength = 0.03f;
 	Sun->DynamicShadowDistanceMovableLight = 30000.f;
 	Wildfire = CreateDefaultSubobject<UCEWildfireComponent>(TEXT("Wildfire"));
 	Wildfire->SetupAttachment(RootComponent);
@@ -240,6 +246,20 @@ ACEExteriorActor::ACEExteriorActor()
 	S.AutoExposureApplyPhysicalCameraExposure = false;
 	S.bOverride_DynamicGlobalIlluminationMethod = true;
 	S.DynamicGlobalIlluminationMethod = EDynamicGlobalIlluminationMethod::None;
+	// A film's response outdoors: deeper blacks, a softer shoulder, shade a touch cooler than sunlight (on top of
+	// the weather's image space, which keeps its own contrast, saturation and tint).
+	S.bOverride_ToneCurveAmount = true;
+	S.ToneCurveAmount = 1.f;
+	S.bOverride_FilmToe = true;
+	S.FilmToe = 0.62f;
+	S.bOverride_FilmShoulder = true;
+	S.FilmShoulder = 0.24f;
+	S.bOverride_ColorGainShadows = true;
+	S.ColorGainShadows = FVector4(0.96, 0.99, 1.04, 1.0);
+	S.bOverride_ColorGainHighlights = true;
+	S.ColorGainHighlights = FVector4(1.03, 1.01, 0.97, 1.0);
+	S.bOverride_ColorSaturationShadows = true;
+	S.ColorSaturationShadows = FVector4(1.0, 1.0, 1.0, 0.9);
 	S.bOverride_ReflectionMethod = true;
 	S.ReflectionMethod = EReflectionMethod::ScreenSpace;
 	ACECellActor::UpdateRayTracing(false);
@@ -2614,6 +2634,19 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	{
 		Faces[CEWorld::ToUnrealAmbientFace(Face, CEWorld::AmbientSkyOnZNeg())] = Sample.DirectionalAmbient[Face] * AmbientScale;
 	}
+	// Shade: lit more by the sky than the game's numbers give under Unreal's lighting.
+	if (const float Shade = CVarShadeLight.GetValueOnGameThread(); Shade != 1.f && Shade > 0.f)
+	{
+		for (int32 Face = 0; Face < 5; ++Face) Faces[Face] *= Shade;
+	}
+	// From below: what bare ground gives back of the sun and sky on it (albedo ~0.2; a matte floor gives back
+	// albedo / pi of pi x the light's colour), warm in the sun's colour. Snow and sand cover brighten it below.
+	if (const float GroundLight = CVarGroundLight.GetValueOnGameThread(); GroundLight > 0.f)
+	{
+		const FLinearColor SkyOnGround = (Faces[4] * 2.f + Faces[0] + Faces[1] + Faces[2] + Faces[3]) / 6.f;
+		const FLinearColor Lit = Sunlight * (HorizonFade * Murk * FMath::Max(LightGame.Z, 0.f)) + SkyOnGround;
+		Faces[5] = Lit * (0.2f * GroundLight);
+	}
 	// In a whiteout or a storm the sky seen is the fog: the light from above (and the sides, less) is its colour, not
 	// the weather's clear-sky ambient (characters stood dark under a bright white or ochre sky).
 	if (const float FogAmbient = CVarFogAmbient.GetValueOnGameThread(); FogAmbient > 0.f && AmbientSkyFog > 0.f)
@@ -2675,15 +2708,45 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 			for (const FLinearColor& F : Faces) Text += FString::Printf(TEXT(" (%.3f %.3f %.3f)"), F.R, F.G, F.B);
 			UE_LOG(LogCEWorld, Log, TEXT("Sky ambient:%s"), *Text);
 		}
-		constexpr int32 Size = 4;
+		// Not six flat faces: each direction blends them as the game's directional ambient does (by its squared
+		// components), and below the horizon it's the ground (a flat side face reached 45 degrees down, so shiny
+		// things' undersides reflected the bright horizon sky: pale sleeves and chins).
+		constexpr int32 Size = 16;
 		AmbientCube = UTextureCube::CreateTransient(Size, Size, PF_FloatRGBA, MakeUniqueObjectName(GetTransientPackage(), UTextureCube::StaticClass(), TEXT("SkyAmbient")));
 		FTexture2DMipMap& Mip = AmbientCube->GetPlatformData()->Mips[0];
 		FFloat16Color* Texels = static_cast<FFloat16Color*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
 		for (int32 Face = 0; Face < 6; ++Face)
 		{
-			for (int32 i = 0; i < Size * Size; ++i)
+			for (int32 y = 0; y < Size; ++y)
 			{
-				Texels[Face * Size * Size + i] = FFloat16Color(Faces[Face]);
+				for (int32 x = 0; x < Size; ++x)
+				{
+					const float U = (x + 0.5f) / Size * 2.f - 1.f, V = (y + 0.5f) / Size * 2.f - 1.f;
+					// (The cube's faces in their usual order and layout: +X -X +Y -Y +Z(up) -Z.)
+					FVector3f D;
+					switch (Face)
+					{
+					case 0: D = FVector3f(1.f, -V, -U); break;
+					case 1: D = FVector3f(-1.f, -V, U); break;
+					case 2: D = FVector3f(U, 1.f, V); break;
+					case 3: D = FVector3f(U, -1.f, -V); break;
+					case 4: D = FVector3f(U, -V, 1.f); break;
+					default: D = FVector3f(-U, -V, -1.f); break;
+					}
+					D.Normalize();
+					const FLinearColor& SideX = D.X > 0.f ? Faces[0] : Faces[1];
+					const FLinearColor& SideY = D.Y > 0.f ? Faces[2] : Faces[3];
+					FLinearColor C;
+					if (D.Z >= 0.f) C = SideX * (D.X * D.X) + SideY * (D.Y * D.Y) + Faces[4] * (D.Z * D.Z);
+					else
+					{
+						const float Flat = FMath::Max(D.X * D.X + D.Y * D.Y, 1e-4f);
+						const FLinearColor Horizon = (SideX * (D.X * D.X) + SideY * (D.Y * D.Y)) / Flat;
+						C = FMath::Lerp(Horizon, Faces[5], FMath::SmoothStep(0.f, 0.3f, -D.Z));
+					}
+					C.A = 1.f;
+					Texels[(Face * Size + y) * Size + x] = FFloat16Color(C);
+				}
 			}
 		}
 		Mip.BulkData.Unlock();

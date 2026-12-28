@@ -126,7 +126,8 @@ namespace CEAssetCacheDetail
 				+ (bWind ? TEXT("|wind") : TEXT(""))
 				+ (bFaceGen ? TEXT("|facegen") : TEXT("")) + (bSkinTint ? TEXT("|skin") : TEXT("")) + (bHairTint ? TEXT("|hair") : TEXT(""))
 				+ (ObjectPalette.IsEmpty() ? FString() : FString::Printf(TEXT("|pal%s@%g"), *ObjectPalette, PaletteRow));
-			if (bSkin || bEye) K += FString::Printf(TEXT("|%s%s|%g|%g"), bSkin ? TEXT("sss") : TEXT("eye"), *Wrinkles, SpecularMult, Smoothness);
+			if (bSkin || bEye) K += FString::Printf(TEXT("|%s%s"), bSkin ? TEXT("sss") : TEXT("eye"), *Wrinkles);
+			if (SpecularMult != 1.f || Smoothness != 1.f) K += FString::Printf(TEXT("|spec%g|%g"), SpecularMult, Smoothness);
 			if (bRefraction)
 			{
 				K += FString::Printf(TEXT("|refr%g"), RefractionStrength);
@@ -588,12 +589,10 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 			const bool bSolid = !S.bAlphaBlend && !S.bAlphaTest && !S.bDecal && !S.bRefraction && !S.bHairTint;
 			S.bSkin = bSolid && (Material->bSubsurface || Material->bFaceGen || Material->bSkinTint);
 			S.bEye = bSolid && !S.bSkin && Material->bEye;
-			if (S.bSkin || S.bEye)
-			{
-				S.Wrinkles = S.bSkin ? Material->Wrinkles : FString();
-				S.SpecularMult = Material->SpecularMult;
-				S.Smoothness = Material->Smoothness;
-			}
+			if (S.bSkin || S.bEye) S.Wrinkles = S.bSkin ? Material->Wrinkles : FString();
+			// (Every surface: its gloss and specular maps are scaled by these; drawn at 1 they were all glossier than made.)
+			S.SpecularMult = Material->bSpecularEnabled ? Material->SpecularMult : 0.f;
+			S.Smoothness = Material->Smoothness;
 		}
 		else
 		{
@@ -1958,8 +1957,10 @@ UMaterialInterface* UCEAssetCache::MakeSurfaceMaterial(const FSurface& Surface, 
 		if (!F.IsEmpty() && (Surface.Diffuse.Contains(F) || Surface.Normal.Contains(F)))
 		{
 			const UTexture2D* D = FindTexture(Surface.Diffuse);
-			UE_LOG(LogCEWorld, Log, TEXT("Material%s: base %s, test %d (%.3f) two %d wind %d; diffuse %s (%s %dx%d) normal %s (loaded %d, normal %d)%s"), Surface.bEffect ? TEXT(" (effect)") : TEXT(""),
-				*GetNameSafe(GetBaseMaterial(Variant)), Surface.bAlphaTest, Surface.AlphaThreshold, Surface.bTwoSided, Surface.bWind, *Surface.Diffuse,
+			const UTexture2D* Sm = FindTexture(Surface.SmoothSpec);
+			UE_LOG(LogCEWorld, Log, TEXT("Material%s: base %s, test %d (%.3f) two %d wind %d; specular x%g smoothness x%g, map %s (%s %dx%d srgb %d); diffuse %s (%s %dx%d) normal %s (loaded %d, normal %d)%s"), Surface.bEffect ? TEXT(" (effect)") : TEXT(""),
+				*GetNameSafe(GetBaseMaterial(Variant)), Surface.bAlphaTest, Surface.AlphaThreshold, Surface.bTwoSided, Surface.bWind, Surface.SpecularMult, Surface.Smoothness, *Surface.SmoothSpec,
+				Sm ? GPixelFormats[Sm->GetPixelFormat()].Name : TEXT("-"), Sm ? Sm->GetSizeX() : 0, Sm ? Sm->GetSizeY() : 0, Sm ? int32(Sm->SRGB) : -1, *Surface.Diffuse,
 				D ? GPixelFormats[D->GetPixelFormat()].Name : TEXT("-"), D ? D->GetSizeX() : 0, D ? D->GetSizeY() : 0, *Surface.Normal,
 				D ? 1 : 0, FindTexture(Surface.Normal) ? 1 : 0,
 				Surface.EnvScale > 0.f ? *FString::Printf(TEXT(" env %s x%g (cube %d) mask %s"), *Surface.EnvMap, Surface.EnvScale,
@@ -2002,11 +2003,8 @@ UMaterialInterface* UCEAssetCache::MakeSurfaceMaterial(const FSurface& Surface, 
 		Mid->SetVectorParameterValue(TEXT("HairRemap"), FLinearColor(2.f, Surface.PaletteRow, 0.f, 0.f));
 		Mid->SetTextureParameterValue(TEXT("HairLUT"), T);
 	}
-	if (Surface.bSkin || Surface.bEye)
-	{
-		Mid->SetScalarParameterValue(TEXT("SpecularScale"), Surface.SpecularMult);
-		Mid->SetScalarParameterValue(TEXT("SmoothScale"), Surface.Smoothness);
-	}
+	if (Surface.SpecularMult != 1.f) Mid->SetScalarParameterValue(TEXT("SpecularScale"), Surface.SpecularMult);
+	if (Surface.Smoothness != 1.f) Mid->SetScalarParameterValue(TEXT("SmoothScale"), Surface.Smoothness);
 	if (Surface.EnvMetal > 0.f)
 	{
 		Mid->SetScalarParameterValue(TEXT("EnvMetal"), Surface.EnvMetal);

@@ -619,6 +619,7 @@ def add_surface_weather(m, base, rough, normal, normal_out='RGB', foliage=False,
     if spec is not None:
         MEL.connect_material_property(specular, '', unreal.MaterialProperty.MP_SPECULAR)
     add_sky_occlusion(m)
+    return rgb
 
 
 def add_wind(m, base):
@@ -889,6 +890,13 @@ SKIN_ROUGH = "return clamp(1.0 - G * Smooth, 0.32, 0.85);"
 SKIN_SPEC = "return saturate(0.22 + 0.28 * saturate(R * Mult));"
 
 
+# Light through a leaf: its colour, more saturated (the light crosses it, not bounces off it) and a little warmer.
+LEAF_BACKLIGHT = """float3 c = saturate(B);
+float l = dot(c, float3(0.3, 0.59, 0.11));
+float3 sat = saturate(lerp(l.xxx, c, 1.5));
+return sat * sat * float3(1.25, 1.05, 0.7) * 1.6 * K;"""
+
+
 def make(name, blend, two_sided, lod=False, wind=False, skin=False, eye=False):
     m = fresh(name, unreal.Material, unreal.MaterialFactoryNew())
     if skin:
@@ -943,12 +951,22 @@ def make(name, blend, two_sided, lod=False, wind=False, skin=False, eye=False):
     link(vcolor, '', base, 'VC')
     link(remap, '', base, 'Remap')
     link(lut, 'RGB', base, 'L')
-    rough = expr(m, unreal.MaterialExpressionOneMinus, -300, 350)
-    link(spec, 'G', rough, '')
-    normal_node, normal_pin, spec_in = normal, 'RGB', (spec, 'R')
+    # The material file's smoothness and specular multipliers scale the gloss and specular maps (1: as the maps have
+    # them; NIF-only shaders keep 1).
+    smooth = expr(m, unreal.MaterialExpressionScalarParameter, -600, 450, parameter_name='SmoothScale', default_value=1.0)
+    mult = expr(m, unreal.MaterialExpressionScalarParameter, -600, 500, parameter_name='SpecularScale', default_value=1.0)
+    # The game's gloss is a specular power (Blinn-Phong, 2^(11 g)), not a linear smoothness: through Beckmann's width
+    # sqrt(2 / (p + 2)) to Unreal's roughness (its square root). Read straight as 1 - gloss, glossy cloth (mods' suits
+    # at smoothness x1.5..x15) turned into mirrors that showed the sunlit ground pale on every fold.
+    rough = custom(m, -300, 350, "float g = saturate(G * Smooth); return sqrt(sqrt(2.0 / (exp2(11.0 * g) + 2.0)));", ['G', 'Smooth'],
+                   output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    link(spec, 'G', rough, 'G')
+    link(smooth, '', rough, 'Smooth')
+    spec_scaled = custom(m, -300, 420, "return saturate(R * Mult);", ['R', 'Mult'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    link(spec, 'R', spec_scaled, 'R')
+    link(mult, '', spec_scaled, 'Mult')
+    normal_node, normal_pin, spec_in = normal, 'RGB', (spec_scaled, '')
     if skin or eye:
-        smooth = expr(m, unreal.MaterialExpressionScalarParameter, -600, 450, parameter_name='SmoothScale', default_value=1.0)
-        mult = expr(m, unreal.MaterialExpressionScalarParameter, -600, 500, parameter_name='SpecularScale', default_value=1.0)
         rough = custom(m, -300, 350, SKIN_ROUGH if skin else "return clamp(0.35 - G * Smooth * 0.3, 0.05, 0.3);", ['G', 'Smooth'],
                        output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
         link(spec, 'G', rough, 'G')
@@ -1014,7 +1032,21 @@ def make(name, blend, two_sided, lod=False, wind=False, skin=False, eye=False):
         low.set_editor_property('const_mip_value', 5)
         link(final_uv, '', low, 'UVs')
         base, normal_node, normal_pin = add_look(m, base, normal_node, normal_pin, look_factor(m, diffuse, 'RGB', low, 'RGB', 'LookObject'), 'LookObject')
-    add_surface_weather(m, base, rough, normal_node, normal_out=normal_pin, foliage=wind or base_blend == unreal.BlendMode.BLEND_MASKED, spec=spec_in)
+    # Specular anti-aliasing: where the normal map turns faster than a pixel can show, the highlight is widened
+    # instead of breaking into single-pixel sun glints (glossy cloth folds sparkled white at noon).
+    aa = custom(m, -100, 350, SPECULAR_AA, ['R', 'TN'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    link(rough, '', aa, 'R')
+    link(normal_node, normal_pin, aa, 'TN')
+    rough = aa
+    lit_base = add_surface_weather(m, base, rough, normal_node, normal_out=normal_pin, foliage=wind or base_blend == unreal.BlendMode.BLEND_MASKED, spec=spec_in)
+    # Leaves (alpha-cut cards that move in the wind): sunlight shows through them, deepened and warmed as it is
+    # through a leaf (Backlight: how much; 0 = none). Bark and trunks (opaque) stay solid.
+    if wind and base_blend == unreal.BlendMode.BLEND_MASKED and not lod:
+        m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
+        through = custom(m, 400, -250, LEAF_BACKLIGHT, ['B', 'K'])
+        link(lit_base, '', through, 'B')
+        link(expr(m, unreal.MaterialExpressionScalarParameter, 200, -100, parameter_name='Backlight', default_value=1.0), '', through, 'K')
+        MEL.connect_material_property(through, '', unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
 
     # Emissive (light fixtures, screens, signs) = glow map * Emissive colour (colour times multiplier; black = none),
     # relative to the current exposure like effect surfaces, so a lamp looks as bright as in the game at any exposure.
@@ -1583,6 +1615,12 @@ LOOK_COLOR = """float3 c = Base * F;
 float l = dot(c, float3(0.2126, 0.7152, 0.0722));
 return max(lerp(l.xxx, c, Sat), 0);"""
 # Normal maps deeper: their slopes scaled (K = strength), arriving unpacked (-1..1).
+# Kaplanyan-Hoffman: the normal's spread over the pixel added to the highlight's width (alpha^2), capped.
+SPECULAR_AA = """float3 n = normalize(TN); float3 dx = ddx(n), dy = ddy(n);
+float v = 0.5 * (dot(dx, dx) + dot(dy, dy));
+float a = R * R; a = sqrt(saturate(a * a + min(2.0 * v, 0.2)));
+return sqrt(a);"""
+
 LOOK_NORMAL = """return normalize(float3(TN.xy * K, max(TN.z, 0.05)));"""
 
 

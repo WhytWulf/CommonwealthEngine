@@ -514,6 +514,21 @@ void ACEPlayerController::bonetree(const FString& Reference)
 			const USkeletalMesh* PartMesh = Part->GetSkeletalMeshAsset();
 			UE_LOG(LogCommonwealth, Log, TEXT("bonetree: part %s mesh %s, %d bones, leader %s, simulating %d"), *Part->GetName(), PartMesh ? *PartMesh->GetName() : TEXT("-"),
 				PartMesh ? PartMesh->GetRefSkeleton().GetNum() : 0, Part->LeaderPoseComponent.IsValid() ? *Part->LeaderPoseComponent->GetName() : TEXT("-"), int32(Part->IsSimulatingPhysics()));
+			for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
+			{
+				UMaterialInterface* M = Part->GetMaterial(Slot);
+				FString Params;
+				if (M)
+				{
+					UTexture* T = nullptr;
+					float Smooth = 1.f, Spec = 1.f;
+					M->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("SmoothSpec")), T);
+					M->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("SmoothScale")), Smooth);
+					M->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("SpecularScale")), Spec);
+					Params = FString::Printf(TEXT("smoothspec %s smooth x%g spec x%g"), *GetNameSafe(T), Smooth, Spec);
+				}
+				UE_LOG(LogCommonwealth, Log, TEXT("bonetree:   slot %d %s (base %s) %s"), Slot, *GetNameSafe(M), M ? *GetNameSafe(M->GetBaseMaterial()) : TEXT("-"), *Params);
+			}
 		}
 		return;
 	}

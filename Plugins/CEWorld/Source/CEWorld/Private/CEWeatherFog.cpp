@@ -17,6 +17,8 @@ namespace
 		TEXT("Volumetric fog and light shafts outdoors, driven by the weather (fog banks, snow haze, sand storms)."));
 	TAutoConsoleVariable<float> CVarFogHaze(TEXT("ce.Sky.VolumetricHaze"), 0.003f,
 		TEXT("Volumetric fog density in clear weather (the faint haze sunbeams show in; 0: none)."));
+	TAutoConsoleVariable<float> CVarFogHazeLowSun(TEXT("ce.Sky.VolumetricHazeLowSun"), 0.01f,
+		TEXT("Volumetric haze added while the sun is low (dawn, dusk), most at the horizon, none above ~30 degrees: the golden-hour air sunbeams cross trees in."));
 	TAutoConsoleVariable<float> CVarFogCloud(TEXT("ce.Sky.VolumetricCloud"), 0.02f,
 		TEXT("Volumetric fog density added at a full fog bank / whiteout / sand storm."));
 	TAutoConsoleVariable<float> CVarFogRoll(TEXT("ce.Sky.FogRollSeconds"), 40.f,
@@ -64,7 +66,11 @@ void ACEExteriorActor::UpdateVolumetricFog(const FVector& Camera, bool bGloom, b
 	// The height fog's volumetric part: a haze always (sunbeams), thick in the weather's cloud. Its own (non-volumetric)
 	// distance fog stops where the volumetric fog does: the game's fog, in M_CE_Fog, carries on from there.
 	const float Distance = FMath::Max(2000.f, CVarFogDistance.GetValueOnGameThread());
-	const float Density = CVarFogHaze.GetValueOnGameThread() + Cloud * CVarFogCloud.GetValueOnGameThread();
+	// A low sun: the air thicker with light (dawn's and dusk's haze), as much as the sun gets through the clouds.
+	const float SunElevation = Sun ? FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(-Sun->GetForwardVector().Z, -1.0, 1.0))) : 90.f;
+	const float LowSun = SunElevation < -3.f ? 0.f : 1.f - FMath::SmoothStep(4.f, 30.f, SunElevation);
+	const float Density = CVarFogHaze.GetValueOnGameThread() + LowSun * FMath::Clamp(SunThrough, 0.f, 1.f) * CVarFogHazeLowSun.GetValueOnGameThread()
+		+ Cloud * CVarFogCloud.GetValueOnGameThread();
 	if (!Fog->IsVisible()) Fog->SetVisibility(true);
 	Fog->SetVolumetricFog(true);
 	Fog->SetVolumetricFogDistance(Distance);

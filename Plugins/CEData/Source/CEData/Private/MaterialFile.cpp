@@ -109,7 +109,7 @@ bool CEData::ReadMaterialFile(TConstArrayView64<uint8> Bytes, FMaterialFile& Out
 		Out.BackLightPower = R.Get<float>();
 		Out.bSubsurface = R.Bool();
 		Out.SubsurfaceRolloff = R.Get<float>();
-		R.Bool();       // specular enabled
+		Out.bSpecularEnabled = R.Bool();
 		Out.SpecularColor = Color3();
 		Out.SpecularMult = R.Get<float>();
 		Out.Smoothness = R.Get<float>();

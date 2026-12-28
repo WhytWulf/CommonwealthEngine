@@ -141,6 +141,8 @@ namespace
 	TAutoConsoleVariable<bool> CVarLogPhysics(TEXT("ce.Physics.Log"), false, TEXT("Log each physics joint as cells load."));
 	TAutoConsoleVariable<int32> CVarLighting(TEXT("ce.Lighting"), 0,
 		TEXT("0 = game-style lighting (cell ambient, no dynamic GI, screen-space AO); 1 = Lumen global illumination (hardware-traced GI, software-traced reflections; several times the GPU cost). Applies on cell load."));
+	TAutoConsoleVariable<bool> CVarScreenGI(TEXT("ce.Lighting.ScreenGI"), true,
+		TEXT("Without Lumen (ce.Lighting 0): light bounces off what's on screen (Unreal's screen-space global illumination), so shade isn't flat. Quality: r.SSGI.Quality."));
 	TAutoConsoleVariable<float> CVarExposureBias(TEXT("ce.ExposureBias"), 0.f,
 		TEXT("Exposure compensation (EV) on top of the cell's image space."));
 	TAutoConsoleVariable<int32> CVarAutoExposure(TEXT("ce.AutoExposure"), 1,
@@ -317,6 +319,11 @@ void ACECellActor::ApplyAmbientOcclusion(FPostProcessSettings& S, bool bLumen)
 {
 	S.bOverride_AmbientOcclusionIntensity = S.bOverride_AmbientOcclusionRadius = S.bOverride_AmbientOcclusionPower = true;
 	S.bOverride_AmbientOcclusionQuality = S.bOverride_AmbientOcclusionStaticFraction = S.bOverride_AmbientOcclusionFadeDistance = true;
+	if (!bLumen)
+	{
+		S.bOverride_DynamicGlobalIlluminationMethod = true;
+		S.DynamicGlobalIlluminationMethod = CVarScreenGI.GetValueOnGameThread() ? EDynamicGlobalIlluminationMethod::ScreenSpace : EDynamicGlobalIlluminationMethod::None;
+	}
 	S.AmbientOcclusionIntensity = bLumen ? 0.f : FMath::Clamp(CVarAmbientOcclusion.GetValueOnGameThread(), 0.f, 1.f);
 	S.AmbientOcclusionRadius = FMath::Max(10.f, CVarAmbientOcclusionRadius.GetValueOnGameThread());
 	S.AmbientOcclusionPower = FMath::Clamp(CVarAmbientOcclusionPower.GetValueOnGameThread(), 0.1f, 8.f);

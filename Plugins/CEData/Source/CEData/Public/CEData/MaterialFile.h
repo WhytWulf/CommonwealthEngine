@@ -56,6 +56,8 @@ struct CEDATA_API FMaterialFile
 	bool bEnvironmentMapping = false;
 	float EnvMapMaskScale = 1.f;
 	FString EnvMap;
+	/** Lit with a specular highlight at all (false: none, whatever the maps say). */
+	bool bSpecularEnabled = true;
 	float SpecularMult = 1.f;
 	float Smoothness = 1.f;
 	/** Eyes (the eye shader flag). */
