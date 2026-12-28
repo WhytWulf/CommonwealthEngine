@@ -3839,7 +3839,8 @@ void ACECellActor::DescribeReference(const FFormKey& Reference, TArray<FString>&
 	{
 		const FCellRenderList::FItem& Item = PlacedItems[i];
 		if (Item.Reference != Reference) continue;
-		Lines.Add(FString::Printf(TEXT("%s item %d: %s base %s%s"), *GetName(), i, *Item.MeshPath, *Item.Base.ToString(), Item.bStartsDisabled ? TEXT(" starts disabled") : TEXT("")));
+		Lines.Add(FString::Printf(TEXT("%s item %d: %s base %s%s, %d material swaps (set %d)"), *GetName(), i, *Item.MeshPath, *Item.Base.ToString(), Item.bStartsDisabled ? TEXT(" starts disabled") : TEXT(""),
+			Item.MaterialSwaps.Num(), ItemSwapSet.IsValidIndex(i) ? ItemSwapSet[i] : -2));
 		for (const TPair<TObjectKey<UPrimitiveComponent>, TArray<int32>>& Pair : ComponentItems)
 		{
 			if (!Pair.Value.Contains(i)) continue;
@@ -3849,6 +3850,11 @@ void ACECellActor::DescribeReference(const FFormKey& Reference, TArray<FString>&
 			for (int32 j : Pair.Value) if (PlacedItems.IsValidIndex(j)) Refs.Add(PlacedItems[j].Reference);
 			Lines.Add(FString::Printf(TEXT("  %s %s: %d items of %d references, hidden %d, collision %d"), *C->GetClass()->GetName(), *C->GetName(), Pair.Value.Num(), Refs.Num(),
 				C->bHiddenInGame ? 1 : 0, int32(C->GetCollisionEnabled())));
+			for (int32 m = 0; m < C->GetNumMaterials(); ++m)
+			{
+				const UMaterialInterface* M = C->GetMaterial(m);
+				Lines.Add(FString::Printf(TEXT("    material %d: %s"), m, M ? *M->GetName() : TEXT("none")));
+			}
 			if (const UInstancedStaticMeshComponent* Batch = Cast<UInstancedStaticMeshComponent>(C))
 			{
 				for (int32 k = 0; k < Pair.Value.Num(); ++k)

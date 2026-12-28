@@ -1009,7 +1009,7 @@ namespace CEFrontEndCharGen
 	class STempScrollBar : public SLeafWidget
 	{
 	public:
-		SLATE_BEGIN_ARGS(STempScrollBar) {}
+		SLATE_BEGIN_ARGS(STempScrollBar) : _Style(nullptr), _Width(8.f), _MinHeight(16.f) {}
 			SLATE_ARGUMENT(const FScrollBarStyle*, Style)
 			SLATE_ARGUMENT(float, Width)
 			SLATE_ARGUMENT(float, MinHeight)

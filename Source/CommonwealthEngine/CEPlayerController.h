@@ -618,6 +618,12 @@ public:
 	/** Debug: text typed into a custom menu (its focused text field), one character at a time. */
 	UFUNCTION(Exec)
 	void custommenutext(const FString& Name, const FString& Text);
+	/** Debug: logs a custom menu's display tree (name, visible, alpha, place, scale) to Depth levels. */
+	UFUNCTION(Exec)
+	void custommenudump(const FString& Name, int32 Depth = 4);
+	/** Debug: logs the game viewport's widget tree (type, visibility, size, opacity) to Depth levels. */
+	UFUNCTION(Exec)
+	void uiwidgets(int32 Depth = 6);
 	/** Debug: a click on a custom menu at a point of its stage (its own pixels: 1280 x 720 for most); Right 1 right clicks, 2 only logs what's there. */
 	UFUNCTION(Exec)
 	void custommenuclick(const FString& Name, float X, float Y, int32 Right = 0);
@@ -1275,6 +1281,8 @@ private:
 	bool bRestSleeping = false;
 	int32 RestHoursLeft = 0, RestHoursDone = 0;
 	FTimerHandle RestTimer;
+	/** The open sleep/wait menu's clock, kept current (as the game sends it while the menu is up). */
+	FTimerHandle SleepWaitClockTimer;
 	// Workbenches: the server's side...
 	void SendModBench();
 	int32 ModBenchSession = 0;

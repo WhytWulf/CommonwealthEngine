@@ -51,15 +51,52 @@ UPhysicsAsset* UCEAssetCache::GetRagdoll(const FString& SkeletonPath, const USke
 		return *Found;
 	}
 	Ragdolls.Add(SkeletonPath, nullptr); // tried once
-	TArray64<uint8> Bytes;
-	FString Error;
-	TSharedPtr<FNifMesh> Nif = MakeShared<FNifMesh>();
-	if (!GameData || !GameData->GetVfs().ReadFile(SkeletonPath, Bytes, Error) || !CEData::ReadNif(Bytes, *Nif, Error))
+	TSharedPtr<FHavokPhysics> Physics = MakeShared<FHavokPhysics>();
+	auto ReadPhysics = [&](const FString& Path, FHavokPhysics& Out)
 	{
-		UE_LOG(LogCEWorld, Verbose, TEXT("Ragdoll %s: %s"), *SkeletonPath, *Error);
-		return nullptr;
+		TArray64<uint8> Bytes;
+		FString Error;
+		TSharedPtr<FNifMesh> Nif = MakeShared<FNifMesh>();
+		if (!GameData || !GameData->GetVfs().ReadFile(Path, Bytes, Error) || !CEData::ReadNif(Bytes, *Nif, Error))
+		{
+			UE_LOG(LogCEWorld, Verbose, TEXT("Ragdoll %s: %s"), *Path, *Error);
+			return false;
+		}
+		Out = MoveTemp(Nif->Physics);
+		return true;
+	};
+	if (const TArray<TPair<FString, FString>>* Parts = AssembledPartSlots.Find(SkeletonPath))
+	{
+		// A robot's parts, snapped together: the skeleton has no ragdoll, each part brings its own bodies (Mr Handy's
+		// torso, arms, eye stalks), named as the assembly named its bones. A body on a bone an earlier part already
+		// has a body on is that body (where two parts' ragdolls meet).
+		TMap<FString, int32> BodyOn;
+		for (const TPair<FString, FString>& Part : *Parts)
+		{
+			FHavokPhysics Own;
+			if (!ReadPhysics(Part.Key, Own)) continue;
+			const FString& Slot = Part.Value;
+			TArray<int32> Map;
+			Map.SetNum(Own.Bodies.Num());
+			for (int32 b = 0; b < Own.Bodies.Num(); ++b)
+			{
+				FHavokBody& B = Own.Bodies[b];
+				if (!Slot.IsEmpty() && B.Node.EndsWith(TEXT("|0"))) B.Node = B.Node.LeftChop(1) + Slot;
+				const int32* Have = B.Node.IsEmpty() ? nullptr : BodyOn.Find(B.Node);
+				if (Have && Physics->Bodies[*Have].bDynamic) { Map[b] = *Have; continue; }
+				Map[b] = Physics->Bodies.Add(MoveTemp(B));
+				if (!Physics->Bodies[Map[b]].Node.IsEmpty() && !Have) BodyOn.Add(Physics->Bodies[Map[b]].Node, Map[b]);
+			}
+			for (FHavokConstraint C : Own.Constraints)
+			{
+				if (!Map.IsValidIndex(C.BodyA) || !Map.IsValidIndex(C.BodyB) || Map[C.BodyA] == Map[C.BodyB]) continue;
+				C.BodyA = Map[C.BodyA];
+				C.BodyB = Map[C.BodyB];
+				Physics->Constraints.Add(C);
+			}
+		}
 	}
-	TSharedPtr<FHavokPhysics> Physics = MakeShared<FHavokPhysics>(MoveTemp(Nif->Physics));
+	else if (!ReadPhysics(SkeletonPath, *Physics)) return nullptr;
 	if (Physics->Bodies.Num() == 0) return nullptr;
 
 	// Bones' rest transforms in component space.
@@ -184,6 +221,57 @@ UPhysicsAsset* UCEAssetCache::GetRagdoll(const FString& SkeletonPath, const USke
 			const FVector P1 = (Frame1 * BoneSpace[ChildBone]).GetLocation(), P2 = (Frame2 * BoneSpace[ParentBone]).GetLocation();
 			UE_LOG(LogCEWorld, Log, TEXT("Ragdoll %s: joint %s -> %s (%s), twist %.0f, cone %.0f, pivots %.1f cm apart (%s / %s)"), *SkeletonPath, *Child.ToString(), *Parent.ToString(),
 				*C.Class, Twist, FMath::RadiansToDegrees(C.ConeAngle), FVector::Dist(P1, P2), *P1.ToCompactString(), *P2.ToCompactString());
+		}
+	}
+	// Assembled parts: a part's ragdoll that no joint ties to the rest hangs from the body of the nearest bone above it
+	// (else the heaviest unjoined body), stiffly: the game holds a robot's pieces together until they're shot off.
+	if (AssembledPartSlots.Contains(SkeletonPath))
+	{
+		TSet<FName> Joined;
+		for (const UPhysicsConstraintTemplate* T : New->ConstraintSetup) Joined.Add(T->DefaultInstance.ConstraintBone1);
+		TArray<int32> Roots; // bone indices of bodies without a parent joint
+		for (const USkeletalBodySetup* Setup : New->SkeletalBodySetups)
+		{
+			if (!Joined.Contains(Setup->BoneName)) Roots.Add(Ref.FindRawBoneIndex(Setup->BoneName));
+		}
+		auto BodyIndexOf = [&](int32 Bone) { return Bone == INDEX_NONE ? INDEX_NONE : New->FindBodyIndex(Ref.GetBoneName(Bone)); };
+		int32 Main = INDEX_NONE;
+		float MainMass = -1.f;
+		for (const int32 Bone : Roots)
+		{
+			const int32 Body = BodyIndexOf(Bone);
+			if (Body == INDEX_NONE) continue;
+			int32 Up = Ref.GetRawParentIndex(Bone);
+			while (Up != INDEX_NONE && BodyIndexOf(Up) == INDEX_NONE) Up = Ref.GetRawParentIndex(Up);
+			const float Mass = New->SkeletalBodySetups[Body]->DefaultInstance.GetMassOverride();
+			if (Up == INDEX_NONE && Mass > MainMass) { Main = Bone; MainMass = Mass; }
+		}
+		for (const int32 Bone : Roots)
+		{
+			if (Bone == Main || Bone == INDEX_NONE) continue;
+			int32 Up = Ref.GetRawParentIndex(Bone);
+			while (Up != INDEX_NONE && BodyIndexOf(Up) == INDEX_NONE) Up = Ref.GetRawParentIndex(Up);
+			if (Up == INDEX_NONE) Up = Main;
+			if (Up == INDEX_NONE) continue;
+			UPhysicsConstraintTemplate* Template = NewObject<UPhysicsConstraintTemplate>(New, NAME_None, RF_Transient);
+			FConstraintInstance& J = Template->DefaultInstance;
+			J.JointName = Ref.GetBoneName(Bone);
+			J.ConstraintBone1 = Ref.GetBoneName(Bone);
+			J.ConstraintBone2 = Ref.GetBoneName(Up);
+			J.SetRefFrame(EConstraintFrame::Frame1, FTransform::Identity);
+			J.SetRefFrame(EConstraintFrame::Frame2, BoneSpace[Bone] * BoneSpace[Up].Inverse());
+			J.SetLinearXLimit(LCM_Locked, 0.f);
+			J.SetLinearYLimit(LCM_Locked, 0.f);
+			J.SetLinearZLimit(LCM_Locked, 0.f);
+			J.SetAngularSwing1Limit(ACM_Limited, 5.f);
+			J.SetAngularSwing2Limit(ACM_Limited, 5.f);
+			J.SetAngularTwistLimit(ACM_Limited, 5.f);
+			J.SetDisableCollision(true);
+#if WITH_EDITOR
+			Template->UpdateProfileInstance();
+#endif
+			New->ConstraintSetup.Add(Template);
+			if (bLog) UE_LOG(LogCEWorld, Log, TEXT("Ragdoll %s: part joint %s -> %s"), *SkeletonPath, *J.ConstraintBone1.ToString(), *J.ConstraintBone2.ToString());
 		}
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Ragdoll %s: %d bodies, %d joints"), *SkeletonPath, New->SkeletalBodySetups.Num(), New->ConstraintSetup.Num());

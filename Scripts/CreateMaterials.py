@@ -1639,7 +1639,9 @@ def land_layers(body, low=False):
 # blurred self, offsets where the textures are read along the view (two steps). Look.z = depth (texture repeats).
 LAND_PARALLAX = ('float2 gx = ddx(UV), gy = ddy(UV);\n'
                  'float3 V = mul((float3x3)Parameters.TangentToWorld, Parameters.CameraVector);\n'
-                 'float2 dir = V.xy / max(V.z, 0.25) * Look.z;\n'
+                 # Bounded (no divide by the view's height: at low angles that stretched the colour-made height into streaks
+                 # along the view, a furry look) and faded out towards the horizon, where there's no depth to see anyway.
+                 'float2 dir = V.xy * Look.z * saturate((V.z - 0.15) / 0.45);\n'
                  'float2 uv = UV;\n'
                  'if (Look.z <= 0.0) return UV;\n'
                  '[unroll] for (int step = 0; step < 2; ++step) {\n'

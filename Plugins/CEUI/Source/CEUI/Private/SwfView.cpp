@@ -345,14 +345,19 @@ namespace CEUI
 		FPaintContext Context{ AllottedGeometry, OutDrawElements, LayerId, AllottedGeometry.Scale, StageToLocal(FVector2f(AllottedGeometry.GetLocalSize())) };
 		static TAutoConsoleVariable<int32> CVarPaintLog(TEXT("ce.UI.PaintLog"), 0, TEXT("Logs each SWF view's paint (layers used, size) about once a second."));
 		const int32 FirstLayer = LayerId;
+		const int32 ClipDepth0 = OutDrawElements.GetClippingStackDepth();
+		DebugBoxes = DebugNoResource = DebugClear = 0;
 		ON_SCOPE_EXIT
 		{
-			static double LastLog = 0.0;
-			if (CVarPaintLog.GetValueOnGameThread() && FPlatformTime::Seconds() - LastLog > 0.2)
+			static TMap<const SSwfView*, double> LastLog;
+			double& Last = LastLog.FindOrAdd(this);
+			if (CVarPaintLog.GetValueOnGameThread() && FPlatformTime::Seconds() - Last > 0.5)
 			{
-				LastLog = FPlatformTime::Seconds();
-				UE_LOG(LogCEUI, Log, TEXT("Paint: %s (%d top children) layers %d..%d, size %s"), *Root->GetName(), Root->GetChildren().Num(), FirstLayer, Context.Layer,
-					*AllottedGeometry.GetLocalSize().ToString());
+				Last = FPlatformTime::Seconds();
+				UE_LOG(LogCEUI, Log, TEXT("Paint: %s %p (%d top children) layers %d..%d, %d boxes (%d no texture resource, %d clear), size %s at %s scale %.2f, opacity %.2f, clip depth %d, culling %s; to local [%.3f %.3f %.3f %.3f | %.1f %.1f], stage %s (%s)"), *Root->GetName(), this,
+					Root->GetChildren().Num(), FirstLayer, Context.Layer, DebugBoxes, DebugNoResource, DebugClear, *AllottedGeometry.GetLocalSize().ToString(),
+					*AllottedGeometry.GetAbsolutePosition().ToString(), AllottedGeometry.Scale, InWidgetStyle.GetColorAndOpacityTint().A, ClipDepth0,
+					*MyCullingRect.ToString(), Context.ToLocal.A, Context.ToLocal.B, Context.ToLocal.C, Context.ToLocal.D, Context.ToLocal.TX, Context.ToLocal.TY, *GetStage().ToString(), *Root->GetMovie().Path);
 			}
 		};
 		FSwfColorTransform Base;
@@ -512,6 +517,7 @@ namespace CEUI
 			Offset = Context.ShadowOffset;
 		}
 		const FSlateRenderTransform Render(FMatrix2x2f(Box.A, Box.B, Box.C, Box.D), FVector2f(Box.TX + Offset.X, Box.TY + Offset.Y));
+		++DebugBoxes; if (!Entry->Texture || !Entry->Texture->GetResource()) ++DebugNoResource; if (Color.A <= 0.004f) ++DebugClear;
 		FSlateDrawElement::MakeBox(Context.Out, ++Context.Layer,
 			Context.Geometry.MakeChild(Entry->Size, FSlateLayoutTransform(), Render, FVector2f::ZeroVector).ToPaintGeometry(),
 			Entry->Brush.Get(), ESlateDrawEffect::None, ToSlate(Color));
@@ -536,6 +542,7 @@ namespace CEUI
 			Offset = Context.ShadowOffset;
 		}
 		const FSlateRenderTransform Render(FMatrix2x2f(Box.A, Box.B, Box.C, Box.D), FVector2f(Box.TX + Offset.X, Box.TY + Offset.Y));
+		++DebugBoxes; if (!Entry->Texture || !Entry->Texture->GetResource()) ++DebugNoResource; if (C.A <= 0.004f) ++DebugClear;
 		FSlateDrawElement::MakeBox(Context.Out, ++Context.Layer,
 			Context.Geometry.MakeChild(Entry->Size, FSlateLayoutTransform(), Render, FVector2f::ZeroVector).ToPaintGeometry(),
 			Entry->Brush.Get(), ESlateDrawEffect::None, ToSlate(C));

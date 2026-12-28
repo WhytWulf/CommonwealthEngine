@@ -149,8 +149,28 @@ void ACEPlayerController::OpenSleepWaitMenu(bool bSleep, bool bAnywhere)
 		const FValue Args[] = { FValue::Bool(bSleep) };
 		Vm.CallMethod(Menu, TEXT("SetSleeping"), Args, true);
 	}
+	// The keyboard's platform: the menu builds its button hints (Wait E, Cancel Tab) from it; without it the hint
+	// bar stays empty and the menu shows no way to start waiting.
+	{
+		const FValue Args[] = { FValue::Number(0), FValue::Bool(false) };
+		Vm.CallMethod(Menu, TEXT("SetPlatform"), Args, true);
+	}
 	RefreshSleepWaitClock();
 	Vm.ReportError(TEXT("sleep/wait menu"));
+	// Kept current while it's up (clock and texts): a menu that lays itself out once its settings file is read
+	// (FallUI's) places its button hints and target time on its next text refresh; refreshed only at opening, before
+	// that, its hint bars stayed above the top of the screen.
+	GetWorldTimerManager().SetTimer(SleepWaitClockTimer, FTimerDelegate::CreateWeakLambda(this, [this]()
+	{
+		if (!CustomMenus || !CustomMenus->IsOpen(SleepWaitMenuName)) { GetWorldTimerManager().ClearTimer(SleepWaitClockTimer); return; }
+		if (RestHoursLeft > 0) return;
+		RefreshSleepWaitClock();
+		if (FMoviePlayer* Open = CustomMenus->GetPlayer(SleepWaitMenuName))
+		{
+			Open->GetVm().CallMethod(SleepWaitOf(*Open), TEXT("RefreshText"), {}, true);
+			Open->GetVm().ReportError(TEXT("sleep/wait refresh"));
+		}
+	}), 1.f, true, 0.1f);
 	CustomMenus->SetKeyHook(SleepWaitMenuName, [Weak](const FKey& Key)
 	{
 		ACEPlayerController* PC = Weak.Get();

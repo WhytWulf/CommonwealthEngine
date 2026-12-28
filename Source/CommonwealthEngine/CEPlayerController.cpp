@@ -1719,6 +1719,42 @@ void ACEPlayerController::custommenutext(const FString& Name, const FString& Tex
 	if (CustomMenus) CustomMenus->DebugText(Name, Text);
 }
 
+void ACEPlayerController::uiwidgets(int32 Depth)
+{
+	UGameViewportClient* Viewport = GetWorld() ? GetWorld()->GetGameViewport() : nullptr;
+	const TSharedPtr<SWidget> Top = Viewport ? Viewport->GetGameViewportWidget() : nullptr;
+	if (!Top) return;
+	TFunction<void(const TSharedRef<SWidget>&, int32)> Dump = [&](const TSharedRef<SWidget>& W, int32 Level)
+	{
+		const FGeometry& G = W->GetTickSpaceGeometry();
+		UE_LOG(LogCommonwealth, Log, TEXT("uiwidgets: %s%s %s size %s at %s opacity %.2f"), *FString::ChrN(Level * 2, TEXT(' ')), *W->GetTypeAsString(),
+			*W->GetVisibility().ToString(), *G.GetLocalSize().ToString(), *G.GetAbsolutePosition().ToString(), W->GetRenderOpacity());
+		if (Level >= Depth) return;
+		FChildren* Children = W->GetChildren();
+		for (int32 i = 0; Children && i < Children->Num(); ++i) Dump(Children->GetChildAt(i), Level + 1);
+	};
+	// From the viewport's window down: the game viewport widget's siblings (overlays) are where menus go.
+	TSharedPtr<SWidget> Root = Top;
+	while (Root->GetParentWidget().IsValid()) Root = Root->GetParentWidget();
+	Dump(Root.ToSharedRef(), 0);
+}
+
+void ACEPlayerController::custommenudump(const FString& Name, int32 Depth)
+{
+	CEUI::As3::FMoviePlayer* MenuPlayer = CustomMenus ? CustomMenus->GetPlayer(Name) : nullptr;
+	const TSharedPtr<CEUI::FSwfNode> Stage = MenuPlayer ? MenuPlayer->GetStageNode() : nullptr;
+	if (!Stage) { UE_LOG(LogCommonwealth, Log, TEXT("custommenudump: %s isn't open"), *Name); return; }
+	TFunction<void(const CEUI::FSwfNode&, int32)> Dump = [&](const CEUI::FSwfNode& Node, int32 Level)
+	{
+		const FVector2f P = Node.GetPosition(), S = Node.GetScale();
+		UE_LOG(LogCommonwealth, Log, TEXT("custommenudump: %s%s%s alpha %.2f at (%.0f, %.0f) scale (%.2f, %.2f), %d children"), *FString::ChrN(Level * 2, TEXT(' ')),
+			Node.GetName().IsEmpty() ? TEXT("<unnamed>") : *Node.GetName(), Node.IsVisible() ? TEXT("") : TEXT(" HIDDEN"), Node.GetAlpha(), P.X, P.Y, S.X, S.Y, Node.GetChildren().Num());
+		if (Level >= Depth) return;
+		for (const TSharedPtr<CEUI::FSwfNode>& Child : Node.GetChildren()) if (Child) Dump(*Child, Level + 1);
+	};
+	Dump(*Stage, 0);
+}
+
 void ACEPlayerController::custommenuclick(const FString& Name, float X, float Y, int32 Right)
 {
 	if (CustomMenus) CustomMenus->DebugClick(Name, X, Y, Right);

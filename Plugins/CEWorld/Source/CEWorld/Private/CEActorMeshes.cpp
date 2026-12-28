@@ -207,6 +207,7 @@ FString UCEAssetCache::AssembleActorParts(const FString& SkeletonPath, TArray<FS
 	}
 
 	TArray<FString> Placed = Parts;
+	TArray<TPair<FString, FString>> PartSlots;
 	TArray<bool> bDone;
 	bDone.SetNumZeroed(Parts.Num());
 	for (int32 Pass = 0; Pass < 8; ++Pass)
@@ -310,6 +311,7 @@ FString UCEAssetCache::AssembleActorParts(const FString& SkeletonPath, TArray<FS
 				}
 			}
 			Placed[i] = FString::Printf(TEXT("%s#%d@%s"), *Parts[i], i, *Key);
+			PartSlots.Emplace(Parts[i], Slot);
 			ActorModels.Add(Placed[i], MoveTemp(Copy));
 			FBox3f Bounds(ForceInit);
 			for (const FCEActorSection& S : ActorModels[Placed[i]]->Sections) for (const FVector3f& V : S.Positions) Bounds += V;
@@ -356,6 +358,7 @@ FString UCEAssetCache::AssembleActorParts(const FString& SkeletonPath, TArray<FS
 	if (Added) UE_LOG(LogCEWorld, Log, TEXT("Assembly: %s gains %d bones of its animation skeleton no part has"), *SkeletonPath, Added);
 	ActorModels.Add(Key, MoveTemp(Out));
 	AssembledParts.Add(Key, Placed);
+	AssembledPartSlots.Add(Key, MoveTemp(PartSlots));
 	Parts = Placed;
 	return Key;
 }

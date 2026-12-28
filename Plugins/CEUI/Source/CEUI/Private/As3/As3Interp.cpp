@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: MIT
 #include "As3Internal.h"
+#include "CEUI/SwfMovie.h"
+#include "HAL/IConsoleManager.h"
 #include <cmath>
+
+namespace
+{
+	// Mods' menus often wrap their set-up in try/catch and drop what they catch, so a failure there shows only as a
+	// menu that never appears; this lists each caught error with the method that caught it.
+	TAutoConsoleVariable<int32> CVarLogCaught(TEXT("ce.UI.LogCaughtErrors"), 0, TEXT("Logs errors that menu scripts catch themselves (try/catch)."));
+}
 
 namespace CEUI::As3
 {
@@ -649,6 +658,7 @@ namespace CEUI::As3
 					if (Vm.IsType(Thrown, T)) { Handler = &E; break; }
 				}
 				if (!Handler) return FValue();
+				if (CVarLogCaught.GetValueOnGameThread()) UE_LOG(LogCEUI, Log, TEXT("AS3: %s caught: %s"), *Fn->Name, *Vm.Error.Message);
 				Vm.TakeError();
 				Stack.Reset();
 				Scope.Reset();

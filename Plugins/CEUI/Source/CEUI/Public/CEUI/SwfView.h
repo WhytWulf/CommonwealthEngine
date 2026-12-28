@@ -69,7 +69,10 @@ namespace CEUI
 	class CEUI_API SSwfView : public SLeafWidget
 	{
 	public:
-		SLATE_BEGIN_ARGS(SSwfView) : _TickRoot(true) {}
+		// (FVector2f doesn't zero itself: without the default, views made without a StageSize copied whatever was in
+		// memory, and when that read as two tiny positive numbers the stage was taken as next to nothing across and
+		// every menu drawn far off the screen: the wait menu showed on some openings and not others.)
+		SLATE_BEGIN_ARGS(SSwfView) : _TickRoot(true), _StageSize(FVector2f::ZeroVector) {}
 			SLATE_ARGUMENT(TSharedPtr<FSwfLibrary>, Library)
 			SLATE_ARGUMENT(TSharedPtr<FSwfNode>, Root)
 			/** Plays the root's timelines (off when a script player runs the movie). */
@@ -121,5 +124,7 @@ namespace CEUI
 		FLinearColor Tint = FLinearColor::White;
 		mutable FGeometry LastGeometry;
 		mutable float ExtraWidth = 0.f;
+		/** (ce.UI.PaintLog) this paint's boxes: drawn, without a texture resource, fully transparent. */
+		mutable int32 DebugBoxes = 0, DebugNoResource = 0, DebugClear = 0;
 	};
 }

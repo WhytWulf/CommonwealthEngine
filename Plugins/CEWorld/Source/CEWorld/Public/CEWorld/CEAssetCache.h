@@ -575,6 +575,8 @@ private:
 	TMap<FString, TUniquePtr<FCEActorModel>> ActorModels;
 	/** AssembleActorParts' results: the assembled skeleton's key -> the placed parts. */
 	TMap<FString, TArray<FString>> AssembledParts;
+	/** And each placed part's model and slot ("|2": its bones' "|0" names take it), in the order they were placed. */
+	TMap<FString, TArray<TPair<FString, FString>>> AssembledPartSlots;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<USkeletalMesh>> SkeletalMeshes;
 	/** Face-morphed meshes, oldest first (trimmed: chargen makes one per slider step). */

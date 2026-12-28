@@ -97,9 +97,9 @@ static TAutoConsoleVariable<bool> CVarPrecipOcclusion(TEXT("ce.Precip.Occlusion"
 	TEXT("Hide rain and snow under roofs (a top-down depth capture round the camera)."));
 static TAutoConsoleVariable<bool> CVarPrecipOcclusionDebug(TEXT("ce.Precip.OcclusionDebug"), false, TEXT("Log the roof capture's depth range after each capture (slow)."));
 // The look push on surfaces (MPC_CE_Weather LookLand / LookObject; 1 = the textures as they are, parallax 0 = none).
-static TAutoConsoleVariable<float> CVarLookLandNormal(TEXT("ce.Look.LandNormal"), 1.8f, TEXT("Ground: normal map strength (1 = as made)."));
+static TAutoConsoleVariable<float> CVarLookLandNormal(TEXT("ce.Look.LandNormal"), 1.4f, TEXT("Ground: normal map strength (1 = as made)."));
 static TAutoConsoleVariable<float> CVarLookLandContrast(TEXT("ce.Look.LandContrast"), 1.6f, TEXT("Ground: local contrast, detail against its blurred self (1 = as made)."));
-static TAutoConsoleVariable<float> CVarLookLandParallax(TEXT("ce.Look.LandParallax"), 0.035f, TEXT("Ground: parallax depth from its brightness, in texture repeats (0 = off)."));
+static TAutoConsoleVariable<float> CVarLookLandParallax(TEXT("ce.Look.LandParallax"), 0.025f, TEXT("Ground: parallax depth from its brightness, in texture repeats (0 = off)."));
 static TAutoConsoleVariable<float> CVarLookLandSaturation(TEXT("ce.Look.LandSaturation"), 1.1f, TEXT("Ground: colour saturation (1 = as made)."));
 static TAutoConsoleVariable<float> CVarLookNormal(TEXT("ce.Look.Normal"), 1.6f, TEXT("Objects: normal map strength (1 = as made)."));
 static TAutoConsoleVariable<float> CVarLookContrast(TEXT("ce.Look.Contrast"), 1.5f, TEXT("Objects: local contrast (1 = as made)."));

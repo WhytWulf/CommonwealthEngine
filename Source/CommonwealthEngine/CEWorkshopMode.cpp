@@ -994,7 +994,7 @@ bool FCEWorkshopMode::ShowOutline(const FFormKey& Reference, const FFormKey& Bas
 		else if (S.Skinned)
 		{
 			UInstancedSkinnedMeshComponent* M = NewObject<UInstancedSkinnedMeshComponent>(A);
-			M->SetSkinnedAsset(S.Skinned);
+			M->SetSkinnedAssetAndUpdate(S.Skinned, false); // (the setter that also tells the engine: the bare one tripped an ensure in editor builds)
 			Unseen(M, S.Source);
 			if (const UInstancedSkinnedMeshComponent* From = Cast<UInstancedSkinnedMeshComponent>(S.Source)) M->SetTransformProvider(From->GetTransformProvider());
 			M->RegisterComponent();
@@ -1435,6 +1435,21 @@ void FCEWorkshopMode::Command(const FString& Cmd, const FString& Arg)
 		PC->GetPlayerViewPoint(Eyes, ViewRot);
 		PC->SetControlRotation((Target - Eyes).Rotation());
 		UE_LOG(LogCommonwealth, Log, TEXT("workshop look: %s"), *Things[Index]->Reference.ToString());
+	}
+	else if (Cmd == TEXT("repair"))
+	{
+		// Tests: R on a broken thing of this settlement's, by its reference (as if aimed at).
+		const FFormKey Ref = CEData::ParseFormKey(Arg);
+		UWorld* World = Owner.IsValid() ? Owner->GetWorld() : nullptr;
+		if (!World || !Repairable.Contains(Ref)) { UE_LOG(LogCommonwealth, Warning, TEXT("workshop repair: %s isn't broken here (%d are)"), *Arg, Repairable.Num()); return; }
+		FTransform At;
+		FFormKey Base;
+		for (TActorIterator<ACECellActor> It(World); It; ++It) if (It->FindReference(Ref, At, &Base)) break;
+		Looked = Ref;
+		LookedBase = Base;
+		bLookedBuilt = false;
+		bLookedRepair = true;
+		ScrapOrRepairLooked();
 	}
 	else if (Cmd == TEXT("store")) Key(EKeys::R);
 	else if (Cmd == TEXT("rotate")) { Turn += FCString::Atof(*Arg); }
