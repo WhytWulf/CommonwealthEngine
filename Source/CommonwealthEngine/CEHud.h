@@ -47,6 +47,8 @@ public:
 
 private:
 	bool Init();
+	/** HUDFramework's side (made once, started when it can be). */
+	void MakeWidgets();
 	void Anchor();
 	void UpdateMeters();
 	void UpdateCompass(float Bearing);
@@ -61,7 +63,7 @@ private:
 	void UpdateNotifications(float DeltaSeconds, bool bShown);
 	/** Lays out a holder's items top-down; drops those whose animation ended. */
 	/** Stacks the items down the holder by their heights; TextPath (in each item) is measured so wrapped text gets its lines. */
-	void Restack(CEUI::FSwfNode* Holder, TArray<CEUI::FSwfNode*>& Items, int32 EndFrameLabelOrLast, const TCHAR* TextPath = nullptr);
+	void Restack(CEUI::FSwfNode* Holder, TArray<TWeakPtr<CEUI::FSwfNode>>& Items, int32 EndFrameLabelOrLast, const TCHAR* TextPath = nullptr);
 	CEUI::FSwfNode* Find(const TCHAR* Path) const;
 	void Hide(const TCHAR* Path) const;
 	void HideUnfilled(const TCHAR* Path);
@@ -77,15 +79,18 @@ private:
 	bool bFailed = false;
 	/** Where the side groups sit on the 1280-wide stage (moved out to the screen's edges). */
 	TMap<FString, FVector2f> Home;
-	/** The compass letters (N, E, S, W) and their bearings. */
-	TArray<TPair<CEUI::FSwfNode*, float>> Directions;
-	CEUI::FSwfNode* RolloverHint = nullptr;
+	/** The compass letters (N, E, S, W) and their bearings. Clips the engine added are held weakly: scripts can take
+	 *  them out of the movie now (HUD widgets see it as HUDMenu), and one gone is skipped. */
+	TArray<TPair<TWeakPtr<CEUI::FSwfNode>, float>> Directions;
+	TWeakPtr<CEUI::FSwfNode> RolloverHint;
 	/** A workbench's second hint: R) Transfer. */
-	CEUI::FSwfNode* TransferHint = nullptr;
+	TWeakPtr<CEUI::FSwfNode> TransferHint;
 	FString CrosshairState;
 	FString RolloverText;
-	TArray<CEUI::FSwfNode*> ItemCardRows;
+	TArray<TWeakPtr<CEUI::FSwfNode>> ItemCardRows;
 	FFormKey ItemCardShown;
+	/** The record edits' revision the card was made with (a script's edit shows at once). */
+	int32 ItemCardEdits = -1;
 	TWeakObjectPtr<AActor> RolloverLogged;
 
 	TArray<FString> PendingMessages;
@@ -100,8 +105,8 @@ private:
 	TSet<const CEUI::FSwfNode*> Unfilled;
 	FVector2f SubtitleHome = FVector2f::ZeroVector;
 	TArray<FCEQuestNotice> PendingQuests;
-	TArray<CEUI::FSwfNode*> MessageItems;
-	TArray<CEUI::FSwfNode*> ObjectiveItems;
+	TArray<TWeakPtr<CEUI::FSwfNode>> MessageItems;
+	TArray<TWeakPtr<CEUI::FSwfNode>> ObjectiveItems;
 	int32 NextItem = 0;
 	/** The quest header (QuestUpdates_mc): which quest, how long it has shown, how long it shows. */
 	/** The featured item's Vault Boy: shown until then (game seconds of the HUD's clock). */

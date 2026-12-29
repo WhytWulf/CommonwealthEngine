@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "CEData/Conditions.h"
 #include "CEData/ItemRecords.h"
+#include "CEWorld/CEItemEdit.h"
 
 class FCEGameData;
 
@@ -63,8 +64,12 @@ namespace CEModCrafting
 		const FRecipe* FirstRecipe(const FFormKey& Mod) const { const TArray<FRecipe>* R = Recipes.Find(Mod); return R && R->Num() ? &(*R)[0] : nullptr; }
 	};
 
-	/** The catalog for Data (built on first use, kept while Data is). */
+	/** The catalog for Data (built on first use, kept while Data is and scripts' record edits stay as they were). */
 	CEWORLD_API TSharedRef<const FCatalog> GetCatalog(const FCEGameData& Data);
+
+	/** A script's edit to a recipe (FCERecordEdits) put into it as read from its record: components (none of a count
+	 *  under 1), count (at least 1), priority, and what it makes and where (also laid over the record). */
+	CEWORLD_API void ApplyRecipeEdit(const FCERecordEdits::FRecipe& Edit, FRecipe& Recipe);
 
 	/** A furniture base's bench type (None: not a workbench this handles). */
 	CEWORLD_API EBench BenchType(const FCEGameData& Data, const FFormKey& Furniture);

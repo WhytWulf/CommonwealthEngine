@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: MIT
 #include "CEInterface.h"
 
+#include "CEData/ItemRecords.h"
 #include "CEData/Mo2Instance.h"
+#include "CEData/PluginHeader.h"
+#include "CEData/RecordData.h"
+#include "CEUI/SwfInstance.h"
+#include "CEUI/SwfView.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CEInventory.h"
+#include "CEWorld/CEItemEdit.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "CommonwealthEngine.h"
 #include "Engine/GameInstance.h"
@@ -147,4 +154,78 @@ FString CEInterface::PlainFromHtml(FString Text)
 	Plain.ReplaceInline(TEXT("&amp;"), TEXT("&"));
 	Plain.ReplaceInline(TEXT("\r"), TEXT(""));
 	return Plain;
+}
+
+bool CEInterface::IsLegendary(const TSharedPtr<const FCEGameData>& DataPtr, const FFormKey& Item, TConstArrayView<FFormKey> Attached)
+{
+	if (!DataPtr || Item.IsNull()) return false;
+	const FCEGameData& Data = *DataPtr;
+	// (Menus ask for every row they show: what each mod and each item's defaults say is kept, for the game data they
+	// were read from and while scripts' edits to items and records stay as they were.)
+	static TWeakPtr<const FCEGameData> FilledFor;
+	static int32 FilledItemEdits = -1, FilledRecordEdits = -1;
+	static TMap<FFormKey, bool> ModAnswers;
+	static TMap<FFormKey, bool> ItemAnswers;
+	const int32 ItemEdits = CEWorld::GetBaseItemEditRevision();
+	const int32 RecordEdits = CEWorld::GetRecordEditRevision();
+	if (FilledFor.Pin() != DataPtr || FilledItemEdits != ItemEdits || FilledRecordEdits != RecordEdits)
+	{
+		ModAnswers.Reset();
+		ItemAnswers.Reset();
+		FilledFor = DataPtr;
+		FilledItemEdits = ItemEdits;
+		FilledRecordEdits = RecordEdits;
+	}
+	auto IsLegendaryMod = [&Data](const FFormKey& Mod)
+	{
+		if (Mod.IsNull()) return false;
+		if (const bool* Known = ModAnswers.Find(Mod)) return *Known;
+		bool bLegendary = false;
+		FRecordData R;
+		FRecordData Point;
+		FString Error;
+		FObjectModInfo Info;
+		if (Data.GetDatabase().Read(Mod, R, Error) && CEData::DecodeObjectMod(R, Info) && !Info.AttachPoint.IsNull()
+			&& Data.GetDatabase().Read(Info.AttachPoint, Point, Error))
+		{
+			bLegendary = Point.GetString(CEData::MakeTag("EDID")).Contains(TEXT("Legendary"));
+		}
+		if (ModAnswers.Num() > 8192) ModAnswers.Reset();
+		ModAnswers.Add(Mod, bLegendary);
+		return bLegendary;
+	};
+	for (const FFormKey& Mod : Attached)
+	{
+		if (IsLegendaryMod(Mod)) return true;
+	}
+	// Its own defaults (a named unique's legendary comes with it).
+	if (const bool* Known = ItemAnswers.Find(Item)) return *Known;
+	bool bDefault = false;
+	FItemRecordInfo Info;
+	if (CEWorld::ReadItem(Data, Item, Info) && Info.IsEquippable())
+	{
+		for (const FFormKey& Mod : Info.DefaultMods)
+		{
+			if (IsLegendaryMod(Mod)) { bDefault = true; break; }
+		}
+	}
+	if (ItemAnswers.Num() > 8192) ItemAnswers.Reset();
+	ItemAnswers.Add(Item, bDefault);
+	return bDefault;
+}
+
+void CEInterface::PlaceEntryIcons(const CEUI::SSwfView& View, const CEUI::FSwfNode& Text, float Gap, TConstArrayView<CEUI::FSwfNode*> Icons)
+{
+	const CEUI::FSwfMatrix& M = Text.GetMatrix();
+	const FBox2f Field = Text.GetLocalBounds(true);
+	float Line = View.MeasureText(Text);
+	if (Field.bIsValid) Line = FMath::Min(Line, Field.GetSize().X);
+	float X = M.TX + Line * M.ScaleX() + Gap;
+	for (CEUI::FSwfNode* Icon : Icons)
+	{
+		if (!Icon || !Icon->IsVisible()) continue;
+		Icon->SetPosition(FVector2f(X, Icon->GetMatrix().TY));
+		const FBox2f Bounds = Icon->GetLocalBounds(true);
+		X += (Bounds.bIsValid ? Bounds.GetSize().X * Icon->GetScale().X : 0.f) * 0.5f + 10.f;
+	}
 }

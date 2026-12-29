@@ -3,6 +3,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "CEUI/As3Player.h"
 #include "CEUI/SwfInstance.h"
 #include "CEUI/SwfMovie.h"
 #include "CEUI/SwfRaster.h"
@@ -244,6 +245,66 @@ bool FCESwfHtmlTest::RunTest(const FString&)
 	TestFalse(TEXT("first run regular"), Runs[0].bBold);
 	const FSwfTextRun* Bold = Runs.FindByPredicate([](const FSwfTextRun& R) { return R.Text.Contains(TEXT("there")); });
 	TestTrue(TEXT("bold run"), Bold && Bold->bBold);
+	return true;
+}
+
+/**
+ * A tree drawn by its owner shown to a player's scripts (the native HUD as HUDMenu, for HUD widgets): the stage's first
+ * child to them, of its class by name, its clips by name; what scripts change is on the owner's nodes, which stay put.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEAs3ForeignTreeTest, "CommonwealthEngine.UI.As3.ForeignTree",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FCEAs3ForeignTreeTest::RunTest(const FString&)
+{
+	using namespace CEUI;
+	using namespace CEUI::As3;
+	FString Error;
+	const TSharedPtr<FSwfMovie> Movie = FSwfMovie::Parse(SwfTests::TestMovie(), Error);
+	if (!TestTrue(FString::Printf(TEXT("parses (%s)"), *Error), Movie.IsValid())) return false;
+	const TSharedPtr<FSwfNode> Hud = FSwfNode::Create(Movie, 0);
+	FSwfNode* HudBox = Hud ? Hud->Find(TEXT("box_mc")) : nullptr;
+	if (!TestNotNull(TEXT("owner's tree"), HudBox)) return false;
+	{
+		FMoviePlayer Player(Movie, FMoviePlayer::FCallbacks());
+		if (!TestTrue(FString::Printf(TEXT("player starts (%s)"), *Error), Player.Start(Error))) return false;
+		FVm& Vm = Player.GetVm();
+		const FValue Menu = Player.ShowForeignTree(Hud, TEXT("HUDMenu"));
+		if (!TestTrue(TEXT("shown"), Menu.IsObject())) return false;
+		TestTrue(TEXT("shown once"), Player.ShowForeignTree(Hud, TEXT("HUDMenu")).AsObject() == Menu.AsObject());
+		const FValue Stage = Player.GetStage();
+		TestEqual(TEXT("the stage's children: it and the movie's root"), Vm.ToInt(Vm.Get(Stage, TEXT("numChildren"))), 2);
+		const FValue Zero[] = { FValue::Int(0) };
+		const FValue First = Vm.CallMethod(Stage, TEXT("getChildAt"), Zero);
+		TestTrue(TEXT("stage.getChildAt(0) is it"), First.AsObject() == Menu.AsObject());
+		const FValue One[] = { FValue::Int(1) };
+		TestTrue(TEXT("then the movie's root"), Vm.CallMethod(Stage, TEXT("getChildAt"), One).AsObject() == Player.GetRoot().AsObject());
+		FClass* Class = Vm.ClassOf(First);
+		TestEqual(TEXT("its class's name"), Class ? Class->QualifiedName() : FString(), FString(TEXT("HUDMenu")));
+		TestTrue(TEXT("its parent is the stage"), Vm.Get(Menu, TEXT("parent")).AsObject() == Stage.AsObject());
+
+		// Its clip by instance name; a script moving it moves the owner's node.
+		const FValue Box = Vm.Get(Menu, TEXT("box_mc"));
+		if (TestTrue(TEXT("clip by name"), Box.IsObject()))
+		{
+			Vm.Set(Box, TEXT("y"), FValue::Number(77.0));
+			TestEqual(TEXT("node moved"), HudBox->GetPosition().Y, 77.f);
+			TestTrue(TEXT("on the stage to scripts"), Vm.Get(Box, TEXT("stage")).AsObject() == Stage.AsObject());
+			TestTrue(TEXT("its root is the tree's"), Vm.Get(Box, TEXT("root")).AsObject() == Menu.AsObject());
+		}
+		// UI paths from it (Papyrus UI.* on HUDMenu).
+		Player.SetPathRoot(Menu);
+		TestTrue(TEXT("UI.Set through it"), Player.SetPath(TEXT("root.box_mc.x"), FValue::Number(12.0)));
+		TestEqual(TEXT("UI.Set moved the node"), HudBox->GetPosition().X, 12.f);
+		TestEqual(TEXT("UI.Get through it"), Vm.ToNumber(Player.GetPath(TEXT("root1.box_mc.x"))), 12.0);
+		// A clip the owner adds later is bound by the refresh.
+		HudBox->AddChild(FSwfNode::CreateClass(Movie, TEXT("BoxClass")), TEXT("Late_mc"));
+		Player.RefreshForeignTrees();
+		TestTrue(TEXT("later clip bound"), Player.GetPath(TEXT("root.box_mc.Late_mc")).IsObject());
+		TestNull(TEXT("the owner's tree isn't moved"), Hud->GetParent());
+		if (Vm.HasError()) Vm.TakeError();
+	}
+	TestNull(TEXT("player gone: its objects off the owner's nodes"), HudBox->ScriptObject);
+	TestNull(TEXT("and off the top"), Hud->ScriptObject);
 	return true;
 }
 

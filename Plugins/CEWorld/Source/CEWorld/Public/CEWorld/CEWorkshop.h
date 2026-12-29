@@ -150,7 +150,7 @@ namespace CEWorkshop
 		TMap<FFormKey, TArray<TPair<FFormKey, int32>>> Scrap;
 		/** Component (CMPO) -> its scrap item (MNAM: the one-unit item scrapping gives). */
 		TMap<FFormKey, FFormKey> ScrapItems;
-		/** Item (junk, MISC) -> its components (MCQP). */
+		/** Item (junk, MISC) -> its components (CVPA: component, count; e.g. a copper shipment is 50 c_Copper). */
 		TMap<FFormKey, TArray<TPair<FFormKey, int32>>> ItemComponents;
 		/** Created base -> its recipe (the first). */
 		TMap<FFormKey, int32> RecipeOfBase;

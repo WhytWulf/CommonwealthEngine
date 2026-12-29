@@ -562,6 +562,14 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 			if (const ACECharacter* Body = Find(Acting())) for (int32 i = 0; i < ACECharacter::FavoriteSlots; ++i) if (const FFormKey F = Body->FavoriteAt(i); !F.IsNull()) Out.Add(F);
 			return Out;
 		};
+		// FavoritesManager.SetFavorites: the acting player's slots, in order (None or past the end: empty), as the
+		// owning player's own choices would set them (replicated to its machine).
+		Scripts->SetPlayerFavorites = [Find, Acting](const TArray<FFormKey>& Items)
+		{
+			ACECharacter* Body = Find(Acting());
+			if (!Body) return;
+			for (int32 i = 0; i < ACECharacter::FavoriteSlots; ++i) Body->ServerSetFavorite_Implementation(i, FCEFormRef(Items.IsValidIndex(i) ? Items[i] : FFormKey()));
+		};
 		Scripts->ActorForm = [Find](const FFormKey& Actor, FName Query)
 		{
 			const ACECharacter* Body = Find(Actor);

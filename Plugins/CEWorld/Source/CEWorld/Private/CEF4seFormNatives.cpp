@@ -5,11 +5,14 @@
 // - DefaultObject get/set (DFOB; a set one is answered from then on).
 // - ActorBase: GetHeadParts, Get/SetBodyWeight (MWGT; set is answered, the body isn't reshaped), GetLevelExact,
 //   GetTemplate, IsInvulnerable.
-// - MiscObject, Component, ConstructibleObject: components, scrap items and recipe data from their records.
+// - MiscObject, Component, ConstructibleObject, ObjectMod (priority, max rank), Weapon (embedded mod), Location.SetParent:
+//   getters and setters of record data. A set value is a record edit (FCERecordEdits in the script state, saved): laid
+//   over the record where it's one field, and read by the crafting and workshop catalogs (CEWorld::PushRecordEdits).
 // - ObjectMod.GetPropertyModifiers (OMOD DATA properties).
 // - Game: GetInstalledPlugins / GetInstalledLightPlugins, warning / error (logged), IsFastTravelEnabled,
 //   GetRealHoursPassed, and the visual / precache switches the prologue uses (nothing to do here).
-// - FavoritesManager: the player's favourites; tagged forms remembered.
+// - FavoritesManager: the player's favourites (SetFavorites through the game module's SetPlayerFavorites); tagged
+//   forms remembered.
 // - SUP_F4SE: SplitStringEx, StringFindSubString (end inclusive, -1 to the end), StringContains, StringReplace
 //   (iRequest 0: the first, else all), GetUserTime (year, month, day, hour, minute, second), GetUserTimeStamp (Unix
 //   seconds as text), FormListToArray.
@@ -24,6 +27,7 @@
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/ItemRecords.h"
 #include "CEData/LoadOrder.h"
+#include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
 #include "CEScript/ScriptVM.h"
 #include "HAL/PlatformTime.h"
@@ -33,6 +37,8 @@
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CEWeaponModel.h"
 #include "Misc/DateTime.h"
+#include "Misc/ScopeLock.h"
+#include <atomic>
 
 using namespace CEScript;
 using CEScriptDetail::Tag;
@@ -189,51 +195,195 @@ void UCEScriptSubsystem::RegisterF4seFormNatives()
 	});
 
 	// ---------------------------------------------------------------- Components and recipes
-	V.RegisterNative(TEXT("MiscObject"), TEXT("GetMiscComponents"), [this, Self, Struct](FNativeCall& C)
+	// Getters answer a script's edit, else the record. Setters keep the edit in the script state (saved) and push it:
+	// laid over the record where it's one field, read by the crafting and workshop catalogs (CEWorld::PushRecordEdits).
+	auto EditRecords = [this](TFunctionRef<void(FCERecordEdits&)> Change)
 	{
-		FRecordData R;
-		TArray<SV> Out;
-		if (ReadRecord(Self(C), R))
+		Change(State->RecordEdits);
+		for (const FFormKey& F : CEWorld::PushRecordEdits(GameData(), State->RecordEdits)) RecordCache.Remove(F);
+		// (What was read from such records once.)
+		State->LocationParents.Reset();
+		State->RecipesByCreated.Reset();
+		State->bRecipesByCreated = false;
+	};
+	// An array of (object, count) structs (ConstructibleComponent, MiscComponent); None is none.
+	auto CountsArg = [this](const FNativeCall& C, int32 i)
+	{
+		FCERecordEdits::FCounts Out;
+		if (!C.Args.IsValidIndex(i) || !C.Args[i].Array) return Out;
+		for (const SV& Item : C.Args[i].Array->Items)
 		{
-			for (const TPair<FFormKey, int32>& P : FormCounts(R, Tag("CVPA")))
-			{
-				Out.Add(Struct(TEXT("MiscObject#MiscComponent"), [&](auto Set) { Set(TEXT("object"), FormValue(P.Key, TEXT("Component"))); Set(TEXT("count"), SV::MakeInt(P.Value)); }));
-			}
+			const SV* Object = FScriptVM::StructMember(Item, TEXT("object"));
+			const SV* Count = FScriptVM::StructMember(Item, TEXT("count"));
+			const FFormKey K = Object && Object->Object ? FormOf(Object->Object) : FFormKey();
+			if (!K.IsNull() && Out.Num() < FCERecordEdits::MaxCounts) Out.Emplace(K, Count ? Count->AsInt() : 0);
 		}
-		C.Result = Array(TEXT("MiscObject#MiscComponent"), MoveTemp(Out));
+		return Out;
+	};
+	auto CountsValue = [this, Struct](const TCHAR* Type, const TCHAR* ObjectType, const FCERecordEdits::FCounts& Counts)
+	{
+		TArray<SV> Out;
+		for (const TPair<FFormKey, int32>& P : Counts)
+		{
+			Out.Add(Struct(Type, [&](auto Set) { Set(TEXT("object"), FormValue(P.Key, ObjectType)); Set(TEXT("count"), SV::MakeInt(P.Value)); }));
+		}
+		return Array(Type, MoveTemp(Out));
+	};
+	auto MiscComponents = [this](const FFormKey& Item)
+	{
+		if (const FCERecordEdits::FCounts* Set = State->RecordEdits.ItemComponents(Item)) return *Set;
+		FRecordData R;
+		return ReadRecord(Item, R) ? FormCounts(R, Tag("CVPA")) : FCERecordEdits::FCounts();
+	};
+	auto RecipeComponents = [this](const FFormKey& Of)
+	{
+		if (const FCERecordEdits::FCounts* Set = State->RecordEdits.RecipeComponents(Of)) return *Set;
+		FRecordData R;
+		return ReadRecord(Of, R) ? FormCounts(R, Tag("FVPA")) : FCERecordEdits::FCounts();
+	};
+	// A form field: the edit in Map, else the record's.
+	auto EditedForm = [this](const TMap<FFormKey, FFormKey>& Map, const FFormKey& Of, uint32 Field)
+	{
+		if (const FFormKey* Set = Map.Find(Of)) return *Set;
+		FRecordData R;
+		return ReadRecord(Of, R) ? R.GetFormKey(Field) : FFormKey();
+	};
+	auto Recipe = [this](const FFormKey& Of) -> const FCERecordEdits::FRecipe* { return State->RecordEdits.Recipes.Find(Of); };
+
+	const FName Misc(TEXT("MiscObject"));
+	V.RegisterNative(Misc, TEXT("GetMiscComponents"), [Self, CountsValue, MiscComponents](FNativeCall& C)
+	{
+		C.Result = CountsValue(TEXT("MiscObject#MiscComponent"), TEXT("Component"), MiscComponents(Self(C)));
 	});
-	V.RegisterNative(TEXT("MiscObject"), TEXT("GetObjectComponentCount"), [this, Self](FNativeCall& C)
+	V.RegisterNative(Misc, TEXT("GetObjectComponentCount"), [this, Self, MiscComponents](FNativeCall& C)
 	{
 		const FFormKey Component = ArgForm(C, 0);
-		FRecordData R;
 		int32 Count = 0;
-		if (ReadRecord(Self(C), R)) for (const TPair<FFormKey, int32>& P : FormCounts(R, Tag("CVPA"))) if (P.Key == Component) Count += P.Value;
+		for (const TPair<FFormKey, int32>& P : MiscComponents(Self(C))) if (P.Key == Component) Count += P.Value;
 		C.Result = SV::MakeInt(Count);
 	});
-	// CMPO: its scrap item (MNAM) and the global scaling what scrapping gives (GNAM).
-	V.RegisterNative(TEXT("Component"), TEXT("GetScrapItem"), [this, Self](FNativeCall& C) { FRecordData R; C.Result = FormValue(ReadRecord(Self(C), R) ? R.GetFormKey(Tag("MNAM")) : FFormKey(), TEXT("MiscObject")); });
-	V.RegisterNative(TEXT("Component"), TEXT("GetScrapScalar"), [this, Self](FNativeCall& C) { FRecordData R; C.Result = FormValue(ReadRecord(Self(C), R) ? R.GetFormKey(Tag("GNAM")) : FFormKey(), TEXT("GlobalVariable")); });
-	// COBJ: workbench (BNAM), components (FVPA), created count (INTV's first half).
-	V.RegisterNative(TEXT("ConstructibleObject"), TEXT("GetWorkbenchKeyword"), [this, Self](FNativeCall& C) { FRecordData R; C.Result = FormValue(ReadRecord(Self(C), R) ? R.GetFormKey(Tag("BNAM")) : FFormKey(), TEXT("Keyword")); });
-	V.RegisterNative(TEXT("ConstructibleObject"), TEXT("GetConstructibleComponents"), [this, Self, Struct](FNativeCall& C)
+	V.RegisterNative(Misc, TEXT("SetMiscComponents"), [Self, CountsArg, EditRecords](FNativeCall& C)
 	{
-		FRecordData R;
-		TArray<SV> Out;
-		if (ReadRecord(Self(C), R))
-		{
-			for (const TPair<FFormKey, int32>& P : FormCounts(R, Tag("FVPA")))
-			{
-				Out.Add(Struct(TEXT("ConstructibleObject#ConstructibleComponent"), [&](auto Set) { Set(TEXT("object"), FormValue(P.Key, TEXT("Form"))); Set(TEXT("count"), SV::MakeInt(P.Value)); }));
-			}
-		}
-		C.Result = Array(TEXT("ConstructibleObject#ConstructibleComponent"), MoveTemp(Out));
+		const FFormKey Item = Self(C);
+		if (Item.IsNull()) return;
+		FCERecordEdits::FCounts Counts = CountsArg(C, 0);
+		EditRecords([&](FCERecordEdits& E) { E.MiscComponents.Add(Item, MoveTemp(Counts)); });
 	});
-	V.RegisterNative(TEXT("ConstructibleObject"), TEXT("GetCreatedCount"), [this, Self](FNativeCall& C)
+	// CMPO: its scrap item (MNAM) and the global scaling what scrapping gives (GNAM).
+	const FName Cmpo(TEXT("Component"));
+	V.RegisterNative(Cmpo, TEXT("GetScrapItem"), [this, Self, EditedForm](FNativeCall& C) { C.Result = FormValue(EditedForm(State->RecordEdits.ScrapItems, Self(C), Tag("MNAM")), TEXT("MiscObject")); });
+	V.RegisterNative(Cmpo, TEXT("GetScrapScalar"), [this, Self, EditedForm](FNativeCall& C) { C.Result = FormValue(EditedForm(State->RecordEdits.ScrapScalars, Self(C), Tag("GNAM")), TEXT("GlobalVariable")); });
+	V.RegisterNative(Cmpo, TEXT("SetScrapItem"), [this, Self, EditRecords](FNativeCall& C)
+	{
+		const FFormKey Component = Self(C), Item = ArgForm(C, 0);
+		if (!Component.IsNull()) EditRecords([&](FCERecordEdits& E) { E.ScrapItems.Add(Component, Item); });
+	});
+	V.RegisterNative(Cmpo, TEXT("SetScrapScalar"), [this, Self, EditRecords](FNativeCall& C)
+	{
+		const FFormKey Component = Self(C), Global = ArgForm(C, 0);
+		if (!Component.IsNull()) EditRecords([&](FCERecordEdits& E) { E.ScrapScalars.Add(Component, Global); });
+	});
+	// COBJ: components (FVPA), what it makes (CNAM), workbench (BNAM), INTV: created count, priority (uint16 each).
+	const FName Cobj(TEXT("ConstructibleObject"));
+	auto EditRecipe = [Self, EditRecords](const FNativeCall& C, TFunctionRef<void(FCERecordEdits::FRecipe&)> Change)
+	{
+		const FFormKey Of = Self(C);
+		if (!Of.IsNull()) EditRecords([&](FCERecordEdits& E) { Change(E.Recipes.FindOrAdd(Of)); });
+	};
+	auto RecipeInt = [this](const FFormKey& Of, int32 Offset, int32 Default)
 	{
 		FRecordData R;
-		uint16 Count = 1;
-		if (ReadRecord(Self(C), R)) R.Read(Tag("INTV"), 0, Count);
-		C.Result = SV::MakeInt(FMath::Max<int32>(Count, 1));
+		uint16 Value = uint16(Default);
+		if (ReadRecord(Of, R) && R.Get(Tag("INTV")).Num() >= Offset + 2) R.Read(Tag("INTV"), Offset, Value);
+		return int32(Value);
+	};
+	V.RegisterNative(Cobj, TEXT("GetConstructibleComponents"), [Self, CountsValue, RecipeComponents](FNativeCall& C)
+	{
+		C.Result = CountsValue(TEXT("ConstructibleObject#ConstructibleComponent"), TEXT("Form"), RecipeComponents(Self(C)));
+	});
+	V.RegisterNative(Cobj, TEXT("SetConstructibleComponents"), [CountsArg, EditRecipe](FNativeCall& C)
+	{
+		FCERecordEdits::FCounts Counts = CountsArg(C, 0);
+		EditRecipe(C, [&](FCERecordEdits::FRecipe& R) { R.Components = MoveTemp(Counts); });
+	});
+	V.RegisterNative(Cobj, TEXT("GetCreatedObject"), [this, Self, Recipe](FNativeCall& C)
+	{
+		const FCERecordEdits::FRecipe* E = Recipe(Self(C));
+		FRecordData R;
+		C.Result = FormValue(E && E->Created.IsSet() ? E->Created.GetValue() : ReadRecord(Self(C), R) ? R.GetFormKey(Tag("CNAM")) : FFormKey(), TEXT("Form"));
+	});
+	V.RegisterNative(Cobj, TEXT("SetCreatedObject"), [this, EditRecipe](FNativeCall& C)
+	{
+		const FFormKey Created = ArgForm(C, 0);
+		EditRecipe(C, [&](FCERecordEdits::FRecipe& R) { R.Created = Created; });
+	});
+	V.RegisterNative(Cobj, TEXT("GetWorkbenchKeyword"), [this, Self, Recipe](FNativeCall& C)
+	{
+		const FCERecordEdits::FRecipe* E = Recipe(Self(C));
+		FRecordData R;
+		C.Result = FormValue(E && E->Workbench.IsSet() ? E->Workbench.GetValue() : ReadRecord(Self(C), R) ? R.GetFormKey(Tag("BNAM")) : FFormKey(), TEXT("Keyword"));
+	});
+	V.RegisterNative(Cobj, TEXT("SetWorkbenchKeyword"), [this, EditRecipe](FNativeCall& C)
+	{
+		const FFormKey Bench = ArgForm(C, 0);
+		EditRecipe(C, [&](FCERecordEdits::FRecipe& R) { R.Workbench = Bench; });
+	});
+	V.RegisterNative(Cobj, TEXT("GetCreatedCount"), [Self, Recipe, RecipeInt](FNativeCall& C)
+	{
+		const FCERecordEdits::FRecipe* E = Recipe(Self(C));
+		C.Result = SV::MakeInt(FMath::Max(E && E->Count.IsSet() ? E->Count.GetValue() : RecipeInt(Self(C), 0, 1), 1));
+	});
+	V.RegisterNative(Cobj, TEXT("SetCreatedCount"), [Int, EditRecipe](FNativeCall& C)
+	{
+		const int32 Count = FMath::Clamp(Int(C, 0), 1, 65535);
+		EditRecipe(C, [&](FCERecordEdits::FRecipe& R) { R.Count = Count; });
+	});
+	V.RegisterNative(Cobj, TEXT("GetPriority"), [Self, Recipe, RecipeInt](FNativeCall& C)
+	{
+		const FCERecordEdits::FRecipe* E = Recipe(Self(C));
+		C.Result = SV::MakeInt(E && E->Priority.IsSet() ? E->Priority.GetValue() : RecipeInt(Self(C), 2, 0));
+	});
+	V.RegisterNative(Cobj, TEXT("SetPriority"), [Int, EditRecipe](FNativeCall& C)
+	{
+		const int32 Priority = FMath::Clamp(Int(C, 0), 0, 65535);
+		EditRecipe(C, [&](FCERecordEdits::FRecipe& R) { R.Priority = Priority; });
+	});
+	// OMOD: priority (answered from the edit only) and max rank (DATA +14).
+	const FName Omod(TEXT("ObjectMod"));
+	V.RegisterNative(Omod, TEXT("GetPriority"), [this, Self](FNativeCall& C) { C.Result = SV::MakeInt(State->RecordEdits.ModPriorities.FindRef(Self(C))); });
+	V.RegisterNative(Omod, TEXT("SetPriority"), [Self, Int, EditRecords](FNativeCall& C)
+	{
+		const FFormKey Mod = Self(C);
+		const int32 Priority = FMath::Clamp(Int(C, 0), 0, 255);
+		if (!Mod.IsNull()) EditRecords([&](FCERecordEdits& E) { E.ModPriorities.Add(Mod, Priority); });
+	});
+	V.RegisterNative(Omod, TEXT("GetMaxRank"), [this, Self](FNativeCall& C)
+	{
+		if (const int32* Set = State->RecordEdits.ModMaxRanks.Find(Self(C))) { C.Result = SV::MakeInt(*Set); return; }
+		FRecordData R;
+		uint8 Rank = 0;
+		if (ReadRecord(Self(C), R)) R.Read(Tag("DATA"), 14, Rank);
+		C.Result = SV::MakeInt(Rank);
+	});
+	V.RegisterNative(Omod, TEXT("SetMaxRank"), [Self, Int, EditRecords](FNativeCall& C)
+	{
+		const FFormKey Mod = Self(C);
+		const int32 Rank = FMath::Clamp(Int(C, 0), 0, 255);
+		if (!Mod.IsNull()) EditRecords([&](FCERecordEdits& E) { E.ModMaxRanks.Add(Mod, Rank); });
+	});
+	// WEAP: its embedded mod (NNAM: a robot's or turret's built-in part).
+	V.RegisterNative(TEXT("Weapon"), TEXT("GetEmbeddedMod"), [this, Self, EditedForm](FNativeCall& C) { C.Result = FormValue(EditedForm(State->RecordEdits.EmbeddedMods, Self(C), Tag("NNAM")), TEXT("ObjectMod")); });
+	V.RegisterNative(TEXT("Weapon"), TEXT("SetEmbeddedMod"), [this, Self, EditRecords](FNativeCall& C)
+	{
+		const FFormKey Weapon = Self(C), Mod = ArgForm(C, 0);
+		if (!Weapon.IsNull()) EditRecords([&](FCERecordEdits& E) { E.EmbeddedMods.Add(Weapon, Mod); });
+	});
+	// LCTN: its parent (PNAM, laid over the record: everything asking where a location is inside reads it).
+	V.RegisterNative(TEXT("Location"), TEXT("SetParent"), [this, Self, EditRecords](FNativeCall& C)
+	{
+		const FFormKey Location = Self(C), Parent = ArgForm(C, 0);
+		if (Location.IsNull() || Location == Parent) return;
+		EditRecords([&](FCERecordEdits& E) { E.LocationParents.Add(Location, Parent); });
 	});
 
 	// ---------------------------------------------------------------- ObjectMod / MatSwap
@@ -301,6 +451,15 @@ void UCEScriptSubsystem::RegisterF4seFormNatives()
 	// ---------------------------------------------------------------- FavoritesManager
 	const FName Fav(TEXT("FavoritesManager"));
 	V.RegisterNative(Fav, TEXT("GetFavorites"), [this, Forms](FNativeCall& C) { C.Result = Forms(TEXT("Form"), PlayerFavorites ? PlayerFavorites() : TArray<FFormKey>()); });
+	// SetFavorites(forms): the favourites slot by slot (None leaves a slot empty), as the quick keys show them.
+	V.RegisterNative(Fav, TEXT("SetFavorites"), [this](FNativeCall& C)
+	{
+		TArray<FFormKey> Items;
+		if (C.Args.Num() && C.Args[0].Array) for (const SV& Item : C.Args[0].Array->Items) Items.Add(Item.Object ? FormOf(Item.Object) : FFormKey());
+		if (SetPlayerFavorites) { SetPlayerFavorites(Items); return; }
+		static bool bSaid = false;
+		if (!bSaid) { bSaid = true; UE_LOG(LogCEWorld, Log, TEXT("Scripts: FavoritesManager.SetFavorites called, but the game sets no favourites from scripts")); }
+	});
 	V.RegisterNative(Fav, TEXT("GetTaggedForms"), [this, Forms](FNativeCall& C) { C.Result = Forms(TEXT("Form"), State->TaggedForms.Array()); });
 	for (const bool bAdd : { true, false })
 	{
@@ -638,6 +797,271 @@ FCEItemEdit FCEItemEdit::FromBytes(const TArray<uint8>& Bytes)
 	if (R.IsError()) Out = FCEItemEdit();
 	return Out;
 }
+
+// ---------------------------------------------------------------- Record edits (FCERecordEdits)
+
+bool FCERecordEdits::IsEmpty() const
+{
+	return Recipes.IsEmpty() && ScrapItems.IsEmpty() && ScrapScalars.IsEmpty() && MiscComponents.IsEmpty() && ModPriorities.IsEmpty() && ModMaxRanks.IsEmpty()
+		&& EmbeddedMods.IsEmpty() && LocationParents.IsEmpty();
+}
+
+const FCERecordEdits::FCounts* FCERecordEdits::RecipeComponents(const FFormKey& Recipe) const
+{
+	const FRecipe* R = Recipes.Find(Recipe);
+	return R && R->Components.IsSet() ? &R->Components.GetValue() : nullptr;
+}
+
+TArray<FCERecordEdits::FField> FCERecordEdits::RecordFields() const
+{
+	TArray<FField> Out;
+	auto FormField = [&Out](const FFormKey& Form, uint32 Field, const FFormKey& Value)
+	{
+		FField& F = Out.AddDefaulted_GetRef();
+		F.Form = Form;
+		F.Field = Field;
+		F.bForm = true;
+		F.Value = Value;
+	};
+	auto Bytes = [&Out](const FFormKey& Form, uint32 Field, int32 Offset, const void* Data, int32 Size)
+	{
+		FField& F = Out.AddDefaulted_GetRef();
+		F.Form = Form;
+		F.Field = Field;
+		F.Offset = Offset;
+		F.Bytes = TArray<uint8>(static_cast<const uint8*>(Data), Size);
+	};
+	for (const TPair<FFormKey, FRecipe>& R : Recipes)
+	{
+		if (R.Value.Created.IsSet()) FormField(R.Key, CEData::MakeTag("CNAM"), R.Value.Created.GetValue());
+		if (R.Value.Workbench.IsSet()) FormField(R.Key, CEData::MakeTag("BNAM"), R.Value.Workbench.GetValue());
+		// INTV: created count, priority (uint16 each).
+		if (R.Value.Count.IsSet()) { const uint16 V = uint16(FMath::Clamp(R.Value.Count.GetValue(), 0, 65535)); Bytes(R.Key, CEData::MakeTag("INTV"), 0, &V, 2); }
+		if (R.Value.Priority.IsSet()) { const uint16 V = uint16(FMath::Clamp(R.Value.Priority.GetValue(), 0, 65535)); Bytes(R.Key, CEData::MakeTag("INTV"), 2, &V, 2); }
+	}
+	for (const TPair<FFormKey, FFormKey>& P : ScrapItems) FormField(P.Key, CEData::MakeTag("MNAM"), P.Value);
+	for (const TPair<FFormKey, FFormKey>& P : ScrapScalars) FormField(P.Key, CEData::MakeTag("GNAM"), P.Value);
+	// OMOD DATA: include count, property count (u32), two bools, form type (u32), then max rank (u8).
+	for (const TPair<FFormKey, int32>& P : ModMaxRanks) { const uint8 V = uint8(FMath::Clamp(P.Value, 0, 255)); Bytes(P.Key, CEData::MakeTag("DATA"), 14, &V, 1); }
+	for (const TPair<FFormKey, FFormKey>& P : EmbeddedMods) FormField(P.Key, CEData::MakeTag("NNAM"), P.Value);
+	for (const TPair<FFormKey, FFormKey>& P : LocationParents) FormField(P.Key, CEData::MakeTag("PNAM"), P.Value);
+	return Out;
+}
+
+namespace
+{
+	void SerializeCounts(FArchive& Ar, FCERecordEdits::FCounts& Counts)
+	{
+		// (Written and read to the same limit: a longer list keeps its first MaxCounts.)
+		int32 Num = FMath::Min(Counts.Num(), FCERecordEdits::MaxCounts);
+		Ar << Num;
+		if (Ar.IsLoading())
+		{
+			if (Num < 0 || Num > FCERecordEdits::MaxCounts)
+			{
+				Ar.SetError();
+				Counts.Reset();
+				return;
+			}
+			Counts.SetNum(Num);
+		}
+		for (int32 i = 0; i < Num && !Ar.IsError(); ++i) Ar << Counts[i].Key << Counts[i].Value;
+	}
+
+	void SerializeRecipe(FArchive& Ar, FCERecordEdits::FRecipe& R)
+	{
+		bool bComponents = R.Components.IsSet();
+		Ar << bComponents;
+		if (Ar.IsLoading())
+		{
+			R.Components.Reset();
+			if (bComponents) R.Components.Emplace();
+		}
+		if (bComponents) SerializeCounts(Ar, R.Components.GetValue());
+		Ar << R.Created << R.Workbench << R.Count << R.Priority;
+	}
+
+	/** Keyed maps written as count + entries (loading replaces what's there). */
+	template <typename TValue, typename TFn>
+	void SerializeMap(FArchive& Ar, TMap<FFormKey, TValue>& Map, TFn&& Value)
+	{
+		int32 Num = Map.Num();
+		Ar << Num;
+		if (Ar.IsLoading())
+		{
+			Map.Reset();
+			for (int32 i = 0; i < Num && !Ar.IsError(); ++i)
+			{
+				FFormKey Key;
+				TValue V{};
+				Ar << Key;
+				Value(V);
+				Map.Add(Key, MoveTemp(V));
+			}
+			return;
+		}
+		for (TPair<FFormKey, TValue>& P : Map)
+		{
+			Ar << P.Key;
+			Value(P.Value);
+		}
+	}
+}
+
+FArchive& operator<<(FArchive& Ar, FCERecordEdits& Edits)
+{
+	uint8 Version = 1;
+	Ar << Version;
+	if (Version != 1)
+	{
+		Ar.SetError();
+		return Ar;
+	}
+	SerializeMap(Ar, Edits.Recipes, [&Ar](FCERecordEdits::FRecipe& R) { SerializeRecipe(Ar, R); });
+	SerializeMap(Ar, Edits.MiscComponents, [&Ar](FCERecordEdits::FCounts& C) { SerializeCounts(Ar, C); });
+	Ar << Edits.ScrapItems << Edits.ScrapScalars << Edits.ModPriorities << Edits.ModMaxRanks << Edits.EmbeddedMods << Edits.LocationParents;
+	return Ar;
+}
+
+TArray<uint8> FCERecordEdits::ToBytes() const
+{
+	TArray<uint8> Out;
+	FMemoryWriter W(Out);
+	W << const_cast<FCERecordEdits&>(*this);
+	return Out;
+}
+
+FCERecordEdits FCERecordEdits::FromBytes(const TArray<uint8>& Bytes)
+{
+	FCERecordEdits Out;
+	if (Bytes.IsEmpty()) return Out;
+	FMemoryReader R(Bytes);
+	R << Out;
+	if (R.IsError()) Out = FCERecordEdits();
+	return Out;
+}
+
+namespace
+{
+	// What's laid on each game data (plain data and weak pointers only: no UObjects). Fields: each as laid now and as
+	// its record had it before (put back when the edit goes); Edits: what the catalogs read (any thread, under the
+	// lock). One per game data, so pushing to another (a test loading its own) leaves this one's as they are.
+	using FLaidKey = TTuple<FFormKey, uint32, int32>;
+	struct FLaidField { FCERecordEdits::FField Now, Was; };
+	struct FLaidOn
+	{
+		TWeakPtr<const FCEGameData> Data;
+		TMap<FLaidKey, FLaidField> Fields;
+		TSharedPtr<const FCERecordEdits> Edits;
+		TArray<uint8> Bytes;
+	};
+	FCriticalSection RecordEditsLock;
+	TArray<FLaidOn> LaidOn;
+	std::atomic<int32> RecordEditsRevision{ 0 };
+	/** A client: the host's edits are in use while what set them (its game state) is; its own scripts' pushes wait. */
+	TWeakObjectPtr<const UObject> HostEditsOwner;
+
+	void LayField(FCEFieldEdits& Edits, const FCERecordEdits::FField& F)
+	{
+		if (F.bForm)
+		{
+			TArray<FFormKey> Forms;
+			if (!F.Value.IsNull()) Forms.Add(F.Value);
+			Edits.SetForms(F.Form, F.Field, Forms);
+		}
+		else Edits.Set(F.Form, F.Field, F.Offset, F.Bytes);
+	}
+
+	/** Data's entry (made if new); those of game data that's gone are dropped. Under the lock. */
+	FLaidOn& LaidFor(const TSharedPtr<const FCEGameData>& Data)
+	{
+		LaidOn.RemoveAll([](const FLaidOn& L) { return !L.Data.IsValid(); });
+		for (FLaidOn& L : LaidOn) if (L.Data.Pin() == Data) return L;
+		FLaidOn& L = LaidOn.AddDefaulted_GetRef();
+		L.Data = Data;
+		return L;
+	}
+
+	TArray<FFormKey> PushEdits(const TSharedPtr<const FCEGameData>& Data, const FCERecordEdits& Edits)
+	{
+		TArray<FFormKey> Touched;
+		if (!Data) return Touched;
+		FScopeLock Guard(&RecordEditsLock);
+		FLaidOn& On = LaidFor(Data);
+		FCEFieldEdits& FieldEdits = Data->GetFieldEdits();
+		TSet<FLaidKey> Wanted;
+		for (const FCERecordEdits::FField& F : Edits.RecordFields())
+		{
+			const FLaidKey Key(F.Form, F.Field, F.Offset);
+			Wanted.Add(Key);
+			FLaidField* At = On.Fields.Find(Key);
+			if (At && At->Now.SameValue(F)) continue;
+			if (!At)
+			{
+				// What the record has before anything is laid there. A form of a mod no longer installed is kept in the
+				// edits (saved again) and laid once it's back; a number in a field the record lacks has nothing to lie on.
+				FRecordData R;
+				FString Error;
+				if (!Data->GetDatabase().Read(F.Form, R, Error)) continue;
+				FCERecordEdits::FField Was = F;
+				if (F.bForm) Was.Value = R.GetFormKey(F.Field);
+				else
+				{
+					const TConstArrayView<uint8> B = R.Get(F.Field);
+					if (F.Offset < 0 || F.Offset + F.Bytes.Num() > B.Num()) continue;
+					Was.Bytes = TArray<uint8>(B.GetData() + F.Offset, F.Bytes.Num());
+				}
+				At = &On.Fields.Add(Key, FLaidField{ Was, Was });
+			}
+			LayField(FieldEdits, F);
+			At->Now = F;
+			Touched.AddUnique(F.Form);
+		}
+		for (auto It = On.Fields.CreateIterator(); It; ++It)
+		{
+			if (Wanted.Contains(It.Key())) continue;
+			LayField(FieldEdits, It.Value().Was);
+			Touched.AddUnique(It.Value().Was.Form);
+			It.RemoveCurrent();
+		}
+		// The lists (and everything else) for the catalogs; the revision moves only when something changed.
+		TArray<uint8> Bytes = Edits.ToBytes();
+		if (Bytes != On.Bytes || !Touched.IsEmpty())
+		{
+			On.Bytes = MoveTemp(Bytes);
+			On.Edits = MakeShared<const FCERecordEdits>(Edits);
+			++RecordEditsRevision;
+		}
+		return Touched;
+	}
+}
+
+TArray<FFormKey> CEWorld::PushRecordEdits(const TSharedPtr<const FCEGameData>& Data, const FCERecordEdits& Edits)
+{
+	// (A client's own scripts - which don't run - would only push nothing over the host's.)
+	if (HostEditsOwner.IsValid()) return {};
+	return PushEdits(Data, Edits);
+}
+
+TArray<FFormKey> CEWorld::PushHostRecordEdits(const TSharedPtr<const FCEGameData>& Data, const TArray<uint8>& Bytes, const UObject* Owner)
+{
+	HostEditsOwner = Owner;
+	return PushEdits(Data, FCERecordEdits::FromBytes(Bytes));
+}
+
+TSharedRef<const FCERecordEdits> CEWorld::GetRecordEdits(const FCEGameData& Data)
+{
+	FScopeLock Guard(&RecordEditsLock);
+	for (const FLaidOn& L : LaidOn)
+	{
+		const TSharedPtr<const FCEGameData> D = L.Data.Pin();
+		if (D.Get() == &Data && L.Edits) return L.Edits.ToSharedRef();
+	}
+	static const TSharedRef<const FCERecordEdits> None = MakeShared<const FCERecordEdits>();
+	return None;
+}
+
+int32 CEWorld::GetRecordEditRevision() { return RecordEditsRevision.load(); }
 
 const FCEItemEdit* UCEScriptSubsystem::FindWeaponEdit(const FFormKey& Holder, const FFormKey& Weapon) const
 {

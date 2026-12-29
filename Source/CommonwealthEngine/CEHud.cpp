@@ -20,6 +20,7 @@
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEInventory.h"
+#include "CEWorld/CEItemEdit.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CommonwealthEngine.h"
@@ -99,7 +100,7 @@ bool FCEHud::Init()
 			if (FSwfNode* Marker = Holder->AddChild(FSwfNode::CreateClass(Movie, TEXT("DirectionMarkerWidget")), Letters[i]))
 			{
 				if (FSwfNode* Text = Marker->GetChild(TEXT("Direction_tf"))) Text->SetText(Letters[i]);
-				Directions.Emplace(Marker, i * 90.f);
+				Directions.Emplace(Marker->AsShared(), i * 90.f);
 			}
 		}
 	}
@@ -119,12 +120,14 @@ bool FCEHud::Init()
 			}
 			return Hint;
 		};
-		RolloverHint = MakeHint(TEXT("Hint"), TEXT("E"));
-		TransferHint = MakeHint(TEXT("TransferHint"), TEXT("R"));
-		if (TransferHint)
+		FSwfNode* Hint = MakeHint(TEXT("Hint"), TEXT("E"));
+		FSwfNode* Transfer = MakeHint(TEXT("TransferHint"), TEXT("R"));
+		if (Hint) RolloverHint = Hint->AsShared();
+		if (Transfer)
 		{
-			if (FSwfNode* Label = TransferHint->GetChild(TEXT("textField_tf"))) { Label->SetAutoSize(true); const FString Said = Library->Translate(TEXT("$TRANSFER")); Label->SetText(Said.StartsWith(TEXT("$")) ? FString(TEXT("Transfer")) : Said); }
-			TransferHint->SetVisible(false);
+			TransferHint = Transfer->AsShared();
+			if (FSwfNode* Label = Transfer->GetChild(TEXT("textField_tf"))) { Label->SetAutoSize(true); const FString Said = Library->Translate(TEXT("$TRANSFER")); Label->SetText(Said.StartsWith(TEXT("$")) ? FString(TEXT("Transfer")) : Said); }
+			Transfer->SetVisible(false);
 		}
 	}
 	// The notifications' holders (the movie hides them until there's something to show).
@@ -166,8 +169,16 @@ void FCEHud::UpdateMeters()
 		if (FSwfNode* Text = Find(*FString::Printf(TEXT("%s.DisplayText_tf"), Path))) Text->SetText(Label);
 	};
 	const ACECharacter* Body = Owner.IsValid() ? Cast<ACECharacter>(Owner->GetPawn()) : nullptr;
-	SetMeter(TEXT("LeftMeters_mc.HPMeter_mc"), Body && Body->GetHealthMax() > 0.f ? Body->GetHealth() / Body->GetHealthMax() : 1.f, TEXT("HP"));
-	SetMeter(TEXT("RightMeters_mc.ActionPointMeter_mc"), Body && Body->GetActionPoints() >= 0.f && Body->GetActionPointsMax() > 0.f ? Body->GetActionPoints() / Body->GetActionPointsMax() : 1.f, TEXT("AP"));
+	const float Health = Body && Body->GetHealthMax() > 0.f ? Body->GetHealth() / Body->GetHealthMax() : 1.f;
+	const float Action = Body && Body->GetActionPoints() >= 0.f && Body->GetActionPointsMax() > 0.f ? Body->GetActionPoints() / Body->GetActionPointsMax() : 1.f;
+	SetMeter(TEXT("LeftMeters_mc.HPMeter_mc"), Health, TEXT("HP"));
+	SetMeter(TEXT("RightMeters_mc.ActionPointMeter_mc"), Action, TEXT("AP"));
+	// What the movie's meters keep for scripts (MeterBarWidget.Percent, 0-1): widgets read it (iHUD's low health).
+	if (Widgets)
+	{
+		Widgets->SetHudNumber(TEXT("LeftMeters_mc.HPMeter_mc.MeterBar_mc"), TEXT("Percent"), FMath::Clamp(Health, 0.f, 1.f));
+		Widgets->SetHudNumber(TEXT("RightMeters_mc.ActionPointMeter_mc.MeterBar_mc"), TEXT("Percent"), FMath::Clamp(Action, 0.f, 1.f));
+	}
 	// Radiation: the HP bar's red end (the game's RadsBar_mc, where the movie has one) over the health it took.
 	if (FSwfNode* RadBar = Find(TEXT("LeftMeters_mc.HPMeter_mc.RadsBar_mc")))
 	{
@@ -202,14 +213,16 @@ void FCEHud::UpdateCompass(float Bearing)
 {
 	// The bar spans 304 units: about 75 degrees each side of where the player faces.
 	constexpr float HalfWidth = 152.f, HalfAngle = 75.f;
-	for (const TPair<FSwfNode*, float>& Pair : Directions)
+	for (const TPair<TWeakPtr<FSwfNode>, float>& Pair : Directions)
 	{
+		const TSharedPtr<FSwfNode> Marker = Pair.Key.Pin();
+		if (!Marker) continue;
 		const float Delta = FMath::UnwindDegrees(Pair.Value - Bearing);
 		const float X = Delta / HalfAngle * HalfWidth;
-		Pair.Key->SetVisible(FMath::Abs(X) <= HalfWidth);
-		Pair.Key->SetPosition(FVector2f(X, 0.f));
+		Marker->SetVisible(FMath::Abs(X) <= HalfWidth);
+		Marker->SetPosition(FVector2f(X, 0.f));
 		// Fade towards the ends as the game's does.
-		Pair.Key->SetAlpha(FMath::Clamp(1.25f - FMath::Abs(X) / HalfWidth, 0.f, 1.f));
+		Marker->SetAlpha(FMath::Clamp(1.25f - FMath::Abs(X) / HalfWidth, 0.f, 1.f));
 	}
 }
 
@@ -532,24 +545,41 @@ bool FCEHud::UpdateRollover()
 	ShowItemCard(CardData.Get(), bShow ? CardItem : FFormKey());
 	PC->RolloverWorkbench = bShow ? Workbench : FFormKey();
 	if (!bShow) return false;
-	const FString Text = Name + TEXT("|") + Verb + (bSteal ? TEXT("|steal") : TEXT("")) + (Workbench.IsNull() ? TEXT("") : TEXT("|bench")) + TEXT("|") + PerkLabel;
+	// A legendary lying there (one that comes with its legendary mod: a named unique): the star before its name.
+	const bool bLegendary = !CardItem.IsNull() && CEInterface::IsLegendary(CardData, CardItem, {});
+	const FString Text = Name + TEXT("|") + Verb + (bSteal ? TEXT("|steal") : TEXT("")) + (Workbench.IsNull() ? TEXT("") : TEXT("|bench")) + TEXT("|") + PerkLabel
+		+ (bLegendary ? TEXT("|legendary") : TEXT(""));
 	if (Text != RolloverText)
 	{
 		RolloverText = Text;
 		const TOptional<FLinearColor> Red = bSteal ? TOptional<FLinearColor>(FLinearColor(0.85f, 0.08f, 0.05f)) : TOptional<FLinearColor>();
-		if (FSwfNode* Field = Widget->GetChild(TEXT("RolloverName_tf"))) { Field->SetAutoSize(true); Field->SetText(Name); Field->SetTextColor(Red); }
-		if (RolloverHint)
+		FSwfNode* NameField = Widget->GetChild(TEXT("RolloverName_tf"));
+		if (NameField) { NameField->SetAutoSize(true); NameField->SetText(Name); NameField->SetTextColor(Red); }
+		if (FSwfNode* Star = Widget->GetChild(TEXT("LegendaryIcon_mc")))
 		{
-			if (FSwfNode* Label = RolloverHint->GetChild(TEXT("textField_tf"))) { Label->SetAutoSize(true); Label->SetText(Verb); Label->SetTextColor(Red); }
-			if (TransferHint)
+			Star->SetVisible(bLegendary && NameField);
+			if (bLegendary && NameField && View)
+			{
+				// As the widget's script places it: left of the name's first line, a little down.
+				const FSwfMatrix& M = NameField->GetTimelineMatrix();
+				const float Box = NameField->GetLocalBounds(true).GetSize().X;
+				const float Line = View->MeasureText(*NameField);
+				const float StarWidth = Star->GetLocalBounds(true).GetSize().X * Star->GetScale().X;
+				Star->SetPosition(FVector2f(M.TX + FMath::Max(0.f, (Box - Line) * 0.5f) - StarWidth - 5.f, M.TY + 10.f));
+			}
+		}
+		if (const TSharedPtr<FSwfNode> Hint = RolloverHint.Pin())
+		{
+			if (FSwfNode* Label = Hint->GetChild(TEXT("textField_tf"))) { Label->SetAutoSize(true); Label->SetText(Verb); Label->SetTextColor(Red); }
+			if (const TSharedPtr<FSwfNode> Transfer = TransferHint.Pin())
 			{
 				// R: the workbench's Transfer, or a perk's choice.
-				if (FSwfNode* Label = TransferHint->GetChild(TEXT("textField_tf")))
+				if (FSwfNode* Label = Transfer->GetChild(TEXT("textField_tf")))
 				{
 					const FString Said = Library->Translate(TEXT("$TRANSFER"));
 					Label->SetText(!PerkLabel.IsEmpty() ? PerkLabel : Said.StartsWith(TEXT("$")) ? FString(TEXT("Transfer")) : Said);
 				}
-				TransferHint->SetVisible(!Workbench.IsNull() || !PerkLabel.IsEmpty());
+				Transfer->SetVisible(!Workbench.IsNull() || !PerkLabel.IsEmpty());
 			}
 			LayoutRolloverHint();
 		}
@@ -610,16 +640,28 @@ namespace
 			}
 			Lines.Append(Effects);
 		}
-		// Junk: what it scraps into (CVPA: component, count).
-		const TConstArrayView<uint8> Components = Record.Get(MakeTag("CVPA"));
+		// Junk: what it scraps into (CVPA: component, count), or what scripts made it of (MiscObject.SetMiscComponents).
 		TArray<FString> Parts;
-		for (int32 i = 0; i + 8 <= Components.Num(); i += 8)
+		auto AddPart = [&Parts, &Data](const FFormKey& Component, int64 Count)
 		{
-			uint32 Raw = 0, Count = 0;
-			FMemory::Memcpy(&Raw, Components.GetData() + i, 4);
-			FMemory::Memcpy(&Count, Components.GetData() + i + 4, 4);
-			const FString Part = CEInterface::WithoutTags(Data.GetDisplayName(Record.ResolveFormId(Raw)));
-			if (!Part.IsEmpty()) Parts.Add(Count > 1 ? FString::Printf(TEXT("%s x%u"), *Part, Count) : Part);
+			const FString Part = CEInterface::WithoutTags(Data.GetDisplayName(Component));
+			if (!Part.IsEmpty() && Count > 0) Parts.Add(Count > 1 ? FString::Printf(TEXT("%s x%lld"), *Part, Count) : Part);
+		};
+		const TSharedRef<const FCERecordEdits> Edits = CEWorld::GetRecordEdits(Data);
+		if (const FCERecordEdits::FCounts* Set = Edits->ItemComponents(Item))
+		{
+			for (const TPair<FFormKey, int32>& C : *Set) AddPart(C.Key, C.Value);
+		}
+		else
+		{
+			const TConstArrayView<uint8> Components = Record.Get(MakeTag("CVPA"));
+			for (int32 i = 0; i + 8 <= Components.Num(); i += 8)
+			{
+				uint32 Raw = 0, Count = 0;
+				FMemory::Memcpy(&Raw, Components.GetData() + i, 4);
+				FMemory::Memcpy(&Count, Components.GetData() + i + 4, 4);
+				AddPart(Record.ResolveFormId(Raw), Count);
+			}
 		}
 		if (Parts.Num()) Lines.Add(FString::Join(Parts, TEXT(", ")));
 		Lines.Add(FString::Printf(TEXT("WT %s    VAL %d"), *ShortNumber(Info.Weight), Info.Value));
@@ -629,12 +671,16 @@ namespace
 
 void FCEHud::ShowItemCard(const FCEGameData* Data, const FFormKey& Item)
 {
-	if (Item == ItemCardShown) return;
+	const int32 Edits = CEWorld::GetRecordEditRevision();
+	if (Item == ItemCardShown && Edits == ItemCardEdits) return;
 	ItemCardShown = Item;
+	ItemCardEdits = Edits;
 	FSwfNode* Widget = Find(TEXT("CenterGroup_mc.RolloverWidget_mc"));
-	for (FSwfNode* Row : ItemCardRows)
+	for (const TWeakPtr<FSwfNode>& Was : ItemCardRows)
 	{
-		if (Widget && Row) Widget->RemoveChild(Row);
+		// (Only one still there: a script may have taken it out.)
+		const TSharedPtr<FSwfNode> Row = Was.Pin();
+		if (Widget && Row && Row->GetParent() == Widget) Widget->RemoveChild(Row.Get());
 	}
 	ItemCardRows.Reset();
 	FSwfNode* NameField = Widget ? Widget->GetChild(TEXT("RolloverName_tf")) : nullptr;
@@ -654,7 +700,7 @@ void FCEHud::ShowItemCard(const FCEGameData* Data, const FFormKey& Item)
 		Row->SetAutoSize(true);
 		Row->SetText(Lines[i]);
 		Row->SetAlpha(0.9f);
-		ItemCardRows.Add(Row);
+		ItemCardRows.Add(Row->AsShared());
 	}
 }
 
@@ -662,15 +708,17 @@ void FCEHud::LayoutRolloverHint()
 {
 	// The game's script lays the bar out: the key, its action beside it, brackets round both, centred under the name.
 	// Without it every piece sits at the bar's origin (and the empty brackets look like a second crosshair).
-	FSwfNode* Bar = RolloverHint ? RolloverHint->GetParent() : nullptr;
+	const TSharedPtr<FSwfNode> Main = RolloverHint.Pin();
+	const TSharedPtr<FSwfNode> Transfer = TransferHint.Pin();
+	FSwfNode* Bar = Main ? Main->GetParent() : nullptr;
 	if (!Bar || !View) return;
 	// Each shown hint: its key, its action beside it; the hints side by side, spaced.
 	TArray<TPair<FSwfNode*, float>, TInlineAllocator<2>> Shown;
-	for (FSwfNode* Hint : { RolloverHint, TransferHint })
+	for (FSwfNode* Hint : { Main.Get(), Transfer && Transfer->GetParent() == Bar ? Transfer.Get() : nullptr })
 	{
 		FSwfNode* Icon = Hint ? Hint->Find(TEXT("IconHolderInstance.IconAnimInstance.Icon_tf")) : nullptr;
 		FSwfNode* Label = Hint ? Hint->GetChild(TEXT("textField_tf")) : nullptr;
-		if (!Icon || !Label || (Hint != RolloverHint && !Hint->IsVisible())) continue;
+		if (!Icon || !Label || (Hint != Main.Get() && !Hint->IsVisible())) continue;
 		const float IconWidth = View->MeasureText(*Icon) + 10.f;
 		Label->SetPosition(FVector2f(IconWidth, Label->GetTimelineMatrix().TY));
 		Shown.Emplace(Hint, IconWidth + View->MeasureText(*Label) + 6.f);
@@ -743,7 +791,8 @@ void FCEHud::Tick(float DeltaSeconds, bool bShown)
 			if (FSwfNode* Node = Find(Group)) Node->SetVisible(!bWorkshop);
 		}
 	}
-	if (Widgets) Widgets->Tick(DeltaSeconds, bVisible && !bDialogueMode);
+	MakeWidgets();
+	Widgets->Tick(DeltaSeconds, bVisible && !bDialogueMode);
 	if (!bDialogueMode) UpdateNotifications(DeltaSeconds, bVisible);
 	if (SubtitleUntil > 0.0 && FPlatformTime::Seconds() > SubtitleUntil)
 	{
@@ -864,11 +913,18 @@ void FCEHud::HideSubtitle()
 	SubtitleUntil = 0.0;
 }
 
+void FCEHud::MakeWidgets()
+{
+	if (Widgets) return;
+	// (HUDFramework's scripts see this HUD's movie as HUDMenu once it's made.)
+	Widgets = MakeUnique<FCEHudFramework>(Owner.Get(), [this]() { return Init() ? Root : TSharedPtr<FSwfNode>(); });
+}
+
 void FCEHud::PushMessage(const FString& Text)
 {
 	if (FCEHudFramework::IsWidgetMessage(Text))
 	{
-		if (!Widgets) Widgets = MakeUnique<FCEHudFramework>(Owner.Get());
+		MakeWidgets();
 		Widgets->Message(Text);
 		return;
 	}
@@ -908,12 +964,19 @@ void FCEHud::PushQuest(const FCEQuestNotice& Notice)
 	PendingQuests.Add(Notice);
 }
 
-void FCEHud::Restack(FSwfNode* Holder, TArray<FSwfNode*>& Items, int32 EndFrame, const TCHAR* TextPath)
+void FCEHud::Restack(FSwfNode* Holder, TArray<TWeakPtr<FSwfNode>>& Items, int32 EndFrame, const TCHAR* TextPath)
 {
 	float Y = 0.f;
 	for (int32 i = 0; i < Items.Num(); )
 	{
-		FSwfNode* Item = Items[i];
+		const TSharedPtr<FSwfNode> Held = Items[i].Pin();
+		FSwfNode* Item = Held.Get();
+		// Taken out by a script (HUD widgets can): forgotten.
+		if (!Item || Item->GetParent() != Holder)
+		{
+			Items.RemoveAt(i);
+			continue;
+		}
 		// Played to its end: gone.
 		if (!Item->IsPlaying() && Item->GetFrame() >= EndFrame)
 		{
@@ -996,7 +1059,7 @@ void FCEHud::UpdateNotifications(float DeltaSeconds, bool bShown)
 					Icon->GotoLabel(Kind == EKind::ObjectiveCompleted ? TEXT("Completed") : Kind == EKind::ObjectiveFailed ? TEXT("Failed") : TEXT("Added"));
 					Icon->Stop();
 				}
-				ObjectiveItems.Add(Item);
+				ObjectiveItems.Add(Item->AsShared());
 			}
 		}
 		PendingQuests.RemoveAt(0);
@@ -1011,17 +1074,23 @@ void FCEHud::UpdateNotifications(float DeltaSeconds, bool bShown)
 			// As the game's script does: the field grows to the wrapped text instead of cutting it at one line.
 			if (FSwfNode* F = Item->Find(TEXT("HUDMessageItemInternal_mc.MessageText_tf"))) F->SetAutoSize(true);
 			if (FSwfNode* Icon = Item->Find(TEXT("HUDMessageItemInternal_mc.RadioStationIcon_mc"))) Icon->SetVisible(false);
-			MessageItems.Add(Item);
+			MessageItems.Add(Item->AsShared());
 		}
 		PendingMessages.RemoveAt(0);
 	}
 
 	// Each item's own timeline plays it in, holds and plays it out; the HUD's view ticks them.
-	auto EndOf = [](TArray<FSwfNode*>& Items, bool bObjective)
+	auto EndOf = [](TArray<TWeakPtr<FSwfNode>>& Items, bool bObjective)
 	{
-		if (!Items.Num()) return 0;
-		const int32 Fast = bObjective ? Items[0]->FindLabel(TEXT("FastFadeOut")) : INDEX_NONE;
-		return Fast > 0 ? Fast - 1 : Items[0]->GetFrameCount() - 1;
+		// (The first still there: the items are all the movie's same class.)
+		for (const TWeakPtr<FSwfNode>& Was : Items)
+		{
+			const TSharedPtr<FSwfNode> First = Was.Pin();
+			if (!First) continue;
+			const int32 Fast = bObjective ? First->FindLabel(TEXT("FastFadeOut")) : INDEX_NONE;
+			return Fast > 0 ? Fast - 1 : First->GetFrameCount() - 1;
+		}
+		return 0;
 	};
 	Restack(Messages, MessageItems, EndOf(MessageItems, false), TEXT("HUDMessageItemInternal_mc.MessageText_tf"));
 	Restack(Objectives, ObjectiveItems, EndOf(ObjectiveItems, true));

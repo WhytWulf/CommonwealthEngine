@@ -10,6 +10,21 @@
 
 class UInstancedStaticMeshComponent;
 class UStaticMesh;
+struct FCERecordEdits;
+
+namespace CEWorkshop
+{
+	/**
+	 * Scripts' record edits (FCERecordEdits) put into a catalog built from the records: components' scrap items, junk's
+	 * components, and recipes' components, priority, what they make and their workbench type (menu recipes in place:
+	 * the menu keeps its order). A recipe the menu doesn't list is read with ReadRecipe (what it makes, its category
+	 * keywords): one in no category is a repair cost, one in the scrap category gives what its bases (ScrapBases: the
+	 * base, or a form list's entries) scrap into.
+	 */
+	CEWORLD_API void ApplyRecordEdits(FCatalog& Catalog, const FCERecordEdits& Edits,
+		TFunctionRef<bool(const FFormKey& Recipe, FFormKey& OutCreated, TArray<FFormKey>& OutCategories)> ReadRecipe,
+		TFunctionRef<TArray<FFormKey>(const FFormKey& Created)> ScrapBases);
+}
 
 /** Something built in a settlement, as every machine draws it. */
 struct FCEWorkshopItem
@@ -286,6 +301,8 @@ private:
 	TSet<FFormKey> ScriptPlaced;
 	TMap<FFormKey, bool> MarkerBases;
 	TSharedPtr<const CEWorkshop::FCatalog> Catalog;
+	/** The scripts' record edits the catalog has (CEWorld::GetRecordEditRevision): it's made again when they change. */
+	int32 CatalogEdits = -1;
 	/** Lists the menu was made from; additions to them (host: the scripts'; client: the host's, bRemoteLists). */
 	TSet<FFormKey> CatalogLists;
 	TMap<FFormKey, TArray<FFormKey>> ListAdditions;

@@ -77,6 +77,23 @@ namespace CEUI::As3
 		/** Runs a script call as the host (errors logged, frame scripts that became due run after). */
 		FValue CallScript(const FValue& Function, const FValue& This, TArrayView<const FValue> Args, const TCHAR* Context);
 
+		/**
+		 * A display tree drawn by its owner (the native HUD's HUDMenu movie), shown to this movie's scripts as the
+		 * stage's first child (stage.getChildAt(0), where a widget inside the game's HUD finds HUDMenu), an instance of
+		 * ClassName (a dynamic MovieClip class, made here unless the scripts have a display class by that name). It isn't
+		 * moved or drawn here: scripts read and change its clips (positions, visibility, alpha, frames; movies loaded into
+		 * them) and its owner draws them. Its named clips are bound as a timeline's are. Node must be a tree's top that no
+		 * player has objects for. Returns its object (undefined if it couldn't be made).
+		 */
+		FValue ShowForeignTree(const TSharedPtr<FSwfNode>& Node, const FString& ClassName);
+		/** Binds the named clips the foreign trees' owners placed since (and clips that replaced earlier ones). */
+		void RefreshForeignTrees();
+		/** The script object of one of this player's nodes or a foreign tree's (made now if it has none). */
+		FValue ObjectForNode(FSwfNode* Node);
+		/** Where UI paths (GetPath, SetPath, InvokePath: "root.A.B") start: this object instead of the root (null: the
+		 *  root again). */
+		void SetPathRoot(const FValue& Object);
+
 		// FSwfNode::IHost
 		virtual void OnPlaced(FSwfNode& Parent, FSwfNode& Child) override;
 		virtual void OnRemoved(FSwfNode& Parent, FSwfNode& Child) override;

@@ -1089,6 +1089,8 @@ public:
 	TFunction<FFormKey(const FFormKey& Actor, FName Query)> ActorForm;
 	/** The player's favourites (FavoritesManager.GetFavorites). */
 	TFunction<TArray<FFormKey>()> PlayerFavorites;
+	/** Set by the game module: the acting player's favourites made these, slot by slot (null clears one; FavoritesManager.SetFavorites). */
+	TFunction<void(const TArray<FFormKey>& Items)> SetPlayerFavorites;
 	/** Whether what an actor wears or wields has Keyword, its mods' keywords included (Actor.WornHasKeyword). */
 	TFunction<bool(const FFormKey& Actor, const FFormKey& Keyword)> ActorWornHasKeyword;
 	/** Keywords of an item someone carries, its mods' included (that item's own HasKeyword, when it's carried as itself). */

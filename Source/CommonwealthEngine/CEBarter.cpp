@@ -7,6 +7,7 @@
 #include "CEPlayerController.h"
 #include "CECharacter.h"
 #include "CECustomMenus.h"
+#include "CEInterface.h"
 #include "CommonwealthEngine.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/ItemRecords.h"
@@ -506,7 +507,8 @@ void ACEPlayerController::RefreshBarterMenu()
 			Vm.Set(E, TEXT("filterFlag"), FValue::Number(double(FilterFlag(R.Info.Kind))));
 			Vm.Set(E, TEXT("favorite"), FValue::Bool(false));
 			Vm.Set(E, TEXT("taggedForSearch"), FValue::Bool(false));
-			Vm.Set(E, TEXT("isLegendary"), FValue::Bool(false));
+			// The star: a legendary mod on it (the player's mods on theirs; the vendor's stock as it comes).
+			Vm.Set(E, TEXT("isLegendary"), FValue::Bool(CEInterface::IsLegendary(Data, R.Item, bVendor ? TArray<FFormKey>() : Me->ItemModsOf(R.Item))));
 			Vm.Set(E, TEXT("inContainer"), FValue::Bool(bVendor));
 			Vm.Set(E, TEXT("bestInClass"), FValue::Bool(false));
 			Vm.Set(E, TEXT("handle"), FValue::Number(Order.Num()));

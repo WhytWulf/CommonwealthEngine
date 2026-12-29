@@ -14,7 +14,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 26;
+	constexpr uint32 SubsystemVersion = 27;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -182,6 +182,8 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	Ar << Scenes;
 	Ar << S.Eaten;
 	Ar << S.UnloadedMorphs;
+	// Scripts' edits to records (recipes, components, junk, object mods, embedded mods, location parents).
+	Ar << S.RecordEdits;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -411,6 +413,28 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	if (Version >= 25) Ar << S.Eaten;
 	S.UnloadedMorphs.Reset();
 	if (Version >= 26) Ar << S.UnloadedMorphs;
+	S.RecordEdits = FCERecordEdits();
+	if (Version >= 27) Ar << S.RecordEdits;
+	if (Version < 27)
+	{
+		// Older saves kept the recipe setters' values as reference forms and texts: moved into the record edits.
+		auto TakeForm = [&S](const TCHAR* Key, TFunctionRef<void(FCERecordEdits::FRecipe&, const FFormKey&)> Into)
+		{
+			TMap<FFormKey, FFormKey> Old;
+			if (!S.RefForms.RemoveAndCopyValue(FName(Key), Old)) return;
+			for (const TPair<FFormKey, FFormKey>& P : Old) Into(S.RecordEdits.Recipes.FindOrAdd(P.Key), P.Value);
+		};
+		auto TakeInt = [&S](const TCHAR* Key, TFunctionRef<void(FCERecordEdits::FRecipe&, int32)> Into)
+		{
+			TMap<FFormKey, FString> Old;
+			if (!S.RefTexts.RemoveAndCopyValue(FName(Key), Old)) return;
+			for (const TPair<FFormKey, FString>& P : Old) Into(S.RecordEdits.Recipes.FindOrAdd(P.Key), FCString::Atoi(*P.Value));
+		};
+		TakeForm(TEXT("CreatedObject"), [](FCERecordEdits::FRecipe& R, const FFormKey& F) { R.Created = F; });
+		TakeForm(TEXT("WorkbenchKeyword"), [](FCERecordEdits::FRecipe& R, const FFormKey& F) { R.Workbench = F; });
+		TakeInt(TEXT("CobjPriority"), [](FCERecordEdits::FRecipe& R, int32 V) { R.Priority = FMath::Clamp(V, 0, 65535); });
+		TakeInt(TEXT("CobjCount"), [](FCERecordEdits::FRecipe& R, int32 V) { R.Count = FMath::Clamp(V, 1, 65535); });
+	}
 	if (Version < 20 && State->Data)
 	{
 		// Older saves kept leveled list additions with the form lists', without level or count.
@@ -455,6 +479,8 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 		if (Dropped) UE_LOG(LogCEWorld, Log, TEXT("Save: %d actors an old PlaceActorAtMe made too many of removed"), Dropped);
 	}
 	State->PushLeveledAdded();
+	// (Records read before the load may have had edits laid over them that the loaded game doesn't have.)
+	RecordCache.Reset();
 	++ItemModsRevision;
 	OnBrokenLightsReset.Broadcast();
 

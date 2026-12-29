@@ -248,25 +248,7 @@ void UCEScriptSubsystem::RegisterApiNatives()
 		C.Result = Forms(TEXT("Race"), ReadRecord(Self(C), R) ? AllForms(R, Tag("MODL")) : TArray<FFormKey>());
 	});
 
-	// ---------------------------------------------------------------- ConstructibleObject (CNAM, INTV count/priority)
-	const FName Cobj(TEXT("ConstructibleObject"));
-	V.RegisterNative(Cobj, TEXT("GetCreatedObject"), [this, Self, GivenForm, RecordForm](FNativeCall& C)
-	{
-		const FFormKey* Given = GivenForm(TEXT("CreatedObject"), Self(C));
-		C.Result = FormValue(Given ? *Given : RecordForm(Self(C), Tag("CNAM")), TEXT("Form"));
-	});
-	V.RegisterNative(Cobj, TEXT("SetCreatedObject"), [this, Self, SetForm](FNativeCall& C) { SetForm(TEXT("CreatedObject"), Self(C), ArgForm(C, 0)); });
-	V.RegisterNative(Cobj, TEXT("GetPriority"), [this, Self, GivenText](FNativeCall& C)
-	{
-		if (const FString* Given = GivenText(TEXT("CobjPriority"), Self(C))) { C.Result = SV::MakeInt(FCString::Atoi(**Given)); return; }
-		FRecordData R;
-		uint16 Priority = 0;
-		if (ReadRecord(Self(C), R)) R.Read(Tag("INTV"), 2, Priority);
-		C.Result = SV::MakeInt(Priority);
-	});
-	V.RegisterNative(Cobj, TEXT("SetPriority"), [Self, Int, SetText](FNativeCall& C) { SetText(TEXT("CobjPriority"), Self(C), FString::FromInt(Int(C, 0))); });
-	V.RegisterNative(Cobj, TEXT("SetWorkbenchKeyword"), [this, Self, SetForm](FNativeCall& C) { SetForm(TEXT("WorkbenchKeyword"), Self(C), ArgForm(C, 0)); });
-	V.RegisterNative(Cobj, TEXT("SetCreatedCount"), [Self, Int, SetText](FNativeCall& C) { SetText(TEXT("CobjCount"), Self(C), FString::FromInt(Int(C, 0))); });
+	// (ConstructibleObject: CEF4seFormNatives.cpp, with the other record edits.)
 
 	// ---------------------------------------------------------------- EncounterZone (DATA: owner, location, rank, min level, flags, max level)
 	const FName Zone(TEXT("EncounterZone"));
@@ -1083,8 +1065,15 @@ void UCEScriptSubsystem::RegisterApiNatives()
 	});
 	V.RegisterNative(Lh, TEXT("GetLocationName"), [this, RecordText](FNativeCall& C) { C.Result = SV::MakeString(RecordText(ArgForm(C, 0), Tag("FULL"))); });
 	TSharedRef<TMap<FFormKey, TArray<FFormKey>>> ChildLocations = MakeShared<TMap<FFormKey, TArray<FFormKey>>>();
-	V.RegisterNative(Lh, TEXT("GetChildLocations"), [this, Forms, ChildLocations](FNativeCall& C)
+	// (Built again when scripts' record edits change: Location.SetParent.)
+	TSharedRef<int32> ChildLocationsRevision = MakeShared<int32>(-1);
+	V.RegisterNative(Lh, TEXT("GetChildLocations"), [this, Forms, ChildLocations, ChildLocationsRevision](FNativeCall& C)
 	{
+		if (*ChildLocationsRevision != CEWorld::GetRecordEditRevision())
+		{
+			ChildLocations->Reset();
+			*ChildLocationsRevision = CEWorld::GetRecordEditRevision();
+		}
 		if (ChildLocations->IsEmpty())
 		{
 			if (const TSharedPtr<const FCEGameData> Data = GameData())

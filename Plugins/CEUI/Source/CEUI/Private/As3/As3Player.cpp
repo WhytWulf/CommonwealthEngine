@@ -41,6 +41,11 @@ namespace CEUI::As3
 		{
 			if (N) ClearHost(*N);
 		}
+		// (Foreign trees outlive the player: what scripts loaded into them stops telling it.)
+		if (StatePtr)
+		{
+			for (FDisplay* F : StatePtr->ForeignRoots) if (F && F->Node) ClearHost(*F->Node);
+		}
 		Vm.Reset();
 		StatePtr.Reset();
 	}
@@ -508,7 +513,7 @@ namespace CEUI::As3
 	FValue FMoviePlayer::GetPath(const FString& Path)
 	{
 		FState& S = *StatePtr;
-		FValue At = FValue::Object(S.Root);
+		FValue At = FValue::Object(S.PathRoot ? S.PathRoot : S.Root);
 		for (const FString& Part : SplitPath(Path))
 		{
 			if (!At.IsObject()) return FValue();
@@ -523,7 +528,7 @@ namespace CEUI::As3
 		TArray<FString> Parts = SplitPath(Path);
 		if (!Parts.Num()) return false;
 		const FString Last = Parts.Pop();
-		FValue At = FValue::Object(S.Root);
+		FValue At = FValue::Object(S.PathRoot ? S.PathRoot : S.Root);
 		for (const FString& Part : Parts)
 		{
 			if (!At.IsObject()) return false;
@@ -542,7 +547,7 @@ namespace CEUI::As3
 		TArray<FString> Parts = SplitPath(Path);
 		if (!Parts.Num()) return FValue();
 		const FString Last = Parts.Pop();
-		FValue At = FValue::Object(S.Root);
+		FValue At = FValue::Object(S.PathRoot ? S.PathRoot : S.Root);
 		for (const FString& Part : Parts)
 		{
 			if (!At.IsObject()) return FValue();
@@ -569,6 +574,126 @@ namespace CEUI::As3
 		const FValue R = S.CallSafe(Function, This, Args, Context);
 		if (!Vm->IsRunning()) S.RunFrameScripts();
 		return R;
+	}
+
+	// ------------------------------------------------------------------------------------------------ foreign trees
+
+	namespace
+	{
+		/**
+		 * Drops an object's instance-name bindings (a property named as the clip it holds) to clips its owner took out
+		 * of its subtree since: the native HUD's messages and objectives come and go, and a binding would keep each.
+		 */
+		void PruneForeign(FMoviePlayer::FState& S, FDisplay* Obj)
+		{
+			if (!Obj || !Obj->Node || Obj->Dynamic.IsEmpty()) return;
+			TArray<int32, TInlineAllocator<8>> Gone;
+			for (const TPair<int32, FValue>& P : Obj->Dynamic)
+			{
+				FDisplay* D = AsDisplay(P.Value);
+				if (!D || !D->Node || D->Node->GetName().IsEmpty() || S.Vm().Atom(D->Node->GetName()) != P.Key) continue;
+				bool bInside = false;
+				for (const FSwfNode* Up = D->Node->GetParent(); Up && !bInside; Up = Up->GetParent()) bInside = Up == Obj->Node.Get();
+				if (!bInside) Gone.Add(P.Key);
+			}
+			for (const int32 Name : Gone) Obj->DeleteDynamic(Name);
+		}
+
+		/** Binds a foreign subtree's named clips to their nearest scripted ancestor (Obj), as a timeline's are. */
+		void RefreshForeign(FMoviePlayer::FState& S, FSwfNode& N, FDisplay* Obj, int32 Depth)
+		{
+			if (Depth > 64) return;
+			// (Once per object, where its own node is walked.)
+			if (Obj && Obj->Node.Get() == &N) PruneForeign(S, Obj);
+			const TArray<TSharedPtr<FSwfNode>> Kids = N.GetChildren();
+			for (const TSharedPtr<FSwfNode>& K : Kids)
+			{
+				if (!K) continue;
+				FDisplay* KO = static_cast<FDisplay*>(K->ScriptObject);
+				if (!KO && !K->GetName().IsEmpty()) KO = S.ObjectFor(K.Get());
+				if (KO)
+				{
+					if (Obj && !K->GetName().IsEmpty())
+					{
+						S.Vm().Set(FValue::Object(Obj), K->GetName(), FValue::Object(KO));
+						S.Vm().ReportError(TEXT("foreign clip"));
+					}
+					RefreshForeign(S, *K, KO, Depth + 1);
+				}
+				else
+				{
+					RefreshForeign(S, *K, Obj, Depth + 1);
+				}
+			}
+		}
+
+		bool IsDisplayClass(const FClass* C, const FClass* Display)
+		{
+			for (const FClass* K = C; K; K = K->Super) if (K == Display) return true;
+			return false;
+		}
+	}
+
+	FValue FMoviePlayer::ShowForeignTree(const TSharedPtr<FSwfNode>& Node, const FString& ClassName)
+	{
+		FState& S = *StatePtr;
+		if (!Node || !S.Stage || !S.MovieClip) return FValue::Undefined();
+		for (FDisplay* F : S.ForeignRoots) if (F && F->Node == Node) return FValue::Object(F);
+		// (Only a tree's top, and only one no player has objects for: a node has one script object.)
+		if (Node->GetParent() || Node->ScriptObject || Node == StageNode) return FValue::Undefined();
+		FClass* Class = S.MovieClip;
+		if (!ClassName.IsEmpty())
+		{
+			FValue Found;
+			FObject* O = Vm->FindGlobal(ClassName, Found) ? Found.AsObject() : nullptr;
+			if (O && O->Kind == EKind::Class && IsDisplayClass(static_cast<FClass*>(O), S.MovieClip)) Class = static_cast<FClass*>(O);
+			else if (FClass** Made = S.ForeignClasses.Find(ClassName)) Class = *Made;
+			else if (!O)
+			{
+				FString Package, Name = ClassName;
+				ClassName.Split(TEXT("."), &Package, &Name, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+				Class = Vm->DefineClass(Package, Name, S.MovieClip, nullptr, true);
+				S.ForeignClasses.Add(ClassName, Class);
+			}
+			Vm->ReportError(TEXT("foreign tree class"));
+		}
+		S.PendingNode = Node;
+		Vm->Construct(Class);
+		S.PendingNode.Reset();
+		Vm->ReportError(*FString::Printf(TEXT("foreign tree %s"), *ClassName));
+		FDisplay* D = static_cast<FDisplay*>(Node->ScriptObject);
+		if (!D) return FValue::Undefined();
+		Vm->Root(D);
+		S.ForeignRoots.Add(D);
+		return FValue::Object(D);
+	}
+
+	void FMoviePlayer::RefreshForeignTrees()
+	{
+		FState& S = *StatePtr;
+		if (Vm->IsRunning()) return;
+		for (FDisplay* F : TArray<FDisplay*>(S.ForeignRoots))
+		{
+			if (F && F->Node) RefreshForeign(S, *F->Node, F, 0);
+		}
+	}
+
+	FValue FMoviePlayer::ObjectForNode(FSwfNode* Node)
+	{
+		FState& S = *StatePtr;
+		// (Only nodes this player shows: another player's node has that player's object.)
+		if (!Node || !S.IsOnStage(Node)) return FValue::Undefined();
+		const FValue Out = FValue::Object(S.ObjectFor(Node));
+		Vm->ReportError(TEXT("node object"));
+		return Out;
+	}
+
+	void FMoviePlayer::SetPathRoot(const FValue& Object)
+	{
+		FState& S = *StatePtr;
+		if (S.PathRoot) Vm->Unroot(S.PathRoot);
+		S.PathRoot = AsDisplay(Object);
+		if (S.PathRoot) Vm->Root(S.PathRoot);
 	}
 
 	// ------------------------------------------------------------------------------------------------ timelines

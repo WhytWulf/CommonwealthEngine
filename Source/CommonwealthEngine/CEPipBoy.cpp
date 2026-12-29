@@ -813,6 +813,17 @@ void FCEFrontEnd::RefreshPipBoy()
 			{
 				if (FSwfNode* N = Row->GetChild(Icon)) N->SetVisible(false);
 			}
+			// A legendary's star (the entry's isLegendary: a legendary mod on it), dark on the highlight.
+			if (FSwfNode* Star = Row->GetChild(TEXT("LegendaryIcon_mc")); Star && Body && Data && CEInterface::IsLegendary(Data, R.Item, Body->ItemModsOf(R.Item)))
+			{
+				Star->SetVisible(true);
+				if (bSel)
+				{
+					FSwfColorTransform Dark;
+					Dark.Mul = FLinearColor(0.f, 0.f, 0.f, 1.f);
+					Star->SetColorTransform(Dark);
+				}
+			}
 			// A favourite's star (dark on the highlight, as the equipped marker).
 			if (FSwfNode* Fav = Row->GetChild(TEXT("FavIcon_mc")); Fav && Body && Body->FavoriteSlotOf(R.Item) != INDEX_NONE)
 			{
@@ -823,6 +834,12 @@ void FCEFrontEnd::RefreshPipBoy()
 					Dark.Mul = FLinearColor(0.f, 0.f, 0.f, 1.f);
 					Fav->SetColorTransform(Dark);
 				}
+			}
+			// The markers follow the name (InvListEntry.SetEntryText: 15 past its line; legendary, favourite, search).
+			if (const FSwfNode* T = Row->GetChild(TEXT("textField")); T && PipView)
+			{
+				FSwfNode* const Icons[] = { Row->GetChild(TEXT("LegendaryIcon_mc")), Row->GetChild(TEXT("FavIcon_mc")), Row->GetChild(TEXT("SearchIcon_mc")) };
+				CEInterface::PlaceEntryIcons(*PipView, *T, 15.f, Icons);
 			}
 		}
 		if (FSwfNode* Up = List->GetChild(TEXT("ScrollUp"))) Up->SetVisible(PipScroll > 0);

@@ -704,7 +704,13 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 	V.RegisterNative(Cell, TEXT("GetFactionOwner"), [this, CellOwner](FNativeCall& C) { C.Result = FormValue(CellOwner(C, Tag("FACT")), TEXT("Faction")); });
 	V.RegisterNative(Cell, TEXT("IsLoaded"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->LoadedCells.Contains(Self(C))); });
 	V.RegisterNative(Cell, TEXT("IsAttached"), [this, Self](FNativeCall& C) { C.Result = SV::MakeBool(State->LoadedCells.Contains(Self(C))); });
-	auto ParentOf = [this](const FFormKey& Loc) { FRecordData R; return ReadRecord(Loc, R) ? R.GetFormKey(Tag("PNAM")) : FFormKey(); };
+	// (A parent Location.SetParent gave is laid over the record too; asked first here in case the record isn't there.)
+	auto ParentOf = [this](const FFormKey& Loc)
+	{
+		if (const FFormKey* Set = State->RecordEdits.LocationParents.Find(Loc)) return *Set;
+		FRecordData R;
+		return ReadRecord(Loc, R) ? R.GetFormKey(Tag("PNAM")) : FFormKey();
+	};
 	V.RegisterNative(Location, TEXT("GetParent"), [this, Self, ParentOf](FNativeCall& C) { C.Result = FormValue(ParentOf(Self(C)), TEXT("Location")); });
 	V.RegisterNative(Location, TEXT("IsChild"), [this, Self, ParentOf](FNativeCall& C)
 	{

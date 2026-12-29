@@ -4,6 +4,7 @@
 #include "CEData/RecordData.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEInventory.h"
+#include "CEWorld/CEItemEdit.h"
 #include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CEWorldLog.h"
 #include "Misc/ScopeLock.h"
@@ -30,12 +31,17 @@ namespace
 	FCriticalSection CatalogLock;
 	const FCEGameData* CatalogData = nullptr;
 	TSharedPtr<const CEModCrafting::FCatalog> CatalogBuilt;
+	/** The scripts' record edits it was built with (CEWorld::GetRecordEditRevision). */
+	int32 CatalogEdits = -1;
 
 	TSharedRef<const CEModCrafting::FCatalog> BuildModCatalog(const FCEGameData& Data)
 	{
 		const double Start = FPlatformTime::Seconds();
 		TSharedRef<CEModCrafting::FCatalog> C = MakeShared<CEModCrafting::FCatalog>();
 		const FFormDatabase& Db = Data.GetDatabase();
+		// Scripts' edits: what a recipe makes and where are laid over its record; its components, count and priority
+		// are taken from here (CEModCrafting::ApplyRecipeEdit).
+		const TSharedRef<const FCERecordEdits> Edits = CEWorld::GetRecordEdits(Data);
 		FString Error;
 		for (const FFormKey& Form : Db.GetFormsOfType(MakeTag("OMOD")))
 		{
@@ -55,10 +61,11 @@ namespace
 		{
 			FRecordData R;
 			if (!Db.Read(Form, R, Error)) continue;
-			const FFormKey Created = R.GetFormKey(MakeTag("CNAM"));
+			const FCERecordEdits::FRecipe* Edit = Edits->Recipes.Find(Form);
+			const FFormKey Created = Edit && Edit->Created.IsSet() ? Edit->Created.GetValue() : R.GetFormKey(MakeTag("CNAM"));
 			if (Created.IsNull()) continue;
 			const bool bMod = C->Mods.Contains(Created);
-			const FFormKey Workbench = R.GetFormKey(MakeTag("BNAM"));
+			const FFormKey Workbench = Edit && Edit->Workbench.IsSet() ? Edit->Workbench.GetValue() : R.GetFormKey(MakeTag("BNAM"));
 			if (!bMod && Workbench.IsNull()) continue;
 			CEModCrafting::FRecipe Recipe;
 			Recipe.Recipe = Form;
@@ -85,6 +92,7 @@ namespace
 				FMemory::Memcpy(&Id, Cats.GetData() + i, 4);
 				if (Id) Recipe.Categories.Add(R.ResolveFormId(Id));
 			}
+			if (Edit) CEModCrafting::ApplyRecipeEdit(*Edit, Recipe);
 			if (bMod) C->Recipes.FindOrAdd(Created).Add(MoveTemp(Recipe));
 			else C->ByWorkbench.FindOrAdd(Workbench).Add(MoveTemp(Recipe));
 		}
@@ -116,10 +124,27 @@ namespace
 TSharedRef<const CEModCrafting::FCatalog> CEModCrafting::GetCatalog(const FCEGameData& Data)
 {
 	FScopeLock Lock(&CatalogLock);
-	if (CatalogBuilt && CatalogData == &Data) return CatalogBuilt.ToSharedRef();
+	// (Built again after scripts edit records: the menus hold the catalog they were given meanwhile.)
+	const int32 Edits = CEWorld::GetRecordEditRevision();
+	if (CatalogBuilt && CatalogData == &Data && CatalogEdits == Edits) return CatalogBuilt.ToSharedRef();
+	if (CatalogBuilt && CatalogData == &Data) UE_LOG(LogCEWorld, Log, TEXT("Mod crafting: scripts edited records; catalog built again"));
 	CatalogBuilt = BuildModCatalog(Data);
 	CatalogData = &Data;
+	CatalogEdits = Edits;
 	return CatalogBuilt.ToSharedRef();
+}
+
+void CEModCrafting::ApplyRecipeEdit(const FCERecordEdits::FRecipe& Edit, FRecipe& Recipe)
+{
+	if (Edit.Components.IsSet())
+	{
+		Recipe.Components.Reset();
+		for (const TPair<FFormKey, int32>& P : Edit.Components.GetValue()) if (!P.Key.IsNull() && P.Value > 0) Recipe.Components.Add(P);
+	}
+	if (Edit.Count.IsSet()) Recipe.Count = FMath::Max(Edit.Count.GetValue(), 1);
+	if (Edit.Priority.IsSet()) Recipe.Priority = Edit.Priority.GetValue();
+	if (Edit.Created.IsSet()) Recipe.Mod = Edit.Created.GetValue();
+	if (Edit.Workbench.IsSet()) Recipe.Workbench = Edit.Workbench.GetValue();
 }
 
 CEModCrafting::EBench CEModCrafting::BenchType(const FCEGameData& Data, const FFormKey& Furniture)

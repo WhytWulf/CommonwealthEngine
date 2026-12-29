@@ -688,28 +688,48 @@ void FCECustomMenus::MakeCodeObject(FMenu& Menu)
 
 // ------------------------------------------------------------------------------------------------ Papyrus UI.*
 
+FMoviePlayer* FCECustomMenus::ScriptPlayer(const FString& Name) const
+{
+	if (const FMenu* M = Find(Name)) return M->Player.Get();
+	// The HUD's (HUDFramework's player shows it as HUDMenu): kept alive by the HUD while this call runs.
+	if (!Name.Equals(TEXT("HUDMenu"), ESearchCase::IgnoreCase)) return nullptr;
+	// Only for the host's own player: a script acting for a friend would change the host's HUD, and friends' HUDs
+	// aren't reached from the host's scripts yet (a gap for netcode: UI.* would need to go to that player's client).
+	if (const UCEScriptSubsystem* Scripts = ScriptsOf(Owner.Get()); Scripts && UCEScriptSubsystem::PlayerIdOf(Scripts->ActingPlayer()) != 0)
+	{
+		static bool bLogged = false;
+		if (!bLogged)
+		{
+			bLogged = true;
+			UE_LOG(LogCommonwealth, Log, TEXT("UI.* on HUDMenu for a friend's script: skipped (only the host's own HUD is reached)"));
+		}
+		return nullptr;
+	}
+	return HudScripts.Pin().Get();
+}
+
 TOptional<FScriptValue> FCECustomMenus::Get(const FString& MenuName, const FString& Path)
 {
-	FMenu* M = Find(MenuName);
-	if (!M) return {};
-	const FValue V = M->Player->GetPath(Path);
-	if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("UI.Get %s %s = %s"), *MenuName, *Path, *M->Player->GetVm().ToString(V));
-	return ToScript(M->Player->GetVm(), V, ScriptsOf(Owner.Get()));
+	FMoviePlayer* P = ScriptPlayer(MenuName);
+	if (!P) return {};
+	const FValue V = P->GetPath(Path);
+	if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("UI.Get %s %s = %s"), *MenuName, *Path, *P->GetVm().ToString(V));
+	return ToScript(P->GetVm(), V, ScriptsOf(Owner.Get()));
 }
 
 bool FCECustomMenus::Set(const FString& MenuName, const FString& Path, const FScriptValue& Value)
 {
-	FMenu* M = Find(MenuName);
-	if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("UI.Set %s %s = %s%s"), *MenuName, *Path, *Value.AsString(), M ? TEXT("") : TEXT(" (not open)"));
-	return M && M->Player->SetPath(Path, ToFlash(M->Player->GetVm(), Value, ScriptsOf(Owner.Get())));
+	FMoviePlayer* P = ScriptPlayer(MenuName);
+	if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("UI.Set %s %s = %s%s"), *MenuName, *Path, *Value.AsString(), P ? TEXT("") : TEXT(" (not open)"));
+	return P && P->SetPath(Path, ToFlash(P->GetVm(), Value, ScriptsOf(Owner.Get())));
 }
 
 bool FCECustomMenus::Load(const FString& MenuName, const FString& Source, const FString& Asset, TFunction<void(bool, const FString&)> Done)
 {
-	FMenu* M = Find(MenuName);
-	if (!M) return false;
-	FVm& Vm = M->Player->GetVm();
-	const FValue Target = M->Player->GetPath(Source);
+	FMoviePlayer* P = ScriptPlayer(MenuName);
+	if (!P) return false;
+	FVm& Vm = P->GetVm();
+	const FValue Target = P->GetPath(Source);
 	FClass* LoaderClass = Vm.FindClass(TEXT("flash.display.Loader"));
 	FClass* RequestClass = Vm.FindClass(TEXT("flash.net.URLRequest"));
 	if (!Target.IsObject() || !LoaderClass || !RequestClass || !Vm.Has(Target, TEXT("addChild"))) return false;
@@ -743,14 +763,14 @@ bool FCECustomMenus::Load(const FString& MenuName, const FString& Source, const 
 
 TOptional<FScriptValue> FCECustomMenus::Invoke(const FString& MenuName, const FString& Path, const TArray<FScriptValue>& Args)
 {
-	FMenu* M = Find(MenuName);
-	if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("UI.Invoke %s %s (%d args)%s"), *MenuName, *Path, Args.Num(), M ? TEXT("") : TEXT(" (not open)"));
-	if (!M) return {};
-	FVm& Vm = M->Player->GetVm();
+	FMoviePlayer* P = ScriptPlayer(MenuName);
+	if (CVarTrace.GetValueOnGameThread()) UE_LOG(LogCommonwealth, Log, TEXT("UI.Invoke %s %s (%d args)%s"), *MenuName, *Path, Args.Num(), P ? TEXT("") : TEXT(" (not open)"));
+	if (!P) return {};
+	FVm& Vm = P->GetVm();
 	const UCEScriptSubsystem* Scripts = ScriptsOf(Owner.Get());
 	TArray<FValue> Values;
 	for (const FScriptValue& A : Args) Values.Add(ToFlash(Vm, A, Scripts));
-	return ToScript(Vm, M->Player->InvokePath(Path, Values), ScriptsOf(Owner.Get()));
+	return ToScript(Vm, P->InvokePath(Path, Values), ScriptsOf(Owner.Get()));
 }
 
 FMoviePlayer* FCECustomMenus::GetPlayer(const FString& Name) const

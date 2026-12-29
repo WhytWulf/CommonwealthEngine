@@ -48,10 +48,16 @@ public:
 	/** A key pressed in the newest open menu with a key hook (as the keyboard would; debug scripts). */
 	bool PressKey(const FKey& Key);
 	void SetOnClose(const FString& Name, TFunction<void()> OnClose);
+	/** The scripts' side of the HUD (FCEHudFramework's player, HUDMenu its path root): Papyrus UI.Get / Set / Invoke /
+	 *  Load on "HUDMenu" go there while no custom menu has that name. */
+	void SetHudScripts(const TWeakPtr<CEUI::As3::FMoviePlayer>& Player) { HudScripts = Player; }
 
 	struct FMenu;
 private:
 	FMenu* Find(const FString& Name) const;
+	/** The movie UI.* on a menu reach: an open custom menu's, else the HUD's for "HUDMenu"; null if none. */
+	CEUI::As3::FMoviePlayer* ScriptPlayer(const FString& Name) const;
+	TWeakPtr<CEUI::As3::FMoviePlayer> HudScripts;
 	void UpdateInput();
 	void MakeCodeObject(FMenu& Menu);
 

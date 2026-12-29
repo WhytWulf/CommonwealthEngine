@@ -82,7 +82,17 @@ namespace CEUI::As3
 	{
 		const FSwfNode* StageN = Player.StageNode.Get();
 		for (const FSwfNode* P = Node; P; P = P->GetParent()) if (P == StageN) return true;
-		return false;
+		// (A foreign tree is on the stage as far as the scripts can tell: it's a child of it to them.)
+		return ForeignRootOf(Node) != nullptr;
+	}
+
+	FDisplay* FMoviePlayer::FState::ForeignRootOf(const FSwfNode* Node) const
+	{
+		if (ForeignRoots.IsEmpty() || !Node) return nullptr;
+		const FSwfNode* Top = Node;
+		while (Top->GetParent()) Top = Top->GetParent();
+		for (FDisplay* F : ForeignRoots) if (F && F->Node.Get() == Top) return F;
+		return nullptr;
 	}
 
 	FDisplay* FMoviePlayer::FState::MakeDisplay(FClass* C)
@@ -1184,10 +1194,17 @@ namespace CEUI::As3
 			[](FVm&, FDisplay& D, const FValue& X) { D.Node->SetVisible(FVm::ToBoolean(X)); });
 		Prop(Vm, Do, TEXT("name"), [](FVm&, FDisplay& D) { return FValue::String(D.Node->GetName()); },
 			[](FVm& V, FDisplay& D, const FValue& X) { D.Node->SetName(V.ToString(X)); });
-		Prop(Vm, Do, TEXT("parent"), [&S](FVm&, FDisplay& D) { return FValue::Object(S.ObjectFor(D.Node->GetParent())); });
+		Prop(Vm, Do, TEXT("parent"), [&S](FVm&, FDisplay& D)
+		{
+			// (A foreign tree's top is the stage's child to the scripts.)
+			if (!D.Node->GetParent() && S.ForeignRoots.Contains(&D)) return FValue::Object(S.Stage);
+			return FValue::Object(S.ObjectFor(D.Node->GetParent()));
+		});
 		Prop(Vm, Do, TEXT("stage"), [&S](FVm&, FDisplay& D) { return S.IsOnStage(D.Node.Get()) ? FValue::Object(S.Stage) : FValue::Null(); });
 		Prop(Vm, Do, TEXT("root"), [&S](FVm&, FDisplay& D)
 		{
+			// (A foreign tree's clips have its top as their root: HUDMenu for the HUD's.)
+			if (FDisplay* Foreign = S.ForeignRootOf(D.Node.Get())) return FValue::Object(Foreign);
 			if (S.Root && S.IsOnStage(D.Node.Get())) return FValue::Object(S.Root);
 			// (The main timeline's children are made while it is: until it's done, it's the topmost under the stage.)
 			const FSwfNode* StageNode = S.Player.GetStageNode().Get();
@@ -1290,7 +1307,10 @@ namespace CEUI::As3
 		FClass* Dc = S.Container;
 		BoolProp(Vm, Dc, TEXT("mouseChildren"), &FDisplay::bMouseChildren);
 		BoolProp(Vm, Dc, TEXT("tabChildren"), &FDisplay::bTabChildren);
-		Prop(Vm, Dc, TEXT("numChildren"), [](FVm&, FDisplay& D) { return FValue::Int(D.Node->GetChildren().Num()); });
+		Prop(Vm, Dc, TEXT("numChildren"), [&S](FVm&, FDisplay& D)
+		{
+			return FValue::Int(D.Node->GetChildren().Num() + (&D == S.Stage ? S.ForeignRoots.Num() : 0));
+		});
 		Prop(Vm, Dc, TEXT("textSnapshot"), [](FVm&, FDisplay&) { return FValue::Null(); });
 		auto AddAt = [&S](FVm& V, FDisplay& D, const FValue& ChildV, int32 Index) -> FValue
 		{
@@ -1371,7 +1391,13 @@ namespace CEUI::As3
 		});
 		Method(Vm, Dc, TEXT("getChildAt"), [&S](FVm& V, FDisplay& D, FArgs Args)
 		{
-			const int32 I = V.ToInt(Arg(Args, 0));
+			int32 I = V.ToInt(Arg(Args, 0));
+			// The stage's first children: the foreign trees (a HUD widget's stage.getChildAt(0) is HUDMenu).
+			if (&D == S.Stage && S.ForeignRoots.Num())
+			{
+				if (S.ForeignRoots.IsValidIndex(I)) return FValue::Object(S.ForeignRoots[I]);
+				I -= S.ForeignRoots.Num();
+			}
 			if (!D.Node->GetChildren().IsValidIndex(I))
 			{
 				V.ThrowError(TEXT("RangeError"), TEXT("Error #2006: The supplied index is out of bounds."), 2006);

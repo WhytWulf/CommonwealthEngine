@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CEHudFramework.h"
 
+#include "CECustomMenus.h"
 #include "CEInterface.h"
 #include "CEPlayerController.h"
 #include "CEData/DataVfs.h"
@@ -43,7 +44,10 @@ namespace
 	}
 }
 
-FCEHudFramework::FCEHudFramework(ACEPlayerController* InOwner) : Owner(InOwner) {}
+FCEHudFramework::FCEHudFramework(ACEPlayerController* InOwner, TFunction<TSharedPtr<CEUI::FSwfNode>()> InHudRoot)
+	: Owner(InOwner), HudRoot(MoveTemp(InHudRoot))
+{
+}
 
 FCEHudFramework::~FCEHudFramework()
 {
@@ -106,7 +110,7 @@ bool FCEHudFramework::Start()
 	Callbacks.Trace = [](const FString& Text) { UE_LOG(LogCommonwealth, Log, TEXT("HUD widgets: %s"), *Text); };
 	Callbacks.Warn = [](const FString& Text) { UE_LOG(LogCommonwealth, Warning, TEXT("HUD widgets: %s"), *Text); };
 
-	Player = MakeUnique<FMoviePlayer>(Movie, MoveTemp(Callbacks));
+	Player = MakeShared<FMoviePlayer>(Movie, MoveTemp(Callbacks));
 	if (!Player->Start(Error))
 	{
 		UE_LOG(LogCommonwealth, Warning, TEXT("HUD widgets: HUDFramework.swf didn't start: %s"), *Error);
@@ -138,7 +142,39 @@ bool FCEHudFramework::Start()
 	Client->AddViewportWidgetContent(View.ToSharedRef(), 6);
 	Viewport = Client;
 	UE_LOG(LogCommonwealth, Log, TEXT("HUD widgets: HUDFramework started"));
+	AttachHud();
 	return true;
+}
+
+void FCEHudFramework::AttachHud()
+{
+	if (!Player || AttachedHud || !HudRoot) return;
+	const TSharedPtr<CEUI::FSwfNode> Hud = HudRoot();
+	if (!Hud) return;
+	// The game's HUDMenu instance, as widgets find it (stage.getChildAt(0), named by its class); UI paths start there.
+	const FValue Menu = Player->ShowForeignTree(Hud, TEXT("HUDMenu"));
+	if (!Menu.IsObject())
+	{
+		UE_LOG(LogCommonwealth, Warning, TEXT("HUD widgets: the HUD movie couldn't be shown to them as HUDMenu"));
+		HudRoot = nullptr;
+		return;
+	}
+	AttachedHud = Hud;
+	Player->SetPathRoot(Menu);
+	if (ACEPlayerController* PC = Owner.Get(); PC && PC->GetCustomMenus()) PC->GetCustomMenus()->SetHudScripts(Player);
+	UE_LOG(LogCommonwealth, Log, TEXT("HUD widgets: the HUD is their HUDMenu (UI.* on HUDMenu reach it)"));
+}
+
+void FCEHudFramework::SetHudNumber(const TCHAR* ClipPath, const TCHAR* Property, double Value)
+{
+	if (!Player || !AttachedHud) return;
+	CEUI::FSwfNode* Clip = AttachedHud->Find(ClipPath);
+	if (!Clip) return;
+	const FValue Object = Player->ObjectForNode(Clip);
+	if (!Object.IsObject()) return;
+	FVm& Vm = Player->GetVm();
+	Vm.Set(Object, Property, FValue::Number(Value));
+	if (Vm.HasError()) Vm.TakeError();
 }
 
 bool FCEHudFramework::Message(const FString& Text)
@@ -166,11 +202,20 @@ void FCEHudFramework::Deliver(const FString& Text)
 
 void FCEHudFramework::Tick(float DeltaSeconds, bool bShown)
 {
-	if (Pending.Num() && Start())
+	// (Started as soon as it can be, not only by a widget's message: scripts' UI.* on HUDMenu run through it.)
+	if ((Pending.Num() || !Player) && Start())
 	{
 		for (const FString& Earlier : TArray<FString>(MoveTemp(Pending))) Deliver(Earlier);
 	}
 	if (!Player || !View) return;
+	AttachHud();
+	// Clips the HUD placed since (a frame change's) are bound for the scripts now and then.
+	RefreshIn -= DeltaSeconds;
+	if (AttachedHud && RefreshIn <= 0.f)
+	{
+		RefreshIn = 0.5f;
+		Player->RefreshForeignTrees();
+	}
 	Player->Tick(FMath::Min(DeltaSeconds, 0.25f));
 	View->SetTint(CEInterface::GetHudColor());
 	View->SetVisibility(bShown && CVarHudFramework.GetValueOnGameThread() != 0 ? EVisibility::HitTestInvisible : EVisibility::Collapsed);

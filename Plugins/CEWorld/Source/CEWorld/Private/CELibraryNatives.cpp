@@ -672,11 +672,48 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 		C.Result = SV::MakeArray(Out);
 	});
 	// F4SE UI.Set(menu, path, value) / UI.Get(menu, path): the parts of the HUD movie mods show, hide or fade.
-	V.RegisterNative(TEXT("UI"), TEXT("Set"), [this, Str](FNativeCall& C)
+	// On HUDMenu: visibility, alpha and text the HUD's own way (parts it has nothing to show in stay hidden); any other
+	// property (x, y, scale, a script value) through the HUD's scripts' side (UI.Invoke / Load go there too).
+	auto IsHudMenu = [](const FString& Menu) { return Menu.Equals(TEXT("HUDMenu"), ESearchCase::IgnoreCase); };
+	// HUDMenu is the host's own HUD: a script acting for a friend doesn't reach it (nor yet the friend's: their HUD is on
+	// their client, and UI.* isn't sent there; a gap for netcode). FCECustomMenus checks the same for its side.
+	auto IsFriendsHud = [this, IsHudMenu](const FString& Menu)
 	{
+		if (!IsHudMenu(Menu) || PlayerIdOf(ActingPlayer()) == 0) return false;
+		static bool bLogged = false;
+		if (!bLogged)
+		{
+			bLogged = true;
+			UE_LOG(LogCEWorld, Log, TEXT("Scripts: UI.Get / Set on HUDMenu for a friend: skipped (only the host's own HUD is reached)"));
+		}
+		return true;
+	};
+	auto IsHudOwnProperty = [](const FString& Path)
+	{
+		FString Property = Path;
+		int32 Dot;
+		if (Path.FindLastChar('.', Dot)) Property = Path.Mid(Dot + 1);
+		for (const TCHAR* Own : { TEXT("visible"), TEXT("_visible"), TEXT("alpha"), TEXT("_alpha"), TEXT("text"), TEXT("htmlText") })
+		{
+			if (Property.Equals(Own, ESearchCase::IgnoreCase)) return true;
+		}
+		return false;
+	};
+	V.RegisterNative(TEXT("UI"), TEXT("Set"), [this, Str, IsHudMenu, IsHudOwnProperty, IsFriendsHud](FNativeCall& C)
+	{
+		if (IsFriendsHud(Str(C, 0)))
+		{
+			C.Result = SV::MakeBool(false);
+			return;
+		}
 		if (SetMenuVar && FindCustomMenu(Str(C, 0)))
 		{
 			C.Result = SV::MakeBool(SetMenuVar(Str(C, 0), Str(C, 1), C.Args.IsValidIndex(2) ? C.Args[2] : SV()));
+			return;
+		}
+		if (SetMenuVar && IsHudMenu(Str(C, 0)) && !IsHudOwnProperty(Str(C, 1)) && SetMenuVar(Str(C, 0), Str(C, 1), C.Args.IsValidIndex(2) ? C.Args[2] : SV()))
+		{
+			C.Result = SV::MakeBool(true);
 			return;
 		}
 		FString Value;
@@ -688,12 +725,17 @@ void UCEScriptSubsystem::RegisterLibraryNatives()
 		}
 		C.Result = SV::MakeBool(SetMenuValue && SetMenuValue(Str(C, 0), Str(C, 1), Value));
 	});
-	V.RegisterNative(TEXT("UI"), TEXT("Get"), [this, Str](FNativeCall& C)
+	V.RegisterNative(TEXT("UI"), TEXT("Get"), [this, Str, IsHudMenu, IsHudOwnProperty, IsFriendsHud](FNativeCall& C)
 	{
-		if (GetMenuVar && FindCustomMenu(Str(C, 0)))
+		if (IsFriendsHud(Str(C, 0))) return;
+		if (GetMenuVar && (FindCustomMenu(Str(C, 0)) || (IsHudMenu(Str(C, 0)) && !IsHudOwnProperty(Str(C, 1)))))
 		{
-			if (const TOptional<SV> R = GetMenuVar(Str(C, 0), Str(C, 1))) C.Result = *R;
-			return;
+			if (const TOptional<SV> R = GetMenuVar(Str(C, 0), Str(C, 1)))
+			{
+				C.Result = *R;
+				return;
+			}
+			if (FindCustomMenu(Str(C, 0))) return;
 		}
 		const TOptional<FString> Value = GetMenuValue ? GetMenuValue(Str(C, 0), Str(C, 1)) : TOptional<FString>();
 		if (!Value) return;

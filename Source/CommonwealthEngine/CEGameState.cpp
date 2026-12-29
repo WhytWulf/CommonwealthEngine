@@ -13,6 +13,7 @@
 #include "CEDestruction.h"
 #include "CEWorld/CEWorkshopSubsystem.h"
 #include "CEWorld/CEScriptSubsystem.h"
+#include "CEWorld/CEItemEdit.h"
 #include "CEPlayerController.h"
 #include "CEWorld/CEAudio.h"
 
@@ -972,6 +973,20 @@ void ACEGameState::Tick(float DeltaSeconds)
 			}
 		}
 	}
+	// Server: scripts' record edits, when they change (their revision; a cheap compare otherwise). Client: ones that came
+	// before its game data was ready.
+	if (HasAuthority() && CEWorld::GetRecordEditRevision() != RecordEditsSent)
+	{
+		UCEWorldSubsystem* WorldData = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+		FString Error;
+		if (const TSharedPtr<const FCEGameData> Data = WorldData && WorldData->IsGameDataReady() ? WorldData->GetGameData(Error) : nullptr)
+		{
+			RecordEditsSent = CEWorld::GetRecordEditRevision();
+			TArray<uint8> Now = CEWorld::GetRecordEdits(*Data)->ToBytes();
+			if (Now != RecordEdits) RecordEdits = MoveTemp(Now);
+		}
+	}
+	if (!HasAuthority() && bRecordEditsPending) OnRep_RecordEdits();
 	// Server, with players joined: script additions to the build menu's lists (every 5 s; set at quest starts, rarely later).
 	if (HasAuthority() && PlayerArray.Num() > 1 && GetWorld()->GetTimeSeconds() >= NextWorkshopListsCheck)
 	{
@@ -1055,6 +1070,7 @@ void ACEGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACEGameState, Locks);
 	DOREPLIFETIME(ACEGameState, GivenNames);
 	DOREPLIFETIME(ACEGameState, WorkshopLists);
+	DOREPLIFETIME(ACEGameState, RecordEdits);
 	DOREPLIFETIME(ACEGameState, Exterior);
 	DOREPLIFETIME(ACEGameState, Sky);
 	DOREPLIFETIME(ACEGameState, Modifiers);
@@ -1534,6 +1550,19 @@ void ACEGameState::OnRep_BrokenProps()
 void ACEGameState::MulticastDestructionStage_Implementation(FCENetForm Reference, const FString& Model, bool bGone, bool bRestore)
 {
 	if (UCEDestructionSystem* D = UCEDestructionSystem::Get(this)) D->ShowStage(Reference.ToFormKey(), Model, bGone, bRestore);
+}
+
+void ACEGameState::OnRep_RecordEdits()
+{
+	// (The host's own are already laid: it made them.)
+	if (HasAuthority()) return;
+	UCEWorldSubsystem* WorldData = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = WorldData && WorldData->IsGameDataReady() ? WorldData->GetGameData(Error) : nullptr;
+	bRecordEditsPending = !Data;
+	if (!Data) return;
+	const TArray<FFormKey> Touched = CEWorld::PushHostRecordEdits(Data, RecordEdits, this);
+	UE_LOG(LogCommonwealth, Log, TEXT("Record edits from the host: %d bytes, %d records read differently"), RecordEdits.Num(), Touched.Num());
 }
 
 void ACEGameState::OnRep_WorkshopLists()

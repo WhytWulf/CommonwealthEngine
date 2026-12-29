@@ -693,6 +693,15 @@ private:
 	UFUNCTION()
 	void OnRep_WorkshopLists();
 	double NextWorkshopListsCheck = 0.0;
+	/** The host's scripts' record edits (FCERecordEdits::ToBytes: recipes' costs, scrap items, junk...), so clients'
+	 *  benches and build menu show what the host charges; late joiners get them as they join. */
+	UPROPERTY(ReplicatedUsing = OnRep_RecordEdits)
+	TArray<uint8> RecordEdits;
+	UFUNCTION()
+	void OnRep_RecordEdits();
+	/** Host: the edit revision RecordEdits holds. Client: the bytes came before the game data (pushed once it's there). */
+	int32 RecordEditsSent = -1;
+	bool bRecordEditsPending = false;
 	/** Locks unlocked or locked since the session started (bOpen: locked). */
 	UPROPERTY(Replicated)
 	TArray<FCENetDoor> Locks;

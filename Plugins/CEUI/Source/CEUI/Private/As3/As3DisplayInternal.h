@@ -88,6 +88,13 @@ namespace CEUI::As3
 		/** Calls a script function, logging what it throws. */
 		FValue CallSafe(const FValue& Function, const FValue& This, TArrayView<const FValue> Args, const TCHAR* Context);
 		bool IsOnStage(const FSwfNode* Node) const;
+		/** Trees drawn by others shown to the scripts as the stage's first children (ShowForeignTree), and where UI
+		 *  paths start instead of the root (SetPathRoot). */
+		TArray<FDisplay*> ForeignRoots;
+		TMap<FString, FClass*> ForeignClasses;
+		FDisplay* PathRoot = nullptr;
+		/** The foreign tree's object a node is in (null: it isn't in one). */
+		FDisplay* ForeignRootOf(const FSwfNode* Node) const;
 		FDisplay* MakeDisplay(FClass* Class);
 		/** Movies whose scripts are loaded. */
 		TSet<const FSwfMovie*> LoadedScripts;

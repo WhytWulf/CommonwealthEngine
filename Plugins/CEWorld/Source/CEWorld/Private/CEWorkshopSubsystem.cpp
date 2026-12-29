@@ -9,6 +9,7 @@
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CEItemEdit.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWeaponModel.h"
 #include "CEWorld/CEWorldLog.h"
@@ -98,14 +99,18 @@ void UCEWorkshopSubsystem::Tick(float DeltaSeconds)
 
 const CEWorkshop::FCatalog* UCEWorkshopSubsystem::GetCatalog()
 {
-	if (Catalog) return Catalog.Get();
+	// (Scripts edited records since it was made - a recipe's cost, a component's scrap item: made again. Whoever asks
+	// next gets the new one; a pointer already handed out stays good until then.)
+	const int32 Edits = CEWorld::GetRecordEditRevision();
+	if (Catalog && CatalogEdits == Edits) return Catalog.Get();
+	if (Catalog) UE_LOG(LogCEWorld, Log, TEXT("Workshop: scripts edited records; menu made again"));
 	const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld());
 	if (!Data) return nullptr;
 	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	// A client's scripts don't run: the records, plus what the host's scripts added.
 	const bool bClient = GetWorld()->GetNetMode() == NM_Client;
 	CatalogLists.Reset();
-	Catalog = CEWorkshop::FCatalog::Build(*Data, [&](const FFormKey& List)
+	auto ListContents = [&](const FFormKey& List)
 	{
 		CatalogLists.Add(List);
 		// The scripts' list now, and anything they added to it before: mods add their menus while workshop mode is on
@@ -113,9 +118,102 @@ const CEWorkshop::FCatalog* UCEWorkshopSubsystem::GetCatalog()
 		TArray<FFormKey> Out = Scripts && !bClient ? Scripts->GetListContents(List) : RecordListContents(List);
 		if (const TArray<FFormKey>* Added = ListAdditions.Find(List)) for (const FFormKey& F : *Added) Out.AddUnique(F);
 		return Out;
-	});
+	};
+	const TSharedRef<CEWorkshop::FCatalog> Built = CEWorkshop::FCatalog::Build(*Data, ListContents);
+	const TSharedRef<const FCERecordEdits> RecordEdits = CEWorld::GetRecordEdits(*Data);
+	if (!RecordEdits->IsEmpty())
+	{
+		const FFormDatabase& Db = Data->GetDatabase();
+		CEWorkshop::ApplyRecordEdits(*Built, *RecordEdits,
+			[&Db](const FFormKey& Recipe, FFormKey& OutCreated, TArray<FFormKey>& OutCategories)
+			{
+				FRecordData R;
+				FString Error;
+				if (!Db.Read(Recipe, R, Error)) return false;
+				OutCreated = R.GetFormKey(MakeTag("CNAM"));
+				const TConstArrayView<uint8> B = R.Get(MakeTag("FNAM"));
+				for (int32 i = 0; i + 4 <= B.Num(); i += 4)
+				{
+					uint32 Id = 0;
+					FMemory::Memcpy(&Id, B.GetData() + i, 4);
+					if (Id) OutCategories.Add(R.ResolveFormId(Id));
+				}
+				return true;
+			},
+			[&](const FFormKey& Created)
+			{
+				FRecordData R;
+				FString Error;
+				if (Db.Read(Created, R, Error) && R.Type == MakeTag("FLST")) return ListContents(Created);
+				return TArray<FFormKey>{ Created };
+			});
+	}
+	Catalog = Built;
+	CatalogEdits = Edits;
 	if (!bClient) MergeListAdditions(ComputeListAdditions());
 	return Catalog.Get();
+}
+
+void CEWorkshop::ApplyRecordEdits(FCatalog& Catalog, const FCERecordEdits& Edits,
+	TFunctionRef<bool(const FFormKey& Recipe, FFormKey& OutCreated, TArray<FFormKey>& OutCategories)> ReadRecipe,
+	TFunctionRef<TArray<FFormKey>(const FFormKey& Created)> ScrapBases)
+{
+	// (Counts under 1 are nothing.)
+	auto Counts = [](const FCERecordEdits::FCounts& In)
+	{
+		TArray<TPair<FFormKey, int32>> Out;
+		for (const TPair<FFormKey, int32>& P : In) if (!P.Key.IsNull() && P.Value > 0) Out.Add(P);
+		return Out;
+	};
+	for (const TPair<FFormKey, FFormKey>& P : Edits.ScrapItems)
+	{
+		if (P.Value.IsNull()) Catalog.ScrapItems.Remove(P.Key);
+		else Catalog.ScrapItems.Add(P.Key, P.Value);
+	}
+	for (const TPair<FFormKey, FCERecordEdits::FCounts>& P : Edits.MiscComponents)
+	{
+		TArray<TPair<FFormKey, int32>> Parts = Counts(P.Value);
+		if (Parts.IsEmpty()) Catalog.ItemComponents.Remove(P.Key);
+		else Catalog.ItemComponents.Add(P.Key, MoveTemp(Parts));
+	}
+	if (Edits.Recipes.IsEmpty()) return;
+	TMap<FFormKey, int32> Listed;
+	for (int32 i = 0; i < Catalog.Recipes.Num(); ++i) Listed.Add(Catalog.Recipes[i].Recipe, i);
+	for (const TPair<FFormKey, FCERecordEdits::FRecipe>& E : Edits.Recipes)
+	{
+		const FCERecordEdits::FRecipe& Edit = E.Value;
+		if (const int32* Index = Listed.Find(E.Key))
+		{
+			FRecipe& R = Catalog.Recipes[*Index];
+			if (Edit.Components.IsSet()) R.Components = Counts(Edit.Components.GetValue());
+			if (Edit.Priority.IsSet()) R.Priority = Edit.Priority.GetValue();
+			if (Edit.Workbench.IsSet()) R.Workbench = Edit.Workbench.GetValue();
+			if (Edit.Created.IsSet() && !Edit.Created.GetValue().IsNull() && Edit.Created.GetValue() != R.Created)
+			{
+				if (const int32* Was = Catalog.RecipeOfBase.Find(R.Created); Was && *Was == *Index) Catalog.RecipeOfBase.Remove(R.Created);
+				R.Created = Edit.Created.GetValue();
+				Catalog.RecipeOfBase.FindOrAdd(R.Created, *Index);
+			}
+			continue;
+		}
+		if (!Edit.Components.IsSet()) continue;
+		FFormKey Created;
+		TArray<FFormKey> Categories;
+		if (!ReadRecipe(E.Key, Created, Categories)) continue;
+		if (Edit.Created.IsSet()) Created = Edit.Created.GetValue();
+		if (Created.IsNull()) continue;
+		TArray<TPair<FFormKey, int32>> Parts = Counts(Edit.Components.GetValue());
+		if (Categories.IsEmpty())
+		{
+			// A repair cost (no menu category).
+			if (Parts.IsEmpty()) Catalog.Repair.Remove(Created);
+			else Catalog.Repair.Add(Created, MoveTemp(Parts));
+		}
+		else if (!Catalog.ScrapKeyword.IsNull() && Categories.Contains(Catalog.ScrapKeyword))
+		{
+			for (const FFormKey& Base : ScrapBases(Created)) Catalog.Scrap.Add(Base, Parts);
+		}
+	}
 }
 
 TArray<FFormKey> UCEWorkshopSubsystem::RecordListContents(const FFormKey& List) const

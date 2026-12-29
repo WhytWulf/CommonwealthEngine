@@ -26,7 +26,7 @@ namespace
 		return Out;
 	}
 
-	/** (form id, count) pairs: FVPA (uint32 + uint32), MCQP (uint32 + uint32). */
+	/** (form id, count) pairs: FVPA, CVPA (uint32 + uint32 each). */
 	TArray<TPair<FFormKey, int32>> Pairs(const FRecordData& R, uint32 Tag)
 	{
 		TArray<TPair<FFormKey, int32>> Out;
@@ -82,8 +82,8 @@ TSharedRef<CEWorkshop::FCatalog> CEWorkshop::FCatalog::Build(const FCEGameData& 
 	for (const FFormKey& Form : Db.GetFormsOfType(MakeTag("MISC")))
 	{
 		FRecordData R;
-		if (!Db.Read(Form, R, Error) || !R.Has(MakeTag("MCQP"))) continue;
-		TArray<TPair<FFormKey, int32>> Parts = Pairs(R, MakeTag("MCQP"));
+		if (!Db.Read(Form, R, Error) || !R.Has(MakeTag("CVPA"))) continue;
+		TArray<TPair<FFormKey, int32>> Parts = Pairs(R, MakeTag("CVPA"));
 		if (Parts.Num()) C->ItemComponents.Add(Form, MoveTemp(Parts));
 	}
 

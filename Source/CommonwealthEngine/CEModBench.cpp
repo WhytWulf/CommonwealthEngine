@@ -10,6 +10,7 @@
 #include "CEPlayerController.h"
 #include "CECharacter.h"
 #include "CECustomMenus.h"
+#include "CEInterface.h"
 #include "CommonwealthEngine.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/ItemRecords.h"
@@ -548,7 +549,8 @@ void ACEPlayerController::RefreshModMenu()
 		Vm.Set(E, TEXT("filterFlag"), FValue::Number(4294967295.0));
 		Vm.Set(E, TEXT("favorite"), FValue::Bool(false));
 		Vm.Set(E, TEXT("taggedForSearch"), FValue::Bool(false));
-		Vm.Set(E, TEXT("isLegendary"), FValue::Bool(false));
+		// The star: a legendary mod on the player's item (CEInterface::IsLegendary).
+		Vm.Set(E, TEXT("isLegendary"), FValue::Bool(CEInterface::IsLegendary(Data, R.Item, Me->ItemModsOf(R.Item))));
 		Vm.Set(E, TEXT("bestInClass"), FValue::Bool(false));
 		Vm.Set(E, TEXT("hasLooseMod"), FValue::Bool(false));
 		Vm.Set(E, TEXT("hasRequired"), FValue::Bool(true));

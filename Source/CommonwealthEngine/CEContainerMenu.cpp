@@ -224,6 +224,27 @@ void FCEFrontEnd::RefreshContainer()
 			{
 				if (FSwfNode* N = Row->Find(Icon)) N->SetVisible(false);
 			}
+			// A legendary's star (the entry's isLegendary): its holder's mods on it (a corpse's, the player's), else its own.
+			if (FSwfNode* Star = Row->Find(TEXT("LegendaryIcon_mc")); Star && Data)
+			{
+				const ACECharacter* Holder = Side == 0 ? Body : Owner.IsValid() ? Owner->GetOpenedBody() : nullptr;
+				if (CEInterface::IsLegendary(Data, R.Item, Holder ? Holder->ItemModsOf(R.Item) : TArray<FFormKey>()))
+				{
+					Star->SetVisible(true);
+					if (bSel)
+					{
+						FSwfColorTransform Dark;
+						Dark.Mul = FLinearColor(0.f, 0.f, 0.f, 1.f);
+						Star->SetColorTransform(Dark);
+					}
+				}
+			}
+			// The markers follow the name (ItemListEntry.SetEntryText: 10 past its line; search, legendary, favourite).
+			if (const FSwfNode* T = Row->GetChild(TEXT("textField")); T && LootView)
+			{
+				FSwfNode* const Icons[] = { Row->Find(TEXT("TaggedForSearchIcon_mc")), Row->Find(TEXT("LegendaryIcon_mc")), Row->Find(TEXT("FavoriteIcon_mc")) };
+				CEInterface::PlaceEntryIcons(*LootView, *T, 10.f, Icons);
+			}
 		}
 		if (FSwfNode* Up = List->GetChild(TEXT("ScrollUp"))) Up->SetVisible(LootScroll[Side] > 0);
 		if (FSwfNode* Down = List->GetChild(TEXT("ScrollDown"))) Down->SetVisible(LootScroll[Side] + Shown < SideRows.Num());
