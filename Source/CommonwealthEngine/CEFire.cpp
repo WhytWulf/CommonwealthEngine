@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEFire.h"
+#include "CEWorld/CELocalLightFog.h"
 #include "CECharacter.h"
 #include "CEGameState.h"
 #include "CEDestruction.h"
@@ -96,6 +97,7 @@ UPointLightComponent* UCEFireSystem::MakeLight(float Radius)
 	Light->SetIntensity(0.f);
 	Light->SetMobility(EComponentMobility::Movable);
 	Light->SetupAttachment(H->GetRootComponent());
+	Light->SetVolumetricScatteringIntensity(CEWorld::LocalLightFogScatter());
 	Light->RegisterComponent();
 	return Light;
 }

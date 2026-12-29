@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEWildfire.h"
+#include "CEWorld/CELocalLightFog.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEWorldLog.h"
 #include "NiagaraComponent.h"
@@ -210,6 +211,7 @@ void UCEWildfireComponent::Ignite(const FFormKey& Reference, const FBox& Box, AC
 	Light->SetCastShadows(false);
 	Light->SetIntensity(0.f);
 	Light->SetWorldLocation(Item.LightAt);
+	Light->SetVolumetricScatteringIntensity(CEWorld::LocalLightFogScatter());
 	Light->RegisterComponent();
 	Item.Light = Light;
 }

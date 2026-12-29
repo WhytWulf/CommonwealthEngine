@@ -3105,6 +3105,12 @@ void ACEPlayerController::inspect()
 				break;
 			}
 		}
+		// Built and script-placed things (settlement objects aren't any cell's).
+		if (UCEWorkshopSubsystem* Ws = GetWorld()->GetSubsystem<UCEWorkshopSubsystem>())
+		{
+			const FString About = Ws->DescribeHit(Hit);
+			if (!About.IsEmpty()) Text = FString::Printf(TEXT("inspect: %s (%.0f cm away)"), *About, Hit.Distance);
+		}
 	}
 	UE_LOG(LogTemp, Log, TEXT("%s"), *Text);
 	// Heights of the characters about (the view's, then each head bone's, over the feet and the floor under them).

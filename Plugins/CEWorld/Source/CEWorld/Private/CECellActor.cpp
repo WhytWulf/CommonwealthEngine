@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CELocalLightFog.h"
 #include "CEWorld/CEMirrors.h"
 #include "CEWorld/CEGroundGrass.h"
 #include "CEWorld/CEAssetCache.h"
@@ -1667,6 +1668,7 @@ bool ACECellActor::FinishCell(FCECellPrep& Prep, FString& OutError)
 	}
 	for (ULocalLightComponent* Light : Lights)
 	{
+		Light->SetVolumetricScatteringIntensity(CEWorld::LocalLightFogScatter());
 		Light->RegisterComponent();
 	}
 	for (UCEParticleComponent* Particles : ParticleComponents)

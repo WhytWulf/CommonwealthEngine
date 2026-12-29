@@ -5,6 +5,7 @@
 // Unreal's volumetric fog (the height fog's) plus a ring of local fog volumes recycled upwind; Lumen isn't needed.
 
 #include "CEWorld/CEExteriorActor.h"
+#include "CEWorld/CELocalLightFog.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/LocalFogVolumeComponent.h"
@@ -31,10 +32,17 @@ namespace
 		TEXT("How much light the volumetric fog gives back: the weather's fog colour's brightness times this (capped at 1)."));
 	TAutoConsoleVariable<bool> CVarGodRaysColor(TEXT("ce.Sky.GodRaysColor"), true,
 		TEXT("The weather's god rays (GDRY) colour the fog's light shafts and set how they gather round the sun."));
+	TAutoConsoleVariable<float> CVarLocalLightsInFog(TEXT("ce.Sky.LocalLightsInFog"), 0.f,
+		TEXT("How much lamps, workshop lights, flashlights and fires scatter in the volumetric fog (0: none, as the game; 1: Unreal's full). Applies to lights made after it's set."));
 	TAutoConsoleVariable<bool> CVarFogLog(TEXT("ce.Sky.FogLog"), false, TEXT("Logs the volumetric fog's state every few seconds."));
 
 	constexpr int32 BankCount = 8;
 	constexpr double BankRing = 7000.0; // cm from the camera the banks live within
+}
+
+float CEWorld::LocalLightFogScatter()
+{
+	return FMath::Max(0.f, CVarLocalLightsInFog.GetValueOnGameThread());
 }
 
 void ACEExteriorActor::HideVolumetricFog()

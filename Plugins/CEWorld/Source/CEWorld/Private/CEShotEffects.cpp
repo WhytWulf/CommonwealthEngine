@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEShotEffects.h"
+#include "CEWorld/CELocalLightFog.h"
 #include "CEWorld/CEParticleComponent.h"
 #include "CEData/MaterialFile.h"
 #include "Components/DecalComponent.h"
@@ -508,6 +509,7 @@ void UCEShotEffects::Shot(const UObject* WorldContext, const FVector& From, cons
 		Light->SetAttenuationRadius(450.f);
 		Light->SetMobility(EComponentMobility::Movable);
 		Light->SetupAttachment(H->GetRootComponent());
+		Light->SetVolumetricScatteringIntensity(CEWorld::LocalLightFogScatter());
 		Light->RegisterComponent();
 	}
 	Light->SetWorldLocation(From);
@@ -561,6 +563,7 @@ void UCEShotEffects::Flame(const UObject* WorldContext, const AActor* Owner, con
 	Light->SetCastShadows(false);
 	Light->SetIntensity(0.f);
 	Light->SetupAttachment(H->GetRootComponent());
+	Light->SetVolumetricScatteringIntensity(CEWorld::LocalLightFogScatter());
 	Light->RegisterComponent();
 	S.Light = Light;
 }

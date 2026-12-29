@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The Pip-Boy light (hold Tab): the game's own light records, at the wrist, or what carried things put in its place.
 #include "CECharacter.h"
+#include "CEWorld/CELocalLightFog.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -253,6 +254,7 @@ void ACECharacter::UpdateCarriedLights()
 			Light->SetUsingAbsoluteLocation(true);
 			Light->SetUsingAbsoluteRotation(true);
 			Light->SetVisibility(Gobo == nullptr);
+			Light->SetVolumetricScatteringIntensity(CEWorld::LocalLightFogScatter());
 			Light->RegisterComponent();
 			CarriedLights.Add(Light);
 			CarriedLightsAt.Add({ S.Kind, S.Local, Gobo, TanHalf });

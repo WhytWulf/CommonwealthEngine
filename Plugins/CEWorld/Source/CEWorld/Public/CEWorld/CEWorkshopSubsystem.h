@@ -83,6 +83,9 @@ public:
 	void RemoveItem(const FFormKey& Reference);
 	void SetScrapped(const FFormKey& Reference, bool bScrapped);
 	const TMap<FFormKey, FCEWorkshopItem>& GetItems() const { return Items; }
+	/** What a trace hit, if it's a built or script-placed thing's model or its glow: reference, base, editor id and the
+	 *  models drawn (the `inspect` console command); empty if not one of ours. */
+	FString DescribeHit(const FHitResult& Hit);
 	/**
 	 * A script's look on an item (built or script-placed): a material swap over its model's own (SetMaterialSwap; null:
 	 * none) and an effect shader's overlay (null: none). Kept for when it's drawn; redrawn now if it is. Looked items

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CEWorld/CEWorkshopSubsystem.h"
+#include "CEWorld/CELocalLightFog.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/PluginHeader.h"
 #include "CEData/RecordData.h"
@@ -447,6 +448,42 @@ const CEWorkshop::FWorkshop* UCEWorkshopSubsystem::GetWorkshop(const FFormKey& W
 	Bench.bPortable = true;
 	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %s is a portable workbench"), *Workbench.ToString());
 	return ReadBench(Bench);
+}
+
+FString UCEWorkshopSubsystem::DescribeHit(const FHitResult& Hit)
+{
+	const UPrimitiveComponent* Component = Hit.GetComponent();
+	if (!Component) return FString();
+	FFormKey Found;
+	bool bGlow = false;
+	for (const TMap<FFormKey, TArray<TPair<TWeakObjectPtr<UInstancedStaticMeshComponent>, int32>>>* Map : { &Drawn, &GlowDrawn })
+	{
+		for (const auto& Pair : *Map)
+		{
+			for (const auto& Instance : Pair.Value)
+			{
+				if (Instance.Key.Get() == Component && (Hit.Item == INDEX_NONE || Instance.Value == Hit.Item)) { Found = Pair.Key; break; }
+			}
+			if (!Found.IsNull()) break;
+		}
+		if (!Found.IsNull()) { bGlow = Map == &GlowDrawn; break; }
+	}
+	const FCEWorkshopItem* Item = Found.IsNull() ? nullptr : Items.Find(Found);
+	if (!Item) return FString();
+	FString Name;
+	if (const TSharedPtr<const FCEGameData> Data = DataOf(GetWorld()))
+	{
+		FRecordData R;
+		FBaseObject B;
+		FString Error;
+		if (Data->GetDatabase().Read(Item->Base, R, Error) && CEData::DecodeBaseObject(R, B)) Name = B.EditorId;
+	}
+	TArray<FString> Models;
+	for (const FPart& Part : PartsOf(Item->Base)) Models.AddUnique(Part.Path);
+	const UStaticMeshComponent* Mesh = Cast<UStaticMeshComponent>(Component);
+	return FString::Printf(TEXT("%s %s (base %s '%s'%s), models %s; hit %s%s"), Item->Workbench.IsNull() ? TEXT("script-placed") : TEXT("built"),
+		*Item->Reference.ToString(), *Item->Base.ToString(), *Name, Item->Workbench.IsNull() ? TEXT("") : *FString::Printf(TEXT(", workbench %s"), *Item->Workbench.ToString()),
+		*FString::Join(Models, TEXT(", ")), Mesh && Mesh->GetStaticMesh() ? *Mesh->GetStaticMesh()->GetName() : *Component->GetName(), bGlow ? TEXT(" (its glow)") : TEXT(""));
 }
 
 const TArray<UCEWorkshopSubsystem::FPart>& UCEWorkshopSubsystem::PartsOf(const FFormKey& Base)
@@ -1616,12 +1653,15 @@ void UCEWorkshopSubsystem::SetLit(const FCEWorkshopItem& Item, bool bLit)
 		World.SetScale3D(FVector::OneVector);
 		Light->SetupAttachment(Holder->GetRootComponent());
 		Light->SetWorldTransform(World);
+		Light->SetVolumetricScatteringIntensity(CEWorld::LocalLightFogScatter());
 		Light->RegisterComponent();
 		Lit.Add(Light);
 		UE_LOG(LogCEWorld, Verbose, TEXT("Workshop light: %s at %s facing %s, radius %u, fov %.0f, fade %.2f, flags %X"), bSpot ? TEXT("spot") : TEXT("omni"),
 			*World.GetLocation().ToString(), *World.GetRotation().Vector().ToString(), L.Light.Radius, L.Light.FieldOfView, L.Light.Fade, L.Light.Flags);
 	}
-	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %s lit (%d lights)"), *Item.Reference.ToString(), Lit.Num());
+	TArray<FString> Models;
+	for (const FPart& Part : PartsOf(Item.Base)) Models.AddUnique(Part.Path);
+	UE_LOG(LogCEWorld, Log, TEXT("Workshop: %s lit (%d lights; base %s, models %s)"), *Item.Reference.ToString(), Lit.Num(), *Item.Base.ToString(), *FString::Join(Models, TEXT(", ")));
 }
 
 uint32 UCEWorkshopSubsystem::TypeOf(const FFormKey& Base)
