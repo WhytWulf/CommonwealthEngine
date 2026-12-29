@@ -23,6 +23,8 @@ struct CEWORLD_API FCESafTransform
 	/** As a bone offset on the engine's skeletons (Unreal space), Weight of the way (an adjustment's scale). */
 	FTransform3f ToBoneOffset(float Weight = 1.f) const;
 	bool operator==(const FCESafTransform& O) const = default;
+	/** For script saves (CEScriptSave.cpp). */
+	friend FArchive& operator<<(FArchive& Ar, FCESafTransform& T) { return Ar << T.Position << T.Yaw << T.Pitch << T.Roll << T.Scale; }
 };
 
 struct CEWORLD_API FCESafAdjustment
@@ -41,6 +43,7 @@ struct CEWORLD_API FCESafAdjustment
 	const FCESafTransform* Find(const FString& Node) const;
 	void Set(const FString& Node, const FCESafTransform& T);
 	void Reset(const FString& Node);
+	friend FArchive& operator<<(FArchive& Ar, FCESafAdjustment& A) { return Ar << A.Handle << A.Name << A.Esp << A.File << A.Type << A.Scale << A.Nodes; }
 };
 
 /** An actor's adjustments, in the order made, and what was changed last (Revision rises with each change). */
@@ -54,14 +57,23 @@ struct CEWORLD_API FCESafActor
 	const FCESafAdjustment* Find(int32 Handle) const;
 	/** Every node's offset in the order applied (a bone in more than one adjustment is listed for each). */
 	TArray<TPair<FName, FTransform3f>> BoneOffsets() const;
+	/** (Revision isn't saved: a loaded actor's counts on from where its character last drew it; see CEScriptSave.cpp.) */
+	friend FArchive& operator<<(FArchive& Ar, FCESafActor& A) { return Ar << A.Adjustments << A.EyeCoords; }
 };
 
 namespace CESaf
 {
 	/** Reads an adjustment file; false if it isn't one. OutName: its "name" ("" for the older files). */
 	CEWORLD_API bool Parse(const FString& Json, FString& OutName, TArray<TPair<FString, FCESafTransform>>& OutNodes);
-	/** Writes one as version 1. */
-	CEWORLD_API FString Write(const FString& Name, TConstArrayView<TPair<FString, FCESafTransform>> Nodes);
+	/** Writes one as version 1 (with a "type" field if Type is given: "pose" for SAM's poses). */
+	CEWORLD_API FString Write(const FString& Name, TConstArrayView<TPair<FString, FCESafTransform>> Nodes, const TCHAR* Type = nullptr);
 	/** "Data/F4SE/Plugins/SAF/Adjustments/<Name>.json" as a data path (lower case; Name may have folders, a .json or not). */
 	CEWORLD_API FString AdjustmentPath(const FString& Name, const TCHAR* Folder = TEXT("adjustments"));
+	/** Whether a script's or the menu's file name stays where it's put: relative, no ".." segment, no ':' or wildcard. */
+	CEWORLD_API bool IsSafeName(const FString& Name);
+	/** <SavedRoot>/<folder>/<name>.json (lower case, folders kept), or "" if Name isn't safe or the path would leave
+	 *  <SavedRoot>/<folder>. SavedRoot: Saved/Setups/<setup>/SAF. */
+	CEWORLD_API FString SavedFilePath(const FString& SavedRoot, const FString& Name, const TCHAR* Folder = TEXT("adjustments"));
+	/** Whether a full path on disk is a file under <SavedRoot>/<folder> (after collapsing ".."). */
+	CEWORLD_API bool IsSavedFile(const FString& SavedRoot, const FString& Path, const TCHAR* Folder);
 }

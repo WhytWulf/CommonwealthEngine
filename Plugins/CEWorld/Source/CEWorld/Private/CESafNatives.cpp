@@ -8,10 +8,13 @@
 // - Set and Override both set a node's offset (the engine adds every offset on top of the animation); OverrideAll
 //   replaces the adjustment's nodes, SetAll merges into them.
 // - SaveAdjustment writes to Saved/Setups/<setup>/SAF/Adjustments (never into the game's data); loads look there first.
-// - Poses (LoadPose/SavePose/ResetPose) are logged only: a whole-skeleton pose would replace the animation.
+// - Poses (LoadPose/SavePose/ResetPose) are the Screen Archer Menu's (CESamPosing.cpp): a "pose" adjustment holding
+//   every node's offset, on top of the animation.
 // - The blink, eye tracking and morphs "hacks" are kept as settings only.
 
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CESamPosing.h"
+#include "CESamPrivate.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CESkeletalAdjustments.h"
 #include "CEWorld/CEWorldLog.h"
@@ -35,11 +38,10 @@ namespace
 		return SV::MakeArray(Out);
 	}
 
+	/** Saved/Setups/<setup>/SAF/<folder>/<name>.json; "" if the name would leave that folder ("..", absolute, ':'). */
 	FString SavedAdjustmentPath(const FString& Name, const TCHAR* Folder)
 	{
-		// AdjustmentPath without its "f4se/plugins/saf/" (lower case, folders kept).
-		const FString Data = CESaf::AdjustmentPath(Name, Folder);
-		return FPaths::Combine(FCEGameData::SavedDir(), TEXT("SAF"), Data.RightChop(17));
+		return CESaf::SavedFilePath(FPaths::Combine(FCEGameData::SavedDir(), TEXT("SAF")), Name, Folder);
 	}
 }
 
@@ -51,8 +53,13 @@ const FCESafActor* UCEScriptSubsystem::FindSafActor(const FFormKey& Reference) c
 bool UCEScriptSubsystem::LoadSafFile(const FString& Name, const TCHAR* Folder, FString& OutName, TArray<TPair<FString, FCESafTransform>>& OutNodes) const
 {
 	FString Text;
+	if (!CESaf::IsSafeName(Name))
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("SAF: refused adjustment file name %s"), *Name);
+		return false;
+	}
 	const FString Saved = SavedAdjustmentPath(Name, Folder);
-	if (!FFileHelper::LoadFileToString(Text, *Saved))
+	if (Saved.IsEmpty() || !FFileHelper::LoadFileToString(Text, *Saved))
 	{
 		const TSharedPtr<const FCEGameData> Data = GameData();
 		TArray64<uint8> Bytes;
@@ -76,6 +83,8 @@ int32 UCEScriptSubsystem::AddSafAdjustment(const FFormKey& Reference, FCESafAdju
 
 void UCEScriptSubsystem::RegisterSafNatives()
 {
+	// The Screen Archer Menu's own natives (CESamNatives.cpp), with or without SAF.
+	FCESamAccess::RegisterNatives(*this);
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	if (!Data || !Data->HasF4sePlugin(TEXT("SAF.dll"))) return;
 	UE_LOG(LogCEWorld, Log, TEXT("SAF: skeletal adjustment natives"));
@@ -344,14 +353,19 @@ void UCEScriptSubsystem::RegisterSafNatives()
 		const FCESafAdjustment* A = Get(Ref(C), Int(C, 2));
 		if (!A) return;
 		const FString Path = SavedAdjustmentPath(Str(C, 1), TEXT("adjustments"));
+		if (Path.IsEmpty())
+		{
+			UE_LOG(LogCEWorld, Warning, TEXT("SAF: refused to save adjustment %s as %s"), *A->Name, *Str(C, 1));
+			return;
+		}
 		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
 		const bool bSaved = FFileHelper::SaveStringToFile(CESaf::Write(A->Name, A->Nodes), *Path);
 		UE_LOG(LogCEWorld, Log, TEXT("SAF: adjustment %s saved to %s%s"), *A->Name, *Path, bSaved ? TEXT("") : TEXT(" (failed)"));
 	});
-	for (const TCHAR* Name : { TEXT("LoadPose"), TEXT("SavePose"), TEXT("ResetPose") })
-	{
-		V.RegisterNative(Saf, Name, [Name, Ref](FNativeCall& C) { UE_LOG(LogCEWorld, Log, TEXT("SAF: %s on %s (poses aren't done)"), Name, *Ref(C).ToString()); });
-	}
+	// Whole-skeleton poses (CESamPosing.cpp): Saved/Setups/<setup>/SAF/Poses first, then Data/F4SE/Plugins/SAF/Poses.
+	V.RegisterNative(Saf, TEXT("LoadPose"), [this, Ref, Str](FNativeCall& C) { CESam::LoadPose(*this, Ref(C), Str(C, 1)); });
+	V.RegisterNative(Saf, TEXT("SavePose"), [this, Ref, Str](FNativeCall& C) { CESam::SavePose(*this, Ref(C), Str(C, 1)); });
+	V.RegisterNative(Saf, TEXT("ResetPose"), [this, Ref](FNativeCall& C) { CESam::ResetPose(*this, Ref(C)); });
 
 	// ---- The skeleton's nodes (from the SAF node maps: Data/F4SE/Plugins/SAF/NodeMaps/*.txt)
 	TSharedRef<TArray<FString>> NodeNames = MakeShared<TArray<FString>>();

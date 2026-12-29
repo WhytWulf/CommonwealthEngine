@@ -780,6 +780,14 @@ void ACEPlayerController::npcproc(const FString& Who, const FString& Procedure, 
 bool ACEPlayerController::InputKey(const FInputKeyEventArgs& Params)
 {
 	++KeysHeard;
+	// A custom menu that takes input has its widget hear the keys (the viewport doesn't send them here then); one that
+	// reaches the controller anyway (a background window's, sent straight by presskey) goes to that menu, not to play.
+	if (IsLocalController() && CustomMenus && CustomMenus->TakesInput()
+		&& (Params.Event == IE_Pressed || Params.Event == IE_Released || Params.Event == IE_Repeat)
+		&& CustomMenus->InputKey(Params.Key, Params.Event != IE_Released, Params.Event == IE_Repeat))
+	{
+		return true;
+	}
 	if (Photo.bOn && IsLocalController() && PhotoModeKey(Params)) return true;
 	if (Params.Event == IE_Pressed && IsLocalController() && FavoritesKey(Params.Key)) return true;
 	const bool bHandled = Super::InputKey(Params);

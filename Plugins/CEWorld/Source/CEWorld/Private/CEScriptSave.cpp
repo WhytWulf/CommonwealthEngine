@@ -14,7 +14,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 27;
+	constexpr uint32 SubsystemVersion = 28;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -184,6 +184,8 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	Ar << S.UnloadedMorphs;
 	// Scripts' edits to records (recipes, components, junk, object mods, embedded mods, location parents).
 	Ar << S.RecordEdits;
+	// SAF's skeletal adjustments (scripts' and the Screen Archer Menu's poses), per actor.
+	Ar << S.SafActors << S.SafNextHandle;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -416,6 +418,18 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	S.RecordEdits = FCERecordEdits();
 	if (Version >= 27) Ar << S.RecordEdits;
 	if (Version < 27)
+	// (Saves before 28 had no skeletal adjustments: scripts make theirs again.)
+	S.SafActors.Reset();
+	S.SafNextHandle = 1;
+	if (Version >= 28)
+	{
+		Ar << S.SafActors << S.SafNextHandle;
+		// Drawn again: a revision characters can't already have (they compare it with the one they last drew).
+		static int32 LoadedRevision = 1 << 20;
+		LoadedRevision += 1 << 10;
+		for (TPair<FFormKey, FCESafActor>& A : S.SafActors) A.Value.Revision = LoadedRevision;
+		S.SafNextHandle = FMath::Max(S.SafNextHandle, 1);
+	}
 	{
 		// Older saves kept the recipe setters' values as reference forms and texts: moved into the record edits.
 		auto TakeForm = [&S](const TCHAR* Key, TFunctionRef<void(FCERecordEdits::FRecipe&, const FFormKey&)> Into)

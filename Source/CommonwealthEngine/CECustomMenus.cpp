@@ -4,6 +4,7 @@
 #include "CEData/DataVfs.h"
 #include "CEInterface.h"
 #include "CEPlayerController.h"
+#include "CESamMenu.h"
 #include "CEFrontEnd.h"
 #include "CEUI/As3Player.h"
 #include "CEUI/SwfView.h"
@@ -166,12 +167,37 @@ struct FCECustomMenus::FMenu
 	TSharedPtr<CEUI::SSwfView> View;
 	TSharedPtr<SWidget> Widget;
 	TFunction<bool(const FKey&)> KeyHook;
+	TFunction<bool(const FCECustomMenus::FRawInput&)> RawHook;
 	TFunction<void()> OnClose;
 	bool TakesInput() const { return (Flags & (FlagUsesCursor | FlagUsesMenuContext | FlagModal)) != 0; }
 };
 
 namespace
 {
+	FCECustomMenus::FRawInput RawKey(const FKeyEvent& Event, bool bDown)
+	{
+		FCECustomMenus::FRawInput In;
+		In.Key = Event.GetKey();
+		In.KeyCode = Event.GetKeyCode() ? Event.GetKeyCode() : FCECustomMenus::KeyCodeOf(Event.GetKey());
+		In.CharCode = Event.GetCharacter();
+		In.bDown = bDown;
+		In.bRepeat = Event.IsRepeat();
+		In.bShift = Event.IsShiftDown();
+		In.bCtrl = Event.IsControlDown();
+		In.bAlt = Event.IsAltDown();
+		return In;
+	}
+	FCECustomMenus::FRawInput RawButton(const FPointerEvent& Event, bool bDown)
+	{
+		FCECustomMenus::FRawInput In;
+		In.Key = Event.GetEffectingButton();
+		In.bDown = bDown;
+		In.bShift = Event.IsShiftDown();
+		In.bCtrl = Event.IsControlDown();
+		In.bAlt = Event.IsAltDown();
+		return In;
+	}
+
 	/** The movie's view, passing the mouse and keys to its player and ticking it. */
 	class SCECustomMenu : public SCompoundWidget
 	{
@@ -207,6 +233,7 @@ namespace
 		{
 			FMoviePlayer* P = Player();
 			if (!P) return FReply::Unhandled();
+			if (Raw(RawButton(Event, true))) return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::Mouse);
 			if (Event.GetEffectingButton() == EKeys::LeftMouseButton)
 			{
 				P->MouseMove(View->AbsoluteToStage(Event.GetScreenSpacePosition()));
@@ -223,6 +250,7 @@ namespace
 		{
 			FMoviePlayer* P = Player();
 			if (!P) return FReply::Unhandled();
+			if (Raw(RawButton(Event, false))) return FReply::Handled();
 			if (Event.GetEffectingButton() == EKeys::LeftMouseButton) P->MouseButton(false);
 			else if (Event.GetEffectingButton() == EKeys::RightMouseButton)
 			{
@@ -254,6 +282,7 @@ namespace
 		{
 			FMoviePlayer* P = Player();
 			if (!P) return FReply::Unhandled();
+			if (Raw(RawKey(Event, true))) return FReply::Handled();
 			if (const TSharedPtr<FCECustomMenus::FMenu> M = Menu.Pin(); M && M->KeyHook && !Event.IsRepeat() && M->KeyHook(Event.GetKey())) return FReply::Handled();
 			const bool bHeard = P->KeyDown(Event.GetKeyCode(), Event.GetCharacter(), Event.IsShiftDown(), Event.IsControlDown(), Event.IsAltDown());
 			if (!bHeard && Event.GetKey() == EKeys::Escape && !Event.IsRepeat() && OnUnheardEscape) OnUnheardEscape();
@@ -263,6 +292,7 @@ namespace
 		{
 			FMoviePlayer* P = Player();
 			if (!P) return FReply::Unhandled();
+			if (Raw(RawKey(Event, false))) return FReply::Handled();
 			P->KeyUp(Event.GetKeyCode(), Event.GetCharacter(), Event.IsShiftDown(), Event.IsControlDown(), Event.IsAltDown());
 			return FReply::Handled();
 		}
@@ -270,11 +300,27 @@ namespace
 		{
 			FMoviePlayer* P = Player();
 			if (!P) return FReply::Unhandled();
+			FCECustomMenus::FRawInput In;
+			In.CharCode = uint32(Event.GetCharacter());
+			In.bChar = true;
+			In.bShift = Event.IsShiftDown();
+			In.bCtrl = Event.IsControlDown();
+			In.bAlt = Event.IsAltDown();
+			if (Raw(In)) return FReply::Handled();
 			P->TextInput(FString::Chr(Event.GetCharacter()));
 			return FReply::Handled();
 		}
 
 	private:
+		/** The menu's raw input hook had it (true: the movie doesn't get it). */
+		bool Raw(const FCECustomMenus::FRawInput& In) const
+		{
+			const TSharedPtr<FCECustomMenus::FMenu> M = Menu.Pin();
+			if (!M || !M->RawHook) return false;
+			// (The hook may close the menu: it's kept alive here until it returns.)
+			const TFunction<bool(const FCECustomMenus::FRawInput&)> Hook = M->RawHook;
+			return Hook(In);
+		}
 		FMoviePlayer* Player() const
 		{
 			const TSharedPtr<FCECustomMenus::FMenu> M = Menu.Pin();
@@ -286,11 +332,26 @@ namespace
 
 // ------------------------------------------------------------------------------------------------ menus
 
-FCECustomMenus::FCECustomMenus(ACEPlayerController* InOwner) : Owner(InOwner) {}
+FCECustomMenus::FCECustomMenus(ACEPlayerController* InOwner) : Owner(InOwner)
+{
+	// The Screen Archer Menu (CESamMenu.cpp) opens through these menus: its `sm` command and SAM's natives find them.
+	CESamMenu::Attach(InOwner);
+}
 
 FCECustomMenus::~FCECustomMenus()
 {
 	CloseAll();
+	CESamMenu::Detach(Owner.Get());
+}
+
+FValue FCECustomMenus::ScriptToFlash(FVm& Vm, const FScriptValue& Value, const UCEScriptSubsystem* Scripts)
+{
+	return ToFlash(Vm, Value, Scripts);
+}
+
+FScriptValue FCECustomMenus::FlashToScript(FVm& Vm, const FValue& Value, UCEScriptSubsystem* Scripts)
+{
+	return ToScript(Vm, Value, Scripts);
 }
 
 FCECustomMenus::FMenu* FCECustomMenus::Find(const FString& Name) const
@@ -782,6 +843,73 @@ FMoviePlayer* FCECustomMenus::GetPlayer(const FString& Name) const
 void FCECustomMenus::SetKeyHook(const FString& Name, TFunction<bool(const FKey&)> Hook)
 {
 	if (FMenu* M = Find(Name)) M->KeyHook = MoveTemp(Hook);
+}
+
+void FCECustomMenus::SetRawInputHook(const FString& Name, TFunction<bool(const FRawInput&)> Hook)
+{
+	if (FMenu* M = Find(Name)) M->RawHook = MoveTemp(Hook);
+}
+
+uint32 FCECustomMenus::KeyCodeOf(const FKey& Key)
+{
+	const uint32* KeyCode = nullptr;
+	const uint32* CharCode = nullptr;
+	FInputKeyManager::Get().GetCodesFromKey(Key, KeyCode, CharCode);
+	if (KeyCode && *KeyCode) return *KeyCode;
+	// (Windows virtual-key codes, as Flash has them.)
+	static const TPair<FKey, uint32> Known[] = {
+		{ EKeys::BackSpace, 8 }, { EKeys::Tab, 9 }, { EKeys::Enter, 13 }, { EKeys::Escape, 27 }, { EKeys::SpaceBar, 32 },
+		{ EKeys::PageUp, 33 }, { EKeys::PageDown, 34 }, { EKeys::End, 35 }, { EKeys::Home, 36 },
+		{ EKeys::Left, 37 }, { EKeys::Up, 38 }, { EKeys::Right, 39 }, { EKeys::Down, 40 }, { EKeys::Delete, 46 },
+		{ EKeys::LeftShift, 16 }, { EKeys::RightShift, 16 }, { EKeys::LeftControl, 17 }, { EKeys::RightControl, 17 },
+		{ EKeys::LeftAlt, 18 }, { EKeys::RightAlt, 18 } };
+	for (const TPair<FKey, uint32>& K : Known) if (K.Key == Key) return K.Value;
+	const FString Name = Key.GetFName().ToString();
+	if (Name.Len() == 1 && FChar::IsAlnum(Name[0])) return uint32(FChar::ToUpper(Name[0]));
+	static const TCHAR* Digits[] = { TEXT("Zero"), TEXT("One"), TEXT("Two"), TEXT("Three"), TEXT("Four"), TEXT("Five"), TEXT("Six"), TEXT("Seven"), TEXT("Eight"), TEXT("Nine") };
+	for (int32 i = 0; i < 10; ++i) if (Name == Digits[i]) return uint32('0' + i);
+	if (Name.Len() >= 2 && Name[0] == 'F' && FChar::IsDigit(Name[1]))
+	{
+		const int32 F = FCString::Atoi(*Name.Mid(1));
+		if (F >= 1 && F <= 12) return uint32(111 + F); // VK_F1 is 112
+	}
+	return 0;
+}
+
+bool FCECustomMenus::InputKey(const FKey& Key, bool bDown, bool bRepeat)
+{
+	TSharedPtr<FMenu> Top;
+	for (const TSharedPtr<FMenu>& M : Menus) if (M->TakesInput() && (!Top || M->Depth >= Top->Depth)) Top = M;
+	if (!Top || !Top->Player) return false;
+	if (Key.IsMouseButton()) return true; // (the widget has the mouse)
+	FRawInput In;
+	In.Key = Key;
+	In.KeyCode = KeyCodeOf(Key);
+	In.bDown = bDown;
+	In.bRepeat = bRepeat;
+	if (Top->RawHook)
+	{
+		const TFunction<bool(const FRawInput&)> Hook = Top->RawHook; // (it may close the menu)
+		if (Hook(In)) return true;
+	}
+	if (bDown && !bRepeat && Top->KeyHook && Top->KeyHook(Key)) return true;
+	if (!In.KeyCode) return true;
+	if (!bDown)
+	{
+		Top->Player->KeyUp(In.KeyCode, 0, false, false, false);
+		return true;
+	}
+	const bool bHeard = Top->Player->KeyDown(In.KeyCode, 0, false, false, false);
+	if (!bHeard && Key == EKeys::Escape && !bRepeat)
+	{
+		const FString Name = Top->Name;
+		const TWeakObjectPtr<ACEPlayerController> WeakPC = Owner;
+		Later([WeakPC, Name]()
+		{
+			if (WeakPC.IsValid() && WeakPC->GetCustomMenus() && WeakPC->GetCustomMenus()->Close(Name)) WeakPC->ServerMenuClosed(Name);
+		});
+	}
+	return true;
 }
 
 bool FCECustomMenus::PressKey(const FKey& Key)

@@ -2,6 +2,7 @@
 #include "CEWorld/CESkeletalAdjustments.h"
 #include "CEWorld/CECoordinates.h"
 #include "Dom/JsonObject.h"
+#include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -113,11 +114,12 @@ bool CESaf::Parse(const FString& Json, FString& OutName, TArray<TPair<FString, F
 	return ReadNodes(Root, OutNodes);
 }
 
-FString CESaf::Write(const FString& Name, TConstArrayView<TPair<FString, FCESafTransform>> Nodes)
+FString CESaf::Write(const FString& Name, TConstArrayView<TPair<FString, FCESafTransform>> Nodes, const TCHAR* Type)
 {
 	TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
 	Root->SetStringField(TEXT("name"), Name);
 	Root->SetNumberField(TEXT("version"), 1);
+	if (Type && *Type) Root->SetStringField(TEXT("type"), Type);
 	TSharedRef<FJsonObject> Transforms = MakeShared<FJsonObject>();
 	for (const TPair<FString, FCESafTransform>& N : Nodes)
 	{
@@ -143,4 +145,35 @@ FString CESaf::AdjustmentPath(const FString& Name, const TCHAR* Folder)
 	while (Clean.StartsWith(TEXT("/"))) Clean.RightChopInline(1);
 	if (!Clean.EndsWith(TEXT(".json"), ESearchCase::IgnoreCase)) Clean += TEXT(".json");
 	return FString::Printf(TEXT("f4se/plugins/saf/%s/%s"), Folder, *Clean).ToLower();
+}
+
+bool CESaf::IsSafeName(const FString& Name)
+{
+	const FString N = Name.TrimStartAndEnd().Replace(TEXT("\\"), TEXT("/"));
+	if (N.IsEmpty() || N.StartsWith(TEXT("/")) || !FPaths::IsRelative(N)) return false;
+	for (const TCHAR Ch : N)
+	{
+		if (Ch < 32 || Ch == TEXT(':') || Ch == TEXT('*') || Ch == TEXT('?') || Ch == TEXT('"') || Ch == TEXT('<') || Ch == TEXT('>') || Ch == TEXT('|')) return false;
+	}
+	TArray<FString> Parts;
+	N.ParseIntoArray(Parts, TEXT("/"), true);
+	for (const FString& Part : Parts) if (Part.TrimStartAndEnd() == TEXT("..") || Part.TrimStartAndEnd() == TEXT(".")) return false;
+	return Parts.Num() > 0;
+}
+
+FString CESaf::SavedFilePath(const FString& SavedRoot, const FString& Name, const TCHAR* Folder)
+{
+	if (!IsSafeName(Name)) return FString();
+	// AdjustmentPath's spelling without its "f4se/plugins/saf/" (17 characters), as a full path with ".." collapsed.
+	const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(SavedRoot, AdjustmentPath(Name, Folder).RightChop(17)));
+	return IsSavedFile(SavedRoot, Path, Folder) ? Path : FString();
+}
+
+bool CESaf::IsSavedFile(const FString& SavedRoot, const FString& Path, const TCHAR* Folder)
+{
+	if (Path.TrimStartAndEnd().IsEmpty() || SavedRoot.IsEmpty()) return false;
+	// (Both made full, ".." collapsed, then compared: case-insensitive on Windows.)
+	const FString Dir = FPaths::ConvertRelativePathToFull(FPaths::Combine(SavedRoot, FString(Folder).ToLower()));
+	const FString File = FPaths::ConvertRelativePathToFull(Path);
+	return File.Len() > Dir.Len() + 1 && FPaths::IsUnderDirectory(File, Dir);
 }

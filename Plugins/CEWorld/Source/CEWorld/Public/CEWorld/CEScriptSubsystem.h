@@ -382,6 +382,21 @@ public:
 	/** An actor's face expression (Mfg morphs), null if scripts never set one; Revision changes with every change. */
 	const struct FCEFaceExpression* FindFaceExpression(const FFormKey& Reference) const;
 	/** Sets an actor's face expression: per Mfg id (CEWorld::MfgMorphName), 0-100; empty = neutral. */
+	/** SAM natives -> the menu (game module). Command: "toggle", "open", "close", "reregister", "reload",
+	 *  "push", "pop", "popto", "notify", "log", "title", "error", "success"; Arg: menu name or text. Also "flycam",
+	 *  "pause", "alignment" (SAM.ToggleFlyCam/ToggleGamePause/ToggleAlignment) and "flycamroll" (Arg: degrees). */
+	TFunction<void(const FString& Command, const FString& Arg)> SamMenuCommand;
+	/** SAM.SetValues/SetItems/SetNames replies -> the menu's pending latent call. Type is the menu's RESULT
+	 *  code (5 values, 6 items, 7 names); Names may be empty. Values are the script's values (CEScript::FScriptValue:
+	 *  AsString/AsFloat/AsBool, Type says which it is); convert in the menu. */
+	TFunction<void(int32 Type, const TArray<FString>& Names, const TArray<CEScript::FScriptValue>& Values)> SamLatentReply;
+	/** Calls Script.Function (global, or on Self if Self is set) with Args; Done runs once with the result, or with
+	 *  bOk false after TimeoutSeconds. Returns false if the function doesn't exist. Script may be empty when Self is set
+	 *  (the first of Self's scripts that has Function). Host only (CESamPosing.cpp). */
+	bool CallForMenu(const FString& Script, const FString& Function, FFormKey Self, TArray<CEScript::FScriptValue> Args,
+		float TimeoutSeconds, TFunction<void(bool bOk, const CEScript::FScriptValue& Result)> Done);
+	/** The Screen Archer Menu's posing (CESamPosing.h) and SAM natives (CESamNatives.cpp) reach the SAF state here. */
+	friend struct FCESamAccess;
 	void SetFaceExpression(const FFormKey& Reference, TArray<uint8>&& Values);
 	/** Edits scripts made to what Holder holds of Weapon (InstanceData), or null; Revision changes with any edit. */
 	/** Image space modifiers on the view now (scripts' ImageSpaceModifier.Apply, the player's magic effects, a scope),

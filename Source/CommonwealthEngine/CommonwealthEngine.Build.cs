@@ -7,6 +7,6 @@ public class CommonwealthEngine : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "CEData", "CESim", "CEWorld", "CEScript", "CEUI", "ProceduralMeshComponent" });
-		PrivateDependencyModuleNames.AddRange(new string[] { "RHI", "InputCore", "Slate", "SlateCore", "UMG", "ApplicationCore", "AudioMixer", "NetCore", "Niagara" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "RHI", "InputCore", "Slate", "SlateCore", "UMG", "ApplicationCore", "AudioMixer", "NetCore", "Niagara", "Json" });
 	}
 }
