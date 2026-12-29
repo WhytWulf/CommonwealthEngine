@@ -111,12 +111,20 @@ FFormKey ACECharacter::GetScriptReference() const
 {
 	if (IsNpc()) return GetActorReference();
 	// A player: theirs (the host's is PlayerRef), kept for when it has no controller for a moment.
+	// (The HUD asks every frame: the key is only rebuilt when the player id it stands for changes. PlayerReferenceFor
+	// gives PlayerRef, whose PlayerIdOf is 0, for ids 0 and 1, else the id's own key.)
+	auto Refresh = [this](uint32 Id)
+	{
+		if (ScriptPlayerKey.IsNull() || UCEScriptSubsystem::PlayerIdOf(ScriptPlayerKey) != (Id <= 1 ? 0u : Id)) ScriptPlayerKey = UCEScriptSubsystem::PlayerReferenceFor(Id);
+	};
 	if (HasAuthority())
 	{
-		if (const ACEPlayerController* PC = Cast<ACEPlayerController>(GetController())) ScriptPlayerKey = UCEScriptSubsystem::PlayerReferenceFor(PC->ScriptPlayerId);
+		if (const ACEPlayerController* PC = Cast<ACEPlayerController>(GetController())) Refresh(PC->ScriptPlayerId);
 	}
-	else if (ScriptPlayerId) ScriptPlayerKey = UCEScriptSubsystem::PlayerReferenceFor(ScriptPlayerId);
-	return ScriptPlayerKey.IsNull() ? UCEScriptSubsystem::PlayerReference() : ScriptPlayerKey;
+	else if (ScriptPlayerId) Refresh(ScriptPlayerId);
+	if (!ScriptPlayerKey.IsNull()) return ScriptPlayerKey;
+	static const FFormKey PlayerRef = UCEScriptSubsystem::PlayerReference();
+	return PlayerRef;
 }
 
 FFormKey ACECharacter::ScriptLookReference() const

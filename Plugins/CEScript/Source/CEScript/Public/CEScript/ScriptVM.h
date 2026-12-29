@@ -297,6 +297,25 @@ namespace CEScript
 		/** A struct value's member by name (null if it isn't a struct or has no such member). */
 		static FScriptValue* StructMember(const FScriptValue& Struct, FName Member);
 
+		/**
+		 * Profiling (ce.Scripts.Profile): while on, the time each script function and each native takes itself (self time:
+		 * a script function's time leaves out the natives and other functions it calls; a native's leaves out scripts it
+		 * runs) and how many calls each got. Off, it costs a branch per instruction and per native call.
+		 */
+		struct FProfileEntry
+		{
+			/** "Class.Function" (a script function in a state: "Class.Function (State)"). */
+			FString Name;
+			double Ms = 0.0;
+			int64 Calls = 0;
+		};
+		/** Starts (counts from zero) or stops profiling. */
+		void SetProfiling(bool bOn);
+		bool IsProfiling() const { return bProfiling; }
+		/** What was measured since profiling started or was last taken, most time first; counting starts again from zero.
+		 *  OutInstructions: the instructions run in that time. */
+		void TakeProfile(TArray<FProfileEntry>& OutScripts, TArray<FProfileEntry>& OutNatives, int64& OutInstructions);
+
 	private:
 		friend struct FCoreNatives;
 		friend class FScriptSaveWriter;
@@ -355,5 +374,16 @@ namespace CEScript
 		bool Equal(const FScriptValue& A, const FScriptValue& B) const;
 		FScriptValue Default(FName Type, const FPexValue& V, const FPexFile& File);
 		void Error(const FStack& S, const FString& Message);
+
+		struct FProfileCount { uint64 Cycles = 0; int64 Calls = 0; };
+		bool bProfiling = false;
+		/** Cycles counted to some function or native so far (what an outer one leaves out of its own time). */
+		uint64 ProfileAccounted = 0;
+		int64 ProfileInstructions = 0;
+		/** By the function (classes live as long as the VM, so the pointers stay valid). */
+		TMap<const FScriptFunction*, FProfileCount> ScriptProfile;
+		TMap<const FScriptFunction*, FProfileCount> NativeProfile;
+		/** Runs a native (timed while profiling). */
+		void RunNative(const FScriptFunction* F, const FNativeFunction& Native, FNativeCall& Call);
 	};
 }

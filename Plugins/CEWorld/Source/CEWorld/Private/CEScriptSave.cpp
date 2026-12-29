@@ -207,7 +207,8 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 		OutError = TEXT("scripts aren't running (no game data, or ce.Scripts 0)");
 		return false;
 	}
-	// A fresh VM: nothing from before the load runs on.
+	// A fresh VM: nothing from before the load runs on. (A profile window logs what the old one measured.)
+	if (ProfileWindow.bOn) ReportProfile(true);
 	VM.Reset();
 	State.Reset();
 	Objects.Reset();
@@ -417,7 +418,6 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	if (Version >= 26) Ar << S.UnloadedMorphs;
 	S.RecordEdits = FCERecordEdits();
 	if (Version >= 27) Ar << S.RecordEdits;
-	if (Version < 27)
 	// (Saves before 28 had no skeletal adjustments: scripts make theirs again.)
 	S.SafActors.Reset();
 	S.SafNextHandle = 1;
@@ -430,6 +430,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 		for (TPair<FFormKey, FCESafActor>& A : S.SafActors) A.Value.Revision = LoadedRevision;
 		S.SafNextHandle = FMath::Max(S.SafNextHandle, 1);
 	}
+	if (Version < 27)
 	{
 		// Older saves kept the recipe setters' values as reference forms and texts: moved into the record edits.
 		auto TakeForm = [&S](const TCHAR* Key, TFunctionRef<void(FCERecordEdits::FRecipe&, const FFormKey&)> Into)
@@ -495,6 +496,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	State->PushLeveledAdded();
 	// (Records read before the load may have had edits laid over them that the loaded game doesn't have.)
 	RecordCache.Reset();
+	Placements.Reset();
 	++ItemModsRevision;
 	OnBrokenLightsReset.Broadcast();
 

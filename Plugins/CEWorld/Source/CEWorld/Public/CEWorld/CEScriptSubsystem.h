@@ -11,6 +11,7 @@
 #include "CEData/TerminalRecords.h"
 #include "CEScript/ScriptVM.h" // TUniquePtr<FScriptVM> needs the full type where UHT generates code
 #include "CEWorld/CEItemEdit.h"
+#include "CEWorld/CEScriptPlacements.h"
 #include "CEWorld/CENafScenes.h"
 #include "CEScriptSubsystem.generated.h"
 
@@ -166,6 +167,8 @@ public:
 	virtual ~UCEScriptSubsystem() override;
 
 	virtual void Tick(float DeltaTime) override;
+	/** Reports a profile window still open (ce.Scripts.Profile): the world closing (a save loading, travel) ends it. */
+	virtual void Deinitialize() override;
 	virtual TStatId GetStatId() const override { RETURN_QUICK_DECLARE_CYCLE_STAT(UCEScriptSubsystem, STATGROUP_Tickables); }
 	virtual bool DoesSupportWorldType(const EWorldType::Type Type) const override { return Type == EWorldType::Game || Type == EWorldType::PIE; }
 
@@ -379,9 +382,6 @@ public:
 	const FCEHeelOverride* FindHeelOverride(const FFormKey& Reference) const;
 	/** SAF's skeletal adjustments on an actor (CESafNatives.cpp), null if none were ever made for it. */
 	const struct FCESafActor* FindSafActor(const FFormKey& Reference) const;
-	/** An actor's face expression (Mfg morphs), null if scripts never set one; Revision changes with every change. */
-	const struct FCEFaceExpression* FindFaceExpression(const FFormKey& Reference) const;
-	/** Sets an actor's face expression: per Mfg id (CEWorld::MfgMorphName), 0-100; empty = neutral. */
 	/** SAM natives -> the menu (game module). Command: "toggle", "open", "close", "reregister", "reload",
 	 *  "push", "pop", "popto", "notify", "log", "title", "error", "success"; Arg: menu name or text. Also "flycam",
 	 *  "pause", "alignment" (SAM.ToggleFlyCam/ToggleGamePause/ToggleAlignment) and "flycamroll" (Arg: degrees). */
@@ -397,6 +397,9 @@ public:
 		float TimeoutSeconds, TFunction<void(bool bOk, const CEScript::FScriptValue& Result)> Done);
 	/** The Screen Archer Menu's posing (CESamPosing.h) and SAM natives (CESamNatives.cpp) reach the SAF state here. */
 	friend struct FCESamAccess;
+	/** An actor's face expression (Mfg morphs), null if scripts never set one; Revision changes with every change. */
+	const struct FCEFaceExpression* FindFaceExpression(const FFormKey& Reference) const;
+	/** Sets an actor's face expression: per Mfg id (CEWorld::MfgMorphName), 0-100; empty = neutral. */
 	void SetFaceExpression(const FFormKey& Reference, TArray<uint8>&& Values);
 	/** Edits scripts made to what Holder holds of Weapon (InstanceData), or null; Revision changes with any edit. */
 	/** Image space modifiers on the view now (scripts' ImageSpaceModifier.Apply, the player's magic effects, a scope),
@@ -817,6 +820,31 @@ public:
 	 */
 	mutable TMap<FFormKey, TSharedPtr<const FRecordData>> RecordCache;
 	mutable TWeakPtr<const FCEGameData> RecordCacheData;
+	/** A record as the record cache keeps it (shared, no copy); null if there is none. Off the game thread or with the
+	 *  cache off: a copy read now. */
+	TSharedPtr<const FRecordData> SharedRecord(const FFormKey& Form) const;
+	/** Placed references' decoded placements, each kept while its record is the one the record cache holds. */
+	mutable FCEScriptPlacements Placements;
+	/** Where a reference's record places it (decoded once; see Placements). */
+	bool RecordPlacement(const FFormKey& Reference, FPlacement& Out) const;
+	/** ce.Scripts.Profile: the window being measured, and what the game thread and the script ticks took in it. */
+	struct FScriptProfileWindow
+	{
+		bool bOn = false;
+		uint32 SeenRequest = 0;
+		double Seconds = 0.0;
+		double StartedAt = 0.0;
+		double GameThreadMs = 0.0;
+		int32 Frames = 0;
+		double VMTickMs = 0.0;
+		double OtherTickMs = 0.0;
+	};
+	FScriptProfileWindow ProfileWindow;
+	/** Starts, stops and reports the profile window (each frame, before scripts run). */
+	void TickProfile();
+	/** Logs the window's measurement and ends it; bLoad: a save load is about to replace the VM, so this logs what was
+	 *  measured so far and the window goes on (counting again) for the time it has left. */
+	void ReportProfile(bool bLoad = false);
 
 	/** The quests' state (stages, objectives, aliases); null until scripts run. */
 	FCEQuests* GetQuests() const;

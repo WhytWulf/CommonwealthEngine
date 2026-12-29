@@ -108,6 +108,66 @@ ACEGameMode::ACEGameMode()
 
 ACEGameMode::~ACEGameMode() = default;
 
+void ACEGameMode::EndPlay(const EEndPlayReason::Type Reason)
+{
+	if (UWorld* World = GetWorld(); World && CharacterSpawnedHandle.IsValid()) World->RemoveOnActorSpawnedHandler(CharacterSpawnedHandle);
+	CharacterSpawnedHandle.Reset();
+	CharactersByReference.Reset();
+	Super::EndPlay(Reason);
+}
+
+void ACEGameMode::IndexCharacter(ACECharacter& Character)
+{
+	if (Character.GetWorld() != GetWorld()) return;
+	CharactersByReference.FindOrAdd(Character.GetActorReference()).AddUnique(TWeakObjectPtr<ACECharacter>(&Character));
+	Character.OnEndPlay.AddUniqueDynamic(this, &ACEGameMode::HandleIndexedCharacterEndPlay);
+}
+
+void ACEGameMode::HandleActorSpawned(AActor* Actor)
+{
+	if (ACECharacter* Character = Cast<ACECharacter>(Actor)) IndexCharacter(*Character);
+}
+
+void ACEGameMode::ReindexCharacter(ACECharacter& Character, const FFormKey& OldReference)
+{
+	if (OldReference != Character.GetActorReference())
+	{
+		if (auto* Old = CharactersByReference.Find(OldReference))
+		{
+			Old->RemoveAll([&Character](const TWeakObjectPtr<ACECharacter>& W) { return !W.IsValid() || W == &Character; });
+			if (Old->IsEmpty()) CharactersByReference.Remove(OldReference);
+		}
+	}
+	IndexCharacter(Character);
+}
+
+void ACEGameMode::HandleIndexedCharacterEndPlay(AActor* Actor, EEndPlayReason::Type Reason)
+{
+	const ACECharacter* Character = Cast<ACECharacter>(Actor);
+	if (!Character) return;
+	const FFormKey Reference = Character->GetActorReference();
+	if (auto* List = CharactersByReference.Find(Reference))
+	{
+		List->RemoveAll([Character](const TWeakObjectPtr<ACECharacter>& W) { return !W.IsValid() || W == Character; });
+		if (List->IsEmpty()) CharactersByReference.Remove(Reference);
+	}
+}
+
+ACECharacter* ACEGameMode::FindCharacterByReference(const FFormKey& Reference) const
+{
+	const auto* List = CharactersByReference.Find(Reference);
+	if (!List) return nullptr;
+	// As the walk did (TActorIterator: alive, in this world): stale entries are misses. The reference is checked
+	// again so an entry can never answer for a reference it no longer has.
+	const UWorld* World = GetWorld();
+	for (const TWeakObjectPtr<ACECharacter>& Weak : *List)
+	{
+		ACECharacter* Character = Weak.Get();
+		if (Character && Character->GetLevel() && Character->GetWorld() == World && Character->GetActorReference() == Reference) return Character;
+	}
+	return nullptr;
+}
+
 static TAutoConsoleVariable<bool> CVarTrimWhileStreaming(TEXT("ce.Cache.TrimWhileStreaming"), false,
 	TEXT("Debug: let the game loop trim the asset cache while exterior cells are still streaming in (the old behaviour; white surfaces)."));
 
@@ -115,11 +175,16 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 {
 	Super::InitGame(MapName, Options, ErrorMessage);
 
+	// The characters by reference (FindCharacterByReference): any already here, then each as it spawns.
+	CharactersByReference.Reset();
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It) IndexCharacter(**It);
+	CharacterSpawnedHandle = GetWorld()->AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateUObject(this, &ACEGameMode::HandleActorSpawned));
+
 	// Scripts that change how actors look (LooksMenu's Overlays and BodyGen) reach the characters through these.
 	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>())
 	{
 		TWeakObjectPtr<UWorld> WeakWorld = GetWorld();
-		auto Find = [WeakWorld](const FFormKey& Reference) -> ACECharacter*
+		auto Find = [WeakWorld, WeakIndex = TWeakObjectPtr<ACEGameMode>(this)](const FFormKey& Reference) -> ACECharacter*
 		{
 			UWorld* World = WeakWorld.Get();
 			if (!World) return nullptr;
@@ -138,11 +203,10 @@ void ACEGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 				}
 				return Any;
 			}
-			for (TActorIterator<ACECharacter> It(World); It; ++It)
-			{
-				if (It->GetActorReference() == Reference) return *It;
-			}
-			return nullptr;
+			// Anyone else by its placed reference: one map lookup (scripts ask thousands of times a frame, mostly for
+			// references that aren't characters at all).
+			const ACEGameMode* Mode = WeakIndex.Get();
+			return Mode ? Mode->FindCharacterByReference(Reference) : nullptr;
 		};
 		// The player the running script acts for (PlayerRef outside scripts).
 		auto Acting = [WeakWorld]() { UWorld* W = WeakWorld.Get(); const UCEScriptSubsystem* S = W ? W->GetSubsystem<UCEScriptSubsystem>() : nullptr; return S ? S->ActingPlayer() : UCEScriptSubsystem::PlayerReference(); };

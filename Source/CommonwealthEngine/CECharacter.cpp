@@ -34,6 +34,7 @@
 #include "CEWorld/CENafScenes.h"
 #include "GameFramework/GameStateBase.h"
 #include "CEGameState.h"
+#include "CEGameMode.h"
 #include "CEWorld/CEAudio.h"
 #include "CEData/HavokBehavior.h"
 #include "CEData/DataVfs.h"
@@ -1177,8 +1178,11 @@ void ACECharacter::ClientShakeCamera_Implementation(float Strength, float Second
 void ACECharacter::InitAsNpc(const FFormKey& Base, const FFormKey& Reference)
 {
 	if (!HasAuthority()) return;
+	const FFormKey OldReference = ActorReference.ToKey();
 	ActorBase = FCEFormRef(Base);
 	ActorReference = FCEFormRef(Reference);
+	// Scripts find characters by reference through the game mode's index (FindCharacterByReference).
+	if (ACEGameMode* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<ACEGameMode>() : nullptr) Mode->ReindexCharacter(*this, OldReference);
 	// No controller drives it yet (AI packages: later), but it still falls and stands on floors.
 	GetCharacterMovement()->bRunPhysicsWithNoController = true;
 	// Steer round each other (reciprocal velocity obstacles) rather than walk into one another.

@@ -43,29 +43,45 @@ static TAutoConsoleVariable<int32> CVarRecordCache(TEXT("ce.Scripts.RecordCache"
 
 bool UCEScriptSubsystem::ReadRecord(const FFormKey& Form, FRecordData& Out) const
 {
-	const TSharedPtr<const FCEGameData> Data = GameData();
-	if (!Data || Form.IsNull()) return false;
 	const int32 Limit = CVarRecordCache.GetValueOnAnyThread();
 	if (Limit <= 0 || !IsInGameThread())
 	{
+		const TSharedPtr<const FCEGameData> Data = GameData();
+		if (!Data || Form.IsNull()) return false;
 		FString Error;
 		return Data->GetDatabase().Read(Form, Out, Error);
 	}
+	const TSharedPtr<const FRecordData> Kept = SharedRecord(Form);
+	if (!Kept) return false;
+	Out = *Kept;
+	return true;
+}
+
+TSharedPtr<const FRecordData> UCEScriptSubsystem::SharedRecord(const FFormKey& Form) const
+{
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!Data || Form.IsNull()) return nullptr;
+	const int32 Limit = CVarRecordCache.GetValueOnAnyThread();
+	FString Error;
+	if (Limit <= 0 || !IsInGameThread())
+	{
+		const TSharedPtr<FRecordData> Read = MakeShared<FRecordData>();
+		if (!Data->GetDatabase().Read(Form, *Read, Error)) return nullptr;
+		return Read;
+	}
 	if (RecordCacheData.Pin() != Data)
 	{
+		// New game data: nothing read from the old one holds (the kept placements were decoded from those records).
 		RecordCache.Reset();
+		Placements.Reset();
 		RecordCacheData = Data;
 	}
-	if (const TSharedPtr<const FRecordData>* Kept = RecordCache.Find(Form))
-	{
-		Out = **Kept;
-		return true;
-	}
-	FString Error;
-	if (!Data->GetDatabase().Read(Form, Out, Error)) return false;
+	if (const TSharedPtr<const FRecordData>* Kept = RecordCache.Find(Form)) return *Kept;
+	const TSharedPtr<FRecordData> Read = MakeShared<FRecordData>();
+	if (!Data->GetDatabase().Read(Form, *Read, Error)) return nullptr;
 	if (RecordCache.Num() >= Limit) RecordCache.Reset();
-	RecordCache.Add(Form, MakeShared<const FRecordData>(Out));
-	return true;
+	RecordCache.Add(Form, Read);
+	return Read;
 }
 
 int32 UCEScriptSubsystem::SexOf(const FFormKey& BaseOrPlayer) const
@@ -344,9 +360,14 @@ FFormKey UCEScriptSubsystem::ReferenceBase(const FFormKey& Reference) const
 	{
 		if (const FFormKey* Created = State->Created.Find(Reference)) return *Created;
 	}
-	if (IsPlayerReference(Reference)) return FFormKey(FName(TEXT("Fallout4.esm")), 0x7);
-	FRecordData R;
-	return ReadRecord(Reference, R) ? R.GetFormKey(Tag("NAME")) : FFormKey();
+	if (IsPlayerReference(Reference))
+	{
+		static const FFormKey PlayerBase(FName(TEXT("Fallout4.esm")), 0x7);
+		return PlayerBase;
+	}
+	// (The kept record itself, not a copy: scripts' searches ask this of every loaded reference.)
+	const TSharedPtr<const FRecordData> R = SharedRecord(Reference);
+	return R ? R->GetFormKey(Tag("NAME")) : FFormKey();
 }
 
 FString UCEScriptSubsystem::GetGameSettingString(const FString& Name) const
@@ -521,22 +542,30 @@ void UCEScriptSubsystem::SendRefEvent(const FFormKey& Reference, FName Event, TA
 
 bool UCEScriptSubsystem::LocateReference(const FFormKey& Reference, FPlacement& Out) const
 {
-	if (LocateCharacter && LocateCharacter(Reference, Out)) return true;
-	if (State)
+	auto Character = [this, &Reference](FPlacement& P) { return LocateCharacter && LocateCharacter(Reference, P); };
+	auto Moved = [this, &Reference](FPlacement& P)
 	{
-		if (const FPlacement* Moved = State->Moved.Find(Reference))
+		const FPlacement* At = State ? State->Moved.Find(Reference) : nullptr;
+		if (!At) return false;
+		P = *At;
+		if (const FGlide* G = Glides.Find(Reference); G && GetWorld())
 		{
-			Out = *Moved;
-			if (const FGlide* G = Glides.Find(Reference); G && GetWorld())
-			{
-				Out = CEWorld::GlidePlacement(G->From, G->To, float((GetWorld()->GetTimeSeconds() - G->Start) / FMath::Max(G->Seconds, 0.01f)));
-			}
-			return true;
+			P = CEWorld::GlidePlacement(G->From, G->To, float((GetWorld()->GetTimeSeconds() - G->Start) / FMath::Max(G->Seconds, 0.01f)));
 		}
-	}
-	FRecordData R;
+		return true;
+	};
+	auto Record = [this, &Reference](FPlacement& P) { return RecordPlacement(Reference, P); };
+	return FCEScriptPlacements::LocateInOrder(Character, Moved, Record, Out);
+}
+
+bool UCEScriptSubsystem::RecordPlacement(const FFormKey& Reference, FPlacement& Out) const
+{
+	const TSharedPtr<const FRecordData> R = SharedRecord(Reference);
+	if (!R) return false;
+	const int32 Limit = CVarRecordCache.GetValueOnAnyThread();
+	if (Limit > 0 && IsInGameThread()) return Placements.Locate(Reference, R, Limit, Out);
 	FPlacedReference Placed;
-	if (!ReadRecord(Reference, R) || !CEData::DecodeReference(R, Placed)) return false;
+	if (!CEData::DecodeReference(*R, Placed)) return false;
 	Out = Placed.Placement;
 	return true;
 }

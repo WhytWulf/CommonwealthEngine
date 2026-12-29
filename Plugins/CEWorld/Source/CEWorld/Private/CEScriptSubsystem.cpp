@@ -21,6 +21,8 @@
 #include "CEScript/ScriptVM.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/ScopeExit.h"
+#include "RenderTimer.h"
 
 using namespace CEScript;
 
@@ -34,6 +36,13 @@ static TAutoConsoleVariable<FString> CVarScriptOpTrace(TEXT("ce.Scripts.TraceOps
 static TAutoConsoleVariable<FString> CVarScriptTrace(TEXT("ce.Scripts.Trace"), TEXT(""),
 	TEXT("Log every script call whose Class.Function contains one of these +-separated texts, with arguments (and natives' results). Empty: off."));
 static TAutoConsoleVariable<bool> CVarScriptLog(TEXT("ce.Scripts.Log"), true, TEXT("Log script traces and errors."));
+/** Bumped each time ce.Scripts.Profile is set (each script subsystem acts on a request once). */
+static uint32 GScriptProfileRequests = 0;
+static void OnScriptProfileSet(IConsoleVariable*) { ++GScriptProfileRequests; }
+static TAutoConsoleVariable<float> CVarScriptProfile(TEXT("ce.Scripts.Profile"), 0.f,
+	TEXT("Profile the scripts for this many seconds, then log the script functions and natives that took the most game-thread ")
+	TEXT("time (self time, calls). 0 = stop (and log what was measured so far). Set it again to profile again."),
+	FConsoleVariableDelegate::CreateStatic(&OnScriptProfileSet));
 
 namespace
 {
@@ -80,10 +89,19 @@ namespace
 	}
 }
 
-UCEScriptSubsystem::UCEScriptSubsystem() = default;
+UCEScriptSubsystem::UCEScriptSubsystem()
+{
+	// Only requests made from now on (a new world doesn't start a profile someone asked of an earlier one).
+	ProfileWindow.SeenRequest = GScriptProfileRequests;
+}
 UCEScriptSubsystem::~UCEScriptSubsystem() = default;
 
-FFormKey UCEScriptSubsystem::PlayerReference() { return FFormKey(TEXT("Fallout4.esm"), 0x14); }
+FFormKey UCEScriptSubsystem::PlayerReference()
+{
+	// Made once: this is asked at the top of every reference lookup (an FName from text hashes it each time).
+	static const FFormKey Player(FName(TEXT("Fallout4.esm")), 0x14);
+	return Player;
+}
 
 static const FName PlayerPlugin(TEXT("<player>"));
 
@@ -775,9 +793,102 @@ void UCEScriptSubsystem::Flush()
 	if (VM) VM->RunReady(200000);
 }
 
+void UCEScriptSubsystem::TickProfile()
+{
+	FScriptProfileWindow& W = ProfileWindow;
+	if (W.SeenRequest != GScriptProfileRequests)
+	{
+		W.SeenRequest = GScriptProfileRequests;
+		const float Seconds = CVarScriptProfile.GetValueOnGameThread();
+		if (W.bOn) ReportProfile(); // a new request ends the window running
+		if (Seconds > 0.f)
+		{
+			W = FScriptProfileWindow{ true, W.SeenRequest, double(Seconds), FPlatformTime::Seconds() };
+			if (VM) VM->SetProfiling(true);
+			UE_LOG(LogCEWorld, Log, TEXT("Scripts profile: measuring for %.0f s"), Seconds);
+		}
+		return;
+	}
+	if (!W.bOn) return;
+	// (Without a VM, scripts off or not started, the window still runs out and reports what it has.)
+	if (VM && !VM->IsProfiling())
+	{
+		// A new VM (a save was loaded): measure on it for the rest of the window.
+		VM->SetProfiling(true);
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts profile: window restarted after a load (%.0f s left)"), FMath::Max(0.0, W.Seconds - (FPlatformTime::Seconds() - W.StartedAt)));
+	}
+	// (The frame before this one's game thread time; summed over the window it's the game thread's time in it.)
+	W.GameThreadMs += FPlatformTime::ToMilliseconds(GGameThreadTime);
+	++W.Frames;
+	if (FPlatformTime::Seconds() - W.StartedAt >= W.Seconds) ReportProfile();
+}
+
+void UCEScriptSubsystem::ReportProfile(bool bLoad)
+{
+	FScriptProfileWindow& W = ProfileWindow;
+	if (!W.bOn) return;
+	W.bOn = false;
+	TArray<FScriptVM::FProfileEntry> Scripts, Natives;
+	int64 Instructions = 0;
+	if (VM)
+	{
+		VM->TakeProfile(Scripts, Natives, Instructions);
+		VM->SetProfiling(false);
+	}
+	const double Wall = FPlatformTime::Seconds() - W.StartedAt;
+	ON_SCOPE_EXIT
+	{
+		if (!bLoad) return;
+		// Goes on after the load for the time it had left, counted from zero (TickProfile turns the new VM's profiling on).
+		const FScriptProfileWindow Was = W;
+		W = FScriptProfileWindow{ true, Was.SeenRequest, FMath::Max(1.0, Was.Seconds - Wall), FPlatformTime::Seconds() };
+	};
+	if (bLoad) UE_LOG(LogCEWorld, Log, TEXT("Scripts profile: a save is loading; what was measured until now:"));
+	const double GameMs = FMath::Max(W.GameThreadMs, 0.001);
+	double ScriptMs = 0.0, NativeMs = 0.0;
+	for (const FScriptVM::FProfileEntry& E : Scripts) ScriptMs += E.Ms;
+	for (const FScriptVM::FProfileEntry& E : Natives) NativeMs += E.Ms;
+	const double ScriptTicksMs = W.VMTickMs + W.OtherTickMs;
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts profile: %.1f s, %d frames, game thread %.0f ms (%.1f ms a frame); script ticks %.0f ms = %.1f%% of the game thread ")
+		TEXT("(VM %.0f ms: script functions %.0f, natives %.0f; other script ticks %.0f ms); %lld instructions (%.0f a frame)"),
+		Wall, W.Frames, W.GameThreadMs, W.GameThreadMs / FMath::Max(W.Frames, 1), ScriptTicksMs, 100.0 * ScriptTicksMs / GameMs,
+		W.VMTickMs, ScriptMs, NativeMs, W.OtherTickMs, Instructions, double(Instructions) / FMath::Max(W.Frames, 1));
+	auto Top = [&](const TCHAR* What, const TArray<FScriptVM::FProfileEntry>& List)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts profile: top %s by self time (of %d): ms, %% of game thread, calls, us a call, ms a frame"), What, List.Num());
+		for (int32 i = 0; i < List.Num() && i < 25; ++i)
+		{
+			const FScriptVM::FProfileEntry& E = List[i];
+			UE_LOG(LogCEWorld, Log, TEXT("Scripts profile: %2d. %9.1f ms %5.1f%% %10lld calls %9.2f us %7.3f ms/frame  %s"), i + 1, E.Ms, 100.0 * E.Ms / GameMs,
+				E.Calls, E.Calls ? 1000.0 * E.Ms / double(E.Calls) : 0.0, E.Ms / FMath::Max(W.Frames, 1), *E.Name);
+		}
+	};
+	Top(TEXT("natives"), Natives);
+	Top(TEXT("script functions"), Scripts);
+}
+
+void UCEScriptSubsystem::Deinitialize()
+{
+	// Loading a save (or any travel) makes a new world and a new script subsystem, which doesn't take an old window over:
+	// report what this one measured rather than lose it.
+	if (ProfileWindow.bOn)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts profile: the world is closing (a save loading?); what was measured until now (set ce.Scripts.Profile again to measure after it):"));
+		ReportProfile();
+	}
+	Super::Deinitialize();
+}
+
 void UCEScriptSubsystem::Tick(float DeltaTime)
 {
+	TickProfile();
 	if (!VM || !CVarScripts.GetValueOnGameThread()) return;
+	const bool bProfiling = ProfileWindow.bOn;
+	const uint64 TickStart = bProfiling ? FPlatformTime::Cycles64() : 0;
+	ON_SCOPE_EXIT
+	{
+		if (bProfiling) ProfileWindow.OtherTickMs += FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - TickStart);
+	};
 	VM->SetTraceFilter(CVarScriptTrace.GetValueOnGameThread());
 	VM->SetOpTraceFilter(CVarScriptOpTrace.GetValueOnGameThread());
 	// After a load, scripts wait (their clock too) until the player is back in the world, as the game's loading screen
@@ -818,7 +929,15 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 			VM->Resume(Stack, FScriptValue::MakeBool(false));
 		}
 	}
+	const uint64 VMStart = bProfiling ? FPlatformTime::Cycles64() : 0;
 	VM->Tick(Clock, FMath::Max(1000, CVarScriptBudget.GetValueOnGameThread()));
+	if (bProfiling)
+	{
+		// (Counted apart from the rest of the tick: the scope exit adds the whole tick, less this, to OtherTickMs.)
+		const double VMMs = FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - VMStart);
+		ProfileWindow.VMTickMs += VMMs;
+		ProfileWindow.OtherTickMs -= VMMs;
+	}
 	TickObjectGraphs(DeltaTime);
 	SendOpenEvents();
 	TickPlayerNatives();

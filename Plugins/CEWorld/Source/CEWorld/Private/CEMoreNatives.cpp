@@ -9,6 +9,7 @@
 #include "CEWorld/CEInputCodes.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/ScopeExit.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEData/ActorRecords.h"
 #include "CEData/FormDatabase.h"
@@ -553,20 +554,29 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		}
 		return false;
 	};
-	// Enabled references within Radius (game units) of a point, those Match accepts.
-	auto Near = [this](const FVector3f& Center, float Radius, TFunctionRef<bool(const FFormKey&)> Match)
+	// Enabled references within Radius (game units) of a point, those Match accepts. Mods call these in loops every
+	// frame over all the loaded references: each is located once, the enable state asked only of those in range, and
+	// the candidate set's memory is kept between calls (a call made while another runs gets its own).
+	struct FNearScratch { TSet<FFormKey> Candidates; bool bBusy = false; };
+	const TSharedRef<FNearScratch> NearScratch = MakeShared<FNearScratch>();
+	auto Near = [this, NearScratch](const FVector3f& Center, float Radius, TFunctionRef<bool(const FFormKey&)> Match)
 	{
 		TArray<TPair<float, FFormKey>> Out;
-		TSet<FFormKey> Candidates;
+		TSet<FFormKey> Own;
+		const bool bShared = !NearScratch->bBusy;
+		TSet<FFormKey>& Candidates = bShared ? NearScratch->Candidates : Own;
+		Candidates.Reset();
+		if (bShared) NearScratch->bBusy = true;
+		ON_SCOPE_EXIT { if (bShared) { NearScratch->bBusy = false; NearScratch->Candidates.Reset(); } };
 		for (const TPair<FFormKey, TArray<FFormKey>>& Cell : State->LoadedCells) Candidates.Append(Cell.Value);
 		for (const TPair<FFormKey, FFormKey>& Created : State->Created) Candidates.Add(Created.Key);
 		Candidates.Add(ActingPlayer());
 		for (const FFormKey& R : Candidates)
 		{
 			FPlacement P;
-			if (IsDisabled(R) || !LocateReference(R, P)) continue;
+			if (!LocateReference(R, P)) continue;
 			const float D = FVector3f::Dist(P.Position, Center);
-			if (D <= Radius && Match(R)) Out.Emplace(D, R);
+			if (D <= Radius && !IsDisabled(R) && Match(R)) Out.Emplace(D, R);
 		}
 		Out.Sort([](const TPair<float, FFormKey>& A, const TPair<float, FFormKey>& B) { return A.Key < B.Key; });
 		return Out;
@@ -659,7 +669,8 @@ void UCEScriptSubsystem::RegisterMoreNatives()
 		FPlacement Me;
 		if (!LocateReference(Self(C), Me)) { C.Result = ToArray({}, TEXT("ObjectReference")); return; }
 		const auto Match = OfBase(ArgForm(C, 0));
-		C.Result = ToArray(Near(Me.Position, Float(C, 1, 0.f), [&](const FFormKey& R) { return R != Self(C) && Match(R); }), TEXT("ObjectReference"));
+		const FFormKey MeKey = Self(C);
+		C.Result = ToArray(Near(Me.Position, Float(C, 1, 0.f), [&](const FFormKey& R) { return R != MeKey && Match(R); }), TEXT("ObjectReference"));
 	});
 	// Game.FindClosest/RandomReferenceOfType(akBase, afX, afY, afZ, afRadius), ...OfAnyTypeInList(akList, ...), ...Actor(afX, afY, afZ, afRadius).
 	auto Point = [Float](const FNativeCall& C, int32 First) { return FVector3f(Float(C, First, 0.f), Float(C, First + 1, 0.f), Float(C, First + 2, 0.f)); };

@@ -591,7 +591,7 @@ namespace CEScript
 			Call.Args = Args;
 			const TMap<FName, TSharedPtr<FNativeFunction>>* ByClass = Natives.Find(F->Class->Name);
 			const TSharedPtr<FNativeFunction>* Native = ByClass ? ByClass->Find(Function) : nullptr;
-			if (Native) (**Native)(Call);
+			if (Native) RunNative(F, **Native, Call);
 			if (OnDone) OnDone(Call.Result);
 			return 0;
 		}
@@ -649,6 +649,7 @@ namespace CEScript
 
 	void FScriptVM::PushFrame(FStack& S, const TSharedPtr<FScriptInstance>& Self, const FScriptFunction& F, TArray<FScriptValue>& Args)
 	{
+		if (bProfiling) ++ScriptProfile.FindOrAdd(&F).Calls;
 		FFrame& Fr = S.Frames.AddDefaulted_GetRef();
 		Fr.F = &F;
 		Fr.Self = F.IsGlobal() ? nullptr : Self;
@@ -840,7 +841,7 @@ namespace CEScript
 		Call.Self = Self;
 		Call.Args = Args;
 		Call.StackId = S.Id;
-		(*Native)(Call);
+		RunNative(F, *Native, Call);
 		if (bTrace) Log(FString::Printf(TEXT("trace: native %s.%s(%s) on %s -> %s%s (from %s.%s)"), *F->Class->Name.ToString(), *F->Pex->Name.ToString(), *ArgList(),
 			Self ? *Describe(FScriptValue::MakeObject(Self)) : TEXT("None"), *Describe(Call.Result), Call.bPending ? TEXT(" (pending)") : TEXT(""),
 			*Caller.F->Class->Name.ToString(), *Caller.F->Pex->Name.ToString()));
@@ -899,6 +900,62 @@ namespace CEScript
 		return true;
 	}
 
+	void FScriptVM::RunNative(const FScriptFunction* F, const FNativeFunction& Native, FNativeCall& Call)
+	{
+		if (!bProfiling)
+		{
+			Native(Call);
+			return;
+		}
+		// Its own time: less what scripts it ran took (counted to them).
+		const uint64 Start = FPlatformTime::Cycles64();
+		const uint64 AccountedBefore = ProfileAccounted;
+		Native(Call);
+		const uint64 Raw = FPlatformTime::Cycles64() - Start;
+		const uint64 Inner = ProfileAccounted - AccountedBefore;
+		const uint64 Own = Raw > Inner ? Raw - Inner : 0;
+		FProfileCount& Count = NativeProfile.FindOrAdd(F);
+		Count.Cycles += Own;
+		++Count.Calls;
+		ProfileAccounted += Own;
+	}
+
+	void FScriptVM::SetProfiling(bool bOn)
+	{
+		if (bOn && !bProfiling)
+		{
+			ScriptProfile.Reset();
+			NativeProfile.Reset();
+			ProfileAccounted = 0;
+			ProfileInstructions = 0;
+		}
+		bProfiling = bOn;
+	}
+
+	void FScriptVM::TakeProfile(TArray<FProfileEntry>& OutScripts, TArray<FProfileEntry>& OutNatives, int64& OutInstructions)
+	{
+		auto Take = [](TMap<const FScriptFunction*, FProfileCount>& From, TArray<FProfileEntry>& Out)
+		{
+			Out.Reset(From.Num());
+			for (const TPair<const FScriptFunction*, FProfileCount>& P : From)
+			{
+				const FScriptFunction& F = *P.Key;
+				FProfileEntry& E = Out.AddDefaulted_GetRef();
+				E.Name = FString::Printf(TEXT("%s.%s"), F.Class ? *F.Class->Name.ToString() : TEXT("?"), F.Pex ? *F.Pex->Name.ToString() : TEXT("?"));
+				if (!F.State.IsNone()) E.Name += FString::Printf(TEXT(" (%s)"), *F.State.ToString());
+				E.Ms = FPlatformTime::ToMilliseconds64(P.Value.Cycles);
+				E.Calls = P.Value.Calls;
+			}
+			Out.Sort([](const FProfileEntry& A, const FProfileEntry& B) { return A.Ms > B.Ms; });
+			From.Reset();
+		};
+		Take(ScriptProfile, OutScripts);
+		Take(NativeProfile, OutNatives);
+		OutInstructions = ProfileInstructions;
+		ProfileInstructions = 0;
+		ProfileAccounted = 0;
+	}
+
 	FString FScriptVM::RunningFunction() const
 	{
 		if (!Running || Running->Frames.IsEmpty()) return FString();
@@ -918,10 +975,35 @@ namespace CEScript
 		const FStack* Outer = Running;
 		Running = &S;
 		ON_SCOPE_EXIT { Running = Outer; };
+		// Profiling: the time since the last mark goes to the function that ran, less what natives and other functions
+		// counted in it took. Marked when the running function changes and when the run ends.
+		const FScriptFunction* ProfiledF = nullptr;
+		uint64 ProfileMark = 0, AccountedAtMark = 0;
+		auto ProfileSlice = [&](const FScriptFunction* NextF)
+		{
+			const uint64 Time = FPlatformTime::Cycles64();
+			if (ProfiledF)
+			{
+				const uint64 Raw = Time - ProfileMark;
+				const uint64 Inner = ProfileAccounted - AccountedAtMark;
+				const uint64 Own = Raw > Inner ? Raw - Inner : 0;
+				ScriptProfile.FindOrAdd(ProfiledF).Cycles += Own;
+				ProfileAccounted += Own;
+			}
+			ProfiledF = NextF;
+			ProfileMark = Time;
+			AccountedAtMark = ProfileAccounted;
+		};
+		ON_SCOPE_EXIT { if (ProfiledF) ProfileSlice(nullptr); };
 		while (S.Status == FStack::EStatus::Ready && !S.Frames.IsEmpty() && Budget > 0)
 		{
 			--Budget;
 			FFrame& Fr = S.Frames.Last();
+			if (bProfiling)
+			{
+				++ProfileInstructions;
+				if (Fr.F != ProfiledF) ProfileSlice(Fr.F);
+			}
 			const TArray<FPexInstruction>& Code = Fr.F->Pex->Code;
 			if (!Code.IsValidIndex(Fr.PC))
 			{

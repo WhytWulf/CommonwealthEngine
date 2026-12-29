@@ -91,6 +91,24 @@ private:
 	/** Server: characters for the loaded cells' placed actors (spawned as cells load, removed as they unload). */
 	void TickActors();
 	TMap<FFormKey, TWeakObjectPtr<class ACECharacter>> PlacedCharacters;
+
+	/** Server: every character in this world by its placed reference (GetActorReference; players and other
+	 *  characters without one under the null key), so scripts' lookups cost one map lookup instead of a walk over all
+	 *  characters. Filled as characters spawn and InitAsNpc sets their reference; emptied as they end play. Weak:
+	 *  destroyed ones count as missing. */
+	TMap<FFormKey, TArray<TWeakObjectPtr<class ACECharacter>, TInlineAllocator<1>>> CharactersByReference;
+	FDelegateHandle CharacterSpawnedHandle;
+	void IndexCharacter(class ACECharacter& Character);
+	void HandleActorSpawned(AActor* Actor);
+	UFUNCTION()
+	void HandleIndexedCharacterEndPlay(AActor* Actor, EEndPlayReason::Type Reason);
+public:
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+	/** Server: the character whose placed reference this is (what scripts' Find matched by walking every character:
+	 *  GetActorReference() == Reference), or null. Not for PlayerRef / player references: those go by controller. */
+	class ACECharacter* FindCharacterByReference(const FFormKey& Reference) const;
+	/** Server: a character's placed reference was set or changed (InitAsNpc); OldReference: what it was before. */
+	void ReindexCharacter(class ACECharacter& Character, const FFormKey& OldReference);
 public:
 	/** Before an NPC is built (InitAsNpc): its levels from where it stands (FCELeveling). */
 	void LevelNpc(class ACECharacter& Character, const FFormKey& Base, const FFormKey& Reference, const FFormKey& Cell);
