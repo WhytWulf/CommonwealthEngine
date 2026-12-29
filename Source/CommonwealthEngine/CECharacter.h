@@ -585,6 +585,8 @@ public:
 	void ClientPushVelocity(FVector Start, FVector End, float Seconds, bool bGravity);
 	/** Swinging, or the player holding the attack button (IsAttacking). */
 	bool IsAttackingNow() const { return Melee.bSwinging || bAttackHeld; }
+	/** A menu came up: a held attack button is let go without swinging or firing, and aiming stops. */
+	void ReleaseCombatInput();
 	float ActionPoints = -1.f;
 	/** Holding breath on a scope (Shift): still, spending AP; out of AP, the scope shakes harder for a while. */
 	bool bHoldingBreath = false;

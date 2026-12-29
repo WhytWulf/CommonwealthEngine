@@ -788,6 +788,9 @@ bool ACEPlayerController::InputKey(const FInputKeyEventArgs& Params)
 	{
 		return true;
 	}
+	// Any other menu with the mouse (a message box, the front end's screens): its widgets get the clicks from Slate; one
+	// that reaches play would attack or aim with the weapon in hand.
+	if (IsLocalController() && Params.Key.IsMouseButton() && IsMenuOnScreen()) return true;
 	if (Photo.bOn && IsLocalController() && PhotoModeKey(Params)) return true;
 	if (Params.Event == IE_Pressed && IsLocalController() && FavoritesKey(Params.Key)) return true;
 	const bool bHandled = Super::InputKey(Params);
@@ -2115,10 +2118,30 @@ void ACEPlayerController::ClientPipTabValues_Implementation(const TArray<FCEForm
 	UE_LOG(LogCommonwealth, Log, TEXT("Pip-Boy tabs: %d values from the host (%d not 0)"), PipTabValues.Num(), Set);
 }
 
+bool ACEPlayerController::IsMenuOnScreen() const
+{
+	if (CustomMenus && CustomMenus->TakesInput()) return true;
+	if (!FrontEnd) return false;
+	if (FrontEnd->IsMessageBoxOpen()) return true;
+	// (The dialogue screen leaves the button to play: it clicks through what's being said, AttackPressed.)
+	const FCEFrontEnd::EScreen Screen = FrontEnd->GetScreen();
+	return Screen != FCEFrontEnd::EScreen::None && Screen != FCEFrontEnd::EScreen::Dialogue;
+}
+
 void ACEPlayerController::Tick(float DeltaSeconds)
 {
 	if (bAreaPending) DeliverArea();
 	Super::Tick(DeltaSeconds);
+	if (IsLocalController())
+	{
+		// A menu coming up while the attack button is held (or aiming): let go, or it fires on through the menu.
+		const bool bMenu = IsMenuOnScreen();
+		if (bMenu && !bMenuWasOnScreen)
+		{
+			if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->ReleaseCombatInput();
+		}
+		bMenuWasOnScreen = bMenu;
+	}
 	if (Photo.bOn) TickPhotoMode(DeltaSeconds);
 	TickItemPreview(DeltaSeconds);
 	if (GetWorld()->GetTimeSeconds() < AutoTurnUntil)

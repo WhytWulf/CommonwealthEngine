@@ -1898,6 +1898,8 @@ void FCEWorkshopKeys::Tick(const float, FSlateApplication&, TSharedRef<ICursor>)
 
 bool FCEWorkshopKeys::HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event)
 {
+	// A menu over the workshop (the scrap question, the wait menu) has the keys and the mouse.
+	if (const ACEPlayerController* MenuPC = Owner.Get(); MenuPC && MenuPC->IsMenuOnScreen()) return false;
 	const UConsole* Console = GEngine && GEngine->GameViewport ? GEngine->GameViewport->ViewportConsole.Get() : nullptr;
 	if (Console && Console->ConsoleActive()) return false;
 	if (Event.GetKey() == EKeys::V && !Event.IsRepeat()) VDown = FPlatformTime::Seconds();
@@ -1948,12 +1950,16 @@ bool FCEWorkshopKeys::HandleMouseWheelOrGestureEvent(FSlateApplication&, const F
 
 bool FCEWorkshopKeys::HandleMouseButtonDownEvent(FSlateApplication&, const FPointerEvent& Event)
 {
+	// A menu over the workshop (the scrap question, the wait menu) has the keys and the mouse.
+	if (const ACEPlayerController* MenuPC = Owner.Get(); MenuPC && MenuPC->IsMenuOnScreen()) return false;
 	FCEWorkshopMode* M = Mode();
 	return M && M->IsActive() && M->OnKey(Event.GetEffectingButton(), true);
 }
 
 bool FCEWorkshopKeys::HandleMouseButtonUpEvent(FSlateApplication&, const FPointerEvent& Event)
 {
+	// A menu over the workshop (the scrap question, the wait menu) has the keys and the mouse.
+	if (const ACEPlayerController* MenuPC = Owner.Get(); MenuPC && MenuPC->IsMenuOnScreen()) return false;
 	FCEWorkshopMode* M = Mode();
 	return M && M->IsActive() && M->OnKey(Event.GetEffectingButton(), false);
 }

@@ -473,10 +473,13 @@ void FCEFrontEnd::SetInputForMenu(bool bMenu)
 	Owner->SetShowMouseCursor(bMenu);
 	Owner->SetIgnoreMoveInput(bMenu);
 	Owner->SetIgnoreLookInput(bMenu);
-	if (bMenu && Widget)
+	// (A message box alone, as the workshop's scrap question over play, takes the input as a screen does: without it the
+	// cursor showed but clicks went on to play, firing the weapon in hand.)
+	const TSharedPtr<SWidget> Focus = Widget ? Widget : (IsMessageBoxOpen() ? BoxWidget : nullptr);
+	if (bMenu && Focus)
 	{
 		FInputModeUIOnly Mode;
-		if (Widget->SupportsKeyboardFocus()) Mode.SetWidgetToFocus(Widget);
+		if (Focus->SupportsKeyboardFocus()) Mode.SetWidgetToFocus(Focus);
 		Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
 		Owner->SetInputMode(Mode);
 	}

@@ -1354,6 +1354,13 @@ void ACECharacter::AttackReleased()
 	bAttackHeld = false;
 }
 
+void ACECharacter::ReleaseCombatInput()
+{
+	bAttackHeld = false;
+	bPressSwung = true; // (a release still to come doesn't swing)
+	if (IsLocallyControlled()) ServerSetAiming(false);
+}
+
 void ACECharacter::ServerPowerAttack_Implementation()
 {
 	bPowerAttackNext = true;

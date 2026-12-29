@@ -1165,6 +1165,9 @@ public:
 	class FCEFrontEnd* GetFrontEnd() const { return FrontEnd.Get(); }
 	/** Mods' own Flash menus open here (F4SE custom menus). */
 	class FCECustomMenus* GetCustomMenus() const { return CustomMenus.Get(); }
+	/** A menu is up that has the mouse (a message box such as the workshop's scrap question, the wait menu, the Pip-Boy,
+	 *  a container, a mod's Flash menu that takes input...): mouse buttons are the menu's, not attack or aim. */
+	bool IsMenuOnScreen() const;
 
 	/** Console lines for our settings ("ce.Something 1") go to the console variables directly: the engine's own "CE"
 	 *  command (custom events) would otherwise take them, since "ce." reads as that command. */
@@ -1178,6 +1181,8 @@ public:
 	double ClientScriptStart = -1.0;
 
 private:
+	/** IsMenuOnScreen last tick (a menu coming up lets go of a held attack or aim). */
+	bool bMenuWasOnScreen = false;
 	uint32 ScriptInputDisabled = 0;
 	/** Server: the container this player has open (a body, or a placed container), and its contents' revision last sent. */
 	TWeakObjectPtr<class ACECharacter> OpenedBody;
