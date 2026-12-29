@@ -14,7 +14,7 @@ using namespace CEScript;
 namespace
 {
 	/** Bumped when what the subsystem writes changes; older saves are refused (with a message). */
-	constexpr uint32 SubsystemVersion = 28;
+	constexpr uint32 SubsystemVersion = 29;
 	/** The oldest save this game still reads (1: before discovered map markers). */
 	constexpr uint32 OldestReadVersion = 1;
 
@@ -186,6 +186,8 @@ TArray<uint8> UCEScriptSubsystem::SaveState(FString* OutSummary)
 	Ar << S.RecordEdits;
 	// SAF's skeletal adjustments (scripts' and the Screen Archer Menu's poses), per actor.
 	Ar << S.SafActors << S.SafNextHandle;
+	// Start game enabled quests tried already (a refused one isn't tried on every load).
+	Ar << S.StartQuestsTried;
 
 	W.WriteVM();
 	TArray<uint8> Out = W.Finish();
@@ -430,6 +432,9 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 		for (TPair<FFormKey, FCESafActor>& A : S.SafActors) A.Value.Revision = LoadedRevision;
 		S.SafNextHandle = FMath::Max(S.SafNextHandle, 1);
 	}
+	// (Saves before 29: none known tried, the next load tries the ones that never ran once.)
+	S.StartQuestsTried.Reset();
+	if (Version >= 29) Ar << S.StartQuestsTried;
 	if (Version < 27)
 	{
 		// Older saves kept the recipe setters' values as reference forms and texts: moved into the record edits.
@@ -536,6 +541,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	// Sent once the player's character is in the world (Tick), as the game sends it with the player loaded: mods read
 	// the inventory there.
 	bPlayerLoadGamePending = true;
+	bStartQuestsAfterLoad = true;
 	bPlayerCharacterRestored = false;
 	LoadHoldSeconds = 0.f;
 	bPclStartupPending = true;

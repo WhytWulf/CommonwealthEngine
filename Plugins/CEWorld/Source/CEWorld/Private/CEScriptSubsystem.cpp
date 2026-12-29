@@ -894,6 +894,13 @@ void UCEScriptSubsystem::Tick(float DeltaTime)
 	// After a load, scripts wait (their clock too) until the player is back in the world, as the game's loading screen
 	// holds them: a saved timer firing before that saw the player nowhere (Settlement Tidy Bot took the prewar morning
 	// for over and stopped MQ101).
+	// Start game enabled quests that never ran (a plugin added since the save, a required alias that found nothing then),
+	// once, under the loading screen: their first alias searches build the world's indexes (seconds in a big load order).
+	if (bStartQuestsAfterLoad)
+	{
+		bStartQuestsAfterLoad = false;
+		StartGameEnabledQuests(true);
+	}
 	if (bPlayerLoadGamePending && (!bPlayerCharacterRestored || !State || State->LoadedCells.IsEmpty()) && (LoadHoldSeconds += DeltaTime) < 30.f)
 	{
 		return;

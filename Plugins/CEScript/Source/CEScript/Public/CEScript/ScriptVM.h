@@ -222,6 +222,11 @@ namespace CEScript
 			int32 Errors = 0;
 			TArray<FString> Samples;
 			TSet<FName> MissingNatives;
+			/** Each distinct error and how often: "Script.Function: message" (the function it happened in). The first
+			 *  64; the rest count under "(more)". For telling known ones apart (the mod audit). */
+			TMap<FString, int32> Kinds;
+			/** The scripts whose stacks they started in (by-owner issues: the audit's fallback when the owner has no form). */
+			TSet<FName> Classes;
 		};
 		const TMap<FName, FClassIssues>& GetIssuesByClass() const { return IssuesByClass; }
 		/** Problems by the host object whose script started the stack (HostId). */

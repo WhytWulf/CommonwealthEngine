@@ -258,6 +258,8 @@ struct FCEScriptState
 	TMap<FFormKey, FFormKey> LocationZones;
 	int32 WeaponEditRevision = 0;
 	int32 SafNextHandle = 1;
+	/** Start game enabled quests already tried (a new game's, or after a load): not tried again on later loads. */
+	TSet<FFormKey> StartQuestsTried;
 	/** Settlements: what was built (reference -> its workbench) and references of the world scrapped. */
 	TMap<FFormKey, FFormKey> WorkshopPlaced;
 	/** Dropped items lying in the world (among WorkshopPlaced, no workbench): how many each is. */

@@ -1741,6 +1741,8 @@ private:
 	TConstArrayView<FFormKey> PlacedActorsOf(const FFormKey& Base);
 	/** Starts the quests marked start game enabled (once, as a new game does). */
 	void StartGameQuests();
+	/** Starts start game enabled quests: all (a new game), or after a load the ones that never ran. */
+	void StartGameEnabledQuests(bool bAfterLoad);
 	/** Where a reference is (game units): a character's live position, else its placement. */
 	bool LocateReference(const FFormKey& Reference, FPlacement& Out) const;
 	/** A condition-matched alias's first candidates: the characters in the world (only them if the alias is for actors
@@ -1808,6 +1810,8 @@ private:
 	bool bGameQuestsStarted = false;
 	/** A game was loaded: OnPlayerLoadGame goes out once the player's character is in the world (its inventory there). */
 	bool bPlayerLoadGamePending = false;
+	/** A save just loaded: start game enabled quests that never ran get tried (Tick, under the loading screen). */
+	bool bStartQuestsAfterLoad = false;
 	bool bPlayerCharacterRestored = false;
 	/** Real seconds scripts have been held after a load, waiting for the player to be in the world. */
 	float LoadHoldSeconds = 0.f;

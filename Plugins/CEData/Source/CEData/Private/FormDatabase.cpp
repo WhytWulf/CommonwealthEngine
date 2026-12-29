@@ -63,6 +63,8 @@ bool FFormDatabase::Build(const FLoadOrder& LoadOrder, FPathResolver ResolvePath
 		FPluginScanResult Scan;
 		const bool bOk = CEData::ScanPlugin(File->Path, Entry.Header, Scan, OutError, [&](const FPluginRecordInfo& Info)
 		{
+			// A record with FormID 0 (a few mods' navmeshes) is no form: indexed, it would answer every lookup of an empty key.
+			if (Info.Form.IsNull()) return;
 			// Later plugins overwrite earlier ones: the last record wins.
 			FLocation Location{ PluginIndex, Info.Offset, Info.Type, Info.IsDeleted(), Info.IsPersistent() };
 			// Partial forms (quests and topics adding to others', cells and worldspaces changing a few fields) keep

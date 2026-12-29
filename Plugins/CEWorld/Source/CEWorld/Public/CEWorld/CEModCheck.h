@@ -36,6 +36,8 @@ struct CEWORLD_API FCEModCheck
 		int32 ImplementedNatives = 0;
 		/** Its plugins had script errors or never-started quests in the setup's last mod audit. */
 		bool bAuditIssues = false;
+		/** The audit found only the mod's own known script problems (ones the original game has too): not a problem here. */
+		bool bAuditOwnOnly = false;
 	};
 
 	/** "MyFallout4Instance, profile Default", or "Fallout 4". */

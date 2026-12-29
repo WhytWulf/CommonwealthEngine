@@ -152,18 +152,20 @@ FCEModCheck FCEModCheck::Run(const FCEGameData::FSource& Source, TFunction<void(
 	};
 
 	// The setup's last mod audit: plugins it flagged.
-	TSet<FString> Audited;
+	TSet<FString> Audited, AuditedOwn;
 	{
 		TArray<FString> Lines;
 		FFileHelper::LoadFileToStringArray(Lines, *FPaths::Combine(FCEGameData::SavedDirFor(Source), TEXT("ModAudit.txt")));
 		for (const FString& Line : Lines)
 		{
 			// "  18 !!  TortureDevices.esm: 241 new, ..."
+			// ("  30 ok* Some.esm: ..." - only the mod's own known problems.)
 			const int32 Bang = Line.Find(TEXT(" !!  "));
-			if (Bang == INDEX_NONE) continue;
-			FString Name = Line.Mid(Bang + 5);
+			const int32 Own = Bang == INDEX_NONE ? Line.Find(TEXT(" ok* ")) : INDEX_NONE;
+			if (Bang == INDEX_NONE && Own == INDEX_NONE) continue;
+			FString Name = Line.Mid((Bang != INDEX_NONE ? Bang : Own) + 5).TrimStart();
 			int32 Colon;
-			if (Name.FindChar(TEXT(':'), Colon)) Audited.Add(Name.Left(Colon).ToLower());
+			if (Name.FindChar(TEXT(':'), Colon)) (Bang != INDEX_NONE ? Audited : AuditedOwn).Add(Name.Left(Colon).ToLower());
 		}
 	}
 
@@ -243,6 +245,7 @@ FCEModCheck FCEModCheck::Run(const FCEGameData::FSource& Source, TFunction<void(
 				continue;
 			}
 			Mod.bAuditIssues |= Audited.Contains(Plugin.ToLower());
+			Mod.bAuditOwnOnly |= AuditedOwn.Contains(Plugin.ToLower());
 			const FString* Path = DataRoot.Find(Plugin.ToLower());
 			FPluginHeader Header;
 			FString Error;
@@ -319,6 +322,7 @@ FCEModCheck FCEModCheck::Run(const FCEGameData::FSource& Source, TFunction<void(
 		}
 		if (Inactive.Num() && Inactive.Num() == Mod.Plugins.Num() && Mod.Status != EStatus::Problem) Notes.Add(TEXT("its plugins aren't active"));
 		if (Mod.bAuditIssues) Notes.Add(TEXT("script errors in the last mod audit"));
+		else if (Mod.bAuditOwnOnly) Notes.Add(TEXT("the mod's own script errors (the original game has them too)"));
 		Mod.Note = FString::Join(Notes, TEXT("; "));
 		Out.Mods.Add(MoveTemp(Mod));
 	}

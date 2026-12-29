@@ -34,6 +34,18 @@ namespace
 		}
 		return false;
 	}
+
+	/** A base record has a keyword: its own, or for an actor base its race's too (as HasKeyword on the actor). */
+	bool BaseHasKeyword(const UCEScriptSubsystem& S, const FFormKey& Base, const FFormKey& Keyword)
+	{
+		FRecordData R;
+		if (!S.ReadRecord(Base, R)) return false;
+		if (ListHas(R, Tag("KWDA"), Keyword)) return true;
+		if (R.Type != Tag("NPC_")) return false;
+		const FFormKey Race = R.GetFormKey(Tag("RNAM"));
+		FRecordData RaceRecord;
+		return !Race.IsNull() && S.ReadRecord(Race, RaceRecord) && ListHas(RaceRecord, Tag("KWDA"), Keyword);
+	}
 }
 
 TConstArrayView<FFormKey> UCEScriptSubsystem::PlacedActorsOf(const FFormKey& Base)
@@ -857,8 +869,7 @@ TOptional<FFormKey> UCEScriptSubsystem::FindAliasFill(const FFormKey& Quest, con
 				With = &State->PersistentByKeyword.Add(Keyword->Param1Form);
 				for (const TPair<FFormKey, TArray<FFormKey>>& Of : State->PersistentByBase)
 				{
-					FRecordData B;
-					if (ReadRecord(Of.Key, B) && ListHas(B, Tag("KWDA"), Keyword->Param1Form)) With->Append(Of.Value);
+					if (BaseHasKeyword(*this, Of.Key, Keyword->Param1Form)) With->Append(Of.Value);
 				}
 			}
 			Candidates.Append(*With);
@@ -943,8 +954,7 @@ TOptional<TArray<FFormKey>> UCEScriptSubsystem::FindCollectionFill(const FFormKe
 		{
 			for (const TPair<FFormKey, TArray<FFormKey>>& Of : State->PersistentByBase)
 			{
-				FRecordData B;
-				if (ReadRecord(Of.Key, B) && ListHas(B, Tag("KWDA"), Narrow->Param1Form)) Candidates.Append(Of.Value);
+				if (BaseHasKeyword(*this, Of.Key, Narrow->Param1Form)) Candidates.Append(Of.Value);
 			}
 		}
 		else

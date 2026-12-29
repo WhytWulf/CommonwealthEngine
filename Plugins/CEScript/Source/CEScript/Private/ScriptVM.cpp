@@ -176,15 +176,22 @@ namespace CEScript
 		{
 			const FFrame& Fr = S.Frames[i];
 			const FPexFunction& P = *Fr.F->Pex;
-			const int32 Line = P.Lines.IsValidIndex(Fr.PC) ? P.Lines[Fr.PC] : -1;
-			Where += FString::Printf(TEXT("\n\t[%s].%s.%s() - line %d"), *Fr.F->Class->Name.ToString(), *Fr.F->State.ToString(), *P.Name.ToString(), Line);
+			// (The empty state isn't printed, as "None" read like a None object.)
+			const FString State = Fr.F->State.IsNone() ? FString() : Fr.F->State.ToString() + TEXT(".");
+			Where += FString::Printf(TEXT("\n\t[%s].%s%s() - line %d"), *Fr.F->Class->Name.ToString(), *State, *P.Name.ToString(), Fr.Line());
 		}
 		if (S.Frames.Num())
 		{
-			auto Note = [&Message](FClassIssues& Issues)
+			const FFrame& In = S.Frames.Last();
+			const FString Kind = FString::Printf(TEXT("%s.%s: %s"), *In.F->Class->Name.ToString(), *In.F->Pex->Name.ToString(), *Message);
+			const FName Started = S.Frames[0].F->Class->Name;
+			auto Note = [&Message, &Kind, Started](FClassIssues& Issues)
 			{
 				++Issues.Errors;
 				if (Issues.Samples.Num() < 3 && !Issues.Samples.Contains(Message)) Issues.Samples.Add(Message);
+				if (int32* N = Issues.Kinds.Find(Kind)) ++*N;
+				else ++Issues.Kinds.FindOrAdd(Issues.Kinds.Num() < 64 ? Kind : FString(TEXT("(more)")));
+				Issues.Classes.Add(Started);
 			};
 			if (const TSharedPtr<FScriptGameObject> Owner = S.Frames[0].Self ? S.Frames[0].Self->Owner.Pin() : nullptr) Note(IssuesByOwner.FindOrAdd(Owner->HostId));
 			else Note(IssuesByClass.FindOrAdd(S.Frames[0].F->Class->Name));
@@ -965,7 +972,7 @@ namespace CEScript
 			const FFrame& Fr = Running->Frames[i];
 			const FPexFunction& P = *Fr.F->Pex;
 			if (!Out.IsEmpty()) Out += TEXT(" <- ");
-			Out += FString::Printf(TEXT("%s.%s() line %d"), *Fr.F->Class->Name.ToString(), *P.Name.ToString(), P.Lines.IsValidIndex(Fr.PC) ? P.Lines[Fr.PC] : -1);
+			Out += FString::Printf(TEXT("%s.%s() line %d"), *Fr.F->Class->Name.ToString(), *P.Name.ToString(), Fr.Line());
 		}
 		return Out;
 	}
@@ -1010,6 +1017,7 @@ namespace CEScript
 				Return(S, Default(Fr.F->Pex->ReturnType, FPexValue(), *Fr.F->Class->File));
 				continue;
 			}
+			Fr.InstrPC = Fr.PC;
 			const FPexInstruction& I = Code[Fr.PC];
 			const TArray<FOperand>& O = Fr.F->Operands[Fr.PC];
 			int32 Next = Fr.PC + 1;

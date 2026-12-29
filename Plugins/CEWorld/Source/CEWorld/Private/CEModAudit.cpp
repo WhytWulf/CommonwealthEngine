@@ -103,63 +103,119 @@ FString UCEScriptSubsystem::AuditMods(const FString& Path, const FString& Only)
 	}
 
 	// Script issues: by the form whose script started the stack (its winning record's plugin attached the script), else
-	// (stacks with no object: global functions) by script, for every plugin attaching it.
-	TMap<FName, FScriptVM::FClassIssues> ByPlugin;
+	// (stacks with no object, global functions, or an owner with no form such as an active magic effect) by the scripts
+	// they started in, for every plugin attaching one.
+	struct FPluginIssues
+	{
+		int32 Errors = 0;
+		TMap<FString, int32> Kinds; // "Form: Script.Function: message" or "Script.Function: message"
+		TSet<FName> MissingNatives;
+	};
+	TMap<FName, FPluginIssues> ByPlugin;
+	TMap<FName, FScriptVM::FClassIssues> ByClass = VM->GetIssuesByClass();
 	for (const TPair<uint64, FScriptVM::FClassIssues>& Owned : VM->GetIssuesByOwner())
 	{
 		FFormKey Form;
 		if (const FFormKey* F = ObjectForms.Find(Owned.Key)) Form = *F;
 		else if (const TPair<FFormKey, int32>* Alias = State->AliasOfHost.Find(Owned.Key)) Form = Alias->Key;
 		if (const FFormKey* Base = State->Created.Find(Form)) Form = *Base;
-		const FFormDatabase::FLocation* Where = Db.Find(Form);
-		if (!Where) continue;
-		FScriptVM::FClassIssues& P = ByPlugin.FindOrAdd(Db.GetPluginName(Where->Plugin));
+		const FFormDatabase::FLocation* Where = Form.IsNull() ? nullptr : Db.Find(Form);
+		if (!Where)
+		{
+			for (const FName Class : Owned.Value.Classes)
+			{
+				FScriptVM::FClassIssues& C = ByClass.FindOrAdd(Class);
+				C.Errors += Owned.Value.Errors;
+				for (const TPair<FString, int32>& K : Owned.Value.Kinds) C.Kinds.FindOrAdd(K.Key) += K.Value;
+				C.MissingNatives.Append(Owned.Value.MissingNatives);
+				break; // (one: counted once)
+			}
+			continue;
+		}
+		FPluginIssues& P = ByPlugin.FindOrAdd(Db.GetPluginName(Where->Plugin));
 		P.Errors += Owned.Value.Errors;
-		for (const FString& S : Owned.Value.Samples) if (P.Samples.Num() < 4 && !P.Samples.Contains(S)) P.Samples.Add(Form.ToString() + TEXT(": ") + S);
+		for (const TPair<FString, int32>& K : Owned.Value.Kinds) P.Kinds.FindOrAdd(Form.ToString() + TEXT(": ") + K.Key) += K.Value;
 		P.MissingNatives.Append(Owned.Value.MissingNatives);
 	}
-	const TMap<FName, FScriptVM::FClassIssues>& Issues = VM->GetIssuesByClass();
 	const TSet<FName>& MissingScripts = VM->GetMissingScripts();
 	auto ScriptFile = [](FName Script) { return TEXT("scripts/") + Script.ToString().Replace(TEXT(":"), TEXT("/")).ToLower() + TEXT(".pex"); };
 
+	// Known mod-side problems (ModAuditKnown.txt beside the audit, the user's own, kept by hand): "<plugin>: <text>" per
+	// line, text found in an error ("Script.Function: message") or a start quest ("never started: <EditorID>"). Ones the
+	// original game has too (a property the mod never fills, a form its plugin doesn't have): listed as the mod's own,
+	// not as something wrong here.
+	TMap<FString, TArray<FString>> Known;
+	{
+		TArray<FString> Lines;
+		FFileHelper::LoadFileToStringArray(Lines, *FPaths::Combine(FPaths::GetPath(Path), TEXT("ModAuditKnown.txt")));
+		for (FString Line : Lines)
+		{
+			Line.TrimStartAndEndInline();
+			FString Plugin, Text;
+			if (Line.IsEmpty() || Line.StartsWith(TEXT("#")) || !Line.Split(TEXT(": "), &Plugin, &Text)) continue;
+			Known.FindOrAdd(Plugin.ToLower()).Add(Text.TrimStartAndEnd());
+		}
+	}
+
 	FString Out;
-	int32 Index = 0, Clean = 0;
+	int32 Index = 0, Clean = 0, OwnOnly = 0;
 	for (const FLoadOrder::FEntry& E : Entries)
 	{
 		++Index;
 		if (!Only.IsEmpty() && !E.Name.ToString().Contains(Only)) continue;
 		const FPluginAudit& A = Audits[E.Name];
-		TArray<FString> Missing, Errors, Natives;
-		int32 ErrorCount = 0;
+		const TArray<FString>* KnownHere = Known.Find(E.Name.ToString().ToLower());
+		auto IsKnown = [KnownHere](const FString& What)
+		{
+			if (KnownHere) for (const FString& K : *KnownHere) if (What.Contains(K)) return true;
+			return false;
+		};
+		TArray<FString> Missing, Errors, Own, Natives, NotRunning;
+		int32 ErrorCount = 0, OwnCount = 0;
+		auto AddKind = [&](const FString& Kind, int32 Count)
+		{
+			const FString Shown = Kind.Left(220) + (Count > 1 ? FString::Printf(TEXT(" (%d times)"), Count) : FString());
+			if (Kind != TEXT("(more)") && IsKnown(Kind)) { OwnCount += Count; if (Own.Num() < 6) Own.Add(Shown); }
+			else { ErrorCount += Count; if (Errors.Num() < 6) Errors.Add(Shown); }
+		};
 		TArray<FName> Scripts = A.Scripts.Array();
 		Scripts.Sort(FNameLexicalLess());
 		for (const FName Script : Scripts)
 		{
 			if (MissingScripts.Contains(Script) || !Data->GetVfs().Exists(ScriptFile(Script))) Missing.Add(Script.ToString());
-			if (const FScriptVM::FClassIssues* I = Issues.Find(Script))
+			if (const FScriptVM::FClassIssues* I = ByClass.Find(Script))
 			{
-				ErrorCount += I->Errors;
-				for (const FString& S : I->Samples) if (Errors.Num() < 4) Errors.Add(Script.ToString() + TEXT(": ") + S.Left(160));
+				for (const TPair<FString, int32>& K : I->Kinds) AddKind(K.Key, K.Value);
 				for (const FName N : I->MissingNatives) Natives.AddUnique(N.ToString());
 			}
 		}
-		if (const FScriptVM::FClassIssues* P = ByPlugin.Find(E.Name))
+		if (const FPluginIssues* P = ByPlugin.Find(E.Name))
 		{
-			ErrorCount += P->Errors;
-			for (const FString& S : P->Samples) if (Errors.Num() < 4) Errors.Add(S.Left(200));
+			for (const TPair<FString, int32>& K : P->Kinds) AddKind(K.Key, K.Value);
 			for (const FName N : P->MissingNatives) Natives.AddUnique(N.ToString());
 		}
-		const bool bClean = A.MissingMasters.IsEmpty() && A.NotRunning.IsEmpty() && ErrorCount == 0;
+		for (const FString& Q : A.NotRunning)
+		{
+			FString Id = Q;
+			int32 Space;
+			if (Id.FindChar(TEXT(' '), Space)) Id.LeftInline(Space);
+			if (IsKnown(TEXT("never started: ") + Id)) { ++OwnCount; Own.Add(TEXT("start quest never started: ") + Q); }
+			else NotRunning.Add(Q);
+		}
+		const bool bClean = A.MissingMasters.IsEmpty() && NotRunning.IsEmpty() && ErrorCount == 0;
 		Clean += bClean;
-		Out += FString::Printf(TEXT("%4d %s %s: %d new, %d overrides, %d scripts, %d start quests\n"), Index, bClean ? TEXT("ok ") : TEXT("!! "), *E.Name.ToString(),
+		OwnOnly += bClean && OwnCount > 0;
+		// "ok*": nothing wrong here, the mod's own known problems only.
+		Out += FString::Printf(TEXT("%4d %s %s: %d new, %d overrides, %d scripts, %d start quests\n"), Index, !bClean ? TEXT("!! ") : OwnCount ? TEXT("ok*") : TEXT("ok "), *E.Name.ToString(),
 			A.NewForms, A.Overrides, Scripts.Num(), A.StartQuests);
 		if (A.MissingMasters.Num()) Out += TEXT("       missing masters: ") + FString::Join(A.MissingMasters, TEXT(", ")) + TEXT("\n");
-		if (A.NotRunning.Num()) Out += TEXT("       start quests that never started: ") + FString::Join(A.NotRunning, TEXT(", ")) + TEXT("\n");
+		if (NotRunning.Num()) Out += TEXT("       start quests that never started: ") + FString::Join(NotRunning, TEXT(", ")) + TEXT("\n");
 		if (Missing.Num()) Out += TEXT("       attached scripts no file provides (skipped, as the game does): ") + FString::Join(Missing, TEXT(", ")) + TEXT("\n");
 		if (ErrorCount) Out += FString::Printf(TEXT("       %d script errors:\n"), ErrorCount) + TEXT("         ") + FString::Join(Errors, TEXT("\n         ")) + TEXT("\n");
+		if (OwnCount) Out += FString::Printf(TEXT("       %d of the mod's own (the original game has them too):\n"), OwnCount) + TEXT("         ") + FString::Join(Own, TEXT("\n         ")) + TEXT("\n");
 		if (Natives.Num()) Out += TEXT("       natives not implemented: ") + FString::Join(Natives, TEXT(", ")) + TEXT("\n");
 	}
-	const FString Summary = FString::Printf(TEXT("%d plugins, %d with nothing found wrong\n"), Entries.Num(), Clean);
+	const FString Summary = FString::Printf(TEXT("%d plugins, %d with nothing found wrong (%d of them with only the mod's own known problems)\n"), Entries.Num(), Clean, OwnOnly);
 	FFileHelper::SaveStringToFile(Summary + Out, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 	return Summary;
 }

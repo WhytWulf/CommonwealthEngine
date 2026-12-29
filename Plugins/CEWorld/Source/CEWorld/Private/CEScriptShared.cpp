@@ -931,7 +931,12 @@ void UCEScriptSubsystem::StartGameQuests()
 {
 	if (bGameQuestsStarted || !VM || !State) return;
 	bGameQuestsStarted = true;
-	if (!CVarStartQuests.GetValueOnGameThread()) return;
+	StartGameEnabledQuests(false);
+}
+
+void UCEScriptSubsystem::StartGameEnabledQuests(bool bAfterLoad)
+{
+	if (!VM || !State || !State->Quests || !CVarStartQuests.GetValueOnGameThread()) return;
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	if (!Data) return;
 	const double Begin = FPlatformTime::Seconds();
@@ -941,11 +946,20 @@ void UCEScriptSubsystem::StartGameQuests()
 	TArray<TSharedPtr<FScriptData>> Scripts;
 	Records.SetNum(Quests.Num());
 	Scripts.SetNum(Quests.Num());
+	const FCEQuests& QuestState = *State->Quests;
+	const TSet<FFormKey>& Tried = State->StartQuestsTried;
 	ParallelFor(Quests.Num(), [&](int32 i)
 	{
+		// After a load only the start game enabled ones that never ran are wanted: skip the rest before decoding (the cost).
+		if (bAfterLoad && (Tried.Contains(Quests[i]) || QuestState.IsRunning(Quests[i]) || QuestState.IsCompleted(Quests[i]) || QuestState.GetStarts(Quests[i]) > 0)) return;
 		FRecordData R;
 		FString Error;
 		if (!Data->GetDatabase().Read(Quests[i], R, Error)) return;
+		if (bAfterLoad)
+		{
+			const TConstArrayView<uint8> Header = R.Get(Tag("DNAM")); // (the first: the quest's data)
+			if (Header.Num() < 2 || !(Header[0] & FQuestRecord::StartGameEnabled)) return;
+		}
 		const FLoadOrder::FEntry* Plugin = Data->GetLoadOrder().Find(R.Plugin);
 		TSharedPtr<FQuestRecord> Q = MakeShared<FQuestRecord>();
 		if (!CEData::DecodeQuest(R, Plugin && Plugin->Header.IsLocalized(), *Q)) return;
@@ -957,20 +971,35 @@ void UCEScriptSubsystem::StartGameQuests()
 	for (int32 i = 0; i < Quests.Num(); ++i)
 	{
 		if (!Records[i]) continue;
-		State->QuestRecords.Add(Quests[i], Records[i]);
-		State->QuestScripts.Add(Quests[i], Scripts[i]);
-		if (Records[i]->IsStartGameEnabled()) ToStart.Add(Quests[i]);
+		if (!bAfterLoad || !State->QuestRecords.Contains(Quests[i]))
+		{
+			State->QuestRecords.Add(Quests[i], Records[i]);
+			State->QuestScripts.Add(Quests[i], Scripts[i]);
+		}
+		if (!Records[i]->IsStartGameEnabled()) continue;
+		// After a load: the ones that never ran (a plugin added since, or a required alias that found nothing then),
+		// as the game starts a load order's start game enabled quests the save doesn't have running.
+		if (bAfterLoad && (State->Quests->IsRunning(Quests[i]) || State->Quests->IsCompleted(Quests[i]) || State->Quests->GetStarts(Quests[i]) > 0)) continue;
+		ToStart.Add(Quests[i]);
 	}
 	// Higher priority first, as the game orders them.
 	ToStart.Sort([&](const FFormKey& A, const FFormKey& B) { return State->QuestRecords[A]->Priority > State->QuestRecords[B]->Priority; });
 	int32 Refused = 0;
+	const double Read = FPlatformTime::Seconds();
 	for (const FFormKey& Quest : ToStart)
 	{
+		const double One = FPlatformTime::Seconds();
 		BindForm(Quest);
+		State->StartQuestsTried.Add(Quest);
 		if (!State->Quests->Start(Quest)) ++Refused;
+		if (FPlatformTime::Seconds() - One > 0.25)
+		{
+			const TSharedPtr<FQuestRecord>* Q = State->QuestRecords.Find(Quest);
+			UE_LOG(LogCEWorld, Log, TEXT("Scripts: starting %s took %.0f ms"), Q && *Q && !(*Q)->EditorId.IsEmpty() ? *(*Q)->EditorId : *Quest.ToString(), (FPlatformTime::Seconds() - One) * 1000.0);
+		}
 	}
-	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %d quests, %d start game enabled (%d didn't start: a required alias found nothing), in %.0f ms"), Quests.Num(),
-		ToStart.Num(), Refused, (FPlatformTime::Seconds() - Begin) * 1000.0);
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %d quests, %d start game enabled%s (%d didn't start: a required alias found nothing), in %.0f ms (%.0f reading)"), Quests.Num(),
+		ToStart.Num(), bAfterLoad ? TEXT(" that never ran, tried after the load") : TEXT(""), Refused, (FPlatformTime::Seconds() - Begin) * 1000.0, (Read - Begin) * 1000.0);
 }
 
 void UCEScriptSubsystem::OnPlayerSexChanged(bool bFemale)

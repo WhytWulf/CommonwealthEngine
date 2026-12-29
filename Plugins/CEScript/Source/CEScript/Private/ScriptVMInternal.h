@@ -12,6 +12,14 @@ namespace CEScript
 		TSharedPtr<FScriptInstance> Self;
 		TArray<FScriptValue> Locals;
 		int32 PC = 0;
+		/** The instruction being run (PC moves on before a call is made): errors and stacks name its line. -1: PC's. */
+		int32 InstrPC = -1;
+		/** The source line of the instruction this frame is on (for a caller, its call). */
+		int32 Line() const
+		{
+			const int32 At = InstrPC >= 0 ? InstrPC : PC;
+			return F && F->Pex && F->Pex->Lines.IsValidIndex(At) ? F->Pex->Lines[At] : -1;
+		}
 		/** While this frame calls another: where the result goes. */
 		const FScriptFunction::FOperand* Dest = nullptr;
 	};
