@@ -677,6 +677,24 @@ void FCEBehaviorRuntime::AdvanceModifier(FRef M, float Dt)
 	}
 }
 
+bool FCEBehaviorRuntime::NestedStateIs(FRef R, int32 Generator, int32 StateId) const
+{
+	// The state machine the state runs, through the wrappers Bethesda's graphs put round it (a dog's standing state runs
+	// a modifier generator over its idle state machine: read as no machine, its moveStart never took it walking).
+	int32 Inner = Generator;
+	for (int32 Depth = 0; Depth < 8 && Inner != INDEX_NONE; ++Depth)
+	{
+		const FHkbNode& Wrapped = Node({ R.Graph, Inner });
+		if (Wrapped.Type == EHkbNodeType::StateMachine) break;
+		if (Wrapped.Type != EHkbNodeType::ModifierGenerator && Wrapped.Type != EHkbNodeType::Passthrough) return false;
+		Inner = Wrapped.Child;
+	}
+	if (Inner == INDEX_NONE || Node({ R.Graph, Inner }).Type != EHkbNodeType::StateMachine) return false;
+	const FHkbNode& InnerNode = Node({ R.Graph, Inner });
+	const int32 InnerState = State({ R.Graph, Inner }).State;
+	return InnerNode.States.IsValidIndex(InnerState) && InnerNode.States[InnerState].Id == StateId;
+}
+
 bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
 {
 	static thread_local int32 Depth = 0;
@@ -692,14 +710,7 @@ bool FCEBehaviorRuntime::HandleEvent(FRef R, FName Event)
 			if (bWildcard && T.ToState == N.States[S.State].Id && !(T.Flags & TransitionAllowSelfFromAny)) return false;
 			// Only from one state of the state machine inside this one (sighted idle -> hip idle, sighted auto fire ->
 			// hip auto fire: the same event out of the sighted state, each for its own nested state).
-			if (!bWildcard && (T.Flags & TransitionFromNestedValid))
-			{
-				const int32 Inner = N.States[S.State].Generator;
-				if (Inner == INDEX_NONE || Node({ R.Graph, Inner }).Type != EHkbNodeType::StateMachine) return false;
-				const FHkbNode& InnerNode = Node({ R.Graph, Inner });
-				const int32 InnerState = State({ R.Graph, Inner }).State;
-				if (!InnerNode.States.IsValidIndex(InnerState) || InnerNode.States[InnerState].Id != T.FromNestedState) return false;
-			}
+			if (!bWildcard && (T.Flags & TransitionFromNestedValid) && !NestedStateIs(R, N.States[S.State].Generator, T.FromNestedState)) return false;
 			return N.States.ContainsByPredicate([&](const FHkbState& St) { return St.Id == T.ToState; });
 		};
 		const FHkbTransition* Fire = N.States[S.State].Transitions.FindByPredicate([&](const FHkbTransition& T) { return Matches(T, false); });
@@ -968,10 +979,294 @@ bool FCEBehaviorRuntime::SetDynamicClipTime(float Time)
 	return bSet;
 }
 
+namespace
+{
+	/** The clip a generator starts with (through wrappers, start states, first children); INDEX_NONE if none. */
+	int32 FirstClipUnder(const FHavokBehaviorGraph& G, int32 At)
+	{
+		for (int32 Depth = 0; Depth < 32 && G.Nodes.IsValidIndex(At); ++Depth)
+		{
+			const FHkbNode& N = G.Nodes[At];
+			switch (N.Type)
+			{
+			case EHkbNodeType::Clip: return At;
+			case EHkbNodeType::StateMachine:
+			{
+				const FHkbState* Start = N.States.FindByPredicate([&](const FHkbState& St) { return St.Id == N.StartState; });
+				if (!Start && N.States.Num()) Start = &N.States[0];
+				At = Start ? Start->Generator : INDEX_NONE;
+				break;
+			}
+			case EHkbNodeType::Blender:
+			case EHkbNodeType::Selector:
+			case EHkbNodeType::Layers:
+				At = N.Children.Num() ? N.Children[0].Generator : INDEX_NONE;
+				break;
+			default:
+				At = N.Child;
+				break;
+			}
+		}
+		return INDEX_NONE;
+	}
+
+	/** Each transition of the graph's state machines on an event (by name), with the state it goes to. */
+	template <typename F>
+	void ForEachTransitionTo(const FHavokBehaviorGraph& G, F&& Visit)
+	{
+		for (const FHkbNode& N : G.Nodes)
+		{
+			if (N.Type != EHkbNodeType::StateMachine) continue;
+			auto Take = [&](const FHkbTransition& T)
+			{
+				if (!G.Events.IsValidIndex(T.Event)) return;
+				const FHkbState* To = N.States.FindByPredicate([&](const FHkbState& St) { return St.Id == T.ToState; });
+				if (To) Visit(FName(*G.Events[T.Event]), *To);
+			};
+			for (const FHkbState& S : N.States) for (const FHkbTransition& T : S.Transitions) Take(T);
+			for (const FHkbTransition& T : N.WildcardTransitions) Take(T);
+		}
+	}
+}
+
+FString FCEBehaviorRuntime::EventClip(const FHavokBehaviorGraph& Graph, FName Event)
+{
+	FString Out;
+	ForEachTransitionTo(Graph, [&](FName Name, const FHkbState& To)
+	{
+		if (!Out.IsEmpty() || Name != Event) return;
+		const int32 Clip = FirstClipUnder(Graph, To.Generator);
+		if (Clip != INDEX_NONE) Out = Graph.Nodes[Clip].Animation;
+	});
+	return Out;
+}
+
+FString FCEBehaviorRuntime::FindEventClip(FName Event) const
+{
+	for (const FGraph& G : Graphs)
+	{
+		if (!G.Data) continue;
+		const FString Clip = EventClip(*G.Data, Event);
+		if (!Clip.IsEmpty()) return Clip;
+	}
+	return FString();
+}
+
+namespace
+{
+	/** Whether node At's generators (every child, running or not, in its own graph) lead to node Target. */
+	bool LeadsTo(const FHavokBehaviorGraph& G, int32 At, int32 Target, int32 Depth = 0)
+	{
+		if (At == Target) return true;
+		if (!G.Nodes.IsValidIndex(At) || Depth > 64) return false;
+		const FHkbNode& N = G.Nodes[At];
+		if (N.Child != INDEX_NONE && LeadsTo(G, N.Child, Target, Depth + 1)) return true;
+		for (const FHkbChild& C : N.Children) if (C.Generator != INDEX_NONE && LeadsTo(G, C.Generator, Target, Depth + 1)) return true;
+		for (const FHkbState& St : N.States) if (St.Generator != INDEX_NONE && LeadsTo(G, St.Generator, Target, Depth + 1)) return true;
+		return false;
+	}
+}
+
+bool FCEBehaviorRuntime::EnterMachineFor(FName Event)
+{
+	if (WouldAnswer(Event)) return true;
+	for (int32 g = 0; g < Graphs.Num(); ++g)
+	{
+		const TSharedPtr<const FHavokBehaviorGraph>& Data = Graphs[g].Data;
+		if (!Data || !Graphs[g].States.IsValidIndex(Data->Root) || !Graphs[g].States[Data->Root].bActive) continue;
+		// The machines taking the event.
+		for (int32 m = 0; m < Data->Nodes.Num(); ++m)
+		{
+			const FHkbNode& M = Data->Nodes[m];
+			if (M.Type != EHkbNodeType::StateMachine) continue;
+			auto On = [&](const FHkbTransition& T) { return Data->Events.IsValidIndex(T.Event) && FName(*Data->Events[T.Event]) == Event; };
+			bool bTakes = M.WildcardTransitions.ContainsByPredicate(On);
+			for (const FHkbState& St : M.States) bTakes = bTakes || St.Transitions.ContainsByPredicate(On);
+			if (!bTakes) continue;
+			// Down from the running machines: each step into the state the machine is under, until it runs.
+			for (int32 Step = 0; Step < 8 && !Graphs[g].States[m].bActive; ++Step)
+			{
+				bool bMoved = false;
+				for (int32 a = 0; a < Data->Nodes.Num() && !bMoved; ++a)
+				{
+					const FHkbNode& A = Data->Nodes[a];
+					const FNodeState& AS = Graphs[g].States[a];
+					if (A.Type != EHkbNodeType::StateMachine || !AS.bActive || a == m || !A.States.IsValidIndex(AS.State)) continue;
+					if (LeadsTo(*Data, A.States[AS.State].Generator, m)) continue; // already in the right state: further down
+					for (int32 t = 0; t < A.States.Num(); ++t)
+					{
+						if (t == AS.State || !LeadsTo(*Data, A.States[t].Generator, m)) continue;
+						SwitchState({ g, a }, t);
+						bMoved = true;
+						break;
+					}
+				}
+				if (!bMoved) break;
+			}
+			if (WouldAnswer(Event)) return true;
+		}
+	}
+	return false;
+}
+
+FString FCEBehaviorRuntime::PairedClipStem(const FString& Animation)
+{
+	FString Name = Animation;
+	Name.ReplaceInline(TEXT("\\"), TEXT("/"));
+	Name = FPaths::GetBaseFilename(Name).ToLower();
+	int32 At;
+	return Name.FindLastChar(TEXT('_'), At) && At > 0 ? Name.Left(At) : FString();
+}
+
+FName FCEBehaviorRuntime::FindPairedEvent(const FString& PartnerAnimation) const
+{
+	const FString Stem = PairedClipStem(PartnerAnimation);
+	const FString Partner = FPaths::GetBaseFilename(PartnerAnimation.Replace(TEXT("\\"), TEXT("/")));
+	if (Stem.IsEmpty()) return NAME_None;
+	FName Found;
+	for (const FGraph& G : Graphs)
+	{
+		if (!G.Data || !Found.IsNone()) continue;
+		ForEachTransitionTo(*G.Data, [&](FName Name, const FHkbState& To)
+		{
+			if (!Found.IsNone() || !Name.ToString().StartsWith(TEXT("pa_"))) return;
+			const int32 Clip = FirstClipUnder(*G.Data, To.Generator);
+			if (Clip == INDEX_NONE) return;
+			const FString& Animation = G.Data->Nodes[Clip].Animation;
+			// Its own half, not the partner's (a graph with both roles of a kill move).
+			if (PairedClipStem(Animation) == Stem && !FPaths::GetBaseFilename(Animation.Replace(TEXT("\\"), TEXT("/"))).Equals(Partner, ESearchCase::IgnoreCase)) Found = Name;
+		});
+	}
+	return Found;
+}
+
+bool FCEBehaviorRuntime::IsForwardGaitClip(const FString& Animation)
+{
+	FString Name = Animation;
+	Name.ReplaceInline(TEXT("\\"), TEXT("/"));
+	Name = FPaths::GetBaseFilename(Name).ToLower();
+	// Not a turn, start, stop, sidestep or backwards one (a dog's TrotFast is forward without saying so).
+	for (const TCHAR* Not : { TEXT("back"), TEXT("left"), TEXT("right"), TEXT("turn"), TEXT("start"), TEXT("stop"), TEXT("strafe"), TEXT("pivot"), TEXT("_to") })
+	{
+		if (Name.Contains(Not)) return false;
+	}
+	for (const TCHAR* Gait : { TEXT("walk"), TEXT("trot"), TEXT("jog"), TEXT("run"), TEXT("sprint"), TEXT("gallop"), TEXT("canter") })
+	{
+		if (Name.Contains(Gait)) return true;
+	}
+	return false;
+}
+
+float FCEBehaviorRuntime::GaitSpeedOf(FRef R) const
+{
+	if (R.Node == INDEX_NONE) return 0.f;
+	const uint64 Key = RefKey(R.Graph, R.Node);
+	if (const float* Known = GaitSpeeds.Find(Key)) return *Known;
+	float Speed = 0.f;
+	// Down the way the generator starts: wrappers, a state machine's start state, to one clip (blends aren't one gait).
+	FRef At = R;
+	for (int32 Depth = 0; Depth < 16 && At.Node != INDEX_NONE; ++Depth)
+	{
+		const FHkbNode& N = Node(At);
+		if (N.Type == EHkbNodeType::Clip)
+		{
+			if (IsForwardGaitClip(N.Animation))
+			{
+				const TSharedPtr<const FCEAnimClip> Clip = LoadClip(N.Animation);
+				if (Clip && Clip->Speed > 1.f) Speed = Clip->Speed;
+			}
+			break;
+		}
+		if (N.Type == EHkbNodeType::StateMachine)
+		{
+			const FHkbState* Start = N.States.FindByPredicate([&](const FHkbState& St) { return St.Id == N.StartState; });
+			if (!Start && N.States.Num()) Start = &N.States[0];
+			At = { At.Graph, Start ? Start->Generator : INDEX_NONE };
+		}
+		else if (N.Type == EHkbNodeType::ModifierGenerator || N.Type == EHkbNodeType::Passthrough) At = { At.Graph, N.Child };
+		else break;
+	}
+	GaitSpeeds.Add(Key, Speed);
+	return Speed;
+}
+
+void FCEBehaviorRuntime::MatchGait(FRef R)
+{
+	const FHkbNode& N = Node(R);
+	const FNodeState& S = State(R);
+	const float Current = GaitSpeedOf({ R.Graph, N.States[S.State].Generator });
+	if (Current <= 0.f) return; // not in a gait: standing, turning, attacking...
+	auto Error = [this](float ClipSpeed) { return FMath::Abs(FMath::Loge(AutoGaitSpeed / ClipSpeed)); };
+	// Another gait only once it fits clearly better (a sixth or so), so a speed between two doesn't flicker.
+	float Best = Error(Current) - 0.15f;
+	FName BestEvent;
+	auto Consider = [&](const FHkbTransition& T)
+	{
+		if (T.Flags & TransitionDisabled || T.Event == INDEX_NONE || !Condition(T.Condition)) return;
+		const int32 To = N.States.IndexOfByPredicate([&](const FHkbState& St) { return St.Id == T.ToState; });
+		if (To == INDEX_NONE || To == S.State) return;
+		const float Speed = GaitSpeedOf({ R.Graph, N.States[To].Generator });
+		if (Speed <= 0.f) return;
+		const float E = Error(Speed);
+		if (E < Best)
+		{
+			Best = E;
+			BestEvent = EventName(R.Graph, T.Event);
+		}
+	};
+	for (const FHkbTransition& T : N.States[S.State].Transitions) Consider(T);
+	for (const FHkbTransition& T : N.WildcardTransitions) Consider(T);
+	if (!BestEvent.IsNone())
+	{
+		Queue.Add(BestEvent);
+		return;
+	}
+	// Staying: the forward clips playing in this gait run at the speed travelled (their playback variables, which the
+	// game's movement fills in; ones a caller sets are its own).
+	TSet<uint64> Running;
+	CollectActive({ R.Graph, N.States[S.State].Generator }, Running);
+	for (const uint64 Key : Running)
+	{
+		const FRef C{ int32(Key >> 32), int32(uint32(Key)) };
+		const FHkbNode& Clip = Node(C);
+		const FNodeState& CS = State(C);
+		if (Clip.Type != EHkbNodeType::Clip || !CS.Clip || CS.Clip->Speed <= 1.f || !IsForwardGaitClip(Clip.Animation)) continue;
+		for (const FHkbBinding& B : Clip.Bindings)
+		{
+			if (B.bCharacterProperty || B.MemberPath != TEXT("playbackSpeed") || !Graphs[C.Graph].Variables.IsValidIndex(B.Variable)) continue;
+			const FName Variable = Graphs[C.Graph].Variables[B.Variable];
+			if (!Written.Contains(Variable)) Values.Add(Variable, FMath::Clamp(AutoGaitSpeed / CS.Clip->Speed, 0.5, 2.0));
+		}
+	}
+}
+
+void FCEBehaviorRuntime::MatchGaits()
+{
+	if (AutoGaitSpeed < 1.f || Graphs.Num() == 0) return;
+	// Each active state machine settled in a gait (not still blending into one: the event that took it there stands).
+	TArray<FRef> Open{ FRef{ 0, Graphs[0].Data->Root } };
+	TSet<uint64> Seen;
+	for (int32 Guard = 0; Open.Num() && Guard < 4096; ++Guard)
+	{
+		const FRef R = Open.Pop();
+		if (R.Node == INDEX_NONE || !State(R).bActive) continue;
+		bool bSeen = false;
+		Seen.Add(RefKey(R.Graph, R.Node), &bSeen);
+		if (bSeen) continue;
+		const FHkbNode& N = Node(R);
+		const FNodeState& S = State(R);
+		if (N.Type == EHkbNodeType::StateMachine && N.States.IsValidIndex(S.State) && S.FromState == INDEX_NONE) MatchGait(R);
+		TArray<FRef> Children;
+		Active(R, Children);
+		Open.Append(Children);
+	}
+}
+
 void FCEBehaviorRuntime::Update(float DeltaSeconds)
 {
 	if (Graphs.Num() == 0) return;
 	const FRef Root{ 0, Graphs[0].Data->Root };
+	MatchGaits();
 	for (int32 Handled = 0; Queue.Num() && Handled < MaxEventsPerUpdate; ++Handled)
 	{
 		const FName Event = Queue[0];
@@ -1217,6 +1512,7 @@ bool FCEBehaviorRuntime::WouldAnswer(FName Event) const
 			{
 				if (T.Flags & TransitionDisabled || EventName(R.Graph, T.Event) != Event || !Condition(T.Condition)) return false;
 				if (bWildcard && T.ToState == N.States[S.State].Id && !(T.Flags & TransitionAllowSelfFromAny)) return false;
+				if (!bWildcard && (T.Flags & TransitionFromNestedValid) && !NestedStateIs(R, N.States[S.State].Generator, T.FromNestedState)) return false;
 				return N.States.ContainsByPredicate([&](const FHkbState& St) { return St.Id == T.ToState; });
 			};
 			if (N.States[S.State].Transitions.ContainsByPredicate([&](const FHkbTransition& T) { return Matches(T, false); })) return true;

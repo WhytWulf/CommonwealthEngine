@@ -127,6 +127,8 @@ public:
 		FVector ContainerLocation = FVector::ZeroVector;
 		/** Reference is a locked door or container (shut): nothing opened; the caller unlocks it or offers to pick it. */
 		bool bLocked = false;
+		/** The moving parts (this cell's) that Toggled is, which ApplyActivation swings; none if nothing moves. */
+		int32 AnimatedIndex = INDEX_NONE;
 	};
 
 	/**
@@ -134,6 +136,19 @@ public:
 	 * Direction opens or closes; a load door asks to travel. Server side.
 	 */
 	FActivation ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore);
+	/**
+	 * What ActivateAlong would do, changing nothing: what E uses there. The HUD's prompt asks this too, so the prompt
+	 * names what activation uses (see CEActivation: what the crosshair is straight on wins over nearby guesses).
+	 */
+	FActivation ResolveActivation(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore) const;
+	/** Does what a resolved activation moves (a door or lid swings). */
+	void ApplyActivation(FActivation& Activation);
+	/**
+	 * ResolveActivation for a view in World, over the cells activation searches (an exterior's: the viewer's and its
+	 * neighbours'; otherwise the cell the view hit). OutCell: the cell whose object it is (null if none).
+	 */
+	static FActivation ResolveActivationInWorld(UWorld* World, const FHitResult& Hit, const FVector& Start, const FVector& Direction, float Reach,
+		const AActor* Ignore, const ACECellActor** OutCell);
 
 	/** The reference a trace hit, if it's one of this cell's objects. */
 	FFormKey ReferenceAt(const FHitResult& Hit) const;

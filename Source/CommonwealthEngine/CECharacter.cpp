@@ -40,6 +40,7 @@
 #include "CEData/DataVfs.h"
 #include "CEData/NifFile.h"
 #include "CEData/RenderRecords.h"
+#include "CEGrab.h"
 #include "Engine/OverlapResult.h"
 #include "HAL/IConsoleManager.h"
 #include "CEData/ActorRecords.h"
@@ -71,6 +72,8 @@ namespace
 
 namespace
 {
+	TAutoConsoleVariable<float> CVarGrabHoldSeconds(TEXT("ce.Grab.HoldSeconds"), 0.3f,
+		TEXT("Holding E this long (s) on something loose picks it up and carries it (a shorter tap uses it)."));
 	TAutoConsoleVariable<int32> CVarAILogConditions(TEXT("ce.AI.LogConditions"), 0, TEXT("Diagnostics: log actor values NPC package conditions read."));
 	TAutoConsoleVariable<float> CVarPushForce(TEXT("ce.Physics.PushForce"), 300.f,
 		TEXT("Most force (newtons) a walking character puts on a body it walks into; 0 = none."));
@@ -262,6 +265,7 @@ ACECharacter::ACECharacter(const FObjectInitializer& ObjectInitializer)
 	Move->SetCrouchedHalfHeight(CapsuleHalfHeight);
 	Move->MaxWalkSpeedCrouched = SneakBaseCm = SneakSpeed;
 	CrouchedEyeHeight = BaseEyeHeight;
+	Grab = CreateDefaultSubobject<UCEGrabComponent>(TEXT("Grab"));
 }
 
 void ACECharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -1853,6 +1857,7 @@ void ACECharacter::StartIdle()
 	}
 	TSharedPtr<const FCEAnimClip> Clip = LoadIdleAnimation(Idle.AnimationFile);
 	if (!Idle.AnimationFile.IsEmpty() && !Clip) UE_LOG(LogCEWorld, Warning, TEXT("Idle %s: animation %s didn't load"), *IdleEditorId, *Idle.AnimationFile);
+	if (Idle.AnimationFile.IsEmpty() && Idle.Event.StartsWith(TEXT("pa_"))) StartPairedIdle(Idle.Event, Clip);
 	Behavior->SetDynamicAnimation(Clip);
 	Behavior->SendEvent(*Idle.Event);
 	// Looping idles (dyn_ActivationLoop and the like) play until stopped; the rest end after one play of their clip.
@@ -1863,6 +1868,90 @@ void ACECharacter::StartIdle()
 	IdleWait = 0.f;
 	UE_LOG(LogCEWorld, Log, TEXT("Idle %s: event %s, animation %s (%.2f s, %s)"), *IdleEditorId, *Idle.Event, *Idle.AnimationFile,
 		Clip ? Clip->Duration : 0.f, bIdleOneShot ? TEXT("once") : TEXT("until stopped"));
+}
+
+FString ACECharacter::FindPairedClip(FName Event) const
+{
+	// The graphs running first; else the behaviour files of its project (a paired idle's half is in a graph only some
+	// stances run: the synced-animation one, under the weapon graphs, not the relaxed one the player walks in).
+	FString Animation = Behavior ? Behavior->FindEventClip(Event) : FString();
+	if (!Animation.IsEmpty() || BehaviorProjectFolder.IsEmpty()) return Animation;
+	// Per project and event, worked out once (strings only).
+	static TMap<FString, FString> Known;
+	const FString Key = BehaviorProjectFolder + TEXT("|") + Event.ToString();
+	if (const FString* Found = Known.Find(Key)) return *Found;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (!Data || !Cache) return Animation;
+	const double Start = FPlatformTime::Seconds();
+	FString Folder = BehaviorProjectFolder.ToLower();
+	Folder.ReplaceInline(TEXT("\\"), TEXT("/"));
+	if (!Folder.EndsWith(TEXT("/"))) Folder += TEXT("/");
+	TArray<FString> Files = Data->GetVfs().FindPaths(Folder + TEXT("behaviors/"), TEXT(".hkx"));
+	Files.Sort();
+	for (const FString& File : Files)
+	{
+		const TSharedPtr<const FHavokBehaviorGraph> Graph = Cache->GetBehaviorGraph(File);
+		if (Graph) Animation = FCEBehaviorRuntime::EventClip(*Graph, Event);
+		if (!Animation.IsEmpty()) break;
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Paired idle %s: clip %s, from %d behaviour files (%.1f ms)"), *Event.ToString(), Animation.IsEmpty() ? TEXT("(none)") : *Animation,
+		Files.Num(), (FPlatformTime::Seconds() - Start) * 1000.0);
+	Known.Add(Key, Animation);
+	return Animation;
+}
+
+void ACECharacter::StartPairedIdle(FString& InOutEvent, TSharedPtr<const FCEAnimClip>& OutClip)
+{
+	const FName Event(*InOutEvent);
+	const FString Animation = FindPairedClip(Event);
+	if (Animation.IsEmpty()) return;
+	// Its own half: through the graph if it answers the event now; else as a dynamic idle playing that clip.
+	if (!Behavior->WouldAnswer(Event))
+	{
+		OutClip = Behavior->LoadClip(Animation);
+		for (const TCHAR* Dynamic : { TEXT("dyn_Activation"), TEXT("dyn_ActivationNoTransition"), TEXT("dyn_ActivationLoop") })
+		{
+			if (OutClip && Behavior->WouldAnswer(Dynamic))
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Paired idle %s on %s: the graph doesn't answer it now; plays %s as %s"), *InOutEvent, *GetName(), *Animation, Dynamic);
+				InOutEvent = Dynamic;
+				break;
+			}
+		}
+	}
+	// The partner's half: the nearest character whose graph has the other role of the same paired clip (a script's
+	// PlayIdleWithTarget names it in the game; this finds it the same on every machine).
+	ACECharacter* Partner = nullptr;
+	FName PartnerEvent;
+	double Best = FMath::Square(600.0);
+	for (TActorIterator<ACECharacter> It(GetWorld()); It; ++It)
+	{
+		ACECharacter* Other = *It;
+		if (Other == this || !Other->Behavior || Other->IsDead()) continue;
+		const double D = FVector::DistSquared(Other->GetActorLocation(), GetActorLocation());
+		if (D >= Best) continue;
+		const FName Found = Other->Behavior->FindPairedEvent(Animation);
+		if (Found.IsNone()) continue;
+		Best = D;
+		Partner = Other;
+		PartnerEvent = Found;
+	}
+	if (!Partner)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Paired idle %s on %s: no partner near with its other half"), *InOutEvent, *GetName());
+		return;
+	}
+	// Facing each other, as the pair's clips are made (the follower a couple of metres in front, turned round).
+	const FVector Between = GetActorLocation() - Partner->GetActorLocation();
+	if (Partner->HasAuthority() && Between.Size2D() > 1.0) Partner->SetActorRotation(FRotator(0.0, Between.Rotation().Yaw, 0.0));
+	// Its graph's paired-animation machine isn't running (the game puts the graph there itself): into it first.
+	const bool bAnswers = Partner->Behavior->EnterMachineFor(PartnerEvent);
+	Partner->PendingGraphEvents.Add(PartnerEvent);
+	UE_LOG(LogCEWorld, Log, TEXT("Paired idle %s on %s: partner %s plays %s (%.0f cm away%s)"), *Event.ToString(), *GetName(), *Partner->GetName(),
+		*PartnerEvent.ToString(), FMath::Sqrt(Best), bAnswers ? TEXT("") : TEXT("; its graph has no way there now"));
 }
 
 bool ACECharacter::CanAnimateFurniture(const FFormKey& Base)
@@ -2910,6 +2999,22 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		}
 	}
 	if (bMoving != bBehaviorMoving && !bFalling) B.SendEvent(bMoving ? TEXT("moveStart") : TEXT("moveStop"));
+	else if (IsNpc() && bMoving && !bFalling && !bSwimming && !bIdleActive && FurnitureState == EFurnitureState::None)
+	{
+		// A moveStart the graph was too busy for (sent while it got up from furniture, or in a scene's idle) left it
+		// standing while it moved (Dogmeat slid round Red Rocket on his idle): told again while it would take it.
+		MoveCheck -= DeltaSeconds;
+		static const FName MoveStart(TEXT("moveStart"));
+		if (MoveCheck <= 0.f)
+		{
+			MoveCheck = 0.5f;
+			if (!FCEBehaviorRuntime::IsLocomotionClip(B.GetActiveAnimation()) && B.WouldAnswer(MoveStart))
+			{
+				UE_LOG(LogCEWorld, Verbose, TEXT("Behaviour: %s moving but standing: moveStart again"), *GetName());
+				B.SendEvent(MoveStart);
+			}
+		}
+	}
 	if (bSprinting != bBehaviorSprinting) B.SendEvent(bSprinting ? TEXT("sprintStart") : TEXT("sprintStop"));
 	// Gait: up a step past the midpoint to the next one's speed, down a step 10% below it.
 	int32 NewGait = Gait;
@@ -2922,6 +3027,14 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		Gait = NewGait;
 	}
 	B.SetInt(TEXT("iSyncLocomotionSpeed"), Gait);
+	// Graphs with no Walk / Jog / Run of their own (a dog's: walk, trot, fast trot and run states the game's movement
+	// steps between on events of their own) pick the gait whose clip travels at the speed moved, and play it at that
+	// speed: without, the dog walked at a run's speed, sliding.
+	{
+		static const FName JogEvent(TEXT("Jog")), RunEvent(TEXT("Run"));
+		const bool bOwnGaits = !B.KnowsEvent(JogEvent) && !B.KnowsEvent(RunEvent);
+		B.SetAutoGaitSpeed(bOwnGaits && bMoving && !bFalling && !bSwimming ? float(Velocity.Size2D()) : -1.f);
+	}
 	static const TCHAR* GaitRates[3] = { TEXT("WalkSpeedMult"), TEXT("JogSpeedMult"), TEXT("RunSpeedMult") };
 	for (int32 g = 0; g < 3; ++g) B.SetFloat(GaitRates[g], Rate * (bMoving ? FMath::Clamp(Speed / GaitSpeeds[g], 0.5f, 2.f) : 1.f));
 	// Weapon graphs: walk and run only (their locomotion's events and variables).
@@ -4835,6 +4948,20 @@ void ACECharacter::ActivateReleased()
 {
 	const double Held = ActivatePressedAt >= 0.0 ? GetWorld()->GetTimeSeconds() - ActivatePressedAt : 0.0;
 	ActivatePressedAt = -1.0;
+	GetWorldTimerManager().ClearTimer(ActivateHoldTimer);
+	// A tap on something loose: used now (an item taken, a body searched).
+	if (bActivateTapPending)
+	{
+		bActivateTapPending = false;
+		if (!bDead && !ScriptBlocks(FCEInputDisabled::Activate)) ActivateAlongView();
+		return;
+	}
+	if (bGrabRequested)
+	{
+		bGrabRequested = false;
+		if (Grab) Grab->RequestRelease();
+		return;
+	}
 	static IConsoleVariable* HoldVar = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.PowerArmor.ExitHold"));
 	if (bDead || Held < (HoldVar ? HoldVar->GetFloat() : 0.6f) || !IsInPowerArmor()) return;
 	if (ACEPlayerController* PC = Cast<ACEPlayerController>(Controller)) PC->ServerExitPowerArmor();
@@ -4855,8 +4982,40 @@ void ACECharacter::Activate()
 		FVector Eyes;
 		FRotator View;
 		PC->GetPlayerViewPoint(Eyes, View);
+		// Something loose (clutter, a body): a hold picks it up (the game's), so a tap is only known when E is let go.
+		FHitResult Loose;
+		if (Grab && !IsInPowerArmor() && !IsUsingFurniture() && UCEGrabComponent::FindGrabbable(this, Eyes, View.Vector(), Loose))
+		{
+			bActivateTapPending = true;
+			GetWorldTimerManager().SetTimer(ActivateHoldTimer, this, &ACECharacter::ActivateHeld, FMath::Max(0.05f, CVarGrabHoldSeconds.GetValueOnGameThread()), false);
+			return;
+		}
 		PC->ServerActivate(Eyes, View.Vector());
 	}
+}
+
+void ACECharacter::ActivateAlongView()
+{
+	if (ACEPlayerController* PC = Cast<ACEPlayerController>(Controller))
+	{
+		FVector Eyes;
+		FRotator View;
+		PC->GetPlayerViewPoint(Eyes, View);
+		PC->ServerActivate(Eyes, View.Vector());
+	}
+}
+
+void ACECharacter::ActivateHeld()
+{
+	if (!bActivateTapPending) return;
+	bActivateTapPending = false;
+	ACEPlayerController* PC = Cast<ACEPlayerController>(Controller);
+	if (!PC || !Grab || bDead) return;
+	FVector Eyes;
+	FRotator View;
+	PC->GetPlayerViewPoint(Eyes, View);
+	Grab->RequestGrab(Eyes, View.Vector());
+	bGrabRequested = true;
 }
 
 void ACECharacter::JumpOrRise()
@@ -6052,6 +6211,8 @@ FString ACECharacter::DescribeGraphTree(bool bFirstPerson) const
 FString ACECharacter::DescribeGraphEvents(const FString& Filter) const
 {
 	if (!Behavior) return TEXT("(no graph)");
+	// "?Event": where the loaded graphs take it.
+	if (Filter.StartsWith(TEXT("?"))) return Behavior->DescribeEventUses(FName(*Filter.Mid(1)));
 	TArray<FName> Events = Behavior->KnownEvents();
 	Events.Sort(FNameLexicalLess());
 	FString Out;

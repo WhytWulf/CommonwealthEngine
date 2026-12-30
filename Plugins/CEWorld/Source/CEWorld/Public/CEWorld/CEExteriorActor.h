@@ -70,6 +70,10 @@ public:
 
 	/** Activation across the loaded cells (see ACECellActor::ActivateAlong). */
 	ACECellActor::FActivation ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore);
+	/** What ActivateAlong would do (changing nothing), and the cell whose object it is (null if none). */
+	ACECellActor::FActivation ResolveActivationAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore, ACECellActor** OutCell) const;
+	/** Whether Cell is one of this exterior's loaded cells. */
+	bool HasCell(const ACECellActor* Cell) const;
 	/** The loaded cell containing a position (Unreal space), or null. */
 	ACECellActor* FindCellAt(const FVector& Location) const;
 	/** Water at a position from the loaded cells (its own and the neighbours', for placed water crossing a border). */

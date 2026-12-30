@@ -125,6 +125,35 @@ public:
 	 * it is, not all of itself at four times its speed.
 	 */
 	float SyncedTime(float Length, float Before, float Dt) const;
+	/**
+	 * Graphs whose locomotion steps between gaits on events the game's movement sends (a dog's walk, trot, fast trot and
+	 * run states, each a forward clip, entered on ToTrotForward, ToRunForward...): moving at this speed (cm/s; negative:
+	 * not moving, or the caller drives the gaits itself), the runtime sends the event into the state whose forward clip
+	 * travels nearest it, and sets the playback-speed variables of the forward clips playing in such a state, so the
+	 * feet keep to the ground (fWalkClipMult). Off until called.
+	 */
+	void SetAutoGaitSpeed(float SpeedCmPerSecond) { AutoGaitSpeed = SpeedCmPerSecond; }
+	/** Whether an animation (as a graph names it) is a forward walk, trot, run... cycle: what SetAutoGaitSpeed steps between. */
+	static bool IsForwardGaitClip(const FString& Animation);
+	/**
+	 * Paired animations (pa_ events: a dog's greeting, a kill move): the clip a transition taken on the event leads to,
+	 * in a graph (as the graph names it; empty if no transition there takes it). The loaded graphs: FindEventClip.
+	 */
+	static FString EventClip(const FHavokBehaviorGraph& Graph, FName Event);
+	FString FindEventClip(FName Event) const;
+	/**
+	 * The pa_ event of the loaded graphs whose clip is the partner's half of a paired clip (the same name but for the
+	 * role after its last underscore: "..._HumanLead" and "..._DogFollow"); none if no such.
+	 */
+	FName FindPairedEvent(const FString& PartnerAnimation) const;
+	/**
+	 * Makes an event answerable that only a state machine not running now takes (a dog's paired-animation machine,
+	 * which the game puts its graph in itself: no event leads there): switches the running machines above it into the
+	 * states it's under, as a cut. True if the event would now be answered.
+	 */
+	bool EnterMachineFor(FName Event);
+	/** A paired clip's name without its role ("paireddogmeatandhumankneelpetgreet"); empty if it has none. */
+	static FString PairedClipStem(const FString& Animation);
 	/** Whether a clip is a walk, run, jog or sprint cycle (by its file name), the ones SetSyncPhase keeps in step. */
 	/** A first-person block clip (held at HeldBlockAt seconds, the top of its swing, while the player blocks). */
 	static bool IsHeldBlockClip(const FString& Path);
@@ -182,7 +211,7 @@ public:
 	 * The animation folders clip names resolve through changed (a subgraph swapped in): clips look their files up
 	 * again when they next start. Those already playing keep theirs, so a transition blends out of what was showing.
 	 */
-	void InvalidateClips() { ++FolderEpoch; }
+	void InvalidateClips() { ++FolderEpoch; GaitSpeeds.Reset(); }
 	/** Seconds a swapped-out subgraph's pose takes to fade under the new one (SetSwapGraph). */
 	float SwapBlendDuration = 0.25f;
 	/** Active state path, e.g. "RootBehavior/RaiderRoot > MTRoot_SM/Locomotion > ...", for logs. */
@@ -216,6 +245,9 @@ public:
 
 private:
 	int32 FolderEpoch = 0;
+	float AutoGaitSpeed = -1.f;
+	/** Forward gait clips' travel speeds (cm/s, 0: not one) by the generator leading to them (RefKey). */
+	mutable TMap<uint64, float> GaitSpeeds;
 	TSharedPtr<FCEBehaviorRuntime> Follower;
 	float SyncPhase = -1.f;
 	float SyncLeaderDuration = 0.f;
@@ -267,6 +299,13 @@ private:
 		TBitArray<> DynamicClips;
 	};
 	struct FRef { int32 Graph; int32 Node; };
+	/** Is the state machine a state's generator runs (through modifier and tagging wrappers) in the state of this id? */
+	bool NestedStateIs(FRef R, int32 Generator, int32 StateId) const;
+	/** SetAutoGaitSpeed's work, before the queued events are handled. */
+	void MatchGaits();
+	void MatchGait(FRef Machine);
+	/** The travel speed of the forward gait clip a generator starts (through wrappers and start states); 0 if none. */
+	float GaitSpeedOf(FRef Generator) const;
 
 	FHooks Hooks;
 	FString Project;

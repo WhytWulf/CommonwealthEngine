@@ -67,6 +67,7 @@ struct FCEShotThrough
 
 struct FEffectShader;
 class UMaterialInstanceDynamic;
+class UCEGrabComponent;
 namespace CEEffects
 {
 	/** An effect shader's membrane as an overlay material (null if it has none or can't be read); OnWhat for the log. */
@@ -1687,6 +1688,13 @@ private:
 	/** Sends the replicated idle to the local behaviour graph (or stops it). */
 	void StartIdle();
 	/**
+	 * A paired idle (a pa_ event with no clip of its own: Dogmeat's greeting): plays its half (as a dynamic idle if the
+	 * graph running can't take the event now) and sends the partner near with the other half its event.
+	 */
+	void StartPairedIdle(FString& InOutEvent, TSharedPtr<const struct FCEAnimClip>& OutClip);
+	/** The clip a pa_ event leads to in this character's graphs, or its project's other behaviour files. */
+	FString FindPairedClip(FName Event) const;
+	/**
 	 * Performs an action (AACT editor ID, e.g. ActionInteractionEnter) as the game does: picks from its idle tree the
 	 * first idle for a running graph whose conditions hold, then sends its event (and sets its animation). False if none.
 	 */
@@ -1952,6 +1960,8 @@ private:
 	float CachedAmbientLight = 0.f;
 	bool bBehaviorSneaking = false;
 	float SneakRetry = 0.f, SneakCheck = 0.f;
+	/** Moving, but the graph still standing (its moveStart came while it was busy: getting up, an idle): told again. */
+	float MoveCheck = 0.f;
 	/** Server: sneakers notice and are noticed, a few times a second. */
 	void TickStealth(double Now);
 	/** Server: how fast (per second) Observer comes to notice this sneaker now. */
@@ -2360,11 +2370,27 @@ private:
 	float AimProgress = 0.f;
 	UPROPERTY(Replicated)
 	bool bAimIsSights = false;
-	/** E: the game's Activate. */
+	/** E: the game's Activate. On something loose, waits to see if it's a tap (used when let go) or a hold (picked up). */
 	void Activate();
-	/** E let go: held long enough in power armour, out of it (as the game's hold-to-exit). */
+	/** E let go: a tap on something loose is used now; something held is let go; held long enough in power armour,
+	 *  out of it (as the game's hold-to-exit). */
 	void ActivateReleased();
+	/** E held on something loose long enough (ce.Grab.HoldSeconds): picked up instead of used. */
+	void ActivateHeld();
+	/** Sends the activation along the current view (ServerActivate). */
+	void ActivateAlongView();
 	double ActivatePressedAt = -1.0;
+	/** E went down on something loose: whether it's a tap or a hold isn't known yet. */
+	bool bActivateTapPending = false;
+	/** This player asked to hold something (let go when E is). */
+	bool bGrabRequested = false;
+	FTimerHandle ActivateHoldTimer;
+	/** Holding E on loose objects (players'; idle on NPCs). */
+	UPROPERTY()
+	TObjectPtr<UCEGrabComponent> Grab;
+public:
+	UCEGrabComponent* GetGrab() const { return Grab; }
+private:
 public:
 	/** Wearing a power armour frame (the body stands in it). */
 	bool IsInPowerArmor() const;

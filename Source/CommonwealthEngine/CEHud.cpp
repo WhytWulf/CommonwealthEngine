@@ -343,7 +343,12 @@ bool FCEHud::UpdateRollover()
 		}
 		else if (const ACECellActor* Cell = Cast<ACECellActor>(Hit.GetActor()); Cell && Data)
 		{
-			const FFormKey Reference = Cell->ReferenceAt(Hit);
+			// What E would use there (activation's own resolver: what the crosshair is straight on, else its guesses for
+			// things that barely collide), so the prompt names what pressing E does; else what the ray touched.
+			const ACECellActor* UsedCell = nullptr;
+			const ACECellActor::FActivation Would = ACECellActor::ResolveActivationInWorld(PC->GetWorld(), Hit, Eyes, Look.Vector(), Reach, PC->GetPawn(), &UsedCell);
+			if (UsedCell && !Would.Reference.IsNull()) Cell = UsedCell;
+			const FFormKey Reference = !Would.Reference.IsNull() ? Would.Reference : Cell->ReferenceAt(Hit);
 			Looked = Reference;
 			FTransform Unused;
 			FFormKey Base;

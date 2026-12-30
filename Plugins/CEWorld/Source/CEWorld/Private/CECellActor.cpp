@@ -50,6 +50,8 @@
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/TextureCube.h"
+#include "CEWorld/CEActivationRules.h"
+#include "CEWorld/CEExteriorActor.h"
 #include "Components/PostProcessComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SpotLightComponent.h"
@@ -3043,7 +3045,43 @@ namespace
 	}
 }
 
-ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, const FVector& InDirection, float Reach, const AActor* Ignore)
+ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore)
+{
+	FActivation Result = ResolveActivation(Start, Direction, Reach, Ignore);
+	ApplyActivation(Result);
+	return Result;
+}
+
+ACECellActor::FActivation ACECellActor::ResolveActivationInWorld(UWorld* World, const FHitResult& Hit, const FVector& Start, const FVector& Direction, float Reach,
+	const AActor* Ignore, const ACECellActor** OutCell)
+{
+	if (OutCell) *OutCell = nullptr;
+	if (!World) return FActivation();
+	const ACECellActor* HitCell = Cast<ACECellActor>(Hit.GetActor());
+	// Outdoors: as the game mode's activation searches (the viewer's cell, then its neighbours).
+	for (TActorIterator<ACEExteriorActor> It(World); It; ++It)
+	{
+		if (!It->FindCellAt(Start) || (HitCell && !It->HasCell(HitCell))) continue;
+		ACECellActor* Cell = nullptr;
+		FActivation Result = It->ResolveActivationAlong(Start, Direction, Reach, Ignore, &Cell);
+		if (OutCell) *OutCell = Cell;
+		return Result;
+	}
+	if (!HitCell) return FActivation();
+	FActivation Result = HitCell->ResolveActivation(Start, Direction, Reach, Ignore);
+	if (OutCell && !Result.Description.IsEmpty()) *OutCell = HitCell;
+	return Result;
+}
+
+void ACECellActor::ApplyActivation(FActivation& Result)
+{
+	if (!Animated.IsValidIndex(Result.AnimatedIndex) || Animated[Result.AnimatedIndex].Reference != Result.Toggled) return;
+	FAnimatedInstance& Instance = Animated[Result.AnimatedIndex];
+	ToggleAnimated(Instance);
+	Result.bNowOpen = Instance.bOpen;
+}
+
+ACECellActor::FActivation ACECellActor::ResolveActivation(const FVector& Start, const FVector& InDirection, float Reach, const AActor* Ignore) const
 {
 	FActivation Result;
 	const FVector Direction = InDirection.GetSafeNormal();
@@ -3053,6 +3091,25 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 	// Things behind what the ray hits are out of reach, give or take a door's thickness (invisible load
 	// doors sit in or just behind the opening they lead through).
 	const double Limit = bHit ? FMath::Min<double>(Reach, Hit.Distance + 40.0) : Reach;
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+
+	// What the crosshair is straight on (the HUD's prompt names it). If that's usable it's what E uses: the guesses
+	// below (a door's box the ray enters, things whose middle passes near the line of sight, the lid nearest the hit)
+	// are only for when it's on nothing usable (a caps stash on a desk opened the desk's drawers instead).
+	FFormKey DirectRef;
+	uint32 DirectType = 0;
+	if (bHit)
+	{
+		const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
+		const int32 Instance = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent()) ? Hit.Item : 0;
+		const int32 HitItem = Items && Items->IsValidIndex(Instance) ? (*Items)[Instance] : INDEX_NONE;
+		if (PlacedItems.IsValidIndex(HitItem) && !PlacedItems[HitItem].bHasLocal && !(Scripts && Scripts->IsDisabled(PlacedItems[HitItem].Reference)))
+		{
+			DirectRef = PlacedItems[HitItem].Reference;
+			DirectType = PlacedItems[HitItem].BaseType;
+		}
+	}
+	const bool bMayGuess = CEActivation::MayGuessOver(DirectType, !DirectRef.IsNull() && Scripts && Scripts->HasScripts(DirectRef), 0);
 
 	// A moving part that was hit directly.
 	int32 AnimatedHit = INDEX_NONE;
@@ -3084,7 +3141,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 		if (DoorScripts && DoorScripts->IsDisabled(Target.Reference)) continue;
 		double Distance = 0.0;
 		if (AnimatedHit != INDEX_NONE ? Target.AnimatedIndex == AnimatedHit
-			: RayEntersBox(Target.Box, Start, Direction, Limit, Distance) && Distance <= DoorDistance)
+			: (bMayGuess || Target.Reference == DirectRef) && RayEntersBox(Target.Box, Start, Direction, Limit, Distance) && Distance <= DoorDistance)
 		{
 			Door = &Target;
 			DoorDistance = Distance;
@@ -3094,7 +3151,6 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 			}
 		}
 	}
-	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
 	// An item looked at inside an open door's box (a display case: the Cryolator in Vault 111) is what's taken; the
 	// door counted only because the ray entered its box, and E shut the case again instead.
 	if (Door && AnimatedHit == INDEX_NONE && bHit && !Door->bHasTeleport
@@ -3157,7 +3213,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 				break;
 			}
 		}
-		if (Box == INDEX_NONE && Index == INDEX_NONE)
+		if (Box == INDEX_NONE && Index == INDEX_NONE && bMayGuess)
 		{
 			int32 Nearest = INDEX_NONE;
 			for (int32 i = 0; i < PlacedItems.Num(); ++i)
@@ -3218,10 +3274,11 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 			Result.ContainerBase = Item.Base;
 			Result.ContainerLocation = PlacedPosition(Item.Placement.Position);
 			// Its lid opens (and stays open: the game shuts it when the menu closes; here it's left).
-			for (FAnimatedInstance& Instance : Animated)
+			for (int32 a = 0; a < Animated.Num(); ++a)
 			{
+				const FAnimatedInstance& Instance = Animated[a];
 				if (Instance.Reference != Item.Reference || Instance.bOpen || !Instance.Model->FindSequence(TEXT("Open"))) continue;
-				ToggleAnimated(Instance);
+				Result.AnimatedIndex = a; // (ApplyActivation opens it)
 				Result.Toggled = Instance.Reference;
 				Result.bNowOpen = true;
 				break;
@@ -3247,7 +3304,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 				BestMiss = 0.0;
 			}
 		}
-		for (int32 i = 0; i < PlacedItems.Num() && BestMiss > 0.0; ++i)
+		for (int32 i = 0; i < PlacedItems.Num() && BestMiss > 0.0 && bMayGuess; ++i)
 		{
 			const FCellRenderList::FItem& Item = PlacedItems[i];
 			if (!IsPickupType(Item.BaseType) || Item.bHasLocal) continue;
@@ -3293,7 +3350,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 				BestMiss = 0.0;
 			}
 		}
-		for (int32 i = 0; i < PlacedItems.Num() && BestMiss > 0.0; ++i)
+		for (int32 i = 0; i < PlacedItems.Num() && BestMiss > 0.0 && bMayGuess; ++i)
 		{
 			const FCellRenderList::FItem& Item = PlacedItems[i];
 			if (Item.BaseType != TERM || Item.bHasLocal) continue;
@@ -3335,7 +3392,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 				BestMiss = 0.0;
 			}
 		}
-		for (int32 i = 0; i < PlacedItems.Num() && BestMiss > 0.0; ++i)
+		for (int32 i = 0; i < PlacedItems.Num() && BestMiss > 0.0 && bMayGuess; ++i)
 		{
 			const FCellRenderList::FItem& Item = PlacedItems[i];
 			if (Item.BaseType != CEData::MakeTag("FURN") || Item.bHasLocal) continue;
@@ -3359,7 +3416,7 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 			return Result;
 		}
 	}
-	if (Index == INDEX_NONE && bHit)
+	if (Index == INDEX_NONE && bHit && bMayGuess)
 	{
 		// Not a door: a lid or other animated object near the hit (its static base is batched with others).
 		double Best = 150.0 * 150.0;
@@ -3404,12 +3461,12 @@ ACECellActor::FActivation ACECellActor::ActivateAlong(const FVector& Start, cons
 		}
 		return Result;
 	}
-	FAnimatedInstance& Instance = Animated[Index];
+	const FAnimatedInstance& Instance = Animated[Index];
 	Result.Reference = Instance.Reference;
-	ToggleAnimated(Instance);
+	Result.AnimatedIndex = Index; // (ApplyActivation swings it)
 	Result.Toggled = Instance.Reference;
-	Result.bNowOpen = Instance.bOpen;
-	Result.Description = FString::Printf(TEXT("%s %s"), Instance.bOpen ? TEXT("opening") : TEXT("closing"), *Instance.Reference.ToString());
+	Result.bNowOpen = !Instance.bOpen;
+	Result.Description = FString::Printf(TEXT("%s %s"), Result.bNowOpen ? TEXT("opening") : TEXT("closing"), *Instance.Reference.ToString());
 	return Result;
 }
 
@@ -3478,6 +3535,8 @@ FFormKey ACECellActor::NearestScriptedActivator(const FVector& Start, const FVec
 		{
 			if (Part) Box += Part->Bounds.GetBox();
 		}
+		// Drawn only by its skin (no part of its own drawn: Red Rocket's garage door button box), which doesn't collide.
+		if (Instance.Skin && Instance.Skin->IsRegistered()) Box += Instance.Skin->Bounds.GetBox();
 		Consider(Instance.Reference, Box);
 	}
 	return Best;
@@ -3644,11 +3703,7 @@ void ACECellActor::Tick(float DeltaSeconds)
 
 bool ACECellActor::IsPickupType(uint32 BaseType)
 {
-	using CEData::MakeTag;
-	static const uint32 Types[] = { MakeTag("MISC"), MakeTag("WEAP"), MakeTag("ARMO"), MakeTag("AMMO"), MakeTag("ALCH"), MakeTag("BOOK"),
-		MakeTag("KEYM"), MakeTag("NOTE"), MakeTag("INGR") };
-	for (const uint32 T : Types) if (T == BaseType) return true;
-	return false;
+	return CEActivation::IsPickupType(BaseType);
 }
 
 // ---------------------------------------------------------------- lights shot out

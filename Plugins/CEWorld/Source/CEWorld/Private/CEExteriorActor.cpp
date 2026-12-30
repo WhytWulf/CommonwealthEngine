@@ -836,6 +836,15 @@ ACECellActor* ACEExteriorActor::FindCellAt(const FVector& Location) const
 
 ACECellActor::FActivation ACEExteriorActor::ActivateAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore)
 {
+	ACECellActor* Cell = nullptr;
+	ACECellActor::FActivation Result = ResolveActivationAlong(Start, Direction, Reach, Ignore, &Cell);
+	if (Cell) Cell->ApplyActivation(Result);
+	return Result;
+}
+
+ACECellActor::FActivation ACEExteriorActor::ResolveActivationAlong(const FVector& Start, const FVector& Direction, float Reach, const AActor* Ignore, ACECellActor** OutCell) const
+{
+	if (OutCell) *OutCell = nullptr;
 	// The viewer's cell first, then its neighbours (a door can belong to the next cell over).
 	TArray<ACECellActor*> Order;
 	if (ACECellActor* Here = FindCellAt(Start))
@@ -852,13 +861,23 @@ ACECellActor::FActivation ACEExteriorActor::ActivateAlong(const FVector& Start, 
 	}
 	for (ACECellActor* Cell : Order)
 	{
-		ACECellActor::FActivation Result = Cell->ActivateAlong(Start, Direction, Reach, Ignore);
+		ACECellActor::FActivation Result = Cell->ResolveActivation(Start, Direction, Reach, Ignore);
 		if (!Result.Description.IsEmpty())
 		{
+			if (OutCell) *OutCell = Cell;
 			return Result;
 		}
 	}
 	return ACECellActor::FActivation();
+}
+
+bool ACEExteriorActor::HasCell(const ACECellActor* Cell) const
+{
+	for (const TPair<FIntPoint, TObjectPtr<ACECellActor>>& Pair : Cells)
+	{
+		if (Pair.Value == Cell) return true;
+	}
+	return false;
 }
 
 FIntVector ACEExteriorActor::LodObjectChunk(const FIntVector& Chunk) const
