@@ -272,6 +272,13 @@ public:
 	 * default does.
 	 */
 	static void InitUVDensities(UStaticMesh& Mesh);
+	enum class ELumenCards : uint8 { Bounds, Fitted };
+	/**
+	 * Lumen surface-cache cards for a mesh just built from Description (CEAssetCacheCards.cpp): one per side of its
+	 * bounds, or (Fitted, for big meshes) fitted to its surfaces so rooms get cards inside. Call after building and
+	 * before any component draws it. ce.Lighting.LumenCards.
+	 */
+	static void BuildLumenCards(UStaticMesh& Mesh, const struct FMeshDescription& Description, ELumenCards Kind, bool bMostlyTwoSided = false);
 	/** Mesh-space bounds of a mesh's water surface shapes (invalid when it has none). */
 	FBox GetWaterBounds(const UStaticMesh* Mesh) const;
 	/** A mesh's mirror planes (mesh space), or null: environment-mapped surfaces of mirror materials. */

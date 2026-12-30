@@ -20,6 +20,7 @@
 #include "Engine/NetDriver.h"
 #include "GameFramework/GameStateBase.h"
 #include "CESettings.h"
+#include "CEGraphicsSettings.h"
 #include "CEData/LooksMenuPresets.h"
 #include "HAL/IConsoleManager.h"
 #include "CECharacter.h"
@@ -1892,11 +1893,77 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 		Row(ChoiceRow(TEXT("Quality"), [] { return 5; }, [Video] { return Video->GetOverallScalabilityLevel(); },
 			[](int32 i) { return FString(Levels[i]); },
 			[Video, ApplyVideo](int32 i) { Video->SetOverallScalabilityLevel(i); ApplyVideo(); }, Width, false));
-		static const TArray<float> Scales = { 50.f, 60.f, 67.f, 75.f, 85.f, 100.f };
+		// The world's lighting and its ray tracing (CEGraphicsSettings.cpp sets the console variables; loaded cells re-light).
+		auto ApplyGraphics = [&Settings, Who] { Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); };
+		Row(ChoiceRow(TEXT("Lighting"), [] { return 3; }, [&Settings] { return int32(Settings.Lighting); },
+			[](int32 i) { return FString(i == 0 ? TEXT("Game-style: ambient and shading (fastest)") : i == 1 ? TEXT("Screen-space bounce light") : TEXT("Lumen GI: ray-traced bounce light (costly)")); },
+			[&Settings, ApplyGraphics](int32 i) { Settings.Lighting = uint8(i); ApplyGraphics(); }, Width, false));
+		Row(ChoiceRow(TEXT("Reflections"), [] { return 2; }, [&Settings] { return Settings.bRayTracedReflections ? 1 : 0; },
+			[](int32 i) { return FString(i ? TEXT("Ray-traced, with Lumen GI (may hang some GPUs)") : TEXT("Screen-space")); },
+			[&Settings, ApplyGraphics](int32 i) { Settings.bRayTracedReflections = i == 1; ApplyGraphics(); }, Width, false));
+		Row(ChoiceRow(TEXT("MegaLights"), [] { return 2; }, [&Settings] { return Settings.bMegaLights ? 1 : 0; },
+			[](int32 i) { return FString(i ? TEXT("On: ray-traced shadows from every light (RTX)") : TEXT("Off")); },
+			[&Settings, ApplyGraphics](int32 i) { Settings.bMegaLights = i == 1; ApplyGraphics(); }, Width, false));
+
+		// Anti-aliasing and upscaling; NVIDIA's DLSS only where its plugin says this GPU runs it.
+		const bool bDlss = CEGraphics::IsDlssAvailable();
+		const int32 Methods = bDlss ? CEGraphics::AA_Num : CEGraphics::AA_DLSS;
+		Row(ChoiceRow(TEXT("Anti-aliasing"), [Methods] { return Methods; },
+			[&Settings, Methods] { return Settings.AntiAliasing < Methods ? int32(Settings.AntiAliasing) : 0; },
+			[](int32 i)
+			{
+				static const TCHAR* Names[] = { TEXT("TSR: Unreal's temporal upscaler"), TEXT("TAA: temporal, softer"), TEXT("FXAA: cheapest, jaggier"), TEXT("Off"), TEXT("NVIDIA DLSS (DLAA at 100%)") };
+				return FString(Names[i]);
+			},
+			[&Settings, ApplyGraphics](int32 i) { Settings.AntiAliasing = uint8(i); ApplyGraphics(); }, Width, false));
+		if (!bDlss)
+		{
+			Row(Label(CEGraphics::IsDlssPluginLoaded() ? TEXT("DLSS: not supported by this GPU or driver") : TEXT("DLSS: NVIDIA plugin not installed"), 12, Dim));
+		}
+		// Render resolution: the upscaler's input (DLSS's quality modes are these percentages).
+		static const TArray<float> Scales = { 33.f, 50.f, 58.f, 67.f, 75.f, 85.f, 100.f };
 		Row(ChoiceRow(TEXT("Resolution scale"), [] { return Scales.Num(); },
 			[Video] { float Normal = 1.f, Current = 1.f, Min = 0.f, Max = 1.f; Video->GetResolutionScaleInformationEx(Normal, Current, Min, Max); return Nearest(Scales, Current); },
-			[](int32 i) { return FString::Printf(TEXT("%.0f%%"), Scales[i]); },
+			[](int32 i)
+			{
+				static const TCHAR* ScaleModes[] = { TEXT("ultra performance"), TEXT("performance"), TEXT("balanced"), TEXT("quality"), nullptr, nullptr, TEXT("native") };
+				return ScaleModes[i] ? FString::Printf(TEXT("%.0f%% (%s)"), Scales[i], ScaleModes[i]) : FString::Printf(TEXT("%.0f%%"), Scales[i]);
+			},
 			[Video, ApplyVideo](int32 i) { Video->SetResolutionScaleValueEx(Scales[i]); ApplyVideo(); }, Width, false));
+		if (bDlss)
+		{
+			Row(ChoiceRow(TEXT("DLSS model"), [] { return CEGraphics::NumDlssPresets(); }, [&Settings] { return int32(Settings.DlssPreset); },
+				[](int32 i) { return CEGraphics::DlssPresetName(i); },
+				[&Settings, ApplyGraphics](int32 i) { Settings.DlssPreset = uint8(i); ApplyGraphics(); }, Width, false));
+		}
+		if (CEGraphics::IsFrameGenAvailable())
+		{
+			// Generated frames need vertical sync off (Reflex paces them instead).
+			Row(ChoiceRow(TEXT("Frame generation"), [] { return 4; }, [&Settings] { return int32(Settings.FrameGeneration); },
+				[](int32 i) { return i == 0 ? FString(TEXT("Off")) : FString::Printf(TEXT("DLSS %dx (vertical sync off)"), i + 1); },
+				[&Settings, ApplyGraphics, Video, ApplyVideo](int32 i)
+				{
+					Settings.FrameGeneration = uint8(i);
+					if (i > 0 && Video->IsVSyncEnabled()) { Video->SetVSyncEnabled(false); ApplyVideo(); }
+					ApplyGraphics();
+				}, Width, false));
+		}
+		if (CEGraphics::IsReflexAvailable())
+		{
+			Row(ChoiceRow(TEXT("NVIDIA Reflex"), [] { return 3; }, [&Settings] { return int32(Settings.Reflex); },
+				[](int32 i) { return FString(i == 0 ? TEXT("Off") : i == 1 ? TEXT("On: lower latency") : TEXT("On + boost")); },
+				[&Settings, ApplyGraphics](int32 i) { Settings.Reflex = uint8(i); ApplyGraphics(); }, Width, false));
+		}
+		Row(ChoiceRow(TEXT("Textures"), [] { return 4; }, [&Settings] { return int32(Settings.TextureQuality); },
+			[](int32 i)
+			{
+				static const TCHAR* Names[] = { TEXT("Low: at most 1K, softer (least memory)"), TEXT("Medium: at most 2K, one mip softer"), TEXT("High: at most 2K"), TEXT("Ultra: up to 4K (more memory; next area)") };
+				return FString(Names[i]);
+			},
+			[&Settings, ApplyGraphics](int32 i) { Settings.TextureQuality = uint8(i); ApplyGraphics(); }, Width, false));
+		Row(ChoiceRow(TEXT("Show frame rate"), [] { return 3; }, [&Settings] { return int32(Settings.ShowFps); },
+			[](int32 i) { return FString(i == 0 ? TEXT("Off") : i == 1 ? TEXT("Frames per second") : TEXT("Frames per second and frame times")); },
+			[&Settings, ApplyGraphics](int32 i) { Settings.ShowFps = uint8(i); ApplyGraphics(); }, Width, false));
 	}
 
 	// Trees and bushes grown in Unreal (each player's own view; cells loaded after the change).
@@ -1913,6 +1980,19 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 	Row(ChoiceRow(TEXT("At start"), [] { return 3; }, [&Settings] { return int32(Settings.StartWith); },
 		[](int32 i) { return FString(i == 0 ? TEXT("Ask: mod list or the game alone") : i == 1 ? TEXT("The mod list") : TEXT("Fallout 4 alone (no mods)")); },
 		[&Settings](int32 i) { Settings.StartWith = uint8(i); }, Width, false));
+
+	// The HUD's and menus' colour (the HUD changes at once; the Pip-Boy and other menus as they next open).
+	Body->AddSlot().AutoHeight()[Heading(TEXT("Interface"))];
+	Row(ChoiceRow(TEXT("HUD and Pip-Boy colour"), [] { return 5; }, [&Settings] { return int32(Settings.InterfaceColour); },
+		[](int32 i)
+		{
+			static const TCHAR* Names[] = { TEXT("Fallout green (the game's default)"), TEXT("The game's settings (Fallout4Prefs.ini, mods)"), TEXT("Amber"), TEXT("Blue"), TEXT("White") };
+			return FString(Names[i]);
+		},
+		[&Settings](int32 i) { Settings.InterfaceColour = uint8(i); }, Width, false));
+	Row(ChoiceRow(TEXT("HUD outline"), [] { return 3; }, [&Settings] { return int32(Settings.HudShadow); },
+		[](int32 i) { return FString(i == 0 ? TEXT("Off") : i == 1 ? TEXT("Soft: a dark edge behind the HUD") : TEXT("Strong: for snow and bright skies")); },
+		[&Settings](int32 i) { Settings.HudShadow = uint8(i); }, Width, false));
 
 	Body->AddSlot().AutoHeight()[Heading(TEXT("View and controls"))];
 	Row(ChoiceRow(TEXT("Field of view"), [] { return 16; }, [&Settings] { return Settings.FieldOfView <= 0.f ? 0 : FMath::Clamp(FMath::RoundToInt((Settings.FieldOfView - 60.f) / 5.f), 0, 14) + 1; },

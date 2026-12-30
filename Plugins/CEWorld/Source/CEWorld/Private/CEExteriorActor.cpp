@@ -226,6 +226,9 @@ ACEExteriorActor::ACEExteriorActor()
 	SkyDome->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	SkyDome->SetCastShadow(false);
 	SkyDome->bAffectDistanceFieldLighting = false;
+	// Lumen and ray tracing see the sky as the sky light (where rays miss), not as a 150 km sphere.
+	SkyDome->bVisibleInRayTracing = false;
+	SkyDome->bAffectDynamicIndirectLighting = false;
 	SkyDome->SetAbsolute(true, true, true);
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
 	if (Sphere.Succeeded())
@@ -1966,6 +1969,8 @@ void ACEExteriorActor::UpdatePrecipitation(const FVector& Camera, const FWeather
 			Layer->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			Layer->SetCastShadow(false);
 			Layer->bAffectDistanceFieldLighting = false;
+			Layer->bVisibleInRayTracing = false;
+			Layer->bAffectDynamicIndirectLighting = false;
 			Layer->SetStaticMesh(PrecipitationMesh);
 			PrecipitationMaterials[k] = UMaterialInstanceDynamic::Create(Base, this);
 			Layer->SetMaterial(0, PrecipitationMaterials[k]);
@@ -2149,7 +2154,9 @@ void ACEExteriorActor::ApplySurfaceWeather(float Rain, float Snow, float Sand, c
 	Instance->SetVectorParameterValue(TEXT("SkyCapture"), bOcclusion
 		? FLinearColor(Camera.X + OcclusionInfo.R, Camera.Y + OcclusionInfo.G, OcclusionInfo.B, Camera.Z + OcclusionInfo.A)
 		: FLinearColor(0, 0, 0, 0));
-	Instance->SetVectorParameterValue(TEXT("SkyOcclusion"), FLinearColor(FMath::Clamp(CVarSkyOcclusion.GetValueOnGameThread(), 0.f, 1.f),
+	// (Not under Lumen: it traces the sky's shadowing itself, and it darkens all its light, bounce too, by material
+	// ambient occlusion, so a room under a roof went black.)
+	Instance->SetVectorParameterValue(TEXT("SkyOcclusion"), FLinearColor(ACECellActor::WantsLumen(true) ? 0.f : FMath::Clamp(CVarSkyOcclusion.GetValueOnGameThread(), 0.f, 1.f),
 		FMath::Clamp(CVarSkyOcclusionFloor.GetValueOnGameThread(), 0.f, 1.f), 0, 0));
 	ApplyLook(*Instance);
 }
@@ -2467,7 +2474,16 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 	// Distance fog, the game's formula (as indoors): amount = max * ((depth - near) / (far - near)) ^ power,
 	// colour from the weather's near fog colour to its far one.
 	FPostProcessSettings& Post = PostProcess->Settings;
-	ACECellActor::ApplyAmbientOcclusion(Post, Post.DynamicGlobalIlluminationMethod == EDynamicGlobalIlluminationMethod::Lumen);
+	// GI and reflections follow the lighting setting (ce.Lighting, ce.Lighting.ScreenGI) as it changes.
+	{
+		const bool bLumen = ACECellActor::WantsLumen(true);
+		ACECellActor::ApplyLightingMethod(Post, bLumen);
+		if (bLumen != bLumenLook)
+		{
+			bLumenLook = bLumen;
+			ACECellActor::UpdateRayTracing(bLumen);
+		}
+	}
 	if (!FogMaterial)
 	{
 		if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Fog.M_CE_Fog")))
@@ -2623,7 +2639,7 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 			LoggedSunRatio = SunRatio;
 			UE_LOG(LogCEWorld, Log, TEXT("Sky: image space modifiers scale the sun x%.3f (now %.2f)"), SunRatio, Sun->Intensity);
 		}
-		ACECellActor::ApplyImageSpace(Post, Space);
+		ACECellActor::ApplyImageSpace(Post, Space, ACECellActor::WantsLumen(true));
 	}
 
 	// Directional ambient: a 6-face cubemap of the weather's DALC colours (as indoors), rebuilt when it changes.

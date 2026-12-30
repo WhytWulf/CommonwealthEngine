@@ -218,5 +218,6 @@ void FCEHudFramework::Tick(float DeltaSeconds, bool bShown)
 	}
 	Player->Tick(FMath::Min(DeltaSeconds, 0.25f));
 	View->SetTint(CEInterface::GetHudColor());
+	View->SetOutline(CEInterface::GetHudShadow());
 	View->SetVisibility(bShown && CVarHudFramework.GetValueOnGameThread() != 0 ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
 }

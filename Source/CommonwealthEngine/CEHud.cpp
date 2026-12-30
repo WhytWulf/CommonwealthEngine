@@ -137,6 +137,7 @@ bool FCEHud::Init()
 	}
 	View = SNew(SSwfView).Library(Library).Root(Root);
 	View->SetTint(CEInterface::GetHudColor());
+	View->SetOutline(CEInterface::GetHudShadow());
 	View->SetVisibility(EVisibility::HitTestInvisible);
 	UE_LOG(LogCommonwealth, Log, TEXT("HUD: drawn from Interface/HUDMenu.swf (%d sprites, %d shapes)"), Movie->Sprites.Num(), Movie->Shapes.Num());
 	return true;
@@ -780,6 +781,9 @@ void FCEHud::Tick(float DeltaSeconds, bool bShown)
 	}
 	const bool bVisible = (bShown || bDialogueMode) && CVarHud.GetValueOnGameThread() != 0 && Owner->GetPawn() != nullptr;
 	View->SetVisibility(bVisible ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
+	// The colour and outline Settings chose (changed there while playing: from the next frame).
+	View->SetTint(CEInterface::GetHudColor());
+	View->SetOutline(CEInterface::GetHudShadow());
 	// Workshop mode has the bottom of the screen (the build row, its hints): the meters and the compass make way, as
 	// the game's HUD does there; notifications stay.
 	const bool bWorkshop = Owner->GetWorkshopMode() && Owner->GetWorkshopMode()->IsActive();

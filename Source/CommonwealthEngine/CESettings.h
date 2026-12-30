@@ -36,8 +36,34 @@ struct FCESettings
 	FCEGameModifiers NewGame;
 	/** Trees and bushes grown in Unreal in place of the game's (how this player sees them): 0 off, 1 around Sanctuary, 2 everywhere. */
 	uint8 GrownPlants = 2;
+	/** The HUD's and the Pip-Boy's colour (CEInterface): 0 Fallout green (the game's shipped defaults), 1 the game's
+	 *  settings (Fallout4Prefs.ini, which mods may change), 2 amber, 3 blue, 4 white. */
+	uint8 InterfaceColour = 0;
+	/** A dark outline behind the HUD (readable over snow and bright skies): 0 off, 1 soft, 2 strong. */
+	uint8 HudShadow = 1;
 	/** The outdoor sky: 0 the game's sky dome, 1 Unreal's sky atmosphere under the weather's painted clouds, 2 that and Unreal's volumetric clouds. */
 	uint8 Sky = 1;
+
+	/** Graphics (CEGraphicsSettings.cpp turns them into console variables). Lighting: 0 game-style (cell ambient and
+	 *  AO), 1 screen-space GI, 2 Lumen GI. */
+	uint8 Lighting = 1;
+	/** With Lumen GI: hardware ray-traced Lumen reflections (else screen-space; Lumen can't trace reflections in software
+	 *  here, and the hardware ones hung an RTX 5070 Laptop). */
+	bool bRayTracedReflections = false;
+	/** MegaLights: ray-traced shadows for every light at a fixed cost (needs a ray tracing GPU). */
+	bool bMegaLights = false;
+	/** CEGraphics::EAntiAliasing: TSR, TAA, FXAA, off, DLSS (when the NVIDIA plugin reports support; else TSR). */
+	uint8 AntiAliasing = 0;
+	/** DLSS model preset (index into CEGraphics' preset table; 0 NVIDIA's default). */
+	uint8 DlssPreset = 0;
+	/** DLSS frame generation: 0 off, 1-3 frames generated per rendered one (2x-4x). */
+	uint8 FrameGeneration = 0;
+	/** NVIDIA Reflex: 0 off, 1 on, 2 on + boost. */
+	uint8 Reflex = 0;
+	/** Textures: 0 low, 1 medium, 2 high, 3 ultra (4K textures, loaded from then on). */
+	uint8 TextureQuality = 2;
+	/** Frame rate readout: 0 off, 1 stat fps, 2 stat fps + stat unit. */
+	uint8 ShowFps = 0;
 
 	/** The settings (read on first use). */
 	static FCESettings& Get();

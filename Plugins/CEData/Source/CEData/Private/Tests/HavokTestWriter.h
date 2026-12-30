@@ -29,6 +29,8 @@ namespace CEDataTest
 			float MinAngle = -1.f;
 			float MaxAngle = 0.5f;
 			float FrictionTorque = 0.25f;
+			/** The dynamic body's shape's Havok material id (its user data); 0 = none. */
+			uint32 ShapeMaterial = 0;
 		};
 
 		static TArray<uint8> Build(const FHinge& H)
@@ -72,6 +74,7 @@ namespace CEDataTest
 			Set(Constraints + 12, 0); // body B
 
 			Set(Shape + 0x14, 0.01f); // convex radius
+			Set(Shape + 0x18, H.ShapeMaterial); // user data: the surface material
 			Set(Shape + 0x30, uint16(H.Vertices.Num()));
 			Set(Shape + 0x32, uint16(Vertices - (Shape + 0x30)));
 			for (int32 v = 0; v < H.Vertices.Num(); ++v) SetVector(Vertices + v * 16, H.Vertices[v], 0.5f);

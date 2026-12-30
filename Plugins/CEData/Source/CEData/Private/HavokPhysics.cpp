@@ -66,6 +66,43 @@ namespace
 		}
 	}
 
+	/**
+	 * The surface materials of a shape and the shapes it's made of (Bethesda's Havok material ids: CRC-32 of the
+	 * material's lower-case name, see CEData::HavokMaterialId), the shape's own first. Worked out from the vanilla
+	 * meshes: hknpShape's user data (0x18) holds the shape's material; a mesh shape whose triangles differ lists them in
+	 * an hknpBSMaterialProperties among its properties (hkRefCountedProperties at 0x20: entries of an object pointer and
+	 * a key, 16 bytes), an array at 0x10 of 24-byte entries whose material id sits at 0x14.
+	 */
+	void ReadShapeMaterials(const FPackfile& P, int32 Shape, TArray<uint32>& Out, int32 Depth = 0)
+	{
+		if (Shape == INDEX_NONE || Depth > 4 || !P.Class(Shape).StartsWith(TEXT("hknp"))) return;
+		if (const uint32 Own = P.Get<uint32>(Shape + 0x18)) Out.AddUnique(Own);
+		const int32 Properties = P.Pointer(Shape + 0x20);
+		if (Properties != INDEX_NONE && P.Class(Properties) == TEXT("hkRefCountedProperties"))
+		{
+			int32 NumEntries = 0;
+			const int32 Entries = P.ArrayData(Properties, NumEntries, 64);
+			for (int32 e = 0; e < NumEntries && Entries != INDEX_NONE; ++e)
+			{
+				const int32 Object = P.Pointer(Entries + e * 16);
+				if (Object == INDEX_NONE || P.Class(Object) != TEXT("hknpBSMaterialProperties")) continue;
+				int32 NumMaterials = 0;
+				const int32 Materials = P.ArrayData(Object + 0x10, NumMaterials, 256);
+				for (int32 m = 0; m < NumMaterials && Materials != INDEX_NONE; ++m)
+				{
+					if (const uint32 Id = P.Get<uint32>(Materials + m * 24 + 0x14)) Out.AddUnique(Id);
+				}
+			}
+		}
+		const FString& Class = P.Class(Shape);
+		if (Class == TEXT("hknpDynamicCompoundShape") || Class == TEXT("hknpStaticCompoundShape"))
+		{
+			int32 Num = 0;
+			const int32 Instances = P.ArrayData(Shape + 0x60, Num);
+			for (int32 i = 0; i < Num && Instances != INDEX_NONE; ++i) ReadShapeMaterials(P, P.Pointer(Instances + i * 128 + 80), Out, Depth + 1);
+		}
+	}
+
 	bool AtomIs(const FPackfile& P, int32 Offset, uint16 Type) { return P.Get<uint16>(Offset) == Type; }
 
 	/** Atom types used here (hkpConstraintAtom). */
@@ -186,6 +223,7 @@ bool CEData::ReadHavokPhysics(TConstArrayView<uint8> Packfile, FHavokPhysics& Ou
 			}
 		}
 		ReadShape(P, P.Pointer(I), FTransform3f::Identity, Body.Convexes, Body.bShapeComplete);
+		ReadShapeMaterials(P, P.Pointer(I), Body.Materials);
 	}
 	for (int32 c = 0; c < NumConstraints && Constraints != INDEX_NONE; ++c)
 	{

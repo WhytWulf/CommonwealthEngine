@@ -58,6 +58,7 @@
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
 #include "Engine/World.h"
+#include "Engine/Engine.h"
 #include "HAL/IConsoleManager.h"
 #include "Camera/PlayerCameraManager.h"
 #include "GameFramework/PlayerController.h"
@@ -140,8 +141,29 @@ namespace
 	TAutoConsoleVariable<bool> CVarFreeBodies(TEXT("ce.Physics.Clutter"), true, TEXT("Items and movable statics with a free Havok body (clutter, weapons, debris) are simulated, asleep until disturbed."));
 	TAutoConsoleVariable<bool> CVarCollisionMarkers(TEXT("ce.Collision.Markers"), true, TEXT("Build the game's collision markers (invisible walls and floors)."));
 	TAutoConsoleVariable<bool> CVarLogPhysics(TEXT("ce.Physics.Log"), false, TEXT("Log each physics joint as cells load."));
+	// Lighting settings changed from the console re-light the loaded interiors too (the settings menu also calls it).
+	void RelightWorlds(IConsoleVariable*)
+	{
+		if (!GEngine || IsRunningDedicatedServer()) return;
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+		{
+			UWorld* World = Context.World();
+			if (World && World->IsGameWorld()) ACECellActor::RefreshLighting(World);
+		}
+	}
 	TAutoConsoleVariable<int32> CVarLighting(TEXT("ce.Lighting"), 0,
-		TEXT("0 = game-style lighting (cell ambient, no dynamic GI, screen-space AO); 1 = Lumen global illumination (hardware-traced GI, software-traced reflections; several times the GPU cost). Applies on cell load."));
+		TEXT("0 = game-style lighting (cell ambient, no dynamic GI, screen-space AO); 1 = Lumen global illumination (hardware-traced GI from the surface cache, see ce.Lighting.LumenCards; screen-space reflections unless ce.Lighting.LumenReflections), indoors and out. Changing it re-lights the loaded cells (ACECellActor::RefreshLighting)."),
+		FConsoleVariableDelegate::CreateStatic(&RelightWorlds));
+	// Lumen's software tracing needs mesh distance fields, which meshes built at load time don't have: its reflections
+	// can only be hardware traced, and those hung an RTX 5070 Laptop (UE 5.8.4, device removed) even with engine cubes.
+	TAutoConsoleVariable<bool> CVarLumenReflections(TEXT("ce.Lighting.LumenReflections"), false,
+		TEXT("With ce.Lighting 1: hardware ray-traced Lumen reflections (these hung the GPU on an RTX 5070 Laptop); 0 = screen-space reflections."),
+		FConsoleVariableDelegate::CreateStatic(&RelightWorlds));
+	TAutoConsoleVariable<bool> CVarLumenHitLighting(TEXT("ce.Lighting.LumenHitLighting"), false,
+		TEXT("With ce.Lighting 1: light Lumen's ray hits by tracing the lights there (hit lighting: sharper, a few ms more) instead of reading the surface cache. On whenever ce.Lighting.LumenCards is 0."),
+		FConsoleVariableDelegate::CreateStatic(&RelightWorlds));
+	TAutoConsoleVariable<bool> CVarLumenOutdoors(TEXT("ce.Lighting.LumenOutdoors"), true,
+		TEXT("With ce.Lighting 1: Lumen outdoors too (0 = interiors only, the exterior keeps screen-space GI)."));
 	TAutoConsoleVariable<bool> CVarScreenGI(TEXT("ce.Lighting.ScreenGI"), true,
 		TEXT("Without Lumen (ce.Lighting 0): light bounces off what's on screen (Unreal's screen-space global illumination), so shade isn't flat. Quality: r.SSGI.Quality."));
 	TAutoConsoleVariable<float> CVarExposureBias(TEXT("ce.ExposureBias"), 0.f,
@@ -157,7 +179,11 @@ namespace
 	TAutoConsoleVariable<float> CVarAmbientScale(TEXT("ce.AmbientScale"), 1.f,
 		TEXT("Multiplier on the cell's directional ambient light."));
 	TAutoConsoleVariable<float> CVarLumenAmbientScale(TEXT("ce.LumenAmbientScale"), 0.25f,
-		TEXT("With ce.Lighting 1: how much of the cell's ambient to keep alongside Lumen's bounced light."));
+		TEXT("With ce.Lighting 1, indoors: how much of the cell's ambient to keep alongside Lumen's bounced light (as Lumen's sky light leaking: a sealed interior shades all of its sky light)."),
+		FConsoleVariableDelegate::CreateStatic(&RelightWorlds));
+	TAutoConsoleVariable<float> CVarLumenExposureRange(TEXT("ce.Lighting.LumenExposureRange"), 1.5f,
+		TEXT("With ce.Lighting 1: how much further (EV) eye adaptation may brighten than the image space allows, for rooms lit only through their windows."),
+		FConsoleVariableDelegate::CreateStatic(&RelightWorlds));
 	TAutoConsoleVariable<int32> CVarAmbientSRGB(TEXT("ce.AmbientSRGB"), 1,
 		TEXT("How to read the cell's ambient and fog colour bytes: 1 = sRGB, decoded to linear like light colours; 0 = plain 0-1 values (brighter, flatter)."));
 	TAutoConsoleVariable<float> CVarAmbientOcclusion(TEXT("ce.AmbientOcclusion"), 1.f,
@@ -316,6 +342,64 @@ void ACECellActor::UpdateRayTracing(bool bLumen)
 	}
 }
 
+bool ACECellActor::WantsLumen(bool bExterior)
+{
+	return CVarLighting.GetValueOnGameThread() == 1 && (!bExterior || CVarLumenOutdoors.GetValueOnGameThread());
+}
+
+void ACECellActor::ApplyLightingMethod(FPostProcessSettings& S, bool bLumen)
+{
+	S.bOverride_DynamicGlobalIlluminationMethod = S.bOverride_ReflectionMethod = true;
+	S.DynamicGlobalIlluminationMethod = bLumen ? EDynamicGlobalIlluminationMethod::Lumen : EDynamicGlobalIlluminationMethod::None;
+	// Lumen reflections only where they can trace: hardware ray tracing (see CVarLumenReflections), else Lumen shows
+	// "has no ray tracing data" and reflects nothing.
+	const bool bLumenReflections = bLumen && CVarLumenReflections.GetValueOnGameThread() && GRHISupportsRayTracing;
+	S.ReflectionMethod = bLumenReflections ? EReflectionMethod::Lumen : EReflectionMethod::ScreenSpace;
+	ApplyAmbientOcclusion(S, bLumen);
+	if (bLumen)
+	{
+		// Set by code, so the console or command line can still override either.
+		// Ray hits read the surface cache (the cards UCEAssetCache::BuildLumenCards gives our meshes: sky light and
+		// bounce included, the cheaper mode); hit lighting when asked, or with no cards to read.
+		const IConsoleVariable* Cards = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Lighting.LumenCards"));
+		const int32 Mode = CVarLumenHitLighting.GetValueOnGameThread() || (Cards && Cards->GetInt() <= 0) ? 1 : 0;
+		if (IConsoleVariable* HitLighting = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.HardwareRayTracing.LightingMode")); HitLighting && HitLighting->GetInt() != Mode)
+		{
+			HitLighting->Set(Mode, ECVF_SetByCode);
+		}
+		if (IConsoleVariable* HardwareReflections = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.Reflections.HardwareRayTracing")); HardwareReflections && HardwareReflections->GetInt() != (bLumenReflections ? 1 : 0))
+		{
+			HardwareReflections->Set(bLumenReflections ? 1 : 0, ECVF_SetByCode);
+		}
+	}
+}
+
+void ACECellActor::RefreshLighting(UWorld* World)
+{
+	if (!World || IsRunningDedicatedServer()) return;
+	bool bAnyLumen = false;
+	for (TActorIterator<ACECellActor> It(World); It; ++It)
+	{
+		ACECellActor* Cell = *It;
+		if (!IsValid(Cell) || !Cell->bPostProcessOn) continue; // exterior cells: the exterior actor's look (it follows each frame)
+		const bool bLumen = WantsLumen(false);
+		bAnyLumen |= bLumen;
+		ApplyLightingMethod(Cell->PostProcess->Settings, bLumen);
+		ApplyInteriorAmbient(Cell->PostProcess->Settings, bLumen);
+		ApplyImageSpace(Cell->PostProcess->Settings, Cell->CellImageSpace, bLumen); // (its exposure range follows the lighting)
+	}
+	UpdateRayTracing(bAnyLumen || WantsLumen(true));
+	UE_LOG(LogCEWorld, Log, TEXT("Lighting refreshed: %s"), CVarLighting.GetValueOnGameThread() == 1 ? TEXT("Lumen") : CVarScreenGI.GetValueOnGameThread() ? TEXT("screen-space GI") : TEXT("game-style"));
+}
+
+void ACECellActor::ApplyInteriorAmbient(FPostProcessSettings& S, bool bLumen)
+{
+	// The cell's ambient is its sky light. Lumen traces sky light like daylight, so in a sealed room none of it
+	// arrives: the share kept is let through untraced instead (Lumen's sky light leaking).
+	S.bOverride_LumenSkylightLeaking = true;
+	S.LumenSkylightLeaking = bLumen ? FMath::Clamp(CVarLumenAmbientScale.GetValueOnGameThread(), 0.f, 1.f) : 0.f;
+}
+
 void ACECellActor::ApplyAmbientOcclusion(FPostProcessSettings& S, bool bLumen)
 {
 	S.bOverride_AmbientOcclusionIntensity = S.bOverride_AmbientOcclusionRadius = S.bOverride_AmbientOcclusionPower = true;
@@ -336,37 +420,21 @@ void ACECellActor::ApplyAmbientOcclusion(FPostProcessSettings& S, bool bLumen)
 void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 {
 	const FCellLighting& L = List.Lighting;
-	const bool bLumen = CVarLighting.GetValueOnGameThread() == 1;
+	const bool bLumen = WantsLumen(false);
 	UpdateRayTracing(bLumen);
 	bPostProcessOn = true;
 	PostProcess->bEnabled = bViewed;
 	Ambient->SetVisibility(true);
 	FPostProcessSettings& S = PostProcess->Settings;
-	S.DynamicGlobalIlluminationMethod = bLumen ? EDynamicGlobalIlluminationMethod::Lumen : EDynamicGlobalIlluminationMethod::None;
-	S.ReflectionMethod = bLumen ? EReflectionMethod::Lumen : EReflectionMethod::ScreenSpace;
-	ApplyAmbientOcclusion(S, bLumen);
-	if (bLumen)
-	{
-		// Set by code, so the console or command line can still override either.
-		// Runtime-built meshes have no Lumen surface-cache cards, so light ray hits directly.
-		if (IConsoleVariable* HitLighting = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.HardwareRayTracing.LightingMode")))
-		{
-			HitLighting->Set(1, ECVF_SetByCode);
-		}
-		// Hardware-traced Lumen reflections hang the GPU (device removed after the 2 s timeout) on an RTX 5070
-		// Laptop with UE 5.8.4 even with engine cubes, the default material and no lights, so trace reflections
-		// in software; hardware-traced GI is fine.
-		if (IConsoleVariable* HardwareReflections = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.Reflections.HardwareRayTracing")))
-		{
-			HardwareReflections->Set(0, ECVF_SetByCode);
-		}
-	}
+	ApplyLightingMethod(S, bLumen);
+	ApplyInteriorAmbient(S, bLumen);
 
 	// Directional ambient: a sky light whose cubemap faces (+X, -X, +Y, -Y, +Z, -Z in Unreal axes) are the six
 	// face colours, so a surface facing a direction is lit mostly by that face's colour. Being sky light rather
 	// than emissive, screen-space AO darkens it in corners and crevices, as the game's AO does.
 	{
-		const float Scale = CVarAmbientScale.GetValueOnGameThread() * (bLumen ? CVarLumenAmbientScale.GetValueOnGameThread() : 1.f);
+		// (Lumen's share is the light's intensity, so RefreshLighting can change it without rebuilding the cubemap.)
+		const float Scale = CVarAmbientScale.GetValueOnGameThread();
 		FLinearColor Faces[FCellLighting::NumFaces];
 		for (int32 Face = 0; Face < FCellLighting::NumFaces; ++Face)
 		{
@@ -395,7 +463,7 @@ void ACECellActor::ApplyCellLook(const FCellRenderList& List)
 	FImageSpace Space = List.bHasImageSpace ? List.ImageSpace : FImageSpace();
 	CellImageSpace = Space;
 	if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->ApplyImageSpaceModifiers(Space);
-	ApplyImageSpace(S, Space);
+	ApplyImageSpace(S, Space, bLumen);
 
 	// Volumetric haze: no colour of its own (inscattering black), only what local lights scatter in it.
 	const float HazeDensity = CVarVolumetricFog.GetValueOnGameThread();
@@ -3529,7 +3597,7 @@ void ACECellActor::Tick(float DeltaSeconds)
 		{
 			FImageSpace Space = CellImageSpace;
 			if (Scripts) Scripts->ApplyImageSpaceModifiers(Space);
-			ApplyImageSpace(PostProcess->Settings, Space);
+			ApplyImageSpace(PostProcess->Settings, Space, WantsLumen(false));
 			bImageSpaceModified = bModifiers;
 		}
 	}
@@ -3880,6 +3948,14 @@ FFormKey ACECellActor::ReferenceAt(const FHitResult& Hit) const
 	return PlacedItems[(*Items)[Instance]].Reference;
 }
 
+const FString* ACECellActor::MeshPathAt(const FHitResult& Hit) const
+{
+	const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
+	const int32 Instance = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent()) ? Hit.Item : 0;
+	if (!Items || !Items->IsValidIndex(Instance) || !PlacedItems.IsValidIndex((*Items)[Instance])) return nullptr;
+	return &PlacedItems[(*Items)[Instance]].MeshPath;
+}
+
 bool ACECellActor::IsTreeAt(const FHitResult& Hit) const
 {
 	const TArray<int32>* Items = ComponentItems.Find(Hit.GetComponent());
@@ -4083,10 +4159,11 @@ UStaticMesh* ACECellActor::BuildSplineMesh(UObject* Outer, const TArray<FCellRen
 		++Stats.MeshesFailed;
 		return nullptr;
 	}
+	UCEAssetCache::BuildLumenCards(*Mesh, Description, UCEAssetCache::ELumenCards::Bounds);
 	return Mesh;
 }
 
-void ACECellActor::ApplyImageSpace(FPostProcessSettings& S, const FImageSpace& Space)
+void ACECellActor::ApplyImageSpace(FPostProcessSettings& S, const FImageSpace& Space, bool bLumen)
 {
 	S.bOverride_AutoExposureMethod = S.bOverride_AutoExposureBias = S.bOverride_AutoExposureMinBrightness = S.bOverride_AutoExposureMaxBrightness = true;
 	S.bOverride_AutoExposureSpeedUp = S.bOverride_AutoExposureSpeedDown = S.bOverride_HistogramLogMin = S.bOverride_HistogramLogMax = true;
@@ -4100,7 +4177,9 @@ void ACECellActor::ApplyImageSpace(FPostProcessSettings& S, const FImageSpace& S
 	S.AutoExposureBias = CVarExposureBias.GetValueOnGameThread()
 		+ (bAuto ? FMath::Log2(FMath::Max(Space.MiddleGray, 0.01f) / 0.18f) : 0.f);
 	const float ExposureMin = FMath::Max(Space.ExposureMin, 0.01f);
-	const float ExposureMax = FMath::Max(Space.ExposureMax, ExposureMin);
+	// Under Lumen a room lit through its windows is far darker than the game's flat ambient made it, darker than the
+	// image space lets the eye open up for: a little more room to brighten.
+	const float ExposureMax = FMath::Max(Space.ExposureMax, ExposureMin) * (bLumen ? FMath::Exp2(FMath::Clamp(CVarLumenExposureRange.GetValueOnGameThread(), 0.f, 6.f)) : 1.f);
 	float WhiteMin = 1.f / ExposureMax, WhiteMax = 1.f / ExposureMin;
 	float LogMin = -12.f, LogMax = 4.f;
 	static const IConsoleVariable* Extended = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DefaultFeature.AutoExposure.ExtendDefaultLuminanceRange"));

@@ -11,6 +11,7 @@
 #include "CEWorld/CEInventory.h"
 #include "CEWorld/CEItemEdit.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CESettings.h"
 #include "CommonwealthEngine.h"
 #include "Engine/GameInstance.h"
 #include "HAL/PlatformProcess.h"
@@ -100,16 +101,43 @@ namespace CEInterface
 		return Library;
 	}
 
+	namespace
+	{
+		/** A colour choice's HUD and Pip-Boy colours (sRGB 0..1); null for the game's settings (FCESettings::InterfaceColour). */
+		const FLinearColor* PresetColour(bool bPipBoy)
+		{
+			// Fallout green: the game's shipped Fallout4Prefs.ini (iHUDColor 18,255,21; fPipboyEffectColor 0.08,1,0.09).
+			static const FLinearColor Green[2] = { FLinearColor(18.f / 255.f, 1.f, 21.f / 255.f, 1.f), FLinearColor(0.08f, 1.f, 0.09f, 1.f) };
+			static const FLinearColor Amber(1.f, 0.71f, 0.2f, 1.f), Blue(0.18f, 0.8f, 1.f, 1.f), White(0.97f, 0.97f, 0.97f, 1.f);
+			switch (FCESettings::Get().InterfaceColour)
+			{
+			case 1: return nullptr;
+			case 2: return &Amber;
+			case 3: return &Blue;
+			case 4: return &White;
+			default: return &Green[bPipBoy ? 1 : 0];
+			}
+		}
+	}
+
 	FLinearColor GetHudColor()
 	{
+		if (const FLinearColor* Preset = PresetColour(false)) return *Preset;
 		return FLinearColor(Pref(TEXT("interface:ihudcolorr"), 18.f) / 255.f, Pref(TEXT("interface:ihudcolorg"), 255.f) / 255.f,
 			Pref(TEXT("interface:ihudcolorb"), 21.f) / 255.f, 1.f);
 	}
 
 	FLinearColor GetPipBoyColor()
 	{
+		if (const FLinearColor* Preset = PresetColour(true)) return *Preset;
 		return FLinearColor(Pref(TEXT("pipboy:fpipboyeffectcolorr"), 0.08f), Pref(TEXT("pipboy:fpipboyeffectcolorg"), 1.f),
 			Pref(TEXT("pipboy:fpipboyeffectcolorb"), 0.09f), 1.f);
+	}
+
+	float GetHudShadow()
+	{
+		const uint8 Shadow = FCESettings::Get().HudShadow;
+		return Shadow == 0 ? 0.f : Shadow == 1 ? 0.45f : 0.8f;
 	}
 }
 

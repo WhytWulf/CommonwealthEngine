@@ -365,6 +365,22 @@ namespace CEUI
 		Base.Mul.A *= InWidgetStyle.GetColorAndOpacityTint().A;
 		// The root's own placement applies like any node's.
 		const int32 ClipDepth = OutDrawElements.GetClippingStackDepth();
+		// The outline: the whole tree in black, a screen pixel or so out each diagonal, under the tree itself (as the
+		// node filters' shadows are drawn; images are left out of it).
+		if (OutlineAlpha > 0.004f)
+		{
+			// (Offsets are in local units: a stage unit, 720 to the screen's height, and never under a screen pixel.)
+			const float Out = FMath::Max(Context.ToLocal.ScaleX(), 1.f / FMath::Max(0.01f, AllottedGeometry.Scale));
+			Context.bShadow = true;
+			Context.ShadowColor = FLinearColor(0.f, 0.f, 0.f, OutlineAlpha);
+			for (const FVector2f Offset : { FVector2f(-Out, -Out), FVector2f(Out, -Out), FVector2f(-Out, Out), FVector2f(Out, Out) })
+			{
+				Context.ShadowOffset = Offset;
+				PaintNode(Context, *Root, FSwfMatrix(), Base);
+			}
+			Context.bShadow = false;
+			Context.ShadowOffset = FVector2f::ZeroVector;
+		}
 		PaintNode(Context, *Root, FSwfMatrix(), Base);
 		// Clips pushed are popped again: one left behind would clip every widget painted after this one (the HUD's
 		// compass masks once cut the workshop menu down to the compass's strip).

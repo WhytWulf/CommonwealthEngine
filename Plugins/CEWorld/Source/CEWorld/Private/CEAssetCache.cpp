@@ -158,6 +158,9 @@ namespace
 
 static TAutoConsoleVariable<int32> CVarVertexAlphaCut(TEXT("ce.Render.VertexAlphaCutout"), 1,
 	TEXT("Alpha-tested surfaces cut by their vertex colours' alpha as well as their texture's (the game's; leaf piles fade their edges into the ground with it). Takes effect for materials made after the change."));
+// Registered with the module (not on first use) so the Settings menu's texture quality finds it before any texture loads.
+static TAutoConsoleVariable<int32> CVarTextureMaxSize(TEXT("ce.Texture.MaxSize"), 2048,
+	TEXT("Largest texture side kept (smaller mips are used above it); lower it on cards with little video memory. Applies to textures loaded from then on."));
 static TAutoConsoleVariable<bool> CVarGenerateMips(TEXT("ce.Texture.GenerateMips"), true,
 	TEXT("Textures shipped with only their full size get a mip chain when loaded (so they stream and don't shimmer far off). For textures loaded after."));
 static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"), true,
@@ -1447,9 +1450,8 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		{
 			continue;
 		}
-		static IConsoleVariable* MaxSizeVar = IConsoleManager::Get().RegisterConsoleVariable(TEXT("ce.Texture.MaxSize"), MaxTextureSize,
-			TEXT("Largest texture side kept (smaller mips are used above it); lower it on cards with little video memory. Applies to textures loaded from then on."));
-		int32 MaxSize = FMath::Clamp(MaxSizeVar ? MaxSizeVar->GetInt() : MaxTextureSize, 256, 8192);
+		const int32 MaxSizeSetting = CVarTextureMaxSize.GetValueOnGameThread();
+		int32 MaxSize = FMath::Clamp(MaxSizeSetting > 0 ? MaxSizeSetting : MaxTextureSize, 256, 8192);
 		// Over the video memory budget: smaller mips (a quarter of the memory a step), rather than running the card out
 		// of memory (textures then come out black or blank: the player's skin after the vault, Save 0028).
 		const int64 Budget = GetTextureBudget();
@@ -1678,6 +1680,12 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			{
 				++Stats.MeshesFailed;
 				return nullptr;
+			}
+			// Lumen's surface cache: trees and plants by their bounds (leaves everywhere), the rest fitted.
+			if (!G.bGlow)
+			{
+				const bool bFoliage = G.SlotFoliage.Contains(true);
+				BuildLumenCards(*Mesh, Description, bFoliage ? ELumenCards::Bounds : ELumenCards::Fitted, bFoliage);
 			}
 			if (G.WaterBox.IsValid)
 			{
@@ -2650,6 +2658,7 @@ UStaticMesh* UCEAssetCache::BuildLandscape(const FLandData& Land, float DefaultH
 		++Stats.MeshesFailed;
 		return nullptr;
 	}
+	BuildLumenCards(*Mesh, Description, ELumenCards::Bounds); // (a height field: the top card sees all of it)
 	if (bCollision)
 	{
 		BuildCollision(*Mesh, { true, true, true, true }, Stats);
@@ -3067,6 +3076,7 @@ static UStaticMesh* BuildMeshFromSections(UObject* Outer, const TArray<FSection>
 	Params.bBuildSimpleCollision = bCollision;
 	UCEAssetCache::InitUVDensities(*Mesh);
 	if (Triangles == 0 || !Mesh->BuildFromMeshDescriptions({ &Description }, Params)) return nullptr;
+	UCEAssetCache::BuildLumenCards(*Mesh, Description, UCEAssetCache::ELumenCards::Bounds);
 	return Mesh;
 }
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CESettings.h"
+#include "CEGraphicsSettings.h"
 #include "CEWorld/CEAudio.h"
 #include "CEWorld/CEExteriorActor.h"
 #include "AudioDevice.h"
@@ -55,6 +56,23 @@ FCESettings& FCESettings::Get()
 		int32 Sky = 1;
 		GConfig->GetInt(Section, TEXT("Sky"), Sky, GGameUserSettingsIni);
 		Settings.Sky = uint8(FMath::Clamp(Sky, 0, 2));
+		auto ReadChoice = [](const TCHAR* Key, uint8& Value, int32 Max)
+		{
+			int32 V = Value;
+			GConfig->GetInt(Section, Key, V, GGameUserSettingsIni);
+			Value = uint8(FMath::Clamp(V, 0, Max));
+		};
+		ReadChoice(TEXT("Lighting"), Settings.Lighting, 2);
+		ReadChoice(TEXT("AntiAliasing"), Settings.AntiAliasing, CEGraphics::AA_Num - 1);
+		ReadChoice(TEXT("DlssPreset"), Settings.DlssPreset, CEGraphics::NumDlssPresets() - 1);
+		ReadChoice(TEXT("FrameGeneration"), Settings.FrameGeneration, 3);
+		ReadChoice(TEXT("Reflex"), Settings.Reflex, 2);
+		ReadChoice(TEXT("TextureQuality"), Settings.TextureQuality, 3);
+		ReadChoice(TEXT("ShowFps"), Settings.ShowFps, 2);
+		ReadChoice(TEXT("InterfaceColour"), Settings.InterfaceColour, 4);
+		ReadChoice(TEXT("HudShadow"), Settings.HudShadow, 2);
+		GConfig->GetBool(Section, TEXT("RayTracedReflections"), Settings.bRayTracedReflections, GGameUserSettingsIni);
+		GConfig->GetBool(Section, TEXT("MegaLights"), Settings.bMegaLights, GGameUserSettingsIni);
 		Settings.HostPort = FMath::Clamp(Settings.HostPort, 1, 65535);
 		Settings.FieldOfView = Settings.FieldOfView <= 0.f ? 0.f : FMath::Clamp(Settings.FieldOfView, 50.f, 130.f);
 		Settings.MouseSensitivity = FMath::Clamp(Settings.MouseSensitivity, 0.05f, 10.f);
@@ -88,6 +106,17 @@ void FCESettings::Save() const
 	GConfig->SetBool(Section, TEXT("CreatureAmbush"), NewGame.bCreatureAmbush, GGameUserSettingsIni);
 	GConfig->SetInt(Section, TEXT("GrownPlants"), GrownPlants, GGameUserSettingsIni);
 	GConfig->SetInt(Section, TEXT("Sky"), Sky, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("Lighting"), Lighting, GGameUserSettingsIni);
+	GConfig->SetBool(Section, TEXT("RayTracedReflections"), bRayTracedReflections, GGameUserSettingsIni);
+	GConfig->SetBool(Section, TEXT("MegaLights"), bMegaLights, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("AntiAliasing"), AntiAliasing, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("DlssPreset"), DlssPreset, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("FrameGeneration"), FrameGeneration, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("Reflex"), Reflex, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("TextureQuality"), TextureQuality, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("ShowFps"), ShowFps, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("InterfaceColour"), InterfaceColour, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("HudShadow"), HudShadow, GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 }
 
@@ -99,6 +128,7 @@ void FCESettings::Apply(UWorld* World) const
 	if (IConsoleVariable* Reverb = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Audio.Reverb"))) Reverb->Set(bReverb ? 1 : 0, ECVF_SetByGameSetting);
 	if (IConsoleVariable* Effects = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Audio.Effects"))) Effects->Set(bSoundEffects ? 1 : 0, ECVF_SetByGameSetting);
 	if (IConsoleVariable* Region = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Audio.RegionSounds"))) Region->Set(bRegionSounds ? 1 : 0, ECVF_SetByGameSetting);
+	CEGraphics::Apply(*this, World);
 	if (World)
 	{
 		if (FAudioDeviceHandle Audio = World->GetAudioDevice()) Audio->SetTransientPrimaryVolume(MasterVolume);

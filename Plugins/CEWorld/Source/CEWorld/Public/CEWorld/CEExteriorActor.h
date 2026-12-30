@@ -319,6 +319,8 @@ private:
 	/** The god rays now (blended through a weather transition), when the weathers name them: the fog's light shafts. */
 	FGodRays SkyGodRays;
 	bool bSkyGodRays = false;
+	/** Lumen GI outdoors as last applied (ce.Lighting 1, ce.Lighting.LumenOutdoors). */
+	bool bLumenLook = false;
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> FogMaterial;
 	/** The underwater fog (M_CE_Underwater), weighted 1 while the camera is below a cell's water surface. */

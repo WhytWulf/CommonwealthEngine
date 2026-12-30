@@ -5,6 +5,12 @@
 // Footsteps: the footstep set (FSTS) on the worn armour addon (ARMA SNDD), else on the race's skin; within it the
 // footsteps (FSTP) for the gait, matched to the event's tag ("FootLeft"); a footstep's impact set (IPDS) gives a
 // sound per surface material (MATT). Layouts per public xEdit definitions.
+//
+// The surface: what the character stands on (the movement's floor, else a trace down). A placed object's model names
+// its materials in its collision (Havok material ids, CEData/SurfaceMaterials.h); terrain by the land texture showing
+// most there (LTEX MNAM). Water over the feet, and lying snow or sand outside (the weather's cover), win. The impact
+// set's entry for the material is used, else its nearest parent's (MetalHeavy -> Metal), so mods' materials and sets
+// just work. ce.Audio.LogFootsteps 1 logs each step's surface and sound.
 #include "CECharacter.h"
 #include "CEWorld/CEPrintsSubsystem.h"
 #include "CEGameState.h"
@@ -26,10 +32,18 @@
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEWorld/CECellActor.h"
+#include "CEWorld/CECoordinates.h"
+#include "CEData/LandRecords.h"
+#include "CEData/SurfaceMaterials.h"
 
 static TAutoConsoleVariable<int32> CVarFootsteps(TEXT("ce.Audio.Footsteps"), 1, TEXT("Footstep sounds."));
 static TAutoConsoleVariable<FString> CVarFootstepMaterial(TEXT("ce.Audio.FootstepMaterial"), TEXT(""),
-	TEXT("Surface footsteps sound like (a MATT editor ID part, e.g. Concrete, Dirt, Metal); empty: guessed (inside: concrete, outside: dirt)."));
+	TEXT("Surface every footstep sounds like (a MATT editor ID or name, or part of one: Concrete, Dirt, MetalHeavy); empty: the surface stood on."));
+static TAutoConsoleVariable<int32> CVarLogFootsteps(TEXT("ce.Audio.LogFootsteps"), 0,
+	TEXT("Logs each footstep: who, what it stood on (mesh, terrain land texture, water, snow), the material (MATT), the impact set entry used and the sound. 2: also each new mesh's collision material ids."));
+static TAutoConsoleVariable<float> CVarFootstepCover(TEXT("ce.Audio.FootstepCover"), 0.5f,
+	TEXT("Lying snow or sand outside (the weather's surface cover, 0..1) from which footsteps on open ground sound like it (>1: never)."));
 
 namespace CharacterAudio
 {
@@ -48,7 +62,10 @@ namespace CharacterAudio
 		struct FStep
 		{
 			FName Tag;
-			TArray<TPair<FString, FFormKey>> Sounds;
+			FFormKey Form;
+			/** The impact set's materials (MATT) and their sounds (SNDR), in its order. */
+			TArray<FFormKey> Materials;
+			TArray<FFormKey> Sounds;
 		};
 		// DATA order: swimming, sneaking, sprinting, running, walking.
 		TArray<FStep> Gaits[5];
@@ -71,7 +88,6 @@ namespace CharacterAudio
 		const TConstArrayView<uint8> D = R.Get(CEData::MakeTag("DATA"));
 		TSharedPtr<FFootsteps> Out = MakeShared<FFootsteps>();
 		int32 O = 0;
-		TMap<FFormKey, FString> MaterialNames;
 		for (int32 g = 0; g < 5; ++g)
 		{
 			for (uint32 k = 0; k < InData[g] && O + 4 <= D.Num(); ++k, O += 4)
@@ -82,6 +98,7 @@ namespace CharacterAudio
 				if (!Db.Read(R.ResolveFormId(Id), Step, Error)) continue;
 				FFootsteps::FStep& S = Out->Gaits[g].AddDefaulted_GetRef();
 				S.Tag = FName(*Step.GetString(CEData::MakeTag("ANAM")));
+				S.Form = R.ResolveFormId(Id);
 				FRecordData Impacts;
 				if (!Db.Read(Step.GetFormKey(CEData::MakeTag("DATA")), Impacts, Error)) continue;
 				for (int32 p = 0, n = Impacts.Count(CEData::MakeTag("PNAM")); p < n; ++p)
@@ -92,16 +109,12 @@ namespace CharacterAudio
 					FMemory::Memcpy(&MatId, Pair.GetData(), 4);
 					FMemory::Memcpy(&ImpactId, Pair.GetData() + 4, 4);
 					const FFormKey Material = Impacts.ResolveFormId(MatId);
-					FString* Name = MaterialNames.Find(Material);
-					if (!Name)
-					{
-						FRecordData M;
-						Name = &MaterialNames.Add(Material, Db.Read(Material, M, Error) ? M.GetString(CEData::MakeTag("EDID")) : FString());
-					}
 					FRecordData Impact;
 					if (!Db.Read(Impacts.ResolveFormId(ImpactId), Impact, Error)) continue;
 					const FFormKey Sound = Impact.GetFormKey(CEData::MakeTag("SNAM"));
-					if (!Sound.IsNull()) S.Sounds.Emplace(*Name, Sound);
+					if (Sound.IsNull()) continue;
+					S.Materials.Add(Material);
+					S.Sounds.Add(Sound);
 				}
 			}
 		}
@@ -144,6 +157,96 @@ namespace CharacterAudio
 	}
 
 	TMap<FName, FFormKey> SoundsByName;
+
+	/** What surfaces are made of, for one load order: materials, and what's been looked up so far. */
+	struct FSurfaces
+	{
+		TWeakPtr<const FCEGameData> For;
+		FSurfaceMaterials Materials;
+		/** Mesh data path -> its material (null: none known). */
+		TMap<FString, FFormKey> Meshes;
+		/** Land texture (LTEX) -> its material. */
+		TMap<FFormKey, FFormKey> LandTextures;
+		/** Cell -> its terrain (read on the first step on it; a few dozen kept). */
+		TMap<FFormKey, TSharedPtr<const FLandData>> Lands;
+		/** By the names collision gives them: water and puddles, lying snow and sand, and the guesses for unknown ground. */
+		FFormKey Water, Puddle, Snow, Sand, Inside, Outside;
+	};
+
+	FSurfaces& SurfacesFor(const TSharedPtr<const FCEGameData>& Data)
+	{
+		static FSurfaces S;
+		if (S.For.Pin() != Data)
+		{
+			S = FSurfaces();
+			S.For = Data;
+			Sets.Reset(); // (read from the old load order)
+			S.Materials.Build(Data->GetDatabase());
+			S.Water = S.Materials.FindByName(TEXT("Water"));
+			S.Puddle = S.Materials.FindByName(TEXT("WaterPuddle"));
+			S.Snow = S.Materials.FindByName(TEXT("Snow"));
+			S.Sand = S.Materials.FindByName(TEXT("Sand"));
+			S.Inside = S.Materials.FindByName(TEXT("Concrete"));
+			S.Outside = S.Materials.FindByName(TEXT("Dirt"));
+			UE_LOG(LogCEWorld, Log, TEXT("Footsteps: %d surface materials (water %s, snow %s, sand %s)"), S.Materials.Num(),
+				*S.Materials.Describe(S.Water), *S.Materials.Describe(S.Snow), *S.Materials.Describe(S.Sand));
+		}
+		return S;
+	}
+
+	/** A mesh's material from its collision (read from its file on the first step on it). */
+	FFormKey MeshSurface(FSurfaces& S, const FCEGameData& Data, const FString& Path)
+	{
+		if (const FFormKey* Known = S.Meshes.Find(Path)) return *Known;
+		TArray64<uint8> Bytes;
+		FString Error;
+		TArray<uint32> Ids;
+		const double Start = FPlatformTime::Seconds();
+		if (Data.GetVfs().ReadFile(Path, Bytes, Error)) CEData::ReadNifSurfaceMaterials(Bytes, Ids);
+		const FFormKey Material = S.Materials.ChooseForMesh(Ids, Path);
+		if (CVarLogFootsteps.GetValueOnGameThread() >= 2)
+		{
+			FString List;
+			for (const uint32 Id : Ids) List += FString::Printf(TEXT(" %u=%s"), Id, *S.Materials.Describe(S.Materials.FindByHavokId(Id)));
+			UE_LOG(LogCEWorld, Log, TEXT("Footsteps: mesh %s collision materials [%s ] -> %s (%.2f ms)"), *Path, *List,
+				*S.Materials.Describe(Material), (FPlatformTime::Seconds() - Start) * 1000.0);
+		}
+		S.Meshes.Add(Path, Material);
+		return Material;
+	}
+
+	/** The material of a cell's terrain at a point (its land texture's there), and that land texture. */
+	FFormKey TerrainSurface(FSurfaces& S, const FCEGameData& Data, const ACECellActor& Cell, const FHitResult& Hit, FFormKey& OutLandTexture)
+	{
+		const FFormDatabase& Db = Data.GetDatabase();
+		const TSharedPtr<const FLandData>* Found = S.Lands.Find(Cell.GetCell());
+		TSharedPtr<const FLandData> Land = Found ? *Found : nullptr;
+		if (!Found)
+		{
+			if (S.Lands.Num() >= 64) S.Lands.Reset();
+			FRecordData R;
+			FString Error;
+			const FFormKey LandForm = Db.GetCellLand(Cell.GetCell());
+			TSharedPtr<FLandData> Read = MakeShared<FLandData>();
+			if (!LandForm.IsNull() && Db.Read(LandForm, R, Error) && CEData::DecodeLand(R, *Read)) Land = Read;
+			S.Lands.Add(Cell.GetCell(), Land);
+		}
+		if (!Land || !Hit.GetComponent()) return FFormKey();
+		const FVector3f Local = CEWorld::ToGamePosition(Hit.GetComponent()->GetComponentTransform().InverseTransformPosition(Hit.ImpactPoint));
+		OutLandTexture = CEData::DominantLandTexture(*Land, Local.X, Local.Y);
+		if (OutLandTexture.IsNull()) return FFormKey(); // the worldspace's default ground
+		if (const FFormKey* Known = S.LandTextures.Find(OutLandTexture)) return *Known;
+		return S.LandTextures.Add(OutLandTexture, CEData::ReadLandTextureMaterial(Db, OutLandTexture));
+	}
+
+	FString EditorIdFor(const FCEGameData& Data, const FFormKey& Form)
+	{
+		FRecordData R;
+		FString Error;
+		if (Form.IsNull() || !Data.GetDatabase().Read(Form, R, Error)) return Form.IsNull() ? FString(TEXT("none")) : Form.ToString();
+		const FString Id = R.GetString(CEData::MakeTag("EDID"));
+		return Id.IsEmpty() ? Form.ToString() : Id;
+	}
 
 	/**
 	 * An NPC's actor sound for being conscious: the actor sounds list (CS2H count, then entries of an optional keyword
@@ -280,20 +383,93 @@ void ACECharacter::PlayFootstep(FName Tag)
 	const CharacterAudio::FFootsteps::FStep* Step = Steps->FindByPredicate([Tag](const CharacterAudio::FFootsteps::FStep& S) { return S.Tag == Tag; });
 	if (!Step) Step = &(*Steps)[0];
 	if (Step->Sounds.IsEmpty()) return;
-	// The surface: no collision materials yet, so a guess by place (or the console's choice).
-	FString Want = CVarFootstepMaterial.GetValueOnGameThread();
-	TArray<FString> Prefer;
-	if (!Want.IsEmpty()) Prefer.Add(Want);
-	const bool bInside = IsIndoors();
-	if (bInside) Prefer.Append({ TEXT("Concrete"), TEXT("Metal"), TEXT("Tile"), TEXT("Wood") });
-	else Prefer.Append({ TEXT("Dirt"), TEXT("Grass"), TEXT("Gravel"), TEXT("Concrete") });
-	FFormKey Sound = Step->Sounds[0].Value;
-	for (const FString& P : Prefer)
-	{
-		const TPair<FString, FFormKey>* Match = Step->Sounds.FindByPredicate([&P](const TPair<FString, FFormKey>& S) { return S.Key.Contains(P); });
-		if (Match) { Sound = Match->Value; break; }
-	}
+	CharacterAudio::FSurfaces& Surfaces = CharacterAudio::SurfacesFor(Data);
 	const FVector Feet = GetActorLocation() - FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	const int32 Log = CVarLogFootsteps.GetValueOnGameThread();
+	FString On; // what was stood on, for the log
+	FFormKey Surface;
+	const FString Forced = CVarFootstepMaterial.GetValueOnGameThread();
+	if (!Forced.IsEmpty())
+	{
+		Surface = Surfaces.Materials.FindByEditorIdPart(Forced);
+		if (Log) On = TEXT("ce.Audio.FootstepMaterial");
+	}
+	// Wading: water over the feet.
+	if (Surface.IsNull())
+	{
+		const TOptional<double> Water = WaterSurface();
+		if (Water.IsSet() && Water.GetValue() > Feet.Z + 2.0)
+		{
+			const double Depth = Water.GetValue() - Feet.Z;
+			Surface = Depth < 15.0 && !Surfaces.Puddle.IsNull() ? Surfaces.Puddle : Surfaces.Water;
+			if (Log) On = FString::Printf(TEXT("water %.0f cm deep"), Depth);
+		}
+	}
+	// The floor: the movement's own (no trace), unless it's not under the feet now (a remote character's or NPC's movement
+	// may not have looked); then one trace down.
+	FHitResult Floor;
+	if (Surface.IsNull())
+	{
+		const FFindFloorResult& Current = GetCharacterMovement()->CurrentFloor;
+		const double Reach = GetCapsuleComponent()->GetScaledCapsuleRadius() + 30.0;
+		if (Current.bBlockingHit && Current.HitResult.GetComponent()
+			&& FVector::DistSquared2D(Current.HitResult.ImpactPoint, Feet) < Reach * Reach && FMath::Abs(Current.HitResult.ImpactPoint.Z - Feet.Z) < 60.0)
+		{
+			Floor = Current.HitResult;
+		}
+		else
+		{
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(CEFootstep), false, this);
+			GetWorld()->LineTraceSingleByChannel(Floor, Feet + FVector(0, 0, 30.0), Feet - FVector(0, 0, 60.0), ECC_WorldStatic, Params);
+		}
+	}
+	ACECellActor* Cell = Floor.bBlockingHit ? Cast<ACECellActor>(Floor.GetActor()) : nullptr;
+	const bool bTerrain = Cell && Floor.GetComponent() && Floor.GetComponent() == Cell->GetLandscape();
+	// Lying snow or sand on open ground outside (the weather's cover, drawn over terrain and whatever faces the sky).
+	if (Surface.IsNull() && Floor.bBlockingHit && (bTerrain || Floor.ImpactNormal.Z > 0.7))
+	{
+		const float CoverAt = CVarFootstepCover.GetValueOnGameThread();
+		const ACEExteriorActor* World = Exterior.Get();
+		if (!World && CoverAt <= 1.f) for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It) { World = *It; break; }
+		if (World && CoverAt <= 1.f && CEWorld::AreaSlotAt(GetActorLocation()) == World->GetAreaSlot()) // (not an interior sharing the world with it)
+		{
+			const FCESurfaceState Cover = World->GetSurfaceState();
+			if (Cover.Snow >= CoverAt && !Surfaces.Snow.IsNull()) { Surface = Surfaces.Snow; if (Log) On = FString::Printf(TEXT("lying snow %.2f"), Cover.Snow); }
+			else if (Cover.Sand >= CoverAt && !Surfaces.Sand.IsNull()) { Surface = Surfaces.Sand; if (Log) On = FString::Printf(TEXT("lying sand %.2f"), Cover.Sand); }
+		}
+	}
+	if (Surface.IsNull() && bTerrain)
+	{
+		FFormKey LandTexture;
+		Surface = CharacterAudio::TerrainSurface(Surfaces, *Data, *Cell, Floor, LandTexture);
+		if (Log) On = FString::Printf(TEXT("terrain of %s, land texture %s"), *Cell->GetCell().ToString(), *CharacterAudio::EditorIdFor(*Data, LandTexture));
+		if (Surface.IsNull()) Surface = Surfaces.Outside; // the worldspace's default ground
+	}
+	else if (Surface.IsNull() && Cell)
+	{
+		if (const FString* Model = Cell->MeshPathAt(Floor))
+		{
+			Surface = CharacterAudio::MeshSurface(Surfaces, *Data, *Model);
+			if (Log) On = FString::Printf(TEXT("mesh %s"), **Model);
+		}
+	}
+	// Nothing known (no floor, something not of a cell, a mesh without collision materials): a guess by place.
+	if (Surface.IsNull())
+	{
+		Surface = IsIndoors() ? Surfaces.Inside : Surfaces.Outside;
+		if (Log) On += FString::Printf(TEXT("%sunknown (%s), guessed"), On.IsEmpty() ? TEXT("") : TEXT(": "),
+			Floor.GetComponent() ? *Floor.GetComponent()->GetName() : TEXT("no floor"));
+	}
+	const int32 Listed = Surfaces.Materials.PickListed(Step->Materials, Surface);
+	const int32 Pick = Listed != INDEX_NONE ? Listed : 0;
+	const FFormKey Sound = Step->Sounds[Pick];
+	if (Log)
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Footstep %s %s (%s gait %d): on %s -> %s; %s entry %s -> %s"), *GetName(), *Tag.ToString(),
+			*CharacterAudio::EditorIdFor(*Data, FootstepSet), StepGait, *On, *Surfaces.Materials.Describe(Surface),
+			*CharacterAudio::EditorIdFor(*Data, Step->Form), Listed != INDEX_NONE ? *Surfaces.Materials.Describe(Step->Materials[Pick]) : TEXT("(none fits: first)"),
+			*CharacterAudio::EditorIdFor(*Data, Sound));
+	}
 	Audio->Play(Sound, Feet);
 }
 

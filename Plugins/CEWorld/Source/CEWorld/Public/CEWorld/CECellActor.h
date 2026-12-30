@@ -43,6 +43,15 @@ public:
 	static void UpdateRayTracing(bool bLumen);
 	/** Screen-space ambient occlusion as the game has it (contact shading in corners, under furniture), off under Lumen. */
 	static void ApplyAmbientOcclusion(struct FPostProcessSettings& Settings, bool bLumen);
+	/** Whether Lumen GI is wanted (ce.Lighting 1; outdoors also ce.Lighting.LumenOutdoors). */
+	static bool WantsLumen(bool bExterior);
+	/** The GI and reflection methods (Lumen, screen-space GI or none, ce.Lighting.LumenReflections) and ambient occlusion. */
+	static void ApplyLightingMethod(struct FPostProcessSettings& Settings, bool bLumen);
+	/** Indoors under Lumen: the share of the cell's ambient kept (ce.LumenAmbientScale) as untraced sky light. */
+	static void ApplyInteriorAmbient(struct FPostProcessSettings& Settings, bool bLumen);
+	/** Re-lights the world's loaded interior cells after a lighting setting changed (ce.Lighting, ScreenGI, reflections);
+	 *  the exterior follows by itself each frame. */
+	static void RefreshLighting(UWorld* World);
 	ACECellActor();
 	/** Trigger volumes' collision object type ("Trigger" in DefaultEngine.ini): not world geometry, so traces for walls pass them. */
 	static constexpr ECollisionChannel TriggerChannel = ECC_GameTraceChannel1;
@@ -128,6 +137,8 @@ public:
 
 	/** The reference a trace hit, if it's one of this cell's objects. */
 	FFormKey ReferenceAt(const FHitResult& Hit) const;
+	/** The model (mesh data path) of this cell's object a trace hit, as drawn (swaps, collections); null if not one of them. */
+	const FString* MeshPathAt(const FHitResult& Hit) const;
 	/**
 	 * A named activator that is only a box (a primitive, no model: Conquest's "Camping Supplies" moved onto the
 	 * player) the aim enters within Limit, or that the viewer stands in (then at Limit: anything else in reach goes
@@ -214,7 +225,7 @@ public:
 	/** Removes the startup map's own lights and fog, which don't belong in a cell. */
 	static void ClearStartupLighting(UWorld* World);
 	/** Eye adaptation, grading and bloom from a game image space (IMGS), indoors and out. */
-	static void ApplyImageSpace(struct FPostProcessSettings& Settings, const FImageSpace& Space);
+	static void ApplyImageSpace(struct FPostProcessSettings& Settings, const FImageSpace& Space, bool bLumen = false);
 
 private:
 	/** One mesh of sagging tubes for a cell's bendable splines. */

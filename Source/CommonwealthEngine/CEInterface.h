@@ -14,9 +14,15 @@ namespace CEInterface
 	/** The game's interface movies (Interface/*.swf from the loaded data), once the game data is ready; else null. */
 	TSharedPtr<CEUI::FSwfLibrary> GetLibrary(UGameInstance* Instance);
 
-	/** The HUD colour and the Pip-Boy colour (sRGB 0..1): the user's Fallout4Prefs.ini if found, else the game's defaults. */
+	/**
+	 * The HUD colour and the Pip-Boy colour (sRGB 0..1), as Settings' "HUD and Pip-Boy colour" says: Fallout green (the
+	 * game's defaults) or another preset, or the game's settings (the user's Fallout4Prefs.ini if found, else the defaults).
+	 * Cheap: menus may read it every frame.
+	 */
 	FLinearColor GetHudColor();
 	FLinearColor GetPipBoyColor();
+	/** The opacity of the dark outline drawn behind the HUD (Settings' "HUD outline"); 0 for none. */
+	float GetHudShadow();
 
 	/**
 	 * A name without the sorting tags modlists add for icon UIs: leading "[RadFood] " / "(Mod) " / "{Tag} " and the

@@ -12,3 +12,5 @@ Packaged/
 GameData.ini
 # Fab / Megaplants content (each developer adds it from Fab; licensed, large)
 Content/Megaplant_Library/
+# NVIDIA DLSS / Streamline plugins (each developer installs them; NVIDIA RTX SDK license, not redistributable as source)
+Plugins/NVIDIA/

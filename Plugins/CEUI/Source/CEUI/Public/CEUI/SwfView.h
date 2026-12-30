@@ -86,6 +86,8 @@ namespace CEUI
 		const TSharedPtr<FSwfNode>& GetRoot() const { return Root; }
 		/** Multiplies every colour (sRGB 0..1). */
 		void SetTint(const FLinearColor& InTint) { Tint = InTint; }
+		/** A dark outline behind everything drawn (readable over bright ground): its opacity, 0 for none. */
+		void SetOutline(float InAlpha) { OutlineAlpha = FMath::Clamp(InAlpha, 0.f, 1.f); }
 		/** How much wider than the stage the view is, in stage units (the stage is fit to the height). */
 		float GetExtraWidth() const { return ExtraWidth; }
 		/** A point on the screen (absolute) in the root's space. */
@@ -122,6 +124,7 @@ namespace CEUI
 		TSharedPtr<FSwfNode> Root;
 		TSharedPtr<FSwfTextureCache> Cache;
 		FLinearColor Tint = FLinearColor::White;
+		float OutlineAlpha = 0.f;
 		mutable FGeometry LastGeometry;
 		mutable float ExtraWidth = 0.f;
 		/** (ce.UI.PaintLog) this paint's boxes: drawn, without a texture resource, fully transparent. */

@@ -27,6 +27,11 @@ struct CEDATA_API FHavokBody
 	/** Placement in mesh space. */
 	FVector3f Position = FVector3f::ZeroVector;
 	FQuat4f Rotation = FQuat4f::Identity;
+	/**
+	 * The surface materials of its shape (Bethesda's Havok material ids, see CEData::HavokMaterialId; a MATT's is its
+	 * name's): the shape's own first, then any its triangles use. Footsteps and impacts go by them.
+	 */
+	TArray<uint32> Materials;
 	/** Shape pieces in the body's frame; ReadNif re-expresses them in the body's part frame (see Part). */
 	TArray<FHavokConvex> Convexes;
 	/** Every shape in the body was read (only convex pieces, spheres, capsules and compounds of them): Convexes is all of it. */
