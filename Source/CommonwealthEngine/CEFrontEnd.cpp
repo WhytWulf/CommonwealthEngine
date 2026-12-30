@@ -1893,6 +1893,18 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 		Row(ChoiceRow(TEXT("Quality"), [] { return 5; }, [Video] { return Video->GetOverallScalabilityLevel(); },
 			[](int32 i) { return FString(Levels[i]); },
 			[Video, ApplyVideo](int32 i) { Video->SetOverallScalabilityLevel(i); ApplyVideo(); }, Width, false));
+		// Shadows on their own (Quality sets them too): the virtual shadow map's page pool is the big video memory cost
+		// (Epic 4096 pages, 512 MB; High 2048, 256 MB) and Epic also sharpens the sun's shadows a level and a half.
+		// Low and Medium also turn off volumetric fog (Unreal's scalability groups), which the weather's light shafts use.
+		// What it frees goes to textures (the streaming pool adapts to what's left).
+		Row(ChoiceRow(TEXT("Shadows"), [] { return 5; }, [Video] { return FMath::Clamp(Video->GetShadowQuality(), 0, 4); },
+			[](int32 i)
+			{
+				static const TCHAR* Names[] = { TEXT("Low (64 MB; no fog light shafts)"), TEXT("Medium (64 MB; no fog light shafts)"), TEXT("High (256 MB)"),
+					TEXT("Epic: sharper sun shadows (512 MB)"), TEXT("Cinematic (1 GB)") };
+				return FString(Names[i]);
+			},
+			[Video, ApplyVideo](int32 i) { Video->SetShadowQuality(i); ApplyVideo(); }, Width, false));
 		// The world's lighting and its ray tracing (CEGraphicsSettings.cpp sets the console variables; loaded cells re-light).
 		auto ApplyGraphics = [&Settings, Who] { Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); };
 		Row(ChoiceRow(TEXT("Lighting"), [] { return 3; }, [&Settings] { return int32(Settings.Lighting); },
@@ -1993,6 +2005,10 @@ TSharedRef<SWidget> FCEFrontEnd::BuildSettings()
 	Row(ChoiceRow(TEXT("HUD outline"), [] { return 3; }, [&Settings] { return int32(Settings.HudShadow); },
 		[](int32 i) { return FString(i == 0 ? TEXT("Off") : i == 1 ? TEXT("Soft: a dark edge behind the HUD") : TEXT("Strong: for snow and bright skies")); },
 		[&Settings](int32 i) { Settings.HudShadow = uint8(i); }, Width, false));
+	// The Pip-Boy light: the era's filament bulb, or what the light records (and flashlight mods) set.
+	Row(ChoiceRow(TEXT("Pip-Boy light"), [] { return 2; }, [&Settings] { return int32(Settings.PipboyLightStyle); },
+		[](int32 i) { return FString(i == 0 ? TEXT("Bulb: warm, wider, an old torch's beam") : TEXT("As the game and mods set it")); },
+		[&Settings, Who](int32 i) { Settings.PipboyLightStyle = uint8(i); Settings.Apply(Who.IsValid() ? Who->GetWorld() : nullptr); }, Width, false));
 
 	Body->AddSlot().AutoHeight()[Heading(TEXT("View and controls"))];
 	Row(ChoiceRow(TEXT("Field of view"), [] { return 16; }, [&Settings] { return Settings.FieldOfView <= 0.f ? 0 : FMath::Clamp(FMath::RoundToInt((Settings.FieldOfView - 60.f) / 5.f), 0, 14) + 1; },

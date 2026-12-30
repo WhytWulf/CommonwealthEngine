@@ -50,6 +50,60 @@ namespace
 		return Material.Get();
 	}
 
+	TAutoConsoleVariable<int32> CVarStyle(TEXT("ce.PipboyLight.Style"), 1,
+		TEXT("Carried lights' look: 0 as their light records say (colour, cone, beam pattern), 1 an incandescent bulb behind a ")
+		TEXT("reflector, as a 1950s-60s torch: warm colour (ce.PipboyLight.Temperature), a cone ce.PipboyLight.Widen wider and ")
+		TEXT("the hot centre, dark ring, bright reflector ring and soft halo of an old flashlight's beam."));
+	TAutoConsoleVariable<float> CVarTemperature(TEXT("ce.PipboyLight.Temperature"), 2700.f,
+		TEXT("With ce.PipboyLight.Style 1: the bulb's colour temperature, kelvin (household bulb about 2700, a torch's dimmer bulb lower)."));
+	TAutoConsoleVariable<float> CVarWiden(TEXT("ce.PipboyLight.Widen"), 1.25f,
+		TEXT("With ce.PipboyLight.Style 1: spot cones are this much wider than their records say."));
+
+	/** An old torch's beam (a filament bulb in a parabolic reflector), as a gobo over the cone (centre of the picture
+	 *  on the beam's axis, its edge at the cone's): a hot spot with the bulb's dimmer middle, a darker ring, the
+	 *  reflector's bright ring, then a soft halo with faint rings out to the edge. Made once, kept for good. */
+	UTexture2D* BulbBeamPattern()
+	{
+		static TWeakObjectPtr<UTexture2D> Pattern;
+		if (Pattern.IsValid()) return Pattern.Get();
+		constexpr int32 Size = 256;
+		UTexture2D* Texture = UTexture2D::CreateTransient(Size, Size, PF_B8G8R8A8, TEXT("CE_BulbBeamPattern"));
+		if (!Texture) return nullptr;
+		Texture->SRGB = false;
+		Texture->NeverStream = true;
+		Texture->Filter = TF_Bilinear;
+		Texture->AddressX = Texture->AddressY = TA_Clamp;
+		FTexture2DMipMap& Mip = Texture->GetPlatformData()->Mips[0];
+		FColor* Pixels = static_cast<FColor*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
+		auto Ring = [](float R, float At, float Width) { const float D = (R - At) / Width; return FMath::Exp(-D * D); };
+		for (int32 Y = 0; Y < Size; ++Y)
+		{
+			for (int32 X = 0; X < Size; ++X)
+			{
+				const float U = (X + 0.5f) / Size * 2.f - 1.f, V = (Y + 0.5f) / Size * 2.f - 1.f;
+				const float R = FMath::Sqrt(U * U + V * V); // 0 on the axis, 1 at the cone's edge
+				float B = 0.f;
+				if (R < 1.f)
+				{
+					const float Spot = 0.95f * Ring(R, 0.f, 0.17f) - 0.18f * Ring(R, 0.f, 0.045f); // hot spot, the filament's shadow
+					const float Reflector = 0.62f * Ring(R, 0.36f, 0.055f);                      // the reflector's bright ring
+					const float Halo = 0.30f * FMath::Clamp(1.f - (R - 0.3f) / 0.7f, 0.f, 1.f);      // the spill to the edge
+					const float Faint = 0.05f * FMath::Sin(R * 46.f) * FMath::Clamp((R - 0.45f) * 3.f, 0.f, 1.f); // the reflector's dents
+					const float Dark = 1.f - 0.35f * Ring(R, 0.25f, 0.05f);                        // between spot and ring
+					B = FMath::Clamp((Spot + Reflector + Halo + Faint) * Dark, 0.f, 1.f);
+					B *= FMath::Clamp((1.f - R) / 0.12f, 0.f, 1.f); // soft edge
+				}
+				const uint8 C = uint8(FMath::RoundToInt(B * 255.f));
+				Pixels[Y * Size + X] = FColor(C, C, C, 255);
+			}
+		}
+		Mip.BulkData.Unlock();
+		Texture->UpdateResource();
+		Texture->AddToRoot();
+		Pattern = Texture;
+		return Texture;
+	}
+
 	/** Whether a beam pattern has been drawn yet this session: the first is drawn without it for a few frames (the
 	 *  whole cone shows, then narrows), so it starts unseen-dim. */
 	bool bPatternDrawnOnce = false;
@@ -132,7 +186,7 @@ void ACECharacter::UpdateCarriedLights()
 	// The player's beam pattern loads (and its shaders compile) before the light's first use.
 	if (!bWant && IsLocallyControlled() && !IsNpc() && CVarGobo.GetValueOnGameThread()) GoboMaterial();
 	// Rebuilt when what gives the light changes: on/off, the weapon (and whether it's drawn), what's worn.
-	const uint32 Key = HashCombine(GetTypeHash(BuiltWeapon), (bWeaponDrawn ? 1u : 0u) | (bWant ? 2u : 0u) | (CVarCarried.GetValueOnGameThread() ? 4u : 0u));
+	const uint32 Key = HashCombine(GetTypeHash(BuiltWeapon), (bWeaponDrawn ? 1u : 0u) | (bWant ? 2u : 0u) | (CVarCarried.GetValueOnGameThread() ? 4u : 0u) | (uint32(CVarStyle.GetValueOnGameThread() & 0xff) << 8));
 	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World && World->IsGameDataReady() ? World->GetGameData(Error) : nullptr;
@@ -218,12 +272,19 @@ void ACECharacter::UpdateCarriedLights()
 			if (bSpot)
 			{
 				USpotLightComponent* Spot = NewObject<USpotLightComponent>(this);
-				const float Outer = FMath::Clamp(S.Light.FieldOfView * 0.5f, 1.f, 80.f);
+				const bool bBulb = CVarStyle.GetValueOnGameThread() == 1;
+				const float Outer = FMath::Clamp(S.Light.FieldOfView * 0.5f * (bBulb ? FMath::Max(0.1f, CVarWiden.GetValueOnGameThread()) : 1.f), 1.f, 80.f);
 				Spot->SetOuterConeAngle(Outer);
 				Spot->SetInnerConeAngle(Outer * (1.f - FMath::Clamp(CVarSoftness.GetValueOnGameThread(), 0.f, 1.f)));
 				// The beam pattern goes on once its texture is in (CarriedLightsAt's Gobo, below): a light function
 				// with a texture still loading draws the whole beam black.
-				if (CVarGobo.GetValueOnGameThread() && GoboMaterial() && !S.Light.Gobo.IsEmpty())
+				if (bBulb && CVarGobo.GetValueOnGameThread() && GoboMaterial())
+				{
+					// The bulb's own beam in place of the record's pattern (ready at once: made in memory).
+					Gobo = BulbBeamPattern();
+					TanHalf = FMath::Tan(FMath::DegreesToRadians(Outer));
+				}
+				else if (CVarGobo.GetValueOnGameThread() && GoboMaterial() && !S.Light.Gobo.IsEmpty())
 				{
 					FCEAssetLoadStats Stats;
 					Cache->LoadTextures({}, {}, Stats, { S.Light.Gobo });
@@ -247,7 +308,9 @@ void ACECharacter::UpdateCarriedLights()
 			Point->SetSourceRadius(2.f);
 			Light->SetMobility(EComponentMobility::Movable);
 			Light->SetAttenuationRadius(float(S.Light.Radius * CEWorld::UnitsToCm));
-			Light->SetLightColor(FLinearColor(FColor(S.Light.Color.R, S.Light.Color.G, S.Light.Color.B)));
+			// An incandescent bulb's warm white (no LEDs in the atom age), else the record's colour.
+			if (CVarStyle.GetValueOnGameThread() == 1) Light->SetLightColor(FLinearColor::MakeFromColorTemperature(FMath::Clamp(CVarTemperature.GetValueOnGameThread(), 1000.f, 12000.f)));
+			else Light->SetLightColor(FLinearColor(FColor(S.Light.Color.R, S.Light.Color.G, S.Light.Color.B)));
 			Light->SetIntensity(FMath::Max(0.f, S.Light.Fade) * (Intensity ? Intensity->GetFloat() : 1.f) * CVarBrightness.GetValueOnGameThread());
 			Light->SetCastShadows((S.Light.Flags & ShadowFlags) != 0);
 			Light->SetupAttachment(GetRootComponent());

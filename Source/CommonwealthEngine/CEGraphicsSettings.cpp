@@ -141,6 +141,9 @@ void CEGraphics::Apply(const FCESettings& S, UWorld* World)
 		Fraction->Set(Budget[Texture], Game);
 	}
 
+	// Carried lights: a bulb (ce.PipboyLight.Style 1) or the records' look; lit lights rebuild with it.
+	SetInt(TEXT("ce.PipboyLight.Style"), S.PipboyLightStyle == 0 ? 1 : 0, Game);
+
 	// Frame rate readout: Unreal's own stat fps / stat unit on the game viewport.
 	if (UGameViewportClient* Viewport = World ? World->GetGameViewport() : nullptr)
 	{

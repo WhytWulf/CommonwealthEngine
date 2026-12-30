@@ -41,6 +41,9 @@ struct FCESettings
 	uint8 InterfaceColour = 0;
 	/** A dark outline behind the HUD (readable over snow and bright skies): 0 off, 1 soft, 2 strong. */
 	uint8 HudShadow = 1;
+	/** The Pip-Boy light and other carried lamps: 0 an incandescent bulb (warm, wider, an old torch's beam), 1 as the
+	 *  light records (and mods) say. */
+	uint8 PipboyLightStyle = 0;
 	/** The outdoor sky: 0 the game's sky dome, 1 Unreal's sky atmosphere under the weather's painted clouds, 2 that and Unreal's volumetric clouds. */
 	uint8 Sky = 1;
 

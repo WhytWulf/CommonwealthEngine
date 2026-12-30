@@ -71,6 +71,7 @@ FCESettings& FCESettings::Get()
 		ReadChoice(TEXT("ShowFps"), Settings.ShowFps, 2);
 		ReadChoice(TEXT("InterfaceColour"), Settings.InterfaceColour, 4);
 		ReadChoice(TEXT("HudShadow"), Settings.HudShadow, 2);
+		ReadChoice(TEXT("PipboyLightStyle"), Settings.PipboyLightStyle, 1);
 		GConfig->GetBool(Section, TEXT("RayTracedReflections"), Settings.bRayTracedReflections, GGameUserSettingsIni);
 		GConfig->GetBool(Section, TEXT("MegaLights"), Settings.bMegaLights, GGameUserSettingsIni);
 		Settings.HostPort = FMath::Clamp(Settings.HostPort, 1, 65535);
@@ -117,6 +118,7 @@ void FCESettings::Save() const
 	GConfig->SetInt(Section, TEXT("ShowFps"), ShowFps, GGameUserSettingsIni);
 	GConfig->SetInt(Section, TEXT("InterfaceColour"), InterfaceColour, GGameUserSettingsIni);
 	GConfig->SetInt(Section, TEXT("HudShadow"), HudShadow, GGameUserSettingsIni);
+	GConfig->SetInt(Section, TEXT("PipboyLightStyle"), PipboyLightStyle, GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 }
 
