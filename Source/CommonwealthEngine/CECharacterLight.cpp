@@ -329,10 +329,20 @@ void ACECharacter::UpdateCarriedLights()
 	if (CarriedLights.IsEmpty()) return;
 
 	// Each frame: where it is, and (spots) shining where the character looks, a little ahead so their own body doesn't shade it.
-	const FRotator Aim = GetBaseAimRotation();
-	const FVector Ahead = Aim.Vector();
 	USkeletalMeshComponent* Body = GetMesh();
 	USkeletalMeshComponent* Arms = bFirstPersonShown && FirstPersonParts.Num() && FirstPersonParts[0] ? FirstPersonParts[0].Get() : nullptr;
+	// First person: where the view looks. Seen from outside (third person, other players, NPCs) the lamp is on the
+	// body, so it shines the way the body faces: the camera's aim can swing round behind the character (the beam
+	// lit what was behind them, from the camera's side). The aim still turns it a little and tilts it up and down.
+	FRotator Aim = GetBaseAimRotation();
+	if (!Arms)
+	{
+		const float Facing = GetActorRotation().Yaw;
+		Aim.Yaw = Facing + FMath::Clamp(FRotator::NormalizeAxis(Aim.Yaw - Facing), -35.f, 35.f);
+		Aim.Pitch = FMath::Clamp(FRotator::NormalizeAxis(Aim.Pitch), -25.f, 40.f); // a held-out wrist, not the camera's look down
+		Aim.Roll = 0.f;
+	}
+	const FVector Ahead = Aim.Vector();
 	auto BoneAt = [](USkeletalMeshComponent* Skel, std::initializer_list<const TCHAR*> Names, FTransform& Out)
 	{
 		if (!Skel) return false;
@@ -402,11 +412,12 @@ void ACECharacter::UpdateCarriedLights()
 			if (BoneAt(Arms, { TEXT("PipboyBone"), TEXT("LArm_Hand") }, Bone) || BoneAt(Body, { TEXT("PipboyBone"), TEXT("LArm_Hand") }, Bone)) Where = Bone.GetLocation();
 			Where += Ahead * (Light->IsA<USpotLightComponent>() ? 20.0 : 10.0);
 		}
-		// Spots meet the line of sight a way ahead (where the crosshair is), as a torch pointed at it would.
+		// First person: spots meet the line of sight a way ahead (where the crosshair is), as a torch pointed at it
+		// would. From outside: straight out from the lamp, the way the body faces.
 		FVector Eye;
 		FRotator EyeAim;
 		GetActorEyesViewPoint(Eye, EyeAim);
-		const FVector Target = Eye + Ahead * 800.0;
+		const FVector Target = Arms ? Eye + Ahead * 800.0 : Where + Ahead * 800.0;
 		// Rolled with the view (not to the world's up): looking straight up, a direction alone leaves the roll to the
 		// wrist's offset, and the beam pattern spun a quarter turn between 80 and 90 degrees.
 		const FRotator Beam = At.Kind == Weapon ? Aim : FRotationMatrix::MakeFromXZ(Target - Where, FRotationMatrix(Aim).GetUnitAxis(EAxis::Z)).Rotator();
