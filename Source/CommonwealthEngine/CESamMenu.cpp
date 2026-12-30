@@ -22,10 +22,14 @@
 #include "CEUI/As3Player.h"
 #include "CEWorld/CEAudio.h"
 #include "CEWorld/CEGameData.h"
+#include "CEWorld/CECharGen.h"
+#include "CEWorld/CESamLooks.h"
 #include "CEWorld/CESamPosing.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEWorldSubsystem.h"
+#include "CEData/ActorRecords.h"
 #include "CEData/DataVfs.h"
+#include "CEData/RenderRecords.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
@@ -41,6 +45,8 @@
 #include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
 
 using namespace CEUI::As3;
 using CEScript::FScriptValue;
@@ -199,7 +205,7 @@ namespace
 	// ---------------------------------------------------------------------------------------- the menus' JSON
 
 	/** Where a JSON object sits in a menu: which of the movie's enums its "type" is. */
-	enum class ECtx : uint8 { Plain, Menu, Func, FuncMap, Item, Value, Hotkey, Folder, Entry, Args };
+	enum class ECtx : uint8 { Plain, Menu, Func, FuncMap, Item, Value, Hotkey, Folder, Entry, Args, ListEntry };
 
 	ECtx ChildCtx(ECtx Parent, const FString& Key)
 	{
@@ -211,7 +217,10 @@ namespace
 			if (Key == TEXT("folder")) return ECtx::Folder;
 			if (Key == TEXT("adjustment") || Key == TEXT("edit") || Key == TEXT("keys")) return ECtx::FuncMap;
 			if (Key == TEXT("names") || Key == TEXT("values") || Key == TEXT("widgets")) return ECtx::Plain;
+			// A list menu's own rows ({name, func}: Looks, Inventory, Location, About): each row's func is a function.
+			if (Key == TEXT("list")) return ECtx::ListEntry;
 			return ECtx::Func; // get, set, enter, leave, init, release, notification, title, hover, func...
+		case ECtx::ListEntry: return Key == TEXT("func") ? ECtx::Func : ECtx::Plain;
 		case ECtx::Func:
 			if (Key == TEXT("args")) return ECtx::Args;
 			if (Key == TEXT("entry")) return ECtx::Entry;
@@ -345,6 +354,35 @@ namespace
 		return MakeShared<FJsonValueObject>(Out);
 	}
 
+	/**
+	 * A compiled menu's functions the movie couldn't call (it would say "Could not resolve function type"): a function
+	 * whose type is still a string (not compiled) or isn't one of the movie's. Each as "path: what".
+	 */
+	void FindBadFunctions(const TSharedPtr<FJsonValue>& V, const FString& Path, TArray<FString>& Out, int32 Depth = 0)
+	{
+		if (!V.IsValid() || Depth > 48) return;
+		if (V->Type == EJson::Array)
+		{
+			const TArray<TSharedPtr<FJsonValue>>& A = V->AsArray();
+			for (int32 i = 0; i < A.Num(); ++i) FindBadFunctions(A[i], FString::Printf(TEXT("%s[%d]"), *Path, i), Out, Depth + 1);
+			return;
+		}
+		if (V->Type != EJson::Object || !V->AsObject().IsValid()) return;
+		static const TSet<FString> FunctionKeys = { TEXT("func"), TEXT("get"), TEXT("set"), TEXT("enter"), TEXT("leave"), TEXT("init"),
+			TEXT("release"), TEXT("notification"), TEXT("title"), TEXT("hover"), TEXT("remove") };
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& F : V->AsObject()->Values)
+		{
+			const FString Here = Path + TEXT(".") + F.Key;
+			if (FunctionKeys.Contains(F.Key) && F.Value.IsValid() && F.Value->Type == EJson::Object && F.Value->AsObject().IsValid())
+			{
+				const TSharedPtr<FJsonValue> Type = F.Value->AsObject()->TryGetField(TEXT("type"));
+				if (Type.IsValid() && Type->Type == EJson::String) Out.Add(FString::Printf(TEXT("%s: function type \"%s\" wasn't compiled"), *Here, *Type->AsString()));
+				else if (Type.IsValid() && Type->Type == EJson::Number && Type->AsNumber() == 0.0) Out.Add(FString::Printf(TEXT("%s: unknown function type"), *Here));
+			}
+			FindBadFunctions(F.Value, Here, Out, Depth + 1);
+		}
+	}
+
 	/** SAM/Override: objects merge into the menu; "override" arrays append to, replace in or merge into its arrays. */
 	void MergeInto(const TSharedPtr<FJsonObject>& Base, const TSharedPtr<FJsonObject>& Over, int32 Depth)
 	{
@@ -471,6 +509,13 @@ namespace
 		FString PoseName;
 		int32 NewCount = 0;
 
+		// Looks: the body morph page shown (BodyMorphs' rows), and what the target's race and sex offer (hair, colours).
+		CESam::FBodyMorphCategory MorphPage;
+		TSharedPtr<FCECharGenOptions> LookOptions;
+		FFormKey LookOptionsRace;
+		bool bLookOptionsFemale = false;
+		const void* LookOptionsData = nullptr;
+
 		// A Papyrus call the menu waits on (CallPapyrusForm / CallPapyrusGlobal).
 		uint32 LatentSerial = 0;
 		bool bLatentPending = false;
@@ -512,6 +557,24 @@ namespace
 			const FString T = Translate(NotSupportedKey);
 			return T != NotSupportedKey ? NotSupportedKey : FString(TEXT("Not supported yet"));
 		}
+		/** A movie text: Key where the movie's translations have it, else Fallback. */
+		FString TextOr(const FString& Key, const FString& Fallback) const { return Translate(Key) != Key ? Key : Fallback; }
+		/** Why a menu entry failed, logged once per entry and reason. */
+		TSet<FString> Logged;
+		void LogOnce(const FString& Entry, const FString& Reason)
+		{
+			const FString Line = Entry + TEXT(": ") + Reason;
+			if (Logged.Contains(Line)) return;
+			Logged.Add(Line);
+			UE_LOG(LogCommonwealth, Log, TEXT("SAM: %s"), *Line);
+		}
+		/** An entry's failure: logged (once) and shown. */
+		FValue Fail(FVm& V, const FString& Entry, const FString& Reason)
+		{
+			LogOnce(Entry, Reason);
+			return SamError(V, Reason);
+		}
+
 		FString TargetTitle() const
 		{
 			const ACEPlayerController* P = PC.Get();
@@ -621,7 +684,11 @@ namespace
 					ExtensionNames.Add(Menu->TryGetStringField(TEXT("title"), Title) ? Title : Key);
 					ExtensionMenus.Add(Key);
 				}
-				Menus.Add(Key, Compile(MakeShared<FJsonValueObject>(Menu), ECtx::Menu, SamNames, Timeouts));
+				const TSharedPtr<FJsonValue> Compiled = Compile(MakeShared<FJsonValueObject>(Menu), ECtx::Menu, SamNames, Timeouts);
+				TArray<FString> Bad;
+				FindBadFunctions(Compiled, Key, Bad);
+				for (const FString& B : Bad) UE_LOG(LogCommonwealth, Warning, TEXT("SAM: menu %s: the movie can't call it (%s)"), *Key, *B);
+				Menus.Add(Key, Compiled);
 			}
 			UE_LOG(LogCommonwealth, Log, TEXT("SAM: %d menus (%d extensions), %d sam functions named"), Menus.Num(), ExtensionMenus.Num(), SamNames.Num());
 		}
@@ -1039,7 +1106,11 @@ namespace
 			for (const FString& Name : SamNames)
 			{
 				if (Vm.Has(Code, Name)) continue;
-				Def(Vm, Code, Name, [](FSamMenu& M, FVm& V, TArrayView<const FValue>) { return SamError(V, M.NotSupportedText()); });
+				Def(Vm, Code, Name, [Name](FSamMenu& M, FVm& V, TArrayView<const FValue>)
+				{
+					M.LogOnce(Name, TEXT("isn't supported yet"));
+					return SamError(V, M.NotSupportedText());
+				});
 			}
 		}
 
@@ -1238,6 +1309,11 @@ namespace
 					FullPath.ReplaceInline(TEXT("/"), TEXT("\\"));
 					List.Add(FolderItem(V, StemOf(File), false, FullPath));
 				}
+			}
+			// BodySlide presets saved from the menu (Saved/Setups/<setup>/BodySlide/SliderPresets) after the data's.
+			if (Folder == TEXT("tools/bodyslide/sliderpresets/"))
+			{
+				for (const FString& File : CESam::SavedBodySlidePresets()) List.Add(FolderItem(V, StemOf(File), false, File));
 			}
 			return MakeResult(V, RESULT_FOLDER, FValue::Object(V.NewArray(List)));
 		});
@@ -1843,6 +1919,326 @@ namespace
 			return SamSuccess(V);
 		});
 
+		// ---------------------------------------------------------------- looks (host): Looks menu, body morphs, hair
+
+		// The target's look, read for an entry (false and a shown, logged reason if it has none to edit).
+		struct FLook
+		{
+			TSharedPtr<const FCEGameData> Data;
+			FCEAppearance Look;
+		};
+		const auto ReadLook = [](FSamMenu& M, UCEScriptSubsystem& S, FFormKey T, FLook& Out, FString& Why) -> bool
+		{
+			Out.Data = DataOf(M.GetPC());
+			if (!Out.Data) { Why = TEXT("The game data isn't ready"); return false; }
+			if (!S.ReadAppearance || !S.ReadAppearance(T, Out.Look) || !Out.Look.IsSet())
+			{
+				Why = TEXT("The target has no looks to edit (not a loaded character)");
+				return false;
+			}
+			return true;
+		};
+		const auto WriteLook = [](UCEScriptSubsystem& S, FFormKey T, const FCEAppearance& Look) { return S.WriteAppearance && S.WriteAppearance(T, Look); };
+		// What the look's race and sex offer (kept while they stay the same).
+		const auto OptionsOf = [](FSamMenu& M, const FLook& L) -> const FCECharGenOptions&
+		{
+			const FFormKey Race = L.Look.Race.ToKey();
+			if (!M.LookOptions || M.LookOptionsRace != Race || M.bLookOptionsFemale != L.Look.bFemale || M.LookOptionsData != L.Data.Get())
+			{
+				M.LookOptions = MakeShared<FCECharGenOptions>(CEWorld::CharGenOptions(*L.Data, Race, L.Look.bFemale));
+				M.LookOptionsRace = Race;
+				M.bLookOptionsFemale = L.Look.bFemale;
+				M.LookOptionsData = L.Data.Get();
+			}
+			return *M.LookOptions;
+		};
+		const auto CurrentHair = [](const FLook& L) -> FFormKey
+		{
+			for (const FCEFormRef& Part : L.Look.HeadParts)
+			{
+				if (CEWorld::HeadPartType(*L.Data, Part.ToKey()) == uint8(EHeadPartType::Hair)) return Part.ToKey();
+			}
+			return FFormKey();
+		};
+		const auto NameOf = [](const FLook& L, const FFormKey& Form, const FString& None) -> FString
+		{
+			if (Form.IsNull()) return None;
+			const FString Name = L.Data->GetDisplayName(Form);
+			return Name.IsEmpty() ? Form.ToString() : Name;
+		};
+
+		DefHost(Vm, Code, TEXT("ShowLooksMenu"), [](FSamMenu& M, FVm& V, UCEScriptSubsystem&, FFormKey T, FArgs)
+		{
+			// The engine's Looks menu is character creation's, on the local player.
+			ACEPlayerController* P = M.GetPC();
+			const ACECharacter* Own = P ? Cast<ACECharacter>(P->GetPawn()) : nullptr;
+			if (!Own || Own->GetScriptReference() != T)
+			{
+				return M.Fail(V, TEXT("ShowLooksMenu"), TEXT("The Looks Menu edits only your own character here: clear the console selection to target yourself"));
+			}
+			// Closed first (its camera, pause and input given back), then the Looks menu, once the frame after that.
+			M.CloseLater();
+			const TWeakObjectPtr<ACEPlayerController> WeakPC(P);
+			int32 Tries = 0;
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakPC, Tries](float) mutable
+			{
+				ACEPlayerController* PC = WeakPC.Get();
+				if (!PC) return false;
+				if (CESamMenu::IsOpen() && ++Tries < 30) return true;
+				UE_LOG(LogCommonwealth, Log, TEXT("SAM: Show Looks Menu"));
+				PC->ClientOpenMenu(TEXT("LooksMenu"));
+				return false;
+			}));
+			return SamSuccess(V);
+		});
+
+		DefHost(Vm, Code, TEXT("GetBodyMorphCategories"), [ReadLook](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Body Morphs"), Why);
+			const TArray<CESam::FBodyMorphCategory> Pages = CESam::BodyMorphCategories(*L.Data, L.Look.bFemale);
+			if (Pages.IsEmpty())
+			{
+				M.LogOnce(TEXT("Body Morphs"), TEXT("no LooksMenu body sliders (F4SE/Plugins/F4EE/Sliders) for the target's sex"));
+				return SamError(V, M.TextOr(TEXT("$SAM_MorphsError"), TEXT("Morphs not found for targeted npc")));
+			}
+			TArray<FValue> Names;
+			for (const CESam::FBodyMorphCategory& Page : Pages) Names.Add(FValue::String(Page.Name));
+			return SamItems(V, Names, Names);
+		});
+		DefHost(Vm, Code, TEXT("GetBodyMorphs"), [ReadLook](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs Args)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Body Morphs"), Why);
+			const FString Category = V.ToString(FromEnd(Args, 0));
+			const TArray<CESam::FBodyMorphCategory> Pages = CESam::BodyMorphCategories(*L.Data, L.Look.bFemale);
+			const CESam::FBodyMorphCategory* Page = Pages.FindByPredicate([&](const CESam::FBodyMorphCategory& P) { return P.Name.Equals(Category, ESearchCase::IgnoreCase); });
+			if (!Page) return M.Fail(V, TEXT("Body Morphs"), FString::Printf(TEXT("No body morph page \"%s\""), *Category));
+			M.MorphPage = *Page;
+			TArray<FValue> Names, Values;
+			for (int32 i = 0; i < Page->Morphs.Num(); ++i)
+			{
+				Names.Add(FValue::String(Page->Labels[i]));
+				Values.Add(FValue::Int(FMath::RoundToInt(L.Look.GetBodyMorph(Page->Morphs[i]) * 100.f)));
+			}
+			return SamItems(V, Names, Values);
+		});
+		DefHost(Vm, Code, TEXT("SetBodyMorph"), [ReadLook, WriteLook](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs Args)
+		{
+			const int32 Row = V.ToInt(ArgOf(Args, 0));
+			if (!M.MorphPage.Morphs.IsValidIndex(Row)) return M.Fail(V, TEXT("Body Morphs"), TEXT("No such body morph"));
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Body Morphs"), Why);
+			// (Set as LooksMenu itself does, under no keyword: what its body sliders show.)
+			L.Look.SetBodyMorph(M.MorphPage.Morphs[Row], float(V.ToNumber(ArgOf(Args, 1))) / 100.f);
+			if (!WriteLook(S, T, L.Look)) return M.Fail(V, TEXT("Body Morphs"), TEXT("The target's looks can't be changed"));
+			return SamSuccess(V);
+		});
+		DefHost(Vm, Code, TEXT("ResetBodyMorphs"), [ReadLook, WriteLook](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Body Morphs"), Why);
+			// (Morphs mods set under their own keywords stay.)
+			L.Look.BodyMorphs.RemoveAll([](const FCEBodyMorph& B) { return B.Keyword.IsNull(); });
+			if (!WriteLook(S, T, L.Look)) return M.Fail(V, TEXT("Body Morphs"), TEXT("The target's looks can't be changed"));
+			return SamSuccess(V);
+		});
+		DefHost(Vm, Code, TEXT("SaveBodyslidePreset"), [ReadLook](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs Args)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Save Bodyslide Preset"), Why);
+			const FString Name = V.ToString(ArgOf(Args, 0)).TrimStartAndEnd();
+			const FString File = FPaths::MakeValidFileName(Name);
+			if (File.IsEmpty()) return SamError(V, TEXT("Give the preset a name"));
+			CESam::FBodySlidePreset Preset;
+			Preset.Name = Name;
+			for (const FCEBodyMorph& B : L.Look.BodyMorphs) if (B.Keyword.IsNull()) Preset.Sliders.Add({ B.Name, B.Value * 100.f });
+			const FString Path = FPaths::Combine(CESam::SavedBodySlidePresetDir(), File + TEXT(".xml"));
+			if (!FFileHelper::SaveStringToFile(CESam::WriteBodySlidePreset(Preset), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+			{
+				return M.Fail(V, TEXT("Save Bodyslide Preset"), TEXT("Couldn't write the preset"));
+			}
+			UE_LOG(LogCommonwealth, Log, TEXT("SAM: body preset saved to %s"), *Path);
+			return SamSuccess(V);
+		});
+		DefHost(Vm, Code, TEXT("LoadBodyslidePreset"), [ReadLook, WriteLook](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs Args)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Load Bodyslide Preset"), Why);
+			const FString Path = V.ToString(ArgOf(Args, 0));
+			FString Xml;
+			CESam::FBodySlidePreset Preset;
+			if (!CESam::ReadMenuFile(*L.Data, Path, Xml) || !CESam::ParseBodySlidePreset(Xml, Preset))
+			{
+				return M.Fail(V, TEXT("Load Bodyslide Preset"), TEXT("Couldn't read the preset"));
+			}
+			L.Look.BodyMorphs.RemoveAll([](const FCEBodyMorph& B) { return B.Keyword.IsNull(); });
+			for (const TPair<FString, float>& Slider : Preset.Sliders) L.Look.SetBodyMorph(Slider.Key, Slider.Value / 100.f);
+			if (!WriteLook(S, T, L.Look)) return M.Fail(V, TEXT("Load Bodyslide Preset"), TEXT("The target's looks can't be changed"));
+			return SamSuccess(V);
+		});
+
+		const FString FavoritesValue(TEXT("*favorites*"));
+		DefHost(Vm, Code, TEXT("GetLooksHairMods"), [ReadLook, OptionsOf, FavoritesValue](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Hair"), Why);
+			TArray<FValue> Names, Values;
+			if (!CESam::LoadHairFavorites().IsEmpty())
+			{
+				Names.Add(FValue::String(M.TextOr(TEXT("$SAM_IdleFavorites"), TEXT("Favorites"))));
+				Values.Add(FValue::String(FavoritesValue));
+			}
+			TArray<FName> Mods;
+			for (const FCECharGenOption& Hair : OptionsOf(M, L).HeadParts[uint8(EHeadPartType::Hair)]) Mods.AddUnique(Hair.Form.Plugin);
+			for (const FName& Mod : Mods) { Names.Add(FValue::String(Mod.ToString())); Values.Add(FValue::String(Mod.ToString())); }
+			if (Names.IsEmpty()) return M.Fail(V, TEXT("Hair"), TEXT("No hairstyles fit the target's race and sex"));
+			return SamItems(V, Names, Values);
+		});
+		DefHost(Vm, Code, TEXT("SetLooksHairMod"), [FavoritesValue](FSamMenu& M, FVm& V, UCEScriptSubsystem&, FFormKey, FArgs Args)
+		{
+			const FString Mod = V.ToString(ArgOf(Args, 1));
+			if (Mod == FavoritesValue) { M.PushMenuLater(TEXT("LooksHairFavorites")); return SamSuccess(V); }
+			M.SetLocal(TEXT("hairMod"), FValue::String(Mod));
+			M.PushMenuLater(TEXT("LooksHairList"));
+			return SamSuccess(V);
+		});
+		DefHost(Vm, Code, TEXT("GetLooksHairs"), [ReadLook, OptionsOf](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs Args)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Hair"), Why);
+			const FName Mod(*V.ToString(FromEnd(Args, 0)));
+			TArray<FValue> Names, Values;
+			for (const FCECharGenOption& Hair : OptionsOf(M, L).HeadParts[uint8(EHeadPartType::Hair)])
+			{
+				if (Hair.Form.Plugin != Mod) continue;
+				Names.Add(FValue::String(Hair.Name.IsEmpty() ? Hair.Form.ToString() : Hair.Name));
+				Values.Add(FValue::String(Hair.Form.ToString()));
+			}
+			return SamItems(V, Names, Values);
+		});
+		DefHost(Vm, Code, TEXT("SetLooksHair"), [ReadLook, WriteLook](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs Args)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Hair"), Why);
+			const FFormKey Hair = CEData::ParseFormKey(V.ToString(ArgOf(Args, 1)));
+			if (Hair.IsNull()) return M.Fail(V, TEXT("Hair"), TEXT("No such hairstyle"));
+			CEWorld::SetHeadPart(*L.Data, L.Look, uint8(EHeadPartType::Hair), Hair);
+			if (!WriteLook(S, T, L.Look)) return M.Fail(V, TEXT("Hair"), TEXT("The target's looks can't be changed"));
+			return SamSuccess(V);
+		});
+		DefHost(Vm, Code, TEXT("GetCurrentHair"), [ReadLook, CurrentHair, NameOf](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return SamText(V, FString());
+			return SamText(V, NameOf(L, CurrentHair(L), TEXT("No hair")));
+		});
+		DefHost(Vm, Code, TEXT("AddHairFavorite"), [ReadLook, CurrentHair](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Hair favourites"), Why);
+			const CESam::FHairFavorite Favorite{ CurrentHair(L), L.Look.HairColor.ToKey() };
+			if (Favorite.Hair.IsNull()) return SamError(V, TEXT("The target has no hair to add"));
+			TArray<CESam::FHairFavorite> List = CESam::LoadHairFavorites();
+			if (List.Contains(Favorite)) return SamError(V, TEXT("Already a favourite"));
+			List.Add(Favorite);
+			if (!CESam::SaveHairFavorites(List)) return M.Fail(V, TEXT("Hair favourites"), TEXT("Couldn't save the favourites"));
+			M.Notify(TEXT("Added to favourites"));
+			return SamSuccess(V);
+		});
+		DefHost(Vm, Code, TEXT("GetHairFavorites"), [ReadLook, NameOf](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Hair favourites"), Why);
+			TArray<FValue> Names, Values;
+			const TArray<CESam::FHairFavorite> List = CESam::LoadHairFavorites();
+			for (int32 i = 0; i < List.Num(); ++i)
+			{
+				FString Name = NameOf(L, List[i].Hair, FString());
+				if (!List[i].Color.IsNull()) Name += TEXT(" (") + NameOf(L, List[i].Color, FString()) + TEXT(")");
+				Names.Add(FValue::String(Name));
+				Values.Add(FValue::Int(i));
+			}
+			return SamItems(V, Names, Values);
+		});
+		DefHost(Vm, Code, TEXT("ApplyHairFavorite"), [ReadLook, WriteLook](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs Args)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Hair favourites"), Why);
+			const TArray<CESam::FHairFavorite> List = CESam::LoadHairFavorites();
+			const int32 Row = V.ToInt(ArgOf(Args, ArgOf(Args, 1).IsNumber() ? 1 : 0)); // (the row's value: its place in the list)
+			if (!List.IsValidIndex(Row)) return M.Fail(V, TEXT("Hair favourites"), TEXT("No such favourite"));
+			if (CEWorld::HeadPartType(*L.Data, List[Row].Hair) != uint8(EHeadPartType::Hair))
+			{
+				return M.Fail(V, TEXT("Hair favourites"), TEXT("That hairstyle's mod isn't loaded"));
+			}
+			CEWorld::SetHeadPart(*L.Data, L.Look, uint8(EHeadPartType::Hair), List[Row].Hair);
+			L.Look.HairColor = List[Row].Color.IsNull() ? FCEFormRef() : FCEFormRef(List[Row].Color);
+			if (!WriteLook(S, T, L.Look)) return M.Fail(V, TEXT("Hair favourites"), TEXT("The target's looks can't be changed"));
+			return SamSuccess(V);
+		});
+		DefHost(Vm, Code, TEXT("RemoveHairFavorite"), [](FSamMenu& M, FVm& V, UCEScriptSubsystem&, FFormKey, FArgs Args)
+		{
+			TArray<CESam::FHairFavorite> List = CESam::LoadHairFavorites();
+			const int32 Row = V.ToInt(ArgOf(Args, ArgOf(Args, 1).IsNumber() ? 1 : 0)); // (the row's value: its place in the list)
+			if (!List.IsValidIndex(Row)) return M.Fail(V, TEXT("Hair favourites"), TEXT("No such favourite"));
+			List.RemoveAt(Row);
+			if (!CESam::SaveHairFavorites(List)) return M.Fail(V, TEXT("Hair favourites"), TEXT("Couldn't save the favourites"));
+			return SamSuccess(V);
+		});
+		DefHost(Vm, Code, TEXT("GetLooksHairColors"), [ReadLook, OptionsOf](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Hair Color"), Why);
+			TArray<FValue> Names = { FValue::String(TEXT("Default")) }, Values = { FValue::String(FString()) };
+			for (const FCECharGenOption& Color : OptionsOf(M, L).HairColors)
+			{
+				Names.Add(FValue::String(Color.Name.IsEmpty() ? Color.Form.ToString() : Color.Name));
+				Values.Add(FValue::String(Color.Form.ToString()));
+			}
+			return SamItems(V, Names, Values);
+		});
+		DefHost(Vm, Code, TEXT("SetLooksHairColor"), [ReadLook, WriteLook](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs Args)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Hair Color"), Why);
+			const FString Value = V.ToString(ArgOf(Args, 1));
+			L.Look.HairColor = Value.IsEmpty() ? FCEFormRef() : FCEFormRef(CEData::ParseFormKey(Value));
+			if (!WriteLook(S, T, L.Look)) return M.Fail(V, TEXT("Hair Color"), TEXT("The target's looks can't be changed"));
+			return SamSuccess(V);
+		});
+		DefHost(Vm, Code, TEXT("GetCurrentHairColor"), [ReadLook, NameOf](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs)
+		{
+			FLook L;
+			FString Why;
+			if (!ReadLook(M, S, T, L, Why)) return SamText(V, FString());
+			return SamText(V, NameOf(L, L.Look.HairColor.ToKey(), TEXT("Default")));
+		});
+
+		// Face archetypes pick an actor's set of facial expressions; the engine plays no face animation sets yet.
+		for (const TCHAR* Name : { TEXT("GetAnimFaceArchetypes"), TEXT("SetAnimFaceArchetype"), TEXT("ResetAnimFaceArchetype") })
+		{
+			Def(Vm, Code, Name, [](FSamMenu& M, FVm& V, FArgs)
+			{
+				return M.Fail(V, TEXT("AnimFaceArchetypes"), TEXT("Face archetypes (facial expression sets) aren't done in this engine yet"));
+			});
+		}
+
 		// ---------------------------------------------------------------- positioning (host; characters)
 
 		DefHost(Vm, Code, TEXT("SaveObjectPosition"), [](FSamMenu& M, FVm& V, UCEScriptSubsystem&, FFormKey T, FArgs)
@@ -1972,6 +2368,21 @@ bool CESamMenu::IsOpen()
 	return GSam && GSam->bOpen;
 }
 
+FString CESamMenu::CompileMenuJson(const FString& Json, TArray<FString>& OutBadFunctions)
+{
+	TSharedPtr<FJsonValue> In;
+	const TSharedRef<TJsonReader<TCHAR>> Reader = TJsonReaderFactory<TCHAR>::Create(Json);
+	if (!FJsonSerializer::Deserialize(Reader, In) || !In.IsValid() || In->Type != EJson::Object) return FString();
+	TSet<FString> SamNames;
+	TMap<FString, int32> Timeouts;
+	const TSharedPtr<FJsonValue> Compiled = Compile(In, ECtx::Menu, SamNames, Timeouts);
+	FindBadFunctions(Compiled, TEXT("menu"), OutBadFunctions);
+	FString Out;
+	const TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Out);
+	FJsonSerializer::Serialize(Compiled->AsObject().ToSharedRef(), Writer);
+	return Out;
+}
+
 // ------------------------------------------------------------------------------------------------ console
 
 namespace
@@ -2009,10 +2420,42 @@ namespace
 		else if ((What == TEXT("flycam") || What == TEXT("pause")) && !M.bReady) Ar.Log(TEXT("sm: open the menu first (sm)"));
 		else if (What == TEXT("flycam")) M.ToggleCamera();
 		else if (What == TEXT("pause")) M.SetPaused(!M.bPausedByUs, true);
-		else Ar.Log(TEXT("sm [toggle | close | reloadmenus | flycam | pause]"));
+		else if (What == TEXT("open") && Args.Num() >= 2)
+		{
+			// Test: straight to a page ("sm open Looks").
+			if (!M.bOpen && !M.Open()) { Ar.Log(TEXT("sm: the Screen Archer Menu didn't open (see the log)")); return; }
+			M.PushMenuLater(Args[1]);
+		}
+		else if (What == TEXT("call") && Args.Num() >= 2)
+		{
+			// Test: calls a code object function as the movie would (numbers and words as arguments), logs its result.
+			CEUI::As3::FMoviePlayer* P = M.bReady ? M.Player() : nullptr;
+			if (!P) { Ar.Log(TEXT("sm: open the menu first (sm)")); return; }
+			FVm& Vm = P->GetVm();
+			const FValue Instance = FSamMenu::MenuInstance(*P);
+			const FValue Code = Instance.IsObject() ? Vm.Get(Instance, TEXT("BGSCodeObj")) : FValue();
+			const FValue Fn = Code.IsObject() && Vm.Has(Code, Args[1]) ? Vm.Get(Code, Args[1]) : FValue();
+			Vm.ReportError(TEXT("sm call"));
+			if (!Fn.IsObject()) { Ar.Logf(TEXT("sm: no %s on the code object"), *Args[1]); return; }
+			TArray<FValue> CallArgs;
+			for (int32 i = 2; i < Args.Num(); ++i)
+			{
+				CallArgs.Add(Args[i].IsNumeric() ? FValue::Number(FCString::Atod(*Args[i])) : FValue::String(Args[i]));
+			}
+			const FValue R = P->CallScript(Fn, Code, CallArgs, TEXT("sm call"));
+			const FValue Type = R.IsObject() ? Vm.Get(R, TEXT("type")) : FValue();
+			const FValue Result = R.IsObject() ? Vm.Get(R, TEXT("result")) : R;
+			FString Text = Vm.ToString(Result);
+			if (Result.IsObject() && Vm.Has(Result, TEXT("names"))) Text = Vm.ToString(Vm.Get(Result, TEXT("names"))) + TEXT(" = ") + Vm.ToString(Vm.Get(Result, TEXT("values")));
+			Vm.ReportError(TEXT("sm call"));
+			const FString Line = FString::Printf(TEXT("SAM: %s -> type %s: %s"), *Args[1], *Vm.ToString(Type), *Text.Left(2000));
+			UE_LOG(LogCommonwealth, Log, TEXT("%s"), *Line);
+			Ar.Log(Line);
+		}
+		else Ar.Log(TEXT("sm [toggle | close | reloadmenus | flycam | pause | open <menu> | call <function> [args]]"));
 	}
 
 	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdSam(TEXT("sm"),
-		TEXT("The Screen Archer Menu (posing): sm toggles it; sm reloadmenus reads its menus again; sm flycam / sm pause toggle its free camera and the pause."),
+		TEXT("The Screen Archer Menu: sm toggles it; sm reloadmenus reads its menus again; sm flycam / sm pause toggle its free camera and the pause; sm open <menu> opens a page; sm call <function> [args] calls a menu function and logs the result."),
 		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateStatic(&RunSam));
 }
