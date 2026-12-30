@@ -182,6 +182,9 @@ struct FCEScriptState
 	/** Persistent references by what they link to (XLKR): what the game keeps as a reference's linked children. */
 	TMap<FFormKey, TArray<FFormKey>> PersistentLinkedTo;
 	bool bPersistentIndex = false;
+	/** The build those indexes come from (CEScriptIndexes.h): started on a worker when scripts first see the game data,
+	 *  and kept across loads of the same game data. */
+	TSharedPtr<class FCEScriptIndexBuild> IndexBuild;
 	/** The story manager's nodes (read once), each node's children in order, the event nodes. */
 	TMap<FFormKey, FStoryNode> StoryNodes;
 	TMap<FFormKey, TArray<FFormKey>> StoryChildren;

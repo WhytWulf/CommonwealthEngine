@@ -2,6 +2,7 @@
 #include "CEWorld/CEDamage.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEScriptState.h"
+#include "CEScriptIndexes.h"
 #include "CEData/ItemRecords.h"
 #include "CEData/RecordData.h"
 #include "CEData/ScriptData.h"
@@ -212,6 +213,8 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 	// A fresh VM: nothing from before the load runs on. (A profile window logs what the old one measured.)
 	if (ProfileWindow.bOn) ReportProfile(true);
 	VM.Reset();
+	// (The load order's indexes stay: the same game data, read once.)
+	const TSharedPtr<FCEScriptIndexBuild> Indexes = State->IndexBuild;
 	State.Reset();
 	Objects.Reset();
 	ObjectForms.Reset();
@@ -231,6 +234,7 @@ bool UCEScriptSubsystem::LoadState(const TArray<uint8>& Bytes, FString& OutError
 		OutError = TEXT("scripts couldn't restart");
 		return false;
 	}
+	if (State && Indexes && Indexes->IsFor(State->Data)) State->IndexBuild = Indexes;
 
 	FScriptSaveReader R(*VM, Bytes);
 	if (!R.IsValid())

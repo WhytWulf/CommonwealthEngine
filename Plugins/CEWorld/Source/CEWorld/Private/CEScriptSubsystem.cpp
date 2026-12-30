@@ -5,12 +5,14 @@
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEBehaviorRuntime.h"
 #include "CEScriptState.h"
+#include "CEScriptTriggerShape.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEWorldLog.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "CEData/Conditions.h"
 #include "CEData/DataVfs.h"
+#include "CEData/NifFile.h"
 #include "CEData/FormDatabase.h"
 #include "CEData/RecordData.h"
 #include "CEData/RenderRecords.h"
@@ -454,6 +456,35 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 		(FPlatformTime::Seconds() - Start) * 1000.0);
 }
 
+namespace
+{
+	/** The trigger box of a model (mesh space, game units; see CEScriptTrigger::BoxOfModel), cached by model path. */
+	bool ModelTriggerBox(const FCEGameData& Data, const FString& Model, FVector3f& OutCenter, FVector3f& OutHalf)
+	{
+		if (Model.IsEmpty()) return false;
+		struct FKnown { bool bHas = false; FVector3f Center = FVector3f::ZeroVector, Half = FVector3f::ZeroVector; };
+		static TMap<FString, FKnown> Known; // (game thread only)
+		const FString Key = Model.ToLower();
+		FKnown* Found = Known.Find(Key);
+		if (!Found)
+		{
+			FKnown K;
+			TArray64<uint8> Bytes;
+			FNifMesh Nif;
+			FString Error;
+			if (Data.GetVfs().ReadFile(CEData::MeshDataPath(Model), Bytes, Error) && CEData::ReadNif(Bytes, Nif, Error))
+			{
+				K.bHas = CEScriptTrigger::BoxOfModel(Nif, K.Center, K.Half);
+			}
+			Found = &Known.Add(Key, K);
+		}
+		if (!Found->bHas) return false;
+		OutCenter = Found->Center;
+		OutHalf = Found->Half;
+		return true;
+	}
+}
+
 void UCEScriptSubsystem::MoveTriggerIfAny(const FFormKey& Reference, const FPlacement& To)
 {
 	const TSharedPtr<const FCEGameData> Data = GameData();
@@ -461,10 +492,11 @@ void UCEScriptSubsystem::MoveTriggerIfAny(const FFormKey& Reference, const FPlac
 	FPlacedReference Placed;
 	FString Error;
 	FVector3f Extents;
+	FPlacement Box = To;
 	if (const FFormKey* CreatedBase = State ? State->Created.Find(Reference) : nullptr)
 	{
-		// Made by a script (PlaceAtMe of a collider, as the tentacles' grab trigger): a trigger when its scripts listen
-		// for one; the game's is the model's trigger-layer collision, here a box the size of the base's bounds.
+		// Made by a script (PlaceAtMe of a collider activator that follows a creature about): a trigger when its scripts
+		// listen for one. The game's is the model's trigger-layer collision: a box round that (else the base's bounds).
 		bool bListens = false;
 		if (const TSharedPtr<FScriptGameObject>* Obj = Objects.Find(Reference))
 		{
@@ -481,10 +513,20 @@ void UCEScriptSubsystem::MoveTriggerIfAny(const FFormKey& Reference, const FPlac
 		}
 		FRecordData Base;
 		if (!bListens || !Data || !Data->GetDatabase().Read(*CreatedBase, Base, Error)) return;
-		int16 B[6] = {};
-		for (int32 i = 0; i < 6; ++i) Base.Read(CEData::MakeTag("OBND"), i * 2, B[i]);
 		const float Scale = To.Scale > 0.f ? To.Scale : 1.f;
-		Extents = FVector3f(FMath::Max(20.f, (B[3] - B[0]) * 0.5f * Scale), FMath::Max(20.f, (B[4] - B[1]) * 0.5f * Scale), FMath::Max(20.f, (B[5] - B[2]) * 0.5f * Scale));
+		FVector3f Center, Half;
+		if (ModelTriggerBox(*Data, Base.GetString(CEData::MakeTag("MODL")), Center, Half))
+		{
+			Box = CEScriptTrigger::PlacementOfBox(To, Center);
+			Extents = FVector3f(FMath::Max(1.f, Half.X * Scale), FMath::Max(1.f, Half.Y * Scale), FMath::Max(1.f, Half.Z * Scale));
+		}
+		else
+		{
+			int16 B[6] = {};
+			for (int32 i = 0; i < 6; ++i) Base.Read(CEData::MakeTag("OBND"), i * 2, B[i]);
+			Box = CEScriptTrigger::PlacementOfBox(To, FVector3f((B[0] + B[3]) * 0.5f, (B[1] + B[4]) * 0.5f, (B[2] + B[5]) * 0.5f));
+			Extents = FVector3f(FMath::Max(20.f, (B[3] - B[0]) * 0.5f * Scale), FMath::Max(20.f, (B[4] - B[1]) * 0.5f * Scale), FMath::Max(20.f, (B[5] - B[2]) * 0.5f * Scale));
+		}
 	}
 	else
 	{
@@ -503,8 +545,20 @@ void UCEScriptSubsystem::MoveTriggerIfAny(const FFormKey& Reference, const FPlac
 		if (!Best || D < BestDist) { Best = *It; BestDist = D; }
 	}
 	if (!Best) return;
-	Best->MoveTriggerVolume(Reference, To, Extents);
-	UE_LOG(LogCEWorld, Log, TEXT("Scripts: trigger %s moved to %s"), *Reference.ToString(), *To.Position.ToString());
+	Best->MoveTriggerVolume(Reference, Box, Extents);
+	// (A trigger that follows its owner about moves every few seconds: its size once.)
+	static TSet<FFormKey> Sized;
+	bool bSizedBefore = false;
+	Sized.Add(Reference, &bSizedBefore);
+	if (bSizedBefore)
+	{
+		UE_LOG(LogCEWorld, Verbose, TEXT("Scripts: trigger %s moved to %s"), *Reference.ToString(), *To.Position.ToString());
+	}
+	else
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: trigger %s moved to %s, box centre %s, half extents %s game units"), *Reference.ToString(), *To.Position.ToString(),
+			*Box.Position.ToString(), *Extents.ToString());
+	}
 }
 
 void UCEScriptSubsystem::OnCellUnloaded(ACECellActor* Cell)

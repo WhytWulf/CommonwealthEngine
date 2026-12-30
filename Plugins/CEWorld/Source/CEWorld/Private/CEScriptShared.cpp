@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Helpers the native files share, quest and alias binding, and events that reach aliases.
 #include "CEScriptState.h"
+#include "CEScriptIndexes.h"
 #include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEAppearance.h"
 #include "CEWorld/CECellActor.h"
@@ -30,7 +31,13 @@ namespace
 
 TSharedPtr<const FCEGameData> UCEScriptSubsystem::GameData() const
 {
-	if (State && State->Data) return State->Data;
+	if (State && State->Data)
+	{
+		// The indexes fills search, built on a worker from the first time scripts see the game data (by the first fill
+		// they're ready, or nearly; see CEScriptIndexes.h).
+		if (!State->IndexBuild && IsInGameThread()) State->IndexBuild = FCEScriptIndexBuild::Start(State->Data.ToSharedRef());
+		return State->Data;
+	}
 	UCEWorldSubsystem* World = GetWorld() && GetWorld()->GetGameInstance() ? GetWorld()->GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
 	FString Error;
 	const TSharedPtr<const FCEGameData> Data = World ? World->GetGameData(Error) : nullptr;
@@ -989,13 +996,15 @@ void UCEScriptSubsystem::StartGameEnabledQuests(bool bAfterLoad)
 	for (const FFormKey& Quest : ToStart)
 	{
 		const double One = FPlatformTime::Seconds();
+		const int64 Memory = int64(FPlatformMemory::GetStats().UsedPhysical);
 		BindForm(Quest);
 		State->StartQuestsTried.Add(Quest);
 		if (!State->Quests->Start(Quest)) ++Refused;
 		if (FPlatformTime::Seconds() - One > 0.25)
 		{
 			const TSharedPtr<FQuestRecord>* Q = State->QuestRecords.Find(Quest);
-			UE_LOG(LogCEWorld, Log, TEXT("Scripts: starting %s took %.0f ms"), Q && *Q && !(*Q)->EditorId.IsEmpty() ? *(*Q)->EditorId : *Quest.ToString(), (FPlatformTime::Seconds() - One) * 1000.0);
+			UE_LOG(LogCEWorld, Log, TEXT("Scripts: starting %s took %.0f ms, %+.0f MB"), Q && *Q && !(*Q)->EditorId.IsEmpty() ? *(*Q)->EditorId : *Quest.ToString(),
+				(FPlatformTime::Seconds() - One) * 1000.0, double(int64(FPlatformMemory::GetStats().UsedPhysical) - Memory) / (1024.0 * 1024.0));
 		}
 	}
 	UE_LOG(LogCEWorld, Log, TEXT("Scripts: %d quests, %d start game enabled%s (%d didn't start: a required alias found nothing), in %.0f ms (%.0f reading)"), Quests.Num(),

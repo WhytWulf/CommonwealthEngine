@@ -7,6 +7,7 @@
 // Cost: reference facts are read once and cached; searches look only at the references a fill can reach (the near
 // reference's links, a location's references, the loaded cells, placed actors of a base) - never the whole load order.
 #include "CEScriptState.h"
+#include "CEScriptIndexes.h"
 #include "CEWorld/CECellActor.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
@@ -35,40 +36,51 @@ namespace
 		return false;
 	}
 
-	/** A base record has a keyword: its own, or for an actor base its race's too (as HasKeyword on the actor). */
-	bool BaseHasKeyword(const UCEScriptSubsystem& S, const FFormKey& Base, const FFormKey& Keyword)
+	/** The load order's reference indexes (CEScriptIndexes.h): built on a worker since scripts first saw the game data,
+	 *  waited for here if that isn't done yet (built here if it never started). */
+	const FCEScriptIndexes& IndexesOf(FCEScriptState& State, const TSharedRef<const FCEGameData>& Data, double& OutWaitSeconds)
 	{
-		FRecordData R;
-		if (!S.ReadRecord(Base, R)) return false;
-		if (ListHas(R, Tag("KWDA"), Keyword)) return true;
-		if (R.Type != Tag("NPC_")) return false;
-		const FFormKey Race = R.GetFormKey(Tag("RNAM"));
-		FRecordData RaceRecord;
-		return !Race.IsNull() && S.ReadRecord(Race, RaceRecord) && ListHas(RaceRecord, Tag("KWDA"), Keyword);
+		if (!State.IndexBuild || !State.IndexBuild->IsFor(Data)) State.IndexBuild = FCEScriptIndexBuild::Start(Data);
+		return State.IndexBuild->Get(&OutWaitSeconds);
 	}
+
+	/** Persistent references whose base has a keyword (HasKeyword: workshops, say), found once per keyword. */
+	const TArray<FFormKey>& PersistentWithKeyword(FCEScriptState& State, const TSharedRef<const FCEGameData>& Data, const FFormKey& Keyword)
+	{
+		if (const TArray<FFormKey>* With = State.PersistentByKeyword.Find(Keyword)) return *With;
+		double Wait = 0.0;
+		return State.PersistentByKeyword.Add(Keyword, IndexesOf(State, Data, Wait).PersistentWithKeyword(Keyword));
+	}
+
+	/** Logs a fill that took long (time on the game thread, and how the process's memory changed meanwhile). */
+	struct FFillCost
+	{
+		const TCHAR* What;
+		const FFormKey& Quest;
+		const FQuestRecord::FAlias& Alias;
+		const double Start = FPlatformTime::Seconds();
+		const int64 Memory = int64(FPlatformMemory::GetStats().UsedPhysical);
+		~FFillCost()
+		{
+			const double Ms = (FPlatformTime::Seconds() - Start) * 1000.0;
+			if (Ms < 100.0) return;
+			UE_LOG(LogCEWorld, Log, TEXT("Scripts: quest %s %s %d (%s) fill took %.0f ms, %+.0f MB"), *Quest.ToString(), What, Alias.Id, *Alias.Name, Ms,
+				double(int64(FPlatformMemory::GetStats().UsedPhysical) - Memory) / (1024.0 * 1024.0));
+		}
+	};
 }
 
 TConstArrayView<FFormKey> UCEScriptSubsystem::PlacedActorsOf(const FFormKey& Base)
 {
 	if (!State) return {};
-	if (!State->bActorIndex)
+	const TSharedPtr<const FCEGameData> Data = GameData();
+	if (!State->bActorIndex && Data)
 	{
 		State->bActorIndex = true;
-		const TSharedPtr<const FCEGameData> Data = GameData();
-		const TArray<FFormKey> Actors = Data ? Data->GetDatabase().GetFormsOfType(Tag("ACHR")) : TArray<FFormKey>();
-		TArray<FFormKey> Bases;
-		Bases.SetNum(Actors.Num());
-		ParallelFor(Actors.Num(), [&](int32 i)
-		{
-			FRecordData R;
-			FString E;
-			if (Data->GetDatabase().Read(Actors[i], R, E) && !R.IsDeleted()) Bases[i] = R.GetFormKey(Tag("NAME"));
-		});
-		for (int32 i = 0; i < Actors.Num(); ++i)
-		{
-			if (!Bases[i].IsNull()) State->ActorsByBase.FindOrAdd(Bases[i]).Add(Actors[i]);
-		}
-		UE_LOG(LogCEWorld, Log, TEXT("Scripts: indexed %d placed actors"), Actors.Num());
+		double Wait = 0.0;
+		const FCEScriptIndexes& I = IndexesOf(*State, Data.ToSharedRef(), Wait);
+		State->ActorsByBase = I.ActorsByBase;
+		UE_LOG(LogCEWorld, Log, TEXT("Scripts: indexed %d placed actors (%.0f ms waited for the index)"), I.PlacedActors, Wait * 1000.0);
 	}
 	const TArray<FFormKey>* Found = State->ActorsByBase.Find(Base);
 	return Found ? TConstArrayView<FFormKey>(*Found) : TConstArrayView<FFormKey>();
@@ -658,6 +670,7 @@ TOptional<FFormKey> UCEScriptSubsystem::FindAliasFill(const FFormKey& Quest, con
 	using EKind = FQuestRecord::FAlias::EKind;
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	if (!State || !State->Quests || !Data) return TOptional<FFormKey>();
+	const FFillCost Cost{ TEXT("alias"), Quest, Alias };
 	FCEQuests& Quests = *State->Quests;
 	// The first candidate whose conditions hold. Conditions this engine can't evaluate: such a candidate still counts
 	// (the search was narrow), but finding nothing then means "can't tell", not "nothing".
@@ -862,17 +875,7 @@ TOptional<FFormKey> UCEScriptSubsystem::FindAliasFill(const FFormKey& Quest, con
 		}) : nullptr;
 		if (Keyword)
 		{
-			TArray<FFormKey>* With = State->PersistentByKeyword.Find(Keyword->Param1Form);
-			if (!With)
-			{
-				EnsurePersistentIndex();
-				With = &State->PersistentByKeyword.Add(Keyword->Param1Form);
-				for (const TPair<FFormKey, TArray<FFormKey>>& Of : State->PersistentByBase)
-				{
-					if (BaseHasKeyword(*this, Of.Key, Keyword->Param1Form)) With->Append(Of.Value);
-				}
-			}
-			Candidates.Append(*With);
+			Candidates.Append(PersistentWithKeyword(*State, Data.ToSharedRef(), Keyword->Param1Form));
 			if (Alias.Flags & 0x2000)
 			{
 				// Closest first.
@@ -936,6 +939,7 @@ TOptional<TArray<FFormKey>> UCEScriptSubsystem::FindCollectionFill(const FFormKe
 		return TOptional<TArray<FFormKey>>();
 	}
 	const double Start = FPlatformTime::Seconds();
+	const FFillCost Cost{ TEXT("collection"), Quest, Alias };
 	EnsurePersistentIndex();
 	// Candidates: the loaded references, then the persistent ones; narrowed by a base (GetIsID) or keyword (HasKeyword)
 	// every match must have (an AND condition on the subject).
@@ -952,10 +956,7 @@ TOptional<TArray<FFormKey>> UCEScriptSubsystem::FindCollectionFill(const FFormKe
 		}
 		else if (Narrow)
 		{
-			for (const TPair<FFormKey, TArray<FFormKey>>& Of : State->PersistentByBase)
-			{
-				if (BaseHasKeyword(*this, Of.Key, Narrow->Param1Form)) Candidates.Append(Of.Value);
-			}
+			Candidates.Append(PersistentWithKeyword(*State, Data.ToSharedRef(), Narrow->Param1Form));
 		}
 		else
 		{
@@ -984,34 +985,14 @@ void UCEScriptSubsystem::EnsurePersistentIndex()
 {
 	const TSharedPtr<const FCEGameData> Data = GameData();
 	if (!State || State->bPersistentIndex || !Data) return;
-	const double Start = FPlatformTime::Seconds();
 	State->bPersistentIndex = true;
-	State->PersistentReferences = Data->GetDatabase().GetAllPersistentReferences();
-	TArray<FFormKey> Bases;
-	TArray<TArray<FFormKey, TInlineAllocator<2>>> Links;
-	Bases.SetNum(State->PersistentReferences.Num());
-	Links.SetNum(State->PersistentReferences.Num());
-	TArray<bool> IsActor;
-	IsActor.SetNumZeroed(State->PersistentReferences.Num());
-	ParallelFor(State->PersistentReferences.Num(), [&](int32 i)
-	{
-		FRecordData R;
-		FString E;
-		if (!Data->GetDatabase().Read(State->PersistentReferences[i], R, E)) return;
-		Bases[i] = R.BaseOverride.IsNull() ? R.GetFormKey(Tag("NAME")) : R.BaseOverride;
-		IsActor[i] = R.Type == Tag("ACHR");
-		for (int32 j = 0; j < R.Count(Tag("XLKR")); ++j)
-		{
-			uint32 Target = 0;
-			if (R.Read(Tag("XLKR"), 4, Target, j) && Target) Links[i].Add(R.ResolveFormId(Target));
-		}
-	});
-	for (int32 i = 0; i < Bases.Num(); ++i)
-	{
-		if (!Bases[i].IsNull()) State->PersistentByBase.FindOrAdd(Bases[i]).Add(State->PersistentReferences[i]);
-		if (IsActor[i]) State->PersistentActors.Add(State->PersistentReferences[i]);
-		for (const FFormKey& T : Links[i]) if (!T.IsNull()) State->PersistentLinkedTo.FindOrAdd(T).AddUnique(State->PersistentReferences[i]);
-	}
-	UE_LOG(LogCEWorld, Log, TEXT("Scripts: indexed %d persistent references (%d actors, %d bases, %d link targets) in %.2f s"), State->PersistentReferences.Num(),
-		State->PersistentActors.Num(), State->PersistentByBase.Num(), State->PersistentLinkedTo.Num(), FPlatformTime::Seconds() - Start);
+	double Wait = 0.0;
+	const FCEScriptIndexes& I = IndexesOf(*State, Data.ToSharedRef(), Wait);
+	State->PersistentReferences = I.PersistentReferences;
+	State->PersistentByBase = I.PersistentByBase;
+	State->PersistentActors = I.PersistentActors;
+	State->PersistentLinkedTo = I.PersistentLinkedTo;
+	UE_LOG(LogCEWorld, Log, TEXT("Scripts: indexed %d persistent references (%d actors, %d bases, %d with keywords, %d link targets) in %.2f s on a worker, %.0f ms waited for"),
+		State->PersistentReferences.Num(), State->PersistentActors.Num(), State->PersistentByBase.Num(), I.BaseKeywords.Num(), State->PersistentLinkedTo.Num(),
+		I.BuildSeconds, Wait * 1000.0);
 }
